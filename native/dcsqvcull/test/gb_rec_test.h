@@ -739,6 +739,265 @@ void AnalyseTests(srtest::Compiler& c) {
   Check(all, "gbuffer rec: the VS reflection allows only def_uniforms, sbPositions, b6-b8 at their registers, samplers");
 }
 
+// Probe lean (rt-audit 2026-12-05 lever 1, RtLeanOff 4): StaticFor through shadow_inst's real map with published
+// G-buffer KeyResults (the four VS cases above). For every case the memo's answer (a miss, then a hit) equals a fresh
+// AnalyseGbVs of the bytecode and StaticFor with the memo off, field for field; a hit costs no reflection. Two shaders
+// sharing one KeyResult share the entry. A shader address reused by another effect with another compile (a mission
+// reload) gets the new compile's answer, not the old memo entry (the memo is keyed on the KeyResult, not the shader).
+void ProbeLeanMemoTests(srtest::Compiler& c) {
+  namespace si = ::shadowinst;
+  si::MapEntry* const savedMap = si::g_map;
+  ID3D11Device* const savedDev = si::g_device;
+  const auto savedReflect = si::g_compiler.reflect;
+  const uint32_t savedUsed = si::g_mapUsed.load(), savedOcc = si::g_mapOccupied.load();
+  uint32_t savedKind[si::kKinds];
+  for (int k = 0; k < si::kKinds; ++k) savedKind[k] = si::g_mapUsedKind[k].load();
+  const uint32_t off0 = g_probeLeanOff.load();
+  si::g_map = new si::MapEntry[si::kMapSize];
+  si::g_device = nullptr;  // no VS objects: only the bytecode is read
+  si::g_compiler.reflect = c.reflect;
+  ResetProbeLean();
+  const char* defs[] = {nullptr, "PERFRAME_AT_9", "EXTRA_CB", "VS_TEX"};
+  constexpr int kCases = 4;
+  struct FakeSh {
+    alignas(16) uint8_t sh[0x200] = {};
+    alignas(16) uint8_t techs[0x50] = {};
+    int effect = 0;
+  };
+  auto* sh = new FakeSh[kCases + 2];
+  auto* res = new si::KeyResult[kCases];
+  std::vector<si::Snapshot*> snaps;
+  auto publish = [&](FakeSh& f, si::KeyResult& r) {
+    memcpy(f.techs, "normal", 7);
+    *reinterpret_cast<uint64_t*>(f.techs + 0x18) = 6;  // short string: inline
+    *reinterpret_cast<void**>(f.sh + 0x50) = &f.effect;
+    *reinterpret_cast<void**>(f.sh + 0xb0) = f.techs;
+    auto* s = new si::Snapshot;
+    memset(s, 0, sizeof(*s));
+    s->kind = si::kKindGb;
+    s->shader = f.sh;
+    s->effect = &f.effect;
+    s->techBegin = f.techs;
+    strcpy_s(s->techName[0], "normal");
+    s->tech[0] = 1;
+    s->passes[0] = 1;
+    snaps.push_back(s);
+    std::lock_guard<std::mutex> lock(si::g_mutex);
+    si::PublishLocked(*s, r);
+  };
+  bool built = true;
+  for (int k = 0; k < kCases; ++k) {
+    const D3D_SHADER_MACRO m[] = {{defs[k], "1"}, {nullptr, nullptr}};
+    ID3DBlob* b = c.Build(kGbHlsl, sizeof(kGbHlsl) - 1, "vs", "vs_5_0", defs[k] ? m : nullptr);
+    if (!b) {
+      built = false;
+      continue;
+    }
+    si::KeyResult& r = res[k];
+    r.ok = r.done = true;
+    r.kind = si::kKindGb;
+    r.vs.resize(1);
+    r.vs[0].bytecode.assign(static_cast<const uint8_t*>(b->GetBufferPointer()),
+                            static_cast<const uint8_t*>(b->GetBufferPointer()) + b->GetBufferSize());
+    r.vs[0].diff.cbName = "def_uniforms";
+    si::TechVs tv;
+    tv.name = "normal";
+    tv.passVs = {0};
+    r.techs.push_back(tv);
+    b->Release();
+    publish(sh[k], r);
+  }
+  auto same = [](const VsStatic& a, const VsStatic& b, const char* wa, const char* wb) {
+    return wa == wb && a.why == b.why && a.cbSlot == b.cbSlot && a.sbSlot == b.sbSlot && a.ctxMask == b.ctxMask;
+  };
+  bool ok = built;
+  uint64_t reflOff = 0, reflOn = 0, hits = 0;
+  for (int k = 0; k < kCases && built; ++k) {
+    const std::vector<uint8_t>& code = res[k].vs[0].bytecode;
+    VsStatic fresh, off, on1, on2;
+    const char* wf = AnalyseGbVs(c.reflect, code.data(), code.size(), "def_uniforms", fresh);
+    g_probeLeanOff = kLeanVsMemo;
+    uint64_t r0 = g_vsReflects.load();
+    const char* wo = StaticFor(sh[k].sh, 1, off);
+    reflOff += g_vsReflects.load() - r0;
+    g_probeLeanOff = 0;
+    r0 = g_vsReflects.load();
+    uint64_t h0 = g_vsMemoHits.load();
+    const char* w1 = StaticFor(sh[k].sh, 1, on1);  // miss: reflected, kept
+    const char* w2 = StaticFor(sh[k].sh, 1, on2);  // hit
+    reflOn += g_vsReflects.load() - r0;
+    hits += g_vsMemoHits.load() - h0;
+    const bool eq = same(fresh, off, wf, wo) && same(fresh, on1, wf, w1) && same(fresh, on2, wf, w2);
+    if (!eq) printf("     memo case %d: fresh \"%s\", off \"%s\", miss \"%s\", hit \"%s\"\n", k, wf ? wf : "ok",
+                    wo ? wo : "ok", w1 ? w1 : "ok", w2 ? w2 : "ok");
+    ok = ok && eq;
+  }
+  ok = ok && reflOff == kCases && reflOn == kCases && hits == kCases;
+  // Another shader with case 0's compile: a hit, no reflection.
+  publish(sh[kCases], res[0]);
+  VsStatic shared, ref0;
+  uint64_t r0 = g_vsReflects.load();
+  const char* ws = StaticFor(sh[kCases].sh, 1, shared);
+  const char* w0 = StaticFor(sh[0].sh, 1, ref0);
+  const bool sharedOk = g_vsReflects.load() == r0 && same(shared, ref0, ws, w0);
+  // Case 0's shader address reused by another effect with case 2's compile (EXTRA_CB: rejected): the new answer.
+  static int otherEffect = 0;
+  VsStatic before, reused, fresh2;
+  const char* wb = StaticFor(sh[0].sh, 1, before);
+  *reinterpret_cast<void**>(sh[0].sh + 0x50) = &otherEffect;
+  {
+    auto* s = new si::Snapshot;
+    memset(s, 0, sizeof(*s));
+    s->kind = si::kKindGb;
+    s->shader = sh[0].sh;
+    s->effect = &otherEffect;
+    s->techBegin = sh[0].techs;
+    strcpy_s(s->techName[0], "normal");
+    s->tech[0] = 1;
+    s->passes[0] = 1;
+    snaps.push_back(s);
+    std::lock_guard<std::mutex> lock(si::g_mutex);
+    si::PublishLocked(*s, res[2]);
+  }
+  const char* wr = StaticFor(sh[0].sh, 1, reused);
+  const char* w2f = AnalyseGbVs(c.reflect, res[2].vs[0].bytecode.data(), res[2].vs[0].bytecode.size(), "def_uniforms", fresh2);
+  const bool reuseOk = wb == nullptr && wr != nullptr && same(reused, fresh2, wr, w2f);
+  printf("     probe lean memo: %d cases, reflections memo off %llu, memo on %llu (hits %llu); shared compile %s; "
+         "reused address \"%s\" -> \"%s\"\n",
+         kCases, static_cast<unsigned long long>(reflOff), static_cast<unsigned long long>(reflOn),
+         static_cast<unsigned long long>(hits), sharedOk ? "a hit" : "NOT a hit", wb ? wb : "recordable",
+         wr ? wr : "recordable");
+  Check(ok && sharedOk && reuseOk,
+        "gbuffer rec probe lean (RtLeanOff 4): StaticFor's memo answers field for field as a fresh reflection and as "
+        "the memo off, a hit reflects nothing, a shared compile shares the entry, a reused shader address with "
+        "another compile gets that compile's answer");
+  g_probeLeanOff = off0;
+  ResetProbeLean();
+  for (si::Snapshot* s : snaps) delete s;
+  delete[] si::g_map;
+  si::g_map = savedMap;
+  si::g_device = savedDev;
+  si::g_compiler.reflect = savedReflect;
+  si::g_mapUsed = savedUsed;
+  si::g_mapOccupied = savedOcc;
+  for (int k = 0; k < si::kKinds; ++k) si::g_mapUsedKind[k] = savedKind[k];
+  delete[] res;
+  delete[] sh;
+}
+
+// Probe lean (RtLeanOff 8), the schedule alone: a key whose probes never learn is probed ~once per kBackoffMax render
+// entries (4 executions per entry, as the F-14B cockpit) instead of 4 times per entry; two failures in a row are
+// retried at once (a transient learns as before); a key that becomes conclusive at any entry is learnt within
+// kBackoffMax entries; periodic patterns (conclusive 1 entry in P) are learnt; a learn ends the back-off; a full table
+// is emptied (probing again, never stuck).
+void ProbeBackoffTests() {
+  const uint32_t off0 = g_probeLeanOff.load();
+  g_probeLeanOff = 0;
+  static uint8_t fakeSh[8], fakeEff[8], fakeTb[8];
+  auto mk = [](uintptr_t n) {
+    ProbeIn in;
+    in.shader = fakeSh + (n & 7);
+    in.tech = 1 + n;
+    in.effect = fakeEff;
+    in.techBegin = fakeTb;
+    return in;
+  };
+  bool ok = true;
+  // 1. Never conclusive, 4 executions per entry.
+  ResetProbeLean();
+  const ProbeIn k1 = mk(1);
+  uint64_t late = 0, all = 0;
+  for (uint32_t g = 0; g < 20000; ++g)
+    for (int e = 0; e < 4; ++e)
+      if (!BackoffWaiting(k1, 0, g)) {
+        ++all;
+        late += g >= 19000;
+        BackoffNote(k1, 0, g, false);
+      }
+  const bool steady = late <= 1000 / kBackoffMax + 2 && g_backoffKeys.load() == 1;
+  printf("     probe back-off: never conclusive: %llu probes in 20000 entries (old 80000), %llu in the last 1000 (old "
+         "4000)\n",
+         static_cast<unsigned long long>(all), static_cast<unsigned long long>(late));
+  ok = ok && steady;
+  // 2. A transient (2 failures): probed at entries 0, 1, 2 and learnt at 2, as the old code.
+  ResetProbeLean();
+  const ProbeIn k2 = mk(2);
+  uint32_t at = ~0u;
+  for (uint32_t g = 0; g < 10 && at == ~0u; ++g)
+    if (!BackoffWaiting(k2, 0, g)) {
+      const bool learnt = g >= 2;
+      BackoffNote(k2, 0, g, learnt);
+      if (learnt) at = g;
+    }
+  ok = ok && at == 2 && g_backoffKeys.load() == 0;
+  // 3. Conclusive from entry E on: learnt within kBackoffMax entries; the gauge back to 0.
+  uint32_t worst = 0;
+  for (uint32_t e : {3u, 4u, 10u, 100u, 257u, 1000u, 5000u, 12345u}) {
+    ResetProbeLean();
+    const ProbeIn k3 = mk(3);
+    uint32_t learntAt = ~0u;
+    for (uint32_t g = 0; g < e + 2 * kBackoffMax && learntAt == ~0u; ++g)
+      if (!BackoffWaiting(k3, 0, g)) {
+        const bool learnt = g >= e;
+        BackoffNote(k3, 0, g, learnt);
+        if (learnt) learntAt = g;
+      }
+    worst = (std::max)(worst, learntAt - e);
+    ok = ok && learntAt != ~0u && learntAt - e < kBackoffMax && g_backoffKeys.load() == 0;
+  }
+  // 4. Conclusive at one phase of a period P (draw-history patterns), every phase, two starts: learnt within
+  //    (P + 2) * kBackoffMax entries (2^n + 1 waits, 257 prime; powers of two missed P = 4 / 16 for ever).
+  std::string periodic;
+  uint32_t periodicFail = 0;
+  for (uint32_t p : {2u, 3u, 4u, 5u, 7u, 16u, 64u}) {
+    uint32_t worstP = 0;
+    for (uint32_t start : {0u, 1u})
+      for (uint32_t r = 0; r < p; ++r) {
+        ResetProbeLean();
+        const ProbeIn k4 = mk(4);
+        uint32_t learntAt = ~0u;
+        const uint32_t bound = (p + 2) * kBackoffMax;
+        for (uint32_t g = start; g < start + bound + 1 && learntAt == ~0u; ++g)
+          if (!BackoffWaiting(k4, 0, g)) {
+            const bool learnt = g % p == r;
+            BackoffNote(k4, 0, g, learnt);
+            if (learnt) learntAt = g;
+          }
+        if (learntAt == ~0u) ++periodicFail;
+        else worstP = (std::max)(worstP, learntAt - start);
+      }
+    char b[48];
+    snprintf(b, sizeof(b), "%s1 in %u: <= %u", periodic.empty() ? "" : ", ", p, worstP);
+    periodic += b;
+  }
+  ok = ok && periodicFail == 0;
+  // 5. Many keys (more than the table holds): never stuck, each probed at least once per kBackoffMax + 1 entries.
+  ResetProbeLean();
+  std::vector<uint32_t> last(1500, 0);
+  uint32_t maxGap = 0;
+  for (uint32_t g = 0; g < 3000; ++g)
+    for (uint32_t n = 0; n < last.size(); ++n) {
+      const ProbeIn kn = mk(100 + n);
+      if (!BackoffWaiting(kn, 0, g)) {
+        if (g > 1000) maxGap = (std::max)(maxGap, g - last[n]);
+        last[n] = g;
+        BackoffNote(kn, 0, g, false);
+      }
+    }
+  ok = ok && maxGap <= kBackoffMax;
+  // 6. The bit off (the old code): TryProbe neither asks nor notes (ProbeLean false).
+  g_probeLeanOff = kLeanBackoff;
+  ok = ok && !ProbeLean(kLeanBackoff) && ProbeLean(kLeanVsMemo);
+  printf("     probe back-off: worst delay after becoming conclusive %u entries; periodic (worst entry) %s, missed %u; "
+         "1500 keys max gap %u\n",
+         worst, periodic.c_str(), periodicFail, maxGap);
+  Check(ok, "gbuffer rec probe lean (RtLeanOff 8): a never-conclusive key is probed ~1 per kBackoffMax entries "
+            "(~0 per frame); transients learn at once; a key conclusive later is learnt within kBackoffMax entries; "
+            "periodic patterns are learnt; a full table never sticks");
+  g_probeLeanOff = off0;
+  ResetProbeLean();
+}
+
 void KeyCheckTests() {
   auto P = [](uintptr_t v) { return reinterpret_cast<void*>(v); };
   shrec::Capture c;
@@ -1554,8 +1813,9 @@ std::vector<uint8_t> ReadTargets(Dev& d) {
 }
 
 // The probe as the render thread makes it: DCS's draw, the read-back, the
-// read sets from the FX variables, the checks and the publish.
-void ProbeOn(Dev& d, World& w, Tables& t, int i, const TexTable& tt) {
+// read sets from the FX variables, the checks and the publish. inconclusive: a read record without a view (another
+// draw's history, CheckKey's kInconclusive). Returns ProcessProbe's answer (false: learnt nothing).
+bool ProbeOn(Dev& d, World& w, Tables& t, int i, const TexTable& tt, bool inconclusive = false) {
   DrawDcs(d, w, i, tt);
   shrec::Capture c;
   Extra x;
@@ -1583,6 +1843,7 @@ void ProbeOn(Dev& d, World& w, Tables& t, int i, const TexTable& tt) {
   f.passCtx[0][1] = f.passCtx[1][1] = d.b7;
   f.reads = FindReads(t, in.shader, in.tech, in.effect, in.techBegin);
   if (f.reads) ReadSetsRaw(in, *f.reads, f);
+  if (inconclusive) f.readOk = false;
   static void* list[1];
   list[0] = f.mesh.vbObj;
   *reinterpret_cast<void***>(in.shader + 0x1a8) = list;
@@ -1591,9 +1852,10 @@ void ProbeOn(Dev& d, World& w, Tables& t, int i, const TexTable& tt) {
   for (uint32_t e = 0; e < f.mesh.elems; ++e)
     *reinterpret_cast<uint32_t*>(in.shader + 0x114 + 4 * e) = srtest::PackDesc(6, 0, 1 + e, 0, false);
   shrec::ReadStreams(in.shader, c);
-  ProcessProbe(t, in, d.st, f, c, x);
+  const bool learnt = ProcessProbe(t, in, d.st, f, c, x);
   shrec::ReleaseCapture(c);
   ReleaseExtra(x);
+  return learnt;
 }
 
 // Records job j on the pool's workers 0-2 (lists by piece). parallelRoles:
@@ -2102,6 +2364,117 @@ void DeviceTests(srtest::Compiler& comp) {
           "gbuffer rec device: 12 segments interleaved with forced residual draws (verify stride), split over 3 "
           "workers, stay bit-exact");
     for (auto*& l : cls) Rel(l);
+    // 4. Probe lean (rt-audit 2026-12-05 lever 1, RtLeanOff 8): the same render entries of probes, gated as TryProbe
+    // gates them, with the back-off off (the old code: every wanted (shader, mesh) probed at every entry) and on.
+    // Shader 0's key is inconclusive for its first 300 entries, shader 3's for its first 200 and then at 4 entries
+    // of 5 (a draw-history pattern). Both arms learn the same keys (every field) and meshes; the job recorded from
+    // either arm's tables records the same items in the same segments and replays bit for bit like stock and like
+    // the other arm (6 RTs, depth, stencil).
+    {
+      constexpr uint32_t kEntries = 3000;
+      const uint32_t off0 = g_probeLeanOff.load();
+      Tables armTab[2];
+      uint64_t armProbes[2] = {};
+      uint32_t learntAt[2][2] = {{~0u, ~0u}, {~0u, ~0u}};
+      for (int arm = 0; arm < 2; ++arm) {
+        g_probeLeanOff = arm ? 0u : (kLeanVsMemo | kLeanBackoff);
+        ResetProbeLean();
+        Tables& ta = armTab[arm];
+        AllocTables(ta);
+        for (int s = 0; s < kShaders; ++s) PubReads(ta, *w, s);
+        for (uint32_t g = 0; g < kEntries; ++g) {
+          bool passOpen = false;
+          std::set<std::pair<int, int>> seen;
+          for (int i = 0; i < kN; ++i) {
+            if (!IsCandShader(*w, i)) continue;
+            const int s = World::ShaderOfMat(w->MatOf(i));
+            if (!seen.insert({s, World::MeshOf(i)}).second) continue;
+            ProbeIn in;
+            in.shader = w->shader[s];
+            in.tech = w->rend[i][0x64] ? 2 : 1;
+            in.mesh = w->mesh[World::MeshOf(i)];
+            in.effect = *reinterpret_cast<void**>(in.shader + 0x50);
+            in.techBegin = *reinterpret_cast<void**>(in.shader + 0xb0);
+            const GbKey* k = FindKey(ta, in.shader, in.tech, 0, in.effect, in.techBegin);
+            if (k && k->state.load() <= 0) continue;
+            if (k && shrec::FindMesh(ta.mesh, in.mesh, in.shader, in.tech, in.effect, in.techBegin)) continue;
+            const bool backoff = !k && ProbeLean(kLeanBackoff);
+            if (backoff && BackoffWaiting(in, 0, g)) continue;
+            const bool inc = s == 0 ? g < 300 : (g < 200 || g % 5 != 0);
+            if (!passOpen) {
+              ResetDcsState(*w);
+              PassSetup(d);
+              passOpen = true;
+            }
+            const bool learnt = ProbeOn(d, *w, ta, i, tt, inc);
+            ++armProbes[arm];
+            if (!k && backoff) BackoffNote(in, 0, g, learnt);
+            if (!k && FindKey(ta, in.shader, in.tech, 0, in.effect, in.techBegin)) learntAt[arm][s == 0 ? 0 : 1] = g;
+          }
+        }
+      }
+      g_probeLeanOff = off0;
+      ResetProbeLean();
+      // The two arms' tables: every key field and the meshes.
+      bool keysSame = armTab[0].mesh.meshesUsed == armTab[1].mesh.meshesUsed && armTab[0].keysUsed == armTab[1].keysUsed;
+      for (int s : {0, 3}) {
+        void* eff = *reinterpret_cast<void**>(w->shader[s] + 0x50);
+        void* tb = *reinterpret_cast<void**>(w->shader[s] + 0xb0);
+        const GbKey* a = FindKey(armTab[0], w->shader[s], 1, 0, eff, tb);
+        const GbKey* b = FindKey(armTab[1], w->shader[s], 1, 0, eff, tb);
+        bool same = a && b && a->state.load() == b->state.load() && a->why == b->why && a->vs == b->vs &&
+                    a->ps == b->ps && a->dss == b->dss && a->stencilRef == b->stencilRef && a->bs == b->bs &&
+                    memcmp(a->blendFactor, b->blendFactor, sizeof(a->blendFactor)) == 0 &&
+                    a->sampleMask == b->sampleMask && a->rs == b->rs &&
+                    memcmp(a->vsSamp, b->vsSamp, sizeof(a->vsSamp)) == 0 &&
+                    memcmp(a->psSamp, b->psSamp, sizeof(a->psSamp)) == 0 && a->vsSampDeps == b->vsSampDeps &&
+                    a->psSampDeps == b->psSampDeps && a->psCbMask == b->psCbMask && a->psCtxMask == b->psCtxMask &&
+                    a->psSbMask[0] == b->psSbMask[0] && a->psSbMask[1] == b->psSbMask[1] &&
+                    a->psTexCount == b->psTexCount && memcmp(a->psTexH, b->psTexH, sizeof(a->psTexH)) == 0 &&
+                    memcmp(a->psTexSlot, b->psTexSlot, sizeof(a->psTexSlot)) == 0 && a->st.why == b->st.why &&
+                    a->st.cbSlot == b->st.cbSlot && a->st.sbSlot == b->st.sbSlot && a->st.ctxMask == b->st.ctxMask;
+        keysSame = keysSame && same;
+      }
+      // The job recorded from each arm's tables.
+      std::vector<uint8_t> armGot[2];
+      std::vector<uint8_t> armSeg[2];
+      bool armOk[2] = {};
+      uint32_t armRecorded[2] = {}, armSegs[2] = {};
+      const Tables saved = t;
+      for (int arm = 0; arm < 2; ++arm) {
+        t = armTab[arm];  // setup() reads t
+        setup(0);
+        j->splitMin = 16;
+        ResetDcsState(*w);
+        const bool recA = RecordOnPool(pool, *j, cls, false);
+        bool ssA = false;
+        const bool sameA = recA && runExact(&ssA);
+        armGot[arm] = ReadTargets(d);
+        armRecorded[arm] = j->recorded;
+        armSegs[arm] = j->segCount;
+        for (int i = 0; i < kN; ++i) armSeg[arm].push_back(j->items[i].seg);
+        armOk[arm] = recA && sameA && ssA;
+        for (auto*& l : cls) Rel(l);
+        ReleaseSegLists(*j);
+        ReleaseRedo(*j);
+      }
+      t = saved;
+      FreeTables(armTab[0]);
+      FreeTables(armTab[1]);
+      printf("     probe lean: probes old %llu, back-off %llu; keys learnt at entry (shader 0, 3) old %u %u, back-off "
+             "%u %u; items recorded %u / %u in %u / %u segments\n",
+             static_cast<unsigned long long>(armProbes[0]), static_cast<unsigned long long>(armProbes[1]),
+             learntAt[0][0], learntAt[0][1], learntAt[1][0], learntAt[1][1], armRecorded[0], armRecorded[1], armSegs[0],
+             armSegs[1]);
+      Check(keysSame && learntAt[1][0] != ~0u && learntAt[1][1] != ~0u && learntAt[1][0] - 300 < kBackoffMax &&
+                armProbes[1] * 10 < armProbes[0],
+            "gbuffer rec device, probe lean: with the back-off the same keys (every field) and meshes are learnt, "
+            "a key conclusive again is learnt within kBackoffMax entries, and probes drop more than tenfold");
+      Check(armOk[0] && armOk[1] && armGot[0] == armGot[1] && armRecorded[0] == armRecorded[1] &&
+                armSegs[0] == armSegs[1] && armSeg[0] == armSeg[1] && armRecorded[0] > 60,
+            "gbuffer rec device, probe lean: the job from either arm's tables records the same items in the same "
+            "segments and replays bit for bit like stock and like the other arm (6 RTs, depth, stencil)");
+    }
   }
   pool.Stop();
   FreeJob(j);
@@ -2629,8 +3002,10 @@ void Run() {
     Check(false, "gbuffer rec: d3dcompiler_47 for the reflection tests");
   } else {
     grtest::AnalyseTests(c);
+    grtest::ProbeLeanMemoTests(c);
   }
   KeyCheckTests();
+  ProbeBackoffTests();
   KeyVariantTests();
   PoolAndDumpTests();
   JobTests();

@@ -145,7 +145,7 @@ struct Config {
   // [Perception] CockpitTrueIpdOwnshipOneRead, each behind its own key; the three keys below are the cumulative A/B's.
   bool smallExactOff = false;            // [D3D] SmallExactOff (measure only, live): 1 holds every small exact lever off (EarlyShaders as 0, the ownship one-read off) whatever their own keys say
   // Render-thread efficiency round (2026-12-05, cockpit_ipd.h kLean*): exact levers, all on by default; a set bit holds one off.
-  uint32_t rtLeanOff = 0;                // [D3D] RtLeanOff (measure only, live): bit 1 ownship scan prefetch, 2 DrawPre masks-only path; 3 = all off
+  uint32_t rtLeanOff = 0;                // [D3D] RtLeanOff (measure only, live): bit 1 ownship scan prefetch, 2 DrawPre masks-only path, 4 G-buffer probe VS memo, 8 G-buffer probe back-off, 16 table-write region cache; 31 = all off
   int smallExactLogSec = 0;              // [D3D] SmallExactLogSec: seconds per "small exact:" window line (0 = no line, the default; else 2..3600)
   int smallExactBlock = 0;               // [D3D] SmallExactBlock: the A/B runner's block tag (a change starts a new window; measure only)
   // Small exact levers, second round (2026-12-03, small-exact\SMALL_EXACT2.md): each behind its own key (module default

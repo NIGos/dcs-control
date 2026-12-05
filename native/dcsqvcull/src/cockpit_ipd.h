@@ -7009,13 +7009,18 @@ void LogStats() {
         saved * static_cast<double>(dn) / static_cast<double>(nf), fUs, static_cast<unsigned long long>(cfN), dUs,
         static_cast<unsigned long long>(cdN), u(g_dormToDormant), u(g_dormToActive), u(g_dormLogSuppressed));
     // Render-thread efficiency round: what its levers did in the window (RtLeanOff bits held off: 0 here).
-    static uint64_t scans0 = 0, drop0 = 0, fast0 = 0;
+    static uint64_t scans0 = 0, drop0 = 0, fast0 = 0, tw0 = 0, tq0 = 0;
     const uint64_t scans = g_ownLeanScans.load(), drop = g_ownLeanFar.load(), fast = g_leanDrawPreFast.load();
+    const uint64_t tw = d3ds::g_tableWrites.load(std::memory_order_relaxed),
+                   tq = d3ds::g_tableQueries.load(std::memory_order_relaxed);
     Log("cockpit ipd: rt lean (RtLeanOff=%u): ownship scans with the prefetch %llu, items dropped before the norm test "
-        "%.0f per frame; draws on the masks-only path %.0f per frame",
+        "%.0f per frame; draws on the masks-only path %.0f per frame; table writes %.0f per frame, of them asking "
+        "VirtualQuery %.1f per frame (region cache %s)",
         g_leanOff.load(), static_cast<unsigned long long>(scans - scans0),
-        static_cast<double>(drop - drop0) / static_cast<double>(nf), static_cast<double>(fast - fast0) / static_cast<double>(nf));
-    scans0 = scans, drop0 = drop, fast0 = fast;
+        static_cast<double>(drop - drop0) / static_cast<double>(nf), static_cast<double>(fast - fast0) / static_cast<double>(nf),
+        static_cast<double>(tw - tw0) / static_cast<double>(nf), static_cast<double>(tq - tq0) / static_cast<double>(nf),
+        d3ds::g_tableWriteCache.load(std::memory_order_relaxed) ? "on" : "off");
+    scans0 = scans, drop0 = drop, fast0 = fast, tw0 = tw, tq0 = tq;
   }
   const Matcher& m = g_match;
   Log("cockpit ipd: frames %llu patched %llu off(stale %llu scale1 %llu foreign %llu fault %llu inert %llu next %llu "

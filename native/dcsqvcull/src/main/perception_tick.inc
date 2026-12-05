@@ -102,10 +102,17 @@ void ConfigurePerception() {
   {
     static uint32_t logged = ~0u;
     fixdepth::ckipd::SetRtLeanOff(g_cfg.rtLeanOff);
+    // rt-audit 2026-12-05 (A_RENDERTHREAD.md levers 1 and 2): 4 / 8 the G-buffer probe's VS memo and back-off, 16 the
+    // table-write region cache.
+    gbrec::g_probeLeanOff.store(g_cfg.rtLeanOff & (gbrec::kLeanVsMemo | gbrec::kLeanBackoff), std::memory_order_relaxed);
+    d3ds::g_tableWriteCache.store((g_cfg.rtLeanOff & d3ds::kLeanTableWrite) == 0, std::memory_order_relaxed);
     if (logged != g_cfg.rtLeanOff) {
       if (logged != ~0u || g_cfg.rtLeanOff)
-        Log("rt lean: RtLeanOff=%u (ownship scan prefetch %s, masks-only draw path %s)", g_cfg.rtLeanOff,
-            (g_cfg.rtLeanOff & 1) ? "off" : "on", (g_cfg.rtLeanOff & 2) ? "off" : "on");
+        Log("rt lean: RtLeanOff=%u (ownship scan prefetch %s, masks-only draw path %s, G-buffer probe VS memo %s, "
+            "G-buffer probe back-off %s, table-write region cache %s)",
+            g_cfg.rtLeanOff, (g_cfg.rtLeanOff & 1) ? "off" : "on", (g_cfg.rtLeanOff & 2) ? "off" : "on",
+            (g_cfg.rtLeanOff & 4) ? "off" : "on", (g_cfg.rtLeanOff & 8) ? "off" : "on",
+            (g_cfg.rtLeanOff & 16) ? "off" : "on");
       logged = g_cfg.rtLeanOff;
     }
   }

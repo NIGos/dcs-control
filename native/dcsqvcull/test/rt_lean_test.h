@@ -501,10 +501,123 @@ void PerfD3D() {
   CloseWarp();
 }
 
+// ==== 3. d3ds::WriteTablePointer's region cache (rt-audit 2026-12-05 lever 2, RtLeanOff bit 16) ====================
+// A writable heap-like region: the value lands, the second write asks no VirtualQuery. The page made read-only under
+// the remembered region (another writer's VirtualProtect): the write still lands through the protect path, the page is
+// read-only again afterwards, and the region is forgotten. A read-only region (a proxy's vtable) is never remembered:
+// every write lands, protection restored each time, as with the cache off. The cache off asks VirtualQuery for every
+// write (the old code). Random writes with protection flips: the same memory and protections as the old path.
+void TestTableWrite() {
+  printf("-- rt lean: WriteTablePointer region cache (RtLeanOff 16) --\n");
+  const bool on0 = d3ds::g_tableWriteCache.load();
+  SYSTEM_INFO si{};
+  GetSystemInfo(&si);
+  const size_t page = si.dwPageSize;
+  auto* base = static_cast<uint8_t*>(VirtualAlloc(nullptr, 4 * page, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+  if (!base) {
+    Check(false, "rt lean table write: test pages");
+    return;
+  }
+  auto protOf = [](void* p) {
+    MEMORY_BASIC_INFORMATION m{};
+    VirtualQuery(p, &m, sizeof(m));
+    return m.Protect;
+  };
+  auto queries = [] { return d3ds::t_tableQueries; };
+  void** a = reinterpret_cast<void**>(base + 8);
+  void** b = reinterpret_cast<void**>(base + page + 16);  // the same region (one VirtualAlloc, one protection)
+  void* const v1 = reinterpret_cast<void*>(uintptr_t{0x1111});
+  void* const v2 = reinterpret_cast<void*>(uintptr_t{0x2222});
+  bool ok = true;
+  // Fresh thread state: the cache entries are per thread (another test may have filled them on this thread).
+  d3ds::t_rw[0] = d3ds::t_rw[1] = d3ds::RwRegion();
+  d3ds::g_tableWriteCache = true;
+  uint64_t q0 = queries();
+  d3ds::WriteTablePointer(a, v1);
+  const uint64_t qFirst = queries() - q0;
+  q0 = queries();
+  d3ds::WriteTablePointer(a, v2);
+  d3ds::WriteTablePointer(b, v1);
+  const uint64_t qCached = queries() - q0;
+  ok = ok && *a == v2 && *b == v1 && qFirst == 1 && qCached == 0;
+  printf("  writable region: VirtualQuery on the first write %llu, on the next two %llu\n",
+         static_cast<unsigned long long>(qFirst), static_cast<unsigned long long>(qCached));
+  // Protection changed under the remembered region: read-only page 1.
+  DWORD old = 0;
+  VirtualProtect(base + page, page, PAGE_READONLY, &old);
+  q0 = queries();
+  d3ds::WriteTablePointer(b, v2);
+  const uint64_t qFault = queries() - q0;
+  const DWORD after = protOf(b);
+  const bool forgotten = !(reinterpret_cast<uintptr_t>(b) >= d3ds::t_rw[0].base && reinterpret_cast<uintptr_t>(b) < d3ds::t_rw[0].end) &&
+                         !(reinterpret_cast<uintptr_t>(b) >= d3ds::t_rw[1].base && reinterpret_cast<uintptr_t>(b) < d3ds::t_rw[1].end);
+  ok = ok && *b == v2 && after == PAGE_READONLY && qFault == 1 && forgotten;
+  printf("  page made read-only under the cache: value %s, protection after %s, VirtualQuery %llu, region forgotten %d\n",
+         *b == v2 ? "written" : "NOT written", after == PAGE_READONLY ? "read-only (restored)" : "CHANGED",
+         static_cast<unsigned long long>(qFault), forgotten ? 1 : 0);
+  // A read-only region is never remembered: every write asks, lands, and leaves it read-only.
+  q0 = queries();
+  for (int i = 0; i < 3; ++i) d3ds::WriteTablePointer(b, i & 1 ? v1 : v2);
+  const uint64_t qRo = queries() - q0;
+  ok = ok && *b == v2 && protOf(b) == PAGE_READONLY && qRo == 3;
+  // Page 0 (still writable) keeps working; page 1 writable again is found again.
+  VirtualProtect(base + page, page, PAGE_READWRITE, &old);
+  d3ds::WriteTablePointer(a, v1);
+  d3ds::WriteTablePointer(b, v1);
+  ok = ok && *a == v1 && *b == v1;
+  // (Write-copy and guard regions are not remembered by construction; not exercised here: a guard page's fault is
+  // not an access violation, and the old path wrote into it the same way.)
+  // The cache off: VirtualQuery for every write, the same values.
+  d3ds::g_tableWriteCache = false;
+  q0 = queries();
+  d3ds::WriteTablePointer(a, v2);
+  d3ds::WriteTablePointer(a, v1);
+  const uint64_t qOff = queries() - q0;
+  ok = ok && *a == v1 && qOff == 2;
+  // Old and new paths over a random sequence of writes, protection flips included: the same memory afterwards.
+  {
+    uint8_t* mem[2];
+    for (auto& m : mem) m = static_cast<uint8_t*>(VirtualAlloc(nullptr, 4 * page, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+    uint32_t x = 0x9e3779b9u;
+    auto rnd = [&] { return x ^= x << 13, x ^= x >> 17, x ^= x << 5, x; };
+    for (int arm = 0; arm < 2 && mem[0] && mem[1]; ++arm) {
+      d3ds::g_tableWriteCache = arm == 1;
+      d3ds::t_rw[0] = d3ds::t_rw[1] = d3ds::RwRegion();
+      x = 0x9e3779b9u;
+      for (int i = 0; i < 4000; ++i) {
+        const uint32_t r = rnd();
+        if (r % 17 == 0) VirtualProtect(mem[arm] + (r >> 8) % 4 * page, page, (r >> 4) & 1 ? PAGE_READONLY : PAGE_READWRITE, &old);
+        void** s = reinterpret_cast<void**>(mem[arm] + ((r >> 8) % (4 * page / 8)) * 8);
+        d3ds::WriteTablePointer(s, reinterpret_cast<void*>(static_cast<uintptr_t>(rnd())));
+      }
+    }
+    bool same = mem[0] && mem[1];
+    for (size_t p = 0; same && p < 4; ++p) {
+      const DWORD p0 = protOf(mem[0] + p * page), p1 = protOf(mem[1] + p * page);
+      same = p0 == p1;
+      VirtualProtect(mem[0] + p * page, page, PAGE_READWRITE, &old);
+      VirtualProtect(mem[1] + p * page, page, PAGE_READWRITE, &old);
+    }
+    same = same && memcmp(mem[0], mem[1], 4 * page) == 0;
+    for (auto& m : mem)
+      if (m) VirtualFree(m, 0, MEM_RELEASE);
+    printf("  random writes with protection flips, old path vs cache: memory and protections %s\n", same ? "identical" : "DIFFER");
+    ok = ok && same;
+  }
+  d3ds::g_tableWriteCache = on0;
+  d3ds::t_rw[0] = d3ds::t_rw[1] = d3ds::RwRegion();
+  VirtualFree(base, 0, MEM_RELEASE);
+  Check(ok, "rt lean table write: a remembered writable region is written without VirtualQuery; a page made read-only "
+            "under it is still written through the protect path and left read-only; a read-only region is never "
+            "remembered; the cache off asks every time; random writes with protection flips leave "
+            "the same memory and protections as the old path");
+}
+
 void Run() {
   printf("-- rt lean (render-thread efficiency round): exact levers against the old code --\n");
   TestOwnScan();
   TestDrawPre();
+  TestTableWrite();
 }
 void Perf() {  // QV_RT_LEAN_PERF=1: the ownship scan (CPU only); 2: also the hardware device (a GPU bench: quiet lock)
   const char* e = getenv("QV_RT_LEAN_PERF");
