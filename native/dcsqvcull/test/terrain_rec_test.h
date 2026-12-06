@@ -43,6 +43,7 @@ struct World {
   // render sub-items and their arrays
   uint8_t rsGeo[0x60] = {}, rsBase[0x160] = {}, rsMpa[0x198] = {};
   uint8_t stream[0x10] = {}, streamObj[0x10] = {}, bufObj[0x10] = {};
+  uint8_t vbObj[0x160] = {};  // the stream's buffer object: +0x130 the ID3D11Buffer, +0x150 the stride
   void* bufArr[1] = {bufObj};
   float floats[4] = {1, 2, 3, 4};
   float vec4[4][4] = {};
@@ -77,6 +78,8 @@ struct World {
     Put(ssGeo + 0x58, geoRecs.data() + 0x98);
     Put(stream, streamObj);
     Put(stream + 8, int64_t{0});
+    Put(streamObj + 8, static_cast<uint8_t*>(vbObj));
+    Put(vbObj + 0x150, uint32_t{8});
     Put(rsGeo + 0x08, stream);
     Put(rsGeo + 0x10, stream + 0x10);
     Put(rsGeo + 0x20, bufArr);
@@ -146,8 +149,28 @@ void GuardTests() {
           [&] { World::Put(w.rsMpa + 0x190, static_cast<void*>(w.mpaBuf)); });
   uint8_t obj2[0x10] = {};
   changes("a geometry buffer object", [&] { w.bufArr[0] = obj2; }, [&] { w.bufArr[0] = w.bufObj; });
-  changes("the vertex stream object's buffer", [&] { World::Put(w.streamObj + 8, uint64_t{77}); },
-          [&] { World::Put(w.streamObj + 8, uint64_t{0}); });
+  changes("the D3D vertex buffer behind the stream's buffer object (+0x130)",
+          [&] { World::Put(w.vbObj + 0x130, reinterpret_cast<void*>(0x1234)); },
+          [&] { World::Put(w.vbObj + 0x130, static_cast<void*>(nullptr)); });
+  changes("the stride of the stream's buffer object (+0x150)", [&] { World::Put(w.vbObj + 0x150, uint32_t{12}); },
+          [&] { World::Put(w.vbObj + 0x150, uint32_t{8}); });
+  {  // the index buffer object behind [renderItem] and its D3D buffer (+0x28) / format (+0x3c)
+    static uint8_t ibObj[0x40];
+    memset(ibObj, 0, sizeof(ibObj));
+    World::Put(w.geomPtr, static_cast<uint8_t*>(ibObj));
+    Guard base;
+    ItemGuard(e, w.mat, w.item, 0, 0, base);
+    World::Put(ibObj + 0x28, reinterpret_cast<void*>(0x5678));
+    Guard g2;
+    ItemGuard(e, w.mat, w.item, 0, 0, g2);
+    World::Put(ibObj + 0x28, static_cast<void*>(nullptr));
+    World::Put(ibObj + 0x3c, uint32_t{4});
+    Guard g3;
+    ItemGuard(e, w.mat, w.item, 0, 0, g3);
+    World::Put(w.geomPtr, static_cast<void*>(nullptr));
+    Check(base.why == kGOk && g2.hash != base.hash && g3.hash != base.hash,
+          "terrain rec: guard changes with the index buffer object's D3D buffer and format");
+  }
   changes("an item field the material reads (+0x24)", [&] { World::Put(w.item + 0x24, uint32_t{12}); },
           [&] { World::Put(w.item + 0x24, uint32_t{11}); });
   {
@@ -321,6 +344,7 @@ struct Rig {
   ID3D11PixelShader* ps = nullptr;
   ID3D11InputLayout* il = nullptr;
   ID3D11Buffer* vb = nullptr;
+  ID3D11Buffer* vb2 = nullptr;  // another geometry (the same buffer object given another D3D buffer)
   ID3D11Buffer* ib = nullptr;
   ID3D11Buffer* cbuf = nullptr;  // the FX constant buffer's D3D buffer
   bool ok = false;
@@ -337,6 +361,7 @@ World* g_worlds = nullptr;
 uint8_t g_ctxObj[0x380];
 std::vector<int> g_orderIdx;
 uint64_t g_applies = 0, g_draws = 0, g_texCalls = 0;
+int g_cur = 0;  // the item being drawn (FakeDraw takes its vertex buffer from the item's buffer object)
 // the effect: a timer at +0x140, numeric variables (os, col) in the FX CB, a texture variable
 uint8_t g_eff[0x150];
 FakeVar g_varOs, g_varCol, g_varTex;
@@ -417,6 +442,9 @@ bool Create() {
   D3D11_SUBRESOURCE_DATA sd = {};
   bd.ByteWidth = sizeof(verts), bd.BindFlags = D3D11_BIND_VERTEX_BUFFER, sd.pSysMem = verts;
   g.dev->CreateBuffer(&bd, &sd, &g.vb);
+  const float verts2[6] = {0, 0.2f, 1, 0.8f, 0.1f, 1};
+  sd.pSysMem = verts2;
+  g.dev->CreateBuffer(&bd, &sd, &g.vb2);
   bd.ByteWidth = sizeof(idx), bd.BindFlags = D3D11_BIND_INDEX_BUFFER, sd.pSysMem = idx;
   g.dev->CreateBuffer(&bd, &sd, &g.ib);
   bd.ByteWidth = 32, bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
@@ -426,7 +454,7 @@ bool Create() {
 }
 void Destroy() {
   for (IUnknown* u : std::initializer_list<IUnknown*>{g.rtv[0], g.rtv[1], g.rt[0], g.rt[1], g.staging, g.vs, g.ps,
-                                                      g.il, g.vb, g.ib, g.cbuf})
+                                                      g.il, g.vb, g.vb2, g.ib, g.cbuf})
     if (u) u->Release();
   if (g.ctx) g.ctx->ClearState(), g.ctx->Release();
   if (g.dev) g.dev->Release();
@@ -458,8 +486,9 @@ uint64_t __fastcall FakeApply(uint8_t*, uint64_t, void*, uint64_t) {
 // DCS's draw (slot 35), reduced: IA then DrawIndexed(prim 4: 3 * count, 3 * start).
 uint64_t __fastcall FakeDraw(void*, uint64_t, uint64_t, uint64_t prim, uint64_t start, uint64_t count, uint64_t, uint64_t) {
   UINT stride = 8, off = 0;
+  ID3D11Buffer* vb = *reinterpret_cast<ID3D11Buffer**>(g_worlds[g_cur].vbObj + 0x130);
   g.ctx->IASetInputLayout(g.il);
-  g.ctx->IASetVertexBuffers(0, 1, &g.vb, &stride, &off);
+  g.ctx->IASetVertexBuffers(0, 1, &vb, &stride, &off);
   g.ctx->IASetIndexBuffer(g.ib, DXGI_FORMAT_R16_UINT, 0);
   g.ctx->IASetPrimitiveTopology(static_cast<D3D11_PRIMITIVE_TOPOLOGY>(prim));
   g.ctx->DrawIndexed(static_cast<UINT>(count) * 3, static_cast<UINT>(start) * 3, 0);
@@ -471,6 +500,7 @@ uint64_t __fastcall FakeDraw(void*, uint64_t, uint64_t, uint64_t prim, uint64_t 
 void __fastcall FakeMat(void*, void* item, void*, void*) {
   int i = 0;
   while (i < kItems && g_worlds[i].item != item) ++i;
+  g_cur = i;
   float v[8] = {-0.95f + 0.12f * i, -0.6f + 0.07f * i, 0.5f, 0.9f, static_cast<float>(i) / kItems,
                 g_worlds[i].floats[1] / 10.0f, 0.5f, 1.0f};
   uint8_t* sh = g_worlds[i].shader;  // through the shader's vtable, as DCS's binders do
@@ -538,6 +568,7 @@ void ReplayBenchTests() {
   for (int i = 0; i < kItems; ++i) {
     g_tex[i] = FakeTex{g_texVt, i};
     World::Put(worlds[i].shader, static_cast<void*>(&g_shVt[1]));
+    World::Put(worlds[i].vbObj + 0x130, static_cast<void*>(g.vb));
     worlds[i].Bind(8, g_varOs), worlds[i].Bind(9, g_varCol), worlds[i].Bind(10, g_varTex);
   }
   // pass blocks: VS and PS with one CB dependency (slot 0) on the FX CB
@@ -728,6 +759,80 @@ void ReplayBenchTests() {
     const std::vector<uint8_t> f5 = Frame(frame, renderable, 0, true);
     Check(f5 == refW && g_draws == d5 && g_r.segExec >= 1,
           "terrain rec replay: with observe off the segments still replace the call; = stock");
+    // (a) every stage has a shader block; an unused stage's block has no shader: not a refusal. A real GS refuses.
+    {
+      static uint8_t nullBlk[0x80], gsBlk[0x80];
+      static int gsObj;
+      memset(nullBlk, 0, sizeof(nullBlk)), memset(gsBlk, 0, sizeof(gsBlk));
+      void* go = &gsObj;
+      memcpy(gsBlk + 0x18, &go, 8);
+      uint8_t* nb = nullBlk;
+      uint8_t* gb = gsBlk;
+      for (uint32_t off : {0xd0u, 0xe8u, 0xe0u, 0xd8u}) memcpy(g_passBlk + off, &nb, 8);
+      std::vector<Fix> fx;
+      const int a = Fixes(g_passBlk, fx);
+      const size_t na = fx.size();
+      memcpy(g_passBlk + 0xd0, &gb, 8);
+      t_stageHit = -1;
+      const int b = Fixes(g_passBlk, fx);
+      const int hit = t_stageHit;
+      memcpy(g_passBlk + 0xd0, &nb, 8);
+      Check(a == kPkOk && na == 2 && b == kPkStages && hit == 0,
+            "terrain rec replay: null stage blocks are not a refusal; a pass with a real GS is refused (stage GS)");
+      g_items.clear();
+      g_planCur.clear(), g_planNext.clear();
+      Frame(frame, renderable, 0, true);  // probed with the null blocks bound
+      WaitWorkerIdle(5000);
+      g_r = ReplayCounters{};
+      const std::vector<uint8_t> fnull2 = Frame(frame, renderable, 0, true);
+      Check(fnull2 == refW && g_r.segExec >= 1 && g_r.pkWhy[kPkStages] == 0,
+            "terrain rec replay: passes with null GS/HS/DS/CS blocks are replayed (= stock)");
+      for (uint32_t off : {0xd0u, 0xe8u, 0xe0u, 0xd8u}) memset(g_passBlk + off, 0, 8);
+    }
+    // (b) a refusal backs off: no guard and no probe for the item until the back-off ends, then one retry
+    {
+      g_items.clear();
+      g_refused.clear();
+      g_planCur.clear(), g_planNext.clear();
+      uint32_t flags = 1;  // DCS's renderer skips the draw call: every packet refused
+      memcpy(g_renderer.data() + 0x2120, &flags, 4);
+      g_r = ReplayCounters{};
+      const uint64_t g0 = g_c.itemCalls;
+      Frame(frame, renderable, 0, true);  // probed, refused
+      const uint64_t refusedProbes = g_r.pkWhy[kPkRendererFlags];
+      flags = 0;
+      memcpy(g_renderer.data() + 0x2120, &flags, 4);
+      g_r = ReplayCounters{};
+      g_cooled = 0;
+      for (int i = 0; i < 7; ++i) Frame(frame, renderable, 0, true);  // within the back-off (8 frames)
+      const uint64_t cooled = g_cooled, probesInBackoff = g_r.pkWhy[kPkOk] + g_r.pkWhy[kPkRendererFlags];
+      g_r = ReplayCounters{};
+      Frame(frame, renderable, 0, true);  // the back-off ended: probed again, now fine
+      const uint64_t retried = g_r.pkWhy[kPkOk];
+      Frame(frame, renderable, 0, true);
+      WaitWorkerIdle(5000);
+      g_r = ReplayCounters{};
+      const std::vector<uint8_t> fb = Frame(frame, renderable, 0, true);
+      Check(refusedProbes == g_orderIdx.size() && cooled == 7 * g_orderIdx.size() && probesInBackoff == 0 &&
+                retried == g_orderIdx.size() && fb == refW && g_r.segExec >= 1 && g_c.itemCalls > g0,
+            "terrain rec replay: refused items are drawn stock with no guard and no probe through their back-off, "
+            "retried once after it, then replayed");
+    }
+    // (c) the IA case seen live: an item's buffer object gets another D3D vertex buffer between two frames
+    {
+      Frame(frame, renderable, 0, true);
+      WaitWorkerIdle(5000);
+      World& w = worlds[g_orderIdx.back()];
+      World::Put(w.vbObj + 0x130, static_cast<void*>(g.vb2));
+      g_r = ReplayCounters{};
+      const std::vector<uint8_t> fia = Frame(frame, renderable, 0, true);
+      const uint64_t reprobed = g_r.pkWhy[kPkOk];
+      const std::vector<uint8_t> refIa = Frame(frame, renderable, 0, false);
+      Check(fia == refIa && fia != refW && reprobed == 1,
+            "terrain rec replay: a buffer object given another D3D vertex buffer changes the guard: the item is "
+            "drawn stock and re-probed, the frame = stock (stale geometry never replayed)");
+      World::Put(w.vbObj + 0x130, static_cast<void*>(g.vb));
+    }
     g_observe = true;
     StopWorker();
     g_planCur.clear(), g_planNext.clear();

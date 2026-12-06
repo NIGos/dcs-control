@@ -200,7 +200,12 @@ int GuardGeoRaw(uint8_t* ss, uint8_t* rs, H& h) {
   for (auto* p = b; p < en; p += 0x10) {
     auto* obj = *reinterpret_cast<uint8_t**>(p);
     h.P(obj), h.U(*reinterpret_cast<uint64_t*>(p + 8));
-    if (obj) h.U(*reinterpret_cast<uint64_t*>(obj + 8));
+    if (!obj) continue;
+    auto* buf = *reinterpret_cast<uint8_t**>(obj + 8);  // the buffer object DX11Shader slot 37 gets
+    h.P(buf);
+    // what setVertexBuffers makes of it [V 0x1ad10]: the ID3D11Buffer at +0x130, the stride at +0x150. DCS can give
+    // the same object another D3D buffer (live 2026-12-06, F-14B cascade 0: IA changed under an unchanged guard).
+    if (buf) h.P(*reinterpret_cast<void**>(buf + 0x130)), h.U(*reinterpret_cast<uint32_t*>(buf + 0x150));
   }
   // buffer and stream arrays: the record vectors of the shader sub-item give their lengths
   for (uint32_t vec : {0x50u, 0x68u}) {
@@ -286,7 +291,13 @@ int ItemGuardRaw(const Env& e, uint8_t* mat, uint8_t* item, int view, int passId
   }
   auto* impl = *reinterpret_cast<uint8_t**>(mat + 0x188);
   h.P(impl);
-  h.P(*reinterpret_cast<void**>(rItem));  // [renderItem] (patches: the geometry the renderer gets)
+  auto* geo = *reinterpret_cast<uint8_t**>(rItem);  // [renderItem]: its [0] is the index buffer object
+  h.P(geo);
+  if (geo) {  // RenderAPI vt[33] puts it in shader+0x1a0; the draw binds [ib+0x28], R16 if [ib+0x3c] == 4 [V 0x1a9c0]
+    auto* ib = *reinterpret_cast<uint8_t**>(geo);
+    h.P(ib);
+    if (ib) h.P(*reinterpret_cast<void**>(ib + 0x28)), h.U(*reinterpret_cast<uint32_t*>(ib + 0x3c));
+  }
   const int r = GuardBindersRaw(e, impl, rItem, h, g);
   g.hash = h.v;
   return r;
@@ -329,6 +340,24 @@ struct KeyHash {
     return static_cast<size_t>(h.v);
   }
 };
+// Refused items (no guard, or no usable packet): drawn stock without a guard or a probe until `until`; the back-off
+// doubles while the same guard keeps being refused (8 .. 256 frames). Live 2026-12-06: a refusal re-probed every
+// frame cost +2.6 ms RT with nothing replayed.
+struct Refusal {
+  uint64_t guard = 0;
+  uint64_t until = 0;
+  uint32_t backoff = 0;
+};
+std::unordered_map<Key, Refusal, KeyHash> g_refused;
+constexpr uint32_t kBackoffMin = 8, kBackoffMax = 256;
+uint64_t g_cooled = 0;  // item calls drawn stock straight away (refused item in its back-off; render thread)
+void Refuse(const Key& k, uint64_t guard, uint64_t frame) {
+  Refusal& r = g_refused[k];
+  r.backoff = (r.backoff && r.guard == guard) ? (std::min)(r.backoff * 2, kBackoffMax) : kBackoffMin;
+  r.guard = guard;
+  r.until = frame + r.backoff;
+}
+
 struct Rec {
   uint64_t guard = 0;
   State st;
@@ -512,6 +541,15 @@ void MatCommon(MatFn orig, void* mat, void* item, void* ctx, void* renderable) {
   if (t_depth <= 0 || !OnRt()) return orig(mat, item, ctx, renderable);
   g_c.itemCalls++;
   const bool observe = g_observe.load(std::memory_order_relaxed);
+  if (!observe && g_replay.load(std::memory_order_relaxed) && !t_stockOnly) {  // a refused item in its back-off
+    auto rf = g_refused.find(Key{mat, item, t_shading, t_view, -1});
+    if (rf != g_refused.end() && g_frame < rf->second.until) {
+      NoteCall(mat, item);
+      Flush();
+      g_cooled++;
+      return orig(mat, item, ctx, renderable);
+    }
+  }
   // sequence against the previous frame and the renderable's list (observe only)
   std::vector<void*>& seq = observe ? g_seqNow[{t_shading, t_view}] : t_noSeq;
   if (!seq.empty()) {
@@ -550,6 +588,7 @@ void MatCommon(MatFn orig, void* mat, void* item, void* ctx, void* renderable) {
   if (replay) NoteCall(mat, item);  // every call, guarded or not: the next frame's segments must not span a stock item
   if (replay && why == kGOk && TrySkip(orig, mat, item, ctx, renderable, g.hash)) return;  // drawn from a list later
   if (replay) Flush();  // the skipped items before this stock draw
+  if (replay && why != kGOk) Refuse(Key{mat, item, t_shading, t_view, -1}, 0, g_frame);  // not guardable: back off
   void* sMat = t_mat;
   void* sItem = t_item;
   const bool sIn = t_inItem, sOk = t_guardOk, sHave = t_haveSt;
@@ -760,6 +799,7 @@ const char* const kPkWhyName[kPkWhys] = {"ok", "GS/HS/DS bound", "tbuffer", "sta
 struct ReplayCounters {
   uint64_t skipped = 0, flushes = 0, flushedItems = 0, lateStock = 0, lateStockItems = 0, recordFail = 0;
   uint64_t restoreFault = 0, segExec = 0, inlineRuns = 0, notReady = 0, segQueued = 0;
+  uint64_t stageRefuse[4] = {};  // packets refused per stage with a real shader: GS, HS, DS, CS
   uint64_t pkWhy[kPkWhys] = {};
   uint64_t lenHist[4] = {};  // run lengths 1, 2-7, 8-31, 32+
 };
@@ -767,10 +807,20 @@ ReplayCounters g_r;
 
 // The FX CBs the pass binds to VS and PS, as (stage, slot, bytes) for the FX-managed ones. False: tbuffers or other
 // stages (not carried by a packet).
+thread_local int t_stageHit = -1;  // the stage that refused the last packet (0 GS, 1 HS, 2 DS, 3 CS)
 int FixesRaw(uint8_t* pass, std::vector<Fix>& out) {
   out.clear();
-  for (int s : {1, 2, 3, 5})  // GS, HS, DS, CS blocks (fxapply order VS, GS, HS, DS, PS, CS)
-    if (*reinterpret_cast<uint8_t**>(pass + fxapply::kStageOff[s])) return kPkStages;
+  // GS, HS, DS, CS (fxapply order VS, GS, HS, DS, PS, CS). A pass points every stage at a shader block; an unused
+  // stage's block is a null block (its shader object +0x18 is null): only a real shader refuses the packet (live
+  // 2026-12-06: the block pointer alone refused every terrain shadow draw).
+  for (int k = 0; k < 4; ++k) {
+    const int st = (k == 3) ? 5 : k + 1;
+    auto* blk = *reinterpret_cast<uint8_t**>(pass + fxapply::kStageOff[st]);
+    if (blk && *reinterpret_cast<void**>(blk + 0x18)) {
+      t_stageHit = k;
+      return kPkStages;
+    }
+  }
   const int stages[2] = {0, 4};
   for (int k = 0; k < 2; ++k) {
     auto* blk = *reinterpret_cast<uint8_t**>(pass + fxapply::kStageOff[stages[k]]);
@@ -814,7 +864,9 @@ void ProbeApply(uint8_t* pass) {
   if (!t_pk) return;
   if (t_applyPending && t_pkWhy == kPkOk) t_pkWhy = kPkNoDraw;  // the previous Apply had no draw
   t_applyPending = true;
+  t_stageHit = -1;
   t_fixWhy = Fixes(pass, t_fix);
+  if (t_fixWhy == kPkStages && t_stageHit >= 0) g_r.stageRefuse[t_stageHit]++;
   if (t_fixWhy != kPkOk && t_pkWhy == kPkOk) t_pkWhy = t_fixWhy;
 }
 
@@ -1445,6 +1497,11 @@ void EndProbe(void* mat, void* item, uint64_t guard) {
   if (!PvSnapshot(*r) && t_pkWhy == kPkOk) t_pkWhy = kPkFxVar;
   r->ok = t_pkWhy == kPkOk && !r->pk.empty();
   g_r.pkWhy[r->ok ? kPkOk : (t_pkWhy == kPkOk ? kPkNoDraw : t_pkWhy)]++;
+  const Key key{mat, item, t_shading, t_view, -1};
+  if (r->ok)
+    g_refused.erase(key);
+  else
+    Refuse(key, guard, g_frame);
   g_items[Key{mat, item, t_shading, t_view, -1}] = std::move(r);
   t_pk->clear();
   t_pk = nullptr;
@@ -1712,11 +1769,14 @@ void Report(double sec) {
       snprintf(b, sizeof(b), "%s%s %llu", w ? ", " : "", kPkWhyName[w], static_cast<unsigned long long>(r.pkWhy[w]));
       pk += b;
     }
-    Log("terrain rec replay block=%d: segments queued/f %.1f (recorded %llu, failed %llu), executed/f %.1f, not ready %llu, "
+    Log("terrain rec replay block=%d: refused items drawn stock in back-off/f %.1f, packets refused by a real GS %llu, "
+        "HS %llu, DS %llu, CS %llu; segments queued/f %.1f (recorded %llu, failed %llu), executed/f %.1f, not ready %llu, "
         "inline runs/f %.1f; skipped items/f %.1f, flushes/f %.1f (runs 1: %llu, 2-7: %llu, 8-31: %llu, 32+: %llu), "
         "drawn stock late %llu items in %llu flushes, list failures %llu, effect restore faults %llu, texture requests "
         "replayed %llu; probes: %s",
-        g_block, r.segQueued / f, static_cast<unsigned long long>(g_w.recorded.load()),
+        g_block, g_cooled / f, static_cast<unsigned long long>(r.stageRefuse[0]),
+        static_cast<unsigned long long>(r.stageRefuse[1]), static_cast<unsigned long long>(r.stageRefuse[2]),
+        static_cast<unsigned long long>(r.stageRefuse[3]), r.segQueued / f, static_cast<unsigned long long>(g_w.recorded.load()),
         static_cast<unsigned long long>(g_w.failed.load()), r.segExec / f, static_cast<unsigned long long>(r.notReady),
         r.inlineRuns / f, r.skipped / f, r.flushes / f, static_cast<unsigned long long>(r.lenHist[0]),
         static_cast<unsigned long long>(r.lenHist[1]), static_cast<unsigned long long>(r.lenHist[2]),
@@ -1744,6 +1804,7 @@ void ResetWindow() {
   g_c = Counters{};
   g_r = ReplayCounters{};
   g_v = VerifyCounters{};
+  g_cooled = 0;
   g_gapNotes.clear();
   g_tWin = GetTickCount64();
 }
@@ -1766,6 +1827,7 @@ void Tick(const Keys& k) {
       g_recs.clear();
       StopWorker();
       g_planCur.clear(), g_planNext.clear();
+      g_refused.clear();
       g_items.clear();  // packets released (their D3D references)
       ReleaseInline();
       g_seqNow.clear(), g_seqPrev.clear(), g_succPrev.clear();
@@ -1810,6 +1872,7 @@ void Shutdown() {
   UnhookAll();
   StopWorker();
   g_planCur.clear(), g_planNext.clear();
+  g_refused.clear();
   g_items.clear();
   ReleaseInline();
   g_replay = false;
