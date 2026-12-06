@@ -380,7 +380,7 @@ bool g_extraCallFirst = false;     // another terrain call (other target) earlie
 int g_inCallTarget = -1;           // the pass binds this target inside the call (after the call's identity)
 ID3D11Buffer* g_viewCb[2] = {};  // the pass's VS b7 (DCS keeps two cPerView buffers); none bound when null
 int g_viewSel = 0;
-ID3D11ShaderResourceView* g_passSrv = nullptr;  // the pass's PS t5 (the items' shaders do not read it)
+ID3D11ShaderResourceView* g_passSrv = nullptr;  // the pass's PS t100 (DCS binds pass globals up to t123)
 int g_cur = 0;  // the item being drawn (FakeDraw takes its vertex buffer from the item's buffer object)
 // the effect: a timer at +0x140, numeric variables (os, col) in the FX CB, a texture variable
 uint8_t g_eff[0x150];
@@ -573,7 +573,7 @@ std::vector<uint8_t> Frame(std::atomic<uint64_t>& frame, uint8_t* renderable, in
   g.ctx->RSSetViewports(1, &vp);
   ID3D11Buffer* view = g_viewCb[g_viewSel];
   g.ctx->VSSetConstantBuffers(7, 1, &view);  // the pass's binding, before the terrain call
-  g.ctx->PSSetShaderResources(5, 1, &g_passSrv);
+  g.ctx->PSSetShaderResources(100, 1, &g_passSrv);
   TerrHook(renderable, 20, nullptr, 0);
   frame++;
   return Read(target);
@@ -1130,7 +1130,8 @@ void ReplayBenchTests() {
       cbA->Release(), cbB->Release(), cbBig->Release(), ours->Release();
       memset(g_passCbMiss, 0, sizeof(g_passCbMiss));
     }
-    // audit T1: a shader resource bound by the pass (PS t5) and another one bound after the probe: DCS draws
+    // audit T1: a shader resource bound by the pass (PS t100; live 2026-12-06 every packet was refused for an SRV past
+    // slot 31) and another one bound after the probe: DCS draws
     {
       ID3D11Texture2D* tx[2] = {};
       ID3D11ShaderResourceView* sv[2] = {};
@@ -1154,12 +1155,14 @@ void ReplayBenchTests() {
       const std::vector<uint8_t> fs = Frame(frame, renderable, 0, true);
       const uint64_t miss = g_r.preWhy[kPrePassView], drawn = g_draws - d0;
       g_passSrv = nullptr;
-      g.ctx->PSSetShaderResources(5, 1, &g_passSrv);
+      g.ctx->PSSetShaderResources(100, 1, &g_passSrv);
       for (int i = 0; i < 2; ++i) sv[i]->Release(), tx[i]->Release();
       g_items.clear(), g_refused.clear(), g_planCur.clear(), g_planNext.clear();
       Check(skSame == g_orderIdx.size() && missSame == 0 && miss >= 1 && drawn == g_orderIdx.size() && fs == refW,
-            "terrain rec replay: a pass-bound SRV unchanged: replayed; another view bound since the probe: the flush "
-            "check fails, DCS draws (audit T1)");
+            "terrain rec replay: a pass-bound SRV at t100 unchanged: replayed; another view bound since the probe: the "
+            "flush check fails, DCS draws (audit T1)");
+      Check(g_wrCached > 0 && g_wrMeasured > 0,
+            "terrain rec probe: a setter's written ranges are measured once per key and reused at later probes");
     }
     // end to end: the vertex shader reads the pass's VS b7; DCS binds its other cPerView buffer after the probe
     {

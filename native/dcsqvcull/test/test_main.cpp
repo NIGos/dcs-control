@@ -2,6 +2,7 @@
 #include "../src/main.cpp"
 #include "audio_fake_core.h"  // binaural audio: the stand-in core's controls (global scope: defined in audio_fake_core.cpp)
 
+#include <bitset>
 #include <cassert>
 #include <d3dcompiler.h>
 #include <d3d11shader.h>

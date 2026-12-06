@@ -25,6 +25,7 @@
 #include <cstdio>
 #include <cstring>
 #include <deque>
+#include <bitset>
 #include <map>
 #include <set>
 #include <mutex>
