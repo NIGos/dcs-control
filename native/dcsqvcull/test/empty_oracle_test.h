@@ -619,6 +619,80 @@ void LiveTests(Dev& D, ID3D11ComputeShader* cs) {
         "the proven empty draws as the oracle on the same inputs, every count = the kernel's records of its bucket");
   Check(soakBad == 0 && stagingAfterFirst > 0 && eolive::g_staging == stagingAfterFirst,
         "empty oracle live: repeated captures reuse their staging copies (no growth) and every one is complete and equal");
+  // DCS-like frames (flight 20261206-0258 replay): 9 chains per frame, each with many binds (the Parse object bound
+  // again and again, an unrelated object bound in between), the dispatch reported with a STALE object pointer (the
+  // CSSetShader hook missed the bind), the chain's addsubobjects, then the pass draws; the capture target rotates by
+  // itself (no reset of the sample counter). Every frame must give one complete capture.
+  {
+    std::vector<uint8_t> otherCode;
+    ID3D11ComputeShader* otherCs = nullptr;
+    if (chainfast::Compile("RWBuffer<uint> o : register(u7); [numthreads(1,1,1)] void main() { o[0] = 1; }", "qv_eo_other", otherCode, &err))
+      D.d->CreateComputeShader(otherCode.data(), otherCode.size(), nullptr, &otherCs);
+    eolive::g_samples = 0;
+    uint64_t caps = 0, bad = 0, starts0 = eolive::c_starts.load(), stale0 = eolive::c_stale.load();
+    const int frames = 18;
+    for (int fr = 0; fr < frames; ++fr) {
+      const uint64_t f = 20000 + static_cast<uint64_t>(fr) * 3;
+      {
+        std::lock_guard<std::mutex> lock(eolive::g_aggMu);
+        eolive::g_agg = eolive::Agg{};
+      }
+      eolive::FrameStep(D.c, f);
+      for (int ch = 0; ch < 9; ++ch) {
+        const UINT zero4[4] = {0, 0, 0, 0};
+        D.c->ClearUnorderedAccessViewUint(uav[0], zero4);
+        for (int b = 0; b < 6; ++b) {  // DCS binds a lot between dispatches
+          if (otherCs) eolive::ObsOnSet(D.c, otherCs);
+          eolive::ObsOnSet(D.c, cs);
+        }
+        D.c->CSSetShader(cs, nullptr, 0);
+        D.c->CSSetShaderResources(0, 10, srv);
+        D.c->CSSetUnorderedAccessViews(0, 7, uav, nullptr);
+        D.c->CSSetConstantBuffers(0, 12, cbs);
+        eolive::ObsDispatch(D.c, asubCs, (UINT)s.list.size(), 1, 1);  // stale pointer: the asub object
+        D.c->Dispatch((UINT)s.list.size(), 1, 1);
+        if (asubCs) {
+          D.c->CSSetShader(asubCs, nullptr, 0);
+          D.c->CSSetShaderResources(0, 5, asrv);
+          D.c->CSSetUnorderedAccessViews(0, 4, auav, nullptr);
+          eolive::ObsOnSet(D.c, asubCs);
+          eolive::ObsDispatch(D.c, cs, 1, 1, 1);  // stale pointer: the Parse object
+          D.c->Dispatch(1, 1, 1);
+        }
+        for (UINT j = 0; j < nDraws; ++j) eolive::OnDraw(D.c, D.d, argBuf, j * 32, rtm::kPGBuffer, 1000);
+      }
+      eolive::FrameStep(D.c, f + 1);
+      for (int i = 0; i < 400; ++i) {
+        {
+          std::lock_guard<std::mutex> lock(eolive::g_jobMu);
+          if (!eolive::g_jobs.empty()) break;
+        }
+        Sleep(2);
+        eolive::FrameStep(D.c, f + 1);
+      }
+      eolive::WorkerRun(1e9);
+      eolive::Agg a;
+      {
+        std::lock_guard<std::mutex> lock(eolive::g_aggMu);
+        a = eolive::g_agg;
+      }
+      const eolive::PassAgg& p = a.p[rtm::kPGBuffer];
+      caps += a.jobs;
+      if (!(a.jobs == 1 && a.incomplete == 0 && a.unidentified == 0 && p.proven == wantProven && p.falseEmpty == 0 &&
+            a.countBad == 0))
+        ++bad;
+      eolive::FrameStep(D.c, f + 2);
+    }
+    printf("  empty oracle live replay: %d DCS-like frames (9 chains, 13 binds per chain, stale object pointers): %llu "
+           "captures, %llu bad, %llu capture starts, %llu stale pointers seen\n",
+           frames, (unsigned long long)caps, (unsigned long long)bad,
+           (unsigned long long)(eolive::c_starts.load() - starts0), (unsigned long long)(eolive::c_stale.load() - stale0));
+    Check(caps == static_cast<uint64_t>(frames) && bad == 0 && eolive::g_kind[cs] == eolive::kParseBlocks &&
+              (!asubCs || eolive::g_kind[asubCs] == eolive::kAsub),
+          "empty oracle live: DCS-like frames (many binds, stale object pointers, rotating target): one complete, correct "
+          "capture per frame; both objects keep their right kind");
+    if (otherCs) otherCs->Release();
+  }
   eolive::g_on = false;
   eolive::ReleaseAll();
   ID3D11UnorderedAccessView* nu[7] = {};

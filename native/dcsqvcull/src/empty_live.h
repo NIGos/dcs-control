@@ -76,6 +76,7 @@ ID3D11UnorderedAccessView* g_mainUav = nullptr;  // DCS's u1 of the captured cha
 ID3D11Buffer* g_sumsBuf = nullptr;               // DCS's u0 of the captured chain (AddRef'd until copied)
 std::unordered_map<ID3D11ComputeShader*, uint8_t> g_kind;
 std::atomic<uint64_t> c_caps{0}, c_lost{0}, c_copyFail{0}, c_argsOverflow{0}, c_budget{0}, c_binds{0}, c_seen{0};
+std::atomic<uint64_t> c_stale{0}, c_chains{0}, c_starts{0}, c_noDraws{0};
 // staging bytes held by all captures (render thread); the budget caps it
 uint64_t g_staging = 0;
 constexpr uint64_t kStagingBudget = 768ull << 20;
@@ -150,8 +151,16 @@ uint8_t Classify(Ctx* c) {
 }
 
 // shader_fast.h observer: before every dispatch of DCS's immediate context that goes through the hook.
-void ObsDispatch(Ctx* c, ID3D11ComputeShader* cs, UINT x, UINT y, UINT z) {
-  if (!On() || !cs) return;
+void ObsDispatch(Ctx* c, ID3D11ComputeShader* hinted, UINT x, UINT y, UINT z) {
+  if (!On()) return;
+  // the object actually bound: chain_fast.h's CSSetShader hook can miss binds (d3d11's table toggles), so its pointer
+  // may be stale; classifying a stale pointer with another kernel's bindings latched Parse objects as "other" for the
+  // session (flight 20261206-0258: only addsubobjects seen, no chain ever started)
+  ID3D11ComputeShader* cs = nullptr;
+  c->CSGetShader(&cs, nullptr, nullptr);
+  if (cs) cs->Release();  // the pointer is a key only
+  if (cs != hinted) c_stale.fetch_add(1, std::memory_order_relaxed);
+  if (!cs) return;
   auto it = g_kind.find(cs);
   uint8_t k;
   if (it == g_kind.end()) {
@@ -163,14 +172,17 @@ void ObsDispatch(Ctx* c, ID3D11ComputeShader* cs, UINT x, UINT y, UINT z) {
   const bool parseFamily = k == kParseBlocks || k == kParseFlat;
   if (parseFamily && g_drawSince) {  // a new chain
     g_drawSince = false;
+    c_chains.fetch_add(1, std::memory_order_relaxed);
     if (g_cur >= 0 && g_cap[g_cur].state == 1) {  // the captured chain ends
       Cap& e = g_cap[g_cur];
+      if (e.draws.empty()) c_noDraws.fetch_add(1, std::memory_order_relaxed);
       e.state = e.draws.empty() ? 0 : 2;
       e.waits = 0;
       g_cur = -1;
     }
     const int ix = g_chainInFrame++;
     if (ix == g_target) {
+      c_starts.fetch_add(1, std::memory_order_relaxed);
       for (int i = 0; i < kRing; ++i)
         if (g_cap[i].state == 0) {
           g_cur = i;
@@ -327,6 +339,7 @@ void FrameStep(Ctx* c, uint64_t frame) {
     }
     if (g_cur >= 0 && g_cap[g_cur].state == 1) {  // a frame boundary ends the capture
       Cap& e = g_cap[g_cur];
+      if (e.draws.empty()) c_noDraws.fetch_add(1, std::memory_order_relaxed);
       e.state = e.draws.empty() ? 0 : 2;
       e.waits = 0;
       g_cur = -1;
@@ -447,8 +460,9 @@ void Evaluate(Cap& e, double tscHz) {
   // chain after its first dispatch was seen as a dispatch: binds = producers - 1 (a missed dispatch would merge its records into another producer's range)
   bool hasAsub = false;
   for (size_t i = 0; i < e.n; ++i) hasAsub |= e.prods[i].kind == kAsub;
-  if (snap.empty() || snap[0] != 0 || e.prods[0].kind != kParseBlocks || !e.sumsFinal.p || !hasAsub ||
-      e.binds + 1 != static_cast<int>(e.n)) {
+  (void)hasAsub;  // no gate: a producer missed by the hook merges its records into a captured range, which then fails
+                  // the identification by output (the whole capture proves nothing) or shows as a classified false empty
+  if (snap.empty() || snap[0] != 0 || e.prods[0].kind != kParseBlocks || !e.sumsFinal.p) {
     std::lock_guard<std::mutex> lock(g_aggMu);
     ++g_agg.incomplete;
     return;
@@ -569,7 +583,7 @@ std::string Line(double sec, int block, const char* const* passName) {
   snprintf(b, sizeof(b),
            "empty oracle %.1f s block=%d every=%d: captures=%llu incomplete=%llu lost=%llu copyFail=%llu argsOverflow=%llu parses=%llu "
            "(simple %llu packed %llu unidentified %llu) flat=%llu noSub=%llu countCheck ok=%llu bad=%llu badBucket=%llu "
-           "falseEmpty flat=%llu child=%llu other=%llu staging_mb=%.0f budgetSkips=%llu producerBinds=%llu seen=%llu",
+           "falseEmpty flat=%llu child=%llu other=%llu staging_mb=%.0f budgetSkips=%llu producerBinds=%llu seen=%llu stale=%llu chains=%llu starts=%llu noDraws=%llu",
            sec, block, g_every.load(), (unsigned long long)a.jobs, (unsigned long long)a.incomplete,
            (unsigned long long)c_lost.exchange(0),
            (unsigned long long)c_copyFail.exchange(0), (unsigned long long)c_argsOverflow.exchange(0),
@@ -578,7 +592,9 @@ std::string Line(double sec, int block, const char* const* passName) {
            (unsigned long long)a.countOk, (unsigned long long)a.countBad, (unsigned long long)a.badBucket,
            (unsigned long long)a.feFlat, (unsigned long long)a.feChild, (unsigned long long)a.feOther,
            g_staging / 1048576.0, (unsigned long long)c_budget.exchange(0), (unsigned long long)c_binds.exchange(0),
-           (unsigned long long)c_seen.exchange(0));
+           (unsigned long long)c_seen.exchange(0), (unsigned long long)c_stale.exchange(0),
+           (unsigned long long)c_chains.exchange(0), (unsigned long long)c_starts.exchange(0),
+           (unsigned long long)c_noDraws.exchange(0));
   s = b;
   for (int i = 0; i < kPassN; ++i) {
     const PassAgg& p = a.p[i];
