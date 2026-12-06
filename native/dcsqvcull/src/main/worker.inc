@@ -499,6 +499,11 @@ DWORD WINAPI WorkerThread(void*) {
       if (!po)  // the A/B lines (measure only)
         smallx::Tick(g_cfg.smallExactLogSec, g_cfg.smallExactBlock, g_cfg.smallExactOff, g_cfg.smallExact2Off,
                      g_censusOn.load(std::memory_order_relaxed));
+      if (!po) {  // terrain binder census ([TerrainCensus], measure only; On=0: nothing installed)
+        tcen::Keys tk;
+        tk.on = g_cfg.tcenOn, tk.sec = g_cfg.tcenSec, tk.every = g_cfg.tcenEvery, tk.block = g_cfg.tcenBlock;
+        tcen::Tick(tk, g_tscHz);
+      }
       nighttone::Tick({g_cfg.nightTone, g_cfg.nightFloor, g_cfg.nightToe, g_cfg.nightEv, g_cfg.nightGate});  // R37, opt-in
       ColorTick();  // R42 colour modes, opt-in ([Color] Mode, default 0)
       if (!po) {  // [Suite] GBufferRecVerifyLive (test only): the recorder's same-frame verify while flying, logged when off

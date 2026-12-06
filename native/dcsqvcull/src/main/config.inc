@@ -149,6 +149,11 @@ struct Config {
   uint32_t rtLeanOff = 0;                // [D3D] RtLeanOff (measure only, live): bit 1 ownship scan prefetch, 2 DrawPre masks-only path, 4 G-buffer probe VS memo, 8 G-buffer probe back-off, 16 table-write region cache; 31 = all off
   int smallExactLogSec = 0;              // [D3D] SmallExactLogSec: seconds per "small exact:" window line (0 = no line, the default; else 2..3600)
   int smallExactBlock = 0;               // [D3D] SmallExactBlock: the A/B runner's block tag (a change starts a new window; measure only)
+  // Terrain binder census (terrain_census.h; measure only, developer ini, all live; default 0 = nothing installed)
+  bool tcenOn = false;                   // [TerrainCensus] On: one window per Block value: binders, FX writes, sampled terrain draws
+  int tcenSec = 30;                      // [TerrainCensus] Sec: window length (5..300)
+  int tcenEvery = 30;                    // [TerrainCensus] Every: frames between sampled frame pairs (2..1000)
+  int tcenBlock = 0;                     // [TerrainCensus] Block: the runner's block tag (a change starts a new window)
   // Small exact levers, second round (2026-12-03, small-exact\SMALL_EXACT2.md): each behind its own key (module default
   // 0, the app writes 1), with a verify key; their master below. The "small exact2:" line shares SmallExactLogSec / Block.
   bool passInfoCache = false;            // [D3D] PassInfoCache (live): early_shaders.h's per-pass label, SSAO flag and hot-air kind in one record, one lookup per top-level pass (the intercept's record reused at the boundary)

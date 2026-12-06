@@ -276,6 +276,7 @@ void Build(Scene& s, int count, const int64_t* handles, int props8, int transp, 
 #if DCSQV_DEV_SRVTRIM
 #include "srv_tail_trim_test.h"
 #endif
+#include "terrain_census_test.h"  // terrain binder census: off = nothing, the analysis, hook bodies on fakes, DCS's setupParams
 #include "fx_skip_test.h"  // A3: FX pass Apply repeat counter and lean Apply (pure parts; real dx11backend Apply vs lean)
 #include "status_word_test.h"
 #include "prefetch_fix_test.h"
@@ -511,6 +512,11 @@ int main() {
   }
   if (getenv("QV_EARLY_ONLY")) {  // 0.7: only the early-shader tests (QV_EARLY_OUT=<folder>: the SSAO blobs too)
     estest::Run();
+    PrintSummary();
+    return g_fail ? 1 : 0;
+  }
+  if (getenv("QV_TCEN_ONLY")) {  // only the terrain binder census tests (terrain_census_test.h)
+    tcentest::Run();
     PrintSummary();
     return g_fail ? 1 : 0;
   }
@@ -2240,6 +2246,7 @@ int main() {
   vbsptest::Run();  // billboard VB spread (pure parts, the WARP draw path through the arm)
   sx2test::Run();  // small exact 2: pass records and the tone-map check cache against the paths they replace
   bbpktest::Run();  // billboard packing (pure parts and the patch, packed draw = stock on WARP, the safety latches, rescan)
+  tcentest::Run();  // terrain binder census (measure only): off, analysis, hook bodies, DCS's setupParams on a fake map
   invtest::Run();  // engine parts: all off and the kill switch = stock, the app's ini read back, defaults (last: it reloads the config)
 
   // Suite: configuration check + short profile, report file written.
