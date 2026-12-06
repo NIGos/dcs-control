@@ -207,6 +207,16 @@ std::unordered_map<ID3D11ComputeShader*, uint8_t> g_kind;
 std::atomic<UINT> g_mainCopyBytes{16u << 20};  // mainBuffer bytes copied per capture (the worker raises it)
 std::atomic<uint64_t> c_caps{0}, c_lost{0}, c_argsOverflow{0}, c_budget{0}, c_binds{0}, c_seen{0};
 std::atomic<uint64_t> c_stale{0}, c_chains{0}, c_starts{0}, c_noDraws{0}, c_fetchRuns{0}, c_fetchBlocks{0};
+std::atomic<uint64_t> c_seenAux{0}, c_seenAsub{0}, c_dups{0};  // seen by kind (Parse with blocks = c_chains); repeats
+// the previous observed dispatch: one D3D dispatch can reach the observer twice (chain_fast.h's identification probe hook
+// on top of ShaderFast's, each calling it); the second call has the same object and groups and no bind or setter between
+struct LastDisp {
+  ID3D11ComputeShader* cs = nullptr;
+  UINT x = 0, y = 0, z = 0;
+  uint64_t epoch = ~0ull;
+};
+LastDisp g_last;
+uint64_t g_bindEpoch = 0;  // binds seen (ObsOnSet)
 
 inline UINT Stride(ID3D11ShaderResourceView* v) { return v ? chainfast::BufStride(v) : 0; }
 inline UINT Stride(ID3D11UnorderedAccessView* v) { return v ? chainfast::BufStride(v) : 0; }
@@ -297,6 +307,12 @@ void ObsDispatch(Ctx* c, ID3D11ComputeShader* hinted, UINT x, UINT y, UINT z) {
   if (cs) cs->Release();  // the pointer is a key only
   if (cs != hinted) c_stale.fetch_add(1, std::memory_order_relaxed);
   if (!cs) return;
+  const uint64_t epoch = g_bindEpoch + asubg::g_setterCalls.load(std::memory_order_relaxed);
+  if (cs == g_last.cs && x == g_last.x && y == g_last.y && z == g_last.z && epoch == g_last.epoch) {
+    c_dups.fetch_add(1, std::memory_order_relaxed);
+    return;
+  }
+  g_last = LastDisp{cs, x, y, z, epoch};
   auto it = g_kind.find(cs);
   uint8_t fam;
   if (it == g_kind.end()) {
@@ -311,6 +327,8 @@ void ObsDispatch(Ctx* c, ID3D11ComputeShader* hinted, UINT x, UINT y, UINT z) {
   c->CSGetUnorderedAccessViews(0, 2, u);
   uint8_t k = fam;
   if (fam == kParseFamily) k = (Stride(sr[7]) == 32 && Stride(sr[8]) == 20 && Stride(sr[9]) == 4) ? kParseBlocks : kParseAux;
+  if (k == kParseAux) c_seenAux.fetch_add(1, std::memory_order_relaxed);
+  if (k == kAsub) c_seenAsub.fetch_add(1, std::memory_order_relaxed);
   if (k == kParseBlocks) {  // a new chain
     c_chains.fetch_add(1, std::memory_order_relaxed);
     EndCapture();
@@ -397,6 +415,7 @@ bool ObsWants(ID3D11ComputeShader* cs) {
   return it == g_kind.end() || it->second != kOther;  // unseen objects: their first dispatch classifies them
 }
 bool ObsOnSet(Ctx* c, ID3D11ComputeShader* cs) {
+  ++g_bindEpoch;  // every bind (also of objects it does not observe) separates two dispatches
   if (!ObsWants(cs)) return false;
   c_binds.fetch_add(1, std::memory_order_relaxed);
   asubg::ArmSetters(c);  // the CS setters put the Dispatch hook back for this object (asubg::g_obsWants)
@@ -993,7 +1012,7 @@ std::string Line(double sec, int block, const char* const* passName) {
            "aux=%llu asub=%llu noSub=%llu countCheck ok=%llu bad=%llu badBucket=%llu falseEmpty aux=%llu child=%llu "
            "other=%llu tablesFalseEmpty aux=%llu child=%llu other=%llu mirrorChanged=%llu blocksChanged=%llu "
            "staging_mb=%.0f main_mb=%.0f budgetSkips=%llu fetch runs=%llu blocks=%llu pending=%zu eval_ms=%.1f "
-           "producerBinds=%llu seen=%llu stale=%llu chains=%llu starts=%llu noDraws=%llu",
+           "producerBinds=%llu seen=%llu (aux %llu asub %llu) dups=%llu stale=%llu chains=%llu starts=%llu noDraws=%llu",
            sec, block, g_every.load(), (unsigned long long)a.jobs, (unsigned long long)a.incomplete,
            (unsigned long long)a.truncated, (unsigned long long)a.noInput, (unsigned long long)a.timeouts,
            (unsigned long long)a.dropped, (unsigned long long)c_lost.exchange(0),
@@ -1007,6 +1026,8 @@ std::string Line(double sec, int block, const char* const* passName) {
            g_staging / 1048576.0, g_mainCopyBytes.load() / 1048576.0, (unsigned long long)c_budget.exchange(0),
            (unsigned long long)c_fetchRuns.exchange(0), (unsigned long long)c_fetchBlocks.exchange(0), g_pend.size(),
            a.evalMs, (unsigned long long)c_binds.exchange(0), (unsigned long long)c_seen.exchange(0),
+           (unsigned long long)c_seenAux.exchange(0), (unsigned long long)c_seenAsub.exchange(0),
+           (unsigned long long)c_dups.exchange(0),
            (unsigned long long)c_stale.exchange(0), (unsigned long long)c_chains.exchange(0),
            (unsigned long long)c_starts.exchange(0), (unsigned long long)c_noDraws.exchange(0));
   s = b;
@@ -1053,6 +1074,7 @@ void ReleaseAll() {
   g_chainInFrame = 0;
   g_target = -1;
   g_kind.clear();
+  g_last = LastDisp{};
   g_staging = 0;
   g_mainCopyBytes = 16u << 20;
   g_fetchReady = false;

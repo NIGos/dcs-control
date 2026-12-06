@@ -776,6 +776,112 @@ void LiveTests(Dev& D, ID3D11ComputeShader* cs) {
               line.find("never-c0") != std::string::npos,
           "empty oracle live: self-check FAILs a run without the sub-object table or without a cascade job");
   }
+  // The real hook path (ShaderFast's Dispatch hook, chain_fast.h's CSSetShader hook, asub_grid.h's setter hooks) on this
+  // device, as rt_measure.h installs it for EmptyOracle. Oracle flight 20261206-0852: chains=0, because DCS's bind of
+  // its Parse was hidden by d3d11's table toggle (chain_fast.h's pointer still named the previous, "other" kernel) and
+  // d3d11 wrote its Dispatch entry back before the setters: the setters asked about the stale pointer and did not
+  // re-arm. Reproduced here: bind, stale pointer on an "other" object, d3d11's entry back, setters, dispatch.
+  {
+    ID3D11Device* saveDev = shadowinst::g_device;
+    sfilt::Ctx* saveSf = sfilt::g_ctx.load();
+    chainfast::Shutdown();
+    shadowinst::g_device = D.d;
+    sfilt::g_ctx = nullptr;
+    eolive::ReleaseAll();
+    eolive::g_on = true;
+    eolive::g_every = 1;
+    eolive::g_chainsLast = 1;
+    eolive::g_samples = 0;
+    sfast::g_obsOnSet = &eolive::ObsOnSet;
+    sfast::g_obsDispatch = &eolive::ObsDispatch;
+    sfast::g_obsLive = true;
+    asubg::g_obsWants = &eolive::ObsWants;
+    for (int i = 0; i < 5; ++i) sfast::Apply(0);
+    const bool installed = sfast::g_live.load() && sfast::g_vt && chainfast::g_ctx == D.c;
+    Check(installed, "empty oracle hooks: EmptyOracle alone puts the Dispatch hook path in on the test device");
+    if (installed) {
+      void** vt = *reinterpret_cast<void***>(D.c);
+      // DCS's "other" kernel, dispatched through the hook with only its own binding: classified other
+      ID3D11ShaderResourceView* noSrv[10] = {};
+      ID3D11UnorderedAccessView* noUav[7] = {};
+      D.c->CSSetShaderResources(0, 10, noSrv);
+      D.c->CSSetUnorderedAccessViews(0, 7, noUav, nullptr);
+      D.c->CSSetShader(otherCs, nullptr, 0);
+      D.c->CSSetUnorderedAccessViews(7, 1, &uav[6], nullptr);
+      D.c->Dispatch(1, 1, 1);
+      const bool otherKnown = eolive::g_kind.count(otherCs) && eolive::g_kind[otherCs] == eolive::kOther;
+      int seenFrames = 0;
+      const int frames = 6;
+      for (int fr = 0; fr < frames; ++fr) {
+        const uint64_t f = 40000 + static_cast<uint64_t>(fr) * 3;
+        eolive::FrameStep(D.c, f);
+        const uint64_t ch0 = eolive::c_chains.load(), as0 = eolive::c_seenAsub.load();
+        const UINT zero4[4] = {0, 0, 0, 0};
+        D.c->ClearUnorderedAccessViewUint(uav[0], zero4);
+        D.c->CSSetShader(otherCs, nullptr, 0);  // the kernel DCS binds before its Parse (S124)
+        const uint64_t chO = eolive::c_chains.load();
+        D.c->Dispatch(1, 1, 1);
+        const uint64_t chOther = eolive::c_chains.load() - chO;
+        D.c->CSSetShader(cs, nullptr, 0);
+        chainfast::g_curCs = otherCs;                                // the bind hidden from chain_fast.h
+        d3ds::WriteTablePointer(&vt[sfast::g_slot], sfast::g_orig);  // d3d11's normal Dispatch entry back
+        D.c->CSSetShaderResources(0, 10, srv);
+        D.c->CSSetUnorderedAccessViews(0, 7, uav, nullptr);
+        D.c->CSSetConstantBuffers(0, 12, cbs);
+        const bool armedP = vt[sfast::g_slot] == reinterpret_cast<void*>(&sfast::H_Dispatch);
+        const uint64_t chBefore = eolive::c_chains.load();
+        D.c->Dispatch((UINT)s.list.size(), 1, 1);
+        const uint64_t chParse = eolive::c_chains.load() - chBefore;
+        // addsubobjects the same way (the stale pointer now names the Parse)
+        D.c->CSSetShader(asubCs, nullptr, 0);
+        chainfast::g_curCs = otherCs;
+        d3ds::WriteTablePointer(&vt[sfast::g_slot], sfast::g_orig);
+        D.c->CSSetShaderResources(0, 5, asrv);
+        D.c->CSSetUnorderedAccessViews(0, 4, auav, nullptr);
+        D.c->Dispatch(1, 1, 1);
+        D.c->CSSetShader(childCs, nullptr, 0);
+        D.c->CSSetUnorderedAccessViews(0, 7, uav, nullptr);
+        const uint64_t chC = eolive::c_chains.load();
+        D.c->Dispatch(1, 1, 1);
+        const uint64_t chChild = eolive::c_chains.load() - chC;
+        draws(rtm::kPGBuffer);
+        if (getenv("QV_EOR_DIAG"))
+          printf("    frame %d: other +%llu child +%llu (kinds %d %d) parse dispatch +%llu dups %llu, armed before Parse %d, chains +%llu, asub +%llu, setter rearms %llu, kind %d, setVt %d\n", fr,
+                 (unsigned long long)chOther, (unsigned long long)chChild,
+                 eolive::g_kind.count(otherCs) ? (int)eolive::g_kind[otherCs] : -1,
+                 eolive::g_kind.count(childCs) ? (int)eolive::g_kind[childCs] : -1, (unsigned long long)chParse, (unsigned long long)eolive::c_dups.load(), armedP ? 1 : 0, (unsigned long long)(eolive::c_chains.load() - ch0),
+                 (unsigned long long)(eolive::c_seenAsub.load() - as0), (unsigned long long)asubg::c_setterRearms.load(),
+                 eolive::g_kind.count(cs) ? (int)eolive::g_kind[cs] : -1, asubg::g_setVt == vt ? 1 : 0);
+        if (eolive::c_chains.load() - ch0 == 1 && eolive::c_seenAsub.load() - as0 == 1) ++seenFrames;
+        eolive::FrameStep(D.c, f + 1);
+        drain(f + 1, static_cast<uint64_t>(fr) + 1);
+        eolive::FrameStep(D.c, f + 2);
+      }
+      eolive::Agg t;
+      {
+        std::lock_guard<std::mutex> lock(eolive::g_aggMu);
+        t = eolive::g_total;
+      }
+      printf("  empty oracle hooks: %d of %d frames with the Parse and addsubobjects seen through the real hooks after a "
+             "hidden bind and d3d11's entry written back; %llu jobs, identified %llu, noSub %llu\n",
+             seenFrames, frames, (unsigned long long)t.jobs, (unsigned long long)(t.simple + t.packed),
+             (unsigned long long)t.noSub);
+      Check(otherKnown && seenFrames == frames && t.jobs == static_cast<uint64_t>(frames) && t.simple == t.jobs && t.noSub == 0,
+            "empty oracle hooks: a bind hidden from chain_fast.h (stale pointer on an \"other\" kernel) and d3d11's "
+            "Dispatch entry written back: the setters re-arm for the object actually bound; every chain is seen and "
+            "evaluated");
+    }
+    sfast::g_obsLive = false;
+    sfast::g_obsDispatch = nullptr;
+    sfast::g_obsOnSet = nullptr;
+    asubg::g_obsWants = nullptr;
+    asubg::WithdrawSetters();
+    sfast::Apply(0);
+    sfast::Shutdown();
+    chainfast::Shutdown();
+    shadowinst::g_device = saveDev;
+    sfilt::g_ctx = saveSf;
+  }
   eolive::g_on = false;
   eolive::ReleaseAll();
   ID3D11UnorderedAccessView* nu[7] = {};

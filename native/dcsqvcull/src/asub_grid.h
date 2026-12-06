@@ -1567,13 +1567,23 @@ using UavFn = void(STDMETHODCALLTYPE*)(Ctx*, UINT, UINT, ID3D11UnorderedAccessVi
 using CbFn = void(STDMETHODCALLTYPE*)(Ctx*, UINT, UINT, ID3D11Buffer* const*);
 // rt_measure.h's [RtMeasure] EmptyOracle (empty_live.h, measure only): true for a bound object whose dispatches it
 // observes; the setter hooks then put the Dispatch hook back for it too (else a d3d11 table toggle between bind and
-// dispatch hides the dispatch from the observer).
+// dispatch hides the dispatch from the observer). It is asked about the object actually bound (CSGetShader), not
+// chain_fast.h's pointer: when d3d11's table toggle hides DCS's bind, that pointer still names the previous kernel, and
+// for DCS's main Parse (S14, bound right after two "other" kernels) the observer then never saw a dispatch (oracle
+// flight 20261206-0852: chains=0).
 std::atomic<bool (*)(ID3D11ComputeShader*)> g_obsWants{nullptr};
+std::atomic<uint64_t> g_setterCalls{0};  // CS setter calls seen (empty_live.h: a dispatch observed twice has none between)
 void AfterSetter(Ctx* c) {
   if (t_own || c != chainfast::g_ctx) return;
+  g_setterCalls.fetch_add(1, std::memory_order_relaxed);
   bool want = Wanted() && IndexOf(chainfast::g_curCs) >= 0;
   if (!want)
-    if (auto f = g_obsWants.load(std::memory_order_acquire)) want = f(chainfast::g_curCs);
+    if (auto f = g_obsWants.load(std::memory_order_acquire)) {
+      ID3D11ComputeShader* bound = nullptr;
+      c->CSGetShader(&bound, nullptr, nullptr);
+      if (bound) bound->Release();  // a key only
+      want = f(bound);
+    }
   if (!want) return;
   void** vt = sfast::g_vt;
   if (!vt || sfast::g_slot < 0 || *reinterpret_cast<void***>(c) != vt) return;
