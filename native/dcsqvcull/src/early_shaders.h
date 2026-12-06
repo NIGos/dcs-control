@@ -1379,6 +1379,9 @@ using SrvFn = void(STDMETHODCALLTYPE*)(Ctx*, UINT, UINT, ID3D11ShaderResourceVie
 using IaVbFn = void(STDMETHODCALLTYPE*)(Ctx*, UINT, UINT, ID3D11Buffer* const*, const UINT*, const UINT*);
 using IaIbFn = void(STDMETHODCALLTYPE*)(Ctx*, ID3D11Buffer*, DXGI_FORMAT, UINT);
 void RearmIndirectSeh(Ctx* c) {
+  // Profile 2026-12-06 (WPR, F-4E ramp): 0.38 % of the render thread was this call's SEH frame, almost always with
+  // the entry still ours. The same first test as RearmIndirect, without the frame: nothing else changes.
+  if (c != g_ctx || t_inHook || !g_armed[kDIdxInd] || !g_vt || g_vt[g_slot[kDIdxInd]] == kHooks[kDIdxInd]) return;
   __try {
     RearmIndirect(c);
   } __except (EXCEPTION_EXECUTE_HANDLER) {
