@@ -109,16 +109,23 @@ void ConfigurePerception() {
     // Small render-thread round (2026-12-06, config.inc kSr*): 32 mask replay save, 64 texture-check prefetch, 128 pass
     // record cache, 256 pass name compare in place.
     SetSmallRtOff(g_cfg.rtLeanOff);
+    // Small RT 2 (config.inc kSr2*): 512 command lists released off the render thread, 1024 observer lanes, 2048
+    // DrawPre counters, 4096 texture-bind one flag load (the hook variant swapped here); [D3D] SmallRt2Timing its scopes.
+    srt2::g_timing.store(g_cfg.smallRt2Timing, std::memory_order_relaxed);
+    texbind::ApplyVariant();
     if (logged != g_cfg.rtLeanOff) {
       if (logged != ~0u || g_cfg.rtLeanOff)
         Log("rt lean: RtLeanOff=%u (ownship scan prefetch %s, masks-only draw path %s, G-buffer probe VS memo %s, "
             "G-buffer probe back-off %s, table-write region cache %s, mask replay save %s, texture-check prefetch %s, "
-            "pass record cache %s, pass name compare %s)",
+            "pass record cache %s, pass name compare %s, command lists off the render thread %s, observer lanes %s, "
+            "DrawPre counters %s, texture-bind flags %s)",
             g_cfg.rtLeanOff, (g_cfg.rtLeanOff & 1) ? "off" : "on", (g_cfg.rtLeanOff & 2) ? "off" : "on",
             (g_cfg.rtLeanOff & 4) ? "off" : "on", (g_cfg.rtLeanOff & 8) ? "off" : "on",
             (g_cfg.rtLeanOff & 16) ? "off" : "on", (g_cfg.rtLeanOff & kSrMaskSave) ? "off" : "on",
             (g_cfg.rtLeanOff & kSrTexPrefetch) ? "off" : "on", (g_cfg.rtLeanOff & kSrPassRec) ? "off" : "on",
-            (g_cfg.rtLeanOff & kSrPassIs) ? "off" : "on");
+            (g_cfg.rtLeanOff & kSrPassIs) ? "off" : "on", (g_cfg.rtLeanOff & kSr2ClRelease) ? "off" : "on",
+            (g_cfg.rtLeanOff & kSr2ObsLane) ? "off" : "on", (g_cfg.rtLeanOff & kSr2VbCount) ? "off" : "on",
+            (g_cfg.rtLeanOff & kSr2TexFlags) ? "off" : "on");
       logged = g_cfg.rtLeanOff;
     }
   }

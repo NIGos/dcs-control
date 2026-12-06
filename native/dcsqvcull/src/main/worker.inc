@@ -310,6 +310,9 @@ DWORD WINAPI WorkerThread(void*) {
   g_statusSink.Publish(StatusWordNow());  // hooks installed: running (PerceptionOnly: running + bit 38 only)
   while (!g_stop.load() && !qvexit::Exiting()) {
     Sleep(50);
+    // Small RT 2 (config.inc kSr2ClRelease): recorder lists still queued (a recorder turned off, its workers idle) are
+    // released here at the latest; a pool worker's job end takes them first in flight. One relaxed load when empty.
+    defrec::DrainRetired(defrec::kDrainTick);
     const HeldKeys keys = ReadKeys(g_cfg, po, &KeyDown);  // PerceptionOnly: the cockpit ipd toggle only
     bool k9 = keys.f9;
     bool k10 = keys.f10;
@@ -499,6 +502,8 @@ DWORD WINAPI WorkerThread(void*) {
       if (!po)  // the A/B lines (measure only)
         smallx::Tick(g_cfg.smallExactLogSec, g_cfg.smallExactBlock, g_cfg.smallExactOff, g_cfg.smallExact2Off,
                      g_censusOn.load(std::memory_order_relaxed));
+      if (!po)  // small RT 2's scopes ([D3D] SmallRt2Timing, measure only)
+        srt2::Tick(g_cfg.smallExactLogSec, g_cfg.smallExactBlock, g_cfg.rtLeanOff, g_cfg.smallRt2Timing);
       nighttone::Tick({g_cfg.nightTone, g_cfg.nightFloor, g_cfg.nightToe, g_cfg.nightEv, g_cfg.nightGate});  // R37, opt-in
       ColorTick();  // R42 colour modes, opt-in ([Color] Mode, default 0)
       if (!po) {  // [Suite] GBufferRecVerifyLive (test only): the recorder's same-frame verify while flying, logged when off

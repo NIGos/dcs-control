@@ -106,7 +106,7 @@ const NotParts kNotParts[] = {
      "suiteYawProfileStep suiteRotationProfile suiteRotationDegPerSec suiteRotationSeconds suiteFrameStartGap "
      "suiteFrameStartGapSec suiteRunnableThreads suiteRunnableThreadsSec suiteRunnableThreadsEvery suiteBenchFrameHeap "
      "billboardVbSpreadTiming billboardVbSpreadTimePasses billboardVbSpreadLogSec billboardVbSpreadBlock asubGpuGridTiming asubGpuGridLogSec "
-     "asubGpuGridBlock smallExactOff rtLeanOff smallExactLogSec smallExactBlock smallExact2Off suitePassInfoCacheVerify "
+     "asubGpuGridBlock smallExactOff rtLeanOff smallRt2Timing smallExactLogSec smallExactBlock smallExact2Off suitePassInfoCacheVerify "
      "suiteCheckBoundCacheVerify "
      "suiteBenchFilter suiteBenchCull suiteBenchThreads suiteBenchTimer d3dMeter recorderDetail logCensus perfIntervalSec "
      "reloadFrameTimes vramIntervalSec shadowDebugInvert"},
@@ -386,7 +386,8 @@ void EarlyShadersUnderBench() {
     SetSmallRtOff(0);
     for (uint32_t o : bits) each = each && SmallRt(o);
     g_smallRtOff = smallOff0;
-    Check(distinct && all == kSrAll && (kSrAll | first) == kRtLeanOffMask && loadMask && wired && each,
+    // (small RT 2's bits 512..4096: test/small_rt2_test.h KeyTests)
+    Check(distinct && all == kSrAll && (kSrAll | kSr2All | first) == kRtLeanOffMask && loadMask && wired && each,
           "invariants: [D3D] RtLeanOff's small render-thread bits (32 mask save, 64 texture-check prefetch, 128 pass "
           "record cache, 256 pass name compare) are distinct from the first round's, kept by the key's load, wired to "
           "SetSmallRtOff, and each holds only its own lever off");

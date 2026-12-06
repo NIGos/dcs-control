@@ -774,7 +774,8 @@ void LifecycleGb(const Compiler& cc, const std::wstring& shaders, ID3D11Device* 
   }
   phase.join();
   const Totals t = Snap(kKindGb);
-  const bool sel = g_sel[1][0][0].load() == 4 && g_sel[2][0][1].load() == 2 && g_sel[8][5][1].load() == 2;
+  // SelCount: the shared counters plus the per-thread lanes (small RT 2, kSr2ObsLane) since SuitePhaseGb's reset.
+  const bool sel = SelCount(1, 0, 0) == 4 && SelCount(2, 0, 1) == 2 && SelCount(8, 5, 1) == 2;
   Check(sel, "gbuffer inst: observer counts the selected technique passes (pass 1 -> normal P0, 2 -> P1, 8 -> "
              "flat_shadow FLIR)");
   printf("     gb lifecycle: seen %u, keys %u, ok %u, map %u, VS created %u\n", t.seen, t.keys, t.ok, t.map, t.created);

@@ -791,6 +791,103 @@ enum JobState : int { kIdle = 0, kQueued, kRunning, kOk, kFailed, kFaulted };
 // relaxed load per job).
 inline std::atomic<void (*)()> g_jobStartHook{nullptr};
 
+// ---------------------------------------------------------------------------
+// Retire queue (small RT 2, config.inc kSr2ClRelease)
+// ---------------------------------------------------------------------------
+// The command lists a recorder pass executed are released off the render thread: the pass hands them over (Retire)
+// and the next pool worker to end a job releases them (RunJob, after its done event: never in a job's time), else the
+// payload worker's 50 ms tick or a recorder shutdown (DrainRetired). ID3D11CommandList is a device child: Release is
+// free-threaded, and its final Release (the list destroyed, its references dropped) is the runtime's to order with
+// the immediate context; the device has no D3D11_CREATE_DEVICE_SINGLETHREADED (Pool::Start needs deferred contexts
+// anyway) and the pool workers already create and release lists. Release sets no state, draws and uploads nothing;
+// only when the lists' memory and references go changes (a frame later at most, normally). The queue owns the one
+// reference the pass held and the render thread never touches a list again after handing it over (Retire nulls the
+// caller's pointers). A full queue (workers stalled) or a fault in a drain: refused, the caller releases as before.
+struct RetireQueue {
+  static constexpr int kCap = 512;
+  SRWLOCK lock = SRWLOCK_INIT;
+  int n = 0;
+  ID3D11CommandList* items[kCap] = {};
+};
+inline RetireQueue g_retire;
+inline std::atomic<int> g_retirePending{0};  // the queue's length (written under the lock): a drain's lock-free hint
+inline std::atomic<bool> g_retireFault{false};  // a Release faulted in a drain: retiring refused for the session
+// A recorder's Shutdown closes the queue (CloseRetire) before its last drain: a pass still running at unload releases
+// its lists itself, as before, instead of queueing them where no worker or tick may take them any more.
+inline std::atomic<bool> g_retireClosed{false};
+// Counters: lists handed over (written under the lock), refused hand-overs (render thread), lists released by a pool
+// worker's job end / the payload worker's tick / a shutdown, and the drains' TSC ticks (off the render thread).
+inline std::atomic<uint64_t> g_retired{0}, g_retireRefused{0}, g_drainedJob{0}, g_drainedTick{0}, g_drainedStop{0},
+    g_drainTicks{0};
+enum DrainBy : int { kDrainJob = 0, kDrainTick, kDrainStop };
+inline int CountLists(ID3D11CommandList* const* l, int n) {
+  int k = 0;
+  for (int i = 0; i < n; ++i) k += l[i] != nullptr;
+  return k;
+}
+// Hands lists[0..n) over (null entries skipped; every one taken is nulled in lists). False: nothing taken (queue full,
+// or a drain faulted earlier); the caller releases them itself.
+inline bool Retire(ID3D11CommandList** lists, int n) {
+  const int k = CountLists(lists, n);
+  if (!k) return true;
+  if (g_retireFault.load(std::memory_order_relaxed)) return false;
+  AcquireSRWLockExclusive(&g_retire.lock);
+  if (g_retire.n + k > RetireQueue::kCap || g_retireClosed.load(std::memory_order_relaxed)) {
+    ReleaseSRWLockExclusive(&g_retire.lock);
+    g_retireRefused.store(g_retireRefused.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
+    return false;
+  }
+  for (int i = 0; i < n; ++i)
+    if (lists[i]) {
+      g_retire.items[g_retire.n++] = lists[i];
+      lists[i] = nullptr;
+    }
+  g_retirePending.store(g_retire.n, std::memory_order_relaxed);
+  g_retired.store(g_retired.load(std::memory_order_relaxed) + static_cast<uint64_t>(k), std::memory_order_relaxed);
+  ReleaseSRWLockExclusive(&g_retire.lock);
+  return true;
+}
+// Releases l[0..n) under SEH (plain body for __try). The index reached, n when all were released.
+inline int ReleaseListsGuarded(ID3D11CommandList** l, int n) {
+  int i = 0;
+  __try {
+    for (; i < n; ++i) l[i]->Release();
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    g_retireFault.store(true, std::memory_order_relaxed);
+  }
+  return i;
+}
+// Any thread: takes every queued list and releases them outside the lock. How many were released.
+inline int DrainRetired(int by) {
+  if (!g_retirePending.load(std::memory_order_relaxed)) return 0;
+  const uint64_t t0 = __rdtsc();
+  ID3D11CommandList* local[RetireQueue::kCap];
+  AcquireSRWLockExclusive(&g_retire.lock);
+  const int m = g_retire.n;
+  memcpy(local, g_retire.items, sizeof(local[0]) * static_cast<size_t>(m));
+  memset(g_retire.items, 0, sizeof(local[0]) * static_cast<size_t>(m));
+  g_retire.n = 0;
+  g_retirePending.store(0, std::memory_order_relaxed);
+  ReleaseSRWLockExclusive(&g_retire.lock);
+  const int done = ReleaseListsGuarded(local, m);
+  if (done < m) Log("deferred rec: a retired command list faulted at Release (%d of %d released); the recorders "
+                    "release their lists on the render thread again", done, m);
+  std::atomic<uint64_t>& c = by == kDrainJob ? g_drainedJob : by == kDrainTick ? g_drainedTick : g_drainedStop;
+  c.fetch_add(static_cast<uint64_t>(done), std::memory_order_relaxed);
+  g_drainTicks.fetch_add(__rdtsc() - t0, std::memory_order_relaxed);
+  return done;
+}
+inline int RetiredQueued() { return g_retirePending.load(std::memory_order_relaxed); }
+// A recorder's install: hand-overs accepted (again).
+inline void OpenRetire() { g_retireClosed.store(false, std::memory_order_relaxed); }
+// Shutdown: no list is queued from here on (Retire refuses under the lock), then everything queued is released.
+inline void CloseRetire() {
+  AcquireSRWLockExclusive(&g_retire.lock);
+  g_retireClosed.store(true, std::memory_order_relaxed);
+  ReleaseSRWLockExclusive(&g_retire.lock);
+  DrainRetired(kDrainStop);
+}
+
 inline const char* StateName(int s) {
   static const char* const k[] = {"idle", "queued", "running", "ok", "failed", "faulted"};
   return s >= 0 && s <= kFaulted ? k[s] : "?";
@@ -1146,6 +1243,9 @@ class Pool {
       w.state.store(r < 0 ? kFaulted : kFailed, std::memory_order_release);
     }
     SetEvent(w.done);
+    // Small RT 2 (kSr2ClRelease): the lists recorder passes handed over, released here, after the job (its state and
+    // done event are published: nobody waits on this). One relaxed load when the queue is empty.
+    DrainRetired(kDrainJob);
   }
 
   static DWORD WINAPI ThreadMain(void* arg) {

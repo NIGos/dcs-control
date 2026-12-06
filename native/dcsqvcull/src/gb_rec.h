@@ -5556,7 +5556,7 @@ void WrapSlot(int s, void* pass, void* ctx, gbpass::ExecFn orig) {
     RunPass(pc, pass, ctx, orig, vec);
   // Issue #3: the pass is over; a re-record of its segments still on a worker stops before its next read.
   if (mine) sl.job->redoStop.store(1, std::memory_order_release);
-  for (auto*& c : pc.cl) SafeRel(c);
+  shrec::ReleasePassLists(pc.cl, kMaxPieces);  // small RT 2 (kSr2ClRelease): handed to a pool worker
   Stat& st = sl.st;
   st.frontNs += pc.frontNs;
   st.vt23 += pc.replays;
@@ -6374,6 +6374,7 @@ bool Install() {
   pc.priority = THREAD_PRIORITY_NORMAL;
   pc.name = "gbuffer recorder";
   if (!g_pool.Start(dev, pc)) return fail("its workers did not start");
+  defrec::OpenRetire();  // small RT 2: hand-overs accepted again (a Shutdown closed the queue)
   if (g_pool.Workers() < g_poolSlots * g_threads) {
     g_pool.Stop();
     return fail("fewer workers than slots x threads");
@@ -6453,6 +6454,7 @@ bool Shutdown() {
   // stopping it then (Teardown releases lists and contexts) raced the render
   // thread (double Release). Leave everything alive instead.
   const bool stopped = g_inside.load() == 0 && g_pool.Stop();
+  defrec::CloseRetire();  // small RT 2: no more hand-overs (a pass still inside releases its own), the queue released
   if (g_ownSort && shrec::g_state.load() != 1) {
     if (!shrec::PatchSortSites(false)) Log("gbuffer recorder: WARNING could not restore Scene's sort call sites");
     if (shrec::g_sortStub)

@@ -13,7 +13,7 @@ namespace timercache {
 
 using GetTimeFn = double (*)();
 std::atomic<GetTimeFn> g_orig{nullptr};
-std::atomic<bool> g_on{false};
+std::atomic<bool>& g_on = g_hookFlags.timerCache;  // a byte of config.inc's g_hookFlags word (small RT 2, tex_bind.h)
 std::atomic<int> g_periodUs{1000};
 std::atomic<double> g_cached{0.0};
 std::atomic<uint64_t> g_refreshes{0};  // monotonic (R63): tex_bind.h's dedupe tick; never reset
