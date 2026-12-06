@@ -483,6 +483,9 @@ struct Counters {
   uint64_t noDraw = 0;  // Applies with no renderer draw after them (state compared without args / IA)
   uint64_t seqPairs = 0, seqSame = 0, listCalls = 0, listInOrder = 0, listMissing = 0;
   uint64_t faults = 0;
+  // occasions (audit C2): draws whose state differs from the previous record of their key, and how many of those the
+  // guard saw change (the rest are GUARD GAPS). Zero occasions: the guard was not put to the test.
+  uint64_t stateChanged = 0, stateChangedSeen = 0;
 };
 Counters g_c;  // render thread
 std::unordered_map<Key, Rec, KeyHash> g_recs;
@@ -752,8 +755,13 @@ void Finish(const Key& k, const State& st) {
     return;
   }
   Rec& r = it->second;
+  bool changed = false;
+  for (int c = 0; c < kComps; ++c)
+    changed |= r.st.c[c] != st.c[c] && (st.full || (c != kCIa && c != kCArgs));
+  if (changed) g_c.stateChanged++;
   if (r.guard != t_guard) {
     g_c.guardChanged++;
+    if (changed) g_c.stateChangedSeen++;
   } else {
     g_c.guarded++;
     int comps = 0;
@@ -3095,14 +3103,16 @@ void Report(double sec) {
       "ia gaps by part: layout %llu, vertex buffers %llu, index buffer %llu, topology %llu; vertex-buffer slots past the "
       "draw's streams changed %llu (not compared); "
       "sequence: same successor as the previous frame %.1f%% of %llu pairs, calls in list order %.1f%% (missing %llu); "
-      "faults %llu",
+      "faults %llu; OCCASIONS: draws whose state changed %llu, the guard changed with it %llu%s",
       g_block, sec, f, c.itemCalls / f, why.c_str(), c.draws / f, 100.0 * c.firstSeen / d, 100.0 * c.guardChanged / d,
       100.0 * c.guarded / d, static_cast<unsigned long long>(c.exact), static_cast<unsigned long long>(c.gaps),
       gap.c_str(), 100.0 * c.noDraw / d, static_cast<unsigned long long>(c.gapIa[kIaLayout]),
       static_cast<unsigned long long>(c.gapIa[kIaVb]), static_cast<unsigned long long>(c.gapIa[kIaIb]),
       static_cast<unsigned long long>(c.gapIa[kIaTopo]), static_cast<unsigned long long>(c.leftoverChanged), c.seqPairs ? 100.0 * c.seqSame / c.seqPairs : 0.0,
       static_cast<unsigned long long>(c.seqPairs), c.listCalls ? 100.0 * c.listInOrder / c.listCalls : 0.0,
-      static_cast<unsigned long long>(c.listMissing), static_cast<unsigned long long>(c.faults));
+      static_cast<unsigned long long>(c.listMissing), static_cast<unsigned long long>(c.faults),
+      static_cast<unsigned long long>(c.stateChanged), static_cast<unsigned long long>(c.stateChangedSeen),
+      c.stateChanged ? "" : " (no state changed: GUARD GAPS 0 is NOT TESTED)");
   if (g_replay.load()) {
     const ReplayCounters& r = g_r;
     std::string pk;

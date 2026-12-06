@@ -697,6 +697,9 @@ void ReplayBenchTests() {
   const std::vector<uint8_t> rep2 = Frame(frame, renderable, 0, true);
   Check(rep2 == ref2 && ref2 != ref && g_draws - d0 == 1 && g_r.flushes == 2 && g_r.skipped == kItems - 1,
         "terrain rec replay: a changed guard mid-run: run flushed before the stock item, the rest replayed, = stock");
+  Check(g_c.stateChanged >= 1 && g_c.stateChangedSeen == g_c.stateChanged && g_c.gaps == 0,
+        "terrain rec observe: a draw whose state changed is an occasion, seen by the guard (audit C2: a GUARD GAPS 0 "
+        "without occasions is reported as not tested)");
   const std::vector<uint8_t> rep2b = Frame(frame, renderable, 0, true);  // item 5 re-probed: all replayed again
   Check(rep2b == ref2 && g_r.skipped == kItems - 1 + kItems, "terrain rec replay: the re-probed item replays next frame");
   // another target bound (the packets' targets do not match): the skipped items are drawn by DCS, late and in order
@@ -1437,9 +1440,110 @@ void InstGuardTests() {
         "another view's entries leave it unchanged");
 }
 
+// Audit T10: the offsets, slots and signatures the forest guard relies on, read from the installed binary (the fakes
+// above were written by the same hand as the code, and shared its wrong vt[33] argument order).
+namespace realbin {
+alignas(16) uint8_t g_im[0x400];  // an InstanceManager2 object (real vtable), its table and bit array below
+alignas(16) uint8_t g_tab[4 * 3 * 0x10];
+alignas(16) uint32_t g_bitsArr[4];
+uint32_t* g_bitsPtr = g_bitsArr;
+void* g_dispVt[16];
+void* g_disp[1] = {g_dispVt};
+void* Im(void*) { return g_im; }
+void* Dispatch() { return g_disp; }
+void* g_rcVt[4];
+void* g_rc[1] = {g_rcVt};
+int RcIdx(void*) { return 0; }
+}  // namespace realbin
+void RealBinaryTests() {
+  using namespace realbin;
+  HMODULE m = dcsinstall::LoadBinary(L"edterrainGraphics41.dll");
+  if (!m) {
+    dcsinstall::Skip("terrain rec: edterrainGraphics41.dll getters");
+    return;
+  }
+  auto* base = reinterpret_cast<uint8_t*>(m);
+  auto** vt = reinterpret_cast<void**>(base + 0x14f4f8);
+  const bool cls = allocslab::RttiIs(base, vt, ".?AVInstanceManager2@edtg41@@");
+  // the call site in Instancer2 vt[8] [0xb44be]: mov r9d, ebx (lod); lea r8, [rsp+0xf0] (&out); mov edx, r15d (view);
+  // mov rcx, rsi; call [rax+0x108]: vt[33](im, view, &out, lod)
+  static const uint8_t kSite[] = {0x44, 0x8b, 0xcb, 0x4c, 0x8d, 0x84, 0x24, 0xf0, 0x00, 0x00, 0x00, 0x41, 0x8b,
+                                  0xd7, 0x48, 0x8b, 0xce, 0xff, 0x90, 0x08, 0x01, 0x00, 0x00};
+  const bool site = memcmp(base + 0xb44be, kSite, sizeof(kSite)) == 0;
+  Check(cls && site, "terrain rec: the installed build has InstanceManager2's vtable and vt[8]'s call of vt[33] as "
+                     "(im, view, &out, lod) (byte check of the call site)");
+  if (!cls || !site) {
+    FreeLibrary(m);
+    return;
+  }
+  // a manager with the real vtable: table [+0xe0] (per (view, lod) 0x10: +0 bit, +8 count, +0xc args offset),
+  // bits [[+0x210]], args object at +0x370 (what vt[33] returns), buffer holders at +0x2f0.. +0x360
+  memset(g_im, 0, sizeof g_im), memset(g_tab, 0, sizeof g_tab), memset(g_bitsArr, 0, sizeof g_bitsArr);
+  memcpy(g_im, &vt, 8);
+  void* tab = g_tab;
+  memcpy(g_im + 0xe0, &tab, 8);
+  void* bp = &g_bitsPtr;
+  memcpy(g_im + 0x210, &bp, 8);
+  for (int v = 0; v < 4; ++v)
+    for (int l = 0; l < 3; ++l) {
+      uint8_t* e = g_tab + (v * 3 + l) * 0x10;
+      const int bit = v * 3 + l, count = 100 + v * 10 + l;
+      const uint32_t off = 64u * (v * 3 + l);
+      memcpy(e, &bit, 4), memcpy(e + 8, &count, 4), memcpy(e + 0xc, &off, 4);
+    }
+  g_bitsArr[0] = 0xfff;
+  // the getters themselves, called as the guard calls them
+  auto** ivt = vt;
+  uint32_t out = 0xdeadbeef;
+  void** ret = nullptr;
+  bool direct = false;
+  __try {
+    const bool has = reinterpret_cast<bool (*)(void*, uint32_t, int)>(ivt[30])(g_im, 2, 1);
+    const int cnt = reinterpret_cast<int (*)(void*, uint32_t, int)>(ivt[32])(g_im, 2, 1);
+    ret = reinterpret_cast<void** (*)(void*, uint32_t, uint32_t*, int)>(ivt[33])(g_im, 2, &out, 1);
+    direct = has && cnt == 121 && out == 64u * 7 && ret == reinterpret_cast<void**>(g_im + 0x370);
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    direct = false;
+  }
+  Check(direct, "terrain rec: DCS's InstanceManager2 vt[30] / vt[32] / vt[33] read the (view, lod) entry; vt[33] writes "
+                "the args offset through its third argument and returns the args holder");
+  // the guard on them: InstVolatile through DCS's getters, following count and offset of this view only
+  g_dispVt[11] = reinterpret_cast<void*>(&Im);
+  g_rcVt[0] = reinterpret_cast<void*>(&RcIdx);
+  alignas(16) static uint8_t item[0x200], ctx[0x400];
+  memset(item, 0, sizeof item), memset(ctx, 0, sizeof ctx);
+  *reinterpret_cast<uint32_t*>(item + 0x108) = 2;
+  *reinterpret_cast<void**>(ctx + 0x370) = g_rc;
+  const auto saved = g_dispatch;
+  g_dispatch = &Dispatch;
+  uint64_t h0 = 0, h1 = 0, h2 = 0, h3 = 0;
+  const bool a = InstVolatile(item, ctx, &h0);
+  int c21;
+  memcpy(&c21, g_tab + (2 * 3 + 1) * 0x10 + 8, 4);
+  c21++;
+  memcpy(g_tab + (2 * 3 + 1) * 0x10 + 8, &c21, 4);
+  const bool b = InstVolatile(item, ctx, &h1);
+  uint32_t o20;
+  memcpy(&o20, g_tab + (2 * 3 + 0) * 0x10 + 0xc, 4);
+  o20 += 64;
+  memcpy(g_tab + (2 * 3 + 0) * 0x10 + 0xc, &o20, 4);
+  const bool c = InstVolatile(item, ctx, &h2);
+  int c11;
+  memcpy(&c11, g_tab + (1 * 3 + 1) * 0x10 + 8, 4);
+  c11 += 5;
+  memcpy(g_tab + (1 * 3 + 1) * 0x10 + 8, &c11, 4);
+  const bool d = InstVolatile(item, ctx, &h3);
+  g_dispatch = saved;
+  FreeLibrary(m);
+  Check(a && b && c && d && h1 != h0 && h2 != h1 && h3 == h2,
+        "terrain rec guard: with DCS's own getters Instancer2's guard follows this view's count and args offset, not "
+        "another view's (no fault)");
+}
+
 void Run() {
   OffTests();
   InstGuardTests();
+  RealBinaryTests();
   GuardTests();
   CompareTests();
   PathTests();
