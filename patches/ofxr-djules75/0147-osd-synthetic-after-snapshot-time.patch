@@ -1,0 +1,36 @@
+Final audit 2026-12-06 B3 (DCS Control): the Framegen line of the OSD could turn yellow ("not generating") for 250 ms
+while frames were being generated. OpenXrFpsOverlay::application_frame takes now_ns() before its lock and the ini
+reads; a synthetic the presenter records in between is newer than that time, and FpsCounter::snapshot treated
+now < last_synthetic as not active. A synthetic newer than the snapshot time now counts as generation. Test added.
+
+--- a/src/core/fps_overlay_model.cpp
++++ b/src/core/fps_overlay_model.cpp
+@@ -59,8 +59,10 @@
+         result.new_content_share = static_cast<float>(output) / static_cast<float>(submissions);
+     // Hysteresis across alternating S/B slots; no green merely because armed,
+     // initialized, primed, repeated, or because an attempted S failed.
+-    result.active = last_synthetic_ns_ >= 0 && now >= last_synthetic_ns_ &&
+-        now - last_synthetic_ns_ < 500'000'000;
++    // DCS Control (0147): the overlay takes its time before the lock, so a synthetic the presenter records meanwhile
++    // is newer than that time; that is generation, not an expired one (it turned the Framegen line yellow for 250 ms).
++    result.active = last_synthetic_ns_ >= 0 &&
++        (now < last_synthetic_ns_ || now - last_synthetic_ns_ < 500'000'000);
+     return result;
+ }
+ 
+--- a/tests/fps_overlay_tests.cpp
++++ b/tests/fps_overlay_tests.cpp
+@@ -28,6 +28,13 @@
+         counter.reset();
+         counter.submitted(4'000'000'000, false);
+         require(!counter.snapshot(4'050'000'000).active, "prime/repeat must not be green");
++        {
++            // 0147: a synthetic recorded after the overlay took its time is still generation.
++            FpsCounter late;
++            late.submitted(4'000'000'000, false);  // the counter started long before
++            late.submitted(5'000'000'000, true);
++            require(late.snapshot(4'999'000'000).active, "a synthetic newer than the snapshot time must stay green");
++        }
+         // A repeat is a submission and not a frame. The presenter emits one per
+         // display period the application did not fill, so counting them made the
+         // overlay report the headset's refresh rate: 144 on a title delivering

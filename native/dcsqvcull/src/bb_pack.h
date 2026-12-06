@@ -1928,7 +1928,7 @@ bool FlatAllowed() {
   }
   const bool ok = v >= 0 && FlatVendorAllowed(static_cast<UINT>(v));
   static int logged = -2;
-  if (!ok && logged != v) {
+  if (!ok && v >= 0 && logged != v) {  // no device yet: not a refusal worth logging (final audit A7)
     logged = v;
     Log("bb pack flat: BillboardPack + 256 refused on this graphics card (vendor 0x%04x): the flat shadow pass is packed on "
         "NVIDIA (0x%04x) only, where its tail draws were proven; the tree shadows draw as usual, the G-buffer packing is "

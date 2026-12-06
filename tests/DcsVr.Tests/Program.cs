@@ -4286,16 +4286,16 @@ Test("DCS engine optimizations install in Saved Games Scripts with the profile's
             && JsonData.Deserialize<VrProfile>(JsonData.Serialize(bbOff)) == bbOff && JsonData.ProfileNode(new VrProfile())["engineBillboardSpread"]?.GetValue<bool>() == true,
             "engineBillboardSpread is written only when off; the interface sees the default");
     }
-    // Packed distant trees ([D3D] BillboardPack, bb_pack.h): on by default, 272 (K16 in the G-buffer and the flat shadow pass, 2026-12-06) written under [D3D] with Engine
+    // Packed distant trees ([D3D] BillboardPack, bb_pack.h): on by default, ConfigurationWriters.BillboardPackOn (16 in 0.7.5; 272 adds the flat shadow pass) written under [D3D] with Engine
     // Optimizations and Faster distant trees on; 0 with the toggle off, the spread off or Engine Optimizations off (the
     // module applies it only with the spread on anyway). Live; the profile keeps it only when changed.
-    Require(new VrProfile().EngineBillboardPack && on.UsesBillboardPack && D3d(ini).Contains("\nBillboardPack=272")
+    Require(new VrProfile().EngineBillboardPack && on.UsesBillboardPack && D3d(ini).Contains("\nBillboardPack=" + ConfigurationWriters.BillboardPackOn)
         && D3d(ConfigurationWriters.DcsQvCull(on with { EngineBillboardPack = false })).Contains("\nBillboardPack=0")
         && !(on with { EngineBillboardSpread = false }).UsesBillboardPack
         && D3d(ConfigurationWriters.DcsQvCull(on with { EngineBillboardSpread = false })).Contains("\nBillboardPack=0")
         && D3d(ConfigurationWriters.DcsQvCull(on with { EngineBillboardSpread = false })).Contains("\nBillboardVbSpread=0")
         && !(on with { EngineOptimizations = false }).UsesBillboardPack
-        && D3d(ConfigurationWriters.DcsQvCull(on with { EngineOptimizations = false })).Contains("\nBillboardPack=0"), "BillboardPack 272 on (K16 + flat shadows), 0 off, with the spread off or with Engine Optimizations off");
+        && D3d(ConfigurationWriters.DcsQvCull(on with { EngineOptimizations = false })).Contains("\nBillboardPack=0"), "BillboardPack on, 0 off, with the spread off or with Engine Optimizations off");
     Require(LiveSettings.Find("engineBillboardPack") is { Kind: LiveSettings.Kind.Engine } && LiveSettings.IsLiveKey(LiveSettings.EngineFile, "D3D.BillboardPack", "0", "272")
         && LiveSettings.IsLiveKey(LiveSettings.EngineFile, "D3D.BillboardPack", "272", "0"), "Packed distant trees is live both ways");
     {
@@ -9689,7 +9689,7 @@ Test("Packed distant trees Live (REVIEW_R10 #7): BillboardPack=272 only to a pay
     var journal = f.Service.Originals.ReadCurrent()!;
     var installed = journal.Entries.Single(e => Path.GetFileName(e.Path) == "DcsQvCullPayload.dll").Path;
     var engineIni = journal.Entries.Single(e => Path.GetFileName(e.Path) == LiveSettings.EngineFile).Path;
-    Require(LiveSettings.FlatPackInstalled(journal) && IniFile.Parse(IniFile.Decode(File.ReadAllBytes(engineIni)))["D3D.BillboardPack"] == "272", "the payload of this version: 272 installed");
+    Require(LiveSettings.FlatPackInstalled(journal) && IniFile.Parse(IniFile.Decode(File.ReadAllBytes(engineIni)))["D3D.BillboardPack"] == ConfigurationWriters.BillboardPackOn.ToString(), "the payload of this version: the profile value installed");
     // DCS started with a payload from before flat packing (an earlier app installed it): a live write sends 16.
     // (each write with its own time: the check is cached by size and time)
     void Payload(byte[] bytes, int minute) { File.WriteAllBytes(installed, bytes); File.SetLastWriteTimeUtc(installed, new DateTime(2026, 12, 6, 12, minute, 0, DateTimeKind.Utc)); }
@@ -9701,10 +9701,10 @@ Test("Packed distant trees Live (REVIEW_R10 #7): BillboardPack=272 only to a pay
     // The contract number counts from 1: a payload with /0 is not one.
     Payload([.. PayloadFixtureBeforeFlat(), .. Encoding.ASCII.GetBytes(LiveSettings.FlatPackMarker + "0")], 2);
     Require(!LiveSettings.FlatPackInstalled(journal), "contract 0 does not count");
-    // The payload of this version again: the next live write sends 272.
+    // The payload of this version again: the next live write sends the profile value.
     Payload(PayloadFixture(), 3);
     var back = WhileDcsRuns(f, () => f.Service.ApplyLive(monitor, E2eInventory(f)));
-    Require(LiveSettings.FlatPackInstalled(journal) && IniFile.Parse(IniFile.Decode(File.ReadAllBytes(engineIni)))["D3D.BillboardPack"] == "272", "272 again: " + back.Message);
+    Require(LiveSettings.FlatPackInstalled(journal) && IniFile.Parse(IniFile.Decode(File.ReadAllBytes(engineIni)))["D3D.BillboardPack"] == ConfigurationWriters.BillboardPackOn.ToString(), "profile value again: " + back.Message);
 });
 Test("Cockpit space test: audio-test writes and removes exactly [AudioTest]; a Live write, Launch DCS and Back to stock DCS end it (P4, P5)", () =>
 {

@@ -6,6 +6,10 @@ namespace DcsVr.Core;
 public static class ConfigurationWriters
 {
     internal const string CpuOptDll = "dcs_cpu_opt.dll";
+    /// <summary>[D3D] BillboardPack written for Packed distant trees. 16 in 0.7.5: the flat tree shadows (272 = 16 + 256,
+    /// NVIDIA only) wait for a flight on the release payload (final audit A1, pilot 2026-12-06); the module and the Live
+    /// path already take 272.</summary>
+    public const int BillboardPackOn = 16;
     internal const string CpuOptIni = "DcsCpuOpt.ini";
     internal const string CpuOptLog = "DcsCpuOpt.log";
     internal const string CpuOptDirectory = "cpu-opt";
@@ -404,7 +408,7 @@ public static class ConfigurationWriters
         SplitFilter={(p.EngineStateFilter ? 1 : 0)}
         PassInfoCache=1
         BillboardVbSpread={(p.UsesBillboardSpread ? 256 : 0)}
-        BillboardPack={(p.UsesBillboardPack ? 272 : 0)}{(p.EngineFastShaderPaths ? "" : "\n; Faster terrain and shader paths off (Engine page).\nChainFast=0\nShaderFast=0")}{(p.UsesIdleEffectSkip ? "\nEarlyShaders=3" : "")}
+        BillboardPack={(p.UsesBillboardPack ? BillboardPackOn : 0)}{(p.EngineFastShaderPaths ? "" : "\n; Faster terrain and shader paths off (Engine page).\nChainFast=0\nShaderFast=0")}{(p.UsesIdleEffectSkip ? "\nEarlyShaders=3" : "")}
 
         [ChainFast]
         AsubGpuGrid={(p.UsesAsubGpuGrid ? 1 : 0)}

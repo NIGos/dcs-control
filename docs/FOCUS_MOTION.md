@@ -561,7 +561,7 @@ the focus views (`header_flags::focus_views` clear) gives exactly today's output
 ### Sessions
 
 ```powershell
-$v8 = 'E:\Storage\Code Projects\DCSControl\artifacts\validation-08'
+$v8 = '<repo>\artifacts\validation-08'
 pwsh -NoProfile -File "$v8\go-v8.ps1" -Cli <fmv+rig-orbit package>\files\DcsVr.Cli.exe -Sessions orbitday,orbitdusk -NoRegress
 pwsh -NoProfile -File "$v8\go-v8.ps1" -Cli <fmv package>\files\DcsVr.Cli.exe -Sessions fgday,fgnight -NoRegress
 ```

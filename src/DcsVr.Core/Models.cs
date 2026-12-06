@@ -612,7 +612,7 @@ public sealed record VrProfile
     /// off writes 0. Re-read every second. Written to the profile only when changed (0.7.4 rejects unknown keys).</summary>
     [WrittenWhenChanged] public bool EngineBillboardSpread { get; init; } = true;
     [JsonIgnore] public bool UsesBillboardSpread => EngineBillboardSpread && EngineOptimizations;
-    /// <summary>[D3D] BillboardPack=272 (Packed distant trees): on top of Faster distant trees, DCS's distant SpeedTree
+    /// <summary>[D3D] BillboardPack=16 in 0.7.5, 272 later (Packed distant trees): on top of Faster distant trees, DCS's distant SpeedTree
     /// billboards and their flat shadows are drawn 16 per instance (272 = K16 + 256, the flat shadow pass; the module packs
     /// the flat shadows on NVIDIA adapters only; to an installed payload without flat packing a live write sends 16,
     /// <see cref="LiveSettings.FlatPackInstalled"/>) (a copy of DCS's own tree vertex shader with the instance id rebuilt, found

@@ -972,7 +972,7 @@ function buildFields() {
     'toggle',null,p => !p.binauralAudio,'',null,null,['3D headphone audio takes priority.','binauralAudio']);
   // GPU savings in their own fold after the CPU parts, with how many are on: the card itself is about the CPU, and the
   // rows at its top pushed the parts below the fold. Faster terrain and shader paths, Faster distant trees, Packed distant
-  // trees and Faster object culling first (on by default; [D3D] BillboardVbSpread=256, BillboardPack=272 and [ChainFast]
+  // trees and Faster object culling first (on by default; [D3D] BillboardVbSpread=256, BillboardPack=16 and [ChainFast]
   // AsubGpuGrid=1, live). Packed distant trees rides on Faster distant trees (VrProfile.UsesBillboardPack).
   // The two that change the image (off by default) come first: they are the ones a pilot decides on. The exact ones follow,
   // each saying so in its visible line.
@@ -985,7 +985,7 @@ function buildFields() {
   field(gpuFold,'engineFastShaderPaths','Faster terrain and shader paths','Speeds up DCS’s terrain and shader work, with the same image.','toggle',null,engine);
   // Faster distant trees covers the trees' flat shadows too ([D3D] BillboardVbSpread).
   field(gpuFold,'engineBillboardSpread','Faster distant trees','Draws distant trees and their shadows faster, with the same image.','toggle',null,engine);
-  field(gpuFold,'engineBillboardPack','Packed distant trees',['Draws distant trees and their shadows 16 at a time, with the same image.', 'It checks itself against DCS’s own drawing and turns itself off if anything differs.'],'toggle',null,p => engine(p) && p.engineBillboardSpread);
+  field(gpuFold,'engineBillboardPack','Packed distant trees',['Draws distant trees 16 at a time, with the same image.', 'It checks itself against DCS’s own drawing and turns itself off if anything differs.'],'toggle',null,p => engine(p) && p.engineBillboardSpread);
   field(gpuFold,'engineAsubGpuGrid','Faster object culling','Speeds up DCS’s check of what is in view, with the same image.','toggle',null,engine);
   field(gpuFold,'engineIdleEffectSkip','Skip unused effects','Skips water and heat-haze work that changes nothing on screen.','toggle',null,engine);
   // Shader preparation ([Model] ShaderCachePrewarm / ShaderCompileWorkers): read when DCS starts, so not live.
@@ -2751,7 +2751,7 @@ function renderRollback() {
   const committed = going && (Boolean(u?.handedOff) || u?.cancellable === false);
   button.disabled = !r?.available || busy || committed || (Boolean(u?.installing) && !going);
   button.textContent = committed ? 'Going back…' : going ? 'Cancel' : rollbackArmed ? `Go back to ${name}? Click again` : `Go back to ${name}`;
-  const sentence = `DCS goes back to stock and DCS Control restarts as ${r?.short || 'the version before'}, with ${r?.fresh ? 'its default settings' : 'the settings you had then'}. Settings changed since are kept, and your presets return when you update again.`;
+  const sentence = `DCS goes back to stock and DCS Control restarts as ${r?.short || 'the version before'}, with ${r?.fresh ? 'its default settings' : 'the settings you had then'}. Changes made since stay with this version; your presets come back when you update again, unless you make one with the same name meanwhile.`;
   text.textContent = rollbackError || (going && u.message) || rollbackDone || (!r ? '' : !r.available ? r.reason : rollbackArmed ? sentence : 'Trouble since the update? The version before it can be put back.');
   text.classList.toggle('error', Boolean(rollbackError));
 }
