@@ -54,6 +54,8 @@ constexpr int kDrawSlot = 35, kDrawIndSlot = 37, kTexSlot = 14;
 struct Keys {
   bool observe = false;
   bool replay = false;  // [TerrainRec] Replay (developer, bench only until step 1b part 2): skip guarded items, draw them from lists
+  bool verify = false;  // [TerrainRec] Verify: every VerifySec a shadow call drawn stock, replayed, stock again; compared
+  int verifySec = 2;
   int logSec = 10;
   int block = 0;
 };
@@ -61,11 +63,16 @@ struct Keys {
 inline bool InScope(int shading) { return shading == 20 || shading == 15 || shading == 4; }
 
 std::atomic<bool> g_replay{false};  // [TerrainRec] Replay
+std::atomic<bool> g_verify{false};  // [TerrainRec] Verify
+std::atomic<int> g_verifyMs{2000};
+thread_local bool t_stockOnly = false;  // verify's stock draws: no skip, no probe, no plan
 void Flush();  // replay: draws the skipped items (defined with the replay block)
 void SwapPlans();
 void BuildPlan();
 void EnsureWorker();
 void t_callSeqClear();
+bool VerifyDue();
+bool VerifyCall(void* self, int shading, void* ctx, uint32_t flags);
 
 // ---------------------------------------------------------------------------
 // Hashing
@@ -440,8 +447,10 @@ void __fastcall TerrHook(void* self, int shading, void* ctx, uint32_t flags) {
   t_listPos = 0;
   t_depth = sDepth + 1;
   t_callSeqClear();
-  g_terrOrig(self, shading, ctx, flags);
-  Flush();  // a run open at the end of the call is drawn before anything else of the frame
+  if (!VerifyDue() || !VerifyCall(self, shading, ctx, flags)) {
+    g_terrOrig(self, shading, ctx, flags);
+    Flush();  // a run open at the end of the call is drawn before anything else of the frame
+  }
   if (g_replay.load(std::memory_order_relaxed)) {
     EnsureWorker();
     BuildPlan();
@@ -534,7 +543,7 @@ void MatCommon(MatFn orig, void* mat, void* item, void* ctx, void* renderable) {
       why = kGFault;
   }
   g_c.guardWhy[why]++;
-  const bool replay = g_replay.load(std::memory_order_relaxed);
+  const bool replay = g_replay.load(std::memory_order_relaxed) && !t_stockOnly;
   if (replay) NoteCall(mat, item);  // every call, guarded or not: the next frame's segments must not span a stock item
   if (replay && why == kGOk && TrySkip(orig, mat, item, ctx, renderable, g.hash)) return;  // drawn from a list later
   if (replay) Flush();  // the skipped items before this stock draw
@@ -1436,6 +1445,155 @@ void EndProbe(void* mat, void* item, uint64_t guard) {
   t_applyPending = false;
 }
 
+
+// ---------------------------------------------------------------------------
+// Same-frame verify (part 2d): one shadow call drawn stock (A), the targets restored, drawn with replay (B), restored,
+// drawn stock again (C, what the frame keeps). A texel where B differs from A while A equals C is unexplained: replay is
+// latched off for the session. Every VerifySec; the readback waits for the GPU (developer key).
+// ---------------------------------------------------------------------------
+struct VerifyCounters {
+  uint64_t runs = 0, skippedNoTargets = 0, unsupportedTarget = 0, comparedBytes = 0, unexplained = 0, dcsVaries = 0;
+  uint64_t replayedItems = 0;
+};
+VerifyCounters g_v;
+uint64_t g_lastVerifyMs = 0;
+bool VerifyDue() {
+  if (!g_verify.load(std::memory_order_relaxed) || !g_replay.load(std::memory_order_relaxed) || !g_ctx ||
+      g_replayLatched.load())
+    return false;
+  const uint64_t now = GetTickCount64();
+  if (now - g_lastVerifyMs < static_cast<uint64_t>(g_verifyMs.load())) return false;
+  g_lastVerifyMs = now;
+  return true;
+}
+struct VTarget {
+  ID3D11Resource* res = nullptr;  // the target texture (one reference)
+  UINT sub = 0;
+  D3D11_TEXTURE2D_DESC desc{};    // of the single-subresource copies
+  ID3D11Texture2D* copy[4] = {};  // S, A, B, C
+  ID3D11Texture2D* staging = nullptr;
+};
+bool MakeTarget(ID3D11Device* dev, ID3D11View* view, bool depth, VTarget& t) {
+  view->GetResource(&t.res);
+  ID3D11Texture2D* tex = nullptr;
+  if (!t.res || FAILED(t.res->QueryInterface(__uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&tex)))) return false;
+  D3D11_TEXTURE2D_DESC td;
+  tex->GetDesc(&td);
+  tex->Release();
+  UINT mip = 0, slice = 0;
+  if (depth) {
+    D3D11_DEPTH_STENCIL_VIEW_DESC vd;
+    static_cast<ID3D11DepthStencilView*>(view)->GetDesc(&vd);
+    if (vd.ViewDimension == D3D11_DSV_DIMENSION_TEXTURE2D) mip = vd.Texture2D.MipSlice;
+    else if (vd.ViewDimension == D3D11_DSV_DIMENSION_TEXTURE2DARRAY && vd.Texture2DArray.ArraySize == 1)
+      mip = vd.Texture2DArray.MipSlice, slice = vd.Texture2DArray.FirstArraySlice;
+    else return false;
+  } else {
+    D3D11_RENDER_TARGET_VIEW_DESC vd;
+    static_cast<ID3D11RenderTargetView*>(view)->GetDesc(&vd);
+    if (vd.ViewDimension == D3D11_RTV_DIMENSION_TEXTURE2D) mip = vd.Texture2D.MipSlice;
+    else if (vd.ViewDimension == D3D11_RTV_DIMENSION_TEXTURE2DARRAY && vd.Texture2DArray.ArraySize == 1)
+      mip = vd.Texture2DArray.MipSlice, slice = vd.Texture2DArray.FirstArraySlice;
+    else return false;
+  }
+  if (td.SampleDesc.Count != 1) return false;
+  t.sub = D3D11CalcSubresource(mip, slice, td.MipLevels);
+  t.desc = td;
+  t.desc.Width = (std::max)(1u, td.Width >> mip), t.desc.Height = (std::max)(1u, td.Height >> mip);
+  t.desc.MipLevels = 1, t.desc.ArraySize = 1, t.desc.MiscFlags = 0, t.desc.CPUAccessFlags = 0;
+  t.desc.Usage = D3D11_USAGE_DEFAULT;
+  for (auto*& c : t.copy)
+    if (FAILED(dev->CreateTexture2D(&t.desc, nullptr, &c))) return false;
+  D3D11_TEXTURE2D_DESC sd = t.desc;
+  sd.Usage = D3D11_USAGE_STAGING, sd.BindFlags = 0, sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+  return SUCCEEDED(dev->CreateTexture2D(&sd, nullptr, &t.staging));
+}
+void FreeTarget(VTarget& t) {
+  for (auto*& c : t.copy) defrec::SafeRelease(c);
+  defrec::SafeRelease(t.staging);
+  defrec::SafeRelease(t.res);
+}
+void Save(ID3D11DeviceContext* c, VTarget& t, int k) { c->CopySubresourceRegion(t.copy[k], 0, 0, 0, 0, t.res, t.sub, nullptr); }
+void Load(ID3D11DeviceContext* c, VTarget& t, int k) { c->CopySubresourceRegion(t.res, t.sub, 0, 0, 0, t.copy[k], 0, nullptr); }
+std::vector<uint8_t> ReadBack(ID3D11DeviceContext* c, VTarget& t, int k) {
+  c->CopyResource(t.staging, t.copy[k]);
+  std::vector<uint8_t> out;
+  D3D11_MAPPED_SUBRESOURCE m{};
+  if (FAILED(c->Map(t.staging, 0, D3D11_MAP_READ, 0, &m))) return out;
+  const size_t row = static_cast<size_t>(m.RowPitch);
+  out.resize(row * t.desc.Height);
+  memcpy(out.data(), m.pData, out.size());
+  c->Unmap(t.staging, 0);
+  return out;
+}
+
+bool VerifyCall(void* self, int shading, void* ctx, uint32_t flags) {
+  auto* imm = static_cast<ID3D11DeviceContext*>(g_ctx);
+  ID3D11Device* dev = nullptr;
+  imm->GetDevice(&dev);
+  ID3D11RenderTargetView* rtv[defrec::kRtvSlots] = {};
+  ID3D11DepthStencilView* dsv = nullptr;
+  imm->OMGetRenderTargets(defrec::kRtvSlots, rtv, &dsv);
+  std::vector<VTarget> tg;
+  bool ok = dev != nullptr;
+  if (dsv) {
+    tg.emplace_back();
+    ok = ok && MakeTarget(dev, dsv, true, tg.back());
+  }
+  for (auto* v : rtv)
+    if (v) {
+      tg.emplace_back();
+      ok = ok && MakeTarget(dev, v, false, tg.back());
+    }
+  for (auto* v : rtv)
+    if (v) v->Release();
+  if (dsv) dsv->Release();
+  if (dev) dev->Release();
+  if (tg.empty()) g_v.skippedNoTargets++;
+  if (!ok || tg.empty()) {
+    if (!tg.empty()) g_v.unsupportedTarget++;
+    for (VTarget& t : tg) FreeTarget(t);
+    return false;  // the caller draws as usual
+  }
+  for (VTarget& t : tg) Save(imm, t, 0);
+  t_stockOnly = true;  // A
+  g_terrOrig(self, shading, ctx, flags);
+  t_stockOnly = false;
+  for (VTarget& t : tg) Save(imm, t, 1), Load(imm, t, 0);
+  const uint64_t sk0 = g_r.skipped;  // B (replay; its sequence makes the next plan)
+  t_callSeqClear();
+  g_terrOrig(self, shading, ctx, flags);
+  Flush();
+  g_v.replayedItems += g_r.skipped - sk0;
+  for (VTarget& t : tg) Save(imm, t, 2), Load(imm, t, 0);
+  std::vector<std::pair<void*, void*>> seqB;
+  seqB.swap(t_callSeq);
+  t_stockOnly = true;  // C: what the frame keeps
+  g_terrOrig(self, shading, ctx, flags);
+  t_stockOnly = false;
+  seqB.swap(t_callSeq);
+  for (VTarget& t : tg) Save(imm, t, 3);
+  uint64_t unexplained = 0;
+  for (VTarget& t : tg) {
+    const std::vector<uint8_t> a = ReadBack(imm, t, 1), b = ReadBack(imm, t, 2), c = ReadBack(imm, t, 3);
+    if (a.empty() || a.size() != b.size() || a.size() != c.size()) continue;
+    g_v.comparedBytes += a.size();
+    for (size_t i = 0; i + 4 <= a.size(); i += 4) {
+      const bool ab = memcmp(&a[i], &b[i], 4) == 0, ac = memcmp(&a[i], &c[i], 4) == 0;
+      if (!ac) g_v.dcsVaries++;
+      else if (!ab) unexplained++;
+    }
+    FreeTarget(t);
+  }
+  g_v.runs++;
+  g_v.unexplained += unexplained;
+  if (unexplained && !g_replayLatched.exchange(true))
+    Log("terrain rec verify: %llu words differ between the stock and the replayed shadow call (shading %d view %d); "
+        "replay off for the session",
+        static_cast<unsigned long long>(unexplained), t_shading, t_view);
+  return true;
+}
+
 // ---------------------------------------------------------------------------
 // Install / window (worker)
 // ---------------------------------------------------------------------------
@@ -1560,6 +1718,13 @@ void Report(double sec) {
         static_cast<unsigned long long>(r.lateStock), static_cast<unsigned long long>(r.recordFail),
         static_cast<unsigned long long>(r.restoreFault), static_cast<unsigned long long>(g_texReplayed), pk.c_str());
   }
+  if (g_verify.load())
+    Log("terrain rec verify block=%d: runs %llu (no targets %llu, unsupported targets %llu), items replayed in them %llu, "
+        "compared %.1f MB, unexplained words %llu, words where DCS's own two stock draws differ %llu%s",
+        g_block, static_cast<unsigned long long>(g_v.runs), static_cast<unsigned long long>(g_v.skippedNoTargets),
+        static_cast<unsigned long long>(g_v.unsupportedTarget), static_cast<unsigned long long>(g_v.replayedItems),
+        g_v.comparedBytes / 1048576.0, static_cast<unsigned long long>(g_v.unexplained),
+        static_cast<unsigned long long>(g_v.dcsVaries), g_replayLatched.load() ? " (REPLAY LATCHED OFF)" : "");
   for (const GapNote& n : g_gapNotes) {
     std::string comps;
     for (int k = 0; k < kComps; ++k)
@@ -1572,6 +1737,7 @@ void Report(double sec) {
 void ResetWindow() {
   g_c = Counters{};
   g_r = ReplayCounters{};
+  g_v = VerifyCounters{};
   g_gapNotes.clear();
   g_tWin = GetTickCount64();
 }
@@ -1580,6 +1746,8 @@ void ResetWindow() {
 void Tick(const Keys& k) {
   const int st = g_state.load();
   g_replay = k.replay;
+  g_verify = k.verify;
+  g_verifyMs = (std::max)(0, k.verifySec) * 1000;
   if (!k.observe && !k.replay) {
     if (st == 1) {
       if (!Quiesce()) {

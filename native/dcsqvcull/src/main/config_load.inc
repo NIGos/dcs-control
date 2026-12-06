@@ -303,6 +303,8 @@ void LoadConfig(bool initial) {
   // Terrain shadow recorder, observe mode (terrain_rec.h): [TerrainRec], a section the app never writes; all live.
   c.trecObserve = GetPrivateProfileIntW(L"TerrainRec", L"Observe", 0, ini.c_str()) != 0;
   c.trecReplay = GetPrivateProfileIntW(L"TerrainRec", L"Replay", 0, ini.c_str()) != 0;
+  c.trecVerify = GetPrivateProfileIntW(L"TerrainRec", L"Verify", 0, ini.c_str()) != 0;
+  c.trecVerifySec = (std::max)(0, (std::min)(3600, static_cast<int>(GetPrivateProfileIntW(L"TerrainRec", L"VerifySec", 2, ini.c_str()))));
   c.trecLogSec = (std::max)(2, (std::min)(3600, static_cast<int>(GetPrivateProfileIntW(L"TerrainRec", L"LogSec", 10, ini.c_str()))));
   c.trecBlock = static_cast<int>(GetPrivateProfileIntW(L"TerrainRec", L"Block", 0, ini.c_str()));
   // Small exact levers, second round: [D3D] PassInfoCache and [Color] CheckBoundCache (the app writes 1), their verify

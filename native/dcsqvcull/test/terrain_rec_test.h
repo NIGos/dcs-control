@@ -679,6 +679,42 @@ void ReplayBenchTests() {
           "terrain rec replay: a segment broken by a missing item: the skipped part drawn from an inline list, the "
           "rest stock; = stock");
     g_orderIdx = keep;
+    // same-frame verify: stock, replay, stock again on the same targets; clean, then with a corrupted record
+    Frame(frame, renderable, 0, true);
+    WaitWorkerIdle(5000);
+    g_verify = true;
+    g_verifyMs = 0;
+    g_lastVerifyMs = 0;
+    g_v = VerifyCounters{};
+    const std::vector<uint8_t> fv = Frame(frame, renderable, 0, true);
+    Check(g_v.runs == 1 && g_v.unexplained == 0 && g_v.replayedItems == g_orderIdx.size() && g_v.comparedBytes > 0 &&
+              !g_replayLatched.load() && fv == refW,
+          "terrain rec verify: stock / replay / stock on the same targets: no difference, the frame keeps stock");
+    WaitWorkerIdle(5000);
+    Frame(frame, renderable, 0, true);  // the plan for the next frame from fresh records
+    WaitWorkerIdle(5000);
+    {  // corrupt one recorded CB copy (the segments hold the same records)
+      World& last = g_worlds[g_orderIdx.back()];  // drawn last: nothing covers it
+      auto it = g_items.find(Key{last.mat, last.item, 20, 0, -1});
+      if (it != g_items.end() && it->second && !it->second->pk.empty() && !it->second->pk[0]->fixes.empty()) {
+        auto& bytes = const_cast<std::vector<uint8_t>&>(it->second->pk[0]->fixes[0].bytes);
+        float x = 0;  // the colour the vertex shader passes on (VS copy of the CB): a value far from the stock one
+        memcpy(&x, &bytes[16], 4);
+        x = x > 0.5f ? 0.0f : 1.0f;
+        memcpy(&bytes[16], &x, 4);
+      }
+    }
+    // the segment lists were recorded before the corruption: drop them so this frame records inline from the records
+    g_planCur.clear(), g_planNext.clear();
+    g_inlineAll = true;
+    g_v = VerifyCounters{};
+    g_lastVerifyMs = 0;
+    Frame(frame, renderable, 0, true);
+    Check(g_v.runs == 1 && g_v.unexplained > 0 && g_replayLatched.load(),
+          "terrain rec verify: a wrong record is caught on the targets and latches replay off");
+    g_inlineAll = false;
+    g_verify = false;
+    g_replayLatched = false;
     StopWorker();
     g_planCur.clear(), g_planNext.clear();
   }
