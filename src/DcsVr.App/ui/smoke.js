@@ -30,7 +30,7 @@ window.runWebSmoke = async function() {
     'depthBoostToggleKey','colorModeKey','audioToggleKey','keepVectorXrHeadRotation','runtimeManifestPath'];
   // Every folded disclosure (details.advanced), named by its id or the first setting inside it.
   const ADVANCED_FOLDS = ['quadSaccadeLead','quadViewsLayerDirectory','quadEdgeBlend','quadGazeGlideMs','quadNeuralEdgeFade','dlssParts','neuralAdvanced','frameGenPassThrough','frameGenFineTune','nvidiaFlowScale','showOverlay',
-    'boostMoveVrRuntime','freeVramReopen','engineGBufferRecorder','engineFastShaderPaths','engineCpuOptInflate','engineShaderCachePrewarm','engineTimerRefreshUs','colorFixExposureEv','colorEnhancedExposureEv',
+    'boostMoveVrRuntime','freeVramReopen','engineGBufferRecorder','engineShadowCache','engineCpuOptInflate','engineShaderCachePrewarm','engineTimerRefreshUs','colorFixExposureEv','colorEnhancedExposureEv',
     'nightVisionBlue','gazeDofMaxArcmin','gVisionMode','pupilShiftEyeRadiusMm','depthBoostFarStartM','diagnosticOverlayAtStart','binauralNearField','binauralLogVoices','runtimeManifestPath'];
   /** " (missing: …; extra: …)" between an expected list and the actual one; '' when they hold the same names once each. */
   const listDiff = (expected,actual) => { const missing = expected.filter(x => !actual.includes(x)), extra = actual.filter(x => !expected.includes(x)), twice = actual.filter((x,i) => actual.indexOf(x) !== i);
@@ -426,6 +426,24 @@ window.runWebSmoke = async function() {
           && ['Canopy frame and aircraft trails','Light and afterburner trails','Wing vapour trails','Cockpit glass trails','DLSS auto exposure'].every((l,i) => $('setting-'+parts[i]).textContent.includes(l))
           && !$('page-dlss').textContent.includes('Remove edge trails') && !$('page-dlss').textContent.includes('rain on the canopy')
           && window.dcsCatalog.dlssParts.every(x => x.default === (x.json !== 'dlssAutoExposure'))); }
+      // Fix canopy and aircraft trails (when that part runs): right under Canopy frame and aircraft trails, greyed out with
+      // what to turn on, usable while that part runs.
+      { const keep = ['desktop','dlssImprovements','dlssEdgeRepair'], was = Object.fromEntries(keep.map(k => [k, ui.profile[k]]));
+        const f = ui.fields.find(x => x.path === 'dlssEdgeRepairLight'), reason = () => [].concat(typeof f.why === 'function' ? f.why(ui.profile) : f.why)[0];
+        const under = $('setting-dlssEdgeRepair').nextElementSibling === $('setting-dlssEdgeRepairLight');
+        Object.assign(ui.profile,{desktop:false,dlssImprovements:false,dlssEdgeRepair:true}); ui.invalidate(); const offWhy = f.input.disabled && reason() === 'Turn on DLSS improvements to use this.';
+        Object.assign(ui.profile,{dlssImprovements:true,dlssEdgeRepair:false}); ui.invalidate(); const partWhy = f.input.disabled && reason() === 'Turn on Canopy frame and aircraft trails to use this.';
+        ui.profile.dlssEdgeRepair = true; ui.invalidate(); const usable = !f.input.disabled;
+        for (const k of keep) { if (was[k] === undefined) delete ui.profile[k]; else ui.profile[k] = was[k]; } ui.invalidate();
+        check('Fix canopy and aircraft trails sits right under its part and says what to turn on while greyed out',under && offWhy && partWhy && usable && $('label-dlssEdgeRepairLight').textContent === 'Fix canopy and aircraft trails'); }
+      // GPU savings: the two that change the image (off by default) first, then the exact ones, each saying so in its
+      // visible line.
+      { const fold = $('setting-engineShadowCache').closest('details'), order = [...fold.querySelectorAll('.setting')].map(e => e.id.slice(8));
+        const exact = ['engineFastShaderPaths','engineBillboardSpread','engineBillboardPack','engineAsubGpuGrid'];
+        check('GPU savings: Cache distant shadows and Skip hidden water first, the exact ones after, each saying it keeps the same image',
+          order.join() === 'engineShadowCache,engineWaterSkip,engineFastShaderPaths,engineBillboardSpread,engineBillboardPack,engineAsubGpuGrid,engineIdleEffectSkip'
+          && exact.every(k => $('help-'+k).textContent.includes('with the same image')) && $('help-engineIdleEffectSkip').textContent.includes('changes nothing on screen')
+          && $('help-engineBillboardSpread').textContent.includes('shadows')); }
       { const cards = ['engineControls','pupilControls','stabilityControls','farDepthControls','panelControls','packageCard','updatesCard','dlssFocusCard'];
         const bad = cards.filter(id => { const card = $(id), b = card?.querySelector('.card-heading .more-toggle'), detail = b && $(b.getAttribute('aria-controls'));
           return !b || b.type !== 'button' || b.getAttribute('aria-expanded') !== 'false' || !detail || !detail.hidden || !detail.textContent.trim() || !card.querySelector('.card-heading').contains(detail); });
@@ -449,15 +467,16 @@ window.runWebSmoke = async function() {
       { const was = {g:ui.profile.gVision, mode:ui.profile.gVisionMode, desktop:ui.profile.desktop}, editable = () => !$('input-gVisionRedout').disabled;
         const settings = ui.state.inventory?.dcsSettings, hadKey = settings && 'difficulty.geffect' in settings, wasG = settings?.['difficulty.geffect'];
         const setG = v => { if (!settings) return; if (v === undefined) delete settings['difficulty.geffect']; else settings['difficulty.geffect'] = v; };
-        Object.assign(ui.profile,{gVision:true,desktop:false,gVisionMode:'Complement'}); ui.invalidate(); const complement = editable();
+        Object.assign(ui.profile,{gVision:true,desktop:false,gVisionMode:'Complement'}); ui.invalidate(); const complement = editable(), whyComplement = $('why-gVisionRedout')?.textContent ?? '';
         ui.profile.gVisionMode = 'Full'; ui.invalidate(); const full = editable();
         ui.profile.gVisionMode = 'Auto'; setG(undefined); ui.invalidate(); const autoUnread = editable(), why = $('why-gVisionRedout')?.textContent ?? '';
         setG('"none"'); ui.invalidate(); const autoNone = editable();
-        setG('"realistic"'); ui.invalidate(); const autoRealistic = editable();
+        setG('"realistic"'); ui.invalidate(); const autoRealistic = editable(), whyRealistic = $('why-gVisionRedout')?.textContent ?? '';
         setG(hadKey ? wasG : undefined);
         Object.assign(ui.profile,{gVision:was.g,gVisionMode:was.mode,desktop:was.desktop}); ui.invalidate();
-        check('Red-out is greyed out with Complement and with Auto while DCS\x27s G-EFFECT is not read or not None; editable with Full and with Auto at None',
-          !complement && full && !autoUnread && why.includes('couldn’t be read') && (!settings || autoNone && !autoRealistic)); }
+        check('Red-out is greyed out with Complement and with Auto while DCS\x27s G-EFFECT is not read or not None, saying what to choose; editable with Full and with Auto at None',
+          !complement && full && !autoUnread && why.includes('couldn’t be read') && why.startsWith('Choose Mode Full to use this.') && whyComplement.startsWith('Choose Mode Full to use this.')
+          && (!settings || autoNone && !autoRealistic && whyRealistic.startsWith('Choose Mode Full, or set G-EFFECT to None in DCS, to use this.'))); }
       ui.navigate('framegen'); const refreshInput = getComputedStyle($('input-headsetRefreshHz')).minHeight, row = getComputedStyle($('setting-headsetRefreshHz'));
       ui.navigate('boost'); const monitorSelect = getComputedStyle($('input-flightDisplayMode')).minHeight;
       check('Density: 34 px controls and 11 px setting rows at 1320 x 920',innerWidth === 1320 && refreshInput === '34px' && monitorSelect === '34px' && row.paddingTop === '11px' && row.paddingBottom === '11px'); }
