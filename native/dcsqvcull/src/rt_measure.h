@@ -24,6 +24,9 @@
 //                                  the frustum are paired: is the smaller walk's item list exactly the larger walk's
 //                                  list filtered by the smaller walk's planes (DCS's own plane test, BoxPasses below)?
 //   [RtMeasure] LightDiag=1        (B L1-A) cascade_cache.h's light-view diagnostic (LightDiagTick there).
+//   [RtMeasure] EmptyOracle=1      (B L2, step 1) empty_live.h: the read-only check of the conservative empty-bucket
+//                                  proof (empty_oracle.h) against DCS's own counts, one culling chain every
+//                                  EmptyOracleEvery-th frame (default 30); arms the same per-pass draw hook.
 //   [RtMeasure] LogSec (default 10), Block (the runner's block tag, printed in every line; a change starts a window).
 //
 // Included once from main.cpp (main/features.inc) before vb_spread.h (uses terrcount, pacer::AllocNear, qvpatch, Log,
@@ -32,6 +35,8 @@
 
 // (std headers: main.cpp includes them at global scope before its anonymous namespace; <array> via early_shaders.h's
 // users, <algorithm> via profiler.h's.)
+
+#include "empty_live.h"
 
 namespace eshd {
 bool CreatedHash(void* obj, std::array<uint8_t, 16>* h);  // early_shaders.h: the VS's DXBC checksum when recorded
@@ -64,7 +69,7 @@ namespace indempty {
 
 std::atomic<bool> g_on{false};
 std::atomic<int> g_every{8};
-inline bool On() { return g_on.load(std::memory_order_relaxed); }
+inline bool On() { return g_on.load(std::memory_order_relaxed) || eolive::On(); }  // EmptyOracle arms the same hook
 
 // per draw of a sampled frame (render thread)
 struct Rec {
@@ -176,6 +181,7 @@ void FrameStep(Ctx* c, uint64_t frame) {
     }
   }
   Poll(c);
+  eolive::FrameStep(c, frame);
 }
 
 // A counted pass begins (vb_spread.h PassBegin, render thread).
@@ -190,6 +196,11 @@ void PassArmed(bool armed) { (armed ? c_armed : c_refused).fetch_add(1, std::mem
 void OnDraw(Ctx* c, ID3D11Device* d, ID3D11Buffer* args, UINT off, int pass) {
   const uint64_t tIn = __rdtsc();
   c_draws[pass].fetch_add(1, std::memory_order_relaxed);
+  if (eolive::On()) {
+    const uint32_t gap = g_first ? UINT32_MAX : static_cast<uint32_t>((std::min)(tIn - g_lastOut, uint64_t(UINT32_MAX - 1)));
+    eolive::OnDraw(c, d, args, off, pass, gap);
+    if (g_cur < 0) g_first = false, g_lastOut = __rdtsc();
+  }
   if (g_cur < 0) return;
   Slot& s = g_ring[g_cur];
   if (!args) {
@@ -674,8 +685,8 @@ void Shutdown() {
 // Worker tick (every second): the keys applied, one line per item every LogSec
 // ===========================================================================
 struct Keys {
-  bool lightDiag = false, emptyIndirect = false, terrainRt = false, quadtreeWalk = false;
-  int emptyEvery = 8, quadtreeEvery = 30, logSec = 10, block = 0;
+  bool lightDiag = false, emptyIndirect = false, terrainRt = false, quadtreeWalk = false, emptyOracle = false;
+  int emptyOracleEvery = 30, emptyEvery = 8, quadtreeEvery = 30, logSec = 10, block = 0;
 };
 
 void TickQuadtree(const Keys& k, bool due, double sec, uint64_t frames) {
@@ -743,10 +754,28 @@ void TickQuadtree(const Keys& k, bool due, double sec, uint64_t frames) {
   }
 }
 
+void TickOracle(const Keys& k, bool due, double sec, int block) {
+  const bool on = k.emptyOracle;
+  if (on) {
+    sfast::g_obsOnSet = &eolive::ObsOnSet;
+    sfast::g_obsDispatch = &eolive::ObsDispatch;
+    sfast::g_obsLive = true;
+  } else if (sfast::g_obsLive.load()) {
+    sfast::g_obsLive = false;
+    sfast::g_obsDispatch = nullptr;
+    sfast::g_obsOnSet = nullptr;
+  }
+  eolive::g_every = (std::max)(1, k.emptyOracleEvery);
+  eolive::g_on = on;
+  eolive::WorkerRun(g_tscHz);
+  if (due && (on || eolive::c_caps.exchange(0))) Log("%s", eolive::Line(sec, block, kPassName).c_str());
+}
+
 void TickEmpty(const Keys& k, bool due, double sec, int block) {
   using namespace indempty;
   g_every = (std::max)(0, k.emptyEvery);
   g_on = k.emptyIndirect;
+  TickOracle(k, due, sec, block);
   if (!due) return;
   uint64_t draws[kPassN], passes[kPassN];
   for (int i = 0; i < kPassN; ++i) draws[i] = c_draws[i].exchange(0), passes[i] = c_passes[i].exchange(0);
@@ -833,6 +862,10 @@ void Tick(const Keys& k) {
 void Shutdown() {
   qtwalk::Shutdown();
   indempty::g_on = false;
+  eolive::g_on = false;
+  sfast::g_obsLive = false;
+  sfast::g_obsDispatch = nullptr;
+  sfast::g_obsOnSet = nullptr;
   terrcount::g_liveOn = false;
 }
 

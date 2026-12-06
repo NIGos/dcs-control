@@ -151,6 +151,8 @@ struct Config {
   int smallExactBlock = 0;               // [D3D] SmallExactBlock: the A/B runner's block tag (a change starts a new window; measure only)
   // rt-audit 2026-12-05 measurement round (rt_measure.h; measure only, developer ini, all live; default 0 = nothing installed)
   bool rtmLightDiag = false;             // [RtMeasure] LightDiag: cascade cache "light moved" refusals, which parts of the light view changed
+  bool rtmEmptyOracle = false;           // [RtMeasure] EmptyOracle: read-only check of the empty-bucket proof (empty_live.h)
+  int rtmEmptyOracleEvery = 30;          // [RtMeasure] EmptyOracleEvery: frames between captured chains
   bool rtmEmptyIndirect = false;         // [RtMeasure] EmptyIndirect: DCS's indexed indirect draws per pass, how many had zero instances
   int rtmEmptyEvery = 8;                 // [RtMeasure] EmptyIndirectEvery: frames between the read-back of the instance counts
   bool rtmTerrainRt = false;             // [RtMeasure] TerrainRt: TerrainRenderable::render calls and ms per shading model and pass

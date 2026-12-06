@@ -926,6 +926,7 @@ void ReleaseAll() {
   ReleaseCache();
   bbpk::ReleaseAll();
   rtm::indempty::ReleaseAll();
+  eolive::ReleaseAll();
   for (Slot& s : g_ring) {
     if (s.disjoint) s.disjoint->Release(), s.disjoint = nullptr;
     for (ID3D11Query*& q : s.ts)

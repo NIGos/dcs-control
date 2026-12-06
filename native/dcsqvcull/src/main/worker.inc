@@ -504,6 +504,7 @@ DWORD WINAPI WorkerThread(void*) {
         k.lightDiag = g_cfg.rtmLightDiag, k.emptyIndirect = g_cfg.rtmEmptyIndirect, k.terrainRt = g_cfg.rtmTerrainRt;
         k.quadtreeWalk = g_cfg.rtmQuadtreeWalk, k.emptyEvery = g_cfg.rtmEmptyEvery, k.quadtreeEvery = g_cfg.rtmQuadtreeEvery;
         k.logSec = g_cfg.rtmLogSec, k.block = g_cfg.rtmBlock;
+        k.emptyOracle = g_cfg.rtmEmptyOracle, k.emptyOracleEvery = g_cfg.rtmEmptyOracleEvery;
         rtm::Tick(k);
       }
       nighttone::Tick({g_cfg.nightTone, g_cfg.nightFloor, g_cfg.nightToe, g_cfg.nightEv, g_cfg.nightGate});  // R37, opt-in
