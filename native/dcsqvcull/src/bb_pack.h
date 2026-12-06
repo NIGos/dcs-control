@@ -994,6 +994,9 @@ int EvictVs(uint64_t frame) {
   if (g_vs[best].dcs) g_vs[best].dcs->Release();
   g_vs[best] = VsEntry{};
   c_vsEvicted.fetch_add(1, std::memory_order_relaxed);
+  if (c_vsEvicted.load(std::memory_order_relaxed) <= 8)  // rare: the first ones are logged (render thread, once each)
+    Log("bb pack: VS table full (64): entry %d (unused for 600+ frames) released at frame %llu for a new shader (evictions %llu)", best,
+        static_cast<unsigned long long>(frame), static_cast<unsigned long long>(c_vsEvicted.load()));
   return best;
 }
 ID3D11Buffer* g_soRef[kProbeBatch] = {};

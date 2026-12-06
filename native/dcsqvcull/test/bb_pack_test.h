@@ -92,6 +92,22 @@ std::string Disasm(const std::vector<uint8_t>& blob) {
 }
 
 void PureTests() {
+  // The VS table's eviction (final audit E13): the entry unused longest, if unused 600 frames, not probing, not the
+  // probe's; none -> -1. Entries without a shader (dcs null) so nothing is released.
+  {
+    const std::vector<VsEntry> savedVs = g_vs;
+    const Probe savedProbe = g_probe;
+    g_vs.assign(64, VsEntry{});
+    for (int i = 0; i < 64; ++i) g_vs[i].lastFrame = 1000 + i, g_vs[i].state = 2;
+    g_probe = Probe{};
+    Check(EvictVs(1500) == -1, "bbpk evict: every entry used in the last 600 frames: none evicted");
+    g_vs[7].lastFrame = 10, g_vs[9].lastFrame = 5, g_vs[9].state = 1;  // 9 is probing
+    g_probe.live = true, g_probe.vs = 3, g_vs[3].lastFrame = 1;       // 3 is the probe's
+    Check(EvictVs(1500) == 7 && g_vs[7].lastFrame == 0 && g_vs[7].state == 0,
+          "bbpk evict: the oldest entry not probing and not the probe's goes, reset");
+    g_vs = savedVs;
+    g_probe = savedProbe;
+  }
   Check(KFromKey(0) == 0 && KFromKey(8) == 8 && KFromKey(16) == 16 && KFromKey(1) == 1 && KFromKey(32) == 32,
         "bbpk: keys 0 / 1 / 8 / 16 / 32 accepted");
   Check(KFromKey(3) < 0 && KFromKey(12) < 0 && KFromKey(64) < 0 && KFromKey(-8) < 0, "bbpk: keys 3 / 12 / 64 / -8 refused");
