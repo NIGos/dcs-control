@@ -571,6 +571,8 @@ void ReplayBenchTests() {
   g_applyOrig = &FakeApply;
   g_drawOrig = reinterpret_cast<DrawFn>(&FakeDraw);
   g_testRingMode = defrec::CbMode::kUpdatePlain;
+  g_inlineAll = true;  // part 1: every guarded item skipped, runs recorded inline
+  g_workerOff = true;
   ReleaseInline();
   g_items.clear();
   g_recs.clear();
@@ -649,8 +651,42 @@ void ReplayBenchTests() {
     Check(vtBack, "terrain rec replay: every shader object has DCS's vtable back after its probe");
   }
 
+  // part 2c: segments recorded by the worker from the previous frame's sequence, executed as is; a broken segment
+  // falls back to an inline list for what was skipped, the rest drawn by DCS
+  {
+    g_inlineAll = false;
+    g_workerOff = false;
+    const std::vector<uint8_t> refW = Frame(frame, renderable, 0, false);
+    g_r = ReplayCounters{};
+    Frame(frame, renderable, 0, true);  // no plan yet: drawn stock, probed; the plan is built and queued
+    const bool idle = WaitWorkerIdle(5000);
+    const uint64_t recorded = trec::g_w.recorded.load();
+    g_r = ReplayCounters{};
+    const uint64_t d3 = g_draws;
+    const std::vector<uint8_t> f2 = Frame(frame, renderable, 0, true);
+    Check(idle && trec::g_w.thread && recorded >= 1 && f2 == refW && g_draws == d3 && g_r.segExec == 1 &&
+              g_r.inlineRuns == 0 && g_r.skipped == g_orderIdx.size(),
+          "terrain rec replay: a segment recorded by the worker replaces the whole call; = stock, DCS drew nothing");
+    WaitWorkerIdle(5000);
+    const std::vector<int> keep = g_orderIdx;
+    g_orderIdx.erase(g_orderIdx.begin() + 6);  // DCS's filters drop an item in the middle of the segment
+    g_r = ReplayCounters{};
+    const uint64_t d4 = g_draws;
+    const std::vector<uint8_t> f3 = Frame(frame, renderable, 0, true);
+    const uint64_t stockDraws = g_draws - d4;
+    const std::vector<uint8_t> refP = Frame(frame, renderable, 0, false);
+    Check(f3 == refP && g_r.segExec == 0 && g_r.inlineRuns == 1 && stockDraws == g_orderIdx.size() - 6,
+          "terrain rec replay: a segment broken by a missing item: the skipped part drawn from an inline list, the "
+          "rest stock; = stock");
+    g_orderIdx = keep;
+    StopWorker();
+    g_planCur.clear(), g_planNext.clear();
+  }
+
   g_on = false;
   g_replay = false;
+  g_inlineAll = false;
+  g_workerOff = false;
   g_items.clear();
   ReleaseInline();
   g_testRingMode = defrec::CbMode::kAuto;

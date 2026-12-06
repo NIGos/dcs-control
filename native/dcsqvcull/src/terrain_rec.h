@@ -62,6 +62,10 @@ inline bool InScope(int shading) { return shading == 20 || shading == 15 || shad
 
 std::atomic<bool> g_replay{false};  // [TerrainRec] Replay
 void Flush();  // replay: draws the skipped items (defined with the replay block)
+void SwapPlans();
+void BuildPlan();
+void EnsureWorker();
+void t_callSeqClear();
 
 // ---------------------------------------------------------------------------
 // Hashing
@@ -397,6 +401,7 @@ void NewFrame(uint64_t f) {
   }
   g_frame = f;
   memset(g_viewCount, 0, sizeof(g_viewCount));
+  SwapPlans();  // the plans built in the frame before are this frame's
 }
 
 // The renderable's item list ([+0x48, +0x50), 0x68-byte records, item at +0x58).
@@ -434,8 +439,13 @@ void __fastcall TerrHook(void* self, int shading, void* ctx, uint32_t flags) {
   t_list = ReadList(static_cast<uint8_t*>(self), g_listBuf) ? &g_listBuf : nullptr;
   t_listPos = 0;
   t_depth = sDepth + 1;
+  t_callSeqClear();
   g_terrOrig(self, shading, ctx, flags);
   Flush();  // a run open at the end of the call is drawn before anything else of the frame
+  if (g_replay.load(std::memory_order_relaxed)) {
+    EnsureWorker();
+    BuildPlan();
+  }
   t_depth = sDepth, t_shading = sSh, t_view = sView, t_list = sList, t_listPos = sPos;
   g_inHook.fetch_sub(1);
 }
@@ -478,6 +488,11 @@ void ProbeApply(uint8_t* pass);
 void ProbeDraw(ID3D11DeviceContext* ctx, void* renderer, int slot, uint64_t c, uint64_t d, uint64_t e, uint64_t f);
 bool InstVolatile(uint8_t* item, uint8_t* ctx, uint64_t* out);
 bool TrySkip(MatFn orig, void* mat, void* item, void* ctx, void* renderable, uint64_t guard);
+void NoteCall(void* mat, void* item);
+void BuildPlan();
+void SwapPlans();
+void t_callSeqClear();
+void EnsureWorker();
 void BeginProbe(void* mat);
 void EndProbe(void* mat, void* item, uint64_t guard);
 void Flush();
@@ -520,6 +535,7 @@ void MatCommon(MatFn orig, void* mat, void* item, void* ctx, void* renderable) {
   }
   g_c.guardWhy[why]++;
   const bool replay = g_replay.load(std::memory_order_relaxed);
+  if (replay) NoteCall(mat, item);  // every call, guarded or not: the next frame's segments must not span a stock item
   if (replay && why == kGOk && TrySkip(orig, mat, item, ctx, renderable, g.hash)) return;  // drawn from a list later
   if (replay) Flush();  // the skipped items before this stock draw
   void* sMat = t_mat;
@@ -718,7 +734,7 @@ struct ItemRec {
   std::vector<TexReq> tex;
   bool ok = false;
 };
-std::unordered_map<Key, ItemRec, KeyHash> g_items;  // key with apply = -1
+std::unordered_map<Key, std::shared_ptr<const ItemRec>, KeyHash> g_items;  // key with apply = -1
 
 // why a packet or an item was not usable (counted)
 enum PkWhy : int {
@@ -728,7 +744,7 @@ const char* const kPkWhyName[kPkWhys] = {"ok", "GS/HS/DS bound", "tbuffer", "sta
                                          "apply without draw", "renderer draw flags", "fault", "fx variable kind"};
 struct ReplayCounters {
   uint64_t skipped = 0, flushes = 0, flushedItems = 0, lateStock = 0, lateStockItems = 0, recordFail = 0;
-  uint64_t restoreFault = 0;
+  uint64_t restoreFault = 0, segExec = 0, inlineRuns = 0, notReady = 0, segQueued = 0;
   uint64_t pkWhy[kPkWhys] = {};
   uint64_t lenHist[4] = {};  // run lengths 1, 2-7, 8-31, 32+
 };
@@ -914,77 +930,213 @@ void Issue(ID3D11DeviceContext* c, const DrawCall& d) {
 struct Skipped {
   MatFn orig;
   void *mat, *item, *ctx, *renderable;
-  const ItemRec* rec;
+  std::shared_ptr<const ItemRec> rec;
 };
 thread_local std::vector<Skipped> t_skip;
 bool Restore(const std::vector<Skipped>& run);  // below: the effect state and streaming requests after a run
 std::atomic<bool> g_replayLatched{false};        // a restore fault: replay off for the session (effect state unknown)
 
-// The skipped items drawn by DCS itself, in order (the targets do not match the packets, or the list failed).
-void LateStock() {
-  g_r.lateStock++;
-  g_r.lateStockItems += t_skip.size();
-  std::vector<Skipped> items;
-  items.swap(t_skip);
-  for (const Skipped& s : items) s.orig(s.mat, s.item, s.ctx, s.renderable);
-}
-
-// Draws the skipped items from one command list, in order, before anything else draws.
-void Flush() {
-  if (t_skip.empty()) return;
-  auto* imm = static_cast<ID3D11DeviceContext*>(g_ctx);
-  const Packet* first = t_skip.front().rec->pk.front().get();
-  bool ok = EnsureInline(imm);
-  if (ok) {  // the pass targets now must be the packets' targets
-    ID3D11RenderTargetView* rtv[defrec::kRtvSlots] = {};
-    ID3D11DepthStencilView* dsv = nullptr;
-    imm->OMGetRenderTargets(defrec::kRtvSlots, rtv, &dsv);
-    for (UINT i = 0; i < defrec::kRtvSlots; ++i) {
-      if (rtv[i] != first->st.rtv[i]) ok = false;
-      if (rtv[i]) rtv[i]->Release();
-    }
-    if (dsv != first->st.dsv) ok = false;
-    if (dsv) dsv->Release();
-  }
-  if (!ok) return LateStock();
-  defrec::CbRing& ring = g_inl.ring;
+// One run recorded into one command list: every FX copy uploaded first (the ring's batched pattern), then per packet
+// its whole state, its CB copies over DCS's FX buffers, its draw. Used by the worker (segments, ahead of the frame) and
+// inline on the render thread (the fallback for a partial segment).
+template <typename It>
+bool RecordRun(ID3D11DeviceContext* def, ID3D11DeviceContext1* def1, defrec::CbRing& ring, It begin, It end,
+               ID3D11CommandList** out) {
+  *out = nullptr;
   ring.Reset();
   std::vector<defrec::CbSlice> slices;
-  for (const Skipped& s : t_skip)
-    for (const auto& p : s.rec->pk)
+  bool ok = true;
+  for (It i = begin; i != end; ++i)
+    for (const auto& p : (*i)->pk)
       for (const Fix& fx : p->fixes) {
         defrec::CbSlice sl = ring.Upload(fx.bytes.data(), static_cast<UINT>(fx.bytes.size()));
         if (!sl) ok = false;
         slices.push_back(sl);
       }
   ring.Close();
-  if (!ok) {
-    g_r.recordFail++;
-    ID3D11CommandList* drop = nullptr;
-    g_inl.def->FinishCommandList(FALSE, &drop);
-    if (drop) drop->Release();
-    return LateStock();
-  }
-  size_t k = 0;
-  for (const Skipped& s : t_skip)
-    for (const auto& p : s.rec->pk) {
-      defrec::Apply(g_inl.def, g_inl.def1, p->st);
-      for (const Fix& fx : p->fixes) {
-        const defrec::CbSlice& sl = slices[k++];
-        if (fx.stage == 0)
-          ring.BindVS(fx.slot, sl);
-        else
-          ring.BindPS(fx.slot, sl);
+  if (ok) {
+    size_t k = 0;
+    for (It i = begin; i != end; ++i)
+      for (const auto& p : (*i)->pk) {
+        defrec::Apply(def, def1, p->st);
+        for (const Fix& fx : p->fixes) {
+          const defrec::CbSlice& sl = slices[k++];
+          if (fx.stage == 0)
+            ring.BindVS(fx.slot, sl);
+          else
+            ring.BindPS(fx.slot, sl);
+        }
+        Issue(def, p->call);
       }
-      Issue(g_inl.def, p->call);
-    }
+  }
   ID3D11CommandList* list = nullptr;
-  if (FAILED(g_inl.def->FinishCommandList(FALSE, &list)) || !list) {
-    g_r.recordFail++;
-    return LateStock();
+  const bool fin = SUCCEEDED(def->FinishCommandList(FALSE, &list)) && list;
+  if (!ok || !fin) {
+    if (list) list->Release();
+    return false;
+  }
+  *out = list;
+  return true;
+}
+
+// ---- Segments: runs of the previous frame's sequence recorded by the worker for this frame.
+struct Segment {
+  std::vector<void*> items;                            // in order
+  std::vector<std::shared_ptr<const ItemRec>> recs;    // the records they were recorded from
+  ID3D11CommandList* list = nullptr;
+  std::atomic<int> state{0};                           // 0 queued, 1 ready, 2 failed
+  ~Segment() {
+    if (list) list->Release();
+  }
+};
+struct Plan {
+  std::unordered_map<void*, std::shared_ptr<Segment>> starts;  // first item -> its segment
+};
+std::map<std::pair<int, int>, Plan> g_planCur, g_planNext;  // render thread
+constexpr size_t kIsland = 4;                                 // shortest segment worth a list
+
+// The worker: one thread, its own deferred context and ring.
+struct RecWorker {
+  HANDLE thread = nullptr, wake = nullptr;
+  std::atomic<bool> stop{false};
+  std::mutex mu;
+  std::deque<std::shared_ptr<Segment>> queue;
+  ID3D11DeviceContext* def = nullptr;
+  ID3D11DeviceContext1* def1 = nullptr;
+  defrec::CbRing ring;
+  std::atomic<uint64_t> recorded{0}, failed{0};
+};
+RecWorker g_w;
+std::atomic<bool> g_workerOff{false};  // tests: runs recorded inline only (deterministic part 1 bench)
+bool g_workerTried = false;
+DWORD WINAPI RecWorkerMain(void*) {
+  while (!g_w.stop.load()) {
+    WaitForSingleObject(g_w.wake, 50);
+    for (;;) {
+      std::shared_ptr<Segment> seg;
+      {
+        std::lock_guard<std::mutex> lock(g_w.mu);
+        if (g_w.queue.empty()) break;
+        seg = std::move(g_w.queue.front());
+        g_w.queue.pop_front();
+      }
+      if (g_w.stop.load()) break;
+      ID3D11CommandList* list = nullptr;
+      if (RecordRun(g_w.def, g_w.def1, g_w.ring, seg->recs.begin(), seg->recs.end(), &list)) {
+        seg->list = list;
+        seg->state.store(1, std::memory_order_release);
+        g_w.recorded++;
+      } else {
+        seg->state.store(2, std::memory_order_release);
+        g_w.failed++;
+      }
+    }
+  }
+  return 0;
+}
+bool StartWorker(ID3D11Device* dev) {
+  if (g_w.thread) return true;
+  const defrec::Caps caps = defrec::QueryCaps(dev);
+  defrec::CbConfig cfg;
+  cfg.mode = g_testRingMode != defrec::CbMode::kAuto ? g_testRingMode : defrec::RecorderMode(caps);
+  if (cfg.mode == defrec::CbMode::kAuto || FAILED(dev->CreateDeferredContext(0, &g_w.def))) return false;
+  g_w.def->QueryInterface(__uuidof(ID3D11DeviceContext1), reinterpret_cast<void**>(&g_w.def1));
+  g_w.ring.Init(dev, g_w.def, caps, cfg);
+  g_w.stop = false;
+  g_w.wake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+  g_w.thread = CreateThread(nullptr, 0, &RecWorkerMain, nullptr, 0, nullptr);
+  return g_w.thread != nullptr;
+}
+void StopWorker() {
+  if (g_w.thread) {
+    g_w.stop = true;
+    SetEvent(g_w.wake);
+    WaitForSingleObject(g_w.thread, 5000);
+    CloseHandle(g_w.thread);
+    g_w.thread = nullptr;
+  }
+  if (g_w.wake) CloseHandle(g_w.wake), g_w.wake = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(g_w.mu);
+    g_w.queue.clear();
+  }
+  g_w.ring.Release();
+  defrec::SafeRelease(g_w.def1);
+  defrec::SafeRelease(g_w.def);
+  g_workerTried = false;
+}
+// Tests: wait until the worker's queue is empty and nothing is being recorded.
+bool WaitWorkerIdle(DWORD ms) {
+  const uint64_t t0 = GetTickCount64();
+  for (;;) {
+    {
+      std::lock_guard<std::mutex> lock(g_w.mu);
+      if (g_w.queue.empty()) break;
+    }
+    if (GetTickCount64() - t0 > ms) return false;
+    Sleep(1);
+  }
+  Sleep(5);
+  return true;
+}
+
+std::atomic<bool> g_inlineAll{false};  // tests (part 1 bench): every guarded item skipped, runs recorded inline
+thread_local std::shared_ptr<Segment> t_seg;  // the open segment
+thread_local size_t t_segPos = 0;
+
+// The skipped items drawn by DCS itself, in order (the targets do not match the packets).
+void LateStock() {
+  g_r.lateStock++;
+  g_r.lateStockItems += t_skip.size();
+  std::vector<Skipped> items;
+  items.swap(t_skip);
+  t_seg.reset();
+  t_segPos = 0;
+  for (const Skipped& s : items) s.orig(s.mat, s.item, s.ctx, s.renderable);
+}
+
+bool TargetsMatch(ID3D11DeviceContext* imm, const Packet* first) {
+  ID3D11RenderTargetView* rtv[defrec::kRtvSlots] = {};
+  ID3D11DepthStencilView* dsv = nullptr;
+  imm->OMGetRenderTargets(defrec::kRtvSlots, rtv, &dsv);
+  bool ok = true;
+  for (UINT i = 0; i < defrec::kRtvSlots; ++i) {
+    if (rtv[i] != first->st.rtv[i]) ok = false;
+    if (rtv[i]) rtv[i]->Release();
+  }
+  if (dsv != first->st.dsv) ok = false;
+  if (dsv) dsv->Release();
+  return ok;
+}
+
+// Draws the skipped items, in order, before anything else draws: the open segment's list when every one of its
+// items was skipped, else a list recorded now (inline).
+void Flush() {
+  if (t_skip.empty()) {
+    t_seg.reset();
+    t_segPos = 0;
+    return;
+  }
+  auto* imm = static_cast<ID3D11DeviceContext*>(g_ctx);
+  if (!TargetsMatch(imm, t_skip.front().rec->pk.front().get())) return LateStock();
+  ID3D11CommandList* list = nullptr;
+  bool own = false;
+  if (t_seg && t_segPos == t_seg->items.size() && t_seg->state.load(std::memory_order_acquire) == 1) {
+    list = t_seg->list;  // recorded by the worker; executed here, kept by the segment
+    g_r.segExec++;
+  } else {
+    if (!EnsureInline(imm)) return LateStock();
+    std::vector<std::shared_ptr<const ItemRec>> recs;
+    for (const Skipped& sk : t_skip) recs.push_back(sk.rec);
+    if (!RecordRun(g_inl.def, g_inl.def1, g_inl.ring, recs.begin(), recs.end(), &list)) {
+      g_r.recordFail++;
+      return LateStock();
+    }
+    own = true;
+    g_r.inlineRuns++;
   }
   imm->ExecuteCommandList(list, TRUE);
-  list->Release();
+  if (own) list->Release();
   if (!Restore(t_skip)) {
     g_r.restoreFault++;
     if (!g_replayLatched.exchange(true)) Log("terrain rec replay: effect state restore faulted; replay off for the session");
@@ -994,18 +1146,10 @@ void Flush() {
   g_r.flushedItems += n;
   g_r.lenHist[n == 1 ? 0 : n < 8 ? 1 : n < 32 ? 2 : 3]++;
   t_skip.clear();
+  t_seg.reset();
+  t_segPos = 0;
 }
 
-constexpr size_t kMaxRun = 256;
-bool TrySkip(MatFn orig, void* mat, void* item, void* ctx, void* renderable, uint64_t guard) {
-  if (!g_ctx || g_replayLatched.load(std::memory_order_relaxed)) return false;  // no context yet, or latched off
-  auto it = g_items.find(Key{mat, item, t_shading, t_view, -1});
-  if (it == g_items.end() || !it->second.ok || it->second.guard != guard) return false;
-  t_skip.push_back(Skipped{orig, mat, item, ctx, renderable, &it->second});
-  g_r.skipped++;
-  if (t_skip.size() >= kMaxRun) Flush();
-  return true;
-}
 // ---- FX writes of a probed item: DX11Shader's vtable swapped on that one object for the item's call (zero cost for
 // every other call DCS makes). Slots 9-36 are the variable setters [V 0x1f890-0x200c0]; 14 and 26 are the texture
 // setters (streaming request tex->vt[23](size) inside).
@@ -1174,6 +1318,99 @@ bool Restore(const std::vector<Skipped>& run) {
   }
 }
 
+constexpr size_t kMaxRun = 256;
+// The rendering thread's per-call sequence (for the next frame's plan).
+thread_local std::vector<std::pair<void*, void*>> t_callSeq;  // (mat, item) in call order
+
+void NoteCall(void* mat, void* item) { t_callSeq.push_back({mat, item}); }
+void t_callSeqClear() { t_callSeq.clear(); }
+void SwapPlans() {
+  g_planCur.swap(g_planNext);
+  g_planNext.clear();
+}
+void EnsureWorker() {
+  if (g_w.thread || !g_ctx || g_workerOff.load() || g_workerTried) return;
+  g_workerTried = true;
+  ID3D11Device* dev = nullptr;
+  static_cast<ID3D11DeviceContext*>(g_ctx)->GetDevice(&dev);
+  if (dev) {
+    if (!StartWorker(dev)) Log("terrain rec replay: worker not started (no deferred contexts); runs recorded inline only");
+    dev->Release();
+  }
+}
+bool TrySkip(MatFn orig, void* mat, void* item, void* ctx, void* renderable, uint64_t guard) {
+  if (!g_ctx || g_replayLatched.load(std::memory_order_relaxed)) return false;  // no context yet, or latched off
+  auto it = g_items.find(Key{mat, item, t_shading, t_view, -1});
+  if (it == g_items.end() || !it->second || !it->second->ok || it->second->guard != guard) return false;
+  const std::shared_ptr<const ItemRec>& rec = it->second;
+  if (t_seg) {
+    if (t_segPos < t_seg->items.size() && t_seg->items[t_segPos] == item && t_seg->recs[t_segPos] == rec) {
+      t_skip.push_back(Skipped{orig, mat, item, ctx, renderable, rec});
+      g_r.skipped++;
+      if (++t_segPos == t_seg->items.size()) Flush();
+      return true;
+    }
+    Flush();  // the segment broke: what was skipped is drawn now (inline), then this item is decided afresh
+  }
+  auto pit = g_planCur.find({t_shading, t_view});
+  if (pit != g_planCur.end() && t_skip.empty()) {
+    auto sit = pit->second.starts.find(item);
+    if (sit != pit->second.starts.end()) {
+      const std::shared_ptr<Segment>& seg = sit->second;
+      if (seg->state.load(std::memory_order_acquire) != 1) {
+        g_r.notReady++;
+      } else if (seg->recs[0] == rec) {
+        t_seg = seg;
+        t_segPos = 1;
+        t_skip.push_back(Skipped{orig, mat, item, ctx, renderable, rec});
+        g_r.skipped++;
+        if (t_segPos == seg->items.size()) Flush();
+        return true;
+      }
+    }
+  }
+  if (!g_inlineAll.load(std::memory_order_relaxed)) return false;
+  t_skip.push_back(Skipped{orig, mat, item, ctx, renderable, rec});
+  g_r.skipped++;
+  if (t_skip.size() >= kMaxRun) Flush();
+  return true;
+}
+
+// End of a terrain call: the next frame's plan for this (pass, view), from the sequence just drawn.
+void BuildPlan() {
+  Plan& plan = g_planNext[{t_shading, t_view}];
+  plan.starts.clear();
+  std::vector<std::shared_ptr<Segment>> fresh;
+  std::shared_ptr<Segment> cur;
+  auto close = [&] {
+    if (cur && cur->items.size() >= kIsland) {
+      plan.starts.emplace(cur->items.front(), cur);
+      fresh.push_back(cur);
+    }
+    cur.reset();
+  };
+  for (const auto& mi : t_callSeq) {
+    auto it = g_items.find(Key{mi.first, mi.second, t_shading, t_view, -1});
+    if (it == g_items.end() || !it->second || !it->second->ok || plan.starts.count(mi.second)) {
+      close();
+      continue;
+    }
+    if (!cur) cur = std::make_shared<Segment>();
+    cur->items.push_back(mi.second);
+    cur->recs.push_back(it->second);
+    if (cur->items.size() >= kMaxRun) close();
+  }
+  close();
+  t_callSeq.clear();
+  if (fresh.empty() || !g_w.thread) return;
+  {
+    std::lock_guard<std::mutex> lock(g_w.mu);
+    for (auto& s : fresh) g_w.queue.push_back(std::move(s));
+  }
+  SetEvent(g_w.wake);
+  g_r.segQueued += fresh.size();
+}
+
 void BeginProbe(void* mat) {
   PvBegin(mat);
   static thread_local std::vector<std::unique_ptr<Packet>> pks;
@@ -1187,13 +1424,13 @@ void EndProbe(void* mat, void* item, uint64_t guard) {
   PvEnd();
   if (!t_pk) return;
   if (t_applyPending && t_pkWhy == kPkOk) t_pkWhy = kPkNoDraw;
-  ItemRec& r = g_items[Key{mat, item, t_shading, t_view, -1}];
-  r.guard = guard;
-  r.pk.clear();
-  for (auto& p : *t_pk) r.pk.push_back(std::move(p));
-  if (!PvSnapshot(r) && t_pkWhy == kPkOk) t_pkWhy = kPkFxVar;
-  r.ok = t_pkWhy == kPkOk && !r.pk.empty();
-  g_r.pkWhy[r.ok ? kPkOk : (t_pkWhy == kPkOk ? kPkNoDraw : t_pkWhy)]++;
+  auto r = std::make_shared<ItemRec>();  // a new record: segments recorded from the old one keep it alive
+  r->guard = guard;
+  for (auto& p : *t_pk) r->pk.push_back(std::move(p));
+  if (!PvSnapshot(*r) && t_pkWhy == kPkOk) t_pkWhy = kPkFxVar;
+  r->ok = t_pkWhy == kPkOk && !r->pk.empty();
+  g_r.pkWhy[r->ok ? kPkOk : (t_pkWhy == kPkOk ? kPkNoDraw : t_pkWhy)]++;
+  g_items[Key{mat, item, t_shading, t_view, -1}] = std::move(r);
   t_pk->clear();
   t_pk = nullptr;
   t_applyPending = false;
@@ -1311,10 +1548,13 @@ void Report(double sec) {
       snprintf(b, sizeof(b), "%s%s %llu", w ? ", " : "", kPkWhyName[w], static_cast<unsigned long long>(r.pkWhy[w]));
       pk += b;
     }
-    Log("terrain rec replay block=%d: skipped items/f %.1f, flushes/f %.1f (runs 1: %llu, 2-7: %llu, 8-31: %llu, 32+: %llu), "
+    Log("terrain rec replay block=%d: segments queued/f %.1f (recorded %llu, failed %llu), executed/f %.1f, not ready %llu, "
+        "inline runs/f %.1f; skipped items/f %.1f, flushes/f %.1f (runs 1: %llu, 2-7: %llu, 8-31: %llu, 32+: %llu), "
         "drawn stock late %llu items in %llu flushes, list failures %llu, effect restore faults %llu, texture requests "
         "replayed %llu; probes: %s",
-        g_block, r.skipped / f, r.flushes / f, static_cast<unsigned long long>(r.lenHist[0]),
+        g_block, r.segQueued / f, static_cast<unsigned long long>(g_w.recorded.load()),
+        static_cast<unsigned long long>(g_w.failed.load()), r.segExec / f, static_cast<unsigned long long>(r.notReady),
+        r.inlineRuns / f, r.skipped / f, r.flushes / f, static_cast<unsigned long long>(r.lenHist[0]),
         static_cast<unsigned long long>(r.lenHist[1]), static_cast<unsigned long long>(r.lenHist[2]),
         static_cast<unsigned long long>(r.lenHist[3]), static_cast<unsigned long long>(r.lateStockItems),
         static_cast<unsigned long long>(r.lateStock), static_cast<unsigned long long>(r.recordFail),
@@ -1349,6 +1589,8 @@ void Tick(const Keys& k) {
       UnhookAll();
       Report((GetTickCount64() - g_tWin) / 1000.0);
       g_recs.clear();
+      StopWorker();
+      g_planCur.clear(), g_planNext.clear();
       g_items.clear();  // packets released (their D3D references)
       ReleaseInline();
       g_seqNow.clear(), g_seqPrev.clear(), g_succPrev.clear();
@@ -1391,6 +1633,8 @@ void Tick(const Keys& k) {
 void Shutdown() {
   Quiesce();
   UnhookAll();
+  StopWorker();
+  g_planCur.clear(), g_planNext.clear();
   g_items.clear();
   ReleaseInline();
   g_replay = false;
