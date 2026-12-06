@@ -1565,8 +1565,16 @@ void** g_setVt = nullptr;
 using SrvFn = void(STDMETHODCALLTYPE*)(Ctx*, UINT, UINT, ID3D11ShaderResourceView* const*);
 using UavFn = void(STDMETHODCALLTYPE*)(Ctx*, UINT, UINT, ID3D11UnorderedAccessView* const*, const UINT*);
 using CbFn = void(STDMETHODCALLTYPE*)(Ctx*, UINT, UINT, ID3D11Buffer* const*);
+// rt_measure.h's [RtMeasure] EmptyOracle (empty_live.h, measure only): true for a bound object whose dispatches it
+// observes; the setter hooks then put the Dispatch hook back for it too (else a d3d11 table toggle between bind and
+// dispatch hides the dispatch from the observer).
+std::atomic<bool (*)(ID3D11ComputeShader*)> g_obsWants{nullptr};
 void AfterSetter(Ctx* c) {
-  if (t_own || c != chainfast::g_ctx || !Wanted() || IndexOf(chainfast::g_curCs) < 0) return;
+  if (t_own || c != chainfast::g_ctx) return;
+  bool want = Wanted() && IndexOf(chainfast::g_curCs) >= 0;
+  if (!want)
+    if (auto f = g_obsWants.load(std::memory_order_acquire)) want = f(chainfast::g_curCs);
+  if (!want) return;
   void** vt = sfast::g_vt;
   if (!vt || sfast::g_slot < 0 || *reinterpret_cast<void***>(c) != vt) return;
   void* const before = vt[sfast::g_slot];

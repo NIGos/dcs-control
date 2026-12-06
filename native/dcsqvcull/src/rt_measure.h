@@ -760,10 +760,12 @@ void TickOracle(const Keys& k, bool due, double sec, int block) {
     sfast::g_obsOnSet = &eolive::ObsOnSet;
     sfast::g_obsDispatch = &eolive::ObsDispatch;
     sfast::g_obsLive = true;
+    asubg::g_obsWants = &eolive::ObsWants;
   } else if (sfast::g_obsLive.load()) {
     sfast::g_obsLive = false;
     sfast::g_obsDispatch = nullptr;
     sfast::g_obsOnSet = nullptr;
+    asubg::g_obsWants = nullptr;
   }
   eolive::g_every = (std::max)(1, k.emptyOracleEvery);
   eolive::g_on = on;
@@ -866,6 +868,7 @@ void Shutdown() {
   sfast::g_obsLive = false;
   sfast::g_obsDispatch = nullptr;
   sfast::g_obsOnSet = nullptr;
+  asubg::g_obsWants = nullptr;
   terrcount::g_liveOn = false;
 }
 

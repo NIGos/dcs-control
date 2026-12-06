@@ -40,7 +40,8 @@ constexpr int kPassN = 6;
 // ---------------------------------------------------------------------------
 struct Copy {  // one staging copy
   ID3D11Buffer* st = nullptr;
-  UINT bytes = 0;
+  UINT bytes = 0, cap = 0;  // bytes copied this time, staging size
+  bool used = false;        // copied in the current capture
   const uint8_t* p = nullptr;  // mapped
 };
 struct Prod {
@@ -54,6 +55,8 @@ struct DrawRec {
   uint32_t gap;
 };
 struct Cap {
+  size_t n = 0;  // producers in use (prods keeps its staging copies between captures: no leak, no churn)
+  int binds = 0;  // producer binds seen after the chain's first dispatch (coverage: must be n - 1)
   int state = 0;  // 0 free, 1 capturing, 2 waiting for the read-back, 3 mapped (worker owns), 4 done (unmap)
   int waits = 0;
   std::vector<Prod> prods;
@@ -72,7 +75,11 @@ bool g_drawSince = true;     // a draw since the last Parse-family dispatch: the
 ID3D11UnorderedAccessView* g_mainUav = nullptr;  // DCS's u1 of the captured chain (AddRef'd until copied)
 ID3D11Buffer* g_sumsBuf = nullptr;               // DCS's u0 of the captured chain (AddRef'd until copied)
 std::unordered_map<ID3D11ComputeShader*, uint8_t> g_kind;
-std::atomic<uint64_t> c_caps{0}, c_lost{0}, c_copyFail{0}, c_argsOverflow{0};
+std::atomic<uint64_t> c_caps{0}, c_lost{0}, c_copyFail{0}, c_argsOverflow{0}, c_budget{0}, c_binds{0}, c_seen{0};
+// staging bytes held by all captures (render thread); the budget caps it
+uint64_t g_staging = 0;
+constexpr uint64_t kStagingBudget = 768ull << 20;
+inline uint64_t StagingBytes() { return g_staging; }
 
 inline void Rel(IUnknown* u) {
   if (u) u->Release();
@@ -96,7 +103,7 @@ inline bool CopyOut(Ctx* c, ID3D11Device* d, ID3D11Buffer* b, UINT bytes, Copy& 
   const UINT whole = Bytes(b);
   if (!bytes || bytes > whole) bytes = whole;
   if (!bytes) return false;
-  if (out.st && out.bytes < bytes) Rel(out.st), out.st = nullptr;
+  if (out.st && out.cap < bytes) g_staging -= out.cap, Rel(out.st), out.st = nullptr, out.cap = 0;
   if (!out.st) {
     D3D11_BUFFER_DESC bd{bytes, D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ, 0, 0};
     if (FAILED(d->CreateBuffer(&bd, nullptr, &out.st)) || !out.st) {
@@ -104,8 +111,11 @@ inline bool CopyOut(Ctx* c, ID3D11Device* d, ID3D11Buffer* b, UINT bytes, Copy& 
       c_copyFail.fetch_add(1, std::memory_order_relaxed);
       return false;
     }
+    out.cap = bytes;
+    g_staging += bytes;
   }
   out.bytes = bytes;
+  out.used = true;
   const D3D11_BOX box{0, 0, 0, bytes, 1, 1};
   c->CopySubresourceRegion(out.st, 0, 0, 0, 0, b, 0, &box);
   return true;
@@ -149,6 +159,7 @@ void ObsDispatch(Ctx* c, ID3D11ComputeShader* cs, UINT x, UINT y, UINT z) {
     g_kind.emplace(cs, k);
   } else k = it->second;
   if (k == kOther || k == kUnclassified) return;
+  c_seen.fetch_add(1, std::memory_order_relaxed);
   const bool parseFamily = k == kParseBlocks || k == kParseFlat;
   if (parseFamily && g_drawSince) {  // a new chain
     g_drawSince = false;
@@ -169,7 +180,8 @@ void ObsDispatch(Ctx* c, ID3D11ComputeShader* cs, UINT x, UINT y, UINT z) {
       else {
         Cap& e = g_cap[g_cur];
         e.state = 1;
-        e.prods.clear();
+        e.n = 0;
+        e.binds = 0;
         e.draws.clear();
         e.mainBuf.p = e.sumsFinal.p = e.args.p = nullptr;
         e.chainIx = ix;
@@ -184,9 +196,16 @@ void ObsDispatch(Ctx* c, ID3D11ComputeShader* cs, UINT x, UINT y, UINT z) {
   ID3D11Device* d = nullptr;
   c->GetDevice(&d);
   if (!d) return;
-  e.prods.emplace_back();
-  Prod& p = e.prods.back();
+  if (StagingBytes() > kStagingBudget) {  // never more than the budget held in staging copies
+    c_budget.fetch_add(1, std::memory_order_relaxed);
+    e.state = 0, g_cur = -1;
+    d->Release();
+    return;
+  }
+  if (e.n == e.prods.size()) e.prods.emplace_back();
+  Prod& p = e.prods[e.n++];
   p.kind = k, p.x = x;
+  for (Copy* q : {&p.sums, &p.t3, &p.t4, &p.t7, &p.t8, &p.t9, &p.cb0, &p.cb10, &p.cb11, &p.sub}) q->p = nullptr, q->used = false;
   ID3D11ShaderResourceView* sr[10] = {};
   ID3D11UnorderedAccessView* u[2] = {};
   c->CSGetShaderResources(0, 10, sr);
@@ -218,10 +237,21 @@ void ObsDispatch(Ctx* c, ID3D11ComputeShader* cs, UINT x, UINT y, UINT z) {
   for (auto* v : u) Rel(v);
   d->Release();
 }
-bool ObsOnSet(Ctx*, ID3D11ComputeShader* cs) {
+bool ObsWants(ID3D11ComputeShader* cs) {
   if (!On() || !cs) return false;
   auto it = g_kind.find(cs);
   return it == g_kind.end() || it->second != kOther;  // unseen objects: their first dispatch classifies them
+}
+bool ObsOnSet(Ctx* c, ID3D11ComputeShader* cs) {
+  if (!ObsWants(cs)) return false;
+  auto it = g_kind.find(cs);
+  const bool producer = it == g_kind.end() || it->second == kParseBlocks || it->second == kParseFlat || it->second == kAsub;
+  if (producer) {
+    c_binds.fetch_add(1, std::memory_order_relaxed);
+    if (g_cur >= 0 && g_cap[g_cur].state == 1 && g_cap[g_cur].draws.empty()) ++g_cap[g_cur].binds;
+  }
+  asubg::ArmSetters(c);  // the CS setters put the Dispatch hook back for this object (asubg::g_obsWants)
+  return true;
 }
 
 // vb_spread.h's counted draw (render thread; gap = DCS's time since our previous draw hook of the pass).
@@ -230,7 +260,7 @@ void OnDraw(Ctx* c, ID3D11Device* d, ID3D11Buffer* args, UINT off, int pass, uin
   if (g_cur < 0 || !args || !d) return;
   Cap& e = g_cap[g_cur];
   if (e.state != 1) return;
-  if (e.prods.empty()) return;
+  if (e.n == 0) return;
   if (e.draws.empty()) {  // the chain's results: sums and mainBuffer as the draws read them
     ID3D11Buffer* m = BufOf(g_mainUav);
     CopyOut(c, d, m, 0, e.mainBuf);
@@ -274,8 +304,11 @@ inline void UnmapCopy(Ctx* c, Copy& k) {
 }
 template <class F>
 inline void ForCopies(Cap& e, F f) {
-  for (Prod& p : e.prods)
-    for (Copy* k : {&p.sums, &p.t3, &p.t4, &p.t7, &p.t8, &p.t9, &p.cb0, &p.cb10, &p.cb11, &p.sub}) f(*k);
+  for (size_t i = 0; i < e.n && i < e.prods.size(); ++i) {
+    Prod& p = e.prods[i];
+    for (Copy* k : {&p.sums, &p.t3, &p.t4, &p.t7, &p.t8, &p.t9, &p.cb0, &p.cb10, &p.cb11, &p.sub})
+      if (k->used) f(*k);
+  }
   f(e.mainBuf), f(e.sumsFinal), f(e.args);
 }
 
@@ -396,12 +429,12 @@ void Evaluate(Cap& e, double tscHz) {
   const uint32_t mainRecs = e.mainBuf.bytes / 64;
   // the sums snapshots: producer i's range is [its sums[0], the next snapshot's sums[0])
   std::vector<uint32_t> snap;
-  for (const Prod& p : e.prods) snap.push_back(W32(p.sums, 0));
+  for (size_t i = 0; i < e.n; ++i) snap.push_back(W32(e.prods[i].sums, 0));
   // final count: mainBuffer records with a type word set after the last snapshot are not known without the final sums;
   // the counts check below uses the records up to the cap of the first Parse's cb0
   uint32_t cap = 0;
-  for (const Prod& p : e.prods)
-    if (p.kind == kParseBlocks && p.cb0.p) {
+  for (size_t i = 0; i < e.n; ++i)
+    if (const Prod& p = e.prods[i]; p.kind == kParseBlocks && p.cb0.p) {
       cap = W32(p.cb0, 0);
       break;
     }
@@ -410,7 +443,12 @@ void Evaluate(Cap& e, double tscHz) {
   // the chain's records: [0, final sums[0]) below the cap; a capture that does not start at an empty mainBuffer (its
   // first Parse missed by the hook) proves nothing
   const uint32_t end = (std::min)(W32(e.sumsFinal, 0), cap);
-  if (snap.empty() || snap[0] != 0 || e.prods[0].kind != kParseBlocks || !e.sumsFinal.p) {
+  // complete: starts at an empty mainBuffer with a Parse, has the chain's addsubobjects, and every producer bind of the
+  // chain after its first dispatch was seen as a dispatch: binds = producers - 1 (a missed dispatch would merge its records into another producer's range)
+  bool hasAsub = false;
+  for (size_t i = 0; i < e.n; ++i) hasAsub |= e.prods[i].kind == kAsub;
+  if (snap.empty() || snap[0] != 0 || e.prods[0].kind != kParseBlocks || !e.sumsFinal.p || !hasAsub ||
+      e.binds + 1 != static_cast<int>(e.n)) {
     std::lock_guard<std::mutex> lock(g_aggMu);
     ++g_agg.incomplete;
     return;
@@ -419,10 +457,10 @@ void Evaluate(Cap& e, double tscHz) {
   std::vector<uint8_t> flatB, childB;
   const eoracle::SubObj* sub = nullptr;
   size_t nSub = 0;
-  for (const Prod& p : e.prods)
-    if (p.kind == kAsub && p.sub.p) sub = reinterpret_cast<const eoracle::SubObj*>(p.sub.p), nSub = p.sub.bytes / 76;
+  for (size_t i = 0; i < e.n; ++i)
+    if (const Prod& p = e.prods[i]; p.kind == kAsub && p.sub.p) sub = reinterpret_cast<const eoracle::SubObj*>(p.sub.p), nSub = p.sub.bytes / 76;
   eoracle::Tables tabs{};
-  for (size_t i = 0; i < e.prods.size(); ++i) {
+  for (size_t i = 0; i < e.n; ++i) {
     const Prod& p = e.prods[i];
     const uint32_t r0 = (std::min)(snap[i], end), r1 = (std::min)(i + 1 < snap.size() ? snap[i + 1] : end, end);
     if (p.kind == kParseFlat) {
@@ -526,19 +564,21 @@ std::string Line(double sec, int block, const char* const* passName) {
     a = g_agg;
     g_agg = Agg{};
   }
-  char b[640];
+  char b[1024];
   std::string s;
   snprintf(b, sizeof(b),
            "empty oracle %.1f s block=%d every=%d: captures=%llu incomplete=%llu lost=%llu copyFail=%llu argsOverflow=%llu parses=%llu "
            "(simple %llu packed %llu unidentified %llu) flat=%llu noSub=%llu countCheck ok=%llu bad=%llu badBucket=%llu "
-           "falseEmpty flat=%llu child=%llu other=%llu",
+           "falseEmpty flat=%llu child=%llu other=%llu staging_mb=%.0f budgetSkips=%llu producerBinds=%llu seen=%llu",
            sec, block, g_every.load(), (unsigned long long)a.jobs, (unsigned long long)a.incomplete,
            (unsigned long long)c_lost.exchange(0),
            (unsigned long long)c_copyFail.exchange(0), (unsigned long long)c_argsOverflow.exchange(0),
            (unsigned long long)a.parses, (unsigned long long)a.simple, (unsigned long long)a.packed,
            (unsigned long long)a.unidentified, (unsigned long long)a.flatProds, (unsigned long long)a.noSub,
            (unsigned long long)a.countOk, (unsigned long long)a.countBad, (unsigned long long)a.badBucket,
-           (unsigned long long)a.feFlat, (unsigned long long)a.feChild, (unsigned long long)a.feOther);
+           (unsigned long long)a.feFlat, (unsigned long long)a.feChild, (unsigned long long)a.feOther,
+           g_staging / 1048576.0, (unsigned long long)c_budget.exchange(0), (unsigned long long)c_binds.exchange(0),
+           (unsigned long long)c_seen.exchange(0));
   s = b;
   for (int i = 0; i < kPassN; ++i) {
     const PassAgg& p = a.p[i];
@@ -554,13 +594,16 @@ std::string Line(double sec, int block, const char* const* passName) {
 void ReleaseAll() {
   for (Cap& e : g_cap) {
     if (e.state == 3) continue;  // the worker holds it (shutdown only: left to the process exit)
-    ForCopies(e, [](Copy& k) { Rel(k.st), k.st = nullptr, k.p = nullptr; });
+    for (Prod& p : e.prods)
+      for (Copy* k : {&p.sums, &p.t3, &p.t4, &p.t7, &p.t8, &p.t9, &p.cb0, &p.cb10, &p.cb11, &p.sub}) Rel(k->st), k->st = nullptr;
+    for (Copy* k : {&e.mainBuf, &e.sumsFinal, &e.args}) Rel(k->st), k->st = nullptr;
     e = Cap{};
   }
   Rel(g_mainUav), g_mainUav = nullptr;
   Rel(g_sumsBuf), g_sumsBuf = nullptr;
   g_cur = -1;
   g_kind.clear();
+  g_staging = 0;
 }
 
 }  // namespace eolive
