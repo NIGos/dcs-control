@@ -613,8 +613,8 @@ Test("Release scripts: the release test updates from 0.3.0 and from the latest p
     var release = File.ReadAllText(Path.Combine(workspace, "scripts", "test-release.ps1"));
     Require(release.Contains("'artifacts/release/DcsVrControl-0.3.0-preview-win-x64'") && release.Contains("$upgradeChecked=$true"), "the 0.3.0 update stays");
     // The published asset only, checked by its digest; never downloaded by the script.
-    Require(release.Contains("$latestPublished='0.7.3-preview'") && release.Contains("$zipHash -ne $latestPublishedZipSha256")
-        && !System.Text.RegularExpressions.Regex.IsMatch(release, @"^\s*&?\s*gh\s", System.Text.RegularExpressions.RegexOptions.Multiline), "the 0.7.3 package is the published asset, never fetched by the script");
+    Require(release.Contains("$latestPublished='0.7.4-preview'") && release.Contains("$zipHash -ne $latestPublishedZipSha256")
+        && !System.Text.RegularExpressions.Regex.IsMatch(release, @"^\s*&?\s*gh\s", System.Text.RegularExpressions.RegexOptions.Multiline), "the 0.7.4 package is the published asset, never fetched by the script");
     foreach (var check in new[] { "draft.json", "settings.json", "presets/My Pimax.json", "& $upgradedCli restore --state", "does not read the record of originals", "& $cli app-install --source $releaseRoot --destination $latestInstall --state" })
         Require(release.Contains(check, StringComparison.Ordinal), "the 0.7.2 update checks " + check);
 });
