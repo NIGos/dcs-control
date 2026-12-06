@@ -381,8 +381,11 @@ uint8_t Classify(Ctx* c, UINT x, UINT y, UINT z) {
   c->CSGetShaderResources(0, 10, sr);
   c->CSGetUnorderedAccessViews(0, 7, u);
   uint8_t k = kOther;
+  // Only the bindings every Parse dispatch has. Trace flight 20261206-1259: most Parse-with-blocks dispatches run with
+  // t6, u4, u5 unbound (only the gbuffer-shaped ones bind u4 48-byte / u5 80-byte). Requiring u4 / u5 classified the
+  // object "other" when its first dispatch was a short one, cached for the whole run: flights 0852 and 1215, chains=0.
   const bool parse = Stride(sr[3]) == 64 && Stride(sr[4]) == 48 && Stride(u[1]) == 64 && Stride(u[2]) == 64 &&
-                     Stride(u[3]) == 32 && Stride(u[4]) == 48 && Stride(u[5]) == 80 && u[0] && sr[7];
+                     Stride(u[3]) == 32 && u[0] && sr[7];
   if (parse) k = kParseFamily;
   else {
     asubg::BindSig b;

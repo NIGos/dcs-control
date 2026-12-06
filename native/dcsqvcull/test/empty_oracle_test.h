@@ -762,6 +762,38 @@ void LiveTests(Dev& D, ID3D11ComputeShader* cs) {
         "empty oracle live: the instances come from a fetch of the listed blocks only (never the whole t7)");
   Check(soakBad == 0 && stagingAfterFirst > 0 && eolive::g_staging == stagingAfterFirst,
         "empty oracle live: repeated captures reuse their staging (no growth) and every one is complete and equal");
+  // Trace flight 20261206-1259: most Parse-with-blocks dispatches run with t6, u4, u5 unbound. When the object's first
+  // dispatch is such a short one it must still be the Parse family (flights 0852 / 1215 cached it "other": chains=0).
+  {
+    eolive::ReleaseAll();
+    eolive::g_on = true;
+    eolive::g_every = 1000000;  // no capture: classification and chain counting only
+    ID3D11ShaderResourceView* srvShort[10];
+    ID3D11UnorderedAccessView* uavShort[7];
+    for (int i = 0; i < 10; ++i) srvShort[i] = srv[i];
+    for (int i = 0; i < 7; ++i) uavShort[i] = uav[i];
+    srvShort[6] = nullptr, uavShort[4] = uavShort[5] = uavShort[6] = nullptr;
+    ID3D11UnorderedAccessView* const none7[7] = {};
+    D.c->CSSetUnorderedAccessViews(0, 7, none7, nullptr);
+    D.c->CSSetShader(cs, nullptr, 0);
+    D.c->CSSetShaderResources(0, 10, srvShort);
+    D.c->CSSetUnorderedAccessViews(0, 7, uavShort, nullptr);
+    D.c->CSSetConstantBuffers(0, 12, cbs);
+    eolive::FrameStep(D.c, 90000);
+    const uint64_t ch0 = eolive::c_chains.load();
+    eolive::ObsDispatch(D.c, cs, (UINT)s.list.size(), 1, 1);
+    eolive::ObsOnSet(D.c, cs);  // a later full one: still observed
+    D.c->CSSetShaderResources(0, 10, srv);
+    D.c->CSSetUnorderedAccessViews(0, 7, uav, nullptr);
+    eolive::ObsDispatch(D.c, cs, (UINT)s.list.size(), 1, 1);
+    const uint64_t got = eolive::c_chains.load() - ch0;
+    printf("  empty oracle live: Parse first seen without t6 / u4 / u5: family %d, chains %llu of 2\n", eolive::g_kind[cs],
+           (unsigned long long)got);
+    Check(eolive::g_kind[cs] == eolive::kParseFamily && got == 2,
+          "empty oracle live: a Parse first dispatched without t6 / u4 / u5 (most of DCS's chains) is the Parse family and "
+          "opens a chain every time (flights 0852 / 1215: cached as other, chains=0)");
+    eolive::FrameStep(D.c, 90001);
+  }
   // DCS-like frames: 9 chains per frame with stale object pointers; chains 0-3 draw in the cascades, chain 4 has no
   // counted draw (HeightMap), 5-8 in the G-buffer; the target rotates by itself. Every targeted chain with draws gives
   // one complete, correct job; the self-check passes.
