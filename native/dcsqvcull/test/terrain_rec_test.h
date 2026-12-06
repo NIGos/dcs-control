@@ -786,6 +786,36 @@ void ReplayBenchTests() {
     Check(g_v.runs == 1 && g_v.unexplained == 0 && g_v.replayedItems == g_orderIdx.size() && g_v.comparedBytes > 0 &&
               !g_replayLatched.load() && fv == refW,
           "terrain rec verify: stock / replay / stock on the same targets: no difference, the frame keeps stock");
+    Check(g_v.emptyRuns == 0 && g_v.stateCompared > 0 && g_v.stateDiff == 0,
+          "terrain rec verify: the effect state after the replayed call = after the stock call (audit T7)");
+    {  // a run that replayed nothing is not a run (audit C2)
+      g_planCur.clear(), g_planNext.clear();
+      g_v = VerifyCounters{};
+      g_lastVerifyMs = 0;
+      Frame(frame, renderable, 0, true);
+      Check(g_v.runs == 0 && g_v.emptyRuns == 1,
+            "terrain rec verify: a verified call with nothing replayed counts as not tested, not as a clean run");
+      WaitWorkerIdle(5000);
+    }
+    {  // rotation: with two calls per frame both are verified (audit T6: the first call nearly always was)
+      g_extraCallFirst = true;
+      for (int i = 0; i < 3; ++i) Frame(frame, renderable, 0, true), WaitWorkerIdle(5000);
+      g_vCalls.clear(), g_vTarget = g_vLast = {-1, -1};
+      g_v = VerifyCounters{};
+      for (int i = 0; i < 8; ++i) Frame(frame, renderable, 0, true), WaitWorkerIdle(5000);
+      g_extraCallFirst = false;
+      Frame(frame, renderable, 0, true), WaitWorkerIdle(5000);  // the extra call gone: the rotation moves on
+      Frame(frame, renderable, 0, true), WaitWorkerIdle(5000);
+      Frame(frame, renderable, 0, true), WaitWorkerIdle(5000);
+      size_t both = 0;
+      for (const auto& kv : g_vCalls) both += kv.second.runs >= 2 ? 1 : 0;
+      Check(g_vCalls.size() == 2 && both == 2 && g_v.unexplained == 0 && !g_replayLatched.load(),
+            "terrain rec verify: the calls of a frame are verified in turn, each with items replayed");
+      if (both != 2)
+        for (const auto& kv : g_vCalls)
+          printf("     call %d/%d runs %llu empty %llu\n", kv.first.first, kv.second.ord,
+                 static_cast<unsigned long long>(kv.second.runs), static_cast<unsigned long long>(kv.second.empty));
+    }
     WaitWorkerIdle(5000);
     Frame(frame, renderable, 0, true);  // the plan for the next frame from fresh records
     WaitWorkerIdle(5000);
@@ -817,8 +847,27 @@ void ReplayBenchTests() {
           "VS constant-buffer copy of draw 0)");
     if (g_diagWhat.find("fx VS b") == std::string::npos) printf("     diagnosis: #%d '%s'\n", g_diagOrd, g_diagWhat.c_str());
     g_inlineAll = false;
-    g_verify = false;
     g_replayLatched = false;
+    {  // a record whose effect restore is wrong: the replayed call leaves another effect state (audit T7)
+      Frame(frame, renderable, 0, true);
+      for (auto& kv : g_items)
+        if (kv.second && !kv.second->fxCb.empty() && !kv.second->fxCb[0].bytes.empty()) {
+          auto& b = const_cast<std::vector<uint8_t>&>(kv.second->fxCb[0].bytes);
+          b[16] ^= 0x5a;  // the colour the item leaves in the CB backing
+        }
+      g_planCur.clear(), g_planNext.clear();
+      g_inlineAll = true;
+      g_v = VerifyCounters{};
+      g_lastVerifyMs = 0;
+      g_diagDone = true;  // the diagnosis is tested above
+      Frame(frame, renderable, 0, true);
+      Check(g_v.stateDiff > 0 && g_replayLatched.load(),
+            "terrain rec verify: a wrong effect restore is caught (state after B != after A) and latches replay off");
+      g_inlineAll = false;
+      g_replayLatched = false;
+      g_items.clear();
+    }
+    g_verify = false;
     // replay alone (observe off: the A/B configuration): segments still replace the call, = stock
     g_observe = false;
     g_items.clear();

@@ -82,7 +82,7 @@ void SwapPlans();
 void BuildPlan();
 void EnsureWorker();
 void t_callSeqClear();
-bool VerifyDue();
+bool VerifyDue(int sh, int view);
 bool VerifyCall(void* self, int shading, void* ctx, uint32_t flags);
 
 // ---------------------------------------------------------------------------
@@ -662,7 +662,7 @@ void __fastcall TerrHook(void* self, int shading, void* ctx, uint32_t flags) {
   t_listPos = 0;
   t_depth = sDepth + 1;
   t_callSeqClear();
-  if (!VerifyDue() || !VerifyCall(self, shading, ctx, flags)) {
+  if (!VerifyDue(sh, t_view) || !VerifyCall(self, shading, ctx, flags)) {
     g_terrOrig(self, shading, ctx, flags);
     Flush();  // a run open at the end of the call is drawn before anything else of the frame
   }
@@ -2048,6 +2048,15 @@ void BuildPlan() {
 
 // Mission events clear every record, plan and shader plan (they name the mission's objects); records not seen for
 // kExpireFrames are dropped (their packets hold D3D references). Render thread, at a new frame.
+// Per call (shading, call identity): the rotation's order and its record of what was verified (audit T6).
+struct VCall {
+  int ord = 0;  // the call's ordinal among its shading's calls (logs)
+  uint64_t seen = 0;
+  uint64_t runs = 0, items = 0, empty = 0, unexplained = 0;
+};
+std::map<std::pair<int, int>, VCall> g_vCalls;  // render thread
+std::pair<int, int> g_vTarget{-1, -1}, g_vLast{-1, -1};
+uint64_t g_vTargetSince = 0;
 uint64_t g_lastSweep = 0;
 void ExpireAndClear(uint64_t f) {
   if (g_missionReq.exchange(false, std::memory_order_acq_rel)) {
@@ -2056,6 +2065,7 @@ void ExpireAndClear(uint64_t f) {
     g_planCur.clear(), g_planNext.clear();
     g_plans.clear();
     g_recs.clear();
+    g_vCalls.clear(), g_vTarget = g_vLast = {-1, -1};
     g_missionClears++;
     Log("terrain rec: mission event: records, plans and shader plans cleared");
     return;
@@ -2134,17 +2144,46 @@ struct VerifyCounters {
   uint64_t runs = 0, skippedNoTargets = 0, unsupportedTarget = 0, comparedBytes = 0, unexplained = 0, dcsVaries = 0;
   uint64_t replayedItems = 0;
   uint64_t tA = 0, tB = 0, tC = 0;  // cycles of the stock, replayed and second stock run of the verified calls
+  uint64_t emptyRuns = 0;           // runs that replayed nothing: not tested (audit C2), not counted as runs
+  uint64_t stateCompared = 0, stateDiff = 0;  // effect state words after A against after B (audit T7)
 };
 VerifyCounters g_v;
 uint64_t g_lastVerifyMs = 0;
-bool VerifyDue() {
+// Every VerifySec the next call in rotation (shading, identity) is verified when DCS draws it; a call not drawn for
+// 60 frames gives its turn to the next. Every call of the frame gets its turn (audit T6: the first call of the frame
+// was verified nearly every time).
+bool VerifyDue(int sh, int view) {
   if (!g_verify.load(std::memory_order_relaxed) || !g_replay.load(std::memory_order_relaxed) || !g_ctx ||
       g_replayLatched.load())
     return false;
+  VCall& me = g_vCalls[{sh, view}];
+  me.seen = g_frame, me.ord = t_viewOrd;
   const uint64_t now = GetTickCount64();
-  if (now - g_lastVerifyMs < static_cast<uint64_t>(g_verifyMs.load())) return false;
-  g_lastVerifyMs = now;
-  return true;
+  for (int pass = 0; pass < 2; ++pass) {
+    if (g_vTarget.first < 0) {
+      if (now - g_lastVerifyMs < static_cast<uint64_t>(g_verifyMs.load())) return false;
+      auto it = g_vCalls.upper_bound(g_vLast);
+      bool found = false;
+      for (size_t n = 0; n < g_vCalls.size() && !found; ++n) {  // the next call drawn in the last 2 frames
+        if (it == g_vCalls.end()) it = g_vCalls.begin();
+        if (it->second.seen + 2 >= g_frame)
+          found = true;
+        else
+          ++it;
+      }
+      if (!found) return false;
+      g_vTarget = it->first, g_vTargetSince = g_frame;
+    }
+    if (g_vTarget == std::make_pair(sh, view)) {
+      g_vLast = g_vTarget, g_vTarget = {-1, -1};
+      g_lastVerifyMs = now;
+      return true;
+    }
+    auto t = g_vCalls.find(g_vTarget);
+    if (t != g_vCalls.end() && t->second.seen + 2 >= g_frame && g_frame - g_vTargetSince <= 60) return false;
+    g_vLast = g_vTarget, g_vTarget = {-1, -1};  // its call is not drawn any more: the next one
+  }
+  return false;
 }
 struct VTarget {
   ID3D11Resource* res = nullptr;  // the target texture (one reference)
@@ -2412,6 +2451,69 @@ void Diagnose(void* self, int shading, void* ctx, uint32_t flags, std::vector<VT
   g_diagRec.reset();
 }
 
+// The effect state the call's items write (their records' constant buffers and resource variables), read on the CPU
+// after the stock run A and after the replayed run B: B must leave what A leaves (audit T7: restore errors were
+// invisible, C overwrote them). Stamps and dirty bits are not compared (B re-dirties, an extra upload of equal bytes).
+struct FxSnap {
+  std::map<uint8_t*, std::vector<uint8_t>> cb;
+  std::map<uint8_t*, void*> res;
+};
+void SnapRaw(const std::vector<std::pair<void*, void*>>& calls, FxSnap& out) {
+  for (const auto& mi : calls) {
+    auto it = g_items.find(Key{mi.first, mi.second, t_shading, t_view, -1});
+    if (it == g_items.end() || !it->second) continue;
+    for (const FxCb& f : it->second->fxCb)
+      if (!out.cb.count(f.cb)) {
+        auto* backing = *reinterpret_cast<uint8_t**>(f.cb + 0x20);
+        const uint32_t size = *reinterpret_cast<uint32_t*>(f.cb + 0x28);
+        out.cb[f.cb].assign(backing, backing + size);
+      }
+    for (const FxRes& v : it->second->fxRes) out.res[v.var] = **reinterpret_cast<void***>(v.var + 8);
+  }
+}
+bool Snap(const std::vector<std::pair<void*, void*>>& calls, FxSnap& out) {
+  __try {
+    SnapRaw(calls, out);
+    return true;
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    return false;
+  }
+}
+uint64_t SnapDiff(const FxSnap& a, const FxSnap& b, uint64_t* compared, std::string* first) {
+  uint64_t d = 0;
+  for (const auto& kv : a.cb) {
+    auto it = b.cb.find(kv.first);
+    if (it == b.cb.end() || it->second.size() != kv.second.size()) {
+      d++;
+      continue;
+    }
+    for (size_t i = 0; i + 4 <= kv.second.size(); i += 4) {
+      (*compared)++;
+      if (memcmp(&kv.second[i], &it->second[i], 4) != 0) {
+        if (!d && first) {
+          char n[96];
+          snprintf(n, sizeof n, "cb %p +0x%zx", static_cast<void*>(kv.first), i);
+          *first = n;
+        }
+        d++;
+      }
+    }
+  }
+  for (const auto& kv : a.res) {
+    (*compared)++;
+    auto it = b.res.find(kv.first);
+    if (it == b.res.end() || it->second != kv.second) {
+      if (!d && first) {
+        char n[96];
+        snprintf(n, sizeof n, "resource variable %p", static_cast<void*>(kv.first));
+        *first = n;
+      }
+      d++;
+    }
+  }
+  return d;
+}
+
 bool VerifyCall(void* self, int shading, void* ctx, uint32_t flags) {
   auto* imm = static_cast<ID3D11DeviceContext*>(g_ctx);
   ID3D11Device* dev = nullptr;
@@ -2449,6 +2551,8 @@ bool VerifyCall(void* self, int shading, void* ctx, uint32_t flags) {
   g_v.tA += __rdtsc() - tv;
   t_ordLog = nullptr;
   t_stockOnly = false;
+  FxSnap snapA, snapB;
+  const bool haveA = Snap(calls, snapA);
   for (VTarget& t : tg) Save(imm, t, 1), Load(imm, t, 0);
   const uint64_t sk0 = g_r.skipped;  // B (replay; its sequence makes the next plan)
   t_callSeqClear();
@@ -2457,7 +2561,12 @@ bool VerifyCall(void* self, int shading, void* ctx, uint32_t flags) {
   g_terrOrig(self, shading, ctx, flags);
   Flush();
   g_v.tB += __rdtsc() - tv;
-  g_v.replayedItems += g_r.skipped - sk0;
+  const uint64_t itemsB = g_r.skipped - sk0;
+  g_v.replayedItems += itemsB;
+  std::string stateFirst;
+  uint64_t stateDiff = 0;
+  if (haveA && itemsB && Snap(calls, snapB)) stateDiff = SnapDiff(snapA, snapB, &g_v.stateCompared, &stateFirst);
+  g_v.stateDiff += stateDiff;
   for (VTarget& t : tg) Save(imm, t, 2), Load(imm, t, 0);
   std::vector<std::pair<void*, void*>> seqB;
   seqB.swap(t_callSeq);
@@ -2482,8 +2591,18 @@ bool VerifyCall(void* self, int shading, void* ctx, uint32_t flags) {
     g_v.dcsVaries += diffB[i].dcs;
     unexplained += diffB[i].words;
   }
-  g_v.runs++;
+  VCall& vc = g_vCalls[{t_shading, t_view}];
+  if (itemsB) {
+    g_v.runs++, vc.runs++, vc.items += itemsB;
+  } else {
+    g_v.emptyRuns++, vc.empty++;  // nothing replayed: not tested
+  }
+  vc.unexplained += unexplained;
   g_v.unexplained += unexplained;
+  if (stateDiff && !g_replayLatched.exchange(true))
+    Log("terrain rec verify: the replayed call left %llu effect-state words other than the stock call (first: %s; "
+        "shading %d call %d); replay off for the session",
+        static_cast<unsigned long long>(stateDiff), stateFirst.c_str(), t_shading, t_viewOrd);
   if (unexplained && !g_replayLatched.load()) {
     Log("terrain rec verify: %llu words differ between the stock and the replayed shadow call (shading %d view %d); "
         "replay off for the session",
@@ -2723,6 +2842,29 @@ void Report(double sec) {
         static_cast<unsigned long long>(g_v.dcsVaries), g_replayLatched.load() ? " (REPLAY LATCHED OFF)" : "",
         g_v.runs ? g_v.tA / g_tscPerMs / g_v.runs : 0.0, g_v.runs ? g_v.tB / g_tscPerMs / g_v.runs : 0.0,
         g_v.runs ? g_v.tC / g_tscPerMs / g_v.runs : 0.0);
+  if (g_verify.load()) {  // per call (audit T6, C2): runs that replayed something, items, empty runs, differences
+    std::string calls;
+    size_t n = 0, untested = 0;
+    uint64_t minRuns = ~0ull;
+    for (const auto& kv : g_vCalls) {
+      const VCall& c = kv.second;
+      if (c.seen + 600 < g_frame) continue;  // not drawn lately
+      ++n;
+      if (!c.runs) ++untested;
+      minRuns = (std::min)(minRuns, c.runs);
+      char b[96];
+      snprintf(b, sizeof b, "%s%d/%d %llu runs %llu items %llu empty%s", calls.empty() ? "" : "; ", kv.first.first,
+               c.ord, static_cast<unsigned long long>(c.runs), static_cast<unsigned long long>(c.items),
+               static_cast<unsigned long long>(c.empty), c.unexplained ? " DIFFERENCE" : "");
+      if (calls.size() < 1500) calls += b;
+    }
+    Log("terrain rec verify calls block=%d: %zu calls drawn (shading/call), %zu never verified with items (NOT "
+        "TESTED), fewest runs %llu; empty runs (nothing replayed, not counted) %llu; effect state after A vs B: %llu "
+        "words compared, %llu differ; per call (session): %s",
+        g_block, n, untested, static_cast<unsigned long long>(minRuns == ~0ull ? 0 : minRuns),
+        static_cast<unsigned long long>(g_v.emptyRuns), static_cast<unsigned long long>(g_v.stateCompared),
+        static_cast<unsigned long long>(g_v.stateDiff), calls.c_str());
+  }
   for (const GapNote& n : g_gapNotes) {
     std::string comps;
     for (int k = 0; k < kComps; ++k)
