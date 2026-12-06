@@ -160,8 +160,9 @@ inline bool NoSubmitWrong(ViewPlan p, uint64_t realSamples) {
 // cameras come from DCS's own culling of the frame (w1cam, views.inc), so there is no prediction and no lag. What is
 // left to the time guard (probes every NoSubmitProbe frames, as before) is water that appears inside directions
 // already proven dry: something moving in front of a still camera, which over sea / rivers / lakes means the aircraft
-// translating (a far shore over a ridge) or a cockpit edge sliding over water with the head moving in the cockpit by
-// less than the slack. Proofs are per view (each view's own resolution, cockpit occlusion and culling) and cleared at
+// translating (a far shore over a ridge) or a cockpit edge sliding over water with the head moving in the cockpit (the
+// guard compares directions only and ignores any translation, so canopy-frame parallax from a head shift is not bounded
+// by the slack: REVIEW_R8 #3). Proofs are per view (each view's own resolution, cockpit occlusion and culling) and cleared at
 // a camera cut, a pause or a re-arm.
 // Geometry: in the plane of the current camera's corners (distance 1 along its forward axis) the camera is a convex
 // quadrilateral and each proof is the intersection of four half-planes (its side planes through the apex); the

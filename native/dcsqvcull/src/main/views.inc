@@ -482,8 +482,12 @@ void Prepare(uint32_t count, uint8_t* infos, Patch* patches, size_t maxPatches, 
       if (v.role == 1 && v.partner >= 0 && np < 2) per[np++] = &v;
     if (np == 2) {
       const ViewInfo* hmd[4] = {per[0], per[1], &views[per[0]->partner], &views[per[1]->partner]};
+      // REVIEW_R8 #2: with Three views engaged the right periphery (the second periphery view in collect order, TvPatch)
+      // culls with a strip volume patched AFTER this point, so its full frustum would claim directions its draws never
+      // tested: no camera for it, w1 draws that view (stock), as with any view whose camera is not ok.
+      const bool tvEngaged = tvc::g_engaged.load(std::memory_order_relaxed);
       for (int k = 0; k < 4; ++k) {
-        if (!hmd[k]->fr.valid) continue;
+        if (!hmd[k]->fr.valid || (tvEngaged && k == 1)) continue;
         cams[k].ok = true;
         for (int i = 0; i < 4; ++i)
           cams[k].c[i][0] = hmd[k]->fr.corners[i].x, cams[k].c[i][1] = hmd[k]->fr.corners[i].y,
