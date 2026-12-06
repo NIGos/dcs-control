@@ -159,6 +159,7 @@ struct Config {
   bool trecReplay = false;               // [TerrainRec] Replay (developer, bench-only stage): guarded shadow items drawn from command lists
   bool trecVerify = false;               // [TerrainRec] Verify (developer): same-frame stock / replay / stock compare of one shadow call
   int trecVerifySec = 2;                 // [TerrainRec] VerifySec: seconds between verified calls (0 = every call)
+  bool trecAlternate = false;            // [TerrainRec] Alternate (developer, measure): replay on / off every 32 frames, paired times
   int trecLogSec = 10;                   // [TerrainRec] LogSec: seconds per line (2..3600)
   int trecBlock = 0;                     // [TerrainRec] Block: the runner's block tag (a change starts a new window)
   // Small exact levers, second round (2026-12-03, small-exact\SMALL_EXACT2.md): each behind its own key (module default

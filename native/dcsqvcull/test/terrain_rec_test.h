@@ -1219,6 +1219,29 @@ void ReplayBenchTests() {
                static_cast<unsigned long long>(clean.runs), static_cast<unsigned long long>(clean.same),
                static_cast<unsigned long long>(clean.diff), static_cast<unsigned long long>(clean.unusable), caught);
     }
+    // audit T12: an unchanged segment is reused, not recorded again; T11: Alternate flips replay every 32 frames
+    {
+      g_items.clear(), g_refused.clear(), g_planCur.clear(), g_planNext.clear();
+      Frame(frame, renderable, 0, true), WaitWorkerIdle(5000);
+      Frame(frame, renderable, 0, true), WaitWorkerIdle(5000);
+      const uint64_t rec0 = trec::g_w.recorded.load();
+      g_r = ReplayCounters{};
+      bool eq = true;
+      for (int i = 0; i < 4; ++i) eq = eq && Frame(frame, renderable, 0, true) == refW, WaitWorkerIdle(5000);
+      const uint64_t recorded = trec::g_w.recorded.load() - rec0, reused = g_r.segReused, exec = g_r.segExec;
+      Check(eq && recorded == 0 && reused >= 4 && exec >= 4,
+            "terrain rec replay: an unchanged segment is reused frame after frame (not recorded again), = stock (T12)");
+      g_alternate = true;
+      g_terrUs[0].clear(), g_terrUs[1].clear(), g_altWin[0].clear(), g_altWin[1].clear();
+      g_r = ReplayCounters{};
+      bool eq2 = true;
+      for (int i = 0; i < 160; ++i) eq2 = eq2 && Frame(frame, renderable, 0, true) == refW, WaitWorkerIdle(5000);
+      g_alternate = false;
+      Check(eq2 && g_terrUs[0].size() >= 60 && g_terrUs[1].size() >= 60 && g_altWin[0].size() >= 2 &&
+                g_altWin[1].size() >= 2 && g_r.skipped > 0,
+            "terrain rec alternate: replay on / off every 32 frames, TerrHook times kept per state and window, frames "
+            "= stock (T11)");
+    }
     // (R2) at most g_probeCap probes per frame: the rest drawn stock and probed in later frames; (R3) a mission event
     // clears every record at the next frame
     {

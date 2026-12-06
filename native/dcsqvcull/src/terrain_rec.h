@@ -56,6 +56,7 @@ struct Keys {
   bool replay = false;  // [TerrainRec] Replay (developer, bench only until step 1b part 2): skip guarded items, draw them from lists
   bool verify = false;  // [TerrainRec] Verify: every VerifySec a shadow call drawn stock, replayed, stock again; compared
   int verifySec = 2;
+  bool alternate = false;  // [TerrainRec] Alternate: replay on / off every 32 frames, TerrHook times per state
   int logSec = 10;
   int block = 0;
 };
@@ -67,6 +68,12 @@ std::atomic<bool> g_replayLatched{false};  // a restore fault or a verify differ
 std::atomic<bool> g_verify{false};  // [TerrainRec] Verify
 std::atomic<bool> g_observe{false};  // [TerrainRec] Observe: the observe-only work (state after every Apply, IA, sequence)
 std::atomic<int> g_verifyMs{2000};
+// Audit T11: [TerrainRec] Alternate flips replay every kAltFrames frames in one block (same scene, no drift between
+// blocks); the summed TerrHook time of each frame goes to that frame's state.
+constexpr uint64_t kAltFrames = 32;
+std::atomic<bool> g_alternate{false};
+uint64_t g_altFrame = 0;  // the frame number the alternation follows (render thread)
+inline bool AltOff() { return g_alternate.load(std::memory_order_relaxed) && ((g_altFrame / kAltFrames) & 1); }
 thread_local bool t_stockOnly = false;  // verify's stock draws: no skip, no probe, no plan
 // Verify diagnosis (first unexplained difference of the session): item calls are numbered within one terrain call, and
 // extra runs of that call replay only a range of them, to find the first call whose replay makes the difference.
@@ -507,6 +514,9 @@ uint64_t g_missionClears = 0, g_expired = 0;
 // Per-frame recorder work on the render thread (guard + skip + flush + probe cycles): window max, median, p95.
 uint64_t g_frameWork = 0;
 std::vector<uint32_t> g_frameWorkUs;
+uint64_t g_terrFrame = 0;  // TerrHook cycles in this frame (entry to exit, in-scope calls)
+std::vector<float> g_terrUs[2];  // per frame (us): [0] replay off, [1] replay on (Alternate)
+std::vector<float> g_altWin[2];  // per 32-frame window: mean us per frame
 // sequences: per (shading, view) the items of this and the previous frame
 std::map<std::pair<int, int>, std::vector<void*>> g_seqNow, g_seqPrev;
 std::map<std::pair<int, int>, std::unordered_map<void*, void*>> g_succPrev;  // item -> next item, previous frame
@@ -611,7 +621,17 @@ void NewFrame(uint64_t f) {
   if (g_frame != ~0ull) {
     g_frameWorkUs.push_back(static_cast<uint32_t>((std::min)(4.0e9, g_frameWork * 1000.0 / g_tscPerMs)));
     g_frameWork = 0;
+    if (g_terrFrame && g_alternate.load(std::memory_order_relaxed)) {
+      const int on = AltOff() ? 0 : 1;
+      g_terrUs[on].push_back(static_cast<float>(g_terrFrame * 1000.0 / g_tscPerMs));
+      static double winSum = 0;
+      static int winN = 0;
+      winSum += g_terrUs[on].back(), winN++;
+      if ((g_altFrame + 1) % kAltFrames == 0 && winN) g_altWin[on].push_back(static_cast<float>(winSum / winN)), winSum = 0, winN = 0;
+    }
+    g_terrFrame = 0;
   }
+  g_altFrame = f;
   g_idCount.clear();
   g_callsLast = g_callsThis, g_callsThis = 0;
   ExpireAndClear(f);
@@ -658,6 +678,7 @@ void __fastcall TerrHook(void* self, int shading, void* ctx, uint32_t flags) {
   }
   const uint64_t f = FrameNow();
   if (f != g_frame) NewFrame(f);
+  const uint64_t tEnter = __rdtsc();
   const int sDepth = t_depth, sSh = t_shading, sView = t_view, sVo = t_viewOrd;
   const std::vector<void*>* sList = t_list;
   const size_t sPos = t_listPos;
@@ -707,12 +728,14 @@ void __fastcall TerrHook(void* self, int shading, void* ctx, uint32_t flags) {
     g_terrOrig(self, shading, ctx, flags);
     Flush();  // a run open at the end of the call is drawn before anything else of the frame
   }
-  if (g_replay.load(std::memory_order_relaxed) && !g_replayLatched.load(std::memory_order_relaxed)) {
-    EnsureWorker();
+  if (g_replay.load(std::memory_order_relaxed) && !g_replayLatched.load(std::memory_order_relaxed) &&
+      !(g_alternate.load(std::memory_order_relaxed) && (((g_altFrame + 1) / kAltFrames) & 1))) {
+    EnsureWorker();  // (the plan is for the next frame: none when the next frame is an off frame)
     BuildPlan();
   } else {
     t_callSeqClear();
   }
+  if (t_depth == 1) g_terrFrame += __rdtsc() - tEnter;
   if (t_ord > 0) g_itemsLast[t_view] = t_ord;
   t_depth = sDepth, t_shading = sSh, t_view = sView, t_list = sList, t_listPos = sPos, t_ord = sOrd, t_viewOrd = sVo;
   t_sentOrd = sSent;
@@ -784,8 +807,8 @@ void MatCommon(MatFn orig, void* mat, void* item, void* ctx, void* renderable) {
     return orig(mat, item, ctx, renderable);
   }
   const bool observe = g_observe.load(std::memory_order_relaxed);
-  const bool replay =
-      g_replay.load(std::memory_order_relaxed) && !t_stockOnly && !g_replayLatched.load(std::memory_order_relaxed);
+  const bool replay = g_replay.load(std::memory_order_relaxed) && !t_stockOnly &&
+                      !g_replayLatched.load(std::memory_order_relaxed) && !AltOff();
   if (!observe && !replay) return orig(mat, item, ctx, renderable);  // replay off or latched: DCS alone, no guard
   g_c.itemCalls++;
   if (!observe) {  // a refused item in its back-off
@@ -1181,7 +1204,8 @@ struct ReplayCounters {
   uint64_t stageRefuse[4] = {};  // packets refused per stage with a real shader: GS, HS, DS, CS
   uint64_t fxWhy[4] = {};
   uint64_t invalidated = 0;
-  uint64_t inheritMiss = 0;          // skips refused: bytes a record took from before the item changed (re-probed)          // records dropped by a failed flush check (re-probed after a back-off)
+  uint64_t inheritMiss = 0;
+  uint64_t segReused = 0;            // segments of the previous frame used again (not recorded again)          // skips refused: bytes a record took from before the item changed (re-probed)          // records dropped by a failed flush check (re-probed after a back-off)
   uint64_t preWhy[kPreWhys] = {};  // flushes not drawn from a list, by the check that failed (drawn by DCS, in order)        // "fx variable kind": 0 other, 1 numeric setter on another variable, 2 UAV, 3 resource
                                  // setter on a numeric variable
   uint64_t pkWhy[kPkWhys] = {};
@@ -2085,6 +2109,10 @@ bool PvSnapshot(ItemRec& r) {
 using TexReqFn = uint64_t(__fastcall*)(void* tex, uint64_t size);
 uint64_t g_fxRestored = 0, g_texReplayed = 0;
 bool RestoreRaw(const std::vector<Skipped>& run) {
+  // streaming requests once per (texture, size) in the run, as gb_rec.h replays a segment's (audit T12: ~1,900 calls
+  // per frame on the F-14B)
+  static thread_local std::unordered_map<uint8_t*, std::vector<uint64_t>> seen;
+  seen.clear();
   for (const Skipped& s : run) {
     const ItemRec& r = *s.rec;
     for (const FxCb& f : r.fxCb) {  // only the bytes the item writes (audit T2: whole CBs carried stale bytes)
@@ -2098,6 +2126,9 @@ bool RestoreRaw(const std::vector<Skipped>& run) {
       *reinterpret_cast<uint64_t*>(var + 0x40) = *reinterpret_cast<uint64_t*>(eff + 0x140);
     }
     for (const TexReq& t : r.tex) {
+      std::vector<uint64_t>& sizes = seen[t.tex];
+      if (std::find(sizes.begin(), sizes.end(), t.size) != sizes.end()) continue;
+      sizes.push_back(t.size);
       auto fn = reinterpret_cast<TexReqFn>((*reinterpret_cast<void***>(t.tex))[23]);
       fn(t.tex, t.size);
       g_texReplayed++;
@@ -2250,10 +2281,23 @@ void BuildPlan() {
   plan.starts.clear();
   std::vector<std::shared_ptr<Segment>> fresh;
   std::shared_ptr<Segment> cur;
+  auto old = g_planCur.find({t_shading, t_view});  // this frame's plan: an identical segment is reused (audit T12)
   auto close = [&] {
     if (cur && cur->items.size() >= kIsland) {
-      plan.starts.emplace(cur->items.front(), cur);
-      fresh.push_back(cur);
+      std::shared_ptr<Segment> same;
+      if (old != g_planCur.end()) {
+        auto o = old->second.starts.find(cur->items.front());
+        if (o != old->second.starts.end() && o->second->state.load(std::memory_order_acquire) == 1 &&
+            o->second->items == cur->items && o->second->recs == cur->recs)
+          same = o->second;
+      }
+      if (same) {
+        plan.starts.emplace(cur->items.front(), same);
+        g_r.segReused++;
+      } else {
+        plan.starts.emplace(cur->items.front(), cur);
+        fresh.push_back(cur);
+      }
     }
     cur.reset();
   };
@@ -3122,15 +3166,37 @@ void Report(double sec) {
     Log("terrain rec health block=%d: recorder work per frame (render thread, us) median %u, p95 %u, max %u; probes "
         "deferred by the cap of %d/f %llu, most probes in one frame %llu; records %zu (expired %llu), refused %zu; "
         "records dropped by a failed flush check %llu, by inherited effect bytes that changed %llu; mission clears %llu; "
-        "worker %.3f ms/f (thread cycles); sentinel: %llu items compared with a fresh probe, %llu equal, %llu DIFFER, "
+        "worker %.3f ms/f (thread cycles), segments reused %.1f/f; sentinel: %llu items compared with a fresh probe, %llu equal, %llu DIFFER, "
         "%llu not comparable",
         g_block, pct(0.5), pct(0.95), w.empty() ? 0u : w.back(), g_probeCap,
         static_cast<unsigned long long>(g_tm.probesCapped), static_cast<unsigned long long>(g_tm.probeMax),
         g_items.size(), static_cast<unsigned long long>(g_expired), g_refused.size(),
         static_cast<unsigned long long>(g_r.invalidated), static_cast<unsigned long long>(g_r.inheritMiss),
         static_cast<unsigned long long>(g_missionClears),
-        wd / g_tscPerMs / f, static_cast<unsigned long long>(g_sent.runs), static_cast<unsigned long long>(g_sent.same),
+        wd / g_tscPerMs / f, g_r.segReused / f, static_cast<unsigned long long>(g_sent.runs), static_cast<unsigned long long>(g_sent.same),
         static_cast<unsigned long long>(g_sent.diff), static_cast<unsigned long long>(g_sent.unusable));
+  }
+  if (g_alternate.load()) {  // audit T11: paired in one block, by 32-frame windows
+    auto stats = [](const std::vector<float>& v, double* mean, double* med, double* var) {
+      *mean = *med = *var = 0;
+      if (v.empty()) return;
+      std::vector<float> w(v);
+      std::sort(w.begin(), w.end());
+      *med = w[w.size() / 2];
+      for (float x : v) *mean += x;
+      *mean /= v.size();
+      for (float x : v) *var += (x - *mean) * (x - *mean);
+      *var = v.size() > 1 ? *var / (v.size() - 1) : 0;
+    };
+    double m[2], md[2], vr[2], wm[2], wmd[2], wv[2];
+    for (int k = 0; k < 2; ++k) stats(g_terrUs[k], &m[k], &md[k], &vr[k]), stats(g_altWin[k], &wm[k], &wmd[k], &wv[k]);
+    const size_t n0 = g_altWin[0].size(), n1 = g_altWin[1].size();
+    const double ci = (n0 > 1 && n1 > 1) ? 1.96 * sqrt(wv[0] / n0 + wv[1] / n1) : 0;
+    Log("terrain rec alternate block=%d: TerrHook per frame (render thread, us): replay on mean %.1f median %.1f (%zu "
+        "frames), off mean %.1f median %.1f (%zu frames); on - off by 32-frame windows %.1f us +- %.1f (95 %%, %zu / %zu "
+        "windows)%s",
+        g_block, m[1], md[1], g_terrUs[1].size(), m[0], md[0], g_terrUs[0].size(), wm[1] - wm[0], ci, n1, n0,
+        (n0 < 2 || n1 < 2) ? " (too few windows: no verdict)" : "");
   }
   if (g_verify.load())
     Log("terrain rec verify block=%d: runs %llu (no targets %llu, unsupported targets %llu), items replayed in them %llu, "
@@ -3188,6 +3254,7 @@ void ResetWindow() {
   g_planBuilds = 0;
   g_frameWorkUs.clear();
   g_expired = 0;
+  g_terrUs[0].clear(), g_terrUs[1].clear(), g_altWin[0].clear(), g_altWin[1].clear();
   g_sent = SentCounters{};
   memset(g_passCbMiss, 0, sizeof(g_passCbMiss));
   g_passCbFills = 0;
@@ -3202,6 +3269,7 @@ void Tick(const Keys& k) {
   g_observe = k.observe;
   g_verify = k.verify;
   g_verifyMs = (std::max)(0, k.verifySec) * 1000;
+  g_alternate = k.alternate;
   if (!k.observe && !k.replay) {
     if (st == 1) {
       if (!Quiesce()) {
