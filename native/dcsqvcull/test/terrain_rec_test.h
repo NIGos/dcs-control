@@ -15,6 +15,7 @@ namespace trectest {
 
 using namespace trec;
 using tcentest::Node;
+using tcentest::FakeVar;
 
 // fake binder vtables (only their identity matters)
 void* g_vtGeo[8];
@@ -58,6 +59,7 @@ struct World {
   static void Put(uint8_t* at, T v) {
     memcpy(at, &v, sizeof(v));
   }
+  void Bind(int h, FakeVar& v) { Put(table.data() + h * 0x50 + 0x40, static_cast<uint8_t*>(v.raw)); }
   void Build(void* matVt) {
     Put(shader + 0xc8, table.data());
     // map: in order geo, base, mpa (root = base)
@@ -333,7 +335,39 @@ int g_vsObj, g_psObj;
 World* g_worlds = nullptr;
 uint8_t g_ctxObj[0x380];
 std::vector<int> g_orderIdx;
-uint64_t g_applies = 0, g_draws = 0;
+uint64_t g_applies = 0, g_draws = 0, g_texCalls = 0;
+// the effect: a timer at +0x140, numeric variables (os, col) in the FX CB, a texture variable
+uint8_t g_eff[0x150];
+FakeVar g_varOs, g_varCol, g_varTex;
+void* g_shVt[80];
+void* g_texVt[32];
+struct FakeTex {
+  void** vt;
+  int id;
+};
+FakeTex g_tex[kItems];
+uint64_t __fastcall FakeTexReq(void*, uint64_t) {
+  g_texCalls++;
+  return 0;
+}
+// DX11Shader slot 17 (vector setter): the variable's data, the buffer's dirty bit, the stamp (as 0x61e30 does)
+uint64_t __fastcall FakeSetVec(void* sh, uint64_t h, uint64_t p, uint64_t, uint64_t, uint64_t) {
+  uint8_t* table = *reinterpret_cast<uint8_t**>(static_cast<uint8_t*>(sh) + 0xc8);
+  uint8_t* var = *reinterpret_cast<uint8_t**>(table + h * 0x50 + 0x40);
+  memcpy(*reinterpret_cast<uint8_t**>(var + 8), reinterpret_cast<void*>(p), 16);
+  (*reinterpret_cast<uint8_t**>(var + 0x48))[0x5c] |= 1;
+  *reinterpret_cast<uint64_t*>(var + 0x40) = *reinterpret_cast<uint64_t*>(*reinterpret_cast<uint8_t**>(var + 0x38) + 0x140);
+  return 0;
+}
+// DX11Shader slot 14 (texture): the streaming request, then the resource variable
+uint64_t __fastcall FakeSetTex(void* sh, uint64_t h, uint64_t tex, uint64_t, uint64_t sizePtr, uint64_t) {
+  auto* t = reinterpret_cast<FakeTex*>(tex);
+  reinterpret_cast<uint64_t(__fastcall*)(void*, uint64_t)>(t->vt[23])(t, *reinterpret_cast<uint64_t*>(sizePtr));
+  uint8_t* table = *reinterpret_cast<uint8_t**>(static_cast<uint8_t*>(sh) + 0xc8);
+  uint8_t* var = *reinterpret_cast<uint8_t**>(table + h * 0x50 + 0x40);
+  **reinterpret_cast<void***>(var + 8) = t;
+  return 0;
+}
 
 const char* kVs =
     "cbuffer C : register(b0) { float4 os; float4 col; };"
@@ -411,6 +445,8 @@ std::vector<uint8_t> Read(int t) {
 // DCS's Apply, reduced: upload the FX CB if dirty, bind shaders and the CB.
 uint64_t __fastcall FakeApply(uint8_t*, uint64_t, void*, uint64_t) {
   g.ctx->UpdateSubresource(g.cbuf, 0, nullptr, g_cb->backing.data(), 0, 0);
+  g_cb->raw[0x5c] &= ~1;  // clean after the upload
+  (*reinterpret_cast<uint64_t*>(g_eff + 0x140))++;
   g.ctx->VSSetShader(g.vs, nullptr, 0);
   g.ctx->PSSetShader(g.ps, nullptr, 0);
   g.ctx->VSSetConstantBuffers(0, 1, &g.cbuf);
@@ -436,7 +472,14 @@ void __fastcall FakeMat(void*, void* item, void*, void*) {
   while (i < kItems && g_worlds[i].item != item) ++i;
   float v[8] = {-0.95f + 0.12f * i, -0.6f + 0.07f * i, 0.5f, 0.9f, static_cast<float>(i) / kItems,
                 g_worlds[i].floats[1] / 10.0f, 0.5f, 1.0f};
-  memcpy(g_cb->backing.data(), v, sizeof(v));
+  uint8_t* sh = g_worlds[i].shader;  // through the shader's vtable, as DCS's binders do
+  auto** vt = *reinterpret_cast<void***>(sh);
+  using Set = uint64_t(__fastcall*)(void*, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+  reinterpret_cast<Set>(vt[17])(sh, 8, reinterpret_cast<uint64_t>(&v[0]), 0, 0, 0);
+  reinterpret_cast<Set>(vt[17])(sh, 9, reinterpret_cast<uint64_t>(&v[4]), 0, 0, 0);
+  uint64_t size = 1000 + i;
+  reinterpret_cast<Set>(vt[14])(sh, 10, reinterpret_cast<uint64_t>(&g_tex[i]), static_cast<uint64_t>(-1),
+                                reinterpret_cast<uint64_t>(&size), 0);
   ApplyHook(g_passBlk, 0, nullptr, 0);
   DrawHook(g_renderer.data(), 0, 0, 4, 0, 1, 0, 0);
 }
@@ -483,6 +526,19 @@ void ReplayBenchTests() {
   g_cb = &cb;
   void* d3d = g.cbuf;
   memcpy(cb.raw + 0x10, &d3d, 8);
+  memset(g_eff, 0, sizeof(g_eff));
+  g_varOs.Numeric(cb, 0), g_varCol.Numeric(cb, 16), g_varTex.Resource();
+  for (FakeVar* v : {&g_varOs, &g_varCol, &g_varTex}) World::Put(v->raw + 0x38, static_cast<uint8_t*>(g_eff));
+  for (auto& x : g_shVt) x = nullptr;
+  g_shVt[1 + 17] = reinterpret_cast<void*>(&FakeSetVec);
+  g_shVt[1 + 14] = reinterpret_cast<void*>(&FakeSetTex);
+  for (auto& x : g_texVt) x = nullptr;
+  g_texVt[23] = reinterpret_cast<void*>(&FakeTexReq);
+  for (int i = 0; i < kItems; ++i) {
+    g_tex[i] = FakeTex{g_texVt, i};
+    World::Put(worlds[i].shader, static_cast<void*>(&g_shVt[1]));
+    worlds[i].Bind(8, g_varOs), worlds[i].Bind(9, g_varCol), worlds[i].Bind(10, g_varTex);
+  }
   // pass blocks: VS and PS with one CB dependency (slot 0) on the FX CB
   memset(g_passBlk, 0, sizeof(g_passBlk)), memset(g_vsBlk, 0, sizeof(g_vsBlk)), memset(g_psBlk, 0, sizeof(g_psBlk));
   memset(g_dep, 0, sizeof(g_dep));
@@ -563,6 +619,35 @@ void ReplayBenchTests() {
   const std::vector<uint8_t> ref4 = Frame(frame, renderable, 0, false);
   const std::vector<uint8_t> rep4 = Frame(frame, renderable, 0, true);
   Check(rep4 == ref4, "terrain rec replay: an item missing this frame: the others replayed in order, = stock");
+
+  // the effect after a replayed frame = after a stock frame: CB backing, the texture variable, stamps refreshed, and
+  // the same streaming requests (poisoned before the replayed frame, so only the restore can bring them back)
+  {
+    Frame(frame, renderable, 0, false);
+    const std::vector<uint8_t> bStock = cb.backing;
+    void* texStock = g_varTex.slot;
+    const uint64_t t0 = g_texCalls;
+    Frame(frame, renderable, 0, false);
+    const uint64_t perStock = g_texCalls - t0;
+    memset(cb.backing.data(), 0xab, cb.backing.size());
+    g_varTex.slot = nullptr;
+    World::Put(g_varCol.raw + 0x40, uint64_t{0});
+    g_r = ReplayCounters{};
+    const uint64_t t1 = g_texCalls, d2 = g_draws;
+    const std::vector<uint8_t> img = Frame(frame, renderable, 0, true);
+    const uint64_t timer = *reinterpret_cast<uint64_t*>(g_eff + 0x140);
+    Check(g_draws == d2 && g_r.skipped == g_orderIdx.size() && img == ref4,
+          "terrain rec replay: the restore check frame is fully replayed (and = stock)");
+    Check(cb.backing == bStock && (cb.raw[0x5c] & 1) && g_varTex.slot == texStock &&
+              *reinterpret_cast<uint64_t*>(g_varCol.raw + 0x40) == timer,
+          "terrain rec replay: after a replayed run the effect is as stock leaves it (CB backing dirty with the last "
+          "item's bytes, the texture variable, the stamps)");
+    Check(g_texCalls - t1 == perStock && perStock == g_orderIdx.size(),
+          "terrain rec replay: every skipped item's texture streaming request is still made");
+    bool vtBack = true;
+    for (World& w : worlds) vtBack = vtBack && *reinterpret_cast<void**>(w.shader) == &g_shVt[1];
+    Check(vtBack, "terrain rec replay: every shader object has DCS's vtable back after its probe");
+  }
 
   g_on = false;
   g_replay = false;

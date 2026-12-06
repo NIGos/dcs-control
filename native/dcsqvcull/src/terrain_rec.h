@@ -478,7 +478,7 @@ void ProbeApply(uint8_t* pass);
 void ProbeDraw(ID3D11DeviceContext* ctx, void* renderer, int slot, uint64_t c, uint64_t d, uint64_t e, uint64_t f);
 bool InstVolatile(uint8_t* item, uint8_t* ctx, uint64_t* out);
 bool TrySkip(MatFn orig, void* mat, void* item, void* ctx, void* renderable, uint64_t guard);
-void BeginProbe();
+void BeginProbe(void* mat);
 void EndProbe(void* mat, void* item, uint64_t guard);
 void Flush();
 
@@ -530,7 +530,7 @@ void MatCommon(MatFn orig, void* mat, void* item, void* ctx, void* renderable) {
   t_mat = mat, t_item = item, t_inItem = true, t_guardOk = why == kGOk, t_guard = g.hash, t_apply = 0;
   t_haveSt = false;
   const bool probe = replay && why == kGOk;
-  if (probe) BeginProbe();
+  if (probe) BeginProbe(mat);
   orig(mat, item, ctx, renderable);
   if (probe) EndProbe(mat, item, g.hash);
   if (t_haveSt && t_guardOk) Finish(Key{mat, item, t_shading, t_view, t_apply - 1}, t_st);
@@ -695,19 +695,40 @@ struct Packet {
     if (call.args) call.args->Release();
   }
 };
+// What the item's code leaves in the FX effect and asks of the texture streamer (part 2, DESIGN.md §8.1.3-4): applied
+// in run order after the run's list, so the effect ends as stock leaves it and every texture keeps its requests.
+struct FxCb {
+  uint8_t* cb;  // SConstantBuffer
+  std::vector<uint8_t> bytes;  // its whole backing after the item
+};
+struct FxRes {
+  uint8_t* var;  // shader-resource variable: [var+8] = its storage
+  void* value;
+};
+struct TexReq {
+  uint8_t* tex;
+  uint64_t size;
+};
 struct ItemRec {
   uint64_t guard = 0;
   std::vector<std::unique_ptr<Packet>> pk;  // one per draw of the item, in order
+  std::vector<FxCb> fxCb;
+  std::vector<FxRes> fxRes;
+  std::vector<uint8_t*> fxNum;  // numeric variables written (their modification stamp is refreshed)
+  std::vector<TexReq> tex;
   bool ok = false;
 };
 std::unordered_map<Key, ItemRec, KeyHash> g_items;  // key with apply = -1
 
 // why a packet or an item was not usable (counted)
-enum PkWhy : int { kPkOk, kPkStages, kPkTbuffer, kPkUnsupported, kPkPrim, kPkNoDraw, kPkRendererFlags, kPkFault, kPkWhys };
+enum PkWhy : int {
+  kPkOk, kPkStages, kPkTbuffer, kPkUnsupported, kPkPrim, kPkNoDraw, kPkRendererFlags, kPkFault, kPkFxVar, kPkWhys
+};
 const char* const kPkWhyName[kPkWhys] = {"ok", "GS/HS/DS bound", "tbuffer", "state not reproducible", "primitive type",
-                                         "apply without draw", "renderer draw flags", "fault"};
+                                         "apply without draw", "renderer draw flags", "fault", "fx variable kind"};
 struct ReplayCounters {
   uint64_t skipped = 0, flushes = 0, flushedItems = 0, lateStock = 0, lateStockItems = 0, recordFail = 0;
+  uint64_t restoreFault = 0;
   uint64_t pkWhy[kPkWhys] = {};
   uint64_t lenHist[4] = {};  // run lengths 1, 2-7, 8-31, 32+
 };
@@ -896,6 +917,8 @@ struct Skipped {
   const ItemRec* rec;
 };
 thread_local std::vector<Skipped> t_skip;
+bool Restore(const std::vector<Skipped>& run);  // below: the effect state and streaming requests after a run
+std::atomic<bool> g_replayLatched{false};        // a restore fault: replay off for the session (effect state unknown)
 
 // The skipped items drawn by DCS itself, in order (the targets do not match the packets, or the list failed).
 void LateStock() {
@@ -962,6 +985,10 @@ void Flush() {
   }
   imm->ExecuteCommandList(list, TRUE);
   list->Release();
+  if (!Restore(t_skip)) {
+    g_r.restoreFault++;
+    if (!g_replayLatched.exchange(true)) Log("terrain rec replay: effect state restore faulted; replay off for the session");
+  }
   const size_t n = t_skip.size();
   g_r.flushes++;
   g_r.flushedItems += n;
@@ -971,7 +998,7 @@ void Flush() {
 
 constexpr size_t kMaxRun = 256;
 bool TrySkip(MatFn orig, void* mat, void* item, void* ctx, void* renderable, uint64_t guard) {
-  if (!g_ctx) return false;  // no draw seen yet (no context)
+  if (!g_ctx || g_replayLatched.load(std::memory_order_relaxed)) return false;  // no context yet, or latched off
   auto it = g_items.find(Key{mat, item, t_shading, t_view, -1});
   if (it == g_items.end() || !it->second.ok || it->second.guard != guard) return false;
   t_skip.push_back(Skipped{orig, mat, item, ctx, renderable, &it->second});
@@ -979,7 +1006,176 @@ bool TrySkip(MatFn orig, void* mat, void* item, void* ctx, void* renderable, uin
   if (t_skip.size() >= kMaxRun) Flush();
   return true;
 }
-void BeginProbe() {
+// ---- FX writes of a probed item: DX11Shader's vtable swapped on that one object for the item's call (zero cost for
+// every other call DCS makes). Slots 9-36 are the variable setters [V 0x1f890-0x200c0]; 14 and 26 are the texture
+// setters (streaming request tex->vt[23](size) inside).
+constexpr int kPvSlots = 64;
+void** g_pvReal = nullptr;          // the DX11Shader vtable copied
+void* g_pvTable[kPvSlots + 1];      // [0] = the complete-object locator, then the slots
+void* g_pvOrig[kPvSlots];
+std::mutex g_pvMu;
+thread_local std::unordered_set<uint8_t*>* t_pvCbs = nullptr;
+thread_local std::unordered_set<uint8_t*>* t_pvRes = nullptr;
+thread_local std::unordered_set<uint8_t*>* t_pvNum = nullptr;
+thread_local std::vector<TexReq>* t_pvTex = nullptr;
+thread_local bool t_pvBad = false;
+
+inline bool ResourceSlot(int s) { return s == 10 || s == 11 || s == 13 || s == 14 || s == 26 || s == 27; }
+inline bool UavSlot(int s) { return s == 9 || s == 12 || (s >= 24 && s <= 31 && s != 26 && s != 27); }
+void PvNote(int slot, void* shader, uint64_t h, uint64_t a, uint64_t c) {
+  if (!t_pvCbs) return;
+  if (UavSlot(slot)) {
+    t_pvBad = true;
+    return;
+  }
+  if ((slot == 14 || slot == 26) && a && c) {  // (shader, h, tex, aux, &size)
+    uint64_t size = 0;
+    if (allocslab::ReadBytes(reinterpret_cast<void*>(c), &size, sizeof(size)))
+      t_pvTex->push_back(TexReq{reinterpret_cast<uint8_t*>(a), size});
+  }
+  uint8_t* table = nullptr;
+  if (!allocslab::ReadBytes(static_cast<uint8_t*>(shader) + 0xc8, &table, sizeof(table)) || !table || h > 0xffff) {
+    t_pvBad = true;
+    return;
+  }
+  uint8_t* vars[2] = {};
+  if (!allocslab::ReadBytes(table + h * 0x50 + 0x40, vars, sizeof(vars))) {
+    t_pvBad = true;
+    return;
+  }
+  for (uint8_t* var : vars) {
+    if (!var) continue;
+    const tcen::VarInfo v = tcen::Classify(var);
+    if (!v.ok) {
+      t_pvBad = true;
+    } else if (v.numeric) {
+      t_pvCbs->insert(static_cast<uint8_t*>(v.cb));
+      t_pvNum->insert(var);
+    } else if (ResourceSlot(slot)) {
+      t_pvRes->insert(var);
+    } else {
+      t_pvBad = true;  // a resource written by a slot of another kind
+    }
+  }
+}
+template <int S>
+uint64_t __fastcall PvHook(void* s, uint64_t h, uint64_t a, uint64_t b, uint64_t c, uint64_t d) {
+  PvNote(S, s, h, a, c);
+  return reinterpret_cast<tcen::SetFn>(g_pvOrig[S])(s, h, a, b, c, d);
+}
+uint64_t __fastcall PvFloat(void* s, uint64_t h, float v) {
+  PvNote(23, s, h, 0, 0);
+  return reinterpret_cast<tcen::SetFFn>(g_pvOrig[23])(s, h, v);
+}
+template <int... I>
+void FillPv(std::integer_sequence<int, I...>) {
+  ((g_pvTable[1 + I + 9] = (I + 9 == 23 ? reinterpret_cast<void*>(&PvFloat) : reinterpret_cast<void*>(&PvHook<I + 9>))),
+   ...);
+}
+// The swapped vtable for objects of this class (built once, from the slots as they are now).
+void** PvTable(void** real) {
+  std::lock_guard<std::mutex> lock(g_pvMu);
+  if (g_pvReal == real) return &g_pvTable[1];
+  if (g_pvReal) return nullptr;  // one class only (DX11Shader)
+  if (!allocslab::ReadBytes(real - 1, g_pvTable, sizeof(g_pvTable))) return nullptr;
+  for (int i = 0; i < kPvSlots; ++i) g_pvOrig[i] = g_pvTable[1 + i];
+  FillPv(std::make_integer_sequence<int, 36 - 9 + 1>{});
+  g_pvReal = real;
+  return &g_pvTable[1];
+}
+
+thread_local std::unordered_set<uint8_t*> t_cbSet, t_resSet, t_numSet;
+thread_local std::vector<TexReq> t_texReqs;
+thread_local uint8_t* t_pvShader = nullptr;  // the object whose vtable is swapped
+thread_local void** t_pvSaved = nullptr;
+void PvBegin(void* mat) {
+  t_cbSet.clear(), t_resSet.clear(), t_numSet.clear(), t_texReqs.clear();
+  t_pvBad = false;
+  t_pvShader = nullptr;
+  uint8_t* impl = nullptr;
+  uint8_t* shader = nullptr;
+  void** vt = nullptr;
+  if (!allocslab::ReadBytes(static_cast<uint8_t*>(mat) + 0x188, &impl, 8) || !impl ||
+      !allocslab::ReadBytes(impl + 0x48, &shader, 8) || !shader || !allocslab::ReadBytes(shader, &vt, 8) || !vt) {
+    t_pvBad = true;
+    return;
+  }
+  void** mine = PvTable(vt);
+  if (!mine) {
+    t_pvBad = true;
+    return;
+  }
+  t_pvCbs = &t_cbSet, t_pvRes = &t_resSet, t_pvNum = &t_numSet, t_pvTex = &t_texReqs;
+  t_pvSaved = vt;
+  t_pvShader = shader;
+  *reinterpret_cast<void***>(shader) = mine;
+}
+void PvEnd() {
+  if (t_pvShader) *reinterpret_cast<void***>(t_pvShader) = t_pvSaved;
+  t_pvShader = nullptr;
+  t_pvCbs = nullptr, t_pvRes = nullptr, t_pvNum = nullptr, t_pvTex = nullptr;
+}
+// The effect state the item left (after its draw): whole backings of the touched constant buffers, resource values.
+bool PvSnapshot(ItemRec& r) {
+  r.fxCb.clear(), r.fxRes.clear(), r.fxNum.clear(), r.tex.clear();
+  if (t_pvBad) return false;
+  for (uint8_t* cb : t_cbSet) {
+    uint8_t* backing = nullptr;
+    uint32_t size = 0;
+    if (!allocslab::ReadBytes(cb + 0x20, &backing, 8) || !allocslab::ReadBytes(cb + 0x28, &size, 4) || !backing ||
+        !size || size > (64u << 10))
+      return false;
+    FxCb f{cb, std::vector<uint8_t>(size)};
+    if (!tcen::CopyGuarded(f.bytes.data(), backing, size)) return false;
+    r.fxCb.push_back(std::move(f));
+  }
+  for (uint8_t* var : t_resSet) {
+    void** storage = nullptr;
+    void* value = nullptr;
+    if (!allocslab::ReadBytes(var + 8, &storage, 8) || !storage || !allocslab::ReadBytes(storage, &value, 8)) return false;
+    r.fxRes.push_back(FxRes{var, value});
+  }
+  r.fxNum.assign(t_numSet.begin(), t_numSet.end());
+  r.tex = t_texReqs;
+  return true;
+}
+
+// After a run's list: the effect state and the streaming requests as DCS's own calls would have left them, item by
+// item in run order (the last writer of each buffer and variable wins, as in stock).
+using TexReqFn = uint64_t(__fastcall*)(void* tex, uint64_t size);
+uint64_t g_fxRestored = 0, g_texReplayed = 0;
+bool RestoreRaw(const std::vector<Skipped>& run) {
+  for (const Skipped& s : run) {
+    const ItemRec& r = *s.rec;
+    for (const FxCb& f : r.fxCb) {
+      uint8_t* backing = *reinterpret_cast<uint8_t**>(f.cb + 0x20);
+      memcpy(backing, f.bytes.data(), f.bytes.size());
+      f.cb[0x5c] |= 1;  // dirty: the next Apply uploads it (the same bytes the GPU copy has in stock)
+    }
+    for (const FxRes& v : r.fxRes) **reinterpret_cast<void***>(v.var + 8) = v.value;
+    for (uint8_t* var : r.fxNum) {  // the setter's stamp: [var+0x40] = [[var+0x38]+0x140]
+      auto* eff = *reinterpret_cast<uint8_t**>(var + 0x38);
+      *reinterpret_cast<uint64_t*>(var + 0x40) = *reinterpret_cast<uint64_t*>(eff + 0x140);
+    }
+    for (const TexReq& t : r.tex) {
+      auto fn = reinterpret_cast<TexReqFn>((*reinterpret_cast<void***>(t.tex))[23]);
+      fn(t.tex, t.size);
+      g_texReplayed++;
+    }
+    g_fxRestored++;
+  }
+  return true;
+}
+bool Restore(const std::vector<Skipped>& run) {
+  __try {
+    return RestoreRaw(run);
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    return false;
+  }
+}
+
+void BeginProbe(void* mat) {
+  PvBegin(mat);
   static thread_local std::vector<std::unique_ptr<Packet>> pks;
   pks.clear();
   t_pk = &pks;
@@ -988,12 +1184,14 @@ void BeginProbe() {
   t_fix.clear();
 }
 void EndProbe(void* mat, void* item, uint64_t guard) {
+  PvEnd();
   if (!t_pk) return;
   if (t_applyPending && t_pkWhy == kPkOk) t_pkWhy = kPkNoDraw;
   ItemRec& r = g_items[Key{mat, item, t_shading, t_view, -1}];
   r.guard = guard;
   r.pk.clear();
   for (auto& p : *t_pk) r.pk.push_back(std::move(p));
+  if (!PvSnapshot(r) && t_pkWhy == kPkOk) t_pkWhy = kPkFxVar;
   r.ok = t_pkWhy == kPkOk && !r.pk.empty();
   g_r.pkWhy[r.ok ? kPkOk : (t_pkWhy == kPkOk ? kPkNoDraw : t_pkWhy)]++;
   t_pk->clear();
@@ -1114,11 +1312,13 @@ void Report(double sec) {
       pk += b;
     }
     Log("terrain rec replay block=%d: skipped items/f %.1f, flushes/f %.1f (runs 1: %llu, 2-7: %llu, 8-31: %llu, 32+: %llu), "
-        "drawn stock late %llu items in %llu flushes, list failures %llu; probes: %s",
+        "drawn stock late %llu items in %llu flushes, list failures %llu, effect restore faults %llu, texture requests "
+        "replayed %llu; probes: %s",
         g_block, r.skipped / f, r.flushes / f, static_cast<unsigned long long>(r.lenHist[0]),
         static_cast<unsigned long long>(r.lenHist[1]), static_cast<unsigned long long>(r.lenHist[2]),
         static_cast<unsigned long long>(r.lenHist[3]), static_cast<unsigned long long>(r.lateStockItems),
-        static_cast<unsigned long long>(r.lateStock), static_cast<unsigned long long>(r.recordFail), pk.c_str());
+        static_cast<unsigned long long>(r.lateStock), static_cast<unsigned long long>(r.recordFail),
+        static_cast<unsigned long long>(r.restoreFault), static_cast<unsigned long long>(g_texReplayed), pk.c_str());
   }
   for (const GapNote& n : g_gapNotes) {
     std::string comps;
