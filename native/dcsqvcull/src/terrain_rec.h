@@ -65,7 +65,11 @@ inline bool InScope(int shading) { return shading == 20 || shading == 15 || shad
 
 std::atomic<bool> g_replay{false};  // [TerrainRec] Replay
 std::atomic<bool> g_replayLatched{false};  // a restore fault or a verify difference: replay off for the session
-std::atomic<bool> g_verify{false};  // [TerrainRec] Verify
+std::atomic<bool> g_verify{false};
+// The deferred contexts (worker, inline) are made by Tick on the engine thread, under Quiesce, once DCS's context is
+// known (live 2026-12-06: avoid creation bursts on the render thread); until then replay draws stock. Tests make them
+// on first use.
+std::atomic<bool> g_prepareOnRt{false};  // [TerrainRec] Verify
 std::atomic<bool> g_observe{false};  // [TerrainRec] Observe: the observe-only work (state after every Apply, IA, sequence)
 std::atomic<int> g_verifyMs{2000};
 // Audit T11: [TerrainRec] Alternate flips replay every kAltFrames frames in one block (same scene, no drift between
@@ -735,8 +739,8 @@ void __fastcall TerrHook(void* self, int shading, void* ctx, uint32_t flags) {
   }
   if (g_replay.load(std::memory_order_relaxed) && !g_replayLatched.load(std::memory_order_relaxed) &&
       !(g_alternate.load(std::memory_order_relaxed) && (((g_altFrame + 1) / kAltFrames) & 1))) {
-    EnsureWorker();  // (the plan is for the next frame: none when the next frame is an off frame)
-    BuildPlan();
+    if (g_prepareOnRt.load(std::memory_order_relaxed)) EnsureWorker();  // tests; live: made by Tick, off the frame
+    BuildPlan();  // (the plan is for the next frame: none when the next frame is an off frame)
   } else {
     t_callSeqClear();
   }
@@ -1865,7 +1869,8 @@ void Flush() {
     list = t_seg->list;  // recorded by the worker; executed here, kept by the segment
     g_r.segExec++;
   } else {
-    if (!EnsureInline(imm)) return ClearFill(), LateStock();
+    if (!(g_prepareOnRt.load(std::memory_order_relaxed) ? EnsureInline(imm) : g_inl.ready))
+      return ClearFill(), LateStock();  // no inline context yet (made by Tick, off the frame): DCS draws
     std::vector<std::shared_ptr<const ItemRec>> recs;
     for (const Skipped& sk : t_skip) recs.push_back(sk.rec);
     if (!RecordRun(g_inl.def, g_inl.def1, g_inl.ring, recs.begin(), recs.end(), &list)) {
@@ -3321,6 +3326,22 @@ void ResetWindow() {
 }
 
 // Worker: once per pass of the worker loop.
+// The deferred contexts, made on the calling (engine) thread while no hook runs. Returns true once both are there.
+bool PrepareOffFrame() {
+  const bool needInl = !g_inl.ready && !g_inl.failed;
+  const bool needW = !g_w.thread && !g_workerTried && !g_workerOff.load();
+  if (!g_ctx || (!needInl && !needW)) return g_inl.ready;
+  if (!Quiesce()) {
+    g_on = true;
+    return false;
+  }
+  const bool inl = EnsureInline(static_cast<ID3D11DeviceContext*>(g_ctx));
+  EnsureWorker();
+  g_on = true;
+  Log("terrain rec replay: deferred contexts made on the engine thread (inline %s, worker %s)", inl ? "ok" : "failed",
+      g_w.thread ? "ok" : "not started");
+  return inl;
+}
 void Tick(const Keys& k) {
   const int st = g_state.load();
   g_replay = k.replay;
@@ -3379,6 +3400,7 @@ void Tick(const Keys& k) {
     ResetWindow();  // the probe records stay: the next window keeps comparing against them
     g_on = true;
   }
+  if (k.replay) PrepareOffFrame();
 }
 
 void Shutdown() {

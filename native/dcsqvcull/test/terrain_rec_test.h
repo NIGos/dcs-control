@@ -1248,6 +1248,29 @@ void ReplayBenchTests() {
             "terrain rec alternate: replay on / off every 32 frames, TerrHook times kept per state and window, frames "
             "= stock (T11)");
     }
+    // live: the deferred contexts are made off the frame (Tick); a replay frame before that makes none on the render
+    // thread and draws stock
+    {
+      Frame(frame, renderable, 0, true), WaitWorkerIdle(5000);  // records
+      StopWorker();
+      ReleaseInline();
+      g_planCur.clear(), g_planNext.clear();
+      g_prepareOnRt = false;
+      g_r = ReplayCounters{};
+      const uint64_t d0 = g_draws;
+      bool eq = Frame(frame, renderable, 0, true) == refW;
+      eq = eq && Frame(frame, renderable, 0, true) == refW;
+      const bool none = !g_inl.ready && !trec::g_w.thread && g_r.flushes == 0 && g_draws - d0 == 2 * g_orderIdx.size();
+      const bool made = PrepareOffFrame() && g_inl.ready && trec::g_w.thread && g_on.load();
+      Frame(frame, renderable, 0, true), WaitWorkerIdle(5000);  // plan
+      g_r = ReplayCounters{};
+      eq = eq && Frame(frame, renderable, 0, true) == refW;
+      const bool replays = g_r.segExec >= 1;
+      g_prepareOnRt = true;
+      Check(eq && none && made && replays,
+            "terrain rec replay: no deferred context made on the render thread (frames drawn stock until then); made "
+            "off the frame, replay follows, = stock");
+    }
     // (R2) at most g_probeCap probes per frame: the rest drawn stock and probed in later frames; (R3) a mission event
     // clears every record at the next frame
     {
@@ -1544,6 +1567,7 @@ void RealBinaryTests() {
 }
 
 void Run() {
+  g_prepareOnRt = true;  // the bench makes the deferred contexts on first use (live: Tick, off the frame)
   OffTests();
   InstGuardTests();
   RealBinaryTests();
@@ -1551,6 +1575,7 @@ void Run() {
   CompareTests();
   PathTests();
   ReplayBenchTests();
+  g_prepareOnRt = false;
 }
 
 }  // namespace trectest
