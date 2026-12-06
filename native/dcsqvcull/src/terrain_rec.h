@@ -63,6 +63,7 @@ struct Keys {
 inline bool InScope(int shading) { return shading == 20 || shading == 15 || shading == 4; }
 
 std::atomic<bool> g_replay{false};  // [TerrainRec] Replay
+std::atomic<bool> g_replayLatched{false};  // a restore fault or a verify difference: replay off for the session
 std::atomic<bool> g_verify{false};  // [TerrainRec] Verify
 std::atomic<bool> g_observe{false};  // [TerrainRec] Observe: the observe-only work (state after every Apply, IA, sequence)
 std::atomic<int> g_verifyMs{2000};
@@ -82,8 +83,18 @@ struct H {
   uint64_t v = 1469598103934665603ull;
   void U(uint64_t x) { v = (v ^ x) * 1099511628211ull; }
   void P(const void* p) { U(reinterpret_cast<uintptr_t>(p)); }
-  void B(const uint8_t* p, size_t n) {
-    for (size_t i = 0; i < n; ++i) v = (v ^ p[i]) * 1099511628211ull;
+  void B(const uint8_t* p, size_t n) {  // 8 bytes per step (the guard hashes many small values per item)
+    size_t i = 0;
+    for (; i + 8 <= n; i += 8) {
+      uint64_t w;
+      memcpy(&w, p + i, 8);
+      U(w);
+    }
+    if (i < n) {
+      uint64_t w = 0;
+      memcpy(&w, p + i, n - i);
+      U(w ^ (static_cast<uint64_t>(n - i) << 56));
+    }
   }
 };
 
@@ -154,106 +165,91 @@ inline int ParamArray(int type, uint32_t* off, uint32_t* size) {
   }
 }
 
-// BaseBinder's parameters: values and textures (raw; SEH by the caller).
-int GuardBaseRaw(const Env& e, uint8_t* shader, uint8_t* ss, uint8_t* rs, H& h, Guard& g) {
-  auto* head = *reinterpret_cast<uint8_t**>(ss + 0x10);
-  int steps = 0;
-  for (auto* n = *reinterpret_cast<uint8_t**>(head); n != head; n = *reinterpret_cast<uint8_t**>(n)) {
-    if (++steps > 512) return kGShape;
-    const int type = *reinterpret_cast<int32_t*>(n + 0xc0);
-    const int64_t handle = *reinterpret_cast<int64_t*>(n + 0xb8);
-    const int32_t idx = *reinterpret_cast<int32_t*>(n + 0xc4);
-    h.U(static_cast<uint64_t>(type)), h.U(static_cast<uint64_t>(handle)), h.U(static_cast<uint64_t>(idx));
-    h.U(*reinterpret_cast<uint64_t*>(n + 0x108));
-    if (type == 13) return kGVirtualParam;
-    uint32_t off = 0, size = 0;
-    const int kind = ParamArray(type, &off, &size);
-    if (kind < 0) return kGUnknownParam;
-    if (kind == 0) continue;
-    if (idx < 0 || idx > 4096) return kGShape;
-    auto* arr = *reinterpret_cast<uint8_t**>(rs + off);
-    const uint8_t* el = arr + static_cast<size_t>(idx) * size;
-    h.B(el, size);
-    if (kind >= 2) {
-      if (g.nTex >= 24) return kGShape;
-      TexUse& t = g.tex[g.nTex++];
-      t.aux = kind == 2 ? *reinterpret_cast<const int64_t*>(el) : -1;
-      t.tex = *reinterpret_cast<uint8_t* const*>(el + (kind == 2 ? 8 : 0));
-      // the variable's type, for the compatibility check (record of the handle: [shader+0xc8] + h*0x50, +0xc)
-      auto* table = *reinterpret_cast<uint8_t**>(shader + 0xc8);
-      t.type = handle >= 0 ? *reinterpret_cast<int32_t*>(table + handle * 0x50 + 0xc) : -1;
-      t.view = nullptr;
-      if (t.tex) {
-        if (!e.texOk || handle < 0) return kGTexture;
-        if (gbbatch::PredictView(e.tex, t.tex, t.aux, t.type, 0, &t.view) != gbbatch::kOk) return kGTexture;
-      }
-      h.P(t.tex), h.P(t.view);
-    }
-  }
-  return kGOk;
-}
+// ---- The static part of the guard, per shader (MetaShaderImpl2): the binder map, each binder's class and shader
+// sub-item, BaseBinder's parameter list (type, handle, index, aux, the array and element size it reads, the texture
+// variable's type) and GeometryBinder's record counts. Built once per shader and reused; rebuilt when the map's head
+// or first node changes, and every 256 frames (bounds how long a changed list could go unseen; the metashader
+// parameter lists are built with the shader and not edited afterwards). The per-item part reads only the render
+// sub-items' values. Render thread only.
+struct ParamPlan {
+  int32_t kind;  // ParamArray: 1 value, 2 texture triple, 3 texture pair
+  uint32_t off, size;
+  int32_t idx;
+  int32_t texType;
+  int64_t handle;
+};
+struct BinderPlan {
+  BinderKind kind = kBkNone;
+  std::vector<ParamPlan> params;  // BaseBinder
+  uint32_t n50 = 0, n68 = 0;      // GeometryBinder: buffer / stream records of the shader sub-item
+};
+struct ShaderPlan {
+  uint8_t* head = nullptr;
+  uint8_t* first = nullptr;
+  uint64_t built = 0;  // frame
+  uint64_t staticHash = 0;
+  int why = kGOk;
+  int nTex = 0;
+  std::vector<BinderPlan> b;
+};
+std::unordered_map<uint8_t*, ShaderPlan> g_plans;
+uint64_t g_planBuilds = 0;
+uint64_t g_guardFrame = 0;  // the frame number the plans age against (render thread)
 
-int GuardGeoRaw(uint8_t* ss, uint8_t* rs, H& h) {
-  auto* b = *reinterpret_cast<uint8_t**>(rs + 0x08);
-  auto* en = *reinterpret_cast<uint8_t**>(rs + 0x10);
-  if (en < b || en - b > 0x10 * 256) return kGShape;
-  for (auto* p = b; p < en; p += 0x10) {
-    auto* obj = *reinterpret_cast<uint8_t**>(p);
-    h.P(obj), h.U(*reinterpret_cast<uint64_t*>(p + 8));
-    if (!obj) continue;
-    auto* buf = *reinterpret_cast<uint8_t**>(obj + 8);  // the buffer object DX11Shader slot 37 gets
-    h.P(buf);
-    // what setVertexBuffers makes of it [V 0x1ad10]: the ID3D11Buffer at +0x130, the stride at +0x150. DCS can give
-    // the same object another D3D buffer (live 2026-12-06, F-14B cascade 0: IA changed under an unchanged guard).
-    if (buf) h.P(*reinterpret_cast<void**>(buf + 0x130)), h.U(*reinterpret_cast<uint32_t*>(buf + 0x150));
-  }
-  // buffer and stream arrays: the record vectors of the shader sub-item give their lengths
-  for (uint32_t vec : {0x50u, 0x68u}) {
-    auto* rb = *reinterpret_cast<uint8_t**>(ss + vec);
-    auto* re = *reinterpret_cast<uint8_t**>(ss + vec + 8);
-    if (re < rb || re - rb > 0x98 * 64) return kGShape;
-    const size_t n = static_cast<size_t>(re - rb) / 0x98;
-    auto* arr = *reinterpret_cast<uint8_t**>(rs + (vec == 0x50u ? 0x20 : 0x38));
-    for (size_t i = 0; i < n; ++i) {
-      h.U(*reinterpret_cast<uint64_t*>(rb + i * 0x98 + 0x88)), h.U(*reinterpret_cast<uint64_t*>(rb + i * 0x98 + 0x90));
-      if (arr) {
-        auto* obj = *reinterpret_cast<uint8_t**>(arr + i * 8);
-        h.P(obj);
-        if (obj) h.P(*reinterpret_cast<void**>(obj));
-      }
-    }
-  }
-  h.U(*reinterpret_cast<uint32_t*>(rs + 0x50));
-  return kGOk;
-}
-
-// The binders of the item's shader (impl's map) against item->subItems. Raw.
-int GuardBindersRaw(const Env& e, uint8_t* impl, uint8_t* rItem, H& h, Guard& g) {
+int BuildShaderPlanRaw(const Env& e, uint8_t* impl, ShaderPlan& p) {
+  H h;
   void* binders[64];
   const int n = tcen::WalkBindersRaw(impl, binders, 64);
   if (n < 0 || n >= 64) return kGShape;
   auto* shader = *reinterpret_cast<uint8_t**>(impl + 0x48);
-  auto* subs = *reinterpret_cast<uint8_t**>(rItem + 0x18);
-  // shader sub-items: walk the same map again for node+0x48 (WalkBindersRaw returns node+0x40 only)
+  auto* table = *reinterpret_cast<uint8_t**>(shader + 0xc8);
   auto* head = *reinterpret_cast<uint8_t**>(impl + 0x3c8);
   auto* node = *reinterpret_cast<uint8_t**>(head);
   for (int i = 0; i < n; ++i) {
-    auto* b = static_cast<uint8_t*>(binders[i]);
-    void* vt = *reinterpret_cast<void**>(b);
-    const BinderKind k = KindOf(e, vt);
-    if (k == kBkOther) return kGContext;
+    void* vt = *reinterpret_cast<void**>(binders[i]);
+    BinderPlan bp;
+    bp.kind = KindOf(e, vt);
+    if (bp.kind == kBkOther) return kGContext;
     auto* ss = *reinterpret_cast<uint8_t**>(node + 0x48);
-    auto* rs = *reinterpret_cast<uint8_t**>(subs + static_cast<size_t>(i) * 0x10);
-    h.U(static_cast<uint64_t>(k)), h.P(vt), h.P(ss), h.P(rs);
-    if (rs) {
-      int r = kGOk;
-      if (k == kBkGeo) r = GuardGeoRaw(ss, rs, h);
-      if (k == kBkBase) r = GuardBaseRaw(e, shader, ss, rs, h, g);
-      if (k == kBkMpa) h.U(*reinterpret_cast<uint64_t*>(ss + 0x80)), h.P(*reinterpret_cast<void**>(rs + 0x190));
-      if (r != kGOk) return r;
+    h.U(static_cast<uint64_t>(bp.kind)), h.P(vt), h.P(ss);
+    if (bp.kind == kBkBase) {
+      auto* ph = *reinterpret_cast<uint8_t**>(ss + 0x10);
+      int steps = 0;
+      for (auto* pn = *reinterpret_cast<uint8_t**>(ph); pn != ph; pn = *reinterpret_cast<uint8_t**>(pn)) {
+        if (++steps > 512) return kGShape;
+        const int type = *reinterpret_cast<int32_t*>(pn + 0xc0);
+        ParamPlan pp{};
+        pp.handle = *reinterpret_cast<int64_t*>(pn + 0xb8);
+        pp.idx = *reinterpret_cast<int32_t*>(pn + 0xc4);
+        h.U(static_cast<uint64_t>(type)), h.U(static_cast<uint64_t>(pp.handle)), h.U(static_cast<uint64_t>(pp.idx));
+        h.U(*reinterpret_cast<uint64_t*>(pn + 0x108));
+        if (type == 13) return kGVirtualParam;
+        pp.kind = ParamArray(type, &pp.off, &pp.size);
+        if (pp.kind < 0) return kGUnknownParam;
+        if (pp.kind == 0) continue;
+        if (pp.idx < 0 || pp.idx > 4096) return kGShape;
+        pp.texType = -1;
+        if (pp.kind >= 2) {
+          if (++p.nTex > 24) return kGShape;
+          pp.texType = pp.handle >= 0 ? *reinterpret_cast<int32_t*>(table + pp.handle * 0x50 + 0xc) : -1;
+        }
+        bp.params.push_back(pp);
+      }
+    } else if (bp.kind == kBkGeo) {
+      for (uint32_t vec : {0x50u, 0x68u}) {
+        auto* rb = *reinterpret_cast<uint8_t**>(ss + vec);
+        auto* re = *reinterpret_cast<uint8_t**>(ss + vec + 8);
+        if (re < rb || re - rb > 0x98 * 64) return kGShape;
+        const uint32_t cnt = static_cast<uint32_t>((re - rb) / 0x98);
+        for (uint32_t k = 0; k < cnt; ++k)
+          h.U(*reinterpret_cast<uint64_t*>(rb + k * 0x98 + 0x88)), h.U(*reinterpret_cast<uint64_t*>(rb + k * 0x98 + 0x90));
+        (vec == 0x50u ? bp.n50 : bp.n68) = cnt;
+      }
+    } else if (bp.kind == kBkMpa) {
+      h.U(*reinterpret_cast<uint64_t*>(ss + 0x80));
     }
-    // advance node exactly like WalkBindersRaw
-    auto* r = *reinterpret_cast<uint8_t**>(node + 0x10);
+    p.b.push_back(std::move(bp));
+    auto* r = *reinterpret_cast<uint8_t**>(node + 0x10);  // advance exactly like WalkBindersRaw
     if (!r[0x19]) {
       node = r;
       for (auto* l = *reinterpret_cast<uint8_t**>(node); !l[0x19]; l = *reinterpret_cast<uint8_t**>(node)) node = l;
@@ -264,6 +260,81 @@ int GuardBindersRaw(const Env& e, uint8_t* impl, uint8_t* rItem, H& h, Guard& g)
         par = *reinterpret_cast<uint8_t**>(par + 8);
       }
       node = par;
+    }
+  }
+  p.staticHash = h.v;
+  return kGOk;
+}
+
+// The binders' item-dependent inputs (raw; SEH by the caller).
+int GuardBindersRaw(const Env& e, uint8_t* impl, uint8_t* rItem, H& h, Guard& g) {
+  auto* head = *reinterpret_cast<uint8_t**>(impl + 0x3c8);
+  auto* first = *reinterpret_cast<uint8_t**>(head);
+  auto it = g_plans.find(impl);
+  if (it == g_plans.end() || it->second.head != head || it->second.first != first ||
+      g_guardFrame - it->second.built > 256) {
+    ShaderPlan& slot = g_plans[impl];
+    slot.head = head, slot.first = first, slot.built = g_guardFrame, slot.why = kGFault, slot.b.clear();
+    ShaderPlan fresh;  // a fault while building leaves the slot as a fault until the map changes or it ages out
+    fresh.head = head, fresh.first = first, fresh.built = g_guardFrame;
+    fresh.why = BuildShaderPlanRaw(e, impl, fresh);
+    slot = std::move(fresh);
+    g_planBuilds++;
+    it = g_plans.find(impl);
+  }
+  const ShaderPlan& p = it->second;
+  h.U(p.staticHash);
+  if (p.why != kGOk) return p.why;
+  auto* subs = *reinterpret_cast<uint8_t**>(rItem + 0x18);
+  for (size_t i = 0; i < p.b.size(); ++i) {
+    const BinderPlan& bp = p.b[i];
+    auto* rs = *reinterpret_cast<uint8_t**>(subs + i * 0x10);
+    h.P(rs);
+    if (!rs) continue;
+    if (bp.kind == kBkGeo) {
+      auto* b = *reinterpret_cast<uint8_t**>(rs + 0x08);
+      auto* en = *reinterpret_cast<uint8_t**>(rs + 0x10);
+      if (en < b || en - b > 0x10 * 256) return kGShape;
+      for (auto* q = b; q < en; q += 0x10) {
+        auto* obj = *reinterpret_cast<uint8_t**>(q);
+        h.P(obj), h.U(*reinterpret_cast<uint64_t*>(q + 8));
+        if (!obj) continue;
+        auto* buf = *reinterpret_cast<uint8_t**>(obj + 8);  // the buffer object DX11Shader slot 37 gets
+        h.P(buf);
+        // what setVertexBuffers makes of it [V 0x1ad10]: the ID3D11Buffer at +0x130, the stride at +0x150 (the same
+        // object can get another D3D buffer)
+        if (buf) h.P(*reinterpret_cast<void**>(buf + 0x130)), h.U(*reinterpret_cast<uint32_t*>(buf + 0x150));
+      }
+      for (int which = 0; which < 2; ++which) {
+        const uint32_t cnt = which ? bp.n68 : bp.n50;
+        auto* arr = *reinterpret_cast<uint8_t**>(rs + (which ? 0x38 : 0x20));
+        if (!arr) continue;
+        for (uint32_t k = 0; k < cnt; ++k) {
+          auto* obj = *reinterpret_cast<uint8_t**>(arr + k * 8);
+          h.P(obj);
+          if (obj) h.P(*reinterpret_cast<void**>(obj));
+        }
+      }
+      h.U(*reinterpret_cast<uint32_t*>(rs + 0x50));
+    } else if (bp.kind == kBkBase) {
+      for (const ParamPlan& pp : bp.params) {
+        auto* arr = *reinterpret_cast<uint8_t**>(rs + pp.off);
+        const uint8_t* el = arr + static_cast<size_t>(pp.idx) * pp.size;
+        h.B(el, pp.size);
+        if (pp.kind < 2) continue;
+        TexUse& t = g.tex[g.nTex++];
+        t.aux = pp.kind == 2 ? *reinterpret_cast<const int64_t*>(el) : -1;
+        t.tex = *reinterpret_cast<uint8_t* const*>(el + (pp.kind == 2 ? 8 : 0));
+        t.type = pp.texType;
+        t.view = nullptr;
+        if (t.tex) {
+          if (!e.texOk || pp.handle < 0) return kGTexture;
+          if (gbbatch::PredictView(e.tex, t.tex, t.aux, t.type, 0, &t.view) != gbbatch::kOk) return kGTexture;
+        }
+        h.P(t.tex), h.P(t.view);
+      }
+    } else if (bp.kind == kBkMpa) {
+      h.P(*reinterpret_cast<void**>(rs + 0x190));
     }
   }
   return kGOk;
@@ -355,6 +426,12 @@ struct Refusal {
 std::unordered_map<Key, Refusal, KeyHash> g_refused;
 constexpr uint32_t kBackoffMin = 8, kBackoffMax = 256;
 uint64_t g_cooled = 0;  // item calls drawn stock straight away (refused item in its back-off; render thread)
+// Render-thread time of the recorder's own work per frame (rdtsc; the TSC rate measured at Install).
+struct TimeCounters {
+  uint64_t guard = 0, skip = 0, flush = 0, probe = 0, probes = 0, probesSaved = 0;
+};
+TimeCounters g_tm;
+double g_tscPerMs = 3.0e6;
 void Refuse(const Key& k, uint64_t guard, uint64_t frame) {
   Refusal& r = g_refused[k];
   r.backoff = (r.backoff && r.guard == guard) ? (std::min)(r.backoff * 2, kBackoffMax) : kBackoffMin;
@@ -443,6 +520,7 @@ void NewFrame(uint64_t f) {
     }
   }
   g_frame = f;
+  g_guardFrame = f;
   memset(g_viewCount, 0, sizeof(g_viewCount));
   SwapPlans();  // the plans built in the frame before are this frame's
 }
@@ -487,9 +565,11 @@ void __fastcall TerrHook(void* self, int shading, void* ctx, uint32_t flags) {
     g_terrOrig(self, shading, ctx, flags);
     Flush();  // a run open at the end of the call is drawn before anything else of the frame
   }
-  if (g_replay.load(std::memory_order_relaxed)) {
+  if (g_replay.load(std::memory_order_relaxed) && !g_replayLatched.load(std::memory_order_relaxed)) {
     EnsureWorker();
     BuildPlan();
+  } else {
+    t_callSeqClear();
   }
   t_depth = sDepth, t_shading = sSh, t_view = sView, t_list = sList, t_listPos = sPos;
   g_inHook.fetch_sub(1);
@@ -547,15 +627,21 @@ void BeginProbe(void* mat);
 void EndProbe(void* mat, void* item, uint64_t guard);
 void Flush();
 
+bool NeedProbe(void* mat, void* item, uint64_t guard);  // with the replay block (g_items)
 void MatCommon(MatFn orig, void* mat, void* item, void* ctx, void* renderable) {
   if (t_depth <= 0 || !OnRt()) return orig(mat, item, ctx, renderable);
-  g_c.itemCalls++;
   const bool observe = g_observe.load(std::memory_order_relaxed);
-  if (!observe && g_replay.load(std::memory_order_relaxed) && !t_stockOnly) {  // a refused item in its back-off
+  const bool replay =
+      g_replay.load(std::memory_order_relaxed) && !t_stockOnly && !g_replayLatched.load(std::memory_order_relaxed);
+  if (!observe && !replay) return orig(mat, item, ctx, renderable);  // replay off or latched: DCS alone, no guard
+  g_c.itemCalls++;
+  if (!observe) {  // a refused item in its back-off
     auto rf = g_refused.find(Key{mat, item, t_shading, t_view, -1});
     if (rf != g_refused.end() && g_frame < rf->second.until) {
       NoteCall(mat, item);
+      const uint64_t t0 = __rdtsc();
       Flush();
+      g_tm.flush += __rdtsc() - t0;
       g_cooled++;
       return orig(mat, item, ctx, renderable);
     }
@@ -583,6 +669,7 @@ void MatCommon(MatFn orig, void* mat, void* item, void* ctx, void* renderable) {
     }
   }
   // the guard, read before DCS runs the item
+  uint64_t t0 = __rdtsc();
   int passIdx = 0;
   Guard g;
   int why = ItemGuard(g_env, static_cast<uint8_t*>(mat), static_cast<uint8_t*>(item), t_view, passIdx, g);
@@ -593,11 +680,20 @@ void MatCommon(MatFn orig, void* mat, void* item, void* ctx, void* renderable) {
     else
       why = kGFault;
   }
+  g_tm.guard += __rdtsc() - t0;
   g_c.guardWhy[why]++;
-  const bool replay = g_replay.load(std::memory_order_relaxed) && !t_stockOnly;
   if (replay) NoteCall(mat, item);  // every call, guarded or not: the next frame's segments must not span a stock item
-  if (replay && why == kGOk && TrySkip(orig, mat, item, ctx, renderable, g.hash)) return;  // drawn from a list later
-  if (replay) Flush();  // the skipped items before this stock draw
+  if (replay && why == kGOk) {
+    t0 = __rdtsc();
+    const bool skipped = TrySkip(orig, mat, item, ctx, renderable, g.hash);
+    g_tm.skip += __rdtsc() - t0;
+    if (skipped) return;  // drawn from a list later
+  }
+  if (replay) {  // the skipped items before this stock draw
+    t0 = __rdtsc();
+    Flush();
+    g_tm.flush += __rdtsc() - t0;
+  }
   if (replay && why != kGOk) Refuse(Key{mat, item, t_shading, t_view, -1}, 0, g_frame);  // not guardable: back off
   void* sMat = t_mat;
   void* sItem = t_item;
@@ -606,10 +702,25 @@ void MatCommon(MatFn orig, void* mat, void* item, void* ctx, void* renderable) {
   const uint64_t sGuard = t_guard;
   t_mat = mat, t_item = item, t_inItem = true, t_guardOk = why == kGOk && observe, t_guard = g.hash, t_apply = 0;
   t_haveSt = false;
-  const bool probe = replay && why == kGOk;
-  if (probe) BeginProbe(mat);
+  // a probe only when the item has no record for this guard (a record, usable or refused, stays valid while the
+  // guard holds: live 2026-12-06, re-probing items with valid records cost +12 ms on the F-4E)
+  bool probe = replay && why == kGOk;
+  if (probe && !NeedProbe(mat, item, g.hash)) {
+    probe = false;
+    g_tm.probesSaved++;
+  }
+  if (probe) {
+    t0 = __rdtsc();
+    BeginProbe(mat);
+    g_tm.probe += __rdtsc() - t0;
+  }
   orig(mat, item, ctx, renderable);
-  if (probe) EndProbe(mat, item, g.hash);
+  if (probe) {
+    t0 = __rdtsc();
+    EndProbe(mat, item, g.hash);
+    g_tm.probe += __rdtsc() - t0;
+    g_tm.probes++;
+  }
   if (t_haveSt && t_guardOk) Finish(Key{mat, item, t_shading, t_view, t_apply - 1}, t_st);
   t_haveSt = false;
   t_mat = sMat, t_item = sItem, t_inItem = sIn, t_guardOk = sOk, t_guard = sGuard, t_apply = sApply, t_haveSt = sHave;
@@ -778,6 +889,7 @@ struct Fix {
 struct Packet {
   defrec::PassState st{};
   std::vector<Fix> fixes;
+  std::vector<std::pair<uint8_t*, void*>> userCbs;  // DCS's own (user-managed) FX CBs: (cb, its ID3D11Buffer +0x10)
   DrawCall call;
   Packet() = default;
   Packet(const Packet&) = delete;
@@ -818,11 +930,14 @@ enum PkWhy : int {
 };
 const char* const kPkWhyName[kPkWhys] = {"ok", "GS/HS/DS bound", "tbuffer", "state not reproducible", "primitive type",
                                          "apply without draw", "renderer draw flags", "fault", "fx variable kind"};
+enum PreWhy : int { kPreOk, kPreTargets, kPreViewport, kPreScissor, kPreDcsCb, kPreFault, kPreWhys };
+const char* const kPreWhyName[kPreWhys] = {"ok", "targets", "viewports", "scissors", "dcs cb buffers", "fault"};
 struct ReplayCounters {
   uint64_t skipped = 0, flushes = 0, flushedItems = 0, lateStock = 0, lateStockItems = 0, recordFail = 0;
   uint64_t restoreFault = 0, segExec = 0, inlineRuns = 0, notReady = 0, segQueued = 0;
   uint64_t stageRefuse[4] = {};  // packets refused per stage with a real shader: GS, HS, DS, CS
-  uint64_t fxWhy[4] = {};        // "fx variable kind": 0 other, 1 numeric setter on another variable, 2 UAV, 3 resource
+  uint64_t fxWhy[4] = {};
+  uint64_t preWhy[kPreWhys] = {};  // flushes not drawn from a list, by the check that failed (drawn by DCS, in order)        // "fx variable kind": 0 other, 1 numeric setter on another variable, 2 UAV, 3 resource
                                  // setter on a numeric variable
   uint64_t pkWhy[kPkWhys] = {};
   uint64_t lenHist[4] = {};  // run lengths 1, 2-7, 8-31, 32+
@@ -832,8 +947,10 @@ ReplayCounters g_r;
 // The FX CBs the pass binds to VS and PS, as (stage, slot, bytes) for the FX-managed ones. False: tbuffers or other
 // stages (not carried by a packet).
 thread_local int t_stageHit = -1;  // the stage that refused the last packet (0 GS, 1 HS, 2 DS, 3 CS)
+thread_local std::vector<std::pair<uint8_t*, void*>> t_userCbs;  // of the Apply being probed
 int FixesRaw(uint8_t* pass, std::vector<Fix>& out) {
   out.clear();
+  t_userCbs.clear();
   // GS, HS, DS, CS (fxapply order VS, GS, HS, DS, PS, CS). A pass points every stage at a shader block; an unused
   // stage's block is a null block (its shader object +0x18 is null): only a real shader refuses the packet (live
   // 2026-12-06: the block pointer alone refused every terrain shadow draw).
@@ -859,7 +976,11 @@ int FixesRaw(uint8_t* pass, std::vector<Fix>& out) {
       void* const* fx = *reinterpret_cast<void* const* const*>(dep + 8);
       for (uint32_t i = 0; i < cnt && start + i < 14; ++i) {
         auto* cb = static_cast<uint8_t*>(fx[i]);
-        if (!cb || (cb[0x5c] & 0x80)) continue;  // user-managed: DCS's own buffer, bound as captured
+        if (!cb) continue;
+        if (cb[0x5c] & 0x80) {  // user-managed: DCS's own buffer, bound as captured; checked at every flush
+          t_userCbs.push_back({cb, *reinterpret_cast<void**>(cb + 0x10)});
+          continue;
+        }
         const uint8_t* bytes = *reinterpret_cast<uint8_t**>(cb + 0x20);
         const uint32_t size = *reinterpret_cast<uint32_t*>(cb + 0x28);
         if (!bytes || !size || size > (64u << 10) || (size & 15)) return kPkUnsupported;
@@ -913,6 +1034,7 @@ void ProbeDraw(ID3D11DeviceContext* ctx, void* renderer, int slot, uint64_t c, u
   }
   pk->fixes = std::move(t_fix);
   t_fix.clear();
+  pk->userCbs = t_userCbs;
   const bool indexed = pk->st.ib != nullptr;
   if (slot == kDrawIndSlot) {
     ID3D11Buffer* buf = nullptr;
@@ -1025,7 +1147,6 @@ struct Skipped {
 };
 thread_local std::vector<Skipped> t_skip;
 bool Restore(const std::vector<Skipped>& run);  // below: the effect state and streaming requests after a run
-std::atomic<bool> g_replayLatched{false};        // a restore fault: replay off for the session (effect state unknown)
 
 // One run recorded into one command list: every FX copy uploaded first (the ring's batched pattern), then per packet
 // its whole state, its CB copies over DCS's FX buffers, its draw. Used by the worker (segments, ahead of the frame) and
@@ -1186,6 +1307,42 @@ void LateStock() {
   for (const Skipped& s : items) s.orig(s.mat, s.item, s.ctx, s.renderable);
 }
 
+// What the run's packets assume of the pass, checked against the immediate context at the flush: the targets, the
+// viewports and scissors, and every packet's user-managed constant buffers (still the buffers DCS binds). Live
+// 2026-12-06 (F-4E flat shadows, view 3): a list recorded for one view drawn in another view of the same target.
+bool UserCbsRaw(const std::vector<Skipped>& run) {
+  for (const Skipped& sk : run)
+    for (const auto& p : sk.rec->pk)
+      for (const auto& u : p->userCbs)
+        if (*reinterpret_cast<void**>(u.first + 0x10) != u.second) return false;
+  return true;
+}
+int UserCbs(const std::vector<Skipped>& run) {
+  __try {
+    return UserCbsRaw(run) ? kPreOk : kPreDcsCb;
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    return kPreFault;
+  }
+}
+bool TargetsMatch(ID3D11DeviceContext* imm, const Packet* first);
+int Preflight(ID3D11DeviceContext* imm, const std::vector<Skipped>& run) {
+  const Packet* first = run.front().rec->pk.front().get();
+  if (!TargetsMatch(imm, first)) return kPreTargets;
+  D3D11_VIEWPORT vp[defrec::kVpSlots];
+  UINT nvp = defrec::kVpSlots;
+  imm->RSGetViewports(&nvp, vp);
+  if (nvp != first->st.vpCount || memcmp(vp, first->st.vp, sizeof(D3D11_VIEWPORT) * nvp) != 0) return kPreViewport;
+  D3D11_RECT sc[defrec::kVpSlots];
+  UINT nsc = defrec::kVpSlots;
+  imm->RSGetScissorRects(&nsc, sc);
+  if (nsc != first->st.scCount || memcmp(sc, first->st.sc, sizeof(D3D11_RECT) * nsc) != 0) return kPreScissor;
+  for (const Skipped& sk : run)  // every packet must have been made on the same viewports
+    for (const auto& p : sk.rec->pk)
+      if (p->st.vpCount != first->st.vpCount ||
+          memcmp(p->st.vp, first->st.vp, sizeof(D3D11_VIEWPORT) * first->st.vpCount) != 0)
+        return kPreViewport;
+  return UserCbs(run);
+}
 bool TargetsMatch(ID3D11DeviceContext* imm, const Packet* first) {
   ID3D11RenderTargetView* rtv[defrec::kRtvSlots] = {};
   ID3D11DepthStencilView* dsv = nullptr;
@@ -1209,7 +1366,11 @@ void Flush() {
     return;
   }
   auto* imm = static_cast<ID3D11DeviceContext*>(g_ctx);
-  if (!TargetsMatch(imm, t_skip.front().rec->pk.front().get())) return LateStock();
+  const int pre = Preflight(imm, t_skip);
+  if (pre != kPreOk) {
+    g_r.preWhy[pre]++;
+    return LateStock();
+  }
   ID3D11CommandList* list = nullptr;
   bool own = false;
   if (t_seg && t_segPos == t_seg->items.size() && t_seg->state.load(std::memory_order_acquire) == 1) {
@@ -1450,6 +1611,14 @@ constexpr size_t kMaxRun = 256;
 thread_local std::vector<std::pair<void*, void*>> t_callSeq;  // (mat, item) in call order
 
 void NoteCall(void* mat, void* item) { t_callSeq.push_back({mat, item}); }
+bool NeedProbe(void* mat, void* item, uint64_t guard) {
+  const Key k{mat, item, t_shading, t_view, -1};
+  auto it = g_items.find(k);
+  if (it == g_items.end() || !it->second || it->second->guard != guard) return true;
+  if (it->second->ok) return false;
+  auto rf = g_refused.find(k);  // a refused record: probed again once its back-off is over
+  return rf == g_refused.end() || g_frame >= rf->second.until;
+}
 void t_callSeqClear() { t_callSeq.clear(); }
 void SwapPlans() {
   g_planCur.swap(g_planNext);
@@ -1760,6 +1929,17 @@ void UnhookAll() {
 }
 
 bool Install() {
+  {  // the TSC rate for the cost line
+    LARGE_INTEGER q0, q1, fq;
+    QueryPerformanceFrequency(&fq);
+    QueryPerformanceCounter(&q0);
+    const uint64_t c0 = __rdtsc();
+    Sleep(20);
+    QueryPerformanceCounter(&q1);
+    const uint64_t c1 = __rdtsc();
+    const double ms = (q1.QuadPart - q0.QuadPart) * 1000.0 / fq.QuadPart;
+    if (ms > 1) g_tscPerMs = (c1 - c0) / ms;
+  }
   if (!InitEnv(g_env)) {
     Log("terrain rec observe: modules or vtables do not match this DCS build (analysed: 2.9.32); off");
     return false;
@@ -1854,6 +2034,16 @@ void Report(double sec) {
         static_cast<unsigned long long>(r.lateStock), static_cast<unsigned long long>(r.recordFail),
         static_cast<unsigned long long>(r.restoreFault), static_cast<unsigned long long>(g_texReplayed), pk.c_str());
   }
+  {
+    const double k = 1.0 / g_tscPerMs / f;
+    Log("terrain rec cost block=%d: render-thread ms/f guard %.3f, skip %.3f, flush (lists, restore, DCS's late draws) "
+        "%.3f, probe %.3f (%.1f probes/f, %.1f probes/f saved by a valid record); shader plans built %llu; flushes "
+        "drawn by DCS because of: targets %llu, viewports %llu, scissors %llu, dcs cb buffers %llu, fault %llu",
+        g_block, g_tm.guard * k, g_tm.skip * k, g_tm.flush * k, g_tm.probe * k, g_tm.probes / f, g_tm.probesSaved / f,
+        static_cast<unsigned long long>(g_planBuilds), static_cast<unsigned long long>(g_r.preWhy[kPreTargets]),
+        static_cast<unsigned long long>(g_r.preWhy[kPreViewport]), static_cast<unsigned long long>(g_r.preWhy[kPreScissor]),
+        static_cast<unsigned long long>(g_r.preWhy[kPreDcsCb]), static_cast<unsigned long long>(g_r.preWhy[kPreFault]));
+  }
   if (g_verify.load())
     Log("terrain rec verify block=%d: runs %llu (no targets %llu, unsupported targets %llu), items replayed in them %llu, "
         "compared %.1f MB, unexplained words %llu, words where DCS's own two stock draws differ %llu%s",
@@ -1879,6 +2069,8 @@ void ResetWindow() {
   g_r = ReplayCounters{};
   g_v = VerifyCounters{};
   g_cooled = 0;
+  g_tm = TimeCounters{};
+  g_planBuilds = 0;
   g_gapNotes.clear();
   g_tWin = GetTickCount64();
 }
@@ -1902,6 +2094,7 @@ void Tick(const Keys& k) {
       StopWorker();
       g_planCur.clear(), g_planNext.clear();
       g_refused.clear();
+      g_plans.clear();
       g_items.clear();  // packets released (their D3D references)
       ReleaseInline();
       g_seqNow.clear(), g_seqPrev.clear(), g_succPrev.clear();
@@ -1947,6 +2140,7 @@ void Shutdown() {
   StopWorker();
   g_planCur.clear(), g_planNext.clear();
   g_refused.clear();
+  g_plans.clear();
   g_items.clear();
   ReleaseInline();
   g_replay = false;

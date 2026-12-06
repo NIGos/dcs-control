@@ -124,6 +124,7 @@ Env FakeEnv() {
 }
 
 void GuardTests() {
+  g_plans.clear();
   Env e = FakeEnv();
   World w;
   w.Build(e.vtMat);
@@ -181,17 +182,28 @@ void GuardTests() {
     Check(g.hash == g1.hash, "terrain rec: a sub-item value no parameter reads leaves the guard unchanged");
   }
   {
+    const uint64_t b0 = g_planBuilds;
+    Guard again;
+    ItemGuard(e, w.mat, w.item, 0, 0, again);
+    Check(g_planBuilds == b0 && again.hash == g1.hash,
+          "terrain rec: the shader's static guard plan is reused (no rebuild while its binder map is the same)");
+  }
+  {
+    g_plans.clear();  // the tests below edit the binder map / parameter list in place (DCS does only on a reload)
     w.n[2].Set(&w.head, &w.n[1], &w.head, false, &w.bCtx, w.ssMpa);  // a context binder in the map
     Guard g;
     const int r = ItemGuard(e, w.mat, w.item, 0, 0, g);
     w.n[2].Set(&w.head, &w.n[1], &w.head, false, &w.bMpa, w.ssMpa);
+    g_plans.clear();
     Check(r == kGContext, "terrain rec: a shader with a context binder is out of scope");
   }
   {
+    g_plans.clear();
     World::Put(w.p[0] + 0xc0, int32_t{13});
     Guard g;
     const int r = ItemGuard(e, w.mat, w.item, 0, 0, g);
     World::Put(w.p[0] + 0xc0, int32_t{5});
+    g_plans.clear();
     Check(r == kGVirtualParam, "terrain rec: a getter parameter (type 13) is not guardable");
   }
   {
@@ -252,6 +264,7 @@ void __fastcall FakeTerrRender(void* self, int, void*, uint32_t) {
 }
 
 void PathTests() {
+  g_plans.clear();
   Env saved = g_env;
   g_env = FakeEnv();
   World w;
@@ -361,6 +374,7 @@ World* g_worlds = nullptr;
 uint8_t g_ctxObj[0x380];
 std::vector<int> g_orderIdx;
 uint64_t g_applies = 0, g_draws = 0, g_texCalls = 0;
+bool g_altViewport = false;  // another view of the same target (another viewport)
 int g_cur = 0;  // the item being drawn (FakeDraw takes its vertex buffer from the item's buffer object)
 // the effect: a timer at +0x140, numeric variables (os, col) in the FX CB, a texture variable
 uint8_t g_eff[0x150];
@@ -536,6 +550,7 @@ std::vector<uint8_t> Frame(std::atomic<uint64_t>& frame, uint8_t* renderable, in
   g.ctx->ClearRenderTargetView(g.rtv[target], clear);
   g.ctx->OMSetRenderTargets(1, &g.rtv[target], nullptr);
   D3D11_VIEWPORT vp = {0, 0, kW, kH, 0, 1};
+  if (g_altViewport) vp = {8, 4, kW - 16, kH - 8, 0, 1};
   g.ctx->RSSetViewports(1, &vp);
   TerrHook(renderable, 20, nullptr, 0);
   frame++;
@@ -562,6 +577,7 @@ void ReplayBenchTests() {
   }
   Env saved = g_env;
   g_env = FakeEnv();
+  g_plans.clear();
   static World worlds[kItems];
   g_worlds = worlds;
   for (World& w : worlds) w.Build(g_env.vtMat);
@@ -902,6 +918,56 @@ void ReplayBenchTests() {
       World::Put(w.table.data() + 11 * 0x50 + 0x48, static_cast<void*>(nullptr));
       Check(uavRefused == 1 && ok == g_orderIdx.size() - 1,
             "terrain rec replay: a buffer written to the SRV variable is replayable; to a UAV variable it is refused");
+    }
+    // (g) the flush's checks: another viewport than the packets' (another view of the same target) -> DCS draws
+    {
+      Frame(frame, renderable, 0, true);
+      WaitWorkerIdle(5000);
+      g_r = ReplayCounters{};
+      const uint64_t dv = g_draws;
+      g_altViewport = true;
+      const std::vector<uint8_t> fv2 = Frame(frame, renderable, 0, true);
+      const uint64_t lateDraws = g_draws - dv;
+      const std::vector<uint8_t> refV2 = Frame(frame, renderable, 0, false);
+      g_altViewport = false;
+      Check(fv2 == refV2 && fv2 != refW && g_r.preWhy[kPreViewport] >= 1 && lateDraws == g_orderIdx.size(),
+            "terrain rec replay: a flush on another viewport than the packets': DCS draws the items, = stock");
+      // a user-managed constant buffer given another D3D buffer since the probe
+      static uint8_t ucb[0x60];
+      memset(ucb, 0, sizeof(ucb));
+      void* bufA = reinterpret_cast<void*>(0xa0);
+      void* bufB = reinterpret_cast<void*>(0xb0);
+      memcpy(ucb + 0x10, &bufB, 8);
+      auto rec = std::make_shared<ItemRec>();
+      rec->pk.push_back(std::make_unique<Packet>());
+      rec->pk[0]->userCbs.push_back({ucb, bufA});
+      std::vector<Skipped> run{Skipped{nullptr, nullptr, nullptr, nullptr, nullptr, rec}};
+      const int bad = UserCbs(run);
+      memcpy(ucb + 0x10, &bufA, 8);
+      const int good = UserCbs(run);
+      Check(bad == kPreDcsCb && good == kPreOk,
+            "terrain rec replay: a DCS constant buffer bound to another D3D buffer than at the probe fails the check");
+    }
+    // (h) a record valid for the guard is not probed again; latched: no guard, no probe, no plan
+    {
+      g_items.clear(), g_refused.clear();  // fresh records (the UAV test above left one item refused)
+      g_planCur.clear(), g_planNext.clear();
+      Frame(frame, renderable, 0, true);
+      g_planCur.clear(), g_planNext.clear();  // nothing to skip this frame
+      g_tm = TimeCounters{};
+      Frame(frame, renderable, 0, true);
+      const uint64_t probes = g_tm.probes, saved = g_tm.probesSaved;
+      g_replayLatched = true;
+      g_tm = TimeCounters{};
+      const uint64_t calls0 = g_c.itemCalls, dl = g_draws;
+      const std::vector<uint8_t> fl = Frame(frame, renderable, 0, true);
+      const bool latchedQuiet = g_c.itemCalls == calls0 && g_tm.probes == 0 && g_tm.guard == 0 &&
+                                g_draws - dl == g_orderIdx.size() && g_planNext.empty();
+      g_replayLatched = false;
+      Check(probes == 0 && saved == g_orderIdx.size(),
+            "terrain rec replay: items drawn stock with a record valid for their guard are not probed again");
+      Check(latchedQuiet && fl == refW,
+            "terrain rec replay: latched off: DCS draws, no guard, no probe, no plan (= stock)");
     }
     g_observe = true;
     StopWorker();
