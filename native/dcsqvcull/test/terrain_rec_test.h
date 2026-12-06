@@ -364,7 +364,18 @@ uint64_t g_applies = 0, g_draws = 0, g_texCalls = 0;
 int g_cur = 0;  // the item being drawn (FakeDraw takes its vertex buffer from the item's buffer object)
 // the effect: a timer at +0x140, numeric variables (os, col) in the FX CB, a texture variable
 uint8_t g_eff[0x150];
-FakeVar g_varOs, g_varCol, g_varTex;
+FakeVar g_varOs, g_varCol, g_varTex, g_varBuf, g_varUav;
+uint8_t g_bufObj[0x60];               // a buffer object: +0x30 its SRV (stand-in pointer)
+uint8_t g_curShader[0x1c0];           // renderer+0xe0: the current shader object (+0x1b0 = its stream count)
+// DX11Shader slot 12 (buffer): the UAV variable (+0x48) if the shader has one, else the SRV one (+0x40) [V 0x1fb40]
+uint64_t __fastcall FakeSetBuf(void* sh, uint64_t h, uint64_t obj, uint64_t, uint64_t, uint64_t) {
+  uint8_t* table = *reinterpret_cast<uint8_t**>(static_cast<uint8_t*>(sh) + 0xc8);
+  uint8_t* uav = *reinterpret_cast<uint8_t**>(table + h * 0x50 + 0x48);
+  uint8_t* srv = *reinterpret_cast<uint8_t**>(table + h * 0x50 + 0x40);
+  uint8_t* var = uav ? uav : srv;
+  if (var) **reinterpret_cast<void***>(var + 8) = *reinterpret_cast<void**>(reinterpret_cast<uint8_t*>(obj) + 0x30);
+  return 0;
+}
 void* g_shVt[80];
 void* g_texVt[32];
 struct FakeTex {
@@ -511,6 +522,7 @@ void __fastcall FakeMat(void*, void* item, void*, void*) {
   uint64_t size = 1000 + i;
   reinterpret_cast<Set>(vt[14])(sh, 10, reinterpret_cast<uint64_t>(&g_tex[i]), static_cast<uint64_t>(-1),
                                 reinterpret_cast<uint64_t>(&size), 0);
+  reinterpret_cast<Set>(vt[12])(sh, 11, reinterpret_cast<uint64_t>(&g_bufObj), 0, 0, 0);
   ApplyHook(g_passBlk, 0, nullptr, 0);
   DrawHook(g_renderer.data(), 0, 0, 4, 0, 1, 0, 0);
 }
@@ -563,13 +575,20 @@ void ReplayBenchTests() {
   for (auto& x : g_shVt) x = nullptr;
   g_shVt[1 + 17] = reinterpret_cast<void*>(&FakeSetVec);
   g_shVt[1 + 14] = reinterpret_cast<void*>(&FakeSetTex);
+  g_shVt[1 + 12] = reinterpret_cast<void*>(&FakeSetBuf);
+  g_varBuf.Resource(), g_varUav.Resource();
+  memset(g_bufObj, 0, sizeof(g_bufObj));
+  World::Put(g_bufObj + 0x30, reinterpret_cast<void*>(0xb0f));
+  memset(g_curShader, 0, sizeof(g_curShader));
+  World::Put(g_curShader + 0x1b0, uint64_t{1});
+  World::Put(g_renderer.data() + 0xe0, static_cast<uint8_t*>(g_curShader));
   for (auto& x : g_texVt) x = nullptr;
   g_texVt[23] = reinterpret_cast<void*>(&FakeTexReq);
   for (int i = 0; i < kItems; ++i) {
     g_tex[i] = FakeTex{g_texVt, i};
     World::Put(worlds[i].shader, static_cast<void*>(&g_shVt[1]));
     World::Put(worlds[i].vbObj + 0x130, static_cast<void*>(g.vb));
-    worlds[i].Bind(8, g_varOs), worlds[i].Bind(9, g_varCol), worlds[i].Bind(10, g_varTex);
+    worlds[i].Bind(8, g_varOs), worlds[i].Bind(9, g_varCol), worlds[i].Bind(10, g_varTex), worlds[i].Bind(11, g_varBuf);
   }
   // pass blocks: VS and PS with one CB dependency (slot 0) on the FX CB
   memset(g_passBlk, 0, sizeof(g_passBlk)), memset(g_vsBlk, 0, sizeof(g_vsBlk)), memset(g_psBlk, 0, sizeof(g_psBlk));
@@ -832,6 +851,57 @@ void ReplayBenchTests() {
             "terrain rec replay: a buffer object given another D3D vertex buffer changes the guard: the item is "
             "drawn stock and re-probed, the frame = stock (stale geometry never replayed)");
       World::Put(w.vbObj + 0x130, static_cast<void*>(g.vb));
+    }
+    // (d) a vertex buffer's contents updated in place (same object, same D3D buffer): the replayed lists read the
+    // buffer when they execute, so the frame = stock
+    {
+      Frame(frame, renderable, 0, true);
+      WaitWorkerIdle(5000);
+      const float moved[6] = {0, 0.1f, 1, 0.1f, 0.5f, 0.9f};
+      g.ctx->UpdateSubresource(g.vb, 0, nullptr, moved, 0, 0);
+      g_r = ReplayCounters{};
+      const uint64_t dd = g_draws;
+      const std::vector<uint8_t> fin = Frame(frame, renderable, 0, true);
+      const uint64_t stockDraws = g_draws - dd;
+      const std::vector<uint8_t> refIn = Frame(frame, renderable, 0, false);
+      Check(fin == refIn && fin != refW && stockDraws == 0 && g_r.segExec >= 1,
+            "terrain rec replay: a vertex buffer updated in place is read by the replayed list: = stock");
+      const float orig[6] = {0, 0, 1, 0, 0.5f, 1};
+      g.ctx->UpdateSubresource(g.vb, 0, nullptr, orig, 0, 0);
+    }
+    // (e) observe: a vertex-buffer slot past the draw's streams (left by earlier draws) is not the draw's state
+    {
+      g_observe = true;
+      Frame(frame, renderable, 0, false);  // fresh observe records
+      g_c = Counters{};
+      UINT stride = 8, off = 0;
+      for (int k = 0; k < 4; ++k) {
+        ID3D11Buffer* left = (k & 1) ? g.vb2 : g.vb;
+        g.ctx->IASetVertexBuffers(1, 1, &left, &stride, &off);
+        Frame(frame, renderable, 0, false);
+      }
+      ID3D11Buffer* none = nullptr;
+      g.ctx->IASetVertexBuffers(1, 1, &none, &stride, &off);
+      Check(g_c.gaps == 0 && g_c.leftoverChanged > 0 && g_c.exact > 0,
+            "terrain rec observe: a vertex-buffer slot past the draw's streams changes: counted apart, no gap");
+      g_observe = false;
+    }
+    // (f) the buffer setter (slot 12): to the SRV variable = replayed; to a UAV variable = refused (reason UAV)
+    {
+      Check(KindOfSlot(12) == kSkUavFirst && KindOfSlot(11) == kSkSrvFirst && KindOfSlot(29) == kSkUavOnly &&
+                KindOfSlot(17) == kSkNumeric,
+            "terrain rec replay: the setter kinds (buffer 12 UAV-first, 11 SRV-first, 29 UAV only, 17 numeric)");
+      World& w = worlds[g_orderIdx.front()];
+      World::Put(w.table.data() + 11 * 0x50 + 0x48, static_cast<uint8_t*>(g_varUav.raw));
+      g_items.clear();
+      g_refused.clear();
+      g_planCur.clear(), g_planNext.clear();
+      g_r = ReplayCounters{};
+      Frame(frame, renderable, 0, true);
+      const uint64_t uavRefused = g_r.fxWhy[2], ok = g_r.pkWhy[kPkOk];
+      World::Put(w.table.data() + 11 * 0x50 + 0x48, static_cast<void*>(nullptr));
+      Check(uavRefused == 1 && ok == g_orderIdx.size() - 1,
+            "terrain rec replay: a buffer written to the SRV variable is replayable; to a UAV variable it is refused");
     }
     g_observe = true;
     StopWorker();

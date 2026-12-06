@@ -317,8 +317,12 @@ int ItemGuard(const Env& e, uint8_t* mat, uint8_t* item, int view, int passIdx, 
 // ---------------------------------------------------------------------------
 enum Comp : int { kCFx, kCSrv, kCCbBytes, kCUserCb, kCIa, kCArgs, kComps };
 const char* const kCompName[kComps] = {"fx state", "srv", "fx cb bytes", "dcs cb buffers", "ia", "draw args"};
+enum IaSub : int { kIaLayout, kIaVb, kIaIb, kIaTopo, kIaSubs };
+const char* const kIaSubName[kIaSubs] = {"layout", "vertex buffers", "index buffer", "topology"};
 struct State {
   uint64_t c[kComps] = {};
+  uint64_t ia[kIaSubs] = {};  // the IA component's parts (kCIa hashes them)
+  uint64_t iaLeft = 0;        // vertex-buffer slots past the shader's streams: left by earlier draws, not compared
   bool full = false;  // args and IA seen (a renderer draw followed the Apply)
 };
 
@@ -367,6 +371,7 @@ struct Rec {
 struct Counters {
   uint64_t frames = 0, draws = 0, itemCalls = 0, guardWhy[kGuardWhys] = {};
   uint64_t firstSeen = 0, guardChanged = 0, guarded = 0, exact = 0, gaps = 0, gapComp[kComps] = {};
+  uint64_t gapIa[kIaSubs] = {}, leftoverChanged = 0;
   uint64_t noDraw = 0;  // Applies with no renderer draw after them (state compared without args / IA)
   uint64_t seqPairs = 0, seqSame = 0, listCalls = 0, listInOrder = 0, listMissing = 0;
   uint64_t faults = 0;
@@ -383,7 +388,7 @@ int g_viewCount[32] = {};
 std::map<std::pair<int, int>, std::vector<void*>> g_seqNow, g_seqPrev;
 std::map<std::pair<int, int>, std::unordered_map<void*, void*>> g_succPrev;  // item -> next item, previous frame
 struct GapNote {
-  int shading, view, apply, comps;
+  int shading, view, apply, comps, iaMask;
   void *mat, *item;
 };
 std::vector<GapNote> g_gapNotes;  // first 16 per window
@@ -507,13 +512,18 @@ void Finish(const Key& k, const State& st) {
     int comps = 0;
     for (int c = 0; c < kComps; ++c)
       if (r.st.c[c] != st.c[c] && (st.full || (c != kCIa && c != kCArgs))) comps |= 1 << c;
+    if (st.full && r.st.full && r.st.iaLeft != st.iaLeft) g_c.leftoverChanged++;
     if (!comps) {
       g_c.exact++;
     } else {
       g_c.gaps++;
       for (int c = 0; c < kComps; ++c)
         if (comps & (1 << c)) g_c.gapComp[c]++;
-      if (g_gapNotes.size() < 16) g_gapNotes.push_back({k.shading, k.view, k.apply, comps, k.mat, k.item});
+      int iaMask = 0;
+      if (comps & (1 << kCIa))
+        for (int q = 0; q < kIaSubs; ++q)
+          if (r.st.ia[q] != st.ia[q]) iaMask |= 1 << q, g_c.gapIa[q]++;
+      if (g_gapNotes.size() < 16) g_gapNotes.push_back({k.shading, k.view, k.apply, comps, iaMask, k.mat, k.item});
     }
   }
   r.guard = t_guard;
@@ -670,27 +680,39 @@ void AfterDraw(void* renderer, int slot, uint64_t a, uint64_t b, uint64_t c, uin
     ProbeDraw(ctx, renderer, slot, c, d, e, f);
     return;
   }
-  H ia;
+  // the vertex-buffer slots this draw set: the current shader's stream count (renderer+0xe0 -> +0x1b0)
+  // [V setVertexBuffers 0x1ad10]; slots past it hold earlier draws' buffers and are not this draw's state
+  uint64_t streams = 8;
+  uint8_t* shObj = nullptr;
+  if (allocslab::ReadBytes(static_cast<uint8_t*>(renderer) + 0xe0, &shObj, sizeof(shObj)) && shObj)
+    allocslab::ReadBytes(shObj + 0x1b0, &streams, sizeof(streams));
+  if (streams > 8) streams = 8;
+  H lay, vbh, ibh, top, left;
   ID3D11InputLayout* il = nullptr;
   ctx->IAGetInputLayout(&il);
-  ia.P(il);
+  lay.P(il);
   if (il) il->Release();
-  ID3D11Buffer* vb[4] = {};
-  UINT st[4] = {}, off[4] = {};
-  ctx->IAGetVertexBuffers(0, 4, vb, st, off);
-  for (int i = 0; i < 4; ++i) {
-    ia.P(vb[i]), ia.U(st[i]), ia.U(off[i]);
+  ID3D11Buffer* vb[8] = {};
+  UINT st[8] = {}, off[8] = {};
+  ctx->IAGetVertexBuffers(0, 8, vb, st, off);
+  for (uint64_t i = 0; i < 8; ++i) {
+    H& dst = i < streams ? vbh : left;
+    dst.P(vb[i]), dst.U(st[i]), dst.U(off[i]);
     if (vb[i]) vb[i]->Release();
   }
   ID3D11Buffer* ib = nullptr;
   DXGI_FORMAT fmt = DXGI_FORMAT_UNKNOWN;
   UINT ibOff = 0;
   ctx->IAGetIndexBuffer(&ib, &fmt, &ibOff);
-  ia.P(ib), ia.U(fmt), ia.U(ibOff);
+  ibh.P(ib), ibh.U(fmt), ibh.U(ibOff);
   if (ib) ib->Release();
   D3D11_PRIMITIVE_TOPOLOGY topo = D3D11_PRIMITIVE_TOPOLOGY_UNDEFINED;
   ctx->IAGetPrimitiveTopology(&topo);
-  ia.U(topo);
+  top.U(topo);
+  t_st.ia[kIaLayout] = lay.v, t_st.ia[kIaVb] = vbh.v, t_st.ia[kIaIb] = ibh.v, t_st.ia[kIaTopo] = top.v;
+  t_st.iaLeft = left.v;
+  H ia;
+  for (uint64_t x : t_st.ia) ia.U(x);
   t_st.c[kCIa] = ia.v;
   H args;
   args.U(static_cast<uint64_t>(slot)), args.U(a), args.U(b), args.U(c), args.U(d);
@@ -800,6 +822,8 @@ struct ReplayCounters {
   uint64_t skipped = 0, flushes = 0, flushedItems = 0, lateStock = 0, lateStockItems = 0, recordFail = 0;
   uint64_t restoreFault = 0, segExec = 0, inlineRuns = 0, notReady = 0, segQueued = 0;
   uint64_t stageRefuse[4] = {};  // packets refused per stage with a real shader: GS, HS, DS, CS
+  uint64_t fxWhy[4] = {};        // "fx variable kind": 0 other, 1 numeric setter on another variable, 2 UAV, 3 resource
+                                 // setter on a numeric variable
   uint64_t pkWhy[kPkWhys] = {};
   uint64_t lenHist[4] = {};  // run lengths 1, 2-7, 8-31, 32+
 };
@@ -1230,15 +1254,36 @@ thread_local std::unordered_set<uint8_t*>* t_pvRes = nullptr;
 thread_local std::unordered_set<uint8_t*>* t_pvNum = nullptr;
 thread_local std::vector<TexReq>* t_pvTex = nullptr;
 thread_local bool t_pvBad = false;
+thread_local int t_pvBadWhy = 0;  // 1 numeric setter on a non-numeric variable, 2 UAV, 3 resource setter on a numeric variable
 
-inline bool ResourceSlot(int s) { return s == 10 || s == 11 || s == 13 || s == 14 || s == 26 || s == 27; }
-inline bool UavSlot(int s) { return s == 9 || s == 12 || (s >= 24 && s <= 31 && s != 26 && s != 27); }
+// Which of the handle's two variables a resource setter writes [V 0x1fa50-0x200c0]: +0x40 is the shader-resource
+// variable, +0x48 the unordered-access one (the buffer setters 9 and 12 and the texture setters 14 / 26 prefer +0x48
+// when the shader has it; 11 prefers +0x40; 24, 25, 28-31 write +0x48 only; 10, 13, 27 write +0x40 only). A write to
+// +0x48 binds a UAV: such an item is not replayed. Live 2026-12-06: slot 12 counted as a UAV setter whatever variable
+// it wrote refused nearly every terrain item ("fx variable kind").
+enum SetKind : int { kSkNumeric, kSkUavFirst, kSkSrvFirst, kSkUavOnly, kSkSrvOnly };
+inline SetKind KindOfSlot(int s) {
+  switch (s) {
+    case 9: case 12: case 14: case 26: return kSkUavFirst;
+    case 11: return kSkSrvFirst;
+    case 24: case 25: case 28: case 29: case 30: case 31: return kSkUavOnly;
+    case 10: case 13: case 27: return kSkSrvOnly;
+    default: return kSkNumeric;
+  }
+}
+// The variable a setter of this kind writes, and whether it is the UAV one.
+inline uint8_t* WrittenVar(SetKind k, uint8_t* srv, uint8_t* uav, bool* isUav) {
+  *isUav = false;
+  switch (k) {
+    case kSkUavFirst: if (uav) return *isUav = true, uav; return srv;
+    case kSkSrvFirst: if (srv) return srv; *isUav = uav != nullptr; return uav;
+    case kSkUavOnly: *isUav = uav != nullptr; return uav;
+    case kSkSrvOnly: return srv;
+    default: return srv;
+  }
+}
 void PvNote(int slot, void* shader, uint64_t h, uint64_t a, uint64_t c) {
   if (!t_pvCbs) return;
-  if (UavSlot(slot)) {
-    t_pvBad = true;
-    return;
-  }
   if ((slot == 14 || slot == 26) && a && c) {  // (shader, h, tex, aux, &size)
     uint64_t size = 0;
     if (allocslab::ReadBytes(reinterpret_cast<void*>(c), &size, sizeof(size)))
@@ -1254,20 +1299,34 @@ void PvNote(int slot, void* shader, uint64_t h, uint64_t a, uint64_t c) {
     t_pvBad = true;
     return;
   }
-  for (uint8_t* var : vars) {
-    if (!var) continue;
-    const tcen::VarInfo v = tcen::Classify(var);
-    if (!v.ok) {
+  const SetKind kind = KindOfSlot(slot);
+  if (kind == kSkNumeric) {
+    if (!vars[0]) return;  // DCS's setter dereferences it; nothing written if it does not exist
+    const tcen::VarInfo v = tcen::Classify(vars[0]);
+    if (!v.ok || !v.numeric) {
       t_pvBad = true;
-    } else if (v.numeric) {
-      t_pvCbs->insert(static_cast<uint8_t*>(v.cb));
-      t_pvNum->insert(var);
-    } else if (ResourceSlot(slot)) {
-      t_pvRes->insert(var);
+      t_pvBadWhy = 1;
     } else {
-      t_pvBad = true;  // a resource written by a slot of another kind
+      t_pvCbs->insert(static_cast<uint8_t*>(v.cb));
+      t_pvNum->insert(vars[0]);
     }
+    return;
   }
+  bool isUav = false;
+  uint8_t* var = WrittenVar(kind, vars[0], vars[1], &isUav);
+  if (!var) return;  // no variable: the setter writes nothing
+  if (isUav) {
+    t_pvBad = true;
+    t_pvBadWhy = 2;
+    return;
+  }
+  const tcen::VarInfo v = tcen::Classify(var);
+  if (!v.ok || v.numeric) {
+    t_pvBad = true;
+    t_pvBadWhy = 3;
+    return;
+  }
+  t_pvRes->insert(var);
 }
 template <int S>
 uint64_t __fastcall PvHook(void* s, uint64_t h, uint64_t a, uint64_t b, uint64_t c, uint64_t d) {
@@ -1302,6 +1361,7 @@ thread_local void** t_pvSaved = nullptr;
 void PvBegin(void* mat) {
   t_cbSet.clear(), t_resSet.clear(), t_numSet.clear(), t_texReqs.clear();
   t_pvBad = false;
+  t_pvBadWhy = 0;
   t_pvShader = nullptr;
   uint8_t* impl = nullptr;
   uint8_t* shader = nullptr;
@@ -1494,7 +1554,10 @@ void EndProbe(void* mat, void* item, uint64_t guard) {
   auto r = std::make_shared<ItemRec>();  // a new record: segments recorded from the old one keep it alive
   r->guard = guard;
   for (auto& p : *t_pk) r->pk.push_back(std::move(p));
-  if (!PvSnapshot(*r) && t_pkWhy == kPkOk) t_pkWhy = kPkFxVar;
+  if (!PvSnapshot(*r) && t_pkWhy == kPkOk) {
+    t_pkWhy = kPkFxVar;
+    g_r.fxWhy[t_pvBadWhy & 3]++;
+  }
   r->ok = t_pkWhy == kPkOk && !r->pk.empty();
   g_r.pkWhy[r->ok ? kPkOk : (t_pkWhy == kPkOk ? kPkNoDraw : t_pkWhy)]++;
   const Key key{mat, item, t_shading, t_view, -1};
@@ -1755,11 +1818,15 @@ void Report(double sec) {
   }
   Log("terrain rec observe block=%d %.1f s: frames %.0f, item calls/f %.1f (guard: %s); draws/f %.1f: first seen %.2f%%, "
       "guard changed %.2f%%, guarded %.2f%% -> exact %llu, GUARD GAPS %llu (%s); applies without a draw %.1f%%; "
+      "ia gaps by part: layout %llu, vertex buffers %llu, index buffer %llu, topology %llu; vertex-buffer slots past the "
+      "draw's streams changed %llu (not compared); "
       "sequence: same successor as the previous frame %.1f%% of %llu pairs, calls in list order %.1f%% (missing %llu); "
       "faults %llu",
       g_block, sec, f, c.itemCalls / f, why.c_str(), c.draws / f, 100.0 * c.firstSeen / d, 100.0 * c.guardChanged / d,
       100.0 * c.guarded / d, static_cast<unsigned long long>(c.exact), static_cast<unsigned long long>(c.gaps),
-      gap.c_str(), 100.0 * c.noDraw / d, c.seqPairs ? 100.0 * c.seqSame / c.seqPairs : 0.0,
+      gap.c_str(), 100.0 * c.noDraw / d, static_cast<unsigned long long>(c.gapIa[kIaLayout]),
+      static_cast<unsigned long long>(c.gapIa[kIaVb]), static_cast<unsigned long long>(c.gapIa[kIaIb]),
+      static_cast<unsigned long long>(c.gapIa[kIaTopo]), static_cast<unsigned long long>(c.leftoverChanged), c.seqPairs ? 100.0 * c.seqSame / c.seqPairs : 0.0,
       static_cast<unsigned long long>(c.seqPairs), c.listCalls ? 100.0 * c.listInOrder / c.listCalls : 0.0,
       static_cast<unsigned long long>(c.listMissing), static_cast<unsigned long long>(c.faults));
   if (g_replay.load()) {
@@ -1769,12 +1836,15 @@ void Report(double sec) {
       snprintf(b, sizeof(b), "%s%s %llu", w ? ", " : "", kPkWhyName[w], static_cast<unsigned long long>(r.pkWhy[w]));
       pk += b;
     }
-    Log("terrain rec replay block=%d: refused items drawn stock in back-off/f %.1f, packets refused by a real GS %llu, "
-        "HS %llu, DS %llu, CS %llu; segments queued/f %.1f (recorded %llu, failed %llu), executed/f %.1f, not ready %llu, "
+    Log("terrain rec replay block=%d: refused items drawn stock in back-off/f %.1f (not in observe blocks), fx variable "
+        "refusals: UAV %llu, numeric setter on another variable %llu, resource setter on a numeric variable %llu, other "
+        "%llu; packets refused by a real GS %llu, HS %llu, DS %llu, CS %llu; segments queued/f %.1f (recorded %llu, failed %llu), executed/f %.1f, not ready %llu, "
         "inline runs/f %.1f; skipped items/f %.1f, flushes/f %.1f (runs 1: %llu, 2-7: %llu, 8-31: %llu, 32+: %llu), "
         "drawn stock late %llu items in %llu flushes, list failures %llu, effect restore faults %llu, texture requests "
         "replayed %llu; probes: %s",
-        g_block, g_cooled / f, static_cast<unsigned long long>(r.stageRefuse[0]),
+        g_block, g_cooled / f, static_cast<unsigned long long>(r.fxWhy[2]), static_cast<unsigned long long>(r.fxWhy[1]),
+        static_cast<unsigned long long>(r.fxWhy[3]), static_cast<unsigned long long>(r.fxWhy[0]),
+        static_cast<unsigned long long>(r.stageRefuse[0]),
         static_cast<unsigned long long>(r.stageRefuse[1]), static_cast<unsigned long long>(r.stageRefuse[2]),
         static_cast<unsigned long long>(r.stageRefuse[3]), r.segQueued / f, static_cast<unsigned long long>(g_w.recorded.load()),
         static_cast<unsigned long long>(g_w.failed.load()), r.segExec / f, static_cast<unsigned long long>(r.notReady),
@@ -1795,8 +1865,12 @@ void Report(double sec) {
     std::string comps;
     for (int k = 0; k < kComps; ++k)
       if (n.comps & (1 << k)) comps += std::string(comps.empty() ? "" : ",") + kCompName[k];
-    Log("  terrain rec observe gap: shading %d view %d apply %d mat %p item %p: %s", n.shading, n.view, n.apply, n.mat,
-        n.item, comps.c_str());
+    std::string ia;
+    for (int q = 0; q < kIaSubs; ++q)
+      if (n.iaMask & (1 << q)) ia += std::string(ia.empty() ? " (ia: " : ", ") + kIaSubName[q];
+    if (!ia.empty()) ia += ")";
+    Log("  terrain rec observe gap: shading %d view %d apply %d mat %p item %p: %s%s", n.shading, n.view, n.apply, n.mat,
+        n.item, comps.c_str(), ia.c_str());
   }
 }
 
