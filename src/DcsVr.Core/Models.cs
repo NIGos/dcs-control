@@ -612,12 +612,15 @@ public sealed record VrProfile
     /// off writes 0. Re-read every second. Written to the profile only when changed (0.7.4 rejects unknown keys).</summary>
     [WrittenWhenChanged] public bool EngineBillboardSpread { get; init; } = true;
     [JsonIgnore] public bool UsesBillboardSpread => EngineBillboardSpread && EngineOptimizations;
-    /// <summary>[D3D] BillboardPack=16 (Packed distant trees): on top of Faster distant trees, DCS's distant SpeedTree
-    /// billboards are drawn 16 per instance (a copy of DCS's own tree vertex shader with the instance id rebuilt, found
+    /// <summary>[D3D] BillboardPack=272 (Packed distant trees): on top of Faster distant trees, DCS's distant SpeedTree
+    /// billboards and their flat shadows are drawn 16 per instance (272 = K16 + 256, the flat shadow pass; the module packs
+    /// the flat shadows on NVIDIA adapters only; to an installed payload without flat packing a live write sends 16,
+    /// <see cref="LiveSettings.FlatPackInstalled"/>) (a copy of DCS's own tree vertex shader with the instance id rebuilt, found
     /// in DCS's shader cache and proven byte-identical on DCS's own draw by stream output before it is used; the
     /// argument and mesh copies are read back and checked, and any difference turns it off for the session). Live A/B on
     /// top of the spread: −0.39 ms of G-buffer GPU time per frame in the cockpit on the F-4E ramp, −0.23 ms outside,
-    /// −0.09 to −0.30 ms in low flight. On by default; needs Faster distant trees (the module applies it only with the
+    /// −0.09 to −0.30 ms in low flight; the flat shadows another −0.165 ms (F-4E Germany) / −0.156 ms (F-14B) of flat
+    /// shadow pass GPU time in the cockpit (2026-12-06). On by default; needs Faster distant trees (the module applies it only with the
     /// spread on); off writes 0. Re-read every second. Written to the profile only when changed (0.7.4 rejects unknown
     /// keys).</summary>
     [WrittenWhenChanged] public bool EngineBillboardPack { get; init; } = true;

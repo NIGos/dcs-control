@@ -1,6 +1,7 @@
 // Billboard packing / merge-instancing ("Packed distant trees" on the Engine page; geometry-2026-12-02 K16). [D3D]
-// BillboardPack: 0 = nothing installed, nothing changed (the module default); DCS Control writes 16 with the option on
-// and 0 with it off. It rides on the billboard VB spread (vb_spread.h, "Faster distant trees") and acts only while the
+// BillboardPack: 0 = nothing installed, nothing changed (the module default); DCS Control writes 272 with the option on
+// (K16 in the G-buffer passes and in the flat shadow pass, since 2026-12-06; 16 to a payload without flat packing, see
+// kFlatContract) and 0 with it off. It rides on the billboard VB spread (vb_spread.h, "Faster distant trees") and acts only while the
 // spread is on ([D3D] BillboardVbSpread > 0): with the spread off the key is not applied (logged once). Live (re-read
 // every second), under the kill switch and the engine's fault latch.
 //
@@ -60,8 +61,11 @@
 //
 // Flat shadows (k16flat, 2026-12-06; artifacts\rt-audit-2026-12-05\K16_FLAT.md; B_TREES_TERRAIN lever L4): [D3D]
 // BillboardPack + 256 (kPackFlatBit; 272 = K16 in the G-buffer passes AND in SimpleFlatShadowPass) packs the flat
-// shadow pass's billboard draws too. Default off: the app writes 16 / 0, never the bit; without it nothing below is
-// read, created or armed. Why the G-buffer set excludes the shadow files: their VS draws another pass (and the
+// shadow pass's billboard draws too. The app's default since 2026-12-06 (272; live A/B flat_ms F-4E Germany cockpit
+// -0.165 ms, F-14B cockpit -0.156 ms, 4/4 pairs each, RTX 5090); without the bit nothing below is read, created or
+// armed. NVIDIA adapters only (vendor 0x10DE, FlatVendorAllowed): the tail collapse below is proven on WARP and the
+// RTX 5090, not on AMD / Intel; elsewhere the bit is refused (logged once, status line) and the G-buffer packing stays.
+// Why the G-buffer set excludes the shadow files: their VS draws another pass (and the
 // cascades were never measured); nothing in the shadow VS stops the patch. DCS's flat VS (speedtree5.1.shadows.fx,
 // a7697f1f on 2.9.31) has the G-buffer VS's layout: SV_VertexID declared in the signature at v0 and never read,
 // SV_InstanceID at v1 read twice (the list index and the compare with `counts`). The patch adds two integer
@@ -75,7 +79,9 @@
 // point (the light-facing card's on a NaN point, 0 / 0 of its normalisation): zero-area or discarded triangles, no
 // sample covered. WARP proves the flat draw byte-identical (bb_pack_flat_test.h, DCS's own flat VS / PS when this PC
 // has the cache); the real GPU's driver compiles the patched VS itself, so QV_BBPK_FLAT_PERF=1 (quiet lock) repeats the
-// byte compare on the GPU before any default.
+// byte compare on the GPU (PASS on the RTX 5090 up to N 40001, tails included). The argument check has its own budget
+// and counters in the flat pass (ArgsCheck.flat; " flat" in its log line), so the flat draws are checked even when the
+// G-buffer passes used the shared budget first.
 //
 // Counters and the summary: appended to vb_spread.h's window line (" | pack K=..."), notes via vbsp::Note.
 // Included once from main.cpp (main/features.inc) after per_eye_pass.h (uses vbsp, eshd, pep, chainfast, Log, g_dir).
@@ -113,7 +119,7 @@ inline int KIndex(int k) {
   }
 }
 constexpr int kKs = 6;
-constexpr int kAppK = 16;  // what DCS Control writes with the option on (measured live: K16)
+constexpr int kAppK = 16;  // the K DCS Control writes with the option on (measured live: K16; with the flat bit: 272)
 
 // Why packing latched itself off for the session (g_off; status line).
 enum OffReason : int { kOffNone = 0, kOffFault = 1, kOffArgs = 2, kOffAnomaly = 3, kOffPrimId = 4 };
@@ -133,6 +139,27 @@ inline const char* StatusText(int wantK, bool disabled, int off, bool scanned, i
   if (cands <= 0) return "waiting (no tree shaders in DCS's shader cache yet: read again at the next mission; trees draw as usual)";
   if (meshFail) return "partial (a packed copy differed from DCS's buffer and is not used; those trees draw as usual)";
   return "on";
+}
+// The flat shadow pass (BillboardPack + 256, k16flat): only on NVIDIA adapters (REVIEW_R10 #2: the tails' NaN / zero-area
+// collapse is proven on WARP and the RTX 5090 only). Pure (the tests' reference).
+constexpr UINT kVendorNvidia = 0x10DE;
+inline bool FlatVendorAllowed(UINT vendor) { return vendor == kVendorNvidia; }
+// Why the flat set packs nothing while the bit is asked and the G-buffer packing is "on" (null: it works or is still
+// being made). vendorOk: FlatVendorAllowed; primId: a shadow PS reads SV_PrimitiveID; scanned / cands: the flat cache
+// scan; identified / noMatch: flat-pass VS objects identified by output / matched by no flat candidate. Pure.
+inline const char* FlatStatusText(bool vendorOk, bool primId, bool scanned, int cands, uint64_t identified, uint64_t noMatch) {
+  if (!vendorOk)
+    return "on (flat tree shadows not packed: proven on NVIDIA graphics cards only; their shadows draw as usual)";
+  if (primId)
+    return "on (flat tree shadows not packed: a tree shadow pixel shader in DCS's shader cache reads the primitive id; their "
+           "shadows draw as usual)";
+  if (scanned && cands <= 0)
+    return "on (flat tree shadows not packed yet: no tree shadow shaders in DCS's shader cache; read again at the next "
+           "mission)";
+  if (!identified && noMatch)
+    return "on (flat tree shadows not packed: DCS's tree shadow shader is none of its shader cache's; their shadows draw as "
+           "usual)";
+  return nullptr;
 }
 
 // DrawIndexedInstancedIndirect arguments.
@@ -584,7 +611,10 @@ struct Cand {
 std::vector<std::unique_ptr<Cand>> g_cands;  // filled before g_nCands is published, never resized after
 std::atomic<int> g_nCands{0};
 std::atomic<bool> g_scanned{false};  // the cache scan ran (g_nCands may be 0)
-UINT g_maxSoStride = 0;              // published with g_nCands / g_nFCands (only grows before either is published)
+// The widest candidate output (bytes per streamed vertex): written by the build thread (AddCand; the flat scan can run
+// after the G-buffer set is published), read by the render thread (ProbeBuffers sizes the replay buffers from it, and
+// makes them again, larger, between two probes when it grew). Atomic (REVIEW_R10 #6); it only grows until ReleaseAll.
+std::atomic<UINT> g_maxSoStride{0};
 std::atomic<ID3D11ComputeShader*> g_cs[kKs] = {};
 std::atomic<bool> g_kReady[kKs] = {};  // patched VS + CS of that K built (some candidates may have failed)
 ScanStats g_scan;
@@ -597,6 +627,8 @@ std::atomic<bool> g_fkReady[kKs] = {};
 std::atomic<bool> g_flatWanted{false};  // the worker's last OnConfigure asked for the flat set
 std::atomic<bool> g_flatPrimId{false};  // a shadow speedtree PS reads SV_PrimitiveID: the flat set refused (session)
 ScanStats g_fscan;
+// The adapter's PCI vendor id (FlatAllowed; worker): -1 not read yet (ReleaseAll forgets it; the tests set it).
+std::atomic<int> g_vendor{-1};
 std::vector<std::unique_ptr<Cand>>& Cands(bool flat) { return flat ? g_fcands : g_cands; }
 int NCands(bool flat) { return (flat ? g_nFCands : g_nCands).load(std::memory_order_acquire); }
 std::wstring g_metaDir;  // empty: g_dir + ..\..\metashaders2
@@ -658,7 +690,8 @@ bool AddCand(ID3D11Device* d, std::vector<uint8_t> blob, std::string where, std:
     }
     return *why = b, false;
   }
-  g_maxSoStride = (std::max)(g_maxSoStride, c->soStride);
+  for (UINT cur = g_maxSoStride.load(); c->soStride > cur && !g_maxSoStride.compare_exchange_weak(cur, c->soStride);) {
+  }
   Cands(flat).push_back(std::move(c));
   return true;
 }
@@ -885,7 +918,9 @@ std::atomic<uint64_t> c_packed{0}, c_stockVs{0}, c_stockMesh{0}, c_stockState{0}
 // the flat shadow pass (k16flat): packed draws and draws the packer left stock there (any reason), kept apart so the
 // G-buffer pack tail reads as before
 std::atomic<uint64_t> c_packedFlat{0}, c_stockFlat{0};
-std::atomic<uint64_t> g_vsIdentFlat{0};
+std::atomic<uint64_t> g_vsIdentFlat{0}, g_vsNoMatchFlat{0};
+// the flat pass's argument checks (their own budget, REVIEW_R10 #1; the G-buffer's g_argsOk / g_argsFail as before)
+std::atomic<uint64_t> g_argsOkFlat{0}, g_argsFailFlat{0};
 // A draw left stock: its reason's counter in a G-buffer pass, the flat pass's one counter there.
 void Stock(std::atomic<uint64_t>& reason, bool flat) { (flat ? c_stockFlat : reason).fetch_add(1, std::memory_order_relaxed); }
 std::atomic<uint32_t> g_maxN{0};
@@ -967,10 +1002,13 @@ struct ArgsCheck {
   ID3D11Buffer* st = nullptr;  // 40 bytes: DCS's 20 at the draw, ours
   int K = 0;
   int tries = 0;
+  bool flat = false;  // a draw of the flat shadow pass (k16flat): its own budget, counters and " flat" in the log line
 };
 std::vector<ArgsCheck> g_argChecks;
-int g_argsChecked[kKs] = {};
-uint64_t g_lastCheckFrame = 0;
+// Per pass kind ([0] G-buffer, [1] the flat shadow pass, REVIEW_R10 #1): the first kArgsChecks packed draws per K, then
+// one every kArgsCheckEvery frames. Shared, the G-buffer passes (earlier in the frame) used the whole budget.
+int g_argsChecked[2][kKs] = {};
+uint64_t g_lastCheckFrame[2] = {};
 int g_ringNext = 0;
 
 // --- DCS argument buffers mirrored for the batched conversion (render thread; AddRef: the pointers stay valid) ---
@@ -1146,7 +1184,7 @@ void ReleaseProbeBuffers() {
   g_soBytes = 0;
 }
 bool ProbeBuffers(ID3D11Device* d) {
-  const UINT bytes = kProbeM * kIdx * (std::max)(g_maxSoStride, 16u);
+  const UINT bytes = kProbeM * kIdx * (std::max)(g_maxSoStride.load(std::memory_order_acquire), 16u);
   if (g_soBytes >= bytes) return true;
   if (g_soBytes) ReleaseProbeBuffers();
   for (int i = 0; i < kProbeBatch; ++i) {
@@ -1334,10 +1372,11 @@ void PollProbe(Ctx* c) {
   } else if (v.next >= n) {
     v.state = 3;
     g_vsNoMatch.fetch_add(1, std::memory_order_relaxed);
-    vbsp::Note("bb pack: DCS VS %p: none of %d candidates streams DCS's vertices: its draws stay unpacked "
+    if (v.flat) g_vsNoMatchFlat.fetch_add(1, std::memory_order_relaxed);
+    vbsp::Note("bb pack%s: DCS VS %p: none of %d candidates streams DCS's vertices: its draws stay unpacked "
                "(a shader not in the cache or not a billboard shader: live 2.9.31 these were varyhouse5.1.decomposed "
                "buildings, vertices fetched by SV_VertexID, drawn with a billboard-shaped IA state left bound)",
-               static_cast<void*>(v.dcs), n);
+               v.flat ? " flat" : "", static_cast<void*>(v.dcs), n);
     // why: the stream output linked (same output signature) for `linked` candidates; DCS's own replay wrote nothing
     // for `unlinkedRef` (its outputs do not match that candidate's signature); the patched candidate wrote nothing for
     // `unlinkedCand`. The closest linked candidate: how many output dwords differ and where the first one is.
@@ -1387,15 +1426,17 @@ void PollArgs(Ctx* c) {
       bool anom = false;
       const Args want = PackArgs(dcs, static_cast<uint32_t>(a.K), &anom);
       const bool ok = want == ours;
-      (ok ? g_argsOk : g_argsFail).fetch_add(1, std::memory_order_relaxed);
-      // every FAIL and anomaly is logged; the OKs of the first checks only (then one every kArgsCheckEvery frames
-      // would fill the log over a long session)
-      static int okLogged = 0;
-      if (!ok || anom || okLogged < 2 * kArgsChecks) {
-        if (ok && !anom) ++okLogged;
-        vbsp::Note("bb pack args check K=%d: DCS (%u, %u, %u, %d, %u) -> ours (%u, %u, %u, %d, %u): %s%s", a.K, dcs.idx,
-                   dcs.inst, dcs.startIdx, dcs.baseVtx, dcs.startInst, ours.idx, ours.inst, ours.startIdx, ours.baseVtx,
-                   ours.startInst, ok ? "OK" : "FAIL", anom ? " (DCS's arguments are an anomaly: empty draw)" : "");
+      if (a.flat) (ok ? g_argsOkFlat : g_argsFailFlat).fetch_add(1, std::memory_order_relaxed);
+      else (ok ? g_argsOk : g_argsFail).fetch_add(1, std::memory_order_relaxed);
+      // every FAIL and anomaly is logged; the OKs of the first checks only, per pass kind (then one every
+      // kArgsCheckEvery frames would fill the log over a long session)
+      static int okLogged[2] = {};
+      if (!ok || anom || okLogged[a.flat] < 2 * kArgsChecks) {
+        if (ok && !anom) ++okLogged[a.flat];
+        vbsp::Note("bb pack args check K=%d%s: DCS (%u, %u, %u, %d, %u) -> ours (%u, %u, %u, %d, %u): %s%s", a.K,
+                   a.flat ? " flat" : "", dcs.idx, dcs.inst, dcs.startIdx, dcs.baseVtx, dcs.startInst, ours.idx, ours.inst,
+                   ours.startIdx, ours.baseVtx, ours.startInst, ok ? "OK" : "FAIL",
+                   anom ? " (DCS's arguments are an anomaly: empty draw)" : "");
       }
       if (!ok || anom) LatchOff(ok ? kOffAnomaly : kOffArgs);  // the worker logs "OFF for this session" (WorkerStatus)
     }
@@ -1502,7 +1543,8 @@ void PassBegin(void* pass, uint64_t frame) {
 }
 // The batched conversion (render thread, at the first billboard draw of a pass execution): DCS's argument buffers
 // mirrored, the record table uploaded, ONE dispatch writes our arguments for every record of last frame's execution.
-void Convert(Ctx* c, ID3D11Device* d, PassSt& ps, int ki) {
+// flat: a flat shadow pass execution (its GPU ms go to flat_prep_ms, the G-buffer's to prep_ms).
+void Convert(Ctx* c, ID3D11Device* d, PassSt& ps, int ki, bool flat) {
   ps.tried = true;
   if (ps.last.empty()) return;
   int local[kMirrors];
@@ -1553,7 +1595,7 @@ void Convert(Ctx* c, ID3D11Device* d, PassSt& ps, int ki) {
   c->CSSetShader(dcsCs, nullptr, 0);
   Rel(dcsCs), Rel(dcsUav[0]), Rel(dcsUav[1]);
   for (ID3D11ShaderResourceView* v : dcsSrv) Rel(v);
-  if (ts0 >= 0) vbsp::AddPair(ts0, vbsp::Stamp(c, d), vbsp::kPairPrep);
+  if (ts0 >= 0) vbsp::AddPair(ts0, vbsp::Stamp(c, d), flat ? vbsp::kPairPrepFlat : vbsp::kPairPrep);  // REVIEW_R10 #5
   c_converts.fetch_add(1, std::memory_order_relaxed);
   c_convRecords.fetch_add(static_cast<uint64_t>(n), std::memory_order_relaxed);
 }
@@ -1648,7 +1690,7 @@ bool DrawPre(Ctx* c, ID3D11Device* d, int K, UINT stride, uint64_t frame, ID3D11
   }
   // (b) the arguments: one batched conversion at the first billboard draw of this pass execution (last frame's
   // records); this draw's record kept for the next frame
-  if (!ps.tried) Convert(c, d, ps, ki);
+  if (!ps.tried) Convert(c, d, ps, ki, flat);
   int rec = -1;
   for (size_t i = 0; i < ps.conv.size(); ++i)
     if (ps.conv[i].buf == args && ps.conv[i].off == argsOff) rec = static_cast<int>(i);
@@ -1676,12 +1718,14 @@ bool DrawPre(Ctx* c, ID3D11Device* d, int K, UINT stride, uint64_t frame, ID3D11
   }
   const int s = ps.base + rec;
   // the argument check: DCS's 20 bytes AT THIS DRAW against ours (converted at the pass's first billboard draw):
-  // proves DCS's arguments were final then. The first kArgsChecks per K, then one every kArgsCheckEvery frames.
-  if (g_argsChecked[ki] < kArgsChecks || frame - g_lastCheckFrame >= kArgsCheckEvery) {
-    ++g_argsChecked[ki];
-    g_lastCheckFrame = frame;
+  // proves DCS's arguments were final then. The first kArgsChecks per K, then one every kArgsCheckEvery frames, for the
+  // G-buffer passes and the flat shadow pass apart (REVIEW_R10 #1).
+  if (g_argsChecked[flat][ki] < kArgsChecks || frame - g_lastCheckFrame[flat] >= kArgsCheckEvery) {
+    ++g_argsChecked[flat][ki];
+    g_lastCheckFrame[flat] = frame;
     ArgsCheck a;
     a.K = K;
+    a.flat = flat;
     D3D11_BUFFER_DESC sd{40, D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ, 0, 0};
     if (SUCCEEDED(d->CreateBuffer(&sd, nullptr, &a.st))) {
       const D3D11_BOX db{argsOff, 0, 0, argsOff + 20, 1, 1};
@@ -1803,8 +1847,11 @@ void ReleaseAll() {
     if (ID3D11ComputeShader* p = g_cs[k].exchange(nullptr)) p->Release();
     g_kReady[k] = false;
     g_fkReady[k] = false;
-    g_argsChecked[k] = 0;
+    g_argsChecked[0][k] = 0;
+    g_argsChecked[1][k] = 0;
   }
+  g_lastCheckFrame[0] = g_lastCheckFrame[1] = 0;
+  g_vendor = -1;
   g_ringReady = false;
   RelP(g_uavOut), RelP(g_entsSrv), RelP(g_ents), RelP(g_anomUav), RelP(g_argsOut), RelP(g_anom), RelP(g_anomSt);
   for (Mirror& m : g_mirrors) RelP(m.src), RelP(m.copy), RelP(m.srv);
@@ -1812,12 +1859,12 @@ void ReleaseAll() {
   g_ps.clear(), g_occ.clear();
   g_psLive = 0;
   g_meshFailSession = 0;
-  g_curPs = -1, g_psFrame = ~0ull, g_lastCheckFrame = 0;
+  g_curPs = -1, g_psFrame = ~0ull;
   g_anomPending = false;
   g_anomFrame = 0;
   g_ringNext = 0;
   g_vsSeen = 0, g_vsIdent = 0, g_vsNoMatch = 0, g_vsRefused = 0, g_argsOk = 0, g_argsFail = 0, g_anomalies = 0;
-  g_vsIdentFlat = 0;
+  g_vsIdentFlat = 0, g_vsNoMatchFlat = 0, g_argsOkFlat = 0, g_argsFailFlat = 0;
   g_probeRestore = ProbeRestore{};
   g_rescan = false;
   g_off = kOffNone;  // Shutdown: the session's latch ends with it
@@ -1857,9 +1904,37 @@ void OnConfigure(int K, bool flat = false) {
     Log("bb pack: build thread not started: nothing packed");
   } else {
     SetThreadPriority(g_thread, THREAD_PRIORITY_BELOW_NORMAL);
-    Log("bb pack: K=%d: building the candidates%s (DCS's shader cache, read-only) off the render thread", K,
-        flatNeeded ? " (and the flat shadow pass's)" : "");
+    Log("bb pack: K=%d: building the candidates%s%s%s (DCS's shader cache, read-only) off the render thread", K,
+        flatNeeded ? " (and the flat shadow pass's, " : "", flatNeeded ? vbsp::kFlatContract : "", flatNeeded ? ")" : "");
   }
+}
+// Whether BillboardPack + 256 may act on this adapter (worker, vb_spread.h Configure, every tick the key asks for it):
+// NVIDIA only (FlatVendorAllowed, REVIEW_R10 #2); elsewhere the flat set is never read or armed, the G-buffer packing
+// is not affected, and the refusal is logged once and said on the status line. The vendor is read once from DCS's
+// device (unknown without a device: refused).
+bool FlatAllowed() {
+  int v = g_vendor.load();
+  if (v < 0 && eshd::g_dev) {
+    v = 0;
+    IDXGIDevice* xd = nullptr;
+    if (SUCCEEDED(eshd::g_dev->QueryInterface(__uuidof(IDXGIDevice), reinterpret_cast<void**>(&xd))) && xd) {
+      IDXGIAdapter* ad = nullptr;
+      DXGI_ADAPTER_DESC desc{};
+      if (SUCCEEDED(xd->GetAdapter(&ad)) && ad && SUCCEEDED(ad->GetDesc(&desc))) v = static_cast<int>(desc.VendorId);
+      if (ad) ad->Release();
+      xd->Release();
+    }
+    g_vendor = v;
+  }
+  const bool ok = v >= 0 && FlatVendorAllowed(static_cast<UINT>(v));
+  static int logged = -2;
+  if (!ok && logged != v) {
+    logged = v;
+    Log("bb pack flat: BillboardPack + 256 refused on this graphics card (vendor 0x%04x): the flat shadow pass is packed on "
+        "NVIDIA (0x%04x) only, where its tail draws were proven; the tree shadows draw as usual, the G-buffer packing is "
+        "not affected", v < 0 ? 0 : v, kVendorNvidia);
+  }
+  return ok;
 }
 void WorkerLog() {
   std::vector<std::string> lines;
@@ -1884,10 +1959,14 @@ void TakeWindow(vbsp::Window& w) {
   w.pkPsLive = g_psLive.load(std::memory_order_relaxed);
   w.flatPacked = take(c_packedFlat), w.flatPkStock = take(c_stockFlat);
   w.flatCands = static_cast<uint64_t>(g_nFCands.load()), w.flatIdent = g_vsIdentFlat.load();
+  w.flatArgsOk = g_argsOkFlat.load(), w.flatArgsFail = g_argsFailFlat.load();
 }
-// The status line and the latch's log line (worker, vb_spread.h WorkerLog). wantK: the K configured with the spread on.
+// The status line and the latch's log line (worker, vb_spread.h WorkerLog). wantK: the K configured with the spread on;
+// flatWant: the key asks for the flat shadow pass too (+ 256) with that K. With the G-buffer packing on, a flat set
+// that packs nothing (refused on this adapter or for a shadow PS, empty, no flat VS identified) is said in brackets
+// (REVIEW_R10 #5): "on (flat tree shadows not packed: ...)".
 PartStatus g_status{"billboard pack"};
-void WorkerStatus(int wantK) {
+void WorkerStatus(int wantK, bool flatWant) {
   WorkerLog();
   const int off = g_off.load();
   static int offLogged = kOffNone;
@@ -1899,7 +1978,15 @@ void WorkerStatus(int wantK) {
         : off == kOffAnomaly ? "an argument record the packed draw cannot reproduce"
                              : "a speedtree pixel shader reads SV_PrimitiveID");
   }
-  g_status.Set(StatusText(wantK, vbsp::g_disabled.load(), off, g_scanned.load(), g_nCands.load(), g_meshFailSession.load()));
+  const char* s = StatusText(wantK, vbsp::g_disabled.load(), off, g_scanned.load(), g_nCands.load(), g_meshFailSession.load());
+  if (flatWant && wantK > 0 && strcmp(s, "on") == 0) {
+    const int v = g_vendor.load();
+    // (the vendor not read yet: Configure reads it at its tick, before the next status)
+    if (const char* f = FlatStatusText(v < 0 || FlatVendorAllowed(static_cast<UINT>(v)), g_flatPrimId.load(), g_fscanned.load(),
+                                       g_nFCands.load(), g_vsIdentFlat.load(), g_vsNoMatchFlat.load()))
+      s = f;
+  }
+  g_status.Set(s);
 }
 
 }  // namespace bbpk

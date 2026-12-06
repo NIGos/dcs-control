@@ -161,6 +161,42 @@ public static class LiveSettings
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; }
     }
+    /// <summary>The flat-packing contract an engine payload carries (vb_spread.h kFlatContract): this text, then its number
+    /// in ASCII digits. A payload with it takes [D3D] BillboardPack=272 (K16 also in the flat shadow pass); one before it
+    /// (0.7.4, the first 0.7.5 trials) refuses 272 whole and packs nothing, the G-buffer trees included.</summary>
+    public const string FlatPackMarker = "DCSC-BBPK-FLAT/";
+    private static readonly byte[] FlatPackBytes = System.Text.Encoding.ASCII.GetBytes(FlatPackMarker);
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, (long Length, DateTime Written, bool Reads)> FlatPackCache = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>The engine payload the applied profile installed takes BillboardPack=272 (<see cref="FlatPackMarker"/> with
+    /// a number from 1 up). Cached by size and time.</summary>
+    public static bool FlatPackInstalled(TransactionJournal? journal)
+    {
+        if (journal?.Entries.FirstOrDefault(e => Path.GetFileName(e.Path).Equals("DcsQvCullPayload.dll", StringComparison.OrdinalIgnoreCase)) is not { } payload) return false;
+        try
+        {
+            var info = new FileInfo(payload.Path);
+            if (!info.Exists || info.Length > 256L * 1024 * 1024) return false;
+            if (FlatPackCache.TryGetValue(info.FullName, out var c) && c.Length == info.Length && c.Written == info.LastWriteTimeUtc) return c.Reads;
+            ReadOnlySpan<byte> bytes = File.ReadAllBytes(info.FullName);
+            var reads = false;
+            for (int at; !reads && (at = bytes.IndexOf(FlatPackBytes)) >= 0; bytes = bytes[(at + 1)..])
+            {
+                var rest = bytes[(at + FlatPackBytes.Length)..];
+                reads = rest.Length > 0 && rest[0] is >= (byte)'1' and <= (byte)'9';
+            }
+            FlatPackCache[info.FullName] = (info.Length, info.LastWriteTimeUtc, reads);
+            return reads;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; }
+    }
+    /// <summary>The engine ini text for the installed payload (REVIEW_R10 #7): to a payload without flat packing
+    /// (<see cref="FlatPackInstalled"/>) a live write sends [D3D] BillboardPack=16 where the profile writes 272, so the
+    /// trees stay packed in the G-buffer passes (272 there would turn all packing off until DCS restarts). Launch DCS
+    /// installs the payload with it, so only a live write to a DCS started by an earlier app version needs this.</summary>
+    public static string EngineIniForPayload(string text, bool flatPack) =>
+        flatPack || !IniFile.Parse(text).TryGetValue("D3D.BillboardPack", out var pack) || pack != "272" ? text
+            : IniFile.SetValues(text, new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["D3D.BillboardPack"] = "16" });
+
     /// <summary>The cockpit space settings, live only with a payload that reads them.</summary>
     private static readonly HashSet<string> CockpitSpaceFields = new(StringComparer.Ordinal) { "cockpitSpace", "cockpitSpaceFamily", "cockpitSpaceCanopy" };
     /// <summary>The engine payload the applied profile installed reads [Audio] CockpitSpace* (<see cref="Binaural.PayloadHasCockpitSpace"/>).</summary>

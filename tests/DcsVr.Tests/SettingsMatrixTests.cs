@@ -121,7 +121,8 @@ static class SettingsMatrixTests
         cache.GetType().GetMethod("TryAdd")!.Invoke(cache, [(sha, false), null]);
     }
 
-    /// <summary>A minimal PE32+ image with the RCDATA resource HRTF_DEFAULT (the generic set of a release's engine payload).</summary>
+    /// <summary>A minimal PE32+ image with the RCDATA resource HRTF_DEFAULT (the generic set of a release's engine payload),
+    /// followed by the flat-packing contract text.</summary>
     static byte[] PayloadWithHrtf()
     {
         var data = Encoding.ASCII.GetBytes("DHRT (fixture set)"); const string name = "HRTF_DEFAULT"; const int type = 10;
@@ -141,7 +142,8 @@ static class SettingsMatrixTests
         U32(r + 0x48, 0x1000 + 0xb0); U32(r + 0x48 + 4, (uint)data.Length);
         U16(r + 0x70, name.Length); Encoding.Unicode.GetBytes(name).CopyTo(image, r + 0x72);
         data.CopyTo(image, r + 0xb0);
-        return image;
+        // A payload of this version takes BillboardPack=272 (vb_spread.h kFlatContract): Live writes it as a full apply does.
+        return [.. image, .. Encoding.ASCII.GetBytes(LiveSettings.FlatPackMarker + "1")];
     }
 
     // ---- The options --------------------------------------------------------------------------------------------------

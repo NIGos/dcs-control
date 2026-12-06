@@ -4295,7 +4295,7 @@ Test("DCS engine optimizations install in Saved Games Scripts with the profile's
         && D3d(ConfigurationWriters.DcsQvCull(on with { EngineBillboardSpread = false })).Contains("\nBillboardPack=0")
         && D3d(ConfigurationWriters.DcsQvCull(on with { EngineBillboardSpread = false })).Contains("\nBillboardVbSpread=0")
         && !(on with { EngineOptimizations = false }).UsesBillboardPack
-        && D3d(ConfigurationWriters.DcsQvCull(on with { EngineOptimizations = false })).Contains("\nBillboardPack=0"), "BillboardPack 16 on, 0 off, with the spread off or with Engine Optimizations off");
+        && D3d(ConfigurationWriters.DcsQvCull(on with { EngineOptimizations = false })).Contains("\nBillboardPack=0"), "BillboardPack 272 on (K16 + flat shadows), 0 off, with the spread off or with Engine Optimizations off");
     Require(LiveSettings.Find("engineBillboardPack") is { Kind: LiveSettings.Kind.Engine } && LiveSettings.IsLiveKey(LiveSettings.EngineFile, "D3D.BillboardPack", "0", "272")
         && LiveSettings.IsLiveKey(LiveSettings.EngineFile, "D3D.BillboardPack", "272", "0"), "Packed distant trees is live both ways");
     {
@@ -8840,8 +8840,10 @@ byte[] PeWithResource(int type, string name, byte[] data)
     data.CopyTo(image, r + 0xb0);
     return image;
 }
-// The engine payload of a release: the generic HRTF set is a resource in it (build-release.ps1 refuses a build without).
-byte[] PayloadFixture() => PeWithResource(10, "HRTF_DEFAULT", Encoding.ASCII.GetBytes("DHRT (fixture set)"));
+// The engine payload of a release: the generic HRTF set is a resource in it (build-release.ps1 refuses a build without),
+// and it takes BillboardPack=272 (vb_spread.h kFlatContract; PayloadFixtureBeforeFlat: a payload before it).
+byte[] PayloadFixtureBeforeFlat() => PeWithResource(10, "HRTF_DEFAULT", Encoding.ASCII.GetBytes("DHRT (fixture set)"));
+byte[] PayloadFixture() => [.. PayloadFixtureBeforeFlat(), .. Encoding.ASCII.GetBytes(LiveSettings.FlatPackMarker + "1")];
 E2eFixture E2e(string name)
 {
     var prefix = "e2e/" + name; var dist = Path.Combine(root, prefix, "dist");
@@ -9673,6 +9675,36 @@ Test("DLSS card Live without Engine Optimizations (0.7.4): live with a payload t
     var oldFields = LiveSettings.AvailableFields(monitor, old);
     Require(LiveSettings.DlssFixesInstalled(old) && !LiveSettings.DlssOutsideEngineInstalled(old) && !dlss.Any(oldFields.Contains), "earlier payload without the engine: they wait");
     Require(dlss.All(LiveSettings.AvailableFields(monitor with { EngineOptimizations = true }, old).Contains), "with Engine Optimizations the earlier payload still takes them live");
+});
+Test("Packed distant trees Live (REVIEW_R10 #7): BillboardPack=272 only to a payload with flat packing; an earlier one gets 16, so its G-buffer trees stay packed", () =>
+{
+    // The pure rule: only 272 becomes 16, and only for a payload without the contract.
+    const string sample = "[D3D]\nBillboardVbSpread=256\nBillboardPack=272\n";
+    Require(IniFile.Parse(LiveSettings.EngineIniForPayload(sample, false))["D3D.BillboardPack"] == "16" && LiveSettings.EngineIniForPayload(sample, true) == sample
+        && LiveSettings.EngineIniForPayload(sample.Replace("=272", "=0", StringComparison.Ordinal), false) == sample.Replace("=272", "=0", StringComparison.Ordinal)
+        && LiveSettings.EngineIniForPayload(sample.Replace("\n", "\r\n", StringComparison.Ordinal), false).Contains("\r\nBillboardPack=16\r\n", StringComparison.Ordinal), "272 -> 16 for an earlier payload, nothing else");
+    var f = E2e("flatpack-live");
+    var monitor = ProfileValidation.ResolveFeatures(new VrProfile { Id = "e2e-flatpack-live", Name = "Packed trees live", Desktop = true, EngineOptimizations = true, FoveaSource = FoveaSource.Profile, RefreshFromHeadset = false });
+    Require(monitor.UsesBillboardPack && f.Service.SyncApplied(monitor, E2eInventory(f)).Kind == LaunchSyncKind.Applied, "applied with Packed distant trees on");
+    var journal = f.Service.Originals.ReadCurrent()!;
+    var installed = journal.Entries.Single(e => Path.GetFileName(e.Path) == "DcsQvCullPayload.dll").Path;
+    var engineIni = journal.Entries.Single(e => Path.GetFileName(e.Path) == LiveSettings.EngineFile).Path;
+    Require(LiveSettings.FlatPackInstalled(journal) && IniFile.Parse(IniFile.Decode(File.ReadAllBytes(engineIni)))["D3D.BillboardPack"] == "272", "the payload of this version: 272 installed");
+    // DCS started with a payload from before flat packing (an earlier app installed it): a live write sends 16.
+    // (each write with its own time: the check is cached by size and time)
+    void Payload(byte[] bytes, int minute) { File.WriteAllBytes(installed, bytes); File.SetLastWriteTimeUtc(installed, new DateTime(2026, 12, 6, 12, minute, 0, DateTimeKind.Utc)); }
+    Payload(PayloadFixtureBeforeFlat(), 1);
+    Require(!LiveSettings.FlatPackInstalled(journal), "an earlier payload has no contract");
+    var beeps = WhileDcsRuns(f, () => f.Service.ApplyLive(monitor with { EngineBeeps = !monitor.EngineBeeps }, E2eInventory(f)));
+    var written = IniFile.Parse(IniFile.Decode(File.ReadAllBytes(engineIni)));
+    Require(beeps.Applied.Contains("engineBeeps") && beeps.Written.Single().EndsWith(LiveSettings.EngineFile, StringComparison.Ordinal) && written["D3D.BillboardPack"] == "16", "16 to the earlier payload: " + beeps.Message);
+    // The contract number counts from 1: a payload with /0 is not one.
+    Payload([.. PayloadFixtureBeforeFlat(), .. Encoding.ASCII.GetBytes(LiveSettings.FlatPackMarker + "0")], 2);
+    Require(!LiveSettings.FlatPackInstalled(journal), "contract 0 does not count");
+    // The payload of this version again: the next live write sends 272.
+    Payload(PayloadFixture(), 3);
+    var back = WhileDcsRuns(f, () => f.Service.ApplyLive(monitor, E2eInventory(f)));
+    Require(LiveSettings.FlatPackInstalled(journal) && IniFile.Parse(IniFile.Decode(File.ReadAllBytes(engineIni)))["D3D.BillboardPack"] == "272", "272 again: " + back.Message);
 });
 Test("Cockpit space test: audio-test writes and removes exactly [AudioTest]; a Live write, Launch DCS and Back to stock DCS end it (P4, P5)", () =>
 {

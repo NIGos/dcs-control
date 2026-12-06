@@ -66,9 +66,10 @@
 // Billboard packing ("Packed distant trees", [D3D] BillboardPack, bb_pack.h) rides on this hook, in the G-buffer passes
 // and only while the spread is on: at a matched draw bb_pack.h is asked first; a packed draw swaps VS, IB, VB and the
 // argument buffer (put back in DrawPost), else the spread / stock path below runs. Its counters are appended to the
-// window line (" | pack K=..."). BillboardPack + 256 (kPackFlatBit, k16flat; default off, the app never writes it)
-// packs the flat shadow pass's billboard draws too, where the spread is on there (bit 2); their packed count is in the
-// flat tail (" packed=...", only in a window with the bit).
+// window line (" | pack K=..."). BillboardPack + 256 (kPackFlatBit, k16flat; the app writes 272 since 2026-12-06: live A/B
+// flat_ms F-4E Germany -0.165 ms, F-14B -0.156 ms, cockpit, RTX 5090; NVIDIA adapters only, bbpk::FlatAllowed) packs the
+// flat shadow pass's billboard draws too, where the spread is on there (bit 2); their packed count, argument checks and
+// conversion GPU ms are in the flat tail (" packed=...", only in a window with the bit).
 //
 // Included once from main.cpp (main/features.inc) before early_shaders.h (uses ptiming, plod, Log).
 #pragma once
@@ -86,7 +87,8 @@ void FrameStep(ID3D11DeviceContext* c, ID3D11Device* d, uint64_t frame);
 void ReleaseMeshes();
 void ReleaseAll();
 void OnConfigure(int K, bool flat);
-void WorkerStatus(int wantK);
+void WorkerStatus(int wantK, bool flatWant);
+bool FlatAllowed();
 void TakeWindow(vbsp::Window& w);
 void PassBegin(void* pass, uint64_t frame);
 bool Off();
@@ -146,11 +148,16 @@ inline int StrideFromKey(int key) {
   if (key < static_cast<int>(kVertexBytes) || key > kMaxStride || key % 4 != 0) return -1;
   return key;
 }
-// [D3D] BillboardPack (bb_pack.h): 0 = off; K = 1, 2, 4, 8, 16 or 32 billboards per instance (16 measured live and what
-// the app writes; 1 = the packed pipeline with the patch only, a control); K + kPackFlatBit (256): the same K also in the
-// flat shadow pass (k16flat; measure only until the GPU byte check and a live A/B; the app never writes it); anything
+// [D3D] BillboardPack (bb_pack.h): 0 = off; K = 1, 2, 4, 8, 16 or 32 billboards per instance (16 measured live; 1 = the
+// packed pipeline with the patch only, a control); K + kPackFlatBit (256): the same K also in the flat shadow pass
+// (k16flat; GPU byte check PASS on the RTX 5090, live A/B -0.165 / -0.156 ms flat_ms; NVIDIA adapters only). The app
+// writes 272 (K16 + flat) with the option on since 2026-12-06, 16 to a payload without kFlatContract, 0 off; anything
 // else (256 alone too) is refused (-1: logged, taken as 0).
 constexpr int kPackFlatBit = 256;
+// The text DCS Control looks for in an installed payload before it writes 272 live (LiveSettings.FlatPackInstalled,
+// REVIEW_R10 #7): a payload before this one refuses 272 whole (no packing at all, the G-buffer's too), so to one without
+// it the app writes 16. A later contract keeps the text and raises the number. Logged by bbpk::OnConfigure.
+constexpr char kFlatContract[] = "DCSC-BBPK-FLAT/1";
 inline int PackKFromKey(int key) {
   if (key == 0) return 0;
   const int k = key & ~kPackFlatBit;
@@ -205,8 +212,9 @@ inline uint64_t SpanBytes(UINT vertices, UINT stride) { return vertices ? uint64
 // Timestamp pairs of one frame, by kind.
 // kPairPrep: bb_pack.h's batched argument conversion (mirror copies + one dispatch per G-buffer pass execution)
 // kPairFlat / kPairFlatDraw: the flat shadow pass and its billboard draws (bit 2)
+// kPairPrepFlat: the same conversion in a flat shadow pass execution (BillboardPack + 256; flat_prep_ms, inside flat_ms)
 enum PairKind : uint8_t { kPairGBuffer = 0, kPairCascade = 1, kPairDraw = 2, kPairPrep = 3, kPairFlat = 4, kPairFlatDraw = 5,
-                          kPairKinds = 6 };
+                          kPairPrepFlat = 6, kPairKinds = 7 };
 // Pass bits of BillboardVbSpreadPasses / TimePasses: 1 G-buffer, 2 cascades, 4 the flat shadow pass.
 constexpr uint32_t kPassMask = 7u;
 inline bool IsFlatShadowLabel(const char* label) { return label && strstr(label, "SimpleFlatShadowPass") != nullptr; }
@@ -285,7 +293,7 @@ struct Window {
   uint64_t pkStockArgs = 0, pkConverts = 0, pkConvRecords = 0;  // draws whose record was new, dispatches, records
   uint64_t pkInst = 0, pkMaxN = 0;  // DCS's billboard instances in the converted records (read back ~1/s), largest N
   uint64_t pkNoMatch = 0, pkPsRecycled = 0, pkPsFull = 0, pkPsLive = 0;  // draws of a VS no candidate reproduces, pass table
-  double prepMs = 0;  // GPU ms of the conversions (sum over gpuFrames; timing bit 0)
+  double prepMs = 0;  // GPU ms of the G-buffer passes' conversions (sum over gpuFrames; timing bit 0)
   uint64_t prepN = 0;
   // the flat shadow pass (bit 2): passes selected, billboard draws seen / spread / stock there,
   // indirect draws there, GPU ms of the pass and of its billboard draws (sums over gpuFrames)
@@ -297,6 +305,9 @@ struct Window {
   // flat candidate set and the flat-pass VS objects identified (totals)
   bool packFlat = false;
   uint64_t flatPacked = 0, flatPkStock = 0, flatCands = 0, flatIdent = 0;
+  uint64_t flatArgsOk = 0, flatArgsFail = 0;  // the flat pass's argument checks (totals; their own budget)
+  double prepFlatMs = 0;  // GPU ms of the flat pass's conversions (sum over gpuFrames; part of flatMs)
+  uint64_t prepFlatN = 0;
 };
 // The flat shadow tail of the summary line (SummaryLine appends it when the window selects the flat pass).
 inline std::string FlatTail(const Window& w) {
@@ -312,9 +323,12 @@ inline std::string FlatTail(const Window& w) {
            per(w.flatDrawMs, w.gpuFrames), per(double(w.flatDrawN), w.gpuFrames));
   std::string t(b);
   if (w.packFlat) {  // only with BillboardPack + 256: the tail is otherwise the one it always was (parse-flat.ps1)
-    char p[200];
-    snprintf(p, sizeof(p), " packed=%llu (%.1f/f) pack-stock=%llu flat-candidates=%llu flat-identified=%llu",
-             u(w.flatPacked), per(double(w.flatPacked), w.frames), u(w.flatPkStock), u(w.flatCands), u(w.flatIdent));
+    char p[300];
+    snprintf(p, sizeof(p),
+             " packed=%llu (%.1f/f) pack-stock=%llu flat-candidates=%llu flat-identified=%llu flat-args ok=%llu fail=%llu "
+             "flat_prep_ms=%.4f",
+             u(w.flatPacked), per(double(w.flatPacked), w.frames), u(w.flatPkStock), u(w.flatCands), u(w.flatIdent),
+             u(w.flatArgsOk), u(w.flatArgsFail), per(w.prepFlatMs, w.gpuFrames));
     t += p;
   }
   return t;
@@ -400,7 +414,7 @@ std::atomic<uint64_t> c_frames{0}, c_passesArmed{0}, c_passesRefused{0}, c_draws
 std::atomic<uint64_t> g_rpRearmsTotal{0}, g_rpHeldTotal{0};
 // The re-arm points a spread pass got (early_shaders.h ArmRearmPoints: 0..4).
 inline void NoteRearmPoints(int n) { (n >= 4 ? c_rpFull : c_rpPartial).fetch_add(1, std::memory_order_relaxed); }
-std::atomic<uint64_t> c_gbNs{0}, c_cascNs{0}, c_drawNs{0}, c_prepNs{0}, c_prepN{0};  // GPU time in ns
+std::atomic<uint64_t> c_gbNs{0}, c_cascNs{0}, c_drawNs{0}, c_prepNs{0}, c_prepN{0}, c_prepFlatNs{0}, c_prepFlatN{0};  // GPU time in ns
 // the flat shadow pass (bit 2)
 std::atomic<uint64_t> c_flatPasses{0}, c_flatSeen{0}, c_flatSpread{0}, c_flatStock{0}, c_flatIndirect{0}, c_flatNs{0},
     c_flatN{0}, c_flatDrawNs{0}, c_flatDrawN{0};
@@ -558,6 +572,8 @@ bool PollSlot(Ctx* c, Slot& s) {
   c_drawN.fetch_add(f.n[kPairDraw], std::memory_order_relaxed);
   c_prepNs.fetch_add(static_cast<uint64_t>(f.ms[kPairPrep] * 1e6), std::memory_order_relaxed);
   c_prepN.fetch_add(f.n[kPairPrep], std::memory_order_relaxed);
+  c_prepFlatNs.fetch_add(static_cast<uint64_t>(f.ms[kPairPrepFlat] * 1e6), std::memory_order_relaxed);
+  c_prepFlatN.fetch_add(f.n[kPairPrepFlat], std::memory_order_relaxed);
   c_flatNs.fetch_add(static_cast<uint64_t>(f.ms[kPairFlat] * 1e6), std::memory_order_relaxed);
   c_flatN.fetch_add(f.n[kPairFlat], std::memory_order_relaxed);
   c_flatDrawNs.fetch_add(static_cast<uint64_t>(f.ms[kPairFlatDraw] * 1e6), std::memory_order_relaxed);
@@ -954,6 +970,7 @@ struct WorkerState {
   int packK = 0;        // as applied
   bool packFlat = false;  // BillboardPack + 256 as applied (k16flat)
   int packWant = 0;     // the key's K with the spread key on (the status line; 0 = the option off or the spread off)
+  bool packFlatWant = false;  // the key asks for the flat pass too (+ 256) with packWant > 0 (the status line)
   int lastPackKey = 0;
   bool packNoSpreadLogged = false;
   bool configured = false;
@@ -983,6 +1000,7 @@ Window TakeWindow(double sec, bool partial, uint64_t armLost) {
   w.gbMs = double(take(c_gbNs)) / 1e6, w.cascMs = double(take(c_cascNs)) / 1e6, w.drawMs = double(take(c_drawNs)) / 1e6;
   w.gbN = take(c_gbN), w.cascN = take(c_cascN), w.drawN = take(c_drawN);
   w.prepMs = double(take(c_prepNs)) / 1e6, w.prepN = take(c_prepN);
+  w.prepFlatMs = double(take(c_prepFlatNs)) / 1e6, w.prepFlatN = take(c_prepFlatN);
   w.flatPasses = take(c_flatPasses), w.flatSeen = take(c_flatSeen), w.flatSpread = take(c_flatSpread);
   w.flatStock = take(c_flatStock), w.flatIndirect = take(c_flatIndirect);
   w.flatMs = double(take(c_flatNs)) / 1e6, w.flatN = take(c_flatN);
@@ -1033,7 +1051,10 @@ void Configure(int strideKey, uint32_t passes, int timing, int logSec, int block
   g_w.packWant = packWant;
   int packK = PackKApplied(packKey, stride, g_disabled.load() || bbpk::Off());
   if (g_disabled.load()) stride = 0, timing = 0, packK = 0;
-  const bool packFlat = packK > 0 && PackFlatFromKey(packKey);  // k16flat: the flat set is read and built only with it
+  // k16flat: the flat set is read and built only with the bit, and only on an adapter it was proven on (NVIDIA,
+  // bbpk::FlatAllowed: refused elsewhere, logged once; REVIEW_R10 #2)
+  g_w.packFlatWant = packWant > 0 && PackFlatFromKey(packKey);
+  const bool packFlat = packK > 0 && PackFlatFromKey(packKey) && bbpk::FlatAllowed();
   if (packK > 0) bbpk::OnConfigure(packK, packFlat);
   // drift: the kill switch zeroed g_stride / g_packK directly (engine.inc SetEngineOff) and was turned back on within
   // one worker tick: the applied keys did not change, the live values did; written again (REVIEW_R1 #11).
@@ -1091,7 +1112,7 @@ PartStatus g_status{"billboard spread"};
 // early_shaders.h Tick).
 void WorkerLog() {
   g_status.Set(StatusText(g_w.stride, g_disabled.load(), g_verifyFail.load()));
-  bbpk::WorkerStatus(g_w.packWant);  // the pack build thread's lines, its latch and status line
+  bbpk::WorkerStatus(g_w.packWant, g_w.packFlatWant);  // the pack build thread's lines, its latch and status line
   {
     std::vector<std::string> notes;
     {

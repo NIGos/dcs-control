@@ -972,7 +972,7 @@ function buildFields() {
     'toggle',null,p => !p.binauralAudio,'',null,null,['3D headphone audio takes priority.','binauralAudio']);
   // GPU savings in their own fold after the CPU parts, with how many are on: the card itself is about the CPU, and the
   // rows at its top pushed the parts below the fold. Faster terrain and shader paths, Faster distant trees, Packed distant
-  // trees and Faster object culling first (on by default; [D3D] BillboardVbSpread=256, BillboardPack=16 and [ChainFast]
+  // trees and Faster object culling first (on by default; [D3D] BillboardVbSpread=256, BillboardPack=272 and [ChainFast]
   // AsubGpuGrid=1, live). Packed distant trees rides on Faster distant trees (VrProfile.UsesBillboardPack).
   // The two that change the image (off by default) come first: they are the ones a pilot decides on. The exact ones follow,
   // each saying so in its visible line.

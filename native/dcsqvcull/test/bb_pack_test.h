@@ -571,8 +571,8 @@ void WarpTests() {
       vbsp::FrameStep(r.w.c, r.w.d, 9500 + k);
     }
     const uint64_t f0 = g_argsFail.load();
-    g_argsChecked[KIndex(16)] = 0;
-    g_lastCheckFrame = 0;
+    g_argsChecked[0][KIndex(16)] = 0;
+    g_lastCheckFrame[0] = 0;
     three(frame++, nullptr, true);
     for (int k = 0; k < 20 && !g_argChecks.empty(); ++k) {
       r.w.c->Flush();
@@ -917,15 +917,36 @@ void FlatPureTests() {
   fw.flatDrawMs = 30.0, fw.flatDrawN = 2600;
   const std::string off = vbsp::FlatTail(fw);
   fw.packFlat = true, fw.flatPacked = 2500, fw.flatPkStock = 100, fw.flatCands = 41, fw.flatIdent = 1;
+  fw.flatArgsOk = 9, fw.flatArgsFail = 0, fw.prepFlatMs = 1.5, fw.prepFlatN = 100, fw.prepMs = 4.0, fw.prepN = 400;
   const std::string on = vbsp::FlatTail(fw);
   Check(off.find(" packed=") == std::string::npos && on.rfind(off, 0) == 0 &&
-            on.substr(off.size()) == " packed=2500 (25.0/f) pack-stock=100 flat-candidates=41 flat-identified=1",
-        ("bbpk flat: the flat tail gains its pack fields only with the bit (parse-flat.ps1 reads the same words): " + on).c_str());
+            on.substr(off.size()) == " packed=2500 (25.0/f) pack-stock=100 flat-candidates=41 flat-identified=1 flat-args ok=9 "
+                                     "fail=0 flat_prep_ms=0.0150",
+        ("bbpk flat: the flat tail gains its pack fields only with the bit (parse-flat.ps1 reads the same words), with the "
+         "flat pass's own argument checks and conversion GPU ms (REVIEW_R10 #1, #5): " + on).c_str());
+  const std::string pk = vbsp::PackTail(fw);
+  Check(pk.find("prep_ms=0.0400 ") != std::string::npos && pk.find("flat_prep") == std::string::npos,
+        ("bbpk flat: prep_ms in the pack tail is the G-buffer passes' conversions only: " + pk).c_str());
+  // the flat set's status (REVIEW_R10 #2, #5): refused on a non-NVIDIA adapter, refused for a shadow PS reading
+  // SV_PrimitiveID, an empty cache, no flat VS identified; null while it works or is being made
+  Check(FlatVendorAllowed(0x10DE) && !FlatVendorAllowed(0x1002) && !FlatVendorAllowed(0x8086) && !FlatVendorAllowed(0x1414) &&
+            !FlatVendorAllowed(0),
+        "bbpk flat: the flat shadow pass is packed on NVIDIA adapters only (AMD, Intel, WARP, unknown refused)");
+  auto starts = [](const char* s, const char* p) { return s && strncmp(s, p, strlen(p)) == 0; };
+  Check(starts(FlatStatusText(false, false, true, 2, 1, 0), "on (flat tree shadows not packed: proven on NVIDIA") &&
+            starts(FlatStatusText(true, true, true, 0, 0, 0), "on (flat tree shadows not packed: a tree shadow pixel shader") &&
+            starts(FlatStatusText(true, false, true, 0, 0, 0), "on (flat tree shadows not packed yet: no tree shadow shaders") &&
+            starts(FlatStatusText(true, false, true, 2, 0, 1), "on (flat tree shadows not packed: DCS's tree shadow shader") &&
+            !FlatStatusText(true, false, true, 2, 1, 0) && !FlatStatusText(true, false, false, 0, 0, 0) &&
+            !FlatStatusText(true, false, true, 2, 1, 3) && !FlatStatusText(true, false, true, 2, 0, 0),
+        "bbpk flat: the status says why the flat set packs nothing (vendor, primitive id, empty cache, no flat VS identified), "
+        "nothing while it works or is being made");
 }
 void FlatConfigureTests() {
   const uint32_t w0 = vbsp::g_window.load();
   ID3D11Device* const savedDev = eshd::g_dev;
   eshd::g_dev = nullptr;  // no build thread from this test
+  g_vendor = static_cast<int>(kVendorNvidia);  // the flat pass packs on NVIDIA only (FlatAllowed; no device here)
   vbsp::Configure(256, 5, 1, 5, 21, 16);
   Check(vbsp::g_packK.load() == 16 && !vbsp::g_packFlat.load() && !g_flatWanted.load(), "bbpk flat: BillboardPack=16: G-buffer only");
   vbsp::Configure(256, 5, 1, 5, 21, 272);
@@ -938,7 +959,23 @@ void FlatConfigureTests() {
   Check(vbsp::g_packK.load() == 0 && !vbsp::g_packFlat.load(), "bbpk flat: BillboardPack=256 (no K) refused: taken as 0");
   vbsp::Configure(0, 5, 0, 10, 0, 272);
   Check(vbsp::g_packK.load() == 0 && !vbsp::g_packFlat.load(), "bbpk flat: 272 with the spread off: nothing applied");
+  // REVIEW_R10 #2: another vendor's adapter (AMD here): 272 packs the G-buffer passes only, the flat set never wanted,
+  // the status line says why
+  g_vendor = 0x1002;
+  vbsp::Configure(256, 5, 1, 5, 21, 272);
+  Check(vbsp::g_packK.load() == 16 && !vbsp::g_packFlat.load() && !g_flatWanted.load(),
+        "bbpk flat: BillboardPack=272 on a non-NVIDIA adapter: K16 in the G-buffer passes, the flat pass not packed");
+  g_scanned = true, g_nCands = 3;
+  WorkerStatus(16, true);
+  Check(g_status.last.rfind("on (flat tree shadows not packed: proven on NVIDIA", 0) == 0,
+        ("bbpk flat: the status says the flat shadows are not packed on this adapter: " + g_status.last).c_str());
+  g_vendor = static_cast<int>(kVendorNvidia);
+  WorkerStatus(16, true);
+  Check(g_status.last == "on", ("bbpk flat: on NVIDIA, a flat set still being read: the status stays on: " + g_status.last).c_str());
+  WorkerStatus(16, false);
+  g_scanned = false, g_nCands = 0;
   vbsp::Configure(0, 1, 0, 10, 0, 0);
+  g_vendor = -1;
   eshd::g_dev = savedDev;
 }
 // The flat set's read and build: only with the bit; a shadow PS reading SV_PrimitiveID refuses the flat set alone.
@@ -1108,6 +1145,19 @@ void FlatWarpTests() {
     Check(c_packedFlat.load() == p0 + 4 && refs(r.right) == a && refs(r.vb) == b && refs(r.ib) == c && refs(r.args) == d && refs(r.il) == e,
           "bbpk flat: reference counts of DCS's VS, VB, IB, arguments and layout steady across packed flat frames");
   }
+  // REVIEW_R10 #1: the flat pass has its own argument-check budget: with the G-buffer passes' budget spent this frame,
+  // a packed flat draw is still checked (a flat check, logged with " flat")
+  {
+    r.SetN(37);
+    vbsp::g_stride = 256, vbsp::g_packK = 16, vbsp::g_packFlat = true;
+    Frame(r, fp, frame++, r.right, nullptr);
+    g_argsChecked[0][KIndex(16)] = kArgsChecks, g_lastCheckFrame[0] = frame;
+    g_argsChecked[1][KIndex(16)] = 0, g_lastCheckFrame[1] = 0;
+    const uint64_t p0 = c_packedFlat.load();
+    Frame(r, fp, frame++, r.right, nullptr);
+    Check(c_packedFlat.load() == p0 + 1 && g_argsChecked[1][KIndex(16)] == 1 && g_argsChecked[0][KIndex(16)] == kArgsChecks,
+          "bbpk flat: the G-buffer passes' argument-check budget spent, a packed flat draw is still checked (its own budget)");
+  }
   // the IMMUTABLE-only rule: a DEFAULT-usage billboard VB in the flat pass stays on DCS's own binding (no spread, no pack)
   {
     ID3D11Buffer* dyn = nullptr;
@@ -1157,6 +1207,8 @@ void FlatWarpTests() {
     vbsp::FrameStep(r.w.c, r.w.d, 9700 + i);
   }
   Check(g_argsFail.load() == 0 && g_meshFail.load() == 0 && g_off.load() == kOffNone, "bbpk flat: argument and mesh checks clean");
+  Check(g_argsOkFlat.load() > 0 && g_argsFailFlat.load() == 0,
+        "bbpk flat: the flat draws' argument checks ran on their own counters and all were OK");
   vbsp::g_stride = 0, vbsp::g_packK = 0, vbsp::g_packFlat = false;
   vbsp::ReleaseAll();
   r.Bind(r.right);

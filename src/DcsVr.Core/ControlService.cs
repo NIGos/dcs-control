@@ -870,6 +870,10 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
                         fineTune[key] = held;
                 content = IniFile.Encode(IniFile.SetValues(IniFile.Decode(content), fineTune), content);
             }
+            // [D3D] BillboardPack=272 (K16 also in the flat shadow pass) only to a payload that takes it: an earlier one
+            // (DCS started by an earlier app version) refuses 272 whole and would pack nothing; it gets 16 (REVIEW_R10 #7).
+            if (!selfWritten && name.Equals(LiveSettings.EngineFile, StringComparison.OrdinalIgnoreCase) && !LiveSettings.FlatPackInstalled(journal))
+                content = IniFile.Encode(LiveSettings.EngineIniForPayload(IniFile.Decode(content), false), content);
             Dictionary<string, string> before, after;
             if (selfWritten)
             {
