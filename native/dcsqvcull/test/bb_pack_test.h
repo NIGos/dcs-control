@@ -8,6 +8,10 @@
 // candidate reproduces stays unpacked. Release safety: an argument FAIL and an anomaly latch packing off for the
 // session (the spread stays), a fault's abort puts DCS's state back, packing needs the spread on, a cache without
 // candidates is read again after a mission event. QV_VBSP_ONLY=1 runs these with the VB spread tests.
+// k16flat (BillboardPack + 256, FlatTests / FlatScanTests): the key, the flat tail, the flat set read only with the bit,
+// a flat-pass VS identified among the flat candidates only, the packed flat draw byte-identical with DCS's state and
+// reference counts back, the IMMUTABLE-only rule, a shadow PS reading SV_PrimitiveID refusing the flat set alone.
+// DCS's own flat VS / PS: bb_pack_flat_test.h.
 #pragma once
 
 namespace bbpktest {
@@ -768,6 +772,24 @@ void RealCacheTest() {
             g_scan.psPrimId == 0,
         "bbpk: this PC's DCS cache: speedtree candidates found, every one patched and created for K 16 with its "
         "stream-output GS; no speedtree PS reads SV_PrimitiveID");
+  // k16flat: the flat set on the same cache (the speedtree shadow files), as the payload reads it with BillboardPack + 256
+  const ULONGLONG t1 = GetTickCount64();
+  Scan(w.d, true);
+  BuildK(w.d, 16);
+  int fpatched = 0;
+  for (int i = 0; i < g_nFCands.load(); ++i) fpatched += g_fcands[i]->vs[KIndex(16)].load() != nullptr;
+  {
+    std::lock_guard<std::mutex> lock(g_logMu);
+    lines.clear();
+    lines.swap(g_workerLines);
+  }
+  for (const std::string& l : lines) printf("  %s\n", l.c_str());
+  printf("  bbpk flat: real cache: %d flat candidates, %d patched for K16, %llu ms\n", g_nFCands.load(), fpatched,
+         static_cast<unsigned long long>(GetTickCount64() - t1));
+  Check(g_fscan.speedtree > 0 && g_nFCands.load() > 0 && fpatched == g_nFCands.load() && g_fkReady[KIndex(16)].load() &&
+            g_fscan.psPrimId == 0 && !g_flatPrimId.load() && g_off.load() == kOffNone,
+        "bbpk flat: this PC's DCS cache: speedtree shadow candidates found, every one patched and created for K 16 with "
+        "its stream-output GS; no speedtree shadow PS reads SV_PrimitiveID");
   g_metaDir.clear();
   vbsp::ReleaseAll();
 }
@@ -876,6 +898,278 @@ void RescanTests() {
   eshd::g_dev = savedDev;
 }
 
+// --- k16flat: packing in the flat shadow pass (BillboardPack + 256) ---------------------------------------------------
+void FlatPureTests() {
+  Check(vbsp::PackKFromKey(272) == 16 && vbsp::PackFlatFromKey(272) && vbsp::PackKFromKey(264) == 8 && vbsp::PackFlatFromKey(264) &&
+            vbsp::PackKFromKey(16) == 16 && !vbsp::PackFlatFromKey(16) && vbsp::PackKFromKey(256) == -1 &&
+            !vbsp::PackFlatFromKey(256) && vbsp::PackKFromKey(268) == -1 && !vbsp::PackFlatFromKey(268) &&
+            vbsp::PackKFromKey(512 + 16) == -1 && vbsp::PackKFromKey(0) == 0 && !vbsp::PackFlatFromKey(0),
+        "bbpk flat: BillboardPack K + 256 = K in the flat shadow pass too; 256 alone, 268 and other bits refused; 16 alone "
+        "not in the flat pass");
+  Check(SpeedtreeKind("metashaders/terrain/5.1/speedtree5.1.shadows.fx|metashaders/transformmodifiers/x.hlsl|A=;") == 2 &&
+            SpeedtreeKind("metashaders/terrain/5.1/speedtree5.1.fx|t|USE_3D_AO=1;") == 1 &&
+            SpeedtreeKind("metashaders/terrain/5.1/SpeedTree5.1.Shadows.fx|t|") == 2 &&
+            SpeedtreeKind("metashaders/model/shadows.fx|speedtree|") == 0 && SpeedtreeKind("") == 0 &&
+            SpeedtreeShadowKey("metashaders/speedtree5.1.shadows.fx|t|") && !SpeedtreeGBufferKey("metashaders/speedtree5.1.shadows.fx|t|"),
+        "bbpk flat: cache file kinds by the fx name (G-buffer speedtree, speedtree shadows, other)");
+  vbsp::Window fw;
+  fw.frames = 100, fw.gpuFrames = 100, fw.passes = 5, fw.flatPasses = 100, fw.flatSeen = 2600, fw.flatMs = 61.0, fw.flatN = 100;
+  fw.flatDrawMs = 30.0, fw.flatDrawN = 2600;
+  const std::string off = vbsp::FlatTail(fw);
+  fw.packFlat = true, fw.flatPacked = 2500, fw.flatPkStock = 100, fw.flatCands = 41, fw.flatIdent = 1;
+  const std::string on = vbsp::FlatTail(fw);
+  Check(off.find(" packed=") == std::string::npos && on.rfind(off, 0) == 0 &&
+            on.substr(off.size()) == " packed=2500 (25.0/f) pack-stock=100 flat-candidates=41 flat-identified=1",
+        ("bbpk flat: the flat tail gains its pack fields only with the bit (parse-flat.ps1 reads the same words): " + on).c_str());
+}
+void FlatConfigureTests() {
+  const uint32_t w0 = vbsp::g_window.load();
+  ID3D11Device* const savedDev = eshd::g_dev;
+  eshd::g_dev = nullptr;  // no build thread from this test
+  vbsp::Configure(256, 5, 1, 5, 21, 16);
+  Check(vbsp::g_packK.load() == 16 && !vbsp::g_packFlat.load() && !g_flatWanted.load(), "bbpk flat: BillboardPack=16: G-buffer only");
+  vbsp::Configure(256, 5, 1, 5, 21, 272);
+  Check(vbsp::g_packK.load() == 16 && vbsp::g_packFlat.load() && g_flatWanted.load() && vbsp::g_window.load() == w0 + 2,
+        "bbpk flat: BillboardPack=272: K16 with the flat pass, the flat set wanted, a new window");
+  vbsp::Configure(256, 5, 1, 5, 21, 16);
+  Check(vbsp::g_packK.load() == 16 && !vbsp::g_packFlat.load() && !g_flatWanted.load() && vbsp::g_window.load() == w0 + 3,
+        "bbpk flat: back to 16: the flat pass off, a new window (the A/B's OFF block)");
+  vbsp::Configure(256, 5, 1, 5, 21, 256);
+  Check(vbsp::g_packK.load() == 0 && !vbsp::g_packFlat.load(), "bbpk flat: BillboardPack=256 (no K) refused: taken as 0");
+  vbsp::Configure(0, 5, 0, 10, 0, 272);
+  Check(vbsp::g_packK.load() == 0 && !vbsp::g_packFlat.load(), "bbpk flat: 272 with the spread off: nothing applied");
+  vbsp::Configure(0, 1, 0, 10, 0, 0);
+  eshd::g_dev = savedDev;
+}
+// The flat set's read and build: only with the bit; a shadow PS reading SV_PrimitiveID refuses the flat set alone.
+void FlatScanTests() {
+  const std::vector<uint8_t> vs = Compile(kVsFmt, "vs_5_0", "0x1234u"), vsShadow = Compile(kVsFmt, "vs_5_0", "0x5151u");
+  const std::vector<uint8_t> psPrim = Compile(
+      "uint4 main(float4 p : SV_Position, uint id : SV_PrimitiveID) : SV_Target { return uint4(id, 0, 0, 1); }", "ps_5_0");
+  estest::Warp w;
+  if (vs.empty() || vsShadow.empty() || psPrim.empty() || !w.Make()) {
+    QvSkip("bbpk flat: compiler or WARP not available: flat scan tests\n");
+    return;
+  }
+  wchar_t tmp[MAX_PATH];
+  GetTempPathW(MAX_PATH, tmp);
+  const std::wstring dir = std::wstring(tmp) + L"qv_bbpk_flat_" + std::to_wstring(GetCurrentProcessId());
+  CreateDirectoryW(dir.c_str(), nullptr);
+  auto writeFile = [&](const wchar_t* name, const char* fx, const std::vector<uint8_t>& blob) {
+    const std::string key = std::string("metashaders/terrain/5.1/") + fx + "|transform|USE_3D_AO=1;";
+    std::vector<uint8_t> file(4, 0);
+    pep::Wr32(file.data(), static_cast<uint32_t>(key.size()));
+    file.insert(file.end(), key.begin(), key.end());
+    file.insert(file.end(), blob.begin(), blob.end());
+    FILE* f = nullptr;
+    if (_wfopen_s(&f, (dir + L"\\" + name).c_str(), L"wb") == 0 && f) fwrite(file.data(), 1, file.size(), f), fclose(f);
+  };
+  auto waitBuilt = [] {
+    for (int i = 0; i < 500 && g_building.load(); ++i) Sleep(10);
+  };
+  ID3D11Device* const savedDev = eshd::g_dev;
+  eshd::g_dev = w.d;
+  vbsp::ReleaseAll();
+  g_metaDir = dir;
+  writeFile(L"g.meta2", "speedtree5.1.fx", vs);
+  writeFile(L"s.meta2", "speedtree5.1.shadows.fx", vsShadow);
+  OnConfigure(16);
+  waitBuilt();
+  Check(g_nCands.load() == 1 && g_kReady[KIndex(16)].load() && !g_fscanned.load() && g_nFCands.load() == 0 && g_fcands.empty(),
+        "bbpk flat: without the bit only the G-buffer files are read: nothing of the flat set read or created");
+  OnConfigure(16, true);
+  waitBuilt();
+  Check(g_fscanned.load() && g_nFCands.load() == 1 && g_fkReady[KIndex(16)].load() && g_fcands[0]->vs[KIndex(16)].load() &&
+            g_fcands[0]->blob == vsShadow && g_nCands.load() == 1 && g_cands[0]->blob == vs && g_kReady[KIndex(16)].load(),
+        "bbpk flat: with the bit the shadow files are read into the flat set (patched for K 16); the G-buffer set unchanged");
+  OnConfigure(8, true);
+  waitBuilt();
+  Check(g_fkReady[KIndex(8)].load() && g_fcands[0]->vs[KIndex(8)].load() && g_cands[0]->vs[KIndex(8)].load(),
+        "bbpk flat: another K builds both sets");
+  // a shadow PS that reads SV_PrimitiveID: the flat set refused, G-buffer packing untouched
+  vbsp::ReleaseAll();
+  writeFile(L"p.meta2", "speedtree5.1.shadows.fx", psPrim);
+  OnConfigure(16, true);
+  waitBuilt();
+  WorkerLog();
+  Check(g_flatPrimId.load() && g_nFCands.load() == 0 && g_off.load() == kOffNone && g_nCands.load() == 1 && g_kReady[KIndex(16)].load(),
+        "bbpk flat: a speedtree shadow PS reading SV_PrimitiveID: the flat set refused for the session, G-buffer packing on");
+  ReleaseMeshes();
+  Check(!g_frescan.load(), "bbpk flat: refused: the shadow files are not read again");
+  vbsp::ReleaseAll();
+  g_metaDir.clear();
+  for (const wchar_t* nm : {L"g.meta2", L"s.meta2", L"p.meta2"}) DeleteFileW((dir + L"\\" + nm).c_str());
+  RemoveDirectoryW(dir.c_str());
+  eshd::g_dev = savedDev;
+}
+// The flat pass through the hook (synthetic "DCS" VS; DCS's own: bb_pack_flat_test.h).
+void FlatWarpTests() {
+  Rig r;
+  if (!r.Make()) {
+    QvSkip("bbpk flat: WARP or the compiler not available: flat packed draw tests\n");
+    return;
+  }
+  auto refs = [](IUnknown* p) {
+    p->AddRef();
+    return p->Release();
+  };
+  r.Bind(r.right);  // the context's own references (DCS's binding) in the baseline too
+  const ULONG r0vs = refs(r.right), r0vb = refs(r.vb), r0ib = refs(r.ib), r0args = refs(r.args), r0il = refs(r.il);
+  ID3D11DeviceContext* const savedCtx = eshd::g_ctx;
+  ID3D11Device* const savedDev = eshd::g_dev;
+  const DWORD savedTop = ptiming::g_topTid.load();
+  const uint64_t savedFrame = ptiming::g_execFrame.load();
+  eshd::g_ctx = r.w.c, eshd::g_dev = r.w.d;
+  for (int k = 0; k < eshd::kDkCount; ++k) eshd::g_slot[k] = DcsQv_ContextSlot(eshd::kDkNames[k]);
+  eshd::g_stopping = false, eshd::g_fault = false;
+  ptiming::g_topTid = GetCurrentThreadId();
+  vbsptest::FakePass gb{&vbsptest::g_vt[0], 11, "GBufferPass"}, flat{&vbsptest::g_vt[0], 20, "SimpleFlatShadowPass"};
+  void* gp = &gb;
+  void* fp = &flat;
+  eshd::g_passLabel[gp] = "GBufferPassData:GBufferPass";
+  eshd::g_passSsao[gp] = false;
+  eshd::g_passLabel[fp] = "SimplePassData:SimpleFlatShadowPass";
+  eshd::g_passSsao[fp] = false;
+  vbsp::g_disabled = false, vbsp::g_resetReq = false;
+  vbsp::ReleaseAll();
+  vbsp::g_passes = 5, vbsp::g_timing = 0, vbsp::g_timePasses = 0;
+  // the G-buffer set has only the decoy; the flat set the decoy and the right one: the same "DCS" VS object is a
+  // billboard VS of the flat pass only
+  Check(InjectCandidates(r.w.d, {r.vsDecoy}, {8, 16}) && InjectCandidates(r.w.d, {r.vsDecoy, r.vsRight}, {8, 16}, true) &&
+            g_nCands.load() == 1 && g_nFCands.load() == 2 && g_fkReady[KIndex(16)].load() && g_fkReady[KIndex(8)].load() &&
+            g_fcands[1]->vs[KIndex(16)].load() && g_fcands[1]->so,
+        "bbpk flat: both sets injected and built for K 8 / 16");
+  uint64_t frame = 3000;
+  // BillboardPack=16 alone: the flat pass is spread, never packed
+  {
+    r.SetN(37);
+    vbsp::g_stride = 0, vbsp::g_packK = 0, vbsp::g_packFlat = false;
+    const std::vector<uint8_t> stock = Frame(r, fp, frame++, r.right, nullptr);
+    vbsp::g_stride = 256, vbsp::g_packK = 16;
+    const uint64_t pf0 = c_packedFlat.load(), sp0 = vbsp::c_flatSpread.load();
+    std::vector<uint8_t> img;
+    for (int t = 0; t < 4; ++t) img = Frame(r, fp, frame++, r.right, nullptr);
+    Check(c_packedFlat.load() == pf0 && vbsp::c_flatSpread.load() == sp0 + 4 && img == stock && FindVs(r.right, true) < 0,
+          "bbpk flat: BillboardPack 16 without the bit: the flat pass spread only, never probed or packed, picture stock");
+  }
+  bool allEq = true, allBack = true, allPacked = true;
+  for (uint32_t n : {37u, 32u, 5u, 64u, 0u}) {
+    r.SetN(n);
+    vbsp::g_stride = 0, vbsp::g_packK = 0, vbsp::g_packFlat = false;
+    After af;
+    const std::vector<uint8_t> stock = Frame(r, fp, frame++, r.right, &af);
+    for (int K : {8, 16}) {
+      vbsp::g_stride = 256, vbsp::g_packK = K, vbsp::g_packFlat = true;
+      const uint64_t p0 = c_packedFlat.load(), g0 = c_packed.load();
+      std::vector<uint8_t> img;
+      int tries = 0;
+      for (; tries < 40 && c_packedFlat.load() == p0; ++tries) {
+        img = Frame(r, fp, frame++, r.right, &af);
+        Sleep(1);
+      }
+      int cand = -2;
+      const int vi = FindVs(r.right, true);
+      if (vi >= 0) cand = g_vs[vi].cand;
+      const bool packed = c_packedFlat.load() > p0 && c_packed.load() == g0 && vi >= 0 && g_vs[vi].state == 2 && cand == 1;
+      if (!packed || img != stock) printf("  bbpk flat: N %u K %d: packed %d (state %d cand %d, %d frames), picture %s\n", n, K,
+                                          packed, vi >= 0 ? g_vs[vi].state : -1, cand, tries, img == stock ? "equal" : "DIFFERS");
+      allPacked = allPacked && packed;
+      allEq = allEq && img == stock;
+      allBack = allBack && af.vs && af.vb && af.ib && !vbsp::g_rt.argsOverride;
+    }
+  }
+  Check(allPacked, "bbpk flat: the flat-pass VS identified by output as the flat set's right candidate (#1), draws packed on "
+                   "the flat counter (the G-buffer counter unchanged)");
+  Check(allEq, "bbpk flat: N 37 / 32 / 5 / 64 / 0, K 8 and 16: the packed flat draw renders byte-identically to the stock draw");
+  Check(allBack, "bbpk flat: DCS's VS, IB and VB (stride 72) and DCS's arguments are bound again after every packed flat draw");
+  // the same VS object in a G-buffer pass: probed against the G-buffer set only (the decoy): no match there, never
+  // packed, picture stock; its flat identity untouched
+  {
+    r.SetN(37);
+    vbsp::g_stride = 0, vbsp::g_packK = 0;
+    const std::vector<uint8_t> stock = Frame(r, gp, frame++, r.right, nullptr);
+    vbsp::g_stride = 256, vbsp::g_packK = 16, vbsp::g_packFlat = true;
+    const uint64_t g0 = c_packed.load();
+    std::vector<uint8_t> img;
+    for (int t = 0; t < 8; ++t) img = Frame(r, gp, frame++, r.right, nullptr);
+    const int gi = FindVs(r.right, false), fi = FindVs(r.right, true);
+    Check(gi >= 0 && g_vs[gi].state == 3 && fi >= 0 && g_vs[fi].state == 2 && c_packed.load() == g0 && img == stock,
+          "bbpk flat: a G-buffer VS is never matched to a shadow candidate (G-buffer set only: no match, stock picture); its "
+          "flat-pass identity stays");
+  }
+  // reference counts: steady across packed flat frames
+  {
+    r.SetN(37);
+    vbsp::g_stride = 256, vbsp::g_packK = 16, vbsp::g_packFlat = true;
+    Frame(r, fp, frame++, r.right, nullptr);
+    const ULONG a = refs(r.right), b = refs(r.vb), c = refs(r.ib), d = refs(r.args), e = refs(r.il);
+    const uint64_t p0 = c_packedFlat.load();
+    for (int t = 0; t < 4; ++t) Frame(r, fp, frame++, r.right, nullptr);
+    Check(c_packedFlat.load() == p0 + 4 && refs(r.right) == a && refs(r.vb) == b && refs(r.ib) == c && refs(r.args) == d && refs(r.il) == e,
+          "bbpk flat: reference counts of DCS's VS, VB, IB, arguments and layout steady across packed flat frames");
+  }
+  // the IMMUTABLE-only rule: a DEFAULT-usage billboard VB in the flat pass stays on DCS's own binding (no spread, no pack)
+  {
+    ID3D11Buffer* dyn = nullptr;
+    D3D11_BUFFER_DESC bd{720, D3D11_USAGE_DEFAULT, D3D11_BIND_VERTEX_BUFFER, 0, 0, 0};
+    if (SUCCEEDED(r.w.d->CreateBuffer(&bd, nullptr, &dyn))) {
+      r.w.c->CopyResource(dyn, r.vb);
+      ID3D11Buffer* const imm = r.vb;
+      r.vb = dyn;
+      r.SetN(37);
+      vbsp::g_stride = 0, vbsp::g_packK = 0;
+      const std::vector<uint8_t> stock = Frame(r, fp, frame++, r.right, nullptr);
+      vbsp::g_stride = 256, vbsp::g_packK = 16, vbsp::g_packFlat = true;
+      const uint64_t p0 = c_packedFlat.load(), st0 = vbsp::c_flatStock.load();
+      After af;
+      const std::vector<uint8_t> img = Frame(r, fp, frame++, r.right, &af);
+      Check(c_packedFlat.load() == p0 && vbsp::c_flatStock.load() == st0 + 1 && img == stock && af.vb,
+            "bbpk flat: a non-IMMUTABLE billboard VB in the flat pass: DCS's own binding (not packed, not spread), picture stock");
+      r.vb = imm;
+      dyn->Release();
+    } else {
+      Check(false, "bbpk flat: DEFAULT VB created");
+    }
+  }
+  // a shadow PS reading SV_PrimitiveID (the scan's refusal): flat draws stock from then on, counted on the flat counter
+  {
+    r.SetN(37);
+    vbsp::g_stride = 256, vbsp::g_packK = 16, vbsp::g_packFlat = true;
+    g_flatPrimId = true;
+    const uint64_t p0 = c_packedFlat.load(), s0 = c_stockFlat.load();
+    Frame(r, fp, frame++, r.right, nullptr);
+    Check(c_packedFlat.load() == p0 && c_stockFlat.load() == s0 + 1 && g_off.load() == kOffNone,
+          "bbpk flat: the flat set refused (a shadow PS reads SV_PrimitiveID): flat draws stock, packing not latched off");
+    g_flatPrimId = false;
+  }
+  // the window: flat packed draws in the flat tail
+  {
+    vbsp::Window wnd;
+    wnd.frames = 10, wnd.passes = 5, wnd.packFlat = true;
+    TakeWindow(wnd);
+    const std::string t = vbsp::FlatTail(wnd);
+    Check(wnd.flatPacked > 0 && wnd.flatCands == 2 && wnd.flatIdent >= 1 && t.find(" packed=") != std::string::npos,
+          ("bbpk flat: the window's flat tail counts the packed flat draws: " + t).c_str());
+  }
+  for (int i = 0; i < 20 && !g_argChecks.empty(); ++i) {
+    r.w.c->Flush();
+    Sleep(2);
+    vbsp::FrameStep(r.w.c, r.w.d, 9700 + i);
+  }
+  Check(g_argsFail.load() == 0 && g_meshFail.load() == 0 && g_off.load() == kOffNone, "bbpk flat: argument and mesh checks clean");
+  vbsp::g_stride = 0, vbsp::g_packK = 0, vbsp::g_packFlat = false;
+  vbsp::ReleaseAll();
+  r.Bind(r.right);
+  Check(refs(r.right) == r0vs && refs(r.vb) == r0vb && refs(r.ib) == r0ib && refs(r.args) == r0args && refs(r.il) == r0il &&
+            g_nFCands.load() == 0 && g_fcands.empty() && !g_fscanned.load(),
+        "bbpk flat: after the release every reference count is DCS's own again, the flat set freed");
+  if (eshd::g_tiny) eshd::g_tiny->Release(), eshd::g_tiny = nullptr;
+  eshd::g_passLabel.erase(gp), eshd::g_passSsao.erase(gp), eshd::g_passLabel.erase(fp), eshd::g_passSsao.erase(fp);
+  eshd::g_ctx = savedCtx, eshd::g_dev = savedDev;
+  ptiming::g_topTid = savedTop;
+  ptiming::g_execFrame = savedFrame;
+}
+
 void Run() {
   PureTests();
   PatchTests();
@@ -883,6 +1177,10 @@ void Run() {
   WarpTests();
   RescanTests();
   RealCacheTest();
+  FlatPureTests();
+  FlatConfigureTests();
+  FlatScanTests();
+  FlatWarpTests();
 }
 
 }  // namespace bbpktest
