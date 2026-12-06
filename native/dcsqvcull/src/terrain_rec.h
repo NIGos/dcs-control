@@ -452,6 +452,7 @@ struct TimeCounters {
   uint64_t guard = 0, skip = 0, flush = 0, probe = 0, probes = 0, probesSaved = 0;
   uint64_t exec = 0, restore = 0;    // of skip + flush: ExecuteCommandList, the effect/streaming restore
   uint64_t stock = 0, stockN = 0;    // DCS's own vt[8] for items drawn stock while replay is on (cycles, calls)
+  uint64_t probesCapped = 0, probeMax = 0;  // probes deferred by the per-frame cap; most probes in one frame
 };
 TimeCounters g_tm;
 double g_tscPerMs = 3.0e6;
@@ -484,6 +485,18 @@ std::atomic<int> g_inHook{0};
 std::atomic<uint64_t>* g_frameSrc = nullptr;
 uint64_t g_frame = ~0ull;
 int g_viewCount[32] = {};
+std::unordered_map<uint64_t, int> g_idCount;  // per frame: calls seen per (shading, targets, viewport) identity
+// Probe cap (audit R2): at most kProbeCap probes per frame; the rest stay stock and are probed in later frames.
+int g_probeCap = 32;  // tests lower it
+int g_frameProbes = 0;
+// Records not seen for kExpireFrames are dropped (audit R3), swept every kSweepFrames; a mission event clears all.
+constexpr uint64_t kExpireFrames = 600, kSweepFrames = 256;
+std::atomic<bool> g_missionReq{false};
+void NoteMissionEvent() { g_missionReq.store(true, std::memory_order_release); }
+uint64_t g_missionClears = 0, g_expired = 0;
+// Per-frame recorder work on the render thread (guard + skip + flush + probe cycles): window max, median, p95.
+uint64_t g_frameWork = 0;
+std::vector<uint32_t> g_frameWorkUs;
 // sequences: per (shading, view) the items of this and the previous frame
 std::map<std::pair<int, int>, std::vector<void*>> g_seqNow, g_seqPrev;
 std::map<std::pair<int, int>, std::unordered_map<void*, void*>> g_succPrev;  // item -> next item, previous frame
@@ -496,6 +509,7 @@ std::vector<GapNote> g_gapNotes;  // first 16 per window
 
 // render-thread context
 thread_local int t_depth = 0, t_shading = 0, t_view = 0, t_pass = 0, t_apply = 0;
+thread_local int t_viewOrd = 0;  // the call's ordinal among this shading's calls in the frame (logs only)
 thread_local void* t_mat = nullptr;
 thread_local void* t_item = nullptr;
 thread_local bool t_inItem = false;
@@ -561,8 +575,16 @@ MatFn g_matOrig = nullptr, g_instOrig = nullptr;
 ApplyFn g_applyOrig = nullptr;
 DrawFn g_drawOrig = nullptr, g_drawIndOrig = nullptr;
 
+void ExpireAndClear(uint64_t f);
 void NewFrame(uint64_t f) {
   g_frameFaults = 0;
+  g_frameProbes = 0;
+  if (g_frame != ~0ull) {
+    g_frameWorkUs.push_back(static_cast<uint32_t>((std::min)(4.0e9, g_frameWork * 1000.0 / g_tscPerMs)));
+    g_frameWork = 0;
+  }
+  g_idCount.clear();
+  ExpireAndClear(f);
   if (g_frame != ~0ull) {
     g_c.frames++;
     g_seqPrev.swap(g_seqNow);
@@ -606,13 +628,36 @@ void __fastcall TerrHook(void* self, int shading, void* ctx, uint32_t flags) {
   }
   const uint64_t f = FrameNow();
   if (f != g_frame) NewFrame(f);
-  const int sDepth = t_depth, sSh = t_shading, sView = t_view;
+  const int sDepth = t_depth, sSh = t_shading, sView = t_view, sVo = t_viewOrd;
   const std::vector<void*>* sList = t_list;
   const size_t sPos = t_listPos;
   const int sOrd = t_ord;
   t_ord = 0;
   t_shading = sh;
-  t_view = g_viewCount[sh]++;
+  // The call's identity (audit T3): shading, the bound depth and colour target and the viewport, and how many calls
+  // of that identity came before in this frame. A call DCS skips or one we do not see shifts no other call's key.
+  {
+    t_viewOrd = g_viewCount[sh]++;
+    H id;
+    id.U(static_cast<uint64_t>(sh));
+    if (auto* imm = static_cast<ID3D11DeviceContext*>(g_ctx)) {
+      ID3D11RenderTargetView* rtv = nullptr;
+      ID3D11DepthStencilView* dsv = nullptr;
+      imm->OMGetRenderTargets(1, &rtv, &dsv);
+      id.P(rtv), id.P(dsv);
+      if (rtv) rtv->Release();
+      if (dsv) dsv->Release();
+      D3D11_VIEWPORT vp{};
+      UINT n = 1;
+      imm->RSGetViewports(&n, &vp);
+      id.B(reinterpret_cast<const uint8_t*>(&vp), sizeof(vp));
+    } else {
+      id.U(0xffffu + static_cast<uint64_t>(t_viewOrd));  // no context yet: the ordinal
+    }
+    const int occ = g_idCount[id.v]++;
+    id.U(static_cast<uint64_t>(occ));
+    t_view = static_cast<int>(id.v & 0x7fffffff);
+  }
   t_list = ReadList(static_cast<uint8_t*>(self), g_listBuf) ? &g_listBuf : nullptr;
   t_listPos = 0;
   t_depth = sDepth + 1;
@@ -627,7 +672,7 @@ void __fastcall TerrHook(void* self, int shading, void* ctx, uint32_t flags) {
   } else {
     t_callSeqClear();
   }
-  t_depth = sDepth, t_shading = sSh, t_view = sView, t_list = sList, t_listPos = sPos, t_ord = sOrd;
+  t_depth = sDepth, t_shading = sSh, t_view = sView, t_list = sList, t_listPos = sPos, t_ord = sOrd, t_viewOrd = sVo;
   g_inHook.fetch_sub(1);
 }
 
@@ -756,18 +801,21 @@ void MatCommon(MatFn orig, void* mat, void* item, void* ctx, void* renderable) {
     g_replayLatched.store(true);
   }
   g_tm.guard += __rdtsc() - t0;
+  g_frameWork += __rdtsc() - t0;
   g_c.guardWhy[why]++;
   if (replay) NoteCall(mat, item);  // every call, guarded or not: the next frame's segments must not span a stock item
   if (replay && why == kGOk && ord >= t_allowLo && ord < t_allowHi) {
     t0 = __rdtsc();
     const bool skipped = TrySkip(orig, mat, item, ctx, renderable, g.hash);
     g_tm.skip += __rdtsc() - t0;
+    g_frameWork += __rdtsc() - t0;
     if (skipped) return;  // drawn from a list later
   }
   if (replay) {  // the skipped items before this stock draw
     t0 = __rdtsc();
     Flush();
     g_tm.flush += __rdtsc() - t0;
+    g_frameWork += __rdtsc() - t0;
   }
   if (replay && why != kGOk) Refuse(Key{mat, item, t_shading, t_view, -1}, 0, g_frame);  // not guardable: back off
   void* sMat = t_mat;
@@ -784,6 +832,11 @@ void MatCommon(MatFn orig, void* mat, void* item, void* ctx, void* renderable) {
     probe = false;
     g_tm.probesSaved++;
   }
+  if (probe && g_frameProbes >= g_probeCap) {  // later frames probe the rest (no burst)
+    probe = false;
+    g_tm.probesCapped++;
+  }
+  if (probe) g_tm.probeMax = (std::max)(g_tm.probeMax, static_cast<uint64_t>(++g_frameProbes));
   if (probe) {
     t0 = __rdtsc();
     BeginProbe(mat);
@@ -796,6 +849,7 @@ void MatCommon(MatFn orig, void* mat, void* item, void* ctx, void* renderable) {
     t0 = __rdtsc();
     EndProbe(mat, item, g.hash);
     g_tm.probe += __rdtsc() - t0;
+    g_frameWork += __rdtsc() - t0;
     g_tm.probes++;
   }
   if (t_haveSt && t_guardOk) Finish(Key{mat, item, t_shading, t_view, t_apply - 1}, t_st);
@@ -1026,6 +1080,7 @@ struct ItemRec {
   std::vector<uint8_t*> fxNum;  // numeric variables written (their modification stamp is refreshed)
   std::vector<TexReq> tex;
   bool ok = false;
+  mutable uint64_t lastSeen = 0;  // frame (render thread only; the worker never reads it)
 };
 std::unordered_map<Key, std::shared_ptr<const ItemRec>, KeyHash> g_items;  // key with apply = -1
 
@@ -1045,6 +1100,7 @@ struct ReplayCounters {
   uint64_t restoreFault = 0, segExec = 0, inlineRuns = 0, notReady = 0, segQueued = 0;
   uint64_t stageRefuse[4] = {};  // packets refused per stage with a real shader: GS, HS, DS, CS
   uint64_t fxWhy[4] = {};
+  uint64_t invalidated = 0;          // records dropped by a failed flush check (re-probed after a back-off)
   uint64_t preWhy[kPreWhys] = {};  // flushes not drawn from a list, by the check that failed (drawn by DCS, in order)        // "fx variable kind": 0 other, 1 numeric setter on another variable, 2 UAV, 3 resource
                                  // setter on a numeric variable
   uint64_t pkWhy[kPkWhys] = {};
@@ -1246,11 +1302,17 @@ uint64_t InstVolatileRaw(uint8_t* item, uint8_t* ctx) {
     // vt[33](im, view, &out, lod): the out pointer is the third argument [vt[8] 0xb44b0: r8 = &out, r9d = lod]
     uint32_t off = 0;
     void** args = reinterpret_cast<void** (*)(void*, uint32_t, uint32_t*, int)>(ivt[33])(im, v, &off, sub);
-    h.U(off), h.P(args ? *args : nullptr);
+    void* ao = args ? *args : nullptr;  // the args object; the packet keeps its ID3D11Buffer at +0x20 (audit T4)
+    h.U(off), h.P(ao);
+    if (ao) h.P(*reinterpret_cast<void**>(static_cast<uint8_t*>(ao) + 0x20));
   }
   for (int slot : {37, 42, 39, 44, 38}) {
     void** obj = reinterpret_cast<void** (*)(void*)>(ivt[slot])(im);
-    h.P(obj ? *obj : nullptr);
+    auto* b = obj ? static_cast<uint8_t*>(*obj) : nullptr;
+    h.P(b);
+    // the D3D views the shader setters bind from it (slot 12: UAV +0x28 first, else SRV +0x30): a new D3D buffer
+    // under the same object changes the guard (audit T4)
+    if (b) h.P(*reinterpret_cast<void**>(b + 0x28)), h.P(*reinterpret_cast<void**>(b + 0x30));
   }
   return h.v;
 }
@@ -1589,11 +1651,14 @@ int Preflight(ID3D11DeviceContext* imm, const std::vector<Skipped>& run) {
   UINT nsc = defrec::kVpSlots;
   imm->RSGetScissorRects(&nsc, sc);
   if (nsc != first->st.scCount || memcmp(sc, first->st.sc, sizeof(D3D11_RECT) * nsc) != 0) return kPreScissor;
-  for (const Skipped& sk : run)  // every packet must have been made on the same viewports
-    for (const auto& p : sk.rec->pk)
+  for (const Skipped& sk : run)  // every packet must have been made on the same targets and viewports
+    for (const auto& p : sk.rec->pk) {
+      if (memcmp(p->st.rtv, first->st.rtv, sizeof(first->st.rtv)) != 0 || p->st.dsv != first->st.dsv)
+        return kPreTargets;
       if (p->st.vpCount != first->st.vpCount ||
           memcmp(p->st.vp, first->st.vp, sizeof(D3D11_VIEWPORT) * first->st.vpCount) != 0)
         return kPreViewport;
+    }
   const int u = UserCbs(run);
   return u != kPreOk ? u : PassCbs(imm, run);
 }
@@ -1624,6 +1689,14 @@ void Flush() {
   if (pre != kPreOk) {
     g_r.preWhy[pre]++;
     ClearFill();
+    // the records do not fit this call any more (audit T3): dropped, the items re-probed after a back-off
+    if (pre != kPreFault)
+      for (const Skipped& sk : t_skip) {
+        const Key k{sk.mat, sk.item, t_shading, t_view, -1};
+        g_items.erase(k);
+        Refuse(k, 0, g_frame);
+        g_r.invalidated++;
+      }
     return LateStock();
   }
   ID3D11CommandList* list = nullptr;
@@ -1879,6 +1952,7 @@ bool NeedProbe(void* mat, void* item, uint64_t guard) {
   const Key k{mat, item, t_shading, t_view, -1};
   auto it = g_items.find(k);
   if (it == g_items.end() || !it->second || it->second->guard != guard) return true;
+  it->second->lastSeen = g_frame;
   if (it->second->ok) return false;
   auto rf = g_refused.find(k);  // a refused record: probed again once its back-off is over
   return rf == g_refused.end() || g_frame >= rf->second.until;
@@ -1903,6 +1977,7 @@ bool TrySkip(MatFn orig, void* mat, void* item, void* ctx, void* renderable, uin
   auto it = g_items.find(Key{mat, item, t_shading, t_view, -1});
   if (it == g_items.end() || !it->second || !it->second->ok || it->second->guard != guard) return false;
   const std::shared_ptr<const ItemRec>& rec = it->second;
+  rec->lastSeen = g_frame;
   if (t_seg) {
     if (t_segPos < t_seg->items.size() && t_seg->items[t_segPos] == item && t_seg->recs[t_segPos] == rec) {
       t_skip.push_back(Skipped{orig, mat, item, ctx, renderable, rec});
@@ -1971,6 +2046,33 @@ void BuildPlan() {
   g_r.segQueued += fresh.size();
 }
 
+// Mission events clear every record, plan and shader plan (they name the mission's objects); records not seen for
+// kExpireFrames are dropped (their packets hold D3D references). Render thread, at a new frame.
+uint64_t g_lastSweep = 0;
+void ExpireAndClear(uint64_t f) {
+  if (g_missionReq.exchange(false, std::memory_order_acq_rel)) {
+    g_items.clear();
+    g_refused.clear();
+    g_planCur.clear(), g_planNext.clear();
+    g_plans.clear();
+    g_recs.clear();
+    g_missionClears++;
+    Log("terrain rec: mission event: records, plans and shader plans cleared");
+    return;
+  }
+  if (f - g_lastSweep < kSweepFrames) return;
+  g_lastSweep = f;
+  for (auto it = g_items.begin(); it != g_items.end();) {
+    if (!it->second || it->second->lastSeen + kExpireFrames < f) {
+      it = g_items.erase(it);
+      g_expired++;
+    } else {
+      ++it;
+    }
+  }
+  for (auto it = g_refused.begin(); it != g_refused.end();)
+    it = it->second.until + kExpireFrames < f ? g_refused.erase(it) : std::next(it);
+}
 void BeginProbe(void* mat) {
   PvBegin(mat);
   static thread_local std::vector<std::unique_ptr<Packet>> pks;
@@ -2006,6 +2108,7 @@ void EndProbe(void* mat, void* item, uint64_t guard) {
     g_refused.erase(key);
   else
     Refuse(key, guard, g_frame);
+  r->lastSeen = g_frame;
   g_items[Key{mat, item, t_shading, t_view, -1}] = std::move(r);
 }
 std::shared_ptr<ItemRec> g_diagRec;  // the diagnosis' fresh probe of the culprit call
@@ -2448,6 +2551,17 @@ void UnhookAll() {
   for (tcen::SlotHook* h : {&g_hTerr, &g_hMat, &g_hInst, &g_hApply, &g_hDraw, &g_hDrawInd}) tcen::Unhook1(*h);
 }
 
+// The payload's PE link time stamp (audit C5): the flown build is named in the log; BUILD.txt next to the copied
+// payload maps it to its commit.
+uint32_t LinkStamp() {
+  HMODULE m = nullptr;
+  if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                          reinterpret_cast<LPCWSTR>(&LinkStamp), &m) || !m)
+    return 0;
+  auto* dos = reinterpret_cast<IMAGE_DOS_HEADER*>(m);
+  auto* nt = reinterpret_cast<IMAGE_NT_HEADERS*>(reinterpret_cast<uint8_t*>(m) + dos->e_lfanew);
+  return nt->FileHeader.TimeDateStamp;
+}
 bool Install() {
   g_instFaults = 0, g_instOff = false, g_frameFaults = 0, g_faultOff = false;
   {  // the TSC rate for the cost line
@@ -2580,6 +2694,24 @@ void Report(double sec) {
         static_cast<unsigned long long>(g_r.preWhy[kPreDcsCb]), static_cast<unsigned long long>(g_r.preWhy[kPrePassCb]),
         slots.c_str(), static_cast<unsigned long long>(g_r.preWhy[kPreFault]), g_passCbFills / f);
   }
+  {  // health (audit R2, R3, T3, T12): what the recorder holds and its worst frames
+    std::vector<uint32_t> w = g_frameWorkUs;
+    std::sort(w.begin(), w.end());
+    auto pct = [&](double q) { return w.empty() ? 0u : w[static_cast<size_t>(q * (w.size() - 1))]; };
+    uint64_t wc = 0;
+    if (g_w.thread) QueryThreadCycleTime(g_w.thread, &wc);
+    static uint64_t s_wcPrev = 0;
+    const uint64_t wd = wc >= s_wcPrev ? wc - s_wcPrev : 0;
+    s_wcPrev = wc;
+    Log("terrain rec health block=%d: recorder work per frame (render thread, us) median %u, p95 %u, max %u; probes "
+        "deferred by the cap of %d/f %llu, most probes in one frame %llu; records %zu (expired %llu), refused %zu; "
+        "records dropped by a failed flush check %llu; mission clears %llu; worker %.3f ms/f (thread cycles)",
+        g_block, pct(0.5), pct(0.95), w.empty() ? 0u : w.back(), g_probeCap,
+        static_cast<unsigned long long>(g_tm.probesCapped), static_cast<unsigned long long>(g_tm.probeMax),
+        g_items.size(), static_cast<unsigned long long>(g_expired), g_refused.size(),
+        static_cast<unsigned long long>(g_r.invalidated), static_cast<unsigned long long>(g_missionClears),
+        wd / g_tscPerMs / f);
+  }
   if (g_verify.load())
     Log("terrain rec verify block=%d: runs %llu (no targets %llu, unsupported targets %llu), items replayed in them %llu, "
         "compared %.1f MB, unexplained words %llu, words where DCS's own two stock draws differ %llu%s; call time "
@@ -2611,6 +2743,8 @@ void ResetWindow() {
   g_cooled = 0;
   g_tm = TimeCounters{};
   g_planBuilds = 0;
+  g_frameWorkUs.clear();
+  g_expired = 0;
   memset(g_passCbMiss, 0, sizeof(g_passCbMiss));
   g_passCbFills = 0;
   g_gapNotes.clear();
@@ -2658,7 +2792,8 @@ void Tick(const Keys& k) {
       g_state = -1;
       return;
     }
-    Log("terrain rec observe: on (block %d)%s", k.block, k.replay ? ", REPLAY on (developer, bench-only stage)" : "");
+    Log("terrain rec observe: on (block %d)%s; payload built %s %s, link stamp %08x", k.block,
+        k.replay ? ", REPLAY on (developer, bench-only stage)" : "", __DATE__, __TIME__, LinkStamp());
     g_on = true;
     g_state = 1;
     return;

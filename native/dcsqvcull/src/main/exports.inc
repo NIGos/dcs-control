@@ -57,6 +57,7 @@ void OnMissionEvent(uint32_t event) {
   // R59: the helmet switch's material verdicts and instance sides name this mission's heap objects too.
   fixdepth::ckipd::HelmetOnMissionEvent();
   cascache::OnMissionEvent();  // R33: every held cascade is re-rendered at the next frame
+  trec::NoteMissionEvent();  // terrain recorder: records, plans and caches name this mission's objects
   vrfx::NoteMissionEvent();  // R58: VrFx's G / DoF state belongs to the previous mission or aircraft
   vrfx::NoteMissionPhase(event == 2 || event == 3);  // regress-07: GazeDof's flight signal without Quad Views
   perfmon::g_missionEvents.fetch_add(1, std::memory_order_release);  // the governor's unproven step goes back

@@ -504,7 +504,7 @@ DWORD WINAPI WorkerThread(void*) {
         tk.on = g_cfg.tcenOn, tk.sec = g_cfg.tcenSec, tk.every = g_cfg.tcenEvery, tk.block = g_cfg.tcenBlock;
         tcen::Tick(tk, g_tscHz);
         trec::Keys rk;
-        rk.observe = g_cfg.trecObserve, rk.replay = g_cfg.trecReplay, rk.verify = g_cfg.trecVerify, rk.verifySec = g_cfg.trecVerifySec, rk.logSec = g_cfg.trecLogSec, rk.block = g_cfg.trecBlock;
+        rk.observe = g_cfg.trecObserve && !g_engineOff.load(), rk.replay = g_cfg.trecReplay && !g_engineOff.load(), rk.verify = g_cfg.trecVerify, rk.verifySec = g_cfg.trecVerifySec, rk.logSec = g_cfg.trecLogSec, rk.block = g_cfg.trecBlock;
         trec::Tick(rk);  // terrain shadow recorder observe mode ([TerrainRec] Observe=0: nothing installed)
       }
       nighttone::Tick({g_cfg.nightTone, g_cfg.nightFloor, g_cfg.nightToe, g_cfg.nightEv, g_cfg.nightGate});  // R37, opt-in

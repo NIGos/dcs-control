@@ -375,6 +375,9 @@ uint8_t g_ctxObj[0x380];
 std::vector<int> g_orderIdx;
 uint64_t g_applies = 0, g_draws = 0, g_texCalls = 0;
 bool g_altViewport = false;  // another view of the same target (another viewport)
+bool g_altViewportInCall = false;  // the pass changes the viewport inside the call (after the call's identity)
+bool g_extraCallFirst = false;     // another terrain call (other target) earlier in the frame
+int g_inCallTarget = -1;           // the pass binds this target inside the call (after the call's identity)
 ID3D11Buffer* g_viewCb[2] = {};  // the pass's VS b7 (DCS keeps two cPerView buffers); none bound when null
 int g_viewSel = 0;
 int g_cur = 0;  // the item being drawn (FakeDraw takes its vertex buffer from the item's buffer object)
@@ -544,12 +547,24 @@ void __fastcall FakeMat(void*, void* item, void*, void*) {
   DrawHook(g_renderer.data(), 0, 0, 4, 0, 1, 0, 0);
 }
 void __fastcall FakeTerr(void* self, int, void*, uint32_t) {
+  if (g_altViewportInCall) {
+    D3D11_VIEWPORT vp = {8, 4, kW - 16, kH - 8, 0, 1};
+    g.ctx->RSSetViewports(1, &vp);
+  }
+  if (g_inCallTarget >= 0) g.ctx->OMSetRenderTargets(1, &g.rtv[g_inCallTarget], nullptr);
   for (int i : g_orderIdx) MatHook(g_worlds[i].mat, g_worlds[i].item, g_ctxObj, self);
 }
 
 std::vector<uint8_t> Frame(std::atomic<uint64_t>& frame, uint8_t* renderable, int target, bool replay) {
   g_replay = replay;
   const float clear[4] = {0, 0, 0, 0};
+  if (g_extraCallFirst) {  // a call DCS makes on another target before ours (a cascade drawn this frame only)
+    g.ctx->ClearRenderTargetView(g.rtv[1 - target], clear);
+    g.ctx->OMSetRenderTargets(1, &g.rtv[1 - target], nullptr);
+    D3D11_VIEWPORT vp = {0, 0, kW, kH, 0, 1};
+    g.ctx->RSSetViewports(1, &vp);
+    TerrHook(renderable, 20, nullptr, 0);
+  }
   g.ctx->ClearRenderTargetView(g.rtv[target], clear);
   g.ctx->OMSetRenderTargets(1, &g.rtv[target], nullptr);
   D3D11_VIEWPORT vp = {0, 0, kW, kH, 0, 1};
@@ -682,10 +697,18 @@ void ReplayBenchTests() {
   const std::vector<uint8_t> rep2b = Frame(frame, renderable, 0, true);  // item 5 re-probed: all replayed again
   Check(rep2b == ref2 && g_r.skipped == kItems - 1 + kItems, "terrain rec replay: the re-probed item replays next frame");
   // another target bound (the packets' targets do not match): the skipped items are drawn by DCS, late and in order
+  // (bound inside the call: a target bound before it is another call identity, with records of its own)
   const std::vector<uint8_t> ref3 = Frame(frame, renderable, 1, false);
   g_r = ReplayCounters{};
   const uint64_t d1 = g_draws;
-  const std::vector<uint8_t> rep3 = Frame(frame, renderable, 1, true);
+  {
+    const float clear[4] = {0, 0, 0, 0};
+    g.ctx->ClearRenderTargetView(g.rtv[1], clear);
+  }
+  g_inCallTarget = 1;
+  Frame(frame, renderable, 0, true);
+  g_inCallTarget = -1;
+  const std::vector<uint8_t> rep3 = Read(1);
   Check(rep3 == ref3 && g_r.lateStock == 1 && g_r.lateStockItems == static_cast<uint64_t>(kItems) &&
             g_draws - d1 == static_cast<uint64_t>(kItems),
         "terrain rec replay: other targets than the packets': DCS draws the skipped items late, in order, = stock");
@@ -768,8 +791,10 @@ void ReplayBenchTests() {
     WaitWorkerIdle(5000);
     {  // corrupt one recorded CB copy (the segments hold the same records)
       World& last = g_worlds[g_orderIdx.back()];  // drawn last: nothing covers it
-      auto it = g_items.find(Key{last.mat, last.item, 20, 0, -1});
-      if (it != g_items.end() && it->second && !it->second->pk.empty() && !it->second->pk[0]->fixes.empty()) {
+      for (auto it = g_items.begin(); it != g_items.end(); ++it) {  // its records (the key's view: call identity)
+        if (it->first.mat != last.mat || it->first.item != last.item || !it->second || it->second->pk.empty() ||
+            it->second->pk[0]->fixes.empty())
+          continue;
         auto& bytes = const_cast<std::vector<uint8_t>&>(it->second->pk[0]->fixes[0].bytes);
         float x = 0;  // the colour the vertex shader passes on (VS copy of the CB): a value far from the stock one
         memcpy(&x, &bytes[16], 4);
@@ -936,13 +961,36 @@ void ReplayBenchTests() {
       WaitWorkerIdle(5000);
       g_r = ReplayCounters{};
       const uint64_t dv = g_draws;
-      g_altViewport = true;
+      g_altViewportInCall = true;  // the viewport changes inside the call: same call identity, other viewport
       const std::vector<uint8_t> fv2 = Frame(frame, renderable, 0, true);
       const uint64_t lateDraws = g_draws - dv;
+      const uint64_t skippedThen = g_r.skipped, invalidated = g_r.invalidated;
       const std::vector<uint8_t> refV2 = Frame(frame, renderable, 0, false);
+      g_altViewportInCall = false;
+      Check(fv2 == refV2 && fv2 != refW && g_r.preWhy[kPreViewport] >= 1 && lateDraws == g_orderIdx.size() &&
+                skippedThen >= 1 && invalidated == skippedThen,
+            "terrain rec replay: a flush on another viewport than the packets': DCS draws the items, = stock; their "
+            "records are dropped (re-probed), not kept failing every frame (audit T3)");
+      // a viewport set before the call is another call identity: its own records, never another call's
+      g_r = ReplayCounters{};
+      g_altViewport = true;
+      Frame(frame, renderable, 0, true);
       g_altViewport = false;
-      Check(fv2 == refV2 && fv2 != refW && g_r.preWhy[kPreViewport] >= 1 && lateDraws == g_orderIdx.size(),
-            "terrain rec replay: a flush on another viewport than the packets': DCS draws the items, = stock");
+      Check(g_r.skipped == 0 && g_r.preWhy[kPreViewport] == 0,
+            "terrain rec replay: a call on another viewport is another call: no record of the first one is used");
+      // another terrain call earlier in the frame (DCS draws an extra cascade this frame): ours keeps its key
+      g_items.clear(), g_refused.clear(), g_planCur.clear(), g_planNext.clear();
+      Frame(frame, renderable, 0, true);  // probe
+      Frame(frame, renderable, 0, true);  // plan
+      WaitWorkerIdle(5000);
+      g_r = ReplayCounters{};
+      g_extraCallFirst = true;
+      const std::vector<uint8_t> fx2 = Frame(frame, renderable, 0, true);
+      g_extraCallFirst = false;
+      const uint64_t skX = g_r.skipped, tgX = g_r.preWhy[kPreTargets];
+      Check(fx2 == refW && skX == g_orderIdx.size() && tgX == 0,
+            "terrain rec replay: an extra call earlier in the frame shifts no key: ours replays all its items, = "
+            "stock (audit T3; the ordinal key failed live every frame)");
       // a user-managed constant buffer given another D3D buffer since the probe
       static uint8_t ucb[0x60];
       memset(ucb, 0, sizeof(ucb));
@@ -1033,6 +1081,29 @@ void ReplayBenchTests() {
         printf("     rep1==ref1 %d ref1!=ref0 %d draws %llu segExec %llu fills %llu\n", rep1 == ref1, ref1 != ref0,
                static_cast<unsigned long long>(g_draws - d0), static_cast<unsigned long long>(g_r.segExec),
                static_cast<unsigned long long>(g_passCbFills - fills0));
+    }
+    // (R2) at most g_probeCap probes per frame: the rest drawn stock and probed in later frames; (R3) a mission event
+    // clears every record at the next frame
+    {
+      g_items.clear(), g_refused.clear(), g_planCur.clear(), g_planNext.clear();
+      g_probeCap = 5;
+      g_tm = TimeCounters{};
+      const std::vector<uint8_t> fc = Frame(frame, renderable, 0, true);
+      const uint64_t probes1 = g_tm.probes, capped1 = g_tm.probesCapped, max1 = g_tm.probeMax;
+      Frame(frame, renderable, 0, true);
+      const uint64_t probes2 = g_tm.probes;
+      g_probeCap = 32;
+      Check(fc == refW && probes1 == 5 && capped1 == g_orderIdx.size() - 5 && max1 == 5 && probes2 == 10,
+            "terrain rec replay: a cold frame probes at most the cap per frame, the rest stock and probed later (R2)");
+      for (int i = 0; i < 4; ++i) Frame(frame, renderable, 0, true);
+      const size_t before = g_items.size();
+      const uint64_t clears = g_missionClears;
+      NoteMissionEvent();
+      g_tm = TimeCounters{};
+      const std::vector<uint8_t> fm = Frame(frame, renderable, 0, true);
+      Check(before == g_orderIdx.size() && g_missionClears == clears + 1 && g_tm.probes == g_orderIdx.size() &&
+                fm == refW && g_r.skipped >= 0,
+            "terrain rec: a mission event clears every record at the next frame (all re-probed), = stock (R3)");
     }
     // (h) a record valid for the guard is not probed again; latched: no guard, no probe, no plan
     {
@@ -1131,9 +1202,9 @@ struct Entry {
 };
 Entry g_tab[4][2];
 uint32_t g_bits = 0;
-void* g_argsObj = reinterpret_cast<void*>(0x1000);
-void* g_bufs[5] = {reinterpret_cast<void*>(0x2000), reinterpret_cast<void*>(0x2100), reinterpret_cast<void*>(0x2200),
-                   reinterpret_cast<void*>(0x2300), reinterpret_cast<void*>(0x2400)};
+alignas(16) uint8_t g_argsRaw[2][0x40] = {}, g_bufRaw[6][0x40] = {};  // objects: args +0x20, buffer +0x28 / +0x30
+void* g_argsObj = g_argsRaw[0];
+void* g_bufs[5] = {g_bufRaw[0], g_bufRaw[1], g_bufRaw[2], g_bufRaw[3], g_bufRaw[4]};
 void* g_imVt[64];
 void* g_im[1] = {g_imVt};
 void* g_dispVt[16];
@@ -1188,15 +1259,19 @@ void InstGuardTests() {
   changed([] { g_tab[2][1].count++; }, [] { g_tab[2][1].count--; });
   changed([] { g_tab[2][0].argOff += 64; }, [] { g_tab[2][0].argOff -= 64; });
   changed([] { g_tab[2][1].argOff += 64; }, [] { g_tab[2][1].argOff -= 64; });
-  changed([] { g_argsObj = reinterpret_cast<void*>(0x1001); }, [] { g_argsObj = reinterpret_cast<void*>(0x1000); });
+  changed([] { g_argsObj = g_argsRaw[1]; }, [] { g_argsObj = g_argsRaw[0]; });
+  // a new D3D buffer under the same DCS object (audit T4): args +0x20, instance buffer views +0x28 / +0x30
+  changed([] { g_argsRaw[0][0x20] ^= 0x40; }, [] { g_argsRaw[0][0x20] ^= 0x40; });
+  changed([] { g_bufRaw[2][0x30] ^= 0x40; }, [] { g_bufRaw[2][0x30] ^= 0x40; });
+  changed([] { g_bufRaw[2][0x28] ^= 0x40; }, [] { g_bufRaw[2][0x28] ^= 0x40; });
   changed([] { g_bits ^= 1u << 4; }, [] { g_bits ^= 1u << 4; });
-  changed([] { g_bufs[3] = reinterpret_cast<void*>(0x9999); }, [] { g_bufs[3] = reinterpret_cast<void*>(0x2300); });
+  changed([] { g_bufs[3] = g_bufRaw[5]; }, [] { g_bufs[3] = g_bufRaw[3]; });
   // another view's entries are not this item's inputs
   g_tab[1][0].count += 5, g_tab[1][1].argOff += 64;
   ok = ok && InstVolatile(item, ctx, &h) && h == h0 ? (same++, true) : false;
   g_tab[1][0].count -= 5, g_tab[1][1].argOff -= 64;
   g_dispatch = saved;
-  Check(ok && same == 2 && follows == 7,
+  Check(ok && same == 2 && follows == 10,
         "terrain rec guard: Instancer2 follows count, indirect-args offset and buffer of both LODs, bits, buffers; "
         "another view's entries leave it unchanged");
 }
