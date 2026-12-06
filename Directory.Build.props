@@ -6,7 +6,7 @@
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <Deterministic>true</Deterministic>
     <!-- Single source for the product version. Scripts read VersionPrefix/VersionSuffix from this file. -->
-    <VersionPrefix>0.7.4</VersionPrefix>
+    <VersionPrefix>0.7.5</VersionPrefix>
     <VersionSuffix>preview</VersionSuffix>
     <!-- The commit goes into the informational version ("0.7.2-preview+<commit>", from the SDK's source control
          information): diagnostic reports and the About line say which build ran. ProductInfo.Version stays the version
