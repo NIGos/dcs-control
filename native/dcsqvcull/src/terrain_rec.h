@@ -437,6 +437,14 @@ struct Refusal {
 };
 std::unordered_map<Key, Refusal, KeyHash> g_refused;
 constexpr uint32_t kBackoffMin = 8, kBackoffMax = 256;
+// Fault breakers (live 2026-12-06: a wrong getter signature faulted on every forest item, ~1 ms per SEH exception in
+// DCS, 0.5 fps). Instancer2's getters are dropped after kInstFaultMax faults (its items refused, no call); more than
+// kFrameFaultMax guard faults in one frame turn the recorder off for the session. Reset by Install.
+constexpr int kInstFaultMax = 16, kFrameFaultMax = 64;
+int g_instFaults = 0;
+bool g_instOff = false;
+int g_frameFaults = 0;
+std::atomic<bool> g_faultOff{false};
 uint64_t g_cooled = 0;  // item calls drawn stock straight away (refused item in its back-off; render thread)
 // Render-thread time of the recorder's own work per frame (rdtsc; the TSC rate measured at Install).
 struct TimeCounters {
@@ -522,6 +530,7 @@ ApplyFn g_applyOrig = nullptr;
 DrawFn g_drawOrig = nullptr, g_drawIndOrig = nullptr;
 
 void NewFrame(uint64_t f) {
+  g_frameFaults = 0;
   if (g_frame != ~0ull) {
     g_c.frames++;
     g_seqPrev.swap(g_seqNow);
@@ -645,7 +654,7 @@ void DiagReprobe(MatFn orig, void* mat, void* item, void* ctx, void* renderable)
 
 bool NeedProbe(void* mat, void* item, uint64_t guard);  // with the replay block (g_items)
 void MatCommon(MatFn orig, void* mat, void* item, void* ctx, void* renderable) {
-  if (t_depth <= 0 || !OnRt()) return orig(mat, item, ctx, renderable);
+  if (t_depth <= 0 || !OnRt() || g_faultOff.load(std::memory_order_relaxed)) return orig(mat, item, ctx, renderable);
   const int ord = t_ord++;
   if (t_ordLog) t_ordLog->push_back({mat, item});
   if (t_reprobeOrd >= 0) {  // verify diagnosis: a stock run that probes one call
@@ -697,10 +706,22 @@ void MatCommon(MatFn orig, void* mat, void* item, void* ctx, void* renderable) {
   int why = ItemGuard(g_env, static_cast<uint8_t*>(mat), static_cast<uint8_t*>(item), t_view, passIdx, g);
   if (why == kGOk && *static_cast<void**>(mat) == g_env.vtInst) {  // Instancer2's per-view inputs
     uint64_t vol = 0;
-    if (InstVolatile(static_cast<uint8_t*>(item), static_cast<uint8_t*>(ctx), &vol))
+    if (g_instOff) {
+      why = kGFault;  // its getters faulted: refused without calling them
+    } else if (InstVolatile(static_cast<uint8_t*>(item), static_cast<uint8_t*>(ctx), &vol)) {
       g.hash = (g.hash ^ vol) * 1099511628211ull;
-    else
+    } else {
       why = kGFault;
+      if (++g_instFaults >= kInstFaultMax && !g_instOff) {
+        g_instOff = true;
+        Log("terrain rec: Instancer2 getters faulted %d times; its items are drawn by DCS for the session", g_instFaults);
+      }
+    }
+  }
+  if (why == kGFault && ++g_frameFaults > kFrameFaultMax && !g_faultOff.exchange(true)) {
+    Log("terrain rec: %d guard faults in one frame; the recorder is off for the session (DCS draws everything)",
+        g_frameFaults);
+    g_replayLatched.store(true);
   }
   g_tm.guard += __rdtsc() - t0;
   g_c.guardWhy[why]++;
@@ -1104,8 +1125,9 @@ uint64_t InstVolatileRaw(uint8_t* item, uint8_t* ctx) {
   for (int sub = 0; sub < 2; ++sub) {
     h.U(reinterpret_cast<bool (*)(void*, uint32_t, int)>(ivt[30])(im, v, sub) ? 1 : 0);
     h.U(static_cast<uint32_t>(reinterpret_cast<int (*)(void*, uint32_t, int)>(ivt[32])(im, v, sub)));
+    // vt[33](im, view, &out, lod): the out pointer is the third argument [vt[8] 0xb44b0: r8 = &out, r9d = lod]
     uint32_t off = 0;
-    void** args = reinterpret_cast<void** (*)(void*, uint32_t, int, uint32_t*)>(ivt[33])(im, v, sub, &off);
+    void** args = reinterpret_cast<void** (*)(void*, uint32_t, uint32_t*, int)>(ivt[33])(im, v, &off, sub);
     h.U(off), h.P(args ? *args : nullptr);
   }
   for (int slot : {37, 42, 39, 44, 38}) {
@@ -2202,6 +2224,7 @@ void UnhookAll() {
 }
 
 bool Install() {
+  g_instFaults = 0, g_instOff = false, g_frameFaults = 0, g_faultOff = false;
   {  // the TSC rate for the cost line
     LARGE_INTEGER q0, q1, fq;
     QueryPerformanceFrequency(&fq);

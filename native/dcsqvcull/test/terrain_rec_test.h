@@ -980,6 +980,47 @@ void ReplayBenchTests() {
     g_planCur.clear(), g_planNext.clear();
   }
 
+  // Observe for 1000 frames on the DCS-shaped bench: no guard fault, and a bounded guard time per item (live
+  // 2026-12-06: an SEH fault per item cost ~1 ms each in DCS and the F-4E fell to 0.5 fps).
+  {
+    g_replay = false, g_verify = false, g_inlineAll = false, g_replayLatched = false, g_observe = true;
+    g_c = Counters{};
+    g_tm = TimeCounters{};
+    for (int i = 0; i < 1000; ++i) Frame(frame, renderable, 0, false);
+    const uint64_t calls = g_c.itemCalls, faults = g_c.guardWhy[kGFault];
+    const double cyclesPerItem = calls ? static_cast<double>(g_tm.guard) / calls : 1e18;
+    Check(calls >= 1000ull * g_orderIdx.size() && faults == 0 && cyclesPerItem < 50000,
+          "terrain rec observe: 1000 bench frames, no guard fault, guard time per item bounded (< 50k cycles)");
+    if (faults || cyclesPerItem >= 50000)
+      printf("     calls %llu faults %llu cycles/item %.0f\n", static_cast<unsigned long long>(calls),
+             static_cast<unsigned long long>(faults), cyclesPerItem);
+  }
+  // Fault breaker: Instancer2 getters that fault are dropped after kInstFaultMax faults (items refused, no call)
+  {
+    static int badCalls = 0;
+    struct Bad {
+      static void* Dispatch() {
+        badCalls++;
+        return nullptr;  // InstVolatileRaw dereferences it: an access violation, as in the live run
+      }
+    };
+    const Env savedEnv = g_env;
+    const auto savedDispatch = g_dispatch;
+    g_env.vtInst = g_env.vtMat;  // every bench item looks like Instancer2
+    g_dispatch = &Bad::Dispatch;
+    g_instFaults = 0, g_instOff = false, g_faultOff = false;
+    g_c = Counters{};
+    for (int i = 0; i < 4; ++i) Frame(frame, renderable, 0, false);
+    const bool dropped = g_instOff && badCalls == kInstFaultMax && !g_faultOff.load() &&
+                         g_c.guardWhy[kGFault] == 4ull * g_orderIdx.size();
+    g_env = savedEnv;
+    g_dispatch = savedDispatch;
+    g_instFaults = 0, g_instOff = false;
+    Check(dropped, "terrain rec: faulting Instancer2 getters are called 16 times, then its items are refused without "
+                   "a call");
+    if (!dropped) printf("     bad calls %d, instOff %d\n", badCalls, g_instOff ? 1 : 0);
+  }
+
   g_on = false;
   g_replay = false;
   g_inlineAll = false;
@@ -1022,7 +1063,7 @@ void* g_rc[1] = {g_rcVt};
 int g_rcIdx = 1;
 bool HasInst(void*, uint32_t v, int sub) { return (g_bits >> g_tab[v][sub].bit) & 1; }
 int Count(void*, uint32_t v, int sub) { return g_tab[v][sub].count; }
-void** Args(void*, uint32_t v, int sub, uint32_t* off) {
+void** Args(void*, uint32_t v, uint32_t* off, int sub) {  // DCS's order: (im, view, &out, lod)
   *off = g_tab[v][sub].argOff;
   return &g_argsObj;
 }
