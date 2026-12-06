@@ -343,6 +343,30 @@ internal static class WebVerification
         return (new Updates(stateRoot, handler, publicKeyPem: key.ExportSubjectPublicKeyInfoPem(), downloadRoot: Path.Combine(root, "update-downloads")), notesPath, next, handler);
     }
 
+    /// <summary>Close-ups for a UI text review at 1320 × 920, 100 %: for each entry of the JSON list
+    /// ([{name, prepare, target}]) the script <c>prepare</c> runs on the profile (ui is window.dcsUi), then the page holding
+    /// the element <c>target</c> is shown with every fold around it open and the element in the middle of the view.
+    /// Written as <paramref name="output"/>-focus-name.png.</summary>
+    private static async Task FocusViews(CoreWebView2 core, CoreWebView2Controller controller, string output, string listPath, Action<string> log)
+    {
+        controller.Bounds = new System.Drawing.Rectangle(0, 0, 1320, 920); controller.RasterizationScale = 1;
+        using var list = JsonDocument.Parse(File.ReadAllText(listPath));
+        foreach (var entry in list.RootElement.EnumerateArray())
+        {
+            var name = entry.GetProperty("name").GetString()!; var target = JsonSerializer.Serialize(entry.GetProperty("target").GetString());
+            var prepare = entry.TryGetProperty("prepare", out var p) ? p.GetString() : "";
+            await core.ExecuteScriptAsync("(()=>{const ui=window.dcsUi;" + prepare + ";ui.invalidate();ui.showProfile();})()");
+            var found = await core.ExecuteScriptAsync("(()=>{const e=document.getElementById(" + target + ");if(!e)return false;window.dcsUi.navigate(e.closest('.page').id.slice(5));"
+                + "for(let d=e.closest('details');d;d=d.parentElement.closest('details'))d.open=true;document.getElementById('toast').hidden=true;return true;})()");
+            if (found != "true") throw new IOException("Focus view target not found: " + target);
+            await Task.Delay(150);
+            await core.ExecuteScriptAsync("document.getElementById(" + target + ").scrollIntoView({block:'center'});");
+            await Task.Delay(200);
+            var path = output + "-focus-" + name + ".png"; await using (var stream = File.Create(path)) await core.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png, stream);
+            log("Focus view: " + path);
+        }
+    }
+
     /// <summary>screenshots.json: for each screenshot file its index, page, window size, scale and whether the page was scrolled to its end.</summary>
     private static List<object> ShotList(string rendersJson)
     {
@@ -473,6 +497,8 @@ internal static class WebVerification
             if (demoRoot is not null && Environment.GetEnvironmentVariable("DCSVR_SMOKE_DOC_VIEWS") == "1") { await DocumentationViews(core, controller, service, output, neural, Log); return; }
             // DCSVR_SMOKE_VIDEO_VIEWS=1: full-HD stills of the real interface for the feature video (artifacts/video).
             if (demoRoot is not null && Environment.GetEnvironmentVariable("DCSVR_SMOKE_VIDEO_VIEWS") == "1") { await VideoViews(core, controller, service, output, neural, Log); return; }
+            // DCSVR_SMOKE_FOCUS=<file.json>: close-ups of single settings for a UI text review, instead of the page matrix.
+            if (Environment.GetEnvironmentVariable("DCSVR_SMOKE_FOCUS") is { Length: > 0 } focusList) { await FocusViews(core, controller, output, focusList, Log); return; }
             var screenshots = new List<object>(); var index = 0;
             // Every page of the rail, in a fixed order (the first ten as before); a page added to app.js without being
             // listed here fails the run, so no page goes without screenshots.

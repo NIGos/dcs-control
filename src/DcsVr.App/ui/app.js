@@ -37,9 +37,10 @@ const FEATURES = [
 ];
 /** The engine optimizations a profile turns on (Engine Optimizations page). */
 const ENGINE_PARTS = ['engineShaderTimeCache','enginePartitionBoost','engineCostWeights','engineShadowInstancing','engineFrameHeap','engineTaskQueueClock','engineModelAllocator','engineTextureDedupe','engineEffectBufferSkip','enginePlainCounter','engineStateFilter','engineShadowRecorder','engineGBufferRecorder'];
-// The Engine page's GPU savings (their own fold): Faster terrain and shader paths, Faster distant trees, Packed distant
-// trees, Faster object culling and Skip unused effects (on by default) and two more, off by default.
-const GPU_SAVINGS = ['engineFastShaderPaths','engineBillboardSpread','engineBillboardPack','engineAsubGpuGrid','engineShadowCache','engineWaterSkip','engineIdleEffectSkip'];
+// The Engine page's GPU savings (their own fold), in its order: Cache distant shadows and Skip hidden water (off by
+// default), then Faster terrain and shader paths, Faster distant trees, Packed distant trees, Faster object culling and
+// Skip unused effects (on by default).
+const GPU_SAVINGS = ['engineShadowCache','engineWaterSkip','engineFastShaderPaths','engineBillboardSpread','engineBillboardPack','engineAsubGpuGrid','engineIdleEffectSkip'];
 let state, profile, dcs = '', options = '', page = 'overview', busy = false, plan = null;
 let sequence = 0, toastTimer, searchResults = [], lastProvider = 'QuadViewsFoveated', lastFrameGen = 'Nvidia', savedDraftJson = null, draftTimer, flight = null;
 const pending = new Map(), fields = [], invalid = new Set();
@@ -799,9 +800,12 @@ function buildFields() {
   more.id = 'dlssParts';
   toggles = toggleList(more);
   // One toggle per part of C#'s DlssParts.All (the engine module's [DLSS] keys), with its label and help from there.
-  DLSS_PART_LIST.forEach(x => field(toggles,x.json,x.label,x.live ? x.help : [x.help, 'Changes made in flight apply at the next mission.'],'toggle',null,usesDlssImprovements));
-  // When the canopy frame and aircraft trail fix runs (VrProfile.DlssEdgeRepairLight): only in low light by default.
-  segmented(field(more,'dlssEdgeRepairLight','Canopy and trail fix','By day DLSS handles these itself and the fix can leave a faint trail. Low light only turns it on at dusk and at night.','select',[['LowLight','Low light only · default'],['Always','Always']],p => usesDlssPart(p,'dlssEdgeRepair')),{LowLight:'Low light only',Always:'Always'});
+  // When the canopy frame and aircraft trail fix runs (VrProfile.DlssEdgeRepairLight, only in low light by default): right
+  // under that part, in the same list (a greyed-out run then says its reason once).
+  const dlssPart = x => field(toggles,x.json,x.label,x.live ? x.help : [x.help, 'Changes made in flight apply at the next mission.'],'toggle',null,usesDlssImprovements);
+  DLSS_PART_LIST.filter(x => x.json === 'dlssEdgeRepair').forEach(dlssPart);
+  segmented(field(toggles,'dlssEdgeRepairLight','Fix canopy and aircraft trails',['Low light only runs the fix at dusk and at night.', 'By day DLSS handles these edges itself, and the fix can leave a faint trail behind a fast aircraft. Always runs it in any light.'],'select',[['LowLight','Low light only · default'],['Always','Always']],p => usesDlssPart(p,'dlssEdgeRepair')),{LowLight:'Low light only',Always:'Always'});
+  DLSS_PART_LIST.filter(x => x.json !== 'dlssEdgeRepair').forEach(dlssPart);
   // Hidden with Quad Views (updateControls): there DLSS 5 builds on DCS's own DLSS of the focus views.
   c = card('foveatedDlssControls','Foveated Super Resolution','Available with Quad Views off. Works with or without DLSS 5.');
   field(c,'foveatedDlss','Use Foveated Super Resolution',['Uses full-quality DLSS in the focus area and a lighter mode outside it.', 'Available in stereo with Quad Views off.'],'toggle',null,null,'',p => p.quadViews !== 'None');
@@ -844,15 +848,16 @@ function buildFields() {
   // When to stop generating and how frames are buffered: the defaults suit most pilots.
   more = disclosure(c,'Advanced','Frame buffering and when to skip generation.',p => p.frameGen === 'Off' ? 'Off' : [p.frameGenPassThrough !== 'Balanced' && 'Stop generating: '+shown('frameGenPassThrough'), !p.frameGenDeepPipeline && 'No smoothness buffer', p.frameGenAsyncArm && 'Prepare in the background', p.frameGenParallelEyes && 'Generate both eyes in parallel'].filter(Boolean).join(' · ') || 'Defaults');
   segmented(field(more,'frameGenPassThrough','Stop generating',['Sets how readily native DCS frames pass through at full refresh. Applies at the next DCS start.', 'Steady waits for spare capacity. Balanced tries when DCS can sustain the refresh rate. Prefer refresh rate tries sooner and resumes generation when frames arrive late.'],'select',[['Steady','Steady'],['Balanced','Balanced · default'],['PreferRefresh','Prefer refresh rate']],p => usesAdaptiveCadence(p)),{Steady:'Steady',Balanced:'Balanced',PreferRefresh:'Prefer refresh rate'});
-  // A pacing feature with a measured win (R92: leaving the F10 map 40.5 instead of 52.3 ms), so with the pacing settings, not
-  // in Diagnostics (options review 2026-12-02). Off by default until a flight decides the default.
-  field(more,'frameGenAsyncArm','Prepare in the background',['Prepares frame generation on a separate thread after a view change.', 'DCS frames pass through while it prepares, for example when leaving the F10 map.'],'toggle',null,p => p.frameGen !== 'Off');
   field(more,'frameGenDeepPipeline','Smoothness buffer',['Buffers one extra frame to smooth uneven frame times.', 'Adds about 11 ms at 90 Hz while generating frames. In 3×, buffering engages when frames keep arriving late.'],'toggle',null,p => p.frameGen !== 'Off');
+  // A pacing feature with a measured win (R92: leaving the F10 map 40.5 instead of 52.3 ms), so with the pacing settings, not
+  // in Diagnostics (options review 2026-12-02). Off by default until a flight decides the default. After the Smoothness
+  // buffer, which pilots change more often.
+  field(more,'frameGenAsyncArm','Prepare in the background',['Gets the view back sooner after the F10 map or another view change.', 'Frame generation gets ready on another thread while DCS’s own frames go to the headset.'],'toggle',null,p => p.frameGen !== 'Off');
   // Developer options only (pilot, 2026-12-05): in DCS the two eyes never overlapped on the GPU (0 of 11,120 pairs) and a
   // pair cost 0.09-0.29 ms more; the parallel-eyes-off profile update set saved trues to false. Shown whenever it is on
   // (REVIEW_R7 #8: a profile the update does not reach, e.g. a 0.7.4 profile imported with a newer date, can still turn
   // it off), hidden when off without Developer options.
-  field(more,'frameGenParallelEyes','<span class="tag">EXPERIMENTAL</span> Generate both eyes in parallel','Uses a separate GPU queue for each eye. Slower than one queue in DCS tests.','toggle',null,p => p.frameGen !== 'Off','',p => devHidden(p) && !p.frameGenParallelEyes);
+  field(more,'frameGenParallelEyes','<span class="tag">EXPERIMENTAL</span> Generate both eyes in parallel',['Uses one GPU queue per eye, which is slower in DCS.', 'Shown while it is on. Once off, it is only under Developer options.'],'toggle',null,p => p.frameGen !== 'Off','',p => devHidden(p) && !p.frameGenParallelEyes);
   // frameGenPipelinedDeepHold has no control: it follows the Smoothness buffer (on with it, off without it) and stays in
   // the profile file only (ConfigurationWriters.Ofxr writes pipelined_deep_hold only with frameGenDeepPipeline).
   // frameGenLeaderLeadFixed (OFXR leader_lead_fixed, patch 0133) has no control either: off until a flight shows a gain.
@@ -967,17 +972,20 @@ function buildFields() {
   // rows at its top pushed the parts below the fold. Faster terrain and shader paths, Faster distant trees, Packed distant
   // trees and Faster object culling first (on by default; [D3D] BillboardVbSpread=256, BillboardPack=16 and [ChainFast]
   // AsubGpuGrid=1, live). Packed distant trees rides on Faster distant trees (VrProfile.UsesBillboardPack).
-  const gpuFold = toggleList(disclosure(c,'GPU savings','Less GPU time in some scenes. Some are off by default.',p => `${GPU_SAVINGS.filter(k => p[k]).length} of ${GPU_SAVINGS.length} on`));
-  field(gpuFold,'engineFastShaderPaths','Faster terrain and shader paths','Reduces time spent on terrain and shaders while preserving image quality.','toggle',null,engine);
-  field(gpuFold,'engineBillboardSpread','Faster distant trees',"Draws DCS's distant tree billboards from a better memory layout. Same image.",'toggle',null,engine);
-  field(gpuFold,'engineBillboardPack','Packed distant trees','Draws several distant trees in one go instead of one by one. Same image. Requires Faster distant trees.','toggle',null,p => engine(p) && p.engineBillboardSpread);
-  field(gpuFold,'engineAsubGpuGrid','Faster object culling',"Sizes one of DCS's culling steps to the objects actually present. Same result.",'toggle',null,engine);
+  // The two that change the image (off by default) come first: they are the ones a pilot decides on. The exact ones follow,
+  // each saying so in its visible line.
+  const gpuFold = toggleList(disclosure(c,'GPU savings','Less GPU time per frame. The first two change the image slightly and are off by default.',p => `${GPU_SAVINGS.filter(k => p[k]).length} of ${GPU_SAVINGS.length} on`));
   field(gpuFold,'engineShadowCache','Cache distant shadows',['Reuses distant shadows for a few frames. Saved about 0.7 ms in testing.', 'Tree shadows from roughly 70 m to 1.5 km may move less smoothly.'],'toggle',null,engine);
   // 0.7: [Water] SkipHiddenWater=3 (no-submit, not exact for a few frames; off by default) and [D3D] EarlyShaders=3
   // (SSAO water skip + hot-air idle skip, both the stock picture; small, so one switch; on by default since the small
   // exact levers round). Live like the other engine parts.
   field(gpuFold,'engineWaterSkip','<span class="tag">EXPERIMENTAL</span> Skip hidden water',['Skips rendering water when it is out of view.', 'Water may take a few frames to appear as it comes into view.'],'toggle',null,engine);
-  field(gpuFold,'engineIdleEffectSkip','Skip unused effects','Skips water shading that has no visible effect and heat haze when there are no hot objects. Same image.','toggle',null,engine);
+  field(gpuFold,'engineFastShaderPaths','Faster terrain and shader paths','Speeds up DCS’s terrain and shader work, with the same image.','toggle',null,engine);
+  // Faster distant trees covers the trees' flat shadows too ([D3D] BillboardVbSpread).
+  field(gpuFold,'engineBillboardSpread','Faster distant trees','Draws distant trees and their shadows faster, with the same image.','toggle',null,engine);
+  field(gpuFold,'engineBillboardPack','Packed distant trees',['Draws distant trees 16 at a time, with the same image.', 'It checks itself against DCS’s own drawing and turns itself off if anything differs.'],'toggle',null,p => engine(p) && p.engineBillboardSpread);
+  field(gpuFold,'engineAsubGpuGrid','Faster object culling','Speeds up DCS’s check of what is in view, with the same image.','toggle',null,engine);
+  field(gpuFold,'engineIdleEffectSkip','Skip unused effects','Skips water and heat-haze work that changes nothing on screen.','toggle',null,engine);
   // Shader preparation ([Model] ShaderCachePrewarm / ShaderCompileWorkers): read when DCS starts, so not live.
   more = disclosure(c,'Advanced','Shader cache and compilation settings.',p => `${p.engineShaderCachePrewarm ? 'Menu prep on' : 'Menu prep off'} · ${p.engineShaderCompileWorkers ? p.engineShaderCompileWorkers + ' threads' : 'Auto threads'}`);
   field(more,'engineShaderCachePrewarm','Prepare shaders in the main menu',['Prepares shaders in the main menu after a DCS or app update.', 'With this off, shader preparation runs during the first few minutes of flight.'],'toggle',null,engine);
@@ -1081,8 +1089,8 @@ function buildFields() {
   // Red-out is drawn only when G vision does the full effect (vrfx EffectiveGvMode 2): Full, or Auto with DCS's G-EFFECT
   // read as None. Auto with the option not read is Complement in the engine (no red-out): greyed out too (REVIEW_R5 #11).
   // Greyed out otherwise, value kept (options review 2026-12-02).
-  field(more,'gVisionRedout','Red-out (negative G)','Adds a red tint below about −2 G when DCS Control handles the full effect.','toggle',null,redoutRuns,'',null,null,
-    p => gVisionOn(p) ? [p.gVisionMode === 'Auto' && dcsGEffect() === '' ? 'Needs Mode Full. With Auto, DCS’s G-EFFECT setting couldn’t be read.' : 'Needs Mode Full, or Auto with G-EFFECT set to None in DCS.','gVisionMode'] : null);
+  field(more,'gVisionRedout','Red-out (negative G)',['Adds a red tint below about −2 G.', 'Only when G vision draws the full effect. Otherwise DCS draws its own red.'],'toggle',null,redoutRuns,'',null,null,
+    p => gVisionOn(p) ? [p.gVisionMode === 'Complement' ? 'Choose Mode Full to use this.' : p.gVisionMode === 'Auto' && dcsGEffect() === '' ? 'Choose Mode Full to use this. DCS’s G-EFFECT setting couldn’t be read.' : 'Choose Mode Full, or set G-EFFECT to None in DCS, to use this.','gVisionMode'] : null);
   field(more,'gVisionUseGaze','Follow eye tracking','Centers tunnel vision on your gaze. With eye tracking off, it stays centered.','toggle',null,gVisionOn,'',vdRoute);
   c = card('gazeDofControls','Eye-focus blur','Softens objects outside the distance you’re looking at. Requires eye tracking.');
   needsNote(c,'gazeDofNeeds');
@@ -1161,7 +1169,7 @@ function buildFields() {
     // Another headset's OpenXR runtime (Varjo, Meta, Virtual Desktop…): one plain line on what works with it.
     const other = document.createElement('p'); other.className = 'fine'; other.id = 'otherRuntime'; other.hidden = true; c.append(line, other, $('sboysCard')); }
   // VectorXR (an OpenXR layer of another program) is turned off for DCS; this keeps its head rotation (Pivot) on.
-  field(c,'keepVectorXrHeadRotation','Keep VectorXR head rotation','Leaves VectorXR on in DCS so its Pivot turns your view further than your head. Keep only Pivot on for DCS in VectorXR.','toggle',null,p => !p.desktop,'',p => p.desktop);
+  field(c,'keepVectorXrHeadRotation','Keep VectorXR head rotation',['Lets VectorXR’s Pivot turn your view further than your head.', 'Turn off VectorXR’s other modules for DCS: DCS Control does their work. Checks tells you if one is still on.'],'toggle',null,p => !p.desktop,'',p => p.desktop);
   more = disclosure(c,'Runtime override','Use a runtime manifest outside the Windows OpenXR registry.',p => p.runtimeManifestPath ? p.runtimeManifestPath.split(/[\\/]/).pop() : 'Registered runtime');
   field(more,'runtimeManifestPath','OpenXR runtime file','Select an OpenXR runtime manifest. Leave blank to use the registered runtime. Ignored in Optimizations only.','path',null,p => !p.desktop);
   // Why a greyed-out setting waits (field()'s why), for the fields that do not set one: what to turn on or choose first.
@@ -1171,6 +1179,7 @@ function buildFields() {
   const enhancedWhy = 'Choose Enhanced in Color mode to change these.';
   // DLSS improvements' parts: greyed out while the switch is off (each needs only the switch, never another part).
   because(at(...DLSS_PARTS),'Turn on DLSS improvements to use this.');
+  because(at('dlssEdgeRepairLight'),p => !usesDlssImprovements(p) ? 'Turn on DLSS improvements to use this.' : 'Turn on Canopy frame and aircraft trails to use this.');
   because(at('quadTurbo'),p => !quad(p) ? qvWhy(p) : 'Unavailable while frame generation is on.');
   because(at('quadSaccadeLead','quadGazeStabilize'),p => !quad(p) ? qvWhy(p) : 'Needs Focus movement: Eye tracked.');
   because(at('quadLostGazeEase'),p => !quad(p) ? qvWhy(p) : 'Needs Focus movement: Eye tracked.');

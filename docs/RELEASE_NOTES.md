@@ -10,7 +10,7 @@
 - **Faster distant trees** also speeds up the flat shadows of distant trees, with the same image: about 0.3 to 0.4 ms less GPU time per frame in the cockpit (RTX 5090).
 - **Packed distant trees** (Engine page, GPU savings, on by default; needs Faster distant trees): the distant trees are drawn 16 at a time instead of one by one, with the same image. It checks itself against DCS's own drawing and turns itself off if anything ever differs. About 0.4 ms less GPU time in the cockpit on a ramp, on top of Faster distant trees; 0.1 to 0.3 ms less in low flight.
 - **Faster object culling** (Engine page, GPU savings, on by default): one of DCS's culling steps is sized to the objects actually present, with the same result. About 0.4 ms less GPU time per frame in low flight, 0.8 to 1.1 ms on a ramp.
-- **Canopy and trail fix** (DLSS page, DLSS improvements, Parts fold): when the canopy frame and aircraft trails fix runs, **Low light only** (default) or **Always**. See Changed.
+- **Fix canopy and aircraft trails** (DLSS page, DLSS improvements, Parts fold, right under Canopy frame and aircraft trails): when that fix runs, **Low light only** (default) or **Always**. See Changed.
 - **Horizontal offset** (Quad Views page, Set here, fixed focus): moves the focus area sideways in both eyes as a mirror image, inward toward the nose or outward. The preview shows it and presets keep it; 0, the default, changes nothing (GitHub #58).
 - **Keep VectorXR head rotation** (DCS & headset page, off by default): VectorXR's Pivot stays on in DCS, so your view can turn further than your head. Checks reads VectorXR's settings and says when another of its modules is on for DCS, and when Pimax Quad Views is chosen. XRNeckSafer now has its own line in Checks.
 
@@ -24,9 +24,10 @@
 - With frame generation on, the engine's automatic tuning keeps working: it judges DCS's own GPU time per frame and the render thread's time per frame, so it no longer takes a busy render thread for spare room, and it uses only the steps that leave the image the same.
 - **Foveated frame generation** frees video memory it no longer uses during a mission load, instead of only after the load.
 - **No longer marked experimental**: Anticipate the end of a glance, Smooth return to center, Soft focus edge, Periphery stability, Cache distant shadows, Far depth and Eye-focus blur.
-- **Generate both eyes in parallel** (frame generation) is removed from the Advanced fold and turned off: in DCS the two eyes never ran at the same time on the GPU, and it cost slightly more GPU time. Profiles that had it on get it off once (see Saved profiles).
-- **Prepare in the background** (frame generation) moves from the Diagnostics fold to the Advanced fold, next to the other pacing settings. Still off by default.
-- **Red-out** (Visual realism, G vision) is greyed out unless G vision draws the full effect (Mode Full, or Auto while DCS's own G-effect is off): with Complement DCS draws its own red, so the switch did nothing. It is greyed out too when DCS Control can't read that DCS setting.
+- **Generate both eyes in parallel** (frame generation, Advanced fold) is turned off and shows only with Developer options, or while a profile still has it on so you can turn it off: in DCS the two eyes never ran at the same time on the GPU, and it cost slightly more GPU time. Profiles that had it on get it off once (see Saved profiles).
+- **Prepare in the background** (frame generation) moves from the Diagnostics fold to the Advanced fold, after Smoothness buffer. Still off by default.
+- **GPU savings** (Engine page) lists first the two that change the image slightly and are off by default (Cache distant shadows, Skip hidden water), then the ones that keep the same image.
+- **Red-out** (Visual realism, G vision) is greyed out unless G vision draws the full effect (Mode Full, or Auto while DCS's own G-effect is off): with Complement DCS draws its own red, so the switch did nothing. It is greyed out too when DCS Control can't read that DCS setting, and says what to choose.
 
 ## Fixed
 

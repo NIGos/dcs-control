@@ -1093,7 +1093,7 @@ public static class DlssParts
     [
         new("dlssAutoExposure", p => p.DlssAutoExposure, (p, v) => p with { DlssAutoExposure = v }, false,
             "ForceAutoExposure", "1", null, "DLSS works out the exposure itself", false,
-            "DLSS auto exposure", "DLSS sets the exposure itself instead of taking it from DCS.",
+            "DLSS auto exposure", "DLSS sets the exposure itself instead of taking it from DCS. Thin lines flicker more in the periphery with it on.",
             null, []),
         new("dlssEdgeRepair", p => p.DlssEdgeRepair, (p, v) => p with { DlssEdgeRepair = v }, true,
             "EdgeRepair", "1", null, "Trails behind canopy frames and aircraft: what a nearer object just uncovered, from the current frame", true,
