@@ -777,9 +777,15 @@ void ReplayBenchTests() {
     g_inlineAll = true;
     g_v = VerifyCounters{};
     g_lastVerifyMs = 0;
-    Frame(frame, renderable, 0, true);
-    Check(g_v.runs == 1 && g_v.unexplained > 0 && g_replayLatched.load(),
-          "terrain rec verify: a wrong record is caught on the targets and latches replay off");
+    g_diagDone = false, g_diagOrd = -1, g_diagWhat.clear();
+    const std::vector<uint8_t> fw = Frame(frame, renderable, 0, true);
+    Check(g_v.runs == 1 && g_v.unexplained > 0 && g_replayLatched.load() && fw == refW,
+          "terrain rec verify: a wrong record is caught on the targets and latches replay off; the frame keeps stock");
+    Check(g_diagDone && g_diagOrd == static_cast<int>(g_orderIdx.size()) - 1 &&
+              g_diagWhat.find("fx VS b") != std::string::npos && g_diagWhat.find("draw 0") != std::string::npos,
+          "terrain rec verify diagnosis: the first difference names the corrupted call (the last) and its field (the "
+          "VS constant-buffer copy of draw 0)");
+    if (g_diagWhat.find("fx VS b") == std::string::npos) printf("     diagnosis: #%d '%s'\n", g_diagOrd, g_diagWhat.c_str());
     g_inlineAll = false;
     g_verify = false;
     g_replayLatched = false;
@@ -994,8 +1000,89 @@ void OffTests() {
         "terrain rec: Observe=0: nothing installed, nothing on");
 }
 
+// Instancer2's per-view inputs (InstanceManager2 getters, faked): the guard follows the hasInstances bits, the instance
+// count, the indirect-args buffer and offset of both LODs, and the five buffer objects; nothing else.
+namespace instfake {
+struct Entry {
+  int bit, pad;
+  int count;
+  uint32_t argOff;
+};
+Entry g_tab[4][2];
+uint32_t g_bits = 0;
+void* g_argsObj = reinterpret_cast<void*>(0x1000);
+void* g_bufs[5] = {reinterpret_cast<void*>(0x2000), reinterpret_cast<void*>(0x2100), reinterpret_cast<void*>(0x2200),
+                   reinterpret_cast<void*>(0x2300), reinterpret_cast<void*>(0x2400)};
+void* g_imVt[64];
+void* g_im[1] = {g_imVt};
+void* g_dispVt[16];
+void* g_disp[1] = {g_dispVt};
+void* g_rcVt[4];
+void* g_rc[1] = {g_rcVt};
+int g_rcIdx = 1;
+bool HasInst(void*, uint32_t v, int sub) { return (g_bits >> g_tab[v][sub].bit) & 1; }
+int Count(void*, uint32_t v, int sub) { return g_tab[v][sub].count; }
+void** Args(void*, uint32_t v, int sub, uint32_t* off) {
+  *off = g_tab[v][sub].argOff;
+  return &g_argsObj;
+}
+template <int K>
+void** Buf(void*) {
+  return &g_bufs[K];
+}
+void* Im(void*) { return g_im; }
+int RcIdx(void*) { return g_rcIdx; }
+void* Dispatch() { return g_disp; }
+}  // namespace instfake
+void InstGuardTests() {
+  using namespace instfake;
+  g_imVt[30] = reinterpret_cast<void*>(&HasInst);
+  g_imVt[32] = reinterpret_cast<void*>(&Count);
+  g_imVt[33] = reinterpret_cast<void*>(&Args);
+  g_imVt[37] = reinterpret_cast<void*>(&Buf<0>), g_imVt[42] = reinterpret_cast<void*>(&Buf<1>);
+  g_imVt[39] = reinterpret_cast<void*>(&Buf<2>), g_imVt[44] = reinterpret_cast<void*>(&Buf<3>);
+  g_imVt[38] = reinterpret_cast<void*>(&Buf<4>);
+  g_dispVt[11] = reinterpret_cast<void*>(&Im);
+  g_rcVt[0] = reinterpret_cast<void*>(&RcIdx);
+  for (int v = 0; v < 4; ++v)
+    for (int l = 0; l < 2; ++l) g_tab[v][l] = Entry{v * 2 + l, 0, 100 + v * 10 + l, 64u * (v * 2 + l)};
+  g_bits = 0xff;
+  alignas(16) static uint8_t item[0x200], ctx[0x400];
+  memset(item, 0, sizeof item), memset(ctx, 0, sizeof ctx);
+  *reinterpret_cast<uint32_t*>(item + 0x108 + 4 * g_rcIdx) = 2;  // this context's view slot uses table view 2
+  *reinterpret_cast<void**>(ctx + 0x370) = g_rc;
+  const auto saved = g_dispatch;
+  g_dispatch = &Dispatch;
+  uint64_t h0 = 0, h = 0;
+  bool ok = InstVolatile(item, ctx, &h0);
+  int same = 0, follows = 0;
+  ok = ok && InstVolatile(item, ctx, &h) && h == h0 ? (same++, true) : false;
+  auto changed = [&](auto mutate, auto undo) {
+    mutate();
+    uint64_t x = 0;
+    if (InstVolatile(item, ctx, &x) && x != h0) follows++;
+    undo();
+  };
+  changed([] { g_tab[2][0].count++; }, [] { g_tab[2][0].count--; });
+  changed([] { g_tab[2][1].count++; }, [] { g_tab[2][1].count--; });
+  changed([] { g_tab[2][0].argOff += 64; }, [] { g_tab[2][0].argOff -= 64; });
+  changed([] { g_tab[2][1].argOff += 64; }, [] { g_tab[2][1].argOff -= 64; });
+  changed([] { g_argsObj = reinterpret_cast<void*>(0x1001); }, [] { g_argsObj = reinterpret_cast<void*>(0x1000); });
+  changed([] { g_bits ^= 1u << 4; }, [] { g_bits ^= 1u << 4; });
+  changed([] { g_bufs[3] = reinterpret_cast<void*>(0x9999); }, [] { g_bufs[3] = reinterpret_cast<void*>(0x2300); });
+  // another view's entries are not this item's inputs
+  g_tab[1][0].count += 5, g_tab[1][1].argOff += 64;
+  ok = ok && InstVolatile(item, ctx, &h) && h == h0 ? (same++, true) : false;
+  g_tab[1][0].count -= 5, g_tab[1][1].argOff -= 64;
+  g_dispatch = saved;
+  Check(ok && same == 2 && follows == 7,
+        "terrain rec guard: Instancer2 follows count, indirect-args offset and buffer of both LODs, bits, buffers; "
+        "another view's entries leave it unchanged");
+}
+
 void Run() {
   OffTests();
+  InstGuardTests();
   GuardTests();
   CompareTests();
   PathTests();

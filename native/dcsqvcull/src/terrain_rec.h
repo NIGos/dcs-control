@@ -68,6 +68,14 @@ std::atomic<bool> g_verify{false};  // [TerrainRec] Verify
 std::atomic<bool> g_observe{false};  // [TerrainRec] Observe: the observe-only work (state after every Apply, IA, sequence)
 std::atomic<int> g_verifyMs{2000};
 thread_local bool t_stockOnly = false;  // verify's stock draws: no skip, no probe, no plan
+// Verify diagnosis (first unexplained difference of the session): item calls are numbered within one terrain call, and
+// extra runs of that call replay only a range of them, to find the first call whose replay makes the difference.
+thread_local int t_ord = 0;                                  // item calls so far in the current terrain call
+thread_local int t_allowLo = 0, t_allowHi = 0x7fffffff;      // only calls in [lo, hi) may be skipped
+thread_local bool t_noProbe = false;                         // diagnosis runs: records untouched
+thread_local bool t_forceInline = false;                     // diagnosis runs: the worker's lists not used
+thread_local int t_reprobeOrd = -1;                          // diagnosis: probe this call into g_diagRec only
+thread_local std::vector<std::pair<void*, void*>>* t_ordLog = nullptr;  // (mat, item) per call number
 void Flush();  // replay: draws the skipped items (defined with the replay block)
 void SwapPlans();
 void BuildPlan();
@@ -117,6 +125,10 @@ struct Env {
   bool texOk = false;
 };
 Env g_env;
+inline bool IsInst(void* mat) {
+  void* vt = nullptr;
+  return mat && allocslab::ReadBytes(static_cast<uint8_t*>(mat), &vt, sizeof(vt)) && vt == g_env.vtInst;
+}
 
 inline BinderKind KindOf(const Env& e, void* vt) {
   if (vt == e.vtGeo || vt == e.vtSubGeo) return kBkGeo;
@@ -467,6 +479,7 @@ std::map<std::pair<int, int>, std::unordered_map<void*, void*>> g_succPrev;  // 
 struct GapNote {
   int shading, view, apply, comps, iaMask;
   void *mat, *item;
+  bool inst;  // Instancer2 (forest, indirect draws)
 };
 std::vector<GapNote> g_gapNotes;  // first 16 per window
 
@@ -555,6 +568,8 @@ void __fastcall TerrHook(void* self, int shading, void* ctx, uint32_t flags) {
   const int sDepth = t_depth, sSh = t_shading, sView = t_view;
   const std::vector<void*>* sList = t_list;
   const size_t sPos = t_listPos;
+  const int sOrd = t_ord;
+  t_ord = 0;
   t_shading = sh;
   t_view = g_viewCount[sh]++;
   t_list = ReadList(static_cast<uint8_t*>(self), g_listBuf) ? &g_listBuf : nullptr;
@@ -571,7 +586,7 @@ void __fastcall TerrHook(void* self, int shading, void* ctx, uint32_t flags) {
   } else {
     t_callSeqClear();
   }
-  t_depth = sDepth, t_shading = sSh, t_view = sView, t_list = sList, t_listPos = sPos;
+  t_depth = sDepth, t_shading = sSh, t_view = sView, t_list = sList, t_listPos = sPos, t_ord = sOrd;
   g_inHook.fetch_sub(1);
 }
 
@@ -603,7 +618,7 @@ void Finish(const Key& k, const State& st) {
       if (comps & (1 << kCIa))
         for (int q = 0; q < kIaSubs; ++q)
           if (r.st.ia[q] != st.ia[q]) iaMask |= 1 << q, g_c.gapIa[q]++;
-      if (g_gapNotes.size() < 16) g_gapNotes.push_back({k.shading, k.view, k.apply, comps, iaMask, k.mat, k.item});
+      if (g_gapNotes.size() < 16) g_gapNotes.push_back({k.shading, k.view, k.apply, comps, iaMask, k.mat, k.item, IsInst(k.mat)});
     }
   }
   r.guard = t_guard;
@@ -626,10 +641,17 @@ void EnsureWorker();
 void BeginProbe(void* mat);
 void EndProbe(void* mat, void* item, uint64_t guard);
 void Flush();
+void DiagReprobe(MatFn orig, void* mat, void* item, void* ctx, void* renderable);
 
 bool NeedProbe(void* mat, void* item, uint64_t guard);  // with the replay block (g_items)
 void MatCommon(MatFn orig, void* mat, void* item, void* ctx, void* renderable) {
   if (t_depth <= 0 || !OnRt()) return orig(mat, item, ctx, renderable);
+  const int ord = t_ord++;
+  if (t_ordLog) t_ordLog->push_back({mat, item});
+  if (t_reprobeOrd >= 0) {  // verify diagnosis: a stock run that probes one call
+    if (ord == t_reprobeOrd) return DiagReprobe(orig, mat, item, ctx, renderable);
+    return orig(mat, item, ctx, renderable);
+  }
   const bool observe = g_observe.load(std::memory_order_relaxed);
   const bool replay =
       g_replay.load(std::memory_order_relaxed) && !t_stockOnly && !g_replayLatched.load(std::memory_order_relaxed);
@@ -683,7 +705,7 @@ void MatCommon(MatFn orig, void* mat, void* item, void* ctx, void* renderable) {
   g_tm.guard += __rdtsc() - t0;
   g_c.guardWhy[why]++;
   if (replay) NoteCall(mat, item);  // every call, guarded or not: the next frame's segments must not span a stock item
-  if (replay && why == kGOk) {
+  if (replay && why == kGOk && ord >= t_allowLo && ord < t_allowHi) {
     t0 = __rdtsc();
     const bool skipped = TrySkip(orig, mat, item, ctx, renderable, g.hash);
     g_tm.skip += __rdtsc() - t0;
@@ -704,7 +726,7 @@ void MatCommon(MatFn orig, void* mat, void* item, void* ctx, void* renderable) {
   t_haveSt = false;
   // a probe only when the item has no record for this guard (a record, usable or refused, stays valid while the
   // guard holds: live 2026-12-06, re-probing items with valid records cost +12 ms on the F-4E)
-  bool probe = replay && why == kGOk;
+  bool probe = replay && why == kGOk && !t_noProbe;
   if (probe && !NeedProbe(mat, item, g.hash)) {
     probe = false;
     g_tm.probesSaved++;
@@ -1062,8 +1084,11 @@ void ProbeDraw(ID3D11DeviceContext* ctx, void* renderer, int slot, uint64_t c, u
   t_pk->push_back(std::move(pk));
 }
 
-// Instancer2's per-view inputs read through DCS's own getters (the calls its vt[6] / vt[8] make): the two
-// hasInstances bits of this view and the instance manager's five buffer objects. Part of the item's guard.
+// Instancer2's per-view inputs read through DCS's own getters (the calls its vt[6] / vt[8] make): per LOD the
+// hasInstances bit, the instance count (vt[32], written to an FX int) and the indirect-args buffer object and offset
+// (vt[33], the drawIndirect arguments), and the instance manager's five buffer objects. Part of the item's guard.
+// The getters read one table entry per (view, LOD) [InstanceManager2 0xa1f30 / 0xa09c0 / 0xa0980]: no side effects.
+// Count and offset were missing until 2026-12-06 (live F-4E: draw-args gaps and a verify difference under replay).
 using DispatchFn = void*(__cdecl*)();
 DispatchFn g_dispatch = nullptr;
 uint64_t InstVolatileRaw(uint8_t* item, uint8_t* ctx) {
@@ -1076,8 +1101,13 @@ uint64_t InstVolatileRaw(uint8_t* item, uint8_t* ctx) {
   const int idx = reinterpret_cast<int (*)(void*)>((*reinterpret_cast<void***>(rc))[0])(rc);
   const uint32_t v = *reinterpret_cast<uint32_t*>(item + 0x108 + static_cast<size_t>(idx) * 4);
   h.U(static_cast<uint64_t>(idx)), h.U(v);
-  for (int sub = 0; sub < 2; ++sub)
+  for (int sub = 0; sub < 2; ++sub) {
     h.U(reinterpret_cast<bool (*)(void*, uint32_t, int)>(ivt[30])(im, v, sub) ? 1 : 0);
+    h.U(static_cast<uint32_t>(reinterpret_cast<int (*)(void*, uint32_t, int)>(ivt[32])(im, v, sub)));
+    uint32_t off = 0;
+    void** args = reinterpret_cast<void** (*)(void*, uint32_t, int, uint32_t*)>(ivt[33])(im, v, sub, &off);
+    h.U(off), h.P(args ? *args : nullptr);
+  }
   for (int slot : {37, 42, 39, 44, 38}) {
     void** obj = reinterpret_cast<void** (*)(void*)>(ivt[slot])(im);
     h.P(obj ? *obj : nullptr);
@@ -1373,7 +1403,8 @@ void Flush() {
   }
   ID3D11CommandList* list = nullptr;
   bool own = false;
-  if (t_seg && t_segPos == t_seg->items.size() && t_seg->state.load(std::memory_order_acquire) == 1) {
+  if (!t_forceInline && t_seg && t_segPos == t_seg->items.size() &&
+      t_seg->state.load(std::memory_order_acquire) == 1) {
     list = t_seg->list;  // recorded by the worker; executed here, kept by the segment
     g_r.segExec++;
   } else {
@@ -1716,9 +1747,9 @@ void BeginProbe(void* mat) {
   t_applyPending = false;
   t_fix.clear();
 }
-void EndProbe(void* mat, void* item, uint64_t guard) {
+std::shared_ptr<ItemRec> TakeProbe(uint64_t guard) {
   PvEnd();
-  if (!t_pk) return;
+  if (!t_pk) return nullptr;
   if (t_applyPending && t_pkWhy == kPkOk) t_pkWhy = kPkNoDraw;
   auto r = std::make_shared<ItemRec>();  // a new record: segments recorded from the old one keep it alive
   r->guard = guard;
@@ -1728,6 +1759,14 @@ void EndProbe(void* mat, void* item, uint64_t guard) {
     g_r.fxWhy[t_pvBadWhy & 3]++;
   }
   r->ok = t_pkWhy == kPkOk && !r->pk.empty();
+  t_pk->clear();
+  t_pk = nullptr;
+  t_applyPending = false;
+  return r;
+}
+void EndProbe(void* mat, void* item, uint64_t guard) {
+  std::shared_ptr<ItemRec> r = TakeProbe(guard);
+  if (!r) return;
   g_r.pkWhy[r->ok ? kPkOk : (t_pkWhy == kPkOk ? kPkNoDraw : t_pkWhy)]++;
   const Key key{mat, item, t_shading, t_view, -1};
   if (r->ok)
@@ -1735,9 +1774,18 @@ void EndProbe(void* mat, void* item, uint64_t guard) {
   else
     Refuse(key, guard, g_frame);
   g_items[Key{mat, item, t_shading, t_view, -1}] = std::move(r);
-  t_pk->clear();
-  t_pk = nullptr;
-  t_applyPending = false;
+}
+std::shared_ptr<ItemRec> g_diagRec;  // the diagnosis' fresh probe of the culprit call
+void DiagReprobe(MatFn orig, void* mat, void* item, void* ctx, void* renderable) {
+  void* sMat = t_mat;
+  void* sItem = t_item;
+  const bool sIn = t_inItem, sOk = t_guardOk, sHave = t_haveSt;
+  const int sApply = t_apply;
+  t_mat = mat, t_item = item, t_inItem = true, t_guardOk = false, t_haveSt = false, t_apply = 0;
+  BeginProbe(mat);
+  orig(mat, item, ctx, renderable);
+  g_diagRec = TakeProbe(0);
+  t_mat = sMat, t_item = sItem, t_inItem = sIn, t_guardOk = sOk, t_haveSt = sHave, t_apply = sApply;
 }
 
 
@@ -1767,6 +1815,8 @@ struct VTarget {
   D3D11_TEXTURE2D_DESC desc{};    // of the single-subresource copies
   ID3D11Texture2D* copy[4] = {};  // S, A, B, C
   ID3D11Texture2D* staging = nullptr;
+  bool depth = false;
+  UINT pitch = 0;  // of the last readback
 };
 bool MakeTarget(ID3D11Device* dev, ID3D11View* view, bool depth, VTarget& t) {
   view->GetResource(&t.res);
@@ -1792,6 +1842,7 @@ bool MakeTarget(ID3D11Device* dev, ID3D11View* view, bool depth, VTarget& t) {
     else return false;
   }
   if (td.SampleDesc.Count != 1) return false;
+  t.depth = depth;
   t.sub = D3D11CalcSubresource(mip, slice, td.MipLevels);
   t.desc = td;
   t.desc.Width = (std::max)(1u, td.Width >> mip), t.desc.Height = (std::max)(1u, td.Height >> mip);
@@ -1816,10 +1867,205 @@ std::vector<uint8_t> ReadBack(ID3D11DeviceContext* c, VTarget& t, int k) {
   D3D11_MAPPED_SUBRESOURCE m{};
   if (FAILED(c->Map(t.staging, 0, D3D11_MAP_READ, 0, &m))) return out;
   const size_t row = static_cast<size_t>(m.RowPitch);
+  t.pitch = m.RowPitch;
   out.resize(row * t.desc.Height);
   memcpy(out.data(), m.pData, out.size());
   c->Unmap(t.staging, 0);
   return out;
+}
+
+// Words of x that differ from A where A equals C (unexplained), with the rows and byte columns they span.
+struct VDiff {
+  uint64_t words = 0, dcs = 0;
+  UINT y0 = ~0u, y1 = 0, x0 = ~0u, x1 = 0;
+};
+VDiff Compare(const VTarget& t, const std::vector<uint8_t>& a, const std::vector<uint8_t>& x,
+              const std::vector<uint8_t>& c) {
+  VDiff d;
+  if (a.size() != x.size() || a.size() != c.size()) return d;
+  const size_t pitch = t.pitch ? t.pitch : a.size();
+  for (size_t i = 0; i + 4 <= a.size(); i += 4) {
+    const bool ax = memcmp(&a[i], &x[i], 4) == 0, ac = memcmp(&a[i], &c[i], 4) == 0;
+    if (!ac) {
+      d.dcs++;
+    } else if (!ax) {
+      d.words++;
+      const UINT y = static_cast<UINT>(i / pitch), xb = static_cast<UINT>(i % pitch);
+      d.y0 = (std::min)(d.y0, y), d.y1 = (std::max)(d.y1, y), d.x0 = (std::min)(d.x0, xb), d.x1 = (std::max)(d.x1, xb);
+    }
+  }
+  return d;
+}
+
+// The fields of two records of one item that differ (the stored record against a fresh probe), named.
+template <typename T>
+void DiffField(std::string& out, const char* name, const T& a, const T& b) {
+  if (memcmp(&a, &b, sizeof(T)) != 0) out += std::string(out.empty() ? "" : ", ") + name;
+}
+void DiffStage(std::string& out, const char* st, const defrec::StageState& a, const defrec::StageState& b) {
+  char n[32];
+  for (UINT i = 0; i < defrec::kCbSlots; ++i)
+    if (a.cb[i] != b.cb[i] || a.cbFirst[i] != b.cbFirst[i] || a.cbNum[i] != b.cbNum[i])
+      snprintf(n, sizeof n, "%s cb%u", st, i), DiffField(out, n, 0, 1);
+  for (UINT i = 0; i < defrec::kSrvSlots; ++i)
+    if (a.srv[i] != b.srv[i]) snprintf(n, sizeof n, "%s srv%u", st, i), DiffField(out, n, 0, 1);
+  for (UINT i = 0; i < defrec::kSampSlots; ++i)
+    if (a.samp[i] != b.samp[i]) snprintf(n, sizeof n, "%s sampler%u", st, i), DiffField(out, n, 0, 1);
+}
+std::string DiffRec(const ItemRec& a, const ItemRec& b) {
+  std::string out;
+  char n[96];
+  if (a.pk.size() != b.pk.size()) {
+    snprintf(n, sizeof n, "draws %zu/%zu", a.pk.size(), b.pk.size());
+    DiffField(out, n, 0, 1);
+  }
+  for (size_t k = 0; k < (std::min)(a.pk.size(), b.pk.size()); ++k) {
+    const Packet& p = *a.pk[k];
+    const Packet& q = *b.pk[k];
+    std::string f;
+    const defrec::PassState &x = p.st, &y = q.st;
+    DiffField(f, "rtv", x.rtv, y.rtv), DiffField(f, "dsv", x.dsv, y.dsv);
+    if (x.vpCount != y.vpCount || memcmp(x.vp, y.vp, sizeof(D3D11_VIEWPORT) * x.vpCount)) DiffField(f, "viewport", 0, 1);
+    if (x.scCount != y.scCount || memcmp(x.sc, y.sc, sizeof(D3D11_RECT) * x.scCount)) DiffField(f, "scissor", 0, 1);
+    DiffField(f, "rasterizer", x.rs, y.rs), DiffField(f, "depth state", x.dss, y.dss);
+    DiffField(f, "stencil ref", x.stencilRef, y.stencilRef), DiffField(f, "blend", x.bs, y.bs);
+    DiffField(f, "blend factor", x.blendFactor, y.blendFactor), DiffField(f, "sample mask", x.sampleMask, y.sampleMask);
+    DiffField(f, "topology", x.topo, y.topo), DiffField(f, "layout", x.il, y.il);
+    DiffField(f, "vb", x.vb, y.vb), DiffField(f, "vb stride", x.vbStride, y.vbStride);
+    DiffField(f, "vb offset", x.vbOffset, y.vbOffset), DiffField(f, "ib", x.ib, y.ib);
+    DiffField(f, "ib format", x.ibFormat, y.ibFormat), DiffField(f, "ib offset", x.ibOffset, y.ibOffset);
+    DiffField(f, "vs", x.vs, y.vs), DiffField(f, "ps", x.ps, y.ps), DiffField(f, "gs", x.gs, y.gs);
+    DiffField(f, "hs", x.hs, y.hs), DiffField(f, "ds", x.ds, y.ds);
+    DiffStage(f, "VS", x.vsStage, y.vsStage), DiffStage(f, "PS", x.psStage, y.psStage);
+    if (p.fixes.size() != q.fixes.size()) {
+      DiffField(f, "fx cb count", 0, 1);
+    } else {
+      for (size_t i = 0; i < p.fixes.size(); ++i) {
+        const Fix &u = p.fixes[i], &v = q.fixes[i];
+        if (u.stage != v.stage || u.slot != v.slot || u.bytes.size() != v.bytes.size()) {
+          snprintf(n, sizeof n, "fx cb %zu slot", i), DiffField(f, n, 0, 1);
+          continue;
+        }
+        size_t cnt = 0, first = 0;
+        for (size_t j = 0; j < u.bytes.size(); ++j)
+          if (u.bytes[j] != v.bytes[j]) first = cnt ? first : j, cnt++;
+        if (cnt)
+          snprintf(n, sizeof n, "fx %s b%u: %zu bytes from +0x%zx", u.stage ? "PS" : "VS", u.slot, cnt, first),
+              DiffField(f, n, 0, 1);
+      }
+    }
+    if (p.userCbs != q.userCbs) DiffField(f, "dcs cb buffers", 0, 1);
+    const DrawCall &c = p.call, &d = q.call;
+    if (c.kind != d.kind || c.count != d.count || c.start != d.start || c.inst != d.inst || c.args != d.args ||
+        c.argOff != d.argOff) {
+      snprintf(n, sizeof n, "draw (kind %d/%d count %u/%u start %u/%u inst %u/%u argOff %u/%u%s)", c.kind, d.kind,
+               c.count, d.count, c.start, d.start, c.inst, d.inst, c.argOff, d.argOff,
+               c.args != d.args ? " args buffer" : "");
+      DiffField(f, n, 0, 1);
+    }
+    if (!f.empty()) {
+      snprintf(n, sizeof n, "draw %zu: ", k);
+      out += std::string(out.empty() ? "" : "; ") + n + f;
+    }
+  }
+  bool fx = a.fxCb.size() != b.fxCb.size();
+  for (size_t i = 0; !fx && i < a.fxCb.size(); ++i) fx = a.fxCb[i].cb != b.fxCb[i].cb || a.fxCb[i].bytes != b.fxCb[i].bytes;
+  if (fx) DiffField(out, "effect cb after the item", 0, 1);
+  bool res = a.fxRes.size() != b.fxRes.size();
+  for (size_t i = 0; !res && i < a.fxRes.size(); ++i) res = a.fxRes[i].var != b.fxRes[i].var || a.fxRes[i].value != b.fxRes[i].value;
+  if (res) DiffField(out, "effect resources after the item", 0, 1);
+  if (a.fxNum != b.fxNum) DiffField(out, "effect numeric variables", 0, 1);
+  bool tex = a.tex.size() != b.tex.size();
+  for (size_t i = 0; !tex && i < a.tex.size(); ++i) tex = a.tex[i].tex != b.tex[i].tex || a.tex[i].size != b.tex[i].size;
+  if (tex) DiffField(out, "texture requests", 0, 1);
+  return out;
+}
+
+// First unexplained difference of the session: which call's replay makes it, and what of its record differs from a
+// fresh probe. Extra runs of the same call on the saved targets (the frame keeps a stock draw afterwards).
+bool g_diagDone = false;
+int g_diagOrd = -1;       // the culprit call number (-1: none found)
+std::string g_diagWhat;   // the record's fields that differ from a fresh probe
+uint64_t DiagRun(void* self, int shading, void* ctx, uint32_t flags, std::vector<VTarget>& tg,
+                 const std::vector<std::vector<uint8_t>>& ra, const std::vector<std::vector<uint8_t>>& rc, int lo,
+                 int hi, bool inl, uint64_t* skipped) {
+  auto* imm = static_cast<ID3D11DeviceContext*>(g_ctx);
+  for (VTarget& t : tg) Load(imm, t, 0);
+  const uint64_t sk0 = g_r.skipped;
+  t_ord = 0, t_allowLo = lo, t_allowHi = hi, t_noProbe = true, t_forceInline = inl;
+  t_callSeqClear();
+  g_terrOrig(self, shading, ctx, flags);
+  Flush();
+  t_allowLo = 0, t_allowHi = 0x7fffffff, t_noProbe = false, t_forceInline = false;
+  t_callSeqClear();
+  if (skipped) *skipped = g_r.skipped - sk0;
+  uint64_t words = 0;
+  for (size_t i = 0; i < tg.size(); ++i) {
+    Save(imm, tg[i], 2);
+    words += Compare(tg[i], ra[i], ReadBack(imm, tg[i], 2), rc[i]).words;
+  }
+  return words;
+}
+void Diagnose(void* self, int shading, void* ctx, uint32_t flags, std::vector<VTarget>& tg,
+              const std::vector<std::vector<uint8_t>>& ra, const std::vector<std::vector<uint8_t>>& rc,
+              const std::vector<std::pair<void*, void*>>& calls) {
+  const int n = static_cast<int>(calls.size());
+  uint64_t skFull = 0, skInl = 0;
+  const uint64_t full = DiagRun(self, shading, ctx, flags, tg, ra, rc, 0, n, false, &skFull);
+  const uint64_t inl = DiagRun(self, shading, ctx, flags, tg, ra, rc, 0, n, true, &skInl);
+  Log("  terrain rec verify diagnosis: %d item calls; replayed again: %llu words differ (%llu items skipped), with "
+      "lists recorded inline only: %llu words (%llu items)",
+      n, static_cast<unsigned long long>(full), static_cast<unsigned long long>(skFull),
+      static_cast<unsigned long long>(inl), static_cast<unsigned long long>(skInl));
+  if (!full && !inl) {
+    Log("  terrain rec verify diagnosis: not reproduced in the same frame (a difference that depends on time or on "
+        "what ran before the call)");
+    return;
+  }
+  const bool useInl = !full;
+  int lo = 1, hi = n;  // the smallest k for which replaying calls [0, k) differs
+  int runs = 2;
+  while (lo < hi) {
+    const int mid = lo + (hi - lo) / 2;
+    if (DiagRun(self, shading, ctx, flags, tg, ra, rc, 0, mid, useInl, nullptr))
+      hi = mid;
+    else
+      lo = mid + 1;
+    runs++;
+  }
+  const int c = lo - 1;
+  g_diagOrd = c;
+  uint64_t skAlone = 0;
+  const uint64_t alone = DiagRun(self, shading, ctx, flags, tg, ra, rc, c, c + 1, useInl, &skAlone);
+  void* mat = c >= 0 && c < n ? calls[c].first : nullptr;
+  void* item = c >= 0 && c < n ? calls[c].second : nullptr;
+  auto it = g_items.find(Key{mat, item, t_shading, t_view, -1});
+  const ItemRec* stored = it != g_items.end() && it->second ? it->second.get() : nullptr;
+  std::string kinds;
+  if (stored)
+    for (const auto& p : stored->pk)
+      kinds += std::string(kinds.empty() ? "" : "/") +
+               (p->call.kind == kDkIndirect || p->call.kind == kDkIndexedIndirect ? "indirect" : "direct");
+  Log("  terrain rec verify diagnosis: first call whose replay differs: #%d of %d (%s %p item %p, draws %s); replayed "
+      "alone: %llu words (%llu items skipped); %d runs",
+      c, n, IsInst(mat) ? "Instancer2" : "mat", mat, item, kinds.empty() ? "?" : kinds.c_str(),
+      static_cast<unsigned long long>(alone), static_cast<unsigned long long>(skAlone), runs + 1);
+  // a fresh probe of that call, against the record that was replayed
+  for (VTarget& t : tg) Load(static_cast<ID3D11DeviceContext*>(g_ctx), t, 0);
+  g_diagRec.reset();
+  t_ord = 0, t_reprobeOrd = c;
+  g_terrOrig(self, shading, ctx, flags);
+  t_reprobeOrd = -1;
+  if (!stored || !g_diagRec) {
+    Log("  terrain rec verify diagnosis: no %s to compare", stored ? "fresh probe" : "stored record");
+    return;
+  }
+  const std::string d = DiffRec(*stored, *g_diagRec);
+  g_diagWhat = d.empty() ? "identical" : d;
+  Log("  terrain rec verify diagnosis: record against a fresh probe: %s", d.empty()
+          ? "identical (the difference is in buffer contents or texture data the packets reference, or in order)"
+          : d.c_str());
+  g_diagRec.reset();
 }
 
 bool VerifyCall(void* self, int shading, void* ctx, uint32_t flags) {
@@ -1851,12 +2097,16 @@ bool VerifyCall(void* self, int shading, void* ctx, uint32_t flags) {
     return false;  // the caller draws as usual
   }
   for (VTarget& t : tg) Save(imm, t, 0);
+  std::vector<std::pair<void*, void*>> calls;  // (mat, item) per call number, from A
   t_stockOnly = true;  // A
+  t_ord = 0, t_ordLog = &calls;
   g_terrOrig(self, shading, ctx, flags);
+  t_ordLog = nullptr;
   t_stockOnly = false;
   for (VTarget& t : tg) Save(imm, t, 1), Load(imm, t, 0);
   const uint64_t sk0 = g_r.skipped;  // B (replay; its sequence makes the next plan)
   t_callSeqClear();
+  t_ord = 0;
   g_terrOrig(self, shading, ctx, flags);
   Flush();
   g_v.replayedItems += g_r.skipped - sk0;
@@ -1864,28 +2114,51 @@ bool VerifyCall(void* self, int shading, void* ctx, uint32_t flags) {
   std::vector<std::pair<void*, void*>> seqB;
   seqB.swap(t_callSeq);
   t_stockOnly = true;  // C: what the frame keeps
+  t_ord = 0;
   g_terrOrig(self, shading, ctx, flags);
   t_stockOnly = false;
   seqB.swap(t_callSeq);
   for (VTarget& t : tg) Save(imm, t, 3);
+  std::vector<std::vector<uint8_t>> ra(tg.size()), rc(tg.size());
+  std::vector<VDiff> diffB(tg.size());
   uint64_t unexplained = 0;
-  for (VTarget& t : tg) {
-    const std::vector<uint8_t> a = ReadBack(imm, t, 1), b = ReadBack(imm, t, 2), c = ReadBack(imm, t, 3);
-    if (a.empty() || a.size() != b.size() || a.size() != c.size()) continue;
-    g_v.comparedBytes += a.size();
-    for (size_t i = 0; i + 4 <= a.size(); i += 4) {
-      const bool ab = memcmp(&a[i], &b[i], 4) == 0, ac = memcmp(&a[i], &c[i], 4) == 0;
-      if (!ac) g_v.dcsVaries++;
-      else if (!ab) unexplained++;
-    }
-    FreeTarget(t);
+  for (size_t i = 0; i < tg.size(); ++i) {
+    VTarget& t = tg[i];
+    ra[i] = ReadBack(imm, t, 1), rc[i] = ReadBack(imm, t, 3);
+    const std::vector<uint8_t> b = ReadBack(imm, t, 2);
+    if (ra[i].empty() || ra[i].size() != b.size() || ra[i].size() != rc[i].size()) continue;
+    g_v.comparedBytes += ra[i].size();
+    diffB[i] = Compare(t, ra[i], b, rc[i]);
+    g_v.dcsVaries += diffB[i].dcs;
+    unexplained += diffB[i].words;
   }
   g_v.runs++;
   g_v.unexplained += unexplained;
-  if (unexplained && !g_replayLatched.exchange(true))
+  if (unexplained && !g_replayLatched.load()) {
     Log("terrain rec verify: %llu words differ between the stock and the replayed shadow call (shading %d view %d); "
         "replay off for the session",
         static_cast<unsigned long long>(unexplained), t_shading, t_view);
+    for (size_t i = 0; i < tg.size(); ++i)
+      if (diffB[i].words)
+        Log("  terrain rec verify: target %s format %d %ux%u: %llu words differ, rows %u-%u, columns (bytes) %u-%u",
+            tg[i].depth ? "depth" : "colour", static_cast<int>(tg[i].desc.Format), tg[i].desc.Width,
+            tg[i].desc.Height, static_cast<unsigned long long>(diffB[i].words), diffB[i].y0, diffB[i].y1,
+            diffB[i].x0, diffB[i].x1);
+    if (!g_diagDone) {
+      g_diagDone = true;
+      std::vector<std::pair<void*, void*>> keep;
+      keep.swap(t_callSeq);
+      Diagnose(self, shading, ctx, flags, tg, ra, rc, calls);
+      t_callSeq.swap(keep);
+      for (VTarget& t : tg) Load(imm, t, 0);  // the frame keeps a stock draw, as after C
+      t_stockOnly = true;
+      t_ord = 0;
+      g_terrOrig(self, shading, ctx, flags);
+      t_stockOnly = false;
+    }
+    g_replayLatched.store(true);
+  }
+  for (VTarget& t : tg) FreeTarget(t);
   return true;
 }
 
@@ -2059,8 +2332,8 @@ void Report(double sec) {
     for (int q = 0; q < kIaSubs; ++q)
       if (n.iaMask & (1 << q)) ia += std::string(ia.empty() ? " (ia: " : ", ") + kIaSubName[q];
     if (!ia.empty()) ia += ")";
-    Log("  terrain rec observe gap: shading %d view %d apply %d mat %p item %p: %s%s", n.shading, n.view, n.apply, n.mat,
-        n.item, comps.c_str(), ia.c_str());
+    Log("  terrain rec observe gap: shading %d view %d apply %d %s %p item %p: %s%s", n.shading, n.view, n.apply,
+        n.inst ? "Instancer2" : "mat", n.mat, n.item, comps.c_str(), ia.c_str());
   }
 }
 
