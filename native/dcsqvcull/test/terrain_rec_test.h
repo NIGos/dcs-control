@@ -381,6 +381,9 @@ int g_inCallTarget = -1;           // the pass binds this target inside the call
 ID3D11Buffer* g_viewCb[2] = {};  // the pass's VS b7 (DCS keeps two cPerView buffers); none bound when null
 int g_viewSel = 0;
 ID3D11ShaderResourceView* g_passSrv = nullptr;  // the pass's PS t100 (DCS binds pass globals up to t123)
+// item 0's Apply binds this at PS t5 and no other item's does: the others find it left over (no shader reads it);
+// the pass unbinds t5 before the call (round h, 2026-12-06: such leftovers failed every flush check)
+ID3D11ShaderResourceView* g_leftSrv = nullptr;
 int g_cur = 0;  // the item being drawn (FakeDraw takes its vertex buffer from the item's buffer object)
 // the effect: a timer at +0x140, numeric variables (os, col) in the FX CB, a texture variable
 uint8_t g_eff[0x150];
@@ -512,6 +515,7 @@ uint64_t __fastcall FakeApply(uint8_t*, uint64_t, void*, uint64_t) {
   g.ctx->PSSetShader(g.ps, nullptr, 0);
   g.ctx->VSSetConstantBuffers(0, 1, &g.cbuf);
   g.ctx->PSSetConstantBuffers(0, 1, &g.cbuf);
+  if (g_leftSrv && g_cur == 0) g.ctx->PSSetShaderResources(5, 1, &g_leftSrv);
   g_applies++;
   return 0;
 }
@@ -574,6 +578,10 @@ std::vector<uint8_t> Frame(std::atomic<uint64_t>& frame, uint8_t* renderable, in
   ID3D11Buffer* view = g_viewCb[g_viewSel];
   g.ctx->VSSetConstantBuffers(7, 1, &view);  // the pass's binding, before the terrain call
   g.ctx->PSSetShaderResources(100, 1, &g_passSrv);
+  if (g_leftSrv) {
+    ID3D11ShaderResourceView* none = nullptr;
+    g.ctx->PSSetShaderResources(5, 1, &none);
+  }
   TerrHook(renderable, 20, nullptr, 0);
   frame++;
   return Read(target);
@@ -1163,6 +1171,112 @@ void ReplayBenchTests() {
             "flush check fails, DCS draws (audit T1)");
       Check(g_wrCached > 0 && g_wrMeasured > 0,
             "terrain rec probe: a setter's written ranges are measured once per key and reused at later probes");
+    }
+    // round h (2026-12-06, F-4E 525 of 525 flushes): an SRV an earlier item's Apply left bound (PS t5, set by item 0
+    // only) is not the pass's: the flush does not require it, the run replays and the image is DCS's
+    {
+      ID3D11Texture2D* tx = nullptr;
+      ID3D11ShaderResourceView* sv = nullptr;
+      D3D11_TEXTURE2D_DESC td{};
+      td.Width = td.Height = 4, td.MipLevels = td.ArraySize = 1, td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+      td.SampleDesc.Count = 1, td.Usage = D3D11_USAGE_DEFAULT, td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+      g.dev->CreateTexture2D(&td, nullptr, &tx), g.dev->CreateShaderResourceView(tx, nullptr, &sv);
+      g_leftSrv = sv;
+      g_items.clear(), g_refused.clear(), g_planCur.clear(), g_planNext.clear();
+      const std::vector<uint8_t> ref = Frame(frame, renderable, 0, false);
+      Frame(frame, renderable, 0, true);  // probe
+      Frame(frame, renderable, 0, true);  // plan
+      WaitWorkerIdle(5000);
+      size_t left = 0, pass5 = 0;
+      for (const auto& kv : g_items)
+        if (kv.second)
+          for (const auto& p : kv.second->pk) left += p->st.psStage.srv[5] && !p->itemSrv[1].test(5), pass5 += p->passSrv[1].test(5);
+      g_r = ReplayCounters{};
+      const std::vector<uint8_t> out = Frame(frame, renderable, 0, true);
+      const uint64_t sk = g_r.skipped, miss = g_r.preWhy[kPrePassView];
+      g_leftSrv = nullptr;
+      ID3D11ShaderResourceView* none = nullptr;
+      g.ctx->PSSetShaderResources(5, 1, &none);
+      g_items.clear(), g_refused.clear(), g_planCur.clear(), g_planNext.clear();
+      sv->Release(), tx->Release();
+      Check(left >= 1 && pass5 == 0 && sk == g_orderIdx.size() && miss == 0 && out == ref,
+            "terrain rec replay: an SRV left bound by an earlier item's Apply is not the pass's: no flush check on it, "
+            "the run replays, the image is DCS's (round h)");
+    }
+    // the sentinel compares what the item's code decides: slots its Apply bound in either record and the vertex
+    // streams its shader uses; leftovers of earlier items (round h, F-16: a null PS cb0 at the first frame, vb slots
+    // past the streams) are not differences
+    {
+      ID3D11Texture2D* tx[2] = {};
+      ID3D11ShaderResourceView* sv[2] = {};
+      D3D11_TEXTURE2D_DESC td{};
+      td.Width = td.Height = 4, td.MipLevels = td.ArraySize = 1, td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+      td.SampleDesc.Count = 1, td.Usage = D3D11_USAGE_DEFAULT, td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+      for (int i = 0; i < 2; ++i) g.dev->CreateTexture2D(&td, nullptr, &tx[i]), g.dev->CreateShaderResourceView(tx[i], nullptr, &sv[i]);
+      auto mk = [&](int s, ID3D11Buffer* vb1, ID3D11Buffer* cb0) {
+        auto r = std::make_shared<ItemRec>();
+        r->pk.push_back(std::make_unique<Packet>());
+        Packet& p = *r->pk[0];
+        p.st.psStage.srv[5] = sv[s], sv[s]->AddRef();
+        p.st.vb[0] = g.vb, g.vb->AddRef();
+        p.st.vbStride[0] = 8;
+        if (vb1) p.st.vb[1] = vb1, vb1->AddRef(), p.st.vbStride[1] = 8;
+        if (cb0) p.st.psStage.cb[0] = cb0, cb0->AddRef(), p.st.psStage.cbNum[0] = 16;
+        p.streams = 1;
+        return r;
+      };
+      auto a = mk(0, nullptr, nullptr);
+      auto b = mk(1, g.vb2, g.cbuf);  // t5, vb1 and PS cb0 differ, none bound by the item: no difference
+      const std::string leftOnly = DiffRec(*a, *b, true);
+      b->pk[0]->itemSrv[1].set(5);  // the fresh probe's Apply bound t5: a difference
+      const std::string itemSrv = DiffRec(*a, *b, true);
+      b->pk[0]->itemSrv[1].reset(5);
+      b->pk[0]->itemCb[1] = 1;  // its Apply bound PS cb0
+      const std::string itemCb = DiffRec(*a, *b, true);
+      b->pk[0]->itemCb[1] = 0;
+      ID3D11Buffer* old = b->pk[0]->st.vb[0];
+      b->pk[0]->st.vb[0] = g.vb2, g.vb2->AddRef(), old->Release();  // the stream the shader uses
+      const std::string stream = DiffRec(*a, *b, true);
+      const std::string diag = DiffRec(*a, *b, false);  // the diagnosis still names everything
+      a.reset(), b.reset();
+      for (int i = 0; i < 2; ++i) sv[i]->Release(), tx[i]->Release();
+      Check(leftOnly.empty() && itemSrv.find("PS srv5") != std::string::npos &&
+                itemCb.find("PS cb0") != std::string::npos && stream == "draw 0: vb0" &&
+                diag.find("vb stride") != std::string::npos && diag.find("PS srv5") != std::string::npos,
+            "terrain rec sentinel: leftover slots (SRV, PS cb, vb past the streams) are not differences; a slot the "
+            "item's Apply bound and a used stream are (round h)");
+    }
+    // verify, effect state after B: the objects read after A are read again (round h: records dropped by B's failed
+    // flush checks vanished from a fresh lookup and counted as unnamed differences: both latches)
+    {
+      struct FakeFxCb {
+        uint8_t raw[0x30];
+      } fcb{};
+      std::vector<uint8_t> backing(32, 7);
+      uint8_t* bp = backing.data();
+      uint32_t sz = 32;
+      memcpy(fcb.raw + 0x20, &bp, 8), memcpy(fcb.raw + 0x28, &sz, 4);
+      void* val = reinterpret_cast<void*>(0x1234);
+      void** slot = &val;
+      uint8_t var[0x10] = {};
+      memcpy(var + 8, &slot, 8);
+      FxSnap a, b, c;
+      a.cb[fcb.raw].assign(bp, bp + sz), a.res[var] = val;
+      const bool okB = SnapAgain(a, b);
+      uint64_t cmp = 0;
+      std::string first;
+      const uint64_t same = SnapDiff(a, b, &cmp, &first);
+      backing[12] = 9;
+      const bool okC = SnapAgain(a, c);
+      std::string firstC;
+      const uint64_t one = SnapDiff(a, c, &cmp, &firstC);
+      FxSnap empty;
+      std::string firstE;
+      const uint64_t gone = SnapDiff(a, empty, &cmp, &firstE);
+      Check(okB && okC && same == 0 && one == 1 && firstC.find("+0xc") != std::string::npos && gone == 2 &&
+                firstE.find("not read again") != std::string::npos,
+            "terrain rec verify: the effect state after B is read from the objects read after A; a missing one is "
+            "named (round h)");
     }
     // end to end: the vertex shader reads the pass's VS b7; DCS binds its other cPerView buffer after the probe
     {

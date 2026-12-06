@@ -418,8 +418,13 @@ struct State {
   uint64_t c[kComps] = {};
   uint64_t ia[kIaSubs] = {};  // the IA component's parts (kCIa hashes them)
   uint64_t iaLeft = 0;        // vertex-buffer slots past the shader's streams: left by earlier draws, not compared
+  // the draw's arguments as hashed in kCArgs (gap notes name the ones that changed): slot, pass, shader, primitive,
+  // then for drawIndirect the args object, its ID3D11Buffer and the offset, for draw the three ints
+  uint64_t args[7] = {};
   bool full = false;  // args and IA seen (a renderer draw followed the Apply)
 };
+const char* const kArgName[7] = {"slot", "pass", "shader", "primitive", "args object / int 1", "args buffer / int 2",
+                                 "offset / int 3"};
 
 // ---------------------------------------------------------------------------
 // Live data
@@ -532,6 +537,7 @@ struct GapNote {
   int shading, view, apply, comps, iaMask;
   void *mat, *item;
   bool inst;  // Instancer2 (forest, indirect draws)
+  uint64_t argsWas[7], argsNow[7];  // draw arguments before and now (draw-args gaps)
 };
 std::vector<GapNote> g_gapNotes;  // first 16 per window
 
@@ -599,6 +605,27 @@ struct ViewNow {
 thread_local ViewNow t_preViews[2];
 thread_local std::bitset<kViewSnap> t_itemSrvMask[2];
 thread_local uint32_t t_itemSampMask[2] = {};
+// The pass's own SRV / sampler bindings: those at the entry of the terrain call, before any item ran (identities
+// only, no references). A slot the item's Apply did not change is the pass's only if it still holds that; otherwise an
+// earlier item's Apply left it there, and the item's shaders do not read it (else its Apply binds it, or DCS skipped
+// binding the very view it needs). Live 2026-12-06 round h: those leftovers failed every flush check (F-4E 525 of
+// 525) and showed as sentinel differences (F-16).
+struct EntryViews {
+  const void* srv[2][kViewSnap];
+  const void* samp[2][defrec::kSampSlots];
+  bool ok;
+};
+thread_local EntryViews t_entry{};
+void TakeEntry(ID3D11DeviceContext* c) {
+  for (int st = 0; st < 2; ++st) {
+    ViewNow v;
+    v.Get(c, st);
+    for (UINT i = 0; i < kViewSnap; ++i) t_entry.srv[st][i] = v.srv[i];
+    for (UINT i = 0; i < defrec::kSampSlots; ++i) t_entry.samp[st][i] = v.samp[i];
+    v.Release();
+  }
+  t_entry.ok = true;
+}
 
 inline bool OnRt() {
   return g_on.load(std::memory_order_relaxed) && GetCurrentThreadId() == g_rt.load(std::memory_order_relaxed);
@@ -733,6 +760,14 @@ void __fastcall TerrHook(void* self, int shading, void* ctx, uint32_t flags) {
   t_listPos = 0;
   t_depth = sDepth + 1;
   t_callSeqClear();
+  std::unique_ptr<EntryViews> sEntry;  // a nested call keeps the outer call's entry bindings
+  if (sDepth > 0) sEntry = std::make_unique<EntryViews>(t_entry);
+  t_entry.ok = false;
+  if (g_replay.load(std::memory_order_relaxed) && !g_replayLatched.load(std::memory_order_relaxed) && g_ctx) {
+    const uint64_t te = __rdtsc();
+    TakeEntry(static_cast<ID3D11DeviceContext*>(g_ctx));
+    g_frameWork += __rdtsc() - te;
+  }
   if (!VerifyDue(sh, t_view) || !VerifyCall(self, shading, ctx, flags)) {
     g_terrOrig(self, shading, ctx, flags);
     Flush();  // a run open at the end of the call is drawn before anything else of the frame
@@ -746,6 +781,10 @@ void __fastcall TerrHook(void* self, int shading, void* ctx, uint32_t flags) {
   }
   if (t_depth == 1) g_terrFrame += __rdtsc() - tEnter;
   if (t_ord > 0) g_itemsLast[t_view] = t_ord;
+  if (sEntry)
+    t_entry = *sEntry;
+  else
+    t_entry.ok = false;
   t_depth = sDepth, t_shading = sSh, t_view = sView, t_list = sList, t_listPos = sPos, t_ord = sOrd, t_viewOrd = sVo;
   t_sentOrd = sSent;
   g_inHook.fetch_sub(1);
@@ -784,7 +823,11 @@ void Finish(const Key& k, const State& st) {
       if (comps & (1 << kCIa))
         for (int q = 0; q < kIaSubs; ++q)
           if (r.st.ia[q] != st.ia[q]) iaMask |= 1 << q, g_c.gapIa[q]++;
-      if (g_gapNotes.size() < 16) g_gapNotes.push_back({k.shading, k.view, k.apply, comps, iaMask, k.mat, k.item, IsInst(k.mat)});
+      if (g_gapNotes.size() < 16) {
+        GapNote n{k.shading, k.view, k.apply, comps, iaMask, k.mat, k.item, IsInst(k.mat), {}, {}};
+        memcpy(n.argsWas, r.st.args, sizeof(n.argsWas)), memcpy(n.argsNow, st.args, sizeof(n.argsNow));
+        g_gapNotes.push_back(n);
+      }
     }
   }
   r.guard = t_guard;
@@ -1078,12 +1121,16 @@ void AfterDraw(void* renderer, int slot, uint64_t a, uint64_t b, uint64_t c, uin
   t_st.c[kCIa] = ia.v;
   H args;
   args.U(static_cast<uint64_t>(slot)), args.U(a), args.U(b), args.U(c), args.U(d);
+  uint64_t* raw = t_st.args;
+  raw[0] = static_cast<uint64_t>(slot), raw[1] = a, raw[2] = b, raw[3] = c, raw[4] = d;
   if (slot == kDrawIndSlot) {
     void* buf = nullptr;  // argsObj + 0x20 = the ID3D11Buffer
     if (d) allocslab::ReadBytes(reinterpret_cast<uint8_t*>(d) + 0x20, &buf, sizeof(buf));
     args.P(buf), args.U(e);
+    raw[5] = reinterpret_cast<uint64_t>(buf), raw[6] = e;
   } else {
     args.U(e), args.U(f);  // draw: the three ints (counts / start)
+    raw[5] = e, raw[6] = f;
   }
   t_st.c[kCArgs] = args.v;
   t_st.full = true;
@@ -1165,6 +1212,11 @@ struct Packet {
   UINT passBytes[2][defrec::kCbSlots] = {};
   std::bitset<128> passSrv[2];  // SRV slots bound by the pass (checked at every flush)
   uint32_t passSamp[2] = {};    // sampler slots bound by the pass
+  // slots the item's Apply bound (the rest: the pass's, or left by an earlier item and not read); the sentinel compares
+  // only these
+  std::bitset<128> itemSrv[2];
+  uint32_t itemSamp[2] = {}, itemCb[2] = {};
+  uint32_t streams = 8;  // vertex-buffer slots the draw's shader uses (the rest are earlier draws' leftovers)
   DrawCall call;
   Packet() = default;
   Packet(const Packet&) = delete;
@@ -1352,12 +1404,22 @@ void ProbeDraw(ID3D11DeviceContext* ctx, void* renderer, int slot, uint64_t c, u
     t_pkWhy = kPkNoSnap;
     return;
   }
-  for (int st = 0; st < 2; ++st) {  // shader resources / samplers bound by the pass
+  for (int st = 0; st < 2; ++st) {  // shader resources / samplers bound by the item, by the pass, or left over
     const defrec::StageState& ss = st ? pk->st.psStage : pk->st.vsStage;
+    pk->itemSrv[st] = t_itemSrvMask[st], pk->itemSamp[st] = t_itemSampMask[st], pk->itemCb[st] = t_itemCbMask[st];
     for (UINT i = 0; i < kViewSnap; ++i)
-      if (ss.srv[i] && !t_itemSrvMask[st].test(i)) pk->passSrv[st].set(i);
+      if (ss.srv[i] && !t_itemSrvMask[st].test(i) && (!t_entry.ok || t_entry.srv[st][i] == ss.srv[i]))
+        pk->passSrv[st].set(i);
     for (UINT i = 0; i < defrec::kSampSlots; ++i)
-      if (ss.samp[i] && !(t_itemSampMask[st] & (1u << i))) pk->passSamp[st] |= 1u << i;
+      if (ss.samp[i] && !(t_itemSampMask[st] & (1u << i)) && (!t_entry.ok || t_entry.samp[st][i] == ss.samp[i]))
+        pk->passSamp[st] |= 1u << i;
+  }
+  {
+    uint64_t streams = 8;  // [V setVertexBuffers 0x1ad10]: renderer+0xe0 -> +0x1b0 (as AfterDraw)
+    uint8_t* shObj = nullptr;
+    if (allocslab::ReadBytes(static_cast<uint8_t*>(renderer) + 0xe0, &shObj, sizeof(shObj)) && shObj)
+      allocslab::ReadBytes(shObj + 0x1b0, &streams, sizeof(streams));
+    pk->streams = static_cast<uint32_t>(streams > 8 ? 8 : streams);
   }
   for (int st = 0; st < 2; ++st) {
     const defrec::StageState& ss = st ? pk->st.psStage : pk->st.vsStage;
@@ -2613,26 +2675,27 @@ template <typename T>
 void DiffField(std::string& out, const char* name, const T& a, const T& b) {
   if (memcmp(&a, &b, sizeof(T)) != 0) out += std::string(out.empty() ? "" : ", ") + name;
 }
-// sent (the sentinel): only what a replay uses as recorded. Pass-bound slots (re-read or checked at the flush) and
-// slots replaced by a copy are left out.
-void DiffStage(std::string& out, const char* st, int stage, const Packet& pa, const defrec::StageState& a,
-               const defrec::StageState& b, bool sent = false) {
+// sent (the sentinel): only what a replay uses as recorded and the item's code decides: slots the item's Apply bound
+// in either record. Pass-bound slots (re-read or checked at the flush), slots replaced by a copy, and slots an earlier
+// item left (round h, F-16: a null PS cb0 at the first frame against a later item's buffer) are left out.
+void DiffStage(std::string& out, const char* st, int stage, const Packet& pa, const Packet& pb,
+               const defrec::StageState& a, const defrec::StageState& b, bool sent = false) {
   char n[192];
   static const char* const kKind[] = {"bound by the pass (copied at the flush)", "replaced by a copy",
                                       "bound by the item"};
   for (UINT i = 0; i < defrec::kCbSlots; ++i)
     if (a.cb[i] != b.cb[i] || a.cbFirst[i] != b.cbFirst[i] || a.cbNum[i] != b.cbNum[i]) {
       const int kind = a.cb[i] ? CbKind(pa, stage, i, a.cb[i]) : kCbItem;
-      if (sent && kind != kCbItem) continue;
+      if (sent && (kind != kCbItem || !(((pa.itemCb[stage] | pb.itemCb[stage]) >> i) & 1u))) continue;
       snprintf(n, sizeof n, "%s cb%u (%s; buffer %s, first %u/%u, count %u/%u)", st, i, kKind[kind],
                a.cb[i] != b.cb[i] ? "differs" : "same", a.cbFirst[i], b.cbFirst[i], a.cbNum[i], b.cbNum[i]),
           DiffField(out, n, 0, 1);
     }
   for (UINT i = 0; i < defrec::kSrvSlots; ++i)
-    if (a.srv[i] != b.srv[i] && !(sent && pa.passSrv[stage].test(i)))
+    if (a.srv[i] != b.srv[i] && !(sent && !pa.itemSrv[stage].test(i) && !pb.itemSrv[stage].test(i)))
       snprintf(n, sizeof n, "%s srv%u", st, i), DiffField(out, n, 0, 1);
   for (UINT i = 0; i < defrec::kSampSlots; ++i)
-    if (a.samp[i] != b.samp[i] && !(sent && (pa.passSamp[stage] & (1u << i))))
+    if (a.samp[i] != b.samp[i] && !(sent && !(((pa.itemSamp[stage] | pb.itemSamp[stage]) >> i) & 1u)))
       snprintf(n, sizeof n, "%s sampler%u", st, i), DiffField(out, n, 0, 1);
 }
 std::string DiffRec(const ItemRec& a, const ItemRec& b, bool sent = false) {
@@ -2654,12 +2717,22 @@ std::string DiffRec(const ItemRec& a, const ItemRec& b, bool sent = false) {
     DiffField(f, "stencil ref", x.stencilRef, y.stencilRef), DiffField(f, "blend", x.bs, y.bs);
     DiffField(f, "blend factor", x.blendFactor, y.blendFactor), DiffField(f, "sample mask", x.sampleMask, y.sampleMask);
     DiffField(f, "topology", x.topo, y.topo), DiffField(f, "layout", x.il, y.il);
-    DiffField(f, "vb", x.vb, y.vb), DiffField(f, "vb stride", x.vbStride, y.vbStride);
-    DiffField(f, "vb offset", x.vbOffset, y.vbOffset), DiffField(f, "ib", x.ib, y.ib);
+    if (!sent) {
+      DiffField(f, "vb", x.vb, y.vb), DiffField(f, "vb stride", x.vbStride, y.vbStride);
+      DiffField(f, "vb offset", x.vbOffset, y.vbOffset);
+    } else {  // the sentinel: the slots the draw's shader uses (the rest are earlier draws' leftovers, as observe)
+      if (p.streams != q.streams) DiffField(f, "vertex streams", p.streams, q.streams);
+      const UINT ns = (std::min)((std::max)(p.streams, q.streams), static_cast<uint32_t>(defrec::kVbSlots));
+      for (UINT i = 0; i < ns; ++i)
+        if (x.vb[i] != y.vb[i] || x.vbStride[i] != y.vbStride[i] || x.vbOffset[i] != y.vbOffset[i]) {
+          snprintf(n, sizeof n, "vb%u", i), DiffField(f, n, 0, 1);
+        }
+    }
+    DiffField(f, "ib", x.ib, y.ib);
     DiffField(f, "ib format", x.ibFormat, y.ibFormat), DiffField(f, "ib offset", x.ibOffset, y.ibOffset);
     DiffField(f, "vs", x.vs, y.vs), DiffField(f, "ps", x.ps, y.ps), DiffField(f, "gs", x.gs, y.gs);
     DiffField(f, "hs", x.hs, y.hs), DiffField(f, "ds", x.ds, y.ds);
-    DiffStage(f, "VS", 0, p, x.vsStage, y.vsStage, sent), DiffStage(f, "PS", 1, p, x.psStage, y.psStage, sent);
+    DiffStage(f, "VS", 0, p, q, x.vsStage, y.vsStage, sent), DiffStage(f, "PS", 1, p, q, x.psStage, y.psStage, sent);
     if (p.fixes.size() != q.fixes.size()) {
       DiffField(f, "fx cb count", 0, 1);
     } else {
@@ -2877,11 +2950,35 @@ bool Snap(const std::vector<std::pair<void*, void*>>& calls, FxSnap& out) {
     return false;
   }
 }
+// After B: the same objects as A, read again. Looking the records up again (as before round h) lost the ones B dropped
+// at a failed flush check, and each lost buffer counted as a difference with no name (F-4E 14, F-14B 24 words: both
+// latches of round h).
+void SnapAgainRaw(const FxSnap& a, FxSnap& out) {
+  for (const auto& kv : a.cb) {
+    auto* backing = *reinterpret_cast<uint8_t**>(kv.first + 0x20);
+    const uint32_t size = *reinterpret_cast<uint32_t*>(kv.first + 0x28);
+    out.cb[kv.first].assign(backing, backing + size);
+  }
+  for (const auto& kv : a.res) out.res[kv.first] = **reinterpret_cast<void***>(kv.first + 8);
+}
+bool SnapAgain(const FxSnap& a, FxSnap& out) {
+  __try {
+    SnapAgainRaw(a, out);
+    return true;
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    return false;
+  }
+}
 uint64_t SnapDiff(const FxSnap& a, const FxSnap& b, uint64_t* compared, std::string* first) {
   uint64_t d = 0;
   for (const auto& kv : a.cb) {
     auto it = b.cb.find(kv.first);
     if (it == b.cb.end() || it->second.size() != kv.second.size()) {
+      if (!d && first) {
+        char n[96];
+        snprintf(n, sizeof n, "cb %p %s", static_cast<void*>(kv.first), it == b.cb.end() ? "not read again" : "size");
+        *first = n;
+      }
       d++;
       continue;
     }
@@ -2963,7 +3060,7 @@ bool VerifyCall(void* self, int shading, void* ctx, uint32_t flags) {
   g_v.replayedItems += itemsB;
   std::string stateFirst;
   uint64_t stateDiff = 0;
-  if (haveA && itemsB && Snap(calls, snapB)) stateDiff = SnapDiff(snapA, snapB, &g_v.stateCompared, &stateFirst);
+  if (haveA && itemsB && SnapAgain(snapA, snapB)) stateDiff = SnapDiff(snapA, snapB, &g_v.stateCompared, &stateFirst);
   g_v.stateDiff += stateDiff;
   for (VTarget& t : tg) Save(imm, t, 2), Load(imm, t, 0);
   std::vector<std::pair<void*, void*>> seqB;
@@ -3303,6 +3400,16 @@ void Report(double sec) {
     for (int q = 0; q < kIaSubs; ++q)
       if (n.iaMask & (1 << q)) ia += std::string(ia.empty() ? " (ia: " : ", ") + kIaSubName[q];
     if (!ia.empty()) ia += ")";
+    std::string ar;
+    if (n.comps & (1 << kCArgs))
+      for (int q = 0; q < 7; ++q)
+        if (n.argsWas[q] != n.argsNow[q]) {
+          char b[128];
+          snprintf(b, sizeof b, "%s%s 0x%llx -> 0x%llx", ar.empty() ? " (args: " : ", ", kArgName[q],
+                   static_cast<unsigned long long>(n.argsWas[q]), static_cast<unsigned long long>(n.argsNow[q]));
+          ar += b;
+        }
+    if (!ar.empty()) ia += ar + ")";
     Log("  terrain rec observe gap: shading %d view %d apply %d %s %p item %p: %s%s", n.shading, n.view, n.apply,
         n.inst ? "Instancer2" : "mat", n.mat, n.item, comps.c_str(), ia.c_str());
   }
