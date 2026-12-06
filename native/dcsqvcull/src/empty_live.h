@@ -192,13 +192,45 @@ constexpr size_t kFetchRuns = 1024;
 // ---------------------------------------------------------------------------
 // capture (render thread)
 // ---------------------------------------------------------------------------
+// ---------------------------------------------------------------------------
+// Fast proof timing (levers audit 2026-12-06 E10, measure only). A skip needs the proof before the chain's first draw,
+// in the same frame, from inputs the CPU has: DCS's own uploads of the list (t9), b10 and b11 (UpdateSubresource,
+// asub_grid.h H_TpUpdate -> ObsUpload), the mirrored tables and the cached instance blocks, as per-(block, type)
+// summaries. Every kFastEvery-th frame each chain's proof is run on a thread of its own, started at the Parse dispatch;
+// at the chain's first draw the render thread notes whether it was done. Measured: ready / late / not possible (why),
+// proof time (p50 / p99 / max from the dispatch), dispatch-to-first-draw time per pass, CPU inputs = GPU inputs on the
+// captured chains, and the fast result = the oracle's on them. Nothing of DCS's changes.
+struct FastJob {
+  uint64_t id = 0, tDisp = 0;
+  uint32_t x = 0;
+  const void* obj = nullptr;  // the Parse object (its layout, learnt by the oracle)
+  bool listFresh = false;     // the list was uploaded after the previous Parse dispatch
+  std::vector<uint32_t> t9;
+  std::vector<uint8_t> cb10, cb11;
+  MirP m3, m4, m8, mSub;
+  BcP bc;
+  std::atomic<int> status{0};  // 0 pending, 1 proven, 2 not possible
+  int reason = 0;              // 1 no CPU list, 2 tables, 3 layout, 4 blocks missing, 5 camera, 6 sub-object table
+  uint32_t missing = 0;
+  uint64_t tStart = 0, tDone = 0;
+  eoracle::Result res;
+};
+using FastP = std::shared_ptr<FastJob>;
+// One MetaMaterial_Instancer2 item inside a captured chain (E9, ItemHook).
+struct ItemRec {
+  uint32_t ticks = 0;       // vt[8] entry to exit
+  uint32_t draw0 = 0, n = 0;  // the capture's draws [draw0, draw0 + n) were issued by this item
+};
+
 struct Prod {
   uint8_t kind = 0;
   UINT x = 0;
   Copy sums;                 // u0 before
   Copy t9, cb0, cb10, cb11;  // Parse with blocks (aux with 4-byte t8 / t9: t9, cb10, cb11 too)
   Copy t8a;                  // aux with 4-byte t8 / t9: its t8 (<= 4 MB)
+  Copy x0, x1, x2, x6, xcb1;  // E8 dump only: the Parse's other inputs (t0, t1, t2, t6, cb1)
   bool sameT7 = false;       // aux: its t7 is the chain's instance buffer (the Parse's)
+  const void* obj = nullptr; // the dispatched object (Parse: the fast proof learns its layout from the oracle)
   MirP m3, m4, m8, mSub;     // its tables (addsubobjects: mSub)
   Copy c3, c4, c8, cSub;     // mirror copies issued by this capture
   BcP bc;                    // its instances
@@ -217,6 +249,8 @@ struct Cap {
   UINT argsCap = 0;
   int chainIx = -1;
   bool foreign = false;  // another kernel wrote the chain's mainBuffer before its first draw (levers audit E4)
+  FastP fastJob;         // the chain's fast proof (E10): compared with the oracle's
+  std::vector<ItemRec> items;  // E9: the chain's MetaMaterial_Instancer2 items
 };
 constexpr int kRing = 3;  // levers audit E7: one slot lost 64 % of the captures
 Cap g_cap[kRing];
@@ -232,7 +266,9 @@ std::atomic<uint64_t> c_caps{0}, c_lost{0}, c_argsOverflow{0}, c_budget{0}, c_bi
 std::atomic<uint64_t> c_stale{0}, c_chains{0}, c_starts{0}, c_noDraws{0}, c_fetchRuns{0}, c_fetchBlocks{0};
 std::atomic<uint64_t> c_seenAux{0}, c_seenAsub{0}, c_dups{0};
 std::atomic<uint64_t> c_argsOob{0}, c_missionResets{0}, c_otherInChain{0}, c_foreign{0};
-std::atomic<bool> g_missionReq{false};  // a mission event: the render thread lets go of DCS's objects (levers audit E11)  // seen by kind (Parse with blocks = c_chains); repeats
+std::atomic<bool> g_missionReq{false};
+std::atomic<bool> g_dumpExtra{false};  // E8 dump: the render thread copies the Parse's other inputs too
+std::atomic<bool> g_upWithdrawReq{false};  // the oracle went off: the render thread takes the upload capture out  // a mission event: the render thread lets go of DCS's objects (levers audit E11)  // seen by kind (Parse with blocks = c_chains); repeats
 // the previous observed dispatch: one D3D dispatch can reach the observer twice (chain_fast.h's identification probe hook
 // on top of ShaderFast's, each calling it); the second call has the same object and groups and no bind or setter between
 struct LastDisp {
@@ -488,6 +524,391 @@ void EndCapture() {
 }
 
 // shader_fast.h observer: before every dispatch of DCS's immediate context that goes through the hook.
+// ---------------------------------------------------------------------------
+// Fast proof timing (E10): render-thread side, the thread, the statistics
+// ---------------------------------------------------------------------------
+namespace fastp {
+constexpr int kFastEvery = 4;  // frames with a fast proof for every chain
+constexpr size_t kQueueMax = 64;
+struct Shadow {  // DCS's last upload into one buffer (the buffer is a key only: no reference)
+  const void* buf = nullptr;
+  std::vector<uint8_t> bytes;
+  uint64_t seq = 0;
+};
+Shadow g_list, g_cb10, g_cb11;  // render thread
+uint64_t g_upSeq = 0, g_parseSeq = 0, g_jobIds = 0;
+MirP g_subMir;  // the last sub-object table mirror (render thread)
+FastP g_chainJob;    // the current chain's job (render thread); null: not sampled
+bool g_chainDrawn = false;
+int g_chainPass = -1;
+// thread
+SRWLOCK g_dataLock = SRWLOCK_INIT;  // mirrors' bytes and the block cache: the worker writes exclusive, the thread reads shared
+SRWLOCK g_qLock = SRWLOCK_INIT;
+std::deque<FastP> g_q;
+HANDLE g_wake = nullptr, g_thread = nullptr;
+std::atomic<bool> g_run{false}, g_alive{false};
+SRWLOCK g_varLock = SRWLOCK_INIT;
+std::unordered_map<const void*, int> g_varOf;  // Parse object -> layout identified by the oracle
+// statistics (render thread and thread add, Line takes)
+SRWLOCK g_statLock = SRWLOCK_INIT;
+std::vector<double> g_proofUs, g_computeUs, g_leadUs[kPassN];
+uint64_t g_ready[kPassN] = {}, g_late[kPassN] = {}, g_notReady[kPassN] = {}, g_reason[7] = {};
+std::atomic<uint64_t> c_jobs{0}, c_dropped{0}, c_tableWrites{0}, c_t7Writes{0}, c_cpuT9Same{0}, c_cpuT9Diff{0},
+    c_cpuT9Missing{0}, c_cpuCbSame{0}, c_cpuCbDiff{0}, c_cpuCbMissing{0}, c_fastSame{0}, c_fastDiff{0}, c_fastNotReady{0};
+double g_tscHz = 0;
+}  // namespace fastp
+
+// DCS's UpdateSubresource on its immediate context (asub_grid.h H_TpUpdate, render thread, after the call).
+void ObsUpload(Ctx*, ID3D11Resource* r, const D3D11_BOX* b, const void* p) {
+  using namespace fastp;
+  if (!On() || !r || !p) return;
+  Shadow* s = r == g_list.buf ? &g_list : r == g_cb10.buf ? &g_cb10 : r == g_cb11.buf ? &g_cb11 : nullptr;
+  if (!s) {  // levers audit E2: DCS writing a table we mirror, or the instance buffer
+    if (g_bc && r == static_cast<ID3D11Resource*>(g_bc->buf)) c_t7Writes.fetch_add(1, std::memory_order_relaxed);
+    else
+      for (auto& m : g_mirs)
+        if (r == static_cast<ID3D11Resource*>(m->buf)) {
+          c_tableWrites.fetch_add(1, std::memory_order_relaxed);
+          m->uses = kMirRefresh - 1;  // the next use copies it again
+          break;
+        }
+    return;
+  }
+  const UINT whole = Bytes(static_cast<ID3D11Buffer*>(r));
+  const UINT x0 = b ? b->left : 0, x1 = b ? (std::min)(b->right, whole) : whole;
+  if (x1 <= x0 || x1 > (16u << 20)) return;
+  if (s->bytes.size() < whole) s->bytes.resize(whole);
+  memcpy(s->bytes.data() + x0, p, x1 - x0);
+  s->seq = ++g_upSeq;
+}
+
+inline MirP FindMir(ID3D11Buffer* b) {
+  for (auto& m : g_mirs)
+    if (m->buf == b) return m;
+  return nullptr;
+}
+
+// A Parse with blocks is dispatched (render thread, ObsDispatch): the CPU-side inputs, a job for the thread.
+FastP FastOnParse(Ctx* c, ID3D11ComputeShader* cs, UINT x, ID3D11ShaderResourceView* const* sr, bool captured) {
+  using namespace fastp;
+  ID3D11Buffer* cb[2] = {};
+  c->CSGetConstantBuffers(10, 2, cb);
+  ID3D11Buffer* b9 = BufOf(sr[9]);
+  // the buffers DCS uploads into (the same objects for every chain, census CHAIN_ORDER 1.1): learnt here
+  if (g_list.buf != b9) g_list = Shadow{}, g_list.buf = b9;
+  if (g_cb10.buf != cb[0]) g_cb10 = Shadow{}, g_cb10.buf = cb[0];
+  if (g_cb11.buf != cb[1]) g_cb11 = Shadow{}, g_cb11.buf = cb[1];
+  const bool fresh = g_list.seq > g_parseSeq;
+  g_parseSeq = g_upSeq;
+  FastP j;
+  if (g_alive.load(std::memory_order_relaxed) && (captured || g_frame % kFastEvery == 0)) {
+    j = std::make_shared<FastJob>();
+    j->id = ++g_jobIds;
+    j->tDisp = __rdtsc();
+    j->x = x;
+    j->obj = cs;
+    j->listFresh = fresh;
+    if (fresh && g_list.bytes.size() >= static_cast<size_t>(x) * 4)
+      j->t9.assign(reinterpret_cast<const uint32_t*>(g_list.bytes.data()),
+                   reinterpret_cast<const uint32_t*>(g_list.bytes.data()) + x);
+    j->cb10 = g_cb10.bytes, j->cb11 = g_cb11.bytes;
+    ID3D11Buffer* b3 = BufOf(sr[3]);
+    ID3D11Buffer* b4 = BufOf(sr[4]);
+    ID3D11Buffer* b7 = BufOf(sr[7]);
+    ID3D11Buffer* b8 = BufOf(sr[8]);
+    j->m3 = FindMir(b3), j->m4 = FindMir(b4), j->m8 = FindMir(b8), j->mSub = g_subMir;
+    if (g_bc && g_bc->buf == b7) j->bc = g_bc;
+    for (ID3D11Buffer* b : {b3, b4, b7, b8}) Rel(b);
+    bool queued = false;
+    AcquireSRWLockExclusive(&g_qLock);
+    if (g_q.size() < kQueueMax) g_q.push_back(j), queued = true;
+    ReleaseSRWLockExclusive(&g_qLock);
+    if (queued && g_wake) SetEvent(g_wake), c_jobs.fetch_add(1, std::memory_order_relaxed);
+    if (!queued) c_dropped.fetch_add(1, std::memory_order_relaxed), j = nullptr;
+  }
+  Rel(b9);
+  for (auto* b : cb) Rel(b);
+  g_chainJob = j;
+  g_chainDrawn = false;
+  return j;
+}
+
+// The chain's first counted draw (render thread, OnDraw): was its fast proof done?
+void FastAtDraw(int pass) {
+  using namespace fastp;
+  if (!g_chainJob || g_chainDrawn || pass < 0 || pass >= kPassN) return;
+  g_chainDrawn = true;
+  const uint64_t now = __rdtsc();
+  FastJob& j = *g_chainJob;
+  const int st = j.status.load(std::memory_order_acquire);
+  AcquireSRWLockExclusive(&g_statLock);
+  if (g_tscHz > 0) g_leadUs[pass].push_back((now - j.tDisp) / g_tscHz * 1e6);
+  if (st == 1 && j.tDone <= now) ++g_ready[pass];
+  else if (st == 2) ++g_notReady[pass];
+  else ++g_late[pass];
+  ReleaseSRWLockExclusive(&g_statLock);
+  g_chainJob = nullptr;
+}
+
+// The thread: the proof from the job's CPU inputs and per-(block, type) summaries of the cached instances.
+struct Sum {
+  const void* data = nullptr;
+  size_t n = 0;
+  uint32_t count = 0;
+  int v = -1;
+  std::vector<eoracle::Rec> recs;
+};
+void FastRun(FastJob& j, std::unordered_map<uint32_t, Sum>& sums, const BlockCache*& sumsOf,
+             std::unordered_map<uint32_t, uint64_t>& asked) {
+  using namespace fastp;
+  j.tStart = __rdtsc();
+  auto fail = [&](int why) {
+    j.reason = why;
+    j.tDone = __rdtsc();
+    j.status.store(2, std::memory_order_release);
+  };
+  if (j.t9.empty()) return fail(1);
+  int v = -1;
+  AcquireSRWLockShared(&g_varLock);
+  auto it = g_varOf.find(j.obj);
+  if (it != g_varOf.end()) v = it->second;
+  ReleaseSRWLockShared(&g_varLock);
+  eoracle::Cam cam;
+  if (!eoracle::CamFrom(j.cb10.data(), j.cb10.size(), j.cb11.data(), j.cb11.size(), cam)) return fail(5);
+  if (v < 0) return fail(3);
+  AcquireSRWLockShared(&g_dataLock);
+  if (!j.m3 || !j.m4 || !j.m8 || !j.bc || !j.m3->ready.load() || !j.m4->ready.load() || !j.m8->ready.load()) {
+    ReleaseSRWLockShared(&g_dataLock);
+    return fail(2);
+  }
+  if (!j.mSub || !j.mSub->ready.load()) {
+    ReleaseSRWLockShared(&g_dataLock);
+    return fail(6);
+  }
+  if (sumsOf != j.bc.get()) sums.clear(), sumsOf = j.bc.get();
+  eoracle::Tables tabs{};
+  tabs.obj = reinterpret_cast<const eoracle::Obj*>(j.m3->bytes.data()), tabs.nObj = j.m3->bytes.size() / 64;
+  tabs.lod = reinterpret_cast<const eoracle::Lod*>(j.m4->bytes.data()), tabs.nLod = j.m4->bytes.size() / 48;
+  tabs.sub = reinterpret_cast<const eoracle::SubObj*>(j.mSub->bytes.data()), tabs.nSub = j.mSub->bytes.size() / 76;
+  const auto* blocks = reinterpret_cast<const eoracle::Block*>(j.m8->bytes.data());
+  const size_t n8 = j.m8->bytes.size() / 20;
+  std::vector<Req> want;
+  const uint64_t now = __rdtsc();
+  for (uint32_t g = 0; g < j.x && g < j.t9.size(); ++g) {
+    const uint32_t b = j.t9[g];
+    if (b >= n8 || !blocks[b].count) continue;
+    const eoracle::Block& blk = blocks[b];
+    const size_t need = static_cast<size_t>((std::min)(blk.count, 128u)) * 8;
+    auto bi = j.bc->blocks.find(b);
+    if (bi == j.bc->blocks.end() || bi->second.size() < need) {
+      ++j.missing;
+      auto a = asked.find(b);
+      if ((a == asked.end() || now - a->second > static_cast<uint64_t>(2 * g_tscHz)) && want.size() < 256)
+        asked[b] = now, want.push_back(Req{j.bc, b, blk.count});
+      continue;
+    }
+    Sum& s = sums[b];
+    if (s.data != bi->second.data() || s.n != bi->second.size() || s.count != blk.count || s.v != v) {
+      s.data = bi->second.data(), s.n = bi->second.size(), s.count = blk.count, s.v = v;
+      eoracle::BuildBlockW(static_cast<eoracle::Variant>(v), bi->second.data(), blk, s.recs);
+    }
+    for (const eoracle::Rec& r : s.recs) eoracle::EvalRec(tabs, cam, blk, r, j.res);
+  }
+  if (!j.missing) eoracle::CloseChildren(tabs, j.res);
+  ReleaseSRWLockShared(&g_dataLock);
+  if (!want.empty()) {
+    std::lock_guard<std::mutex> lock(g_reqMu);
+    g_req.insert(g_req.end(), want.begin(), want.end());
+  }
+  if (j.missing) return fail(4);
+  j.tDone = __rdtsc();
+  j.status.store(1, std::memory_order_release);
+}
+DWORD WINAPI FastThread(LPVOID) {
+  using namespace fastp;
+  std::unordered_map<uint32_t, Sum> sums;
+  const BlockCache* sumsOf = nullptr;
+  std::unordered_map<uint32_t, uint64_t> asked;
+  while (g_run.load()) {
+    WaitForSingleObject(g_wake, 50);
+    for (;;) {
+      FastP j;
+      AcquireSRWLockExclusive(&g_qLock);
+      if (!g_q.empty()) j = g_q.front(), g_q.pop_front();
+      ReleaseSRWLockExclusive(&g_qLock);
+      if (!j || !g_run.load()) break;
+      FastRun(*j, sums, sumsOf, asked);
+      AcquireSRWLockExclusive(&g_statLock);
+      if (g_tscHz > 0) {
+        g_proofUs.push_back((j->tDone - j->tDisp) / g_tscHz * 1e6);
+        g_computeUs.push_back((j->tDone - j->tStart) / g_tscHz * 1e6);
+      }
+      if (j->status.load() == 2 && j->reason >= 0 && j->reason < 7) ++g_reason[j->reason];
+      ReleaseSRWLockExclusive(&g_statLock);
+    }
+    if (asked.size() > 100000) asked.clear();
+  }
+  g_alive = false;
+  return 0;
+}
+void FastStart() {
+  using namespace fastp;
+  if (g_alive.load()) return;
+  if (!g_wake) g_wake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+  g_run = true;
+  g_alive = true;
+  g_thread = CreateThread(nullptr, 0, &FastThread, nullptr, 0, nullptr);
+  if (!g_thread) g_alive = false, g_run = false;
+  else SetThreadPriority(g_thread, THREAD_PRIORITY_BELOW_NORMAL);
+}
+void FastStop() {
+  using namespace fastp;
+  if (!g_alive.load()) return;
+  g_run = false;
+  if (g_wake) SetEvent(g_wake);
+  if (g_thread) WaitForSingleObject(g_thread, 1000), CloseHandle(g_thread), g_thread = nullptr;
+  AcquireSRWLockExclusive(&g_qLock);
+  g_q.clear();
+  ReleaseSRWLockExclusive(&g_qLock);
+}
+// The oracle's identified layout of a Parse object (worker).
+inline void FastLearnVariant(const void* obj, int v) {
+  using namespace fastp;
+  if (!obj || v < 0) return;
+  AcquireSRWLockExclusive(&g_varLock);
+  g_varOf[obj] = v;
+  ReleaseSRWLockExclusive(&g_varLock);
+}
+inline double Pct(std::vector<double>& v, double q) {
+  if (v.empty()) return 0;
+  std::sort(v.begin(), v.end());
+  return v[static_cast<size_t>((std::min)(v.size() - 1.0, q * (v.size() - 1) + 0.5))];
+}
+std::string FastLine(const char* const* passName) {
+  using namespace fastp;
+  std::vector<double> proof, comp, lead[kPassN];
+  uint64_t ready[kPassN], late[kPassN], notReady[kPassN], reason[7];
+  AcquireSRWLockExclusive(&g_statLock);
+  proof.swap(g_proofUs), comp.swap(g_computeUs);
+  for (int i = 0; i < kPassN; ++i) {
+    lead[i].swap(g_leadUs[i]);
+    ready[i] = g_ready[i], late[i] = g_late[i], notReady[i] = g_notReady[i];
+    g_ready[i] = g_late[i] = g_notReady[i] = 0;
+  }
+  for (int i = 0; i < 7; ++i) reason[i] = g_reason[i], g_reason[i] = 0;
+  ReleaseSRWLockExclusive(&g_statLock);
+  const double p50 = Pct(proof, 0.5), p99 = Pct(proof, 0.99), pmax = proof.empty() ? 0.0 : proof.back();
+  const double c50 = Pct(comp, 0.5), c99 = Pct(comp, 0.99);
+  char b[768];
+  snprintf(b, sizeof(b),
+           " | fast jobs=%llu dropped=%llu proof_us p50=%.0f p99=%.0f max=%.0f compute_us p50=%.0f p99=%.0f "
+           "notPossible noCpuList=%llu tables=%llu layout=%llu blocks=%llu camera=%llu subTable=%llu "
+           "cpu t9 same=%llu diff=%llu missing=%llu cb same=%llu diff=%llu missing=%llu fastVsOracle same=%llu diff=%llu notReady=%llu "
+           "upload arms=%llu refused=%llu tableWrites=%llu t7Writes=%llu",
+           (unsigned long long)c_jobs.exchange(0), (unsigned long long)c_dropped.exchange(0), p50, p99, pmax, c50, c99,
+           (unsigned long long)reason[1], (unsigned long long)reason[2], (unsigned long long)reason[3],
+           (unsigned long long)reason[4], (unsigned long long)reason[5], (unsigned long long)reason[6],
+           (unsigned long long)c_cpuT9Same.exchange(0), (unsigned long long)c_cpuT9Diff.exchange(0),
+           (unsigned long long)c_cpuT9Missing.exchange(0), (unsigned long long)c_cpuCbSame.exchange(0),
+           (unsigned long long)c_cpuCbDiff.exchange(0), (unsigned long long)c_cpuCbMissing.exchange(0),
+           (unsigned long long)c_fastSame.exchange(0),
+           (unsigned long long)c_fastDiff.exchange(0), (unsigned long long)c_fastNotReady.exchange(0),
+           (unsigned long long)asubg::c_upArms.exchange(0), (unsigned long long)asubg::c_upRefused.exchange(0),
+           (unsigned long long)c_tableWrites.exchange(0), (unsigned long long)c_t7Writes.exchange(0));
+  std::string s = b;
+  for (int i = 0; i < kPassN; ++i) {
+    if (!ready[i] && !late[i] && !notReady[i]) continue;
+    const double l10 = Pct(lead[i], 0.1), l50 = Pct(lead[i], 0.5);
+    snprintf(b, sizeof(b), " fast_%s ready=%llu late=%llu notPossible=%llu lead_us p10=%.0f p50=%.0f", passName[i],
+             (unsigned long long)ready[i], (unsigned long long)late[i], (unsigned long long)notReady[i], l10, l50);
+    s += b;
+  }
+  return s;
+}
+
+// ---------------------------------------------------------------------------
+// Per-item cost (levers audit 2026-12-06 E9, measure only). The gain of a skip before DCS's draw setup is what DCS
+// spends in MetaMaterial_Instancer2::render (edterrainGraphics41 vt[8] 0xb4180: setupParams / binders, the instance
+// manager's setters, FX Apply, drawIndirect) for items whose every draw is empty, not draws x the gap between draws.
+// While the oracle is on, vt[8] goes through ItemHook: its own time (TSC, entry to exit), and inside a captured chain
+// which of the chain's counted draws it issued. The worker then counts an item as proven only when all of its draws are
+// proven empty (whole items only), and adds up those items' own time. Installed only on the build checked below.
+namespace itemt {
+constexpr uint32_t kInstVtbl = 0x1513f8, kInstRender = 0xb4180;
+constexpr int kSlot = 8;
+struct Range {
+  uint32_t begin, end;
+  uint64_t hash;
+};
+constexpr Range kCode[] = {{0xb4180, 0xb4380, 0x55cee3997b53b23eull}, {0xb4380, 0xb4552, 0xe861e1ca0e57eac3ull}};
+using Fn = uint64_t(__fastcall*)(void* mat, void* item, void* ctx, void* x);
+void** g_slot = nullptr;
+Fn g_orig = nullptr;
+std::atomic<int> g_state{0};  // 0 not tried, 1 in, -1 not available
+DWORD g_rtTid = 0;            // the render thread (FrameStep)
+uint32_t g_item = 0;          // the item whose vt[8] is running (render thread; 0: none)
+uint32_t g_seq = 0;
+std::atomic<uint64_t> c_calls{0}, c_otherThread{0};
+}  // namespace itemt
+
+uint64_t __fastcall ItemHook(void* mat, void* item, void* ctx, void* x) {
+  using namespace itemt;
+  c_calls.fetch_add(1, std::memory_order_relaxed);
+  if (!On() || GetCurrentThreadId() != g_rtTid) {
+    if (On()) c_otherThread.fetch_add(1, std::memory_order_relaxed);
+    return g_orig(mat, item, ctx, x);
+  }
+  const uint32_t prev = g_item;
+  g_item = ++g_seq;
+  const bool cap = ::eolive::g_cur >= 0 && g_cap[::eolive::g_cur].state == 1;
+  const int capIx = ::eolive::g_cur;
+  const uint32_t d0 = cap ? static_cast<uint32_t>(g_cap[capIx].draws.size()) : 0;
+  const uint64_t t0 = __rdtsc();
+  const uint64_t r = g_orig(mat, item, ctx, x);
+  const uint64_t dt = __rdtsc() - t0;
+  g_item = prev;
+  // the same capture still open: the item's draws are the ones added meanwhile
+  if (cap && ::eolive::g_cur == capIx && g_cap[capIx].state == 1) {
+    Cap& e = g_cap[capIx];
+    ItemRec ir;
+    ir.ticks = static_cast<uint32_t>((std::min)(dt, uint64_t(UINT32_MAX)));
+    ir.draw0 = d0;
+    ir.n = static_cast<uint32_t>(e.draws.size()) - d0;
+    if (e.items.size() < 65536) e.items.push_back(ir);
+  }
+  return r;
+}
+// TickOracle (oracle on): the hook in, once, on the checked build (a line in the log either way).
+void ItemsInstall() {
+  using namespace itemt;
+  if (g_state.load() != 0) return;
+  auto* etg = reinterpret_cast<uint8_t*>(GetModuleHandleW(L"edterrainGraphics41.dll"));
+  const char* why = nullptr;
+  void** iv = etg ? reinterpret_cast<void**>(etg + kInstVtbl) : nullptr;
+  if (!etg) why = "edterrainGraphics41.dll not loaded";
+  else if (!allocslab::RttiIs(etg, iv, ".?AVMetaMaterial_Instancer2@edtg41@@")) why = "MetaMaterial_Instancer2 vtable not where this build has it";
+  else if (reinterpret_cast<uint8_t*>(SlotOriginal(&iv[kSlot])) != etg + kInstRender) why = "MetaMaterial_Instancer2::render moved";
+  else
+    for (const Range& c : kCode)
+      if (!shadowtex::CodeIs(etg, c.begin, c.end, c.hash)) why = "edterrainGraphics41 instancer code differs from this build";
+  if (!why && !HookSlot(&iv[kSlot], reinterpret_cast<void*>(&ItemHook), reinterpret_cast<void**>(&g_orig)))
+    why = "the vtable slot could not be written";
+  if (why) {
+    g_state = -1;
+    Log("empty oracle items: not available (%s): per-item cost not measured", why);
+    return;
+  }
+  g_slot = &iv[kSlot];
+  g_state = 1;
+  Log("empty oracle items: MetaMaterial_Instancer2 vt[8] timed per item (measure only)");
+}
+void ItemsUninstall() {
+  using namespace itemt;
+  if (g_state.load() == 1 && g_slot) UnhookSlot(g_slot, reinterpret_cast<void*>(g_orig));
+  g_slot = nullptr;
+  g_state = 0;
+}
+
 void ObsDispatch(Ctx* c, ID3D11ComputeShader* hinted, UINT x, UINT y, UINT z) {
   (void)y, (void)z;  // addsubobjects is dispatched (n, 128, 1): no filter on Y / Z
   if (!On()) return;
@@ -572,8 +993,11 @@ void ObsDispatch(Ctx* c, ID3D11ComputeShader* hinted, UINT x, UINT y, UINT z) {
         e.mainBuf.p = e.sumsFinal.p = e.args.p = nullptr;
         e.chainIx = ix;
         e.foreign = false;
+        e.items.clear();
       }
     }
+    FastP fj = FastOnParse(c, cs, x, sr, ix == g_target && g_cur >= 0);
+    if (ix == g_target && g_cur >= 0) g_cap[g_cur].fastJob = fj;
   }
   ID3D11Device* d = nullptr;
   if (g_cur >= 0 && g_cap[g_cur].state == 1 && g_cap[g_cur].draws.empty()) c->GetDevice(&d);
@@ -587,8 +1011,8 @@ void ObsDispatch(Ctx* c, ID3D11ComputeShader* hinted, UINT x, UINT y, UINT z) {
     Cap& e = g_cap[g_cur];
     if (e.n == e.prods.size()) e.prods.emplace_back();
     Prod& p = e.prods[e.n++];
-    p.kind = k, p.x = x;
-    for (Copy* q : {&p.sums, &p.t9, &p.t8a, &p.cb0, &p.cb10, &p.cb11, &p.c3, &p.c4, &p.c8, &p.cSub})
+    p.kind = k, p.x = x, p.obj = cs;
+    for (Copy* q : {&p.sums, &p.t9, &p.t8a, &p.cb0, &p.cb10, &p.cb11, &p.c3, &p.c4, &p.c8, &p.cSub, &p.x0, &p.x1, &p.x2, &p.x6, &p.xcb1})
       q->p = nullptr, q->used = false;
     p.m3 = p.m4 = p.m8 = p.mSub = nullptr;
     p.bc = nullptr;
@@ -619,6 +1043,15 @@ void ObsDispatch(Ctx* c, ID3D11ComputeShader* hinted, UINT x, UINT y, UINT z) {
       }
       CopyOut(c, d, b9, x * 4, p.t9);
       CopyOut(c, d, cb[0], 16, p.cb0), CopyOut(c, d, cb[10], 0, p.cb10), CopyOut(c, d, cb[11], 0, p.cb11);
+      if (g_dumpExtra.load(std::memory_order_relaxed)) {  // E8: the Parse's other inputs, for the dump
+        ID3D11Buffer* e0 = BufOf(sr[0]);
+        ID3D11Buffer* e1 = BufOf(sr[1]);
+        ID3D11Buffer* e2 = BufOf(sr[2]);
+        ID3D11Buffer* e6 = BufOf(sr[6]);
+        CopyOut(c, d, e0, 16u << 20, p.x0), CopyOut(c, d, e1, 16u << 20, p.x1), CopyOut(c, d, e2, 16u << 20, p.x2);
+        CopyOut(c, d, e6, 16u << 20, p.x6), CopyOut(c, d, cb[1], 0, p.xcb1);
+        for (ID3D11Buffer* b : {e0, e1, e2, e6}) Rel(b);
+      }
       for (ID3D11Buffer* b : {b3, b4, b7, b8, b9}) Rel(b);
       for (auto* b : cb) Rel(b);
       if (!g_mainUav && u[1]) g_mainUav = u[1], u[1]->AddRef();
@@ -641,6 +1074,7 @@ void ObsDispatch(Ctx* c, ID3D11ComputeShader* hinted, UINT x, UINT y, UINT z) {
       ID3D11Buffer* b1 = BufOf(sr[1]);
       bool cp = false;
       if ((p.mSub = MirFor(b1, cp)) && cp && !CopyOut(c, d, b1, 0, p.cSub)) p.mSub->pending = false;
+      if (p.mSub) fastp::g_subMir = p.mSub;
       Rel(b1);
     }
     Rel(sums);
@@ -696,6 +1130,7 @@ void LogTrace() {
 
 // vb_spread.h's counted draw (render thread; gap = DCS's time since our previous draw hook of the pass).
 void OnDraw(Ctx* c, ID3D11Device* d, ID3D11Buffer* args, UINT off, int pass, uint32_t gap) {
+  if (fastp::g_chainJob) FastAtDraw(pass);
   if (g_cur < 0 || !args || !d) return;
   Cap& e = g_cap[g_cur];
   if (e.state != 1 || e.n == 0) return;
@@ -732,7 +1167,7 @@ template <class F>
 inline void ForCopies(Cap& e, F f) {
   for (size_t i = 0; i < e.n && i < e.prods.size(); ++i) {
     Prod& p = e.prods[i];
-    for (Copy* k : {&p.sums, &p.t9, &p.t8a, &p.cb0, &p.cb10, &p.cb11, &p.c3, &p.c4, &p.c8, &p.cSub})
+    for (Copy* k : {&p.sums, &p.t9, &p.t8a, &p.cb0, &p.cb10, &p.cb11, &p.c3, &p.c4, &p.c8, &p.cSub, &p.x0, &p.x1, &p.x2, &p.x6, &p.xcb1})
       if (k->used) f(*k);
   }
   f(e.mainBuf), f(e.sumsFinal), f(e.args);
@@ -827,12 +1262,17 @@ void MissionReset() {
   for (auto& kv : g_kind) Rel(kv.first);
   g_kind.clear();
   g_last = LastDisp{};
+  fastp::g_subMir = nullptr;
+  fastp::g_chainJob = nullptr;
+  fastp::g_list = fastp::Shadow{}, fastp::g_cb10 = fastp::Shadow{}, fastp::g_cb11 = fastp::Shadow{};
 }
 inline void NoteMissionEvent() { g_missionReq.store(true, std::memory_order_release); }
 
 void FrameStep(Ctx* c, uint64_t frame) {
+  itemt::g_rtTid = GetCurrentThreadId();
   if (g_missionReq.exchange(false, std::memory_order_acq_rel)) MissionReset();
-  asubg::WithdrawTp();  // the toggle points never stay in across a top-level pass begin (graphics passes arm their own)
+  asubg::WithdrawTp();
+  if (g_upWithdrawReq.exchange(false)) asubg::WithdrawUpload();  // the toggle points never stay in across a top-level pass begin (graphics passes arm their own)
   if (frame != g_frame && On()) trace::OnFrame();
   if (trace::Rec())
     if (trace::E* te = trace::Add(trace::kEvPass)) te->x = static_cast<UINT>(frame);
@@ -895,6 +1335,9 @@ void FrameStep(Ctx* c, uint64_t frame) {
     c->GetDevice(&d);
     if (d) IssueFetch(c, d), d->Release();
   }
+  // E10: DCS's uploads of the chain's list and constants, seen on the CPU. Armed last: our own Maps above can toggle
+  // d3d11's table, and an arm over a toggled table is lost at the first call
+  if (On()) asubg::ArmUpload(c);
 }
 
 // ---------------------------------------------------------------------------
@@ -903,6 +1346,10 @@ void FrameStep(Ctx* c, uint64_t frame) {
 struct PassAgg {
   uint64_t jobs = 0, draws = 0, empty = 0, proven = 0, falseEmpty = 0, tproven = 0, tfalse = 0;
   uint64_t opp = 0;  // levers audit C2 / E1: non-empty draws of evaluated chains (each one a chance for a false empty)
+  // E9: MetaMaterial_Instancer2 items of the evaluated chains: all, with draws, every draw empty, every draw proven
+  // empty (whole items: what a skip at vt[8] could drop), and their own vt[8] time
+  uint64_t items = 0, itemsDraws = 0, itemsEmpty = 0, itemsProven = 0;
+  double itemUs = 0, itemEmptyUs = 0, itemProvenUs = 0;
   double provenGapUs = 0, emptyGapUs = 0, tprovenGapUs = 0;
   int ortho = -1;
   float orthoDist = 0, factor = 0;
@@ -938,7 +1385,9 @@ struct JProd {
   uint8_t kind = 0;
   uint32_t x = 0, snap = 0;
   bool sameT7 = false;
+  const void* obj = nullptr;
   std::vector<uint32_t> t9, t8a;
+  std::vector<uint8_t> cb0b, x0, x1, x2, x6, xcb1;  // E8 dump
   std::vector<uint8_t> cb10, cb11;
   MirP m3, m4, m8, mSub;
   BcP bc;
@@ -952,6 +1401,10 @@ struct Job {
   int ticks = 0;
   bool rechecked = false;  // its rotating block re-reads asked for
   bool foreign = false;    // Cap::foreign
+  mutable int evPass = -1, evVariant = -1;  // set by Evaluate (E8 dump)
+  mutable bool evAux = false;
+  FastP fastJob;
+  std::vector<ItemRec> items;
 };
 std::vector<Job> g_pend;  // worker only
 constexpr size_t kPendMax = 6;
@@ -966,7 +1419,9 @@ void FillMirror(MirP& m, Copy& k, Agg& a) {
       ++a.mirrorRechecked;
       if (b != m->bytes) ++a.mirrorChanged;
     }
+    AcquireSRWLockExclusive(&fastp::g_dataLock);  // the fast proof's thread reads the bytes
     m->bytes.swap(b);
+    ReleaseSRWLockExclusive(&fastp::g_dataLock);
     m->ready = true;
   }
   m->pending = false;
@@ -1010,6 +1465,9 @@ bool MakeJob(Cap& e, Job& j, Agg& a) {
   }
   j.end = end;
   j.foreign = e.foreign;
+  j.fastJob = e.fastJob;
+  e.fastJob = nullptr;
+  j.items = e.items;
   const auto* mw = reinterpret_cast<const uint32_t*>(e.mainBuf.p);
   j.main.assign(mw, mw + static_cast<size_t>(end) * 16);
   j.draws = e.draws;
@@ -1018,11 +1476,13 @@ bool MakeJob(Cap& e, Job& j, Agg& a) {
   for (size_t i = 0; i < e.n; ++i) {
     const Prod& p = e.prods[i];
     JProd q;
-    q.kind = p.kind, q.x = p.x, q.snap = W32(p.sums, 0);
+    q.kind = p.kind, q.x = p.x, q.snap = W32(p.sums, 0), q.obj = p.obj;
     if (p.kind == kParseBlocks) {
       if (p.t9.p) q.t9.assign(reinterpret_cast<const uint32_t*>(p.t9.p), reinterpret_cast<const uint32_t*>(p.t9.p) + p.t9.bytes / 4);
       q.cb10 = BytesOf(p.cb10), q.cb11 = BytesOf(p.cb11);
       q.m3 = p.m3, q.m4 = p.m4, q.m8 = p.m8, q.bc = p.bc;
+      q.cb0b = BytesOf(p.cb0), q.x0 = BytesOf(p.x0), q.x1 = BytesOf(p.x1), q.x2 = BytesOf(p.x2), q.x6 = BytesOf(p.x6);
+      q.xcb1 = BytesOf(p.xcb1);
     } else if (p.kind == kParseAux) {
       q.sameT7 = p.sameT7;
       if (p.t9.p) q.t9.assign(reinterpret_cast<const uint32_t*>(p.t9.p), reinterpret_cast<const uint32_t*>(p.t9.p) + p.t9.bytes / 4);
@@ -1112,6 +1572,7 @@ bool Ready(Job& j, bool& missingTable, Agg& a) {
 void TakeFetch(Agg& a) {
   if (!g_fetchReady.exchange(false) || g_fetch.state != 2) return;
   BcP bc = g_fetch.bc;
+  AcquireSRWLockExclusive(&fastp::g_dataLock);  // the fast proof's thread reads the cache
   if (bc) {
     if (bc->words > kBcMaxWords) bc->blocks.clear(), bc->words = 0;
     for (size_t i = 0; i < g_fetch.reqs.size(); ++i) {
@@ -1135,6 +1596,7 @@ void TakeFetch(Agg& a) {
       bc->asked.erase(r.block);
     }
   }
+  ReleaseSRWLockExclusive(&fastp::g_dataLock);
   g_fetch.state = 3;
 }
 
@@ -1250,6 +1712,7 @@ void Evaluate(const Job& j, double tscHz, Agg& a) {
     }
     ++(v ? a.packed : a.simple);
     if (parV < 0) parV = v;
+    FastLearnVariant(q.obj, v);
     eoracle::EvalDispatchS(static_cast<eoracle::Variant>(v), tabs, cam, q.t9.data(), q.t9.size(), q.x,
                            reinterpret_cast<const eoracle::Block*>(q.m8->bytes.data()), q.m8->bytes.size() / 20,
                            [&](uint32_t b, uint32_t count) -> const uint32_t* {
@@ -1304,17 +1767,40 @@ void Evaluate(const Job& j, double tscHz, Agg& a) {
     eoracle::CloseChildren(tabs, resP);
   }
   if (tabs.obj) eoracle::CloseChildren(tabs, res);
+  // E10: the captured chain's CPU-side inputs against the GPU's, and the fast proof against this one
+  if (j.fastJob && !j.prods.empty() && j.prods[0].kind == kParseBlocks) {
+    const FastJob& fj = *j.fastJob;
+    const JProd& q0 = j.prods[0];
+    if (fj.t9.empty()) fastp::c_cpuT9Missing.fetch_add(1, std::memory_order_relaxed);
+    else (fj.t9 == q0.t9 ? fastp::c_cpuT9Same : fastp::c_cpuT9Diff).fetch_add(1, std::memory_order_relaxed);
+    if (fj.cb10.empty() || fj.cb11.empty()) fastp::c_cpuCbMissing.fetch_add(1, std::memory_order_relaxed);
+    else {
+      const bool cbSame = fj.cb10.size() >= q0.cb10.size() && fj.cb11.size() >= q0.cb11.size() &&
+                          !memcmp(fj.cb10.data(), q0.cb10.data(), q0.cb10.size()) &&
+                          !memcmp(fj.cb11.data(), q0.cb11.data(), q0.cb11.size());
+      (cbSame ? fastp::c_cpuCbSame : fastp::c_cpuCbDiff).fetch_add(1, std::memory_order_relaxed);
+    }
+    if (fj.status.load(std::memory_order_acquire) != 1 || res.all) fastp::c_fastNotReady.fetch_add(1, std::memory_order_relaxed);
+    else {
+      bool same = fj.res.all == res.all;
+      const size_t nb = (std::max)(fj.res.bucket.size(), res.bucket.size());
+      for (size_t b2 = 0; same && b2 < nb; ++b2) same = fj.res.Possible(static_cast<uint32_t>(b2)) == res.Possible(static_cast<uint32_t>(b2));
+      (same ? fastp::c_fastSame : fastp::c_fastDiff).fetch_add(1, std::memory_order_relaxed);
+    }
+  }
   if (tabs.obj && tOn) eoracle::CloseChildren(tabs, tres);
   if (!tOn) tres.all = true;
   // per-bucket record counts (the draw's count check)
   std::unordered_map<uint32_t, uint32_t> recCount;
   for (uint32_t r = 0; r < end; ++r) ++recCount[j.main[static_cast<size_t>(r) * 16] & 0xffffff];
   int jobPass = -1;
+  std::vector<uint8_t> dEmpty(j.draws.size(), 0), dProven(j.draws.size(), 0), dValid(j.draws.size(), 0);  // E9
   for (size_t k = 0; k < j.draws.size() && k * 8 + 7 < j.args.size(); ++k) {
     const DrawRec& dr = j.draws[k];
     if (dr.pass >= kPassN) continue;
     if (jobPass < 0) jobPass = dr.pass;
     const uint32_t count = j.args[k * 8 + 1], bucket = j.args[k * 8 + 7];
+    dValid[k] = 1, dEmpty[k] = count == 0, dProven[k] = !hasAux && !res.Possible(bucket);
     PassAgg& pa = a.p[dr.pass];
     ++pa.draws;
     const bool empty = count == 0;
@@ -1341,6 +1827,22 @@ void Evaluate(const Job& j, double tscHz, Agg& a) {
       else ++pa.tfalse, inAux ? ++a.tfeAux : (inChild ? ++a.tfeChild : ++a.tfeOther);
     }
   }
+  // E9: whole items. An item counts as proven only when each of its draws is proven empty (and it issued one).
+  if (jobPass >= 0 && tscHz > 0) {
+    PassAgg& pi = a.p[jobPass];
+    for (const ItemRec& it : j.items) {
+      const double us = it.ticks / tscHz * 1e6;
+      ++pi.items, pi.itemUs += us;
+      if (!it.n || it.draw0 + it.n > j.draws.size()) continue;
+      bool allEmpty = true, allProven = true;
+      for (uint32_t k = it.draw0; k < it.draw0 + it.n; ++k)
+        allEmpty = allEmpty && dValid[k] && dEmpty[k], allProven = allProven && dValid[k] && dProven[k] && dEmpty[k];
+      ++pi.itemsDraws;
+      if (allEmpty) ++pi.itemsEmpty, pi.itemEmptyUs += us;
+      if (allProven) ++pi.itemsProven, pi.itemProvenUs += us;
+    }
+  }
+  j.evPass = jobPass, j.evVariant = parV, j.evAux = hasAux;
   if (jobPass >= 0) {
     PassAgg& pa = a.p[jobPass];
     ++pa.jobs;
@@ -1368,14 +1870,108 @@ inline void AddAgg(Agg& g, const Agg& a) {
     const PassAgg& s = a.p[i];
     d.jobs += s.jobs, d.draws += s.draws, d.empty += s.empty, d.proven += s.proven, d.falseEmpty += s.falseEmpty;
     d.tproven += s.tproven, d.tfalse += s.tfalse, d.opp += s.opp;
+    d.items += s.items, d.itemsDraws += s.itemsDraws, d.itemsEmpty += s.itemsEmpty, d.itemsProven += s.itemsProven;
+    d.itemUs += s.itemUs, d.itemEmptyUs += s.itemEmptyUs, d.itemProvenUs += s.itemProvenUs;
     d.provenGapUs += s.provenGapUs, d.emptyGapUs += s.emptyGapUs, d.tprovenGapUs += s.tprovenGapUs;
     if (s.ortho >= 0) d.ortho = s.ortho, d.orthoDist = s.orthoDist, d.factor = s.factor;
   }
 }
 
 // Worker: take the fetched blocks and the mapped captures; evaluate the jobs that are ready (at most 3 per call).
+// ---------------------------------------------------------------------------
+// Chain dump (levers audit 2026-12-06 E8, developer key [RtMeasure] EmptyOracleDump=N): the first N complete captured
+// chains of each pass, written as files for the offline tests (empty_oracle_test.h FixtureTests): every input of DCS's
+// Parse (t0-t4, t6, the listed blocks of t7, t8, t9, cb0, cb1, cb10, cb11), the sub-object table, the Parse's own
+// mainBuffer records, the draws' arguments. The test runs DCS's real Parse on them (does the capture hold every
+// input?) and the oracle (is every bucket the kernel writes "possible"?). Measure only.
+std::atomic<int> g_dumpReq{0};
+std::mutex g_dumpMu;
+std::wstring g_dumpBaseReq;
+int g_dumpLeft[kPassN] = {};  // worker
+std::wstring g_dumpDir;       // worker
+std::atomic<uint64_t> c_dumped{0};
+void DumpRequest(int n, const std::wstring& base) {
+  {
+    std::lock_guard<std::mutex> lock(g_dumpMu);
+    g_dumpBaseReq = base;
+  }
+  g_dumpReq = n;
+  g_dumpExtra = true;
+}
+inline bool WriteBin(const std::wstring& dir, const wchar_t* name, const void* p, size_t n) {
+  FILE* f = nullptr;
+  if (_wfopen_s(&f, (dir + name).c_str(), L"wb") || !f) return false;
+  const bool ok = !n || fwrite(p, 1, n, f) == n;
+  fclose(f);
+  return ok;
+}
+// Worker: a new request opens a folder; a complete job of a pass still wanted is written.
+void DumpTick() {
+  if (const int n = g_dumpReq.exchange(0)) {
+    std::wstring base;
+    {
+      std::lock_guard<std::mutex> lock(g_dumpMu);
+      base = g_dumpBaseReq;
+    }
+    SYSTEMTIME st;
+    GetLocalTime(&st);
+    wchar_t sub[48];
+    swprintf_s(sub, L"%04u%02u%02u_%02u%02u%02u\\", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
+    CreateDirectoryW(base.c_str(), nullptr);
+    g_dumpDir = base + sub;
+    CreateDirectoryW(g_dumpDir.c_str(), nullptr);
+    for (int i = 0; i < kPassN; ++i) g_dumpLeft[i] = i <= 4 ? n : 0;  // G-buffer and the four cascades
+  }
+  bool any = false;
+  for (int i = 0; i < kPassN; ++i) any = any || g_dumpLeft[i] > 0;
+  if (!any) g_dumpExtra = false;
+}
+void DumpJob(const Job& j, int jobPass, int parV, bool hasAux) {
+  if (jobPass < 0 || jobPass >= kPassN || g_dumpLeft[jobPass] <= 0 || parV < 0 || j.prods.empty()) return;
+  const JProd& q = j.prods[0];
+  if (q.kind != kParseBlocks || q.x0.empty() || !q.m3 || !q.m4 || !q.m8 || !q.bc || q.t9.empty()) return;
+  const JProd* asub = nullptr;
+  for (const JProd& p : j.prods)
+    if (p.kind == kAsub && p.mSub && p.mSub->ready.load()) asub = &p;
+  wchar_t sub[64];
+  swprintf_s(sub, L"p%d_%llu\\", jobPass, static_cast<unsigned long long>(c_dumped.load()));
+  const std::wstring dir = g_dumpDir + sub;
+  CreateDirectoryW(dir.c_str(), nullptr);
+  const uint32_t r1 = (std::min)(j.prods.size() > 1 ? j.prods[1].snap : j.end, j.end);
+  bool ok = true;
+  ok = ok && WriteBin(dir, L"t0.bin", q.x0.data(), q.x0.size()) && WriteBin(dir, L"t1.bin", q.x1.data(), q.x1.size());
+  ok = ok && WriteBin(dir, L"t2.bin", q.x2.data(), q.x2.size()) && WriteBin(dir, L"t6.bin", q.x6.data(), q.x6.size());
+  ok = ok && WriteBin(dir, L"t3.bin", q.m3->bytes.data(), q.m3->bytes.size());
+  ok = ok && WriteBin(dir, L"t4.bin", q.m4->bytes.data(), q.m4->bytes.size());
+  ok = ok && WriteBin(dir, L"t8.bin", q.m8->bytes.data(), q.m8->bytes.size());
+  ok = ok && WriteBin(dir, L"t9.bin", q.t9.data(), q.t9.size() * 4);
+  ok = ok && WriteBin(dir, L"cb0.bin", q.cb0b.data(), q.cb0b.size()) && WriteBin(dir, L"cb1.bin", q.xcb1.data(), q.xcb1.size());
+  ok = ok && WriteBin(dir, L"cb10.bin", q.cb10.data(), q.cb10.size()) && WriteBin(dir, L"cb11.bin", q.cb11.data(), q.cb11.size());
+  if (asub) ok = ok && WriteBin(dir, L"sub.bin", asub->mSub->bytes.data(), asub->mSub->bytes.size());
+  ok = ok && WriteBin(dir, L"main.bin", j.main.data(), static_cast<size_t>(r1) * 64);  // the Parse's own records
+  ok = ok && WriteBin(dir, L"args.bin", j.args.data(), j.args.size() * 4);
+  {  // the listed blocks of t7: [block, words, words...]
+    std::vector<uint32_t> out;
+    std::unordered_set<uint32_t> seen;
+    for (uint32_t g = 0; g < q.x && g < q.t9.size(); ++g) {
+      const uint32_t b = q.t9[g];
+      auto it = q.bc->blocks.find(b);
+      if (it == q.bc->blocks.end() || !seen.insert(b).second) continue;
+      out.push_back(b), out.push_back(static_cast<uint32_t>(it->second.size()));
+      out.insert(out.end(), it->second.begin(), it->second.end());
+    }
+    ok = ok && WriteBin(dir, L"blocks.bin", out.data(), out.size() * 4);
+  }
+  char meta[256];
+  const int mn = snprintf(meta, sizeof(meta), "x=%u variant=%d pass=%d parseRecords=%u end=%u aux=%d draws=%zu build=%s\n",
+                          q.x, parV, jobPass, r1, j.end, hasAux ? 1 : 0, j.draws.size(), DCSQV_COMMIT);
+  ok = ok && WriteBin(dir, L"meta.txt", meta, static_cast<size_t>(mn > 0 ? mn : 0));
+  if (ok) --g_dumpLeft[jobPass], c_dumped.fetch_add(1, std::memory_order_relaxed);
+}
+
 void WorkerRun(double tscHz) {
   Agg a;
+  DumpTick();
   TakeFetch(a);
   std::vector<int> jobs;
   {
@@ -1407,6 +2003,7 @@ void WorkerRun(double tscHz) {
     else {
       const auto t0 = std::chrono::steady_clock::now();
       Evaluate(j, tscHz, a);
+      DumpJob(j, j.evPass, j.evVariant, j.evAux);
       a.evalMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
       ++done;
     }
@@ -1486,11 +2083,14 @@ std::string Line(double sec, int block, const char* const* passName) {
     const PassAgg& p = a.p[i];
     snprintf(b, sizeof(b),
              " | %s jobs=%llu draws=%llu empty=%llu proven=%llu (%.1f %%) falseEmpty=%llu tables=%llu (%.1f %%) "
-             "tablesFalse=%llu gap_us empty=%.1f proven=%.1f tables=%.1f cam ortho=%d dist=%g factor=%g opp=%llu",
+             "tablesFalse=%llu gap_us empty=%.1f proven=%.1f tables=%.1f cam ortho=%d dist=%g factor=%g opp=%llu "
+             "items=%llu withDraws=%llu allEmpty=%llu proven=%llu item_us all=%.1f empty=%.1f proven=%.1f",
              passName[i], (unsigned long long)p.jobs, (unsigned long long)p.draws, (unsigned long long)p.empty,
              (unsigned long long)p.proven, p.empty ? 100.0 * p.proven / p.empty : 0.0, (unsigned long long)p.falseEmpty,
              (unsigned long long)p.tproven, p.empty ? 100.0 * p.tproven / p.empty : 0.0, (unsigned long long)p.tfalse,
-             p.emptyGapUs, p.provenGapUs, p.tprovenGapUs, p.ortho, p.orthoDist, p.factor, (unsigned long long)p.opp);
+             p.emptyGapUs, p.provenGapUs, p.tprovenGapUs, p.ortho, p.orthoDist, p.factor, (unsigned long long)p.opp,
+             (unsigned long long)p.items, (unsigned long long)p.itemsDraws, (unsigned long long)p.itemsEmpty,
+             (unsigned long long)p.itemsProven, p.itemUs, p.itemEmptyUs, p.itemProvenUs);
     s += b;
   }
   snprintf(b, sizeof(b), " | total jobs=%llu identified=%llu withSub=%llu parseCoverage=%llu/%llu ",
@@ -1498,6 +2098,8 @@ std::string Line(double sec, int block, const char* const* passName) {
            (unsigned long long)(t.jobs - (std::min)(t.jobs, t.noSub)), (unsigned long long)c_totChains.load(),
            (unsigned long long)c_totAsub.load());
   s += b;
+  s += FastLine(passName);
+  s += " ";
   s += SelfCheck(t, passName);
   (void)sec;
   return s;
@@ -1508,7 +2110,7 @@ void ReleaseAll() {
   for (Cap& e : g_cap) {
     if (e.state == 3) continue;  // the worker holds it (shutdown only: left to the process exit)
     for (Prod& p : e.prods)
-      for (Copy* k : {&p.sums, &p.t9, &p.t8a, &p.cb0, &p.cb10, &p.cb11, &p.c3, &p.c4, &p.c8, &p.cSub})
+      for (Copy* k : {&p.sums, &p.t9, &p.t8a, &p.cb0, &p.cb10, &p.cb11, &p.c3, &p.c4, &p.c8, &p.cSub, &p.x0, &p.x1, &p.x2, &p.x6, &p.xcb1})
         Rel(k->st), k->st = nullptr;
     for (Copy* k : {&e.mainBuf, &e.sumsFinal, &e.args}) Rel(k->st), k->st = nullptr;
     e = Cap{};
@@ -1532,6 +2134,10 @@ void ReleaseAll() {
   g_kind.clear();
   g_last = LastDisp{};
   g_missionReq = false;
+  fastp::g_subMir = nullptr;
+  fastp::g_chainJob = nullptr;
+  fastp::g_list = fastp::Shadow{}, fastp::g_cb10 = fastp::Shadow{}, fastp::g_cb11 = fastp::Shadow{};
+  fastp::g_upSeq = fastp::g_parseSeq = 0;
   c_totChains = 0;
   c_totAsub = 0;
   g_staging = 0;

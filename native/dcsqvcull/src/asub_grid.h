@@ -1598,7 +1598,9 @@ using MapFn = HRESULT(STDMETHODCALLTYPE*)(Ctx*, ID3D11Resource*, UINT, D3D11_MAP
 using FlushFn = void(STDMETHODCALLTYPE*)(Ctx*);
 using GetDataFn = HRESULT(STDMETHODCALLTYPE*)(Ctx*, ID3D11Asynchronous*, void*, UINT, UINT);
 using UpdFn = void(STDMETHODCALLTYPE*)(Ctx*, ID3D11Resource*, UINT, const D3D11_BOX*, const void*, UINT, UINT);
-thread_local bool t_inTp = false;  // the repair's own upload comes back through H_TpUpdate: not repaired again
+thread_local bool t_inTp = false;
+bool g_upWanted = false;  // render thread: EmptyOracle's upload capture wants the UpdateSubresource entry (ArmUpload)
+void ArmUpload(Ctx* c);  // the repair's own upload comes back through H_TpUpdate: not repaired again
 void AfterTogglePoint(Ctx* c) {
   if (c != chainfast::g_ctx || t_inTp) return;
   c_tpCalls.fetch_add(1, std::memory_order_relaxed);
@@ -1616,6 +1618,7 @@ void AfterTogglePoint(Ctx* c) {
   t_inTp = true;
   if (g_tpTiny) c->UpdateSubresource(g_tpTiny, 0, nullptr, zero, 0, 0);  // through d3d11's current entry: normal again
   t_inTp = false;
+  if (g_upWanted) ArmUpload(c);  // the normal entries replaced the upload capture too
   sfast::Rearm(c);
   if (vt[sfast::g_slot] == reinterpret_cast<void*>(&sfast::H_Dispatch)) c_tpRepairs.fetch_add(1, std::memory_order_relaxed);
 }
@@ -1633,9 +1636,22 @@ HRESULT STDMETHODCALLTYPE H_TpGetData(Ctx* c, ID3D11Asynchronous* a, void* p, UI
   AfterTogglePoint(c);
   return hr;
 }
+// EmptyOracle's upload capture (levers audit E10, measure only): the same UpdateSubresource entry also hands DCS's
+// uploads to the observer. Armed at every top-level pass begin while the oracle is on (ArmUpload), so it stays in across
+// the binds of the chain's other kernels (WithdrawTp leaves it); a d3d11 toggle takes it out until the next arm point.
+std::atomic<void (*)(Ctx*, ID3D11Resource*, const D3D11_BOX*, const void*)> g_obsUpload{nullptr};
+std::atomic<uint64_t> c_upArms{0}, c_upRefused{0}, c_upCalls{0};
 void STDMETHODCALLTYPE H_TpUpdate(Ctx* c, ID3D11Resource* r, UINT s, const D3D11_BOX* b, const void* p, UINT rp, UINT dp) {
   reinterpret_cast<UpdFn>(g_tpOrig[kTpUpdate])(c, r, s, b, p, rp, dp);
-  AfterTogglePoint(c);
+  c_upCalls.fetch_add(1, std::memory_order_relaxed);
+  if (c == chainfast::g_ctx && s == 0 && !t_inTp)
+    if (auto f = g_obsUpload.load(std::memory_order_acquire)) f(c, r, b, p);
+  if (g_tpIn) AfterTogglePoint(c);
+  // armed over a toggled table, the call above went through d3d11's "after flush" entry, which wrote the normal
+  // entries back over this one: in again at once (the normal entry is now the one forwarded to)
+  if (g_upWanted && g_tpVt && g_tpVt[g_tpSlot[kTpUpdate]] != reinterpret_cast<void*>(&H_TpUpdate) &&
+      c == chainfast::g_ctx && !t_inTp)
+    ArmUpload(c);
 }
 void* const kTpHooks[kTps] = {reinterpret_cast<void*>(&H_TpMap), reinterpret_cast<void*>(&H_TpFlush),
                               reinterpret_cast<void*>(&H_TpGetData), reinterpret_cast<void*>(&H_TpUpdate)};
@@ -1660,9 +1676,34 @@ void ArmTp(Ctx* c) {
 }
 void WithdrawTp() {
   if (!g_tpVt || !g_tpIn) return;
-  for (int i = 0; i < kTps; ++i)
+  for (int i = 0; i < kTps; ++i) {
+    if (i == kTpUpdate && g_upWanted) continue;  // the upload capture keeps it
     if (g_tpSlot[i] >= 0 && g_tpVt[g_tpSlot[i]] == kTpHooks[i]) d3ds::WriteTablePointer(&g_tpVt[g_tpSlot[i]], g_tpOrig[i]);
+  }
   g_tpIn = false;
+}
+void ArmUpload(Ctx* c) {
+  g_upWanted = true;
+  void** vt = *reinterpret_cast<void***>(c);
+  if (g_tpSlot[0] < 0)
+    for (int i = 0; i < kTps; ++i) g_tpSlot[i] = DcsQv_ContextSlot(kTpName[i]);
+  if ((g_tpVt && g_tpVt != vt) || g_tpSlot[kTpUpdate] < 0) return;
+  g_tpVt = vt;
+  void* cur = vt[g_tpSlot[kTpUpdate]];
+  if (cur == kTpHooks[kTpUpdate]) return;
+  if (d3ds::InPayload(cur)) {
+    c_upRefused.fetch_add(1, std::memory_order_relaxed);
+    return;
+  }
+  g_tpOrig[kTpUpdate] = cur;
+  d3ds::WriteTablePointer(&vt[g_tpSlot[kTpUpdate]], kTpHooks[kTpUpdate]);
+  c_upArms.fetch_add(1, std::memory_order_relaxed);
+}
+void WithdrawUpload() {
+  g_upWanted = false;
+  if (!g_tpVt || g_tpIn || g_tpSlot[kTpUpdate] < 0) return;
+  if (g_tpVt[g_tpSlot[kTpUpdate]] == kTpHooks[kTpUpdate])
+    d3ds::WriteTablePointer(&g_tpVt[g_tpSlot[kTpUpdate]], g_tpOrig[kTpUpdate]);
 }
 
 void AfterSetter(Ctx* c) {
@@ -2011,6 +2052,7 @@ void Shutdown() {
   ptiming::g_asubBoundary.compare_exchange_strong(mb, nullptr);
   WithdrawSetters();
   WithdrawTp();
+  WithdrawUpload();
   Sleep(50);  // a dispatch / pass boundary already inside our code finishes
   ReleaseObjects();
   g_setVt = nullptr;

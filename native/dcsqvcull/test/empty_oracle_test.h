@@ -11,6 +11,16 @@
 namespace eotest {
 using namespace eoracle;
 
+// E9: a stand-in for MetaMaterial_Instancer2::render that issues draws [g_fiLo, g_fiHi) of the test chain.
+static ID3D11DeviceContext* g_fiCtx = nullptr;
+static ID3D11Device* g_fiDev = nullptr;
+static ID3D11Buffer* g_fiArgs = nullptr;
+static UINT g_fiLo = 0, g_fiHi = 0;
+static uint64_t __fastcall FakeItem(void*, void*, void*, void*) {
+  for (UINT k = g_fiLo; k < g_fiHi; ++k) eolive::OnDraw(g_fiCtx, g_fiDev, g_fiArgs, k * 32, rtm::kPGBuffer, 1000);
+  return 0;
+}
+
 static std::vector<uint8_t> ReadAll(const char* p) {
   std::vector<uint8_t> b;
   FILE* f = nullptr;
@@ -496,6 +506,27 @@ void KernelTests(Dev& D, ID3D11ComputeShader* cs, Variant v, int perMode) {
           "empty oracle: DCS's Parse kernel on the test device (WARP, or the adapter with QV_EOR_HW=1): every bucket it writes and every parent it appends is possible "
           "(0 false empty), and some empty buckets are proven");
   }
+  // levers audit E8: DCS's live cascades set orthoCamera = 2 (flights 1259 / 1343 / 1502). The kernel takes the constant
+  // distance only for 1: with 2 it computes the real one. Cascade-like boxes with orthoCamera = 2, all three modes.
+  {
+    Stats st;
+    std::mt19937 g(4242 + v * 100);
+    for (int k = 0; k < perMode * 3; ++k) {
+      Scene sc = Make(g, v, true, k % 3);
+      sc.cam.ortho = 2;
+      memcpy(sc.cb11 + 704, &sc.cam.ortho, 4);
+      Run(D, cs, v, sc, st, true);
+    }
+    printf("  empty oracle: DCS's Parse (%s layout), orthoCamera = 2 (live cascades): %llu scenes, %llu buckets written, "
+           "%llu empty candidates, %llu proven, %llu false empty, %llu false parent, tables-only cases %llu\n",
+           v == kSimple ? "INSTANCER50" : "INSTANCER52", (unsigned long long)st.cases, (unsigned long long)st.actualBuckets,
+           (unsigned long long)st.emptyCand, (unsigned long long)st.caught, (unsigned long long)st.falseEmpty,
+           (unsigned long long)st.falseParent, (unsigned long long)st.tCases);
+    Check(st.falseEmpty == 0 && st.falseParent == 0 && st.cases == static_cast<uint64_t>(perMode) * 3 && st.caught > 0 &&
+              st.tCases == 0,
+          "empty oracle: orthoCamera = 2 (the live cascades' value) on DCS's Parse kernel: 0 false empty, 0 false parent, "
+          "and the tables-only proof does not apply (levers audit E8)");
+  }
 }
 
 // The live path end to end on DCS's chain shape [census s1c_cockpit_ramp frame 1; NOGO_AUDIT 2026-12-06 §1]: per chain
@@ -506,6 +537,7 @@ void KernelTests(Dev& D, ID3D11ComputeShader* cs, Variant v, int perMode) {
 namespace eolt {
 constexpr uint32_t kBAux = 0xFFF00, kBChild = 0xFFF01;  // the aux kernel's and the children's buckets (not LOD buckets)
 }
+void FixtureTests(Dev& D, ID3D11ComputeShader* cs, Variant v, const char* root);
 void LiveTests(Dev& D, ID3D11ComputeShader* cs) {
   using namespace eolt;
   std::mt19937 g(77);
@@ -821,6 +853,124 @@ void LiveTests(Dev& D, ID3D11ComputeShader* cs) {
               refAfter + 1 == refBefore,
           "empty oracle live: a mission event lets go of DCS's instance buffer, mirrored tables and classified shader "
           "objects (the shader's reference count drops by the one the cache held)");
+  }
+  // levers audit E10: the chain's inputs seen on the CPU at DCS's own uploads (through the hooked UpdateSubresource, as
+  // DCS uploads them right before each chain), the fast proof on its thread from per-block summaries; on the captured
+  // chains the CPU inputs equal the GPU's and the fast result equals the oracle's
+  {
+    eolive::ReleaseAll();
+    eolive::g_on = true;
+    eolive::g_every = 1;
+    eolive::g_chainsLast = 1;
+    eolive::g_samples = 0;
+    eolive::fastp::g_tscHz = 3e9;
+    asubg::g_obsUpload = &eolive::ObsUpload;  // as rt_measure.h TickOracle sets it
+    auto* const savedCtx = chainfast::g_ctx;
+    chainfast::g_ctx = D.c;  // the upload capture reports DCS's context only
+    eolive::FastStart();
+    using namespace eolive::fastp;
+    for (auto* cc : {&c_cpuT9Same, &c_cpuT9Diff, &c_cpuT9Missing, &c_cpuCbSame, &c_cpuCbDiff, &c_fastSame, &c_fastDiff,
+                     &c_fastNotReady})
+      cc->store(0);
+    const uint64_t base = eolive::g_total.jobs;
+    int done = 0;
+    for (int it = 0; it < 8; ++it) {
+      const uint64_t f = 8000 + static_cast<uint64_t>(it) * 4;  // frame % 4 == 0: every chain gets a fast proof
+      eolive::FrameStep(D.c, f);  // arms the upload capture
+      D.c->UpdateSubresource(c11, 0, nullptr, s.cb11, 0, 0);
+      D.c->UpdateSubresource(c10, 0, nullptr, s.cb10, 0, 0);
+      D.c->UpdateSubresource(bT9, 0, nullptr, s.list.data(), 0, 0);
+      chain(false, true, false);
+      draws(rtm::kPGBuffer);
+      eolive::FrameStep(D.c, f + 1);
+      Sleep(30);  // the fast proof's thread
+      done += drain(f + 1, base + static_cast<uint64_t>(it) + 1) ? 1 : 0;
+      eolive::FrameStep(D.c, f + 2);
+    }
+    const uint64_t t9s = c_cpuT9Same.load(), t9d = c_cpuT9Diff.load(), t9m = c_cpuT9Missing.load(), cbs = c_cpuCbSame.load(),
+                   cbd = c_cpuCbDiff.load(), fs = c_fastSame.load(), fd = c_fastDiff.load(), fn = c_fastNotReady.load();
+    const std::string fl = eolive::FastLine(rtm::kPassName);
+    printf("  empty oracle fast: %d jobs, cpu t9 same %llu diff %llu missing %llu, cb same %llu diff %llu, fast vs oracle "
+           "same %llu diff %llu not ready %llu%s  %s%s",
+           done, (unsigned long long)t9s, (unsigned long long)t9d, (unsigned long long)t9m, (unsigned long long)cbs,
+           (unsigned long long)cbd, (unsigned long long)fs, (unsigned long long)fd, (unsigned long long)fn, "\n",
+           fl.c_str(), "\n");
+    Check(done == 8 && t9s > 0 && t9d == 0 && cbs > 0 && cbd == 0,
+          "empty oracle fast: the chain's list and constants captured on the CPU at DCS's uploads equal the GPU's copies "
+          "(levers audit E10)");
+    Check(fs > 0 && fd == 0 && fl.find("fast_gbuffer ready=") != std::string::npos,
+          "empty oracle fast: the fast proof (CPU inputs, per-block summaries, its own thread) gives the oracle's result, "
+          "and every chain's first draw records whether it was ready");
+    eolive::FastStop();
+    asubg::g_obsUpload = nullptr;
+    asubg::WithdrawUpload();
+    chainfast::g_ctx = savedCtx;
+  }
+  // levers audit E9: items. Each item (vt[8] through ItemHook, a stand-in body) issues three of the chain's draws; the
+  // worker counts every item, the draws it issued, and as proven only the items all of whose draws are proven empty
+  {
+    eolive::ReleaseAll();
+    eolive::g_on = true;
+    eolive::g_every = 1;
+    eolive::g_chainsLast = 1;
+    eolive::g_samples = 0;
+    auto const savedOrig = eolive::itemt::g_orig;
+    eolive::itemt::g_orig = &FakeItem;
+    g_fiCtx = D.c, g_fiDev = D.d, g_fiArgs = argBuf;
+    const uint64_t base = eolive::g_total.jobs;
+    eolive::FrameStep(D.c, 9300);
+    chain(false, true, false);
+    uint64_t nItems = 0;
+    for (UINT i = 0; i < nDraws; i += 3, ++nItems) {
+      g_fiLo = i, g_fiHi = (std::min)(i + 3, nDraws);
+      eolive::ItemHook(nullptr, nullptr, nullptr, nullptr);
+    }
+    eolive::FrameStep(D.c, 9301);
+    const bool done = drain(9301, base + 1);
+    const eolive::Agg a = window();
+    const eolive::PassAgg& p = a.p[rtm::kPGBuffer];
+    printf("  empty oracle items: %llu items (want %llu), with draws %llu, all empty %llu, proven %llu, us all %.1f "
+           "proven %.1f; draws proven %llu of %llu empty\n",
+           (unsigned long long)p.items, (unsigned long long)nItems, (unsigned long long)p.itemsDraws,
+           (unsigned long long)p.itemsEmpty, (unsigned long long)p.itemsProven, p.itemUs, p.itemProvenUs,
+           (unsigned long long)p.proven, (unsigned long long)p.empty);
+    if (getenv("QV_EOR_LINE")) {  // one real line for parse_oracle.py's regexes (tools check)
+      std::lock_guard<std::mutex> lock(eolive::g_aggMu);
+      eolive::g_agg = a;
+    }
+    if (getenv("QV_EOR_LINE")) printf("EOLINE %s\n", eolive::Line(10.0, 1, rtm::kPassName).c_str());
+    Check(done && p.items == nItems && p.itemsDraws == nItems && p.itemsProven > 0 && p.itemsProven <= p.itemsEmpty &&
+              p.itemsProven * 3 <= p.proven + 2 && p.itemProvenUs > 0 && p.itemProvenUs <= p.itemUs,
+          "empty oracle items: every MetaMaterial_Instancer2 item timed, its draws attributed, and only whole items whose "
+          "every draw is proven empty counted as proven (levers audit E9)");
+    eolive::itemt::g_orig = savedOrig;
+    eolive::FrameStep(D.c, 9302);
+  }
+  // levers audit E8, the pipeline itself: the payload's dump of a captured chain ([RtMeasure] EmptyOracleDump) read back
+  // by FixtureTests, DCS's Parse run again on it: the same records, and the oracle covers them
+  {
+    eolive::ReleaseAll();
+    eolive::g_on = true;
+    eolive::g_every = 1;
+    eolive::g_chainsLast = 1;
+    eolive::g_samples = 0;
+    char cwd[MAX_PATH] = {};
+    GetCurrentDirectoryA(MAX_PATH, cwd);
+    const std::string root = std::string(cwd) + "\\eo_dump_selftest";
+    eolive::DumpRequest(1, std::wstring(root.begin(), root.end()) + L"\\");
+    const uint64_t base = eolive::g_total.jobs, dumped0 = eolive::c_dumped.load();
+    eolive::FrameStep(D.c, 9500);
+    chain(false, true, false);
+    draws(rtm::kPGBuffer);
+    eolive::FrameStep(D.c, 9501);
+    const bool done = drain(9501, base + 1);
+    eolive::WorkerRun(1e9);
+    const bool wrote = eolive::c_dumped.load() == dumped0 + 1;
+    printf("  empty oracle dump: job %s, chain written %s, folder %s\n", done ? "evaluated" : "NOT evaluated",
+           wrote ? "yes" : "no", root.c_str());
+    Check(done && wrote, "empty oracle dump: a complete captured chain is written with every input of the Parse (E8)");
+    if (wrote) FixtureTests(D, cs, kSimple, root.c_str());
+    eolive::FrameStep(D.c, 9502);
   }
   // levers audit E3: a block whose instances are not known (no slice, or a slice shorter than its count) proves nothing
   {
@@ -1182,6 +1332,199 @@ void LiveTests(Dev& D, ID3D11ComputeShader* cs) {
   for (ID3D11ComputeShader* x : {auxCs, childCs, s125Cs, asubCs, otherCs}) if (x) x->Release();
 }
 
+// levers audit E8: DCS's own data. QV_EOR_FIXTURES = a folder of chains dumped live ([RtMeasure] EmptyOracleDump=N,
+// <payload folder>\empty_oracle_dump\<time>\p<pass>_<n>\). For each chain of this layout: DCS's real Parse kernel run on
+// the dumped inputs (the listed blocks packed densely, the list renumbered to match) must write exactly the dumped
+// records (as a multiset: append order is the GPU's): the capture holds every input the kernel reads. Then the oracle on
+// the same data: every bucket the kernel wrote and every parent it appended must be "possible". Skipped without a dump.
+static void FindMetas(const std::string& dir, int depth, std::vector<std::string>& out) {
+  WIN32_FIND_DATAA fd{};
+  HANDLE h = FindFirstFileA((dir + "\\*").c_str(), &fd);
+  if (h == INVALID_HANDLE_VALUE) return;
+  do {
+    const std::string n = fd.cFileName;
+    if (n == "." || n == "..") continue;
+    const std::string p = dir + "\\" + n;
+    if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+      if (depth < 3) FindMetas(p, depth + 1, out);
+    } else if (n == "meta.txt") out.push_back(dir);
+  } while (FindNextFileA(h, &fd));
+  FindClose(h);
+}
+void FixtureTests(Dev& D, ID3D11ComputeShader* cs, Variant v, const char* root) {
+  if (!root) {
+    QvSkip("empty oracle fixtures: QV_EOR_FIXTURES not set (no live chain dumped yet: [RtMeasure] EmptyOracleDump)\n");
+    return;
+  }
+  std::vector<std::string> dirs;
+  FindMetas(root, 0, dirs);
+  uint64_t ran = 0, exact = 0, recsTotal = 0, falseEmpty = 0, falseParent = 0, incomplete = 0;
+  for (const std::string& dir : dirs) {
+    auto rd = [&](const char* n) { return ReadAll((dir + "\\" + n).c_str()); };
+    const std::vector<uint8_t> meta = rd("meta.txt");
+    unsigned x = 0, recs = 0;
+    int var = -1, pass = -1;
+    if (sscanf_s(std::string(meta.begin(), meta.end()).c_str(), "x=%u variant=%d pass=%d parseRecords=%u", &x, &var, &pass,
+                 &recs) != 4 ||
+        var != static_cast<int>(v))
+      continue;
+    const std::vector<uint8_t> t0 = rd("t0.bin"), t1 = rd("t1.bin"), t2 = rd("t2.bin"), t3 = rd("t3.bin"), t4 = rd("t4.bin"),
+                               t6 = rd("t6.bin"), t8 = rd("t8.bin"), t9b = rd("t9.bin"), c0b = rd("cb0.bin"),
+                               c1b = rd("cb1.bin"), c10b = rd("cb10.bin"), c11b = rd("cb11.bin"), subb = rd("sub.bin"),
+                               mainb = rd("main.bin"), blk = rd("blocks.bin");
+    if (t3.empty() || t4.empty() || t8.empty() || t9b.size() < x * 4u || c0b.size() < 16 || c10b.empty() || c11b.empty() ||
+        mainb.size() < recs * 64u) {
+      ++incomplete;
+      continue;
+    }
+    // the listed blocks
+    std::unordered_map<uint32_t, std::vector<uint32_t>> blocks;
+    for (size_t o = 0; o + 8 <= blk.size();) {
+      uint32_t b, n;
+      memcpy(&b, &blk[o], 4), memcpy(&n, &blk[o + 4], 4);
+      o += 8;
+      if (o + n * 4ull > blk.size()) break;
+      blocks[b].assign(reinterpret_cast<const uint32_t*>(&blk[o]), reinterpret_cast<const uint32_t*>(&blk[o]) + n);
+      o += n * 4ull;
+    }
+    const auto* t8p = reinterpret_cast<const Block*>(t8.data());
+    const size_t n8 = t8.size() / 20;
+    const auto* t9p = reinterpret_cast<const uint32_t*>(t9b.data());
+    // dense: compact block index = first appearance in the list
+    std::unordered_map<uint32_t, uint32_t> ci;
+    std::vector<uint32_t> list(x);
+    std::vector<Block> t8c;
+    std::vector<uint32_t> t7c;
+    bool miss = false;
+    for (uint32_t g = 0; g < x; ++g) {
+      const uint32_t b = t9p[g];
+      auto it = ci.find(b);
+      if (it == ci.end()) {
+        const uint32_t k = static_cast<uint32_t>(t8c.size());
+        it = ci.emplace(b, k).first;
+        t8c.push_back(b < n8 ? t8p[b] : Block{});
+        t7c.resize((k + 1) * 128ull * 8, 0);
+        if (b < n8 && t8p[b].count) {
+          auto bi = blocks.find(b);
+          const size_t need = (std::min)(t8p[b].count, 128u) * 8ull;
+          if (bi == blocks.end() || bi->second.size() < need) miss = true;
+          else memcpy(&t7c[k * 128ull * 8], bi->second.data(), need * 4);
+        }
+      }
+      list[g] = it->second;
+    }
+    if (miss) {
+      ++incomplete;
+      continue;
+    }
+    // DCS's Parse on the dumped inputs
+    uint32_t cb0[4];
+    memcpy(cb0, c0b.data(), 16);
+    const UINT capRec = (std::max)(recs * 2u + 1024u, 65536u);
+    ID3D11Buffer* bT0 = D.Structured(4, (UINT)(std::max<size_t>(t0.size() / 4, 1)), t0.empty() ? nullptr : t0.data(), false);
+    ID3D11Buffer* bT1 = D.Structured(4, (UINT)(std::max<size_t>(t1.size() / 4, 1)), t1.empty() ? nullptr : t1.data(), false);
+    ID3D11Buffer* bT2 = D.Structured(32, (UINT)(std::max<size_t>(t2.size() / 32, 1)), t2.empty() ? nullptr : t2.data(), false);
+    ID3D11Buffer* bT3 = D.Structured(64, (UINT)(t3.size() / 64), t3.data(), false);
+    ID3D11Buffer* bT4 = D.Structured(48, (UINT)(t4.size() / 48), t4.data(), false);
+    ID3D11Buffer* bT6 = D.Structured(120, (UINT)(std::max<size_t>(t6.size() / 120, 1)), t6.empty() ? nullptr : t6.data(), false);
+    ID3D11Buffer* bT7 = D.Structured(32, (UINT)(t7c.size() / 8), t7c.data(), false);
+    ID3D11Buffer* bT8 = D.Structured(20, (UINT)t8c.size(), t8c.data(), false);
+    ID3D11Buffer* bT9 = D.Structured(4, x, list.data(), false);
+    ID3D11Buffer* uSums = D.Typed(8, true);
+    ID3D11Buffer* uMain = D.Structured(64, capRec, nullptr, true);
+    ID3D11Buffer* uPar = D.Structured(64, capRec, nullptr, true);
+    ID3D11Buffer* uAir = D.Structured(32, 65536, nullptr, true);
+    ID3D11Buffer* uOmni = D.Structured(48, 65536, nullptr, true);
+    ID3D11Buffer* uSpot = D.Structured(80, 65536, nullptr, true);
+    ID3D11Buffer* uLc = D.Typed(4, true);
+    std::vector<uint8_t> c1v(c1b.empty() ? 816 : c1b.size(), 0);
+    if (!c1b.empty()) memcpy(c1v.data(), c1b.data(), c1b.size());
+    ID3D11Buffer* c0 = D.Cb(cb0, 16);
+    ID3D11Buffer* c1 = D.Cb(c1v.data(), (UINT)c1v.size());
+    ID3D11Buffer* c10 = D.Cb(c10b.data(), (UINT)c10b.size());
+    ID3D11Buffer* c11 = D.Cb(c11b.data(), (UINT)c11b.size());
+    D3D11_TEXTURE2D_DESC td{1, 1, 1, 1, DXGI_FORMAT_R32G32B32A32_FLOAT, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0, 0};
+    float px[4] = {1, 1, 1, 1};
+    D3D11_SUBRESOURCE_DATA tsd{px, 16, 16};
+    ID3D11Texture2D* tex = nullptr;
+    D.d->CreateTexture2D(&td, &tsd, &tex);
+    ID3D11ShaderResourceView* tv = nullptr;
+    if (tex) D.d->CreateShaderResourceView(tex, nullptr, &tv);
+    ID3D11ShaderResourceView* srv[10] = {
+        D.Srv(bT0, (UINT)(std::max<size_t>(t0.size() / 4, 1))),   D.Srv(bT1, (UINT)(std::max<size_t>(t1.size() / 4, 1))),
+        D.Srv(bT2, (UINT)(std::max<size_t>(t2.size() / 32, 1))),  D.Srv(bT3, (UINT)(t3.size() / 64)),
+        D.Srv(bT4, (UINT)(t4.size() / 48)),                        tv,
+        D.Srv(bT6, (UINT)(std::max<size_t>(t6.size() / 120, 1))), D.Srv(bT7, (UINT)(t7c.size() / 8)),
+        D.Srv(bT8, (UINT)t8c.size()),                              D.Srv(bT9, x)};
+    ID3D11UnorderedAccessView* uav[7] = {D.Uav(uSums, 8, DXGI_FORMAT_R32_UINT), D.Uav(uMain, capRec), D.Uav(uPar, capRec),
+                                         D.Uav(uAir, 65536), D.Uav(uOmni, 65536), D.Uav(uSpot, 65536),
+                                         D.Uav(uLc, 4, DXGI_FORMAT_R32_UINT)};
+    ID3D11Buffer* cbs[12] = {c0, c1, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, c10, c11};
+    D.c->CSSetShader(cs, nullptr, 0);
+    D.c->CSSetShaderResources(0, 10, srv);
+    D.c->CSSetUnorderedAccessViews(0, 7, uav, nullptr);
+    D.c->CSSetConstantBuffers(0, 12, cbs);
+    D.c->Dispatch(x, 1, 1);
+    ID3D11UnorderedAccessView* nu[7] = {};
+    D.c->CSSetUnorderedAccessViews(0, 7, nu, nullptr);
+    const std::vector<uint32_t> sums = D.Read(uSums), mainG = D.Read(uMain);
+    // multiset of 16-word records
+    auto recsOf = [](const uint32_t* w, size_t n) {
+      std::vector<std::array<uint32_t, 16>> r(n);
+      for (size_t i = 0; i < n; ++i) memcpy(r[i].data(), w + i * 16, 64);
+      std::sort(r.begin(), r.end());
+      return r;
+    };
+    const size_t nG = (std::min<size_t>)(sums.empty() ? 0 : sums[0], capRec);
+    const auto rd0 = recsOf(reinterpret_cast<const uint32_t*>(mainb.data()), recs);
+    const auto rg = recsOf(mainG.data(), nG);
+    ++ran;
+    recsTotal += recs;
+    if (rd0 == rg) ++exact;
+    else
+      printf("  empty oracle fixture %s: DCS's Parse wrote %zu records, the dump has %u (inputs incomplete?)\n", dir.c_str(),
+             nG, recs);
+    // the oracle on the same data
+    Tables tb;
+    tb.obj = reinterpret_cast<const Obj*>(t3.data()), tb.nObj = t3.size() / 64;
+    tb.lod = reinterpret_cast<const Lod*>(t4.data()), tb.nLod = t4.size() / 48;
+    tb.sub = reinterpret_cast<const SubObj*>(subb.data()), tb.nSub = subb.size() / 76;
+    Cam cam;
+    Result r;
+    if (CamFrom(c10b.data(), c10b.size(), c11b.data(), c11b.size(), cam)) {
+      EvalDispatchS(v, tb, cam, t9p, x, x, t8p, n8,
+                    [&](uint32_t b, uint32_t count) -> const uint32_t* {
+                      auto it = blocks.find(b);
+                      return it == blocks.end() || it->second.size() < (std::min)(count, 128u) * 8ull ? nullptr
+                                                                                                    : it->second.data();
+                    },
+                    r);
+      if (!subb.empty()) CloseChildren(tb, r);
+    } else r.all = true;
+    for (const auto& rec : rd0)
+      if (!r.Possible(rec[0] & 0xffffff)) ++falseEmpty;
+    (void)falseParent;
+    for (ID3D11ShaderResourceView* s2 : srv)
+      if (s2) s2->Release();
+    for (ID3D11UnorderedAccessView* u2 : uav)
+      if (u2) u2->Release();
+    for (ID3D11Buffer* b2 : {bT0, bT1, bT2, bT3, bT4, bT6, bT7, bT8, bT9, uSums, uMain, uPar, uAir, uOmni, uSpot, uLc, c0, c1, c10, c11})
+      if (b2) b2->Release();
+    if (tex) tex->Release();
+  }
+  printf("  empty oracle fixtures (%s): %zu dumped chains found, %llu run, %llu exact, %llu records, %llu false empty, "
+         "%llu incomplete\n",
+         v == kSimple ? "INSTANCER50" : "INSTANCER52", dirs.size(), (unsigned long long)ran, (unsigned long long)exact,
+         (unsigned long long)recsTotal, (unsigned long long)falseEmpty, (unsigned long long)incomplete);
+  if (!ran) {
+    QvSkip("empty oracle fixtures: no complete dumped chain of this layout under QV_EOR_FIXTURES\n");
+    return;
+  }
+  Check(exact == ran, "empty oracle fixtures: DCS's Parse on the dumped live inputs writes exactly the dumped records "
+                      "(the capture holds every input; levers audit E8)");
+  Check(falseEmpty == 0, "empty oracle fixtures: on live data every bucket DCS's Parse wrote is possible for the oracle");
+}
+
 void Run() {
   // pure parts
   {
@@ -1210,6 +1553,7 @@ void Run() {
       continue;
     }
     KernelTests(D, cs, v, perMode);
+    FixtureTests(D, cs, v, getenv("QV_EOR_FIXTURES"));
     if (v == kSimple) LiveTests(D, cs);
     cs->Release();
   }

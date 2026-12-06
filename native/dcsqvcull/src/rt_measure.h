@@ -711,6 +711,7 @@ void Shutdown() {
 struct Keys {
   bool lightDiag = false, emptyIndirect = false, terrainRt = false, quadtreeWalk = false, emptyOracle = false;
   int emptyOracleEvery = 30, emptyEvery = 8, quadtreeEvery = 30, logSec = 10, block = 0;
+  int emptyOracleDump = 0;  // [RtMeasure] EmptyOracleDump (levers audit E8)
 };
 
 void TickQuadtree(const Keys& k, bool due, double sec, uint64_t frames) {
@@ -786,13 +787,28 @@ void TickOracle(const Keys& k, bool due, double sec, int block) {
     sfast::g_obsLive = true;
     asubg::g_obsWants = &eolive::ObsWants;
     asubg::g_obsSetter = &eolive::ObsSetter;
+    asubg::g_obsUpload = &eolive::ObsUpload;
+    eolive::FastStart();
+    eolive::ItemsInstall();  // E9: per-item cost (once; logged)
   } else if (sfast::g_obsLive.load()) {
+    asubg::g_obsUpload = nullptr;
+    eolive::g_upWithdrawReq = true;  // the render thread takes the upload capture out at its next FrameStep
+    eolive::FastStop();
+    eolive::ItemsUninstall();
     asubg::WithdrawTp();
     sfast::g_obsLive = false;
     sfast::g_obsDispatch = nullptr;
     sfast::g_obsOnSet = nullptr;
     asubg::g_obsWants = nullptr;
     asubg::g_obsSetter = nullptr;
+  }
+  eolive::fastp::g_tscHz = g_tscHz;
+  {  // E8: a new EmptyOracleDump value (re)starts the dump into <payload folder>\empty_oracle_dump\<time>
+    static int lastDump = 0;
+    if (k.emptyOracleDump != lastDump) {
+      lastDump = k.emptyOracleDump;
+      if (lastDump > 0) eolive::DumpRequest(lastDump, g_dir + L"empty_oracle_dump\\");
+    }
   }
   eolive::g_every = (std::max)(1, k.emptyOracleEvery);
   eolive::g_on = on;
@@ -898,6 +914,9 @@ void Shutdown() {
   sfast::g_obsOnSet = nullptr;
   asubg::g_obsWants = nullptr;
   asubg::g_obsSetter = nullptr;
+  asubg::g_obsUpload = nullptr;
+  eolive::FastStop();
+  eolive::ItemsUninstall();
   terrcount::g_liveOn = false;
 }
 
