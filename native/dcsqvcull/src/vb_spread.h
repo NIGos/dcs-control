@@ -205,10 +205,12 @@ constexpr uint32_t kPassMask = 7u;
 inline bool IsFlatShadowLabel(const char* label) { return label && strstr(label, "SimpleFlatShadowPass") != nullptr; }
 // Whether a matched billboard draw may use the spread copy in a pass of this kind (pure; the tests' reference). The copy
 // of a non-IMMUTABLE VB is refreshed only at its first spread draw of the frame (GetCopy), so a pass that may run after
-// DCS updated that VB in the same frame would draw stale vertices. The flat shadow pass therefore spreads IMMUTABLE VBs
-// only and leaves any other VB on DCS's own binding (REVIEW_R7 #4); the G-buffer and cascade passes keep the old rule.
+// DCS updated that VB in the same frame would draw stale vertices (the 4 G-buffer executions and the cascades of a
+// frame too, REVIEW_R8 #1). Every pass therefore spreads IMMUTABLE VBs only and leaves any other VB on DCS's own binding
+// (REVIEW_R7 #4 for the flat pass, R8 #1 for all; every billboard VB seen in the December flights is IMMUTABLE).
 inline bool FlatSpreadAllowed(int passKind, D3D11_USAGE usage) {
-  return passKind != kPairFlat || usage == D3D11_USAGE_IMMUTABLE;
+  (void)passKind;
+  return usage == D3D11_USAGE_IMMUTABLE;
 }
 // Which pair kind a top-level pass gets and the stride its billboard draws use there (pure; the tests' reference).
 // plodKind: periph_lod's kind of the pass; flat: its label names the flat shadow pass. A pass is selected by the spread
@@ -835,17 +837,17 @@ bool DrawPre(Ctx* c, ID3D11Device* d) {
   // packing first (bb_pack.h): its VB is laid out at the spread stride. restore is set before it is asked, so that a
   // fault inside it still puts DCS's slot-0 binding back (DrawAbort / Post).
   g_rt.restore = g_rt.packK > 0;
-  if (g_rt.packK > 0 && g_rt.stride > 0 &&
+  if (g_rt.packK > 0 && g_rt.stride > 0 && vbUsage == D3D11_USAGE_IMMUTABLE &&  // R8 #1: packed copies come from the VB too
       bbpk::DrawPre(c, d, g_rt.packK, static_cast<UINT>(g_rt.stride), g_rt.frame, vb, ia.vbStride, ia.vbOff, ib, ia.ibFmt,
                     ia.ibOff, g_rt.dcsArgs, g_rt.dcsArgsOff, &g_rt.argsOverride, &g_rt.argsOffset)) {
     // packed: DCS's slot-0 binding back in Post (bb_pack.h's DrawPost puts VS and IB back first)
   } else if (g_rt.stride > 0 && !FlatSpreadAllowed(g_rt.passKind, vbUsage)) {
-    // flat pass, a VB DCS may update within the frame: DCS's own binding, no copy made or refreshed (REVIEW_R7 #4)
+    // a VB DCS may update within the frame: DCS's own binding, no copy made or refreshed (REVIEW_R7 #4, R8 #1)
     g_rt.restore = false;
-    c_flatStock.fetch_add(1, std::memory_order_relaxed);
+    if (g_rt.passKind == kPairFlat) c_flatStock.fetch_add(1, std::memory_order_relaxed);
     if (!g_flatMutableLogged) {
       g_flatMutableLogged = true;
-      Note("vb spread: flat shadow pass: billboard VB %p has usage %d (not IMMUTABLE): left on DCS's own binding in that pass (logged once)",
+      Note("vb spread: billboard VB %p has usage %d (not IMMUTABLE): left on DCS's own binding (logged once)",
            static_cast<void*>(vb), static_cast<int>(vbUsage));
     }
   } else if (g_rt.stride > 0) {

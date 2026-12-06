@@ -37,11 +37,11 @@ void IdentifyTests() {
   Check(Identify(with([](DrawIa& d) { d.topo = D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP; })) == kTopology,
         "vbsp: a strip: no match");
   Check(strcmp(MatchName(kVbSize), "vertex buffer size") == 0, "vbsp: match names");
-  // REVIEW_R7 #4: the flat shadow pass spreads IMMUTABLE VBs only; the G-buffer and cascade passes keep the old rule
+  // REVIEW_R7 #4 / R8 #1: every pass spreads IMMUTABLE VBs only
   Check(FlatSpreadAllowed(kPairFlat, D3D11_USAGE_IMMUTABLE) && !FlatSpreadAllowed(kPairFlat, D3D11_USAGE_DEFAULT) &&
-            !FlatSpreadAllowed(kPairFlat, D3D11_USAGE_DYNAMIC) && FlatSpreadAllowed(kPairGBuffer, D3D11_USAGE_DEFAULT) &&
-            FlatSpreadAllowed(kPairCascade, D3D11_USAGE_DYNAMIC) && FlatSpreadAllowed(kPairGBuffer, D3D11_USAGE_IMMUTABLE),
-        "vbsp: FlatSpreadAllowed: flat pass IMMUTABLE only, other passes any usage");
+            !FlatSpreadAllowed(kPairFlat, D3D11_USAGE_DYNAMIC) && !FlatSpreadAllowed(kPairGBuffer, D3D11_USAGE_DEFAULT) &&
+            !FlatSpreadAllowed(kPairCascade, D3D11_USAGE_DYNAMIC) && FlatSpreadAllowed(kPairGBuffer, D3D11_USAGE_IMMUTABLE),
+        "vbsp: FlatSpreadAllowed: IMMUTABLE only in every pass");
 }
 
 void KeyAndLayoutTests() {
@@ -358,7 +358,7 @@ void WarpPathTests() {
     }
   }
 
-  // a non-immutable source (DEFAULT, changed between frames by UpdateSubresource): copied again each frame
+  // a non-immutable source (DEFAULT, changed between frames by UpdateSubresource): left on DCS's binding (R8 #1)
   {
     g_stride = 256;
     g_resetReq = true;
@@ -371,8 +371,8 @@ void WarpPathTests() {
     const std::vector<uint8_t> b = Frame(r, pass, 4001, r.vbDyn, &back);
     g_stride = 0;
     const std::vector<uint8_t> bStock = Frame(r, pass, 4002, r.vbDyn, &back);
-    Check(a == stock && b == bStock && b != a && c_recopies.load() == rc0 + 1,
-          "vbsp: a DEFAULT source changed between frames: copied again at its next frame, the image follows DCS's bytes");
+    Check(a == stock && b == bStock && b != a && c_recopies.load() == rc0,
+          "vbsp: a DEFAULT source changed between frames: never spread (DCS's binding), the image follows DCS's bytes");
     r.w.c->UpdateSubresource(r.vbDyn, 0, nullptr, r.data, 0, 0);
   }
 
@@ -552,12 +552,13 @@ void WarpPathTests() {
       for (int v = 0; v < 10; ++v) changed[v * 72 + 13] ^= 0x5a;  // a byte of TEXCOORD1 in every vertex
       r.w.c->UpdateSubresource(r.vbDyn, 0, nullptr, changed, 0, 0);  // DCS updates the VB within the frame
       const std::vector<uint8_t> flatNew = Frame(r, fp, 7600, r.vbDyn, &b2);  // the flat pass of the same frame
-      const bool spreadGb = c_drawsSpread.load() == sp0 + 1 && c_copies.load() == cp0 + 1 && c_recopies.load() == rc0;
+      // R8 #1: the G-buffer pass leaves a non-IMMUTABLE VB on DCS's binding too (no copy made)
+      const bool spreadGb = c_drawsSpread.load() == sp0 && c_copies.load() == cp0 && c_recopies.load() == rc0;
       const bool flatStock = c_flatStock.load() == fst0 + 1 && c_flatSpread.load() == fsp0;
       g_stride = 0;
       const std::vector<uint8_t> stockNew = Frame(r, fp, 7601, r.vbDyn, &b3);  // DCS's picture of the new bytes
       Check(spreadGb && flatStock && b1 && b2 && b3,
-            "vbsp: flat pass, DEFAULT VB: left on DCS's binding (flat stock +1, no flat spread), the G-buffer pass still spread");
+            "vbsp: DEFAULT VB: left on DCS's binding in the flat pass (flat stock +1) and in the G-buffer pass (no copy)");
       Check(flatNew == stockNew && flatNew != gbOld,
             "vbsp: flat pass, DEFAULT VB updated after the G-buffer pass of the same frame: the image follows DCS's new bytes");
       // the IMMUTABLE billboard VB is still spread in the flat pass at the default mask 5
