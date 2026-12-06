@@ -485,7 +485,17 @@ std::atomic<int> g_inHook{0};
 std::atomic<uint64_t>* g_frameSrc = nullptr;
 uint64_t g_frame = ~0ull;
 int g_viewCount[32] = {};
-std::unordered_map<uint64_t, int> g_idCount;  // per frame: calls seen per (shading, targets, viewport) identity
+std::unordered_map<uint64_t, int> g_idCount;
+// Sentinel (audit T8): every g_sentPeriod frames one item, in rotation over the calls of the frame and their items,
+// is drawn by DCS with a fresh probe and compared with its record (latch on a difference). Verify needs not be on.
+int g_sentPeriod = 2;
+int g_callsThis = 0, g_callsLast = 0;
+std::unordered_map<int, int> g_itemsLast;  // call identity -> item calls it had last frame
+thread_local int t_sentOrd = -1;
+struct SentCounters {
+  uint64_t runs = 0, same = 0, diff = 0, unusable = 0;
+};
+SentCounters g_sent;  // per frame: calls seen per (shading, targets, viewport) identity
 // Probe cap (audit R2): at most kProbeCap probes per frame; the rest stay stock and are probed in later frames.
 int g_probeCap = 32;  // tests lower it
 int g_frameProbes = 0;
@@ -551,6 +561,25 @@ inline bool GetCbs(ID3D11DeviceContext1* c1, CbNow now[2]) {
 thread_local CbNow t_preCb[2];
 thread_local bool t_preCbOk = false;
 thread_local uint32_t t_itemCbMask[2] = {};
+// The same for shader resources and samplers (audit T1: SRVs / samplers bound by the pass were replayed from the
+// probe): slots the Apply changed are the item's; the others must still be bound as at the probe at every flush.
+constexpr UINT kViewSnap = 32;  // SRV slots compared (DCS's terrain shaders bind far fewer)
+struct ViewNow {
+  ID3D11ShaderResourceView* srv[kViewSnap] = {};
+  ID3D11SamplerState* samp[defrec::kSampSlots] = {};
+  void Get(ID3D11DeviceContext* c, int st) {
+    if (st)
+      c->PSGetShaderResources(0, kViewSnap, srv), c->PSGetSamplers(0, defrec::kSampSlots, samp);
+    else
+      c->VSGetShaderResources(0, kViewSnap, srv), c->VSGetSamplers(0, defrec::kSampSlots, samp);
+  }
+  void Release() {
+    for (auto*& x : srv) defrec::SafeRelease(x);
+    for (auto*& x : samp) defrec::SafeRelease(x);
+  }
+};
+thread_local ViewNow t_preViews[2];
+thread_local uint32_t t_itemSrvMask[2] = {}, t_itemSampMask[2] = {};
 
 inline bool OnRt() {
   return g_on.load(std::memory_order_relaxed) && GetCurrentThreadId() == g_rt.load(std::memory_order_relaxed);
@@ -584,6 +613,7 @@ void NewFrame(uint64_t f) {
     g_frameWork = 0;
   }
   g_idCount.clear();
+  g_callsLast = g_callsThis, g_callsThis = 0;
   ExpireAndClear(f);
   if (g_frame != ~0ull) {
     g_c.frames++;
@@ -658,6 +688,17 @@ void __fastcall TerrHook(void* self, int shading, void* ctx, uint32_t flags) {
     id.U(static_cast<uint64_t>(occ));
     t_view = static_cast<int>(id.v & 0x7fffffff);
   }
+  const int sSent = t_sentOrd;
+  {
+    const int idx = g_callsThis++;
+    t_sentOrd = -1;
+    if (g_sentPeriod > 0 && g_callsLast > 0 && g_frame % static_cast<uint64_t>(g_sentPeriod) == 0) {
+      const uint64_t turn = g_frame / static_cast<uint64_t>(g_sentPeriod);
+      auto n = g_itemsLast.find(t_view);
+      if (idx == static_cast<int>(turn % g_callsLast) && n != g_itemsLast.end() && n->second > 0)
+        t_sentOrd = static_cast<int>((turn / g_callsLast) % static_cast<uint64_t>(n->second));
+    }
+  }
   t_list = ReadList(static_cast<uint8_t*>(self), g_listBuf) ? &g_listBuf : nullptr;
   t_listPos = 0;
   t_depth = sDepth + 1;
@@ -672,7 +713,9 @@ void __fastcall TerrHook(void* self, int shading, void* ctx, uint32_t flags) {
   } else {
     t_callSeqClear();
   }
+  if (t_ord > 0) g_itemsLast[t_view] = t_ord;
   t_depth = sDepth, t_shading = sSh, t_view = sView, t_list = sList, t_listPos = sPos, t_ord = sOrd, t_viewOrd = sVo;
+  t_sentOrd = sSent;
   g_inHook.fetch_sub(1);
 }
 
@@ -729,6 +772,7 @@ void EndProbe(void* mat, void* item, uint64_t guard);
 void Flush();
 void DiagReprobe(MatFn orig, void* mat, void* item, void* ctx, void* renderable);
 void ClearOverlay();
+bool Sentinel(MatFn orig, void* mat, void* item, void* ctx, void* renderable, uint64_t guard);
 
 bool NeedProbe(void* mat, void* item, uint64_t guard);  // with the replay block (g_items)
 void MatCommon(MatFn orig, void* mat, void* item, void* ctx, void* renderable) {
@@ -805,6 +849,8 @@ void MatCommon(MatFn orig, void* mat, void* item, void* ctx, void* renderable) {
   g_frameWork += __rdtsc() - t0;
   g_c.guardWhy[why]++;
   if (replay) NoteCall(mat, item);  // every call, guarded or not: the next frame's segments must not span a stock item
+  if (replay && why == kGOk && ord == t_sentOrd && !t_noProbe && Sentinel(orig, mat, item, ctx, renderable, g.hash))
+    return;  // drawn by DCS, compared with its record
   if (replay && why == kGOk && ord >= t_allowLo && ord < t_allowHi) {
     t0 = __rdtsc();
     const bool skipped = TrySkip(orig, mat, item, ctx, renderable, g.hash);
@@ -903,6 +949,8 @@ uint64_t __fastcall ApplyHook(uint8_t* pass, uint64_t flags, void* ctx, uint64_t
   if (snap) {
     t_preCb[0].Release(), t_preCb[1].Release();
     t_preCbOk = GetCbs(Imm1(static_cast<ID3D11DeviceContext*>(g_ctx)), t_preCb);
+    if (t_preCbOk)
+      for (int st = 0; st < 2; ++st) t_preViews[st].Release(), t_preViews[st].Get(g_imm1, st);
   }
   const uint64_t r = g_applyOrig(pass, flags, ctx, rs);
   if (snap) {
@@ -919,6 +967,18 @@ uint64_t __fastcall ApplyHook(uint8_t* pass, uint64_t flags, void* ctx, uint64_t
     }
     post[0].Release(), post[1].Release();
     t_preCb[0].Release(), t_preCb[1].Release();
+    t_itemSrvMask[0] = t_itemSrvMask[1] = t_itemSampMask[0] = t_itemSampMask[1] = 0;
+    if (t_preCbOk)
+      for (int st = 0; st < 2; ++st) {
+        ViewNow now;
+        now.Get(g_imm1, st);
+        for (UINT i = 0; i < kViewSnap; ++i)
+          if (now.srv[i] != t_preViews[st].srv[i]) t_itemSrvMask[st] |= 1u << i;
+        for (UINT i = 0; i < defrec::kSampSlots; ++i)
+          if (now.samp[i] != t_preViews[st].samp[i]) t_itemSampMask[st] |= 1u << i;
+        now.Release();
+        t_preViews[st].Release();
+      }
   }
   if (t_inItem && t_depth > 0 && OnRt()) {
     if (t_haveSt && t_guardOk) Finish(Key{t_mat, t_item, t_shading, t_view, t_apply - 1}, t_st);  // no draw after it
@@ -1064,6 +1124,7 @@ struct Packet {
   // DCS keeps two cPerView buffers and binds either; live 2026-12-06 F-4E). One reference each.
   ID3D11Buffer* passCopy[2][defrec::kCbSlots] = {};
   UINT passBytes[2][defrec::kCbSlots] = {};
+  uint32_t passSrv[2] = {}, passSamp[2] = {};  // SRV / sampler slots bound by the pass (checked at every flush)
   DrawCall call;
   Packet() = default;
   Packet(const Packet&) = delete;
@@ -1110,9 +1171,10 @@ enum PkWhy : int {
 const char* const kPkWhyName[kPkWhys] = {"ok", "GS/HS/DS bound", "tbuffer", "state not reproducible", "primitive type",
                                          "apply without draw", "renderer draw flags", "fault", "fx variable kind",
                                          "cb bound by the item (not an effect buffer)"};
-enum PreWhy : int { kPreOk, kPreTargets, kPreViewport, kPreScissor, kPreDcsCb, kPreFault, kPrePassCb, kPreWhys };
+enum PreWhy : int { kPreOk, kPreTargets, kPreViewport, kPreScissor, kPreDcsCb, kPreFault, kPrePassCb, kPrePassView,
+                    kPreWhys };
 const char* const kPreWhyName[kPreWhys] = {"ok", "targets", "viewports", "scissors", "dcs cb buffers", "fault",
-                                           "pass cb bindings"};
+                                           "pass cb bindings", "pass srv / sampler bindings"};
 struct ReplayCounters {
   uint64_t skipped = 0, flushes = 0, flushedItems = 0, lateStock = 0, lateStockItems = 0, recordFail = 0;
   uint64_t restoreFault = 0, segExec = 0, inlineRuns = 0, notReady = 0, segQueued = 0;
@@ -1247,6 +1309,18 @@ void ProbeDraw(ID3D11DeviceContext* ctx, void* renderer, int slot, uint64_t c, u
   if (!t_preCbOk) {  // no snapshot around the Apply: which slots are the pass's is unknown
     t_pkWhy = kPkUnsupported;
     return;
+  }
+  for (int st = 0; st < 2; ++st) {  // shader resources / samplers bound by the pass
+    const defrec::StageState& ss = st ? pk->st.psStage : pk->st.vsStage;
+    for (UINT i = 0; i < defrec::kSrvSlots; ++i)
+      if (ss.srv[i] && (i >= kViewSnap)) {  // beyond the snapshot: whose it is is unknown
+        t_pkWhy = kPkUnsupported;
+        return;
+      }
+    for (UINT i = 0; i < kViewSnap; ++i)
+      if (ss.srv[i] && !(t_itemSrvMask[st] & (1u << i))) pk->passSrv[st] |= 1u << i;
+    for (UINT i = 0; i < defrec::kSampSlots; ++i)
+      if (ss.samp[i] && !(t_itemSampMask[st] & (1u << i))) pk->passSamp[st] |= 1u << i;
   }
   for (int st = 0; st < 2; ++st) {
     const defrec::StageState& ss = st ? pk->st.psStage : pk->st.vsStage;
@@ -1665,6 +1739,29 @@ int PassCbs(ID3D11DeviceContext* imm, const std::vector<Skipped>& run) {
   if (r != kPreOk) ClearFill();
   return r;
 }
+int PassViews(ID3D11DeviceContext* imm, const std::vector<Skipped>& run) {
+  bool need[2] = {};
+  for (const Skipped& sk : run)
+    for (const auto& p : sk.rec->pk) need[0] |= p->passSrv[0] || p->passSamp[0], need[1] |= p->passSrv[1] || p->passSamp[1];
+  if (!need[0] && !need[1]) return kPreOk;
+  ViewNow now[2];
+  for (int st = 0; st < 2; ++st)
+    if (need[st]) now[st].Get(imm, st);
+  int r = kPreOk;
+  for (const Skipped& sk : run) {
+    for (const auto& p : sk.rec->pk)
+      for (int st = 0; st < 2 && r == kPreOk; ++st) {
+        const defrec::StageState& ss = st ? p->st.psStage : p->st.vsStage;
+        for (UINT i = 0; i < kViewSnap && r == kPreOk; ++i)
+          if ((p->passSrv[st] & (1u << i)) && now[st].srv[i] != ss.srv[i]) r = kPrePassView;
+        for (UINT i = 0; i < defrec::kSampSlots && r == kPreOk; ++i)
+          if ((p->passSamp[st] & (1u << i)) && now[st].samp[i] != ss.samp[i]) r = kPrePassView;
+      }
+    if (r != kPreOk) break;
+  }
+  now[0].Release(), now[1].Release();
+  return r;
+}
 bool TargetsMatch(ID3D11DeviceContext* imm, const Packet* first);
 int Preflight(ID3D11DeviceContext* imm, const std::vector<Skipped>& run) {
   const Packet* first = run.front().rec->pk.front().get();
@@ -1686,7 +1783,9 @@ int Preflight(ID3D11DeviceContext* imm, const std::vector<Skipped>& run) {
         return kPreViewport;
     }
   const int u = UserCbs(run);
-  return u != kPreOk ? u : PassCbs(imm, run);
+  if (u != kPreOk) return u;
+  const int v = PassViews(imm, run);
+  return v != kPreOk ? v : PassCbs(imm, run);
 }
 bool TargetsMatch(ID3D11DeviceContext* imm, const Packet* first) {
   ID3D11RenderTargetView* rtv[defrec::kRtvSlots] = {};
@@ -2412,23 +2511,29 @@ template <typename T>
 void DiffField(std::string& out, const char* name, const T& a, const T& b) {
   if (memcmp(&a, &b, sizeof(T)) != 0) out += std::string(out.empty() ? "" : ", ") + name;
 }
+// sent (the sentinel): only what a replay uses as recorded. Pass-bound slots (re-read or checked at the flush) and
+// slots replaced by a copy are left out.
 void DiffStage(std::string& out, const char* st, int stage, const Packet& pa, const defrec::StageState& a,
-               const defrec::StageState& b) {
+               const defrec::StageState& b, bool sent = false) {
   char n[192];
   static const char* const kKind[] = {"bound by the pass (copied at the flush)", "replaced by a copy",
                                       "bound by the item"};
   for (UINT i = 0; i < defrec::kCbSlots; ++i)
-    if (a.cb[i] != b.cb[i] || a.cbFirst[i] != b.cbFirst[i] || a.cbNum[i] != b.cbNum[i])
-      snprintf(n, sizeof n, "%s cb%u (%s; buffer %s, first %u/%u, count %u/%u)", st, i,
-               kKind[a.cb[i] ? CbKind(pa, stage, i, a.cb[i]) : 0], a.cb[i] != b.cb[i] ? "differs" : "same",
-               a.cbFirst[i], b.cbFirst[i], a.cbNum[i], b.cbNum[i]),
+    if (a.cb[i] != b.cb[i] || a.cbFirst[i] != b.cbFirst[i] || a.cbNum[i] != b.cbNum[i]) {
+      const int kind = a.cb[i] ? CbKind(pa, stage, i, a.cb[i]) : kCbItem;
+      if (sent && kind != kCbItem) continue;
+      snprintf(n, sizeof n, "%s cb%u (%s; buffer %s, first %u/%u, count %u/%u)", st, i, kKind[kind],
+               a.cb[i] != b.cb[i] ? "differs" : "same", a.cbFirst[i], b.cbFirst[i], a.cbNum[i], b.cbNum[i]),
           DiffField(out, n, 0, 1);
+    }
   for (UINT i = 0; i < defrec::kSrvSlots; ++i)
-    if (a.srv[i] != b.srv[i]) snprintf(n, sizeof n, "%s srv%u", st, i), DiffField(out, n, 0, 1);
+    if (a.srv[i] != b.srv[i] && !(sent && i < 32 && (pa.passSrv[stage] & (1u << i))))
+      snprintf(n, sizeof n, "%s srv%u", st, i), DiffField(out, n, 0, 1);
   for (UINT i = 0; i < defrec::kSampSlots; ++i)
-    if (a.samp[i] != b.samp[i]) snprintf(n, sizeof n, "%s sampler%u", st, i), DiffField(out, n, 0, 1);
+    if (a.samp[i] != b.samp[i] && !(sent && (pa.passSamp[stage] & (1u << i))))
+      snprintf(n, sizeof n, "%s sampler%u", st, i), DiffField(out, n, 0, 1);
 }
-std::string DiffRec(const ItemRec& a, const ItemRec& b) {
+std::string DiffRec(const ItemRec& a, const ItemRec& b, bool sent = false) {
   std::string out;
   char n[96];
   if (a.pk.size() != b.pk.size()) {
@@ -2452,7 +2557,7 @@ std::string DiffRec(const ItemRec& a, const ItemRec& b) {
     DiffField(f, "ib format", x.ibFormat, y.ibFormat), DiffField(f, "ib offset", x.ibOffset, y.ibOffset);
     DiffField(f, "vs", x.vs, y.vs), DiffField(f, "ps", x.ps, y.ps), DiffField(f, "gs", x.gs, y.gs);
     DiffField(f, "hs", x.hs, y.hs), DiffField(f, "ds", x.ds, y.ds);
-    DiffStage(f, "VS", 0, p, x.vsStage, y.vsStage), DiffStage(f, "PS", 1, p, x.psStage, y.psStage);
+    DiffStage(f, "VS", 0, p, x.vsStage, y.vsStage, sent), DiffStage(f, "PS", 1, p, x.psStage, y.psStage, sent);
     if (p.fixes.size() != q.fixes.size()) {
       DiffField(f, "fx cb count", 0, 1);
     } else {
@@ -2462,9 +2567,14 @@ std::string DiffRec(const ItemRec& a, const ItemRec& b) {
           snprintf(n, sizeof n, "fx cb %zu slot", i), DiffField(f, n, 0, 1);
           continue;
         }
+        if (sent && u.mine != v.mine) {  // the item wrote other bytes than at the probe
+          snprintf(n, sizeof n, "fx %s b%u written bytes", u.stage ? "PS" : "VS", u.slot), DiffField(f, n, 0, 1);
+          continue;
+        }
         size_t cnt = 0, first = 0;
-        for (size_t j = 0; j < u.bytes.size(); ++j)
-          if (u.bytes[j] != v.bytes[j]) first = cnt ? first : j, cnt++;
+        for (size_t j = 0; j < u.bytes.size(); ++j)  // the sentinel: only the item's bytes (the rest is checked at
+          if (u.bytes[j] != v.bytes[j] && (!sent || (j < u.mine.size() && u.mine[j])))  // every skip)
+            first = cnt ? first : j, cnt++;
         if (cnt)
           snprintf(n, sizeof n, "fx %s b%u: %zu bytes from +0x%zx", u.stage ? "PS" : "VS", u.slot, cnt, first),
               DiffField(f, n, 0, 1);
@@ -2484,17 +2594,69 @@ std::string DiffRec(const ItemRec& a, const ItemRec& b) {
       out += std::string(out.empty() ? "" : "; ") + n + f;
     }
   }
-  bool fx = a.fxCb.size() != b.fxCb.size();
-  for (size_t i = 0; !fx && i < a.fxCb.size(); ++i) fx = a.fxCb[i].cb != b.fxCb[i].cb || a.fxCb[i].bytes != b.fxCb[i].bytes;
+  // effect state after the item, compared by object (the sets they come from have no order)
+  std::map<uint8_t*, const FxCb*> ca, cbm;
+  for (const FxCb& f : a.fxCb) ca[f.cb] = &f;
+  for (const FxCb& f : b.fxCb) cbm[f.cb] = &f;
+  bool fx = ca.size() != cbm.size();
+  for (const auto& kv : ca) {
+    if (fx) break;
+    auto it = cbm.find(kv.first);
+    if (it == cbm.end() || kv.second->ranges != it->second->ranges) {
+      fx = true;
+      break;
+    }
+    for (const auto& rg : kv.second->ranges)  // the bytes the restore writes
+      if (memcmp(kv.second->bytes.data() + rg.first, it->second->bytes.data() + rg.first, rg.second) != 0) fx = true;
+    if (!sent && kv.second->bytes != it->second->bytes) fx = true;
+  }
   if (fx) DiffField(out, "effect cb after the item", 0, 1);
-  bool res = a.fxRes.size() != b.fxRes.size();
-  for (size_t i = 0; !res && i < a.fxRes.size(); ++i) res = a.fxRes[i].var != b.fxRes[i].var || a.fxRes[i].value != b.fxRes[i].value;
-  if (res) DiffField(out, "effect resources after the item", 0, 1);
-  if (a.fxNum != b.fxNum) DiffField(out, "effect numeric variables", 0, 1);
+  std::map<uint8_t*, void*> ra, rb;
+  for (const FxRes& v : a.fxRes) ra[v.var] = v.value;
+  for (const FxRes& v : b.fxRes) rb[v.var] = v.value;
+  if (ra != rb) DiffField(out, "effect resources after the item", 0, 1);
+  std::vector<uint8_t*> na(a.fxNum), nb(b.fxNum);
+  std::sort(na.begin(), na.end()), std::sort(nb.begin(), nb.end());
+  if (na != nb) DiffField(out, "effect numeric variables", 0, 1);
   bool tex = a.tex.size() != b.tex.size();
   for (size_t i = 0; !tex && i < a.tex.size(); ++i) tex = a.tex[i].tex != b.tex[i].tex || a.tex[i].size != b.tex[i].size;
   if (tex) DiffField(out, "texture requests", 0, 1);
   return out;
+}
+
+bool Sentinel(MatFn orig, void* mat, void* item, void* ctx, void* renderable, uint64_t guard) {
+  const Key k{mat, item, t_shading, t_view, -1};
+  auto it = g_items.find(k);
+  if (it == g_items.end() || !it->second || !it->second->ok || it->second->guard != guard) return false;
+  const std::shared_ptr<const ItemRec> stored = it->second;
+  const uint64_t t0 = __rdtsc();
+  Flush();  // the items skipped before it
+  void* sMat = t_mat;
+  void* sItem = t_item;
+  const bool sIn = t_inItem, sOk = t_guardOk, sHave = t_haveSt;
+  const int sApply = t_apply;
+  t_mat = mat, t_item = item, t_inItem = true, t_guardOk = false, t_haveSt = false, t_apply = 0;
+  BeginProbe(mat);
+  orig(mat, item, ctx, renderable);
+  std::shared_ptr<ItemRec> fresh = TakeProbe(guard);
+  t_mat = sMat, t_item = sItem, t_inItem = sIn, t_guardOk = sOk, t_haveSt = sHave, t_apply = sApply;
+  g_sent.runs++;
+  if (!fresh || !fresh->ok) {
+    g_sent.unusable++;
+  } else {
+    const std::string d = DiffRec(*stored, *fresh, true);
+    if (d.empty()) {
+      g_sent.same++;
+    } else {
+      g_sent.diff++;
+      if (!g_replayLatched.exchange(true))
+        Log("terrain rec sentinel: the record of an item (%s %p item %p, shading %d call %d) differs from a fresh "
+            "probe under the same guard: %s; replay off for the session",
+            IsInst(mat) ? "Instancer2" : "mat", mat, item, t_shading, t_viewOrd, d.c_str());
+    }
+  }
+  g_frameWork += __rdtsc() - t0;
+  return true;
 }
 
 // First unexplained difference of the session: which call's replay makes it, and what of its record differs from a
@@ -2939,13 +3101,14 @@ void Report(double sec) {
         "%.3f [of skip + flush: ExecuteCommandList %.3f, restore %.3f], probe %.3f (%.1f probes/f, %.1f probes/f saved "
         "by a valid record); DCS's own item call drawn stock %.2f us (%.1f/f); shader plans built %llu; flushes drawn "
         "by DCS because of: targets %llu, viewports %llu, scissors %llu, dcs cb buffers %llu, pass cb bindings %llu%s, "
-        "fault %llu; pass-bound CBs copied at flushes %.1f/f",
+        "pass srv/sampler bindings %llu, fault %llu; pass-bound CBs copied at flushes %.1f/f",
         g_block, g_tm.guard * k, g_tm.skip * k, g_tm.flush * k, g_tm.exec * k, g_tm.restore * k, g_tm.probe * k,
         g_tm.probes / f, g_tm.probesSaved / f, g_tm.stockN ? g_tm.stock * us / g_tm.stockN : 0.0, g_tm.stockN / f,
         static_cast<unsigned long long>(g_planBuilds), static_cast<unsigned long long>(g_r.preWhy[kPreTargets]),
         static_cast<unsigned long long>(g_r.preWhy[kPreViewport]), static_cast<unsigned long long>(g_r.preWhy[kPreScissor]),
         static_cast<unsigned long long>(g_r.preWhy[kPreDcsCb]), static_cast<unsigned long long>(g_r.preWhy[kPrePassCb]),
-        slots.c_str(), static_cast<unsigned long long>(g_r.preWhy[kPreFault]), g_passCbFills / f);
+        slots.c_str(), static_cast<unsigned long long>(g_r.preWhy[kPrePassView]),
+        static_cast<unsigned long long>(g_r.preWhy[kPreFault]), g_passCbFills / f);
   }
   {  // health (audit R2, R3, T3, T12): what the recorder holds and its worst frames
     std::vector<uint32_t> w = g_frameWorkUs;
@@ -2959,13 +3122,15 @@ void Report(double sec) {
     Log("terrain rec health block=%d: recorder work per frame (render thread, us) median %u, p95 %u, max %u; probes "
         "deferred by the cap of %d/f %llu, most probes in one frame %llu; records %zu (expired %llu), refused %zu; "
         "records dropped by a failed flush check %llu, by inherited effect bytes that changed %llu; mission clears %llu; "
-        "worker %.3f ms/f (thread cycles)",
+        "worker %.3f ms/f (thread cycles); sentinel: %llu items compared with a fresh probe, %llu equal, %llu DIFFER, "
+        "%llu not comparable",
         g_block, pct(0.5), pct(0.95), w.empty() ? 0u : w.back(), g_probeCap,
         static_cast<unsigned long long>(g_tm.probesCapped), static_cast<unsigned long long>(g_tm.probeMax),
         g_items.size(), static_cast<unsigned long long>(g_expired), g_refused.size(),
         static_cast<unsigned long long>(g_r.invalidated), static_cast<unsigned long long>(g_r.inheritMiss),
         static_cast<unsigned long long>(g_missionClears),
-        wd / g_tscPerMs / f);
+        wd / g_tscPerMs / f, static_cast<unsigned long long>(g_sent.runs), static_cast<unsigned long long>(g_sent.same),
+        static_cast<unsigned long long>(g_sent.diff), static_cast<unsigned long long>(g_sent.unusable));
   }
   if (g_verify.load())
     Log("terrain rec verify block=%d: runs %llu (no targets %llu, unsupported targets %llu), items replayed in them %llu, "
@@ -3023,6 +3188,7 @@ void ResetWindow() {
   g_planBuilds = 0;
   g_frameWorkUs.clear();
   g_expired = 0;
+  g_sent = SentCounters{};
   memset(g_passCbMiss, 0, sizeof(g_passCbMiss));
   g_passCbFills = 0;
   g_gapNotes.clear();

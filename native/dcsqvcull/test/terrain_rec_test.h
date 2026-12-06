@@ -380,6 +380,7 @@ bool g_extraCallFirst = false;     // another terrain call (other target) earlie
 int g_inCallTarget = -1;           // the pass binds this target inside the call (after the call's identity)
 ID3D11Buffer* g_viewCb[2] = {};  // the pass's VS b7 (DCS keeps two cPerView buffers); none bound when null
 int g_viewSel = 0;
+ID3D11ShaderResourceView* g_passSrv = nullptr;  // the pass's PS t5 (the items' shaders do not read it)
 int g_cur = 0;  // the item being drawn (FakeDraw takes its vertex buffer from the item's buffer object)
 // the effect: a timer at +0x140, numeric variables (os, col) in the FX CB, a texture variable
 uint8_t g_eff[0x150];
@@ -572,6 +573,7 @@ std::vector<uint8_t> Frame(std::atomic<uint64_t>& frame, uint8_t* renderable, in
   g.ctx->RSSetViewports(1, &vp);
   ID3D11Buffer* view = g_viewCb[g_viewSel];
   g.ctx->VSSetConstantBuffers(7, 1, &view);  // the pass's binding, before the terrain call
+  g.ctx->PSSetShaderResources(5, 1, &g_passSrv);
   TerrHook(renderable, 20, nullptr, 0);
   frame++;
   return Read(target);
@@ -598,6 +600,7 @@ void ReplayBenchTests() {
   Env saved = g_env;
   g_env = FakeEnv();
   g_plans.clear();
+  g_sentPeriod = 0;  // exact skip counts below; the sentinel has its own test
   static World worlds[kItems];
   g_worlds = worlds;
   for (World& w : worlds) w.Build(g_env.vtMat);
@@ -1124,6 +1127,37 @@ void ReplayBenchTests() {
       cbA->Release(), cbB->Release(), cbBig->Release(), ours->Release();
       memset(g_passCbMiss, 0, sizeof(g_passCbMiss));
     }
+    // audit T1: a shader resource bound by the pass (PS t5) and another one bound after the probe: DCS draws
+    {
+      ID3D11Texture2D* tx[2] = {};
+      ID3D11ShaderResourceView* sv[2] = {};
+      D3D11_TEXTURE2D_DESC td{};
+      td.Width = td.Height = 4, td.MipLevels = td.ArraySize = 1, td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+      td.SampleDesc.Count = 1, td.Usage = D3D11_USAGE_DEFAULT, td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+      for (int i = 0; i < 2; ++i) g.dev->CreateTexture2D(&td, nullptr, &tx[i]), g.dev->CreateShaderResourceView(tx[i], nullptr, &sv[i]);
+      g_passSrv = sv[0];
+      g_items.clear(), g_refused.clear(), g_planCur.clear(), g_planNext.clear();
+      Frame(frame, renderable, 0, true);  // probe (t5 = view 0)
+      Frame(frame, renderable, 0, true);  // plan
+      WaitWorkerIdle(5000);
+      g_r = ReplayCounters{};
+      Frame(frame, renderable, 0, true);
+      const uint64_t skSame = g_r.skipped, missSame = g_r.preWhy[kPrePassView];
+      Frame(frame, renderable, 0, true);  // plan for the next frame
+      WaitWorkerIdle(5000);
+      g_passSrv = sv[1];
+      g_r = ReplayCounters{};
+      const uint64_t d0 = g_draws;
+      const std::vector<uint8_t> fs = Frame(frame, renderable, 0, true);
+      const uint64_t miss = g_r.preWhy[kPrePassView], drawn = g_draws - d0;
+      g_passSrv = nullptr;
+      g.ctx->PSSetShaderResources(5, 1, &g_passSrv);
+      for (int i = 0; i < 2; ++i) sv[i]->Release(), tx[i]->Release();
+      g_items.clear(), g_refused.clear(), g_planCur.clear(), g_planNext.clear();
+      Check(skSame == g_orderIdx.size() && missSame == 0 && miss >= 1 && drawn == g_orderIdx.size() && fs == refW,
+            "terrain rec replay: a pass-bound SRV unchanged: replayed; another view bound since the probe: the flush "
+            "check fails, DCS draws (audit T1)");
+    }
     // end to end: the vertex shader reads the pass's VS b7; DCS binds its other cPerView buffer after the probe
     {
       ID3D11Buffer* views[2] = {};
@@ -1157,6 +1191,33 @@ void ReplayBenchTests() {
         printf("     rep1==ref1 %d ref1!=ref0 %d draws %llu segExec %llu fills %llu\n", rep1 == ref1, ref1 != ref0,
                static_cast<unsigned long long>(g_draws - d0), static_cast<unsigned long long>(g_r.segExec),
                static_cast<unsigned long long>(g_passCbFills - fills0));
+    }
+    // audit T8: the sentinel (one item per frame in rotation drawn by DCS with a fresh probe, compared with its record)
+    {
+      g_items.clear(), g_refused.clear(), g_planCur.clear(), g_planNext.clear();
+      Frame(frame, renderable, 0, true), Frame(frame, renderable, 0, true);
+      WaitWorkerIdle(5000);
+      g_sentPeriod = 1;
+      g_sent = SentCounters{};
+      bool same = true;
+      for (int i = 0; i < 6; ++i) same = same && Frame(frame, renderable, 0, true) == refW, WaitWorkerIdle(5000);
+      const SentCounters clean = g_sent;
+      for (auto& kv : g_items)  // a record field the replay uses as recorded, corrupted in every record
+        if (kv.second && !kv.second->pk.empty()) const_cast<Packet&>(*kv.second->pk[0]).call.inst += 1;
+      g_sent = SentCounters{};
+      Frame(frame, renderable, 0, true), WaitWorkerIdle(5000);
+      Frame(frame, renderable, 0, true), WaitWorkerIdle(5000);
+      const bool caught = g_sent.diff >= 1 && g_replayLatched.load();
+      g_sentPeriod = 0;
+      g_replayLatched = false;
+      g_items.clear(), g_planCur.clear(), g_planNext.clear();
+      Check(same && clean.runs >= 5 && clean.same == clean.runs && clean.diff == 0 && caught,
+            "terrain rec sentinel: items drawn by DCS in rotation match their records (frames = stock); a wrong record "
+            "is caught and latches replay off without verify (audit T8)");
+      if (!caught || clean.same != clean.runs)
+        printf("     sentinel runs %llu same %llu diff %llu unusable %llu; caught %d\n",
+               static_cast<unsigned long long>(clean.runs), static_cast<unsigned long long>(clean.same),
+               static_cast<unsigned long long>(clean.diff), static_cast<unsigned long long>(clean.unusable), caught);
     }
     // (R2) at most g_probeCap probes per frame: the rest drawn stock and probed in later frames; (R3) a mission event
     // clears every record at the next frame
@@ -1256,6 +1317,7 @@ void ReplayBenchTests() {
   ReleaseInline();
   g_testRingMode = defrec::CbMode::kAuto;
   g_env = saved;
+  g_sentPeriod = 2;
   g_ctx = nullptr;
   Destroy();
 }
