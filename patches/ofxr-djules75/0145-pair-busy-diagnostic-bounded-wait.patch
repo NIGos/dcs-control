@@ -6,15 +6,22 @@ through and its continuity is reset: about 2 repeated slots per event, 10-45 % o
 1. synthesis_busy (new flight-log op, bridge_flight_logger.hpp): result=1 a pair refused, which check (1 current
    destination, 2 synthetic destination, 3 3X's second synthetic, 4 every work slot), the fence distance, focus layer or
    not, whether an earlier swapchain of the frame paired; result=3 with logging only, when that fence came after all,
-   measured on a thread-pool wait (nothing waits): the wait the pair would have needed.
+   measured on a thread-pool wait (nothing waits): the wait the pair would have needed. A pending watch is given up
+   for a new refusal when that names another fence or the pending one is a second old (xrfg::BusyFenceWatch).
 2. busy_wait_us (0-2000, live through the ini watcher, live_settings result=145): when an earlier swapchain of the frame
    has paired, a pair the synthesizer would refuse waits on that one fence (D3D12FrameSynthesizer::pair_busy, asked under
-   the GPU lock; xrfg::wait_fence_bounded, no lock held, 100 us high-resolution timer steps, no event) up to the bound,
-   then goes on as the normal pair (no pixel changes), result=2 with the time the application's thread was held. Out of
-   the bound it is refused as before (result=1, dur_us the wait). The frame's first swapchain never waits.
+   the GPU lock; xrfg::wait_fence_bounded, no lock held, 100 us steps on the session's one high-resolution timer, no
+   event; without that timer nothing waits, never a spin) up to the bound, then goes on as the normal pair (no pixel
+   changes), result=2 with the time the application's thread was held. Out of the bound it is refused as before
+   (result=1, dur_us the wait). The frame's first swapchain never waits. The bound is one per frame
+   (xrfg::PairBusyFrameBudget, made in prepare_projection_frame with the key read once): the frame's first wait fixes
+   the deadline and every later swapchain of the frame waits only up to it, so with Quad Views' four swapchains the
+   application's thread is held at most the bound in total (REVIEW_R7 #1, #6, #7).
    Offline estimate from the rig's 90 Hz flight logs (synthesis_gpu_span end of the refused swapchain's previous pair,
    a lower bound on its fence): 52 % within 2 ms, 66 % within 3 ms, median 1.9 ms (n 257).
-3. tests/pair_busy_tests.cpp: the check order and sequences, the bound's clamp, the bounded wait on a WARP fence.
+3. tests/pair_busy_tests.cpp: the check order and sequences, the bound's clamp, the bounded wait on a WARP fence, four
+   refused swapchains of one frame waiting the budget in total, the one timer (no wait while it is held), the watch
+   re-armed for another fence and for a stale one.
 diff --git a/CMakeLists.txt b/CMakeLists.txt
 index 281aa33..9dda134 100644
 --- a/CMakeLists.txt
@@ -38,10 +45,10 @@ index 281aa33..9dda134 100644
          # (both eyes against a CPU reference of the runtime's blend), and its
          # GPU time at a Pimax flight's sizes on hardware (label bench).
 diff --git a/include/xrfg/bridge_flight_logger.hpp b/include/xrfg/bridge_flight_logger.hpp
-index 735d8d7..c3b3040 100644
+index 735d8d7..35442cf 100644
 --- a/include/xrfg/bridge_flight_logger.hpp
 +++ b/include/xrfg/bridge_flight_logger.hpp
-@@ -926,6 +926,28 @@ enum class BridgeFlightOperation : std::uint32_t {
+@@ -926,6 +926,30 @@ enum class BridgeFlightOperation : std::uint32_t {
      //   result=6 (0099), every 900 compositions: a= how many so far, b= the
      //     mean GPU time of the last ones in microseconds, c= the largest.
      foveated_mode,
@@ -54,7 +61,8 @@ index 735d8d7..c3b3040 100644
 +    // 0 none any more when asked again), flags in bits 8-15 (1 a focus
 +    // layer's swapchain under foveated_layers, 2 an earlier swapchain of the
 +    // same frame had paired, 4 the pair asked for 3X's second synthetic), the
-+    // wait's bound in us in bits 32-47; c= the fence distance (submissions
++    // frame's wait bound in us in bits 32-47 (one bound for all the frame's
++    // swapchains); c= the fence distance (submissions
 +    // the GPU was short of the value that check waits for) when first seen.
 +    //   result=1, refused: the pair is given up (dur_us= how long the bounded
 +    //     wait ran before it was, 0 without one).
@@ -65,7 +73,8 @@ index 735d8d7..c3b3040 100644
 +    //     check came after all (dur_us= microseconds from the refusal,
 +    //     measured on a thread-pool wait: nothing waits for it), i.e. the
 +    //     wait a bound that large would have needed. One at a time per
-+    //     session; none when the fence never comes before the session ends.
++    //     session; a pending one is given up for a new refusal when its fence
++    //     changed or it is a second old; none when the fence never comes.
 +    synthesis_busy,
  };
  
@@ -100,17 +109,18 @@ index ab964ef..7be3b7f 100644
  
  private:
 diff --git a/include/xrfg/embedded_control.hpp b/include/xrfg/embedded_control.hpp
-index 728e686..44d95ab 100644
+index 728e686..ebaeb09 100644
 --- a/include/xrfg/embedded_control.hpp
 +++ b/include/xrfg/embedded_control.hpp
-@@ -78,6 +78,12 @@ LiveAdoption adopt_live(const LiveFlow& flow, bool first = false);
+@@ -78,6 +78,13 @@ LiveAdoption adopt_live(const LiveFlow& flow, bool first = false);
  // memory reading on or off (an atomic read: no file IO on a frame thread).
  [[nodiscard]] int live_diag_vram() noexcept;
  
 +// DCS Control (0145): `[ofxr] busy_wait_us` as the live watcher last read it
 +// (0, off, when the key is missing; clamped to 0-2000 by its reader,
-+// xrfg::pair_busy_wait_budget_us); -1 before any read. The bound of the wait
-+// for a pair refused as busy after an earlier swapchain of the frame paired.
++// xrfg::pair_busy_wait_budget_us); -1 before any read. The bound, per frame
++// (xrfg::PairBusyFrameBudget), of the waits for pairs refused as busy after
++// an earlier swapchain of the frame paired.
 +[[nodiscard]] int live_busy_wait_us() noexcept;
 +
  // DCS Control (0099): `[ofxr] foveated_single_layer` as the live watcher last
@@ -118,10 +128,10 @@ index 728e686..44d95ab 100644
  // read. Each session's presenter follows it from its next fresh submission.
 diff --git a/include/xrfg/pair_busy.hpp b/include/xrfg/pair_busy.hpp
 new file mode 100644
-index 0000000..eb2211a
+index 0000000..d3c86c3
 --- /dev/null
 +++ b/include/xrfg/pair_busy.hpp
-@@ -0,0 +1,182 @@
+@@ -0,0 +1,446 @@
 +#pragma once
 +
 +// DCS Control (0145): a pair refused as busy, and the bounded wait that can
@@ -137,15 +147,22 @@ index 0000000..eb2211a
 +// asks in), and a wait on that one fence with a hard bound
 +// (wait_fence_bounded), so the layer can wait a little before giving the
 +// pair up. Nothing here changes a pixel: a pair that waited is the normal
-+// pair.
++// pair. The bound is one per frame (PairBusyFrameBudget: every swapchain of
++// the frame waits up to the same deadline, so DCS's thread is held at most
++// the bound in total, not the bound per swapchain), the waits sleep on one
++// high-resolution timer per session (PairBusyWaitTimer; without one nothing
++// waits) and BusyFenceWatch measures, with logging only, when a refused
++// pair's fence came after all.
 +
 +#include <windows.h>
 +#include <d3d12.h>
 +
 +#include <algorithm>
++#include <atomic>
 +#include <chrono>
 +#include <cstdint>
 +#include <limits>
++#include <mutex>
 +#include <optional>
 +#include <span>
 +
@@ -238,16 +255,92 @@ index 0000000..eb2211a
 +    std::chrono::nanoseconds waited{};
 +};
 +
++// One high-resolution waitable timer per session, made at its first use and
++// closed with the session: the bounded waits sleep on it in 100 us steps.
++// Never a busy loop: when the timer cannot be made (before Windows 10 1803)
++// or another thread is waiting on it right now, acquire() gives nothing and
++// the caller does not wait (the pair is refused as before the key).
++class PairBusyWaitTimer {
++public:
++    PairBusyWaitTimer() = default;
++    PairBusyWaitTimer(const PairBusyWaitTimer&) = delete;
++    PairBusyWaitTimer& operator=(const PairBusyWaitTimer&) = delete;
++    ~PairBusyWaitTimer() {
++        if (timer_ != nullptr) {
++            CloseHandle(timer_);
++        }
++    }
++
++    // The timer, held until release(); null: no wait.
++    [[nodiscard]] HANDLE acquire() noexcept {
++        if (in_use_.test_and_set(std::memory_order_acquire)) {
++            return nullptr;
++        }
++        try {
++            std::call_once(made_, [this]() noexcept {
++                timer_ = CreateWaitableTimerExW(
++                    nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
++            });
++        } catch (...) {
++        }
++        if (timer_ == nullptr) {
++            in_use_.clear(std::memory_order_release);
++        }
++        return timer_;
++    }
++    void release() noexcept { in_use_.clear(std::memory_order_release); }
++    // Tests: how many timers this object made (0 or 1).
++    [[nodiscard]] bool made() const noexcept { return timer_ != nullptr; }
++
++private:
++    std::once_flag made_;
++    std::atomic_flag in_use_; // clear (C++20)
++    HANDLE timer_{};
++};
++
++// The frame's one bound (REVIEW_R7 #1). prepare_projection_frame makes one
++// per frame with the `[ofxr] busy_wait_us` budget read once; every swapchain
++// of the frame asks it how long a wait starting now may take. The first wait
++// of the frame fixes the deadline (its start + the budget); later waits of the
++// same frame end by that deadline, so all of them together hold the
++// application's thread at most the budget (plus one timer step of overshoot),
++// whatever the number of swapchains.
++class PairBusyFrameBudget {
++public:
++    constexpr explicit PairBusyFrameBudget(std::uint32_t budget_us = 0) noexcept
++        : budget_us_(budget_us) {}
++    [[nodiscard]] constexpr std::uint32_t budget_us() const noexcept { return budget_us_; }
++    [[nodiscard]] std::chrono::nanoseconds remaining(
++        std::chrono::steady_clock::time_point now) noexcept {
++        if (budget_us_ == 0) {
++            return std::chrono::nanoseconds::zero();
++        }
++        if (!deadline_) {
++            deadline_ = now + std::chrono::microseconds(budget_us_);
++        }
++        return *deadline_ > now
++            ? std::chrono::duration_cast<std::chrono::nanoseconds>(*deadline_ - now)
++            : std::chrono::nanoseconds::zero();
++    }
++    [[nodiscard]] bool started() const noexcept { return deadline_.has_value(); }
++
++private:
++    std::uint32_t budget_us_{};
++    std::optional<std::chrono::steady_clock::time_point> deadline_;
++};
++
 +// Waits until `fence` reaches `value` or `budget` has passed, whichever is
-+// first, polling the fence on a high-resolution timer every 100 us (no
-+// event: one given to SetEventOnCompletion could not be closed safely once
-+// the bound ran out, the fence would still signal it later). Returns at once
-+// when the value is already reached. A fence that reads UINT64_MAX (device
-+// removed) is not waited for.
++// first, polling the fence on the session's high-resolution timer every
++// 100 us (no event: one given to SetEventOnCompletion could not be closed
++// safely once the bound ran out, the fence would still signal it later).
++// Returns at once when the value is already reached. A fence that reads
++// UINT64_MAX (device removed) is not waited for, and nothing waits without
++// the timer (`timers` gives none: never a spin).
 +[[nodiscard]] inline FenceWaitResult wait_fence_bounded(
 +    ID3D12Fence* fence,
 +    std::uint64_t value,
-+    std::chrono::nanoseconds budget) noexcept {
++    std::chrono::nanoseconds budget,
++    PairBusyWaitTimer& timers) noexcept {
 +    const auto started = std::chrono::steady_clock::now();
 +    FenceWaitResult result{};
 +    if (fence == nullptr) {
@@ -266,8 +359,10 @@ index 0000000..eb2211a
 +        budget <= std::chrono::nanoseconds::zero()) {
 +        return result;
 +    }
-+    HANDLE timer = CreateWaitableTimerExW(
-+        nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
++    const HANDLE timer = timers.acquire();
++    if (timer == nullptr) {
++        return result;
++    }
 +    constexpr auto kStep = std::chrono::microseconds(100);
 +    for (;;) {
 +        const auto now = std::chrono::steady_clock::now();
@@ -277,45 +372,225 @@ index 0000000..eb2211a
 +        }
 +        const auto step = std::min<std::chrono::nanoseconds>(
 +            kStep, std::chrono::duration_cast<std::chrono::nanoseconds>(budget - elapsed));
-+        if (timer != nullptr) {
-+            LARGE_INTEGER due{};
-+            due.QuadPart = -std::max<LONGLONG>(1, static_cast<LONGLONG>(step.count() / 100));
-+            if (SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE)) {
-+                static_cast<void>(WaitForSingleObject(timer, 50));
-+            } else {
-+                SwitchToThread();
-+            }
-+        } else {
-+            // No high-resolution timer (before Windows 10 1803): yield, the
-+            // bound is short.
-+            SwitchToThread();
++        LARGE_INTEGER due{};
++        due.QuadPart = -std::max<LONGLONG>(1, static_cast<LONGLONG>(step.count() / 100));
++        if (!SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE) ||
++            WaitForSingleObject(timer, 50) != WAIT_OBJECT_0) {
++            break; // the timer failed: give the pair up rather than spin
 +        }
 +        if (reached()) {
 +            result.reached = true;
 +            break;
 +        }
 +    }
-+    if (timer != nullptr) {
-+        CloseHandle(timer);
-+    }
++    timers.release();
 +    result.waited = std::chrono::duration_cast<std::chrono::nanoseconds>(
 +        std::chrono::steady_clock::now() - started);
 +    return result;
 +}
 +
++// Whether a watch that is still armed is given up for a new one (REVIEW_R7
++// #7): the new refusal names another fence (the synthesizer was made again),
++// or the armed one has waited `stale_after` without its value coming (a
++// device removed, a fence that never gets there).
++inline constexpr std::chrono::seconds kBusyFenceWatchStale{1};
++[[nodiscard]] constexpr bool busy_fence_watch_rearm(
++    bool same_fence, std::chrono::nanoseconds armed_for,
++    std::chrono::nanoseconds stale_after = kBusyFenceWatchStale) noexcept {
++    return !same_fence || armed_for >= stale_after;
++}
++
++// When the fence of a pair refused as busy came after all, measured on a
++// thread-pool wait so that nothing waits for it (synthesis_busy result=3,
++// bridge_flight_logger.hpp; the layer gives the sink). One at a time per
++// session: a refusal while one is pending is not watched, unless the pending
++// one is stale (busy_fence_watch_rearm): then its wait is cancelled, its
++// callback drained, and the new one armed on a fresh event (the old event is
++// closed when its fence has passed the value, else left open: closed, its
++// handle value could be reused and signalled later; at most
++// kMaxAbandonedEvents per session, then nothing more is watched).
++// Destroyed with the session: the wait is cancelled and its callback drained
++// first.
++class BusyFenceWatch {
++public:
++    using Sink = void (*)(std::uint64_t elapsed_us, std::uint64_t a, std::uint64_t b,
++                          std::uint64_t c) noexcept;
++    static constexpr int kMaxAbandonedEvents = 16;
++
++    explicit BusyFenceWatch(Sink sink,
++        std::chrono::nanoseconds stale_after = kBusyFenceWatchStale) noexcept
++        : sink_(sink), stale_after_(stale_after) {}
++    BusyFenceWatch(const BusyFenceWatch&) = delete;
++    BusyFenceWatch& operator=(const BusyFenceWatch&) = delete;
++    ~BusyFenceWatch() {
++        if (wait_ != nullptr) {
++            SetThreadpoolWait(wait_, nullptr, nullptr);
++            WaitForThreadpoolWaitCallbacks(wait_, TRUE);
++            CloseThreadpoolWait(wait_);
++        }
++        close_or_abandon(event_, fence_, value_, armed_);
++        if (fence_ != nullptr) {
++            fence_->Release();
++        }
++    }
++
++    // Nothing when a fresh one is pending or anything fails.
++    void watch(ID3D12Fence* watched, std::uint64_t watched_value,
++               std::uint64_t record_a, std::uint64_t record_b, std::uint64_t record_c) noexcept {
++        if (watched == nullptr || watched_value == 0) {
++            return;
++        }
++        try {
++            HANDLE stale_event{};
++            ID3D12Fence* stale_fence{};
++            std::uint64_t stale_value{};
++            {
++                std::scoped_lock lock(mutex_);
++                if (abandoned_ >= kMaxAbandonedEvents) {
++                    return;
++                }
++                if (armed_) {
++                    if (!busy_fence_watch_rearm(fence_ == watched,
++                            std::chrono::steady_clock::now() - refused_at_, stale_after_)) {
++                        return;
++                    }
++                    // stale: taken out under the lock, cancelled below without it (the
++                    // callback takes the lock)
++                    armed_ = false;
++                    stale_event = event_;
++                    event_ = nullptr;
++                    stale_fence = fence_;
++                    fence_ = nullptr;
++                    stale_value = value_;
++                    ++rearmed_;
++                }
++            }
++            if (stale_event != nullptr || stale_fence != nullptr) {
++                if (wait_ != nullptr) {
++                    SetThreadpoolWait(wait_, nullptr, nullptr);
++                    WaitForThreadpoolWaitCallbacks(wait_, TRUE);
++                }
++                std::scoped_lock lock(mutex_);
++                close_or_abandon(stale_event, stale_fence, stale_value, true);
++                if (stale_fence != nullptr) {
++                    stale_fence->Release();
++                }
++                if (abandoned_ >= kMaxAbandonedEvents) {
++                    return;
++                }
++            }
++            std::scoped_lock lock(mutex_);
++            if (armed_) {
++                return;
++            }
++            if (event_ == nullptr) {
++                event_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
++            }
++            if (wait_ == nullptr && event_ != nullptr) {
++                wait_ = CreateThreadpoolWait(&BusyFenceWatch::fired, this, nullptr);
++            }
++            if (event_ == nullptr || wait_ == nullptr) {
++                return;
++            }
++            refused_at_ = std::chrono::steady_clock::now();
++            a_ = record_a;
++            b_ = record_b;
++            c_ = record_c;
++            watched->AddRef();
++            fence_ = watched;
++            value_ = watched_value;
++            armed_ = true;
++            SetThreadpoolWait(wait_, event_, nullptr);
++            if (FAILED(watched->SetEventOnCompletion(watched_value, event_))) {
++                armed_ = false;
++                fence_->Release();
++                fence_ = nullptr;
++                SetThreadpoolWait(wait_, nullptr, nullptr);
++            }
++        } catch (...) {
++        }
++    }
++
++    // Tests: the state seen from outside.
++    [[nodiscard]] bool armed() noexcept {
++        std::scoped_lock lock(mutex_);
++        return armed_;
++    }
++    [[nodiscard]] int rearmed() noexcept {
++        std::scoped_lock lock(mutex_);
++        return rearmed_;
++    }
++    [[nodiscard]] int abandoned() noexcept {
++        std::scoped_lock lock(mutex_);
++        return abandoned_;
++    }
++
++private:
++    static void CALLBACK fired(
++        PTP_CALLBACK_INSTANCE, PVOID context, PTP_WAIT, TP_WAIT_RESULT) noexcept {
++        auto* const self = static_cast<BusyFenceWatch*>(context);
++        try {
++            std::scoped_lock lock(self->mutex_);
++            if (!self->armed_) {
++                return;
++            }
++            const auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(
++                std::chrono::steady_clock::now() - self->refused_at_).count();
++            if (self->sink_ != nullptr) {
++                self->sink_(static_cast<std::uint64_t>(std::max<std::int64_t>(elapsed, 0)),
++                    self->a_, self->b_, self->c_);
++            }
++            self->armed_ = false;
++            if (self->fence_ != nullptr) {
++                self->fence_->Release();
++                self->fence_ = nullptr;
++            }
++        } catch (...) {
++        }
++    }
++    // An event whose fence may still signal it is left open (counted).
++    void close_or_abandon(HANDLE event, ID3D12Fence* fence, std::uint64_t value,
++                          bool was_armed) noexcept {
++        if (event == nullptr) {
++            return;
++        }
++        const bool may_be_signalled = was_armed && fence != nullptr &&
++            fence->GetCompletedValue() < value;
++        if (may_be_signalled) {
++            ++abandoned_;
++        } else {
++            CloseHandle(event);
++        }
++    }
++
++    Sink sink_{};
++    std::chrono::nanoseconds stale_after_{};
++    std::mutex mutex_;
++    PTP_WAIT wait_{};
++    HANDLE event_{};
++    ID3D12Fence* fence_{};
++    std::uint64_t value_{};
++    std::chrono::steady_clock::time_point refused_at_{};
++    std::uint64_t a_{}, b_{}, c_{};
++    bool armed_{};
++    int rearmed_{};
++    int abandoned_{};
++};
++
 +} // namespace xrfg
 diff --git a/layer/ofxr_bridge.ini b/layer/ofxr_bridge.ini
-index c1d65b9..24aa3c9 100644
+index c1d65b9..4905710 100644
 --- a/layer/ofxr_bridge.ini
 +++ b/layer/ofxr_bridge.ini
-@@ -83,6 +83,11 @@ own_binding_queue=1
+@@ -83,6 +83,12 @@ own_binding_queue=1
  display_time_correction=1
  ; The in-headset diagnostic panel shows the GPU's memory. 0 off (default), 1 on.
  diag_vram=0
 +; When the GPU is still busy with a swapchain's previous pair after the
 +; frame's first swapchain has paired, wait up to this many microseconds for it
 +; instead of dropping the frame's generated frames (0 to 2000; 0 off, the
-+; default). Read live.
++; default). The bound is per frame: all the frame's swapchains together wait
++; at most this long. Read live.
 +busy_wait_us=0
  ; A bridged D3D11 game's colour swapchains hold no runtime images while frame
  ; generation shows its frames: a runtime swapchain is made only for frames
@@ -439,114 +714,43 @@ index 4f8c606..995016d 100644
          return "synthesis_frame_start_wait";
      case BridgeFlightOperation::embedded_configuration: return "embedded_configuration";
 diff --git a/src/layer/openxr_layer.cpp b/src/layer/openxr_layer.cpp
-index bcc8143..7dc24de 100644
+index bcc8143..b8eddb6 100644
 --- a/src/layer/openxr_layer.cpp
 +++ b/src/layer/openxr_layer.cpp
-@@ -1166,6 +1166,94 @@ struct ThroughputPartP90s {
+@@ -1166,6 +1166,19 @@ struct ThroughputPartP90s {
              p90(other_blocked, other_blocked_n)};
  }
  
 +// DCS Control (0145): synthesis_busy result=3 (bridge_flight_logger.hpp):
-+// when the fence of a pair refused as busy came after all, measured on a
-+// thread-pool wait so that nothing waits for it. One at a time per session
-+// (a refusal while one is pending is not watched). Destroyed with the
-+// session: the wait is cancelled and its callback drained first.
-+struct BusyFenceWatch {
-+    std::mutex mutex;
-+    PTP_WAIT wait{};
-+    HANDLE event{};
-+    Microsoft::WRL::ComPtr<ID3D12Fence> fence;
-+    std::uint64_t value{};
-+    std::chrono::steady_clock::time_point refused_at{};
-+    std::uint64_t a{}, b{}, c{};
-+    bool armed{};
-+
-+    BusyFenceWatch() = default;
-+    BusyFenceWatch(const BusyFenceWatch&) = delete;
-+    BusyFenceWatch& operator=(const BusyFenceWatch&) = delete;
-+    ~BusyFenceWatch() {
-+        if (wait != nullptr) {
-+            SetThreadpoolWait(wait, nullptr, nullptr);
-+            WaitForThreadpoolWaitCallbacks(wait, TRUE);
-+            CloseThreadpoolWait(wait);
-+        }
-+        // An event the fence may still signal (its value never came) is left
-+        // open: closed, its handle value could be reused and signalled.
-+        const bool may_be_signalled = armed && fence != nullptr &&
-+            fence->GetCompletedValue() < value;
-+        if (event != nullptr && !may_be_signalled) {
-+            CloseHandle(event);
-+        }
++// the sink of the session's xrfg::BusyFenceWatch (pair_busy.hpp), called on
++// a thread-pool thread when the fence of a pair refused as busy came after
++// all.
++void busy_fence_watch_sink(std::uint64_t elapsed_us, std::uint64_t a, std::uint64_t b,
++                           std::uint64_t c) noexcept {
++    try {
++        xrfg::bridge_flight_logger().timed_event(
++            xrfg::BridgeFlightOperation::synthesis_busy, 3, elapsed_us, a, b, c);
++    } catch (...) {
 +    }
-+
-+    static void CALLBACK fired(
-+        PTP_CALLBACK_INSTANCE, PVOID context, PTP_WAIT, TP_WAIT_RESULT) noexcept {
-+        auto* const watch = static_cast<BusyFenceWatch*>(context);
-+        try {
-+            std::scoped_lock lock(watch->mutex);
-+            if (!watch->armed) {
-+                return;
-+            }
-+            const auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(
-+                std::chrono::steady_clock::now() - watch->refused_at).count();
-+            xrfg::bridge_flight_logger().timed_event(
-+                xrfg::BridgeFlightOperation::synthesis_busy, 3,
-+                static_cast<std::uint64_t>(std::max<std::int64_t>(elapsed, 0)),
-+                watch->a, watch->b, watch->c);
-+            watch->armed = false;
-+            watch->fence.Reset();
-+        } catch (...) {
-+        }
-+    }
-+
-+    // Nothing when one is pending or anything fails.
-+    void watch(ID3D12Fence* watched, std::uint64_t watched_value,
-+               std::uint64_t record_a, std::uint64_t record_b, std::uint64_t record_c) noexcept {
-+        try {
-+            std::scoped_lock lock(mutex);
-+            if (armed || watched == nullptr || watched_value == 0) {
-+                return;
-+            }
-+            if (event == nullptr) {
-+                event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-+            }
-+            if (wait == nullptr && event != nullptr) {
-+                wait = CreateThreadpoolWait(&BusyFenceWatch::fired, this, nullptr);
-+            }
-+            if (event == nullptr || wait == nullptr) {
-+                return;
-+            }
-+            refused_at = std::chrono::steady_clock::now();
-+            a = record_a;
-+            b = record_b;
-+            c = record_c;
-+            fence = watched;
-+            value = watched_value;
-+            armed = true;
-+            SetThreadpoolWait(wait, event, nullptr);
-+            if (FAILED(watched->SetEventOnCompletion(watched_value, event))) {
-+                armed = false;
-+                fence.Reset();
-+                SetThreadpoolWait(wait, nullptr, nullptr);
-+            }
-+        } catch (...) {
-+        }
-+    }
-+};
++}
 +
  struct SessionState {
      explicit SessionState(std::shared_ptr<Dispatch> next_dispatch)
          : dispatch(std::move(next_dispatch)), manual_control(current_layer_directory()) {}
-@@ -1785,6 +1873,8 @@ struct SessionState {
+@@ -1785,6 +1798,12 @@ struct SessionState {
      // GeneratedFrameEndInfo::leader_ready is ever filled and that case is
      // 0.7.2's.
      bool leader_lead_fixed_enabled{};
-+    // DCS Control (0145): synthesis_busy result=3, with logging only.
-+    BusyFenceWatch busy_fence_watch;
++    // DCS Control (0145): synthesis_busy result=3, with logging only; a
++    // watch whose fence changed or never came is re-armed (REVIEW_R7 #7).
++    xrfg::BusyFenceWatch busy_fence_watch{&busy_fence_watch_sink};
++    // DCS Control (0145): the one high-resolution timer `[ofxr]
++    // busy_wait_us`'s waits sleep on, made at its first use (REVIEW_R7 #6).
++    xrfg::PairBusyWaitTimer busy_wait_timer;
      // DCS Control (0138): `[ofxr] steady_2x_deadline` (on unless 0), read at
      // the session's creation; see steady_two_deadline_due_locked.
      bool steady_two_deadline_enabled{};
-@@ -16368,7 +16458,11 @@ void fetch_output_fence(
+@@ -16368,7 +16387,14 @@ void fetch_output_fence(
      bool foveated_two_layers = false,
      // DCS Control (0092): this swapchain's layer is a focus layer with
      // premultiplied colour (SOURCE_ALPHA without UNPREMULTIPLIED).
@@ -555,11 +759,14 @@ index bcc8143..7dc24de 100644
 +    // DCS Control (0145): an earlier swapchain of the same frame has paired
 +    // (prepare_projection_frame); a pair refused as busy here may then wait
 +    // for its fence, `[ofxr] busy_wait_us`.
-+    bool earlier_swapchain_paired = false) noexcept {
++    bool earlier_swapchain_paired = false,
++    // DCS Control (0145): the frame's one bound for those waits, shared by
++    // all its swapchains (prepare_projection_frame); null: no wait.
++    xrfg::PairBusyFrameBudget* busy_frame_budget = nullptr) noexcept {
      PreparedGeneration output{};
      try {
          const auto state = find_swapchain(application_swapchain);
-@@ -16531,6 +16625,60 @@ void fetch_output_fence(
+@@ -16531,6 +16557,62 @@ void fetch_output_fence(
              frame_cockpit_mask != nullptr
                  ? *frame_cockpit_mask
                  : acquire_cockpit_mask(*state->session, display_time);
@@ -571,12 +778,16 @@ index bcc8143..7dc24de 100644
 +        // pass-through and a continuity reset. Off (0) and for the frame's
 +        // first swapchain nothing is asked here: submit_pair's checks answer
 +        // as before. The wait holds no lock; the checks are asked under the
-+        // GPU lock, as submit_pair is.
++        // GPU lock, as submit_pair is. The bound is the frame's
++        // (busy_frame_budget, REVIEW_R7 #1): every swapchain of the frame
++        // waits up to the same deadline, so the application's thread is held
++        // at most the bound in total.
 +        const std::optional<std::uint32_t> busy_extra = extra_synthetic
 +            ? std::optional<std::uint32_t>(extra_synthetic->destination_index)
 +            : std::nullopt;
-+        const std::uint32_t busy_budget_us = request_pair && earlier_swapchain_paired
-+            ? xrfg::pair_busy_wait_budget_us(xrfg::embedded::live_busy_wait_us())
++        const std::uint32_t busy_budget_us =
++            request_pair && earlier_swapchain_paired && busy_frame_budget != nullptr
++            ? busy_frame_budget->budget_us()
 +            : 0U;
 +        const std::uint64_t busy_flags =
 +            (state->session->foveated_layers && foveated_focus ? 1U : 0U) |
@@ -586,8 +797,6 @@ index bcc8143..7dc24de 100644
 +        std::chrono::nanoseconds busy_waited{};
 +        if (busy_budget_us != 0) {
 +            const auto wait_started = std::chrono::steady_clock::now();
-+            const auto budget = std::chrono::duration_cast<std::chrono::nanoseconds>(
-+                std::chrono::microseconds(busy_budget_us));
 +            Microsoft::WRL::ComPtr<ID3D12Fence> busy_fence;
 +            for (;;) {
 +                xrfg::PairBusy busy{};
@@ -602,14 +811,14 @@ index bcc8143..7dc24de 100644
 +                if (busy_first.check == xrfg::PairBusyCheck::none) {
 +                    busy_first = busy;
 +                }
-+                const auto spent = std::chrono::steady_clock::now() - wait_started;
-+                if (spent >= budget ||
++                const auto left = busy_frame_budget->remaining(std::chrono::steady_clock::now());
++                if (left <= std::chrono::nanoseconds::zero() ||
 +                    (busy_fence == nullptr &&
 +                     FAILED(generation->synthesizer->completion_fence(
 +                         busy_fence.ReleaseAndGetAddressOf()))) ||
 +                    !xrfg::wait_fence_bounded(
-+                         busy_fence.Get(), busy.fence_value,
-+                         budget - std::chrono::duration_cast<std::chrono::nanoseconds>(spent))
++                         busy_fence.Get(), busy.fence_value, left,
++                         state->session->busy_wait_timer)
 +                         .reached) {
 +                    break;
 +                }
@@ -620,7 +829,7 @@ index bcc8143..7dc24de 100644
          xrfg::D3D12FrameSynthesisTicket ticket{};
          const auto debug_marker = request_pair && xrfg::bridge_flight_logger().enabled() &&
                  state->session->fps_overlay
-@@ -16800,6 +16948,43 @@ void fetch_output_fence(
+@@ -16800,6 +16882,43 @@ void fetch_output_fence(
              }
          }
  
@@ -664,21 +873,27 @@ index bcc8143..7dc24de 100644
          if (FAILED(submit_result)) {
              output.reason = classify_synthesis_failure(submit_result);
              if (request_pair) {
-@@ -17228,6 +17413,7 @@ void note_foveated_mode(
+@@ -17228,6 +17347,12 @@ void note_foveated_mode(
              }
              mappings = std::span<const ProjectionResourceMapping>(focus_first.data(), focus_first.size());
          }
 +        bool earlier_swapchain_paired = false; // DCS Control (0145)
++        // DCS Control (0145): `[ofxr] busy_wait_us` read once per frame; the
++        // frame's one bound for every swapchain's wait (REVIEW_R7 #1).
++        xrfg::PairBusyFrameBudget busy_frame_budget(request_pair
++            ? xrfg::pair_busy_wait_budget_us(xrfg::embedded::live_busy_wait_us())
++            : 0U);
          for (const ProjectionResourceMapping& mapping : mappings) {
              const auto reprojection_views =
                  build_reprojection_views(snapshot, mapping);
-@@ -17250,7 +17436,10 @@ void note_foveated_mode(
+@@ -17250,7 +17375,11 @@ void note_foveated_mode(
                  periphery_layer, // Foveated layers
                  frame_cockpit_mask_shared ? &frame_cockpit_mask : nullptr,
                  foveated_two_layers, // round 4
 -                foveated_premultiplied_layer(snapshot, mapping, periphery_layer)); // 0092
 +                foveated_premultiplied_layer(snapshot, mapping, periphery_layer), // 0092
-+                earlier_swapchain_paired); // DCS Control (0145)
++                earlier_swapchain_paired, // DCS Control (0145)
++                &busy_frame_budget);
 +            earlier_swapchain_paired = earlier_swapchain_paired ||
 +                (request_pair && generation.kind == PreparedGenerationKind::pair);
              all_expected_kind =
@@ -686,13 +901,16 @@ index bcc8143..7dc24de 100644
              all_anchor_current =
 diff --git a/tests/pair_busy_tests.cpp b/tests/pair_busy_tests.cpp
 new file mode 100644
-index 0000000..c932568
+index 0000000..98aca2b
 --- /dev/null
 +++ b/tests/pair_busy_tests.cpp
-@@ -0,0 +1,166 @@
+@@ -0,0 +1,290 @@
 +// DCS Control (0145): the busy checks of a pair (xrfg::classify_pair_busy, in
 +// submit_pair's order), the bound of `[ofxr] busy_wait_us`, and the bounded
-+// fence wait on a WARP device's fence signalled from the CPU.
++// fence wait on a WARP device's fence signalled from the CPU. REVIEW_R7: the
++// bound is one per frame (four refused swapchains wait the budget in total),
++// the waits use one timer per session and never spin, and a stale fence
++// watch is re-armed.
 +
 +#include "xrfg/pair_busy.hpp"
 +
@@ -700,6 +918,7 @@ index 0000000..c932568
 +#include <wrl/client.h>
 +
 +#include <array>
++#include <atomic>
 +#include <chrono>
 +#include <cstdio>
 +#include <thread>
@@ -785,6 +1004,42 @@ index 0000000..c932568
 +    check(xrfg::pair_busy_wait_budget_us(50000) == 2000, "above 2000 is 2000");
 +}
 +
++// REVIEW_R7 #1: the frame's one deadline, on made-up times.
++void frame_budget() {
++    using namespace std::chrono;
++    const steady_clock::time_point t0{};
++    {
++        xrfg::PairBusyFrameBudget off(0);
++        check(off.remaining(t0) == nanoseconds::zero() && !off.started(), "budget 0: no wait, no deadline");
++    }
++    xrfg::PairBusyFrameBudget budget(2000);
++    check(budget.budget_us() == 2000 && !budget.started(), "a frame's budget starts unstarted");
++    check(budget.remaining(t0 + microseconds(300)) == microseconds(2000) && budget.started(),
++        "the first wait of the frame gets the whole budget and fixes the deadline");
++    check(budget.remaining(t0 + microseconds(1300)) == microseconds(1000),
++        "a later swapchain's wait ends by the same deadline");
++    check(budget.remaining(t0 + microseconds(2300)) == nanoseconds::zero(),
++        "at the deadline nothing is left");
++    check(budget.remaining(t0 + microseconds(9000)) == nanoseconds::zero(),
++        "after the deadline nothing is left");
++}
++
++// REVIEW_R7 #7: when a pending watch is given up for a new one.
++void watch_rearm_rule() {
++    using namespace std::chrono;
++    check(!xrfg::busy_fence_watch_rearm(true, milliseconds(10)), "same fence, fresh: kept");
++    check(xrfg::busy_fence_watch_rearm(false, milliseconds(10)), "another fence: re-armed");
++    check(xrfg::busy_fence_watch_rearm(true, seconds(1)), "same fence, a second old: re-armed");
++    check(xrfg::busy_fence_watch_rearm(true, milliseconds(60), milliseconds(50)), "stale bound is the caller's");
++}
++
++std::atomic<int> g_sink_calls{0};
++std::atomic<std::uint64_t> g_sink_b{0};
++void test_sink(std::uint64_t, std::uint64_t, std::uint64_t b, std::uint64_t) noexcept {
++    g_sink_b = b;
++    ++g_sink_calls;
++}
++
 +int fence_waits() {
 +    using Microsoft::WRL::ComPtr;
 +    ComPtr<IDXGIFactory4> factory;
@@ -803,23 +1058,24 @@ index 0000000..c932568
 +        return 1;
 +    }
 +    using namespace std::chrono;
++    xrfg::PairBusyWaitTimer timers;
 +    // Reached already: no wait at all.
 +    {
-+        const auto result = xrfg::wait_fence_bounded(fence.Get(), 5, microseconds(2000));
++        const auto result = xrfg::wait_fence_bounded(fence.Get(), 5, microseconds(2000), timers);
 +        check(result.reached && result.waited == nanoseconds::zero(), "a reached value returns at once");
 +    }
 +    // Never reached: the bound is kept. Its lower side exactly; its upper
 +    // side with slack for a loaded test machine (a 100 us step overshoots by
 +    // the scheduler's latency at most once).
 +    {
-+        const auto result = xrfg::wait_fence_bounded(fence.Get(), 6, microseconds(2000));
++        const auto result = xrfg::wait_fence_bounded(fence.Get(), 6, microseconds(2000), timers);
 +        check(!result.reached, "an unreached value is given up");
 +        check(result.waited >= microseconds(2000), "the bound is waited out");
 +        check(result.waited < milliseconds(25), "the bound is not overrun");
 +    }
 +    // A zero bound never waits.
 +    {
-+        const auto result = xrfg::wait_fence_bounded(fence.Get(), 6, nanoseconds::zero());
++        const auto result = xrfg::wait_fence_bounded(fence.Get(), 6, nanoseconds::zero(), timers);
 +        check(!result.reached && result.waited < milliseconds(5), "a zero bound does not wait");
 +    }
 +    // Reached within the bound: the wait ends soon after the signal, well
@@ -830,14 +1086,95 @@ index 0000000..c932568
 +            std::this_thread::sleep_for(milliseconds(1));
 +            static_cast<void>(fence->Signal(7));
 +        });
-+        const auto result = xrfg::wait_fence_bounded(fence.Get(), 7, milliseconds(500));
++        const auto result = xrfg::wait_fence_bounded(fence.Get(), 7, milliseconds(500), timers);
 +        signaller.join();
 +        check(result.reached, "a value signalled within the bound is reached");
 +        check(result.waited >= microseconds(500) && result.waited < milliseconds(400),
 +            "the wait ends with the signal, not the bound");
 +    }
 +    // A null fence is not waited for.
-+    check(!xrfg::wait_fence_bounded(nullptr, 1, microseconds(2000)).reached, "no fence: not reached");
++    check(!xrfg::wait_fence_bounded(nullptr, 1, microseconds(2000), timers).reached, "no fence: not reached");
++
++    // REVIEW_R7 #6: one timer for every wait of the session, made once; a
++    // timer another thread holds means no wait at all (never a spin).
++    check(timers.made(), "the session's timer was made at the first wait");
++    {
++        const HANDLE held = timers.acquire();
++        check(held != nullptr, "the timer can be taken");
++        const auto result = xrfg::wait_fence_bounded(fence.Get(), 100, microseconds(2000), timers);
++        check(!result.reached && result.waited == nanoseconds::zero(),
++            "the timer in use: no wait, no spin");
++        check(timers.acquire() == nullptr, "a held timer is not given twice");
++        timers.release();
++        check(timers.acquire() == held, "released, the same timer is given again");
++        timers.release();
++    }
++
++    // REVIEW_R7 #1: four swapchains of one frame each refused on a fence
++    // that never comes, as prepare_frame_generation asks: all of them
++    // together wait the frame's budget, not the budget each.
++    {
++        constexpr std::uint32_t kBudgetUs = 2000;
++        xrfg::PairBusyFrameBudget frame(kBudgetUs);
++        const auto frame_started = steady_clock::now();
++        nanoseconds waited_each[4]{};
++        for (int swapchain = 0; swapchain < 4; ++swapchain) {
++            const auto left = frame.remaining(steady_clock::now());
++            if (left <= nanoseconds::zero()) {
++                continue; // prepare_frame_generation gives the pair up at once
++            }
++            waited_each[swapchain] =
++                xrfg::wait_fence_bounded(fence.Get(), 1000, left, timers).waited;
++        }
++        const auto total = steady_clock::now() - frame_started;
++        check(waited_each[0] >= microseconds(kBudgetUs), "the first refused swapchain waits the budget");
++        check(waited_each[1] + waited_each[2] + waited_each[3] < microseconds(500),
++            "the frame's later refused swapchains find the deadline passed");
++        // the old bound per swapchain held the thread 4 x 2 ms; the slack is
++        // one timer step overshoot on a loaded machine
++        check(total < microseconds(kBudgetUs) + milliseconds(2),
++            "four refused swapchains in one frame wait the budget in total");
++        std::printf("  4 refused swapchains: %.3f ms in total (budget %.3f ms)\n",
++            duration<double, std::milli>(total).count(), kBudgetUs / 1000.0);
++    }
++
++    // REVIEW_R7 #7: a watch on a fence that never comes is re-armed for a
++    // new refusal on another fence or once stale, and the new one fires.
++    {
++        ComPtr<ID3D12Fence> never;
++        ComPtr<ID3D12Fence> later;
++        if (FAILED(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(never.GetAddressOf()))) ||
++            FAILED(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(later.GetAddressOf())))) {
++            std::fprintf(stderr, "FAILED: CreateFence\n");
++            return 1;
++        }
++        {
++            xrfg::BusyFenceWatch watch(&test_sink, milliseconds(50));
++            g_sink_calls = 0;
++            watch.watch(never.Get(), 10, 1, 11, 1);
++            check(watch.armed(), "a refusal is watched");
++            watch.watch(never.Get(), 11, 1, 12, 1);
++            check(watch.armed() && watch.rearmed() == 0, "same fence, fresh: the pending watch is kept");
++            watch.watch(later.Get(), 5, 2, 22, 1);
++            check(watch.armed() && watch.rearmed() == 1, "another fence: the stale watch is re-armed");
++            static_cast<void>(later->Signal(5));
++            for (int i = 0; i < 200 && g_sink_calls.load() == 0; ++i) {
++                std::this_thread::sleep_for(milliseconds(5));
++            }
++            check(g_sink_calls.load() == 1 && g_sink_b.load() == 22 && !watch.armed(),
++                "the re-armed watch fires for the new fence (result=3 measured again)");
++            watch.watch(never.Get(), 20, 3, 33, 1);
++            std::this_thread::sleep_for(milliseconds(80));
++            watch.watch(never.Get(), 21, 3, 34, 1);
++            check(watch.armed() && watch.rearmed() == 2, "same fence, older than the stale bound: re-armed");
++            static_cast<void>(never->Signal(21));
++            for (int i = 0; i < 200 && g_sink_calls.load() < 2; ++i) {
++                std::this_thread::sleep_for(milliseconds(5));
++            }
++            check(g_sink_calls.load() == 2 && g_sink_b.load() == 34, "the re-armed watch on the same fence fires");
++            check(watch.abandoned() == 2, "the two events whose fence had not come yet when re-armed are left open, counted");
++        }
++    }
 +    return 0;
 +}
 +
@@ -846,6 +1183,8 @@ index 0000000..c932568
 +int main() {
 +    classify_sequences();
 +    budget_bounds();
++    frame_budget();
++    watch_rearm_rule();
 +    if (fence_waits() != 0) {
 +        return 1;
 +    }
