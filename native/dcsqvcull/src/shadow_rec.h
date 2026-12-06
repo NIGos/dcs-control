@@ -1308,6 +1308,38 @@ bool TexCheckRaw(const gbbatch::TexEnv& env, const TexEntry& e) {
          memcmp(e.gTb, e.thr, static_cast<size_t>(e.nthr) * 4) == 0;
 }
 
+// Small render-thread round, kSrTexPrefetch (config.inc): the texture checks walk scattered memory (our entries, then
+// DCS's texture objects: the profile's TexCheckRaw is load latency). A loop over entries prefetches, kTexPfEnt entries
+// ahead, the entry's three lines (slot / version / tex / the g* fields / views[0]) and, kTexPfTex entries ahead, the
+// texture's lines TexCheckRaw reads (+0 vtable and inner, +0x80/+0x90, +0x180..+0x1bf, +0x678). Prefetches only: DCS's
+// memory is never loaded by them (a texture freed since cannot fault here), and the entry's tex pointer is our own
+// memory. Nothing a check returns or writes changes.
+constexpr uint32_t kTexPfEnt = 16, kTexPfTex = 8;
+inline void TexPfEntry(const void* e) {
+  const char* p = static_cast<const char*>(e);
+  _mm_prefetch(p, _MM_HINT_T0);
+  _mm_prefetch(p + 64, _MM_HINT_T0);
+  _mm_prefetch(p + 128, _MM_HINT_T0);
+}
+inline void TexPfTex(const TexEntry* e) {
+  const char* t = reinterpret_cast<const char*>(e->tex);
+  if (!t) return;
+  _mm_prefetch(t, _MM_HINT_T0);
+  _mm_prefetch(t + 0x80, _MM_HINT_T0);
+  _mm_prefetch(t + 0x180, _MM_HINT_T0);
+  _mm_prefetch(t + 0x678, _MM_HINT_T0);
+}
+// Before checking ents[k] of [k, end): the two prefetch stages for the entries ahead.
+inline void TexPfAhead(const TexEntry* const* ents, uint32_t k, uint32_t end) {
+  if (k + kTexPfEnt < end) TexPfEntry(ents[k + kTexPfEnt]);
+  if (k + kTexPfTex < end) TexPfTex(ents[k + kTexPfTex]);
+}
+// The first kTexPfTex entries' textures (their entries are loaded right away).
+inline void TexPfStart(const TexEntry* const* ents, uint32_t first, uint32_t end) {
+  for (uint32_t k = first; k < end && k < first + kTexPfEnt; ++k) TexPfEntry(ents[k]);
+  for (uint32_t k = first; k < end && k < first + kTexPfTex; ++k) TexPfTex(ents[k]);
+}
+
 // getSRV's choice for this size from the entry (pure). False: the view index
 // is outside the view vector (DCS would read past it).
 inline bool TexPick(const TexEntry& e, uint64_t size, ID3D11ShaderResourceView** v) {
@@ -3197,7 +3229,18 @@ uint32_t ReplayStreamingRaw(const Job& j) {
 // gives the snapshot's view and has no swap due (kPExecuted = 0 when so).
 int CheckTexturesRaw(const Job& j) {
   const gbbatch::TexEnv& env = j.env->tex;
+  const bool pf = j.resolved && SmallRt(kSrTexPrefetch);  // the entries' path only (the others read no entry)
   for (uint32_t k = 0; k < j.texKeyCount; ++k) {
+    if (pf) {
+      if (k + kTexPfEnt < j.texKeyCount) {
+        const TexKey& a = j.texKeys[k + kTexPfEnt];
+        if (a.used && a.read && a.e) TexPfEntry(a.e);
+      }
+      if (k + kTexPfTex < j.texKeyCount) {
+        const TexKey& a = j.texKeys[k + kTexPfTex];
+        if (a.used && a.read && a.e) TexPfTex(a.e);
+      }
+    }
     const TexKey& t = j.texKeys[k];
     if (!t.used) continue;
     if (t.read && j.resolved) {

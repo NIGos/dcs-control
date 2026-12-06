@@ -146,7 +146,7 @@ struct Config {
   // [Perception] CockpitTrueIpdOwnshipOneRead, each behind its own key; the three keys below are the cumulative A/B's.
   bool smallExactOff = false;            // [D3D] SmallExactOff (measure only, live): 1 holds every small exact lever off (EarlyShaders as 0, the ownship one-read off) whatever their own keys say
   // Render-thread efficiency round (2026-12-05, cockpit_ipd.h kLean*): exact levers, all on by default; a set bit holds one off.
-  uint32_t rtLeanOff = 0;                // [D3D] RtLeanOff (measure only, live): bit 1 ownship scan prefetch, 2 DrawPre masks-only path, 4 G-buffer probe VS memo, 8 G-buffer probe back-off, 16 table-write region cache; 31 = all off
+  uint32_t rtLeanOff = 0;                // [D3D] RtLeanOff (measure only, live): bit 1 ownship scan prefetch, 2 DrawPre masks-only path, 4 G-buffer probe VS memo, 8 G-buffer probe back-off, 16 table-write region cache, 32 mask replay save, 64 recorder texture-check prefetch, 128 pass record cache, 256 pass name compare in place; 511 = all off
   int smallExactLogSec = 0;              // [D3D] SmallExactLogSec: seconds per "small exact:" window line (0 = no line, the default; else 2..3600)
   int smallExactBlock = 0;               // [D3D] SmallExactBlock: the A/B runner's block tag (a change starts a new window; measure only)
   // Small exact levers, second round (2026-12-03, small-exact\SMALL_EXACT2.md): each behind its own key (module default
@@ -384,6 +384,22 @@ struct Config {
 
 Config g_cfg;
 bool g_mute = false;  // set by the offline tests
+
+// Small render-thread round (2026-12-06, artifacts\rt-audit-2026-12-05\SMALL_RT.md): more exact levers, further bits of
+// [D3D] RtLeanOff (a set bit holds that lever off, live: the old code). Each keeps DCS's image, its D3D state and every
+// reference count as before (test/rt_lean_test.h compares the old and new paths).
+//   32 kSrMaskSave    the DLSS mask replays' save / restore (fixation_depth.h MaskReplayBegin / End): no 2.7 KB clear
+//                     of a save block that the last restore left empty, the UAV range found in one scan, only the
+//                     saved slots released, the device's UAV slot count kept per device
+//   64 kSrTexPrefetch the recorders' texture checks (gb_rec.h CheckSegmentRaw / PlanSegRaw, shadow_rec.h
+//                     CheckTexturesRaw) prefetch the entries and texture lines they read a few entries ahead
+//  128 kSrPassRec     early_shaders.h RecOf: a small direct-mapped cache of the pass records in front of the map
+//  256 kSrPassIs      fixation_depth.h PassIs: the pass name compared in place (no copy, no strcmp call)
+enum : uint32_t { kSrMaskSave = 32, kSrTexPrefetch = 64, kSrPassRec = 128, kSrPassIs = 256, kSrAll = 480 };
+constexpr uint32_t kRtLeanOffMask = 511;  // every RtLeanOff bit (1..16 the first round, 32..256 this one)
+std::atomic<uint32_t> g_smallRtOff{0};
+inline bool SmallRt(uint32_t bit) { return (g_smallRtOff.load(std::memory_order_relaxed) & bit) == 0; }
+inline void SetSmallRtOff(uint32_t bits) { g_smallRtOff.store(bits & kSrAll, std::memory_order_relaxed); }
 
 // Audible cue for the user in the headset (Beep is synchronous).
 std::atomic<bool> g_beeps{true};  // [General] Beeps
