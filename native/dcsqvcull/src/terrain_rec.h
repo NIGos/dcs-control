@@ -74,6 +74,7 @@ thread_local int t_ord = 0;                                  // item calls so fa
 thread_local int t_allowLo = 0, t_allowHi = 0x7fffffff;      // only calls in [lo, hi) may be skipped
 thread_local bool t_noProbe = false;                         // diagnosis runs: records untouched
 thread_local bool t_forceInline = false;                     // diagnosis runs: the worker's lists not used
+thread_local bool t_skipAny = false;                         // diagnosis: any guarded call may be skipped (inline)
 thread_local int t_reprobeOrd = -1;                          // diagnosis: probe this call into g_diagRec only
 thread_local std::vector<std::pair<void*, void*>>* t_ordLog = nullptr;  // (mat, item) per call number
 void Flush();  // replay: draws the skipped items (defined with the replay block)
@@ -449,6 +450,8 @@ uint64_t g_cooled = 0;  // item calls drawn stock straight away (refused item in
 // Render-thread time of the recorder's own work per frame (rdtsc; the TSC rate measured at Install).
 struct TimeCounters {
   uint64_t guard = 0, skip = 0, flush = 0, probe = 0, probes = 0, probesSaved = 0;
+  uint64_t exec = 0, restore = 0;    // of skip + flush: ExecuteCommandList, the effect/streaming restore
+  uint64_t stock = 0, stockN = 0;    // DCS's own vt[8] for items drawn stock while replay is on (cycles, calls)
 };
 TimeCounters g_tm;
 double g_tscPerMs = 3.0e6;
@@ -757,7 +760,9 @@ void MatCommon(MatFn orig, void* mat, void* item, void* ctx, void* renderable) {
     BeginProbe(mat);
     g_tm.probe += __rdtsc() - t0;
   }
+  const uint64_t ts = __rdtsc();
   orig(mat, item, ctx, renderable);
+  if (replay && !probe) g_tm.stock += __rdtsc() - ts, g_tm.stockN++;
   if (probe) {
     t0 = __rdtsc();
     EndProbe(mat, item, g.hash);
@@ -973,8 +978,9 @@ enum PkWhy : int {
 };
 const char* const kPkWhyName[kPkWhys] = {"ok", "GS/HS/DS bound", "tbuffer", "state not reproducible", "primitive type",
                                          "apply without draw", "renderer draw flags", "fault", "fx variable kind"};
-enum PreWhy : int { kPreOk, kPreTargets, kPreViewport, kPreScissor, kPreDcsCb, kPreFault, kPreWhys };
-const char* const kPreWhyName[kPreWhys] = {"ok", "targets", "viewports", "scissors", "dcs cb buffers", "fault"};
+enum PreWhy : int { kPreOk, kPreTargets, kPreViewport, kPreScissor, kPreDcsCb, kPreFault, kPrePassCb, kPreWhys };
+const char* const kPreWhyName[kPreWhys] = {"ok", "targets", "viewports", "scissors", "dcs cb buffers", "fault",
+                                           "pass cb bindings"};
 struct ReplayCounters {
   uint64_t skipped = 0, flushes = 0, flushedItems = 0, lateStock = 0, lateStockItems = 0, recordFail = 0;
   uint64_t restoreFault = 0, segExec = 0, inlineRuns = 0, notReady = 0, segQueued = 0;
@@ -1172,7 +1178,11 @@ bool EnsureInline(ID3D11DeviceContext* imm) {
   g_inl.ready = true;
   return true;
 }
+ID3D11DeviceContext1* g_imm1 = nullptr;  // the immediate context's ID3D11DeviceContext1 (one reference; preflight)
+ID3D11DeviceContext* g_imm1Of = nullptr;
 void ReleaseInline() {
+  defrec::SafeRelease(g_imm1);
+  g_imm1Of = nullptr;
   g_inl.ring.Release();
   defrec::SafeRelease(g_inl.def1);
   defrec::SafeRelease(g_inl.def);
@@ -1376,6 +1386,57 @@ int UserCbs(const std::vector<Skipped>& run) {
     return kPreFault;
   }
 }
+// A packet's constant-buffer slots that the list neither replaces with a copy (Fix) nor takes from DCS's own effect
+// buffers (userCbs) were bound by the pass, not by the item: stock draws use what is bound now. The packet's binding
+// (buffer, first, count) must be the immediate context's current one. Live 2026-12-06 (F-4E flat shadows, forest):
+// VS/PS b6/b7 differed between a record and a fresh probe of the same item.
+enum CbSlotKind : int { kCbPass, kCbFix, kCbDcs };
+int CbKind(const Packet& p, int stage, UINT slot, ID3D11Buffer* b) {
+  for (const Fix& fx : p.fixes)
+    if (fx.stage == stage && fx.slot == slot) return kCbFix;
+  for (const auto& u : p.userCbs)
+    if (u.second == b) return kCbDcs;
+  return kCbPass;
+}
+struct CbNow {
+  ID3D11Buffer* b[defrec::kCbSlots] = {};
+  UINT first[defrec::kCbSlots] = {}, num[defrec::kCbSlots] = {};
+  void Release() {
+    for (auto*& x : b) defrec::SafeRelease(x);
+  }
+};
+uint64_t g_passCbMiss[2][defrec::kCbSlots] = {};  // per stage and slot: runs drawn by DCS because of it
+int PassCbs(ID3D11DeviceContext* imm, const std::vector<Skipped>& run) {
+  if (g_imm1Of != imm) {
+    defrec::SafeRelease(g_imm1);
+    imm->QueryInterface(__uuidof(ID3D11DeviceContext1), reinterpret_cast<void**>(&g_imm1));
+    g_imm1Of = imm;
+  }
+  if (!g_imm1) return kPrePassCb;
+  CbNow now[2];
+  g_imm1->VSGetConstantBuffers1(0, defrec::kCbSlots, now[0].b, now[0].first, now[0].num);
+  g_imm1->PSGetConstantBuffers1(0, defrec::kCbSlots, now[1].b, now[1].first, now[1].num);
+  int r = kPreOk;
+  for (const Skipped& sk : run) {
+    for (const auto& p : sk.rec->pk) {
+      for (int st = 0; st < 2 && r == kPreOk; ++st) {
+        const defrec::StageState& ss = st ? p->st.psStage : p->st.vsStage;
+        for (UINT i = 0; i < defrec::kCbSlots; ++i) {
+          if (!ss.cb[i] || CbKind(*p, st, i, ss.cb[i]) != kCbPass) continue;
+          if (now[st].b[i] != ss.cb[i] || now[st].first[i] != ss.cbFirst[i] || now[st].num[i] != ss.cbNum[i]) {
+            g_passCbMiss[st][i]++;
+            r = kPrePassCb;
+            break;
+          }
+        }
+      }
+      if (r != kPreOk) break;
+    }
+    if (r != kPreOk) break;
+  }
+  now[0].Release(), now[1].Release();
+  return r;
+}
 bool TargetsMatch(ID3D11DeviceContext* imm, const Packet* first);
 int Preflight(ID3D11DeviceContext* imm, const std::vector<Skipped>& run) {
   const Packet* first = run.front().rec->pk.front().get();
@@ -1393,7 +1454,8 @@ int Preflight(ID3D11DeviceContext* imm, const std::vector<Skipped>& run) {
       if (p->st.vpCount != first->st.vpCount ||
           memcmp(p->st.vp, first->st.vp, sizeof(D3D11_VIEWPORT) * first->st.vpCount) != 0)
         return kPreViewport;
-  return UserCbs(run);
+  const int u = UserCbs(run);
+  return u != kPreOk ? u : PassCbs(imm, run);
 }
 bool TargetsMatch(ID3D11DeviceContext* imm, const Packet* first) {
   ID3D11RenderTargetView* rtv[defrec::kRtvSlots] = {};
@@ -1440,12 +1502,16 @@ void Flush() {
     own = true;
     g_r.inlineRuns++;
   }
+  uint64_t te = __rdtsc();
   imm->ExecuteCommandList(list, TRUE);
+  const uint64_t tr = __rdtsc();
+  g_tm.exec += tr - te;
   if (own) list->Release();
   if (!Restore(t_skip)) {
     g_r.restoreFault++;
     if (!g_replayLatched.exchange(true)) Log("terrain rec replay: effect state restore faulted; replay off for the session");
   }
+  g_tm.restore += __rdtsc() - tr;
   const size_t n = t_skip.size();
   g_r.flushes++;
   g_r.flushedItems += n;
@@ -1718,7 +1784,7 @@ bool TrySkip(MatFn orig, void* mat, void* item, void* ctx, void* renderable, uin
       }
     }
   }
-  if (!g_inlineAll.load(std::memory_order_relaxed)) return false;
+  if (!g_inlineAll.load(std::memory_order_relaxed) && !t_skipAny) return false;
   t_skip.push_back(Skipped{orig, mat, item, ctx, renderable, rec});
   g_r.skipped++;
   if (t_skip.size() >= kMaxRun) Flush();
@@ -1819,6 +1885,7 @@ void DiagReprobe(MatFn orig, void* mat, void* item, void* ctx, void* renderable)
 struct VerifyCounters {
   uint64_t runs = 0, skippedNoTargets = 0, unsupportedTarget = 0, comparedBytes = 0, unexplained = 0, dcsVaries = 0;
   uint64_t replayedItems = 0;
+  uint64_t tA = 0, tB = 0, tC = 0;  // cycles of the stock, replayed and second stock run of the verified calls
 };
 VerifyCounters g_v;
 uint64_t g_lastVerifyMs = 0;
@@ -1924,11 +1991,16 @@ template <typename T>
 void DiffField(std::string& out, const char* name, const T& a, const T& b) {
   if (memcmp(&a, &b, sizeof(T)) != 0) out += std::string(out.empty() ? "" : ", ") + name;
 }
-void DiffStage(std::string& out, const char* st, const defrec::StageState& a, const defrec::StageState& b) {
-  char n[32];
+void DiffStage(std::string& out, const char* st, int stage, const Packet& pa, const defrec::StageState& a,
+               const defrec::StageState& b) {
+  char n[192];
+  static const char* const kKind[] = {"bound by the pass", "replaced by a copy", "DCS's effect buffer"};
   for (UINT i = 0; i < defrec::kCbSlots; ++i)
     if (a.cb[i] != b.cb[i] || a.cbFirst[i] != b.cbFirst[i] || a.cbNum[i] != b.cbNum[i])
-      snprintf(n, sizeof n, "%s cb%u", st, i), DiffField(out, n, 0, 1);
+      snprintf(n, sizeof n, "%s cb%u (%s; buffer %s, first %u/%u, count %u/%u)", st, i,
+               kKind[a.cb[i] ? CbKind(pa, stage, i, a.cb[i]) : 0], a.cb[i] != b.cb[i] ? "differs" : "same",
+               a.cbFirst[i], b.cbFirst[i], a.cbNum[i], b.cbNum[i]),
+          DiffField(out, n, 0, 1);
   for (UINT i = 0; i < defrec::kSrvSlots; ++i)
     if (a.srv[i] != b.srv[i]) snprintf(n, sizeof n, "%s srv%u", st, i), DiffField(out, n, 0, 1);
   for (UINT i = 0; i < defrec::kSampSlots; ++i)
@@ -1958,7 +2030,7 @@ std::string DiffRec(const ItemRec& a, const ItemRec& b) {
     DiffField(f, "ib format", x.ibFormat, y.ibFormat), DiffField(f, "ib offset", x.ibOffset, y.ibOffset);
     DiffField(f, "vs", x.vs, y.vs), DiffField(f, "ps", x.ps, y.ps), DiffField(f, "gs", x.gs, y.gs);
     DiffField(f, "hs", x.hs, y.hs), DiffField(f, "ds", x.ds, y.ds);
-    DiffStage(f, "VS", x.vsStage, y.vsStage), DiffStage(f, "PS", x.psStage, y.psStage);
+    DiffStage(f, "VS", 0, p, x.vsStage, y.vsStage), DiffStage(f, "PS", 1, p, x.psStage, y.psStage);
     if (p.fixes.size() != q.fixes.size()) {
       DiffField(f, "fx cb count", 0, 1);
     } else {
@@ -2010,15 +2082,15 @@ int g_diagOrd = -1;       // the culprit call number (-1: none found)
 std::string g_diagWhat;   // the record's fields that differ from a fresh probe
 uint64_t DiagRun(void* self, int shading, void* ctx, uint32_t flags, std::vector<VTarget>& tg,
                  const std::vector<std::vector<uint8_t>>& ra, const std::vector<std::vector<uint8_t>>& rc, int lo,
-                 int hi, bool inl, uint64_t* skipped) {
+                 int hi, bool inl, uint64_t* skipped, bool any = false) {
   auto* imm = static_cast<ID3D11DeviceContext*>(g_ctx);
   for (VTarget& t : tg) Load(imm, t, 0);
   const uint64_t sk0 = g_r.skipped;
-  t_ord = 0, t_allowLo = lo, t_allowHi = hi, t_noProbe = true, t_forceInline = inl;
+  t_ord = 0, t_allowLo = lo, t_allowHi = hi, t_noProbe = true, t_forceInline = inl, t_skipAny = any;
   t_callSeqClear();
   g_terrOrig(self, shading, ctx, flags);
   Flush();
-  t_allowLo = 0, t_allowHi = 0x7fffffff, t_noProbe = false, t_forceInline = false;
+  t_allowLo = 0, t_allowHi = 0x7fffffff, t_noProbe = false, t_forceInline = false, t_skipAny = false;
   t_callSeqClear();
   if (skipped) *skipped = g_r.skipped - sk0;
   uint64_t words = 0;
@@ -2058,7 +2130,8 @@ void Diagnose(void* self, int shading, void* ctx, uint32_t flags, std::vector<VT
   const int c = lo - 1;
   g_diagOrd = c;
   uint64_t skAlone = 0;
-  const uint64_t alone = DiagRun(self, shading, ctx, flags, tg, ra, rc, c, c + 1, useInl, &skAlone);
+  // alone: that call skipped by itself (inline; a call inside a segment is not skippable by the plan alone)
+  const uint64_t alone = DiagRun(self, shading, ctx, flags, tg, ra, rc, c, c + 1, true, &skAlone, true);
   void* mat = c >= 0 && c < n ? calls[c].first : nullptr;
   void* item = c >= 0 && c < n ? calls[c].second : nullptr;
   auto it = g_items.find(Key{mat, item, t_shading, t_view, -1});
@@ -2122,22 +2195,28 @@ bool VerifyCall(void* self, int shading, void* ctx, uint32_t flags) {
   std::vector<std::pair<void*, void*>> calls;  // (mat, item) per call number, from A
   t_stockOnly = true;  // A
   t_ord = 0, t_ordLog = &calls;
+  uint64_t tv = __rdtsc();
   g_terrOrig(self, shading, ctx, flags);
+  g_v.tA += __rdtsc() - tv;
   t_ordLog = nullptr;
   t_stockOnly = false;
   for (VTarget& t : tg) Save(imm, t, 1), Load(imm, t, 0);
   const uint64_t sk0 = g_r.skipped;  // B (replay; its sequence makes the next plan)
   t_callSeqClear();
   t_ord = 0;
+  tv = __rdtsc();
   g_terrOrig(self, shading, ctx, flags);
   Flush();
+  g_v.tB += __rdtsc() - tv;
   g_v.replayedItems += g_r.skipped - sk0;
   for (VTarget& t : tg) Save(imm, t, 2), Load(imm, t, 0);
   std::vector<std::pair<void*, void*>> seqB;
   seqB.swap(t_callSeq);
   t_stockOnly = true;  // C: what the frame keeps
   t_ord = 0;
+  tv = __rdtsc();
   g_terrOrig(self, shading, ctx, flags);
+  g_v.tC += __rdtsc() - tv;
   t_stockOnly = false;
   seqB.swap(t_callSeq);
   for (VTarget& t : tg) Save(imm, t, 3);
@@ -2332,21 +2411,40 @@ void Report(double sec) {
   }
   {
     const double k = 1.0 / g_tscPerMs / f;
+    std::string slots;
+    for (int st = 0; st < 2; ++st)
+      for (UINT i = 0; i < defrec::kCbSlots; ++i)
+        if (g_passCbMiss[st][i]) {
+          char b[48];
+          snprintf(b, sizeof b, "%s%s b%u %llu", slots.empty() ? " (" : ", ", st ? "PS" : "VS", i,
+                   static_cast<unsigned long long>(g_passCbMiss[st][i]));
+          slots += b;
+        }
+    if (!slots.empty()) slots += ")";
+    const double us = 1000.0 / g_tscPerMs;
     Log("terrain rec cost block=%d: render-thread ms/f guard %.3f, skip %.3f, flush (lists, restore, DCS's late draws) "
-        "%.3f, probe %.3f (%.1f probes/f, %.1f probes/f saved by a valid record); shader plans built %llu; flushes "
-        "drawn by DCS because of: targets %llu, viewports %llu, scissors %llu, dcs cb buffers %llu, fault %llu",
-        g_block, g_tm.guard * k, g_tm.skip * k, g_tm.flush * k, g_tm.probe * k, g_tm.probes / f, g_tm.probesSaved / f,
+        "%.3f [of skip + flush: ExecuteCommandList %.3f, restore %.3f], probe %.3f (%.1f probes/f, %.1f probes/f saved "
+        "by a valid record); DCS's own item call drawn stock %.2f us (%.1f/f); shader plans built %llu; flushes drawn "
+        "by DCS because of: targets %llu, viewports %llu, scissors %llu, dcs cb buffers %llu, pass cb bindings %llu%s, "
+        "fault %llu",
+        g_block, g_tm.guard * k, g_tm.skip * k, g_tm.flush * k, g_tm.exec * k, g_tm.restore * k, g_tm.probe * k,
+        g_tm.probes / f, g_tm.probesSaved / f, g_tm.stockN ? g_tm.stock * us / g_tm.stockN : 0.0, g_tm.stockN / f,
         static_cast<unsigned long long>(g_planBuilds), static_cast<unsigned long long>(g_r.preWhy[kPreTargets]),
         static_cast<unsigned long long>(g_r.preWhy[kPreViewport]), static_cast<unsigned long long>(g_r.preWhy[kPreScissor]),
-        static_cast<unsigned long long>(g_r.preWhy[kPreDcsCb]), static_cast<unsigned long long>(g_r.preWhy[kPreFault]));
+        static_cast<unsigned long long>(g_r.preWhy[kPreDcsCb]), static_cast<unsigned long long>(g_r.preWhy[kPrePassCb]),
+        slots.c_str(), static_cast<unsigned long long>(g_r.preWhy[kPreFault]));
   }
   if (g_verify.load())
     Log("terrain rec verify block=%d: runs %llu (no targets %llu, unsupported targets %llu), items replayed in them %llu, "
-        "compared %.1f MB, unexplained words %llu, words where DCS's own two stock draws differ %llu%s",
+        "compared %.1f MB, unexplained words %llu, words where DCS's own two stock draws differ %llu%s; call time "
+        "(render thread, ms per verified call; the copies around them not counted): stock %.3f, replayed %.3f, "
+        "stock again %.3f",
         g_block, static_cast<unsigned long long>(g_v.runs), static_cast<unsigned long long>(g_v.skippedNoTargets),
         static_cast<unsigned long long>(g_v.unsupportedTarget), static_cast<unsigned long long>(g_v.replayedItems),
         g_v.comparedBytes / 1048576.0, static_cast<unsigned long long>(g_v.unexplained),
-        static_cast<unsigned long long>(g_v.dcsVaries), g_replayLatched.load() ? " (REPLAY LATCHED OFF)" : "");
+        static_cast<unsigned long long>(g_v.dcsVaries), g_replayLatched.load() ? " (REPLAY LATCHED OFF)" : "",
+        g_v.runs ? g_v.tA / g_tscPerMs / g_v.runs : 0.0, g_v.runs ? g_v.tB / g_tscPerMs / g_v.runs : 0.0,
+        g_v.runs ? g_v.tC / g_tscPerMs / g_v.runs : 0.0);
   for (const GapNote& n : g_gapNotes) {
     std::string comps;
     for (int k = 0; k < kComps; ++k)
@@ -2367,6 +2465,7 @@ void ResetWindow() {
   g_cooled = 0;
   g_tm = TimeCounters{};
   g_planBuilds = 0;
+  memset(g_passCbMiss, 0, sizeof(g_passCbMiss));
   g_gapNotes.clear();
   g_tWin = GetTickCount64();
 }

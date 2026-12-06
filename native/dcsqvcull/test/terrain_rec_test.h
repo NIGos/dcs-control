@@ -953,6 +953,42 @@ void ReplayBenchTests() {
       const int good = UserCbs(run);
       Check(bad == kPreDcsCb && good == kPreOk,
             "terrain rec replay: a DCS constant buffer bound to another D3D buffer than at the probe fails the check");
+      // a constant buffer bound by the pass (not a copy, not DCS's effect buffer): the packet's binding must be the
+      // context's current one (live 2026-12-06, F-4E forest: VS/PS b6/b7)
+      uint64_t missBefore = 0;
+      for (auto& st : g_passCbMiss)
+        for (uint64_t x : st) missBefore += x;
+      ID3D11Buffer *cbA = nullptr, *cbB = nullptr;
+      D3D11_BUFFER_DESC bd{};
+      bd.ByteWidth = 256, bd.Usage = D3D11_USAGE_DEFAULT, bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+      g.dev->CreateBuffer(&bd, nullptr, &cbA), g.dev->CreateBuffer(&bd, nullptr, &cbB);
+      ID3D11DeviceContext1* c1 = nullptr;
+      g.ctx->QueryInterface(__uuidof(ID3D11DeviceContext1), reinterpret_cast<void**>(&c1));
+      auto prec = std::make_shared<ItemRec>();
+      prec->pk.push_back(std::make_unique<Packet>());
+      Packet& pp = *prec->pk[0];
+      g.ctx->VSSetConstantBuffers(5, 1, &cbA);
+      if (c1) c1->VSGetConstantBuffers1(0, defrec::kCbSlots, pp.st.vsStage.cb, pp.st.vsStage.cbFirst, pp.st.vsStage.cbNum);
+      std::vector<Skipped> prun{Skipped{nullptr, nullptr, nullptr, nullptr, nullptr, prec}};
+      const int same = PassCbs(g.ctx, prun);
+      g.ctx->VSSetConstantBuffers(5, 1, &cbB);
+      const int moved = PassCbs(g.ctx, prun);
+      pp.fixes.push_back(Fix{0, 5, {}});  // the slot replaced by a copy: not the pass's
+      const int fixed = PassCbs(g.ctx, prun);
+      pp.fixes.clear();
+      pp.userCbs.push_back({nullptr, cbA});  // DCS's effect buffer: checked by UserCbs instead
+      const int dcs = PassCbs(g.ctx, prun);
+      pp.userCbs.clear();
+      ID3D11Buffer* none = nullptr;
+      g.ctx->VSSetConstantBuffers(5, 1, &none);
+      if (c1) c1->Release();
+      Check(c1 && missBefore == 0 && same == kPreOk && moved == kPrePassCb && fixed == kPreOk && dcs == kPreOk &&
+                g_passCbMiss[0][5] == 1,
+            "terrain rec replay: a pass-bound constant buffer moved since the probe fails the check (slot counted); "
+            "copies and DCS's effect buffers are not the pass's; no false refusal in the bench flows before");
+      prec.reset();
+      cbA->Release(), cbB->Release();
+      memset(g_passCbMiss, 0, sizeof(g_passCbMiss));
     }
     // (h) a record valid for the guard is not probed again; latched: no guard, no probe, no plan
     {
