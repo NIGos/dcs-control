@@ -64,6 +64,7 @@ inline bool InScope(int shading) { return shading == 20 || shading == 15 || shad
 
 std::atomic<bool> g_replay{false};  // [TerrainRec] Replay
 std::atomic<bool> g_verify{false};  // [TerrainRec] Verify
+std::atomic<bool> g_observe{false};  // [TerrainRec] Observe: the observe-only work (state after every Apply, IA, sequence)
 std::atomic<int> g_verifyMs{2000};
 thread_local bool t_stockOnly = false;  // verify's stock draws: no skip, no probe, no plan
 void Flush();  // replay: draws the skipped items (defined with the replay block)
@@ -368,6 +369,7 @@ thread_local bool t_guardOk = false;
 thread_local State t_st;
 thread_local bool t_haveSt = false;
 thread_local const std::vector<void*>* t_list = nullptr;  // renderable's list (items), read at the render call
+thread_local std::vector<void*> t_noSeq;                    // (empty: the sequence is not kept outside observe)
 thread_local size_t t_listPos = 0;
 std::vector<void*> g_listBuf;  // render thread
 void* g_ctx = nullptr;         // DCS's immediate context (renderer +0x30), read at the first draw
@@ -509,8 +511,9 @@ void Flush();
 void MatCommon(MatFn orig, void* mat, void* item, void* ctx, void* renderable) {
   if (t_depth <= 0 || !OnRt()) return orig(mat, item, ctx, renderable);
   g_c.itemCalls++;
-  // sequence against the previous frame and the renderable's list
-  std::vector<void*>& seq = g_seqNow[{t_shading, t_view}];
+  const bool observe = g_observe.load(std::memory_order_relaxed);
+  // sequence against the previous frame and the renderable's list (observe only)
+  std::vector<void*>& seq = observe ? g_seqNow[{t_shading, t_view}] : t_noSeq;
   if (!seq.empty()) {
     auto pit = g_succPrev.find({t_shading, t_view});
     if (pit != g_succPrev.end()) {
@@ -519,8 +522,8 @@ void MatCommon(MatFn orig, void* mat, void* item, void* ctx, void* renderable) {
       if (s2 != pit->second.end() && s2->second == item) g_c.seqSame++;
     }
   }
-  seq.push_back(item);
-  if (t_list) {
+  if (observe) seq.push_back(item);
+  if (observe && t_list) {
     g_c.listCalls++;
     size_t p = t_listPos;
     while (p < t_list->size() && (*t_list)[p] != item) ++p;
@@ -552,7 +555,7 @@ void MatCommon(MatFn orig, void* mat, void* item, void* ctx, void* renderable) {
   const bool sIn = t_inItem, sOk = t_guardOk, sHave = t_haveSt;
   const int sApply = t_apply;
   const uint64_t sGuard = t_guard;
-  t_mat = mat, t_item = item, t_inItem = true, t_guardOk = why == kGOk, t_guard = g.hash, t_apply = 0;
+  t_mat = mat, t_item = item, t_inItem = true, t_guardOk = why == kGOk && observe, t_guard = g.hash, t_apply = 0;
   t_haveSt = false;
   const bool probe = replay && why == kGOk;
   if (probe) BeginProbe(mat);
@@ -607,13 +610,13 @@ uint64_t __fastcall ApplyHook(uint8_t* pass, uint64_t flags, void* ctx, uint64_t
   if (t_inItem && t_depth > 0 && OnRt()) {
     if (t_haveSt && t_guardOk) Finish(Key{t_mat, t_item, t_shading, t_view, t_apply - 1}, t_st);  // no draw after it
     t_haveSt = false;
-    if (t_guardOk) {
+    if (t_guardOk) {  // observe
       if (StateAfterApply(pass, rs, t_st))
         t_haveSt = true;
       else
         g_c.faults++;
-      ProbeApply(pass);
     }
+    ProbeApply(pass);  // replay probe of this item (no-op unless probing)
     t_apply++;
   }
   return r;
@@ -621,10 +624,13 @@ uint64_t __fastcall ApplyHook(uint8_t* pass, uint64_t flags, void* ctx, uint64_t
 
 // IA from DCS's context and the draw's own arguments, after DCS's draw.
 void AfterDraw(void* renderer, int slot, uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e, uint64_t f) {
-  if (!t_haveSt) return;
   auto* ctx = static_cast<ID3D11DeviceContext*>(nullptr);
   if (!allocslab::ReadBytes(static_cast<uint8_t*>(renderer) + 0x30, &ctx, sizeof(ctx)) || !ctx) return;
   g_ctx = ctx;
+  if (!t_haveSt) {  // not observed: the replay probe only
+    ProbeDraw(ctx, renderer, slot, c, d, e, f);
+    return;
+  }
   H ia;
   ID3D11InputLayout* il = nullptr;
   ctx->IAGetInputLayout(&il);
@@ -1746,6 +1752,7 @@ void ResetWindow() {
 void Tick(const Keys& k) {
   const int st = g_state.load();
   g_replay = k.replay;
+  g_observe = k.observe;
   g_verify = k.verify;
   g_verifyMs = (std::max)(0, k.verifySec) * 1000;
   if (!k.observe && !k.replay) {

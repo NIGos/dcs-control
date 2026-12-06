@@ -277,6 +277,7 @@ void PathTests() {
   g_frame = ~0ull;
   g_rt = GetCurrentThreadId();
   g_on = true;
+  g_observe = true;
   auto runFrame = [&](std::vector<void*> order) {
     g_order = std::move(order);
     TerrHook(renderable, 20, nullptr, 0);
@@ -584,6 +585,7 @@ void ReplayBenchTests() {
   g_frame = ~0ull;
   g_rt = GetCurrentThreadId();
   g_on = true;
+  g_observe = true;
   g_ctx = nullptr;
 
   const std::vector<uint8_t> ref = Frame(frame, renderable, 0, false);  // stock reference (no packets yet)
@@ -715,6 +717,18 @@ void ReplayBenchTests() {
     g_inlineAll = false;
     g_verify = false;
     g_replayLatched = false;
+    // replay alone (observe off: the A/B configuration): segments still replace the call, = stock
+    g_observe = false;
+    g_items.clear();
+    Frame(frame, renderable, 0, true);  // probe
+    Frame(frame, renderable, 0, true);  // plan from the probed records
+    WaitWorkerIdle(5000);
+    g_r = ReplayCounters{};
+    const uint64_t d5 = g_draws;
+    const std::vector<uint8_t> f5 = Frame(frame, renderable, 0, true);
+    Check(f5 == refW && g_draws == d5 && g_r.segExec >= 1,
+          "terrain rec replay: with observe off the segments still replace the call; = stock");
+    g_observe = true;
     StopWorker();
     g_planCur.clear(), g_planNext.clear();
   }
