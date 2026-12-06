@@ -7,6 +7,7 @@
 ## Added
 
 - **Faster distant trees** (Engine page, GPU savings, on by default): DCS's distant tree billboards are drawn from a faster memory layout, with the same image. About 0.8 ms less GPU time per frame in the cockpit on a ramp with forest around, 0.35 ms outside (RTX 5090).
+- **Faster distant trees** also speeds up the flat shadows of distant trees, with the same image: about 0.3 to 0.4 ms less GPU time per frame in the cockpit (RTX 5090).
 - **Packed distant trees** (Engine page, GPU savings, on by default; needs Faster distant trees): the distant trees are drawn 16 at a time instead of one by one, with the same image. It checks itself against DCS's own drawing and turns itself off if anything ever differs. About 0.4 ms less GPU time in the cockpit on a ramp, on top of Faster distant trees; 0.1 to 0.3 ms less in low flight.
 - **Faster object culling** (Engine page, GPU savings, on by default): one of DCS's culling steps is sized to the objects actually present, with the same result. About 0.4 ms less GPU time per frame in low flight, 0.8 to 1.1 ms on a ramp.
 - **Canopy and trail fix** (DLSS page, DLSS improvements, Parts fold): when the canopy frame and aircraft trails fix runs, **Low light only** (default) or **Always**. See Changed.

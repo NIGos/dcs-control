@@ -567,6 +567,30 @@ void TestTableWrite() {
   ok = ok && *a == v1 && *b == v1;
   // (Write-copy and guard regions are not remembered by construction; not exercised here: a guard page's fault is
   // not an access violation, and the old path wrote into it the same way.)
+  // REVIEW_R7 #3: a writable image page (this test's own module data, as a proxy's vtable page made writable for a
+  // moment) is never remembered: every write asks VirtualQuery and lands.
+  {
+    static void* s_imageSlots[4] = {};
+    MEMORY_BASIC_INFORMATION im{};
+    VirtualQuery(&s_imageSlots[1], &im, sizeof(im));
+    const bool isImage = im.Type == MEM_IMAGE && (im.Protect & (PAGE_READWRITE | PAGE_WRITECOPY)) != 0;
+    d3ds::t_rw[0] = d3ds::t_rw[1] = d3ds::RwRegion();
+    q0 = queries();
+    for (int i = 0; i < 3; ++i) d3ds::WriteTablePointer(&s_imageSlots[1], i & 1 ? v1 : v2);
+    const uint64_t qImg = queries() - q0;
+    const uintptr_t sa = reinterpret_cast<uintptr_t>(&s_imageSlots[1]);
+    const bool remembered = (sa >= d3ds::t_rw[0].base && sa < d3ds::t_rw[0].end) || (sa >= d3ds::t_rw[1].base && sa < d3ds::t_rw[1].end);
+    printf("  writable image page (type 0x%lx, protect 0x%lx): VirtualQuery %llu of 3 writes, remembered %d\n",
+           static_cast<unsigned long>(im.Type), static_cast<unsigned long>(im.Protect), static_cast<unsigned long long>(qImg),
+           remembered ? 1 : 0);
+    Check(isImage && s_imageSlots[1] == v2 && qImg == 3 && !remembered,
+          "rt lean table write: a writable MEM_IMAGE region is never remembered (REVIEW_R7 #3)");
+    // the heap region (MEM_PRIVATE) is still remembered after it
+    q0 = queries();
+    d3ds::WriteTablePointer(a, v2);
+    d3ds::WriteTablePointer(a, v1);
+    ok = ok && *a == v1 && queries() - q0 == 1;
+  }
   // The cache off: VirtualQuery for every write, the same values.
   d3ds::g_tableWriteCache = false;
   q0 = queries();

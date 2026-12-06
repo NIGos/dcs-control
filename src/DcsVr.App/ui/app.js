@@ -849,8 +849,10 @@ function buildFields() {
   field(more,'frameGenAsyncArm','Prepare in the background',['Prepares frame generation on a separate thread after a view change.', 'DCS frames pass through while it prepares, for example when leaving the F10 map.'],'toggle',null,p => p.frameGen !== 'Off');
   field(more,'frameGenDeepPipeline','Smoothness buffer',['Buffers one extra frame to smooth uneven frame times.', 'Adds about 11 ms at 90 Hz while generating frames. In 3×, buffering engages when frames keep arriving late.'],'toggle',null,p => p.frameGen !== 'Off');
   // Developer options only (pilot, 2026-12-05): in DCS the two eyes never overlapped on the GPU (0 of 11,120 pairs) and a
-  // pair cost 0.09-0.29 ms more; the parallel-eyes-off profile update set saved trues to false.
-  field(more,'frameGenParallelEyes','<span class="tag">EXPERIMENTAL</span> Generate both eyes in parallel','Uses a separate GPU queue for each eye. Slower than one queue in DCS tests.','toggle',null,p => p.frameGen !== 'Off','',devHidden);
+  // pair cost 0.09-0.29 ms more; the parallel-eyes-off profile update set saved trues to false. Shown whenever it is on
+  // (REVIEW_R7 #8: a profile the update does not reach, e.g. a 0.7.4 profile imported with a newer date, can still turn
+  // it off), hidden when off without Developer options.
+  field(more,'frameGenParallelEyes','<span class="tag">EXPERIMENTAL</span> Generate both eyes in parallel','Uses a separate GPU queue for each eye. Slower than one queue in DCS tests.','toggle',null,p => p.frameGen !== 'Off','',p => devHidden(p) && !p.frameGenParallelEyes);
   // frameGenPipelinedDeepHold has no control: it follows the Smoothness buffer (on with it, off without it) and stays in
   // the profile file only (ConfigurationWriters.Ofxr writes pipelined_deep_hold only with frameGenDeepPipeline).
   // frameGenLeaderLeadFixed (OFXR leader_lead_fixed, patch 0133) has no control either: off until a flight shows a gain.

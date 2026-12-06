@@ -259,7 +259,7 @@ void LoadConfig(bool initial) {
   c.suiteEarlyShaderCensus = static_cast<int>(GetPrivateProfileIntW(L"Suite", L"EarlyShaderCensus", 0, ini.c_str()));
   // billboard VB spread (vb_spread.h, "Faster distant trees"); live (the worker applies a changed value within a second)
   c.billboardVbSpread = static_cast<int>(GetPrivateProfileIntW(L"D3D", L"BillboardVbSpread", 0, ini.c_str()));
-  c.billboardVbSpreadPasses = qvini::Mask(L"D3D", L"BillboardVbSpreadPasses", 1, 0x7, ini.c_str());
+  c.billboardVbSpreadPasses = qvini::Mask(L"D3D", L"BillboardVbSpreadPasses", 5, 0x7, ini.c_str());
   c.billboardVbSpreadTimePasses = qvini::Mask(L"D3D", L"BillboardVbSpreadTimePasses", 0, 0x7, ini.c_str());
   c.billboardVbSpreadTiming = qvini::Mask(L"D3D", L"BillboardVbSpreadTiming", 0, 0x3, ini.c_str());
   c.billboardVbSpreadBlock = static_cast<int>(GetPrivateProfileIntW(L"D3D", L"BillboardVbSpreadBlock", 0, ini.c_str()));

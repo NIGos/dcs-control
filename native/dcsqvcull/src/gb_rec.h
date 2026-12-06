@@ -3576,6 +3576,22 @@ TexTable g_tex;
 SRWLOCK g_texLock = SRWLOCK_INIT;
 shrec::TexIdle g_texIdle;  // R77: the table released at a mission event / while the recorder is inactive
 inline void NoteMissionEvent() { g_texIdle.eventGen.fetch_add(1, std::memory_order_acq_rel); }
+// REVIEW_R7 #5: the probe back-off table is emptied at a mission event (render entry, next to the R77 texture table's
+// release). A new mission reuses DX11Shader addresses; a key of the new mission equal to an old one in shader,
+// technique, flags, scope, effect and technique begin would otherwise inherit the old key's wait (up to kBackoffMax
+// render entries before its first probe). Only costs probes again; the VS memo stays (keyed by shadow_inst's
+// KeyResult, immutable until its unload). True when the table was emptied.
+uint32_t g_backoffEventSeen = 0;  // render thread: g_texIdle.eventGen at the last check
+inline bool BackoffMissionStep() {
+  const uint32_t g = g_texIdle.eventGen.load(std::memory_order_acquire);
+  if (g == g_backoffEventSeen) return false;
+  g_backoffEventSeen = g;
+  if (g_backoff)
+    for (size_t i = 0; i < kBackoff; ++i) g_backoff[i] = BackoffEntry();
+  g_backoffUsed = 0;
+  g_backoffKeys.store(0, std::memory_order_relaxed);
+  return true;
+}
 defrec::Pool g_pool;  // worker s + g_poolSlots * k: slot s's primary (k 0) and helpers (k 1, 2)
 inline int Wk(int s, int k) { return s + g_poolSlots * k; }
 // Worker k of slot s exists (a slot past the pool's slots has none).
@@ -6068,6 +6084,7 @@ void OnRenderBody(void* rg, void* renderables) {
   }
   const bool active = Active();
   shrec::TexIdleStep(g_tex, g_texLock, g_texIdle, active);  // R77
+  BackoffMissionStep();  // REVIEW_R7 #5: the probe back-offs start empty in a new mission
   if (active && (!g_gbRg || rg == g_gbRg)) g_activeEntryGen = g_entryGen;
   // Paused (kill switch, bench mode 29, the R30 governor's stage 3): the
   // entry mark still advances, so a job a sort started just before the pause

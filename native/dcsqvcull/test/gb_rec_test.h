@@ -985,7 +985,27 @@ void ProbeBackoffTests() {
       }
     }
   ok = ok && maxGap <= kBackoffMax;
-  // 6. The bit off (the old code): TryProbe neither asks nor notes (ProbeLean false).
+  // 6. REVIEW_R7 #5: a mission event empties the back-off table (render entry): a key that waits in the old mission
+  //    is probed at once in the new one; no event, nothing emptied.
+  {
+    ResetProbeLean();
+    BackoffMissionStep();  // in step with the event count
+    const ProbeIn k6 = mk(6);
+    for (uint32_t g = 0; g < 4; ++g) BackoffNote(k6, 0, g, false);  // 4 failures: waits from entry 3 on
+    const bool waits = BackoffWaiting(k6, 0, 4) && g_backoffKeys.load() == 1;
+    const bool noEvent = !BackoffMissionStep() && BackoffWaiting(k6, 0, 4);
+    const bool texInStep = g_texIdle.seen == g_texIdle.eventGen.load();
+    NoteMissionEvent();
+    if (texInStep) g_texIdle.seen = g_texIdle.eventGen.load();  // the texture table's own step is not under test here
+    const bool emptied = BackoffMissionStep() && !BackoffWaiting(k6, 0, 4) && g_backoffKeys.load() == 0 && g_backoffUsed == 0;
+    const bool once = !BackoffMissionStep();
+    printf("     probe back-off at a mission event: waiting before %d, kept without an event %d, emptied %d, once %d\n",
+           waits ? 1 : 0, noEvent ? 1 : 0, emptied ? 1 : 0, once ? 1 : 0);
+    Check(waits && noEvent && emptied && once,
+          "gbuffer rec probe back-off: emptied at a mission event (REVIEW_R7 #5), kept without one");
+    ResetProbeLean();
+  }
+  // 7. The bit off (the old code): TryProbe neither asks nor notes (ProbeLean false).
   g_probeLeanOff = kLeanBackoff;
   ok = ok && !ProbeLean(kLeanBackoff) && ProbeLean(kLeanVsMemo);
   printf("     probe back-off: worst delay after becoming conclusive %u entries; periodic (worst entry) %s, missed %u; "

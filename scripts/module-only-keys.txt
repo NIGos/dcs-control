@@ -13,7 +13,7 @@ Color	ToneProbeHdr	measure only (R41 tone probe, dev ini)
 Color	ToneProbeViews	measure only (R41 tone probe, dev ini)
 D3D	BillboardVbSpreadBlock	measure only (Faster distant trees A/B block tag, dev ini)
 D3D	BillboardVbSpreadLogSec	tuning of BillboardVbSpread (summary line period; default 60)
-D3D	BillboardVbSpreadPasses	tuning of BillboardVbSpread (passes it acts in); default 1 = G-buffer only is what was measured, the cascades bit stays off, the flat shadows bit (4) waits for a Germany cockpit check
+D3D	BillboardVbSpreadPasses	tuning of BillboardVbSpread (passes it acts in); default 5 = G-buffer + flat shadows (both measured live), the cascades bit stays off
 D3D	BillboardVbSpreadTimePasses	measure only (Faster distant trees A/B: passes timed without the spread, dev ini)
 D3D	BillboardVbSpreadTiming	measure only (Faster distant trees A/B GPU timing, dev ini)
 D3D	FxApplySkip	opt-in research part (A3), default 0 = nothing installed; no app option

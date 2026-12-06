@@ -37,6 +37,11 @@ void IdentifyTests() {
   Check(Identify(with([](DrawIa& d) { d.topo = D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP; })) == kTopology,
         "vbsp: a strip: no match");
   Check(strcmp(MatchName(kVbSize), "vertex buffer size") == 0, "vbsp: match names");
+  // REVIEW_R7 #4: the flat shadow pass spreads IMMUTABLE VBs only; the G-buffer and cascade passes keep the old rule
+  Check(FlatSpreadAllowed(kPairFlat, D3D11_USAGE_IMMUTABLE) && !FlatSpreadAllowed(kPairFlat, D3D11_USAGE_DEFAULT) &&
+            !FlatSpreadAllowed(kPairFlat, D3D11_USAGE_DYNAMIC) && FlatSpreadAllowed(kPairGBuffer, D3D11_USAGE_DEFAULT) &&
+            FlatSpreadAllowed(kPairCascade, D3D11_USAGE_DYNAMIC) && FlatSpreadAllowed(kPairGBuffer, D3D11_USAGE_IMMUTABLE),
+        "vbsp: FlatSpreadAllowed: flat pass IMMUTABLE only, other passes any usage");
 }
 
 void KeyAndLayoutTests() {
@@ -530,6 +535,43 @@ void WarpPathTests() {
       Check(c_flatN.load() >= fn0 + 4 && c_flatNs.load() > 0, "vbsp: flat shadow pass time-only: its GPU time read back");
     g_timing = 0, g_timePasses = 0, g_passes = 1;
     g_window.fetch_add(1);
+
+    // REVIEW_R7 #4: a non-IMMUTABLE billboard VB that DCS updates between the G-buffer pass and the flat pass of the same
+    // frame. The G-buffer pass makes the frame's copy (old bytes); the flat pass must not draw that stale copy: it
+    // leaves the VB on DCS's own binding (counted stock), so its image follows DCS's new bytes exactly.
+    {
+      g_stride = 256, g_passes = 5, g_timing = 0, g_timePasses = 0;
+      g_resetReq = true;
+      g_window.fetch_add(1);
+      const uint64_t sp0 = c_drawsSpread.load(), fsp0 = c_flatSpread.load(), fst0 = c_flatStock.load(),
+                     cp0 = c_copies.load(), rc0 = c_recopies.load();
+      bool b1 = false, b2 = false, b3 = false;
+      const std::vector<uint8_t> gbOld = Frame(r, pass, 7600, r.vbDyn, &b1);  // G-buffer pass: copy of the old bytes
+      uint8_t changed[720];
+      memcpy(changed, r.data, 720);
+      for (int v = 0; v < 10; ++v) changed[v * 72 + 13] ^= 0x5a;  // a byte of TEXCOORD1 in every vertex
+      r.w.c->UpdateSubresource(r.vbDyn, 0, nullptr, changed, 0, 0);  // DCS updates the VB within the frame
+      const std::vector<uint8_t> flatNew = Frame(r, fp, 7600, r.vbDyn, &b2);  // the flat pass of the same frame
+      const bool spreadGb = c_drawsSpread.load() == sp0 + 1 && c_copies.load() == cp0 + 1 && c_recopies.load() == rc0;
+      const bool flatStock = c_flatStock.load() == fst0 + 1 && c_flatSpread.load() == fsp0;
+      g_stride = 0;
+      const std::vector<uint8_t> stockNew = Frame(r, fp, 7601, r.vbDyn, &b3);  // DCS's picture of the new bytes
+      Check(spreadGb && flatStock && b1 && b2 && b3,
+            "vbsp: flat pass, DEFAULT VB: left on DCS's binding (flat stock +1, no flat spread), the G-buffer pass still spread");
+      Check(flatNew == stockNew && flatNew != gbOld,
+            "vbsp: flat pass, DEFAULT VB updated after the G-buffer pass of the same frame: the image follows DCS's new bytes");
+      // the IMMUTABLE billboard VB is still spread in the flat pass at the default mask 5
+      g_stride = 256;
+      const uint64_t fsp1 = c_flatSpread.load();
+      bool b4 = false;
+      const std::vector<uint8_t> imm = Frame(r, fp, 7602, r.vb, &b4);
+      Check(imm == stock && b4 && c_flatSpread.load() == fsp1 + 1,
+            "vbsp: flat pass at mask 5, IMMUTABLE VB: spread, DCS's picture");
+      r.w.c->UpdateSubresource(r.vbDyn, 0, nullptr, r.data, 0, 0);
+      g_resetReq = true;
+      FrameStep(r.w.c, r.w.d, 7610);
+      g_passes = 1;
+    }
     eshd::g_passLabel.erase(fp), eshd::g_passSsao.erase(fp);
   }
 

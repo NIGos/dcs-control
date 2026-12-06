@@ -613,6 +613,10 @@ std::atomic<uint64_t> g_protectWrites{0}, g_protectRetries{0};
 // the only stale answer that matters is "writable" for a page that no longer is, and that write faults inside
 // WritePointerSeh, which forgets the region and takes the checked path below, as before. A page that became writable
 // is simply found by the checked path. A guard or write-copy region is never remembered (asked every time, as before).
+// REVIEW_R7 #3: only MEM_PRIVATE regions are remembered (the heap of DCS's immediate context, the case that matters).
+// An image page (a proxy's vtable in its module's data, made writable for a moment by another thread's protect path)
+// is asked every time: a remembered one would let the next write fault first-chance, and that access violation would
+// pass every vectored handler of the process (crash reporters, overlays) before WritePointerSeh caught it.
 // Per thread: no lock, no shared state (the render thread and chain fast's 1 s re-arm on a worker both write).
 constexpr uint32_t kLeanTableWrite = 16;
 std::atomic<bool> g_tableWriteCache{true};
@@ -644,8 +648,8 @@ void WriteTablePointer(void** slot, void* value) {
   if (VirtualQuery(slot, &mbi, sizeof(mbi)) &&
       (mbi.Protect & (PAGE_READWRITE | PAGE_EXECUTE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_WRITECOPY)) &&
       WritePointerSeh(slot, value)) {
-    if (cache && mbi.State == MEM_COMMIT && (mbi.Protect & (PAGE_READWRITE | PAGE_EXECUTE_READWRITE)) &&
-        !(mbi.Protect & PAGE_GUARD)) {
+    if (cache && mbi.State == MEM_COMMIT && mbi.Type == MEM_PRIVATE &&
+        (mbi.Protect & (PAGE_READWRITE | PAGE_EXECUTE_READWRITE)) && !(mbi.Protect & PAGE_GUARD)) {
       const uintptr_t base = reinterpret_cast<uintptr_t>(mbi.BaseAddress);
       t_rw[t_rwNext++ & 1] = RwRegion{base, base + mbi.RegionSize};
     }

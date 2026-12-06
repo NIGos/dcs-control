@@ -45,10 +45,10 @@ index 9dda134..4f08ac6 100644
          # DCS VR Control (0008): lazy runtime swapchains are the default; the
          # bridge's own runtime swapchains (`lazy_runtime_swapchains=0`) keep
 diff --git a/include/xrfg/embedded_control.hpp b/include/xrfg/embedded_control.hpp
-index 44d95ab..6db0ed7 100644
+index ebaeb09..312cb77 100644
 --- a/include/xrfg/embedded_control.hpp
 +++ b/include/xrfg/embedded_control.hpp
-@@ -89,6 +89,14 @@ LiveAdoption adopt_live(const LiveFlow& flow, bool first = false);
+@@ -90,6 +90,14 @@ LiveAdoption adopt_live(const LiveFlow& flow, bool first = false);
  // read. Each session's presenter follows it from its next fresh submission.
  [[nodiscard]] int live_foveated_single_layer() noexcept;
  
@@ -64,10 +64,10 @@ index 44d95ab..6db0ed7 100644
  // (on the xrCreateSession thread), then every 250 ms on a thread of its own:
  // only when the file's time or size changed, and then the [ofxr] section in
 diff --git a/layer/ofxr_bridge.ini b/layer/ofxr_bridge.ini
-index 24aa3c9..b448dc2 100644
+index 4905710..de30f81 100644
 --- a/layer/ofxr_bridge.ini
 +++ b/layer/ofxr_bridge.ini
-@@ -99,6 +99,11 @@ lazy_runtime_reclaim_ms=5000
+@@ -100,6 +100,11 @@ lazy_runtime_reclaim_ms=5000
  ; With it, frame generation reads the game's frames in place instead of
  ; copying each into a history of its own. 1 on (default), 0 off.
  history_in_place=1
@@ -124,10 +124,10 @@ index a1d9842..9c4b568 100644
  // watcher last read it (-1 before any read); each session follows it on its
  // next xrEndFrame.
 diff --git a/src/layer/openxr_layer.cpp b/src/layer/openxr_layer.cpp
-index 7dc24de..02b511b 100644
+index b8eddb6..1676390 100644
 --- a/src/layer/openxr_layer.cpp
 +++ b/src/layer/openxr_layer.cpp
-@@ -1899,6 +1899,12 @@ struct SessionState {
+@@ -1828,6 +1828,12 @@ struct SessionState {
      // xrEndFrame past the slot arms it without a GPU slow enough to leave
      // the output unwritten (the call chain's dcs-cadence-held).
      bool test_leader_unwritten{};
@@ -140,7 +140,7 @@ index 7dc24de..02b511b 100644
      // DCS Control (0134): tests only (XRFG_TEST_CADENCE_WORK_US=<cpu>,<gpu>
      // set when the session is created; -1, unset, the product's): every
      // application frame's work as adaptive cadence is given it is these
-@@ -7229,6 +7235,11 @@ XrResult layer_create_session_impl(
+@@ -7158,6 +7164,11 @@ XrResult layer_create_session_impl(
      // test_leader_unwritten.
      state->test_leader_unwritten =
          GetEnvironmentVariableW(L"XRFG_TEST_LEADER_UNWRITTEN", nullptr, 0) != 0;
@@ -152,7 +152,7 @@ index 7dc24de..02b511b 100644
      {
          // DCS Control (0134): see SessionState::test_cadence_cpu.
          wchar_t work[32]{};
-@@ -16258,6 +16269,14 @@ enum class GenerationPrepareReason : std::int64_t {
+@@ -16187,6 +16198,14 @@ enum class GenerationPrepareReason : std::int64_t {
      // bound; frames pass through until the latch is re-armed (see
      // xrfg::latency::GenerationStall).
      generation_stalled = 22,
@@ -167,7 +167,7 @@ index 7dc24de..02b511b 100644
  };
  
  [[nodiscard]] constexpr GenerationPrepareReason classify_synthesis_failure(
-@@ -16432,6 +16451,16 @@ void fetch_output_fence(
+@@ -16361,6 +16380,16 @@ void fetch_output_fence(
      }
  }
  
@@ -184,7 +184,7 @@ index 7dc24de..02b511b 100644
  [[nodiscard]] PreparedGeneration prepare_frame_generation(
      XrSwapchain application_swapchain,
      bool request_pair,
-@@ -16758,7 +16787,10 @@ void fetch_output_fence(
+@@ -16692,7 +16721,10 @@ void fetch_output_fence(
                          pointer.x, pointer.y, GetTickCount64());
                  }
              }
@@ -196,7 +196,7 @@ index 7dc24de..02b511b 100644
                  // Foveated layers: the smooth cursor and the HUD symbology
                  // model the composed image, so they are left out of every
                  // swapchain that is not the periphery layer's. Said once per
-@@ -17489,6 +17521,132 @@ void note_foveated_mode(
+@@ -17429,6 +17461,132 @@ void note_foveated_mode(
      }
  }
  
@@ -329,7 +329,7 @@ index 7dc24de..02b511b 100644
  // DCS Control (0032): the same lookup as latest_pending_application_period
  // below (see there for why it is made this way), returning the whole record:
  // the frame's cadence with its period.
-@@ -20736,14 +20894,8 @@ XrResult layer_end_frame_impl(
+@@ -20676,14 +20834,8 @@ XrResult layer_end_frame_impl(
      if (capture_epoch_pass_through) {
          return bypass_stalled(false);
      }
@@ -346,7 +346,7 @@ index 7dc24de..02b511b 100644
          // Released at the hand-over where the runtime has the layer's own
          // queue, in either pipeline: see the note on the release in
          // prepare_frame_generation. The shallow pipeline admits the next
-@@ -20757,7 +20909,30 @@ XrResult layer_end_frame_impl(
+@@ -20697,7 +20849,30 @@ XrResult layer_end_frame_impl(
              (state->binding_queue != nullptr ||
               (state->foveated_layers && current_snapshot.layers.size() == 2 &&
                state->graphics_binding == SessionGraphicsBinding::d3d12 &&

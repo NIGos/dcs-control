@@ -19,6 +19,11 @@ inline constexpr Ref kRefs[] = {
     {"bench.static", 0x9d5566ada4f55603ull, 2482424ull},
     {"bench.subpixel", 0x9d5566ada4f55603ull, 2482424ull},
     {"blob.age", 0x9589dd7adb903df6ull, 15836ull},
+    // blob.blend* (REVIEW_R7 #9): the blend shader's source changed after these rows were first set (c18eb7d) in
+    // 8318d2c (blend over the tile lists, indirect: blendList / t6 tiles) and 77b5736 (the indirect grid 2D, within
+    // D3D11's 65535 groups a dimension; REVIEW_R1 #1), both with the same output bit for bit (their commits' WARP and
+    // GPU checks); neither updated these rows, ce78971 refreshed them. Found by hashing kBlendShader and its DREP_*
+    // prefixes at every commit of dlss_repair.h since c18eb7d (git log -S "blendList" / "65535" name the two).
     {"blob.blend", 0x32c47fe60b2a82edull, 38848ull},
     {"blob.blendIn", 0xcafbcaa21c77a334ull, 38784ull},
     {"blob.blendTone", 0x4929a7f866961c7cull, 53640ull},
