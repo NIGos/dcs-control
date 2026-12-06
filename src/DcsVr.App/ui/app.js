@@ -975,7 +975,7 @@ function buildFields() {
   // The two that change the image (off by default) come first: they are the ones a pilot decides on. The exact ones follow,
   // each saying so in its visible line.
   const gpuFold = toggleList(disclosure(c,'GPU savings','Less GPU time per frame. The first two change the image slightly and are off by default.',p => `${GPU_SAVINGS.filter(k => p[k]).length} of ${GPU_SAVINGS.length} on`));
-  field(gpuFold,'engineShadowCache','Cache distant shadows',['Reuses distant shadows for a few frames. Saved about 0.7 ms in testing.', 'Tree shadows from roughly 70 m to 1.5 km may move less smoothly.'],'toggle',null,engine);
+  field(gpuFold,'engineShadowCache','Cache distant shadows',['Reuses distant shadows while the view is still, for example paused or in the F11 camera. In flight it saves nothing and costs a little GPU time.', 'Tree shadows from roughly 70 m to 1.5 km may move less smoothly.'],'toggle',null,engine);
   // 0.7: [Water] SkipHiddenWater=3 (no-submit, not exact for a few frames; off by default) and [D3D] EarlyShaders=3
   // (SSAO water skip + hot-air idle skip, both the stock picture; small, so one switch; on by default since the small
   // exact levers round). Live like the other engine parts.

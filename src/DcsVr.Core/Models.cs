@@ -629,7 +629,8 @@ public sealed record VrProfile
     [WrittenWhenChanged] public bool EngineAsubGpuGrid { get; init; } = true;
     [JsonIgnore] public bool UsesAsubGpuGrid => EngineAsubGpuGrid && EngineOptimizations;
     /// <summary>[Shadows] CascadeCache: the far shadow cascades (about 70 to 1500 m) are drawn every few frames and reused
-    /// in between. Measured −0.72 ms of GPU, 0.16 % of shadow texels differ; distant tree shadows update about 11 times a
+    /// in between. Measured −0.72 ms of GPU with a still camera (paused, 69 % reuse), but in flight it reuses 1-7 % of frames
+    /// and costs +0.077 ms (live 2026-12-06, F-14B cockpit, run 20261206-0118). 0.16 % of shadow texels differ; distant tree shadows update about 11 times a
     /// second, so their wind sway can look stepped. Off by default; forced off with the engine switched off or in the
     /// Perception-only mode.</summary>
     public bool EngineShadowCache { get; init; }

@@ -27,6 +27,7 @@
 - **Generate both eyes in parallel** (frame generation, Advanced fold) is turned off and shows only with Developer options, or while a profile still has it on so you can turn it off: in DCS the two eyes never ran at the same time on the GPU, and it cost slightly more GPU time. Profiles that had it on get it off once (see Saved profiles).
 - **Prepare in the background** (frame generation) moves from the Diagnostics fold to the Advanced fold, after Smoothness buffer. Still off by default.
 - **GPU savings** (Engine page) lists first the two that change the image slightly and are off by default (Cache distant shadows, Skip hidden water), then the ones that keep the same image.
+- **Cache distant shadows** (off by default) now says what it really does: it saves GPU time only while the view is still (paused, F11 camera). In flight the light moves every frame, so it reuses almost nothing and costs about 0.08 ms. If you turned it on, you can turn it off with no loss.
 - **Red-out** (Visual realism, G vision) is greyed out unless G vision draws the full effect (Mode Full, or Auto while DCS's own G-effect is off): with Complement DCS draws its own red, so the switch did nothing. It is greyed out too when DCS Control can't read that DCS setting, and says what to choose.
 
 ## Fixed
