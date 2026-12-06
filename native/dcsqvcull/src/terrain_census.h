@@ -97,6 +97,7 @@ std::unordered_map<void*, ShaderStat> g_shaders;  // render thread while on; wor
 struct Totals {
   uint64_t terrCalls[32] = {}, terrCycles[32] = {}, applies[32] = {}, itemCycles[32] = {};
   uint64_t setterNotes = 0, setterUnresolved = 0, captureFaults = 0, walkFaults = 0, binderNoClass = 0;
+  uint64_t varsClassified = 0, userCbRefs = 0, cbRefs = 0;
 };
 Totals g_tot;
 
@@ -384,25 +385,48 @@ uint64_t __fastcall BinderHook(void* b, void* shader, void* sub, void* rsub, voi
   return r;
 }
 
-// A setter's variable(s): numeric -> (cb, register) owner, else a resource variable owner.
-void NoteVar(uint8_t* var, uint64_t bit, bool& any) {
-  if (!var) return;
+// A variable's kind, classified once per window: the first classification may read through a pointer that is not a
+// constant buffer (a resource variable's +0x48 is something else) and fault; an SEH fault is slow under DCS's handlers
+// (live 2026-12-06: ~1 ms per TerrainNoiseBinder call when it was read on every write), so it happens once per variable.
+struct VarInfo {
+  bool ok = false, numeric = false;
+  void* cb = nullptr;
+  uint32_t reg = 0;
+};
+std::unordered_map<uint8_t*, VarInfo> g_vars;  // render thread while on
+VarInfo Classify(uint8_t* var) {
+  VarInfo v;
   uint8_t* data = nullptr;
   uint8_t* cb = nullptr;
-  if (!allocslab::ReadBytes(var + 8, &data, sizeof(data))) return;
-  any = true;
-  bool numeric = false;
-  if (allocslab::ReadBytes(var + 0x48, &cb, sizeof(cb)) && cb) {
+  if (!allocslab::ReadBytes(var + 8, &data, sizeof(data))) return v;
+  v.ok = true;
+  if (allocslab::ReadBytes(var + 0x48, &cb, sizeof(cb)) && cb && (reinterpret_cast<uintptr_t>(cb) & 7) == 0) {
     uint8_t* backing = nullptr;
     uint32_t size = 0;
     if (allocslab::ReadBytes(cb + 0x20, &backing, sizeof(backing)) && allocslab::ReadBytes(cb + 0x28, &size, 4) &&
         backing && size && size <= (64u << 10) && data >= backing && data < backing + size) {
-      numeric = true;
-      g_regOwner[RegKey(cb, static_cast<uint32_t>((data - backing) / 16))] |= bit;
-      if (t_binder >= 0) g_cls[t_binder].numWrites++;
+      v.numeric = true;
+      v.cb = cb;
+      v.reg = static_cast<uint32_t>((data - backing) / 16);
     }
   }
-  if (!numeric) {
+  return v;
+}
+// A setter's variable(s): numeric -> (cb, register) owner, else a resource variable owner.
+void NoteVar(uint8_t* var, uint64_t bit, bool& any) {
+  if (!var) return;
+  auto it = g_vars.find(var);
+  if (it == g_vars.end()) {
+    it = g_vars.emplace(var, Classify(var)).first;
+    g_tot.varsClassified++;
+  }
+  const VarInfo& v = it->second;
+  if (!v.ok) return;
+  any = true;
+  if (v.numeric) {
+    g_regOwner[RegKey(v.cb, v.reg)] |= bit;
+    if (t_binder >= 0) g_cls[t_binder].numWrites++;
+  } else {
     g_resOwner[var] |= bit;
     if (t_binder >= 0) g_cls[t_binder].resWrites++;
   }
@@ -450,6 +474,7 @@ struct CbSeen {
   void* fxcb;
   const uint8_t* bytes;
   uint32_t size;
+  bool user;  // flag 0x80: user-managed (DCS binds its own buffer; the backing bytes are not what the GPU reads)
 };
 int ReadCbs(uint8_t* pass, CbSeen* out, int max) {
   int n = 0;
@@ -468,6 +493,7 @@ int ReadCbs(uint8_t* pass, CbSeen* out, int max) {
         out[n].fxcb = cb;
         out[n].bytes = *reinterpret_cast<uint8_t**>(cb + 0x20);
         out[n].size = *reinterpret_cast<uint32_t*>(cb + 0x28);
+        out[n].user = (cb[0x5c] & 0x80) != 0;
         ++n;
       }
     }
@@ -545,8 +571,10 @@ void CaptureDraw(uint8_t* pass, uint64_t rs) {
   for (int i = 0; i < nc; ++i) {
     CbRef r;
     r.fxcb = cbs[i].fxcb;
-    r.blob = UINT32_MAX;
-    if (cbs[i].bytes && cbs[i].size && cbs[i].size <= (64u << 10)) {
+    r.blob = UINT32_MAX;  // user-managed buffers: not compared (their content is DCS's own buffer, bound as is)
+    g_tot.cbRefs++;
+    if (cbs[i].user) g_tot.userCbRefs++;
+    if (!cbs[i].user && cbs[i].bytes && cbs[i].size && cbs[i].size <= (64u << 10)) {
       tmp.resize(cbs[i].size);
       if (CopyGuarded(tmp.data(), cbs[i].bytes, cbs[i].size)) r.blob = S.Intern(tmp.data(), cbs[i].size);
       if (r.blob == UINT32_MAX) g_full = true;
@@ -878,6 +906,7 @@ void ResetData() {
   g_tot = Totals{};
   g_regOwner.clear();
   g_resOwner.clear();
+  g_vars.clear();
   g_store = Store{};
   g_full = false;
   g_viewFrame = ~0ull;
@@ -1049,11 +1078,13 @@ void Report(double tscHz) {
       line += b;
     }
     Log("terrain census block=%d %.1f s: frames %.0f, sampled frames %zu (%.1f MB)%s; setter notes/f %.0f "
-        "(unresolved %.1f%%), capture faults %llu, map walk faults %llu, cap %s%s",
+        "(unresolved %.1f%%), variables classified %llu, FX CB refs user-managed %.1f%% (not compared), capture faults %llu, "
+        "map walk faults %llu, cap %s%s",
         g_block, (GetTickCount64() - g_tMeasure) / 1000.0, frames, g_store.frames.size(), g_store.Bytes() / 1048576.0,
         line.c_str(), g_tot.setterNotes / f,
         g_tot.setterNotes ? 100.0 * g_tot.setterUnresolved / g_tot.setterNotes : 0.0,
-        static_cast<unsigned long long>(g_tot.captureFaults), static_cast<unsigned long long>(g_tot.walkFaults),
+        static_cast<unsigned long long>(g_tot.varsClassified),
+        g_tot.cbRefs ? 100.0 * g_tot.userCbRefs / g_tot.cbRefs : 0.0, static_cast<unsigned long long>(g_tot.captureFaults), static_cast<unsigned long long>(g_tot.walkFaults),
         g_full ? "reached" : "not reached", g_tot.binderNoClass ? " BINDER WITHOUT CLASS" : "");
   }
   // binder classes

@@ -234,6 +234,20 @@ void HookBodyTests() {
         "terrain census: binder writes land on (cb, register) and resource variable, per class");
   SetHook<11>(sh.raw, 7, 0, 0, 0, 0);  // no variable bound
   Check(g_tot.setterUnresolved == 1, "terrain census: a handle without a variable counts as unresolved");
+  // a resource variable whose +0x48 is not a constant buffer (live 2026-12-06: TerrainNoiseBinder's): classified once
+  {
+    FakeVar bad;
+    bad.Resource();
+    void* junk = reinterpret_cast<void*>(0x10);
+    memcpy(bad.raw + 0x48, &junk, 8);
+    sh.Bind(6, bad);
+    const uint64_t c0 = g_tot.varsClassified;
+    t_binder = a;
+    for (int i = 0; i < 50; ++i) SetHook<11>(sh.raw, 6, 0, 0, 0, 0);
+    t_binder = -1;
+    Check(g_tot.varsClassified == c0 + 1 && g_resOwner.at(bad.raw) == (1ull << a),
+          "terrain census: a variable with a bad +0x48 is classified once (one fault at most), then a resource");
+  }
   // off the render thread: not noted
   {
     const uint64_t n0 = g_tot.setterNotes;
@@ -297,9 +311,18 @@ void HookBodyTests() {
            F.srvs[d0.srvOff + 3] == &s2 && d0.state == d1.state && g_tot.applies[0] == 2;
     }
     Check(ok, "terrain census: a sampled Apply: state, stage markers, SRVs, CB bytes after Apply (interned once)");
+    c2.raw[0x5c] = 0x80;  // user-managed: DCS binds its own buffer, the backing is not compared
+    ApplyHook(pass, 0, nullptr, 0);
+    {
+      const Frame& F = g_store.frames[0];
+      const Draw& d2 = F.draws[2];
+      Check(F.cbs[d2.cbOff].blob == F.cbs[0].blob && F.cbs[d2.cbOff + 1].blob == UINT32_MAX &&
+                g_tot.userCbRefs == 1 && g_tot.cbRefs == 6,
+            "terrain census: a user-managed constant buffer is captured without bytes (not compared)");
+    }
     t_sample = false;
     ApplyHook(pass, 0, nullptr, 0);
-    Check(g_store.frames[0].draws.size() == 2 && g_tot.applies[0] == 3,
+    Check(g_store.frames[0].draws.size() == 3 && g_tot.applies[0] == 4,
           "terrain census: an Apply of a frame not sampled is counted, not captured");
   }
   t_depth = 0;
