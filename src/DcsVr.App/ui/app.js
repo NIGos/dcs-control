@@ -985,7 +985,7 @@ function buildFields() {
   field(gpuFold,'engineFastShaderPaths','Faster terrain and shader paths','Speeds up DCS’s terrain and shader work, with the same image.','toggle',null,engine);
   // Faster distant trees covers the trees' flat shadows too ([D3D] BillboardVbSpread).
   field(gpuFold,'engineBillboardSpread','Faster distant trees','Draws distant trees and their shadows faster, with the same image.','toggle',null,engine);
-  field(gpuFold,'engineBillboardPack','Packed distant trees',['Draws distant trees 16 at a time, with the same image.', 'It checks itself against DCS’s own drawing and turns itself off if anything differs.'],'toggle',null,p => engine(p) && p.engineBillboardSpread);
+  field(gpuFold,'engineBillboardPack','Packed distant trees',['Draws distant trees and their shadows 16 at a time, with the same image.', 'It checks itself against DCS’s own drawing and turns itself off if anything differs.'],'toggle',null,p => engine(p) && p.engineBillboardSpread);
   field(gpuFold,'engineAsubGpuGrid','Faster object culling','Speeds up DCS’s check of what is in view, with the same image.','toggle',null,engine);
   field(gpuFold,'engineIdleEffectSkip','Skip unused effects','Skips water and heat-haze work that changes nothing on screen.','toggle',null,engine);
   // Shader preparation ([Model] ShaderCachePrewarm / ShaderCompileWorkers): read when DCS starts, so not live.

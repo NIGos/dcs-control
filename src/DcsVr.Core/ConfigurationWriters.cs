@@ -404,7 +404,7 @@ public static class ConfigurationWriters
         SplitFilter={(p.EngineStateFilter ? 1 : 0)}
         PassInfoCache=1
         BillboardVbSpread={(p.UsesBillboardSpread ? 256 : 0)}
-        BillboardPack={(p.UsesBillboardPack ? 16 : 0)}{(p.EngineFastShaderPaths ? "" : "\n; Faster terrain and shader paths off (Engine page).\nChainFast=0\nShaderFast=0")}{(p.UsesIdleEffectSkip ? "\nEarlyShaders=3" : "")}
+        BillboardPack={(p.UsesBillboardPack ? 272 : 0)}{(p.EngineFastShaderPaths ? "" : "\n; Faster terrain and shader paths off (Engine page).\nChainFast=0\nShaderFast=0")}{(p.UsesIdleEffectSkip ? "\nEarlyShaders=3" : "")}
 
         [ChainFast]
         AsubGpuGrid={(p.UsesAsubGpuGrid ? 1 : 0)}

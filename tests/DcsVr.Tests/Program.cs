@@ -4286,18 +4286,18 @@ Test("DCS engine optimizations install in Saved Games Scripts with the profile's
             && JsonData.Deserialize<VrProfile>(JsonData.Serialize(bbOff)) == bbOff && JsonData.ProfileNode(new VrProfile())["engineBillboardSpread"]?.GetValue<bool>() == true,
             "engineBillboardSpread is written only when off; the interface sees the default");
     }
-    // Packed distant trees ([D3D] BillboardPack, bb_pack.h): on by default, 16 written under [D3D] with Engine
+    // Packed distant trees ([D3D] BillboardPack, bb_pack.h): on by default, 272 (K16 in the G-buffer and the flat shadow pass, 2026-12-06) written under [D3D] with Engine
     // Optimizations and Faster distant trees on; 0 with the toggle off, the spread off or Engine Optimizations off (the
     // module applies it only with the spread on anyway). Live; the profile keeps it only when changed.
-    Require(new VrProfile().EngineBillboardPack && on.UsesBillboardPack && D3d(ini).Contains("\nBillboardPack=16")
+    Require(new VrProfile().EngineBillboardPack && on.UsesBillboardPack && D3d(ini).Contains("\nBillboardPack=272")
         && D3d(ConfigurationWriters.DcsQvCull(on with { EngineBillboardPack = false })).Contains("\nBillboardPack=0")
         && !(on with { EngineBillboardSpread = false }).UsesBillboardPack
         && D3d(ConfigurationWriters.DcsQvCull(on with { EngineBillboardSpread = false })).Contains("\nBillboardPack=0")
         && D3d(ConfigurationWriters.DcsQvCull(on with { EngineBillboardSpread = false })).Contains("\nBillboardVbSpread=0")
         && !(on with { EngineOptimizations = false }).UsesBillboardPack
         && D3d(ConfigurationWriters.DcsQvCull(on with { EngineOptimizations = false })).Contains("\nBillboardPack=0"), "BillboardPack 16 on, 0 off, with the spread off or with Engine Optimizations off");
-    Require(LiveSettings.Find("engineBillboardPack") is { Kind: LiveSettings.Kind.Engine } && LiveSettings.IsLiveKey(LiveSettings.EngineFile, "D3D.BillboardPack", "0", "16")
-        && LiveSettings.IsLiveKey(LiveSettings.EngineFile, "D3D.BillboardPack", "16", "0"), "Packed distant trees is live both ways");
+    Require(LiveSettings.Find("engineBillboardPack") is { Kind: LiveSettings.Kind.Engine } && LiveSettings.IsLiveKey(LiveSettings.EngineFile, "D3D.BillboardPack", "0", "272")
+        && LiveSettings.IsLiveKey(LiveSettings.EngineFile, "D3D.BillboardPack", "272", "0"), "Packed distant trees is live both ways");
     {
         var bpSaved = JsonData.Serialize(new VrProfile());
         var bpOff = new VrProfile() with { EngineBillboardPack = false };
