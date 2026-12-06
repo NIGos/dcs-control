@@ -65,7 +65,7 @@ struct Cap {
   UINT argsCap = 0;
   int chainIx = -1;
 };
-constexpr int kRing = 2;
+constexpr int kRing = 1;  // one capture in flight: at DCS's sizes one capture holds ~1.3 GB of staging (flight 20261206-0316)
 Cap g_cap[kRing];
 int g_cur = -1;              // capturing slot
 uint64_t g_frame = ~0ull;
@@ -79,7 +79,7 @@ std::atomic<uint64_t> c_caps{0}, c_lost{0}, c_copyFail{0}, c_argsOverflow{0}, c_
 std::atomic<uint64_t> c_stale{0}, c_chains{0}, c_starts{0}, c_noDraws{0};
 // staging bytes held by all captures (render thread); the budget caps it
 uint64_t g_staging = 0;
-constexpr uint64_t kStagingBudget = 768ull << 20;
+constexpr uint64_t kStagingBudget = 1600ull << 20;  // one capture at DCS's sizes: 1324 MB measured, held flat, no slowdown
 inline uint64_t StagingBytes() { return g_staging; }
 
 inline void Rel(IUnknown* u) {
