@@ -170,7 +170,7 @@ inline Class Classify(const std::wstring& sec, const std::wstring& key) {
     return kEngine;
   if (s == L"general") return In(k, {L"lowpowerpacer", L"lowpowerpacertimeoutus"}) ? kEngine : kNotEngine;
   if (In(s, {L"color", L"colorfix", L"colorenhanced", L"night", L"vrfx", L"dlss", L"perception", L"depthboost",
-             L"log", L"perf", L"profile", L"hotkeys", L"dev", L"audio", L"terraincensus"}))  // [TerrainCensus]: measure only (terrain_census.h)
+             L"log", L"perf", L"profile", L"hotkeys", L"dev", L"audio", L"terraincensus", L"terrainrec"}))  // [TerrainCensus]: measure only (terrain_census.h)
     return kNotEngine;
   return kUnknown;
 }

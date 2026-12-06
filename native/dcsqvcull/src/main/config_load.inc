@@ -300,6 +300,10 @@ void LoadConfig(bool initial) {
   c.tcenSec = (std::max)(5, (std::min)(300, static_cast<int>(GetPrivateProfileIntW(L"TerrainCensus", L"Sec", 30, ini.c_str()))));
   c.tcenEvery = (std::max)(2, (std::min)(1000, static_cast<int>(GetPrivateProfileIntW(L"TerrainCensus", L"Every", 30, ini.c_str()))));
   c.tcenBlock = static_cast<int>(GetPrivateProfileIntW(L"TerrainCensus", L"Block", 0, ini.c_str()));
+  // Terrain shadow recorder, observe mode (terrain_rec.h): [TerrainRec], a section the app never writes; all live.
+  c.trecObserve = GetPrivateProfileIntW(L"TerrainRec", L"Observe", 0, ini.c_str()) != 0;
+  c.trecLogSec = (std::max)(2, (std::min)(3600, static_cast<int>(GetPrivateProfileIntW(L"TerrainRec", L"LogSec", 10, ini.c_str()))));
+  c.trecBlock = static_cast<int>(GetPrivateProfileIntW(L"TerrainRec", L"Block", 0, ini.c_str()));
   // Small exact levers, second round: [D3D] PassInfoCache and [Color] CheckBoundCache (the app writes 1), their verify
   // keys and the master [D3D] SmallExact2Off (measure only); all live.
   c.passInfoCache = GetPrivateProfileIntW(L"D3D", L"PassInfoCache", 0, ini.c_str()) != 0;

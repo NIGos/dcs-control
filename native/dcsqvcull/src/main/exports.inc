@@ -215,6 +215,7 @@ extern "C" __declspec(dllexport) void DcsQvPayload_Stop() {
   pdev::Uninstall();    // [General] PerceptionOnly: DX11Renderer::draw back to DCS's if the first draw never came
   srvspan::Shutdown();  // restores the ApplyShaderBlock call sites if a count was running
   srvtrim::Shutdown();  // the same two call sites back to stock if the trim was on
+  trec::Shutdown();     // terrain rec observe: its vtable slots back (no-op unless [TerrainRec] Observe ran)
   tcen::Shutdown();     // terrain census: its vtable slots back (no-op unless [TerrainCensus] On ran)
   fxskip::Shutdown();   // A3: SPassBlock Apply slot back to stock (no-op unless [D3D] FxApplySkip was on)
   plod::Shutdown();     // stock LOD tables back, view callback and vt[24] hook out (no-op unless used)

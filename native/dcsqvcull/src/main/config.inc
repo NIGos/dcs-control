@@ -154,6 +154,10 @@ struct Config {
   int tcenSec = 30;                      // [TerrainCensus] Sec: window length (5..300)
   int tcenEvery = 30;                    // [TerrainCensus] Every: frames between sampled frame pairs (2..1000)
   int tcenBlock = 0;                     // [TerrainCensus] Block: the runner's block tag (a change starts a new window)
+  // Terrain shadow recorder, observe mode (terrain_rec.h; measure only, developer ini, live; default 0 = nothing installed)
+  bool trecObserve = false;              // [TerrainRec] Observe: guards and predicted state of every terrain shadow draw against DCS's own
+  int trecLogSec = 10;                   // [TerrainRec] LogSec: seconds per line (2..3600)
+  int trecBlock = 0;                     // [TerrainRec] Block: the runner's block tag (a change starts a new window)
   // Small exact levers, second round (2026-12-03, small-exact\SMALL_EXACT2.md): each behind its own key (module default
   // 0, the app writes 1), with a verify key; their master below. The "small exact2:" line shares SmallExactLogSec / Block.
   bool passInfoCache = false;            // [D3D] PassInfoCache (live): early_shaders.h's per-pass label, SSAO flag and hot-air kind in one record, one lookup per top-level pass (the intercept's record reused at the boundary)
