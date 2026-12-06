@@ -1396,10 +1396,12 @@ void STDMETHODCALLTYPE R_PsSrv(Ctx* c, UINT s, UINT n, ID3D11ShaderResourceView*
 }
 void STDMETHODCALLTYPE R_IaVb(Ctx* c, UINT s, UINT n, ID3D11Buffer* const* b, const UINT* st, const UINT* o) {
   reinterpret_cast<IaVbFn>(g_rpOrig[kRpIaVb])(c, s, n, b, st, o);
+  if (c == g_ctx && !t_inHook) vbsp::NoteVb(s, n, b, st, o);  // the IA prefilter (vb_spread.h, final audit A2)
   RearmIndirectSeh(c);
 }
 void STDMETHODCALLTYPE R_IaIb(Ctx* c, ID3D11Buffer* b, DXGI_FORMAT f, UINT o) {
   reinterpret_cast<IaIbFn>(g_rpOrig[kRpIaIb])(c, b, f, o);
+  if (c == g_ctx && !t_inHook) vbsp::NoteIb(b, f, o);  // the IA prefilter (vb_spread.h, final audit A2)
   RearmIndirectSeh(c);
 }
 void* const kRpHooks[kRpCount] = {reinterpret_cast<void*>(&R_VsSrv), reinterpret_cast<void*>(&R_PsSrv),

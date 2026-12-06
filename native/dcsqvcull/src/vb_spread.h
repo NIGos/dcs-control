@@ -401,6 +401,17 @@ std::atomic<bool> g_resetReq{false};  // the cache is dropped by the render thre
 std::atomic<bool> g_disabled{false};  // latched off (a fault in the module's hooks): DCS's binding from now on
 std::atomic<int> g_packK{0};          // [D3D] BillboardPack as applied (bb_pack.h; 0 = no packing; never > 0 without the spread)
 std::atomic<bool> g_packFlat{false};  // BillboardPack + 256 as applied: g_packK also in the flat shadow pass (k16flat)
+// IA prefilter (final audit A2, 2026-12-06: the draw hook cost +0.76 ms render thread per frame on the F-4E Germany ramp,
+// ~3,100-3,900 indirect draws per frame read back through IAGet* / GetDesc for ~68 billboards). The IA setters armed as re-arm
+// points (early_shaders.h R_IaVb / R_IaIb) note what DCS binds; a draw whose noted IB format / offset or slot-0 VB stride /
+// offset cannot be a billboard is passed on without any read. Only rejects: a noted state that is stale (ClearState,
+// ExecuteCommandList) can only leave a billboard on DCS's own binding (stock, exact), never spread another draw; every
+// accepted draw is identified from d3d11's own state as before. [D3D] BillboardVbSpreadTiming bit 2 = the old path (A/B),
+// bit 3 = DrawPre's CPU time counted (QPC, measure only; a QPC costs about as much as a prefiltered draw: compare arms by
+// render-thread time, not by this). Prefiltered draws are not counted as near misses and not in the IA log. The notes
+// are plain render-thread fields: only DCS's immediate context on the render thread writes and reads them (c == g_ctx).
+std::atomic<bool> g_prefilterOff{false};
+std::atomic<bool> g_cpuCost{false};
 inline bool Wanted() {
   return !g_disabled.load(std::memory_order_relaxed) &&
          (g_stride.load(std::memory_order_relaxed) > 0 || g_timing.load(std::memory_order_relaxed) != 0);
@@ -500,6 +511,13 @@ struct Rt {
   char label[72] = {};     // the selected pass's label (the IA log)
   int passIndirect = 0;    // indirect draws seen in this pass
   int timing = 0;
+  // the IA state DCS set in this pass, noted by the re-arm setters (known = set since the pass began)
+  bool ibKnown = false, vbKnown = false;
+  ID3D11Buffer* ibSet = nullptr;  // pointer only, never dereferenced
+  DXGI_FORMAT ibFmtSet = DXGI_FORMAT_UNKNOWN;
+  UINT ibOffSet = 0;
+  ID3D11Buffer* vbSet = nullptr;  // pointer only, never dereferenced
+  UINT vbStrideSet = 0, vbOffSet = 0;
   // a matched draw in flight (Pre -> Post)
   bool pending = false;
   bool restore = false;
@@ -702,6 +720,7 @@ bool PassBegin(void* pass, const char* label, Ctx* c, ID3D11Device* d) {
   g_rt.passKind = kind;
   strncpy_s(g_rt.label, label ? label : "?", _TRUNCATE);
   g_rt.passIndirect = 0;
+  g_rt.ibKnown = g_rt.vbKnown = false;  // nothing noted yet in this pass: the first draws read d3d11's state
   g_rt.stride = ps.stride;  // 0 in a pass selected for timing only
   g_rt.timing = timing;
   // packing: G-buffer passes (the cascades were never measured), the flat shadow pass with BillboardPack + 256 (k16flat),
@@ -830,10 +849,55 @@ void LogIa(const DrawIa& ia, Match m) {
 }
 // Before DCS's DrawIndexedInstancedIndirect inside a selected, armed pass (early_shaders.h Pre, render thread, under
 // its SEH frame). True when Post has work (a binding to put back or a draw timestamp to close).
+// The IA prefilter's notes (early_shaders.h re-arm setters, render thread, DCS's context, outside our own hooks).
+inline void NoteIb(ID3D11Buffer* b, DXGI_FORMAT f, UINT o) {
+  g_rt.ibSet = b, g_rt.ibFmtSet = f, g_rt.ibOffSet = o, g_rt.ibKnown = true;
+}
+inline void NoteVb(UINT start, UINT n, ID3D11Buffer* const* b, const UINT* st, const UINT* o) {
+  if (start > 0 || n == 0) return;  // slot 0 untouched
+  if (!b || !st || !o) { g_rt.vbKnown = false; return; }
+  g_rt.vbSet = b[0], g_rt.vbStrideSet = st[0], g_rt.vbOffSet = o[0], g_rt.vbKnown = true;
+}
+// True when the noted state proves the draw is not a billboard (Identify would refuse it).
+inline bool PrefilterRejects() {
+  if (g_prefilterOff.load(std::memory_order_relaxed)) return false;
+  if (g_rt.ibKnown && (!g_rt.ibSet || g_rt.ibFmtSet != DXGI_FORMAT_R32_UINT || g_rt.ibOffSet != 0)) return true;
+  if (g_rt.vbKnown && (!g_rt.vbSet || g_rt.vbStrideSet != kVertexBytes || g_rt.vbOffSet != 0)) return true;
+  return false;
+}
+std::atomic<uint64_t> c_prefiltered{0}, c_preTicks{0}, c_preCalls{0};
+bool DrawPreBody(Ctx* c, ID3D11Device* d);
+// One line per window with the summary (worker): draws the prefilter passed on, DrawPre's CPU time (bit 3 only).
+inline void LogPrefilter(uint64_t frames, int block) {
+  const uint64_t pf = c_prefiltered.exchange(0), tk = c_preTicks.exchange(0), n = c_preCalls.exchange(0);
+  LARGE_INTEGER f;
+  QueryPerformanceFrequency(&f);
+  const double us = f.QuadPart ? double(tk) * 1e6 / double(f.QuadPart) : 0.0;
+  Log("vb spread prefilter: block=%d %s | prefiltered=%llu (%.1f/f) | DrawPre cpu %s us/f=%.1f (calls %llu)", block,
+      g_prefilterOff.load() ? "OFF (old path)" : "on", static_cast<unsigned long long>(pf),
+      frames ? double(pf) / double(frames) : 0.0, g_cpuCost.load() ? "measured" : "not measured",
+      frames ? us / double(frames) : 0.0, static_cast<unsigned long long>(n));
+}
 bool DrawPre(Ctx* c, ID3D11Device* d) {
+  if (!g_cpuCost.load(std::memory_order_relaxed)) return DrawPreBody(c, d);
+  LARGE_INTEGER a, b;
+  QueryPerformanceCounter(&a);
+  const bool r = DrawPreBody(c, d);
+  QueryPerformanceCounter(&b);
+  c_preTicks.fetch_add(static_cast<uint64_t>(b.QuadPart - a.QuadPart), std::memory_order_relaxed);
+  c_preCalls.fetch_add(1, std::memory_order_relaxed);
+  return r;
+}
+bool DrawPreBody(Ctx* c, ID3D11Device* d) {
   g_rt.pending = g_rt.restore = false;
   g_rt.drawTs = -1;
   if (!g_rt.inPass || g_disabled.load(std::memory_order_relaxed)) return false;
+  if (PrefilterRejects()) {
+    (g_rt.passKind == kPairFlat ? c_flatIndirect : c_indirect).fetch_add(1, std::memory_order_relaxed);
+    ++g_rt.passIndirect;
+    c_prefiltered.fetch_add(1, std::memory_order_relaxed);
+    return false;
+  }
   DrawIa ia;
   ID3D11Buffer* ib = nullptr;
   c->IAGetIndexBuffer(&ib, &ia.ibFmt, &ia.ibOff);
@@ -964,6 +1028,7 @@ struct WorkerState {
   uint32_t passes = 1;
   uint32_t timePasses = 0;
   int timing = 0;
+  int timingHi = 0;  // BillboardVbSpreadTiming bits 2-3 (prefilter A/B, CPU cost)
   int block = 0;
   int logSec = kLogSecDefault;
   int lastKey = 0;
@@ -1039,6 +1104,7 @@ void Configure(int strideKey, uint32_t passes, int timing, int logSec, int block
   g_w.logSec = (std::max)(2, (std::min)(3600, logSec));
   passes &= kPassMask;
   timePasses &= kPassMask;
+  const int timingHi = timing & 12;
   timing &= 3;
   // packing: only with the spread on (the stride as applied), never latched off; the K's candidates are built once
   // off the render thread (bb_pack.h OnConfigure: nothing when built)
@@ -1060,19 +1126,23 @@ void Configure(int strideKey, uint32_t passes, int timing, int logSec, int block
   // one worker tick: the applied keys did not change, the live values did; written again (REVIEW_R1 #11).
   const bool drift = g_w.configured && (g_stride.load() != g_w.stride || g_packK.load() != g_w.packK);
   const bool changed = !g_w.configured || drift || stride != g_w.stride || passes != g_w.passes || timing != g_w.timing ||
-                       block != g_w.block || packK != g_w.packK || timePasses != g_w.timePasses || packFlat != g_w.packFlat;
+                       block != g_w.block || packK != g_w.packK || timePasses != g_w.timePasses || packFlat != g_w.packFlat ||
+                       timingHi != g_w.timingHi;
   if (!changed) return;
   const bool wasOn = g_w.configured && (g_w.stride > 0 || g_w.timing || g_w.packK > 0);
   const ULONGLONG now = GetTickCount64();
   if (wasOn && g_w.windowStart) {  // the old setting's last (partial) window
     const Window w = TakeWindow((now - g_w.windowStart) / 1000.0, true, g_armLostTotal.load());
-    if (w.frames || w.drawsSeen) Log("%s", SummaryLine(w).c_str());
+    if (w.frames || w.drawsSeen) Log("%s", SummaryLine(w).c_str()), LogPrefilter(w.frames, w.block);
   }
   // (the cache is keyed by source and stride: copies at another stride stay until a mission event or Shutdown)
   const bool settingMoved = !g_w.configured || stride != g_w.stride || passes != g_w.passes || timing != g_w.timing ||
                             packK != g_w.packK || timePasses != g_w.timePasses || packFlat != g_w.packFlat;
   g_w.configured = true;
   g_w.stride = stride, g_w.passes = passes, g_w.timing = timing, g_w.block = block, g_w.packK = packK;
+  g_w.timingHi = timingHi;
+  g_prefilterOff = (timingHi & 4) != 0;  // after the old window's lines
+  g_cpuCost = (timingHi & 8) != 0;
   g_w.timePasses = timePasses;
   g_w.packFlat = packFlat;
   g_window.fetch_add(1);  // GPU frames still in flight belong to the old setting: dropped
@@ -1083,6 +1153,7 @@ void Configure(int strideKey, uint32_t passes, int timing, int logSec, int block
   g_packK = packK;
   g_stride = stride;
   TakeWindow(0, false, g_armLostTotal.load());  // what the render thread counted under the old setting
+  c_prefiltered = 0, c_preTicks = 0, c_preCalls = 0;
   g_w.windowStart = now;
   if (stride > 0 || timing || wasOn)
   {
@@ -1138,12 +1209,13 @@ void WorkerLog() {
   if (!(g_w.stride > 0 || g_w.timing || g_w.packK > 0)) {
     g_w.windowStart = now;
     TakeWindow(0, false, lost);  // counters of an off window dropped
+    c_prefiltered = 0, c_preTicks = 0, c_preCalls = 0;
     return;
   }
   if (now - g_w.windowStart >= static_cast<ULONGLONG>(g_w.logSec) * 1000) {
     const Window w = TakeWindow((now - g_w.windowStart) / 1000.0, false, lost);
     g_w.windowStart = now;
-    if (w.frames || w.drawsSeen) Log("%s", SummaryLine(w).c_str());
+    if (w.frames || w.drawsSeen) Log("%s", SummaryLine(w).c_str()), LogPrefilter(w.frames, w.block);
   }
 }
 

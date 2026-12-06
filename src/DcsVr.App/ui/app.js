@@ -972,7 +972,7 @@ function buildFields() {
     'toggle',null,p => !p.binauralAudio,'',null,null,['3D headphone audio takes priority.','binauralAudio']);
   // GPU savings in their own fold after the CPU parts, with how many are on: the card itself is about the CPU, and the
   // rows at its top pushed the parts below the fold. Faster terrain and shader paths, Faster distant trees, Packed distant
-  // trees and Faster object culling first (on by default; [D3D] BillboardVbSpread=256, BillboardPack=16 and [ChainFast]
+  // trees and Faster object culling first (on by default; [D3D] BillboardVbSpread=256, BillboardPack=272 and [ChainFast]
   // AsubGpuGrid=1, live). Packed distant trees rides on Faster distant trees (VrProfile.UsesBillboardPack).
   // The two that change the image (off by default) come first: they are the ones a pilot decides on. The exact ones follow,
   // each saying so in its visible line.
@@ -984,8 +984,8 @@ function buildFields() {
   field(gpuFold,'engineWaterSkip','<span class="tag">EXPERIMENTAL</span> Skip hidden water',['Skips rendering water when it is out of view.', 'Water may take a few frames to appear as it comes into view.'],'toggle',null,engine);
   field(gpuFold,'engineFastShaderPaths','Faster terrain and shader paths','Speeds up DCS’s terrain and shader work, with the same image.','toggle',null,engine);
   // Faster distant trees covers the trees' flat shadows too ([D3D] BillboardVbSpread).
-  field(gpuFold,'engineBillboardSpread','Faster distant trees','Draws distant trees and their shadows faster, with the same image.','toggle',null,engine);
-  field(gpuFold,'engineBillboardPack','Packed distant trees',['Draws distant trees 16 at a time, with the same image.', 'It checks itself against DCS’s own drawing and turns itself off if anything differs.'],'toggle',null,p => engine(p) && p.engineBillboardSpread);
+  field(gpuFold,'engineBillboardSpread','Faster distant trees','Draws distant trees faster, with the same image.','toggle',null,engine);
+  field(gpuFold,'engineBillboardPack','Packed distant trees',['Draws distant trees 16 at a time, and their shadows too on NVIDIA cards, with the same image.', 'It checks itself against DCS’s own drawing and turns itself off if anything differs.'],'toggle',null,p => engine(p) && p.engineBillboardSpread);
   field(gpuFold,'engineAsubGpuGrid','Faster object culling','Speeds up DCS’s check of what is in view, with the same image.','toggle',null,engine);
   field(gpuFold,'engineIdleEffectSkip','Skip unused effects','Skips water and heat-haze work that changes nothing on screen.','toggle',null,engine);
   // Shader preparation ([Model] ShaderCachePrewarm / ShaderCompileWorkers): read when DCS starts, so not live.

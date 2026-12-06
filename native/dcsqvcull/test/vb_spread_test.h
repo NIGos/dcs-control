@@ -37,6 +37,37 @@ void IdentifyTests() {
   Check(Identify(with([](DrawIa& d) { d.topo = D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP; })) == kTopology,
         "vbsp: a strip: no match");
   Check(strcmp(MatchName(kVbSize), "vertex buffer size") == 0, "vbsp: match names");
+  // The IA prefilter (final audit A2): it rejects only states Identify refuses, and with nothing noted it rejects none.
+  {
+    const Rt saved = g_rt;
+    ID3D11Buffer* const fake = reinterpret_cast<ID3D11Buffer*>(uintptr_t(0x1000));  // compared, never dereferenced
+    const UINT s72 = 72, s60 = 60, o0 = 0, o4 = 4;
+    auto state = [&](bool ib, DXGI_FORMAT f, UINT io, bool vb, UINT st, UINT vo) {
+      g_rt.ibKnown = g_rt.vbKnown = false;
+      NoteIb(ib ? fake : nullptr, f, io);
+      ID3D11Buffer* const b[1] = {vb ? fake : nullptr};
+      const UINT stv[1] = {st}, ov[1] = {vo};
+      NoteVb(0, 1, b, stv, ov);
+      return PrefilterRejects();
+    };
+    Check(!state(true, DXGI_FORMAT_R32_UINT, 0, true, 72, 0), "vbsp prefilter: the billboard IA state passes");
+    Check(state(true, DXGI_FORMAT_R16_UINT, 0, true, 72, 0) && state(true, DXGI_FORMAT_R32_UINT, 4, true, 72, 0) &&
+              state(false, DXGI_FORMAT_R32_UINT, 0, true, 72, 0) && state(true, DXGI_FORMAT_R32_UINT, 0, true, 60, 0) &&
+              state(true, DXGI_FORMAT_R32_UINT, 0, true, 72, 4) && state(true, DXGI_FORMAT_R32_UINT, 0, false, 72, 0),
+          "vbsp prefilter: R16 / IB offset / no IB / stride 60 / VB offset / no VB are rejected (Identify refuses each)");
+    g_rt.ibKnown = g_rt.vbKnown = false;
+    Check(!PrefilterRejects(), "vbsp prefilter: nothing noted in the pass: no draw rejected");
+    ID3D11Buffer* const b2[2] = {fake, fake};
+    const UINT st2[2] = {60, 60}, o2[2] = {0, 0};
+    (void)state(true, DXGI_FORMAT_R32_UINT, 0, true, 72, 0);
+    NoteVb(1, 2, b2, st2, o2);  // slots 1-2 only: slot 0's note stays
+    Check(!PrefilterRejects(), "vbsp prefilter: a set of other slots leaves slot 0's note");
+    g_prefilterOff = true;
+    (void)s72, (void)s60, (void)o0, (void)o4;
+    Check(!state(true, DXGI_FORMAT_R16_UINT, 0, true, 72, 0), "vbsp prefilter: bit 2 (old path) rejects nothing");
+    g_prefilterOff = false;
+    g_rt = saved;
+  }
   // REVIEW_R7 #4 / R8 #1: every pass spreads IMMUTABLE VBs only
   Check(FlatSpreadAllowed(kPairFlat, D3D11_USAGE_IMMUTABLE) && !FlatSpreadAllowed(kPairFlat, D3D11_USAGE_DEFAULT) &&
             !FlatSpreadAllowed(kPairFlat, D3D11_USAGE_DYNAMIC) && !FlatSpreadAllowed(kPairGBuffer, D3D11_USAGE_DEFAULT) &&

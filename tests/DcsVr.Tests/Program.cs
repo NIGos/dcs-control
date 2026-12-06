@@ -4286,7 +4286,7 @@ Test("DCS engine optimizations install in Saved Games Scripts with the profile's
             && JsonData.Deserialize<VrProfile>(JsonData.Serialize(bbOff)) == bbOff && JsonData.ProfileNode(new VrProfile())["engineBillboardSpread"]?.GetValue<bool>() == true,
             "engineBillboardSpread is written only when off; the interface sees the default");
     }
-    // Packed distant trees ([D3D] BillboardPack, bb_pack.h): on by default, ConfigurationWriters.BillboardPackOn (16 in 0.7.5; 272 adds the flat shadow pass) written under [D3D] with Engine
+    // Packed distant trees ([D3D] BillboardPack, bb_pack.h): on by default, ConfigurationWriters.BillboardPackOn (272: K16 in the G-buffer and the flat shadow pass) written under [D3D] with Engine
     // Optimizations and Faster distant trees on; 0 with the toggle off, the spread off or Engine Optimizations off (the
     // module applies it only with the spread on anyway). Live; the profile keeps it only when changed.
     Require(new VrProfile().EngineBillboardPack && on.UsesBillboardPack && D3d(ini).Contains("\nBillboardPack=" + ConfigurationWriters.BillboardPackOn)

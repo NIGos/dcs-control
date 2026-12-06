@@ -6,10 +6,11 @@ namespace DcsVr.Core;
 public static class ConfigurationWriters
 {
     internal const string CpuOptDll = "dcs_cpu_opt.dll";
-    /// <summary>[D3D] BillboardPack written for Packed distant trees. 16 in 0.7.5: the flat tree shadows (272 = 16 + 256,
-    /// NVIDIA only) wait for a flight on the release payload (final audit A1, pilot 2026-12-06); the module and the Live
-    /// path already take 272.</summary>
-    public const int BillboardPackOn = 16;
+    /// <summary>[D3D] BillboardPack written for Packed distant trees: 272 = K16 + 256, the flat tree shadows packed too
+    /// (NVIDIA only, the module checks). Flown on an rc build 2026-12-06 (final audit A1, run 20261206-1753): 542 flat
+    /// argument checks, 0 failed, 0 anomalies, -0.33 ms in the flat shadow pass (F-4E Germany cockpit); the final
+    /// payload's confirmation flight: final audit E2/E3.</summary>
+    public const int BillboardPackOn = 272;
     internal const string CpuOptIni = "DcsCpuOpt.ini";
     internal const string CpuOptLog = "DcsCpuOpt.log";
     internal const string CpuOptDirectory = "cpu-opt";

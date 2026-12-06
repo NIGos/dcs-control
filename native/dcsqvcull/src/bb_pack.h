@@ -941,8 +941,10 @@ struct VsEntry {
   int best = -1;                                      // linked candidate with the fewest differing dwords
   uint64_t bestDiff = ~0ull, bestTotal = 0, bestFirst = 0;
   std::string ctx;                                    // DCS's VS bindings at the first probe
+  uint64_t lastFrame = 0;                             // the last frame a draw used it (eviction, final audit E13)
 };
 std::vector<VsEntry> g_vs;
+std::atomic<uint64_t> c_vsEvicted{0};
 
 // --- meshes (render thread; dropped at a mission event) ---
 struct Mesh {
@@ -978,6 +980,22 @@ struct Probe {
   int tries = 0;
 };
 Probe g_probe;
+// The table is full (64): the entry unused longest, if unused for 600 frames, not probing and not the probe's, is
+// released and its slot reused (DCS may create its shaders again per mission: without this, packing stopped after
+// ~10 loads). -1: none can go. An evicted VS met again is simply probed again.
+int EvictVs(uint64_t frame) {
+  int best = -1;
+  for (size_t i = 0; i < g_vs.size(); ++i) {
+    const VsEntry& v = g_vs[i];
+    if (v.state == 1 || (g_probe.live && g_probe.vs == static_cast<int>(i)) || frame < v.lastFrame + 600) continue;
+    if (best < 0 || v.lastFrame < g_vs[best].lastFrame) best = static_cast<int>(i);
+  }
+  if (best < 0) return -1;
+  if (g_vs[best].dcs) g_vs[best].dcs->Release();
+  g_vs[best] = VsEntry{};
+  c_vsEvicted.fetch_add(1, std::memory_order_relaxed);
+  return best;
+}
 ID3D11Buffer* g_soRef[kProbeBatch] = {};
 ID3D11Buffer* g_soCand[kProbeBatch] = {};
 ID3D11Buffer* g_stRef[kProbeBatch] = {};
@@ -1638,7 +1656,8 @@ bool DrawPre(Ctx* c, ID3D11Device* d, int K, UINT stride, uint64_t frame, ID3D11
   }
   int vi = FindVs(vs, flat);
   if (vi < 0) {
-    if (g_vs.size() >= 64) {
+    const int slot = g_vs.size() >= 64 ? EvictVs(frame) : -1;
+    if (g_vs.size() >= 64 && slot < 0) {
       vs->Release();
       Stock(c_stockVs, flat);
       return false;
@@ -1647,10 +1666,16 @@ bool DrawPre(Ctx* c, ID3D11Device* d, int K, UINT stride, uint64_t frame, ID3D11
     vs->AddRef();
     e.dcs = vs;
     e.flat = flat;
-    g_vs.push_back(e);
-    vi = static_cast<int>(g_vs.size()) - 1;
+    if (slot >= 0) {
+      g_vs[slot] = e;
+      vi = slot;
+    } else {
+      g_vs.push_back(e);
+      vi = static_cast<int>(g_vs.size()) - 1;
+    }
     g_vsSeen.fetch_add(1, std::memory_order_relaxed);
   }
+  g_vs[vi].lastFrame = frame;
   if (g_curPs < 0) {  // the pass-execution table is full (kMaxPs live entries): not tracked
     vs->Release();
     Stock(c_stockState, flat);
