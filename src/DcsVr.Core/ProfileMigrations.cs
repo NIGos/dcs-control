@@ -30,12 +30,13 @@ public static class ProfileMigrations
     /// store "engineRecordersEmulatedLists": false (every value is written, and false was the default), which would keep
     /// it off on a Radeon: the key is taken out, so the profile is automatic (0.7.0 reads a missing key as false).</summary>
     public const string EmulatedListsOn = "recorders-emulated-lists-on";
-    /// <summary>DLSS auto exposure (a part of DLSS improvements) is off by default after 0.7.4 (26bdfbd: on periphery preset
-    /// E it made thin-line flicker 5-7x worse, on M/L it changed nothing). 0.7.4 wrote every part whenever it wrote the
-    /// DLSS block, so its true cannot be told from a choice: pilot decision 2026-12-05, a profile with the DLSS switch
-    /// ("dlssImprovements" written: 0.7.4 and the preview builds before it) and "dlssAutoExposure": true gets false. A
-    /// profile of the first preview builds (separate switches, no "dlssImprovements") is left alone: there a true was
-    /// switched on by hand, and false could turn the whole card off. 0.7.4 reads false.</summary>
+    /// <summary>Retired: never runs (pilot, 2026-12-06). The 0.7.5 trial build set a saved "dlssAutoExposure": true to
+    /// false when the default went off (26bdfbd). In a night test on Kola the aircraft and canopy trail came back without
+    /// it, about 10x worse in the periphery, so auto exposure is on by default again, as in 0.7.4, and this update is no
+    /// longer in <see cref="Migrations"/>. A record that lists it as done (a state folder that ran the trial) is read as
+    /// before: the id stays in "done", nothing runs for it, and the profiles keep what they have now (a pilot who turned
+    /// auto exposure back on keeps it on, one who left it off keeps it off). There is no reverse update: only the trial,
+    /// never published, ran it. The id is kept so that it is never reused.</summary>
     public const string DlssAutoExposureOff = "dlss-auto-exposure-off";
     /// <summary>Skip unused effects ([D3D] EarlyShaders) is on by default after 0.7.4 (eb04dda: the same image, small exact
     /// gains). 0.7.0-0.7.4 always wrote "engineIdleEffectSkip" (off by default then): pilot decision 2026-12-05, a false
@@ -67,9 +68,7 @@ public static class ProfileMigrations
             "Multi-threading without driver support is now automatic (on for AMD-only graphics)",
             "Multi-threading without driver support is now on for AMD graphics", p => p.RecordersEmulatedListsOn,
             new DateTime(2026, 11, 25, 1, 17, 48, DateTimeKind.Utc)),
-        new(DlssAutoExposureOff, "dlssAutoExposure", JsonValueKind.True, JsonValueKind.False, "dlssImprovements",
-            "DLSS auto exposure is now off (the new default)",
-            "DLSS auto exposure is now off", p => p.UsesDlssAutoExposure, new DateTime(2026, 12, 5, 15, 16, 7, DateTimeKind.Utc)),
+        // dlss-auto-exposure-off (DlssAutoExposureOff) was here in the 0.7.5 trial: retired, see its id.
         new(IdleEffectSkipOn, "engineIdleEffectSkip", JsonValueKind.False, JsonValueKind.True, null,
             "Skip unused effects is now on (the new default)",
             "Skip unused effects is now on", p => p.UsesIdleEffectSkip, new DateTime(2026, 12, 5, 15, 16, 7, DateTimeKind.Utc)),

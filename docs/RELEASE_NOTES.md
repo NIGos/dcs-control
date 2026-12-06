@@ -18,7 +18,7 @@
 
 - **Canopy frame and aircraft trails** (DLSS improvements) now runs only in low light by default. By day DLSS handles these edges itself, and the fix could leave a faint trail behind an aircraft taking off. It turns on as the scene gets dark and off again in daylight; by day the DLSS image is left as DLSS made it, which saves about 0.3 to 0.4 ms per frame. **Always** brings back the 0.7.4 behaviour.
 - **DLSS improvements** cost less, with the same image: the canopy and trail fix about 0.23 ms less per frame, the masks about 0.12 ms less in the F-14B cockpit (RTX 5090).
-- **DLSS auto exposure** is off by default again when you turn DLSS improvements on: it made thin lines flicker more in the periphery. Profiles saved by 0.7.4 and earlier get it off once (see Saved profiles); you can turn it back on.
+- **DLSS auto exposure** (DLSS improvements, Parts fold) now says under its name that it applies at the next mission load.
 - **Skip unused effects** (Engine page) is on by default and no longer experimental. The saving is small (up to about 0.2 ms over open sea), with the same image. Profiles saved by 0.7.4 and earlier get it on once (see Saved profiles).
 - **Engine Optimizations** do a little less work on DCS's render thread, with the same image. The biggest part: the cockpit is prepared on worker threads like the world, about 0.15 ms less render-thread time per frame in the cockpit.
 - With frame generation on, the engine's automatic tuning keeps working: it judges DCS's own GPU time per frame and the render thread's time per frame, so it no longer takes a busy render thread for spare room, and it uses only the steps that leave the image the same.
@@ -39,7 +39,7 @@
 
 ## Saved profiles
 
-- At the first start, profiles and presets saved by 0.7.4 and earlier get the new defaults once: **DLSS auto exposure** off, **Skip unused effects** on and **Generate both eyes in parallel** off. You can change them back; they are not changed again.
+- At the first start, profiles and presets saved by 0.7.4 and earlier get the new defaults once: **Skip unused effects** on and **Generate both eyes in parallel** off. You can change them back; they are not changed again.
 
 # 0.7.4 preview
 

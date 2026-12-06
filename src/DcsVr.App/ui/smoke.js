@@ -422,10 +422,12 @@ window.runWebSmoke = async function() {
         for (const k of [...parts,'dlssImprovements','engineOptimizations']) edit(k,was[k]); ui.profile.desktop = was.desktop; ui.invalidate();
         check('DLSS improvements: one switch beside the DLSS presets, its five parts in its fold, greyed out while it is off, each usable on its own',off && alone && master);
         // The parts, their labels and help come from C# (DlssParts.All, window.dcsCatalog); the labels name the trouble.
-        check('DLSS improvements\' parts come from the app\'s list with labels that name the trouble; every part but DLSS auto exposure on by default',window.dcsCatalog?.dlssParts?.length === 5 && parts.join() === 'dlssEdgeRepair,dlssLightMotion,dlssEdgeRepairEffects,dlssEdgeRepairGlass,dlssAutoExposure'
+        check('DLSS improvements\' parts come from the app\'s list with labels that name the trouble; every part on by default (DLSS auto exposure too, as in 0.7.4); auto exposure says in its visible line that it applies at the next mission load',window.dcsCatalog?.dlssParts?.length === 5 && parts.join() === 'dlssEdgeRepair,dlssLightMotion,dlssEdgeRepairEffects,dlssEdgeRepairGlass,dlssAutoExposure'
           && ['Canopy frame and aircraft trails','Light and afterburner trails','Wing vapour trails','Cockpit glass trails','DLSS auto exposure'].every((l,i) => $('setting-'+parts[i]).textContent.includes(l))
           && !$('page-dlss').textContent.includes('Remove edge trails') && !$('page-dlss').textContent.includes('rain on the canopy')
-          && window.dcsCatalog.dlssParts.every(x => x.default === (x.json !== 'dlssAutoExposure'))); }
+          && window.dcsCatalog.dlssParts.every(x => x.default)
+          && $('help-dlssAutoExposure').textContent === 'DLSS sets the exposure itself. Applies at the next mission load.' && !$('more-dlssAutoExposure')
+          && parts.filter(k => k !== 'dlssAutoExposure').every(k => !$('setting-'+k).textContent.includes('next mission'))); }
       // Fix canopy and aircraft trails (when that part runs): right under Canopy frame and aircraft trails, greyed out with
       // what to turn on, usable while that part runs.
       { const keep = ['desktop','dlssImprovements','dlssEdgeRepair'], was = Object.fromEntries(keep.map(k => [k, ui.profile[k]]));

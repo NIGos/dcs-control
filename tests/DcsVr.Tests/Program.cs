@@ -3749,21 +3749,21 @@ Test("Periphery DLSS preset: Off, E, F and M are offered; a saved K loads as E",
         Require(p.PeripheryDlssPreset == loaded && (loaded == PeripheryDlssPreset.Off || ConfigurationWriters.DcsQvCull(p).ReplaceLineEndings("\n").Contains("\nPeripheryPreset=" + loaded + "\n")), "periphery preset " + saved + " loads as " + loaded);
     }
 });
-Test("DLSS improvements: one switch, off by default; every part but auto exposure on by default, so turning it on runs them; off writes no part key", () =>
+Test("DLSS improvements: one switch, off by default; every part on by default, so turning it on runs them all; off writes no part key", () =>
 {
     string Module(VrProfile p) => ConfigurationWriters.DcsQvCull(p).ReplaceLineEndings("\n");
     int Sections(string text) => text.Split('\n').Count(l => l.Trim() == "[DLSS]");
     var d = new VrProfile();
-    Require(!d.DlssImprovements && d.DlssEdgeRepair && d.DlssLightMotion && d.DlssEdgeRepairEffects && d.DlssEdgeRepairGlass && !d.DlssAutoExposure, "defaults: switch off, every part on but auto exposure (off again after 0.7.4)");
-    Require(string.Join(",", DlssParts.All.Where(x => x.Default).Select(x => x.Json)) == "dlssEdgeRepair,dlssLightMotion,dlssEdgeRepairEffects,dlssEdgeRepairGlass", "the descriptor list reads the same defaults");
+    Require(!d.DlssImprovements && d.DlssEdgeRepair && d.DlssLightMotion && d.DlssEdgeRepairEffects && d.DlssEdgeRepairGlass && d.DlssAutoExposure, "defaults: switch off, every part on");
+    Require(string.Join(",", DlssParts.All.Where(x => x.Default).Select(x => x.Json)) == "dlssAutoExposure,dlssEdgeRepair,dlssLightMotion,dlssEdgeRepairEffects,dlssEdgeRepairGlass", "the descriptor list reads the same defaults");
     var engine = new VrProfile { EngineOptimizations = true, FrameGen = FrameGeneration.Nvidia };
     var off = Module(engine);
-    Require(!off.Contains("EdgeRepair") && !off.Contains("ForceAutoExposure") && Sections(off) == 0, "switch off: no part key, no [DLSS]");
+    Require(!off.Contains("EdgeRepair") && !off.Contains("ForceAutoExposure") && Sections(off) == 0, "switch off, every part on: no part key, no [DLSS]");
     var on = Module(engine with { DlssImprovements = true });
-    Require(Sections(on) == 1 && on.Contains("\nEdgeRepair=1") && on.Contains("\nEdgeRepairLightMotion=1") && on.Contains("\nEdgeRepairParticles=25") && on.Contains("\nEdgeRepairGlass=10") && !on.Contains("ForceAutoExposure"),
-        "switch on: every part but auto exposure in one [DLSS]:\n" + on);
+    Require(Sections(on) == 1 && on.Contains("\nEdgeRepair=1") && on.Contains("\nEdgeRepairLightMotion=1") && on.Contains("\nEdgeRepairParticles=25") && on.Contains("\nEdgeRepairGlass=10") && on.Contains("\nForceAutoExposure=1"),
+        "switch on: every part in one [DLSS]:\n" + on);
     // The [DLSS] lines exactly, from the descriptor list: comment, key=value; the light motion written 0 without its part.
-    var every = Module(engine with { DlssImprovements = true, DlssAutoExposure = true });
+    var every = Module(engine with { DlssImprovements = true });
     Require(every.Contains("\n[DLSS]\n; DLSS works out the exposure itself (applies at the next mission load).\nForceAutoExposure=1\n"
         + "; Trails behind canopy frames and aircraft: what a nearer object just uncovered, from the current frame (live).\nEdgeRepair=1\n"
         + "; Lights and afterburner flames take the motion of the aircraft they sit on (live).\nEdgeRepairLightMotion=1\n"
@@ -3851,10 +3851,10 @@ Test("DLSS improvements: a profile from before the switch keeps what it ran", ()
     var effectsWithRepair = Load("{\"engineOptimizations\":true,\"dlssEdgeRepair\":true,\"dlssEdgeRepairEffects\":true}");
     Require(effectsWithRepair.DlssImprovements && effectsWithRepair.DlssEdgeRepairEffects && effectsWithRepair.DlssEdgeRepair && effectsWithRepair.DlssLightMotion, "a part that ran keeps its value");
     var nothing = Load("{\"engineOptimizations\":true}");
-    Require(!nothing.DlssImprovements && nothing.DlssEdgeRepair && nothing.DlssLightMotion && nothing.DlssEdgeRepairEffects && nothing.DlssEdgeRepairGlass && !nothing.DlssAutoExposure, "none on: the new defaults (switch off, every part on but auto exposure)");
+    Require(!nothing.DlssImprovements && nothing.DlssEdgeRepair && nothing.DlssLightMotion && nothing.DlssEdgeRepairEffects && nothing.DlssEdgeRepairGlass && nothing.DlssAutoExposure, "none on: the new defaults (switch off, every part on)");
     // This version: the switch and every part are written whenever one of them differs from its default, so a saved
     // profile names every part and a later default change never alters it.
-    foreach (var p in new VrProfile[] { new() { DlssAutoExposure = true }, new() { DlssEdgeRepairEffects = false }, new() { DlssImprovements = true, DlssEdgeRepair = false, DlssLightMotion = false },
+    foreach (var p in new VrProfile[] { new() { DlssAutoExposure = false }, new() { DlssEdgeRepairEffects = false }, new() { DlssImprovements = true, DlssEdgeRepair = false, DlssLightMotion = false },
         new() { DlssImprovements = true }, new() { DlssImprovements = true, DlssEdgeRepairGlass = false, DlssEdgeRepairEffects = false, DlssAutoExposure = false }, new() { DlssEdgeRepair = false },
         new() { DlssImprovements = true, DlssAutoExposure = false }, new() { DlssEdgeRepairGlass = false, DlssAutoExposure = false } })
     {
@@ -3892,27 +3892,31 @@ Test("DLSS improvements: a profile from the 0.7.4 preview builds with the switch
         var saved = JsonData.Serialize(old);
         Require(DlssParts.All.All(x => saved.Contains("\"" + x.Json + "\"")) && Parts(Load(saved)) == Parts(old) && Load(saved).DlssImprovements == old.DlssImprovements, "saved again: " + saved);
     }
-    // This version's own profile with the switch on and every part at its default: every part written, auto exposure
-    // (off again after 0.7.4) written false. The same through the profile JSON the app passes to and from the page
-    // (ProfileNode), and with auto exposure turned on.
+    // This version's own profile with the switch on and every part at its default: auto exposure (on now, off in the
+    // preview builds) is written true, so it is not read as the preview builds' default. The same through the profile
+    // JSON the app passes to and from the page (ProfileNode), and with auto exposure turned off.
     const string allParts = "dlssAutoExposure,dlssEdgeRepair,dlssLightMotion,dlssEdgeRepairEffects,dlssEdgeRepairGlass";
-    const string fourParts = "dlssEdgeRepair,dlssLightMotion,dlssEdgeRepairEffects,dlssEdgeRepairGlass";
     var switchOn = new VrProfile { EngineOptimizations = true, DlssImprovements = true };
     var fresh = JsonData.Serialize(switchOn);
-    Require(fresh.Contains("\"dlssAutoExposure\": false") && DlssParts.All.Where(x => x.Json != "dlssAutoExposure").All(x => fresh.Contains("\"" + x.Json + "\": true"))
-        && Parts(Load(fresh)) == fourParts && !Load(fresh).UsesDlssAutoExposure,
-        "this version's switch-on profile: every part written, auto exposure off: " + fresh);
+    Require(fresh.Contains("\"dlssAutoExposure\": true") && DlssParts.All.All(x => fresh.Contains("\"" + x.Json + "\": true")) && Parts(Load(fresh)) == allParts && Load(fresh).UsesDlssAutoExposure,
+        "this version's switch-on profile: every part written and loaded on: " + fresh);
     var node = JsonData.ProfileNode(switchOn).ToJsonString();
-    Require(Parts(Load(node)) == fourParts && Load(node).DlssImprovements, "the page's profile JSON: every part on but auto exposure: " + Parts(Load(node)));
-    var exposureOn = switchOn with { DlssAutoExposure = true };
-    Require(Parts(Load(JsonData.Serialize(exposureOn))) == allParts && Parts(Load(JsonData.ProfileNode(exposureOn).ToJsonString())) == allParts, "auto exposure turned on: stays on");
-    // 0.7.4 (auto exposure on by default) wrote the switch and every part whenever the switch was on: its true is kept,
-    // even when it was only the default then (a file cannot tell that from a choice). A 0.7.4 profile that wrote none of
-    // it (switch off, every part at 0.7.4's defaults) loads this version's defaults: auto exposure off.
+    Require(Parts(Load(node)) == allParts && Load(node).DlssImprovements, "the page's profile JSON: every part on: " + Parts(Load(node)));
+    var exposureOff = switchOn with { DlssAutoExposure = false };
+    Require(Parts(Load(JsonData.Serialize(exposureOff))) == "dlssEdgeRepair,dlssLightMotion,dlssEdgeRepairEffects,dlssEdgeRepairGlass"
+        && Parts(Load(JsonData.ProfileNode(exposureOff).ToJsonString())) == "dlssEdgeRepair,dlssLightMotion,dlssEdgeRepairEffects,dlssEdgeRepairGlass", "auto exposure turned off: stays off");
+    // Auto exposure is on by default again after the 0.7.5 trial (pilot, 2026-12-06), as in 0.7.4. A 0.7.4 profile keeps
+    // what it wrote, a 0.7.4 profile at its defaults loads on, and a trial profile that wrote the block with auto exposure
+    // off (its default then, or turned off) keeps it off: the file says false, and a value written is never re-read as a
+    // default. This version writes auto exposure off as false with every part, so 0.7.4 opens it off too.
     var from074 = Load("{\"engineOptimizations\":true,\"dlssImprovements\":true,\"dlssAutoExposure\":true,\"dlssEdgeRepair\":true,\"dlssLightMotion\":true,\"dlssEdgeRepairEffects\":true,\"dlssEdgeRepairGlass\":true}");
     Require(Parts(from074) == allParts && from074.UsesDlssAutoExposure, "a 0.7.4 profile with the switch on keeps auto exposure on");
     var default074 = Load("{\"engineOptimizations\":true}");
-    Require(!default074.DlssImprovements && Parts(default074) == fourParts && !(default074 with { DlssImprovements = true }).UsesDlssAutoExposure, "a 0.7.4 profile at its defaults: auto exposure off");
+    Require(!default074.DlssImprovements && Parts(default074) == allParts && (default074 with { DlssImprovements = true }).UsesDlssAutoExposure, "a 0.7.4 profile at its defaults: auto exposure on");
+    var trialOff = Load("{\"engineOptimizations\":true,\"dlssImprovements\":true,\"dlssAutoExposure\":false,\"dlssEdgeRepair\":true,\"dlssLightMotion\":true,\"dlssEdgeRepairEffects\":true,\"dlssEdgeRepairGlass\":true}");
+    Require(trialOff.DlssImprovements && !trialOff.DlssAutoExposure && Parts(trialOff) == "dlssEdgeRepair,dlssLightMotion,dlssEdgeRepairEffects,dlssEdgeRepairGlass", "a trial profile with auto exposure written false keeps it off");
+    var savedOff = JsonData.Serialize(exposureOff);
+    Require(savedOff.Contains("\"dlssAutoExposure\": false") && savedOff.Contains("\"dlssImprovements\": true"), "auto exposure off is written false with the switch, which 0.7.4 reads as off: " + savedOff);
     // Every combination of the switch and the five parts round-trips exactly through the file and the page's JSON.
     for (var mask = 0; mask < 64; mask++)
     {
@@ -3926,7 +3930,7 @@ Test("DLSS improvements: a profile from the 0.7.4 preview builds with the switch
     }
     // A preview profile at every default wrote no DLSS key: it loads the new defaults (the switch was off, nothing of it ran).
     var untouched = Load("{\"engineOptimizations\":true}");
-    Require(!untouched.DlssImprovements && Parts(untouched) == fourParts, "no DLSS key at all: the new defaults");
+    Require(!untouched.DlssImprovements && Parts(untouched) == allParts, "no DLSS key at all: the new defaults");
 });
 Test("Frame generation Fine-tune: developer-only since 0.7.4, a pilot profile loads them off; OFXR gets 0 while Canopy frame and aircraft trails runs", () =>
 {
@@ -4677,8 +4681,10 @@ Test("Start profile: the applied profile, the draft, and the one-time update of 
     Require(StartProfile.Choose(applied, exe, lua, Draft(applied), null) is { Status: StartProfile.AppliedStatus } s5 && s5.Profile == applied, "a draft equal to the applied profile: the applied one");
     Require(StartProfile.Choose(null, null, null, Draft(on, null), null) is { Dcs: null, Status: "Your last draft is back. Launch DCS applies it." }, "no applied profile: the draft");
 });
-Test("Profile migrations of 0.7.5: real 0.7.3 and 0.7.4 files (draft, presets, the applied profile) get DLSS auto exposure off, Skip unused effects on and both eyes in parallel off once", () =>
+Test("Profile migrations of 0.7.5: real 0.7.3 and 0.7.4 files (draft, presets, the applied profile) get Skip unused effects on and both eyes in parallel off once; DLSS auto exposure keeps what they wrote", () =>
 {
+    // DLSS auto exposure: on by default again (pilot, 2026-12-06); the trial's dlss-auto-exposure-off update is retired, so
+    // a 0.7.4 true stays true and a false (turned off by hand) stays false.
     // tests/DcsVr.Tests/fixtures/profiles-0.7.x: written by the v0.7.3-preview and v0.7.4-preview tags' own DcsVr.Core
     // (JsonData.Serialize of a SavedDraft and of presets): an everyday Pimax + NVIDIA frame generation profile with Engine
     // Optimizations (and in 0.7.4 DLSS improvements on, so every part is written, auto exposure true), the defaults, Skip
@@ -4710,27 +4716,21 @@ Test("Profile migrations of 0.7.5: real 0.7.3 and 0.7.4 files (draft, presets, t
         var log = new List<string>();
 
         var ran = ProfileMigrations.Run(state, log.Add);
-        Require(ran.SequenceEqual([ProfileMigrations.DlssAutoExposureOff, ProfileMigrations.IdleEffectSkipOn, ProfileMigrations.ParallelEyesOff]), version + ": the three new updates run, the 0.7.1 one stays done: " + string.Join(",", ran));
+        Require(ran.SequenceEqual([ProfileMigrations.IdleEffectSkipOn, ProfileMigrations.ParallelEyesOff]), version + ": the two new updates run, the 0.7.1 one stays done: " + string.Join(",", ran));
         Require(File.ReadAllText(appliedPath) == appliedText, version + ": the applied profile's own file is never rewritten (part of the install record)");
         foreach (var file in files)
         {
             var path = Path.Combine(state, file); var inDraft = file == "draft.json";
             var old = before[file]; var now = Load(path, inDraft);
             var oldNode = System.Text.Json.Nodes.JsonNode.Parse(old.Text)!.AsObject(); var oldProfile = inDraft ? oldNode["profile"]!.AsObject() : oldNode;
-            var hadDlssBlock = oldProfile.ContainsKey("dlssImprovements");
-            // What the pilot decided: a 0.7.4 auto exposure true with the DLSS switch written goes off; Skip unused effects off goes on.
-            var expected = old.Profile with
-            {
-                DlssAutoExposure = old.Profile.DlssAutoExposure && !hadDlssBlock,
-                EngineIdleEffectSkip = true,
-                FrameGenParallelEyes = false,
-            };
-            Require(ControlService.SameDraft(now, expected), $"{version} {file}: only the three settings changed");
+            // What the pilot decided: Skip unused effects off goes on, both eyes in parallel goes off; auto exposure as written.
+            var expected = old.Profile with { EngineIdleEffectSkip = true, FrameGenParallelEyes = false };
+            Require(ControlService.SameDraft(now, expected) && now.DlssAutoExposure == old.Profile.DlssAutoExposure, $"{version} {file}: only the two settings changed");
             // The earlier version still reads it: the same keys in the same order, every other value as written.
             var nowNode = Node(path, inDraft);
             Require(nowNode.Select(p => p.Key).SequenceEqual(oldProfile.Select(p => p.Key)), $"{version} {file}: the same keys as {version} wrote");
             foreach (var (key, value) in oldProfile)
-                if (key is not ("dlssAutoExposure" or "engineIdleEffectSkip" or "frameGenParallelEyes"))
+                if (key is not ("engineIdleEffectSkip" or "frameGenParallelEyes"))
                     Require(System.Text.Json.Nodes.JsonNode.DeepEquals(value, nowNode[key]), $"{version} {file}: {key} unchanged");
             if (inDraft)
             {
@@ -4739,19 +4739,19 @@ Test("Profile migrations of 0.7.5: real 0.7.3 and 0.7.4 files (draft, presets, t
             }
         }
         var daily = Load(Path.Combine(state, "presets", "Daily.json"), false);
-        Require(daily.EngineIdleEffectSkip && daily.UsesIdleEffectSkip && !daily.UsesDlssAutoExposure && daily.DlssImprovements == is074, version + ": the everyday preset: Skip unused effects runs, auto exposure does not, DLSS improvements as it was");
+        Require(daily.EngineIdleEffectSkip && daily.UsesIdleEffectSkip && daily.UsesDlssAutoExposure == is074 && daily.DlssImprovements == is074, version + ": the everyday preset: Skip unused effects runs, DLSS improvements and its auto exposure as they were");
         Require(Load(Path.Combine(state, "presets", "Defaults.json"), false).EngineIdleEffectSkip, version + ": the defaults preset: Skip unused effects on");
-        Require(File.ReadAllText(Path.Combine(state, "presets", "Skip on.json")) == before[Path.Combine("presets", "Skip on.json")].Text == !is074, version + ": Skip unused effects turned on by hand: " + (is074 ? "only auto exposure changes" : "untouched"));
+        Require(File.ReadAllText(Path.Combine(state, "presets", "Skip on.json")) == before[Path.Combine("presets", "Skip on.json")].Text, version + ": Skip unused effects turned on by hand: untouched");
         if (is074)
         {
             var switchOff = Load(Path.Combine(state, "presets", "Switch off.json"), false);
-            Require(!switchOff.DlssImprovements && !switchOff.DlssAutoExposure && !switchOff.DlssEdgeRepairGlass && switchOff.DlssEdgeRepair, "0.7.4: switch off with a part changed: auto exposure off, the rest as it was");
+            Require(!switchOff.DlssImprovements && switchOff.DlssAutoExposure && !switchOff.DlssEdgeRepairGlass && switchOff.DlssEdgeRepair, "0.7.4: switch off with a part changed: auto exposure on as written, the rest as it was");
             Require(!Load(Path.Combine(state, "presets", "Exposure off.json"), false).DlssAutoExposure, "0.7.4: auto exposure turned off by hand stays off");
             var preview = Load(Path.Combine(state, "presets", "Preview switches.json"), false);
             Require(File.ReadAllText(Path.Combine(state, "presets", "Preview switches.json")) == previewSwitches && preview.DlssImprovements && preview.DlssAutoExposure, "a first preview build's separate switch: left alone (a choice, and false would turn DLSS improvements off)");
         }
         Require(log.Any(l => l.Contains(ProfileMigrations.IdleEffectSkipOn) && l.Contains("Skip unused effects is now on") && l.Contains("draft.json") && l.Contains("Daily.json"))
-            && log.Any(l => l.Contains(ProfileMigrations.DlssAutoExposureOff)) == is074
+            && !log.Any(l => l.Contains(ProfileMigrations.DlssAutoExposureOff))
             && log.Any(l => l.Contains(ProfileMigrations.ParallelEyesOff) && l.Contains("Both eyes.json") && !l.Contains("Daily.json")), version + ": app.log names each update and its files: " + string.Join(" | ", log));
         var record = System.Text.Json.JsonDocument.Parse(File.ReadAllText(ProfileMigrations.MarkerPath(state))).RootElement;
         Require(record.GetProperty("done").EnumerateArray().Select(e => e.GetString()).SequenceEqual(ProfileMigrations.All) && !record.GetProperty("pending").EnumerateObject().Any(), version + ": recorded done");
@@ -4759,26 +4759,59 @@ Test("Profile migrations of 0.7.5: real 0.7.3 and 0.7.4 files (draft, presets, t
         // The applied profile as the editor shows it: with this start's updates; the migrated draft differs only by them.
         var applied = JsonData.Deserialize<VrProfile>(appliedText);
         var migratedApplied = ProfileMigrations.Applied(appliedText, ran)!;
-        Require(migratedApplied is not null && ControlService.SameDraft(migratedApplied, applied with { DlssAutoExposure = false, EngineIdleEffectSkip = true }), version + ": the applied profile with the updates");
-        var status = is074 ? "DLSS auto exposure is now off; Skip unused effects is now on; Launch DCS applies them." : "Skip unused effects is now on; Launch DCS applies it.";
+        Require(migratedApplied is not null && ControlService.SameDraft(migratedApplied, applied with { EngineIdleEffectSkip = true }) && migratedApplied.DlssAutoExposure == applied.DlssAutoExposure, version + ": the applied profile with the updates");
+        const string status = "Skip unused effects is now on; Launch DCS applies it.";
         var savedDraft = new DraftStore(state).Load();
         Require(StartProfile.Choose(applied, savedDraft!.Dcs, savedDraft.Options, savedDraft, migratedApplied) is { SaveDraft: false } withDraft && withDraft.Status == status, version + ": the migrated draft: what changed, not \"differs\": " + StartProfile.Choose(applied, savedDraft.Dcs, savedDraft.Options, savedDraft, migratedApplied)!.Status);
         Require(StartProfile.Choose(applied, savedDraft.Dcs, savedDraft.Options, null, migratedApplied) is { SaveDraft: true } noDraft && noDraft.Profile == migratedApplied && noDraft.Status == status, version + ": without a draft: the updated applied profile, kept as the draft");
 
-        // Never again: the pilot turns Skip unused effects off (and auto exposure on) after the update; a later start keeps it.
-        var chosen = JsonData.Serialize(daily with { EngineIdleEffectSkip = false, DlssAutoExposure = true });
+        // Never again: the pilot turns Skip unused effects off (and auto exposure off) after the update; a later start keeps it.
+        var chosen = JsonData.Serialize(daily with { EngineIdleEffectSkip = false, DlssAutoExposure = false });
         File.WriteAllText(Path.Combine(state, "presets", "Daily.json"), chosen);
         Require(ProfileMigrations.Run(state, log.Add).Count == 0 && File.ReadAllText(Path.Combine(state, "presets", "Daily.json")) == chosen, version + ": never again: the pilot's choice stays");
         Directory.Delete(state, true);
     }
     // Profiles this version saves are not touched even on a state folder without the record (a new installation that
-    // imported them): Skip unused effects is written true, auto exposure false, both their defaults.
+    // imported them): Skip unused effects and auto exposure are written true, their defaults.
     var fresh = Path.GetFullPath(Path.Combine(root, "migration-075-fresh")); if (Directory.Exists(fresh)) Directory.Delete(fresh, true);
     Directory.CreateDirectory(Path.Combine(fresh, "presets"));
     var mine = JsonData.Serialize(new VrProfile { EngineOptimizations = true, DlssImprovements = true });
     File.WriteAllText(Path.Combine(fresh, "presets", "Mine.json"), mine);
     Require(ProfileMigrations.Run(fresh).SequenceEqual(ProfileMigrations.All) && File.ReadAllText(Path.Combine(fresh, "presets", "Mine.json")) == mine, "this version's defaults: nothing to change");
     Directory.Delete(fresh, true);
+});
+Test("Profile migration: a state folder of the 0.7.5 trial that ran dlss-auto-exposure-off (retired) starts without error, nothing runs again, auto exposure stays as the pilot set it", () =>
+{
+    Require(!ProfileMigrations.All.Contains(ProfileMigrations.DlssAutoExposureOff) && ProfileMigrations.All.SequenceEqual([ProfileMigrations.EmulatedListsOn, ProfileMigrations.IdleEffectSkipOn, ProfileMigrations.ParallelEyesOff]),
+        "retired: no longer in the list");
+    var state = Path.GetFullPath(Path.Combine(root, "migration-trial-075")); if (Directory.Exists(state)) Directory.Delete(state, true);
+    Directory.CreateDirectory(Path.Combine(state, "presets"));
+    // The pilot's folder after the trial: every trial update done (the retired one included, in the trial's order), auto
+    // exposure turned on again by hand in the draft, left off (as the trial set it) in a preset.
+    var mineOn = JsonData.Serialize(new VrProfile { EngineOptimizations = true, DlssImprovements = true, DlssAutoExposure = true });
+    var leftOff = JsonData.Serialize(new VrProfile { EngineOptimizations = true, DlssImprovements = true, DlssAutoExposure = false });
+    new DraftStore(state).Save(JsonData.Deserialize<VrProfile>(mineOn), @"C:\DCS\bin\DCS.exe", null);
+    File.WriteAllText(Path.Combine(state, "presets", "Night.json"), leftOff);
+    var draftText = File.ReadAllText(Path.Combine(state, "draft.json"));
+    var trialRecord = "{\"done\": [\"recorders-emulated-lists-on\", \"dlss-auto-exposure-off\", \"idle-effect-skip-on\", \"parallel-eyes-off\"], \"pending\": {}, \"seen\": {}}";
+    File.WriteAllText(ProfileMigrations.MarkerPath(state), trialRecord);
+    var log = new List<string>();
+    Require(ProfileMigrations.Run(state, log.Add).Count == 0 && log.Count == 0, "nothing runs, nothing logged: " + string.Join(" | ", log));
+    Require(File.ReadAllText(Path.Combine(state, "draft.json")) == draftText && File.ReadAllText(Path.Combine(state, "presets", "Night.json")) == leftOff
+        && new DraftStore(state).Load()!.Profile.UsesDlssAutoExposure && !JsonData.Deserialize<VrProfile>(leftOff).DlssAutoExposure, "the pilot's on stays on, a preset's off stays off");
+    Require(File.ReadAllText(ProfileMigrations.MarkerPath(state)) == trialRecord && ProfileMigrations.DoneIn(state).Contains(ProfileMigrations.DlssAutoExposureOff)
+        && ProfileMigrations.All.All(ProfileMigrations.DoneIn(state).Contains), "the record kept as it is (the retired id stays done)");
+    var started = ProfileMigrations.AtStart(state, null, log.Add);
+    Require(started is { Ran.Count: 0, MigratedApplied: null }, "the app's and the CLI's start: nothing");
+    // The trial left it pending (a locked file then): no error, and the retired update never runs on that file.
+    File.WriteAllText(ProfileMigrations.MarkerPath(state), "{\"done\": [\"recorders-emulated-lists-on\", \"idle-effect-skip-on\", \"parallel-eyes-off\"], \"pending\": {\"dlss-auto-exposure-off\": [\"presets\\\\Day.json\"]}, \"seen\": {}}");
+    var day = JsonData.Serialize(new VrProfile { EngineOptimizations = true, DlssImprovements = true, DlssAutoExposure = true });
+    File.WriteAllText(Path.Combine(state, "presets", "Day.json"), day);
+    Require(ProfileMigrations.Run(state, log.Add).Count == 0 && File.ReadAllText(Path.Combine(state, "presets", "Day.json")) == day, "a retired update left pending: never run");
+    // A 0.7.4 profile imported now keeps its auto exposure (no update of an import turns it off).
+    var from074 = "{\"engineOptimizations\": true, \"dlssImprovements\": true, \"dlssAutoExposure\": true, \"dlssEdgeRepair\": true, \"dlssLightMotion\": true, \"dlssEdgeRepairEffects\": true, \"dlssEdgeRepairGlass\": true}";
+    Require(JsonData.Deserialize<VrProfile>(ProfileMigrations.ForImport(from074, new DateTime(2026, 12, 1, 0, 0, 0, DateTimeKind.Utc))).UsesDlssAutoExposure, "an imported 0.7.4 profile: auto exposure stays on");
+    Directory.Delete(state, true);
 });
 Test("Go back and update again: the files the earlier version left get the profile update, presets saved by this version keep their value", () =>
 {
@@ -4857,8 +4890,8 @@ Test("Profile migration (REVIEW_R5): presets an earlier version saved come back 
     Require(ProfileMigrations.Run(fresh, lockedLog.Add).SequenceEqual(ProfileMigrations.All), "the next start: done");
     Require(File.ReadAllText(P("Saved")) == chosen && File.ReadAllText(P("Hidden")) == chosen && Updated(File.ReadAllText(P("Untouched"))),
         "saved after the failed try (readable or not then): the pilot's values stay; the file nobody saved is updated");
-    // Saved (readable while locked) had nothing to change for dlss-auto-exposure-off (no DLSS block) or parallel-eyes-off
-    // (both eyes off), so only two of the updates were waiting on it; Hidden (unreadable) waited on all of them.
+    // Saved (readable while locked) had nothing to change for parallel-eyes-off (both eyes off), so only two of the updates
+    // were waiting on it; Hidden (unreadable) waited on all of them.
     Require(lockedLog.Count(l => l.Contains("was saved after the update could not write it")) == ProfileMigrations.All.Count + 2, "app.log says why: " + string.Join(" | ", lockedLog));
 
     // The start the app and the CLI's launch share: the applied profile with this start's updates.

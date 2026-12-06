@@ -802,7 +802,9 @@ function buildFields() {
   // One toggle per part of C#'s DlssParts.All (the engine module's [DLSS] keys), with its label and help from there.
   // When the canopy frame and aircraft trail fix runs (VrProfile.DlssEdgeRepairLight, only in low light by default): right
   // under that part, in the same list (a greyed-out run then says its reason once).
-  const dlssPart = x => field(toggles,x.json,x.label,x.live ? x.help : [x.help, 'Changes made in flight apply at the next mission.'],'toggle',null,usesDlssImprovements);
+  // A part DCS takes only when it sets up its DLSS (auto exposure, a creation flag) says so in the visible line, not
+  // behind More: toggled in flight it changes nothing until the next mission load (pilot, 2026-12-06).
+  const dlssPart = x => field(toggles,x.json,x.label,x.live ? x.help : x.help+' Applies at the next mission load.','toggle',null,usesDlssImprovements);
   DLSS_PART_LIST.filter(x => x.json === 'dlssEdgeRepair').forEach(dlssPart);
   segmented(field(toggles,'dlssEdgeRepairLight','Fix canopy and aircraft trails',['Low light only runs the fix at dusk and at night.', 'By day DLSS handles these edges itself, and the fix can leave a faint trail behind a fast aircraft. Always runs it in any light.'],'select',[['LowLight','Low light only · default'],['Always','Always']],p => usesDlssPart(p,'dlssEdgeRepair')),{LowLight:'Low light only',Always:'Always'});
   DLSS_PART_LIST.filter(x => x.json !== 'dlssEdgeRepair').forEach(dlssPart);
@@ -2074,7 +2076,7 @@ async function applyLive() {
       // DCS sets up its DLSS once per mission: a DLSS preset or auto exposure written live is used from the next mission
       // start (the trail fixes apply at once). DLSS improvements switched with auto exposure on carry it too.
       { const nextMission = DLSS_PART_LIST.filter(x => !x.live).map(x => x.json);
-        if (applied.some(p => p === 'peripheryDlssPreset' || p === 'focusDlssPreset' || nextMission.includes(p) || (p === 'dlssImprovements' && nextMission.some(k => profile[k])))) parts.push('DLSS presets and auto exposure change at the next mission start.'); }
+        if (applied.some(p => p === 'peripheryDlssPreset' || p === 'focusDlssPreset' || nextMission.includes(p) || (p === 'dlssImprovements' && nextMission.some(k => profile[k])))) parts.push('DLSS presets and auto exposure change at the next mission load.'); }
       // ChainFast / ShaderFast switched on in flight: the shaders DCS made before are found by their output over about three minutes of flight.
       if (applied.includes('engineFastShaderPaths') && profile.engineFastShaderPaths) parts.push('Faster terrain and shader paths reach their full gain within a few minutes of flight.');
       liveStatus = parts.join(' ') || (r.written.length ? 'Applied live.' : '');
@@ -2455,7 +2457,7 @@ const FEATURE_GUIDE = [
    cost:'None. Undone when DCS exits.'},
   {section:'every', page:'dlss', name:'DLSS improvements', impact:'Calmer image', on:p => usesAnyDlssImprovement(p),
    gives:'Cleaner DLSS when you move: far fewer trails of copies behind canopy frames and aircraft, and lights and afterburners move with their aircraft.',
-   expect:'Cleaner edges, mostly at dusk and at night. More parts (wing vapour, cockpit glass, auto exposure) can be turned on in its fold. It works in flight; auto exposure applies at the next mission.',
+   expect:'Cleaner edges, mostly at dusk and at night. More parts (wing vapour, cockpit glass, auto exposure) can be turned on in its fold. It works in flight; auto exposure applies at the next mission load.',
    cost:'About 0.3 ms per frame on an RTX 5090.',
    needs:'DCS\'s Upscaling set to DLSS. In VR or on a monitor.'},
   {section:'vr', page:'foveation', name:'Quad Views', impact:'More FPS', on:p => p.quadViews !== 'None',
