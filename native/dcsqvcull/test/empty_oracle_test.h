@@ -301,6 +301,7 @@ static Scene Make(std::mt19937& g, Variant v, bool ortho, int edge) {
 
 struct Stats {
   uint64_t cases = 0, falseEmpty = 0, falseParent = 0, actualBuckets = 0, emptyCand = 0, caught = 0;
+  uint64_t tCases = 0, tFalseEmpty = 0, tFalseParent = 0, tCaught = 0, tEmpty = 0;  // tables-only proof (ortho)
 };
 
 static bool Run(Dev& D, ID3D11ComputeShader* cs, Variant v, const Scene& s, Stats& st, bool verbose) {
@@ -391,6 +392,31 @@ static bool Run(Dev& D, ID3D11ComputeShader* cs, Variant v, const Scene& s, Stat
       ++st.emptyCand;
       if (!r.Possible(b)) ++st.caught;
     }
+  // tables-only proof (ortho cameras): no instance data; must still cover every bucket written and every parent
+  if (s.cam.ortho == 1) {
+    Result rt;
+    EvalTablesOrtho(t, s.cam, rt);
+    CloseChildren(t, rt);
+    ++st.tCases;
+    for (uint32_t b : actual)
+      if (!rt.Possible(b)) {
+        ++st.tFalseEmpty, ok = false;
+        if (verbose) printf("    TABLES FALSE EMPTY bucket %u\n", b);
+      }
+    for (uint32_t ty : actualPar)
+      if (rt.all) continue;
+      else if (ty >= rt.parent.size() || !rt.parent[ty]) {
+        ++st.tFalseParent, ok = false;
+        if (verbose) printf("    TABLES FALSE PARENT type %u\n", ty);
+      }
+    // every LOD bucket of the scene that got nothing
+    for (const Lod& L : s.lod) {
+      const uint32_t b = static_cast<uint32_t>(L.iFragment) & 0xffffff;
+      if (actual.count(b)) continue;
+      ++st.tEmpty;
+      if (!rt.Possible(b)) ++st.tCaught;
+    }
+  }
   // release
   for (auto* x : srv) if (x) x->Release();
   for (auto* x : uav) if (x) x->Release();
@@ -434,17 +460,33 @@ void KernelTests(Dev& D, ID3D11ComputeShader* cs, Variant v, int perMode) {
            v == kSimple ? "INSTANCER50" : "INSTANCER52", (mode & 1) ? "ortho" : "perspective", kMode[mode >> 1],
            (unsigned long long)st.cases, (unsigned long long)st.actualBuckets, (unsigned long long)st.emptyCand,
            (unsigned long long)st.caught, st.emptyCand ? 100.0 * st.caught / st.emptyCand : 0.0);
+    if (mode & 1)
+      printf("  empty oracle: tables-only proof (no instance data), same scenes: %llu empty LOD buckets, %llu proven (%.1f %%), "
+             "%llu false empty, %llu false parent\n",
+             (unsigned long long)st.tEmpty, (unsigned long long)st.tCaught, st.tEmpty ? 100.0 * st.tCaught / st.tEmpty : 0.0,
+             (unsigned long long)st.tFalseEmpty, (unsigned long long)st.tFalseParent);
+    Check(st.tFalseEmpty == 0 && st.tFalseParent == 0 && st.tCases == ((mode & 1) ? static_cast<uint64_t>(perMode) : 0u),
+          "empty oracle: tables-only proof (ortho cameras, no instance data) on DCS's Parse kernel: every bucket written "
+          "and every parent appended is possible (0 false empty)");
     Check(st.falseEmpty == 0 && st.falseParent == 0 && st.cases == static_cast<uint64_t>(perMode) && st.caught > 0,
           "empty oracle: DCS's Parse kernel on the test device (WARP, or the adapter with QV_EOR_HW=1): every bucket it writes and every parent it appends is possible "
           "(0 false empty), and some empty buckets are proven");
   }
 }
 
-// The live path end to end: observer + draw hook + read-back + worker on DCS's kernel.
+// The live path end to end on DCS's chain shape [census s1c_cockpit_ramp frame 1; NOGO_AUDIT 2026-12-06 §1]: per chain
+// DCS's Parse with blocks (S14), a Parse-family "aux" kernel with a 52-byte t7 while the Parse's t8 / t9 stay bound
+// (S15 / S71), an aux kernel with 4-byte t8 / t9 (S125), addsubobjects dispatched (n, 128, 1) (S16), the children
+// appended by a dispatch the hook does not see (S18, a DispatchIndirect), then the pass draws. Observer + draw hook +
+// read-back + block fetch + worker, as in DCS.
+namespace eolt {
+constexpr uint32_t kBAux = 0xFFF00, kBChild = 0xFFF01;  // the aux kernel's and the children's buckets (not LOD buckets)
+}
 void LiveTests(Dev& D, ID3D11ComputeShader* cs) {
+  using namespace eolt;
   std::mt19937 g(77);
   Scene s = Make(g, kSimple, false, 0);
-  for (Obj& o : s.obj) o.subCount = 0;  // no parents: the children table is not needed
+  for (Obj& o : s.obj) o.subCount = 0;  // no parents: the children are the stand-in's records only
   const UINT nInst = static_cast<UINT>(s.t7.size() / 8);
   const UINT cap = 1u << 17;
   ID3D11Buffer* bObj = D.Structured(64, (UINT)s.obj.size(), s.obj.data(), false);
@@ -455,6 +497,9 @@ void LiveTests(Dev& D, ID3D11ComputeShader* cs) {
   ID3D11Buffer* bA0 = D.Structured(4, 16, nullptr, false);
   ID3D11Buffer* bA2 = D.Structured(32, 16, nullptr, false);
   ID3D11Buffer* bL6 = D.Structured(120, 4, nullptr, false);
+  ID3D11Buffer* bAux52 = D.Structured(52, 23, nullptr, false);  // S15 / S71's t7
+  ID3D11Buffer* bL4a = D.Structured(4, 423, nullptr, false);     // S125's t8
+  ID3D11Buffer* bL4b = D.Structured(4, 102, nullptr, false);     // S125's t9
   ID3D11Buffer* uSums = D.Typed(8, true);
   ID3D11Buffer* uMain = D.Structured(64, cap, nullptr, true);
   ID3D11Buffer* uPar = D.Structured(64, 1024, nullptr, true);
@@ -478,6 +523,8 @@ void LiveTests(Dev& D, ID3D11ComputeShader* cs) {
   ID3D11ShaderResourceView* srv[10] = {D.Srv(bA0, 16), D.Srv(bA0, 16), D.Srv(bA2, 16), D.Srv(bObj, (UINT)s.obj.size()),
                                        D.Srv(bLod, (UINT)s.lod.size()), tv, D.Srv(bL6, 4), D.Srv(bT7, nInst),
                                        D.Srv(bT8, (UINT)s.blocks.size()), D.Srv(bT9, (UINT)s.list.size())};
+  ID3D11ShaderResourceView* aux52 = D.Srv(bAux52, 23);
+  ID3D11ShaderResourceView* s125[3] = {D.Srv(bT7, nInst), D.Srv(bL4a, 423), D.Srv(bL4b, 102)};
   ID3D11UnorderedAccessView* uav[7] = {D.Uav(uSums, 8, DXGI_FORMAT_R32_UINT), D.Uav(uMain, cap), D.Uav(uPar, 1024),
                                        D.Uav(uAir, 1024), D.Uav(uOmni, 1024), D.Uav(uSpot, 1024), D.Uav(uLc, 4, DXGI_FORMAT_R32_UINT)};
   ID3D11Buffer* cbs[12] = {c0, c1, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, c10, c11};
@@ -491,221 +538,262 @@ void LiveTests(Dev& D, ID3D11ComputeShader* cs) {
   eolive::ObsDispatch(D.c, cs, (UINT)s.list.size(), 1, 1);
   Check(eolive::g_kind.empty() && eolive::g_cur < 0 && !eolive::ObsOnSet(D.c, cs),
         "empty oracle live: EmptyOracle 0: the observer classifies nothing and captures nothing");
-  // on: per iteration one frame, one chain (DCS's Parse, then the addsubobjects stand-in), its draws
-  std::vector<uint8_t> nopCode;
+  // stand-ins: an appender (n records of one bucket into u1, counted in u0[0]), a no-op
   std::string err;
-  ID3D11ComputeShader* asubCs = nullptr;
-  if (chainfast::Compile("[numthreads(1,1,1)] void main() {}", "qv_eo_asub_standin", nopCode, &err))
-    D.d->CreateComputeShader(nopCode.data(), nopCode.size(), nullptr, &asubCs);
+  auto make = [&](const std::string& src, const char* name) {
+    std::vector<uint8_t> code;
+    ID3D11ComputeShader* k = nullptr;
+    if (chainfast::Compile(src.c_str(), name, code, &err)) D.d->CreateComputeShader(code.data(), code.size(), nullptr, &k);
+    if (!k) printf("  empty oracle live: stand-in %s: %s\n", name, err.c_str());
+    return k;
+  };
+  auto appender = [&](uint32_t bucket, uint32_t n, const char* name) {
+    char src[640];
+    snprintf(src, sizeof(src),
+             "RWBuffer<uint> sums : register(u0); struct R { uint w[16]; }; RWStructuredBuffer<R> mainB : register(u1);\n"
+             "[numthreads(1,1,1)] void main() { uint o; InterlockedAdd(sums[0], %uu, o);\n"
+             "  for (uint i = 0; i < %uu; ++i) { R r = (R)0; r.w[0] = %uu | 0xff000000u; mainB[o + i] = r; } }",
+             n, n, bucket);
+    return make(src, name);
+  };
+  ID3D11ComputeShader* auxCs = appender(kBAux, 2, "qv_eo_aux_s71");
+  ID3D11ComputeShader* childCs = appender(kBChild, 3, "qv_eo_child_s18");
+  ID3D11ComputeShader* s125Cs = make("[numthreads(2,1,1)] void main() {}", "qv_eo_s125");  // distinct bytecode per stand-in
+  ID3D11ComputeShader* asubCs = make("[numthreads(1,1,1)] void main() {}", "qv_eo_asub_standin");
+  ID3D11ComputeShader* otherCs = make("RWBuffer<uint> o : register(u7); [numthreads(1,1,1)] void main() { o[0] = 1; }", "qv_eo_other");
   ID3D11Buffer* sa0 = D.Structured(64, 4, nullptr, false);
-  ID3D11Buffer* sa1 = D.Structured(76, 4, nullptr, false);
+  std::vector<SubObj> subTab(4);
+  for (int i = 0; i < 4; ++i) subTab[i].subobject = i;
+  ID3D11Buffer* sa1 = D.Structured(76, 4, subTab.data(), false);
   ID3D11Buffer* sa3 = D.Typed(4, false);
   ID3D11Buffer* ua3 = D.Structured(4, 4, nullptr, true);
   ID3D11Buffer* ua1 = D.Structured(64, 4, nullptr, true);
   ID3D11Buffer* ua2 = D.Structured(64, 4, nullptr, true);
   ID3D11ShaderResourceView* asrv[5] = {D.Srv(sa0, 4), D.Srv(sa1, 4), D.Srv(sa0, 4), D.Srv(sa3, 4, DXGI_FORMAT_R32_FLOAT),
                                        D.Srv(sa3, 4, DXGI_FORMAT_R32_UINT)};
-  ID3D11UnorderedAccessView* auav[4] = {D.Uav(uSums, 8, DXGI_FORMAT_R32_UINT), D.Uav(ua1, 4), D.Uav(ua2, 4), D.Uav(ua3, 4)};  // distinct buffers (one buffer in two UAV slots drops the call)
-  eolive::g_on = true;
-  eolive::g_every = 1;
-  ID3D11Buffer* argBuf = nullptr;
-  UINT nDraws = 0;
-  uint64_t wantEmpty = 0, wantProven = 0;
-  bool firstOk = false, captured = false, asubSeen = false;
-  uint64_t stagingAfterFirst = 0, soakBad = 0;
-  const int iters = getenv("QV_EOR_SOAK") ? atoi(getenv("QV_EOR_SOAK")) : 60;
-  for (int it = 0; it < iters; ++it) {
-    const uint64_t f = 6000 + static_cast<uint64_t>(it) * 3;
+  ID3D11UnorderedAccessView* auav[4] = {D.Uav(uSums, 8, DXGI_FORMAT_R32_UINT), D.Uav(ua1, 4), D.Uav(ua2, 4), D.Uav(ua3, 4)};
+  const bool standins = auxCs && childCs && s125Cs && asubCs && otherCs;
+  Check(standins, "empty oracle live: the chain stand-ins compile");
+  if (!standins) return;
+  // one chain as DCS runs it; stale = the hook reports another object than the bound one; asub = run addsubobjects
+  auto chain = [&](bool stale, bool asub) {
     const UINT zero4[4] = {0, 0, 0, 0};
     D.c->ClearUnorderedAccessViewUint(uav[0], zero4);
+    for (int b = 0; b < 6; ++b) eolive::ObsOnSet(D.c, otherCs), eolive::ObsOnSet(D.c, cs);  // DCS binds a lot
     D.c->CSSetShader(cs, nullptr, 0);
     D.c->CSSetShaderResources(0, 10, srv);
     D.c->CSSetUnorderedAccessViews(0, 7, uav, nullptr);
     D.c->CSSetConstantBuffers(0, 12, cbs);
-    eolive::g_samples = 0;
-    eolive::FrameStep(D.c, f);
-    eolive::ObsOnSet(D.c, cs);
-    eolive::ObsDispatch(D.c, cs, (UINT)s.list.size(), 1, 1);
+    eolive::ObsDispatch(D.c, stale ? asubCs : cs, (UINT)s.list.size(), 1, 1);
     D.c->Dispatch((UINT)s.list.size(), 1, 1);
-    if (it == 0) captured = eolive::g_cur >= 0 && eolive::g_kind[cs] == eolive::kParseBlocks;
-    if (asubCs) {
+    // S15 / S71: only t7 rebound (52-byte); the Parse's t8 / t9 stay bound
+    D.c->CSSetShader(auxCs, nullptr, 0);
+    D.c->CSSetShaderResources(7, 1, &aux52);
+    eolive::ObsOnSet(D.c, auxCs);
+    eolive::ObsDispatch(D.c, stale ? cs : auxCs, 1, 1, 1);
+    D.c->Dispatch(1, 1, 1);
+    // S125: t7 32-byte, t8 / t9 4-byte lists
+    D.c->CSSetShader(s125Cs, nullptr, 0);
+    D.c->CSSetShaderResources(7, 3, s125);
+    eolive::ObsOnSet(D.c, s125Cs);
+    eolive::ObsDispatch(D.c, s125Cs, 1743, 1, 1);
+    D.c->Dispatch(3, 1, 1);
+    if (asub) {  // S16: (n, 128, 1)
       D.c->CSSetShader(asubCs, nullptr, 0);
       D.c->CSSetShaderResources(0, 5, asrv);
       D.c->CSSetUnorderedAccessViews(0, 4, auav, nullptr);
       eolive::ObsOnSet(D.c, asubCs);
-      eolive::ObsDispatch(D.c, asubCs, 1, 1, 1);
+      eolive::ObsDispatch(D.c, stale ? cs : asubCs, 469, 128, 1);
       D.c->Dispatch(1, 1, 1);
     }
-    if (it == 0) {
-      asubSeen = asubCs && eolive::g_kind[asubCs] == eolive::kAsub;
-      if (!asubSeen) {
-        asubg::BindSig b;
-        ID3D11ShaderResourceView* sr[5] = {};
-        ID3D11UnorderedAccessView* u[4] = {};
-        D.c->CSGetShaderResources(0, 5, sr);
-        D.c->CSGetUnorderedAccessViews(0, 4, u);
-        for (int i = 0; i < 5; ++i) b.srv[i] = asubg::SigOf(sr[i]);
-        for (int i = 0; i < 4; ++i) b.uav[i] = asubg::SigOf(u[i]);
-        printf("  empty oracle live: stand-in cs %p kind %d err '%s'; srv strides %u %u %u %u/%d %u/%d uav %u/%d %u %u %u\n", (void*)asubCs,
-               asubCs ? (int)eolive::g_kind[asubCs] : -1, err.c_str(), b.srv[0].stride, b.srv[1].stride, b.srv[2].stride,
-               b.srv[3].stride, (int)b.srv[3].fmt, b.srv[4].stride, (int)b.srv[4].fmt, b.uav[0].stride, (int)b.uav[0].fmt,
-               b.uav[1].stride, b.uav[2].stride, b.uav[3].stride);
-        for (auto* v : sr) if (v) v->Release();
-        for (auto* v : u) if (v) v->Release();
-      }
-      // the counts DCS's later kernels would give, from the kernel's output
-      const std::vector<uint32_t> sums = D.Read(uSums), mainB = D.Read(uMain);
-      std::map<uint32_t, uint32_t> cnt;
-      for (uint32_t i = 0; i < (std::min)(sums[0], cap); ++i) ++cnt[mainB[i * 16] & 0xffffff];
-      Tables t;
-      t.obj = s.obj.data(), t.nObj = s.obj.size(), t.lod = s.lod.data(), t.nLod = s.lod.size();
-      Result r;
-      EvalDispatch(kSimple, t, s.cam, s.list.data(), s.list.size(), (uint32_t)s.list.size(), s.blocks.data(),
-                   s.blocks.size(), s.t7.data(), nInst, r);
-      std::vector<uint32_t> args;
-      for (const Lod& Lr : s.lod) {
-        const uint32_t b = static_cast<uint32_t>(Lr.iFragment) & 0xffffff;
-        const uint32_t n = cnt.count(b) ? cnt[b] : 0;
-        uint32_t e[8] = {36, n, 0, 0, 0, 0, 0, b};
-        args.insert(args.end(), e, e + 8);
-        if (!n) ++wantEmpty, wantProven += r.Possible(b) ? 0 : 1;
-      }
-      D3D11_BUFFER_DESC ad{static_cast<UINT>(args.size() * 4), D3D11_USAGE_DEFAULT, 0, 0, D3D11_RESOURCE_MISC_DRAWINDIRECT_ARGS, 0};
-      D3D11_SUBRESOURCE_DATA asd{args.data(), 0, 0};
-      D.d->CreateBuffer(&ad, &asd, &argBuf);
-      nDraws = static_cast<UINT>(args.size() / 8);
-    }
-    for (UINT j = 0; j < nDraws; ++j) eolive::OnDraw(D.c, D.d, argBuf, j * 32, rtm::kPGBuffer, 1000);
-    {
-      std::lock_guard<std::mutex> lock(eolive::g_aggMu);
-      eolive::g_agg = eolive::Agg{};
-    }
-    eolive::FrameStep(D.c, f + 1);  // ends the capture, then maps it once the device is done (no wait)
-    for (int i = 0; i < 400; ++i) {
+    // S18: the children, not through the hook
+    D.c->CSSetShader(childCs, nullptr, 0);
+    D.c->CSSetUnorderedAccessViews(0, 7, uav, nullptr);
+    D.c->Dispatch(1, 1, 1);
+  };
+  // the counts DCS's later kernels would give: one chain's output
+  eolive::g_on = false;
+  chain(false, true);
+  const std::vector<uint32_t> sums = D.Read(uSums), mainB = D.Read(uMain);
+  std::map<uint32_t, uint32_t> cnt;
+  for (uint32_t i = 0; i < (std::min)(sums[0], cap); ++i) ++cnt[mainB[i * 16] & 0xffffff];
+  Tables t;
+  t.obj = s.obj.data(), t.nObj = s.obj.size(), t.lod = s.lod.data(), t.nLod = s.lod.size();
+  Result r;
+  EvalDispatch(kSimple, t, s.cam, s.list.data(), s.list.size(), (uint32_t)s.list.size(), s.blocks.data(), s.blocks.size(),
+               s.t7.data(), nInst, r);
+  std::vector<uint32_t> args;
+  uint64_t wantEmpty = 0, wantProven = 0;
+  std::vector<uint32_t> buckets;
+  for (const Lod& Lr : s.lod) buckets.push_back(static_cast<uint32_t>(Lr.iFragment) & 0xffffff);
+  buckets.push_back(kBAux), buckets.push_back(kBChild);
+  for (uint32_t b : buckets) {
+    const uint32_t n = cnt.count(b) ? cnt[b] : 0;
+    uint32_t e[8] = {36, n, 0, 0, 0, 0, 0, b};
+    args.insert(args.end(), e, e + 8);
+    if (!n) ++wantEmpty, wantProven += r.Possible(b) ? 0 : 1;
+  }
+  ID3D11Buffer* argBuf = nullptr;
+  D3D11_BUFFER_DESC ad{static_cast<UINT>(args.size() * 4), D3D11_USAGE_DEFAULT, 0, 0, D3D11_RESOURCE_MISC_DRAWINDIRECT_ARGS, 0};
+  D3D11_SUBRESOURCE_DATA asd{args.data(), 0, 0};
+  D.d->CreateBuffer(&ad, &asd, &argBuf);
+  const UINT nDraws = static_cast<UINT>(args.size() / 8);
+  auto draws = [&](int pass) {
+    for (UINT j = 0; j < nDraws; ++j) eolive::OnDraw(D.c, D.d, argBuf, j * 32, pass, 1000);
+  };
+  // drive the render thread and the worker until the total job count reaches want (or ~2 s)
+  auto drain = [&](uint64_t f, uint64_t want) {
+    for (int i = 0; i < 1000; ++i) {
       {
-        std::lock_guard<std::mutex> lock(eolive::g_jobMu);
-        if (!eolive::g_jobs.empty()) break;
+        std::lock_guard<std::mutex> lock(eolive::g_aggMu);
+        if (eolive::g_total.jobs >= want) return true;
       }
+      D.c->Flush();
+      eolive::FrameStep(D.c, f);
+      eolive::WorkerRun(1e9);
       Sleep(2);
-      eolive::FrameStep(D.c, f + 1);
     }
-    eolive::WorkerRun(1e9);
-    eolive::Agg a;
-    {
-      std::lock_guard<std::mutex> lock(eolive::g_aggMu);
-      a = eolive::g_agg;
-    }
-    const eolive::PassAgg& p = a.p[rtm::kPGBuffer];
-    const bool ok = a.jobs == 1 && a.incomplete == 0 && a.parses == 1 && a.simple == 1 && a.unidentified == 0 &&
-                    p.draws == nDraws && p.empty == wantEmpty && p.proven == wantProven && p.falseEmpty == 0 &&
-                    a.countOk == nDraws && a.countBad == 0;
+    return false;
+  };
+  auto window = [&]() {
+    std::lock_guard<std::mutex> lock(eolive::g_aggMu);
+    eolive::Agg a = eolive::g_agg;
+    eolive::g_agg = eolive::Agg{};
+    return a;
+  };
+  auto good = [&](const eolive::Agg& a, int pass, uint64_t jobs) {
+    const eolive::PassAgg& p = a.p[pass];
+    return a.jobs == jobs && a.incomplete == 0 && a.truncated == 0 && a.noInput == 0 && a.timeouts == 0 &&
+           a.parses == jobs && a.simple == jobs && a.unidentified == 0 && a.aux == 2 * jobs && a.asub == jobs &&
+           a.noSub == 0 && p.draws == nDraws * jobs && p.empty == wantEmpty * jobs && p.proven == wantProven * jobs &&
+           p.falseEmpty == 2 * jobs && a.feAux == jobs && a.feChild == jobs && a.feOther == 0 &&
+           a.countOk == nDraws * jobs && a.countBad == 0;
+  };
+  // on: one chain per frame
+  eolive::g_on = true;
+  eolive::g_every = 1;
+  eolive::ReleaseAll();
+  eolive::g_chainsLast = 1;
+  eolive::g_samples = 0;
+  bool firstOk = false, kinds = false;
+  uint64_t soakBad = 0, stagingAfterFirst = 0, fetchedFirst = 0;
+  const int iters = getenv("QV_EOR_SOAK") ? atoi(getenv("QV_EOR_SOAK")) : 40;
+  for (int it = 0; it < iters; ++it) {
+    const uint64_t f = 6000 + static_cast<uint64_t>(it) * 3;
+    eolive::FrameStep(D.c, f);
+    chain(false, true);
+    draws(rtm::kPGBuffer);
+    eolive::FrameStep(D.c, f + 1);  // ends the capture
+    const bool done = drain(f + 1, static_cast<uint64_t>(it) + 1);
+    const eolive::Agg a = window();
+    const bool ok = done && good(a, rtm::kPGBuffer, 1);
     if (it == 0) {
-      firstOk = ok && captured && wantProven > 0;
-      printf("  empty oracle live: %u draws, %llu empty, %llu proven (want %llu), count check %llu ok %llu bad, layout "
-             "simple %llu packed %llu unidentified %llu, incomplete %llu\n",
-             nDraws, (unsigned long long)p.empty, (unsigned long long)p.proven, (unsigned long long)wantProven,
+      firstOk = ok;
+      fetchedFirst = eolive::c_fetchBlocks.load();
+      kinds = eolive::g_kind[cs] == eolive::kParseFamily && eolive::g_kind[auxCs] == eolive::kParseFamily &&
+              eolive::g_kind[s125Cs] == eolive::kParseFamily && eolive::g_kind[asubCs] == eolive::kAsub;
+      printf("  empty oracle live: %u draws, %llu empty, %llu proven (want %llu), false empty aux %llu child %llu other %llu, "
+             "count check %llu ok %llu bad, layout simple %llu unidentified %llu, aux %llu asub %llu noSub %llu, "
+             "incomplete %llu noInput %llu timeouts %llu, staging %.1f MB\n",
+             nDraws, (unsigned long long)a.p[0].empty, (unsigned long long)a.p[0].proven, (unsigned long long)wantProven,
+             (unsigned long long)a.feAux, (unsigned long long)a.feChild, (unsigned long long)a.feOther,
              (unsigned long long)a.countOk, (unsigned long long)a.countBad, (unsigned long long)a.simple,
-             (unsigned long long)a.packed, (unsigned long long)a.unidentified, (unsigned long long)a.incomplete);
+             (unsigned long long)a.unidentified, (unsigned long long)a.aux, (unsigned long long)a.asub,
+             (unsigned long long)a.noSub, (unsigned long long)a.incomplete, (unsigned long long)a.noInput,
+             (unsigned long long)a.timeouts, eolive::g_staging / 1048576.0);
     } else if (!ok) ++soakBad;
     eolive::FrameStep(D.c, f + 2);  // unmap
     if (it == 0) stagingAfterFirst = eolive::g_staging;
     else if (eolive::g_staging != stagingAfterFirst) ++soakBad;
   }
-  printf("  empty oracle live: %d captures, staging %.1f MB after the first and %.1f MB after the last, %llu bad\n", iters,
-         stagingAfterFirst / 1048576.0, eolive::g_staging / 1048576.0, (unsigned long long)soakBad);
-  Check(asubSeen, "empty oracle live: the addsubobjects signature is classified (the chain's completeness needs it)");
-  Check(firstOk,
-        "empty oracle live: one chain captured through the observer and the draw hook, the layout identified by output, "
-        "the proven empty draws as the oracle on the same inputs, every count = the kernel's records of its bucket");
+  printf("  empty oracle live: %d captures, staging %.1f MB after the first and %.1f MB after the last, %llu blocks "
+         "fetched for the first, %llu bad\n",
+         iters, stagingAfterFirst / 1048576.0, eolive::g_staging / 1048576.0, (unsigned long long)fetchedFirst,
+         (unsigned long long)soakBad);
+  Check(kinds, "empty oracle live: Parse, the aux kernels (stale t8 / t9 left bound; 4-byte t8 / t9) are the Parse "
+               "family, the addsubobjects stand-in dispatched (469, 128, 1) is addsubobjects");
+  Check(firstOk && wantProven > 0,
+        "empty oracle live: one chain of DCS's shape captured: layout identified by output, the proven empty draws as "
+        "the oracle on the same inputs, the aux and children records attributed (false empty aux 1, child 1, other 0), "
+        "the sub-object table read, every count = the records of its bucket");
+  Check(fetchedFirst > 0 && fetchedFirst <= s.list.size(),
+        "empty oracle live: the instances come from a fetch of the listed blocks only (never the whole t7)");
   Check(soakBad == 0 && stagingAfterFirst > 0 && eolive::g_staging == stagingAfterFirst,
-        "empty oracle live: repeated captures reuse their staging copies (no growth) and every one is complete and equal");
-  // DCS-like frames (flight 20261206-0258 replay): 9 chains per frame, each with many binds (the Parse object bound
-  // again and again, an unrelated object bound in between), the dispatch reported with a STALE object pointer (the
-  // CSSetShader hook missed the bind), the chain's addsubobjects, then the pass draws; the capture target rotates by
-  // itself (no reset of the sample counter). Every frame must give one complete capture.
+        "empty oracle live: repeated captures reuse their staging (no growth) and every one is complete and equal");
+  // DCS-like frames: 9 chains per frame with stale object pointers; chains 0-3 draw in the cascades, chain 4 has no
+  // counted draw (HeightMap), 5-8 in the G-buffer; the target rotates by itself. Every targeted chain with draws gives
+  // one complete, correct job; the self-check passes.
   {
-    std::vector<uint8_t> otherCode;
-    ID3D11ComputeShader* otherCs = nullptr;
-    if (chainfast::Compile("RWBuffer<uint> o : register(u7); [numthreads(1,1,1)] void main() { o[0] = 1; }", "qv_eo_other", otherCode, &err))
-      D.d->CreateComputeShader(otherCode.data(), otherCode.size(), nullptr, &otherCs);
+    eolive::ReleaseAll();
+    eolive::g_on = true;
     eolive::g_samples = 0;
-    uint64_t caps = 0, bad = 0, starts0 = eolive::c_starts.load(), stale0 = eolive::c_stale.load();
+    eolive::g_chainsLast = 9;
+    eolive::g_every = 3;  // only the chain frames (f = 0 mod 3) are sampled, not the read-back frames f + 1, f + 2
+    const int passOf[9] = {rtm::kPC0, rtm::kPC1, rtm::kPC2, rtm::kPC3, -1, rtm::kPGBuffer, rtm::kPGBuffer, rtm::kPGBuffer, rtm::kPGBuffer};
+    uint64_t want = 0, bad = 0, starts0 = eolive::c_starts.load(), stale0 = eolive::c_stale.load();
     const int frames = 18;
     for (int fr = 0; fr < frames; ++fr) {
-      const uint64_t f = 20000 + static_cast<uint64_t>(fr) * 3;
-      {
-        std::lock_guard<std::mutex> lock(eolive::g_aggMu);
-        eolive::g_agg = eolive::Agg{};
-      }
+      const uint64_t f = 21000 + static_cast<uint64_t>(fr) * 3;
       eolive::FrameStep(D.c, f);
+      const int target = eolive::g_target;
       for (int ch = 0; ch < 9; ++ch) {
-        const UINT zero4[4] = {0, 0, 0, 0};
-        D.c->ClearUnorderedAccessViewUint(uav[0], zero4);
-        for (int b = 0; b < 6; ++b) {  // DCS binds a lot between dispatches
-          if (otherCs) eolive::ObsOnSet(D.c, otherCs);
-          eolive::ObsOnSet(D.c, cs);
-        }
-        D.c->CSSetShader(cs, nullptr, 0);
-        D.c->CSSetShaderResources(0, 10, srv);
-        D.c->CSSetUnorderedAccessViews(0, 7, uav, nullptr);
-        D.c->CSSetConstantBuffers(0, 12, cbs);
-        eolive::ObsDispatch(D.c, asubCs, (UINT)s.list.size(), 1, 1);  // stale pointer: the asub object
-        D.c->Dispatch((UINT)s.list.size(), 1, 1);
-        if (asubCs) {
-          D.c->CSSetShader(asubCs, nullptr, 0);
-          D.c->CSSetShaderResources(0, 5, asrv);
-          D.c->CSSetUnorderedAccessViews(0, 4, auav, nullptr);
-          eolive::ObsOnSet(D.c, asubCs);
-          eolive::ObsDispatch(D.c, cs, 1, 1, 1);  // stale pointer: the Parse object
-          D.c->Dispatch(1, 1, 1);
-        }
-        for (UINT j = 0; j < nDraws; ++j) eolive::OnDraw(D.c, D.d, argBuf, j * 32, rtm::kPGBuffer, 1000);
+        chain(true, true);
+        if (passOf[ch] >= 0) draws(passOf[ch]);
       }
       eolive::FrameStep(D.c, f + 1);
-      for (int i = 0; i < 400; ++i) {
-        {
-          std::lock_guard<std::mutex> lock(eolive::g_jobMu);
-          if (!eolive::g_jobs.empty()) break;
-        }
-        Sleep(2);
-        eolive::FrameStep(D.c, f + 1);
+      if (target >= 0 && passOf[target] >= 0) {
+        ++want;
+        if (!drain(f + 1, want)) ++bad;
+        else if (!good(window(), passOf[target], 1)) ++bad;
       }
-      eolive::WorkerRun(1e9);
-      eolive::Agg a;
-      {
-        std::lock_guard<std::mutex> lock(eolive::g_aggMu);
-        a = eolive::g_agg;
-      }
-      const eolive::PassAgg& p = a.p[rtm::kPGBuffer];
-      caps += a.jobs;
-      if (!(a.jobs == 1 && a.incomplete == 0 && a.unidentified == 0 && p.proven == wantProven && p.falseEmpty == 0 &&
-            a.countBad == 0))
-        ++bad;
       eolive::FrameStep(D.c, f + 2);
     }
-    printf("  empty oracle live replay: %d DCS-like frames (9 chains, 13 binds per chain, stale object pointers): %llu "
-           "captures, %llu bad, %llu capture starts, %llu stale pointers seen\n",
-           frames, (unsigned long long)caps, (unsigned long long)bad,
-           (unsigned long long)(eolive::c_starts.load() - starts0), (unsigned long long)(eolive::c_stale.load() - stale0));
-    Check(caps == static_cast<uint64_t>(frames) && bad == 0 && eolive::g_kind[cs] == eolive::kParseBlocks &&
-              (!asubCs || eolive::g_kind[asubCs] == eolive::kAsub),
-          "empty oracle live: DCS-like frames (many binds, stale object pointers, rotating target): one complete, correct "
-          "capture per frame; both objects keep their right kind");
-    if (otherCs) otherCs->Release();
+    const uint64_t starts = eolive::c_starts.load() - starts0, stales = eolive::c_stale.load() - stale0;
+    std::string line = eolive::Line(1.0, 0, rtm::kPassName);
+    const bool selfOk = line.find("instrument=OK") != std::string::npos;
+    printf("  empty oracle live replay: %d DCS-like frames (9 chains, stale object pointers, a chain without draws): %llu "
+           "jobs, %llu bad, %llu capture starts, %llu stale pointers; %s\n",
+           frames, (unsigned long long)want, (unsigned long long)bad,
+           (unsigned long long)starts, (unsigned long long)stales, line.substr(line.find("instrument=")).c_str());
+    Check(want == 16 && bad == 0 && selfOk,
+          "empty oracle live: DCS-like frames: each targeted chain with draws gives one complete, correct job (16 of 18; "
+          "the HeightMap-like chain has none), and the self-check says instrument=OK");
+    // without addsubobjects the self-check fails (the children cannot be bounded: the run is no evidence)
+    eolive::ReleaseAll();
+    eolive::g_samples = 0;
+    eolive::g_chainsLast = 1;
+    for (int fr = 0; fr < 3; ++fr) {
+      const uint64_t f = 30000 + static_cast<uint64_t>(fr) * 3;
+      eolive::FrameStep(D.c, f);
+      chain(false, false);
+      draws(rtm::kPGBuffer);
+      eolive::FrameStep(D.c, f + 1);
+      drain(f + 1, static_cast<uint64_t>(fr) + 1);
+      eolive::FrameStep(D.c, f + 2);
+    }
+    line = eolive::Line(1.0, 0, rtm::kPassName);
+    Check(line.find("instrument=FAIL(") != std::string::npos && line.find("no-subobject-table") != std::string::npos &&
+              line.find("never-c0") != std::string::npos,
+          "empty oracle live: self-check FAILs a run without the sub-object table or without a cascade job");
   }
   eolive::g_on = false;
   eolive::ReleaseAll();
   ID3D11UnorderedAccessView* nu[7] = {};
   D.c->CSSetUnorderedAccessViews(0, 7, nu, nullptr);
+  ID3D11ShaderResourceView* ns[10] = {};
+  D.c->CSSetShaderResources(0, 10, ns);
   for (auto* x : srv) if (x) x->Release();
+  for (auto* x : s125) if (x) x->Release();
+  if (aux52) aux52->Release();
   for (auto* x : uav) if (x) x->Release();
-  for (ID3D11Buffer* x : {bObj, bLod, bT7, bT8, bT9, bA0, bA2, bL6, uSums, uMain, uPar, uAir, uOmni, uSpot, uLc, c0, c1, c10, c11, argBuf})
+  for (ID3D11Buffer* x : {bObj, bLod, bT7, bT8, bT9, bA0, bA2, bL6, bAux52, bL4a, bL4b, uSums, uMain, uPar, uAir, uOmni, uSpot,
+                          uLc, c0, c1, c10, c11, argBuf})
     if (x) x->Release();
   if (tex) tex->Release();
   for (auto* x : asrv) if (x) x->Release();
   for (auto* x : auav) if (x) x->Release();
   for (ID3D11Buffer* x : {sa0, sa1, sa3, ua1, ua2, ua3}) if (x) x->Release();
-  if (asubCs) asubCs->Release();
+  for (ID3D11ComputeShader* x : {auxCs, childCs, s125Cs, asubCs, otherCs}) if (x) x->Release();
 }
 
 void Run() {

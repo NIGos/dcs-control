@@ -151,17 +151,14 @@ struct Rec {
   bool anyNo8 = false, any8 = false, bad = false;  // bad: a non-finite value (counts as everything)
 };
 
-// Records of block b's instances (count clamped to 128: the kernel's thread count).
-inline void BuildBlock(Variant v, const uint32_t* t7, size_t t7Elems, const Block& blk, uint32_t b,
-                       std::vector<Rec>& out) {
+// Records of one block's instances: w = the block's slice of t7 (min(count, 128) elements of 8 words; null = zeros).
+inline void BuildBlockW(Variant v, const uint32_t* w128, const Block& blk, std::vector<Rec>& out) {
   out.clear();
   const uint32_t n = (std::min)(blk.count, 128u);
   for (uint32_t i = 0; i < n; ++i) {
-    const size_t e = (static_cast<size_t>(b) << 7) | i;
     // out of range the GPU reads zeros: an instance of type 0 at the block's origin
-    const uint32_t* w = e < t7Elems ? t7 + e * 8 : nullptr;
-    uint32_t zero[8] = {};
-    const Inst in = Decode(v, w ? w : zero);
+    static const uint32_t zero[8] = {};
+    const Inst in = Decode(v, w128 ? w128 + static_cast<size_t>(i) * 8 : zero);
     if (in.type < 0) continue;
     Rec* r = nullptr;
     for (Rec& x : out)
@@ -185,6 +182,20 @@ inline void BuildBlock(Variant v, const uint32_t* t7, size_t t7Elems, const Bloc
     (in.options & 8) ? (r->any8 = true) : (r->anyNo8 = true);
     if (!fin) r->bad = true;
   }
+}
+// Block b's slice of a whole t7 copy (count clamped to 128: the kernel's thread count); tmp holds a zero-padded slice
+// when the block runs past the buffer's end.
+inline const uint32_t* SliceOf(const uint32_t* t7, size_t t7Elems, uint32_t b, uint32_t count, std::vector<uint32_t>& tmp) {
+  const size_t e0 = static_cast<size_t>(b) << 7, n = (std::min)(count, 128u);
+  if (e0 + n <= t7Elems) return t7 + e0 * 8;
+  tmp.assign(n * 8, 0);
+  for (size_t i = 0; i < n && e0 + i < t7Elems; ++i) memcpy(&tmp[i * 8], t7 + (e0 + i) * 8, 32);
+  return tmp.data();
+}
+inline void BuildBlock(Variant v, const uint32_t* t7, size_t t7Elems, const Block& blk, uint32_t b,
+                       std::vector<Rec>& out) {
+  std::vector<uint32_t> tmp;
+  BuildBlockW(v, SliceOf(t7, t7Elems, b, blk.count, tmp), blk, out);
 }
 
 // The camera constants the kernel reads.
@@ -386,18 +397,70 @@ inline void CloseChildren(const Tables& t, Result& out) {
   }
 }
 
-// One Parse dispatch: groups = the dispatch's X; t9 = block list; t8 = blocks; t7 = instances (8 words each).
-inline void EvalDispatch(Variant v, const Tables& t, const Cam& c, const uint32_t* t9, size_t n9, uint32_t groups,
-                         const Block* t8, size_t n8, const uint32_t* t7, size_t t7Elems, Result& out) {
+// One Parse dispatch: groups = the dispatch's X; t9 = block list; t8 = blocks; slice(b, count) = block b's t7 slice
+// (min(count, 128) elements of 8 words, null = zeros).
+template <class Slice>
+inline void EvalDispatchS(Variant v, const Tables& t, const Cam& c, const uint32_t* t9, size_t n9, uint32_t groups,
+                          const Block* t8, size_t n8, Slice slice, Result& out) {
   std::vector<Rec> recs;
   for (uint32_t g = 0; g < groups; ++g) {
     const uint32_t b = g < n9 ? t9[g] : 0u;
     Block blk{};
     if (b < n8) blk = t8[b];
     if (blk.count == 0) continue;
-    BuildBlock(v, t7, t7Elems, blk, b, recs);
+    BuildBlockW(v, slice(b, blk.count), blk, recs);
     for (const Rec& r : recs) EvalRec(t, c, blk, r, out);
   }
+}
+// The same over a whole t7 copy (instances, 8 words each).
+inline void EvalDispatch(Variant v, const Tables& t, const Cam& c, const uint32_t* t9, size_t n9, uint32_t groups,
+                         const Block* t8, size_t n8, const uint32_t* t7, size_t t7Elems, Result& out) {
+  std::vector<uint32_t> tmp;
+  EvalDispatchS(v, t, c, t9, n9, groups, t8, n8,
+                [&](uint32_t b, uint32_t count) { return SliceOf(t7, t7Elems, b, count, tmp); }, out);
+}
+
+// Tables-only proof for an orthographic camera (the shadow cascades): no instance data at all. There dist =
+// orthoCameraDistance for every instance, so q = dist / (clamp(s, 1e-4, 1) * f) lies in [D / f, D / (1e-4 f)] (D >= 0)
+// whatever the instance, the block or the Parse-family kernel that applies the same LOD rule. A LOD can receive an
+// instance only if that range meets (lo, d.w) with lo = d.x, or 0 for a last LOD (option 8). The distance gate, the
+// sphere test and the mask depend on the instance and are taken as passed. Types with a light index are excluded when
+// realtime lights are on. Parents: q - objRadius / (c f) = (D - objRadius) / (c f) < subMaxDist for some c in [1e-4, 1]
+// (monotone in c: its ends decide). Children: CloseChildren after this. Not ortho (or no usable factor): out.all.
+inline bool EvalTablesOrtho(const Tables& t, const Cam& c, Result& out) {
+  if (c.ortho != 1 || !std::isfinite(c.factor) || c.factor <= 0 || !std::isfinite(c.orthoDist)) {
+    out.all = true;
+    return false;
+  }
+  const double f = c.factor, D = c.orthoDist;
+  const double q1 = D / f, q2 = D / (1e-4 * f);
+  const double qMin = (std::min)(q1, q2), qMax = (std::max)(q1, q2);
+  const double qLo = qMin - std::fabs(qMin) * kRel - 1e-6, qHi = qMax + std::fabs(qMax) * kRel + 1e-6;
+  for (size_t ty = 0; ty < t.nObj; ++ty) {
+    const Obj& o = t.obj[ty];
+    ++out.recs;
+    if (c.rtLights != 0 && o.lightIndex >= 0) continue;
+    ++out.recsPassed;
+    const int n = (std::min)(o.lodCount, kMaxLods);
+    for (int l = 0; l < n; ++l) {
+      const int64_t li = static_cast<int64_t>(o.lodStart) + l;
+      if (li < 0 || static_cast<size_t>(li) >= t.nLod) continue;
+      const Lod& L = t.lod[li];
+      ++out.lodTests;
+      const double lo = L.last != 0 ? (std::min)(static_cast<double>(L.d[0]), 0.0) : static_cast<double>(L.d[0]);
+      const bool ok = !std::isfinite(L.d[3]) || !std::isfinite(L.d[0]) || (qLo < L.d[3] && qHi > lo);
+      if (ok) out.Mark(L.iFragment);
+    }
+    if (o.subCount > 0) {
+      const double r1 = (D - o.objRadius) / f, r2 = (D - o.objRadius) / (1e-4 * f);
+      const double qq = (std::min)(r1, r2);
+      if (!std::isfinite(qq) || !(qq - std::fabs(qq) * kRel - kAbs >= o.subMaxDist)) {
+        if (out.parent.size() <= ty) out.parent.resize(ty + 1, 0);
+        out.parent[ty] = 1;
+      }
+    }
+  }
+  return true;
 }
 
 }  // namespace eoracle
