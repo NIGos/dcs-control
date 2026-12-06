@@ -450,6 +450,30 @@ std::vector<uint8_t> FindParse(Variant v) {
 }
 
 void KernelTests(Dev& D, ID3D11ComputeShader* cs, Variant v, int perMode) {
+  // the tables-only proof on its own boundary: ortho cameras whose distance / factor sits on a LOD's far end (one ulp
+  // below, on, one ulp above), the only place where it can turn a bucket from possible to impossible
+  {
+    Stats st;
+    std::mt19937 g(4321 + v * 100);
+    for (int k = 0; k < perMode * 3; ++k) {
+      Scene sc = Make(g, v, true, k % 3);
+      if (sc.lod.empty() || sc.cam.factor <= 0) continue;
+      const Lod& L = sc.lod[static_cast<size_t>(I(g, 0, static_cast<int>(sc.lod.size()) - 1))];
+      float d = L.d[3] * sc.cam.factor;
+      if (k % 3 == 0) d = std::nextafter(d, 0.0f);
+      if (k % 3 == 2) d = std::nextafter(d, 1e30f);
+      sc.cam.orthoDist = d;
+      memcpy(sc.cb11 + 708, &d, 4);
+      Run(D, cs, v, sc, st, true);
+    }
+    printf("  empty oracle: tables-only proof on LOD far ends (%s): %llu scenes, %llu empty LOD buckets, %llu proven, "
+           "%llu false empty, %llu false parent\n",
+           v == kSimple ? "INSTANCER50" : "INSTANCER52", (unsigned long long)st.tCases, (unsigned long long)st.tEmpty,
+           (unsigned long long)st.tCaught, (unsigned long long)st.tFalseEmpty, (unsigned long long)st.tFalseParent);
+    Check(st.tCases > 0 && st.tFalseEmpty == 0 && st.tFalseParent == 0 && st.falseEmpty == 0 && st.falseParent == 0,
+          "empty oracle: tables-only and instance proofs with the ortho distance on a LOD's far end (ulp below / on / "
+          "above) on DCS's Parse kernel: 0 false empty, 0 false parent");
+  }
   static const char* kMode[3] = {"random", "on LOD boundaries", "spheres across frustum planes"};
   for (int mode = 0; mode < 6; ++mode) {
     Stats st;
