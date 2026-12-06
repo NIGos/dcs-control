@@ -870,12 +870,133 @@ void LiveTests(Dev& D, ID3D11ComputeShader* cs) {
             "empty oracle hooks: a bind hidden from chain_fast.h (stale pointer on an \"other\" kernel) and d3d11's "
             "Dispatch entry written back: the setters re-arm for the object actually bound; every chain is seen and "
             "evaluated");
+      // Real d3d11 table toggles (a Flush; d3d11 then puts its "after flush" entries in and the first call through one of
+      // them writes the normal ones back) at every point of DCS's call order, two plausible orders (A: constant uploads,
+      // bind, setters, dispatch; B: bind, setters, uploads, dispatch), with chain_fast.h's pointer rotating over stale
+      // objects (an "other" kernel, the previous producer, none). 9 chains per point and order. A point where the Parse
+      // can still be hidden must show in the self-check (parse coverage), never pass silently.
+      {
+        const int updSlot = DcsQv_ContextSlot("UpdateSubresource");
+        const void* updNormal = vt[updSlot];
+        // the toggle: an ExecuteCommandList (on WARP a Flush does not toggle; ExecuteCommandList does, R32 4.5)
+        ID3D11DeviceContext* dc = nullptr;
+        D.d->CreateDeferredContext(0, &dc);
+        auto toggleRaw = [&]() {  // a toggle no hook of ours sees
+          ID3D11CommandList* cl = nullptr;
+          if (dc && SUCCEEDED(dc->FinishCommandList(FALSE, &cl)) && cl) D.c->ExecuteCommandList(cl, TRUE), cl->Release();
+        };
+        // DCS's case: the toggle inside a Map (a waiting map; the chain maps its constant buffer R48 with
+        // WRITE_DISCARD): modelled as the raw toggle, then the Map, so the Map's hook runs right after the toggle
+        D3D11_BUFFER_DESC dbd{832, D3D11_USAGE_DYNAMIC, D3D11_BIND_CONSTANT_BUFFER, D3D11_CPU_ACCESS_WRITE, 0, 0};
+        ID3D11Buffer* dyn = nullptr;
+        D.d->CreateBuffer(&dbd, nullptr, &dyn);
+        auto toggle = [&]() {
+          toggleRaw();
+          D3D11_MAPPED_SUBRESOURCE m{};
+          if (dyn && SUCCEEDED(D.c->Map(dyn, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) D.c->Unmap(dyn, 0);
+        };
+        toggleRaw();
+        const bool toggles = vt[updSlot] != updNormal;
+        if (toggles) D.c->UpdateSubresource(c0, 0, nullptr, cb0, 0, 0);  // through the toggled entry: normal again
+        Check(toggles,
+              "empty oracle toggles: on this device an ExecuteCommandList toggles d3d11's context table and the next upload puts it back "
+              "(the mechanism the replay below uses)");
+        if (toggles) {
+          ID3D11ComputeShader* staleOf[3] = {otherCs, asubCs, nullptr};
+          static const char* kPt[6] = {"none", "before the uploads", "before the bind", "between bind and setters",
+                                       "between setters and uploads", "right before the dispatch"};
+          int missed[2][6] = {};
+          const int chains = 9;
+          for (int order = 0; order < 2; ++order)
+            for (int pt = 0; pt < 6; ++pt) {
+              if (order == 0 && pt == 4) continue;  // order A has no uploads after the setters
+              for (int ch = 0; ch < chains; ++ch) {
+                const uint64_t ch0 = eolive::c_chains.load();
+                D.c->CSSetShader(otherCs, nullptr, 0);  // S124
+                D.c->Dispatch(1, 1, 1);
+                auto uploads = [&]() {
+                  if (pt == 1) toggle();
+                  D.c->UpdateSubresource(c11, 0, nullptr, s.cb11, 0, 0);
+                  D.c->UpdateSubresource(c0, 0, nullptr, cb0, 0, 0);
+                };
+                auto bindSet = [&]() {
+                  if (pt == 2) toggle();
+                  D.c->CSSetShader(cs, nullptr, 0);
+                  chainfast::g_curCs = staleOf[ch % 3];  // DCS's bind hidden from chain_fast.h, rotating
+                  if (pt == 3) toggle();
+                  D.c->CSSetShaderResources(0, 10, srv);
+                  D.c->CSSetUnorderedAccessViews(0, 7, uav, nullptr);
+                  D.c->CSSetConstantBuffers(0, 12, cbs);
+                };
+                if (order == 0) uploads(), bindSet();
+                else {
+                  bindSet();
+                  if (pt == 4) toggle();
+                  uploads();
+                }
+                if (pt == 5) toggle();
+                D.c->Dispatch((UINT)s.list.size(), 1, 1);
+                if (eolive::c_chains.load() - ch0 != 1) ++missed[order][pt];
+              }
+            }
+          int bad = 0;
+          for (int order = 0; order < 2; ++order)
+            for (int pt = 0; pt < 6; ++pt) {
+              if (order == 0 && pt == 4) continue;
+              printf("  empty oracle toggles: order %c, toggle %s: Parse missed in %d of %d chains\n", order ? 'B' : 'A',
+                     kPt[pt], missed[order][pt], chains);
+              if (pt != 5 && missed[order][pt]) ++bad;
+            }
+          int bad5 = missed[0][5] + missed[1][5];
+          printf("  empty oracle toggles: repairs %llu, refused %llu\n", (unsigned long long)asubg::c_tpRepairs.load(),
+                 (unsigned long long)asubg::c_tpRefused.load());
+          Check(bad == 0 && bad5 == 0, "empty oracle toggles: a real d3d11 table toggle at a Map at any point of "
+                                       "DCS's call order, both orders: every Parse dispatch reaches the observer");
+          // a toggle no hook of ours sees (ExecuteCommandList, which DCS never runs inside a chain) right before the
+          // dispatch hides it: the self-check must say so
+          eolive::c_totChains = 0;
+          eolive::c_totAsub = 0;
+          for (int i = 0; i < 60; ++i) {
+            D.c->CSSetShader(cs, nullptr, 0);
+            D.c->CSSetShaderResources(0, 10, srv);
+            D.c->CSSetUnorderedAccessViews(0, 7, uav, nullptr);
+            D.c->CSSetConstantBuffers(0, 12, cbs);
+            toggleRaw();
+            D.c->Dispatch((UINT)s.list.size(), 1, 1);
+            D.c->CSSetShader(asubCs, nullptr, 0);
+            D.c->CSSetShaderResources(0, 5, asrv);
+            D.c->CSSetUnorderedAccessViews(0, 4, auav, nullptr);
+            D.c->Dispatch(1, 1, 1);
+          }
+          const std::string line = eolive::Line(1.0, 0, rtm::kPassName);
+          printf("  empty oracle toggles: Parse hidden every time, addsubobjects seen: %s\n",
+                 line.substr(line.find("parseCoverage")).c_str());
+          const bool hidden = eolive::c_totChains.load() == 0;  // WARP: hidden; this PC's NVIDIA driver: the raw toggle
+                                                                 // leaves the Dispatch entry (seen anyway)
+          Check(!hidden || line.find("parse-coverage") != std::string::npos,
+                "empty oracle toggles: Parse dispatches the hook cannot see show as instrument=FAIL(parse-coverage)");
+          // the rule itself on its counters: too few and too many Parse chains for the addsubobjects seen
+          bool rule = true;
+          const uint64_t cases[4][2] = {{10, 60}, {70, 60}, {57, 60}, {60, 60}};
+          for (int k = 0; k < 4; ++k) {
+            eolive::c_totChains = cases[k][0];
+            eolive::c_totAsub = cases[k][1];
+            const std::string l2 = eolive::Line(1.0, 0, rtm::kPassName);
+            const bool fails = l2.find("parse-coverage") != std::string::npos;
+            rule = rule && fails == (k < 2);
+          }
+          Check(rule, "empty oracle toggles: parse coverage rule: 10/60 and 70/60 FAIL, 57/60 and 60/60 pass");
+        }
+        if (dc) dc->Release();
+        if (dyn) dyn->Release();
+      }
     }
     sfast::g_obsLive = false;
     sfast::g_obsDispatch = nullptr;
     sfast::g_obsOnSet = nullptr;
     asubg::g_obsWants = nullptr;
     asubg::WithdrawSetters();
+    asubg::WithdrawTp();
     sfast::Apply(0);
     sfast::Shutdown();
     chainfast::Shutdown();

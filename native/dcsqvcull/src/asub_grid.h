@@ -1573,6 +1573,87 @@ using CbFn = void(STDMETHODCALLTYPE*)(Ctx*, UINT, UINT, ID3D11Buffer* const*);
 // flight 20261206-0852: chains=0).
 std::atomic<bool (*)(ID3D11ComputeShader*)> g_obsWants{nullptr};
 std::atomic<uint64_t> g_setterCalls{0};  // CS setter calls seen (empty_live.h: a dispatch observed twice has none between)
+
+// EmptyOracle's toggle points (measure only, only while the observer wants the bound object). d3d11 toggles its table
+// on Flush, GetData or a waiting Map (ExecuteCommandList too: the split filter's, not hooked here); the first call
+// through a toggled entry then writes the normal entries back over the Dispatch hook. Between DCS's last CS setter and
+// its dispatch nothing of ours would run, and DCS's constant uploads there go through toggled entries: the Parse is
+// hidden (test empty_oracle_test.h "toggles", orders A/B). After each of these calls the table is put back to normal by
+// one private 16-byte upload (as fixation_depth.h / early_shaders.h Normalize do) and the Dispatch hook re-armed.
+// Armed at a setter or bind of a wanted object, withdrawn at the first setter or bind of any other object and at
+// every top-level pass begin (empty_live.h FrameStep): only inside DCS's culling chains, never over another hook of
+// this payload (refused, counted), so the graphics passes' own toggle-point arms (fixation_depth.h) never meet it.
+enum Tp : int { kTpMap = 0, kTpFlush = 1, kTpGetData = 2, kTps = 3 };
+const char* const kTpName[kTps] = {"Map", "Flush", "GetData"};
+int g_tpSlot[kTps] = {-1, -1, -1};
+void* volatile g_tpOrig[kTps] = {};
+void** g_tpVt = nullptr;
+bool g_tpIn = false;  // render thread
+ID3D11Buffer* g_tpTiny = nullptr;
+std::atomic<uint64_t> c_tpRepairs{0}, c_tpRefused{0}, c_tpCalls{0};
+using MapFn = HRESULT(STDMETHODCALLTYPE*)(Ctx*, ID3D11Resource*, UINT, D3D11_MAP, UINT, D3D11_MAPPED_SUBRESOURCE*);
+using FlushFn = void(STDMETHODCALLTYPE*)(Ctx*);
+using GetDataFn = HRESULT(STDMETHODCALLTYPE*)(Ctx*, ID3D11Asynchronous*, void*, UINT, UINT);
+void AfterTogglePoint(Ctx* c) {
+  if (c != chainfast::g_ctx) return;
+  c_tpCalls.fetch_add(1, std::memory_order_relaxed);
+  void** vt = sfast::g_vt;
+  if (!vt || sfast::g_slot < 0 || *reinterpret_cast<void***>(c) != vt) return;
+  if (vt[sfast::g_slot] == reinterpret_cast<void*>(&sfast::H_Dispatch)) return;  // nothing toggled
+  if (!g_tpTiny) {
+    ID3D11Device* d = nullptr;
+    c->GetDevice(&d);
+    D3D11_BUFFER_DESC bd{16, D3D11_USAGE_DEFAULT, D3D11_BIND_CONSTANT_BUFFER, 0, 0, 0};
+    if (d && FAILED(d->CreateBuffer(&bd, nullptr, &g_tpTiny))) g_tpTiny = nullptr;
+    if (d) d->Release();
+  }
+  static const uint32_t zero[4] = {};
+  if (g_tpTiny) c->UpdateSubresource(g_tpTiny, 0, nullptr, zero, 0, 0);  // through d3d11's current entry: normal again
+  sfast::Rearm(c);
+  if (vt[sfast::g_slot] == reinterpret_cast<void*>(&sfast::H_Dispatch)) c_tpRepairs.fetch_add(1, std::memory_order_relaxed);
+}
+HRESULT STDMETHODCALLTYPE H_TpMap(Ctx* c, ID3D11Resource* r, UINT s, D3D11_MAP t, UINT f, D3D11_MAPPED_SUBRESOURCE* m) {
+  const HRESULT hr = reinterpret_cast<MapFn>(g_tpOrig[kTpMap])(c, r, s, t, f, m);
+  AfterTogglePoint(c);
+  return hr;
+}
+void STDMETHODCALLTYPE H_TpFlush(Ctx* c) {
+  reinterpret_cast<FlushFn>(g_tpOrig[kTpFlush])(c);
+  AfterTogglePoint(c);
+}
+HRESULT STDMETHODCALLTYPE H_TpGetData(Ctx* c, ID3D11Asynchronous* a, void* p, UINT n, UINT f) {
+  const HRESULT hr = reinterpret_cast<GetDataFn>(g_tpOrig[kTpGetData])(c, a, p, n, f);
+  AfterTogglePoint(c);
+  return hr;
+}
+void* const kTpHooks[kTps] = {reinterpret_cast<void*>(&H_TpMap), reinterpret_cast<void*>(&H_TpFlush),
+                              reinterpret_cast<void*>(&H_TpGetData)};
+void ArmTp(Ctx* c) {
+  void** vt = *reinterpret_cast<void***>(c);
+  if (g_tpSlot[0] < 0)
+    for (int i = 0; i < kTps; ++i) g_tpSlot[i] = DcsQv_ContextSlot(kTpName[i]);
+  if (g_tpVt && g_tpVt != vt) return;  // DCS's immediate context only
+  g_tpVt = vt;
+  for (int i = 0; i < kTps; ++i) {
+    if (g_tpSlot[i] < 0) continue;
+    void* cur = vt[g_tpSlot[i]];
+    if (cur == kTpHooks[i]) continue;
+    if (d3ds::InPayload(cur)) {
+      c_tpRefused.fetch_add(1, std::memory_order_relaxed);
+      continue;
+    }
+    g_tpOrig[i] = cur;
+    d3ds::WriteTablePointer(&vt[g_tpSlot[i]], kTpHooks[i]);
+    g_tpIn = true;
+  }
+}
+void WithdrawTp() {
+  if (!g_tpVt || !g_tpIn) return;
+  for (int i = 0; i < kTps; ++i)
+    if (g_tpSlot[i] >= 0 && g_tpVt[g_tpSlot[i]] == kTpHooks[i]) d3ds::WriteTablePointer(&g_tpVt[g_tpSlot[i]], g_tpOrig[i]);
+  g_tpIn = false;
+}
+
 void AfterSetter(Ctx* c) {
   if (t_own || c != chainfast::g_ctx) return;
   g_setterCalls.fetch_add(1, std::memory_order_relaxed);
@@ -1583,6 +1664,7 @@ void AfterSetter(Ctx* c) {
       c->CSGetShader(&bound, nullptr, nullptr);
       if (bound) bound->Release();  // a key only
       want = f(bound);
+      want ? ArmTp(c) : WithdrawTp();  // EmptyOracle's toggle points: only while a wanted object is bound
     }
   if (!want) return;
   void** vt = sfast::g_vt;
@@ -1916,6 +1998,7 @@ void Shutdown() {
   ptiming::BoundaryFn mb = &OnBoundary;
   ptiming::g_asubBoundary.compare_exchange_strong(mb, nullptr);
   WithdrawSetters();
+  WithdrawTp();
   Sleep(50);  // a dispatch / pass boundary already inside our code finishes
   ReleaseObjects();
   g_setVt = nullptr;

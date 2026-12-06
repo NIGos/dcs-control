@@ -217,6 +217,10 @@ struct LastDisp {
 };
 LastDisp g_last;
 uint64_t g_bindEpoch = 0;  // binds seen (ObsOnSet)
+// whole-run coverage (self-check): every chain has exactly one Parse with blocks and one addsubobjects; addsubobjects is
+// the reference (its dispatch is also asub_grid.h's), so Parse dispatches seen / addsubobjects seen = the share of chains
+// the observer opened. A Parse hidden from the hook (d3d11's table toggled after DCS's last setter) shows here.
+std::atomic<uint64_t> c_totChains{0}, c_totAsub{0};
 
 inline UINT Stride(ID3D11ShaderResourceView* v) { return v ? chainfast::BufStride(v) : 0; }
 inline UINT Stride(ID3D11UnorderedAccessView* v) { return v ? chainfast::BufStride(v) : 0; }
@@ -328,9 +332,10 @@ void ObsDispatch(Ctx* c, ID3D11ComputeShader* hinted, UINT x, UINT y, UINT z) {
   uint8_t k = fam;
   if (fam == kParseFamily) k = (Stride(sr[7]) == 32 && Stride(sr[8]) == 20 && Stride(sr[9]) == 4) ? kParseBlocks : kParseAux;
   if (k == kParseAux) c_seenAux.fetch_add(1, std::memory_order_relaxed);
-  if (k == kAsub) c_seenAsub.fetch_add(1, std::memory_order_relaxed);
+  if (k == kAsub) c_seenAsub.fetch_add(1, std::memory_order_relaxed), c_totAsub.fetch_add(1, std::memory_order_relaxed);
   if (k == kParseBlocks) {  // a new chain
     c_chains.fetch_add(1, std::memory_order_relaxed);
+    c_totChains.fetch_add(1, std::memory_order_relaxed);
     EndCapture();
     const int ix = g_chainInFrame++;
     if (ix == g_target) {
@@ -416,7 +421,11 @@ bool ObsWants(ID3D11ComputeShader* cs) {
 }
 bool ObsOnSet(Ctx* c, ID3D11ComputeShader* cs) {
   ++g_bindEpoch;  // every bind (also of objects it does not observe) separates two dispatches
-  if (!ObsWants(cs)) return false;
+  if (!ObsWants(cs)) {
+    asubg::WithdrawTp();
+    return false;
+  }
+  asubg::ArmTp(c);
   c_binds.fetch_add(1, std::memory_order_relaxed);
   asubg::ArmSetters(c);  // the CS setters put the Dispatch hook back for this object (asubg::g_obsWants)
   return true;
@@ -536,6 +545,7 @@ void IssueFetch(Ctx* c, ID3D11Device* d) {
 
 // Every top-level pass begin (vb_spread.h FrameStep, render thread).
 void FrameStep(Ctx* c, uint64_t frame) {
+  asubg::WithdrawTp();  // the toggle points never stay in across a top-level pass begin (graphics passes arm their own)
   if (frame != g_frame) {
     if (g_frame != ~0ull && g_chainInFrame > 0) g_chainsLast = g_chainInFrame;
     g_frame = frame;
@@ -991,6 +1001,8 @@ std::string SelfCheck(const Agg& t, const char* const* passName) {
   if (t.jobs && t.noSub >= t.jobs) add("no-subobject-table");
   if (t.noInput + t.timeouts > t.jobs) add("inputs-missing");
   if (t.countBad > t.countOk / 100) add("count-check");
+  const uint64_t ch = c_totChains.load(), as = c_totAsub.load();
+  if (as >= 50 && (ch * 10 < as * 9 || ch * 10 > as * 11)) add("parse-coverage");  // chains opened outside 90-110 %
   for (int i = 0; i <= 4; ++i)
     if (t.p[i].jobs == 0) add(std::string("never-") + passName[i]);
   return why.empty() ? std::string("instrument=OK") : "instrument=FAIL(" + why + ")";
@@ -1042,8 +1054,10 @@ std::string Line(double sec, int block, const char* const* passName) {
              p.emptyGapUs, p.provenGapUs, p.tprovenGapUs, p.ortho, p.orthoDist, p.factor);
     s += b;
   }
-  snprintf(b, sizeof(b), " | total jobs=%llu identified=%llu withSub=%llu ", (unsigned long long)t.jobs,
-           (unsigned long long)(t.simple + t.packed), (unsigned long long)(t.jobs - (std::min)(t.jobs, t.noSub)));
+  snprintf(b, sizeof(b), " | total jobs=%llu identified=%llu withSub=%llu parseCoverage=%llu/%llu ",
+           (unsigned long long)t.jobs, (unsigned long long)(t.simple + t.packed),
+           (unsigned long long)(t.jobs - (std::min)(t.jobs, t.noSub)), (unsigned long long)c_totChains.load(),
+           (unsigned long long)c_totAsub.load());
   s += b;
   s += SelfCheck(t, passName);
   (void)sec;
@@ -1075,6 +1089,8 @@ void ReleaseAll() {
   g_target = -1;
   g_kind.clear();
   g_last = LastDisp{};
+  c_totChains = 0;
+  c_totAsub = 0;
   g_staging = 0;
   g_mainCopyBytes = 16u << 20;
   g_fetchReady = false;

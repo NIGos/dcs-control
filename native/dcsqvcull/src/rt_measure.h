@@ -762,6 +762,7 @@ void TickOracle(const Keys& k, bool due, double sec, int block) {
     sfast::g_obsLive = true;
     asubg::g_obsWants = &eolive::ObsWants;
   } else if (sfast::g_obsLive.load()) {
+    asubg::WithdrawTp();
     sfast::g_obsLive = false;
     sfast::g_obsDispatch = nullptr;
     sfast::g_obsOnSet = nullptr;
