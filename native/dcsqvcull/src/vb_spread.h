@@ -14,7 +14,7 @@
 //
 // What this does, per draw, only inside the passes [D3D] BillboardVbSpreadPasses selects (bit 0 G-buffer passes =
 // GBufferPass, bit 1 cascade passes = CascadeShadowPassN, bit 2 the flat shadow pass = SimpleFlatShadowPass; default
-// 1, the cascades and the flat shadows off until measured where it matters): at a
+// 5 = G-buffer and flat shadows, the cascades off until measured where it matters): at a
 // DrawIndexedInstancedIndirect on DCS's immediate context whose IA state is exactly the billboard's (Identify below:
 // IB R32_UINT, offset 0, ByteWidth 72; VB slot 0 stride 72, offset 0, ByteWidth 720; triangle list), slot 0 is rebound
 // to our copy of that VB laid out with the configured stride (vertex k's 72 bytes at k x stride), and DCS's own binding
@@ -49,13 +49,17 @@
 // every draw and by four state setters DCS calls before each instancer draw (d3d11's "after flush" table toggles);
 // never over another hook of this payload (refused, counted).
 //
-// Flat shadows (bit 2 of BillboardVbSpreadPasses, off by default): the flat shadow pass
+// Flat shadows (bit 2 of BillboardVbSpreadPasses, on by default since 0.7.5): the flat shadow pass
 // (SimplePassData:SimpleFlatShadowPass, picked by its label) draws the same 720-byte billboard VB (~26 draws per frame
 // on the F-4E ramp, 136 in the F-14B cockpit; artifacts\perf-ground-2026-12-03\GROUND.md G1); the same identification,
 // copy, verify and put-back as above, nothing else. Measured with the 2026-12-03 research payload (the same mechanism):
 // F-14B Afghanistan cockpit F1 flat pass 0.87 -> 0.61 ms (artifacts\perf-audit-2026-12-03\LIVE_CHECKS.md 5a), F-4E
-// Germany external 0.35 -> 0.39 ms (artifacts\fable-audit-2026-12-05\CLOSURES.md item 2): the default waits for a
-// Germany cockpit check. [D3D] BillboardVbSpreadTimePasses (measure only, dev ini): passes armed for timing and
+// Germany external 0.35 -> 0.39 ms (artifacts\fable-audit-2026-12-05\CLOSURES.md item 2); live A/B with this payload
+// (artifacts\live-round-2026-12-05-RESULTS.md 6): F-14B Afghanistan cockpit -0.27 ms, F-4E Germany cockpit -0.37 ms of
+// GPU time per frame, so bit 2 is in the default (5). Only an IMMUTABLE source VB is spread in the flat pass
+// (FlatSpreadAllowed, REVIEW_R7 #4): the copy of any other VB is made once per frame at its first spread draw, and DCS
+// could update that VB between the flat pass and another pass of the same frame, so in the flat pass such a VB stays on
+// DCS's own binding (exact; counted stock, logged once). [D3D] BillboardVbSpreadTimePasses (measure only, dev ini): passes armed for timing and
 // counting while the spread stays off in them, so an A/B of one pass bit keeps that pass timed in its OFF blocks too.
 // The flat pass has its own counters and GPU ms in the line's " | flat ..." tail (only when the window selects it).
 //
@@ -199,6 +203,13 @@ enum PairKind : uint8_t { kPairGBuffer = 0, kPairCascade = 1, kPairDraw = 2, kPa
 // Pass bits of BillboardVbSpreadPasses / TimePasses: 1 G-buffer, 2 cascades, 4 the flat shadow pass.
 constexpr uint32_t kPassMask = 7u;
 inline bool IsFlatShadowLabel(const char* label) { return label && strstr(label, "SimpleFlatShadowPass") != nullptr; }
+// Whether a matched billboard draw may use the spread copy in a pass of this kind (pure; the tests' reference). The copy
+// of a non-IMMUTABLE VB is refreshed only at its first spread draw of the frame (GetCopy), so a pass that may run after
+// DCS updated that VB in the same frame would draw stale vertices. The flat shadow pass therefore spreads IMMUTABLE VBs
+// only and leaves any other VB on DCS's own binding (REVIEW_R7 #4); the G-buffer and cascade passes keep the old rule.
+inline bool FlatSpreadAllowed(int passKind, D3D11_USAGE usage) {
+  return passKind != kPairFlat || usage == D3D11_USAGE_IMMUTABLE;
+}
 // Which pair kind a top-level pass gets and the stride its billboard draws use there (pure; the tests' reference).
 // plodKind: periph_lod's kind of the pass; flat: its label names the flat shadow pass. A pass is selected by the spread
 // mask, or by the timing mask while a timing bit is set; the stride applies only where the spread mask selects it.
@@ -348,7 +359,7 @@ using Ctx = ID3D11DeviceContext;
 
 // --- configuration (worker writes, render thread reads) ---
 std::atomic<int> g_stride{0};         // applied stride (0 = no spread)
-std::atomic<uint32_t> g_passes{1};    // bit 0 G-buffer passes, bit 1 cascade passes, bit 2 the flat shadow pass
+std::atomic<uint32_t> g_passes{5};    // bit 0 G-buffer passes, bit 1 cascade passes, bit 2 the flat shadow pass
 std::atomic<uint32_t> g_timePasses{0};  // [D3D] BillboardVbSpreadTimePasses: passes timed / counted, no spread (measure only)
 std::atomic<int> g_timing{0};         // bit 0 pass timing, bit 1 billboard draw timing
 std::atomic<uint32_t> g_window{1};    // GPU frames of another window are dropped
@@ -408,7 +419,7 @@ struct Entry {
 };
 constexpr size_t kMaxEntries = 256;
 std::vector<Entry> g_cache;
-bool g_failLogged = false, g_capLogged = false;
+bool g_failLogged = false, g_capLogged = false, g_flatMutableLogged = false;
 int g_madeLogged = 0;    // "source VB" lines (the first 24 of the session)
 int g_verifyLogged = 0;  // "verify ... OK" lines (the first 24 of the session; a FAIL is always logged)
 
@@ -794,12 +805,14 @@ bool DrawPre(Ctx* c, ID3D11Device* d) {
     ia.ibBytes = bd.ByteWidth;
   }
   ID3D11Buffer* vb = nullptr;
+  D3D11_USAGE vbUsage = D3D11_USAGE_DEFAULT;
   c->IAGetVertexBuffers(0, 1, &vb, &ia.vbStride, &ia.vbOff);
   if (vb) {
     D3D11_BUFFER_DESC bd{};
     vb->GetDesc(&bd);
     ia.vb = true;
     ia.vbBytes = bd.ByteWidth;
+    vbUsage = bd.Usage;
   }
   c->IAGetPrimitiveTopology(&ia.topo);
   const Match m = Identify(ia);
@@ -826,6 +839,15 @@ bool DrawPre(Ctx* c, ID3D11Device* d) {
       bbpk::DrawPre(c, d, g_rt.packK, static_cast<UINT>(g_rt.stride), g_rt.frame, vb, ia.vbStride, ia.vbOff, ib, ia.ibFmt,
                     ia.ibOff, g_rt.dcsArgs, g_rt.dcsArgsOff, &g_rt.argsOverride, &g_rt.argsOffset)) {
     // packed: DCS's slot-0 binding back in Post (bb_pack.h's DrawPost puts VS and IB back first)
+  } else if (g_rt.stride > 0 && !FlatSpreadAllowed(g_rt.passKind, vbUsage)) {
+    // flat pass, a VB DCS may update within the frame: DCS's own binding, no copy made or refreshed (REVIEW_R7 #4)
+    g_rt.restore = false;
+    c_flatStock.fetch_add(1, std::memory_order_relaxed);
+    if (!g_flatMutableLogged) {
+      g_flatMutableLogged = true;
+      Note("vb spread: flat shadow pass: billboard VB %p has usage %d (not IMMUTABLE): left on DCS's own binding in that pass (logged once)",
+           static_cast<void*>(vb), static_cast<int>(vbUsage));
+    }
   } else if (g_rt.stride > 0) {
     g_rt.restore = false;
     Entry* e = GetCopy(c, d, vb, static_cast<UINT>(g_rt.stride), ib);
