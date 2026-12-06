@@ -28,6 +28,13 @@ int main(int argc, char** argv) {
         counter.reset();
         counter.submitted(4'000'000'000, false);
         require(!counter.snapshot(4'050'000'000).active, "prime/repeat must not be green");
+        {
+            // 0147: a synthetic recorded after the overlay took its time is still generation.
+            FpsCounter late;
+            late.submitted(4'000'000'000, false);  // the counter started long before
+            late.submitted(5'000'000'000, true);
+            require(late.snapshot(4'999'000'000).active, "a synthetic newer than the snapshot time must stay green");
+        }
         // A repeat is a submission and not a frame. The presenter emits one per
         // display period the application did not fill, so counting them made the
         // overlay report the headset's refresh rate: 144 on a title delivering

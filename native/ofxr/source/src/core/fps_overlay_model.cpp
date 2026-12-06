@@ -59,8 +59,10 @@ FpsSnapshot FpsCounter::snapshot(std::int64_t now) const noexcept {
         result.new_content_share = static_cast<float>(output) / static_cast<float>(submissions);
     // Hysteresis across alternating S/B slots; no green merely because armed,
     // initialized, primed, repeated, or because an attempted S failed.
-    result.active = last_synthetic_ns_ >= 0 && now >= last_synthetic_ns_ &&
-        now - last_synthetic_ns_ < 500'000'000;
+    // DCS Control (0147): the overlay takes its time before the lock, so a synthetic the presenter records meanwhile
+    // is newer than that time; that is generation, not an expired one (it turned the Framegen line yellow for 250 ms).
+    result.active = last_synthetic_ns_ >= 0 &&
+        (now < last_synthetic_ns_ || now - last_synthetic_ns_ < 500'000'000);
     return result;
 }
 
