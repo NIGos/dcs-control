@@ -470,6 +470,8 @@ struct TimeCounters {
   uint64_t stock = 0, stockN = 0;    // DCS's own vt[8] for items drawn stock while replay is on (cycles, calls)
   uint64_t probesCapped = 0, probeMax = 0;  // probes deferred by the per-frame cap; most probes in one frame
   uint64_t probeCall = 0;  // DCS's call of a probed item, with our snapshots and setter measures inside it
+  // review G-08: fixed costs added after the 15:35 run: the entry snapshot per call, the flush checks per flush
+  uint64_t entry = 0, preflight = 0;
 };
 TimeCounters g_tm;
 double g_tscPerMs = 3.0e6;
@@ -530,6 +532,23 @@ std::vector<uint32_t> g_frameWorkUs;
 uint64_t g_terrFrame = 0;  // TerrHook cycles in this frame (entry to exit, in-scope calls)
 std::vector<float> g_terrUs[2];  // per frame (us): [0] replay off, [1] replay on (Alternate)
 std::vector<float> g_altWin[2];  // per 32-frame window: mean us per frame
+// review G-06: the same windows pooled over the whole block (the 10 s line alone gives +-70-200 us), only while the
+// replay is not latched off; the item calls the replay could take and those executed from lists, for the share
+std::vector<float> g_altPool[2];
+uint64_t g_altPoolLatched = 0;      // windows left out: replay latched off
+uint64_t g_itemCallsOn = 0;         // window: item calls in frames the replay could take
+uint64_t g_poolCallsOn = 0, g_poolExec = 0;
+int g_altPoolBlock = -1;
+int BlockNow();  // g_block (below)
+// Two-sided 95 % Student t for df degrees of freedom (the 10 s line has 6-8 windows a side: 1.96 was 15-20 % narrow)
+double TCrit(size_t df) {
+  static const double t[] = {0,     12.706, 4.303, 3.182, 2.776, 2.571, 2.447, 2.365, 2.306, 2.262, 2.228,
+                             2.201, 2.179,  2.160, 2.145, 2.131, 2.120, 2.110, 2.101, 2.093, 2.086, 2.080,
+                             2.074, 2.069,  2.064, 2.060, 2.056, 2.052, 2.048, 2.045, 2.042};
+  if (df == 0) return 0;
+  if (df <= 30) return t[df];
+  return df <= 60 ? 2.000 : df <= 120 ? 1.980 : 1.960;
+}
 // sequences: per (shading, view) the items of this and the previous frame
 std::map<std::pair<int, int>, std::vector<void*>> g_seqNow, g_seqPrev;
 std::map<std::pair<int, int>, std::unordered_map<void*, void*>> g_succPrev;  // item -> next item, previous frame
@@ -663,7 +682,17 @@ void NewFrame(uint64_t f) {
       static double winSum = 0;
       static int winN = 0;
       winSum += g_terrUs[on].back(), winN++;
-      if ((g_altFrame + 1) % kAltFrames == 0 && winN) g_altWin[on].push_back(static_cast<float>(winSum / winN)), winSum = 0, winN = 0;
+      if ((g_altFrame + 1) % kAltFrames == 0 && winN) {
+        const float wv = static_cast<float>(winSum / winN);
+        g_altWin[on].push_back(wv), winSum = 0, winN = 0;
+        if (BlockNow() != g_altPoolBlock)
+          g_altPool[0].clear(), g_altPool[1].clear(), g_altPoolLatched = 0, g_poolCallsOn = 0, g_poolExec = 0,
+              g_altPoolBlock = BlockNow();
+        if (g_replayLatched.load(std::memory_order_relaxed))
+          g_altPoolLatched++;
+        else
+          g_altPool[on].push_back(wv);
+      }
     }
     g_terrFrame = 0;
   }
@@ -763,10 +792,12 @@ void __fastcall TerrHook(void* self, int shading, void* ctx, uint32_t flags) {
   std::unique_ptr<EntryViews> sEntry;  // a nested call keeps the outer call's entry bindings
   if (sDepth > 0) sEntry = std::make_unique<EntryViews>(t_entry);
   t_entry.ok = false;
-  if (g_replay.load(std::memory_order_relaxed) && !g_replayLatched.load(std::memory_order_relaxed) && g_ctx) {
+  if (g_replay.load(std::memory_order_relaxed) && !g_replayLatched.load(std::memory_order_relaxed) && g_ctx &&
+      !AltOff()) {  // review G-07: an off frame of the Alternate probes nothing and pays nothing
     const uint64_t te = __rdtsc();
     TakeEntry(static_cast<ID3D11DeviceContext*>(g_ctx));
     g_frameWork += __rdtsc() - te;
+    g_tm.entry += __rdtsc() - te;
   }
   if (!VerifyDue(sh, t_view) || !VerifyCall(self, shading, ctx, flags)) {
     g_terrOrig(self, shading, ctx, flags);
@@ -850,13 +881,19 @@ void EnsureWorker();
 void BeginProbe(void* mat);
 void EndProbe(void* mat, void* item, uint64_t guard);
 void Flush();
+bool SkipOpen();  // a run of skipped items not drawn yet (t_skip, below)
 void DiagReprobe(MatFn orig, void* mat, void* item, void* ctx, void* renderable);
 void ClearOverlay();
 bool Sentinel(MatFn orig, void* mat, void* item, void* ctx, void* renderable, uint64_t guard);
 
 bool NeedProbe(void* mat, void* item, uint64_t guard);  // with the replay block (g_items)
 void MatCommon(MatFn orig, void* mat, void* item, void* ctx, void* renderable) {
-  if (t_depth <= 0 || !OnRt() || g_faultOff.load(std::memory_order_relaxed)) return orig(mat, item, ctx, renderable);
+  if (t_depth <= 0 || !OnRt() || g_faultOff.load(std::memory_order_relaxed)) {
+    // review G-05: the recorder switched off in the middle of a call (Quiesce at a log line or a block change): the
+    // open run is drawn before this item, in order, and its effect state restored before DCS's next item writes
+    if (t_depth > 0 && SkipOpen()) Flush();
+    return orig(mat, item, ctx, renderable);
+  }
   const int ord = t_ord++;
   if (t_ordLog) t_ordLog->push_back({mat, item});
   if (t_reprobeOrd >= 0) {  // verify diagnosis: a stock run that probes one call
@@ -866,8 +903,12 @@ void MatCommon(MatFn orig, void* mat, void* item, void* ctx, void* renderable) {
   const bool observe = g_observe.load(std::memory_order_relaxed);
   const bool replay = g_replay.load(std::memory_order_relaxed) && !t_stockOnly &&
                       !g_replayLatched.load(std::memory_order_relaxed) && !AltOff();
-  if (!observe && !replay) return orig(mat, item, ctx, renderable);  // replay off or latched: DCS alone, no guard
+  if (!observe && !replay) {  // replay off or latched: DCS alone, no guard
+    if (SkipOpen()) Flush();  // switched off in the middle of a call (G-05)
+    return orig(mat, item, ctx, renderable);
+  }
   g_c.itemCalls++;
+  if (replay) g_itemCallsOn++;  // item calls the replay could take (the share executed from lists: alternate line)
   if (!observe) {  // a refused item in its back-off
     auto rf = g_refused.find(Key{mat, item, t_shading, t_view, -1});
     if (rf != g_refused.end() && g_frame < rf->second.until) {
@@ -1579,6 +1620,7 @@ struct Skipped {
   std::shared_ptr<const ItemRec> rec;
 };
 thread_local std::vector<Skipped> t_skip;
+bool SkipOpen() { return !t_skip.empty(); }
 bool Restore(const std::vector<Skipped>& run);  // below: the effect state and streaming requests after a run
 
 // One run recorded into one command list: every FX copy uploaded first (the ring's batched pattern), then per packet
@@ -1838,6 +1880,19 @@ int PassCbs(ID3D11DeviceContext* imm, const std::vector<Skipped>& run) {
   if (r != kPreOk) ClearFill();
   return r;
 }
+// review G-03: which pass-bound view failed the flush check (round h gave only a count, 525 of 525). Per window,
+// by (stage, SRV / sampler, slot): failures; how often the slot is unbound now; how often it still holds this
+// call's entry binding now (then the pass's own binding changed since the probe: a per-frame global, a fair
+// refusal); otherwise something in the call rebound it after the entry (an item drawn by DCS before the run, or the
+// pass): the shared-texture case of G-03.
+struct PvMiss {
+  uint64_t n = 0, nowNull = 0, nowIsEntry = 0;
+};
+std::map<std::tuple<int, int, UINT>, PvMiss> g_pvMiss;
+void NotePassViewMiss(int st, bool samp, UINT slot, bool nowNull, bool nowIsEntry) {
+  PvMiss& m = g_pvMiss[{st, samp ? 1 : 0, slot}];
+  m.n++, m.nowNull += nowNull, m.nowIsEntry += nowIsEntry;
+}
 int PassViews(ID3D11DeviceContext* imm, const std::vector<Skipped>& run) {
   bool need[2] = {};
   for (const Skipped& sk : run)
@@ -1853,9 +1908,15 @@ int PassViews(ID3D11DeviceContext* imm, const std::vector<Skipped>& run) {
       for (int st = 0; st < 2 && r == kPreOk; ++st) {
         const defrec::StageState& ss = st ? p->st.psStage : p->st.vsStage;
         for (UINT i = 0; i < kViewSnap && r == kPreOk; ++i)
-          if (p->passSrv[st].test(i) && now[st].srv[i] != ss.srv[i]) r = kPrePassView;
+          if (p->passSrv[st].test(i) && now[st].srv[i] != ss.srv[i]) {
+            r = kPrePassView;
+            NotePassViewMiss(st, false, i, now[st].srv[i] == nullptr, t_entry.ok && t_entry.srv[st][i] == now[st].srv[i]);
+          }
         for (UINT i = 0; i < defrec::kSampSlots && r == kPreOk; ++i)
-          if ((p->passSamp[st] & (1u << i)) && now[st].samp[i] != ss.samp[i]) r = kPrePassView;
+          if ((p->passSamp[st] & (1u << i)) && now[st].samp[i] != ss.samp[i]) {
+            r = kPrePassView;
+            NotePassViewMiss(st, true, i, now[st].samp[i] == nullptr, t_entry.ok && t_entry.samp[st][i] == now[st].samp[i]);
+          }
       }
     if (r != kPreOk) break;
   }
@@ -1910,7 +1971,9 @@ void Flush() {
     return;
   }
   auto* imm = static_cast<ID3D11DeviceContext*>(g_ctx);
+  const uint64_t tp = __rdtsc();
   const int pre = Preflight(imm, t_skip);
+  g_tm.preflight += __rdtsc() - tp;
   if (pre != kPreOk) {
     g_r.preWhy[pre]++;
     ClearFill();
@@ -2844,14 +2907,14 @@ uint64_t DiagRun(void* self, int shading, void* ctx, uint32_t flags, std::vector
                  int hi, bool inl, uint64_t* skipped, bool any = false) {
   auto* imm = static_cast<ID3D11DeviceContext*>(g_ctx);
   for (VTarget& t : tg) Load(imm, t, 0);
-  const uint64_t sk0 = g_r.skipped;
+  const uint64_t sk0 = g_r.flushedItems;  // items executed from lists (review G-02)
   t_ord = 0, t_allowLo = lo, t_allowHi = hi, t_noProbe = true, t_forceInline = inl, t_skipAny = any;
   t_callSeqClear();
   g_terrOrig(self, shading, ctx, flags);
   Flush();
   t_allowLo = 0, t_allowHi = 0x7fffffff, t_noProbe = false, t_forceInline = false, t_skipAny = false;
   t_callSeqClear();
-  if (skipped) *skipped = g_r.skipped - sk0;
+  if (skipped) *skipped = g_r.flushedItems - sk0;
   uint64_t words = 0;
   for (size_t i = 0; i < tg.size(); ++i) {
     Save(imm, tg[i], 2);
@@ -2866,7 +2929,7 @@ void Diagnose(void* self, int shading, void* ctx, uint32_t flags, std::vector<VT
   uint64_t skFull = 0, skInl = 0;
   const uint64_t full = DiagRun(self, shading, ctx, flags, tg, ra, rc, 0, n, false, &skFull);
   const uint64_t inl = DiagRun(self, shading, ctx, flags, tg, ra, rc, 0, n, true, &skInl);
-  Log("  terrain rec verify diagnosis: %d item calls; replayed again: %llu words differ (%llu items skipped), with "
+  Log("  terrain rec verify diagnosis: %d item calls; replayed again: %llu words differ (%llu items from lists), with "
       "lists recorded inline only: %llu words (%llu items)",
       n, static_cast<unsigned long long>(full), static_cast<unsigned long long>(skFull),
       static_cast<unsigned long long>(inl), static_cast<unsigned long long>(skInl));
@@ -2901,7 +2964,7 @@ void Diagnose(void* self, int shading, void* ctx, uint32_t flags, std::vector<VT
       kinds += std::string(kinds.empty() ? "" : "/") +
                (p->call.kind == kDkIndirect || p->call.kind == kDkIndexedIndirect ? "indirect" : "direct");
   Log("  terrain rec verify diagnosis: first call whose replay differs: #%d of %d (%s %p item %p, draws %s); replayed "
-      "alone: %llu words (%llu items skipped); %d runs",
+      "alone: %llu words (%llu items from lists); %d runs",
       c, n, IsInst(mat) ? "Instancer2" : "mat", mat, item, kinds.empty() ? "?" : kinds.c_str(),
       static_cast<unsigned long long>(alone), static_cast<unsigned long long>(skAlone), runs + 1);
   // a fresh probe of that call, against the record that was replayed
@@ -3049,14 +3112,16 @@ bool VerifyCall(void* self, int shading, void* ctx, uint32_t flags) {
   FxSnap snapA, snapB;
   const bool haveA = Snap(calls, snapA);
   for (VTarget& t : tg) Save(imm, t, 1), Load(imm, t, 0);
-  const uint64_t sk0 = g_r.skipped;  // B (replay; its sequence makes the next plan)
+  // B (replay; its sequence makes the next plan). Items count only when executed from a list: a skipped item whose
+  // flush fails the check is drawn by DCS (review G-02: round h counted "32 items replayed" in a run drawn all stock)
+  const uint64_t sk0 = g_r.flushedItems;
   t_callSeqClear();
   t_ord = 0;
   tv = __rdtsc();
   g_terrOrig(self, shading, ctx, flags);
   Flush();
   g_v.tB += __rdtsc() - tv;
-  const uint64_t itemsB = g_r.skipped - sk0;
+  const uint64_t itemsB = g_r.flushedItems - sk0;
   g_v.replayedItems += itemsB;
   std::string stateFirst;
   uint64_t stateDiff = 0;
@@ -3133,6 +3198,7 @@ tcen::SlotHook g_hTerr, g_hMat, g_hInst, g_hApply, g_hDraw, g_hDrawInd;
 std::atomic<int> g_state{0};  // 0 off, 1 on, -1 refused (until Observe goes 0)
 uint64_t g_tWin = 0, g_fWin = 0;
 int g_block = 0;
+int BlockNow() { return g_block; }
 
 bool InitEnv(Env& e) {
   e.etg = reinterpret_cast<uint8_t*>(GetModuleHandleW(L"edterrainGraphics41.dll"));
@@ -3270,7 +3336,8 @@ void Report(double sec) {
     Log("terrain rec replay block=%d: refused items drawn stock in back-off/f %.1f (not in observe blocks), fx variable "
         "refusals: UAV %llu, numeric setter on another variable %llu, resource setter on a numeric variable %llu, other "
         "%llu; packets refused by a real GS %llu, HS %llu, DS %llu, CS %llu; segments queued/f %.1f (recorded %llu, failed %llu), executed/f %.1f, not ready %llu, "
-        "inline runs/f %.1f; skipped items/f %.1f, flushes/f %.1f (runs 1: %llu, 2-7: %llu, 8-31: %llu, 32+: %llu), "
+        "inline runs/f %.1f; skipped items/f %.1f (executed from lists %.1f/f), flushes/f %.1f (runs 1: %llu, 2-7: %llu, "
+        "8-31: %llu, 32+: %llu), "
         "drawn stock late %llu items in %llu flushes, list failures %llu, effect restore faults %llu, texture requests "
         "replayed %llu; probes: %s",
         g_block, g_cooled / f, static_cast<unsigned long long>(r.fxWhy[2]), static_cast<unsigned long long>(r.fxWhy[1]),
@@ -3279,7 +3346,7 @@ void Report(double sec) {
         static_cast<unsigned long long>(r.stageRefuse[1]), static_cast<unsigned long long>(r.stageRefuse[2]),
         static_cast<unsigned long long>(r.stageRefuse[3]), r.segQueued / f, static_cast<unsigned long long>(g_w.recorded.load()),
         static_cast<unsigned long long>(g_w.failed.load()), r.segExec / f, static_cast<unsigned long long>(r.notReady),
-        r.inlineRuns / f, r.skipped / f, r.flushes / f, static_cast<unsigned long long>(r.lenHist[0]),
+        r.inlineRuns / f, r.skipped / f, r.flushedItems / f, r.flushes / f, static_cast<unsigned long long>(r.lenHist[0]),
         static_cast<unsigned long long>(r.lenHist[1]), static_cast<unsigned long long>(r.lenHist[2]),
         static_cast<unsigned long long>(r.lenHist[3]), static_cast<unsigned long long>(r.lateStockItems),
         static_cast<unsigned long long>(r.lateStock), static_cast<unsigned long long>(r.recordFail),
@@ -3297,19 +3364,37 @@ void Report(double sec) {
           slots += b;
         }
     if (!slots.empty()) slots += ")";
+    std::string views;  // review G-03: the views that failed, most frequent first (at most 6)
+    {
+      std::vector<std::pair<std::tuple<int, int, UINT>, PvMiss>> v(g_pvMiss.begin(), g_pvMiss.end());
+      std::sort(v.begin(), v.end(), [](const auto& a, const auto& b) { return a.second.n > b.second.n; });
+      for (size_t k = 0; k < v.size() && k < 6; ++k) {
+        char b[160];
+        snprintf(b, sizeof b, "%s%s %s%u %llu (unbound now %llu, still the call's entry binding %llu)",
+                 views.empty() ? " (" : "; ", std::get<0>(v[k].first) ? "PS" : "VS",
+                 std::get<1>(v[k].first) ? "s" : "t", std::get<2>(v[k].first),
+                 static_cast<unsigned long long>(v[k].second.n), static_cast<unsigned long long>(v[k].second.nowNull),
+                 static_cast<unsigned long long>(v[k].second.nowIsEntry));
+        views += b;
+      }
+      if (v.size() > 6) views += "; ...";
+      if (!views.empty()) views += ")";
+    }
     const double us = 1000.0 / g_tscPerMs;
     Log("terrain rec cost block=%d: render-thread ms/f guard %.3f, skip %.3f, flush (lists, restore, DCS's late draws) "
         "%.3f [of skip + flush: ExecuteCommandList %.3f, restore %.3f], probe %.3f (%.1f probes/f, %.1f probes/f saved "
         "by a valid record); DCS's own item call drawn stock %.2f us (%.1f/f); shader plans built %llu; flushes drawn "
         "by DCS because of: targets %llu, viewports %llu, scissors %llu, dcs cb buffers %llu, pass cb bindings %llu%s, "
-        "pass srv/sampler bindings %llu, fault %llu; pass-bound CBs copied at flushes %.1f/f",
+        "pass srv/sampler bindings %llu%s, fault %llu; pass-bound CBs copied at flushes %.1f/f; fixed costs ms/f: entry "
+        "bindings %.3f, flush checks %.3f",
         g_block, g_tm.guard * k, g_tm.skip * k, g_tm.flush * k, g_tm.exec * k, g_tm.restore * k, g_tm.probe * k,
         g_tm.probes / f, g_tm.probesSaved / f, g_tm.stockN ? g_tm.stock * us / g_tm.stockN : 0.0, g_tm.stockN / f,
         static_cast<unsigned long long>(g_planBuilds), static_cast<unsigned long long>(g_r.preWhy[kPreTargets]),
         static_cast<unsigned long long>(g_r.preWhy[kPreViewport]), static_cast<unsigned long long>(g_r.preWhy[kPreScissor]),
         static_cast<unsigned long long>(g_r.preWhy[kPreDcsCb]), static_cast<unsigned long long>(g_r.preWhy[kPrePassCb]),
-        slots.c_str(), static_cast<unsigned long long>(g_r.preWhy[kPrePassView]),
-        static_cast<unsigned long long>(g_r.preWhy[kPreFault]), g_passCbFills / f);
+        slots.c_str(), static_cast<unsigned long long>(g_r.preWhy[kPrePassView]), views.c_str(),
+        static_cast<unsigned long long>(g_r.preWhy[kPreFault]), g_passCbFills / f, g_tm.entry * k,
+        g_tm.preflight * k);
   }
   {  // health (audit R2, R3, T3, T12): what the recorder holds and its worst frames
     std::vector<uint32_t> w = g_frameWorkUs;
@@ -3348,15 +3433,30 @@ void Report(double sec) {
       for (float x : v) *var += (x - *mean) * (x - *mean);
       *var = v.size() > 1 ? *var / (v.size() - 1) : 0;
     };
-    double m[2], md[2], vr[2], wm[2], wmd[2], wv[2];
-    for (int k = 0; k < 2; ++k) stats(g_terrUs[k], &m[k], &md[k], &vr[k]), stats(g_altWin[k], &wm[k], &wmd[k], &wv[k]);
+    double m[2], md[2], vr[2], wm[2], wmd[2], wv[2], pm[2], pmd[2], pv[2];
+    for (int k = 0; k < 2; ++k)
+      stats(g_terrUs[k], &m[k], &md[k], &vr[k]), stats(g_altWin[k], &wm[k], &wmd[k], &wv[k]),
+          stats(g_altPool[k], &pm[k], &pmd[k], &pv[k]);
     const size_t n0 = g_altWin[0].size(), n1 = g_altWin[1].size();
-    const double ci = (n0 > 1 && n1 > 1) ? 1.96 * sqrt(wv[0] / n0 + wv[1] / n1) : 0;
+    const size_t p0 = g_altPool[0].size(), p1 = g_altPool[1].size();
+    const double ci = (n0 > 1 && n1 > 1) ? TCrit(n0 + n1 - 2) * sqrt(wv[0] / n0 + wv[1] / n1) : 0;
+    const double pci = (p0 > 1 && p1 > 1) ? TCrit(p0 + p1 - 2) * sqrt(pv[0] / p0 + pv[1] / p1) : 0;
+    g_poolCallsOn += g_itemCallsOn, g_poolExec += g_r.flushedItems;
+    const bool latched = g_replayLatched.load();
+    // review G-06: a line only counts when the replay ran: the latch marker and the share of the item calls (in
+    // frames the replay could take) that were executed from lists, this window and over the block
     Log("terrain rec alternate block=%d: TerrHook per frame (render thread, us): replay on mean %.1f median %.1f (%zu "
         "frames), off mean %.1f median %.1f (%zu frames); on - off by 32-frame windows %.1f us +- %.1f (95 %%, %zu / %zu "
-        "windows)%s",
+        "windows)%s; items executed from lists %.1f/f, %.1f %% of the on frames' item calls%s; BLOCK so far (windows "
+        "while not latched): on - off %.1f us +- %.1f (95 %%, %zu / %zu windows, %llu left out latched), executed "
+        "%.1f %%%s",
         g_block, m[1], md[1], g_terrUs[1].size(), m[0], md[0], g_terrUs[0].size(), wm[1] - wm[0], ci, n1, n0,
-        (n0 < 2 || n1 < 2) ? " (too few windows: no verdict)" : "");
+        (n0 < 2 || n1 < 2) ? " (too few windows: no verdict)" : "", g_r.flushedItems / f,
+        g_itemCallsOn ? 100.0 * g_r.flushedItems / g_itemCallsOn : 0.0, latched ? " (REPLAY LATCHED OFF)" : "",
+        pm[1] - pm[0], pci, p1, p0, static_cast<unsigned long long>(g_altPoolLatched),
+        g_poolCallsOn ? 100.0 * g_poolExec / g_poolCallsOn : 0.0,
+        (p0 < 2 || p1 < 2) ? " (too few windows: no verdict)"
+        : (g_poolExec == 0 ? " (nothing executed from lists: no verdict)" : ""));
   }
   if (g_verify.load())
     Log("terrain rec verify block=%d: runs %llu (no targets %llu, unsupported targets %llu), items replayed in them %llu, "
@@ -3425,9 +3525,11 @@ void ResetWindow() {
   g_frameWorkUs.clear();
   g_expired = 0;
   g_terrUs[0].clear(), g_terrUs[1].clear(), g_altWin[0].clear(), g_altWin[1].clear();
+  g_itemCallsOn = 0;
   g_sent = SentCounters{};
   memset(g_passCbMiss, 0, sizeof(g_passCbMiss));
   g_passCbFills = 0;
+  g_pvMiss.clear();
   g_gapNotes.clear();
   g_tWin = GetTickCount64();
 }

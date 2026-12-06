@@ -384,6 +384,7 @@ ID3D11ShaderResourceView* g_passSrv = nullptr;  // the pass's PS t100 (DCS binds
 // item 0's Apply binds this at PS t5 and no other item's does: the others find it left over (no shader reads it);
 // the pass unbinds t5 before the call (round h, 2026-12-06: such leftovers failed every flush check)
 ID3D11ShaderResourceView* g_leftSrv = nullptr;
+int g_offAfter = -1;  // FakeTerr switches the recorder off after this many items (review G-05)
 int g_cur = 0;  // the item being drawn (FakeDraw takes its vertex buffer from the item's buffer object)
 // the effect: a timer at +0x140, numeric variables (os, col) in the FX CB, a texture variable
 uint8_t g_eff[0x150];
@@ -557,7 +558,11 @@ void __fastcall FakeTerr(void* self, int, void*, uint32_t) {
     g.ctx->RSSetViewports(1, &vp);
   }
   if (g_inCallTarget >= 0) g.ctx->OMSetRenderTargets(1, &g.rtv[g_inCallTarget], nullptr);
-  for (int i : g_orderIdx) MatHook(g_worlds[i].mat, g_worlds[i].item, g_ctxObj, self);
+  int n = 0;
+  for (int i : g_orderIdx) {
+    MatHook(g_worlds[i].mat, g_worlds[i].item, g_ctxObj, self);
+    if (n++ == g_offAfter) trec::g_on = false;  // the recorder switched off in the middle of the call (Quiesce)
+  }
 }
 
 std::vector<uint8_t> Frame(std::atomic<uint64_t>& frame, uint8_t* renderable, int target, bool replay) {
@@ -1159,9 +1164,19 @@ void ReplayBenchTests() {
       WaitWorkerIdle(5000);
       g_passSrv = sv[1];
       g_r = ReplayCounters{};
+      g_pvMiss.clear();
       const uint64_t d0 = g_draws;
       const std::vector<uint8_t> fs = Frame(frame, renderable, 0, true);
       const uint64_t miss = g_r.preWhy[kPrePassView], drawn = g_draws - d0;
+      // review G-02: the skipped items of a refused flush are not counted as executed; G-03: the slot is named
+      const bool counts = g_r.skipped > 0 && g_r.flushedItems == 0;
+      auto pv = g_pvMiss.find({1, 0, 100u});
+      const bool named = pv != g_pvMiss.end() && pv->second.n >= 1 && pv->second.nowIsEntry == 1 &&
+                         pv->second.nowNull == 0;
+      Check(counts && named,
+            "terrain rec replay: a refused flush counts no item as executed from a list (review G-02) and names the "
+            "view that failed: PS t100 (review G-03)");
+      g_pvMiss.clear();
       g_passSrv = nullptr;
       g.ctx->PSSetShaderResources(100, 1, &g_passSrv);
       for (int i = 0; i < 2; ++i) sv[i]->Release(), tx[i]->Release();
@@ -1193,7 +1208,7 @@ void ReplayBenchTests() {
           for (const auto& p : kv.second->pk) left += p->st.psStage.srv[5] && !p->itemSrv[1].test(5), pass5 += p->passSrv[1].test(5);
       g_r = ReplayCounters{};
       const std::vector<uint8_t> out = Frame(frame, renderable, 0, true);
-      const uint64_t sk = g_r.skipped, miss = g_r.preWhy[kPrePassView];
+      const uint64_t sk = g_r.flushedItems, miss = g_r.preWhy[kPrePassView];  // executed from lists
       g_leftSrv = nullptr;
       ID3D11ShaderResourceView* none = nullptr;
       g.ctx->PSSetShaderResources(5, 1, &none);
@@ -1202,6 +1217,53 @@ void ReplayBenchTests() {
       Check(left >= 1 && pass5 == 0 && sk == g_orderIdx.size() && miss == 0 && out == ref,
             "terrain rec replay: an SRV left bound by an earlier item's Apply is not the pass's: no flush check on it, "
             "the run replays, the image is DCS's (round h)");
+    }
+    // review G-08: what the entry snapshot costs (2 stages x 128 SRVs + 16 samplers read and released), 32 views bound
+    // per stage; printed, not judged (WARP's runtime layer is d3d11.dll's own, the same as on the GPU)
+    {
+      ID3D11Texture2D* tx = nullptr;
+      ID3D11ShaderResourceView* sv = nullptr;
+      D3D11_TEXTURE2D_DESC td{};
+      td.Width = td.Height = 4, td.MipLevels = td.ArraySize = 1, td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+      td.SampleDesc.Count = 1, td.Usage = D3D11_USAGE_DEFAULT, td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+      g.dev->CreateTexture2D(&td, nullptr, &tx), g.dev->CreateShaderResourceView(tx, nullptr, &sv);
+      ID3D11ShaderResourceView* many[32];
+      for (auto*& x : many) x = sv;
+      g.ctx->VSSetShaderResources(0, 32, many), g.ctx->PSSetShaderResources(0, 32, many);
+      const int reps = 2000;
+      LARGE_INTEGER q0, q1, qf;
+      QueryPerformanceFrequency(&qf);
+      QueryPerformanceCounter(&q0);
+      for (int i = 0; i < reps; ++i) TakeEntry(g.ctx);
+      QueryPerformanceCounter(&q1);
+      const double us = (q1.QuadPart - q0.QuadPart) * 1e6 / qf.QuadPart / reps;
+      ID3D11ShaderResourceView* none[32] = {};
+      g.ctx->VSSetShaderResources(0, 32, none), g.ctx->PSSetShaderResources(0, 32, none);
+      sv->Release(), tx->Release();
+      t_entry.ok = false;
+      printf("     entry snapshot: %.2f us per terrain call (32 views bound per stage); x 17 calls = %.3f ms/f\n", us,
+             us * 17 / 1000.0);
+    }
+    // review G-05: the recorder switched off in the middle of a call (Quiesce at a log line or a block change): the
+    // open run is drawn before the next item, not at the end of the call after DCS's later items
+    {
+      g_items.clear(), g_refused.clear(), g_planCur.clear(), g_planNext.clear();
+      const std::vector<uint8_t> ref = Frame(frame, renderable, 0, false);
+      Frame(frame, renderable, 0, true);  // probe
+      Frame(frame, renderable, 0, true);  // plan
+      WaitWorkerIdle(5000);
+      g_r = ReplayCounters{};
+      g_offAfter = 3;
+      const std::vector<uint8_t> out = Frame(frame, renderable, 0, true);
+      g_offAfter = -1;
+      trec::g_on = true;
+      const uint64_t execd = g_r.flushedItems, late = g_r.lateStockItems;
+      g_items.clear(), g_refused.clear(), g_planCur.clear(), g_planNext.clear();
+      Check(out == ref && execd == 4 && late == 0,
+            "terrain rec replay: switched off in the middle of a call, the open run is drawn from its list before "
+            "DCS's next item; the image is DCS's (review G-05)");
+      if (out != ref || execd != 4) printf("     executed %llu, late %llu\n", static_cast<unsigned long long>(execd),
+                                           static_cast<unsigned long long>(late));
     }
     // the sentinel compares what the item's code decides: slots its Apply bound in either record and the vertex
     // streams its shader uses; leftovers of earlier items (round h, F-16: a null PS cb0 at the first frame, vb slots
@@ -1353,14 +1415,25 @@ void ReplayBenchTests() {
             "terrain rec replay: an unchanged segment is reused frame after frame (not recorded again), = stock (T12)");
       g_alternate = true;
       g_terrUs[0].clear(), g_terrUs[1].clear(), g_altWin[0].clear(), g_altWin[1].clear();
+      g_altPool[0].clear(), g_altPool[1].clear(), g_altPoolBlock = -1, g_altPoolLatched = 0, g_itemCallsOn = 0;
       g_r = ReplayCounters{};
       bool eq2 = true;
       for (int i = 0; i < 160; ++i) eq2 = eq2 && Frame(frame, renderable, 0, true) == refW, WaitWorkerIdle(5000);
+      const size_t pool1 = g_altPool[1].size(), pool0 = g_altPool[0].size();
+      const uint64_t callsOn = g_itemCallsOn, execd = g_r.flushedItems;
+      // review G-06: windows while the replay is latched off are left out of the block's pool
+      g_replayLatched = true;
+      for (int i = 0; i < 96; ++i) Frame(frame, renderable, 0, true);
+      const bool latchedOut = g_altPool[1].size() == pool1 && g_altPool[0].size() == pool0 && g_altPoolLatched >= 2;
+      g_replayLatched = false;
       g_alternate = false;
       Check(eq2 && g_terrUs[0].size() >= 60 && g_terrUs[1].size() >= 60 && g_altWin[0].size() >= 2 &&
                 g_altWin[1].size() >= 2 && g_r.skipped > 0,
             "terrain rec alternate: replay on / off every 32 frames, TerrHook times kept per state and window, frames "
             "= stock (T11)");
+      Check(pool1 >= 2 && pool0 >= 2 && callsOn > 0 && execd > 0 && execd <= callsOn && latchedOut,
+            "terrain rec alternate: windows pooled over the block with the share of item calls executed from lists; "
+            "windows while replay is latched off are left out (review G-06)");
     }
     // live: the deferred contexts are made off the frame (Tick); a replay frame before that makes none on the render
     // thread and draws stock
