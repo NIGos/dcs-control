@@ -40,10 +40,30 @@
 // Included from rt_measure.h (uses sfast, asubg, chainfast, eoracle, Log).
 #pragma once
 #include "empty_oracle.h"
+#if defined(DCSQV_HAVE_COMMIT_STAMP)
+#include "dcsqv_commit.h"
+#else
+#define DCSQV_COMMIT "unstamped"
+#endif
 
 namespace eolive {
 
 using Ctx = ID3D11DeviceContext;
+// A state shared by the render thread and the worker (levers audit E14): atomic, still copyable for the resets.
+struct AInt {
+  std::atomic<int> v{0};
+  AInt() = default;
+  AInt(const AInt& o) : v(o.v.load()) {}
+  AInt& operator=(const AInt& o) {
+    v.store(o.v.load(), std::memory_order_release);
+    return *this;
+  }
+  AInt& operator=(int x) {
+    v.store(x, std::memory_order_release);
+    return *this;
+  }
+  operator int() const { return v.load(std::memory_order_acquire); }
+};
 std::atomic<bool> g_on{false};
 std::atomic<int> g_every{30};
 inline bool On() { return g_on.load(std::memory_order_relaxed); }
@@ -136,7 +156,7 @@ struct Mir {  // CPU copy of one static DCS buffer (t3 objects, t4 LODs, t8 bloc
 using MirP = std::shared_ptr<Mir>;
 std::vector<MirP> g_mirs;  // render thread
 constexpr size_t kMirMax = 16;
-constexpr uint32_t kMirRefresh = 64;
+constexpr uint32_t kMirRefresh = 8;  // levers audit E2: re-read every 8th use (the comparison counts as a recheck)
 
 struct BlockCache {  // t7 blocks fetched on demand, keyed by the t7 buffer
   ID3D11Buffer* buf = nullptr;  // AddRef'd while current (render thread)
@@ -158,7 +178,7 @@ std::mutex g_reqMu;
 std::vector<Req> g_req;  // worker -> render thread
 
 struct Fetch {
-  int state = 0;  // 0 free, 1 copied, 2 mapped (worker owns), 3 done (unmap)
+  AInt state;  // 0 free, 1 copied, 2 mapped (worker owns), 3 done (unmap)
   Copy st;
   BcP bc;
   std::vector<Req> reqs;
@@ -189,15 +209,16 @@ struct DrawRec {
 };
 struct Cap {
   size_t n = 0;   // producers in use (prods keeps its staging copies between captures)
-  int state = 0;  // 0 free, 1 capturing, 2 waiting for the read-back, 3 mapped (worker owns), 4 done (unmap)
+  AInt state;  // 0 free, 1 capturing, 2 waiting for the read-back, 3 mapped (worker owns), 4 done (unmap)
   int waits = 0;
   std::vector<Prod> prods;
   Copy sumsFinal, mainBuf, args;
   std::vector<DrawRec> draws;
   UINT argsCap = 0;
   int chainIx = -1;
+  bool foreign = false;  // another kernel wrote the chain's mainBuffer before its first draw (levers audit E4)
 };
-constexpr int kRing = 1;
+constexpr int kRing = 3;  // levers audit E7: one slot lost 64 % of the captures
 Cap g_cap[kRing];
 int g_cur = -1;
 uint64_t g_frame = ~0ull;
@@ -209,7 +230,9 @@ std::unordered_map<ID3D11ComputeShader*, uint8_t> g_kind;
 std::atomic<UINT> g_mainCopyBytes{16u << 20};  // mainBuffer bytes copied per capture (the worker raises it)
 std::atomic<uint64_t> c_caps{0}, c_lost{0}, c_argsOverflow{0}, c_budget{0}, c_binds{0}, c_seen{0};
 std::atomic<uint64_t> c_stale{0}, c_chains{0}, c_starts{0}, c_noDraws{0}, c_fetchRuns{0}, c_fetchBlocks{0};
-std::atomic<uint64_t> c_seenAux{0}, c_seenAsub{0}, c_dups{0};  // seen by kind (Parse with blocks = c_chains); repeats
+std::atomic<uint64_t> c_seenAux{0}, c_seenAsub{0}, c_dups{0};
+std::atomic<uint64_t> c_argsOob{0}, c_missionResets{0}, c_otherInChain{0}, c_foreign{0};
+std::atomic<bool> g_missionReq{false};  // a mission event: the render thread lets go of DCS's objects (levers audit E11)  // seen by kind (Parse with blocks = c_chains); repeats
 // the previous observed dispatch: one D3D dispatch can reach the observer twice (chain_fast.h's identification probe hook
 // on top of ShaderFast's, each calling it); the second call has the same object and groups and no bind or setter between
 struct LastDisp {
@@ -495,10 +518,30 @@ void ObsDispatch(Ctx* c, ID3D11ComputeShader* hinted, UINT x, UINT y, UINT z) {
   if (it == g_kind.end()) {
     fam = Classify(c, x, y, z);
     g_kind.emplace(cs, fam);
+    cs->AddRef();  // levers audit E5: the key's object stays alive (no address reuse) until a mission event / reset
     if (te) te->fresh = true;
   } else fam = it->second;
   if (te) te->fam = fam;
-  if (fam != kParseFamily && fam != kAsub) return;
+  if (fam != kParseFamily && fam != kAsub) {
+    // levers audit E4: inside the captured chain (before its first draw) any other kernel the hook sees that binds the
+    // chain's mainBuffer as a UAV writes into it: the chain is not of the known shape and proves nothing
+    if (g_cur >= 0 && g_cap[g_cur].state == 1 && g_cap[g_cur].draws.empty() && g_mainUav) {
+      c_otherInChain.fetch_add(1, std::memory_order_relaxed);
+      ID3D11UnorderedAccessView* uu[8] = {};
+      c->CSGetUnorderedAccessViews(0, 8, uu);
+      ID3D11Buffer* mb = BufOf(g_mainUav);
+      bool hit = false;
+      for (auto* v : uu)
+        if (v) {
+          ID3D11Buffer* b = BufOf(v);
+          hit = hit || (b && b == mb);
+          Rel(b), Rel(v);
+        }
+      Rel(mb);
+      if (hit) g_cap[g_cur].foreign = true, c_foreign.fetch_add(1, std::memory_order_relaxed);
+    }
+    return;
+  }
   c_seen.fetch_add(1, std::memory_order_relaxed);
   ID3D11ShaderResourceView* sr[10] = {};
   ID3D11UnorderedAccessView* u[2] = {};
@@ -528,6 +571,7 @@ void ObsDispatch(Ctx* c, ID3D11ComputeShader* hinted, UINT x, UINT y, UINT z) {
         e.draws.clear();
         e.mainBuf.p = e.sumsFinal.p = e.args.p = nullptr;
         e.chainIx = ix;
+        e.foreign = false;
       }
     }
   }
@@ -673,6 +717,12 @@ void OnDraw(Ctx* c, ID3D11Device* d, ID3D11Buffer* args, UINT off, int pass, uin
     c_argsOverflow.fetch_add(1, std::memory_order_relaxed);
     return;
   }
+  if (static_cast<uint64_t>(off) + 32 > Bytes(args)) {  // levers audit E15: D3D drops such a box (stale staging)
+    c_argsOob.fetch_add(1, std::memory_order_relaxed);
+    Discard(e);
+    g_cur = -1;
+    return;
+  }
   const D3D11_BOX box{off, 0, 0, off + 32, 1, 1};
   c->CopySubresourceRegion(e.args.st, 0, static_cast<UINT>(e.draws.size() * 32), 0, 0, args, 0, &box);
   e.draws.push_back(DrawRec{static_cast<uint8_t>(pass), gap});
@@ -763,7 +813,25 @@ void IssueFetch(Ctx* c, ID3D11Device* d) {
 }
 
 // Every top-level pass begin (vb_spread.h FrameStep, render thread).
+// A mission event (render thread, next FrameStep): every reference on DCS's objects goes (instance buffer, mirrored
+// tables, classified shader objects); the capture in progress is dropped. Jobs already with the worker keep their bytes.
+void MissionReset() {
+  c_missionResets.fetch_add(1, std::memory_order_relaxed);
+  if (g_cur >= 0 && g_cap[g_cur].state == 1) Discard(g_cap[g_cur]);
+  g_cur = -1;
+  Rel(g_mainUav), g_mainUav = nullptr;
+  Rel(g_sumsBuf), g_sumsBuf = nullptr;
+  if (g_bc) Rel(g_bc->buf), g_bc->buf = nullptr, g_bc = nullptr;
+  for (auto& m : g_mirs) Rel(m->buf), m->buf = nullptr;  // a copy in flight is in our staging already
+  g_mirs.clear();
+  for (auto& kv : g_kind) Rel(kv.first);
+  g_kind.clear();
+  g_last = LastDisp{};
+}
+inline void NoteMissionEvent() { g_missionReq.store(true, std::memory_order_release); }
+
 void FrameStep(Ctx* c, uint64_t frame) {
+  if (g_missionReq.exchange(false, std::memory_order_acq_rel)) MissionReset();
   asubg::WithdrawTp();  // the toggle points never stay in across a top-level pass begin (graphics passes arm their own)
   if (frame != g_frame && On()) trace::OnFrame();
   if (trace::Rec())
@@ -779,8 +847,8 @@ void FrameStep(Ctx* c, uint64_t frame) {
         g_target = static_cast<int>(g_samples++ % static_cast<uint64_t>((std::max)(1, g_chainsLast)));
     }
     EndCapture();  // a frame boundary ends the capture
-    // an instance buffer no capture has used for 2000 frames is not held (its VRAM is DCS's to free)
-    if (g_bc && g_frame - g_bcFrame > 2000) Rel(g_bc->buf), g_bc->buf = nullptr, g_bc = nullptr;
+    // an instance buffer no capture has used for 600 frames is not held (its VRAM is DCS's to free)
+    if (g_bc && g_frame - g_bcFrame > 600) Rel(g_bc->buf), g_bc->buf = nullptr, g_bc = nullptr;
   }
   for (int i = 0; i < kRing; ++i) {
     Cap& e = g_cap[i];
@@ -834,6 +902,7 @@ void FrameStep(Ctx* c, uint64_t frame) {
 // ---------------------------------------------------------------------------
 struct PassAgg {
   uint64_t jobs = 0, draws = 0, empty = 0, proven = 0, falseEmpty = 0, tproven = 0, tfalse = 0;
+  uint64_t opp = 0;  // levers audit C2 / E1: non-empty draws of evaluated chains (each one a chance for a false empty)
   double provenGapUs = 0, emptyGapUs = 0, tprovenGapUs = 0;
   int ortho = -1;
   float orthoDist = 0, factor = 0;
@@ -842,7 +911,8 @@ struct Agg {
   uint64_t jobs = 0, incomplete = 0, truncated = 0, noInput = 0, timeouts = 0, dropped = 0;
   uint64_t parses = 0, simple = 0, packed = 0, unidentified = 0, aux = 0, asub = 0, noSub = 0;
   uint64_t countOk = 0, countBad = 0, feAux = 0, feChild = 0, feOther = 0, tfeAux = 0, tfeChild = 0, tfeOther = 0, badBucket = 0;
-  uint64_t mirrorChanged = 0, blocksChanged = 0;
+  uint64_t mirrorChanged = 0, blocksChanged = 0, mirrorRechecked = 0, blocksRechecked = 0, blocksStale = 0;
+  uint64_t foreignJobs = 0;
   // aux producers (their kernel is not in any readable archive): a chain with one proves nothing (exact exclusion).
   // auxRaw = what the instance proof alone would have said there; auxPred = with the aux list run through the Parse
   // rule when its output identifies it; auxDiag = the aux layout diagnosis.
@@ -880,6 +950,8 @@ struct Job {
   std::vector<uint32_t> args;  // 8 words per draw
   std::vector<DrawRec> draws;
   int ticks = 0;
+  bool rechecked = false;  // its rotating block re-reads asked for
+  bool foreign = false;    // Cap::foreign
 };
 std::vector<Job> g_pend;  // worker only
 constexpr size_t kPendMax = 6;
@@ -890,7 +962,10 @@ void FillMirror(MirP& m, Copy& k, Agg& a) {
   if (!m || !k.used) return;
   if (k.p) {
     std::vector<uint8_t> b(k.p, k.p + k.bytes);
-    if (m->ready.load() && b != m->bytes) ++a.mirrorChanged;
+    if (m->ready.load()) {  // a real re-read: an opportunity to see a change
+      ++a.mirrorRechecked;
+      if (b != m->bytes) ++a.mirrorChanged;
+    }
     m->bytes.swap(b);
     m->ready = true;
   }
@@ -934,6 +1009,7 @@ bool MakeJob(Cap& e, Job& j, Agg& a) {
     return false;
   }
   j.end = end;
+  j.foreign = e.foreign;
   const auto* mw = reinterpret_cast<const uint32_t*>(e.mainBuf.p);
   j.main.assign(mw, mw + static_cast<size_t>(end) * 16);
   j.draws = e.draws;
@@ -970,19 +1046,28 @@ bool AuxListIsBlocks(const JProd& q, const JProd& par) {
 }
 
 // Ready to evaluate: tables mirrored and every listed block cached (asks for the missing ones once).
-bool Ready(Job& j, bool& missingTable) {
+// Block b is cached with the slice its current t8 count needs (levers audit E2 / E3).
+inline bool Cached(const BcP& bc, uint32_t b, uint32_t count) {
+  auto it = bc->blocks.find(b);
+  return it != bc->blocks.end() && it->second.size() >= static_cast<size_t>((std::min)(count, 128u)) * 8;
+}
+constexpr uint32_t kRecheck = 16;  // cached listed blocks fetched again per job and compared (blocksRechecked)
+uint32_t g_recheckPos = 0;          // worker
+
+bool Ready(Job& j, bool& missingTable, Agg& a) {
   missingTable = false;
   bool ok = true;
   const JProd* par = !j.prods.empty() && j.prods[0].kind == kParseBlocks ? &j.prods[0] : nullptr;
   for (JProd& q : j.prods) {
     if (q.kind == kAsub && q.mSub && !q.mSub->ready.load()) ok = false, missingTable = true;
+    (void)a;
     // aux diagnosis: when its t9 lists blocks of the chain's instance buffer, those blocks are fetched too
     if (q.kind == kParseAux && par && q.sameT7 && par->m8 && par->bc && par->m8->ready.load() && AuxListIsBlocks(q, *par)) {
       const auto* blocks = reinterpret_cast<const eoracle::Block*>(par->m8->bytes.data());
       std::vector<Req> want;
       for (uint32_t g = 0; g < q.x && g < q.t9.size(); ++g) {
         const uint32_t b = q.t9[g];
-        if (!blocks[b].count || par->bc->blocks.count(b)) continue;
+        if (!blocks[b].count || Cached(par->bc, b, blocks[b].count)) continue;
         ok = false;
         if (par->bc->asked.insert(b).second) want.push_back(Req{par->bc, b, blocks[b].count});
       }
@@ -1000,11 +1085,20 @@ bool Ready(Job& j, bool& missingTable) {
     const auto* blocks = reinterpret_cast<const eoracle::Block*>(q.m8->bytes.data());
     const size_t n8 = q.m8->bytes.size() / 20;
     std::vector<Req> want;
+    bool all = true;
     for (uint32_t g = 0; g < q.x && g < q.t9.size(); ++g) {
       const uint32_t b = q.t9[g];
-      if (b >= n8 || !blocks[b].count || q.bc->blocks.count(b)) continue;
-      ok = false;
+      if (b >= n8 || !blocks[b].count || Cached(q.bc, b, blocks[b].count)) continue;
+      ok = false, all = false;
+      if (q.bc->blocks.count(b)) ++a.blocksStale;  // cached with a smaller count than t8's now: fetched again
       if (q.bc->asked.insert(b).second) want.push_back(Req{q.bc, b, blocks[b].count});
+    }
+    if (all && !j.rechecked && q.x) {  // every listed block cached: a few of them read again and compared
+      j.rechecked = true;
+      for (uint32_t k = 0; k < kRecheck && k < q.x; ++k) {
+        const uint32_t b = q.t9[(g_recheckPos++) % (std::min)(q.x, static_cast<uint32_t>(q.t9.size()))];
+        if (b < n8 && blocks[b].count && q.bc->asked.insert(b).second) want.push_back(Req{q.bc, b, blocks[b].count});
+      }
     }
     if (!want.empty()) {
       std::lock_guard<std::mutex> lock(g_reqMu);
@@ -1031,7 +1125,8 @@ void TakeFetch(Agg& a) {
         if (o + avail <= g_fetch.st.cap) memcpy(w.data(), g_fetch.st.p + o, static_cast<size_t>(avail));
       }
       auto it = bc->blocks.find(r.block);
-      if (it != bc->blocks.end()) {
+      if (it != bc->blocks.end()) {  // a re-read of a cached block (levers audit E2): compared
+        ++a.blocksRechecked;
         if (it->second != w) ++a.blocksChanged;
         bc->words -= it->second.size();
       }
@@ -1157,9 +1252,12 @@ void Evaluate(const Job& j, double tscHz, Agg& a) {
     if (parV < 0) parV = v;
     eoracle::EvalDispatchS(static_cast<eoracle::Variant>(v), tabs, cam, q.t9.data(), q.t9.size(), q.x,
                            reinterpret_cast<const eoracle::Block*>(q.m8->bytes.data()), q.m8->bytes.size() / 20,
-                           [&](uint32_t b, uint32_t) -> const uint32_t* {
+                           [&](uint32_t b, uint32_t count) -> const uint32_t* {
+                             // levers audit E3: a cached slice shorter than the current count (the block grew after
+                             // its fetch) is no slice: the proof then says "everything possible"
                              auto it = q.bc->blocks.find(b);
-                             return it == q.bc->blocks.end() ? nullptr : it->second.data();
+                             const size_t need = static_cast<size_t>((std::min)(count, 128u)) * 8;
+                             return it == q.bc->blocks.end() || it->second.size() < need ? nullptr : it->second.data();
                            },
                            res);
   }
@@ -1168,7 +1266,8 @@ void Evaluate(const Job& j, double tscHz, Agg& a) {
   // known: a chain with one proves nothing (exact). Diagnosis: is its t9 a list of the Parse's blocks, and do its records
   // come from those blocks' instances under one layout (by output, as for the Parse)? Then auxPred: the instance proof
   // with the aux list run through the Parse rule too (a measurement only, never the proof used).
-  const bool hasAux = !auxIx.empty();
+  const bool hasAux = !auxIx.empty() || j.foreign;  // a foreign writer: excluded like an aux producer
+  if (j.foreign) ++a.foreignJobs;
   eoracle::Result resP = res;
   bool predOk = hasAux && tabs.obj && !res.all;
   const JProd* par = !j.prods.empty() && j.prods[0].kind == kParseBlocks ? &j.prods[0] : nullptr;
@@ -1192,9 +1291,10 @@ void Evaluate(const Job& j, double tscHz, Agg& a) {
     }
     eoracle::EvalDispatchS(static_cast<eoracle::Variant>(av), tabs, ac, q.t9.data(), q.t9.size(), q.x,
                            reinterpret_cast<const eoracle::Block*>(par->m8->bytes.data()), par->m8->bytes.size() / 20,
-                           [&](uint32_t b, uint32_t) -> const uint32_t* {
+                           [&](uint32_t b, uint32_t count) -> const uint32_t* {
                              auto it = par->bc->blocks.find(b);
-                             return it == par->bc->blocks.end() ? nullptr : it->second.data();
+                             const size_t need = static_cast<size_t>((std::min)(count, 128u)) * 8;
+                             return it == par->bc->blocks.end() || it->second.size() < need ? nullptr : it->second.data();
                            },
                            resP);
   }
@@ -1231,6 +1331,7 @@ void Evaluate(const Job& j, double tscHz, Agg& a) {
       if (predOk && !resP.Possible(bucket)) empty ? ++a.auxPredProven : ++a.auxPredFalse;
       continue;
     }
+    if (!empty && !res.all) ++pa.opp;  // a non-empty draw the proof had to get right
     if (!res.Possible(bucket)) {
       if (empty) ++pa.proven, pa.provenGapUs += gapUs;
       else ++pa.falseEmpty, inAux ? ++a.feAux : (inChild ? ++a.feChild : ++a.feOther);
@@ -1256,6 +1357,8 @@ inline void AddAgg(Agg& g, const Agg& a) {
   g.feAux += a.feAux, g.feChild += a.feChild, g.feOther += a.feOther;
   g.tfeAux += a.tfeAux, g.tfeChild += a.tfeChild, g.tfeOther += a.tfeOther;
   g.mirrorChanged += a.mirrorChanged, g.blocksChanged += a.blocksChanged, g.evalMs += a.evalMs;
+  g.mirrorRechecked += a.mirrorRechecked, g.blocksRechecked += a.blocksRechecked, g.blocksStale += a.blocksStale;
+  g.foreignJobs += a.foreignJobs;
   g.auxJobs += a.auxJobs, g.auxExcluded += a.auxExcluded, g.auxRawProven += a.auxRawProven;
   g.auxRawFalse += a.auxRawFalse, g.auxPredJobs += a.auxPredJobs, g.auxPredProven += a.auxPredProven;
   g.auxPredFalse += a.auxPredFalse, g.auxSameT7 += a.auxSameT7, g.auxListBlocks += a.auxListBlocks;
@@ -1264,7 +1367,7 @@ inline void AddAgg(Agg& g, const Agg& a) {
     PassAgg& d = g.p[i];
     const PassAgg& s = a.p[i];
     d.jobs += s.jobs, d.draws += s.draws, d.empty += s.empty, d.proven += s.proven, d.falseEmpty += s.falseEmpty;
-    d.tproven += s.tproven, d.tfalse += s.tfalse;
+    d.tproven += s.tproven, d.tfalse += s.tfalse, d.opp += s.opp;
     d.provenGapUs += s.provenGapUs, d.emptyGapUs += s.emptyGapUs, d.tprovenGapUs += s.tprovenGapUs;
     if (s.ortho >= 0) d.ortho = s.ortho, d.orthoDist = s.orthoDist, d.factor = s.factor;
   }
@@ -1291,7 +1394,7 @@ void WorkerRun(double tscHz) {
   for (size_t i = 0; i < g_pend.size();) {
     Job& j = g_pend[i];
     bool missingTable = false;
-    const bool ready = Ready(j, missingTable);
+    const bool ready = Ready(j, missingTable, a);
     if (!ready && ++j.ticks <= kPendTicks) {
       ++i;
       continue;
@@ -1321,8 +1424,9 @@ std::string SelfCheck(const Agg& t, const char* const* passName) {
   if (t.jobs == 0) add("no-chain-evaluated");
   if (t.jobs && t.simple + t.packed == 0) add("no-layout-identified");
   if (t.jobs && t.noSub >= t.jobs) add("no-subobject-table");
-  if (t.noInput + t.timeouts > t.jobs) add("inputs-missing");
-  if (t.countBad > t.countOk / 100) add("count-check");
+  // levers audit E6: no tolerance on the count check; inputs missing for more than 5 % of the chains fails the run
+  if ((t.noInput + t.timeouts) * 20 > t.jobs) add("inputs-missing");
+  if (t.countBad > 0) add("count-check");
   const uint64_t ch = c_totChains.load(), as = c_totAsub.load();
   if (as >= 50 && (ch * 10 < as * 9 || ch * 10 > as * 11)) add("parse-coverage");  // chains opened outside 90-110 %
   for (int i = 0; i <= 4; ++i)
@@ -1338,7 +1442,7 @@ std::string Line(double sec, int block, const char* const* passName) {
     t = g_total;
     g_agg = Agg{};
   }
-  char b[2048];
+  char b[3072];
   std::string s;
   snprintf(b, sizeof(b),
            "empty oracle %.1f s block=%d every=%d: captures=%llu incomplete=%llu truncated=%llu noInput=%llu timeouts=%llu "
@@ -1348,7 +1452,9 @@ std::string Line(double sec, int block, const char* const* passName) {
            "staging_mb=%.0f main_mb=%.0f budgetSkips=%llu fetch runs=%llu blocks=%llu pending=%zu eval_ms=%.1f "
            "producerBinds=%llu seen=%llu (aux %llu asub %llu) dups=%llu stale=%llu chains=%llu starts=%llu noDraws=%llu "
            "auxJobs=%llu auxExcluded=%llu auxRaw proven=%llu falseEmpty=%llu auxPred jobs=%llu proven=%llu "
-           "falseEmpty=%llu auxDiag sameT7=%llu listBlocks=%llu ident simple=%llu packed=%llu none=%llu",
+           "falseEmpty=%llu auxDiag sameT7=%llu listBlocks=%llu ident simple=%llu packed=%llu none=%llu "
+           "rechecks mirror=%llu changed=%llu blocks=%llu changed=%llu stale=%llu foreign jobs=%llu writers=%llu "
+           "seenOther=%llu argsOob=%llu missionResets=%llu build=%s",
            sec, block, g_every.load(), (unsigned long long)a.jobs, (unsigned long long)a.incomplete,
            (unsigned long long)a.truncated, (unsigned long long)a.noInput, (unsigned long long)a.timeouts,
            (unsigned long long)a.dropped, (unsigned long long)c_lost.exchange(0),
@@ -1369,17 +1475,22 @@ std::string Line(double sec, int block, const char* const* passName) {
            (unsigned long long)a.auxJobs, (unsigned long long)a.auxExcluded, (unsigned long long)a.auxRawProven,
            (unsigned long long)a.auxRawFalse, (unsigned long long)a.auxPredJobs, (unsigned long long)a.auxPredProven,
            (unsigned long long)a.auxPredFalse, (unsigned long long)a.auxSameT7, (unsigned long long)a.auxListBlocks,
-           (unsigned long long)a.auxIdent[0], (unsigned long long)a.auxIdent[1], (unsigned long long)a.auxIdentNone);
+           (unsigned long long)a.auxIdent[0], (unsigned long long)a.auxIdent[1], (unsigned long long)a.auxIdentNone,
+           (unsigned long long)a.mirrorRechecked, (unsigned long long)a.mirrorChanged,
+           (unsigned long long)a.blocksRechecked, (unsigned long long)a.blocksChanged, (unsigned long long)a.blocksStale,
+           (unsigned long long)a.foreignJobs, (unsigned long long)c_foreign.exchange(0),
+           (unsigned long long)c_otherInChain.exchange(0), (unsigned long long)c_argsOob.exchange(0),
+           (unsigned long long)c_missionResets.exchange(0), DCSQV_COMMIT);
   s = b;
   for (int i = 0; i < kPassN; ++i) {
     const PassAgg& p = a.p[i];
     snprintf(b, sizeof(b),
              " | %s jobs=%llu draws=%llu empty=%llu proven=%llu (%.1f %%) falseEmpty=%llu tables=%llu (%.1f %%) "
-             "tablesFalse=%llu gap_us empty=%.1f proven=%.1f tables=%.1f cam ortho=%d dist=%g factor=%g",
+             "tablesFalse=%llu gap_us empty=%.1f proven=%.1f tables=%.1f cam ortho=%d dist=%g factor=%g opp=%llu",
              passName[i], (unsigned long long)p.jobs, (unsigned long long)p.draws, (unsigned long long)p.empty,
              (unsigned long long)p.proven, p.empty ? 100.0 * p.proven / p.empty : 0.0, (unsigned long long)p.falseEmpty,
              (unsigned long long)p.tproven, p.empty ? 100.0 * p.tproven / p.empty : 0.0, (unsigned long long)p.tfalse,
-             p.emptyGapUs, p.provenGapUs, p.tprovenGapUs, p.ortho, p.orthoDist, p.factor);
+             p.emptyGapUs, p.provenGapUs, p.tprovenGapUs, p.ortho, p.orthoDist, p.factor, (unsigned long long)p.opp);
     s += b;
   }
   snprintf(b, sizeof(b), " | total jobs=%llu identified=%llu withSub=%llu parseCoverage=%llu/%llu ",
@@ -1397,7 +1508,8 @@ void ReleaseAll() {
   for (Cap& e : g_cap) {
     if (e.state == 3) continue;  // the worker holds it (shutdown only: left to the process exit)
     for (Prod& p : e.prods)
-      for (Copy* k : {&p.sums, &p.t9, &p.cb0, &p.cb10, &p.cb11, &p.c3, &p.c4, &p.c8, &p.cSub}) Rel(k->st), k->st = nullptr;
+      for (Copy* k : {&p.sums, &p.t9, &p.t8a, &p.cb0, &p.cb10, &p.cb11, &p.c3, &p.c4, &p.c8, &p.cSub})
+        Rel(k->st), k->st = nullptr;
     for (Copy* k : {&e.mainBuf, &e.sumsFinal, &e.args}) Rel(k->st), k->st = nullptr;
     e = Cap{};
   }
@@ -1416,8 +1528,10 @@ void ReleaseAll() {
   g_frame = ~0ull;
   g_chainInFrame = 0;
   g_target = -1;
+  for (auto& kv : g_kind) Rel(kv.first);
   g_kind.clear();
   g_last = LastDisp{};
+  g_missionReq = false;
   c_totChains = 0;
   c_totAsub = 0;
   g_staging = 0;

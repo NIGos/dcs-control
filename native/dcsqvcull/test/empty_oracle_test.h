@@ -768,6 +768,19 @@ void LiveTests(Dev& D, ID3D11ComputeShader* cs) {
         "empty oracle live: the instances come from a fetch of the listed blocks only (never the whole t7)");
   Check(soakBad == 0 && stagingAfterFirst > 0 && eolive::g_staging == stagingAfterFirst,
         "empty oracle live: repeated captures reuse their staging (no growth) and every one is complete and equal");
+  {
+    uint64_t rb = 0, rc = 0, mr = 0, mc = 0;
+    {
+      std::lock_guard<std::mutex> lock(eolive::g_aggMu);
+      rb = eolive::g_total.blocksRechecked, rc = eolive::g_total.blocksChanged;
+      mr = eolive::g_total.mirrorRechecked, mc = eolive::g_total.mirrorChanged;
+    }
+    printf("  empty oracle live: re-reads over the soak: blocks %llu (changed %llu), mirrors %llu (changed %llu)\n",
+           (unsigned long long)rb, (unsigned long long)rc, (unsigned long long)mr, (unsigned long long)mc);
+    Check(iters < 10 || (rb > 0 && rc == 0 && mr > 0 && mc == 0),
+          "empty oracle live: cached blocks and mirrored tables are really read again and compared (levers audit E2): "
+          "re-reads > 0, no change on unchanged data");
+  }
   // the same chain without aux producers: the proof counts. The draw arguments are the aux run's, so the aux bucket
   // keeps its count of 2 with no record behind it: proven impossible, a false empty "other" (as it must be). The child
   // bucket stays the one false empty attributed to the children.
@@ -793,7 +806,28 @@ void LiveTests(Dev& D, ID3D11ComputeShader* cs) {
     Check(done && a.jobs == 1 && a.auxJobs == 0 && a.aux == 0 && p.proven == wantProven && p.falseEmpty == 2 &&
               a.feChild == 1 && a.feAux == 0 && a.feOther == 1,
           "empty oracle live: a chain without aux producers is proven as before (aux exclusion only where an aux runs)");
+    Check(p.opp == p.draws - p.empty && p.opp > 0,
+          "empty oracle live: opportunities = the non-empty draws of the evaluated chain (levers audit C2 / E1)");
     eolive::FrameStep(D.c, 7002);
+    // a mission event: every reference on DCS's objects goes at the next frame (levers audit E5 / E11)
+    cs->AddRef();
+    const ULONG refBefore = cs->Release();
+    const uint64_t mr0 = eolive::c_missionResets.load();
+    eolive::NoteMissionEvent();
+    eolive::FrameStep(D.c, 7003);
+    cs->AddRef();
+    const ULONG refAfter = cs->Release();
+    Check(eolive::c_missionResets.load() == mr0 + 1 && eolive::g_kind.empty() && !eolive::g_bc && eolive::g_mirs.empty() &&
+              refAfter + 1 == refBefore,
+          "empty oracle live: a mission event lets go of DCS's instance buffer, mirrored tables and classified shader "
+          "objects (the shader's reference count drops by the one the cache held)");
+  }
+  // levers audit E3: a block whose instances are not known (no slice, or a slice shorter than its count) proves nothing
+  {
+    Result r;
+    EvalDispatchS(kSimple, t, s.cam, s.list.data(), s.list.size(), static_cast<uint32_t>(s.list.size()), s.blocks.data(),
+                  s.blocks.size(), [](uint32_t, uint32_t) -> const uint32_t* { return nullptr; }, r);
+    Check(r.all, "empty oracle: a listed block without its instances makes every bucket possible (levers audit E3)");
   }
   // Trace flight 20261206-1259: most Parse-with-blocks dispatches run with t6, u4, u5 unbound. When the object's first
   // dispatch is such a short one it must still be the Parse family (flights 0852 / 1215 cached it "other": chains=0).
@@ -984,13 +1018,31 @@ void LiveTests(Dev& D, ID3D11ComputeShader* cs) {
       // can still be hidden must show in the self-check (parse coverage), never pass silently.
       {
         const int updSlot = DcsQv_ContextSlot("UpdateSubresource");
+        // start from d3d11's normal entries: earlier tests may leave the table toggled (an upload puts it back)
+        D.c->UpdateSubresource(c0, 0, nullptr, cb0, 0, 0);
         const void* updNormal = vt[updSlot];
-        // the toggle: an ExecuteCommandList (on WARP a Flush does not toggle; ExecuteCommandList does, R32 4.5)
+        // the toggle: whichever of ExecuteCommandList and Flush makes d3d11 swap its entries in this device's state
+        // (WARP: ExecuteCommandList in one state, Flush in another, R32 4.5 and this test after the reboot of
+        // 2026-12-06); picked once here, then used for every toggle below
         ID3D11DeviceContext* dc = nullptr;
         D.d->CreateDeferredContext(0, &dc);
-        auto toggleRaw = [&]() {  // a toggle no hook of ours sees
+        auto viaEcl = [&]() {
           ID3D11CommandList* cl = nullptr;
           if (dc && SUCCEEDED(dc->FinishCommandList(FALSE, &cl)) && cl) D.c->ExecuteCommandList(cl, TRUE), cl->Release();
+        };
+        int toggleKind = -1;  // 0 ExecuteCommandList, 1 Flush
+        viaEcl();
+        if (vt[updSlot] != updNormal) toggleKind = 0;
+        else {
+          D.c->Flush();
+          if (vt[updSlot] != updNormal) toggleKind = 1;
+        }
+        if (toggleKind >= 0) D.c->UpdateSubresource(c0, 0, nullptr, cb0, 0, 0);  // normal again
+        printf("  empty oracle toggles: this device toggles d3d11's table on %s%s",
+               toggleKind == 0 ? "ExecuteCommandList" : toggleKind == 1 ? "Flush" : "neither", "\n");
+        auto toggleRaw = [&]() {  // a toggle no hook of ours sees (ExecuteCommandList), or a Flush
+          if (toggleKind == 1) D.c->Flush();
+          else viaEcl();
         };
         // DCS's case: the toggle inside a Map (a waiting map; the chain maps its constant buffer R48 with
         // WRITE_DISCARD): modelled as the raw toggle, then the Map, so the Map's hook runs right after the toggle
@@ -1006,8 +1058,8 @@ void LiveTests(Dev& D, ID3D11ComputeShader* cs) {
         const bool toggles = vt[updSlot] != updNormal;
         if (toggles) D.c->UpdateSubresource(c0, 0, nullptr, cb0, 0, 0);  // through the toggled entry: normal again
         Check(toggles,
-              "empty oracle toggles: on this device an ExecuteCommandList toggles d3d11's context table and the next upload puts it back "
-              "(the mechanism the replay below uses)");
+              "empty oracle toggles: on this device an ExecuteCommandList or a Flush toggles d3d11's context table and the next "
+              "upload puts it back (the mechanism the replay below uses)");
         if (toggles) {
           ID3D11ComputeShader* staleOf[3] = {otherCs, asubCs, nullptr};
           static const char* kPt[6] = {"none", "before the uploads", "before the bind", "between bind and setters",

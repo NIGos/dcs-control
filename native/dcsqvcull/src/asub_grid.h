@@ -1584,9 +1584,11 @@ std::atomic<uint64_t> g_setterCalls{0};  // CS setter calls seen (empty_live.h: 
 // Armed at a setter or bind of a wanted object, withdrawn at the first setter or bind of any other object and at
 // every top-level pass begin (empty_live.h FrameStep): only inside DCS's culling chains, never over another hook of
 // this payload (refused, counted), so the graphics passes' own toggle-point arms (fixation_depth.h) never meet it.
-enum Tp : int { kTpMap = 0, kTpFlush = 1, kTpGetData = 2, kTps = 3 };
-const char* const kTpName[kTps] = {"Map", "Flush", "GetData"};
-int g_tpSlot[kTps] = {-1, -1, -1};
+// UpdateSubresource too (2026-12-06, the toggle replay with a Flush toggle): an upload through a toggled entry makes
+// d3d11 write its normal entries back over the Dispatch hook the setters had just re-armed on the toggled table.
+enum Tp : int { kTpMap = 0, kTpFlush = 1, kTpGetData = 2, kTpUpdate = 3, kTps = 4 };
+const char* const kTpName[kTps] = {"Map", "Flush", "GetData", "UpdateSubresource"};
+int g_tpSlot[kTps] = {-1, -1, -1, -1};
 void* volatile g_tpOrig[kTps] = {};
 void** g_tpVt = nullptr;
 bool g_tpIn = false;  // render thread
@@ -1595,8 +1597,10 @@ std::atomic<uint64_t> c_tpRepairs{0}, c_tpRefused{0}, c_tpCalls{0};
 using MapFn = HRESULT(STDMETHODCALLTYPE*)(Ctx*, ID3D11Resource*, UINT, D3D11_MAP, UINT, D3D11_MAPPED_SUBRESOURCE*);
 using FlushFn = void(STDMETHODCALLTYPE*)(Ctx*);
 using GetDataFn = HRESULT(STDMETHODCALLTYPE*)(Ctx*, ID3D11Asynchronous*, void*, UINT, UINT);
+using UpdFn = void(STDMETHODCALLTYPE*)(Ctx*, ID3D11Resource*, UINT, const D3D11_BOX*, const void*, UINT, UINT);
+thread_local bool t_inTp = false;  // the repair's own upload comes back through H_TpUpdate: not repaired again
 void AfterTogglePoint(Ctx* c) {
-  if (c != chainfast::g_ctx) return;
+  if (c != chainfast::g_ctx || t_inTp) return;
   c_tpCalls.fetch_add(1, std::memory_order_relaxed);
   void** vt = sfast::g_vt;
   if (!vt || sfast::g_slot < 0 || *reinterpret_cast<void***>(c) != vt) return;
@@ -1609,7 +1613,9 @@ void AfterTogglePoint(Ctx* c) {
     if (d) d->Release();
   }
   static const uint32_t zero[4] = {};
+  t_inTp = true;
   if (g_tpTiny) c->UpdateSubresource(g_tpTiny, 0, nullptr, zero, 0, 0);  // through d3d11's current entry: normal again
+  t_inTp = false;
   sfast::Rearm(c);
   if (vt[sfast::g_slot] == reinterpret_cast<void*>(&sfast::H_Dispatch)) c_tpRepairs.fetch_add(1, std::memory_order_relaxed);
 }
@@ -1627,8 +1633,12 @@ HRESULT STDMETHODCALLTYPE H_TpGetData(Ctx* c, ID3D11Asynchronous* a, void* p, UI
   AfterTogglePoint(c);
   return hr;
 }
+void STDMETHODCALLTYPE H_TpUpdate(Ctx* c, ID3D11Resource* r, UINT s, const D3D11_BOX* b, const void* p, UINT rp, UINT dp) {
+  reinterpret_cast<UpdFn>(g_tpOrig[kTpUpdate])(c, r, s, b, p, rp, dp);
+  AfterTogglePoint(c);
+}
 void* const kTpHooks[kTps] = {reinterpret_cast<void*>(&H_TpMap), reinterpret_cast<void*>(&H_TpFlush),
-                              reinterpret_cast<void*>(&H_TpGetData)};
+                              reinterpret_cast<void*>(&H_TpGetData), reinterpret_cast<void*>(&H_TpUpdate)};
 void ArmTp(Ctx* c) {
   void** vt = *reinterpret_cast<void***>(c);
   if (g_tpSlot[0] < 0)

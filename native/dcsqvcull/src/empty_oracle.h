@@ -398,7 +398,8 @@ inline void CloseChildren(const Tables& t, Result& out) {
 }
 
 // One Parse dispatch: groups = the dispatch's X; t9 = block list; t8 = blocks; slice(b, count) = block b's t7 slice
-// (min(count, 128) elements of 8 words, null = zeros).
+// (min(count, 128) elements of 8 words). A null slice = the instances are not known (not fetched, or fetched with a
+// smaller count than t8's now): everything possible (levers audit E3; the GPU's zeros past t7's end are SliceOf's job).
 template <class Slice>
 inline void EvalDispatchS(Variant v, const Tables& t, const Cam& c, const uint32_t* t9, size_t n9, uint32_t groups,
                           const Block* t8, size_t n8, Slice slice, Result& out) {
@@ -408,7 +409,12 @@ inline void EvalDispatchS(Variant v, const Tables& t, const Cam& c, const uint32
     Block blk{};
     if (b < n8) blk = t8[b];
     if (blk.count == 0) continue;
-    BuildBlockW(v, slice(b, blk.count), blk, recs);
+    const uint32_t* w = slice(b, blk.count);
+    if (!w) {
+      out.all = true;
+      return;
+    }
+    BuildBlockW(v, w, blk, recs);
     for (const Rec& r : recs) EvalRec(t, c, blk, r, out);
   }
 }
