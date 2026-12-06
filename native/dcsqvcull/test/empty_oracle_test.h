@@ -600,7 +600,7 @@ void LiveTests(Dev& D, ID3D11ComputeShader* cs) {
   Check(standins, "empty oracle live: the chain stand-ins compile");
   if (!standins) return;
   // one chain as DCS runs it; stale = the hook reports another object than the bound one; asub = run addsubobjects
-  auto chain = [&](bool stale, bool asub) {
+  auto chain = [&](bool stale, bool asub, bool aux = true) {
     const UINT zero4[4] = {0, 0, 0, 0};
     D.c->ClearUnorderedAccessViewUint(uav[0], zero4);
     for (int b = 0; b < 6; ++b) eolive::ObsOnSet(D.c, otherCs), eolive::ObsOnSet(D.c, cs);  // DCS binds a lot
@@ -610,6 +610,7 @@ void LiveTests(Dev& D, ID3D11ComputeShader* cs) {
     D.c->CSSetConstantBuffers(0, 12, cbs);
     eolive::ObsDispatch(D.c, stale ? asubCs : cs, (UINT)s.list.size(), 1, 1);
     D.c->Dispatch((UINT)s.list.size(), 1, 1);
+    if (aux) {
     // S15 / S71: only t7 rebound (52-byte); the Parse's t8 / t9 stay bound
     D.c->CSSetShader(auxCs, nullptr, 0);
     D.c->CSSetShaderResources(7, 1, &aux52);
@@ -622,6 +623,7 @@ void LiveTests(Dev& D, ID3D11ComputeShader* cs) {
     eolive::ObsOnSet(D.c, s125Cs);
     eolive::ObsDispatch(D.c, s125Cs, 1743, 1, 1);
     D.c->Dispatch(3, 1, 1);
+    }
     if (asub) {  // S16: (n, 128, 1)
       D.c->CSSetShader(asubCs, nullptr, 0);
       D.c->CSSetShaderResources(0, 5, asrv);
@@ -689,9 +691,13 @@ void LiveTests(Dev& D, ID3D11ComputeShader* cs) {
     const eolive::PassAgg& p = a.p[pass];
     return a.jobs == jobs && a.incomplete == 0 && a.truncated == 0 && a.noInput == 0 && a.timeouts == 0 &&
            a.parses == jobs && a.simple == jobs && a.unidentified == 0 && a.aux == 2 * jobs && a.asub == jobs &&
-           a.noSub == 0 && p.draws == nDraws * jobs && p.empty == wantEmpty * jobs && p.proven == wantProven * jobs &&
-           p.falseEmpty == 2 * jobs && a.feAux == jobs && a.feChild == jobs && a.feOther == 0 &&
-           a.countOk == nDraws * jobs && a.countBad == 0;
+           a.noSub == 0 && p.draws == nDraws * jobs && p.empty == wantEmpty * jobs &&
+           // the chain has aux producers: nothing proven (exact exclusion); what the instance proof alone says is
+           // measured apart (auxRaw: the proven buckets, the aux and child buckets as its false empties)
+           p.proven == 0 && p.falseEmpty == 0 && a.feAux == 0 && a.feChild == 0 && a.feOther == 0 &&
+           a.auxJobs == jobs && a.auxExcluded == nDraws * jobs && a.auxRawProven == wantProven * jobs &&
+           a.auxRawFalse == 2 * jobs && a.auxPredJobs == 0 && a.auxSameT7 == jobs && a.auxListBlocks == 0 &&
+           a.auxIdentNone == 2 * jobs && a.countOk == nDraws * jobs && a.countBad == 0;
   };
   // on: one chain per frame
   eolive::g_on = true;
@@ -755,13 +761,40 @@ void LiveTests(Dev& D, ID3D11ComputeShader* cs) {
   Check(kinds, "empty oracle live: Parse, the aux kernels (stale t8 / t9 left bound; 4-byte t8 / t9) are the Parse "
                "family, the addsubobjects stand-in dispatched (469, 128, 1) is addsubobjects");
   Check(firstOk && wantProven > 0,
-        "empty oracle live: one chain of DCS's shape captured: layout identified by output, the proven empty draws as "
-        "the oracle on the same inputs, the aux and children records attributed (false empty aux 1, child 1, other 0), "
-        "the sub-object table read, every count = the records of its bucket");
+        "empty oracle live: one chain of DCS's shape captured: layout identified by output, the sub-object table read, "
+        "every count = the records of its bucket; the chain has aux producers, so nothing is proven (exclusion), and "
+        "the instance proof alone (auxRaw) gives the oracle's proven draws and the aux + child buckets as false empties");
   Check(fetchedFirst > 0 && fetchedFirst <= s.list.size(),
         "empty oracle live: the instances come from a fetch of the listed blocks only (never the whole t7)");
   Check(soakBad == 0 && stagingAfterFirst > 0 && eolive::g_staging == stagingAfterFirst,
         "empty oracle live: repeated captures reuse their staging (no growth) and every one is complete and equal");
+  // the same chain without aux producers: the proof counts. The draw arguments are the aux run's, so the aux bucket
+  // keeps its count of 2 with no record behind it: proven impossible, a false empty "other" (as it must be). The child
+  // bucket stays the one false empty attributed to the children.
+  {
+    eolive::ReleaseAll();
+    eolive::g_on = true;
+    eolive::g_every = 1;
+    eolive::g_chainsLast = 1;
+    eolive::g_samples = 0;
+    const uint64_t base = eolive::g_total.jobs;
+    eolive::FrameStep(D.c, 7000);
+    chain(false, true, false);
+    draws(rtm::kPGBuffer);
+    eolive::FrameStep(D.c, 7001);
+    const bool done = drain(7001, base + 1);
+    const eolive::Agg a = window();
+    const eolive::PassAgg& p = a.p[rtm::kPGBuffer];
+    printf("  empty oracle live: no aux: %llu proven (with aux %llu), false empty %llu (aux %llu child %llu other %llu), "
+           "aux jobs %llu\n",
+           (unsigned long long)p.proven, (unsigned long long)wantProven, (unsigned long long)p.falseEmpty,
+           (unsigned long long)a.feAux, (unsigned long long)a.feChild, (unsigned long long)a.feOther,
+           (unsigned long long)a.auxJobs);
+    Check(done && a.jobs == 1 && a.auxJobs == 0 && a.aux == 0 && p.proven == wantProven && p.falseEmpty == 2 &&
+              a.feChild == 1 && a.feAux == 0 && a.feOther == 1,
+          "empty oracle live: a chain without aux producers is proven as before (aux exclusion only where an aux runs)");
+    eolive::FrameStep(D.c, 7002);
+  }
   // Trace flight 20261206-1259: most Parse-with-blocks dispatches run with t6, u4, u5 unbound. When the object's first
   // dispatch is such a short one it must still be the Parse family (flights 0852 / 1215 cached it "other": chains=0).
   {

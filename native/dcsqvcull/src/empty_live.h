@@ -176,7 +176,9 @@ struct Prod {
   uint8_t kind = 0;
   UINT x = 0;
   Copy sums;                 // u0 before
-  Copy t9, cb0, cb10, cb11;  // Parse with blocks
+  Copy t9, cb0, cb10, cb11;  // Parse with blocks (aux with 4-byte t8 / t9: t9, cb10, cb11 too)
+  Copy t8a;                  // aux with 4-byte t8 / t9: its t8 (<= 4 MB)
+  bool sameT7 = false;       // aux: its t7 is the chain's instance buffer (the Parse's)
   MirP m3, m4, m8, mSub;     // its tables (addsubobjects: mSub)
   Copy c3, c4, c8, cSub;     // mirror copies issued by this capture
   BcP bc;                    // its instances
@@ -542,9 +544,11 @@ void ObsDispatch(Ctx* c, ID3D11ComputeShader* hinted, UINT x, UINT y, UINT z) {
     if (e.n == e.prods.size()) e.prods.emplace_back();
     Prod& p = e.prods[e.n++];
     p.kind = k, p.x = x;
-    for (Copy* q : {&p.sums, &p.t9, &p.cb0, &p.cb10, &p.cb11, &p.c3, &p.c4, &p.c8, &p.cSub}) q->p = nullptr, q->used = false;
+    for (Copy* q : {&p.sums, &p.t9, &p.t8a, &p.cb0, &p.cb10, &p.cb11, &p.c3, &p.c4, &p.c8, &p.cSub})
+      q->p = nullptr, q->used = false;
     p.m3 = p.m4 = p.m8 = p.mSub = nullptr;
     p.bc = nullptr;
+    p.sameT7 = false;
     ID3D11Buffer* sums = BufOf(u[0]);
     CopyOut(c, d, sums, 32, p.sums);
     if (k == kParseBlocks) {
@@ -575,6 +579,20 @@ void ObsDispatch(Ctx* c, ID3D11ComputeShader* hinted, UINT x, UINT y, UINT z) {
       for (auto* b : cb) Rel(b);
       if (!g_mainUav && u[1]) g_mainUav = u[1], u[1]->AddRef();
       if (!g_sumsBuf && sums) g_sumsBuf = sums, sums->AddRef();
+    } else if (k == kParseAux) {  // its inputs, for the aux layout diagnosis (trace flight 1259: t8 / t9 4-byte lists)
+      ID3D11Buffer* b7 = BufOf(sr[7]);
+      ID3D11Buffer* b8 = BufOf(sr[8]);
+      ID3D11Buffer* b9 = BufOf(sr[9]);
+      p.sameT7 = b7 && g_bc && g_bc->buf == b7;
+      if (Stride(sr[8]) == 4 && Stride(sr[9]) == 4) {
+        ID3D11Buffer* cb[12] = {};
+        c->CSGetConstantBuffers(0, 12, cb);
+        CopyOut(c, d, b9, (std::min)(x, 1u << 18) * 4, p.t9);
+        CopyOut(c, d, b8, 4u << 20, p.t8a);
+        CopyOut(c, d, cb[10], 0, p.cb10), CopyOut(c, d, cb[11], 0, p.cb11);
+        for (auto* b : cb) Rel(b);
+      }
+      for (ID3D11Buffer* b : {b7, b8, b9}) Rel(b);
     } else if (k == kAsub) {
       ID3D11Buffer* b1 = BufOf(sr[1]);
       bool cp = false;
@@ -664,7 +682,7 @@ template <class F>
 inline void ForCopies(Cap& e, F f) {
   for (size_t i = 0; i < e.n && i < e.prods.size(); ++i) {
     Prod& p = e.prods[i];
-    for (Copy* k : {&p.sums, &p.t9, &p.cb0, &p.cb10, &p.cb11, &p.c3, &p.c4, &p.c8, &p.cSub})
+    for (Copy* k : {&p.sums, &p.t9, &p.t8a, &p.cb0, &p.cb10, &p.cb11, &p.c3, &p.c4, &p.c8, &p.cSub})
       if (k->used) f(*k);
   }
   f(e.mainBuf), f(e.sumsFinal), f(e.args);
@@ -825,6 +843,11 @@ struct Agg {
   uint64_t parses = 0, simple = 0, packed = 0, unidentified = 0, aux = 0, asub = 0, noSub = 0;
   uint64_t countOk = 0, countBad = 0, feAux = 0, feChild = 0, feOther = 0, tfeAux = 0, tfeChild = 0, tfeOther = 0, badBucket = 0;
   uint64_t mirrorChanged = 0, blocksChanged = 0;
+  // aux producers (their kernel is not in any readable archive): a chain with one proves nothing (exact exclusion).
+  // auxRaw = what the instance proof alone would have said there; auxPred = with the aux list run through the Parse
+  // rule when its output identifies it; auxDiag = the aux layout diagnosis.
+  uint64_t auxJobs = 0, auxExcluded = 0, auxRawProven = 0, auxRawFalse = 0, auxPredJobs = 0, auxPredProven = 0,
+           auxPredFalse = 0, auxSameT7 = 0, auxListBlocks = 0, auxIdent[2] = {0, 0}, auxIdentNone = 0;
   double evalMs = 0;
   PassAgg p[kPassN];
 };
@@ -844,7 +867,8 @@ inline std::vector<uint8_t> BytesOf(const Copy& k) {
 struct JProd {
   uint8_t kind = 0;
   uint32_t x = 0, snap = 0;
-  std::vector<uint32_t> t9;
+  bool sameT7 = false;
+  std::vector<uint32_t> t9, t8a;
   std::vector<uint8_t> cb10, cb11;
   MirP m3, m4, m8, mSub;
   BcP bc;
@@ -923,6 +947,12 @@ bool MakeJob(Cap& e, Job& j, Agg& a) {
       if (p.t9.p) q.t9.assign(reinterpret_cast<const uint32_t*>(p.t9.p), reinterpret_cast<const uint32_t*>(p.t9.p) + p.t9.bytes / 4);
       q.cb10 = BytesOf(p.cb10), q.cb11 = BytesOf(p.cb11);
       q.m3 = p.m3, q.m4 = p.m4, q.m8 = p.m8, q.bc = p.bc;
+    } else if (p.kind == kParseAux) {
+      q.sameT7 = p.sameT7;
+      if (p.t9.p) q.t9.assign(reinterpret_cast<const uint32_t*>(p.t9.p), reinterpret_cast<const uint32_t*>(p.t9.p) + p.t9.bytes / 4);
+      if (p.t8a.p)
+        q.t8a.assign(reinterpret_cast<const uint32_t*>(p.t8a.p), reinterpret_cast<const uint32_t*>(p.t8a.p) + p.t8a.bytes / 4);
+      q.cb10 = BytesOf(p.cb10), q.cb11 = BytesOf(p.cb11);
     }
     q.mSub = p.mSub;
     j.prods.push_back(std::move(q));
@@ -930,12 +960,38 @@ bool MakeJob(Cap& e, Job& j, Agg& a) {
   return true;
 }
 
+// An aux producer's t9 is a list of the Parse's blocks: X entries, every one a block of the Parse's block table.
+bool AuxListIsBlocks(const JProd& q, const JProd& par) {
+  if (!par.m8 || !par.m8->ready.load() || q.x == 0 || q.t9.size() < q.x) return false;
+  const size_t n8 = par.m8->bytes.size() / 20;
+  for (uint32_t g = 0; g < q.x; ++g)
+    if (q.t9[g] >= n8) return false;
+  return true;
+}
+
 // Ready to evaluate: tables mirrored and every listed block cached (asks for the missing ones once).
 bool Ready(Job& j, bool& missingTable) {
   missingTable = false;
   bool ok = true;
+  const JProd* par = !j.prods.empty() && j.prods[0].kind == kParseBlocks ? &j.prods[0] : nullptr;
   for (JProd& q : j.prods) {
     if (q.kind == kAsub && q.mSub && !q.mSub->ready.load()) ok = false, missingTable = true;
+    // aux diagnosis: when its t9 lists blocks of the chain's instance buffer, those blocks are fetched too
+    if (q.kind == kParseAux && par && q.sameT7 && par->m8 && par->bc && par->m8->ready.load() && AuxListIsBlocks(q, *par)) {
+      const auto* blocks = reinterpret_cast<const eoracle::Block*>(par->m8->bytes.data());
+      std::vector<Req> want;
+      for (uint32_t g = 0; g < q.x && g < q.t9.size(); ++g) {
+        const uint32_t b = q.t9[g];
+        if (!blocks[b].count || par->bc->blocks.count(b)) continue;
+        ok = false;
+        if (par->bc->asked.insert(b).second) want.push_back(Req{par->bc, b, blocks[b].count});
+      }
+      if (!want.empty()) {
+        std::lock_guard<std::mutex> lock(g_reqMu);
+        g_req.insert(g_req.end(), want.begin(), want.end());
+      }
+      continue;
+    }
     if (q.kind != kParseBlocks) continue;
     if (!q.m3 || !q.m4 || !q.m8 || !q.bc || !q.m3->ready.load() || !q.m4->ready.load() || !q.m8->ready.load()) {
       ok = false, missingTable = true;
@@ -988,16 +1044,18 @@ void TakeFetch(Agg& a) {
 }
 
 // Which layout produced records [r0, r1): the pivot (record words 2..4) equals inst.pos + (block.pos - origin) in float
-// for a listed instance of exactly one layout. -1: neither or both.
-int IdentifyVariant(const JProd& q, const eoracle::Cam& cam, const Job& j, uint32_t r0, uint32_t r1) {
+// for a listed instance of exactly one layout. -1: neither or both. list / x: the block list (the Parse's own, or an aux
+// producer's run against the Parse's tables: q gives the block table and the instances).
+int IdentifyList(const JProd& q, const std::vector<uint32_t>& list, uint32_t x, const eoracle::Cam& cam, const Job& j,
+                 uint32_t r0, uint32_t r1) {
   if (r1 <= r0) return -1;
   const auto* blocks = reinterpret_cast<const eoracle::Block*>(q.m8->bytes.data());
   const size_t n8 = q.m8->bytes.size() / 20;
   int verdict = -1;
   for (int v = 0; v < 2; ++v) {
     std::unordered_set<uint64_t> piv;
-    for (uint32_t g = 0; g < q.x && g < q.t9.size(); ++g) {
-      const uint32_t b = q.t9[g];
+    for (uint32_t g = 0; g < x && g < list.size(); ++g) {
+      const uint32_t b = list[g];
       if (b >= n8 || !blocks[b].count) continue;
       auto it = q.bc->blocks.find(b);
       if (it == q.bc->blocks.end()) continue;
@@ -1030,6 +1088,9 @@ int IdentifyVariant(const JProd& q, const eoracle::Cam& cam, const Job& j, uint3
   }
   return verdict;
 }
+int IdentifyVariant(const JProd& q, const eoracle::Cam& cam, const Job& j, uint32_t r0, uint32_t r1) {
+  return IdentifyList(q, q.t9, q.x, cam, j, r0, r1);
+}
 
 void Evaluate(const Job& j, double tscHz, Agg& a) {
   ++a.jobs;
@@ -1052,12 +1113,19 @@ void Evaluate(const Job& j, double tscHz, Agg& a) {
   eoracle::Tables tabs{};
   eoracle::Cam cam0{};
   bool haveCam = false;
+  std::vector<size_t> auxIx;
+  int parV = -1;  // the Parse's identified layout
+  auto rangeOf = [&](size_t i, uint32_t& r0, uint32_t& r1) {
+    r0 = (std::min)(j.prods[i].snap, end), r1 = (std::min)(i + 1 < j.prods.size() ? j.prods[i + 1].snap : end, end);
+  };
   for (size_t i = 0; i < j.prods.size(); ++i) {
     const JProd& q = j.prods[i];
-    const uint32_t r0 = (std::min)(q.snap, end), r1 = (std::min)(i + 1 < j.prods.size() ? j.prods[i + 1].snap : end, end);
+    uint32_t r0, r1;
+    rangeOf(i, r0, r1);
     if (q.kind == kParseAux) {
       ++a.aux;
       markRange(auxB, r0, r1);
+      auxIx.push_back(i);
       continue;
     }
     if (q.kind == kAsub) {  // everything after it in the chain: children (ParseChilds) and later appends
@@ -1086,6 +1154,7 @@ void Evaluate(const Job& j, double tscHz, Agg& a) {
       continue;
     }
     ++(v ? a.packed : a.simple);
+    if (parV < 0) parV = v;
     eoracle::EvalDispatchS(static_cast<eoracle::Variant>(v), tabs, cam, q.t9.data(), q.t9.size(), q.x,
                            reinterpret_cast<const eoracle::Block*>(q.m8->bytes.data()), q.m8->bytes.size() / 20,
                            [&](uint32_t b, uint32_t) -> const uint32_t* {
@@ -1095,6 +1164,45 @@ void Evaluate(const Job& j, double tscHz, Agg& a) {
                            res);
   }
   if (!sub) ++a.noSub;
+  // Aux producers. Their kernel is in no readable archive (metashaders.edce is encrypted), so what they can write is not
+  // known: a chain with one proves nothing (exact). Diagnosis: is its t9 a list of the Parse's blocks, and do its records
+  // come from those blocks' instances under one layout (by output, as for the Parse)? Then auxPred: the instance proof
+  // with the aux list run through the Parse rule too (a measurement only, never the proof used).
+  const bool hasAux = !auxIx.empty();
+  eoracle::Result resP = res;
+  bool predOk = hasAux && tabs.obj && !res.all;
+  const JProd* par = !j.prods.empty() && j.prods[0].kind == kParseBlocks ? &j.prods[0] : nullptr;
+  for (size_t i : auxIx) {
+    const JProd& q = j.prods[i];
+    uint32_t r0, r1;
+    rangeOf(i, r0, r1);
+    if (q.sameT7) ++a.auxSameT7;
+    const bool listB = par && q.sameT7 && par->bc && AuxListIsBlocks(q, *par);
+    if (listB) ++a.auxListBlocks;
+    eoracle::Cam ac;
+    int av = -1;
+    if (listB && eoracle::CamFrom(q.cb10.data(), q.cb10.size(), q.cb11.data(), q.cb11.size(), ac))
+      av = r1 > r0 ? IdentifyList(*par, q.t9, q.x, ac, j, r0, r1) : -2;  // -2: no records, nothing to identify by
+    if (av >= 0) ++a.auxIdent[av];
+    else if (av == -1) ++a.auxIdentNone;
+    if (av == -2) av = parV;  // no output to identify by: the Parse's layout (the prediction still bounds the list)
+    if (av < 0 || !predOk) {
+      predOk = false;
+      continue;
+    }
+    eoracle::EvalDispatchS(static_cast<eoracle::Variant>(av), tabs, ac, q.t9.data(), q.t9.size(), q.x,
+                           reinterpret_cast<const eoracle::Block*>(par->m8->bytes.data()), par->m8->bytes.size() / 20,
+                           [&](uint32_t b, uint32_t) -> const uint32_t* {
+                             auto it = par->bc->blocks.find(b);
+                             return it == par->bc->blocks.end() ? nullptr : it->second.data();
+                           },
+                           resP);
+  }
+  if (hasAux) ++a.auxJobs;
+  if (predOk) {
+    ++a.auxPredJobs;
+    eoracle::CloseChildren(tabs, resP);
+  }
   if (tabs.obj) eoracle::CloseChildren(tabs, res);
   if (tabs.obj && tOn) eoracle::CloseChildren(tabs, tres);
   if (!tOn) tres.all = true;
@@ -1117,6 +1225,12 @@ void Evaluate(const Job& j, double tscHz, Agg& a) {
     (recs == count) ? ++a.countOk : ++a.countBad;
     if (bucket > 0xffffff) ++a.badBucket;
     const bool inAux = bucket < auxB.size() && auxB[bucket], inChild = bucket < childB.size() && childB[bucket];
+    if (hasAux) {  // excluded: nothing proven here (raw and predicted only measured)
+      ++a.auxExcluded;
+      if (!res.Possible(bucket)) empty ? ++a.auxRawProven : ++a.auxRawFalse;
+      if (predOk && !resP.Possible(bucket)) empty ? ++a.auxPredProven : ++a.auxPredFalse;
+      continue;
+    }
     if (!res.Possible(bucket)) {
       if (empty) ++pa.proven, pa.provenGapUs += gapUs;
       else ++pa.falseEmpty, inAux ? ++a.feAux : (inChild ? ++a.feChild : ++a.feOther);
@@ -1142,6 +1256,10 @@ inline void AddAgg(Agg& g, const Agg& a) {
   g.feAux += a.feAux, g.feChild += a.feChild, g.feOther += a.feOther;
   g.tfeAux += a.tfeAux, g.tfeChild += a.tfeChild, g.tfeOther += a.tfeOther;
   g.mirrorChanged += a.mirrorChanged, g.blocksChanged += a.blocksChanged, g.evalMs += a.evalMs;
+  g.auxJobs += a.auxJobs, g.auxExcluded += a.auxExcluded, g.auxRawProven += a.auxRawProven;
+  g.auxRawFalse += a.auxRawFalse, g.auxPredJobs += a.auxPredJobs, g.auxPredProven += a.auxPredProven;
+  g.auxPredFalse += a.auxPredFalse, g.auxSameT7 += a.auxSameT7, g.auxListBlocks += a.auxListBlocks;
+  g.auxIdent[0] += a.auxIdent[0], g.auxIdent[1] += a.auxIdent[1], g.auxIdentNone += a.auxIdentNone;
   for (int i = 0; i < kPassN; ++i) {
     PassAgg& d = g.p[i];
     const PassAgg& s = a.p[i];
@@ -1220,7 +1338,7 @@ std::string Line(double sec, int block, const char* const* passName) {
     t = g_total;
     g_agg = Agg{};
   }
-  char b[1536];
+  char b[2048];
   std::string s;
   snprintf(b, sizeof(b),
            "empty oracle %.1f s block=%d every=%d: captures=%llu incomplete=%llu truncated=%llu noInput=%llu timeouts=%llu "
@@ -1228,7 +1346,9 @@ std::string Line(double sec, int block, const char* const* passName) {
            "aux=%llu asub=%llu noSub=%llu countCheck ok=%llu bad=%llu badBucket=%llu falseEmpty aux=%llu child=%llu "
            "other=%llu tablesFalseEmpty aux=%llu child=%llu other=%llu mirrorChanged=%llu blocksChanged=%llu "
            "staging_mb=%.0f main_mb=%.0f budgetSkips=%llu fetch runs=%llu blocks=%llu pending=%zu eval_ms=%.1f "
-           "producerBinds=%llu seen=%llu (aux %llu asub %llu) dups=%llu stale=%llu chains=%llu starts=%llu noDraws=%llu",
+           "producerBinds=%llu seen=%llu (aux %llu asub %llu) dups=%llu stale=%llu chains=%llu starts=%llu noDraws=%llu "
+           "auxJobs=%llu auxExcluded=%llu auxRaw proven=%llu falseEmpty=%llu auxPred jobs=%llu proven=%llu "
+           "falseEmpty=%llu auxDiag sameT7=%llu listBlocks=%llu ident simple=%llu packed=%llu none=%llu",
            sec, block, g_every.load(), (unsigned long long)a.jobs, (unsigned long long)a.incomplete,
            (unsigned long long)a.truncated, (unsigned long long)a.noInput, (unsigned long long)a.timeouts,
            (unsigned long long)a.dropped, (unsigned long long)c_lost.exchange(0),
@@ -1245,7 +1365,11 @@ std::string Line(double sec, int block, const char* const* passName) {
            (unsigned long long)c_seenAux.exchange(0), (unsigned long long)c_seenAsub.exchange(0),
            (unsigned long long)c_dups.exchange(0),
            (unsigned long long)c_stale.exchange(0), (unsigned long long)c_chains.exchange(0),
-           (unsigned long long)c_starts.exchange(0), (unsigned long long)c_noDraws.exchange(0));
+           (unsigned long long)c_starts.exchange(0), (unsigned long long)c_noDraws.exchange(0),
+           (unsigned long long)a.auxJobs, (unsigned long long)a.auxExcluded, (unsigned long long)a.auxRawProven,
+           (unsigned long long)a.auxRawFalse, (unsigned long long)a.auxPredJobs, (unsigned long long)a.auxPredProven,
+           (unsigned long long)a.auxPredFalse, (unsigned long long)a.auxSameT7, (unsigned long long)a.auxListBlocks,
+           (unsigned long long)a.auxIdent[0], (unsigned long long)a.auxIdent[1], (unsigned long long)a.auxIdentNone);
   s = b;
   for (int i = 0; i < kPassN; ++i) {
     const PassAgg& p = a.p[i];
