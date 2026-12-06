@@ -61,7 +61,8 @@ void EmptyTests() {
   // pure: the aggregate of one read-back frame
   {
     Agg a;
-    std::vector<Rec> recs = {{rtm::kPGBuffer, 0, UINT32_MAX, &a}, {rtm::kPGBuffer, 1, 100, &a}, {rtm::kPC3, 1, 50, nullptr}};
+    std::vector<Rec> recs = {{rtm::kPGBuffer, 0, UINT32_MAX, &a, 8}, {rtm::kPGBuffer, 1, 100, &a, 30},
+                             {rtm::kPC3, 1, 50, nullptr}};
     const uint32_t counts[3] = {5, 0, 0};
     AddFrame(a, recs, counts);
     Check(a.sampled == 1 && a.p[rtm::kPGBuffer].draws == 2 && a.p[rtm::kPGBuffer].empty == 1 &&
@@ -69,12 +70,16 @@ void EmptyTests() {
               a.p[rtm::kPGBuffer].gapEmptyTicks == 100 && a.p[rtm::kPC3].empty == 1 && a.vs[&a].draws == 2 &&
               a.vs[&a].empty == 1,
           "empty indirect: one read-back frame aggregated (per pass, terrain-issued, gaps without the first draw, per VS)");
+    Check(a.p[rtm::kPGBuffer].callN == 2 && a.p[rtm::kPGBuffer].callTicks == 38 && a.p[rtm::kPGBuffer].callEmptyN == 1 &&
+              a.p[rtm::kPGBuffer].callEmptyTicks == 30 && a.p[rtm::kPC3].callN == 0,
+          "empty indirect: the D3D call's own ticks aggregated per pass, empty apart; untimed draws left out");
     uint64_t draws[rtm::kPassN] = {}, passes[rtm::kPassN] = {};
     draws[rtm::kPGBuffer] = 20, passes[rtm::kPGBuffer] = 10;
     const std::string l = Line(10.0, 7, 8, 10, draws, passes, 10, 0, 0, 0, a, 1e9);
     Check(l.rfind("empty indirect 10.0 s block=7 every=8: frames=10 sampled=1", 0) == 0 &&
               l.find("| gbuffer draws/f=2.0 passes/f=1.00 sampled=2 empty=1 (50.0 %)") != std::string::npos &&
-              l.find("total draws/f=2.0 empty/f=1.0 empty_ms/f=0.000") != std::string::npos,
+              l.find("total draws/f=2.0 empty/f=1.0 empty_ms/f=0.000 emptyCall_ms/f=0.000") != std::string::npos &&
+              l.find("gap_us all=0.100 empty=0.100 call_us all=0.019 empty=0.030") != std::string::npos,
           "empty indirect: the window line's words (the parser reads them)");
   }
   vbsptest::Rig r;
@@ -159,6 +164,9 @@ void EmptyTests() {
   Check(a.sampled == 1 && a.p[rtm::kPGBuffer].draws == 1 && a.p[rtm::kPGBuffer].empty == 0 &&
             a.p[rtm::kPC2].draws == 1 && a.p[rtm::kPC2].empty == 1,
         "empty indirect: the instance counts read back: G-buffer 2 instances (not empty), cascade 2 zero (empty)");
+  Check(a.p[rtm::kPGBuffer].callN == 1 && a.p[rtm::kPC2].callN == 1 && a.p[rtm::kPC2].callEmptyN == 1 &&
+            a.p[rtm::kPC2].callEmptyTicks > 0,
+        "empty indirect: both draws' D3D calls timed through the real hook (the cascade one as empty)");
   Check(vbsp::c_drawsSeen.load() == seen0 && vbsp::c_drawsStock.load() == stock0 && vbsp::c_indirect.load() == ind0 &&
             vbsp::c_passesArmed.load() == arm0,
         "empty indirect: passes armed for the count alone leave the spread's counters untouched");

@@ -77,6 +77,10 @@ struct Rec {
   uint8_t terrain;  // issued inside a TerrainRenderable::render call (terrain_count.h; only with TerrainRt on)
   uint32_t gap;     // TSC ticks of DCS's own time since our previous draw hook of the pass (UINT32_MAX: first draw)
   const void* vs;
+  // TSC ticks of the DrawIndexedInstancedIndirect call itself (d3d11 + driver, early_shaders.h E_DrawIdxInd around the
+  // original entry; UINT32_MAX: not timed). A skip at the D3D level saves this part only: gap is mostly DCS's binder and
+  // FX Apply for the draw, done before the call.
+  uint32_t call = UINT32_MAX;
 };
 constexpr int kRing = 4;
 constexpr uint32_t kMaxRec = 16384;
@@ -91,6 +95,7 @@ int g_cur = -1;
 uint64_t g_frame = ~0ull;
 uint64_t g_lastOut = 0;  // TSC when our previous draw hook of the pass returned
 bool g_first = true;
+int g_lastRec = -1;  // the record OnDraw just added (render thread): OnCall times its call
 
 // all frames (render thread adds, worker takes)
 std::atomic<uint64_t> c_frames{0}, c_draws[kPassN]{}, c_passes[kPassN]{}, c_armed{0}, c_refused{0}, c_lost{0},
@@ -100,6 +105,7 @@ std::atomic<uint64_t> c_frames{0}, c_draws[kPassN]{}, c_passes[kPassN]{}, c_arme
 struct PassAgg {
   uint64_t draws = 0, empty = 0, terrDraws = 0, terrEmpty = 0, gapN = 0, gapEmptyN = 0;
   uint64_t gapTicks = 0, gapEmptyTicks = 0;
+  uint64_t callN = 0, callEmptyN = 0, callTicks = 0, callEmptyTicks = 0;
 };
 struct VsAgg {
   uint64_t draws = 0, empty = 0;
@@ -129,6 +135,10 @@ inline void AddFrame(Agg& a, const std::vector<Rec>& recs, const uint32_t* count
     if (r.gap != UINT32_MAX) {
       ++p.gapN, p.gapTicks += r.gap;
       if (empty) ++p.gapEmptyN, p.gapEmptyTicks += r.gap;
+    }
+    if (r.call != UINT32_MAX) {
+      ++p.callN, p.callTicks += r.call;
+      if (empty) ++p.callEmptyN, p.callEmptyTicks += r.call;
     }
     VsAgg& v = a.vs[r.vs];
     ++v.draws;
@@ -195,6 +205,7 @@ void PassArmed(bool armed) { (armed ? c_armed : c_refused).fetch_add(1, std::mem
 // early_shaders.h Pre's SEH frame). Reads DCS's state only; the copy writes our staging buffer only.
 void OnDraw(Ctx* c, ID3D11Device* d, ID3D11Buffer* args, UINT off, int pass) {
   const uint64_t tIn = __rdtsc();
+  g_lastRec = -1;
   c_draws[pass].fetch_add(1, std::memory_order_relaxed);
   if (eolive::On()) {
     const uint32_t gap = g_first ? UINT32_MAX : static_cast<uint32_t>((std::min)(tIn - g_lastOut, uint64_t(UINT32_MAX - 1)));
@@ -232,8 +243,17 @@ void OnDraw(Ctx* c, ID3D11Device* d, ID3D11Buffer* args, UINT off, int pass) {
   const D3D11_BOX box{off + 4, 0, 0, off + 8, 1, 1};  // InstanceCount
   c->CopySubresourceRegion(s.st, 0, static_cast<UINT>(s.recs.size() * 4), 0, 0, args, 0, &box);
   s.recs.push_back(r);
+  g_lastRec = static_cast<int>(s.recs.size() - 1);
   g_first = false;
   g_lastOut = __rdtsc();
+}
+// After DCS's DrawIndexedInstancedIndirect (early_shaders.h E_DrawIdxInd): the call's own ticks into the record OnDraw
+// added for it on a sampled frame.
+inline void OnCall(uint64_t ticks) {
+  if (g_lastRec < 0) return;
+  if (g_cur >= 0 && static_cast<size_t>(g_lastRec) < g_ring[g_cur].recs.size())
+    g_ring[g_cur].recs[static_cast<size_t>(g_lastRec)].call = static_cast<uint32_t>((std::min)(ticks, uint64_t(UINT32_MAX - 1)));
+  g_lastRec = -1;
 }
 
 void ReleaseAll() {
@@ -248,7 +268,7 @@ void ReleaseAll() {
 // The window line (worker).
 std::string Line(double sec, int block, int every, uint64_t frames, const uint64_t* draws, const uint64_t* passes,
                  uint64_t armed, uint64_t refused, uint64_t lost, uint64_t overflow, const Agg& a, double tscHz) {
-  char b[512];
+  char b[640];
   const double f = frames ? double(frames) : 1.0;
   std::string s;
   snprintf(b, sizeof(b), "empty indirect %.1f s block=%d every=%d: frames=%llu sampled=%llu lost=%llu overflow=%llu "
@@ -256,7 +276,7 @@ std::string Line(double sec, int block, int every, uint64_t frames, const uint64
            sec, block, every, (unsigned long long)frames, (unsigned long long)a.sampled, (unsigned long long)lost,
            (unsigned long long)overflow, (unsigned long long)armed, (unsigned long long)refused);
   s = b;
-  double totDraws = 0, totEmpty = 0, totEmptyUs = 0;
+  double totDraws = 0, totEmpty = 0, totEmptyUs = 0, totEmptyCallUs = 0;
   for (int k = 0; k < kPassN; ++k) {
     const PassAgg& p = a.p[k];
     if (!draws[k] && !p.draws) continue;
@@ -264,16 +284,20 @@ std::string Line(double sec, int block, int every, uint64_t frames, const uint64
     const double frac = p.draws ? double(p.empty) / p.draws : 0.0;
     const double gapUs = p.gapN && tscHz > 0 ? p.gapTicks / double(p.gapN) / tscHz * 1e6 : 0.0;
     const double gapEUs = p.gapEmptyN && tscHz > 0 ? p.gapEmptyTicks / double(p.gapEmptyN) / tscHz * 1e6 : 0.0;
+    const double callUs = p.callN && tscHz > 0 ? p.callTicks / double(p.callN) / tscHz * 1e6 : 0.0;
+    const double callEUs = p.callEmptyN && tscHz > 0 ? p.callEmptyTicks / double(p.callEmptyN) / tscHz * 1e6 : 0.0;
     snprintf(b, sizeof(b), " | %s draws/f=%.1f passes/f=%.2f sampled=%llu empty=%llu (%.1f %%) terrain=%llu "
-             "(empty %llu) gap_us all=%.3f empty=%.3f",
+             "(empty %llu) gap_us all=%.3f empty=%.3f call_us all=%.3f empty=%.3f",
              kPassName[k], dpf, passes[k] / f, (unsigned long long)p.draws, (unsigned long long)p.empty, 100.0 * frac,
-             (unsigned long long)p.terrDraws, (unsigned long long)p.terrEmpty, gapUs, gapEUs);
+             (unsigned long long)p.terrDraws, (unsigned long long)p.terrEmpty, gapUs, gapEUs, callUs, callEUs);
+    totEmptyCallUs += dpf * frac * callEUs;
     s += b;
     totDraws += dpf;
     totEmpty += dpf * frac;
     totEmptyUs += dpf * frac * gapEUs;
   }
-  snprintf(b, sizeof(b), " | total draws/f=%.1f empty/f=%.1f empty_ms/f=%.3f", totDraws, totEmpty, totEmptyUs / 1000.0);
+  snprintf(b, sizeof(b), " | total draws/f=%.1f empty/f=%.1f empty_ms/f=%.3f emptyCall_ms/f=%.3f", totDraws, totEmpty,
+           totEmptyUs / 1000.0, totEmptyCallUs / 1000.0);
   s += b;
   return s;
 }

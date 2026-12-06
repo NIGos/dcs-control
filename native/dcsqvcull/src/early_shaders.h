@@ -1289,7 +1289,9 @@ void STDMETHODCALLTYPE E_DrawIdxInd(Ctx* c, ID3D11Buffer* b, UINT o) {
   ID3D11Buffer* ab = b;
   UINT ao = o;
   if (ours && vbsp::g_rt.argsOverride) ab = vbsp::g_rt.argsOverride, ao = vbsp::g_rt.argsOffset;
+  const uint64_t tCall = __rdtsc();
   reinterpret_cast<IndFn>(g_orig[kDIdxInd])(c, ab, ao);
+  if (ours && rtm::indempty::g_lastRec >= 0) rtm::indempty::OnCall(__rdtsc() - tCall);  // measure only (EmptyIndirect)
   if (ours) vbsp::g_rt.dcsArgs = nullptr;
   Post(c, r);
 }
