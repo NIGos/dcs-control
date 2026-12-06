@@ -112,6 +112,20 @@ void Dlss5Signal() {
   for (int f = 0; f < 50; ++f) lines += drep::Dlss5LogChange(logged, drep::Dlss5LogClass(false, 2), 0);  // the DLSS 5 key off
   Check(steady == 1 && lines == 2,
         "DLSS 5: per-class state: quad focus flips every frame log once, a real change once more (no per-frame lines)");
+  // The low-light gate (final audit B1): a Cheeky stand-in of a periphery view is periphery, so the scene level can be the
+  // periphery's; only a stand-in of unknown class counts as focus.
+  Check(!drep::GateFocusView(true, 1) && drep::GateFocusView(true, 2) && drep::GateFocusView(true, 0) &&
+            !drep::GateFocusView(false, 1) && drep::GateFocusView(false, 2) && !drep::GateFocusView(false, 0),
+        "low-light gate: focus views by class, a periphery stand-in is periphery");
+  {
+    const int64_t fq = 10'000'000, now = 100 * fq;
+    drep::gate::Reading r[2]{};
+    r[0].meanLog2 = -2.0; r[0].n = 100; r[0].qpc = now; r[0].focus = drep::GateFocusView(true, 1);  // periphery stand-in, bright
+    r[1].meanLog2 = -6.0; r[1].n = 300; r[1].qpc = now; r[1].focus = drep::GateFocusView(true, 2);  // focus stand-in, dark
+    double level = 0, all = 0;
+    Check(drep::gate::SceneLevel(r, 2, now, fq, &level, &all) && std::abs(level - 0.25) < 1e-9 && all < 0.1,
+          "low-light gate: with Cheeky stand-ins the scene level is the periphery's, not the mean of all views");
+  }
 }
 
 // ---- DLSS 5: the colour transfer on WARP ---------------------------------------------------------------------------------

@@ -2109,6 +2109,9 @@ inline bool Dlss5Output(bool statusOk, uint32_t flags, uint32_t nrEvalsPerSec, u
 // change of that class's state: with quad focus the periphery (plain) and the focus (toned) alternate every frame, and one
 // shared state logged every flip. state: 0 plain, 1 DLSS 5 left alone, 2 toned. True: log this one.
 inline int Dlss5LogClass(bool standIn, int cls) { return standIn ? 2 : (cls == 1 || cls == 2 ? cls : 0); }
+// The low-light gate's focus views: the class when known (a Cheeky stand-in of the periphery is periphery), a stand-in of
+// unknown class counts as focus (final audit B1).
+inline bool GateFocusView(bool standIn, int cls) { return cls == 2 || (cls == 0 && standIn); }
 inline bool Dlss5LogChange(int (&logged)[3], int logCls, int state) {
   int& l = logged[logCls < 0 || logCls > 2 ? 0 : logCls];
   if (state == l) return false;
@@ -2644,7 +2647,9 @@ inline void After(void* ctxv, const void* h, const NgxParam* p) {
     // mission is stock from its first frame; a readback that never lands in time opens it (gate::kBlindReads).
     const bool meter = g_meterCs && EnsureMeter(g_held.dev, v);
     if (tu[::dkeys::kEdgeRepairLowLight] && !meter) g_gateNoMeter.store(g_meterCs ? 2 : 1, std::memory_order_relaxed);
-    const bool focusView = Dlss5LogClass(IsCheekyStandIn(h), pl.in.sz ? pl.in.sz->cls : 0) == 2;  // a Cheeky stand-in too
+    // The view's class when it is known (final audit B1: every Cheeky stand-in counted as focus, so the periphery-only
+    // scene level was never used); a stand-in of unknown class still counts as focus.
+    const bool focusView = GateFocusView(IsCheekyStandIn(h), pl.in.sz ? pl.in.sz->cls : 0);
     const int rd = meter ? ReadMeter(c, v, pl.vi, focusView, now.QuadPart) : 0;
     double gw = GateWeight(tu, rd, now.QuadPart, f.QuadPart);
     if (tu[::dkeys::kEdgeRepairLowLight] && meter && gw < 0.0) gw = 0.0;
