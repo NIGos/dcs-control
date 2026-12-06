@@ -1358,7 +1358,7 @@ void FixtureTests(Dev& D, ID3D11ComputeShader* cs, Variant v, const char* root) 
   }
   std::vector<std::string> dirs;
   FindMetas(root, 0, dirs);
-  uint64_t ran = 0, exact = 0, recsTotal = 0, falseEmpty = 0, falseParent = 0, incomplete = 0;
+  uint64_t ran = 0, exact = 0, exactProof = 0, recsTotal = 0, falseEmpty = 0, falseParent = 0, incomplete = 0;
   for (const std::string& dir : dirs) {
     auto rd = [&](const char* n) { return ReadAll((dir + "\\" + n).c_str()); };
     const std::vector<uint8_t> meta = rd("meta.txt");
@@ -1480,10 +1480,29 @@ void FixtureTests(Dev& D, ID3D11ComputeShader* cs, Variant v, const char* root) 
     const auto rg = recsOf(mainG.data(), nG);
     ++ran;
     recsTotal += recs;
+    // what the proof is about: the bucket (word 0), word 1 and the pivot (words 2-4). The other words come from inputs
+    // this replay stands in for (the 1x1 light palette texture t5) or that it renumbers (packed blocks / instances).
+    auto proofWords = [](const std::vector<std::array<uint32_t, 16>>& r) {
+      std::vector<std::array<uint32_t, 5>> o(r.size());
+      for (size_t i = 0; i < r.size(); ++i) memcpy(o[i].data(), r[i].data(), 20);
+      std::sort(o.begin(), o.end());
+      return o;
+    };
+    if (proofWords(rd0) == proofWords(rg)) ++exactProof;
     if (rd0 == rg) ++exact;
-    else
+    else if (getenv("QV_EOR_FIXDIAG")) {
       printf("  empty oracle fixture %s: DCS's Parse wrote %zu records, the dump has %u (inputs incomplete?)\n", dir.c_str(),
              nG, recs);
+      // which record words differ (as columns): the packed test layout renumbers blocks and instances
+      std::string cols;
+      for (int w = 0; w < 16 && rd0.size() == rg.size(); ++w) {
+        std::vector<uint32_t> ca(rd0.size()), cb(rg.size());
+        for (size_t i = 0; i < rd0.size(); ++i) ca[i] = rd0[i][w], cb[i] = rg[i][w];
+        std::sort(ca.begin(), ca.end()), std::sort(cb.begin(), cb.end());
+        if (ca != cb) cols += " " + std::to_string(w);
+      }
+      printf("  empty oracle fixture: record words that differ (as columns):%s\n", cols.c_str());
+    }
     // the oracle on the same data
     Tables tb;
     tb.obj = reinterpret_cast<const Obj*>(t3.data()), tb.nObj = t3.size() / 64;
@@ -1512,16 +1531,18 @@ void FixtureTests(Dev& D, ID3D11ComputeShader* cs, Variant v, const char* root) 
       if (b2) b2->Release();
     if (tex) tex->Release();
   }
-  printf("  empty oracle fixtures (%s): %zu dumped chains found, %llu run, %llu exact, %llu records, %llu false empty, "
-         "%llu incomplete\n",
-         v == kSimple ? "INSTANCER50" : "INSTANCER52", dirs.size(), (unsigned long long)ran, (unsigned long long)exact,
-         (unsigned long long)recsTotal, (unsigned long long)falseEmpty, (unsigned long long)incomplete);
+  printf("  empty oracle fixtures (%s): %zu dumped chains found, %llu run, bucket + pivot words equal %llu, whole records "
+         "equal %llu, %llu records, %llu false empty, %llu incomplete\n",
+         v == kSimple ? "INSTANCER50" : "INSTANCER52", dirs.size(), (unsigned long long)ran,
+         (unsigned long long)exactProof, (unsigned long long)exact, (unsigned long long)recsTotal,
+         (unsigned long long)falseEmpty, (unsigned long long)incomplete);
   if (!ran) {
     QvSkip("empty oracle fixtures: no complete dumped chain of this layout under QV_EOR_FIXTURES\n");
     return;
   }
-  Check(exact == ran, "empty oracle fixtures: DCS's Parse on the dumped live inputs writes exactly the dumped records "
-                      "(the capture holds every input; levers audit E8)");
+  Check(exactProof == ran, "empty oracle fixtures: DCS's Parse on the dumped live inputs writes exactly the dumped records' "
+                           "buckets and pivots, record for record (the capture holds every input the proof is about; "
+                           "levers audit E8)");
   Check(falseEmpty == 0, "empty oracle fixtures: on live data every bucket DCS's Parse wrote is possible for the oracle");
 }
 

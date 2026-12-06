@@ -813,7 +813,15 @@ void TickOracle(const Keys& k, bool due, double sec, int block) {
   eolive::g_every = (std::max)(1, k.emptyOracleEvery);
   eolive::g_on = on;
   eolive::WorkerRun(g_tscHz);
-  if (due && (on || eolive::c_caps.exchange(0))) Log("%s", eolive::Line(sec, block, kPassName).c_str());
+  if (due && (on || eolive::c_caps.exchange(0))) {  // several log lines (each under the log's 2048-character cut)
+    const std::string all = eolive::Line(sec, block, kPassName);
+    for (size_t a = 0; a < all.size();) {
+      const size_t e = all.find('\n', a);
+      Log("%s", all.substr(a, e == std::string::npos ? std::string::npos : e - a).c_str());
+      if (e == std::string::npos) break;
+      a = e + 1;
+    }
+  }
   if (due) eolive::LogTrace();
 }
 

@@ -164,6 +164,9 @@ struct BlockCache {  // t7 blocks fetched on demand, keyed by the t7 buffer
   std::unordered_map<uint32_t, std::vector<uint32_t>> blocks;  // worker only: block -> min(count,128) * 8 words
   std::unordered_set<uint32_t> asked;                          // worker only
   size_t words = 0;                                            // worker only
+  // the t8 entry (position, count) each block was fetched for: a block whose entry changed since (DCS streams terrain
+  // into reused block slots: flight 20261206-1835, 320 entries changed) is fetched again (worker only)
+  std::unordered_map<uint32_t, eoracle::Block> ent;
 };
 using BcP = std::shared_ptr<BlockCache>;
 BcP g_bc;  // render thread: the current t7 buffer's cache
@@ -173,6 +176,7 @@ constexpr size_t kBcMaxWords = 64ull << 20;  // 256 MB of instance words, then t
 struct Req {
   BcP bc;
   uint32_t block, count;
+  eoracle::Block ent{};  // its t8 entry when asked for
 };
 std::mutex g_reqMu;
 std::vector<Req> g_req;  // worker -> render thread
@@ -229,6 +233,7 @@ struct Prod {
   Copy t9, cb0, cb10, cb11;  // Parse with blocks (aux with 4-byte t8 / t9: t9, cb10, cb11 too)
   Copy t8a;                  // aux with 4-byte t8 / t9: its t8 (<= 4 MB)
   Copy x0, x1, x2, x6, xcb1;  // E8 dump only: the Parse's other inputs (t0, t1, t2, t6, cb1)
+  Copy c8cap;                 // the Parse's t8 at its dispatch (blocks: position, count), whole
   bool sameT7 = false;       // aux: its t7 is the chain's instance buffer (the Parse's)
   const void* obj = nullptr; // the dispatched object (Parse: the fast proof learns its layout from the oracle)
   MirP m3, m4, m8, mSub;     // its tables (addsubobjects: mSub)
@@ -264,11 +269,11 @@ std::unordered_map<ID3D11ComputeShader*, uint8_t> g_kind;
 std::atomic<UINT> g_mainCopyBytes{16u << 20};  // mainBuffer bytes copied per capture (the worker raises it)
 std::atomic<uint64_t> c_caps{0}, c_lost{0}, c_argsOverflow{0}, c_budget{0}, c_binds{0}, c_seen{0};
 std::atomic<uint64_t> c_stale{0}, c_chains{0}, c_starts{0}, c_noDraws{0}, c_fetchRuns{0}, c_fetchBlocks{0};
-std::atomic<uint64_t> c_seenAux{0}, c_seenAsub{0}, c_dups{0};
+std::atomic<uint64_t> c_seenAux{0}, c_seenAsub{0}, c_dups{0};  // seen by kind (Parse with blocks = c_chains); repeats
 std::atomic<uint64_t> c_argsOob{0}, c_missionResets{0}, c_otherInChain{0}, c_foreign{0};
-std::atomic<bool> g_missionReq{false};
-std::atomic<bool> g_dumpExtra{false};  // E8 dump: the render thread copies the Parse's other inputs too
-std::atomic<bool> g_upWithdrawReq{false};  // the oracle went off: the render thread takes the upload capture out  // a mission event: the render thread lets go of DCS's objects (levers audit E11)  // seen by kind (Parse with blocks = c_chains); repeats
+std::atomic<bool> g_missionReq{false};     // a mission event: the render thread lets go of DCS's objects (levers audit E11)
+std::atomic<bool> g_dumpExtra{false};      // E8 dump: the render thread copies the Parse's other inputs too
+std::atomic<bool> g_upWithdrawReq{false};  // the oracle went off: the render thread takes the upload capture out
 // the previous observed dispatch: one D3D dispatch can reach the observer twice (chain_fast.h's identification probe hook
 // on top of ShaderFast's, each calling it); the second call has the same object and groups and no bind or setter between
 struct LastDisp {
@@ -704,7 +709,7 @@ void FastRun(FastJob& j, std::unordered_map<uint32_t, Sum>& sums, const BlockCac
       ++j.missing;
       auto a = asked.find(b);
       if ((a == asked.end() || now - a->second > static_cast<uint64_t>(2 * g_tscHz)) && want.size() < 256)
-        asked[b] = now, want.push_back(Req{j.bc, b, blk.count});
+        asked[b] = now, want.push_back(Req{j.bc, b, blk.count, blk});
       continue;
     }
     Sum& s = sums[b];
@@ -1012,7 +1017,7 @@ void ObsDispatch(Ctx* c, ID3D11ComputeShader* hinted, UINT x, UINT y, UINT z) {
     if (e.n == e.prods.size()) e.prods.emplace_back();
     Prod& p = e.prods[e.n++];
     p.kind = k, p.x = x, p.obj = cs;
-    for (Copy* q : {&p.sums, &p.t9, &p.t8a, &p.cb0, &p.cb10, &p.cb11, &p.c3, &p.c4, &p.c8, &p.cSub, &p.x0, &p.x1, &p.x2, &p.x6, &p.xcb1})
+    for (Copy* q : {&p.sums, &p.t9, &p.t8a, &p.cb0, &p.cb10, &p.cb11, &p.c3, &p.c4, &p.c8, &p.cSub, &p.x0, &p.x1, &p.x2, &p.x6, &p.xcb1, &p.c8cap})
       q->p = nullptr, q->used = false;
     p.m3 = p.m4 = p.m8 = p.mSub = nullptr;
     p.bc = nullptr;
@@ -1031,6 +1036,7 @@ void ObsDispatch(Ctx* c, ID3D11ComputeShader* hinted, UINT x, UINT y, UINT z) {
       if ((p.m3 = MirFor(b3, cp)) && cp && !CopyOut(c, d, b3, 0, p.c3)) p.m3->pending = false;
       if ((p.m4 = MirFor(b4, cp)) && cp && !CopyOut(c, d, b4, 0, p.c4)) p.m4->pending = false;
       if ((p.m8 = MirFor(b8, cp)) && cp && !CopyOut(c, d, b8, 0, p.c8)) p.m8->pending = false;
+      CopyOut(c, d, b8, 0, p.c8cap);  // t8 as this chain reads it (streaming changes it in flight)
       if (b7) {
         if (!g_bc || g_bc->buf != b7) {  // a new instance buffer (mission change): a new cache
           if (g_bc) Rel(g_bc->buf), g_bc->buf = nullptr;
@@ -1167,7 +1173,7 @@ template <class F>
 inline void ForCopies(Cap& e, F f) {
   for (size_t i = 0; i < e.n && i < e.prods.size(); ++i) {
     Prod& p = e.prods[i];
-    for (Copy* k : {&p.sums, &p.t9, &p.t8a, &p.cb0, &p.cb10, &p.cb11, &p.c3, &p.c4, &p.c8, &p.cSub, &p.x0, &p.x1, &p.x2, &p.x6, &p.xcb1})
+    for (Copy* k : {&p.sums, &p.t9, &p.t8a, &p.cb0, &p.cb10, &p.cb11, &p.c3, &p.c4, &p.c8, &p.cSub, &p.x0, &p.x1, &p.x2, &p.x6, &p.xcb1, &p.c8cap})
       if (k->used) f(*k);
   }
   f(e.mainBuf), f(e.sumsFinal), f(e.args);
@@ -1359,7 +1365,7 @@ struct Agg {
   uint64_t parses = 0, simple = 0, packed = 0, unidentified = 0, aux = 0, asub = 0, noSub = 0;
   uint64_t countOk = 0, countBad = 0, feAux = 0, feChild = 0, feOther = 0, tfeAux = 0, tfeChild = 0, tfeOther = 0, badBucket = 0;
   uint64_t mirrorChanged = 0, blocksChanged = 0, mirrorRechecked = 0, blocksRechecked = 0, blocksStale = 0;
-  uint64_t foreignJobs = 0;
+  uint64_t foreignJobs = 0, t8Checked = 0, t8Stale = 0;
   // aux producers (their kernel is not in any readable archive): a chain with one proves nothing (exact exclusion).
   // auxRaw = what the instance proof alone would have said there; auxPred = with the aux list run through the Parse
   // rule when its output identifies it; auxDiag = the aux layout diagnosis.
@@ -1388,6 +1394,7 @@ struct JProd {
   const void* obj = nullptr;
   std::vector<uint32_t> t9, t8a;
   std::vector<uint8_t> cb0b, x0, x1, x2, x6, xcb1;  // E8 dump
+  std::vector<uint8_t> t8cap;                       // the Parse's t8 at its dispatch
   std::vector<uint8_t> cb10, cb11;
   MirP m3, m4, m8, mSub;
   BcP bc;
@@ -1483,6 +1490,7 @@ bool MakeJob(Cap& e, Job& j, Agg& a) {
       q.m3 = p.m3, q.m4 = p.m4, q.m8 = p.m8, q.bc = p.bc;
       q.cb0b = BytesOf(p.cb0), q.x0 = BytesOf(p.x0), q.x1 = BytesOf(p.x1), q.x2 = BytesOf(p.x2), q.x6 = BytesOf(p.x6);
       q.xcb1 = BytesOf(p.xcb1);
+      q.t8cap = BytesOf(p.c8cap);
     } else if (p.kind == kParseAux) {
       q.sameT7 = p.sameT7;
       if (p.t9.p) q.t9.assign(reinterpret_cast<const uint32_t*>(p.t9.p), reinterpret_cast<const uint32_t*>(p.t9.p) + p.t9.bytes / 4);
@@ -1496,10 +1504,17 @@ bool MakeJob(Cap& e, Job& j, Agg& a) {
   return true;
 }
 
+// The chain's t8 as captured with it (per capture since 2026-12-06: t8 changes in flight), else the mirror.
+inline const eoracle::Block* T8(const JProd& q, size_t& n) {
+  if (!q.t8cap.empty()) return n = q.t8cap.size() / 20, reinterpret_cast<const eoracle::Block*>(q.t8cap.data());
+  if (q.m8 && q.m8->ready.load()) return n = q.m8->bytes.size() / 20, reinterpret_cast<const eoracle::Block*>(q.m8->bytes.data());
+  n = 0;
+  return nullptr;
+}
 // An aux producer's t9 is a list of the Parse's blocks: X entries, every one a block of the Parse's block table.
 bool AuxListIsBlocks(const JProd& q, const JProd& par) {
-  if (!par.m8 || !par.m8->ready.load() || q.x == 0 || q.t9.size() < q.x) return false;
-  const size_t n8 = par.m8->bytes.size() / 20;
+  size_t n8 = 0;
+  if (!T8(par, n8) || q.x == 0 || q.t9.size() < q.x) return false;
   for (uint32_t g = 0; g < q.x; ++g)
     if (q.t9[g] >= n8) return false;
   return true;
@@ -1507,9 +1522,11 @@ bool AuxListIsBlocks(const JProd& q, const JProd& par) {
 
 // Ready to evaluate: tables mirrored and every listed block cached (asks for the missing ones once).
 // Block b is cached with the slice its current t8 count needs (levers audit E2 / E3).
-inline bool Cached(const BcP& bc, uint32_t b, uint32_t count) {
+inline bool Cached(const BcP& bc, uint32_t b, const eoracle::Block& blk) {
   auto it = bc->blocks.find(b);
-  return it != bc->blocks.end() && it->second.size() >= static_cast<size_t>((std::min)(count, 128u)) * 8;
+  if (it == bc->blocks.end() || it->second.size() < static_cast<size_t>((std::min)(blk.count, 128u)) * 8) return false;
+  auto e = bc->ent.find(b);
+  return e != bc->ent.end() && !memcmp(&e->second, &blk, sizeof(blk));
 }
 constexpr uint32_t kRecheck = 16;  // cached listed blocks fetched again per job and compared (blocksRechecked)
 uint32_t g_recheckPos = 0;          // worker
@@ -1522,14 +1539,15 @@ bool Ready(Job& j, bool& missingTable, Agg& a) {
     if (q.kind == kAsub && q.mSub && !q.mSub->ready.load()) ok = false, missingTable = true;
     (void)a;
     // aux diagnosis: when its t9 lists blocks of the chain's instance buffer, those blocks are fetched too
-    if (q.kind == kParseAux && par && q.sameT7 && par->m8 && par->bc && par->m8->ready.load() && AuxListIsBlocks(q, *par)) {
-      const auto* blocks = reinterpret_cast<const eoracle::Block*>(par->m8->bytes.data());
+    size_t nPar8 = 0;
+    if (q.kind == kParseAux && par && q.sameT7 && par->bc && T8(*par, nPar8) && AuxListIsBlocks(q, *par)) {
+      const auto* blocks = T8(*par, nPar8);
       std::vector<Req> want;
       for (uint32_t g = 0; g < q.x && g < q.t9.size(); ++g) {
         const uint32_t b = q.t9[g];
-        if (!blocks[b].count || Cached(par->bc, b, blocks[b].count)) continue;
+        if (!blocks[b].count || Cached(par->bc, b, blocks[b])) continue;
         ok = false;
-        if (par->bc->asked.insert(b).second) want.push_back(Req{par->bc, b, blocks[b].count});
+        if (par->bc->asked.insert(b).second) want.push_back(Req{par->bc, b, blocks[b].count, blocks[b]});
       }
       if (!want.empty()) {
         std::lock_guard<std::mutex> lock(g_reqMu);
@@ -1538,26 +1556,26 @@ bool Ready(Job& j, bool& missingTable, Agg& a) {
       continue;
     }
     if (q.kind != kParseBlocks) continue;
-    if (!q.m3 || !q.m4 || !q.m8 || !q.bc || !q.m3->ready.load() || !q.m4->ready.load() || !q.m8->ready.load()) {
+    size_t n8 = 0;
+    if (!q.m3 || !q.m4 || !q.bc || !q.m3->ready.load() || !q.m4->ready.load() || !T8(q, n8)) {
       ok = false, missingTable = true;
       continue;
     }
-    const auto* blocks = reinterpret_cast<const eoracle::Block*>(q.m8->bytes.data());
-    const size_t n8 = q.m8->bytes.size() / 20;
+    const auto* blocks = T8(q, n8);
     std::vector<Req> want;
     bool all = true;
     for (uint32_t g = 0; g < q.x && g < q.t9.size(); ++g) {
       const uint32_t b = q.t9[g];
-      if (b >= n8 || !blocks[b].count || Cached(q.bc, b, blocks[b].count)) continue;
+      if (b >= n8 || !blocks[b].count || Cached(q.bc, b, blocks[b])) continue;
       ok = false, all = false;
       if (q.bc->blocks.count(b)) ++a.blocksStale;  // cached with a smaller count than t8's now: fetched again
-      if (q.bc->asked.insert(b).second) want.push_back(Req{q.bc, b, blocks[b].count});
+      if (q.bc->asked.insert(b).second) want.push_back(Req{q.bc, b, blocks[b].count, blocks[b]});
     }
     if (all && !j.rechecked && q.x) {  // every listed block cached: a few of them read again and compared
       j.rechecked = true;
       for (uint32_t k = 0; k < kRecheck && k < q.x; ++k) {
         const uint32_t b = q.t9[(g_recheckPos++) % (std::min)(q.x, static_cast<uint32_t>(q.t9.size()))];
-        if (b < n8 && blocks[b].count && q.bc->asked.insert(b).second) want.push_back(Req{q.bc, b, blocks[b].count});
+        if (b < n8 && blocks[b].count && q.bc->asked.insert(b).second) want.push_back(Req{q.bc, b, blocks[b].count, blocks[b]});
       }
     }
     if (!want.empty()) {
@@ -1593,6 +1611,7 @@ void TakeFetch(Agg& a) {
       }
       bc->words += w.size();
       bc->blocks[r.block] = std::move(w);
+      bc->ent[r.block] = r.ent;
       bc->asked.erase(r.block);
     }
   }
@@ -1606,8 +1625,9 @@ void TakeFetch(Agg& a) {
 int IdentifyList(const JProd& q, const std::vector<uint32_t>& list, uint32_t x, const eoracle::Cam& cam, const Job& j,
                  uint32_t r0, uint32_t r1) {
   if (r1 <= r0) return -1;
-  const auto* blocks = reinterpret_cast<const eoracle::Block*>(q.m8->bytes.data());
-  const size_t n8 = q.m8->bytes.size() / 20;
+  size_t n8 = 0;
+  const auto* blocks = T8(q, n8);
+  if (!blocks) return -1;
   int verdict = -1;
   for (int v = 0; v < 2; ++v) {
     std::unordered_set<uint64_t> piv;
@@ -1692,7 +1712,9 @@ void Evaluate(const Job& j, double tscHz, Agg& a) {
     }
     ++a.parses;
     eoracle::Cam cam;
-    if (!q.m3 || !q.m4 || !q.m8 || !q.bc || q.t9.empty() ||
+    size_t qn8 = 0;
+    const eoracle::Block* qb8 = T8(q, qn8);
+    if (!q.m3 || !q.m4 || !qb8 || !q.bc || q.t9.empty() ||
         !eoracle::CamFrom(q.cb10.data(), q.cb10.size(), q.cb11.data(), q.cb11.size(), cam)) {
       res.all = tres.all = true;
       ++a.noInput;
@@ -1713,14 +1735,29 @@ void Evaluate(const Job& j, double tscHz, Agg& a) {
     ++(v ? a.packed : a.simple);
     if (parV < 0) parV = v;
     FastLearnVariant(q.obj, v);
-    eoracle::EvalDispatchS(static_cast<eoracle::Variant>(v), tabs, cam, q.t9.data(), q.t9.size(), q.x,
-                           reinterpret_cast<const eoracle::Block*>(q.m8->bytes.data()), q.m8->bytes.size() / 20,
+    // how wrong the mirrored t8 would have been for this chain's listed blocks (the fast proof uses the mirror)
+    if (!q.t8cap.empty() && q.m8 && q.m8->ready.load()) {
+      const auto* mb = reinterpret_cast<const eoracle::Block*>(q.m8->bytes.data());
+      const size_t mn = q.m8->bytes.size() / 20;
+      for (uint32_t g = 0; g < q.x && g < q.t9.size(); ++g) {
+        const uint32_t b = q.t9[g];
+        if (b >= qn8) continue;
+        ++a.t8Checked;
+        if (b >= mn || memcmp(&mb[b], &qb8[b], sizeof(eoracle::Block))) ++a.t8Stale;
+      }
+    }
+    eoracle::EvalDispatchS(static_cast<eoracle::Variant>(v), tabs, cam, q.t9.data(), q.t9.size(), q.x, qb8, qn8,
                            [&](uint32_t b, uint32_t count) -> const uint32_t* {
                              // levers audit E3: a cached slice shorter than the current count (the block grew after
-                             // its fetch) is no slice: the proof then says "everything possible"
+                             // its fetch) is no slice: the proof then says "everything possible"; so is a slice
+                             // fetched for another t8 entry (a reused block slot)
                              auto it = q.bc->blocks.find(b);
                              const size_t need = static_cast<size_t>((std::min)(count, 128u)) * 8;
-                             return it == q.bc->blocks.end() || it->second.size() < need ? nullptr : it->second.data();
+                             if (it == q.bc->blocks.end() || it->second.size() < need) return nullptr;
+                             auto e = q.bc->ent.find(b);
+                             if (b >= qn8 || e == q.bc->ent.end() || memcmp(&e->second, &qb8[b], sizeof(eoracle::Block)))
+                               return nullptr;
+                             return it->second.data();
                            },
                            res);
   }
@@ -1752,8 +1789,9 @@ void Evaluate(const Job& j, double tscHz, Agg& a) {
       predOk = false;
       continue;
     }
-    eoracle::EvalDispatchS(static_cast<eoracle::Variant>(av), tabs, ac, q.t9.data(), q.t9.size(), q.x,
-                           reinterpret_cast<const eoracle::Block*>(par->m8->bytes.data()), par->m8->bytes.size() / 20,
+    size_t pn8 = 0;
+    const eoracle::Block* pb8 = T8(*par, pn8);
+    eoracle::EvalDispatchS(static_cast<eoracle::Variant>(av), tabs, ac, q.t9.data(), q.t9.size(), q.x, pb8, pn8,
                            [&](uint32_t b, uint32_t count) -> const uint32_t* {
                              auto it = par->bc->blocks.find(b);
                              const size_t need = static_cast<size_t>((std::min)(count, 128u)) * 8;
@@ -1860,7 +1898,7 @@ inline void AddAgg(Agg& g, const Agg& a) {
   g.tfeAux += a.tfeAux, g.tfeChild += a.tfeChild, g.tfeOther += a.tfeOther;
   g.mirrorChanged += a.mirrorChanged, g.blocksChanged += a.blocksChanged, g.evalMs += a.evalMs;
   g.mirrorRechecked += a.mirrorRechecked, g.blocksRechecked += a.blocksRechecked, g.blocksStale += a.blocksStale;
-  g.foreignJobs += a.foreignJobs;
+  g.foreignJobs += a.foreignJobs, g.t8Checked += a.t8Checked, g.t8Stale += a.t8Stale;
   g.auxJobs += a.auxJobs, g.auxExcluded += a.auxExcluded, g.auxRawProven += a.auxRawProven;
   g.auxRawFalse += a.auxRawFalse, g.auxPredJobs += a.auxPredJobs, g.auxPredProven += a.auxPredProven;
   g.auxPredFalse += a.auxPredFalse, g.auxSameT7 += a.auxSameT7, g.auxListBlocks += a.auxListBlocks;
@@ -1929,7 +1967,9 @@ void DumpTick() {
 void DumpJob(const Job& j, int jobPass, int parV, bool hasAux) {
   if (jobPass < 0 || jobPass >= kPassN || g_dumpLeft[jobPass] <= 0 || parV < 0 || j.prods.empty()) return;
   const JProd& q = j.prods[0];
-  if (q.kind != kParseBlocks || q.x0.empty() || !q.m3 || !q.m4 || !q.m8 || !q.bc || q.t9.empty()) return;
+  size_t dn8 = 0;
+  const eoracle::Block* db8 = T8(q, dn8);
+  if (q.kind != kParseBlocks || q.x0.empty() || !q.m3 || !q.m4 || !db8 || !q.bc || q.t9.empty()) return;
   const JProd* asub = nullptr;
   for (const JProd& p : j.prods)
     if (p.kind == kAsub && p.mSub && p.mSub->ready.load()) asub = &p;
@@ -1943,7 +1983,7 @@ void DumpJob(const Job& j, int jobPass, int parV, bool hasAux) {
   ok = ok && WriteBin(dir, L"t2.bin", q.x2.data(), q.x2.size()) && WriteBin(dir, L"t6.bin", q.x6.data(), q.x6.size());
   ok = ok && WriteBin(dir, L"t3.bin", q.m3->bytes.data(), q.m3->bytes.size());
   ok = ok && WriteBin(dir, L"t4.bin", q.m4->bytes.data(), q.m4->bytes.size());
-  ok = ok && WriteBin(dir, L"t8.bin", q.m8->bytes.data(), q.m8->bytes.size());
+  ok = ok && WriteBin(dir, L"t8.bin", db8, dn8 * 20);
   ok = ok && WriteBin(dir, L"t9.bin", q.t9.data(), q.t9.size() * 4);
   ok = ok && WriteBin(dir, L"cb0.bin", q.cb0b.data(), q.cb0b.size()) && WriteBin(dir, L"cb1.bin", q.xcb1.data(), q.xcb1.size());
   ok = ok && WriteBin(dir, L"cb10.bin", q.cb10.data(), q.cb10.size()) && WriteBin(dir, L"cb11.bin", q.cb11.data(), q.cb11.size());
@@ -2051,7 +2091,7 @@ std::string Line(double sec, int block, const char* const* passName) {
            "auxJobs=%llu auxExcluded=%llu auxRaw proven=%llu falseEmpty=%llu auxPred jobs=%llu proven=%llu "
            "falseEmpty=%llu auxDiag sameT7=%llu listBlocks=%llu ident simple=%llu packed=%llu none=%llu "
            "rechecks mirror=%llu changed=%llu blocks=%llu changed=%llu stale=%llu foreign jobs=%llu writers=%llu "
-           "seenOther=%llu argsOob=%llu missionResets=%llu build=%s",
+           "seenOther=%llu argsOob=%llu missionResets=%llu t8 listed=%llu mirrorStale=%llu build=%s",
            sec, block, g_every.load(), (unsigned long long)a.jobs, (unsigned long long)a.incomplete,
            (unsigned long long)a.truncated, (unsigned long long)a.noInput, (unsigned long long)a.timeouts,
            (unsigned long long)a.dropped, (unsigned long long)c_lost.exchange(0),
@@ -2077,10 +2117,16 @@ std::string Line(double sec, int block, const char* const* passName) {
            (unsigned long long)a.blocksRechecked, (unsigned long long)a.blocksChanged, (unsigned long long)a.blocksStale,
            (unsigned long long)a.foreignJobs, (unsigned long long)c_foreign.exchange(0),
            (unsigned long long)c_otherInChain.exchange(0), (unsigned long long)c_argsOob.exchange(0),
-           (unsigned long long)c_missionResets.exchange(0), DCSQV_COMMIT);
+           (unsigned long long)c_missionResets.exchange(0), (unsigned long long)a.t8Checked,
+           (unsigned long long)a.t8Stale, DCSQV_COMMIT);
   s = b;
+  // DcsQvCull.log cuts a line at 2048 characters (flights 20261206-1827 / 1835 lost the passes' end, the fast proof and
+  // the self-check): the header keeps the self-check at its end; each pass and the fast proof get a line of their own,
+  // tagged with the block (separated by '\n'; TickOracle logs each piece)
+  std::string passes;
   for (int i = 0; i < kPassN; ++i) {
     const PassAgg& p = a.p[i];
+    passes += "\nempty oracle pass block=" + std::to_string(block);
     snprintf(b, sizeof(b),
              " | %s jobs=%llu draws=%llu empty=%llu proven=%llu (%.1f %%) falseEmpty=%llu tables=%llu (%.1f %%) "
              "tablesFalse=%llu gap_us empty=%.1f proven=%.1f tables=%.1f cam ortho=%d dist=%g factor=%g opp=%llu "
@@ -2091,16 +2137,16 @@ std::string Line(double sec, int block, const char* const* passName) {
              p.emptyGapUs, p.provenGapUs, p.tprovenGapUs, p.ortho, p.orthoDist, p.factor, (unsigned long long)p.opp,
              (unsigned long long)p.items, (unsigned long long)p.itemsDraws, (unsigned long long)p.itemsEmpty,
              (unsigned long long)p.itemsProven, p.itemUs, p.itemEmptyUs, p.itemProvenUs);
-    s += b;
+    passes += b;
   }
   snprintf(b, sizeof(b), " | total jobs=%llu identified=%llu withSub=%llu parseCoverage=%llu/%llu ",
            (unsigned long long)t.jobs, (unsigned long long)(t.simple + t.packed),
            (unsigned long long)(t.jobs - (std::min)(t.jobs, t.noSub)), (unsigned long long)c_totChains.load(),
            (unsigned long long)c_totAsub.load());
   s += b;
-  s += FastLine(passName);
-  s += " ";
   s += SelfCheck(t, passName);
+  s += passes;
+  s += "\nempty oracle fast block=" + std::to_string(block) + FastLine(passName);
   (void)sec;
   return s;
 }
@@ -2110,7 +2156,7 @@ void ReleaseAll() {
   for (Cap& e : g_cap) {
     if (e.state == 3) continue;  // the worker holds it (shutdown only: left to the process exit)
     for (Prod& p : e.prods)
-      for (Copy* k : {&p.sums, &p.t9, &p.t8a, &p.cb0, &p.cb10, &p.cb11, &p.c3, &p.c4, &p.c8, &p.cSub, &p.x0, &p.x1, &p.x2, &p.x6, &p.xcb1})
+      for (Copy* k : {&p.sums, &p.t9, &p.t8a, &p.cb0, &p.cb10, &p.cb11, &p.c3, &p.c4, &p.c8, &p.cSub, &p.x0, &p.x1, &p.x2, &p.x6, &p.xcb1, &p.c8cap})
         Rel(k->st), k->st = nullptr;
     for (Copy* k : {&e.mainBuf, &e.sumsFinal, &e.args}) Rel(k->st), k->st = nullptr;
     e = Cap{};
