@@ -25,7 +25,7 @@ Everything the app changes in DCS is backed up and comes back with one button, *
 
 ## What's new in 0.7
 
-**New in 0.7.5:** less work on DCS's render thread in the cockpit (about 2.5 ms per frame in the F-14B), cheaper tree shadows (up to 0.4 ms of GPU time), faster distant trees and object culling, the canopy and trail fix in low light only by default, and clearer option texts. [Release notes](docs/RELEASE_NOTES.md#075-preview).
+**New in 0.7.5:** less work on DCS's render thread in the cockpit (about 2.5 ms per frame in the F-14B), cheaper tree shadows (up to about 0.4 ms of GPU time), faster distant trees and object culling, the canopy and trail fix in low light only by default, and clearer option texts. [Release notes](docs/RELEASE_NOTES.md#075-preview).
 
 **New in 0.7.4:** DLSS improvements: Canopy frame and aircraft trails clears the trail of copies behind canopy frames and aircraft at dusk and at night, and lights and afterburners move with their aircraft (fixes for wing vapour and the cockpit glass, and DLSS auto exposure, can be turned on too); periphery preset M again; a renamed `nvngx_dlss.dll` is refused for DLSS 5 (#56), and fixes for Quad Views, frame generation and the engine module. [Release notes](docs/RELEASE_NOTES.md#074-preview).
 

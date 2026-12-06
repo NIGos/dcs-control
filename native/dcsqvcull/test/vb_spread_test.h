@@ -544,7 +544,7 @@ void WarpPathTests() {
       g_resetReq = true;
       g_window.fetch_add(1);
       const uint64_t sp0 = c_drawsSpread.load(), fsp0 = c_flatSpread.load(), fst0 = c_flatStock.load(),
-                     cp0 = c_copies.load(), rc0 = c_recopies.load();
+                     cp0 = c_copies.load(), rc0 = c_recopies.load(), ds0 = c_drawsStock.load();
       bool b1 = false, b2 = false, b3 = false;
       const std::vector<uint8_t> gbOld = Frame(r, pass, 7600, r.vbDyn, &b1);  // G-buffer pass: copy of the old bytes
       uint8_t changed[720];
@@ -552,13 +552,14 @@ void WarpPathTests() {
       for (int v = 0; v < 10; ++v) changed[v * 72 + 13] ^= 0x5a;  // a byte of TEXCOORD1 in every vertex
       r.w.c->UpdateSubresource(r.vbDyn, 0, nullptr, changed, 0, 0);  // DCS updates the VB within the frame
       const std::vector<uint8_t> flatNew = Frame(r, fp, 7600, r.vbDyn, &b2);  // the flat pass of the same frame
-      // R8 #1: the G-buffer pass leaves a non-IMMUTABLE VB on DCS's binding too (no copy made)
-      const bool spreadGb = c_drawsSpread.load() == sp0 && c_copies.load() == cp0 && c_recopies.load() == rc0;
+      // R8 #1: the G-buffer pass leaves a non-IMMUTABLE VB on DCS's binding too (no copy made), counted stock (R9 #3)
+      const bool spreadGb = c_drawsSpread.load() == sp0 && c_drawsStock.load() == ds0 + 1 && c_copies.load() == cp0 &&
+                            c_recopies.load() == rc0;
       const bool flatStock = c_flatStock.load() == fst0 + 1 && c_flatSpread.load() == fsp0;
       g_stride = 0;
       const std::vector<uint8_t> stockNew = Frame(r, fp, 7601, r.vbDyn, &b3);  // DCS's picture of the new bytes
       Check(spreadGb && flatStock && b1 && b2 && b3,
-            "vbsp: DEFAULT VB: left on DCS's binding in the flat pass (flat stock +1) and in the G-buffer pass (no copy)");
+            "vbsp: DEFAULT VB: left on DCS's binding in the flat pass (flat stock +1) and in the G-buffer pass (no copy, stock +1)");
       Check(flatNew == stockNew && flatNew != gbOld,
             "vbsp: flat pass, DEFAULT VB updated after the G-buffer pass of the same frame: the image follows DCS's new bytes");
       // the IMMUTABLE billboard VB is still spread in the flat pass at the default mask 5

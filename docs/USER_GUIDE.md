@@ -38,6 +38,7 @@
 ## New in 0.7.5
 
 - **Three more GPU savings** on the Engine page, on by default, with the same image: **Faster distant trees**, **Packed distant trees** and **Faster object culling**. Each saves from a few tenths of a millisecond to about 1 ms of GPU time per frame, depending on the scene (RTX 5090). **Skip unused effects** is now on by default too. See [Engine Optimizations](#engine-optimizations).
+- **Less work on DCS's render thread**, with the same image: Engine Optimizations no longer re-check DCS's cockpit draws every frame, about 2.5 ms less render-thread time per frame in the F-14B cockpit.
 - **Fix canopy and aircraft trails** (DLSS page, in the DLSS improvements' Parts fold, right under Canopy frame and aircraft trails): **Low light only**, the default, runs the fix only at dusk and at night. By day DLSS handles these edges itself and the image is left as DLSS made it. **Always** runs it in any light, as in 0.7.4. See [DLSS](#dlss).
 - **Horizontal offset** (Quad Views page, Set here, fixed focus): moves the focus area sideways in both eyes, inward or outward (GitHub #58). See [Quad Views](#quad-views).
 - **Keep VectorXR head rotation** (DCS & headset page, off by default): VectorXR's Pivot stays on in the DCS that DCS Control starts. See [VectorXR head rotation](#vectorxr-head-rotation).

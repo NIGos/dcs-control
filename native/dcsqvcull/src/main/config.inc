@@ -390,7 +390,7 @@ bool g_mute = false;  // set by the offline tests
 // reference count as before (test/rt_lean_test.h compares the old and new paths).
 //   32 kSrMaskSave    the DLSS mask replays' save / restore (fixation_depth.h MaskReplayBegin / End): no 2.7 KB clear
 //                     of a save block that the last restore left empty, the UAV range found in one scan, only the
-//                     saved slots released, the device's UAV slot count kept per device
+//                     saved slots released
 //   64 kSrTexPrefetch the recorders' texture checks (gb_rec.h CheckSegmentRaw / PlanSegRaw, shadow_rec.h
 //                     CheckTexturesRaw) prefetch the entries and texture lines they read a few entries ahead
 //  128 kSrPassRec     early_shaders.h RecOf: a small direct-mapped cache of the pass records in front of the map

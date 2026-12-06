@@ -844,7 +844,7 @@ bool DrawPre(Ctx* c, ID3D11Device* d) {
   } else if (g_rt.stride > 0 && !FlatSpreadAllowed(g_rt.passKind, vbUsage)) {
     // a VB DCS may update within the frame: DCS's own binding, no copy made or refreshed (REVIEW_R7 #4, R8 #1)
     g_rt.restore = false;
-    if (g_rt.passKind == kPairFlat) c_flatStock.fetch_add(1, std::memory_order_relaxed);
+    (flatPass ? c_flatStock : c_drawsStock).fetch_add(1, std::memory_order_relaxed);  // R9 #3: the counters add up
     if (!g_flatMutableLogged) {
       g_flatMutableLogged = true;
       Note("vb spread: billboard VB %p has usage %d (not IMMUTABLE): left on DCS's own binding (logged once)",

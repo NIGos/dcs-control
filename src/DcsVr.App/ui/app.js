@@ -2457,7 +2457,7 @@ const FEATURE_GUIDE = [
    cost:'None. Undone when DCS exits.'},
   {section:'every', page:'dlss', name:'DLSS improvements', impact:'Calmer image', on:p => usesAnyDlssImprovement(p),
    gives:'Cleaner DLSS when you move: far fewer trails of copies behind canopy frames and aircraft, and lights and afterburners move with their aircraft.',
-   expect:'Cleaner edges, mostly at dusk and at night. More parts (wing vapour, cockpit glass, auto exposure) can be turned on in its fold. It works in flight; auto exposure applies at the next mission load.',
+   expect:'Cleaner edges, mostly at dusk and at night. Its parts (wing vapour, cockpit glass, auto exposure and others) are all on by default and can be turned off one by one in its fold. It works in flight; auto exposure applies at the next mission load.',
    cost:'About 0.3 ms per frame on an RTX 5090.',
    needs:'DCS\'s Upscaling set to DLSS. In VR or on a monitor.'},
   {section:'vr', page:'foveation', name:'Quad Views', impact:'More FPS', on:p => p.quadViews !== 'None',

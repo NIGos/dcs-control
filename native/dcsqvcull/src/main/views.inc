@@ -474,6 +474,8 @@ void Prepare(uint32_t count, uint8_t* infos, Patch* patches, size_t maxPatches, 
     }
   // W1 no-submit's spatial guard: the four HMD cameras of this frame (w1cam above). Not ok unless both periphery views
   // have a focus partner and every frustum decoded: w1 then draws the views.
+  // REVIEW_R9 #2: g_engaged read once, so the w1 cameras and TvPatch below agree on Three views within this Prepare.
+  const bool tvEngaged = tvc::g_engaged.load(std::memory_order_relaxed);
   if (w1cam::g_want.load(std::memory_order_relaxed)) {
     w1cam::Cam cams[4];
     const ViewInfo* per[2] = {};
@@ -485,7 +487,6 @@ void Prepare(uint32_t count, uint8_t* infos, Patch* patches, size_t maxPatches, 
       // REVIEW_R8 #2: with Three views engaged the right periphery (the second periphery view in collect order, TvPatch)
       // culls with a strip volume patched AFTER this point, so its full frustum would claim directions its draws never
       // tested: no camera for it, w1 draws that view (stock), as with any view whose camera is not ok.
-      const bool tvEngaged = tvc::g_engaged.load(std::memory_order_relaxed);
       for (int k = 0; k < 4; ++k) {
         if (!hmd[k]->fr.valid || (tvEngaged && k == 1)) continue;
         cams[k].ok = true;
@@ -497,7 +498,7 @@ void Prepare(uint32_t count, uint8_t* infos, Patch* patches, size_t maxPatches, 
     w1cam::Publish(g_quadFrame.load(std::memory_order_relaxed), cams);
   }
   // Three views (engaged by the worker only with the engine on): the right periphery's strip, before R3's exclusion.
-  const int tvRight = tvc::g_engaged.load(std::memory_order_relaxed) && !g_faulted.load()
+  const int tvRight = tvEngaged && !g_faulted.load()
                           ? TvPatch(count, infos, patches, maxPatches, patchedOut, views)
                           : -1;
   if (!g_enabled.load() || g_faulted.load() || g_perceptionOnly.load(std::memory_order_relaxed)) return;
