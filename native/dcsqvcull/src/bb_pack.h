@@ -58,6 +58,25 @@
 // unless it reads SV_PrimitiveID (packed primitive ids run to 6K - 1): the cache scan counts speedtree pixel shaders
 // that read it (logged). Image check: HoldPose dumps OFF / ON / OFF (RUNBOOK).
 //
+// Flat shadows (k16flat, 2026-12-06; artifacts\rt-audit-2026-12-05\K16_FLAT.md; B_TREES_TERRAIN lever L4): [D3D]
+// BillboardPack + 256 (kPackFlatBit; 272 = K16 in the G-buffer passes AND in SimpleFlatShadowPass) packs the flat
+// shadow pass's billboard draws too. Default off: the app writes 16 / 0, never the bit; without it nothing below is
+// read, created or armed. Why the G-buffer set excludes the shadow files: their VS draws another pass (and the
+// cascades were never measured); nothing in the shadow VS stops the patch. DCS's flat VS (speedtree5.1.shadows.fx,
+// a7697f1f on 2.9.31) has the G-buffer VS's layout: SV_VertexID declared in the signature at v0 and never read,
+// SV_InstanceID at v1 read twice (the list index and the compare with `counts`). The patch adds two integer
+// instructions (udiv, imad) before DCS's first one and renames v1 to the new temp; no float instruction is added,
+// removed or reordered. The flat set is a second candidate list (g_fcands), read from the speedtree *shadow* cache files
+// only while the bit is wanted, identified by the same stream-output byte compare on DCS's own flat draw, and only
+// against flat-pass VS objects (a G-buffer VS never probes a shadow candidate, nor the other way round). The packed draw
+// is the same swap; only IMMUTABLE VBs (the spread's rule in the flat pass, REVIEW_R7 #4). A shadow pixel shader that
+// reads SV_PrimitiveID refuses the flat set for the session (G-buffer packing unaffected; 2.9.31: none). Tail ids in
+// the flat VS: the compare with `counts` zeroes the instance basis, so the vertices of a tail billboard all land on one
+// point (the light-facing card's on a NaN point, 0 / 0 of its normalisation): zero-area or discarded triangles, no
+// sample covered. WARP proves the flat draw byte-identical (bb_pack_flat_test.h, DCS's own flat VS / PS when this PC
+// has the cache); the real GPU's driver compiles the patched VS itself, so QV_BBPK_FLAT_PERF=1 (quiet lock) repeats the
+// byte compare on the GPU before any default.
+//
 // Counters and the summary: appended to vb_spread.h's window line (" | pack K=..."), notes via vbsp::Note.
 // Included once from main.cpp (main/features.inc) after per_eye_pass.h (uses vbsp, eshd, pep, chainfast, Log, g_dir).
 #pragma once
@@ -479,12 +498,16 @@ inline std::string Meta2Key(const uint8_t* b, size_t n) {
   if (len == 0 || len > 8192 || static_cast<size_t>(k - b) + len > n) return {};
   return std::string(reinterpret_cast<const char*>(k), len);
 }
-// A G-buffer speedtree effect: the fx name has "speedtree" and no "shadow".
-inline bool SpeedtreeGBufferKey(const std::string& key) {
+// A speedtree effect: 0 none, 1 G-buffer (the fx name has "speedtree" and no "shadow"), 2 shadows (speedtree and
+// "shadow": speedtree5.1.shadows.fx, its flat and cascade techniques; the flat set, k16flat).
+inline int SpeedtreeKind(const std::string& key) {
   std::string fx = key.substr(0, key.find('|'));
   for (char& ch : fx) ch = static_cast<char>(tolower(static_cast<unsigned char>(ch)));
-  return fx.find("speedtree") != std::string::npos && fx.find("shadow") == std::string::npos;
+  if (fx.find("speedtree") == std::string::npos) return 0;
+  return fx.find("shadow") == std::string::npos ? 1 : 2;
 }
+inline bool SpeedtreeGBufferKey(const std::string& key) { return SpeedtreeKind(key) == 1; }
+inline bool SpeedtreeShadowKey(const std::string& key) { return SpeedtreeKind(key) == 2; }
 struct ScanStats {
   uint32_t files = 0, unreadable = 0, speedtree = 0, blobs = 0, vs = 0, duplicates = 0, patched = 0, refused = 0, ps = 0,
            psPrimId = 0;
@@ -561,10 +584,21 @@ struct Cand {
 std::vector<std::unique_ptr<Cand>> g_cands;  // filled before g_nCands is published, never resized after
 std::atomic<int> g_nCands{0};
 std::atomic<bool> g_scanned{false};  // the cache scan ran (g_nCands may be 0)
-UINT g_maxSoStride = 0;              // published with g_nCands
+UINT g_maxSoStride = 0;              // published with g_nCands / g_nFCands (only grows before either is published)
 std::atomic<ID3D11ComputeShader*> g_cs[kKs] = {};
 std::atomic<bool> g_kReady[kKs] = {};  // patched VS + CS of that K built (some candidates may have failed)
 ScanStats g_scan;
+// The flat set (k16flat, BillboardPack + 256): the speedtree shadow files' VS, read and built only while the bit is
+// wanted; same rules as the G-buffer set (filled before g_nFCands is published, never resized after).
+std::vector<std::unique_ptr<Cand>> g_fcands;
+std::atomic<int> g_nFCands{0};
+std::atomic<bool> g_fscanned{false};
+std::atomic<bool> g_fkReady[kKs] = {};
+std::atomic<bool> g_flatWanted{false};  // the worker's last OnConfigure asked for the flat set
+std::atomic<bool> g_flatPrimId{false};  // a shadow speedtree PS reads SV_PrimitiveID: the flat set refused (session)
+ScanStats g_fscan;
+std::vector<std::unique_ptr<Cand>>& Cands(bool flat) { return flat ? g_fcands : g_cands; }
+int NCands(bool flat) { return (flat ? g_nFCands : g_nCands).load(std::memory_order_acquire); }
 std::wstring g_metaDir;  // empty: g_dir + ..\..\metashaders2
 
 // --- the argument ring (built with the first K, render thread uses it after g_ringReady) ---
@@ -594,8 +628,8 @@ void WLine(const char* fmt, ...) {
   if (g_workerLines.size() < 256) g_workerLines.emplace_back(b);
 }
 
-// Adds a candidate (its stream-output GS created); false when the GS cannot be made.
-bool AddCand(ID3D11Device* d, std::vector<uint8_t> blob, std::string where, std::string* why) {
+// Adds a candidate (its stream-output GS created) to the G-buffer set, or the flat set; false when the GS cannot be made.
+bool AddCand(ID3D11Device* d, std::vector<uint8_t> blob, std::string where, std::string* why, bool flat = false) {
   std::unique_ptr<Cand> c(new Cand);
   c->blob = std::move(blob);
   c->where = std::move(where);
@@ -625,19 +659,17 @@ bool AddCand(ID3D11Device* d, std::vector<uint8_t> blob, std::string where, std:
     return *why = b, false;
   }
   g_maxSoStride = (std::max)(g_maxSoStride, c->soStride);
-  g_cands.push_back(std::move(c));
+  Cands(flat).push_back(std::move(c));
   return true;
 }
-// The patched VS of every candidate and the argument CS for K (build thread or tests).
-void BuildK(ID3D11Device* d, int K) {
+// The patched VS of every candidate of one set for K: made, failed.
+void PatchSet(ID3D11Device* d, int K, bool flat, int* made, int* failed) {
   const int ki = KIndex(K);
-  if (ki < 0 || g_kReady[ki].load()) return;
-  const int n = g_nCands.load();
-  int made = 0, failed = 0;
+  const int n = NCands(flat);
   for (int i = 0; i < n && !g_abort.load(); ++i) {
-    Cand& c = *g_cands[i];
+    Cand& c = *Cands(flat)[i];
     if (c.vs[ki].load()) {
-      ++made;
+      ++*made;
       continue;
     }
     std::vector<uint8_t> p;
@@ -646,11 +678,27 @@ void BuildK(ID3D11Device* d, int K) {
     if (PatchInstanceId(c.blob, static_cast<uint32_t>(K), p, why) &&
         SUCCEEDED(d->CreateVertexShader(p.data(), p.size(), nullptr, &vs)) && vs) {
       c.vs[ki].store(vs);
-      ++made;
+      ++*made;
     } else {
-      ++failed;
+      ++*failed;
     }
   }
+}
+// The patched VS of every candidate and the argument CS for K (build thread or tests); the flat set's when it was read.
+void BuildK(ID3D11Device* d, int K) {
+  const int ki = KIndex(K);
+  if (ki < 0) return;
+  if (g_fscanned.load() && !g_fkReady[ki].load()) {  // k16flat: the flat set (read only with BillboardPack + 256)
+    int fm = 0, ff = 0;
+    PatchSet(d, K, true, &fm, &ff);
+    g_fkReady[ki] = true;
+    WLine("bb pack flat: K=%d built: %d of %d flat candidates have a patched vertex shader (%d failed)", K, fm,
+          g_nFCands.load(), ff);
+  }
+  if (g_kReady[ki].load()) return;
+  const int n = g_nCands.load();
+  int made = 0, failed = 0;
+  PatchSet(d, K, false, &made, &failed);
   if (!g_cs[ki].load() && chainfast::LoadCompiler()) {
     char def[8];
     snprintf(def, sizeof(def), "%d", K);
@@ -695,8 +743,9 @@ void BuildK(ID3D11Device* d, int K) {
   WLine("bb pack: K=%d built: %d of %d candidates have a patched vertex shader (%d failed), argument CS %s", K, made, n,
         failed, g_cs[ki].load() ? "ready" : "NOT compiled (no packed draw at this K)");
 }
-// The cache scan (build thread, once).
-void Scan(ID3D11Device* d) {
+// The cache scan (build thread, once per set): the G-buffer set (speedtree files without "shadow"), or with flat the
+// flat set (k16flat: the speedtree shadow files).
+void Scan(ID3D11Device* d, bool flat = false) {
   std::wstring dir = g_metaDir.empty() ? g_dir + L"..\\..\\metashaders2" : g_metaDir;
   std::vector<CandSrc> src;
   std::set<std::array<uint8_t, 16>> seen;
@@ -721,7 +770,7 @@ void Scan(ID3D11Device* d) {
         continue;
       }
       CloseHandle(f);
-      if (!SpeedtreeGBufferKey(Meta2Key(bytes.data(), got))) continue;
+      if (SpeedtreeKind(Meta2Key(bytes.data(), got)) != (flat ? 2 : 1)) continue;
       if (!pep::ReadFileBytes(path, bytes, 64ull << 20)) {
         ++st.unreadable;
         continue;
@@ -735,6 +784,31 @@ void Scan(ID3D11Device* d) {
   }
   int made = 0;
   std::map<std::string, int> soWhy;
+  if (flat) {  // k16flat: the flat set; a shadow PS reading SV_PrimitiveID refuses it alone (G-buffer packing stays)
+    if (st.psPrimId) {
+      src.clear();
+      g_flatPrimId = true;
+    }
+    for (CandSrc& c : src) {
+      if (g_abort.load()) break;
+      std::string why;
+      if (AddCand(d, std::move(c.blob), std::move(c.where), &why, true)) ++made;
+      else ++soWhy[why];
+    }
+    g_fscan = st;
+    g_nFCands.store(static_cast<int>(g_fcands.size()), std::memory_order_release);
+    g_fscanned = true;
+    WLine("bb pack flat: shader cache scan (%llu ms): %u cache files (%u unreadable), %u speedtree shadow files, %u shader "
+          "blobs, %u vertex shaders (%u duplicates), %u patchable, %u refused; %d flat candidates with a stream-output probe",
+          static_cast<unsigned long long>(GetTickCount64() - t0), st.files, st.unreadable, st.speedtree, st.blobs, st.vs,
+          st.duplicates, st.patched, st.refused, made);
+    for (const auto& w : st.why) WLine("bb pack flat: vertex shaders not patchable, %s: %u", w.first.c_str(), w.second);
+    for (const auto& w : soWhy) WLine("bb pack flat: candidates dropped, %s: %d", w.first.c_str(), w.second);
+    WLine("bb pack flat: speedtree shadow pixel shaders in the cache: %u, reading SV_PrimitiveID: %u%s", st.ps, st.psPrimId,
+          st.psPrimId ? " (packed primitive ids differ: the flat shadow pass is not packed this session; G-buffer packing "
+                        "unaffected)" : "");
+    return;
+  }
   // A speedtree pixel shader that reads SV_PrimitiveID would see other primitive ids in a packed draw (6K - 1 instead
   // of 5): no candidate at all, packing latched off for the session (live 2.9.31 + ATMOSX: none of 326 read it).
   if (st.psPrimId) {
@@ -772,10 +846,11 @@ DWORD WINAPI BuildThread(void*) {
   }
   __try {
     if (!g_scanned.load()) Scan(d);
+    if (g_flatWanted.load() && !g_fscanned.load() && !g_abort.load()) Scan(d, true);  // k16flat
     for (;;) {
       const int k = g_buildK.load();
       const int ki = KIndex(k);
-      if (ki < 0 || g_kReady[ki].load() || g_abort.load()) break;
+      if (ki < 0 || g_abort.load() || (g_kReady[ki].load() && (!g_fscanned.load() || g_fkReady[ki].load()))) break;
       BuildK(d, k);
     }
   } __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -785,15 +860,21 @@ DWORD WINAPI BuildThread(void*) {
   g_building = false;
   return 0;
 }
-// Tests: candidates from blobs, built for the given K at once on this thread.
-bool InjectCandidates(ID3D11Device* d, const std::vector<std::vector<uint8_t>>& blobs, std::initializer_list<int> ks) {
-  if (g_scanned.load()) return false;
+// Tests: candidates from blobs, built for the given K at once on this thread (flat: the flat set, k16flat).
+bool InjectCandidates(ID3D11Device* d, const std::vector<std::vector<uint8_t>>& blobs, std::initializer_list<int> ks,
+                      bool flat = false) {
+  if ((flat ? g_fscanned : g_scanned).load()) return false;
   for (const std::vector<uint8_t>& b : blobs) {
     std::string why;
-    if (!AddCand(d, b, "test", &why)) return false;
+    if (!AddCand(d, b, flat ? "test flat" : "test", &why, flat)) return false;
   }
-  g_nCands.store(static_cast<int>(g_cands.size()));
-  g_scanned = true;
+  if (flat) {
+    g_nFCands.store(static_cast<int>(g_fcands.size()));
+    g_fscanned = true;
+  } else {
+    g_nCands.store(static_cast<int>(g_cands.size()));
+    g_scanned = true;
+  }
   for (int k : ks) BuildK(d, k);
   return true;
 }
@@ -801,6 +882,12 @@ bool InjectCandidates(ID3D11Device* d, const std::vector<std::vector<uint8_t>>& 
 // --- counters (render thread adds; vb_spread.h's TakeWindow takes them) ---
 std::atomic<uint64_t> c_packed{0}, c_stockVs{0}, c_stockMesh{0}, c_stockState{0}, c_stockCands{0}, c_probes{0},
     c_stockArgs{0}, c_converts{0}, c_convRecords{0}, c_inst{0}, c_stockNoMatch{0}, c_psRecycled{0}, c_psFull{0};
+// the flat shadow pass (k16flat): packed draws and draws the packer left stock there (any reason), kept apart so the
+// G-buffer pack tail reads as before
+std::atomic<uint64_t> c_packedFlat{0}, c_stockFlat{0};
+std::atomic<uint64_t> g_vsIdentFlat{0};
+// A draw left stock: its reason's counter in a G-buffer pass, the flat pass's one counter there.
+void Stock(std::atomic<uint64_t>& reason, bool flat) { (flat ? c_stockFlat : reason).fetch_add(1, std::memory_order_relaxed); }
 std::atomic<uint32_t> g_maxN{0};
 std::atomic<uint64_t> g_vsSeen{0}, g_vsIdent{0}, g_vsNoMatch{0}, g_vsRefused{0}, g_meshes{0}, g_meshOk{0}, g_meshFail{0},
     g_argsOk{0}, g_argsFail{0}, g_anomalies{0};
@@ -809,6 +896,7 @@ std::atomic<uint64_t> g_meshFailSession{0};  // packed meshes whose read-back di
 // --- DCS VS objects met at billboard draws (render thread; kept across missions, AddRef) ---
 struct VsEntry {
   ID3D11VertexShader* dcs = nullptr;
+  bool flat = false;  // met in the flat shadow pass: probed against the flat set only (k16flat)
   int state = 0;  // 0 unknown, 1 probing, 2 identified, 3 no candidate equal, 4 refused (GS / SO bound by DCS)
   int cand = -1;
   int next = 0;   // next candidate to probe
@@ -930,9 +1018,9 @@ struct Rt {
 };
 Rt g_rt;
 
-int FindVs(ID3D11VertexShader* v) {
+int FindVs(ID3D11VertexShader* v, bool flat = false) {
   for (size_t i = 0; i < g_vs.size(); ++i)
-    if (g_vs[i].dcs == v) return static_cast<int>(i);
+    if (g_vs[i].dcs == v && g_vs[i].flat == flat) return static_cast<int>(i);
   return -1;
 }
 Mesh* FindMesh(ID3D11Buffer* vb, ID3D11Buffer* ib, int K, UINT stride) {
@@ -1048,10 +1136,19 @@ void PollMeshes(Ctx* c, ID3D11Device* d) {
   }
 }
 
-// The probe's buffers (render thread, first probe).
+// The probe's buffers (render thread, first probe; made again, larger, when a set read later has wider outputs: only
+// between probes, IssueProbe runs with none in flight).
+void ReleaseProbeBuffers() {
+  for (int i = 0; i < kProbeBatch; ++i) {
+    RelP(g_soRef[i]), RelP(g_soCand[i]), RelP(g_stRef[i]), RelP(g_stCand[i]);
+    RelP(g_qRef[i]), RelP(g_qCand[i]);
+  }
+  g_soBytes = 0;
+}
 bool ProbeBuffers(ID3D11Device* d) {
-  if (g_soBytes) return true;
   const UINT bytes = kProbeM * kIdx * (std::max)(g_maxSoStride, 16u);
+  if (g_soBytes >= bytes) return true;
+  if (g_soBytes) ReleaseProbeBuffers();
   for (int i = 0; i < kProbeBatch; ++i) {
     D3D11_BUFFER_DESC bd{bytes, D3D11_USAGE_DEFAULT, D3D11_BIND_STREAM_OUTPUT, 0, 0, 0};
     D3D11_BUFFER_DESC sd{bytes, D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ, 0, 0};
@@ -1074,7 +1171,8 @@ bool ProbeBuffers(ID3D11Device* d) {
 void IssueProbe(Ctx* c, ID3D11Device* d, int vsIdx, int ki, Mesh& m, ID3D11Buffer* vb, UINT stride, UINT off,
                 ID3D11Buffer* ib, DXGI_FORMAT fmt, UINT ibOff) {
   VsEntry& v = g_vs[vsIdx];
-  const int n = g_nCands.load(std::memory_order_acquire);
+  std::vector<std::unique_ptr<Cand>>& cands = Cands(v.flat);
+  const int n = NCands(v.flat);
   if (!ProbeBuffers(d)) {
     v.state = 3;
     vbsp::Note("bb pack: probe buffers not created: DCS VS %p stays unpacked", static_cast<void*>(v.dcs));
@@ -1085,7 +1183,7 @@ void IssueProbe(Ctx* c, ID3D11Device* d, int vsIdx, int ki, Mesh& m, ID3D11Buffe
   p.vs = vsIdx;
   while (p.n < kProbeBatch && v.next < n) {
     const int ci = v.next++;
-    if (g_cands[ci]->vs[ki].load()) p.cand[p.n++] = ci;
+    if (cands[ci]->vs[ki].load()) p.cand[p.n++] = ci;
   }
   if (!p.n) {
     v.state = v.matches ? 2 : 3;
@@ -1137,7 +1235,7 @@ void IssueProbe(Ctx* c, ID3D11Device* d, int vsIdx, int ki, Mesh& m, ID3D11Buffe
   // pass execution's check before this)
   g_probeRestore = {true, v.dcs, vb, stride, off, ib, fmt, ibOff};
   for (int i = 0; i < p.n; ++i) {
-    Cand& cd = *g_cands[p.cand[i]];
+    Cand& cd = *cands[p.cand[i]];
     c->GSSetShader(cd.so, nullptr, 0);
     c->SOSetTargets(1, &g_soRef[i], &zero);
     c->Begin(g_qRef[i]);
@@ -1177,6 +1275,7 @@ void PollProbe(Ctx* c) {
     }
   }
   VsEntry& v = g_vs[p.vs];
+  std::vector<std::unique_ptr<Cand>>& cands = Cands(v.flat);
   const UINT64 want = 6ull * kProbeM;
   // the staging copies: all mappable without waiting, or try again at a later boundary
   for (int i = 0; i < p.n; ++i) {
@@ -1189,7 +1288,7 @@ void PollProbe(Ctx* c) {
   }
   int first = -1, equal = 0;
   for (int i = 0; i < p.n; ++i) {
-    Cand& cd = *g_cands[p.cand[i]];
+    Cand& cd = *cands[p.cand[i]];
     const bool refOk = qr[i].NumPrimitivesWritten == want, candOk = qc[i].NumPrimitivesWritten == want;
     bool same = refOk && candOk;
     if (!refOk) ++v.unlinkedRef;
@@ -1222,15 +1321,15 @@ void PollProbe(Ctx* c) {
     }
   }
   p.live = false;
-  const int n = g_nCands.load(std::memory_order_acquire);
+  const int n = NCands(v.flat);
   if (first >= 0) {
     v.matches += equal;
     v.cand = first;
     v.state = 2;
-    g_vsIdent.fetch_add(1, std::memory_order_relaxed);
-    vbsp::Note("bb pack: DCS VS %p identified by output: candidate #%d (%s, %u-byte outputs) streams the same %u "
-               "triangles x 3 vertices stock and packed%s",
-               static_cast<void*>(v.dcs), first, g_cands[first]->where.c_str(), g_cands[first]->soStride,
+    (v.flat ? g_vsIdentFlat : g_vsIdent).fetch_add(1, std::memory_order_relaxed);
+    vbsp::Note("bb pack%s: DCS VS %p identified by output: candidate #%d (%s, %u-byte outputs) streams the same %u "
+               "triangles x 3 vertices stock and packed%s", v.flat ? " flat" : "",
+               static_cast<void*>(v.dcs), first, cands[first]->where.c_str(), cands[first]->soStride,
                static_cast<unsigned>(want), equal > 1 ? " (more than one candidate of the batch equal: the first taken)" : "");
   } else if (v.next >= n) {
     v.state = 3;
@@ -1244,7 +1343,7 @@ void PollProbe(Ctx* c) {
     // `unlinkedCand`. The closest linked candidate: how many output dwords differ and where the first one is.
     char where[200] = "no candidate linked: DCS's output signature is none of the cache's (variant not in the cache)";
     if (v.best >= 0) {
-      Cand& bc = *g_cands[v.best];
+      Cand& bc = *cands[v.best];
       std::vector<D3D11_SO_DECLARATION_ENTRY> decl;
       UINT stride = 0;
       SoDecl(bc.osgn, decl, &stride);
@@ -1469,50 +1568,55 @@ void FrameStep(Ctx* c, ID3D11Device* d, uint64_t frame) {
 
 // At a billboard draw (vb_spread.h DrawPre, after Identify, render thread, under early_shaders.h's SEH frame).
 // vb / vbStride / vbOff: DCS's slot-0 binding; ib, ibFmt, ibOff: DCS's IB; args / argsOff: DCS's argument buffer.
+// flat: the draw is in the flat shadow pass (k16flat: the flat set, its own counters).
 // True: the draw is packed (VS, IB, VB swapped, *argsOut / *argsOutOff = our slot); DrawPost puts DCS's back.
 bool DrawPre(Ctx* c, ID3D11Device* d, int K, UINT stride, uint64_t frame, ID3D11Buffer* vb, UINT vbStride, UINT vbOff,
              ID3D11Buffer* ib, DXGI_FORMAT ibFmt, UINT ibOff, ID3D11Buffer* args, UINT argsOff, ID3D11Buffer** argsOut,
-             UINT* argsOutOff) {
+             UINT* argsOutOff, bool flat) {
   g_rt.active = g_rt.vsSwapped = g_rt.ibSwapped = false;
   const int ki = KIndex(K);
   if (ki < 0 || !args || g_off.load(std::memory_order_relaxed) != kOffNone) return false;
   // No candidate (a scan of a cache DCS had not filled yet, read again after the next mission event): the draw stays
   // stock and its VS is not probed, so no VS is marked "no match" (state 3) and no probe buffer is sized before the
-  // rescan's candidates are known (REVIEW_R1 #8).
-  if (!g_scanned.load(std::memory_order_acquire) || g_nCands.load(std::memory_order_acquire) == 0 ||
-      !g_kReady[ki].load(std::memory_order_acquire) || !g_ringReady.load(std::memory_order_acquire) ||
-      !g_cs[ki].load(std::memory_order_relaxed)) {
-    c_stockCands.fetch_add(1, std::memory_order_relaxed);
+  // rescan's candidates are known (REVIEW_R1 #8). The flat pass: the flat set the same way (not read yet, being built,
+  // empty, or refused for a shadow PS reading SV_PrimitiveID).
+  const bool setReady = flat ? g_fscanned.load(std::memory_order_acquire) && g_nFCands.load(std::memory_order_acquire) > 0 &&
+                                   g_fkReady[ki].load(std::memory_order_acquire) && !g_flatPrimId.load(std::memory_order_relaxed)
+                             : g_scanned.load(std::memory_order_acquire) && g_nCands.load(std::memory_order_acquire) > 0 &&
+                                   g_kReady[ki].load(std::memory_order_acquire);
+  if (!setReady || !g_ringReady.load(std::memory_order_acquire) || !g_cs[ki].load(std::memory_order_relaxed)) {
+    Stock(c_stockCands, flat);
     return false;
   }
   ID3D11VertexShader* vs = nullptr;
   c->VSGetShader(&vs, nullptr, nullptr);
   if (!vs) {
-    c_stockState.fetch_add(1, std::memory_order_relaxed);
+    Stock(c_stockState, flat);
     return false;
   }
-  int vi = FindVs(vs);
+  int vi = FindVs(vs, flat);
   if (vi < 0) {
     if (g_vs.size() >= 64) {
       vs->Release();
-      c_stockVs.fetch_add(1, std::memory_order_relaxed);
+      Stock(c_stockVs, flat);
       return false;
     }
     VsEntry e;
     vs->AddRef();
     e.dcs = vs;
+    e.flat = flat;
     g_vs.push_back(e);
     vi = static_cast<int>(g_vs.size()) - 1;
     g_vsSeen.fetch_add(1, std::memory_order_relaxed);
   }
   if (g_curPs < 0) {  // the pass-execution table is full (kMaxPs live entries): not tracked
     vs->Release();
-    c_stockState.fetch_add(1, std::memory_order_relaxed);
+    Stock(c_stockState, flat);
     return false;
   }
   if (g_vs[vi].state == 3) {  // no candidate reproduces this VS (live: varyhouse5.1.decomposed buildings, vertices
     vs->Release();            // fetched by SV_VertexID, with a billboard-shaped IA state left bound): not a billboard
-    c_stockNoMatch.fetch_add(1, std::memory_order_relaxed);
+    Stock(c_stockNoMatch, flat);
     return false;
   }
   PassSt& ps = g_ps[g_curPs];
@@ -1539,7 +1643,7 @@ bool DrawPre(Ctx* c, ID3D11Device* d, int K, UINT stride, uint64_t frame, ID3D11
                  static_cast<void*>(vs));
     }
     vs->Release();
-    c_stockState.fetch_add(1, std::memory_order_relaxed);
+    Stock(c_stockState, flat);
     return false;
   }
   // (b) the arguments: one batched conversion at the first billboard draw of this pass execution (last frame's
@@ -1555,19 +1659,19 @@ bool DrawPre(Ctx* c, ID3D11Device* d, int K, UINT stride, uint64_t frame, ID3D11
   Mesh* m = GetMesh(c, d, vb, ib, K, stride, frame);
   if (!m) {
     vs->Release();
-    c_stockMesh.fetch_add(1, std::memory_order_relaxed);
+    Stock(c_stockMesh, flat);
     return false;
   }
   if (v.state == 0 && !g_probe.live) IssueProbe(c, d, vi, ki, *m, vb, vbStride, vbOff, ib, ibFmt, ibOff);
-  ID3D11VertexShader* ours = v.state == 2 && v.cand >= 0 ? g_cands[v.cand]->vs[ki].load() : nullptr;
+  ID3D11VertexShader* ours = v.state == 2 && v.cand >= 0 ? Cands(v.flat)[v.cand]->vs[ki].load() : nullptr;
   if (!ours) {
     vs->Release();
-    c_stockVs.fetch_add(1, std::memory_order_relaxed);
+    Stock(c_stockVs, flat);
     return false;
   }
   if (rec < 0) {  // a record last frame's execution did not have: converted from the next frame on
     vs->Release();
-    c_stockArgs.fetch_add(1, std::memory_order_relaxed);
+    Stock(c_stockArgs, flat);
     return false;
   }
   const int s = ps.base + rec;
@@ -1600,7 +1704,7 @@ bool DrawPre(Ctx* c, ID3D11Device* d, int K, UINT stride, uint64_t frame, ID3D11
   c->IASetVertexBuffers(0, 1, &m->pvb, &vstr, &po);
   *argsOut = g_argsOut;
   *argsOutOff = static_cast<UINT>(s * 20);
-  c_packed.fetch_add(1, std::memory_order_relaxed);
+  (flat ? c_packedFlat : c_packed).fetch_add(1, std::memory_order_relaxed);
   return true;
 }
 // After DCS's draw (vb_spread.h DrawPost, before it puts the VB back).
@@ -1631,6 +1735,7 @@ void Abort(Ctx* c) {
 
 // A mission event / a cache reset (vb_spread.h ReleaseCache, render thread or worker after the hooks are out).
 std::atomic<bool> g_rescan{false};  // the scan found no candidate: read DCS's cache again (worker, OnConfigure)
+std::atomic<bool> g_frescan{false};  // the same for the flat set (k16flat)
 void ReleaseMeshes() {
   for (Mesh& m : g_meshes_) ReleaseMesh(m);
   g_meshes_.clear();
@@ -1647,13 +1752,13 @@ void ReleaseMeshes() {
       g_off.load() == kOffNone) {
     for (VsEntry& v : g_vs) RelP(v.dcs);
     g_vs.clear();
-    for (int i = 0; i < kProbeBatch; ++i) {
-      RelP(g_soRef[i]), RelP(g_soCand[i]), RelP(g_stRef[i]), RelP(g_stCand[i]);
-      RelP(g_qRef[i]), RelP(g_qCand[i]);
-    }
-    g_soBytes = 0;
+    ReleaseProbeBuffers();
     g_rescan = true;
   }
+  // The flat set read without candidates (k16flat): read again at the next OnConfigure with the bit (no flat VS entry
+  // was made meanwhile: DrawPre keeps the flat draws stock before asking for one).
+  if (g_fscanned.load() && g_nFCands.load() == 0 && !g_flatPrimId.load() && !g_building.load() && g_off.load() == kOffNone)
+    g_frescan = true;
 }
 // Shutdown (worker, hooks out): everything.
 void ReleaseAll() {
@@ -1670,11 +1775,7 @@ void ReleaseAll() {
   g_vs.clear();
   for (ArgsCheck& a : g_argChecks) RelP(a.st);
   g_argChecks.clear();
-  for (int i = 0; i < kProbeBatch; ++i) {
-    RelP(g_soRef[i]), RelP(g_soCand[i]), RelP(g_stRef[i]), RelP(g_stCand[i]);
-    RelP(g_qRef[i]), RelP(g_qCand[i]);
-  }
-  g_soBytes = 0;
+  ReleaseProbeBuffers();
   g_probe = Probe();
   if (g_rt.active) g_rt.active = false;
   RelP(g_rt.dcsVs), RelP(g_rt.dcsIb);
@@ -1685,11 +1786,23 @@ void ReleaseAll() {
     RelP(c->so);
   }
   g_cands.clear();
+  g_nFCands = 0;
+  for (std::unique_ptr<Cand>& c : g_fcands) {
+    for (auto& v : c->vs)
+      if (ID3D11VertexShader* p = v.exchange(nullptr)) p->Release();
+    RelP(c->so);
+  }
+  g_fcands.clear();
+  g_fscanned = false;
+  g_flatWanted = false;
+  g_flatPrimId = false;
+  g_frescan = false;
   g_maxSoStride = 0;
   g_scanned = false;
   for (int k = 0; k < kKs; ++k) {
     if (ID3D11ComputeShader* p = g_cs[k].exchange(nullptr)) p->Release();
     g_kReady[k] = false;
+    g_fkReady[k] = false;
     g_argsChecked[k] = 0;
   }
   g_ringReady = false;
@@ -1704,15 +1817,18 @@ void ReleaseAll() {
   g_anomFrame = 0;
   g_ringNext = 0;
   g_vsSeen = 0, g_vsIdent = 0, g_vsNoMatch = 0, g_vsRefused = 0, g_argsOk = 0, g_argsFail = 0, g_anomalies = 0;
+  g_vsIdentFlat = 0;
   g_probeRestore = ProbeRestore{};
   g_rescan = false;
   g_off = kOffNone;  // Shutdown: the session's latch ends with it
 }
 
 // Worker: K applied (vb_spread.h Configure). A K not built yet starts the build thread (the cache scan first); a scan
-// that found no candidate is run again after the next mission event (ReleaseMeshes).
-void OnConfigure(int K) {
+// that found no candidate is run again after the next mission event (ReleaseMeshes). flat: BillboardPack + 256 (k16flat):
+// the flat set is read (once) and built for K too; without it nothing of the flat set is read or made.
+void OnConfigure(int K, bool flat = false) {
   const int ki = KIndex(K);
+  g_flatWanted = flat;
   if (ki < 0 || g_building.load() || !eshd::g_dev || g_off.load() != kOffNone) return;
   if (g_rescan.load()) {
     g_rescan = false;
@@ -1720,7 +1836,14 @@ void OnConfigure(int K) {
     for (int k = 0; k < kKs; ++k) g_kReady[k] = false;
     Log("bb pack: reading DCS's shader cache again (the last read found no tree shader)");
   }
-  if (g_kReady[ki].load()) return;
+  if (flat && g_frescan.load()) {
+    g_frescan = false;
+    g_fscanned = false;
+    for (int k = 0; k < kKs; ++k) g_fkReady[k] = false;
+    Log("bb pack flat: reading DCS's shader cache again (the last read found no speedtree shadow shader)");
+  }
+  const bool flatNeeded = flat && !g_flatPrimId.load() && (!g_fscanned.load() || !g_fkReady[ki].load());
+  if (g_kReady[ki].load() && !flatNeeded) return;
   if (g_thread) {
     WaitForSingleObject(g_thread, 0);
     CloseHandle(g_thread);
@@ -1734,7 +1857,8 @@ void OnConfigure(int K) {
     Log("bb pack: build thread not started: nothing packed");
   } else {
     SetThreadPriority(g_thread, THREAD_PRIORITY_BELOW_NORMAL);
-    Log("bb pack: K=%d: building the candidates (DCS's shader cache, read-only) off the render thread", K);
+    Log("bb pack: K=%d: building the candidates%s (DCS's shader cache, read-only) off the render thread", K,
+        flatNeeded ? " (and the flat shadow pass's)" : "");
   }
 }
 void WorkerLog() {
@@ -1758,6 +1882,8 @@ void TakeWindow(vbsp::Window& w) {
   w.pkInst = take(c_inst), w.pkMaxN = g_maxN.load();
   w.pkNoMatch = take(c_stockNoMatch), w.pkPsRecycled = take(c_psRecycled), w.pkPsFull = take(c_psFull);
   w.pkPsLive = g_psLive.load(std::memory_order_relaxed);
+  w.flatPacked = take(c_packedFlat), w.flatPkStock = take(c_stockFlat);
+  w.flatCands = static_cast<uint64_t>(g_nFCands.load()), w.flatIdent = g_vsIdentFlat.load();
 }
 // The status line and the latch's log line (worker, vb_spread.h WorkerLog). wantK: the K configured with the spread on.
 PartStatus g_status{"billboard pack"};

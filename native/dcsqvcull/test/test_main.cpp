@@ -373,6 +373,7 @@ void Build(Scene& s, int count, const int64_t* handles, int props8, int transp, 
 #include "early_shaders_test.h"  // 0.7 early shaders (SSAO patch and build, identity by output on WARP, swap, census)
 #include "vb_spread_test.h"  // billboard VB spread (identification, copy layout, the WARP draw path through the arm)
 #include "bb_pack_test.h"  // billboard packing (args, layout, VS patch, cache scan, status; WARP: identification + packed draw = stock, latches)
+#include "bb_pack_flat_test.h"  // k16flat: packing in the flat shadow pass with DCS's own flat VS / PS (WARP; QV_BBPK_FLAT_PERF=1: the GPU)
 #include "small_exact2_test.h"  // small exact 2: pass records = stock maps (seeded sequence), tone-map check cache = CheckBound (WARP)
 #include "invariants_test.h"  // engine parts: all off = stock, kill switch = stock, app ini round trip, defaults
 #include "dlss_validate_test.h"  // the DLSS improvements offline: off path = 0.7.3, mask replays through the draw hooks, lifecycle (fake NGX)
@@ -517,6 +518,7 @@ int main() {
   if (getenv("QV_VBSP_ONLY")) {  // only the billboard VB spread tests
     vbsptest::Run();
     bbpktest::Run();
+    bbflattest::Run();
     PrintSummary();
     return g_fail ? 1 : 0;
   }
@@ -561,6 +563,13 @@ int main() {
   if (getenv("QV_RT_LEAN_ONLY") || getenv("QV_RT_LEAN_PERF")) {  // render-thread efficiency round (perf: no DCS running)
     rtlean::Run();
     if (getenv("QV_RT_LEAN_PERF")) rtlean::Perf();
+    PrintSummary();
+    return g_fail ? 1 : 0;
+  }
+  if (getenv("QV_BBPK_FLAT_ONLY") || getenv("QV_BBPK_FLAT_PERF")) {  // k16flat: the packing tests (WARP); perf: then the
+    bbpktest::Run();                                                   // GPU byte compare and GPU time (quiet lock, no DCS)
+    bbflattest::Run();
+    if (getenv("QV_BBPK_FLAT_PERF")) bbflattest::Perf();
     PrintSummary();
     return g_fail ? 1 : 0;
   }
@@ -2240,6 +2249,7 @@ int main() {
   vbsptest::Run();  // billboard VB spread (pure parts, the WARP draw path through the arm)
   sx2test::Run();  // small exact 2: pass records and the tone-map check cache against the paths they replace
   bbpktest::Run();  // billboard packing (pure parts and the patch, packed draw = stock on WARP, the safety latches, rescan)
+  bbflattest::Run();  // k16flat: packing in the flat shadow pass with DCS's own flat VS / PS (this PC's cache; else SKIP)
   invtest::Run();  // engine parts: all off and the kill switch = stock, the app's ini read back, defaults (last: it reloads the config)
 
   // Suite: configuration check + short profile, report file written.
