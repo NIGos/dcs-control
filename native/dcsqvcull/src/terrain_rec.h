@@ -728,6 +728,7 @@ void BeginProbe(void* mat);
 void EndProbe(void* mat, void* item, uint64_t guard);
 void Flush();
 void DiagReprobe(MatFn orig, void* mat, void* item, void* ctx, void* renderable);
+void ClearOverlay();
 
 bool NeedProbe(void* mat, void* item, uint64_t guard);  // with the replay block (g_items)
 void MatCommon(MatFn orig, void* mat, void* item, void* ctx, void* renderable) {
@@ -1037,7 +1038,23 @@ struct Fix {
   uint8_t stage;  // 0 VS, 1 PS
   uint8_t slot;
   std::vector<uint8_t> bytes;
+  uint8_t* cb = nullptr;      // DCS's SConstantBuffer the bytes were copied from
+  std::vector<uint8_t> mine;  // per byte: 1 = written by the item before this draw (audit T2)
+  uint64_t inherited = 0;     // hash of the other bytes (mine zeroed): what the draw took from before the item
 };
+// Bytes of each FX constant buffer the item being probed has written so far (1 per byte), found by running each
+// numeric setter twice over two poison patterns (exact even when the value written equals the one there before).
+thread_local std::unordered_map<uint8_t*, std::vector<uint8_t>> t_pvMask;
+inline uint64_t InheritedHash(const uint8_t* bytes, const std::vector<uint8_t>& mine, size_t n) {
+  H h;
+  uint8_t tmp[512];
+  for (size_t o = 0; o < n; o += sizeof(tmp)) {
+    const size_t k = (std::min)(sizeof(tmp), n - o);
+    for (size_t i = 0; i < k; ++i) tmp[i] = (o + i < mine.size() && mine[o + i]) ? 0 : bytes[o + i];
+    h.B(tmp, k);
+  }
+  return h.v;
+}
 struct Packet {
   defrec::PassState st{};
   std::vector<Fix> fixes;
@@ -1063,6 +1080,7 @@ struct Packet {
 struct FxCb {
   uint8_t* cb;  // SConstantBuffer
   std::vector<uint8_t> bytes;  // its whole backing after the item
+  std::vector<std::pair<uint32_t, uint32_t>> ranges;  // (offset, length) the item wrote: the only bytes restored
 };
 struct FxRes {
   uint8_t* var;  // shader-resource variable: [var+8] = its storage
@@ -1100,7 +1118,8 @@ struct ReplayCounters {
   uint64_t restoreFault = 0, segExec = 0, inlineRuns = 0, notReady = 0, segQueued = 0;
   uint64_t stageRefuse[4] = {};  // packets refused per stage with a real shader: GS, HS, DS, CS
   uint64_t fxWhy[4] = {};
-  uint64_t invalidated = 0;          // records dropped by a failed flush check (re-probed after a back-off)
+  uint64_t invalidated = 0;
+  uint64_t inheritMiss = 0;          // skips refused: bytes a record took from before the item changed (re-probed)          // records dropped by a failed flush check (re-probed after a back-off)
   uint64_t preWhy[kPreWhys] = {};  // flushes not drawn from a list, by the check that failed (drawn by DCS, in order)        // "fx variable kind": 0 other, 1 numeric setter on another variable, 2 UAV, 3 resource
                                  // setter on a numeric variable
   uint64_t pkWhy[kPkWhys] = {};
@@ -1149,6 +1168,7 @@ int FixesRaw(uint8_t* pass, std::vector<Fix>& out) {
         const uint32_t size = *reinterpret_cast<uint32_t*>(cb + 0x28);
         if (!bytes || !size || size > (64u << 10) || (size & 15)) return kPkUnsupported;
         out.push_back(Fix{static_cast<uint8_t>(k), static_cast<uint8_t>(start + i), std::vector<uint8_t>(bytes, bytes + size)});
+        out.back().cb = cb;
       }
     }
   }
@@ -1195,6 +1215,11 @@ void ProbeApply(uint8_t* pass) {
   t_applyPending = true;
   t_stageHit = -1;
   t_fixWhy = Fixes(pass, t_fix);
+  for (Fix& fx : t_fix) {  // what this draw takes from before the item: checked again before every skip
+    auto m = t_pvMask.find(fx.cb);
+    fx.mine = m != t_pvMask.end() ? m->second : std::vector<uint8_t>();
+    fx.inherited = InheritedHash(fx.bytes.data(), fx.mine, fx.bytes.size());
+  }
   if (t_fixWhy == kPkStages && t_stageHit >= 0) g_r.stageRefuse[t_stageHit]++;
   if (t_fixWhy != kPkOk && t_pkWhy == kPkOk) t_pkWhy = t_fixWhy;
 }
@@ -1559,6 +1584,7 @@ void LateStock() {
   g_r.lateStockItems += t_skip.size();
   std::vector<Skipped> items;
   items.swap(t_skip);
+  ClearOverlay();
   t_seg.reset();
   t_segPos = 0;
   for (const Skipped& s : items) s.orig(s.mat, s.item, s.ctx, s.renderable);
@@ -1730,6 +1756,7 @@ void Flush() {
     if (!g_replayLatched.exchange(true)) Log("terrain rec replay: effect state restore faulted; replay off for the session");
   }
   g_tm.restore += __rdtsc() - tr;
+  ClearOverlay();
   const size_t n = t_skip.size();
   g_r.flushes++;
   g_r.flushedItems += n;
@@ -1780,8 +1807,8 @@ inline uint8_t* WrittenVar(SetKind k, uint8_t* srv, uint8_t* uav, bool* isUav) {
     default: return srv;
   }
 }
-void PvNote(int slot, void* shader, uint64_t h, uint64_t a, uint64_t c) {
-  if (!t_pvCbs) return;
+uint8_t* PvNote(int slot, void* shader, uint64_t h, uint64_t a, uint64_t c) {
+  if (!t_pvCbs) return nullptr;
   if ((slot == 14 || slot == 26) && a && c) {  // (shader, h, tex, aux, &size)
     uint64_t size = 0;
     if (allocslab::ReadBytes(reinterpret_cast<void*>(c), &size, sizeof(size)))
@@ -1790,16 +1817,16 @@ void PvNote(int slot, void* shader, uint64_t h, uint64_t a, uint64_t c) {
   uint8_t* table = nullptr;
   if (!allocslab::ReadBytes(static_cast<uint8_t*>(shader) + 0xc8, &table, sizeof(table)) || !table || h > 0xffff) {
     t_pvBad = true;
-    return;
+    return nullptr;
   }
   uint8_t* vars[2] = {};
   if (!allocslab::ReadBytes(table + h * 0x50 + 0x40, vars, sizeof(vars))) {
     t_pvBad = true;
-    return;
+    return nullptr;
   }
   const SetKind kind = KindOfSlot(slot);
   if (kind == kSkNumeric) {
-    if (!vars[0]) return;  // DCS's setter dereferences it; nothing written if it does not exist
+    if (!vars[0]) return nullptr;  // DCS's setter dereferences it; nothing written if it does not exist
     const tcen::VarInfo v = tcen::Classify(vars[0]);
     if (!v.ok || !v.numeric) {
       t_pvBad = true;
@@ -1807,33 +1834,65 @@ void PvNote(int slot, void* shader, uint64_t h, uint64_t a, uint64_t c) {
     } else {
       t_pvCbs->insert(static_cast<uint8_t*>(v.cb));
       t_pvNum->insert(vars[0]);
+      return static_cast<uint8_t*>(v.cb);
     }
-    return;
+    return nullptr;
   }
   bool isUav = false;
   uint8_t* var = WrittenVar(kind, vars[0], vars[1], &isUav);
-  if (!var) return;  // no variable: the setter writes nothing
+  if (!var) return nullptr;  // no variable: the setter writes nothing
   if (isUav) {
     t_pvBad = true;
     t_pvBadWhy = 2;
-    return;
+    return nullptr;
   }
   const tcen::VarInfo v = tcen::Classify(var);
   if (!v.ok || v.numeric) {
     t_pvBad = true;
     t_pvBadWhy = 3;
-    return;
+    return nullptr;
   }
   t_pvRes->insert(var);
+  return nullptr;
+}
+// A numeric setter of the probed item, run twice over its constant buffer's backing filled with two poison patterns:
+// the bytes it writes (differing from either pattern) join the item's mask; every other byte is put back. The
+// setter's other effects (dirty bit, stamp) are idempotent. Probe only (at most g_probeCap items per frame).
+template <typename Fn>
+uint64_t PvMasked(uint8_t* cb, Fn call) {
+  uint8_t* backing = nullptr;
+  uint32_t size = 0;
+  if (!allocslab::ReadBytes(cb + 0x20, &backing, 8) || !allocslab::ReadBytes(cb + 0x28, &size, 4) || !backing ||
+      !size || size > (64u << 10)) {
+    t_pvBad = true;
+    return call();
+  }
+  std::vector<uint8_t> save(backing, backing + size);
+  std::vector<uint8_t>& mask = t_pvMask[cb];
+  mask.resize(size, 0);
+  std::vector<uint8_t> wrote(size);
+  memset(backing, 0x5a, size);
+  call();
+  for (uint32_t i = 0; i < size; ++i) wrote[i] = backing[i] != 0x5a;
+  memset(backing, 0xa5, size);
+  const uint64_t r = call();
+  for (uint32_t i = 0; i < size; ++i) {
+    wrote[i] |= backing[i] != 0xa5;  // written by this setter: its value stays (a 0xa5 value shows in the first run)
+    mask[i] |= wrote[i];
+    if (!wrote[i]) backing[i] = save[i];
+  }
+  return r;
 }
 template <int S>
 uint64_t __fastcall PvHook(void* s, uint64_t h, uint64_t a, uint64_t b, uint64_t c, uint64_t d) {
-  PvNote(S, s, h, a, c);
-  return reinterpret_cast<tcen::SetFn>(g_pvOrig[S])(s, h, a, b, c, d);
+  uint8_t* cb = PvNote(S, s, h, a, c);
+  auto call = [&] { return reinterpret_cast<tcen::SetFn>(g_pvOrig[S])(s, h, a, b, c, d); };
+  return cb ? PvMasked(cb, call) : call();
 }
 uint64_t __fastcall PvFloat(void* s, uint64_t h, float v) {
-  PvNote(23, s, h, 0, 0);
-  return reinterpret_cast<tcen::SetFFn>(g_pvOrig[23])(s, h, v);
+  uint8_t* cb = PvNote(23, s, h, 0, 0);
+  auto call = [&] { return reinterpret_cast<tcen::SetFFn>(g_pvOrig[23])(s, h, v); };
+  return cb ? PvMasked(cb, call) : call();
 }
 template <int... I>
 void FillPv(std::integer_sequence<int, I...>) {
@@ -1858,6 +1917,7 @@ thread_local uint8_t* t_pvShader = nullptr;  // the object whose vtable is swapp
 thread_local void** t_pvSaved = nullptr;
 void PvBegin(void* mat) {
   t_cbSet.clear(), t_resSet.clear(), t_numSet.clear(), t_texReqs.clear();
+  t_pvMask.clear();
   t_pvBad = false;
   t_pvBadWhy = 0;
   t_pvShader = nullptr;
@@ -1894,8 +1954,20 @@ bool PvSnapshot(ItemRec& r) {
     if (!allocslab::ReadBytes(cb + 0x20, &backing, 8) || !allocslab::ReadBytes(cb + 0x28, &size, 4) || !backing ||
         !size || size > (64u << 10))
       return false;
-    FxCb f{cb, std::vector<uint8_t>(size)};
+    FxCb f{cb, std::vector<uint8_t>(size), {}};
     if (!tcen::CopyGuarded(f.bytes.data(), backing, size)) return false;
+    auto m = t_pvMask.find(cb);
+    if (m == t_pvMask.end()) return false;  // written without a mask: not restorable by ranges
+    for (uint32_t i = 0; i < size && i < m->second.size();) {
+      if (!m->second[i]) {
+        ++i;
+        continue;
+      }
+      uint32_t e = i;
+      while (e < size && e < m->second.size() && m->second[e]) ++e;
+      f.ranges.push_back({i, e - i});
+      i = e;
+    }
     r.fxCb.push_back(std::move(f));
   }
   for (uint8_t* var : t_resSet) {
@@ -1916,9 +1988,9 @@ uint64_t g_fxRestored = 0, g_texReplayed = 0;
 bool RestoreRaw(const std::vector<Skipped>& run) {
   for (const Skipped& s : run) {
     const ItemRec& r = *s.rec;
-    for (const FxCb& f : r.fxCb) {
+    for (const FxCb& f : r.fxCb) {  // only the bytes the item writes (audit T2: whole CBs carried stale bytes)
       uint8_t* backing = *reinterpret_cast<uint8_t**>(f.cb + 0x20);
-      memcpy(backing, f.bytes.data(), f.bytes.size());
+      for (const auto& rg : f.ranges) memcpy(backing + rg.first, f.bytes.data() + rg.first, rg.second);
       f.cb[0x5c] |= 1;  // dirty: the next Apply uploads it (the same bytes the GPU copy has in stock)
     }
     for (const FxRes& v : r.fxRes) **reinterpret_cast<void***>(v.var + 8) = v.value;
@@ -1972,14 +2044,71 @@ void EnsureWorker() {
     dev->Release();
   }
 }
+// What the effect's constant buffers would hold now if the items skipped so far in the open run had run: DCS's
+// backing with their written ranges laid over it (render thread; cleared with the run).
+struct Overlay {
+  std::vector<uint8_t> bytes, have;
+};
+std::unordered_map<uint8_t*, Overlay> g_ov;
+void ClearOverlay() { g_ov.clear(); }
+// Each draw of the record took the bytes it did not write from before the item: those must be what they were at the
+// probe (audit T2: a frame variable in the same CB, not covered by the guard, would replay its old value).
+bool InheritedOkRaw(const ItemRec& r) {
+  std::vector<uint8_t> v;
+  for (const auto& p : r.pk)
+    for (const Fix& fx : p->fixes) {
+      if (!fx.cb) return false;
+      auto* backing = *reinterpret_cast<uint8_t**>(fx.cb + 0x20);
+      const uint32_t size = *reinterpret_cast<uint32_t*>(fx.cb + 0x28);
+      if (!backing || size != fx.bytes.size()) return false;
+      v.assign(backing, backing + size);
+      auto o = g_ov.find(fx.cb);
+      if (o != g_ov.end())
+        for (uint32_t i = 0; i < size && i < o->second.have.size(); ++i)
+          if (o->second.have[i]) v[i] = o->second.bytes[i];
+      if (InheritedHash(v.data(), fx.mine, size) != fx.inherited) return false;
+    }
+  return true;
+}
+bool InheritedOk(const ItemRec& r) {
+  __try {
+    return InheritedOkRaw(r);
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    return false;
+  }
+}
+void AddOverlay(const ItemRec& r) {
+  for (const FxCb& f : r.fxCb) {
+    Overlay& o = g_ov[f.cb];
+    if (o.bytes.size() < f.bytes.size()) o.bytes.resize(f.bytes.size()), o.have.resize(f.bytes.size(), 0);
+    for (const auto& rg : f.ranges) {
+      memcpy(o.bytes.data() + rg.first, f.bytes.data() + rg.first, rg.second);
+      memset(o.have.data() + rg.first, 1, rg.second);
+    }
+  }
+}
 bool TrySkip(MatFn orig, void* mat, void* item, void* ctx, void* renderable, uint64_t guard) {
   if (!g_ctx || g_replayLatched.load(std::memory_order_relaxed)) return false;  // no context yet, or latched off
   auto it = g_items.find(Key{mat, item, t_shading, t_view, -1});
   if (it == g_items.end() || !it->second || !it->second->ok || it->second->guard != guard) return false;
-  const std::shared_ptr<const ItemRec>& rec = it->second;
+  const std::shared_ptr<const ItemRec> rec = it->second;
   rec->lastSeen = g_frame;
+  // the bytes its draws took from before the item, as they would be now (audit T2); else DCS draws it, re-probed
+  auto accept = [&]() {
+    if (InheritedOk(*rec)) {
+      AddOverlay(*rec);
+      return true;
+    }
+    g_r.inheritMiss++;
+    g_items.erase(Key{mat, item, t_shading, t_view, -1});
+    return false;
+  };
   if (t_seg) {
     if (t_segPos < t_seg->items.size() && t_seg->items[t_segPos] == item && t_seg->recs[t_segPos] == rec) {
+      if (!accept()) {
+        Flush();
+        return false;
+      }
       t_skip.push_back(Skipped{orig, mat, item, ctx, renderable, rec});
       g_r.skipped++;
       if (++t_segPos == t_seg->items.size()) Flush();
@@ -1995,6 +2124,7 @@ bool TrySkip(MatFn orig, void* mat, void* item, void* ctx, void* renderable, uin
       if (seg->state.load(std::memory_order_acquire) != 1) {
         g_r.notReady++;
       } else if (seg->recs[0] == rec) {
+        if (!accept()) return false;
         t_seg = seg;
         t_segPos = 1;
         t_skip.push_back(Skipped{orig, mat, item, ctx, renderable, rec});
@@ -2005,6 +2135,10 @@ bool TrySkip(MatFn orig, void* mat, void* item, void* ctx, void* renderable, uin
     }
   }
   if (!g_inlineAll.load(std::memory_order_relaxed) && !t_skipAny) return false;
+  if (!accept()) {
+    Flush();
+    return false;
+  }
   t_skip.push_back(Skipped{orig, mat, item, ctx, renderable, rec});
   g_r.skipped++;
   if (t_skip.size() >= kMaxRun) Flush();
@@ -2824,11 +2958,13 @@ void Report(double sec) {
     s_wcPrev = wc;
     Log("terrain rec health block=%d: recorder work per frame (render thread, us) median %u, p95 %u, max %u; probes "
         "deferred by the cap of %d/f %llu, most probes in one frame %llu; records %zu (expired %llu), refused %zu; "
-        "records dropped by a failed flush check %llu; mission clears %llu; worker %.3f ms/f (thread cycles)",
+        "records dropped by a failed flush check %llu, by inherited effect bytes that changed %llu; mission clears %llu; "
+        "worker %.3f ms/f (thread cycles)",
         g_block, pct(0.5), pct(0.95), w.empty() ? 0u : w.back(), g_probeCap,
         static_cast<unsigned long long>(g_tm.probesCapped), static_cast<unsigned long long>(g_tm.probeMax),
         g_items.size(), static_cast<unsigned long long>(g_expired), g_refused.size(),
-        static_cast<unsigned long long>(g_r.invalidated), static_cast<unsigned long long>(g_missionClears),
+        static_cast<unsigned long long>(g_r.invalidated), static_cast<unsigned long long>(g_r.inheritMiss),
+        static_cast<unsigned long long>(g_missionClears),
         wd / g_tscPerMs / f);
   }
   if (g_verify.load())

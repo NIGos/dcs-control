@@ -426,12 +426,12 @@ uint64_t __fastcall FakeSetTex(void* sh, uint64_t h, uint64_t tex, uint64_t, uin
 }
 
 const char* kVs =
-    "cbuffer C : register(b0) { float4 os; float4 col; };"
+    "cbuffer C : register(b0) { float4 os; float4 col; float4 fa; };"  // fa: a frame variable no item writes
     "cbuffer V : register(b7) { float4 view; };"  // bound by the pass (DCS's cPerView), zero when unbound
     "struct O { float4 p : SV_Position; float4 c : COLOR; };"
-    "O main(float2 p : POSITION) { O o; o.p = float4(p * os.zw + os.xy, 0, 1); o.c = col + view; return o; }";
+    "O main(float2 p : POSITION) { O o; o.p = float4(p * os.zw + os.xy, 0, 1); o.c = col + view + fa; return o; }";
 const char* kPs =
-    "cbuffer C : register(b0) { float4 os; float4 col; };"
+    "cbuffer C : register(b0) { float4 os; float4 col; float4 fa; };"
     "float4 main(float4 p : SV_Position, float4 c : COLOR) : SV_Target { return c * float4(1, 1, 1, 1) + col * 0; }";
 
 bool Compile(const char* src, const char* target, ID3DBlob** out) {
@@ -478,7 +478,7 @@ bool Create() {
   g.dev->CreateBuffer(&bd, &sd, &g.vb2);
   bd.ByteWidth = sizeof(idx), bd.BindFlags = D3D11_BIND_INDEX_BUFFER, sd.pSysMem = idx;
   g.dev->CreateBuffer(&bd, &sd, &g.ib);
-  bd.ByteWidth = 32, bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+  bd.ByteWidth = 48, bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
   g.dev->CreateBuffer(&bd, nullptr, &g.cbuf);
   g.ok = g.vs && g.ps && g.il && g.vb && g.ib && g.cbuf;
   return g.ok;
@@ -601,7 +601,7 @@ void ReplayBenchTests() {
   static World worlds[kItems];
   g_worlds = worlds;
   for (World& w : worlds) w.Build(g_env.vtMat);
-  static tcentest::FakeCb cb(32);
+  static tcentest::FakeCb cb(48);
   g_cb = &cb;
   void* d3d = g.cbuf;
   memcpy(cb.raw + 0x10, &d3d, 8);
@@ -727,7 +727,7 @@ void ReplayBenchTests() {
     const uint64_t t0 = g_texCalls;
     Frame(frame, renderable, 0, false);
     const uint64_t perStock = g_texCalls - t0;
-    memset(cb.backing.data(), 0xab, cb.backing.size());
+    memset(cb.backing.data(), 0xab, 32);  // what the items write (os, col); fa (a frame variable) is not theirs
     g_varTex.slot = nullptr;
     World::Put(g_varCol.raw + 0x40, uint64_t{0});
     g_r = ReplayCounters{};
@@ -745,6 +745,33 @@ void ReplayBenchTests() {
     bool vtBack = true;
     for (World& w : worlds) vtBack = vtBack && *reinterpret_cast<void**>(w.shader) == &g_shVt[1];
     Check(vtBack, "terrain rec replay: every shader object has DCS's vtable back after its probe");
+  }
+  // audit T2: a frame variable in the same constant buffer (fa, set by the pass, read by the shader, written by no
+  // item). The probe's copies carry its old value: a skip must see it changed; the restore must not write it.
+  {
+    const float fa0[4] = {0, 0, 0, 0}, fa1[4] = {0.125f, 0, 0, 0};
+    Frame(frame, renderable, 0, true);  // records with fa = 0
+    const std::vector<uint8_t> ref0 = Frame(frame, renderable, 0, false);
+    memcpy(cb.backing.data() + 32, fa1, 16);  // the pass sets the frame variable
+    const std::vector<uint8_t> ref1 = Frame(frame, renderable, 0, false);
+    memcpy(cb.backing.data() + 32, fa1, 16);
+    g_r = ReplayCounters{};
+    const uint64_t d3 = g_draws;
+    const std::vector<uint8_t> rep1 = Frame(frame, renderable, 0, true);
+    const bool kept = memcmp(cb.backing.data() + 32, fa1, 16) == 0;
+    const uint64_t miss = g_r.inheritMiss, stock1 = g_draws - d3;
+    const std::vector<uint8_t> rep2 = Frame(frame, renderable, 0, true);  // re-probed with fa1 above: skipped again
+    const uint64_t sk2 = g_r.skipped;
+    memcpy(cb.backing.data() + 32, fa0, 16);
+    Frame(frame, renderable, 0, true);  // records re-probed with fa back at 0 for the tests below
+    Check(ref1 != ref0 && rep1 == ref1 && miss >= 1 && stock1 == g_orderIdx.size() && kept && rep2 == ref1 &&
+              sk2 >= 1,
+          "terrain rec replay: a frame variable in the same CB changed since the probe: DCS draws (records re-probed), "
+          "the restore leaves it alone; replayed again next frame (audit T2)");
+    if (!(rep1 == ref1 && miss >= 1 && kept))
+      printf("     ref1!=ref0 %d rep1==ref1 %d miss %llu stock %llu kept %d sk2 %llu\n", ref1 != ref0, rep1 == ref1,
+             static_cast<unsigned long long>(miss), static_cast<unsigned long long>(stock1), kept ? 1 : 0,
+             static_cast<unsigned long long>(sk2));
   }
 
   // part 2c: segments recorded by the worker from the previous frame's sequence, executed as is; a broken segment
