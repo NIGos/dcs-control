@@ -1681,7 +1681,9 @@ void STDMETHODCALLTYPE Us1Hook(ID3D11DeviceContext1* c, ID3D11Resource* r, UINT 
 // Table writes of the in-pass arms (hundreds per frame since the overlay passes arm their draw and toggle-point
 // entries): d3ds::WriteTablePointer asks VirtualQuery for every write (a system call each, ~1 ms per frame
 // live 2026-10-13); the context table lives in the context object's writable memory, so the region found
-// writable is remembered and written directly.
+// writable is remembered and written directly. Only a MEM_PRIVATE region (the context's heap; REVIEW_R7 #3, as
+// d3ds::WriteTablePointer): an image page (a proxy's vtable made writable for a moment) goes through
+// d3ds::WriteTablePointer every time, which has the fault handling this direct write lacks.
 uintptr_t g_rwBase = 0, g_rwEnd = 0;
 void FdWriteSlot(void** slot, void* value) {
   const uintptr_t a = reinterpret_cast<uintptr_t>(slot);
@@ -1690,7 +1692,7 @@ void FdWriteSlot(void** slot, void* value) {
     return;
   }
   MEMORY_BASIC_INFORMATION mbi{};
-  if (VirtualQuery(slot, &mbi, sizeof(mbi)) &&
+  if (VirtualQuery(slot, &mbi, sizeof(mbi)) && mbi.Type == MEM_PRIVATE &&
       (mbi.Protect & (PAGE_READWRITE | PAGE_EXECUTE_READWRITE)) && !(mbi.Protect & PAGE_GUARD)) {
     g_rwBase = reinterpret_cast<uintptr_t>(mbi.BaseAddress);
     g_rwEnd = g_rwBase + mbi.RegionSize;
