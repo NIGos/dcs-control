@@ -156,6 +156,7 @@ struct Config {
   int tcenBlock = 0;                     // [TerrainCensus] Block: the runner's block tag (a change starts a new window)
   // Terrain shadow recorder, observe mode (terrain_rec.h; measure only, developer ini, live; default 0 = nothing installed)
   bool trecObserve = false;              // [TerrainRec] Observe: guards and predicted state of every terrain shadow draw against DCS's own
+  bool trecReplay = false;               // [TerrainRec] Replay (developer, bench-only stage): guarded shadow items drawn from command lists
   int trecLogSec = 10;                   // [TerrainRec] LogSec: seconds per line (2..3600)
   int trecBlock = 0;                     // [TerrainRec] Block: the runner's block tag (a change starts a new window)
   // Small exact levers, second round (2026-12-03, small-exact\SMALL_EXACT2.md): each behind its own key (module default

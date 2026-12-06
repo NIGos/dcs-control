@@ -301,6 +301,279 @@ void PathTests() {
   g_env = saved;
 }
 
+
+// ---------------------------------------------------------------------------
+// Replay bench (WARP): a fake terrain pass whose items draw real indexed triangles through the real hooks; stock and
+// replayed frames compared byte for byte.
+// ---------------------------------------------------------------------------
+namespace bench {
+constexpr int kItems = 12, kW = 64, kH = 64;
+struct Rig {
+  ID3D11Device* dev = nullptr;
+  ID3D11DeviceContext* ctx = nullptr;
+  ID3D11Texture2D* rt[2] = {};
+  ID3D11RenderTargetView* rtv[2] = {};
+  ID3D11Texture2D* staging = nullptr;
+  ID3D11VertexShader* vs = nullptr;
+  ID3D11PixelShader* ps = nullptr;
+  ID3D11InputLayout* il = nullptr;
+  ID3D11Buffer* vb = nullptr;
+  ID3D11Buffer* ib = nullptr;
+  ID3D11Buffer* cbuf = nullptr;  // the FX constant buffer's D3D buffer
+  bool ok = false;
+};
+Rig g;
+tcentest::FakeCb* g_cb = nullptr;  // the FX constant buffer (backing 32 bytes)
+uint8_t g_vsBlk[0x80], g_psBlk[0x80], g_dep[0x20];
+void* g_fx[1];
+void* g_bound[1];
+uint8_t g_passBlk[0x100];
+std::vector<uint8_t> g_renderer(0x2200, 0);
+int g_vsObj, g_psObj;
+World* g_worlds = nullptr;
+uint8_t g_ctxObj[0x380];
+std::vector<int> g_orderIdx;
+uint64_t g_applies = 0, g_draws = 0;
+
+const char* kVs =
+    "cbuffer C : register(b0) { float4 os; float4 col; };"
+    "struct O { float4 p : SV_Position; float4 c : COLOR; };"
+    "O main(float2 p : POSITION) { O o; o.p = float4(p * os.zw + os.xy, 0, 1); o.c = col; return o; }";
+const char* kPs =
+    "cbuffer C : register(b0) { float4 os; float4 col; };"
+    "float4 main(float4 p : SV_Position, float4 c : COLOR) : SV_Target { return c * float4(1, 1, 1, 1) + col * 0; }";
+
+bool Compile(const char* src, const char* target, ID3DBlob** out) {
+  ID3DBlob* err = nullptr;
+  static auto compile = [] {
+    HMODULE dll = LoadLibraryW(L"d3dcompiler_47.dll");
+    return dll ? reinterpret_cast<decltype(&D3DCompile)>(GetProcAddress(dll, "D3DCompile")) : nullptr;
+  }();
+  if (!compile) return false;
+  const HRESULT hr = compile(src, strlen(src), nullptr, nullptr, nullptr, "main", target, 0, 0, out, &err);
+  if (err) err->Release();
+  return SUCCEEDED(hr);
+}
+bool Create() {
+  D3D_FEATURE_LEVEL fl = D3D_FEATURE_LEVEL_11_0;
+  if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, &fl, 1, D3D11_SDK_VERSION, &g.dev, nullptr,
+                               &g.ctx)))
+    return false;
+  D3D11_TEXTURE2D_DESC td = {};
+  td.Width = kW, td.Height = kH, td.MipLevels = 1, td.ArraySize = 1, td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+  td.SampleDesc.Count = 1, td.Usage = D3D11_USAGE_DEFAULT, td.BindFlags = D3D11_BIND_RENDER_TARGET;
+  for (int i = 0; i < 2; ++i)
+    if (FAILED(g.dev->CreateTexture2D(&td, nullptr, &g.rt[i])) ||
+        FAILED(g.dev->CreateRenderTargetView(g.rt[i], nullptr, &g.rtv[i])))
+      return false;
+  td.Usage = D3D11_USAGE_STAGING, td.BindFlags = 0, td.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+  if (FAILED(g.dev->CreateTexture2D(&td, nullptr, &g.staging))) return false;
+  ID3DBlob *vsb = nullptr, *psb = nullptr;
+  if (!Compile(kVs, "vs_5_0", &vsb) || !Compile(kPs, "ps_5_0", &psb)) return false;
+  g.dev->CreateVertexShader(vsb->GetBufferPointer(), vsb->GetBufferSize(), nullptr, &g.vs);
+  g.dev->CreatePixelShader(psb->GetBufferPointer(), psb->GetBufferSize(), nullptr, &g.ps);
+  D3D11_INPUT_ELEMENT_DESC ie = {"POSITION", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 0, D3D11_INPUT_PER_VERTEX_DATA, 0};
+  g.dev->CreateInputLayout(&ie, 1, vsb->GetBufferPointer(), vsb->GetBufferSize(), &g.il);
+  vsb->Release(), psb->Release();
+  const float verts[6] = {0, 0, 1, 0, 0.5f, 1};
+  const uint16_t idx[3] = {0, 2, 1};
+  D3D11_BUFFER_DESC bd = {};
+  bd.Usage = D3D11_USAGE_DEFAULT;
+  D3D11_SUBRESOURCE_DATA sd = {};
+  bd.ByteWidth = sizeof(verts), bd.BindFlags = D3D11_BIND_VERTEX_BUFFER, sd.pSysMem = verts;
+  g.dev->CreateBuffer(&bd, &sd, &g.vb);
+  bd.ByteWidth = sizeof(idx), bd.BindFlags = D3D11_BIND_INDEX_BUFFER, sd.pSysMem = idx;
+  g.dev->CreateBuffer(&bd, &sd, &g.ib);
+  bd.ByteWidth = 32, bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+  g.dev->CreateBuffer(&bd, nullptr, &g.cbuf);
+  g.ok = g.vs && g.ps && g.il && g.vb && g.ib && g.cbuf;
+  return g.ok;
+}
+void Destroy() {
+  for (IUnknown* u : std::initializer_list<IUnknown*>{g.rtv[0], g.rtv[1], g.rt[0], g.rt[1], g.staging, g.vs, g.ps,
+                                                      g.il, g.vb, g.ib, g.cbuf})
+    if (u) u->Release();
+  if (g.ctx) g.ctx->ClearState(), g.ctx->Release();
+  if (g.dev) g.dev->Release();
+  g = Rig{};
+}
+std::vector<uint8_t> Read(int t) {
+  g.ctx->CopyResource(g.staging, g.rt[t]);
+  D3D11_MAPPED_SUBRESOURCE m = {};
+  std::vector<uint8_t> out(kW * kH * 4);
+  if (SUCCEEDED(g.ctx->Map(g.staging, 0, D3D11_MAP_READ, 0, &m))) {
+    for (int y = 0; y < kH; ++y) memcpy(&out[y * kW * 4], static_cast<uint8_t*>(m.pData) + y * m.RowPitch, kW * 4);
+    g.ctx->Unmap(g.staging, 0);
+  }
+  return out;
+}
+
+// DCS's Apply, reduced: upload the FX CB if dirty, bind shaders and the CB.
+uint64_t __fastcall FakeApply(uint8_t*, uint64_t, void*, uint64_t) {
+  g.ctx->UpdateSubresource(g.cbuf, 0, nullptr, g_cb->backing.data(), 0, 0);
+  g.ctx->VSSetShader(g.vs, nullptr, 0);
+  g.ctx->PSSetShader(g.ps, nullptr, 0);
+  g.ctx->VSSetConstantBuffers(0, 1, &g.cbuf);
+  g.ctx->PSSetConstantBuffers(0, 1, &g.cbuf);
+  g_applies++;
+  return 0;
+}
+// DCS's draw (slot 35), reduced: IA then DrawIndexed(prim 4: 3 * count, 3 * start).
+uint64_t __fastcall FakeDraw(void*, uint64_t, uint64_t, uint64_t prim, uint64_t start, uint64_t count, uint64_t, uint64_t) {
+  UINT stride = 8, off = 0;
+  g.ctx->IASetInputLayout(g.il);
+  g.ctx->IASetVertexBuffers(0, 1, &g.vb, &stride, &off);
+  g.ctx->IASetIndexBuffer(g.ib, DXGI_FORMAT_R16_UINT, 0);
+  g.ctx->IASetPrimitiveTopology(static_cast<D3D11_PRIMITIVE_TOPOLOGY>(prim));
+  g.ctx->DrawIndexed(static_cast<UINT>(count) * 3, static_cast<UINT>(start) * 3, 0);
+  g_draws++;
+  return 0;
+}
+// The material's vt[8]: the item's values into the FX CB backing (from its parameter float, a guard input), Apply,
+// draw.
+void __fastcall FakeMat(void*, void* item, void*, void*) {
+  int i = 0;
+  while (i < kItems && g_worlds[i].item != item) ++i;
+  float v[8] = {-0.95f + 0.12f * i, -0.6f + 0.07f * i, 0.5f, 0.9f, static_cast<float>(i) / kItems,
+                g_worlds[i].floats[1] / 10.0f, 0.5f, 1.0f};
+  memcpy(g_cb->backing.data(), v, sizeof(v));
+  ApplyHook(g_passBlk, 0, nullptr, 0);
+  DrawHook(g_renderer.data(), 0, 0, 4, 0, 1, 0, 0);
+}
+void __fastcall FakeTerr(void* self, int, void*, uint32_t) {
+  for (int i : g_orderIdx) MatHook(g_worlds[i].mat, g_worlds[i].item, g_ctxObj, self);
+}
+
+std::vector<uint8_t> Frame(std::atomic<uint64_t>& frame, uint8_t* renderable, int target, bool replay) {
+  g_replay = replay;
+  const float clear[4] = {0, 0, 0, 0};
+  g.ctx->ClearRenderTargetView(g.rtv[target], clear);
+  g.ctx->OMSetRenderTargets(1, &g.rtv[target], nullptr);
+  D3D11_VIEWPORT vp = {0, 0, kW, kH, 0, 1};
+  g.ctx->RSSetViewports(1, &vp);
+  TerrHook(renderable, 20, nullptr, 0);
+  frame++;
+  return Read(target);
+}
+}  // namespace bench
+
+void ReplayBenchTests() {
+  using namespace bench;
+  // pure: the renderer's primitive table
+  {
+    D3D11_PRIMITIVE_TOPOLOGY t;
+    UINT c, s;
+    const bool a = PrimCounts(4, 5, 2, &t, &c, &s) && t == 4 && c == 15 && s == 6;
+    const bool b = PrimCounts(5, 3, 0, &t, &c, &s) && c == 5 && s == 0 && PrimCounts(3, 0, 2, &t, &c, &s) && c == 0 && s == 3;
+    const bool d = PrimCounts(2, 4, 1, &t, &c, &s) && c == 8 && s == 2 && PrimCounts(1, 7, 3, &t, &c, &s) && c == 7 &&
+                   !PrimCounts(19, 1, 0, &t, &c, &s) && !PrimCounts(6, 1, 0, &t, &c, &s);
+    Check(a && b && d, "terrain rec replay: the renderer's primitive table (lists, strips, unsupported patch types)");
+  }
+  if (!Create()) {
+    Destroy();
+    QvSkip("terrain rec replay bench: WARP device not available\n");
+    return;
+  }
+  Env saved = g_env;
+  g_env = FakeEnv();
+  static World worlds[kItems];
+  g_worlds = worlds;
+  for (World& w : worlds) w.Build(g_env.vtMat);
+  static tcentest::FakeCb cb(32);
+  g_cb = &cb;
+  void* d3d = g.cbuf;
+  memcpy(cb.raw + 0x10, &d3d, 8);
+  // pass blocks: VS and PS with one CB dependency (slot 0) on the FX CB
+  memset(g_passBlk, 0, sizeof(g_passBlk)), memset(g_vsBlk, 0, sizeof(g_vsBlk)), memset(g_psBlk, 0, sizeof(g_psBlk));
+  memset(g_dep, 0, sizeof(g_dep));
+  g_fx[0] = cb.raw, g_bound[0] = g.cbuf;
+  const uint32_t one = 1;
+  memcpy(g_dep + 4, &one, 4);
+  void** pf = g_fx;
+  void** pb = g_bound;
+  memcpy(g_dep + 8, &pf, 8), memcpy(g_dep + 0x10, &pb, 8);
+  void* vo = &g_vsObj;
+  void* po = &g_psObj;
+  uint8_t* dp = g_dep;
+  memcpy(g_vsBlk + 0x18, &vo, 8), memcpy(g_vsBlk + 0x20, &one, 4), memcpy(g_vsBlk + 0x28, &dp, 8);
+  memcpy(g_psBlk + 0x18, &po, 8), memcpy(g_psBlk + 0x20, &one, 4), memcpy(g_psBlk + 0x28, &dp, 8);
+  uint8_t* bv = g_vsBlk;
+  uint8_t* bp = g_psBlk;
+  memcpy(g_passBlk + 0xc0, &bv, 8), memcpy(g_passBlk + 0xc8, &bp, 8);
+  memcpy(g_renderer.data() + 0x30, &g.ctx, 8);
+  // renderable list of the items
+  static uint8_t recs[kItems * 0x68];
+  for (int i = 0; i < kItems; ++i) World::Put(recs + i * 0x68 + 0x58, static_cast<void*>(worlds[i].item));
+  static uint8_t renderable[0x60];
+  World::Put(renderable + 0x48, static_cast<uint8_t*>(recs));
+  World::Put(renderable + 0x50, static_cast<uint8_t*>(recs + sizeof(recs)));
+  g_orderIdx.clear();
+  for (int i = 0; i < kItems; ++i) g_orderIdx.push_back(i);
+
+  g_terrOrig = &FakeTerr;
+  g_matOrig = &FakeMat;
+  g_applyOrig = &FakeApply;
+  g_drawOrig = reinterpret_cast<DrawFn>(&FakeDraw);
+  g_testRingMode = defrec::CbMode::kUpdatePlain;
+  ReleaseInline();
+  g_items.clear();
+  g_recs.clear();
+  g_seqNow.clear(), g_seqPrev.clear(), g_succPrev.clear();
+  g_c = Counters{};
+  g_r = ReplayCounters{};
+  std::atomic<uint64_t> frame{100};
+  g_frameSrc = &frame;
+  g_frame = ~0ull;
+  g_rt = GetCurrentThreadId();
+  g_on = true;
+  g_ctx = nullptr;
+
+  const std::vector<uint8_t> ref = Frame(frame, renderable, 0, false);  // stock reference (no packets yet)
+  bool nonEmpty = false;
+  for (size_t i = 3; i < ref.size(); i += 4) nonEmpty |= ref[i] != 0;
+  const std::vector<uint8_t> probe = Frame(frame, renderable, 0, true);  // replay on: everything probed, drawn stock
+  const uint64_t drawsBefore = g_draws;
+  const std::vector<uint8_t> rep = Frame(frame, renderable, 0, true);    // every item from one list
+  Check(nonEmpty && probe == ref && g_r.pkWhy[kPkOk] == static_cast<uint64_t>(kItems),
+        "terrain rec replay: the probe frame draws stock and keeps one packet per item");
+  Check(rep == ref && g_draws == drawsBefore && g_r.skipped == static_cast<uint64_t>(kItems) && g_r.flushes == 1 &&
+            g_r.lenHist[2] == 1 && g_r.lateStock == 0,
+        "terrain rec replay: a frame drawn entirely from one list equals stock byte for byte (DCS drew nothing)");
+  // a guard input changes in the middle: the run before it is flushed, the item drawn stock (and re-probed), the rest
+  // replayed; the image equals a stock frame of the same inputs
+  worlds[5].floats[1] = 7;
+  const std::vector<uint8_t> ref2 = Frame(frame, renderable, 0, false);
+  g_r = ReplayCounters{};
+  const uint64_t d0 = g_draws;
+  const std::vector<uint8_t> rep2 = Frame(frame, renderable, 0, true);
+  Check(rep2 == ref2 && ref2 != ref && g_draws - d0 == 1 && g_r.flushes == 2 && g_r.skipped == kItems - 1,
+        "terrain rec replay: a changed guard mid-run: run flushed before the stock item, the rest replayed, = stock");
+  const std::vector<uint8_t> rep2b = Frame(frame, renderable, 0, true);  // item 5 re-probed: all replayed again
+  Check(rep2b == ref2 && g_r.skipped == kItems - 1 + kItems, "terrain rec replay: the re-probed item replays next frame");
+  // another target bound (the packets' targets do not match): the skipped items are drawn by DCS, late and in order
+  const std::vector<uint8_t> ref3 = Frame(frame, renderable, 1, false);
+  g_r = ReplayCounters{};
+  const uint64_t d1 = g_draws;
+  const std::vector<uint8_t> rep3 = Frame(frame, renderable, 1, true);
+  Check(rep3 == ref3 && g_r.lateStock == 1 && g_r.lateStockItems == static_cast<uint64_t>(kItems) &&
+            g_draws - d1 == static_cast<uint64_t>(kItems),
+        "terrain rec replay: other targets than the packets': DCS draws the skipped items late, in order, = stock");
+  // an item DCS's filters drop this frame: the run simply goes on (no gap in what is drawn)
+  g_orderIdx.erase(g_orderIdx.begin() + 3);
+  const std::vector<uint8_t> ref4 = Frame(frame, renderable, 0, false);
+  const std::vector<uint8_t> rep4 = Frame(frame, renderable, 0, true);
+  Check(rep4 == ref4, "terrain rec replay: an item missing this frame: the others replayed in order, = stock");
+
+  g_on = false;
+  g_replay = false;
+  g_items.clear();
+  ReleaseInline();
+  g_testRingMode = defrec::CbMode::kAuto;
+  g_env = saved;
+  g_ctx = nullptr;
+  Destroy();
+}
+
 void OffTests() {
   const int s0 = g_state.load();
   Keys k;
@@ -314,6 +587,7 @@ void Run() {
   GuardTests();
   CompareTests();
   PathTests();
+  ReplayBenchTests();
 }
 
 }  // namespace trectest

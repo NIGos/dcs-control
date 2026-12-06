@@ -53,11 +53,15 @@ constexpr int kDrawSlot = 35, kDrawIndSlot = 37, kTexSlot = 14;
 
 struct Keys {
   bool observe = false;
+  bool replay = false;  // [TerrainRec] Replay (developer, bench only until step 1b part 2): skip guarded items, draw them from lists
   int logSec = 10;
   int block = 0;
 };
 
 inline bool InScope(int shading) { return shading == 20 || shading == 15 || shading == 4; }
+
+std::atomic<bool> g_replay{false};  // [TerrainRec] Replay
+void Flush();  // replay: draws the skipped items (defined with the replay block)
 
 // ---------------------------------------------------------------------------
 // Hashing
@@ -431,6 +435,7 @@ void __fastcall TerrHook(void* self, int shading, void* ctx, uint32_t flags) {
   t_listPos = 0;
   t_depth = sDepth + 1;
   g_terrOrig(self, shading, ctx, flags);
+  Flush();  // a run open at the end of the call is drawn before anything else of the frame
   t_depth = sDepth, t_shading = sSh, t_view = sView, t_list = sList, t_listPos = sPos;
   g_inHook.fetch_sub(1);
 }
@@ -466,6 +471,17 @@ void Finish(const Key& k, const State& st) {
   r.frame = g_frame;
 }
 
+// replay (defined below, after the hooks it extends)
+struct ItemRec;
+struct Packet;
+void ProbeApply(uint8_t* pass);
+void ProbeDraw(ID3D11DeviceContext* ctx, void* renderer, int slot, uint64_t c, uint64_t d, uint64_t e, uint64_t f);
+bool InstVolatile(uint8_t* item, uint8_t* ctx, uint64_t* out);
+bool TrySkip(MatFn orig, void* mat, void* item, void* ctx, void* renderable, uint64_t guard);
+void BeginProbe();
+void EndProbe(void* mat, void* item, uint64_t guard);
+void Flush();
+
 void MatCommon(MatFn orig, void* mat, void* item, void* ctx, void* renderable) {
   if (t_depth <= 0 || !OnRt()) return orig(mat, item, ctx, renderable);
   g_c.itemCalls++;
@@ -494,8 +510,18 @@ void MatCommon(MatFn orig, void* mat, void* item, void* ctx, void* renderable) {
   // the guard, read before DCS runs the item
   int passIdx = 0;
   Guard g;
-  const int why = ItemGuard(g_env, static_cast<uint8_t*>(mat), static_cast<uint8_t*>(item), t_view, passIdx, g);
+  int why = ItemGuard(g_env, static_cast<uint8_t*>(mat), static_cast<uint8_t*>(item), t_view, passIdx, g);
+  if (why == kGOk && *static_cast<void**>(mat) == g_env.vtInst) {  // Instancer2's per-view inputs
+    uint64_t vol = 0;
+    if (InstVolatile(static_cast<uint8_t*>(item), static_cast<uint8_t*>(ctx), &vol))
+      g.hash = (g.hash ^ vol) * 1099511628211ull;
+    else
+      why = kGFault;
+  }
   g_c.guardWhy[why]++;
+  const bool replay = g_replay.load(std::memory_order_relaxed);
+  if (replay && why == kGOk && TrySkip(orig, mat, item, ctx, renderable, g.hash)) return;  // drawn from a list later
+  if (replay) Flush();  // the skipped items before this stock draw
   void* sMat = t_mat;
   void* sItem = t_item;
   const bool sIn = t_inItem, sOk = t_guardOk, sHave = t_haveSt;
@@ -503,7 +529,10 @@ void MatCommon(MatFn orig, void* mat, void* item, void* ctx, void* renderable) {
   const uint64_t sGuard = t_guard;
   t_mat = mat, t_item = item, t_inItem = true, t_guardOk = why == kGOk, t_guard = g.hash, t_apply = 0;
   t_haveSt = false;
+  const bool probe = replay && why == kGOk;
+  if (probe) BeginProbe();
   orig(mat, item, ctx, renderable);
+  if (probe) EndProbe(mat, item, g.hash);
   if (t_haveSt && t_guardOk) Finish(Key{mat, item, t_shading, t_view, t_apply - 1}, t_st);
   t_haveSt = false;
   t_mat = sMat, t_item = sItem, t_inItem = sIn, t_guardOk = sOk, t_guard = sGuard, t_apply = sApply, t_haveSt = sHave;
@@ -558,6 +587,7 @@ uint64_t __fastcall ApplyHook(uint8_t* pass, uint64_t flags, void* ctx, uint64_t
         t_haveSt = true;
       else
         g_c.faults++;
+      ProbeApply(pass);
     }
     t_apply++;
   }
@@ -603,6 +633,7 @@ void AfterDraw(void* renderer, int slot, uint64_t a, uint64_t b, uint64_t c, uin
   }
   t_st.c[kCArgs] = args.v;
   t_st.full = true;
+  ProbeDraw(ctx, renderer, slot, c, d, e, f);
 }
 uint64_t __fastcall DrawHook(void* r, uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e, uint64_t f,
                              uint64_t g) {
@@ -615,6 +646,359 @@ uint64_t __fastcall DrawIndHook(void* r, uint64_t a, uint64_t b, uint64_t c, uin
   const uint64_t ret = g_drawIndOrig(r, a, b, c, d, e, f, g);
   if (t_inItem && t_depth > 0 && OnRt()) AfterDraw(r, kDrawIndSlot, a, b, c, d, e, f);
   return ret;
+}
+
+
+// ---------------------------------------------------------------------------
+// Replay, step 1b part 1 (DESIGN.md §8): packets from the probe, skipped items drawn from a command list recorded
+// inline at the flush point. Exact for the draws themselves (the bench proves it); the FX variable state and the
+// streaming requests of skipped items (§8.1.3, §8.1.4) come in part 2, so [TerrainRec] Replay stays a developer key.
+// ---------------------------------------------------------------------------
+// The renderer's draw (slot 35) as D3D does it [V 0x14870]: vertices and start per primitive type (prim 1-5 only; the
+// patch types 19-22 bind hull / domain shaders, which a packet does not carry).
+inline bool PrimCounts(int prim, int n, int s, D3D11_PRIMITIVE_TOPOLOGY* topo, UINT* cnt, UINT* start) {
+  int c = 0, st = 0;
+  switch (prim) {
+    case 1: c = n, st = s; break;
+    case 2: c = n + n, st = s + s; break;
+    case 3: c = n > 0 ? n + 1 : 0, st = s > 0 ? s + 1 : 0; break;
+    case 4: c = n * 3, st = s * 3; break;
+    case 5: c = n > 0 ? n + 2 : 0, st = s > 0 ? s : 0; break;
+    default: return false;
+  }
+  *topo = static_cast<D3D11_PRIMITIVE_TOPOLOGY>(prim);
+  *cnt = static_cast<UINT>(c), *start = static_cast<UINT>(st);
+  return true;
+}
+
+enum DrawKind : uint8_t { kDkNone, kDkIndexed, kDkDraw, kDkIndexedInst, kDkInst, kDkIndexedIndirect, kDkIndirect };
+struct DrawCall {
+  uint8_t kind = kDkNone;
+  UINT count = 0, start = 0, inst = 0;
+  ID3D11Buffer* args = nullptr;  // indirect (one reference held)
+  UINT argOff = 0;
+};
+struct Fix {
+  uint8_t stage;  // 0 VS, 1 PS
+  uint8_t slot;
+  std::vector<uint8_t> bytes;
+};
+struct Packet {
+  defrec::PassState st{};
+  std::vector<Fix> fixes;
+  DrawCall call;
+  Packet() = default;
+  Packet(const Packet&) = delete;
+  Packet& operator=(const Packet&) = delete;
+  ~Packet() {
+    defrec::Release(st);
+    if (call.args) call.args->Release();
+  }
+};
+struct ItemRec {
+  uint64_t guard = 0;
+  std::vector<std::unique_ptr<Packet>> pk;  // one per draw of the item, in order
+  bool ok = false;
+};
+std::unordered_map<Key, ItemRec, KeyHash> g_items;  // key with apply = -1
+
+// why a packet or an item was not usable (counted)
+enum PkWhy : int { kPkOk, kPkStages, kPkTbuffer, kPkUnsupported, kPkPrim, kPkNoDraw, kPkRendererFlags, kPkFault, kPkWhys };
+const char* const kPkWhyName[kPkWhys] = {"ok", "GS/HS/DS bound", "tbuffer", "state not reproducible", "primitive type",
+                                         "apply without draw", "renderer draw flags", "fault"};
+struct ReplayCounters {
+  uint64_t skipped = 0, flushes = 0, flushedItems = 0, lateStock = 0, lateStockItems = 0, recordFail = 0;
+  uint64_t pkWhy[kPkWhys] = {};
+  uint64_t lenHist[4] = {};  // run lengths 1, 2-7, 8-31, 32+
+};
+ReplayCounters g_r;
+
+// The FX CBs the pass binds to VS and PS, as (stage, slot, bytes) for the FX-managed ones. False: tbuffers or other
+// stages (not carried by a packet).
+int FixesRaw(uint8_t* pass, std::vector<Fix>& out) {
+  out.clear();
+  for (int s : {1, 2, 3, 5})  // GS, HS, DS, CS blocks (fxapply order VS, GS, HS, DS, PS, CS)
+    if (*reinterpret_cast<uint8_t**>(pass + fxapply::kStageOff[s])) return kPkStages;
+  const int stages[2] = {0, 4};
+  for (int k = 0; k < 2; ++k) {
+    auto* blk = *reinterpret_cast<uint8_t**>(pass + fxapply::kStageOff[stages[k]]);
+    if (!blk) continue;
+    if (*reinterpret_cast<uint32_t*>(blk + 0x70)) return kPkTbuffer;
+    const uint32_t nDeps = *reinterpret_cast<uint32_t*>(blk + 0x20);
+    auto* deps = *reinterpret_cast<uint8_t**>(blk + 0x28);
+    for (uint32_t d = 0; d < nDeps && d < 32; ++d) {
+      const uint8_t* dep = deps + d * 0x20;
+      const uint32_t start = *reinterpret_cast<const uint32_t*>(dep);
+      const uint32_t cnt = *reinterpret_cast<const uint32_t*>(dep + 4);
+      void* const* fx = *reinterpret_cast<void* const* const*>(dep + 8);
+      for (uint32_t i = 0; i < cnt && start + i < 14; ++i) {
+        auto* cb = static_cast<uint8_t*>(fx[i]);
+        if (!cb || (cb[0x5c] & 0x80)) continue;  // user-managed: DCS's own buffer, bound as captured
+        const uint8_t* bytes = *reinterpret_cast<uint8_t**>(cb + 0x20);
+        const uint32_t size = *reinterpret_cast<uint32_t*>(cb + 0x28);
+        if (!bytes || !size || size > (64u << 10) || (size & 15)) return kPkUnsupported;
+        out.push_back(Fix{static_cast<uint8_t>(k), static_cast<uint8_t>(start + i), std::vector<uint8_t>(bytes, bytes + size)});
+      }
+    }
+  }
+  return kPkOk;
+}
+int Fixes(uint8_t* pass, std::vector<Fix>& out) {
+  __try {
+    return FixesRaw(pass, out);
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    return kPkFault;
+  }
+}
+
+// render-thread probe state of the item being drawn stock
+thread_local std::vector<Fix> t_fix;
+thread_local int t_fixWhy = kPkOk;
+thread_local std::vector<std::unique_ptr<Packet>>* t_pk = nullptr;
+thread_local int t_pkWhy = kPkOk;
+thread_local bool t_applyPending = false;  // an Apply of the item not followed by a renderer draw yet
+
+void ProbeApply(uint8_t* pass) {
+  if (!t_pk) return;
+  if (t_applyPending && t_pkWhy == kPkOk) t_pkWhy = kPkNoDraw;  // the previous Apply had no draw
+  t_applyPending = true;
+  t_fixWhy = Fixes(pass, t_fix);
+  if (t_fixWhy != kPkOk && t_pkWhy == kPkOk) t_pkWhy = t_fixWhy;
+}
+
+void ProbeDraw(ID3D11DeviceContext* ctx, void* renderer, int slot, uint64_t c, uint64_t d, uint64_t e, uint64_t f) {
+  if (!t_pk) return;
+  if (!t_applyPending && t_pkWhy == kPkOk) t_pkWhy = kPkUnsupported;  // a draw without an Apply of ours before it
+  t_applyPending = false;
+  if (t_pkWhy != kPkOk) return;
+  uint32_t flags = 0;
+  allocslab::ReadBytes(static_cast<uint8_t*>(renderer) + 0x2120, &flags, 4);
+  if (flags & 0x15) {  // DCS skipped part of the draw (bits 0, 2, 4)
+    t_pkWhy = kPkRendererFlags;
+    return;
+  }
+  auto pk = std::make_unique<Packet>();
+  defrec::Capture(ctx, &pk->st);
+  if (pk->st.unsupported) {
+    t_pkWhy = kPkUnsupported;
+    return;
+  }
+  pk->fixes = std::move(t_fix);
+  t_fix.clear();
+  const bool indexed = pk->st.ib != nullptr;
+  if (slot == kDrawIndSlot) {
+    ID3D11Buffer* buf = nullptr;
+    if (!d || !allocslab::ReadBytes(reinterpret_cast<uint8_t*>(d) + 0x20, &buf, sizeof(buf)) || !buf) {
+      t_pkWhy = kPkFault;
+      return;
+    }
+    buf->AddRef();
+    pk->call.args = buf;
+    pk->call.argOff = static_cast<UINT>(e) * 4;
+    pk->call.kind = indexed ? kDkIndexedIndirect : kDkIndirect;
+  } else {
+    // draw(pass, shader, prim, start, count, instances, name) [V 0x14870: start [rsp+0x80], count [rsp+0x88],
+    // instances [rsp+0x90]]: c = prim, d = start, e = count, f = instances
+    D3D11_PRIMITIVE_TOPOLOGY topo;
+    UINT cnt = 0, start = 0;
+    if (!PrimCounts(static_cast<int>(c), static_cast<int>(e), static_cast<int>(d), &topo, &cnt, &start)) {
+      t_pkWhy = kPkPrim;
+      return;
+    }
+    const UINT inst = static_cast<UINT>(f);
+    pk->call.count = cnt, pk->call.start = start, pk->call.inst = inst;
+    pk->call.kind = inst ? (indexed ? kDkIndexedInst : kDkInst) : (indexed ? kDkIndexed : kDkDraw);
+  }
+  t_pk->push_back(std::move(pk));
+}
+
+// Instancer2's per-view inputs read through DCS's own getters (the calls its vt[6] / vt[8] make): the two
+// hasInstances bits of this view and the instance manager's five buffer objects. Part of the item's guard.
+using DispatchFn = void*(__cdecl*)();
+DispatchFn g_dispatch = nullptr;
+uint64_t InstVolatileRaw(uint8_t* item, uint8_t* ctx) {
+  H h;
+  auto* dg = static_cast<uint8_t*>(g_dispatch());
+  auto** dvt = *reinterpret_cast<void***>(dg);
+  auto* im = reinterpret_cast<uint8_t* (*)(void*)>(dvt[11])(dg);
+  auto** ivt = *reinterpret_cast<void***>(im);
+  auto* rc = *reinterpret_cast<uint8_t**>(ctx + 0x370);
+  const int idx = reinterpret_cast<int (*)(void*)>((*reinterpret_cast<void***>(rc))[0])(rc);
+  const uint32_t v = *reinterpret_cast<uint32_t*>(item + 0x108 + static_cast<size_t>(idx) * 4);
+  h.U(static_cast<uint64_t>(idx)), h.U(v);
+  for (int sub = 0; sub < 2; ++sub)
+    h.U(reinterpret_cast<bool (*)(void*, uint32_t, int)>(ivt[30])(im, v, sub) ? 1 : 0);
+  for (int slot : {37, 42, 39, 44, 38}) {
+    void** obj = reinterpret_cast<void** (*)(void*)>(ivt[slot])(im);
+    h.P(obj ? *obj : nullptr);
+  }
+  return h.v;
+}
+bool InstVolatile(uint8_t* item, uint8_t* ctx, uint64_t* out) {
+  if (!g_dispatch) return false;
+  __try {
+    *out = InstVolatileRaw(item, ctx);
+    return true;
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    return false;
+  }
+}
+
+// Inline recording (render thread): one deferred context and ring, made on first use from DCS's device.
+struct Inline {
+  ID3D11Device* dev = nullptr;
+  ID3D11DeviceContext* def = nullptr;
+  ID3D11DeviceContext1* def1 = nullptr;
+  defrec::CbRing ring;
+  bool ready = false, failed = false;
+};
+Inline g_inl;
+defrec::CbMode g_testRingMode = defrec::CbMode::kAuto;  // tests (WARP): kUpdatePlain
+bool EnsureInline(ID3D11DeviceContext* imm) {
+  if (g_inl.ready) return true;
+  if (g_inl.failed || !imm) return false;
+  imm->GetDevice(&g_inl.dev);
+  const defrec::Caps caps = defrec::QueryCaps(g_inl.dev);
+  defrec::CbConfig cfg;
+  cfg.mode = g_testRingMode != defrec::CbMode::kAuto ? g_testRingMode : defrec::RecorderMode(caps);
+  if (cfg.mode == defrec::CbMode::kAuto || FAILED(g_inl.dev->CreateDeferredContext(0, &g_inl.def))) {
+    g_inl.failed = true;
+    return false;
+  }
+  g_inl.def->QueryInterface(__uuidof(ID3D11DeviceContext1), reinterpret_cast<void**>(&g_inl.def1));
+  g_inl.ring.Init(g_inl.dev, g_inl.def, caps, cfg);
+  g_inl.ready = true;
+  return true;
+}
+void ReleaseInline() {
+  g_inl.ring.Release();
+  defrec::SafeRelease(g_inl.def1);
+  defrec::SafeRelease(g_inl.def);
+  defrec::SafeRelease(g_inl.dev);
+  g_inl.ready = g_inl.failed = false;
+}
+
+void Issue(ID3D11DeviceContext* c, const DrawCall& d) {
+  switch (d.kind) {
+    case kDkIndexed: c->DrawIndexed(d.count, d.start, 0); break;
+    case kDkDraw: c->Draw(d.count, d.start); break;
+    case kDkIndexedInst: c->DrawIndexedInstanced(d.count, d.inst, d.start, 0, 0); break;
+    case kDkInst: c->DrawInstanced(d.count, d.inst, d.start, 0); break;
+    case kDkIndexedIndirect: c->DrawIndexedInstancedIndirect(d.args, d.argOff); break;
+    case kDkIndirect: c->DrawInstancedIndirect(d.args, d.argOff); break;
+    default: break;
+  }
+}
+
+struct Skipped {
+  MatFn orig;
+  void *mat, *item, *ctx, *renderable;
+  const ItemRec* rec;
+};
+thread_local std::vector<Skipped> t_skip;
+
+// The skipped items drawn by DCS itself, in order (the targets do not match the packets, or the list failed).
+void LateStock() {
+  g_r.lateStock++;
+  g_r.lateStockItems += t_skip.size();
+  std::vector<Skipped> items;
+  items.swap(t_skip);
+  for (const Skipped& s : items) s.orig(s.mat, s.item, s.ctx, s.renderable);
+}
+
+// Draws the skipped items from one command list, in order, before anything else draws.
+void Flush() {
+  if (t_skip.empty()) return;
+  auto* imm = static_cast<ID3D11DeviceContext*>(g_ctx);
+  const Packet* first = t_skip.front().rec->pk.front().get();
+  bool ok = EnsureInline(imm);
+  if (ok) {  // the pass targets now must be the packets' targets
+    ID3D11RenderTargetView* rtv[defrec::kRtvSlots] = {};
+    ID3D11DepthStencilView* dsv = nullptr;
+    imm->OMGetRenderTargets(defrec::kRtvSlots, rtv, &dsv);
+    for (UINT i = 0; i < defrec::kRtvSlots; ++i) {
+      if (rtv[i] != first->st.rtv[i]) ok = false;
+      if (rtv[i]) rtv[i]->Release();
+    }
+    if (dsv != first->st.dsv) ok = false;
+    if (dsv) dsv->Release();
+  }
+  if (!ok) return LateStock();
+  defrec::CbRing& ring = g_inl.ring;
+  ring.Reset();
+  std::vector<defrec::CbSlice> slices;
+  for (const Skipped& s : t_skip)
+    for (const auto& p : s.rec->pk)
+      for (const Fix& fx : p->fixes) {
+        defrec::CbSlice sl = ring.Upload(fx.bytes.data(), static_cast<UINT>(fx.bytes.size()));
+        if (!sl) ok = false;
+        slices.push_back(sl);
+      }
+  ring.Close();
+  if (!ok) {
+    g_r.recordFail++;
+    ID3D11CommandList* drop = nullptr;
+    g_inl.def->FinishCommandList(FALSE, &drop);
+    if (drop) drop->Release();
+    return LateStock();
+  }
+  size_t k = 0;
+  for (const Skipped& s : t_skip)
+    for (const auto& p : s.rec->pk) {
+      defrec::Apply(g_inl.def, g_inl.def1, p->st);
+      for (const Fix& fx : p->fixes) {
+        const defrec::CbSlice& sl = slices[k++];
+        if (fx.stage == 0)
+          ring.BindVS(fx.slot, sl);
+        else
+          ring.BindPS(fx.slot, sl);
+      }
+      Issue(g_inl.def, p->call);
+    }
+  ID3D11CommandList* list = nullptr;
+  if (FAILED(g_inl.def->FinishCommandList(FALSE, &list)) || !list) {
+    g_r.recordFail++;
+    return LateStock();
+  }
+  imm->ExecuteCommandList(list, TRUE);
+  list->Release();
+  const size_t n = t_skip.size();
+  g_r.flushes++;
+  g_r.flushedItems += n;
+  g_r.lenHist[n == 1 ? 0 : n < 8 ? 1 : n < 32 ? 2 : 3]++;
+  t_skip.clear();
+}
+
+constexpr size_t kMaxRun = 256;
+bool TrySkip(MatFn orig, void* mat, void* item, void* ctx, void* renderable, uint64_t guard) {
+  if (!g_ctx) return false;  // no draw seen yet (no context)
+  auto it = g_items.find(Key{mat, item, t_shading, t_view, -1});
+  if (it == g_items.end() || !it->second.ok || it->second.guard != guard) return false;
+  t_skip.push_back(Skipped{orig, mat, item, ctx, renderable, &it->second});
+  g_r.skipped++;
+  if (t_skip.size() >= kMaxRun) Flush();
+  return true;
+}
+void BeginProbe() {
+  static thread_local std::vector<std::unique_ptr<Packet>> pks;
+  pks.clear();
+  t_pk = &pks;
+  t_pkWhy = kPkOk;
+  t_applyPending = false;
+  t_fix.clear();
+}
+void EndProbe(void* mat, void* item, uint64_t guard) {
+  if (!t_pk) return;
+  if (t_applyPending && t_pkWhy == kPkOk) t_pkWhy = kPkNoDraw;
+  ItemRec& r = g_items[Key{mat, item, t_shading, t_view, -1}];
+  r.guard = guard;
+  r.pk.clear();
+  for (auto& p : *t_pk) r.pk.push_back(std::move(p));
+  r.ok = t_pkWhy == kPkOk && !r.pk.empty();
+  g_r.pkWhy[r.ok ? kPkOk : (t_pkWhy == kPkOk ? kPkNoDraw : t_pkWhy)]++;
+  t_pk->clear();
+  t_pk = nullptr;
+  t_applyPending = false;
 }
 
 // ---------------------------------------------------------------------------
@@ -672,6 +1056,8 @@ bool Install() {
   g_applyOrig = reinterpret_cast<ApplyFn>(SlotOriginal(&pass[fxapply::kSlot]));
   g_drawOrig = reinterpret_cast<DrawFn>(SlotOriginal(&rend[kDrawSlot]));
   g_drawIndOrig = reinterpret_cast<DrawFn>(SlotOriginal(&rend[kDrawIndSlot]));
+  g_dispatch = reinterpret_cast<DispatchFn>(
+      GetProcAddress(reinterpret_cast<HMODULE>(g_env.etg), "?GetITerraDispatchGraphics@edtg41@@YAPEAVITerraDispatchGraphics@1@XZ"));
   const bool ok =
       tcen::Hook1(g_hTerr, &terr[tcen::kTerrSlot], reinterpret_cast<void*>(&TerrHook), "TerrainRenderable::render") &&
       tcen::Hook1(g_hMat, &mat[kMatSlot], reinterpret_cast<void*>(&MatHook), "MetaMaterial vt[8]") &&
@@ -720,6 +1106,20 @@ void Report(double sec) {
       gap.c_str(), 100.0 * c.noDraw / d, c.seqPairs ? 100.0 * c.seqSame / c.seqPairs : 0.0,
       static_cast<unsigned long long>(c.seqPairs), c.listCalls ? 100.0 * c.listInOrder / c.listCalls : 0.0,
       static_cast<unsigned long long>(c.listMissing), static_cast<unsigned long long>(c.faults));
+  if (g_replay.load()) {
+    const ReplayCounters& r = g_r;
+    std::string pk;
+    for (int w = 0; w < kPkWhys; ++w) {
+      snprintf(b, sizeof(b), "%s%s %llu", w ? ", " : "", kPkWhyName[w], static_cast<unsigned long long>(r.pkWhy[w]));
+      pk += b;
+    }
+    Log("terrain rec replay block=%d: skipped items/f %.1f, flushes/f %.1f (runs 1: %llu, 2-7: %llu, 8-31: %llu, 32+: %llu), "
+        "drawn stock late %llu items in %llu flushes, list failures %llu; probes: %s",
+        g_block, r.skipped / f, r.flushes / f, static_cast<unsigned long long>(r.lenHist[0]),
+        static_cast<unsigned long long>(r.lenHist[1]), static_cast<unsigned long long>(r.lenHist[2]),
+        static_cast<unsigned long long>(r.lenHist[3]), static_cast<unsigned long long>(r.lateStockItems),
+        static_cast<unsigned long long>(r.lateStock), static_cast<unsigned long long>(r.recordFail), pk.c_str());
+  }
   for (const GapNote& n : g_gapNotes) {
     std::string comps;
     for (int k = 0; k < kComps; ++k)
@@ -731,6 +1131,7 @@ void Report(double sec) {
 
 void ResetWindow() {
   g_c = Counters{};
+  g_r = ReplayCounters{};
   g_gapNotes.clear();
   g_tWin = GetTickCount64();
 }
@@ -738,7 +1139,8 @@ void ResetWindow() {
 // Worker: once per pass of the worker loop.
 void Tick(const Keys& k) {
   const int st = g_state.load();
-  if (!k.observe) {
+  g_replay = k.replay;
+  if (!k.observe && !k.replay) {
     if (st == 1) {
       if (!Quiesce()) {
         g_on = true;
@@ -747,6 +1149,8 @@ void Tick(const Keys& k) {
       UnhookAll();
       Report((GetTickCount64() - g_tWin) / 1000.0);
       g_recs.clear();
+      g_items.clear();  // packets released (their D3D references)
+      ReleaseInline();
       g_seqNow.clear(), g_seqPrev.clear(), g_succPrev.clear();
     }
     g_state = 0;
@@ -766,7 +1170,7 @@ void Tick(const Keys& k) {
       g_state = -1;
       return;
     }
-    Log("terrain rec observe: on (block %d)", k.block);
+    Log("terrain rec observe: on (block %d)%s", k.block, k.replay ? ", REPLAY on (developer, bench-only stage)" : "");
     g_on = true;
     g_state = 1;
     return;
@@ -787,6 +1191,9 @@ void Tick(const Keys& k) {
 void Shutdown() {
   Quiesce();
   UnhookAll();
+  g_items.clear();
+  ReleaseInline();
+  g_replay = false;
   g_state = 0;
 }
 
