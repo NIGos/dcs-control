@@ -360,6 +360,38 @@ void EarlyShadersUnderBench() {
           "gives them back at 0; the A/B line reports each lever per frame");
   }
   {
+    // Small render-thread round (config.inc kSr*): the new [D3D] RtLeanOff bits sit above the first round's (1..16), the
+    // key keeps every bit (config_load.inc masks with kRtLeanOffMask), ConfigurePerception hands them to SetSmallRtOff,
+    // and each bit set holds exactly its lever off (SmallRt), 0 = all on (what ships).
+    const uint32_t first = 1u | 2u | 4u | 8u | 16u;
+    const uint32_t bits[] = {kSrMaskSave, kSrTexPrefetch, kSrPassRec, kSrPassIs};
+    uint32_t all = 0;
+    bool distinct = true;
+    for (uint32_t b : bits) {
+      distinct = distinct && b && !(b & (b - 1)) && !(b & first) && !(b & all);
+      all |= b;
+    }
+    const std::string cl = ReadText(SrcDir() + L"main\\config_load.inc");
+    const std::string pt = ReadText(SrcDir() + L"main\\perception_tick.inc");
+    const bool loadMask = cl.find("L\"RtLeanOff\", 0, ini.c_str()) & kRtLeanOffMask") != std::string::npos;
+    const bool wired = pt.find("SetSmallRtOff(g_cfg.rtLeanOff)") != std::string::npos;
+    const uint32_t smallOff0 = g_smallRtOff.load();
+    bool each = true;
+    for (uint32_t b : bits) {
+      SetSmallRtOff(b);
+      for (uint32_t o : bits) each = each && SmallRt(o) == (o != b);
+    }
+    SetSmallRtOff(first);  // the first round's bits are not this round's
+    for (uint32_t o : bits) each = each && SmallRt(o);
+    SetSmallRtOff(0);
+    for (uint32_t o : bits) each = each && SmallRt(o);
+    g_smallRtOff = smallOff0;
+    Check(distinct && all == kSrAll && (kSrAll | first) == kRtLeanOffMask && loadMask && wired && each,
+          "invariants: [D3D] RtLeanOff's small render-thread bits (32 mask save, 64 texture-check prefetch, 128 pass "
+          "record cache, 256 pass name compare) are distinct from the first round's, kept by the key's load, wired to "
+          "SetSmallRtOff, and each holds only its own lever off");
+  }
+  {
     // Small exact 2: [D3D] SmallExact2Off holds PassInfoCache and CheckBoundCache off and the collect census on, and
     // gives them back at 0 (the worker's Apply2 and ApplyR90Config); the "small exact2:" line's pure part.
     const Config saved = g_cfg;

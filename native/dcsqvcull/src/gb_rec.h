@@ -774,6 +774,8 @@ using shrec::TexInsert;
 using shrec::TexBuildRaw;
 using shrec::TexBuildGuarded;
 using shrec::TexCheckRaw;
+using shrec::TexPfAhead;  // small render-thread round, kSrTexPrefetch
+using shrec::TexPfStart;
 using shrec::TexPick;
 using shrec::TexSwapDueNow;
 using shrec::TexSwapDueGuarded;
@@ -2767,12 +2769,18 @@ uint32_t ReplayRaw(const Job& j, const Seg& s) {
 
 // Segment checks after the replay: textures (every failing entry is marked
 // dirty for the rebuild after the pass), material dwords, page views.
-int CheckSegmentRaw(const Job& j, const Seg& s) {
+// The segment's texture entries [first, end): kSTexture when one was rebuilt or evicted since the job read it or no
+// longer describes its live texture (marked dirty), else kSExecuted. kSrTexPrefetch: the entries and textures ahead are
+// prefetched (shadow_rec.h TexPfAhead), nothing else changes. Plain (callers hold SEH).
+int SegTexCheckRaw(const gbbatch::TexEnv& tenv, const TexEntry* const* ents, const uint32_t* vers, uint32_t first,
+                   uint32_t end) {
   int why = kSExecuted;
-  const gbbatch::TexEnv& tenv = j.env->tex;
-  for (uint32_t k = s.entFirst; k < s.entEnd; ++k) {
-    const TexEntry& e = *j.segEnts[k];
-    if (e.version.load(std::memory_order_relaxed) != j.segEntVer[k] ||
+  const bool pf = SmallRt(kSrTexPrefetch);
+  if (pf) TexPfStart(ents, first, end);
+  for (uint32_t k = first; k < end; ++k) {
+    if (pf) TexPfAhead(ents, k, end);
+    const TexEntry& e = *ents[k];
+    if (e.version.load(std::memory_order_relaxed) != vers[k] ||
         e.slot.load(std::memory_order_relaxed) != kTeLive) {
       why = kSTexture;  // rebuilt or evicted since the job read it
       continue;
@@ -2781,6 +2789,11 @@ int CheckSegmentRaw(const Job& j, const Seg& s) {
     const_cast<TexEntry&>(e).dirty.store(1, std::memory_order_relaxed);
     why = kSTexture;
   }
+  return why;
+}
+
+int CheckSegmentRaw(const Job& j, const Seg& s) {
+  int why = SegTexCheckRaw(j.env->tex, j.segEnts, j.segEntVer, s.entFirst, s.entEnd);
   if (why) return why;
   for (uint32_t k = s.matFirst; k < s.matEnd; ++k) {
     const MatRec& m = j.mats[j.segMats[k]];
@@ -4215,11 +4228,15 @@ void PlanSegRaw(Job& j, uint32_t k, bool swapAhead, Stat& st) {
   const gbbatch::TexEnv& env = j.env->tex;
   const Seg& sg = j.segs[k];
   bool stale = false;
-  for (uint32_t q = sg.entFirst; q < sg.entEnd; ++q)
+  const bool pf = SmallRt(kSrTexPrefetch);  // prefetches only (SegTexCheckRaw)
+  if (pf) TexPfStart(j.segEnts, sg.entFirst, sg.entEnd);
+  for (uint32_t q = sg.entFirst; q < sg.entEnd; ++q) {
+    if (pf) TexPfAhead(j.segEnts, q, sg.entEnd);
     if (EntryStaleRaw(env, *j.segEnts[q], j.segEntVer[q])) {
       stale = true;
       if (!RedoEntryRaw(j, *j.segEnts[q], swapAhead, st)) return;
     }
+  }
   if (!stale) return;
   // Every draw's views from the newest entries (checked before anything changes).
   for (int pass = 0; pass < 2; ++pass) {

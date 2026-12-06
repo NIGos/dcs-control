@@ -457,8 +457,31 @@ inline bool RecSame(void* pass, const PassRec& r) {
   const std::string& l = LabelOf(pass);
   return l == r.label && g_passSsao[pass] == r.ssao && HeatKind(pass, l) == r.heat;
 }
+// Small render-thread round, kSrPassRec (config.inc): a direct-mapped cache of the records in front of the map (the
+// map's find was ~0.1 % of the render thread for ~160 lookups per frame). A map node never moves while it is in the map
+// (std::unordered_map: rehashing keeps node addresses), and the only two places that take records out of the map
+// (g_rec.clear, g_rec.erase) clear the cache: a hit is the record find would return.
+constexpr size_t kRecCache = 64;
+struct RecCacheEntry {
+  void* pass = nullptr;
+  PassRec* rec = nullptr;
+};
+RecCacheEntry g_recCache[kRecCache];
+uint64_t g_recCacheHits = 0;  // tests, bench
+inline size_t RecCacheSlot(void* pass) {
+  return static_cast<size_t>((reinterpret_cast<uintptr_t>(pass) >> 4) * 0x9E3779B97F4A7C15ull >> 58) & (kRecCache - 1);
+}
+inline void RecCacheClear() {
+  for (RecCacheEntry& e : g_recCache) e = RecCacheEntry{};
+}
 PassRec& RecOf(void* pass) {
   Bump(g_recLookups);
+  const bool lean = SmallRt(kSrPassRec);
+  RecCacheEntry& ce = g_recCache[RecCacheSlot(pass)];
+  if (lean && ce.pass == pass && pass) {
+    ++g_recCacheHits;
+    return *ce.rec;
+  }
   auto it = g_rec.find(pass);
   if (it == g_rec.end()) {
     Bump(g_recNew);
@@ -468,6 +491,7 @@ PassRec& RecOf(void* pass) {
     r.heat = HeatKindOf(r.label);
     it = g_rec.emplace(pass, std::move(r)).first;
   }
+  if (lean) ce.pass = pass, ce.rec = &it->second;
   return it->second;
 }
 // Every Nth use of a record ([Suite] PassInfoCacheVerify=N): the stock path's answer against the record's.
@@ -1112,6 +1136,7 @@ inline void TakeCacheReset() {
   g_passLabel.clear();
   g_passSsao.clear();
   g_rec.clear();  // small exact 2: the records with them
+  RecCacheClear();  // kSrPassRec: the cache with them
   g_memoPass = nullptr, g_memoRec = nullptr;
 }
 int HeatKind(void* pass, const std::string& label) {
@@ -1146,6 +1171,7 @@ ptiming::ExecFn HeatIntercept(void* pass, uint64_t) {
       g_passLabel.erase(pass);
       g_passSsao.erase(pass);
       g_rec.erase(pass);  // small exact 2: the record with them (pr is not used past this point unless taken again)
+      RecCacheClear();  // kSrPassRec
       g_memoPass = nullptr, g_memoRec = nullptr;
       pr = rec ? &RecOf(pass) : nullptr;
       k = rec ? pr->heat : HeatKind(pass, LabelOf(pass));

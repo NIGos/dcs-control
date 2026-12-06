@@ -7,6 +7,9 @@
 //  2 kLeanDrawPre: the DLSS mask replay harness (dlss_validate_test.h's scene, the real draw hooks, WARP) over three
 //    frames with the bit off and on: DCS's image and depth, the three masks, DCS's state and references after every
 //    draw and the replay counters identical; the masks-only path taken for every transparent draw with the bit on only.
+//  32 / 64 / 128 / 256 (small render-thread round, config.inc kSr*, section 4): the mask replay save on the same
+//    harness, the recorders' texture checks on scattered fake textures, the pass records on small_exact2_test.h's
+//    seeded sequence, PassIs against PassName + strcmp; section 5 times each, old and new, per call (CPU only).
 // QV_RT_LEAN_ONLY=1: only these. QV_RT_LEAN_PERF=1: also the timings (ownship scan on a scattered heap, warm and with
 // the caches flushed; the per-draw D3D11 reads; the transparent pass through the hooks on the hardware device, never
 // with DCS running).
@@ -637,15 +640,567 @@ void TestTableWrite() {
             "the same memory and protections as the old path");
 }
 
+// ==== 4. small render-thread round (2026-12-06, SMALL_RT.md; config.inc kSr*, RtLeanOff 32 / 64 / 128 / 256) ============
+// Each lever against the old code (its bit set), on the same inputs.
+
+// 4a. kSrMaskSave: the mask replay harness of TestDrawPre (WARP, the real draw hooks, three frames, a UAV bound beside
+// DCS's targets for the lens) with the bit set and clear: DCS's image and depth, the three masks, DCS's state and
+// references after every draw and the replay counters identical; the short reset taken for every save with the bit
+// clear and never with it set; the save block empty (every pointer slot null) after each arm.
+bool MaskSavedEmpty() {
+  const fd::MaskSaved& sv = fd::g_mkSaved;
+  for (auto* r : sv.rtv) if (r) return false;
+  for (auto* u : sv.uav) if (u) return false;
+  for (auto* p : sv.inst) if (p) return false;
+  return !sv.dsv && !sv.bs && !sv.ps;
+}
+void TestMaskSave() {
+  using namespace dlssval;
+  printf("-- rt lean small: mask replay save / restore (RtLeanOff 32) through the real draw hooks (WARP) --\n");
+  if (!OpenWarp()) {
+    QvSkip("rt lean mask save: no WARP device\n");
+    return;
+  }
+  if (!drep::Compile() || fd::g_armTable || fd::g_mkPass || fd::g_drawArmed || fd::ForeignTableHooks()) {
+    Check(false, "rt lean mask save: the repair's shaders compile and no in-pass arm is held when it starts");
+    CloseWarp();
+    return;
+  }
+  ID3D11DeviceContext* c = g_rig.c;
+  Scene sc;
+  if (!sc.Make()) {
+    Check(false, "rt lean mask save: the scene (WARP)");
+    sc.Free();
+    CloseWarp();
+    return;
+  }
+  const uint32_t lean0 = ck::g_leanOff.load(), small0 = g_smallRtOff.load();
+  {
+    FdSaved saved;
+    fd::g_s.dev = g_rig.dev, fd::g_s.ctx = c, fd::g_s.hmdOrd = 0;
+    fd::g_mkBroken = false, fd::g_mkFailLogs = 0;
+    fd::MaskRelease();
+    dmask::g_emOn = true, dmask::g_fxOn = true, dmask::g_pmThr = 25, dmask::g_glThr = 10, dmask::g_instr = true;
+    FakePass tp("TransparentPass"), cp("TransparentCockpitPass");
+    const D3D11_VIEWPORT vp{0.f, 0.f, static_cast<float>(kRw), static_cast<float>(kRh), 0.f, 1.f};
+    const D3D11_RECT scis{0, 0, kRw, kRh};
+    struct Out {
+      std::vector<uint16_t> img, em;
+      std::vector<uint32_t> depth, pm;
+      std::vector<uint8_t> gm;
+      uint64_t lm = 0, pmD = 0, pmd = 0, gmD = 0, seen = 0, replays = 0, fast = 0, full = 0;
+      DrawCheck ck;
+      bool empty = false, clean = false;
+    };
+    auto run = [&](bool lean, uint64_t f0) {
+      Out o;
+      ck::SetRtLeanOff(0);
+      SetSmallRtOff(lean ? 0u : kSrMaskSave);
+      fd::MaskRelease();
+      fd::g_mkBroken = false;
+      uint64_t seen0 = 0, rep0 = 0;
+      for (const auto& r : dmask::g_rc) seen0 += r.seen.load(), rep0 += r.replays.load();
+      const uint64_t a = dmask::g_lmDraws.load(), b = dmask::g_pmDraws.load(), d = dmask::g_pmDepthDraws.load(),
+                     g = dmask::g_gmDraws.load(), fa = fd::g_mkSaveFast, fu = fd::g_mkSaveFull;
+      for (uint64_t k = 0; k < 3; ++k) {
+        fd::g_s.frame = f0 + k;
+        dmask::g_masksOn = true;
+        const float clear[4] = {0.05f, 0.1f, 0.15f, 1.f};
+        c->ClearRenderTargetView(sc.rtv, clear);
+        c->ClearDepthStencilView(sc.dsv, D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL, 0.f, 0);
+        c->RSSetViewports(1, &vp);
+        c->RSSetScissorRects(1, &scis);
+        c->RSSetState(sc.rs);
+        Bind(c, sc, sc.opaque);
+        c->OMSetBlendState(nullptr, nullptr, 0xffffffffu);
+        c->OMSetDepthStencilState(sc.dssOpaque, 0);
+        c->Draw(6, 0);
+        int hold = 0;
+        Boundary(tp, true);
+        for (const Draw& dr : sc.transparent) DrawChecked(c, sc, dr, &o.ck, &hold);
+        Boundary(tp, false);
+        hold = 0;
+        Boundary(cp, true);
+        for (const Draw& dr : sc.cockpit) DrawChecked(c, sc, dr, &o.ck, &hold);
+        Boundary(cp, false);
+        c->OMSetRenderTargets(0, nullptr, nullptr);
+      }
+      o.lm = dmask::g_lmDraws.load() - a, o.pmD = dmask::g_pmDraws.load() - b, o.pmd = dmask::g_pmDepthDraws.load() - d;
+      o.gmD = dmask::g_gmDraws.load() - g, o.fast = fd::g_mkSaveFast - fa, o.full = fd::g_mkSaveFull - fu;
+      for (const auto& r : dmask::g_rc) o.seen += r.seen.load(), o.replays += r.replays.load();
+      o.seen -= seen0, o.replays -= rep0;
+      o.empty = MaskSavedEmpty(), o.clean = fd::g_mkSavedClean;
+      o.img = ReadTex<uint16_t>(sc.rt, kRw, kRh, 4);
+      o.depth = ReadTex<uint32_t>(sc.dsTex, kRw, kRh, 2);
+      if (fd::g_lmMask.tex[0]) o.em = ReadTex<uint16_t>(fd::g_lmMask.tex[0], kRw, kRh, 2);
+      if (fd::g_pmMask.tex[0]) o.pm = ReadTex<uint32_t>(fd::g_pmMask.tex[0], kRw, kRh, 1);
+      if (fd::g_gmMask.tex[0]) o.gm = ReadTex<uint8_t>(fd::g_gmMask.tex[0], kRw, kRh, 1);
+      return o;
+    };
+    StartReportCapture();
+    const Out oldP = run(false, 6100), newP = run(true, 6200), old2 = run(false, 6300);
+    const std::string log = StopReportCapture();
+    printf("  rt lean mask save old/new: image %d depth %d emitter %d alpha %d glass %d; replays %llu/%llu %llu/%llu "
+           "%llu/%llu %llu/%llu; saves short %llu/%llu full %llu/%llu; state %d/%d refs %d/%d; empty after %d/%d\n",
+           oldP.img == newP.img, oldP.depth == newP.depth, oldP.em == newP.em, oldP.pm == newP.pm, oldP.gm == newP.gm,
+           (unsigned long long)oldP.lm, (unsigned long long)newP.lm, (unsigned long long)oldP.pmD,
+           (unsigned long long)newP.pmD, (unsigned long long)oldP.pmd, (unsigned long long)newP.pmd,
+           (unsigned long long)oldP.gmD, (unsigned long long)newP.gmD, (unsigned long long)oldP.fast,
+           (unsigned long long)newP.fast, (unsigned long long)oldP.full, (unsigned long long)newP.full,
+           oldP.ck.stateSame, newP.ck.stateSame, oldP.ck.refsBalanced && oldP.ck.rtvHoldOk,
+           newP.ck.refsBalanced && newP.ck.rtvHoldOk, oldP.empty, newP.empty);
+    Check(!oldP.em.empty() && !oldP.pm.empty() && !oldP.gm.empty() && oldP.img == newP.img && oldP.depth == newP.depth &&
+              oldP.em == newP.em && oldP.pm == newP.pm && oldP.gm == newP.gm && old2.img == newP.img &&
+              old2.em == newP.em && old2.pm == newP.pm && old2.gm == newP.gm,
+          "rt lean kSrMaskSave: DCS's image and depth and the emitter, alpha-effect and glass masks byte-identical with "
+          "the short save reset off and on (three frames, a UAV bound for the lens)");
+    Check(oldP.ck.stateSame && newP.ck.stateSame && old2.ck.stateSame && oldP.ck.refsBalanced && newP.ck.refsBalanced &&
+              old2.ck.refsBalanced && oldP.ck.rtvHoldOk && newP.ck.rtvHoldOk,
+          "rt lean kSrMaskSave: after every draw DCS's state (UAVs included) is the one it bound and every reference "
+          "balanced, both arms");
+    const uint64_t saves = newP.lm + newP.pmD + newP.gmD;
+    Check(oldP.lm == newP.lm && oldP.pmD == newP.pmD && oldP.pmd == newP.pmd && oldP.gmD == newP.gmD &&
+              oldP.seen == newP.seen && oldP.replays == newP.replays && saves > 0 && oldP.fast == 0 &&
+              newP.full == 0 && newP.fast == oldP.full && oldP.empty && newP.empty && old2.empty && newP.clean &&
+              !Has(log, "dlss masks:") && !fd::g_mkBroken,
+          "rt lean kSrMaskSave: the same replays; every save takes the short reset with the bit clear and the full "
+          "clear with it set; the save block empty after both arms; nothing logged");
+  }
+  ck::SetRtLeanOff(lean0);
+  g_smallRtOff = small0;
+  sc.Free();
+  CloseWarp();
+}
+
+// 4b. kSrTexPrefetch: fake textures (DCS's layout at the offsets TexCheckRaw reads) and their table entries, scattered
+// in an arena; random segments over random entry lists with entries rebuilt (version), evicted (slot), textures whose
+// class, inner class, view or mip sets changed: gbrec::SegTexCheckRaw and shrec::CheckTexturesRaw give the same answer
+// and the same dirty flags with the bit set and clear.
+struct TexPool {
+  std::vector<uint8_t> arena;
+  std::vector<uint8_t*> tex;
+  shrec::TexEntry* ents = nullptr;
+  size_t n = 0;
+  void* vtTex[4] = {};
+  void* vtInner[4] = {};
+  void* vtOther[4] = {};
+  ~TexPool() { delete[] ents; }
+};
+// slotBytes: arena bytes per texture (>= 0x800); the textures in a random order.
+void BuildTexPool(TexPool& p, size_t n, size_t slotBytes) {
+  p.n = n;
+  p.arena.assign(n * slotBytes + 64, 0);
+  p.tex.assign(n, nullptr);
+  delete[] p.ents;
+  p.ents = new shrec::TexEntry[n];
+  std::vector<size_t> order(n);
+  for (size_t i = 0; i < n; ++i) order[i] = i;
+  for (size_t i = n; i > 1; --i) std::swap(order[i - 1], order[Next() % i]);
+  uint8_t* base = reinterpret_cast<uint8_t*>((reinterpret_cast<uintptr_t>(p.arena.data()) + 63) & ~uintptr_t(63));
+  for (size_t i = 0; i < n; ++i) {
+    uint8_t* t = base + order[i] * slotBytes;
+    p.tex[i] = t;
+    uint8_t* inner = t + 0x700;
+    uint8_t* setS = t + 0x740;
+    uint8_t* setP = t + 0x7a0;
+    *reinterpret_cast<void**>(t) = p.vtTex;
+    *reinterpret_cast<void**>(t + 0x10) = inner;
+    *reinterpret_cast<void**>(inner) = p.vtInner;
+    shrec::TexEntry& e = p.ents[i];
+    e.slot.store(shrec::kTeLive);
+    e.usable = 1;
+    e.version.store(Next() & 0xffff);
+    e.tex = t;
+    e.aux = -1;
+    e.gVt = p.vtTex, e.gInnerVt = p.vtInner, e.g678 = nullptr;
+    if (Next() % 4) {  // the plain view at +0x190
+      void* v = reinterpret_cast<void*>(uintptr_t{0x100000} + i * 16);
+      *reinterpret_cast<void**>(t + 0x190) = v;
+      e.g190 = v;
+    } else {  // mip sets, neither ready: the view from +0x1b8 / +0x80
+      *reinterpret_cast<uint8_t**>(t + 0x198) = setS;
+      *reinterpret_cast<uint8_t**>(t + 0x1a0) = setP;
+      void* a = Next() % 2 ? reinterpret_cast<void*>(uintptr_t{0x200000} + i * 16) : nullptr;
+      void* b = reinterpret_cast<void*>(uintptr_t{0x300000} + i * 16);
+      *reinterpret_cast<void**>(t + 0x1b8) = a;
+      *reinterpret_cast<void**>(t + 0x80) = b;
+      e.gS = setS, e.gP = setP, e.sReady = 0, e.g1b8 = a, e.g80 = b;
+    }
+  }
+}
+// What changes between two checks: a few entries rebuilt / evicted, a few textures changed.
+void MutateTexPool(TexPool& p) {
+  for (size_t i = 0; i < p.n; ++i) {
+    const uint32_t r = Next() % 200;
+    shrec::TexEntry& e = p.ents[i];
+    uint8_t* t = p.tex[i];
+    if (r == 0) e.version.fetch_add(1);
+    if (r == 1) e.slot.store(shrec::kTeTomb);
+    if (r == 2) *reinterpret_cast<void**>(t) = p.vtOther;
+    if (r == 3) *reinterpret_cast<void**>(*reinterpret_cast<uint8_t**>(t + 0x10)) = p.vtOther;
+    if (r == 4) *reinterpret_cast<void**>(t + 0x190) = reinterpret_cast<void*>(uintptr_t{0x400000} + i * 16);
+    if (r == 5) *reinterpret_cast<void**>(t + 0x1b8) = reinterpret_cast<void*>(uintptr_t{0x500000} + i * 16);
+    if (r == 6) *reinterpret_cast<void**>(t + 0x678) = t;
+    if (r == 7 && e.gS) *reinterpret_cast<int32_t*>(e.gP + 0x40) = 5, *reinterpret_cast<void**>(e.gP + 0x20) = t;  // a swap due
+    if (r == 8) e.usable = 0;
+  }
+}
+// The entry list of a job: kMax entries picked at random (repeats as in DCS's sets).
+struct EntList {
+  std::vector<const shrec::TexEntry*> ents;
+  std::vector<uint32_t> vers;
+};
+EntList PickEnts(const TexPool& p, size_t m) {
+  EntList l;
+  for (size_t k = 0; k < m; ++k) {
+    const shrec::TexEntry* e = &p.ents[Next() % p.n];
+    l.ents.push_back(e);
+    l.vers.push_back(e->version.load() + (Next() % 97 == 0 ? 1u : 0u));  // a version the job read before a rebuild
+  }
+  return l;
+}
+std::vector<uint8_t> DirtyOf(const TexPool& p) {
+  std::vector<uint8_t> d(p.n);
+  for (size_t i = 0; i < p.n; ++i) d[i] = p.ents[i].dirty.load();
+  return d;
+}
+void ClearDirty(TexPool& p) {
+  for (size_t i = 0; i < p.n; ++i) p.ents[i].dirty.store(0);
+}
+void TestTexPrefetch() {
+  printf("-- rt lean small: texture-check prefetch (RtLeanOff 64) --\n");
+  const uint32_t small0 = g_smallRtOff.load();
+  gbbatch::TexEnv tenv{};
+  int cases = 0, same = 0, fails = 0;
+  for (int round = 0; round < 6; ++round) {
+    TexPool p;
+    BuildTexPool(p, 3000, round & 1 ? 0x1000 : 0x800);
+    for (int step = 0; step < 8; ++step) {
+      if (step) MutateTexPool(p);
+      const EntList l = PickEnts(p, 2048);
+      for (int seg = 0; seg < 40; ++seg) {
+        const uint32_t first = Next() % 2048, len = Next() % 4 == 0 ? Next() % 3 : Next() % 200;
+        const uint32_t end = first + len < 2048 ? first + len : 2048;
+        int why[2];
+        std::vector<uint8_t> dirty[2];
+        for (int arm = 0; arm < 2; ++arm) {
+          ClearDirty(p);
+          SetSmallRtOff(arm ? 0u : kSrTexPrefetch);
+          why[arm] = gbrec::SegTexCheckRaw(tenv, l.ents.data(), l.vers.data(), first, end);
+          dirty[arm] = DirtyOf(p);
+        }
+        ++cases;
+        if (why[0] == why[1] && dirty[0] == dirty[1]) ++same;
+        if (why[0]) ++fails;
+      }
+      // the shadow recorder's check over the same entries as texture keys
+      auto* j = new shrec::Job();
+      shrec::Env env{};
+      j->env = &env;
+      j->resolved = true;
+      const uint32_t nk = static_cast<uint32_t>(std::min<size_t>(l.ents.size(), shrec::kMaxTexKeys));
+      for (int sub = 0; sub < 6; ++sub) {
+        j->texKeyCount = Next() % (nk + 1);
+        for (uint32_t k = 0; k < j->texKeyCount; ++k) {
+          shrec::TexKey& t = j->texKeys[k];
+          t = shrec::TexKey{};
+          t.e = l.ents[k], t.ver = l.vers[k], t.tex = l.ents[k]->tex, t.aux = -1;
+          t.used = Next() % 8 != 0, t.read = 1;
+        }
+        int r[2];
+        std::vector<uint8_t> dirty[2];
+        for (int arm = 0; arm < 2; ++arm) {
+          ClearDirty(p);
+          SetSmallRtOff(arm ? 0u : kSrTexPrefetch);
+          r[arm] = shrec::CheckTexturesRaw(*j);
+          dirty[arm] = DirtyOf(p);
+        }
+        ++cases;
+        if (r[0] == r[1] && dirty[0] == dirty[1]) ++same;
+        if (r[0]) ++fails;
+      }
+      delete j;
+    }
+  }
+  g_smallRtOff = small0;
+  printf("  (rt lean texture-check prefetch: %d of %d cases equal, %d of them failing a check)\n", same, cases, fails);
+  Check(same == cases && fails > 0 && fails < cases,
+        "rt lean kSrTexPrefetch: the G-buffer recorder's segment texture check and the shadow recorder's texture check "
+        "give the same answer and the same dirty marks with the prefetch off and on (rebuilt, evicted and changed "
+        "textures, empty and long segments)");
+}
+
+// 4c. kSrPassRec: small_exact2_test.h's seeded pass sequence (mission events, objects rebuilt at the same address with
+// and without an event, the hot-air bit switched) on the records, with the record cache off and on: every step's
+// intercept, label, SSAO flag and heat decision, the hot-air counters and the records' own verify the same.
+void TestPassRec() {
+  printf("-- rt lean small: pass record cache (RtLeanOff 128) --\n");
+  using namespace eshd;
+  const uint32_t mask0 = g_mask.load(), small0 = g_smallRtOff.load();
+  const bool fault0 = g_fault.load();
+  g_fault = false;
+  bool same = true;
+  uint64_t hits = 0, steps = 0, diffs = 0;
+  for (uint32_t seed : {3u, 77u, 2026u}) {
+    SetSmallRtOff(kSrPassRec);
+    const uint64_t h0 = g_recCacheHits;
+    const sx2test::RunOut a = sx2test::Sequence(true, seed);
+    const uint64_t hOff = g_recCacheHits - h0;
+    SetSmallRtOff(0);
+    const uint64_t h1 = g_recCacheHits;
+    const sx2test::RunOut b = sx2test::Sequence(true, seed);
+    hits += g_recCacheHits - h1;
+    same = same && hOff == 0 && a.steps.size() == b.steps.size() && a.skipped == b.skipped && a.run == b.run &&
+           a.lookups == b.lookups && a.memo == b.memo && a.checks == b.checks && b.diffs == 0;
+    for (size_t i = 0; same && i < a.steps.size(); ++i) same = a.steps[i] == b.steps[i];
+    steps += b.steps.size(), diffs += b.diffs;
+  }
+  g_smallRtOff = small0;
+  g_mask = mask0;
+  g_fault = fault0;
+  printf("  (rt lean pass records: %llu steps, cache hits %llu, verify differences %llu)\n", (unsigned long long)steps,
+         (unsigned long long)hits, (unsigned long long)diffs);
+  Check(same && hits > 0,
+        "rt lean kSrPassRec: the pass records through the cache give the map's records at every step (seeded sequences "
+        "with mission events and objects rebuilt at the same address); no cache hit with the bit set");
+}
+
+// 4d. kSrPassIs: PassIs in place against PassName + strcmp, for names of every length (0, 1..39, 40 and more), with NULs
+// inside, prefixes and extensions of the queried names, and names that cannot be read (the pass on a no-access page,
+// the name running into one).
+void TestPassIs() {
+  printf("-- rt lean small: pass name compare in place (RtLeanOff 256) --\n");
+  const uint32_t small0 = g_smallRtOff.load();
+  const char* const queries[] = {"WaterSeaPass", "RiversPass", "GBufferLightingPass", "TransparentCockpitPass",
+                                 "HotAirCopySourcePass", "HotAirComposePass", "TransparentPass", "", "W"};
+  SYSTEM_INFO si{};
+  GetSystemInfo(&si);
+  const size_t page = si.dwPageSize;
+  auto* mem = static_cast<uint8_t*>(VirtualAlloc(nullptr, 3 * page, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+  if (!mem) {
+    Check(false, "rt lean pass name: test pages");
+    return;
+  }
+  DWORD old = 0;
+  VirtualProtect(mem + 2 * page, page, PAGE_NOACCESS, &old);
+  int cases = 0, same = 0, trues = 0;
+  auto both = [&](void* pass, const char* q) {
+    SetSmallRtOff(kSrPassIs);
+    const bool a = fd::PassIs(pass, q);
+    SetSmallRtOff(0);
+    const bool b = fd::PassIs(pass, q);
+    ++cases;
+    if (a == b) ++same;
+    else printf("    pass name differs: query '%s' old %d new %d\n", q, a, b);
+    if (a) ++trues;
+  };
+  auto place = [&](uint8_t* at, uint64_t n, const char* name, size_t bytes) {  // the PassName layout at `at`
+    memcpy(at + 8, &n, 8);
+    memset(at + 0x10, 'x', 40);
+    memcpy(at + 0x10, name, bytes);
+  };
+  uint8_t* p = mem + 64;
+  for (const char* src : queries) {
+    const size_t L = strlen(src);
+    for (int v = 0; v < 8; ++v) {
+      char name[48] = {};
+      memcpy(name, src, L);
+      size_t bytes = L;
+      uint64_t n = L;
+      if (v == 1) n = L + 3, memcpy(name + L, "abc", 3), bytes = L + 3;          // an extension
+      if (v == 2 && L) n = L - 1, bytes = L - 1;                                 // a prefix
+      if (v == 3) n = L + 4, name[L] = 0, memcpy(name + L + 1, "zzz", 3), bytes = L + 4;  // a NUL then more
+      if (v == 4) n = 0;
+      if (v == 5) n = 40;
+      if (v == 6) n = ~0ull;
+      if (v == 7 && L) name[L / 2] = 0, bytes = L;                               // a NUL inside
+      place(p, n, name, bytes);
+      for (const char* q : queries) both(p, q);
+    }
+  }
+  // every length 1..39 of a fixed text against the queries
+  for (uint64_t n = 1; n < 40; ++n) {
+    place(p, n, "TransparentCockpitPassWaterSeaPassRiver", 39);
+    for (const char* q : queries) both(p, q);
+  }
+  // unreadable: the pass itself, and a name of n bytes running into the no-access page
+  for (const char* q : queries) both(mem + 2 * page + 64, q);
+  for (uint64_t n : {1ull, 8ull, 12ull, 22ull, 39ull}) {
+    uint8_t* at = mem + 2 * page - 0x10 - n + 1;  // the name's last byte is the first of the no-access page
+    const uint64_t nn = n;
+    memcpy(at + 8, &nn, 8);
+    memset(at + 0x10, 'W', static_cast<size_t>(n - 1));
+    for (const char* q : queries) both(at, q);
+  }
+  VirtualFree(mem, 0, MEM_RELEASE);
+  g_smallRtOff = small0;
+  printf("  (rt lean pass name: %d of %d cases equal, %d true)\n", same, cases, trues);
+  Check(same == cases && trues > 10,
+        "rt lean kSrPassIs: PassIs in place answers as PassName + strcmp for every name length, NULs inside, prefixes, "
+        "extensions and unreadable names");
+}
+
 void Run() {
   printf("-- rt lean (render-thread efficiency round): exact levers against the old code --\n");
   TestOwnScan();
   TestDrawPre();
   TestTableWrite();
+  TestMaskSave();
+  TestTexPrefetch();
+  TestPassRec();
+  TestPassIs();
 }
-void Perf() {  // QV_RT_LEAN_PERF=1: the ownship scan (CPU only); 2: also the hardware device (a GPU bench: quiet lock)
+
+// ==== 5. small render-thread round: CPU timings (QV_RT_LEAN_PERF=1), ns per call old (bit set) and new ==============
+struct OldNew {
+  double oldNs = 0, newNs = 0;
+};
+// Interleaved repetitions of fn(lean) timed per call; the medians.
+template <class F>
+OldNew TimeArms(int reps, int perRep, F&& fn) {
+  std::vector<double> t[2];
+  for (int r = 0; r < reps; ++r)
+    for (int arm = 0; arm < 2; ++arm) {
+      const bool lean = ((r + arm) & 1) != 0;
+      const int64_t t0 = Qpc();
+      for (int i = 0; i < perRep; ++i) fn(lean);
+      t[lean ? 1 : 0].push_back((Qpc() - t0) * QpcNs() / perRep);
+    }
+  return {Median(t[0]), Median(t[1])};
+}
+void PrintOldNew(const char* what, const OldNew& r) {
+  printf("  %-66s old %8.1f ns  new %8.1f ns  (%+.1f ns, %.0f%%)\n", what, r.oldNs, r.newNs, r.newNs - r.oldNs,
+         r.oldNs > 0 ? 100.0 * (r.newNs - r.oldNs) / r.oldNs : 0.0);
+}
+
+void PerfMaskSave() {
+  using namespace dlssval;
+  if (!OpenWarp()) {
+    printf("  (mask save: no WARP device)\n");
+    return;
+  }
+  Scene sc;
+  if (!sc.Make() || !drep::Compile()) {
+    printf("  (mask save: scene not made)\n");
+    sc.Free();
+    CloseWarp();
+    return;
+  }
+  ID3D11DeviceContext* c = g_rig.c;
+  const uint32_t small0 = g_smallRtOff.load(), lean0 = ck::g_leanOff.load();
+  {
+    FdSaved saved;
+    fd::g_s.dev = g_rig.dev, fd::g_s.ctx = c, fd::g_s.hmdOrd = 0, fd::g_s.frame = 7000;
+    fd::g_mkBroken = false;
+    fd::MaskRelease();
+    dmask::g_emOn = true, dmask::g_fxOn = true, dmask::g_instr = false, dmask::g_masksOn = true;
+    ck::SetRtLeanOff(0);
+    FakePass tp("TransparentPass");
+    const D3D11_VIEWPORT vp{0.f, 0.f, static_cast<float>(kRw), static_cast<float>(kRh), 0.f, 1.f};
+    c->RSSetViewports(1, &vp);
+    Boundary(tp, true);
+    Bind(c, sc, sc.transparent[0]);  // an additive emitter's state: DCS's target, DSV, blend, PS
+    bool ran = false;
+    for (const bool uav : {false, true}) {
+      if (uav) Bind(c, sc, sc.transparent[2]);  // the lens: a UAV bound beside DCS's targets
+      auto pair = [&](bool lean) {
+        SetSmallRtOff(lean ? 0u : kSrMaskSave);
+        fd::g_mkKind = dmask::kRkEmitter;
+        fd::g_mkDepthNext = false;
+        if (fd::MaskReplayBegin()) ran = true;
+        fd::MaskReplayEnd();
+      };
+      pair(true), pair(false);  // the masks made
+      const OldNew r = TimeArms(15, 20000, pair);
+      PrintOldNew(uav ? "MaskReplayBegin + End (emitter, a UAV bound) (WARP context)" : "MaskReplayBegin + End (emitter) (WARP context)", r);
+    }
+    Boundary(tp, false);
+    if (!ran) printf("  (mask save: no replay was bound: timings not valid)\n");
+    c->OMSetRenderTargets(0, nullptr, nullptr);
+  }
+  g_smallRtOff = small0;
+  ck::SetRtLeanOff(lean0);
+  sc.Free();
+  CloseWarp();
+}
+
+void PerfTexPrefetch() {
+  const uint32_t small0 = g_smallRtOff.load();
+  gbbatch::TexEnv tenv{};
+  TexPool p;
+  BuildTexPool(p, 8000, 0x1000);  // 8000 textures 4 KB apart in a random order (32 MB)
+  const EntList l = PickEnts(p, 4096);
+  // the versions as read (no rebuild): every entry checked in full
+  std::vector<uint32_t> vers(l.ents.size());
+  for (size_t k = 0; k < vers.size(); ++k) vers[k] = l.ents[k]->version.load();
+  constexpr uint32_t kSeg = 48;  // entries per segment (G-buffer recorder segments: tens of textures)
+  for (const bool cold : {false, true}) {
+    std::vector<double> t[2];
+    for (int rep = 0; rep < (cold ? 30 : 200); ++rep)
+      for (int arm = 0; arm < 2; ++arm) {
+        const bool lean = ((rep + arm) & 1) != 0;
+        if (cold) FlushCaches();
+        SetSmallRtOff(lean ? 0u : kSrTexPrefetch);
+        const int64_t t0 = Qpc();
+        int why = 0;
+        for (uint32_t s = 0; s + kSeg <= vers.size(); s += kSeg)
+          why |= gbrec::SegTexCheckRaw(tenv, l.ents.data(), vers.data(), s, s + kSeg);
+        t[lean ? 1 : 0].push_back((Qpc() - t0) * QpcNs() / static_cast<double>(vers.size()));
+        if (why) printf("  (texture prefetch bench: a check failed)\n");
+      }
+    PrintOldNew(cold ? "SegTexCheckRaw per entry, caches flushed (4096 of 8000 textures)" : "SegTexCheckRaw per entry, warm",
+                {Median(t[0]), Median(t[1])});
+  }
+  g_smallRtOff = small0;
+}
+
+void PerfPassRec() {
+  using namespace eshd;
+  const uint32_t small0 = g_smallRtOff.load();
+  NoteMissionEvent();
+  TakeCacheReset();
+  for (int i = 0; i < sx2test::kPool; ++i) sx2test::Build(i, i % 6);
+  for (int i = 0; i < sx2test::kPool; ++i) RecOf(sx2test::g_obj[i]);  // the records made
+  int k = 0;
+  const OldNew r = TimeArms(15, 200000, [&](bool lean) {
+    SetSmallRtOff(lean ? 0u : kSrPassRec);
+    volatile int h = RecOf(sx2test::g_obj[k]).heat;
+    (void)h;
+    k = k + 7 < sx2test::kPool ? k + 7 : k + 7 - sx2test::kPool;
+  });
+  PrintOldNew("RecOf (24 passes in the map, warm)", r);
+  NoteMissionEvent();
+  TakeCacheReset();
+  g_smallRtOff = small0;
+}
+
+void PerfPassIs() {
+  const uint32_t small0 = g_smallRtOff.load();
+  dlssval::FakePass a("TransparentCockpitPass"), b("WaterSeaPass"), c("GBufferLightingPass");
+  void* passes[3] = {&a, &b, &c};
+  int k = 0;
+  volatile int sink = 0;
+  const OldNew r = TimeArms(15, 200000, [&](bool lean) {
+    SetSmallRtOff(lean ? 0u : kSrPassIs);
+    sink = sink + fd::PassIs(passes[k], "WaterSeaPass") + fd::PassIs(passes[k], "RiversPass");
+    k = k == 2 ? 0 : k + 1;
+  });
+  PrintOldNew("PassIs, two queries (WaterSeaPass / RiversPass)", {r.oldNs / 2, r.newNs / 2});
+  g_smallRtOff = small0;
+}
+
+void PerfSmall() {
+  printf("-- rt lean timings: small render-thread round (CPU only; the mask pair on a WARP context) --\n");
+  PerfMaskSave();
+  PerfTexPrefetch();
+  PerfPassRec();
+  PerfPassIs();
+}
+
+void Perf() {  // QV_RT_LEAN_PERF=1: the ownship scan and the small round (CPU only); 2: also the hardware device (a GPU bench: quiet lock)
   const char* e = getenv("QV_RT_LEAN_PERF");
   PerfOwnScan();
+  PerfSmall();
   if (e && atoi(e) >= 2) PerfD3D();
 }
 

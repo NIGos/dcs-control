@@ -5839,6 +5839,25 @@ struct MaskSaved {
 };
 MaskSaved g_mkSaved;
 bool g_mkBound = false;  // DCS's targets / blend / PS are swapped for the replay (MaskReplayEnd puts them back)
+// Small render-thread round, kSrMaskSave (config.inc): true while g_mkSaved holds no reference and every pointer slot of
+// it is null (set only where the code has just released and nulled every slot it filled: the end of MaskReplayEnd,
+// MaskReplayBegin's two early returns, MaskSavedDropSeh). A replay's save then sets only the scalars MaskSaved{} sets
+// instead of clearing the whole 2.7 KB block (256 class-instance slots, 64 UAV slots): the same bytes either way.
+bool g_mkSavedClean = true;
+uint64_t g_mkSaveFast = 0, g_mkSaveFull = 0;  // saves that took the short reset / the whole clear (tests, bench)
+inline void MaskSavedReset(MaskSaved& sv) {
+  if (g_mkSavedClean && SmallRt(kSrMaskSave)) {
+    sv.nUav = 0;
+    sv.bf[0] = sv.bf[1] = sv.bf[2] = sv.bf[3] = 0.f;
+    sv.bm = 0;
+    sv.nInst = 256;
+    ++g_mkSaveFast;
+  } else {
+    sv = MaskSaved{};
+    ++g_mkSaveFull;
+  }
+  g_mkSavedClean = false;
+}
 // Releases what g_mkSaved holds without binding anything (a fault before the swap or during the restore).
 void MaskSavedDrop() {
   MaskSaved& sv = g_mkSaved;
@@ -5863,7 +5882,7 @@ bool MaskReplayFxDepthBegin() {
   const int v = g_mkView;
   if (v < 0 || v > 3 || !s.ctx || !g_omOrig || g_mkBroken || !g_fxDepthPs || !g_fxDepthBlend || !g_pmMask.rtv[v]) return false;
   MaskSaved& sv = g_mkSaved;
-  sv = MaskSaved{};
+  MaskSavedReset(sv);
   s.ctx->OMGetRenderTargets(8, sv.rtv, &sv.dsv);
   MaskSaveUavs(s.ctx, sv);
   s.ctx->OMGetBlendState(&sv.bs, sv.bf, &sv.bm);
@@ -5900,11 +5919,12 @@ bool MaskReplayBegin() {
   const int v = g_mkView;
   if (v < 0 || v > 3 || !s.ctx || !s.dev || !g_omOrig || g_mkBroken) return false;
   MaskSaved& sv = g_mkSaved;
-  sv = MaskSaved{};
+  MaskSavedReset(sv);
   s.ctx->OMGetRenderTargets(8, sv.rtv, &sv.dsv);
   if (!sv.rtv[0]) {
     for (auto*& r : sv.rtv) if (r) r->Release(), r = nullptr;
     if (sv.dsv) sv.dsv->Release(), sv.dsv = nullptr;
+    g_mkSavedClean = true;  // only the targets were read: released and nulled
     return false;
   }
   MaskTarget& tg = g_mkTarget;
@@ -6047,6 +6067,7 @@ bool MaskReplayBegin() {
   if (!ok) {
     for (auto*& r : sv.rtv) if (r) r->Release(), r = nullptr;
     if (sv.dsv) sv.dsv->Release(), sv.dsv = nullptr;
+    g_mkSavedClean = true;  // only the targets were read: released and nulled
     return false;
   }
   MaskSaveUavs(s.ctx, sv);
@@ -6083,9 +6104,20 @@ void MaskReplayEnd() {
   MaskSaved& sv = g_mkSaved;
   UINT n = 0;
   for (UINT i = 0; i < 8; ++i) if (sv.rtv[i]) n = i + 1;
+  // kSrMaskSave: DCS's UAV slots are almost always all null; one OR over them (vectorized) answers that, and only
+  // the saved range is released below (every slot outside [u0, u1) is null: the scan's own finding).
+  const bool lean = SmallRt(kSrMaskSave);
   UINT u0 = sv.nUav, u1 = 0;  // DCS's UAV slots [u0, u1) (none: the plain targets restore)
-  for (UINT i = 0; i < sv.nUav; ++i)
-    if (sv.uav[i]) u0 = u0 < i ? u0 : i, u1 = i + 1;
+  bool anyUav = true;
+  if (lean) {
+    uintptr_t any = 0;
+    const UINT nu = sv.nUav <= D3D11_1_UAV_SLOT_COUNT ? sv.nUav : D3D11_1_UAV_SLOT_COUNT;
+    for (UINT i = 0; i < nu; ++i) any |= reinterpret_cast<uintptr_t>(sv.uav[i]);
+    anyUav = any != 0;
+  }
+  if (anyUav)
+    for (UINT i = 0; i < sv.nUav; ++i)
+      if (sv.uav[i]) u0 = u0 < i ? u0 : i, u1 = i + 1;
   if (u1) {
     UINT keep[D3D11_1_UAV_SLOT_COUNT];  // append / consume counters left as they are
     for (UINT& k : keep) k = ~0u;
@@ -6098,12 +6130,17 @@ void MaskReplayEnd() {
   s.ctx->PSSetShader(sv.ps, sv.nInst ? sv.inst : nullptr, sv.nInst);
   for (auto*& r : sv.rtv) if (r) r->Release(), r = nullptr;
   if (sv.dsv) sv.dsv->Release(), sv.dsv = nullptr;
-  for (auto*& u : sv.uav) if (u) u->Release(), u = nullptr;
+  if (lean) {
+    for (UINT i = u0; i < u1; ++i) if (sv.uav[i]) sv.uav[i]->Release(), sv.uav[i] = nullptr;
+  } else {
+    for (auto*& u : sv.uav) if (u) u->Release(), u = nullptr;
+  }
   if (sv.bs) sv.bs->Release(), sv.bs = nullptr;
   if (sv.ps) sv.ps->Release(), sv.ps = nullptr;
   for (UINT i = 0; i < sv.nInst && i < 256; ++i) if (sv.inst[i]) sv.inst[i]->Release(), sv.inst[i] = nullptr;
   sv.nInst = 0;
   g_mkBound = false;
+  g_mkSavedClean = true;  // every slot filled by the save released and nulled above
 }
 void MaskSavedDropSeh() {
   __try {
@@ -6112,6 +6149,7 @@ void MaskSavedDropSeh() {
   }
   g_mkSaved = MaskSaved{};
   g_mkBound = false;
+  g_mkSavedClean = true;
 }
 void MaskReplayEndSeh() {
   __try {
@@ -7183,7 +7221,30 @@ void FlushPending(bool afterWater, bool seaEnd) {
   ReleaseRun(s.pending);
 }
 
-bool PassIs(void* pass, const char* name) {
+// Small render-thread round, kSrPassIs (config.inc): the name compared where it lies, with PassName + strcmp's answer in
+// every case. PassName copies the n bytes (0 < n < 40, else "") and strcmp stops at the copy's first NUL: so the name
+// (length len, no NUL inside) is equal iff len <= n, the first len bytes are the name's, and the byte after them is a
+// NUL or the end (len == n). The first and the last of the n bytes are read as the copy reads them (the n bytes span at
+// most two pages): an unreadable name faults exactly when the copy did, and the answer is then the copy's "" (len 0).
+uint64_t g_passIsInPlace = 0;  // tests, bench
+bool PassIsInPlace(void* pass, const char* name, size_t len) {
+  __try {
+    const uint8_t* b = static_cast<const uint8_t*>(pass);
+    const uint64_t n = *reinterpret_cast<const uint64_t*>(b + 8);
+    if (n == 0 || n >= 40) return len == 0;
+    (void)*reinterpret_cast<const volatile uint8_t*>(b + 0x10);
+    (void)*reinterpret_cast<const volatile uint8_t*>(b + 0x10 + n - 1);
+    if (len > n || memcmp(b + 0x10, name, len) != 0) return false;
+    return len == n || b[0x10 + len] == 0;
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    return len == 0;
+  }
+}
+inline bool PassIs(void* pass, const char* name) {
+  if (SmallRt(kSrPassIs)) {
+    ++g_passIsInPlace;
+    return PassIsInPlace(pass, name, strlen(name));
+  }
   char n[48];
   PassName(pass, n, sizeof(n));
   return strcmp(n, name) == 0;
