@@ -375,6 +375,8 @@ uint8_t g_ctxObj[0x380];
 std::vector<int> g_orderIdx;
 uint64_t g_applies = 0, g_draws = 0, g_texCalls = 0;
 bool g_altViewport = false;  // another view of the same target (another viewport)
+ID3D11Buffer* g_viewCb[2] = {};  // the pass's VS b7 (DCS keeps two cPerView buffers); none bound when null
+int g_viewSel = 0;
 int g_cur = 0;  // the item being drawn (FakeDraw takes its vertex buffer from the item's buffer object)
 // the effect: a timer at +0x140, numeric variables (os, col) in the FX CB, a texture variable
 uint8_t g_eff[0x150];
@@ -422,8 +424,9 @@ uint64_t __fastcall FakeSetTex(void* sh, uint64_t h, uint64_t tex, uint64_t, uin
 
 const char* kVs =
     "cbuffer C : register(b0) { float4 os; float4 col; };"
+    "cbuffer V : register(b7) { float4 view; };"  // bound by the pass (DCS's cPerView), zero when unbound
     "struct O { float4 p : SV_Position; float4 c : COLOR; };"
-    "O main(float2 p : POSITION) { O o; o.p = float4(p * os.zw + os.xy, 0, 1); o.c = col; return o; }";
+    "O main(float2 p : POSITION) { O o; o.p = float4(p * os.zw + os.xy, 0, 1); o.c = col + view; return o; }";
 const char* kPs =
     "cbuffer C : register(b0) { float4 os; float4 col; };"
     "float4 main(float4 p : SV_Position, float4 c : COLOR) : SV_Target { return c * float4(1, 1, 1, 1) + col * 0; }";
@@ -552,6 +555,8 @@ std::vector<uint8_t> Frame(std::atomic<uint64_t>& frame, uint8_t* renderable, in
   D3D11_VIEWPORT vp = {0, 0, kW, kH, 0, 1};
   if (g_altViewport) vp = {8, 4, kW - 16, kH - 8, 0, 1};
   g.ctx->RSSetViewports(1, &vp);
+  ID3D11Buffer* view = g_viewCb[g_viewSel];
+  g.ctx->VSSetConstantBuffers(7, 1, &view);  // the pass's binding, before the terrain call
   TerrHook(renderable, 20, nullptr, 0);
   frame++;
   return Read(target);
@@ -953,15 +958,17 @@ void ReplayBenchTests() {
       const int good = UserCbs(run);
       Check(bad == kPreDcsCb && good == kPreOk,
             "terrain rec replay: a DCS constant buffer bound to another D3D buffer than at the probe fails the check");
-      // a constant buffer bound by the pass (not a copy, not DCS's effect buffer): the packet's binding must be the
-      // context's current one (live 2026-12-06, F-4E forest: VS/PS b6/b7)
+      // pass-bound constant buffers (live 2026-12-06, F-4E forest: VS/PS b6/b7): DCS's binding at the flush must
+      // have the packet's size and range; its buffer may be another one, copied into ours before the list
       uint64_t missBefore = 0;
       for (auto& st : g_passCbMiss)
         for (uint64_t x : st) missBefore += x;
-      ID3D11Buffer *cbA = nullptr, *cbB = nullptr;
+      ID3D11Buffer *cbA = nullptr, *cbB = nullptr, *cbBig = nullptr, *ours = nullptr;
       D3D11_BUFFER_DESC bd{};
       bd.ByteWidth = 256, bd.Usage = D3D11_USAGE_DEFAULT, bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
-      g.dev->CreateBuffer(&bd, nullptr, &cbA), g.dev->CreateBuffer(&bd, nullptr, &cbB);
+      g.dev->CreateBuffer(&bd, nullptr, &cbA), g.dev->CreateBuffer(&bd, nullptr, &cbB), g.dev->CreateBuffer(&bd, nullptr, &ours);
+      bd.ByteWidth = 512;
+      g.dev->CreateBuffer(&bd, nullptr, &cbBig);
       ID3D11DeviceContext1* c1 = nullptr;
       g.ctx->QueryInterface(__uuidof(ID3D11DeviceContext1), reinterpret_cast<void**>(&c1));
       auto prec = std::make_shared<ItemRec>();
@@ -969,26 +976,63 @@ void ReplayBenchTests() {
       Packet& pp = *prec->pk[0];
       g.ctx->VSSetConstantBuffers(5, 1, &cbA);
       if (c1) c1->VSGetConstantBuffers1(0, defrec::kCbSlots, pp.st.vsStage.cb, pp.st.vsStage.cbFirst, pp.st.vsStage.cbNum);
+      ours->AddRef();
+      pp.passCopy[0][5] = ours, pp.passBytes[0][5] = 256;
       std::vector<Skipped> prun{Skipped{nullptr, nullptr, nullptr, nullptr, nullptr, prec}};
       const int same = PassCbs(g.ctx, prun);
+      const bool fillA = t_cbFill.size() == 1 && t_cbFill[0].first == ours && t_cbFill[0].second == cbA;
       g.ctx->VSSetConstantBuffers(5, 1, &cbB);
-      const int moved = PassCbs(g.ctx, prun);
-      pp.fixes.push_back(Fix{0, 5, {}});  // the slot replaced by a copy: not the pass's
-      const int fixed = PassCbs(g.ctx, prun);
-      pp.fixes.clear();
-      pp.userCbs.push_back({nullptr, cbA});  // DCS's effect buffer: checked by UserCbs instead
-      const int dcs = PassCbs(g.ctx, prun);
-      pp.userCbs.clear();
+      const int other = PassCbs(g.ctx, prun);
+      const bool fillB = t_cbFill.size() == 1 && t_cbFill[0].second == cbB;
+      g.ctx->VSSetConstantBuffers(5, 1, &cbBig);
+      const int bigger = PassCbs(g.ctx, prun);
+      const bool noFill = t_cbFill.empty();
       ID3D11Buffer* none = nullptr;
       g.ctx->VSSetConstantBuffers(5, 1, &none);
+      const int unbound = PassCbs(g.ctx, prun);
+      ClearFill();
       if (c1) c1->Release();
-      Check(c1 && missBefore == 0 && same == kPreOk && moved == kPrePassCb && fixed == kPreOk && dcs == kPreOk &&
-                g_passCbMiss[0][5] == 1,
-            "terrain rec replay: a pass-bound constant buffer moved since the probe fails the check (slot counted); "
-            "copies and DCS's effect buffers are not the pass's; no false refusal in the bench flows before");
+      Check(c1 && missBefore == 0 && same == kPreOk && fillA && other == kPreOk && fillB && bigger == kPrePassCb &&
+                noFill && unbound == kPrePassCb && g_passCbMiss[0][5] == 2,
+            "terrain rec replay: a pass-bound constant buffer: DCS's buffer bound now is copied into ours (also "
+            "another buffer of the same size); another size or none bound fails the check (slot counted)");
       prec.reset();
-      cbA->Release(), cbB->Release();
+      cbA->Release(), cbB->Release(), cbBig->Release(), ours->Release();
       memset(g_passCbMiss, 0, sizeof(g_passCbMiss));
+    }
+    // end to end: the vertex shader reads the pass's VS b7; DCS binds its other cPerView buffer after the probe
+    {
+      ID3D11Buffer* views[2] = {};
+      D3D11_BUFFER_DESC bd{};
+      bd.ByteWidth = 256, bd.Usage = D3D11_USAGE_DEFAULT, bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+      float v0[64] = {0.25f, 0, 0, 0}, v1[64] = {0, 0.25f, 0, 0};
+      D3D11_SUBRESOURCE_DATA i0{v0}, i1{v1};
+      g.dev->CreateBuffer(&bd, &i0, &views[0]), g.dev->CreateBuffer(&bd, &i1, &views[1]);
+      g_viewCb[0] = views[0], g_viewCb[1] = views[1], g_viewSel = 0;
+      g_items.clear(), g_refused.clear(), g_planCur.clear(), g_planNext.clear();
+      const std::vector<uint8_t> ref0 = Frame(frame, renderable, 0, false);
+      Frame(frame, renderable, 0, true);  // probe (b7 = buffer 0)
+      Frame(frame, renderable, 0, true);  // plan
+      WaitWorkerIdle(5000);
+      g_viewSel = 1;  // DCS binds its other buffer, with other bytes
+      const std::vector<uint8_t> ref1 = Frame(frame, renderable, 0, false);
+      Frame(frame, renderable, 0, true);  // plan again (stock frame above broke the sequence of plans)
+      WaitWorkerIdle(5000);
+      g_r = ReplayCounters{};
+      const uint64_t fills0 = g_passCbFills, d0 = g_draws;
+      const std::vector<uint8_t> rep1 = Frame(frame, renderable, 0, true);
+      const bool ok1 = rep1 == ref1 && ref1 != ref0 && g_draws == d0 && g_r.segExec >= 1 && g_passCbFills > fills0;
+      g_viewSel = 0;
+      const std::vector<uint8_t> rep0 = Frame(frame, renderable, 0, true);
+      g_viewCb[0] = g_viewCb[1] = nullptr, g_viewSel = 0;
+      views[0]->Release(), views[1]->Release();
+      Check(ok1 && rep0 == ref0,
+            "terrain rec replay: the pass's VS b7 bound to DCS's other buffer after the probe: the list reads it "
+            "(copied at the flush); = stock, DCS drew nothing");
+      if (!ok1)
+        printf("     rep1==ref1 %d ref1!=ref0 %d draws %llu segExec %llu fills %llu\n", rep1 == ref1, ref1 != ref0,
+               static_cast<unsigned long long>(g_draws - d0), static_cast<unsigned long long>(g_r.segExec),
+               static_cast<unsigned long long>(g_passCbFills - fills0));
     }
     // (h) a record valid for the guard is not probed again; latched: no guard, no probe, no plan
     {

@@ -508,6 +508,35 @@ thread_local std::vector<void*> t_noSeq;                    // (empty: the seque
 thread_local size_t t_listPos = 0;
 std::vector<void*> g_listBuf;  // render thread
 void* g_ctx = nullptr;         // DCS's immediate context (renderer +0x30), read at the first draw
+ID3D11DeviceContext1* g_imm1 = nullptr;  // its ID3D11DeviceContext1 (one reference): CB bindings with offsets
+ID3D11DeviceContext* g_imm1Of = nullptr;
+ID3D11DeviceContext1* Imm1(ID3D11DeviceContext* imm) {
+  if (g_imm1Of != imm) {
+    defrec::SafeRelease(g_imm1);
+    if (imm) imm->QueryInterface(__uuidof(ID3D11DeviceContext1), reinterpret_cast<void**>(&g_imm1));
+    g_imm1Of = imm;
+  }
+  return g_imm1;
+}
+// VS (0) and PS (1) constant-buffer bindings of a context (references held until Release).
+struct CbNow {
+  ID3D11Buffer* b[defrec::kCbSlots] = {};
+  UINT first[defrec::kCbSlots] = {}, num[defrec::kCbSlots] = {};
+  void Release() {
+    for (auto*& x : b) defrec::SafeRelease(x);
+  }
+};
+inline bool GetCbs(ID3D11DeviceContext1* c1, CbNow now[2]) {
+  if (!c1) return false;
+  c1->VSGetConstantBuffers1(0, defrec::kCbSlots, now[0].b, now[0].first, now[0].num);
+  c1->PSGetConstantBuffers1(0, defrec::kCbSlots, now[1].b, now[1].first, now[1].num);
+  return true;
+}
+// The probe: the CB bindings before the item's FX Apply, and the slots that Apply bound to another buffer or range
+// (the item's own; the others were bound by the pass and are copied at every flush).
+thread_local CbNow t_preCb[2];
+thread_local bool t_preCbOk = false;
+thread_local uint32_t t_itemCbMask[2] = {};
 
 inline bool OnRt() {
   return g_on.load(std::memory_order_relaxed) && GetCurrentThreadId() == g_rt.load(std::memory_order_relaxed);
@@ -813,8 +842,29 @@ bool StateAfterApply(uint8_t* pass, uint64_t rs, State& s) {
   return true;
 }
 
+bool ProbingNow();
 uint64_t __fastcall ApplyHook(uint8_t* pass, uint64_t flags, void* ctx, uint64_t rs) {
+  const bool snap = t_inItem && t_depth > 0 && ProbingNow() && OnRt();
+  if (snap) {
+    t_preCb[0].Release(), t_preCb[1].Release();
+    t_preCbOk = GetCbs(Imm1(static_cast<ID3D11DeviceContext*>(g_ctx)), t_preCb);
+  }
   const uint64_t r = g_applyOrig(pass, flags, ctx, rs);
+  if (snap) {
+    t_itemCbMask[0] = t_itemCbMask[1] = 0;
+    CbNow post[2];
+    if (t_preCbOk && GetCbs(g_imm1, post)) {
+      for (int st = 0; st < 2; ++st)
+        for (UINT i = 0; i < defrec::kCbSlots; ++i)
+          if (post[st].b[i] != t_preCb[st].b[i] || post[st].first[i] != t_preCb[st].first[i] ||
+              post[st].num[i] != t_preCb[st].num[i])
+            t_itemCbMask[st] |= 1u << i;
+    } else {
+      t_preCbOk = false;
+    }
+    post[0].Release(), post[1].Release();
+    t_preCb[0].Release(), t_preCb[1].Release();
+  }
   if (t_inItem && t_depth > 0 && OnRt()) {
     if (t_haveSt && t_guardOk) Finish(Key{t_mat, t_item, t_shading, t_view, t_apply - 1}, t_st);  // no draw after it
     t_haveSt = false;
@@ -938,6 +988,11 @@ struct Packet {
   defrec::PassState st{};
   std::vector<Fix> fixes;
   std::vector<std::pair<uint8_t*, void*>> userCbs;  // DCS's own (user-managed) FX CBs: (cb, its ID3D11Buffer +0x10)
+  // CB slots bound by the pass (not a copy, not bound by the item's Apply): the list binds our buffer of the same size
+  // with the packet's offsets, and each flush copies DCS's buffer bound there now into it (as gb_rec.h does for b6-b8:
+  // DCS keeps two cPerView buffers and binds either; live 2026-12-06 F-4E). One reference each.
+  ID3D11Buffer* passCopy[2][defrec::kCbSlots] = {};
+  UINT passBytes[2][defrec::kCbSlots] = {};
   DrawCall call;
   Packet() = default;
   Packet(const Packet&) = delete;
@@ -945,6 +1000,8 @@ struct Packet {
   ~Packet() {
     defrec::Release(st);
     if (call.args) call.args->Release();
+    for (auto& row : passCopy)
+      for (auto*& b : row) defrec::SafeRelease(b);
   }
 };
 // What the item's code leaves in the FX effect and asks of the texture streamer (part 2, DESIGN.md §8.1.3-4): applied
@@ -974,10 +1031,12 @@ std::unordered_map<Key, std::shared_ptr<const ItemRec>, KeyHash> g_items;  // ke
 
 // why a packet or an item was not usable (counted)
 enum PkWhy : int {
-  kPkOk, kPkStages, kPkTbuffer, kPkUnsupported, kPkPrim, kPkNoDraw, kPkRendererFlags, kPkFault, kPkFxVar, kPkWhys
+  kPkOk, kPkStages, kPkTbuffer, kPkUnsupported, kPkPrim, kPkNoDraw, kPkRendererFlags, kPkFault, kPkFxVar, kPkItemCb,
+  kPkWhys
 };
 const char* const kPkWhyName[kPkWhys] = {"ok", "GS/HS/DS bound", "tbuffer", "state not reproducible", "primitive type",
-                                         "apply without draw", "renderer draw flags", "fault", "fx variable kind"};
+                                         "apply without draw", "renderer draw flags", "fault", "fx variable kind",
+                                         "cb bound by the item (not an effect buffer)"};
 enum PreWhy : int { kPreOk, kPreTargets, kPreViewport, kPreScissor, kPreDcsCb, kPreFault, kPrePassCb, kPreWhys };
 const char* const kPreWhyName[kPreWhys] = {"ok", "targets", "viewports", "scissors", "dcs cb buffers", "fault",
                                            "pass cb bindings"};
@@ -1051,9 +1110,29 @@ int Fixes(uint8_t* pass, std::vector<Fix>& out) {
 thread_local std::vector<Fix> t_fix;
 thread_local int t_fixWhy = kPkOk;
 thread_local std::vector<std::unique_ptr<Packet>>* t_pk = nullptr;
+bool ProbingNow() { return t_pk != nullptr; }
 thread_local int t_pkWhy = kPkOk;
 thread_local bool t_applyPending = false;  // an Apply of the item not followed by a renderer draw yet
 
+// Our copies of pass-bound constant buffers, one per (stage, slot, size); render thread. One reference each.
+std::map<std::tuple<int, UINT, UINT>, ID3D11Buffer*> g_cbCopies;
+ID3D11Buffer* CbCopyFor(ID3D11DeviceContext* ctx, int st, UINT slot, UINT bytes) {
+  auto& c = g_cbCopies[{st, slot, bytes}];
+  if (c) return c;
+  if (!bytes || (bytes & 15) || bytes > D3D11_REQ_CONSTANT_BUFFER_ELEMENT_COUNT * 16) return nullptr;
+  ID3D11Device* dev = nullptr;
+  ctx->GetDevice(&dev);
+  if (!dev) return nullptr;
+  D3D11_BUFFER_DESC d{};
+  d.ByteWidth = bytes, d.Usage = D3D11_USAGE_DEFAULT, d.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+  dev->CreateBuffer(&d, nullptr, &c);
+  dev->Release();
+  return c;
+}
+void ReleaseCbCopies() {
+  for (auto& kv : g_cbCopies) defrec::SafeRelease(kv.second);
+  g_cbCopies.clear();
+}
 void ProbeApply(uint8_t* pass) {
   if (!t_pk) return;
   if (t_applyPending && t_pkWhy == kPkOk) t_pkWhy = kPkNoDraw;  // the previous Apply had no draw
@@ -1084,6 +1163,39 @@ void ProbeDraw(ID3D11DeviceContext* ctx, void* renderer, int slot, uint64_t c, u
   pk->fixes = std::move(t_fix);
   t_fix.clear();
   pk->userCbs = t_userCbs;
+  if (!t_preCbOk) {  // no snapshot around the Apply: which slots are the pass's is unknown
+    t_pkWhy = kPkUnsupported;
+    return;
+  }
+  for (int st = 0; st < 2; ++st) {
+    const defrec::StageState& ss = st ? pk->st.psStage : pk->st.vsStage;
+    for (UINT i = 0; i < defrec::kCbSlots; ++i) {
+      ID3D11Buffer* b = ss.cb[i];
+      if (!b) continue;
+      bool fix = false;
+      for (const Fix& fx : pk->fixes) fix |= fx.stage == st && fx.slot == i;
+      if (fix) continue;
+      if (t_itemCbMask[st] & (1u << i)) {  // the item's Apply bound it: one of DCS's effect buffers, checked at flush
+        bool user = false;
+        for (const auto& u : pk->userCbs) user |= u.second == b;
+        if (!user) {
+          t_pkWhy = kPkItemCb;
+          return;
+        }
+        continue;
+      }
+      D3D11_BUFFER_DESC d;
+      b->GetDesc(&d);
+      ID3D11Buffer* copy = CbCopyFor(ctx, st, i, d.ByteWidth);
+      if (!copy) {
+        t_pkWhy = kPkUnsupported;
+        return;
+      }
+      copy->AddRef();
+      pk->passCopy[st][i] = copy;
+      pk->passBytes[st][i] = d.ByteWidth;
+    }
+  }
   const bool indexed = pk->st.ib != nullptr;
   if (slot == kDrawIndSlot) {
     ID3D11Buffer* buf = nullptr;
@@ -1178,9 +1290,8 @@ bool EnsureInline(ID3D11DeviceContext* imm) {
   g_inl.ready = true;
   return true;
 }
-ID3D11DeviceContext1* g_imm1 = nullptr;  // the immediate context's ID3D11DeviceContext1 (one reference; preflight)
-ID3D11DeviceContext* g_imm1Of = nullptr;
 void ReleaseInline() {
+  ReleaseCbCopies();
   defrec::SafeRelease(g_imm1);
   g_imm1Of = nullptr;
   g_inl.ring.Release();
@@ -1239,6 +1350,28 @@ bool RecordRun(ID3D11DeviceContext* def, ID3D11DeviceContext1* def1, defrec::CbR
             ring.BindVS(fx.slot, sl);
           else
             ring.BindPS(fx.slot, sl);
+        }
+        for (int st = 0; st < 2; ++st) {  // pass-bound slots: our copy (filled at the flush), the packet's range
+          const defrec::StageState& ss = st ? p->st.psStage : p->st.vsStage;
+          for (UINT s = 0; s < defrec::kCbSlots; ++s) {
+            ID3D11Buffer* c = p->passCopy[st][s];
+            if (!c) continue;
+            const UINT whole = p->passBytes[st][s] / 16;
+            if (def1) {
+              UINT f = ss.cbFirst[s], n = ss.cbNum[s];
+              if (st)
+                def1->PSSetConstantBuffers1(s, 1, &c, &f, &n);
+              else
+                def1->VSSetConstantBuffers1(s, 1, &c, &f, &n);
+            } else if (ss.cbFirst[s] == 0 && (ss.cbNum[s] == whole || ss.cbNum[s] == 0)) {
+              if (st)
+                def->PSSetConstantBuffers(s, 1, &c);
+              else
+                def->VSSetConstantBuffers(s, 1, &c);
+            } else {
+              ok = false;
+            }
+          }
         }
         Issue(def, p->call);
       }
@@ -1386,47 +1519,53 @@ int UserCbs(const std::vector<Skipped>& run) {
     return kPreFault;
   }
 }
-// A packet's constant-buffer slots that the list neither replaces with a copy (Fix) nor takes from DCS's own effect
-// buffers (userCbs) were bound by the pass, not by the item: stock draws use what is bound now. The packet's binding
-// (buffer, first, count) must be the immediate context's current one. Live 2026-12-06 (F-4E flat shadows, forest):
-// VS/PS b6/b7 differed between a record and a fresh probe of the same item.
-enum CbSlotKind : int { kCbPass, kCbFix, kCbDcs };
-int CbKind(const Packet& p, int stage, UINT slot, ID3D11Buffer* b) {
+// Pass-bound constant-buffer slots (Packet::passCopy): DCS's binding there now must have the packet's offset, count
+// and size; its buffer may be another one (DCS keeps two cPerView buffers). The flush copies it into ours on the GPU
+// timeline right before the list, so the list reads what a stock draw would read. Live 2026-12-06 (F-4E flat shadows,
+// forest): VS/PS b6/b7 (cPerFrame / cPerView) differed between a record and a fresh probe of the same item.
+enum CbSlotKind : int { kCbPass, kCbFix, kCbItem };
+int CbKind(const Packet& p, int stage, UINT slot, ID3D11Buffer*) {
+  if (p.passCopy[stage][slot]) return kCbPass;
   for (const Fix& fx : p.fixes)
     if (fx.stage == stage && fx.slot == slot) return kCbFix;
-  for (const auto& u : p.userCbs)
-    if (u.second == b) return kCbDcs;
-  return kCbPass;
+  return kCbItem;
 }
-struct CbNow {
-  ID3D11Buffer* b[defrec::kCbSlots] = {};
-  UINT first[defrec::kCbSlots] = {}, num[defrec::kCbSlots] = {};
-  void Release() {
-    for (auto*& x : b) defrec::SafeRelease(x);
-  }
-};
 uint64_t g_passCbMiss[2][defrec::kCbSlots] = {};  // per stage and slot: runs drawn by DCS because of it
+uint64_t g_passCbFills = 0;                         // copies made at flushes
+thread_local std::vector<std::pair<ID3D11Buffer*, ID3D11Buffer*>> t_cbFill;  // (ours, DCS's bound now: one reference)
+void ClearFill() {
+  for (auto& f : t_cbFill) f.second->Release();
+  t_cbFill.clear();
+}
 int PassCbs(ID3D11DeviceContext* imm, const std::vector<Skipped>& run) {
-  if (g_imm1Of != imm) {
-    defrec::SafeRelease(g_imm1);
-    imm->QueryInterface(__uuidof(ID3D11DeviceContext1), reinterpret_cast<void**>(&g_imm1));
-    g_imm1Of = imm;
-  }
-  if (!g_imm1) return kPrePassCb;
+  ClearFill();
   CbNow now[2];
-  g_imm1->VSGetConstantBuffers1(0, defrec::kCbSlots, now[0].b, now[0].first, now[0].num);
-  g_imm1->PSGetConstantBuffers1(0, defrec::kCbSlots, now[1].b, now[1].first, now[1].num);
+  if (!GetCbs(Imm1(imm), now)) return kPrePassCb;
   int r = kPreOk;
   for (const Skipped& sk : run) {
     for (const auto& p : sk.rec->pk) {
       for (int st = 0; st < 2 && r == kPreOk; ++st) {
         const defrec::StageState& ss = st ? p->st.psStage : p->st.vsStage;
         for (UINT i = 0; i < defrec::kCbSlots; ++i) {
-          if (!ss.cb[i] || CbKind(*p, st, i, ss.cb[i]) != kCbPass) continue;
-          if (now[st].b[i] != ss.cb[i] || now[st].first[i] != ss.cbFirst[i] || now[st].num[i] != ss.cbNum[i]) {
+          ID3D11Buffer* c = p->passCopy[st][i];
+          if (!c) continue;
+          ID3D11Buffer* b = now[st].b[i];
+          bool good = b && now[st].first[i] == ss.cbFirst[i] && now[st].num[i] == ss.cbNum[i];
+          if (good && b != ss.cb[i]) {
+            D3D11_BUFFER_DESC d;
+            b->GetDesc(&d);
+            good = d.ByteWidth == p->passBytes[st][i];
+          }
+          if (!good) {
             g_passCbMiss[st][i]++;
             r = kPrePassCb;
             break;
+          }
+          bool have = false;
+          for (const auto& f : t_cbFill) have |= f.first == c;
+          if (!have) {
+            b->AddRef();
+            t_cbFill.push_back({c, b});
           }
         }
       }
@@ -1435,6 +1574,7 @@ int PassCbs(ID3D11DeviceContext* imm, const std::vector<Skipped>& run) {
     if (r != kPreOk) break;
   }
   now[0].Release(), now[1].Release();
+  if (r != kPreOk) ClearFill();
   return r;
 }
 bool TargetsMatch(ID3D11DeviceContext* imm, const Packet* first);
@@ -1483,6 +1623,7 @@ void Flush() {
   const int pre = Preflight(imm, t_skip);
   if (pre != kPreOk) {
     g_r.preWhy[pre]++;
+    ClearFill();
     return LateStock();
   }
   ID3D11CommandList* list = nullptr;
@@ -1492,17 +1633,21 @@ void Flush() {
     list = t_seg->list;  // recorded by the worker; executed here, kept by the segment
     g_r.segExec++;
   } else {
-    if (!EnsureInline(imm)) return LateStock();
+    if (!EnsureInline(imm)) return ClearFill(), LateStock();
     std::vector<std::shared_ptr<const ItemRec>> recs;
     for (const Skipped& sk : t_skip) recs.push_back(sk.rec);
     if (!RecordRun(g_inl.def, g_inl.def1, g_inl.ring, recs.begin(), recs.end(), &list)) {
       g_r.recordFail++;
+      ClearFill();
       return LateStock();
     }
     own = true;
     g_r.inlineRuns++;
   }
   uint64_t te = __rdtsc();
+  for (const auto& f : t_cbFill) imm->CopyResource(f.first, f.second);  // DCS's pass-bound CBs as bound now
+  g_passCbFills += t_cbFill.size();
+  ClearFill();
   imm->ExecuteCommandList(list, TRUE);
   const uint64_t tr = __rdtsc();
   g_tm.exec += tr - te;
@@ -1994,7 +2139,8 @@ void DiffField(std::string& out, const char* name, const T& a, const T& b) {
 void DiffStage(std::string& out, const char* st, int stage, const Packet& pa, const defrec::StageState& a,
                const defrec::StageState& b) {
   char n[192];
-  static const char* const kKind[] = {"bound by the pass", "replaced by a copy", "DCS's effect buffer"};
+  static const char* const kKind[] = {"bound by the pass (copied at the flush)", "replaced by a copy",
+                                      "bound by the item"};
   for (UINT i = 0; i < defrec::kCbSlots; ++i)
     if (a.cb[i] != b.cb[i] || a.cbFirst[i] != b.cbFirst[i] || a.cbNum[i] != b.cbNum[i])
       snprintf(n, sizeof n, "%s cb%u (%s; buffer %s, first %u/%u, count %u/%u)", st, i,
@@ -2426,13 +2572,13 @@ void Report(double sec) {
         "%.3f [of skip + flush: ExecuteCommandList %.3f, restore %.3f], probe %.3f (%.1f probes/f, %.1f probes/f saved "
         "by a valid record); DCS's own item call drawn stock %.2f us (%.1f/f); shader plans built %llu; flushes drawn "
         "by DCS because of: targets %llu, viewports %llu, scissors %llu, dcs cb buffers %llu, pass cb bindings %llu%s, "
-        "fault %llu",
+        "fault %llu; pass-bound CBs copied at flushes %.1f/f",
         g_block, g_tm.guard * k, g_tm.skip * k, g_tm.flush * k, g_tm.exec * k, g_tm.restore * k, g_tm.probe * k,
         g_tm.probes / f, g_tm.probesSaved / f, g_tm.stockN ? g_tm.stock * us / g_tm.stockN : 0.0, g_tm.stockN / f,
         static_cast<unsigned long long>(g_planBuilds), static_cast<unsigned long long>(g_r.preWhy[kPreTargets]),
         static_cast<unsigned long long>(g_r.preWhy[kPreViewport]), static_cast<unsigned long long>(g_r.preWhy[kPreScissor]),
         static_cast<unsigned long long>(g_r.preWhy[kPreDcsCb]), static_cast<unsigned long long>(g_r.preWhy[kPrePassCb]),
-        slots.c_str(), static_cast<unsigned long long>(g_r.preWhy[kPreFault]));
+        slots.c_str(), static_cast<unsigned long long>(g_r.preWhy[kPreFault]), g_passCbFills / f);
   }
   if (g_verify.load())
     Log("terrain rec verify block=%d: runs %llu (no targets %llu, unsupported targets %llu), items replayed in them %llu, "
@@ -2466,6 +2612,7 @@ void ResetWindow() {
   g_tm = TimeCounters{};
   g_planBuilds = 0;
   memset(g_passCbMiss, 0, sizeof(g_passCbMiss));
+  g_passCbFills = 0;
   g_gapNotes.clear();
   g_tWin = GetTickCount64();
 }
