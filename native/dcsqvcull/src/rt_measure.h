@@ -761,17 +761,20 @@ void TickOracle(const Keys& k, bool due, double sec, int block) {
     sfast::g_obsDispatch = &eolive::ObsDispatch;
     sfast::g_obsLive = true;
     asubg::g_obsWants = &eolive::ObsWants;
+    asubg::g_obsSetter = &eolive::ObsSetter;
   } else if (sfast::g_obsLive.load()) {
     asubg::WithdrawTp();
     sfast::g_obsLive = false;
     sfast::g_obsDispatch = nullptr;
     sfast::g_obsOnSet = nullptr;
     asubg::g_obsWants = nullptr;
+    asubg::g_obsSetter = nullptr;
   }
   eolive::g_every = (std::max)(1, k.emptyOracleEvery);
   eolive::g_on = on;
   eolive::WorkerRun(g_tscHz);
   if (due && (on || eolive::c_caps.exchange(0))) Log("%s", eolive::Line(sec, block, kPassName).c_str());
+  if (due) eolive::LogTrace();
 }
 
 void TickEmpty(const Keys& k, bool due, double sec, int block) {
@@ -870,6 +873,7 @@ void Shutdown() {
   sfast::g_obsDispatch = nullptr;
   sfast::g_obsOnSet = nullptr;
   asubg::g_obsWants = nullptr;
+  asubg::g_obsSetter = nullptr;
   terrcount::g_liveOn = false;
 }
 

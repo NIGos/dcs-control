@@ -705,9 +705,27 @@ void LiveTests(Dev& D, ID3D11ComputeShader* cs) {
   for (int it = 0; it < iters; ++it) {
     const uint64_t f = 6000 + static_cast<uint64_t>(it) * 3;
     eolive::FrameStep(D.c, f);
+    if (it == 0) eolive::trace::StartNow();  // the live sequence dump over this frame
     chain(false, true);
     draws(rtm::kPGBuffer);
     eolive::FrameStep(D.c, f + 1);  // ends the capture
+    if (it == 0) {
+      const std::vector<std::string> tl = eolive::trace::Lines();
+      int disps = 0, parse = 0, asub = 0, objs = 0;
+      for (const std::string& l : tl) {
+        if (l.find(" disp ") != std::string::npos) {
+          ++disps;
+          if (l.find("fam=parse") != std::string::npos && l.find("t:") != std::string::npos) ++parse;
+          if (l.find("fam=asub") != std::string::npos) ++asub;
+        }
+        if (l.find("trace object ") != std::string::npos) ++objs;
+      }
+      for (size_t i = 0; i < tl.size() && i < 64; ++i) printf("  %s\n", tl[i].c_str());
+      Check(!tl.empty() && eolive::trace::g_state.load() == 2 && parse == 3 && asub == 1 && objs >= 3,
+            "empty oracle trace: one frame dumped in order (Parse-family and addsubobjects dispatches with their "
+            "strides) plus the classified objects");
+      eolive::trace::g_state = 3;
+    }
     const bool done = drain(f + 1, static_cast<uint64_t>(it) + 1);
     const eolive::Agg a = window();
     const bool ok = done && good(a, rtm::kPGBuffer, 1);

@@ -1572,6 +1572,7 @@ using CbFn = void(STDMETHODCALLTYPE*)(Ctx*, UINT, UINT, ID3D11Buffer* const*);
 // for DCS's main Parse (S14, bound right after two "other" kernels) the observer then never saw a dispatch (oracle
 // flight 20261206-0852: chains=0).
 std::atomic<bool (*)(ID3D11ComputeShader*)> g_obsWants{nullptr};
+std::atomic<void (*)(ID3D11DeviceContext*)> g_obsSetter{nullptr};  // EmptyOracle's live sequence dump (measure only)
 std::atomic<uint64_t> g_setterCalls{0};  // CS setter calls seen (empty_live.h: a dispatch observed twice has none between)
 
 // EmptyOracle's toggle points (measure only, only while the observer wants the bound object). d3d11 toggles its table
@@ -1657,6 +1658,7 @@ void WithdrawTp() {
 void AfterSetter(Ctx* c) {
   if (t_own || c != chainfast::g_ctx) return;
   g_setterCalls.fetch_add(1, std::memory_order_relaxed);
+  if (auto f = g_obsSetter.load(std::memory_order_relaxed)) f(c);
   bool want = Wanted() && IndexOf(chainfast::g_curCs) >= 0;
   if (!want)
     if (auto f = g_obsWants.load(std::memory_order_acquire)) {

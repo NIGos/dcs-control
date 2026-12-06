@@ -225,8 +225,157 @@ std::atomic<uint64_t> c_totChains{0}, c_totAsub{0};
 inline UINT Stride(ID3D11ShaderResourceView* v) { return v ? chainfast::BufStride(v) : 0; }
 inline UINT Stride(ID3D11UnorderedAccessView* v) { return v ? chainfast::BufStride(v) : 0; }
 
+// ---------------------------------------------------------------------------
+// Live sequence dump (measure only). Flight 20261206-1215 saw addsubobjects 3516 and aux 1561 times in 10 s but not one
+// Parse with blocks (chains=0, stale=3906 of 5077): what DCS really does there is not what the replay models. So once
+// per run, one whole frame ~1000 frames after the oracle goes on, every event the oracle can see is kept in order:
+//   pass  a top-level pass begin (vb_spread.h FrameStep)
+//   bind  chain_fast.h's CSSetShader hook (the object DCS binds)
+//   set   asub_grid.h's CS setter hooks (consecutive calls with the same bound object merged, n = calls)
+//   disp  shader_fast.h's Dispatch hook reaching the observer, before any filter ("dup" = dropped as a repeat)
+// with the object bound (CSGetShader), the one chain_fast.h hinted, the cached family ("new" = classified right here),
+// whether the Dispatch entry was ours and the toggle-point hooks were in, and the strides of t0-t9 / u0-u6 (- = none,
+// 0 = not structured). Then every object classified so far, with the bindings it was classified on. Logged once as
+// "empty oracle trace ..." lines on the next oracle line.
+namespace trace {
+constexpr int kMax = 512, kWhyMax = 128, kNs = 17;  // 10 SRVs, 7 UAVs
+constexpr uint64_t kStartFrame = 1000;
+enum Ev : uint8_t { kEvPass, kEvBind, kEvSet, kEvDisp };
+struct E {
+  uint8_t ev = 0, fam = 0xFF;
+  bool dup = false, fresh = false, dispOurs = false, tpIn = false;
+  void* cs = nullptr;
+  void* hinted = nullptr;
+  UINT x = 0, y = 0, z = 0;
+  uint32_t n = 1;
+  uint16_t st[kNs] = {};
+};
+struct Why {
+  void* cs = nullptr;
+  uint8_t fam = 0;
+  UINT x = 0, y = 0, z = 0;
+  uint16_t st[kNs] = {};
+};
+std::atomic<int> g_state{0};  // 0 waiting, 1 recording (render thread), 2 ready, 3 logged
+uint64_t g_onFrames = 0;
+E g_ev[kMax];
+int g_n = 0;
+uint32_t g_dropped = 0;
+std::vector<Why> g_why, g_whySnap;
+
+inline bool Rec() { return g_state.load(std::memory_order_relaxed) == 1; }
+inline void Snap(Ctx* c, uint16_t* st) {
+  ID3D11ShaderResourceView* sr[10] = {};
+  ID3D11UnorderedAccessView* u[7] = {};
+  c->CSGetShaderResources(0, 10, sr);
+  c->CSGetUnorderedAccessViews(0, 7, u);
+  for (int i = 0; i < 10; ++i) st[i] = sr[i] ? static_cast<uint16_t>(Stride(sr[i])) : 0xFFFF;
+  for (int i = 0; i < 7; ++i) st[10 + i] = u[i] ? static_cast<uint16_t>(Stride(u[i])) : 0xFFFF;
+  for (auto* v : sr)
+    if (v) v->Release();
+  for (auto* v : u)
+    if (v) v->Release();
+}
+inline bool DispOurs() {
+  return sfast::g_vt && sfast::g_slot >= 0 && sfast::g_vt[sfast::g_slot] == reinterpret_cast<void*>(&sfast::H_Dispatch);
+}
+inline E* Add(uint8_t ev) {
+  if (g_n >= kMax) {
+    ++g_dropped;
+    return nullptr;
+  }
+  E* e = &g_ev[g_n++];
+  *e = E{};
+  e->ev = ev;
+  e->dispOurs = DispOurs();
+  e->tpIn = asubg::g_tpIn;
+  e->hinted = chainfast::g_curCs;
+  return e;
+}
+inline uint8_t FamOf(const std::unordered_map<ID3D11ComputeShader*, uint8_t>& m, ID3D11ComputeShader* cs) {
+  auto it = m.find(cs);
+  return it == m.end() ? 0xFF : it->second;
+}
+// a new frame (FrameStep, render thread, oracle on)
+inline void OnFrame() {
+  ++g_onFrames;
+  const int s = g_state.load(std::memory_order_relaxed);
+  if (s == 1) {
+    g_whySnap = g_why;
+    g_state.store(2, std::memory_order_release);
+  } else if (s == 0 && g_onFrames >= kStartFrame) {
+    g_n = 0, g_dropped = 0;
+    g_state.store(1, std::memory_order_relaxed);
+  }
+}
+inline void StartNow() {  // tests
+  g_n = 0, g_dropped = 0;
+  g_state.store(1, std::memory_order_relaxed);
+}
+inline void Reset() {
+  g_state = 0, g_onFrames = 0, g_n = 0, g_dropped = 0;
+  g_why.clear(), g_whySnap.clear();
+}
+inline const char* FamName(uint8_t f) {
+  switch (f) {
+    case kParseBlocks: return "blocks";
+    case kParseAux: return "aux";
+    case kAsub: return "asub";
+    case kOther: return "other";
+    case kParseFamily: return "parse";
+    case 0xFF: return "unseen";
+    default: return "?";
+  }
+}
+inline std::string Strides(const uint16_t* st) {
+  std::string s = "t:";
+  char b[16];
+  for (int i = 0; i < kNs; ++i) {
+    if (i == 10) s += " u:";
+    if (st[i] == 0xFFFF) snprintf(b, sizeof(b), "%s-", (i == 0 || i == 10) ? "" : ",");
+    else snprintf(b, sizeof(b), "%s%u", (i == 0 || i == 10) ? "" : ",", static_cast<unsigned>(st[i]));
+    s += b;
+  }
+  return s;
+}
+// The dump as lines (any thread, once ready); empty until the frame is complete.
+inline std::vector<std::string> Lines() {
+  std::vector<std::string> out;
+  if (g_state.load(std::memory_order_acquire) < 2) return out;
+  static const char* kEv[4] = {"pass", "bind", "set ", "disp"};
+  char b[512];
+  int counts[4] = {};
+  for (int i = 0; i < g_n; ++i) ++counts[g_ev[i].ev & 3];
+  snprintf(b, sizeof(b),
+           "empty oracle trace: one frame (oracle frame %llu): events=%d dropped=%u pass=%d bind=%d set=%d disp=%d "
+           "objects=%zu",
+           (unsigned long long)kStartFrame, g_n, g_dropped, counts[0], counts[1], counts[2], counts[3], g_whySnap.size());
+  out.emplace_back(b);
+  for (int i = 0; i < g_n; ++i) {
+    const E& e = g_ev[i];
+    if (e.ev == kEvPass) {
+      snprintf(b, sizeof(b), "empty oracle trace #%03d pass frame=%u disp=%s tp=%d", i, e.x, e.dispOurs ? "ours" : "d3d11",
+               e.tpIn ? 1 : 0);
+    } else {
+      const std::string st = e.ev == kEvBind ? std::string() : " " + Strides(e.st);
+      snprintf(b, sizeof(b), "empty oracle trace #%03d %s cs=%p hint=%p%s fam=%s%s%s grid=(%u,%u,%u) n=%u disp=%s tp=%d%s",
+               i, kEv[e.ev & 3], e.cs, e.hinted, e.cs == e.hinted ? "" : " STALE", FamName(e.fam), e.fresh ? " new" : "",
+               e.dup ? " dup" : "", e.x, e.y, e.z, e.n, e.dispOurs ? "ours" : "d3d11", e.tpIn ? 1 : 0, st.c_str());
+    }
+    out.emplace_back(b);
+  }
+  for (size_t i = 0; i < g_whySnap.size(); ++i) {
+    const Why& w = g_whySnap[i];
+    snprintf(b, sizeof(b), "empty oracle trace object %p fam=%s classified at grid=(%u,%u,%u) %s", w.cs, FamName(w.fam), w.x,
+             w.y, w.z, Strides(w.st).c_str());
+    out.emplace_back(b);
+  }
+  return out;
+}
+}  // namespace trace
+
 // The object's family from its bindings at a dispatch (cached per object).
-uint8_t Classify(Ctx* c) {
+uint8_t Classify(Ctx* c, UINT x, UINT y, UINT z) {
   ID3D11ShaderResourceView* sr[10] = {};
   ID3D11UnorderedAccessView* u[7] = {};
   c->CSGetShaderResources(0, 10, sr);
@@ -248,6 +397,15 @@ uint8_t Classify(Ctx* c) {
   }
   for (auto* v : sr) Rel(v);
   for (auto* v : u) Rel(v);
+  if (trace::g_why.size() < trace::kWhyMax && trace::g_state.load(std::memory_order_relaxed) < 2) {
+    trace::Why w;
+    ID3D11ComputeShader* cs = nullptr;
+    c->CSGetShader(&cs, nullptr, nullptr);
+    if (cs) cs->Release();
+    w.cs = cs, w.fam = k, w.x = x, w.y = y, w.z = z;
+    trace::Snap(c, w.st);
+    trace::g_why.push_back(w);
+  }
   return k;
 }
 
@@ -310,19 +468,31 @@ void ObsDispatch(Ctx* c, ID3D11ComputeShader* hinted, UINT x, UINT y, UINT z) {
   c->CSGetShader(&cs, nullptr, nullptr);
   if (cs) cs->Release();  // the pointer is a key only
   if (cs != hinted) c_stale.fetch_add(1, std::memory_order_relaxed);
-  if (!cs) return;
+  if (!cs) {
+    if (trace::Rec())
+      if (trace::E* te = trace::Add(trace::kEvDisp)) te->hinted = hinted, te->x = x, te->y = y, te->z = z;
+    return;
+  }
   const uint64_t epoch = g_bindEpoch + asubg::g_setterCalls.load(std::memory_order_relaxed);
+  trace::E* te = trace::Rec() ? trace::Add(trace::kEvDisp) : nullptr;
+  if (te) {
+    te->cs = cs, te->hinted = hinted, te->x = x, te->y = y, te->z = z;
+    trace::Snap(c, te->st);
+  }
   if (cs == g_last.cs && x == g_last.x && y == g_last.y && z == g_last.z && epoch == g_last.epoch) {
     c_dups.fetch_add(1, std::memory_order_relaxed);
+    if (te) te->dup = true, te->fam = trace::FamOf(g_kind, cs);
     return;
   }
   g_last = LastDisp{cs, x, y, z, epoch};
   auto it = g_kind.find(cs);
   uint8_t fam;
   if (it == g_kind.end()) {
-    fam = Classify(c);
+    fam = Classify(c, x, y, z);
     g_kind.emplace(cs, fam);
+    if (te) te->fresh = true;
   } else fam = it->second;
+  if (te) te->fam = fam;
   if (fam != kParseFamily && fam != kAsub) return;
   c_seen.fetch_add(1, std::memory_order_relaxed);
   ID3D11ShaderResourceView* sr[10] = {};
@@ -420,7 +590,9 @@ bool ObsWants(ID3D11ComputeShader* cs) {
   return it == g_kind.end() || it->second != kOther;  // unseen objects: their first dispatch classifies them
 }
 bool ObsOnSet(Ctx* c, ID3D11ComputeShader* cs) {
-  ++g_bindEpoch;  // every bind (also of objects it does not observe) separates two dispatches
+  ++g_bindEpoch;
+  if (trace::Rec())
+    if (trace::E* te = trace::Add(trace::kEvBind)) te->cs = cs, te->fam = trace::FamOf(g_kind, cs);  // every bind (also of objects it does not observe) separates two dispatches
   if (!ObsWants(cs)) {
     asubg::WithdrawTp();
     return false;
@@ -429,6 +601,32 @@ bool ObsOnSet(Ctx* c, ID3D11ComputeShader* cs) {
   c_binds.fetch_add(1, std::memory_order_relaxed);
   asubg::ArmSetters(c);  // the CS setters put the Dispatch hook back for this object (asubg::g_obsWants)
   return true;
+}
+
+// asub_grid.h's CS setter hooks (render thread, DCS's context): the trace only.
+void ObsSetter(Ctx* c) {
+  if (!trace::Rec()) return;
+  ID3D11ComputeShader* cs = nullptr;
+  c->CSGetShader(&cs, nullptr, nullptr);
+  if (cs) cs->Release();
+  if (trace::g_n > 0) {
+    trace::E& last = trace::g_ev[trace::g_n - 1];
+    if (last.ev == trace::kEvSet && last.cs == cs) {
+      ++last.n;
+      trace::Snap(c, last.st);  // the bindings after the last call
+      return;
+    }
+  }
+  if (trace::E* te = trace::Add(trace::kEvSet)) {
+    te->cs = cs, te->fam = trace::FamOf(g_kind, cs);
+    trace::Snap(c, te->st);
+  }
+}
+// The trace's lines once, after its frame (TickOracle).
+void LogTrace() {
+  if (trace::g_state.load(std::memory_order_acquire) != 2) return;
+  for (const std::string& l : trace::Lines()) Log("%s", l.c_str());
+  trace::g_state.store(3, std::memory_order_relaxed);
 }
 
 // vb_spread.h's counted draw (render thread; gap = DCS's time since our previous draw hook of the pass).
@@ -546,6 +744,9 @@ void IssueFetch(Ctx* c, ID3D11Device* d) {
 // Every top-level pass begin (vb_spread.h FrameStep, render thread).
 void FrameStep(Ctx* c, uint64_t frame) {
   asubg::WithdrawTp();  // the toggle points never stay in across a top-level pass begin (graphics passes arm their own)
+  if (frame != g_frame && On()) trace::OnFrame();
+  if (trace::Rec())
+    if (trace::E* te = trace::Add(trace::kEvPass)) te->x = static_cast<UINT>(frame);
   if (frame != g_frame) {
     if (g_frame != ~0ull && g_chainInFrame > 0) g_chainsLast = g_chainInFrame;
     g_frame = frame;
@@ -1065,6 +1266,7 @@ std::string Line(double sec, int block, const char* const* passName) {
 }
 
 void ReleaseAll() {
+  trace::Reset();
   for (Cap& e : g_cap) {
     if (e.state == 3) continue;  // the worker holds it (shutdown only: left to the process exit)
     for (Prod& p : e.prods)
