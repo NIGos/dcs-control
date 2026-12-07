@@ -16,7 +16,8 @@
 # verified and nothing re-runs: the binary A12 measures has not changed since it passed. A new compiler (an MSVC update,
 # a seeded toolchain) measures again. DCSC_FORCE_TESTS=1 ignores the stamp. BINAURAL_RT_RETRIES=0
 # turns the re-runs off (a development build): A12 is then verified only by the stamp or a quiet ctest run.
-param([string]$DumpDir)
+# -LockOwner <name>: the caller holds the quiet lock under that name (DCSC_LOCK_OWNER), scripts/quiet-lock.ps1.
+param([string]$DumpDir, [string]$LockOwner)
 $ErrorActionPreference = 'Stop'
 $workspaceRoot = Split-Path -Parent $PSScriptRoot
 . (Join-Path $PSScriptRoot 'build-jobs.ps1')  # Get-BuildJobs: the compile jobs at once
@@ -72,6 +73,8 @@ if ($DumpDir -or -not (Test-NativeTestsCurrent $build $testFingerprint)) {
     $verified = -not ($lines | Where-Object { $_.Contains($skipMark) })
     $attempts = 3
     if ($env:BINAURAL_RT_RETRIES -match '^\d+$') { $attempts = [int]$env:BINAURAL_RT_RETRIES }
+    # A12 is a timing measure: no re-runs while the pilot uses the PC or someone else holds the quiet lock.
+    if (-not $verified -and $attempts -gt 0 -and -not (Test-TimingAllowed 'A12 real-time re-runs' $LockOwner)) { $attempts = 0 }
     if ($verified) {
         Set-Content -LiteralPath $a12Stamp -Value $sourcesHash -Encoding ascii
     } elseif ($env:DCSC_FORCE_TESTS -ne '1' -and (Test-Path -LiteralPath $a12Stamp) -and (Get-Content -LiteralPath $a12Stamp -Raw).Trim() -eq $sourcesHash) {

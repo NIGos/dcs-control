@@ -60,6 +60,17 @@ Pacing tests and fps measurements need a quiet machine. Instead of fixed hours t
 A machine has one lock, whatever the number of checkouts: in a second checkout or worktree set `DCSC_QUIET_LOCK` to
 the first one's file. The rig's scripts read it (`tools\rig`).
 
+The build scripts keep the rule themselves (`scripts/quiet-lock.ps1`, tests in `scripts/test-quiet-lock.ps1`):
+
+- Every build that asks `build-jobs.ps1` for its job count, and every `ctest` started through `msvc.cmd`, waits while
+  someone else holds the lock (a message per poll; `DCSC_QUIET_WAIT_SEC`, default 3600 s, then it stops).
+- The owner is the name the lock's first line starts with (up to the first comma or space). The holder runs its own
+  builds and tests with `DCSC_LOCK_OWNER=<name>` (or `-LockOwner <name>` on `build-ofxr-djules75.ps1` and
+  `build-binaural.ps1`).
+- Timing suites are refused while `artifacts\.lane\pilot-busy.flag` exists (`DCSC_PILOT_BUSY` names another file):
+  OFXR's pacing phase (the build ends unstamped or local-only, as with `DCSC_SKIP_TIMING_TESTS=1`), BinauralCore's
+  A12 re-runs, and any `ctest -L bench|alone|pacing` or ctest with a `*_PERF` / `*_BENCH` switch set.
+
 ## Build speed
 
 - Native builds run as many compile jobs as the PC has logical processors less two (`scripts/build-jobs.ps1`);
