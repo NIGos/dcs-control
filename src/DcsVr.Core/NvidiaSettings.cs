@@ -65,17 +65,57 @@ public static class NvidiaSettings
     /// <summary>Everything one read of the driver profiles gives.</summary>
     public sealed record DriverSettings(ThreadedOptimizationSetting? Threaded, MfaaSetting? Mfaa, DlssPresetSetting? DlssPreset);
 
-    // Read at most every 20 s: the checks run often, and the pilot may change it in the Control Panel meanwhile.
-    private static (DateTime At, DriverSettings Value)? _last;
-    private static readonly Lock CacheLock = new();
-    private static DriverSettings CachedRead()
+    // Read at most every 20 s while DCS is closed: the checks run often, and the pilot may change it in the Control Panel
+    // meanwhile. While DCS runs the driver is not asked again: a read loads nvapi64.dll and the whole profile database,
+    // which the checks did ~4 s after DCS started, while DCS creates its device. The value read before the launch (Launch
+    // DCS reads it, Prefetch) stays until DCS exits; what the warnings say ("then start DCS again") is for the next launch
+    // anyway. Without one (the app opened during a flight) the driver is read once DCS has run for MinDcsAge.
+    /// <summary>A DCS younger than this is still starting: the driver's profiles are not read then.</summary>
+    public static readonly TimeSpan MinDcsAge = TimeSpan.FromSeconds(60);
+    private static readonly DriverSettings None = new(null, null, null);
+    private static readonly ReadCache Cache = new();
+    private static DriverSettings CachedRead() => Cache.Get(DateTime.UtcNow, DcsAge, Read);
+
+    /// <summary>When the driver is read (see above). Instance state so the rule is tested without a driver.</summary>
+    internal sealed class ReadCache
     {
-        lock (CacheLock)
+        private (DateTime At, DriverSettings Value)? _last;
+        private readonly Lock _lock = new();
+        /// <summary>How many times <c>read</c> ran.</summary>
+        public int Reads { get; private set; }
+        public DriverSettings Get(DateTime utcNow, Func<TimeSpan?> dcsAge, Func<DriverSettings> read)
         {
-            if (_last is { } last && DateTime.UtcNow - last.At < TimeSpan.FromSeconds(20)) return last.Value;
-            var value = Read(); _last = (DateTime.UtcNow, value); return value;
+            lock (_lock)
+            {
+                if (_last is { } last && utcNow - last.At < TimeSpan.FromSeconds(20)) return last.Value;
+                switch (dcsAge())
+                {
+                    case not null when _last is { } kept: return kept.Value;
+                    case { } age when age < MinDcsAge: return None;
+                }
+                Reads++;
+                var value = read(); _last = (utcNow, value); return value;
+            }
         }
     }
+    /// <summary>How long the youngest running DCS has run; null when none runs. Replaceable for tests.</summary>
+    public static Func<TimeSpan?> DcsAge { get; set; } = YoungestDcsAge;
+    private static TimeSpan? YoungestDcsAge()
+    {
+        TimeSpan? youngest = null;
+        foreach (var dcs in DcsProcess.Running())
+        {
+            // A DCS whose start time cannot be read counts as just started (the read waits).
+            var age = TimeSpan.Zero;
+            try { using var process = System.Diagnostics.Process.GetProcessById(dcs.Pid); age = DateTime.Now - process.StartTime; }
+            catch (Exception e) when (e is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception or NotSupportedException) { }
+            if (youngest is null || age < youngest) youngest = age;
+        }
+        return youngest;
+    }
+    /// <summary>Before DCS starts (Launch DCS): reads the driver's profiles now unless a read is under 20 s old, so the
+    /// checks while DCS runs answer from it and never ask the driver during DCS's start.</summary>
+    public static void Prefetch() => _ = MfaaForDcs();
     /// <summary>Replaceable so tests and the offline verification never depend on the build machine's driver.</summary>
     public static Func<ThreadedOptimizationSetting?> ThreadedOptimizationForDcs { get; set; } = () => CachedRead().Threaded;
     /// <summary>Replaceable like <see cref="ThreadedOptimizationForDcs"/>.</summary>
@@ -89,7 +129,7 @@ public static class NvidiaSettings
 
     private static DriverSettings Read()
     {
-        DriverSettings none = new(null, null, null);
+        var none = None;
         if (!OperatingSystem.IsWindows() || !Environment.Is64BitProcess) return none;
         IntPtr library = IntPtr.Zero, session = IntPtr.Zero;
         try

@@ -413,7 +413,7 @@ public static class EngineOptimizations
     }
 
     /// <summary>The lines of a file DCS may still be writing; null when it is missing or unreadable.</summary>
-    private static List<string>? ReadShared(string path)
+    internal static List<string>? ReadShared(string path)
     {
         try
         {
@@ -421,6 +421,9 @@ public static class EngineOptimizations
             using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
             // Only the end matters for a long session (statistics every 2 s); the start lines are in the first part.
             const int Head = 256 * 1024, Tail = 1024 * 1024;
+            // The Engine page asks every 5 s while it is open and DCS appends a statistics line every 2 s: a file that only
+            // grew since the last read is read from where that read ended (the same lines as reading it whole).
+            if (stream.Length <= Head + Tail && GrownLines(path, stream) is { } grown) return grown;
             using var reader = new StreamReader(stream);
             if (stream.Length <= Head + Tail) return Split(reader.ReadToEnd());
             var head = new char[Head]; var read = reader.Read(head, 0, Head);
@@ -429,6 +432,71 @@ public static class EngineOptimizations
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; }
         static List<string> Split(string text) => [.. text.Split('\n').Select(l => l.TrimEnd('\r'))];
+    }
+
+    /// <summary>What was read of a file so far (<see cref="GrownLines"/>): its first bytes (a file written again from the
+    /// start, as DcsQvCull.log at every DCS start, differs there: its first line has the time), how far it was read, the
+    /// complete lines, the text after the last line break and the decoder's state.</summary>
+    private sealed class ReadSoFar
+    {
+        public required byte[] Start; public byte[] End = []; public long Length; public readonly List<string> Lines = [];
+        public System.Text.StringBuilder Pending = new(); public readonly System.Text.Decoder Decoder = new System.Text.UTF8Encoding(false).GetDecoder();
+    }
+    private static readonly Lock ReadSoFarLock = new();
+    private static readonly Dictionary<string, ReadSoFar> ReadsSoFar = new(StringComparer.OrdinalIgnoreCase);
+    private const int StartBytes = 256;
+
+    /// <summary>The lines of <paramref name="stream"/> (at position 0) as <c>StreamReader.ReadToEnd</c> split on '\n' gives
+    /// them, reading only the bytes added since the last call for the same file when it only grew. Null (the stream back
+    /// at 0) for a file with a byte order mark other than UTF-8's, which the caller reads as before.</summary>
+    private static List<string>? GrownLines(string path, FileStream stream)
+    {
+        var start = new byte[(int)Math.Min(StartBytes, stream.Length)];
+        stream.ReadExactly(start);
+        if (start is [0xFE, 0xFF, ..] or [0xFF, 0xFE, ..] || start is [0, 0, 0xFE, 0xFF, ..]) { stream.Position = 0; return null; }
+        lock (ReadSoFarLock)
+        {
+            ReadsSoFar.TryGetValue(path, out var so);
+            // A file shorter than before, or whose start or last bytes read differ, was written again: read from the start.
+            bool SameEnd(ReadSoFar s)
+            {
+                if (s.End.Length == 0) return true;
+                stream.Position = s.Length - s.End.Length;
+                var end = new byte[s.End.Length];
+                stream.ReadExactly(end);
+                return end.AsSpan().SequenceEqual(s.End);
+            }
+            if (so is null || stream.Length < so.Length || !start.AsSpan(0, Math.Min(start.Length, so.Start.Length)).SequenceEqual(so.Start.AsSpan(0, Math.Min(start.Length, so.Start.Length))) || !SameEnd(so))
+            {
+                so = new ReadSoFar { Start = start };
+                ReadsSoFar[path] = so;
+                if (ReadsSoFar.Count > 8) foreach (var other in ReadsSoFar.Keys.Where(k => k != path).Take(ReadsSoFar.Count - 8).ToArray()) ReadsSoFar.Remove(other);
+            }
+            else if (so.Start.Length < start.Length) so.Start = start;
+            stream.Position = so.Length;
+            var bytes = new byte[64 * 1024]; var chars = new char[bytes.Length + 1];
+            int count;
+            while ((count = stream.Read(bytes, 0, bytes.Length)) > 0)
+            {
+                // A UTF-8 byte order mark at the very start is not text (StreamReader drops it).
+                var skip = so.Length == 0 && count >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF ? 3 : 0;
+                so.Length += count;
+                // The last bytes read, to tell a file that grew from one written again with the same start.
+                var keep = Math.Min(StartBytes, so.End.Length + count);
+                var end = new byte[keep];
+                var fromNew = Math.Min(count, keep);
+                Array.Copy(so.End, so.End.Length - (keep - fromNew), end, 0, keep - fromNew);
+                Array.Copy(bytes, count - fromNew, end, keep - fromNew, fromNew);
+                so.End = end;
+                var n = so.Decoder.GetChars(bytes, skip, count - skip, chars, 0, flush: false);
+                for (var i = 0; i < n; i++)
+                {
+                    if (chars[i] != '\n') { so.Pending.Append(chars[i]); continue; }
+                    so.Lines.Add(so.Pending.ToString().TrimEnd('\r')); so.Pending.Clear();
+                }
+            }
+            return [.. so.Lines, so.Pending.ToString().TrimEnd('\r')];
+        }
     }
 
     /// <summary>When the applied profile was written, if it installed this options.lua's engine module (its journal lists

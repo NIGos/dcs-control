@@ -142,7 +142,60 @@ public static class DcsProcess
 
     public static IReadOnlyList<RunningDcs> Running() => Provider();
 
-    public static bool AnyRunning() => Running().Count > 0;
+    /// <summary>A DCS runs. While one found by the last listing has not exited, the answer is that one (one handle, opened
+    /// then and closed the moment it exits): the page asks every 4 s and the Engine and Audio pages every 5 s, and a listing
+    /// reads every DCS.exe's command line from its memory. Without a held DCS the processes are listed as before.</summary>
+    public static bool AnyRunning()
+    {
+        // Tests replace the listing: they get it every time.
+        if (!Equals(Provider, (Func<IReadOnlyList<RunningDcs>>)ReadRunning)) return Running().Count > 0;
+        if (Volatile.Read(ref _held) is { } held && !held.Exited) return true;
+        var running = Running();
+        if (running.Count > 0) Hold(running[0].Pid);
+        return running.Count > 0;
+    }
+
+    /// <summary>The DCS <see cref="AnyRunning"/> answers from; its wait closes the handle as soon as DCS exits, so this app
+    /// never keeps an exited DCS listed (GitHub #49).</summary>
+    private sealed class HeldDcs(Process process)
+    {
+        private int _exited;
+        private RegisteredWaitHandle? _wait;
+        public bool Exited => Volatile.Read(ref _exited) != 0;
+        public void Watch()
+        {
+            var handle = new BoostRuntime.ProcessExitWaitHandle(process.SafeHandle);
+            _wait = ThreadPool.RegisterWaitForSingleObject(handle, (_, _) => Release(handle), null, Timeout.Infinite, executeOnlyOnce: true);
+        }
+        public void Release(WaitHandle? handle = null)
+        {
+            if (Interlocked.Exchange(ref _exited, 1) != 0) return;
+            Interlocked.CompareExchange(ref _held, null, this);
+            _wait?.Unregister(null); handle?.Dispose(); process.Dispose();
+        }
+    }
+    private static HeldDcs? _held;
+
+    /// <summary>A held DCS that has not exited (tests).</summary>
+    internal static bool Holding => Volatile.Read(ref _held) is { Exited: false };
+
+    internal static void Hold(int pid)
+    {
+        Process? process = null;
+        try
+        {
+            process = Process.GetProcessById(pid);
+            if (HasExited(process)) return;
+            var held = new HeldDcs(process); process = null;
+            held.Watch();
+            // Another caller held one meanwhile: that one stays. One that has exited is replaced.
+            var current = Volatile.Read(ref _held);
+            if (current is { Exited: false } || Interlocked.CompareExchange(ref _held, held, current) != current) held.Release();
+        }
+        // Not opened (it exited meanwhile, access denied): the next call lists the processes again.
+        catch (Exception e) when (e is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception or NotSupportedException) { }
+        finally { process?.Dispose(); }
+    }
 
     /// <summary>A DCS of this Windows session runs (one whose session is unknown counts): what End DCS can end, so what
     /// says whether it ended. Another signed-in user's DCS is left alone (<see cref="InThisSession(int)"/>).</summary>
@@ -478,9 +531,24 @@ public static class DcsProcess
         private string? _commandLine; private bool _commandLineRead;
         public string? CommandLine()
         {
-            if (!_commandLineRead) { _commandLine = FreeVram.CommandLine(process.Id); _commandLineRead = true; }
+            if (!_commandLineRead) { _commandLine = KnownCommandLine(process); _commandLineRead = true; }
             return _commandLine;
         }
+        /// <summary>A process's command line never changes: read from its memory once per process (its id and start time),
+        /// not at every listing (the stuck watch lists DCS every 8 s).</summary>
+        private static string? KnownCommandLine(Process process)
+        {
+            long started;
+            try { started = process.StartTime.Ticks; }
+            catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException or NotSupportedException) { return FreeVram.CommandLine(process.Id); }
+            var key = (process.Id, started);
+            lock (CommandLines) if (CommandLines.TryGetValue(key, out var known)) return known;
+            var line = FreeVram.CommandLine(process.Id);
+            // Unread (null) is asked again next time.
+            if (line is not null) lock (CommandLines) { if (CommandLines.Count >= 16) CommandLines.Clear(); CommandLines[key] = line; }
+            return line;
+        }
+        private static readonly Dictionary<(int Pid, long Started), string> CommandLines = [];
         public DcsWindow? MainWindow()
         {
             var window = process.MainWindowHandle;

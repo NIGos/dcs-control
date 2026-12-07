@@ -48,6 +48,8 @@ public sealed class BoostRuntime
     private ulong _vrMask, _bgMask, _allCpus;
 
     private readonly List<ClosedProcess> _closedForVram = [];
+    /// <summary>Dedicated video memory per process when the helper started (Free VRAM on); null when not read.</summary>
+    private IReadOnlyDictionary<int, long>? _vramAtLaunch;
     /// <summary>An earlier flight's Free VRAM record waits for this flight to end (this flight does not reopen its own).</summary>
     private bool _earlierClosedWaiting;
     private readonly List<string> _reopened = [];
@@ -425,6 +427,9 @@ public sealed class BoostRuntime
         try
         {
             Log($"Boost helper started (PID {Environment.ProcessId}). CPU Boost {(_profile.CpuBoost ? "on" : "off")}, Free VRAM {(_profile.FreeVram ? "on" : "off")}, desktop Tobii pause {(_profile.PauseTobiiDesktop ? "on" : "off")}, elevated {FreeVram.IsElevated()}, monitor mode {(_profile.UsesLowerMonitor ? FlightDisplay.Target(_profile).ToString() : "off")}. DCS hint PID {(_dcsPid?.ToString() ?? "none")}, executable {_dcsExecutable ?? "any"}, log {_dcsLog ?? "auto"}.");
+            // Free VRAM's log line on what the closed programs held: the GPU memory counters are read here, as DCS has
+            // only just been started, instead of at the close ~20 s later, while DCS creates its device and loads.
+            if (_profile.FreeVram) _vramAtLaunch = FreeVram.DedicatedVideoMemory();
             if (_profile.UsesLowerMonitor) ApplyDisplay();
             // Before DCS creates its OpenXR session, so the headset's eye tracker is free when Quad Views asks for gaze.
             ResumeLeftoverTobii();
@@ -737,8 +742,8 @@ public sealed class BoostRuntime
         var snapshot = BoostPlanner.CaptureProcesses(testAccess: false, trackedDcsPid: dcsPid);
         var targets = FreeVram.Targets(snapshot, _profile.FreeVramApps, ExcludedPids(snapshot, dcsPid));
         if (targets.Count == 0) { Log("Free VRAM: none of the listed programs is running."); return; }
-        var memory = FreeVram.DedicatedVideoMemory();
-        if (memory is not null) Log($"Free VRAM: {targets.Count} processes hold about {FreeVram.Megabytes(targets.Sum(t => memory.GetValueOrDefault(t.Pid)))} of video memory (approx.).");
+        // Read when the helper started (see Execute), not now: the GPU counters are not queried while DCS loads.
+        if (_vramAtLaunch is { } memory) Log($"Free VRAM: {targets.Count} processes hold about {FreeVram.Megabytes(targets.Sum(t => memory.GetValueOrDefault(t.Pid)))} of video memory (approx., read at the launch).");
         var targetPids = targets.Select(t => t.Pid).ToHashSet();
         var pending = new List<(Process Process, string Label, ClosedProcess Record)>();
         foreach (var fact in targets)
@@ -975,7 +980,7 @@ public sealed class BoostRuntime
     }
 
     /// <summary>Waits on a process handle owned by a <see cref="Process"/>; does not own or close it.</summary>
-    private sealed class ProcessExitWaitHandle : WaitHandle
+    internal sealed class ProcessExitWaitHandle : WaitHandle
     {
         public ProcessExitWaitHandle(SafeProcessHandle process) => SafeWaitHandle = new SafeWaitHandle(process.DangerousGetHandle(), ownsHandle: false);
     }
