@@ -1892,6 +1892,22 @@ void LeverTests() {
   a.sbSkipped = 0, b.sbSkipped = 300000;
   a.sbFallbacks = 5, b.sbFallbacks = 2;  // reset in between (a suite): its value
   b.instDone = 120, b.instOk = 118;
+  // R1 (final audit): TakeLevers sees the texture-bind hook in its slot whatever variant Small RT 2 put there.
+  {
+    void** const savedSlot = texbind::g_slot;
+    void* slot = nullptr;
+    texbind::g_slot = &slot;
+    bool all = true;
+    for (void* v : {reinterpret_cast<void*>(&texbind::Hook), reinterpret_cast<void*>(&texbind::HookOne),
+                    reinterpret_cast<void*>(&texbind::HookTimed)}) {
+      slot = v;
+      all = all && perfmon::TakeLevers().texHook;
+    }
+    slot = reinterpret_cast<void*>(&perfmon::TakeLevers);  // anything else: not ours
+    const bool other = !perfmon::TakeLevers().texHook;
+    texbind::g_slot = savedSlot;
+    Check(all && other, "levers: the texture-bind hook counts as in for Hook, HookOne and HookTimed, out for anything else");
+  }
   const std::string text = perfmon::LeverText(b, a, 60);
   const bool ok = text == "levers (last 60 s): texdedupe hook in, requests passed 250/s; cbskip hook out; timer cache "
                           "680 refreshes/s; shadow batching 7200 passes, 900000 casters, 40000 instanced draws, 300000 "

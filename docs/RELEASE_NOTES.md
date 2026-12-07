@@ -25,7 +25,7 @@
 - **Skip hidden water** no longer leaves the water undrawn at the edge of the view for a few frames when you turn towards the sea; it skips the water a little less often.
 - **Sharp HUD**, with eye tracking, keeps the symbols' window where you look in the focus views.
 - A profile or preset saved by 0.7.5 with one of the new options changed may not open in 0.7.4 (Go back handles your own files).
-- **DLSS auto exposure off:** DLSS now receives DCS's own exposure, so night scenes are no longer handed to it about 30 times too dark (fewer trails at night with auto exposure off). With auto exposure on, the default, nothing changes.
+- **DLSS auto exposure off:** DLSS now receives DCS's own exposure, so night scenes are no longer handed to it about 30 times too dark; this should reduce night trails with auto exposure off (not yet confirmed in flight). With auto exposure on, the default, nothing changes.
 - **Mission start:** the focus views' DLSS is prepared while the mission loads instead of in the first 3D frame, so the first frame after loading is shorter; DLSS 5 in the focus views starts about 2 s after the first frame.
 - **External view (F2):** DCS's camera moving in small steps no longer counts as a scene cut, so periphery stability and far depth keep their history while you orbit or zoom.
 - **Engine tuning:** when the graphics card cannot reach the frame-generation cadence anyway, the automatic tuning holds its first stage instead of switching back and forth.

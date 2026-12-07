@@ -1195,9 +1195,11 @@ void Tick() {
   const double t = Now();
   if (t - g_lastSecT < 1.0) return;
   // GPU and adapter: DCS's device once a feature saw it; the first adapter after 30 s of frames without it.
+  // The first frame's time is taken whether or not the adapter is already known (confirm audit N1: with DCS's adapter
+  // known before the first frame it was never set, and the lines that wait on it, levers and env: views, never came).
+  if (perfgov::g_frames.load() > 0 && g_firstFrameT < 0) g_firstFrameT = t;
   if (!g_gpuLogged) {
     const bool frames = perfgov::g_frames.load() > 0;
-    if (frames && g_firstFrameT < 0) g_firstFrameT = t;
     if (OpenDcsAdapter() || (frames && t - g_firstFrameT > 30 && OpenFirstAdapter())) {
       g_gpuLogged = true;
       SampleSecond(t);  // opens D3DKMT, so the line names the GPU source
