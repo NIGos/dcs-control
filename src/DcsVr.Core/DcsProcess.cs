@@ -545,7 +545,8 @@ public static class DcsProcess
             lock (CommandLines) if (CommandLines.TryGetValue(key, out var known)) return known;
             var line = FreeVram.CommandLine(process.Id);
             // Unread (null) is asked again next time.
-            if (line is not null) lock (CommandLines) { if (CommandLines.Count >= 16) CommandLines.Clear(); CommandLines[key] = line; }
+            // An empty read (a process still starting) is asked again too, so the server check (#62) can correct itself.
+            if (!string.IsNullOrEmpty(line)) lock (CommandLines) { if (CommandLines.Count >= 16) CommandLines.Clear(); CommandLines[key] = line; }
             return line;
         }
         private static readonly Dictionary<(int Pid, long Started), string> CommandLines = [];
