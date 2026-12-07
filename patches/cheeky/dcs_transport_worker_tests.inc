@@ -1,0 +1,328 @@
+// DCS Control (A1): DcsTransportWorker=1 (dcs_transport_worker.inc) on the deferred DCS focus view, with the pilot's
+// transport (DLSS 5 before upscaling, in place, NrFoveated, no PeripheralDlaa). The fixture SR copies its input into
+// its output (CheekyFakeCopySrColor) and the fixture DLSS-NR its input (CheekyFakeCopyNrColor), so DCS's output is a
+// function of this frame's render; each frame has its own colour from a palette. DCS's whole output texture is read
+// back after every frame (the read waits for the D3D11 Wait on the private queue's fence).
+// Scenarios:
+//   0 exactness and lifecycle: references with the key off; with the key on every frame is byte-identical, with DLSS 5
+//     toggled live, the key toggled live, the feature released and created again (mission switch); then a stress run of
+//     600 frames toggling all of them; logs: engaged, the per-second count, no failure;
+//   1 a DLSS SR evaluation failing on the worker: the frame completes (no wait forever), the worker stops for the
+//     session (logged once), the next frames run on the render thread and are byte-identical again;
+//   2 a DLSS 5 evaluation failing on the worker: the same, DLSS 5 goes on (on the render thread);
+//   3 timing (not a ctest): the render thread's time in DCS's evaluate call, key off and on in alternating blocks;
+//     DCSC_TEST_HARDWARE=1 runs it on the GPU instead of WARP.
+int dcs_worker_scenario{-1};
+
+std::vector<std::uint8_t> dcs_worker_read_all(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11Texture2D* texture) {
+    D3D11_TEXTURE2D_DESC desc{};
+    texture->GetDesc(&desc);
+    desc.Usage = D3D11_USAGE_STAGING; desc.BindFlags = 0U; desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ; desc.MiscFlags = 0U;
+    ComPtr<ID3D11Texture2D> staging;
+    require(SUCCEEDED(device->CreateTexture2D(&desc, nullptr, &staging)), "Output readback texture");
+    context->CopyResource(staging.Get(), texture);
+    // Poll until the copy (after the D3D11 Wait on the private fence) has run, then map. WARP's D3D11 Map blocks with a
+    // lock its D3D12 device also takes (ID3D12CommandAllocator::Reset), so a blocking Map while the worker records
+    // deadlocks on WARP. DCSC_TEST_BLOCKING_MAP=1 maps at once (for the GPU run). Ten seconds without the frame = hang.
+    if (!GetEnvironmentVariableW(L"DCSC_TEST_BLOCKING_MAP", nullptr, 0)) {
+        ComPtr<ID3D11Query> done;
+        const D3D11_QUERY_DESC query{D3D11_QUERY_EVENT, 0};
+        require(SUCCEEDED(device->CreateQuery(&query, &done)), "Frame completion query");
+        context->End(done.Get());
+        context->Flush();
+        BOOL finished{};
+        const auto started = GetTickCount64();
+        while (context->GetData(done.Get(), &finished, sizeof(finished), D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_OK) {
+            require(GetTickCount64() - started < 10000U, "The frame completes on the GPU (no wait forever on the private fence)");
+            Sleep(0);
+        }
+    }
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    require(SUCCEEDED(context->Map(staging.Get(), 0U, D3D11_MAP_READ, 0U, &mapped)), "Map output readback");
+    const std::size_t row = desc.Width * 8U; // R16G16B16A16_FLOAT
+    std::vector<std::uint8_t> bytes(row * desc.Height);
+    for (unsigned y = 0; y < desc.Height; ++y)
+        std::memcpy(bytes.data() + y * row, static_cast<const std::uint8_t*>(mapped.pData) + y * mapped.RowPitch, row);
+    context->Unmap(staging.Get(), 0U);
+    return bytes;
+}
+
+void verify_dcs_transport_worker(CheekyRuntimeCommandFn command, CheekyRuntimeSnapshotFn get,
+    std::uint64_t attachment, ID3D11Device* device, ID3D11DeviceContext* context, HMODULE ngx,
+    const std::filesystem::path& log_path, const std::filesystem::path& bin, int scenario) {
+    using namespace cheeky::foveated_dlss;
+    using Init = NgxResult (*)(unsigned long long, const wchar_t*, ID3D11Device*, const void*, unsigned);
+    using Create = NgxResult (*)(ID3D11DeviceContext*, unsigned, NgxParameters*, NgxHandle**);
+    using Evaluate = NgxResult (*)(ID3D11DeviceContext*, const NgxHandle*, const NgxParameters*, NgxProgressCallback);
+    using Release = NgxResult (*)(NgxHandle*);
+    const auto core = GetModuleHandleW(L"_nvngx.dll");
+    require(core != nullptr, "Fixture NGX core loaded");
+    const auto log_count = [&](const char* text) {
+        std::ifstream log(log_path);
+        unsigned count{};
+        for (std::string line; std::getline(log, line);) count += line.find(text) != std::string::npos ? 1U : 0U;
+        return count;
+    };
+    // The frames counted by the per-second lines.
+    const auto logged_worker_frames = [&] {
+        std::ifstream log(log_path);
+        std::uint64_t total{};
+        const std::string key = "DCS transport worker: ";
+        for (std::string line; std::getline(log, line);) {
+            const auto at = line.find(key);
+            if (at != std::string::npos) total += std::stoull(line.substr(at + key.size()));
+        }
+        return total;
+    };
+    for (unsigned i = 0; i < 400 && log_count("Direct detour installed export=NVSDK_NGX_D3D11_EvaluateFeature_C") < 2U; ++i) Sleep(25);
+    require(log_count("Direct detour installed export=NVSDK_NGX_D3D11_EvaluateFeature_C") >= 2U, "Core DX11 evaluate detours");
+    require(ngx_succeeded(proc<Init>(ngx, "NVSDK_NGX_D3D11_Init")(42, L".", device, nullptr, 1)), "Record DX11 initialization");
+    // The pilot's transport settings, the key off.
+    unsigned sequence = 40U;
+    const auto set = [&](const char* verb, const char* body) {
+        const auto text = "1\n" + std::to_string(++sequence) + "\n" + verb + "\n" + body;
+        require(command(attachment, text.c_str()), body);
+    };
+    set("set", "Enabled=false\nNrEnabled=true\nNrFoveated=true\nPeripheralDlaa=false\nNrProcessingOrder=1\n"
+        "D3D11D3D12Transport=true\nAutoStereoAlignment=false\nDcsTransportWorker=false");
+    const auto counter = [&](HMODULE module, const char* name) { return proc<unsigned(*)()>(module, name)(); };
+    const auto create = proc<Create>(core, "NVSDK_NGX_D3D11_CreateFeature");
+    const auto evaluate = proc<Evaluate>(core, "NVSDK_NGX_D3D11_EvaluateFeature");
+    const auto release = proc<Release>(core, "NVSDK_NGX_D3D11_ReleaseFeature");
+    proc<void(*)(bool)>(ngx, "CheekyFakeCopySrColor")(true);
+
+    MockNgxParameters parameters;
+    parameters.Set("Width", 128U); parameters.Set("Height", 128U);
+    parameters.Set("OutWidth", 256U); parameters.Set("OutHeight", 256U);
+    parameters.Set("DLSS.Feature.Create.Flags", 2); parameters.Set("PerfQualityValue", 2);
+    parameters.Set("MV.Scale.X", 1.F); parameters.Set("MV.Scale.Y", 1.F);
+    const char* names[]{"Color", "Depth", "MotionVectors", "Output"};
+    std::array<ComPtr<ID3D11Texture2D>, 4> textures;
+    for (unsigned i = 0; i < textures.size(); ++i) {
+        D3D11_TEXTURE2D_DESC desc{};
+        desc.Width = desc.Height = i == 3 ? 256U : 128U;
+        desc.MipLevels = desc.ArraySize = desc.SampleDesc.Count = 1;
+        desc.Format = i == 1 ? DXGI_FORMAT_R32_FLOAT : i == 2 ? DXGI_FORMAT_R16G16_FLOAT : DXGI_FORMAT_R16G16B16A16_FLOAT;
+        desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+        require(SUCCEEDED(device->CreateTexture2D(&desc, nullptr, &textures[i])), "Game texture");
+        parameters.Set(names[i], static_cast<ID3D11Resource*>(textures[i].Get()));
+    }
+    const auto output = textures[3].Get();
+
+    // The adapted OpenXR layer's exports: this NGX output proven as the left focus view, every frame.
+    const auto layer = LoadLibraryW((bin / "test-fixtures/dcs-layer/CheekyOpenXRLayer.dll").c_str());
+    require(layer != nullptr, "Load the Quad Views layer fixture");
+    const auto publish = proc<void(*)(const CheekyGazeSnapshotV1*, const DcsQuadLayoutV1*)>(layer, "CheekyFakeDcsLayer");
+    const auto qpc = [] { LARGE_INTEGER now{}; QueryPerformanceCounter(&now); return static_cast<std::uint64_t>(now.QuadPart); };
+    IUnknown* identity{};
+    require(SUCCEEDED(output->QueryInterface(IID_PPV_ARGS(&identity))), "Output identity");
+    const auto output_identity = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(identity));
+    identity->Release();
+    DcsQuadLayoutV1 layout{};
+    layout.structure_size = sizeof(layout); layout.valid = 1U; layout.session_generation = 1U; layout.sequence = 1U;
+    layout.width = {128U, 128U, 256U, 256U}; layout.height = {128U, 128U, 256U, 256U};
+    layout.swapchain = {1U, 2U, 3U, 4U};
+    const auto publish_proven = [&] {
+        CheekyGazeSnapshotV1 sample{};
+        sample.abi_version = CHEEKY_GAZE_ABI_VERSION; sample.structure_size = sizeof(sample);
+        sample.status_flags = dcs_quad_focus_required_flags;
+        sample.view_count = 2U;
+        sample.session_generation = 1U; sample.predicted_display_time = 1;
+        sample.publication_qpc = qpc();
+        for (unsigned eye = 0; eye < 2U; ++eye) {
+            auto& view = sample.views[eye];
+            view.structure_size = sizeof(view); view.view_index = eye; view.flags = CHEEKY_GAZE_VIEW_RESOURCE_VALID;
+            view.image_rect_width = view.image_rect_height = 256U;
+            view.resource_identity = eye == 0U ? output_identity : 0x1234U;
+            view.swapchain_identity = layout.swapchain[2U + eye];
+        }
+        auto published = layout;
+        published.publication_qpc = sample.publication_qpc;
+        publish(&sample, &published);
+    };
+
+    // Eight scene colours (values exact in half precision).
+    constexpr float palette[8][4]{
+        {0.25F, 0.5F, 0.75F, 1.0F}, {0.75F, 0.25F, 0.125F, 1.0F}, {0.0625F, 0.875F, 0.375F, 1.0F}, {1.0F, 1.0F, 0.5F, 1.0F},
+        {0.5F, 0.0F, 1.0F, 1.0F}, {0.125F, 0.125F, 0.125F, 1.0F}, {0.875F, 0.625F, 0.0F, 1.0F}, {0.375F, 0.75F, 0.9375F, 1.0F}};
+    constexpr float sentinel[4]{1.0F, 0.0F, 1.0F, 1.0F};
+    NgxHandle* focus{};
+    const auto frame = [&](unsigned colour) {
+        dcs_clear(device, context, textures[0].Get(), palette[colour]);
+        dcs_clear(device, context, output, sentinel);
+        publish_proven();
+        require(ngx_succeeded(evaluate(context, focus, &parameters, nullptr)), "Focus view frame");
+        context->Flush();
+        return dcs_worker_read_all(device, context, output);
+    };
+    const auto new_feature = [&] {
+        publish_proven();
+        require(ngx_succeeded(create(context, 1, &parameters, &focus)) && focus, "Focus view create");
+    };
+    const auto nr_active = [&] { return contains(snapshot(get), "\"nr\":\"Active\""); };
+    const auto on_transport = [&] { return contains(snapshot(get), "\"execution_path\":\"DX12 Transport\""); };
+    new_feature();
+    for (unsigned i = 0; i < 100 && !(nr_active() && on_transport()); ++i) frame(0U);
+    require(nr_active() && on_transport(), "DLSS 5 active on the focus view, private D3D12 transport");
+    const auto nr_module = GetModuleHandleW(L"nvngx_dlssnr.dll");
+    require(nr_module != nullptr, "DLSS-NR runtime fixture loaded");
+    proc<void(*)(bool)>(nr_module, "CheekyFakeCopyNrColor")(true);
+    const auto core_creates0 = counter(core, "CheekyFakeCreates"), core_evaluates0 = counter(core, "CheekyFakeEvaluates");
+
+    // References, key off: with DLSS 5 (nr) and without (sr). Two passes each: the output is a function of the frame.
+    std::array<std::vector<std::uint8_t>, 8> ref_nr, ref_sr;
+    const auto record = [&](std::array<std::vector<std::uint8_t>, 8>& ref) {
+        for (unsigned pass = 0; pass < 2U; ++pass)
+            for (unsigned c = 0; c < 8U; ++c) {
+                auto bytes = frame(c);
+                if (pass == 0U) ref[c] = std::move(bytes);
+                else require(bytes == ref[c], "Reference frames repeat exactly with the key off");
+            }
+        for (unsigned c = 1; c < 8U; ++c) require(ref[c] != ref[c - 1U], "Each frame's output follows its own render");
+        const auto sentinel_bytes = [&] {
+            dcs_clear(device, context, output, sentinel);
+            return dcs_worker_read_all(device, context, output);
+        }();
+        for (unsigned c = 0; c < 8U; ++c) require(ref[c] != sentinel_bytes, "The transport wrote DCS's output");
+    };
+    record(ref_nr);
+    set("set_session", "NrEnabled=0");
+    record(ref_sr);
+    set("set_session", "NrEnabled=1");
+    for (unsigned i = 0; i < 50 && !nr_active(); ++i) frame(0U);
+    require(nr_active(), "DLSS 5 back on");
+    require(frame(3U) == ref_nr[3], "DLSS 5 back on: the same output");
+    require(log_count("DCS transport worker engaged") == 0U, "The key off never engages the worker");
+
+    bool nr_on = true;
+    const auto check = [&](unsigned c, const char* what) {
+        require(frame(c) == (nr_on ? ref_nr[c] : ref_sr[c]), what);
+    };
+    if (scenario == 0) {
+        // Key on: every frame byte-identical.
+        set("set", "DcsTransportWorker=true");
+        for (unsigned round = 0; round < 3U; ++round)
+            for (unsigned c = 0; c < 8U; ++c) check(c, "Key on, DLSS 5 on: byte-identical output");
+        require(log_count("DCS transport worker engaged") == 1U, "The worker engaged once");
+        // DLSS 5 off and on again live.
+        set("set_session", "NrEnabled=0"); nr_on = false;
+        for (unsigned c = 0; c < 8U; ++c) check(c, "Key on, DLSS 5 off: byte-identical output");
+        set("set_session", "NrEnabled=1"); nr_on = true;
+        for (unsigned i = 0; i < 50 && !nr_active(); ++i) frame(0U);
+        for (unsigned c = 0; c < 8U; ++c) check(c, "Key on, DLSS 5 on again: byte-identical output");
+        // Key off and on again live.
+        set("set", "DcsTransportWorker=false");
+        for (unsigned c = 0; c < 8U; ++c) check(c, "Key off again: byte-identical output");
+        require(log_count("DCS transport worker not used: key off") >= 1U, "Key off is logged");
+        set("set", "DcsTransportWorker=true");
+        for (unsigned c = 0; c < 8U; ++c) check(c, "Key on again: byte-identical output");
+        require(log_count("DCS transport worker engaged") == 2U, "Engaged again");
+        // Mission switch: DCS releases its feature and creates a new one (the release drains the worker first).
+        require(ngx_succeeded(release(focus)), "Release the focus view (mission end)");
+        focus = nullptr;
+        new_feature();
+        for (unsigned i = 0; i < 100 && !(nr_active() && on_transport()); ++i) frame(0U);
+        for (unsigned c = 0; c < 8U; ++c) check(c, "New feature on the worker: byte-identical output");
+        // Release with the frame's work possibly still queued: no frame in between.
+        frame(5U);
+        require(ngx_succeeded(release(focus)), "Release right after a worker frame");
+        focus = nullptr;
+        new_feature();
+        for (unsigned i = 0; i < 100 && !(nr_active() && on_transport()); ++i) frame(0U);
+        // Stress: 600 frames, random colours, toggles of the key, DLSS 5 and the feature.
+        std::uint32_t random = 0x2468ACE1U;
+        const auto next = [&] { random ^= random << 13U; random ^= random >> 17U; random ^= random << 5U; return random; };
+        bool key = true;
+        const auto started = GetTickCount64();
+        for (unsigned i = 0; i < 600U; ++i) {
+            if (i % 37U == 36U) { key = !key; set("set", key ? "DcsTransportWorker=true" : "DcsTransportWorker=false"); }
+            if (i % 53U == 52U) {
+                nr_on = !nr_on;
+                set("set_session", nr_on ? "NrEnabled=1" : "NrEnabled=0");
+                if (nr_on) for (unsigned j = 0; j < 50 && !nr_active(); ++j) frame(0U);
+            }
+            if (i % 200U == 199U) {
+                require(ngx_succeeded(release(focus)), "Stress: release");
+                focus = nullptr;
+                new_feature();
+                for (unsigned j = 0; j < 100 && !on_transport(); ++j) frame(0U);
+                if (nr_on) for (unsigned j = 0; j < 50 && !nr_active(); ++j) frame(0U);
+            }
+            const auto c = next() % 8U;
+            check(c, "Stress: byte-identical output");
+        }
+        const auto stress_ms = GetTickCount64() - started;
+        require(stress_ms > 1100U || logged_worker_frames() > 0U, "Stress long enough for a per-second line");
+        // One more second on the worker so the per-second line is written.
+        if (!key) set("set", "DcsTransportWorker=true");
+        if (!nr_on) { set("set_session", "NrEnabled=1"); nr_on = true; for (unsigned j = 0; j < 50 && !nr_active(); ++j) frame(0U); }
+        const auto tail = GetTickCount64();
+        while (GetTickCount64() - tail < 1200U) check(static_cast<unsigned>(next() % 8U), "Tail: byte-identical output");
+        require(logged_worker_frames() > 0U && log_count("focus evaluations off the render thread") >= 1U,
+            "The per-second line counts frames evaluated off the render thread");
+        require(log_count("DCS transport worker stopped for this session") == 0U, "No failure on the worker");
+        require(counter(core, "CheekyFakeCreates") == core_creates0 && counter(core, "CheekyFakeEvaluates") == core_evaluates0,
+            "DCS's own feature never created or evaluated");
+        std::printf("A1 stress: 600 frames in %llu ms; frames logged off the render thread: %llu\n",
+            static_cast<unsigned long long>(stress_ms), static_cast<unsigned long long>(logged_worker_frames()));
+    } else if (scenario == 1 || scenario == 2) {
+        set("set", "DcsTransportWorker=true");
+        for (unsigned c = 0; c < 8U; ++c) check(c, "Key on before the failure: byte-identical output");
+        require(log_count("DCS transport worker engaged") == 1U, "Engaged");
+        const auto failing = scenario == 1 ? ngx : nr_module;
+        proc<void(*)(unsigned)>(failing, "CheekyFakeFailNextEvaluations")(1U);
+        // The failing frame completes: the read below waits for the D3D11 Wait on the private fence.
+        const auto failed = frame(4U);
+        require(log_count("DCS transport worker stopped for this session") == 1U, "The failure stops the worker, logged once");
+        dcs_clear(device, context, output, sentinel);
+        require(failed != dcs_worker_read_all(device, context, output), "The failing frame still wrote DCS's output");
+        // Later frames on the render thread, as with the key off.
+        for (unsigned round = 0; round < 2U; ++round)
+            for (unsigned c = 0; c < 8U; ++c) check(c, "After the failure: byte-identical output on the render thread");
+        require(log_count("DCS transport worker not used: stopped after a failure on the worker") == 1U,
+            "The next frames are logged back on the render thread");
+        require(nr_active(), "DLSS 5 goes on after one failure");
+        require(log_count("DCS transport worker stopped for this session") == 1U, "Stopped once");
+    } else if (scenario == 3) {
+        const auto timed = [&](bool key_on, unsigned frames, std::vector<double>& out) {
+            set("set", key_on ? "DcsTransportWorker=true" : "DcsTransportWorker=false");
+            for (unsigned i = 0; i < 20U; ++i) frame(i % 8U);
+            LARGE_INTEGER frequency{}; QueryPerformanceFrequency(&frequency);
+            for (unsigned i = 0; i < frames; ++i) {
+                dcs_clear(device, context, textures[0].Get(), palette[i % 8U]);
+                publish_proven();
+                LARGE_INTEGER a{}, b{};
+                QueryPerformanceCounter(&a);
+                require(ngx_succeeded(evaluate(context, focus, &parameters, nullptr)), "Timed frame");
+                QueryPerformanceCounter(&b);
+                out.push_back(double(b.QuadPart - a.QuadPart) * 1e6 / double(frequency.QuadPart));
+                // Wait for the frame on the GPU, as a game frame would before the next one.
+                ComPtr<ID3D11Query> done;
+                const D3D11_QUERY_DESC query{D3D11_QUERY_EVENT, 0};
+                require(SUCCEEDED(device->CreateQuery(&query, &done)), "Frame query");
+                context->End(done.Get());
+                context->Flush();
+                BOOL finished{};
+                while (context->GetData(done.Get(), &finished, sizeof(finished), D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_OK) Sleep(0);
+            }
+        };
+        std::vector<double> off, on;
+        for (unsigned block = 0; block < 4U; ++block) {
+            if (block % 2U == 0U) { timed(false, 150U, off); timed(true, 150U, on); }
+            else { timed(true, 150U, on); timed(false, 150U, off); }
+        }
+        const auto stats = [](std::vector<double> v) {
+            std::sort(v.begin(), v.end());
+            return std::array<double, 3>{v[v.size() / 2U], v[v.size() * 9U / 10U], v[v.size() * 99U / 100U]};
+        };
+        const auto a = stats(off), b = stats(on);
+        std::printf("A1 timing (%s): render thread in DCS's evaluate, us: key off median %.1f p90 %.1f p99 %.1f | "
+            "key on median %.1f p90 %.1f p99 %.1f (%zu frames each)\n",
+            GetEnvironmentVariableW(L"DCSC_TEST_HARDWARE", nullptr, 0) ? "GPU" : "WARP",
+            a[0], a[1], a[2], b[0], b[1], b[2], off.size());
+        require(log_count("DCS transport worker stopped for this session") == 0U, "No failure while timing");
+    }
+    proc<void(*)(bool)>(ngx, "CheekyFakeCopySrColor")(false);
+    proc<void(*)(bool)>(nr_module, "CheekyFakeCopyNrColor")(false);
+    if (focus) require(ngx_succeeded(release(focus)), "Release the focus view");
+}

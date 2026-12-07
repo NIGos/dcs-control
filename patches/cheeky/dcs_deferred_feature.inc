@@ -680,6 +680,8 @@ NgxResult dcs_evaluate_deferred(ID3D11DeviceContext* const context, const NgxHan
 
 NgxResult hook_core_evaluate_d3d11(ID3D11DeviceContext* const context, const NgxHandle* const handle,
     const NgxParameters* const parameters, const NgxProgressCallback callback) {
+    // DCS Control (A1): DCS's own NGX call never runs while the transport worker evaluates.
+    dcs_transport_worker_drain();
     if (!dcs_is_deferred_d3d11(handle)) {
         const auto original = real_core_evaluate_d3d11.load(std::memory_order_acquire);
         return original ? original(context, handle, parameters, callback) : 0xBAD00007U;
@@ -693,6 +695,8 @@ NgxResult hook_core_evaluate_d3d11(ID3D11DeviceContext* const context, const Ngx
 
 NgxResult hook_core_evaluate_d3d11_c(ID3D11DeviceContext* const context, const NgxHandle* const handle,
     const NgxParameters* const parameters, const NgxProgressCallbackC callback) {
+    // DCS Control (A1): DCS's own NGX call never runs while the transport worker evaluates.
+    dcs_transport_worker_drain();
     if (!dcs_is_deferred_d3d11(handle)) {
         const auto original = real_core_evaluate_d3d11_c.load(std::memory_order_acquire);
         return original ? original(context, handle, parameters, callback) : 0xBAD00007U;

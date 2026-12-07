@@ -2702,6 +2702,233 @@ replace('cmake/Standalone.cmake', '''    add_test(NAME CheekyRuntimeStandalone-T
     add_test(NAME CheekyRuntimeStandalone-TransportDcsDeferredPrewarm COMMAND CheekyRuntimeHostTests --transport-dcs-deferred-prewarm)
 ''')
 
+# A1 (Fable audit 2026-12-07): DcsTransportWorker=1 runs the private D3D12 part of a transport frame (DLSS 5 and DLSS
+# SR NGX evaluation, command list, ExecuteCommandLists) on one Cheeky worker thread instead of DCS's render thread.
+# The render thread keeps the D3D11 fence Signal, the copy of DCS's DLSS parameters, the D3D11 Wait and the
+# composite; the GPU order is set by the same fence values. Off by default; a live key (read per evaluation). Only
+# frames whose composite does not depend on the evaluation's outcome go to the worker (dcs_transport_worker.hpp,
+# dcs_worker_route). Every hooked DCS NGX entry point and every transport lock first drains the worker, so NGX and the
+# transport state are never used from two threads at once. Log: "DCS transport worker engaged ..." and a line about
+# once a second with the frames evaluated off the render thread. Tests: --transport-dcs-worker* fixtures
+# (dcs_transport_worker_tests.inc) and dcs_transport_worker_unit_tests (--dcs-status).
+shutil.copyfile(root / 'patches/cheeky/dcs_transport_worker.hpp', source / 'src/dcs_transport_worker.hpp')
+shutil.copyfile(root / 'patches/cheeky/dcs_transport_worker.inc', source / 'src/dcs_transport_worker.inc')
+shutil.copyfile(root / 'patches/cheeky/dcs_transport_worker_branch.inc', source / 'src/dcs_transport_worker_branch.inc')
+replace(transport, '#include "dcs_vram_probe.hpp"\n', '#include "dcs_vram_probe.hpp"\n#include "dcs_transport_worker.hpp"\n')
+replace(transport, '#include <deque>\n#include <mutex>\n', '#include <deque>\n#include <memory>\n#include <mutex>\n')
+replace(transport, '#include "dcs_transport_prewarm.inc"\n', '#include "dcs_transport_prewarm.inc"\n#include "dcs_transport_worker.inc"\n')
+replace(transport, '''    D3D12NgxInterceptionScope private_dx12_scope;
+    // DCS Control: once DLSS 5 has stopped''', '''    dcs_transport_worker_drain(); // DCS Control (A1): the previous frame's private work has been submitted
+    D3D12NgxInterceptionScope private_dx12_scope;
+    // DCS Control: once DLSS 5 has stopped''')
+replace(transport, '''    if (native_sr) {
+        contract.reset = dlss_nr_input_history_reset(''', '''    // DCS Control (A1): this frame's private D3D12 work on the transport worker (dcs_transport_worker.inc).
+    const auto dcs_route = cheeky::dcsvr::dcs_worker_route({settings.dcs_transport_worker,
+        dcs_worker_latched.load(std::memory_order_acquire), settings.peripheral_dlaa_enabled, settings.nr_enabled,
+        settings.dcs_nr_suppressed, nr_before, nr_in_place});
+    const bool dcs_worker_frame = !native_sr && dcs_route == DcsWorkerRoute::worker;
+    if (!native_sr && (settings.dcs_transport_worker ||
+            dcs_worker_last_route.load(std::memory_order_relaxed) == static_cast<std::uint32_t>(DcsWorkerRoute::worker)))
+        dcs_worker_note_route(dcs_route);
+    if (native_sr) {
+        contract.reset = dlss_nr_input_history_reset(''')
+replace(transport, '''    } else {
+    const auto ready_value = device->next_fence_value++;''', '''    } else if (dcs_worker_frame) {
+#include "dcs_transport_worker_branch.inc"
+    } else {
+    const auto ready_value = device->next_fence_value++;''')
+replace(transport, '''bool release_d3d11_transport_view(const NgxHandle* const game_handle, const std::uint32_t wait_ms) noexcept {
+    D3D12NgxInterceptionScope private_dx12_scope;''', '''bool release_d3d11_transport_view(const NgxHandle* const game_handle, const std::uint32_t wait_ms) noexcept {
+    dcs_transport_worker_drain(); // DCS Control (A1)
+    D3D12NgxInterceptionScope private_dx12_scope;''')
+replace(transport, '''void dcs_flush_transport_depth_views() noexcept {
+    std::lock_guard lock(transport_mutex);''', '''void dcs_flush_transport_depth_views() noexcept {
+    dcs_transport_worker_drain(); // DCS Control (A1)
+    std::lock_guard lock(transport_mutex);''')
+replace(transport, '''void release_d3d11_d3d12_transport() noexcept {
+    D3D12NgxInterceptionScope private_dx12_scope;''', '''void release_d3d11_d3d12_transport() noexcept {
+    dcs_transport_worker_drain(); // DCS Control (A1)
+    D3D12NgxInterceptionScope private_dx12_scope;''')
+replace(transport, ''') noexcept {
+    std::lock_guard lock(transport_mutex);
+    init_contract.application_id = application_id;''', ''') noexcept {
+    dcs_transport_worker_drain(); // DCS Control (A1)
+    std::lock_guard lock(transport_mutex);
+    init_contract.application_id = application_id;''')
+replace('src/d3d11_d3d12_transport.hpp', '''bool dcs_prewarm_d3d11_transport(ID3D11DeviceContext* context, const D3D11TransportNgx& ngx, bool with_nr) noexcept;
+''', '''bool dcs_prewarm_d3d11_transport(ID3D11DeviceContext* context, const D3D11TransportNgx& ngx, bool with_nr) noexcept;
+// DCS Control (A1): returns once the transport worker's queued frames have been submitted (no-op when idle, and on the
+// worker itself). Called before every NGX entry point Cheeky hooks and every use of the transport state.
+void dcs_transport_worker_drain() noexcept;
+''')
+# DCS's NGX entry points (hooks.cpp; the core's evaluate hooks drain in dcs_deferred_feature.inc).
+replace(hooks, '''        return runtime_init_d3d11(d3d11_runtimes[Slot], app, path, device, info, sdk);''',
+    '''        dcs_transport_worker_drain(); // DCS Control (A1)
+        return runtime_init_d3d11(d3d11_runtimes[Slot], app, path, device, info, sdk);''')
+replace(hooks, '''        return runtime_create_d3d11(d3d11_runtimes[Slot], context, feature, parameters, handle);''',
+    '''        dcs_transport_worker_drain(); // DCS Control (A1)
+        return runtime_create_d3d11(d3d11_runtimes[Slot], context, feature, parameters, handle);''')
+replace(hooks, '''        const NgxParameters* parameters, NgxProgressCallback callback) {
+        const auto& runtime = d3d11_runtimes[Slot];
+        if (Slot != 0 || !calibration_evaluation_depth)''', '''        const NgxParameters* parameters, NgxProgressCallback callback) {
+        dcs_transport_worker_drain(); // DCS Control (A1)
+        const auto& runtime = d3d11_runtimes[Slot];
+        if (Slot != 0 || !calibration_evaluation_depth)''')
+replace(hooks, '''        const NgxParameters* parameters, NgxProgressCallbackC callback) {
+        const auto& runtime = d3d11_runtimes[Slot];
+        if (Slot != 0 || !calibration_evaluation_depth)''', '''        const NgxParameters* parameters, NgxProgressCallbackC callback) {
+        dcs_transport_worker_drain(); // DCS Control (A1)
+        const auto& runtime = d3d11_runtimes[Slot];
+        if (Slot != 0 || !calibration_evaluation_depth)''')
+replace(hooks, '''        return runtime_release_d3d11(d3d11_runtimes[Slot], handle);''',
+    '''        dcs_transport_worker_drain(); // DCS Control (A1)
+        return runtime_release_d3d11(d3d11_runtimes[Slot], handle);''')
+replace(hooks, '''    const std::uint32_t sdk_version
+) {
+    const auto original = real_core_init_d3d11.load(std::memory_order_acquire);''', '''    const std::uint32_t sdk_version
+) {
+    dcs_transport_worker_drain(); // DCS Control (A1)
+    const auto original = real_core_init_d3d11.load(std::memory_order_acquire);''')
+replace(hooks, '''    NgxHandle** const handle
+) {
+    const auto original = real_core_create_d3d11.load(std::memory_order_acquire);''', '''    NgxHandle** const handle
+) {
+    dcs_transport_worker_drain(); // DCS Control (A1)
+    const auto original = real_core_create_d3d11.load(std::memory_order_acquire);''')
+replace(hooks, '''NgxResult hook_core_release_d3d11(NgxHandle* const handle) {
+''', '''NgxResult hook_core_release_d3d11(NgxHandle* const handle) {
+    dcs_transport_worker_drain(); // DCS Control (A1)
+''')
+# Settings: DcsTransportWorker 0/1, read per evaluation (a live key).
+replace('src/settings.hpp', '''    // DCS VR Control (transient, never persisted): the D3D11 transport runs SR only and skips the NR pass.
+''', '''    // DCS Control (A1): the transport's private D3D12 work on a worker thread instead of the game's render thread.
+    bool dcs_transport_worker{};
+    // DCS VR Control (transient, never persisted): the D3D11 transport runs SR only and skips the NR pass.
+''')
+replace('src/settings.cpp', '''std::atomic<std::uint32_t> nr_brightness_match{};  // DCS Control
+''', '''std::atomic<std::uint32_t> nr_brightness_match{};  // DCS Control
+std::atomic<bool> dcs_transport_worker{};  // DCS Control (A1)
+''')
+replace('src/settings.cpp', '''    settings.nr_brightness_match = nr_brightness_match.load(std::memory_order_acquire);
+''', '''    settings.nr_brightness_match = nr_brightness_match.load(std::memory_order_acquire);
+    settings.dcs_transport_worker = dcs_transport_worker.load(std::memory_order_acquire);
+''')
+replace('src/settings.cpp', '''    nr_brightness_match.store((std::min)(settings.nr_brightness_match, 2U), std::memory_order_release);
+''', '''    nr_brightness_match.store((std::min)(settings.nr_brightness_match, 2U), std::memory_order_release);
+    dcs_transport_worker.store(settings.dcs_transport_worker, std::memory_order_release);
+''')
+replace('uevr/settings_fields.inc', '''CHEEKY_SETTING("NrBrightnessMatch", nr_brightness_match)
+''', '''CHEEKY_SETTING("NrBrightnessMatch", nr_brightness_match)
+CHEEKY_SETTING("DcsTransportWorker", dcs_transport_worker)
+''')
+replace('src/addon.cpp', '''    static_cast<void>(reshade::get_config_value(
+        nullptr, config_section, "NrBrightnessMatch",
+        settings.nr_brightness_match
+    ));
+''', '''    static_cast<void>(reshade::get_config_value(
+        nullptr, config_section, "NrBrightnessMatch",
+        settings.nr_brightness_match
+    ));
+    static_cast<void>(reshade::get_config_value(
+        nullptr, config_section, "DcsTransportWorker",
+        settings.dcs_transport_worker
+    ));
+''')
+replace('src/addon.cpp', '''    reshade::set_config_value(
+        nullptr, config_section, "NrBrightnessMatch",
+        settings.nr_brightness_match
+    );
+''', '''    reshade::set_config_value(
+        nullptr, config_section, "NrBrightnessMatch",
+        settings.nr_brightness_match
+    );
+    reshade::set_config_value(
+        nullptr, config_section, "DcsTransportWorker",
+        settings.dcs_transport_worker
+    );
+''')
+replace('src/support_report.cpp', '''    out << "nr_brightness_match=" << s.nr_brightness_match << '\\n';
+''', '''    out << "nr_brightness_match=" << s.nr_brightness_match << '\\n';
+    out << "dcs_transport_worker=" << s.dcs_transport_worker << '\\n';
+''')
+
+# A1 tests. Fixture SR that copies its input into its output (tiled), so DCS's output follows each frame's render.
+replace('tests/fake_ngx.cpp', 'bool copy_nr_color{};\n', 'bool copy_nr_color{};\nbool copy_sr_color{}; // DCS Control (A1)\n')
+replace('tests/fake_ngx.cpp', 'EXPORT void CheekyFakeCopyNrColor(bool enabled) { copy_nr_color = enabled; }\n',
+    'EXPORT void CheekyFakeCopyNrColor(bool enabled) { copy_nr_color = enabled; }\n'
+    'EXPORT void CheekyFakeCopySrColor(bool enabled) { copy_sr_color = enabled; }\n')
+replace('tests/fake_ngx.cpp', '''    if (ngx_succeeded(result) && copy_nr_color) {
+        ID3D12Resource* color{}; ID3D12Resource* output{};
+        params->Get("DLSSNR.Color", &color);''', '''    if (ngx_succeeded(result) && copy_sr_color) { // DCS Control (A1): SR output = its input, tiled
+        ID3D12Resource* color{}; ID3D12Resource* output{};
+        params->Get("Color", &color); params->Get("Output", &output);
+        if (color && output) {
+            const auto in = color->GetDesc(); const auto out = output->GetDesc();
+            D3D12_RESOURCE_BARRIER barriers[2]{};
+            barriers[0].Type = barriers[1].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+            barriers[0].Transition = {color, 0, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_SOURCE};
+            barriers[1].Transition = {output, 0, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_DEST};
+            list->ResourceBarrier(2, barriers);
+            D3D12_TEXTURE_COPY_LOCATION destination{}, source{};
+            destination.pResource = output; destination.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+            source.pResource = color; source.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+            for (UINT y = 0; y < out.Height; y += in.Height)
+                for (UINT x = 0; x < static_cast<UINT>(out.Width); x += static_cast<UINT>(in.Width)) {
+                    const D3D12_BOX box{0U, 0U, 0U, static_cast<UINT>((std::min)(in.Width, out.Width - x)),
+                        (std::min)(in.Height, out.Height - y), 1U};
+                    list->CopyTextureRegion(&destination, x, y, 0U, &source, &box);
+                }
+            for (auto& barrier : barriers) std::swap(barrier.Transition.StateBefore, barrier.Transition.StateAfter);
+            list->ResourceBarrier(2, barriers);
+        }
+    }
+    if (ngx_succeeded(result) && copy_nr_color) {
+        ID3D12Resource* color{}; ID3D12Resource* output{};
+        params->Get("DLSSNR.Color", &color);''')
+replace('tests/fake_ngx.cpp', '#include <atomic>\n', '#include <atomic>\n#include <algorithm>\n')
+shutil.copyfile(root / 'patches/cheeky/dcs_transport_worker_tests.inc', source / 'tests/dcs_transport_worker_tests.inc')
+shutil.copyfile(root / 'patches/cheeky/dcs_transport_worker_unit_tests.inc', source / 'tests/dcs_transport_worker_unit_tests.inc')
+replace('tests/runtime_host_tests.cpp', '#include "dcs_transport_exposure_tests.inc"\n',
+    '#include "dcs_transport_exposure_tests.inc"\n#include "dcs_transport_worker_tests.inc"\n')
+replace('tests/runtime_host_tests.cpp', '#include <array>\n', '#include <algorithm>\n#include <array>\n')
+replace('tests/runtime_host_tests.cpp', '''            else if (arg == "--transport-dcs-exposure") { transport = dx11 = dcs_exposure_mode = true; }
+''', '''            else if (arg == "--transport-dcs-exposure") { transport = dx11 = dcs_exposure_mode = true; }
+            else if (arg.starts_with("--transport-dcs-worker")) { // DCS Control (A1): dcs_transport_worker_tests.inc
+                transport = dx11 = dcs_deferred_mode = true; dcs_deferred_scenario = 6;
+                const auto mode = arg.substr(22);
+                dcs_worker_scenario = mode.empty() ? 0 : mode == "-sr-fail" ? 1 : mode == "-nr-fail" ? 2 : mode == "-timing" ? 3 : -1;
+                require(dcs_worker_scenario >= 0, "Known transport worker fixture");
+            }
+''')
+replace('tests/runtime_host_tests.cpp', '''        if (dcs_exposure_mode) { // DCS Control: the game's exposure on the transport (dcs_transport_exposure.inc)
+''', '''        if (dcs_worker_scenario >= 0) { // DCS Control (A1): dcs_transport_worker_tests.inc
+            verify_dcs_transport_worker(command, get, attachment, device11.Get(), context11.Get(), fake_ngx,
+                directory / "CheekyFoveatedDLSS-Standalone.log", bin, dcs_worker_scenario);
+            detach(attachment);
+            puts(dcs_worker_scenario == 0 ? "PASS: DCS transport worker: byte-identical output with DLSS 5 and the key toggled live, feature recreated, 600-frame stress"
+                : dcs_worker_scenario == 1 ? "PASS: DCS transport worker: a failing SR evaluation completes the frame, stops the worker, render thread identical again"
+                : dcs_worker_scenario == 2 ? "PASS: DCS transport worker: a failing DLSS 5 evaluation completes the frame, stops the worker, DLSS 5 goes on"
+                : "PASS: DCS transport worker timing");
+            return 0;
+        }
+        if (dcs_exposure_mode) { // DCS Control: the game's exposure on the transport (dcs_transport_exposure.inc)
+''')
+# DCSC_TEST_HARDWARE=1: the DX11 fixtures on the real GPU instead of WARP (timing only; never set by ctest).
+replace('tests/runtime_host_tests.cpp', '''            require(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0,
+                D3D11_SDK_VERSION, &device11, nullptr, &context11)), "Create WARP D3D11 device");''', '''            require(SUCCEEDED(D3D11CreateDevice(nullptr,
+                GetEnvironmentVariableW(L"DCSC_TEST_HARDWARE", nullptr, 0) ? D3D_DRIVER_TYPE_HARDWARE : D3D_DRIVER_TYPE_WARP,
+                nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device11, nullptr, &context11)), "Create WARP D3D11 device");''')
+replace('cmake/Standalone.cmake', '''    add_test(NAME CheekyRuntimeStandalone-TransportDcsDeferredPrewarm COMMAND CheekyRuntimeHostTests --transport-dcs-deferred-prewarm)
+''', '''    add_test(NAME CheekyRuntimeStandalone-TransportDcsDeferredPrewarm COMMAND CheekyRuntimeHostTests --transport-dcs-deferred-prewarm)
+    add_test(NAME CheekyRuntimeStandalone-TransportDcsWorker COMMAND CheekyRuntimeHostTests --transport-dcs-worker)
+    add_test(NAME CheekyRuntimeStandalone-TransportDcsWorkerSrFail COMMAND CheekyRuntimeHostTests --transport-dcs-worker-sr-fail)
+    add_test(NAME CheekyRuntimeStandalone-TransportDcsWorkerNrFail COMMAND CheekyRuntimeHostTests --transport-dcs-worker-nr-fail)
+''')
+replace('tests/openxr_calibration_tests.cpp', '#include "dcs_efficiency_tests.inc"\n',
+    '#include "dcs_efficiency_tests.inc"\n#include "../src/dcs_transport_worker.hpp"\n#include "dcs_transport_worker_unit_tests.inc"\n')
+replace('tests/openxr_calibration_tests.cpp', '''    try { dcs_status_block_test(); dcs_hook_scan_policy_test(); return 0; }''',
+    '''    try { dcs_status_block_test(); dcs_hook_scan_policy_test(); dcs_transport_worker_unit_test(); return 0; }''')
+
 # The D3D shaders are embedded as bytecode (src/d3d_shaders.hpp, generated by Cheeky's scripts/build-d3d-shaders.py
 # with the Windows SDK fxc); the build never compiles HLSL. Regenerate it whenever the patched shader sources no
 # longer match it, so the shader patches above reach the GPU. (Until 2026-10-18 nothing did this: the 2026-10-07
