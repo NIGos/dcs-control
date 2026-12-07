@@ -116,6 +116,10 @@ internal static class WebVerification
         await Shot("visual-realism", "visual", "");
         await Shot("engine-optimizations", "engine");
         await Shot("cpu-boost-plan", "boost");
+        // The Audio page with 3D headphone audio on (default ears, Cockpit space Subtle) before launch; then off again.
+        await Step("(()=>{" + EditField + "edit('binauralAudio',true);})()");
+        await Shot("audio-on", "audio", "document.getElementById('scrollArea').scrollTop=0;");
+        await Step("(()=>{" + EditField + "edit('binauralAudio',false);})()");
         await Step("window.dcsUi.run('checkReadiness')");
         await Shot("checks", "diagnostics");
         await Shot("framegen-hotkey-capture", "osd", "(()=>{const key=document.getElementById('input-diagnosticOverlayKey');key.click();window.dispatchEvent(new KeyboardEvent('keydown',{keyCode:17,ctrlKey:true,shiftKey:true,bubbles:true,cancelable:true}));document.getElementById('setting-diagnosticOverlayKey').scrollIntoView({block:'center'});})()");
@@ -129,6 +133,9 @@ internal static class WebVerification
         await Step("window.dcsUi.run('launch')");
         await Step("window.dcsUi.run('refresh',window.dcsUi.draft())");
         await Shot("overview-last-flight", "overview");
+        // The Last flight card at the top of the Overview's scroll area (the Sound row pushes it below the fold).
+        await Shot("overview-last-flight-card", "overview", ScrollTo("flightCard", "start"));
+        await core.ExecuteScriptAsync("document.getElementById('scrollArea').scrollTop=0;");
         await Shot("recovery-original-files", "recovery", "(f=>{if(f)f.open=true;})(document.getElementById('originalFiles'));");
         await Step("window.dcsUi.run('restore')");
         if (service.Originals.Status() is not { Count: 0, Current: null }) throw new IOException("The documentation fixture was not restored.");
@@ -159,7 +166,7 @@ internal static class WebVerification
             var path = Path.Combine(folder, name + ".png"); await File.WriteAllBytesAsync(path, Convert.FromBase64String(JsonDocument.Parse(shot).RootElement.GetProperty("data").GetString()!));
             log($"Video view: {path} ({view[0]} × {view[1]} CSS px)");
         }
-        const string Edit = "const edit=(path,value)=>{const f=window.dcsUi.fields.find(x=>x.path===path);if(f.type==='toggle')f.input.checked=value;else f.input.value=value;f.input.dispatchEvent(new Event(f.type==='toggle'||f.type==='select'?'change':'input',{bubbles:true}));};";
+        const string Edit = EditField;
         // An RTX 50 card, so the DLSS page shows NVIDIA's original runtime as usable (not "will not apply").
         GpuInfo.Adapters = () => [new(DemoGpu, "NVIDIA", "32.0.15.0")];
         controller.Bounds = new System.Drawing.Rectangle(0, 0, 1600, 900);
@@ -239,6 +246,8 @@ internal static class WebVerification
     private static string OpenFoldOf(string path) => "(()=>{const f=window.dcsUi.fields.find(x=>x.path==='"+path+"');for(let b=f.element.closest('details');b;b=b.parentElement.closest('details'))b.open=true;})();";
     /// <summary>JavaScript: scroll an element into view by id.</summary>
     private static string ScrollTo(string id, string block = "center") => "(s=>{if(s)s.scrollIntoView({block:'"+block+"'});})(document.getElementById('"+id+"'));";
+    /// <summary>JavaScript: <c>edit(path, value)</c> sets a setting's input as a click or typing would.</summary>
+    private const string EditField = "const edit=(path,value)=>{const f=window.dcsUi.fields.find(x=>x.path===path);if(f.type==='toggle')f.input.checked=value;else f.input.value=value;f.input.dispatchEvent(new Event(f.type==='toggle'||f.type==='select'?'change':'input',{bubbles:true}));};";
     /// <summary>JavaScript: close every fold of a page.</summary>
     private static string CloseFolds(string page) => "document.querySelectorAll('#page-"+page+" details').forEach(d=>d.open=false);";
 
