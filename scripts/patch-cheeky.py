@@ -2475,6 +2475,145 @@ replace('cmake/Standalone.cmake', '''    add_test(NAME CheekyRuntimeStandalone-T
     add_test(NAME CheekyRuntimeStandalone-TransportDcsExposure COMMAND CheekyRuntimeHostTests --transport-dcs-exposure)
 ''')
 
+# P1 (final audit P_EFFICIENCY, 2026-12-07): the interception worker rescanned every loaded module every 250 ms for the
+# whole session (~2.8 % of a core in DCS, the loader lock thousands of times a second). The hooks depend only on the
+# loaded modules and Cheeky already counts DLL loads/unloads (LdrRegisterDllNotification): scan on every tick for 20 s
+# after start and for 5 s after any load or unload, otherwise every 10 s; every tick as before when the notification
+# is not registered (dcs_hook_scan_policy.hpp). The OpenVR/LibOVR polls and the loader event drain keep their cadence.
+# Tests: dcs_hook_scan_policy_test (--dcs-status); the late-load runtime host fixtures (OTA, deferred) end to end.
+shutil.copyfile(root / 'patches/cheeky/dcs_hook_scan_policy.hpp', source / 'src/dcs_hook_scan_policy.hpp')
+replace(hooks, '#include "dcs_log_roll.hpp"\n', '#include "dcs_log_roll.hpp"\n#include "dcs_hook_scan_policy.hpp"\n')
+replace(hooks, '''    std::uint32_t worker_tick{};
+''', '''    std::uint32_t worker_tick{};
+    cheeky::dcsvr::DcsHookScanPolicy dcs_scan_policy{}; // DCS Control (P1): module rescans only when needed.
+''')
+replace(hooks, '''        if (worker_tick < 20U) trace_event("HOOKDBG worker tick=%u begin tid=%lu", worker_tick, static_cast<unsigned long>(GetCurrentThreadId()));
+''', '''        if (worker_tick < 20U) trace_event("HOOKDBG worker tick=%u begin tid=%lu", worker_tick, static_cast<unsigned long>(GetCurrentThreadId()));
+        if (!dcs_scan_policy.due(hook_debug_loader_cookie.load(std::memory_order_acquire) != nullptr,
+                hook_debug_loader_event_sequence.load(std::memory_order_acquire), GetTickCount64())) {
+            if (dcs_scan_policy.skipped == 1U || dcs_scan_policy.skipped % 14400U == 0U)
+                trace_event("Module rescan idle: no DLL loaded or unloaded (scans=%llu skipped=%llu; safety rescan every %llu s)",
+                    static_cast<unsigned long long>(dcs_scan_policy.scans),
+                    static_cast<unsigned long long>(dcs_scan_policy.skipped),
+                    static_cast<unsigned long long>(cheeky::dcsvr::dcs_hook_scan_safety_ms / 1000U));
+            ++worker_tick;
+            continue;
+        }
+''')
+replace('tests/openxr_calibration_tests.cpp', '#include "../src/dcs_status_block.hpp"\n',
+    '#include "../src/dcs_status_block.hpp"\n#include "../src/dcs_hook_scan_policy.hpp"\n')
+replace('tests/openxr_calibration_tests.cpp', '''    try { dcs_status_block_test(); return 0; }''',
+    '''    try { dcs_status_block_test(); dcs_hook_scan_policy_test(); return 0; }''')
+shutil.copyfile(root / 'patches/cheeky/dcs_efficiency_tests.inc', source / 'tests/dcs_efficiency_tests.inc')
+replace('tests/openxr_calibration_tests.cpp', '#include "dcs_status_tests.inc"\n', '#include "dcs_status_tests.inc"\n#include "dcs_efficiency_tests.inc"\n')
+
+# P4 (final audit P_EFFICIENCY, 2026-12-07): DLSS-NR's lifetime tracking created (and destroyed) an ID3D12Fence for
+# every recording on every queue, i.e. one per DLSS 5 submission (2 focus views per frame). One fence per queue now
+# (process table keyed by queue and device; nothing is called on the queue but GetDevice and Signal, as before), with
+# an increasing value: each point signals the next value and is complete when the fence reaches it, as before. A value
+# is taken only when its Signal succeeds, so a retried signal never goes backwards. An entry no point uses for 5 s is
+# dropped with its fence. If no shared fence can be made, a fence per point (upstream). nr_lifetime_tests.cpp counts
+# the fence objects.
+lifetime = 'src/dlss_nr_lifetime.cpp'
+replace(lifetime, '''namespace cheeky::foveated_dlss {
+using Microsoft::WRL::ComPtr;
+struct NrRecording {
+    struct Point {
+        ComPtr<ID3D12CommandQueue> queue;
+        ComPtr<ID3D12Fence> fence;''', '''namespace cheeky::foveated_dlss {
+using Microsoft::WRL::ComPtr;
+// DCS Control (P4): one fence per queue; last = the last value signaled on it.
+struct NrQueueFence {
+    ID3D12CommandQueue* queue{}; // Identity only, never dereferenced: points hold the queue.
+    ID3D12Device* device{};      // Identity only: a queue at a reused address on another device gets a new fence.
+    ComPtr<ID3D12Fence> fence;
+    std::uint64_t last{};
+    ULONGLONG used{};
+};
+static std::atomic<std::uint64_t> nr_fence_objects{};
+struct NrRecording {
+    struct Point {
+        ComPtr<ID3D12CommandQueue> queue;
+        std::shared_ptr<NrQueueFence> shared; // DCS Control (P4): null when no shared fence could be made.
+        ComPtr<ID3D12Fence> fence;''')
+replace(lifetime, '''void signal_point(NrRecording& recording, NrRecording::Point& point, NrSignal submit_signal) {
+    if (!point.fence) {
+        ComPtr<ID3D12Device> device;
+        if (FAILED(point.queue->GetDevice(IID_PPV_ARGS(&device))) ||
+            FAILED(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&point.fence)))) return;
+        ++recording.created;
+    }
+    if (point.needs_signal && SUCCEEDED(submit_signal(point.queue.Get(), point.fence.Get(), point.value)))
+        point.needs_signal = false;
+}''', '''// Kept for the process, under calibration12_execution_mutex. Nothing is called on a queue but GetDevice and Signal
+// (opaque VR proxies forward only those; nr_observer_tests --opaque-vr). An entry no point uses for 5 s is dropped,
+// with its fence: a queue that is gone never keeps its device alive for long. A queue with a pending point cannot be
+// destroyed (the point holds it), so a reused address never meets a signal still in flight on the old queue.
+std::vector<std::shared_ptr<NrQueueFence>> queue_fences;
+std::shared_ptr<NrQueueFence> queue_fence(ID3D12CommandQueue* queue) {
+    ComPtr<ID3D12Device> device;
+    if (FAILED(queue->GetDevice(IID_PPV_ARGS(&device)))) return {};
+    const auto now = GetTickCount64();
+    std::erase_if(queue_fences, [&](const std::shared_ptr<NrQueueFence>& entry) {
+        return entry.use_count() == 1 && (entry->queue == queue ? entry->device != device.Get() : now - entry->used > 5000U);
+    });
+    for (const auto& entry : queue_fences) {
+        if (entry->queue != queue || entry->device != device.Get()) continue;
+        entry->used = now;
+        return entry;
+    }
+    auto created = std::make_shared<NrQueueFence>();
+    if (FAILED(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&created->fence)))) return {};
+    ++nr_fence_objects;
+    created->queue = queue;
+    created->device = device.Get();
+    created->used = now;
+    queue_fences.push_back(created);
+    return created;
+}
+void signal_point(NrRecording& recording, NrRecording::Point& point, NrSignal submit_signal) {
+    if (!point.fence) {
+        if (auto shared = queue_fence(point.queue.Get())) {
+            point.fence = shared->fence;
+            point.shared = std::move(shared);
+        } else {
+            ComPtr<ID3D12Device> device;
+            if (FAILED(point.queue->GetDevice(IID_PPV_ARGS(&device))) ||
+                FAILED(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&point.fence)))) return;
+            ++nr_fence_objects;
+        }
+        ++recording.created;
+    }
+    if (!point.needs_signal) return;
+    // The next value on this fence: above every value already signaled on it, so the fence never goes backwards and
+    // reaching it means this execution (and everything before it on the queue) completed.
+    const auto value = (point.shared ? point.shared->last : point.value) + 1U;
+    if (SUCCEEDED(submit_signal(point.queue.Get(), point.fence.Get(), value))) {
+        if (point.shared) point.shared->last = value;
+        point.value = value;
+        point.needs_signal = false;
+    }
+}''')
+replace(lifetime, '''    ++found->value;
+    found->needs_signal = true;''', '''    found->needs_signal = true; // DCS Control (P4): signal_point takes the value.''')
+replace(lifetime, '''std::uint64_t NrLifetime::fences_created() const noexcept {''', '''std::uint64_t dlss_nr_fence_objects_created() noexcept { return nr_fence_objects.load(); }
+std::uint64_t NrLifetime::fences_created() const noexcept {''')
+replace('src/dlss_nr_lifetime.hpp', '''// Resources belong to recordings''', '''// DCS Control (P4): ID3D12Fence objects created for the lifetime tracking so far (one per queue).
+std::uint64_t dlss_nr_fence_objects_created() noexcept;
+
+// Resources belong to recordings''')
+replace('tests/nr_lifetime_tests.cpp', '''        Gpu gpu;
+''', '''        Gpu gpu;
+        const auto fences0 = dlss_nr_fence_objects_created(); // DCS Control (P4)
+''')
+replace('tests/nr_lifetime_tests.cpp', '''        // A cached feature owns a snapshot of past recordings.''', '''        // DCS Control (P4): 2000 fence points on one queue, one fence object.
+        require(dlss_nr_fence_objects_created() == fences0 + 1U, "One fence per queue, not one per submission");
+        // A cached feature owns a snapshot of past recordings.''')
+replace('tests/nr_lifetime_tests.cpp', '''        require(replay.fences_created() - replay.fences_released() == 1,
+            "Independent queue completion was lost");''', '''        require(replay.fences_created() - replay.fences_released() == 1,
+            "Independent queue completion was lost");
+        require(dlss_nr_fence_objects_created() == fences0 + 2U, "The second queue has its own fence");''')
+
 # The D3D shaders are embedded as bytecode (src/d3d_shaders.hpp, generated by Cheeky's scripts/build-d3d-shaders.py
 # with the Windows SDK fxc); the build never compiles HLSL. Regenerate it whenever the patched shader sources no
 # longer match it, so the shader patches above reach the GPU. (Until 2026-10-18 nothing did this: the 2026-10-07
