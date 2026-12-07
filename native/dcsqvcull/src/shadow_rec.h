@@ -3903,6 +3903,23 @@ struct Casc {
 };
 Casc g_casc[kSlots];
 std::atomic<uint64_t> g_unsortedStarts{0};  // render-entry starts skipped: vector not sorted since the last heap reset
+// feature-health item 7: of those, on an empty caster vector (begin == end: DCS sorts nothing, the cascade has no
+// casters; harmless) - the rest are stale (a cascade with casters not re-sorted: the R61 guard's real refusals). Log
+// only: both are skipped as before (gb_rec.h g_unsortedEmpty counts the same, there an empty vector is started).
+std::atomic<uint64_t> g_unsortedEmpty{0};
+// An empty caster vector (begin == end). A fault reading the header (the graph's own array) counts as not empty.
+bool CasterVectorEmptyGuarded(void** vec) {
+  __try {
+    return vec[0] == vec[1];
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    return false;
+  }
+}
+// A render-entry start the R61 gate skips: counted, and split into empty / stale.
+void CountUnsortedSkip(void** vec) {
+  g_unsortedStarts.fetch_add(1, std::memory_order_relaxed);
+  if (CasterVectorEmptyGuarded(vec)) g_unsortedEmpty.fetch_add(1, std::memory_order_relaxed);
+}
 std::atomic<uint64_t> g_probes{0}, g_probeOdd{0}, g_probeLeaders{0}, g_faults{0}, g_probePool{0};
 // Texture table (the render thread maintains it; workers read it under the lock, shared).
 TexTable g_tex;
@@ -5224,7 +5241,7 @@ void OnRender(void* rg, void* renderables) {
     // rebuilt while the heap is recycled under their old pointers): the
     // vector names recycled memory. Not started; the pass is drawn stock.
     if (j.startState.load(std::memory_order_acquire) == kStartArmed && !EntryVectorFresh(cs)) {
-      g_unsortedStarts.fetch_add(1, std::memory_order_relaxed);
+      CountUnsortedSkip(reinterpret_cast<void**>(static_cast<uint8_t*>(renderables) + cs.learn.idx * 24));
       continue;
     }
     // The latest start: the vector is final now (the sort hook may have started it already).
@@ -5672,12 +5689,14 @@ void LogSummary(const char* label, double frames) {
     execNs += s.execNs.load();
     cb += s.cbBytes.load();
   }
+  // Read together (one may be counted between two exchanges: the stale share is then off by one, never negative).
+  const unsigned long long unsorted = g_unsortedStarts.exchange(0), unsortedEmpty = g_unsortedEmpty.exchange(0);
   Log("  shadow recorder %s: %.0f frames, %d cascades (split 0x%x, helpers %u)%s; executed %llu of %llu passes "
       "(%.1f%%), late %llu, other stock %llu; jobs refused %llu; casters from lists %.0f/frame of %.0f (%.1f%%, "
       "helper lists %.1f%% of draws); render thread wait %.3f ms/frame (max %.3f), replay+execute %.3f ms/frame; CB "
       "ring %.2f MB/frame; jobs stopped on a recycled frame heap %llu (faults contained %llu), used after a reset %llu; "
       "tables keys %u meshes %u, meshes relearnt %llu, compactions %llu; render-entry starts skipped (vector not "
-      "sorted since the last heap reset) %llu, implausible casters %llu",
+      "sorted since the last heap reset) %llu (empty %llu, stale %llu), implausible casters %llu",
       label, frames, cascades, g_split.load(), g_helpers.load(), g_disabled.load() ? ", DISABLED" : "",
       static_cast<unsigned long long>(exec), static_cast<unsigned long long>(passes),
       passes ? 100.0 * exec / passes : 0.0, static_cast<unsigned long long>(late),
@@ -5689,7 +5708,7 @@ void LogSummary(const char* label, double frames) {
       static_cast<unsigned long long>(g_recycledFaults.exchange(0)),
       static_cast<unsigned long long>(g_recycledAtPass.exchange(0)), g_tab.keysUsed, g_tab.meshesUsed,
       static_cast<unsigned long long>(g_meshRelearnt.load()), static_cast<unsigned long long>(g_compactions.load()),
-      static_cast<unsigned long long>(g_unsortedStarts.exchange(0)),
+      unsorted, unsortedEmpty, unsorted > unsortedEmpty ? unsorted - unsortedEmpty : 0,
       static_cast<unsigned long long>(g_implausible.exchange(0)));
 }
 

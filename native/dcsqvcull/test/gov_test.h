@@ -1751,6 +1751,168 @@ void LinesRun() {
         "governor lines: a step down that lowers fps is logged as reverted with both fps values");
 }
 
+// feature-health item 3 (B4): 2X at 90 Hz judged against the 11.1-ms frame of 90/1, DCS's GPU 15.3-18.8 ms per frame
+// (pilot flight 2026-12-06, Kola night, DcsQvCull.log 08:22:04-08:23:44). The exact stages give ~0.3 ms: out of reach.
+// Before: stage 0 -> 1 -> 2 (render thread 7.7 -> 11.1 ms), then the full render thread sent it back up, 8 changes in
+// 100 s at a fixed 45 fps. The model: the render thread grows with the stage as logged (7.7 ms at 0, ~9.4 at 1, 11.1 at
+// 2), DCS's GPU walks through the logged 15.3..18.8 ms. Only the classification and GovTick run; no image path.
+void ReachTests() {
+  Cap c2;
+  c2.fps = 45, c2.hz = 90, c2.div = 2;
+  CadenceThresholds ct;  // defaults: 90 / 80 / 85, reach 105
+  const double budget = CadenceBudgetMs(c2);
+  auto pctOf = [](double ms) { return ms * 45.0 / 10.0; };  // ms per frame at 45 fps -> % busy
+  // Classification: 15.3 ms (138 %) out of reach whatever the render thread; 11.0 ms (99 %) still GPU-bound; the edge.
+  const Verdict out15 = ClassifyCadence(45, pctOf(7.7), pctOf(15.3), c2, ct);
+  const Verdict out18 = ClassifyCadence(45, pctOf(11.1), pctOf(18.8), c2, ct);  // render thread full too: CPU (no step either)
+  const Verdict in11 = ClassifyCadence(45, pctOf(7.7), pctOf(11.0), c2, ct);
+  const Verdict edgeIn = ClassifyCadence(45, pctOf(7.7), pctOf(budget * 1.049), c2, ct);
+  const Verdict edgeOut = ClassifyCadence(45, pctOf(7.7), pctOf(budget * 1.051), c2, ct);
+  CadenceThresholds off = ct;
+  off.reachPct = 0;
+  const Verdict old15 = ClassifyCadence(45, pctOf(7.7), pctOf(15.3), c2, off);
+  // 3X at 90 Hz against the 22.2-ms 2X frame: 15.2 ms is headroom (08:23:22), not out of reach.
+  Cap c3;
+  c3.fps = 30, c3.hz = 90, c3.div = 3;
+  const Verdict x3 = ClassifyCadence(30, 8.7 * 3, 15.2 * 3, c3, ct);
+  Check(out15 == kFar && out18 == kCpu && in11 == kGpu && edgeIn == kGpu && edgeOut == kFar && old15 == kGpu &&
+            x3 == kCapped && std::string(VerdictName(kFar)) == "out of reach",
+        "cadence reach: DCS's GPU above 105 % of the next cadence's frame is out of reach (pilot B4: 15.3 and 18.8 ms of "
+        "11.1; a full render thread still reads CPU, both hold the stage); <= 105 % still GPU-bound; CadenceReachPct=0 as before");
+  // Hysteresis: once out of reach, reachable again only at <= 100 %. An edge scene alternating 103.6 % / 106.3 % stays
+  // out of reach (no flap between the verdicts); 99 % is GPU-bound again.
+  CadenceReach r;
+  bool hystOk = ClassifyCadence(45, pctOf(7.7), pctOf(11.5), c2, ct, nullptr, nullptr, &r) == kGpu && !r.out;
+  hystOk &= ClassifyCadence(45, pctOf(7.7), pctOf(11.8), c2, ct, nullptr, nullptr, &r) == kFar && r.out;
+  int flips = 0;
+  Verdict prev = kFar;
+  for (int i = 0; i < 40; ++i) {
+    const Verdict v = ClassifyCadence(45, pctOf(7.7), pctOf((i & 1) ? 11.8 : 11.5), c2, ct, nullptr, nullptr, &r);
+    flips += v != prev;
+    prev = v;
+  }
+  int flipsNoHyst = 0;
+  prev = kFar;
+  for (int i = 0; i < 40; ++i) {
+    const Verdict v = ClassifyCadence(45, pctOf(7.7), pctOf((i & 1) ? 11.8 : 11.5), c2, ct);
+    flipsNoHyst += v != prev;
+    prev = v;
+  }
+  hystOk &= ClassifyCadence(45, pctOf(7.7), pctOf(11.0), c2, ct, nullptr, nullptr, &r) == kGpu && !r.out;
+  Check(hystOk && flips == 0 && flipsNoHyst >= 39,
+        "cadence reach: hysteresis: out of reach above 105 %, reachable again only at <= 100 % (an edge scene at "
+        "103.6 / 106.3 % keeps one verdict; without the state it flips every second)");
+  // GovTick with the pilot's numbers: 120 s at 2X (both recorders on, as CapTests sets them).
+  RecSave save;
+  g_cfg.shadowRecorder = true;
+  g_cfg.gbufferRecorder = true;
+  g_cfg.shadowInst = true;
+  g_cfg.gbufferBatch = false;
+  g_cfg.govEnabled = true;
+  shrec::g_state = 1;
+  gbrec::g_state = 1;
+  shadowinst::g_onGb = true;
+  shadowinst::g_gbInstalled = true;
+  g_engineOff = false;
+  perfmon::g_govAnnounced = true;
+  const double gpuMs[] = {15.3, 16.3, 18.8, 17.5, 16.9, 15.8, 15.5, 16.6, 16.4, 15.4};
+  int endStage = -1;
+  auto run = [&](int reachPct, int startStage, int* changes, int* maxStage, std::string* text) {
+    const int saved = g_cfg.govCadenceReachPct;
+    g_cfg.govCadenceReachPct = reachPct;
+    perfmon::g_gov = Governor();
+    perfmon::g_capHoldLogged = false;
+    perfmon::g_cadence.Clear();
+    perfmon::g_reach.Clear();
+    perfmon::g_reachLineT = -1e9;
+    perfmon::SetStage(startStage);
+    perfmon::g_gov.stage = startStage;
+    double t = 50000;
+    perfmon::g_gov.Reset(t);
+    *changes = 0;
+    *maxStage = startStage;
+    int last = startStage;
+    StartReportCapture();
+    for (int i = 0; i < 120; ++i) {
+      const int st = g_govStage.load();
+      perfmon::Sec s;
+      s.t = ++t;
+      s.frames = 45;
+      s.fps = 45;
+      s.renderPct = pctOf(7.7 + 1.7 * st);
+      s.gpuPct = 86;
+      s.dcsPct = pctOf(gpuMs[(i / 10) % 10]);
+      s.verdict = kCapped;
+      s.cap = c2;
+      perfmon::GovTick(s);
+      const int now = g_govStage.load();
+      *changes += now != last;
+      last = now;
+      *maxStage = (std::max)(*maxStage, now);
+    }
+    *text = StopReportCapture();
+    endStage = g_govStage.load();
+    perfmon::SetStage(0);
+    perfmon::g_gov = Governor();
+    perfmon::g_cadence.Clear();
+    perfmon::g_reach.Clear();
+    g_cfg.govCadenceReachPct = saved;
+  };
+  int chOld = 0, maxOld = 0, chNew = 0, maxNew = 0, chBack = 0, maxBack = 0;
+  std::string tOld, tNew, tBack;
+  run(0, 0, &chOld, &maxOld, &tOld);    // before: the B4 limit cycle
+  run(105, 0, &chNew, &maxNew, &tNew);  // now: stage 0 held
+  run(105, 2, &chBack, &maxBack, &tBack);  // a stage 2 from before (a cadence that changed): back to 0, then held
+  const int endBack = endStage;
+  printf("     cadence reach (pilot B4 numbers, 120 s at 2X): before %d changes (max stage %d), now %d (max %d); from "
+         "stage 2: %d changes\n",
+         chOld, maxOld, chNew, maxNew, chBack);
+  Check(chOld >= 4 && maxOld == 2,
+        "cadence reach: the model reproduces B4 without the rule (stage 0 -> 2 and back, >= 4 changes in 120 s)");
+  Check(chNew == 0 && maxNew == 0 && tNew.find("target out of reach: DCS's GPU 15.3 ms per frame against the 11.1 ms "
+                                               "frame of 90 Hz / 1 (above 105%; reachable again at <= 100%)") !=
+                                         std::string::npos &&
+            tNew.find("GPU-bound in") == std::string::npos,
+        "cadence reach: with the pilot's numbers stage 0 is held for 120 s (0 changes), 'target out of reach' logged");
+  Check(maxBack == 2 && chBack <= 2 && tBack.find("-> stage 0") != std::string::npos &&
+            tBack.find("GPU-bound in") == std::string::npos && endBack == 0,
+        "cadence reach: from stage 2, out-of-reach seconds count as headroom: back to stage 0 and held there");
+}
+
+// feature-health item 12: the 60-s lever line from counters the levers keep anyway.
+void LeverTests() {
+  perfmon::LeverSnap a, b;
+  b.texHook = true;
+  b.cbHook = false;
+  a.texPassed = 1000, b.texPassed = 1000 + 60 * 250;
+  a.refreshes = 5000, b.refreshes = 5000 + 60 * 680;
+  a.sbPasses = 10, b.sbPasses = 10 + 7200;
+  a.sbCasters = 100, b.sbCasters = 100 + 900000;
+  a.sbLeaders = 0, b.sbLeaders = 40000;
+  a.sbSkipped = 0, b.sbSkipped = 300000;
+  a.sbFallbacks = 5, b.sbFallbacks = 2;  // reset in between (a suite): its value
+  b.instDone = 120, b.instOk = 118;
+  const std::string text = perfmon::LeverText(b, a, 60);
+  const bool ok = text == "levers (last 60 s): texdedupe hook in, requests passed 250/s; cbskip hook out; timer cache "
+                          "680 refreshes/s; shadow batching 7200 passes, 900000 casters, 40000 instanced draws, 300000 "
+                          "casters skipped into them, 2 fallbacks; shadow instancing keys ok 118 of 120";
+  // The worker's path: the first call takes the baseline only, the next logs; outside DCS no hook is in a slot.
+  perfmon::g_leverT = -1;
+  StartReportCapture();
+  perfmon::LeverLine(100);
+  const std::string first = StopReportCapture();
+  StartReportCapture();
+  perfmon::LeverLine(160);
+  const std::string second = StopReportCapture();
+  perfmon::g_leverT = -1;
+  if (!ok) printf("     lever line: %s\n", text.c_str());
+  Check(ok && first.find("levers (") == std::string::npos &&
+            second.find("levers (last 60 s): texdedupe hook out") != std::string::npos &&
+            second.find("cbskip hook out") != std::string::npos,
+        "lever line: per-s rates and per-window counts from the levers' own counters (a reset counter reads its value), "
+        "hook states; the first call only takes the baseline");
+}
+
 void Run() {
   Sampler();
   Detector();
@@ -1765,6 +1927,8 @@ void Run() {
   Lines();
   LinesRun();
   CapTests();
+  ReachTests();
+  LeverTests();
   KmtFake();
   GpuBusy();
 }

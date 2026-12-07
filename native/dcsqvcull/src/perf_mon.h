@@ -406,6 +406,9 @@ perfgov::CapTracker g_capTrack;
 uint64_t g_framesCapAt = 0;
 bool g_capHoldLogged = false;
 perfgov::CadenceRegime g_cadence;  // the frame-generation cadence the governor judges by GPU ms (inactive: none)
+perfgov::CadenceReach g_reach;     // feature-health item 3: out-of-reach hysteresis of the cadence verdict
+double g_reachLineT = -1e9;        // the last "target out of reach" line (at most one a minute)
+int g_reachSecs = 0;               // out-of-reach seconds since that line
 // The refresh a second's intervals are sampled against: the steady cap's at refresh/N (N >= 2), else the running
 // cadence's, else the refresh of a cadence a governor pause ended (REVIEW_R3 #6: its first second after the pause), 0: none.
 int CadenceHzFor(const perfgov::Cap& cap) {
@@ -558,6 +561,69 @@ std::string FeatureText() {
   char b[64];
   snprintf(b, sizeof(b), "features: %d of %d configured on;", on, conf);
   return b + s;
+}
+
+// ---------------------------------------------------------------------------
+// Lever counters (feature-health item 12): the features line says only "on" for the levers below; their own counters
+// were only in suite / census output. One compact line every 60 s (with the full features line) from counters the
+// levers keep anyway and from their hook slots: nothing is added on a draw or a call. A lever that stopped working
+// shows here (its hook no longer in its slot, its count at 0 while its feature reads "on").
+//   texdedupe  hook in DX11Texture slot 23, streaming requests passed on to DCS per s (texbind::g_passed, the
+//              render thread's plain add; the skips themselves are not counted outside the suite)
+//   cbskip     hook in SConstantBuffer slot 31 (hits are only counted while a suite measures: per-call cost)
+//   timer      cached-time refreshes per s (timercache::g_refreshes, monotonic)
+//   shadow     batching: passes planned, casters, instanced draws (groups' leaders), casters skipped into them,
+//              fallbacks; instancing: VS keys compiled ok of done (shadow and G-buffer kinds)
+// ---------------------------------------------------------------------------
+struct LeverSnap {
+  bool texHook = false, cbHook = false;
+  uint64_t texPassed = 0, refreshes = 0;
+  uint64_t sbPasses = 0, sbCasters = 0, sbLeaders = 0, sbSkipped = 0, sbFallbacks = 0;
+  uint32_t instDone = 0, instOk = 0;
+};
+LeverSnap TakeLevers() {
+  LeverSnap s;
+  s.texHook = texbind::g_slot && (*texbind::g_slot == reinterpret_cast<void*>(&texbind::Hook)
+#if DCSQV_DEV_RESEARCH
+                                  || *texbind::g_slot == reinterpret_cast<void*>(&texbind::HookV1)
+#endif
+                                 );
+  s.cbHook = cbskip::g_slot && *cbskip::g_slot == reinterpret_cast<void*>(&cbskip::Hook);
+  s.texPassed = *static_cast<volatile uint64_t*>(&texbind::g_passed);  // the render thread's plain counter (aligned)
+  s.refreshes = timercache::g_refreshes.load(std::memory_order_relaxed);
+  s.sbPasses = shadowbatch::g_passes.load(std::memory_order_relaxed);
+  s.sbCasters = shadowbatch::g_casters.load(std::memory_order_relaxed);
+  s.sbLeaders = shadowbatch::g_leaders.load(std::memory_order_relaxed);
+  s.sbSkipped = shadowbatch::g_skipped.load(std::memory_order_relaxed);
+  s.sbFallbacks = shadowbatch::g_fallbacks.load(std::memory_order_relaxed);
+  s.instDone = shadowinst::g_keysDone.load() + shadowinst::g_keysDoneGb.load();
+  s.instOk = shadowinst::g_keysOk.load() + shadowinst::g_keysOkGb.load();
+  return s;
+}
+// The line for the counters between prev and cur over secs (a counter reset in between, e.g. by a suite: its value).
+std::string LeverText(const LeverSnap& cur, const LeverSnap& prev, double secs) {
+  auto d = [](uint64_t c, uint64_t p) { return c >= p ? c - p : c; };
+  const double s = secs > 0 ? secs : 1.0;
+  char b[512];
+  snprintf(b, sizeof(b),
+           "levers (last %.0f s): texdedupe hook %s, requests passed %.0f/s; cbskip hook %s; timer cache %.0f "
+           "refreshes/s; shadow batching %llu passes, %llu casters, %llu instanced draws, %llu casters skipped into them, "
+           "%llu fallbacks; shadow instancing keys ok %u of %u",
+           secs, cur.texHook ? "in" : "out", d(cur.texPassed, prev.texPassed) / s, cur.cbHook ? "in" : "out",
+           d(cur.refreshes, prev.refreshes) / s, static_cast<unsigned long long>(d(cur.sbPasses, prev.sbPasses)),
+           static_cast<unsigned long long>(d(cur.sbCasters, prev.sbCasters)),
+           static_cast<unsigned long long>(d(cur.sbLeaders, prev.sbLeaders)),
+           static_cast<unsigned long long>(d(cur.sbSkipped, prev.sbSkipped)),
+           static_cast<unsigned long long>(d(cur.sbFallbacks, prev.sbFallbacks)), cur.instOk, cur.instDone);
+  return b;
+}
+LeverSnap g_leverPrev;
+double g_leverT = -1;  // the last lever line (-1: none yet; the first one only takes the baseline)
+void LeverLine(double t) {
+  const LeverSnap cur = TakeLevers();
+  if (g_leverT >= 0) Log("%s", LeverText(cur, g_leverPrev, t - g_leverT).c_str());
+  g_leverPrev = cur;
+  g_leverT = t;
 }
 
 // ---------------------------------------------------------------------------
@@ -788,6 +854,7 @@ void GovTick(const Sec& s) {
   ct.gpuPct = g_cfg.govCadenceGpuPct;
   ct.freePct = g_cfg.govCadenceFreePct;
   ct.renderPct = g_cfg.govCadenceRenderPct;
+  ct.reachPct = g_cfg.govCadenceReachPct;
   // The cadence is one regime with hysteresis (gov.h CadenceRegime): 2X <-> 3X and short blips off the grid keep it
   // and its window; only a real change (exitSec seconds off the grid, a cap at refresh/1 or another refresh) ends it.
   const bool wasCadence = g_cadence.active;
@@ -810,6 +877,7 @@ void GovTick(const Sec& s) {
   }
   if (rev == perfgov::kRegEnter) {  // a cadence starts (or its refresh changes): its own verdicts from here
     g_capHoldLogged = false;
+    g_reach.Clear();
     g_gov.Reset(s.t);
     // The rate in the line: this second's steady cap, or (a resume on the paused regime's grid, REVIEW_R3 #6, with no
     // steady cap) the regime's own refresh and slowest division (RC live: it printed the empty cap, "0.0 fps (0 Hz / 0)").
@@ -843,7 +911,7 @@ void GovTick(const Sec& s) {
     // A second off the grid (a blip the regime rides out) gives no verdict.
     v = g_cadence.inSec
             ? perfgov::ClassifyCadence(s.fps, s.renderPct, s.dcsPct >= 0 ? s.dcsPct : s.gpuPct, cadCap, ct, &cadMs,
-                                       &cadRtMs)
+                                       &cadRtMs, &g_reach)
             : perfgov::kNone;
     usable &= (1u << (perfgov::kCadenceMaxStage + 1)) - 1u;
     c.trials = false;
@@ -854,6 +922,21 @@ void GovTick(const Sec& s) {
     static double cpuHoldLineT = -1e9;
     static int cpuHoldSecs = 0;
     const double budget = perfgov::CadenceBudgetMs(cadCap);
+    // feature-health item 3: DCS's GPU per frame far above the next cadence's frame. The exact stages give ~0.3 ms, so
+    // no step down can reach it: stage 0 is held (the second counts as headroom). One line a minute at most, with the
+    // number of such seconds since the last line.
+    if (v == perfgov::kFar) {
+      ++g_reachSecs;
+      if (s.t - g_reachLineT >= 60.0) {
+        Log("governor: cadence %d Hz / %d: target out of reach: DCS's GPU %.1f ms per frame against the %.1f ms frame of "
+            "%d Hz / %d (above %d%%; reachable again at <= %d%%): no step down, stage 0 held (now stage %d; %d such s "
+            "since the last line)",
+            cadCap.hz, cadCap.div, cadMs, budget, cadCap.hz, cadCap.div - 1, ct.reachPct,
+            ct.reachPct > perfgov::kReachBandPct ? ct.reachPct - perfgov::kReachBandPct : 0, g_gov.stage, g_reachSecs);
+        g_reachLineT = s.t;
+        g_reachSecs = 0;
+      }
+    }
     if (v == perfgov::kCpu && cadMs >= 0 && budget > 0 && cadMs >= ct.gpuPct / 100.0 * budget) {
       ++cpuHoldSecs;
       if (s.t - cpuHoldLineT >= 60.0) {
@@ -878,8 +961,8 @@ void GovTick(const Sec& s) {
           cadCap.hz, cadCap.div, g_gov.lastGpu, g_gov.lastN, cadMs, budget, cadCap.hz, cadCap.div - 1, cadRtMs,
           StageText(to).c_str());
     else if (g_gov.lastEvent == perfgov::kEvUp)
-      Log("governor: cadence %d Hz / %d: headroom in %d of the last %d s (on the GPU, or none on the render thread for a "
-          "step down: DCS's GPU %.1f ms, render thread %.1f ms per frame of the %.1f ms) -> %s (after %.0f s in stage %d)",
+      Log("governor: cadence %d Hz / %d: headroom in %d of the last %d s (on the GPU, none on the render thread for a "
+          "step down, or the target out of reach: DCS's GPU %.1f ms, render thread %.1f ms per frame of the %.1f ms) -> %s (after %.0f s in stage %d)",
           cadCap.hz, cadCap.div, g_gov.lastFree, g_gov.lastN, cadMs, cadRtMs, budget, StageText(to).c_str(), held,
           from);
     else
@@ -1163,6 +1246,13 @@ void Tick() {
       g_lastFeatures = f;
       g_lastFeatT = g_lastFeatFullT = t;
     }
+  }
+  // feature-health item 12: the levers' own counters, every 60 s.
+  if (perfSec > 0 && (g_leverT < 0 || t - g_leverT >= 60)) {
+    if (g_leverT < 0 || (g_firstFrameT >= 0 && !g_benchRunningFlag.load()))
+      LeverLine(t);
+    else
+      g_leverT = t, g_leverPrev = TakeLevers();  // no frames yet or a bench: the window restarts
   }
   const int vramSec = g_cfg.vramIntervalSec;
   if (vramSec > 0 && g_ad.a3 && t - g_lastVramT >= vramSec) {

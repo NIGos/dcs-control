@@ -2213,6 +2213,28 @@ void RestartF10Tests() {
     ok = narrow && helpers > 0 && wouldFault && !EntryVectorFresh(g_casc[0]);
     Check(ok, "R61 F10 map: after the heap resets an unsorted cascade vector is not started at render entry "
               "(whatever the split)");
+    // feature-health item 7: the skipped starts split into empty vectors (no casters: harmless) and stale ones (casters
+    // not re-sorted: the guard's real refusals). Log only: both stay skipped.
+    {
+      const uint64_t s0 = g_unsortedStarts.exchange(0), e0 = g_unsortedEmpty.exchange(0);
+      void* emptyVec[3] = {arr, arr, arr};              // begin == end
+      void* fullVec[3] = {arr, arr + 48, arr + 64};      // two casters
+      CountUnsortedSkip(emptyVec);
+      CountUnsortedSkip(fullVec);
+      CountUnsortedSkip(fullVec);
+      const bool counts = g_unsortedStarts.load() == 3 && g_unsortedEmpty.load() == 1;
+      StartReportCapture();
+      LogSummary("item7", 100);
+      const std::string line = StopReportCapture();
+      Check(counts && CasterVectorEmptyGuarded(emptyVec) && !CasterVectorEmptyGuarded(fullVec) &&
+                line.find("render-entry starts skipped (vector not sorted since the last heap reset) 3 (empty 1, "
+                          "stale 2)") != std::string::npos &&
+                g_unsortedStarts.load() == 0 && g_unsortedEmpty.load() == 0,
+            "shadow recorder: render-entry starts skipped split into empty (begin == end) and stale vectors in the log "
+            "line");
+      g_unsortedStarts.store(s0);
+      g_unsortedEmpty.store(e0);
+    }
     // 5. Started anyway (no sort hook: the old start path): stage A with the helpers on the recycled casters.
     g_sortPatched = false;
     ok = EntryVectorFresh(g_casc[0]);  // without the hook: no record, the old behaviour
