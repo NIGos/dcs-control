@@ -462,7 +462,7 @@ void LoadConfig(bool initial) {
     c.frameAbFrames = std::max(static_cast<int>(frameab::kMinFrames),
                                std::min(static_cast<int>(frameab::kMaxFrames),
                                         static_cast<int>(GetPrivateProfileIntW(L"Bench", L"FrameAbFrames", 32, ini.c_str()))));
-    c.frameAbGuard = std::max(0, std::min(static_cast<int>(frameab::kMaxGuard),
+    c.frameAbGuard = std::max(static_cast<int>(frameab::kMinGuard), std::min(static_cast<int>(frameab::kMaxGuard),
                                           static_cast<int>(GetPrivateProfileIntW(L"Bench", L"FrameAbGuard", 4, ini.c_str()))));
     c.frameAbPassMs = GetPrivateProfileIntW(L"Bench", L"FrameAbPassMs", 1, ini.c_str()) != 0;
     c.frameAbLogSec = std::max(2, std::min(600, static_cast<int>(GetPrivateProfileIntW(L"Bench", L"FrameAbLogSec", 10, ini.c_str()))));

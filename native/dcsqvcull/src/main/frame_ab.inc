@@ -3,6 +3,8 @@
 // running), stop it when they change, drain the render thread's pairs into DcsQvCull.log ("frame ab pair:" lines, the
 // file the rig copies) and frame_ab_<time>.tsv next to it, and log a summary every FrameAbLogSec. The verdict is
 // artifacts\tools-validity\frame_ab.py's (batches of ~2 s, the run's median frame time for hitches, the A/A control).
+// Which RtLeanOff bits alternate and which are held: frame_ab.h's header. A change of the engine state (F9 optimisation,
+// the kill switch) stops the run and drops the pairs not yet drained (they may straddle the change).
 namespace fabw {  // inside main.cpp's anonymous namespace; frame_ab.h's ::frameab is global
 using namespace ::frameab;
 
@@ -15,17 +17,23 @@ struct Params {
   int mode = kModeOff, lever = kLeverNone;
   uint32_t mask = 0, frames = 32, guard = 4, cfgValue = 0;
   bool pass = false;
-  bool operator==(const Params& o) const {
+  bool enabled = false, engineOff = false;  // F9 optimisation, the kill switch: a change stops the run
+  bool SameKeys(const Params& o) const {
     return mode == o.mode && lever == o.lever && mask == o.mask && frames == o.frames && guard == o.guard &&
            cfgValue == o.cfgValue && pass == o.pass;
   }
+  bool SameEngine(const Params& o) const { return enabled == o.enabled && engineOff == o.engineOff; }
+  bool operator==(const Params& o) const { return SameKeys(o) && SameEngine(o); }
 };
 
+// RtLeanOff bits never alternated, held at the key's value (frame_ab.h's header): 8 the G-buffer probe back-off
+// (hysteresis), 4096 the texture-bind variant (a hook-slot swap).
+constexpr uint32_t kRtLeanHeld = 8u | static_cast<uint32_t>(kSr2TexFlags);
 // The two arms' values of [D3D] RtLeanOff: A/B = the key with the mask's bits cleared (ON) / set (OFF); A/A = the key in
-// both. Bit 4096 (a hook-slot swap, not a flag) is held at the key's value: *held says whether the mask asked for it.
-inline void RtLeanArms(int mode, uint32_t cfg, uint32_t mask, uint32_t* on, uint32_t* off, bool* held) {
-  const uint32_t m = mask & kRtLeanOffMask & ~static_cast<uint32_t>(kSr2TexFlags);
-  *held = (mask & kSr2TexFlags) != 0;
+// both. *held: the bits of the mask that are held (kRtLeanHeld) instead.
+inline void RtLeanArms(int mode, uint32_t cfg, uint32_t mask, uint32_t* on, uint32_t* off, uint32_t* held) {
+  const uint32_t m = mask & kRtLeanOffMask & ~kRtLeanHeld;
+  *held = mask & kRtLeanHeld;
   if (mode == kModeAA) {
     *on = *off = cfg;
     return;
@@ -41,10 +49,11 @@ struct Worker {
   uint64_t run = 0;
   FILE* tsv = nullptr;
   std::vector<double> rt, pass, ft;  // clean pairs: ON - OFF (rt, pass), mean frame time
-  size_t pairs = 0, clean = 0;
+  size_t pairs = 0, clean = 0, passOther = 0;  // passOther: clean pairs whose passes ran on another thread
   ULONGLONG lastLog = 0, firstFrameTick = 0;
   uint64_t droppedAtStart = 0;
   bool tidNoted = false;
+  bool discardPending = false;  // Finish drops the undrained pairs (the engine state changed)
 };
 Worker g_w;
 
@@ -60,7 +69,9 @@ inline std::string SummaryText(const Worker& w) {
                    "%zu pairs (%zu clean), %zu batches of %zu; rt on-off %+.4f ms [CI95 %+.4f..%+.4f] sd %.4f MDE "
                    "%.4f -> %s",
                    w.pairs, w.clean, r.n, k, r.mean, r.lo, r.hi, r.sd, r.mde, Verdict(r, aa, kMinBatches));
-  if (w.p.pass && n > 0 && n < static_cast<int>(sizeof(b))) {
+  if (w.p.pass && w.passOther && n > 0 && n < static_cast<int>(sizeof(b))) {
+    snprintf(b + n, sizeof(b) - n, "; pass column not counted (%zu pairs with passes on another thread)", w.passOther);
+  } else if (w.p.pass && n > 0 && n < static_cast<int>(sizeof(b))) {
     const Summary s = Summarize(Batch(w.pass, k));
     snprintf(b + n, sizeof(b) - n, "; pass on-off %+.4f ms [CI95 %+.4f..%+.4f] sd %.4f MDE %.4f -> %s", s.mean, s.lo,
              s.hi, s.sd, s.mde, Verdict(s, aa, kMinBatches));
@@ -68,11 +79,17 @@ inline std::string SummaryText(const Worker& w) {
   return b;
 }
 
-inline void Drain(Worker& w) {
+// discard: the pairs are dropped unlogged (the engine state changed since the last drain); returns how many.
+inline size_t Drain(Worker& w, bool discard = false) {
   PairRec r;
   bool wrote = false;
+  size_t dropped = 0;
   while (g_ring.Pop(&r)) {
     if (r.run != w.run) continue;  // a pair of an earlier run, still in flight at its stop
+    if (discard) {
+      ++dropped;
+      continue;
+    }
     const PairMs m = ToMs(r, g_tscHz, g_qpcToUs, w.p.pass);
     Log("%s", PairLine(w.run, r, m).c_str());
     if (w.tsv) fputs(TsvRow(w.run, r, m).c_str(), w.tsv), wrote = true;
@@ -80,24 +97,26 @@ inline void Drain(Worker& w) {
     if (PairClean(m, w.p.frames, kHitch)) {
       w.clean++;
       w.rt.push_back(m.rt[kOn] - m.rt[kOff]);
-      if (w.p.pass) w.pass.push_back(m.pass[kOn] - m.pass[kOff]);
+      if (m.passOther) w.passOther++;
+      else if (w.p.pass) w.pass.push_back(m.pass[kOn] - m.pass[kOff]);
       w.ft.push_back((m.ft[kOn] + m.ft[kOff]) / 2);
     }
   }
   if (wrote) fflush(w.tsv);
+  return dropped;
 }
 
 inline void Start(Worker& w, const Params& p) {
   uint32_t on = p.cfgValue, off = p.cfgValue;
-  bool held = false;
+  uint32_t held = 0;
   if (p.lever == kLeverRtLeanOff) RtLeanArms(p.mode, p.cfgValue, p.mask, &on, &off, &held);
   w.p = p;
   w.req = p;
   if (p.mode == kModeAB && on == off) {
     static Params refused;
     if (!(refused == p))
-      Log("frame ab: not started: FrameAbMask=%u alternates no RtLeanOff bit (bit 4096 is held: a hook-slot swap); "
-          "FrameAb=2 is the A/A run",
+      Log("frame ab: not started: FrameAbMask=%u alternates no RtLeanOff bit (bits 8 and 4096 are held: probe back-off "
+          "hysteresis, a hook-slot swap); FrameAb=2 is the A/A run",
           p.mask);
     refused = p;
     return;
@@ -106,7 +125,8 @@ inline void Start(Worker& w, const Params& p) {
   w.p.pass = p.pass && ptiming::g_orig != nullptr;
   w.run = g_run.fetch_add(1) + 1;
   w.rt.clear(), w.pass.clear(), w.ft.clear();
-  w.pairs = w.clean = 0;
+  w.pairs = w.clean = w.passOther = 0;
+  w.discardPending = false;
   w.tidNoted = false;
   w.droppedAtStart = g_ring.dropped.load();
   {  // what is left in the ring belongs to an earlier run
@@ -138,11 +158,12 @@ inline void Start(Worker& w, const Params& p) {
     fflush(w.tsv);
   }
   Log("frame ab: start run=%llu lever=%s mode=%s on=%u off=%u frames=%u guard=%u pass=%s tsc_mhz=%.1f (%u frames per "
-      "pair, first arm alternating; file %ls)%s",
+      "pair, first arm alternating; file %ls)%s%s%s",
       static_cast<unsigned long long>(w.run), LeverName(p.lever), p.mode == kModeAA ? "A/A" : "A/B", on, off, p.frames,
       p.guard, w.p.pass ? "on" : p.pass ? "off (pass timing not installed)" : "off", g_tscHz / 1e6,
       2 * (p.frames + p.guard), w.tsv ? name : L"not written",
-      held ? "; bit 4096 held at the key's value (a hook-slot swap, not alternated per frame)" : "");
+      held ? "; held at the key's value, not alternated:" : "", (held & 8) ? " 8 (probe back-off: hysteresis)" : "",
+      (held & kSr2TexFlags) ? " 4096 (texture-bind variant: a hook-slot swap)" : "");
   w.running = true;
   w.lastLog = GetTickCount64();
   g_active.store(true, std::memory_order_release);
@@ -150,8 +171,9 @@ inline void Start(Worker& w, const Params& p) {
 
 // The render thread may finish one more frame of the run: ownership of the lever is released a second later
 // (Finish), so the worker's apply never races an arm switch.
-inline void Stop(Worker& w, const char* why) {
+inline void Stop(Worker& w, const char* why, bool discard = false) {
   if (!w.running) return;
+  w.discardPending = discard;
   g_active.store(false, std::memory_order_release);
   g_passOn.store(false);
   w.running = false;
@@ -160,7 +182,11 @@ inline void Stop(Worker& w, const char* why) {
 }
 
 inline void Finish(Worker& w) {
-  Drain(w);
+  const size_t discarded = Drain(w, w.discardPending);
+  if (w.discardPending)
+    Log("frame ab: run=%llu: %zu pairs since the last drain dropped (they may straddle the engine state change)",
+        static_cast<unsigned long long>(w.run), discarded);
+  w.discardPending = false;
   const uint64_t lost = g_ring.dropped.load() - w.droppedAtStart;
   Log("frame ab: end run=%llu lever=%s mode=%s: %s%s", static_cast<unsigned long long>(w.run), LeverName(w.p.lever),
       w.p.mode == kModeAA ? "A/A" : "A/B", SummaryText(w).c_str(),
@@ -190,9 +216,15 @@ void TickFrameAb(bool po) {
   p.guard = static_cast<uint32_t>(g_cfg.frameAbGuard);
   p.pass = g_cfg.frameAbPassMs;
   p.cfgValue = g_cfg.rtLeanOff;
+  p.enabled = g_enabled.load();
+  p.engineOff = g_engineOff.load();
   const ULONGLONG now = GetTickCount64();
   const bool want = !po && !g_collectMissing.load() && p.mode != kModeOff && p.lever != kLeverNone &&
                     !g_benchRunningFlag.load() && w.firstFrameTick && now - w.firstFrameTick >= kStartDelayMs;
+  if (w.running && want && p.SameKeys(w.req) && !p.SameEngine(w.req)) {
+    Stop(w, "engine state changed (F9 optimisation / kill switch)", true);
+    return;
+  }
   if (w.running && (!want || !(p == w.req))) {
     Stop(w, !want ? (g_benchRunningFlag.load() ? "a benchmark started" : p.mode == kModeOff ? "FrameAb=0" : "not wanted")
                   : "keys changed");

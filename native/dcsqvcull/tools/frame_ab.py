@@ -3,7 +3,7 @@ Meant to sit next to ab_verdict.py in artifacts\\tools-validity (no import from 
 
 Usage:
   py -3 -I frame_ab.py <DcsQvCull.log | rig arm folder | frame_ab_*.tsv> [--metric rt|pass|ft] [--run N]
-                       [--group K | --batch-sec 2] [--hitch 2.0] [--min 8] [--no-aa]
+                       [--group K | --batch-sec 2] [--hitch 2.0] [--min 8] [--aa-mde 1.5] [--no-aa]
 
 The payload alternates one lever every N frames (N ON, G guard, N OFF, G guard; the first arm alternates per cycle) and
 logs one "frame ab pair:" line per cycle (DcsQvCull.log, the file the rig copies) and the same row in
@@ -14,9 +14,17 @@ Metrics (ms per frame, lower is better):
   rt    the render thread's own CPU time per frame (QueryThreadCycleTime between frame boundaries)
   pass  the top-level render passes' time per frame (rdtsc around each top-level execute, payload callbacks included)
   ft    frame time (QPC between boundaries; a confirmation only, never the verdict metric: J 2)
+rt sees only the render thread: cost a lever moves to other threads is invisible to it (RtLeanOff 512 command lists
+released by a pool worker, 1024 observer lanes on recorder threads, 16384 the log writer thread). A GO on rt for those
+needs a process-CPU check before it counts. A run whose passes ran on another thread than the frame boundary (a pair
+line with passtid=other) has no pass column: --metric pass is INVALID for it.
+
+Sessions: a log may hold several DCS starts (each "config: ini loaded" line, or a run id that does not grow, opens a
+new session); runs are keyed by (session, id) and an A/B run is matched only with A/A runs of its own session.
 
 Clean pairs: each arm has at least N/2 counted frames, no counted frame longer than --hitch x the run's median frame
-time, and the metric was taken. d = ON - OFF per clean pair. Batch means of K consecutive clean pairs (--group K, or
+time, and the metric was taken. Hitches are counted per arm: lopsided hitches (one arm >= 3 and >= 2 x the other's)
+make the run INVALID, since the lever itself may cause them. d = ON - OFF per clean pair. Batch means of K consecutive clean pairs (--group K, or
 --batch-sec s: K = round(s / cycle time), default ~2 s), so adjacent cycles' shared noise cannot narrow the CI.
 On the batches: mean, sd, 95 % CI = mean +- t(0.975, n-1) sd / sqrt(n), MDE (80 % power) = (t(0.975) + t(0.80)) sd /
 sqrt(n), sign count (ab_verdict.py's formulas and tables).
@@ -30,8 +38,10 @@ Verdicts:
     NO-GO         the CI excludes 0 above
     NOT RESOLVED  the CI contains 0 (the MDE is given)
     A/A FAIL      an A/A run of the same input (same lever and block size) failed on this metric: no A/B verdict counts
-    INVALID       fewer than --min batches, or no A/A run of the same lever and block size passed on this metric in
-                  the same input (--no-aa reads it anyway, marked "no A/A control")
+    INVALID       fewer than --min batches; lopsided hitches; --metric pass with passes on another thread; no A/A run
+                  of the same lever and block size passed on this metric in the same session (--no-aa reads it anyway,
+                  marked "no A/A control"); or the best passing A/A run's MDE is over --aa-mde (1.5) x the A/B run's
+                  ("A/A too weak": the control could not have seen an error of the A/B's size)
 Exit code (the last A/B run, else the last A/A run; --run: that run): 0 GO or A/A PASS, 1 NO-GO, 2 NOT RESOLVED,
 3 INVALID, 4 A/A FAIL.
 """
@@ -55,7 +65,8 @@ START = re.compile(r'frame ab: start run=(\d+) lever=(\S+) mode=(A/B|A/A) on=(\d
                    r'pass=(on|off)')
 PAIR = re.compile(r'frame ab pair: run=(\d+) cycle=(\d+) first=(on|off) n=(\d+)/(\d+) bad=(\d+)/(\d+) '
                   r'rt_ms=([-\d.]+)/([-\d.]+) pass_ms=([-\d.]+)/([-\d.]+) ft_ms=([-\d.]+)/([-\d.]+) '
-                  r'ftmax_ms=([-\d.]+)/([-\d.]+)')
+                  r'ftmax_ms=([-\d.]+)/([-\d.]+)(?: passtid=(same|other))?')
+SESSION = re.compile(r'config: ini loaded at ')
 TSV_HEAD = re.compile(r'^# frame ab run=(\d+) lever=(\S+) mode=(A/B|A/A) on=(\d+) off=(\d+) frames=(\d+) guard=(\d+) '
                       r'pass=(\d)')
 EXIT = {'GO': 0, 'A/A PASS': 0, 'NO-GO': 1, 'NOT RESOLVED': 2, 'INVALID': 3, 'A/A FAIL': 4}
@@ -69,7 +80,7 @@ def pair_from(m):
     g = [m.group(i) for i in range(1, 16)]
     return {'run': int(g[0]), 'cycle': int(g[1]), 'first': g[2], 'n': (int(g[3]), int(g[4])), 'bad': (int(g[5]), int(g[6])),
             'rt': (float(g[7]), float(g[8])), 'pass': (float(g[9]), float(g[10])), 'ft': (float(g[11]), float(g[12])),
-            'ftmax': (float(g[13]), float(g[14]))}
+            'ftmax': (float(g[13]), float(g[14])), 'passother': m.group(16) == 'other'}
 
 
 def new_run(m, pass_on):
@@ -78,8 +89,8 @@ def new_run(m, pass_on):
 
 
 def load(path):
-    """{run id: {'lever', 'mode', 'on', 'off', 'frames', 'guard', 'pass', 'pairs': [...]}} in order of appearance.
-    A run id seen again (a new DCS start appended to the same log) replaces the earlier run of that id."""
+    """{(session, run id): {'lever', 'mode', 'on', 'off', 'frames', 'guard', 'pass', 'pairs': [...]}} in order of
+    appearance. A session is one payload start: a "config: ini loaded" line, or a run id that does not grow, opens one."""
     if os.path.isdir(path):
         path = os.path.join(path, 'DcsQvCull.log')
     runs = {}
@@ -87,25 +98,32 @@ def load(path):
         for l in read(path):
             m = TSV_HEAD.match(l)
             if m:
-                runs[int(m.group(1))] = new_run(m, m.group(8) == '1')
+                runs[(1, int(m.group(1)))] = new_run(m, m.group(8) == '1')
                 continue
             p = l.split('\t')
-            if len(p) == 15 and p[0].isdigit() and int(p[0]) in runs:
+            if len(p) in (15, 16) and p[0].isdigit() and (1, int(p[0])) in runs:
                 line = ('frame ab pair: run={} cycle={} first={} n={}/{} bad={}/{} rt_ms={}/{} pass_ms={}/{} ft_ms={}/{} '
-                        'ftmax_ms={}/{}').format(*p)
+                        'ftmax_ms={}/{}').format(*p[:15]) + (f' passtid={p[15].strip()}' if len(p) == 16 else '')
                 m = PAIR.search(line)
                 if m:
-                    runs[int(p[0])]['pairs'].append(pair_from(m))
+                    runs[(1, int(p[0]))]['pairs'].append(pair_from(m))
         return runs
+    session, last_id, opened = 0, None, False
     for l in read(path):
+        if SESSION.search(l):
+            session, last_id, opened = session + 1, None, True
+            continue
         m = START.search(l)
         if m:
-            runs.pop(int(m.group(1)), None)
-            runs[int(m.group(1))] = new_run(m, m.group(8) == 'on')
+            rid = int(m.group(1))
+            if not opened or (last_id is not None and rid <= last_id):
+                session, opened = session + 1, True
+            last_id = rid
+            runs[(session, rid)] = new_run(m, m.group(8) == 'on')
             continue
         m = PAIR.search(l)
-        if m and int(m.group(1)) in runs:
-            runs[int(m.group(1))]['pairs'].append(pair_from(m))
+        if m and (session, int(m.group(1))) in runs:
+            runs[(session, int(m.group(1)))]['pairs'].append(pair_from(m))
     return runs
 
 
@@ -132,20 +150,31 @@ def group_for(batch_sec, cycle_frames, ft_ms):
     return 1 if k < 1.5 else int(k + 0.5)
 
 
+def lopsided(h_on, h_off):
+    big, small = max(h_on, h_off), min(h_on, h_off)
+    return big >= 3 and big >= 2 * small
+
+
 def evaluate(run, metric, hitch, group, batch_sec, min_n):
     """(verdict, summary, details) of one run on one metric, before the A/A control is applied."""
     pairs = run['pairs']
     fts = [x for p in pairs for x in p['ft'] if x > 0]
     med = statistics.median(fts) if fts else 0.0
-    d, drop = [], {}
+    d, drop, hitches, other = [], {}, [0, 0], 0
     for p in pairs:
         why = None
+        hit = [med > 0 and p['ftmax'][a] > hitch * med for a in (0, 1)]
         if p['n'][0] * 2 < run['frames'] or p['n'][1] * 2 < run['frames']:
             why = 'few frames'
-        elif med > 0 and max(p['ftmax']) > hitch * med:
+        elif hit[0] or hit[1]:
             why = 'hitch'
+            hitches[0] += hit[0]
+            hitches[1] += hit[1]
         elif p[metric][0] < 0 or p[metric][1] < 0:
             why = 'metric not taken'
+        elif metric == 'pass' and p.get('passother'):
+            why = 'passes on another thread'
+            other += 1
         if why:
             drop[why] = drop.get(why, 0) + 1
             continue
@@ -153,7 +182,12 @@ def evaluate(run, metric, hitch, group, batch_sec, min_n):
     k = group if group else group_for(batch_sec, 2 * (run['frames'] + run['guard']), med)
     s = summarize(batches(d, k))
     aa = run['mode'] == 'A/A'
-    if s['n'] < max(2, min_n):
+    why = ''
+    if lopsided(*hitches):
+        why = f' (lopsided hitches: on {hitches[0]} / off {hitches[1]}: the lever may cause them)'
+    elif other:
+        why = f' (the passes ran on another thread than the frame boundary in {other} pair(s): no pass column)'
+    if why or s['n'] < max(2, min_n):
         v = 'INVALID'
     elif s['lo'] <= 0 <= s['hi']:
         v = 'A/A PASS' if aa else 'NOT RESOLVED'
@@ -161,7 +195,8 @@ def evaluate(run, metric, hitch, group, batch_sec, min_n):
         v = 'A/A FAIL'
     else:
         v = 'GO' if s['hi'] < 0 else 'NO-GO'
-    return v, s, {'pairs': len(pairs), 'clean': len(d), 'drop': drop, 'k': k, 'ft': med}
+    return v, s, {'pairs': len(pairs), 'clean': len(d), 'drop': drop, 'k': k, 'ft': med, 'hitches': hitches,
+                  'why': why}
 
 
 def main(argv=None):
@@ -173,40 +208,59 @@ def main(argv=None):
     ap.add_argument('--batch-sec', type=float, default=2.0)
     ap.add_argument('--hitch', type=float, default=2.0)
     ap.add_argument('--min', type=int, default=8, help='fewest batches for a verdict (J 2: 8 for render-thread time)')
-    ap.add_argument('--no-aa', action='store_true', help='read A/B runs without a passing A/A run in the same input')
+    ap.add_argument('--aa-mde', type=float, default=1.5, help='the A/A MDE may be at most this x the A/B MDE')
+    ap.add_argument('--no-aa', action='store_true', help='read A/B runs without a passing A/A run in the same session')
     o = ap.parse_args(argv)
     if not os.path.exists(o.input):
         print(f'INVALID: {o.input} not found'); return 3
     runs = load(o.input)
     if not runs:
         print('INVALID: no "frame ab: start" line (or TSV header) in the input'); return 3
-    if o.run is not None and o.run not in runs:
-        print(f'INVALID: no run {o.run} (runs: {sorted(runs)})'); return 3
-    res = {rid: evaluate(r, o.metric, o.hitch, o.group, o.batch_sec, o.min) for rid, r in runs.items()}
+    sel = list(runs) if o.run is None else [k for k in runs if k[1] == o.run]
+    if not sel:
+        print(f'INVALID: no run {o.run} (runs: {sorted(k[1] for k in runs)})'); return 3
+    res = {k: evaluate(r, o.metric, o.hitch, o.group, o.batch_sec, o.min) for k, r in runs.items()}
+    sessions = len({k[0] for k in runs})
 
-    def key(r):
-        return (r['lever'], r['frames'], r['guard'])
-    aa_pass = {key(runs[i]) for i, (v, _, _) in res.items() if runs[i]['mode'] == 'A/A' and v == 'A/A PASS'}
-    aa_fail = {key(runs[i]) for i, (v, _, _) in res.items() if runs[i]['mode'] == 'A/A' and v == 'A/A FAIL'}
+    def key(k):
+        r = runs[k]
+        return (k[0], r['lever'], r['frames'], r['guard'])
+    aa_pass = {}   # key -> the smallest MDE of a passing A/A run
+    aa_fail = set()
+    for k, (v, s, _) in res.items():
+        if runs[k]['mode'] != 'A/A':
+            continue
+        if v == 'A/A PASS':
+            aa_pass[key(k)] = min(aa_pass.get(key(k), math.inf), s['mde'])
+        elif v == 'A/A FAIL':
+            aa_fail.add(key(k))
     last_ab = last_aa = None
-    for rid in (list(runs) if o.run is None else [o.run]):
-        r = runs[rid]
-        v, s, det = res[rid]
-        note = ''
+    for k in sel:
+        r = runs[k]
+        v, s, det = res[k]
+        note = det['why']
         if r['mode'] == 'A/B' and v != 'INVALID':
-            if key(r) in aa_fail:
-                v, note = 'A/A FAIL', ' (an A/A run of this input failed: the instrument, not the lever)'
-            elif key(r) not in aa_pass:
+            if key(k) in aa_fail:
+                v, note = 'A/A FAIL', ' (an A/A run of this session failed: the instrument, not the lever)'
+            elif key(k) not in aa_pass:
                 if o.no_aa:
                     note = ' (no A/A control: the MDE is unverified)'
                 else:
                     v, note = 'INVALID', (f' (no passing A/A run of {r["lever"]} {r["frames"]}/{r["guard"]} on {o.metric} '
-                                          f'in this input; --no-aa reads it anyway)')
+                                          f'in this session; --no-aa reads it anyway)')
+            elif aa_pass[key(k)] > o.aa_mde * s['mde']:
+                if o.no_aa:
+                    note = f' (A/A too weak: MDE {aa_pass[key(k)]:.4f} > {o.aa_mde:g} x {s["mde"]:.4f}; read anyway)'
+                else:
+                    v, note = 'INVALID', (f' (A/A too weak: its MDE {aa_pass[key(k)]:.4f} is over {o.aa_mde:g} x this '
+                                          f'run\'s {s["mde"]:.4f}; fly a longer A/A)')
         if r['mode'] == 'A/B':
             last_ab = v
         else:
             last_aa = v
         drop = ', '.join(f'{n} {w}' for w, n in sorted(det['drop'].items())) or 'none'
+        drop += f'; hitches on/off {det["hitches"][0]}/{det["hitches"][1]}'
+        rid = k[1] if sessions == 1 else f'{k[1]} (session {k[0]})'
         head = f'run {rid} {r["lever"]} {r["mode"]} on={r["on"]} off={r["off"]} {r["frames"]}/{r["guard"]} {o.metric}'
         if s['n'] == 0:
             print(f'{head}: 0 batches ({det["clean"]}/{det["pairs"]} clean pairs, dropped: {drop}) -> {v}{note}')

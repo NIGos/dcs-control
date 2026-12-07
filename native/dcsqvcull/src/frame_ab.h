@@ -6,9 +6,24 @@
 // fall on both arms alike at a scale of one second. One cycle = one pair; the first arm alternates per cycle (ON OFF,
 // OFF ON, ...) so a linear drift cancels over two pairs. Guard frames (the first G of each arm) are not counted.
 //
-// Only for levers without warm state, without hysteresis and without an effect on frame-generation pacing (J 2): the
-// RtLeanOff kill bits are; a lever whose apply is not a plain flag store is held out (bit 4096 swaps a hook slot).
+// Only for levers without warm state, without hysteresis and without an effect on frame-generation pacing (J 2).
+// [D3D] RtLeanOff, bit by bit (main/frame_ab.inc kRtLeanHeld holds the unsafe ones at the key's value):
+//   alternated, stateless per call (each call reads the flag and takes one path; nothing is kept between calls):
+//     1 ownship scan prefetch, 2 masks-only draw path, 32 mask replay save, 64 texture-check prefetch,
+//     256 pass name compare, 2048 DrawPre counters, 8192 mask replay reuse
+//   alternated, a cache that OFF frames neither clear nor freeze in a wrong state (ON frames find it as they left it):
+//     4 G-buffer probe VS memo (immutable entries, filled only in ON frames, never cleared), 16 table-write region
+//     cache (per-thread regions; a stale one faults once and takes the checked path), 128 pass record cache (cleared
+//     only where records leave the map)
+//   alternated, but their cost moves to other threads (render-thread time cannot see it: a GO on rt for these needs a
+//   process-CPU check): 512 command lists released by a pool worker, 1024 observer lanes (recorder threads too),
+//   16384 log writer kick (the log writer thread)
+//   HELD (never alternated): 8 G-buffer probe back-off (hysteresis: while set, BackoffNote is not called, the back-off
+//     table freezes and every key re-probes in step at the first ON frame); 4096 texture-bind variant (a hook-slot
+//     swap, not a flag)
 // A/A mode (T2, the mandatory control): both arms apply the same value through the same switch path.
+// Render-thread time (rt) sees only that thread; the pass column only the passes on the boundary thread (a pair whose
+// passes ran on another thread is flagged passtid=other and its pass column does not count).
 //
 // This header holds the pure parts (the block scheduler, the per-frame runner, the pair ring, the statistics) and the
 // few atomics the render-thread hooks read; main/frame_ab.inc drives it from the worker (start / stop, log, file).
@@ -33,7 +48,7 @@ enum Arm : int { kOn = 0, kOff = 1 };  // ON = the lever on (the treatment), OFF
 enum Lever : int { kLeverNone = 0, kLeverRtLeanOff = 1 };
 enum Mode : int { kModeOff = 0, kModeAB = 1, kModeAA = 2 };
 
-constexpr uint32_t kMinFrames = 4, kMaxFrames = 4096, kMaxGuard = 1024;
+constexpr uint32_t kMinFrames = 4, kMaxFrames = 4096, kMinGuard = 1, kMaxGuard = 1024;
 
 inline const char* LeverName(int lever) { return lever == kLeverRtLeanOff ? "RtLeanOff" : "none"; }
 // [Bench] FrameAbLever: the lever's name (case-insensitive); unknown -> kLeverNone.
@@ -57,7 +72,7 @@ struct Scheduler {
   uint32_t pos = 0;
   void Reset(uint32_t frames, uint32_t guard) {
     n = (std::max)(kMinFrames, (std::min)(kMaxFrames, frames));
-    g = (std::min)(kMaxGuard, guard);
+    g = (std::max)(kMinGuard, (std::min)(kMaxGuard, guard));  // at least one: the switch frame is never counted
     cycle = 0;
     pos = 0;
   }
@@ -88,6 +103,7 @@ struct ArmAcc {
   uint64_t passTicks = 0;  // top-level pass TSC ticks over the counted frames
   int64_t qpc = 0;         // frame intervals (QPC ticks) over the counted frames
   int64_t qpcMax = 0;      // the longest counted interval (a hitch)
+  uint32_t passForeign = 0;  // counted frames in which a top-level pass ran on another thread than the boundary
 };
 struct PairRec {
   uint64_t run = 0;
@@ -117,10 +133,12 @@ struct Runner {
   }
   // At a frame boundary: the interval that just ended goes to its slot's arm (if counted); a pair that ends there is
   // written to *out (*emitted = true). Returns the arm the next interval runs under (the caller applies it on a change).
-  int OnFrame(uint32_t tid, uint64_t cyc, int64_t qpc, uint64_t passTicks, PairRec* out, bool* emitted) {
+  int OnFrame(uint32_t tid, uint64_t cyc, int64_t qpc, uint64_t passTicks, PairRec* out, bool* emitted,
+              bool passForeign = false) {
     *emitted = false;
     if (haveCur && cur.counted) {
       ArmAcc& a = acc[cur.arm];
+      if (passForeign) a.passForeign++;
       if (havePrev && tid == prevTid && cyc >= prevCyc && qpc > prevQpc) {
         a.frames++;
         a.rtCycles += cyc - prevCyc;
@@ -180,9 +198,11 @@ struct Ring {
 struct PairMs {
   double rt[2] = {0, 0}, pass[2] = {-1, -1}, ft[2] = {0, 0}, ftMax[2] = {0, 0};
   uint32_t n[2] = {0, 0}, bad[2] = {0, 0};
+  bool passOther = false;  // a pass ran on another thread in a counted frame: the pass column does not count
 };
 inline PairMs ToMs(const PairRec& r, double tscHz, double qpcToUs, bool passTaken) {
   PairMs m;
+  m.passOther = r.a[0].passForeign || r.a[1].passForeign;
   for (int k = 0; k < 2; ++k) {
     const ArmAcc& a = r.a[k];
     m.n[k] = a.frames;
@@ -276,23 +296,23 @@ inline std::string PairLine(uint64_t run, const PairRec& r, const PairMs& m) {
   char b[400];
   snprintf(b, sizeof(b),
            "frame ab pair: run=%llu cycle=%llu first=%s n=%u/%u bad=%u/%u rt_ms=%.4f/%.4f pass_ms=%.4f/%.4f "
-           "ft_ms=%.3f/%.3f ftmax_ms=%.3f/%.3f",
+           "ft_ms=%.3f/%.3f ftmax_ms=%.3f/%.3f passtid=%s",
            static_cast<unsigned long long>(run), static_cast<unsigned long long>(r.cycle),
            r.firstArm == kOn ? "on" : "off", m.n[0], m.n[1], m.bad[0], m.bad[1], m.rt[0], m.rt[1], m.pass[0],
-           m.pass[1], m.ft[0], m.ft[1], m.ftMax[0], m.ftMax[1]);
+           m.pass[1], m.ft[0], m.ft[1], m.ftMax[0], m.ftMax[1], m.passOther ? "other" : "same");
   return b;
 }
 // The same pair as a TSV row (frame_ab_<time>.tsv next to the log; header TsvHeader).
 inline const char* TsvHeader() {
   return "run\tcycle\tfirst\tn_on\tn_off\tbad_on\tbad_off\trt_on_ms\trt_off_ms\tpass_on_ms\tpass_off_ms\tft_on_ms\t"
-         "ft_off_ms\tftmax_on_ms\tftmax_off_ms\n";
+         "ft_off_ms\tftmax_on_ms\tftmax_off_ms\tpasstid\n";
 }
 inline std::string TsvRow(uint64_t run, const PairRec& r, const PairMs& m) {
   char b[400];
-  snprintf(b, sizeof(b), "%llu\t%llu\t%s\t%u\t%u\t%u\t%u\t%.4f\t%.4f\t%.4f\t%.4f\t%.3f\t%.3f\t%.3f\t%.3f\n",
+  snprintf(b, sizeof(b), "%llu\t%llu\t%s\t%u\t%u\t%u\t%u\t%.4f\t%.4f\t%.4f\t%.4f\t%.3f\t%.3f\t%.3f\t%.3f\t%s\n",
            static_cast<unsigned long long>(run), static_cast<unsigned long long>(r.cycle),
            r.firstArm == kOn ? "on" : "off", m.n[0], m.n[1], m.bad[0], m.bad[1], m.rt[0], m.rt[1], m.pass[0],
-           m.pass[1], m.ft[0], m.ft[1], m.ftMax[0], m.ftMax[1]);
+           m.pass[1], m.ft[0], m.ft[1], m.ftMax[0], m.ftMax[1], m.passOther ? "other" : "same");
   return b;
 }
 
@@ -306,6 +326,7 @@ std::atomic<int> g_lever{kLeverNone};
 std::atomic<uint32_t> g_val[2];           // the lever's value in [kOn], [kOff] (static: zero)
 std::atomic<uint32_t> g_frames{32}, g_guard{4};
 std::atomic<uint64_t> g_run{0};
+std::atomic<bool> g_passForeign{false};  // a top-level pass ran on another thread since the last boundary
 std::atomic<uint32_t> g_frameTid{0};     // the thread the boundaries came from (the worker compares it with the passes')
 Ring g_ring;
 // Render thread only.
@@ -319,7 +340,14 @@ using ApplyFn = void (*)(int lever, uint32_t value);
 std::atomic<ApplyFn> g_apply{nullptr};
 
 // The pass hook's share (pass_timing.h, top-level passes only; one writer: the render thread).
+// A pass on another thread than the boundary's flags the frame (its ticks would mix intervals: the pass column does
+// not count for that pair).
 inline void AddPassTicks(uint64_t t) {
+  const uint32_t ft = g_frameTid.load(std::memory_order_relaxed);
+  if (ft && GetCurrentThreadId() != ft) {
+    g_passForeign.store(true, std::memory_order_relaxed);
+    return;
+  }
   g_passTicks.store(g_passTicks.load(std::memory_order_relaxed) + t, std::memory_order_relaxed);
 }
 
@@ -332,6 +360,7 @@ inline void OnFrameActive(int64_t qpcNow) {
     g_runGen = gen;
     g_lastArm = -1;
     g_passTicks.store(0, std::memory_order_relaxed);
+    g_passForeign.store(false, std::memory_order_relaxed);
   }
   ULONG64 cyc = 0;
   QueryThreadCycleTime(GetCurrentThread(), &cyc);
@@ -341,7 +370,8 @@ inline void OnFrameActive(int64_t qpcNow) {
   g_passTicks.store(0, std::memory_order_relaxed);
   PairRec rec;
   bool emitted = false;
-  const int arm = g_runner.OnFrame(tid, cyc, qpcNow, pt, &rec, &emitted);
+  const bool foreign = g_passForeign.exchange(false, std::memory_order_relaxed);
+  const int arm = g_runner.OnFrame(tid, cyc, qpcNow, pt, &rec, &emitted, foreign);
   if (emitted) {
     rec.run = g_run.load(std::memory_order_relaxed);
     g_ring.Push(rec);

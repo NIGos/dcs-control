@@ -32,10 +32,15 @@ void Scheduler() {
     else if (x.arm == frameab::kOn) ++on;
     else ++off;
   }
-  frameab::Scheduler c;
+  frameab::Scheduler c, z;
   c.Reset(1, 5000);
-  Check(on == 32 && off == 32 && guard == 8 && c.n == frameab::kMinFrames && c.g == frameab::kMaxGuard,
-        "frame ab: scheduler 32 / 4: 32 counted per arm, 8 guard frames per cycle; N and G clamped");
+  z.Reset(32, 0);
+  Check(on == 32 && off == 32 && guard == 8 && c.n == frameab::kMinFrames && c.g == frameab::kMaxGuard && z.g == 1,
+        "frame ab: scheduler 32 / 4: 32 counted per arm, 8 guard frames per cycle; N and G clamped (G at least 1: the "
+        "switch frame is never counted)");
+  const std::string cl = invtest::ReadText(invtest::SrcDir() + L"main\\config_load.inc");
+  Check(cl.find("c.frameAbGuard = std::max(static_cast<int>(frameab::kMinGuard)") != std::string::npos,
+        "frame ab: [Bench] FrameAbGuard clamped to at least 1 at load");
 }
 
 // A synthetic render thread: each interval costs the arm's cycles, the first interval after an arm switch a
@@ -72,13 +77,13 @@ void Runner() {
   Check(ok, "frame ab: runner: each pair holds N counted frames per arm with exactly that arm's cycles and pass ticks; "
             "the switch transient falls in the guard frames");
   // A counted frame on another thread (or a cycle count going back) is not a sample: counted as bad.
-  r.Reset(4, 0);
+  r.Reset(4, 1);
   frameab::PairRec rec;
   bool emitted = false;
   cyc = 0;
   qpc = 0;
   std::vector<frameab::PairRec> got;
-  for (int f = 0; f < 9; ++f) {
+  for (int f = 0; f < 11; ++f) {
     cyc += 100;
     qpc += 10;
     r.OnFrame(f == 3 ? 8 : 7, cyc, qpc, 0, &rec, &emitted);
@@ -86,6 +91,39 @@ void Runner() {
   }
   Check(got.size() == 1 && got[0].a[0].frames == 2 && got[0].a[0].bad == 2 && got[0].a[1].frames == 4,
         "frame ab: runner: an interval that starts or ends on another thread is counted bad, not sampled");
+  // 3: a pass on another thread in a counted frame flags the pair: passtid=other, its pass column does not count.
+  r.Reset(4, 1);
+  got.clear();
+  cyc = 0;
+  qpc = 0;
+  for (int f = 0; f < 11; ++f) {
+    cyc += 100;
+    qpc += 10;
+    r.OnFrame(7, cyc, qpc, 5, &rec, &emitted, f == 8);
+    if (emitted) got.push_back(rec);
+  }
+  bool foreignOk = got.size() == 1 && got[0].a[1].passForeign == 1 && got[0].a[0].passForeign == 0;
+  if (foreignOk) {
+    const frameab::PairMs fm = frameab::ToMs(got[0], 3e9, 1.0, true);
+    foreignOk = fm.passOther && frameab::PairLine(1, got[0], fm).find(" passtid=other") != std::string::npos;
+    got[0].a[1].passForeign = 0;
+    const frameab::PairMs sm = frameab::ToMs(got[0], 3e9, 1.0, true);
+    foreignOk = foreignOk && !sm.passOther && frameab::PairLine(1, got[0], sm).find(" passtid=same") != std::string::npos;
+  }
+  frameab::g_frameTid = GetCurrentThreadId() + 1;  // the boundary on "another" thread: this thread's pass is foreign
+  frameab::g_passTicks = 0;
+  frameab::g_passForeign = false;
+  frameab::AddPassTicks(1000);
+  const bool flagged = frameab::g_passForeign.load() && frameab::g_passTicks.load() == 0;
+  frameab::g_frameTid = GetCurrentThreadId();
+  frameab::g_passForeign = false;
+  frameab::AddPassTicks(1000);
+  const bool counted = !frameab::g_passForeign.load() && frameab::g_passTicks.load() == 1000;
+  frameab::g_frameTid = 0;
+  frameab::g_passTicks = 0;
+  Check(foreignOk && flagged && counted,
+        "frame ab: a top-level pass on another thread than the boundary flags its frame (no ticks mixed in); the pair "
+        "reads passtid=other");
 }
 
 void Ring() {
@@ -157,18 +195,21 @@ void Keys() {
   Check(frameab::ParseLever(L"RtLeanOff") == frameab::kLeverRtLeanOff && frameab::ParseLever(L"rtleanoff") == 1 &&
             frameab::ParseLever(L"Water") == frameab::kLeverNone && frameab::ParseLever(L"") == frameab::kLeverNone,
         "frame ab: FrameAbLever names RtLeanOff (case-insensitive); anything else is no lever");
-  uint32_t on = 0, off = 0;
-  bool held = false;
+  uint32_t on = 0, off = 0, held = 0;
   fabw::RtLeanArms(frameab::kModeAB, 512, 512, &on, &off, &held);
   bool ok = on == 0 && off == 512 && !held;
   fabw::RtLeanArms(frameab::kModeAB, 512, 1024 | 4096, &on, &off, &held);
-  ok = ok && on == 512 && off == (512 | 1024) && held;
+  ok = ok && on == 512 && off == (512 | 1024) && held == 4096;
+  fabw::RtLeanArms(frameab::kModeAB, 512, 8 | 512, &on, &off, &held);  // bit 8 held: the key's 0 in both arms
+  ok = ok && on == 0 && off == 512 && held == 8;
+  fabw::RtLeanArms(frameab::kModeAB, 8, 8 | 1024, &on, &off, &held);   // bit 8 held: the key's 8 in both arms
+  ok = ok && on == 8 && off == (8 | 1024) && held == 8;
   fabw::RtLeanArms(frameab::kModeAA, 512, 1024, &on, &off, &held);
   ok = ok && on == 512 && off == 512;
   fabw::RtLeanArms(frameab::kModeAB, 0, 0xffffffffu, &on, &off, &held);
-  ok = ok && on == 0 && off == (kRtLeanOffMask & ~4096u);
-  Check(ok, "frame ab: RtLeanOff arms: ON = key without the mask, OFF = key with it; A/A = the key in both; bit 4096 "
-            "(a hook-slot swap) held at the key's value");
+  ok = ok && on == 0 && off == (kRtLeanOffMask & ~(4096u | 8u)) && held == (4096u | 8u);
+  Check(ok, "frame ab: RtLeanOff arms: ON = key without the mask, OFF = key with it; A/A = the key in both; bits 8 "
+            "(probe back-off: hysteresis) and 4096 (a hook-slot swap) held at the key's value");
   // FrameAbApply reaches the same flags as the worker's second.
   const uint32_t off0 = g_smallRtOff.load();
   FrameAbApply(frameab::kLeverRtLeanOff, kSr2ObsLane | kSr2ClRelease);
@@ -309,9 +350,22 @@ void WorkerRun() {
   TickFrameAb(false);  // start A/B
   const bool ab = g_active.load() && g_val[kOn].load() == 512 && g_val[kOff].load() == (512 | 1024);
   frames(10 * 3 + 1);
+  // 4: the engine state changes (F9): the run stops, the undrained pairs are dropped
+  const bool enabled0 = g_enabled.load();
+  g_enabled = !enabled0;
+  TickFrameAb(false);  // stop (engine)
+  const bool engineStop = !g_active.load() && fabw::g_w.discardPending;
+  TickFrameAb(false);  // finish: 3 pairs dropped
+  g_enabled = enabled0;
   g_cfg.frameAb = kModeOff;
-  TickFrameAb(false);  // stop
-  TickFrameAb(false);  // finish
+  TickFrameAb(false);  // nothing to start
+  // 1: a mask of held bits only alternates nothing: not started
+  g_cfg.frameAb = kModeAB;
+  g_cfg.frameAbMask = 8 | 4096;
+  TickFrameAb(false);
+  const bool heldRefused = !g_active.load() && !fabw::g_w.running;
+  g_cfg.frameAb = kModeOff;
+  TickFrameAb(false);
   ConfigurePerception();  // the worker's next step: the key again
   const bool back = !g_active.load() && !g_ownsRtLean.load() && (g_smallRtOff.load() & kSr2All) == (512u & kSr2All);
   const std::string log = StopReportCapture();
@@ -325,21 +379,23 @@ void WorkerRun() {
             has("frame ab: end run=") && has("mode=A/B on=512 off=1536"),
         "frame ab: worker: a key change stops, releases RtLeanOff a second later, restarts as A/B (512 / 1536); "
         "FrameAb=0 stops and the key is applied again");
+  Check(engineStop && has("frame ab: stop run=") && has("(engine state changed (F9 optimisation / kill switch))") &&
+            has(": 3 pairs since the last drain dropped"),
+        "frame ab: worker: an engine state change (F9) stops the run and drops the undrained pairs, logged");
+  Check(heldRefused && has("alternates no RtLeanOff bit (bits 8 and 4096 are held"),
+        "frame ab: worker: FrameAbMask of held bits only (8 | 4096): not started, logged");
   // The TSV of the last run: header and rows.
   bool tsvOk = false;
   {
     WIN32_FIND_DATAW fd;
     HANDLE h = FindFirstFileW(L"./frame_ab_*.tsv", &fd);
-    if (h != INVALID_HANDLE_VALUE) {
-      std::wstring newest;
-      FILETIME t{};
+    if (h != INVALID_HANDLE_VALUE) {  // the A/A run's file (12 rows; the A/B run's 3 pairs were dropped at the F9 change)
       do {
-        if (CompareFileTime(&fd.ftLastWriteTime, &t) >= 0) t = fd.ftLastWriteTime, newest = fd.cFileName;
+        const std::string s = invtest::ReadText(std::wstring(L"./") + fd.cFileName);
+        tsvOk = tsvOk || (s.find("# frame ab run=") == 0 && s.find("rt_on_ms") != std::string::npos &&
+                          s.find("ftmax_off_ms\tpasstid") != std::string::npos && std::count(s.begin(), s.end(), '\n') >= 14);
       } while (FindNextFileW(h, &fd));
       FindClose(h);
-      const std::string s = invtest::ReadText(L"./" + newest);
-      tsvOk = s.find("# frame ab run=") == 0 && s.find("rt_on_ms") != std::string::npos &&
-              std::count(s.begin(), s.end(), '\n') >= 4;
     }
   }
   Check(tsvOk, "frame ab: worker: frame_ab_<time>.tsv with the run header, the column header and a row per pair");
