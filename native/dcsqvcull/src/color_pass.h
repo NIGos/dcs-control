@@ -1842,6 +1842,9 @@ inline bool FxViewPre(ID3D11DeviceContext* c, int v, Objects* o, const Bound& b)
     }
   }
   vrfx::FxCb cb = FxBuild(v, b.rtd.Width, b.rtd.Height, depthOk);
+  // f7 vram-engine: GazeDof turned off (the key, not a momentary dofOn 0): its prep / tile targets (~7.6 MB at the
+  // pilot's sizes) go; EnsureFxTargets makes them again at the next DoF view. Nothing reads them while the key is off.
+  if (!vrfx::g_wantDof.load(std::memory_order_relaxed) && o->prepTex) o->ReleaseFxTargets();
   if (cb.dofOn > 0 &&
       !o->EnsureFxTargets(static_cast<UINT>(cb.halfW), static_cast<UINT>(cb.halfH), static_cast<UINT>(cb.tilesX),
                           static_cast<UINT>(cb.tilesY))) {

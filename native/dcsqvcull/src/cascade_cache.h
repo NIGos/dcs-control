@@ -1213,7 +1213,20 @@ bool Apply(bool on, uint32_t mask, uint32_t maxAge, uint32_t marginPct, uint32_t
     }
     return true;
   }
-  if (g_disabled.load()) return true;
+  if (g_disabled.load()) {
+    // f7 vram-engine: latched off after a fault, the cache copies (33.5 MB per cascade at 4096^2 D16) are never read
+    // again: freed once nothing runs inside the hooks (entries after this see g_disabled and pass through).
+    bool held = false;
+    {
+      std::lock_guard<std::mutex> lock(g_lock);
+      for (const Slot& s : g_slot) held = held || s.tex;
+    }
+    if (held && Quiet(5)) {
+      ReleaseTextures();
+      Log("cascade cache: latched off: its cache textures released");
+    }
+    return true;
+  }
   if (!Install()) return false;
   if (!g_on.exchange(true)) {
     ResetCaches();

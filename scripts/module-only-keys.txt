@@ -43,6 +43,7 @@ D3D	TreesByLimitSec	off by default until a live A/B (N4 trees by what limits, fa
 D3D	BillboardPrefilterCache	off by default until a live A/B (fable audit 2026-12-07 A5; dev ini)
 D3D	CockpitIpdLearnSparse	off by default until a live A/B (fable audit 2026-12-07 A5; dev ini)
 Dev	SymbologyPublishAlways	developer key (R97: publish without the reader's heartbeat)
+Dev	TrimAfterFlySec	developer key (f7 VRAM item H: one IDXGIDevice3::Trim after a load, live check only), default 0
 DLSS	EdgeRepairDepthRatio	tuning of EdgeRepair (depth source)
 DLSS	EdgeRepairFlatFrames	tuning of EdgeRepair (flat backgrounds)
 DLSS	EdgeRepairFrames	tuning of EdgeRepair
@@ -78,6 +79,7 @@ Perception	CockpitTrueIpdOverlayMvp	tuning of CockpitTrueIpd overlays, default 1
 Perception	CockpitTrueIpdOverlayRestore	developer A/B (dev ini), default 0
 Perception	CockpitTrueIpdPrevLog	developer trace (dev ini)
 Perception	CockpitTrueIpdTestShiftMm	developer test shift (dev ini), default 0
+Perception	FarDepthMaskPostInPlace	FarDepthOverlayMask VRAM option (post read in place, exact; 0 = fallback to the 2w pair scratch), default 1 ships
 Perception	FarDepthOverlayMask	FarDepthExport VRAM option (R8 overlay mask, exact), default 0 ships until a live HUD check
 Perception	FarDepthOverlayTrace	developer trace (dev ini)
 Perception	FarDepthPostOverlay	tuning of FarDepthExport, default 1 ships

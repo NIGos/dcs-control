@@ -1071,6 +1071,7 @@ Run g_fxRun[4];
 bool g_fxRunValid[4] = {};
 
 #include "far_depth.h"  // [Perception] FarDepthExport: the focus views' depth for Quad Views' Far depth
+#include "dxgi_trim.h"  // [Dev] TrimAfterFlySec: one IDXGIDevice3::Trim after a load (f7 vram-engine, item H)
 
 // Shared memory (opened by Tick, used by the render thread and the worker).
 HANDLE g_gazeMap = nullptr;
@@ -4433,8 +4434,16 @@ int g_hdrLogN[2] = {};
 int g_hdrLearnView = -1;  // ToneMappingPass of this view: its first draw's PS SRV 0 is learnt
 bool g_hdrArmOwn = false;  // the learning arm is ours (no overlay / trace arm under it)
 bool g_dlssSeen[2] = {};   // this frame: the view's DLSSPass ended
+// 5g. The cached mask views of DCS's HDR source r (an SRV holds its texture): dropped with our reference to it.
+void HdrSourceViewsRelease(ID3D11Resource* r) {
+  ID3D11Texture2D* t = nullptr;
+  if (!r || FAILED(r->QueryInterface(__uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&t))) || !t) return;
+  t->Release();  // identity only: r is still referenced by the caller
+  fdexport::ReleaseMaskViewsOf(t);
+}
 void HdrRelease() {
   for (HdrSrc& h : g_hdr) {
+    HdrSourceViewsRelease(h.res);
     if (h.res) h.res->Release();
     h = HdrSrc{};
   }
@@ -6788,8 +6797,8 @@ bool OverlayMaskReady(ID3D11Device* dev) {
     g_omc.logged = true;
     if (ok)
       Log("far depth: overlay mask on (FarDepthOverlayMask=1): each focus view pushes a %s R8 mask instead of the "
-          "HDR pair; the pair lives in a scratch shared by both eyes",
-          "2w x h");
+          "HDR pair; the pair lives in a scratch shared by both eyes%s",
+          "2w x h", fdexport::g_maskInPlace.load() ? " (pre copy only: the post is read in place, FarDepthMaskPostInPlace=1)" : "");
     else
       Log("far depth: overlay mask unavailable (%s): the HDR pair is pushed as before (logged once)", why.c_str());
   }
@@ -6824,6 +6833,70 @@ bool RunOverlayMask(ID3D11Texture2D* pair, DXGI_FORMAT viewFmt, ID3D11Texture2D*
   return true;
 }
 
+// 5g. MaskMain with the pre copy in `pre` (w x h at (0, 0)) and the post read in place: DCS's HDR source p.postSrc,
+// subresource p.postSub, box p.postBox, through an SRV in viewFmt (ToneMappingPass's own). When D3D11 refuses that
+// SRV (the source still bound as an output: the bound slot reads back null) or it cannot be made, the post box is
+// copied into the post scratch and read at (0, 0), as the copy path. Same bindings saved and restored as
+// RunOverlayMask. inPlace: the source was read in place.
+bool RunOverlayMaskInPlace(const fdexport::PendingPush& p, ID3D11Texture2D* pre, ID3D11Texture2D* mask, UINT w,
+                           UINT h, bool& inPlace) {
+  State& s = g_s;
+  inPlace = false;
+  if (!OverlayMaskReady(s.dev) || !pre || !mask || !p.postSrc || !w || !h) return false;
+  const DXGI_FORMAT viewFmt = p.maskViewFmt;
+  auto* srvPre = static_cast<ID3D11ShaderResourceView*>(fdexport::MaskViewFor(s.dev, pre, viewFmt, false));
+  auto* uav = static_cast<ID3D11UnorderedAccessView*>(fdexport::MaskViewFor(s.dev, mask, DXGI_FORMAT_R8_UNORM, true));
+  if (!srvPre || !uav) return false;
+  ID3D11Texture2D* src = nullptr;  // identity only below (p.postSrc holds the reference)
+  if (SUCCEEDED(p.postSrc->QueryInterface(__uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&src))) && src)
+    src->Release();
+  auto* srvSrc =
+      src ? static_cast<ID3D11ShaderResourceView*>(fdexport::MaskViewFor(s.dev, src, viewFmt, false, p.postSub))
+          : nullptr;
+  ID3D11DeviceContext* c = s.ctx;
+  Saved sv;
+  SaveState(c, s.ctx1, sv);
+  ID3D11Buffer* cbs[2] = {g_omc.cb, nullptr};
+  c->CSSetConstantBuffers(0, 2, cbs);
+  c->CSSetShader(g_omc.cs, nullptr, 0);
+  ID3D11ShaderResourceView* srvs[2] = {srvPre, srvSrc};
+  c->CSSetShaderResources(0, 2, srvs);
+  if (srvSrc) {
+    ID3D11ShaderResourceView* got = nullptr;
+    c->CSGetShaderResources(1, 1, &got);
+    inPlace = got == srvSrc;
+    if (got) got->Release();
+  }
+  bool ok = true;
+  if (!inPlace) {
+    fdexport::g_maskPostBound++;
+    D3D11_TEXTURE2D_DESC pd{};
+    pre->GetDesc(&pd);
+    ID3D11Texture2D* post = fdexport::TakePostScratch(s.dev, pd.Format, w, h);
+    auto* srvPost =
+        post ? static_cast<ID3D11ShaderResourceView*>(fdexport::MaskViewFor(s.dev, post, viewFmt, false)) : nullptr;
+    if (srvPost) {
+      c->CopySubresourceRegion(post, 0, 0, 0, 0, p.postSrc, p.postSub, &p.postBox);
+      c->CSSetShaderResources(1, 1, &srvPost);
+    } else {
+      ok = false;
+    }
+  }
+  if (ok) {
+    const fdmask::MaskConstants k = fdmask::MakeMaskConstants(w, h, inPlace ? p.postBox.left : 0,
+                                                              inPlace ? p.postBox.top : 0, true, fdmask::kSrgbThreshold);
+    c->UpdateSubresource(g_omc.cb, 0, nullptr, &k, 0, 0);
+    const UINT keep = static_cast<UINT>(-1);
+    c->CSSetUnorderedAccessViews(0, 1, &uav, &keep);
+    c->Dispatch((w + 15) / 16, (h + 15) / 16, 1);
+  }
+  ID3D11ShaderResourceView* nullSrv[2] = {};
+  c->CSSetShaderResources(0, 2, nullSrv);
+  RestoreState(c, s.ctx1, sv);
+  if (ok && inPlace) fdexport::g_maskInPlaceRuns++;
+  return ok;
+}
+
 // 5c. At view `view`'s CopyToHMDPass begin: the post-overlay copy of the
 // pre-overlay box to (w, 0) of the same texture, then the push.
 void FarPostOverlay(int view) {
@@ -6837,13 +6910,21 @@ void FarPostOverlay(int view) {
   Bind before;
   if (check) before = ReadBind(c, s.ctx1);
   const UINT w = p.postBox.right - p.postBox.left;
-  c->CopySubresourceRegion(p.postDst, 0, w, 0, 0, p.postSrc, p.postSub, &p.postBox);
   bool masked = true;
-  if (p.maskDst) {
-    // 5f: the overlay mask from the scratch pair into the view's ring texture; the scratch is free again after it.
-    masked = RunOverlayMask(p.postDst, p.maskViewFmt, p.maskDst, w, p.postBox.bottom - p.postBox.top);
+  if (p.maskDst && p.maskInPlace) {
+    // 5g: the pre copy in the scratch, the post read in place (or copied when the source is still an output).
+    bool inPlace = false;
+    masked = RunOverlayMaskInPlace(p, p.postDst, p.maskDst, w, p.postBox.bottom - p.postBox.top, inPlace);
     if (p.scratch >= 0) fdexport::g_scratchOwner[p.scratch] = -1;
     p.scratch = -1;
+  } else {
+    c->CopySubresourceRegion(p.postDst, 0, w, 0, 0, p.postSrc, p.postSub, &p.postBox);
+    if (p.maskDst) {
+      // 5f: the overlay mask from the scratch pair into the view's ring texture; the scratch is free again after it.
+      masked = RunOverlayMask(p.postDst, p.maskViewFmt, p.maskDst, w, p.postBox.bottom - p.postBox.top);
+      if (p.scratch >= 0) fdexport::g_scratchOwner[p.scratch] = -1;
+      p.scratch = -1;
+    }
   }
   if (check) {
     fdexport::g_stateChecks++;
@@ -6893,6 +6974,7 @@ void HdrLearnDraw(const D3D11_VIEWPORT& vp, UINT nvp) {
       p.d.flags &= ~static_cast<uint32_t>(DCSVR_DEPTH_HAS_PRE_OVERLAY | DCSVR_DEPTH_PRE_POST_OVERLAY);
       fdexport::g_hdrMismatch++;
     }
+    HdrSourceViewsRelease(h.res);  // 5g
     if (h.res) h.res->Release();
     h = HdrSrc{};
     if (res && sub != ~0u) {
@@ -6969,15 +7051,20 @@ void FarHdrPre(int view) {
   // 5f: with the overlay mask the pair goes into a shared scratch and the ring holds the R8 mask the push names.
   const bool mask = fdexport::g_maskOn.load(std::memory_order_relaxed) &&
                     fdexport::g_postOn.load(std::memory_order_relaxed) && OverlayMaskReady(s.dev);
-  if (!mask) fdexport::ReleaseScratch();  // the mask was turned off: the free scratch pairs go
+  if (!mask) {  // the mask was turned off: the free scratch pairs go, and every cached mask view (5g: DCS's source too)
+    fdexport::ReleaseScratch();
+    fdexport::ReleaseMaskViews();
+  }
   if (fdexport::g_maskOn.load(std::memory_order_relaxed) && !mask) fdexport::g_maskNoCs++;
   ID3D11Texture2D* pre = nullptr;
   ID3D11Texture2D* scratch = nullptr;
   int scratchIndex = -1;
+  // 5g: the post read in place needs a scratch for the pre copy only.
+  const bool inPlace = mask && fdexport::g_maskInPlace.load(std::memory_order_relaxed);
   if (mask) {
     pre = fdexport::EnsurePreTex(s.dev, view, slot, DXGI_FORMAT_R8_UNORM, 2 * bw, bh, slots, true);
     if (pre) {
-      scratch = fdexport::TakeScratch(s.dev, view, dstFmt, 2 * bw, bh, scratchIndex);
+      scratch = fdexport::TakeScratch(s.dev, view, dstFmt, inPlace ? bw : 2 * bw, bh, scratchIndex);
       if (!scratch) {  // both held, or the texture refused: its own count, not the format's (REVIEW_R5 #8)
         fdexport::g_scratchFails++;
         return;
@@ -7017,6 +7104,7 @@ void FarHdrPre(int view) {
   p.scratch = scratchIndex;
   p.maskDst = mask ? pre : nullptr;
   p.maskViewFmt = h.viewFmt;
+  p.maskInPlace = inPlace;
   if (!fdexport::g_preLogged[view - 2]) {
     fdexport::g_preLogged[view - 2] = true;
     Log("far depth: HDR coverage of HMD view %d: pre at the %s, post at the ToneMappingPass begin: source %ux%u "
@@ -7416,6 +7504,7 @@ void EndFrame() {
   ++s.frame;
   ::dmask::g_frame.store(s.frame, std::memory_order_relaxed);  // [DLSS] masks: last frame's no longer match (FindViewMasks)
   g_frames++;
+  dxtrim::OnFrameEnd(s.dev, g_quadFrame.load(std::memory_order_relaxed));  // [Dev] TrimAfterFlySec (0: returns)
   symtr::EndFrame();  // R94: the traced frame's text out, its copies polled, the next frame's role (cheap while idle)
   Poll();
   PollGrid();
@@ -8290,10 +8379,12 @@ void FarLogStats() {
   // 5f: the R8 overlay mask's own counters (FarDepthOverlayMask), only once it ran or was wanted.
   if (fdexport::g_maskOn.load() || fdexport::g_maskRuns.load() || fdexport::g_maskNoCs.load() || fdexport::g_scratchFails.load())
     Log("far depth: overlay mask %s: runs %llu, failed %llu, without its shader %llu; scratch pairs made %llu (a second "
-        "one %llu times), scratch not available %llu",
+        "one %llu times), scratch not available %llu; post read in place %llu (%s), source still an output %llu, post "
+        "scratch made %llu",
         fdexport::g_maskOn.load() ? "on" : "off", u(fdexport::g_maskRuns), u(fdexport::g_maskFails),
         u(fdexport::g_maskNoCs), u(fdexport::g_scratchCreates), u(fdexport::g_scratchSecond),
-        u(fdexport::g_scratchFails));
+        u(fdexport::g_scratchFails), u(fdexport::g_maskInPlaceRuns), fdexport::g_maskInPlace.load() ? "on" : "off",
+        u(fdexport::g_maskPostBound), u(fdexport::g_postScratchCreates));
   static const char* const kMode[3] = {"learning", "viewport", "after composite"};
   // In hdr coverage the copy point is not used (the colour comes from the DLSS output): "learning" read as a
   // learning that never ends (regress-07).

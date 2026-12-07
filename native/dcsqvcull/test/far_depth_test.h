@@ -440,11 +440,15 @@ void TestPipeline() {
   ID3D11Device* dev = nullptr;
   ID3D11DeviceContext* imm = nullptr;
   const D3D_FEATURE_LEVEL want[] = {D3D_FEATURE_LEVEL_11_1};
-  if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, want, 1, D3D11_SDK_VERSION, &dev, nullptr,
-                               &imm))) {
-    QvSkip("far depth pipeline: no WARP 11.1 device\n");
+  // QV_FAR_HW=1 (f7 vram-engine): the same pipeline on the real GPU (byte compare of the copies and the overlay mask on
+  // the hardware driver, not WARP). Needs artifacts\.lane\quiet.lock; default WARP.
+  const bool hw = getenv("QV_FAR_HW") != nullptr;
+  if (FAILED(D3D11CreateDevice(nullptr, hw ? D3D_DRIVER_TYPE_HARDWARE : D3D_DRIVER_TYPE_WARP, nullptr, 0, want, 1,
+                               D3D11_SDK_VERSION, &dev, nullptr, &imm))) {
+    QvSkip(hw ? "far depth pipeline: no hardware 11.1 device\n" : "far depth pipeline: no WARP 11.1 device\n");
     return;
   }
+  if (hw) printf("     far depth pipeline on the hardware device (QV_FAR_HW)\n");
   ID3D11DeviceContext1* c = nullptr;
   imm->QueryInterface(__uuidof(ID3D11DeviceContext1), reinterpret_cast<void**>(&c));
   if (!c || !CompileShaders()) {
@@ -641,6 +645,7 @@ void TestPipeline() {
   // -> HistogramPass -> ToneMappingPass (full-screen draw reading HDR into the
   // LDR target) -> DepthResolverPass2 -> OverlayLDRPass (no draw, ovlMode 3).
   bool toneOn = true;  // outside hdrSeq: a ToneMappingPass around the scene (5e: a module / setting without one)
+  bool hdrPop = false;  // 5g: unbind the HDR RTV at the OverlayHDRPass end (else it is still bound at the ToneMappingPass begin)
   bool hdrSeq = false, dlssOn = true;  // a GUIPass drawing into the view's target after its OverlayLDRPass
   bool cmpStateOk = true, hooksInPass = false;
   int flushSwitches = 0;
@@ -728,6 +733,10 @@ void TestPipeline() {
           c->RSSetViewports(1, &cv);
           const float hh[4] = {0, 4, 0, 1};
           c->ClearView(hdrRtv[i - 2], hh, &hudRect, 1);
+          if (hdrPop) {  // 5g: DCS's popFrameBuffer (the HDR buffer no longer an output at the ToneMappingPass begin)
+            ID3D11RenderTargetView* none = nullptr;
+            c->OMSetRenderTargets(1, &none, nullptr);
+          }
           ob(&ohdr, false);
           ob(&hist, true);
           ob(&hist, false);
@@ -1316,7 +1325,13 @@ void TestPipeline() {
     // 5f. FarDepthOverlayMask=1 on the same sequence: the pushed texture is the R8 mask (2w x h, left half 0, right
     // half 255 exactly where the HDR box at the ToneMappingPass begin differs from the DLSS output), the pair lives in
     // one scratch shared by both views (DCS draws them one after the other), DCS's bindings are the same around it.
-    {
+    // 5g (f7 vram-engine): three variants, the same mask texel for texel: 0 post read in place (DCS popped the HDR
+    // RTV), 1 in place wanted but the source still bound as the RTV (D3D11 nulls the SRV: post scratch copy), 2
+    // FarDepthMaskPostInPlace=0 (the 2w pair scratch of 5f).
+    for (int variant = 0; variant < 3; ++variant) {
+      hdrPop = variant == 0;
+      fdexport::g_maskInPlace = variant != 2;
+      const uint64_t ip0 = fdexport::g_maskInPlaceRuns.load(), pb0 = fdexport::g_maskPostBound.load();
       const uint64_t mr0 = fdexport::g_maskRuns.load(), mf0 = fdexport::g_maskFails.load(),
                      sc1 = fdexport::g_scratchCreates.load(), sd1 = fdexport::g_stateDiffs.load(),
                      sk1 = fdexport::g_stateChecks.load(), s2 = fdexport::g_scratchSecond.load();
@@ -1374,6 +1389,27 @@ void TestPipeline() {
             "two sizes: made once, grown once, then kept)");
       Check(fdexport::g_stateChecks.load() >= sk1 + 20 && fdexport::g_stateDiffs.load() == sd1,
             "far depth overlay mask: DCS's bindings identical around the copies and the dispatch");
+      {
+        const uint64_t ip = fdexport::g_maskInPlaceRuns.load() - ip0, pb = fdexport::g_maskPostBound.load() - pb0;
+        const UINT sw = fdexport::g_scratch[0].w;
+        printf("     overlay mask variant %d: post in place %llu, source still an output %llu, scratch %ux%u, post "
+               "scratch %s\n",
+               variant, static_cast<unsigned long long>(ip), static_cast<unsigned long long>(pb), sw,
+               fdexport::g_scratch[0].h, fdexport::g_postScratch.t ? "made" : "none");
+        if (variant == 0)
+          Check(ip == 10 && pb == 0 && sw == 300,
+                "far depth overlay mask 5g: post read in place in every run, the scratch holds the pre copy only (w x h)");
+        else if (variant == 1)
+          Check(ip == 0 && pb == 10 && fdexport::g_postScratch.t && sw == 300,
+                "far depth overlay mask 5g: HDR source still bound as the RTV -> SRV nulled by D3D11, detected, post "
+                "copied into the post scratch; same mask");
+        else
+          Check(ip == 0 && pb == 0 && sw >= 600,
+                "far depth overlay mask 5g off (FarDepthMaskPostInPlace=0): the 2w x h pair scratch as in 5f");
+      }
+      if (variant < 2) continue;
+      hdrPop = false;
+      fdexport::g_maskInPlace = true;
       fdexport::g_maskOn = false;
       for (int f = 0; f < 3; ++f) frame(order);  // back to the HDR pair
       bool back = true;
@@ -1384,6 +1420,7 @@ void TestPipeline() {
       }
       bool scratchGone = true;
       for (const fdexport::Tex& t : fdexport::g_scratch) scratchGone = scratchGone && !t.t;
+      scratchGone = scratchGone && !fdexport::g_postScratch.t;  // 5g
       Check(back && scratchGone, "far depth overlay mask off again: the HDR pair as before, the scratch pairs freed");
       // REVIEW_R5 #7: no cached mask view keeps a scratch or an R8 ring alive once the mask is off.
       bool viewsGone = true;

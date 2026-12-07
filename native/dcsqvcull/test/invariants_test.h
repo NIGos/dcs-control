@@ -120,11 +120,11 @@ const NotParts kNotParts[] = {
      "suiteCheckBoundCacheVerify rtmLightDiag rtmEmptyIndirect rtmEmptyEvery rtmEmptyOracle rtmEmptyOracleEvery rtmEmptyOracleDump rtmEmptySkip rtmTerrainRt rtmQuadtreeWalk "
      "rtmQuadtreeEvery rtmLogSec rtmBlock "
      "suiteBenchFilter suiteBenchCull suiteBenchThreads suiteBenchTimer d3dMeter recorderDetail logCensus perfIntervalSec "
-     "reloadFrameTimes vramIntervalSec shadowDebugInvert"},
+     "reloadFrameTimes vramIntervalSec devTrimAfterFlySec shadowDebugInvert"},
     {"perception / visual feature (Depth boost, far depth, Framegen exports, night tone): not an engine "
      "optimization, outside the kill switch by design",
      "fixationDepth altitudeExport sceneCutReset depthGrid fixationDepthVerify fixationDepthDump fixationTestGaze farDepthExport "
-     "farDepthSlots farDepthLogProj farDepthPreOverlay farDepthCoverageMode farDepthPostOverlay farDepthOverlayMask farDepthOverlayTrace "
+     "farDepthSlots farDepthLogProj farDepthPreOverlay farDepthCoverageMode farDepthPostOverlay farDepthOverlayMask farDepthMaskPostInPlace farDepthOverlayTrace "
      "cockpitMaskExport cockpitMaskDivisor cockpitMaskViews cockpitMaskNearM cockpitMaskDilate cockpitMaskDump "
      "cockpitMaskLog cockpitDepthExport cockpitDepthDump cockpitMotionExport cockpitMotionClass cockpitMotionDump "
      "cockpitMotionFocus cockpitMotionDepth cockpitMotionFocusAssumeJitterFree "
