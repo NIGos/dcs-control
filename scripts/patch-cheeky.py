@@ -3017,6 +3017,401 @@ replace('tests/openxr_calibration_tests.cpp', '#include "dcs_efficiency_tests.in
 replace('tests/openxr_calibration_tests.cpp', '''    try { dcs_status_block_test(); dcs_hook_scan_policy_test(); return 0; }''',
     '''    try { dcs_status_block_test(); dcs_hook_scan_policy_test(); dcs_transport_worker_unit_test(); return 0; }''')
 
+# F (Fable audit 2026-12-07, VRAM-AUDIT item F): DcsReuseFeatures=1 keeps the private D3D12 SR and DLSS-NR features of
+# the views DCS leaves behind at a mission load (dcs_release_idle_views) and gives them to the next load's views with
+# the same creation key on the same device, instead of releasing them and creating new ones (dcs_feature_reuse.hpp).
+# A reused feature's first evaluation is a history reset, exactly as a new feature's. Off by default; read at each idle
+# release and adoption. Log: "FEATURE_REUSE parked/adopted/released kind=SR|NR ...". Tests: --transport-dcs-reuse*
+# (dcs_feature_reuse_tests.inc) and dcs_feature_reuse_unit_test (--dcs-status).
+shutil.copyfile(root / 'patches/cheeky/dcs_feature_reuse.hpp', source / 'src/dcs_feature_reuse.hpp')
+replace(hooks, '#include "dcs_hold_upscale.hpp"\n', '#include "dcs_hold_upscale.hpp"\n#include "dcs_feature_reuse.hpp"\n')
+backend_cpp = 'src/d3d12_backend.cpp'
+replace(backend_cpp, '#include "eye_calibration_d3d12.hpp"\n', '#include "eye_calibration_d3d12.hpp"\n#include "dcs_feature_reuse.hpp"\n')
+replace(backend_cpp, '''    std::array<std::uint32_t, 3U> rr_modes{};
+};''', '''    std::array<std::uint32_t, 3U> rr_modes{};
+    bool operator==(const CanonicalFeatureKey&) const = default; // DCS Control (F): the same test as same_key
+};''')
+replace(backend_cpp, '''    bool has_key{};
+    bool has_crop{};
+};''', '''    bool has_key{};
+    bool has_crop{};
+    const void* dcs_device{}; // DCS Control (F): the private feature's device (identity only)
+};''')
+replace(backend_cpp, '''// DCS Control (A1 review H2): true when evaluate_d3d12_backend would reuse this view's private feature (no create).
+bool dcs_d3d12_feature_ready(''', '''// DCS Control (F): private SR features parked across DCS mission loads (dcs_feature_reuse.hpp). The pool is guarded
+// by canonical_views_mutex; releases happen under it, as the key-change release in evaluate_d3d12_backend does.
+struct DcsSrParked { NgxHandle* handle{}; D3D12ReleaseFeatureFn release{}; };
+static cheeky::dcsvr::DcsFeaturePool<CanonicalFeatureKey, DcsSrParked> dcs_sr_pool;
+
+static void dcs_sr_release_parked(const DcsSrParked& parked, const char* const reason) noexcept {
+    const double before = dcs_process_vram_mb();
+    if (parked.handle != nullptr && parked.release != nullptr) static_cast<void>(parked.release(parked.handle));
+    const double after = dcs_process_vram_mb();
+    trace_event("FEATURE_REUSE released kind=SR handle=%p reason=%s parked_left=%u vram_before_mb=%.1f vram_after_mb=%.1f "
+        "delta_mb=%+.1f", static_cast<void*>(parked.handle), reason, static_cast<unsigned>(dcs_sr_pool.size()), before,
+        after, after - before);
+}
+
+static void dcs_sr_release_parked(const std::vector<DcsSrParked>& list, const char* const reason) noexcept {
+    for (const auto& parked : list) dcs_sr_release_parked(parked, reason);
+}
+
+// Under canonical_views_mutex, from release_d3d12_view: true when the view's feature was parked (not to be released).
+static bool dcs_sr_park(const CanonicalViewState& view) noexcept {
+    if (!cheeky::dcsvr::dcs_reuse_parking_scope || view.private_handle == nullptr || view.release_feature == nullptr ||
+        !view.has_key || view.dcs_device == nullptr) return false;
+    std::vector<DcsSrParked> evicted;
+    if (!dcs_sr_pool.park(view.key, view.dcs_device, {view.private_handle, view.release_feature}, GetTickCount64(), evicted))
+        return false;
+    trace_event("FEATURE_REUSE parked kind=SR view=%llu handle=%p feature=%u input=%ux%u output=%ux%u quality=%u "
+        "flags=0x%08X parked=%u", static_cast<unsigned long long>(view.view_id), static_cast<void*>(view.private_handle),
+        view.key.feature, view.key.input_width, view.key.input_height, view.key.output_width, view.key.output_height,
+        view.key.perf_quality, view.key.create_flags, static_cast<unsigned>(dcs_sr_pool.size()));
+    dcs_sr_release_parked(evicted, "capacity");
+    return true;
+}
+
+// Under canonical_views_mutex, for a view about to create its private feature: takes a parked one with this key
+// (true), or releases one parked feature of this device that matches nothing before the create (false).
+static bool dcs_sr_adopt(CanonicalViewState& view, const CanonicalFeatureKey& key,
+    ID3D12GraphicsCommandList* const command_list) noexcept {
+    ID3D12Device* device{};
+    if (FAILED(command_list->GetDevice(IID_PPV_ARGS(&device))) || device == nullptr) return false;
+    view.dcs_device = device;
+    device->Release();
+    cheeky::dcsvr::dcs_reuse_arm(GetTickCount64());
+    if (dcs_sr_pool.size() == 0U) return false;
+    if (!current_settings().dcs_reuse_features) {
+        std::vector<DcsSrParked> all;
+        dcs_sr_pool.take_all(nullptr, all);
+        dcs_sr_release_parked(all, "key-off");
+        return false;
+    }
+    DcsSrParked parked{};
+    std::uint64_t parked_ms{};
+    if (dcs_sr_pool.adopt(key, view.dcs_device, parked, parked_ms)) {
+        view.private_handle = parked.handle;
+        view.release_feature = parked.release;
+        view.key = key;
+        view.has_key = true;
+        trace_event("FEATURE_REUSE adopted kind=SR view=%llu handle=%p feature=%u input=%ux%u output=%ux%u parked_s=%.1f "
+            "parked_left=%u (no create; this first evaluation resets the history)",
+            static_cast<unsigned long long>(view.view_id), static_cast<void*>(parked.handle), key.feature,
+            key.input_width, key.input_height, key.output_width, key.output_height,
+            static_cast<double>(GetTickCount64() - parked_ms) / 1000.0, static_cast<unsigned>(dcs_sr_pool.size()));
+        return true;
+    }
+    if (dcs_sr_pool.take_oldest(view.dcs_device, parked)) dcs_sr_release_parked(parked, "mismatch");
+    return false;
+}
+
+// After an evaluation, outside canonical_views_mutex: parked features nobody claimed (both kinds).
+static void dcs_reuse_expire() noexcept {
+    if (dcs_sr_pool.size() != 0U) {
+        std::vector<DcsSrParked> expired;
+        {
+            std::lock_guard lock(canonical_views_mutex);
+            dcs_sr_pool.expire(GetTickCount64(), expired);
+        }
+        dcs_sr_release_parked(expired, "unclaimed");
+    }
+    dcs_expire_parked_nr();
+}
+
+void dcs_release_parked_d3d12(const void* const device) noexcept {
+    std::vector<DcsSrParked> all;
+    std::lock_guard lock(canonical_views_mutex);
+    dcs_sr_pool.take_all(device, all);
+    dcs_sr_release_parked(all, "teardown");
+}
+
+// DCS Control (A1 review H2): true when evaluate_d3d12_backend would reuse this view's private feature (no create).
+bool dcs_d3d12_feature_ready(''')
+replace(backend_cpp, '''        if (view->private_handle == nullptr) {
+            NgxHandle* created{};''', '''        // DCS Control (F): a parked feature with this key instead of a create (dcs_feature_reuse.hpp).
+        if (view->private_handle == nullptr) static_cast<void>(dcs_sr_adopt(*view, key, command_list));
+        if (view->private_handle == nullptr) {
+            NgxHandle* created{};''')
+replace(backend_cpp, '''    restore_parameters(parameters, saved);
+    return result;
+}
+
+void release_d3d12_view(const DlssViewId view_id) noexcept {''', '''    restore_parameters(parameters, saved);
+    dcs_reuse_expire(); // DCS Control (F)
+    return result;
+}
+
+void release_d3d12_view(const DlssViewId view_id) noexcept {''')
+replace(backend_cpp, '''            handle = iterator->private_handle;
+            release = iterator->release_feature;
+            canonical_views.erase(iterator);''', '''            handle = iterator->private_handle;
+            release = iterator->release_feature;
+            if (dcs_sr_park(*iterator)) handle = nullptr; // DCS Control (F): kept for the next load's view
+            canonical_views.erase(iterator);''')
+replace(backend_cpp, '''void release_d3d12_resources() noexcept {
+    release_crop_motion12();''', '''void release_d3d12_resources() noexcept {
+    dcs_release_parked_d3d12(nullptr); // DCS Control (F)
+    release_crop_motion12();''')
+replace('src/backend.hpp', '''void skip_d3d12_history(DlssViewId view_id) noexcept;
+''', '''void skip_d3d12_history(DlssViewId view_id) noexcept;
+// DCS Control (F): releases the parked private SR features of a device (nullptr: all), before its NGX shutdown.
+void dcs_release_parked_d3d12(const void* device) noexcept;
+''')
+# Under DcsReuseFeatures the creation key also carries the private feature's device (a view's first create records it).
+replace(backend_cpp, '''            if (ngx_succeeded(result) && created != nullptr) {
+                view->private_handle = created;''', '''            if (ngx_succeeded(result) && created != nullptr) {
+                if (view->dcs_device == nullptr) {  // DCS Control (F): set by dcs_sr_adopt; here if it bailed early
+                    ID3D12Device* dcs_device{};
+                    if (SUCCEEDED(command_list->GetDevice(IID_PPV_ARGS(&dcs_device))) && dcs_device) {
+                        view->dcs_device = dcs_device;
+                        dcs_device->Release();
+                    }
+                }
+                view->private_handle = created;''')
+# DLSS-NR features.
+nr_cpp = 'src/dlss_nr.cpp'
+replace(nr_cpp, '#include "dlss_nr.hpp"\n', '#include "dlss_nr.hpp"\n#include "dcs_feature_reuse.hpp"\n')
+replace(nr_cpp, '''    std::uint32_t dcs_failed_run{}; // DCS Control: consecutive failed evaluations (dcs_nr_failure_latch.hpp)
+};''', '''    std::uint32_t dcs_failed_run{}; // DCS Control: consecutive failed evaluations (dcs_nr_failure_latch.hpp)
+    bool dcs_park{}; // DCS Control (F): released in a DcsReuseFeatures=1 idle release: its feature is parked
+};''')
+replace(nr_cpp, '''std::mutex nr_mutex;
+RuntimeState runtime;
+std::deque<ViewState> views;
+''', '''std::mutex nr_mutex;
+RuntimeState runtime;
+std::deque<ViewState> views;
+
+// DCS Control (F): DLSS-NR features parked across DCS mission loads (dcs_feature_reuse.hpp); guarded by nr_mutex.
+struct DcsNrParked { NgxParameters* parameters{}; NgxHandle* handle{}; };
+cheeky::dcsvr::DcsFeaturePool<FeatureKey, DcsNrParked> dcs_nr_pool;
+
+void dcs_nr_release_parked(const DcsNrParked& parked, const char* const reason) noexcept {
+    const double before = dcs_process_vram_mb();
+    if (parked.handle != nullptr && runtime.release_feature != nullptr) static_cast<void>(runtime.release_feature(parked.handle));
+    if (parked.parameters != nullptr && runtime.destroy_parameters != nullptr)
+        static_cast<void>(runtime.destroy_parameters(parked.parameters));
+    const double after = dcs_process_vram_mb();
+    trace_event("FEATURE_REUSE released kind=NR handle=%p reason=%s parked_left=%u vram_before_mb=%.1f vram_after_mb=%.1f "
+        "delta_mb=%+.1f", static_cast<void*>(parked.handle), reason, static_cast<unsigned>(dcs_nr_pool.size()), before,
+        after, after - before);
+}
+
+void dcs_nr_release_parked(const std::vector<DcsNrParked>& list, const char* const reason) noexcept {
+    for (const auto& parked : list) dcs_nr_release_parked(parked, reason);
+}
+
+// A retired view whose recordings are complete: its active feature goes to the pool (the caller releases the rest).
+void dcs_nr_park(ViewState& view) noexcept {
+    if (!view.dcs_park || view.handle == nullptr || view.parameters == nullptr || !view.has_key || view.feature_failed ||
+        runtime.device == nullptr) return;
+    std::vector<DcsNrParked> evicted;
+    if (!dcs_nr_pool.park(view.key, runtime.device, {view.parameters, view.handle}, GetTickCount64(), evicted)) return;
+    trace_event("FEATURE_REUSE parked kind=NR view=%llu handle=%p input=%ux%u order=%u preset=%u parked=%u",
+        static_cast<unsigned long long>(view.view_id), static_cast<void*>(view.handle), view.key.input_width,
+        view.key.input_height, static_cast<unsigned>(view.key.order), view.key.preset,
+        static_cast<unsigned>(dcs_nr_pool.size()));
+    view.handle = nullptr;
+    view.parameters = nullptr;
+    view.has_key = false;
+    dcs_nr_release_parked(evicted, "capacity");
+}
+
+// A view with no feature yet: takes a parked one with this key (true), or releases one parked feature that matches
+// nothing before the create (false).
+bool dcs_nr_adopt(ViewState& view, const FeatureKey& key, const Settings& settings) noexcept {
+    cheeky::dcsvr::dcs_reuse_arm(GetTickCount64());
+    if (dcs_nr_pool.size() == 0U) return false;
+    if (!settings.dcs_reuse_features) {
+        std::vector<DcsNrParked> all;
+        dcs_nr_pool.take_all(nullptr, all);
+        dcs_nr_release_parked(all, "key-off");
+        return false;
+    }
+    DcsNrParked parked{};
+    std::uint64_t parked_ms{};
+    if (dcs_nr_pool.adopt(key, runtime.device, parked, parked_ms)) {
+        view.parameters = parked.parameters;
+        view.handle = parked.handle;
+        view.key = key;
+        view.has_key = true;
+        view.feature_failed = false;
+        view.was_enabled = false; // no history: this first evaluation resets it, as a new feature's
+        view.settings_signature = 0U;
+        trace_event("FEATURE_REUSE adopted kind=NR view=%llu handle=%p input=%ux%u parked_s=%.1f parked_left=%u "
+            "(no create; this first evaluation resets the history)", static_cast<unsigned long long>(view.view_id),
+            static_cast<void*>(parked.handle), key.input_width, key.input_height,
+            static_cast<double>(GetTickCount64() - parked_ms) / 1000.0, static_cast<unsigned>(dcs_nr_pool.size()));
+        return true;
+    }
+    if (dcs_nr_pool.take_oldest(runtime.device, parked)) dcs_nr_release_parked(parked, "mismatch");
+    return false;
+}
+''')
+replace(nr_cpp, '''        if (it->retired && complete) {
+            release_feature(*it);''', '''        if (it->retired && complete) {
+            dcs_nr_park(*it); // DCS Control (F)
+            release_feature(*it);''')
+replace(nr_cpp, '''    for (auto& view : views) if (view.view_id == view_id) view.retired = true;
+    collect_retired_views();
+}''', '''    for (auto& view : views) if (view.view_id == view_id) {
+        view.retired = true;
+        view.dcs_park = cheeky::dcsvr::dcs_reuse_parking_scope; // DCS Control (F)
+    }
+    collect_retired_views();
+}''')
+replace(nr_cpp, '''    if (view.handle != nullptr || view.parameters != nullptr) {
+        // Retain a bounded set of replaced features.''', '''    // DCS Control (F): a view with no feature yet takes a parked one with this key (dcs_feature_reuse.hpp).
+    if (view.handle == nullptr && view.parameters == nullptr && dcs_nr_adopt(view, key, settings)) return true;
+    if (view.handle != nullptr || view.parameters != nullptr) {
+        // Retain a bounded set of replaced features.''')
+replace(nr_cpp, '''    release_dlss_nr_inputs();
+    std::lock_guard lock(nr_mutex);
+    for (auto& view : views) view.retired = true;
+    collect_retired_views();''', '''    release_dlss_nr_inputs();
+    std::lock_guard lock(nr_mutex);
+    for (auto& view : views) { view.retired = true; view.dcs_park = false; } // DCS Control (F): nothing parks here
+    collect_retired_views();
+    {   // DCS Control (F): parked features go with the runtime.
+        std::vector<DcsNrParked> all;
+        dcs_nr_pool.take_all(nullptr, all);
+        dcs_nr_release_parked(all, "teardown");
+    }''')
+replace(nr_cpp, '''// DCS Control (Q_LOAD3D_BURST #1): the DLSS-NR runtime on the transport's private device''', '''// DCS Control (F): parked DLSS-NR features released before the transport's device goes, and when unclaimed.
+void dcs_release_parked_nr() noexcept {
+    std::lock_guard execution_lock(calibration12_execution_mutex());
+    std::lock_guard lock(nr_mutex);
+    std::vector<DcsNrParked> all;
+    dcs_nr_pool.take_all(nullptr, all);
+    dcs_nr_release_parked(all, "teardown");
+}
+void dcs_expire_parked_nr() noexcept {
+    if (dcs_nr_pool.size() == 0U) return;
+    std::lock_guard execution_lock(calibration12_execution_mutex());
+    std::lock_guard lock(nr_mutex);
+    std::vector<DcsNrParked> expired;
+    dcs_nr_pool.expire(GetTickCount64(), expired);
+    dcs_nr_release_parked(expired, "unclaimed");
+}
+
+// DCS Control (Q_LOAD3D_BURST #1): the DLSS-NR runtime on the transport's private device''')
+replace('src/dlss_nr.hpp', '''void release_dlss_nr_view(DlssViewId view_id) noexcept;
+''', '''void release_dlss_nr_view(DlssViewId view_id) noexcept;
+// DCS Control (F): parked DLSS-NR features (dcs_feature_reuse.hpp): all released / the unclaimed ones released.
+void dcs_release_parked_nr() noexcept;
+void dcs_expire_parked_nr() noexcept;
+''')
+replace(transport, '''    if (device.ngx_initialized && device.shutdown != nullptr &&
+        device.device12 != nullptr) {''', '''    // DCS Control (F): parked private features of this device go before its NGX shutdown.
+    if (device.device12 != nullptr) { dcs_release_parked_d3d12(device.device12); dcs_release_parked_nr(); }
+    if (device.ngx_initialized && device.shutdown != nullptr &&
+        device.device12 != nullptr) {''')
+# Settings: DcsReuseFeatures 0/1 (off by default), written to the ini only when it is on or already there (as A1's key).
+replace('src/settings.hpp', '''    bool dcs_transport_worker{};
+''', '''    bool dcs_transport_worker{};
+    // DCS Control (F): private DLSS features of a finished mission's views are reused by the next load's views.
+    bool dcs_reuse_features{};
+''')
+replace('src/settings.cpp', '''std::atomic<bool> dcs_transport_worker{};  // DCS Control (A1)
+''', '''std::atomic<bool> dcs_transport_worker{};  // DCS Control (A1)
+std::atomic<bool> dcs_reuse_features{};  // DCS Control (F)
+''')
+replace('src/settings.cpp', '''    settings.dcs_transport_worker = dcs_transport_worker.load(std::memory_order_acquire);
+''', '''    settings.dcs_transport_worker = dcs_transport_worker.load(std::memory_order_acquire);
+    settings.dcs_reuse_features = dcs_reuse_features.load(std::memory_order_acquire);
+''')
+replace('src/settings.cpp', '''    dcs_transport_worker.store(settings.dcs_transport_worker, std::memory_order_release);
+''', '''    dcs_transport_worker.store(settings.dcs_transport_worker, std::memory_order_release);
+    dcs_reuse_features.store(settings.dcs_reuse_features, std::memory_order_release);
+''')
+replace('uevr/settings_fields.inc', '''CHEEKY_SETTING("DcsTransportWorker", dcs_transport_worker)
+''', '''CHEEKY_SETTING("DcsTransportWorker", dcs_transport_worker)
+CHEEKY_SETTING("DcsReuseFeatures", dcs_reuse_features)
+''')
+replace('src/addon.cpp', '''    static_cast<void>(reshade::get_config_value(
+        nullptr, config_section, "DcsTransportWorker",
+        settings.dcs_transport_worker
+    ));
+''', '''    static_cast<void>(reshade::get_config_value(
+        nullptr, config_section, "DcsTransportWorker",
+        settings.dcs_transport_worker
+    ));
+    static_cast<void>(reshade::get_config_value(
+        nullptr, config_section, "DcsReuseFeatures",
+        settings.dcs_reuse_features
+    ));
+''')
+replace('src/addon.cpp', '''        reshade::set_config_value(
+            nullptr, config_section, "DcsTransportWorker",
+            settings.dcs_transport_worker
+        );
+''', '''        reshade::set_config_value(
+            nullptr, config_section, "DcsTransportWorker",
+            settings.dcs_transport_worker
+        );
+    // DCS Control (F): as DcsTransportWorker, written at its default only when the ini already has it.
+    if (bool stored{}; settings.dcs_reuse_features || reshade::get_config_value(
+            nullptr, config_section, "DcsReuseFeatures", stored))
+        reshade::set_config_value(
+            nullptr, config_section, "DcsReuseFeatures",
+            settings.dcs_reuse_features
+        );
+''')
+replace('src/support_report.cpp', '''    out << "dcs_transport_worker=" << s.dcs_transport_worker << '\\n';
+''', '''    out << "dcs_transport_worker=" << s.dcs_transport_worker << '\\n';
+    out << "dcs_reuse_features=" << s.dcs_reuse_features << '\\n';
+''')
+# The SR history fixture links the production SR backend without DLSS-NR (its stubs).
+replace('tests/d3d12_history_tests.cpp', '''void release_dlss_nr_view(DlssViewId) noexcept {}
+''', '''void release_dlss_nr_view(DlssViewId) noexcept {}
+void dcs_expire_parked_nr() noexcept {} // DCS Control (F)
+''')
+# F tests: the pool's policy (unit, --dcs-status) and the transport fixtures (two loads, same and different keys,
+# unclaimed, key off, teardown; A1 worker on).
+shutil.copyfile(root / 'patches/cheeky/dcs_feature_reuse_tests.inc', source / 'tests/dcs_feature_reuse_tests.inc')
+shutil.copyfile(root / 'patches/cheeky/dcs_feature_reuse_unit_tests.inc', source / 'tests/dcs_feature_reuse_unit_tests.inc')
+replace('tests/openxr_calibration_tests.cpp', '#include "dcs_transport_worker_unit_tests.inc"\n',
+    '#include "dcs_transport_worker_unit_tests.inc"\n#include "../src/dcs_feature_reuse.hpp"\n#include "dcs_feature_reuse_unit_tests.inc"\n')
+replace('tests/openxr_calibration_tests.cpp', '''dcs_transport_worker_unit_test(); return 0; }''',
+    '''dcs_transport_worker_unit_test(); dcs_feature_reuse_unit_test(); return 0; }''')
+replace('tests/runtime_host_tests.cpp', '#include "dcs_transport_worker_tests.inc"\n',
+    '#include "dcs_transport_worker_tests.inc"\n#include "dcs_feature_reuse_tests.inc"\n')
+replace('tests/runtime_host_tests.cpp', '''            else if (arg.starts_with("--transport-dcs-worker")) { // DCS Control (A1): dcs_transport_worker_tests.inc
+''', '''            else if (arg.starts_with("--transport-dcs-reuse")) { // DCS Control (F): dcs_feature_reuse_tests.inc
+                transport = dx11 = dcs_deferred_mode = true; dcs_deferred_scenario = 7;
+                const auto mode = arg.substr(21);
+                dcs_reuse_scenario = mode.empty() ? 0 : mode == "-mismatch" ? 1 : mode == "-unclaimed" ? 2 : mode == "-key-off" ? 3
+                    : mode == "-worker" ? 4 : mode == "-off" ? 5 : -1;
+                SetEnvironmentVariableW(L"DCSVR_REUSE_UNCLAIMED_MS", L"1500");
+                require(dcs_reuse_scenario >= 0, "Known feature reuse fixture");
+            }
+            else if (arg.starts_with("--transport-dcs-worker")) { // DCS Control (A1): dcs_transport_worker_tests.inc
+''')
+replace('tests/runtime_host_tests.cpp', '''        if (dcs_worker_scenario >= 0) { // DCS Control (A1): dcs_transport_worker_tests.inc
+''', '''        if (dcs_reuse_scenario >= 0) { // DCS Control (F): dcs_feature_reuse_tests.inc
+            verify_dcs_feature_reuse(command, get, attachment, device11.Get(), context11.Get(), fake_ngx,
+                directory / "CheekyFoveatedDLSS-Standalone.log", bin, dcs_reuse_scenario);
+            detach(attachment);
+            puts(dcs_reuse_scenario == 0 ? "PASS: DCS feature reuse: the next load's views take the parked SR and DLSS-NR features, no create, history reset, same output"
+                : dcs_reuse_scenario == 1 ? "PASS: DCS feature reuse: a different key releases the parked features before the new creates"
+                : dcs_reuse_scenario == 2 ? "PASS: DCS feature reuse: features nobody claims are released after the window"
+                : dcs_reuse_scenario == 3 ? "PASS: DCS feature reuse: key off releases the parked features at the next view"
+                : dcs_reuse_scenario == 4 ? "PASS: DCS feature reuse with the transport worker: parked after the drain, adopted, same output"
+                : "PASS: DCS feature reuse off: features released and created as before");
+            return 0;
+        }
+        if (dcs_worker_scenario >= 0) { // DCS Control (A1): dcs_transport_worker_tests.inc
+''')
+replace('cmake/Standalone.cmake', '''    add_test(NAME CheekyRuntimeStandalone-TransportDcsWorker COMMAND CheekyRuntimeHostTests --transport-dcs-worker)
+''', '''    add_test(NAME CheekyRuntimeStandalone-TransportDcsWorker COMMAND CheekyRuntimeHostTests --transport-dcs-worker)
+    add_test(NAME CheekyRuntimeStandalone-TransportDcsReuse COMMAND CheekyRuntimeHostTests --transport-dcs-reuse)
+    add_test(NAME CheekyRuntimeStandalone-TransportDcsReuseMismatch COMMAND CheekyRuntimeHostTests --transport-dcs-reuse-mismatch)
+    add_test(NAME CheekyRuntimeStandalone-TransportDcsReuseUnclaimed COMMAND CheekyRuntimeHostTests --transport-dcs-reuse-unclaimed)
+    add_test(NAME CheekyRuntimeStandalone-TransportDcsReuseKeyOff COMMAND CheekyRuntimeHostTests --transport-dcs-reuse-key-off)
+    add_test(NAME CheekyRuntimeStandalone-TransportDcsReuseWorker COMMAND CheekyRuntimeHostTests --transport-dcs-reuse-worker)
+    add_test(NAME CheekyRuntimeStandalone-TransportDcsReuseOff COMMAND CheekyRuntimeHostTests --transport-dcs-reuse-off)
+''')
+
 # The D3D shaders are embedded as bytecode (src/d3d_shaders.hpp, generated by Cheeky's scripts/build-d3d-shaders.py
 # with the Windows SDK fxc); the build never compiles HLSL. Regenerate it whenever the patched shader sources no
 # longer match it, so the shader patches above reach the GPU. (Until 2026-10-18 nothing did this: the 2026-10-07
