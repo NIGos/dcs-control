@@ -57,6 +57,8 @@
 #include <variant>
 #include <vector>
 
+#include "xrfg/vram_registry.hpp" // DCS Control (0180)
+
 namespace xrfg {
 void set_optiscaler_embedded_delegation(bool active) noexcept;
 }
@@ -1277,6 +1279,17 @@ struct SessionState {
     bool lazy_runtime_swapchains{};
     std::chrono::milliseconds lazy_runtime_reclaim{5000};
     std::atomic<std::uint32_t> lazy_swapchain_count{0};
+    // DCS Control (0181): `[ofxr] lazy_runtime_evict_ms` (0 off), read with
+    // the reclaim delay; the fence EnqueueMakeResident signals; set for the
+    // session after a failed Evict or make-resident (the kill path: runtime
+    // swapchains are given back after lazy_runtime_reclaim again).
+    // xrfg/vram_registry.hpp.
+    std::chrono::milliseconds lazy_runtime_evict{0};
+    Microsoft::WRL::ComPtr<ID3D12Fence> residency_fence;
+    std::atomic<std::uint64_t> residency_fence_value{0};
+    std::atomic<bool> lazy_evict_killed{false};
+    // DCS Control (0182): `[ofxr] residency_priority`.
+    bool residency_priority{};
     // DCS VR Control (0008): the runtime's visibility mask per view of
     // view_configuration (the session's primary one), as tangent triangle
     // lists with the layer's margin (refresh_visibility_masks), and the
@@ -3378,9 +3391,76 @@ struct SwapchainState {
         // DCS Control (0142): when reclaim_lazy_runtimes last logged why it
         // kept this runtime swapchain past its time (d3d11_bridge result=15).
         std::chrono::steady_clock::time_point reclaim_skip_logged{};
+        // DCS Control (0181): the runtime images are Evicted (not resident
+        // on the session's device): made resident before any use.
+        bool evicted{};
     } lazy;
     std::mutex lazy_mutex;
 };
+
+// DCS Control (0180): the VRAM registry's wrappers of the runtime's
+// swapchain calls (xrfg/vram_registry.hpp), installed into the dispatch at a
+// D3D12 session's creation with `[diagnostics] vram_registry` only. One
+// runtime per process: the runtime's own functions are kept once.
+PFN_xrCreateSwapchain g_vram_next_create_swapchain{};
+PFN_xrDestroySwapchain g_vram_next_destroy_swapchain{};
+PFN_xrEnumerateSwapchainImages g_vram_next_enumerate_images{};
+
+XRAPI_ATTR XrResult XRAPI_CALL vram_create_swapchain(
+    XrSession session, const XrSwapchainCreateInfo* info, XrSwapchain* swapchain) {
+    const xrfg::vram::Category category = xrfg::vram::t_category;
+    const std::uint32_t role = xrfg::vram::t_role;
+    auto& registry = xrfg::vram::registry();
+    const std::uint64_t before = registry.usage();
+    const auto started = std::chrono::steady_clock::now();
+    const XrResult result = g_vram_next_create_swapchain(session, info, swapchain);
+    if (XR_FAILED(result) || swapchain == nullptr || *swapchain == XR_NULL_HANDLE) {
+        return result;
+    }
+    try {
+        const auto duration = std::chrono::steady_clock::now() - started;
+        const std::uint64_t after = registry.usage();
+        std::uint32_t count = 0;
+        std::uint64_t bytes = 0;
+        if (g_vram_next_enumerate_images != nullptr &&
+            XR_SUCCEEDED(g_vram_next_enumerate_images(*swapchain, 0, &count, nullptr)) && count != 0) {
+            std::vector<XrSwapchainImageD3D12KHR> images(count, {XR_TYPE_SWAPCHAIN_IMAGE_D3D12_KHR});
+            if (XR_SUCCEEDED(g_vram_next_enumerate_images(*swapchain, count, &count,
+                    reinterpret_cast<XrSwapchainImageBaseHeader*>(images.data())))) {
+                for (const auto& image : images) {
+                    bytes += xrfg::vram::resource_bytes(image.texture);
+                }
+            }
+        }
+        registry.add(handle_value(*swapchain), category, role, count, bytes,
+            static_cast<std::int64_t>(after) - static_cast<std::int64_t>(before),
+            static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(duration).count()));
+    } catch (...) {
+    }
+    return result;
+}
+
+XRAPI_ATTR XrResult XRAPI_CALL vram_destroy_swapchain(XrSwapchain swapchain) {
+    xrfg::vram::registry().remove(handle_value(swapchain));
+    return g_vram_next_destroy_swapchain(swapchain);
+}
+
+void install_vram_registry(SessionState& session, Dispatch& dispatch) noexcept {
+    if (!xrfg::vram::registry_on() || !session.d3d12_device || dispatch.create_swapchain == nullptr ||
+        dispatch.destroy_swapchain == nullptr || dispatch.enumerate_swapchain_images == nullptr) {
+        return;
+    }
+    xrfg::vram::registry().attach(session.d3d12_device.Get());
+    if (dispatch.create_swapchain != &vram_create_swapchain) {
+        g_vram_next_create_swapchain = dispatch.create_swapchain;
+        g_vram_next_enumerate_images = dispatch.enumerate_swapchain_images;
+        dispatch.create_swapchain = &vram_create_swapchain;
+    }
+    if (dispatch.destroy_swapchain != &vram_destroy_swapchain) {
+        g_vram_next_destroy_swapchain = dispatch.destroy_swapchain;
+        dispatch.destroy_swapchain = &vram_destroy_swapchain;
+    }
+}
 
 void log_swapchain_eligibility(
     const std::shared_ptr<SwapchainState>& state,
@@ -3964,7 +4044,9 @@ void destroy_private_ring(
     const XrSwapchainCreateInfo& create_info,
     std::size_t slot_count,
     CreatedPrivateRing* output,
-    XrResult* refusal = nullptr) {
+    XrResult* refusal = nullptr,
+    // DCS Control (0180): what the registry counts these under.
+    xrfg::vram::Category category = xrfg::vram::Category::ring_current) {
     if (refusal != nullptr) {
         *refusal = XR_SUCCESS;
     }
@@ -3974,11 +4056,21 @@ void destroy_private_ring(
     }
     output->slot_count = slot_count;
     for (std::size_t slot = 0; slot < slot_count; ++slot) {
-        if (!create_private_swapchain(
-                state, create_info, &output->slots[slot], refusal)) {
-            return false;
+        {
+            const xrfg::vram::Scope vram_scope(category,
+                !state->session->foveated_layers ? 0U
+                : state->foveated_periphery.load(std::memory_order_relaxed) ? 1U : 2U);
+            if (!create_private_swapchain(
+                    state, create_info, &output->slots[slot], refusal)) {
+                return false;
+            }
         }
         const CreatedPrivateSwapchain& created = output->slots[slot];
+        // DCS Control (0182): `[ofxr] residency_priority`.
+        if (state->session->residency_priority && !created.d3d12_resources.empty()) {
+            xrfg::vram::raise_residency_priority(state->session->d3d12_device.Get(),
+                std::span<ID3D12Resource* const>(created.d3d12_resources.data(), created.d3d12_resources.size()));
+        }
         const std::size_t count = !created.d3d12_resources.empty()
             ? created.d3d12_resources.size()
             : !created.d3d11_resources.empty()
@@ -4185,6 +4277,7 @@ template <typename Initialize>
     // Foveated layers: the swapchain's own options on the frame path
     // (swapchain_nvidia_options); null: the session's.
     const xrfg::D3D12NvidiaOpticalFlowOptions* swapchain_options = nullptr) {
+    const xrfg::vram::Bracket vram_bracket(xrfg::vram::Category::synthesizer); // DCS Control (0180)
     xrfg::D3D12OpticalFlowBackend backend =
         async != nullptr ? async->backend : session.optical_flow_backend;
     if (async == nullptr && backend == xrfg::D3D12OpticalFlowBackend::nvidia &&
@@ -4477,7 +4570,8 @@ create_d3d12_frame_generation_swapchains(
                 async != nullptr ? async->synthetic_slots // DCS Control (0050)
                                  : synthetic_slot_count_for(*state->session),
                 &synthetic,
-                &refusal)) {
+                &refusal,
+                xrfg::vram::Category::ring_synthetic)) { // DCS Control (0180)
             if (failure_reason != nullptr) {
                 *failure_reason =
                     SwapchainEligibilityReason::synthetic_private_swapchain_failed;
@@ -4673,7 +4767,8 @@ create_d3d11_frame_generation_swapchains(
                 private_info,
                 synthetic_slot_count_for(*session),
                 &synthetic,
-                &refusal)) {
+                &refusal,
+                xrfg::vram::Category::ring_synthetic)) { // DCS Control (0180)
             if (failure_reason != nullptr) {
                 *failure_reason =
                     SwapchainEligibilityReason::synthetic_private_swapchain_failed;
@@ -4944,7 +5039,8 @@ create_vulkan_frame_generation_swapchains(
                 private_info,
                 synthetic_slot_count_for(*session),
                 &synthetic,
-                &refusal)) {
+                &refusal,
+                xrfg::vram::Category::ring_synthetic)) { // DCS Control (0180)
             if (failure_reason != nullptr) {
                 *failure_reason =
                     SwapchainEligibilityReason::synthetic_private_swapchain_failed;
@@ -7146,6 +7242,14 @@ XrResult layer_create_session_impl(
             state->lazy_runtime_reclaim = std::chrono::milliseconds(
                 xrfg::implicit_layer::read_lazy_runtime_reclaim_ms(
                     current_layer_directory()));
+            // DCS Control (0181): see SessionState::lazy_runtime_evict.
+            state->lazy_runtime_evict = std::chrono::milliseconds(
+                xrfg::vram::read_lazy_runtime_evict_ms(current_layer_directory()));
+            if (state->lazy_runtime_evict.count() > 0 &&
+                FAILED(state->d3d12_device->CreateFence(0, D3D12_FENCE_FLAG_NONE,
+                    IID_PPV_ARGS(state->residency_fence.GetAddressOf())))) {
+                state->lazy_runtime_evict = std::chrono::milliseconds(0);
+            }
             bridge_binding.device = state->d3d12_device.Get();
             bridge_binding.queue = state->d3d12_queue.Get();
             // Whatever the application chained after its binding stays
@@ -7170,6 +7274,12 @@ XrResult layer_create_session_impl(
                 XR_FAILED(requirements_result) ? 1 : 2,
                 0);
         }
+    }
+    // DCS Control (0180, 0182): xrfg/vram_registry.hpp.
+    if (state->graphics_binding == SessionGraphicsBinding::d3d12 && state->d3d12_device) {
+        install_vram_registry(*state, *dispatch);
+        state->residency_priority =
+            xrfg::vram::read_residency_priority(current_layer_directory());
     }
     // Decided here, once the binding is final: a D3D11 session the bridge
     // took over is a D3D12 one by now. One left on the D3D11 interop stays
@@ -8577,6 +8687,7 @@ XrResult layer_create_swapchain_impl(
                 (create_info->usageFlags & XR_SWAPCHAIN_USAGE_UNORDERED_ACCESS_BIT) != 0;
             requested.depth_stencil =
                 (create_info->usageFlags & XR_SWAPCHAIN_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT) != 0;
+            const xrfg::vram::Bracket vram_bracket(xrfg::vram::Category::bridge); // DCS Control (0180)
             shared_result = bridge->initialize(
                 state->d3d11_bridge->device.Get(),
                 state->d3d11_bridge->context.Get(),
@@ -9843,6 +9954,7 @@ using OwnedCompositionLayer = std::variant<
         SessionState& session = *state.session;
         const auto& dispatch = session.dispatch;
         XrSwapchain handle = XR_NULL_HANDLE;
+        const xrfg::vram::Scope vram_scope(xrfg::vram::Category::lazy_runtime); // DCS Control (0180)
         XrResult result = dispatch->create_swapchain(
             session.handle, &state.create_info, &handle);
         std::vector<Microsoft::WRL::ComPtr<ID3D12Resource>> images;
@@ -9886,6 +9998,7 @@ using OwnedCompositionLayer = std::variant<
         }
         state.lazy.runtime = handle;
         state.lazy.runtime_images = std::move(images);
+        state.lazy.evicted = false; // DCS Control (0181)
         state.lazy.unwaited = false;
         state.lazy.released_any = false; // DCS Control (0042)
         ++state.lazy.creations;
@@ -9915,6 +10028,63 @@ using OwnedCompositionLayer = std::variant<
 // released nothing newer since) is behind too: the image copied last goes
 // into a runtime image again (D3D11BridgeSwapchain::copy_last_to), or the
 // swapchain stayed out of every frame until the application released anew.
+// DCS Control (0181): `[ofxr] lazy_runtime_evict_ms`. An evicted lazy
+// runtime swapchain's images made resident again before anything uses them:
+// EnqueueMakeResident on the session's device, its fence waited for here
+// (bounded, 2 s). False: they may still not be resident; the caller treats
+// the swapchain as not available this time (as a creation that failed), and
+// eviction is off for the session (the kill path). lazy_mutex held.
+[[nodiscard]] bool lazy_make_resident_locked(SwapchainState& state) noexcept {
+    if (!state.lazy.evicted) {
+        return true;
+    }
+    SessionState& session = *state.session;
+    const auto started = std::chrono::steady_clock::now();
+    HRESULT result = E_FAIL;
+    std::uint64_t stage = 2;
+    try {
+        std::vector<ID3D12Pageable*> objects;
+        for (const auto& image : state.lazy.runtime_images) {
+            objects.push_back(image.Get());
+        }
+        Microsoft::WRL::ComPtr<ID3D12Device3> device;
+        if (session.d3d12_device && session.residency_fence &&
+            SUCCEEDED(session.d3d12_device.As(&device))) {
+            const std::uint64_t value =
+                session.residency_fence_value.fetch_add(1, std::memory_order_relaxed) + 1;
+            result = device->EnqueueMakeResident(D3D12_RESIDENCY_FLAG_NONE,
+                static_cast<UINT>(objects.size()), objects.data(), session.residency_fence.Get(), value);
+            if (SUCCEEDED(result) && session.residency_fence->GetCompletedValue() < value) {
+                stage = 3;
+                HANDLE event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+                result = event == nullptr
+                    ? HRESULT_FROM_WIN32(GetLastError())
+                    : session.residency_fence->SetEventOnCompletion(value, event);
+                if (SUCCEEDED(result) && WaitForSingleObject(event, 2000) != WAIT_OBJECT_0) {
+                    result = HRESULT_FROM_WIN32(WAIT_TIMEOUT);
+                }
+                if (event != nullptr) {
+                    CloseHandle(event);
+                }
+            }
+        }
+    } catch (...) {
+        result = E_FAIL;
+    }
+    if (FAILED(result)) {
+        session.lazy_evict_killed.store(true, std::memory_order_relaxed);
+        xrfg::bridge_flight_logger().event(xrfg::BridgeFlightOperation::d3d11_bridge, 18,
+            handle_value(state.handle), static_cast<std::uint64_t>(static_cast<std::uint32_t>(result)), stage);
+        return false;
+    }
+    state.lazy.evicted = false;
+    xrfg::bridge_flight_logger().timed_event(xrfg::BridgeFlightOperation::d3d11_bridge, 17,
+        static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
+            std::chrono::steady_clock::now() - started).count()),
+        handle_value(state.handle), state.lazy.runtime_images.size(), 0);
+    return true;
+}
+
 [[nodiscard]] HRESULT catch_up_lazy(
     SwapchainState& state,
     xrfg::D3D11BridgeSwapchain& bridge) noexcept {
@@ -9929,6 +10099,10 @@ using OwnedCompositionLayer = std::variant<
         }
         if (state.lazy.runtime == XR_NULL_HANDLE &&
             !create_lazy_runtime_locked(state)) {
+            return E_FAIL;
+        }
+        // DCS Control (0181): resident before the runtime or a copy has it.
+        if (!lazy_make_resident_locked(state)) {
             return E_FAIL;
         }
         SessionState& session = *state.session;
@@ -10086,6 +10260,10 @@ struct LazyTranslation {
     // first catch-up's bounded wait ran out, or the copy failed).
     if (swapchain_state->lazy.runtime == XR_NULL_HANDLE ||
         !swapchain_state->lazy.released_any) {
+        return XR_NULL_HANDLE;
+    }
+    // DCS Control (0181): resident before a frame names it.
+    if (!lazy_make_resident_locked(*swapchain_state)) {
         return XR_NULL_HANDLE;
     }
     ++swapchain_state->lazy.pins;
@@ -10489,6 +10667,7 @@ void note_single_layer(SessionState& session, std::uint32_t state, std::uint32_t
         info.arraySize = array_size;
         info.mipCount = 1;
         XrSwapchain handle = XR_NULL_HANDLE;
+        const xrfg::vram::Scope vram_scope(xrfg::vram::Category::composite); // DCS Control (0180)
         const XrResult result = with_runtime_entry(&session, [&] {
             return dispatch->create_swapchain(session.handle, &info, &handle);
         });
@@ -10525,6 +10704,11 @@ void note_single_layer(SessionState& session, std::uint32_t state, std::uint32_t
         session.composed_height = height;
         session.composed_array_size = array_size;
         session.composed_format = format;
+        // DCS Control (0182): `[ofxr] residency_priority`.
+        if (session.residency_priority) {
+            xrfg::vram::raise_residency_priority(session.d3d12_device.Get(),
+                std::span<ID3D12Resource* const>(session.composed_images.data(), session.composed_images.size()));
+        }
         note_private_image(handle, 0, true); // the submission log's image table
         xrfg::bridge_flight_logger().event(xrfg::BridgeFlightOperation::foveated_mode, 5,
             static_cast<std::uint64_t>(format), (static_cast<std::uint64_t>(width) << 32) | height,
@@ -10652,6 +10836,7 @@ void note_single_layer(SessionState& session, std::uint32_t state, std::uint32_t
             return false;
         }
         if (!session.foveated_composer) {
+            const xrfg::vram::Bracket vram_bracket(xrfg::vram::Category::composer); // DCS Control (0180)
             auto composer = std::make_unique<xrfg::D3D12FoveatedComposer>();
             if (FAILED(composer->initialize(session.d3d12_device.Get()))) {
                 session.foveated_composer_failed = true;
@@ -16561,6 +16746,7 @@ struct PreparedProjectionFrame {
             consumer_options.focus_views = session.foveated_layers;
             // The consumer is the session's: the session outlives it.
             SessionState* const owner = &session;
+            const xrfg::vram::Bracket vram_bracket(xrfg::vram::Category::cockpit); // DCS Control (0180)
             const HRESULT result = created->initialize(
                 session.d3d12_device.Get(),
                 [owner](std::int64_t code, std::uint64_t a, std::uint64_t b, std::uint64_t c) {
@@ -19015,6 +19201,11 @@ void reclaim_lazy_runtimes(
             return;
         }
         const auto now = std::chrono::steady_clock::now();
+        // DCS Control (0181): with `[ofxr] lazy_runtime_evict_ms`, an unused
+        // runtime swapchain is Evicted after that long instead of given back
+        // (nothing is given back on idle then), unless the kill path ran.
+        const bool evicting = state->lazy_runtime_evict.count() > 0 &&
+            !state->lazy_evict_killed.load(std::memory_order_relaxed);
         BridgedSwapchainWalk walk(*state);
         bool any_due = false;
         for (const auto& entry : walk.bridges()) {
@@ -19026,7 +19217,8 @@ void reclaim_lazy_runtimes(
             // 0142: a pinned one is due too, for result=15.
             any_due = any_due ||
                 (lazy.runtime != XR_NULL_HANDLE &&
-                 now - lazy.last_used >= state->lazy_runtime_reclaim);
+                 (evicting ? !lazy.evicted && now - lazy.last_used >= state->lazy_runtime_evict
+                           : now - lazy.last_used >= state->lazy_runtime_reclaim));
         }
         if (!any_due) {
             return;
@@ -19042,6 +19234,36 @@ void reclaim_lazy_runtimes(
             {
                 std::scoped_lock lazy_lock(lazy_state->lazy_mutex);
                 auto& lazy = lazy_state->lazy;
+                // DCS Control (0181): Evict, under lazy_mutex (a catch-up or
+                // a naming frame makes it resident under the same lock), when
+                // nothing the presenter holds names it, nothing pins it and
+                // its copies are done: the conditions of a give-back.
+                if (evicting && lazy.runtime != XR_NULL_HANDLE && !lazy.evicted &&
+                    now - lazy.last_used >= state->lazy_runtime_evict && !presenter_names &&
+                    lazy.pins == 0 && bridge->copies_complete()) {
+                    std::vector<ID3D12Pageable*> objects;
+                    for (const auto& image : lazy.runtime_images) {
+                        objects.push_back(image.Get());
+                    }
+                    const HRESULT evicted = state->d3d12_device && !objects.empty()
+                        ? state->d3d12_device->Evict(static_cast<UINT>(objects.size()), objects.data())
+                        : E_FAIL;
+                    if (SUCCEEDED(evicted)) {
+                        lazy.evicted = true;
+                        xrfg::bridge_flight_logger().event(xrfg::BridgeFlightOperation::d3d11_bridge, 16,
+                            handle_value(handle), objects.size(),
+                            static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                now - lazy.last_used).count()));
+                    } else {
+                        state->lazy_evict_killed.store(true, std::memory_order_relaxed);
+                        xrfg::bridge_flight_logger().event(xrfg::BridgeFlightOperation::d3d11_bridge, 18,
+                            handle_value(handle), static_cast<std::uint64_t>(static_cast<std::uint32_t>(evicted)), 1);
+                    }
+                    continue;
+                }
+                if (evicting) {
+                    continue;
+                }
                 if (lazy.runtime == XR_NULL_HANDLE ||
                     now - lazy.last_used < state->lazy_runtime_reclaim) {
                     continue;
@@ -19179,6 +19401,7 @@ void start_second_synthetic(
                 XrResult refusal = XR_SUCCESS;
                 bool succeeded = false;
                 try {
+                    const xrfg::vram::Scope vram_scope(xrfg::vram::Category::ring_synthetic); // 0180
                     succeeded = create_private_swapchain(swapchain, info, &created, &refusal);
                 } catch (...) {
                     succeeded = false;
@@ -20564,6 +20787,10 @@ XrResult layer_end_frame_impl(
     // up here if this one names them, before the counter below is taken.
     note_bridged_submissions(state, end_info);
     log_copy_gpu_records(*state);
+    // DCS Control (0180): the VRAM registry's summary when due (registry on only).
+    if (xrfg::vram::registry_on()) {
+        xrfg::vram::registry().maybe_summary();
+    }
     // DCS VR Control (0008): runtime swapchains of lazy ones no frame has
     // named for a while go back.
     reclaim_lazy_runtimes(state);

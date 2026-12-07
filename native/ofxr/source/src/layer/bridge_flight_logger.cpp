@@ -1,5 +1,6 @@
 #include "xrfg/bridge_flight_logger.hpp"
 #include "xrfg/copy_gpu_timer.hpp" // DCS Control (0156)
+#include "xrfg/vram_registry.hpp" // DCS Control (0180)
 
 #include <windows.h>
 
@@ -983,6 +984,7 @@ BridgeFlightLogger::~BridgeFlightLogger() {
         join_probe_.store(false, std::memory_order_relaxed); // 0150
         g_frame_hold_timing.store(false, std::memory_order_relaxed);
         g_copy_gpu_timing.store(false, std::memory_order_relaxed); // 0156
+        vram::g_registry.store(false, std::memory_order_relaxed); // 0180
         Impl& impl = *impl_;
         if (impl.thread == nullptr) {
             impl.active.store(false, std::memory_order_relaxed);
@@ -1113,6 +1115,22 @@ void BridgeFlightLogger::initialize(
                 0,
                 config_path.c_str()) != 0,
             std::memory_order_relaxed);
+        // DCS Control (0180): the VRAM allocation registry, with logging only
+        // (xrfg/vram_registry.hpp), on its own developer key.
+        vram::g_interval_seconds.store(
+            std::clamp<UINT>(GetPrivateProfileIntW(
+                kConfigurationSection,
+                L"vram_registry_interval_s",
+                10,
+                config_path.c_str()), 1U, 3600U),
+            std::memory_order_relaxed);
+        vram::g_registry.store(
+            GetPrivateProfileIntW(
+                kConfigurationSection,
+                L"vram_registry",
+                0,
+                config_path.c_str()) != 0,
+            std::memory_order_relaxed);
         event(
             BridgeFlightOperation::logger,
             XRFG_IMPLEMENTATION_VERSION,
@@ -1142,6 +1160,7 @@ void BridgeFlightLogger::shutdown() noexcept {
         join_probe_.store(false, std::memory_order_relaxed); // 0150
         g_frame_hold_timing.store(false, std::memory_order_relaxed);
         g_copy_gpu_timing.store(false, std::memory_order_relaxed); // 0156
+        vram::g_registry.store(false, std::memory_order_relaxed); // 0180
         Impl& impl = *impl_;
         impl.stop_writer();
         if (impl.thread != nullptr) {

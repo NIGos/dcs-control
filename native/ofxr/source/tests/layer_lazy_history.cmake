@@ -102,6 +102,72 @@ foreach(expected IN ITEMS
         message(FATAL_ERROR "The flight log is missing: ${expected}")
     endif()
 endforeach()
+# DCS Control (0180-0182): with EXPECT_VRAM_LEVERS (the vram-levers ini:
+# lazy_runtime_evict_ms=100, residency_priority=1, [diagnostics]
+# vram_registry=1 every second) the named swapchain's runtime swapchain is
+# Evicted when unused instead of given back, and made resident again when the
+# fall-back names it (the call chain's pixel checks prove the copies into it
+# landed), the registry counted every runtime swapchain by category and wrote
+# its summaries; without it (every other run of this script) none of those
+# records exists: the keys are off by default.
+if(EXPECT_VRAM_LEVERS)
+    if(NOT lazy)
+        message(FATAL_ERROR "The vram-levers run needs lazy runtime swapchains")
+    endif()
+    string(REGEX MATCHALL "op=d3d11_bridge result=9 dur_us=0 a=${named_handle} " made "${contents}")
+    list(LENGTH made made_count)
+    string(REGEX MATCHALL "op=d3d11_bridge result=10 dur_us=0 a=${named_handle} " reclaimed "${contents}")
+    list(LENGTH reclaimed reclaimed_count)
+    string(REGEX MATCHALL "op=d3d11_bridge result=16 dur_us=0 a=${named_handle} b=[0-9]+ " evicted "${contents}")
+    list(LENGTH evicted evicted_count)
+    string(REGEX MATCHALL "op=d3d11_bridge result=17 dur_us=[0-9]+ a=${named_handle} b=[0-9]+ " resident "${contents}")
+    list(LENGTH resident resident_count)
+    if(NOT made_count EQUAL 1 OR NOT reclaimed_count EQUAL 0)
+        message(FATAL_ERROR "With eviction the runtime swapchain is made once and never given back: made ${made_count}, given back ${reclaimed_count}")
+    endif()
+    if(evicted_count LESS 1 OR resident_count LESS 1)
+        message(FATAL_ERROR "Expected an eviction and a make-resident: ${evicted_count} evicted, ${resident_count} made resident")
+    endif()
+    foreach(unexpected IN ITEMS "op=d3d11_bridge result=18 " "op=d3d11_bridge result=11 " "op=d3d11_bridge result=12 ")
+        string(FIND "${contents}" "${unexpected}" found)
+        if(NOT found EQUAL -1)
+            message(FATAL_ERROR "Unexpected record: ${unexpected}")
+        endif()
+    endforeach()
+    # Registry: a= category | role << 8 | images << 16; the lazy runtime
+    # swapchain (4) and both rings (2 current, 3 synthetic) with their bytes.
+    foreach(category IN ITEMS 2 3 4)
+        set(category_found OFF)
+        string(REGEX MATCHALL "op=vram_status result=20 dur_us=[0-9]+ a=([0-9]+) b=([0-9]+) " creations "${contents}")
+        foreach(creation IN LISTS creations)
+            string(REGEX MATCH "a=([0-9]+) b=([0-9]+)" fields "${creation}")
+            math(EXPR creation_category "${CMAKE_MATCH_1} & 255")
+            math(EXPR creation_images "(${CMAKE_MATCH_1} >> 16) & 65535")
+            if(creation_category EQUAL category AND creation_images GREATER 0 AND CMAKE_MATCH_2 GREATER 0)
+                set(category_found ON)
+            endif()
+        endforeach()
+        if(NOT category_found)
+            message(FATAL_ERROR "The registry has no runtime swapchain of category ${category} with images and bytes")
+        endif()
+    endforeach()
+    foreach(expected IN ITEMS "op=vram_status result=21 " "op=vram_status result=22 " "op=vram_status result=23 "
+            "op=vram_status result=24 " "op=vram_status result=25 ")
+        string(FIND "${contents}" "${expected}" found)
+        if(found EQUAL -1)
+            message(FATAL_ERROR "The flight log is missing: ${expected}")
+        endif()
+    endforeach()
+    message(STATUS "VRAM levers verified: ${evicted_count} evicted, ${resident_count} made resident, registry records present")
+    return()
+endif()
+foreach(unexpected IN ITEMS "op=d3d11_bridge result=16 " "op=d3d11_bridge result=17 " "op=d3d11_bridge result=18 "
+        "op=vram_status result=20 " "op=vram_status result=22 " "op=vram_status result=23 " "op=vram_status result=25 ")
+    string(FIND "${contents}" "${unexpected}" found)
+    if(NOT found EQUAL -1)
+        message(FATAL_ERROR "A record of a key that is off: ${unexpected}")
+    endif()
+endforeach()
 if(lazy)
     # DCS VR Control (0008): the named swapchain got a runtime swapchain for
     # the frames that went down as the application's own (the arming frame,

@@ -3277,10 +3277,29 @@ template <typename Record>
     return true;
 }
 
+[[nodiscard]] bool d3d12_image_first_red_resident(ID3D12Resource* image, std::uint8_t* red);
+
 // d3d11-bridge: the first byte of mip 0, slice 0 of one of the runtime's
 // D3D12 images, read back on the queue the layer bound the session with.
 // The runtime holds its images in RENDER_TARGET between frames.
+// DCS Control (0181): the reader makes the image resident for its own read
+// and gives that back after, as a compositor holds its own residency: the
+// layer may have Evicted it (`[ofxr] lazy_runtime_evict_ms`), and residency
+// is counted per call on the one device the fake runtime shares with it.
 [[nodiscard]] bool d3d12_image_first_red(ID3D12Resource* image, std::uint8_t* red) {
+    if (image == nullptr || !g_device) {
+        return false;
+    }
+    ID3D12Pageable* pageable = image;
+    if (FAILED(g_device->MakeResident(1, &pageable))) {
+        return false;
+    }
+    const bool read = d3d12_image_first_red_resident(image, red);
+    static_cast<void>(g_device->Evict(1, &pageable));
+    return read;
+}
+
+[[nodiscard]] bool d3d12_image_first_red_resident(ID3D12Resource* image, std::uint8_t* red) {
     if (image == nullptr || !g_device || !g_queue) {
         return false;
     }
