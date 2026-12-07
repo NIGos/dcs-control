@@ -17,6 +17,7 @@
 // DCS Control (0049): and the HUD symbology (hud_symbology_tests.inc).
 
 #include "xrfg/cockpit_mask.hpp"
+#include "xrfg/copy_gpu_timer.hpp" // DCS Control (0156)
 #include "xrfg/d3d12_frame_synthesizer.hpp" // DCS Control (0049)
 #include "xrfg/d3d12_history.hpp"
 #include "xrfg/dcsvr_cockpit_depth.h"
@@ -1547,6 +1548,42 @@ void test_focus_views_and_counters(Gpu& gpu) {
     std::cout << "cockpit mask: the focus insets' tangents and the pair counters\n";
 }
 
+// DCS Control (0156): with copy_timers the mask copies (on the consumer's
+// COPY queue) land in the ledger as kind mask, with the bytes of their rects,
+// once the copy ran; without it the consumer makes no timer and adds nothing.
+void test_copy_timers(Gpu& gpu) {
+    for (std::size_t kind = 0; kind < xrfg::kCopyGpuKinds; ++kind) {
+        (void)xrfg::g_copy_gpu_ledger.take(static_cast<xrfg::CopyGpuKind>(kind));
+    }
+    for (const bool timing : {true, false}) {
+        xrfg::g_copy_gpu_timing.store(timing);
+        const std::wstring suffix = test_suffix(timing ? L"timers" : L"timers-off");
+        FakeProducer producer(gpu, suffix);
+        xrfg::CockpitMaskConsumer consumer;
+        require_hresult(consumer.initialize(gpu.device.Get(), {}, test_options(suffix)), "consumer initialize");
+        std::uint64_t seq = producer.commit(6000, 255, 15U);
+        producer.signal(seq);
+        const auto first = consumer.acquire(6000);
+        require(first != nullptr && first->ready_fence, "timers: the first frame copied");
+        gpu.wait(first->ready_fence.Get(), first->ready_value);
+        // The next copy harvests the first one's timestamps.
+        seq = producer.commit(6001, 255, 15U);
+        producer.signal(seq);
+        const auto second = consumer.acquire(6001);
+        require(second != nullptr, "timers: the second frame copied");
+        gpu.wait(second->ready_fence.Get(), second->ready_value);
+        const auto mask = xrfg::g_copy_gpu_ledger.take(xrfg::CopyGpuKind::mask);
+        if (timing) {
+            require(mask.count >= 1 && mask.bytes > 0 && mask.nanoseconds >= 0,
+                "timers: the mask copy is in the ledger with its bytes");
+        } else {
+            require(mask.count == 0 && mask.missed == 0, "timers off: nothing in the ledger");
+        }
+    }
+    xrfg::g_copy_gpu_timing.store(false);
+    std::cout << "cockpit mask: copy GPU timers on the copy queue (0156)\n";
+}
+
 // Foveated layers: with CockpitMaskConsumerOptions::focus_views the focus
 // views' own texels come with the frame (their rects and tangents, per eye),
 // beside the periphery views, which are unchanged; without the option, or
@@ -2997,6 +3034,7 @@ int main() {
         test_end_drains_release_signals(gpu); // DCS Control (0040)
         test_stale_heartbeat_releases_held_slots(gpu); // DCS Control (0041)
         test_copy_failures_release(gpu); // DCS Control (0041)
+        test_copy_timers(gpu); // DCS Control (0156)
         test_inactive_header_at_open(gpu); // DCS Control (0041)
         test_wrapped_rects(gpu); // DCS Control (0040)
         test_inactive_header_keeps_sets(gpu); // DCS Control (0043), (0044)

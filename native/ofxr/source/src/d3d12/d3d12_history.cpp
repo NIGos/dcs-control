@@ -1,5 +1,6 @@
 #include "xrfg/d3d12_history.hpp"
 #include "xrfg/bridge_flight_logger.hpp"
+#include "xrfg/copy_gpu_timer.hpp" // DCS Control (0156)
 
 #include <windows.h>
 #include <wrl/client.h>
@@ -126,6 +127,9 @@ struct D3D12SwapchainHistory::Impl {
     bool has_pending_capture{};
     bool capture_enabled{};
     bool completion_unknown{};
+    // DCS Control (0156): the capture copies' GPU timer (copy_timers only;
+    // never made in place, where nothing is copied).
+    std::unique_ptr<CopyGpuTimer> copy_timer;
 
     ~Impl() {
         if (fence_event != nullptr) {
@@ -251,6 +255,12 @@ struct D3D12SwapchainHistory::Impl {
         device = input_device;
         queue = input_queue;
         release_state = input_release_state;
+        if (!input_in_place && copy_gpu_timing()) { // DCS Control (0156)
+            copy_timer = std::make_unique<CopyGpuTimer>();
+            if (!copy_timer->initialize(device.Get(), queue.Get(), D3D12_COMMAND_LIST_TYPE_DIRECT, 8)) {
+                copy_timer.reset();
+            }
+        }
 
         const D3D12_COMMAND_QUEUE_DESC queue_description = queue->GetDesc();
         D3D12_HEAP_PROPERTIES heap_properties{};
@@ -493,6 +503,12 @@ struct D3D12SwapchainHistory::Impl {
         }
 
         dred_marker(slot.capture_list.Get(), "OFXR history begin");
+        // DCS Control (0156): the copy and its barriers, timed.
+        std::uint32_t copy_token = CopyGpuTimer::kNone;
+        if (copy_timer) {
+            copy_timer->harvest();
+            copy_token = copy_timer->begin(slot.capture_list.Get());
+        }
 
         ID3D12Resource* const source = source_images[source_index].Get();
         const std::array<D3D12_RESOURCE_BARRIER, 2> before_copy{
@@ -519,9 +535,15 @@ struct D3D12SwapchainHistory::Impl {
             static_cast<UINT>(after_copy.size()),
             after_copy.data());
         dred_marker(slot.capture_list.Get(), "OFXR history complete");
+        if (copy_timer) {
+            copy_timer->end(slot.capture_list.Get(), copy_token);
+        }
 
         result = slot.capture_list->Close();
         if (FAILED(result)) {
+            if (copy_timer) {
+                copy_timer->cancel(copy_token);
+            }
             capture_enabled = false;
             return result;
         }
@@ -529,7 +551,14 @@ struct D3D12SwapchainHistory::Impl {
         std::uint64_t fence_value = 0;
         result = execute_and_signal(slot.capture_list.Get(), &fence_value);
         if (FAILED(result)) {
+            if (copy_timer) {
+                copy_timer->cancel(copy_token);
+            }
             return result;
+        }
+        if (copy_timer) {
+            copy_timer->arm(copy_token, CopyGpuKind::history,
+                copy_gpu_bytes(device.Get(), source), producer_fence.Get(), fence_value);
         }
         slot.capture_fence_value = fence_value;
 

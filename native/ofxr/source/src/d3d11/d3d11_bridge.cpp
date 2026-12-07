@@ -1,5 +1,6 @@
 #include "xrfg/d3d11_bridge.hpp"
 #include "xrfg/bridge_flight_logger.hpp" // DCS Control (0048)
+#include "xrfg/copy_gpu_timer.hpp" // DCS Control (0156)
 
 #include <array>
 #include <limits>
@@ -65,6 +66,9 @@ struct D3D11BridgeSwapchain::Impl {
         // DCS VR Control (0004): the list carries two timestamps not yet
         // read back.
         bool timed{};
+        // DCS Control (0156): the bytes the timed copy moved, for the
+        // copy_gpu record (copy_timers).
+        std::uint64_t bytes{};
     };
 
     std::mutex mutex;
@@ -624,9 +628,14 @@ struct D3D11BridgeSwapchain::Impl {
             const D3D12_RANGE none{0, 0};
             copy_readback->Unmap(0, &none);
             if (end >= begin) {
-                copy_gpu_nanoseconds += static_cast<std::int64_t>(
+                const auto nanoseconds = static_cast<std::int64_t>(
                     static_cast<long double>(end - begin) * 1'000'000'000.0L /
                     static_cast<long double>(timestamp_frequency));
+                copy_gpu_nanoseconds += nanoseconds;
+                // DCS Control (0156): the same pair, into the copy ledger.
+                if (copy_gpu_timing()) {
+                    g_copy_gpu_ledger.add(CopyGpuKind::bridge, nanoseconds, copy.bytes);
+                }
             }
         }
     }
@@ -976,6 +985,12 @@ struct D3D11BridgeSwapchain::Impl {
         }
         copy->fence_value = copied;
         copy->timed = static_cast<bool>(copy_timestamps);
+        // DCS Control (0156): what it moved, for the copy_gpu record.
+        copy->bytes = copy->timed && copy_gpu_timing()
+            ? (path == D3D11BridgePath::mip_copy
+                   ? copy_gpu_bytes(d3d12_device.Get(), shared_images[index].Get())
+                   : copy_gpu_bytes(d3d12_device.Get(), runtime_image))
+            : 0;
         last_signalled = copied;
         last_read[index] = copied;
         last_copy_signalled = copied; // 0008

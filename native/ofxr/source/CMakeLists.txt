@@ -1306,6 +1306,45 @@ if(WIN32 AND XRFG_BUILD_LAYER)
                 "-DFRAME_RECORDS=0"
                 -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_frame_records.cmake")
         set_tests_properties(xrfg_layer_frame_records_off PROPERTIES TIMEOUT 120)
+        # DCS Control (0156): the copy GPU timers, on (copy_gpu records with
+        # sane fields: history and current copies in dcs-adaptive, the
+        # bridge's own copy in d3d11-bridge) and off (none).
+        add_test(
+            NAME xrfg_layer_copy_timers
+            COMMAND "${CMAKE_COMMAND}"
+                "-DLAYER_DLL=$<TARGET_FILE:XR_APILAYER_XRFrameBridge_diagnostic>"
+                "-DCALL_CHAIN=$<TARGET_FILE:xrfg_layer_call_chain>"
+                "-DTIMERS_INI=${CMAKE_CURRENT_SOURCE_DIR}/tests/ofxr_bridge_copy_timers.ini"
+                "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/copy-timers"
+                "-DMODE=dcs-adaptive"
+                "-DCOPY_TIMERS=1"
+                "-DREQUIRED_KINDS=1,2"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_copy_timers.cmake")
+        set_tests_properties(xrfg_layer_copy_timers PROPERTIES TIMEOUT 120)
+        add_test(
+            NAME xrfg_layer_copy_timers_bridge
+            COMMAND "${CMAKE_COMMAND}"
+                "-DLAYER_DLL=$<TARGET_FILE:XR_APILAYER_XRFrameBridge_diagnostic>"
+                "-DCALL_CHAIN=$<TARGET_FILE:xrfg_layer_call_chain>"
+                "-DTIMERS_INI=${CMAKE_CURRENT_SOURCE_DIR}/tests/ofxr_bridge_copy_timers.ini"
+                "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/copy-timers-bridge"
+                "-DMODE=d3d11-bridge"
+                "-DCOPY_TIMERS=1"
+                "-DREQUIRED_KINDS=0,2"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_copy_timers.cmake")
+        set_tests_properties(xrfg_layer_copy_timers_bridge PROPERTIES TIMEOUT 120)
+        add_test(
+            NAME xrfg_layer_copy_timers_off
+            COMMAND "${CMAKE_COMMAND}"
+                "-DLAYER_DLL=$<TARGET_FILE:XR_APILAYER_XRFrameBridge_diagnostic>"
+                "-DCALL_CHAIN=$<TARGET_FILE:xrfg_layer_call_chain>"
+                "-DTIMERS_INI=${CMAKE_CURRENT_SOURCE_DIR}/tests/ofxr_bridge_adaptive.ini"
+                "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/copy-timers-off"
+                "-DMODE=dcs-adaptive"
+                "-DCOPY_TIMERS=0"
+                "-DREQUIRED_KINDS="
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_copy_timers.cmake")
+        set_tests_properties(xrfg_layer_copy_timers_off PROPERTIES TIMEOUT 120)
         # DCS Control (0081): the 2X release offset when the application's
         # frame changes weight, and `[ofxr] release_offset_guard`
         # (tests/layer_release_offset.cmake, the call chain's
@@ -2165,6 +2204,20 @@ if(WIN32 AND XRFG_BUILD_LAYER)
                 WIN32_LEAN_AND_MEAN)
         endif()
         add_test(NAME xrfg_cockpit_mask_tests COMMAND xrfg_cockpit_mask_tests)
+
+        # DCS Control (0156): the copy GPU timers and their ledger (WARP).
+        add_executable(xrfg_copy_gpu_timer_tests tests/copy_gpu_timer_tests.cpp)
+        target_include_directories(xrfg_copy_gpu_timer_tests PRIVATE include)
+        target_link_libraries(xrfg_copy_gpu_timer_tests PRIVATE d3d12 dxgi)
+        target_compile_features(xrfg_copy_gpu_timer_tests PRIVATE cxx_std_20)
+        if(MSVC)
+            target_compile_options(xrfg_copy_gpu_timer_tests PRIVATE
+                /W4 /permissive- /EHsc)
+            target_compile_definitions(xrfg_copy_gpu_timer_tests PRIVATE
+                NOMINMAX
+                WIN32_LEAN_AND_MEAN)
+        endif()
+        add_test(NAME xrfg_copy_gpu_timer_tests COMMAND xrfg_copy_gpu_timer_tests)
 
         # DCS Control (0044): the producer's generations reinstalled over and
         # over (a D3D11 producer, the D3D12 reader, a hardware adapter), the

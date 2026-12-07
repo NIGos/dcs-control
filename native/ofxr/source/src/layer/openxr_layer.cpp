@@ -8,6 +8,7 @@
 #include "xrfg/gpu_stats_sampler.hpp"
 #include "xrfg/vulkan_d3d12_interop.hpp"
 #include "xrfg/bridge_flight_logger.hpp"
+#include "xrfg/copy_gpu_timer.hpp"
 #include "xrfg/generation_backpressure.hpp"
 #include "xrfg/implicit_layer.hpp"
 #include "xrfg/smooth_cursor_templates.hpp"
@@ -2142,6 +2143,9 @@ struct SessionState {
     // application's threads and xrPollEvent, read by the presenter. And,
     // under presenter_mutex, whether the deadline's stand-down was recorded
     // (presenter_transition 408) since it last armed.
+    // DCS Control (0156): xrEndFrame calls while [diagnostics] copy_timers
+    // is on; the frame number of the copy_gpu records.
+    std::atomic<std::uint64_t> copy_gpu_frames{0};
     std::atomic<std::uint32_t> application_end_frames_inside{0};
     std::atomic<std::int64_t> application_end_activity_ns{0};
     std::atomic<bool> application_session_ending{false};
@@ -18409,6 +18413,34 @@ struct PrivateDepthStrip {
 // here, on the session's queue; the release mark that follows puts that copy
 // ahead of the binding queue's join for this frame, as a copy at release
 // would have been. Called before app_end_frame_release_value is taken.
+// DCS Control (0156): with [diagnostics] copy_timers, one copy_gpu record
+// per copy kind whose GPU copies finished since the previous xrEndFrame:
+// result = kind, dur_us = summed GPU time, a = copies, b = bytes, c = frame
+// number (bits 0-39) and copies that got no timestamps (bits 40-55). Off:
+// one relaxed load.
+void log_copy_gpu_records(SessionState& state) noexcept {
+    if (!xrfg::copy_gpu_timing()) {
+        return;
+    }
+    const std::uint64_t frame =
+        state.copy_gpu_frames.fetch_add(1, std::memory_order_relaxed) + 1;
+    for (std::size_t kind = 0; kind < xrfg::kCopyGpuKinds; ++kind) {
+        const auto totals =
+            xrfg::g_copy_gpu_ledger.take(static_cast<xrfg::CopyGpuKind>(kind));
+        if (totals.count == 0 && totals.missed == 0) {
+            continue;
+        }
+        xrfg::bridge_flight_logger().timed_event(
+            xrfg::BridgeFlightOperation::copy_gpu,
+            static_cast<std::int64_t>(kind),
+            static_cast<std::uint64_t>((std::max<std::int64_t>)(0, totals.nanoseconds)) / 1000,
+            totals.count,
+            totals.bytes,
+            (frame & 0xFFFFFFFFFFULL) |
+                ((std::min<std::uint64_t>(totals.missed, 0xFFFFULL)) << 40));
+    }
+}
+
 void note_bridged_submissions(
     const std::shared_ptr<SessionState>& state,
     const XrFrameEndInfo* end_info) noexcept {
@@ -20232,6 +20264,7 @@ XrResult layer_end_frame_impl(
     // D3D11 bridge: copies skipped for swapchains no frame named are caught
     // up here if this one names them, before the counter below is taken.
     note_bridged_submissions(state, end_info);
+    log_copy_gpu_records(*state);
     // DCS VR Control (0008): runtime swapchains of lazy ones no frame has
     // named for a while go back.
     reclaim_lazy_runtimes(state);

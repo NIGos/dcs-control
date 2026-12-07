@@ -1,5 +1,6 @@
 #include "xrfg/d3d12_frame_synthesizer.hpp"
 #include "xrfg/bridge_flight_logger.hpp"
+#include "xrfg/copy_gpu_timer.hpp" // DCS Control (0156)
 #include "xrfg/hud_symbology.hpp" // DCS Control (0049)
 #include "xrfg/implicit_layer.hpp" // DCS Control (0104): kFgQualityKeys
 
@@ -1730,9 +1731,19 @@ struct D3D12FrameSynthesizer::Impl {
         NvOFGPUBufferHandle backward_cost_handle{};
     };
 
+    // DCS Control (0156): a timed copy recorded into a slot's lists, armed
+    // with the slot's fence value once the slot is submitted.
+    struct SlotCopyTime {
+        std::uint32_t token{CopyGpuTimer::kNone};
+        CopyGpuKind kind{CopyGpuKind::current};
+        std::uint64_t bytes{};
+    };
     struct WorkSlot {
         ComPtr<ID3D12CommandAllocator> allocator;
         ComPtr<ID3D12GraphicsCommandList> command_list;
+        // DCS Control (0156): copy_timers only.
+        std::array<SlotCopyTime, 8> copy_times{};
+        std::uint32_t copy_time_count{};
         ComPtr<ID3D12CommandAllocator> synthesis_allocator;
         ComPtr<ID3D12GraphicsCommandList> synthesis_command_list;
         // The bit-exact copy of B into the current output. Recorded apart from
@@ -1833,6 +1844,8 @@ struct D3D12FrameSynthesizer::Impl {
     };
 
     ComPtr<ID3D12Device> device;
+    // DCS Control (0156): GPU timers on the copies (copy_timers only).
+    std::unique_ptr<CopyGpuTimer> copy_timer;
     ComPtr<ID3D12CommandQueue> queue;
     std::shared_ptr<D3D12SwapchainHistory> history;
     std::vector<Destination> current_destinations;
@@ -7044,8 +7057,10 @@ struct D3D12FrameSynthesizer::Impl {
     // given (and left in them); nothing without a removal in place.
     // DCS Control (0056): false when a frame with a rectangle got no
     // copy-back (no list, its frame or its backup missing).
+    // DCS Control (0156): `timed` the slot whose list this is, to time the
+    // copies with copy_timers (null: a list that is not the slot's own).
     bool record_hud_restore(ID3D12GraphicsCommandList* list, D3D12_RESOURCE_STATES previous_state,
-        D3D12_RESOURCE_STATES current_state) noexcept {
+        D3D12_RESOURCE_STATES current_state, WorkSlot* timed = nullptr) noexcept {
         if (!hud_pair.in_place) {
             return true;
         }
@@ -7069,6 +7084,9 @@ struct D3D12FrameSynthesizer::Impl {
                 complete = false; // DCS Control (0056)
                 continue;
             }
+            const std::uint32_t copy_token =
+                timed != nullptr ? copy_time_begin(*timed, list, CopyGpuKind::hud) : CopyGpuTimer::kNone; // 0156
+            std::uint64_t copy_bytes = 0;
             const std::array<D3D12_RESOURCE_BARRIER, 2> before{
                 transition_barrier(frame.frame, states[role], D3D12_RESOURCE_STATE_COPY_DEST),
                 transition_barrier(backup, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_SOURCE)};
@@ -7090,11 +7108,17 @@ struct D3D12FrameSynthesizer::Impl {
                     static_cast<UINT>(box.bottom - box.top), 1};
                 list->CopyTextureRegion(&destination, static_cast<UINT>(box.left), static_cast<UINT>(box.top), 0,
                     &source, &region);
+                if (timed != nullptr && copy_timer) {
+                    copy_bytes += copy_gpu_box_bytes(device.Get(), backup, region); // 0156
+                }
             }
             const std::array<D3D12_RESOURCE_BARRIER, 2> after{
                 transition_barrier(frame.frame, D3D12_RESOURCE_STATE_COPY_DEST, states[role]),
                 transition_barrier(backup, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON)};
             list->ResourceBarrier(static_cast<UINT>(after.size()), after.data());
+            if (timed != nullptr) {
+                copy_time_end(*timed, list, copy_token, copy_bytes); // 0156
+            }
         }
         return complete;
     }
@@ -7112,9 +7136,10 @@ struct D3D12FrameSynthesizer::Impl {
     // after the synthesis list the real frame rests in the shader-read state.
     // Logged as record 2 with reason 4 (pair_dropped).
     [[nodiscard]] bool record_hud_restore_after_pair(ID3D12GraphicsCommandList* list,
-        D3D12_RESOURCE_STATES previous_state, D3D12_RESOURCE_STATES current_state) noexcept {
+        D3D12_RESOURCE_STATES previous_state, D3D12_RESOURCE_STATES current_state,
+        WorkSlot* timed = nullptr) noexcept {
         hud_track.restore_recorded =
-            !hud_restore_drop_for_tests() && record_hud_restore(list, previous_state, current_state);
+            !hud_restore_drop_for_tests() && record_hud_restore(list, previous_state, current_state, timed);
         if (hud_track.restore_recorded || !hud_track.removed) {
             return true;
         }
@@ -7220,6 +7245,8 @@ struct D3D12FrameSynthesizer::Impl {
             if (!any) {
                 continue;
             }
+            const std::uint32_t copy_token = copy_time_begin(slot, list, CopyGpuKind::hud); // 0156
+            std::uint64_t copy_bytes = 0;
             const std::array<D3D12_RESOURCE_BARRIER, 2> before_copy{
                 transition_barrier(frame.frame, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_SOURCE),
                 transition_barrier(backup, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST)};
@@ -7240,7 +7267,11 @@ struct D3D12FrameSynthesizer::Impl {
                 const D3D12_BOX region{static_cast<UINT>(box.left), static_cast<UINT>(box.top), 0,
                     static_cast<UINT>(box.right), static_cast<UINT>(box.bottom), 1};
                 list->CopyTextureRegion(&destination, 0, 0, 0, &origin, &region);
+                if (copy_timer) {
+                    copy_bytes += copy_gpu_box_bytes(device.Get(), backup, region); // 0156
+                }
             }
+            copy_time_end(slot, list, copy_token, copy_bytes); // 0156
             saved[role] = true;
             const std::array<D3D12_RESOURCE_BARRIER, 2> before_draw{
                 transition_barrier(frame.frame, D3D12_RESOURCE_STATE_COPY_SOURCE,
@@ -7414,6 +7445,7 @@ struct D3D12FrameSynthesizer::Impl {
             const std::array<D3D12_RESOURCE_BARRIER, 2> before_copy{
                 transition_barrier(image, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_SOURCE),
                 transition_barrier(target, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST)};
+            const std::uint32_t copy_token = copy_time_begin(slot, list, CopyGpuKind::hud); // 0156
             list->ResourceBarrier(static_cast<UINT>(before_copy.size()), before_copy.data());
             list->CopyResource(target, image);
             const std::array<D3D12_RESOURCE_BARRIER, 2> before_draw{
@@ -7421,6 +7453,7 @@ struct D3D12FrameSynthesizer::Impl {
                     D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE),
                 transition_barrier(target, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_RENDER_TARGET)};
             list->ResourceBarrier(static_cast<UINT>(before_draw.size()), before_draw.data());
+            copy_time_end(slot, list, copy_token, copy_time_bytes(target)); // 0156
             bool ok = true;
             for (UINT index = 0; index < source.view_count; ++index) {
                 const UINT eye = cockpit_mask_eye(source.views[index], index);
@@ -8697,6 +8730,12 @@ struct D3D12FrameSynthesizer::Impl {
 
         device = input_device;
         queue = input_queue;
+        if (copy_gpu_timing()) { // DCS Control (0156)
+            copy_timer = std::make_unique<CopyGpuTimer>();
+            if (!copy_timer->initialize(device.Get(), queue.Get(), D3D12_COMMAND_LIST_TYPE_DIRECT, 48)) {
+                copy_timer.reset();
+            }
+        }
         history = std::move(input_history);
         image_description = description;
         view_format = input_view_format;
@@ -9604,6 +9643,7 @@ struct D3D12FrameSynthesizer::Impl {
         }
         slot.command_list->ResourceBarrier(after_count, after.data());
         dred_marker(slot.command_list.Get(), "OFXR DLSS-vector current copy");
+        const std::uint32_t copy_token = copy_time_begin(slot, slot.command_list.Get(), CopyGpuKind::current); // 0156
         slot.command_list->CopyResource(current_destination, current_resource);
         const std::array<D3D12_RESOURCE_BARRIER, 2> finish{
             transition_barrier(current_resource, D3D12_RESOURCE_STATE_COPY_SOURCE,
@@ -9611,6 +9651,7 @@ struct D3D12FrameSynthesizer::Impl {
             transition_barrier(current_destination, D3D12_RESOURCE_STATE_COPY_DEST,
                 release_state)};
         slot.command_list->ResourceBarrier(static_cast<UINT>(finish.size()), finish.data());
+        copy_time_end(slot, slot.command_list.Get(), copy_token, copy_time_bytes(current_destination));
         dred_marker(slot.command_list.Get(), "OFXR DLSS-vector complete");
         // DCS Control (0016): this path resolves no timestamps, so the
         // readback still holds an earlier pair's marks; the detection's time
@@ -9619,7 +9660,66 @@ struct D3D12FrameSynthesizer::Impl {
         return S_OK;
     }
 
+    // DCS Control (0156): the bracket around a copy (and its barriers) in
+    // one of `slot`'s lists; nothing without copy_timers. The slot keeps the
+    // bracket from here (armed at its submission, cancelled at its next reset
+    // when it never went), so a failure before copy_time_end leaks no pair.
+    // A slot already holding all it can keep gives no bracket (an untimed
+    // copy), so no pair is ever recorded that the slot cannot account for.
+    [[nodiscard]] std::uint32_t copy_time_begin(
+        WorkSlot& slot, ID3D12GraphicsCommandList* list, CopyGpuKind kind) noexcept {
+        if (!copy_timer) {
+            return CopyGpuTimer::kNone;
+        }
+        if (slot.copy_time_count >= slot.copy_times.size()) {
+            g_copy_gpu_ledger.miss(kind);
+            return CopyGpuTimer::kNone;
+        }
+        const std::uint32_t token = copy_timer->begin(list);
+        // kNone kept too: counted as missed when the slot is armed.
+        slot.copy_times[slot.copy_time_count++] = SlotCopyTime{token, kind, 0};
+        return token;
+    }
+    void copy_time_end(WorkSlot& slot, ID3D12GraphicsCommandList* list, std::uint32_t token,
+        std::uint64_t bytes) noexcept {
+        if (!copy_timer || token == CopyGpuTimer::kNone) {
+            return;
+        }
+        copy_timer->end(list, token);
+        for (std::uint32_t index = 0; index < slot.copy_time_count; ++index) {
+            if (slot.copy_times[index].token == token) {
+                slot.copy_times[index].bytes = bytes;
+                break;
+            }
+        }
+    }
+    [[nodiscard]] std::uint64_t copy_time_bytes(ID3D12Resource* resource) const noexcept {
+        return copy_timer ? copy_gpu_bytes(device.Get(), resource) : 0;
+    }
+    // The slot went to the queue, which signals `value` on the fence after
+    // every list of it (the deferred current copy included).
+    void copy_times_arm(WorkSlot& slot, std::uint64_t value) noexcept {
+        if (copy_timer) {
+            for (std::uint32_t index = 0; index < slot.copy_time_count; ++index) {
+                const SlotCopyTime& time = slot.copy_times[index];
+                copy_timer->arm(time.token, time.kind, time.bytes, fence.Get(), value);
+            }
+        }
+        slot.copy_time_count = 0;
+    }
+    // Brackets of a use of the slot that never went to the queue.
+    void copy_times_drop(WorkSlot& slot) noexcept {
+        if (copy_timer) {
+            for (std::uint32_t index = 0; index < slot.copy_time_count; ++index) {
+                copy_timer->cancel(slot.copy_times[index].token);
+            }
+            copy_timer->harvest();
+        }
+        slot.copy_time_count = 0;
+    }
+
     [[nodiscard]] HRESULT reset_work_slot(WorkSlot& slot) noexcept {
+        copy_times_drop(slot); // DCS Control (0156)
         // DCS VR Control (0010).
         slot.cursor_recorded = false;
         slot.cursor_timed = false;
@@ -9686,6 +9786,7 @@ struct D3D12FrameSynthesizer::Impl {
                     release_state,
                     D3D12_RESOURCE_STATE_COPY_DEST),
             };
+            const std::uint32_t copy_token = copy_time_begin(slot, slot.command_list.Get(), CopyGpuKind::prime); // 0156
             slot.command_list->ResourceBarrier(
                 static_cast<UINT>(before_copy.size()),
                 before_copy.data());
@@ -9703,6 +9804,7 @@ struct D3D12FrameSynthesizer::Impl {
             slot.command_list->ResourceBarrier(
                 static_cast<UINT>(after_copy.size()),
                 after_copy.data());
+            copy_time_end(slot, slot.command_list.Get(), copy_token, copy_time_bytes(destination)); // 0156
             dred_marker(slot.command_list.Get(), "OFXR NVIDIA prime complete");
             return slot.synthesis_command_list->Close();
         }
@@ -9794,6 +9896,7 @@ struct D3D12FrameSynthesizer::Impl {
             source.resource.Get(),
             kShaderReadState,
             D3D12_RESOURCE_STATE_COPY_SOURCE);
+        const std::uint32_t copy_token = copy_time_begin(slot, slot.command_list.Get(), CopyGpuKind::prime); // 0156
         slot.command_list->ResourceBarrier(1, &before_source_copy);
         dred_marker(slot.command_list.Get(), "OFXR FidelityFX prime current copy");
         slot.command_list->CopyResource(destination, source.resource.Get());
@@ -9810,6 +9913,7 @@ struct D3D12FrameSynthesizer::Impl {
         slot.command_list->ResourceBarrier(
             static_cast<UINT>(after_copy.size()),
             after_copy.data());
+        copy_time_end(slot, slot.command_list.Get(), copy_token, copy_time_bytes(destination)); // 0156
         dred_marker(slot.command_list.Get(), "OFXR FidelityFX prime complete");
         return S_OK;
     }
@@ -10329,7 +10433,7 @@ struct D3D12FrameSynthesizer::Impl {
         // DCS Control (0063): no copy-back after a removal: the pair (its
         // pack holds the removal) is not submitted.
         if (!record_hud_restore_after_pair(synthesis, D3D12_RESOURCE_STATE_COMMON, // DCS Control (0056)
-                current_cleaned ? D3D12_RESOURCE_STATE_COMMON : kShaderReadState)) {
+                current_cleaned ? D3D12_RESOURCE_STATE_COMMON : kShaderReadState, &slot)) {
             return E_ABORT;
         }
         // DCS Control (0053): the developer's HUD capture, now and then.
@@ -10356,6 +10460,8 @@ struct D3D12FrameSynthesizer::Impl {
                 release_state,
                 D3D12_RESOURCE_STATE_COPY_DEST),
         };
+        const std::uint32_t current_copy_token =
+            copy_time_begin(slot, slot.current_copy_command_list.Get(), CopyGpuKind::current); // 0156
         slot.current_copy_command_list->ResourceBarrier(
             static_cast<UINT>(before_copy_states.size()),
             before_copy_states.data());
@@ -10421,6 +10527,8 @@ struct D3D12FrameSynthesizer::Impl {
         slot.current_copy_command_list->ResourceBarrier(
             static_cast<UINT>(after_current_copy.size()),
             after_current_copy.data());
+        copy_time_end(slot, slot.current_copy_command_list.Get(), current_copy_token,
+            copy_time_bytes(current_destination)); // 0156
         if (nvidia_gpu_timing_enabled) {
             synthesis->EndQuery(
                 nvidia_timestamp_heap.Get(),
@@ -10686,7 +10794,7 @@ struct D3D12FrameSynthesizer::Impl {
         // DCS Control (0063): no copy-back after a removal: the list holding
         // both is not submitted.
         if (!record_hud_restore_after_pair(slot.command_list.Get(), D3D12_RESOURCE_STATE_COMMON, // DCS Control (0056)
-                current_cleaned ? D3D12_RESOURCE_STATE_COMMON : kShaderReadState)) {
+                current_cleaned ? D3D12_RESOURCE_STATE_COMMON : kShaderReadState, &slot)) {
             return E_ABORT;
         }
         // DCS Control (0053): the developer's HUD capture, now and then.
@@ -10725,6 +10833,8 @@ struct D3D12FrameSynthesizer::Impl {
                 release_state,
                 D3D12_RESOURCE_STATE_COPY_DEST),
         };
+        const std::uint32_t current_copy_token =
+            copy_time_begin(slot, slot.current_copy_command_list.Get(), CopyGpuKind::current); // 0156
         slot.current_copy_command_list->ResourceBarrier(
             static_cast<UINT>(before_copy_states.size()),
             before_copy_states.data());
@@ -10790,6 +10900,8 @@ struct D3D12FrameSynthesizer::Impl {
         slot.current_copy_command_list->ResourceBarrier(
             static_cast<UINT>(after_current_copy.size()),
             after_current_copy.data());
+        copy_time_end(slot, slot.current_copy_command_list.Get(), current_copy_token,
+            copy_time_bytes(current_destination)); // 0156
         dred_marker(slot.command_list.Get(), "OFXR FidelityFX pair complete");
         return S_OK;
     }
@@ -10817,6 +10929,7 @@ struct D3D12FrameSynthesizer::Impl {
                 release_state,
                 D3D12_RESOURCE_STATE_COPY_DEST),
         };
+        const std::uint32_t copy_token = copy_time_begin(slot, slot.command_list.Get(), CopyGpuKind::repeat); // 0156
         slot.command_list->ResourceBarrier(
             static_cast<UINT>(before_current_copy.size()),
             before_current_copy.data());
@@ -10834,6 +10947,7 @@ struct D3D12FrameSynthesizer::Impl {
         slot.command_list->ResourceBarrier(
             static_cast<UINT>(before_synthesis.size()),
             before_synthesis.data());
+        copy_time_end(slot, slot.command_list.Get(), copy_token, copy_time_bytes(current_destination)); // 0156
 
         ID3D12DescriptorHeap* heaps[] = {slot.descriptor_heap.Get()};
         slot.command_list->SetDescriptorHeaps(1, heaps);
@@ -11017,6 +11131,7 @@ struct D3D12FrameSynthesizer::Impl {
 
         completion_unknown = false;
         slot.fence_value = value;
+        copy_times_arm(slot, value); // DCS Control (0156)
         // Both backends now write timestamps, so both must mark the slot as
         // having a resolve waiting to be read back.
         slot.timing_pending = nvidia_gpu_timing_enabled;
@@ -11033,6 +11148,12 @@ struct D3D12FrameSynthesizer::Impl {
         }
         if (pending_copy_slot >= work_slots.size() || !synthesis_enabled) {
             pending_copy_slot = kNoPendingCopy;
+            // DCS Control (0156): the deferred list never runs: the pairs
+            // armed on its value are freed unread (with the slot's other
+            // brackets of that value: their timing is lost, not wrong).
+            if (copy_timer) {
+                (void)copy_timer->drop_armed(fence.Get(), pending_copy_fence_value);
+            }
             return E_FAIL;
         }
         WorkSlot& slot = work_slots[pending_copy_slot];
@@ -11044,6 +11165,10 @@ struct D3D12FrameSynthesizer::Impl {
         const HRESULT result = queue->Signal(fence.Get(), value);
         if (FAILED(result)) {
             synthesis_enabled = false;
+            // DCS Control (0156): `value` is never signalled.
+            if (copy_timer) {
+                (void)copy_timer->drop_armed(fence.Get(), value);
+            }
         }
         return result;
     }
@@ -11267,6 +11392,7 @@ struct D3D12FrameSynthesizer::Impl {
 
         completion_unknown = false;
         slot.fence_value = completion_value;
+        copy_times_arm(slot, completion_value); // DCS Control (0156)
         slot.timing_pending = nvidia_gpu_timing_enabled;
         last_submitted_fence_value = completion_value;
         *output_fence_value = completion_value;

@@ -40,6 +40,7 @@
 // 1); anything missing is that frame without symbology: composed as before.
 
 #include "xrfg/cockpit_mask.hpp"
+#include "xrfg/copy_gpu_timer.hpp" // DCS Control (0156)
 #include "xrfg/dcsvr_cockpit_depth.h"
 #include "xrfg/dcsvr_cockpit_mask.h"
 #include "xrfg/dcsvr_motion.h" // DCS Control (0036)
@@ -208,6 +209,8 @@ struct CockpitMaskConsumer::Impl {
 
     ComPtr<ID3D12Device> device;
     ComPtr<ID3D12CommandQueue> queue;
+    // DCS Control (0156): the copies' GPU timer, with copy_timers only.
+    std::unique_ptr<CopyGpuTimer> copy_timer;
     ComPtr<ID3D12Fence> copy_fence;
     // Signalled by the copy queue alone, after copy_fence: what has really
     // run there (a stall signals copy_fence from the CPU to release the
@@ -2273,6 +2276,18 @@ struct CockpitMaskConsumer::Impl {
             release_unused(header.generation, header.newestMaskSeq);
             return CockpitMaskLookup::copy_failed;
         }
+        // DCS Control (0156): the bracket around every copy of the list.
+        std::uint32_t copy_token = CopyGpuTimer::kNone;
+        std::uint64_t copy_bytes = 0;
+        if (copy_timer) {
+            copy_timer->harvest();
+            copy_token = copy_timer->begin(entry->list.Get());
+        }
+        const auto add_copy_bytes = [&](ID3D12Resource* resource, const D3D12_BOX& region) {
+            if (copy_timer) {
+                copy_bytes += copy_gpu_box_bytes(device.Get(), resource, region);
+            }
+        };
         D3D12_TEXTURE_COPY_LOCATION destination{};
         destination.pResource = entry->frame->texture.Get();
         destination.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
@@ -2283,12 +2298,14 @@ struct CockpitMaskConsumer::Impl {
         origin.SubresourceIndex = 0;
         const D3D12_BOX box{left, top, 0, right, bottom, 1};
         entry->list->CopyTextureRegion(&destination, left, top, 0, &origin, &box);
+        add_copy_bytes(entry->frame->texture.Get(), box);
         if (with_depth) {
             // DCS Control (0035): the same rects of the depth slot (the same
             // grid), in the same list: the one wait below covers both.
             destination.pResource = entry->frame->depth_texture.Get();
             origin.pResource = depth.source;
             entry->list->CopyTextureRegion(&destination, left, top, 0, &origin, &box);
+            add_copy_bytes(entry->frame->depth_texture.Get(), box);
         }
         if (with_motion) {
             // DCS Control (0036): the MV rects (their own grid), and the
@@ -2297,11 +2314,13 @@ struct CockpitMaskConsumer::Impl {
             origin.pResource = motion.source;
             entry->list->CopyTextureRegion(
                 &destination, motion.box.left, motion.box.top, 0, &origin, &motion.box);
+            add_copy_bytes(entry->frame->motion_texture.Get(), motion.box);
             if (motion.class_source != nullptr) {
                 destination.pResource = entry->frame->motion_class_texture.Get();
                 origin.pResource = motion.class_source;
                 entry->list->CopyTextureRegion(
                     &destination, motion.box.left, motion.box.top, 0, &origin, &motion.box);
+                add_copy_bytes(entry->frame->motion_class_texture.Get(), motion.box);
             }
             // DCS Control (0128): and the depth plane's (the same grid).
             if (motion.depth_source != nullptr) {
@@ -2309,6 +2328,7 @@ struct CockpitMaskConsumer::Impl {
                 origin.pResource = motion.depth_source;
                 entry->list->CopyTextureRegion(
                     &destination, motion.box.left, motion.box.top, 0, &origin, &motion.box);
+                add_copy_bytes(entry->frame->motion_depth_texture.Get(), motion.box);
             }
         }
         if (with_hud) {
@@ -2323,10 +2343,18 @@ struct CockpitMaskConsumer::Impl {
                 destination.pResource = entry->frame->hud_class_texture.Get();
                 origin.pResource = hud.class_source;
                 entry->list->CopyTextureRegion(&destination, hud_box.left, hud_box.top, 0, &origin, &hud_box);
+                add_copy_bytes(entry->frame->hud_texture.Get(), hud_box);
+                add_copy_bytes(entry->frame->hud_class_texture.Get(), hud_box);
             }
+        }
+        if (copy_timer) {
+            copy_timer->end(entry->list.Get(), copy_token); // DCS Control (0156)
         }
         if (FAILED(entry->list->Close()) ||
             options.test_copy_failure == CockpitMaskConsumerOptions::kTestFailListClose) {
+            if (copy_timer) {
+                copy_timer->cancel(copy_token); // DCS Control (0156)
+            }
             release_unused(header.generation, header.newestMaskSeq); // DCS Control (0041)
             return CockpitMaskLookup::copy_failed;
         }
@@ -2334,6 +2362,9 @@ struct CockpitMaskConsumer::Impl {
         // copy waits for it on the GPU, never here.
         if (options.test_copy_failure == CockpitMaskConsumerOptions::kTestFailQueueWait ||
             FAILED(queue->Wait(opened->fence.Get(), source.maskSeq))) {
+            if (copy_timer) {
+                copy_timer->cancel(copy_token); // DCS Control (0156)
+            }
             release_unused(header.generation, header.newestMaskSeq); // DCS Control (0041)
             return CockpitMaskLookup::copy_failed;
         }
@@ -2372,6 +2403,10 @@ struct CockpitMaskConsumer::Impl {
         }
         // After the copy on the same queue: the slot is ours no longer.
         signal_release(source.maskSeq);
+        if (copy_timer) {
+            // DCS Control (0156): done_fence, which only this queue signals.
+            copy_timer->arm(copy_token, CopyGpuKind::mask, copy_bytes, done_fence.Get(), copy_value);
+        }
 
         // DCS Control (0132): the tangents onto the submitted FOV.
         if (relabel_by_pupil(display_time, now_ms, views, focus, focus_views, motion.views, motion.focus_views)) {
@@ -2695,6 +2730,14 @@ HRESULT CockpitMaskConsumer::initialize(
             return result;
         }
         impl->queue->SetName(L"OFXR Cockpit Mask Copy");
+        // DCS Control (0156): a timer on this copy queue, where the device
+        // times copy queues.
+        if (copy_gpu_timing()) {
+            auto timer = std::make_unique<CopyGpuTimer>();
+            if (timer->initialize(device, impl->queue.Get(), D3D12_COMMAND_LIST_TYPE_COPY, 8)) {
+                impl->copy_timer = std::move(timer);
+            }
+        }
         result = device->CreateFence(
             0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(impl->copy_fence.GetAddressOf()));
         if (FAILED(result)) {

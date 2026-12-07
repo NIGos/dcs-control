@@ -950,6 +950,21 @@ enum class BridgeFlightOperation : std::uint32_t {
     //     session; a pending one is given up for a new refusal when its fence
     //     changed or it is a second old; none when the fence never comes.
     synthesis_busy,
+    // DCS Control (0156): the GPU time of the layer's copies, with
+    // `[diagnostics] copy_timers=1` (a developer key; the app never writes
+    // it) and logging on. Once per application frame, at its xrEndFrame
+    // (its thread), one record per kind of copy that finished on the GPU
+    // since the previous frame's (xrfg/copy_gpu_timer.hpp): result= the kind
+    // (0 bridge: the shared texture into a runtime image; 1 history capture;
+    // 2 current: the real frame into its private output after a pair; 3 a
+    // repeated pair's copy; 4 a prime; 5 the HUD symbology's clean copy,
+    // backups and restore; 6 the cockpit mask's rectangles, copy queue);
+    // dur_us= their summed GPU time, us (timestamps around each copy and its
+    // barriers); a= how many; b= the bytes they moved; c= the application
+    // frame's number (from 1, the session's xrEndFrame calls) in bits 0-39
+    // and, in bits 40-55, copies of that kind that went untimed (every
+    // timestamp pair in flight). Nothing for a frame with no finished copy.
+    copy_gpu,
 };
 
 struct BridgeFlightToken {

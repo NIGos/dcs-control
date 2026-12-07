@@ -1,4 +1,5 @@
 #include "xrfg/bridge_flight_logger.hpp"
+#include "xrfg/copy_gpu_timer.hpp" // DCS Control (0156)
 
 #include <windows.h>
 
@@ -136,6 +137,8 @@ constexpr std::uint64_t kMegabyte = 1024ull * 1024ull;
         return "foveated_mode";
     case BridgeFlightOperation::synthesis_busy: // DCS Control (0145)
         return "synthesis_busy";
+    case BridgeFlightOperation::copy_gpu: // DCS Control (0156)
+        return "copy_gpu";
     case BridgeFlightOperation::synthesis_frame_start_wait:
         return "synthesis_frame_start_wait";
     case BridgeFlightOperation::embedded_configuration: return "embedded_configuration";
@@ -979,6 +982,7 @@ BridgeFlightLogger::~BridgeFlightLogger() {
         hud_capture_.store(0, std::memory_order_relaxed);
         join_probe_.store(false, std::memory_order_relaxed); // 0150
         g_frame_hold_timing.store(false, std::memory_order_relaxed);
+        g_copy_gpu_timing.store(false, std::memory_order_relaxed); // 0156
         Impl& impl = *impl_;
         if (impl.thread == nullptr) {
             impl.active.store(false, std::memory_order_relaxed);
@@ -1100,6 +1104,15 @@ void BridgeFlightLogger::initialize(
                     0,
                     config_path.c_str()) != 0,
             std::memory_order_relaxed);
+        // DCS Control (0156): GPU timers on the layer's copies, with logging
+        // only (xrfg/copy_gpu_timer.hpp), on their own developer key.
+        g_copy_gpu_timing.store(
+            GetPrivateProfileIntW(
+                kConfigurationSection,
+                L"copy_timers",
+                0,
+                config_path.c_str()) != 0,
+            std::memory_order_relaxed);
         event(
             BridgeFlightOperation::logger,
             XRFG_IMPLEMENTATION_VERSION,
@@ -1128,6 +1141,7 @@ void BridgeFlightLogger::shutdown() noexcept {
         hud_capture_.store(0, std::memory_order_relaxed); // 0053
         join_probe_.store(false, std::memory_order_relaxed); // 0150
         g_frame_hold_timing.store(false, std::memory_order_relaxed);
+        g_copy_gpu_timing.store(false, std::memory_order_relaxed); // 0156
         Impl& impl = *impl_;
         impl.stop_writer();
         if (impl.thread != nullptr) {
