@@ -2371,6 +2371,337 @@ replace('standalone/host.cpp', '''        if (host_log==INVALID_HANDLE_VALUE) ho
             (directory/L"CheekyFoveatedDLSS-Host.log").c_str(),cheeky::dcsvr::dcs_runtime_log_roll_bytes));
         if (host_log==INVALID_HANDLE_VALUE) host_log=CreateFileW((directory/L"CheekyFoveatedDLSS-Host.log").c_str(),FILE_APPEND_DATA,''')
 
+# The game's exposure on the D3D11 -> D3D12 transport (2026-12-07, final audit O_DLSS_MASKS §4; CHEEKY_EXPOSURE.md).
+# Upstream gave the private D3D12 feature ExposureTexture = null and wrote the pre-exposure under "Pre.Exposure" /
+# "Exposure.Scale", names NGX never reads ("DLSS.Pre.Exposure" / "DLSS.Exposure.Scale"). With DLSS auto exposure off
+# DLSS saw DCS's night scene unexposed. Now, with auto exposure off only, the game's exposure texture is copied into a
+# shared texture like the other inputs and passed with the game's pre-exposure and scale; with auto exposure on the
+# private parameter block gets exactly what it got before (dcs_transport_exposure.inc). One log line per view when
+# that changes: "DCS transport exposure view=...". Fixture: --transport-dcs-exposure (dcs_transport_exposure_tests.inc).
+shutil.copyfile(root / 'patches/cheeky/dcs_transport_exposure.inc', source / 'src/dcs_transport_exposure.inc')
+replace(transport, '''    SharedTexture nr_motion_vectors;
+    bool native_sr{};''', '''    SharedTexture nr_motion_vectors;
+    SharedTexture dcs_exposure; // DCS Control: the game's ExposureTexture (auto exposure off only).
+    bool native_sr{};''')
+replace(transport, '''    release_shared_texture(textures.nr_color);
+    textures = {};''', '''    release_shared_texture(textures.nr_color);
+    release_shared_texture(textures.dcs_exposure);
+    textures = {};''')
+replace(transport, '''    TransportTextures textures{};
+    bool unordered{};
+};''', '''    TransportTextures textures{};
+    bool unordered{};
+    // DCS Control: the last exposure state logged for this view (dcs_transport_exposure.inc).
+    std::uint64_t dcs_exposure_logged{~0ULL};
+    float dcs_exposure_logged_pre{-1.0F}, dcs_exposure_logged_scale{-1.0F};
+};''')
+replace(transport, '''    bool format_support_logged{};
+''', '''    bool format_support_logged{};
+    bool dcs_exposure_named{}; // DCS Control: DLSS.Pre.Exposure / DLSS.Exposure.Scale written to ngx_parameters.
+''')
+replace(transport, '''void mirror_transport_parameters(
+''', '''#include "dcs_transport_exposure.inc"
+
+void mirror_transport_parameters(
+''')
+replace(transport, '''    contract.pre_exposure = get_float(parameters, "Pre.Exposure", 1.0F);
+    contract.exposure_scale = get_float(parameters, "Exposure.Scale", 1.0F);''', '''    // DCS Control: the NGX names (DLSS.*); upstream read only the unprefixed ones, so the values were always 1.
+    contract.pre_exposure = dcs_exposure_float(parameters, "DLSS.Pre.Exposure", "Pre.Exposure");
+    contract.exposure_scale = dcs_exposure_float(parameters, "DLSS.Exposure.Scale", "Exposure.Scale");''')
+replace(transport, '''    if (!native_sr) { // The game's own DLSS reads its inputs directly.
+''', '''    ID3D12Resource* dcs_exposure12{}; // DCS Control: the game's exposure, auto exposure off only.
+    if (!native_sr) { // The game's own DLSS reads its inputs directly.
+''')
+replace(transport, '''        0U, 0U, 0U, motion, 0U, &mv_box);
+    }
+''', '''        0U, 0U, 0U, motion, 0U, &mv_box);
+    dcs_exposure12 = dcs_copy_transport_exposure(*device, *view, context, parameters, contract);
+    }
+''')
+replace(transport, '''        D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+
+    // measure_dlss is decided''', '''        D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    if (dcs_exposure12) transition(device->command_list12, dcs_exposure12,
+        D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+
+    // measure_dlss is decided''')
+replace(transport, '''        mirror_transport_parameters(
+            device->ngx_parameters,
+            parameters,
+            contract
+        );
+''', '''        mirror_transport_parameters(
+            device->ngx_parameters,
+            parameters,
+            contract
+        );
+        dcs_mirror_transport_exposure(*device, contract, dcs_exposure12);
+''')
+replace(transport, '''    inputs.output = textures.output.resource12;
+    mirror_transport_parameters(device->ngx_parameters, parameters, contract);
+''', '''    inputs.output = textures.output.resource12;
+    inputs.exposure = dcs_exposure12;
+    mirror_transport_parameters(device->ngx_parameters, parameters, contract);
+    dcs_mirror_transport_exposure(*device, contract, dcs_exposure12);
+''')
+replace(transport, '''    if (FAILED(device->command_list12->Close())) {
+        release(context4);
+        return reject_transport(D3D11TransportStatus::synchronization_failed);
+    }
+    // lists is declared''', '''    if (dcs_exposure12) transition(device->command_list12, dcs_exposure12,
+        D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON);
+    if (FAILED(device->command_list12->Close())) {
+        release(context4);
+        return reject_transport(D3D11TransportStatus::synchronization_failed);
+    }
+    // lists is declared''')
+shutil.copyfile(root / 'patches/cheeky/dcs_transport_exposure_tests.inc', source / 'tests/dcs_transport_exposure_tests.inc')
+replace('tests/runtime_host_tests.cpp', '#include "dcs_live_reload_host_tests.inc"\n',
+    '#include "dcs_live_reload_host_tests.inc"\n#include "dcs_transport_exposure_tests.inc"\n')
+replace('tests/runtime_host_tests.cpp', '''            else if (arg == "--transport-dcs-deferred-transport-fail") { transport = dx11 = dcs_deferred_mode = true; dcs_deferred_scenario = 4; }
+''', '''            else if (arg == "--transport-dcs-deferred-transport-fail") { transport = dx11 = dcs_deferred_mode = true; dcs_deferred_scenario = 4; }
+            else if (arg == "--transport-dcs-exposure") { transport = dx11 = dcs_exposure_mode = true; }
+''')
+replace('tests/runtime_host_tests.cpp', '''        if (dcs_deferred_mode && dcs_deferred_scenario == 4) {''', '''        if (dcs_exposure_mode) { // DCS Control: the game's exposure on the transport (dcs_transport_exposure.inc)
+            verify_dcs_transport_exposure(command, attachment, get, device11.Get(), context11.Get(), fake_ngx,
+                directory / "CheekyFoveatedDLSS-Standalone.log");
+            detach(attachment);
+            puts("PASS: DCS transport exposure: auto exposure off passes the game's texture and DLSS.Pre.Exposure, on passes exactly what upstream did");
+            return 0;
+        }
+        if (dcs_deferred_mode && dcs_deferred_scenario == 4) {''')
+replace('cmake/Standalone.cmake', '''    add_test(NAME CheekyRuntimeStandalone-TransportDcsDeferredTransportFail COMMAND CheekyRuntimeHostTests --transport-dcs-deferred-transport-fail)
+''', '''    add_test(NAME CheekyRuntimeStandalone-TransportDcsDeferredTransportFail COMMAND CheekyRuntimeHostTests --transport-dcs-deferred-transport-fail)
+    add_test(NAME CheekyRuntimeStandalone-TransportDcsExposure COMMAND CheekyRuntimeHostTests --transport-dcs-exposure)
+''')
+
+# P1 (final audit P_EFFICIENCY, 2026-12-07): the interception worker rescanned every loaded module every 250 ms for the
+# whole session (~2.8 % of a core in DCS, the loader lock thousands of times a second). The hooks depend only on the
+# loaded modules and Cheeky already counts DLL loads/unloads (LdrRegisterDllNotification): scan on every tick for 20 s
+# after start and for 5 s after any load or unload, otherwise every 10 s; every tick as before when the notification
+# is not registered (dcs_hook_scan_policy.hpp). The OpenVR/LibOVR polls and the loader event drain keep their cadence.
+# Tests: dcs_hook_scan_policy_test (--dcs-status); the late-load runtime host fixtures (OTA, deferred) end to end.
+shutil.copyfile(root / 'patches/cheeky/dcs_hook_scan_policy.hpp', source / 'src/dcs_hook_scan_policy.hpp')
+replace(hooks, '#include "dcs_log_roll.hpp"\n', '#include "dcs_log_roll.hpp"\n#include "dcs_hook_scan_policy.hpp"\n')
+replace(hooks, '''    std::uint32_t worker_tick{};
+''', '''    std::uint32_t worker_tick{};
+    cheeky::dcsvr::DcsHookScanPolicy dcs_scan_policy{}; // DCS Control (P1): module rescans only when needed.
+''')
+replace(hooks, '''        if (worker_tick < 20U) trace_event("HOOKDBG worker tick=%u begin tid=%lu", worker_tick, static_cast<unsigned long>(GetCurrentThreadId()));
+''', '''        if (worker_tick < 20U) trace_event("HOOKDBG worker tick=%u begin tid=%lu", worker_tick, static_cast<unsigned long>(GetCurrentThreadId()));
+        if (!dcs_scan_policy.due(hook_debug_loader_cookie.load(std::memory_order_acquire) != nullptr,
+                hook_debug_loader_event_sequence.load(std::memory_order_acquire), GetTickCount64())) {
+            if (dcs_scan_policy.skipped == 1U || dcs_scan_policy.skipped % 14400U == 0U)
+                trace_event("Module rescan idle: no DLL loaded or unloaded (scans=%llu skipped=%llu; safety rescan every %llu s)",
+                    static_cast<unsigned long long>(dcs_scan_policy.scans),
+                    static_cast<unsigned long long>(dcs_scan_policy.skipped),
+                    static_cast<unsigned long long>(cheeky::dcsvr::dcs_hook_scan_safety_ms / 1000U));
+            ++worker_tick;
+            continue;
+        }
+''')
+replace('tests/openxr_calibration_tests.cpp', '#include "../src/dcs_status_block.hpp"\n',
+    '#include "../src/dcs_status_block.hpp"\n#include "../src/dcs_hook_scan_policy.hpp"\n')
+replace('tests/openxr_calibration_tests.cpp', '''    try { dcs_status_block_test(); return 0; }''',
+    '''    try { dcs_status_block_test(); dcs_hook_scan_policy_test(); return 0; }''')
+shutil.copyfile(root / 'patches/cheeky/dcs_efficiency_tests.inc', source / 'tests/dcs_efficiency_tests.inc')
+replace('tests/openxr_calibration_tests.cpp', '#include "dcs_status_tests.inc"\n', '#include "dcs_status_tests.inc"\n#include "dcs_efficiency_tests.inc"\n')
+
+# P4 (final audit P_EFFICIENCY, 2026-12-07): DLSS-NR's lifetime tracking created (and destroyed) an ID3D12Fence for
+# every recording on every queue, i.e. one per DLSS 5 submission (2 focus views per frame). One fence per queue now
+# (process table keyed by queue and device; nothing is called on the queue but GetDevice and Signal, as before), with
+# an increasing value: each point signals the next value and is complete when the fence reaches it, as before. A value
+# is taken only when its Signal succeeds, so a retried signal never goes backwards. An entry no point uses for 5 s is
+# dropped with its fence. If no shared fence can be made, a fence per point (upstream). nr_lifetime_tests.cpp counts
+# the fence objects.
+lifetime = 'src/dlss_nr_lifetime.cpp'
+replace(lifetime, '''namespace cheeky::foveated_dlss {
+using Microsoft::WRL::ComPtr;
+struct NrRecording {
+    struct Point {
+        ComPtr<ID3D12CommandQueue> queue;
+        ComPtr<ID3D12Fence> fence;''', '''namespace cheeky::foveated_dlss {
+using Microsoft::WRL::ComPtr;
+// DCS Control (P4): one fence per queue; last = the last value signaled on it.
+struct NrQueueFence {
+    ID3D12CommandQueue* queue{}; // Identity only, never dereferenced: points hold the queue.
+    ID3D12Device* device{};      // Identity only: a queue at a reused address on another device gets a new fence.
+    ComPtr<ID3D12Fence> fence;
+    std::uint64_t last{};
+    ULONGLONG used{};
+};
+static std::atomic<std::uint64_t> nr_fence_objects{};
+struct NrRecording {
+    struct Point {
+        ComPtr<ID3D12CommandQueue> queue;
+        std::shared_ptr<NrQueueFence> shared; // DCS Control (P4): null when no shared fence could be made.
+        ComPtr<ID3D12Fence> fence;''')
+replace(lifetime, '''void signal_point(NrRecording& recording, NrRecording::Point& point, NrSignal submit_signal) {
+    if (!point.fence) {
+        ComPtr<ID3D12Device> device;
+        if (FAILED(point.queue->GetDevice(IID_PPV_ARGS(&device))) ||
+            FAILED(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&point.fence)))) return;
+        ++recording.created;
+    }
+    if (point.needs_signal && SUCCEEDED(submit_signal(point.queue.Get(), point.fence.Get(), point.value)))
+        point.needs_signal = false;
+}''', '''// Kept for the process, under calibration12_execution_mutex. Nothing is called on a queue but GetDevice and Signal
+// (opaque VR proxies forward only those; nr_observer_tests --opaque-vr). An entry no point uses for 5 s is dropped,
+// with its fence: a queue that is gone never keeps its device alive for long. A queue with a pending point cannot be
+// destroyed (the point holds it), so a reused address never meets a signal still in flight on the old queue.
+std::vector<std::shared_ptr<NrQueueFence>> queue_fences;
+std::shared_ptr<NrQueueFence> queue_fence(ID3D12CommandQueue* queue) {
+    ComPtr<ID3D12Device> device;
+    if (FAILED(queue->GetDevice(IID_PPV_ARGS(&device)))) return {};
+    const auto now = GetTickCount64();
+    std::erase_if(queue_fences, [&](const std::shared_ptr<NrQueueFence>& entry) {
+        return entry.use_count() == 1 && (entry->queue == queue ? entry->device != device.Get() : now - entry->used > 5000U);
+    });
+    for (const auto& entry : queue_fences) {
+        if (entry->queue != queue || entry->device != device.Get()) continue;
+        entry->used = now;
+        return entry;
+    }
+    auto created = std::make_shared<NrQueueFence>();
+    if (FAILED(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&created->fence)))) return {};
+    ++nr_fence_objects;
+    created->queue = queue;
+    created->device = device.Get();
+    created->used = now;
+    queue_fences.push_back(created);
+    return created;
+}
+void signal_point(NrRecording& recording, NrRecording::Point& point, NrSignal submit_signal) {
+    if (!point.fence) {
+        if (auto shared = queue_fence(point.queue.Get())) {
+            point.fence = shared->fence;
+            point.shared = std::move(shared);
+        } else {
+            ComPtr<ID3D12Device> device;
+            if (FAILED(point.queue->GetDevice(IID_PPV_ARGS(&device))) ||
+                FAILED(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&point.fence)))) return;
+            ++nr_fence_objects;
+        }
+        ++recording.created;
+    }
+    if (!point.needs_signal) return;
+    // The next value on this fence: above every value already signaled on it, so the fence never goes backwards and
+    // reaching it means this execution (and everything before it on the queue) completed.
+    const auto value = (point.shared ? point.shared->last : point.value) + 1U;
+    if (SUCCEEDED(submit_signal(point.queue.Get(), point.fence.Get(), value))) {
+        if (point.shared) point.shared->last = value;
+        point.value = value;
+        point.needs_signal = false;
+    }
+}''')
+replace(lifetime, '''    ++found->value;
+    found->needs_signal = true;''', '''    found->needs_signal = true; // DCS Control (P4): signal_point takes the value.''')
+replace(lifetime, '''std::uint64_t NrLifetime::fences_created() const noexcept {''', '''std::uint64_t dlss_nr_fence_objects_created() noexcept { return nr_fence_objects.load(); }
+std::uint64_t NrLifetime::fences_created() const noexcept {''')
+replace('src/dlss_nr_lifetime.hpp', '''// Resources belong to recordings''', '''// DCS Control (P4): ID3D12Fence objects created for the lifetime tracking so far (one per queue).
+std::uint64_t dlss_nr_fence_objects_created() noexcept;
+
+// Resources belong to recordings''')
+replace('tests/nr_lifetime_tests.cpp', '''        Gpu gpu;
+''', '''        Gpu gpu;
+        const auto fences0 = dlss_nr_fence_objects_created(); // DCS Control (P4)
+''')
+replace('tests/nr_lifetime_tests.cpp', '''        // A cached feature owns a snapshot of past recordings.''', '''        // DCS Control (P4): 2000 fence points on one queue, one fence object.
+        require(dlss_nr_fence_objects_created() == fences0 + 1U, "One fence per queue, not one per submission");
+        // A cached feature owns a snapshot of past recordings.''')
+replace('tests/nr_lifetime_tests.cpp', '''        require(replay.fences_created() - replay.fences_released() == 1,
+            "Independent queue completion was lost");''', '''        require(replay.fences_created() - replay.fences_released() == 1,
+            "Independent queue completion was lost");
+        require(dlss_nr_fence_objects_created() == fences0 + 2U, "The second queue has its own fence");''')
+
+# Q_LOAD3D_BURST #1 (final audit, 2026-12-07): the first 3D frame lasted 2.5-3.7 s, ~2 s of it Cheeky making the private
+# D3D12 device, NGX Init_Ext and (0.6-0.9 s later) the DLSS-NR runtime on the render thread at the first focus
+# evaluation. They are now made when DCS creates the deferred focus feature (mission load, session start;
+# dcs_try_defer_d3d11_create -> dcs_transport_prewarm.inc), same objects and calls; any failure leaves the lazy path
+# as it was. One line per prewarm and one per device creation with its time and where it happened.
+# Q_LOAD3D_BURST #3: DLSS 5 starts 2 s after a deferred focus view's proof is first accepted (SR only until then, the
+# same feature and textures): dcs_deferred_nr_warmup in dcs_deferred_feature.inc; DCSVR_NR_WARMUP_MS overrides it.
+# Fixture: --transport-dcs-deferred-prewarm (dcs_deferred_tests.inc scenario 5); the other deferred fixtures run with
+# the warm-up off.
+shutil.copyfile(root / 'patches/cheeky/dcs_transport_prewarm.inc', source / 'src/dcs_transport_prewarm.inc')
+replace(hooks, '#include "dcs_hook_scan_policy.hpp"\n', '#include "dcs_hook_scan_policy.hpp"\n#include "dcs_nr_failure_latch.hpp"\n')
+replace(transport, '''[[nodiscard]] TransportDevice* find_or_create_device(
+''', '''// DCS Control (Q_LOAD3D_BURST #1): where the private device is being made (logged with its time); null = upstream's
+// first focus evaluation.
+thread_local const char* dcs_device_create_site{};
+
+[[nodiscard]] TransportDevice* find_or_create_device(
+''')
+replace(transport, '''    TransportDevice created{};
+    const double dcs_vram_before = dcs_process_vram_mb();
+    const bool dcs_device_created = create_transport_device(device11, ngx, created);
+    const double dcs_vram_after = dcs_process_vram_mb();
+''', '''    TransportDevice created{};
+    LARGE_INTEGER dcs_create_started{}, dcs_create_ended{}, dcs_create_frequency{};
+    QueryPerformanceCounter(&dcs_create_started);
+    const double dcs_vram_before = dcs_process_vram_mb();
+    const bool dcs_device_created = create_transport_device(device11, ngx, created);
+    const double dcs_vram_after = dcs_process_vram_mb();
+    QueryPerformanceCounter(&dcs_create_ended);
+    QueryPerformanceFrequency(&dcs_create_frequency);
+    trace_event("Private D3D12 device + NGX init %s in %.1f ms at %s", dcs_device_created ? "made" : "failed",
+        dcs_create_frequency.QuadPart ? 1000.0 * static_cast<double>(dcs_create_ended.QuadPart - dcs_create_started.QuadPart) /
+            static_cast<double>(dcs_create_frequency.QuadPart) : 0.0,
+        dcs_device_create_site ? dcs_device_create_site : "the first focus evaluation (render thread, inside the frame)");
+''')
+replace(transport, '''}  // namespace
+
+void remember_d3d11_ngx_init(''', '''}  // namespace
+
+#include "dcs_transport_prewarm.inc"
+
+void remember_d3d11_ngx_init(''')
+replace('src/d3d11_d3d12_transport.hpp', '''void release_d3d11_d3d12_transport() noexcept;''', '''void release_d3d11_d3d12_transport() noexcept;
+// DCS Control (Q_LOAD3D_BURST #1): makes the private D3D12 device and NGX init for DCS's device (and the DLSS-NR
+// runtime when with_nr) ahead of the first evaluation. False leaves the lazy path exactly as it was.
+bool dcs_prewarm_d3d11_transport(ID3D11DeviceContext* context, const D3D11TransportNgx& ngx, bool with_nr) noexcept;''')
+replace('src/dlss_nr.cpp', '''void reset_dlss_nr() noexcept {''', '''// DCS Control (Q_LOAD3D_BURST #1): the DLSS-NR runtime on the transport's private device before the first NR frame;
+// the same initialization evaluate_dlss_nr makes lazily, under the same locks.
+bool dcs_prewarm_dlss_nr_runtime(ID3D12Device* const device) noexcept {
+    AfwPrivateWorkScope private_work;
+    std::lock_guard execution_lock(calibration12_execution_mutex());
+    std::lock_guard lock(nr_mutex);
+    return initialize_runtime(device);
+}
+void reset_dlss_nr() noexcept {''')
+replace('src/dlss_nr.hpp', '''void reset_dlss_nr() noexcept;''', '''void reset_dlss_nr() noexcept;
+bool dcs_prewarm_dlss_nr_runtime(ID3D12Device* device) noexcept; // DCS Control (Q_LOAD3D_BURST #1)''')
+replace(hooks, '''    const auto settings = current_settings();
+
+    if (!settings.enabled &&
+        !(settings.nr_enabled && settings.d3d11_use_d3d12_transport)) {''', '''    const auto settings = current_settings();
+    // DCS Control (Q_LOAD3D_BURST #3): a deferred focus view starts DLSS 5 2 s after its proof (SR only until then).
+    if (NgxResult warm{}; dcs_deferred_nr_warmup(runtime, context, handle, parameters, settings, warm)) return warm;
+
+    if (!settings.enabled &&
+        !(settings.nr_enabled && settings.d3d11_use_d3d12_transport)) {''', count=2)
+replace('tests/runtime_host_tests.cpp', '''                SetEnvironmentVariableW(L"DCSVR_QUAD_FOCUS", L"1");
+''', '''                SetEnvironmentVariableW(L"DCSVR_QUAD_FOCUS", L"1");
+                // DCS Control: the DLSS 5 warm-up (dcs_deferred_nr_warmup) only in its own fixture.
+                SetEnvironmentVariableW(L"DCSVR_NR_WARMUP_MS", dcs_deferred_scenario == 5 ? L"600" : L"0");
+''')
+replace('tests/runtime_host_tests.cpp', '''            else if (arg == "--transport-dcs-deferred-transport-fail") { transport = dx11 = dcs_deferred_mode = true; dcs_deferred_scenario = 4; }
+''', '''            else if (arg == "--transport-dcs-deferred-transport-fail") { transport = dx11 = dcs_deferred_mode = true; dcs_deferred_scenario = 4; }
+            else if (arg == "--transport-dcs-deferred-prewarm") { transport = dx11 = dcs_deferred_mode = true; dcs_deferred_scenario = 5; }
+''')
+replace('tests/runtime_host_tests.cpp', '''        if (dcs_deferred_mode && dcs_deferred_scenario == 4) {''', '''        if (dcs_deferred_mode && dcs_deferred_scenario == 5) { // DCS Control: Q_LOAD3D_BURST #1 and #3
+            verify_dcs_deferred(command, get, attachment, device11.Get(), context11.Get(), fake_ngx,
+                directory / "CheekyFoveatedDLSS-Standalone.log", bin, dcs_deferred_scenario);
+            detach(attachment);
+            puts("PASS: DCS focus create makes the private D3D12 device, NGX init and DLSS-NR runtime; the first frame finds them ready; DLSS 5 starts after the warm-up");
+            return 0;
+        }
+        if (dcs_deferred_mode && dcs_deferred_scenario == 4) {''')
+replace('cmake/Standalone.cmake', '''    add_test(NAME CheekyRuntimeStandalone-TransportDcsExposure COMMAND CheekyRuntimeHostTests --transport-dcs-exposure)
+''', '''    add_test(NAME CheekyRuntimeStandalone-TransportDcsExposure COMMAND CheekyRuntimeHostTests --transport-dcs-exposure)
+    add_test(NAME CheekyRuntimeStandalone-TransportDcsDeferredPrewarm COMMAND CheekyRuntimeHostTests --transport-dcs-deferred-prewarm)
+''')
+
 # The D3D shaders are embedded as bytecode (src/d3d_shaders.hpp, generated by Cheeky's scripts/build-d3d-shaders.py
 # with the Windows SDK fxc); the build never compiles HLSL. Regenerate it whenever the patched shader sources no
 # longer match it, so the shader patches above reach the GPU. (Until 2026-10-18 nothing did this: the 2026-10-07

@@ -117,6 +117,9 @@ struct DcsDeferredFeature {
     // Frames produced without DCS's own feature, when an unknown layout was first
     // seen, and when the current run of consecutive transport failures began.
     std::uint64_t sr_only_frames{}, held_frames{}, unknown_since_ms{}, transport_fail_since_ms{};
+    // First frame the focus proof accepted, and whether the DLSS 5 warm-up after it is over (dcs_deferred_nr_warmup).
+    std::uint64_t proven_ms{};
+    bool warmup_done{};
 };
 std::mutex dcs_deferred_mutex;
 std::vector<DcsDeferredFeature> dcs_deferred_features;
@@ -212,6 +215,11 @@ bool dcs_try_defer_d3d11_create(ID3D11DeviceContext* const context, const std::u
         focus > 0 ? "layout" : "unclassified", slot, live);
     if (live > 1U) dcs_ledger_trace("after-create");
     dcs_release_idle_views(opaque);
+    // DCS Control (final audit Q_LOAD3D_BURST #1): the private D3D12 device, its NGX init and the DLSS-NR runtime
+    // now, during DCS's load, instead of inside the first 3D frame (dcs_transport_prewarm.inc). Same objects; on any
+    // failure the first evaluation makes them as before.
+    static_cast<void>(dcs_prewarm_d3d11_transport(context, current_transport_ngx(runtime),
+        settings.nr_enabled && !settings.dcs_nr_suppressed && !dcs_nr_failure_latch().active()));
     return true;
 }
 
@@ -560,6 +568,55 @@ bool dcs_deferred_keep_transport(const D3D11RuntimeCallbacks& runtime, ID3D11Dev
     NgxResult& result) noexcept {
     return dcs_deferred_unmaterialized(handle) &&
         dcs_deferred_sr_only(runtime, context, handle, parameters, settings, "dlss5-off", result);
+}
+
+// DCS Control (final audit Q_LOAD3D_BURST #3): DLSS 5 starts dcs_nr_warmup_ms after a deferred focus view's proof is
+// first accepted, not on that frame. Until then the view keeps the private D3D12 SR without NR, exactly as before the
+// proof (same feature and textures, so NR then resumes without rebuilding anything). It moves the DLSS-NR feature
+// creation (~0.2 s of render thread, ~150 MB per view) out of the first seconds after the first 3D frame, where DCS,
+// the payload and the frame generator all create at once. Image: SR without DLSS 5 for 2 s more at mission start.
+// DCSVR_NR_WARMUP_MS overrides the length (0 = off; the fixtures use it).
+constexpr std::uint64_t dcs_nr_warmup_default_ms = 2000U;
+[[nodiscard]] std::uint64_t dcs_nr_warmup_ms() noexcept {
+    static const std::uint64_t value = [] {
+        wchar_t text[16]{};
+        const auto length = GetEnvironmentVariableW(L"DCSVR_NR_WARMUP_MS", text, 16);
+        if (length == 0U || length >= 16U) return dcs_nr_warmup_default_ms;
+        std::uint64_t parsed{};
+        for (DWORD i = 0; i < length; ++i) {
+            if (text[i] < L'0' || text[i] > L'9') return dcs_nr_warmup_default_ms;
+            parsed = parsed * 10U + static_cast<std::uint64_t>(text[i] - L'0');
+        }
+        return parsed > 60000U ? std::uint64_t{60000U} : parsed;
+    }();
+    return value;
+}
+
+bool dcs_deferred_nr_warmup(const D3D11RuntimeCallbacks& runtime, ID3D11DeviceContext* const context,
+    const NgxHandle* const handle, const NgxParameters* const parameters, const Settings& settings,
+    NgxResult& result) noexcept {
+    if (!settings.nr_enabled || settings.dcs_nr_suppressed || !settings.d3d11_use_d3d12_transport ||
+        !dcs_deferred_unmaterialized(handle)) return false;
+    const auto window = dcs_nr_warmup_ms();
+    if (window == 0U) return false;
+    const auto now = GetTickCount64();
+    bool first{};
+    {
+        std::lock_guard lock(dcs_deferred_mutex);
+        auto* entry = dcs_find_deferred_locked(handle);
+        if (entry == nullptr || entry->warmup_done) return false;
+        if (!entry->proven_ms) { entry->proven_ms = now; first = true; }
+        if (now - entry->proven_ms >= window) {
+            entry->warmup_done = true;
+            trace_event("DCS deferred DX11 DLSS handle=%p: DLSS 5 warm-up over after %llu ms; DLSS 5 starts",
+                handle, static_cast<unsigned long long>(now - entry->proven_ms));
+            return false;
+        }
+    }
+    if (first)
+        trace_event("DCS deferred DX11 DLSS handle=%p: focus proof accepted; DLSS 5 starts in %llu ms (private SR "
+            "without NR until then)", handle, static_cast<unsigned long long>(window));
+    return dcs_deferred_sr_only(runtime, context, handle, parameters, settings, "nr-warmup", result);
 }
 
 NgxResult dcs_deferred_evaluate(ID3D11DeviceContext* context, const NgxHandle* handle,
