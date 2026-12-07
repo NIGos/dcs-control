@@ -257,7 +257,14 @@ namespace {
 // flush_each_event=1 keeps the synchronous write, with FlushFileBuffers, on
 // the caller's thread under a lock, for crash forensics; so does a writer
 // thread that could not be started.
-constexpr std::uint64_t kSlotCount = 16384; // 4 MB: 13 s of frame records
+// DCS Control (0152): a slot holds the line's fields, not its text. The
+// caller stores the sequence, the counter, its own thread id and the values
+// (no snprintf with %.3f on the render thread, ~19.5 lines a DCS frame), and
+// the writer thread formats each line as it drains it: the same format, the
+// same fields, the same ring order, so the file is the same byte for byte. A
+// line longer than kSlotBytes is still left out and counted (oversized), now
+// by the one that formats it.
+constexpr std::uint64_t kSlotCount = 16384; // 13 s of frame records
 constexpr std::uint32_t kSlotBytes = 244;   // the longest line is 225
 constexpr std::size_t kFlushBytes = 64 * 1024;
 constexpr std::uint64_t kFlushSlots = kFlushBytes / 128;
@@ -278,10 +285,23 @@ struct BridgeFlightLogger::Impl {
     // DCS Control (0051): one line of the ring. `sequence` is the ring
     // position the slot is free for (claimable when it equals the enqueue
     // position) or, once published, that position plus one.
+    // DCS Control (0152): a line's fields as the caller gave them, its
+    // thread id included; format_line makes the text from them.
+    struct Fields {
+        std::uint64_t sequence{};
+        std::int64_t counter{};
+        std::uint64_t duration_microseconds{};
+        std::int64_t result{};
+        std::uint64_t a{};
+        std::uint64_t b{};
+        std::uint64_t c{};
+        DWORD thread_id{};
+        BridgeFlightOperation operation{};
+        char phase{};
+    };
     struct Slot {
         std::atomic<std::uint64_t> sequence{};
-        std::uint32_t length{};
-        char data[kSlotBytes]{};
+        Fields fields{}; // DCS Control (0152): was the formatted text
     };
 
     HANDLE file{INVALID_HANDLE_VALUE};
@@ -366,19 +386,12 @@ struct BridgeFlightLogger::Impl {
         return ring_mode.load(std::memory_order_acquire);
     }
 
+    // DCS Control (0152): the thread id is a field (the caller's, taken on
+    // its own thread), so the writer thread can format the callers' lines.
     [[nodiscard]] int format_line(
-        std::array<char, 384>& line,
-        std::uint64_t sequence,
-        std::int64_t counter,
-        char phase,
-        BridgeFlightOperation operation,
-        std::int64_t result,
-        std::uint64_t duration_microseconds,
-        std::uint64_t a,
-        std::uint64_t b,
-        std::uint64_t c) const noexcept {
+        std::array<char, 384>& line, const Fields& fields) const noexcept {
         const double elapsed_ms = frequency.QuadPart > 0
-            ? static_cast<double>(counter - origin.QuadPart) * 1000.0 /
+            ? static_cast<double>(fields.counter - origin.QuadPart) * 1000.0 /
                   static_cast<double>(frequency.QuadPart)
             : 0.0;
         const int length = std::snprintf(
@@ -386,17 +399,54 @@ struct BridgeFlightLogger::Impl {
             line.size(),
             "seq=%llu ms=%.3f tid=%lu phase=%c op=%s result=%lld dur_us=%llu "
             "a=%llu b=%llu c=%llu\r\n",
-            static_cast<unsigned long long>(sequence),
+            static_cast<unsigned long long>(fields.sequence),
             elapsed_ms,
-            static_cast<unsigned long>(GetCurrentThreadId()),
-            phase,
-            operation_name(operation),
-            static_cast<long long>(result),
-            static_cast<unsigned long long>(duration_microseconds),
-            static_cast<unsigned long long>(a),
-            static_cast<unsigned long long>(b),
-            static_cast<unsigned long long>(c));
+            static_cast<unsigned long>(fields.thread_id),
+            fields.phase,
+            operation_name(fields.operation),
+            static_cast<long long>(fields.result),
+            static_cast<unsigned long long>(fields.duration_microseconds),
+            static_cast<unsigned long long>(fields.a),
+            static_cast<unsigned long long>(fields.b),
+            static_cast<unsigned long long>(fields.c));
         return length <= 0 || static_cast<std::size_t>(length) >= line.size() ? 0 : length;
+    }
+
+    // DCS Control (0152): the fields of a line logged now, on this thread.
+    [[nodiscard]] static Fields fields_of(
+        std::uint64_t sequence, std::int64_t counter, char phase,
+        BridgeFlightOperation operation, std::int64_t result,
+        std::uint64_t duration_microseconds, std::uint64_t a, std::uint64_t b,
+        std::uint64_t c) noexcept {
+        Fields fields;
+        fields.sequence = sequence;
+        fields.counter = counter;
+        fields.duration_microseconds = duration_microseconds;
+        fields.result = result;
+        fields.a = a;
+        fields.b = b;
+        fields.c = c;
+        fields.thread_id = GetCurrentThreadId();
+        fields.operation = operation;
+        fields.phase = phase;
+        return fields;
+    }
+
+    // DCS Control (0152): a caller's line, formatted from its fields, into
+    // the staging buffer through the cap check (stage). As before 0152, a
+    // line that cannot be formatted is not written and one longer than a
+    // slot is left out and counted (oversized, the c=3 record's b).
+    void stage_fields(const Fields& fields) noexcept {
+        std::array<char, 384> line{};
+        const int length = format_line(line, fields);
+        if (length == 0) {
+            return;
+        }
+        if (static_cast<std::uint32_t>(length) > kSlotBytes) {
+            oversized.fetch_add(1, std::memory_order_relaxed);
+            return;
+        }
+        stage(line.data(), static_cast<std::size_t>(length));
     }
 
     // DCS Control (0051): positioned and synchronous; returns the bytes
@@ -472,8 +522,8 @@ struct BridgeFlightLogger::Impl {
         LARGE_INTEGER now{};
         QueryPerformanceCounter(&now);
         const int length = format_line(
-            record, next_sequence.fetch_add(1, std::memory_order_relaxed),
-            now.QuadPart, 'I', BridgeFlightOperation::logger, result, 0, a, b, c);
+            record, fields_of(next_sequence.fetch_add(1, std::memory_order_relaxed),
+                now.QuadPart, 'I', BridgeFlightOperation::logger, result, 0, a, b, c));
         if (length == 0) {
             return;
         }
@@ -571,11 +621,9 @@ struct BridgeFlightLogger::Impl {
 
     // DCS Control (0051): the caller's side of the ring. Never waits: a
     // full ring drops the line and counts it.
-    void enqueue(const char* data, int length) noexcept {
-        if (static_cast<std::uint32_t>(length) > kSlotBytes) {
-            oversized.fetch_add(1, std::memory_order_relaxed); // DCS Control (0063)
-            return;
-        }
+    // DCS Control (0152): the line's fields go in the slot; the length check
+    // is made where it is formatted (stage_fields).
+    void enqueue(const Fields& fields) noexcept {
         std::uint64_t position = enqueue_position.load(std::memory_order_relaxed);
         for (;;) {
             Slot& slot = slots[position & (kSlotCount - 1)];
@@ -585,8 +633,7 @@ struct BridgeFlightLogger::Impl {
                 if (enqueue_position.compare_exchange_weak(
                         position, position + 1, std::memory_order_relaxed,
                         std::memory_order_relaxed)) {
-                    std::memcpy(slot.data, data, static_cast<std::size_t>(length));
-                    slot.length = static_cast<std::uint32_t>(length);
+                    slot.fields = fields;
                     slot.sequence.store(position + 1, std::memory_order_release);
                     return;
                 }
@@ -632,7 +679,7 @@ struct BridgeFlightLogger::Impl {
                 dequeue_position.store(++position, std::memory_order_release);
                 continue;
             }
-            stage(slot.data, slot.length);
+            stage_fields(slot.fields); // DCS Control (0152): formatted here
             slot.sequence.store(position + kSlotCount, std::memory_order_release);
             dequeue_position.store(++position, std::memory_order_release);
         }
@@ -780,15 +827,12 @@ struct BridgeFlightLogger::Impl {
             return;
         }
 
-        std::array<char, 384> line{};
-        const int length = format_line(
-            line, sequence, counter, phase, operation, result,
-            duration_microseconds, a, b, c);
-        if (length == 0) {
-            return;
-        }
+        // DCS Control (0152): only the fields on the caller's thread in the
+        // ring mode; the writer formats them.
+        const Fields fields = fields_of(
+            sequence, counter, phase, operation, result, duration_microseconds, a, b, c);
         if (asynchronous()) {
-            enqueue(line.data(), length);
+            enqueue(fields);
             return;
         }
         // DCS Control (0051): the synchronous mode, as before 0051 on the
@@ -802,7 +846,12 @@ struct BridgeFlightLogger::Impl {
                     enqueue_position.load(std::memory_order_acquire)) {
                 drain(DrainMode::pass, GetTickCount64() + kShutdownDrainMs);
             }
-            stage(line.data(), static_cast<std::size_t>(length));
+            // As before 0152: formatted on the caller, no slot length check.
+            std::array<char, 384> line{};
+            const int length = format_line(line, fields);
+            if (length != 0) {
+                stage(line.data(), static_cast<std::size_t>(length));
+            }
             flush_staging(); // DCS Control (0063): as stage did before
         }
         ReleaseSRWLockExclusive(&file_lock);
@@ -1152,6 +1201,11 @@ void BridgeFlightLogger::test_flush() noexcept {
         SetEvent(impl_->wake);
         Sleep(1);
     }
+}
+
+// DCS Control (0152): tests only.
+std::int64_t BridgeFlightLogger::test_origin_counter() const noexcept {
+    return impl_ ? impl_->origin.QuadPart : 0;
 }
 
 std::int64_t BridgeFlightLogger::microseconds_for_counter(

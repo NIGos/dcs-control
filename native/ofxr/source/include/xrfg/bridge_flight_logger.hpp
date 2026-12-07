@@ -1012,6 +1012,9 @@ public:
     void test_pause_writer(bool paused) noexcept;
     // Waits until every line logged before the call is in the file.
     void test_flush() noexcept;
+    // DCS Control (0152): tests only. The counter the lines' ms= field
+    // counts from (0 before initialize).
+    [[nodiscard]] std::int64_t test_origin_counter() const noexcept;
 
     // DCS Control (0048): `[diagnostics] frame_records=1` with logging on:
     // write the per-real-frame records (BridgeFlightOperation::frame). One

@@ -11,7 +11,10 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <unordered_map> // DCS Control (0152)
 #include <vector>
+#include <cstdint>
+#include <cstdio>
 
 namespace fs = std::filesystem;
 
@@ -1105,6 +1108,130 @@ int main(int argc, char** argv) {
                         cut.find(" a=1 b=2 c=3\r\n") == std::string::npos &&
                         cut.size() <= 1024 * 1024 + 512,
                 "rotate next: the log was not cut back");
+        }
+
+        // DCS Control (0152): the ring holds a line's fields and the writer
+        // thread formats them. Every line must be the text the caller's own
+        // thread formatted before 0152, byte for byte, in each thread's order:
+        // the reference here is that format, applied on the logging thread to
+        // the token begin() returns (sequence, counter) and the thread's own
+        // id, with values at the edges of their range. Then a negative result
+        // and the synchronous mode (flush_each_event=1), still formatted on
+        // the caller.
+        {
+            const fs::path directory = logger_directory("deferred-format", "max_file_mb=256\r\n");
+            xrfg::BridgeFlightLogger deferred;
+            deferred.initialize(directory);
+            require(deferred.enabled() && deferred.test_writer_running(), "0152: no writer thread");
+            const fs::path deferred_path = deferred.log_path();
+            LARGE_INTEGER ticks_per_second{};
+            QueryPerformanceFrequency(&ticks_per_second);
+            const long long origin = deferred.test_origin_counter();
+            require(origin != 0, "0152: no origin");
+            // The pre-0152 format_line, as it ran on the caller's thread.
+            const auto reference = [&](std::uint64_t sequence, long long counter, char phase,
+                                       const char* operation, long long result,
+                                       unsigned long long duration, unsigned long long a,
+                                       unsigned long long b, unsigned long long c) {
+                std::array<char, 384> text{};
+                const double elapsed_ms = static_cast<double>(counter - origin) * 1000.0 /
+                    static_cast<double>(ticks_per_second.QuadPart);
+                const int length = std::snprintf(text.data(), text.size(),
+                    "seq=%llu ms=%.3f tid=%lu phase=%c op=%s result=%lld dur_us=%llu "
+                    "a=%llu b=%llu c=%llu\r\n",
+                    static_cast<unsigned long long>(sequence), elapsed_ms,
+                    static_cast<unsigned long>(GetCurrentThreadId()), phase, operation,
+                    result, duration, a, b, c);
+                return length > 2 ? std::string(text.data(), static_cast<std::size_t>(length) - 2)
+                                  : std::string("0152: reference format failed");
+            };
+            constexpr int kThreads = 4;
+            constexpr int kLines = 20000;
+            std::vector<std::vector<std::string>> expected(kThreads);
+            std::vector<DWORD> thread_ids(kThreads);
+            std::vector<std::thread> writers;
+            for (int writer = 0; writer < kThreads; ++writer) {
+                writers.emplace_back([&, writer] {
+                    auto& mine = expected[static_cast<std::size_t>(writer)];
+                    mine.reserve(kLines);
+                    thread_ids[static_cast<std::size_t>(writer)] = GetCurrentThreadId();
+                    for (int index = 0; index < kLines; ++index) {
+                        while (deferred.test_counters().queued > 8192) {
+                            std::this_thread::yield();
+                        }
+                        const unsigned long long a = ~0ull - static_cast<unsigned long long>(index);
+                        const unsigned long long b = static_cast<unsigned long long>(writer);
+                        const unsigned long long c = static_cast<unsigned long long>(index) * 0x9E3779B97F4A7C15ull;
+                        const auto token = deferred.begin(
+                            xrfg::BridgeFlightOperation::synthesis_frame_start_wait, a, b, c);
+                        mine.push_back(reference(token.sequence, token.start_counter, 'B',
+                            "synthesis_frame_start_wait", 0, 0, a, b, c));
+                    }
+                });
+            }
+            for (auto& writer : writers) {
+                writer.join();
+            }
+            deferred.event(xrfg::BridgeFlightOperation::frame, -5, 7, 8, 9);
+            const auto counters = deferred.test_counters();
+            require(counters.dropped == 0 && counters.oversized == 0 && counters.caller_file_writes == 0,
+                "0152: lines dropped, oversized or written by a caller");
+            deferred.shutdown();
+            const auto lines = lines_of(read(deferred_path));
+            require(lines.size() == static_cast<std::size_t>(kThreads) * kLines + 3,
+                "0152: the line count is wrong");
+            std::unordered_map<std::string, std::size_t> at;
+            at.reserve(lines.size());
+            for (std::size_t index = 0; index < lines.size(); ++index) {
+                require(at.emplace(lines[index], index).second, "0152: a line is doubled");
+            }
+            for (int writer = 0; writer < kThreads; ++writer) {
+                std::size_t previous = 0;
+                bool first = true;
+                for (const auto& line : expected[static_cast<std::size_t>(writer)]) {
+                    const auto found = at.find(line);
+                    require(found != at.end(), "0152: a line differs from the caller's own formatting");
+                    require(first || found->second > previous, "0152: a thread's lines are out of order");
+                    previous = found->second;
+                    first = false;
+                }
+            }
+            bool negative = false;
+            for (const auto& line : lines) {
+                const auto tid = static_cast<DWORD>(field(line, " tid="));
+                if (line.find(" op=synthesis_frame_start_wait ") != std::string::npos) {
+                    require(std::find(thread_ids.begin(), thread_ids.end(), tid) != thread_ids.end(),
+                        "0152: a caller's line carries another thread's id");
+                }
+                if (line.find(" op=frame result=-5 dur_us=0 a=7 b=8 c=9") != std::string::npos) {
+                    negative = tid == GetCurrentThreadId();
+                }
+            }
+            require(negative, "0152: the negative result or its thread id is wrong");
+
+            // The synchronous mode formats on the caller, as before.
+            const fs::path sync_directory =
+                logger_directory("deferred-format-sync", "flush_each_event=1\r\n");
+            xrfg::BridgeFlightLogger synchronous;
+            synchronous.initialize(sync_directory);
+            const long long sync_origin = synchronous.test_origin_counter();
+            const auto sync_token = synchronous.begin(
+                xrfg::BridgeFlightOperation::synthesis_pair, ~0ull, 0, 1);
+            std::array<char, 384> text{};
+            std::snprintf(text.data(), text.size(),
+                "seq=%llu ms=%.3f tid=%lu phase=B op=synthesis_pair result=0 dur_us=0 "
+                "a=18446744073709551615 b=0 c=1\r\n",
+                static_cast<unsigned long long>(sync_token.sequence),
+                static_cast<double>(sync_token.start_counter - sync_origin) * 1000.0 /
+                    static_cast<double>(ticks_per_second.QuadPart),
+                static_cast<unsigned long>(GetCurrentThreadId()));
+            const fs::path sync_path = synchronous.log_path();
+            require(synchronous.test_counters().caller_file_writes >= 2 &&
+                        read(sync_path).find(text.data()) != std::string::npos,
+                "0152: the synchronous line differs");
+            synchronous.shutdown();
+            std::cout << "0152: " << lines.size()
+                      << " lines formatted by the writer thread, identical to the callers' own formatting\n";
         }
 
         std::cout << "Bridge flight logger tests passed.\n";
