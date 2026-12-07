@@ -1650,11 +1650,7 @@ bool BuildSet(Built& b) {
     if (FAILED(dev->CreateTexture2D(&pd, nullptr, &b.sAcc)) || FAILED(dev->CreateShaderResourceView(b.sAcc, nullptr, &b.sAccSrv)) ||
         FAILED(dev->CreateUnorderedAccessView(b.sAcc, nullptr, &b.sAccUav)))
       return false;
-    pd.Width = pd.Height = 512;  // sym::kScanTiles
-    pd.Format = DXGI_FORMAT_R32_UINT;
-    pd.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
-    if (FAILED(dev->CreateTexture2D(&pd, nullptr, &b.sSig)) || FAILED(dev->CreateUnorderedAccessView(b.sSig, nullptr, &b.sSigUav)))
-      return false;
+    // f7 vram-engine-2: the scan signatures are made at the first scan, sized to the views (symbology.h EnsureSig).
     b.haveSym = true;
     b.sCap[0] = cp, b.sCap[1] = cf, b.sW = W, b.sH = H;
     b.sUse1 = LocalUsageBytes(dev);  // R97
@@ -2651,10 +2647,17 @@ void SwapIn(Built& b) {
         g_r.mx[2], g_r.my[2], g_r.mw[3], g_r.mh[3], g_r.mx[3], g_r.my[3],
         double(g_r.mW) * g_r.mH * (4.0 + (g_r.haveClass ? 1.0 : 0.0) + (g_r.havePlane ? 2.0 : 0.0)) / 1e6, kSlots);
   if (g_r.haveSym) {  // R95; R97: its VRAM (R96 measured ON - OFF +591 ... +804 MB for us and OFXR together)
-    const sym::Vram vr = sym::VramOf(g_r.sW, g_r.sH, g_r.sCap[0], g_r.sCap[1]);
+    uint32_t sigW = 0, sigH = 0;  // f7: made at the first scan (sym::EnsureSig): 0 x 0 until then
+    if (g_r.sSig) {
+      D3D11_TEXTURE2D_DESC sd{};
+      g_r.sSig->GetDesc(&sd);
+      sigW = sd.Width, sigH = sd.Height;
+    }
+    const sym::Vram vr = sym::VramOf(g_r.sW, g_r.sH, g_r.sCap[0], g_r.sCap[1], sigW, sigH);
     Log("cockpit mask: symbology companion atlas %ux%u RGBA16F + class R8_UINT (capacities periphery %u, focus %u); "
         "VRAM: shared %.1f MB (%d slots x (E %.1f + class %.1f)), private %.1f MB (the run-start snapshot %ux%u "
-        "RGBA16F %.1f, the accumulator RGBA32F %.1f, the scan signatures %.1f; one each, reused view by view), "
+        "RGBA16F %.1f, the accumulator RGBA32F %.1f, the scan signatures %.1f (made at the first scan, sized to the views); "
+        "one each, reused view by view), "
         "statistics and read-back %.3f MB: %.1f MB in all",
         g_r.sW, g_r.sH, g_r.sCap[0], g_r.sCap[1], vr.shared, kSlots, vr.e, vr.cls, vr.priv, vr.snap, vr.snap, vr.pre,
         vr.acc, vr.sig, vr.stats, vr.total);
