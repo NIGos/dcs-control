@@ -382,9 +382,12 @@ void Build(Scene& s, int count, const int64_t* handles, int props8, int transp, 
 #include "rt_lean_test.h"  // render-thread efficiency round: [D3D] RtLeanOff levers = the old code (QV_RT_LEAN_PERF=1: timings)
 #include "small_rt2_test.h"  // small RT 2: RtLeanOff 512 / 1024 / 2048 / 4096 = the old code (QV_SRT2_ONLY=1: only these)
 #include "frame_ab_test.h"  // [Bench] FrameAb: frame-block A/B scheduler, statistics, worker run (QV_FRAMEAB_ONLY=1: only these)
+#include "diag_test.h"  // [Diag] field instruments: black box, frame marks, terrain items / phases (QV_DIAG_ONLY=1; QV_BBOX_PERF=1 cost)
 #include "payload_hygiene_test.h"  // payload hygiene: RtLeanOff 16384 / 32768, recorder pool, log writer, audio ini, module scan (QV_PHYG_ONLY=1: only these)
 #include "dlss_repair_perf_test.h"  // the DLSS repair's passes: the tone pass's tile skip is exact (WARP); QV_DLSS_REPAIR_PERF=1: GPU cost per pass
 #include "dlss_inject_perf_test.h"  // QV_DLSS_INJECT_PERF=1: the DLSS injection = its 2026-12-05 reference (WARP, GPU) and its GPU cost
+#include "gap_attrib_test.h"  // GPU map (G1): gap_attrib.h's analysis (calibration, gap = ops + starve + rest, causality)
+#include "gap_test.h"  // GPU map (G1): gap_ablate.h / gap_run.h (specs, schedule, blocks, W2, WARP hook path); QV_GAP_W2_PERF=1: the W2 GPU bench
 #include "audio_test.h"       // binaural audio module (fake ed_sound image, real ed_sound checks, ownership, null test)
 
 // R60: QV_TEST_LOAD=<n> (off by default): n busy threads of normal priority inside this process for the whole run.
@@ -527,6 +530,13 @@ int main() {
     PrintSummary();
     return g_fail ? 1 : 0;
   }
+  if (getenv("QV_GAP_ONLY") || getenv("QV_GAP_W2_PERF")) {  // GPU map (G1): its tests; perf: the W2 GPU bench (quiet lock, no DCS)
+    gatest::Run();
+    gaptest::Run();
+    if (getenv("QV_GAP_W2_PERF")) gaptest::Perf();
+    PrintSummary();
+    return g_fail ? 1 : 0;
+  }
   if (getenv("QV_PC_ONLY")) {  // audit B6: only the periphery census and measurement kit tests
     mktest::Run();
     pctest::Run();
@@ -562,6 +572,11 @@ int main() {
   if (getenv("QV_DLSS_REPAIR_PERF")) {  // only the DLSS repair's cost per pass: WARP exactness, then the GPU (never with DCS running)
     dlssperf::Run();
     dlssperf::Perf();
+    PrintSummary();
+    return g_fail ? 1 : 0;
+  }
+  if (getenv("QV_DIAG_ONLY") || getenv("QV_BBOX_PERF")) {  // [Diag] field instruments (QV_BBOX_PERF: also their cost)
+    diagtest::Run();
     PrintSummary();
     return g_fail ? 1 : 0;
   }
@@ -2226,6 +2241,7 @@ int main() {
   treestest::Run();      // N4: distant trees by what limits (pure rule on synthetic seconds, perf_mon wiring)
   ipdsparsetest::Run();  // extended IPD dormancy (CockpitIpdLearnSparse) and the R2 / sparse keys' defaults
   fabtest::Run();        // [Bench] FrameAb: frame-block A/B (scheduler, statistics, render-thread entry, worker run)
+  diagtest::Run();       // [Diag] field instruments (G3 black box, G8b frame marks, B1 terrain items, G6 terrain phases)
   dlssperf::Run();       // the DLSS repair's tone pass skips only tiles no blend reads (shipped vs every tile, WARP, bit for bit)
   r133test::Run();  // R133: the recorder's motion vectors (exec-time freshness on WARP, the verify's bracket, dump)
 #if DCSQV_DEV_RESEARCH
@@ -2277,6 +2293,8 @@ int main() {
   mktest::Run();  // the measurement kit's pure parts (perf audit 2026-11-10)
   bsgate::Run();  // blind-spot audit B3: bench / census gating
   pctest::Run();  // audit B6 periphery instance census
+  gatest::Run();  // GPU map (G1): between-pass gap attribution analysis
+  gaptest::Run();  // GPU map (G1): draw classes, ablation schedule, block rows, W2 (WARP)
   estest::Run();  // 0.7 early shaders: SSAO patch, identity by output, swap, census parts
   vbsptest::Run();  // billboard VB spread (pure parts, the WARP draw path through the arm)
   sx2test::Run();  // small exact 2: pass records and the tone-map check cache against the paths they replace

@@ -1,0 +1,307 @@
+// Field instruments of the Fable audit (2026-12-07): the worker's side. Once a second (worker.inc, next to TickFrameAb):
+// start / stop each [Diag] instrument when its key changes, drain the render thread's records and log the summary lines.
+//   G3  [Diag] BlackBox            diag_kit.h bbox   "blackbox:" line every BlackBoxSec
+//   B1  [Diag] TerrainItems        terrain_items.h   "terrain items:" / "terrain items view:" / "terrain items B1:"
+//   G6  [Diag] TerrainPhases       terrain_phases.h  "terrain phases:" / "terrain phases B:"
+//   G8b [Diag] FrameMarks          diag_kit.h fmark  ETW provider DcsControl.FrameMarks (+ frame_marks_<time>.tsv at 2)
+// Parser: native\dcsqvcull\tools\diag_report.py. Nothing starts before 10 s after the first 3D frame, and nothing in
+// PerceptionOnly. Every instrument is measure only; with every key at 0 nothing is installed.
+namespace diagw {
+
+constexpr ULONGLONG kStartDelayMs = 10000;
+
+struct State {
+  ULONGLONG firstFrameTick = 0;
+  bool hooked = false;  // dpass::OnBoundary in pass_timing.h's chain
+  // G3
+  bool box = false, boxXr = false;
+  ULONGLONG boxWinStart = 0;
+  bbox::Window win;
+  uint64_t dropped0 = 0, gdrop0 = 0, gtrunc0 = 0, gdisj0 = 0;
+  // B1
+  bool items = false;
+  std::string itemsWhy;
+  ULONGLONG itemsLast = 0, itemsRetry = 0;
+  // G6
+  bool phases = false;
+  std::string phasesWhy;
+  ULONGLONG phasesLast = 0, phasesRetry = 0;
+  // G8b
+  int marks = 0;
+  FILE* tsv = nullptr;
+  uint64_t marksDropped0 = 0;
+};
+State g_s;
+
+void Hook(bool on) {
+  State& s = g_s;
+  if (on && !s.hooked) {
+    if (!ptiming::g_orig) ptiming::Install();
+    if (!ptiming::g_orig) return;
+    ptiming::g_diagBoundary.store(&dpass::OnBoundary);
+    s.hooked = true;
+  } else if (!on && s.hooked) {
+    ptiming::BoundaryFn b = &dpass::OnBoundary;
+    ptiming::g_diagBoundary.compare_exchange_strong(b, nullptr);
+    s.hooked = false;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// G3 black box
+// ---------------------------------------------------------------------------
+void BoxStart(int gpuEvery) {
+  State& s = g_s;
+  bbox::g_gpuEvery = gpuEvery;
+  if (gpuEvery > 0 && !bbox::g_dev) {
+    bbox::g_dev = perfmon::DcsDevice();  // AddRef'd
+    if (bbox::g_dev) {
+      bbox::g_dev->GetImmediateContext(&bbox::g_ctx);
+      bbox::g_createOnRt = shadowinst::g_deviceSingleThreaded;
+      if (!bbox::g_createOnRt && !bbox::CreateQueries(-1)) Log("blackbox: GPU queries could not be made; CPU only");
+    }
+  }
+  bbox::g_gpuWant = gpuEvery > 0 && bbox::g_ctx != nullptr;
+  if (!gpt::g_xrSlot) {
+    s.boxXr = gpt::InstallXr();
+    if (s.boxXr) gpt::g_xrHold.fetch_add(1);
+  } else {
+    gpt::g_xrHold.fetch_add(1);
+    s.boxXr = true;
+  }
+  s.dropped0 = bbox::g_frames.dropped.load();
+  s.gdrop0 = bbox::g_gpuDropped.load();
+  s.gtrunc0 = bbox::g_gpuTrunc.load();
+  s.gdisj0 = bbox::g_gpuDisjoint.load();
+  s.win = bbox::Window{};
+  s.boxWinStart = GetTickCount64();
+  dpass::g_users.fetch_or(dpass::kUserBox);
+  bbox::g_on = true;
+  s.box = true;
+  Log("blackbox: on (every %d s; GPU stamps %s%s; xrEndFrame %s; tsc %.1f MHz)", g_cfg.diagBlackBoxSec,
+      bbox::g_gpuWant.load() ? "every " : "off", bbox::g_gpuWant.load() ? std::to_string(gpuEvery).c_str() : "",
+      s.boxXr ? "hooked" : "not hooked (xr bucket empty)", g_tscHz / 1e6);
+}
+
+// Queries released by the render thread (or here when it renders nothing), device reference dropped.
+void BoxReleaseGpu(bool shutdown) {
+  bbox::g_gpuWant = false;
+  for (int i = 0; i < 200 && !bbox::g_gpuReleased.load(); ++i) Sleep(10);
+  if (!bbox::g_gpuReleased.load() || shutdown) {
+    if (shutdown) Sleep(20);
+    bbox::ReleaseQueries();
+    bbox::g_gpuReleased = true;
+  }
+  if (bbox::g_ctx) bbox::g_ctx->Release(), bbox::g_ctx = nullptr;
+  if (bbox::g_dev) bbox::g_dev->Release(), bbox::g_dev = nullptr;
+}
+
+void BoxStop(const char* why, bool shutdown) {
+  State& s = g_s;
+  if (!s.box) return;
+  bbox::g_on = false;
+  dpass::g_users.fetch_and(~dpass::kUserBox);
+  BoxReleaseGpu(shutdown);
+  if (s.boxXr) {
+    gpt::g_xrHold.fetch_sub(1);
+    if (!gpt::g_sessDev && !shutdown) gpt::UninstallXr();
+    s.boxXr = false;
+  }
+  s.box = false;
+  Log("blackbox: off (%s)", why);
+}
+
+void BoxDrain(int sec) {
+  State& s = g_s;
+  bbox::FrameRec r;
+  while (bbox::g_frames.Pop(&r)) bbox::AddFrame(s.win, r, g_tscHz);
+  bbox::GpuRec g;
+  while (bbox::g_gpu.Pop(&g)) bbox::AddGpu(s.win, g);
+  const ULONGLONG now = GetTickCount64();
+  if (now - s.boxWinStart < static_cast<ULONGLONG>(sec) * 1000) return;
+  s.win.sec = (now - s.boxWinStart) / 1000.0;
+  const uint64_t d = bbox::g_frames.dropped.load(), gd = bbox::g_gpuDropped.load(), gt = bbox::g_gpuTrunc.load(),
+                 gj = bbox::g_gpuDisjoint.load();
+  s.win.dropped = d - s.dropped0, s.win.gpuDropped = gd - s.gdrop0, s.win.gpuTrunc = gt - s.gtrunc0;
+  s.win.gpuDisjoint = gj - s.gdisj0;
+  s.dropped0 = d, s.gdrop0 = gd, s.gtrunc0 = gt, s.gdisj0 = gj;
+  if (s.win.frames) Log("%s", bbox::FormatLine(s.win).c_str());
+  s.win = bbox::Window{};
+  s.boxWinStart = now;
+}
+
+// ---------------------------------------------------------------------------
+// B1 terrain items
+// ---------------------------------------------------------------------------
+void ItemsTick(bool want) {
+  State& s = g_s;
+  const ULONGLONG now = GetTickCount64();
+  if (!want) {
+    if (s.items) {
+      dpass::g_users.fetch_and(~dpass::kUserItems);
+      titem::Uninstall();
+      s.items = false;
+      Log("terrain items: off");
+    }
+    s.itemsWhy.clear();
+    return;
+  }
+  if (!s.items) {
+    if (now < s.itemsRetry) return;
+    titem::g_emptyEvery = g_cfg.diagTerrainItemsEmptyEvery;
+    dpass::g_users.fetch_or(dpass::kUserItems);
+    const std::string why = titem::Install(g_tscHz);
+    if (!why.empty()) {
+      dpass::g_users.fetch_and(~dpass::kUserItems);
+      if (why != s.itemsWhy) Log("terrain items: not installed: %s (retried every 10 s)", why.c_str());
+      s.itemsWhy = why;
+      s.itemsRetry = now + 10000;
+      return;
+    }
+    s.items = true;
+    s.itemsLast = now;
+    Log("terrain items: on (every %d s; empty count every %d frames%s; timer floor %.1f ns)", g_cfg.diagTerrainItemsSec,
+        g_cfg.diagTerrainItemsEmptyEvery, titem::g_indSlot ? "" : " (off: no D3D device yet)",
+        g_tscHz > 0 ? titem::g_floorTicks * 1e9 / g_tscHz : 0.0);
+    return;
+  }
+  if (titem::g_swapDone.load(std::memory_order_acquire)) {
+    const double sec = (now - s.itemsLast) / 1000.0;
+    for (const std::string& l : titem::FormatLines(titem::g_taken, sec, g_tscHz, titem::g_floorTicks))
+      Log("%s", l.c_str());
+    titem::g_swapReq.store(false, std::memory_order_release);
+    titem::g_swapDone.store(false, std::memory_order_release);
+    s.itemsLast = now;
+  } else if (!titem::g_swapReq.load() && now - s.itemsLast >= static_cast<ULONGLONG>(g_cfg.diagTerrainItemsSec) * 1000) {
+    titem::g_swapReq.store(true, std::memory_order_release);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// G6 terrain phases
+// ---------------------------------------------------------------------------
+void PhasesTick(bool want) {
+  State& s = g_s;
+  const ULONGLONG now = GetTickCount64();
+  if (!want) {
+    if (s.phases) {
+      tphase::Uninstall();
+      s.phases = false;
+      Log("terrain phases: off");
+    }
+    s.phasesWhy.clear();
+    return;
+  }
+  if (!s.phases) {
+    if (now < s.phasesRetry) return;
+    const std::string why = tphase::Install(g_tscHz);
+    if (!why.empty()) {
+      if (why != s.phasesWhy) Log("terrain phases: not installed: %s (retried every 10 s)", why.c_str());
+      s.phasesWhy = why;
+      s.phasesRetry = now + 10000;
+      return;
+    }
+    s.phases = true;
+    s.phasesLast = now;
+    Log("terrain phases: on (every %d s; DCS's own ED_get_time phase fields, ITerrainGraphicsImpl4 slot 2 timed)",
+        g_cfg.diagTerrainPhasesSec);
+    return;
+  }
+  if (now - s.phasesLast < static_cast<ULONGLONG>(g_cfg.diagTerrainPhasesSec) * 1000) return;
+  std::vector<std::string> names;
+  const tphase::Acc a = tphase::Take(&names);
+  for (const std::string& l : tphase::FormatLines(a, (now - s.phasesLast) / 1000.0, names)) Log("%s", l.c_str());
+  s.phasesLast = now;
+}
+
+// ---------------------------------------------------------------------------
+// G8b frame marks
+// ---------------------------------------------------------------------------
+void MarksDrain() {
+  State& s = g_s;
+  fmark::Mark m;
+  while (fmark::g_ring.Pop(&m))
+    if (s.tsv) fputs(fmark::TsvRow(m).c_str(), s.tsv);
+  if (s.tsv) fflush(s.tsv);
+}
+void MarksTick(int mode) {
+  State& s = g_s;
+  if (mode == s.marks) {
+    if (mode >= 2) MarksDrain();
+    return;
+  }
+  if (mode && !fmark::g_registered) {
+    fmark::g_registered = fmarkp::Register();
+    if (!fmark::g_registered) {
+      Log("frame marks: ETW provider registration failed; off");
+      s.marks = mode;  // not retried until the key changes
+      return;
+    }
+  }
+  if (mode >= 2 && !s.tsv) {
+    SYSTEMTIME st;
+    GetLocalTime(&st);
+    wchar_t name[80];
+    swprintf_s(name, L"frame_marks_%04d%02d%02d_%02d%02d%02d.tsv", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute,
+               st.wSecond);
+    s.tsv = _wfsopen((g_dir + name).c_str(), L"w", _SH_DENYWR);
+    if (s.tsv) {
+      fprintf(s.tsv, "# frame marks tsc_mhz=%.3f qpc_hz=%.0f\n", g_tscHz / 1e6, 1e6 / g_qpcToUs);
+      fputs(fmark::TsvHeader().c_str(), s.tsv);
+    }
+  }
+  fmark::g_mode = mode;
+  if (mode)
+    dpass::g_users.fetch_or(dpass::kUserMarks);
+  else
+    dpass::g_users.fetch_and(~dpass::kUserMarks);
+  if (mode < 2 && s.tsv) {
+    MarksDrain();
+    fclose(s.tsv), s.tsv = nullptr;
+  }
+  Log("frame marks: %s (ETW provider DcsControl.FrameMarks {240b7ddd-fe12-54c8-6a47-c62e9ff90c7f}%s)",
+      mode ? "on" : "off", mode >= 2 ? ", frame_marks_<time>.tsv next to the log" : "");
+  s.marks = mode;
+}
+
+}  // namespace diagw
+
+// Worker, once a second.
+void TickDiag(bool po) {
+  using namespace diagw;
+  State& s = g_s;
+  if (!s.firstFrameTick && perfgov::g_frames.load() > 0) s.firstFrameTick = GetTickCount64();
+  const bool ready = !po && s.firstFrameTick && GetTickCount64() - s.firstFrameTick >= kStartDelayMs;
+  const bool wantBox = ready && g_cfg.diagBlackBox != 0;
+  const bool wantItems = ready && g_cfg.diagTerrainItems != 0;
+  const bool wantPhases = ready && g_cfg.diagTerrainPhases != 0;
+  const int wantMarks = ready ? g_cfg.diagFrameMarks : 0;
+  if ((wantBox || wantItems || wantMarks) && !s.hooked) Hook(true);
+  if (wantBox && !s.box && s.hooked) BoxStart(g_cfg.diagBlackBoxGpuEvery);
+  if (s.box && (!wantBox || bbox::g_gpuEvery.load() != g_cfg.diagBlackBoxGpuEvery))
+    BoxStop(wantBox ? "BlackBoxGpuEvery changed" : "BlackBox=0", false);
+  if (s.box) BoxDrain(g_cfg.diagBlackBoxSec);
+  if (s.hooked || !wantMarks) MarksTick(s.hooked ? wantMarks : 0);
+  ItemsTick(wantItems && s.hooked);
+  PhasesTick(wantPhases);
+  if (!s.box && !s.items && !s.marks && s.hooked) Hook(false);
+}
+
+// Payload stop (exports.inc, before gpt::Shutdown): every [Diag] hook out, render thread drained, objects released.
+void ShutdownDiag() {
+  using namespace diagw;
+  State& s = g_s;
+  dpass::g_users = 0;
+  fmark::g_mode = 0;
+  Hook(false);
+  if (s.items) titem::Uninstall(), s.items = false;
+  if (s.phases) tphase::Uninstall(), s.phases = false;
+  BoxStop("payload stop", true);
+  Sleep(20);
+  if (s.tsv) {
+    MarksDrain();
+    fclose(s.tsv), s.tsv = nullptr;
+  }
+  if (fmark::g_registered) fmarkp::Unregister(), fmark::g_registered = false;
+  s.marks = 0;
+}

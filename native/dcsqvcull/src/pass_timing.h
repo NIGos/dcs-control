@@ -73,6 +73,10 @@ std::atomic<BoundaryFn> g_earlyBoundary{nullptr};
 // other callback at a pass start (g_earlyBoundary included: no feature's per-pass arm is in the table yet) and after
 // every other one at an end; it arms nothing itself. nullptr until one of those keys is set.
 std::atomic<BoundaryFn> g_asubBoundary{nullptr};
+// Fable audit G3 / B1 / G8b (diag_kit.h dpass::OnBoundary, [Diag] keys): the pass classifier of the black box, the frame
+// marks and the terrain item timer. Called first at a pass start and last at an end, so every other callback's time counts
+// for the pass it serves. Measure only; nullptr unless a [Diag] instrument runs.
+std::atomic<BoundaryFn> g_diagBoundary{nullptr};
 // R139: observer of the UpdateSubresource(1) calls on a context, called (before forwarding, with DCS's own bytes) by
 // whichever hook of ours holds the slot: gpu_pass_timing.h's while it measures, fixation_depth.h's in its in-pass
 // arms, vrs_probe.h's one-shot arm. nullptr unless the VRS probe runs.
@@ -198,15 +202,17 @@ __forceinline void HookBody(void* pass, uint64_t frame) {
   BoundaryFn pc = g_pcBoundary.load(std::memory_order_relaxed);      // periph_census.h
   BoundaryFn eb = g_earlyBoundary.load(std::memory_order_relaxed);   // early_shaders.h
   BoundaryFn ab = g_asubBoundary.load(std::memory_order_relaxed);    // asub_grid.h
+  BoundaryFn dg = g_diagBoundary.load(std::memory_order_relaxed);    // diag_kit.h
   if (!g_recording.load(std::memory_order_relaxed)) {
     AfterTopFn after = g_afterTop.load(std::memory_order_relaxed);
-    if (!after && !each && !bnd && !fl && !vb && !db && !vr && !cs && !pc && !eb && !ab) {
+    if (!after && !each && !bnd && !fl && !vb && !db && !vr && !cs && !pc && !eb && !ab && !dg) {
       if (run_ == g_orig) return g_orig(pass, frame);
       ++t_depth;  // W1's replacement runs DCS executes itself: their nested passes stay nested
       run_(pass, frame);
       --t_depth;
       return;
     }
+    if (dg) dg(pass, true, t_depth);
     if (ab) ab(pass, true, t_depth);
     if (eb) eb(pass, true, t_depth);
     BoundaryFn vp = vr ? g_vrsPre.load(std::memory_order_relaxed) : nullptr;
@@ -231,10 +237,12 @@ __forceinline void HookBody(void* pass, uint64_t frame) {
     if (db) db(pass, false, t_depth);
     if (eb) eb(pass, false, t_depth);
     if (ab) ab(pass, false, t_depth);
+    if (dg) dg(pass, false, t_depth);
     if (each) each();
     if (top && after) after();
     return;
   }
+  if (dg) dg(pass, true, t_depth);
   if (ab) ab(pass, true, t_depth);
   if (eb) eb(pass, true, t_depth);
   BoundaryFn vp = vr ? g_vrsPre.load(std::memory_order_relaxed) : nullptr;
@@ -276,6 +284,7 @@ __forceinline void HookBody(void* pass, uint64_t frame) {
   if (db) db(pass, false, d);
   if (eb) eb(pass, false, d);
   if (ab) ab(pass, false, d);
+  if (dg) dg(pass, false, d);
   if (each) each();
   if (d == 0)
     if (AfterTopFn after = g_afterTop.load(std::memory_order_relaxed)) after();

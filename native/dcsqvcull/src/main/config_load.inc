@@ -201,6 +201,11 @@ void LoadConfig(bool initial) {
   c.suiteForwardSplit = std::max(0, std::min(3600, static_cast<int>(GetPrivateProfileIntW(L"Suite", L"ForwardSplit", 0, ini.c_str()))));
   c.suiteGpuPassTiming = GetPrivateProfileIntW(L"Suite", L"GpuPassTiming", 0, ini.c_str()) != 0;
   c.suiteGpuPassStats = GetPrivateProfileIntW(L"Suite", L"GpuPassStats", 0, ini.c_str()) != 0;
+  // GPU map (G1, measure only, default 0): between-pass gap attribution, and the dev-only draw ablation's switch.
+  c.suiteGapAttrib = (std::max)(0, (std::min)(60, static_cast<int>(GetPrivateProfileIntW(L"Suite", L"GapAttrib", 0, ini.c_str()))));
+  c.suiteGapAttribCalEvery = (std::max)(0, (std::min)(1000, static_cast<int>(GetPrivateProfileIntW(L"Suite", L"GapAttribCalEvery", 40, ini.c_str()))));
+  c.suiteGapAttribDump = GetPrivateProfileIntW(L"Suite", L"GapAttribDump", 0, ini.c_str()) != 0;
+  c.gapDev = GetPrivateProfileIntW(L"GapDev", L"Enable", 0, ini.c_str()) != 0;
   c.peripheralLodScale = (std::max)(0, (std::min)(99, static_cast<int>(GetPrivateProfileIntW(L"Model", L"PeripheralLodScale", 0, ini.c_str()))));
   c.suitePeriphLodTiming = (std::max)(0, (std::min)(99, static_cast<int>(GetPrivateProfileIntW(L"Suite", L"PeriphLodTiming", 0, ini.c_str()))));
   c.suitePeriphLodImage = (std::max)(0, (std::min)(120, static_cast<int>(GetPrivateProfileIntW(L"Suite", L"PeriphLodImage", 0, ini.c_str()))));
@@ -466,6 +471,20 @@ void LoadConfig(bool initial) {
                                           static_cast<int>(GetPrivateProfileIntW(L"Bench", L"FrameAbGuard", 4, ini.c_str()))));
     c.frameAbPassMs = GetPrivateProfileIntW(L"Bench", L"FrameAbPassMs", 1, ini.c_str()) != 0;
     c.frameAbLogSec = std::max(2, std::min(600, static_cast<int>(GetPrivateProfileIntW(L"Bench", L"FrameAbLogSec", 10, ini.c_str()))));
+  }
+  {  // Field instruments of the Fable audit (main/diag.inc): measure only.
+    auto clampKey = [&](const wchar_t* k, int def, int lo, int hi) {
+      return std::max(lo, std::min(hi, static_cast<int>(GetPrivateProfileIntW(L"Diag", k, def, ini.c_str()))));
+    };
+    c.diagBlackBox = clampKey(L"BlackBox", kBlackBoxDefault, 0, 1);
+    c.diagBlackBoxSec = clampKey(L"BlackBoxSec", 10, 2, 600);
+    c.diagBlackBoxGpuEvery = clampKey(L"BlackBoxGpuEvery", 16, 0, 1000);
+    c.diagTerrainItems = clampKey(L"TerrainItems", 0, 0, 1);
+    c.diagTerrainItemsSec = clampKey(L"TerrainItemsSec", 10, 2, 600);
+    c.diagTerrainItemsEmptyEvery = clampKey(L"TerrainItemsEmptyEvery", 8, 0, 1000);
+    c.diagTerrainPhases = clampKey(L"TerrainPhases", 0, 0, 1);
+    c.diagTerrainPhasesSec = clampKey(L"TerrainPhasesSec", 10, 2, 600);
+    c.diagFrameMarks = clampKey(L"FrameMarks", 0, 0, 2);
   }
   c.suitePassTimelineSec = std::max(0, std::min(600, static_cast<int>(GetPrivateProfileIntW(L"Suite", L"PassTimelineSec", 0, ini.c_str()))));
   c.suiteChainCensusSec = std::max(0, std::min(600, static_cast<int>(GetPrivateProfileIntW(L"Suite", L"ChainCensusSec", 0, ini.c_str()))));

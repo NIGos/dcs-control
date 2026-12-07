@@ -2489,7 +2489,7 @@ bool RecordRange(defrec::Worker& w, Job& j, const Piece& s, int role) {
       _BitScanForward(&slot, bits);
       w.ring.BindPS(slot, sl);
     }
-    dc->DrawIndexed(m.indexCount, 0, 0);
+    gap::RecDraw(gap::kKindGBuffer, dc, k.vs, k.ps, k.dss, k.stencilRef, m.indexCount, 0);  // the draw (gap_ablate.h: development only)
   }
   return true;
 }

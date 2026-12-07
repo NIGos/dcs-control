@@ -1,0 +1,590 @@
+// Field instruments of the Fable audit ([Diag] keys; diag_kit.h, terrain_items.h, terrain_phases.h, main/diag.inc):
+// the pass classifier on the 2026-11-18 GPU map's pass kinds, the cadence grid, the black box's CPU and GPU accounting
+// (synthetic TSC; WARP timestamps), its line, the frame marks' TSV, B1's empty count and verdict, G6's sample read on a
+// synthetic terrain object, the fold and its lines, and on the installed DCS: every byte and vtable the two terrain
+// instruments rely on, their install / uninstall on the inspected image, and that none of their addresses is in the
+// zone check or the decoder-adjacent functions. QV_DIAG_ONLY=1: only these. QV_BBOX_PERF=1: the black box's own cost
+// per frame (synthetic pass sequence; a timing run: quiet lock, no DCS).
+#pragma once
+
+namespace diagtest {
+
+// A fake pass object: vtable pointer (its [-1] points at zeros: no RTTI), the inline name's length at +8, the name at
+// +0x10 (pass constructor layout, periph_lod.h).
+struct FakePass {
+  void** vt;
+  uint64_t len;
+  char name[40];
+};
+uint8_t g_zeros[64] = {};
+void* g_fakeVt[4] = {g_zeros, nullptr, nullptr, nullptr};
+FakePass MakePass(const char* n) {
+  FakePass p{};
+  p.vt = &g_fakeVt[1];
+  p.len = strlen(n);
+  memcpy(p.name, n, p.len);
+  return p;
+}
+
+void Classifier() {
+  struct Row {
+    const char* rtti;
+    const char* inl;
+    int want;
+  };
+  using namespace dpass;
+  const Row rows[] = {
+      {"GBufferPassData", "", kGBuffer},
+      {"PassData:DLSSPass", "", kDlss},
+      {"CascadeShadowPassData", "", kCascade},
+      {"SimplePassData:SimpleFlatShadowPass", "", kFlat},
+      {"TerrainModule", "", kTerrain},
+      {"SSAOPassData", "", kForward},
+      {"PassData:WaterWaveMaskPass", "", kForward},
+      {"SimplePassData:TransparentCockpitPass", "", kTransparent},
+      {"SimplePassData:TransparentPass", "", kTransparent},
+      {"LightsPrePassData", "", kForward},
+      {"LightingPassData", "", kForward},
+      {"SimplePassData:TransparentDecalPass", "", kTransparent},
+      {"HeightMapPassData", "", kTerrain},
+      {"SSLRPassData", "", kForward},
+      {"ResolverPassData", "", kPost},
+      {"SeaPassData", "", kForward},
+      {"TerrainShadowPassData", "", kTerrain},
+      {"PassData:SSSPass", "", kPost},
+      {"SimplePassData:AuxColorPass3", "", kPost},
+      {"ToneMappingModule", "", kPost},
+      {"PassData:DepthResolverPass", "", kPost},
+      {"HotAirModule", "", kTransparent},
+      {"RefractionPassData", "", kForward},
+      {"GeneratorPassData", "", kTerrain},
+      {"SimplePassData:LightMapPass", "", kForward},
+      {"SimplePassData:OverlayLDRPass", "", kPost},
+      {"?1??addCopyWithResolveForHMDPass", "", kPost},
+      {"RiversPassData", "", kForward},
+      {"SunGlarePassData", "", kPost},
+      {"ReflectionPassData", "", kForward},
+      {"SkyPassData", "", kForward},
+      {"PassData:OverlayHDRPass", "", kPost},
+      {"GBufferLightingPassData", "", kForward},
+      {"", "DepthPass", kGBuffer},
+      {"", "", kOther},
+      {"SomethingNew", "", kOther},
+  };
+  int bad = 0;
+  for (const Row& r : rows)
+    if (Classify(r.rtti, r.inl) != r.want) {
+      ++bad;
+      printf("  classify %s / %s -> %s, want %s\n", r.rtti, r.inl, kNames[Classify(r.rtti, r.inl)], kNames[r.want]);
+    }
+  Check(bad == 0, "diag: pass classifier puts the 33 pass kinds of the 2026-11-18 GPU map in their buckets");
+}
+
+void Cadence() {
+  std::vector<float> ms;
+  for (int i = 0; i < 70; ++i) ms.push_back(11.11f + (i % 3) * 0.3f);
+  for (int i = 0; i < 25; ++i) ms.push_back(22.2f);
+  for (int i = 0; i < 5; ++i) ms.push_back(16.0f);  // 1.44 periods: off the grid
+  const diagkit::Cadence c = diagkit::CadenceOf(ms);
+  Check(c.hz == 90 && std::fabs(c.pct[1] - 70) < 0.01 && std::fabs(c.pct[2] - 25) < 0.01 && std::fabs(c.pct[0] - 5) < 0.01,
+        "diag: cadence: 70 % at one 90 Hz period, 25 % at two, 5 % off the grid");
+  std::vector<float> m72(100, 13.9f);
+  Check(diagkit::CadenceOf(m72).hz == 72 && diagkit::CadenceOf(m72).pct[1] > 99,
+        "diag: cadence: a 72 Hz stream is found on the 72 Hz grid");
+  Check(diagkit::CadenceOf({}).hz == 0, "diag: cadence: no frames, no rate");
+}
+
+void Rings() {
+  static diagkit::Spsc<int, 4> r;
+  int ok = 0;
+  for (int i = 0; i < 6; ++i) ok += r.Push(i);
+  int v = -1, n = 0, first = -1;
+  while (r.Pop(&v)) first = n++ ? first : v;
+  Check(ok == 4 && n == 4 && first == 0 && r.dropped.load() == 2,
+        "diag: ring keeps the first 4, counts 2 dropped, never blocks the producer");
+}
+
+// The black box's CPU accounting on a synthetic TSC: frame interval, per-bucket time, passes, the tail to the next frame.
+void BoxCpu() {
+  bbox::FrameRec r;
+  while (bbox::g_frames.Pop(&r)) {
+  }
+  bbox::g_on = true;
+  dpass::g_cur = dpass::kOutside;
+  bbox::OnFrame(1000, 1);
+  bbox::OnTransition(dpass::kOutside, dpass::kGBuffer, 1100);
+  dpass::g_cur = dpass::kGBuffer;
+  bbox::OnTransition(dpass::kGBuffer, dpass::kCascade, 1500);
+  dpass::g_cur = dpass::kCascade;
+  bbox::OnTransition(dpass::kCascade, dpass::kOutside, 1700);
+  dpass::g_cur = dpass::kOutside;
+  bbox::OnTransition(dpass::kOutside, dpass::kXr, 1800);
+  dpass::g_cur = dpass::kXr;
+  bbox::OnFrame(2000, 2);  // the tail (200) is the xr bucket's
+  bbox::g_on = false;
+  bbox::OnFrame(3000, 3);  // off: the open frame is dropped
+  const bool got = bbox::g_frames.Pop(&r);
+  bbox::FrameRec extra;
+  const bool more = bbox::g_frames.Pop(&extra);
+  Check(got && !more && r.frame == 1 && r.dur == 1000 && r.cpu[dpass::kOutside] == 200 &&
+            r.cpu[dpass::kGBuffer] == 400 && r.cpu[dpass::kCascade] == 200 && r.cpu[dpass::kXr] == 200 && r.passes == 1,
+        "diag: black box: per-bucket ticks of a synthetic frame (outside 200, gbuffer 400, cascades 200, xr tail 200), "
+        "one pass group, interval 1000; nothing pushed once off");
+  dpass::g_cur = dpass::kOutside;
+
+  bbox::Window w;
+  bbox::FrameRec a;
+  a.dur = 11'000'000;  // 11 ms at 1 GHz
+  a.cpu[dpass::kGBuffer] = 4'000'000;
+  a.cpu[dpass::kOutside] = 7'000'000;
+  a.cyc = 10'000'000;
+  a.self = 5'000;
+  a.passes = 3;
+  for (int i = 0; i < 9; ++i) bbox::AddFrame(w, a, 1e9);
+  a.dur = 22'200'000;
+  bbox::AddFrame(w, a, 1e9);
+  bbox::GpuRec g;
+  g.freq = 1'000'000;
+  g.ticks[dpass::kGBuffer] = 6'000;
+  g.ticks[dpass::kDlss] = 5'000;
+  bbox::AddGpu(w, g);
+  w.sec = 0.12;
+  const std::string line = bbox::FormatLine(w);
+  Check(line.rfind("blackbox: sec=0.1 frames=10 fps=83.3 ft_p50=11.00 ft_p95=22.20 rt_busy=10.00 cad_hz=90 "
+                   "cad=90/10/0/0/0 | rt outside=7.000 gbuffer=4.000 ",
+                   0) == 0 &&
+            line.find(" passes=4.000 | gpu n=1 outside=0.000 gbuffer=6.000 ") != std::string::npos &&
+            line.find(" dlss=5.000 other=0.000 xr=0.000 sum=11.000 | self_us=5.00 drop=0") != std::string::npos,
+        "diag: black box line: frames, fps, frame-time quantiles, render-thread busy, cadence, per-bucket render-thread "
+        "and GPU ms per frame, self cost");
+  printf("  %s\n", line.c_str());
+}
+
+// GPU stamps on WARP: queries made on the worker, a sampled frame opened at a frame boundary, a stamp per bucket change,
+// read back without waiting, the queries released when the stamps are no longer wanted.
+void BoxGpuWarp() {
+  ID3D11Device* dev = nullptr;
+  ID3D11DeviceContext* ctx = nullptr;
+  D3D_FEATURE_LEVEL fl = D3D_FEATURE_LEVEL_11_0;
+  if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, &fl, 1, D3D11_SDK_VERSION, &dev, nullptr, &ctx))) {
+    QvSkip("diag: black box GPU stamps: no WARP device\n");
+    return;
+  }
+  D3D11_TEXTURE2D_DESC td{};
+  td.Width = td.Height = 512;
+  td.MipLevels = td.ArraySize = 1;
+  td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+  td.SampleDesc.Count = 1;
+  td.BindFlags = D3D11_BIND_RENDER_TARGET;
+  ID3D11Texture2D* tex = nullptr;
+  ID3D11RenderTargetView* rtv = nullptr;
+  dev->CreateTexture2D(&td, nullptr, &tex);
+  dev->CreateRenderTargetView(tex, nullptr, &rtv);
+  bbox::FrameRec fr;
+  while (bbox::g_frames.Pop(&fr)) {
+  }
+  bbox::GpuRec gr;
+  while (bbox::g_gpu.Pop(&gr)) {
+  }
+  bbox::g_dev = dev;
+  bbox::g_ctx = ctx;
+  bbox::g_createOnRt = false;
+  const bool made = bbox::CreateQueries(-1);
+  bbox::g_gpuEvery = 1;
+  bbox::g_gpuWant = true;
+  bbox::g_on = true;
+  dpass::g_cur = dpass::kOutside;
+  const float c[4] = {0.2f, 0.3f, 0.4f, 1};
+  uint64_t t = 1000;
+  int read = 0;
+  bbox::GpuRec last;
+  for (uint64_t f = 1; f <= 40 && read < 3; ++f) {
+    bbox::OnFrame(t, f);
+    bbox::OnTransition(dpass::kOutside, dpass::kGBuffer, t += 10);
+    dpass::g_cur = dpass::kGBuffer;
+    for (int k = 0; k < 20; ++k) ctx->ClearRenderTargetView(rtv, c);
+    bbox::OnTransition(dpass::kGBuffer, dpass::kPost, t += 10);
+    dpass::g_cur = dpass::kPost;
+    ctx->ClearRenderTargetView(rtv, c);
+    bbox::OnTransition(dpass::kPost, dpass::kOutside, t += 10);
+    dpass::g_cur = dpass::kOutside;
+    ctx->Flush();
+    Sleep(5);
+    while (bbox::g_gpu.Pop(&gr)) ++read, last = gr;
+    t += 100;
+  }
+  bbox::g_gpuWant = false;
+  bbox::g_on = false;
+  bbox::OnFrame(t, 1000);  // off: the render thread releases the queries
+  uint64_t sum = 0;
+  for (uint64_t v : last.ticks) sum += v;
+  Check(made && read >= 1 && last.freq > 0 && last.stamps == 5 && sum > 0 && bbox::g_gpuReleased.load() &&
+            !bbox::g_gpuReady.load() && bbox::g_slots[0].dj == nullptr,
+        "diag: black box GPU stamps (WARP): sampled frames read back without waiting (5 stamps: frame start, gbuffer, "
+        "post, outside, next frame's start), ticks attributed, queries released by the render thread once off");
+  bbox::g_dev = nullptr;
+  bbox::g_ctx = nullptr;
+  bbox::g_gpuEvery = 16;
+  while (bbox::g_frames.Pop(&fr)) {
+  }
+  rtv->Release();
+  tex->Release();
+  ctx->Release();
+  dev->Release();
+
+  uint64_t out[dpass::kBuckets] = {};
+  const uint64_t ts[] = {100, 150, 400, 410, 405};
+  const uint8_t b[] = {dpass::kGBuffer, dpass::kCascade, dpass::kGBuffer, dpass::kPost, dpass::kOutside};
+  bbox::Attribute(ts, b, 5, out);
+  Check(out[dpass::kGBuffer] == 60 && out[dpass::kCascade] == 250 && out[dpass::kPost] == 0,
+        "diag: GPU attribution: stamp i's bucket owns [t_i, t_i+1); a backwards pair counts nothing");
+}
+
+// dpass on fake pass objects: render thread latched, frame boundary when perfgov's counter moved, nesting, the inline
+// name classifier, the pass cache, xr only on the render thread.
+void PassStack() {
+  FakePass gb = MakePass("DepthPass"), other = MakePass("Whatever");
+  dpass::g_rt = 0;
+  dpass::g_sp = 0;
+  dpass::g_cur = dpass::kOutside;
+  const uint64_t seq0 = dpass::g_frameSeq;
+  perfgov::g_frames.fetch_add(1);
+  dpass::OnBoundary(&other, true, 0);
+  const bool latched = dpass::g_rt.load() == GetCurrentThreadId() && dpass::g_frameSeq == seq0 + 1;
+  const int c1 = dpass::g_cur;
+  dpass::OnBoundary(&gb, true, 1);
+  const int c2 = dpass::g_cur;
+  dpass::OnBoundary(&gb, false, 1);
+  const int c3 = dpass::g_cur;
+  dpass::OnBoundary(&other, false, 0);
+  const int c4 = dpass::g_cur;
+  dpass::OnBoundary(&other, true, 0);  // same frame counter: no new frame
+  dpass::OnBoundary(&other, false, 0);
+  const uint64_t classified = dpass::g_classified;
+  dpass::OnBoundary(&gb, true, 0);
+  dpass::OnBoundary(&gb, false, 0);
+  dpass::g_users = dpass::kUserBox;
+  dpass::OnXr(true, GetCurrentThreadId());
+  const int x1 = dpass::g_cur;
+  dpass::OnXr(false, GetCurrentThreadId());
+  const int x2 = dpass::g_cur;
+  dpass::OnXr(true, GetCurrentThreadId() + 1);  // another thread: ignored
+  const int x3 = dpass::g_cur;
+  dpass::g_users = 0;
+  Check(latched && c1 == dpass::kOther && c2 == dpass::kGBuffer && c3 == dpass::kOther && c4 == dpass::kOutside &&
+            dpass::g_frameSeq == seq0 + 1 && dpass::g_classified == classified && x1 == dpass::kXr &&
+            x2 == dpass::kOutside && x3 == dpass::kOutside,
+        "diag: pass stack: render thread latched at a top-level start, one frame per counter move, innermost pass owns "
+        "the time, cached classification, xr bucket from the render thread only");
+  dpass::g_rt = 0;
+}
+
+void Marks() {
+  fmark::Mark m{123456789, 42, 7, 8, 3, 2, 1, true, true};
+  Check(fmark::TsvHeader() == "qpc\ttsc\tframe\tquad\trun\tcycle\tarm\tcounted\tblock\n" &&
+            fmark::TsvRow(m) == "123456789\t42\t7\t8\t3\t2\t1\t1\t1\n",
+        "diag: frame marks TSV header and row");
+  // Render-thread side without a listener: ETW writes are free when no session listens; the ring gets the marks.
+  fmark::Mark x;
+  while (fmark::g_ring.Pop(&x)) {
+  }
+  const bool reg = fmarkp::Register();
+  fmark::g_mode = 2;
+  fmark::g_prevArm = -1;
+  fmark::OnFrame(1000, 5);
+  fmark::OnFrame(2000, 6);
+  fmark::g_mode = 0;
+  fmark::OnFrame(3000, 7);
+  int n = 0;
+  bool block0 = false, block1 = true;
+  while (fmark::g_ring.Pop(&x)) {
+    if (n == 0) block0 = x.block;
+    if (n == 1) block1 = x.block;
+    ++n;
+  }
+  if (reg) fmarkp::Unregister();
+  // Without a frame-block run the arm is -1: no block change after the first mark (g_prevArm starts at -1).
+  Check(reg && n == 2 && !block0 && !block1, "diag: frame marks: provider registers, one mark per frame while on, none "
+                                             "while off; arm -1 without an A/B run, no block events");
+}
+
+// ---------------------------------------------------------------------------
+// B1
+// ---------------------------------------------------------------------------
+void ItemsPure() {
+  using namespace titem;
+  // Frame: item 1 (gbuffer view 2, inst) two draws 0 and 5; item 2 (same) one draw 0; item 3 (cascades, inst) one
+  // draw 7.
+  const uint32_t meta[] = {PackMeta(0, 2, 1, 1), PackMeta(0, 2, 1, 1), PackMeta(0, 2, 1, 2), PackMeta(1, 0, 1, 3)};
+  const uint32_t inst[] = {0, 5, 0, 7};
+  Acc a;
+  CountEmpty(meta, inst, 4, a);
+  const Cell& g = a.c[0][2][1];
+  const Cell& s = a.c[1][0][1];
+  Check(g.drawnItems == 2 && g.emptyItems == 1 && g.draws == 3 && g.emptyDraws == 2 && s.drawnItems == 1 &&
+            s.emptyItems == 0,
+        "diag: terrain items: an item is empty when all its indirect draws had 0 instances; draws and items counted per "
+        "pass and view");
+  // Verdict at 1 GHz with a 20-tick timer floor: G-buffer items 2.02 us raw (2.0 net), focus loops 1.8 + 1.7 ms per frame.
+  Acc v;
+  v.frames = v.timedFrames = 100;
+  v.c[0][0][0].timedItems = v.c[0][0][0].items = 1000;
+  v.c[0][0][0].ticks = 1000 * 2020;
+  v.c[0][2][1].timedItems = v.c[0][2][1].items = 1000;
+  v.c[0][2][1].ticks = 1000 * 2020;
+  v.v[0][2].calls = v.v[0][2].timedCalls = 100;
+  v.v[0][2].ticks = 100 * 1'800'000ull;
+  v.v[0][3].calls = v.v[0][3].timedCalls = 100;
+  v.v[0][3].ticks = 100 * 1'700'000ull;
+  const Verdict r = Decide(v, 1e9, 20);
+  Check(std::fabs(r.gbItemUs - 2.0) < 1e-9 && r.recorderGo && std::fabs(r.focusMs - 3.5) < 1e-9 && r.twinReopen,
+        "diag: B1 verdict: G-buffer item 2.0 us (floor off) >= 1.6 -> recorder GO; focus loops 3.5 ms >= 3.0 -> FocusTwin "
+        "reopens");
+  v.c[0][0][0].ticks = v.c[0][2][1].ticks = 1000 * 1500;
+  v.v[0][3].ticks = 0;
+  const Verdict r2 = Decide(v, 1e9, 20);
+  Check(!r2.recorderGo && !r2.twinReopen, "diag: B1 verdict: 1.48 us and 1.8 ms -> both NO-GO");
+  uint64_t h[kBins] = {};
+  h[3] = 50, h[7] = 40, h[31] = 10;
+  Check(HistQ(h, 0.5) == 1.0 && HistQ(h, 0.9) == 2.0 && HistQ(h, 0.95) == 8.0, "diag: item histogram quantiles");
+  for (int k = 0; k < kBins; ++k) v.c[0][2][1].hist[k] = h[k];
+  v.c[0][2][1].drawnItems = 10, v.c[0][2][1].emptyItems = 4, v.c[0][2][1].draws = 12, v.c[0][2][1].emptyDraws = 6;
+  v.sampledFrames = 12, v.readFrames = 11;
+  const std::vector<std::string> lines = FormatLines(v, 10.0, 1e9, 20);
+  bool viewLine = false;
+  for (const std::string& l : lines)
+    viewLine |= l.rfind("terrain items view: group=gbuffer view=2(focus-L) calls=1.00 loop_ms=1.800 patch_n=0.0 ", 0) == 0 &&
+                l.find(" inst_n=10.0 inst_us=1.500 inst_us_net=1.480 inst_p50=1.00 inst_p90=2.00 inst_ms=0.015 "
+                       "inst_drawn=10 inst_empty_items_pct=40.0 inst_draws=12 inst_empty_draws_pct=50.0") !=
+                    std::string::npos;
+  Check(lines.size() == 4 && lines[0].rfind("terrain items: sec=10.0 frames=100 timed=100 sampled=12 read=11 ", 0) == 0 &&
+            viewLine && lines.back().find("gbuffer recorder NO-GO") != std::string::npos,
+        "diag: terrain items lines: header, one line per view with items, the B1 verdict");
+  for (const std::string& l : lines) printf("  %s\n", l.c_str());
+}
+
+// ---------------------------------------------------------------------------
+// G6
+// ---------------------------------------------------------------------------
+void PutD(uint8_t* t, uint32_t off, double v) { memcpy(t + off, &v, 8); }
+
+void PhasesPure() {
+  using namespace tphase;
+  std::vector<uint8_t> obj(0x2000, 0);
+  uint8_t* t = obj.data();
+  struct Layer {
+    void* vt;
+  } layers[3] = {{g_fakeVt + 1}, {g_fakeVt + 1}, {g_fakeVt + 1}};
+  void* lp[3] = {&layers[0], &layers[1], &layers[2]};
+  void* b = lp;
+  void* e = lp + 3;
+  memcpy(t + kLayerBegin, &b, 8);
+  memcpy(t + kLayerEnd, &e, 8);
+  const int64_t inl = INT64_MIN | 3;
+  memcpy(t + kPerLayerFlags, &inl, 8);
+  const double v1[kPhases] = {0.0035, 0.0002, 0.0012, 0.0001, 0.0003, 0.0004, 0.0005, 0.0006};
+  for (int k = 0; k < kPhases; ++k) PutD(t, kOff[k], v1[k]);
+  PutD(t, kPerLayer + 0, 0.0005);
+  PutD(t, kPerLayer + 8, 0.0004);
+  PutD(t, kPerLayer + 16, 0.0003);
+  Sample s1, s2;
+  const bool r1 = ReadSampleRaw(t, &s1);
+  // Second call: A skipped (unchanged bits), G left as a start time (1234 s: never turned into a duration), layer 2 not run.
+  PutD(t, kOff[0], 0.0040);
+  PutD(t, kOff[7], 1234.5);
+  PutD(t, kOff[2], 0.0013);
+  PutD(t, kPerLayer + 0, 0.0006);
+  PutD(t, kPerLayer + 8, 0.0004 + 1e-9);
+  const bool r2 = ReadSampleRaw(t, &s2);
+  Acc a;
+  Sample none;
+  Fold(a, s1, none, false, 3.6);
+  Fold(a, s2, s1, true, 4.1);
+  Check(r1 && r2 && s1.layers == 3 && s1.layerVt[0] == g_fakeVt + 1 && std::fabs(s1.layer[1] - 0.0004) < 1e-12,
+        "diag: terrain phases: fields, layer vector and the inline per-layer array read from a synthetic terrain object");
+  Check(a.calls == 2 && a.n[0] == 2 && std::fabs(a.ms[0] - 7.5) < 1e-9 && a.n[1] == 1 && a.n[2] == 2 && a.n[7] == 1 &&
+            std::fabs(a.maxMs[0] - 4.0) < 1e-9 && a.ln[0] == 2 && a.ln[1] == 2 && a.ln[2] == 1,
+        "diag: terrain phases fold: a phase counts when its field changed and holds 0..10 s (skipped, stale and start-time "
+        "values left out)");
+  // rest: call 1 = 3.5 - (0.2+1.2+0.1+0.3+0.4+0.5+0.6) = 0.2; call 2 = 4.0 - (1.3+0.1... only fresh: B 1.3) = 2.7
+  Check(a.restN == 2 && std::fabs(a.restMs - (0.2 + 2.7)) < 1e-6, "diag: terrain phases: rest = total minus the phases "
+                                                                    "that ran");
+  const std::vector<std::string> l = FormatLines(a, 10.0, {"LayerA", "Layer B", ""});
+  Check(l.size() == 2 && l[0].rfind("terrain phases: sec=10.0 calls=2 per_sec=0.2 wall_ms=3.850 total=3.750(2) "
+                                     "A_setup=0.200(1) B_layers50=1.250(2) ",
+                                     0) == 0 &&
+            l[0].find(" rest=1.450 | max total=4.000 ") != std::string::npos &&
+            l[1] == "terrain phases B: 0:LayerA=0.550(2) 1:Layer_B=0.400(2) 2:?=0.300(1)",
+        "diag: terrain phases lines");
+  for (const std::string& x : l) printf("  %s\n", x.c_str());
+  // A heap array (inline flag clear) and an unreadable object.
+  double heap[3] = {0.001, 0.002, 0.003};
+  void* hp = heap;
+  memcpy(t + kPerLayer, &hp, 8);
+  const int64_t notInline = 3;
+  memcpy(t + kPerLayerFlags, &notInline, 8);
+  Sample s3;
+  const bool r3 = ReadSampleRaw(t, &s3);
+  Sample s4;
+  const bool r4 = ReadSampleRaw(reinterpret_cast<const uint8_t*>(16), &s4);
+  Check(r3 && s3.layers == 3 && s3.layer[2] == 0.003 && !r4,
+        "diag: terrain phases: heap per-layer array followed; an unreadable object is a read failure, not a crash");
+}
+
+// ---------------------------------------------------------------------------
+// The installed DCS: bytes, vtables, install / uninstall on the inspected image, forbidden ranges
+// ---------------------------------------------------------------------------
+void Forbidden() {
+  struct R {
+    uint32_t a, b;
+  };
+  const R bad[] = {{0x6ed87, 0x6f294}, {0x61050, 0x613a2}, {0x61d50, 0x620e6}, {0x62586, 0x626a2}, {0x5f475, 0x5f4cd}};
+  std::vector<uint32_t> ours = {titem::kTerrVt, titem::kTerrRender, titem::kMatVt, titem::kMatRender, titem::kInstVt,
+                                titem::kInstRender, tphase::kVt, tphase::kUpdate};
+  for (const tphase::Site& s : tphase::kSites) ours.push_back(s.rva);
+  int hits = 0;
+  for (uint32_t x : ours)
+    for (const R& r : bad) hits += x >= r.a && x < r.b;
+  Check(hits == 0, "diag: no address B1 or G6 hooks, reads or checks lies in the terrain zone check (0x6ed87..0x6f294) or "
+                   "the decoder-adjacent functions");
+}
+
+void Installed() {
+  HMODULE etg = dcsinstall::LoadBinary(L"edterrainGraphics41.dll");
+  HMODULE dx = dcsinstall::LoadBinary(L"dx11backend.dll");
+  if (!etg || !dx) {
+    if (etg) FreeLibrary(etg);
+    if (dx) FreeLibrary(dx);
+    dcsinstall::Skip("diag: terrain instruments on the installed edterrainGraphics41 / dx11backend");
+    return;
+  }
+  auto* base = reinterpret_cast<uint8_t*>(etg);
+  const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(base + reinterpret_cast<IMAGE_DOS_HEADER*>(base)->e_lfanew);
+  if (nt->FileHeader.TimeDateStamp != titem::kEtgStamp) {
+    QvSkip("diag: terrain instruments: installed edterrainGraphics41 (ts 0x%08lx) is not the analysed 2.9.32 build\n",
+           static_cast<unsigned long>(nt->FileHeader.TimeDateStamp));
+    FreeLibrary(dx), FreeLibrary(etg);
+    return;
+  }
+  Check(tphase::CheckSites(base).empty(), "diag: G6: every store site, layer-vector and prologue byte matches DCS 2.9.32");
+  const std::string v1 = titem::CheckVt(base, titem::kTerrVt, ".?AVTerrainRenderable@edtg41@@", titem::kTerrSlot,
+                                        titem::kTerrRender);
+  const std::string v2 = titem::CheckVt(base, titem::kMatVt, ".?AVMetaMaterial@edtg41@@", titem::kMatSlot, titem::kMatRender);
+  const std::string v3 = titem::CheckVt(base, titem::kInstVt, ".?AVMetaMaterial_Instancer2@edtg41@@", titem::kMatSlot,
+                                        titem::kInstRender);
+  const std::string v4 = titem::CheckVt(reinterpret_cast<uint8_t*>(dx), titem::kRendVt, ".?AVDX11Renderer@RenderAPI@@",
+                                        titem::kIndSlot, titem::kRendIndirect);
+  if (!v4.empty()) printf("  %s\n", v4.c_str());
+  Check(v1.empty() && v2.empty() && v3.empty() && v4.empty(),
+        "diag: B1: TerrainRenderable vt[6], MetaMaterial vt[8], MetaMaterial_Instancer2 vt[8], DX11Renderer vt[37] are "
+        "the analysed functions (RTTI and slot)");
+  // Install / uninstall on the inspected images (no loader registry in the test: the slots are written directly).
+  auto** tv = reinterpret_cast<void**>(base + titem::kTerrVt);
+  auto** pv = reinterpret_cast<void**>(base + tphase::kVt);
+  void* const tOrig = tv[titem::kTerrSlot];
+  void* const pOrig = pv[tphase::kSlot];
+  titem::g_emptyEvery = 8;
+  const std::string wi = titem::Install(3e9);
+  const bool hookedI = tv[titem::kTerrSlot] == reinterpret_cast<void*>(&titem::TerrHook);
+  const std::string again = titem::CheckVt(base, titem::kTerrVt, ".?AVTerrainRenderable@edtg41@@", titem::kTerrSlot,
+                                           titem::kTerrRender);
+  titem::Uninstall();
+  const std::string wp = tphase::Install(3e9);
+  const bool hookedP = pv[tphase::kSlot] == reinterpret_cast<void*>(&tphase::Hook);
+  tphase::Uninstall();
+  Check(wi.empty() && hookedI && !again.empty() && tv[titem::kTerrSlot] == tOrig && !titem::g_indSlot && !titem::g_dev &&
+            wp.empty() && hookedP && pv[tphase::kSlot] == pOrig,
+        "diag: B1 and G6 install on the inspected images, refuse a slot already hooked, uninstall to the original "
+        "(hooks out, device reference dropped)");
+  if (!wi.empty()) printf("  items: %s\n", wi.c_str());
+  if (!wp.empty()) printf("  phases: %s\n", wp.c_str());
+  FreeLibrary(dx);
+  FreeLibrary(etg);
+}
+
+// Sources: the boundary chain's fast path knows the new callback; keys and defaults.
+void Sources() {
+  const std::string pt = invtest::ReadText(invtest::SrcDir() + L"pass_timing.h");
+  const std::string cl = invtest::ReadText(invtest::SrcDir() + L"main\\config_load.inc");
+  Check(pt.find("&& !ab && !dg) {") != std::string::npos && pt.find("if (dg) dg(pass, true, t_depth);") != std::string::npos &&
+            pt.find("if (dg) dg(pass, false, d);") != std::string::npos,
+        "diag: pass_timing.h: g_diagBoundary in the fast path's test and on both paths");
+  Check(kBlackBoxDefault == 0 && cl.find("clampKey(L\"BlackBox\", kBlackBoxDefault, 0, 1)") != std::string::npos &&
+            cl.find("clampKey(L\"TerrainItems\", 0, 0, 1)") != std::string::npos &&
+            cl.find("clampKey(L\"TerrainPhases\", 0, 0, 1)") != std::string::npos &&
+            cl.find("clampKey(L\"FrameMarks\", 0, 0, 2)") != std::string::npos,
+        "diag: [Diag] keys: every instrument off by default (BlackBox until its cost is measured)");
+  Config c;
+  Check(c.diagBlackBox == kBlackBoxDefault && c.diagTerrainItems == 0 && c.diagTerrainPhases == 0 && c.diagFrameMarks == 0 &&
+            c.diagBlackBoxSec == 10 && c.diagBlackBoxGpuEvery == 16 && c.diagTerrainItemsEmptyEvery == 8,
+        "diag: Config defaults equal the ini fallbacks");
+}
+
+// QV_BBOX_PERF=1: the black box's render-thread cost per frame on a synthetic pass sequence (GPU stamps off; the
+// stamps' cost is their D3D11 End calls on sampled frames, measured live by self_us). A timing run: quiet lock, no DCS.
+void Perf() {
+  const int passesPerFrame = getenv("QV_BBOX_PASSES") ? atoi(getenv("QV_BBOX_PASSES")) : 160;
+  std::vector<FakePass> kinds;
+  const char* names[] = {"DepthPass", "Shadow", "Forward", "Post", "Thing", "Other"};
+  for (const char* n : names) kinds.push_back(MakePass(n));
+  std::vector<FakePass> passes(passesPerFrame);
+  for (int i = 0; i < passesPerFrame; ++i) passes[i] = kinds[i % kinds.size()];
+  auto run = [&](bool on, int frames) {
+    bbox::g_on = on;
+    dpass::g_rt = 0;
+    dpass::g_sp = 0;
+    bbox::FrameRec r;
+    const uint64_t t0 = __rdtsc();
+    for (int f = 0; f < frames; ++f) {
+      perfgov::g_frames.fetch_add(1);
+      for (int p = 0; p < passesPerFrame; p += 2) {
+        dpass::OnBoundary(&passes[p], true, 0);
+        dpass::OnBoundary(&passes[p + 1 < passesPerFrame ? p + 1 : p], true, 1);
+        dpass::OnBoundary(&passes[p + 1 < passesPerFrame ? p + 1 : p], false, 1);
+        dpass::OnBoundary(&passes[p], false, 0);
+      }
+      while (bbox::g_frames.Pop(&r)) {
+      }
+    }
+    return static_cast<double>(__rdtsc() - t0) / frames;
+  };
+  run(true, 200);
+  double best = 1e30, bestOff = 1e30;
+  for (int rep = 0; rep < 7; ++rep) {
+    best = std::min(best, run(true, 2000));
+    bestOff = std::min(bestOff, run(false, 2000));
+  }
+  bbox::g_on = false;
+  const double ms = g_tscHz > 0 ? best * 1000.0 / g_tscHz : 0, msOff = g_tscHz > 0 ? bestOff * 1000.0 / g_tscHz : 0;
+  printf("  black box cost: %d pass boundaries per frame: %.4f ms per frame on (classifier + accounting), %.4f ms with "
+         "only the classifier (frame marks / items); threshold 0.02 ms\n",
+         passesPerFrame * 2, ms, msOff);
+  Check(ms > 0, "diag: black box cost measured (QV_BBOX_PERF)");
+}
+
+void Run() {
+  if (!g_tscHz) {
+    LARGE_INTEGER f, q0, q1;
+    QueryPerformanceFrequency(&f);
+    QueryPerformanceCounter(&q0);
+    const uint64_t t0 = __rdtsc();
+    Sleep(50);
+    QueryPerformanceCounter(&q1);
+    g_tscHz = (__rdtsc() - t0) * static_cast<double>(f.QuadPart) / static_cast<double>(q1.QuadPart - q0.QuadPart);
+  }
+  Classifier();
+  Cadence();
+  Rings();
+  BoxCpu();
+  BoxGpuWarp();
+  PassStack();
+  Marks();
+  ItemsPure();
+  PhasesPure();
+  Forbidden();
+  Installed();
+  Sources();
+  if (getenv("QV_BBOX_PERF")) Perf();
+}
+
+}  // namespace diagtest

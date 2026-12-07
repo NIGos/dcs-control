@@ -19,10 +19,12 @@
 // The engine key set (the keys whose change means "the pilot re-configured the engine optimizations"):
 //   - whole sections: [Cull] [Scene] [Model] [Texture] [Effects] [D3D] [Shadows] [Shadow] [Timing] [Prefetch]
 //     [Threads] [Governor] [Suite] [Bench] [Water] [Views] [ChainFast]: every optimization the kill switch gates (engine.inc SetEngineOff,
-//     worker.inc's retries), the governor that steps them, and the suite / benchmark keys;
+//     worker.inc's retries), the governor that steps them, and the suite / benchmark keys; [GapDev] (the GPU map's
+//     development-only draw ablation, gap_ablate.h);
 //   - [General] LowPowerPacer and LowPowerPacerTimeoutUs (the pacer is gated by the kill switch).
 // Not engine keys (a change keeps the kill switch as it is): [Color] [ColorFix] [ColorEnhanced] [Night] [VrFx]
-// [DLSS] [Perception] [DepthBoost] [Log] [Perf] [Profile] [Hotkeys] [Dev] [Audio] (binaural audio has its own kill
+// [DLSS] [Perception] [DepthBoost] [Log] [Perf] [Profile] [Hotkeys] [Dev] [Diag] (field instruments, measure only, main/diag.inc)
+// [Audio] (binaural audio has its own kill
 // switch, toggle_audio.flag), and [General] PerceptionOnly (latched
 // at start), Diagnostics (measurement hooks; R144: a live 0 -> 1 installs them), Beeps, SigScan, PatchMode. [DLSS]: the DLSS
 // parts are not engine parts (worker.inc TickDlssParts: outside the kill switch since 0.7.4); a Live write of them
@@ -166,11 +168,12 @@ inline bool In(const std::wstring& low, std::initializer_list<const wchar_t*> na
 inline Class Classify(const std::wstring& sec, const std::wstring& key) {
   const std::wstring s = Lower(sec), k = Lower(key);
   if (In(s, {L"cull", L"scene", L"model", L"texture", L"effects", L"d3d", L"shadows", L"shadow", L"timing",
-             L"prefetch", L"threads", L"governor", L"suite", L"bench", L"water", L"views", L"chainfast"}))
+             L"prefetch", L"threads", L"governor", L"suite", L"bench", L"water", L"views", L"chainfast",
+             L"gapdev"}))
     return kEngine;
   if (s == L"general") return In(k, {L"lowpowerpacer", L"lowpowerpacertimeoutus"}) ? kEngine : kNotEngine;
   if (In(s, {L"color", L"colorfix", L"colorenhanced", L"night", L"vrfx", L"dlss", L"perception", L"depthboost",
-             L"log", L"perf", L"profile", L"hotkeys", L"dev", L"audio"}))
+             L"log", L"perf", L"profile", L"hotkeys", L"dev", L"audio", L"diag"}))
     return kNotEngine;
   return kUnknown;
 }

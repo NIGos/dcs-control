@@ -22,12 +22,14 @@
 #include "srv_tail_trim.h"
 #include "fx_skip.h"  // A3: FX pass Apply repeat counter and lean Apply ([D3D] FxApplySkip, default 0)
 #include "pass_flush.h"
+#include "gap_ablate.h"  // GPU map ([GapDev] Enable, development only, default 0): pass-level draw classes and their ablation
 #include "shadow_rec.h"
 #include "gb_rec_count.h"
 #include "gb_rec.h"
 #include "fwd_rec_count.h"
 #include "fwd_split.h"  // A5: forward pass split glass/terrain/flat/models/other per view ([Suite] ForwardSplit, default 0)
 #include "gpu_pass_timing.h"
+#include "gap_attrib.h"  // GPU map: between-pass gap attribution ([Suite] GapAttrib, measure only, default 0)
 #include "part_status.h"  // the "<part> status:" line the Engine page reads (chain fast, shader fast, early shaders, water skip)
 #include "w1_water.h"  // W1 ([Water] SkipHiddenWater, default 0): water mask / refraction / water passes only for views with water
 #include "periph_lod.h"
@@ -63,6 +65,7 @@
 #include "three_views.h"  // 0.7 three views ([Views] ThreeViews, default 0): right periphery = strip + cockpit, Quad Views fills the rest
 #include "vb_spread.h"  // billboard VB spread, "Faster distant trees" ([D3D] BillboardVbSpread; the app writes 256 on, 0 off; module default 0)
 #include "early_shaders.h"  // 0.7: shaders DCS creates before load: identity by output, SSAO water skip, census ([D3D] EarlyShaders / [Suite] EarlyShaderCensus, default 0)
+#include "gap_run.h"  // GPU map: the plan runner of gap_ablate.h (gap_plan.txt next to the dev ini, [GapDev] Enable only)
 #include "small_exact.h"  // small exact levers' A/B: [D3D] SmallExactOff / SmallExactLogSec / SmallExactBlock (measure only, default 0)
 #include "small_rt2.h"  // small RT 2's scope line: [D3D] SmallRt2Timing (measure only, default 0) with SmallExactLogSec / Block
 #include "per_eye_pass.h"  // One geometry pass per eye, stage 0 (PER_EYE_PASS_DESIGN.md): pure parts, [Suite] PerEyePassCensus (default 0)
@@ -73,3 +76,6 @@
 #include "audio_sim.h"     // binaural audio: voice ownership and the tag (simulation thread)
 #include "audio_hooks.h"   // binaural audio: ed_sound's call sites found, validated and patched
 #include "audio_config.h"  // binaural audio: the [Audio] keys
+#include "diag_kit.h"        // Fable audit G3 / G8b ([Diag] BlackBox / FrameMarks, measure only): pass classifier, black box, frame marks
+#include "terrain_items.h"   // Fable audit B1 ([Diag] TerrainItems, measure only, default 0): terrain item cost per class and view, empty items
+#include "terrain_phases.h"  // Fable audit G6 ([Diag] TerrainPhases, measure only, default 0): DCS's own terrain update phase timers
