@@ -32,6 +32,10 @@ targets up by name and need no entry.
 --check only verifies: src/hook_sigs.h is up to date, and every
 reloc::Rva / reloc::CodeIs use in src/ passes the value the table records.
 Exit code 1 on any difference.
+When the manifest records a newer DCS than the header's kModules (header
+kept at its analysed build, installed DCS reached by scanning), --check
+instead resolves the header's table on the installed binaries and compares
+with the manifest (carried_forward_check).
 
 Guard: a manifest that records an OLDER DCS build than the existing
 src/hook_sigs.h (a module's timestamp in `dcs_build` below the one in the
@@ -468,10 +472,20 @@ def check_sources(src_dir, locs, hashes):
     by_name = {cname(r["id"]): r for r in locs}
     errors, uses = [], 0
 
+    # A qualified constant of another file (instcount::kVtableRva used in
+    # shadow_rec_count.h): taken when only one file defines that symbol.
+    by_symbol = {}
+    for (file, sym), v in consts.items():
+        by_symbol.setdefault(sym, set()).add(v)
+
     def value(file, ns, tok):
         if tok.startswith("0x"):
             return int(tok, 16)
-        return consts.get((file, tok if "::" in tok else f"{ns}::{tok}"))
+        sym = tok if "::" in tok else f"{ns}::{tok}"
+        v = consts.get((file, sym))
+        if v is None and "::" in tok and len(by_symbol.get(sym, ())) == 1:
+            v = next(iter(by_symbol[sym]))
+        return v
 
     for name in sorted(os.listdir(src_dir)):
         if not name.endswith((".h", ".cpp")) or name in src_scan.GENERATED:
@@ -505,6 +519,279 @@ def check_sources(src_dir, locs, hashes):
                     if not ok:
                         errors.append(f"{name}:{no}: CodeIs({idn}, {b}, {en}, {h}) has no matching hash entry")
     return errors, uses
+
+
+# ---------------------------------------------------------------------------
+# Carried-forward check: the header stays at its analysed build (whose
+# binaries are no longer installed) and the installed DCS is a later build
+# that the runtime reaches by scanning (src/reloc.h) plus src/ng_build.h's
+# hand-derived NGModel table. Then "regenerate and compare" is impossible
+# (and regenerating would be wrong: the source constants name the analysed
+# build), so --check proves instead, with the header's signatures unchanged:
+#   1. every reloc::Rva / CodeIs use in src/ passes the value the HEADER records;
+#   2. a Python model of reloc::ResolveIn, run on the installed binaries with
+#      the header's table, finds every location exactly where the manifest
+#      (rebased to and verified on the installed build) says it is;
+#   3. every CodeIs hash holds there (exact, masked, or ng_build.h's own
+#      hash for the installed NGModel), and ng_build.h's kMoved/kCode tables
+#      agree with the installed NGModel.dll.
+# ---------------------------------------------------------------------------
+
+def _c_fields(body: str) -> list[str]:
+    return [t.strip() for t in re.findall(r'"(?:[^"\\]|\\.)*"|[^,]+', body) if t.strip()]
+
+
+def _c_val(tok: str):
+    tok = tok.strip()
+    if tok == "nullptr":
+        return None
+    if tok in ("true", "false"):
+        return tok == "true"
+    if tok.startswith('"'):
+        return tok[1:-1].replace('\\"', '"').replace("\\\\", "\\")
+    m = re.fullmatch(r"(-?(?:0x[0-9a-fA-F]+|\d+))(?:u|ull)?", tok)
+    if m:
+        return int(m.group(1), 0)
+    return tok  # enum name
+
+
+def parse_header(text: str) -> dict:
+    """The tables of an existing src/hook_sigs.h."""
+    def block(name):
+        m = re.search(r"inline constexpr \w+ " + re.escape(name) + r"\[\w*\] = \{\n(.*?)\n\};", text, re.S)
+        if not m:
+            raise SystemExit(f"hook_sigs.h: table {name} not found")
+        return re.sub(r"//[^\n]*", "", m.group(1))
+
+    modules = [(n, int(t, 16), int(s, 16)) for n, t, s in
+               re.findall(r'\{L"([^"]+)",\s*0x([0-9a-fA-F]+)u,\s*0x([0-9a-fA-F]+)u\}', block("kModules"))]
+    masks = [(int(a), int(b)) for a, b in re.findall(r"\{(-?\d+),\s*(\d+)\}", block("kMasks"))]
+    names = ["module", "kind", "rva", "rtti", "col", "prefix", "vlen", "via", "pattern", "patoff", "vtable", "slot",
+             "dll", "name", "fnat", "fnlen", "fnhash", "mfirst", "mcount"]
+    locs = []
+    for body in re.findall(r"\{(\".*?)\},", block("kLocs"), re.S):
+        f = [_c_val(t) for t in _c_fields(body)]
+        if len(f) != 1 + len(names):
+            raise SystemExit(f"hook_sigs.h: kLocs entry {f[:1]} has {len(f)} fields")
+        locs.append(dict(id=f[0], **dict(zip(names, f[1:]))))
+    ids = {cname(r["id"]): k for k, r in enumerate(locs)}
+    hashes = []
+    for body in re.findall(r"\{(\w+,[^{}]*)\}", block("kHashes")):
+        f = [_c_val(t) for t in _c_fields(body)]
+        hashes.append({"loc": locs[ids[f[0]]]["id"], "at": f[1], "len": f[2], "hash": f[3], "masked": f[4]})
+    return {"modules": modules, "masks": masks, "locs": locs, "hashes": hashes}
+
+
+def parse_ng_build(text: str) -> dict:
+    """src/ng_build.h: the 2.9.32 NGModel stamp, kMoved2932 and kCode2932."""
+    def num(name):
+        m = re.search(r"\b" + name + r"\s*=\s*(0x[0-9a-fA-F]+)u", text)
+        return int(m.group(1), 16) if m else None
+
+    def table(name):
+        m = re.search(r"constexpr \w+ " + name + r"\[\] = \{(.*?)\n\};", text, re.S)
+        if not m:
+            return []
+        body = re.sub(r"//[^\n]*", "", m.group(1))
+        return [[int(x.rstrip("ul"), 16) for x in re.findall(r"0x[0-9a-fA-F]+u?l*", row)]
+                for row in re.findall(r"\{([^{}]*)\}", body)]
+
+    return {"stamp": num("kStamp2932"), "size": num("kSize2932"), "moved": table("kMoved2932"),
+            "code": table("kCode2932")}
+
+
+class Resolver:
+    """Python model of src/reloc.h ResolveIn on an installed (non-analysed) image."""
+
+    def __init__(self, hdr: dict, im, ngb: dict | None):
+        self.h, self.im, self.ngb = hdr, im, ngb
+        self.memo = {}
+
+    def _pat_at(self, pat, rva):
+        data, mask = dcs_sig.parse_pattern(pat)
+        p = rva
+        if not rva or not self.im.in_code(p) or not self.im.in_code(p + len(data) - 1):
+            return False
+        cur = self.im.read(p, len(data))
+        return all(not m or cur[k] == data[k] for k, (m) in enumerate(mask))
+
+    def _vtable_is(self, rva, l):
+        im = self.im
+        if not rva or rva < 8:
+            return False
+        col = im.ptr_rva(rva - 8)
+        if col is None or col + 24 > im.size or im.u32(col) != 1 or im.u32(col + 4) != l["col"]:
+            return False
+        name = im.cstr(im.u32(col + 12) + 16, 4096)
+        return name.startswith(l["rtti"]) and (l["prefix"] or name == l["rtti"])
+
+    def _vtable_len(self, rva):
+        n = 0
+        while n < 4096:
+            f = self.im.ptr_rva(rva + 8 * n) if rva + 8 * n + 8 <= self.im.size else None
+            if not f or not self.im.in_code(f):
+                break
+            n += 1
+        return n
+
+    def masked_fnv(self, l, rva, at, n):
+        data = bytearray(self.im.read(rva + at, n))
+        if len(data) != n:
+            return None
+        for a, ln in self.h["masks"][l["mfirst"]:l["mfirst"] + l["mcount"]]:
+            for k in range(a, a + ln):
+                if at <= k < at + n:
+                    data[k - at] = 0
+        return dcs_sig.fnv1a64(bytes(data))
+
+    def ngb_fallback(self, l, memo_vt):
+        """reloc.h's drawShadow rescue on 2.9.32 (ngb::At + vtable slot 5 + ngb::CodeIs)."""
+        ng = self.ngb
+        if not ng or l["id"] != "NG.ModelMaterialMT.drawShadow" or \
+                (self.im.timestamp, self.im.size) != (ng["stamp"], ng["size"]):
+            return 0
+        recorded, end = 0x17750, 0x17892
+        target = next((to for fr, to in ng["moved"] if fr == recorded), recorded)
+        code = next((c for c in ng["code"] if c[0] == recorded and c[1] == end and c[2] == 0x49534eb2132118cf), None)
+        if not memo_vt or self.im.slot(memo_vt, 5) != target or code is None:
+            return 0
+        return target if dcs_sig.fnv1a64(self.im.read(code[3], code[4] - code[3])) == code[5] else 0
+
+    def resolve(self, i):
+        if i in self.memo:
+            return self.memo[i]
+        l, im = self.h["locs"][i], self.im
+        rva, why = 0, None
+        if l["kind"] == "kVtable":
+            if self._vtable_is(l["rva"], l):
+                rva = l["rva"]
+            else:
+                hits = [h["vtable"] for h in im.vtables_for_rtti(l["rtti"], l["prefix"]) if h["offset"] == l["col"]]
+                rva = hits[0] if len(hits) == 1 else 0
+                why = None if rva else ("RTTI name not unique" if hits else "RTTI name not found")
+            if rva and l["vlen"] and self._vtable_len(rva) != l["vlen"]:
+                rva, why = 0, f"vtable length {self._vtable_len(rva)} != {l['vlen']}"
+        elif l["kind"] == "kImport":
+            rva = im.iat_slot(l["dll"], l["name"]) or 0
+            why = None if rva else "import not found"
+        elif l["kind"] == "kExport":
+            rva = im.exports.get(l["name"], 0)
+            why = None if rva else "export not found"
+        else:
+            pat = l["pattern"]
+            if l["via"] == "kPattern":
+                if pat and self._pat_at(pat, l["rva"] - l["patoff"]):
+                    rva = l["rva"]
+                else:
+                    hits = [h + l["patoff"] for h in im.code_matches(pat, 2)] if pat else []
+                    rva = hits[0] if len(hits) == 1 else 0
+                    why = None if rva else ("pattern not unique" if hits else "pattern not found")
+            elif l["via"] == "kViaVtable":
+                vt = self.resolve(l["vtable"])
+                rva = (im.slot(vt, l["slot"]) or 0) if vt else 0
+                if not vt:
+                    why = "its vtable was not found"
+                elif rva and pat and not self._pat_at(pat, rva - l["patoff"]):
+                    rva, why = 0, "slot target does not match the pattern"
+                elif not rva:
+                    why = "slot target outside the module"
+            else:
+                thunks = im.find_import_thunks(l["dll"], l["name"])
+                rva = thunks[0] if len(thunks) == 1 else 0
+                why = None if rva else f"{len(thunks)} import thunks"
+            if rva and l["fnlen"] and self.masked_fnv(l, rva, l["fnat"], l["fnlen"]) != l["fnhash"]:
+                rva, why = 0, "code differs (masked hash of its function)"
+            if not rva:
+                vt_id = next((k for k, x in enumerate(self.h["locs"]) if x["id"] == "NG.ModelMaterialMT.vtbl"), None)
+                r2 = self.ngb_fallback(l, self.resolve(vt_id) if vt_id is not None else 0)
+                if r2:
+                    rva, why = r2, "ng_build.h rescue (2.9.32 hash)"
+        self.memo[i] = rva
+        self.why = why
+        return rva
+
+
+def carried_forward_check(manifest: dict, hdr: dict, bin_dir: str, ng_text: str | None) -> tuple[list[str], list[str]]:
+    """(errors, report lines) for a header kept at an older analysed build."""
+    errors, lines = [], []
+    by_id = {e["id"]: e for e in manifest["entries"]}
+    ngb = parse_ng_build(ng_text) if ng_text else None
+    images = {}
+    hits = {"recorded": 0, "moved": 0, "rescued": 0}
+    resolved = {}
+    for mi, (mod, stamp, size) in enumerate(hdr["modules"]):
+        im = images[mod] = dcs_sig.Image(os.path.join(bin_dir, mod))
+        rec = manifest["dcs_build"].get(mod, {})
+        if rec.get("timestamp") != f"0x{im.timestamp:x}" or rec.get("size_of_image") != f"0x{im.size:x}":
+            errors.append(f"{mod}: installed 0x{im.timestamp:x}/0x{im.size:x} is not the manifest's build {rec}")
+            continue
+        analysed = (im.timestamp, im.size) == (stamp, size)
+        lines.append(f"{mod}: installed 0x{im.timestamp:08x}, header analysed 0x{stamp:08x}"
+                     + (" (same build: recorded RVAs used)" if analysed else " (scanned at runtime)"))
+        res = Resolver(hdr, im, ngb if mod == "NGModel.dll" else None)
+        for i, l in enumerate(hdr["locs"]):
+            if l["module"] != mi:
+                continue
+            want = by_id.get(l["id"])
+            if want is None:
+                errors.append(f"{l['id']}: not in the manifest")
+                continue
+            if analysed:
+                rva, why = l["rva"], None
+            else:
+                res.why = None
+                rva = res.resolve(i)
+                why = res.why
+            resolved[l["id"]] = (rva, im, res)
+            exp = ival(want["value"])
+            if rva != exp:
+                errors.append(f"{l['id']}: the header's signature resolves to 0x{rva:x} on the installed build "
+                              f"({why or 'found'}), manifest says 0x{exp:x}")
+            elif why and "rescue" in why:
+                hits["rescued"] += 1
+            elif rva == l["rva"]:
+                hits["recorded"] += 1
+            else:
+                hits["moved"] += 1
+    # CodeIs hashes at the resolved places.
+    ng_im = images.get("NGModel.dll")
+    ng_code = ngb["code"] if ngb and ng_im is not None and (ng_im.timestamp, ng_im.size) == (ngb["stamp"], ngb["size"]) \
+        else None
+    for c in hdr["hashes"]:
+        rva, im, res = resolved.get(c["loc"], (0, None, None))
+        if not rva:
+            continue
+        l = next(x for x in hdr["locs"] if x["id"] == c["loc"])
+        alt = None
+        if ng_code is not None and im is ng_im:
+            alt = next((k for k in ng_code if k[0] == l["rva"] + c["at"] and k[1] - k[0] == c["len"]
+                        and k[2] == c["hash"]), None)
+        if alt is not None:
+            ok = alt[3] == rva + c["at"] and dcs_sig.fnv1a64(im.read(alt[3], alt[4] - alt[3])) == alt[5]
+            how = "ng_build.h hash"
+        else:
+            exact = dcs_sig.fnv1a64(im.read(rva + c["at"], c["len"])) == c["hash"]
+            ok = exact or res.masked_fnv(l, rva, c["at"], c["len"]) == c["masked"]
+            how = "exact" if exact else "masked"
+        if not ok:
+            errors.append(f"{c['loc']}: CodeIs +{c['at']} len {c['len']} does not hold at 0x{rva:x}")
+        else:
+            lines.append(f"{c['loc']}: CodeIs +{c['at']} len {c['len']} holds at 0x{rva:x} ({how})")
+    # ng_build.h's own tables against the installed NGModel.
+    if ng_code is not None:
+        for k in ng_code:
+            if dcs_sig.fnv1a64(ng_im.read(k[3], k[4] - k[3])) != k[5]:
+                errors.append(f"ng_build.h kCode2932 0x{k[3]:x}..0x{k[4]:x}: hash does not hold on NGModel.dll")
+        ng_locs = {l["rva"]: l["id"] for l in hdr["locs"]
+                   if hdr["modules"][l["module"]][0] == "NGModel.dll"}
+        for fr, to in ngb["moved"]:
+            if fr in ng_locs and resolved.get(ng_locs[fr], (None,))[0] != to:
+                errors.append(f"ng_build.h kMoved2932 0x{fr:x} -> 0x{to:x} but {ng_locs[fr]} resolves to "
+                              f"0x{resolved.get(ng_locs[fr], (0,))[0]:x}")
+        lines.append(f"ng_build.h: {len(ng_code)} kCode2932 hashes and the kMoved2932 rows of header locations checked")
+    lines.insert(0, f"carried-forward header: {len(hdr['locs'])} locations, {hits['recorded']} at the recorded RVA, "
+                    f"{hits['moved']} relocated by signature, {hits['rescued']} by ng_build.h")
+    return errors, lines
 
 
 def older_than_header(manifest: dict, header_text: str) -> list[str]:
@@ -547,6 +834,29 @@ def main():
                   "the manifest is stale. Run tools/extract_manifest.py against the installed DCS first; "
                   "nothing was written (--allow-older to go back on purpose).")
             sys.exit(1)
+    # --check with a header kept at an older analysed build than the installed
+    # (manifest) one: prove the header still works there instead of comparing
+    # it with a regeneration (see carried_forward_check).
+    if a.check and os.path.isfile(out):
+        with open(out, encoding="utf-8") as f:
+            hdr = parse_header(f.read())
+        newer = [m for m, ts, _ in hdr["modules"]
+                 if int(str(manifest["dcs_build"].get(m, {}).get("timestamp", "0")), 16) > ts]
+        if newer:
+            ng_path = os.path.join(a.src, "ng_build.h")
+            ng_text = open(ng_path, encoding="utf-8").read() if os.path.isfile(ng_path) else None
+            errors, lines = carried_forward_check(manifest, hdr, dcs_sig.dcs_bin_dir(a.dcs_bin), ng_text)
+            src_errors, uses = check_sources(os.path.abspath(a.src), hdr["locs"], hdr["hashes"])
+            errors += src_errors
+            print(f"{os.path.relpath(out)} is kept at its analysed build; the manifest records a newer one for "
+                  f"{', '.join(newer)}: checked by resolution on the installed DCS, not by regeneration")
+            for x in lines:
+                print("  " + x)
+            print(f"{len(hdr['locs'])} locations, {len(hdr['hashes'])} FNV checks; {uses} reloc uses in src/ "
+                  "match the header")
+            for x in errors:
+                print("ERROR " + x)
+            sys.exit(1 if errors else 0)
     g = Gen(manifest, dcs_sig.dcs_bin_dir(a.dcs_bin))
     text, locs, hashes = g.render()
     errors = list(g.errors)
