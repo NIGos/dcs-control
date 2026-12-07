@@ -224,10 +224,20 @@ void Keys() {
   const std::string wr = invtest::ReadText(invtest::SrcDir() + L"main\\wiring.inc");
   const std::string pt = invtest::ReadText(invtest::SrcDir() + L"pass_timing.h");
   const std::string wk = invtest::ReadText(invtest::SrcDir() + L"main\\worker.inc");
-  Check(wr.find("frameab::OnFrame(t1.QuadPart);") != std::string::npos &&
-            pt.find("if (frameab::g_passOn.load(std::memory_order_relaxed) && !t_abTop) {") != std::string::npos &&
+  Check(wr.find("frameab::") == std::string::npos &&
+            pt.find("if (frameab::g_active.load(std::memory_order_relaxed) && !t_abTop) {") != std::string::npos &&
+            pt.find("frameab::OnTopPass(perfgov::g_frames.load(std::memory_order_relaxed));") != std::string::npos &&
             wk.find("TickFrameAb(po);") < wk.find("ConfigurePerception();", wk.find("TickFrameAb(po);")),
-        "frame ab: wired at the frame boundary (HookCollect), in the pass hook, and ticked before ConfigurePerception");
+        "frame ab: the boundary in the pass hook (render thread, the main collect's frame counter), none in the "
+        "collect hook; ticked before ConfigurePerception");
+}
+
+// A fake DCS pass execute: spins for g_fakeCost TSC ticks (the arm's cost, set by the lever's apply).
+std::atomic<uint64_t> g_fakeCost{0};
+void __fastcall FakeExec(void*, uint64_t) {
+  const uint64_t t0 = __rdtsc(), n = g_fakeCost.load();
+  while (__rdtsc() - t0 < n) {
+  }
 }
 
 // The pass hook's column: top-level trees only, nested passes inside their parent's time.
@@ -246,15 +256,35 @@ void PassColumn() {
   frameab::g_passTicks = 0;
   ptiming::Hook(&top, 0);
   const bool offZero = frameab::g_passTicks.load() == 0;
+  frameab::g_frameTid = 0;
+  frameab::g_gen.fetch_add(1);
+  frameab::g_active = true;
   frameab::g_passOn = true;
-  ptiming::Hook(&top, 0);
-  const uint64_t one = frameab::g_passTicks.load();
-  frameab::g_passTicks = 0;
-  ptiming::Hook(&child, 0);  // a top-level child alone: ~half
-  const uint64_t half = frameab::g_passTicks.load();
+  // The least of 5 tries each: a preemption (this suite runs at below-normal priority) only adds ticks.
+  uint64_t one = ~0ull, half = ~0ull;
+  for (int i = 0; i < 5; ++i) {
+    frameab::g_passTicks = 0;
+    ptiming::Hook(&top, 0);  // the first makes this thread the run's render thread (a boundary, then the pass timed)
+    one = (std::min)(one, frameab::g_passTicks.load());
+    frameab::g_passTicks = 0;
+    ptiming::Hook(&child, 0);  // a top-level child alone: ~half
+    half = (std::min)(half, frameab::g_passTicks.load());
+  }
   frameab::g_passOn = false;
+  frameab::g_active = false;
   frameab::g_passTicks = 0;
+  frameab::g_frameTid = 0;
   ptiming::g_orig = origSave;
+  {
+    frameab::PairRec r;
+    while (frameab::g_ring.Pop(&r)) {
+    }
+  }
+  if (!(offZero && one >= 40000 && half >= 20000 && half < one))
+    printf("     pass column: offZero %d one %llu half %llu recording %d boundary cbs %d %d %d %d tid %lu\n", offZero ? 1 : 0,
+           static_cast<unsigned long long>(one), static_cast<unsigned long long>(half), ptiming::g_recording.load() ? 1 : 0,
+           ptiming::g_boundary.load() != nullptr, ptiming::g_eachPass.load() != nullptr, ptiming::g_afterTop.load() != nullptr,
+           ptiming::g_intercept.load() != nullptr, static_cast<unsigned long>(frameab::g_frameTid.load()));
   Check(offZero && one >= 40000 && half >= 20000 && half < one,
         "frame ab: pass column: nothing while off; a top-level tree's ticks include its nested passes once");
 }
@@ -268,21 +298,33 @@ void RenderEntry() {
   LARGE_INTEGER f;
   QueryPerformanceFrequency(&f);
   if (g_qpcToUs <= 0) g_qpcToUs = 1e6 / static_cast<double>(f.QuadPart);
-  // Off: OnFrame touches nothing.
+  const ptiming::ExecFn origSave = ptiming::g_orig;
+  ptiming::g_orig = &FakeExec;
+  g_fakeCost = 0;
+  const uint64_t frames0 = perfgov::g_frames.load();
+  // Off: the pass hook takes no boundary.
   const uint32_t gen0 = g_runGen;
   const uint32_t head0 = g_ring.head.load();
   g_applied.clear();
   g_apply = &RecordApply;
-  OnFrame(1);
-  Check(g_runGen == gen0 && g_ring.head.load() == head0 && g_applied.empty(), "frame ab: off: OnFrame does nothing");
-  // On: N=4, G=1; applies only at arm switches; a pair per 10 frames.
+  ++perfgov::g_frames;
+  ptiming::Hook(&g_fakeCost, 0);
+  Check(g_runGen == gen0 && g_ring.head.load() == head0 && g_applied.empty(), "frame ab: off: the pass hook does nothing");
+  // On: N=4, G=1; applies only at arm switches; a pair per 10 frames; two top-level passes per frame, one boundary.
   g_frames = 4, g_guard = 1, g_lever = kLeverRtLeanOff, g_val[kOn] = 11, g_val[kOff] = 22;
   g_run = 100;
+  g_frameTid = 0;
   g_gen.fetch_add(1);
   g_active = true;
-  int64_t q = 1000;
-  for (int i = 0; i < 41; ++i) OnFrame(q += 100);
+  for (int i = 0; i < 41; ++i) {
+    ++perfgov::g_frames;  // the main collect counted a frame
+    ptiming::Hook(&g_fakeCost, 0);
+    ptiming::Hook(&g_fakeCost, 0);
+  }
   g_active = false;
+  g_frameTid = 0;
+  ptiming::g_orig = origSave;
+  perfgov::g_frames = frames0;
   PairRec r;
   int n = 0;
   bool runOk = true;
@@ -298,6 +340,83 @@ void RenderEntry() {
   g_applied.clear();
 }
 
+// The live case (2026-12-07 flight): the main collect runs on rotating worker threads, the passes on one render thread.
+// Two "collect" threads bump the frame counter in turn; a third thread runs the passes, whose cost the lever sets (ON
+// 20k TSC ticks per pass, OFF 40k). Every pair must be clean: n = N / N, no bad frame, passes on the boundary thread,
+// and ON cheaper than OFF on both columns.
+void ApplyCost(int, uint32_t v) { g_fakeCost = v == 11 ? 20000 : 40000; }
+void CrossThread() {
+  using namespace frameab;
+  const ptiming::ExecFn origSave = ptiming::g_orig;
+  ptiming::g_orig = &FakeExec;
+  const uint64_t frames0 = perfgov::g_frames.load();
+  {
+    PairRec r;
+    while (g_ring.Pop(&r)) {
+    }
+  }
+  g_frames = 8, g_guard = 1, g_lever = kLeverRtLeanOff, g_val[kOn] = 11, g_val[kOff] = 22;
+  g_run = 200;
+  g_apply = &ApplyCost;
+  g_frameTid = 0;
+  g_passOn = true;
+  g_gen.fetch_add(1);
+  g_active = true;
+  constexpr int kFrames = 18 * 8 + 1;  // 8 pairs
+  HANDLE frameReady = CreateEventW(nullptr, FALSE, FALSE, nullptr), frameDone = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+  std::atomic<int> turn{0};
+  std::atomic<DWORD> renderTid{0}, collectTid[2] = {0, 0};
+  std::thread render([&] {
+    renderTid = GetCurrentThreadId();
+    for (int f = 0; f < kFrames; ++f) {
+      WaitForSingleObject(frameReady, 5000);
+      ptiming::Hook(&g_fakeCost, 0);
+      ptiming::Hook(&g_fakeCost, 0);
+      SetEvent(frameDone);
+    }
+  });
+  std::thread collect[2];
+  for (int k = 0; k < 2; ++k)
+    collect[k] = std::thread([&, k] {
+      collectTid[k] = GetCurrentThreadId();
+      for (int f = k; f < kFrames; f += 2) {
+        while (turn.load() != f) Sleep(0);
+        ++perfgov::g_frames;  // the main collect of frame f, on this worker
+        SetEvent(frameReady);
+        WaitForSingleObject(frameDone, 5000);
+        turn = f + 1;
+      }
+    });
+  for (auto& t : collect) t.join();
+  render.join();
+  g_active = false;
+  g_passOn = false;
+  CloseHandle(frameReady);
+  CloseHandle(frameDone);
+  std::vector<PairMs> pairs;
+  PairRec r;
+  bool runOk = true;
+  while (g_ring.Pop(&r)) pairs.push_back(ToMs(r, 3e9, 1.0, true)), runOk = runOk && r.run == 200;
+  bool clean = pairs.size() == 8 && runOk && g_frameTid.load() == renderTid.load() &&
+               collectTid[0].load() != renderTid.load() && collectTid[1].load() != renderTid.load();
+  double rtOn = 0, rtOff = 0;
+  for (const PairMs& m : pairs) {
+    clean = clean && m.n[0] == 8 && m.n[1] == 8 && m.bad[0] == 0 && m.bad[1] == 0 && !m.passOther &&
+            m.pass[kOn] < m.pass[kOff];
+    rtOn += m.rt[kOn], rtOff += m.rt[kOff];
+  }
+  printf("     cross-thread: %zu pairs, rt on %.4f / off %.4f ms per frame (at 3 GHz)\n", pairs.size(),
+         pairs.empty() ? 0.0 : rtOn / pairs.size(), pairs.empty() ? 0.0 : rtOff / pairs.size());
+  Check(clean && rtOn < rtOff,
+        "frame ab: collect on two rotating threads, passes on a third: every pair clean (N / N frames, no bad frame, "
+        "passes on the boundary thread), the boundary thread is the render thread, ON cheaper on rt and pass");
+  g_apply = nullptr;
+  g_fakeCost = 0;
+  g_frameTid = 0;
+  ptiming::g_orig = origSave;
+  perfgov::g_frames = frames0;
+}
+
 // One worker run end to end: start after the 10 s gate, pairs from frames on this thread, the log lines and the TSV,
 // a key change restarts, FrameAb=0 stops and gives RtLeanOff back to the key.
 void WorkerRun() {
@@ -307,6 +426,8 @@ void WorkerRun() {
   const double tscSave = g_tscHz;
   if (g_tscHz <= 0) g_tscHz = 3e9;
   g_dir = L"./";
+  const ptiming::ExecFn origSave = ptiming::g_orig;  // the pass hook takes the boundary: a fake DCS execute
+  ptiming::g_orig = &FakeExec;
   const uint32_t off0 = g_smallRtOff.load();
   const uint64_t frames0 = perfgov::g_frames.load();
   perfgov::g_frames = frames0 + 1;
@@ -325,16 +446,11 @@ void WorkerRun() {
   fabw::g_w.firstFrameTick = GetTickCount64() - 11000;  // the 10 s after the first 3D frame have passed
   TickFrameAb(false);
   const bool started = g_active.load() && g_ownsRtLean.load() && g_val[kOn].load() == 512 && g_val[kOff].load() == 512;
-  int64_t q = 0;
-  LARGE_INTEGER now;
-  QueryPerformanceCounter(&now);
-  q = now.QuadPart;
+  g_fakeCost = 30000;
   const auto frames = [&](int n) {
     for (int i = 0; i < n; ++i) {
-      const uint64_t t0 = __rdtsc();
-      while (__rdtsc() - t0 < 30000) {
-      }
-      OnFrame(q += 1000);
+      ++perfgov::g_frames;
+      ptiming::Hook(&g_fakeCost, 0);
     }
   };
   frames(10 * 12 + 1);  // 12 pairs
@@ -400,6 +516,8 @@ void WorkerRun() {
   }
   Check(tsvOk, "frame ab: worker: frame_ab_<time>.tsv with the run header, the column header and a row per pair");
   perfgov::g_frames = frames0;
+  ptiming::g_orig = origSave;
+  g_fakeCost = 0;
   g_cfg = save;
   g_dir = dirSave;
   g_tscHz = tscSave;
@@ -416,6 +534,7 @@ void Run() {
   Keys();
   PassColumn();
   RenderEntry();
+  CrossThread();
   WorkerRun();
 }
 

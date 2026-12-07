@@ -54,6 +54,7 @@ struct Worker {
   uint64_t droppedAtStart = 0;
   bool tidNoted = false;
   bool discardPending = false;  // Finish drops the undrained pairs (the engine state changed)
+  uint64_t takeovers = 0;       // render-thread changes logged so far
 };
 Worker g_w;
 
@@ -121,8 +122,17 @@ inline void Start(Worker& w, const Params& p) {
     refused = p;
     return;
   }
-  if (p.pass && !ptiming::g_orig) ptiming::Install();
-  w.p.pass = p.pass && ptiming::g_orig != nullptr;
+  // The boundary is taken in pass_timing.h's hook on the render thread (frame_ab.h OnTopPass): no hook, no run.
+  if (!ptiming::g_orig) ptiming::Install();
+  if (!ptiming::g_orig) {
+    static Params refusedNoHook;
+    if (!(refusedNoHook == p))
+      Log("frame ab: not started: the render-pass hook is not installed (GraphicsCore not loaded yet?); the frame "
+          "boundary is taken there; retried every second");
+    refusedNoHook = p;
+    return;
+  }
+  w.p.pass = p.pass;
   w.run = g_run.fetch_add(1) + 1;
   w.rt.clear(), w.pass.clear(), w.ft.clear();
   w.pairs = w.clean = w.passOther = 0;
@@ -142,6 +152,9 @@ inline void Start(Worker& w, const Params& p) {
   g_apply.store(&FrameAbApply);
   g_ownsRtLean.store(p.lever == kLeverRtLeanOff, std::memory_order_release);
   g_passOn.store(w.p.pass);
+  g_frameTid.store(0);  // the first thread with a top-level pass after this is the run's render thread
+  g_takeovers.store(0);
+  w.takeovers = 0;
   g_gen.fetch_add(1, std::memory_order_release);
   SYSTEMTIME st;
   GetLocalTime(&st);
@@ -160,7 +173,7 @@ inline void Start(Worker& w, const Params& p) {
   Log("frame ab: start run=%llu lever=%s mode=%s on=%u off=%u frames=%u guard=%u pass=%s tsc_mhz=%.1f (%u frames per "
       "pair, first arm alternating; file %ls)%s%s%s",
       static_cast<unsigned long long>(w.run), LeverName(p.lever), p.mode == kModeAA ? "A/A" : "A/B", on, off, p.frames,
-      p.guard, w.p.pass ? "on" : p.pass ? "off (pass timing not installed)" : "off", g_tscHz / 1e6,
+      p.guard, w.p.pass ? "on" : "off", g_tscHz / 1e6,
       2 * (p.frames + p.guard), w.tsv ? name : L"not written",
       held ? "; held at the key's value, not alternated:" : "", (held & 8) ? " 8 (probe back-off: hysteresis)" : "",
       (held & kSr2TexFlags) ? " 4096 (texture-bind variant: a hook-slot swap)" : "");
@@ -242,10 +255,14 @@ void TickFrameAb(bool po) {
   Drain(w);
   if (!w.tidNoted && w.pairs) {
     w.tidNoted = true;
-    const DWORD passTid = BenchRenderTid(), frameTid = g_frameTid.load();
-    if (passTid && frameTid && passTid != frameTid)
-      Log("frame ab: the passes run on thread %lu, the frame boundaries on %lu: rt_ms is the boundary thread's",
-          passTid, frameTid);
+    Log("frame ab: run=%llu: frame boundaries on render thread %lu (top-level passes; the main collect's frame counter)",
+        static_cast<unsigned long long>(w.run), static_cast<unsigned long>(g_frameTid.load()));
+  }
+  if (g_takeovers.load() != w.takeovers) {
+    w.takeovers = g_takeovers.load();
+    Log("frame ab: run=%llu: the render thread changed to %lu (%llu changes; no boundary for 2 s on the previous one)",
+        static_cast<unsigned long long>(w.run), static_cast<unsigned long>(g_frameTid.load()),
+        static_cast<unsigned long long>(w.takeovers));
   }
   if (now - w.lastLog >= static_cast<ULONGLONG>(g_cfg.frameAbLogSec) * 1000) {
     w.lastLog = now;

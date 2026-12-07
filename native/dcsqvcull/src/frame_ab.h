@@ -2,7 +2,13 @@
 // alternates one lever by itself every N frames (N ON, G guard, N OFF, G guard; defaults 32 / 4 / 32 / 4) and keeps two
 // accumulators per arm: the render thread's own CPU cycles per frame (QueryThreadCycleTime between two frame
 // boundaries on that thread) and the top-level render passes' time per frame (pass_timing.h's hook, rdtsc around each
-// top-level execute, the payload's per-pass callbacks included). Drift, the user, the governor and other processes
+// top-level execute, the payload's per-pass callbacks included).
+// The frame boundary is taken ON THE RENDER THREAD: at the first top-level pass after the main collect counted a new
+// frame (perfgov::g_frames), before that pass runs; the lever is switched there too. Live DCS (2026-12-07 flight,
+// quad views, FG on) runs the main collect on rotating worker threads, not on the render thread: a boundary taken in
+// the collect hook changed thread every frame (every interval "bad") and saw every pass as foreign. The thread that
+// takes the first boundary is the run's render thread; another thread's top-level pass takes over only after the
+// render thread made no boundary for 2 s (a mission reload with a new render thread). Drift, the user, the governor and other processes
 // fall on both arms alike at a scale of one second. One cycle = one pair; the first arm alternates per cycle (ON OFF,
 // OFF ON, ...) so a linear drift cancels over two pairs. Guard frames (the first G of each arm) are not counted.
 //
@@ -27,7 +33,7 @@
 //
 // This header holds the pure parts (the block scheduler, the per-frame runner, the pair ring, the statistics) and the
 // few atomics the render-thread hooks read; main/frame_ab.inc drives it from the worker (start / stop, log, file).
-// Off: HookCollect pays one relaxed load per frame (OnFrame), pass_timing.h's hook one relaxed load per top-level pass.
+// Off: pass_timing.h's hook pays one relaxed load per pass (g_active); nothing else runs.
 // No heap use on the render thread at all (the ring is static); the worker starts a run only 10 s after the first 3D
 // frame.
 #pragma once
@@ -317,7 +323,7 @@ inline std::string TsvRow(uint64_t run, const PairRec& r, const PairMs& m) {
 }
 
 // ---- the state the render-thread hooks read ---------------------------------------------------------------------------
-std::atomic<bool> g_active{false};       // a run is on: HookCollect's OnFrame does its work
+std::atomic<bool> g_active{false};       // a run is on: pass_timing.h's hook calls OnTopPass
 std::atomic<bool> g_passOn{false};       // pass_timing.h's hook sums the top-level passes' ticks
 std::atomic<uint64_t> g_passTicks{0};    // render thread: top-level pass ticks since the last frame boundary
 std::atomic<bool> g_ownsRtLean{false};   // [D3D] RtLeanOff applied per frame by the run, not by the worker's second
@@ -327,9 +333,12 @@ std::atomic<uint32_t> g_val[2];           // the lever's value in [kOn], [kOff] 
 std::atomic<uint32_t> g_frames{32}, g_guard{4};
 std::atomic<uint64_t> g_run{0};
 std::atomic<bool> g_passForeign{false};  // a top-level pass ran on another thread since the last boundary
-std::atomic<uint32_t> g_frameTid{0};     // the thread the boundaries came from (the worker compares it with the passes')
+std::atomic<uint32_t> g_frameTid{0};     // the run's render thread: the one that takes the boundaries (0: none yet)
+std::atomic<uint64_t> g_lastBoundaryTick{0};  // GetTickCount64 of its last boundary (a takeover after 2 s without one)
+std::atomic<uint64_t> g_takeovers{0};    // render-thread changes within a run (logged by the worker)
 Ring g_ring;
 // Render thread only.
+uint64_t g_seenFrame = ~0ull;  // the frame counter at the last boundary
 Runner g_runner;
 uint32_t g_runGen = ~0u;
 int g_lastArm = -1;
@@ -351,8 +360,8 @@ inline void AddPassTicks(uint64_t t) {
   g_passTicks.store(g_passTicks.load(std::memory_order_relaxed) + t, std::memory_order_relaxed);
 }
 
-// Render thread, at every frame's main collect (wiring.inc, where BenchOnWholeFrame is called): the interval since the
-// last boundary goes to its arm; the arm of the next interval is applied on a change.
+// The boundary, on the render thread (OnTopPass): the interval since the last boundary goes to its arm; the arm of the
+// next interval is applied on a change.
 inline void OnFrameActive(int64_t qpcNow) {
   const uint32_t gen = g_gen.load(std::memory_order_acquire);
   if (gen != g_runGen) {
@@ -362,10 +371,10 @@ inline void OnFrameActive(int64_t qpcNow) {
     g_passTicks.store(0, std::memory_order_relaxed);
     g_passForeign.store(false, std::memory_order_relaxed);
   }
+  g_lastBoundaryTick.store(GetTickCount64(), std::memory_order_relaxed);
   ULONG64 cyc = 0;
   QueryThreadCycleTime(GetCurrentThread(), &cyc);
   const uint32_t tid = GetCurrentThreadId();
-  g_frameTid.store(tid, std::memory_order_relaxed);
   const uint64_t pt = g_passTicks.load(std::memory_order_relaxed);
   g_passTicks.store(0, std::memory_order_relaxed);
   PairRec rec;
@@ -382,9 +391,27 @@ inline void OnFrameActive(int64_t qpcNow) {
     g_lastArm = arm;
   }
 }
-// One relaxed load while no run is on.
-inline void OnFrame(int64_t qpcNow) {
-  if (!g_active.load(std::memory_order_relaxed)) return;
-  OnFrameActive(qpcNow);
+// pass_timing.h's hook, at the start of every top-level pass while a run is on (before the pass runs). frameCounter:
+// perfgov::g_frames (the main collect's count, bumped on whichever thread ran it). A boundary when the counter moved
+// since the last one, on the run's render thread only.
+constexpr uint64_t kTakeoverMs = 2000;
+inline void OnTopPass(uint64_t frameCounter) {
+  const uint32_t tid = GetCurrentThreadId();
+  uint32_t rt = g_frameTid.load(std::memory_order_relaxed);
+  if (rt != tid) {
+    if (rt) {
+      if (GetTickCount64() - g_lastBoundaryTick.load(std::memory_order_relaxed) < kTakeoverMs) return;  // not ours
+      if (!g_frameTid.compare_exchange_strong(rt, tid)) return;
+      g_takeovers.fetch_add(1, std::memory_order_relaxed);
+    } else if (!g_frameTid.compare_exchange_strong(rt, tid)) {
+      return;
+    }
+    g_seenFrame = ~0ull;  // the new render thread starts with a boundary (its first interval has no sample)
+  }
+  if (frameCounter == g_seenFrame) return;
+  g_seenFrame = frameCounter;
+  LARGE_INTEGER q;
+  QueryPerformanceCounter(&q);
+  OnFrameActive(q.QuadPart);
 }
 }  // namespace frameab
