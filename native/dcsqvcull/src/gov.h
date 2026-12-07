@@ -97,7 +97,9 @@ inline uint64_t ReadIntervals(uint64_t from, Out& out) {
 // ---------------------------------------------------------------------------
 // Detector
 // ---------------------------------------------------------------------------
-enum Verdict : int { kNone = 0, kCpu = 1, kGpu = 2, kMixed = 3, kCapped = 4 };
+// kFar (cadence only, feature-health item 3): DCS's GPU per frame is far above the next cadence's frame, so no exact
+// stage can reach it; counted with kCpu / kCapped as "no reason to step down" (the governor holds or returns to stage 0).
+enum Verdict : int { kNone = 0, kCpu = 1, kGpu = 2, kMixed = 3, kCapped = 4, kFar = 5 };
 
 inline const char* VerdictName(int v) {
   switch (v) {
@@ -105,6 +107,7 @@ inline const char* VerdictName(int v) {
     case kGpu: return "GPU";
     case kMixed: return "mixed";
     case kCapped: return "capped";
+    case kFar: return "out of reach";
     default: return "none";
   }
 }
@@ -201,6 +204,13 @@ inline Cap DetectCap(std::vector<float> iv, double tolPct = 1.5, double iqrPct =
 //   kGpu    DCS's GPU ms per frame >= gpuPct % of the next cadence's frame time (30 fps at 90 Hz: >= 20.0 ms of 22.2)
 //   kCapped DCS's GPU ms per frame < freePct % of it (headroom: back up)
 //   kMixed  between
+//   kFar    DCS's GPU ms per frame > reachPct % of it (feature-health item 3, B4: Kola night at 90/2, 15.3-18.8 ms against
+//           the 11.1 ms of 90/1; the exact stages give ~0.3 ms, so 4-8 ms are out of reach). Before it the governor went
+//           down to stage 2 anyway (+3.4 ms of render thread, 7.7 -> 11.1 ms), the full render thread then sent it back
+//           up: 8 stage changes in 100 s with fps fixed at 45. Now such a second is no reason to step down: stage 0 is
+//           held (or returned to). A full render thread still reads kCpu (it holds the stage too). Hysteresis (CadenceReach): once out of reach, the
+//           target counts as reachable again only at <= reachPct - kReachBandPct % (100 % with the default 105), so a
+//           scene sitting at the edge does not flap between the two verdicts.
 // The governor then steps only through the exact stages (1, 2: helper lists; the same images, perf-ground 2026-12-03
 // session B: G-buffer + cascade GPU -0.31 ms, OFXR GPU per frame -0.12 ms on an F-4E ramp at 3X), without fps trials.
 // ---------------------------------------------------------------------------
@@ -208,6 +218,13 @@ struct CadenceThresholds {
   int gpuPct = 90;         // 0: off (a cap holds the stage, as before)
   int freePct = 80;
   int renderPct = 85;      // render thread ms per DCS frame, % of the next cadence's frame (0: the render thread not judged)
+  int reachPct = 105;      // DCS's GPU ms per frame above this % of it: out of reach, stage 0 held (0: off, as before)
+};
+constexpr int kReachBandPct = 5;  // hysteresis: out of reach until DCS's GPU ms <= (reachPct - this) % of the frame
+// The out-of-reach state across seconds (the hysteresis). Cleared when a cadence starts.
+struct CadenceReach {
+  bool out = false;
+  void Clear() { out = false; }
 };
 constexpr int kCadenceMaxStage = 2;  // stage 3 (recorders paused) moves whole passes onto the render thread: not here
 inline double CadenceBudgetMs(const Cap& c) { return c.div >= 2 && c.hz > 0 ? 1000.0 * (c.div - 1) / c.hz : 0.0; }
@@ -350,8 +367,9 @@ struct CadenceRegime {
 // gpuPct: DCS's own GPU busy share (else the adapter's), renderPct: the render thread's busy share, fps: the second's
 // frame rate; *gpuMs / *renderMs = DCS's GPU / the render thread's ms per frame (-1 unknown). kNone without a reading or
 // outside a cadence.
+// reach: the out-of-reach state (nullptr: no hysteresis, the entry edge reachPct alone).
 inline Verdict ClassifyCadence(double fps, double renderPct, double gpuPct, const Cap& cap, const CadenceThresholds& t,
-                               double* gpuMs = nullptr, double* renderMs = nullptr) {
+                               double* gpuMs = nullptr, double* renderMs = nullptr, CadenceReach* reach = nullptr) {
   if (gpuMs) *gpuMs = -1;
   if (renderMs) *renderMs = -1;
   const double budget = CadenceBudgetMs(cap);
@@ -360,7 +378,17 @@ inline Verdict ClassifyCadence(double fps, double renderPct, double gpuPct, cons
   const double rtMs = renderPct / 100.0 * 1000.0 / fps;
   if (gpuMs) *gpuMs = ms;
   if (renderMs) *renderMs = rtMs;
+  // The reach state first (its hysteresis follows every judged second), then the render thread (a full one reads CPU
+  // as before; both hold the stage), then reach.
+  bool beyond = false;
+  if (t.reachPct > 0) {
+    const bool wasOut = reach && reach->out;
+    const int edge = wasOut ? (t.reachPct > kReachBandPct ? t.reachPct - kReachBandPct : 0) : t.reachPct;
+    beyond = ms > edge / 100.0 * budget;
+    if (reach) reach->out = beyond;
+  }
   if (t.renderPct > 0 && rtMs >= t.renderPct / 100.0 * budget) return kCpu;
+  if (beyond) return kFar;
   if (ms >= t.gpuPct / 100.0 * budget) return kGpu;
   if (ms < t.freePct / 100.0 * budget) return kCapped;
   return kMixed;
@@ -744,7 +772,7 @@ struct Governor {
     int gpu = 0, free = 0;
     for (int i = 0; i < filled; ++i) {
       gpu += window[i] == kGpu;
-      free += window[i] == kCpu || window[i] == kCapped;
+      free += window[i] == kCpu || window[i] == kCapped || window[i] == kFar;
     }
     lastGpu = gpu;
     lastFree = free;

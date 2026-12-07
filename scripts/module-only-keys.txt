@@ -43,6 +43,7 @@ DLSS	ReleaseIdleSets	opt-in (R132), never written since 0.7 (released nothing on
 General	PatchMode	lossless infrastructure (R90), default 1 ships; 0 only for an A/B in a dev ini
 Governor	CadenceFreePct	tuning of the governor under a frame-generation cadence (step back up below this share of the next cadence's frame time); default 80 ships
 Governor	CadenceGpuPct	tuning of the governor under a frame-generation cadence (exact stages 1-2 when DCS's GPU ms per frame reach this share of the next cadence's frame time; 0 = hold while capped, as before); default 90 ships
+Governor	CadenceReachPct	tuning of the governor under a frame-generation cadence (DCS's GPU ms per frame above this share of the next cadence's frame time: out of reach for the exact stages, stage 0 held; reachable again 5 points lower; 0 = off); default 105 ships
 Governor	CadenceRenderPct	tuning of the governor under a frame-generation cadence (the render thread's ms per DCS frame at or above this share of the next cadence's frame time: no step down, back up; 0 = not judged); default 85 ships
 Log	Async	lossless infrastructure (R90 async log), default 1 ships; 0 only for an A/B in a dev ini
 Model	FocusTwin	opt-in research part (R123, shelved R151), default 0 = nothing installed; no app option

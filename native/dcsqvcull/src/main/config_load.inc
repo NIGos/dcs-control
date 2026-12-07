@@ -550,6 +550,7 @@ void LoadConfig(bool initial) {
     c.govCadenceGpuPct = clampInt(L"Governor", L"CadenceGpuPct", 90, 0, 200);
     c.govCadenceFreePct = clampInt(L"Governor", L"CadenceFreePct", 80, 0, 200);
     c.govCadenceRenderPct = clampInt(L"Governor", L"CadenceRenderPct", 85, 0, 200);
+    c.govCadenceReachPct = clampInt(L"Governor", L"CadenceReachPct", 105, 0, 400);
   }
   c.fixationDepth = GetPrivateProfileIntW(L"Perception", L"FixationDepth", 0, ini.c_str()) != 0;
   c.altitudeExport = GetPrivateProfileIntW(L"Perception", L"AltitudeExport", 0, ini.c_str()) != 0;

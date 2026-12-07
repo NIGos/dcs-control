@@ -315,6 +315,7 @@ struct Config {
   int govCadenceGpuPct = 90;     // [Governor] CadenceGpuPct: under a refresh/N cadence (N >= 2), DCS's GPU ms per frame at or above this % of the refresh/(N-1) frame time = GPU-bound (0 = hold the stage while capped, as before 2026-12-03)
   int govCadenceFreePct = 80;    // [Governor] CadenceFreePct: below this % of it = headroom (step back up)
   int govCadenceRenderPct = 85;  // [Governor] CadenceRenderPct: the render thread's ms per DCS frame at or above this % of it = no headroom for a step down (step back up; 0 = not judged). Before 2026-12-05: RenderIdlePct of the busy share
+  int govCadenceReachPct = 105;  // [Governor] CadenceReachPct: DCS's GPU ms per frame above this % of it = out of reach (the exact stages give ~0.3 ms): no step down, stage 0 held; reachable again at <= this - 5 % (0 = off, as before 2026-12-06; feature-health item 3)
   // Depth boost's fixation depth (fixation_depth.h). Not an optimization:
   // outside the kill switch and the status word's features.
   bool fixationDepth = false;     // [Perception] FixationDepth: publish Local\DcsVrFixationDepth_v1

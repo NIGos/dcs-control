@@ -27,11 +27,15 @@ struct Cam {
 };
 
 // Runs a sequence; returns the frame indices that were cuts.
-std::vector<int> RunSeq(const std::vector<Cam>& seq, const std::vector<double>& t, std::vector<int>* reasons = nullptr) {
+std::vector<int> RunSeq(const std::vector<Cam>& seq, const std::vector<double>& t, std::vector<int>* reasons = nullptr,
+                        bool stepping = true, int* steps = nullptr) {
   Detector d;
+  d.stepping = stepping;
+  if (steps) *steps = 0;
   std::vector<int> cuts;
   for (size_t i = 0; i < seq.size(); ++i) {
     const int r = d.Update(seq[i].p, seq[i].f, t[i]);
+    if (steps && d.lastStep) ++*steps;
     if (r != scenecut::kNone) {
       cuts.push_back(static_cast<int>(i));
       if (reasons) reasons->push_back(r);
@@ -266,6 +270,173 @@ void Run() {
     const int rc = d.Update(pCatch, f, tt + 0.011);
     Check(stalled && rc == scenecut::kNone && !d.lastStall && fdtest::Near(d.v[0], 600.0, 1.0),
           "scene cut: a zero move is a stall (velocity kept), the catch-up double step is on the track");
+  }
+  // 10. feature-health item 2: DCS's external camera (F2) moves in steps (pilot flight 2026-12-06, DcsQvCull.log
+  //     08:16:48-08:17:58: 112 jump cuts in ~45 s, Quad Views periphery stability reset 2-3 times a second). The trace
+  //     is derived from the logged cut lines; what the log does not give is assumed and said here:
+  //      - 3X at 90 Hz: 30 fps wall frames (+-10 %), 20 % of them stalls with a catch-up step (638 of 3197 frames
+  //        were stalls); logged dt 33-37 ms.
+  //      - the aircraft (F-4E, Afghanistan, low level) at an assumed 200 m/s straight and level.
+  //      - F1 -> F2: the camera 38 m from the cockpit, view direction turned 116° (as logged).
+  //      - in F2 the camera sits at distance R and azimuth az from the aircraft, facing it, and follows it; it steps
+  //        2.5 times a second on average (assumed 0.13-0.67 s apart, the log keeps one line per 2 s): zoom steps of
+  //        50-530 m straight back or ahead along the view direction with no turn ("moved 353.6 m (-352.0 m along the
+  //        old view direction) ... turned 0.0 deg"), then orbit steps at R = 30 m of 7-25° ("moved 5.2 m ... turned
+  //        16.8 deg").
+  //     True cuts in the same trace: F1 -> F2 (116°), F2 -> F1 (turn > 40°), F10 (30 km up, looking down), back to F1,
+  //     F1 -> F2 again with zoom steps and a 40 km teleport inside that stepping episode, F1 -> F2 with no turn at all
+  //     (a chase camera 18 m behind looking ahead, > 1 s after the last step), a mission restart (3 s gap). (F2 -> F1
+  //     straight ahead along the track stays unseen, as before: the along-track allowance.)
+  {
+    const double kPi2 = 3.14159265358979;
+    std::vector<Cam> s;
+    std::vector<double> t;
+    int events = 0;
+    uint32_t x = 2026;
+    auto rnd = [&]() {
+      x = x * 1664525u + 1013904223u;
+      return (x >> 8) / 16777216.0;
+    };
+    double wall = 200.0, sim = 0.0, held = 0.0;
+    double R = 38.0, az = 64.0;  // F2 offset (m, degrees from +x)
+    int nextStep = 315;
+    const int n = 2600;
+    for (int i = 0; i < n; ++i) {
+      double wdt = (1.0 / 30) * (1.0 + 0.2 * (rnd() - 0.5)), sdt = wdt;
+      if (rnd() < 0.2) {  // stall: the simulation did not step
+        held += wdt;
+        sdt = 0;
+      } else {
+        sdt += held;
+        held = 0;
+      }
+      if (i == 2500) wall += 3.0;  // mission restart
+      wall += wdt;
+      sim += sdt;
+      const double ax = 200.0 * sim, ay = 800.0;
+      const bool f2a = i >= 300 && i < 1650, f10 = i >= 1800 && i < 1950, f2b = i >= 2100 && i < 2200,
+                 f2c = i >= 2420 && i < 2500;
+      if (i == 2100) R = 38.0, az = 64.0, nextStep = 2115;
+      // Steps: zoom in the first 25 s of each F2 stretch with steps, then orbit at 30 m.
+      if ((f2a && i < 1600) || f2b) {
+        if (i == nextStep) {
+          ++events;
+          if (f2b || i < 1050) {
+            double dR = 50.0 + 480.0 * rnd();
+            if (rnd() < 0.5 && R - dR >= 30.0) dR = -dR;
+            if (R + dR > 700.0) dR = -(R - 30.0 < dR ? R - 30.0 : dR);  // R in 30..700 m
+            R += dR;
+          } else {
+            R = 30.0;
+            const double dAz = 7.0 + 18.0 * rnd();
+            az += (az > 64.0 ? -dAz : dAz);
+          }
+          nextStep = i + 4 + static_cast<int>(17 * rnd());  // 0.13-0.67 s (2.5 a second on average)
+        }
+      }
+      Cam c{{ax + 0.03 * std::sin(7 * wall), ay, 0.02 * std::cos(5 * wall)}, {1, 0, 0}};
+      if (f2a || f2b) {
+        const double a = az * kPi2 / 180.0;
+        const double off[3] = {R * std::cos(a), 0.25 * R, R * std::sin(a)};
+        const double len = std::sqrt(off[0] * off[0] + off[1] * off[1] + off[2] * off[2]);
+        c.p[0] = ax + off[0], c.p[1] = ay + off[1], c.p[2] = off[2];
+        c.f[0] = -off[0] / len, c.f[1] = -off[1] / len, c.f[2] = -off[2] / len;
+      } else if (f2c) {  // after the teleport, F1 then F2 as a chase camera 18 m behind, 4 m up, looking ahead
+        c.p[0] = ax - 18.0, c.p[1] = ay + 4.0, c.p[2] = 0;
+      } else if (f10) {
+        c.p[1] += 30000.0;
+        c.f[0] = 0.05, c.f[1] = -1, c.f[2] = 0;
+      }
+      if (i >= 2200) c.p[2] += 40000.0;  // the teleport (respawn 40 km away) and everything after it
+      s.push_back(c);
+      t.push_back(wall);
+    }
+    std::vector<int> whyOld, whyNew;
+    int stepsNew = 0;
+    const std::vector<int> cOld = RunSeq(s, t, &whyOld, false);
+    const std::vector<int> cNew = RunSeq(s, t, &whyNew, true, &stepsNew);
+    std::string got;
+    for (size_t i = 0; i < cNew.size(); ++i) got += std::to_string(cNew[i]) + ":" + scenecut::kReasonName[whyNew[i]] + " ";
+    const std::vector<int> want = {300, 1650, 1800, 1950, 2100, 2200, 2420, 2500};
+    printf("     stepping F2 camera: %d steps in the trace; cuts before %zu, now %zu (%d steps not cut): %s\n", events,
+           cOld.size(), cNew.size(), stepsNew, got.c_str());
+    char name[256];
+    snprintf(name, sizeof(name),
+             "scene cut: the trace reproduces the pilot's F2 false cuts without the stepping rule (%zu cuts for %d camera "
+             "steps; pilot: 112 in ~45 s)",
+             cOld.size(), events);
+    Check(events >= 90 && static_cast<int>(cOld.size()) >= events * 2 / 3, name);
+    snprintf(name, sizeof(name),
+             "scene cut: a stepping F2 camera (zoom 50-530 m, orbit 7-25°, ~2.5 steps/s) is no cut; F1<->F2, F10, back, a "
+             "teleport inside a stepping episode, F1 -> F2 without a turn and a restart are one cut each (got %s)",
+             got.c_str());
+    // (Orbit steps under the limit are no jump at all: the steps counted are the jumps not cut.)
+    Check(cNew == want && whyNew.back() == scenecut::kGap && stepsNew >= events / 2, name);
+  }
+  // 11. Stepping rule edges: a second jump more than 1 s after the first is a cut; a second jump within 1 s with a
+  //     turn beyond the limit is a cut (F2 -> F1 while zooming); within 1 s and 1000 m without a turn is a step.
+  {
+    auto second = [](double gapSec, double turnDeg, double move, bool* stepped) {
+      Detector d;
+      const double f0[3] = {1, 0, 0};
+      const double a = turnDeg * 3.14159265358979 / 180.0;
+      const double f1[3] = {std::cos(a), 0, std::sin(a)};
+      double tt = 5.0;
+      const double p0[3] = {0, 2, 0};
+      d.Update(p0, f0, tt);
+      d.Update(p0, f0, tt += 0.033);
+      const double p1[3] = {-200, 2, 0};  // the first jump: a cut
+      const int r1 = d.Update(p1, f0, tt += 0.033);
+      int r2 = scenecut::kNone;
+      const int frames = static_cast<int>(gapSec / 0.033);
+      for (int k = 0; k < frames; ++k) d.Update(p1, f0, tt += 0.033);
+      const double p2[3] = {-200 - move, 2, 0};
+      r2 = d.Update(p2, f1, tt += 0.033);
+      *stepped = d.lastStep;
+      return r1 == scenecut::kJump ? r2 : -1;
+    };
+    bool st1 = false, st2 = false, st3 = false, st4 = false;
+    const int within = second(0.5, 0, 300, &st1);
+    const int late = second(1.2, 0, 300, &st2);
+    const int turned = second(0.5, 60, 300, &st3);
+    const int tooFar = second(0.5, 0, 1500, &st4);
+    Check(within == scenecut::kNone && st1 && late == scenecut::kJump && !st2 && turned == scenecut::kJump && !st3 &&
+              tooFar == scenecut::kJump && !st4,
+          "scene cut stepping edges: 2nd jump within 1 s, no turn, <= 1000 m = step; after 1.2 s, with a 60° turn or "
+          "1500 m = cut");
+    // An episode (two jumps 0.3 s apart) kept alive by an orbit step under the limit (10° turn, 3 m) 0.8 s later: a
+    // jump 0.8 s after that is still a step. Without the orbit step the episode ends: that jump is a cut.
+    auto keep = [](bool orbitStep) {
+      Detector d;
+      const double f0[3] = {1, 0, 0};
+      const double a = 10.0 * 3.14159265358979 / 180.0;
+      const double f1[3] = {std::cos(a), 0, std::sin(a)};
+      double tt = 5.0;
+      double p[3] = {0, 2, 0};
+      d.Update(p, f0, tt);
+      d.Update(p, f0, tt += 0.033);
+      p[0] = -200;
+      const int r1 = d.Update(p, f0, tt += 0.033);  // cut
+      for (int k = 0; k < 9; ++k) d.Update(p, f0, tt += 0.033);
+      p[0] = -400;
+      d.Update(p, f0, tt += 0.033);  // step (episode)
+      const bool stepped = d.lastStep;
+      for (int k = 0; k < 24; ++k) d.Update(p, f0, tt += 0.033);
+      if (orbitStep) {
+        p[2] += 3.0;
+        d.Update(p, f1, tt += 0.033);
+        for (int k = 0; k < 23; ++k) d.Update(p, f1, tt += 0.033);
+      } else {
+        for (int k = 0; k < 24; ++k) d.Update(p, f0, tt += 0.033);
+      }
+      p[0] -= 300;
+      const int r = d.Update(p, orbitStep ? f1 : f0, tt += 0.033);
+      return r1 == scenecut::kJump && stepped ? (d.lastStep ? 1 : r == scenecut::kJump ? 2 : 0) : -1;
+    };
+    const int kept = keep(true), lapsed = keep(false);
+    Check(kept == 1 && lapsed == 2,
+          "scene cut stepping: an orbit step under the limit (10°, 3 m) keeps the episode alive (the next jump 0.8 s "
+          "later is a step); without it the episode ends after 1 s (that jump is a cut)");
   }
   // The logged numbers: the turn is the angle between the view directions
   // before and after (live: F1 -> the bench's F2 camera, 41 m in front of the

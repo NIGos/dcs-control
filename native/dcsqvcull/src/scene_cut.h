@@ -41,6 +41,21 @@
 //    it reads as one cut (harmless);
 //  - turn: the forward direction turns by more than max(40°, 1200°/s * dt)
 //    in one frame (beyond any head rotation).
+//  - stepping camera (feature-health item 2, pilot flight 2026-12-06): DCS's external camera (F2) moves in steps, not
+//    along a track: zoom steps of 50-530 m straight back or ahead along the view direction with no turn ("camera
+//    moved 353.6 m (-352.0 m along the old view direction) ... turned 0.0 deg"), orbit steps of 4-13 m with a 7-25°
+//    turn, at ~2.5 a second (112 jump cuts in ~45 s in F2; Quad Views periphery stability reset 2-3 times a second,
+//    i.e. off, and the far depth, water guard and cockpit motion export reset with it). A jump that comes within
+//    kStepWindowSec of the previous jump or turn cut (or step), without a real direction change (the turn limit
+//    below) and moving at most kStepMaxM, is a step of such a camera: not a cut (no reset), counted apart; the track
+//    restarts as after a cut. So the first jump of an episode is still a cut (it cannot be told apart from a view
+//    switch), the rest of the episode is not, and it ends kStepWindowSec after the last step (or after the last
+//    smaller step of the episode: a move over half the limit, or an orbit step - the view turned >= 5° in one frame
+//    while the camera moved >= 1 m - without a real turn). True cuts stay: a gap,
+//    a turn beyond the limit (F1 <-> F2 and F10 turn the view: the pilot's switches read 116-174°), a move beyond
+//    kStepMaxM (a respawn or teleport), and any jump more than kStepWindowSec after the last one. Not seen: a switch
+//    with no turn and a move under kStepMaxM within kStepWindowSec of a step (costs 1-3 frames of smear at most);
+//    single small jumps further apart than kStepWindowSec (Kola, a few m every ~3 s) are still cuts;
 // After a cut the velocity estimate restarts. Model time (World.dll
 // wTime::modelTime) is not used: its steps are not proven tied to the
 // rendered camera (cockpit_time.h kSimProven).
@@ -72,6 +87,15 @@ struct Detector {
   // frame was a stall (no simulation step).
   double lastResid = 0, lastThr = 0, lastMove = 0, lastAhead = 0, lastAngleDeg = 0, lastDt = 0;
   bool lastStall = false;
+  // Stepping camera: the last jump or turn cut or step (seconds; -1e9 none), and whether this frame was a step.
+  static constexpr double kStepWindowSec = 1.0;
+  static constexpr double kStepMaxM = 1000.0;  // a larger move is a respawn / teleport, never a step
+  static constexpr double kOrbitDeg = 5.0, kOrbitM = 1.0;  // an orbit step of an external camera (keeps an episode)
+  double tJump = -1e9;
+  bool stepping = true;  // false: every jump is a cut (the rule before 2026-12-06; the offline tests' A/B)
+  bool episode = false;  // a stepping episode (a step was seen; ends kStepWindowSec after the last step or near-jump)
+  bool lastStep = false;
+  double lastStepGapMs = 0;  // a step: ms since the previous jump (for the log)
 
   static void Unit(const double in[3], double out[3]) {
     const double n = std::sqrt(in[0] * in[0] + in[1] * in[1] + in[2] * in[2]);
@@ -86,6 +110,8 @@ struct Detector {
   }
   void Reset() {
     have = false;
+    tJump = -1e9;
+    episode = false;
     ClearTrack();
   }
   void AddMove(const double d[3], double dt) {
@@ -111,6 +137,7 @@ struct Detector {
     double fwd[3];
     Unit(fwdIn, fwd);  // acos of a dot product needs unit vectors
     lastStall = false;
+    lastStep = false;
     if (!have) {
       memcpy(p, pos, sizeof(p));
       memcpy(f, fwd, sizeof(f));
@@ -166,8 +193,30 @@ struct Detector {
     }
     const double c = std::max(-1.0, std::min(1.0, f[0] * fwd[0] + f[1] * fwd[1] + f[2] * fwd[2]));
     lastAngleDeg = std::acos(c) * 57.29577951308232;
-    if (reason == kNone && lastAngleDeg > std::max(40.0, 1200.0 * dt)) reason = kTurn;
-    if (reason == kNone) {
+    const double turnLimit = std::max(40.0, 1200.0 * dt);
+    if (reason == kNone && lastAngleDeg > turnLimit) reason = kTurn;
+    if (tSec - tJump > kStepWindowSec) episode = false;
+    if (reason == kGap) {
+      tJump = -1e9;  // a mission load or restart: no episode carries over
+      episode = false;
+    } else if (reason == kNone) {
+      // Inside an episode (only a stepping camera starts one: two jumps within kStepWindowSec) its smaller steps keep
+      // it alive: a move over half the limit, or an orbit step (the view turned >= kOrbitDeg in one frame and the
+      // camera moved; the pilot's orbit steps turned 7-25° with 4-13 m, often mostly along the track), no real turn.
+      const bool nearJump = lastThr > 0 && lastResid > 0.5 * lastThr;
+      const bool orbit = lastAngleDeg >= kOrbitDeg && lastMove >= kOrbitM;
+      if (episode && (nearJump || orbit) && lastAngleDeg <= turnLimit) tJump = tSec;
+    } else {
+      // A stepping camera: a jump soon after the previous one, without a real direction change, within kStepMaxM.
+      if (stepping && reason == kJump && tSec - tJump <= kStepWindowSec && lastAngleDeg <= turnLimit && lastMove <= kStepMaxM) {
+        lastStepGapMs = (tSec - tJump) * 1000.0;
+        reason = kNone;
+        lastStep = true;
+        episode = true;
+      }
+      tJump = tSec;
+    }
+    if (reason == kNone && !lastStep) {
       if (stall) {
         lastStall = true;  // no simulation step: keep the velocity and the interval's start
       } else {
@@ -196,6 +245,7 @@ std::string g_exportName = "DcsVr_QuadViewsTemporalReset";  // tests use their o
 
 std::atomic<bool> g_on{true};
 std::atomic<uint64_t> g_cuts{0}, g_calls{0}, g_cutsByReason[4] = {}, g_stalls{0}, g_frames{0};
+std::atomic<uint64_t> g_steps{0};  // stepping-camera jumps not taken as cuts (feature-health item 2)
 Detector g_det;           // culling thread only
 uint64_t g_lastLogMs = 0;  // culling thread only
 std::atomic<int> g_resolveState{0};  // 0 not tried / pending, 1 resolved, -1 module loaded but no export
@@ -253,6 +303,17 @@ void OnCamera(const double pos[3], const double fwd[3]) {
   const int r = g_det.Update(pos, fwd, static_cast<double>(q.QuadPart) / static_cast<double>(fq.QuadPart));
   g_frames.fetch_add(1, std::memory_order_relaxed);
   if (g_det.lastStall) g_stalls.fetch_add(1, std::memory_order_relaxed);
+  if (g_det.lastStep) {
+    g_steps.fetch_add(1, std::memory_order_relaxed);
+    const uint64_t now = GetTickCount64();
+    if (now - g_lastLogMs >= 2000) {  // the cut lines' own throttle: at most one line of either kind per 2 s
+      g_lastLogMs = now;
+      Log("scene cut: stepping camera: moved %.1f m (%+.1f m along the old view direction), view direction turned %.1f "
+          "deg, %.0f ms after the previous jump: not a cut (no reset)",
+          g_det.lastMove, g_det.lastAhead, g_det.lastAngleDeg, g_det.lastStepGapMs);
+    }
+    return;
+  }
   if (r == kNone) return;
   g_cuts++;
   g_cutsByReason[r]++;
@@ -284,12 +345,12 @@ void Tick(bool on) {
   if (now - last >= 60000) {
     last = now;
     Log("scene cut: %llu cuts (gap %llu, jump %llu, turn %llu), %llu Quad Views resets; %llu of %llu frames without a "
-        "camera step (stalls); export %s",
+        "camera step (stalls); %llu stepping-camera jumps not cut; export %s",
         static_cast<unsigned long long>(g_cuts.load()), static_cast<unsigned long long>(g_cutsByReason[kGap].load()),
         static_cast<unsigned long long>(g_cutsByReason[kJump].load()),
         static_cast<unsigned long long>(g_cutsByReason[kTurn].load()), static_cast<unsigned long long>(g_calls.load()),
         static_cast<unsigned long long>(g_stalls.load()), static_cast<unsigned long long>(g_frames.load()),
-        g_reset.load() ? "found" : g_resolveState.load() < 0 ? "missing in the layer" : "layer not loaded");
+        static_cast<unsigned long long>(g_steps.load()), g_reset.load() ? "found" : g_resolveState.load() < 0 ? "missing in the layer" : "layer not loaded");
   }
 }
 
