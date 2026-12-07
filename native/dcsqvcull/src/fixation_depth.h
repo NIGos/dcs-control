@@ -7935,6 +7935,7 @@ void OnBoundaryInner(void* pass, bool begin) {
     if (mv) mv->Release();
     return;
   }
+  if (const fcttap::DepthFn ct = fcttap::g_depth.load(std::memory_order_relaxed)) ct(nr.tex, nr.texW);  // contract
   s.content = true;
   if (s.run.open && !SameTarget(s.run, nr.tex, nr.slice, nr.vp)) CloseRun();
   nr.passes = 1;

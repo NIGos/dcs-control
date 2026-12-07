@@ -4310,6 +4310,7 @@ int32_t __stdcall H_EndFrame(void* session, const void* info) {
   if (g_xeOn.load(std::memory_order_acquire)) {
     g_xeCalls++;
     if (GetCurrentThreadId() == ptiming::g_topTid.load(std::memory_order_relaxed) && !fixdepth::g_fault.load()) {
+      if (const fcttap::XrEndFn ct = fcttap::g_xrEnd.load(std::memory_order_relaxed)) ct(info);  // frame contract
       XrFrameInfo xr;
       xr.displayTime = ReadDisplayTimeSeh(info);
       if (g_f.depth || g_f.motion || g_f.sym) ReadPosesSeh(info, xr);  // R69 / R70 / R95: only when a companion writes

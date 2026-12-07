@@ -57,6 +57,14 @@
         "native/dcsqvcull/src/dcsvr_depth_export.h"
       ],
       "sha256": "945479B3DAA54BA2202BC796D51E554918F6D1D9974463710D44D9029CEEFACD"
+    },
+    {
+      "name": "dcsvr_frame_contract.h",
+      "canonical": "native/dcsqvcull/src/contract_shm.h",
+      "copies": [
+        "external/ofxr-djules75/include/xrfg/dcsvr_frame_contract.h"
+      ],
+      "sha256": "842CF4BE07FA5D41FAEE539EF04489E93C3B40A98FCAFEC4D62530955A2E64CD"
     }
   ]
 }

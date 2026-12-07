@@ -506,6 +506,14 @@ void LoadConfig(bool initial) {
     c.diagTerrainPhasesSec = clampKey(L"TerrainPhasesSec", 10, 2, 600);
     c.diagFrameMarks = clampKey(L"FrameMarks", 0, 0, 2);
   }
+  {  // Frame contract (contract_frame.h, main/contract_tick.inc): passive, measure only.
+    auto clampKey = [&](const wchar_t* k, int def, int lo, int hi) {
+      return std::max(lo, std::min(hi, static_cast<int>(GetPrivateProfileIntW(L"Contract", k, def, ini.c_str()))));
+    };
+    c.contractEnable = clampKey(L"Enable", kContractDefault, 0, 1);
+    c.contractLogSec = clampKey(L"LogSec", 10, 2, 600);
+    c.contractLuaCrossCheck = clampKey(L"LuaCrossCheck", 0, 0, 1);
+  }
   c.suitePassTimelineSec = std::max(0, std::min(600, static_cast<int>(GetPrivateProfileIntW(L"Suite", L"PassTimelineSec", 0, ini.c_str()))));
   c.suiteChainCensusSec = std::max(0, std::min(600, static_cast<int>(GetPrivateProfileIntW(L"Suite", L"ChainCensusSec", 0, ini.c_str()))));
   c.suiteGpuBundleTiming = qvini::Mask(L"Suite", L"GpuBundleTiming", 0, 0x1f, ini.c_str());

@@ -2,6 +2,9 @@
 // [Diag] BlackBox's default (G3): 0 until its cost is measured at <= 0.02 ms per frame offline (then 1; the key turns it
 // off). main/diag.inc.
 constexpr int kBlackBoxDefault = 0;
+// [Contract] Enable's default (contract_frame.h, main/contract_tick.inc): 0 until its render-thread cost is measured
+// ~0 offline (QV_CONTRACT_PERF on the WARP fixtures; then 1, the key the kill switch).
+constexpr int kContractDefault = 0;
 struct Config {
   // Defaults below equal LoadConfig's ini fallbacks (an empty or missing ini
   // gives the same configuration as a fresh Config).
@@ -294,6 +297,13 @@ struct Config {
   int diagTerrainPhases = 0;
   int diagTerrainPhasesSec = 10;
   int diagFrameMarks = 0;
+  // Frame contract (contract_frame.h, main/contract_tick.inc; passive, measure only): [Contract] Enable (0/1, default
+  // kContractDefault), LogSec (the "frame contract:" line, 2-600, 10).
+  int contractEnable = kContractDefault;
+  int contractLogSec = 10;
+  // [Contract] LuaCrossCheck (0/1, default 0): DCS's model time from the Lua hook's onSimulationFrame (DCS.getModelTime,
+  // the G-load call's official Export path) against the content pairing's model time, in the line's lua_* fields.
+  int contractLuaCrossCheck = 0;
   int suitePassTimelineSec = 0;            // [Suite] PassTimelineSec: per-frame per-pass CPU timeline + collect timeline
   int suiteChainCensusSec = 0;             // [Suite] ChainCensusSec: culling-chain counts census (R38 rank 3)
   uint32_t suiteGpuBundleTiming = 0;       // [Suite] GpuBundleTiming: mask of the small exact GPU items, ABBA GPU timing

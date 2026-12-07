@@ -212,12 +212,13 @@ def simulate_free_display(T, cpu, P, tail=None, policy='slew'):
 
 
 def simulate_grid(T, P, tail=None, n_cap=4, hold_one=True, n_min=1, default_frames=3, trace=None, cap_ms=0.0,
-                  gpu_ms=0.0, guard=False, today_levels=None):
-    return _grid(T, P, tail, n_cap, hold_one, n_min, default_frames, trace, cap_ms, gpu_ms, guard, today_levels)
+                  gpu_ms=0.0, guard=False, today_levels=None, frames_out=None):
+    return _grid(T, P, tail, n_cap, hold_one, n_min, default_frames, trace, cap_ms, gpu_ms, guard, today_levels,
+                 frames_out)
 
 
 def _grid(T, P, tail, n_cap, hold_one, n_min, default_frames, trace, cap_ms=0.0, gpu_ms=0.0, guard=False,
-          today_levels=None):
+          today_levels=None, frames_out=None):
     """(a') Free running on the refresh grid - the rule of OFXR's free cadence (patch 0160, free_cadence.hpp), mirrored
     here line for line so that replay_free.cpp (the C++ planner on the same frames) gives the same decisions.
 
@@ -331,6 +332,8 @@ def _grid(T, P, tail, n_cap, hold_one, n_min, default_frames, trace, cap_ms=0.0,
                 del known[:100]
         if trace is not None:
             trace.append((n, 1 if is_late else 0))
+        if frames_out is not None:   # contract_ct.py: frame start (content time), told display time, N, late (ms)
+            frames_out.append((u / 1e6, told / 1e6, n, is_late))
         lats.append(told - u)
         if told_prev is not None:
             steps.append(((u - u_prev) - (told - told_prev)) / 1e6)

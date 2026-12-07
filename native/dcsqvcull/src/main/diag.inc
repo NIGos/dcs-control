@@ -28,6 +28,7 @@ struct State {
   ULONGLONG phasesLast = 0, phasesRetry = 0;
   // G8b
   int marks = 0;
+  bool contract = false;  // the frame contract (main/contract_tick.inc) keeps the boundary callback in
   FILE* tsv = nullptr;
   uint64_t marksDropped0 = 0;
 };
@@ -292,7 +293,7 @@ void TickDiag(bool po) {
   if (s.hooked || !wantMarks) MarksTick(s.hooked ? wantMarks : 0);
   ItemsTick(wantItems && s.hooked);
   PhasesTick(wantPhases);
-  if (!s.box && !s.items && !s.marks && s.hooked) Hook(false);
+  if (!s.box && !s.items && !s.marks && !s.contract && s.hooked) Hook(false);
 }
 
 // Payload stop (exports.inc, before gpt::Shutdown): every [Diag] hook out, render thread drained, objects released.

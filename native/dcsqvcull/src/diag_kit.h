@@ -109,6 +109,11 @@ inline Cadence CadenceOf(const std::vector<float>& ms) {
 
 }  // namespace diagkit
 
+namespace fct {  // contract_frame.h (included later): the frame contract's render-thread side
+void OnFrame(uint64_t t, uint64_t fc);
+void OnPass(void* pass, bool begin, int depth, uint64_t t);
+}  // namespace fct
+
 namespace dpass {
 
 enum Bucket : int {
@@ -206,6 +211,7 @@ int BucketOf(const void* pass) {
 
 // Consumers (bits of g_users): the boundary callback is in pass_timing.h's chain while any is set.
 constexpr uint32_t kUserBox = 1, kUserMarks = 2, kUserItems = 4;
+constexpr uint32_t kUserContract = 8;  // contract_frame.h ([Contract] Enable)
 std::atomic<uint32_t> g_users{0};
 
 // Render thread state.
@@ -257,6 +263,7 @@ void OnBoundary(void* pass, bool begin, int depth) {
     OnTransition(g_cur, nb, t0);
     g_cur = nb;
   }
+  if (g_users.load(std::memory_order_relaxed) & kUserContract) fct::OnPass(pass, begin, depth, t0);
   TakeSelf(t0);
 }
 
@@ -651,6 +658,7 @@ namespace dpass {
 void OnFrame(uint64_t t, uint64_t fc) {
   bbox::OnFrame(t, fc);
   fmark::OnFrame(t, fc);
+  if (g_users.load(std::memory_order_relaxed) & kUserContract) fct::OnFrame(t, fc);
 }
 void OnTransition(int from, int to, uint64_t t) {
   if (bbox::g_on.load(std::memory_order_relaxed)) bbox::OnTransition(from, to, t);
