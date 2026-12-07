@@ -72,6 +72,7 @@ void OnMissionEvent(uint32_t event) {
   sfast::NoteMissionEvent();
   asubg::NoteMissionEvent();  // addsubobjects grid: read-backs in flight dropped, identification open again
   eolive::NoteMissionEvent();  // EmptyOracle: its references on DCS's buffers and shader objects go (levers audit E11)
+  vramc::NoteMissionEvent(event);  // G4: a [Suite] VramCount phase marks the load (one store; nothing else when off)
   Log("payload: %s; recorder jobs in flight are dropped",
       event == 2 ? "mission load begins" : event == 3 ? "local player changed slot" : "simulation stopped");
 }
