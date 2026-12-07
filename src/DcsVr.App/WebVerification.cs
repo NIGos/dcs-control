@@ -211,6 +211,7 @@ internal static class WebVerification
         await Shot("v06-dlss-periphery", "dlss", "(c=>{if(c)c.scrollIntoView({block:'start'});})(document.getElementById('dlssPresets'));");
         await Step("(()=>{"+Edit+"edit('colorMode','Off');edit('panelGamut',0);edit('gVision',false);edit('peripheryDlssPreset','Off');edit('fpsLimit','Preserve');})()");
         await Video07(Step, Shot, Edit);
+        await Video075(Step, Shot, Edit);
         // The tutorial video (vt-*): DCS & headset with Read settings from this PC, and Guided setup's first step.
         await Shot("vt-setup", "setup");
         await core.ExecuteScriptAsync("window.setupWizard.open(); window.setupWizard.choose({route:'Pimax',features:{quad:true,dlss:true,framegen:true,boost:true}});");
@@ -240,6 +241,23 @@ internal static class WebVerification
     private static string ScrollTo(string id, string block = "center") => "(s=>{if(s)s.scrollIntoView({block:'"+block+"'});})(document.getElementById('"+id+"'));";
     /// <summary>JavaScript: close every fold of a page.</summary>
     private static string CloseFolds(string page) => "document.querySelectorAll('#page-"+page+" details').forEach(d=>d.open=false);";
+
+    /// <summary>The 0.7.5 release video's stills (v075-*): the new GPU savings, Low light only, Horizontal offset and
+    /// Keep VectorXR head rotation; every edit put back.</summary>
+    private static async Task Video075(Func<string, Task> step, Func<string, string?, string, Task> shot, string edit)
+    {
+        Task Edits(string calls) => step("(()=>{"+edit+calls+"})()");
+        await step("(()=>{window.dcsUi.navigate('engine');return new Promise(r=>setTimeout(r,900));})()");
+        await shot("v075-engine-gpusavings", null, "setTimeout(()=>{" + OpenFoldOf("engineAsubGpuGrid") + "window.dcsUi.fields.find(x=>x.path==='engineBillboardSpread').element.scrollIntoView({block:'start'});},120);");
+        await Edits("edit('dlssImprovements',true);edit('dlssEdgeRepair',true);");
+        await shot("v075-dlss-lowlight", "dlss", CloseFolds("dlss") + OpenFoldOf("dlssEdgeRepairLight") + ScrollTo("setting-dlssEdgeRepairLight"));
+        await Edits("edit('gaze','Fixed');edit('foveaSource','Profile');edit('pimaxHorizontalOffset',-20);");
+        await shot("v075-quad-hoffset", "foveation", CloseFolds("foveation") + ScrollTo("setting-pimaxHorizontalOffset"));
+        await Edits("edit('pimaxHorizontalOffset',0);edit('foveaSource','PimaxPlay');edit('gaze','EyeTracked');");
+        await Edits("edit('keepVectorXrHeadRotation',true);");
+        await shot("v075-vectorxr", "setup", ScrollTo("setting-keepVectorXrHeadRotation"));
+        await Edits("edit('keepVectorXrHeadRotation',false);");
+    }
 
     /// <summary>The 0.7 release video's stills (v07-*, artifacts/video/STILLS-TODO.md "0.7 video, round 6"), on the Pimax
     /// profile with every feature: the new switches and folds, the Quest 3 VD route, then everything put back.</summary>
