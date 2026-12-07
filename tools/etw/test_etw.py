@@ -1,6 +1,6 @@
 """Offline checks of tools\\etw on generated data (the dumper layouts seen on this PC's xperf 10.0.28000 traces).
   py -3 -I tools\\etw\\test_etw.py        prints one line per check, exit 1 on a failure."""
-import contextlib, io, os, random, sqlite3, sys, tempfile
+import contextlib, io, json, os, random, shutil, sqlite3, sys, tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import etwlib, gpuqueue, pmcblocks, stacks, nsys_passes
@@ -214,6 +214,32 @@ def t_stacks():
     check('stacks main: lua category 20 %', 'lua' in out and '20.0 %' in out, out)
     check('stacks main: unresolved DCS frames named module+rva', 'dcs.exe+0x1000' in out, out)
     os.remove(p)
+    # --symbols: a synthetic tools\symbols cache names scene.dll frames, only for the build with the same TimeDateStamp
+    cache = tempfile.mkdtemp()
+    os.makedirs(os.path.join(cache, 'dcs', 'k1'))
+    with open(os.path.join(cache, 'dcs', 'k1', 'Scene.dll.tsv'), 'w') as f:
+        f.write('# module Scene.dll\nrva\tend\tkind\tname\tsource\tnote\n1000\t1100\tfunc\tDCSScene::collect\texport\t\n'
+                '2000\t2100\texcluded\t<excluded>\tprotected\t\n')
+    with open(os.path.join(cache, 'dcs', 'index.json'), 'w') as f:
+        json.dump({'builds': {'k1': {'created': '1', 'modules': {'Scene.dll': {'timestamp': '0x6ae7224f',
+                                                                               'tsv': 'Scene.dll.tsv'}}}}}, f)
+    for ts, want, label in (('0x6ae7224f', 'scene.dll!DCSScene::collect+0x10', 'named from the matching build'),
+                            ('0x11111111', 'scene.dll+0x1010', 'other build: left as module+rva')):
+        L = [raw(Q0, 0) + f'I-DCStart, 0, DCS.exe (100), 0x0000000180000000, 0x0000000180100000, 0x0, {ts}, 0x0, '
+                          '"C:\\DCS\\bin\\Scene.dll", , ""\n']
+        for i in range(20):
+            q = Q0 + 100 + i * 10_000
+            pc = 0x180001010 if i % 2 else 0x180002004
+            L.append(raw(q, 0) + f'SampledProfile, {us(q)}, DCS.exe (100), 7, 0x{pc:x}, 0, dcs.exe!0x0000000140000100, '
+                                 f'Scene.dll!0x{pc:016x}, 1, Unbatched\n')
+            L.append(f'Stack, {us(q)}, 7, 1, 0x{pc:x}, Scene.dll!0x{pc:016x}\n')
+        p = write(L)
+        code, out = run(stacks.main, ['main', p, '--symbols', cache, '--top', '40'])
+        check(f'stacks --symbols: {label}', want in out, out)
+        if ts == '0x6ae7224f':
+            check('stacks --symbols: protected range printed as <excluded>', 'scene.dll!<excluded>' in out, out)
+        os.remove(p)
+    shutil.rmtree(cache)
     # miss profile: function A at half the IPC with more data-cache accesses
     L = []
     for i in range(400):
