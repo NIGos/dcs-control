@@ -31,7 +31,36 @@ namespace xrfg {
 struct GpuStatsSnapshot {
     latency::GpuBusyReading busy;
     VramStatus vram;
+    // DCS Control (0153): when `vram` was read (steady clock, ns; 0 never)
+    // and how many memory readings the sampler has taken.
+    latency::Nanoseconds vram_at{};
+    std::uint64_t vram_samples{};
 };
+
+// DCS Control (0153): the memory reading has two consumers, both behind
+// `[ofxr] diag_vram`: the flight log's vram_status record (once a second
+// while logging is on) and the diagnostic panel's VRAM line (while the panel
+// is shown). It is sampled only while one of them reads it; with neither
+// (diag_vram on, logging off, panel hidden) the sampler reads no memory.
+[[nodiscard]] inline constexpr bool gpu_stats_vram_wanted(
+    bool diag_vram, bool logging, bool panel_visible) noexcept {
+    return diag_vram && (logging || panel_visible);
+}
+
+// DCS Control (0153): the reading the panel is given. While memory is wanted
+// the sampler reads it every kVramIntervalMs, so this is the snapshot's
+// reading, as before. A reading older than kVramStaleNs (the panel just
+// opened after memory was not wanted, and the fresh reading the sampler takes
+// at once has not landed) is not shown as current: the panel's line reads
+// "not available", as before the first reading of a session, until it lands.
+inline constexpr latency::Nanoseconds kVramStaleNs = 1000 * latency::kMillisecond;
+[[nodiscard]] inline VramStatus gpu_stats_vram_for_panel(
+    const GpuStatsSnapshot& snapshot, latency::Nanoseconds now) noexcept {
+    if (snapshot.vram_at == 0 || now - snapshot.vram_at > kVramStaleNs) {
+        return VramStatus{};
+    }
+    return snapshot.vram;
+}
 
 class GpuStatsSampler {
 public:
@@ -51,6 +80,10 @@ public:
     // (`[ofxr] diag_vram` changed live). Its thread takes it at its next
     // wake, within kBusyIntervalMs; off keeps the last reading. A sampler
     // made with neither busy time nor memory has no thread: nothing changes.
+    // DCS Control (0153): the layer turns it on and off as a consumer starts
+    // or stops reading memory (gpu_stats_vram_wanted). On wakes the thread
+    // at once, so the first reading lands without waiting for the next busy
+    // sample; the busy sampling keeps its own schedule either way.
     void set_sample_vram(bool sample_vram) noexcept;
 
     static constexpr std::int64_t kBusyIntervalMs = 250;

@@ -17,6 +17,7 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <algorithm> // DCS Control (0153)
 
 using Microsoft::WRL::ComPtr;
 
@@ -134,6 +135,97 @@ int main() {
                 std::this_thread::sleep_for(std::chrono::milliseconds(20));
             require(live.snapshot().vram.known, "0095: memory sampled once turned on live");
             live.set_sample_vram(false);
+        }
+        // DCS Control (0153): memory read only while a consumer reads it, and
+        // every consumer's freshness kept. A sampler made as the layer makes
+        // it with diag_vram on but no consumer (logging off, panel hidden):
+        // busy time on its 250 ms schedule, no memory reading at all. A
+        // consumer appears: the thread is woken, the first reading lands at
+        // once, and from then on the reading the consumers take is never
+        // older than one memory interval (plus scheduling slack) and the busy
+        // reading never older than one busy interval: 0148's gate (bracket
+        // only when the busy reading is older than kSecond - kGpuBracketLead
+        // = 500 ms) never opens a bracket. The consumer goes: no more memory
+        // readings, busy time unchanged.
+        {
+            std::atomic<std::uint64_t> demand_frames{0};
+            std::atomic<bool> rendering{true};
+            // Frames for the busy reading's per_frame, as the layer counts them.
+            std::thread frames_thread([&] {
+                while (rendering.load()) {
+                    demand_frames.fetch_add(1);
+                    std::this_thread::sleep_for(std::chrono::milliseconds(11));
+                }
+            });
+            const auto steady = [] {
+                return std::chrono::duration_cast<std::chrono::nanoseconds>(
+                    std::chrono::steady_clock::now().time_since_epoch()).count();
+            };
+            constexpr std::int64_t kSlackMs = 250;
+            require(xrfg::gpu_stats_vram_wanted(true, true, false) &&
+                        xrfg::gpu_stats_vram_wanted(true, false, true) &&
+                        !xrfg::gpu_stats_vram_wanted(true, false, false) &&
+                        !xrfg::gpu_stats_vram_wanted(false, true, true),
+                "0153: the consumer rule");
+            xrfg::GpuStatsSampler demand(
+                device->GetAdapterLuid(), true,
+                xrfg::gpu_stats_vram_wanted(true, false, false), &demand_frames);
+            std::this_thread::sleep_for(std::chrono::milliseconds(1300));
+            auto quiet = demand.snapshot();
+            require(quiet.vram_samples == 0 && !quiet.vram.known && quiet.vram_at == 0,
+                "0153: memory read with no consumer");
+            require(quiet.busy.valid, "0153: busy time not sampled while memory is off");
+            require(!xrfg::gpu_stats_vram_for_panel(quiet, steady()).known,
+                "0153: the panel was given a reading that does not exist");
+            // A consumer: the panel is shown.
+            const auto asked = std::chrono::steady_clock::now();
+            demand.set_sample_vram(xrfg::gpu_stats_vram_wanted(true, false, true));
+            while (demand.snapshot().vram_samples == 0 &&
+                   std::chrono::steady_clock::now() - asked < std::chrono::seconds(3)) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            const auto first_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now() - asked).count();
+            require(demand.snapshot().vram_samples >= 1, "0153: no memory reading once wanted");
+            // Every 10 ms for 3 s, as the layer's consumers read it.
+            std::int64_t worst_vram_ms = 0;
+            std::int64_t worst_busy_ms = 0;
+            bool bracket_opened = false;
+            bool panel_stale = false;
+            const auto watch = std::chrono::steady_clock::now();
+            while (std::chrono::steady_clock::now() - watch < std::chrono::seconds(3)) {
+                const auto now = steady();
+                const auto reading = demand.snapshot();
+                worst_vram_ms = std::max<std::int64_t>(worst_vram_ms, (now - reading.vram_at) / 1'000'000);
+                worst_busy_ms = std::max<std::int64_t>(worst_busy_ms, (now - reading.busy.at) / 1'000'000);
+                bracket_opened |= xrfg::latency::frame_gpu_bracket_wanted(true, reading.busy, now);
+                panel_stale |= !xrfg::gpu_stats_vram_for_panel(reading, now).known;
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            }
+            require(worst_vram_ms <= xrfg::GpuStatsSampler::kVramIntervalMs + kSlackMs,
+                "0153: memory reading older than its interval: " + std::to_string(worst_vram_ms) + " ms");
+            require(worst_busy_ms <= xrfg::GpuStatsSampler::kBusyIntervalMs + kSlackMs,
+                "0153: busy reading older than its interval: " + std::to_string(worst_busy_ms) + " ms");
+            require(!bracket_opened, "0153: the 0148 gate would have opened a GPU bracket");
+            require(!panel_stale, "0153: the panel lost its reading while it was wanted");
+            // The consumer goes.
+            demand.set_sample_vram(xrfg::gpu_stats_vram_wanted(true, false, false));
+            std::this_thread::sleep_for(std::chrono::milliseconds(
+                xrfg::GpuStatsSampler::kVramIntervalMs + kSlackMs));
+            const auto stopped = demand.snapshot().vram_samples;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1200));
+            const auto after = demand.snapshot();
+            require(after.vram_samples == stopped, "0153: memory still read with no consumer");
+            require(steady() - after.busy.at <=
+                        (xrfg::GpuStatsSampler::kBusyIntervalMs + kSlackMs) * 1'000'000,
+                "0153: busy time stopped with memory");
+            require(!xrfg::gpu_stats_vram_for_panel(after, steady()).known,
+                "0153: a reading over 1 s old was given to the panel as current");
+            rendering.store(false);
+            frames_thread.join();
+            std::cout << "0153: no memory reading without a consumer; first reading " << first_ms
+                      << " ms after one appeared; worst age memory " << worst_vram_ms << " ms, busy "
+                      << worst_busy_ms << " ms; no 0148 bracket\n";
         }
         std::cout << "GPU statistics sampler passed: busy " << snapshot.busy.per_frame / 1000
                   << " us/frame, process " << snapshot.busy.process_load * 100.0 << "%, adapter "

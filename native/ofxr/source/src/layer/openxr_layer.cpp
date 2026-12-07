@@ -2031,6 +2031,9 @@ struct SessionState {
     // Application frames ended, read by the GPU statistics sampler.
     std::atomic<std::uint64_t> application_frames_ended{0};
     bool gpu_stats_tried{}; // the xrEndFrame thread
+    // DCS Control (0153): whether the sampler was last told to read memory
+    // (apply_vram_demand); the xrEndFrame thread.
+    bool vram_sampling{};
     // The skip itself (see xrfg::latency::LateFrameSkipController): while it
     // is on, the application's xrEndFrame makes one synthetic per frame, at
     // the second synthetic's instant, and the presenter re-presents the
@@ -19847,6 +19850,30 @@ void create_application_gpu_timer(SessionState& state) noexcept {
 // DCS VR Control (0007): the GPU statistics sampler (busy time for adaptive
 // 2X/3X, memory for `[ofxr] diag_vram`), made on the xrEndFrame thread the
 // first time either is wanted, on the adapter the session renders on.
+// DCS Control (0153): whether a consumer reads the memory reading now: the
+// flight log (logging on) or the diagnostic panel (shown), both only with
+// `[ofxr] diag_vram`. The panel's lock is taken only when the answer hangs on
+// it (diag_vram on, logging off).
+[[nodiscard]] bool vram_wanted(SessionState& state) noexcept {
+    const bool logging = state.diag_vram && xrfg::bridge_flight_logger().enabled();
+    const bool panel = state.diag_vram && !logging && state.fps_overlay &&
+        state.fps_overlay->diagnostic_visible();
+    return xrfg::gpu_stats_vram_wanted(state.diag_vram, logging, panel);
+}
+
+// DCS Control (0153): the sampler reads memory only while a consumer reads
+// it; on each xrEndFrame, after apply_live_diag_vram.
+void apply_vram_demand(SessionState& state) noexcept {
+    if (!state.gpu_stats) {
+        return;
+    }
+    const bool wanted = vram_wanted(state);
+    if (wanted != state.vram_sampling) {
+        state.vram_sampling = wanted;
+        state.gpu_stats->set_sample_vram(wanted);
+    }
+}
+
 void ensure_gpu_stats(SessionState& state) noexcept {
     const bool busy = state.adaptive_active.load();
     if (state.gpu_stats_tried || (!busy && !state.diag_vram)) {
@@ -19873,8 +19900,11 @@ void ensure_gpu_stats(SessionState& state) noexcept {
         if (found) {
             // Busy time is sampled for as long as the session lives once it
             // is wanted: adaptive control can be turned on again.
+            // DCS Control (0153): memory only with a consumer (vram_wanted;
+            // apply_vram_demand follows it from here).
+            state.vram_sampling = vram_wanted(state);
             state.gpu_stats = std::make_unique<xrfg::GpuStatsSampler>(
-                adapter, true, state.diag_vram,
+                adapter, true, state.vram_sampling,
                 &state.application_frames_ended);
         }
     } catch (...) {
@@ -19930,7 +19960,7 @@ void apply_live_diag_vram(SessionState& state) noexcept {
     }
     state.diag_vram = live != 0;
     if (state.gpu_stats) {
-        state.gpu_stats->set_sample_vram(state.diag_vram);
+        apply_vram_demand(state); // DCS Control (0153): was diag_vram alone
     } else if (state.diag_vram && (state.d3d12_device || state.d3d11_device)) {
         ensure_gpu_stats(state);
     }
@@ -20277,6 +20307,7 @@ XrResult layer_end_frame_impl(
     apply_live_frame_multiplier(state, use_continuous_presenter);
     apply_embedded_control(state);
     apply_live_diag_vram(*state); // DCS Control (0095)
+    apply_vram_demand(*state); // DCS Control (0153)
     log_vram_status(*state); // DCS VR Control (0011)
     const bool manually_disarmed = state->manual_control.stop_requested();
     if (manually_disarmed && !state->manual_stop_applied) {
@@ -20319,7 +20350,11 @@ XrResult layer_end_frame_impl(
         // DCS VR Control (0007): `[ofxr] diag_vram`.
         std::optional<xrfg::VramStatus> vram;
         if (state->diag_vram && state->gpu_stats) {
-            vram = state->gpu_stats->snapshot().vram;
+            // DCS Control (0153): a reading from before the panel was shown
+            // (memory not wanted then) is not passed off as current.
+            vram = xrfg::gpu_stats_vram_for_panel(
+                state->gpu_stats->snapshot(),
+                steady_nanoseconds(std::chrono::steady_clock::now()));
         }
         gpu_lock.unlock();
         state->fps_overlay->set_generation_status(generation);

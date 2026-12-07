@@ -52,8 +52,11 @@ struct GpuStatsSampler::Impl {
     mutable std::mutex mutex;
     std::condition_variable condition;
     bool stop{};
+    bool vram_kick{};              // mutex; DCS Control (0153)
     latency::GpuBusyMeter meter;   // mutex
     VramStatus vram;               // mutex
+    latency::Nanoseconds vram_at{};   // mutex; DCS Control (0153)
+    std::uint64_t vram_samples{};     // mutex; DCS Control (0153)
     std::thread thread;
 
     [[nodiscard]] bool query_running_time(
@@ -200,8 +203,11 @@ struct GpuStatsSampler::Impl {
             }
             status.adapter_used = any ? resident : 0;
         }
+        const latency::Nanoseconds at = steady_now(); // DCS Control (0153)
         std::scoped_lock lock(mutex);
         vram = status;
+        vram_at = at;
+        ++vram_samples;
     }
 
     void run() noexcept {
@@ -228,9 +234,13 @@ struct GpuStatsSampler::Impl {
                     wake = now + std::chrono::milliseconds(kBusyIntervalMs);
                 }
                 std::unique_lock lock(mutex);
-                if (condition.wait_until(lock, wake, [&] { return stop; })) {
+                // DCS Control (0153): set_sample_vram(true) wakes it early
+                // (vram_kick); only memory is due then, busy keeps next_busy.
+                if (condition.wait_until(lock, wake, [&] { return stop || vram_kick; }) &&
+                    stop) {
                     return;
                 }
+                vram_kick = false;
             }
         } catch (...) {
         }
@@ -272,7 +282,16 @@ GpuStatsSampler::~GpuStatsSampler() {
 
 void GpuStatsSampler::set_sample_vram(bool sample_vram) noexcept {
     if (impl_) {
-        impl_->sample_vram.store(sample_vram, std::memory_order_relaxed);
+        const bool was = impl_->sample_vram.exchange(sample_vram, std::memory_order_relaxed);
+        // DCS Control (0153): turned on: the thread wakes now and reads memory
+        // (its next_vram is already due), not at its next busy sample.
+        if (sample_vram && !was && impl_->thread.joinable()) {
+            {
+                std::scoped_lock lock(impl_->mutex);
+                impl_->vram_kick = true;
+            }
+            impl_->condition.notify_all();
+        }
     }
 }
 
@@ -284,6 +303,8 @@ GpuStatsSnapshot GpuStatsSampler::snapshot() const noexcept {
     std::scoped_lock lock(impl_->mutex);
     snapshot.busy = impl_->meter.latest();
     snapshot.vram = impl_->vram;
+    snapshot.vram_at = impl_->vram_at;           // DCS Control (0153)
+    snapshot.vram_samples = impl_->vram_samples; // DCS Control (0153)
     return snapshot;
 }
 
