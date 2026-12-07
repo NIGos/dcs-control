@@ -2371,6 +2371,110 @@ replace('standalone/host.cpp', '''        if (host_log==INVALID_HANDLE_VALUE) ho
             (directory/L"CheekyFoveatedDLSS-Host.log").c_str(),cheeky::dcsvr::dcs_runtime_log_roll_bytes));
         if (host_log==INVALID_HANDLE_VALUE) host_log=CreateFileW((directory/L"CheekyFoveatedDLSS-Host.log").c_str(),FILE_APPEND_DATA,''')
 
+# The game's exposure on the D3D11 -> D3D12 transport (2026-12-07, final audit O_DLSS_MASKS §4; CHEEKY_EXPOSURE.md).
+# Upstream gave the private D3D12 feature ExposureTexture = null and wrote the pre-exposure under "Pre.Exposure" /
+# "Exposure.Scale", names NGX never reads ("DLSS.Pre.Exposure" / "DLSS.Exposure.Scale"). With DLSS auto exposure off
+# DLSS saw DCS's night scene unexposed. Now, with auto exposure off only, the game's exposure texture is copied into a
+# shared texture like the other inputs and passed with the game's pre-exposure and scale; with auto exposure on the
+# private parameter block gets exactly what it got before (dcs_transport_exposure.inc). One log line per view when
+# that changes: "DCS transport exposure view=...". Fixture: --transport-dcs-exposure (dcs_transport_exposure_tests.inc).
+shutil.copyfile(root / 'patches/cheeky/dcs_transport_exposure.inc', source / 'src/dcs_transport_exposure.inc')
+replace(transport, '''    SharedTexture nr_motion_vectors;
+    bool native_sr{};''', '''    SharedTexture nr_motion_vectors;
+    SharedTexture dcs_exposure; // DCS Control: the game's ExposureTexture (auto exposure off only).
+    bool native_sr{};''')
+replace(transport, '''    release_shared_texture(textures.nr_color);
+    textures = {};''', '''    release_shared_texture(textures.nr_color);
+    release_shared_texture(textures.dcs_exposure);
+    textures = {};''')
+replace(transport, '''    TransportTextures textures{};
+    bool unordered{};
+};''', '''    TransportTextures textures{};
+    bool unordered{};
+    // DCS Control: the last exposure state logged for this view (dcs_transport_exposure.inc).
+    std::uint64_t dcs_exposure_logged{~0ULL};
+    float dcs_exposure_logged_pre{-1.0F}, dcs_exposure_logged_scale{-1.0F};
+};''')
+replace(transport, '''    bool format_support_logged{};
+''', '''    bool format_support_logged{};
+    bool dcs_exposure_named{}; // DCS Control: DLSS.Pre.Exposure / DLSS.Exposure.Scale written to ngx_parameters.
+''')
+replace(transport, '''void mirror_transport_parameters(
+''', '''#include "dcs_transport_exposure.inc"
+
+void mirror_transport_parameters(
+''')
+replace(transport, '''    contract.pre_exposure = get_float(parameters, "Pre.Exposure", 1.0F);
+    contract.exposure_scale = get_float(parameters, "Exposure.Scale", 1.0F);''', '''    // DCS Control: the NGX names (DLSS.*); upstream read only the unprefixed ones, so the values were always 1.
+    contract.pre_exposure = dcs_exposure_float(parameters, "DLSS.Pre.Exposure", "Pre.Exposure");
+    contract.exposure_scale = dcs_exposure_float(parameters, "DLSS.Exposure.Scale", "Exposure.Scale");''')
+replace(transport, '''    if (!native_sr) { // The game's own DLSS reads its inputs directly.
+''', '''    ID3D12Resource* dcs_exposure12{}; // DCS Control: the game's exposure, auto exposure off only.
+    if (!native_sr) { // The game's own DLSS reads its inputs directly.
+''')
+replace(transport, '''        0U, 0U, 0U, motion, 0U, &mv_box);
+    }
+''', '''        0U, 0U, 0U, motion, 0U, &mv_box);
+    dcs_exposure12 = dcs_copy_transport_exposure(*device, *view, context, parameters, contract);
+    }
+''')
+replace(transport, '''        D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+
+    // measure_dlss is decided''', '''        D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    if (dcs_exposure12) transition(device->command_list12, dcs_exposure12,
+        D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+
+    // measure_dlss is decided''')
+replace(transport, '''        mirror_transport_parameters(
+            device->ngx_parameters,
+            parameters,
+            contract
+        );
+''', '''        mirror_transport_parameters(
+            device->ngx_parameters,
+            parameters,
+            contract
+        );
+        dcs_mirror_transport_exposure(*device, contract, dcs_exposure12);
+''')
+replace(transport, '''    inputs.output = textures.output.resource12;
+    mirror_transport_parameters(device->ngx_parameters, parameters, contract);
+''', '''    inputs.output = textures.output.resource12;
+    inputs.exposure = dcs_exposure12;
+    mirror_transport_parameters(device->ngx_parameters, parameters, contract);
+    dcs_mirror_transport_exposure(*device, contract, dcs_exposure12);
+''')
+replace(transport, '''    if (FAILED(device->command_list12->Close())) {
+        release(context4);
+        return reject_transport(D3D11TransportStatus::synchronization_failed);
+    }
+    // lists is declared''', '''    if (dcs_exposure12) transition(device->command_list12, dcs_exposure12,
+        D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON);
+    if (FAILED(device->command_list12->Close())) {
+        release(context4);
+        return reject_transport(D3D11TransportStatus::synchronization_failed);
+    }
+    // lists is declared''')
+shutil.copyfile(root / 'patches/cheeky/dcs_transport_exposure_tests.inc', source / 'tests/dcs_transport_exposure_tests.inc')
+replace('tests/runtime_host_tests.cpp', '#include "dcs_live_reload_host_tests.inc"\n',
+    '#include "dcs_live_reload_host_tests.inc"\n#include "dcs_transport_exposure_tests.inc"\n')
+replace('tests/runtime_host_tests.cpp', '''            else if (arg == "--transport-dcs-deferred-transport-fail") { transport = dx11 = dcs_deferred_mode = true; dcs_deferred_scenario = 4; }
+''', '''            else if (arg == "--transport-dcs-deferred-transport-fail") { transport = dx11 = dcs_deferred_mode = true; dcs_deferred_scenario = 4; }
+            else if (arg == "--transport-dcs-exposure") { transport = dx11 = dcs_exposure_mode = true; }
+''')
+replace('tests/runtime_host_tests.cpp', '''        if (dcs_deferred_mode && dcs_deferred_scenario == 4) {''', '''        if (dcs_exposure_mode) { // DCS Control: the game's exposure on the transport (dcs_transport_exposure.inc)
+            verify_dcs_transport_exposure(command, attachment, get, device11.Get(), context11.Get(), fake_ngx,
+                directory / "CheekyFoveatedDLSS-Standalone.log");
+            detach(attachment);
+            puts("PASS: DCS transport exposure: auto exposure off passes the game's texture and DLSS.Pre.Exposure, on passes exactly what upstream did");
+            return 0;
+        }
+        if (dcs_deferred_mode && dcs_deferred_scenario == 4) {''')
+replace('cmake/Standalone.cmake', '''    add_test(NAME CheekyRuntimeStandalone-TransportDcsDeferredTransportFail COMMAND CheekyRuntimeHostTests --transport-dcs-deferred-transport-fail)
+''', '''    add_test(NAME CheekyRuntimeStandalone-TransportDcsDeferredTransportFail COMMAND CheekyRuntimeHostTests --transport-dcs-deferred-transport-fail)
+    add_test(NAME CheekyRuntimeStandalone-TransportDcsExposure COMMAND CheekyRuntimeHostTests --transport-dcs-exposure)
+''')
+
 # The D3D shaders are embedded as bytecode (src/d3d_shaders.hpp, generated by Cheeky's scripts/build-d3d-shaders.py
 # with the Windows SDK fxc); the build never compiles HLSL. Regenerate it whenever the patched shader sources no
 # longer match it, so the shader patches above reach the GPU. (Until 2026-10-18 nothing did this: the 2026-10-07
