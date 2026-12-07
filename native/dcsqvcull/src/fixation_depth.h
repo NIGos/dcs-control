@@ -1879,6 +1879,19 @@ void DrawRearm() {
 }
 void OvlDrawSeh(ID3D11DeviceContext* c);  // below (cockpit ipd: an overlay pass's draw, probe)
 extern bool g_mkReplay;  // [DLSS] EdgeRepairLightMask (below)
+// RtLeanOff 8192 (E2, MASK_REPLAY.md): the blend state, factor and sample mask MaskDraw read for the draw in flight,
+// with its reference, when that draw is to be replayed; MaskReplayBegin takes them instead of reading them again.
+// Lives from MaskDraw to the end of the draw hook (FD_DRAW_BODY drops what Begin did not take).
+struct MaskCarry {
+  ID3D11BlendState* bs = nullptr;
+  float bf[4] = {};
+  UINT bm = 0;
+};
+MaskCarry g_mkCarry;
+inline void MaskCarryDrop() {
+  if (g_mkCarry.bs) g_mkCarry.bs->Release();
+  g_mkCarry = MaskCarry{};
+}
 extern bool g_mkDepthNext;
 extern bool g_mkArmOwn;
 bool MaskReplayBeginSeh();
@@ -1919,6 +1932,7 @@ void MaskCostAdd(int64_t t0, bool replay);
   }                                                                    \
   g_mkReplay = false;                                                  \
   g_mkDepthNext = false;                                               \
+  if (g_mkCarry.bs) MaskCarryDrop(); /* E2: not taken by a replay */   \
   if (ours) DrawPostSeh(act);
 bool SplitDrawSeh(ID3D11DeviceContext* c, UINT n, UINT sv);  // below (cockpit ipd phase 2)
 void STDMETHODCALLTYPE DhDraw(ID3D11DeviceContext* c, UINT n, UINT sv) {
@@ -1936,6 +1950,7 @@ void STDMETHODCALLTYPE DhDraw(ID3D11DeviceContext* c, UINT n, UINT sv) {
     const int act = ours ? DrawPreSeh(fdexport::kDkDraw, n, 1) : 0;
     reinterpret_cast<DrawFnT>(g_dOrig[fdexport::kDkDraw])(c, n, sv);
     g_mkReplay = false;  // not replayed on this path
+    if (g_mkCarry.bs) MaskCarryDrop();
     if (ours) DrawPostSeh(act);
     return;
   }
@@ -5768,15 +5783,33 @@ inline ::dmask::RtBlend RtBlendOf(const D3D11_RENDER_TARGET_BLEND_DESC& r) {
   b.src = r.SrcBlend, b.dst = r.DestBlend, b.op = r.BlendOp, b.srcA = r.SrcBlendAlpha, b.dstA = r.DestBlendAlpha;
   return b;
 }
+// RtLeanOff 8192 (E2 / E3, MASK_REPLAY.md): the replays reuse what this draw's classification read. Off with the bit
+// set and with [DLSS] ReplayLegacy (the replays as before R1-R2).
+inline bool MaskReuse() { return SmallRt(kSr3MaskReplay) && !::dmask::g_replayLegacy.load(std::memory_order_relaxed); }
+void MaskDrawBody(int kind, UINT count, ID3D11BlendState* bs);
+// E2: the blend state MaskDraw read goes to MaskReplayBegin (g_mkCarry, with its reference) when the draw is replayed
+// with the reuse on; else it is released here as before. Nothing is bound between this read and Begin's use: the rest of
+// DrawPre reads only (or swaps a tone map's shader in the colour pass, never a mask pass), then DCS's own draw.
 void MaskDraw(int kind, UINT count) {
   g_mkKind = ::dmask::kRkNone;
   g_mkReplay = false;
   g_mkDepthNext = false;
+  if (g_mkCarry.bs) MaskCarryDrop();  // (an earlier draw's, should none be left: never carried over)
   ID3D11BlendState* bs = nullptr;
   float f[4];
   UINT m = 0;
   g_s.ctx->OMGetBlendState(&bs, f, &m);
   if (!bs) return;
+  MaskDrawBody(kind, count, bs);
+  if (g_mkReplay && MaskReuse()) {
+    g_mkCarry.bs = bs;  // the reference OMGetBlendState gave, handed on
+    g_mkCarry.bf[0] = f[0], g_mkCarry.bf[1] = f[1], g_mkCarry.bf[2] = f[2], g_mkCarry.bf[3] = f[3];
+    g_mkCarry.bm = m;
+  } else {
+    bs->Release();
+  }
+}
+void MaskDrawBody(int kind, UINT count, ID3D11BlendState* bs) {
   ::dmask::RtBlend rb;  // RT0's blend (R2: from the cache of blend states already read)
   if (::dmask::g_replayLegacy.load(std::memory_order_relaxed) || !g_clsBlend.Find(bs, &rb)) {
     D3D11_BLEND_DESC d{};
@@ -5789,7 +5822,7 @@ void MaskDraw(int kind, UINT count) {
   } else {
     ::dmask::g_clsHits.fetch_add(1, std::memory_order_relaxed);
   }
-  bs->Release();
+  // (bs: released or handed on by the caller, MaskDraw)
   if (g_mkCockpit) {  // TransparentCockpitPass: only the glass (dmask::IsGlassBlend)
     if (::dmask::IsGlassBlend(rb) && ::dmask::GlassMasksOn()) g_mkKind = ::dmask::kRkGlass;
     g_mkReplay = g_mkKind != ::dmask::kRkNone;
@@ -5836,8 +5869,25 @@ struct MaskSaved {
   ID3D11PixelShader* ps = nullptr;
   ID3D11ClassInstance* inst[256] = {};
   UINT nInst = 256;
+  // E3 (RtLeanOff 8192): false when the pixel shader was not read (the glass replay keeps DCS's): MaskReplayEnd does
+  // not set it again. Every save sets it (MaskSavedReset's short path does not clear the block).
+  bool psRead = true;
 };
 MaskSaved g_mkSaved;
+// [DLSS] ReplayVerify with E3: the glass replay's pixel shader and class instances as Begin read them (the read E3
+// leaves out), compared with what End finds bound; released in End (or by MaskSavedDrop).
+struct MaskPsCheck {
+  ID3D11PixelShader* ps = nullptr;
+  ID3D11ClassInstance* inst[256] = {};
+  UINT nInst = 0;
+  bool held = false;
+  void Drop() {
+    if (ps) ps->Release();
+    for (UINT i = 0; i < nInst && i < 256; ++i) if (inst[i]) inst[i]->Release();
+    *this = MaskPsCheck{};
+  }
+};
+MaskPsCheck g_mkPsCheck;
 bool g_mkBound = false;  // DCS's targets / blend / PS are swapped for the replay (MaskReplayEnd puts them back)
 // Small render-thread round, kSrMaskSave (config.inc): true while g_mkSaved holds no reference and every pointer slot of
 // it is null (set only where the code has just released and nulled every slot it filled: the end of MaskReplayEnd,
@@ -5868,6 +5918,7 @@ void MaskSavedDrop() {
   if (sv.ps) sv.ps->Release(), sv.ps = nullptr;
   for (UINT i = 0; i < sv.nInst && i < 256; ++i) if (sv.inst[i]) sv.inst[i]->Release(), sv.inst[i] = nullptr;
   sv.nInst = 0;
+  if (g_mkPsCheck.held) g_mkPsCheck.Drop();
 }
 // DCS's output-merger UAVs, kept with its targets for MaskReplayEnd (every slot null when none, the usual case).
 void MaskSaveUavs(ID3D11DeviceContext* c, MaskSaved& sv) {
@@ -5883,6 +5934,7 @@ bool MaskReplayFxDepthBegin() {
   if (v < 0 || v > 3 || !s.ctx || !g_omOrig || g_mkBroken || !g_fxDepthPs || !g_fxDepthBlend || !g_pmMask.rtv[v]) return false;
   MaskSaved& sv = g_mkSaved;
   MaskSavedReset(sv);
+  sv.psRead = true;
   s.ctx->OMGetRenderTargets(8, sv.rtv, &sv.dsv);
   MaskSaveUavs(s.ctx, sv);
   s.ctx->OMGetBlendState(&sv.bs, sv.bf, &sv.bm);
@@ -5920,6 +5972,7 @@ bool MaskReplayBegin() {
   if (v < 0 || v > 3 || !s.ctx || !s.dev || !g_omOrig || g_mkBroken) return false;
   MaskSaved& sv = g_mkSaved;
   MaskSavedReset(sv);
+  sv.psRead = true;
   s.ctx->OMGetRenderTargets(8, sv.rtv, &sv.dsv);
   if (!sv.rtv[0]) {
     for (auto*& r : sv.rtv) if (r) r->Release(), r = nullptr;
@@ -6071,8 +6124,45 @@ bool MaskReplayBegin() {
     return false;
   }
   MaskSaveUavs(s.ctx, sv);
-  s.ctx->OMGetBlendState(&sv.bs, sv.bf, &sv.bm);
-  s.ctx->PSGetShader(&sv.ps, sv.inst, &sv.nInst);
+  const bool verify = ::dmask::g_replayVerify.load(std::memory_order_relaxed);
+  if (g_mkCarry.bs) {
+    // E2 (RtLeanOff 8192): the blend state, factor and sample mask MaskDraw read for this draw, with its reference.
+    sv.bs = g_mkCarry.bs;
+    for (int i = 0; i < 4; ++i) sv.bf[i] = g_mkCarry.bf[i];
+    sv.bm = g_mkCarry.bm;
+    g_mkCarry = MaskCarry{};
+    if (verify) {  // [DLSS] ReplayVerify: the read E2 leaves out, compared; the fresh one is put back on a difference
+      ID3D11BlendState* fb = nullptr;
+      float ff[4] = {};
+      UINT fm = 0;
+      s.ctx->OMGetBlendState(&fb, ff, &fm);
+      ::dmask::g_rvBlend.fetch_add(1, std::memory_order_relaxed);
+      if (fb != sv.bs || memcmp(ff, sv.bf, sizeof ff) != 0 || fm != sv.bm) {
+        ::dmask::g_rvBlendDiff.fetch_add(1, std::memory_order_relaxed);
+        if (sv.bs) sv.bs->Release();
+        sv.bs = fb;
+        for (int i = 0; i < 4; ++i) sv.bf[i] = ff[i];
+        sv.bm = fm;
+      } else if (fb) {
+        fb->Release();
+      }
+    }
+  } else {
+    s.ctx->OMGetBlendState(&sv.bs, sv.bf, &sv.bm);
+  }
+  if (g_mkKind == ::dmask::kRkGlass && MaskReuse()) {
+    // E3 (RtLeanOff 8192): the glass replay runs DCS's own pixel shader (below): nothing to save, nothing to put back.
+    sv.psRead = false;
+    sv.ps = nullptr;
+    sv.nInst = 0;
+    if (verify) {  // [DLSS] ReplayVerify: DCS's shader as Begin finds it, compared in End with what is bound then
+      g_mkPsCheck.nInst = 256;
+      s.ctx->PSGetShader(&g_mkPsCheck.ps, g_mkPsCheck.inst, &g_mkPsCheck.nInst);
+      g_mkPsCheck.held = true;
+    }
+  } else {
+    s.ctx->PSGetShader(&sv.ps, sv.inst, &sv.nInst);
+  }
   if (g_mkKind == ::dmask::kRkGlass) {
     // The cockpit glass: DCS's own pixel shader again (its second output is the glass's transmittance colour).
     ID3D11RenderTargetView* mine = g_gmMask.rtv[v];
@@ -6127,7 +6217,27 @@ void MaskReplayEnd() {
     g_omOrig(s.ctx, n, sv.rtv, sv.dsv);
   }
   s.ctx->OMSetBlendState(sv.bs, sv.bf, sv.bm);
-  s.ctx->PSSetShader(sv.ps, sv.nInst ? sv.inst : nullptr, sv.nInst);
+  if (sv.psRead) {
+    s.ctx->PSSetShader(sv.ps, sv.nInst ? sv.inst : nullptr, sv.nInst);
+  } else if (g_mkPsCheck.held) {
+    // E3 with [DLSS] ReplayVerify: the shader bound now must be the one Begin found (the glass replay set none); on a
+    // difference Begin's is put back, as the save / restore would have.
+    MaskPsCheck& pc = g_mkPsCheck;
+    ID3D11PixelShader* now = nullptr;
+    ID3D11ClassInstance* nowInst[256] = {};
+    UINT nowN = 256;
+    s.ctx->PSGetShader(&now, nowInst, &nowN);
+    ::dmask::g_rvPs.fetch_add(1, std::memory_order_relaxed);
+    bool same = now == pc.ps && nowN == pc.nInst;
+    for (UINT i = 0; same && i < nowN && i < 256; ++i) same = nowInst[i] == pc.inst[i];
+    if (!same) {
+      ::dmask::g_rvPsDiff.fetch_add(1, std::memory_order_relaxed);
+      s.ctx->PSSetShader(pc.ps, pc.nInst ? pc.inst : nullptr, pc.nInst);
+    }
+    if (now) now->Release();
+    for (UINT i = 0; i < nowN && i < 256; ++i) if (nowInst[i]) nowInst[i]->Release();
+    pc.Drop();
+  }
   for (auto*& r : sv.rtv) if (r) r->Release(), r = nullptr;
   if (sv.dsv) sv.dsv->Release(), sv.dsv = nullptr;
   if (lean) {
@@ -6139,6 +6249,7 @@ void MaskReplayEnd() {
   if (sv.ps) sv.ps->Release(), sv.ps = nullptr;
   for (UINT i = 0; i < sv.nInst && i < 256; ++i) if (sv.inst[i]) sv.inst[i]->Release(), sv.inst[i] = nullptr;
   sv.nInst = 0;
+  sv.psRead = true;
   g_mkBound = false;
   g_mkSavedClean = true;  // every slot filled by the save released and nulled above
 }
@@ -7663,6 +7774,7 @@ void OnBoundaryInner(void* pass, bool begin) {
         g_mkView = -1;
         g_mkReplay = false;
         g_mkDepthNext = false;
+        MaskCarryDrop();
         MaskDisarm();
         MaskTargetDrop();
       }
@@ -8104,8 +8216,8 @@ void Uninstall(bool keepExports = true) {
   g_mkView = -1;
   g_mkCockpit = g_mkDecal = false;
   for (auto& fr : g_mkFrame) fr = ~0ull;
-  if (drained) MaskTargetDrop();  // the replays' held colour target (not drained: left, as the masks below)
-  else g_mkTarget = MaskTarget{};
+  if (drained) MaskTargetDrop(), MaskCarryDrop(), g_mkPsCheck.Drop();  // the replays' held colour target (not drained: left, as the masks below)
+  else g_mkTarget = MaskTarget{}, g_mkCarry = MaskCarry{}, g_mkPsCheck = MaskPsCheck{};
   EffectsTraceCloseClass();  // the effects trace: its open class's target reference
   g_etrPass = false;
   if (!drained) {  // the light / alpha / glass masks, their views, blend states and pixel shader kept (see above)

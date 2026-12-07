@@ -214,6 +214,7 @@ void LoadConfig(bool initial) {
     c.dlssIgnoreDriverPreset = GetPrivateProfileIntW(L"DLSS", L"IgnoreDriverPreset", 0, ini.c_str()) != 0;
     c.dlssInstrument = GetPrivateProfileIntW(L"DLSS", L"Instrument", 0, ini.c_str()) != 0;  // R130 (dev, read-only)
     c.dlssReplayLegacy = GetPrivateProfileIntW(L"DLSS", L"ReplayLegacy", 0, ini.c_str()) != 0;  // R1-R2 A/B (dev)
+    c.dlssReplayVerify = GetPrivateProfileIntW(L"DLSS", L"ReplayVerify", 0, ini.c_str()) != 0;  // RtLeanOff 8192 check (dev)
     c.dlssReleaseIdleSets = GetPrivateProfileIntW(L"DLSS", L"ReleaseIdleSets", 0, ini.c_str()) != 0;  // R132 (opt-in)
     c.dlssForceAutoExposure = GetPrivateProfileIntW(L"DLSS", L"ForceAutoExposure", 0, ini.c_str()) != 0;
     // [DLSS] edge repair and injection: every key read into c.dlss through its row of dkeys::kKeys (dlss_keys.h;

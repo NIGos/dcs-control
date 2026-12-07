@@ -773,7 +773,7 @@ void KeyTests() {
                      pt.find("texbind::ApplyVariant();") != std::string::npos &&
                      wk.find("srt2::Tick(g_cfg.smallExactLogSec") != std::string::npos &&
                      wk.find("defrec::DrainRetired(defrec::kDrainTick)") != std::string::npos;
-  Check(distinct && all == kSr2All && (earlier | kSr2All) == kRtLeanOffMask && each && wired,
+  Check(distinct && all == kSr2All && (earlier | kSr2All | kSr3All) == kRtLeanOffMask && each && wired,
         "small rt2: RtLeanOff bits 512 / 1024 / 2048 / 4096 distinct from the earlier rounds, kept by the key's mask, "
         "each holding only its own lever off; SmallRt2Timing read and wired; the tick drain and the line in the worker");
   // The line (pure): per-frame figures from a window's counters.

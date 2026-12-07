@@ -90,7 +90,7 @@ const NotParts kNotParts[] = {
      "suiteShadowInstCompile suiteGBufferInstCompile suiteGBufferTexCount suiteFxApplyCount suitePerEyePassCensus "
      "suiteDirectUploadCount suiteSrvSpanCount suiteJoinTailCount suiteShadowRecCount suiteGBufferRecCount "
      "suiteForwardRecCount suiteForwardSplit suiteGpuPassTiming suiteGpuPassStats suitePeriphLodTiming "
-     "suitePeriphLodImage suiteBenchPeripheralLod dlssInstrument dlssReplayLegacy suiteCascadeCacheTiming suiteChainFastTiming "
+     "suitePeriphLodImage suiteBenchPeripheralLod dlssInstrument dlssReplayLegacy dlssReplayVerify suiteCascadeCacheTiming suiteChainFastTiming "
      "suiteChainFastVerify suiteChainDeriveCensus suiteChainDeriveCensusMB suiteThreeViewsTiming suiteEarlyShaderCensus "
      "suitePeriphCensus suiteShaderFastTiming suiteShaderFastVerify suiteVramCount suiteVramCountSec "
      "suiteVramCountCreates suiteSplitFilterVerify suiteBenchSplitFilter suiteShadowInstVerify suiteBenchShadowInst "
@@ -387,10 +387,47 @@ void EarlyShadersUnderBench() {
     for (uint32_t o : bits) each = each && SmallRt(o);
     g_smallRtOff = smallOff0;
     // (small RT 2's bits 512..4096: test/small_rt2_test.h KeyTests)
-    Check(distinct && all == kSrAll && (kSrAll | kSr2All | first) == kRtLeanOffMask && loadMask && wired && each,
+    Check(distinct && all == kSrAll && (kSrAll | kSr2All | kSr3All | first) == kRtLeanOffMask && loadMask && wired && each,
           "invariants: [D3D] RtLeanOff's small render-thread bits (32 mask save, 64 texture-check prefetch, 128 pass "
           "record cache, 256 pass name compare) are distinct from the first round's, kept by the key's load, wired to "
           "SetSmallRtOff, and each holds only its own lever off");
+  }
+  {
+    // Mask replay round (config.inc kSr3MaskReplay, MASK_REPLAY.md): bit 8192 above every earlier round's, kept by the
+    // key's mask and by SetSmallRtOff, holding only its own lever off (SmallRt), off by default (0 ships: the default
+    // 512 leaves it clear); the replay's reuse also off with [DLSS] ReplayLegacy (fixdepth::MaskReuse). [DLSS]
+    // ReplayVerify read, handed to the replays and its line written by the worker.
+    const uint32_t earlier = 1u | 2u | 4u | 8u | 16u | kSrAll | kSr2All;
+    const uint32_t b = kSr3MaskReplay;
+    const bool distinct = b && !(b & (b - 1)) && !(b & earlier) && kSr3All == b && (earlier | b) == kRtLeanOffMask;
+    const uint32_t off0 = g_smallRtOff.load();
+    const bool legacy0 = ::dmask::g_replayLegacy.load();
+    bool each = true;
+    SetSmallRtOff(b);
+    each = each && !SmallRt(b) && !fixdepth::MaskReuse();
+    for (uint32_t o : std::initializer_list<uint32_t>{kSrMaskSave, kSrTexPrefetch, kSrPassRec, kSrPassIs, kSr2ClRelease,
+                                                     kSr2ObsLane, kSr2VbCount, kSr2TexFlags})
+      each = each && SmallRt(o);
+    SetSmallRtOff(earlier);
+    each = each && SmallRt(b) && fixdepth::MaskReuse();
+    ::dmask::g_replayLegacy = true;
+    each = each && !fixdepth::MaskReuse();
+    ::dmask::g_replayLegacy = legacy0;
+    SetSmallRtOff(kRtLeanOffDefault);
+    each = each && SmallRt(b) && (kRtLeanOffDefault & b) == 0;
+    g_smallRtOff = off0;
+    const std::string cl = ReadText(SrcDir() + L"main\\config_load.inc");
+    const std::string wk = ReadText(SrcDir() + L"main\\worker.inc");
+    const std::string cf = ReadText(SrcDir() + L"main\\config.inc");
+    const bool wired = cl.find("c.dlssReplayVerify = GetPrivateProfileIntW(L\"DLSS\", L\"ReplayVerify\", 0, ini.c_str()) != 0;") !=
+                           std::string::npos &&
+                       wk.find("::dmask::g_replayVerify.store(on, std::memory_order_relaxed);") != std::string::npos &&
+                       wk.find("::dmask::ReplayVerifyLine(") != std::string::npos &&
+                       cf.find("p.dlssReplayVerify = c.dlssReplayVerify;") != std::string::npos;
+    Check(distinct && each && wired,
+          "invariants: [D3D] RtLeanOff bit 8192 (mask replay reuse) is distinct from the earlier rounds, kept by the key's "
+          "mask, holds only its own lever off (also held off by [DLSS] ReplayLegacy), ships on; [DLSS] ReplayVerify is "
+          "read, reaches the replays and its line is written by the worker");
   }
   {
     // Small exact 2: [D3D] SmallExact2Off holds PassInfoCache and CheckBoundCache off and the collect census on, and
