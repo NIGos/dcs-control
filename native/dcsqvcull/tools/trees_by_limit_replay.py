@@ -8,12 +8,18 @@ flapping risk inside a window, an upper bound of the reaction time).
 Deciding frame: inside a frame-generation cadence (p50 on k = 2..4 vsyncs of the refresh), the frame of the next faster
 cadence below the slowest division seen (p95's k if it is on the grid too), as the governor; else 1000 / fps.
 
-Note: the replay judges the flight as it was flown. After a real switch the render thread gets lighter by the trees' RT
-cost and the GPU heavier by their GPU cost; --apply-effect models that (default 0.7 ms RT, 1.6 ms GPU).
+Closed loop (review 3, the default): the log was flown with the trees on, so while the replayed rule holds them stock
+each second is moved by the switch's effect: render thread lighter by --rt-effect, GPU heavier by --gpu-effect (default
+the worst measured: 0.96 ms, 2.0 ms). --open-loop replays the flight as flown (the first replay's mode). --sweep runs the
+measured effect range (RT 0.45-0.96 ms x GPU 1.3-2.0 ms) closed loop and prints one summary per effect. --old-rule
+replays the first rule (enter at G >= gpuCost + margin, leave at G <= margin), which bounced by construction.
+Own-effect bounces: switches back that the open-loop replay of the same rule does not take at that moment (the scene did
+not ask for them; only the rule's own effect did), counted in the summary as `own-effect`.
 
 Usage: python -I trees_by_limit_replay.py DcsQvCull.log [--hz 90] [--need 10] [--dwell 60] [--gpu-cost 2.0]
-       [--margin 1.0] [--render-pct 85] [--apply-effect]
-Output: one line per switch, then a summary line `replay: ...`.
+       [--rt-cost 1.0] [--margin 1.0] [--render-pct 85] [--rt-effect 0.96] [--gpu-effect 2.0] [--open-loop] [--sweep]
+       [--old-rule]
+Output: one line per switch, then a summary line `replay: ...` (with --sweep one summary per effect).
 """
 from __future__ import annotations
 
@@ -38,6 +44,8 @@ class Rule:
     need: int = 10
     dwell: int = 60
     render_pct: int = 85
+    rt_cost: float = 1.0
+    old: bool = False  # the first rule (bounced by construction), for comparison
 
 
 @dataclass
@@ -53,15 +61,29 @@ class State:
 
 def step(s: State, r: Rule, rt: float, gpu: float, budget: float, t: float) -> str:
     """Mirror of treelim::Step (mode 1). Returns '', 'stock' or 'on'."""
+    want = wants(s.stock, r, rt, gpu, budget)
+    return advance(s, r, rt, gpu, budget, t, want)
+
+
+def wants(stock: bool, r: Rule, rt: float, gpu: float, budget: float) -> bool:
+    if rt < 0 or gpu < 0 or budget <= 0 or rt > MAX_RT_FRAMES * budget:
+        return False
+    if r.old:
+        if stock:
+            return rt - gpu <= r.margin or rt < (r.render_pct - 10) / 100.0 * budget
+        return rt >= r.render_pct / 100.0 * budget and rt - gpu >= r.gpu_cost + r.margin
+    shift = r.gpu_cost + r.rt_cost
+    if stock:
+        return rt - gpu <= r.margin / 2 or rt + r.rt_cost < (r.render_pct - 10) / 100.0 * budget
+    return rt >= r.render_pct / 100.0 * budget and rt - gpu - shift >= r.margin
+
+
+def advance(s: State, r: Rule, rt: float, gpu: float, budget: float, t: float, want: bool) -> str:
     if s.dwell <= 0:
         s.dwell = r.dwell
     if rt < 0 or gpu < 0 or budget <= 0 or rt > MAX_RT_FRAMES * budget:
         s.streak = 0
         return ""
-    if s.stock:
-        want = rt - gpu <= r.margin or rt < (r.render_pct - 10) / 100.0 * budget
-    else:
-        want = rt >= r.render_pct / 100.0 * budget and rt - gpu >= r.gpu_cost + r.margin
     s.streak = s.streak + 1 if want else 0
     if s.streak < max(1, r.need) or t - s.last_change < s.dwell:
         return ""
@@ -117,8 +139,11 @@ def parse(lines, hz_default: int):
     return out
 
 
-def replay(windows, r: Rule, apply_effect: bool, rt_effect=0.7, gpu_effect=1.6):
+def replay(windows, r: Rule, apply_effect: bool, rt_effect=0.96, gpu_effect=2.0):
+    """apply_effect: closed loop (the seconds are moved by the effect while stock). s.own counts own-effect bounces:
+    switches back whose condition the flown (unmoved) second did not meet."""
     s = State()
+    s.own = 0
     t = 0.0
     judged = stock_secs = 0
     for (tw, secs, fps, p50, p95, busy, gpu, hz) in windows:
@@ -131,13 +156,22 @@ def replay(windows, r: Rule, apply_effect: bool, rt_effect=0.7, gpu_effect=1.6):
             rr, gg = rt, g
             if valid and apply_effect and s.stock:
                 rr, gg = rt - rt_effect, g + gpu_effect
+            flown_wants = wants(s.stock, r, rt, g, b)
             e = step(s, r, rr, gg, b, t)
+            if e == "on" and not flown_wants:
+                s.own += 1
             if valid:
                 judged += 1
                 stock_secs += 1 if s.stock else 0
             if e:
                 s.events.append((tw, e, rr, gg, b))
     return s, judged, stock_secs
+
+
+def summary(windows, s, judged, stock_secs, label=""):
+    share = 100.0 * stock_secs / judged if judged else 0.0
+    return (f"replay{label}: {len(windows)} perf lines, {judged} judged s, switches {s.switches} (bounces {s.bounces}, "
+            f"own-effect {s.own}), stock {stock_secs} s ({share:.1f} %)")
 
 
 def main(argv=None) -> int:
@@ -149,18 +183,29 @@ def main(argv=None) -> int:
     ap.add_argument("--gpu-cost", type=float, default=2.0)
     ap.add_argument("--margin", type=float, default=1.0)
     ap.add_argument("--render-pct", type=int, default=85)
-    ap.add_argument("--apply-effect", action="store_true")
+    ap.add_argument("--rt-cost", type=float, default=1.0)
+    ap.add_argument("--rt-effect", type=float, default=0.96)
+    ap.add_argument("--gpu-effect", type=float, default=2.0)
+    ap.add_argument("--open-loop", action="store_true")
+    ap.add_argument("--apply-effect", action="store_true", help="kept for old command lines: closed loop is the default")
+    ap.add_argument("--sweep", action="store_true")
+    ap.add_argument("--old-rule", action="store_true")
     a = ap.parse_args(argv)
     with open(a.log, encoding="utf-8", errors="replace") as f:
         windows = parse(f, a.hz)
-    r = Rule(a.gpu_cost, a.margin, a.need, a.dwell, a.render_pct)
-    s, judged, stock_secs = replay(windows, r, a.apply_effect)
+    r = Rule(a.gpu_cost, a.margin, a.need, a.dwell, a.render_pct, a.rt_cost, a.old_rule)
+    if a.sweep:
+        for rte in (0.45, 0.7, 0.96):
+            for ge in (1.3, 1.6, 2.0):
+                s, judged, stock_secs = replay(windows, r, True, rte, ge)
+                print(summary(windows, s, judged, stock_secs, f" (closed loop, effect RT {rte:.2f} GPU {ge:.2f} ms)"))
+        return 0
+    s, judged, stock_secs = replay(windows, r, not a.open_loop, a.rt_effect, a.gpu_effect)
     for (tw, e, rt, g, b) in s.events:
         hh, rem = divmod(int(tw) % 86400, 3600)
         print(f"{hh:02d}:{rem // 60:02d}:{rem % 60:02d} -> {e}: render thread {rt:.1f} ms, GPU {g:.1f} ms, frame {b:.1f} ms")
-    share = 100.0 * stock_secs / judged if judged else 0.0
-    print(f"replay: {len(windows)} perf lines, {judged} judged s, switches {s.switches} (bounces {s.bounces}), "
-          f"stock {stock_secs} s ({share:.1f} %)")
+    print(summary(windows, s, judged, stock_secs, " (open loop)" if a.open_loop else
+                  f" (closed loop, effect RT {a.rt_effect:.2f} GPU {a.gpu_effect:.2f} ms)"))
     return 0
 
 

@@ -604,6 +604,7 @@ void LoadConfig(bool initial) {
     // N4 (trees_by_limit.h): live (perf_mon.h reads it every second)
     c.treesByLimit = clampInt(L"D3D", L"TreesByLimit", 0, 0, 2);
     c.treesByLimitGpuMs = (std::max)(0.0, (std::min)(20.0, ReadDouble(L"D3D", L"TreesByLimitGpuMs", 2.0, ini)));
+    c.treesByLimitRtMs = (std::max)(0.0, (std::min)(20.0, ReadDouble(L"D3D", L"TreesByLimitRtMs", 1.0, ini)));
     c.treesByLimitMarginMs = (std::max)(0.0, (std::min)(20.0, ReadDouble(L"D3D", L"TreesByLimitMarginMs", 1.0, ini)));
     c.treesByLimitSec = clampInt(L"D3D", L"TreesByLimitSec", 10, 1, 600);
     c.treesByLimitDwellSec = clampInt(L"D3D", L"TreesByLimitDwellSec", 60, 5, 3600);

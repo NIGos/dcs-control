@@ -368,6 +368,7 @@ struct Config {
   // the GPU has room for them. [D3D] TreesByLimit 0 off (default), 1 on, 2 observe (log only); tuning below.
   int treesByLimit = 0;
   double treesByLimitGpuMs = 2.0;   // [D3D] TreesByLimitGpuMs: GPU ms per frame the trees add when stock
+  double treesByLimitRtMs = 1.0;    // [D3D] TreesByLimitRtMs: render-thread ms per frame the trees cost when on
   double treesByLimitMarginMs = 1.0;  // [D3D] TreesByLimitMarginMs
   int treesByLimitSec = 10;          // [D3D] TreesByLimitSec: judged seconds in a row before a switch
   int treesByLimitDwellSec = 60;     // [D3D] TreesByLimitDwellSec: least seconds between switches (doubles on a bounce)

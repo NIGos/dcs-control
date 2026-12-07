@@ -14,15 +14,20 @@ def line(t, fps, p50, p95, busy, gpu, dcs):
             f"engine=on governor=0 views=4 pairs=2")
 
 
-def run(lines, *args):
+def run(lines, *args, rule=None, rt_effect=0.96, gpu_effect=2.0):
     with tempfile.NamedTemporaryFile("w", suffix=".log", delete=False, encoding="utf-8") as f:
         f.write("\n".join(lines) + "\n")
         name = f.name
     try:
-        w = tr.parse(open(name, encoding="utf-8"), 90)
-        return tr.replay(w, tr.Rule(), "--apply-effect" in args)
+        with open(name, encoding="utf-8") as fh:
+            w = tr.parse(fh, 90)
+        return tr.replay(w, rule or tr.Rule(), "--apply-effect" in args, rt_effect, gpu_effect)
     finally:
         os.unlink(name)
+
+
+PILOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "trees_by_limit_pilot_2026-12-06.txt")
+EFFECTS = [(rt, g) for rt in (0.45, 0.7, 0.96) for g in (1.3, 1.6, 2.0)]
 
 
 def test_budget():
@@ -63,6 +68,35 @@ def test_apply_effect_holds():
     lines = [line(8 * 3600 + 10 * i, 26.0, 33.4, 44.5, 76, 62, 55) for i in range(30)]
     s, _, _ = run(lines, "--apply-effect")
     assert s.switches == 1 and s.stock
+
+
+def test_edge_old_rule_bounces_new_does_not():
+    # Review 3: a steady 3X scene at the old rule's entry edge (RT 30.0 ms, GPU 27.0 ms: G = 3.0 = 2 + 1). Closed loop
+    # with the worst measured effect (2.96 ms) the old rule leaves at once (G 0.04 <= 1): own-effect bounces.
+    old_edge = [line(8 * 3600 + 10 * i, 30.0, 33.3, 33.4, 90, 81, 75) for i in range(60)]
+    s, _, _ = run(old_edge, "--apply-effect", rule=tr.Rule(old=True))
+    assert s.own >= 1 and s.switches >= 2, (s.switches, s.own, s.events)
+    # The new rule at its own edge (GPU 25.67 ms: G = 4.33 >= 3 + 1): one switch, held, for every measured effect.
+    new_edge = [line(8 * 3600 + 10 * i, 30.0, 33.3, 33.4, 90, 77, 70) for i in range(60)]
+    for rte, ge in EFFECTS:
+        s, _, stock = run(new_edge, "--apply-effect", rt_effect=rte, gpu_effect=ge)
+        assert s.switches == 1 and s.own == 0 and s.stock, (rte, ge, s.events)
+    # And at the old edge the new rule does not go stock at all (the switch would close the gap).
+    s, _, _ = run(old_edge, "--apply-effect")
+    assert s.switches == 0, s.events
+
+
+def test_pilot_flight_closed_loop():
+    # The pilot's 2026-12-06 flight (perf: and governor lines of its DcsQvCull.log), closed loop over the measured
+    # effect range: no switch back caused by the rule's own effect, and fewer switches than the first rule.
+    with open(PILOT, encoding="utf-8") as fh:
+        w = tr.parse(fh, 90)
+    assert len(w) == 41
+    for rte, ge in EFFECTS:
+        s, judged, _ = tr.replay(w, tr.Rule(), True, rte, ge)
+        old, _, _ = tr.replay(w, tr.Rule(old=True), True, rte, ge)
+        assert judged == 481 and s.own == 0, (rte, ge, s.events)
+        assert s.switches <= old.switches and s.switches == 2, (rte, ge, s.switches, old.switches)
 
 
 if __name__ == "__main__":

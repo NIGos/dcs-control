@@ -77,7 +77,8 @@ const NotParts kNotParts[] = {
      "waterProbe prefetchWindowMs prefetchTableBits prefetchSpinCap placeRecheckSec placeRecheckMode shadowPlanWaitUs "
      "bigPageBytes billboardVbSpreadPasses asubGpuGridVerifySec passInfoCache"},
     {"N4 trees by limit (trees_by_limit.h): steps the distant-tree spread's key only, nothing of its own; off by default",
-     "treesByLimit treesByLimitGpuMs treesByLimitMarginMs treesByLimitSec treesByLimitDwellSec treesByLimitRenderPct"},
+     "treesByLimit treesByLimitGpuMs treesByLimitRtMs treesByLimitMarginMs treesByLimitSec treesByLimitDwellSec "
+     "treesByLimitRenderPct"},
     {"R2 prefilter size cache (vb_spread.h): the prefilter's own table, exact (one-way); off by default",
      "billboardPrefilterCache"},
     {"extended IPD dormancy (cockpit_ipd.h LearnFrameH0): the learner's sampling rate only; off by default",
