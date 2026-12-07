@@ -583,7 +583,10 @@ struct LeverSnap {
 };
 LeverSnap TakeLevers() {
   LeverSnap s;
-  s.texHook = texbind::g_slot && (*texbind::g_slot == reinterpret_cast<void*>(&texbind::Hook)
+  // Any of the hook's variants (Small RT 2: HookOne by default, HookTimed while measured; final audit R1).
+  s.texHook = texbind::g_slot && (*texbind::g_slot == reinterpret_cast<void*>(&texbind::Hook) ||
+                                  *texbind::g_slot == reinterpret_cast<void*>(&texbind::HookOne) ||
+                                  *texbind::g_slot == reinterpret_cast<void*>(&texbind::HookTimed)
 #if DCSQV_DEV_RESEARCH
                                   || *texbind::g_slot == reinterpret_cast<void*>(&texbind::HookV1)
 #endif

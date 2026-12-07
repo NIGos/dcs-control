@@ -1045,7 +1045,9 @@ void NewFrame(uint64_t frame) {
   g_frame = frame;
   g_view = -1;
   // Start guard again after a camera cut or a pause without frames.
-  const uint64_t cuts = scenecut::g_cuts.load(std::memory_order_relaxed);
+  // A stepping-camera jump (scene_cut.h: not a cut since feature-health item 2) still moves the camera up to kStepMaxM:
+  // the water guard re-arms on it as on a cut (final audit R3), so no proven-dry direction outlives the move.
+  const uint64_t cuts = scenecut::g_cuts.load(std::memory_order_relaxed) + scenecut::g_steps.load(std::memory_order_relaxed);
   LARGE_INTEGER q;
   QueryPerformanceCounter(&q);
   const bool gap = g_lastFrameQpc && (q.QuadPart - g_lastFrameQpc) * g_qpcToUs > g_gapMs * 1000.0;

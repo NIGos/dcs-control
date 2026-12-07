@@ -257,7 +257,7 @@ static class OldDcsQvCullTemplate
 
         [Log]
         StatsIntervalSec=2
-        DumpViews=3
+        DumpViews=1
         ; A perf line every 10 s (fps, frame times, CPU- or GPU-bound), VRAM every 60 s; RecorderDetail=1 logs the
         ; recorders' full 10-s blocks instead of one summary line.
         RecorderDetail=0
