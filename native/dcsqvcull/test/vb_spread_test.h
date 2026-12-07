@@ -80,7 +80,8 @@ void IdentifyTests() {
         NoteVb(0, 1, b, stv, ov);
         return PrefilterRejects();
       };
-      g_rt.frame = 1000;
+      const uint64_t savedPass = g_sizePass;
+      g_sizePass = 1000;
       Check(!bb(), "vbsp size cache: unknown pointers: the billboard form passes");
       NoteSize(ibp, kIndexBytes, 1000), NoteSize(vbp, kSrcBytes, 1000);
       Check(!bb(), "vbsp size cache: billboard sizes pass");
@@ -88,16 +89,17 @@ void IdentifyTests() {
       Check(bb(), "vbsp size cache: a VB last read at 15360 B is rejected");
       NoteSize(vbp, kSrcBytes, 1000), NoteSize(ibp, 96, 1000);
       Check(bb(), "vbsp size cache: an IB last read at 96 B is rejected");
-      g_rt.frame = 1000 + kSizeTtl;
-      Check(!bb(), "vbsp size cache: an entry kSizeTtl frames old has expired (read again)");
-      g_rt.frame = 1001;
-      Check(bb(), "vbsp size cache: still valid a frame later");
+      g_sizePass = 1000 + kSizeTtl;
+      Check(!bb(), "vbsp size cache: an entry kSizeTtl passes old has expired (read again)");
+      g_sizePass = 1001;
+      Check(bb(), "vbsp size cache: still valid a pass later");
       g_sizeCacheOff = true;
       Check(!bb(), "vbsp size cache: bit 4 turns it off");
       g_sizeCacheOff = false;
       ClearSizes();
       Check(!bb(), "vbsp size cache: cleared (mission event): nothing rejected");
       Check(KnownSize(nullptr, 1001) == 0, "vbsp size cache: null is never known");
+      g_sizePass = savedPass;
     }
     g_rt = saved;
   }

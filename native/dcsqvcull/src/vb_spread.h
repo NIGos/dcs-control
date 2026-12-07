@@ -482,9 +482,11 @@ void ReleaseEntry(Entry& e) {
 // a buffer IAGet* returned (alive, bound), read by PrefilterRejects with the NOTED pointer, which is never dereferenced.
 // One-way: a stale entry (the address reused by a buffer of another size) can only reject a real billboard, which then
 // draws DCS's own way (stock: the image is the same); an accept still goes through IAGet* + GetDesc + Identify.
-// Entries expire after kSizeTtl frames, so a rejected buffer is read again (one IAGet* draw) and a wrong entry heals.
+// Entries expire after kSizeTtl selected passes (~17 per frame: ~10 s; passes, not frames, because the frame counter
+// only moves with quad views), so a rejected buffer is read again (one IAGet* draw) and a wrong entry heals.
 constexpr int kSizeSlots = 512;
-constexpr uint64_t kSizeTtl = 600;
+constexpr uint64_t kSizeTtl = 10000;
+uint64_t g_sizePass = 0;  // selected top-level passes begun (render thread): the size cache's clock
 struct SizeSlot {
   const void* p = nullptr;
   UINT bytes = 0;
@@ -773,6 +775,7 @@ bool PassBegin(void* pass, const char* label, Ctx* c, ID3D11Device* d) {
   strncpy_s(g_rt.label, label ? label : "?", _TRUNCATE);
   g_rt.passIndirect = 0;
   g_rt.ibKnown = g_rt.vbKnown = false;  // nothing noted yet in this pass: the first draws read d3d11's state
+  ++g_sizePass;
   g_rt.stride = ps.stride;  // 0 in a pass selected for timing only
   g_rt.timing = timing;
   // packing: G-buffer passes (the cascades were never measured), the flat shadow pass with BillboardPack + 256 (k16flat),
@@ -919,11 +922,11 @@ inline bool PrefilterRejects() {
   // the size cache (one-way, above): a noted buffer whose last read size is not the billboard's
   if (!g_sizeCacheOff.load(std::memory_order_relaxed)) {
     if (g_rt.ibKnown) {
-      const UINT n = KnownSize(g_rt.ibSet, g_rt.frame);
+      const UINT n = KnownSize(g_rt.ibSet, g_sizePass);
       if (n && n != kIndexBytes) return CountRt(c_prefilteredSize), true;
     }
     if (g_rt.vbKnown) {
-      const UINT n = KnownSize(g_rt.vbSet, g_rt.frame);
+      const UINT n = KnownSize(g_rt.vbSet, g_sizePass);
       if (n && n != kSrcBytes) return CountRt(c_prefilteredSize), true;
     }
   }
@@ -1003,7 +1006,7 @@ bool DrawPreBody(Ctx* c, ID3D11Device* d) {
     ib->GetDesc(&bd);
     ia.ib = true;
     ia.ibBytes = bd.ByteWidth;
-    NoteSize(ib, bd.ByteWidth, g_rt.frame);
+    NoteSize(ib, bd.ByteWidth, g_sizePass);
   }
   ID3D11Buffer* vb = nullptr;
   D3D11_USAGE vbUsage = D3D11_USAGE_DEFAULT;
@@ -1013,7 +1016,7 @@ bool DrawPreBody(Ctx* c, ID3D11Device* d) {
     vb->GetDesc(&bd);
     ia.vb = true;
     ia.vbBytes = bd.ByteWidth;
-    NoteSize(vb, bd.ByteWidth, g_rt.frame);
+    NoteSize(vb, bd.ByteWidth, g_sizePass);
     vbUsage = bd.Usage;
   }
   c->IAGetPrimitiveTopology(&ia.topo);
