@@ -305,10 +305,12 @@ inline void SetLum(Rig& r, float adapted, float meter) {
   r.ctx->UpdateSubresource(r.lum, 0, nullptr, d, 0, 0);
 }
 
-inline bool MakeRig(Rig& r) {
+// halfAlloc: f7 [Color] GlareHalfAlloc's objects (the glare textures and shaders at that level 0 allocation); hw: the
+// real GPU instead of WARP (QV_GLARE_HW=1 tests).
+inline bool MakeRig(Rig& r, UINT halfAlloc = 0, bool hw = false) {
   const D3D_FEATURE_LEVEL fl = D3D_FEATURE_LEVEL_11_0;
-  if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, &fl, 1, D3D11_SDK_VERSION, &r.dev, nullptr,
-                               &r.ctx)))
+  if (FAILED(D3D11CreateDevice(nullptr, hw ? D3D_DRIVER_TYPE_HARDWARE : D3D_DRIVER_TYPE_WARP, nullptr, 0, &fl, 1,
+                               D3D11_SDK_VERSION, &r.dev, nullptr, &r.ctx)))
     return false;
   // HDR: rows = colours, columns = exposure -10 .. +6 EV around mid grey.
   const float cols[8][3] = {{1, 1, 1},       {1, 0.45f, 0.15f}, {1, 0.12f, 0.08f}, {0.35f, 0.55f, 1},
@@ -385,7 +387,7 @@ inline bool MakeRig(Rig& r) {
   }
   cpass::Blobs blobs;
   std::string err;
-  if (!cpass::CompileAll(blobs, err)) {
+  if (!cpass::CompileAll(blobs, err, halfAlloc)) {
     printf("%s\n", err.c_str());
     return false;
   }
@@ -1626,10 +1628,320 @@ inline void GpuTests() {
   r.Release();
 }
 
+// ---------------------------------------------------------------------------------------------------------------------
+// f7 vram-engine-2: [Color] GlareHalfAlloc
+// ---------------------------------------------------------------------------------------------------------------------
+// The sources as they were before QV_GLARE_ALLOC (the literals 2560 / 640 / 160 / 320): the key off must compile to
+// these very bytes.
+inline std::string LiteralGlareSource(std::string s) {
+  auto rep = [&](const std::string& a, const std::string& b) {
+    for (size_t k = s.find(a); k != std::string::npos; k = s.find(a, k)) s.replace(k, a.size(), b), k += b.size();
+  };
+  rep("#ifndef QV_GLARE_ALLOC\n#define QV_GLARE_ALLOC 640.0\n#endif\n", "");
+  rep("(4.0 * QV_GLARE_ALLOC)", "2560.0");
+  rep("(QV_GLARE_ALLOC / 4.0)", "160.0");
+  rep("(12.0 * (QV_GLARE_ALLOC / 2.0))", "(12.0 * 320.0)");
+  rep("(QV_GLARE_ALLOC / 2.0)", "320.0");
+  rep("QV_GLARE_ALLOC", "640.0");
+  return s;
+}
+inline bool CompileM(const std::string& src, const char* target, const D3D_SHADER_MACRO* m, std::vector<uint8_t>& out) {
+  std::string err;
+  wchar_t sys[MAX_PATH];
+  GetSystemDirectoryW(sys, MAX_PATH);
+  HMODULE h = LoadLibraryW((std::wstring(sys) + L"\\d3dcompiler_47.dll").c_str());
+  const pD3DCompile c = h ? reinterpret_cast<pD3DCompile>(GetProcAddress(h, "D3DCompile")) : nullptr;
+  if (!c || !cpass::CompileOne(c, src.c_str(), target, m, out, err)) {
+    printf("     compile: %s\n", err.c_str());
+    return false;
+  }
+  return true;
+}
+
+inline void GlareHalfBytecode() {
+  const D3D_SHADER_MACRO fx[] = {{"VRFX", "1"}, {nullptr, nullptr}};
+  const D3D_SHADER_MACRO fxs[] = {{"VRFX", "1"}, {"QV_STOCK", "1"}, {nullptr, nullptr}};
+  const D3D_SHADER_MACRO k3[] = {{"KERNEL", "3"}, {nullptr, nullptr}};
+  const D3D_SHADER_MACRO sym[] = {{"QV_SYM", "1"}, {"QV_SYM_TEST", "0"}, {nullptr, nullptr}};
+  const D3D_SHADER_MACRO symFx[] = {{"VRFX", "1"}, {"QV_SYM", "1"}, {"QV_SYM_TEST", "0"}, {nullptr, nullptr}};
+  const std::string ps = cpass::kPsHlsl, psFx = cpass::PsFxSource(), gl = cpass::kGlareHlsl;
+  struct Case {
+    const std::string* src;
+    const char* target;
+    const D3D_SHADER_MACRO* m;
+  } cases[] = {{&ps, "ps_5_0", nullptr}, {&psFx, "ps_5_0", fx}, {&psFx, "ps_5_0", fxs}, {&gl, "cs_5_0", k3},
+               {&ps, "ps_5_0", sym},     {&psFx, "ps_5_0", symFx}};
+  int same = 0, n = 0;
+  bool literalsGone = true;
+  for (const Case& c : cases) {
+    std::vector<uint8_t> now, lit;
+    const std::string l = LiteralGlareSource(*c.src);
+    literalsGone = literalsGone && l.find("QV_GLARE_ALLOC") == std::string::npos;
+    ++n;
+    if (CompileM(*c.src, c.target, c.m, now) && CompileM(l, c.target, c.m, lit) && now == lit) ++same;
+  }
+  Check(literalsGone && same == n,
+        "f7 GlareHalfAlloc off: the tone map (ps, psFx, psFxStock, QV_SYM) and the streak kernel compile to the bytes of "
+        "the literal-640 sources");
+  // The half variants differ (the allocation is really in the code).
+  const D3D_SHADER_MACRO half[] = {{"QV_GLARE_ALLOC", "320.0"}, {nullptr, nullptr}};
+  const D3D_SHADER_MACRO halfK3[] = {{"KERNEL", "3"}, {"QV_GLARE_ALLOC", "320.0"}, {nullptr, nullptr}};
+  std::vector<uint8_t> a, b, c3, d3;
+  Check(CompileM(ps, "ps_5_0", nullptr, a) && CompileM(ps, "ps_5_0", half, b) && a != b &&
+            CompileM(gl, "cs_5_0", k3, c3) && CompileM(gl, "cs_5_0", halfK3, d3) && c3 != d3,
+        "f7 GlareHalfAlloc: the 320 variants are other shaders");
+}
+
+// The colour pass's frames with glare (+ streak), the glare-only debug image with dither, and night vision (low-pass):
+// every view's bytes in order. Adaptation off (no wall-clock dt in the image): the run is repeatable.
+inline std::vector<std::vector<uint8_t>> GlareSequence(Rig& r) {
+  using namespace cgrade;
+  std::vector<std::vector<uint8_t>> out;
+  cpass::g_rt = cpass::Rt{};
+  cpass::g_fault = false;
+  cpass::g_obj.store(&r.obj);
+  cpass::g_glareDebug = 0;
+  cpass::g_sunValid = false;
+  cpass::g_sunY = 0.0f;
+  for (int v = 0; v < 4; ++v) cpass::NoteLdr(v, kW, kH);
+  SetLum(r, 0.18f, 0.18f);
+  cpass::g_mode = 2;
+  ModeParams eg = EnhancedDefaults();
+  eg.adaptBright = eg.adaptDark = eg.meterFocus = 0;
+  eg.nightVision = 0, eg.glare = 1, eg.glareStreak = 0.3, eg.dither = 0;
+  SetParams(eg, 2);
+  for (int f = 0; f < 3; ++f)
+    for (int v = 0; v < 4; ++v) {
+      DrawView(r, v);
+      if (f == 2) out.push_back(ReadRt(r));
+    }
+  cpass::g_glareDebug = 1;
+  eg.dither = 1;
+  SetParams(eg, 2);
+  for (int v = 0; v < 4; ++v) DrawView(r, v), out.push_back(ReadRt(r));
+  cpass::g_glareDebug = 0;
+  ModeParams en = EnhancedDefaults();
+  en.adaptBright = en.adaptDark = en.meterFocus = 0;
+  en.dither = 0;
+  SetParams(en, 2);
+  cpass::g_sunValid = true;
+  cpass::g_sunY = -0.31f;
+  for (int f = 0; f < 2; ++f)
+    for (int v = 0; v < 4; ++v) {
+      DrawView(r, v);
+      if (f == 1) out.push_back(ReadRt(r));
+    }
+  cpass::g_sunValid = false;
+  cpass::g_sunY = 0.0f;
+  SetParams(EnhancedDefaults(), 2);
+  cpass::g_obj.store(nullptr);
+  return out;
+}
+
+// The whole chain on the rig (64 x 48: level 0 16 x 12): full allocation (640) against a reduced one of 20 (640 / 32: the
+// ratio must be a power of two, as 640 / 320, for the uv arithmetic to scale exactly; the rig's periphery nearly fills it),
+// and one of 10 (smaller than the periphery: switched to the full allocation before the first glare). WARP; QV_GLARE_HW=1: the real GPU (pending: not run while the pilot uses the PC).
+inline void GlareHalfRig() {
+  const bool hw = getenv("QV_GLARE_HW") != nullptr;
+  Rig full, half, narrow;
+  const bool made = MakeRig(full, 0, hw) && MakeRig(half, 20, hw) && MakeRig(narrow, 10, hw);
+  Check(made && full.obj.LevelAlloc(0) == 640 && half.obj.LevelAlloc(0) == 20 && half.obj.psFull && half.obj.streakFull &&
+            narrow.obj.LevelAlloc(0) == 10,
+        hw ? "f7 GlareHalfAlloc rig (hardware): objects at 640 / 20 / 10" : "f7 GlareHalfAlloc rig (WARP): objects at 640 / 20 / 10");
+  if (made) {
+    const std::vector<std::vector<uint8_t>> a = GlareSequence(full);
+    const uint64_t up0 = cpass::g_glareUpsizes.load(), big0 = cpass::g_glareTooBig.load();
+    const std::vector<std::vector<uint8_t>> b = GlareSequence(half);
+    const bool noUpsize = cpass::g_glareUpsizes.load() == up0 && cpass::g_glareTooBig.load() == big0;
+    const std::vector<std::vector<uint8_t>> c = GlareSequence(narrow);
+    int diffB = 0, diffC = 0, lit = 0;
+    for (size_t i = 0; i < a.size() && i < b.size() && i < c.size(); ++i)
+      for (size_t k = 0; k < a[i].size(); ++k) {
+        diffB += a[i][k] != b[i][k];
+        diffC += a[i][k] != c[i][k];
+        lit += (k % 4 != 3) && a[i][k] > 8;
+      }
+    printf("     (glare half allocation, %s: %zu images, bytes differing at 20: %d, at 10 -> 640: %d; lit channels %d)\n",
+           hw ? "hardware" : "WARP", a.size(), diffB, diffC, lit);
+    Check(a.size() == 12 && b.size() == 12 && c.size() == 12 && diffB == 0 && noUpsize && lit > 1000,
+          "f7 GlareHalfAlloc: glare, streak, glare-only and night-vision images byte-identical at half the allocation");
+    Check(diffC == 0 && narrow.obj.LevelAlloc(0) == 640 && cpass::g_glareUpsizes.load() == up0 + 1 && !narrow.obj.psFull &&
+              !narrow.obj.streakFull,
+          "f7 GlareHalfAlloc: a periphery wider than the half allocation switches to the full one before its first glare "
+          "(same bytes, once)");
+  }
+  full.Release(), half.Release(), narrow.Release();
+}
+
+// The sampling arithmetic itself at the pilot's sizes: the tone map's periphery mapping (uv x W / (4 A), its clamps)
+// and the streak's level-1 taps, A = 640 against A = 320 with the same texels in the used part, for every periphery
+// pixel and 2^20 random directions (some outside the view: the clamps). Same bits expected: the texel position is the
+// same real number in both. WARP; QV_GLARE_HW=1: the real GPU (pending).
+inline const char kGlareAddrHlsl[] = R"(
+Texture2D<float4> t0 : register(t0);
+Texture2D<float4> t1 : register(t1);
+Texture2D<float4> t2 : register(t2);
+SamplerState s : register(s0);
+cbuffer c : register(b0) { float W, H, N, Mode; };
+RWStructuredBuffer<float4> o : register(u0);
+uint Hash(uint x) { x ^= x >> 16; x *= 0x7feb352du; x ^= x >> 15; x *= 0x846ca68bu; x ^= x >> 16; return x; }
+[numthreads(64, 1, 1)]
+void main(uint3 id : SV_DispatchThreadID) {
+  uint i = id.x;
+  if (i >= (uint)N) return;
+  float2 uv;
+  if (Mode == 0) uv = (float2(i % (uint)W, i / (uint)W) + 0.5) / float2(W, H);
+  else uv = float2(Hash(i * 2u + 1u), Hash(i * 2u + 2u)) * (1.4 / 4294967296.0) - 0.2;
+  float2 sc = float2(W, H) / (4.0 * QV_GLARE_ALLOC);
+  float2 auv = clamp(uv * sc, 0.5 / QV_GLARE_ALLOC, sc - 0.5 / (QV_GLARE_ALLOC / 4.0));
+  o[i * 4 + 0] = t0.SampleLevel(s, auv, 0);
+  o[i * 4 + 1] = t1.SampleLevel(s, auv, 0);
+  o[i * 4 + 2] = t2.SampleLevel(s, auv, 0);
+  uint2 l0 = (uint2(W, H) + 3) / 4, l1 = (l0 + 1) / 2;
+  float2 hi = (float2(l1) - 0.5) / (QV_GLARE_ALLOC / 2.0), lo = 0.5 / (QV_GLARE_ALLOC / 2.0);
+  float2 cc = (float2(i % l1.x, (i / l1.x) % l1.y) + 0.5) / (QV_GLARE_ALLOC / 2.0);
+  float an = radians(15.0 + 60.0 * (i % 3u));
+  float2 ppt = float2(1.3, 1.1) * float2(W, H) * 0.5 / 8.0;
+  float2 st = float2(cos(an), -sin(an)) * 0.36 * ppt / (12.0 * (QV_GLARE_ALLOC / 2.0));
+  o[i * 4 + 3] = t1.SampleLevel(s, clamp(cc + st * (1 + i % 12u), lo, hi), 0);
+}
+)";
+inline void GlareHalfAddressing() {
+  const bool hw = getenv("QV_GLARE_HW") != nullptr;
+  ID3D11Device* dev = nullptr;
+  ID3D11DeviceContext* ctx = nullptr;
+  const D3D_FEATURE_LEVEL fl = D3D_FEATURE_LEVEL_11_0;
+  if (FAILED(D3D11CreateDevice(nullptr, hw ? D3D_DRIVER_TYPE_HARDWARE : D3D_DRIVER_TYPE_WARP, nullptr, 0, &fl, 1,
+                               D3D11_SDK_VERSION, &dev, nullptr, &ctx))) {
+    Check(false, "f7 GlareHalfAlloc addressing: device");
+    return;
+  }
+  const D3D_SHADER_MACRO mf[] = {{"QV_GLARE_ALLOC", "640.0"}, {nullptr, nullptr}};
+  const D3D_SHADER_MACRO mh[] = {{"QV_GLARE_ALLOC", "320.0"}, {nullptr, nullptr}};
+  std::vector<uint8_t> bf, bh;
+  ID3D11ComputeShader* csF = nullptr;
+  ID3D11ComputeShader* csH = nullptr;
+  ID3D11SamplerState* smp = nullptr;
+  D3D11_SAMPLER_DESC sm{};
+  sm.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;  // as cpass's linClamp
+  sm.AddressU = sm.AddressV = sm.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+  sm.MaxLOD = D3D11_FLOAT32_MAX;
+  sm.ComparisonFunc = D3D11_COMPARISON_NEVER;
+  bool ok = CompileM(kGlareAddrHlsl, "cs_5_0", mf, bf) && CompileM(kGlareAddrHlsl, "cs_5_0", mh, bh) &&
+            SUCCEEDED(dev->CreateComputeShader(bf.data(), bf.size(), nullptr, &csF)) &&
+            SUCCEEDED(dev->CreateComputeShader(bh.data(), bh.size(), nullptr, &csH)) &&
+            SUCCEEDED(dev->CreateSamplerState(&sm, &smp));
+  // Periphery sizes: the pilot's (1076 x 1060 output; 1040 x 1028 earlier), 1280 x 1280 (the most the half allocation
+  // takes), an odd one, a render-size periphery.
+  const UINT sizes[][2] = {{1076, 1060}, {1040, 1028}, {1280, 1280}, {1279, 1001}, {624, 616}};
+  int cases = 0, same = 0;
+  uint64_t samples = 0, nonzero = 0;
+  for (const auto& sz : sizes) {
+    if (!ok) break;
+    const UINT W = sz[0], H = sz[1];
+    const UINT lw[3] = {(W + 3) / 4, ((W + 3) / 4 + 1) / 2, (((W + 3) / 4 + 1) / 2 + 1) / 2};
+    const UINT lh[3] = {(H + 3) / 4, ((H + 3) / 4 + 1) / 2, (((H + 3) / 4 + 1) / 2 + 1) / 2};
+    // Same texels (random halves in the used part, zeros elsewhere) in both sets.
+    ID3D11Texture2D* tx[2][3] = {};
+    ID3D11ShaderResourceView* sv[2][3] = {};
+    uint32_t seed = W * 7919u + H;
+    for (int l = 0; l < 3; ++l) {
+      std::vector<uint16_t> used(static_cast<size_t>(lw[l]) * lh[l] * 4);
+      for (auto& u : used) {
+        seed = seed * 1664525u + 1013904223u;
+        u = FloatToHalf(static_cast<float>((seed >> 8) & 0xffff) / 4096.0f);
+      }
+      for (int set = 0; set < 2; ++set) {
+        const UINT a = (set == 0 ? 640u : 320u) >> l;
+        std::vector<uint16_t> img(static_cast<size_t>(a) * a * 4, 0);
+        for (UINT y = 0; y < lh[l]; ++y) memcpy(&img[static_cast<size_t>(y) * a * 4], &used[static_cast<size_t>(y) * lw[l] * 4], lw[l] * 8);
+        D3D11_TEXTURE2D_DESC td{};
+        td.Width = td.Height = a, td.MipLevels = 1, td.ArraySize = 1, td.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+        td.SampleDesc.Count = 1, td.Usage = D3D11_USAGE_DEFAULT, td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        D3D11_SUBRESOURCE_DATA sd{img.data(), a * 8, 0};
+        ok = ok && SUCCEEDED(dev->CreateTexture2D(&td, &sd, &tx[set][l])) &&
+             SUCCEEDED(dev->CreateShaderResourceView(tx[set][l], nullptr, &sv[set][l]));
+      }
+    }
+    for (int mode = 0; mode < 2 && ok; ++mode) {
+      const UINT n = mode == 0 ? W * H : (1u << 20);
+      std::vector<float> res[2];
+      for (int set = 0; set < 2 && ok; ++set) {
+        D3D11_BUFFER_DESC bd{};
+        bd.ByteWidth = n * 64, bd.Usage = D3D11_USAGE_DEFAULT, bd.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
+        bd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED, bd.StructureByteStride = 16;
+        ID3D11Buffer* ob = nullptr;
+        ID3D11UnorderedAccessView* ou = nullptr;
+        ID3D11Buffer* stg = nullptr;
+        ID3D11Buffer* cb = nullptr;
+        const float cv[4] = {float(W), float(H), float(n), float(mode)};
+        D3D11_BUFFER_DESC cd{};
+        cd.ByteWidth = 16, cd.Usage = D3D11_USAGE_DEFAULT, cd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+        D3D11_SUBRESOURCE_DATA cdd{cv, 0, 0};
+        D3D11_BUFFER_DESC rd = bd;
+        rd.Usage = D3D11_USAGE_STAGING, rd.BindFlags = 0, rd.CPUAccessFlags = D3D11_CPU_ACCESS_READ, rd.MiscFlags = 0;
+        ok = SUCCEEDED(dev->CreateBuffer(&bd, nullptr, &ob)) && SUCCEEDED(dev->CreateUnorderedAccessView(ob, nullptr, &ou)) &&
+             SUCCEEDED(dev->CreateBuffer(&rd, nullptr, &stg)) && SUCCEEDED(dev->CreateBuffer(&cd, &cdd, &cb));
+        if (ok) {
+          ctx->CSSetShader(set == 0 ? csF : csH, nullptr, 0);
+          ctx->CSSetShaderResources(0, 3, sv[set]);
+          ctx->CSSetSamplers(0, 1, &smp);
+          ctx->CSSetConstantBuffers(0, 1, &cb);
+          ctx->CSSetUnorderedAccessViews(0, 1, &ou, nullptr);
+          ctx->Dispatch((n + 63) / 64, 1, 1);
+          ID3D11UnorderedAccessView* nu = nullptr;
+          ctx->CSSetUnorderedAccessViews(0, 1, &nu, nullptr);
+          ctx->CopyResource(stg, ob);
+          D3D11_MAPPED_SUBRESOURCE m{};
+          if (SUCCEEDED(ctx->Map(stg, 0, D3D11_MAP_READ, 0, &m))) {
+            res[set].assign(static_cast<const float*>(m.pData), static_cast<const float*>(m.pData) + n * 16);
+            ctx->Unmap(stg, 0);
+          }
+        }
+        for (IUnknown* q : {static_cast<IUnknown*>(ob), static_cast<IUnknown*>(ou), static_cast<IUnknown*>(stg),
+                            static_cast<IUnknown*>(cb)})
+          if (q) q->Release();
+      }
+      ++cases;
+      if (res[0].size() == static_cast<size_t>(n) * 16 && res[1].size() == res[0].size()) {
+        uint64_t diff = 0;
+        for (size_t k = 0; k < res[0].size(); ++k) {
+          uint32_t x, y;
+          memcpy(&x, &res[0][k], 4), memcpy(&y, &res[1][k], 4);
+          diff += x != y;
+          nonzero += res[0][k] != 0.0f;
+        }
+        samples += res[0].size();
+        same += diff == 0;
+        if (diff) printf("     glare addressing %ux%u mode %d: %llu of %zu floats differ\n", W, H, mode,
+                         static_cast<unsigned long long>(diff), res[0].size());
+      }
+    }
+    for (auto& set : sv)
+      for (auto*& v : set)
+        if (v) v->Release();
+    for (auto& set : tx)
+      for (auto*& t : set)
+        if (t) t->Release();
+  }
+  printf("     (glare addressing, %s: %d cases, %llu floats, %llu non-zero)\n", hw ? "hardware" : "WARP", cases,
+         static_cast<unsigned long long>(samples), static_cast<unsigned long long>(nonzero));
+  Check(ok && cases == 10 && same == cases && nonzero > samples / 2,
+        hw ? "f7 GlareHalfAlloc addressing (hardware): every sample of the 640 and 320 textures bit-identical"
+           : "f7 GlareHalfAlloc addressing (WARP): every sample of the 640 and 320 textures bit-identical");
+  for (IUnknown* q : {static_cast<IUnknown*>(csF), static_cast<IUnknown*>(csH), static_cast<IUnknown*>(smp)})
+    if (q) q->Release();
+  ctx->Release();
+  dev->Release();
+}
+
 inline void Run() {
   PureTests();
   R50PureTests();
   GpuTests();
+  GlareHalfBytecode();  // f7 vram-engine-2
+  GlareHalfRig();
+  GlareHalfAddressing();
 }
 
 }  // namespace cmtest

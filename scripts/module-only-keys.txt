@@ -15,6 +15,7 @@ ChainFast	AsubGpuGridLogSec	tuning of AsubGpuGrid (summary line period; default 
 ChainFast	AsubGpuGridTiming	measure only (Faster object culling A/B GPU timing and parent counts, dev ini)
 ChainFast	AsubGpuGridVerifySec	safety check of AsubGpuGrid (exactness check period; default 300 s ships, a FAIL turns the grid off; 0 only for a dev A/B)
 Color	ArmRepair	dev A/B of the tone-map arm repair (R47); default 3 is the shipped behaviour
+Color	GlareHalfAlloc	VRAM option (f7: glare textures at half the allocation, same image by construction; real-GPU byte compare QV_GLARE_HW=1 pending), default 0 ships until that compare
 Color	Timing	measure only (colour pass GPU timing, dev ini)
 Color	ToneProbeHdr	measure only (R41 tone probe, dev ini)
 Color	ToneProbeViews	measure only (R41 tone probe, dev ini)
