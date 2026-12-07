@@ -203,12 +203,23 @@ void dcs_release_idle_views(const void* created) noexcept {
             catch (...) { record.idle_released = false; }
         }
     }
+    // DCS Control (F): with DcsReuseFeatures=1 the views' private D3D12 SR and DLSS-NR features are parked for the
+    // next load's views instead of released (dcs_feature_reuse.hpp); textures and everything else go as before.
+    const bool dcs_park = !idle.empty() && current_settings().dcs_reuse_features;
+    if (dcs_park)
+        trace_event("FEATURE_REUSE idle release of %u view(s) parks their private DLSS features (DcsReuseFeatures=1)",
+            static_cast<unsigned>(idle.size()));
     for (const auto& view : idle) {
         const auto before = dcs_vram_sample();
         auto* const handle = static_cast<const NgxHandle*>(view.handle);
         // Bounded GPU wait on DCS's render thread: a view whose private work has not
         // completed is kept and retried at the next create.
-        if (!release_d3d11_transport_view(handle, dcs_transport_release_wait_ms)) {
+        bool dcs_released{};
+        {
+            cheeky::dcsvr::DcsReuseParkingScope dcs_parking(dcs_park);
+            dcs_released = release_d3d11_transport_view(handle, dcs_transport_release_wait_ms);
+        }
+        if (!dcs_released) {
             std::lock_guard lock(dcs_ledger_mutex);
             for (auto& record : dcs_ledger) if (record.handle == view.handle) record.idle_released = false;
             trace_event("FEATURE_IDLE kept handle=%p: its private DX12 work is still running; retried at the next create",
