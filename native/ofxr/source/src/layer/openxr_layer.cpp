@@ -7349,6 +7349,10 @@ XrResult layer_create_session_impl(
             [gated_session](const std::function<void()>& call) {
                 return try_with_runtime_entry(gated_session, call);
             });
+        // DCS Control (0149): its ini values from the session's live ini
+        // watcher (made at the start of this call), not from the file on the
+        // application's frame thread every 250 ms.
+        state->fps_overlay->set_ini_source(&xrfg::embedded::live_overlay_ini);
     } catch (...) {}
     // DCS Control (0019): with generation off ([ofxr] enabled=0, read once at
     // instance creation) nothing would ever use this D3D12 device and its

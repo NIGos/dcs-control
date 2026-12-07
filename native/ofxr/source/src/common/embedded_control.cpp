@@ -175,6 +175,41 @@ int live_diag_vram() noexcept { return g_live_diag_vram.load(std::memory_order_a
 int live_busy_wait_us() noexcept { return g_live_busy_wait_us.load(std::memory_order_acquire); } // 0145
 int live_foveated_single_layer() noexcept { return g_live_foveated_single_layer.load(std::memory_order_acquire); }
 
+// DCS Control (0149): the overlay's ini values as the newest watcher read them;
+// see live_overlay_ini. `watchers` counts the watchers alive: with none left
+// the reading is dropped, and an overlay reads the file itself again.
+namespace {
+struct LiveOverlayIni {
+    std::mutex mutex;
+    OverlayIniValues values;
+    bool known{};
+    int watchers{};
+};
+LiveOverlayIni& live_overlay() { static LiveOverlayIni state; return state; }
+// `values` null: no reading.
+void publish_live_overlay(const OverlayIniValues* values) noexcept {
+    try {
+        auto& overlay = live_overlay();
+        std::scoped_lock lock(overlay.mutex);
+        overlay.known = values != nullptr;
+        if (values != nullptr) overlay.values = *values;
+    } catch (...) {
+    }
+}
+}
+
+bool live_overlay_ini(OverlayIniValues& values) noexcept {
+    try {
+        auto& overlay = live_overlay();
+        std::scoped_lock lock(overlay.mutex);
+        if (!overlay.known) return false;
+        values = overlay.values;
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
 struct LiveIniWatcher::Impl {
     std::filesystem::path directory, ini;
     std::mutex mutex;
@@ -188,19 +223,64 @@ struct LiveIniWatcher::Impl {
     bool baseline_known{};
     std::array<std::wstring, implicit_layer::kOfxrStartOnlyKeys.size()> baseline{};
     std::uint32_t start_only_logged{};
+    bool overlay_published{}; // DCS Control (0149)
+
+    // DCS Control (0149): one more watcher alive; the last one gone drops the
+    // overlay's reading.
+    Impl() {
+        auto& overlay = live_overlay();
+        std::scoped_lock lock(overlay.mutex);
+        ++overlay.watchers;
+    }
+    ~Impl() {
+        try {
+            auto& overlay = live_overlay();
+            std::scoped_lock lock(overlay.mutex);
+            if (--overlay.watchers <= 0) {
+                overlay.watchers = 0;
+                overlay.known = false;
+            }
+        } catch (...) {
+        }
+    }
+    Impl(const Impl&) = delete;
+    Impl& operator=(const Impl&) = delete;
+
+    // DCS Control (0149): the overlay's three values, read as the overlay read
+    // them (read_overlay_ini_values), here instead of on its frame thread.
+    void publish_overlay() noexcept {
+        OverlayIniValues overlay;
+        read_overlay_ini_values(ini, overlay, true);
+        publish_live_overlay(&overlay);
+        overlay_published = true;
+    }
 
     void poll(bool first) noexcept {
         try {
             WIN32_FILE_ATTRIBUTE_DATA data{};
-            if (!GetFileAttributesExW(ini.c_str(), GetFileExInfoStandard, &data)) return;
+            if (!GetFileAttributesExW(ini.c_str(), GetFileExInfoStandard, &data)) {
+                // DCS Control (0149): no file, no reading: the overlay reads
+                // (its defaults) itself, as it did before.
+                publish_live_overlay(nullptr);
+                overlay_published = false;
+                return;
+            }
             const std::uint64_t size =
                 (static_cast<std::uint64_t>(data.nFileSizeHigh) << 32) | data.nFileSizeLow;
-            if (stamped && CompareFileTime(&data.ftLastWriteTime, &last_write) == 0 && size == last_size) return;
+            if (stamped && CompareFileTime(&data.ftLastWriteTime, &last_write) == 0 && size == last_size) {
+                // DCS Control (0149): back after a poll that found no file.
+                if (!overlay_published) publish_overlay();
+                return;
+            }
             auto& c = control();
             implicit_layer::OfxrSectionValues values;
             LiveAdoption adoption;
             {
                 std::scoped_lock io_lock(c.io_mutex);
+                // DCS Control (0149): whenever the file changed, before the
+                // [ofxr] section is looked at (a file without one is read
+                // again at the next poll, this included).
+                publish_overlay();
                 values = implicit_layer::read_ofxr_section(directory);
                 // No section (a file being written in place): read again next time.
                 if (!values.found) return;

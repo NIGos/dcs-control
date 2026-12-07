@@ -2,6 +2,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <memory>
+#include "xrfg/overlay_ini_values.hpp" // DCS Control (0149)
 
 namespace xrfg::embedded {
 // CPU-only interface: no NGX/FFX structures cross the host/backend ABI boundary.
@@ -97,6 +98,15 @@ LiveAdoption adopt_live(const LiveFlow& flow, bool first = false);
 // The setter is the watcher's: it returns the value before.
 [[nodiscard]] int live_reset_prime_private() noexcept;
 int exchange_live_reset_prime_private(int value) noexcept;
+
+// DCS Control (0149): the FPS overlay's three ini values (xrfg::OverlayIniValues:
+// [overlay] position and panel_position, [ofxr] foveated_layers) as a live
+// watcher last read them, when it made the session and then every 250 ms only
+// when the file changed, off every frame thread. False while no watcher has a
+// reading (none made yet or all destroyed, or the file could not be found at
+// the last poll): the overlay then reads the file itself, as before. Given to
+// the overlay by OpenXrFpsOverlay::set_ini_source.
+[[nodiscard]] bool live_overlay_ini(OverlayIniValues& values) noexcept;
 
 // DCS Control (0066): one per session. It reads ofxr_bridge.ini once when made
 // (on the xrCreateSession thread), then every 250 ms on a thread of its own:

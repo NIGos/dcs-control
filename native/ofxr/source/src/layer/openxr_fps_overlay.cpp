@@ -59,6 +59,7 @@ struct OpenXrFpsOverlay::Impl {
     PFN_xrReleaseSwapchainImage release{};
     PFN_xrGetSystemProperties system_properties{};
     std::filesystem::path ini;
+    std::atomic<OverlayIniSource> ini_source{nullptr}; // DCS Control (0149)
     mutable std::mutex mutex;
     FpsCounter counter;
     // Application frames, for the panel's app -> out comparison.
@@ -569,17 +570,24 @@ struct OpenXrFpsOverlay::Impl {
     // disabled, as the bounds were skipped before when nothing was drawn.
     RefreshInputs read_refresh_inputs(const XrFrameEndInfo* info, bool panel_on, bool stopped) const {
         RefreshInputs read;
-        std::array<wchar_t, 32> setting{};
-        GetPrivateProfileStringW(L"overlay", L"position", L"upper_right",
-            setting.data(), static_cast<DWORD>(setting.size()), ini.c_str());
+        // DCS Control (0149): the live ini watcher's last reading where there
+        // is one (read off this thread, only when the file changed: a change
+        // lands up to one watcher poll, 250 ms, later than a direct read);
+        // the file itself otherwise. The same reads either way
+        // (read_overlay_ini_values).
+        OverlayIniValues values;
+        const OverlayIniSource source = ini_source.load(std::memory_order_acquire);
+        if (source == nullptr || !source(values)) {
+            values = {};
+            read_overlay_ini_values(ini, values, false);
+        }
+        const std::array<wchar_t, 32>& setting = values.position;
         std::string value;
         for (wchar_t c : setting) { if (!c) break; value += c < 128 ? static_cast<char>(c) : '?'; }
         read.position = parse_overlay_position(value);
         // DCS Control (0076): read with the counter's position, so a change
         // in the file moves the panel within a refresh.
-        std::array<wchar_t, 32> panel_setting{};
-        GetPrivateProfileStringW(L"overlay", L"panel_position", L"off",
-            panel_setting.data(), static_cast<DWORD>(panel_setting.size()), ini.c_str());
+        const std::array<wchar_t, 32>& panel_setting = values.panel_position;
         std::string panel_value;
         for (wchar_t c : panel_setting) { if (!c) break; panel_value += c < 128 ? static_cast<char>(c) : '?'; }
         read.panel_position = parse_overlay_position(panel_value);
@@ -596,8 +604,10 @@ struct OpenXrFpsOverlay::Impl {
         // equals: the rule of openxr_layer.cpp's foveated_periphery_layer)
         // sizes and bounds them. With one projection layer that is the layer
         // itself. Off: every projection layer, as before.
-        const bool foveated_layers =
-            GetPrivateProfileIntW(L"ofxr", L"foveated_layers", 0, ini.c_str()) != 0;
+        // DCS Control (0149): from the source's reading, or read now as before.
+        const bool foveated_layers = values.foveated_layers >= 0
+            ? values.foveated_layers != 0
+            : GetPrivateProfileIntW(L"ofxr", L"foveated_layers", 0, ini.c_str()) != 0;
         std::uint32_t periphery_layer = info->layerCount;
         if (foveated_layers) {
             float widest_span = -1.0F;
@@ -731,6 +741,19 @@ struct OpenXrFpsOverlay::Impl {
     }
 };
 
+// DCS Control (0149): the reads read_refresh_inputs made itself before.
+void read_overlay_ini_values(
+    const std::filesystem::path& ini, OverlayIniValues& values, bool foveated_layers) noexcept {
+    GetPrivateProfileStringW(L"overlay", L"position", L"upper_right",
+        values.position.data(), static_cast<DWORD>(values.position.size()), ini.c_str());
+    GetPrivateProfileStringW(L"overlay", L"panel_position", L"off",
+        values.panel_position.data(), static_cast<DWORD>(values.panel_position.size()), ini.c_str());
+    if (foveated_layers) {
+        values.foveated_layers =
+            GetPrivateProfileIntW(L"ofxr", L"foveated_layers", 0, ini.c_str()) != 0 ? 1 : 0;
+    }
+}
+
 OpenXrFpsOverlay::OpenXrFpsOverlay(XrInstance instance, XrSession session, XrSystemId system,
     PFN_xrGetInstanceProcAddr get_proc, PFN_xrEndFrame end_frame,
     ID3D12Device* device12, ID3D12CommandQueue* queue12,
@@ -753,6 +776,11 @@ OpenXrFpsOverlay::~OpenXrFpsOverlay() = default;
 void OpenXrFpsOverlay::set_runtime_gate(RuntimeGate gate) noexcept {
     try { std::scoped_lock lock(impl_->mutex); impl_->runtime_gate = std::move(gate); }
     catch (...) {}
+}
+
+// DCS Control (0149).
+void OpenXrFpsOverlay::set_ini_source(OverlayIniSource source) noexcept {
+    impl_->ini_source.store(source, std::memory_order_release);
 }
 
 // DCS Control (0140): see Impl::application_frame_begin. The lock is not held

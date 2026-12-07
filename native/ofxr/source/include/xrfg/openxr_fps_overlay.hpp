@@ -2,6 +2,7 @@
 
 #include "xrfg/fps_overlay_model.hpp"
 #include "xrfg/diagnostic_overlay_model.hpp"
+#include "xrfg/overlay_ini_values.hpp" // DCS Control (0149)
 #include "xrfg/steamvr_delivery.hpp"
 #include <d3d11_4.h>
 #include <d3d12.h>
@@ -33,6 +34,11 @@ public:
     // is skipped until the next refresh. None set: uploads run ungated.
     using RuntimeGate = std::function<bool(const std::function<void()>& call)>;
     void set_runtime_gate(RuntimeGate gate) noexcept;
+    // DCS Control (0149): where each refresh takes the ini's position,
+    // panel_position and foveated_layers from (the live ini watcher's last
+    // reading, no file IO on the frame thread). None set, or the source has
+    // no reading: the refresh reads `ini` itself, as before.
+    void set_ini_source(OverlayIniSource source) noexcept;
     // DCS VR Control diagnostic panel: the generation state shown on it. Called
     // on the application's end-frame thread before application_frame.
     void set_generation_status(const GenerationStatus& status) noexcept;

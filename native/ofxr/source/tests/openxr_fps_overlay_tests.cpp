@@ -54,6 +54,24 @@ const XrCompositionLayerBaseHeader* expected_layer{};
 const void* expected_next{};
 unsigned expected_count{1}, observed_count{};
 XrPosef last_pose{};
+// DCS Control (0149): an ini source (the layer gives the live watcher's).
+xrfg::OverlayIniValues source_values{};
+bool source_known{};
+unsigned source_calls{};
+bool test_ini_source(xrfg::OverlayIniValues& values) noexcept {
+    ++source_calls;
+    if (!source_known) return false;
+    values = source_values;
+    return true;
+}
+void set_source_position(const wchar_t* position) {
+    source_values = {};
+    for (std::size_t i = 0; position[i] != 0 && i + 1 < source_values.position.size(); ++i)
+        source_values.position[i] = position[i];
+    const wchar_t off[] = L"off";
+    for (std::size_t i = 0; off[i] != 0; ++i) source_values.panel_position[i] = off[i];
+    source_values.foveated_layers = 0;
+}
 XrResult XRAPI_CALL create_space(XrSession, const XrReferenceSpaceCreateInfo* info, XrSpace* output) {
     check(info->referenceSpaceType == XR_REFERENCE_SPACE_TYPE_VIEW && info->poseInReferenceSpace.orientation.w == 1,
           "overlay must own a VIEW space");
@@ -292,6 +310,33 @@ int main(int argc, char** argv) {
                     check((last_pose.position.x < 0) == (text.find(L"left") != text.npos) &&
                           (last_pose.position.y > 0) == (text.find(L"upper") != text.npos), "live quadrant wrong");
                 }
+            }
+            // DCS Control (0149): with an ini source the refresh takes the
+            // source's values, not the file's (which says off here), at the
+            // next refresh as a file change did; a source with no reading
+            // leaves the file to it, as before.
+            {
+                overlay.set_ini_source(&test_ini_source);
+                for (auto name : {L"lower_left", L"upper_left"}) {
+                    source_known = true;
+                    set_source_position(name);
+                    const unsigned calls = source_calls;
+                    std::this_thread::sleep_for(std::chrono::milliseconds(260));
+                    overlay.application_frame(&info);
+                    check(source_calls == calls + 1, "ini source: one read per refresh");
+                    check(overlay.end_frame(&info, false) == XR_SUCCESS && observed_count == 2,
+                        "ini source: its position, not the file's off");
+                    const auto text = std::wstring(name);
+                    check((last_pose.position.x < 0) == (text.find(L"left") != text.npos) &&
+                          (last_pose.position.y > 0) == (text.find(L"upper") != text.npos),
+                        "ini source: quadrant wrong");
+                }
+                source_known = false;
+                std::this_thread::sleep_for(std::chrono::milliseconds(260));
+                overlay.application_frame(&info);
+                check(overlay.end_frame(&info, false) == XR_SUCCESS && observed_count == 1,
+                    "ini source without a reading: the file's off");
+                overlay.set_ini_source(nullptr);
             }
             write_position(ini, L"upper_right");
             std::this_thread::sleep_for(std::chrono::milliseconds(260)); overlay.application_frame(&info);
