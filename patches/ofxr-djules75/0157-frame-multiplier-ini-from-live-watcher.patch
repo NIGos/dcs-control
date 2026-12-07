@@ -11,7 +11,10 @@ Exact: same function, file and values. Differences: a change in the file is take
 later than before; a rewrite that keeps the file's write time and size is not seen (as every live key since 0066).
 Private export OFXR_LiveFrameMultiplierV1 (tests). Test: xrfg_live_flow_ini_* (layer_manual_disarm_tests): after the
 live replace the reading is the watcher's (found, 2X, adaptive off); a file without [ofxr] reads as not found; no file,
-no reading; the file back, the reading back.
+no reading; the file back, the reading back. The poll's choice is one function, frame_multiplier_poll_values (private
+export OFXR_FrameMultiplierPollV1: the values and whether the file itself was read): before any session (no watcher)
+it reads the file and takes its values (found, 3X, adaptive); with the watcher's reading it does not read the file; with
+the file gone it reads the (missing) file itself; the file back, the watcher's reading again.
 
 diff --git a/include/xrfg/embedded_control.hpp b/include/xrfg/embedded_control.hpp
 index e53f926..0461811 100644
@@ -168,33 +171,101 @@ index e3ba56c..5422a28 100644
  // DCS Control finds in the DLL's bytes (LiveSettings.OfxrReadsFgQuality) to
  // know which keys this layer takes in while the game runs. 1 (0104, no
 diff --git a/src/layer/openxr_layer.cpp b/src/layer/openxr_layer.cpp
-index 1023895..48e7c21 100644
+index 1023895..7dccf7d 100644
 --- a/src/layer/openxr_layer.cpp
 +++ b/src/layer/openxr_layer.cpp
-@@ -19348,7 +19348,17 @@ void apply_live_frame_multiplier(
+@@ -19313,6 +19313,28 @@ void apply_scene_change(const std::shared_ptr<SessionState>& state) noexcept {
+     }
+ }
+ 
++// DCS Control (0157): what apply_live_frame_multiplier's quarter-second poll
++// reads: the live watcher's reading of the two keys (read_ofxr_section on its
++// own thread, whenever the file changed), else the file itself, as before,
++// while no watcher has a reading. `file_read` (optional) tells which.
++[[nodiscard]] xrfg::implicit_layer::OfxrSectionValues frame_multiplier_poll_values(
++    bool* file_read = nullptr) noexcept {
++    xrfg::implicit_layer::OfxrSectionValues values{};
++    xrfg::embedded::LiveFrameMultiplierIni live{};
++    const bool from_watcher = xrfg::embedded::live_frame_multiplier_ini(live);
++    if (from_watcher) {
++        values.found = live.found;
++        values.triple_frame_gen = live.triple_frame_gen;
++        values.adaptive_frame_gen = live.adaptive_frame_gen;
++    } else {
++        values = xrfg::implicit_layer::read_ofxr_section(current_layer_directory());
++    }
++    if (file_read != nullptr) {
++        *file_read = !from_watcher;
++    }
++    return values;
++}
++
+ void apply_live_frame_multiplier(
+     const std::shared_ptr<SessionState>& state,
+     bool use_continuous_presenter) noexcept {
+@@ -19348,7 +19370,9 @@ void apply_live_frame_multiplier(
          xrfg::implicit_layer::OfxrSectionValues ini_values{};
          if (now >= state->triple_poll_at) {
              state->triple_poll_at = now + std::chrono::milliseconds(250);
 -            ini_values = xrfg::implicit_layer::read_ofxr_section(current_layer_directory());
 +            // DCS Control (0157): the live watcher's reading of the same two
-+            // keys (read_ofxr_section on its own thread, whenever the file
-+            // changed); the file itself only while no watcher has one.
-+            xrfg::embedded::LiveFrameMultiplierIni live{};
-+            if (xrfg::embedded::live_frame_multiplier_ini(live)) {
-+                ini_values.found = live.found;
-+                ini_values.triple_frame_gen = live.triple_frame_gen;
-+                ini_values.adaptive_frame_gen = live.adaptive_frame_gen;
-+            } else {
-+                ini_values = xrfg::implicit_layer::read_ofxr_section(current_layer_directory());
-+            }
++            // keys; the file itself only while no watcher has one.
++            ini_values = frame_multiplier_poll_values();
          }
          if (ini_values.found) {
              ini_triple = ini_values.triple_frame_gen;
+@@ -22116,6 +22140,18 @@ XRAPI_ATTR XrResult XRAPI_CALL layer_end_frame(
+ 
+ }  // namespace
+ 
++// DCS Control (0157): private, for the live-ini test: one read of the frame
++// multiplier's poll (frame_multiplier_poll_values, as
++// apply_live_frame_multiplier makes it): found (bit 0), triple_frame_gen
++// (bit 1), adaptive_frame_gen (bit 2), and bit 3 when it read the file itself
++// (no watcher reading).
++extern "C" __declspec(dllexport) int OFXR_FrameMultiplierPollV1() noexcept {
++    bool file_read = false;
++    const auto values = frame_multiplier_poll_values(&file_read);
++    return (values.found ? 1 : 0) | (values.triple_frame_gen ? 2 : 0) |
++        (values.adaptive_frame_gen ? 4 : 0) | (file_read ? 8 : 0);
++}
++
+ extern "C" __declspec(dllexport) XRAPI_ATTR XrResult XRAPI_CALL xrNegotiateLoaderApiLayerInterface(
+     const XrNegotiateLoaderInfo* loader_info,
+     const char* layer_name,
 diff --git a/tests/layer_manual_disarm_tests.cpp b/tests/layer_manual_disarm_tests.cpp
-index b303cc8..c351be6 100644
+index b303cc8..4863f18 100644
 --- a/tests/layer_manual_disarm_tests.cpp
 +++ b/tests/layer_manual_disarm_tests.cpp
-@@ -299,6 +299,40 @@ int main(int argc, char** argv) {
+@@ -104,6 +104,27 @@ int main(int argc, char** argv) {
+         }
+         module = LoadLibraryW(dll.c_str());
+         require(module != nullptr, "load exact candidate DLL");
++        if (live_ini) {
++            // DCS Control (0157): before any session there is no live watcher:
++            // the frame multiplier's poll reads the file itself (bit 3), and
++            // takes its values from it (found, triple, adaptive).
++            using MultiplierPoll = int (*)();
++            const auto poll =
++                reinterpret_cast<MultiplierPoll>(GetProcAddress(module, "OFXR_FrameMultiplierPollV1"));
++            require(poll != nullptr, "frame multiplier poll export (0157)");
++            std::string start_ini;
++            {
++                std::ifstream in(root / L"ofxr_bridge.ini", std::ios::binary);
++                start_ini.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
++            }
++            {
++                std::ofstream(root / L"ofxr_bridge.ini", std::ios::binary | std::ios::trunc)
++                    << "[ofxr]\ntriple_frame_gen=1\nadaptive_frame_gen=1\n";
++            }
++            require(poll() == (1 | 2 | 4 | 8), "multiplier poll: no watcher, the file's values (0157)");
++            { std::ofstream(root / L"ofxr_bridge.ini", std::ios::binary | std::ios::trunc) << start_ini; }
++            require(poll() == (1 | 8), "multiplier poll: no watcher, the start file (0157)");
++        }
+         const auto negotiate = reinterpret_cast<PFN_xrNegotiateLoaderApiLayerInterface>(
+             GetProcAddress(module, "xrNegotiateLoaderApiLayerInterface"));
+         require(negotiate != nullptr, "negotiation export");
+@@ -299,6 +320,50 @@ int main(int argc, char** argv) {
              const auto live_diag_vram =
                  reinterpret_cast<LiveDiagVram>(GetProcAddress(module, "OFXR_LiveDiagVramV1"));
              require(live_diag_vram != nullptr && live_diag_vram() == 1, "live ini: diag_vram taken in live");
@@ -206,6 +277,13 @@ index b303cc8..c351be6 100644
 +                reinterpret_cast<LiveMultiplier>(GetProcAddress(module, "OFXR_LiveFrameMultiplierV1"));
 +            require(live_multiplier != nullptr && live_multiplier() == 1,
 +                "live ini: the frame multiplier's reading is the watcher's (found, 2X, adaptive off)");
++            // The render thread's poll (apply_live_frame_multiplier) takes it
++            // from the watcher, not the file (bit 3 clear).
++            using MultiplierPoll = int (*)();
++            const auto multiplier_poll =
++                reinterpret_cast<MultiplierPoll>(GetProcAddress(module, "OFXR_FrameMultiplierPollV1"));
++            require(multiplier_poll != nullptr && multiplier_poll() == 1,
++                "live ini: the multiplier poll takes the watcher's reading (0157)");
 +            {
 +                const auto replace = [&](const std::string& text) {
 +                    const auto temporary = root / L"ofxr_bridge.ini.tmp";
@@ -228,9 +306,12 @@ index b303cc8..c351be6 100644
 +                // Gone: no reading (the poll reads the file itself, as before).
 +                require(DeleteFileW((root / L"ofxr_bridge.ini").c_str()) != FALSE, "live ini: remove the ini");
 +                require(reads(-1), "live ini: no file, no reading (0157)");
++                require(multiplier_poll() == 8,
++                    "live ini: no reading, the poll reads the (missing) file itself (0157)");
 +                // Back as it was: found again, the flow keys unchanged.
 +                replace(live_ini_written);
 +                require(reads(1), "live ini: the file back, the reading back (0157)");
++                require(multiplier_poll() == 1, "live ini: the poll back on the watcher's reading (0157)");
 +            }
              // DCS Control (0123): the live contract DCS Control looks for.
              const auto* contract = reinterpret_cast<const char*>(GetProcAddress(module, "OFXR_LiveFgContract"));
