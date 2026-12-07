@@ -6,6 +6,8 @@
 # kinds: 0 bridge, 1 history, 2 current, 3 repeat, 4 prime, 5 hud, 6 mask.
 # A copy lands in the record of the first xrEndFrame after its fence passed, so a frame's record can hold the copies of
 # the frame before; per-frame figures below divide totals by the frames in the window, which is exact over a window.
+# The times are upper bounds: a bracket's opening timestamp completes only after the work recorded before it in the
+# same list (and queue), so a copy's time can include some of that earlier work's tail.
 #
 # Usage: py tools\rig\copy_gpu.py <flight log> [--from <s>] [--to <s>] [--json]
 import argparse, json, re, sys
@@ -72,7 +74,10 @@ def summarize(records):
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(description=__doc__)
+    ap = argparse.ArgumentParser(
+        description="GPU time of OFXR's copies per application frame, from copy_gpu records of a flight log.",
+        epilog="The times are upper bounds: a bracket's opening timestamp completes only after the work recorded "
+               "before it in the same list, so a copy's time can include some of that work's tail.")
     ap.add_argument('log')
     ap.add_argument('--from', dest='t0', type=float, help='window start, s of the log')
     ap.add_argument('--to', dest='t1', type=float, help='window end, s of the log')

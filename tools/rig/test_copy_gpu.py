@@ -66,5 +66,13 @@ with tempfile.TemporaryDirectory() as d:
     with contextlib.redirect_stdout(io.StringIO()):
         expect('CLI: no records gives 1', copy_gpu.main([q]) == 1)
 
+out = io.StringIO()
+try:
+    with contextlib.redirect_stdout(out):
+        copy_gpu.main(['--help'])
+except SystemExit:
+    pass
+expect('CLI help says the times are upper bounds', 'upper bounds' in out.getvalue())
+
 print(f'{failures} failed')
 sys.exit(1 if failures else 0)

@@ -19,6 +19,14 @@ passed, take empties a kind, pairs run out and come back, a refused bracket coun
 cancel frees a pair, COPY queue timer exactly where supported); xrfg_cockpit_mask_tests (mask copies in the ledger
 with timing on, nothing with it off); xrfg_layer_copy_timers (dcs-adaptive: history and current records with sane
 fields), xrfg_layer_copy_timers_bridge (d3d11-bridge: the bridge's copy), xrfg_layer_copy_timers_off (none).
+Review 2026-12-07 (LOW): a pair is freed only by a harvest, a cancel or a drop, never for looking old (a late list kept
+its pair, two lists could share one); the synthesizer's slot takes a bracket at its begin (counted as untimed when the
+slot's 8 are taken, never recorded and then cancelled while its list is submitted) and cancels it at its next reset
+when it never went; a pair armed without its end is freed unread; pairs armed on a deferred current copy that is
+dropped (or whose Signal failed) are freed unread (drop_armed); the ledger takes a kind's record under one lock (no
+torn time/count/bytes). The times are upper bounds (the opening timestamp completes after the list's earlier work).
+Tests added to xrfg_copy_gpu_timer_tests: a recorded bracket keeps its pair through 40 later copies, no end: freed
+unread, drop_armed frees only the dropped value's pairs, two adders and a taker: every take a whole record.
 
 diff --git a/CMakeLists.txt b/CMakeLists.txt
 index 4f08ac6..d7de097 100644
@@ -119,10 +127,10 @@ index 55abc5a..2339f53 100644
  struct BridgeFlightToken {
 diff --git a/include/xrfg/copy_gpu_timer.hpp b/include/xrfg/copy_gpu_timer.hpp
 new file mode 100644
-index 0000000..0fea051
+index 0000000..ae9d97d
 --- /dev/null
 +++ b/include/xrfg/copy_gpu_timer.hpp
-@@ -0,0 +1,431 @@
+@@ -0,0 +1,460 @@
 +#pragma once
 +
 +// DCS Control (0156): GPU timers on the layer's copies (G9 of the 2026-12-07
@@ -138,6 +146,15 @@ index 0000000..0fea051
 +// and adds their time, count and bytes into the process-wide ledger by kind.
 +// The layer's xrEndFrame takes the ledger once per application frame and
 +// writes one copy_gpu record per kind that had a copy (bridge_flight_logger.hpp).
++//
++// The times are upper bounds: the opening timestamp completes only after the
++// work recorded before it in the same list (and on the queue), so a bracket
++// can include some of that work's tail.
++//
++// A pair is freed only by a harvest (its fence passed), a cancel (its list was
++// never submitted, or failed behind a submission on the same queue) or a drop
++// (armed on a value whose list was dropped): never because it looks old, so two
++// lists never share a pair.
 +//
 +// Header-only, so every library of the layer adds to the one ledger.
 +
@@ -199,40 +216,37 @@ index 0000000..0fea051
 +    std::uint64_t missed{};
 +};
 +
++// Used only with copy_timers on. One lock for the whole record, so a take never
++// mixes two adds (a count from one copy, the time of another).
 +class CopyGpuLedger final {
 +public:
 +    void add(CopyGpuKind kind, std::int64_t nanoseconds, std::uint64_t bytes) noexcept {
-+        Slot& slot = slots_[index(kind)];
-+        slot.nanoseconds.fetch_add(nanoseconds, std::memory_order_relaxed);
-+        slot.bytes.fetch_add(bytes, std::memory_order_relaxed);
-+        slot.count.fetch_add(1, std::memory_order_relaxed);
++        std::scoped_lock lock(mutex_);
++        CopyGpuTotals& slot = slots_[index(kind)];
++        slot.nanoseconds += nanoseconds;
++        slot.bytes += bytes;
++        ++slot.count;
 +    }
 +    void miss(CopyGpuKind kind) noexcept {
-+        slots_[index(kind)].missed.fetch_add(1, std::memory_order_relaxed);
++        std::scoped_lock lock(mutex_);
++        ++slots_[index(kind)].missed;
 +    }
 +    // Everything added for `kind` since the last take, and zeroed.
 +    [[nodiscard]] CopyGpuTotals take(CopyGpuKind kind) noexcept {
-+        Slot& slot = slots_[index(kind)];
-+        CopyGpuTotals totals;
-+        totals.count = slot.count.exchange(0, std::memory_order_relaxed);
-+        totals.nanoseconds = slot.nanoseconds.exchange(0, std::memory_order_relaxed);
-+        totals.bytes = slot.bytes.exchange(0, std::memory_order_relaxed);
-+        totals.missed = slot.missed.exchange(0, std::memory_order_relaxed);
++        std::scoped_lock lock(mutex_);
++        CopyGpuTotals& slot = slots_[index(kind)];
++        const CopyGpuTotals totals = slot;
++        slot = {};
 +        return totals;
 +    }
 +
 +private:
-+    struct Slot {
-+        std::atomic<std::int64_t> nanoseconds{0};
-+        std::atomic<std::uint64_t> count{0};
-+        std::atomic<std::uint64_t> bytes{0};
-+        std::atomic<std::uint64_t> missed{0};
-+    };
 +    [[nodiscard]] static std::size_t index(CopyGpuKind kind) noexcept {
 +        const auto value = static_cast<std::size_t>(kind);
 +        return value < kCopyGpuKinds ? value : 0;
 +    }
-+    std::array<Slot, kCopyGpuKinds> slots_{};
++    std::mutex mutex_;
++    std::array<CopyGpuTotals, kCopyGpuKinds> slots_{};
 +};
 +
 +// Set by the flight logger's initialize from `[diagnostics] copy_timers`
@@ -370,7 +384,6 @@ index 0000000..0fea051
 +        if (ticks_ == nullptr) {
 +            return kNone;
 +        }
-+        ++serial_;
 +        std::uint32_t found = find_free_locked();
 +        if (found == kNone) {
 +            harvest_locked();
@@ -382,7 +395,6 @@ index 0000000..0fea051
 +        Entry& entry = entries_[found];
 +        entry = {};
 +        entry.state = State::recorded;
-+        entry.recorded_serial = serial_;
 +        list->EndQuery(heap_.Get(), heap_type(), 2U * found);
 +        return found;
 +    }
@@ -401,11 +413,13 @@ index 0000000..0fea051
 +        list->ResolveQueryData(
 +            heap_.Get(), heap_type(), 2U * token, 2, readback_.Get(),
 +            2ULL * token * sizeof(std::uint64_t));
++        entries_[token].state = State::ended;
 +    }
 +
 +    // The list holding the bracket went to the queue, which signals `value`
 +    // on `fence` behind it. `bytes` what the bracket copies. A kNone token
-+    // counts a missed copy of `kind`.
++    // counts a missed copy of `kind`; a bracket whose end was never recorded
++    // (a failure between the two) is freed unread.
 +    void arm(
 +        std::uint32_t token,
 +        CopyGpuKind kind,
@@ -419,7 +433,7 @@ index 0000000..0fea051
 +            return;
 +        }
 +        std::scoped_lock lock(mutex_);
-+        if (token >= entries_.size() || entries_[token].state != State::recorded ||
++        if (token >= entries_.size() || entries_[token].state != State::ended ||
 +            fence == nullptr || value == 0) {
 +            if (token < entries_.size()) {
 +                entries_[token] = {};
@@ -434,21 +448,50 @@ index 0000000..0fea051
 +        entry.value = value;
 +    }
 +
-+    // A bracket recorded into a list that will not be submitted.
++    // A bracket recorded into a list that will not be submitted (or that was
++    // submitted with no fence value to arm it on: later lists on the same
++    // queue run after it, so its pair can be reused at once).
 +    void cancel(std::uint32_t token) noexcept {
 +        if (token == kNone) {
 +            return;
 +        }
 +        std::scoped_lock lock(mutex_);
-+        if (token < entries_.size() && entries_[token].state == State::recorded) {
++        if (token < entries_.size() &&
++            (entries_[token].state == State::recorded || entries_[token].state == State::ended)) {
 +            entries_[token] = {};
 +        }
++    }
++
++    // Armed pairs whose list will never run although `value` was armed for
++    // it (a deferred list dropped before submission): freed unread, since the
++    // fence may still pass `value` with later work while their timestamps are
++    // stale. Returns how many were dropped.
++    std::uint32_t drop_armed(ID3D12Fence* fence, std::uint64_t value) noexcept {
++        std::scoped_lock lock(mutex_);
++        std::uint32_t dropped = 0;
++        for (Entry& entry : entries_) {
++            if (entry.state == State::armed && entry.fence.Get() == fence && entry.value == value) {
++                entry = {};
++                ++dropped;
++            }
++        }
++        return dropped;
 +    }
 +
 +    // Every armed pair whose fence has passed, into the ledger.
 +    void harvest() noexcept {
 +        std::scoped_lock lock(mutex_);
 +        harvest_locked();
++    }
++
++    // Tests: pairs recorded and not yet armed or cancelled.
++    [[nodiscard]] std::uint32_t test_recorded() const noexcept {
++        std::scoped_lock lock(mutex_);
++        std::uint32_t recorded = 0;
++        for (const Entry& entry : entries_) {
++            recorded += entry.state == State::recorded || entry.state == State::ended ? 1U : 0U;
++        }
++        return recorded;
 +    }
 +
 +    // Tests: pairs armed and not yet harvested.
@@ -462,32 +505,27 @@ index 0000000..0fea051
 +    }
 +
 +private:
-+    enum class State : std::uint8_t { free, recorded, armed };
++    // recorded: the opening timestamp is in a list; ended: the closing one
++    // and the resolve too; armed: submitted, waiting for its fence value.
++    enum class State : std::uint8_t { free, recorded, ended, armed };
 +    struct Entry {
 +        State state{State::free};
 +        CopyGpuKind kind{CopyGpuKind::bridge};
 +        std::uint64_t bytes{};
 +        Microsoft::WRL::ComPtr<ID3D12Fence> fence;
 +        std::uint64_t value{};
-+        std::uint64_t recorded_serial{};
 +    };
 +
 +    [[nodiscard]] D3D12_QUERY_TYPE heap_type() const noexcept {
 +        return D3D12_QUERY_TYPE_TIMESTAMP;
 +    }
 +
-+    [[nodiscard]] std::uint32_t find_free_locked() noexcept {
-+        // A bracket recorded into a list that was dropped on a failure path
-+        // (never armed, never cancelled) is reused once many later brackets
-+        // have been recorded: its list is long gone by then.
-+        const std::uint64_t stale_after = 4ULL * entries_.size();
++    // A recorded pair is never taken back here, however old: its list may
++    // still be waiting for its submission (every site cancels or arms what it
++    // recorded, the synthesizer's slots at their next reset).
++    [[nodiscard]] std::uint32_t find_free_locked() const noexcept {
 +        for (std::uint32_t index = 0; index < entries_.size(); ++index) {
-+            Entry& entry = entries_[index];
-+            if (entry.state == State::recorded &&
-+                serial_ - entry.recorded_serial > stale_after) {
-+                entry = {};
-+            }
-+            if (entry.state == State::free) {
++            if (entries_[index].state == State::free) {
 +                return index;
 +            }
 +        }
@@ -540,7 +578,6 @@ index 0000000..0fea051
 +    Microsoft::WRL::ComPtr<ID3D12Resource> readback_;
 +    const std::uint64_t* ticks_{};
 +    std::uint64_t frequency_{};
-+    std::uint64_t serial_{};
 +    std::vector<Entry> entries_;
 +
 +public:
@@ -737,7 +774,7 @@ index 23a15c1..26091d0 100644
              0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(impl->copy_fence.GetAddressOf()));
          if (FAILED(result)) {
 diff --git a/src/d3d12/d3d12_frame_synthesizer.cpp b/src/d3d12/d3d12_frame_synthesizer.cpp
-index 3ffdd03..55f3e8e 100644
+index 3ffdd03..a9232f8 100644
 --- a/src/d3d12/d3d12_frame_synthesizer.cpp
 +++ b/src/d3d12/d3d12_frame_synthesizer.cpp
 @@ -1,5 +1,6 @@
@@ -793,7 +830,7 @@ index 3ffdd03..55f3e8e 100644
                  continue;
              }
 +            const std::uint32_t copy_token =
-+                timed != nullptr ? copy_time_begin(list) : CopyGpuTimer::kNone; // 0156
++                timed != nullptr ? copy_time_begin(*timed, list, CopyGpuKind::hud) : CopyGpuTimer::kNone; // 0156
 +            std::uint64_t copy_bytes = 0;
              const std::array<D3D12_RESOURCE_BARRIER, 2> before{
                  transition_barrier(frame.frame, states[role], D3D12_RESOURCE_STATE_COPY_DEST),
@@ -811,7 +848,7 @@ index 3ffdd03..55f3e8e 100644
                  transition_barrier(backup, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON)};
              list->ResourceBarrier(static_cast<UINT>(after.size()), after.data());
 +            if (timed != nullptr) {
-+                copy_time_end(*timed, list, copy_token, CopyGpuKind::hud, copy_bytes); // 0156
++                copy_time_end(*timed, list, copy_token, copy_bytes); // 0156
 +            }
          }
          return complete;
@@ -833,7 +870,7 @@ index 3ffdd03..55f3e8e 100644
              if (!any) {
                  continue;
              }
-+            const std::uint32_t copy_token = copy_time_begin(list); // 0156
++            const std::uint32_t copy_token = copy_time_begin(slot, list, CopyGpuKind::hud); // 0156
 +            std::uint64_t copy_bytes = 0;
              const std::array<D3D12_RESOURCE_BARRIER, 2> before_copy{
                  transition_barrier(frame.frame, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_SOURCE),
@@ -846,7 +883,7 @@ index 3ffdd03..55f3e8e 100644
 +                    copy_bytes += copy_gpu_box_bytes(device.Get(), backup, region); // 0156
 +                }
              }
-+            copy_time_end(slot, list, copy_token, CopyGpuKind::hud, copy_bytes); // 0156
++            copy_time_end(slot, list, copy_token, copy_bytes); // 0156
              saved[role] = true;
              const std::array<D3D12_RESOURCE_BARRIER, 2> before_draw{
                  transition_barrier(frame.frame, D3D12_RESOURCE_STATE_COPY_SOURCE,
@@ -854,7 +891,7 @@ index 3ffdd03..55f3e8e 100644
              const std::array<D3D12_RESOURCE_BARRIER, 2> before_copy{
                  transition_barrier(image, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_SOURCE),
                  transition_barrier(target, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST)};
-+            const std::uint32_t copy_token = copy_time_begin(list); // 0156
++            const std::uint32_t copy_token = copy_time_begin(slot, list, CopyGpuKind::hud); // 0156
              list->ResourceBarrier(static_cast<UINT>(before_copy.size()), before_copy.data());
              list->CopyResource(target, image);
              const std::array<D3D12_RESOURCE_BARRIER, 2> before_draw{
@@ -862,7 +899,7 @@ index 3ffdd03..55f3e8e 100644
                      D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE),
                  transition_barrier(target, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_RENDER_TARGET)};
              list->ResourceBarrier(static_cast<UINT>(before_draw.size()), before_draw.data());
-+            copy_time_end(slot, list, copy_token, CopyGpuKind::hud, copy_time_bytes(target)); // 0156
++            copy_time_end(slot, list, copy_token, copy_time_bytes(target)); // 0156
              bool ok = true;
              for (UINT index = 0; index < source.view_count; ++index) {
                  const UINT eye = cockpit_mask_eye(source.views[index], index);
@@ -883,38 +920,53 @@ index 3ffdd03..55f3e8e 100644
          }
          slot.command_list->ResourceBarrier(after_count, after.data());
          dred_marker(slot.command_list.Get(), "OFXR DLSS-vector current copy");
-+        const std::uint32_t copy_token = copy_time_begin(slot.command_list.Get()); // 0156
++        const std::uint32_t copy_token = copy_time_begin(slot, slot.command_list.Get(), CopyGpuKind::current); // 0156
          slot.command_list->CopyResource(current_destination, current_resource);
          const std::array<D3D12_RESOURCE_BARRIER, 2> finish{
              transition_barrier(current_resource, D3D12_RESOURCE_STATE_COPY_SOURCE,
-@@ -9581,6 +9621,8 @@ struct D3D12FrameSynthesizer::Impl {
+@@ -9581,6 +9621,7 @@ struct D3D12FrameSynthesizer::Impl {
              transition_barrier(current_destination, D3D12_RESOURCE_STATE_COPY_DEST,
                  release_state)};
          slot.command_list->ResourceBarrier(static_cast<UINT>(finish.size()), finish.data());
-+        copy_time_end(slot, slot.command_list.Get(), copy_token, CopyGpuKind::current,
-+            copy_time_bytes(current_destination));
++        copy_time_end(slot, slot.command_list.Get(), copy_token, copy_time_bytes(current_destination));
          dred_marker(slot.command_list.Get(), "OFXR DLSS-vector complete");
          // DCS Control (0016): this path resolves no timestamps, so the
          // readback still holds an earlier pair's marks; the detection's time
-@@ -9589,7 +9631,50 @@ struct D3D12FrameSynthesizer::Impl {
+@@ -9589,7 +9630,66 @@ struct D3D12FrameSynthesizer::Impl {
          return S_OK;
      }
  
 +    // DCS Control (0156): the bracket around a copy (and its barriers) in
-+    // one of `slot`'s lists; nothing without copy_timers.
-+    [[nodiscard]] std::uint32_t copy_time_begin(ID3D12GraphicsCommandList* list) noexcept {
-+        return copy_timer ? copy_timer->begin(list) : CopyGpuTimer::kNone;
++    // one of `slot`'s lists; nothing without copy_timers. The slot keeps the
++    // bracket from here (armed at its submission, cancelled at its next reset
++    // when it never went), so a failure before copy_time_end leaks no pair.
++    // A slot already holding all it can keep gives no bracket (an untimed
++    // copy), so no pair is ever recorded that the slot cannot account for.
++    [[nodiscard]] std::uint32_t copy_time_begin(
++        WorkSlot& slot, ID3D12GraphicsCommandList* list, CopyGpuKind kind) noexcept {
++        if (!copy_timer) {
++            return CopyGpuTimer::kNone;
++        }
++        if (slot.copy_time_count >= slot.copy_times.size()) {
++            g_copy_gpu_ledger.miss(kind);
++            return CopyGpuTimer::kNone;
++        }
++        const std::uint32_t token = copy_timer->begin(list);
++        // kNone kept too: counted as missed when the slot is armed.
++        slot.copy_times[slot.copy_time_count++] = SlotCopyTime{token, kind, 0};
++        return token;
 +    }
 +    void copy_time_end(WorkSlot& slot, ID3D12GraphicsCommandList* list, std::uint32_t token,
-+        CopyGpuKind kind, std::uint64_t bytes) noexcept {
-+        if (!copy_timer) {
++        std::uint64_t bytes) noexcept {
++        if (!copy_timer || token == CopyGpuTimer::kNone) {
 +            return;
 +        }
 +        copy_timer->end(list, token);
-+        if (slot.copy_time_count < slot.copy_times.size()) {
-+            slot.copy_times[slot.copy_time_count++] = SlotCopyTime{token, kind, bytes};
-+        } else {
-+            copy_timer->cancel(token);
++        for (std::uint32_t index = 0; index < slot.copy_time_count; ++index) {
++            if (slot.copy_times[index].token == token) {
++                slot.copy_times[index].bytes = bytes;
++                break;
++            }
 +        }
 +    }
 +    [[nodiscard]] std::uint64_t copy_time_bytes(ID3D12Resource* resource) const noexcept {
@@ -947,41 +999,39 @@ index 3ffdd03..55f3e8e 100644
          // DCS VR Control (0010).
          slot.cursor_recorded = false;
          slot.cursor_timed = false;
-@@ -9656,6 +9741,7 @@ struct D3D12FrameSynthesizer::Impl {
+@@ -9656,6 +9756,7 @@ struct D3D12FrameSynthesizer::Impl {
                      release_state,
                      D3D12_RESOURCE_STATE_COPY_DEST),
              };
-+            const std::uint32_t copy_token = copy_time_begin(slot.command_list.Get()); // 0156
++            const std::uint32_t copy_token = copy_time_begin(slot, slot.command_list.Get(), CopyGpuKind::prime); // 0156
              slot.command_list->ResourceBarrier(
                  static_cast<UINT>(before_copy.size()),
                  before_copy.data());
-@@ -9673,6 +9759,8 @@ struct D3D12FrameSynthesizer::Impl {
+@@ -9673,6 +9774,7 @@ struct D3D12FrameSynthesizer::Impl {
              slot.command_list->ResourceBarrier(
                  static_cast<UINT>(after_copy.size()),
                  after_copy.data());
-+            copy_time_end(slot, slot.command_list.Get(), copy_token, CopyGpuKind::prime,
-+                copy_time_bytes(destination)); // 0156
++            copy_time_end(slot, slot.command_list.Get(), copy_token, copy_time_bytes(destination)); // 0156
              dred_marker(slot.command_list.Get(), "OFXR NVIDIA prime complete");
              return slot.synthesis_command_list->Close();
          }
-@@ -9764,6 +9852,7 @@ struct D3D12FrameSynthesizer::Impl {
+@@ -9764,6 +9866,7 @@ struct D3D12FrameSynthesizer::Impl {
              source.resource.Get(),
              kShaderReadState,
              D3D12_RESOURCE_STATE_COPY_SOURCE);
-+        const std::uint32_t copy_token = copy_time_begin(slot.command_list.Get()); // 0156
++        const std::uint32_t copy_token = copy_time_begin(slot, slot.command_list.Get(), CopyGpuKind::prime); // 0156
          slot.command_list->ResourceBarrier(1, &before_source_copy);
          dred_marker(slot.command_list.Get(), "OFXR FidelityFX prime current copy");
          slot.command_list->CopyResource(destination, source.resource.Get());
-@@ -9780,6 +9869,8 @@ struct D3D12FrameSynthesizer::Impl {
+@@ -9780,6 +9883,7 @@ struct D3D12FrameSynthesizer::Impl {
          slot.command_list->ResourceBarrier(
              static_cast<UINT>(after_copy.size()),
              after_copy.data());
-+        copy_time_end(slot, slot.command_list.Get(), copy_token, CopyGpuKind::prime,
-+            copy_time_bytes(destination)); // 0156
++        copy_time_end(slot, slot.command_list.Get(), copy_token, copy_time_bytes(destination)); // 0156
          dred_marker(slot.command_list.Get(), "OFXR FidelityFX prime complete");
          return S_OK;
      }
-@@ -10299,7 +10390,7 @@ struct D3D12FrameSynthesizer::Impl {
+@@ -10299,7 +10403,7 @@ struct D3D12FrameSynthesizer::Impl {
          // DCS Control (0063): no copy-back after a removal: the pair (its
          // pack holds the removal) is not submitted.
          if (!record_hud_restore_after_pair(synthesis, D3D12_RESOURCE_STATE_COMMON, // DCS Control (0056)
@@ -990,25 +1040,25 @@ index 3ffdd03..55f3e8e 100644
              return E_ABORT;
          }
          // DCS Control (0053): the developer's HUD capture, now and then.
-@@ -10326,6 +10417,8 @@ struct D3D12FrameSynthesizer::Impl {
+@@ -10326,6 +10430,8 @@ struct D3D12FrameSynthesizer::Impl {
                  release_state,
                  D3D12_RESOURCE_STATE_COPY_DEST),
          };
 +        const std::uint32_t current_copy_token =
-+            copy_time_begin(slot.current_copy_command_list.Get()); // 0156
++            copy_time_begin(slot, slot.current_copy_command_list.Get(), CopyGpuKind::current); // 0156
          slot.current_copy_command_list->ResourceBarrier(
              static_cast<UINT>(before_copy_states.size()),
              before_copy_states.data());
-@@ -10391,6 +10484,8 @@ struct D3D12FrameSynthesizer::Impl {
+@@ -10391,6 +10497,8 @@ struct D3D12FrameSynthesizer::Impl {
          slot.current_copy_command_list->ResourceBarrier(
              static_cast<UINT>(after_current_copy.size()),
              after_current_copy.data());
 +        copy_time_end(slot, slot.current_copy_command_list.Get(), current_copy_token,
-+            CopyGpuKind::current, copy_time_bytes(current_destination)); // 0156
++            copy_time_bytes(current_destination)); // 0156
          if (nvidia_gpu_timing_enabled) {
              synthesis->EndQuery(
                  nvidia_timestamp_heap.Get(),
-@@ -10656,7 +10751,7 @@ struct D3D12FrameSynthesizer::Impl {
+@@ -10656,7 +10764,7 @@ struct D3D12FrameSynthesizer::Impl {
          // DCS Control (0063): no copy-back after a removal: the list holding
          // both is not submitted.
          if (!record_hud_restore_after_pair(slot.command_list.Get(), D3D12_RESOURCE_STATE_COMMON, // DCS Control (0056)
@@ -1017,42 +1067,41 @@ index 3ffdd03..55f3e8e 100644
              return E_ABORT;
          }
          // DCS Control (0053): the developer's HUD capture, now and then.
-@@ -10695,6 +10790,8 @@ struct D3D12FrameSynthesizer::Impl {
+@@ -10695,6 +10803,8 @@ struct D3D12FrameSynthesizer::Impl {
                  release_state,
                  D3D12_RESOURCE_STATE_COPY_DEST),
          };
 +        const std::uint32_t current_copy_token =
-+            copy_time_begin(slot.current_copy_command_list.Get()); // 0156
++            copy_time_begin(slot, slot.current_copy_command_list.Get(), CopyGpuKind::current); // 0156
          slot.current_copy_command_list->ResourceBarrier(
              static_cast<UINT>(before_copy_states.size()),
              before_copy_states.data());
-@@ -10760,6 +10857,8 @@ struct D3D12FrameSynthesizer::Impl {
+@@ -10760,6 +10870,8 @@ struct D3D12FrameSynthesizer::Impl {
          slot.current_copy_command_list->ResourceBarrier(
              static_cast<UINT>(after_current_copy.size()),
              after_current_copy.data());
 +        copy_time_end(slot, slot.current_copy_command_list.Get(), current_copy_token,
-+            CopyGpuKind::current, copy_time_bytes(current_destination)); // 0156
++            copy_time_bytes(current_destination)); // 0156
          dred_marker(slot.command_list.Get(), "OFXR FidelityFX pair complete");
          return S_OK;
      }
-@@ -10787,6 +10886,7 @@ struct D3D12FrameSynthesizer::Impl {
+@@ -10787,6 +10899,7 @@ struct D3D12FrameSynthesizer::Impl {
                  release_state,
                  D3D12_RESOURCE_STATE_COPY_DEST),
          };
-+        const std::uint32_t copy_token = copy_time_begin(slot.command_list.Get()); // 0156
++        const std::uint32_t copy_token = copy_time_begin(slot, slot.command_list.Get(), CopyGpuKind::repeat); // 0156
          slot.command_list->ResourceBarrier(
              static_cast<UINT>(before_current_copy.size()),
              before_current_copy.data());
-@@ -10804,6 +10904,8 @@ struct D3D12FrameSynthesizer::Impl {
+@@ -10804,6 +10917,7 @@ struct D3D12FrameSynthesizer::Impl {
          slot.command_list->ResourceBarrier(
              static_cast<UINT>(before_synthesis.size()),
              before_synthesis.data());
-+        copy_time_end(slot, slot.command_list.Get(), copy_token, CopyGpuKind::repeat,
-+            copy_time_bytes(current_destination)); // 0156
++        copy_time_end(slot, slot.command_list.Get(), copy_token, copy_time_bytes(current_destination)); // 0156
  
          ID3D12DescriptorHeap* heaps[] = {slot.descriptor_heap.Get()};
          slot.command_list->SetDescriptorHeaps(1, heaps);
-@@ -10987,6 +11089,7 @@ struct D3D12FrameSynthesizer::Impl {
+@@ -10987,6 +11101,7 @@ struct D3D12FrameSynthesizer::Impl {
  
          completion_unknown = false;
          slot.fence_value = value;
@@ -1060,7 +1109,31 @@ index 3ffdd03..55f3e8e 100644
          // Both backends now write timestamps, so both must mark the slot as
          // having a resolve waiting to be read back.
          slot.timing_pending = nvidia_gpu_timing_enabled;
-@@ -11237,6 +11340,7 @@ struct D3D12FrameSynthesizer::Impl {
+@@ -11003,6 +11118,12 @@ struct D3D12FrameSynthesizer::Impl {
+         }
+         if (pending_copy_slot >= work_slots.size() || !synthesis_enabled) {
+             pending_copy_slot = kNoPendingCopy;
++            // DCS Control (0156): the deferred list never runs: the pairs
++            // armed on its value are freed unread (with the slot's other
++            // brackets of that value: their timing is lost, not wrong).
++            if (copy_timer) {
++                (void)copy_timer->drop_armed(fence.Get(), pending_copy_fence_value);
++            }
+             return E_FAIL;
+         }
+         WorkSlot& slot = work_slots[pending_copy_slot];
+@@ -11014,6 +11135,10 @@ struct D3D12FrameSynthesizer::Impl {
+         const HRESULT result = queue->Signal(fence.Get(), value);
+         if (FAILED(result)) {
+             synthesis_enabled = false;
++            // DCS Control (0156): `value` is never signalled.
++            if (copy_timer) {
++                (void)copy_timer->drop_armed(fence.Get(), value);
++            }
+         }
+         return result;
+     }
+@@ -11237,6 +11362,7 @@ struct D3D12FrameSynthesizer::Impl {
  
          completion_unknown = false;
          slot.fence_value = completion_value;
@@ -1328,15 +1401,18 @@ index c606db8..94f0215 100644
          test_inactive_header_keeps_sets(gpu); // DCS Control (0043), (0044)
 diff --git a/tests/copy_gpu_timer_tests.cpp b/tests/copy_gpu_timer_tests.cpp
 new file mode 100644
-index 0000000..b28c9f6
+index 0000000..2e78958
 --- /dev/null
 +++ b/tests/copy_gpu_timer_tests.cpp
-@@ -0,0 +1,276 @@
+@@ -0,0 +1,401 @@
 +// DCS Control (0156): the copy GPU timers (copy_gpu_timer.hpp) on a WARP
 +// D3D12 device: a timed copy lands in the ledger once its fence passed (time,
 +// count, bytes), not before; take empties the kind; a refused bracket counts
 +// as missed only while timing is on; a cancelled bracket frees its pair;
 +// pairs run out and come back; byte sizes of whole resources and boxes.
++// Review fixes: a recorded pair is never taken back for being old (L1); pairs
++// armed on a dropped list's value are freed unread (L2); a take never mixes
++// two adds (L3); a bracket armed without its end is freed unread.
 +
 +#include "xrfg/copy_gpu_timer.hpp"
 +
@@ -1349,6 +1425,8 @@ index 0000000..b28c9f6
 +#include <cstdio>
 +#include <cstdlib>
 +#include <string>
++#include <thread>
++#include <atomic>
 +
 +using Microsoft::WRL::ComPtr;
 +
@@ -1557,6 +1635,123 @@ index 0000000..b28c9f6
 +    wait_idle(gpu);
 +}
 +
++// L1: a bracket recorded into a list still waiting for its submission keeps
++// its pair however many brackets come after it.
++void test_recorded_kept(Gpu& gpu) {
++    xrfg::g_copy_gpu_timing.store(true);
++    drain_ledger();
++    xrfg::CopyGpuTimer timer;
++    check(timer.initialize(gpu.device.Get(), gpu.queue.Get(), D3D12_COMMAND_LIST_TYPE_DIRECT, 2),
++        "two-pair timer (recorded kept)");
++    const std::uint32_t late = record_copy(gpu, timer, false);
++    check(late != xrfg::CopyGpuTimer::kNone && timer.test_recorded() == 1, "a late bracket recorded");
++    for (int copy = 0; copy < 40; ++copy) {
++        const std::uint32_t token = record_copy(gpu, timer);
++        check(token != xrfg::CopyGpuTimer::kNone && token != late, "later copies use the other pair");
++        timer.arm(token, xrfg::CopyGpuKind::current, 8, gpu.fence.Get(), gpu.value);
++        wait_idle(gpu);
++    }
++    check(timer.test_recorded() == 1, "the late bracket still holds its pair after 40 more");
++    // Both pairs busy (one late, one in flight): no third.
++    const std::uint32_t busy = record_copy(gpu, timer);
++    timer.arm(busy, xrfg::CopyGpuKind::current, 8, gpu.fence.Get(), gpu.value + 100);
++    wait_idle(gpu);
++    check(record_copy(gpu, timer, false) == xrfg::CopyGpuTimer::kNone,
++        "no pair taken from the late bracket");
++    require(gpu.queue->Signal(gpu.fence.Get(), gpu.value + 100), "Signal +100");
++    gpu.value += 100;
++    wait_idle(gpu);
++    timer.cancel(late);
++    check(timer.test_recorded() == 0, "cancel frees the late bracket");
++    timer.harvest();
++    check(xrfg::g_copy_gpu_ledger.take(xrfg::CopyGpuKind::current).count == 41,
++        "the 41 submitted copies in the ledger");
++
++    // A bracket armed without its end (a failure between the two): freed
++    // unread, nothing counted.
++    require(gpu.allocator->Reset(), "allocator Reset");
++    require(gpu.list->Reset(gpu.allocator.Get(), nullptr), "list Reset");
++    const std::uint32_t open = timer.begin(gpu.list.Get());
++    require(gpu.list->Close(), "Close");
++    ID3D12CommandList* lists[] = {gpu.list.Get()};
++    gpu.queue->ExecuteCommandLists(1, lists);
++    require(gpu.queue->Signal(gpu.fence.Get(), ++gpu.value), "Signal");
++    timer.arm(open, xrfg::CopyGpuKind::hud, 8, gpu.fence.Get(), gpu.value);
++    check(timer.test_armed() == 0 && timer.test_recorded() == 0, "no end: freed, not armed");
++    wait_idle(gpu);
++    timer.harvest();
++    const auto hud = xrfg::g_copy_gpu_ledger.take(xrfg::CopyGpuKind::hud);
++    check(hud.count == 0 && hud.missed == 0, "no end: nothing in the ledger");
++}
++
++// L2: pairs armed on the value of a list that is then dropped are freed
++// unread, even once later work moves the fence past that value.
++void test_drop_armed(Gpu& gpu) {
++    xrfg::g_copy_gpu_timing.store(true);
++    drain_ledger();
++    xrfg::CopyGpuTimer timer;
++    check(timer.initialize(gpu.device.Get(), gpu.queue.Get(), D3D12_COMMAND_LIST_TYPE_DIRECT, 2),
++        "two-pair timer (drop)");
++    // A timed copy first, so pair 0's readback holds real (now stale) ticks:
++    // read again, they would count as a copy.
++    const std::uint32_t warm = record_copy(gpu, timer);
++    timer.arm(warm, xrfg::CopyGpuKind::current, 8, gpu.fence.Get(), gpu.value);
++    wait_idle(gpu);
++    timer.harvest();
++    drain_ledger();
++    // `a` (pair 0 again) in a list that is never submitted, armed on a value
++    // meant for it; `b` submitted and armed on its own value.
++    const std::uint64_t dropped_value = gpu.value + 50;
++    const std::uint32_t a = record_copy(gpu, timer, false);
++    check(a == warm, "the dropped bracket reuses the warmed pair");
++    timer.arm(a, xrfg::CopyGpuKind::current, 8, gpu.fence.Get(), dropped_value);
++    const std::uint32_t b = record_copy(gpu, timer);
++    timer.arm(b, xrfg::CopyGpuKind::current, 8, gpu.fence.Get(), gpu.value);
++    wait_idle(gpu);
++    check(timer.test_armed() == 2, "two armed");
++    check(timer.drop_armed(nullptr, dropped_value) == 0, "another fence: nothing freed");
++    check(timer.drop_armed(gpu.fence.Get(), dropped_value) == 1, "the dropped value's pair freed");
++    check(timer.test_armed() == 1, "the other value's pair stays armed");
++    // Later work moves the fence past the dropped value.
++    require(gpu.queue->Signal(gpu.fence.Get(), dropped_value), "Signal past");
++    gpu.value = dropped_value;
++    wait_idle(gpu);
++    timer.harvest();
++    check(xrfg::g_copy_gpu_ledger.take(xrfg::CopyGpuKind::current).count == 1,
++        "only the kept pair reaches the ledger");
++    check(record_copy(gpu, timer, false) != xrfg::CopyGpuTimer::kNone &&
++            record_copy(gpu, timer, false) != xrfg::CopyGpuTimer::kNone,
++        "both pairs free again");
++}
++
++// L3: a take is one whole record: time and bytes always match the count.
++void test_ledger_whole_records() {
++    xrfg::g_copy_gpu_timing.store(true);
++    drain_ledger();
++    std::atomic<bool> stop{false};
++    const auto adder = [&] {
++        while (!stop.load(std::memory_order_relaxed)) {
++            xrfg::g_copy_gpu_ledger.add(xrfg::CopyGpuKind::mask, 1000, 10);
++        }
++    };
++    std::thread first(adder);
++    std::thread second(adder);
++    std::uint64_t total = 0;
++    bool whole = true;
++    for (int take = 0; take < 200000; ++take) {
++        const auto totals = xrfg::g_copy_gpu_ledger.take(xrfg::CopyGpuKind::mask);
++        whole = whole && totals.nanoseconds == static_cast<std::int64_t>(totals.count) * 1000 &&
++            totals.bytes == totals.count * 10;
++        total += totals.count;
++    }
++    stop.store(true);
++    first.join();
++    second.join();
++    check(whole, "every take is a whole record (time and bytes match its count)");
++    check(total > 0, "the adders ran");
++    drain_ledger();
++}
++
 +void test_off(Gpu& gpu) {
 +    xrfg::g_copy_gpu_timing.store(false);
 +    drain_ledger();
@@ -1597,6 +1792,9 @@ index 0000000..b28c9f6
 +    test_bytes(gpu);
 +    test_timed_copy(gpu);
 +    test_misses_and_reuse(gpu);
++    test_recorded_kept(gpu);
++    test_drop_armed(gpu);
++    test_ledger_whole_records();
 +    test_off(gpu);
 +    test_copy_queue(gpu);
 +    xrfg::g_copy_gpu_timing.store(false);
