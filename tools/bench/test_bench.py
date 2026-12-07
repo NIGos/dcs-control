@@ -61,6 +61,12 @@ with tempfile.TemporaryDirectory() as root:
     check(ats == sorted(ats) and len(set(ats)) == len(ats), 'rigplan aa5: the schedule is strictly ordered (sequential "at")')
     pl = json.load(open(os.path.join(out, 'playlist.json')))
     check(len(pl['items']) == 1 and pl['items'][0]['arms'].count(',') == 4, 'rigplan aa5: playlist with the 5 arms')
+    check(sc.get('fgMode') == 'foveated' and sc['engineIniPre']['Log']['VramIntervalSec'] == '10',
+          'rigplan aa5: fgMode foveated by default (the pilot FG), payload vram line every 10 s', o)
+    c, o = run('rigplan.py', ['cadence', '--template', tpl, '--out', out, '--profile', 'pilot', '--fg', 'normal'])
+    sc = json.load(open(os.path.join(out, 'cadence.json')))
+    check(c == 0 and sc.get('fgMode') == 'normal' and sc['profileOverrides'].get('frameGen') == 'Nvidia',
+          'rigplan --fg normal: fgMode normal written', o)
     c, o = run('rigplan.py', ['cadence', '--template', tpl, '--out', out])
     sc = json.load(open(os.path.join(out, 'cadence.json')))
     check([a['profileOverrides']['frameGenFactor'] for a in sc['arms']] == [2, 3, 3, 2] and sc['profileOverrides']['frameGen'] == 'Nvidia'
