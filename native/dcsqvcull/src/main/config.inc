@@ -1,4 +1,7 @@
 #include "dlss_keys.h"  // the [DLSS] edge repair / injection keys: defaults and ranges (one table)
+// [Diag] BlackBox's default (G3): 0 until its cost is measured at <= 0.02 ms per frame offline (then 1; the key turns it
+// off). main/diag.inc.
+constexpr int kBlackBoxDefault = 0;
 struct Config {
   // Defaults below equal LoadConfig's ini fallbacks (an empty or missing ini
   // gives the same configuration as a fresh Config).
@@ -259,6 +262,21 @@ struct Config {
   int frameAbGuard = 4;
   bool frameAbPassMs = true;
   int frameAbLogSec = 10;
+  // Field instruments of the Fable audit (diag_kit.h, terrain_items.h, terrain_phases.h, main/diag.inc; measure only):
+  // [Diag] BlackBox (G3: per-pass render-thread and GPU ms, cadence, one line per BlackBoxSec; default kBlackBoxDefault),
+  // BlackBoxSec (2-600, 10), BlackBoxGpuEvery (GPU stamps every Nth frame, 0 none, 0-1000, 16); TerrainItems (B1: terrain
+  // item cost per class and view, 0/1), TerrainItemsSec (2-600, 10), TerrainItemsEmptyEvery (empty-item count every Nth
+  // frame, 0 off, 0-1000, 8); TerrainPhases (G6: DCS's own terrain update phase timers, 0/1), TerrainPhasesSec (2-600,
+  // 10); FrameMarks (G8b: 0 off, 1 ETW events, 2 also frame_marks_<time>.tsv).
+  int diagBlackBox = 0;
+  int diagBlackBoxSec = 10;
+  int diagBlackBoxGpuEvery = 16;
+  int diagTerrainItems = 0;
+  int diagTerrainItemsSec = 10;
+  int diagTerrainItemsEmptyEvery = 8;
+  int diagTerrainPhases = 0;
+  int diagTerrainPhasesSec = 10;
+  int diagFrameMarks = 0;
   int suitePassTimelineSec = 0;            // [Suite] PassTimelineSec: per-frame per-pass CPU timeline + collect timeline
   int suiteChainCensusSec = 0;             // [Suite] ChainCensusSec: culling-chain counts census (R38 rank 3)
   uint32_t suiteGpuBundleTiming = 0;       // [Suite] GpuBundleTiming: mask of the small exact GPU items, ABBA GPU timing

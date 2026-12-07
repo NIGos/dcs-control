@@ -1,0 +1,498 @@
+// B1 / G4 (Fable audit 2026-12-07 REPORT.md B1): the terrain item loop's CPU cost per item and per view, measure only.
+// [Diag] TerrainItems=1 (default 0: nothing installed), TerrainItemsSec (summary period, default 10 s),
+// TerrainItemsEmptyEvery (default 8: every Nth frame counts which Instancer2 items drew nothing; 0 off).
+//
+// What is timed [V edterrainGraphics41 2.9.32, ts 0x6afebe5e; the same RVAs as focus_twin.h and the terrain recorder's
+// branch]: TerrainRenderable (vtable 0x150ec0) slot 6 = render(shadingModel, context, flags) at 0x12e3e0 runs one
+// view's items; per item it calls the material's vt[8]: MetaMaterial 0xb99e0 (terrain patches: binders, FX Apply,
+// draw) or MetaMaterial_Instancer2 0xb4180 (GPU-driven trees / buildings: setupParams, then up to two indirect draws
+// through DX11Renderer vt[37], dx11backend 0x14d30). Each item call is bracketed with __rdtsc (exclusive of nothing:
+// the item's whole work), each render call too (the view's loop, items plus the loop's own work).
+// Grouping: the pass the render thread is in (diag_kit.h dpass: G-buffer, cascades, flat shadows, other) and, in the
+// G-buffer, the view: the ordinal of the depth target bound at the render call among those seen this frame (DCS renders
+// periphery L, periphery R, focus L, focus R [M memory note dcs-depth-targets]; 4 = a fifth target).
+// Empty items: on every TerrainItemsEmptyEvery-th frame each indirect draw an Instancer2 item issues gets its
+// InstanceCount (4 bytes at args offset + 4) copied into a buffer of ours (CopySubresourceRegion on DCS's immediate
+// context, no binding changed), read back later without waiting; an item whose indirect draws all had 0 instances is
+// empty. Those frames are counted for items but left out of every timing (the copies cost render-thread time).
+// Nothing of the terrain recorder or the empty oracle is used or changed; the zone check and the decoder-adjacent
+// functions are neither hooked nor read.
+//
+// Decision thresholds (REPORT.md B1), printed with the summary:
+//   G-buffer item mean >= 1.6 us  -> a G-buffer terrain recorder can pay (up to ~1.5 ms); below: NO-GO;
+//   focus views (2 + 3) loop >= 3.0 ms per frame -> FocusTwin reopens; below: stays closed.
+// The timer floor (two back-to-back __rdtsc, measured at install) is printed; per-item means are given raw and with the
+// floor taken off.
+//
+// Included once from main.cpp (main/features.inc, after diag_kit.h) inside its anonymous namespace.
+#pragma once
+
+namespace titem {
+
+constexpr uint32_t kEtgStamp = 0x6afebe5e;  // DCS 2.9.32 edterrainGraphics41
+constexpr uint32_t kTerrVt = 0x150ec0, kTerrRender = 0x12e3e0;
+constexpr uint32_t kMatVt = 0x151850, kMatRender = 0xb99e0;
+constexpr uint32_t kInstVt = 0x1513f8, kInstRender = 0xb4180;
+constexpr uint32_t kRendVt = 0xb2a60, kRendIndirect = 0x14d30;  // dx11backend DX11Renderer vt[37]
+constexpr int kTerrSlot = 6, kMatSlot = 8, kIndSlot = 37;
+
+constexpr int kGroups = 4;  // gbuffer, cascades, flat, other
+constexpr int kViews = 5;   // G-buffer depth-target ordinal 0..3, 4 = more; other groups use 0
+constexpr int kCls = 2;     // 0 patch (MetaMaterial), 1 Instancer2
+constexpr int kBins = 32;   // per-item histogram, 0.25 us per bin, the last one open
+const char* const kGroupNames[kGroups] = {"gbuffer", "cascades", "flat", "other"};
+const char* const kClsNames[kCls] = {"patch", "inst"};
+const char* const kViewNames[kViews] = {"periph-L", "periph-R", "focus-L", "focus-R", "extra"};
+
+inline int GroupOf(int bucket) {
+  switch (bucket) {
+    case dpass::kGBuffer: return 0;
+    case dpass::kCascade: return 1;
+    case dpass::kFlat: return 2;
+    default: return 3;
+  }
+}
+
+struct Cell {
+  uint64_t items = 0;       // all frames
+  uint64_t timedItems = 0;  // timed frames only
+  uint64_t ticks = 0;
+  uint64_t hist[kBins] = {};
+  // empty counting (sampled frames)
+  uint64_t drawnItems = 0, emptyItems = 0, draws = 0, emptyDraws = 0;
+};
+struct ViewCell {
+  uint64_t calls = 0, timedCalls = 0, ticks = 0;
+};
+struct Acc {
+  uint64_t frames = 0, timedFrames = 0, sampledFrames = 0, readFrames = 0, lostFrames = 0, overflow = 0;
+  Cell c[kGroups][kViews][kCls];
+  ViewCell v[kGroups][kViews];
+};
+
+// ---------------------------------------------------------------------------
+// State
+// ---------------------------------------------------------------------------
+using TerrFn = void(__fastcall*)(void* self, int shading, void* ctx, uint32_t flags);
+using MatFn = void(__fastcall*)(void* mat, void* item, void* ctx, void* renderable);
+using DrawFn = uint64_t(__fastcall*)(void* r, uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e, uint64_t f,
+                                     uint64_t g);
+TerrFn g_terrOrig = nullptr;
+MatFn g_matOrig = nullptr, g_instOrig = nullptr;
+DrawFn g_indOrig = nullptr;
+void** g_terrSlot = nullptr;
+void** g_matSlot = nullptr;
+void** g_instSlot = nullptr;
+void** g_indSlot = nullptr;
+
+std::atomic<bool> g_on{false};
+std::atomic<int> g_inHook{0};
+std::atomic<int> g_emptyEvery{8};
+double g_tscHzLocal = 0;
+double g_floorTicks = 0;
+
+ID3D11Device* g_dev = nullptr;          // AddRef'd while installed
+ID3D11DeviceContext* g_ctx = nullptr;
+std::atomic<bool> g_bufReady{false};
+bool g_createOnRt = false;
+
+// Render thread
+Acc g_acc;
+uint64_t g_frame = ~0ull;
+bool g_sampled = false;
+int g_depth = 0;  // nesting of render calls
+int g_group = 3, g_view = 0;
+bool g_inItem = false;
+int g_itemCls = 0;
+uint32_t g_itemSerial = 0;
+void* g_dsv[8] = {};
+int g_ndsv = 0;
+// Worker handshake: the render thread hands its accumulator over at a frame boundary.
+std::atomic<bool> g_swapReq{false}, g_swapDone{false};
+Acc g_taken;
+
+// Readback of InstanceCount per indirect draw (sampled frames)
+constexpr uint32_t kMaxDraws = 16384;
+constexpr int kStaging = 3;
+ID3D11Buffer* g_gather = nullptr;
+ID3D11Buffer* g_staging[kStaging] = {};
+std::vector<uint32_t> g_meta[kStaging];  // group << 28 | view << 24 | cls << 23 | item (23 bits)
+bool g_stPending[kStaging] = {};
+uint64_t g_stSerial = 0;    // frames copied so far
+std::vector<uint32_t> g_curMeta;  // the open sampled frame's draws
+
+inline uint32_t PackMeta(int g, int v, int c, uint32_t item) {
+  return (static_cast<uint32_t>(g) << 28) | (static_cast<uint32_t>(v) << 24) | (static_cast<uint32_t>(c) << 23) |
+         (item & 0x7fffff);
+}
+
+// Counts of one read frame (pure; offline tested): draws of one item are contiguous.
+inline void CountEmpty(const uint32_t* meta, const uint32_t* inst, size_t n, Acc& a) {
+  size_t i = 0;
+  while (i < n) {
+    const uint32_t m = meta[i];
+    const int g = (m >> 28) & 7, v = (m >> 24) & 15, c = (m >> 23) & 1;
+    const uint32_t item = m & 0x7fffff;
+    bool any = false;
+    size_t j = i;
+    for (; j < n && meta[j] == m; ++j) {
+      any |= inst[j] != 0;
+      if (g < kGroups && v < kViews) {
+        ++a.c[g][v][c].draws;
+        if (!inst[j]) ++a.c[g][v][c].emptyDraws;
+      }
+    }
+    (void)item;
+    if (g < kGroups && v < kViews) {
+      ++a.c[g][v][c].drawnItems;
+      if (!any) ++a.c[g][v][c].emptyItems;
+    }
+    i = j;
+  }
+}
+
+bool MakeBuffers() {
+  if (g_bufReady.load()) return true;
+  if (!g_dev) return false;
+  D3D11_BUFFER_DESC d{};
+  d.ByteWidth = kMaxDraws * 4;
+  d.Usage = D3D11_USAGE_DEFAULT;
+  if (!g_gather && FAILED(g_dev->CreateBuffer(&d, nullptr, &g_gather))) return g_gather = nullptr, false;
+  d.Usage = D3D11_USAGE_STAGING;
+  d.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+  for (auto*& s : g_staging)
+    if (!s && FAILED(g_dev->CreateBuffer(&d, nullptr, &s))) return s = nullptr, false;
+  g_bufReady = true;
+  return true;
+}
+void ReleaseBuffers() {
+  if (g_gather) g_gather->Release(), g_gather = nullptr;
+  for (auto*& s : g_staging)
+    if (s) s->Release(), s = nullptr;
+  for (int i = 0; i < kStaging; ++i) g_stPending[i] = false, g_meta[i].clear();
+  g_curMeta.clear();
+  g_bufReady = false;
+}
+
+// Render thread: finished copies are read (never waiting).
+void PollStaging() {
+  for (int i = 0; i < kStaging; ++i) {
+    if (!g_stPending[i]) continue;
+    D3D11_MAPPED_SUBRESOURCE m{};
+    if (g_ctx->Map(g_staging[i], 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &m) != S_OK) continue;
+    CountEmpty(g_meta[i].data(), static_cast<const uint32_t*>(m.pData), g_meta[i].size(), g_acc);
+    g_ctx->Unmap(g_staging[i], 0);
+    g_stPending[i] = false;
+    ++g_acc.readFrames;
+  }
+}
+
+void NewFrame(uint64_t fc) {
+  // The sampled frame that ends here goes to a staging buffer.
+  if (g_sampled && !g_curMeta.empty() && g_bufReady.load(std::memory_order_relaxed)) {
+    const int s = static_cast<int>(g_stSerial % kStaging);
+    if (g_stPending[s]) {
+      ++g_acc.lostFrames;  // not read back in time: dropped
+      g_stPending[s] = false;
+    }
+    g_ctx->CopyResource(g_staging[s], g_gather);
+    g_meta[s].swap(g_curMeta);
+    g_stPending[s] = true;
+    ++g_stSerial;
+  }
+  g_curMeta.clear();
+  if (g_bufReady.load(std::memory_order_relaxed)) PollStaging();
+  if (g_swapReq.load(std::memory_order_acquire) && !g_swapDone.load(std::memory_order_relaxed)) {
+    g_taken = g_acc;
+    g_acc = Acc{};
+    g_swapDone.store(true, std::memory_order_release);
+  }
+  g_frame = fc;
+  ++g_acc.frames;
+  const int every = g_emptyEvery.load(std::memory_order_relaxed);
+  if (!g_bufReady.load(std::memory_order_relaxed) && g_createOnRt && every > 0) MakeBuffers();
+  g_sampled = every > 0 && g_bufReady.load(std::memory_order_relaxed) && fc % static_cast<uint64_t>(every) == 0;
+  if (g_sampled)
+    ++g_acc.sampledFrames;
+  else
+    ++g_acc.timedFrames;
+  g_ndsv = 0;
+  g_itemSerial = 0;
+}
+
+int ViewOfDsv() {
+  if (!g_ctx) return 0;
+  ID3D11DepthStencilView* d = nullptr;
+  g_ctx->OMGetRenderTargets(0, nullptr, &d);
+  if (d) d->Release();  // the pointer is an identity only
+  for (int i = 0; i < g_ndsv; ++i)
+    if (g_dsv[i] == d) return i < 4 ? i : 4;
+  if (g_ndsv < 8) g_dsv[g_ndsv++] = d;
+  return g_ndsv - 1 < 4 ? g_ndsv - 1 : 4;
+}
+
+inline bool OnRt() { return GetCurrentThreadId() == dpass::g_rt.load(std::memory_order_relaxed); }
+
+void __fastcall TerrHook(void* self, int shading, void* ctx, uint32_t flags) {
+  if (!g_on.load(std::memory_order_relaxed) || !OnRt()) return g_terrOrig(self, shading, ctx, flags);
+  g_inHook.fetch_add(1, std::memory_order_relaxed);
+  const uint64_t fc = perfgov::g_frames.load(std::memory_order_relaxed);
+  if (fc != g_frame) NewFrame(fc);
+  const int sg = g_group, sv = g_view;
+  if (g_depth == 0) {
+    g_group = GroupOf(dpass::g_cur);
+    g_view = g_group == 0 ? ViewOfDsv() : 0;
+  }
+  ++g_depth;
+  const uint64_t t0 = __rdtsc();
+  g_terrOrig(self, shading, ctx, flags);
+  const uint64_t dt = __rdtsc() - t0;
+  --g_depth;
+  if (g_depth == 0) {
+    ViewCell& v = g_acc.v[g_group][g_view];
+    ++v.calls;
+    if (!g_sampled) ++v.timedCalls, v.ticks += dt;
+  }
+  g_group = sg, g_view = sv;
+  g_inHook.fetch_sub(1, std::memory_order_relaxed);
+}
+
+inline void Item(MatFn orig, int cls, void* mat, void* item, void* ctx, void* r) {
+  if (!g_on.load(std::memory_order_relaxed) || g_depth == 0 || g_inItem || !OnRt()) return orig(mat, item, ctx, r);
+  g_inItem = true;
+  g_itemCls = cls;
+  const uint64_t t0 = __rdtsc();
+  orig(mat, item, ctx, r);
+  const uint64_t dt = __rdtsc() - t0;
+  g_inItem = false;
+  ++g_itemSerial;
+  Cell& c = g_acc.c[g_group][g_view][cls];
+  ++c.items;
+  if (!g_sampled) {
+    ++c.timedItems;
+    c.ticks += dt;
+    const double us = g_tscHzLocal > 0 ? dt * 1e6 / g_tscHzLocal : 0;
+    int b = static_cast<int>(us * 4.0);
+    c.hist[b < 0 ? 0 : b >= kBins ? kBins - 1 : b]++;
+  }
+}
+void __fastcall MatHook(void* mat, void* item, void* ctx, void* r) { Item(g_matOrig, 0, mat, item, ctx, r); }
+void __fastcall InstHook(void* mat, void* item, void* ctx, void* r) { Item(g_instOrig, 1, mat, item, ctx, r); }
+
+uint64_t __fastcall IndHook(void* r, uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e, uint64_t f,
+                            uint64_t g) {
+  const uint64_t ret = g_indOrig(r, a, b, c, d, e, f, g);
+  if (g_sampled && g_inItem && g_on.load(std::memory_order_relaxed) && OnRt()) {
+    if (g_curMeta.size() >= kMaxDraws) {
+      ++g_acc.overflow;
+      return ret;
+    }
+    ID3D11Buffer* args = nullptr;  // argsObj + 0x20 = the ID3D11Buffer [V terrain recorder AfterDraw]
+    if (d && allocslab::ReadBytes(reinterpret_cast<uint8_t*>(d) + 0x20, &args, sizeof(args)) && args) {
+      const UINT off = static_cast<UINT>(e);
+      D3D11_BOX box{off + 4, 0, 0, off + 8, 1, 1};
+      g_ctx->CopySubresourceRegion(g_gather, 0, static_cast<UINT>(g_curMeta.size() * 4), 0, 0, args, 0, &box);
+      g_curMeta.push_back(PackMeta(g_group, g_view, g_itemCls, g_itemSerial));
+    }
+  }
+  return ret;
+}
+
+// ---------------------------------------------------------------------------
+// Install (worker)
+// ---------------------------------------------------------------------------
+// "" when the vtable at mod+vt is `cls` and its slot holds mod+want; else why not.
+std::string CheckVt(uint8_t* mod, uint32_t vt, const char* cls, int slot, uint32_t want) {
+  char name[128] = {};
+  void** v = reinterpret_cast<void**>(mod + vt);
+  void* vtp = v;
+  ptiming::RttiRaw(&vtp, name, sizeof(name));
+  if (strcmp(name, cls) != 0) return std::string("vtable 0x") + std::to_string(vt) + " is not " + cls;
+  if (SlotOriginal(&v[slot]) != mod + want) return std::string(cls) + " slot " + std::to_string(slot) + " moved";
+  if (v[slot] != SlotOriginal(&v[slot])) return std::string(cls) + " slot " + std::to_string(slot) + " is hooked already";
+  return "";
+}
+
+double TimerFloorTicks() {
+  uint64_t best = ~0ull;
+  for (int i = 0; i < 2000; ++i) {
+    const uint64_t a = __rdtsc();
+    const uint64_t b = __rdtsc();
+    if (b - a < best) best = b - a;
+  }
+  return static_cast<double>(best);
+}
+
+void Unhook() {
+  if (g_terrSlot) UnhookSlot(g_terrSlot, reinterpret_cast<void*>(g_terrOrig)), g_terrSlot = nullptr;
+  if (g_matSlot) UnhookSlot(g_matSlot, reinterpret_cast<void*>(g_matOrig)), g_matSlot = nullptr;
+  if (g_instSlot) UnhookSlot(g_instSlot, reinterpret_cast<void*>(g_instOrig)), g_instSlot = nullptr;
+  if (g_indSlot) UnhookSlot(g_indSlot, reinterpret_cast<void*>(g_indOrig)), g_indSlot = nullptr;
+}
+
+// Hooks in (the render thread starts counting at its next frame). Returns "" or why not.
+std::string Install(double tscHz) {
+  auto* etg = reinterpret_cast<uint8_t*>(GetModuleHandleW(L"edterrainGraphics41.dll"));
+  auto* dx = reinterpret_cast<uint8_t*>(GetModuleHandleW(L"dx11backend.dll"));
+  if (!etg || !dx) return "edterrainGraphics41.dll / dx11backend.dll not loaded";
+  const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(etg + reinterpret_cast<IMAGE_DOS_HEADER*>(etg)->e_lfanew);
+  if (nt->FileHeader.TimeDateStamp != kEtgStamp) return "edterrainGraphics41 is not the analysed build (DCS 2.9.32)";
+  std::string why = CheckVt(etg, kTerrVt, ".?AVTerrainRenderable@edtg41@@", kTerrSlot, kTerrRender);
+  if (why.empty()) why = CheckVt(etg, kMatVt, ".?AVMetaMaterial@edtg41@@", kMatSlot, kMatRender);
+  if (why.empty()) why = CheckVt(etg, kInstVt, ".?AVMetaMaterial_Instancer2@edtg41@@", kMatSlot, kInstRender);
+  const bool empties = g_emptyEvery.load() > 0;
+  if (why.empty() && empties) why = CheckVt(dx, kRendVt, ".?AVDX11Renderer@RenderAPI@@", kIndSlot, kRendIndirect);
+  if (!why.empty()) return why;
+  g_tscHzLocal = tscHz;
+  g_floorTicks = TimerFloorTicks();
+  g_dev = perfmon::DcsDevice();
+  if (g_dev) {
+    g_dev->GetImmediateContext(&g_ctx);
+    g_createOnRt = shadowinst::g_deviceSingleThreaded;
+    if (empties && !g_createOnRt) MakeBuffers();
+  }
+  auto** tv = reinterpret_cast<void**>(etg + kTerrVt);
+  auto** mv = reinterpret_cast<void**>(etg + kMatVt);
+  auto** iv = reinterpret_cast<void**>(etg + kInstVt);
+  g_terrOrig = reinterpret_cast<TerrFn>(tv[kTerrSlot]);
+  g_matOrig = reinterpret_cast<MatFn>(mv[kMatSlot]);
+  g_instOrig = reinterpret_cast<MatFn>(iv[kMatSlot]);
+  bool ok = HookSlot(&tv[kTerrSlot], reinterpret_cast<void*>(&TerrHook), nullptr) && (g_terrSlot = &tv[kTerrSlot]);
+  ok = ok && HookSlot(&mv[kMatSlot], reinterpret_cast<void*>(&MatHook), nullptr) && (g_matSlot = &mv[kMatSlot]);
+  ok = ok && HookSlot(&iv[kMatSlot], reinterpret_cast<void*>(&InstHook), nullptr) && (g_instSlot = &iv[kMatSlot]);
+  if (ok && empties && g_ctx) {
+    auto** rv = reinterpret_cast<void**>(dx + kRendVt);
+    g_indOrig = reinterpret_cast<DrawFn>(rv[kIndSlot]);
+    ok = HookSlot(&rv[kIndSlot], reinterpret_cast<void*>(&IndHook), nullptr) && (g_indSlot = &rv[kIndSlot]);
+  }
+  if (!ok) {
+    Unhook();
+    return "a vtable slot could not be written";
+  }
+  g_acc = Acc{};
+  g_frame = ~0ull;
+  g_on = true;
+  return "";
+}
+
+// Hooks out, render thread drained, D3D objects released (worker or shutdown).
+void Uninstall() {
+  g_on = false;
+  Unhook();
+  for (int i = 0; i < 500 && g_inHook.load() != 0; ++i) Sleep(1);
+  Sleep(20);  // a thread between the slot read and g_inHook's increment
+  ReleaseBuffers();
+  if (g_ctx) g_ctx->Release(), g_ctx = nullptr;
+  if (g_dev) g_dev->Release(), g_dev = nullptr;
+  g_swapReq = false;
+  g_swapDone = false;
+}
+
+// ---------------------------------------------------------------------------
+// Summary (pure; offline tested)
+// ---------------------------------------------------------------------------
+inline void Merge(Acc& a, const Acc& b) {
+  a.frames += b.frames, a.timedFrames += b.timedFrames, a.sampledFrames += b.sampledFrames;
+  a.readFrames += b.readFrames, a.lostFrames += b.lostFrames, a.overflow += b.overflow;
+  for (int g = 0; g < kGroups; ++g)
+    for (int v = 0; v < kViews; ++v) {
+      a.v[g][v].calls += b.v[g][v].calls, a.v[g][v].timedCalls += b.v[g][v].timedCalls;
+      a.v[g][v].ticks += b.v[g][v].ticks;
+      for (int c = 0; c < kCls; ++c) {
+        Cell& x = a.c[g][v][c];
+        const Cell& y = b.c[g][v][c];
+        x.items += y.items, x.timedItems += y.timedItems, x.ticks += y.ticks;
+        for (int k = 0; k < kBins; ++k) x.hist[k] += y.hist[k];
+        x.drawnItems += y.drawnItems, x.emptyItems += y.emptyItems, x.draws += y.draws, x.emptyDraws += y.emptyDraws;
+      }
+    }
+}
+// Upper edge (us) of the bin holding quantile q.
+inline double HistQ(const uint64_t* h, double q) {
+  uint64_t n = 0;
+  for (int k = 0; k < kBins; ++k) n += h[k];
+  if (!n) return 0;
+  const uint64_t want = static_cast<uint64_t>(std::ceil(q * static_cast<double>(n)));
+  uint64_t run = 0;
+  for (int k = 0; k < kBins; ++k) {
+    run += h[k];
+    if (run >= want) return (k + 1) * 0.25;
+  }
+  return kBins * 0.25;
+}
+struct Verdict {
+  double gbItemUs = 0, gbPatchUs = 0, gbInstUs = 0;  // floor taken off
+  double focusMs = 0;                                // views 2 + 3 loop per frame
+  bool recorderGo = false, twinReopen = false;
+};
+inline Verdict Decide(const Acc& a, double tscHz, double floorTicks) {
+  Verdict r;
+  if (tscHz <= 0) return r;
+  const double us = 1e6 / tscHz;
+  uint64_t n[kCls] = {}, t[kCls] = {};
+  for (int v = 0; v < kViews; ++v)
+    for (int c = 0; c < kCls; ++c) n[c] += a.c[0][v][c].timedItems, t[c] += a.c[0][v][c].ticks;
+  auto mean = [&](uint64_t ticks, uint64_t cnt) {
+    return cnt ? (static_cast<double>(ticks) / cnt - floorTicks) * us : 0.0;
+  };
+  r.gbPatchUs = mean(t[0], n[0]);
+  r.gbInstUs = mean(t[1], n[1]);
+  r.gbItemUs = mean(t[0] + t[1], n[0] + n[1]);
+  const double tf = a.timedFrames ? static_cast<double>(a.timedFrames) : 1.0;
+  r.focusMs = (a.v[0][2].ticks + a.v[0][3].ticks) * us / 1000.0 / tf;
+  r.recorderGo = r.gbItemUs >= 1.6;
+  r.twinReopen = r.focusMs >= 3.0;
+  return r;
+}
+// The summary lines: "terrain items: ..." (one), "terrain items view: ..." (one per group/view with items),
+// "terrain items B1: ..." (the verdict). Every per-frame figure divides by the frames it was measured in.
+inline std::vector<std::string> FormatLines(const Acc& a, double sec, double tscHz, double floorTicks) {
+  std::vector<std::string> out;
+  char b[512];
+  const double us = tscHz > 0 ? 1e6 / tscHz : 0;
+  snprintf(b, sizeof(b),
+           "terrain items: sec=%.1f frames=%llu timed=%llu sampled=%llu read=%llu lost=%llu overflow=%llu floor_ns=%.1f",
+           sec, static_cast<unsigned long long>(a.frames), static_cast<unsigned long long>(a.timedFrames),
+           static_cast<unsigned long long>(a.sampledFrames), static_cast<unsigned long long>(a.readFrames),
+           static_cast<unsigned long long>(a.lostFrames), static_cast<unsigned long long>(a.overflow),
+           floorTicks * us * 1000.0);
+  out.push_back(b);
+  const double f = a.frames ? static_cast<double>(a.frames) : 1.0;
+  const double tf = a.timedFrames ? static_cast<double>(a.timedFrames) : 1.0;
+  for (int g = 0; g < kGroups; ++g)
+    for (int v = 0; v < kViews; ++v) {
+      const ViewCell& vc = a.v[g][v];
+      if (!vc.calls) continue;
+      std::string s;
+      snprintf(b, sizeof(b), "terrain items view: group=%s view=%d(%s) calls=%.2f loop_ms=%.3f", kGroupNames[g], v,
+               g == 0 ? kViewNames[v] : "all", vc.calls / f, vc.ticks * us / 1000.0 / tf);
+      s += b;
+      for (int c = 0; c < kCls; ++c) {
+        const Cell& x = a.c[g][v][c];
+        const double m = x.timedItems ? static_cast<double>(x.ticks) / x.timedItems : 0.0;
+        snprintf(b, sizeof(b), " %s_n=%.1f %s_us=%.3f %s_us_net=%.3f %s_p50=%.2f %s_p90=%.2f %s_ms=%.3f", kClsNames[c],
+                 x.items / f, kClsNames[c], m * us, kClsNames[c], m > floorTicks ? (m - floorTicks) * us : 0.0,
+                 kClsNames[c], HistQ(x.hist, 0.5), kClsNames[c], HistQ(x.hist, 0.9), kClsNames[c],
+                 x.ticks * us / 1000.0 / tf);
+        s += b;
+        if (x.drawnItems) {
+          snprintf(b, sizeof(b), " %s_drawn=%llu %s_empty_items_pct=%.1f %s_draws=%llu %s_empty_draws_pct=%.1f",
+                   kClsNames[c], static_cast<unsigned long long>(x.drawnItems), kClsNames[c],
+                   100.0 * x.emptyItems / x.drawnItems, kClsNames[c], static_cast<unsigned long long>(x.draws),
+                   kClsNames[c], x.draws ? 100.0 * x.emptyDraws / x.draws : 0.0);
+          s += b;
+        }
+      }
+      out.push_back(s);
+    }
+  const Verdict r = Decide(a, tscHz, floorTicks);
+  snprintf(b, sizeof(b),
+           "terrain items B1: gbuffer_item_us=%.3f patch_us=%.3f inst_us=%.3f -> gbuffer recorder %s (threshold 1.6 us); "
+           "focus_loop_ms=%.3f -> FocusTwin %s (threshold 3.0 ms per frame, views 2+3)",
+           r.gbItemUs, r.gbPatchUs, r.gbInstUs, r.recorderGo ? "GO" : "NO-GO", r.focusMs,
+           r.twinReopen ? "REOPEN" : "stays closed");
+  out.push_back(b);
+  return out;
+}
+
+}  // namespace titem

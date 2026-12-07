@@ -380,6 +380,7 @@ void Build(Scene& s, int count, const int64_t* handles, int props8, int transp, 
 #include "rt_lean_test.h"  // render-thread efficiency round: [D3D] RtLeanOff levers = the old code (QV_RT_LEAN_PERF=1: timings)
 #include "small_rt2_test.h"  // small RT 2: RtLeanOff 512 / 1024 / 2048 / 4096 = the old code (QV_SRT2_ONLY=1: only these)
 #include "frame_ab_test.h"  // [Bench] FrameAb: frame-block A/B scheduler, statistics, worker run (QV_FRAMEAB_ONLY=1: only these)
+#include "diag_test.h"  // [Diag] field instruments: black box, frame marks, terrain items / phases (QV_DIAG_ONLY=1; QV_BBOX_PERF=1 cost)
 #include "payload_hygiene_test.h"  // payload hygiene: RtLeanOff 16384 / 32768, recorder pool, log writer, audio ini, module scan (QV_PHYG_ONLY=1: only these)
 #include "dlss_repair_perf_test.h"  // the DLSS repair's passes: the tone pass's tile skip is exact (WARP); QV_DLSS_REPAIR_PERF=1: GPU cost per pass
 #include "dlss_inject_perf_test.h"  // QV_DLSS_INJECT_PERF=1: the DLSS injection = its 2026-12-05 reference (WARP, GPU) and its GPU cost
@@ -560,6 +561,11 @@ int main() {
   if (getenv("QV_DLSS_REPAIR_PERF")) {  // only the DLSS repair's cost per pass: WARP exactness, then the GPU (never with DCS running)
     dlssperf::Run();
     dlssperf::Perf();
+    PrintSummary();
+    return g_fail ? 1 : 0;
+  }
+  if (getenv("QV_DIAG_ONLY") || getenv("QV_BBOX_PERF")) {  // [Diag] field instruments (QV_BBOX_PERF: also their cost)
+    diagtest::Run();
     PrintSummary();
     return g_fail ? 1 : 0;
   }
@@ -2217,6 +2223,7 @@ int main() {
   srt2test::Run();       // small RT 2: RtLeanOff 512 / 1024 / 2048 / 4096 each equal the old code
   phygtest::Run();       // payload hygiene: RtLeanOff 16384 / 32768 and the off-thread levers each equal the old code
   fabtest::Run();        // [Bench] FrameAb: frame-block A/B (scheduler, statistics, render-thread entry, worker run)
+  diagtest::Run();       // [Diag] field instruments (G3 black box, G8b frame marks, B1 terrain items, G6 terrain phases)
   dlssperf::Run();       // the DLSS repair's tone pass skips only tiles no blend reads (shipped vs every tile, WARP, bit for bit)
   r133test::Run();  // R133: the recorder's motion vectors (exec-time freshness on WARP, the verify's bracket, dump)
 #if DCSQV_DEV_RESEARCH

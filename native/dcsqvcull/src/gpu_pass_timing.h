@@ -703,6 +703,14 @@ const uint8_t kXrEndPrologue[] = {0x48, 0x89, 0x5c, 0x24, 0x08, 0x48, 0x89, 0x74
 using XrEndFn = uint64_t(__fastcall*)(void*, void*, void*, void*);
 XrEndFn g_xrOrig = nullptr;
 void** g_xrSlot = nullptr;
+// Fable audit G3 (diag_kit.h): while the black box runs it holds the hook (UninstallXr then leaves it in; Shutdown clears
+// the hold), and the hook tells it when the render thread enters and leaves the wrapper (bucket "xr").
+std::atomic<int> g_xrHold{0};
+}  // namespace gpt
+namespace dpass {
+void OnXr(bool enter, DWORD tid);
+}  // namespace dpass
+namespace gpt {
 
 uint64_t __fastcall XrEndHook(void* a, void* b, void* c, void* d) {
   const DWORD tid = GetCurrentThreadId();
@@ -712,9 +720,11 @@ uint64_t __fastcall XrEndHook(void* a, void* b, void* c, void* d) {
   if (!on) {
     fstart::OnXrEndEnter(tid);
     rthreads::OnXrEndEnter(tid);
+    dpass::OnXr(true, tid);
     QueryPerformanceCounter(&w0);
     const uint64_t r = g_xrOrig(a, b, c, d);
     QueryPerformanceCounter(&w1);
+    dpass::OnXr(false, tid);
     fstart::OnXrEndReturn(tid);
     g_xrWallTicks.fetch_add(static_cast<uint64_t>(w1.QuadPart - w0.QuadPart), std::memory_order_relaxed);
     g_xrWallCalls.fetch_add(1, std::memory_order_relaxed);
@@ -734,9 +744,11 @@ uint64_t __fastcall XrEndHook(void* a, void* b, void* c, void* d) {
   g_rOverheadTicks += t1.QuadPart - t0.QuadPart;
   fstart::OnXrEndEnter(tid);
   rthreads::OnXrEndEnter(tid);
+  dpass::OnXr(true, tid);
   QueryPerformanceCounter(&w0);
   const uint64_t r = g_xrOrig(a, b, c, d);
   QueryPerformanceCounter(&t0);
+  dpass::OnXr(false, tid);
   fstart::OnXrEndReturn(tid);
   g_xrWallTicks.fetch_add(static_cast<uint64_t>(t0.QuadPart - w0.QuadPart), std::memory_order_relaxed);
   g_xrWallCalls.fetch_add(1, std::memory_order_relaxed);
@@ -794,7 +806,7 @@ bool InstallXr() {
 }
 
 void UninstallXr() {
-  if (!g_xrSlot) return;
+  if (!g_xrSlot || g_xrHold.load()) return;
   UnhookSlot(g_xrSlot, reinterpret_cast<void*>(g_xrOrig));
   g_xrSlot = nullptr;
 }
@@ -1012,6 +1024,7 @@ bool Prepare(ID3D11Device* dev, ID3D11DeviceContext* ctx, std::atomic<uint64_t>*
 // inside a pass, the forwarders stay valid since modules are never unloaded).
 void Shutdown() {
   g_want = 0;
+  g_xrHold = 0;
   ptiming::BoundaryFn b = &OnBoundary;
   ptiming::g_boundary.compare_exchange_strong(b, nullptr);
   WithdrawOps();

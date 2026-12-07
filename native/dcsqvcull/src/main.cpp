@@ -73,6 +73,7 @@ using namespace layout;
 // (one unity build: every feature header uses main.cpp's globals and anonymous namespace, and the test TU
 // includes this file). Each part is a byte-exact line range of the former main.cpp; nothing was reordered.
 #include "frame_ab.h"                         // [Bench] FrameAb: frame-block A/B (pure parts and the hooks' flags; global scope)
+#include "frame_marks_provider.h"             // [Diag] FrameMarks (G8b): the ETW TraceLogging provider (global scope)
 #include "main/log.inc"                       // async log queue (qvalog), Log, HookSlot / UnhookSlot, report capture
 #include "main/config.inc"                    // Config, globals, chime, hotkey parse, timer resolution, ReadDouble, PerceptionOnlyConfig
 #include "main/config_load.inc"               // LoadConfig: every ini key
@@ -88,6 +89,7 @@ using namespace layout;
 #include "main/suite.inc"                     // suite helpers and SuiteThread
 #include "main/perception_tick.inc"           // StartBench, the perception configuration and tick
 #include "main/frame_ab.inc"                  // [Bench] FrameAb: the worker's side (start / stop, pairs to the log, summary)
+#include "main/diag.inc"                      // [Diag] field instruments (G3 black box, B1 items, G6 phases, G8b marks): the worker's side
 #include "main/audio.inc"                     // binaural audio: wrappers, install / restore, its control thread
 #include "main/worker.inc"                    // WorkerThread
 #include "main/bench_variant.inc"             // SetBenchVariant and the engine-off bench switch

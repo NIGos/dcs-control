@@ -518,6 +518,7 @@ DWORD WINAPI WorkerThread(void*) {
       // [Bench] FrameAb (measure only, default 0): before ConfigurePerception, which applies [D3D] RtLeanOff unless a
       // frame-block A/B run owns it.
       TickFrameAb(po);
+      TickDiag(po);  // [Diag] field instruments (measure only; the black box per kBlackBoxDefault, the rest default 0)
       // Fixation depth (Depth boost): not an optimization, so neither the kill
       // switch nor a benchmark turns it off.
       ConfigurePerception();  // scene cut, cockpit ipd, helmet, ownship (PerceptionOnly too)
