@@ -1,6 +1,7 @@
 """REVIEW-2 addition 2: the critical path of DCS's frames from an OFXR flight log (offline). Read only, stdlib.
 
-Usage:  py -3 -I ofxrpath.py <ofxr-bridge-flight-*.log | arm folder> [--from S] [--to S] [--slot 33.333] [--tsv FILE]
+Usage:  py -3 -I ofxrpath.py <ofxr-bridge-flight-*.log | arm folder> [--from S] [--to S] [--slot 33.333] [--refresh-hz 90]
+        [--tsv FILE]
 
 Per application frame (the thread that calls xrEndFrame, i.e. DCS's render thread), from the B/E records:
   period    app_begin_frame(i) -> app_begin_frame(i+1)                         the frame's length on DCS's clock
@@ -14,14 +15,21 @@ Per application frame (the thread that calls xrEndFrame, i.e. DCS's render threa
     hold      the rest of xrEndFrame                                           (other waits inside OFXR: pair release)
     ofxr      end - synth: all of xrEndFrame that is not synthesis work (the A4 re-check metric)
   gap       app_end_frame E -> app_begin_frame(i+1) B                          (xrWaitFrame on DCS's side and anything else)
-  gpu       nvidia_gpu_total b inside app_end_frame (us)                       (OFXR's measured GPU time of the frame)
+  synthgpu  nvidia_gpu_total b inside app_end_frame (us -> ms)                 OFXR's SYNTHESIS GPU time (the generated
+            frames' GPU work OFXR times itself), NOT DCS's GPU frame time: DCS's GPU load is in DcsQvCull.log (RT/GPU %)
   told      app_wait_frame b (ns): the predicted display period handed to DCS (33.3 ms at 3X)
 Runtime cost in presenter mode: internal_end_frame / internal_wait_frame durations on the presenter thread (median, p90).
 Report: medians and p90 of each part, for all frames and for the frames whose work is within --work-band (default
 28..31 ms: "a ~30 ms render-thread frame"); how many of those frames end inside one slot (period <= slot + 1 ms) and,
-for the ones that do not, which part pushes them over (work + end + gap vs the slot) and what is left without OFXR's
-hold (work + synth + gap in presenter mode). A4 re-check line: the share of frames with app_end_frame - synthesis_pair
-under --hold-under (0.8 ms); pass >= 20 % in a CPU-bound FG scene. Exit 0, 3 when no frame pairs.
+for the ones that do not, which part pushes them over (work + end + gap vs the slot).
+Lower-cadence share (review 3, replaces the old "without OFXR's hold" line, which read a mean as if frames would fit):
+per FG frame, need = work + synth + gap (presenter mode; without a presenter: work + synth + down + gap), i.e. the frame
+without OFXR's pacing hold; lower = the declared period (told, else --slot) less one refresh (--refresh-hz). Printed: the
+share of frames with need + margin <= lower at 0, 2 and 3 ms margin. It is a share, not a fit: the hold is how OFXR
+quantises a frame to whole refreshes, and DCS's GPU time is not in it (a frame can fit on the CPU side and not on the GPU).
+A4 re-check line: among FG frames only (synthesis_pair inside xrEndFrame, synth > 0; menu and loading frames have none),
+the share with app_end_frame - synthesis_pair under --hold-under (0.8 ms); pass >= 20 % in a CPU-bound FG scene.
+Exit 0, 3 when no frame pairs.
 """
 import argparse, collections, os, re, statistics, sys
 
@@ -89,8 +97,8 @@ def frames(path, t_from, t_to):
         gpu = sum(x[2] for x in ins if x[1] == 'nvidia_gpu_total')
         told = next((w[2] for w in reversed(waits) if w[0] <= b0), None) if waits else None
         out.append({'t': b0 / 1000.0, 'period': b1 - b0, 'work': eb - b0, 'end': edur, 'synth': synth, 'down': down,
-                    'hold': max(0.0, edur - synth - down), 'ofxr': max(0.0, edur - synth), 'gap': b1 - ee, 'gpu': gpu,
-                    'told': told})
+                    'hold': max(0.0, edur - synth - down), 'ofxr': max(0.0, edur - synth), 'gap': b1 - ee,
+                    'synthgpu': gpu, 'told': told})
     return out, runtime
 
 
@@ -100,6 +108,7 @@ def main(argv=None):
     ap.add_argument('--from', dest='t_from', type=float, default=0.0)
     ap.add_argument('--to', dest='t_to', type=float, default=1e12)
     ap.add_argument('--slot', type=float, default=1000.0 / 30.0)
+    ap.add_argument('--refresh-hz', type=float, default=90.0, help='display refresh, for the lower cadence (told - 1 refresh)')
     ap.add_argument('--work-band', nargs=2, type=float, default=[28.0, 31.0])
     ap.add_argument('--hold-under', type=float, default=0.8, help='A4 re-check: share of frames held in OFXR less than this (ms)')
     ap.add_argument('--tsv', default='')
@@ -114,7 +123,25 @@ def main(argv=None):
     presenter = 'internal_end_frame' in runtime
     if len(fr) < 10:
         print(f'INVALID: {len(fr)} application frames paired in {path}'); return 3
-    parts = ['period', 'work', 'end', 'synth', 'down', 'hold', 'ofxr', 'gap', 'gpu']
+    parts = ['period', 'work', 'end', 'synth', 'down', 'hold', 'ofxr', 'gap', 'synthgpu']
+    refresh = 1000.0 / o.refresh_hz
+
+    def need(f):  # the frame without OFXR's pacing hold
+        return f['work'] + f['synth'] + f['gap'] + (0.0 if presenter else f['down'])
+
+    def lower_share(sel, title):
+        rows = []
+        for f in sel:
+            declared = f['told'] if f['told'] else o.slot
+            n = max(1, round(declared / refresh))
+            if n >= 2:
+                rows.append((need(f), (n - 1) * refresh))
+        if not rows:
+            print(f'    {title}: no frame with a lower cadence to compare'); return
+        shares = [100.0 * sum(1 for nd, lw in rows if nd + m <= lw) / len(rows) for m in (0.0, 2.0, 3.0)]
+        print(f'    {title}: need (work + synth + gap{"" if presenter else " + down"}) fits the next lower cadence '
+              f'(declared period - 1 refresh of {refresh:.2f} ms) in {shares[0]:.1f} % / {shares[1]:.1f} % / {shares[2]:.1f} % '
+              f'of {len(rows)} frames at 0 / 2 / 3 ms margin (a share, not a fit: no DCS GPU time in it)')
     told = [f['told'] for f in fr if f['told']]
     print(f'== {os.path.basename(path)}: {len(fr)} application frames, {fr[0]["t"]:.0f}..{fr[-1]["t"]:.0f} s; '
           f'told period median {statistics.median(told) if told else float("nan"):.2f} ms; slot {o.slot:.2f} ms')
@@ -134,9 +161,16 @@ def main(argv=None):
         for lab, q in (('median', 0.5), ('p90', 0.9)):
             print('    ' + ''.join(f'{pct([f[p] for f in sel], q):9.2f}' for p in parts) + f'   {lab}')
     table(fr, 'all frames (ms)')
-    hu = sum(1 for f in fr if f['ofxr'] < o.hold_under)
-    print(f'  A4 re-check: app_end_frame - synthesis_pair < {o.hold_under:g} ms in {hu} of {len(fr)} frames = '
-          f'{100.0 * hu / len(fr):.1f} % (pass: >= 20 % in a CPU-bound FG scene)')
+    print('    synthgpu = OFXR\'s synthesis GPU time (nvidia_gpu_total), not DCS\'s GPU frame time')
+    fg = [f for f in fr if f['synth'] > 0.0]
+    if fg:
+        hu = sum(1 for f in fg if f['ofxr'] < o.hold_under)
+        print(f'  A4 re-check (FG frames only, synth > 0): app_end_frame - synthesis_pair < {o.hold_under:g} ms in {hu} of '
+              f'{len(fg)} FG frames = {100.0 * hu / len(fg):.1f} % ({len(fr) - len(fg)} frames without synthesis left out; '
+              f'pass: >= 20 % in a CPU-bound FG scene)')
+        lower_share(fg, 'FG frames')
+    else:
+        print(f'  A4 re-check (FG frames only, synth > 0): no FG frame among {len(fr)} (no synthesis_pair): not judged')
     lo, hi = o.work_band
     band = [f for f in fr if lo <= f['work'] <= hi]
     if band:
@@ -153,13 +187,11 @@ def main(argv=None):
             if presenter:
                 print(f'    the longer ones, mean: work {w:.2f} + xrEndFrame {e:.2f} (synth {sy:.2f}, OFXR pacing hold '
                       f'{share("down"):.2f}, other OFXR waits {share("hold"):.2f}) + gap {g:.2f} = {w + e + g:.2f} ms vs slot {o.slot:.2f}')
-                print(f'    -> over the slot by {w + e + g - o.slot:+.2f} ms; without OFXR\'s hold (work + synth + gap) '
-                      f'{w + sy + g - o.slot:+.2f} ms')
             else:
                 print(f'    the longer ones, mean: work {w:.2f} + xrEndFrame {e:.2f} (synth {sy:.2f}, downstream '
                       f'{share("down"):.2f}, held in OFXR {share("hold"):.2f}) + gap {g:.2f} = {w + e + g:.2f} ms vs slot {o.slot:.2f}')
-                print(f'    -> over the slot by {w + e + g - o.slot:+.2f} ms; without OFXR\'s hold '
-                      f'{w + e - share("hold") + g - o.slot:+.2f} ms')
+            print(f'    -> over the slot by {w + e + g - o.slot:+.2f} ms (mean)')
+            lower_share([f for f in over if f['synth'] > 0.0], 'the longer FG ones')
     if o.tsv:
         with open(o.tsv, 'w', encoding='utf-8') as fh:
             fh.write('t\t' + '\t'.join(parts) + '\n')

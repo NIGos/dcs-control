@@ -168,7 +168,7 @@ with tempfile.TemporaryDirectory() as root:
           'loadprobe: our API layer 4.443 s before loadCache, the Lua loader 36.393 s after', o)
 
     # ---- ofxrpath: 20 frames, work 29 ms, xrEndFrame 9 ms (synth 1, downstream 5, hold 3), gap 0.5 -> period 38.5
-    def ofxr_log(path, presenter, short_every=0):
+    def ofxr_log(path, presenter, short_every=0, menu_every=0, work=29.0):
         with open(path, 'w') as fh:
             seq = [0]
             def rec(t, tid, ph, op, dur=0, b=0):
@@ -178,8 +178,12 @@ with tempfile.TemporaryDirectory() as root:
             for k in range(21):
                 rec(t, 9, 'E', 'app_wait_frame', 0.01, 33333333)
                 rec(t, 5, 'B', 'app_begin_frame'); rec(t + 0.002, 5, 'E', 'app_begin_frame', 0.002)
-                eb = t + 29.0
+                eb = t + work
                 short = short_every and k % short_every == 0        # xrEndFrame = synthesis + 0.5 ms only
+                if menu_every and k % menu_every == 0:                # a menu frame: no synthesis, xrEndFrame 0.3 ms
+                    rec(eb, 5, 'B', 'app_end_frame'); rec(eb + 0.3, 5, 'E', 'app_end_frame', 0.3)
+                    t = eb + 0.8
+                    continue
                 rec(eb, 5, 'B', 'app_end_frame')
                 rec(eb + 1.0, 5, 'E', 'synthesis_pair', 1.0)
                 rec(eb + 1.01, 5, 'I', 'nvidia_gpu_total', 0, 4000)
@@ -194,22 +198,42 @@ with tempfile.TemporaryDirectory() as root:
     op_ = os.path.join(root, 'ofxr-bridge-flight-20261207-010000-pid1.log')
     ofxr_log(op_, presenter=False)
     c, o = run('ofxrpath.py', [op_])
-    check(c == 0 and '20 application frames' in o and 'over the slot by +5.17 ms' in o and "without OFXR's hold +2.17 ms" in o
+    check(c == 0 and '20 application frames' in o and 'over the slot by +5.17 ms (mean)' in o and "without OFXR's hold" not in o
           and 'no presenter thread' in o,
-          'ofxrpath, no presenter: work 29 + xrEndFrame 9 (hold 3) + gap 0.5 = 38.5 ms, +5.17 over a 33.33 slot, +2.17 without the hold', o)
+          'ofxrpath, no presenter: work 29 + xrEndFrame 9 (hold 3) + gap 0.5 = 38.5 ms, +5.17 over a 33.33 slot; no counterfactual line', o)
+    check('need (work + synth + gap + down) fits the next lower cadence (declared period - 1 refresh of 11.11 ms) in 0.0 % / 0.0 % / 0.0 % of 20 frames' in o
+          and 'synthgpu' in o and 'not DCS' in o and ' gpu' not in o.split('all frames')[1].split('\n')[1],
+          'ofxrpath: need 35.5 ms never fits 22.22 ms; the GPU column is named synthgpu and annotated as OFXR synthesis', o)
     pd_ = os.path.join(root, 'pres'); os.makedirs(pd_)
     ofxr_log(os.path.join(pd_, 'ofxr-bridge-flight-20261207-010000-pid2.log'), presenter=True)
     c, o = run('ofxrpath.py', [pd_])
-    check(c == 0 and 'presenter mode' in o and 'OFXR pacing hold 5.00' in o and 'over the slot by +5.17 ms' in o
-          and "without OFXR's hold (work + synth + gap) -2.83 ms" in o,
-          'ofxrpath, presenter mode: downstream relabelled OFXR pacing hold; work + synth + gap = 30.5 ms, -2.83 under the slot', o)
-    check('internal_end_frame median 0.330 ms' in o and 'internal_wait_frame median 10.000 ms' in o and 'in 0 of 20 frames = 0.0 %' in o,
+    check(c == 0 and 'presenter mode' in o and 'OFXR pacing hold 5.00' in o and 'over the slot by +5.17 ms (mean)' in o
+          and "without OFXR's hold" not in o
+          and 'the longer FG ones: need (work + synth + gap) fits the next lower cadence' in o and 'in 0.0 % / 0.0 % / 0.0 % of 20 frames' in o,
+          'ofxrpath, presenter mode: downstream relabelled OFXR pacing hold; need 30.5 ms vs lower cadence 22.22: 0 % at every margin', o)
+    check('internal_end_frame median 0.330 ms' in o and 'internal_wait_frame median 10.000 ms' in o and 'in 0 of 20 FG frames = 0.0 %' in o,
           'ofxrpath, presenter mode: runtime cost from the presenter thread (end frame 0.33 ms); A4 metric 0 % (end - synth = 8 ms)', o)
     pa_ = os.path.join(root, 'pres4'); os.makedirs(pa_)
     ofxr_log(os.path.join(pa_, 'ofxr-bridge-flight-20261207-010000-pid3.log'), presenter=True, short_every=4)
     c, o = run('ofxrpath.py', [pa_])
-    check(c == 0 and re.search(r'app_end_frame - synthesis_pair < 0.8 ms in 5 of 20 frames = 25\.0 %', o) is not None,
+    check(c == 0 and re.search(r'app_end_frame - synthesis_pair < 0.8 ms in 5 of 20 FG frames = 25\.0 %', o) is not None,
           'ofxrpath A4 metric: frames with app_end_frame - synthesis_pair = 0.5 ms count (5 of 20 = 25 %)', o)
+    # Review 3: A4 counts FG frames only. Ten of the twenty frames are menu frames (no synthesis, xrEndFrame 0.3 ms):
+    # counted before, they made the share 50 %; FG only it is 0 of 10.
+    pm_ = os.path.join(root, 'menu'); os.makedirs(pm_)
+    ofxr_log(os.path.join(pm_, 'ofxr-bridge-flight-20261207-010000-pid4.log'), presenter=True, menu_every=2)
+    c, o = run('ofxrpath.py', [pm_])
+    check(c == 0 and re.search(r'A4 re-check \(FG frames only, synth > 0\): app_end_frame - synthesis_pair < 0.8 ms in 0 of 10 FG '
+                               r'frames = 0\.0 % \(10 frames without synthesis left out', o) is not None,
+          'ofxrpath A4: menu frames (no synthesis) left out: 0 of 10 FG frames, not 10 of 20', o)
+    # Review 3: the lower-cadence share at 0 / 2 / 3 ms margin. Work 20 ms, presenter: need 20 + 1 + 0.5 = 21.5 ms vs
+    # 33.33 - 11.11 = 22.22 ms: fits at 0 margin, not at 2 or 3.
+    pl_ = os.path.join(root, 'lower'); os.makedirs(pl_)
+    ofxr_log(os.path.join(pl_, 'ofxr-bridge-flight-20261207-010000-pid5.log'), presenter=True, work=20.0)
+    c, o = run('ofxrpath.py', [pl_])
+    check(c == 0 and 'FG frames: need (work + synth + gap) fits the next lower cadence (declared period - 1 refresh of 11.11 ms) '
+          'in 100.0 % / 0.0 % / 0.0 % of 20 frames at 0 / 2 / 3 ms margin' in o,
+          'ofxrpath lower-cadence share: need 21.5 ms fits 22.22 ms at 0 margin only (100 / 0 / 0 %)', o)
 
 print(f'{passes} passed, {fails} failed')
 sys.exit(1 if fails else 0)
