@@ -272,6 +272,9 @@ struct DcsDeferredCreateValuesScope {
     const NgxHandle* handle, const NgxParameters* parameters, NgxResult& result) noexcept;
 [[nodiscard]] bool dcs_deferred_keep_transport(const D3D11RuntimeCallbacks& runtime, ID3D11DeviceContext* context,
     const NgxHandle* handle, const NgxParameters* parameters, const Settings& settings, NgxResult& result) noexcept;
+// DCS Control (Q_LOAD3D_BURST #3): DLSS 5 starts dcs_nr_warmup_ms after a deferred view's focus proof.
+[[nodiscard]] bool dcs_deferred_nr_warmup(const D3D11RuntimeCallbacks& runtime, ID3D11DeviceContext* context,
+    const NgxHandle* handle, const NgxParameters* parameters, const Settings& settings, NgxResult& result) noexcept;
 // A brief run of transport failures on an accepted deferred view is held (bilinear) instead of creating DCS's feature.
 [[nodiscard]] bool dcs_deferred_hold_transport_failure(ID3D11DeviceContext* context, const NgxHandle* handle,
     const NgxParameters* parameters, NgxResult& held) noexcept;

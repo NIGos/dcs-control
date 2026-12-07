@@ -2614,6 +2614,94 @@ replace('tests/nr_lifetime_tests.cpp', '''        require(replay.fences_created(
             "Independent queue completion was lost");
         require(dlss_nr_fence_objects_created() == fences0 + 2U, "The second queue has its own fence");''')
 
+# Q_LOAD3D_BURST #1 (final audit, 2026-12-07): the first 3D frame lasted 2.5-3.7 s, ~2 s of it Cheeky making the private
+# D3D12 device, NGX Init_Ext and (0.6-0.9 s later) the DLSS-NR runtime on the render thread at the first focus
+# evaluation. They are now made when DCS creates the deferred focus feature (mission load, session start;
+# dcs_try_defer_d3d11_create -> dcs_transport_prewarm.inc), same objects and calls; any failure leaves the lazy path
+# as it was. One line per prewarm and one per device creation with its time and where it happened.
+# Q_LOAD3D_BURST #3: DLSS 5 starts 2 s after a deferred focus view's proof is first accepted (SR only until then, the
+# same feature and textures): dcs_deferred_nr_warmup in dcs_deferred_feature.inc; DCSVR_NR_WARMUP_MS overrides it.
+# Fixture: --transport-dcs-deferred-prewarm (dcs_deferred_tests.inc scenario 5); the other deferred fixtures run with
+# the warm-up off.
+shutil.copyfile(root / 'patches/cheeky/dcs_transport_prewarm.inc', source / 'src/dcs_transport_prewarm.inc')
+replace(hooks, '#include "dcs_hook_scan_policy.hpp"\n', '#include "dcs_hook_scan_policy.hpp"\n#include "dcs_nr_failure_latch.hpp"\n')
+replace(transport, '''[[nodiscard]] TransportDevice* find_or_create_device(
+''', '''// DCS Control (Q_LOAD3D_BURST #1): where the private device is being made (logged with its time); null = upstream's
+// first focus evaluation.
+thread_local const char* dcs_device_create_site{};
+
+[[nodiscard]] TransportDevice* find_or_create_device(
+''')
+replace(transport, '''    TransportDevice created{};
+    const double dcs_vram_before = dcs_process_vram_mb();
+    const bool dcs_device_created = create_transport_device(device11, ngx, created);
+    const double dcs_vram_after = dcs_process_vram_mb();
+''', '''    TransportDevice created{};
+    LARGE_INTEGER dcs_create_started{}, dcs_create_ended{}, dcs_create_frequency{};
+    QueryPerformanceCounter(&dcs_create_started);
+    const double dcs_vram_before = dcs_process_vram_mb();
+    const bool dcs_device_created = create_transport_device(device11, ngx, created);
+    const double dcs_vram_after = dcs_process_vram_mb();
+    QueryPerformanceCounter(&dcs_create_ended);
+    QueryPerformanceFrequency(&dcs_create_frequency);
+    trace_event("Private D3D12 device + NGX init %s in %.1f ms at %s", dcs_device_created ? "made" : "failed",
+        dcs_create_frequency.QuadPart ? 1000.0 * static_cast<double>(dcs_create_ended.QuadPart - dcs_create_started.QuadPart) /
+            static_cast<double>(dcs_create_frequency.QuadPart) : 0.0,
+        dcs_device_create_site ? dcs_device_create_site : "the first focus evaluation (render thread, inside the frame)");
+''')
+replace(transport, '''}  // namespace
+
+void remember_d3d11_ngx_init(''', '''}  // namespace
+
+#include "dcs_transport_prewarm.inc"
+
+void remember_d3d11_ngx_init(''')
+replace('src/d3d11_d3d12_transport.hpp', '''void release_d3d11_d3d12_transport() noexcept;''', '''void release_d3d11_d3d12_transport() noexcept;
+// DCS Control (Q_LOAD3D_BURST #1): makes the private D3D12 device and NGX init for DCS's device (and the DLSS-NR
+// runtime when with_nr) ahead of the first evaluation. False leaves the lazy path exactly as it was.
+bool dcs_prewarm_d3d11_transport(ID3D11DeviceContext* context, const D3D11TransportNgx& ngx, bool with_nr) noexcept;''')
+replace('src/dlss_nr.cpp', '''void reset_dlss_nr() noexcept {''', '''// DCS Control (Q_LOAD3D_BURST #1): the DLSS-NR runtime on the transport's private device before the first NR frame;
+// the same initialization evaluate_dlss_nr makes lazily, under the same locks.
+bool dcs_prewarm_dlss_nr_runtime(ID3D12Device* const device) noexcept {
+    AfwPrivateWorkScope private_work;
+    std::lock_guard execution_lock(calibration12_execution_mutex());
+    std::lock_guard lock(nr_mutex);
+    return initialize_runtime(device);
+}
+void reset_dlss_nr() noexcept {''')
+replace('src/dlss_nr.hpp', '''void reset_dlss_nr() noexcept;''', '''void reset_dlss_nr() noexcept;
+bool dcs_prewarm_dlss_nr_runtime(ID3D12Device* device) noexcept; // DCS Control (Q_LOAD3D_BURST #1)''')
+replace(hooks, '''    const auto settings = current_settings();
+
+    if (!settings.enabled &&
+        !(settings.nr_enabled && settings.d3d11_use_d3d12_transport)) {''', '''    const auto settings = current_settings();
+    // DCS Control (Q_LOAD3D_BURST #3): a deferred focus view starts DLSS 5 2 s after its proof (SR only until then).
+    if (NgxResult warm{}; dcs_deferred_nr_warmup(runtime, context, handle, parameters, settings, warm)) return warm;
+
+    if (!settings.enabled &&
+        !(settings.nr_enabled && settings.d3d11_use_d3d12_transport)) {''', count=2)
+replace('tests/runtime_host_tests.cpp', '''                SetEnvironmentVariableW(L"DCSVR_QUAD_FOCUS", L"1");
+''', '''                SetEnvironmentVariableW(L"DCSVR_QUAD_FOCUS", L"1");
+                // DCS Control: the DLSS 5 warm-up (dcs_deferred_nr_warmup) only in its own fixture.
+                SetEnvironmentVariableW(L"DCSVR_NR_WARMUP_MS", dcs_deferred_scenario == 5 ? L"600" : L"0");
+''')
+replace('tests/runtime_host_tests.cpp', '''            else if (arg == "--transport-dcs-deferred-transport-fail") { transport = dx11 = dcs_deferred_mode = true; dcs_deferred_scenario = 4; }
+''', '''            else if (arg == "--transport-dcs-deferred-transport-fail") { transport = dx11 = dcs_deferred_mode = true; dcs_deferred_scenario = 4; }
+            else if (arg == "--transport-dcs-deferred-prewarm") { transport = dx11 = dcs_deferred_mode = true; dcs_deferred_scenario = 5; }
+''')
+replace('tests/runtime_host_tests.cpp', '''        if (dcs_deferred_mode && dcs_deferred_scenario == 4) {''', '''        if (dcs_deferred_mode && dcs_deferred_scenario == 5) { // DCS Control: Q_LOAD3D_BURST #1 and #3
+            verify_dcs_deferred(command, get, attachment, device11.Get(), context11.Get(), fake_ngx,
+                directory / "CheekyFoveatedDLSS-Standalone.log", bin, dcs_deferred_scenario);
+            detach(attachment);
+            puts("PASS: DCS focus create makes the private D3D12 device, NGX init and DLSS-NR runtime; the first frame finds them ready; DLSS 5 starts after the warm-up");
+            return 0;
+        }
+        if (dcs_deferred_mode && dcs_deferred_scenario == 4) {''')
+replace('cmake/Standalone.cmake', '''    add_test(NAME CheekyRuntimeStandalone-TransportDcsExposure COMMAND CheekyRuntimeHostTests --transport-dcs-exposure)
+''', '''    add_test(NAME CheekyRuntimeStandalone-TransportDcsExposure COMMAND CheekyRuntimeHostTests --transport-dcs-exposure)
+    add_test(NAME CheekyRuntimeStandalone-TransportDcsDeferredPrewarm COMMAND CheekyRuntimeHostTests --transport-dcs-deferred-prewarm)
+''')
+
 # The D3D shaders are embedded as bytecode (src/d3d_shaders.hpp, generated by Cheeky's scripts/build-d3d-shaders.py
 # with the Windows SDK fxc); the build never compiles HLSL. Regenerate it whenever the patched shader sources no
 # longer match it, so the shader patches above reach the GPU. (Until 2026-10-18 nothing did this: the 2026-10-07

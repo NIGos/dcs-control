@@ -299,6 +299,49 @@ void verify_dcs_deferred(CheekyRuntimeCommandFn command, CheekyRuntimeSnapshotFn
             require(counter(core, "CheekyFakeCreates") == creates0 && counter(core, "CheekyFakeEvaluates") == core_evaluates0,
                 "The stop never creates or evaluates DCS's own feature");
             require(ngx_succeeded(release(focus)) && counter(core, "CheekyFakeReleases") == releases0, "Release of the focus view");
+        } else if (scenario == 5) {
+            // DCS Control (Q_LOAD3D_BURST #1): the private D3D12 device, NGX init and DLSS-NR runtime are made at
+            // DCS's focus create (mission load), so the first focus evaluation finds them ready.
+            publish_frame(1);
+            const auto init0 = log_count("Private D3D12 NGX Init_Ext");
+            const auto nr_init0 = log_count("DLSS-NR 310.8 feature-18 runtime initialized");
+            NgxHandle* focus{};
+            require(ngx_succeeded(create(context, 1, &parameters, &focus)) && focus, "Deferred focus create");
+            require(log_count("DCS transport prewarm at the focus feature's creation: private D3D12 device + NGX init made") == 1U &&
+                log_count("DLSS-NR runtime ready") == 1U, "The create makes the private device, NGX init and the NR runtime");
+            require(log_count("Private D3D12 NGX Init_Ext") == init0 + 1U &&
+                log_count("at focus feature creation (prewarm)") == 1U &&
+                log_count("DLSS-NR 310.8 feature-18 runtime initialized") == nr_init0 + 1U &&
+                GetModuleHandleW(L"nvngx_dlssnr.dll") != nullptr, "Device and NR runtime made once, at the create");
+            require(counter(core, "CheekyFakeCreates") == creates0 && allocations() == 0U,
+                "The prewarm makes no DLSS feature and no per-view texture");
+            NgxHandle* second{};
+            require(ngx_succeeded(create(context, 1, &parameters, &second)) && second &&
+                log_count("NGX init already ready") == 1U && log_count("Private D3D12 NGX Init_Ext") == init0 + 1U,
+                "A second focus create reuses the prewarmed device");
+            // Q_LOAD3D_BURST #3 (DCSVR_NR_WARMUP_MS=600 here): DLSS 5 starts 600 ms after the proof, SR only before.
+            const auto nr_evaluates0 = nr_evaluates();
+            const auto started = GetTickCount64();
+            while (GetTickCount64() - started < 350U) frame(focus, true);
+            require(nr_evaluates() == nr_evaluates0 && log_count("reason=nr-warmup") >= 1U &&
+                log_count("DLSS 5 starts in 600 ms") == 1U, "No DLSS 5 during the warm-up: private SR only");
+            require(log_count("Private D3D12 NGX Init_Ext") == init0 + 1U && log_count("at the first focus evaluation") == 0U &&
+                log_count("DLSS-NR 310.8 feature-18 runtime initialized") == nr_init0 + 1U,
+                "The first focus evaluations found the device and the NR runtime ready");
+            require(contains(snapshot(get), "\"execution_path\":\"DX12 Transport\"") && output_written(),
+                "The warm-up frames are upscaled by the private D3D12 SR");
+            bool active{};
+            std::uint64_t active_after{};
+            while (!active && GetTickCount64() - started < 4000U) {
+                frame(focus, true);
+                active = contains(snapshot(get), "\"nr\":\"Active\"") && nr_evaluates() > nr_evaluates0;
+                active_after = GetTickCount64() - started;
+            }
+            require(active && active_after >= 600U && log_count("DLSS 5 warm-up over") == 1U,
+                "DLSS 5 starts after the warm-up");
+            require(counter(core, "CheekyFakeCreates") == creates0, "DCS's own feature never needed");
+            require(ngx_succeeded(release(second)) && ngx_succeeded(release(focus)) &&
+                counter(core, "CheekyFakeReleases") == releases0, "Release without any NGX release");
         } else if (scenario == 4) {
             // DCS Control: the transport rejects frames of an accepted deferred focus view (slot timeout, private
             // device or shared texture creation failing under VRAM pressure, a sync failure); here the private
