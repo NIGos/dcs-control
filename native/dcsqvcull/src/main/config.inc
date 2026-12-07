@@ -17,7 +17,7 @@ struct Config {
   double apexTolerance = 0.02;   // metres between focus and peripheral eye position
   int collectThreadsMax = 0;     // 0 = leave DCS default
   int statsIntervalSec = 2;
-  int dumpViews = 3;             // number of view dumps written to the log
+  int dumpViews = 1;             // number of view dumps written to the log (1 since 2026-12-07: each dump is ~700 lines on the render thread at the first 3D frame, audit Q #5)
   int benchBlocks = 24;          // A/B benchmark: number of blocks (even)
   int benchBlockSec = 5;
   double benchSettleSec = 1.0;   // ignored time at the start of each block

@@ -116,7 +116,7 @@ void LoadConfig(bool initial) {
   c.apexTolerance = ReadDouble(L"Cull", L"ApexTolerance", c.apexTolerance, ini);
   c.collectThreadsMax = GetPrivateProfileIntW(L"Scene", L"CollectThreadsMax", 0, ini.c_str());
   c.statsIntervalSec = GetPrivateProfileIntW(L"Log", L"StatsIntervalSec", 2, ini.c_str());
-  c.dumpViews = GetPrivateProfileIntW(L"Log", L"DumpViews", 3, ini.c_str());
+  c.dumpViews = GetPrivateProfileIntW(L"Log", L"DumpViews", 1, ini.c_str());
   c.benchBlocks = GetPrivateProfileIntW(L"Bench", L"Blocks", c.benchBlocks, ini.c_str());
   c.benchBlockSec = GetPrivateProfileIntW(L"Bench", L"BlockSec", c.benchBlockSec, ini.c_str());
   c.benchSettleSec = ReadDouble(L"Bench", L"SettleSec", c.benchSettleSec, ini);
