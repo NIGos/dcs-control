@@ -1286,9 +1286,61 @@ Test("Conversion: unreadable or damaged journals are skipped and logged, never d
 });
 Test("Cheeky ratios are written inside Cheeky's own range, so it never rewrites them", () =>
 {
-    var ini = ConfigurationWriters.Cheeky(new VrProfile { PeripheralScale = .19, FoveaWidth = .1, FoveaHeight = .37, QuadViews = QuadProvider.None, FoveatedDlss = true });
+    // Stereo DLSS 5 alone still takes Quad Views' periphery value (Foveated Super Resolution has its own, below).
+    var ini = ConfigurationWriters.Cheeky(new VrProfile { PeripheralScale = .19, FoveaWidth = .1, FoveaHeight = .37, QuadViews = QuadProvider.None, NeuralRendering = true });
     Require(ini.Contains("PeripheralDlaaScale=0.2") && ini.Contains("Width=0.2") && ini.Contains("Height=0.37") && ini.Contains("NrWidth=0.2"));
     Require(ConfigurationWriters.Cheeky(new VrProfile { NeuralStyle = NeuralStyle.Cinematic }).Contains("NrStyle=2"));
+});
+Test("Foveated Super Resolution writes its own periphery and presets to Cheeky in stereo only", () =>
+{
+    static IReadOnlyDictionary<string, string> Ini(VrProfile p) => ConfigurationWriters.Cheeky(p).Split('\n').Select(l => l.Trim()).Where(l => l.Contains('='))
+        .ToDictionary(l => l[..l.IndexOf('=')], l => l[(l.IndexOf('=') + 1)..]);
+    // A new profile: Cheeky's own defaults (periphery 0.75 of the render resolution, E), DCS's preset in the focus.
+    var stereo = new VrProfile { QuadViews = QuadProvider.None, FoveatedDlss = true };
+    Require(stereo.FoveatedDlssPeripheralScale == .75 && stereo.FoveatedDlssCenterPreset == 0 && stereo.FoveatedDlssPeripheryPreset == 5, "defaults");
+    var ini = Ini(stereo);
+    Require(ini["Enabled"] == "1" && ini["PeripheralDlaaScale"] == "0.75" && ini["CenterPreset"] == "0" && ini["PeripheralDlaaPreset"] == "5", "stereo defaults: " + string.Join(", ", ini));
+    // The pilot's choices; Quad Views' periphery value no longer reaches Cheeky here.
+    ini = Ini(stereo with { FoveatedDlssPeripheralScale = .5, FoveatedDlssCenterPreset = 12, FoveatedDlssPeripheryPreset = 13, PeripheralScale = .3 });
+    Require(ini["PeripheralDlaaScale"] == "0.5" && ini["CenterPreset"] == "12" && ini["PeripheralDlaaPreset"] == "13", "stereo choices: " + string.Join(", ", ini));
+    // Off, or with Quad Views (where it is ignored and then cleared): the file is as before, none of its values.
+    var chosen = stereo with { FoveatedDlssPeripheralScale = .5, FoveatedDlssCenterPreset = 12, FoveatedDlssPeripheryPreset = 13, PeripheralScale = .3 };
+    foreach (var (what, p) in new[] { ("off", chosen with { FoveatedDlss = false, NeuralRendering = true }), ("Quad Views", chosen with { QuadViews = QuadProvider.QuadViewsFoveated }),
+                 ("Quad Views + DLSS 5", chosen with { QuadViews = QuadProvider.QuadViewsFoveated, NeuralRendering = true, QuadFocusAdapter = true, FocusDlssPreset = 11 }) })
+    {
+        ini = Ini(p);
+        Require(!ini.ContainsKey("PeripheralDlaaPreset") && ini["PeripheralDlaaScale"] == "0.3" && ini["CenterPreset"] == (p.UsesQuadFocus ? "11" : "0") && ini["Enabled"] == "0", what + ": " + string.Join(", ", ini));
+    }
+    var resolved = ProfileValidation.ResolveFeatures(chosen with { QuadViews = QuadProvider.QuadViewsFoveated });
+    Require(!resolved.FoveatedDlss && !resolved.UsesFoveatedDlss && !Ini(resolved).ContainsKey("PeripheralDlaaPreset"), "Quad Views clears it");
+    // Validation: Cheeky's range and presets; J or "DCS's preset" for the periphery are refused.
+    bool Has(VrProfile p, string code) => ProfileValidation.Validate(p).Any(i => i.Code == code && i.Severity == IssueSeverity.Error);
+    Require(!Has(stereo, "foveated-sr-periphery") && !Has(stereo, "foveated-sr-center-preset") && !Has(stereo, "foveated-sr-periphery-preset"), "defaults are valid");
+    foreach (var v in new[] { .19, 1.01, double.NaN }) Require(Has(stereo with { FoveatedDlssPeripheralScale = v }, "foveated-sr-periphery"), "scale " + v);
+    Require(!Has(stereo with { FoveatedDlssPeripheralScale = .2 }, "foveated-sr-periphery") && !Has(stereo with { FoveatedDlssPeripheralScale = 1 }, "foveated-sr-periphery"), "0.2 and 1 are valid");
+    foreach (var v in new[] { 0, 5, 11, 12, 13 }) Require(!Has(stereo with { FoveatedDlssCenterPreset = v }, "foveated-sr-center-preset"), "center " + v);
+    foreach (var v in new[] { 1, 10, 14 }) Require(Has(stereo with { FoveatedDlssCenterPreset = v }, "foveated-sr-center-preset"), "center " + v);
+    foreach (var v in new[] { 5, 11, 12, 13 }) Require(!Has(stereo with { FoveatedDlssPeripheryPreset = v }, "foveated-sr-periphery-preset"), "periphery " + v);
+    foreach (var v in new[] { 0, 6, 10 }) Require(Has(stereo with { FoveatedDlssPeripheryPreset = v }, "foveated-sr-periphery-preset"), "periphery " + v);
+    // Saved only when changed, so a profile at the defaults stays one 0.7.0-0.7.5 open; a choice round-trips.
+    var json = JsonData.Serialize(stereo);
+    Require(!json.Contains("foveatedDlssPeripheralScale") && !json.Contains("foveatedDlssCenterPreset") && !json.Contains("foveatedDlssPeripheryPreset"), json);
+    var choice = stereo with { FoveatedDlssPeripheralScale = .5, FoveatedDlssCenterPreset = 12, FoveatedDlssPeripheryPreset = 13 };
+    Require(JsonData.Deserialize<VrProfile>(JsonData.Serialize(choice)) == choice, "round trip");
+});
+Test("Foveated Super Resolution profiles saved by 0.7.4 load Cheeky's periphery 0.75, not Quad Views' 0.19 (raised to 0.2)", () =>
+{
+    // A real 0.7.4 preset (fixtures/profiles-0.7.4, written by that tag's DcsVr.Core) switched to stereo Foveated Super
+    // Resolution: it has no key of its own, so it loads the new defaults; Quad Views' value stays as it was for Quad Views.
+    var node = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(Path.Combine(workspace, "tests/DcsVr.Tests/fixtures/profiles-0.7.4/presets/Daily.json")))!.AsObject();
+    node["foveatedDlss"] = true; node["quadViews"] = "None";
+    var loaded = JsonData.Deserialize<VrProfile>(node.ToJsonString());
+    Require(loaded.UsesFoveatedDlss && loaded.PeripheralScale == .19 && loaded.FoveatedDlssPeripheralScale == .75 && loaded.FoveatedDlssCenterPreset == 0 && loaded.FoveatedDlssPeripheryPreset == 5, "loaded defaults");
+    var ini = ConfigurationWriters.Cheeky(loaded);
+    Require(ini.Contains("PeripheralDlaaScale=0.75") && !ini.Contains("PeripheralDlaaScale=0.2") && ini.Contains("PeripheralDlaaPreset=5"), ini);
+    // Saved again at the defaults it is still a file 0.7.4 reads (no new key).
+    var saved = JsonData.Serialize(loaded);
+    Require(new[] { "foveatedDlssPeripheralScale", "foveatedDlssCenterPreset", "foveatedDlssPeripheryPreset" }.All(k => !saved.Contains(k, StringComparison.Ordinal)), "no new key at the defaults");
 });
 Test("The DLSS 5 toggle key reaches Cheeky as virtual-key:modifiers and unknown keys are rejected", () =>
 {

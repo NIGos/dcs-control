@@ -301,7 +301,7 @@ function effectiveFovea(p) {
   // What is written: bundled Quad Views caps each axis at 0.9; stereo Cheeky uses at least 0.2. The vertical offset is
   // Quad Views' own (up is positive, the view is 2 high) and one of the profile's own values: none with Pimax Play's.
   const cap = quad(p) ? .9 : 1, low = stereoCheeky(p) ? CHEEKY_MIN : 0, fit = v => Math.max(low, Math.min(cap, v));
-  return {w:fit(p.foveaWidth),h:fit(p.foveaHeight),focus:p.quadFocusScale,periphery:Math.max(low,p.peripheralScale),blend:p.quadEdgeBlend,offset:quad(p) ? Math.max(-.5, Math.min(.5, Number(p.quadVerticalOffset) || 0)) : 0,
+  return {w:fit(p.foveaWidth),h:fit(p.foveaHeight),focus:p.quadFocusScale,periphery:foveatedSr(p) ? p.foveatedDlssPeripheralScale : Math.max(low,p.peripheralScale),blend:p.quadEdgeBlend,offset:quad(p) ? Math.max(-.5, Math.min(.5, Number(p.quadVerticalOffset) || 0)) : 0,
     // The horizontal offset moves a fixed focus sideways, mirrored per eye (positive outward): the preview shows the left eye.
     side:quad(p) && p.gaze === 'Fixed' ? Math.max(-.5, Math.min(.5, Number(p.quadHorizontalOffset) || 0)) : 0,pimax:false};
 }
@@ -811,12 +811,17 @@ function buildFields() {
   // Hidden with Quad Views (updateControls): there DLSS 5 builds on DCS's own DLSS of the focus views.
   c = card('foveatedDlssControls','Foveated Super Resolution','Available with Quad Views off. Works with or without DLSS 5.');
   field(c,'foveatedDlss','Use Foveated Super Resolution',['Uses full-quality DLSS in the focus area and a lighter mode outside it.', 'Available in stereo with Quad Views off.'],'toggle',null,null,'',p => p.quadViews !== 'None');
+  // Its own presets and periphery (VrProfile.FoveatedDlss*: Cheeky's CenterPreset, PeripheralDlaaPreset and
+  // PeripheralDlaaScale), shown only while it is on; the focus choices are the Quad Views focus preset's.
+  const srOff = p => !foveatedSr(p);
+  field(c,'foveatedDlssCenterPreset','Focus preset','DLSS preset for the focus area. K, L and M offer more detail at higher GPU cost.','select',[[0,'Same as DCS · default'],[11,'K'],[12,'L'],[13,'M'],[5,'E']],null,'',srOff);
+  field(c,'foveatedDlssPeripheryPreset','Periphery preset','DLSS preset outside the focus area. E is the lightest; K, L and M cost more.','select',[[5,'E · default'],[11,'K'],[12,'L'],[13,'M']],null,'',srOff);
+  field(c,'foveatedDlssPeripheralScale','Periphery resolution','Resolution outside the focus area, as a share of what DCS renders. Lower values reduce GPU load.','number',[.2,1,.01],null,'ratio',srOff);
   c = card('stereoFocusControls','Focus area without Quad Views','Set the size of the full-resolution area in stereo VR.');
   // Stereo Cheeky (DLSS 5 or Foveated Super Resolution without Quad Views) sizes its own focus as fractions of the view.
   const stereoHidden = p => p.quadViews !== 'None';
   field(c,'foveaWidth','Focus width','Width of the full-detail area. 1 uses the full width.','number',[.1,1,.01],coverageOwned,'ratio',stereoHidden);
   field(c,'foveaHeight','Focus height','Height of the full-detail area. 1 uses the full height.','number',[.1,1,.01],coverageOwned,'ratio',stereoHidden);
-  field(c,'peripheralScale','Peripheral resolution','Resolution outside the focus area. Lower values reduce GPU load. Requires Foveated Super Resolution.','number',[.15,1,.01],foveatedSr,'ratio',stereoHidden);
   let column = document.createElement('div'); column.className = 'column'; column.id = 'neuralLeft'; $('neuralControls').append(column);
   column = document.createElement('div'); column.className = 'column'; column.id = 'neuralRight'; $('neuralControls').append(column);
   c = card('neuralLeft','Structure & appearance','Defaults: 1×, masks off.');
@@ -1199,9 +1204,8 @@ function buildFields() {
   because(at('quadNeuralEdgeFade'),p => !nr(p) ? dlssWhy : p.quadViews !== 'QuadViewsFoveated' ? bundledWhy : p.neuralFocusArea < 100 ? 'Set DLSS 5 area to Whole focus area to use this.' : effectiveFovea(p).blend > 0 ? null : noEdgeWhy(p,'Set Focus edge blending above 0 on the Quad Views page.'));
   because(f => f.condition === nr,dlssWhy);
   because(at('keepOtherDxgi'),'Turn on DLSS 5 or Foveated Super Resolution to change this.');
-  // Focus area without Quad Views: sized by DLSS 5 or Foveated Super Resolution; the periphery by Foveated Super Resolution only.
+  // Focus area without Quad Views: sized by DLSS 5 or Foveated Super Resolution (its periphery is in its own card).
   const stereoWhy = 'Turn on DLSS 5 or Foveated Super Resolution to change these.';
-  because(at('peripheralScale'),p => stereoCheeky(p) ? 'Turn on Foveated Super Resolution.' : stereoWhy);
   because(f => f.condition === coverageOwned,stereoWhy);
   because(at('frameGenAdaptiveCadence'),p => fgOff(p) ? fgWhy : 'Set Generated frames to Auto to use this.');
   because(at('frameGenPassThrough'),p => fgOff(p) ? fgWhy : p.frameGenFactor !== 0 ? 'Set Generated frames to Auto to use this.' : 'Turn on Only when needed to use this.');
@@ -1834,7 +1838,7 @@ function updateControls() {
     $('help-headsetRefreshHz').textContent = vdRoute(profile) ? 'The rate set in Virtual Desktop: 72, 80, 90 or 120 Hz.'
       : !profile.refreshFromHeadset ? f.description : hz ? `Read from the headset: ${num(hz)} Hz.` : 'Not read yet: this value is used until the headset software reports one.'; }
   // Stereo Cheeky clamps these ratios to 0.2 or more: say which value is written when the field holds less.
-  fields.filter(f => ['foveaWidth','foveaHeight','peripheralScale'].includes(f.path)).forEach(f => {
+  fields.filter(f => ['foveaWidth','foveaHeight'].includes(f.path)).forEach(f => {
     const help = $('help-'+f.path), clamped = stereoCheeky(profile) && Number(profile[f.path]) < CHEEKY_MIN;
     help.textContent = f.description + (clamped ? ` Without Quad Views the minimum is ${CHEEKY_MIN}, so ${CHEEKY_MIN} is written.` : '');
     f.element.classList.toggle('clamped', clamped);
@@ -2168,7 +2172,9 @@ const CHECK_INFO = {
   'periphery-preset':['Periphery DLSS preset',{reveal:'peripheryDlssPreset',label:'Open'}], 'periphery-preset-needs':['Periphery DLSS preset',{reveal:'peripheryDlssPreset',label:'Open'}],
   'periphery-preset-dlss':['DLSS preset',null], 'dlss-improvements-dlss':['DLSS improvements',null], 'nvidia-dlss-preset':['NVIDIA DLSS preset',{reveal:'peripheryDlssPreset',label:'Open'}],
   'neural-area':['DLSS 5 area',{reveal:'neuralFocusArea',label:'Open'}], 'neural-depth':['Depth convention',{reveal:'neuralDepth',label:'Open'}],
-  'fovea-width':['Focus width',{reveal:'foveaWidth',label:'Open'}], 'fovea-height':['Focus height',{reveal:'foveaHeight',label:'Open'}], 'peripheral-scale':['Peripheral resolution',{reveal:'peripheralScale',label:'Open'}], 'quad-focus-scale':['Center resolution',{reveal:'quadFocusScale',label:'Open'}], 'quad-sharpening':['Focus sharpening',{reveal:'quadSharpening',label:'Open'}], 'quad-periphery-contrast':['Periphery contrast',{reveal:'quadPeripheryContrast',label:'Open'}], 'quad-edge-blend':['Focus edge blending',{reveal:'quadEdgeBlend',label:'Open'}], 'quad-gaze-glide':['Smooth small moves',{reveal:'quadGazeGlideMs',label:'Open'}], 'quad-focus-fade-in':['Fade in',{reveal:'quadFocusFadeIn',label:'Open'}], 'quad-band-match':['Match brightness at the edge',{reveal:'quadBandMatch',label:'Open'}], 'neural-scale':['Working scale',{reveal:'neuralWorkingScale',label:'Open'}], 'neural-intensity':['Intensity',{reveal:'neuralIntensity',label:'Open'}], 'neural-local-tone':['Local tone',{reveal:'neuralLocalTone',label:'Open'}], 'neural-local-structure':['Local structure',{reveal:'neuralLocalStructure',label:'Open'}], 'neural-skin-structure':['Skin structure',{reveal:'neuralSkinStructure',label:'Open'}], 'neural-color':['Color strength',{reveal:'neuralColorStrength',label:'Open'}], 'neural-transfer':['Transfer strength',{reveal:'neuralTransferStrength',label:'Open'}], 'neural-paper-white':['Paper white scale',{reveal:'neuralPaperWhiteScale',label:'Open'}], 'neural-motion-x':['Motion scale X',{reveal:'neuralMotionScaleX',label:'Open'}], 'neural-motion-y':['Motion scale Y',{reveal:'neuralMotionScaleY',label:'Open'}], 'rendered-fps-cap':['Custom limit',{reveal:'renderedFpsCap',label:'Open'}], 'far-depth-hotkey':['Far depth switch',{reveal:'farDepthToggleKey',label:'Change'}], 'far-depth-hotkey-dcs':['Far depth switch',{reveal:'farDepthToggleKey',label:'Change'}], 'far-depth-preset':['Far depth',{reveal:'farDepthPreset',label:'Open'}], 'schema':['Profile file',null], 'profile-id':['Profile name',null], 'profile-name':['Profile name',null], 'enum':['Profile file',null]
+  'fovea-width':['Focus width',{reveal:'foveaWidth',label:'Open'}], 'fovea-height':['Focus height',{reveal:'foveaHeight',label:'Open'}], 'peripheral-scale':['Peripheral resolution',{reveal:'pimaxPeripheral',label:'Open'}],
+  'foveated-sr-periphery':['Periphery resolution',{reveal:'foveatedDlssPeripheralScale',label:'Open'}], 'foveated-sr-center-preset':['Focus preset',{reveal:'foveatedDlssCenterPreset',label:'Open'}],
+  'foveated-sr-periphery-preset':['Periphery preset',{reveal:'foveatedDlssPeripheryPreset',label:'Open'}], 'quad-focus-scale':['Center resolution',{reveal:'quadFocusScale',label:'Open'}], 'quad-sharpening':['Focus sharpening',{reveal:'quadSharpening',label:'Open'}], 'quad-periphery-contrast':['Periphery contrast',{reveal:'quadPeripheryContrast',label:'Open'}], 'quad-edge-blend':['Focus edge blending',{reveal:'quadEdgeBlend',label:'Open'}], 'quad-gaze-glide':['Smooth small moves',{reveal:'quadGazeGlideMs',label:'Open'}], 'quad-focus-fade-in':['Fade in',{reveal:'quadFocusFadeIn',label:'Open'}], 'quad-band-match':['Match brightness at the edge',{reveal:'quadBandMatch',label:'Open'}], 'neural-scale':['Working scale',{reveal:'neuralWorkingScale',label:'Open'}], 'neural-intensity':['Intensity',{reveal:'neuralIntensity',label:'Open'}], 'neural-local-tone':['Local tone',{reveal:'neuralLocalTone',label:'Open'}], 'neural-local-structure':['Local structure',{reveal:'neuralLocalStructure',label:'Open'}], 'neural-skin-structure':['Skin structure',{reveal:'neuralSkinStructure',label:'Open'}], 'neural-color':['Color strength',{reveal:'neuralColorStrength',label:'Open'}], 'neural-transfer':['Transfer strength',{reveal:'neuralTransferStrength',label:'Open'}], 'neural-paper-white':['Paper white scale',{reveal:'neuralPaperWhiteScale',label:'Open'}], 'neural-motion-x':['Motion scale X',{reveal:'neuralMotionScaleX',label:'Open'}], 'neural-motion-y':['Motion scale Y',{reveal:'neuralMotionScaleY',label:'Open'}], 'rendered-fps-cap':['Custom limit',{reveal:'renderedFpsCap',label:'Open'}], 'far-depth-hotkey':['Far depth switch',{reveal:'farDepthToggleKey',label:'Change'}], 'far-depth-hotkey-dcs':['Far depth switch',{reveal:'farDepthToggleKey',label:'Change'}], 'far-depth-preset':['Far depth',{reveal:'farDepthPreset',label:'Open'}], 'schema':['Profile file',null], 'profile-id':['Profile name',null], 'profile-name':['Profile name',null], 'enum':['Profile file',null]
 };
 /** A key conflict opens the key its message names first (ProfileValidation's wording). */
 function conflictInfo(text) {

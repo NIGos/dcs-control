@@ -34,6 +34,7 @@ Cheeky	CheekyFoveatedDLSS	NrUseSrFoveation
 Cheeky	CheekyFoveatedDLSS	NrWidth
 Cheeky	CheekyFoveatedDLSS	NrWorkingScale
 Cheeky	CheekyFoveatedDLSS	PeripheralDlaa
+Cheeky	CheekyFoveatedDLSS	PeripheralDlaaPreset
 Cheeky	CheekyFoveatedDLSS	PeripheralDlaaScale
 Cheeky	CheekyFoveatedDLSS	SchemaVersion
 Cheeky	CheekyFoveatedDLSS	TransitionWidth
