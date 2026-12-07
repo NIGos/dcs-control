@@ -11,12 +11,18 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import fgparse  # noqa: E402
 import fgmodel  # noqa: E402
+import judder  # noqa: E402
 
 # (n_min, n_cap, default_frames, cap_ms: max_extra_latency, 0 none)
 # (n_min, n_cap, default_frames, cap_ms, gpu_ms per synthetic, GPU-queue guard)
-CASES = ((1, 3, 3, 0.0, 0.0, False), (2, 3, 3, 0.0, 0.0, False), (1, 4, 3, 0.0, 0.0, False), (1, 3, 3, 10.0, 0.0, False),
-         (1, 3, 3, 25.0, 0.0, False), (1, 4, 3, 0.0, 0.8, False), (1, 4, 3, 0.0, 0.8, True), (1, 3, 3, 0.0, 0.8, True),
-         (1, 4, 3, 10.0, 0.8, True), (2, 4, 3, 0.0, 1.5, True))
+# (..., align_ms: OFXR 0200's align hold, 0 off). Align cases run the model of judder.sim_plan (guard on, no cap,
+# default 3: fgmodel._grid's planner plus the hold), every other case fgmodel.simulate_grid.
+CASES = ((1, 3, 3, 0.0, 0.0, False, 0.0), (2, 3, 3, 0.0, 0.0, False, 0.0), (1, 4, 3, 0.0, 0.0, False, 0.0),
+         (1, 3, 3, 10.0, 0.0, False, 0.0), (1, 3, 3, 25.0, 0.0, False, 0.0), (1, 4, 3, 0.0, 0.8, False, 0.0),
+         (1, 4, 3, 0.0, 0.8, True, 0.0), (1, 3, 3, 0.0, 0.8, True, 0.0), (1, 4, 3, 10.0, 0.8, True, 0.0),
+         (2, 4, 3, 0.0, 1.5, True, 0.0),
+         (1, 3, 3, 0.0, 0.8, True, 3.0), (1, 3, 3, 0.0, 0.8, True, 4.0), (1, 3, 3, 0.0, 0.0, True, 1000.0 / 90.0),
+         (2, 3, 3, 0.0, 1.5, True, 2.0))
 
 
 def stretches_from_log(path, use_p90=False):
@@ -56,15 +62,21 @@ def synthetic():
 
 def run(exe, P, seqs, tail):
     total = agree_n = agree_late = 0
-    for n_min, n_cap, dflt, cap, gpu, guard in CASES:
+    for n_min, n_cap, dflt, cap, gpu, guard, align in CASES:
         lines, py = [], []
         for seq in seqs:
             trace = []
-            fgmodel.simulate_grid(seq, P, tail, n_cap=n_cap, n_min=n_min, default_frames=dflt, trace=trace, cap_ms=cap,
-                                  gpu_ms=gpu, guard=guard)
+            if align > 0:
+                fo = []
+                judder.sim_plan(seq, P, tail, gpu, hold_h=align, hold_ref='prev', n_min=n_min, n_cap=n_cap,
+                                frames_out=fo)
+                trace = [(f[2], 1 if f[3] else 0) for f in fo]
+            else:
+                fgmodel.simulate_grid(seq, P, tail, n_cap=n_cap, n_min=n_min, default_frames=dflt, trace=trace,
+                                      cap_ms=cap, gpu_ms=gpu, guard=guard)
             py.append(trace)
             lines.append(' '.join([repr(P), repr(tail), repr(fgmodel.SYNTH_MS), str(n_min), str(n_cap), str(dflt),
-                                   repr(cap), repr(gpu), '1' if guard else '0'] +
+                                   repr(cap), repr(gpu), '1' if guard else '0', repr(align)] +
                                   [repr(x) for x in seq]))
         proc = subprocess.run([exe], input='\n'.join(lines) + '\n', capture_output=True, text=True, check=True)
         outs = [ln.split() for ln in proc.stdout.splitlines()]
