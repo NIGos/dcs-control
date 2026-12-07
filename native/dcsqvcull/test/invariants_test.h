@@ -110,7 +110,7 @@ const NotParts kNotParts[] = {
      "suiteWaterSkipTiming suiteWaterSkipTimingFrames suiteBenchPrefetch benchPassMs frameAb frameAbLever frameAbMask "
      "frameAbFrames frameAbGuard frameAbPassMs frameAbLogSec diagBlackBox diagBlackBoxSec diagBlackBoxGpuEvery "
      "diagTerrainItems diagTerrainItemsSec diagTerrainItemsEmptyEvery diagTerrainPhases diagTerrainPhasesSec "
-     "diagFrameMarks contractEnable contractLogSec contractLuaCrossCheck suitePassTimelineSec "
+     "diagFrameMarks contractEnable contractLogSec contractLuaCrossCheck diagShaderCatalog diagShaderCatalogDir suitePassTimelineSec "
      "suiteChainCensusSec suiteGpuBundleTiming suiteGpuBundlePairs suiteBenchPrefetchTableBits "
      "suiteBenchGBufferRecorderCockpit suiteLabel threadCensus threadCensusSec frameTimeline timelineSec poseProbe "
      "eventLog holdYawDeg holdPitchDeg holdPose poseWallClock poseRotateDps suiteYawScan suiteYawProfile "
@@ -501,6 +501,7 @@ const KeyVal kModuleOnlyOn[] = {
     {L"Views", L"ThreeViews", L"1"},       {L"Cull", L"Enabled", L"1"},
     {L"Scene", L"CollectThreadsMax", L"8"}, {L"Scene", L"FineTimerResolution", L"1"}, {L"Shadow", L"TightCasters", L"1"},
     {L"D3D", L"Filter", L"1"},            {L"General", L"Diagnostics", L"0"},
+    {L"D3D", L"ShaderVariants", L"1"},
 };
 // "On" by hand where the off path is a plain assignment, so the kill switch must clear it (offline nothing installs).
 void PresetRequested() {
@@ -511,6 +512,7 @@ void PresetRequested() {
   chainfast::g_mask = 7;
   sfast::g_mask = 3;
   eshd::g_mask = 3;
+  shvar::g_mask = 1;
   vbsp::g_stride = 256;
   vbsp::g_packK = 16;
   asubg::g_on = true;

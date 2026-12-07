@@ -68,6 +68,8 @@ const EnginePart kEngineParts[] = {
             kGateApplied),
     QV_PART("chain fast", "[D3D] ChainFast", c.chainFast != 0, QV_REQ(chainfast::g_mask.load() != 0), kGateApplied),
     QV_PART("shader fast", "[D3D] ShaderFast", c.shaderFast != 0, QV_REQ(sfast::g_mask.load() != 0), kGateApplied),
+    QV_PART("shader variants", "[D3D] ShaderVariants", c.shaderVariants != 0, QV_REQ(shvar::g_mask.load() != 0),
+            kGateApplied),
     QV_PART("early shaders", "[D3D] EarlyShaders", c.earlyShaders != 0, QV_REQ(eshd::g_mask.load() != 0), kGateApplied),
     QV_PART("billboard VB spread", "[D3D] BillboardVbSpread", c.billboardVbSpread != 0, QV_REQ(vbsp::g_stride.load() != 0),
             kGateApplied),

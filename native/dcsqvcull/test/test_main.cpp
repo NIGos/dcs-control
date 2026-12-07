@@ -387,6 +387,8 @@ void Build(Scene& s, int count, const int64_t* handles, int props8, int transp, 
 #include "rt_lean_test.h"  // render-thread efficiency round: [D3D] RtLeanOff levers = the old code (QV_RT_LEAN_PERF=1: timings)
 #include "small_rt2_test.h"  // small RT 2: RtLeanOff 512 / 1024 / 2048 / 4096 = the old code (QV_SRT2_ONLY=1: only these)
 #include "frame_ab_test.h"  // [Bench] FrameAb: frame-block A/B scheduler, statistics, worker run (QV_FRAMEAB_ONLY=1: only these)
+#include "shcat_test.h"  // f7 [Diag] ShaderCatalog: pure parts; QV_SHCAT_ONLY=1 also the creation hooks on WARP
+#include "shcat_variant_test.h"  // f7 [D3D] ShaderVariants: pin, WARP depth compare; QV_SHCAT_ONLY substitution; QV_SHCAT_HW / _BENCH GPU
 #include "diag_test.h"  // [Diag] field instruments: black box, frame marks, terrain items / phases (QV_DIAG_ONLY=1; QV_BBOX_PERF=1 cost)
 #include "contract_test.h"  // [Contract] frame contract: views, passes, content time, events, block (QV_CONTRACT_ONLY=1; QV_CONTRACT_PERF=1 cost)
 #include "payload_hygiene_test.h"  // payload hygiene: RtLeanOff 16384 / 32768, recorder pool, log writer, audio ini, module scan (QV_PHYG_ONLY=1: only these)
@@ -595,6 +597,12 @@ int main() {
   if (getenv("QV_DLSS_REPAIR_PERF")) {  // only the DLSS repair's cost per pass: WARP exactness, then the GPU (never with DCS running)
     dlssperf::Run();
     dlssperf::Perf();
+    PrintSummary();
+    return g_fail ? 1 : 0;
+  }
+  if (getenv("QV_SHCAT_ONLY")) {  // f7 [Diag] ShaderCatalog: pure parts and the creation hooks on WARP
+    shcattest::Run(true);
+    shvartest::Run(true);
     PrintSummary();
     return g_fail ? 1 : 0;
   }
@@ -2334,6 +2342,8 @@ int main() {
   bbpktest::Run();  // billboard packing (pure parts and the patch, packed draw = stock on WARP, the safety latches, rescan)
   bbflattest::Run();  // k16flat: packing in the flat shadow pass with DCS's own flat VS / PS (this PC's cache; else SKIP)
   eotest::Run();  // empty indirect draws, L2 step 1 (the proof on DCS's Parse kernels on WARP, the read-only live path)
+  shcattest::Run(false);  // f7 [Diag] ShaderCatalog pure parts (the hook path: QV_SHCAT_ONLY=1)
+  shvartest::Run(false);  // f7 [D3D] ShaderVariants: pin and WARP depth compare (substitution: QV_SHCAT_ONLY=1)
   rtmtest::Run();  // rt-audit 2026-12-05 measurement round ([RtMeasure]: off = stock; counts on WARP, the fake parse, DCS's own walk)
   invtest::Run();  // engine parts: all off and the kill switch = stock, the app's ini read back, defaults (last: it reloads the config)
 

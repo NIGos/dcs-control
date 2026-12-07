@@ -67,6 +67,8 @@
 #include "vb_spread.h"  // billboard VB spread, "Faster distant trees" ([D3D] BillboardVbSpread; the app writes 256 on, 0 off; module default 0)
 #include "early_shaders.h"  // 0.7: shaders DCS creates before load: identity by output, SSAO water skip, census ([D3D] EarlyShaders / [Suite] EarlyShaderCensus, default 0)
 #include "gap_run.h"  // GPU map: the plan runner of gap_ablate.h (gap_plan.txt next to the dev ini, [GapDev] Enable only)
+#include "shcat_capture.h"  // f7 [Diag] ShaderCatalog (measure only, default 0): every shader DCS creates, written once
+#include "shcat_variants.h"  // f7 [D3D] ShaderVariants (default 0): exact shader variants substituted at creation
 #include "small_exact.h"  // small exact levers' A/B: [D3D] SmallExactOff / SmallExactLogSec / SmallExactBlock (measure only, default 0)
 #include "small_rt2.h"  // small RT 2's scope line: [D3D] SmallRt2Timing (measure only, default 0) with SmallExactLogSec / Block
 #include "per_eye_pass.h"  // One geometry pass per eye, stage 0 (PER_EYE_PASS_DESIGN.md): pure parts, [Suite] PerEyePassCensus (default 0)
