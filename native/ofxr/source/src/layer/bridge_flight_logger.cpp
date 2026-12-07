@@ -895,6 +895,7 @@ BridgeFlightLogger::~BridgeFlightLogger() {
         }
         frame_records_.store(false, std::memory_order_relaxed);
         hud_capture_.store(0, std::memory_order_relaxed);
+        join_probe_.store(false, std::memory_order_relaxed); // 0150
         g_frame_hold_timing.store(false, std::memory_order_relaxed);
         Impl& impl = *impl_;
         if (impl.thread == nullptr) {
@@ -1007,6 +1008,16 @@ void BridgeFlightLogger::initialize(
                     config_path.c_str()),
                 10000U),
             std::memory_order_relaxed);
+        // DCS Control (0150): the layer's JoinProbe, with logging only, on
+        // its own developer key or with the per-frame records.
+        join_probe_.store(
+            frame_records_.load(std::memory_order_relaxed) ||
+                GetPrivateProfileIntW(
+                    kConfigurationSection,
+                    L"join_probe",
+                    0,
+                    config_path.c_str()) != 0,
+            std::memory_order_relaxed);
         event(
             BridgeFlightOperation::logger,
             XRFG_IMPLEMENTATION_VERSION,
@@ -1033,6 +1044,7 @@ void BridgeFlightLogger::shutdown() noexcept {
         }
         frame_records_.store(false, std::memory_order_relaxed); // 0048
         hud_capture_.store(0, std::memory_order_relaxed); // 0053
+        join_probe_.store(false, std::memory_order_relaxed); // 0150
         g_frame_hold_timing.store(false, std::memory_order_relaxed);
         Impl& impl = *impl_;
         impl.stop_writer();

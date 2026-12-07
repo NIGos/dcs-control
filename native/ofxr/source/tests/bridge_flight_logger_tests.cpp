@@ -577,7 +577,26 @@ int main(int argc, char** argv) {
                 "frame records: on with frame_records=0");
             // DCS Control (0053): no hud_capture key, no HUD captures.
             require(off.hud_capture() == 0, "hud capture: on without the key");
+            // DCS Control (0150): logging alone does not run the JoinProbe.
+            require(!off.join_probe(), "join probe: on with logging alone");
             off.shutdown();
+            require(!off.join_probe(), "join probe: on after shutdown");
+            {
+                // Its own key, without the per-frame records.
+                const fs::path probe_directory = temporary.path / "join-probe";
+                fs::create_directories(probe_directory);
+                write(
+                    probe_directory / "ofxr_bridge.ini",
+                    "[diagnostics]\r\n"
+                    "logging_enabled=1\r\n"
+                    "join_probe=1\r\n");
+                xrfg::BridgeFlightLogger probe;
+                probe.initialize(probe_directory);
+                require(probe.enabled() && probe.join_probe() && !probe.frame_records(),
+                    "join probe: off with join_probe=1");
+                probe.shutdown();
+                require(!probe.join_probe(), "join probe: on after shutdown");
+            }
 
             const fs::path no_log_directory = temporary.path / "frames-no-log";
             fs::create_directories(no_log_directory);
@@ -592,6 +611,7 @@ int main(int argc, char** argv) {
             require(!no_log.enabled() && !no_log.frame_records(),
                 "frame records: on with logging off");
             require(no_log.hud_capture() == 0, "hud capture: on with logging off");
+            require(!no_log.join_probe(), "join probe: on with logging off"); // 0150
 
             const fs::path on_directory = temporary.path / "frames-on";
             fs::create_directories(on_directory);
@@ -606,6 +626,7 @@ int main(int argc, char** argv) {
             require(on.enabled() && on.frame_records(),
                 "frame records: off with frame_records=1");
             require(on.hud_capture() == 3, "hud capture: not 3 with hud_capture=3");
+            require(on.join_probe(), "join probe: off with frame_records=1"); // 0150
             const fs::path on_path = on.log_path();
             on.timed_event(xrfg::BridgeFlightOperation::frame, 7, 9000,
                 123456789012345ULL, 22222, 2ULL | (1ULL << 9) | (1ULL << 11));

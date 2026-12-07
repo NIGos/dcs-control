@@ -1025,6 +1025,14 @@ public:
     [[nodiscard]] std::uint32_t hud_capture() const noexcept {
         return hud_capture_.load(std::memory_order_relaxed);
     }
+    // DCS Control (0150): the JoinProbe in the layer (records 913, 914, 916:
+    // when the runtime's queue got past a hand-over's join), with logging on
+    // and `[diagnostics] join_probe=1` (a developer key, the app never writes
+    // it) or frame_records=1. Off: no probe fence Signals on the runtime's
+    // queue and no probe thread. One relaxed load.
+    [[nodiscard]] bool join_probe() const noexcept {
+        return join_probe_.load(std::memory_order_relaxed);
+    }
 
     // Places a QueryPerformanceCounter value on this log's own timeline,
     // so a GPU timestamp calibrated to QPC can be compared directly with
@@ -1068,6 +1076,7 @@ private:
     std::unique_ptr<Impl> impl_;
     std::atomic<bool> frame_records_{false}; // DCS Control (0048)
     std::atomic<std::uint32_t> hud_capture_{0}; // DCS Control (0053)
+    std::atomic<bool> join_probe_{false}; // DCS Control (0150)
 };
 
 // DCS Control (0048): how long the calling thread has waited on the CPU for a

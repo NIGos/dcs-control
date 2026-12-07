@@ -668,7 +668,8 @@ enum class GenerationQuarantineReason : std::int64_t {
 #define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
 #endif
 
-// Diagnostic only, and only with logging on. Measures when the application's
+// Diagnostic only, and only with logging on and `[diagnostics] join_probe=1`
+// or frame_records=1 (DCS Control 0150). Measures when the application's
 // own queue gets past the join a hand-over queues on it.
 //
 // On a native D3D12 session the runtime orders its use of a private image
@@ -2357,8 +2358,13 @@ void signal_join_probe(
     std::int64_t record,
     std::uint64_t b,
     std::uint64_t c) noexcept {
+    // DCS Control (0150): with its own diagnostic key (or frame_records), no
+    // longer with logging alone: two Signals per presented frame on the
+    // runtime's queue and a thread waking ~180 times a second, for every
+    // recorded flight, for records no tool reads.
     if (state == nullptr || runtime_queue(*state) == nullptr ||
-        !xrfg::bridge_flight_logger().enabled()) {
+        !xrfg::bridge_flight_logger().enabled() ||
+        !xrfg::bridge_flight_logger().join_probe()) {
         return;
     }
     try {
