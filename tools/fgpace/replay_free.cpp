@@ -1,7 +1,9 @@
 // replay_free: OFXR's free cadence planner (patch 0160, xrfg/free_cadence.hpp) on frame sequences, for the check that
 // the planner decides what the step-0 model (fgmodel.simulate_grid) decides.
 //
-// Input (stdin), one stretch per line:  P_ms tail_ms synth_ms n_min n_cap default_frames cap_ms gpu_ms guard T1_ms ...
+// Input (stdin), one stretch per line:  P_ms tail_ms synth_ms n_min n_cap default_frames cap_ms gpu_ms guard align_ms
+// T1_ms ...  (align_ms: 0200's align hold, Config::align, 0 off; the model is tools/fgpace/judder.sim_plan's 'prev'
+// hold.)
 // (gpu_ms: GPU time of one synthetic - the N - 1 synthetics of a frame delay the next frame's readiness by
 // (N - 1) * gpu_ms, the model's physics; guard 1: the planner counts it, Config::synthesis = gpu_ms.)
 // (cap_ms: max_extra_latency, 0 none; a frame handed back keeps default_frames and today's hold, modelled as a start no
@@ -27,10 +29,11 @@ int main() {
     std::string line;
     while (std::getline(std::cin, line)) {
         std::istringstream in(line);
-        double p_ms = 0, tail_ms = 0, synth_ms = 0, cap_ms = 0, gpu_ms = 0;
+        double p_ms = 0, tail_ms = 0, synth_ms = 0, cap_ms = 0, gpu_ms = 0, align_ms = 0;
         int guard = 0;
         std::uint32_t n_min = 1, n_cap = 3, default_frames = 3;
-        if (!(in >> p_ms >> tail_ms >> synth_ms >> n_min >> n_cap >> default_frames >> cap_ms >> gpu_ms >> guard)) {
+        if (!(in >> p_ms >> tail_ms >> synth_ms >> n_min >> n_cap >> default_frames >> cap_ms >> gpu_ms >> guard >>
+              align_ms)) {
             continue;
         }
         std::vector<double> frames;
@@ -46,6 +49,7 @@ int main() {
         config.fallback_late = 1U << 30; // the model has no fallback
         config.max_extra_latency = ms(cap_ms);
         config.synthesis = guard != 0 ? ms(gpu_ms) : 0;
+        config.align = ms(align_ms);
         const fc::Ns gpu = ms(gpu_ms);
         std::uint32_t n_last = 0;
         fc::Planner planner(config);
