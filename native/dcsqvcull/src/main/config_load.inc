@@ -307,7 +307,13 @@ void LoadConfig(bool initial) {
   c.rtmEmptyOracle = GetPrivateProfileIntW(L"RtMeasure", L"EmptyOracle", 0, ini.c_str()) != 0;
   c.rtmEmptyOracleEvery = (std::max)(1, (std::min)(1000, static_cast<int>(GetPrivateProfileIntW(L"RtMeasure", L"EmptyOracleEvery", 30, ini.c_str()))));
   c.rtmEmptyOracleDump = (std::max)(0, (std::min)(20, static_cast<int>(GetPrivateProfileIntW(L"RtMeasure", L"EmptyOracleDump", 0, ini.c_str()))));
-  c.rtmEmptySkip = GetPrivateProfileIntW(L"RtMeasure", L"EmptySkip", 0, ini.c_str()) != 0;
+  {  // REVIEW-3 §4: EmptySkip is a research lever with known open defects (empty_skip_live.h TODO): it also needs
+     // [Dev] EmptySkipResearch=1 in the same ini, so a stray EmptySkip=1 alone never turns it on.
+    const bool asked = GetPrivateProfileIntW(L"RtMeasure", L"EmptySkip", 0, ini.c_str()) != 0;
+    const bool research = GetPrivateProfileIntW(L"Dev", L"EmptySkipResearch", 0, ini.c_str()) != 0;
+    c.rtmEmptySkip = asked && research;
+    if (asked && !research) Log("config: [RtMeasure] EmptySkip=1 ignored: it also needs [Dev] EmptySkipResearch=1 (research only)");
+  }
   c.rtmEmptyIndirect = GetPrivateProfileIntW(L"RtMeasure", L"EmptyIndirect", 0, ini.c_str()) != 0;
   c.rtmEmptyEvery = (std::max)(1, (std::min)(1000, static_cast<int>(GetPrivateProfileIntW(L"RtMeasure", L"EmptyIndirectEvery", 8, ini.c_str()))));
   c.rtmTerrainRt = GetPrivateProfileIntW(L"RtMeasure", L"TerrainRt", 0, ini.c_str()) != 0;

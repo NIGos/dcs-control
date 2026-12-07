@@ -1021,6 +1021,19 @@ void Run() {
   WriteIni(ipdsparsetest::kKeysIni);  // R2 BillboardPrefilterCache, extended IPD dormancy CockpitIpdLearnSparse
   Load(true);
   ipdsparsetest::CheckKeys(g_cfg);
+  // REVIEW-3 §4: [RtMeasure] EmptySkip=1 alone does not turn it on; with [Dev] EmptySkipResearch=1 too it does.
+  WriteIni("[RtMeasure]\r\nEmptySkip=1\r\n");
+  Load(true);
+  Check(!g_cfg.rtmEmptySkip, "EmptySkip=1 without [Dev] EmptySkipResearch: off");
+  WriteIni("[Dev]\r\nEmptySkipResearch=1\r\n");
+  Load(true);
+  Check(!g_cfg.rtmEmptySkip, "[Dev] EmptySkipResearch=1 without EmptySkip: off");
+  WriteIni("[RtMeasure]\r\nEmptySkip=1\r\n[Dev]\r\nEmptySkipResearch=1\r\n");
+  Load(true);
+  Check(g_cfg.rtmEmptySkip, "EmptySkip=1 with [Dev] EmptySkipResearch=1: on (research only)");
+  WriteIni("; no keys\n");
+  Load(true);
+  Check(!g_cfg.rtmEmptySkip, "EmptySkip: off by default");
   DeleteFileW(IniPath().c_str());
   RemoveDirectoryW(g_dir.c_str());
 }
