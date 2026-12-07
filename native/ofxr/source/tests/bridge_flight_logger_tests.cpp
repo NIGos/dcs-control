@@ -1234,6 +1234,56 @@ int main(int argc, char** argv) {
                       << " lines formatted by the writer thread, identical to the callers' own formatting\n";
         }
 
+        // DCS Control (0154): the writer thread sleeps until a drain is due
+        // instead of waking every 10 ms. Idle: about one wake-up per 100 ms
+        // (the 10 ms poll made ~200 in 2 s). A line still reaches the file
+        // within the flush interval with nobody asking. A burst of 512 lines
+        // (kFlushSlots) wakes it at once, as the poll found it within 10 ms:
+        // drained well before the 100 ms interval would have (best of three,
+        // each right after a drain). Every line in the file, in order, is
+        // checked by the stress, backpressure and 0152 tests above.
+        {
+            const fs::path directory = logger_directory("writer-wakes", "");
+            xrfg::BridgeFlightLogger sleeper;
+            sleeper.initialize(directory);
+            require(sleeper.test_writer_running(), "0154: no writer thread");
+            const fs::path sleeper_path = sleeper.log_path();
+            sleeper.test_flush();
+            const auto wakes_before = sleeper.test_counters().writer_wakes;
+            Sleep(2000);
+            const auto idle_wakes = sleeper.test_counters().writer_wakes - wakes_before;
+            require(idle_wakes >= 5 && idle_wakes <= 40,
+                ("0154: idle writer wake-ups in 2 s: " + std::to_string(idle_wakes)).c_str());
+            sleeper.event(xrfg::BridgeFlightOperation::frame, 41, 1, 2, 3);
+            const auto line_at = now_ticks();
+            bool landed = false;
+            while (!landed && microseconds(now_ticks() - line_at) < 2'000'000.0) {
+                landed = read(sleeper_path).find(" op=frame result=41 dur_us=0 a=1 b=2 c=3\r\n") !=
+                    std::string::npos;
+                if (!landed) Sleep(5);
+            }
+            const double landed_ms = microseconds(now_ticks() - line_at) / 1000.0;
+            require(landed, "0154: a line never reached the file without a flush request");
+            double best_burst_ms = 1e9;
+            for (int attempt = 0; attempt < 3 && best_burst_ms >= 50.0; ++attempt) {
+                sleeper.test_flush();
+                const auto burst_at = now_ticks();
+                for (int index = 0; index < 512; ++index) {
+                    sleeper.event(xrfg::BridgeFlightOperation::synthesis_pair, index, 5, 6, 7);
+                }
+                while (sleeper.test_counters().queued != 0 &&
+                       microseconds(now_ticks() - burst_at) < 2'000'000.0) {
+                    std::this_thread::yield();
+                }
+                best_burst_ms = std::min(best_burst_ms, microseconds(now_ticks() - burst_at) / 1000.0);
+            }
+            require(best_burst_ms < 50.0,
+                ("0154: a 512-line burst waited for the interval: " + std::to_string(best_burst_ms) + " ms").c_str());
+            sleeper.shutdown();
+            std::cout << "0154: idle writer " << idle_wakes << " wake-ups in 2 s; a lone line in the file after "
+                      << landed_ms << " ms; a 512-line burst drained in " << best_burst_ms << " ms\n";
+        }
+
         std::cout << "Bridge flight logger tests passed.\n";
         return 0;
     } catch (const std::exception& exception) {

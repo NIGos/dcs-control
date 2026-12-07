@@ -1000,12 +1000,14 @@ public:
     // flush_each_event=1, none otherwise).
     // DCS Control (0063): `dropped` counts only the full buffer's drops;
     // `oversized` the lines too long for a buffer slot (none today).
+    // DCS Control (0154): `writer_wakes` the writer thread's wake-ups.
     struct TestCounters {
         std::uint64_t dropped{};
         std::uint64_t oversized{};
         std::uint64_t queued{};
         std::uint64_t file_writes{};
         std::uint64_t caller_file_writes{};
+        std::uint64_t writer_wakes{};
     };
     [[nodiscard]] TestCounters test_counters() const noexcept;
     // Holds the writer thread as a stalled disk would (until false).

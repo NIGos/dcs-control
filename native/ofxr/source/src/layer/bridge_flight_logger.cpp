@@ -269,6 +269,13 @@ constexpr std::uint32_t kSlotBytes = 244;   // the longest line is 225
 constexpr std::size_t kFlushBytes = 64 * 1024;
 constexpr std::uint64_t kFlushSlots = kFlushBytes / 128;
 constexpr ULONGLONG kFlushIntervalMs = 100;
+// DCS Control (0154): the writer no longer wakes every kPollMs to look. It
+// sleeps until its next drain is due (kFlushIntervalMs after the last one);
+// a caller whose line makes kFlushSlots pending wakes it (one SetEvent, only
+// for a burst of 512 lines within 100 ms: a flight logs ~1,600 a second, so
+// in flight never), and stop, test_flush and the flush request wake it as
+// before. Same drains, same lines, same order: ~10 wake-ups a second instead
+// of ~100. kPollMs stays the wait while a test holds the writer.
 constexpr DWORD kPollMs = 10;
 constexpr DWORD kShutdownWaitMs = 2000;
 constexpr ULONGLONG kShutdownDrainMs = 1500;
@@ -358,6 +365,7 @@ struct BridgeFlightLogger::Impl {
     std::atomic<std::uint64_t> flushed_through{0};
     std::atomic<std::uint64_t> file_writes{0};
     std::atomic<std::uint64_t> caller_file_writes{0};
+    std::atomic<std::uint64_t> writer_wakes{0}; // DCS Control (0154): tests
     // The synchronous mode's callers take turns on the file under this.
     // DCS Control (0063): the writer thread drains under it too (alone on
     // it in the ring mode, so it costs nothing), which lets the mode switch
@@ -635,6 +643,12 @@ struct BridgeFlightLogger::Impl {
                         std::memory_order_relaxed)) {
                     slot.fields = fields;
                     slot.sequence.store(position + 1, std::memory_order_release);
+                    // DCS Control (0154): the line that makes kFlushSlots
+                    // pending wakes the writer, which no longer polls.
+                    if (position + 1 - dequeue_position.load(std::memory_order_relaxed) ==
+                        kFlushSlots) {
+                        SetEvent(wake);
+                    }
                     return;
                 }
             } else if (difference < 0) {
@@ -699,28 +713,47 @@ struct BridgeFlightLogger::Impl {
         flush_staging();
     }
 
+    // DCS Control (0154): milliseconds on the performance counter. The
+    // interval between drains is measured on it: GetTickCount64's 15.6 ms
+    // steps would end a 100 ms sleep a step short and wake the writer twice.
+    [[nodiscard]] std::int64_t precise_ms() const noexcept {
+        LARGE_INTEGER now{};
+        QueryPerformanceCounter(&now);
+        return frequency.QuadPart > 0 ? now.QuadPart * 1000 / frequency.QuadPart
+                                      : static_cast<std::int64_t>(GetTickCount64());
+    }
+
     void writer_loop() noexcept {
-        ULONGLONG last_write = GetTickCount64();
+        std::int64_t last_write = precise_ms();
         for (;;) {
-            static_cast<void>(WaitForSingleObject(wake, kPollMs));
+            // DCS Control (0154): until the next drain is due, not kPollMs.
+            DWORD timeout = kPollMs;
+            if (!test_paused.load(std::memory_order_relaxed)) {
+                const std::int64_t remaining =
+                    last_write + static_cast<std::int64_t>(kFlushIntervalMs) - precise_ms();
+                timeout = remaining > 0 ? static_cast<DWORD>(remaining) : 0;
+            }
+            static_cast<void>(WaitForSingleObject(wake, timeout));
+            writer_wakes.fetch_add(1, std::memory_order_relaxed);
             const bool stopping = stop.load(std::memory_order_acquire);
             if (!stopping && test_paused.load(std::memory_order_relaxed)) {
                 continue;
             }
             const bool requested = flush_requested.exchange(false, std::memory_order_acq_rel);
             const ULONGLONG now = GetTickCount64();
+            const std::int64_t now_precise = precise_ms(); // DCS Control (0154)
             const std::uint64_t pending =
                 enqueue_position.load(std::memory_order_relaxed) -
                 dequeue_position.load(std::memory_order_relaxed);
             if (stopping || requested || pending >= kFlushSlots ||
-                now - last_write >= kFlushIntervalMs) {
+                now_precise - last_write >= static_cast<std::int64_t>(kFlushIntervalMs)) {
                 // DCS Control (0063): under file_lock, as the synchronous
                 // callers write after a switch.
                 AcquireSRWLockExclusive(&file_lock);
                 drain(stopping ? DrainMode::stopping : DrainMode::pass,
                     now + kShutdownDrainMs);
                 ReleaseSRWLockExclusive(&file_lock);
-                last_write = now;
+                last_write = now_precise;
                 flushed_through.store(
                     dequeue_position.load(std::memory_order_relaxed),
                     std::memory_order_release);
@@ -1179,6 +1212,7 @@ BridgeFlightLogger::TestCounters BridgeFlightLogger::test_counters() const noexc
     counters.file_writes = impl_->file_writes.load(std::memory_order_relaxed);
     counters.caller_file_writes =
         impl_->caller_file_writes.load(std::memory_order_relaxed);
+    counters.writer_wakes = impl_->writer_wakes.load(std::memory_order_relaxed); // 0154
     return counters;
 }
 
