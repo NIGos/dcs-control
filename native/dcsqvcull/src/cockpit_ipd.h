@@ -3807,6 +3807,11 @@ std::atomic<const uint8_t*> g_srNg{nullptr};
 std::atomic<const void*> g_srVt{nullptr};
 const void* SrVtbl() {
   if (g_ownSrVtOverride) return g_ownSrVtOverride;
+  // Efficiency audit P6 (2026-12-07): GetModuleHandleW (loader lock) on every call was 0.11 % of the render thread.
+  // Once resolved, the cached vtable is returned and the module is looked up again only every 1024th call (DCS never
+  // unloads NGModel; a reload at another address is still caught within 1024 calls, as before by the comparison below).
+  thread_local uint32_t t_srCalls = 0;
+  if ((++t_srCalls & 1023u) != 0 && g_srNg.load(std::memory_order_acquire)) return g_srVt.load(std::memory_order_relaxed);
   const auto* ng = reinterpret_cast<const uint8_t*>(GetModuleHandleW(L"NGModel.dll"));
   if (!ng) return nullptr;
   if (g_srNg.load(std::memory_order_acquire) == ng) return g_srVt.load(std::memory_order_relaxed);
