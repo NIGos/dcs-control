@@ -147,7 +147,7 @@ struct Config {
   // [Perception] CockpitTrueIpdOwnshipOneRead, each behind its own key; the three keys below are the cumulative A/B's.
   bool smallExactOff = false;            // [D3D] SmallExactOff (measure only, live): 1 holds every small exact lever off (EarlyShaders as 0, the ownship one-read off) whatever their own keys say
   // Render-thread efficiency round (2026-12-05, cockpit_ipd.h kLean*): exact levers, all on by default; a set bit holds one off.
-  uint32_t rtLeanOff = 512;               // [D3D] RtLeanOff (measure only, live): bit 1 ownship scan prefetch, 2 DrawPre masks-only path, 4 G-buffer probe VS memo, 8 G-buffer probe back-off, 16 table-write region cache, 32 mask replay save, 64 recorder texture-check prefetch, 128 pass record cache, 256 pass name compare in place, 512 recorder command lists released off the render thread, 1024 G-buffer observer per-thread counters, 2048 billboard DrawPre single-writer counters, 4096 texture-bind hook one flag load, 8192 mask replay reuse (blend from the classification, no glass shader save), 16384 idle log writer woken by queued lines; 32767 = all off
+  uint32_t rtLeanOff = 512;               // [D3D] RtLeanOff (measure only, live): bit 1 ownship scan prefetch, 2 DrawPre masks-only path, 4 G-buffer probe VS memo, 8 G-buffer probe back-off, 16 table-write region cache, 32 mask replay save, 64 recorder texture-check prefetch, 128 pass record cache, 256 pass name compare in place, 512 recorder command lists released off the render thread, 1024 G-buffer observer per-thread counters, 2048 billboard DrawPre single-writer counters, 4096 texture-bind hook one flag load, 8192 mask replay reuse (blend from the classification, no glass shader save), 16384 idle log writer woken by queued lines, 32768 prefilter size cache; 65535 = all off
   bool smallRt2Timing = false;           // [D3D] SmallRt2Timing (measure only, live, default 0): the small RT 2 levers' rdtsc scope timers, one "small rt2:" line per SmallExactLogSec window
   int smallExactLogSec = 0;              // [D3D] SmallExactLogSec: seconds per "small exact:" window line (0 = no line, the default; else 2..3600)
   int smallExactBlock = 0;               // [D3D] SmallExactBlock: the A/B runner's block tag (a change starts a new window; measure only)
@@ -444,8 +444,14 @@ enum : uint32_t { kSr3MaskReplay = 8192, kSr3All = 8192 };
 //                     one SetEvent per idle period), instead of polling every 10 ms for ~8 lines/s; the same lines in the
 //                     same order with the same stamps, none later than with the poll
 enum : uint32_t { kSr4LogKick = 16384, kSr4All = 16384 };
-// every RtLeanOff bit (1..16 first round, 32..256 second, 512..4096 small RT 2, 8192 mask replay, 16384 payload hygiene)
-constexpr uint32_t kRtLeanOffMask = 32767;
+// Prefilter size cache (2026-12-07, audit U R2; vb_spread.h): a further bit, same rule (a set bit = the old code, live;
+// 0 ships), so the frame-block A/B ([Bench] FrameAb) can alternate it. [D3D] BillboardVbSpreadTiming bit 4 also turns
+// it off (either one). One-way: it only rejects draws the IAGet* path would refuse, or leaves a billboard stock.
+// 32768 kSr5PrefilterSize  vb_spread.h PrefilterRejects: a noted buffer whose last read size is not the billboard's
+enum : uint32_t { kSr5PrefilterSize = 32768, kSr5All = 32768 };
+// every RtLeanOff bit (1..16 first round, 32..256 second, 512..4096 small RT 2, 8192 mask replay, 16384 payload hygiene,
+// 32768 prefilter size cache)
+constexpr uint32_t kRtLeanOffMask = 65535;
 // Default 512: the off-thread command-list release (bit 512) stays off until a profile shows a render-thread gain
 // (live A/B 2026-12-07: ~0 alone, more total CPU; review N_SMALL_RT2 F1-F10). Every other lever ships on.
 constexpr uint32_t kRtLeanOffDefault = 512;

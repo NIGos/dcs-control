@@ -38,6 +38,8 @@ void ApplyRtLeanOffBits(uint32_t bits) {
   // Payload hygiene (config.inc kSr4*): 16384 the idle log writer woken by queued lines (qvalog's own flag: log.inc
   // comes before config.inc).
   qvalog::g_kickOn.store(SmallRt(kSr4LogKick), std::memory_order_relaxed);
+  // Prefilter size cache (config.inc kSr5*): 32768.
+  vbsp::g_sizeCacheLeanOff.store((bits & kSr5PrefilterSize) != 0, std::memory_order_relaxed);
 }
 // frame_ab.h: a frame-block A/B's arm value, on the render thread at an arm switch.
 void FrameAbApply(int lever, uint32_t value) {

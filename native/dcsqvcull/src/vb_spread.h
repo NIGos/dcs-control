@@ -414,6 +414,7 @@ std::atomic<bool> g_packFlat{false};  // BillboardPack + 256 as applied: g_packK
 // are plain render-thread fields: only DCS's immediate context on the render thread writes and reads them (c == g_ctx).
 std::atomic<bool> g_prefilterOff{false};
 std::atomic<bool> g_sizeCacheOff{false};  // [D3D] BillboardVbSpreadTiming bit 4: the prefilter's size cache off (A/B)
+std::atomic<bool> g_sizeCacheLeanOff{false};  // [D3D] RtLeanOff bit 32768 (perception_tick.inc): the same, frame A/B-able
 std::atomic<bool> g_cpuCost{false};
 inline bool Wanted() {
   return !g_disabled.load(std::memory_order_relaxed) &&
@@ -920,7 +921,7 @@ inline bool PrefilterRejects() {
   if (g_rt.ibKnown && (!g_rt.ibSet || g_rt.ibFmtSet != DXGI_FORMAT_R32_UINT || g_rt.ibOffSet != 0)) return true;
   if (g_rt.vbKnown && (!g_rt.vbSet || g_rt.vbStrideSet != kVertexBytes || g_rt.vbOffSet != 0)) return true;
   // the size cache (one-way, above): a noted buffer whose last read size is not the billboard's
-  if (!g_sizeCacheOff.load(std::memory_order_relaxed)) {
+  if (!g_sizeCacheOff.load(std::memory_order_relaxed) && !g_sizeCacheLeanOff.load(std::memory_order_relaxed)) {
     if (g_rt.ibKnown) {
       const UINT n = KnownSize(g_rt.ibSet, g_sizePass);
       if (n && n != kIndexBytes) return CountRt(c_prefilteredSize), true;
@@ -955,7 +956,7 @@ inline void LogPrefilter(uint64_t frames, int block) {
   Log("vb spread prefilter: block=%d %s | prefiltered=%llu (%.1f/f) of which by size %llu (%.1f/f, cache %s) | DrawPre cpu %s us/f=%.1f (calls %llu)", block,
       g_prefilterOff.load() ? "OFF (old path)" : "on", static_cast<unsigned long long>(pf),
       frames ? double(pf) / double(frames) : 0.0, static_cast<unsigned long long>(pfs),
-      frames ? double(pfs) / double(frames) : 0.0, g_sizeCacheOff.load() ? "off" : "on", g_cpuCost.load() ? "measured" : "not measured",
+      frames ? double(pfs) / double(frames) : 0.0, g_sizeCacheOff.load() || g_sizeCacheLeanOff.load() ? "off" : "on", g_cpuCost.load() ? "measured" : "not measured",
       frames ? us / double(frames) : 0.0, static_cast<unsigned long long>(n));
 }
 bool DrawPreTimed(Ctx* c, ID3D11Device* d);

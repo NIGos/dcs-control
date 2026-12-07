@@ -218,6 +218,10 @@ void Keys() {
   ok = ok && SmallRt(kSr2ObsLane) && SmallRt(kSr2ClRelease);
   FrameAbApply(frameab::kLeverNone, kSr2ObsLane);
   ok = ok && SmallRt(kSr2ObsLane);
+  FrameAbApply(frameab::kLeverRtLeanOff, kSr5PrefilterSize);  // the prefilter size cache (32768): alternatable
+  ok = ok && vbsp::g_sizeCacheLeanOff.load() && SmallRt(kSr2ObsLane);
+  FrameAbApply(frameab::kLeverRtLeanOff, 0);
+  ok = ok && !vbsp::g_sizeCacheLeanOff.load();
   ApplyRtLeanOffBits(off0);
   Check(ok, "frame ab: FrameAbApply(RtLeanOff) sets the same render-thread flags as the key; no lever: nothing");
   // Off: one branch in the hooks (source).
