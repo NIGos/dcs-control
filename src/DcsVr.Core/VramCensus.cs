@@ -5,7 +5,7 @@ namespace DcsVr.Core;
 
 /// <summary>Who a process holding video memory is, for the pre-flight line: only <see cref="Program"/> is named as
 /// something to close; every kind except <see cref="Dcs"/> counts in the total other programs hold.</summary>
-public enum VramHolderKind { Program, Windows, Headset, Service, Own, Dcs }
+public enum VramHolderKind { Program, Windows, Headset, Service, Own, Dcs, VirtualMachine }
 
 /// <summary>One process's video memory on the card DCS renders on. <paramref name="Exact"/>: the bytes resident in the
 /// card's own memory charged to it (D3DKMT local segment group Usage, what DXGI QueryVideoMemoryInfo reports inside that
@@ -21,7 +21,11 @@ public sealed record VramHolder(int Pid, string Name, long Bytes, VramHolderKind
 /// given back); null when the counter could not be read for processes that could not be opened.</param>
 /// <param name="Read">Processes read with D3DKMT.</param>
 /// <param name="FromCounters">Processes this user cannot open, read from the performance counter instead.</param>
-public sealed record VramCensus(long ResidentBytes, IReadOnlyList<VramHolder> Holders, long OthersBytes, long? UnchargedBytes, int Read, int FromCounters);
+/// <param name="VirtualMachineBytes">What Hyper-V's VM worker (vmwp: WSL 2 or another virtual machine, a GPU shared with
+/// it) holds: exact reads, plus its counter reads capped like the others at what the card holds after the exact reads.</param>
+/// <param name="WslRunning">A WSL 2 distribution runs now (WSL's vmmemWSL process is there).</param>
+public sealed record VramCensus(long ResidentBytes, IReadOnlyList<VramHolder> Holders, long OthersBytes, long? UnchargedBytes, int Read, int FromCounters,
+    long VirtualMachineBytes = 0, bool WslRunning = false);
 
 /// <summary>
 /// Before a flight: one census of who holds video memory (VRAM audit 2026-12-07, item B; the same D3DKMT query as
@@ -64,6 +68,8 @@ public static class VramCensusReader
         if (string.Equals(name, BoostPlanner.DcsProcessName, StringComparison.OrdinalIgnoreCase)) return VramHolderKind.Dcs;
         if (own.Contains(process.Pid) || OwnNames.Contains(name)) return VramHolderKind.Own;
         if (HeadsetParts.Contains(name)) return VramHolderKind.Headset;
+        // Hyper-V's VM worker: the GPU memory of WSL 2 or another virtual machine (a session-0 process, named apart).
+        if (string.Equals(name, "vmwp", StringComparison.OrdinalIgnoreCase)) return VramHolderKind.VirtualMachine;
         if (WindowsParts.Contains(name) || BoostPlanner.IsProtectedName(name)) return VramHolderKind.Windows;
         // Services (session 0), another signed-in user's programs and a process whose session cannot be read (Hyper-V's
         // vmwp, protected processes): not this pilot's to close.
@@ -112,13 +118,20 @@ public static class VramCensusReader
         var counted = Math.Min(rest, holders.Where(h => !h.Exact).Sum(h => h.Bytes));
         var others = holders.Where(h => h.Exact && h.Kind != VramHolderKind.Dcs).Sum(h => h.Bytes) + counted;
         long? uncharged = unknown ? null : rest - counted;
-        return new(residentBytes, holders.OrderByDescending(h => h.Bytes).ToArray(), others, uncharged, read, fromCounters);
+        // The VM worker's counter read is its own allocations (not dwm's shared ones); it still never exceeds what is left.
+        var vm = holders.Where(h => h.Exact && h.Kind == VramHolderKind.VirtualMachine).Sum(h => h.Bytes)
+            + Math.Min(rest, holders.Where(h => !h.Exact && h.Kind == VramHolderKind.VirtualMachine).Sum(h => h.Bytes));
+        var wsl = snapshot.Processes.Any(p => string.Equals(BoostPlanner.TrimExe(p.Name), "vmmemWSL", StringComparison.OrdinalIgnoreCase));
+        return new(residentBytes, holders.OrderByDescending(h => h.Bytes).ToArray(), others, uncharged, read, fromCounters, vm, wsl);
     }
 
     /// <summary>The Overview's line, or null: shown only when other programs hold <see cref="LineThreshold"/> or more and at
     /// least one of them can be closed. Programs are grouped by name (a browser's processes together), the largest three
-    /// named. dwm.exe, Windows, the headset software, services, DCS Control and processes read only from the counter
-    /// count in the total but are never named.</summary>
+    /// named. WSL 2 or another virtual machine (Hyper-V's vmwp) is named too, with "wsl --shutdown" when WSL runs. dwm.exe,
+    /// Windows, the headset software, services, DCS Control and other processes read only from the counter count in the
+    /// total but are never named.</summary>
+    const string VirtualMachineName = "WSL or a virtual machine";
+
     public static string? Line(VramCensus? census)
     {
         if (census is null) return null;
@@ -127,11 +140,12 @@ public static class VramCensusReader
         var named = census.Holders.Where(h => h.Kind == VramHolderKind.Program && h.Exact)
             .GroupBy(h => h.Name, StringComparer.OrdinalIgnoreCase)
             .Select(g => (Name: g.First().Name, Bytes: g.Sum(h => h.Bytes)))
+            .Append((Name: VirtualMachineName, Bytes: census.VirtualMachineBytes))
             .Where(g => g.Bytes >= NameThreshold)
             .OrderByDescending(g => g.Bytes).ThenBy(g => g.Name, StringComparer.OrdinalIgnoreCase)
             .Take(MaxNamed).ToArray();
         if (named.Length == 0) return null;
-        var line = $"Other programs hold {Gb(others)} GB of video memory: {string.Join(", ", named.Select(n => n.Name + " " + Gb(n.Bytes)))}. {(named.Length == 1 ? "Closing it" : "Closing them")} gives DCS more room.";
+        var line = $"Other programs hold {Gb(others)} GB of video memory: {string.Join(", ", named.Select(n => n.Name + " " + Gb(n.Bytes) + (n.Name == VirtualMachineName && census.WslRunning ? " (wsl --shutdown closes WSL)" : "")))}. {(named.Length == 1 ? "Closing it" : "Closing them")} gives DCS more room.";
         if (census.UnchargedBytes is { } uncharged && uncharged >= UnchargedThreshold)
             line += $" Another {Gb(uncharged)} GB is held by Windows or the graphics driver; restarting the PC frees it.";
         return line;
