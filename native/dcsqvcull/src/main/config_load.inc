@@ -289,7 +289,7 @@ void LoadConfig(bool initial) {
   c.asubGpuGridBlock = static_cast<int>(GetPrivateProfileIntW(L"ChainFast", L"AsubGpuGridBlock", 0, ini.c_str()));
   // The small exact levers' A/B (measure only, live): the master switch, the window line and its block tag.
   c.smallExactOff = GetPrivateProfileIntW(L"D3D", L"SmallExactOff", 0, ini.c_str()) != 0;
-  c.rtLeanOff = GetPrivateProfileIntW(L"D3D", L"RtLeanOff", 0, ini.c_str()) & kRtLeanOffMask;
+  c.rtLeanOff = GetPrivateProfileIntW(L"D3D", L"RtLeanOff", kRtLeanOffDefault, ini.c_str()) & kRtLeanOffMask;
   c.smallRt2Timing = GetPrivateProfileIntW(L"D3D", L"SmallRt2Timing", 0, ini.c_str()) != 0;  // small RT 2 scopes (measure only)
   {
     const int ls = static_cast<int>(GetPrivateProfileIntW(L"D3D", L"SmallExactLogSec", 0, ini.c_str()));

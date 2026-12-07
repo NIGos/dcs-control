@@ -373,7 +373,7 @@ void EarlyShadersUnderBench() {
     }
     const std::string cl = ReadText(SrcDir() + L"main\\config_load.inc");
     const std::string pt = ReadText(SrcDir() + L"main\\perception_tick.inc");
-    const bool loadMask = cl.find("L\"RtLeanOff\", 0, ini.c_str()) & kRtLeanOffMask") != std::string::npos;
+    const bool loadMask = cl.find("L\"RtLeanOff\", kRtLeanOffDefault, ini.c_str()) & kRtLeanOffMask") != std::string::npos;
     const bool wired = pt.find("SetSmallRtOff(g_cfg.rtLeanOff)") != std::string::npos;
     const uint32_t smallOff0 = g_smallRtOff.load();
     bool each = true;
@@ -581,7 +581,7 @@ const KeyRow kKeys[] = {
     {L"D3D", L"ShaderFast", kNum, L"3", IV(g_cfg.shaderFast)},
     {L"D3D", L"EarlyShaders", kNum, L"0", IV(g_cfg.earlyShaders)},
     {L"D3D", L"SmallExactOff", kNum, L"0", IV(g_cfg.smallExactOff)},  // the small exact levers' A/B master (dev ini only)
-    {L"D3D", L"RtLeanOff", kNum, L"0", IV(g_cfg.rtLeanOff)},  // the render-thread efficiency levers' A/B kill bits (dev ini only)
+    {L"D3D", L"RtLeanOff", kNum, L"512", IV(g_cfg.rtLeanOff)},  // default 512: bit 512 (off-thread list release) off; the render-thread efficiency levers' A/B kill bits (dev ini only)
     {L"D3D", L"PassInfoCache", kNum, L"0", IV(g_cfg.passInfoCache)},  // small exact 2; the app writes 1
     {L"D3D", L"SmallExact2Off", kNum, L"0", IV(g_cfg.smallExact2Off)},  // small exact 2's A/B master (dev ini only)
     {L"D3D", L"BillboardVbSpread", kNum, L"0", IV(g_cfg.billboardVbSpread)},  // the app writes 256 (on) or 0
