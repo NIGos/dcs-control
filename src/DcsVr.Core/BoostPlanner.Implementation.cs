@@ -161,7 +161,7 @@ public static partial class BoostPlanner
             topology.RenderCores, topology.VrRuntimeCores, topology.BackgroundCores, processes, notes);
     }
 
-    static string TrimExe(string name) =>
+    internal static string TrimExe(string name) =>
         name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? name[..^4] : name;
     static string Describe(BoostPriority priority) => priority switch
     {

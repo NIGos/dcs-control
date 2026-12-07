@@ -2260,8 +2260,10 @@ function renderDashboard() {
   const stuckState = mode === 'running' && stuckDcs();
   const stuck = stuckState ? `<span class="dash-stuck" role="status">${escape(`${STUCK_WORDS[stuckState][0]}. ${STUCK_WORDS[stuckState][1]}`)}</span><button class="button secondary dash-end" data-end-dcs>${endDcsLabel()}</button>` : '';
   const reset = state.appliedDraft && mode === 'changes' ? '<button class="link-button" data-reset-applied="1">Undo changes</button>' : '';
+  // Before a flight only: other programs holding 1.5 GB or more of video memory, named (C# VramCensusReader). No buttons.
+  const vram = mode !== 'running' && state.vramLine ? `<p class="dash-vram">${escape(state.vramLine)}</p>` : '';
   $('dashStatus').className = 'dash-status '+mode;
-  $('dashStatus').innerHTML = `<span class="dash-dot" aria-hidden="true"></span><div class="dash-main"><b>${titleHtml}</b><p>${escape(details[mode])}</p>${small ? `<small>${escape(small)}</small>` : ''}</div><div class="dash-side">${stuck}${chips}${reset}${guided}</div>`;
+  $('dashStatus').innerHTML = `<span class="dash-dot" aria-hidden="true"></span><div class="dash-main"><b>${titleHtml}</b><p>${escape(details[mode])}</p>${vram}${small ?`<small>${escape(small)}</small>` : ''}</div><div class="dash-side">${stuck}${chips}${reset}${guided}</div>`;
 }
 document.addEventListener('click', e => { if (e.target.closest('[data-reset-applied]')) resetToApplied(); });
 // End DCS, on the Overview and in the top bar: one question (endDcsArmed) and one request for both.
