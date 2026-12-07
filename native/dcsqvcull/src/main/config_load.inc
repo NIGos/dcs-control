@@ -244,6 +244,7 @@ void LoadConfig(bool initial) {
     QV_DLSS_KEY(kEdgeRepairLights, L"DLSS", L"EdgeRepairLights");
     QV_DLSS_KEY(kEdgeRepairLowLight, L"DLSS", L"EdgeRepairLowLight");
     QV_DLSS_KEY(kEdgeRepairLowLightLevel, L"DLSS", L"EdgeRepairLowLightLevel");
+    QV_DLSS_KEY(kEdgeRepairParkAfter, L"DLSS", L"EdgeRepairParkAfter");  // f7 VRAM: 0 keeps the textures (the old behaviour)
 #undef QV_DLSS_KEY
     c.dlssReleaseAfterEvals = (std::max)(100, (std::min)(1000000, static_cast<int>(GetPrivateProfileIntW(L"DLSS", L"ReleaseAfterEvals", 300, ini.c_str()))));
   }
