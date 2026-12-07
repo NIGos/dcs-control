@@ -128,15 +128,30 @@ inline ID3D11ComputeShader* CsSrc(ID3D11Device* dev, const char* src, size_t n, 
   return cs;
 }
 
+// Stale contents for the repair's own state at creation, different per variant (seed): D3D11 leaves a new resource's
+// bytes undefined (WARP hands out recycled heap memory, so they differ from run to run); whatever the passes read
+// before they wrote it must never reach the output, so each variant starts from its own noise and the comparison
+// catches such a read every run instead of now and then.
+inline std::vector<uint16_t> Noise16(size_t n, uint32_t seed, uint16_t lo, uint16_t hi, uint32_t oneIn = 1) {
+  std::vector<uint16_t> r(n);
+  uint32_t s = seed * 2654435761u + 0x9E3779B9u;
+  for (uint16_t& v : r) {
+    s = s * 1664525u + 1013904223u;
+    v = (s >> 8) % oneIn ? 0 : static_cast<uint16_t>(lo + (s >> 16) % (hi - lo));
+  }
+  return r;
+}
+
 struct Tex {
   ID3D11Texture2D* t = nullptr;
   ID3D11ShaderResourceView* srv = nullptr;
   ID3D11UnorderedAccessView* uav = nullptr;
-  bool Make(ID3D11Device* dev, DXGI_FORMAT f, int w, int h) {
+  bool Make(ID3D11Device* dev, DXGI_FORMAT f, int w, int h, const void* init = nullptr, UINT pitch = 0) {
     D3D11_TEXTURE2D_DESC d{};
     d.Width = w, d.Height = h, d.MipLevels = 1, d.ArraySize = 1, d.Format = f, d.SampleDesc.Count = 1;
     d.Usage = D3D11_USAGE_DEFAULT, d.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
-    return SUCCEEDED(dev->CreateTexture2D(&d, nullptr, &t)) && SUCCEEDED(dev->CreateShaderResourceView(t, nullptr, &srv)) &&
+    const D3D11_SUBRESOURCE_DATA sd{init, pitch, 0};
+    return SUCCEEDED(dev->CreateTexture2D(&d, init ? &sd : nullptr, &t)) && SUCCEEDED(dev->CreateShaderResourceView(t, nullptr, &srv)) &&
            SUCCEEDED(dev->CreateUnorderedAccessView(t, nullptr, &uav));
   }
   void Free() { Rel(uav), Rel(srv), Rel(t); }
@@ -145,17 +160,18 @@ struct Buf {
   ID3D11Buffer* b = nullptr;
   ID3D11ShaderResourceView* srv = nullptr;
   ID3D11UnorderedAccessView* uav = nullptr;
-  bool MakeCount(ID3D11Device* dev) {
+  bool MakeCount(ID3D11Device* dev, uint32_t init) {
     D3D11_BUFFER_DESC bd{};
     bd.ByteWidth = 4, bd.Usage = D3D11_USAGE_DEFAULT, bd.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
     D3D11_SHADER_RESOURCE_VIEW_DESC sv{};
     sv.Format = DXGI_FORMAT_R32_UINT, sv.ViewDimension = D3D11_SRV_DIMENSION_BUFFER, sv.Buffer.NumElements = 1;
     D3D11_UNORDERED_ACCESS_VIEW_DESC uv{};
     uv.Format = DXGI_FORMAT_R32_UINT, uv.ViewDimension = D3D11_UAV_DIMENSION_BUFFER, uv.Buffer.NumElements = 1;
-    return SUCCEEDED(dev->CreateBuffer(&bd, nullptr, &b)) && SUCCEEDED(dev->CreateShaderResourceView(b, &sv, &srv)) &&
+    const D3D11_SUBRESOURCE_DATA id{&init, 4, 0};
+    return SUCCEEDED(dev->CreateBuffer(&bd, &id, &b)) && SUCCEEDED(dev->CreateShaderResourceView(b, &sv, &srv)) &&
            SUCCEEDED(dev->CreateUnorderedAccessView(b, &uv, &uav));
   }
-  bool MakeTone(ID3D11Device* dev, uint32_t n) {
+  bool MakeTone(ID3D11Device* dev, uint32_t n, uint32_t seed) {
     D3D11_BUFFER_DESC bd{};
     bd.ByteWidth = drep::kToneTileBytes * n, bd.Usage = D3D11_USAGE_DEFAULT;
     bd.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
@@ -164,7 +180,12 @@ struct Buf {
     sd.Format = DXGI_FORMAT_UNKNOWN, sd.ViewDimension = D3D11_SRV_DIMENSION_BUFFER, sd.Buffer.NumElements = n;
     D3D11_UNORDERED_ACCESS_VIEW_DESC ud{};
     ud.Format = DXGI_FORMAT_UNKNOWN, ud.ViewDimension = D3D11_UAV_DIMENSION_BUFFER, ud.Buffer.NumElements = n;
-    return SUCCEEDED(dev->CreateBuffer(&bd, nullptr, &b)) && SUCCEEDED(dev->CreateShaderResourceView(b, &sd, &srv)) &&
+    // Stale sums: positive floats from 1 to 128 (the high half of an fp32), per variant.
+    std::vector<uint16_t> hi = Noise16(static_cast<size_t>(n) * drep::kToneTileBytes / 4, seed, 0x3F80, 0x4300);
+    std::vector<uint32_t> init(hi.size());
+    for (size_t i = 0; i < hi.size(); ++i) init[i] = static_cast<uint32_t>(hi[i]) << 16;
+    const D3D11_SUBRESOURCE_DATA id{init.data(), bd.ByteWidth, 0};
+    return SUCCEEDED(dev->CreateBuffer(&bd, &id, &b)) && SUCCEEDED(dev->CreateShaderResourceView(b, &sd, &srv)) &&
            SUCCEEDED(dev->CreateUnorderedAccessView(b, &ud, &uav));
   }
   void Free() { Rel(uav), Rel(srv), Rel(b); }
@@ -177,7 +198,9 @@ struct Variant {
   drep::ViewState lv;  // the tile lists (shipped variant): drep::EnsureList's fields only
   drep::TileDispatch td;  // this frame's
   int cur = 0;
-  bool ageValid = false;
+  // As DispatchAfter's caller: havePrev (histOk) once a frame ran (dz[prv] holds its depth: the lists, tone and blend
+  // run); ageValid one frame later (age[prv] holds ages made against a real previous depth, not dz's stale contents).
+  bool havePrev = false, ageValid = false;
 };
 struct View {
   int w = 0, h = 0, ow = 0, oh = 0;
@@ -187,11 +210,20 @@ struct View {
     w = w_, h = h_, ow = ow_, oh = oh_;
     bool ok = color.Make(dev, DXGI_FORMAT_R16G16B16A16_FLOAT, w, h) && depth.Make(dev, DXGI_FORMAT_R32_FLOAT, w, h) &&
               mv.Make(dev, DXGI_FORMAT_R16G16_FLOAT, w, h) && light.Make(dev, DXGI_FORMAT_R16_FLOAT, w, h);
-    for (Variant& v : var) {
-      for (int i = 0; i < 2; ++i)
-        ok = ok && v.age[i].Make(dev, DXGI_FORMAT_R16_UINT, w, h) && v.dz[i].Make(dev, DXGI_FORMAT_R16_FLOAT, w, h) && v.cut[i].MakeCount(dev);
+    for (int vi = 0; vi < 2 && ok; ++vi) {
+      Variant& v = var[vi];
+      for (int i = 0; i < 2 && ok; ++i) {
+        const uint32_t seed = static_cast<uint32_t>(w * 31 + h) * 8u + static_cast<uint32_t>(vi * 2 + i);
+        // dz: one texel in 64 a stored depth of 32 .. 16384, nearer than the far world (the rest 0, far: denser noise
+        // would count as a cut, whose history is dropped anyway); ages: any; the count: over CUT_LIMIT or not.
+        const std::vector<uint16_t> dz = Noise16(static_cast<size_t>(w) * h, seed, 0x5000, 0x7400, 64);
+        const std::vector<uint16_t> age = Noise16(static_cast<size_t>(w) * h, seed + 4u, 0, 0xFFFF);
+        ok = v.age[i].Make(dev, DXGI_FORMAT_R16_UINT, w, h, age.data(), w * 2) && v.dz[i].Make(dev, DXGI_FORMAT_R16_FLOAT, w, h, dz.data(), w * 2) &&
+             v.cut[i].MakeCount(dev, Noise16(1, seed, 0, 0xFFFF)[0] * 7u);
+      }
       ok = ok && v.tiles.Make(dev, DXGI_FORMAT_R8_UINT, static_cast<int>(drep::TileCount(w)), static_cast<int>(drep::TileCount(h))) &&
-           v.out.Make(dev, DXGI_FORMAT_R16G16B16A16_FLOAT, ow, oh) && v.tone.MakeTone(dev, drep::TileCount(ow) * drep::TileCount(oh)) &&
+           v.out.Make(dev, DXGI_FORMAT_R16G16B16A16_FLOAT, ow, oh) &&
+           v.tone.MakeTone(dev, drep::TileCount(ow) * drep::TileCount(oh), static_cast<uint32_t>(ow * 7 + oh + vi * 977)) &&
            drep::EnsureList(dev, v.lv, static_cast<uint32_t>(ow), static_cast<uint32_t>(oh));
     }
     return ok;
@@ -322,7 +354,7 @@ inline void Frame(Gpu& g, Shaders& sh, std::vector<View>& views, int t, const Sc
     if (listed)
       for (View& v : views) {
         Variant& var = v.var[vi];
-        if (!var.ageValid) continue;
+        if (!var.havePrev) continue;
         params(v, var);
         var.td = drep::BuildTileLists(c, var.lv, sh.list, sh.listTone, var.tiles.srv, static_cast<uint32_t>(v.ow), static_cast<uint32_t>(v.oh),
                                       o.lightRatio > 0.f && !o.emitterAges);
@@ -330,7 +362,7 @@ inline void Frame(Gpu& g, Shaders& sh, std::vector<View>& views, int t, const Sc
     if (st) c->End(st->ts[vi][2]);
     for (View& v : views) {
       Variant& var = v.var[vi];
-      if (!var.ageValid) continue;
+      if (!var.havePrev) continue;
       params(v, var);
       const int cur = var.cur ^ 1;
       ID3D11ShaderResourceView* st3[4] = {nullptr, v.color.srv, var.age[cur].srv, listed ? var.td.counts : nullptr};
@@ -346,7 +378,7 @@ inline void Frame(Gpu& g, Shaders& sh, std::vector<View>& views, int t, const Sc
     if (st) c->End(st->ts[vi][3]);
     for (View& v : views) {
       Variant& var = v.var[vi];
-      if (var.ageValid) {
+      if (var.havePrev) {
         params(v, var);
         const int cur = var.cur ^ 1;
         ID3D11ShaderResourceView* s2[9] = {nullptr, v.color.srv, var.age[cur].srv, var.dz[cur].srv, v.light.srv, var.cut[cur].srv,
@@ -365,7 +397,8 @@ inline void Frame(Gpu& g, Shaders& sh, std::vector<View>& views, int t, const Sc
     for (View& v : views) {
       Variant& var = v.var[vi];
       var.cur ^= 1;
-      var.ageValid = true;
+      var.ageValid = var.havePrev;  // (DispatchAfter's caller: ageValid = histOk)
+      var.havePrev = true;
     }
   }
 }
