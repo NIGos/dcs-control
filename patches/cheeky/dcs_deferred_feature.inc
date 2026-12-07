@@ -753,6 +753,8 @@ void dcs_forget_deferred_reals(const char* reason) noexcept {
 }
 
 NgxResult hook_core_shutdown_d3d11() {
+    // DCS Control (A1 review M1): the core's shutdown never runs while the transport worker evaluates.
+    dcs_transport_worker_drain();
     const auto original = real_core_shutdown_d3d11.load(std::memory_order_acquire);
     const auto result = original ? original() : 0xBAD00007U;
     dcs_forget_deferred_reals("shutdown");
@@ -760,6 +762,8 @@ NgxResult hook_core_shutdown_d3d11() {
 }
 
 NgxResult hook_core_shutdown_d3d11_1(ID3D11Device* const device) {
+    // DCS Control (A1 review M1): the core's shutdown never runs while the transport worker evaluates.
+    dcs_transport_worker_drain();
     const auto original = real_core_shutdown_d3d11_1.load(std::memory_order_acquire);
     const auto result = original ? original(device) : 0xBAD00007U;
     dcs_forget_deferred_reals("shutdown1");

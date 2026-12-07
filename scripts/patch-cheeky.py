@@ -2725,7 +2725,7 @@ replace(transport, '''    if (native_sr) {
         contract.reset = dlss_nr_input_history_reset(''', '''    // DCS Control (A1): this frame's private D3D12 work on the transport worker (dcs_transport_worker.inc).
     const auto dcs_route = cheeky::dcsvr::dcs_worker_route({settings.dcs_transport_worker,
         dcs_worker_latched.load(std::memory_order_acquire), settings.peripheral_dlaa_enabled, settings.nr_enabled,
-        settings.dcs_nr_suppressed, nr_before, nr_in_place});
+        settings.dcs_nr_suppressed, nr_before, nr_in_place, settings.eye_independent_coverage});
     const bool dcs_worker_frame = !native_sr && dcs_route == DcsWorkerRoute::worker;
     if (!native_sr && (settings.dcs_transport_worker ||
             dcs_worker_last_route.load(std::memory_order_relaxed) == static_cast<std::uint32_t>(DcsWorkerRoute::worker)))
@@ -2737,6 +2737,31 @@ replace(transport, '''    } else {
 #include "dcs_transport_worker_branch.inc"
     } else {
     const auto ready_value = device->next_fence_value++;''')
+# Review H2: whether this frame (re)makes the view's textures or slot; such a first frame never goes to the worker.
+replace(transport, '''    if (!textures_match) textures.native_sr = native_sr;
+    if ((!textures_match || !slot.allocator || !slot.timing_end || (settings.nr_enabled && !slot.nr_allocator)) &&''',
+    '''    if (!textures_match) textures.native_sr = native_sr;
+    const bool dcs_slot_fresh = !textures_match || !slot.allocator || !slot.timing_end ||
+        (settings.nr_enabled && !slot.nr_allocator); // DCS Control (A1 review H2)
+    if (dcs_slot_fresh &&''')
+replace('src/d3d12_backend.cpp', '''NgxResult evaluate_d3d12_backend(
+    ID3D12GraphicsCommandList* const command_list,''', '''// DCS Control (A1 review H2): true when evaluate_d3d12_backend would reuse this view's private feature (no create).
+bool dcs_d3d12_feature_ready(const DlssFrameContract& contract, const CropGeometry& crop,
+    const NgxParameters* const parameters) noexcept {
+    std::lock_guard lock(canonical_views_mutex);
+    const auto* const view = find_view(contract.view_id);
+    return view != nullptr && view->private_handle != nullptr && view->has_key &&
+        same_key(view->key, make_key(contract, crop, parameters));
+}
+
+NgxResult evaluate_d3d12_backend(
+    ID3D12GraphicsCommandList* const command_list,''')
+replace('src/backend.hpp', '''void release_d3d12_view(DlssViewId view_id) noexcept;
+''', '''void release_d3d12_view(DlssViewId view_id) noexcept;
+// DCS Control (A1 review H2): true when the next evaluate_d3d12_backend of this view reuses its private feature.
+[[nodiscard]] bool dcs_d3d12_feature_ready(const DlssFrameContract& contract, const CropGeometry& crop,
+    const NgxParameters* parameters) noexcept;
+''')
 replace(transport, '''bool release_d3d11_transport_view(const NgxHandle* const game_handle, const std::uint32_t wait_ms) noexcept {
     D3D12NgxInterceptionScope private_dx12_scope;''', '''bool release_d3d11_transport_view(const NgxHandle* const game_handle, const std::uint32_t wait_ms) noexcept {
     dcs_transport_worker_drain(); // DCS Control (A1)
@@ -2747,7 +2772,8 @@ replace(transport, '''void dcs_flush_transport_depth_views() noexcept {
     std::lock_guard lock(transport_mutex);''')
 replace(transport, '''void release_d3d11_d3d12_transport() noexcept {
     D3D12NgxInterceptionScope private_dx12_scope;''', '''void release_d3d11_d3d12_transport() noexcept {
-    dcs_transport_worker_drain(); // DCS Control (A1)
+    // DCS Control (A1, review M3): bounded; never waits when the process is exiting or the worker thread is gone.
+    if (!dcs_transport_worker_drain_for_release()) return;
     D3D12NgxInterceptionScope private_dx12_scope;''')
 replace(transport, ''') noexcept {
     std::lock_guard lock(transport_mutex);
@@ -2842,10 +2868,14 @@ replace('src/addon.cpp', '''    reshade::set_config_value(
         nullptr, config_section, "NrBrightnessMatch",
         settings.nr_brightness_match
     );
-    reshade::set_config_value(
-        nullptr, config_section, "DcsTransportWorker",
-        settings.dcs_transport_worker
-    );
+    // DCS Control (A1 review L6): at its default (off) the key is written only when the ini already has it (to store
+    // the switch back to off), so saving with the key off never changes the ini.
+    if (bool stored{}; settings.dcs_transport_worker || reshade::get_config_value(
+            nullptr, config_section, "DcsTransportWorker", stored))
+        reshade::set_config_value(
+            nullptr, config_section, "DcsTransportWorker",
+            settings.dcs_transport_worker
+        );
 ''')
 replace('src/support_report.cpp', '''    out << "nr_brightness_match=" << s.nr_brightness_match << '\\n';
 ''', '''    out << "nr_brightness_match=" << s.nr_brightness_match << '\\n';
@@ -2894,6 +2924,26 @@ replace('tests/fake_ngx.cpp', '''    if (ngx_succeeded(result) && copy_nr_color)
         ID3D12Resource* color{}; ID3D12Resource* output{};
         params->Get("DLSSNR.Color", &color);''')
 replace('tests/fake_ngx.cpp', '#include <atomic>\n', '#include <atomic>\n#include <algorithm>\n#include <d3d12.h>\n#include <wrl/client.h>\n')
+# A1 review fixes (2026-12-07, M1): a slow D3D12 evaluation that says when it runs, and the core's D3D11 Shutdown and
+# Shutdown1 (Cheeky hooks them in DCS mode) with an observer, so a fixture sees whether a shutdown met an evaluation.
+replace('tests/fake_ngx.cpp', 'bool copy_sr_color{}, remove_device_next{}; // DCS Control (A1)\n',
+    'bool copy_sr_color{}, remove_device_next{}; // DCS Control (A1)\n'
+    'std::atomic<bool> in_d3d12_evaluation{}; std::atomic<unsigned> slow_evaluation_ms{}, shutdowns{}; // DCS Control (A1)\n'
+    'void (*observe_shutdown)(){};\n')
+replace('tests/fake_ngx.cpp', 'EXPORT void CheekyFakeCopySrColor(bool enabled) { copy_sr_color = enabled; }\n',
+    'EXPORT void CheekyFakeCopySrColor(bool enabled) { copy_sr_color = enabled; }\n'
+    '// DCS Control (A1 review, M1): D3D12 evaluations take this long; whether one runs now; the D3D11 shutdowns.\n'
+    'EXPORT void CheekyFakeSlowEvaluations(unsigned ms) { slow_evaluation_ms = ms; }\n'
+    'EXPORT bool CheekyFakeInEvaluation() { return in_d3d12_evaluation.load(); }\n'
+    'EXPORT void CheekyFakeObserveShutdown(void (*callback)()) { observe_shutdown = callback; }\n'
+    'EXPORT unsigned CheekyFakeShutdowns() { return shutdowns.load(); }\n'
+    'EXPORT NgxResult NVSDK_NGX_D3D11_Shutdown() { ++shutdowns; if (observe_shutdown) observe_shutdown(); return 1U; }\n'
+    'EXPORT NgxResult NVSDK_NGX_D3D11_Shutdown1(ID3D11Device*) { ++shutdowns; if (observe_shutdown) observe_shutdown(); return 1U; }\n')
+replace('tests/fake_ngx.cpp', '''EXPORT NgxResult NVSDK_NGX_D3D12_EvaluateFeature(ID3D12GraphicsCommandList* list, const NgxHandle* handle, const NgxParameters* params, NgxProgressCallback callback) {
+    const auto result = evaluate(handle, params);''', '''EXPORT NgxResult NVSDK_NGX_D3D12_EvaluateFeature(ID3D12GraphicsCommandList* list, const NgxHandle* handle, const NgxParameters* params, NgxProgressCallback callback) {
+    struct Running { Running() { in_d3d12_evaluation = true; if (const auto ms = slow_evaluation_ms.load()) Sleep(ms); }
+        ~Running() { in_d3d12_evaluation = false; } } running; // DCS Control (A1 review, M1)
+    const auto result = evaluate(handle, params);''')
 shutil.copyfile(root / 'patches/cheeky/dcs_transport_worker_tests.inc', source / 'tests/dcs_transport_worker_tests.inc')
 shutil.copyfile(root / 'patches/cheeky/dcs_transport_worker_unit_tests.inc', source / 'tests/dcs_transport_worker_unit_tests.inc')
 replace('tests/runtime_host_tests.cpp', '#include "dcs_transport_exposure_tests.inc"\n',
@@ -2905,8 +2955,12 @@ replace('tests/runtime_host_tests.cpp', '''            else if (arg == "--transp
                 transport = dx11 = dcs_deferred_mode = true; dcs_deferred_scenario = 6;
                 const auto mode = arg.substr(22);
                 dcs_worker_scenario = mode.empty() ? 0 : mode == "-sr-fail" ? 1 : mode == "-nr-fail" ? 2 : mode == "-timing" ? 3
-                    : mode == "-device-removed" ? 4 : mode == "-device-removed-key-off" ? 5 : mode == "-inline" ? 6 : mode == "-device-removed-nr" ? 7 : -1;
-                if (dcs_worker_scenario == 6) SetEnvironmentVariableW(L"DCSVR_TRANSPORT_WORKER_INLINE", L"1");
+                    : mode == "-device-removed" ? 4 : mode == "-device-removed-key-off" ? 5 : mode == "-inline" ? 6 : mode == "-device-removed-nr" ? 7
+                    : mode == "-no-flush" ? 8 : mode == "-inline-no-flush" ? 9 : mode == "-sr-fail-new" ? 10 : mode == "-shutdown" ? 11
+                    : mode == "-shutdown1" ? 12 : mode == "-nr-fail-subrect" ? 13 : -1;
+                if (dcs_worker_scenario == 6 || dcs_worker_scenario == 9) SetEnvironmentVariableW(L"DCSVR_TRANSPORT_WORKER_INLINE", L"1");
+                // Review H1: the ninth job (after eight checked frames) finds its private queue unusable.
+                if (dcs_worker_scenario == 8 || dcs_worker_scenario == 9) SetEnvironmentVariableW(L"DCSVR_TRANSPORT_WORKER_TEST_QUEUE_FAIL_AT", L"8");
                 require(dcs_worker_scenario >= 0, "Known transport worker fixture");
             }
 ''')
@@ -2917,7 +2971,12 @@ replace('tests/runtime_host_tests.cpp', '''        if (dcs_exposure_mode) { // D
             detach(attachment);
             puts(dcs_worker_scenario == 0 ? "PASS: DCS transport worker: byte-identical output with DLSS 5 and the key toggled live, feature recreated, 600-frame stress"
                 : dcs_worker_scenario == 1 ? "PASS: DCS transport worker: a failing SR evaluation completes the frame, stops the worker, render thread identical again"
-                : dcs_worker_scenario == 2 ? "PASS: DCS transport worker: a failing DLSS 5 evaluation completes the frame, stops the worker, DLSS 5 goes on"
+                : dcs_worker_scenario == 2 ? "PASS: DCS transport worker: a failing DLSS 5 evaluation gives the key-off image, the worker and DLSS 5 go on"
+                : dcs_worker_scenario == 8 ? "PASS: DCS transport worker: queue unusable, no Flush between evaluates: no stall, done after ready, frames complete"
+                : dcs_worker_scenario == 9 ? "PASS: DCS transport worker inline: queue unusable, no Flush between evaluates: no stall, done after ready"
+                : dcs_worker_scenario == 10 ? "PASS: DCS transport worker: SR failing on the first frame of a new feature gives the key-off image"
+                : dcs_worker_scenario == 11 || dcs_worker_scenario == 12 ? "PASS: DCS transport worker: NGX D3D11 shutdown waits for the worker's evaluation"
+                : dcs_worker_scenario == 13 ? "PASS: DCS transport worker: DLSS 5 failing with a colour subrect offset gives the key-off image"
                 : dcs_worker_scenario == 4 ? "PASS: DCS transport worker: private device removed on the worker, DCS's frames never wait forever"
                 : dcs_worker_scenario == 7 ? "PASS: DCS transport worker: private device removed inside DLSS 5 on the worker, DCS's frames never wait forever"
                 : dcs_worker_scenario == 5 ? "PASS: DCS transport, key off: private device removed, DCS's frames never wait forever (baseline)"
@@ -2941,6 +3000,12 @@ replace('cmake/Standalone.cmake', '''    add_test(NAME CheekyRuntimeStandalone-T
     add_test(NAME CheekyRuntimeStandalone-TransportDcsWorkerDeviceRemovedKeyOff COMMAND CheekyRuntimeHostTests --transport-dcs-worker-device-removed-key-off)
     add_test(NAME CheekyRuntimeStandalone-TransportDcsWorkerDeviceRemovedNr COMMAND CheekyRuntimeHostTests --transport-dcs-worker-device-removed-nr)
     add_test(NAME CheekyRuntimeStandalone-TransportDcsWorkerInline COMMAND CheekyRuntimeHostTests --transport-dcs-worker-inline)
+    add_test(NAME CheekyRuntimeStandalone-TransportDcsWorkerNoFlush COMMAND CheekyRuntimeHostTests --transport-dcs-worker-no-flush)
+    add_test(NAME CheekyRuntimeStandalone-TransportDcsWorkerInlineNoFlush COMMAND CheekyRuntimeHostTests --transport-dcs-worker-inline-no-flush)
+    add_test(NAME CheekyRuntimeStandalone-TransportDcsWorkerSrFailNew COMMAND CheekyRuntimeHostTests --transport-dcs-worker-sr-fail-new)
+    add_test(NAME CheekyRuntimeStandalone-TransportDcsWorkerShutdown COMMAND CheekyRuntimeHostTests --transport-dcs-worker-shutdown)
+    add_test(NAME CheekyRuntimeStandalone-TransportDcsWorkerShutdown1 COMMAND CheekyRuntimeHostTests --transport-dcs-worker-shutdown1)
+    add_test(NAME CheekyRuntimeStandalone-TransportDcsWorkerNrFailSubrect COMMAND CheekyRuntimeHostTests --transport-dcs-worker-nr-fail-subrect)
 ''')
 replace('tests/openxr_calibration_tests.cpp', '#include "dcs_efficiency_tests.inc"\n',
     '#include "dcs_efficiency_tests.inc"\n#include "../src/dcs_transport_worker.hpp"\n#include "dcs_transport_worker_unit_tests.inc"\n')

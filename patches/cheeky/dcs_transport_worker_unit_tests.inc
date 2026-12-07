@@ -3,7 +3,9 @@
 //   - drain() returns 0 when idle, waits for running work, and is a no-op on the worker itself;
 //   - a task that throws never stops the worker;
 //   - stress: 100000 tasks from two producers with drains in between, none lost, none run twice, never concurrent;
-//   - routing: every combination of the inputs, only the documented frames go to the worker.
+//   - routing: every combination of the inputs, only the documented frames go to the worker;
+//   - review 2026-12-07: drain_for() bound, callback and dead-thread exit (M3); thread name and priority (L5);
+//     done never before ready, the flush request, the deferred done (H1); eye-independent coverage routed off (L3).
 void dcs_transport_worker_unit_test() {
     using cheeky::dcsvr::DcsSerialWorker;
     using cheeky::dcsvr::DcsWorkerRoute;
@@ -79,27 +81,72 @@ void dcs_transport_worker_unit_test() {
     require(overlap == 0U, "Stress: never two tasks at once");
     for (auto& hit : hits) require(hit.load() == 1U, "Stress: no task lost or run twice");
 
-    // Routing: all 2^7 input combinations.
+    // Review M3: drain_for() is bounded, calls back while it waits, and returns at once when the thread is gone.
+    {
+        std::atomic<bool> go{};
+        require(worker.push([&] { while (!go) Sleep(1); }), "Push a task that waits");
+        unsigned callbacks{};
+        std::uint64_t last_waited{};
+        const auto bounded = worker.drain_for([&](std::uint64_t waited) { ++callbacks; last_waited = waited; }, 60U);
+        require(bounded.end == DcsSerialWorker::DrainEnd::timeout && bounded.waited_us >= 60000U &&
+            bounded.waited_us < 1000000U, "drain_for: the bound ends the wait");
+        require(callbacks >= 5U && last_waited > 0U, "drain_for: calls back while it waits");
+        go = true;
+        require(worker.drain_for([](std::uint64_t) {}, INFINITE).end == DcsSerialWorker::DrainEnd::idle && worker.idle(),
+            "drain_for: idle once the task ends");
+        auto& doomed = *new DcsSerialWorker; // leaked: its thread ends inside a task, as ExitProcess would end it
+        require(doomed.push([] { ExitThread(0U); }), "Push a task that ends the thread");
+        for (unsigned i = 0; i < 2000U && !doomed.thread_gone(); ++i) Sleep(1);
+        const auto gone = doomed.drain_for([](std::uint64_t) {}, INFINITE);
+        require(doomed.thread_gone() && !doomed.idle() && gone.end == DcsSerialWorker::DrainEnd::thread_gone,
+            "drain_for: a worker thread that is gone (task never finished) ends the wait at once");
+        require(!cheeky::dcsvr::dcs_process_exiting(), "The process is not exiting");
+    }
+    // Review L5: the thread is named and runs at the priority of the thread that first pushed.
+    {
+        const auto previous = GetThreadPriority(GetCurrentThread());
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+        auto& named = *new DcsSerialWorker; // leaked, never joined
+        require(named.push([] {}), "Push to a new worker");
+        named.drain();
+        SetThreadPriority(GetCurrentThread(), previous);
+        const auto thread = OpenThread(THREAD_QUERY_LIMITED_INFORMATION, FALSE, named.thread_id());
+        require(thread != nullptr, "Open the worker thread");
+        require(GetThreadPriority(thread) == THREAD_PRIORITY_ABOVE_NORMAL, "The worker runs at the pushing thread's priority");
+        using Describe = HRESULT(WINAPI*)(HANDLE, PWSTR*);
+        if (const auto describe = reinterpret_cast<Describe>(GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "GetThreadDescription"))) {
+            PWSTR name{};
+            require(SUCCEEDED(describe(thread, &name)) && name != nullptr &&
+                std::wstring(name) == L"DCS Control transport worker", "The worker thread is named");
+            LocalFree(name);
+        }
+        CloseHandle(thread);
+    }
+
+    // Routing: all 2^8 input combinations.
     unsigned worker_frames{};
-    for (unsigned bits = 0; bits < 128U; ++bits) {
+    for (unsigned bits = 0; bits < 256U; ++bits) {
         cheeky::dcsvr::DcsWorkerRouteInput in{};
         in.key = bits & 1U; in.latched_off = bits & 2U; in.peripheral_dlaa = bits & 4U; in.nr_enabled = bits & 8U;
         in.nr_suppressed = bits & 16U; in.nr_before = bits & 32U; in.nr_in_place = bits & 64U;
+        in.eye_independent_coverage = bits & 128U;
         const auto route = dcs_worker_route(in);
         const bool nr_runs = in.nr_enabled && !in.nr_suppressed;
-        const bool expected_worker = in.key && !in.latched_off && !in.peripheral_dlaa &&
+        const bool expected_worker = in.key && !in.latched_off && !in.peripheral_dlaa && !in.eye_independent_coverage &&
             (!nr_runs || (in.nr_before && in.nr_in_place));
         require((route == DcsWorkerRoute::worker) == expected_worker, "Route: worker exactly for the documented frames");
         if (!in.key) require(route == DcsWorkerRoute::key_off, "Route: key off wins");
         else if (in.latched_off) require(route == DcsWorkerRoute::latched_off, "Route: a failure keeps frames on the render thread");
         else if (in.peripheral_dlaa) require(route == DcsWorkerRoute::peripheral_dlaa, "Route: PeripheralDlaa stays on the render thread");
+        else if (in.eye_independent_coverage) require(route == DcsWorkerRoute::eye_independent_coverage, "Route: eye-independent coverage stays");
         else if (nr_runs && !in.nr_before) require(route == DcsWorkerRoute::nr_after_upscaling, "Route: NR after upscaling stays");
         else if (nr_runs && !in.nr_in_place) require(route == DcsWorkerRoute::nr_separate_textures, "Route: NR on separate textures stays");
         require(std::string(cheeky::dcsvr::dcs_worker_route_name(route)) != "?", "Every route has a name");
         worker_frames += route == DcsWorkerRoute::worker ? 1U : 0U;
     }
-    // The pilot's configuration (DLSS 5 before upscaling, in place) and SR alone (DLSS 5 off) go to the worker.
-    require(worker_frames == 13U, "Route: 13 of 128 combinations run on the worker");
+    // The pilot's configuration (DLSS 5 before upscaling, in place) and SR alone (DLSS 5 off) go to the worker; never
+    // with eye-independent coverage (review L3).
+    require(worker_frames == 13U, "Route: 13 of 256 combinations run on the worker");
     // The fence is always signalled (dcs_force_fence_done), on a WARP D3D12 device.
     {
         using cheeky::dcsvr::DcsForceDone;
@@ -132,11 +179,27 @@ void dcs_transport_worker_unit_test() {
         const auto cpu_waited = GetTickCount64() - started;
         dcs.join();
         require(cpu_waited >= 80U && fence->GetCompletedValue() == 4U, "CPU path: waits for ready, then done");
-        // CPU path, ready never arrives: bounded, done signalled anyway (DCS never waits forever).
+        // Review H1: DCS's ready reaches the GPU only when its context is flushed. The CPU path asks for that flush
+        // (on_wait) while it waits; here the "flush" makes ready arrive: done follows at once, never before ready.
+        std::atomic<unsigned> flush_requests{};
+        std::thread flusher;
+        const auto flushed_start = GetTickCount64();
+        require(dcs_force_fence_done(nullptr, fence.Get(), 5U, 6U, 2000U, [&] {
+            if (flush_requests++ == 0U) flusher = std::thread([&] { Sleep(20); static_cast<void>(fence->Signal(5U)); });
+        }) == DcsForceDone::cpu, "CPU path with a flush request: done from the CPU");
+        flusher.join();
+        require(flush_requests >= 1U && fence->GetCompletedValue() == 6U && GetTickCount64() - flushed_start < 1000U,
+            "CPU path: asks for DCS's flush, then done right after ready (no 2 s stall)");
+        // Ready never arrives within the bound: done is NOT signalled (the fence never passes DCS's ready value, so
+        // DCS's later Signal(ready) cannot move it back); a waiter signals done once ready is there.
         const auto bounded = GetTickCount64();
-        require(dcs_force_fence_done(nullptr, fence.Get(), 10U, 11U, 200U) == DcsForceDone::cpu &&
-            fence->GetCompletedValue() == 11U, "CPU path without ready: done after the bound");
+        require(dcs_force_fence_done(nullptr, fence.Get(), 10U, 11U, 200U) == DcsForceDone::deferred,
+            "CPU path without ready: deferred after the bound");
         require(GetTickCount64() - bounded < 1000U, "CPU path: the wait is bounded");
+        Sleep(50);
+        require(fence->GetCompletedValue() == 6U, "Deferred: done never before ready");
+        check(fence->Signal(10U)); // DCS's ready, late
+        require(wait_value(11U) && fence->GetCompletedValue() == 11U, "Deferred: done follows ready");
         // No fence at all: reported, nothing to signal.
         require(dcs_force_fence_done(queue.Get(), nullptr, 1U, 2U) == DcsForceDone::failed, "No fence: failed");
         // Device removed: the fence reads UINT64_MAX, so no wait at all.
