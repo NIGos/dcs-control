@@ -99,7 +99,21 @@ void IdentifyTests() {
       ClearSizes();
       Check(!bb(), "vbsp size cache: cleared (mission event): nothing rejected");
       Check(KnownSize(nullptr, 1001) == 0, "vbsp size cache: null is never known");
-      // R2 reason counters (measure only): every passed-on draw counted once, under its reason; rejects count none.
+      // Review 3: with BillboardPrefilterCache=0 R2 is inert: no reason is counted (no per-draw call).
+      {
+        const bool assoc = g_sizeAssoc;
+        g_sizeAssoc = false;
+        const uint64_t a0 = c_passNoNote.load() + c_passNoSize.load() + c_passMatch.load();
+        Check(!bb(), "vbsp R2 key 0: billboard form passes");
+        g_rt.ibKnown = g_rt.vbKnown = false;
+        Check(!PrefilterRejects(), "vbsp R2 key 0: no notes: passed on");
+        Check(c_passNoNote.load() + c_passNoSize.load() + c_passMatch.load() == a0,
+              "vbsp R2 key 0: no pass-on reason counted (PassedOn not called)");
+        g_sizeAssoc = assoc;
+      }
+      // R2 reason counters (measure only, key 1): every passed-on draw counted once, under its reason; rejects none.
+      const bool assocWas = g_sizeAssoc;
+      g_sizeAssoc = true;  // the 4-way table (sizes below are written and read in it)
       const uint64_t nn0 = c_passNoNote.load(), ns0 = c_passNoSize.load(), nm0 = c_passMatch.load();
       Check(!bb(), "vbsp pass-on reasons: sizes unknown: passed on");
       NoteSize(ibp, kIndexBytes, 1001), NoteSize(vbp, kSrcBytes, 1001);
@@ -110,6 +124,8 @@ void IdentifyTests() {
       Check(!PrefilterRejects(), "vbsp pass-on reasons: no notes: passed on");
       Check(c_passNoSize.load() - ns0 == 1 && c_passMatch.load() - nm0 == 1 && c_passNoNote.load() - nn0 == 1,
             "vbsp pass-on reasons: one draw each under size not cached, billboard shape and size, no note; none for the reject");
+      ClearSizes();
+      g_sizeAssoc = assocWas;
       // R2 [D3D] BillboardPrefilterCache=1: the 4-way table. Five pointers of one set: four kept, the fifth evicts the
       // way written longest ago; the same one-way answers (reject a non-billboard size, pass a billboard's or an
       // unknown one), the same expiry; a free or expired way is reused before an eviction.
