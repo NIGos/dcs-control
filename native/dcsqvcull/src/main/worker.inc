@@ -10,6 +10,10 @@ void ChainFastAtStart() {
   if (g_cfg.chainFast || g_cfg.shaderFast) chainfast::AcquirePrivate();
   // 0.7 early shaders: the census's shader creation record, only when its key is set at payload start (dev ini).
   eshd::AtStart(g_cfg.suiteEarlyShaderCensus);
+  // GPU map ([GapDev] Enable, dev ini only, default 0): the same creation record, for classes.csv's shader ids.
+  if (g_cfg.gapDev && !eshd::g_createHooked.load())
+    Log("gap: [GapDev] Enable=1 at payload start: shader creation record %s",
+        eshd::InstallCreateRecord() ? "in (classes.csv gets shader ids)" : "NOT installed (classes.csv without shader ids)");
 }
 
 // [D3D] EarlyShaders as applied: the kill switch over the configured (or, while a bench runs, the held) mask.
@@ -658,6 +662,22 @@ DWORD WINAPI WorkerThread(void*) {
             if (HANDLE t = CreateThread(nullptr, 0, qvexit::Thread<ProfileThread>, nullptr, 0, nullptr)) CloseHandle(t);
           }
         }
+      }
+      // GPU map ([GapDev] Enable, development only, default 0): gap_plan.txt next to the dev ini starts one run of
+      // gap_run.h (the picture is wrong on purpose while a class is ablated). Never while a suite or bench runs.
+      if (g_cfg.gapDev != gap::g_enabled.load()) {
+        gap::g_enabled = g_cfg.gapDev;
+        Log("gap: [GapDev] Enable=%d (DEVELOPMENT ONLY: draw classes and ablation, driven by gap_plan.txt next to the dev ini)",
+            g_cfg.gapDev ? 1 : 0);
+      }
+      if (g_cfg.gapDev && !g_devDir.empty() && !gap::g_running.load() && !g_benchRunningFlag.load() &&
+          GetFileAttributesW((g_devDir + L"gap_plan.txt").c_str()) != INVALID_FILE_ATTRIBUTES) {
+        gap::g_planPath = g_devDir + L"gap_plan.txt";
+        gap::g_running = true;
+        if (HANDLE t = CreateThread(nullptr, 0, qvexit::Thread<gap::RunThread>, nullptr, 0, nullptr))
+          CloseHandle(t);
+        else
+          gap::g_running = false;
       }
       std::wstring flag = g_dir + L"run_suite.flag";
       std::wstring devFlag = g_devDir.empty() ? std::wstring() : g_devDir + L"run_suite.flag";

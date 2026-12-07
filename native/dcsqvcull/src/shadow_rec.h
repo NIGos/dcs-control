@@ -2874,13 +2874,13 @@ bool RecordGroups(defrec::Worker& w, Job& j, uint32_t from, uint32_t to, int lis
     };
     if (g.instVs) {
       bind(j.slices[g.first]);
-      dc->DrawIndexedInstanced(m.indexCount, g.count, 0, 0, 0);
+      gap::RecDraw(gap::kKindCascade, dc, gvs, k.ps, k.dss, k.stencilRef, m.indexCount, g.count);  // the draw (gap_ablate.h: development only)
       ++n;
       continue;
     }
     for (uint32_t r = g.first, q = 0; q < g.count; ++q, r = j.recNext[r]) {
       bind(j.slices[r]);
-      dc->DrawIndexed(m.indexCount, 0, 0);
+      gap::RecDraw(gap::kKindCascade, dc, gvs, k.ps, k.dss, k.stencilRef, m.indexCount, 0);  // the draw (gap_ablate.h: development only)
       ++n;
     }
   }

@@ -224,6 +224,7 @@ extern "C" __declspec(dllexport) void DcsQvPayload_Stop() {
   cpass::Shutdown();    // R42: our shaders and buffers (the draw hooks are out with fixation depth)
   w1::Shutdown();       // W1: held-back water passes flushed by the render thread, the pass intercept out
   ShutdownDiag();       // [Diag] instruments: boundary callback, terrain hooks, queries, ETW provider out (no-op unless used)
+  gap::Stop();          // GPU map ([GapDev], development only): nothing ablated any more; its draw hooks leave with gpt's
   gpt::Shutdown();      // GPU pass timing's context-table hooks and xrEndFrame hook, if a phase was running
   asubg::Shutdown();     // addsubobjects grid: its callbacks on ShaderFast's hook and its setter hooks out (no-op unless used)
   sfast::Shutdown();     // R36: Dispatch hook out, identified kernels and variants released (no-op unless used)

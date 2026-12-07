@@ -4,6 +4,7 @@ folder. Usage: py -3 -I test_diag_report.py"""
 import json, os, subprocess, sys, tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.dont_write_bytecode = True
 sys.path.insert(0, HERE)
 import diag_report as dr  # noqa: E402
 
