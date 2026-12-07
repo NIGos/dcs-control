@@ -30,6 +30,7 @@ enum Id : int {
   kEdgeRepairGlass,        // percent transmittance step, 0 off
   kEdgeRepairLowLight,     // 0 always, 1 low light only: the repair after DLSS runs only while the scene is dark (dlss_repair.h gate)
   kEdgeRepairLowLightLevel,  // dev key: the scene level (log-average luminance x 100000) below which the low-light gate opens
+  kEdgeRepairParkAfter,    // f7 VRAM: closed-gate evaluations of a view before its repair textures are freed; 0 never (the old behaviour)
   kCount
 };
 inline constexpr Key kKeys[kCount] = {
@@ -47,6 +48,7 @@ inline constexpr Key kKeys[kCount] = {
     {L"EdgeRepairGlass", 0, 0, 100, kRange},
     {L"EdgeRepairLowLight", 0, 0, 1, kBool},
     {L"EdgeRepairLowLightLevel", 1000, 10, 100000, kRange},
+    {L"EdgeRepairParkAfter", 600, 1, 1000000, kOffOrRange},
 };
 constexpr int Def(Id k) { return kKeys[k].def; }
 // Whether key k's name is n (config_load.inc names every key literally, as scripts/check-written-keys.ps1 reads it, and

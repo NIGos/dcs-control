@@ -1153,6 +1153,11 @@ struct ViewState {
   int64_t lastQpc = 0;   // the last repaired evaluation (history gap test)
   bool havePrev = false;
   bool ageValid = false;  // age[cur] holds the last frame's ages
+  // f7 VRAM ([DLSS] EdgeRepairParkAfter): evaluations in a row the low-light gate left closed, and whether the repair's
+  // own textures (ages, depth copies, cut counts, tiles, output copy, tone sums, tile lists) are freed for that run
+  // (Park; made again by Unpark when the gate opens: the history starts over then anyway).
+  uint32_t closedN = 0;
+  bool parked = false;
   // Injection: the feature's own MV copy (DCS's MV format), handed to DLSS.
   ID3D11Texture2D* inj = nullptr;
   ID3D11UnorderedAccessView* injUav = nullptr;
@@ -1299,6 +1304,9 @@ inline std::atomic<float> g_gateW{-1.f};       // the last weight (-1: unknown)
 inline std::atomic<int> g_gateOpen{-1};        // the last state (-1: unknown, 0 closed, 1 open)
 inline int g_gateState = -1;                     // render thread: -1 unknown or Always, 0 closed, 1 open, 2 blind
 inline std::atomic<uint64_t> g_gateChanges{0};   // Low light only: changes between closed, open and blind (the log)
+inline std::atomic<uint64_t> g_parks{0};        // f7: views whose repair textures the closed gate freed (Park)
+inline std::atomic<uint64_t> g_unparks{0};      // f7: made again when the gate opened (Unpark)
+inline std::atomic<uint64_t> g_unparkFailed{0};  // f7: an Unpark that could not make them (that evaluation left stock)
 inline std::atomic<uint64_t> g_gateStock{0};   // evaluations the gate left as DLSS made them
 inline std::atomic<uint64_t> g_gateFading{0};  // evaluations repaired at a weight below 1
 // Diagnostics: totals for the always-on summary (the Instrument line's in-place / copy counts are
@@ -1668,6 +1676,7 @@ inline void FreeView(ViewState& v) {
   v.w = v.h = 0;
   v.havePrev = false;
   v.ageValid = false;
+  v.closedN = 0, v.parked = false;
 }
 
 // Every D3D object of the repair (render thread, or the payload stop with no evaluation of ours in flight): turned off
@@ -1709,6 +1718,7 @@ inline void ReleaseUnused(bool repairOn, bool injOn) {
       v.oldFmt = DXGI_FORMAT_UNKNOWN;
       v.havePrev = false;
       v.ageValid = false;
+      v.closedN = 0, v.parked = false;
     }
     if (!injOn) {
       Rel(v.injUav), Rel(v.inj);
@@ -1952,6 +1962,7 @@ inline int SlotOf(const void* h) {
   g_v[lru].used = ++g_useClock;
   g_v[lru].havePrev = false;
   g_v[lru].ageValid = false;
+  g_v[lru].closedN = 0, g_v[lru].parked = false;  // f7: a new feature makes its textures as usual (ResolveAfter)
   g_v[lru].loggedGen = 0;  // a new feature: its own 'first view' line
   return lru;
 }
@@ -2364,7 +2375,9 @@ inline bool ResolveAfter(ID3D11DeviceContext* c, const void* h, const NgxParam* 
   pl.v = &v;
   v.lastUse = now;
   const uint32_t w = in.w, hh = in.hh, outW = pl.outW, outH = pl.outH, ox = pl.ox, oy = pl.oy;
-  const bool base = EnsureBase(dev), texs = base && EnsureView(dev, v, w, hh);
+  // f7: a parked view (the low-light gate closed for EdgeRepairParkAfter evaluations) makes none of the repair's own
+  // textures here; Unpark makes them when the gate opens (After).
+  const bool base = EnsureBase(dev), texs = base && (v.parked || EnsureView(dev, v, w, hh));
   bool ok = texs && ResolveViews(dev, v, in);
   pl.outUav = ok ? CachedUav(dev, v.out, reinterpret_cast<ID3D11Resource*>(pl.outR)) : nullptr;
   const D3D11_TEXTURE2D_DESC& od = v.out.desc;
@@ -2385,10 +2398,72 @@ inline bool ResolveAfter(ID3D11DeviceContext* c, const void* h, const NgxParam* 
     Rel(v.oldSrv), Rel(v.old);
     v.oldW = v.oldH = 0, v.oldFmt = DXGI_FORMAT_UNKNOWN;
   }
+  if (v.parked) return ok;  // f7: the output copy, the lists and DLSS 5's tone sums too (Unpark)
   if (ok && !pl.inPlace) ok = EnsureOutputCopy(dev, v, outW, outH, od.Format);
   ok = ok && EnsureList(dev, v, outW, outH);
   if (ok) DecideDlss5(dev, h, pl);
   return ok;
+}
+
+// f7 VRAM ([DLSS] EdgeRepairParkAfter): the bytes of the repair's own textures in this slot (the log lines).
+inline double ParkBytes(const ViewState& v) {
+  auto buf = [](ID3D11Buffer* b) -> double {
+    if (!b) return 0.0;
+    D3D11_BUFFER_DESC d{};
+    b->GetDesc(&d);
+    return d.ByteWidth;
+  };
+  double n = 0.0;
+  if (v.age[0]) n += 2.0 * v.w * v.h * (2 + 2) + static_cast<double>(TileCount(v.w)) * TileCount(v.h) + 8;
+  if (v.old) n += static_cast<double>(v.oldW) * v.oldH * 8;  // the copy path (formats up to 8 bytes; in place: none)
+  n += buf(v.tone);
+  for (ID3D11Buffer* b : v.list) n += buf(b);
+  n += buf(v.args) + buf(v.argsAll) + buf(v.counts) + buf(v.countsAll);
+  return n;
+}
+// The low-light gate closed for EdgeRepairParkAfter evaluations in a row (render thread, after this evaluation's
+// dispatch, which left DLSS's output alone): the repair's own textures go. Exact: while the gate is closed nothing reads
+// them (havePrev and ageValid are already false), and when it opens the first evaluation has no history, so it writes
+// this frame's depth, ages and count before anything reads them (only the meter's buffers and the views of DCS's
+// textures stay).
+inline void Park(ViewState& v, int vi, uint32_t after) {
+  const double mb = ParkBytes(v) / 1048576.0;
+  for (int k = 0; k < 2; ++k) Rel(v.ageUav[k]), Rel(v.ageSrv[k]), Rel(v.age[k]), Rel(v.dzUav[k]), Rel(v.dzSrv[k]), Rel(v.dz[k]);
+  for (int k = 0; k < 2; ++k) Rel(v.cutUav[k]), Rel(v.cutSrv[k]), Rel(v.cut[k]);
+  Rel(v.tilesUav), Rel(v.tilesSrv), Rel(v.tiles);
+  Rel(v.oldSrv), Rel(v.old);
+  Rel(v.toneUav), Rel(v.toneSrv), Rel(v.tone);
+  v.toneN = 0;
+  FreeList(v);
+  v.w = v.h = v.oldW = v.oldH = 0;
+  v.oldFmt = DXGI_FORMAT_UNKNOWN;
+  v.havePrev = false, v.ageValid = false;
+  v.parked = true;
+  g_parks.fetch_add(1, std::memory_order_relaxed);
+  Log("dlss repair: view %d parked: the low-light gate closed for %u evaluations, its repair textures freed (%.1f MB: ages, "
+      "depth copies, tiles, tone sums, tile lists; [DLSS] EdgeRepairParkAfter=%u, 0 keeps them)",
+      vi, after, mb, after);
+}
+// The gate open again on a parked view (render thread, before this evaluation's dispatch): the textures ResolveAfter
+// skipped. False: not made (this evaluation is left as DLSS made it; the next one tries again).
+inline bool Unpark(ID3D11Device* dev, const void* h, AfterPlan& pl) {
+  ViewState& v = *pl.v;
+  const D3D11_TEXTURE2D_DESC& od = v.out.desc;
+  const bool ok = EnsureView(dev, v, pl.in.w, pl.in.hh) && (pl.inPlace || EnsureOutputCopy(dev, v, pl.outW, pl.outH, od.Format)) &&
+                  EnsureList(dev, v, pl.outW, pl.outH);
+  if (!ok) {
+    if (g_unparkFailed.fetch_add(1, std::memory_order_relaxed) == 0)
+      Log("dlss repair: view %d: the gate opened but its repair textures could not be made again: left as DLSS made it, "
+          "retried each evaluation", pl.vi);
+    return false;
+  }
+  DecideDlss5(dev, h, pl);
+  v.parked = false, v.closedN = 0;
+  v.havePrev = false, v.ageValid = false;  // (already: the history starts over)
+  g_unparks.fetch_add(1, std::memory_order_relaxed);
+  Log("dlss repair: view %d unparked: the low-light gate opened, its repair textures made again (%.1f MB)", pl.vi,
+      ParkBytes(v) / 1048576.0);
+  return true;
 }
 
 // After, step 2 (bind): the passes' constant buffer for this evaluation (the tuning, DCS's subrects, jitter and MV
@@ -2653,7 +2728,8 @@ inline void After(void* ctxv, const void* h, const NgxParam* p) {
     const int rd = meter ? ReadMeter(c, v, pl.vi, focusView, now.QuadPart) : 0;
     double gw = GateWeight(tu, rd, now.QuadPart, f.QuadPart);
     if (tu[::dkeys::kEdgeRepairLowLight] && meter && gw < 0.0) gw = 0.0;
-    const bool repair = !(gw >= 0.0 && gw <= 0.0);
+    bool repair = !(gw >= 0.0 && gw <= 0.0);
+    if (repair && v.parked && !Unpark(g_held.dev, h, pl)) repair = false;  // f7: the gate opened on a parked view
     if (gw >= 0.0) gate::Apply(gw, &prm.strength, &prm.lightRatio);
     D3D11_MAPPED_SUBRESOURCE m{};
     if (SUCCEEDED(c->Map(g_cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
@@ -2664,10 +2740,14 @@ inline void After(void* ctxv, const void* h, const NgxParam* p) {
         v.cur ^= 1;            // dz[cur] is this frame's depth (the ages in age[cur] only when the blend ran: ageValid)
         v.ageValid = histOk;   // a gap or a reset: the ages start over as old (255) next frame
         v.havePrev = true;
+        v.closedN = 0;
         if (gw >= 0.0 && gw < 1.0) g_gateFading.fetch_add(1, std::memory_order_relaxed);
       } else {
         v.ageValid = false, v.havePrev = false;  // the ages start over when the gate opens again
         g_gateStock.fetch_add(1, std::memory_order_relaxed);
+        // f7 VRAM: the gate closed this long: the repair's own textures go until it opens (exact: see Park).
+        const uint32_t parkAfter = static_cast<uint32_t>(tu[::dkeys::kEdgeRepairParkAfter]);
+        if (!v.parked && parkAfter && ++v.closedN >= parkAfter) Park(v, pl.vi, parkAfter);
       }
       v.lastQpc = now.QuadPart;
     }

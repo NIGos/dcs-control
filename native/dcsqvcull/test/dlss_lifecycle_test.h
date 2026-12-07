@@ -590,6 +590,97 @@ void LowLightGateWarp() {
   CloseWarp();
 }
 
+// f7 VRAM ([DLSS] EdgeRepairParkAfter): with the low-light gate on, day / dusk / day / dusk on WARP, the repair's own
+// textures freed after 3 closed evaluations and made again when the gate opens, against 0 (kept, the old behaviour):
+// every output image byte-identical. A fixed clock (50 ms an evaluation) so both runs see the same gate weights.
+inline int64_t g_parkNow = 0;
+inline int64_t ParkClock() { return g_parkNow; }
+void ParkWarp() {
+  if (!OpenWarp()) {
+    QvSkip("edge repair park: no WARP device\n");
+    return;
+  }
+  if (!drep::Compile() || drep::g_meterBlob.empty()) {
+    Check(false, "edge repair park: the scene meter compiles");
+    CloseWarp();
+    return;
+  }
+  SavedGlobals saved;
+  RepairDefaults();
+  WarmUp();
+  LARGE_INTEGER f, t0;
+  QueryPerformanceFrequency(&f);
+  struct Arm {
+    std::vector<std::vector<float>> out;
+    uint64_t parks = 0, unparks = 0, failed = 0;
+    int changedDusk = 0;
+    bool freedWhileDay = false, madeAtDusk = false;
+  };
+  // Day 8, dusk 60, day 60, dusk 60 evaluations (the gate's 2 s fades are 40 evaluations).
+  const int phases[4] = {8, 60, 60, 60};
+  auto run = [&](int parkAfter, Arm& a) {
+    drep::Tuning t = drep::g_tuning.Load();
+    t.Set(::dkeys::kEdgeRepairFlatFrames, 0);
+    t.Set(::dkeys::kEdgeRepairLowLight, 1);
+    t.Set(::dkeys::kEdgeRepairParkAfter, parkAfter);
+    drep::g_tuning.Store(t);
+    drep::g_missionGen.fetch_add(1);
+    QueryPerformanceCounter(&t0);
+    g_parkNow = t0.QuadPart - 15 * f.QuadPart;  // ends before the real clock: FreeIdleSlots keeps a static last check
+    drep::g_testQpc = &ParkClock;
+    const uint64_t p0 = drep::g_parks.load(), u0 = drep::g_unparks.load(), f0 = drep::g_unparkFailed.load();
+    static int handle;
+    Feature ft;
+    if (!ft.Make(&handle)) {
+      drep::g_testQpc = nullptr;
+      return;
+    }
+    int k = 0;
+    for (int ph = 0; ph < 4; ++ph)
+      for (int i = 0; i < phases[ph]; ++i, ++k) {
+        const float scale = (ph & 1) ? 0.01f : 1.f;
+        const float x0 = 6.3f + 4.f * (k % 10);
+        Frame fr = Scene2(k % 10, x0, 4.f);
+        for (size_t j = 0; j < fr.col.size(); ++j)
+          if (j % 4 != 3) fr.col[j] *= scale;
+        std::vector<float> in = Dlss5Out(x0, TrailLen(k % 10));
+        for (size_t j = 0; j < in.size(); ++j)
+          if (j % 4 != 3) in[j] *= scale;
+        g_parkNow += f.QuadPart / 20;
+        std::vector<float> res = Eval(ft, fr, in);
+        if (ph & 1)
+          for (size_t j = 0; j < in.size() && j < res.size(); ++j) a.changedDusk += res[j] != in[j];
+        const drep::ViewState* vs = ft.Slot();
+        if (ph == 0 && i == phases[0] - 1) a.freedWhileDay = vs && vs->parked && !vs->age[0] && !vs->dz[0] && !vs->list[0];
+        if (ph == 1 && i == phases[1] - 1) a.madeAtDusk = vs && !vs->parked && vs->age[0] && vs->dz[0] && vs->list[0];
+        a.out.push_back(std::move(res));
+      }
+    a.parks = drep::g_parks.load() - p0, a.unparks = drep::g_unparks.load() - u0, a.failed = drep::g_unparkFailed.load() - f0;
+    drep::g_testQpc = nullptr;
+    drep::ReleaseAll();
+    ft.Free();
+  };
+  Arm keep, park;
+  run(0, keep);
+  run(3, park);
+  int diff = 0;
+  for (size_t i = 0; i < keep.out.size() && i < park.out.size(); ++i)
+    for (size_t j = 0; j < keep.out[i].size() && j < park.out[i].size(); ++j)
+      diff += memcmp(&keep.out[i][j], &park.out[i][j], sizeof(float)) != 0;
+  printf("  edge repair park on WARP: %zu evaluations, %d values differ; parked %llu times, unparked %llu (failed %llu); "
+         "values the repair changed at dusk %d (kept) / %d (parked)\n",
+         park.out.size(), diff, static_cast<unsigned long long>(park.parks), static_cast<unsigned long long>(park.unparks),
+         static_cast<unsigned long long>(park.failed), keep.changedDusk, park.changedDusk);
+  Check(keep.parks == 0 && keep.unparks == 0 && !keep.freedWhileDay,
+        "edge repair park: EdgeRepairParkAfter=0 keeps the textures (the old behaviour)");
+  Check(park.parks == 2 && park.unparks == 2 && park.failed == 0 && park.freedWhileDay && park.madeAtDusk,
+        "edge repair park: freed after 3 closed-gate evaluations by day, made again when the gate opens at dusk (twice)");
+  Check(keep.out.size() == 188 && park.out.size() == 188 && diff == 0 && keep.changedDusk > 0,
+        "edge repair park: every output byte-identical to keeping the textures (day stock, dusk repaired, again after a second park)");
+  Check(!drep::g_dead.load(), "edge repair park: the repair did not stop itself");
+  CloseWarp();
+}
+
 void Run() {
   printf("-- DLSS lifecycle: idle release, DLSS 5 signal and colour transfer --\n");
   IdleDecision();
@@ -598,6 +689,7 @@ void Run() {
   ToneWarp();
   LowLightGateStep();
   LowLightGateWarp();
+  ParkWarp();
 }
 
 }  // namespace dlsslifetest
