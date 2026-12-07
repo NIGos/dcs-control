@@ -39,6 +39,7 @@ bool dcs_prewarm_d3d11_transport(ID3D11DeviceContext* const context, const D3D11
     const char* nr_state = with_nr ? "failed" : "not needed (DLSS 5 off)";
     double device_ms{}, nr_ms{};
     bool ready{};
+    dcs_transport_worker_drain(); // DCS Control (A1): never with the transport worker running
     {
         std::lock_guard lock(transport_mutex);
         if (!recover_init_contract(ngx)) {
