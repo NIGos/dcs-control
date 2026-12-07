@@ -393,7 +393,7 @@ function New-RigCopy([string]$RunDir, $Sc, [string]$SwapDll, $Rec) {
     if (-not (Test-Path -LiteralPath $lib)) { throw "$($m.Name): library missing: $lib" }
   }
   if (-not ([string]$launch.environment.DCSVR_QUAD_SETTINGS).StartsWith($dst + '\', [StringComparison]::OrdinalIgnoreCase)) { throw "DCSVR_QUAD_SETTINGS is not in the copy: $($launch.environment.DCSVR_QUAD_SETTINGS)" }
-  $ini = ([IO.File]::ReadAllText((Join-Path $dst 'ofxr\ofxr_bridge.ini')) -split "`r?`n" | Where-Object { $_ -match '^(foveated_\w+|deep_pipeline|pipelined_deep_hold|adaptive_frame_gen|adaptive_cadence|triple_frame_gen|smooth_cursor|hud_symbology|hud_capture|logging_enabled|frame_records)=' }) -join ' '
+  $ini = ([IO.File]::ReadAllText((Join-Path $dst 'ofxr\ofxr_bridge.ini')) -split "`r?`n" | Where-Object { $_ -match '^(foveated_\w+|deep_pipeline|pipelined_deep_hold|adaptive_frame_gen|adaptive_cadence|free_cadence|triple_frame_gen|smooth_cursor|hud_symbology|hud_capture|logging_enabled|frame_records)=' }) -join ' '
   $qv = ([IO.File]::ReadAllText((Join-Path $dst 'quadviews\settings.cfg')) -split "`r?`n" | Where-Object { $_ -match '^(dcsvr_two_layers|debug_\w+|force_no_eye_tracking)=' }) -join ' '
   Note "copy of $($a.Id) ($n files) -> $dst; layers: $($launch.environment.XR_ENABLE_API_LAYERS); ofxr: $ini; quad views: $qv"
   $dst
