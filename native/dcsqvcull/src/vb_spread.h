@@ -406,11 +406,14 @@ std::atomic<bool> g_packFlat{false};  // BillboardPack + 256 as applied: g_packK
 // points (early_shaders.h R_IaVb / R_IaIb) note what DCS binds; a draw whose noted IB format / offset or slot-0 VB stride /
 // offset cannot be a billboard is passed on without any read. Only rejects: a noted state that is stale (ClearState,
 // ExecuteCommandList) can only leave a billboard on DCS's own binding (stock, exact), never spread another draw; every
-// accepted draw is identified from d3d11's own state as before. [D3D] BillboardVbSpreadTiming bit 2 = the old path (A/B),
+// accepted draw is identified from d3d11's own state as before. A noted buffer whose size was read earlier (the size cache
+// below, one-way the same way) and is not the billboard's is rejected too. [D3D] BillboardVbSpreadTiming bit 2 = the old
+// path (A/B), bit 4 = the size cache off (A/B),
 // bit 3 = DrawPre's CPU time counted (QPC, measure only; a QPC costs about as much as a prefiltered draw: compare arms by
 // render-thread time, not by this). Prefiltered draws are not counted as near misses and not in the IA log. The notes
 // are plain render-thread fields: only DCS's immediate context on the render thread writes and reads them (c == g_ctx).
 std::atomic<bool> g_prefilterOff{false};
+std::atomic<bool> g_sizeCacheOff{false};  // [D3D] BillboardVbSpreadTiming bit 4: the prefilter's size cache off (A/B)
 std::atomic<bool> g_cpuCost{false};
 inline bool Wanted() {
   return !g_disabled.load(std::memory_order_relaxed) &&
@@ -475,9 +478,39 @@ void Rel(ID3D11Buffer*& b) {
 void ReleaseEntry(Entry& e) {
   Rel(e.ours), Rel(e.stSrc), Rel(e.stDst), Rel(e.stIb), Rel(e.src);
 }
+// The prefilter's size cache (render thread only): buffer pointer -> ByteWidth, written only right after the GetDesc of
+// a buffer IAGet* returned (alive, bound), read by PrefilterRejects with the NOTED pointer, which is never dereferenced.
+// One-way: a stale entry (the address reused by a buffer of another size) can only reject a real billboard, which then
+// draws DCS's own way (stock: the image is the same); an accept still goes through IAGet* + GetDesc + Identify.
+// Entries expire after kSizeTtl frames, so a rejected buffer is read again (one IAGet* draw) and a wrong entry heals.
+constexpr int kSizeSlots = 512;
+constexpr uint64_t kSizeTtl = 600;
+struct SizeSlot {
+  const void* p = nullptr;
+  UINT bytes = 0;
+  uint64_t frame = 0;
+};
+SizeSlot g_sizes[kSizeSlots];
+inline int SizeIndex(const void* p) {
+  const uintptr_t v = reinterpret_cast<uintptr_t>(p);
+  return static_cast<int>(((v >> 6) ^ (v >> 15)) & (kSizeSlots - 1));
+}
+inline void NoteSize(const void* p, UINT bytes, uint64_t frame) {
+  SizeSlot& e = g_sizes[SizeIndex(p)];
+  e.p = p, e.bytes = bytes, e.frame = frame;
+}
+// The known size of p, or 0 (unknown or expired).
+inline UINT KnownSize(const void* p, uint64_t frame) {
+  const SizeSlot& e = g_sizes[SizeIndex(p)];
+  return e.p == p && frame - e.frame < kSizeTtl ? e.bytes : 0;
+}
+inline void ClearSizes() {
+  for (SizeSlot& e : g_sizes) e = SizeSlot{};
+}
 int g_iaLogged = 0;  // LogIa below: lines written since the last cache reset
 void ReleaseCache() {
   g_iaLogged = 0;
+  ClearSizes();  // a mission event or Shutdown: the old scene's buffers are gone
   for (Entry& e : g_cache) ReleaseEntry(e);
   g_cache.clear();
   g_sources = 0, g_sourcesMutable = 0, g_verifyPending = 0;
@@ -878,34 +911,48 @@ inline void NoteVb(UINT start, UINT n, ID3D11Buffer* const* b, const UINT* st, c
   g_rt.vbSet = b[0], g_rt.vbStrideSet = st[0], g_rt.vbOffSet = o[0], g_rt.vbKnown = true;
 }
 // True when the noted state proves the draw is not a billboard (Identify would refuse it).
+std::atomic<uint64_t> c_prefiltered{0}, c_prefilteredSize{0};
 inline bool PrefilterRejects() {
   if (g_prefilterOff.load(std::memory_order_relaxed)) return false;
   if (g_rt.ibKnown && (!g_rt.ibSet || g_rt.ibFmtSet != DXGI_FORMAT_R32_UINT || g_rt.ibOffSet != 0)) return true;
   if (g_rt.vbKnown && (!g_rt.vbSet || g_rt.vbStrideSet != kVertexBytes || g_rt.vbOffSet != 0)) return true;
+  // the size cache (one-way, above): a noted buffer whose last read size is not the billboard's
+  if (!g_sizeCacheOff.load(std::memory_order_relaxed)) {
+    if (g_rt.ibKnown) {
+      const UINT n = KnownSize(g_rt.ibSet, g_rt.frame);
+      if (n && n != kIndexBytes) return CountRt(c_prefilteredSize), true;
+    }
+    if (g_rt.vbKnown) {
+      const UINT n = KnownSize(g_rt.vbSet, g_rt.frame);
+      if (n && n != kSrcBytes) return CountRt(c_prefilteredSize), true;
+    }
+  }
   return false;
 }
-std::atomic<uint64_t> c_prefiltered{0}, c_preTicks{0}, c_preCalls{0};
+std::atomic<uint64_t> c_preTicks{0}, c_preCalls{0};
 // The worker's bases of the render thread's per-draw counters (TakeRt; small RT 2).
 struct RtBases {
-  uint64_t prefiltered = 0, preTicks = 0, preCalls = 0, drawsSeen = 0, drawsSpread = 0, drawsStock = 0, nearMiss = 0,
+  uint64_t prefiltered = 0, prefilteredSize = 0, preTicks = 0, preCalls = 0, drawsSeen = 0, drawsSpread = 0, drawsStock = 0, nearMiss = 0,
            flatSeen = 0, flatSpread = 0, flatStock = 0, flatIndirect = 0, indirect = 0;
 };
 RtBases g_rtBase;
 // The prefilter line's counters dropped (a new window): their bases moved to their current values.
 inline void DropPrefilter() {
-  TakeRt(c_prefiltered, g_rtBase.prefiltered), TakeRt(c_preTicks, g_rtBase.preTicks), TakeRt(c_preCalls, g_rtBase.preCalls);
+  TakeRt(c_prefiltered, g_rtBase.prefiltered), TakeRt(c_prefilteredSize, g_rtBase.prefilteredSize), TakeRt(c_preTicks, g_rtBase.preTicks), TakeRt(c_preCalls, g_rtBase.preCalls);
 }
 bool DrawPreBody(Ctx* c, ID3D11Device* d);
 // One line per window with the summary (worker): draws the prefilter passed on, DrawPre's CPU time (bit 3 only).
 inline void LogPrefilter(uint64_t frames, int block) {
-  const uint64_t pf = TakeRt(c_prefiltered, g_rtBase.prefiltered), tk = TakeRt(c_preTicks, g_rtBase.preTicks),
+  const uint64_t pf = TakeRt(c_prefiltered, g_rtBase.prefiltered),
+                 pfs = TakeRt(c_prefilteredSize, g_rtBase.prefilteredSize), tk = TakeRt(c_preTicks, g_rtBase.preTicks),
                  n = TakeRt(c_preCalls, g_rtBase.preCalls);
   LARGE_INTEGER f;
   QueryPerformanceFrequency(&f);
   const double us = f.QuadPart ? double(tk) * 1e6 / double(f.QuadPart) : 0.0;
-  Log("vb spread prefilter: block=%d %s | prefiltered=%llu (%.1f/f) | DrawPre cpu %s us/f=%.1f (calls %llu)", block,
+  Log("vb spread prefilter: block=%d %s | prefiltered=%llu (%.1f/f) of which by size %llu (%.1f/f, cache %s) | DrawPre cpu %s us/f=%.1f (calls %llu)", block,
       g_prefilterOff.load() ? "OFF (old path)" : "on", static_cast<unsigned long long>(pf),
-      frames ? double(pf) / double(frames) : 0.0, g_cpuCost.load() ? "measured" : "not measured",
+      frames ? double(pf) / double(frames) : 0.0, static_cast<unsigned long long>(pfs),
+      frames ? double(pfs) / double(frames) : 0.0, g_sizeCacheOff.load() ? "off" : "on", g_cpuCost.load() ? "measured" : "not measured",
       frames ? us / double(frames) : 0.0, static_cast<unsigned long long>(n));
 }
 bool DrawPreTimed(Ctx* c, ID3D11Device* d);
@@ -956,6 +1003,7 @@ bool DrawPreBody(Ctx* c, ID3D11Device* d) {
     ib->GetDesc(&bd);
     ia.ib = true;
     ia.ibBytes = bd.ByteWidth;
+    NoteSize(ib, bd.ByteWidth, g_rt.frame);
   }
   ID3D11Buffer* vb = nullptr;
   D3D11_USAGE vbUsage = D3D11_USAGE_DEFAULT;
@@ -965,6 +1013,7 @@ bool DrawPreBody(Ctx* c, ID3D11Device* d) {
     vb->GetDesc(&bd);
     ia.vb = true;
     ia.vbBytes = bd.ByteWidth;
+    NoteSize(vb, bd.ByteWidth, g_rt.frame);
     vbUsage = bd.Usage;
   }
   c->IAGetPrimitiveTopology(&ia.topo);
@@ -1078,7 +1127,7 @@ struct WorkerState {
   uint32_t passes = 1;
   uint32_t timePasses = 0;
   int timing = 0;
-  int timingHi = 0;  // BillboardVbSpreadTiming bits 2-3 (prefilter A/B, CPU cost)
+  int timingHi = 0;  // BillboardVbSpreadTiming bits 2-4 (prefilter A/B, CPU cost, size cache A/B)
   int block = 0;
   int logSec = kLogSecDefault;
   int lastKey = 0;
@@ -1158,7 +1207,7 @@ void Configure(int strideKey, uint32_t passes, int timing, int logSec, int block
   g_w.logSec = (std::max)(2, (std::min)(3600, logSec));
   passes &= kPassMask;
   timePasses &= kPassMask;
-  const int timingHi = timing & 12;
+  const int timingHi = timing & 28;
   timing &= 3;
   // packing: only with the spread on (the stride as applied), never latched off; the K's candidates are built once
   // off the render thread (bb_pack.h OnConfigure: nothing when built)
@@ -1196,6 +1245,7 @@ void Configure(int strideKey, uint32_t passes, int timing, int logSec, int block
   g_w.stride = stride, g_w.passes = passes, g_w.timing = timing, g_w.block = block, g_w.packK = packK;
   g_w.timingHi = timingHi;
   g_prefilterOff = (timingHi & 4) != 0;  // after the old window's lines
+  g_sizeCacheOff = (timingHi & 16) != 0;
   g_cpuCost = (timingHi & 8) != 0;
   g_w.timePasses = timePasses;
   g_w.packFlat = packFlat;
