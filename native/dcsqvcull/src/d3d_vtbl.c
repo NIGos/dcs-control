@@ -122,6 +122,9 @@ int DcsQv_DeviceSlot(const char* name) {
       {"CreateVertexShader", (int)(offsetof(ID3D11DeviceVtbl, CreateVertexShader) / sizeof(void*))},
       {"CreatePixelShader", (int)(offsetof(ID3D11DeviceVtbl, CreatePixelShader) / sizeof(void*))},
       {"CreateGeometryShader", (int)(offsetof(ID3D11DeviceVtbl, CreateGeometryShader) / sizeof(void*))},
+      /* shcat_capture.h ([Diag] ShaderCatalog): tessellation stages */
+      {"CreateHullShader", (int)(offsetof(ID3D11DeviceVtbl, CreateHullShader) / sizeof(void*))},
+      {"CreateDomainShader", (int)(offsetof(ID3D11DeviceVtbl, CreateDomainShader) / sizeof(void*))},
   };
   for (size_t i = 0; i < sizeof(table) / sizeof(table[0]); ++i) {
     const char* a = table[i].n;

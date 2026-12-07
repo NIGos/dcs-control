@@ -757,11 +757,15 @@ void** g_setSlot = nullptr;
 SetCsFn g_setOrig = nullptr;
 ID3D11DeviceContext* g_ctx = nullptr;  // DCS's immediate context (AddRef)
 ID3D11Device* g_dcsDev = nullptr;
+// shcat_capture.h ([Diag] ShaderCatalog, measure only): told of every compute shader DCS creates; nullptr unless on.
+std::atomic<void (*)(const void*, SIZE_T)> g_createObs{nullptr};
 
 HRESULT STDMETHODCALLTYPE H_CreateCs(ID3D11Device* d, const void* code, SIZE_T n, ID3D11ClassLinkage* link,
                                      ID3D11ComputeShader** out) {
   const HRESULT hr = g_createOrig(d, code, n, link, out);
-  if (FAILED(hr) || !out || !*out || !code || link || t_ownCreate) return hr;
+  if (FAILED(hr) || !out || !*out || !code || t_ownCreate) return hr;
+  if (auto f = g_createObs.load(std::memory_order_relaxed)) f(code, n);
+  if (link) return hr;
   g_createCalls.fetch_add(1, std::memory_order_relaxed);
   DiagInsert(g_created, *out);
   const int k = MatchStock(code, n);

@@ -506,6 +506,8 @@ inline void RecVerify(void* pass, const PassRec& r) {
 std::mutex g_createMu;
 std::unordered_map<void*, std::array<uint8_t, 16>> g_created;  // shader object -> DXBC checksum
 std::atomic<bool> g_createHooked{false};
+// shcat_capture.h ([Diag] ShaderCatalog, measure only): told of every PS / VS / GS DCS creates; nullptr unless that key is on.
+std::atomic<void (*)(const void*, SIZE_T)> g_createObs{nullptr};
 using CreatePsFn = HRESULT(STDMETHODCALLTYPE*)(ID3D11Device*, const void*, SIZE_T, ID3D11ClassLinkage*, ID3D11PixelShader**);
 using CreateVsFn = HRESULT(STDMETHODCALLTYPE*)(ID3D11Device*, const void*, SIZE_T, ID3D11ClassLinkage*, ID3D11VertexShader**);
 using CreateGsFn = HRESULT(STDMETHODCALLTYPE*)(ID3D11Device*, const void*, SIZE_T, ID3D11ClassLinkage*, ID3D11GeometryShader**);
@@ -514,13 +516,27 @@ CreateVsFn g_createVs = nullptr;
 CreateGsFn g_createGs = nullptr;
 void** g_createSlot[3] = {};
 void NoteCreated(void* obj, const void* code, SIZE_T n) {
+  if (auto f = g_createObs.load(std::memory_order_relaxed)) f(code, n);
   if (!obj || !code || n < 20 || memcmp(code, "DXBC", 4) != 0) return;
   std::array<uint8_t, 16> h;
   memcpy(h.data(), static_cast<const uint8_t*>(code) + 4, 16);
   std::lock_guard<std::mutex> lock(g_createMu);
   if (g_created.size() < 200000) g_created[obj] = h;
 }
+// shcat_variants.h ([D3D] ShaderVariants, default 0): DCS's exact bytes -> our exact variant's; nullptr unless set.
+std::atomic<bool (*)(const void*, SIZE_T, const void**, SIZE_T*)> g_createSubst{nullptr};
 HRESULT STDMETHODCALLTYPE H_CreatePs(ID3D11Device* d, const void* c, SIZE_T n, ID3D11ClassLinkage* l, ID3D11PixelShader** o) {
+  const void* sc = c;
+  SIZE_T sn = n;
+  if (auto s = g_createSubst.load(std::memory_order_relaxed)) {
+    if (s(c, n, &sc, &sn)) {
+      const HRESULT hs = g_createPs(d, sc, sn, l, o);
+      if (SUCCEEDED(hs) && o && *o) {
+        NoteCreated(*o, c, n);  // recorded under DCS's identity
+        return hs;
+      }
+    }
+  }
   const HRESULT hr = g_createPs(d, c, n, l, o);
   if (SUCCEEDED(hr) && o && *o) NoteCreated(*o, c, n);
   return hr;

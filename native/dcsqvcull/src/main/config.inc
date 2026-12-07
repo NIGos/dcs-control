@@ -294,6 +294,9 @@ struct Config {
   int diagTerrainPhases = 0;
   int diagTerrainPhasesSec = 10;
   int diagFrameMarks = 0;
+  int diagShaderCatalog = 0;          // [Diag] ShaderCatalog (shcat_capture.h, f7: every shader DCS creates written once; payload start only)
+  std::wstring diagShaderCatalogDir;
+  uint32_t shaderVariants = 0;        // [D3D] ShaderVariants (shcat_variants.h, f7: exact shader variants at creation; bit 0 forest shadow dither-first; default 0)  // [Diag] ShaderCatalogDir (absolute folder; empty: <module dir>\shaders\)
   int suitePassTimelineSec = 0;            // [Suite] PassTimelineSec: per-frame per-pass CPU timeline + collect timeline
   int suiteChainCensusSec = 0;             // [Suite] ChainCensusSec: culling-chain counts census (R38 rank 3)
   uint32_t suiteGpuBundleTiming = 0;       // [Suite] GpuBundleTiming: mask of the small exact GPU items, ABBA GPU timing
