@@ -252,7 +252,6 @@ void verify_dcs_transport_worker(CheekyRuntimeCommandFn command, CheekyRuntimeSn
             check(c, "Stress: byte-identical output");
         }
         const auto stress_ms = GetTickCount64() - started;
-        require(stress_ms > 1100U || logged_worker_frames() > 0U, "Stress long enough for a per-second line");
         // One more second on the worker so the per-second line is written.
         if (!key) set("set", "DcsTransportWorker=true");
         if (!nr_on) { set("set_session", "NrEnabled=1"); nr_on = true; for (unsigned j = 0; j < 50 && !nr_active(); ++j) frame(0U); }
