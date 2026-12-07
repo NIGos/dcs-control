@@ -12,8 +12,6 @@ void ChainFastAtStart() {
   eshd::AtStart(g_cfg.suiteEarlyShaderCensus);
   // f7 [Diag] ShaderCatalog (measure only, default 0): every shader DCS creates from now on, written once.
   shcat::AtStart(g_cfg.diagShaderCatalog, g_cfg.diagShaderCatalogDir, g_dir);
-  // f7 [D3D] ShaderVariants (default 0): exact variants substituted at creation; the record goes in only with a mask now.
-  shvar::AtStart(g_cfg.shaderVariants);
   // GPU map ([GapDev] Enable, dev ini only, default 0): the same creation record, for classes.csv's shader ids.
   if (g_cfg.gapDev && !eshd::g_createHooked.load())
     Log("gap: [GapDev] Enable=1 at payload start: shader creation record %s",
@@ -71,7 +69,6 @@ void TickEngineParts() {
       (g_cfg.shaderFast || sfast::g_mask.load() || sfast::g_extLive.load() || sfast::g_live.load()))
     sfast::Apply(g_engineOff.load() ? 0 : g_cfg.shaderFast);  // R36 (default 3; off at 0)
   if (!g_benchRunningFlag.load()) ApplyWaterSkip(g_engineOff.load());  // W1 (default 0: nothing installed)
-  shvar::Tick(g_engineOff.load() ? 0u : g_cfg.shaderVariants);  // f7 [D3D] ShaderVariants (acts at the next creation)
   {  // W1: the "water skip:" line every 10 s while its intercept is in (only when counters moved)
     static ULONGLONG lastW1 = 0;
     if (ptiming::g_intercept.load() && GetTickCount64() - lastW1 >= 10000) {

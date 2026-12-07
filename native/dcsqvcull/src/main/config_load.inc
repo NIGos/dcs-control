@@ -288,7 +288,6 @@ void LoadConfig(bool initial) {
     c.suitePeriphCensus = s <= 0 ? 0 : (std::max)(5, (std::min)(3600, s));
   }
   c.shaderFast = qvini::Mask(L"D3D", L"ShaderFast", 3, 0x3, ini.c_str());  // R36, decimal or 0x hex
-  c.shaderVariants = qvini::Mask(L"D3D", L"ShaderVariants", 0, 0x1, ini.c_str());  // f7 shcat_variants.h (default 0)
   // addsubobjects grid (asub_grid.h, "Faster object culling"); live (the worker applies a change within a second)
   c.asubGpuGrid = GetPrivateProfileIntW(L"ChainFast", L"AsubGpuGrid", 0, ini.c_str()) != 0 ? 1 : 0;
   c.asubGpuGridTiming = static_cast<int>(GetPrivateProfileIntW(L"ChainFast", L"AsubGpuGridTiming", 0, ini.c_str())) & 1;

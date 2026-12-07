@@ -523,20 +523,7 @@ void NoteCreated(void* obj, const void* code, SIZE_T n) {
   std::lock_guard<std::mutex> lock(g_createMu);
   if (g_created.size() < 200000) g_created[obj] = h;
 }
-// shcat_variants.h ([D3D] ShaderVariants, default 0): DCS's exact bytes -> our exact variant's; nullptr unless set.
-std::atomic<bool (*)(const void*, SIZE_T, const void**, SIZE_T*)> g_createSubst{nullptr};
 HRESULT STDMETHODCALLTYPE H_CreatePs(ID3D11Device* d, const void* c, SIZE_T n, ID3D11ClassLinkage* l, ID3D11PixelShader** o) {
-  const void* sc = c;
-  SIZE_T sn = n;
-  if (auto s = g_createSubst.load(std::memory_order_relaxed)) {
-    if (s(c, n, &sc, &sn)) {
-      const HRESULT hs = g_createPs(d, sc, sn, l, o);
-      if (SUCCEEDED(hs) && o && *o) {
-        NoteCreated(*o, c, n);  // recorded under DCS's identity
-        return hs;
-      }
-    }
-  }
   const HRESULT hr = g_createPs(d, c, n, l, o);
   if (SUCCEEDED(hr) && o && *o) NoteCreated(*o, c, n);
   return hr;
