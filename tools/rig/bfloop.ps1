@@ -8,8 +8,10 @@ param([string]$BuildDir = 'split-b-build', [string]$Test = '', [string]$WorkDir 
 $r = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..')); $lock = if ($env:DCSC_QUIET_LOCK) { [IO.Path]::GetFullPath($env:DCSC_QUIET_LOCK) } else { "$r\artifacts\.lane\quiet.lock" }      # one lock for every checkout of a machine: DCSC_QUIET_LOCK
 $port = if ($WorkRoot) { [IO.Path]::GetFullPath($WorkRoot) } else { "$r\artifacts\rig\builds" }
 $b = "$port\$BuildDir"
-for ($i = 0; $i -lt ($WaitMinutes * 3) -and (Test-Path $lock); $i++) { Start-Sleep -Seconds 20 }
+$busyFlag = if ($env:DCSC_PILOT_BUSY) { [IO.Path]::GetFullPath($env:DCSC_PILOT_BUSY) } else { Join-Path (Split-Path $lock) 'pilot-busy.flag' }   # the pilot uses the PC: like the lock
+for ($i = 0; $i -lt ($WaitMinutes * 3) -and ((Test-Path $lock) -or (Test-Path $busyFlag)); $i++) { Start-Sleep -Seconds 20 }
 if (Test-Path $lock) { "STILL LOCKED: " + (Get-Content $lock); exit 3 }
+if (Test-Path $busyFlag) { "PILOT BUSY: $busyFlag exists"; exit 3 }
 if (Get-Process DCS, cl, link, ninja, ctest, MSBuild -ErrorAction SilentlyContinue) { "machine busy (DCS or a build): not starting"; exit 4 }
 [IO.Directory]::CreateDirectory((Split-Path $lock -Parent)) | Out-Null; "rig bfloop.ps1, loop $Test until it fails, started $(Get-Date -Format HH:mm), $Minutes min" | Set-Content $lock
 try {

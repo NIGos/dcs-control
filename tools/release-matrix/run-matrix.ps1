@@ -66,6 +66,7 @@ if (-not $AtmosxBackup) { $AtmosxBackup = Join-Path $SavedGamesDcs 'ATMOSX Backu
 if (-not $PimaxCtl) { $PimaxCtl = @((Join-Path $Top 'tools\runtime-probe\bin\pimax_ctl.exe'), (Join-Path $Main 'tools\runtime-probe\bin\pimax_ctl.exe')) | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1; if (-not $PimaxCtl) { $PimaxCtl = Join-Path $Main 'tools\runtime-probe\bin\pimax_ctl.exe' } }
 if (-not $PimaxClient) { $PimaxClient = Join-Path $env:ProgramFiles 'Pimax\PimaxClient\pimaxui\PimaxClient.exe' }
 if (-not $QuietLock) { $QuietLock = Join-Path $Main 'artifacts\.lane\quiet.lock' }
+$BusyFlag = if ($env:DCSC_PILOT_BUSY) { [IO.Path]::GetFullPath($env:DCSC_PILOT_BUSY) } else { Join-Path (Split-Path $QuietLock) 'pilot-busy.flag' }
 if (-not $Cli) { $Cli = Join-Path $env:LOCALAPPDATA 'Programs\DcsControl\files\DcsVr.Cli.exe' }
 $Cli = [IO.Path]::GetFullPath($Cli)
 $State = Join-Path $env:LOCALAPPDATA 'DcsControl'
@@ -414,7 +415,7 @@ $saveResults = { Write-Utf8 (Join-Path $OutDir 'results.json') ($res | ConvertTo
 $t0 = Get-Date
 while ($true) {
   $busy = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -in $BuildProcs -or $_.ProcessName -like 'xrfg*' } | ForEach-Object { $_.ProcessName } | Sort-Object -Unique)
-  $held = Test-Path -LiteralPath $QuietLock
+  $held = (Test-Path -LiteralPath $QuietLock) -or (Test-Path -LiteralPath $BusyFlag)   # pilot-busy.flag: the pilot uses the PC
   if (-not $busy -and -not $held) {
     try { [IO.Directory]::CreateDirectory((Split-Path $QuietLock)) | Out-Null; $fs = [IO.File]::Open($QuietLock, 'CreateNew', 'Write'); $w = New-Object IO.StreamWriter($fs); $w.WriteLine($lockText); $w.Dispose(); $lockMine = $true; break }
     catch [IO.IOException] { }   # taken between the look and the create: wait again

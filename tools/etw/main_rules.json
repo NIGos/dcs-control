@@ -1,0 +1,40 @@
+{
+ "about": "stacks.py main: categories of a Main-thread sample, first match wins; 'frame' is a regex over each frame (module!function or module+0xrva), 'where' any (whole stack) or leaf (innermost frame only). Edit freely; DCS.exe has no symbols, so its pacer is recognised by the waits / yields it calls.",
+ "categories": [
+  {
+   "name": "lua",
+   "frame": "^(lua[0-9.]*|luajit[0-9.]*)\\.dll|!ED_lua_|lua_pcall|luaV_execute|lj_",
+   "where": "any"
+  },
+  {
+   "name": "pacer",
+   "frame": "!(Sleep|SleepEx|SwitchToThread|NtYieldExecution|ZwYieldExecution|NtDelayExecution|ZwDelayExecution|QueryPerformanceCounter|RtlQueryPerformanceCounter)$",
+   "where": "any"
+  },
+  {
+   "name": "kernel wait",
+   "frame": "!(NtWaitForSingleObject|NtWaitForMultipleObjects|ZwWaitForSingleObject|ZwWaitForMultipleObjects|NtWaitForAlertByThreadId|ZwWaitForAlertByThreadId)$",
+   "where": "any"
+  },
+  {
+   "name": "d3d / driver",
+   "frame": "^(d3d11|dxgi|d3d12|nvwgf2umx|nvwgf2um|nvldumdx|dxcore)\\.dll",
+   "where": "any"
+  },
+  {
+   "name": "openxr / layers",
+   "frame": "^(openxr_loader|libopenxr|xr_|ofxr|quadviews|xr-)",
+   "where": "any"
+  },
+  {
+   "name": "dcs.exe",
+   "frame": "^dcs\\.exe",
+   "where": "leaf"
+  },
+  {
+   "name": "dcs modules",
+   "frame": "^(edcore|edterrain|world|visualizer|scene|wwt|edobjects|transport|effects|sound|inputs|weapons|flightmodel|lockon|net)",
+   "where": "leaf"
+  }
+ ]
+}
