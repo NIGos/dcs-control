@@ -23,11 +23,18 @@ function Test-TimingCtest([string[]]$Arguments) {
     return $false
 }
 
-if ($MyInvocation.InvocationName -eq '.') { return }   # dot-sourced by the tests: functions only
-$what = 'ctest ' + (($args | Select-Object -First 6) -join ' ')
-if (Test-TimingCtest @($args)) {
-    try { if (-not (Test-TimingAllowed $what)) { exit 3 } } catch { Write-Host $_.Exception.Message; exit 4 }
-} else {
-    try { [void](Wait-QuietLock -What $what) } catch { Write-Host $_.Exception.Message; exit 4 }
+# The gate's verdict for one ctest run: 0 = go, 3 = refused (pilot busy), 4 = the lock was not released in time.
+# Scripts that start ctest themselves (build-upstream.ps1, which cannot go through msvc.cmd) dot-source this file and
+# call it right before each ctest, so every run waits, not only the build start.
+function Get-CtestGateCode([string[]]$CtestArguments) {
+    $what = 'ctest ' + (($CtestArguments | Select-Object -First 6) -join ' ')
+    if (Test-TimingCtest @($CtestArguments)) {
+        try { if (-not (Test-TimingAllowed $what)) { return 3 } } catch { Write-Host $_.Exception.Message; return 4 }
+    } else {
+        try { [void](Wait-QuietLock -What $what) } catch { Write-Host $_.Exception.Message; return 4 }
+    }
+    return 0
 }
-exit 0
+
+if ($MyInvocation.InvocationName -eq '.') { return }   # dot-sourced: functions only
+exit (Get-CtestGateCode @($args))

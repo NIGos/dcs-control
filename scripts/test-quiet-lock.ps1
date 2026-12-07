@@ -115,6 +115,30 @@ try {
     Check 'msvc.cmd ctest -L bench: pilot busy stops it (3)' ($LASTEXITCODE -eq 3)
     Clear-Lane
 
+    # Get-CtestGateCode (dot-sourced, as build-upstream.ps1 uses it before its direct ctest): same verdicts
+    Clear-Lane
+    Check 'gate fn: quiet lane = 0' ((Get-CtestGateCode @('--test-dir', 'x', '-E', '(a|b)')) -eq 0)
+    New-Item -ItemType File -Path $env:DCSC_PILOT_BUSY | Out-Null
+    Check 'gate fn: pilot busy, -L bench = 3' ((Get-CtestGateCode @('--test-dir', 'x', '-L', 'bench') 6> $null) -eq 3)
+    Remove-Item -LiteralPath $env:DCSC_PILOT_BUSY
+    Set-Lock 'bench-runner, x'
+    $env:DCSC_QUIET_WAIT_SEC = '0'
+    Check 'gate fn: foreign lock, no wait = 4' ((Get-CtestGateCode @('--test-dir', 'x') 6> $null) -eq 4)
+    $env:DCSC_LOCK_OWNER = 'bench-runner'
+    Check 'gate fn: own lock = 0' ((Get-CtestGateCode @('--test-dir', 'x')) -eq 0)
+    Remove-Item Env:DCSC_LOCK_OWNER, Env:DCSC_QUIET_WAIT_SEC
+    $env:DCSC_QUIET_WAIT_SEC = '3'; $env:DCSC_QUIET_POLL_SEC = '1'
+    $job = Start-ThreadJob -ScriptBlock { param($p) Start-Sleep -Milliseconds 1200; Remove-Item -LiteralPath $p } -ArgumentList $env:DCSC_QUIET_LOCK
+    Check 'gate fn: waits for a lock released within the timeout = 0' ((Get-CtestGateCode @('--test-dir', 'x') 6> $null) -eq 0)
+    $job | Wait-Job | Remove-Job
+    Remove-Item Env:DCSC_QUIET_WAIT_SEC, Env:DCSC_QUIET_POLL_SEC
+    Clear-Lane
+    # build-upstream.ps1: its direct ctest call is gated right before it runs (not only at the build start)
+    $bu = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'build-upstream.ps1') -Raw
+    $gateAt = $bu.IndexOf('Get-CtestGateCode $testOptions'); $runAt = $bu.IndexOf('& $ctest @testOptions')
+    Check 'build-upstream.ps1: gate right before the direct ctest' ($gateAt -gt 0 -and $runAt -gt $gateAt)
+    Check 'build-upstream.ps1: no other direct ctest call' (([regex]::Matches($bu, '&\s*\$ctest\b')).Count -eq 1)
+
     # build-jobs.ps1: Get-BuildJobs waits once for a foreign lock, then counts as usual
     Set-Lock 'bench-runner, x'
     $env:DCSC_QUIET_WAIT_SEC = '0'
