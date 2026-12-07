@@ -18,6 +18,9 @@
                      markers
     pmc         G8b  kernel LOADER+PROC_THREAD+CSWITCH, hardware counters InstructionRetired,TotalCycles on every
                      CSwitch (xperf -pmc ... CSWITCH strict); markers
+    vidmm       G1   kernel LOADER+PROC_THREAD, Microsoft-Windows-DxgKrnl Base|Resource|Memory (0xC1) level 5, with a
+                     rundown (-capturestate, same keywords) at start and stop: the allocations that exist and their
+                     owners, eviction / residency traffic in between (VRAM audit G1). Parser: vidmm.py
     rtmiss      R1.4B kernel LOADER+PROC_THREAD+CSWITCH+PMC_PROFILE, samples with stacks on TotalCycles (every 5 M),
                      FRRetiredx86Instructions (5 M), DCAccess (2 M) and ICMiss (20 k); intervals set for the run, back
                      to 65536 / timer 10000 after. On this Ryzen 7 9800X3D DcacheMisses and CacheMisses give no
@@ -96,6 +99,7 @@ $Profiles = [ordered]@{
   dpcisr     = @{ g = 'G5';  kernel = 'LOADER+PROC_THREAD+CSWITCH+DISPATCHER+PROFILE+DPC+INTERRUPT'; stack = 'Profile+CSwitch+ReadyThread'; pmc = ''; dxc = ''; sched = ''; sec = 20 }
   mainstacks = @{ g = 'G7';  kernel = 'LOADER+PROC_THREAD+CSWITCH+DISPATCHER+PROFILE'; stack = 'Profile+CSwitch+ReadyThread'; pmc = ''; dxc = ''; sched = ''; sec = 30 }
   pmc        = @{ g = 'G8b'; kernel = 'LOADER+PROC_THREAD+CSWITCH'; stack = ''; pmc = 'InstructionRetired,TotalCycles'; dxc = ''; sched = ''; sec = 120 }
+  vidmm      = @{ g = 'G1';  kernel = 'LOADER+PROC_THREAD'; stack = ''; pmc = ''; dxc = "${dxg}:0xC1:5"; sched = ''; rundown = "${dxg}:0xC1:5"; sec = 20 }
   rtmiss     = @{ g = 'R1.4B'; kernel = 'LOADER+PROC_THREAD+CSWITCH+PMC_PROFILE'; stack = 'PmcInterrupt'; pmc = ''; pmcprofile = 'TotalCycles,FRRetiredx86Instructions,DCAccess,ICMiss'; profint = @(@('TotalCycles', 5000000), @('FRRetiredx86Instructions', 5000000), @('DCAccess', 2000000), @('ICMiss', 20000)); dxc = ''; sched = ''; sec = 15 }
 }
 $Sessions = @('DcsCtlUser', 'DcsCtlSched')   # ours; the kernel one is "NT Kernel Logger"
@@ -208,6 +212,7 @@ try {
     X @('-capturestate', 'DcsCtlSched', $P.sched) $log | Out-Null
     X @('-capturestate', 'DcsCtlUser', $P.dxc) $log | Out-Null
   }
+  if ($P.rundown) { X @('-capturestate', 'DcsCtlUser', $P.rundown) $log | Out-Null }   # vidmm: allocations that exist now
   $sw = [Diagnostics.Stopwatch]::StartNew(); $seq = 0
   while ($sw.Elapsed.TotalSeconds -lt $Seconds) {
     $bench.Sync([Diagnostics.Stopwatch]::GetTimestamp(), $seq); $seq++
@@ -216,6 +221,7 @@ try {
   $bench.Sync([Diagnostics.Stopwatch]::GetTimestamp(), $seq); $seq++
   $status.syncs = $seq
   if ($P.sched) { X @('-capturestate', 'DcsCtlSched', $P.sched) $log | Out-Null }
+  if ($P.rundown) { X @('-capturestate', 'DcsCtlUser', $P.rundown) $log | Out-Null }   # vidmm: and at the end
   $files = @($kfile)
   foreach ($s in @('DcsCtlSched', 'DcsCtlUser')) { if ($started -contains $s) { X @('-stop', $s) $log | Out-Null; $started = $started | Where-Object { $_ -ne $s } } }
   $r = X @('-stop') $log; $started = $started | Where-Object { $_ -ne 'kernel' }
