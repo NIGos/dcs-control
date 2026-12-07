@@ -1932,7 +1932,7 @@ void MaskCostAdd(int64_t t0, bool replay);
   }                                                                    \
   g_mkReplay = false;                                                  \
   g_mkDepthNext = false;                                               \
-  if (g_mkCarry.bs) MaskCarryDrop(); /* E2: not taken by a replay */   \
+  if (c == g_s.ctx && g_mkCarry.bs) MaskCarryDrop(); /* E2, DCS's ctx */\
   if (ours) DrawPostSeh(act);
 bool SplitDrawSeh(ID3D11DeviceContext* c, UINT n, UINT sv);  // below (cockpit ipd phase 2)
 void STDMETHODCALLTYPE DhDraw(ID3D11DeviceContext* c, UINT n, UINT sv) {
