@@ -1,7 +1,8 @@
 // Packed-billboard (merge-instancing) and shadow-crown-order microbenchmark for DCS Control.
 // GEOMETRY.md items #1 and #2. Standalone D3D11, offscreen, no window.
 //
-//   bench.exe [--smoke] [--suite all|pack|shadow] [--reps N] [--warm N] [--out DIR]
+//   bench.exe [--smoke] [--setup-only] [--suite all|pack|shadow|k1ppin|...] [--reps N] [--warm N] [--out DIR]
+// --setup-only (k1p suites): builds every row, draws the byte compare and pipeline statistics, stops before timing.
 //
 // Suite "pack" (#1): ~1 M instances of a 10-vertex / 18-index billboard. K=1 (stock-like:
 // DrawIndexedInstancedIndirect, VS indexes the instance list by SV_InstanceID) versus a mesh with K
@@ -1167,6 +1168,7 @@ struct K1pRow {
 static std::vector<K1pRow> g_k1p;
 static int g_objMode = 0;
 static int g_alignMode = 0, g_alignStep = 4;  // 5 = k1ppin
+static bool g_setupOnly = false;  // --setup-only: build every row, draw the byte compare, stop before any timing
 static const char* kPinProbeHlsl = R"(
 struct VI { float3 a : TEXCOORD0; float3 b : TEXCOORD1; int c : TEXCOORD2; float2 d : TEXCOORD3; float4 e : TEXCOORD4; float f : TEXCOORD5; float3 g : TEXCOORD6; int h : TEXCOORD7; };
 float4 VSPin(VI v, uint iid : SV_InstanceID) : SV_Position {
@@ -1529,7 +1531,7 @@ static void runDcs(bool smoke, int warm, int reps, std::vector<DcsRow>& rows, Dc
     auto listSrv = srvTyped(listBuf.Get(), DXGI_FORMAT_R32_UINT, N);
     uint32_t n4[4] = {N, 0, 0, 0};
     g_ctx->UpdateSubresource(cntBuf.Get(), 0, nullptr, n4, 0, 0);
-    if (g_alignMode) {
+    if (g_alignMode && g_alignMode != 5) {  // k1ppin (5): one args buffer per VB, argBig is null (crashed here)
       std::vector<uint8_t> ad(vars.size() * (g_alignMode >= 2 ? 49152 : 4096), 0);
       for (auto& v : vars) { uint32_t a[5] = {18u * v.K, (N + v.K - 1) / v.K, 0, 0, 0}; memcpy(&ad[v.argOff], a, sizeof a); }
       g_ctx->UpdateSubresource(argBig.Get(), 0, nullptr, ad.data(), 0, 0);
@@ -1610,6 +1612,14 @@ static void runDcs(bool smoke, int warm, int reps, std::vector<DcsRow>& rows, Dc
     }
     std::vector<D3D11_QUERY_DATA_PIPELINE_STATISTICS> pst(vars.size());
     for (size_t i = 0; i < vars.size(); ++i) { clear(i); pst[i] = pipeStats([&] { draw(i); }); }
+    if (g_setupOnly) {
+      size_t mm = 0, drawn = 0;
+      for (size_t i = 0; i < vars.size(); ++i) mm += mis[i], drawn += pst[i].IAPrimitives != 0;
+      printf("setup-only %s N=%u: %zu rows built, %zu drew primitives, %zu mismatching bytes; no timing run\n", Vw.name, N,
+             vars.size(), drawn, mm);
+      fflush(stdout);
+      continue;
+    }
     auto ms = timeRounds(vars.size(), warm, reps, clear, draw);
     if (k1pMode && g_alignMode == 5) {
       const int nr = 5;
@@ -1716,7 +1726,8 @@ int main(int argc, char** argv) {
     else if (a == "--reps" && i + 1 < argc) reps = atoi(argv[++i]);
     else if (a == "--warm" && i + 1 < argc) warm = atoi(argv[++i]);
     else if (a == "--out" && i + 1 < argc) outDir = argv[++i];
-    else { fprintf(stderr, "usage: bench [--smoke] [--suite all|dcs|pack|shadow] [--reps N] [--warm N] [--out DIR]\n"); return 1; }
+    else if (a == "--setup-only") g_setupOnly = true;
+    else { fprintf(stderr, "usage: bench [--smoke] [--setup-only] [--suite all|dcs|pack|shadow|k1p|k1ppin|...] [--reps N] [--warm N] [--out DIR]\n"); return 1; }
   }
   if (reps < 0) reps = smoke ? 5 : 200;
   if (warm < 0) warm = smoke ? 2 : 20;
@@ -1791,6 +1802,7 @@ int main(int argc, char** argv) {
   if (suite == "k1p") {
     runDcs(smoke, warm, reps, drow, dinfo, log, true, outDir);
     if (!dinfo.ok) { printf("k1p suite SKIPPED: %s\n", dinfo.why.c_str()); return 6; }
+    if (g_setupOnly) { printf("setup-only: done, nothing written\n"); return 0; }
     time_t now = time(nullptr); tm lt; localtime_s(&lt, &now);
     char ts[32]; strftime(ts, sizeof ts, "%Y%m%d-%H%M%S", &lt);
     FILE* f = fopen((outDir + "\\k1p_" + ts + ".csv").c_str(), "w");
