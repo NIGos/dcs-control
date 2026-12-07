@@ -515,6 +515,9 @@ DWORD WINAPI WorkerThread(void*) {
       // R139 VRS probe ([Suite] VrsProbe, default 0): only its start gate here (steady frames); the probe itself is
       // a suite phase.
       if (vrsp::g_keyBlock.load(std::memory_order_relaxed) > 0) vrsp::NoteFrames(g_quadFrame.load());
+      // [Bench] FrameAb (measure only, default 0): before ConfigurePerception, which applies [D3D] RtLeanOff unless a
+      // frame-block A/B run owns it.
+      TickFrameAb(po);
       // Fixation depth (Depth boost): not an optimization, so neither the kill
       // switch nor a benchmark turns it off.
       ConfigurePerception();  // scene cut, cockpit ipd, helmet, ownship (PerceptionOnly too)

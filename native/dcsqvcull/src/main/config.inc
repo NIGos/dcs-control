@@ -248,6 +248,17 @@ struct Config {
   int prefetchSpinCap = 600;               // [Prefetch] SpinCap: skips per thread before a 1 ms sleep (0 off, 64-100000)
   // Measurement kit (measure_kit.h, LIVE_MEASUREMENT_PLAN.md; all measure-only, default off):
   bool benchPassMs = false;                // [Bench] PassMs: render-thread pass ms and G-buffer pass ms per A/B block
+  // Frame-block A/B (frame_ab.h, main/frame_ab.inc; measure only, live): [Bench] FrameAb 0 off / 1 A/B / 2 A/A (both
+  // arms the configured value), FrameAbLever (RtLeanOff), FrameAbMask (the RtLeanOff bits held off in the OFF arm and
+  // on in the ON arm), FrameAbFrames / FrameAbGuard (32 / 4), FrameAbPassMs (the top-level pass column, 1),
+  // FrameAbLogSec (the summary line, 10 s).
+  int frameAb = 0;
+  int frameAbLever = 1;
+  uint32_t frameAbMask = 0;
+  int frameAbFrames = 32;
+  int frameAbGuard = 4;
+  bool frameAbPassMs = true;
+  int frameAbLogSec = 10;
   int suitePassTimelineSec = 0;            // [Suite] PassTimelineSec: per-frame per-pass CPU timeline + collect timeline
   int suiteChainCensusSec = 0;             // [Suite] ChainCensusSec: culling-chain counts census (R38 rank 3)
   uint32_t suiteGpuBundleTiming = 0;       // [Suite] GpuBundleTiming: mask of the small exact GPU items, ABBA GPU timing

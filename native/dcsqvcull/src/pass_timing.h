@@ -152,7 +152,25 @@ inline bool UnpredUpload(ID3D11Resource* d, UINT ds, const D3D11_BOX* b, const v
   return false;
 }
 
+__forceinline void HookBody(void* pass, uint64_t frame);
+// [Bench] FrameAb's pass column (frame_ab.h): the TSC ticks of each top-level pass (its execute and every payload
+// callback around it), summed per frame on the render thread. Off: one relaxed load per pass. Its own nesting flag:
+// HookBody's fast path (no recording, no callback) calls DCS's execute without counting t_depth, so a nested pass would
+// look top-level there.
+thread_local bool t_abTop = false;
 void __fastcall Hook(void* pass, uint64_t frame) {
+  if (frameab::g_passOn.load(std::memory_order_relaxed) && !t_abTop) {
+    t_abTop = true;
+    const uint64_t t0 = __rdtsc();
+    HookBody(pass, frame);
+    frameab::AddPassTicks(__rdtsc() - t0);
+    t_abTop = false;
+    return;
+  }
+  HookBody(pass, frame);
+}
+
+__forceinline void HookBody(void* pass, uint64_t frame) {
   ExecFn run_ = g_orig;
   if (t_depth == 0) {
     qvalog::NoteFrameThread();  // R93: the render thread (main.cpp's async log: its lines never wait)
