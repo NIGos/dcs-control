@@ -21,7 +21,10 @@ Plans:
 Common options: --profile lab|pilot (lab = FG off, DLSS 5 off, LAB_PROFILES.md; pilot = the pilot's profile copy as is,
 freeVram false in both), --mission <miz> (default: the template's), --tools <folder> (the tools\\etw folder on the
 rig; default: next to this file), --holdpose (adds [Suite] HoldPose=1 to engineIniPre: the module holds the pose on
-top of the simulated head), --playlist (also writes playlist.json for go-fgdiag.next.ps1 -Playlist).
+top of the simulated head), --playlist (also writes playlist.json for go-fgdiag.next.ps1 -Playlist), --fg foveated|normal
+(the frame-generation mode of every flight with FG on, written as the scenario's "fgMode" for the rig runner; default
+foveated = what the pilot flies. VRAM audit item A, 2026-12-07: rig flights used to run normal FG, +2-2.5 GB the pilot
+never has. Use --fg normal only for a test of normal FG itself).
 
 LEVERS (night): [{"name": "spread", "kind": "frameab", "mask": 2048, "frames": 32}, {"name": "k16", "kind": "ini",
 "section": "D3D", "key": "K16", "a": "0", "b": "1", "block": 60}]. kind frameab = the payload's FrameAb (RtLeanOff bits
@@ -85,6 +88,7 @@ def base(o, name, measures, cannot):
         sc['mission'] = o.mission
     po = sc.setdefault('profileOverrides', {})
     po['freeVram'] = False
+    sc['fgMode'] = o.fg
     if o.profile == 'lab':
         po.update(LAB)
     else:
@@ -93,6 +97,7 @@ def base(o, name, measures, cannot):
     pre = sc.setdefault('engineIniPre', {})
     pre.setdefault('General', {})['Beeps'] = '0'
     pre.setdefault('Log', {})['PerfIntervalSec'] = '2'
+    pre['Log']['VramIntervalSec'] = '10'   # the payload's DXGI budget/usage line: the rig VRAM guard's second source
     if o.holdpose:
         pre.setdefault('Suite', {})['HoldPose'] = '1'
     sc['schedule'] = []
@@ -100,6 +105,7 @@ def base(o, name, measures, cannot):
     sc['flyOrder'] = []
     sc['sideEffects'] = [
         'no input, no focus; rig autostart; simulated head and gaze; F2 then F1',
+        f'frame generation, where on: {o.fg} (fgMode {o.fg})',
         f'the pilot profile copy, freeVram off, {"lab profile: FG off, DLSS 5 off" if o.profile == "lab" else "pilot profile as is"}',
         'the pilot profile re-applied after']
     return sc
@@ -260,6 +266,7 @@ def main(argv=None):
     ap.add_argument('--lever-minutes', type=float, default=30.0)
     ap.add_argument('--aa-minutes', type=float, default=10.0)
     ap.add_argument('--playlist', action='store_true')
+    ap.add_argument('--fg', choices=['foveated', 'normal'], default='foveated')
     o = ap.parse_args(argv)
     with open(o.template, encoding='utf-8') as fh:
         o.tpl = json.load(fh)
