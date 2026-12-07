@@ -379,7 +379,7 @@ void Run() {
   const std::string pt = invtest::ReadText(invtest::SrcDir() + L"main\\perception_tick.inc");
   const bool wired = pt.find("qvalog::g_kickOn.store(SmallRt(kSr4LogKick)") != std::string::npos &&
                      (kRtLeanOffDefault & kSr4All) == 0;
-  Check(distinct && all == kSr4All && (earlier | kSr4All) == kRtLeanOffMask && each && wired,
+  Check(distinct && all == kSr4All && (earlier | kSr4All | kSr5All) == kRtLeanOffMask && each && wired,
         "payload hygiene: RtLeanOff bit 16384 distinct from the earlier rounds, kept by the key's mask, holding only "
         "its own lever off, on by default, wired from the key");
 }

@@ -451,6 +451,22 @@ void LoadConfig(bool initial) {
   c.suiteBenchPrefetch = GetPrivateProfileIntW(L"Suite", L"BenchPrefetch", 0, ini.c_str()) != 0;
   // Measurement kit (measure_kit.h, LIVE_MEASUREMENT_PLAN.md): measure-only, default off.
   c.benchPassMs = GetPrivateProfileIntW(L"Bench", L"PassMs", 0, ini.c_str()) != 0;
+  // Frame-block A/B (frame_ab.h, final audit T1 / T2): measure only, live, default off.
+  {
+    const int m = static_cast<int>(GetPrivateProfileIntW(L"Bench", L"FrameAb", 0, ini.c_str()));
+    c.frameAb = m == frameab::kModeAB || m == frameab::kModeAA ? m : frameab::kModeOff;
+    wchar_t lv[64] = {};
+    GetPrivateProfileStringW(L"Bench", L"FrameAbLever", L"RtLeanOff", lv, 64, ini.c_str());
+    c.frameAbLever = frameab::ParseLever(lv);
+    c.frameAbMask = GetPrivateProfileIntW(L"Bench", L"FrameAbMask", 0, ini.c_str());
+    c.frameAbFrames = std::max(static_cast<int>(frameab::kMinFrames),
+                               std::min(static_cast<int>(frameab::kMaxFrames),
+                                        static_cast<int>(GetPrivateProfileIntW(L"Bench", L"FrameAbFrames", 32, ini.c_str()))));
+    c.frameAbGuard = std::max(static_cast<int>(frameab::kMinGuard), std::min(static_cast<int>(frameab::kMaxGuard),
+                                          static_cast<int>(GetPrivateProfileIntW(L"Bench", L"FrameAbGuard", 4, ini.c_str()))));
+    c.frameAbPassMs = GetPrivateProfileIntW(L"Bench", L"FrameAbPassMs", 1, ini.c_str()) != 0;
+    c.frameAbLogSec = std::max(2, std::min(600, static_cast<int>(GetPrivateProfileIntW(L"Bench", L"FrameAbLogSec", 10, ini.c_str()))));
+  }
   c.suitePassTimelineSec = std::max(0, std::min(600, static_cast<int>(GetPrivateProfileIntW(L"Suite", L"PassTimelineSec", 0, ini.c_str()))));
   c.suiteChainCensusSec = std::max(0, std::min(600, static_cast<int>(GetPrivateProfileIntW(L"Suite", L"ChainCensusSec", 0, ini.c_str()))));
   c.suiteGpuBundleTiming = qvini::Mask(L"Suite", L"GpuBundleTiming", 0, 0x1f, ini.c_str());

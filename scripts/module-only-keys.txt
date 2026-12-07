@@ -2,6 +2,13 @@
 # the app never writes: section, key, why the module default is what ships. scripts/check-written-keys.ps1 fails when
 # config_load.inc reads a key of such a section that is neither written (scripts/written-keys.txt) nor listed here, and
 # when a line here is stale (the key is written now, or no longer read). Add a key here only with a reason.
+Bench	FrameAb	measure only (frame-block A/B, final audit T1 / T2, dev ini)
+Bench	FrameAbFrames	measure only (frame-block A/B, final audit T1 / T2, dev ini)
+Bench	FrameAbGuard	measure only (frame-block A/B, final audit T1 / T2, dev ini)
+Bench	FrameAbLever	measure only (frame-block A/B, final audit T1 / T2, dev ini)
+Bench	FrameAbLogSec	measure only (frame-block A/B, final audit T1 / T2, dev ini)
+Bench	FrameAbMask	measure only (frame-block A/B, final audit T1 / T2, dev ini)
+Bench	FrameAbPassMs	measure only (frame-block A/B, final audit T1 / T2, dev ini)
 Bench	PassMs	measure only (measurement kit, dev ini)
 ChainFast	AsubGpuGridBlock	measure only (Faster object culling A/B block tag, dev ini)
 ChainFast	AsubGpuGridLogSec	tuning of AsubGpuGrid (summary line period; default 60)

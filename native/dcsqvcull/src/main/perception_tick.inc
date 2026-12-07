@@ -23,6 +23,29 @@ int OwnshipMode(int configured, bool perceptionOnly) {
   return 1;
 }
 
+// [D3D] RtLeanOff's bits applied: plain flag stores only (the worker's second, or a frame-block A/B's arm switch on the
+// render thread). Bit 4096's hook variant is swapped by texbind::ApplyVariant in ConfigurePerception, never here.
+void ApplyRtLeanOffBits(uint32_t bits) {
+  fixdepth::ckipd::SetRtLeanOff(bits);
+  // rt-audit 2026-12-05 (A_RENDERTHREAD.md levers 1 and 2): 4 / 8 the G-buffer probe's VS memo and back-off, 16 the
+  // table-write region cache.
+  gbrec::g_probeLeanOff.store(bits & (gbrec::kLeanVsMemo | gbrec::kLeanBackoff), std::memory_order_relaxed);
+  d3ds::g_tableWriteCache.store((bits & d3ds::kLeanTableWrite) == 0, std::memory_order_relaxed);
+  // Small render-thread round (2026-12-06, config.inc kSr*): 32 mask replay save, 64 texture-check prefetch, 128 pass
+  // record cache, 256 pass name compare in place; small RT 2 (kSr2*): 512 command lists released off the render
+  // thread, 1024 observer lanes, 2048 DrawPre counters; 8192 mask replay reuse.
+  SetSmallRtOff(bits);
+  // Payload hygiene (config.inc kSr4*): 16384 the idle log writer woken by queued lines (qvalog's own flag: log.inc
+  // comes before config.inc).
+  qvalog::g_kickOn.store(SmallRt(kSr4LogKick), std::memory_order_relaxed);
+  // Prefilter size cache (config.inc kSr5*): 32768.
+  vbsp::g_sizeCacheLeanOff.store((bits & kSr5PrefilterSize) != 0, std::memory_order_relaxed);
+}
+// frame_ab.h: a frame-block A/B's arm value, on the render thread at an arm switch.
+void FrameAbApply(int lever, uint32_t value) {
+  if (lever == frameab::kLeverRtLeanOff) ApplyRtLeanOffBits(value);
+}
+
 // The worker's per-second perception steps (with PerceptionOnly=1 the only
 // ones that install anything). Cockpit at the true eye distance (R31) is
 // configured before fixdepth::Tick, which installs it.
@@ -98,22 +121,13 @@ void ConfigurePerception() {
   fixdepth::ckipd::SetDormant(g_cfg.cockpitIpdDormant);  // R128: [Perception] CockpitIpdDormant
   // Small exact lever R3: [Perception] CockpitTrueIpdOwnshipOneRead; [D3D] SmallExactOff (the A/B) holds it off.
   fixdepth::ckipd::SetOwnOneRead(g_cfg.cockpitTrueIpdOwnshipOneRead && !g_cfg.smallExactOff);
-  // Render-thread efficiency round: [D3D] RtLeanOff (the A/B's kill bits; logged when it changes).
+  // Render-thread efficiency round: [D3D] RtLeanOff (the A/B's kill bits; logged when it changes). While a frame-block
+  // A/B ([Bench] FrameAb, frame_ab.inc) alternates it, the run applies it per frame block on the render thread instead.
   {
     static uint32_t logged = ~0u;
-    fixdepth::ckipd::SetRtLeanOff(g_cfg.rtLeanOff);
-    // rt-audit 2026-12-05 (A_RENDERTHREAD.md levers 1 and 2): 4 / 8 the G-buffer probe's VS memo and back-off, 16 the
-    // table-write region cache.
-    gbrec::g_probeLeanOff.store(g_cfg.rtLeanOff & (gbrec::kLeanVsMemo | gbrec::kLeanBackoff), std::memory_order_relaxed);
-    d3ds::g_tableWriteCache.store((g_cfg.rtLeanOff & d3ds::kLeanTableWrite) == 0, std::memory_order_relaxed);
-    // Small render-thread round (2026-12-06, config.inc kSr*): 32 mask replay save, 64 texture-check prefetch, 128 pass
-    // record cache, 256 pass name compare in place.
-    SetSmallRtOff(g_cfg.rtLeanOff);
-    // Payload hygiene (config.inc kSr4*): 16384 the idle log writer woken by queued lines (qvalog's own flag: log.inc
-    // comes before config.inc).
-    qvalog::g_kickOn.store(SmallRt(kSr4LogKick), std::memory_order_relaxed);
-    // Small RT 2 (config.inc kSr2*): 512 command lists released off the render thread, 1024 observer lanes, 2048
-    // DrawPre counters, 4096 texture-bind one flag load (the hook variant swapped here); [D3D] SmallRt2Timing its scopes.
+    if (!frameab::g_ownsRtLean.load(std::memory_order_acquire)) ApplyRtLeanOffBits(g_cfg.rtLeanOff);
+    // Small RT 2 (config.inc kSr2*): 4096 texture-bind one flag load (the hook variant swapped here; a frame-block A/B
+    // holds this bit at its configured value); [D3D] SmallRt2Timing its scopes.
     srt2::g_timing.store(g_cfg.smallRt2Timing, std::memory_order_relaxed);
     texbind::ApplyVariant();
     if (logged != g_cfg.rtLeanOff) {
