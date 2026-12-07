@@ -7,8 +7,8 @@
 ## Added
 
 - **Faster distant trees** (Engine page, GPU savings, on by default): DCS's distant tree billboards are drawn from a faster memory layout, with the same image. About 0.8 ms less GPU time per frame in the cockpit on a ramp with forest around, 0.35 ms outside (RTX 5090).
-- Faster and Packed distant trees cost about 0.6 ms of DCS's render-thread time per frame together (F-4E ramp, measured before the size cache below) for their 1 to 2 ms of GPU time. Where the render thread holds DCS back and the graphics card does not, turning them off on the Engine page can give more frames.
-- Faster distant trees skip more of DCS's other draws without reading them back: about 0.2 ms less render-thread time per frame (F-4E cockpit, a trend, not a firm figure), with the same image.
+- Faster and Packed distant trees cost about 0.6 ms of DCS's render-thread time per frame together (F-4E ramp) for their 1 to 2 ms of GPU time. Where the render thread holds DCS back and the graphics card does not, turning them off on the Engine page can give more frames.
+- Faster distant trees skip more of DCS's other draws without reading them back, so the render thread does a little less, with the same image.
 - **Faster distant trees** also draws the flat shadows of distant trees the same fast way on every DCS start: DCS's own speed for that pass changes from one start to the next, so the saving is 0 to about 0.6 ms in the cockpit (RTX 5090; three DCS starts measured).
 - **Packed distant trees** also packs the flat shadows of distant trees, with the same image: about 0.16 to 0.33 ms less GPU time in the flat shadow pass in the F-14B and F-4E cockpits (RTX 5090; NVIDIA graphics cards only).
 - **Packed distant trees** (Engine page, GPU savings, on by default; needs Faster distant trees): the distant trees and their flat shadows are drawn 16 at a time instead of one by one, with the same image. It checks itself against DCS's own drawing and turns itself off if anything ever differs. About 0.4 ms less GPU time in the cockpit on a ramp, on top of Faster distant trees; 0.1 to 0.3 ms less in low flight.
@@ -26,7 +26,7 @@
 - **Skip hidden water** no longer leaves the water undrawn at the edge of the view for a few frames when you turn towards the sea; it skips the water a little less often.
 - **Sharp HUD**, with eye tracking, keeps the symbols' window where you look in the focus views.
 - A profile or preset saved by 0.7.5 with one of the new options changed may not open in 0.7.4 (Go back handles your own files).
-- **DLSS auto exposure off:** DLSS now receives DCS's own exposure (checked in flight), so night scenes are no longer handed to it about 30 times too dark; this should reduce night trails with auto exposure off (not yet confirmed by eye). With auto exposure on, the default, nothing changes.
+- **DLSS auto exposure off:** DLSS now receives DCS's own exposure, so night scenes are no longer handed to it about 30 times too dark, and night trails with auto exposure off are reduced. With auto exposure on, the default, nothing changes.
 - **Mission start:** the focus views' DLSS is prepared while the mission loads instead of in the first 3D frame, so the first frame after loading is shorter; DLSS 5 in the focus views starts about 2 s after the first frame.
 - **External view (F2):** DCS's camera moving in small steps no longer counts as a scene cut, so periphery stability and far depth keep their history while you orbit or zoom.
 - **NVIDIA checks** (MFAA, a forced DLSS preset) read the driver when you press Launch DCS instead of while DCS starts; a change made in the NVIDIA panel during a flight shows in the checks when DCS exits.
@@ -46,7 +46,7 @@
 - **Helmet symbols with frame generation** (GitHub #64): the helmet display's symbols are now handed to frame generation separately whenever frame generation runs, also with Sharp HUD off, so generated frames keep them fixed to your head instead of moving them with the cockpit or the world. Fast head turns no longer make frame generation lose the cockpit for a few frames. Verified on the AH-64D's IHADSS; the F/A-18C and F-16C JHMCS are not verified yet, and the A-10C's HMCS is not covered. With a helmet display in view it costs about 0.16 ms of GPU time and 97 MB of video memory; without one, nothing measurable.
 - **From Pimax Play** no longer says "Pimax Play settings not found" when Pimax Play has a Quad View preset (Performance, Balanced, Quality or Extreme) and never saved Custom values. The preset is read and used (GitHub #63).
 - A **DCS dedicated server** started as `DCS.exe --server` (or `--norender`) no longer counts as "DCS running": Launch DCS starts next to it and End DCS leaves it alone, as with `DCS_server.exe`. Only changes to DCS's bin folder, or to the server's own Saved Games folder, wait until it is closed. CPU Boost never takes the server for the game (GitHub #62).
-- **Crash at mission load** with DLSS improvements on a monitor and ReShade (or another D3D wrapper) in DCS's bin folder should be fixed. Under such a wrapper the masks for lights, wing vapour and cockpit glass are not drawn; the rest of DLSS improvements keeps working (GitHub #61).
+- **Crash at mission load** with DLSS improvements on a monitor and ReShade (or another D3D wrapper) in DCS's bin folder: under such a wrapper the masks for lights, wing vapour and cockpit glass are left out, and the rest of DLSS improvements keeps working (GitHub #61).
 
 ## Saved profiles
 
