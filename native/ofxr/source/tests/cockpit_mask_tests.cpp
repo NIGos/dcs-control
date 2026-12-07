@@ -1704,6 +1704,77 @@ void test_queue_wait_reached(Gpu& gpu) {
     std::cout << "cockpit mask: waits on a completed fence value are left out (0151)\n";
 }
 
+// DCS Control (0155): the optical flow gate of execute_nvidia_and_signal,
+// modelled on two queues: an "optical flow" queue signals the shared flow
+// fence (value 1, one pair's last eye), the synthesis queue gates on it, runs
+// the next pack and signals the pack fence, and the next "optical flow" waits
+// for the pack before signalling the flow fence again (value 2). Whether the
+// gate is left out (the flow fence already at 1) or queued (not yet: the
+// first optical flow held on a CPU event fence), the pack's signal comes
+// after the first optical flow's, and the flow fence goes 0, 1, 2, never
+// back: the same order as with the Wait always queued.
+void test_flow_gate_order(Gpu& gpu) {
+    const auto make_fence = [&](const char* what) {
+        ComPtr<ID3D12Fence> fence;
+        require_hresult(gpu.device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(fence.GetAddressOf())), what);
+        return fence;
+    };
+    const auto make_queue = [&](const char* what) {
+        D3D12_COMMAND_QUEUE_DESC description{};
+        description.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
+        ComPtr<ID3D12CommandQueue> queue;
+        require_hresult(gpu.device->CreateCommandQueue(&description, IID_PPV_ARGS(queue.GetAddressOf())), what);
+        return queue;
+    };
+    const auto settle = [](ID3D12Fence* fence, std::uint64_t value) {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (fence->GetCompletedValue() < value && std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        return fence->GetCompletedValue() >= value;
+    };
+    for (const bool flow_done_first : {true, false}) {
+        const auto flow = make_fence("flow gate: flow fence");
+        const auto pack = make_fence("flow gate: pack fence");
+        const auto hold = make_fence("flow gate: hold fence");
+        const auto flow_queue = make_queue("flow gate: flow queue");
+        const auto synthesis_queue = make_queue("flow gate: synthesis queue");
+        // The first optical flow: held until `hold` reaches 1 when it is not
+        // to be done before the gate.
+        if (!flow_done_first) {
+            require_hresult(flow_queue->Wait(hold.Get(), 1), "flow gate: hold");
+        }
+        require_hresult(flow_queue->Signal(flow.Get(), 1), "flow gate: first flow");
+        if (flow_done_first) {
+            require(settle(flow.Get(), 1), "flow gate: the first flow did not finish");
+        }
+        bool skipped = !flow_done_first;
+        require(SUCCEEDED(xrfg::d3d12_queue_wait_once(synthesis_queue.Get(), flow.Get(), 1, nullptr, &skipped)) &&
+                skipped == flow_done_first,
+            "flow gate: left out exactly when the flow fence is already there");
+        require_hresult(synthesis_queue->Signal(pack.Get(), 1), "flow gate: pack");
+        // The next optical flow, after the pack.
+        require_hresult(flow_queue->Wait(pack.Get(), 1), "flow gate: next flow waits for the pack");
+        require_hresult(flow_queue->Signal(flow.Get(), 2), "flow gate: next flow");
+        if (!flow_done_first) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            require(pack->GetCompletedValue() == 0 && flow->GetCompletedValue() == 0,
+                "flow gate: the pack ran before the previous optical flow");
+            require_hresult(hold->Signal(1), "flow gate: release");
+        }
+        // The flow fence, sampled until it is at 2: 0, 1, 2 in that order.
+        std::uint64_t seen = 0;
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (seen < 2 && std::chrono::steady_clock::now() < deadline) {
+            const std::uint64_t now = flow->GetCompletedValue();
+            require(now >= seen, "flow gate: the flow fence went back");
+            seen = now;
+        }
+        require(seen == 2 && settle(pack.Get(), 1), "flow gate: the work did not complete");
+    }
+    std::cout << "cockpit mask: the optical flow gate is left out only once passed, order kept (0155)\n";
+}
+
 // Foveated layers, round 4: what the two layers' synthesizers tell each other
 // (D3D12FoveatedLink). A cursor record is found only by its eye and by the
 // very two frames it was made of; a record without a state buffer, a fence or
@@ -2914,6 +2985,7 @@ int main() {
         test_focus_view_texels(gpu); // foveated layers
         test_queue_wait_ledger(gpu); // foveated layers
         test_queue_wait_reached(gpu); // DCS Control (0151)
+        test_flow_gate_order(gpu); // DCS Control (0155)
         test_foveated_link(gpu); // foveated layers, round 4
         test_depth_pairing_and_heartbeats(gpu); // DCS Control (0035)
         test_depth_without_block(gpu); // DCS Control (0035)

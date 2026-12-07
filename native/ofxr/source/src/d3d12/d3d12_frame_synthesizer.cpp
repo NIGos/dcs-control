@@ -11083,7 +11083,16 @@ struct D3D12FrameSynthesizer::Impl {
             synthesis_enabled = false;
             return result;
         }
-        result = queue->Wait(nvidia_fence.Get(), last_nvidia_fence_value);
+        // DCS Control (0155): the gate before the pack (the previous pair's
+        // optical flow done: its inputs free to overwrite, and no optical flow
+        // of this pair can signal the shared fence before it) is left out when
+        // the fence has already completed that value, which a pair later it
+        // nearly always has. Exact: the fence only reaches the value when the
+        // previous pair's last optical flow has signalled it (no later one can
+        // exist yet: this gate is what orders them), so the queue would pass
+        // the Wait at once; see d3d12_queue_wait_once (0151). No ledger here.
+        result = d3d12_queue_wait_once(
+            queue.Get(), nvidia_fence.Get(), last_nvidia_fence_value, nullptr);
         if (FAILED(result)) {
             synthesis_enabled = false;
             return result;
