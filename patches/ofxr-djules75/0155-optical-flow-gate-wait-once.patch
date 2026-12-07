@@ -1,0 +1,129 @@
+Final audit 2026-12-06 P5, the rest of it that is exact (DCS Control, P_EFFICIENCY.md, T_LAST.md section 6): the
+NVIDIA optical-flow gate in execute_nvidia_and_signal, the synthesis queue's Wait for the previous pair's last optical
+flow (nvidia_fence at last_nvidia_fence_value) before the pack, goes through d3d12_queue_wait_once (0151, no ledger):
+left out when the fence has already completed that value, which a pair later it nearly always has. Exact: the fence is
+the synthesizer's own, created at 0 and signalled only at the optical flow's output fence points with strictly growing
+values (next_nvidia_fence_value), and this gate is what orders the next pair's optical flow (it waits for the pack's
+signal) after the previous one, so no value above it can exist yet: completed means the previous pair's last optical
+flow ran, its inputs are free to overwrite and the queue would pass the Wait at once. Saves one kernel submission
+(D3DKMTSubmitWaitForSyncObjectsToHwQueue) per pair. Left as they are: the two Waits after this pair's own optical flow
+(their values were just submitted, never complete there). Not done, and why: the queue-wait ledger for every session
+(it relies on every waited fence only growing, and the cockpit mask's copy fence is signalled from the CPU to release
+a stall, which can leave a pending lower GPU signal behind it: not proven), and the D3D11 bridge's
+ID3D11DeviceContext4::Wait (a D3D11 fence Wait can submit the context's pending commands: leaving it out could move
+when DCS's commands reach the GPU). Test (WARP): the gate modelled on two queues (optical flow signals 1, gate, pack
+signal, the next optical flow waits for the pack and signals 2), with the first optical flow done before the gate
+(left out) and held on a CPU fence (queued: the pack waits for it): the flow fence goes 0, 1, 2, never back.
+
+diff --git a/src/d3d12/d3d12_frame_synthesizer.cpp b/src/d3d12/d3d12_frame_synthesizer.cpp
+index ccb88c6..3ffdd03 100644
+--- a/src/d3d12/d3d12_frame_synthesizer.cpp
++++ b/src/d3d12/d3d12_frame_synthesizer.cpp
+@@ -11053,7 +11053,16 @@ struct D3D12FrameSynthesizer::Impl {
+             synthesis_enabled = false;
+             return result;
+         }
+-        result = queue->Wait(nvidia_fence.Get(), last_nvidia_fence_value);
++        // DCS Control (0155): the gate before the pack (the previous pair's
++        // optical flow done: its inputs free to overwrite, and no optical flow
++        // of this pair can signal the shared fence before it) is left out when
++        // the fence has already completed that value, which a pair later it
++        // nearly always has. Exact: the fence only reaches the value when the
++        // previous pair's last optical flow has signalled it (no later one can
++        // exist yet: this gate is what orders them), so the queue would pass
++        // the Wait at once; see d3d12_queue_wait_once (0151). No ledger here.
++        result = d3d12_queue_wait_once(
++            queue.Get(), nvidia_fence.Get(), last_nvidia_fence_value, nullptr);
+         if (FAILED(result)) {
+             synthesis_enabled = false;
+             return result;
+diff --git a/tests/cockpit_mask_tests.cpp b/tests/cockpit_mask_tests.cpp
+index b2571d9..c606db8 100644
+--- a/tests/cockpit_mask_tests.cpp
++++ b/tests/cockpit_mask_tests.cpp
+@@ -1704,6 +1704,77 @@ void test_queue_wait_reached(Gpu& gpu) {
+     std::cout << "cockpit mask: waits on a completed fence value are left out (0151)\n";
+ }
+ 
++// DCS Control (0155): the optical flow gate of execute_nvidia_and_signal,
++// modelled on two queues: an "optical flow" queue signals the shared flow
++// fence (value 1, one pair's last eye), the synthesis queue gates on it, runs
++// the next pack and signals the pack fence, and the next "optical flow" waits
++// for the pack before signalling the flow fence again (value 2). Whether the
++// gate is left out (the flow fence already at 1) or queued (not yet: the
++// first optical flow held on a CPU event fence), the pack's signal comes
++// after the first optical flow's, and the flow fence goes 0, 1, 2, never
++// back: the same order as with the Wait always queued.
++void test_flow_gate_order(Gpu& gpu) {
++    const auto make_fence = [&](const char* what) {
++        ComPtr<ID3D12Fence> fence;
++        require_hresult(gpu.device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(fence.GetAddressOf())), what);
++        return fence;
++    };
++    const auto make_queue = [&](const char* what) {
++        D3D12_COMMAND_QUEUE_DESC description{};
++        description.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
++        ComPtr<ID3D12CommandQueue> queue;
++        require_hresult(gpu.device->CreateCommandQueue(&description, IID_PPV_ARGS(queue.GetAddressOf())), what);
++        return queue;
++    };
++    const auto settle = [](ID3D12Fence* fence, std::uint64_t value) {
++        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
++        while (fence->GetCompletedValue() < value && std::chrono::steady_clock::now() < deadline) {
++            std::this_thread::sleep_for(std::chrono::milliseconds(1));
++        }
++        return fence->GetCompletedValue() >= value;
++    };
++    for (const bool flow_done_first : {true, false}) {
++        const auto flow = make_fence("flow gate: flow fence");
++        const auto pack = make_fence("flow gate: pack fence");
++        const auto hold = make_fence("flow gate: hold fence");
++        const auto flow_queue = make_queue("flow gate: flow queue");
++        const auto synthesis_queue = make_queue("flow gate: synthesis queue");
++        // The first optical flow: held until `hold` reaches 1 when it is not
++        // to be done before the gate.
++        if (!flow_done_first) {
++            require_hresult(flow_queue->Wait(hold.Get(), 1), "flow gate: hold");
++        }
++        require_hresult(flow_queue->Signal(flow.Get(), 1), "flow gate: first flow");
++        if (flow_done_first) {
++            require(settle(flow.Get(), 1), "flow gate: the first flow did not finish");
++        }
++        bool skipped = !flow_done_first;
++        require(SUCCEEDED(xrfg::d3d12_queue_wait_once(synthesis_queue.Get(), flow.Get(), 1, nullptr, &skipped)) &&
++                skipped == flow_done_first,
++            "flow gate: left out exactly when the flow fence is already there");
++        require_hresult(synthesis_queue->Signal(pack.Get(), 1), "flow gate: pack");
++        // The next optical flow, after the pack.
++        require_hresult(flow_queue->Wait(pack.Get(), 1), "flow gate: next flow waits for the pack");
++        require_hresult(flow_queue->Signal(flow.Get(), 2), "flow gate: next flow");
++        if (!flow_done_first) {
++            std::this_thread::sleep_for(std::chrono::milliseconds(50));
++            require(pack->GetCompletedValue() == 0 && flow->GetCompletedValue() == 0,
++                "flow gate: the pack ran before the previous optical flow");
++            require_hresult(hold->Signal(1), "flow gate: release");
++        }
++        // The flow fence, sampled until it is at 2: 0, 1, 2 in that order.
++        std::uint64_t seen = 0;
++        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
++        while (seen < 2 && std::chrono::steady_clock::now() < deadline) {
++            const std::uint64_t now = flow->GetCompletedValue();
++            require(now >= seen, "flow gate: the flow fence went back");
++            seen = now;
++        }
++        require(seen == 2 && settle(pack.Get(), 1), "flow gate: the work did not complete");
++    }
++    std::cout << "cockpit mask: the optical flow gate is left out only once passed, order kept (0155)\n";
++}
++
+ // Foveated layers, round 4: what the two layers' synthesizers tell each other
+ // (D3D12FoveatedLink). A cursor record is found only by its eye and by the
+ // very two frames it was made of; a record without a state buffer, a fence or
+@@ -2907,6 +2978,7 @@ int main() {
+         test_focus_view_texels(gpu); // foveated layers
+         test_queue_wait_ledger(gpu); // foveated layers
+         test_queue_wait_reached(gpu); // DCS Control (0151)
++        test_flow_gate_order(gpu); // DCS Control (0155)
+         test_foveated_link(gpu); // foveated layers, round 4
+         test_depth_pairing_and_heartbeats(gpu); // DCS Control (0035)
+         test_depth_without_block(gpu); // DCS Control (0035)
