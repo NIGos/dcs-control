@@ -1066,6 +1066,11 @@ struct ApplicationThroughput {
     std::uint32_t gpu_source{};
     std::int64_t last_gpu_app_ns{-1};
     std::chrono::steady_clock::time_point last_gpu_at{};
+    // DCS Control (0148): whether ApplicationReleaseMark opens the next
+    // bracket (xrfg::latency::frame_gpu_bracket_wanted), as the last
+    // xrEndFrame found the sampler's reading. On until a fresh reading says
+    // otherwise, and again whenever adaptive control is off.
+    bool bracket_wanted{true};
     // The layer's own GPU time per frame, averaged over the last frames:
     // synthesis and copy timings are harvested in bursts.
     std::array<std::int64_t, 8> layer_ring{};
@@ -19955,6 +19960,7 @@ void sample_application_throughput(
     ensure_gpu_stats(state);
     if (!state.adaptive_active.load()) {
         throughput.last_entry = {};
+        throughput.bracket_wanted = true; // DCS Control (0148)
         return;
     }
     if (!throughput.gpu_timer_tried) {
@@ -20019,9 +20025,16 @@ void sample_application_throughput(
         std::int64_t gpu = gpu_old;
         throughput.judged_gpu_source = throughput.gpu_source;
         double projected_load = -1.0;
+        // DCS Control (0148): no sampler, no reading to judge: the bracket.
+        throughput.bracket_wanted = true;
         if (state.gpu_stats) {
             const auto snapshot = state.gpu_stats->snapshot();
             const auto busy = snapshot.busy;
+            // DCS Control (0148): the next frame's bracket only while this
+            // reading is not one the next frames judge (see
+            // frame_gpu_bracket_wanted: it starts kGpuBracketLead early).
+            throughput.bracket_wanted =
+                xrfg::latency::frame_gpu_bracket_wanted(true, busy, at);
             if (busy.valid && at - busy.at <= xrfg::latency::kSecond) {
                 throughput.process_load = busy.process_load;
                 throughput.adapter_load = busy.adapter_load;
@@ -20077,7 +20090,11 @@ struct ApplicationReleaseMark {
     ApplicationReleaseMark& operator=(const ApplicationReleaseMark&) = delete;
     explicit ApplicationReleaseMark(SessionState* input) : state(input) {}
     ~ApplicationReleaseMark() {
+        // DCS Control (0148): and only while the bracket can be judged
+        // (ApplicationThroughput::bracket_wanted); one left open is closed
+        // by the next xrEndFrame as before.
         if (state != nullptr && state->throughput.gpu_timer &&
+            state->throughput.bracket_wanted &&
             state->adaptive_active.load()) {
             state->throughput.gpu_timer->open();
         }

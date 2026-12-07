@@ -1280,6 +1280,134 @@ void blocked_interval_tests() {
 }
 
 // ---------------------------------------------------------------------------
+// DCS Control (0148): the application's GPU bracket only while the sampler's
+// reading is not judged. sample_application_throughput, modelled frame by
+// frame: at frame k's entry the open bracket is closed (it completes on the
+// GPU two frames later and is collected at the first entry after that), the
+// judged GPU figure is the sampler's reading (valid, with frames, at most a
+// second old) or else the newest bracket collected within 250 ms, or none;
+// when frame k returns, a bracket is opened - always (before 0148) or only
+// while frame_gpu_bracket_wanted says so. The judged figure must be the same
+// one, frame by frame: the sampler, the very same bracket, or none.
+
+struct BracketGateRun {
+    // Per frame: -1 the sampler, -2 nothing, otherwise the frame whose
+    // bracket was judged.
+    std::vector<std::int64_t> judged;
+    std::size_t opens{};
+};
+
+BracketGateRun run_bracket_gate(bool gated, Nanoseconds interval, bool sampler,
+    Nanoseconds stop, Nanoseconds restart, Nanoseconds end) {
+    BracketGateRun run;
+    constexpr Nanoseconds kSamplerInterval = 250 * kMillisecond;
+    struct Pending { std::int64_t frame; Nanoseconds complete; };
+    std::deque<Pending> pending;
+    std::int64_t open_frame = -1;
+    std::int64_t last_bracket = -1;
+    Nanoseconds last_bracket_at = 0;
+    bool wanted = true;
+    std::int64_t frame = 0;
+    for (Nanoseconds now = 0; now < end; now += interval, ++frame) {
+        if (open_frame >= 0) {
+            pending.push_back({open_frame, now + 2 * interval});
+            open_frame = -1;
+        }
+        while (!pending.empty() && pending.front().complete <= now) {
+            last_bracket = pending.front().frame;
+            last_bracket_at = now;
+            pending.pop_front();
+        }
+        GpuBusyReading reading{};
+        if (sampler) {
+            // The newest reading at or before now: one every 250 ms, none
+            // taken in [stop, restart).
+            Nanoseconds at = (now / kSamplerInterval) * kSamplerInterval;
+            if (at >= stop && at < restart) {
+                at = ((stop - 1) / kSamplerInterval) * kSamplerInterval;
+            }
+            if (at > 0) {
+                reading.valid = true;
+                reading.at = at;
+                reading.per_frame = kMillisecond;
+            }
+        }
+        std::int64_t judged = -2;
+        if (reading.valid && now - reading.at <= kSecond && reading.per_frame >= 0) {
+            judged = -1;
+        } else if (last_bracket >= 0 && now - last_bracket_at < 250 * kMillisecond) {
+            judged = last_bracket;
+        }
+        run.judged.push_back(judged);
+        // The layer decides from its second frame on (the first has no
+        // interval to judge and leaves the bracket on).
+        if (frame > 0) {
+            wanted = !gated || frame_gpu_bracket_wanted(sampler, reading, now);
+        }
+        if (wanted) {
+            open_frame = frame;
+            ++run.opens;
+        }
+    }
+    return run;
+}
+
+void gpu_bracket_gate_tests() {
+    {
+        GpuBusyReading reading{};
+        require(frame_gpu_bracket_wanted(false, reading, kSecond), "bracket: no sampler, always");
+        require(frame_gpu_bracket_wanted(true, reading, kSecond), "bracket: no reading yet");
+        reading.valid = true;
+        reading.at = 10 * kSecond;
+        reading.per_frame = -1;
+        require(frame_gpu_bracket_wanted(true, reading, 10 * kSecond), "bracket: a reading without frames");
+        reading.per_frame = 5 * kMillisecond;
+        require(!frame_gpu_bracket_wanted(true, reading, 10 * kSecond), "bracket: a fresh reading, none");
+        require(!frame_gpu_bracket_wanted(true, reading, 10 * kSecond + kSecond - kGpuBracketLead),
+            "bracket: none up to the lead");
+        require(frame_gpu_bracket_wanted(true, reading, 10 * kSecond + kSecond - kGpuBracketLead + 1),
+            "bracket: on past the lead");
+        require(frame_gpu_bracket_wanted(false, reading, 10 * kSecond), "bracket: no sampler, a reading ignored");
+    }
+    // 90, 30 and 10 frames a second; the sampler stops for three seconds and
+    // comes back, or is not there at all.
+    for (const Nanoseconds interval : {11'111'111LL, 33'333'333LL, 100'000'000LL}) {
+        for (const bool sampler : {true, false}) {
+            const auto before = run_bracket_gate(false, interval, sampler, 3 * kSecond, 6 * kSecond, 9 * kSecond);
+            const auto after = run_bracket_gate(true, interval, sampler, 3 * kSecond, 6 * kSecond, 9 * kSecond);
+            require(before.judged.size() == after.judged.size(), "bracket: same frames");
+            for (std::size_t index = 0; index < before.judged.size(); ++index) {
+                require(before.judged[index] == after.judged[index],
+                    "bracket: frame " + std::to_string(index) + " at " + std::to_string(interval) +
+                        " ns judged " + std::to_string(after.judged[index]) + ", before 0148 " +
+                        std::to_string(before.judged[index]));
+            }
+            std::size_t fallback = 0;
+            for (std::size_t index = 0; index < after.judged.size(); ++index) {
+                // The first bracket is collected at the fourth frame.
+                require(index < 3 || after.judged[index] != -2,
+                    "bracket: frame " + std::to_string(index) + " has no GPU figure");
+                fallback += after.judged[index] >= 0 ? 1U : 0U;
+            }
+            if (sampler) {
+                // The fallback still produces timings while the sampler is
+                // stale (more than a second without a reading)...
+                require(fallback >= static_cast<std::size_t>((2 * kSecond) / interval) - 1U,
+                    "bracket: the fallback has brackets while the sampler is stale: " + std::to_string(fallback));
+                // ...and brackets run only around that: from the lead before
+                // the reading turns stale until a fresh one, of 9 s.
+                require(after.opens * 2 < before.opens,
+                    "bracket: brackets run while the sampler is fresh: " + std::to_string(after.opens) + " of " +
+                        std::to_string(before.opens));
+            } else {
+                require(after.opens == before.opens, "bracket: no sampler, every frame bracketed as before");
+            }
+        }
+    }
+    std::cout << "GPU bracket only while the sampler is not judged: same judged figure, frame by frame\n";
+}
+
+// ---------------------------------------------------------------------------
 // DCS VR Control (0007): GPU busy per frame.
 
 void gpu_busy_tests() {
@@ -5402,6 +5530,7 @@ int main() {
         probe_tests();
         blocked_interval_tests();
         gpu_busy_tests();
+        gpu_bracket_gate_tests(); // DCS Control (0148)
         triple_depth_tests();
         scene_change_tests(); // 0009
         triple_depth_shrink_tests(); // DCS Control (0029)

@@ -890,6 +890,24 @@ private:
     GpuBusyReading latest_{};
 };
 
+// DCS Control (0148): whether the application's next frame gets a GPU bracket
+// (xrfg::FrameGpuTimer, opened when its xrEndFrame returns). The bracket is
+// only the fallback of the judged GPU figure: sample_application_throughput
+// judges the sampler's busy time while its reading is valid, carries frames
+// and is at most kSecond old, and the bracket otherwise. The D3D11 bracket
+// costs two Flushes of the application's context per frame, so it runs only
+// while the reading is not valid, carries no frames, or is older than
+// kSecond - kGpuBracketLead: brackets run for kGpuBracketLead (two of the
+// sampler's 250 ms intervals) before the reading turns stale, so the ones the
+// fallback takes (collected within the last 250 ms) are there when it does.
+// `sampler`: whether the session has a sampler at all.
+inline constexpr Nanoseconds kGpuBracketLead = 500 * kMillisecond;
+[[nodiscard]] inline constexpr bool frame_gpu_bracket_wanted(
+    bool sampler, const GpuBusyReading& busy, Nanoseconds now) noexcept {
+    return !sampler || !busy.valid || busy.per_frame < 0 ||
+        now - busy.at > kSecond - kGpuBracketLead;
+}
+
 // The adapter's load if the application ran at one and a half times its 3X
 // rate (3X -> 2X): its own share grows by half, everyone else's stays.
 // Inputs as fractions of wall time; the result can exceed 1, which is the

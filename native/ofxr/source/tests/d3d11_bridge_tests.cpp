@@ -6,6 +6,7 @@
 
 #include "xrfg/d3d11_bridge.hpp"
 #include "xrfg/frame_gpu_timer.hpp"
+#include "xrfg/latency_control.hpp" // DCS Control (0148)
 
 #include <array>
 #include <chrono>
@@ -888,6 +889,41 @@ void test_gpu_timing(const Devices& devices) {
             timer.close();
         }
         expect(drain(timer, 3), "timing: three D3D11 brackets collected, once each");
+        // DCS Control (0148): the bracket as the layer runs it now, the frame's
+        // work, then its xrEndFrame (closes the open bracket, then opens the
+        // next only while xrfg::latency::frame_gpu_bracket_wanted). With a
+        // fresh sampler reading nothing is opened (no Flush); once the reading
+        // is older than the lead, every frame is bracketed and timed again.
+        using xrfg::latency::kMillisecond;
+        using xrfg::latency::kSecond;
+        xrfg::latency::GpuBusyReading reading{};
+        reading.valid = true;
+        reading.at = 10 * kSecond;
+        reading.per_frame = 5 * kMillisecond;
+        const auto frame = [&](xrfg::latency::Nanoseconds now) {
+            const float colour[4] = {0.5F, 0, 0, 1};
+            devices.context->ClearRenderTargetView(view.Get(), colour);
+            timer.close();
+            if (xrfg::latency::frame_gpu_bracket_wanted(true, reading, now)) {
+                timer.open();
+            }
+        };
+        for (int index = 0; index < 4; ++index) {
+            frame(10 * kSecond + index * 33 * kMillisecond);
+        }
+        timer.close();
+        expect(drain(timer, 0), "timing (0148): a fresh sampler reading, no bracket");
+        for (int index = 0; index < 4; ++index) {
+            frame(11 * kSecond + index * 33 * kMillisecond); // the reading is a second old
+        }
+        timer.close();
+        expect(drain(timer, 4), "timing (0148): the sampler stale, the fallback brackets every frame again");
+        reading.valid = false; // no reading at all: the bracket as before
+        for (int index = 0; index < 2; ++index) {
+            frame(12 * kSecond + index * 33 * kMillisecond);
+        }
+        timer.close();
+        expect(drain(timer, 2), "timing (0148): no sampler reading, every frame bracketed");
     }
     {
         xrfg::D3D12QueueFrameGpuTimer timer;
