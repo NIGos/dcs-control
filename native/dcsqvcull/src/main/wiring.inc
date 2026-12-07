@@ -356,10 +356,7 @@ void __fastcall HookCollect(void* self, uint32_t count, uint8_t* infos, uint8_t*
       perfgov::OnCollect(count, classified ? static_cast<int>(views.size()) : -1, classified ? pairs : -1, t1.QuadPart);
 
   uint64_t us = static_cast<uint64_t>((t1.QuadPart - t0.QuadPart) * g_qpcToUs);
-  if (mainFrame) {
-    BenchOnWholeFrame(t1.QuadPart, us);  // every frame, quad views or not (the stereo fallback)
-    frameab::OnFrame(t1.QuadPart);       // [Bench] FrameAb: the frame-block boundary (one relaxed load while off)
-  }
+  if (mainFrame) BenchOnWholeFrame(t1.QuadPart, us);  // every frame, quad views or not (the stereo fallback)
   CensusRecord(count, infos, us);
   if (g_entryDumpRequest.exchange(false)) DumpEntries(static_cast<uint8_t*>(self));
   if (g_infoSnapRequest.load() && infos && count <= kMaxCollectInfos) {
