@@ -160,6 +160,7 @@ line each, and the off arm is what the `*_off` tests run) unless marked otherwis
 | `foveated_uncovered_alpha` | 0080 | 0 | unshipped experiment |
 | `foveated_uncovered_exact` | 0080 | 0 | unshipped experiment |
 | `[diagnostics] hud_capture` | 0053 | 0 | developer capture |
+| `[diagnostics] join_probe` | 0150 | 0 | developer diagnostic: the JoinProbe (records 913, 914, 916); also on with `frame_records=1` |
 | `vulkan_bridge`, `control_event`, `frame_generation` | upstream | 1 / empty / - | upstream's own |
 
 **Written by the app with one constant value.**

@@ -1,0 +1,377 @@
+Final audit 2026-12-06 P7 (DCS Control, P_EFFICIENCY.md): the FPS overlay, created in every session and hidden by
+default, read ofxr_bridge.ini on DCS's render thread at every 250 ms refresh (two GetPrivateProfileStringW, a third
+for foveated_layers when shown: each opens and reads the file, with antivirus and filter latencies on the frame
+thread). The session's LiveIniWatcher (0066, its own thread) now reads the three values whenever the file's time or
+size changed, through the same function the overlay used (read_overlay_ini_values), and the overlay takes its last
+reading (OpenXrFpsOverlay::set_ini_source, xrfg::embedded::live_overlay_ini: a mutex and a copy). Same values; a
+change in the file lands up to one watcher poll (250 ms) later than before. No watcher alive, no reading yet, or the
+file missing at the last poll: the overlay reads the file itself, as before. Test: an overlay with a source takes the
+source's position (the file says off), one read per refresh; a source without a reading leaves the file to it.
+
+diff --git a/include/xrfg/embedded_control.hpp b/include/xrfg/embedded_control.hpp
+index 312cb77..e53f926 100644
+--- a/include/xrfg/embedded_control.hpp
++++ b/include/xrfg/embedded_control.hpp
+@@ -2,6 +2,7 @@
+ #include <cstdint>
+ #include <filesystem>
+ #include <memory>
++#include "xrfg/overlay_ini_values.hpp" // DCS Control (0149)
+ 
+ namespace xrfg::embedded {
+ // CPU-only interface: no NGX/FFX structures cross the host/backend ABI boundary.
+@@ -98,6 +99,15 @@ LiveAdoption adopt_live(const LiveFlow& flow, bool first = false);
+ [[nodiscard]] int live_reset_prime_private() noexcept;
+ int exchange_live_reset_prime_private(int value) noexcept;
+ 
++// DCS Control (0149): the FPS overlay's three ini values (xrfg::OverlayIniValues:
++// [overlay] position and panel_position, [ofxr] foveated_layers) as a live
++// watcher last read them, when it made the session and then every 250 ms only
++// when the file changed, off every frame thread. False while no watcher has a
++// reading (none made yet or all destroyed, or the file could not be found at
++// the last poll): the overlay then reads the file itself, as before. Given to
++// the overlay by OpenXrFpsOverlay::set_ini_source.
++[[nodiscard]] bool live_overlay_ini(OverlayIniValues& values) noexcept;
++
+ // DCS Control (0066): one per session. It reads ofxr_bridge.ini once when made
+ // (on the xrCreateSession thread), then every 250 ms on a thread of its own:
+ // only when the file's time or size changed, and then the [ofxr] section in
+diff --git a/include/xrfg/openxr_fps_overlay.hpp b/include/xrfg/openxr_fps_overlay.hpp
+index 1138bbe..063f635 100644
+--- a/include/xrfg/openxr_fps_overlay.hpp
++++ b/include/xrfg/openxr_fps_overlay.hpp
+@@ -2,6 +2,7 @@
+ 
+ #include "xrfg/fps_overlay_model.hpp"
+ #include "xrfg/diagnostic_overlay_model.hpp"
++#include "xrfg/overlay_ini_values.hpp" // DCS Control (0149)
+ #include "xrfg/steamvr_delivery.hpp"
+ #include <d3d11_4.h>
+ #include <d3d12.h>
+@@ -33,6 +34,11 @@ public:
+     // is skipped until the next refresh. None set: uploads run ungated.
+     using RuntimeGate = std::function<bool(const std::function<void()>& call)>;
+     void set_runtime_gate(RuntimeGate gate) noexcept;
++    // DCS Control (0149): where each refresh takes the ini's position,
++    // panel_position and foveated_layers from (the live ini watcher's last
++    // reading, no file IO on the frame thread). None set, or the source has
++    // no reading: the refresh reads `ini` itself, as before.
++    void set_ini_source(OverlayIniSource source) noexcept;
+     // DCS VR Control diagnostic panel: the generation state shown on it. Called
+     // on the application's end-frame thread before application_frame.
+     void set_generation_status(const GenerationStatus& status) noexcept;
+diff --git a/include/xrfg/overlay_ini_values.hpp b/include/xrfg/overlay_ini_values.hpp
+new file mode 100644
+index 0000000..e8a9e45
+--- /dev/null
++++ b/include/xrfg/overlay_ini_values.hpp
+@@ -0,0 +1,30 @@
++#pragma once
++// DCS Control (0149): the three ofxr_bridge.ini values the FPS overlay reads at
++// each refresh ([overlay] position and panel_position, [ofxr] foveated_layers),
++// read by one function, so the live ini watcher (off the render thread, only
++// when the file changed) and the overlay's own fallback read them the same way.
++#include <array>
++#include <filesystem>
++
++namespace xrfg {
++
++struct OverlayIniValues {
++    // As GetPrivateProfileStringW leaves them in a 32-character buffer
++    // (defaults upper_right and off).
++    std::array<wchar_t, 32> position{};
++    std::array<wchar_t, 32> panel_position{};
++    // As GetPrivateProfileIntW reads it (missing: 0), as 0 or 1; -1 not read.
++    int foveated_layers{-1};
++};
++
++// The positions, and foveated_layers too when `foveated_layers` is set: the
++// reads the overlay made before 0149 (openxr_fps_overlay.cpp).
++void read_overlay_ini_values(
++    const std::filesystem::path& ini, OverlayIniValues& values, bool foveated_layers) noexcept;
++
++// Where an overlay takes the values from instead of the file: true and
++// `values` filled (all three), or false (no current reading: the overlay
++// reads the file itself, as before 0149).
++using OverlayIniSource = bool (*)(OverlayIniValues& values) noexcept;
++
++} // namespace xrfg
+diff --git a/src/common/embedded_control.cpp b/src/common/embedded_control.cpp
+index 9c4b568..e3ba56c 100644
+--- a/src/common/embedded_control.cpp
++++ b/src/common/embedded_control.cpp
+@@ -175,6 +175,41 @@ int live_diag_vram() noexcept { return g_live_diag_vram.load(std::memory_order_a
+ int live_busy_wait_us() noexcept { return g_live_busy_wait_us.load(std::memory_order_acquire); } // 0145
+ int live_foveated_single_layer() noexcept { return g_live_foveated_single_layer.load(std::memory_order_acquire); }
+ 
++// DCS Control (0149): the overlay's ini values as the newest watcher read them;
++// see live_overlay_ini. `watchers` counts the watchers alive: with none left
++// the reading is dropped, and an overlay reads the file itself again.
++namespace {
++struct LiveOverlayIni {
++    std::mutex mutex;
++    OverlayIniValues values;
++    bool known{};
++    int watchers{};
++};
++LiveOverlayIni& live_overlay() { static LiveOverlayIni state; return state; }
++// `values` null: no reading.
++void publish_live_overlay(const OverlayIniValues* values) noexcept {
++    try {
++        auto& overlay = live_overlay();
++        std::scoped_lock lock(overlay.mutex);
++        overlay.known = values != nullptr;
++        if (values != nullptr) overlay.values = *values;
++    } catch (...) {
++    }
++}
++}
++
++bool live_overlay_ini(OverlayIniValues& values) noexcept {
++    try {
++        auto& overlay = live_overlay();
++        std::scoped_lock lock(overlay.mutex);
++        if (!overlay.known) return false;
++        values = overlay.values;
++        return true;
++    } catch (...) {
++        return false;
++    }
++}
++
+ struct LiveIniWatcher::Impl {
+     std::filesystem::path directory, ini;
+     std::mutex mutex;
+@@ -188,19 +223,64 @@ struct LiveIniWatcher::Impl {
+     bool baseline_known{};
+     std::array<std::wstring, implicit_layer::kOfxrStartOnlyKeys.size()> baseline{};
+     std::uint32_t start_only_logged{};
++    bool overlay_published{}; // DCS Control (0149)
++
++    // DCS Control (0149): one more watcher alive; the last one gone drops the
++    // overlay's reading.
++    Impl() {
++        auto& overlay = live_overlay();
++        std::scoped_lock lock(overlay.mutex);
++        ++overlay.watchers;
++    }
++    ~Impl() {
++        try {
++            auto& overlay = live_overlay();
++            std::scoped_lock lock(overlay.mutex);
++            if (--overlay.watchers <= 0) {
++                overlay.watchers = 0;
++                overlay.known = false;
++            }
++        } catch (...) {
++        }
++    }
++    Impl(const Impl&) = delete;
++    Impl& operator=(const Impl&) = delete;
++
++    // DCS Control (0149): the overlay's three values, read as the overlay read
++    // them (read_overlay_ini_values), here instead of on its frame thread.
++    void publish_overlay() noexcept {
++        OverlayIniValues overlay;
++        read_overlay_ini_values(ini, overlay, true);
++        publish_live_overlay(&overlay);
++        overlay_published = true;
++    }
+ 
+     void poll(bool first) noexcept {
+         try {
+             WIN32_FILE_ATTRIBUTE_DATA data{};
+-            if (!GetFileAttributesExW(ini.c_str(), GetFileExInfoStandard, &data)) return;
++            if (!GetFileAttributesExW(ini.c_str(), GetFileExInfoStandard, &data)) {
++                // DCS Control (0149): no file, no reading: the overlay reads
++                // (its defaults) itself, as it did before.
++                publish_live_overlay(nullptr);
++                overlay_published = false;
++                return;
++            }
+             const std::uint64_t size =
+                 (static_cast<std::uint64_t>(data.nFileSizeHigh) << 32) | data.nFileSizeLow;
+-            if (stamped && CompareFileTime(&data.ftLastWriteTime, &last_write) == 0 && size == last_size) return;
++            if (stamped && CompareFileTime(&data.ftLastWriteTime, &last_write) == 0 && size == last_size) {
++                // DCS Control (0149): back after a poll that found no file.
++                if (!overlay_published) publish_overlay();
++                return;
++            }
+             auto& c = control();
+             implicit_layer::OfxrSectionValues values;
+             LiveAdoption adoption;
+             {
+                 std::scoped_lock io_lock(c.io_mutex);
++                // DCS Control (0149): whenever the file changed, before the
++                // [ofxr] section is looked at (a file without one is read
++                // again at the next poll, this included).
++                publish_overlay();
+                 values = implicit_layer::read_ofxr_section(directory);
+                 // No section (a file being written in place): read again next time.
+                 if (!values.found) return;
+diff --git a/src/layer/openxr_fps_overlay.cpp b/src/layer/openxr_fps_overlay.cpp
+index 7db958b..099378b 100644
+--- a/src/layer/openxr_fps_overlay.cpp
++++ b/src/layer/openxr_fps_overlay.cpp
+@@ -59,6 +59,7 @@ struct OpenXrFpsOverlay::Impl {
+     PFN_xrReleaseSwapchainImage release{};
+     PFN_xrGetSystemProperties system_properties{};
+     std::filesystem::path ini;
++    std::atomic<OverlayIniSource> ini_source{nullptr}; // DCS Control (0149)
+     mutable std::mutex mutex;
+     FpsCounter counter;
+     // Application frames, for the panel's app -> out comparison.
+@@ -569,17 +570,24 @@ struct OpenXrFpsOverlay::Impl {
+     // disabled, as the bounds were skipped before when nothing was drawn.
+     RefreshInputs read_refresh_inputs(const XrFrameEndInfo* info, bool panel_on, bool stopped) const {
+         RefreshInputs read;
+-        std::array<wchar_t, 32> setting{};
+-        GetPrivateProfileStringW(L"overlay", L"position", L"upper_right",
+-            setting.data(), static_cast<DWORD>(setting.size()), ini.c_str());
++        // DCS Control (0149): the live ini watcher's last reading where there
++        // is one (read off this thread, only when the file changed: a change
++        // lands up to one watcher poll, 250 ms, later than a direct read);
++        // the file itself otherwise. The same reads either way
++        // (read_overlay_ini_values).
++        OverlayIniValues values;
++        const OverlayIniSource source = ini_source.load(std::memory_order_acquire);
++        if (source == nullptr || !source(values)) {
++            values = {};
++            read_overlay_ini_values(ini, values, false);
++        }
++        const std::array<wchar_t, 32>& setting = values.position;
+         std::string value;
+         for (wchar_t c : setting) { if (!c) break; value += c < 128 ? static_cast<char>(c) : '?'; }
+         read.position = parse_overlay_position(value);
+         // DCS Control (0076): read with the counter's position, so a change
+         // in the file moves the panel within a refresh.
+-        std::array<wchar_t, 32> panel_setting{};
+-        GetPrivateProfileStringW(L"overlay", L"panel_position", L"off",
+-            panel_setting.data(), static_cast<DWORD>(panel_setting.size()), ini.c_str());
++        const std::array<wchar_t, 32>& panel_setting = values.panel_position;
+         std::string panel_value;
+         for (wchar_t c : panel_setting) { if (!c) break; panel_value += c < 128 ? static_cast<char>(c) : '?'; }
+         read.panel_position = parse_overlay_position(panel_value);
+@@ -596,8 +604,10 @@ struct OpenXrFpsOverlay::Impl {
+         // equals: the rule of openxr_layer.cpp's foveated_periphery_layer)
+         // sizes and bounds them. With one projection layer that is the layer
+         // itself. Off: every projection layer, as before.
+-        const bool foveated_layers =
+-            GetPrivateProfileIntW(L"ofxr", L"foveated_layers", 0, ini.c_str()) != 0;
++        // DCS Control (0149): from the source's reading, or read now as before.
++        const bool foveated_layers = values.foveated_layers >= 0
++            ? values.foveated_layers != 0
++            : GetPrivateProfileIntW(L"ofxr", L"foveated_layers", 0, ini.c_str()) != 0;
+         std::uint32_t periphery_layer = info->layerCount;
+         if (foveated_layers) {
+             float widest_span = -1.0F;
+@@ -731,6 +741,19 @@ struct OpenXrFpsOverlay::Impl {
+     }
+ };
+ 
++// DCS Control (0149): the reads read_refresh_inputs made itself before.
++void read_overlay_ini_values(
++    const std::filesystem::path& ini, OverlayIniValues& values, bool foveated_layers) noexcept {
++    GetPrivateProfileStringW(L"overlay", L"position", L"upper_right",
++        values.position.data(), static_cast<DWORD>(values.position.size()), ini.c_str());
++    GetPrivateProfileStringW(L"overlay", L"panel_position", L"off",
++        values.panel_position.data(), static_cast<DWORD>(values.panel_position.size()), ini.c_str());
++    if (foveated_layers) {
++        values.foveated_layers =
++            GetPrivateProfileIntW(L"ofxr", L"foveated_layers", 0, ini.c_str()) != 0 ? 1 : 0;
++    }
++}
++
+ OpenXrFpsOverlay::OpenXrFpsOverlay(XrInstance instance, XrSession session, XrSystemId system,
+     PFN_xrGetInstanceProcAddr get_proc, PFN_xrEndFrame end_frame,
+     ID3D12Device* device12, ID3D12CommandQueue* queue12,
+@@ -755,6 +778,11 @@ void OpenXrFpsOverlay::set_runtime_gate(RuntimeGate gate) noexcept {
+     catch (...) {}
+ }
+ 
++// DCS Control (0149).
++void OpenXrFpsOverlay::set_ini_source(OverlayIniSource source) noexcept {
++    impl_->ini_source.store(source, std::memory_order_release);
++}
++
+ // DCS Control (0140): see Impl::application_frame_begin. The lock is not held
+ // for the file reads, the status exports or the rasterisation.
+ void OpenXrFpsOverlay::application_frame(const XrFrameEndInfo* info) noexcept {
+diff --git a/src/layer/openxr_layer.cpp b/src/layer/openxr_layer.cpp
+index be3a031..1720f4a 100644
+--- a/src/layer/openxr_layer.cpp
++++ b/src/layer/openxr_layer.cpp
+@@ -7349,6 +7349,10 @@ XrResult layer_create_session_impl(
+             [gated_session](const std::function<void()>& call) {
+                 return try_with_runtime_entry(gated_session, call);
+             });
++        // DCS Control (0149): its ini values from the session's live ini
++        // watcher (made at the start of this call), not from the file on the
++        // application's frame thread every 250 ms.
++        state->fps_overlay->set_ini_source(&xrfg::embedded::live_overlay_ini);
+     } catch (...) {}
+     // DCS Control (0019): with generation off ([ofxr] enabled=0, read once at
+     // instance creation) nothing would ever use this D3D12 device and its
+diff --git a/tests/openxr_fps_overlay_tests.cpp b/tests/openxr_fps_overlay_tests.cpp
+index ab3148f..147f1ac 100644
+--- a/tests/openxr_fps_overlay_tests.cpp
++++ b/tests/openxr_fps_overlay_tests.cpp
+@@ -54,6 +54,24 @@ const XrCompositionLayerBaseHeader* expected_layer{};
+ const void* expected_next{};
+ unsigned expected_count{1}, observed_count{};
+ XrPosef last_pose{};
++// DCS Control (0149): an ini source (the layer gives the live watcher's).
++xrfg::OverlayIniValues source_values{};
++bool source_known{};
++unsigned source_calls{};
++bool test_ini_source(xrfg::OverlayIniValues& values) noexcept {
++    ++source_calls;
++    if (!source_known) return false;
++    values = source_values;
++    return true;
++}
++void set_source_position(const wchar_t* position) {
++    source_values = {};
++    for (std::size_t i = 0; position[i] != 0 && i + 1 < source_values.position.size(); ++i)
++        source_values.position[i] = position[i];
++    const wchar_t off[] = L"off";
++    for (std::size_t i = 0; off[i] != 0; ++i) source_values.panel_position[i] = off[i];
++    source_values.foveated_layers = 0;
++}
+ XrResult XRAPI_CALL create_space(XrSession, const XrReferenceSpaceCreateInfo* info, XrSpace* output) {
+     check(info->referenceSpaceType == XR_REFERENCE_SPACE_TYPE_VIEW && info->poseInReferenceSpace.orientation.w == 1,
+           "overlay must own a VIEW space");
+@@ -293,6 +311,33 @@ int main(int argc, char** argv) {
+                           (last_pose.position.y > 0) == (text.find(L"upper") != text.npos), "live quadrant wrong");
+                 }
+             }
++            // DCS Control (0149): with an ini source the refresh takes the
++            // source's values, not the file's (which says off here), at the
++            // next refresh as a file change did; a source with no reading
++            // leaves the file to it, as before.
++            {
++                overlay.set_ini_source(&test_ini_source);
++                for (auto name : {L"lower_left", L"upper_left"}) {
++                    source_known = true;
++                    set_source_position(name);
++                    const unsigned calls = source_calls;
++                    std::this_thread::sleep_for(std::chrono::milliseconds(260));
++                    overlay.application_frame(&info);
++                    check(source_calls == calls + 1, "ini source: one read per refresh");
++                    check(overlay.end_frame(&info, false) == XR_SUCCESS && observed_count == 2,
++                        "ini source: its position, not the file's off");
++                    const auto text = std::wstring(name);
++                    check((last_pose.position.x < 0) == (text.find(L"left") != text.npos) &&
++                          (last_pose.position.y > 0) == (text.find(L"upper") != text.npos),
++                        "ini source: quadrant wrong");
++                }
++                source_known = false;
++                std::this_thread::sleep_for(std::chrono::milliseconds(260));
++                overlay.application_frame(&info);
++                check(overlay.end_frame(&info, false) == XR_SUCCESS && observed_count == 1,
++                    "ini source without a reading: the file's off");
++                overlay.set_ini_source(nullptr);
++            }
+             write_position(ini, L"upper_right");
+             std::this_thread::sleep_for(std::chrono::milliseconds(260)); overlay.application_frame(&info);
+             info.layerCount = expected_count = 2;

@@ -1,0 +1,168 @@
+Final audit 2026-12-06 P5 (DCS Control, P_EFFICIENCY.md), the part that is exact by construction: the synthesizer's
+queue Waits (wait_once: the two frames' producer fences, the cockpit masks' ready fences, six per pair) are left out
+when the fence has already completed the value: the queue would pass such a Wait at once, so leaving it out changes
+no GPU ordering, and saves a kernel submission (D3DKMTSubmitWaitForSyncObjectsToHwQueue) per Wait left out. The check
+is GetCompletedValue (the fence's CPU-visible value). The fences waited for only grow, so a value completed now is
+completed when the queue gets there. A removed device (UINT64_MAX) or no fence: the Wait as before, with its result.
+The foveated layers' ledger (D3D12QueueWaitLedger) keeps its rule after the check; a skipped Wait notes nothing.
+Not changed: the NVIDIA optical flow fence waits in execute_nvidia_and_signal (their order against the optical flow
+submission is not this patch's to reason about), and the D3D11 bridge's ID3D11DeviceContext4::Wait (a D3D11 fence Wait
+has to reach the GPU scheduler and so can submit the context's pending commands: leaving it out could move when DCS's
+commands reach the GPU, not proven exact for pacing). Test (WARP): completed values 0, 3 and 5 are not queued, with and without a ledger; a value not completed is
+queued and holds the queue's next Signal until the fence gets there; with a ledger a queued Wait still covers itself.
+
+diff --git a/include/xrfg/d3d12_frame_synthesizer.hpp b/include/xrfg/d3d12_frame_synthesizer.hpp
+index 7be3b7f..699b785 100644
+--- a/include/xrfg/d3d12_frame_synthesizer.hpp
++++ b/include/xrfg/d3d12_frame_synthesizer.hpp
+@@ -491,6 +491,45 @@ private:
+     std::uint64_t skipped_{};
+ };
+ 
++// DCS Control (0151): queue->Wait(fence, value), left out when it would be a
++// no-op: the fence has already completed `value` (GetCompletedValue, a read of
++// the fence's CPU-visible value), so the queue would pass it at once. Fence
++// values only grow here (every fence a synthesizer waits for is signalled
++// with increasing values), so a value completed now is completed when the
++// queue gets there. A removed device (UINT64_MAX) or no fence: the Wait as
++// before, with its result. Otherwise the ledger's rule (foveated layers,
++// D3D12QueueWaitLedger) where there is one, then the Wait. `skipped`, when
++// given: set to whether nothing was queued.
++[[nodiscard]] inline HRESULT d3d12_queue_wait_once(ID3D12CommandQueue* queue, ID3D12Fence* fence,
++    std::uint64_t value, D3D12QueueWaitLedger* ledger, bool* skipped = nullptr) noexcept {
++    if (skipped != nullptr) {
++        *skipped = false;
++    }
++    if (fence != nullptr) {
++        const std::uint64_t completed = fence->GetCompletedValue();
++        if (completed != UINT64_MAX && completed >= value) {
++            if (skipped != nullptr) {
++                *skipped = true;
++            }
++            return S_OK;
++        }
++    }
++    if (ledger == nullptr) {
++        return queue->Wait(fence, value);
++    }
++    if (ledger->covered(queue, fence, value)) {
++        if (skipped != nullptr) {
++            *skipped = true;
++        }
++        return S_OK;
++    }
++    const HRESULT result = queue->Wait(fence, value);
++    if (SUCCEEDED(result)) {
++        ledger->note(queue, fence, value);
++    }
++    return result;
++}
++
+ // Foveated layers, round 4: the smooth cursor's positions between the two
+ // layers. Both layers of an eye have the same pose, so each image is an affine
+ // function of the tangent plane (z = -1): a position of one image (in pixels
+diff --git a/src/d3d12/d3d12_frame_synthesizer.cpp b/src/d3d12/d3d12_frame_synthesizer.cpp
+index 2a8a2af..ccb88c6 100644
+--- a/src/d3d12/d3d12_frame_synthesizer.cpp
++++ b/src/d3d12/d3d12_frame_synthesizer.cpp
+@@ -2041,19 +2041,11 @@ struct D3D12FrameSynthesizer::Impl {
+     // null: wait_once is queue->Wait.
+     std::shared_ptr<D3D12QueueWaitLedger> wait_ledger;
+     // queue->Wait(fence, value), unless this queue already has that Wait (or
+-    // a later one of the same fence) queued, by the ledger.
++    // a later one of the same fence) queued, by the ledger. DCS Control
++    // (0151): nor when the fence has completed the value already (a no-op
++    // Wait); see d3d12_queue_wait_once.
+     [[nodiscard]] HRESULT wait_once(ID3D12Fence* wait_fence, std::uint64_t value) noexcept {
+-        if (wait_ledger == nullptr) {
+-            return queue->Wait(wait_fence, value);
+-        }
+-        if (wait_ledger->covered(queue.Get(), wait_fence, value)) {
+-            return S_OK;
+-        }
+-        const HRESULT result = queue->Wait(wait_fence, value);
+-        if (SUCCEEDED(result)) {
+-            wait_ledger->note(queue.Get(), wait_fence, value);
+-        }
+-        return result;
++        return d3d12_queue_wait_once(queue.Get(), wait_fence, value, wait_ledger.get());
+     }
+     // Foveated layers: the view of `frame`'s mask an eye of this swapchain
+     // reads: on the focus layer's swapchains the eye's focus view, where the
+diff --git a/tests/cockpit_mask_tests.cpp b/tests/cockpit_mask_tests.cpp
+index 1faba0f..b2571d9 100644
+--- a/tests/cockpit_mask_tests.cpp
++++ b/tests/cockpit_mask_tests.cpp
+@@ -52,6 +52,7 @@
+ #include <memory>
+ #include <stdexcept>
+ #include <string>
++#include <thread> // DCS Control (0151)
+ #include <vector>
+ 
+ namespace {
+@@ -1653,6 +1654,56 @@ void test_queue_wait_ledger(Gpu& gpu) {
+     std::cout << "cockpit mask: the ledger of queued waits (foveated layers)\n";
+ }
+ 
++// DCS Control (0151): d3d12_queue_wait_once leaves out a Wait the fence has
++// already completed (it would not hold the queue), and only that: a Wait for a
++// value not reached is queued and holds the queue's later work until the fence
++// gets there; with a ledger, a skipped Wait notes nothing.
++void test_queue_wait_reached(Gpu& gpu) {
++    ComPtr<ID3D12Fence> producer;
++    ComPtr<ID3D12Fence> marker;
++    require_hresult(gpu.device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(producer.GetAddressOf())),
++        "reached: fence");
++    require_hresult(gpu.device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(marker.GetAddressOf())),
++        "reached: fence");
++    D3D12_COMMAND_QUEUE_DESC description{};
++    description.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
++    ComPtr<ID3D12CommandQueue> queue;
++    require_hresult(gpu.device->CreateCommandQueue(&description, IID_PPV_ARGS(queue.GetAddressOf())),
++        "reached: queue");
++    require_hresult(producer->Signal(5), "reached: CPU signal");
++    xrfg::D3D12QueueWaitLedger ledger;
++    for (xrfg::D3D12QueueWaitLedger* with : {static_cast<xrfg::D3D12QueueWaitLedger*>(nullptr), &ledger}) {
++        bool skipped = false;
++        for (const std::uint64_t value : {0ULL, 3ULL, 5ULL}) {
++            require(SUCCEEDED(xrfg::d3d12_queue_wait_once(queue.Get(), producer.Get(), value, with, &skipped)) &&
++                    skipped,
++                "reached: a completed value is not queued");
++        }
++        require(with == nullptr || !ledger.covered(queue.Get(), producer.Get(), 1),
++            "reached: a skipped wait notes nothing in the ledger");
++    }
++    // Not reached: queued, and the queue's next signal waits for it.
++    bool skipped = true;
++    require(SUCCEEDED(xrfg::d3d12_queue_wait_once(queue.Get(), producer.Get(), 7, nullptr, &skipped)) && !skipped,
++        "reached: a value not completed is queued");
++    require_hresult(queue->Signal(marker.Get(), 1), "reached: marker");
++    std::this_thread::sleep_for(std::chrono::milliseconds(50));
++    require(marker->GetCompletedValue() == 0, "reached: the queue passed a wait not completed");
++    require_hresult(producer->Signal(7), "reached: CPU signal");
++    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
++    while (marker->GetCompletedValue() < 1 && std::chrono::steady_clock::now() < deadline) {
++        std::this_thread::sleep_for(std::chrono::milliseconds(1));
++    }
++    require(marker->GetCompletedValue() == 1, "reached: the queue did not go on once the fence got there");
++    // With a ledger, the queued one is noted and covers the same value again.
++    require(SUCCEEDED(xrfg::d3d12_queue_wait_once(queue.Get(), producer.Get(), 9, &ledger, &skipped)) && !skipped,
++        "reached: with a ledger, a value not completed is queued");
++    require(SUCCEEDED(xrfg::d3d12_queue_wait_once(queue.Get(), producer.Get(), 9, &ledger, &skipped)) && skipped,
++        "reached: with a ledger, the same wait again is covered");
++    require_hresult(producer->Signal(9), "reached: CPU signal");
++    std::cout << "cockpit mask: waits on a completed fence value are left out (0151)\n";
++}
++
+ // Foveated layers, round 4: what the two layers' synthesizers tell each other
+ // (D3D12FoveatedLink). A cursor record is found only by its eye and by the
+ // very two frames it was made of; a record without a state buffer, a fence or
+@@ -2855,6 +2906,7 @@ int main() {
+         test_focus_views_and_counters(gpu); // DCS Control (0034)
+         test_focus_view_texels(gpu); // foveated layers
+         test_queue_wait_ledger(gpu); // foveated layers
++        test_queue_wait_reached(gpu); // DCS Control (0151)
+         test_foveated_link(gpu); // foveated layers, round 4
+         test_depth_pairing_and_heartbeats(gpu); // DCS Control (0035)
+         test_depth_without_block(gpu); // DCS Control (0035)

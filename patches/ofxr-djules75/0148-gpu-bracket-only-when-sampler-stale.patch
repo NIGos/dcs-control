@@ -1,0 +1,298 @@
+Final audit 2026-12-06 P3 (DCS Control, P_EFFICIENCY.md): the application's GPU bracket (D3D11FrameGpuTimer, two
+Flushes of DCS's immediate context per frame, measured 0.35 % of the render thread, ~0.10 ms/frame) now runs only
+while the GPU statistics sampler's reading is not the one adaptive control judges. sample_application_throughput
+judges the sampler's busy time while its reading is valid, carries frames and is at most a second old, and the
+bracket only otherwise; xrfg::latency::frame_gpu_bracket_wanted opens the next frame's bracket while the reading is
+invalid, has no frames, or is older than 500 ms (kGpuBracketLead, two sampler intervals), so the fallback has
+brackets collected within its 250 ms window when the reading turns stale. No sampler, or adaptive control off: every
+frame bracketed as before. The judged figure is the same, frame by frame (test: the layer's frame loop modelled
+with and without the gate, 90/30/10 fps, sampler stopped for 3 s and back, and none). Differences: the logged-only
+adaptive_throughput result=2 a (application bracket p90) and result=4 b (old GPU figure p90) read 0 while the sampler
+is fresh; and after an application stall long enough for a sampler reading without frames (>= 250 ms with no
+xrEndFrame), the two frames after it had, before, the bracket that spans the stall as their GPU figure and now have
+none (the stall's length is not GPU work of a frame). The D3D11 test runs the gated bracket on the GPU: none with a fresh reading, every frame timed
+again once it is stale or missing. Same for the D3D12 queue bracket (two ExecuteCommandLists per frame).
+
+diff --git a/include/xrfg/latency_control.hpp b/include/xrfg/latency_control.hpp
+index 6c0f1a9..b21a1b6 100644
+--- a/include/xrfg/latency_control.hpp
++++ b/include/xrfg/latency_control.hpp
+@@ -890,6 +890,24 @@ private:
+     GpuBusyReading latest_{};
+ };
+ 
++// DCS Control (0148): whether the application's next frame gets a GPU bracket
++// (xrfg::FrameGpuTimer, opened when its xrEndFrame returns). The bracket is
++// only the fallback of the judged GPU figure: sample_application_throughput
++// judges the sampler's busy time while its reading is valid, carries frames
++// and is at most kSecond old, and the bracket otherwise. The D3D11 bracket
++// costs two Flushes of the application's context per frame, so it runs only
++// while the reading is not valid, carries no frames, or is older than
++// kSecond - kGpuBracketLead: brackets run for kGpuBracketLead (two of the
++// sampler's 250 ms intervals) before the reading turns stale, so the ones the
++// fallback takes (collected within the last 250 ms) are there when it does.
++// `sampler`: whether the session has a sampler at all.
++inline constexpr Nanoseconds kGpuBracketLead = 500 * kMillisecond;
++[[nodiscard]] inline constexpr bool frame_gpu_bracket_wanted(
++    bool sampler, const GpuBusyReading& busy, Nanoseconds now) noexcept {
++    return !sampler || !busy.valid || busy.per_frame < 0 ||
++        now - busy.at > kSecond - kGpuBracketLead;
++}
++
+ // The adapter's load if the application ran at one and a half times its 3X
+ // rate (3X -> 2X): its own share grows by half, everyone else's stays.
+ // Inputs as fractions of wall time; the result can exceed 1, which is the
+diff --git a/src/layer/openxr_layer.cpp b/src/layer/openxr_layer.cpp
+index 1676390..be3a031 100644
+--- a/src/layer/openxr_layer.cpp
++++ b/src/layer/openxr_layer.cpp
+@@ -1066,6 +1066,11 @@ struct ApplicationThroughput {
+     std::uint32_t gpu_source{};
+     std::int64_t last_gpu_app_ns{-1};
+     std::chrono::steady_clock::time_point last_gpu_at{};
++    // DCS Control (0148): whether ApplicationReleaseMark opens the next
++    // bracket (xrfg::latency::frame_gpu_bracket_wanted), as the last
++    // xrEndFrame found the sampler's reading. On until a fresh reading says
++    // otherwise, and again whenever adaptive control is off.
++    bool bracket_wanted{true};
+     // The layer's own GPU time per frame, averaged over the last frames:
+     // synthesis and copy timings are harvested in bursts.
+     std::array<std::int64_t, 8> layer_ring{};
+@@ -19955,6 +19960,7 @@ void sample_application_throughput(
+     ensure_gpu_stats(state);
+     if (!state.adaptive_active.load()) {
+         throughput.last_entry = {};
++        throughput.bracket_wanted = true; // DCS Control (0148)
+         return;
+     }
+     if (!throughput.gpu_timer_tried) {
+@@ -20019,9 +20025,16 @@ void sample_application_throughput(
+         std::int64_t gpu = gpu_old;
+         throughput.judged_gpu_source = throughput.gpu_source;
+         double projected_load = -1.0;
++        // DCS Control (0148): no sampler, no reading to judge: the bracket.
++        throughput.bracket_wanted = true;
+         if (state.gpu_stats) {
+             const auto snapshot = state.gpu_stats->snapshot();
+             const auto busy = snapshot.busy;
++            // DCS Control (0148): the next frame's bracket only while this
++            // reading is not one the next frames judge (see
++            // frame_gpu_bracket_wanted: it starts kGpuBracketLead early).
++            throughput.bracket_wanted =
++                xrfg::latency::frame_gpu_bracket_wanted(true, busy, at);
+             if (busy.valid && at - busy.at <= xrfg::latency::kSecond) {
+                 throughput.process_load = busy.process_load;
+                 throughput.adapter_load = busy.adapter_load;
+@@ -20077,7 +20090,11 @@ struct ApplicationReleaseMark {
+     ApplicationReleaseMark& operator=(const ApplicationReleaseMark&) = delete;
+     explicit ApplicationReleaseMark(SessionState* input) : state(input) {}
+     ~ApplicationReleaseMark() {
++        // DCS Control (0148): and only while the bracket can be judged
++        // (ApplicationThroughput::bracket_wanted); one left open is closed
++        // by the next xrEndFrame as before.
+         if (state != nullptr && state->throughput.gpu_timer &&
++            state->throughput.bracket_wanted &&
+             state->adaptive_active.load()) {
+             state->throughput.gpu_timer->open();
+         }
+diff --git a/tests/d3d11_bridge_tests.cpp b/tests/d3d11_bridge_tests.cpp
+index 6f9dcc6..4fe799c 100644
+--- a/tests/d3d11_bridge_tests.cpp
++++ b/tests/d3d11_bridge_tests.cpp
+@@ -6,6 +6,7 @@
+ 
+ #include "xrfg/d3d11_bridge.hpp"
+ #include "xrfg/frame_gpu_timer.hpp"
++#include "xrfg/latency_control.hpp" // DCS Control (0148)
+ 
+ #include <array>
+ #include <chrono>
+@@ -888,6 +889,41 @@ void test_gpu_timing(const Devices& devices) {
+             timer.close();
+         }
+         expect(drain(timer, 3), "timing: three D3D11 brackets collected, once each");
++        // DCS Control (0148): the bracket as the layer runs it now, the frame's
++        // work, then its xrEndFrame (closes the open bracket, then opens the
++        // next only while xrfg::latency::frame_gpu_bracket_wanted). With a
++        // fresh sampler reading nothing is opened (no Flush); once the reading
++        // is older than the lead, every frame is bracketed and timed again.
++        using xrfg::latency::kMillisecond;
++        using xrfg::latency::kSecond;
++        xrfg::latency::GpuBusyReading reading{};
++        reading.valid = true;
++        reading.at = 10 * kSecond;
++        reading.per_frame = 5 * kMillisecond;
++        const auto frame = [&](xrfg::latency::Nanoseconds now) {
++            const float colour[4] = {0.5F, 0, 0, 1};
++            devices.context->ClearRenderTargetView(view.Get(), colour);
++            timer.close();
++            if (xrfg::latency::frame_gpu_bracket_wanted(true, reading, now)) {
++                timer.open();
++            }
++        };
++        for (int index = 0; index < 4; ++index) {
++            frame(10 * kSecond + index * 33 * kMillisecond);
++        }
++        timer.close();
++        expect(drain(timer, 0), "timing (0148): a fresh sampler reading, no bracket");
++        for (int index = 0; index < 4; ++index) {
++            frame(11 * kSecond + index * 33 * kMillisecond); // the reading is a second old
++        }
++        timer.close();
++        expect(drain(timer, 4), "timing (0148): the sampler stale, the fallback brackets every frame again");
++        reading.valid = false; // no reading at all: the bracket as before
++        for (int index = 0; index < 2; ++index) {
++            frame(12 * kSecond + index * 33 * kMillisecond);
++        }
++        timer.close();
++        expect(drain(timer, 2), "timing (0148): no sampler reading, every frame bracketed");
+     }
+     {
+         xrfg::D3D12QueueFrameGpuTimer timer;
+diff --git a/tests/latency_control_tests.cpp b/tests/latency_control_tests.cpp
+index 6236b28..cf98449 100644
+--- a/tests/latency_control_tests.cpp
++++ b/tests/latency_control_tests.cpp
+@@ -1279,6 +1279,134 @@ void blocked_interval_tests() {
+     }
+ }
+ 
++// ---------------------------------------------------------------------------
++// DCS Control (0148): the application's GPU bracket only while the sampler's
++// reading is not judged. sample_application_throughput, modelled frame by
++// frame: at frame k's entry the open bracket is closed (it completes on the
++// GPU two frames later and is collected at the first entry after that), the
++// judged GPU figure is the sampler's reading (valid, with frames, at most a
++// second old) or else the newest bracket collected within 250 ms, or none;
++// when frame k returns, a bracket is opened - always (before 0148) or only
++// while frame_gpu_bracket_wanted says so. The judged figure must be the same
++// one, frame by frame: the sampler, the very same bracket, or none.
++
++struct BracketGateRun {
++    // Per frame: -1 the sampler, -2 nothing, otherwise the frame whose
++    // bracket was judged.
++    std::vector<std::int64_t> judged;
++    std::size_t opens{};
++};
++
++BracketGateRun run_bracket_gate(bool gated, Nanoseconds interval, bool sampler,
++    Nanoseconds stop, Nanoseconds restart, Nanoseconds end) {
++    BracketGateRun run;
++    constexpr Nanoseconds kSamplerInterval = 250 * kMillisecond;
++    struct Pending { std::int64_t frame; Nanoseconds complete; };
++    std::deque<Pending> pending;
++    std::int64_t open_frame = -1;
++    std::int64_t last_bracket = -1;
++    Nanoseconds last_bracket_at = 0;
++    bool wanted = true;
++    std::int64_t frame = 0;
++    for (Nanoseconds now = 0; now < end; now += interval, ++frame) {
++        if (open_frame >= 0) {
++            pending.push_back({open_frame, now + 2 * interval});
++            open_frame = -1;
++        }
++        while (!pending.empty() && pending.front().complete <= now) {
++            last_bracket = pending.front().frame;
++            last_bracket_at = now;
++            pending.pop_front();
++        }
++        GpuBusyReading reading{};
++        if (sampler) {
++            // The newest reading at or before now: one every 250 ms, none
++            // taken in [stop, restart).
++            Nanoseconds at = (now / kSamplerInterval) * kSamplerInterval;
++            if (at >= stop && at < restart) {
++                at = ((stop - 1) / kSamplerInterval) * kSamplerInterval;
++            }
++            if (at > 0) {
++                reading.valid = true;
++                reading.at = at;
++                reading.per_frame = kMillisecond;
++            }
++        }
++        std::int64_t judged = -2;
++        if (reading.valid && now - reading.at <= kSecond && reading.per_frame >= 0) {
++            judged = -1;
++        } else if (last_bracket >= 0 && now - last_bracket_at < 250 * kMillisecond) {
++            judged = last_bracket;
++        }
++        run.judged.push_back(judged);
++        // The layer decides from its second frame on (the first has no
++        // interval to judge and leaves the bracket on).
++        if (frame > 0) {
++            wanted = !gated || frame_gpu_bracket_wanted(sampler, reading, now);
++        }
++        if (wanted) {
++            open_frame = frame;
++            ++run.opens;
++        }
++    }
++    return run;
++}
++
++void gpu_bracket_gate_tests() {
++    {
++        GpuBusyReading reading{};
++        require(frame_gpu_bracket_wanted(false, reading, kSecond), "bracket: no sampler, always");
++        require(frame_gpu_bracket_wanted(true, reading, kSecond), "bracket: no reading yet");
++        reading.valid = true;
++        reading.at = 10 * kSecond;
++        reading.per_frame = -1;
++        require(frame_gpu_bracket_wanted(true, reading, 10 * kSecond), "bracket: a reading without frames");
++        reading.per_frame = 5 * kMillisecond;
++        require(!frame_gpu_bracket_wanted(true, reading, 10 * kSecond), "bracket: a fresh reading, none");
++        require(!frame_gpu_bracket_wanted(true, reading, 10 * kSecond + kSecond - kGpuBracketLead),
++            "bracket: none up to the lead");
++        require(frame_gpu_bracket_wanted(true, reading, 10 * kSecond + kSecond - kGpuBracketLead + 1),
++            "bracket: on past the lead");
++        require(frame_gpu_bracket_wanted(false, reading, 10 * kSecond), "bracket: no sampler, a reading ignored");
++    }
++    // 90, 30 and 10 frames a second; the sampler stops for three seconds and
++    // comes back, or is not there at all.
++    for (const Nanoseconds interval : {11'111'111LL, 33'333'333LL, 100'000'000LL}) {
++        for (const bool sampler : {true, false}) {
++            const auto before = run_bracket_gate(false, interval, sampler, 3 * kSecond, 6 * kSecond, 9 * kSecond);
++            const auto after = run_bracket_gate(true, interval, sampler, 3 * kSecond, 6 * kSecond, 9 * kSecond);
++            require(before.judged.size() == after.judged.size(), "bracket: same frames");
++            for (std::size_t index = 0; index < before.judged.size(); ++index) {
++                require(before.judged[index] == after.judged[index],
++                    "bracket: frame " + std::to_string(index) + " at " + std::to_string(interval) +
++                        " ns judged " + std::to_string(after.judged[index]) + ", before 0148 " +
++                        std::to_string(before.judged[index]));
++            }
++            std::size_t fallback = 0;
++            for (std::size_t index = 0; index < after.judged.size(); ++index) {
++                // The first bracket is collected at the fourth frame.
++                require(index < 3 || after.judged[index] != -2,
++                    "bracket: frame " + std::to_string(index) + " has no GPU figure");
++                fallback += after.judged[index] >= 0 ? 1U : 0U;
++            }
++            if (sampler) {
++                // The fallback still produces timings while the sampler is
++                // stale (more than a second without a reading)...
++                require(fallback >= static_cast<std::size_t>((2 * kSecond) / interval) - 1U,
++                    "bracket: the fallback has brackets while the sampler is stale: " + std::to_string(fallback));
++                // ...and brackets run only around that: from the lead before
++                // the reading turns stale until a fresh one, of 9 s.
++                require(after.opens * 2 < before.opens,
++                    "bracket: brackets run while the sampler is fresh: " + std::to_string(after.opens) + " of " +
++                        std::to_string(before.opens));
++            } else {
++                require(after.opens == before.opens, "bracket: no sampler, every frame bracketed as before");
++            }
++        }
++    }
++    std::cout << "GPU bracket only while the sampler is not judged: same judged figure, frame by frame\n";
++}
++
+ // ---------------------------------------------------------------------------
+ // DCS VR Control (0007): GPU busy per frame.
+ 
+@@ -5402,6 +5530,7 @@ int main() {
+         probe_tests();
+         blocked_interval_tests();
+         gpu_busy_tests();
++        gpu_bracket_gate_tests(); // DCS Control (0148)
+         triple_depth_tests();
+         scene_change_tests(); // 0009
+         triple_depth_shrink_tests(); // DCS Control (0029)
