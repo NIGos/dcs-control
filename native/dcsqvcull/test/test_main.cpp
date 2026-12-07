@@ -378,6 +378,7 @@ void Build(Scene& s, int count, const int64_t* handles, int props8, int transp, 
 #include "invariants_test.h"  // engine parts: all off = stock, kill switch = stock, app ini round trip, defaults
 #include "dlss_validate_test.h"  // the DLSS improvements offline: off path = 0.7.3, mask replays through the draw hooks, lifecycle (fake NGX)
 #include "rt_lean_test.h"  // render-thread efficiency round: [D3D] RtLeanOff levers = the old code (QV_RT_LEAN_PERF=1: timings)
+#include "small_rt2_test.h"  // small RT 2: RtLeanOff 512 / 1024 / 2048 / 4096 = the old code (QV_SRT2_ONLY=1: only these)
 #include "dlss_repair_perf_test.h"  // the DLSS repair's passes: the tone pass's tile skip is exact (WARP); QV_DLSS_REPAIR_PERF=1: GPU cost per pass
 #include "dlss_inject_perf_test.h"  // QV_DLSS_INJECT_PERF=1: the DLSS injection = its 2026-12-05 reference (WARP, GPU) and its GPU cost
 #include "audio_test.h"       // binaural audio module (fake ed_sound image, real ed_sound checks, ownership, null test)
@@ -557,6 +558,13 @@ int main() {
   if (getenv("QV_DLSS_REPAIR_PERF")) {  // only the DLSS repair's cost per pass: WARP exactness, then the GPU (never with DCS running)
     dlssperf::Run();
     dlssperf::Perf();
+    PrintSummary();
+    return g_fail ? 1 : 0;
+  }
+  if (getenv("QV_SRT2_ONLY") || getenv("QV_SRT2_PERF")) {  // small RT 2 (RtLeanOff 512..4096) against the old code (WARP)
+    // CPU ns per call, old and new (no DCS running); first, so this thread still gets an observer lane
+    if (getenv("QV_SRT2_PERF")) srt2test::Perf();
+    srt2test::Run();
     PrintSummary();
     return g_fail ? 1 : 0;
   }
@@ -2194,6 +2202,7 @@ int main() {
   dlsslifetest::Run();   // the DLSS repair's idle release (B1) and DLSS 5 colour transfer (A2, WARP)
   dlssval::Run();        // the DLSS improvements offline: off path = 0.7.3, mask replays through the draw hooks, lifecycle (fake NGX)
   rtlean::Run();         // render-thread efficiency round: each [D3D] RtLeanOff lever equals the old code
+  srt2test::Run();       // small RT 2: RtLeanOff 512 / 1024 / 2048 / 4096 each equal the old code
   dlssperf::Run();       // the DLSS repair's tone pass skips only tiles no blend reads (shipped vs every tile, WARP, bit for bit)
   r133test::Run();  // R133: the recorder's motion vectors (exec-time freshness on WARP, the verify's bracket, dump)
 #if DCSQV_DEV_RESEARCH

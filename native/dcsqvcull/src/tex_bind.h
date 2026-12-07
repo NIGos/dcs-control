@@ -138,6 +138,53 @@ uint64_t __fastcall Hook(void* tex, uint64_t packedSize) {
   return g_orig(tex, packedSize);
 }
 
+// Small RT 2, kSr2TexFlags (config.inc): Hook with its three flags read in one aligned 4-byte load (config.inc
+// g_hookFlags: g_dedupe byte 0, g_measure byte 1, timercache::g_on byte 2; HookFlagsWord) instead of three loads.
+// Everything else is Hook's: the same size test, the same tick (the timer cache's refresh count, else the TSC in ms:
+// still read at every call), the same table probe and entry write, the same skip test, the same g_passed count. With
+// the flags fixed both functions take the same branch for every call. A flag written while a call is in flight is
+// seen by that call or by the next one, as before (Hook read them at three instants within the call, this at one).
+uint64_t __fastcall HookOne(void* tex, uint64_t packedSize) {
+  const uint32_t f = HookFlagsWord();
+  if (f & kHfMeasure) return HookMeasured(tex, packedSize);
+  const int32_t w = static_cast<int32_t>(packedSize);
+  const int32_t h = static_cast<int32_t>(packedSize >> 32);
+  if (static_cast<int16_t>(w) != w || static_cast<int16_t>(h) != h) {
+    ++g_passed;
+    return g_orig(tex, packedSize);
+  }
+  const uint32_t size = static_cast<uint16_t>(w) | static_cast<uint32_t>(static_cast<uint16_t>(h)) << 16;
+  const uint32_t tick = (f & kHfTimerCache)
+                            ? static_cast<uint32_t>(timercache::g_refreshes.load(std::memory_order_relaxed))
+                            : (g_tscPerMs > 0 ? static_cast<uint32_t>(__rdtsc() / g_tscPerMs) : 0);
+  FastEntry& e = g_fast[((reinterpret_cast<uint64_t>(tex) >> 4) ^ (size * 0x9E3779B1u)) & 4095];
+  if (e.tex == tex && e.size == size && e.tick == tick && (f & kHfDedupe)) return 0;
+  e.tex = tex;
+  e.size = size;
+  e.tick = tick;
+  ++g_passed;
+  return g_orig(tex, packedSize);
+}
+
+// [D3D] SmallRt2Timing (measure only): the slot holds this; it counts every call and times one in 32 of the variant
+// the bit selects (a timer around each of ~190,000 calls per frame would cost more than the hook).
+uint64_t __fastcall HookTimed(void* tex, uint64_t packedSize) {
+  const uint64_t n = srt2::g_tbCalls.load(std::memory_order_relaxed) + 1;
+  srt2::g_tbCalls.store(n, std::memory_order_relaxed);  // only the render thread binds textures (Hook's g_passed too)
+  const Fn inner = SmallRt(kSr2TexFlags) ? &HookOne : &Hook;
+  if (n & 31) return inner(tex, packedSize);
+  const uint64_t t0 = __rdtsc();
+  const uint64_t r = inner(tex, packedSize);
+  srt2::Bump(srt2::g_tbTicks, __rdtsc() - t0);
+  srt2::Bump(srt2::g_tbTimed);
+  return r;
+}
+// The hook the slot should hold: the timed wrapper while measured, else the variant [D3D] RtLeanOff 4096 selects.
+inline void* Variant() {
+  if (srt2::Timing()) return reinterpret_cast<void*>(&HookTimed);
+  return SmallRt(kSr2TexFlags) ? reinterpret_cast<void*>(&HookOne) : reinterpret_cast<void*>(&Hook);
+}
+
 #if DCSQV_DEV_RESEARCH
 // Previous fast path (24-byte entries keyed by the cached time's bits), kept
 // for the A/B against the 16-byte table (bench mode 20; research build only).
@@ -184,7 +231,7 @@ bool Install(double tscHz) {
   g_tscPerMs = tscHz / 1000.0;
   g_slot = &vtbl[kSlot];
   g_orig = reinterpret_cast<Fn>(SlotOriginal(g_slot));
-  if (!HookSlot(g_slot, reinterpret_cast<void*>(&Hook), nullptr)) {
+  if (!HookSlot(g_slot, Variant(), nullptr)) {
     g_orig = nullptr;
     return false;
   }
@@ -197,11 +244,24 @@ bool Install(double tscHz) {
 void SetAttached(bool on) {
   if (!g_orig || on == g_attached.load()) return;
   if (on) {
-    HookSlot(g_slot, reinterpret_cast<void*>(&Hook), nullptr);
+    HookSlot(g_slot, Variant(), nullptr);
   } else {
     UnhookSlot(g_slot, reinterpret_cast<void*>(g_orig));
   }
   g_attached = on;
+}
+
+// Small RT 2: the variant ([D3D] RtLeanOff 4096, SmallRt2Timing) as applied each worker second (perception_tick.inc):
+// the slot rewritten only when it holds another of our three. A slot holding something else (dx11backend's own
+// function: detached; the research table) is left as it is.
+void ApplyVariant() {
+  if (!g_orig || !g_slot || !g_attached.load()) return;
+  void* const want = Variant();
+  void* const cur = *g_slot;
+  if (cur == want) return;
+  if (cur == reinterpret_cast<void*>(&Hook) || cur == reinterpret_cast<void*>(&HookOne) ||
+      cur == reinterpret_cast<void*>(&HookTimed))
+    HookSlot(g_slot, want, nullptr);
 }
 
 struct Totals {

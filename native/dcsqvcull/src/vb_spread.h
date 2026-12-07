@@ -530,8 +530,26 @@ struct Rt {
   UINT dcsArgsOff = 0;
   ID3D11Buffer* argsOverride = nullptr;
   UINT argsOffset = 0;
+  // Small RT 2 (config.inc kSr2VbCount), latched at the pass begin: DrawPre's per-draw counters as one load and one
+  // store (this thread is their only writer) instead of a locked add.
+  bool oneWriter = false;
 };
 Rt g_rt;
+// A per-draw counter of DrawPre / DrawPreBody (render thread only). The worker never writes these (TakeRt).
+inline void CountRt(std::atomic<uint64_t>& c, uint64_t n = 1) {
+  if (g_rt.oneWriter)
+    c.store(c.load(std::memory_order_relaxed) + n, std::memory_order_relaxed);
+  else
+    c.fetch_add(n, std::memory_order_relaxed);
+}
+// The worker's side: the counter's growth since the value it last read (base), never a reset (an exchange or a store
+// of 0 would race a plain load and store on the render thread).
+inline uint64_t TakeRt(const std::atomic<uint64_t>& c, uint64_t& base) {
+  const uint64_t v = c.load(std::memory_order_relaxed);
+  const uint64_t d = v - base;
+  base = v;
+  return d;
+}
 
 // A timestamp in the current frame's slot; -1 when no slot is open or the slot is full.
 int Stamp(Ctx* c, ID3D11Device* d) {
@@ -704,6 +722,7 @@ bool PassBegin(void* pass, const char* label, Ctx* c, ID3D11Device* d) {
   g_rt.inPass = false;
   g_rt.passOpen = false;
   g_rt.passTs = -1;
+  g_rt.oneWriter = SmallRt(kSr2VbCount);  // small RT 2: live, per pass
   if (g_disabled.load(std::memory_order_relaxed)) return false;
   const int stride = g_stride.load(std::memory_order_relaxed);
   const int timing = g_timing.load(std::memory_order_relaxed);
@@ -866,10 +885,21 @@ inline bool PrefilterRejects() {
   return false;
 }
 std::atomic<uint64_t> c_prefiltered{0}, c_preTicks{0}, c_preCalls{0};
+// The worker's bases of the render thread's per-draw counters (TakeRt; small RT 2).
+struct RtBases {
+  uint64_t prefiltered = 0, preTicks = 0, preCalls = 0, drawsSeen = 0, drawsSpread = 0, drawsStock = 0, nearMiss = 0,
+           flatSeen = 0, flatSpread = 0, flatStock = 0, flatIndirect = 0, indirect = 0;
+};
+RtBases g_rtBase;
+// The prefilter line's counters dropped (a new window): their bases moved to their current values.
+inline void DropPrefilter() {
+  TakeRt(c_prefiltered, g_rtBase.prefiltered), TakeRt(c_preTicks, g_rtBase.preTicks), TakeRt(c_preCalls, g_rtBase.preCalls);
+}
 bool DrawPreBody(Ctx* c, ID3D11Device* d);
 // One line per window with the summary (worker): draws the prefilter passed on, DrawPre's CPU time (bit 3 only).
 inline void LogPrefilter(uint64_t frames, int block) {
-  const uint64_t pf = c_prefiltered.exchange(0), tk = c_preTicks.exchange(0), n = c_preCalls.exchange(0);
+  const uint64_t pf = TakeRt(c_prefiltered, g_rtBase.prefiltered), tk = TakeRt(c_preTicks, g_rtBase.preTicks),
+                 n = TakeRt(c_preCalls, g_rtBase.preCalls);
   LARGE_INTEGER f;
   QueryPerformanceFrequency(&f);
   const double us = f.QuadPart ? double(tk) * 1e6 / double(f.QuadPart) : 0.0;
@@ -878,14 +908,34 @@ inline void LogPrefilter(uint64_t frames, int block) {
       frames ? double(pf) / double(frames) : 0.0, g_cpuCost.load() ? "measured" : "not measured",
       frames ? us / double(frames) : 0.0, static_cast<unsigned long long>(n));
 }
+bool DrawPreTimed(Ctx* c, ID3D11Device* d);
 bool DrawPre(Ctx* c, ID3D11Device* d) {
+  if (srt2::Timing()) return DrawPreTimed(c, d);  // [D3D] SmallRt2Timing (measure only)
   if (!g_cpuCost.load(std::memory_order_relaxed)) return DrawPreBody(c, d);
   LARGE_INTEGER a, b;
   QueryPerformanceCounter(&a);
   const bool r = DrawPreBody(c, d);
   QueryPerformanceCounter(&b);
-  c_preTicks.fetch_add(static_cast<uint64_t>(b.QuadPart - a.QuadPart), std::memory_order_relaxed);
-  c_preCalls.fetch_add(1, std::memory_order_relaxed);
+  CountRt(c_preTicks, static_cast<uint64_t>(b.QuadPart - a.QuadPart));
+  CountRt(c_preCalls);
+  return r;
+}
+// Small RT 2's scope (render thread): DrawPre's TSC ticks and calls, around the same body.
+bool DrawPreTimed(Ctx* c, ID3D11Device* d) {
+  const uint64_t t0 = __rdtsc();
+  bool r;
+  if (!g_cpuCost.load(std::memory_order_relaxed)) {
+    r = DrawPreBody(c, d);
+  } else {
+    LARGE_INTEGER a, b;
+    QueryPerformanceCounter(&a);
+    r = DrawPreBody(c, d);
+    QueryPerformanceCounter(&b);
+    CountRt(c_preTicks, static_cast<uint64_t>(b.QuadPart - a.QuadPart));
+    CountRt(c_preCalls);
+  }
+  srt2::Bump(srt2::g_vbTicks, __rdtsc() - t0);
+  srt2::Bump(srt2::g_vbCalls);
   return r;
 }
 bool DrawPreBody(Ctx* c, ID3D11Device* d) {
@@ -893,9 +943,9 @@ bool DrawPreBody(Ctx* c, ID3D11Device* d) {
   g_rt.drawTs = -1;
   if (!g_rt.inPass || g_disabled.load(std::memory_order_relaxed)) return false;
   if (PrefilterRejects()) {
-    (g_rt.passKind == kPairFlat ? c_flatIndirect : c_indirect).fetch_add(1, std::memory_order_relaxed);
+    CountRt(g_rt.passKind == kPairFlat ? c_flatIndirect : c_indirect);
     ++g_rt.passIndirect;
-    c_prefiltered.fetch_add(1, std::memory_order_relaxed);
+    CountRt(c_prefiltered);
     return false;
   }
   DrawIa ia;
@@ -920,16 +970,16 @@ bool DrawPreBody(Ctx* c, ID3D11Device* d) {
   c->IAGetPrimitiveTopology(&ia.topo);
   const Match m = Identify(ia);
   const bool flatPass = g_rt.passKind == kPairFlat;
-  (flatPass ? c_flatIndirect : c_indirect).fetch_add(1, std::memory_order_relaxed);
+  CountRt(flatPass ? c_flatIndirect : c_indirect);
   ++g_rt.passIndirect;
   LogIa(ia, m);
   if (m != kMatch) {
-    if (NearMiss(ia)) c_nearMiss.fetch_add(1, std::memory_order_relaxed);
+    if (NearMiss(ia)) CountRt(c_nearMiss);
     if (ib) ib->Release();
     if (vb) vb->Release();
     return false;
   }
-  (flatPass ? c_flatSeen : c_drawsSeen).fetch_add(1, std::memory_order_relaxed);
+  CountRt(flatPass ? c_flatSeen : c_drawsSeen);
   g_rt.dcsVb = vb;  // the reference IAGetVertexBuffers took: kept until Post
   g_rt.dcsStride = ia.vbStride;
   g_rt.dcsOff = ia.vbOff;
@@ -945,7 +995,7 @@ bool DrawPreBody(Ctx* c, ID3D11Device* d) {
   } else if (g_rt.stride > 0 && !FlatSpreadAllowed(g_rt.passKind, vbUsage)) {
     // a VB DCS may update within the frame: DCS's own binding, no copy made or refreshed (REVIEW_R7 #4, R8 #1)
     g_rt.restore = false;
-    (flatPass ? c_flatStock : c_drawsStock).fetch_add(1, std::memory_order_relaxed);  // R9 #3: the counters add up
+    CountRt(flatPass ? c_flatStock : c_drawsStock);  // R9 #3: the counters add up
     if (!g_flatMutableLogged) {
       g_flatMutableLogged = true;
       Note("vb spread: billboard VB %p has usage %d (not IMMUTABLE): left on DCS's own binding (logged once)",
@@ -959,13 +1009,13 @@ bool DrawPreBody(Ctx* c, ID3D11Device* d) {
       const UINT s = e->stride, o = 0;
       c->IASetVertexBuffers(0, 1, &ours, &s, &o);
       g_rt.restore = true;
-      (flatPass ? c_flatSpread : c_drawsSpread).fetch_add(1, std::memory_order_relaxed);
+      CountRt(flatPass ? c_flatSpread : c_drawsSpread);
     } else {
-      (flatPass ? c_flatStock : c_drawsStock).fetch_add(1, std::memory_order_relaxed);
+      CountRt(flatPass ? c_flatStock : c_drawsStock);
     }
   } else {
     g_rt.restore = false;
-    (flatPass ? c_flatStock : c_drawsStock).fetch_add(1, std::memory_order_relaxed);
+    CountRt(flatPass ? c_flatStock : c_drawsStock);
   }
   if (ib) ib->Release();
   if (g_rt.timing & 2) g_rt.drawTs = Stamp(c, d);  // last before DCS's draw
@@ -1058,23 +1108,27 @@ Window TakeWindow(double sec, bool partial, uint64_t armLost) {
   bbpk::TakeWindow(w);
   auto take = [](std::atomic<uint64_t>& a) { return a.exchange(0, std::memory_order_relaxed); };
   w.frames = take(c_frames), w.passesArmed = take(c_passesArmed), w.passesRefused = take(c_passesRefused);
-  w.drawsSeen = take(c_drawsSeen), w.drawsSpread = take(c_drawsSpread), w.drawsStock = take(c_drawsStock);
-  w.nearMiss = take(c_nearMiss), w.copies = take(c_copies), w.recopies = take(c_recopies);
+  // small RT 2: the render thread's per-draw counters as differences (TakeRt), the others taken as before
+  RtBases& rb = g_rtBase;
+  w.drawsSeen = TakeRt(c_drawsSeen, rb.drawsSeen), w.drawsSpread = TakeRt(c_drawsSpread, rb.drawsSpread);
+  w.drawsStock = TakeRt(c_drawsStock, rb.drawsStock);
+  w.nearMiss = TakeRt(c_nearMiss, rb.nearMiss), w.copies = take(c_copies), w.recopies = take(c_recopies);
   w.failures = take(c_failures), w.capped = take(c_capped);
   w.gpuFrames = take(c_gpuFrames), w.gpuDropped = take(c_gpuDropped), w.gpuDisjoint = take(c_gpuDisjoint);
   w.gbMs = double(take(c_gbNs)) / 1e6, w.cascMs = double(take(c_cascNs)) / 1e6, w.drawMs = double(take(c_drawNs)) / 1e6;
   w.gbN = take(c_gbN), w.cascN = take(c_cascN), w.drawN = take(c_drawN);
   w.prepMs = double(take(c_prepNs)) / 1e6, w.prepN = take(c_prepN);
   w.prepFlatMs = double(take(c_prepFlatNs)) / 1e6, w.prepFlatN = take(c_prepFlatN);
-  w.flatPasses = take(c_flatPasses), w.flatSeen = take(c_flatSeen), w.flatSpread = take(c_flatSpread);
-  w.flatStock = take(c_flatStock), w.flatIndirect = take(c_flatIndirect);
+  w.flatPasses = take(c_flatPasses), w.flatSeen = TakeRt(c_flatSeen, rb.flatSeen);
+  w.flatSpread = TakeRt(c_flatSpread, rb.flatSpread);
+  w.flatStock = TakeRt(c_flatStock, rb.flatStock), w.flatIndirect = TakeRt(c_flatIndirect, rb.flatIndirect);
   w.flatMs = double(take(c_flatNs)) / 1e6, w.flatN = take(c_flatN);
   w.flatDrawMs = double(take(c_flatDrawNs)) / 1e6, w.flatDrawN = take(c_flatDrawN);
   w.sources = g_sources.load(), w.sourcesMutable = g_sourcesMutable.load();
   w.verifyOk = g_verifyOk.load(), w.verifyFail = g_verifyFail.load(), w.verifyPending = g_verifyPending.load();
   w.armLost = armLost - g_w.armLost0;
   g_w.armLost0 = armLost;
-  w.indirect = take(c_indirect), w.rpFull = take(c_rpFull), w.rpPartial = take(c_rpPartial);
+  w.indirect = TakeRt(c_indirect, rb.indirect), w.rpFull = take(c_rpFull), w.rpPartial = take(c_rpPartial);
   const uint64_t rr = g_rpRearmsTotal.load(), rh = g_rpHeldTotal.load();
   w.rpRearms = rr - g_w.rpRearms0, w.rpHeld = rh - g_w.rpHeld0;
   g_w.rpRearms0 = rr, g_w.rpHeld0 = rh;
@@ -1153,7 +1207,7 @@ void Configure(int strideKey, uint32_t passes, int timing, int logSec, int block
   g_packK = packK;
   g_stride = stride;
   TakeWindow(0, false, g_armLostTotal.load());  // what the render thread counted under the old setting
-  c_prefiltered = 0, c_preTicks = 0, c_preCalls = 0;
+  DropPrefilter();
   g_w.windowStart = now;
   if (stride > 0 || timing || wasOn)
   {
@@ -1209,7 +1263,7 @@ void WorkerLog() {
   if (!(g_w.stride > 0 || g_w.timing || g_w.packK > 0)) {
     g_w.windowStart = now;
     TakeWindow(0, false, lost);  // counters of an off window dropped
-    c_prefiltered = 0, c_preTicks = 0, c_preCalls = 0;
+    DropPrefilter();
     return;
   }
   if (now - g_w.windowStart >= static_cast<ULONGLONG>(g_w.logSec) * 1000) {

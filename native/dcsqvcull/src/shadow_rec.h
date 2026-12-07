@@ -4914,6 +4914,23 @@ bool RearmIfIdle(int s) {
   return Arm(s);
 }
 
+// Small RT 2, kSr2ClRelease (config.inc): a recorder pass's lists at its end (render thread; gb_rec.h WrapSlot too).
+// With the bit clear they go to deferred_rec.h's retire queue (a pool worker releases them after its next job), else,
+// or when the queue refuses them, one Release each here as before. cl is nulled either way and never read again by
+// the pass. [D3D] SmallRt2Timing: the loop's TSC ticks, passes and lists (one writer, the render thread).
+void ReleasePassLists(ID3D11CommandList** cl, int n) {
+  const bool timing = srt2::Timing();
+  const uint64_t t0 = timing ? __rdtsc() : 0;
+  const int lists = timing ? defrec::CountLists(cl, n) : 0;
+  if (!SmallRt(kSr2ClRelease) || !defrec::Retire(cl, n))
+    for (int i = 0; i < n; ++i) SafeRel(cl[i]);
+  if (timing) {
+    srt2::Bump(srt2::g_clTicks, __rdtsc() - t0);
+    srt2::Bump(srt2::g_clPasses);
+    srt2::Bump(srt2::g_clLists, static_cast<uint64_t>(lists));
+  }
+}
+
 void WrapTarget(int s, void* pass, void* ctx, shadowpass::ExecFn orig) {
   void** vec = shadowpass::CasterVector(pass, ctx);
   if (!vec) return PrevWrap(pass, ctx, orig);
@@ -4930,7 +4947,7 @@ void WrapTarget(int s, void* pass, void* ctx, shadowpass::ExecFn orig) {
     VerifyPass(pc, pass, ctx, orig, vec);
   else
     RunPass(pc, pass, ctx, orig, vec);
-  for (auto*& l : pc.cl) SafeRel(l);
+  ReleasePassLists(pc.cl, kThreads);  // small RT 2 (kSr2ClRelease): handed to a pool worker
   if (pc.state == kPsExecuted) {
     const Job& j = *pc.job;
     cs.st.recorded += j.recorded;
@@ -5487,6 +5504,7 @@ bool Install() {
   pc.priority = g_priority.load();
   pc.name = "shadow recorder";
   if (!g_pool.Start(dev, pc)) return fail("its workers did not start");
+  defrec::OpenRetire();  // small RT 2: hand-overs accepted again (a Shutdown closed the queue)
   g_priorityApplied = pc.priority;
   if (g_pool.At(0).ring.Mode() != cbMode) {
     g_pool.Stop();
@@ -5564,6 +5582,7 @@ bool Shutdown() {
   // raced the render thread (double Release). Leave everything alive instead.
   const bool busy = g_inside.load() != 0 || g_sortInside.load() != 0;
   const bool stopped = !busy && g_pool.Stop();
+  defrec::CloseRetire();  // small RT 2: no more hand-overs (a pass still inside releases its own), the queue released
   if (!stopped || g_inside.load() != 0 || g_sortInside.load() != 0) {
     Log("shadow recorder: a pass, a worker or a sort call was still running at unload; its objects are left alive");
     return false;

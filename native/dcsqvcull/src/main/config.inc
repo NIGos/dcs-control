@@ -146,7 +146,8 @@ struct Config {
   // [Perception] CockpitTrueIpdOwnshipOneRead, each behind its own key; the three keys below are the cumulative A/B's.
   bool smallExactOff = false;            // [D3D] SmallExactOff (measure only, live): 1 holds every small exact lever off (EarlyShaders as 0, the ownship one-read off) whatever their own keys say
   // Render-thread efficiency round (2026-12-05, cockpit_ipd.h kLean*): exact levers, all on by default; a set bit holds one off.
-  uint32_t rtLeanOff = 0;                // [D3D] RtLeanOff (measure only, live): bit 1 ownship scan prefetch, 2 DrawPre masks-only path, 4 G-buffer probe VS memo, 8 G-buffer probe back-off, 16 table-write region cache, 32 mask replay save, 64 recorder texture-check prefetch, 128 pass record cache, 256 pass name compare in place; 511 = all off
+  uint32_t rtLeanOff = 512;               // [D3D] RtLeanOff (measure only, live): bit 1 ownship scan prefetch, 2 DrawPre masks-only path, 4 G-buffer probe VS memo, 8 G-buffer probe back-off, 16 table-write region cache, 32 mask replay save, 64 recorder texture-check prefetch, 128 pass record cache, 256 pass name compare in place, 512 recorder command lists released off the render thread, 1024 G-buffer observer per-thread counters, 2048 billboard DrawPre single-writer counters, 4096 texture-bind hook one flag load; 8191 = all off
+  bool smallRt2Timing = false;           // [D3D] SmallRt2Timing (measure only, live, default 0): the small RT 2 levers' rdtsc scope timers, one "small rt2:" line per SmallExactLogSec window
   int smallExactLogSec = 0;              // [D3D] SmallExactLogSec: seconds per "small exact:" window line (0 = no line, the default; else 2..3600)
   int smallExactBlock = 0;               // [D3D] SmallExactBlock: the A/B runner's block tag (a change starts a new window; measure only)
   // Small exact levers, second round (2026-12-03, small-exact\SMALL_EXACT2.md): each behind its own key (module default
@@ -396,10 +397,46 @@ bool g_mute = false;  // set by the offline tests
 //  128 kSrPassRec     early_shaders.h RecOf: a small direct-mapped cache of the pass records in front of the map
 //  256 kSrPassIs      fixation_depth.h PassIs: the pass name compared in place (no copy, no strcmp call)
 enum : uint32_t { kSrMaskSave = 32, kSrTexPrefetch = 64, kSrPassRec = 128, kSrPassIs = 256, kSrAll = 480 };
-constexpr uint32_t kRtLeanOffMask = 511;  // every RtLeanOff bit (1..16 the first round, 32..256 this one)
-std::atomic<uint32_t> g_smallRtOff{0};
+// Small RT 2 (2026-12-06, artifacts\final-audit-2026-12-06\SMALL_RT2.md; I_LEVERS.md rows 2, 4, 5): further bits of
+// [D3D] RtLeanOff, same rule (a set bit = the old code, live; 0 ships). None changes a D3D11 call that sets state,
+// draws or uploads, nor a value any decision reads (test/small_rt2_test.h runs each against its old code).
+//  512 kSr2ClRelease  the recorders' executed command lists (gb_rec.h WrapSlot, shadow_rec.h WrapTarget) handed to
+//                     deferred_rec.h's retire queue and released by a recorder pool worker after its next job (the
+//                     payload worker's 50 ms tick and every recorder shutdown drain what is left) instead of one
+//                     Release each on the render thread
+// 1024 kSr2ObsLane    shadow_inst.h GbObserver: its in-flight count and selection counters on a per-thread lane
+//                     (one writer: a plain load and store) instead of two or three locked adds per item; Shutdown's
+//                     drain reads the lanes after FlushProcessWriteBuffers
+// 2048 kSr2VbCount    vb_spread.h DrawPre / DrawPreBody: the per-draw counters (render thread only) as one load and
+//                     one store instead of a locked add; the worker reads them as differences
+// 4096 kSr2TexFlags   tex_bind.h: the hook variant that reads its three flags (measure, timer cache, dedupe) in one
+//                     4-byte load (they share a word: g_hookFlags below) instead of three
+// [D3D] SmallRt2Timing (measure only, live, default 0): an rdtsc scope per lever (texture binds: one call in 32), one
+// "small rt2:" line per [D3D] SmallExactLogSec window (small_rt2.h).
+enum : uint32_t { kSr2ClRelease = 512, kSr2ObsLane = 1024, kSr2VbCount = 2048, kSr2TexFlags = 4096, kSr2All = 7680 };
+constexpr uint32_t kRtLeanOffMask = 8191;  // every RtLeanOff bit (1..16 first round, 32..256 second, 512..4096 small RT 2)
+// Default 512: the off-thread command-list release (bit 512) stays off until a profile shows a render-thread gain
+// (live A/B 2026-12-07: ~0 alone, more total CPU; review N_SMALL_RT2 F1-F10). Every other lever ships on.
+constexpr uint32_t kRtLeanOffDefault = 512;
+std::atomic<uint32_t> g_smallRtOff{kRtLeanOffDefault & kSr2All};  // until the first configure: the shipped default
 inline bool SmallRt(uint32_t bit) { return (g_smallRtOff.load(std::memory_order_relaxed) & bit) == 0; }
-inline void SetSmallRtOff(uint32_t bits) { g_smallRtOff.store(bits & kSrAll, std::memory_order_relaxed); }
+inline void SetSmallRtOff(uint32_t bits) { g_smallRtOff.store(bits & (kSrAll | kSr2All), std::memory_order_relaxed); }
+// Small RT 2's scope timers ([D3D] SmallRt2Timing). Render-thread scopes: one writer, a plain load and store (Bump).
+namespace srt2 {
+std::atomic<bool> g_timing{false};
+inline bool Timing() { return g_timing.load(std::memory_order_relaxed); }
+inline void Bump(std::atomic<uint64_t>& c, uint64_t n = 1) {
+  c.store(c.load(std::memory_order_relaxed) + n, std::memory_order_relaxed);
+}
+// 512: the release (or hand-off) loop at the end of a recorder pass (render thread): TSC ticks, passes, lists.
+std::atomic<uint64_t> g_clTicks{0}, g_clPasses{0}, g_clLists{0};
+// 2048: vb_spread.h DrawPre (render thread): TSC ticks, calls.
+std::atomic<uint64_t> g_vbTicks{0}, g_vbCalls{0};
+// 4096: texture binds (render thread): calls, and every 32nd call timed (ticks, timed calls).
+std::atomic<uint64_t> g_tbCalls{0}, g_tbTicks{0}, g_tbTimed{0};
+// 1024: shadow_inst.h GbObserver calls on no lane (bit set, or more threads than lanes; any thread: locked adds).
+std::atomic<uint64_t> g_obsSharedTicks{0}, g_obsSharedCalls{0};
+}  // namespace srt2
 
 // Audible cue for the user in the headset (Beep is synchronous).
 std::atomic<bool> g_beeps{true};  // [General] Beeps
@@ -540,8 +577,21 @@ std::atomic<bool> g_shadowDebugInvert{false};  // draw only the casters that wou
 std::atomic<uint64_t> g_frameShadowRend{0};    // cascade renderables of the last quad frame (benchmark)
 std::atomic<bool> g_allocSlabsOn{false};       // alloc_slab.h
 std::atomic<uint32_t> g_allocSlabBytes{4096};
-std::atomic<bool> g_texDedupeOn{false};        // tex_bind.h
-std::atomic<bool> g_hookMeasure{false};
+// Small RT 2, kSr2TexFlags: the three flags tex_bind.h's hook reads share one 4-byte word, so its lean variant reads
+// them in one load (each is still its own atomic for every writer and every other reader).
+struct alignas(4) HookFlags {
+  std::atomic<bool> texDedupe{false};    // byte 0: g_texDedupeOn
+  std::atomic<bool> hookMeasure{false};  // byte 1: g_hookMeasure
+  std::atomic<bool> timerCache{false};   // byte 2: timercache::g_on (timer_cache.h)
+  std::atomic<bool> unused{false};
+};
+static_assert(sizeof(HookFlags) == 4 && sizeof(std::atomic<bool>) == 1, "HookFlags: one byte per flag in one word");
+enum : uint32_t { kHfDedupe = 0xffu, kHfMeasure = 0xff00u, kHfTimerCache = 0xff0000u };
+HookFlags g_hookFlags;
+// The three flags at one instant: one aligned 4-byte load (single-copy atomic on x64; each byte is its flag's value).
+inline uint32_t HookFlagsWord() { return *reinterpret_cast<const volatile uint32_t*>(&g_hookFlags); }
+std::atomic<bool>& g_texDedupeOn = g_hookFlags.texDedupe;  // tex_bind.h
+std::atomic<bool>& g_hookMeasure = g_hookFlags.hookMeasure;
 std::atomic<bool> g_triPlainOn{false};         // tricount (alloc_slab.h)
 std::atomic<bool> g_cbSkipOn{false};           // cbskip (tex_bind.h)
 std::atomic<bool> g_costWeightsOn{false};      // part_weights.h

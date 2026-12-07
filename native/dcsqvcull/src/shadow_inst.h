@@ -4263,6 +4263,84 @@ std::atomic<uint64_t> g_selOther{0};
 bool g_selOk = false;  // the mirrored code matched its hashes
 float g_flirThreshold = 1.0f;
 
+// Small RT 2, kSr2ObsLane (config.inc): GbObserver runs for every model item DCS draws through SceneRenderable vt[1]
+// (thousands per frame on the render thread; recorder and DCS helper threads too). Its in-flight count (Shutdown's
+// drain) and its selection counters were two or three locked adds on shared atomics per item. With the bit clear each
+// thread counts on a lane of its own (one writer: a plain load and store, no lock prefix). Every count is the same:
+// readers sum the shared atomics and the lanes (SelCount, ObsInFlight). The drain stays exact by the asymmetric
+// Dekker pattern: a thread stores its lane's enter count, then reads g_stop (a compiler fence keeps that order; the
+// CPU may still hold the store in its store buffer); Shutdown stores g_stop (seq_cst), calls FlushProcessWriteBuffers
+// (every processor running a thread of the process is interrupted and drains its store buffer: an enter that came
+// before a g_stop read that saw false is visible after it; a read after it sees true), then reads the lanes, exits
+// before enters (never undercounting). More threads than lanes: the rest take the shared path as before.
+constexpr int kObsLanes = 8;
+#pragma warning(push)
+#pragma warning(disable : 4324)  // padded to a cache line on purpose
+struct alignas(64) ObsLane {
+  std::atomic<uint64_t> enter{0}, exit{0};  // the in-flight count: enter - exit
+  std::atomic<uint64_t> ticks{0}, calls{0};  // [D3D] SmallRt2Timing (TSC ticks inside GbObserver)
+  std::atomic<DWORD> tid{0};                 // the owning thread (the report names the render thread's lane)
+  std::atomic<uint64_t> selOther{0};
+  std::atomic<uint32_t> sel[kSelModelPasses][kSelSlots][kSelPassIdx];
+};
+#pragma warning(pop)
+ObsLane g_obsLanes[kObsLanes];
+std::atomic<int> g_obsLaneNext{0};
+thread_local int t_obsLane = -1;  // this thread's lane index; -1 not asked yet, -2 none left (shared path)
+// The calling thread's lane (assigned at its first call with the bit clear), or null.
+inline ObsLane* ObsLaneOfThread() {
+  const int ix = t_obsLane;
+  if (ix >= 0) return &g_obsLanes[ix];
+  if (ix == -2) return nullptr;
+  const int k = g_obsLaneNext.fetch_add(1);  // once per thread
+  if (k >= kObsLanes) {
+    t_obsLane = -2;
+    return nullptr;
+  }
+  g_obsLanes[k].tid.store(GetCurrentThreadId(), std::memory_order_relaxed);
+  t_obsLane = k;
+  return &g_obsLanes[k];
+}
+template <class T>
+inline void LaneAdd(std::atomic<T>& c, T n = 1) {
+  c.store(c.load(std::memory_order_relaxed) + n, std::memory_order_relaxed);
+}
+// Threads inside GbObserver on a lane (Shutdown: after FlushProcessWriteBuffers).
+inline uint64_t ObsLanesInFlight() {
+  uint64_t e = 0, c = 0;
+  for (const ObsLane& l : g_obsLanes) e += l.exit.load(std::memory_order_acquire);
+  for (const ObsLane& l : g_obsLanes) c += l.enter.load(std::memory_order_acquire);
+  return c > e ? c - e : 0;
+}
+// The selection counts since the suite's reset: the shared counter plus every lane's, minus the lanes' values at the
+// reset (a lane has one writer: no other thread zeroes it).
+uint64_t g_selLaneBase[kSelModelPasses][kSelSlots][kSelPassIdx];
+uint64_t g_selOtherLaneBase = 0;
+inline uint64_t SelLanes(int p, int t, int i) {
+  uint64_t n = 0;
+  for (const ObsLane& l : g_obsLanes) n += l.sel[p][t][i].load(std::memory_order_relaxed);
+  return n;
+}
+inline uint64_t SelOtherLanes() {
+  uint64_t n = 0;
+  for (const ObsLane& l : g_obsLanes) n += l.selOther.load(std::memory_order_relaxed);
+  return n;
+}
+inline void SelReset() {
+  for (auto& a : g_sel)
+    for (auto& b : a)
+      for (auto& c : b) c.store(0);
+  g_selOther = 0;
+  for (int p = 0; p < kSelModelPasses; ++p)
+    for (int t = 0; t < kSelSlots; ++t)
+      for (int i = 0; i < kSelPassIdx; ++i) g_selLaneBase[p][t][i] = SelLanes(p, t, i);
+  g_selOtherLaneBase = SelOtherLanes();
+}
+inline uint64_t SelCount(int p, int t, int i) {
+  return g_sel[p][t][i].load() + SelLanes(p, t, i) - g_selLaneBase[p][t][i];
+}
+inline uint64_t SelOtherCount() { return g_selOther.load() + SelOtherLanes() - g_selOtherLaneBase; }
+
 Selection SelectionOf(uint8_t* r, uint8_t* item, uint8_t* mat,
                       int build = ngb::g_build.load(std::memory_order_relaxed)) {
   const uint32_t pass = *reinterpret_cast<uint32_t*>(r + 0x60);
@@ -4280,14 +4358,22 @@ Selection SelectionOf(uint8_t* r, uint8_t* item, uint8_t* mat,
                         *reinterpret_cast<int64_t*>(mat + 0x220) != -1);
 }
 
-void NoteSelectionGuarded(uint8_t* r, uint8_t* item, uint8_t* mat) {
+// lane: the calling thread's (small RT 2, kSr2ObsLane: a plain load and store), or null (the shared locked add).
+void NoteSelectionGuarded(uint8_t* r, uint8_t* item, uint8_t* mat, ObsLane* lane) {
   __try {
     const uint32_t pass = *reinterpret_cast<uint32_t*>(r + 0x60);
     const Selection sel = SelectionOf(r, item, mat);
-    if (pass < kSelModelPasses)
-      g_sel[pass][sel.slot][sel.pass].fetch_add(1, std::memory_order_relaxed);
-    else
-      g_selOther.fetch_add(1, std::memory_order_relaxed);
+    if (pass < kSelModelPasses) {
+      if (lane)
+        LaneAdd(lane->sel[pass][sel.slot][sel.pass], 1u);
+      else
+        g_sel[pass][sel.slot][sel.pass].fetch_add(1, std::memory_order_relaxed);
+    } else {
+      if (lane)
+        LaneAdd<uint64_t>(lane->selOther, 1);
+      else
+        g_selOther.fetch_add(1, std::memory_order_relaxed);
+    }
   } __except (EXCEPTION_EXECUTE_HANDLER) {
   }
 }
@@ -4539,7 +4625,16 @@ void TexCountClear() {
 // Model passes whose shaders are G-buffer keys: 1 (G-buffer, opaque P0) and
 // 2; both reach normal* / normal_cockpit* through 0x15e20.
 void GbObserver(void* self, void*) {
-  g_inObserver.fetch_add(1, std::memory_order_acquire);
+  // Small RT 2 (kSr2ObsLane): the thread's lane (see ObsLane), else the shared in-flight count as before.
+  ObsLane* const lane = SmallRt(kSr2ObsLane) ? ObsLaneOfThread() : nullptr;
+  const bool timing = srt2::Timing();
+  const uint64_t t0 = timing ? __rdtsc() : 0;
+  if (lane) {
+    LaneAdd<uint64_t>(lane->enter, 1);
+    std::atomic_signal_fence(std::memory_order_seq_cst);  // the store stays before g_stop's load (the CPU: Shutdown)
+  } else {
+    g_inObserver.fetch_add(1, std::memory_order_acquire);
+  }
   if (!g_stop.load(std::memory_order_relaxed)) {
     if (g_texCountOn.load(std::memory_order_relaxed)) TexCountObserve(static_cast<uint8_t*>(self));
     if (g_collectGb.load(std::memory_order_relaxed)) {
@@ -4547,7 +4642,7 @@ void GbObserver(void* self, void*) {
       uint8_t* item = *reinterpret_cast<uint8_t**>(r + 0x10);
       uint8_t* mat = item ? *reinterpret_cast<uint8_t**>(item + 0x10) : nullptr;
       if (mat && *reinterpret_cast<void**>(mat) == g_modelVtbl) {
-        if (g_selOk) NoteSelectionGuarded(r, item, mat);
+        if (g_selOk) NoteSelectionGuarded(r, item, mat, lane);
         const uint32_t pass = *reinterpret_cast<uint32_t*>(r + 0x60);
         if (pass == 1 || pass == 2) Observe(mat, kKindGb);
         // A cockpit item (ctx byte 0): its shader again from this material when normal_cockpit* is not published
@@ -4557,7 +4652,20 @@ void GbObserver(void* self, void*) {
     }
     if (g_deviceSingleThreaded && g_pendingCount.load(std::memory_order_relaxed)) DrainCreates();
   }
-  g_inObserver.fetch_sub(1, std::memory_order_release);
+  if (timing) {
+    const uint64_t dt = __rdtsc() - t0;
+    if (lane) {
+      LaneAdd(lane->ticks, dt);
+      LaneAdd<uint64_t>(lane->calls, 1);
+    } else {
+      srt2::g_obsSharedTicks.fetch_add(dt, std::memory_order_relaxed);
+      srt2::g_obsSharedCalls.fetch_add(1, std::memory_order_relaxed);
+    }
+  }
+  if (lane)
+    lane->exit.store(lane->exit.load(std::memory_order_relaxed) + 1, std::memory_order_release);
+  else
+    g_inObserver.fetch_sub(1, std::memory_order_release);
 }
 
 // Shaders root from the NGModel.dll location: <DCS>\bin\NGModel.dll ->
@@ -4881,10 +4989,7 @@ void SuitePhaseGb(int collectMs, const std::atomic<bool>& abort, const std::atom
     Log("  gbuffer inst: not available (see above)");
     return;
   }
-  for (auto& a : g_sel)
-    for (auto& b : a)
-      for (auto& c : b) c.store(0);
-  g_selOther = 0;
+  SelReset();  // small RT 2: the shared counters zeroed, the lanes' values kept as the base
   const uint64_t f0 = frames ? frames->load() : 0;
   g_collectGb = true;
   Sleep(collectMs);
@@ -4899,7 +5004,7 @@ void SuitePhaseGb(int collectMs, const std::atomic<bool>& abort, const std::atom
       uint64_t sum = 0;
       for (int t = 0; t < kSelSlots; ++t)
         for (int i = 0; i < kSelPassIdx; ++i) {
-          const uint32_t n = g_sel[p][t][i].load();
+          const uint64_t n = SelCount(p, t, i);
           if (!n) continue;
           sum += n;
           char b[96];
@@ -4911,7 +5016,7 @@ void SuitePhaseGb(int collectMs, const std::atomic<bool>& abort, const std::atom
         }
       if (sum) Log("  gbuffer inst:   pass %d (%.1f): %s", p, sum / per, line.c_str());
     }
-    if (g_selOther.load()) Log("  gbuffer inst:   passes >= 16: %.1f", g_selOther.load() / per);
+    if (SelOtherCount()) Log("  gbuffer inst:   passes >= 16: %.1f", SelOtherCount() / per);
   }
   const double waitS = WaitCompiles(abort);
   const Totals t = Snap(kKindGb);
@@ -5048,6 +5153,8 @@ void Shutdown(bool release = true) {
   g_collect = false;
   g_collectGb = false;
   g_stop = true;
+  // Small RT 2 (kSr2ObsLane): every lane entry made before a g_stop read that saw false is visible from here on.
+  FlushProcessWriteBuffers();
   {
     std::lock_guard<std::mutex> lock(g_mutex);
     g_cv.notify_all();
@@ -5060,8 +5167,8 @@ void Shutdown(bool release = true) {
     CloseHandle(h);
     h = nullptr;
   }
-  for (int i = 0; i < 1000 && g_inObserver.load() != 0; ++i) Sleep(1);
-  if (!joined || g_inObserver.load() != 0) {
+  for (int i = 0; i < 1000 && (g_inObserver.load() != 0 || ObsLanesInFlight() != 0); ++i) Sleep(1);
+  if (!joined || g_inObserver.load() != 0 || ObsLanesInFlight() != 0) {
     g_state = -2;
     Log("shadow inst: a compile worker did not stop within 60 s; its objects are leaked, not released");
     return;
