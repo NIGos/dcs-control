@@ -31,18 +31,37 @@ uint64_t LodListSize(void* self) {
 }
 std::map<std::pair<void*, int>, Stat> g_stats;
 std::atomic<bool> g_on{false};
+// rt-audit 2026-12-05 measure ([RtMeasure] TerrainRt, rt_measure.h; measure only, default 0): the same counters live,
+// per (shading model, top-level pass). g_passTag: the pass the render thread is in (rt_measure.h's pass index, set by
+// vb_spread.h's pass begin / end while TerrainRt is on; -1 otherwise). g_depth: > 0 while a terrain render call runs
+// (render thread; rt_measure.h's empty-indirect counter tags the draws issued inside one). Both only move while g_on.
+std::atomic<int> g_passTag{-1};
+thread_local int g_depth = 0;  // this thread is inside a terrain render call
+struct LiveStat {
+  uint64_t calls = 0, cycles = 0, lodPasses = 0;
+};
+std::map<std::pair<int, int>, LiveStat> g_live;  // (shading, pass tag) -> counters, under g_mutex
+std::atomic<bool> g_liveOn{false};
 
 void __fastcall Hook(void* self, int shading, void* ctx, uint32_t flags) {
   if (!g_on.load(std::memory_order_relaxed)) return g_orig(self, shading, ctx, flags);
+  ++g_depth;
   uint64_t t0 = __rdtsc();
   g_orig(self, shading, ctx, flags);
   uint64_t dt = __rdtsc() - t0;
+  --g_depth;
   uint64_t k = LodListSize(self);
   std::lock_guard<std::mutex> lock(g_mutex);
   Stat& s = g_stats[{self, shading}];
   s.calls++;
   s.cycles += dt;
   s.lodPasses += k ? k : 1;
+  if (g_liveOn.load(std::memory_order_relaxed)) {
+    LiveStat& l = g_live[{shading, g_passTag.load(std::memory_order_relaxed)}];
+    l.calls++;
+    l.cycles += dt;
+    l.lodPasses += k ? k : 1;
+  }
 }
 
 bool Install() {

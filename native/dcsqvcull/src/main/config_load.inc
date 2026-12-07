@@ -297,6 +297,18 @@ void LoadConfig(bool initial) {
     c.smallExactLogSec = ls <= 0 ? 0 : (std::max)(2, (std::min)(3600, ls));
   }
   c.smallExactBlock = static_cast<int>(GetPrivateProfileIntW(L"D3D", L"SmallExactBlock", 0, ini.c_str()));
+  // rt-audit 2026-12-05 measurement round (rt_measure.h): [RtMeasure], a section the app never writes; all live.
+  c.rtmLightDiag = GetPrivateProfileIntW(L"RtMeasure", L"LightDiag", 0, ini.c_str()) != 0;
+  c.rtmEmptyOracle = GetPrivateProfileIntW(L"RtMeasure", L"EmptyOracle", 0, ini.c_str()) != 0;
+  c.rtmEmptyOracleEvery = (std::max)(1, (std::min)(1000, static_cast<int>(GetPrivateProfileIntW(L"RtMeasure", L"EmptyOracleEvery", 30, ini.c_str()))));
+  c.rtmEmptyOracleDump = (std::max)(0, (std::min)(20, static_cast<int>(GetPrivateProfileIntW(L"RtMeasure", L"EmptyOracleDump", 0, ini.c_str()))));
+  c.rtmEmptyIndirect = GetPrivateProfileIntW(L"RtMeasure", L"EmptyIndirect", 0, ini.c_str()) != 0;
+  c.rtmEmptyEvery = (std::max)(1, (std::min)(1000, static_cast<int>(GetPrivateProfileIntW(L"RtMeasure", L"EmptyIndirectEvery", 8, ini.c_str()))));
+  c.rtmTerrainRt = GetPrivateProfileIntW(L"RtMeasure", L"TerrainRt", 0, ini.c_str()) != 0;
+  c.rtmQuadtreeWalk = GetPrivateProfileIntW(L"RtMeasure", L"QuadtreeWalk", 0, ini.c_str()) != 0;
+  c.rtmQuadtreeEvery = (std::max)(1, (std::min)(1000, static_cast<int>(GetPrivateProfileIntW(L"RtMeasure", L"QuadtreeWalkEvery", 30, ini.c_str()))));
+  c.rtmLogSec = (std::max)(2, (std::min)(3600, static_cast<int>(GetPrivateProfileIntW(L"RtMeasure", L"LogSec", 10, ini.c_str()))));
+  c.rtmBlock = static_cast<int>(GetPrivateProfileIntW(L"RtMeasure", L"Block", 0, ini.c_str()));
   // Small exact levers, second round: [D3D] PassInfoCache and [Color] CheckBoundCache (the app writes 1), their verify
   // keys and the master [D3D] SmallExact2Off (measure only); all live.
   c.passInfoCache = GetPrivateProfileIntW(L"D3D", L"PassInfoCache", 0, ini.c_str()) != 0;

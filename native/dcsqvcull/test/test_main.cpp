@@ -375,6 +375,8 @@ void Build(Scene& s, int count, const int64_t* handles, int props8, int transp, 
 #include "empty_skip_test.h"  // empty terrain buckets: region proof soundness, Inside(), skip gate, live dumps (SKIP when absent)
 #include "bb_pack_test.h"  // billboard packing (args, layout, VS patch, cache scan, status; WARP: identification + packed draw = stock, latches)
 #include "bb_pack_flat_test.h"  // k16flat: packing in the flat shadow pass with DCS's own flat VS / PS (WARP; QV_BBPK_FLAT_PERF=1: the GPU)
+#include "empty_oracle_test.h"  // empty indirect draws (L2 step 1): the proof on DCS's Parse kernels, the read-only live check
+#include "rt_measure_test.h"  // rt-audit 2026-12-05 measurement round: [RtMeasure] keys off = stock, the counters on the existing rigs
 #include "small_exact2_test.h"  // small exact 2: pass records = stock maps (seeded sequence), tone-map check cache = CheckBound (WARP)
 #include "invariants_test.h"  // engine parts: all off = stock, kill switch = stock, app ini round trip, defaults
 #include "dlss_validate_test.h"  // the DLSS improvements offline: off path = 0.7.3, mask replays through the draw hooks, lifecycle (fake NGX)
@@ -521,6 +523,17 @@ int main() {
   }
   if (getenv("QV_ESKIP_ONLY")) {  // only the empty terrain bucket tests
     eskiptest::Run();
+    PrintSummary();
+    return g_fail ? 1 : 0;
+  }
+  if (getenv("QV_EOR_ONLY")) {  // only the empty-draw proof tests (empty_oracle_test.h)
+    eotest::Run();
+    PrintSummary();
+    return g_fail ? 1 : 0;
+  }
+  if (getenv("QV_RTM_ONLY")) {  // only the rt-audit 2026-12-05 measurement round's tests (rt_measure_test.h)
+    eotest::Run();
+    rtmtest::Run();
     PrintSummary();
     return g_fail ? 1 : 0;
   }
@@ -2280,6 +2293,8 @@ int main() {
   sx2test::Run();  // small exact 2: pass records and the tone-map check cache against the paths they replace
   bbpktest::Run();  // billboard packing (pure parts and the patch, packed draw = stock on WARP, the safety latches, rescan)
   bbflattest::Run();  // k16flat: packing in the flat shadow pass with DCS's own flat VS / PS (this PC's cache; else SKIP)
+  eotest::Run();  // empty indirect draws, L2 step 1 (the proof on DCS's Parse kernels on WARP, the read-only live path)
+  rtmtest::Run();  // rt-audit 2026-12-05 measurement round ([RtMeasure]: off = stock; counts on WARP, the fake parse, DCS's own walk)
   invtest::Run();  // engine parts: all off and the kill switch = stock, the app's ini read back, defaults (last: it reloads the config)
 
   // Suite: configuration check + short profile, report file written.

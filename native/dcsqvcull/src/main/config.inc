@@ -151,6 +151,18 @@ struct Config {
   bool smallRt2Timing = false;           // [D3D] SmallRt2Timing (measure only, live, default 0): the small RT 2 levers' rdtsc scope timers, one "small rt2:" line per SmallExactLogSec window
   int smallExactLogSec = 0;              // [D3D] SmallExactLogSec: seconds per "small exact:" window line (0 = no line, the default; else 2..3600)
   int smallExactBlock = 0;               // [D3D] SmallExactBlock: the A/B runner's block tag (a change starts a new window; measure only)
+  // rt-audit 2026-12-05 measurement round (rt_measure.h; measure only, developer ini, all live; default 0 = nothing installed)
+  bool rtmLightDiag = false;             // [RtMeasure] LightDiag: cascade cache "light moved" refusals, which parts of the light view changed
+  bool rtmEmptyOracle = false;           // [RtMeasure] EmptyOracle: read-only check of the empty-bucket proof (empty_live.h)
+  int rtmEmptyOracleEvery = 30;          // [RtMeasure] EmptyOracleEvery: frames between captured chains
+  int rtmEmptyOracleDump = 0;            // [RtMeasure] EmptyOracleDump: N complete chains per pass written for the offline tests
+  bool rtmEmptyIndirect = false;         // [RtMeasure] EmptyIndirect: DCS's indexed indirect draws per pass, how many had zero instances
+  int rtmEmptyEvery = 8;                 // [RtMeasure] EmptyIndirectEvery: frames between the read-back of the instance counts
+  bool rtmTerrainRt = false;             // [RtMeasure] TerrainRt: TerrainRenderable::render calls and ms per shading model and pass
+  bool rtmQuadtreeWalk = false;          // [RtMeasure] QuadtreeWalk: the collect's terrain quadtree walks per frame and the focus/periphery pairs
+  int rtmQuadtreeEvery = 30;             // [RtMeasure] QuadtreeWalkEvery: frames between kept walks
+  int rtmLogSec = 10;                    // [RtMeasure] LogSec: seconds per line (2..3600)
+  int rtmBlock = 0;                      // [RtMeasure] Block: the runner's block tag (a change starts a new window)
   // Small exact levers, second round (2026-12-03, small-exact\SMALL_EXACT2.md): each behind its own key (module default
   // 0, the app writes 1), with a verify key; their master below. The "small exact2:" line shares SmallExactLogSec / Block.
   bool passInfoCache = false;            // [D3D] PassInfoCache (live): early_shaders.h's per-pass label, SSAO flag and hot-air kind in one record, one lookup per top-level pass (the intercept's record reused at the boundary)
