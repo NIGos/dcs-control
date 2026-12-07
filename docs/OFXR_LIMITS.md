@@ -162,6 +162,9 @@ line each, and the off arm is what the `*_off` tests run) unless marked otherwis
 | `[diagnostics] hud_capture` | 0053 | 0 | developer capture |
 | `[diagnostics] join_probe` | 0150 | 0 | developer diagnostic: the JoinProbe (records 913, 914, 916); also on with `frame_records=1` |
 | `[diagnostics] copy_timers` | 0156 | 0 | developer diagnostic: GPU timestamps around every OFXR copy (bridge, history, current, repeat, prime, HUD clean copy, backups and restore, cockpit mask copy queue), one `copy_gpu` record per application frame and kind (`result` kind, `dur_us` GPU us, `a` copies, `b` bytes, `c` frame + untimed copies << 40); parser `tools\rig\copy_gpu.py`. Off: one relaxed load per frame, no query heap |
+| `[diagnostics] vram_registry`, `vram_registry_interval_s` | 0180 | 0 / 10 | developer diagnostic: every runtime swapchain counted by category (composite, rings current/synthetic, lazy runtime, app) with its images' bytes and the process usage delta around the runtime's call; synthesizer, cockpit consumer, bridge textures and composer bracketed; a summary per category every interval (`vram_status` result=20-25); parser `toolsigram_registry.py`. Off: no wrapper, one relaxed load per creation |
+| `lazy_runtime_evict_ms` | 0180 | 0 | VRAM lever, off until a live A/B: an unused lazy runtime swapchain is Evicted after this many ms (100-600000) instead of given back, made resident again (EnqueueMakeResident + fence) before use; `d3d11_bridge` result=16/17/18; a failure turns it off for the session |
+| `residency_priority` | 0180 | 0 | VRAM protection, off: high residency priority on the composed swapchain and private ring images (`vram_status` result=25); frees nothing |
 | `vulkan_bridge`, `control_event`, `frame_generation` | upstream | 1 / empty / - | upstream's own |
 
 **Written by the app with one constant value.**
