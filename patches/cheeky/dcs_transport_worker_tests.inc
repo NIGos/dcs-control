@@ -22,6 +22,12 @@
 //   2 (L1, L2) a DLSS 5 failure on the worker: the key-off image of that frame, the worker goes on;
 //   13 (L2) the same with DCS's colour at a subrect offset (1024) and a non-dyadic scale (128 -> 240), patterned input;
 //   11/12 (M1) NGX D3D11 Shutdown / Shutdown1 right after a slow worker frame: the shutdown waits for the evaluation.
+// Review 3 (2026-12-07):
+//   14 inline (no worker thread), the private queue unusable for job 8, DCS's ready value reaching the GPU 2.5 s late
+//     (DCS's queue held by a fence the test signals from the CPU) and no Flush between evaluates: the job's done is
+//     deferred to a waiter (held 300 ms more by DCSVR_TRANSPORT_WORKER_TEST_DEFERRED_DELAY_MS); DCS's queue must wait
+//     for that done before the next frame's ready, so the waiter never finds the fence past done (which would mean
+//     the fence moved back: the H1 hang), every frame completes, the output is byte-identical afterwards.
 int dcs_worker_scenario{-1};
 
 // Exact half-precision bits of k/256 (k < 256), for the patterned colour of scenario 13.
@@ -369,6 +375,64 @@ void verify_dcs_transport_worker(CheekyRuntimeCommandFn command, CheekyRuntimeSn
         // have run DCS's ready signal (the GPU gate runs this on NVIDIA, where it waits for the flush).
         if (scenario == 9) require(flushes >= 1U, "Inline: DCS's context flushed so its ready signal reaches the GPU");
         for (unsigned c = 0; c < 8U; ++c) check(c, "After the queue failure: byte-identical output");
+    } else if (scenario == 14) {
+        set("set", "DcsTransportWorker=true");
+        for (unsigned c = 0; c < 8U; ++c) check(c, "Before the queue failure: byte-identical output");
+        // A fence on DCS's adapter, shared into DCS's device: DCS's queue waits on it, the test signals it from the CPU.
+        ComPtr<IDXGIDevice> dxgi_device;
+        ComPtr<IDXGIAdapter> adapter;
+        ComPtr<ID3D12Device> device12;
+        ComPtr<ID3D12Fence> gate12;
+        ComPtr<ID3D11Device5> device5;
+        ComPtr<ID3D11Fence> gate11;
+        ComPtr<ID3D11DeviceContext4> context4;
+        require(SUCCEEDED(device->QueryInterface(IID_PPV_ARGS(&dxgi_device))) && SUCCEEDED(dxgi_device->GetAdapter(&adapter)),
+            "DCS's adapter");
+        require(SUCCEEDED(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&device12))),
+            "D3D12 device on DCS's adapter");
+        require(SUCCEEDED(device12->CreateFence(0U, D3D12_FENCE_FLAG_SHARED, IID_PPV_ARGS(&gate12))), "Gate fence");
+        HANDLE shared{};
+        require(SUCCEEDED(device12->CreateSharedHandle(gate12.Get(), nullptr, GENERIC_ALL, nullptr, &shared)), "Share the gate");
+        require(SUCCEEDED(device->QueryInterface(IID_PPV_ARGS(&device5))) &&
+            SUCCEEDED(device5->OpenSharedFence(shared, IID_PPV_ARGS(&gate11))), "Open the gate in DCS's device");
+        CloseHandle(shared);
+        require(SUCCEEDED(context->QueryInterface(IID_PPV_ARGS(&context4))), "DCS's context 4");
+        // Job 8: DCS's queue is held before its ready signal for 2.5 s (more than the 2 s CPU bound of the done).
+        require(SUCCEEDED(context4->Wait(gate11.Get(), 1U)), "Hold DCS's queue");
+        context->Flush();
+        const auto held = GetTickCount64();
+        std::thread opener([&] { Sleep(2500U); static_cast<void>(gate12->Signal(1U)); });
+        LARGE_INTEGER frequency{}; QueryPerformanceFrequency(&frequency);
+        double first_ms{}, later_ms{};
+        for (unsigned i = 0; i < 6U; ++i) {
+            paint(i % 8U);
+            publish_proven();
+            LARGE_INTEGER a{}, b{};
+            QueryPerformanceCounter(&a);
+            static_cast<void>(evaluate(context, focus, &parameters, nullptr)); // no Flush after it, as in DCS
+            QueryPerformanceCounter(&b);
+            const double ms = double(b.QuadPart - a.QuadPart) * 1000.0 / double(frequency.QuadPart);
+            if (i == 0U) first_ms = ms; else later_ms = (std::max)(later_ms, ms);
+        }
+        opener.join();
+        dcs_worker_read_all(device, context, output); // fails after 10 s if DCS's queue never gets past a Wait
+        const auto completed_ms = GetTickCount64() - held;
+        // At least a second of frames afterwards: the per-second line reports the waiter's outcome.
+        const auto tail = GetTickCount64();
+        unsigned c = 0;
+        while (GetTickCount64() - tail < 1300U) check(c++ % 8U, "After the late ready: byte-identical output");
+        std::printf("A1 inline, queue unusable, DCS's ready 2.5 s late, no Flush: failing evaluate %.0f ms, later evaluates "
+            "up to %.0f ms, all frames done after %llu ms; deferred done signalled %u, found past done %u\n",
+            first_ms, later_ms, static_cast<unsigned long long>(completed_ms),
+            log_count("a deferred done reached the fence after DCS's late ready value"),
+            log_count("found the fence already past it"));
+        require(log_count("deferred: DCS's ready value was not there after 2 s") == 1U,
+            "The failing job's done was deferred to a waiter (ready more than 2 s late)");
+        require(log_count("found the fence already past it") == 0U,
+            "DCS's queue waited for the deferred done: the fence never ran past it (it would have moved back)");
+        require(log_count("a deferred done reached the fence after DCS's late ready value") == 1U,
+            "The waiter signalled done once, after DCS's ready value");
+        require(log_count("gave up after") == 0U, "The waiter did not give up");
     } else if (scenario == 10) {
         // Review H2: the SR evaluation fails on the first frame of a new private feature. The key-off frame first.
         const auto private_evaluations = [&] { return counter(ngx, "CheekyFakeEvaluates"); };

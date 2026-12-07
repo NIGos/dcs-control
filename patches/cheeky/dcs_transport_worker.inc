@@ -106,8 +106,34 @@ void dcs_worker_note_route(const DcsWorkerRoute route) noexcept {
             cheeky::dcsvr::dcs_worker_route_name(route));
 }
 
+// Review 3: the deferred done waiters' outcomes that need a line (each new one logged once, on the render thread).
+void dcs_worker_log_deferred_done() noexcept {
+    static std::uint64_t signalled_seen{}, past_seen{}, abandoned_seen{};
+    auto& stats = cheeky::dcsvr::dcs_deferred_done_stats();
+    const auto signalled = stats.signalled.load(std::memory_order_relaxed);
+    const auto past = stats.past_done.load(std::memory_order_relaxed);
+    const auto abandoned = stats.abandoned.load(std::memory_order_relaxed);
+    if (signalled != signalled_seen) {
+        signalled_seen = signalled;
+        trace_event("DCS transport worker: a deferred done reached the fence after DCS's late ready value (%llu)",
+            static_cast<unsigned long long>(signalled));
+    }
+    if (past != past_seen) {
+        past_seen = past;
+        trace_event("DCS transport worker: a deferred done found the fence already past it and did not move it back (%llu)",
+            static_cast<unsigned long long>(past));
+    }
+    if (abandoned != abandoned_seen) {
+        abandoned_seen = abandoned;
+        trace_event("DCS transport worker: a deferred done waiter gave up after %lu s: DCS's ready value never came (%llu)",
+            static_cast<unsigned long>(cheeky::dcsvr::dcs_deferred_done_give_up_ms / 1000U),
+            static_cast<unsigned long long>(abandoned));
+    }
+}
+
 // About once a second while the worker is used: frames evaluated off the render thread and the render thread's waits.
 void dcs_worker_log_second() noexcept {
+    dcs_worker_log_deferred_done();
     const auto now = GetTickCount64();
     if (dcs_worker_window_start == 0U) { dcs_worker_window_start = now; return; }
     const auto elapsed = now - dcs_worker_window_start;
@@ -155,6 +181,10 @@ struct DcsTransportJob {
     NgxResult result{0xBAD00005U};
     bool nr_succeeded{}, submitted{};
     bool queue_unusable{}; // tests: DCSVR_TRANSPORT_WORKER_TEST_QUEUE_FAIL_AT
+    // How dcs_worker_force_done got "done" to the fence when the job did not submit (review 3: the render thread then
+    // still queues DCS's D3D11 Wait on done, unless it can never be reached).
+    bool done_forced{};
+    cheeky::dcsvr::DcsForceDone done_how{cheeky::dcsvr::DcsForceDone::failed};
 };
 
 // One job at a time: every transport frame drains the worker before it starts, so the previous job has ended when the
@@ -177,12 +207,23 @@ bool dcs_worker_test_queue_unusable() noexcept {
     return jobs.fetch_add(1, std::memory_order_relaxed) == at;
 }
 
+// DCSVR_TRANSPORT_WORKER_TEST_DEFERRED_DELAY_MS=<ms> (tests only; read once): a deferred done waiter holds its signal
+// this long after DCS's ready value arrived (review 3: DCS's queue must wait for it, never run ahead to a later ready).
+DWORD dcs_worker_test_deferred_delay_ms() noexcept {
+    static const DWORD delay = [] {
+        wchar_t value[16]{};
+        const auto length = GetEnvironmentVariableW(L"DCSVR_TRANSPORT_WORKER_TEST_DEFERRED_DELAY_MS", value, 16);
+        return length > 0U && length < 16U ? static_cast<DWORD>(_wtoi(value)) : 0U;
+    }();
+    return delay;
+}
+
 // The "done" value reaches the fence in every case, never before DCS's "ready" (review H1). Normal path: the queue's
 // own Signal after the work. On failure: an empty Wait(ready) + Signal(done) on the queue, so the fence still advances
 // in order after DCS's ready signal. If the queue itself is unusable: wait on the CPU (bounded) for the ready value,
 // flushing DCS's context so that it gets there (inline: here, on the render thread; on the worker: the render thread
 // does it in its drain), then signal from the CPU; if ready is still not there, a waiter signals done once it is.
-void dcs_worker_force_done(const DcsTransportJob& job) noexcept {
+void dcs_worker_force_done(DcsTransportJob& job) noexcept {
     auto& device = *job.device;
     bool flushed_inline{};
     const auto on_wait = [&]() noexcept {
@@ -201,7 +242,10 @@ void dcs_worker_force_done(const DcsTransportJob& job) noexcept {
         dcs_transport_worker().wake_drainers();
     };
     const auto how = cheeky::dcsvr::dcs_force_fence_done(job.queue_unusable ? nullptr : device.queue12, device.fence12,
-        job.ready_value, job.done_value, 2000U, on_wait);
+        job.ready_value, job.done_value, 2000U, on_wait, cheeky::dcsvr::dcs_deferred_done_give_up_ms,
+        dcs_worker_test_deferred_delay_ms());
+    job.done_forced = true;
+    job.done_how = how;
     if (dcs_worker_flush_requested.load(std::memory_order_acquire)) {
         std::lock_guard lock(dcs_worker_flush_mutex);
         dcs_worker_flush_context = nullptr;
@@ -243,7 +287,7 @@ void dcs_run_transport_job(DcsTransportJob& job, const bool take_lock) noexcept 
         ~ContextReference() { if (job.context) { job.context->Release(); job.context = nullptr; } }
     } context_reference{job};
     struct DoneGuard {
-        const DcsTransportJob& job;
+        DcsTransportJob& job;
         bool signalled{};
         ~DoneGuard() { if (!signalled) dcs_worker_force_done(job); }
     } done_guard{job};

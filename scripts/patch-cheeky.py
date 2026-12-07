@@ -2957,10 +2957,13 @@ replace('tests/runtime_host_tests.cpp', '''            else if (arg == "--transp
                 dcs_worker_scenario = mode.empty() ? 0 : mode == "-sr-fail" ? 1 : mode == "-nr-fail" ? 2 : mode == "-timing" ? 3
                     : mode == "-device-removed" ? 4 : mode == "-device-removed-key-off" ? 5 : mode == "-inline" ? 6 : mode == "-device-removed-nr" ? 7
                     : mode == "-no-flush" ? 8 : mode == "-inline-no-flush" ? 9 : mode == "-sr-fail-new" ? 10 : mode == "-shutdown" ? 11
-                    : mode == "-shutdown1" ? 12 : mode == "-nr-fail-subrect" ? 13 : -1;
-                if (dcs_worker_scenario == 6 || dcs_worker_scenario == 9) SetEnvironmentVariableW(L"DCSVR_TRANSPORT_WORKER_INLINE", L"1");
+                    : mode == "-shutdown1" ? 12 : mode == "-nr-fail-subrect" ? 13
+                    : mode == "-inline-late-ready" ? 14 : -1;
+                if (dcs_worker_scenario == 6 || dcs_worker_scenario == 9 || dcs_worker_scenario == 14) SetEnvironmentVariableW(L"DCSVR_TRANSPORT_WORKER_INLINE", L"1");
                 // Review H1: the ninth job (after eight checked frames) finds its private queue unusable.
-                if (dcs_worker_scenario == 8 || dcs_worker_scenario == 9) SetEnvironmentVariableW(L"DCSVR_TRANSPORT_WORKER_TEST_QUEUE_FAIL_AT", L"8");
+                if (dcs_worker_scenario == 8 || dcs_worker_scenario == 9 || dcs_worker_scenario == 14) SetEnvironmentVariableW(L"DCSVR_TRANSPORT_WORKER_TEST_QUEUE_FAIL_AT", L"8");
+                // Review 3: the deferred done is held 300 ms after DCS's late ready (DCS's queue must wait for it).
+                if (dcs_worker_scenario == 14) SetEnvironmentVariableW(L"DCSVR_TRANSPORT_WORKER_TEST_DEFERRED_DELAY_MS", L"300");
                 require(dcs_worker_scenario >= 0, "Known transport worker fixture");
             }
 ''')
@@ -2977,6 +2980,7 @@ replace('tests/runtime_host_tests.cpp', '''        if (dcs_exposure_mode) { // D
                 : dcs_worker_scenario == 10 ? "PASS: DCS transport worker: SR failing on the first frame of a new feature gives the key-off image"
                 : dcs_worker_scenario == 11 || dcs_worker_scenario == 12 ? "PASS: DCS transport worker: NGX D3D11 shutdown waits for the worker's evaluation"
                 : dcs_worker_scenario == 13 ? "PASS: DCS transport worker: DLSS 5 failing with a colour subrect offset gives the key-off image"
+                : dcs_worker_scenario == 14 ? "PASS: DCS transport worker inline: queue unusable, ready 2.5 s late, no Flush: DCS waits for the deferred done, fence never moves back"
                 : dcs_worker_scenario == 4 ? "PASS: DCS transport worker: private device removed on the worker, DCS's frames never wait forever"
                 : dcs_worker_scenario == 7 ? "PASS: DCS transport worker: private device removed inside DLSS 5 on the worker, DCS's frames never wait forever"
                 : dcs_worker_scenario == 5 ? "PASS: DCS transport, key off: private device removed, DCS's frames never wait forever (baseline)"
@@ -3006,6 +3010,7 @@ replace('cmake/Standalone.cmake', '''    add_test(NAME CheekyRuntimeStandalone-T
     add_test(NAME CheekyRuntimeStandalone-TransportDcsWorkerShutdown COMMAND CheekyRuntimeHostTests --transport-dcs-worker-shutdown)
     add_test(NAME CheekyRuntimeStandalone-TransportDcsWorkerShutdown1 COMMAND CheekyRuntimeHostTests --transport-dcs-worker-shutdown1)
     add_test(NAME CheekyRuntimeStandalone-TransportDcsWorkerNrFailSubrect COMMAND CheekyRuntimeHostTests --transport-dcs-worker-nr-fail-subrect)
+    add_test(NAME CheekyRuntimeStandalone-TransportDcsWorkerInlineLateReady COMMAND CheekyRuntimeHostTests --transport-dcs-worker-inline-late-ready)
 ''')
 replace('tests/openxr_calibration_tests.cpp', '#include "dcs_efficiency_tests.inc"\n',
     '#include "dcs_efficiency_tests.inc"\n#include "../src/dcs_transport_worker.hpp"\n#include "dcs_transport_worker_unit_tests.inc"\n')

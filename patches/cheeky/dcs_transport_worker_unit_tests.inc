@@ -5,7 +5,8 @@
 //   - stress: 100000 tasks from two producers with drains in between, none lost, none run twice, never concurrent;
 //   - routing: every combination of the inputs, only the documented frames go to the worker;
 //   - review 2026-12-07: drain_for() bound, callback and dead-thread exit (M3); thread name and priority (L5);
-//     done never before ready, the flush request, the deferred done (H1); eye-independent coverage routed off (L3).
+//     done never before ready, the flush request, the deferred done (H1); eye-independent coverage routed off (L3);
+//   - review 3: the deferred done waiter is bounded (gives up without signalling) and never moves the fence back.
 void dcs_transport_worker_unit_test() {
     using cheeky::dcsvr::DcsSerialWorker;
     using cheeky::dcsvr::DcsWorkerRoute;
@@ -200,6 +201,32 @@ void dcs_transport_worker_unit_test() {
         require(fence->GetCompletedValue() == 6U, "Deferred: done never before ready");
         check(fence->Signal(10U)); // DCS's ready, late
         require(wait_value(11U) && fence->GetCompletedValue() == 11U, "Deferred: done follows ready");
+        // Review 3: the waiter is bounded. Ready never comes within give_up_ms: it ends without signalling done.
+        auto& stats = cheeky::dcsvr::dcs_deferred_done_stats();
+        const auto abandoned0 = stats.abandoned.load(), past0 = stats.past_done.load(), signalled0 = stats.signalled.load();
+        require(dcs_force_fence_done(nullptr, fence.Get(), 20U, 21U, 50U, [] {}, 200U) == DcsForceDone::deferred,
+            "Bounded waiter: deferred");
+        for (unsigned i = 0; i < 2000U && stats.abandoned.load() == abandoned0; ++i) Sleep(1);
+        require(stats.abandoned.load() == abandoned0 + 1U && fence->GetCompletedValue() == 11U,
+            "Bounded waiter: gives up after its bound without signalling done");
+        check(fence->Signal(20U));
+        Sleep(100);
+        require(fence->GetCompletedValue() == 20U, "Bounded waiter: nothing signalled after it gave up");
+        // Review 3: the waiter never moves the fence back. DCS's queue ran past done (a later ready, 40) before the
+        // waiter signalled: it leaves the fence alone.
+        require(dcs_force_fence_done(nullptr, fence.Get(), 30U, 31U, 50U, [] {}, 10000U, 200U) == DcsForceDone::deferred,
+            "Held waiter: deferred");
+        check(fence->Signal(30U));
+        check(fence->Signal(40U));
+        for (unsigned i = 0; i < 2000U && stats.past_done.load() == past0; ++i) Sleep(1);
+        require(stats.past_done.load() == past0 + 1U && fence->GetCompletedValue() == 40U,
+            "Waiter: never moves the fence back below a later value");
+        // The ordered case (DCS's queue waits for done after its ready): the held waiter signals done.
+        require(dcs_force_fence_done(nullptr, fence.Get(), 50U, 51U, 50U, [] {}, 10000U, 100U) == DcsForceDone::deferred,
+            "Ordered waiter: deferred");
+        check(fence->Signal(50U));
+        require(wait_value(51U) && fence->GetCompletedValue() == 51U && stats.signalled.load() >= signalled0 + 1U,
+            "Ordered waiter: done follows ready");
         // No fence at all: reported, nothing to signal.
         require(dcs_force_fence_done(queue.Get(), nullptr, 1U, 2U) == DcsForceDone::failed, "No fence: failed");
         // Device removed: the fence reads UINT64_MAX, so no wait at all.

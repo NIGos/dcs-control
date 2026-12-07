@@ -73,6 +73,16 @@
         dcs_run_transport_job(*job, false);
         result = job->result;
         if (!job->submitted) { // the job signalled the fence itself; rejected and logged by it
+            // Review 3 (A1): DCS's queue still waits for done here, right after its ready. The job's done may come
+            // later than this return (deferred: a waiter signals it once DCS's ready reaches the GPU, which can be
+            // seconds late); without this Wait DCS's queue could run on to the next frame's ready, a higher value,
+            // and the late CPU done would move the fence back below it (the H1 hang). Not when done can never be
+            // signalled (no fence, failed CPU signal or no waiter): that Wait would block DCS's queue forever.
+            if (job->done_forced && job->done_how != cheeky::dcsvr::DcsForceDone::failed &&
+                FAILED(context4->Wait(device->fence11, done_value))) {
+                view->unordered = true;
+                dcs_worker_latch("D3D11 wait on the private fence failed", done_value);
+            }
             release(context4);
             return false;
         }
