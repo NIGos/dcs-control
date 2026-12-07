@@ -925,6 +925,254 @@ void ReplayHarness() {
             "made afterwards is read anew; MaskRelease gives every reference back");
     }
 
+    // 2c. Mask replay round ([D3D] RtLeanOff 8192, MASK_REPLAY.md): E2 MaskReplayBegin takes the blend state, factor and
+    // sample mask MaskDraw read; E3 the cockpit glass replay neither reads nor sets DCS's pixel shader. Old (bit set)
+    // against new (bit clear) against new with [DLSS] ReplayVerify=1, each from fresh masks over three frames, in two
+    // sequences: DCS's scene frame (11 transparent draws, the lens with a UAV bound beside DCS's target, the cockpit
+    // glass) and a mid-pass frame (DCS binds a second target in the middle of TransparentPass and draws into it, binds a
+    // compute UAV of that target, which d3d11's hazard tracking may unbind from the output merger without an OM call,
+    // draws with whatever is bound, then binds its first target again with a UAV beside it). Byte-identical: DCS's two
+    // targets and depth (also against the same frames without the masks), the emitter, alpha-effect and glass masks;
+    // DCS's whole state after every draw and its references; the replay counters; ReplayVerify: every reused blend and
+    // every glass shader checked, no difference.
+    {
+      const uint32_t small0 = g_smallRtOff.load();
+      ID3D11Texture2D* rt2 = sc.Keep(MakeTex(DXGI_FORMAT_R16G16B16A16_FLOAT, kRw, kRh,
+                                             D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS, nullptr, 0));
+      ID3D11RenderTargetView* rtv2 = nullptr;
+      ID3D11UnorderedAccessView* uav2 = nullptr;
+      if (rt2) {
+        dev->CreateRenderTargetView(rt2, nullptr, &rtv2), sc.Keep(rtv2);
+        if (SUCCEEDED(dev->CreateUnorderedAccessView(rt2, nullptr, &uav2))) sc.Keep(uav2);
+      }
+      Scene s2 = sc;  // DCS's second target (same objects otherwise; never freed through this copy)
+      s2.rtv = rtv2;
+      int hazards = 0, hazardRuns = 0;
+      auto midFrame = [&](uint64_t f, bool masks, DrawCheck* ck) {
+        fd::g_s.frame = f;
+        dmask::g_masksOn = masks;
+        const float clear[4] = {0.05f, 0.1f, 0.15f, 1.f}, clear2[4] = {0.2f, 0.1f, 0.05f, 1.f};
+        c->ClearRenderTargetView(sc.rtv, clear);
+        c->ClearRenderTargetView(rtv2, clear2);
+        c->ClearDepthStencilView(sc.dsv, D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL, 0.f, 0);
+        c->RSSetViewports(1, &vp);
+        c->RSSetScissorRects(1, &scis);
+        c->RSSetState(sc.rs);
+        Bind(c, sc, sc.opaque);
+        c->OMSetBlendState(nullptr, nullptr, 0xffffffffu);
+        c->OMSetDepthStencilState(sc.dssOpaque, 0);
+        c->Draw(6, 0);
+        // (the pass holds the replays' colour target, MaskTarget: one hold per stretch of draws into one target)
+        int hold1 = 0, hold2 = 0, hold3 = 0;
+        Boundary(tp, true);
+        DrawChecked(c, sc, sc.transparent[0], ck, &hold1);   // an emitter into DCS's target
+        DrawChecked(c, s2, sc.transparent[1], ck, &hold2);   // DCS binds its second target mid-pass: an emitter
+        DrawChecked(c, s2, sc.transparent[4], ck, &hold2);   // and overwing vapour into it
+        if (uav2) {
+          // A compute UAV of the bound target: d3d11 may unbind the RTV (no OM call reaches any hook); DCS's next draw
+          // runs with whatever is bound.
+          const Draw& d = sc.transparent[0];
+          Bind(c, s2, d);
+          c->CSSetUnorderedAccessViews(0, 1, &uav2, nullptr);
+          ID3D11RenderTargetView* now = nullptr;
+          c->OMGetRenderTargets(1, &now, nullptr);
+          ++hazardRuns;
+          if (!now) ++hazards;
+          if (now) now->Release();
+          Snap a;
+          a.Take(c);
+          Issue(c, d);
+          Snap b;
+          b.Take(c);
+          if (!a.SameAs(b)) ck->stateSame = false, ck->bad += " [state: after a CS UAV bind]";
+          a.Free(), b.Free();
+          ID3D11UnorderedAccessView* none = nullptr;
+          c->CSSetUnorderedAccessViews(0, 1, &none, nullptr);
+        }
+        DrawChecked(c, sc, sc.transparent[2], ck, &hold3);  // back to DCS's first target, a UAV beside it (the lens)
+        DrawChecked(c, sc, sc.transparent[8], ck, &hold3);  // and an attached alpha effect
+        Boundary(tp, false);
+        int holdC = 0;
+        Boundary(cp, true);
+        for (const Draw& d : sc.cockpit) DrawChecked(c, sc, d, ck, &holdC);
+        Boundary(cp, false);
+        c->OMSetRenderTargets(0, nullptr, nullptr);
+      };
+      struct Out3 {
+        std::vector<uint16_t> img, img2, em;
+        std::vector<uint32_t> depth, pm;
+        std::vector<uint8_t> gm;
+        uint64_t lm = 0, pmD = 0, pmd = 0, gmD = 0, rvB = 0, rvBD = 0, rvP = 0, rvPD = 0;
+        DrawCheck ck;
+        bool armed = true, clean = true;
+      };
+      auto run3 = [&](bool mid, bool masks, uint32_t leanOff, bool verify, uint64_t f0) {
+        Out3 o;
+        SetSmallRtOff(leanOff);
+        dmask::g_replayVerify = verify;
+        fd::MaskRelease();
+        fd::g_mkBroken = false;
+        const uint64_t a = dmask::g_lmDraws.load(), b = dmask::g_pmDraws.load(), d = dmask::g_pmDepthDraws.load(),
+                       g = dmask::g_gmDraws.load(), vb = dmask::g_rvBlend.load(), vbd = dmask::g_rvBlendDiff.load(),
+                       vp0 = dmask::g_rvPs.load(), vpd = dmask::g_rvPsDiff.load();
+        for (uint64_t k = 0; k < 3; ++k) {
+          if (mid) {
+            midFrame(f0 + k, masks, &o.ck);
+          } else {
+            bool armed = false;
+            frame(f0 + k, masks, &o.ck, &armed);
+            o.armed = o.armed && armed == masks;
+          }
+          o.clean = o.clean && !fd::g_mkCarry.bs && !fd::g_mkPsCheck.held && !fd::g_mkBound;
+        }
+        o.lm = dmask::g_lmDraws.load() - a, o.pmD = dmask::g_pmDraws.load() - b, o.pmd = dmask::g_pmDepthDraws.load() - d;
+        o.gmD = dmask::g_gmDraws.load() - g;
+        o.rvB = dmask::g_rvBlend.load() - vb, o.rvBD = dmask::g_rvBlendDiff.load() - vbd;
+        o.rvP = dmask::g_rvPs.load() - vp0, o.rvPD = dmask::g_rvPsDiff.load() - vpd;
+        o.img = ReadTex<uint16_t>(sc.rt, kRw, kRh, 4);
+        if (rt2) o.img2 = ReadTex<uint16_t>(rt2, kRw, kRh, 4);
+        o.depth = ReadTex<uint32_t>(sc.dsTex, kRw, kRh, 2);
+        if (masks && fd::g_lmMask.tex[0]) o.em = ReadTex<uint16_t>(fd::g_lmMask.tex[0], kRw, kRh, 2);
+        if (masks && fd::g_pmMask.tex[0]) o.pm = ReadTex<uint32_t>(fd::g_pmMask.tex[0], kRw, kRh, 1);
+        if (masks && fd::g_gmMask.tex[0]) o.gm = ReadTex<uint8_t>(fd::g_gmMask.tex[0], kRw, kRh, 1);
+        dmask::g_replayVerify = false;
+        return o;
+      };
+      const uint32_t kOld = kRtLeanOffDefault | kSr3MaskReplay, kNew = kRtLeanOffDefault;
+      StartReportCapture();
+      bool allOk = true;
+      for (int seq = 0; seq < 2; ++seq) {
+        const bool mid = seq == 1;
+        if (mid && !rtv2) {
+          Check(false, "DLSS replay RtLeanOff 8192: the mid-pass sequence's second target (WARP)");
+          continue;
+        }
+        const Out3 ref = run3(mid, false, kNew, false, 3600 + seq * 100);  // no masks: DCS's own image
+        const Out3 oldP = run3(mid, true, kOld, false, 3610 + seq * 100);
+        const Out3 newP = run3(mid, true, kNew, false, 3620 + seq * 100);
+        const Out3 verP = run3(mid, true, kNew, true, 3630 + seq * 100);
+        const bool masksThere = !oldP.em.empty() && !oldP.pm.empty() && !oldP.gm.empty();
+        const bool images = oldP.img == newP.img && newP.img == verP.img && oldP.img == ref.img && oldP.img2 == newP.img2 &&
+                            newP.img2 == verP.img2 && oldP.img2 == ref.img2 && oldP.depth == newP.depth &&
+                            newP.depth == verP.depth && oldP.depth == ref.depth;
+        const bool maskBytes = masksThere && oldP.em == newP.em && newP.em == verP.em && oldP.pm == newP.pm &&
+                               newP.pm == verP.pm && oldP.gm == newP.gm && newP.gm == verP.gm;
+        const bool state = ref.ck.stateSame && oldP.ck.stateSame && newP.ck.stateSame && verP.ck.stateSame &&
+                           oldP.ck.refsBalanced && newP.ck.refsBalanced && verP.ck.refsBalanced && oldP.ck.rtvHoldOk &&
+                           newP.ck.rtvHoldOk && verP.ck.rtvHoldOk && oldP.armed && newP.armed && verP.armed &&
+                           oldP.clean && newP.clean && verP.clean;
+        const bool counts = oldP.lm == newP.lm && newP.lm == verP.lm && oldP.pmD == newP.pmD && newP.pmD == verP.pmD &&
+                            oldP.pmd == newP.pmd && newP.pmd == verP.pmd && oldP.gmD == newP.gmD && newP.gmD == verP.gmD &&
+                            oldP.lm > 0 && oldP.pmD > 0 && oldP.gmD == 3;
+        // ReplayVerify: one blend check per replay that reused MaskDraw's blend (every first replay: emitter, alpha
+        // effect, glass), one shader check per glass replay; none on the old path or without the key.
+        const bool verified = verP.rvB == verP.lm + verP.pmD + verP.gmD && verP.rvP == verP.gmD && verP.rvBD == 0 &&
+                              verP.rvPD == 0 && oldP.rvB == 0 && oldP.rvP == 0 && newP.rvB == 0 && newP.rvP == 0;
+        printf("  RtLeanOff 8192 %s: images %d masks %d state/refs %d counters %d (emitter %llu alpha %llu depth %llu glass "
+               "%llu); verify: %llu blends %llu differ, %llu glass shaders %llu differ%s\n",
+               mid ? "mid-pass binds" : "scene frame", images, maskBytes, state, counts, (unsigned long long)newP.lm,
+               (unsigned long long)newP.pmD, (unsigned long long)newP.pmd, (unsigned long long)newP.gmD,
+               (unsigned long long)verP.rvB, (unsigned long long)verP.rvBD, (unsigned long long)verP.rvP,
+               (unsigned long long)verP.rvPD, (oldP.ck.bad + newP.ck.bad + verP.ck.bad).c_str());
+        allOk = allOk && images && maskBytes && state && counts && verified;
+        Check(images && maskBytes && state && counts && verified,
+              mid ? "DLSS replay RtLeanOff 8192, mid-pass binds (a second target bound and drawn into mid-pass, a compute "
+                    "UAV of it bound, the first target bound again with a UAV beside it): old, new and new + ReplayVerify "
+                    "give byte-identical targets, depth and masks (targets also as without the masks), DCS's state and "
+                    "references after every draw, the same replays, and ReplayVerify finds no difference"
+                  : "DLSS replay RtLeanOff 8192, DCS's scene frame (emitters, the lens with a UAV bound, alpha effects, "
+                    "the cockpit glass): old, new and new + ReplayVerify give byte-identical image, depth and masks (image "
+                    "as without the masks), DCS's state and references after every draw, the same replays, and "
+                    "ReplayVerify checks every reused blend and glass shader with no difference");
+      }
+      printf("  d3d11 (WARP) on a compute UAV bind of the bound render target's texture: the OM target unbound in %d of %d "
+             "(no OM call: the reason RtLeanOff 8192 keeps reading DCS's targets, E1 not done)\n",
+             hazards, hazardRuns);
+      // ReplayVerify catches what changes: a blend bound between MaskDraw's read and the replay, a pixel shader bound
+      // inside the glass replay. Each is counted once and the fresh value is the one DCS gets back.
+      {
+        SetSmallRtOff(kNew);
+        dmask::g_replayVerify = true;
+        fd::MaskRelease();
+        fd::g_mkBroken = false;
+        fd::g_s.frame = 3900;
+        dmask::g_masksOn = true;
+        c->RSSetViewports(1, &vp), c->RSSetScissorRects(1, &scis), c->RSSetState(sc.rs);
+        c->OMSetBlendState(nullptr, nullptr, 0xffffffffu);
+        c->PSSetShader(nullptr, nullptr, 0);
+        const ULONG r0[4] = {Refs(sc.bsAdd), Refs(sc.bsOver), Refs(sc.dualPs), Refs(sc.glowPs)};
+        const float bf2[4] = {0.5f, 0.6f, 0.7f, 0.8f};
+        const uint64_t bd0 = dmask::g_rvBlendDiff.load(), pd0 = dmask::g_rvPsDiff.load();
+        Boundary(tp, true);
+        Bind(c, sc, sc.transparent[0]);  // an additive emitter
+        fd::MaskDraw(fd::fdexport::kDkInstanced, sc.transparent[0].count);
+        const bool carried = fd::g_mkReplay && fd::g_mkCarry.bs == sc.bsAdd;
+        c->OMSetBlendState(sc.bsOver, bf2, 0xFFu);  // another blend bound before the replay (should never happen)
+        const bool began = fd::MaskReplayBeginSeh();
+        if (began) fd::MaskReplayEndSeh();
+        fd::g_mkReplay = false;
+        fd::MaskCarryDrop();
+        ID3D11BlendState* ab = nullptr;
+        float af[4] = {};
+        UINT am = 0;
+        c->OMGetBlendState(&ab, af, &am);
+        const bool blendBack = ab == sc.bsOver && am == 0xFFu && !memcmp(af, bf2, sizeof af);
+        if (ab) ab->Release();
+        Boundary(tp, false);
+        Boundary(cp, true);
+        Bind(c, sc, sc.cockpit[0]);  // the glass (DCS's dual-source shader)
+        fd::MaskDraw(fd::fdexport::kDkDraw, sc.cockpit[0].count);
+        const bool glassBegan = fd::g_mkReplay && fd::MaskReplayBeginSeh();
+        const bool noPsSaved = glassBegan && !fd::g_mkSaved.psRead && fd::g_mkPsCheck.held && fd::g_mkPsCheck.ps == sc.dualPs;
+        if (glassBegan) {
+          c->PSSetShader(sc.glowPs, nullptr, 0);  // another shader bound inside the replay (should never happen)
+          fd::MaskReplayEndSeh();
+        }
+        fd::g_mkReplay = false;
+        fd::MaskCarryDrop();
+        ID3D11PixelShader* ap = nullptr;
+        c->PSGetShader(&ap, nullptr, nullptr);
+        const bool psBack = ap == sc.dualPs;
+        if (ap) ap->Release();
+        Boundary(cp, false);
+        const uint64_t bd = dmask::g_rvBlendDiff.load() - bd0, pd = dmask::g_rvPsDiff.load() - pd0;
+        dmask::g_replayVerify = false;
+        c->OMSetBlendState(nullptr, nullptr, 0xffffffffu);
+        c->PSSetShader(nullptr, nullptr, 0);
+        c->OMSetRenderTargets(0, nullptr, nullptr);
+        fd::MaskClsCacheRelease();  // the classification cache's references (R2)
+        const ULONG r1[4] = {Refs(sc.bsAdd), Refs(sc.bsOver), Refs(sc.dualPs), Refs(sc.glowPs)};
+        const bool refs = !memcmp(r0, r1, sizeof r0);
+        const bool clean = !fd::g_mkCarry.bs && !fd::g_mkPsCheck.held && !fd::g_mkBound;
+        printf("  ReplayVerify difference: carried %d began %d blend counted %llu put back %d; glass began %d no save %d "
+               "shader counted %llu put back %d; refs %d clean %d\n",
+               carried, began, (unsigned long long)bd, blendBack, glassBegan, noPsSaved, (unsigned long long)pd, psBack, refs, clean);
+        Check(carried && began && bd == 1 && blendBack && glassBegan && noPsSaved && pd == 1 && psBack && refs && clean,
+              "DLSS replay RtLeanOff 8192 + ReplayVerify: a blend bound between MaskDraw's read and the replay, and a "
+              "pixel shader bound inside the glass replay, are each counted as a difference and the fresh value is put "
+              "back (as the full save / restore would); every reference given back");
+      }
+      // The verify line (pure).
+      {
+        char line[320];
+        dmask::ReplayVerifyLine(line, sizeof(line), 10.0, true, 9000, 0, 1000, 0);
+        const std::string a = line;
+        dmask::ReplayVerifyLine(line, sizeof(line), 10.0, false, 0, 0, 0, 0);
+        const std::string b = line;
+        dmask::ReplayVerifyLine(line, sizeof(line), 10.0, true, 50, 2, 5, 1);
+        const std::string d = line;
+        Check(a == "dlss masks: replay verify (10 s, reuse on): 9000 blends checked, 0 differ; 1000 glass pixel shaders "
+                   "checked, 0 differ; differences 0" &&
+                  Has(b, "reuse OFF: RtLeanOff 8192 set, nothing reused") && Has(d, "differences 3"),
+              "DLSS replay ReplayVerify line: the window, reuse on / off, blends and glass shaders checked and differing, "
+              "the total of differences");
+      }
+      const std::string rvLog = StopReportCapture();
+      Check(!Has(rvLog, "dlss masks:") && !fd::g_mkBroken, "DLSS replay RtLeanOff 8192: no fault, nothing logged by the masks");
+      g_smallRtOff = small0;
+      (void)allOk;
+    }
+
     // 3. A blend state that cannot be created: the masks latch off for the session, with their log line, DCS's draws
     // and state untouched. Emitter (the first replay), alpha effects (after an emitter made the emitter's), glass.
     struct Fail {

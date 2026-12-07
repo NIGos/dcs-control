@@ -6,6 +6,7 @@
 #pragma once
 #include <atomic>
 #include <cstdint>
+#include <cstdio>
 #include <vector>
 
 namespace dmask {
@@ -256,5 +257,23 @@ inline ReplayCost g_rc[kRpCount];
 // buffer's shape from a cache of the immutable objects it already saw (R2). The images and masks are the same either way.
 inline std::atomic<bool> g_replayLegacy{false};
 inline std::atomic<uint64_t> g_clsHits{0}, g_clsMisses{0};  // R2: cache lookups (the 30 s line with Instrument)
+// [DLSS] ReplayVerify (dev, live reload, default 0; MASK_REPLAY.md): with [D3D] RtLeanOff bit 8192 clear (the replays
+// reuse what they already read: MaskDraw's blend for MaskReplayBegin, E2; no pixel shader save for the cockpit glass,
+// E3), every replay also makes the reads the reuse leaves out and compares: the blend state, factor and sample mask
+// read again in MaskReplayBegin; the glass replay's pixel shader and class instances read in Begin and again in
+// MaskReplayEnd (left as DCS bound it). A difference is counted and the fresh value is the one put back. One line per
+// 10 s while the key is on (main/worker.inc, ReplayVerifyLine). Render thread writes, worker reads.
+inline std::atomic<bool> g_replayVerify{false};
+inline std::atomic<uint64_t> g_rvBlend{0}, g_rvBlendDiff{0}, g_rvPs{0}, g_rvPsDiff{0};
+// The verify line (pure: test/dlss_validate_test.h). sec: the window; the counts are the window's.
+inline int ReplayVerifyLine(char* out, size_t n, double sec, bool reuseOn, uint64_t blend, uint64_t blendDiff, uint64_t ps,
+                            uint64_t psDiff) {
+  return snprintf(out, n,
+                  "dlss masks: replay verify (%.0f s, reuse %s): %llu blends checked, %llu differ; %llu glass pixel "
+                  "shaders checked, %llu differ; differences %llu",
+                  sec, reuseOn ? "on" : "OFF: RtLeanOff 8192 set, nothing reused", static_cast<unsigned long long>(blend),
+                  static_cast<unsigned long long>(blendDiff), static_cast<unsigned long long>(ps),
+                  static_cast<unsigned long long>(psDiff), static_cast<unsigned long long>(blendDiff + psDiff));
+}
 
 }  // namespace dmask

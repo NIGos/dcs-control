@@ -142,6 +142,28 @@ void TickDlssParts() {
     }
   }
   ::dmask::g_replayLegacy.store(g_cfg.dlssReplayLegacy, std::memory_order_relaxed);  // R1-R2 off (dev A/B)
+  {  // [DLSS] ReplayVerify (dev): RtLeanOff 8192's reuse checked by the replays; one line per 10 s while on, one at the end
+    static bool was = false;
+    static ULONGLONG since = 0;
+    static uint64_t b0 = 0, bd0 = 0, p0 = 0, pd0 = 0;
+    const bool on = g_cfg.dlssReplayVerify;
+    const bool due = was && (!on || now - since >= 10000);
+    if (due) {
+      const uint64_t b = ::dmask::g_rvBlend.load(), bd = ::dmask::g_rvBlendDiff.load(), p = ::dmask::g_rvPs.load(),
+                     pd = ::dmask::g_rvPsDiff.load();
+      char line[320];
+      ::dmask::ReplayVerifyLine(line, sizeof(line), static_cast<double>(now - since) / 1000.0, SmallRt(kSr3MaskReplay),
+                                b - b0, bd - bd0, p - p0, pd - pd0);
+      Log("%s", line);
+    }
+    if (on && (!was || due)) {
+      since = now;
+      b0 = ::dmask::g_rvBlend.load(), bd0 = ::dmask::g_rvBlendDiff.load(), p0 = ::dmask::g_rvPs.load(), pd0 = ::dmask::g_rvPsDiff.load();
+    }
+    if (on && !was) Log("dlss masks: replay verify on ([DLSS] ReplayVerify=1, dev): the replays' reused state is read again and compared");
+    ::dmask::g_replayVerify.store(on, std::memory_order_relaxed);
+    was = on;
+  }
   dlssv::Tick(dlssv::ParsePreset(g_cfg.dlssPeripheryPreset.c_str()), dlssv::ParsePreset(g_cfg.dlssFocusPreset.c_str()),
               g_cfg.dlssIgnoreDriverPreset, g_dlssOff.load(), g_cfg.dlssInstrument,  // R130: + Instrument
               g_cfg.dlssReleaseIdleSets, g_cfg.dlssReleaseAfterEvals,  // R132: + ReleaseIdleSets
