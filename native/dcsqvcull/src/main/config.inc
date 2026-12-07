@@ -329,6 +329,20 @@ struct Config {
   int govCadenceFreePct = 80;    // [Governor] CadenceFreePct: below this % of it = headroom (step back up)
   int govCadenceRenderPct = 85;  // [Governor] CadenceRenderPct: the render thread's ms per DCS frame at or above this % of it = no headroom for a step down (step back up; 0 = not judged). Before 2026-12-05: RenderIdlePct of the busy share
   int govCadenceReachPct = 105;  // [Governor] CadenceReachPct: DCS's GPU ms per frame above this % of it = out of reach (the exact stages give ~0.3 ms): no step down, stage 0 held; reachable again at <= this - 5 % (0 = off, as before 2026-12-06; feature-health item 3)
+  // N4 (fable audit 2026-12-07 A5, trees_by_limit.h): the distant-tree levers stock while the render thread limits and
+  // the GPU has room for them. [D3D] TreesByLimit 0 off (default), 1 on, 2 observe (log only); tuning below.
+  int treesByLimit = 0;
+  double treesByLimitGpuMs = 2.0;   // [D3D] TreesByLimitGpuMs: GPU ms per frame the trees add when stock
+  double treesByLimitMarginMs = 1.0;  // [D3D] TreesByLimitMarginMs
+  int treesByLimitSec = 10;          // [D3D] TreesByLimitSec: judged seconds in a row before a switch
+  int treesByLimitDwellSec = 60;     // [D3D] TreesByLimitDwellSec: least seconds between switches (doubles on a bounce)
+  int treesByLimitRenderPct = 85;    // [D3D] TreesByLimitRenderPct: render thread ms per frame, % of the deciding frame
+  // R2 (fable audit 2026-12-07, vb_spread.h): [D3D] BillboardPrefilterCache 1 = the prefilter's size cache 4-way,
+  // 4096 slots (default 0: 512 direct-mapped slots). Exact (one-way); live.
+  int billboardPrefilterCache = 0;
+  // Extended IPD dormancy (fable audit 2026-12-07 A5, cockpit_ipd.h LearnFrameH0): [D3D] CockpitIpdLearnSparse 1 = the
+  // overlay learner's h-0 arm one frame in 16 instead of 4 while its table is complete and unchanged (default 0).
+  bool cockpitIpdLearnSparse = false;
   // Depth boost's fixation depth (fixation_depth.h). Not an optimization:
   // outside the kill switch and the status word's features.
   bool fixationDepth = false;     // [Perception] FixationDepth: publish Local\DcsVrFixationDepth_v1

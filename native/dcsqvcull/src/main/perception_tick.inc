@@ -119,6 +119,7 @@ void ConfigurePerception() {
   }
   ownattach::g_enabled.store(ownship != 0 && attachmentHook, std::memory_order_release);
   fixdepth::ckipd::SetDormant(g_cfg.cockpitIpdDormant);  // R128: [Perception] CockpitIpdDormant
+  fixdepth::ckipd::SetLearnSparse(g_cfg.cockpitIpdLearnSparse && !g_engineOff.load());  // [D3D] CockpitIpdLearnSparse
   // Small exact lever R3: [Perception] CockpitTrueIpdOwnshipOneRead; [D3D] SmallExactOff (the A/B) holds it off.
   fixdepth::ckipd::SetOwnOneRead(g_cfg.cockpitTrueIpdOwnshipOneRead && !g_cfg.smallExactOff);
   // Render-thread efficiency round: [D3D] RtLeanOff (the A/B's kill bits; logged when it changes). While a frame-block

@@ -569,6 +569,15 @@ void LoadConfig(bool initial) {
     c.govCadenceFreePct = clampInt(L"Governor", L"CadenceFreePct", 80, 0, 200);
     c.govCadenceRenderPct = clampInt(L"Governor", L"CadenceRenderPct", 85, 0, 200);
     c.govCadenceReachPct = clampInt(L"Governor", L"CadenceReachPct", 105, 0, 400);
+    // N4 (trees_by_limit.h): live (perf_mon.h reads it every second)
+    c.treesByLimit = clampInt(L"D3D", L"TreesByLimit", 0, 0, 2);
+    c.treesByLimitGpuMs = (std::max)(0.0, (std::min)(20.0, ReadDouble(L"D3D", L"TreesByLimitGpuMs", 2.0, ini)));
+    c.treesByLimitMarginMs = (std::max)(0.0, (std::min)(20.0, ReadDouble(L"D3D", L"TreesByLimitMarginMs", 1.0, ini)));
+    c.treesByLimitSec = clampInt(L"D3D", L"TreesByLimitSec", 10, 1, 600);
+    c.treesByLimitDwellSec = clampInt(L"D3D", L"TreesByLimitDwellSec", 60, 5, 3600);
+    c.treesByLimitRenderPct = clampInt(L"D3D", L"TreesByLimitRenderPct", 85, 10, 200);
+    c.billboardPrefilterCache = clampInt(L"D3D", L"BillboardPrefilterCache", 0, 0, 1);  // R2 (vb_spread.h)
+    c.cockpitIpdLearnSparse = clampInt(L"D3D", L"CockpitIpdLearnSparse", 0, 0, 1) != 0;  // extended IPD dormancy
   }
   c.fixationDepth = GetPrivateProfileIntW(L"Perception", L"FixationDepth", 0, ini.c_str()) != 0;
   c.altitudeExport = GetPrivateProfileIntW(L"Perception", L"AltitudeExport", 0, ini.c_str()) != 0;

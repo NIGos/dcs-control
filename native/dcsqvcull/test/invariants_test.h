@@ -76,6 +76,12 @@ const NotParts kNotParts[] = {
      "gbufferRecorderCockpit gbufferRecorderByOrdinal fxApplySkipVerify fxApplySkipVerifyEvery fxApplySkipLogSec "
      "waterProbe prefetchWindowMs prefetchTableBits prefetchSpinCap placeRecheckSec placeRecheckMode shadowPlanWaitUs "
      "bigPageBytes billboardVbSpreadPasses asubGpuGridVerifySec passInfoCache"},
+    {"N4 trees by limit (trees_by_limit.h): steps the distant-tree spread's key only, nothing of its own; off by default",
+     "treesByLimit treesByLimitGpuMs treesByLimitMarginMs treesByLimitSec treesByLimitDwellSec treesByLimitRenderPct"},
+    {"R2 prefilter size cache (vb_spread.h): the prefilter's own table, exact (one-way); off by default",
+     "billboardPrefilterCache"},
+    {"extended IPD dormancy (cockpit_ipd.h LearnFrameH0): the learner's sampling rate only; off by default",
+     "cockpitIpdLearnSparse"},
     {"governor: steps the recorders' settings only, nothing of its own",
      "govEnabled govGpuBusyPct govRenderIdlePct govCpuBusyPct govGpuFreePct govGpuFullPct govWindowSec govNeedSec "
      "govDwellSec govMinGainPct govTrialSec govRecheckSec govRevertBackoffSec govCadenceGpuPct govCadenceFreePct "
@@ -1004,6 +1010,12 @@ void Run() {
   RoundTrip("engine_all_off.ini", off);
   RoundTrip("engine_all_on.ini", on);
   Defaults();
+  WriteIni(treestest::kKeysIni);  // N4 (trees_by_limit_test.h): the [D3D] TreesByLimit* keys
+  Load(true);
+  treestest::CheckKeys(g_cfg);
+  WriteIni(ipdsparsetest::kKeysIni);  // R2 BillboardPrefilterCache, extended IPD dormancy CockpitIpdLearnSparse
+  Load(true);
+  ipdsparsetest::CheckKeys(g_cfg);
   DeleteFileW(IniPath().c_str());
   RemoveDirectoryW(g_dir.c_str());
 }

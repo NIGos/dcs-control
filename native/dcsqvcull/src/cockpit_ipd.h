@@ -5189,11 +5189,12 @@ bool IsOverlayName(const char* n) {
 // The learner's arm at h 0: about one frame in four, picked by a hash of the frame number (a fixed modulus would
 // alias with content drawn on a frame cadence, e.g. an MFD page alternating every other frame, never observed).
 inline bool OvlLearnFrameH0(uint64_t frame) { return ((frame * 0x9e3779b97f4a7c15ull) >> 62) == 0; }
+#include "ipd_learn_sparse.h"  // extended IPD dormancy: LearnFrameH0 ([D3D] CockpitIpdLearnSparse)
 bool OvlBegin(void* pass) {
   if (!WantUploads() || t_cls != kClsNone) return false;
   // R128: a dormant frame moves no view (no move arm) and traces nothing (no watch): only the learner's frames
   // can arm.
-  if (g_f.dormant && !OvlLearnFrameH0(g_frame)) return false;
+  if (g_f.dormant && !LearnFrameH0(g_frame)) return false;
   char n[48];
   PassName(pass, n, sizeof(n));
   if (!IsOverlayName(n)) return false;
@@ -5209,7 +5210,7 @@ bool OvlBegin(void* pass) {
   // in about 64 frames (0.7 s) after a mission load.
   const bool moveArm = t >= 0 && t <= 3 && g_f.v[t].patched && !g_f.v[t].failed && NonZero(g_f.v[t].dw);
   const bool learnArm = PathCpu() && t >= 0 && t <= 3 && !g_f.observe && g_f.h == 0 && !NonZero(g_f.v[t].dw) &&
-                        !g_f.v[t].failed && OvlLearnFrameH0(g_frame);
+                        !g_f.v[t].failed && LearnFrameH0(g_frame);
   if (g_cfgOverlays.load(std::memory_order_relaxed) && !g_ovlInert.load(std::memory_order_relaxed) && !g_f.off &&
       (moveArm || learnArm) && (!PathCpu() || ocpu::Installed())) {
     if (!moveArm) g_st.ovlLearnPasses++;

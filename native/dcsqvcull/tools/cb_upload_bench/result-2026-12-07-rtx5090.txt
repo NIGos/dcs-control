@@ -1,0 +1,44 @@
+name, driver_version, clocks.max.sm [MHz], temperature.gpu
+NVIDIA GeForce RTX 5090, 621.47, 3090 MHz, 43.54
+cb upload bench: adapter NVIDIA GeForce RTX 5090, 8000 items/frame, 30 frames x 20 reps (A B B A), TSC 4.700 GHz
+size     K arm     rt ns/up  upl ns/up proc ns/up wall ns/up  gpu ms/f
+64       1 us          92.2       57.9      214.1      111.3     0.728
+64       1 map         98.6       65.4      224.7      115.5     0.791
+64       1 ring       112.4       85.0      250.0      136.0     0.960
+  => size 64 K 1: map vs us, upload call +13.1% (p10..p90 us 49.9..109.6, map 56.6..121.5 ns), thread loop +6.9%, process CPU +5.0%; images identical
+64       8 us          88.0       50.3      190.7       89.5     0.634
+64       8 map         95.0       58.2      206.2       96.4     0.685
+64       8 ring       103.4       68.4      218.0      105.3     0.741
+  => size 64 K 8: map vs us, upload call +15.7% (p10..p90 us 40.6..64.4, map 47.1..68.2 ns), thread loop +8.0%, process CPU +8.1%; images identical
+304      1 us          87.1       50.6      192.5       88.4     0.639
+304      1 map         87.6       51.9      190.4       88.7     0.644
+304      1 ring       104.1       69.6      222.3      105.5     0.756
+  => size 304 K 1: map vs us, upload call +2.6% (p10..p90 us 43.3..59.2, map 41.6..59.1 ns), thread loop +0.6%, process CPU -1.1%; images identical
+304      8 us          89.6       52.8      198.1       91.2     0.661
+304      8 map         95.9       59.2      211.4       97.5     0.705
+304      8 ring       109.0       74.3      230.9      110.3     0.786
+  => size 304 K 8: map vs us, upload call +12.2% (p10..p90 us 44.3..60.9, map 50.7..70.9 ns), thread loop +7.0%, process CPU +6.7%; images identical
+1024     1 us          97.3       60.5      211.6       99.0     0.747
+1024     1 map         97.5       61.4      214.0       99.0     0.743
+1024     1 ring       122.1       86.4      250.2      123.5     0.904
+  => size 1024 K 1: map vs us, upload call +1.4% (p10..p90 us 51.7..79.5, map 51.1..79.9 ns), thread loop +0.2%, process CPU +1.1%; images identical
+1024     8 us         101.2       64.4      222.1      103.0     0.780
+1024     8 map        106.6       70.0      235.6      108.5     0.814
+1024     8 ring       121.7       86.6      251.7      123.8     0.909
+  => size 1024 K 8: map vs us, upload call +8.8% (p10..p90 us 54.4..76.5, map 59.6..87.4 ns), thread loop +5.3%, process CPU +6.1%; images identical
+2176     1 us         122.4       85.9      264.8      125.4     1.084
+2176     1 map        133.6       97.6      283.7      136.8     1.111
+2176     1 ring       161.9      127.4      311.6      166.1     1.326
+  => size 2176 K 1: map vs us, upload call +13.6% (p10..p90 us 71.8..111.3, map 80.9..119.3 ns), thread loop +9.1%, process CPU +7.1%; images identical
+2176     8 us         146.5      108.6      303.5      149.7     1.197
+2176     8 map        154.5      118.8      321.2      159.3     1.252
+2176     8 ring       159.1      124.1      309.5      162.6     1.293
+  => size 2176 K 8: map vs us, upload call +9.4% (p10..p90 us 88.3..139.8, map 93.9..150.3 ns), thread loop +5.4%, process CPU +5.8%; images identical
+4096     1 us         205.2      168.5      377.1      210.7     1.834
+4096     1 map        210.0      173.9      392.0      215.8     1.845
+4096     1 ring       217.8      181.6      382.5      222.9     1.930
+  => size 4096 K 1: map vs us, upload call +3.2% (p10..p90 us 137.2..209.6, map 141.4..209.5 ns), thread loop +2.4%, process CPU +4.0%; images identical
+4096     8 us         254.5      218.6      449.6      261.9     2.167
+4096     8 map        259.0      225.3      453.9      267.1     2.177
+4096     8 ring       226.4      192.3      389.6      234.1     2.029
+  => size 4096 K 8: map vs us, upload call +3.1% (p10..p90 us 182.2..261.8, map 183.2..262.7 ns), thread loop +1.8%, process CPU +0.9%; images identical

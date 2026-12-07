@@ -1,0 +1,187 @@
+// N4 (fable audit 2026-12-07 A5): trees_by_limit.h on synthetic seconds, the perf_mon wiring (the worker's spread key),
+// and the config keys. QV_TREES_ONLY=1 runs only these.
+#pragma once
+
+namespace treestest {
+
+using treelim::Input;
+using treelim::State;
+using treelim::Step;
+using treelim::HoldsStock;
+using treelim::EventLine;
+using treelim::kOn;
+using treelim::kOff;
+using treelim::kObserve;
+using treelim::kNone;
+using treelim::kToStock;
+using treelim::kToOn;
+using treelim::kMaxDwellSec;
+using Rule = treelim::Config;
+
+Input Sec(double rt, double gpu, double budget) {
+  Input in;
+  in.valid = true;
+  in.fps = 30;
+  in.rtMs = rt, in.gpuMs = gpu, in.budgetMs = budget;
+  return in;
+}
+
+// Ramp F-4E with FG (I_LEVERS §2): render thread 29.4 ms against the 33.3 ms frame of 90/3, DCS's GPU 23.7 ms.
+const Input kRamp = Sec(29.4, 23.7, 33.3);
+// After the switch: the render thread 0.7 ms lighter, the GPU 1.6 ms heavier: still render-bound, no switch back.
+const Input kRampStock = Sec(28.7, 25.3, 33.3);
+// Low flight over forest: GPU-bound.
+const Input kForest = Sec(24.0, 31.5, 33.3);
+
+void Pure() {
+  Rule c;
+  c.mode = kOn;
+  State s;
+  int ev = 0;
+  double t = 0;
+  for (int i = 0; i < 9; ++i) ev |= Step(s, c, kRamp, t += 1);
+  Check(ev == 0 && !s.stock && s.streak == 9, "trees by limit: 9 render-bound seconds: no switch yet (needSec 10)");
+  Check(Step(s, c, kRamp, t += 1) == kToStock && s.stock && HoldsStock(s, c),
+        "trees by limit: the 10th render-bound second with the GPU 5.7 ms below: trees stock");
+  ev = 0;
+  for (int i = 0; i < 120; ++i) ev |= Step(s, c, kRampStock, t += 1);
+  Check(ev == 0 && s.stock, "trees by limit: stock with the render thread still limiting: held (no flapping)");
+  // The scene turns GPU-bound: back on after needSec seconds (dwell long passed).
+  for (int i = 0; i < 9; ++i) ev |= Step(s, c, kForest, t += 1);
+  Check(ev == 0 && s.stock, "trees by limit: 9 GPU-bound seconds: still stock");
+  Check(Step(s, c, kForest, t += 1) == kToOn && !s.stock, "trees by limit: the 10th GPU-bound second: trees back on");
+  Check(s.switches == 2 && s.bounces == 0 && s.dwell == c.dwellSec, "trees by limit: two switches, no bounce");
+
+  // A broken streak: an invalid or a non-qualifying second restarts the count.
+  State b;
+  t = 0;
+  for (int i = 0; i < 9; ++i) Step(b, c, kRamp, t += 1);
+  Step(b, c, Input(), t += 1);
+  for (int i = 0; i < 9; ++i) Step(b, c, kRamp, t += 1);
+  Check(!b.stock && b.streak == 9, "trees by limit: a second without a reading restarts the streak");
+  Step(b, c, Sec(29.4, 27.0, 33.3), t += 1);  // GPU only 2.4 ms below: not enough room for the trees' 2 ms + 1 ms
+  Check(!b.stock && b.streak == 0, "trees by limit: GPU without room for the stock trees: no switch, streak reset");
+  // Render thread with room (busy below 85 % of the deciding frame): no switch even with a GPU far below.
+  State r;
+  t = 0;
+  for (int i = 0; i < 30; ++i) Step(r, c, Sec(20.0, 12.0, 33.3), t += 1);
+  Check(!r.stock && r.switches == 0, "trees by limit: render thread with room: trees stay on");
+  // A loading stall (4.7 fps, 146 ms of render thread): not judged.
+  State l;
+  t = 0;
+  for (int i = 0; i < 30; ++i) {
+    Input in = Sec(146.8, 19.1, 212.0);
+    in.fps = 4.7;
+    Step(l, c, in, t += 1);
+  }
+  Check(!l.stock && l.streak == 0, "trees by limit: seconds under 10 fps (loading) are not judged");
+  for (int i = 0; i < 30; ++i) Step(l, c, Sec(80.2, 20.8, 22.2), t += 1);
+  Check(!l.stock && l.streak == 0, "trees by limit: a render thread over two deciding frames (a stall) is not judged");
+
+  // Dwell and bounce: switch, back after the dwell, again: the dwell doubles, then halves back after a calm switch.
+  State d;
+  t = 0;
+  for (int i = 0; i < 10; ++i) Step(d, c, kRamp, t += 1);  // stock at t 10
+  for (int i = 0; i < 40; ++i) Step(d, c, kForest, t += 1);
+  Check(d.stock, "trees by limit: no switch back inside the dwell (60 s)");
+  int k = 0;
+  while (d.stock && k++ < 100) Step(d, c, kForest, t += 1);
+  Check(!d.stock && d.lastChange == 70 && d.bounces == 1 && d.dwell == 120,
+        "trees by limit: back on at the end of the dwell (t 70): a bounce, dwell doubled to 120 s");
+  k = 0;
+  while (!d.stock && k++ < 400) Step(d, c, kRamp, t += 1);
+  Check(d.stock && d.lastChange == 190 && d.bounces == 2 && d.dwell == 240,
+        "trees by limit: stock again at t 190 (120 s dwell): a second bounce, dwell 240 s");
+  k = 0;
+  while (d.stock && k++ < 1000) Step(d, c, kForest, t += 1);
+  Check(!d.stock && d.lastChange == 430 && d.dwell == 480, "trees by limit: a third bounce: dwell 480");
+  for (int i = 0; i < 2000; ++i) Step(d, c, kRamp, t += 1);
+  Check(d.stock && d.dwell <= kMaxDwellSec, "trees by limit: the dwell is capped at 600 s");
+  // Observe: decides as on but holds nothing; off: clears.
+  Rule o = c;
+  o.mode = kObserve;
+  State ob;
+  t = 0;
+  for (int i = 0; i < 10; ++i) Step(ob, o, kRamp, t += 1);
+  Check(ob.stock && !HoldsStock(ob, o), "trees by limit: observe decides but holds the trees on");
+  char line[400];
+  EventLine(line, sizeof(line), kToStock, ob, o);
+  Check(strstr(line, "observe only") && strstr(line, "distant trees stock") && strstr(line, "29.4"),
+        "trees by limit: the switch line (observe) names the numbers and the decision");
+  Rule off = c;
+  off.mode = kOff;
+  Check(Step(ob, off, kRamp, t += 1) == kNone && !ob.stock && !HoldsStock(ob, off), "trees by limit: mode 0 clears the state");
+}
+
+// The wiring: the module's tick against the governor's second, the worker's spread key, the kill paths.
+void Wiring() {
+  const int vb = g_cfg.billboardVbSpread, mode = g_cfg.treesByLimit;
+  const bool engineOff = g_engineOff.load();
+  g_cfg.billboardVbSpread = 256;
+  g_cfg.treesByLimit = 1;
+  perfmon::g_trees.Reset();
+  perfmon::g_treesModeWas = 0;
+  perfmon::g_treesMissionSeen = perfmon::g_missionEvents.load();
+  perfmon::g_treesStock = false;
+  perfmon::Sec s;
+  s.fps = 30;  // 30 fps: 1 % busy = 0.33 ms; RT 29.4 ms = 88 %, GPU 23.7 ms = 71 %
+  s.renderPct = 88.2;
+  s.dcsPct = 60;
+  s.gpuPct = 71.1;  // the adapter's share decides
+  for (int i = 0; i < 10; ++i) {
+    s.t = 100 + i;
+    perfmon::TreesByLimitTick(s);
+  }
+  Check(perfmon::g_treesStock.load(), "trees by limit wiring: 10 render-bound seconds at 30 fps: the worker's spread goes stock");
+  g_engineOff = true;
+  s.t = 111;
+  perfmon::TreesByLimitTick(s);
+  Check(!perfmon::g_treesStock.load() && !perfmon::g_trees.stock, "trees by limit wiring: the kill switch puts the trees back on");
+  g_engineOff = engineOff;
+  for (int i = 0; i < 10; ++i) {
+    s.t = 120 + i;
+    perfmon::TreesByLimitTick(s);
+  }
+  Check(perfmon::g_treesStock.load(), "trees by limit wiring: stock again after the kill switch is released");
+  perfmon::g_missionEvents.fetch_add(1);
+  s.t = 131;
+  perfmon::TreesByLimitTick(s);
+  Check(!perfmon::g_treesStock.load(), "trees by limit wiring: a mission event puts the trees back on");
+  g_cfg.treesByLimit = 2;
+  for (int i = 0; i < 12; ++i) {
+    s.t = 140 + i;
+    perfmon::TreesByLimitTick(s);
+  }
+  Check(!perfmon::g_treesStock.load() && perfmon::g_trees.stock,
+        "trees by limit wiring: observe decides stock, the worker's spread stays on");
+  g_cfg.treesByLimit = 1;
+  g_cfg.billboardVbSpread = 0;
+  for (int i = 0; i < 12; ++i) {
+    s.t = 160 + i;
+    perfmon::TreesByLimitTick(s);
+  }
+  Check(!perfmon::g_treesStock.load() && !perfmon::g_trees.stock, "trees by limit wiring: spread key 0: nothing to switch");
+  g_cfg.billboardVbSpread = vb;
+  g_cfg.treesByLimit = mode;
+  perfmon::g_trees.Reset();
+  perfmon::g_treesStock = false;
+  perfmon::g_treesModeWas = mode;
+}
+
+// Called by invariants_test.h (its ini and Load helpers, its saved state) after it loaded this ini:
+//   [D3D] TreesByLimit=1, TreesByLimitGpuMs=1.5, TreesByLimitSec=5, TreesByLimitDwellSec=1
+const char kKeysIni[] = "[D3D]\r\nTreesByLimit=1\r\nTreesByLimitGpuMs=1.5\r\nTreesByLimitSec=5\r\nTreesByLimitDwellSec=1\r\n";
+void CheckKeys(const ::Config& c) {
+  Check(c.treesByLimit == 1 && std::fabs(c.treesByLimitGpuMs - 1.5) < 1e-9 && c.treesByLimitSec == 5 &&
+            c.treesByLimitDwellSec == 5 && std::fabs(c.treesByLimitMarginMs - 1.0) < 1e-9 && c.treesByLimitRenderPct == 85,
+        "trees by limit keys: read, clamped (dwell at least 5 s), defaults for the rest");
+  ::Config d;
+  Check(d.treesByLimit == 0, "trees by limit keys: off by default");
+}
+
+void Run() {
+  Pure();
+  Wiring();
+}
+
+}  // namespace treestest

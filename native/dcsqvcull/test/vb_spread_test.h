@@ -99,6 +99,56 @@ void IdentifyTests() {
       ClearSizes();
       Check(!bb(), "vbsp size cache: cleared (mission event): nothing rejected");
       Check(KnownSize(nullptr, 1001) == 0, "vbsp size cache: null is never known");
+      // R2 reason counters (measure only): every passed-on draw counted once, under its reason; rejects count none.
+      const uint64_t nn0 = c_passNoNote.load(), ns0 = c_passNoSize.load(), nm0 = c_passMatch.load();
+      Check(!bb(), "vbsp pass-on reasons: sizes unknown: passed on");
+      NoteSize(ibp, kIndexBytes, 1001), NoteSize(vbp, kSrcBytes, 1001);
+      Check(!bb(), "vbsp pass-on reasons: billboard sizes: passed on");
+      NoteSize(vbp, 15360, 1001);
+      Check(bb(), "vbsp pass-on reasons: a rejected draw");
+      g_rt.ibKnown = g_rt.vbKnown = false;
+      Check(!PrefilterRejects(), "vbsp pass-on reasons: no notes: passed on");
+      Check(c_passNoSize.load() - ns0 == 1 && c_passMatch.load() - nm0 == 1 && c_passNoNote.load() - nn0 == 1,
+            "vbsp pass-on reasons: one draw each under size not cached, billboard shape and size, no note; none for the reject");
+      // R2 [D3D] BillboardPrefilterCache=1: the 4-way table. Five pointers of one set: four kept, the fifth evicts the
+      // way written longest ago; the same one-way answers (reject a non-billboard size, pass a billboard's or an
+      // unknown one), the same expiry; a free or expired way is reused before an eviction.
+      {
+        ClearSizes();
+        g_sizeAssoc = true;
+        const void* same[5] = {};
+        int n = 0;
+        const int set0 = AssocSet(reinterpret_cast<const void*>(uintptr_t(0x7f0000100000)));
+        for (uintptr_t v = 0x7f0000100000; n < 5 && v < 0x7f0000100000 + (uintptr_t(1) << 32); v += 64)
+          if (AssocSet(reinterpret_cast<const void*>(v)) == set0) same[n++] = reinterpret_cast<const void*>(v);
+        Check(n == 5, "vbsp assoc cache: five pointers of one set found");
+        for (int i = 0; i < 4; ++i) NoteSize(same[i], 1000u + i, 2000 + i);
+        bool four = true;
+        for (int i = 0; i < 4; ++i) four = four && KnownSize(same[i], 2010) == 1000u + i;
+        Check(four && g_sizes[SizeIndex(same[0])].p == nullptr,
+              "vbsp assoc cache: four pointers of one set all kept (the direct-mapped table untouched)");
+        NoteSize(same[4], 1004u, 2010);
+        Check(KnownSize(same[0], 2011) == 0 && KnownSize(same[4], 2011) == 1004u && KnownSize(same[1], 2011) == 1001u,
+              "vbsp assoc cache: a fifth evicts the way written longest ago");
+        NoteSize(same[1], 1101u, 2012);
+        Check(KnownSize(same[1], 2012) == 1101u, "vbsp assoc cache: a known pointer is rewritten in its own way");
+        Check(KnownSize(same[2], 2002 + kSizeTtl) == 0 && KnownSize(same[2], 2002 + kSizeTtl - 1) == 1002u,
+              "vbsp assoc cache: entries expire after kSizeTtl passes");
+        NoteSize(same[0], 1000u, 2003 + kSizeTtl);  // ways 2 (2002) and 3 (2003) are expired by now: reused first
+        Check(KnownSize(same[4], 2003 + kSizeTtl) == 1004u && KnownSize(same[1], 2003 + kSizeTtl) == 1101u &&
+                  KnownSize(same[0], 2003 + kSizeTtl) == 1000u,
+              "vbsp assoc cache: an expired way is reused before a live one is evicted");
+        Check(KnownSize(nullptr, 2003) == 0, "vbsp assoc cache: null is never known");
+        g_sizePass = 1001;
+        NoteSize(ibp, kIndexBytes, 1001), NoteSize(vbp, 15360, 1001);
+        Check(bb(), "vbsp assoc cache: a VB last read at 15360 B is rejected");
+        NoteSize(vbp, kSrcBytes, 1001);
+        Check(!bb(), "vbsp assoc cache: billboard sizes pass");
+        ClearSizes();
+        Check(!bb() && KnownSize(same[4], 2011) == 0, "vbsp assoc cache: cleared: nothing known, nothing rejected");
+        g_sizeAssoc = false;
+      }
+      ClearSizes();
       g_sizePass = savedPass;
     }
     g_rt = saved;

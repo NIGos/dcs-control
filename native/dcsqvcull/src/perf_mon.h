@@ -1022,6 +1022,62 @@ void GovTick(const Sec& s) {
 // ---------------------------------------------------------------------------
 // Per-second tick (worker)
 // ---------------------------------------------------------------------------
+// N4 (trees_by_limit.h, [D3D] TreesByLimit): one judged second after the governor's. The render thread's and DCS's
+// GPU ms per frame from this second's shares; the deciding frame is the cadence's budget inside a frame-generation
+// cadence (as the governor), else this second's mean frame. g_treesStock is what the worker applies (mode 1 only).
+std::atomic<bool> g_treesStock{false};
+treelim::State g_trees;
+uint32_t g_treesMissionSeen = 0;
+int g_treesModeWas = 0;
+void TreesByLimitTick(const Sec& s) {
+  treelim::Config c;
+  c.mode = g_cfg.treesByLimit;
+  c.gpuCostMs = g_cfg.treesByLimitGpuMs;
+  c.marginMs = g_cfg.treesByLimitMarginMs;
+  c.needSec = g_cfg.treesByLimitSec;
+  c.dwellSec = g_cfg.treesByLimitDwellSec;
+  c.renderPct = g_cfg.treesByLimitRenderPct;
+  const uint32_t ev = g_missionEvents.load(std::memory_order_acquire);
+  const bool frozen = g_perceptionOnly.load() || g_engineOff.load() || g_benchRunningFlag.load() ||
+                      g_cfg.billboardVbSpread == 0 || ev != g_treesMissionSeen;
+  g_treesMissionSeen = ev;
+  if (c.mode != g_treesModeWas) {
+    if (c.mode != treelim::kOff)
+      Log("trees by limit: %s ([D3D] TreesByLimit=%d): distant trees stock after %d s with the render thread >= %d%% "
+          "of the deciding frame and %.1f ms above the GPU per frame; back on after %d s with the GPU within %.1f ms "
+          "of it or the render thread below %d%%; at least %d s between switches",
+          c.mode == treelim::kOn ? "on" : "observe only", c.mode, c.needSec, c.renderPct, c.gpuCostMs + c.marginMs,
+          c.needSec, c.marginMs, c.renderPct - 10, c.dwellSec);
+    else
+      Log("trees by limit: off ([D3D] TreesByLimit=0): the distant trees follow their own keys");
+    g_treesModeWas = c.mode;
+    g_trees.Reset();
+  }
+  if (frozen || c.mode == treelim::kOff) {
+    if (g_trees.stock && c.mode == treelim::kOn) Log("trees by limit: distant trees back on (mission event, kill switch, benchmark or the spread off)");
+    g_trees.Reset();
+    g_treesStock.store(false, std::memory_order_relaxed);
+    return;
+  }
+  treelim::Input in;
+  const double gpuPct = s.gpuPct >= 0 ? s.gpuPct : s.dcsPct;  // the adapter's (conservative: room for the trees)
+  in.fps = s.fps;
+  in.valid = s.fps >= 3 && s.renderPct >= 0 && gpuPct >= 0;
+  if (in.valid) {
+    in.rtMs = s.renderPct / 100.0 * 1000.0 / s.fps;
+    in.gpuMs = gpuPct / 100.0 * 1000.0 / s.fps;
+    const double cad = g_cadence.active && g_cadence.inSec ? perfgov::CadenceBudgetMs(g_cadence.BudgetCap()) : 0.0;
+    in.budgetMs = cad > 0 ? cad : 1000.0 / s.fps;
+  }
+  const treelim::Event e = treelim::Step(g_trees, c, in, s.t);
+  if (e != treelim::kNone) {
+    char line[400];
+    treelim::EventLine(line, sizeof(line), e, g_trees, c);
+    Log("%s", line);
+  }
+  g_treesStock.store(treelim::HoldsStock(g_trees, c), std::memory_order_relaxed);
+}
+
 void SampleSecond(double t) {
   Sec s;
   s.t = t;
@@ -1105,6 +1161,7 @@ void SampleSecond(double t) {
   // The verdict the status word shows: majority of the last 8 s.
   g_verdictNow = Majority(Aggregate(t - 8.5, t));
   GovTick(s);
+  TreesByLimitTick(s);  // N4 (trees_by_limit.h)
 }
 
 void LogVram() {
