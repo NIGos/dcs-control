@@ -30,24 +30,35 @@ late flags over 197,463 frame decisions (pilot flights and synthetic sequences, 
 Not done: a cadence of 4 (it needs a third synthetic slot and output), the short variant (declared 4 with a 3/4 mix,
 the same need).
 
+Told times (layer): the planner works on the shown timeline - display_now is the presenter's prediction plus the time
+since it was taken plus the offset frames are told with at level 2 (correction and resync offset: the queue ahead of
+real frames at the deep pipeline, 70-100 ms on the call chain); without it the frame before's told time sat past the
+planner's window every frame, was re-anchored each frame, and the cadence came out 1 with a hold. Where the planner
+advanced the told time (by its cadence and the slip), the base advances by the same, so the correction and the resync
+offset keep following where real frames land; a re-anchored base is put on the presenter's grid. The re-anchor window
+counts from the target (display_now + lead, + max_frames + 2 periods), not from display_now: the lead holds the
+application's own need (two frames and more). Samples leave out every hold of the layer's over their span (the
+presenter's capacity bound after a hand-over as well as the planner's own hold; the blocked-interval log the throughput
+sample reads): taken in, they raised the lead to the largest cadence and the capacity bound then held the application
+to it. A frame of cadence 1 goes out alone (no synthetic) without 1X's hold, and is told at level 2 (cadence_last_told
+2: 1X's deadline is not armed for it). With the key on, adaptive cadence's own frames of 2 and 3 (warming up, fallen
+back) take level 2's resync offset too, so the offset is one across the hand-over both ways (per level, frames told at
+3 after a fallback landed off by a level-3 offset the free frames never updated). Slots the presenter loses are carried
+as before: a runtime skip (the first cadence_slip site) and a slot re-presented, 406 at pipelined_deep_hold included
+(the second); a late frame is shown one period late itself and the told times after it carry the slot.
+
 Tests: tests/free_cadence_tests.cpp (the planner: model golden sequences for min_frames 1 and 2, warm-up, a steady
 2.6-period application unheld at its own rate, the hold, over the cap, 1X, fallback and resume, samples and stalls,
-reset keeping the waits in flight, the told time's slip and re-anchor, the quantile); the call chain's dcs-cadence
-scenario with the key absent (no free cadence record).
-
-NOT READY FOR A FLIGHT. With the key on, the call chain's dcs-cadence scenario engages it (result 40, a=1) without a
-violation or an out-of-order frame, but fails its presentation check (told off ~500 of ~520 real frames). Found and
-fixed so far, in the free path only: (1) the planner compared display_now with the told base, which sits 70-80 ms
-(the correction and the resync offset) away from where frames are shown: it now plans on the told time as shown
-(last_virtual_display_time) and converts back to the base; (2) per-level resync offsets moved every told interval whose
-cadence changed: free frames are told and judged at one level (2); (3) the deep pipeline keeps a period queued ahead:
-the planner's deadline is a period earlier there (decide's depth). Still open: on the scenario's heavy stretch the
-application needs more than 3 periods (32 ms at 100 Hz) while the told chain advances 3, and the presenter's repeats
-there are not carried as slip at the deep pipeline, so every real frame after lands off its told time; and the light
-stretch plans cadences of 1, which go through the 1X path. The scenario is kept (tests/layer_free_cadence.cmake,
-tests/ofxr_bridge_free_cadence.ini) but not registered until it passes.
+reset keeping the waits in flight, the told time's slip and re-anchor, the re-anchor window from the target, the
+quantile); the call chain's dcs-free-cadence on a fixed display grid (xrfg_layer_adaptive_free_cadence_on, and
+_on_deep_hold with pipelined_deep_hold=1, the app's default): an application steered to 2.6 periods, eight heavy frames
+past 3, 2.6 again, 1.5 - real frames at their told time (none early, no offset left standing), synthetics = periods - 1,
+nothing out of order or empty, cadences 2 and 3 both handed and the application faster than 3 holds it (36-46 frames a
+second against 33.3), frames of 1 shown alone; dcs-cadence with the key absent (xrfg_layer_adaptive_free_cadence_off:
+no free cadence record; its script's OFF variable is KEY_OFF now - if(OFF) read the constant, so the off case
+required the key's records and could not pass).
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index 4f08ac6..2f731b9 100644
+index 4f08ac6..90ce0f2 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
 @@ -91,6 +91,14 @@ if(XRFG_BUILD_TESTS)
@@ -65,23 +76,29 @@ index 4f08ac6..2f731b9 100644
  
      add_executable(xrfg_optical_flow_tests tests/optical_flow_tests.cpp)
      target_link_libraries(xrfg_optical_flow_tests PRIVATE xrfg_core)
-@@ -1666,6 +1674,33 @@ if(WIN32 AND XRFG_BUILD_LAYER)
+@@ -1666,6 +1674,39 @@ if(WIN32 AND XRFG_BUILD_LAYER)
              set_tests_properties(xrfg_layer_adaptive_cadence_${cadence_case}
                  PROPERTIES TIMEOUT 120)
          endforeach()
 +        # DCS Control (0160): free cadence's key absent on dcs-cadence's load
-+        # and ini (no free cadence record). A pacing test ("adaptive" in the
-+        # name). The key on (free_case "on", tests/ofxr_bridge_free_cadence.ini)
-+        # does not pass yet: real frames are not shown at their told time
-+        # under a cadence that changes every frame. Run it by hand
-+        # (layer_free_cadence.cmake, MODE=dcs-cadence) until it does.
-+        foreach(free_case IN ITEMS off)
++        # and ini (no free cadence record); the key on in the call chain's
++        # dcs-free-cadence (a load of 2.6 periods, a heavy stretch, 1.5
++        # periods; on a fixed display grid), without and with
++        # pipelined_deep_hold (the app's default). Pacing tests ("adaptive"
++        # in the name).
++        foreach(free_case IN ITEMS off on on_deep_hold)
 +            if(free_case STREQUAL "on")
 +                set(free_ini "ofxr_bridge_free_cadence.ini")
++                set(free_mode "dcs-free-cadence")
++                set(free_off "")
++            elseif(free_case STREQUAL "on_deep_hold")
++                set(free_ini "ofxr_bridge_free_cadence_deep_hold.ini")
++                set(free_mode "dcs-free-cadence")
 +                set(free_off "")
 +            else()
 +                set(free_ini "ofxr_bridge_adaptive_cadence.ini")
-+                set(free_off "-DOFF=1")
++                set(free_mode "dcs-cadence")
++                set(free_off "-DKEY_OFF=1")
 +            endif()
 +            add_test(
 +                NAME xrfg_layer_adaptive_free_cadence_${free_case}
@@ -90,7 +107,7 @@ index 4f08ac6..2f731b9 100644
 +                    "-DCALL_CHAIN=$<TARGET_FILE:xrfg_layer_call_chain>"
 +                    "-DCADENCE_INI=${CMAKE_CURRENT_SOURCE_DIR}/tests/${free_ini}"
 +                    "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/adaptive-free-cadence-${free_case}"
-+                    "-DMODE=dcs-cadence"
++                    "-DMODE=${free_mode}"
 +                    ${free_off}
 +                    -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_free_cadence.cmake")
 +            set_tests_properties(xrfg_layer_adaptive_free_cadence_${free_case}
@@ -99,12 +116,14 @@ index 4f08ac6..2f731b9 100644
          # DCS Control (0138): the steady 2X deadline at a fixed 2X (no
          # adaptive control), with and without the held pair.
          foreach(fixed_two_case IN ITEMS stall steady)
-@@ -2275,6 +2310,8 @@ set(XRFG_DCS_PACING_TESTS
+@@ -2275,6 +2316,10 @@ set(XRFG_DCS_PACING_TESTS
          xrfg_layer_adaptive_cadence_jitter
          xrfg_layer_adaptive_cadence_stall
          xrfg_layer_adaptive_cadence_stall_left
-+        # 0160: free cadence's key absent on dcs-cadence's load.
++        # 0160: free cadence's key absent on dcs-cadence's load, and on.
 +        xrfg_layer_adaptive_free_cadence_off
++        xrfg_layer_adaptive_free_cadence_on
++        xrfg_layer_adaptive_free_cadence_on_deep_hold
          xrfg_layer_adaptive_cadence_stall_two
          xrfg_layer_adaptive_cadence_steady_two
          xrfg_layer_fixed_two_stall
@@ -131,10 +150,10 @@ index 55abc5a..fa11aea 100644
      // level, at most 40 s, before it may leave; see AdaptiveConfig::
 diff --git a/include/xrfg/free_cadence.hpp b/include/xrfg/free_cadence.hpp
 new file mode 100644
-index 0000000..a712b80
+index 0000000..675efd3
 --- /dev/null
 +++ b/include/xrfg/free_cadence.hpp
-@@ -0,0 +1,301 @@
+@@ -0,0 +1,312 @@
 +#pragma once
 +// DCS Control (0160): free cadence (`[ofxr] free_cadence=1`, under adaptive_frame_gen=1 and adaptive_cadence=1).
 +//
@@ -253,8 +272,12 @@ index 0000000..a712b80
 +    // The application entered xrEndFrame with a frame: it is ready at `at`. Pairs it with the oldest outstanding
 +    // wait (its own) and takes ready - (the wait before it) - (its own hold) as a sample: what the frame needs from
 +    // the wait before, less what the planner itself added (a hold taken into the need would raise the lead, the
-+    // lead the next hold, and so on).
-+    void ready(Ns at) noexcept {
++    // lead the next hold, and so on). `blocked`: the time the application was held by the layer over the same span
++    // (sample_from() to `at`), its own hold included where the caller counts it (the larger of the two is taken
++    // off): the layer's other holds - the presenter's capacity bound after a hand-over - are no more the frame's
++    // need than the planner's own hold is. Taken into it they raised the lead to the largest cadence and the
++    // capacity bound then held the application to it (the call chain: 30 frames a second at any load).
++    void ready(Ns at, Ns blocked = 0) noexcept {
 +        if (wait_count_ == 0) {
 +            return;
 +        }
@@ -262,7 +285,7 @@ index 0000000..a712b80
 +        for (std::size_t i = 1; i < wait_count_; ++i) waits_[i - 1] = waits_[i];
 +        --wait_count_;
 +        if (has_previous_wait_) {
-+            const Ns sample = at - previous_wait_ - own.hold;
++            const Ns sample = at - previous_wait_ - std::max(own.hold, blocked);
 +            if (sample > 0 && sample <= config_.stall) {
 +                samples_[sample_next_] = {at, sample, std::max<Ns>(0, at - own.at)};
 +                sample_next_ = (sample_next_ + 1) % kSamples;
@@ -272,6 +295,9 @@ index 0000000..a712b80
 +        previous_wait_ = own.at;
 +        has_previous_wait_ = true;
 +    }
++
++    // Where the next ready's sample counts from (the wait before that frame's own), 0 when it takes none.
++    [[nodiscard]] Ns sample_from() const noexcept { return has_previous_wait_ ? previous_wait_ : 0; }
 +
 +    // A late real frame (the presenter lost `count` slots for it).
 +    void late(Ns at, std::uint32_t count = 1) noexcept {
@@ -378,7 +404,10 @@ index 0000000..a712b80
 +    // The told display time: the frame before's plus (frames + slip) periods - slip, the slots the presenter lost
 +    // since (+1 each) less what a frame queued short of its cadence (-1 each), as adaptive cadence carries them.
 +    // Re-anchored on display_now + max(1, ceil(lead / period)) periods where that left the window a frame can land
-+    // in: before display_now + one period (already gone) or past display_now + (max_frames + 2) periods.
++    // in: before display_now + one period (already gone) or past the target (display_now + lead) by more than
++    // max_frames + 2 periods. The window counts from the target, not from display_now: the lead is the application's
++    // own need (two frames and more where it waits ahead, 95 ms on the call chain), and a window of max_frames + 2
++    // periods from display_now re-anchored every frame of such an application.
 +    [[nodiscard]] Ns told_time(const Step& step, Ns told_previous, std::int64_t slip, Ns display_now,
 +                               Ns period) const noexcept {
 +        if (!step.active || period <= 0) {
@@ -387,7 +416,8 @@ index 0000000..a712b80
 +        const Ns advanced = (told_previous > 0 ? told_previous : display_now) +
 +            (static_cast<Ns>(step.frames) + (told_previous > 0 ? slip : 0)) * period;
 +        if (advanced >= display_now + period &&
-+            advanced <= display_now + static_cast<Ns>(config_.max_frames + 2) * period) {
++            advanced <= display_now + std::max<Ns>(0, step.lead) +
++                    static_cast<Ns>(config_.max_frames + 2) * period) {
 +            return advanced;
 +        }
 +        return display_now + std::max<Ns>(1, ceil_div(step.lead, period)) * period;
@@ -487,7 +517,7 @@ index ee28edc..ab5bfd0 100644
  std::uint32_t read_cadence_preference(
      const std::filesystem::path& module_directory) noexcept {
 diff --git a/src/layer/openxr_layer.cpp b/src/layer/openxr_layer.cpp
-index 878b739..cb5fd2b 100644
+index 878b739..12a7e66 100644
 --- a/src/layer/openxr_layer.cpp
 +++ b/src/layer/openxr_layer.cpp
 @@ -12,6 +12,7 @@
@@ -611,7 +641,7 @@ index 878b739..cb5fd2b 100644
              ? state->presenter_frame_state.predictedDisplayPeriod
              : cadence
              ? virtual_display_period(cadence_period, cadence_level)
-@@ -7929,24 +7999,109 @@ XrResult layer_wait_frame_impl(
+@@ -7929,24 +7999,150 @@ XrResult layer_wait_frame_impl(
                  state->cadence_resync.settle(static_cast<xrfg::latency::Nanoseconds>(
                      state->last_virtual_display_time));
              }
@@ -634,11 +664,25 @@ index 878b739..cb5fd2b 100644
 +                    steady_nanoseconds(std::chrono::steady_clock::now());
 +                // Now on the display timeline: the presenter's prediction
 +                // plus the time since it was taken.
++                // Now on the shown timeline: the presenter's prediction
++                // plus the time since it was taken, plus the offset frames
++                // are told with at level 2 (the correction and the resync
++                // offset: where real frames land against the presenter's
++                // estimate - the queue ahead of them at the deep pipeline,
++                // 70-100 ms on the call chain). Without it the frame before's
++                // told time sat past the planner's window every frame: the
++                // told time was re-anchored each frame and the cadence came
++                // out 1 with a hold (the call chain's real frames shown
++                // 3 periods and more before their told time).
++                const XrDuration shown_offset = display_time_correction +
++                    static_cast<XrDuration>(state->cadence_resync.offset_for(
++                        2U, static_cast<xrfg::latency::Nanoseconds>(cadence_period)));
 +                const xrfg::latency::free_cadence::Ns display_now =
 +                    static_cast<xrfg::latency::free_cadence::Ns>(
 +                        state->presenter_frame_state.predictedDisplayTime) +
 +                    std::max<std::int64_t>(
-+                        0, now_ns - state->presenter_frame_state_steady_ns);
++                        0, now_ns - state->presenter_frame_state_steady_ns) +
++                    static_cast<xrfg::latency::free_cadence::Ns>(shown_offset);
 +                // The frame before's told time as it was told (base plus the
 +                // correction and the resync offset): the time its real frame
 +                // is shown at, on display_now's timeline. The base alone is
@@ -684,13 +728,31 @@ index 878b739..cb5fd2b 100644
 +                    cadence_frames = step.frames;
 +                    virtual_period =
 +                        virtual_display_period(cadence_period, cadence_frames);
-+                    // Back to the base: the offset the frame is told with
-+                    // below (level 2, see resync_level) is taken off, so
-+                    // that the time told is the planner's.
-+                    const XrDuration shown_offset = display_time_correction +
-+                        static_cast<XrDuration>(state->cadence_resync.offset_for(
-+                            2U, static_cast<xrfg::latency::Nanoseconds>(cadence_period)));
-+                    base = static_cast<XrTime>(told - shown_offset);
++                    // Where the planner advanced the frame before's told
++                    // time (by its cadence and the slip), the base advances
++                    // by the same: the correction and the resync offset
++                    // added below then keep following where real frames
++                    // land. A base taken back from the shown time each frame
++                    // froze them at their value when free cadence engaged:
++                    // every real frame after was shown off its told time.
++                    // Re-anchored by the planner: back from the shown time.
++                    const xrfg::latency::free_cadence::Ns step_ns =
++                        (static_cast<xrfg::latency::free_cadence::Ns>(step.frames) + slip) *
++                        static_cast<xrfg::latency::free_cadence::Ns>(cadence_period);
++                    if (state->cadence_told_base != 0 && told_previous_shown > 0 &&
++                        told == told_previous_shown + step_ns) {
++                        base = static_cast<XrTime>(state->cadence_told_base + step_ns);
++                    } else {
++                        // On the presenter's grid (display_now is not: it
++                        // runs on with the time since the prediction), the
++                        // first refresh at or after the planner's time.
++                        const XrTime grid = state->presenter_frame_state.predictedDisplayTime;
++                        const XrTime off_grid = static_cast<XrTime>(told - shown_offset);
++                        base = off_grid <= grid
++                            ? grid
++                            : grid + (off_grid - grid + cadence_period - 1) /
++                                  cadence_period * cadence_period;
++                    }
 +                    // At most two periods: the hold only keeps an application
 +                    // that is ahead off the grid's edge.
 +                    free_hold_ns = std::min<std::int64_t>(
@@ -716,8 +778,17 @@ index 878b739..cb5fd2b 100644
 +            // frame before's told time plus its own periods, so the offset
 +            // where its real frames land is one, and per-level offsets that
 +            // differ would move every told interval whose cadence changed.
++            // And with the key on, adaptive cadence's own frames of 2 and 3
++            // as well (warming up, fallen back): the offset is then one
++            // across the hand-over in both directions. Per level, the
++            // frames told at 3 after a fallback took a level-3 offset the
++            // free frames never updated, and landed off by it until the
++            // resync caught up (the call chain: 100 frames and more).
 +            const std::uint32_t resync_level =
-+                free_frame_planned ? 2U : cadence_frames;
++                free_frame_planned ||
++                    (state->free_cadence_configured && cadence_frames >= 2)
++                ? 2U
++                : cadence_frames;
              const XrDuration told_offset = display_time_correction +
                  static_cast<XrDuration>(state->cadence_resync.offset_for(
 -                    cadence_frames,
@@ -729,7 +800,20 @@ index 878b739..cb5fd2b 100644
              virtual_time = told_offset >= 0
                  ? add_display_duration(base, told_offset)
                  : base > -told_offset ? base + told_offset : 1;
-@@ -8126,6 +8281,7 @@ XrResult layer_wait_frame_impl(
+@@ -8118,7 +8314,11 @@ XrResult layer_wait_frame_impl(
+                     : 0;
+         }
+         // DCS Control (0135): see SessionState::cadence_last_told.
+-        state->cadence_last_told.store(cadence_frames, std::memory_order_relaxed);
++        // DCS Control (0160): a frame free cadence planned is told at its
++        // level (2): a cadence of 1 there is not 1X, whose deadline it would
++        // arm.
++        state->cadence_last_told.store(
++            free_frame_planned ? 2U : cadence_frames, std::memory_order_relaxed);
+         state->pending_frames.push_back({
+             frame_state->predictedDisplayTime,
+             frame_state->predictedDisplayPeriod,
+@@ -8126,6 +8326,7 @@ XrResult layer_wait_frame_impl(
              cadence_told_periods,
              cadence_frames != 0,
              cadence_resync_periods, // DCS Control (0063)
@@ -737,7 +821,7 @@ index 878b739..cb5fd2b 100644
          });
          constexpr std::size_t kMaximumPendingFrameRecords = 32;
          while (state->pending_frames.size() > kMaximumPendingFrameRecords) {
-@@ -8138,6 +8294,23 @@ XrResult layer_wait_frame_impl(
+@@ -8138,6 +8339,23 @@ XrResult layer_wait_frame_impl(
          note_frame_record_wait(
              *state, frame_state->predictedDisplayTime, cadence_frames);
      }
@@ -761,7 +845,7 @@ index 878b739..cb5fd2b 100644
      return result;
  }
  
-@@ -10086,6 +10259,9 @@ struct GeneratedFrameEndInfo {
+@@ -10086,6 +10304,9 @@ struct GeneratedFrameEndInfo {
      // DCS Control (0063): the resync offset its application frame was told
      // with (PendingApplicationFrame::resync_periods).
      std::int64_t cadence_resync_periods{};
@@ -771,7 +855,7 @@ index 878b739..cb5fd2b 100644
      // DCS Control (0099): under `[ofxr] foveated_layers`, a frame of exactly
      // two projection layers: which of `projections` is the periphery
      // (foveated_periphery_layer); -1 otherwise. The presenter composes the two
-@@ -11848,6 +12024,11 @@ void continuous_presenter_main(
+@@ -11848,6 +12069,11 @@ void continuous_presenter_main(
              state->presenter_frame_state = frame_state;
              state->presenter_frame_state.next = nullptr;
              state->presenter_frame_state_valid = true;
@@ -783,7 +867,7 @@ index 878b739..cb5fd2b 100644
              // One tick per presenter frame. The application's wait counts these
              // so that it is released once per pair rather than once per frame.
              ++state->presenter_frame_serial;
-@@ -12719,8 +12900,12 @@ void continuous_presenter_main(
+@@ -12719,8 +12945,12 @@ void continuous_presenter_main(
                              real_info->displayTime > 0 &&
                              frame_state.predictedDisplayTime > 0 &&
                              state->presenter_display_period > 0) {
@@ -797,7 +881,7 @@ index 878b739..cb5fd2b 100644
                              resync_moved = state->cadence_resync.observe(
                                  frames,
                                  static_cast<xrfg::latency::Nanoseconds>(
-@@ -19142,6 +19327,11 @@ void restart_scene_controllers(
+@@ -19142,6 +19372,11 @@ void restart_scene_controllers(
              cadence_step = state->cadence_controller.scene_changed(now_ns);
          }
      }
@@ -809,30 +893,52 @@ index 878b739..cb5fd2b 100644
      if (cadence_step) {
          apply_cadence_step(*state, *cadence_step);
      }
-@@ -20192,6 +20382,11 @@ XrResult layer_end_frame_impl(
+@@ -20192,6 +20427,32 @@ XrResult layer_end_frame_impl(
              }
          }
          state->scene_last_end_entry = entered;
-+        // DCS Control (0160): the frame is ready (free cadence's sample).
++        // DCS Control (0160): the frame is ready (free cadence's sample),
++        // less what the layer held the application over the sample's span
++        // (every thread's holds up to the frame's xrBeginFrame, as the
++        // throughput sample counts them).
 +        if (state->free_cadence_configured) {
++            const std::int64_t at = steady_nanoseconds(entered);
++            std::int64_t from = 0;
++            {
++                std::scoped_lock free_lock(state->free_cadence_mutex);
++                from = state->free_cadence_planner.sample_from();
++            }
++            std::int64_t blocked = 0;
++            if (from > 0 && from < at) {
++                const std::int64_t begin_at = state->application_begin_entered_ns.load();
++                const std::int64_t other_until =
++                    begin_at > from && begin_at <= at ? begin_at : from;
++                try {
++                    std::scoped_lock lock(g_blocked_mutex);
++                    blocked = g_blocked_log.blocked(
++                        from, at, GetCurrentThreadId(), other_until).total;
++                } catch (...) {
++                }
++            }
 +            std::scoped_lock free_lock(state->free_cadence_mutex);
-+            state->free_cadence_planner.ready(steady_nanoseconds(entered));
++            state->free_cadence_planner.ready(at, blocked);
 +        }
      }
      // DCS Control (0043): before any pass-through return below.
      drop_idle_cockpit_mask(*state);
-@@ -20419,6 +20614,10 @@ XrResult layer_end_frame_impl(
+@@ -20419,6 +20680,11 @@ XrResult layer_end_frame_impl(
      const bool cadence_frame =
          cadence_record && cadence_record->cadence && cadence_record->frames != 0;
      const bool cadence_one = cadence_frame && cadence_record->frames == 1;
 +    // DCS Control (0160): a frame free cadence planned is not held for its
-+    // cadence (the capacity bound still keeps the rings safe).
-+    const bool free_frame =
-+        cadence_frame && !cadence_one && cadence_record->free_running;
++    // cadence (the capacity bound still keeps the rings safe); one of 1 goes
++    // out alone (no synthetic before it), as 1X's do, without 1X's hold.
++    const bool free_planned = cadence_frame && cadence_record->free_running;
++    const bool free_frame = free_planned && !cadence_one;
      // Its hold; 0 (the multiplier's, as before) for a frame told without one.
      const std::uint32_t cadence_hold_frames =
          cadence_frame ? cadence_record->frames : 0U;
-@@ -20807,7 +21006,8 @@ XrResult layer_end_frame_impl(
+@@ -20807,7 +21073,8 @@ XrResult layer_end_frame_impl(
          if (state->generation_stalled.load()) {
              return bypass_stalled();
          }
@@ -842,17 +948,31 @@ index 878b739..cb5fd2b 100644
              // The once-per-pair hold, ahead of synthesis rather than after the
              // hand-over: see presenter_hold_at_admission for why the placement
              // matters. Only a frame that will pair is held, as it was after
-@@ -21112,6 +21312,9 @@ XrResult layer_end_frame_impl(
+@@ -21112,6 +21379,12 @@ XrResult layer_end_frame_impl(
      // DCS Control (0059): and its own cadence, for the presenter.
      first_generated.cadence_frames = cadence_hold_frames;
      current_generated.cadence_frames = cadence_hold_frames;
 +    // DCS Control (0160): and its resync level.
-+    first_generated.cadence_resync_level = free_frame ? 2U : cadence_hold_frames;
++    first_generated.cadence_resync_level =
++        free_planned || (state->free_cadence_configured && cadence_hold_frames >= 2)
++        ? 2U
++        : cadence_hold_frames;
 +    current_generated.cadence_resync_level = first_generated.cadence_resync_level;
      // DCS Control (0063): and the resync offset it was told with.
      first_generated.cadence_resync_periods =
          cadence_frame ? cadence_record->resync_periods : 0;
-@@ -21595,7 +21798,7 @@ XrResult layer_end_frame_impl(
+@@ -21565,7 +21838,9 @@ XrResult layer_end_frame_impl(
+     if (use_continuous_presenter && cadence_one && presenter_first_frame &&
+         !pair_ready && XR_SUCCEEDED(result)) {
+         frame_call_lock.unlock();
+-        static_cast<void>(wait_for_presenter_pair(state, 1U, true)); // 0050
++        if (!free_planned) { // DCS Control (0160)
++            static_cast<void>(wait_for_presenter_pair(state, 1U, true)); // 0050
++        }
+         return result;
+     }
+ 
+@@ -21595,7 +21870,7 @@ XrResult layer_end_frame_impl(
          // DCS Control (0032): under adaptive cadence, for the frame's own
          // cadence.
          frame_call_lock.unlock();
@@ -863,10 +983,10 @@ index 878b739..cb5fd2b 100644
          }
 diff --git a/tests/free_cadence_tests.cpp b/tests/free_cadence_tests.cpp
 new file mode 100644
-index 0000000..f03c169
+index 0000000..f68b647
 --- /dev/null
 +++ b/tests/free_cadence_tests.cpp
-@@ -0,0 +1,361 @@
+@@ -0,0 +1,382 @@
 +// DCS Control (0160): free cadence's planner (xrfg/free_cadence.hpp).
 +#include "xrfg/free_cadence.hpp"
 +
@@ -1186,6 +1306,27 @@ index 0000000..f03c169
 +    const Ns ahead = next + 20 * kPeriod;
 +    step = planner.decide(next, next, ahead, kPeriod, 2);
 +    require(planner.told_time(step, ahead, 0, next, kPeriod) <= next + 5 * kPeriod, "told: re-anchored when ahead");
++    // An application that waits ahead (a lead of several periods): its told times, as far past display_now as its
++    // lead, are advanced, not re-anchored (the window counts from the target).
++    {
++        Planner deep(model_config(1, 3));
++        const Ns start = ms(80000.0);
++        // Frames of 26 ms, each ready three frames after its wait: samples of 4 x 26 = 104 ms, lead = 104 + 2 - 11.11.
++        for (int i = 0; i < 30; ++i) {
++            deep.waited(start + ms(26.0 * i));
++            if (i >= 2) {
++                deep.ready(start + ms(26.0 * (i + 1)));
++            }
++        }
++        const Ns now = start + ms(26.0 * 30);
++        const Ns previous = now + 6 * kPeriod;
++        const Step far = deep.decide(now, now, previous, kPeriod, 2);
++        require(far.active && far.lead > 6 * kPeriod, "told: a lead of several periods");
++        require(deep.told_time(far, previous, 0, now, kPeriod) == previous + static_cast<Ns>(far.frames) * kPeriod,
++                "told: advanced within the lead's window");
++        const Ns beyond = now + far.lead + 9 * kPeriod;
++        require(deep.told_time(far, beyond, 0, now, kPeriod) < beyond, "told: re-anchored past the lead's window");
++    }
 +    Step off{};
 +    require(planner.told_time(off, prev, 0, next, kPeriod) == 0, "told: 0 when not active");
 +}
@@ -1228,12 +1369,337 @@ index 0000000..f03c169
 +    std::cout << "free_cadence_tests passed\n";
 +    return 0;
 +}
+diff --git a/tests/layer_call_chain.cpp b/tests/layer_call_chain.cpp
+index bf12d44..1c462ee 100644
+--- a/tests/layer_call_chain.cpp
++++ b/tests/layer_call_chain.cpp
+@@ -457,6 +457,22 @@ constexpr int kPresenterStallMs = 2500;
+ // Then light long enough for 1X - its frames shown alone, no synthetic - and
+ // heavy until it leaves. layer_adaptive_cadence.cmake checks the flight log.
+ bool g_cadence_mode = false;
++// dcs-free-cadence (DCS Control, 0160): `[ofxr] free_cadence=1` under adaptive
++// cadence at the deep pipeline (tests/ofxr_bridge_free_cadence.ini). An
++// application at about 2.6 periods a frame (no whole cadence fits it: 3 holds
++// it, 2 makes it late), then a heavy stretch past 3 periods (eight frames,
++// every one late, short of the fallback: the slots the presenter loses for
++// them carried in the told times after it), the 2.6 load again, and a
++// quick stretch at about 1.5 periods (cadences of 1 and 2: a frame of 1 shown
++// alone, without a synthetic). Through every stretch but the heavy one, real
++// frames are shown at their told time and with as many synthetics before them
++// as periods between the told times less one; nothing out of order, no slot
++// empty; at 2.6 the application runs faster than adaptive cadence's 3 holds it.
++// On a fixed display grid (a late frame loses its slot, as on a headset); with
++// tests/ofxr_bridge_free_cadence.ini, and with its pipelined_deep_hold=1 copy
++// (the app's default: the presenter re-presents a real frame for a synthetic
++// too young to go, 406).
++bool g_free_cadence_mode = false;
+ // dcs-cadence-exit (DCS Control, 0059): dcs-cadence's shape under `[ofxr]
+ // pipelined_deep_hold` as well (DCS's R110 run): light until 1X, two seconds
+ // in it, then left on missed slots as R110's exits were - two primes held
+@@ -4034,7 +4050,8 @@ int call_chain_main(int argc, char** argv) {
+             "dcs-adaptive-scenes|dcs-presenter-stall|dcs-triple-shrink|"
+             "dcs-cadence|dcs-deep-hold|dcs-async-arm|dcs-cadence-exit|"
+             "dcs-cadence-jitter|dcs-cadence-stall|dcs-cadence-idle|"
+-            "dcs-cadence-reidle|dcs-cadence-pause|dcs-cadence-close]\n";
++            "dcs-cadence-reidle|dcs-cadence-pause|dcs-cadence-close|"
++            "dcs-free-cadence]\n";
+         return EXIT_FAILURE;
+     }
+     g_dcs_d3d11_mode = argc == 4 && std::strcmp(argv[3], "dcs-d3d11") == 0;
+@@ -4077,6 +4094,8 @@ int call_chain_main(int argc, char** argv) {
+             argc == 4 && std::strcmp(argv[3], "dcs-presenter-stall") == 0;
+         // DCS Control (0032).
+         g_cadence_mode = argc == 4 && std::strcmp(argv[3], "dcs-cadence") == 0;
++        // DCS Control (0160).
++        g_free_cadence_mode = argc == 4 && std::strcmp(argv[3], "dcs-free-cadence") == 0;
+         // DCS Control (0059).
+         g_cadence_exit_mode = argc == 4 && std::strcmp(argv[3], "dcs-cadence-exit") == 0;
+         g_cadence_jitter_mode =
+@@ -4118,7 +4137,8 @@ int call_chain_main(int argc, char** argv) {
+         }
+         g_fixed_display_grid = g_cadence_jitter_mode || g_cadence_stall_mode ||
+             g_cadence_idle_mode || g_cadence_61_mode || g_c23_held_mode ||
+-            g_c23_fixed_mode; // 0131
++            g_c23_fixed_mode || // 0131
++            g_free_cadence_mode; // 0160: late frames lose slots, as on a headset
+         if (g_cadence_stall_mode) {
+             SetEnvironmentVariableA("XRFG_TEST_SLOW_PRIME", "150");
+         } else if (g_cadence_exit_mode) {
+@@ -4192,6 +4212,7 @@ int call_chain_main(int argc, char** argv) {
+     g_display_latency_mode = g_adaptive_latency_mode || g_late_skip_mode ||
+         g_triple_deep_mode || g_scenes_mode || g_presenter_stall_mode ||
+         g_cadence_mode || g_deep_hold_mode || g_async_arm_mode || // 0050
++        g_free_cadence_mode || // 0160
+         g_cadence_exit_mode || g_cadence_jitter_shape || // 0059
+         g_c23_mode || // 0079
+         (argc == 4 && std::strcmp(argv[3], "dcs-latency") == 0);
+@@ -6093,6 +6114,7 @@ int call_chain_main(int argc, char** argv) {
+         const int kOverlappingFrames =
+             (g_adaptive_latency_mode || g_late_skip_mode || g_triple_deep_mode ||
+              g_scenes_mode || g_presenter_stall_mode || g_cadence_mode ||
++             g_free_cadence_mode || // 0160
+              g_deep_hold_mode || g_async_arm_mode || // 0050
+              g_cadence_exit_mode || g_cadence_jitter_shape || // 0059
+              g_c23_mode) ? 0 // 0079
+@@ -6108,6 +6130,7 @@ int call_chain_main(int argc, char** argv) {
+         if (g_display_latency_mode && !g_adaptive_latency_mode &&
+             !g_late_skip_mode && !g_triple_deep_mode && !g_scenes_mode &&
+             !g_presenter_stall_mode && !g_cadence_mode &&
++            !g_free_cadence_mode && // 0160
+             !g_deep_hold_mode && !g_async_arm_mode && // 0050
+             !g_cadence_exit_mode && !g_cadence_jitter_shape && // 0059
+             !g_c23_mode) { // 0079
+@@ -6376,6 +6399,70 @@ int call_chain_main(int argc, char** argv) {
+             cadence_settle_frames = run_until_settled(kSettleBound);
+             g_simulated_render_us = 0;
+         }
++        // dcs-free-cadence (0160): the stretches (see g_free_cadence_mode),
++        // where each starts in the records and when it started.
++        constexpr std::size_t kFreeStretches = 4;
++        std::array<std::size_t, kFreeStretches + 1> free_marks{};
++        std::array<std::chrono::steady_clock::time_point, kFreeStretches + 1> free_started{};
++        std::array<int, kFreeStretches> free_frames{};
++        int free_settle_frames = 0;
++        if (g_free_cadence_mode) {
++            // The application's frame (its interval, every layer call in it)
++            // is steered onto a target by its simulated render time: what the
++            // test shape itself takes on WARP varies from 6 to 20 ms with the
++            // machine's load, and a fixed render time left the "2.6 periods"
++            // anywhere from 2 to 3.4. Targets at the fake's 10 ms period:
++            // 2.6 periods, and 1.5; the heavy stretch is the steady render
++            // time plus 12 ms, past 3 periods, not steered.
++            constexpr int kSteadyTargetUs = 26'000;
++            constexpr int kQuickTargetUs = 15'000;
++            int render_us = 12'000;
++            const auto steered_frame = [&](int target_us) {
++                const auto started = std::chrono::steady_clock::now();
++                g_simulated_render_us = render_us;
++                sequence_succeeded = sequence_succeeded && run_frame(true);
++                if (target_us > 0) {
++                    const auto took = std::chrono::duration_cast<std::chrono::microseconds>(
++                        std::chrono::steady_clock::now() - started).count();
++                    render_us = std::clamp<int>(
++                        render_us + static_cast<int>(target_us - took) / 8, 0, 60'000);
++                }
++            };
++            // The heavy stretch short of free cadence's fallback (10 late
++            // frames within 2 s): its late frames' slots must be carried in
++            // the told times after it.
++            const std::array<int, kFreeStretches> count{250, 8, 250, 200};
++            const std::array<int, kFreeStretches> target{
++                kSteadyTargetUs, 0, kSteadyTargetUs, kQuickTargetUs};
++            // Warm-up: adaptive cadence holds the application to its level
++            // until free cadence is active (a few dozen frames), so the
++            // steering starts after them.
++            for (int index = 0; sequence_succeeded && index < 250; ++index) {
++                steered_frame(index < 40 ? 0 : kSteadyTargetUs);
++            }
++            int steady_render_us = render_us;
++            for (std::size_t stretch = 0; stretch < kFreeStretches; ++stretch) {
++                free_marks[stretch] = scene_mark();
++                free_started[stretch] = std::chrono::steady_clock::now();
++                if (stretch == 1) {
++                    steady_render_us = render_us;
++                    render_us = steady_render_us + 12'000;
++                } else if (stretch == 2) {
++                    render_us = steady_render_us;
++                } else if (stretch == 3) {
++                    render_us = std::max(0, render_us - 11'000);
++                }
++                for (int index = 0; sequence_succeeded && index < count[stretch]; ++index) {
++                    steered_frame(target[stretch]);
++                    ++free_frames[stretch];
++                }
++            }
++            free_marks[kFreeStretches] = scene_mark();
++            free_started[kFreeStretches] = std::chrono::steady_clock::now();
++            g_simulated_render_us = steady_render_us;
++            free_settle_frames = run_until_settled(kSettleBound);
++            g_simulated_render_us = 0;
++        }
+         // DCS Control (0079): dcs-cadence-held / -limit / -hitch (see
+         // g_c23_held_mode). The cadences handed over each one's judged
+         // stretch, and whether 1X was reached where the scenario has one.
+@@ -7321,6 +7408,173 @@ int call_chain_main(int argc, char** argv) {
+                       << '\n';
+             return EXIT_SUCCESS;
+         }
++        if (g_free_cadence_mode) {
++            // 0160: per stretch, as dcs-cadence's check: between two real
++            // frames shown, as many synthetics as periods between their told
++            // times less one; real frames at their told time; the heavy
++            // stretch (late frames, repeats) judged only for order.
++            std::vector<EndFrameRecord> records;
++            {
++                std::scoped_lock lock(g_end_records_mutex);
++                records = g_end_records;
++            }
++            std::vector<std::pair<float, XrTime>> told;
++            {
++                std::scoped_lock lock(g_told_mutex);
++                told = g_told_by_pose;
++            }
++            const auto told_for = [&](float pose_x) -> XrTime {
++                for (const auto& [pose, time] : told) {
++                    if (pose == pose_x) {
++                        return time;
++                    }
++                }
++                return -1;
++            };
++            std::size_t unordered = 0;
++            XrTime last_told = 0;
++            for (const EndFrameRecord& record : records) {
++                if (record.layer_count == 0 ||
++                    (record.target != SubmittedTarget::current &&
++                     record.target != SubmittedTarget::synthetic)) {
++                    continue;
++                }
++                const XrTime time = told_for(record.poses[0].position.x);
++                if (time >= 0) {
++                    unordered += time < last_told ? 1U : 0U;
++                    last_told = std::max(last_told, time);
++                }
++            }
++            struct StretchCount {
++                std::size_t pairs{};
++                std::size_t mismatched{};
++                std::size_t told_off{};
++                std::size_t repeats{};
++                std::size_t empty{};
++                std::array<std::size_t, 4> by_synthetics{};
++                double rate{};
++                // Where real frames were shown against their told time, in
++                // periods (-3 or earlier .. +3 or later).
++                std::array<std::size_t, 7> offset{};
++                // Shown before the time it was told (never right); and real
++                // frames off their told time by the same periods as the two
++                // before them: a slot lost and not carried in the told times
++                // (a late frame itself is shown late once, which is right).
++                std::size_t early{};
++                std::size_t stuck{};
++            };
++            std::array<StretchCount, kFreeStretches> counts{};
++            std::ostringstream mismatches;
++            for (std::size_t stretch = 0; stretch < kFreeStretches; ++stretch) {
++                StretchCount& c = counts[stretch];
++                XrTime previous_real_told = -1;
++                std::uint32_t synthetics = 0;
++                XrDuration run_offset = 0;
++                std::size_t run_length = 0;
++                const std::size_t end = std::min(free_marks[stretch + 1], records.size());
++                for (std::size_t index = free_marks[stretch]; index < end; ++index) {
++                    const EndFrameRecord& record = records[index];
++                    if (record.layer_count == 0) {
++                        ++c.empty;
++                        continue;
++                    }
++                    if (record.target == SubmittedTarget::synthetic) {
++                        ++synthetics;
++                        continue;
++                    }
++                    if (record.target != SubmittedTarget::current) {
++                        continue;
++                    }
++                    if (index > 0 && records[index - 1].target == SubmittedTarget::current &&
++                        records[index - 1].poses[0].position.x == record.poses[0].position.x) {
++                        ++c.repeats;
++                        continue;
++                    }
++                    const XrTime time = told_for(record.poses[0].position.x);
++                    c.told_off += time != record.display_time ? 1U : 0U;
++                    if (time >= 0) {
++                        const XrDuration off = record.display_time - time;
++                        c.early += off < 0 ? 1U : 0U;
++                        run_length = off != 0 && off == run_offset ? run_length + 1 : 1;
++                        run_offset = off;
++                        c.stuck += off != 0 && run_length >= 3 ? 1U : 0U;
++                        const XrDuration rounded = (off >= 0 ? off + kFakeDisplayPeriod / 2
++                                                             : off - kFakeDisplayPeriod / 2) /
++                            kFakeDisplayPeriod;
++                        ++c.offset[static_cast<std::size_t>(std::clamp<XrDuration>(rounded, -3, 3) + 3)];
++                    }
++                    if (previous_real_told >= 0 && time > previous_real_told) {
++                        const XrDuration periods = (time - previous_real_told) / kFakeDisplayPeriod;
++                        ++c.pairs;
++                        if (periods < 1 || static_cast<XrDuration>(synthetics) != periods - 1) {
++                            ++c.mismatched;
++                            if (stretch != 1 && c.mismatched <= 6) {
++                                mismatches << ' ' << stretch << ':' << periods << '/' << synthetics;
++                            }
++                        } else {
++                            ++c.by_synthetics[std::min<std::size_t>(synthetics, 3)];
++                        }
++                    }
++                    previous_real_told = time;
++                    synthetics = 0;
++                }
++                const double seconds = std::chrono::duration<double>(
++                    free_started[stretch + 1] - free_started[stretch]).count();
++                c.rate = seconds > 0.0 ? free_frames[stretch] / seconds : 0.0;
++            }
++            const auto judged = [](const StretchCount& c) {
++                return c.pairs >= 100 && c.early == 0 && c.stuck * 20 <= c.pairs &&
++                    c.told_off * 5 <= c.pairs && c.mismatched * 5 <= c.pairs &&
++                    c.empty == 0;
++            };
++            const bool settled = settled_exact();
++            valid = sequence_succeeded && teardown_succeeded && presenter_seen &&
++                violations == 0 && unordered == 0 &&
++                judged(counts[0]) && judged(counts[2]) && judged(counts[3]) &&
++                counts[1].empty == 0 &&
++                // 2.6 periods: cadences of 2 and 3, faster than 3 holds it.
++                counts[0].by_synthetics[1] >= 20 && counts[0].by_synthetics[2] >= 20 &&
++                // Steered to 2.6 periods: faster than adaptive cadence's 3
++                // would hold it (33.3 a second).
++                counts[0].rate > 35.0 &&
++                counts[1].early == 0 &&
++                // 1.5 periods: frames of 1, shown alone (where the machine
++                // let the application run under 1.8 periods a frame).
++                (counts[3].rate < 1000.0 / 18.0 || counts[3].by_synthetics[0] >= 10) &&
++                settled && free_settle_frames < kSettleBound &&
++                g_waited_display_times.empty() && !g_begun_display_time;
++            std::ostringstream summary;
++            static constexpr std::array<const char*, kFreeStretches> kNames{
++                "steady", "heavy", "steady", "quick"};
++            for (std::size_t stretch = 0; stretch < kFreeStretches; ++stretch) {
++                const StretchCount& c = counts[stretch];
++                summary << kNames[stretch] << " {pairs " << c.pairs << ", 0/1/2 synthetics "
++                        << c.by_synthetics[0] << '/' << c.by_synthetics[1] << '/' << c.by_synthetics[2]
++                        << ", mismatched " << c.mismatched << ", told off " << c.told_off
++                        << ", repeats " << c.repeats << ", empty " << c.empty
++                        << ", early " << c.early << ", stuck " << c.stuck
++                        << ", shown-told -3..3 ";
++                for (std::size_t k = 0; k < c.offset.size(); ++k) {
++                    summary << (k ? "/" : "") << c.offset[k];
++                }
++                summary << ", " << std::fixed << std::setprecision(1) << c.rate << " fps} ";
++            }
++            summary << "settled after " << free_settle_frames;
++            if (!valid) {
++                std::cerr << "DCS free cadence validation failed: sequence="
++                          << sequence_succeeded << " teardown=" << teardown_succeeded
++                          << " promoted=" << presenter_seen
++                          << " violations=" << violations
++                          << " unordered=" << unordered
++                          << " settled=" << settled
++                          << " records=" << records.size() << "; "
++                          << summary.str() << "; first mismatches (stretch:periods/synthetics):"
++                          << mismatches.str() << '\n';
++                return EXIT_FAILURE;
++            }
++            std::cout << "OpenXR DCS free cadence test passed: " << summary.str() << '\n';
++            return EXIT_SUCCESS;
++        }
+         if (g_cadence_mode) {
+             // 0032: over the alternation, between every two real frames
+             // shown, as many synthetics as display periods less one between
 diff --git a/tests/layer_free_cadence.cmake b/tests/layer_free_cadence.cmake
 new file mode 100644
-index 0000000..3f46f0e
+index 0000000..1d1143a
 --- /dev/null
 +++ b/tests/layer_free_cadence.cmake
-@@ -0,0 +1,86 @@
+@@ -0,0 +1,87 @@
 +# DCS Control (0160): free cadence (`[ofxr] free_cadence=1` under adaptive
 +# cadence at the deep pipeline; CADENCE_INI beside the layer DLL) in a
 +# call-chain scenario (MODE). The call chain checks what was shown (the
@@ -1241,7 +1707,8 @@ index 0000000..3f46f0e
 +# nothing out of order). The flight log must show free cadence configured and
 +# active, adaptive cadence on in 2X's shape at the deep pipeline, and every
 +# pattern of REQUIRE and none of FORBID (regular expressions, separated by
-+# @@). OFF=1: the same scenario with the key absent: no free cadence record.
++# @@). KEY_OFF=1: the key absent (dcs-cadence's ini): no free cadence record.
++# (KEY_OFF, not OFF: if(OFF) reads the constant OFF, never the variable.)
 +foreach(required_variable IN ITEMS LAYER_DLL CALL_CHAIN CADENCE_INI WORK_DIR MODE)
 +    if(NOT DEFINED ${required_variable})
 +        message(FATAL_ERROR "${required_variable} was not provided")
@@ -1284,7 +1751,7 @@ index 0000000..3f46f0e
 +    "op=adaptive_switch result=13 dur_us=0 a=0 b=2 c=0"
 +    "op=presenter_transition result=700 dur_us=0 a=2 b=1 c=0"
 +    "op=adaptive_throughput result=6 ")
-+if(NOT OFF)
++if(NOT KEY_OFF)
 +    list(APPEND expected_records
 +        # Free cadence configured, then active.
 +        "op=adaptive_switch result=40 dur_us=0 a=0 b=0 c=0"
@@ -1296,7 +1763,7 @@ index 0000000..3f46f0e
 +        message(FATAL_ERROR "The flight log is missing: ${expected}")
 +    endif()
 +endforeach()
-+if(OFF)
++if(KEY_OFF)
 +    string(REGEX MATCH "op=adaptive_switch result=40 [^\n]*" free_record "${contents}")
 +    if(NOT free_record STREQUAL "")
 +        message(FATAL_ERROR "Free cadence ran with its key off: ${free_record}")
@@ -1339,6 +1806,32 @@ index 0000000..2760df4
 +adaptive_frame_gen=1
 +adaptive_cadence=1
 +free_cadence=1
++
++[diagnostics]
++logging_enabled=1
++
++[overlay]
++position=upper_right
+diff --git a/tests/ofxr_bridge_free_cadence_deep_hold.ini b/tests/ofxr_bridge_free_cadence_deep_hold.ini
+new file mode 100644
+index 0000000..53ce933
+--- /dev/null
++++ b/tests/ofxr_bridge_free_cadence_deep_hold.ini
+@@ -0,0 +1,20 @@
++[ofxr]
++enabled=1
++frame_generation=ofxr
++motion_vectors=off
++backend=fidelityfx
++nvidia_preset=medium
++nvidia_input_scale=50
++nvidia_bidirectional=0
++deep_pipeline=1
++triple_frame_gen=0
++adaptive_frame_gen=1
++adaptive_cadence=1
++free_cadence=1
++pipelined_deep_hold=1
 +
 +[diagnostics]
 +logging_enabled=1
