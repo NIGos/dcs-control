@@ -39,6 +39,10 @@ public static class ConfigurationWriters
     /// the file is as before and Cheeky's own default (E) applies. Stereo only: the periphery scale and the focus preset
     /// follow <see cref="VrProfile.UsesFoveatedDlss"/> the same way (Quad Views and DLSS 5 alone keep theirs).</summary>
     private static string PeripheralPresetLine(VrProfile p) => p.UsesFoveatedDlss ? $"\nPeripheralDlaaPreset={Int(p.FoveatedDlssPeripheryPreset)}" : "";
+    /// <summary>Cheeky's periphery DLAA: on with Foveated Super Resolution, and with DLSS 5 after upscaling (that path
+    /// stays as it was); off for stereo DLSS 5 alone (NR before upscaling) and for the Quad Views focus adapter.</summary>
+    private static int PeripheralDlaa(VrProfile p) =>
+        !p.UsesQuadFocus && (p.UsesFoveatedDlss || (p.NeuralRendering && !p.NeuralBeforeUpscaling)) ? 1 : 0;
 
     public static string Cheeky(VrProfile p) => $"""
         [CheekyFoveatedDLSS]
@@ -46,7 +50,7 @@ public static class ConfigurationWriters
         Enabled={(p.UsesFoveatedDlss ? 1 : 0)}
         D3D11D3D12Transport={(p.NeuralRendering ? 1 : 0)}
         D3D12LowerHook=1
-        PeripheralDlaa={(p.UsesQuadFocus ? 0 : 1)}
+        PeripheralDlaa={PeripheralDlaa(p)}
         PeripheralDlaaScale={Number(CheekyRange(p.UsesFoveatedDlss ? p.FoveatedDlssPeripheralScale : p.PeripheralScale))}{PeripheralPresetLine(p)}
         Width={Number(p.UsesQuadFocus ? 1 : CheekyRange(p.FoveaWidth))}
         Height={Number(p.UsesQuadFocus ? 1 : CheekyRange(p.FoveaHeight))}
