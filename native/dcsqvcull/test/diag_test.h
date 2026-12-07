@@ -189,6 +189,7 @@ void BoxGpuWarp() {
   bbox::g_dev = dev;
   bbox::g_ctx = ctx;
   bbox::g_createOnRt = false;
+  const uint64_t tog0 = bbox::g_gpuToggled.load(), left0 = bbox::g_gpuToggleLeft.load();
   const bool made = bbox::CreateQueries(-1);
   bbox::g_gpuEvery = 1;
   bbox::g_gpuWant = true;
@@ -208,13 +209,14 @@ void BoxGpuWarp() {
     ctx->ClearRenderTargetView(rtv, c);
     bbox::OnTransition(dpass::kPost, dpass::kOutside, t += 10);
     dpass::g_cur = dpass::kOutside;
-    ctx->Flush();
+    if (f % 2) ctx->Flush();  // even frames: the next poll follows recorded work (its GetData toggles the table)
     Sleep(5);
     while (bbox::g_gpu.Pop(&gr)) ++read, last = gr;
     t += 100;
   }
   bbox::g_gpuWant = false;
   bbox::g_on = false;
+  const uint64_t togPolls = bbox::g_gpuToggled.load() - tog0;
   bbox::OnFrame(t, 1000);  // off: the render thread releases the queries
   uint64_t sum = 0;
   for (uint64_t v : last.ticks) sum += v;
@@ -222,6 +224,10 @@ void BoxGpuWarp() {
             !bbox::g_gpuReady.load() && bbox::g_slots[0].dj == nullptr,
         "diag: black box GPU stamps (WARP): sampled frames read back without waiting (5 stamps: frame start, gbuffer, "
         "post, outside, next frame's start), ticks attributed, queries released by the render thread once off");
+  printf("     (polls that toggled the table %llu, left toggled %llu)\n", static_cast<unsigned long long>(togPolls),
+         static_cast<unsigned long long>(bbox::g_gpuToggleLeft.load() - left0));
+  Check(bbox::g_gpuToggleLeft.load() == left0, "diag: black box GPU stamps (WARP): every poll that toggled the context "
+                                               "table put it back (gtogleft 0)");
   bbox::g_dev = nullptr;
   bbox::g_ctx = nullptr;
   bbox::g_gpuEvery = 16;
@@ -238,6 +244,80 @@ void BoxGpuWarp() {
   bbox::Attribute(ts, b, 5, out);
   Check(out[dpass::kGBuffer] == 60 && out[dpass::kCascade] == 250 && out[dpass::kPost] == 0,
         "diag: GPU attribution: stamp i's bucket owns [t_i, t_i+1); a backwards pair counts nothing");
+}
+
+// Review 3: the black box reads its stamps with GetData (DONOTFLUSH) on DCS's immediate context. On WARP that is a
+// d3d11 table toggle point all the same: the first GetData after recorded work writes the "after flush" variants into
+// 24 entries (a Flush right after changes nothing more; the next clear writes the normal ones back). The poll puts the
+// table back at once (RepairToggle: a getter and a private 16-byte upload): the table equals the copy again.
+void BoxToggle() {
+  ID3D11Device* dev = nullptr;
+  ID3D11DeviceContext* ctx = nullptr;
+  D3D_FEATURE_LEVEL fl = D3D_FEATURE_LEVEL_11_0;
+  if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, &fl, 1, D3D11_SDK_VERSION, &dev, nullptr, &ctx))) {
+    QvSkip("diag: black box table toggle: no WARP device\n");
+    return;
+  }
+  D3D11_TEXTURE2D_DESC td{};
+  td.Width = td.Height = 256;
+  td.MipLevels = td.ArraySize = 1;
+  td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+  td.SampleDesc.Count = 1;
+  td.BindFlags = D3D11_BIND_RENDER_TARGET;
+  ID3D11Texture2D* tex = nullptr;
+  ID3D11RenderTargetView* rtv = nullptr;
+  dev->CreateTexture2D(&td, nullptr, &tex);
+  dev->CreateRenderTargetView(tex, nullptr, &rtv);
+  D3D11_QUERY_DESC qd{D3D11_QUERY_TIMESTAMP, 0};
+  ID3D11Query* q = nullptr;
+  dev->CreateQuery(&qd, &q);
+  D3D11_BUFFER_DESC bd{16, D3D11_USAGE_DEFAULT, D3D11_BIND_CONSTANT_BUFFER};
+  ID3D11Buffer* tiny = nullptr;
+  dev->CreateBuffer(&bd, nullptr, &tiny);
+  void** const vt = *reinterpret_cast<void***>(ctx);
+  const int n = bbox::TableCount();
+  const float c[4] = {0.1f, 0.2f, 0.3f, 1};
+  ID3D11DeviceContext* const saveCtx = bbox::g_ctx;
+  ID3D11Buffer* const saveTiny = bbox::g_tiny;
+  bbox::g_ctx = ctx;
+  bbox::g_tiny = tiny;
+  const uint64_t tog0 = bbox::g_gpuToggled.load(), left0 = bbox::g_gpuToggleLeft.load();
+  int toggledByGetData = 0, repaired = 0, flushAfter = 0, clearAfterRepair = 0;
+  UINT64 ts = 0;
+  for (int round = 0; round < 6; ++round) {
+    ctx->ClearRenderTargetView(rtv, c);  // the table normal, work recorded
+    for (int k = 0; k < 20; ++k) ctx->ClearRenderTargetView(rtv, c);
+    ctx->End(q);
+    void* before[bbox::kTableMax];
+    for (int i = 0; i < n; ++i) before[i] = vt[i];
+    ctx->GetData(q, &ts, sizeof(ts), D3D11_ASYNC_GETDATA_DONOTFLUSH);
+    if (!bbox::TableChanged(vt, before, n)) continue;
+    ++toggledByGetData;
+    if (bbox::RepairToggle(before, n)) ++repaired;
+    ctx->Flush();  // the table is normal again: d3d11 toggles here as at any Flush
+    flushAfter += bbox::TableChanged(vt, before, n) ? 1 : 0;
+    ctx->ClearRenderTargetView(rtv, c);  // back to normal
+    void* norm[bbox::kTableMax];
+    for (int i = 0; i < n; ++i) norm[i] = vt[i];
+    ctx->ClearRenderTargetView(rtv, c);
+    clearAfterRepair += bbox::TableChanged(vt, norm, n) ? 1 : 0;
+  }
+  printf("     (GetData DONOTFLUSH toggled the table in %d of 6 rounds; repaired %d; a Flush after the repair toggled %d)\n",
+         toggledByGetData, repaired, flushAfter);
+  Check(toggledByGetData == 6, "diag: black box (review 3 finding): GetData DONOTFLUSH after recorded work toggles "
+                               "d3d11's context table on WARP");
+  Check(repaired == toggledByGetData && clearAfterRepair == 0 && bbox::g_gpuToggled.load() - tog0 == 6 &&
+            bbox::g_gpuToggleLeft.load() == left0,
+        "diag: black box: each toggle is put back at once (getter + private upload): the table equals the copy taken "
+        "before the read-back, counted as gtog, gtogleft 0");
+  bbox::g_ctx = saveCtx;
+  bbox::g_tiny = saveTiny;
+  tiny->Release();
+  q->Release();
+  rtv->Release();
+  tex->Release();
+  ctx->Release();
+  dev->Release();
 }
 
 // dpass on fake pass objects: render thread latched, frame boundary when perfgov's counter moved, nesting, the inline
@@ -353,7 +433,8 @@ void ItemsPure() {
   const std::vector<std::string> lines = FormatLines(v, 10.0, 1e9, 20);
   bool viewLine = false;
   for (const std::string& l : lines)
-    viewLine |= l.rfind("terrain items view: group=gbuffer view=2(focus-L) calls=1.00 loop_ms=1.800 patch_n=0.0 ", 0) == 0 &&
+    viewLine |= l.rfind("terrain items view: group=gbuffer view=2(focus-L) calls=1.00 loop_ms=1.800 loop_net_ms=1.800 "
+                        "patch_n=0.0 ", 0) == 0 &&
                 l.find(" inst_n=10.0 inst_us=1.500 inst_us_net=1.480 inst_p50=1.00 inst_p90=2.00 inst_ms=0.015 "
                        "inst_drawn=10 inst_empty_items_pct=40.0 inst_draws=12 inst_empty_draws_pct=50.0") !=
                     std::string::npos;
@@ -361,6 +442,121 @@ void ItemsPure() {
             viewLine && lines.back().find("gbuffer recorder NO-GO") != std::string::npos,
         "diag: terrain items lines: header, one line per view with items, the B1 verdict");
   for (const std::string& l : lines) printf("  %s\n", l.c_str());
+
+  // Review 3: the focus loop net of the instrument's per-item work. 1000 more items per frame in focus-R at 1 us of
+  // overhead each take 1.0 ms off: raw 3.5 ms (REOPEN before) -> 2.5 ms net -> stays closed.
+  v.c[0][0][0].ticks = v.c[0][2][1].ticks = 1000 * 2020;
+  v.v[0][3].ticks = 100 * 1'700'000ull;
+  v.c[0][3][0].timedItems = v.c[0][3][0].items = 100 * 990;
+  const Verdict r3 = Decide(v, 1e9, 20, 1000);
+  Check(std::fabs(r3.focusRawMs - 3.5) < 1e-9 && std::fabs(r3.focusItems - 1000) < 1e-9 &&
+            std::fabs(r3.focusMs - 2.5) < 1e-9 && !r3.twinReopen && Decide(v, 1e9, 20, 0).twinReopen,
+        "diag: B1 verdict: the focus loop is judged net of the per-item overhead (3.5 ms raw, 1000 items x 1 us -> 2.5 ms "
+        "net, stays closed; with no overhead it would reopen)");
+  const std::vector<std::string> l3 = FormatLines(v, 10.0, 1e9, 20, 1000);
+  Check(l3[0].find(" item_ovh_ns=1000.0") != std::string::npos &&
+            l3.back().find("focus_loop_ms=3.500 focus_items=1000.0 focus_loop_net_ms=2.500 -> FocusTwin stays closed") !=
+                std::string::npos,
+        "diag: terrain items lines: item overhead in the header, raw and net focus loop in the verdict");
+  const double ovh = ItemOverheadTicks(3e9);
+  printf("     (item overhead measured here: %.1f ticks)\n", ovh);
+  Check(ovh >= 0 && ovh < 3000, "diag: B1 item overhead calibration gives a small non-negative figure");
+}
+
+// Review 3: the view is the depth texture's identity, learnt from a clean four-view frame. A frame that skips a view
+// (periphery R missing) keeps focus L / R as views 2 / 3 (the old first-seen ordinal made them 1 / 2: focus L counted
+// as periphery R and only focus R in the focus pair, so the FocusTwin verdict could flip); MFD sensor views (F1) are
+// "other" and never relearn; a resize relearns.
+void ItemsViewMap() {
+  using namespace titem;
+  int t[10];
+  const void* pL = &t[0];
+  const void* pR = &t[1];
+  const void* fL = &t[2];
+  const void* fR = &t[3];
+  const void* sensor = &t[4];
+  ViewMap m;
+  const void* f1[4] = {pL, pR, fL, fR};
+  const uint32_t w1[4] = {476, 476, 1176, 1176};
+  const bool before = m.Lookup(fL) == 4;
+  const bool learnt = m.Learn(f1, w1, 4);
+  // skipped view: pL, fL, fR seen; not a learning frame
+  const void* f2[3] = {pL, fL, fR};
+  const uint32_t w2[3] = {476, 1176, 1176};
+  const bool noLearn3 = !m.Learn(f2, w2, 3);
+  const bool skipOk = m.Lookup(pL) == 0 && m.Lookup(fL) == 2 && m.Lookup(fR) == 3;
+  // a sensor view first (F1): five targets, no relearn, the sensor is other
+  const void* f3[5] = {sensor, pL, pR, fL, fR};
+  const uint32_t w3[5] = {512, 476, 476, 1176, 1176};
+  const bool noLearn5 = !m.Learn(f3, w3, 5);
+  const bool sensorOk = m.Lookup(sensor) == 4 && m.Lookup(pR) == 1 && m.learns == 1;
+  // wrong shape (focus not larger): refused
+  const void* f4[4] = {fL, fR, pL, pR};
+  const uint32_t w4[4] = {1176, 1176, 476, 476};
+  const bool noShape = !m.Learn(f4, w4, 4) && m.Lookup(fL) == 2;
+  // resize: four new textures relearn
+  const void* f5[4] = {&t[5], &t[6], &t[7], &t[8]};
+  const uint32_t w5[4] = {500, 500, 1200, 1200};
+  const bool relearn = m.Learn(f5, w5, 4) && m.learns == 2 && m.Lookup(&t[7]) == 2 && m.Lookup(fL) == 4;
+  Check(before && learnt && noLearn3 && skipOk && noLearn5 && sensorOk && noShape && relearn,
+        "diag: B1 views by depth texture identity: a skipped periphery view leaves focus L / R as views 2 / 3; a sensor "
+        "view is other and does not relearn; a wrong shape is refused; a resize relearns");
+
+  // The same on the render path (WARP): depth targets bound, ViewOfDsv per render call, NewFrame learns.
+  ID3D11Device* dev = nullptr;
+  ID3D11DeviceContext* ctx = nullptr;
+  D3D_FEATURE_LEVEL fl = D3D_FEATURE_LEVEL_11_0;
+  if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, &fl, 1, D3D11_SDK_VERSION, &dev, nullptr, &ctx))) {
+    QvSkip("diag: B1 views on WARP: no WARP device\n");
+    return;
+  }
+  ID3D11Texture2D* tex[5] = {};
+  ID3D11DepthStencilView* dsv[5] = {};
+  const UINT wd[5] = {476, 476, 1176, 1176, 512};
+  for (int i = 0; i < 5; ++i) {
+    D3D11_TEXTURE2D_DESC td{};
+    td.Width = wd[i];
+    td.Height = wd[i];
+    td.MipLevels = td.ArraySize = 1;
+    td.Format = DXGI_FORMAT_D32_FLOAT;
+    td.SampleDesc.Count = 1;
+    td.BindFlags = D3D11_BIND_DEPTH_STENCIL;
+    dev->CreateTexture2D(&td, nullptr, &tex[i]);
+    dev->CreateDepthStencilView(tex[i], nullptr, &dsv[i]);
+  }
+  ID3D11DeviceContext* const saveCtx = g_ctx;
+  const int saveEvery = g_emptyEvery.load();
+  g_ctx = ctx;
+  g_emptyEvery = 0;
+  g_map = ViewMap{};
+  g_nf = 0;
+  auto view = [&](int i) {
+    ctx->OMSetRenderTargets(0, nullptr, dsv[i]);
+    return ViewOfDsv();
+  };
+  int got[3][5] = {};
+  NewFrame(1);
+  for (int i = 0; i < 4; ++i) got[0][i] = view(i);  // not learnt yet: other
+  NewFrame(2);                                         // learns
+  got[1][0] = view(0), got[1][1] = view(2), got[1][2] = view(3);  // periphery R skipped
+  NewFrame(3);
+  got[2][0] = view(4), got[2][1] = view(0), got[2][2] = view(1), got[2][3] = view(2), got[2][4] = view(3);
+  NewFrame(4);
+  ctx->OMSetRenderTargets(0, nullptr, nullptr);
+  const bool none = ViewOfDsv() == 4;
+  Check(got[0][0] == 4 && got[0][3] == 4 && got[1][0] == 0 && got[1][1] == 2 && got[1][2] == 3 && got[2][0] == 4 &&
+            got[2][1] == 0 && got[2][2] == 1 && got[2][3] == 2 && got[2][4] == 3 && none && g_map.learns == 1,
+        "diag: B1 views on the render path (WARP): first frame other, then learnt; a skipped view and a sensor view do not "
+        "shift the focus views; no depth bound is other");
+  g_ctx = saveCtx;
+  g_emptyEvery = saveEvery;
+  g_map = ViewMap{};
+  g_nf = 0;
+  g_frame = ~0ull;
+  g_acc = Acc{};
+  for (int i = 0; i < 5; ++i) dsv[i]->Release(), tex[i]->Release();
+  ctx->Release();
+  dev->Release();
 }
 
 // ---------------------------------------------------------------------------
@@ -577,9 +773,11 @@ void Run() {
   Rings();
   BoxCpu();
   BoxGpuWarp();
+  BoxToggle();
   PassStack();
   Marks();
   ItemsPure();
+  ItemsViewMap();
   PhasesPure();
   Forbidden();
   Installed();

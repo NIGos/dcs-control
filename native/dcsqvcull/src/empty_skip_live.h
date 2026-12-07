@@ -1,5 +1,18 @@
 // [RtMeasure] EmptySkip=1 (REVIEW-2 2026-12-07 §1.1, routes V1 + V2): DCS skips the instanced terrain draws of ground
 // cascades c0-c2 that a region proof shows empty. Developer ini only, default 0 = nothing installed, nothing changes.
+// REVIEW-3 §4 (2026-12-07): the proof is NOT solid; do not fly it, not even opt-in. It needs [Dev] EmptySkipResearch=1
+// besides [RtMeasure] EmptySkip=1 (config_load.inc), so it cannot be turned on by accident. Open defects (TODO):
+//   TODO 1 fake block signatures: bi.sig = 1 and a lambda returning 1 (empty_live.h ~749, here ~220); invalidation
+//          rests on a data generation that only sees UpdateSubresource: Map, Copy* and UAV writes are not hooked.
+//   TODO 2 stale cache stamped fresh: a t7 write raises the generation but does not reload the instance cache.
+//   TODO 3 b10 / b11 not checked for freshness: proof and arm can use the same wrong camera.
+//   TODO 4 the bucket map can learn a wrong but consistent pairing; verify checks the learnt bucket, not the skipped one.
+//   TODO 5 verify too sparse (~1 chain per 270 frames per cascade).
+//   TODO 6 "0 false empties at every margin" is the trivial case (each proof against its own chain, 161-202 draws; the
+//          rule asks >= 2000); the cross-chain test has no results file.
+//   TODO 7 global hook on InstanceManager2 slot 30: every other caller gets "no" too; if the R33 cascade cache reuses
+//          it, a false empty lasts more than a frame.
+//   TODO 8 the 0.5 m region probably arms only when stationary.
 // Not exact by construction (empty_skip.h: a skipped sub leaves its FX bytes and texture requests out), so it never goes
 // on by default; its first live run is a measurement (see the live checks in the round's reply).
 //

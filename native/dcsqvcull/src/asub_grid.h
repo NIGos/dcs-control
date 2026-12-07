@@ -1708,8 +1708,11 @@ void WithdrawUpload() {
 
 void AfterSetter(Ctx* c) {
   if (t_own || c != chainfast::g_ctx) return;
-  g_setterCalls.fetch_add(1, std::memory_order_relaxed);
-  if (auto f = g_obsSetter.load(std::memory_order_relaxed)) f(c);
+  // Only while EmptyOracle / EmptySkip observe (review 3: no per-setter atomic for AsubGpuGrid users otherwise).
+  if (auto f = g_obsSetter.load(std::memory_order_relaxed)) {
+    g_setterCalls.fetch_add(1, std::memory_order_relaxed);
+    f(c);
+  }
   bool want = Wanted() && IndexOf(chainfast::g_curCs) >= 0;
   if (!want)
     if (auto f = g_obsWants.load(std::memory_order_acquire)) {

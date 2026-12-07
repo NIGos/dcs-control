@@ -21,11 +21,11 @@ BOX = ('blackbox: sec=0.1 frames=10 fps=83.3 ft_p50=11.00 ft_p95=22.20 rt_busy=1
        'outside=7.000 gbuffer=4.000 cascades=0.000 flat=0.000 terrain=0.000 forward=0.000 transparent=0.000 post=0.000 '
        'dlss=0.000 other=0.000 xr=0.000 passes=4.000 | gpu n=1 outside=0.000 gbuffer=6.000 cascades=0.000 flat=0.000 '
        'terrain=0.000 forward=0.000 transparent=0.000 post=0.000 dlss=5.000 other=0.000 xr=0.000 sum=11.000 | '
-       'self_us=5.00 drop=0 gdrop=0 gtrunc=0 gdisj=0')
-ITEMS = """terrain items: sec=10.0 frames=100 timed=100 sampled=12 read=11 lost=0 overflow=0 floor_ns=20.0
-terrain items view: group=gbuffer view=2(focus-L) calls=1.00 loop_ms=1.800 patch_n=0.0 patch_us=0.000 patch_us_net=0.000 patch_p50=0.00 patch_p90=0.00 patch_ms=0.000 inst_n=10.0 inst_us=1.500 inst_us_net=1.480 inst_p50=1.00 inst_p90=2.00 inst_ms=0.015 inst_drawn=10 inst_empty_items_pct=40.0 inst_draws=12 inst_empty_draws_pct=50.0
-terrain items view: group=gbuffer view=3(focus-R) calls=1.00 loop_ms=0.000 patch_n=0.0 patch_us=0.000 patch_us_net=0.000 patch_p50=0.00 patch_p90=0.00 patch_ms=0.000 inst_n=0.0 inst_us=0.000 inst_us_net=0.000 inst_p50=0.00 inst_p90=0.00 inst_ms=0.000
-terrain items B1: gbuffer_item_us=1.480 patch_us=1.480 inst_us=1.480 -> gbuffer recorder NO-GO (threshold 1.6 us); focus_loop_ms=1.800 -> FocusTwin stays closed (threshold 3.0 ms per frame, views 2+3)"""
+       'self_us=5.00 drop=0 gdrop=0 gtrunc=0 gdisj=0 gtog=0 gtogleft=0')
+ITEMS = """terrain items: sec=10.0 frames=100 timed=100 sampled=12 read=11 lost=0 overflow=0 floor_ns=20.0 item_ovh_ns=0.0
+terrain items view: group=gbuffer view=2(focus-L) calls=1.00 loop_ms=1.800 loop_net_ms=1.800 patch_n=0.0 patch_us=0.000 patch_us_net=0.000 patch_p50=0.00 patch_p90=0.00 patch_ms=0.000 inst_n=10.0 inst_us=1.500 inst_us_net=1.480 inst_p50=1.00 inst_p90=2.00 inst_ms=0.015 inst_drawn=10 inst_empty_items_pct=40.0 inst_draws=12 inst_empty_draws_pct=50.0
+terrain items view: group=gbuffer view=3(focus-R) calls=1.00 loop_ms=0.000 loop_net_ms=0.000 patch_n=0.0 patch_us=0.000 patch_us_net=0.000 patch_p50=0.00 patch_p90=0.00 patch_ms=0.000 inst_n=0.0 inst_us=0.000 inst_us_net=0.000 inst_p50=0.00 inst_p90=0.00 inst_ms=0.000
+terrain items B1: gbuffer_item_us=1.480 patch_us=1.480 inst_us=1.480 -> gbuffer recorder NO-GO (threshold 1.6 us); focus_loop_ms=1.800 focus_items=10.0 focus_loop_net_ms=1.800 -> FocusTwin stays closed (threshold 3.0 ms per frame on the net loop, views 2+3 by depth target identity)"""
 PHASES = """terrain phases: sec=10.0 calls=2 per_sec=0.2 wall_ms=3.850 total=3.750(2) A_setup=0.200(1) B_layers50=1.250(2) C_f58_50=0.100(1) D_f58_90=0.300(1) E_layers58=0.400(1) F_dispatch78=0.500(1) G_layers28=0.600(1) rest=1.450 | max total=4.000 A_setup=0.200 B_layers50=1.300 C_f58_50=0.100 D_f58_90=0.300 E_layers58=0.400 F_dispatch78=0.500 G_layers28=0.600 | read_fail=0
 terrain phases B: 0:LayerA=0.550(2) 1:Layer_B=0.400(2) 2:?=0.300(1)"""
 MARKS = ('# frame marks tsc_mhz=3000.000 qpc_hz=10000000\nqpc\ttsc\tframe\tquad\trun\tcycle\tarm\tcounted\tblock\n'
@@ -54,6 +54,14 @@ s = dr.summarize_blackbox(dr.parse_blackbox([BOX, b2]))
 check(abs(s['rt']['gbuffer'] - (4 * 10 + 2 * 30) / 40) < 1e-9 and abs(s['gpu']['gbuffer'] - (6 * 1 + 2 * 3) / 4) < 1e-9
       and abs(s['self_us'] - (5 * 10 + 25 * 30) / 40) < 1e-9 and s['frames'] == 40 and s['ship_on'],
       'blackbox: run means weighted by frames (rt) and sampled frames (gpu); 20 us self is within 0.02 ms')
+# gtog (review 3): older lines without it parse as 0; a line with it sums over windows and shows in the report.
+w_tog = dr.parse_blackbox([BOX, BOX.replace('gtog=0 gtogleft=0', 'gtog=2 gtogleft=1')])
+s_tog = dr.summarize_blackbox(w_tog)
+check(w[0]['gtog'] == 0 and w[0]['gtogleft'] == 0 and s_tog['gtog'] == 2 and s_tog['gtogleft'] == 1,
+      'blackbox: gtog / gtogleft parsed (0 when absent), summed over windows')
+check(any('charged to the bucket before the gap' in l for l in dr.report_blackbox(w_tog, s_tog, None)) and
+      any('table toggles 2 (put back), left toggled 1' in l for l in dr.report_blackbox(w_tog, s_tog, None)),
+      'blackbox report: says idle GPU gaps go to the bucket before them; shows table toggles')
 s_over = dr.summarize_blackbox(dr.parse_blackbox([BOX.replace('self_us=5.00', 'self_us=20.01')]))
 check(not s_over['ship_on'], 'blackbox: 20.01 us self per frame is over the ship-on threshold')
 OFXR = ['seq=1 ms=1000.5 tid=7 phase=E op=copy_gpu result=0 dur_us=300 a=2 b=1000000 c=100',
@@ -94,9 +102,15 @@ with tempfile.TemporaryDirectory() as d:
     rc, out = run(['items', ofx])
     check(rc == 1 and 'no terrain items lines' in out, 'items CLI: a log without lines exits 1')
 
+# --- items: review 3, the net focus loop decides ---------------------------------
+net = [l.replace('loop_ms=1.800 loop_net_ms=1.800', 'loop_ms=3.200 loop_net_ms=2.700') for l in ITEMS.splitlines()]
+sn = dr.summarize_items(dr.parse_items(net))
+check(abs(sn['focus_loop_ms'] - 2.7) < 1e-9 and sn['focus_twin'] == 'stays closed',
+      'items: loop_net_ms (instrument overhead off) decides, not the raw 3.2 ms')
+
 # --- items: verdict recomputed across windows ---------------------------------
 two = ITEMS.splitlines()
-hot = [l.replace('inst_us_net=1.480', 'inst_us_net=2.480').replace('loop_ms=1.800', 'loop_ms=3.400') for l in two]
+hot = [l.replace('inst_us_net=1.480', 'inst_us_net=2.480').replace('loop_ms=1.800 loop_net_ms=1.800', 'loop_ms=3.400 loop_net_ms=3.400') for l in two]
 si = dr.summarize_items(dr.parse_items(two + hot))
 check(abs(si['gbuffer_item_us'] - 1.98) < 1e-9 and abs(si['focus_loop_ms'] - 2.6) < 1e-9 and si['recorder'] == 'GO'
       and si['focus_twin'] == 'stays closed', 'items: verdict from every window (item- and frame-weighted)')

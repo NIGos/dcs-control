@@ -1002,6 +1002,7 @@ std::atomic<uint64_t> c_prefiltered{0}, c_prefilteredSize{0};
 // R2 (fable audit 2026-12-07, measure only): why a draw the prefilter passed on reaches IAGet* + GetDesc: a note
 // missing (IB or VB slot 0 not set through the hooks since the pass began), a size not in the cache (unknown, expired or
 // evicted by a colliding pointer), or both noted buffers known with the billboard's shape and size (a real candidate).
+// Counted only with [D3D] BillboardPrefilterCache=1 (review 3: with the key at 0 nothing of R2 runs per draw).
 std::atomic<uint64_t> c_passNoNote{0}, c_passNoSize{0}, c_passMatch{0};
 inline bool PassedOn(bool sizeCache) {
   if (!g_rt.ibKnown || !g_rt.vbKnown) return CountRt(c_passNoNote), false;
@@ -1024,7 +1025,8 @@ inline bool PrefilterRejects() {
       if (n && n != kSrcBytes) return CountRt(c_prefilteredSize), true;
     }
   }
-  return PassedOn(sizeCache);
+  if (g_sizeAssoc) PassedOn(sizeCache);  // R2's reasons: key 1 only
+  return false;
 }
 std::atomic<uint64_t> c_preTicks{0}, c_preCalls{0};
 // The worker's bases of the render thread's per-draw counters (TakeRt; small RT 2).
@@ -1058,7 +1060,8 @@ inline void LogPrefilter(uint64_t frames, int block) {
   const double fr = frames ? double(frames) : 1.0;
   Log("vb spread prefilter passed on: block=%d | no note %.1f/f, size not cached %.1f/f, billboard shape and size %.1f/f "
       "(size cache %s)",
-      block, double(nn) / fr, double(ns) / fr, double(nm) / fr, g_sizeAssoc ? "4-way" : "direct-mapped");
+      block, double(nn) / fr, double(ns) / fr, double(nm) / fr,
+      g_sizeAssoc ? "4-way" : "direct-mapped; reasons not counted with BillboardPrefilterCache=0");
 }
 bool DrawPreTimed(Ctx* c, ID3D11Device* d);
 bool DrawPre(Ctx* c, ID3D11Device* d) {

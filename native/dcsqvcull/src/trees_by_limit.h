@@ -11,12 +11,22 @@
 // gpuMs = the adapter's GPU busy ms per DCS frame (all processes: the compositor and the layers compete for the same
 // GPU, so this is the conservative reading; DCS's own share when the adapter's is unknown), budgetMs = the frame that decides fps: inside a
 // frame-generation cadence the frame of the next faster cadence (gov.h CadenceBudgetMs, as the governor), else the
-// second's mean frame time. Rule (mode 1 switches, mode 2 only logs what it would do):
+// second's mean frame time. The gap G = rtMs - gpuMs moves by the switch itself: stock takes the trees' render-thread
+// cost off the render thread and puts their GPU cost on the GPU, so G drops by shift = gpuCostMs + rtCostMs (live:
+// 1.3-2 ms GPU + 0.45-0.96 ms render thread = 1.75-2.96 ms) going stock and rises by it going back on (review 3: the
+// first rule entered at G >= 3 ms and left at G <= 1 ms, so a 2-3 ms shift bounced it by construction). The defaults
+// (2.0 + 1.0 = 3.0 ms) cover the largest measured shift. The shift is not learnt in flight: G before and after a
+// switch also moves with the scene, and one switch during a scene change would learn a shift that blocks the rule for
+// the rest of the flight. Rule (mode 1 switches, mode 2 only logs):
 //   trees on -> stock  when, for needSec judged seconds in a row: rtMs >= renderPct % of budgetMs (the render thread
-//                      is at the limit) and rtMs - gpuMs >= gpuCostMs + marginMs (the GPU stays below the render
-//                      thread even after taking the trees' stock cost back)
-//   stock -> trees on  when, for needSec judged seconds in a row: rtMs - gpuMs <= marginMs (the GPU is about to limit)
-//                      or rtMs < (renderPct - 10) % of budgetMs (the render thread is no longer the limit)
+//                      is at the limit) and G - shift >= marginMs (after the switch the GPU still stays marginMs below
+//                      the render thread)
+//   stock -> trees on  when, for needSec judged seconds in a row: G <= marginMs / 2 (the GPU is about to limit) or
+//                      rtMs + rtCostMs < (renderPct - 10) % of budgetMs (with the trees back the render thread would still
+//                      have room)
+// No bounce from the rule's own effect while the real shift is at most the configured one: right after going stock
+// G >= marginMs > marginMs / 2; right after going back on G <= marginMs / 2 + shift < shift + marginMs. A larger real
+// shift can bounce; the dwell doubling below then bounds it (closed-loop replay: tools/trees_by_limit_replay.py).
 // At least dwellSec between two switches; a switch back within 2 x dwell of the previous one is a bounce and doubles
 // the dwell (up to kMaxDwellSec); a switch that is not a bounce halves it back towards dwellSec. A second without a
 // reading (menus, loading, fewer than 3 frames, unknown GPU share) breaks the streak. Mission events, the kill switch,
@@ -42,6 +52,7 @@ constexpr double kMaxRtFrames = 2.0;
 struct Config {
   int mode = kOff;
   double gpuCostMs = 2.0;  // GPU ms per frame the trees add when stock (live: 1.3-2 ms)
+  double rtCostMs = 1.0;   // render-thread ms per frame the trees cost when on (live: 0.45-0.96 ms)
   double marginMs = 1.0;
   int needSec = 10;
   int dwellSec = 60;
@@ -67,11 +78,14 @@ struct State {
   void Reset() { *this = State(); }
 };
 
-inline bool LimitsRender(const Input& in, const Config& c) {
-  return in.rtMs >= c.renderPct / 100.0 * in.budgetMs && in.rtMs - in.gpuMs >= c.gpuCostMs + c.marginMs;
+// How far a switch moves G = rtMs - gpuMs (down going stock, up going back on).
+inline double Shift(const Config& c) { return c.gpuCostMs + c.rtCostMs; }
+
+inline bool LimitsRender(const Input& in, const Config& c, double shift) {
+  return in.rtMs >= c.renderPct / 100.0 * in.budgetMs && in.rtMs - in.gpuMs - shift >= c.marginMs;
 }
 inline bool BackOn(const Input& in, const Config& c) {
-  return in.rtMs - in.gpuMs <= c.marginMs || in.rtMs < (c.renderPct - 10) / 100.0 * in.budgetMs;
+  return in.rtMs - in.gpuMs <= c.marginMs / 2 || in.rtMs + c.rtCostMs < (c.renderPct - 10) / 100.0 * in.budgetMs;
 }
 
 // One second (t in seconds). Returns the switch taken this second, if any.
@@ -87,7 +101,7 @@ inline Event Step(State& s, const Config& c, const Input& in, double t) {
     return kNone;
   }
   s.lastRt = in.rtMs, s.lastGpu = in.gpuMs, s.lastBudget = in.budgetMs;
-  const bool want = s.stock ? BackOn(in, c) : LimitsRender(in, c);
+  const bool want = s.stock ? BackOn(in, c) : LimitsRender(in, c, Shift(c));
   s.streak = want ? s.streak + 1 : 0;
   if (s.streak < (c.needSec < 1 ? 1 : c.needSec) || t - s.lastChange < s.dwell) return kNone;
   const bool bounce = t - s.lastChange < 2 * s.dwell;
@@ -112,11 +126,11 @@ inline void EventLine(char* out, size_t n, Event e, const State& s, const Config
   const int needSec = c.needSec < 1 ? 1 : c.needSec;
   snprintf(out, n,
            "trees by limit%s: render thread %.1f ms, GPU %.1f ms per frame (frame %.1f ms) for %d s -> %s "
-           "(switch %d, dwell now %.0f s%s)",
+           "(switch %d, dwell now %.0f s%s; shift %.2f ms)",
            c.mode == kObserve ? " (observe only, nothing switched)" : "", s.lastRt, s.lastGpu, s.lastBudget, needSec,
            e == kToStock ? "distant trees stock (spread and packing off: the render thread limits, the GPU has room)"
                          : "distant trees back on (the GPU limits or the render thread has room)",
-           s.switches, s.dwell, s.lastBounce ? ", a bounce: dwell doubled" : "");
+           s.switches, s.dwell, s.lastBounce ? ", a bounce: dwell doubled" : "", Shift(c));
 }
 
 }  // namespace treelim

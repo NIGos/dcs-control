@@ -236,25 +236,52 @@ enum class DcsWorkerRoute : std::uint32_t {
 // the fence itself), then signals done from the CPU. Used when ready has not arrived within the bound: done is never
 // signalled before ready (a monitored fence must not go backwards), and DCS's D3D11 Wait on done still completes once
 // DCS has submitted its ready signal. False when it cannot be set up.
+// Review 3 (2026-12-07): the caller always queues DCS's D3D11 Wait(done) right after its Signal(ready), so DCS's queue
+// cannot signal a later ready before this done; the waiter still never moves the fence back (it does not signal when
+// the fence is already at or past done, counted in past_done) and it is bounded: it ends without signalling when the
+// device is removed (the removal completes every wait) or after give_up_ms (default 60 s, far beyond the 2 s TDR: a
+// ready value that late means DCS stopped submitting, so its queue never reaches the Wait(done); counted in
+// abandoned). delay_ms (tests only) holds the signal after ready arrived, to show that DCS's queue waits for it.
+struct DcsDeferredDoneStats {
+    std::atomic<std::uint64_t> started{}, signalled{}, past_done{}, abandoned{}, removed{};
+};
+inline DcsDeferredDoneStats& dcs_deferred_done_stats() noexcept {
+    static DcsDeferredDoneStats stats;
+    return stats;
+}
+inline constexpr DWORD dcs_deferred_done_give_up_ms = 60000U;
 struct DcsDeferredDone {
     ID3D12Fence* fence{};
     std::uint64_t done{};
     HANDLE event{};
+    DWORD give_up_ms{dcs_deferred_done_give_up_ms};
+    DWORD delay_ms{};
 };
 inline DWORD WINAPI dcs_deferred_done_main(void* argument) noexcept {
     auto* const state = static_cast<DcsDeferredDone*>(argument);
-    WaitForSingleObject(state->event, INFINITE);
-    static_cast<void>(state->fence->Signal(state->done));
+    auto& stats = dcs_deferred_done_stats();
+    const auto start = GetTickCount64();
+    bool ready{};
+    for (;;) {
+        if (WaitForSingleObject(state->event, 50U) == WAIT_OBJECT_0) { ready = true; break; }
+        if (state->fence->GetCompletedValue() == UINT64_MAX) { stats.removed.fetch_add(1U); break; }
+        if (GetTickCount64() - start >= state->give_up_ms) { stats.abandoned.fetch_add(1U); break; }
+    }
+    if (ready) {
+        if (state->delay_ms != 0U) Sleep(state->delay_ms);
+        if (state->fence->GetCompletedValue() >= state->done) stats.past_done.fetch_add(1U); // never move it back
+        else if (SUCCEEDED(state->fence->Signal(state->done))) stats.signalled.fetch_add(1U);
+    }
     state->fence->Release();
     CloseHandle(state->event);
     delete state;
     return 0U;
 }
 [[nodiscard]] inline bool dcs_defer_fence_done(ID3D12Fence* const fence, const std::uint64_t ready,
-    const std::uint64_t done) noexcept {
+    const std::uint64_t done, const DWORD give_up_ms = dcs_deferred_done_give_up_ms, const DWORD delay_ms = 0U) noexcept {
     const auto event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     if (event == nullptr) return false;
-    auto* const state = new (std::nothrow) DcsDeferredDone{fence, done, event};
+    auto* const state = new (std::nothrow) DcsDeferredDone{fence, done, event, give_up_ms, delay_ms};
     if (state == nullptr || FAILED(fence->SetEventOnCompletion(ready, event))) {
         delete state;
         CloseHandle(event);
@@ -269,6 +296,7 @@ inline DWORD WINAPI dcs_deferred_done_main(void* argument) noexcept {
         delete state;
         return false;
     }
+    dcs_deferred_done_stats().started.fetch_add(1U);
     CloseHandle(thread);
     return true;
 }
@@ -286,7 +314,8 @@ inline DWORD WINAPI dcs_deferred_done_main(void* argument) noexcept {
 enum class DcsForceDone : std::uint32_t { queue, cpu, deferred, failed };
 template <class OnWait>
 [[nodiscard]] DcsForceDone dcs_force_fence_done(ID3D12CommandQueue* const queue, ID3D12Fence* const fence,
-    const std::uint64_t ready, const std::uint64_t done, const DWORD bound_ms, OnWait&& on_wait) noexcept {
+    const std::uint64_t ready, const std::uint64_t done, const DWORD bound_ms, OnWait&& on_wait,
+    const DWORD give_up_ms = dcs_deferred_done_give_up_ms, const DWORD delay_ms = 0U) noexcept {
     if (fence == nullptr) return DcsForceDone::failed;
     if (queue != nullptr && SUCCEEDED(queue->Wait(fence, ready)) && SUCCEEDED(queue->Signal(fence, done)))
         return DcsForceDone::queue;
@@ -299,7 +328,7 @@ template <class OnWait>
         on_wait();
         Sleep(1);
     }
-    return dcs_defer_fence_done(fence, ready, done) ? DcsForceDone::deferred : DcsForceDone::failed;
+    return dcs_defer_fence_done(fence, ready, done, give_up_ms, delay_ms) ? DcsForceDone::deferred : DcsForceDone::failed;
 }
 [[nodiscard]] inline DcsForceDone dcs_force_fence_done(ID3D12CommandQueue* const queue, ID3D12Fence* const fence,
     const std::uint64_t ready, const std::uint64_t done, const DWORD bound_ms = 2000U) noexcept {

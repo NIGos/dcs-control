@@ -33,6 +33,45 @@ const Input kRampStock = Sec(28.7, 25.3, 33.3);
 // Low flight over forest: GPU-bound.
 const Input kForest = Sec(24.0, 31.5, 33.3);
 
+// Review 3: closed loop. A steady scene whose trees-on reading sits just above the entry (G = shift + margin + 0.01);
+// while the rule holds the trees stock, the reading is the same scene moved by the switch's real effect (render thread
+// lighter by rtEff, GPU heavier by gpuEff). Every measured effect (0.45-0.96 ms RT, 1.3-2.0 ms GPU) must give exactly
+// one switch in 2000 s: no bounce from the rule's own effect. (The first rule entered at G >= 3 and left at G <= 1:
+// with a 2.96 ms effect it went stock at 3.01 and saw 0.05 at once, a bounce by construction.)
+void ClosedLoop() {
+  Rule c;
+  c.mode = kOn;
+  const double shift = c.gpuCostMs + c.rtCostMs;
+  const double effects[][2] = {{0.45, 1.3}, {0.7, 1.6}, {0.96, 2.0}, {0.45, 2.0}, {0.96, 1.3}};
+  for (const auto& e : effects) {
+    for (const double gOn : {shift + c.marginMs + 0.01, shift + c.marginMs + 0.5, shift + c.marginMs + 3.0}) {
+      State s;
+      double t = 0;
+      const double gpuOn = 26.0, rtOn = gpuOn + gOn;  // render thread above 85 % of 33.3 ms
+      for (int i = 0; i < 2000; ++i) {
+        const Input in = s.stock ? Sec(rtOn - e[0], gpuOn + e[1], 33.3) : Sec(rtOn, gpuOn, 33.3);
+        Step(s, c, in, t += 1);
+      }
+      char what[200];
+      snprintf(what, sizeof(what), "trees by limit closed loop: effect RT %.2f / GPU %.2f ms, trees-on gap %.2f ms: one switch, "
+               "no bounce", e[0], e[1], gOn);
+      Check(s.switches == 1 && s.stock && s.bounces == 0, what);
+    }
+    // A gap the switch would close (trees-on gap 3.2 ms < shift + margin): never taken.
+    State g;
+    double t = 0;
+    for (int i = 0; i < 600; ++i) Step(g, c, g.stock ? Sec(29.2 - e[0], 26.0 + e[1], 33.3) : Sec(29.2, 26.0, 33.3), t += 1);
+    Check(g.switches == 0, "trees by limit closed loop: a gap the switch would close is never taken");
+  }
+  // The scene changes while stock: GPU-bound for real (forest): back on once, then held on.
+  State f;
+  double t = 0;
+  for (int i = 0; i < 100; ++i) Step(f, c, f.stock ? Sec(29.4 - 0.96, 23.7 + 2.0, 33.3) : kRamp, t += 1);
+  Check(f.stock && f.switches == 1, "trees by limit closed loop: ramp, stock once");
+  for (int i = 0; i < 300; ++i) Step(f, c, f.stock ? Sec(24.0 - 0.96, 31.5 + 2.0, 33.3) : kForest, t += 1);
+  Check(!f.stock && f.switches == 2, "trees by limit closed loop: forest, back on once and held");
+}
+
 void Pure() {
   Rule c;
   c.mode = kOn;
@@ -111,6 +150,7 @@ void Pure() {
   Rule off = c;
   off.mode = kOff;
   Check(Step(ob, off, kRamp, t += 1) == kNone && !ob.stock && !HoldsStock(ob, off), "trees by limit: mode 0 clears the state");
+  ClosedLoop();
 }
 
 // The wiring: the module's tick against the governor's second, the worker's spread key, the kill paths.
@@ -173,6 +213,7 @@ void Wiring() {
 const char kKeysIni[] = "[D3D]\r\nTreesByLimit=1\r\nTreesByLimitGpuMs=1.5\r\nTreesByLimitSec=5\r\nTreesByLimitDwellSec=1\r\n";
 void CheckKeys(const ::Config& c) {
   Check(c.treesByLimit == 1 && std::fabs(c.treesByLimitGpuMs - 1.5) < 1e-9 && c.treesByLimitSec == 5 &&
+            std::fabs(c.treesByLimitRtMs - 1.0) < 1e-9 &&
             c.treesByLimitDwellSec == 5 && std::fabs(c.treesByLimitMarginMs - 1.0) < 1e-9 && c.treesByLimitRenderPct == 85,
         "trees by limit keys: read, clamped (dwell at least 5 s), defaults for the rest");
   ::Config d;

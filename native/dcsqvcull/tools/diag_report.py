@@ -9,6 +9,11 @@ Usage:
 blackbox  G3 ([Diag] BlackBox): one "blackbox:" line per window (BlackBoxSec). Prints every window and the run's
           frame-weighted means: render-thread ms per pass bucket, GPU ms per bucket (sampled frames), frame time,
           cadence, and the instrument's own cost (self_us per frame) against the 0.02 ms ship-on threshold.
+          GPU ms per bucket: from the bucket's first timestamp to the next bucket's, so GPU idle time and bubbles
+          (waits for the CPU, queue drains) are charged to the bucket BEFORE the gap; a bucket's GPU ms is not its
+          busy time, and the sum is the sampled frame's GPU span. gtog: polls whose GetData (DONOTFLUSH all the
+          same) toggled DCS's context table, each put back at once by a private upload; gtogleft: polls after which
+          the table still differed (expected 0).
           --ofxr: OFXR's copy_gpu records (OFXR patch 0156, `copy_timers=1`; tools\\rig\\copy_gpu.py's format) of the
           same flight, summed per kind and per OFXR frame over the whole log. The two logs have different clocks
           (DcsQvCull.log: wall time per line; OFXR: ms since its log opened), so the join is per run: DCS's GPU ms per
@@ -18,7 +23,10 @@ items     B1 ([Diag] TerrainItems): "terrain items:", "terrain items view:" and 
           per-view table of the last window and the run's verdict recomputed from every window (item-weighted net
           us per item in the G-buffer; frame-weighted focus loop ms): G-buffer item >= 1.6 us -> recorder GO;
           focus views >= 3.0 ms per frame -> FocusTwin reopens. Empty items (Instancer2 items whose indirect draws all
-          had 0 instances) per pass and view.
+          had 0 instances) per pass and view. Review 3: the focus loop is judged NET of the instrument's own per-item
+          work (loop_net_ms: items x item_ovh_ns, measured at install; logs without it use loop_ms), and views are
+          DCS's per-view depth textures (learnt from a clean four-view frame; "other" = not a learnt QV view), so a
+          skipped view no longer shifts the focus pair.
 phases    G6 ([Diag] TerrainPhases): "terrain phases:" / "terrain phases B:" lines; call-weighted means per phase and
           per layer over the run.
 marks     G8b ([Diag] FrameMarks=2): the TSV the payload writes next to its log (the ETW events carry the same fields).
@@ -88,7 +96,8 @@ def parse_blackbox(lines):
                         gpu={b: gpu.get(b, 0.0) for b in BUCKETS}, gpu_sum=gpu.get('sum', 0.0),
                         self_us=tail.get('self_us', 0.0), drop=int(tail.get('drop', 0)),
                         gdrop=int(tail.get('gdrop', 0)), gtrunc=int(tail.get('gtrunc', 0)),
-                        gdisj=int(tail.get('gdisj', 0))))
+                        gdisj=int(tail.get('gdisj', 0)), gtog=int(tail.get('gtog', 0)),
+                        gtogleft=int(tail.get('gtogleft', 0))))
     return out
 
 
@@ -108,6 +117,7 @@ def summarize_blackbox(wins):
              self_us=wmean('self_us'), self_us_max=max(w['self_us'] for w in wins),
              drop=sum(w['drop'] for w in wins), gdrop=sum(w['gdrop'] for w in wins),
              gtrunc=sum(w['gtrunc'] for w in wins), gdisj=sum(w['gdisj'] for w in wins),
+             gtog=sum(w['gtog'] for w in wins), gtogleft=sum(w['gtogleft'] for w in wins),
              cad_hz=statistics.mode(w['cad_hz'] for w in wins))
     s['cad'] = [sum(w['cad'][k] * w['frames'] for w in wins) / f for k in range(5)]
     s['ship_on'] = s['self_us'] / 1000.0 <= SHIP_ON_MS
@@ -168,11 +178,12 @@ def report_blackbox(wins, s, ofxr):
     for b in BUCKETS:
         out.append('%-12s %8.3f %8.3f' % (b, s['rt'][b], s['gpu'][b]))
     out.append('%-12s %8.3f %8.3f' % ('passes/sum', s['passes'], s['gpu_sum']))
+    out.append('GPU ms per bucket include the idle gaps after the bucket (charged to the bucket before the gap)')
     out.append('render thread busy %.2f ms per frame' % s['rt_busy'])
     out.append('instrument cost: self %.2f us per frame (max window %.2f) -> %s (ship-on threshold %.3f ms); '
-               'drops %d, GPU drops %d, truncated %d, disjoint %d' % (
+               'drops %d, GPU drops %d, truncated %d, disjoint %d, table toggles %d (put back), left toggled %d' % (
                    s['self_us'], s['self_us_max'], 'within' if s['ship_on'] else 'OVER', SHIP_ON_MS, s['drop'],
-                   s['gdrop'], s['gtrunc'], s['gdisj']))
+                   s['gdrop'], s['gtrunc'], s['gdisj'], s['gtog'], s['gtogleft']))
     if ofxr:
         out.append('')
         out.append('OFXR copies (copy_gpu, whole OFXR log or --ofxr-from/--ofxr-to; %d OFXR frames over %.0f s): '
@@ -232,7 +243,7 @@ def summarize_items(wins):
             if v['group'] != 'gbuffer':
                 continue
             if v['view'] in (2, 3):
-                focus += v['loop_ms'] * f
+                focus += v.get('loop_net_ms', v['loop_ms']) * f
             for c in ('patch', 'inst'):
                 k = v.get(c + '_n', 0) * f
                 n += k
@@ -265,7 +276,7 @@ def report_items(wins, s):
                 100.0 * e['empty_draws'] / e['draws'] if e['draws'] else 0.0))
     out.append('')
     out.append('B1 verdict over %d windows (%d timed frames): G-buffer item %.3f us net -> recorder %s (threshold %.1f '
-               'us); focus views %.3f ms per frame -> FocusTwin %s (threshold %.1f ms)' % (
+               'us); focus views %.3f ms per frame net -> FocusTwin %s (threshold %.1f ms)' % (
                    s['windows'], s['timed_frames'], s['gbuffer_item_us'], s['recorder'], ITEM_US, s['focus_loop_ms'],
                    s['focus_twin'], FOCUS_MS))
     return out

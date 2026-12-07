@@ -1033,6 +1033,7 @@ void TreesByLimitTick(const Sec& s) {
   treelim::Config c;
   c.mode = g_cfg.treesByLimit;
   c.gpuCostMs = g_cfg.treesByLimitGpuMs;
+  c.rtCostMs = g_cfg.treesByLimitRtMs;
   c.marginMs = g_cfg.treesByLimitMarginMs;
   c.needSec = g_cfg.treesByLimitSec;
   c.dwellSec = g_cfg.treesByLimitDwellSec;
@@ -1044,10 +1045,12 @@ void TreesByLimitTick(const Sec& s) {
   if (c.mode != g_treesModeWas) {
     if (c.mode != treelim::kOff)
       Log("trees by limit: %s ([D3D] TreesByLimit=%d): distant trees stock after %d s with the render thread >= %d%% "
-          "of the deciding frame and %.1f ms above the GPU per frame; back on after %d s with the GPU within %.1f ms "
-          "of it or the render thread below %d%%; at least %d s between switches",
-          c.mode == treelim::kOn ? "on" : "observe only", c.mode, c.needSec, c.renderPct, c.gpuCostMs + c.marginMs,
-          c.needSec, c.marginMs, c.renderPct - 10, c.dwellSec);
+          "of the deciding frame and at least %.1f ms above the GPU per frame (the switch's own shift %.1f ms + margin "
+          "%.1f ms); back on after %d s with the GPU within %.1f ms of it or "
+          "the render thread (with the trees' %.1f ms) below %d%%; at least %d s between switches",
+          c.mode == treelim::kOn ? "on" : "observe only", c.mode, c.needSec, c.renderPct,
+          c.gpuCostMs + c.rtCostMs + c.marginMs, c.gpuCostMs + c.rtCostMs, c.marginMs, c.needSec, c.marginMs / 2,
+          c.rtCostMs, c.renderPct - 10, c.dwellSec);
     else
       Log("trees by limit: off ([D3D] TreesByLimit=0): the distant trees follow their own keys");
     g_treesModeWas = c.mode;
