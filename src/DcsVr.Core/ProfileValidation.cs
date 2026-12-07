@@ -84,6 +84,10 @@ public static class ProfileValidation
         if (!double.IsFinite(profile.QuadHorizontalOffset) || profile.QuadHorizontalOffset is < -.5 or > .5)
             Error("quad-horizontal-offset", "Horizontal offset: allowed range -100 to 100.");
         Range("peripheral-scale", profile.PeripheralScale, .15, 1);
+        // Foveated Super Resolution's own periphery and presets (Cheeky's ranges and presets: settings.cpp).
+        Range("foveated-sr-periphery", profile.FoveatedDlssPeripheralScale, .2, 1);
+        if (!VrProfile.FocusDlssPresets.Contains(profile.FoveatedDlssCenterPreset)) Error("foveated-sr-center-preset", "Select DCS's own preset or E, K, L or M for the focus preset.");
+        if (!VrProfile.FoveatedDlssPeripheryPresets.Contains(profile.FoveatedDlssPeripheryPreset)) Error("foveated-sr-periphery-preset", "Select E, K, L or M for the periphery preset.");
         Range("quad-focus-scale", profile.QuadFocusScale, .5, 2);
         Range("quad-sharpening", profile.QuadSharpening, 0, 1);
         Range("quad-periphery-contrast", profile.QuadPeripheryContrast, 0, 1);

@@ -214,6 +214,23 @@ public sealed record VrProfile
     /// it would make Cheeky redo DCS's DLSS of the focus views privately instead of building DLSS 5 on it, so it is ignored
     /// there (<see cref="UsesFoveatedDlss"/>) and cleared by <see cref="ProfileValidation.ResolveFeatures"/>.</summary>
     public bool FoveatedDlss { get; init; }
+    /// <summary>Foveated Super Resolution's periphery (Cheeky PeripheralDlaaScale): the DLAA outside the focus runs at this
+    /// share of DCS's render resolution per axis, 0.2 to 1 (Cheeky's range). Its own value, not Quad Views'
+    /// <see cref="PeripheralScale"/> (a share of the output, 0.19 by default, which Cheeky raised to its floor 0.2 here
+    /// until 0.7.5: a twenty-fifth of the render pixels, already reduced by DCS's DLSS). 0.75 is Cheeky's own default
+    /// (settings.hpp, USAGE.md): about half the render pixels with the lightest preset E, so the periphery keeps most of
+    /// what DCS renders and the full-quality focus stays the larger cost. Written only when not 0.75 (0.7.0-0.7.5 refuse
+    /// unknown keys); profiles saved before it load 0.75.</summary>
+    [WrittenWhenChanged] public double FoveatedDlssPeripheralScale { get; init; } = 0.75;
+    /// <summary>Foveated Super Resolution's focus preset (Cheeky CenterPreset in stereo): 0 keeps DCS's own preset; 5 = E,
+    /// 11 = K, 12 = L, 13 = M (<see cref="FocusDlssPresets"/>). With Quad Views the focus preset is
+    /// <see cref="FocusDlssPreset"/>.</summary>
+    [WrittenWhenChanged] public int FoveatedDlssCenterPreset { get; init; }
+    /// <summary>Foveated Super Resolution's periphery preset (Cheeky PeripheralDlaaPreset): 5 = E (Cheeky's default, the
+    /// lightest), 11 = K, 12 = L, 13 = M (<see cref="FoveatedDlssPeripheryPresets"/>). Cheeky has no "game's preset" for
+    /// the periphery.</summary>
+    [WrittenWhenChanged] public int FoveatedDlssPeripheryPreset { get; init; } = 5;
+    public static IReadOnlyList<int> FoveatedDlssPeripheryPresets { get; } = [5, 11, 12, 13];
     public bool NeuralRendering { get; init; }
     public bool QuadFocusAdapter { get; init; }
     // Used when the focus area source is this profile (or Pimax Play's settings cannot be read). The defaults are

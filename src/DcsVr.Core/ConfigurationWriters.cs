@@ -35,6 +35,10 @@ public static class ConfigurationWriters
     // Central DLSS 5 area of each focus view (fraction per axis). Cheeky centres it in the focus view, which Quad Views
     // already centres on the gaze, keeps the game's own DX11 DLSS and feathers the NR edge over NrTransitionWidth.
     private static double NeuralArea(VrProfile p) => p.UsesCentralNeuralArea ? p.NeuralFocusArea / 100.0 : 1;
+    /// <summary>Foveated Super Resolution's periphery preset (PeripheralDlaaPreset), written only while it runs: otherwise
+    /// the file is as before and Cheeky's own default (E) applies. Stereo only: the periphery scale and the focus preset
+    /// follow <see cref="VrProfile.UsesFoveatedDlss"/> the same way (Quad Views and DLSS 5 alone keep theirs).</summary>
+    private static string PeripheralPresetLine(VrProfile p) => p.UsesFoveatedDlss ? $"\nPeripheralDlaaPreset={Int(p.FoveatedDlssPeripheryPreset)}" : "";
 
     public static string Cheeky(VrProfile p) => $"""
         [CheekyFoveatedDLSS]
@@ -43,7 +47,7 @@ public static class ConfigurationWriters
         D3D11D3D12Transport={(p.NeuralRendering ? 1 : 0)}
         D3D12LowerHook=1
         PeripheralDlaa={(p.UsesQuadFocus ? 0 : 1)}
-        PeripheralDlaaScale={Number(CheekyRange(p.PeripheralScale))}
+        PeripheralDlaaScale={Number(CheekyRange(p.UsesFoveatedDlss ? p.FoveatedDlssPeripheralScale : p.PeripheralScale))}{PeripheralPresetLine(p)}
         Width={Number(p.UsesQuadFocus ? 1 : CheekyRange(p.FoveaWidth))}
         Height={Number(p.UsesQuadFocus ? 1 : CheekyRange(p.FoveaHeight))}
         CenterMode={(p.Gaze == GazeMode.EyeTracked && !p.UsesQuadFocus ? 1 : 0)}
@@ -58,7 +62,7 @@ public static class ConfigurationWriters
         NrWidth={Number(p.UsesQuadFocus ? NeuralArea(p) : CheekyRange(p.FoveaWidth))}
         NrHeight={Number(p.UsesQuadFocus ? NeuralArea(p) : CheekyRange(p.FoveaHeight))}
         NrRoundness={((p.UsesNeuralEdgeFade || p.UsesCentralNeuralArea) && p.QuadRoundFocus ? 1 : 0)}
-        CenterPreset={Int(p.UsesQuadFocus ? p.FocusDlssPreset : 0)}
+        CenterPreset={Int(p.UsesQuadFocus ? p.FocusDlssPreset : p.UsesFoveatedDlss ? p.FoveatedDlssCenterPreset : 0)}
         NrTransitionWidth={Number(p.UsesNeuralEdgeFade ? p.NeuralEdgeFeather : VrProfile.NeuralAreaFeather)}
         NrProcessingOrder={(p.NeuralBeforeUpscaling ? 1 : 0)}
         NrWorkingScale={Number(p.NeuralWorkingScale)}
