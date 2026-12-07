@@ -375,6 +375,8 @@ void Build(Scene& s, int count, const int64_t* handles, int props8, int transp, 
 #include "bb_pack_test.h"  // billboard packing (args, layout, VS patch, cache scan, status; WARP: identification + packed draw = stock, latches)
 #include "bb_pack_flat_test.h"  // k16flat: packing in the flat shadow pass with DCS's own flat VS / PS (WARP; QV_BBPK_FLAT_PERF=1: the GPU)
 #include "small_exact2_test.h"  // small exact 2: pass records = stock maps (seeded sequence), tone-map check cache = CheckBound (WARP)
+#include "trees_by_limit_test.h"  // N4: distant trees by what limits (pure rule, perf_mon wiring; QV_TREES_ONLY=1: only these)
+#include "ipd_learn_sparse_test.h"  // extended IPD dormancy: the learner frame decision ([D3D] CockpitIpdLearnSparse)
 #include "invariants_test.h"  // engine parts: all off = stock, kill switch = stock, app ini round trip, defaults
 #include "dlss_validate_test.h"  // the DLSS improvements offline: off path = 0.7.3, mask replays through the draw hooks, lifecycle (fake NGX)
 #include "rt_lean_test.h"  // render-thread efficiency round: [D3D] RtLeanOff levers = the old code (QV_RT_LEAN_PERF=1: timings)
@@ -565,6 +567,11 @@ int main() {
   }
   if (getenv("QV_FRAMEAB_ONLY")) {  // [Bench] FrameAb: the frame-block A/B
     fabtest::Run();
+    PrintSummary();
+    return g_fail ? 1 : 0;
+  }
+  if (getenv("QV_TREES_ONLY")) {  // N4: distant trees by what limits (trees_by_limit.h)
+    treestest::Run();
     PrintSummary();
     return g_fail ? 1 : 0;
   }
@@ -2216,6 +2223,8 @@ int main() {
   rtlean::Run();         // render-thread efficiency round: each [D3D] RtLeanOff lever equals the old code
   srt2test::Run();       // small RT 2: RtLeanOff 512 / 1024 / 2048 / 4096 each equal the old code
   phygtest::Run();       // payload hygiene: RtLeanOff 16384 / 32768 and the off-thread levers each equal the old code
+  treestest::Run();      // N4: distant trees by what limits (pure rule on synthetic seconds, perf_mon wiring)
+  ipdsparsetest::Run();  // extended IPD dormancy (CockpitIpdLearnSparse) and the R2 / sparse keys' defaults
   fabtest::Run();        // [Bench] FrameAb: frame-block A/B (scheduler, statistics, render-thread entry, worker run)
   dlssperf::Run();       // the DLSS repair's tone pass skips only tiles no blend reads (shipped vs every tile, WARP, bit for bit)
   r133test::Run();  // R133: the recorder's motion vectors (exec-time freshness on WARP, the verify's bracket, dump)

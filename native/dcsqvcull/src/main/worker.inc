@@ -88,7 +88,11 @@ void TickEngineParts() {
   // applied only while the spread is on.
   static int vbCfg = 0, pkCfg = 0;
   if (!g_benchRunningFlag.load()) vbCfg = g_cfg.billboardVbSpread, pkCfg = g_cfg.billboardPack;
-  vbsp::Configure(g_engineOff.load() ? 0 : vbCfg, g_cfg.billboardVbSpreadPasses,
+  // N4 ([D3D] TreesByLimit=1, perf_mon.h TreesByLimitTick): the spread (and with it the packing) stock while the
+  // render thread limits and the GPU has room; the copies stay cached, so going back on rebuilds nothing.
+  const int vbNow = perfmon::g_treesStock.load(std::memory_order_relaxed) ? 0 : vbCfg;
+  vbsp::g_sizeAssocWant.store(g_cfg.billboardPrefilterCache != 0 && !g_engineOff.load(), std::memory_order_relaxed);  // R2
+  vbsp::Configure(g_engineOff.load() ? 0 : vbNow, g_cfg.billboardVbSpreadPasses,
                   g_engineOff.load() ? 0 : static_cast<int>(g_cfg.billboardVbSpreadTiming), g_cfg.billboardVbSpreadLogSec,
                   g_cfg.billboardVbSpreadBlock, g_engineOff.load() ? 0 : pkCfg, g_cfg.billboardVbSpreadTimePasses);
   if (g_cfg.earlyShaders || g_cfg.suiteEarlyShaderCensus || eshd::g_installed.load() || vbsp::Wanted()) {

@@ -498,17 +498,53 @@ inline int SizeIndex(const void* p) {
   const uintptr_t v = reinterpret_cast<uintptr_t>(p);
   return static_cast<int>(((v >> 6) ^ (v >> 15)) & (kSizeSlots - 1));
 }
+// R2 (fable audit 2026-12-07): [D3D] BillboardPrefilterCache=1 puts the same entries in a 4-way set-associative table
+// of 4096 slots (1024 sets; a new pointer takes its own, a free or an expired way, else the way written longest ago)
+// instead of the 512 direct-mapped slots, so terrain and other buffers evict each other's sizes less. Same one-way
+// rules: an entry is written only after the GetDesc of a live, bound buffer; a stale one can only reject a real
+// billboard (drawn DCS's own way: the same image); entries expire after kSizeTtl passes. Default 0 (direct-mapped).
+constexpr int kAssocSets = 1024, kAssocWays = 4;
+SizeSlot g_sizes4[kAssocSets][kAssocWays];
+std::atomic<bool> g_sizeAssocWant{false};  // the key (worker)
+bool g_sizeAssoc = false;                  // applied (render thread, FrameStep): both tables cleared on a change
+inline int AssocSet(const void* p) {
+  const uintptr_t v = reinterpret_cast<uintptr_t>(p);
+  return static_cast<int>(((v >> 6) ^ (v >> 16) ^ (v >> 26)) & (kAssocSets - 1));
+}
+inline void NoteSizeAssoc(const void* p, UINT bytes, uint64_t frame) {
+  SizeSlot* set = g_sizes4[AssocSet(p)];
+  SizeSlot* pick = &set[0];
+  for (int w = 0; w < kAssocWays; ++w) {
+    SizeSlot& e = set[w];
+    if (e.p == p || !e.p || frame - e.frame >= kSizeTtl) {
+      pick = &e;
+      break;
+    }
+    if (e.frame < pick->frame) pick = &e;
+  }
+  pick->p = p, pick->bytes = bytes, pick->frame = frame;
+}
+inline UINT KnownSizeAssoc(const void* p, uint64_t frame) {
+  const SizeSlot* set = g_sizes4[AssocSet(p)];
+  for (int w = 0; w < kAssocWays; ++w)
+    if (set[w].p == p) return frame - set[w].frame < kSizeTtl ? set[w].bytes : 0;
+  return 0;
+}
 inline void NoteSize(const void* p, UINT bytes, uint64_t frame) {
+  if (g_sizeAssoc) return NoteSizeAssoc(p, bytes, frame);
   SizeSlot& e = g_sizes[SizeIndex(p)];
   e.p = p, e.bytes = bytes, e.frame = frame;
 }
 // The known size of p, or 0 (unknown or expired).
 inline UINT KnownSize(const void* p, uint64_t frame) {
+  if (g_sizeAssoc) return p ? KnownSizeAssoc(p, frame) : 0;
   const SizeSlot& e = g_sizes[SizeIndex(p)];
   return e.p == p && frame - e.frame < kSizeTtl ? e.bytes : 0;
 }
 inline void ClearSizes() {
   for (SizeSlot& e : g_sizes) e = SizeSlot{};
+  for (auto& set : g_sizes4)
+    for (SizeSlot& e : set) e = SizeSlot{};
 }
 int g_iaLogged = 0;  // LogIa below: lines written since the last cache reset
 void ReleaseCache() {
@@ -713,6 +749,12 @@ void PollVerify(Ctx* c) {
 // bookkeeping, the timing ring's read-back, the copies' check.
 void FrameStep(Ctx* c, ID3D11Device* d, uint64_t frame) {
   if (g_resetReq.load(std::memory_order_relaxed) && g_resetReq.exchange(false, std::memory_order_acq_rel)) ReleaseCache();
+  if (g_sizeAssocWant.load(std::memory_order_relaxed) != g_sizeAssoc) {  // R2: the size table switched (render thread)
+    ClearSizes();
+    g_sizeAssoc = !g_sizeAssoc;
+    Log("vb spread prefilter: size cache %s ([D3D] BillboardPrefilterCache=%d)",
+        g_sizeAssoc ? "4-way, 4096 slots" : "direct-mapped, 512 slots", g_sizeAssoc ? 1 : 0);
+  }
   const int timing = g_timing.load(std::memory_order_relaxed);
   if (frame != g_rt.frame) {
     g_rt.frame = frame;
@@ -916,12 +958,22 @@ inline void NoteVb(UINT start, UINT n, ID3D11Buffer* const* b, const UINT* st, c
 }
 // True when the noted state proves the draw is not a billboard (Identify would refuse it).
 std::atomic<uint64_t> c_prefiltered{0}, c_prefilteredSize{0};
+// R2 (fable audit 2026-12-07, measure only): why a draw the prefilter passed on reaches IAGet* + GetDesc: a note
+// missing (IB or VB slot 0 not set through the hooks since the pass began), a size not in the cache (unknown, expired or
+// evicted by a colliding pointer), or both noted buffers known with the billboard's shape and size (a real candidate).
+std::atomic<uint64_t> c_passNoNote{0}, c_passNoSize{0}, c_passMatch{0};
+inline bool PassedOn(bool sizeCache) {
+  if (!g_rt.ibKnown || !g_rt.vbKnown) return CountRt(c_passNoNote), false;
+  if (!sizeCache || !KnownSize(g_rt.ibSet, g_sizePass) || !KnownSize(g_rt.vbSet, g_sizePass)) return CountRt(c_passNoSize), false;
+  return CountRt(c_passMatch), false;
+}
 inline bool PrefilterRejects() {
   if (g_prefilterOff.load(std::memory_order_relaxed)) return false;
   if (g_rt.ibKnown && (!g_rt.ibSet || g_rt.ibFmtSet != DXGI_FORMAT_R32_UINT || g_rt.ibOffSet != 0)) return true;
   if (g_rt.vbKnown && (!g_rt.vbSet || g_rt.vbStrideSet != kVertexBytes || g_rt.vbOffSet != 0)) return true;
   // the size cache (one-way, above): a noted buffer whose last read size is not the billboard's
-  if (!g_sizeCacheOff.load(std::memory_order_relaxed) && !g_sizeCacheLeanOff.load(std::memory_order_relaxed)) {
+  const bool sizeCache = !g_sizeCacheOff.load(std::memory_order_relaxed) && !g_sizeCacheLeanOff.load(std::memory_order_relaxed);
+  if (sizeCache) {
     if (g_rt.ibKnown) {
       const UINT n = KnownSize(g_rt.ibSet, g_sizePass);
       if (n && n != kIndexBytes) return CountRt(c_prefilteredSize), true;
@@ -931,17 +983,19 @@ inline bool PrefilterRejects() {
       if (n && n != kSrcBytes) return CountRt(c_prefilteredSize), true;
     }
   }
-  return false;
+  return PassedOn(sizeCache);
 }
 std::atomic<uint64_t> c_preTicks{0}, c_preCalls{0};
 // The worker's bases of the render thread's per-draw counters (TakeRt; small RT 2).
 struct RtBases {
+  uint64_t passNoNote = 0, passNoSize = 0, passMatch = 0;
   uint64_t prefiltered = 0, prefilteredSize = 0, preTicks = 0, preCalls = 0, drawsSeen = 0, drawsSpread = 0, drawsStock = 0, nearMiss = 0,
            flatSeen = 0, flatSpread = 0, flatStock = 0, flatIndirect = 0, indirect = 0;
 };
 RtBases g_rtBase;
 // The prefilter line's counters dropped (a new window): their bases moved to their current values.
 inline void DropPrefilter() {
+  TakeRt(c_passNoNote, g_rtBase.passNoNote), TakeRt(c_passNoSize, g_rtBase.passNoSize), TakeRt(c_passMatch, g_rtBase.passMatch);
   TakeRt(c_prefiltered, g_rtBase.prefiltered), TakeRt(c_prefilteredSize, g_rtBase.prefilteredSize), TakeRt(c_preTicks, g_rtBase.preTicks), TakeRt(c_preCalls, g_rtBase.preCalls);
 }
 bool DrawPreBody(Ctx* c, ID3D11Device* d);
@@ -950,6 +1004,8 @@ inline void LogPrefilter(uint64_t frames, int block) {
   const uint64_t pf = TakeRt(c_prefiltered, g_rtBase.prefiltered),
                  pfs = TakeRt(c_prefilteredSize, g_rtBase.prefilteredSize), tk = TakeRt(c_preTicks, g_rtBase.preTicks),
                  n = TakeRt(c_preCalls, g_rtBase.preCalls);
+  const uint64_t nn = TakeRt(c_passNoNote, g_rtBase.passNoNote), ns = TakeRt(c_passNoSize, g_rtBase.passNoSize),
+                 nm = TakeRt(c_passMatch, g_rtBase.passMatch);
   LARGE_INTEGER f;
   QueryPerformanceFrequency(&f);
   const double us = f.QuadPart ? double(tk) * 1e6 / double(f.QuadPart) : 0.0;
@@ -958,6 +1014,10 @@ inline void LogPrefilter(uint64_t frames, int block) {
       frames ? double(pf) / double(frames) : 0.0, static_cast<unsigned long long>(pfs),
       frames ? double(pfs) / double(frames) : 0.0, g_sizeCacheOff.load() || g_sizeCacheLeanOff.load() ? "off" : "on", g_cpuCost.load() ? "measured" : "not measured",
       frames ? us / double(frames) : 0.0, static_cast<unsigned long long>(n));
+  const double fr = frames ? double(frames) : 1.0;
+  Log("vb spread prefilter passed on: block=%d | no note %.1f/f, size not cached %.1f/f, billboard shape and size %.1f/f "
+      "(size cache %s)",
+      block, double(nn) / fr, double(ns) / fr, double(nm) / fr, g_sizeAssoc ? "4-way" : "direct-mapped");
 }
 bool DrawPreTimed(Ctx* c, ID3D11Device* d);
 bool DrawPre(Ctx* c, ID3D11Device* d) {
