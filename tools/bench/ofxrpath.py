@@ -14,7 +14,8 @@ Per application frame (the thread that calls xrEndFrame, i.e. DCS's render threa
   told      app_wait_frame b (ns): the predicted display period handed to DCS (33.3 ms at 3X)
 Report: medians and p90 of each part, for all frames and for the frames whose work is within --work-band (default
 28..31 ms: "a ~30 ms render-thread frame"); how many of those frames end inside one slot (period <= slot + 1 ms) and,
-for the ones that do not, which part pushes them over (work + end + gap vs the slot). Exit 0, 3 when no frame pairs.
+for the ones that do not, which part pushes them over (work + end + gap vs the slot). A4 re-check line: the share of
+frames whose OFXR hold is under --hold-under (0.8 ms). Exit 0, 3 when no frame pairs.
 """
 import argparse, collections, os, re, statistics, sys
 
@@ -88,6 +89,7 @@ def main(argv=None):
     ap.add_argument('--to', dest='t_to', type=float, default=1e12)
     ap.add_argument('--slot', type=float, default=1000.0 / 30.0)
     ap.add_argument('--work-band', nargs=2, type=float, default=[28.0, 31.0])
+    ap.add_argument('--hold-under', type=float, default=0.8, help='A4 re-check: share of frames held in OFXR less than this (ms)')
     ap.add_argument('--tsv', default='')
     o = ap.parse_args(argv)
     path = o.input
@@ -110,6 +112,9 @@ def main(argv=None):
         for lab, q in (('median', 0.5), ('p90', 0.9)):
             print('    ' + ''.join(f'{pct([f[p] for f in sel], q):9.2f}' for p in parts) + f'   {lab}')
     table(fr, 'all frames (ms)')
+    hu = sum(1 for f in fr if f['hold'] < o.hold_under)
+    print(f'  A4 re-check: frames held in the OFXR xrEndFrame < {o.hold_under:g} ms (the wait before submit): {hu} of {len(fr)} = '
+          f'{100.0 * hu / len(fr):.1f} % (pass: >= 20 % in a CPU-bound FG scene)')
     lo, hi = o.work_band
     band = [f for f in fr if lo <= f['work'] <= hi]
     if band:
