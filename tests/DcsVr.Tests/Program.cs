@@ -4065,6 +4065,83 @@ Test("Periphery DLSS preset: [DLSS] and the layer's [DlssPreset] only while it r
     }
     finally { NvidiaSettings.DlssPresetForDcs = previous; }
 });
+Test("NVIDIA settings: the driver is not read while DCS runs (the read before the launch is kept); without one, only after DCS's first minute", () =>
+{
+    var cache = new NvidiaSettings.ReadCache(); var t0 = new DateTime(2026, 12, 7, 10, 0, 0, DateTimeKind.Utc);
+    var settings = new NvidiaSettings.DriverSettings(null, new MfaaSetting(true, true), null);
+    NvidiaSettings.DriverSettings Read() => settings;
+    TimeSpan? age = null;
+    // DCS closed: read, then kept 20 s, then read again.
+    Require(cache.Get(t0, () => age, Read).Mfaa!.On && cache.Reads == 1, "first read");
+    Require(cache.Get(t0.AddSeconds(19), () => age, Read) == settings && cache.Reads == 1, "kept 20 s");
+    Require(cache.Get(t0.AddSeconds(21), () => age, Read) == settings && cache.Reads == 2, "read again after 20 s with DCS closed");
+    // DCS running (4 s old, then an hour): the read from before the launch answers, the driver is not asked.
+    age = TimeSpan.FromSeconds(4);
+    Require(cache.Get(t0.AddSeconds(60), () => age, Read) == settings && cache.Reads == 2, "DCS starting: kept value, no read");
+    age = TimeSpan.FromHours(1);
+    Require(cache.Get(t0.AddHours(1), () => age, Read) == settings && cache.Reads == 2, "in flight: kept value, no read");
+    // DCS exited: the next check reads (a change made in flight shows now).
+    age = null;
+    Require(cache.Get(t0.AddHours(1).AddSeconds(1), () => age, Read) == settings && cache.Reads == 3, "read after DCS exits");
+    // The app opened during a flight: nothing read before. A young DCS gets no answer (no warning yet); after a minute, one read.
+    var late = new NvidiaSettings.ReadCache();
+    age = TimeSpan.FromSeconds(10);
+    Require(late.Get(t0, () => age, Read) is { Mfaa: null, Threaded: null, DlssPreset: null } && late.Reads == 0, "young DCS: no read, nothing said");
+    age = NvidiaSettings.MinDcsAge;
+    Require(late.Get(t0.AddSeconds(50), () => age, Read) == settings && late.Reads == 1, "after the first minute: one read");
+    Require(late.Get(t0.AddMinutes(30), () => age, Read) == settings && late.Reads == 1, "then kept for the flight");
+});
+Test("Engine page log reading: a log read again after it grew gives the same lines as a whole read (rewritten, BOM, partial line, CRLF)", () =>
+{
+    var path = Path.Combine(root, "grown-log", "DcsQvCull.log"); Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+    List<string> Whole() { using var s = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite); using var r = new StreamReader(s); return [.. r.ReadToEnd().Split('\n').Select(l => l.TrimEnd('\r'))]; }
+    void Same(string step) { var a = EngineOptimizations.ReadShared(path)!; var b = Whole(); Require(a.SequenceEqual(b), step + ": " + a.Count + " vs " + b.Count + " lines"); }
+    void Append(string text) { using var s = new FileStream(path, FileMode.Append, FileAccess.Write, FileShare.ReadWrite); var bytes = Encoding.UTF8.GetBytes(text); s.Write(bytes); }
+    File.WriteAllText(path, "10:00:00.001 DcsQvCull loader started\r\n10:00:00.002 loader: starting payload");
+    Same("start, partial last line");
+    Append(" active.dll (generation 1)\r\n10:00:01.000 stats: timer=cache\r\n");
+    Same("the partial line completed, ends with a line break");
+    Append(string.Concat(Enumerable.Range(0, 3000).Select(i => $"10:00:{i % 60:00}.000 stats: n={i} è ü\n")));
+    Same("thousands of lines, non-ASCII");
+    // Split a two-byte character across two appends.
+    var e = Encoding.UTF8.GetBytes("é"); using (var s = new FileStream(path, FileMode.Append, FileAccess.Write, FileShare.ReadWrite)) s.Write(e, 0, 1);
+    EngineOptimizations.ReadShared(path);
+    using (var s = new FileStream(path, FileMode.Append, FileAccess.Write, FileShare.ReadWrite)) s.Write(e, 1, 1);
+    Append("\n");
+    Same("a character split across two reads");
+    // DCS starts again: the log is written from the start (longer than before, or shorter).
+    File.WriteAllText(path, "11:00:00.001 DcsQvCull loader started\n" + string.Concat(Enumerable.Range(0, 4000).Select(i => $"line {i}\n")));
+    Same("rewritten, longer");
+    File.WriteAllText(path, "12:00:00.001 DcsQvCull loader started\n");
+    Same("rewritten, shorter");
+    // Written again with the same start and a last line of the same length, then a longer one (the Engine page tests do this).
+    var fixture = string.Concat(Enumerable.Range(0, 50).Select(i => $"17:00:{i:00}.000 fixture line {i}\n"));
+    File.WriteAllText(path, fixture + "17:05:00.000 water skip status: on\n"); Same("fixture A");
+    File.WriteAllText(path, fixture + "17:05:00.000 asub grid status: on\n"); Same("fixture B, same start and length");
+    File.WriteAllText(path, fixture + "17:05:00.000 shader fast status: off (unknown build)\n"); Same("fixture C, same start, longer");
+    File.WriteAllBytes(path, [0xEF, 0xBB, 0xBF, .. Encoding.UTF8.GetBytes("bom line\nsecond\n")]);
+    Same("UTF-8 byte order mark");
+    File.WriteAllText(path, "utf16 line\nsecond\n", Encoding.Unicode);
+    Same("UTF-16 (read whole, as before)");
+    File.WriteAllText(path, "");
+    Same("empty");
+});
+Test("A running DCS is held by one handle that closes the moment it exits", () =>
+{
+    var ping = Path.Combine(Environment.SystemDirectory, "PING.EXE");
+    if (!File.Exists(ping)) { Skip("no PING.EXE"); return; }
+    using var process = Process.Start(new ProcessStartInfo(ping, "-n 30 127.0.0.1") { CreateNoWindow = true, UseShellExecute = false, RedirectStandardOutput = true })!;
+    try
+    {
+        DcsProcess.Hold(process.Id);
+        Require(DcsProcess.Holding, "held while it runs");
+        process.Kill(); process.WaitForExit();
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        while (DcsProcess.Holding && DateTime.UtcNow < deadline) Thread.Sleep(20);
+        Require(!DcsProcess.Holding, "released at exit");
+    }
+    finally { if (!process.HasExited) process.Kill(); }
+});
 Test("Visual realism: an older profile loads unchanged, the settings round-trip, and out-of-range values are refused", () =>
 {
     // A profile saved before Visual realism: everything off, the module's defaults, the same ini.

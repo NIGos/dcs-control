@@ -607,6 +607,9 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
         // With the flight log on, the smooth cursor also leaves diagnostic captures next to it at each start.
         LastFlight.PruneCursorCaptures(profiles);
         CheekyTempLogs.Prune();  // Cheeky's per-process startup logs in %TEMP%: the newest 10 stay
+        // The NVIDIA driver's profiles (MFAA, the forced DLSS preset) are read now, not while DCS starts: the checks in
+        // flight answer from this read.
+        NvidiaSettings.Prefetch();
         var process = Process.Start(start) ?? throw new IOException("DCS could not be launched.");
         if (start.ArgumentList.Count > 0) Originals.AppendLog("DCS started with " + string.Join(' ', start.ArgumentList) + (in2D ? " (on the monitor)." : " (its Saved Games folder)."));
         TryStartCpuBoost(process.Id, in2D);
