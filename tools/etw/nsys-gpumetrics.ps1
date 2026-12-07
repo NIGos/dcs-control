@@ -4,7 +4,7 @@
   G2 / G4: NVIDIA hardware counters (Nsight Systems GPU metrics, gb20x) for a few seconds, elevated, for the rig.
 
 .DESCRIPTION
-  pwsh -File tools\etw\nsys-gpumetrics.ps1 -Out <folder> -Seconds <s> [-Set gb20x] [-Hz 10000] [-NoExport]
+  pwsh -File tools\etw\nsys-gpumetrics.ps1 -Out <folder> -Seconds <s> [-Set gb20x] [-Hz 10000] [-NoExport | -Export later]
   pwsh -File tools\etw\nsys-gpumetrics.ps1 -ExportOnly <folder>
 
   The recipe of R26 9.3: nsys profile --trace=none --gpu-metrics-devices=all --gpu-metrics-set=gb20x
@@ -19,9 +19,18 @@
   Locations: -Nsys (DCSC_NSYS, default the newest %ProgramFiles%\NVIDIA Corporation\Nsight Systems *\target-windows-x64\nsys.exe).
   Exit: 0 ok, 1 failed (status.json says why).
 #>
-param([string]$Out = '', [int]$Seconds = 8, [string]$Set = 'gb20x', [int]$Hz = 10000, [switch]$NoExport,
+param([string]$Out = '', [int]$Seconds = 8, [string]$Set = 'gb20x', [int]$Hz = 10000, [switch]$NoExport, [string]$Export = '',
   [string]$ExportOnly = '', [string]$Nsys = '', [switch]$Elevated)
 $ErrorActionPreference = 'Stop'
+if ($Export -eq 'later') { $NoExport = [switch]::Present }   # the rig's sidescript passes -Key value pairs only
+# the pilot uses the PC (artifacts\.lane\pilot-busy.flag, DCSC_PILOT_BUSY): no capture (it would record his programs)
+function Get-BusyFlag {
+  if ($env:DCSC_PILOT_BUSY) { return $env:DCSC_PILOT_BUSY }
+  $common = (& git -C $PSScriptRoot rev-parse --path-format=absolute --git-common-dir 2>$null)
+  $top = if ($common) { Split-Path -Parent $common } else { Split-Path -Parent (Split-Path -Parent $PSScriptRoot) }
+  Join-Path $top 'artifacts\.lane\pilot-busy.flag'
+}
+if (-not $ExportOnly -and (Test-Path -LiteralPath (Get-BusyFlag))) { Write-Host "pilot busy ($(Get-BusyFlag) exists): no capture"; exit 2 }
 if (-not $Nsys) {
   $Nsys = $env:DCSC_NSYS
   if (-not $Nsys) {

@@ -11,8 +11,10 @@ param([string]$What = 'run', [string]$BuildDir = 'split-a-build', [string[]]$Tar
 $r = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..')); $lock = if ($env:DCSC_QUIET_LOCK) { [IO.Path]::GetFullPath($env:DCSC_QUIET_LOCK) } else { "$r\artifacts\.lane\quiet.lock" }      # one lock for every checkout of a machine: DCSC_QUIET_LOCK
 $port = if ($WorkRoot) { [IO.Path]::GetFullPath($WorkRoot) } else { "$r\artifacts\rig\builds" }
 $b = "$port\$BuildDir"
-for ($i = 0; $i -lt ($WaitMinutes * 3) -and (Test-Path $lock); $i++) { Start-Sleep -Seconds 20 }
+$busyFlag = if ($env:DCSC_PILOT_BUSY) { [IO.Path]::GetFullPath($env:DCSC_PILOT_BUSY) } else { Join-Path (Split-Path $lock) 'pilot-busy.flag' }   # the pilot uses the PC: like the lock
+for ($i = 0; $i -lt ($WaitMinutes * 3) -and ((Test-Path $lock) -or (Test-Path $busyFlag)); $i++) { Start-Sleep -Seconds 20 }
 if (Test-Path $lock) { "STILL LOCKED: " + (Get-Content $lock); exit 3 }
+if (Test-Path $busyFlag) { "PILOT BUSY: $busyFlag exists"; exit 3 }
 for ($i = 0; $i -lt 30 -and (Get-Process cl, link, ninja, ctest, MSBuild -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Seconds 10 }
 if (Get-Process DCS, cl, link, ninja, ctest, MSBuild -ErrorAction SilentlyContinue) { "machine busy (DCS or a build): not starting"; exit 4 }
 if (Test-Path $lock) { "LOCKED meanwhile: " + (Get-Content $lock); exit 3 }

@@ -946,6 +946,8 @@ $pimaxWasOpen = [bool](Get-Process PimaxClient -ErrorAction SilentlyContinue)
 $screenOffBefore = $null      # read under -Prep, just before the key is set to 0
 try {
   # quiet lock (artifacts\.lane\README.md): wait while another holds it, then take it
+  $busyFlag = if ($env:DCSC_PILOT_BUSY) { [IO.Path]::GetFullPath($env:DCSC_PILOT_BUSY) } else { Join-Path (Split-Path $Lock) 'pilot-busy.flag' }
+  if (Test-Path -LiteralPath $busyFlag) { throw "the pilot is using the PC ($busyFlag exists): no flight now" }
   if ($NoLock) { Note 'quiet lock: held by the caller (-NoLock)' }
   $t0 = Get-Date; while (-not $NoLock -and (Test-Path -LiteralPath $Lock)) { if (((Get-Date) - $t0).TotalMinutes -gt 60) { throw "quiet.lock still held after 60 min: $(Get-Content -LiteralPath $Lock -TotalCount 1)" }; Write-Host "quiet.lock held ($(Get-Content -LiteralPath $Lock -TotalCount 1)): waiting"; Start-Sleep 20 }
   while (Get-Process cl, link, MSBuild, ninja, ctest -ErrorAction SilentlyContinue) { Write-Host 'a build or test is running: waiting'; Start-Sleep 20 }

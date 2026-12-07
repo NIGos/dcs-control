@@ -48,6 +48,7 @@ param(
   [string]$Out = '',
   [int]$Seconds = 0,
   [switch]$NoExport,
+  [string]$Export = '',   # 'later' = -NoExport (for the rig's sidescript step, which passes -Key value pairs only)
   [switch]$Symbols,
   [string]$ExportOnly = '',
   [switch]$List,
@@ -58,6 +59,19 @@ param(
   [string]$PmcSources = ''
 )
 $ErrorActionPreference = 'Stop'
+if ($Export -eq 'later') { $NoExport = [switch]::Present }
+# the pilot uses the PC (artifacts\.lane\pilot-busy.flag, DCSC_PILOT_BUSY): no capture (it would record his programs)
+function Get-BusyFlag {
+  if ($env:DCSC_PILOT_BUSY) { return $env:DCSC_PILOT_BUSY }
+  $common = (& git -C $PSScriptRoot rev-parse --path-format=absolute --git-common-dir 2>$null)
+  $top = if ($common) { Split-Path -Parent $common } else { Split-Path -Parent (Split-Path -Parent $PSScriptRoot) }
+  Join-Path $top 'artifacts\.lane\pilot-busy.flag'
+}
+if (-not $ExportOnly -and -not $List -and (Test-Path -LiteralPath (Get-BusyFlag))) {
+  Write-Host "pilot busy ($(Get-BusyFlag) exists): no capture"
+  if ($Out) { New-Item -ItemType Directory -Force -Path $Out | Out-Null; @{ ok = $false; busy = $true; why = 'pilot-busy.flag' } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $Out 'status.json') -Encoding utf8 }
+  exit 2
+}
 $repo = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 if (-not $Wpt) { $Wpt = if ($env:DCSC_WPT) { $env:DCSC_WPT } else { Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\Windows Performance Toolkit' } }
 $xperf = Join-Path $Wpt 'xperf.exe'
