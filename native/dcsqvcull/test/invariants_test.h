@@ -110,7 +110,7 @@ const NotParts kNotParts[] = {
      "suiteWaterSkipTiming suiteWaterSkipTimingFrames suiteBenchPrefetch benchPassMs frameAb frameAbLever frameAbMask "
      "frameAbFrames frameAbGuard frameAbPassMs frameAbLogSec diagBlackBox diagBlackBoxSec diagBlackBoxGpuEvery "
      "diagTerrainItems diagTerrainItemsSec diagTerrainItemsEmptyEvery diagTerrainPhases diagTerrainPhasesSec "
-     "diagFrameMarks suitePassTimelineSec "
+     "diagFrameMarks contractEnable contractLogSec contractLuaCrossCheck suitePassTimelineSec "
      "suiteChainCensusSec suiteGpuBundleTiming suiteGpuBundlePairs suiteBenchPrefetchTableBits "
      "suiteBenchGBufferRecorderCockpit suiteLabel threadCensus threadCensusSec frameTimeline timelineSec poseProbe "
      "eventLog holdYawDeg holdPitchDeg holdPose poseWallClock poseRotateDps suiteYawScan suiteYawProfile "

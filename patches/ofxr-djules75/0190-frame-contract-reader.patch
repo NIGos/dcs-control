@@ -1,0 +1,928 @@
+Fable audit 2026-12-07 (DCS Control, frame contract): `[ofxr] frame_contract=1` reads DCS Control's frame contract
+(Local\DcsVrFrameContract_v1, xrfg/dcsvr_frame_contract.h: a verbatim copy of native/dcsqvcull/src/contract_shm.h,
+checked by scripts/check-contracts.ps1). Off unless set to 1; read at each session's start. Measure only: nothing it
+reads moves, places or holds a frame.
+
+At the application's xrEndFrame (before the layer's own work) the reader keeps the block's reader heartbeat (without it
+the engine module writes no frames), finds the frame the application ends by its display time, and tags it with DCS's
+content time (its own xrLocateViews call for that display time), the model time and the scene generation
+(xrfg::frame_contract::Reader::tag: what a later synthesis or cadence change would read). Between consecutive tagged
+frames of one scene it measures d(display time) - d(content time), the A2 model's per-frame judder, and logs once a
+second adaptive_switch result 41 (bridge_flight_logger.hpp): frames, tagged, with DCS's content time, outliers over
+50 ms, scene changes, and the sd and p95 in us.
+
+Why no placement reads the tag: the A2 model (tools/fgpace/contract_ct.py, the pilot's four flights) found that
+placing synthetics by the true content time does not reduce the per-refresh content-step sd: free cadence k/N 2.50 ms,
+content-time placement (0039's rule) 3.61 ms, unbounded 4.16 ms, with only ~10 % less position error (3.73 -> 3.34 ms);
+the same with DCS's model time as the clock. This record checks the model's input live: the real frames' judder by
+DCS's own content time, under today's cadence and under free cadence.
+
+Tests: tests/frame_contract_tests.cpp (window statistics, tags across a scene change, block round trip with a suffix,
+another process's block not read).
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 60e44ec..50b7330 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -99,6 +99,14 @@ if(XRFG_BUILD_TESTS)
+         target_compile_definitions(xrfg_free_cadence_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+     endif()
+     add_test(NAME xrfg_free_cadence_tests COMMAND xrfg_free_cadence_tests)
++    # DCS Control (0190): the frame contract's reader.
++    add_executable(xrfg_frame_contract_tests tests/frame_contract_tests.cpp)
++    target_link_libraries(xrfg_frame_contract_tests PRIVATE xrfg_core)
++    if(MSVC)
++        target_compile_options(xrfg_frame_contract_tests PRIVATE /W4 /permissive- /EHsc)
++        target_compile_definitions(xrfg_frame_contract_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
++    endif()
++    add_test(NAME xrfg_frame_contract_tests COMMAND xrfg_frame_contract_tests)
+ 
+     add_executable(xrfg_optical_flow_tests tests/optical_flow_tests.cpp)
+     target_link_libraries(xrfg_optical_flow_tests PRIVATE xrfg_core)
+diff --git a/include/xrfg/bridge_flight_logger.hpp b/include/xrfg/bridge_flight_logger.hpp
+index 9b90812..48df4f3 100644
+--- a/include/xrfg/bridge_flight_logger.hpp
++++ b/include/xrfg/bridge_flight_logger.hpp
+@@ -369,6 +369,15 @@ enum class BridgeFlightOperation : std::uint32_t {
+     //      (bits 0-31, signed 32-bit), the samples in the window (32-47), the
+     //      late frames in the late window (48-63). Its frames' cadences are in
+     //      result=6 of adaptive_throughput, as adaptive cadence's.
++    //   41 (DCS Control 0190) the frame contract's reader (`[ofxr]
++    //      frame_contract`; xrfg/frame_contract_reader.hpp): a= 0 configured
++    //      (at the session's start), 1 a window (once a second); b= the
++    //      application frames (bits 0-15), those found in the contract by
++    //      display time (16-31), of them with DCS's own content time (32-47),
++    //      |d(display) - d(content)| over 50 ms (48-55), scene generation
++    //      changes (56-63); c= sd of d(display) - d(content) between
++    //      consecutive found frames of one scene in us (bits 0-31), the p95 of
++    //      its absolute value in us (32-63).
+     // DCS Control (0047): for results 1-7, c's p90 is bits 0-31; bits 32-39
+     // are the back-off level the switch left (3X holds 5 s doubled per
+     // level, at most 40 s, before it may leave; see AdaptiveConfig::
+diff --git a/include/xrfg/dcsvr_frame_contract.h b/include/xrfg/dcsvr_frame_contract.h
+new file mode 100644
+index 0000000..77b0f17
+--- /dev/null
++++ b/include/xrfg/dcsvr_frame_contract.h
+@@ -0,0 +1,359 @@
++// DCS Control: frame contract v1 (fable audit 2026-12-07, ED-WISHLIST.md section D), the shared-memory side of the
++// engine module's frame contract (contract_frame.h writes it; a reader such as OFXR copies this header verbatim as
++// xrfg/dcsvr_frame_contract.h). It publishes, per rendered DCS frame, what Eagle Dynamics would give as a runtime
++// contract, built from what the engine module already infers, with self-checks:
++//   - the frame's views, begin / end, with a type (periphery L/R, focus L/R, stereo L/R, shadow cascade N, flat
++//     shadow, sensor / other) and, for the HMD views, the camera DCS culled them with;
++//   - the passes by a stable pass id (G-buffer, cascades, flat shadow, terrain, forward, transparent, HUD overlay
++//     pre-tone-map, tone map, post, DLSS, LDR overlay, copy to HMD, lights buffers), first begin / last end;
++//   - the content time (when DCS sampled the frame: its own xrLocateViews call, poseQpc; DCS's model time) and the
++//     display time DCS ends the frame with (XrFrameEndInfo::displayTime: the predictedDisplayTime its xrWaitFrame
++//     returned, which DCS passes through);
++//   - the HUD range: each HMD view's OverlayHDRPass (cockpit HUD / HMCS symbology, pre-tone-map, R89) and
++//     OverlayLDRPass (indicators drawn after post effects);
++//   - load / mission change / scene reset events, as a scene generation.
++//
++//   Local\DcsVrFrameContract_v1   written by the engine module per frame while [Contract] Enable=1 AND a reader's
++//                                 heartbeat is fresh (<= 2 s); otherwise only the header (flags::idle) once a second.
++//
++// Times. QPC values are QueryPerformanceCounter ticks (header.qpcFrequency). Offsets inside a frame ("Us") are
++// microseconds from that frame's beginQpc (the first top-level render pass), measured on the render thread's TSC;
++// 0xffffffff = not seen. displayTime is an XrTime (ns on the runtime's clock): a different epoch from QPC, so only
++// its differences mean anything next to QPC values.
++//
++// Which frame. A reader pairs a frame by its display time: find_frame(header, displayTime) (the newest frame with
++// frame_flags::display_time and that displayTime), as with the cockpit mask's slots.
++//
++// Identity of the HMD views. The ordinal of the view's CopyToHMDPass in the frame (DCS renders periphery L, periphery
++// R, focus L, focus R, each ending with CopyToHMDPass; the rule fixation_depth.h / periph_lod.h / cockpit_mask.h use),
++// checked against DCS's own per-view depth target where it is seen (review 3's B1 rule, terrain_items.h ViewMap: a
++// texture -> view map learnt from a clean four-view frame). Where both are known and differ, the depth identity wins
++// and SelfCheck::depthIdMismatch counts it (view_source::depth set, view_source::ordinal clear).
++//
++// Seqlock and reader heartbeat as the cockpit mask's blocks (R67 rules): the writer copies bytes 8 .. 8183 under the
++// seqlock; readerHeartbeatQpc (offset 8184, the last 8 bytes) is the one field the reader writes (>= once a second).
++//
++// Versions. version changes only on an incompatible layout change. revision grows with additive changes; a reader
++// accepts any revision >= the one it was written for.
++//
++// Self-contained: <atomic>, <cstddef>, <cstdint>, <cstring>. #pragma pack(8), little-endian. The name takes the
++// optional suffix of the environment variable DCSVR_PERCEPTION_SHM_SUFFIX (as the other blocks; tests use it).
++#pragma once
++
++#include <atomic>
++#include <cstddef>
++#include <cstdint>
++#include <cstring>
++
++namespace dcsvr_frame_contract {
++
++constexpr const wchar_t* block_name = L"Local\\DcsVrFrameContract_v1";
++constexpr const char* name_suffix_variable = "DCSVR_PERCEPTION_SHM_SUFFIX";
++constexpr std::uint32_t block_magic = 0x54434644u;  // "DFCT"
++constexpr std::uint32_t block_version = 1;
++constexpr std::uint32_t contract_revision = 1;
++constexpr std::uint32_t block_size = 8192;
++constexpr int frame_count = 4;     // ring of the newest frames
++constexpr int max_views = 16;      // per frame
++constexpr int max_cameras = 4;     // HMD cameras per frame (collect order: periphery L, periphery R, focus L, focus R)
++constexpr int pass_ids = 16;
++constexpr int event_count = 8;     // ring of the newest events
++constexpr std::uint32_t no_us = 0xffffffffu;
++constexpr std::int64_t reader_heartbeat_period_ms = 1000;
++constexpr std::int64_t reader_heartbeat_timeout_ms = 2000;
++
++// The type of a view.
++namespace view_type {
++constexpr std::uint8_t unknown = 0;
++constexpr std::uint8_t periphery_left = 1;
++constexpr std::uint8_t periphery_right = 2;
++constexpr std::uint8_t focus_left = 3;
++constexpr std::uint8_t focus_right = 4;
++constexpr std::uint8_t stereo_left = 5;    // an HMD view of a frame with two HMD views (no quad views)
++constexpr std::uint8_t stereo_right = 6;
++constexpr std::uint8_t shadow_cascade = 7; // index = the cascade (CascadeShadowPassData +0x60)
++constexpr std::uint8_t shadow_flat = 8;
++constexpr std::uint8_t sensor = 9;         // a render view without CopyToHMDPass (MFD / TGP / mirror; DCS's "other")
++constexpr std::uint8_t hmd_extra = 10;     // an HMD view past the expected count (ordinal >= 4)
++}  // namespace view_type
++
++// Stable pass ids (what DCS's render graph would name; built from the RTTI and inline names, contract_frame.h).
++namespace pass_id {
++constexpr std::uint8_t other = 0;
++constexpr std::uint8_t gbuffer = 1;
++constexpr std::uint8_t shadow_cascade = 2;
++constexpr std::uint8_t shadow_flat = 3;
++constexpr std::uint8_t terrain = 4;        // culling modules, height map, terrain shadow, generators
++constexpr std::uint8_t forward = 5;        // lighting, SSAO / SSLR, sky, sea, water, reflections, clouds
++constexpr std::uint8_t transparent = 6;
++constexpr std::uint8_t overlay_hdr = 7;    // OverlayHDRPass: cockpit HUD / HMCS symbology before the tone map (R89)
++constexpr std::uint8_t tonemap = 8;
++constexpr std::uint8_t post = 9;           // resolve, glare, bloom, aux colour, FXAA, ...
++constexpr std::uint8_t dlss = 10;
++constexpr std::uint8_t overlay_ldr = 11;   // OverlayLDRPass / GUI: indicators after post effects
++constexpr std::uint8_t copy_to_hmd = 12;   // the HMD view's end
++constexpr std::uint8_t lights_buffers = 13;// the start of a view's culling chain
++constexpr std::uint8_t count = 14;
++}  // namespace pass_id
++
++namespace view_source {
++constexpr std::uint8_t ordinal = 1;   // the CopyToHMDPass ordinal (or the cascade index)
++constexpr std::uint8_t depth = 2;     // DCS's per-view depth target, looked up in the learnt map
++constexpr std::uint8_t collect = 4;   // the frame's collect classified that many HMD views (cameras valid)
++}  // namespace view_source
++
++namespace view_flags {
++constexpr std::uint8_t closed = 1;        // its end was seen (CopyToHMDPass end, the next view's start, the frame end)
++constexpr std::uint8_t depth_seen = 2;    // a G-buffer depth target was seen in it
++constexpr std::uint8_t gbuffer = 4;       // it ran a G-buffer pass
++constexpr std::uint8_t hud = 8;           // it ran OverlayHDRPass
++}  // namespace view_flags
++
++namespace frame_flags {
++constexpr std::uint32_t complete = 1u;        // the frame ended (xrEndFrame or the next frame's start)
++constexpr std::uint32_t xr_end = 2u;          // ended by DCS's xrEndFrame (displayTime read)
++constexpr std::uint32_t display_time = 4u;    // displayTime is DCS's XrFrameEndInfo::displayTime (pairable)
++constexpr std::uint32_t pose = 8u;            // poseQpc / poseReturnQpc: DCS's xrLocateViews call for this frame
++constexpr std::uint32_t pose_ambiguous = 16u; // more than one call had this displayTime (locateCalls)
++constexpr std::uint32_t sim = 32u;            // simTime read at that call (DCS's model time, World.dll)
++constexpr std::uint32_t sim_at_begin = 64u;   // simAtBegin read at the frame's first pass
++constexpr std::uint32_t scene_event = 128u;   // an event (load, mission change, scene cut) since the previous frame
++constexpr std::uint32_t view_count_bad = 256u;// HMD views != what the collect classified (self-check)
++constexpr std::uint32_t depth_learnt = 512u;  // the depth target map was learnt (views carry view_source::depth)
++}  // namespace frame_flags
++
++// contentQpc's source.
++namespace content_source {
++constexpr std::uint32_t none = 0;
++constexpr std::uint32_t pose = 1;   // poseQpc: DCS's own xrLocateViews entry for this frame (R74a; the head-pose clock)
++constexpr std::uint32_t begin = 2;  // beginQpc: the first top-level pass (no pose record paired)
++}  // namespace content_source
++
++namespace event_kind {
++constexpr std::uint32_t none = 0;
++constexpr std::uint32_t simulation_stopped = 1;  // the Lua hook's onSimulationStop (mission end)
++constexpr std::uint32_t mission_load_begin = 2;  // onMissionLoadBegin
++constexpr std::uint32_t slot_changed = 3;        // the local player changed slot
++constexpr std::uint32_t scene_cut_gap = 4;       // no quad frame for > 1 s (load, render-graph rebuild); scene_cut.h
++constexpr std::uint32_t scene_cut_jump = 5;      // the camera jumped or turned (F1 / F2 / F10, respawn); scene_cut.h
++constexpr std::uint32_t render_thread = 6;       // a new render thread (a mission reload)
++constexpr std::uint32_t started = 7;             // the contract started (arg 1) or stopped (arg 0)
++}  // namespace event_kind
++
++#pragma pack(push, 8)
++struct View {                    // 24 bytes
++    std::uint8_t type;           // view_type
++    std::uint8_t index;          // HMD ordinal (0..), cascade index, or the sensor view's number in the frame
++    std::uint8_t source;         // view_source
++    std::uint8_t flags;          // view_flags
++    std::uint16_t passes;        // top-level passes inside the view
++    std::uint16_t depthWidth;    // the G-buffer depth target's width (0 not seen)
++    std::uint32_t beginUs;       // from the frame's beginQpc
++    std::uint32_t endUs;         // no_us while open
++    std::int32_t camera;         // index into Frame::camera (HMD views with a collect camera), -1 none
++    std::uint32_t reserved;
++};
++
++struct Pass {                    // 16 bytes, per pass id
++    std::uint16_t count;         // top-level passes of this id in the frame
++    std::uint16_t nested;        // nested passes of this id
++    std::uint32_t firstBeginUs;  // no_us: none
++    std::uint32_t lastEndUs;
++    std::uint32_t topUs;         // the top-level passes' summed inclusive render-thread time
++};
++
++struct Camera {                  // 160 bytes: what DCS culled the HMD view with (its ClippingVolume), DCS world axes
++    double apex[3];              // camera position (metres, world)
++    float forward[3];            // unit view axis
++    float corners[4][3];         // image-plane rectangle at distance 1 along forward, relative to apex, winding order
++    float viewProj[16];          // the collection's view-projection (osg::Matrixf, camera-relative; scene_layout.h)
++    std::uint32_t role;          // 1 periphery, 2 focus
++    std::int32_t partner;        // periphery: index of its focus camera here; -1 none
++    std::uint32_t reserved;
++};
++
++struct Hud {                     // 16 bytes, per HMD view ordinal
++    std::uint32_t hdrBeginUs, hdrEndUs;  // OverlayHDRPass (pre-tone-map HUD / HMCS); no_us none
++    std::uint32_t ldrBeginUs, ldrEndUs;  // OverlayLDRPass
++};
++
++struct Frame {                   // 1472 bytes
++    std::uint64_t seq;           // the contract's frame number (1..); 0 never written
++    std::uint64_t engineFrame;   // the engine module's frame counter (perfgov frames)
++    std::uint64_t quadFrame;     // its quad-view collect counter (0 without quad views)
++    std::int64_t beginQpc;       // the frame's first top-level pass
++    std::int64_t endQpc;         // DCS's xrEndFrame entry (frame_flags::xr_end), else the next frame's begin
++    std::int64_t displayTime;    // XrFrameEndInfo::displayTime (frame_flags::display_time)
++    std::int64_t contentQpc;     // the content time (content_source)
++    std::int64_t poseQpc;        // DCS's xrLocateViews entry for this displayTime (frame_flags::pose)
++    std::int64_t poseReturnQpc;
++    double simTime;              // DCS model time (s) at that call (frame_flags::sim)
++    double simAtBegin;           // DCS model time (s) at the first top-level pass (frame_flags::sim_at_begin)
++    std::uint32_t flags;         // frame_flags
++    std::uint32_t sceneGeneration;  // the header's sceneGeneration when the frame began
++    std::uint32_t contentSource; // content_source
++    std::uint32_t locateCalls;   // DCS's xrLocateViews calls with this displayTime
++    std::uint16_t viewCount;     // views[] used
++    std::uint16_t hmdViews;      // CopyToHMDPass ends in the frame
++    std::uint16_t collectHmd;    // HMD views the frame's collect classified (cameras)
++    std::uint16_t collectPairs;  // periphery / focus pairs it found
++    std::uint32_t passCount;     // top-level passes
++    std::uint32_t unknownPasses; // top-level passes of pass_id::other
++    std::uint64_t reserved;
++    View view[max_views];
++    Pass pass[pass_ids];
++    Camera camera[max_cameras];
++    Hud hud[4];
++};
++
++struct Event {                   // 24 bytes
++    std::uint32_t kind;          // event_kind
++    std::uint32_t arg;           // scene_cut: the cut count; started: 1 / 0
++    std::uint64_t frameSeq;      // the contract frame open (or next) when it came
++    std::int64_t qpc;
++};
++
++struct SelfCheck {               // 128 bytes, cumulative since the contract started
++    std::uint64_t frames;
++    std::uint64_t unknownPasses;     // top-level passes of pass_id::other
++    std::uint64_t unknownViews;      // views of view_type::unknown / hmd_extra
++    std::uint64_t viewCountBad;      // frames whose HMD views != the collect's (no event in the frame)
++    std::uint64_t depthIdMismatch;   // HMD views whose ordinal and depth identity differ
++    std::uint64_t contentMissing;    // frames with content_source::begin (no pose record)
++    std::uint64_t contentBackwards;  // contentQpc not after the previous frame's (no event between)
++    std::uint64_t simBackwards;      // simTime before the previous frame's (no event between)
++    std::uint64_t latencyOutliers;   // |d(display - content)| > 50 ms between two frames (no event between)
++    std::uint64_t framesNoXrEnd;     // frames ended by the next frame's start (no xrEndFrame seen)
++    std::uint64_t reserved[6];
++};
++
++struct Header {                  // 8192 bytes
++    std::uint64_t seq;           // seqlock: even = stable
++    std::uint32_t magic;         // block_magic
++    std::uint32_t version;       // block_version
++    std::uint32_t structSize;    // sizeof(Header)
++    std::uint32_t flags;         // header_flags
++    std::uint32_t revision;      // contract_revision of the writer
++    std::uint32_t ownerPid;      // DCS
++    std::int64_t qpcFrequency;
++    std::int64_t heartbeatQpc;   // the last write
++    std::uint64_t newestSeq;     // the newest frame written (0 none)
++    std::uint32_t newestSlot;
++    std::uint32_t frameCount;    // frame_count
++    std::uint32_t sceneGeneration;  // +1 per event
++    std::uint32_t eventCount;    // events ever (the ring holds the newest event_count)
++    SelfCheck check;
++    Event event[event_count];
++    std::uint8_t reserved0[120];
++    Frame frame[frame_count];
++    std::uint8_t reserved1[block_size - 512 - frame_count * sizeof(Frame) - 8];
++    std::uint64_t readerHeartbeatQpc;  // written by the READER only, outside the seqlock; 0 = no reader
++};
++#pragma pack(pop)
++
++static_assert(sizeof(View) == 24 && sizeof(Pass) == 16 && sizeof(Camera) == 160 && sizeof(Hud) == 16, "records");
++static_assert(sizeof(Frame) == 1472 && offsetof(Frame, displayTime) == 40 && offsetof(Frame, contentQpc) == 48 &&
++                  offsetof(Frame, simTime) == 72 && offsetof(Frame, flags) == 88 && offsetof(Frame, viewCount) == 104 &&
++                  offsetof(Frame, view) == 128 && offsetof(Frame, pass) == 512 && offsetof(Frame, camera) == 768 &&
++                  offsetof(Frame, hud) == 1408,
++              "Frame layout");
++static_assert(sizeof(Event) == 24 && sizeof(SelfCheck) == 128, "Event / SelfCheck");
++static_assert(offsetof(Header, qpcFrequency) == 32 && offsetof(Header, newestSeq) == 48 &&
++                  offsetof(Header, sceneGeneration) == 64 && offsetof(Header, check) == 72 &&
++                  offsetof(Header, event) == 200 && offsetof(Header, frame) == 512 &&
++                  offsetof(Header, readerHeartbeatQpc) == block_size - 8 && sizeof(Header) == block_size,
++              "Header layout");
++
++namespace header_flags {
++constexpr std::uint32_t active = 1u;            // the contract runs ([Contract] Enable=1)
++constexpr std::uint32_t reader_heartbeat = 2u;  // the writer honours readerHeartbeatQpc
++constexpr std::uint32_t idle = 4u;              // no fresh heartbeat: no new frames
++constexpr std::uint32_t content_time = 8u;      // DCS's xrLocateViews is observed (pose records can pair)
++constexpr std::uint32_t xr_end = 16u;           // DCS's xrEndFrame is observed (display times)
++constexpr std::uint32_t depth_identity = 32u;   // depth targets are reported (Depth boost's G-buffer capture)
++}  // namespace header_flags
++
++// ---- Seqlock (the cockpit mask's protocol; copies bytes 8 .. 8183, never the reader's field) ------------------------
++static_assert(sizeof(std::atomic<std::uint64_t>) == 8 && std::atomic<std::uint64_t>::is_always_lock_free, "seq");
++
++inline std::atomic<std::uint64_t>& seq_of(Header* h) { return *reinterpret_cast<std::atomic<std::uint64_t>*>(&h->seq); }
++
++inline void seqlock_write(Header* block, const Header& value) {
++    auto& seq = seq_of(block);
++    const std::uint64_t start = seq.load(std::memory_order_relaxed) | 1u;
++    seq.store(start, std::memory_order_relaxed);
++    std::atomic_thread_fence(std::memory_order_release);
++    constexpr std::size_t offset = sizeof(std::uint64_t);
++    constexpr std::size_t end = offsetof(Header, readerHeartbeatQpc);
++    std::memcpy(reinterpret_cast<unsigned char*>(block) + offset, reinterpret_cast<const unsigned char*>(&value) + offset,
++                end - offset);
++    std::atomic_thread_fence(std::memory_order_release);
++    seq.store(start + 1, std::memory_order_release);
++}
++
++inline bool seqlock_read(const Header* block, Header& out, int attempts = 4) {
++    auto& seq = seq_of(const_cast<Header*>(block));
++    for (int i = 0; i < attempts; ++i) {
++        const std::uint64_t before = seq.load(std::memory_order_acquire);
++        if (before == 0) return false;
++        if (before & 1u) continue;
++        std::memcpy(&out, block, sizeof(Header));
++        std::atomic_thread_fence(std::memory_order_acquire);
++        if (seq.load(std::memory_order_relaxed) == before) {
++            out.seq = before;
++            return true;
++        }
++    }
++    return false;
++}
++
++// ---- Reader heartbeat (outside the seqlock) ------------------------------------------------------------------------
++inline std::atomic<std::uint64_t>& reader_heartbeat_of(Header* h) {
++    return *reinterpret_cast<std::atomic<std::uint64_t>*>(&h->readerHeartbeatQpc);
++}
++inline void reader_heartbeat(Header* h, std::int64_t nowQpc) {
++    reader_heartbeat_of(h).store(static_cast<std::uint64_t>(nowQpc), std::memory_order_release);
++}
++inline bool reader_alive(const Header* h, std::int64_t nowQpc, std::int64_t qpcFrequency,
++                         std::int64_t maxAgeMs = reader_heartbeat_timeout_ms) {
++    const std::uint64_t hb = reader_heartbeat_of(const_cast<Header*>(h)).load(std::memory_order_acquire);
++    if (hb == 0 || qpcFrequency <= 0 || nowQpc <= 0) return false;
++    const std::int64_t limit = qpcFrequency / 1000 * maxAgeMs + qpcFrequency % 1000 * maxAgeMs / 1000;
++    const std::int64_t age = nowQpc - static_cast<std::int64_t>(hb);
++    return age <= limit && -age <= limit;
++}
++
++// ---- Reader helpers (pure) -----------------------------------------------------------------------------------------
++
++// The header describes a running contract of process `pid`.
++inline bool header_usable(const Header& h, std::uint32_t pid) {
++    return h.magic == block_magic && h.version == block_version && h.structSize >= sizeof(Header) &&
++           (h.flags & header_flags::active) && h.frameCount == frame_count && h.ownerPid == pid;
++}
++
++// The newest complete frame DCS ended with `displayTime`, or -1.
++inline int find_frame(const Header& h, std::int64_t displayTime) {
++    if (displayTime == 0) return -1;
++    int best = -1;
++    for (int i = 0; i < frame_count; ++i) {
++        const Frame& f = h.frame[i];
++        const std::uint32_t need = frame_flags::complete | frame_flags::display_time;
++        if (f.seq == 0 || (f.flags & need) != need || f.displayTime != displayTime) continue;
++        if (best < 0 || f.seq > h.frame[best].seq) best = i;
++    }
++    return best;
++}
++
++// The frame's content time in nanoseconds on the steady clock of QPC (as std::chrono::steady_clock on Windows), or 0.
++inline std::int64_t content_ns(const Header& h, const Frame& f) {
++    if (h.qpcFrequency <= 0 || f.contentQpc <= 0) return 0;
++    const std::int64_t q = f.contentQpc, fr = h.qpcFrequency;
++    return q / fr * 1000000000LL + q % fr * 1000000000LL / fr;
++}
++
++// The scene generation changed between two frames of the same block (a load, a mission change, a scene cut).
++inline bool scene_changed(const Frame& before, const Frame& after) {
++    return before.sceneGeneration != after.sceneGeneration;
++}
++
++}  // namespace dcsvr_frame_contract
+diff --git a/include/xrfg/frame_contract_reader.hpp b/include/xrfg/frame_contract_reader.hpp
+new file mode 100644
+index 0000000..1a591fe
+--- /dev/null
++++ b/include/xrfg/frame_contract_reader.hpp
+@@ -0,0 +1,226 @@
++// DCS Control (0190): the frame contract's reader (`[ofxr] frame_contract=1`, off unless set; read once per session).
++// DCS Control's engine module publishes, per DCS frame, the frame contract (xrfg/dcsvr_frame_contract.h, block
++// Local\DcsVrFrameContract_v1, [Contract] Enable=1 in DcsQvCull.ini): among others the frame's content time (DCS's
++// own xrLocateViews call for the display time it ends the frame with) and a scene generation (a load, a mission
++// change, a scene cut). This reader, at the application's xrEndFrame:
++//   - keeps the block's reader heartbeat (without it the engine module writes no frames);
++//   - tags the application frame with the contract's content time and scene generation, found by the frame's display
++//     time (tag(displayTime): what a later synthesis or cadence change would read);
++//   - measures, between consecutive tagged frames of one scene, d(display time) - d(content time): how far the
++//     display steps of real frames differ from the content steps they show (the A2 model's per-frame judder,
++//     tools/fgpace/contract_ct.py in DCS Control), sd and p95, once a second.
++// It changes nothing the layer shows, places or holds: synthetics stay where 0057 puts them (k/N by display times).
++// The A2 model (pilot flights, 2026-12-07) found that placing synthetics by the true content time does not reduce the
++// per-refresh content-step sd under free cadence (k/N is the smoothest per refresh; content-time placement +44 % step
++// sd for -10 % position error), so no placement reads the tag yet.
++// Header only; Windows. Pure parts (Window) are tested offline (tests/frame_contract_tests.cpp).
++#pragma once
++
++#include "xrfg/dcsvr_frame_contract.h"
++
++#include <windows.h>
++
++#include <algorithm>
++#include <array>
++#include <cmath>
++#include <cstdint>
++#include <cstdlib>
++#include <mutex>
++#include <string>
++#include <vector>
++
++namespace xrfg::frame_contract {
++
++namespace dfc = ::dcsvr_frame_contract;
++
++// One second's statistics (pure).
++struct Window {
++    std::uint32_t frames{};        // application frames seen
++    std::uint32_t tagged{};        // of them found in the contract by display time
++    std::uint32_t pose{};          // of them with DCS's own content time (content_source::pose)
++    std::uint32_t scene_changes{}; // scene generation changes between tagged frames
++    std::vector<double> judder_ms; // d(display) - d(content), consecutive tagged frames of one scene
++    std::uint32_t outliers{};      // |judder| > 50 ms (not in judder_ms)
++
++    void add(double judder) {
++        if (std::fabs(judder) > 50.0) {
++            ++outliers;
++            return;
++        }
++        judder_ms.push_back(judder);
++    }
++    [[nodiscard]] double sd() const {
++        const std::size_t n = judder_ms.size();
++        if (n < 2) {
++            return 0.0;
++        }
++        double s = 0, ss = 0;
++        for (double x : judder_ms) {
++            s += x;
++            ss += x * x;
++        }
++        const double m = s / static_cast<double>(n);
++        const double v = (ss - static_cast<double>(n) * m * m) / static_cast<double>(n - 1);
++        return v > 0 ? std::sqrt(v) : 0.0;
++    }
++    [[nodiscard]] double p95_abs() const {
++        if (judder_ms.empty()) {
++            return 0.0;
++        }
++        std::vector<double> a(judder_ms.size());
++        std::transform(judder_ms.begin(), judder_ms.end(), a.begin(), [](double x) { return std::fabs(x); });
++        const std::size_t k = static_cast<std::size_t>(std::ceil(0.95 * static_cast<double>(a.size()))) - 1;
++        std::nth_element(a.begin(), a.begin() + static_cast<std::ptrdiff_t>(k), a.end());
++        return a[k];
++    }
++};
++
++// A frame's tag.
++struct Tag {
++    std::int64_t display_time{};   // XrTime the application ended the frame with
++    std::int64_t content_ns{};     // QPC-clock ns (steady_clock on Windows); 0 none
++    std::uint32_t scene_generation{};
++    std::uint32_t content_source{}; // dfc::content_source
++    double sim_time{};              // DCS model time (s), when frame_flags::sim
++    bool sim{};
++};
++
++class Reader {
++public:
++    // Called at the application's xrEndFrame with its display time. Returns true once a second when `out` holds the
++    // window just closed (the caller logs it).
++    bool on_end_frame(std::int64_t display_time, Window& out) {
++        std::scoped_lock lock(mutex_);
++        LARGE_INTEGER q;
++        QueryPerformanceCounter(&q);
++        const std::int64_t now = q.QuadPart;
++        if (!view_ && now - last_open_try_ >= freq()) {
++            last_open_try_ = now;
++            open();
++        }
++        ++win_.frames;
++        if (view_) {
++            if (now - last_heartbeat_ >= freq() / 4) {
++                dfc::reader_heartbeat(view_, now);
++                last_heartbeat_ = now;
++            }
++            if (dfc::seqlock_read(view_, header_) && dfc::header_usable(header_, owner_pid_)) {
++                const int i = dfc::find_frame(header_, display_time);
++                if (i >= 0) {
++                    const dfc::Frame& f = header_.frame[i];
++                    Tag t{};
++                    t.display_time = display_time;
++                    t.content_ns = dfc::content_ns(header_, f);
++                    t.scene_generation = f.sceneGeneration;
++                    t.content_source = f.contentSource;
++                    t.sim = (f.flags & dfc::frame_flags::sim) != 0;
++                    t.sim_time = f.simTime;
++                    note(t);
++                }
++            }
++        }
++        if (window_start_ == 0) {
++            window_start_ = now;
++        }
++        if (now - window_start_ >= freq()) {
++            out = std::move(win_);
++            win_ = Window{};
++            window_start_ = now;
++            return true;
++        }
++        return false;
++    }
++
++    // The tag of the frame ended with display_time (the newest 16 tagged frames), or none.
++    [[nodiscard]] bool tag(std::int64_t display_time, Tag& out) {
++        std::scoped_lock lock(mutex_);
++        for (const Tag& t : ring_) {
++            if (t.display_time == display_time && display_time != 0) {
++                out = t;
++                return true;
++            }
++        }
++        return false;
++    }
++
++    // A tag from outside the block (tests; the pure path of on_end_frame).
++    void note(const Tag& t) {
++        ++win_.tagged;
++        if (t.content_source == dfc::content_source::pose) {
++            ++win_.pose;
++        }
++        if (have_prev_) {
++            if (t.scene_generation != prev_.scene_generation) {
++                ++win_.scene_changes;
++            } else if (t.content_ns && prev_.content_ns && t.display_time > prev_.display_time) {
++                win_.add(static_cast<double>((t.display_time - prev_.display_time) - (t.content_ns - prev_.content_ns)) /
++                         1e6);
++            }
++        }
++        prev_ = t;
++        have_prev_ = true;
++        ring_[ring_next_++ % ring_.size()] = t;
++    }
++
++    void close() {
++        std::scoped_lock lock(mutex_);
++        if (view_) {
++            dfc::reader_heartbeat(view_, 0);
++            UnmapViewOfFile(view_);
++            view_ = nullptr;
++        }
++        if (mapping_) {
++            CloseHandle(mapping_);
++            mapping_ = nullptr;
++        }
++    }
++    ~Reader() { close(); }
++
++    void set_owner_pid(std::uint32_t pid) { owner_pid_ = pid; }  // tests; default: this process (the layer in DCS)
++    [[nodiscard]] bool attached() const { return view_ != nullptr; }
++
++private:
++    static std::int64_t freq() {
++        static const std::int64_t f = [] {
++            LARGE_INTEGER v;
++            QueryPerformanceFrequency(&v);
++            return v.QuadPart;
++        }();
++        return f;
++    }
++    void open() {
++        std::wstring name = dfc::block_name;
++        wchar_t suffix[64] = {};
++        const DWORD n = GetEnvironmentVariableW(L"DCSVR_PERCEPTION_SHM_SUFFIX", suffix, 64);
++        if (n > 0 && n < 64) {
++            name += suffix;
++        }
++        HANDLE m = OpenFileMappingW(FILE_MAP_READ | FILE_MAP_WRITE, FALSE, name.c_str());
++        if (!m) {
++            return;
++        }
++        void* v = MapViewOfFile(m, FILE_MAP_READ | FILE_MAP_WRITE, 0, 0, dfc::block_size);
++        if (!v) {
++            CloseHandle(m);
++            return;
++        }
++        mapping_ = m;
++        view_ = static_cast<dfc::Header*>(v);
++    }
++
++    std::mutex mutex_;
++    HANDLE mapping_{};
++    dfc::Header* view_{};
++    dfc::Header header_{};
++    std::uint32_t owner_pid_{GetCurrentProcessId()};
++    std::int64_t last_open_try_{-(std::int64_t{1} << 62)};
++    std::int64_t last_heartbeat_{};
++    std::int64_t window_start_{};
++    Window win_;
++    Tag prev_{};
++    bool have_prev_{};
++    std::array<Tag, 16> ring_{};
++    std::size_t ring_next_{};
++};
++
++}  // namespace xrfg::frame_contract
+diff --git a/include/xrfg/implicit_layer.hpp b/include/xrfg/implicit_layer.hpp
+index 6fa7152..8bb21e2 100644
+--- a/include/xrfg/implicit_layer.hpp
++++ b/include/xrfg/implicit_layer.hpp
+@@ -161,6 +161,14 @@ struct ConfiguredNvidiaOptions {
+ [[nodiscard]] bool read_free_cadence(
+     const std::filesystem::path& module_directory) noexcept;
+ 
++// DCS Control (0190). `[ofxr] frame_contract`: read DCS Control's frame
++// contract (Local\DcsVrFrameContract_v1; xrfg/frame_contract_reader.hpp):
++// tag each application frame with DCS's content time and log the display vs
++// content step once a second (adaptive_switch result 41). Measure only. Off
++// unless set to 1. Read at each session's start.
++[[nodiscard]] bool read_frame_contract(
++    const std::filesystem::path& module_directory) noexcept;
++
+ // DCS Control (0160). `[ofxr] max_extra_latency_ms`: under free cadence, a
+ // frame whose told time lies more than this past what adaptive cadence's own
+ // level would tell it gets adaptive cadence's level and hold instead. 0 (the
+diff --git a/src/common/implicit_layer.cpp b/src/common/implicit_layer.cpp
+index 5ca4a81..1e3b8d8 100644
+--- a/src/common/implicit_layer.cpp
++++ b/src/common/implicit_layer.cpp
+@@ -308,6 +308,11 @@ bool read_free_cadence(const std::filesystem::path& module_directory) noexcept {
+     return read_ofxr_switch(module_directory, L"free_cadence", false);
+ }
+ 
++// DCS Control (0190): off unless set to 1.
++bool read_frame_contract(const std::filesystem::path& module_directory) noexcept {
++    return read_ofxr_switch(module_directory, L"frame_contract", false);
++}
++
+ // DCS Control (0160): 0 (no cap) unless set, at most 200.
+ std::uint32_t read_max_extra_latency_ms(
+     const std::filesystem::path& module_directory) noexcept {
+diff --git a/src/layer/openxr_layer.cpp b/src/layer/openxr_layer.cpp
+index c4e28a4..ecb399c 100644
+--- a/src/layer/openxr_layer.cpp
++++ b/src/layer/openxr_layer.cpp
+@@ -14,6 +14,7 @@
+ #include "xrfg/smooth_cursor_templates.hpp"
+ #include "xrfg/latency_control.hpp"
+ #include "xrfg/free_cadence.hpp" // DCS Control (0160)
++#include "xrfg/frame_contract_reader.hpp" // DCS Control (0190)
+ #include "xrfg/embedded_control.hpp"
+ #include "xrfg/provider_api.hpp"
+ #include <atomic>
+@@ -2315,6 +2316,33 @@ void log_free_cadence_event(
+             (static_cast<std::uint64_t>(std::min<std::uint32_t>(late, 0xffffU)) << 48));
+ }
+ 
++// DCS Control (0190): the frame contract's reader (`[ofxr] frame_contract`,
++// read at each session's start; see xrfg/frame_contract_reader.hpp). Measure
++// only: it tags the application's frames with DCS's content time and logs the
++// display-vs-content step once a second; nothing it reads moves a frame.
++std::atomic<bool> frame_contract_on{false};
++xrfg::frame_contract::Reader& frame_contract_reader() {
++    static xrfg::frame_contract::Reader reader;
++    return reader;
++}
++
++// DCS Control (0190): adaptive_switch result 41 (see bridge_flight_logger.hpp).
++void log_frame_contract_window(const xrfg::frame_contract::Window& w) noexcept {
++    const auto us = [](double ms) {
++        return static_cast<std::uint64_t>(std::clamp(ms * 1000.0 + 0.5, 0.0, 4294967295.0));
++    };
++    xrfg::bridge_flight_logger().event(
++        xrfg::BridgeFlightOperation::adaptive_switch,
++        41,
++        1,
++        static_cast<std::uint64_t>(std::min<std::uint32_t>(w.frames, 0xffffU)) |
++            (static_cast<std::uint64_t>(std::min<std::uint32_t>(w.tagged, 0xffffU)) << 16) |
++            (static_cast<std::uint64_t>(std::min<std::uint32_t>(w.pose, 0xffffU)) << 32) |
++            (static_cast<std::uint64_t>(std::min<std::uint32_t>(w.outliers, 0xffU)) << 48) |
++            (static_cast<std::uint64_t>(std::min<std::uint32_t>(w.scene_changes, 0xffU)) << 56),
++        us(w.sd()) | (us(w.p95_abs()) << 32));
++}
++
+ // DCS Control (0160): free cadence starts over (samples forgotten; the waits
+ // in flight kept), logged once.
+ void free_cadence_reset(SessionState& state) noexcept {
+@@ -7302,6 +7330,14 @@ XrResult layer_create_session_impl(
+     // controller keeps the configuration through every start().
+     state->cadence_preference =
+         xrfg::implicit_layer::read_cadence_preference(current_layer_directory());
++    // DCS Control (0190): the frame contract's reader, measure only.
++    {
++        const bool contract = xrfg::implicit_layer::read_frame_contract(current_layer_directory());
++        frame_contract_on.store(contract);
++        if (contract) {
++            xrfg::bridge_flight_logger().event(xrfg::BridgeFlightOperation::adaptive_switch, 41, 0, 0, 0);
++        }
++    }
+     // DCS Control (0160): free cadence, only with adaptive cadence.
+     state->free_cadence_configured = state->cadence_configured &&
+         xrfg::implicit_layer::read_free_cadence(current_layer_directory());
+@@ -22641,6 +22677,16 @@ XRAPI_ATTR XrResult XRAPI_CALL layer_end_frame(
+         handle_value(session),
+         end_info ? static_cast<std::uint64_t>(end_info->displayTime) : 0,
+         end_info ? end_info->layerCount : 0);
++    // DCS Control (0190): the frame contract's tag and window (measure only).
++    if (frame_contract_on.load(std::memory_order_relaxed) && end_info != nullptr) {
++        try {
++            xrfg::frame_contract::Window window;
++            if (frame_contract_reader().on_end_frame(end_info->displayTime, window)) {
++                log_frame_contract_window(window);
++            }
++        } catch (...) {
++        }
++    }
+     const XrResult result = guard_c_api_boundary([&] {
+         return layer_end_frame_impl(session, end_info);
+     });
+diff --git a/tests/frame_contract_tests.cpp b/tests/frame_contract_tests.cpp
+new file mode 100644
+index 0000000..ccb773d
+--- /dev/null
++++ b/tests/frame_contract_tests.cpp
+@@ -0,0 +1,151 @@
++// DCS Control (0190): the frame contract's reader (xrfg/frame_contract_reader.hpp): the window's statistics, tags
++// between frames of one scene and across a scene change, and the block round trip (a writer as the engine module's:
++// idle without the reader's heartbeat, frames once it is fresh, found by display time).
++#include "xrfg/frame_contract_reader.hpp"
++
++#include <cmath>
++#include <cstdint>
++#include <iostream>
++#include <stdexcept>
++#include <string>
++
++namespace {
++
++namespace dfc = ::dcsvr_frame_contract;
++using xrfg::frame_contract::Reader;
++using xrfg::frame_contract::Tag;
++using xrfg::frame_contract::Window;
++
++void require(bool pass, const std::string& message) {
++    if (!pass) {
++        throw std::runtime_error(message);
++    }
++}
++
++void window_statistics() {
++    Window w;
++    for (double x : {0.5, -0.5, 1.5, -1.5}) {
++        w.add(x);
++    }
++    w.add(80.0);
++    require(w.judder_ms.size() == 4 && w.outliers == 1, "window: outliers over 50 ms kept apart");
++    require(std::fabs(w.sd() - std::sqrt(5.0 / 3.0)) < 1e-12, "window: sd");
++    require(w.p95_abs() == 1.5, "window: p95 of the absolute values");
++    require(Window{}.sd() == 0 && Window{}.p95_abs() == 0, "window: empty");
++}
++
++void tags() {
++    Reader r;
++    Tag a{};
++    a.display_time = 1'000'000'000;
++    a.content_ns = 500'000'000;
++    a.scene_generation = 3;
++    a.content_source = dfc::content_source::pose;
++    r.note(a);
++    Tag b = a;
++    b.display_time += 11'111'111;
++    b.content_ns += 10'611'111;  // 0.5 ms shorter content step
++    r.note(b);
++    Tag c = b;
++    c.display_time += 11'111'111;
++    c.content_ns += 11'111'111;
++    c.scene_generation = 4;  // a scene change: not compared
++    r.note(c);
++    Tag got{};
++    require(r.tag(b.display_time, got) && got.content_ns == b.content_ns && got.scene_generation == 3,
++            "tags: a frame's tag found by its display time");
++    require(!r.tag(12345, got), "tags: an unknown display time has none");
++}
++
++void tags_window() {
++    // The same three tags, the window read through on_end_frame after a second (no block: only frames counted).
++    Reader r;
++    Tag a{};
++    a.display_time = 1'000'000'000;
++    a.content_ns = 500'000'000;
++    a.scene_generation = 3;
++    a.content_source = dfc::content_source::pose;
++    r.note(a);
++    Tag b = a;
++    b.display_time += 11'111'111;
++    b.content_ns += 10'611'111;
++    r.note(b);
++    Tag c = b;
++    c.display_time += 11'111'111;
++    c.scene_generation = 4;
++    r.note(c);
++    Window w;
++    r.on_end_frame(0, w);  // starts the window
++    Sleep(1050);
++    require(r.on_end_frame(0, w), "window: closed after a second");
++    require(w.tagged == 3 && w.pose == 3 && w.scene_changes == 1 && w.judder_ms.size() == 1 &&
++                std::fabs(w.judder_ms[0] - 0.5) < 1e-9 && w.frames == 2,
++            "window: d(display) - d(content) between frames of one scene; a scene change counted, not compared");
++}
++
++void block_round_trip() {
++    SetEnvironmentVariableW(L"DCSVR_PERCEPTION_SHM_SUFFIX", L"_ofxr0190test");
++    const std::wstring name = std::wstring(dfc::block_name) + L"_ofxr0190test";
++    HANDLE m = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, dfc::block_size, name.c_str());
++    require(m != nullptr, "block: made");
++    auto* v = static_cast<dfc::Header*>(MapViewOfFile(m, FILE_MAP_ALL_ACCESS, 0, 0, dfc::block_size));
++    require(v != nullptr, "block: mapped");
++    LARGE_INTEGER f, q;
++    QueryPerformanceFrequency(&f);
++    QueryPerformanceCounter(&q);
++    dfc::Header h{};
++    h.magic = dfc::block_magic;
++    h.version = dfc::block_version;
++    h.structSize = sizeof(dfc::Header);
++    h.flags = dfc::header_flags::active | dfc::header_flags::reader_heartbeat;
++    h.revision = dfc::contract_revision;
++    h.ownerPid = GetCurrentProcessId();
++    h.qpcFrequency = f.QuadPart;
++    h.frameCount = dfc::frame_count;
++    h.newestSeq = 1;
++    dfc::Frame& fr = h.frame[1];
++    fr.seq = 1;
++    fr.flags = dfc::frame_flags::complete | dfc::frame_flags::display_time | dfc::frame_flags::pose |
++               dfc::frame_flags::sim;
++    fr.displayTime = 2'000'000'000;
++    fr.contentQpc = q.QuadPart - f.QuadPart / 100;
++    fr.contentSource = dfc::content_source::pose;
++    fr.sceneGeneration = 9;
++    fr.simTime = 42.5;
++    dfc::seqlock_write(v, h);
++    Reader r;
++    Window w;
++    r.on_end_frame(2'000'000'000, w);
++    Tag t{};
++    require(r.attached(), "block: the reader attached by name and suffix");
++    require(dfc::reader_alive(v, q.QuadPart + 1, f.QuadPart), "block: the reader's heartbeat is fresh");
++    require(r.tag(2'000'000'000, t) && t.scene_generation == 9 && t.sim && t.sim_time == 42.5 &&
++                t.content_ns == dfc::content_ns(h, fr) && t.content_source == dfc::content_source::pose,
++            "block: the frame found by display time and tagged");
++    require(!r.tag(2'000'000'001, t), "block: no tag for another display time");
++    Reader other;
++    other.set_owner_pid(GetCurrentProcessId() + 1);
++    other.on_end_frame(2'000'000'000, w);
++    require(!other.tag(2'000'000'000, t), "block: a block of another process is not read");
++    r.close();
++    require(!dfc::reader_alive(v, q.QuadPart + 1, f.QuadPart), "block: closing clears the reader's heartbeat");
++    UnmapViewOfFile(v);
++    CloseHandle(m);
++    SetEnvironmentVariableW(L"DCSVR_PERCEPTION_SHM_SUFFIX", nullptr);
++}
++
++}  // namespace
++
++int main() {
++    try {
++        window_statistics();
++        tags();
++        tags_window();
++        block_round_trip();
++    } catch (const std::exception& e) {
++        std::cerr << "FAIL " << e.what() << '\n';
++        return 1;
++    }
++    std::cout << "frame contract reader tests passed\n";
++    return 0;
++}

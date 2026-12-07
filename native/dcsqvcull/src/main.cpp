@@ -62,6 +62,7 @@
 #include "dcsvr_depth_export.h"  // Far depth export contract with Quad Views (verbatim copy; far_depth.h)
 #include "dcsvr_cockpit_mask.h"  // R65: cockpit mask export for a frame-generation layer (cockpit_mask.h writes it)
 #include "dcsvr_cockpit_depth.h"  // R69: its depth companion (R68 Stage 1; cockpit_mask.h writes it)
+#include "contract_shm.h"  // frame contract v1: the shared block (contract_frame.h writes it)
 #include "dcsvr_motion.h"  // R70: its motion-vector companion (R68 Stage 2; cockpit_mask.h writes it)
 #include "dcsvr_symbology.h"  // R95: its symbology emission companion (R89; cockpit_mask.h's symbology.h writes it)
 #include "dcsvr_pupil_fov.h"  // R95: the pupil shift layer's FOV pairs (Dev's header, verbatim; the focus layout)
@@ -93,6 +94,7 @@ using namespace layout;
 #include "main/perception_tick.inc"           // StartBench, the perception configuration and tick
 #include "main/frame_ab.inc"                  // [Bench] FrameAb: the worker's side (start / stop, pairs to the log, summary)
 #include "main/diag.inc"                      // [Diag] field instruments (G3 black box, B1 items, G6 phases, G8b marks): the worker's side
+#include "main/contract_tick.inc"             // [Contract] frame contract: the worker's side (install, block, log line)
 #include "main/audio.inc"                     // binaural audio: wrappers, install / restore, its control thread
 #include "main/worker.inc"                    // WorkerThread
 #include "main/bench_variant.inc"             // SetBenchVariant and the engine-off bench switch

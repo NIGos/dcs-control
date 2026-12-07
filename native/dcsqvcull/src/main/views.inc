@@ -302,6 +302,7 @@ inline bool Read(uint64_t frame, Cam (&out)[4]) {
 // the render graph runs). nullptr unless the focus twin is installed.
 using CollectTapFn = void (*)(uint32_t count, const uint8_t* infos, const std::vector<ViewInfo>& views);
 std::atomic<CollectTapFn> g_collectTap{nullptr};
+#include "contract_taps.h"  // frame contract ([Contract] Enable, contract_frame.h): the taps its sources call
 
 // Three views (tvc above, three_views.h): a copy of the right periphery's ClippingVolume whose MAIN frustum is its
 // outer strip (NDC x >= g_stripNdc; outer = away from the left periphery's apex). Two places change:
@@ -459,6 +460,7 @@ void Prepare(uint32_t count, uint8_t* infos, Patch* patches, size_t maxPatches, 
   int pairs = Classify(count, infos, views);
   *pairsOut = pairs;
   if (const CollectTapFn tap = g_collectTap.load(std::memory_order_acquire)) tap(count, infos, views);
+  if (const CollectTapFn ct = fcttap::g_collect.load(std::memory_order_acquire)) ct(count, infos, views);  // contract
   if (g_dumpsLeft.load() > 0 && views.size() >= 4) {
     if (g_dumpsLeft.fetch_sub(1) > 0) DumpViews(count, infos, views);
   }

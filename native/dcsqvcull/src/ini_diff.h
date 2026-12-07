@@ -24,6 +24,7 @@
 //   - [General] LowPowerPacer and LowPowerPacerTimeoutUs (the pacer is gated by the kill switch).
 // Not engine keys (a change keeps the kill switch as it is): [Color] [ColorFix] [ColorEnhanced] [Night] [VrFx]
 // [DLSS] [Perception] [DepthBoost] [Log] [Perf] [Profile] [Hotkeys] [Dev] [Diag] (field instruments, measure only, main/diag.inc)
+// [Contract] (the frame contract, passive, contract_frame.h)
 // [Audio] (binaural audio has its own kill
 // switch, toggle_audio.flag), and [General] PerceptionOnly (latched
 // at start), Diagnostics (measurement hooks; R144: a live 0 -> 1 installs them), Beeps, SigScan, PatchMode. [DLSS]: the DLSS
@@ -173,7 +174,8 @@ inline Class Classify(const std::wstring& sec, const std::wstring& key) {
     return kEngine;
   if (s == L"general") return In(k, {L"lowpowerpacer", L"lowpowerpacertimeoutus"}) ? kEngine : kNotEngine;
   if (In(s, {L"color", L"colorfix", L"colorenhanced", L"night", L"vrfx", L"dlss", L"perception", L"depthboost",
-             L"log", L"perf", L"profile", L"hotkeys", L"dev", L"audio", L"diag", L"rtmeasure"}))  // [RtMeasure]: measure only (rt_measure.h)
+             L"log", L"perf", L"profile", L"hotkeys", L"dev", L"audio", L"diag", L"rtmeasure",
+             L"contract"}))  // [Contract]: the frame contract, passive (contract_frame.h)  // [RtMeasure]: measure only (rt_measure.h)
     return kNotEngine;
   return kUnknown;
 }

@@ -64,6 +64,7 @@ void OnMissionEvent(uint32_t event) {
   eshd::NoteMissionEvent();  // early shaders: the pass caches belong to the previous scene's pass objects
   cpass::NoteMissionEvent();  // R77: so does the colour mode's eye-like adaptation
   fixdepth::cmask::sym::NoteMissionEvent();  // R95: the symbology's learnt HUD field / helmet extent: another aircraft
+  fct::NoteMissionEvent(event);  // frame contract: an event (scene generation) at the render thread's next frame
   // R77: the recorders' texture tables hold references on this scene's textures: released at their next entry.
   gbrec::NoteMissionEvent();
   shrec::NoteMissionEvent();
@@ -145,11 +146,14 @@ extern "C" __declspec(dllexport) void DcsQvPayload_MissionEvent(uint32_t event) 
 // R51 VrFx GVision: the ownship's acceleration in G (body axes; y = normal load), from the Lua hook's
 // onSimulationFrame (Export LoGetAccelerationUnits) through the loader's DcsQvCull_GLoad.
 extern "C" __declspec(dllexport) void DcsQvPayload_GLoad(float gx, float gy, float gz, double modelTime) {
+  fct::NoteLuaSim(modelTime);  // frame contract's official cross-check ([Contract] LuaCrossCheck; no-op unless on)
   vrfx::NoteG(gx, gy, gz, modelTime);
 }
 // R90 F7: whether the G samples are used at all ([VrFx] GVision on). The Lua hook's onSimulationFrame asks
 // first (loader export DcsQvCull_GLoadWanted) and returns before any Export call or allocation when not.
-extern "C" __declspec(dllexport) int DcsQvPayload_GLoadWanted() { return vrfx::g_wantGv.load() ? 1 : 0; }
+extern "C" __declspec(dllexport) int DcsQvPayload_GLoadWanted() {
+  return vrfx::g_wantGv.load() || fct::g_luaWant.load(std::memory_order_relaxed) ? 1 : 0;
+}
 // Depth boost's low-altitude gate (altitude_export.h): the ownship's height above the ground from the Lua hook's
 // onSimulationFrame (Export LoGetAltitudeAboveGroundLevel) through the loader's DcsQvCull_Agl, and whether the hook
 // should ask DCS for it at all ([Perception] AltitudeExport; loader export DcsQvCull_AglWanted).
@@ -226,6 +230,7 @@ extern "C" __declspec(dllexport) void DcsQvPayload_Stop() {
   fixdepth::Shutdown(); // depth callback out and drained, worker joined, D3D objects and file mappings released
   cpass::Shutdown();    // R42: our shaders and buffers (the draw hooks are out with fixation depth)
   w1::Shutdown();       // W1: held-back water passes flushed by the render thread, the pass intercept out
+  ShutdownContract();   // frame contract: taps out, render side drained, block closed (no-op unless [Contract] Enable ran)
   ShutdownDiag();       // [Diag] instruments: boundary callback, terrain hooks, queries, ETW provider out (no-op unless used)
   gap::Stop();          // GPU map ([GapDev], development only): nothing ablated any more; its draw hooks leave with gpt's
   gpt::Shutdown();      // GPU pass timing's context-table hooks and xrEndFrame hook, if a phase was running

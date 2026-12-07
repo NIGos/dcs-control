@@ -138,7 +138,7 @@ void Push(const Rec& r) {
 
 bool Recording() {
   return g_on.load(std::memory_order_acquire) &&
-         (g_testRecordAlways.load(std::memory_order_relaxed) ||
+         (g_testRecordAlways.load(std::memory_order_relaxed) || fcttap::g_wantLocate.load(std::memory_order_relaxed) ||
           (Active() && !g_idleA.load(std::memory_order_relaxed) &&
            (!g_dIdleA.load(std::memory_order_relaxed) || !g_mIdleA.load(std::memory_order_relaxed) ||
             !g_sIdleA.load(std::memory_order_relaxed))));  // R95: the symbology's window prediction
