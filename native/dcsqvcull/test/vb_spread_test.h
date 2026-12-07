@@ -66,6 +66,41 @@ void IdentifyTests() {
     (void)s72, (void)s60, (void)o0, (void)o4;
     Check(!state(true, DXGI_FORMAT_R16_UINT, 0, true, 72, 0), "vbsp prefilter: bit 2 (old path) rejects nothing");
     g_prefilterOff = false;
+    // The size cache (one-way): a noted buffer whose last read size is not the billboard's is rejected; a billboard
+    // size, an unknown pointer, an expired entry, a cleared cache or bit 4 reject nothing.
+    {
+      ClearSizes();
+      ID3D11Buffer* const ibp = reinterpret_cast<ID3D11Buffer*>(uintptr_t(0x20000));
+      ID3D11Buffer* const vbp = reinterpret_cast<ID3D11Buffer*>(uintptr_t(0x30040));
+      auto bb = [&]() {
+        g_rt.ibKnown = g_rt.vbKnown = false;
+        NoteIb(ibp, DXGI_FORMAT_R32_UINT, 0);
+        ID3D11Buffer* const b[1] = {vbp};
+        const UINT stv[1] = {72}, ov[1] = {0};
+        NoteVb(0, 1, b, stv, ov);
+        return PrefilterRejects();
+      };
+      const uint64_t savedPass = g_sizePass;
+      g_sizePass = 1000;
+      Check(!bb(), "vbsp size cache: unknown pointers: the billboard form passes");
+      NoteSize(ibp, kIndexBytes, 1000), NoteSize(vbp, kSrcBytes, 1000);
+      Check(!bb(), "vbsp size cache: billboard sizes pass");
+      NoteSize(vbp, 15360, 1000);
+      Check(bb(), "vbsp size cache: a VB last read at 15360 B is rejected");
+      NoteSize(vbp, kSrcBytes, 1000), NoteSize(ibp, 96, 1000);
+      Check(bb(), "vbsp size cache: an IB last read at 96 B is rejected");
+      g_sizePass = 1000 + kSizeTtl;
+      Check(!bb(), "vbsp size cache: an entry kSizeTtl passes old has expired (read again)");
+      g_sizePass = 1001;
+      Check(bb(), "vbsp size cache: still valid a pass later");
+      g_sizeCacheOff = true;
+      Check(!bb(), "vbsp size cache: bit 4 turns it off");
+      g_sizeCacheOff = false;
+      ClearSizes();
+      Check(!bb(), "vbsp size cache: cleared (mission event): nothing rejected");
+      Check(KnownSize(nullptr, 1001) == 0, "vbsp size cache: null is never known");
+      g_sizePass = savedPass;
+    }
     g_rt = saved;
   }
   // REVIEW_R7 #4 / R8 #1: every pass spreads IMMUTABLE VBs only
