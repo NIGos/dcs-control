@@ -14,13 +14,32 @@ Plans:
            Writes night-plan.json for nightrun.py.
   heavy    G5 / G7 / G2 on a heavy mission: etwcap.ps1 mainstacks, dpcisr, gpuqueue and rtmiss as side scripts at fixed
            times, then nsys-gpumetrics.ps1; one flight, --mission required.
-  live1    The first instrumented live hour: aa5 (2 launches), cadence (2), one heavy flight on the template mission.
+  live1    The first instrumented live hour: aa5 (2 launches, lab profile), cadence (2, pilot profile), one heavy flight
+           (pilot profile) on --mission (default the template's). The profile of each part is fixed (LIVE_PLAN).
   loadprobe  One plain start (no new key): loadprobe.py reads whether our OpenXR layers and the Lua loader were in the
            process before DCS's shader loadCache (REVIEW-2 addition 6; the pilot flight of 2026-12-06 already answers it).
 
+Live-prep plans (2026-12-07, LIVE_PLAN block 1 and the night run; one scenario file each, pilot profile unless said):
+  instr    G3 black box / B1 / G6 field instruments ([Diag]), lab profile: ABBA 60 s blocks of BlackBox 0/1 (its cost,
+           ab_verdict --metric rt --group bbox), then TerrainItems + TerrainPhases on. Read: diag_report.py, ab_verdict.
+  g9copy   G9 / A3: OFXR copy GPU timers ([diagnostics] copy_timers=1), two arms: normal FG (A3's decider) and foveated
+           FG, --minutes in F1 each. Read: copy_gpu.py per arm, ab_verdict --budget (T3).
+  vramreg  G3 OFXR (VRAM audit) + G4: [diagnostics] vram_registry=1, [Suite] VramCount=1, --minutes in F1, a mission
+           restart, --minutes again. Read: vram_registry.py, vramcount.py, vramsnap.py.
+  lazyevict  C: as vramreg with [ofxr] lazy_runtime_evict_ms=3000 (registry on to count evictions). Read: vram_registry
+           (evicted / made resident / failures), against the vramreg flight.
+  fardepth D: [Perception] FarDepthOverlayMask=1 on an F-16 HUD scene (--mission, default the template's), 3 min in F1
+           with three DCS window shots for the pilot's look. Read: the "far depth:" lines, vram lines.
+  trim     H: [Dev] TrimAfterFlySec=70, --minutes past the trim. Read: the "dxgi trim:" lines, perf lines around it.
+  vramhog  G5: the VRAM guard on, vramhog.exe holding a ramp of MB from FLY+30 s (tools\\vram\\hog-side.ps1) until the
+           guard closes DCS or the ramp ends. Read: vram-guard.txt, vram.tsv, hog-steps.tsv.
+  dfr      DFR study (LIVE_PLAN last section): three arms per scene, (i) bundled Quad Views, (ii) stereo + Foveated SR,
+           (iii) stereo + plain DLSS; FG off, DLSS 5 off, GPU pass timing; --mission (ramp) and --mission2 (low flight).
+
 Common options: --profile lab|pilot (lab = FG off, DLSS 5 off, LAB_PROFILES.md; pilot = the pilot's profile copy as is,
 freeVram false in both), --mission <miz> (default: the template's), --tools <folder> (the tools\\etw folder on the
-rig; default: next to this file), --holdpose (adds [Suite] HoldPose=1 to engineIniPre: the module holds the pose on
+rig; default: next to this file, or <--repo>\\tools\\etw), --repo <checkout> (where the rig finds tools\\etw and tools\\vram;
+for a placeholder filled later), --holdpose (adds [Suite] HoldPose=1 to engineIniPre: the module holds the pose on
 top of the simulated head), --playlist (also writes playlist.json for go-fgdiag.next.ps1 -Playlist), --fg foveated|normal
 (the frame-generation mode of every flight with FG on, written as the scenario's "fgMode" for the rig runner; default
 foveated = what the pilot flies. VRAM audit item A, 2026-12-07: rig flights used to run normal FG, +2-2.5 GB the pilot
@@ -250,14 +269,179 @@ def plan_night(o):
     o.written.append(p)
 
 
+def plan_simple(o, name, measures, cannot, build, profile=None, fg=None):
+    """One scenario, one arm: build(sc, sched) adds keys and the schedule after the settle."""
+    keep = (o.profile, o.fg)
+    if profile:
+        o.profile = profile
+    if fg:
+        o.fg = fg
+    try:
+        sc = base(o, name, measures, cannot)
+    finally:
+        o.profile, o.fg = keep
+    s = Sched().settle()
+    build(sc, s)
+    s.mark('end')
+    arm(sc, o, name, s)
+    return sc
+
+
+def f1_windows(s, minutes, window, tag):
+    for k in range(1, int(minutes * 60 // window) + 1):
+        s.mark(f'win {k} {tag}').wait(window)
+
+
+def plan_instr(o, name='instr'):
+    def build(sc, s):
+        sc['engineIniPre'].setdefault('D3D', {})['SmallExactLogSec'] = '2'
+        sc['engineIniPre'].setdefault('Diag', {}).update({'BlackBox': '0', 'BlackBoxSec': '10', 'TerrainItems': '0',
+                                                          'TerrainPhases': '0', 'FrameMarks': '0'})
+        for k, w in enumerate(['off', 'on', 'on', 'off', 'off', 'on', 'on', 'off'], 1):   # ABBA BAAB, 60 s blocks
+            s.ini('Diag', {'BlackBox': 1 if w == 'on' else 0}).mark(f'block {k} bbox {w}').wait(60)
+        s.ini('Diag', {'BlackBox': 1, 'TerrainItems': 1, 'TerrainPhases': 1, 'FrameMarks': 1}).mark('instr all on').wait(o.minutes * 60)
+        s.ini('Diag', {'BlackBox': 0, 'TerrainItems': 0, 'TerrainPhases': 0, 'FrameMarks': 0})
+    sc = plan_simple(o, name, 'G3 black box cost (ABBA 60 s blocks, BlackBox 0/1: ab_verdict --metric rt --group bbox; ON if '
+                     '<= 0.02 ms/frame), then B1 terrain items, G6 terrain phases and G8b frame marks on together. Read: '
+                     'diag_report.py on DcsQvCull.log.', 'GPU-side cost of the black box (GpuEvery 16); other scenes.', build,
+                     profile='lab')
+    return write(o, sc)
+
+
+def plan_g9copy(o, name='g9copy'):
+    sc = base(o, name, 'G9 / A3: GPU time of every OFXR copy (OFXR 0156 [diagnostics] copy_timers=1) per application '
+             'frame, normal FG (A3 decider: build "reference instead of copy" if >= 0.4 ms/frame) and foveated FG. Read: '
+             'copy_gpu.py on each flight log; ab_verdict --budget (T3).', 'Copies of other OFXR modes; the cost of the '
+             'timers themselves (upper bounds, see copy_gpu.py).')
+    sc['profileOverrides'].update({'frameGen': 'Nvidia'})
+    sc['diagnostics'] = dict(sc.get('diagnostics') or {}, logging_enabled='1', copy_timers='1')
+    for fg in ('normal', 'foveated'):
+        s = Sched().settle()
+        f1_windows(s, o.minutes, o.window, f'g9 {fg}')
+        s.mark('end')
+        arm(sc, o, f'{name}_{fg}', s)
+        sc['arms'][-1]['fgMode'] = fg
+    sc['sideEffects'].append('2 DCS starts: normal FG then foveated FG (arm fgMode)')
+    return write(o, sc)
+
+
+def restart_legs(s, minutes, window, tag):
+    """--minutes in F1, a mission restart, F1 again in leg 2, --minutes again."""
+    f1_windows(s, minutes, window, f'{tag} leg1')
+    s.add({'do': 'restart', 'label': f'{tag} restart', 'timeoutSec': 120, 'awakeSec': 40})
+    for x in SETTLE:   # leg 2: the same F2 -> F1 settle after the new FLY
+        a = dict(x); a['leg'] = 2
+        s.add(a, x.get('seconds', 0))
+    for k in range(1, int(minutes * 60 // window) + 1):
+        s.add({'do': 'mark', 'label': f'win {k} {tag} leg2', 'leg': 2})
+        s.add({'do': 'wait', 'seconds': window, 'leg': 2}, window)
+    s.add({'do': 'mark', 'label': 'end', 'leg': 2})
+    s.sec += 90   # the restart's load
+
+
+def plan_vramreg(o, name='vramreg', evict_ms=0):
+    lazy = evict_ms > 0
+    sc = base(o, name, ('C: lazy runtime swapchains Evicted after %d ms instead of destroyed ([ofxr] lazy_runtime_evict_ms), '
+                        'registry on to count them; the same schedule as vramreg (its baseline). Read: vram_registry.py '
+                        '(evicted / made resident / failures, lazy_runtime live bytes) against vramreg.' % evict_ms) if lazy else
+             'G3 (VRAM audit): OFXR allocation registry ([diagnostics] vram_registry=1, vram_status result=20-25) and G4 '
+             '[Suite] VramCount across a mission restart. Read: vram_registry.py, vramcount.py, vramsnap.py (DCS.exe).',
+             'Allocations outside OFXR and the engine module (DCS, Cheeky, the runtime); scenes other than this one.')
+    sc['profileOverrides'].update({'frameGen': 'Nvidia'})
+    sc['diagnostics'] = dict(sc.get('diagnostics') or {}, logging_enabled='1', vram_registry='1')
+    if lazy:
+        sc['ofxr'] = dict(sc.get('ofxr') or {}, lazy_runtime_evict_ms=str(evict_ms))
+    else:
+        sc['engineIniPre'].setdefault('Suite', {}).update({'VramCount': '1', 'VramCountSec': '20', 'VramCountCreates': '1'})
+    s = Sched().settle()
+    restart_legs(s, o.minutes, o.window, 'evict' if lazy else 'reg')
+    arm(sc, o, name, s)
+    sc['sideEffects'].append('1 DCS start, 1 mission restart (+57..186 MB of DLSS features per load, R134)')
+    return write(o, sc)
+
+
+def plan_fardepth(o, name='fardepth'):
+    def build(sc, s):
+        sc['engineIniPre'].setdefault('Perception', {})['FarDepthOverlayMask'] = '1'
+        sc['engineIniPre']['Log']['VramIntervalSec'] = '10'
+        s.mark('fd on')
+        for k, t in enumerate((60, 60, 50), 1):
+            s.wait(t).add({'do': 'shot', 'name': f'hud{k}'})
+        s.wait(10)
+    sc = plan_simple(o, name, 'D: Far depth R8 overlay mask ([Perception] FarDepthOverlayMask=1, post read in place) on an '
+                     'F-16 HUD scene, 3 min in F1; three DCS window shots for the pilot. Read: the "far depth:" lines (no '
+                     'fallback, no off), vram lines; the pilot looks at the HUD in the shots.', 'The headset image (shots '
+                     'are DCS\'s window); HUDs of other aircraft.', build, fg='foveated')
+    sc['profileOverrides'].update({'frameGen': 'Nvidia'})
+    if o.mission2:
+        sc['mission'] = o.mission2
+        sc['arms'][0]['mission'] = o.mission2
+    return write(o, sc)
+
+
+def plan_trim(o, name='trim'):
+    def build(sc, s):
+        sc['engineIniPre'].setdefault('Dev', {})['TrimAfterFlySec'] = '70'
+        sc['engineIniPre']['Log']['VramIntervalSec'] = '10'
+        f1_windows(s, max(o.minutes, 2.5), o.window, 'trim')
+    sc = plan_simple(o, name, 'H: one IDXGIDevice3::Trim on DCS\'s device 70 s into steady flight ([Dev] TrimAfterFlySec=70), '
+                     'DXGI usage before / after / +2 s / +10 s. Read: the "dxgi trim:" lines; perf lines around it (hitch).',
+                     'Whether the memory stays freed past +10 s under load; other scenes.', build)
+    sc['profileOverrides'].update({'frameGen': 'Nvidia'})
+    return write(o, sc)
+
+
+def plan_vramhog(o, name='vramhog'):
+    hog = os.path.join(o.repo, 'tools', 'vram', 'hog-side.ps1') if o.repo else os.path.normpath(os.path.join(HERE, '..', 'vram', 'hog-side.ps1'))
+    def build(sc, s):
+        s.mark('hog start')
+        s.side(hog, 'vramhog', 300, Steps='0:2048,30:4096,60:6144,90:8192,120:10240,150:12288')
+        f1_windows(s, 5, 30, 'hog')
+    sc = plan_simple(o, name, 'G5: over-budget behaviour with the rig VRAM guard on: vramhog.exe holds 2 GB more every 30 s '
+                     '(2 -> 12 GB) from FLY+25 s. Expected: the guard closes DCS (budget - usage > 512 MB for 20 s) before '
+                     'any freeze. Read: vram-guard.txt, vram.tsv (headroom), vramhog\\hog-steps.tsv, perf lines.',
+                     'Behaviour under other kinds of pressure (another game, a video); the pilot\'s own budget.', build)
+    sc['profileOverrides'].update({'frameGen': 'Nvidia'})
+    sc['sideEffects'].append('holds up to 12 GB of VRAM in a test process during the flight; the guard is expected to close DCS')
+    return write(o, sc)
+
+
+DFR_ARMS = [('qv', {'quadViews': 'QuadViewsFoveated', 'foveatedDlss': False}),
+            ('fsr', {'quadViews': 'None', 'foveatedDlss': True}),
+            ('dlss', {'quadViews': 'None', 'foveatedDlss': False})]
+
+
+def plan_dfr(o, name='dfr'):
+    sc = base(o, name, 'DFR study (LIVE_PLAN, user suggestion 2026-12-07): (i) bundled Quad Views with per-view presets, '
+             '(ii) stereo + eye-tracked Foveated SR (simulated gaze, centre), (iii) stereo + plain DLSS; FG off, DLSS 5 off, '
+             'same Pimax render resolution; per scene. Read: rt (small exact2), fps, GPU frame / pass ms (GpuPassTiming, '
+             'the DLSS pass), DCS VRAM (vramsnap) per arm.', 'The periphery look (pilot\'s eyes); FG and DLSS 5 on top.')
+    sc['profileOverrides'].update({'frameGen': 'Off', 'neuralRendering': False})
+    sc['engineIniPre'].setdefault('D3D', {})['SmallExactLogSec'] = '2'
+    sc['engineIniPre'].setdefault('Suite', {}).update({'GpuPassTiming': '1', 'PassTimelineSec': '10'})
+    scenes = [('ramp', sc['mission'])] + ([('low', o.mission2)] if o.mission2 else [])
+    for scene, miz in scenes:
+        for arm_name, ov in DFR_ARMS:
+            s = Sched().settle()
+            f1_windows(s, o.minutes, o.window, f'dfr {scene} {arm_name}')
+            s.mark('end')
+            arm(sc, o, f'{name}_{scene}_{arm_name}', s, dict(ov))
+            sc['arms'][-1]['mission'] = miz
+    sc['sideEffects'].append(f'{len(sc["arms"])} DCS starts (Quad Views / stereo switch needs a start)')
+    return write(o, sc)
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
-    ap.add_argument('plan', choices=['aa5', 'cadence', 'night', 'heavy', 'live1', 'loadprobe'])
+    ap.add_argument('plan', choices=['aa5', 'cadence', 'night', 'heavy', 'live1', 'loadprobe', 'instr', 'g9copy', 'vramreg',
+                                     'lazyevict', 'fardepth', 'trim', 'vramhog', 'dfr'])
     ap.add_argument('--template', required=True)
     ap.add_argument('--out', required=True)
     ap.add_argument('--profile', choices=['lab', 'pilot'], default='lab')
     ap.add_argument('--mission', default='')
-    ap.add_argument('--tools', default=TOOLS)
+    ap.add_argument('--mission2', default='')   # fardepth: the F-16 HUD scene; dfr: the second scene (low flight)
+    ap.add_argument('--tools', default='')
+    ap.add_argument('--repo', default='')   # the checkout whose tools the rig runs (a placeholder such as @@REPO@@ is kept as is)
     ap.add_argument('--holdpose', action='store_true')
     ap.add_argument('--launches', type=int, default=5)
     ap.add_argument('--minutes', type=float, default=2.0)
@@ -268,6 +452,8 @@ def main(argv=None):
     ap.add_argument('--playlist', action='store_true')
     ap.add_argument('--fg', choices=['foveated', 'normal'], default='foveated')
     o = ap.parse_args(argv)
+    if not o.tools:
+        o.tools = os.path.join(o.repo, 'tools', 'etw') if o.repo else TOOLS
     with open(o.template, encoding='utf-8') as fh:
         o.tpl = json.load(fh)
     for k in ('arms', 'schedule', 'flyOrder'):
@@ -285,9 +471,29 @@ def main(argv=None):
     elif o.plan == 'night':
         plan_night(o)
     elif o.plan == 'live1':
+        keep = o.profile
+        o.profile = 'lab'
         plan_aa5(o, launches=2, name='live1_aa')
+        o.profile = 'pilot'
         plan_cadence(o, launches=2, name='live1_cad')
         plan_heavy(o, name='live1_heavy')
+        o.profile = keep
+    elif o.plan == 'instr':
+        plan_instr(o)
+    elif o.plan == 'g9copy':
+        plan_g9copy(o)
+    elif o.plan == 'vramreg':
+        plan_vramreg(o)
+    elif o.plan == 'lazyevict':
+        plan_vramreg(o, name='lazyevict', evict_ms=3000)
+    elif o.plan == 'fardepth':
+        plan_fardepth(o)
+    elif o.plan == 'trim':
+        plan_trim(o)
+    elif o.plan == 'vramhog':
+        plan_vramhog(o)
+    elif o.plan == 'dfr':
+        plan_dfr(o)
     if o.playlist:
         items = []
         for p in o.written:

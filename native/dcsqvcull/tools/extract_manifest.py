@@ -18,6 +18,21 @@ so new hard-coded addresses cannot slip past the manifest.
 
 Re-run after changing addresses in src/ or after re-deriving them for a new
 DCS build; the manifest records the module timestamps it was derived from.
+
+    python tools/extract_manifest.py --rebase [--dcs-bin DIR] [--out FILE]
+
+Rebase: carries the existing manifest over to the installed DCS build without
+re-reading src/ values (src/ keeps the analysed build's constants and maps
+them per build at run time, e.g. ng_build.h). Every location is located by
+dcs_patch_check.py's signature search (RTTI, import/export name, unique byte
+pattern, vtable slot, data cross reference). A location whose install-time
+FNV checks fail ("changed") or whose pattern is gone ("lost") is taken over
+only when a per-build code table in src/ (ng_build.h kCode<build>: the
+analysed range and hash -> this build's range and hash, for the build whose
+PE timestamp and size the header names) lists every failing check, and the
+listed hash holds at the listed place. Anything else stays as it was and is
+reported under "problems". Signatures and checks are then re-derived on the
+installed binaries; dcs_build records their timestamps.
 """
 from __future__ import annotations
 
@@ -402,13 +417,191 @@ def run_check(c, im, value, by_id):
     return True
 
 
+# Per-build code tables in src/: (file, namespace, module). Rows of kCode<build>
+# are {begin, end, hash, begin', end', hash'}; kStamp<build> / kSize<build> name the build.
+BUILD_MAPS = [("ng_build.h", "ngb", "NGModel.dll")]
+
+
+def build_code_maps(src_dir, bin_dir):
+    """{(module, begin, end, hash): row} for the per-build tables whose build is installed."""
+    found = [f for f in src_scan.scan(src_dir) if any(f["file"] == b[0] for b in BUILD_MAPS)]
+    out = {}
+    for file, ns, module in BUILD_MAPS:
+        p = os.path.join(bin_dir, module)
+        if not os.path.isfile(p):
+            continue
+        im = dcs_sig.Image(p)
+        consts = {f["symbol"]: f for f in found if f["file"] == file}
+        for sym, f in consts.items():
+            mm = re.fullmatch(re.escape(ns) + r"::kStamp(\w+)", sym)
+            if not mm:
+                continue
+            tag = mm.group(1)
+            size = consts.get(f"{ns}::kSize{tag}")
+            if f["value"] != im.timestamp or size is None or size["value"] != im.size:
+                continue
+            rows = {}
+            for g in found:
+                mr = re.fullmatch(re.escape(ns) + r"::kCode" + re.escape(tag) + r"\[(\d+)\]\.(\d)", g["symbol"])
+                if mr and g["file"] == file:
+                    rows.setdefault(int(mr.group(1)), {})[int(mr.group(2))] = g
+            for i, r in sorted(rows.items()):
+                if sorted(r) != list(range(6)):
+                    continue
+                v = [r[k]["value"] for k in range(6)]
+                out[(module, v[0], v[1], v[2])] = {"begin": v[3], "end": v[4], "hash": v[5], "build": tag,
+                                                   "ref": {"file": file, "line": r[0]["line"],
+                                                           "symbol": f"{ns}::kCode{tag}[{i}]"}}
+    return out
+
+
+def rebase(old, src_dir, bin_dir):
+    """The existing manifest carried over to the DCS build in bin_dir (see the module doc)."""
+    import copy
+    import dcs_patch_check
+    res = dcs_patch_check.Checker(old, bin_dir, {}).run()
+    maps = build_code_maps(src_dir, bin_dir)
+    m = copy.deepcopy(old)
+    entries = m["entries"]
+    by_id = {e["id"]: e for e in entries}
+    problems, log = [], []
+    ival = dcs_patch_check.ival
+
+    def new_of(id):
+        e = by_id[id]
+        return ival(e.get("value"))
+
+    # pass 1: values (anchors after their parents)
+    for e in sorted(entries, key=lambda e: (e.get("signature", {}).get("type") == "anchor",)):
+        r = res[e["id"]]
+        st, ov = r["status"], ival(e.get("value"))
+        if st in ("unchanged", "skipped"):
+            continue
+        if st == "moved":
+            e["value"] = r["new"]
+            e["rebased_from"] = {"value": hx(ov), "how": r["how"]}
+            log.append((e["id"], ov, r["new"], r["how"]))
+            continue
+        if st not in ("changed", "lost"):
+            problems.append(f"{e['id']}: {st} ({r['how']}); kept as it was")
+            continue
+        # changed / lost: only through a per-build code table that lists every FNV check
+        rows, other_fail = [], False
+        for c in e.get("checks", []):
+            if c["type"] != "fnv":
+                continue
+            b = ov + c.get("at", 0)
+            rows.append((c, maps.get((e["module"], b, b + c["len"], int(c["hash"], 16)))))
+        fnv_fails = [x for x in r["failed_checks"] if x.startswith("FNV")]
+        other_fail = len(fnv_fails) != len(r["failed_checks"])
+        if not rows or any(row is None for _, row in rows) or other_fail:
+            problems.append(f"{e['id']}: {st} ({r['how']}) {r['failed_checks']}; no per-build table entry, kept")
+            continue
+        anchored = e.get("signature", {}).get("type") == "anchor"
+        first = min(rows, key=lambda x: x[0].get("at", 0))
+        if r["new"] is not None and not anchored:
+            nv = r["new"]
+        elif first[0].get("at", 0) == 0:
+            nv = first[1]["begin"]
+        else:
+            problems.append(f"{e['id']}: {st}, no located value; kept")
+            continue
+        if anchored:
+            # an anchored range (a switch table): the anchor function must address it
+            # (MSVC dispatch `mov r, [base + idx*4 + table]`) from its own .pdata range.
+            pv = new_of(e["anchor"])
+            p_im = dcs_sig.Image(os.path.join(bin_dir, e["module"]))
+            fb = p_im.func_of(pv)
+            refs_it = fb is not None and any(f"+ 0x{nv:x}]" in i.op_str for i in p_im.insns(fb[0], fb[1]))
+            if not refs_it:
+                problems.append(f"{e['id']}: {e['anchor']} (0x{pv:x}) does not address the table place 0x{nv:x}; kept")
+                continue
+        ok = True
+        for c, row in rows:
+            if row["begin"] - nv < 0:
+                ok = False
+        if not ok:
+            problems.append(f"{e['id']}: table ranges start before 0x{nv:x}; kept")
+            continue
+        for c, row in rows:
+            c["at"] = row["begin"] - nv
+            c["len"] = row["end"] - row["begin"]
+            c["hash"] = hx(row["hash"])
+            ref = dict(row["ref"])
+            c.setdefault("refs", [])
+            if ref not in c["refs"]:
+                c["refs"].append(ref)
+            c["per_build"] = row["build"]
+        how = (r["how"] if r["new"] is not None and not anchored else "per-build table") + \
+            f"; FNV checks from {', '.join(sorted({row['ref']['symbol'] for _, row in rows}))}"
+        e["value"] = nv
+        e["rebased_from"] = {"value": hx(ov), "how": how}
+        log.append((e["id"], ov, nv, how))
+
+    # pass 2: re-derive signatures and checks on the installed binaries
+    for e in entries:
+        for k in ("value", "vtable_rva", "target", "anchor_delta"):
+            if isinstance(e.get(k), str):
+                e[k] = int(e[k], 16)
+    images = {}
+    order = {"vtable": 0, "export": 1, "iat_import": 1, "function": 2, "data": 2, "instruction": 2, "external": 2,
+             "vtable_slot": 3, "call_site": 4, "code_hash": 5}
+    for e in sorted(entries, key=lambda e: (order[e["kind"]], e.get("signature", {}).get("type") == "anchor")):
+        if e["kind"] == "external":
+            continue
+        if e["module"] not in images:
+            p = os.path.join(bin_dir, e["module"])
+            images[e["module"]] = dcs_sig.Image(p) if os.path.isfile(p) else None
+        im = images[e["module"]]
+        if im is None:
+            problems.append(f"{e['id']}: {e['module']} not found in {bin_dir}")
+            continue
+        try:
+            derive(e, im, by_id, problems)
+        except Exception as ex:  # keep going; report
+            problems.append(f"{e['id']}: derivation failed: {ex!r}")
+    entries.sort(key=lambda e: (e["module"], order[e["kind"]], e.get("value") or 0, e["id"]))
+    for e in entries:
+        for k in ("value", "vtable_rva", "target", "anchor_delta"):
+            if isinstance(e.get(k), int):
+                e[k] = hx(e[k])
+    m["rebased_from_build"] = old.get("rebased_from_build") or old["dcs_build"]
+    m["dcs_build"] = {mod: {"timestamp": hx(i.timestamp), "size_of_image": hx(i.size)}
+                      for mod, i in sorted(images.items()) if i}
+    m["no_unique_pattern"] = [e["id"] for e in entries if needs_pattern(e) and
+                              (e.get("signature", {}).get("matches") != 1 or e.get("signature", {}).get("weak"))]
+    m["problems"] = problems
+    return m, log
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--dcs-bin", help="DCS bin folder (default: $DCS_BIN, else the installed DCS from the registry)")
     ap.add_argument("--src", default=os.path.join(HERE, "..", "src"))
     ap.add_argument("--out", default=os.path.join(HERE, "hooks_manifest.json"))
+    ap.add_argument("--rebase", action="store_true",
+                    help="carry the existing manifest (--manifest) over to the installed DCS by signature")
+    ap.add_argument("--manifest", default=os.path.join(HERE, "hooks_manifest.json"), help="with --rebase: the input")
     a = ap.parse_args()
     bin_dir = dcs_sig.dcs_bin_dir(a.dcs_bin)
+    if a.rebase:
+        with open(a.manifest, encoding="utf-8") as f:
+            old = json.load(f)
+        m, log = rebase(old, os.path.abspath(a.src), bin_dir)
+        print(f"DCS bin: {bin_dir}")
+        for id, ov, nv, how in log:
+            print(f"  {id:58s} 0x{ov:x} -> 0x{nv:x}  ({how})")
+        print(f"{len(log)} of {len(m['entries'])} locations rebased")
+        if m["problems"]:
+            print("problems (nothing written):")
+            for x in m["problems"]:
+                print("  " + x)
+            sys.exit(1)
+        with open(a.out, "w", encoding="utf-8", newline="\n") as f:
+            json.dump(m, f, indent=1)
+            f.write("\n")
+        print(f"-> {a.out}")
+        return
     m = build(os.path.abspath(a.src), bin_dir)
     with open(a.out, "w", encoding="utf-8", newline="\n") as f:
         json.dump(m, f, indent=1)

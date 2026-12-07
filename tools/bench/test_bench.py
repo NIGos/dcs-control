@@ -86,6 +86,39 @@ with tempfile.TemporaryDirectory() as root:
           and [b.split()[-1] for b in blocks[:4]] == ['off', 'on', 'on', 'off'], 'rigplan night: <= 2 levers per flight, ABBA minute blocks', o)
     labels = [x['label'] for x in s1 if x['do'] == 'mark']
     check(labels[0] == 'aa' and 'aa2' in labels and labels[-1] == 'end', 'rigplan night: A/A first and last')
+    # live-prep 2026-12-07: the first live block's plans
+    def plan(name, *more):
+        c, o = run('rigplan.py', [name, '--template', tpl, '--out', out] + list(more))
+        return c, o, json.load(open(os.path.join(out, f'{name}.json')))
+    c, o, sc = plan('instr', '--holdpose')
+    bb = [x['set']['BlackBox'] for x in sc['arms'][0]['schedule'] if x['do'] == 'engineini' and 'BlackBox' in x.get('set', {})]
+    check(c == 0 and bb[:4] == ['0', '1', '1', '0'] and sc['profileOverrides']['frameGen'] == 'Off',
+          'rigplan instr: black box ABBA 0/1/1/0 through engineini, FG off (lab)', o)
+    c, o, sc = plan('g9copy', '--profile', 'pilot')
+    check(c == 0 and [a['fgMode'] for a in sc['arms']] == ['normal', 'foveated'] and sc['diagnostics'].get('copy_timers') == '1'
+          and sc['diagnostics'].get('logging_enabled') == '1', 'rigplan g9copy: normal and foveated arms, copy_timers on', o)
+    c, o, sc = plan('vramreg', '--profile', 'pilot')
+    s0 = sc['arms'][0]['schedule']; ri = [i for i, x in enumerate(s0) if x['do'] == 'restart']
+    check(c == 0 and sc['diagnostics'].get('vram_registry') == '1' and len(ri) == 1 and all(x.get('leg') == 2 for x in s0[ri[0] + 1:])
+          and not any(x.get('leg') for x in s0[:ri[0]]), 'rigplan vramreg: registry on, one mission restart, later actions leg 2', o)
+    c, o, sc = plan('lazyevict', '--profile', 'pilot')
+    check(c == 0 and sc['ofxr'].get('lazy_runtime_evict_ms') == '3000' and any(x['do'] == 'restart' for x in sc['arms'][0]['schedule']),
+          'rigplan lazyevict: lazy_runtime_evict_ms=3000 with the registry flight', o)
+    c, o, sc = plan('fardepth', '--profile', 'pilot', '--mission2', r'C:\m\low.miz')
+    check(c == 0 and sc['engineIniPre']['Perception']['FarDepthOverlayMask'] == '1' and sc['arms'][0]['mission'] == r'C:\m\low.miz'
+          and len([x for x in sc['arms'][0]['schedule'] if x['do'] == 'shot']) == 3, 'rigplan fardepth: mask on, F-16 mission, 3 HUD shots', o)
+    c, o, sc = plan('trim', '--profile', 'pilot')
+    check(c == 0 and sc['engineIniPre']['Dev']['TrimAfterFlySec'] == '70' and sc['seconds'] >= 160, 'rigplan trim: TrimAfterFlySec=70, flight past +10 s', o)
+    c, o, sc = plan('vramhog', '--profile', 'pilot', '--repo', r'C:\r')
+    side = [x for x in sc['arms'][0]['schedule'] if x['do'] == 'sidescript']
+    check(c == 0 and len(side) == 1 and side[0]['script'] == r'C:\r\tools\vram\hog-side.ps1' and side[0]['args']['Steps'].startswith('0:2048'),
+          'rigplan vramhog: hog-side sidescript from --repo, ramp from 2 GB', o)
+    c, o, sc = plan('dfr', '--mission2', r'C:\m\low.miz')
+    po = [a['profileOverrides'] for a in sc['arms']]
+    check(c == 0 and len(sc['arms']) == 6 and sc['profileOverrides']['frameGen'] == 'Off'
+          and [p['quadViews'] for p in po[:3]] == ['QuadViewsFoveated', 'None', 'None'] and [p['foveatedDlss'] for p in po[:3]] == [False, True, False]
+          and sc['arms'][3]['mission'] == r'C:\m\low.miz' and sc['engineIniPre']['Suite']['GpuPassTiming'] == '1',
+          'rigplan dfr: 3 arms (QV / foveated SR / plain DLSS) x 2 scenes, FG off, GPU pass timing', o)
 
     # ---- launchvar: 5 launches, between sd 0.30 ms, within (window) sd 0.10 ms
     rng = random.Random(7)

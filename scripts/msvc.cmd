@@ -1,4 +1,10 @@
 @echo off
+rem A ctest run waits for someone else's quiet lock and refuses timing suites while the pilot uses the PC
+rem (scripts/quiet-lock-gate.ps1, docs/DEVELOPING.md "The quiet lock"). DCSC_LOCK_OWNER=<name>: the caller holds the lock.
+if /i not "%~1"=="ctest" goto :toolset
+pwsh -NoProfile -File "%~dp0quiet-lock-gate.ps1" %*
+if errorlevel 1 exit /b %errorlevel%
+:toolset
 setlocal
 rem Locate the newest Visual Studio or Build Tools with the x64 C++ toolset instead of a fixed install path.
 set "VSWHERE=%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe"

@@ -5,12 +5,16 @@
 # so nothing built this way can be published, and no stamp has to be written by hand. The first phase must still pass.
 # When everything passes the stamp is a full one, -LocalOnly or not.
 # -BuildOnly: configure and build, then stop: no test, no stamp (the stamp of an earlier build is left as it is).
-param([string]$LocalOnly, [switch]$BuildOnly)
+# -LockOwner <name>: the caller holds artifacts\.lane\quiet.lock under that name (same as DCSC_LOCK_OWNER): the build and
+# the pacing phase run under it instead of waiting for it (scripts/quiet-lock.ps1). While the pilot uses the PC
+# (pilot-busy.flag) the pacing phase is refused like DCSC_SKIP_TIMING_TESTS=1: no stamp, or a local-only one.
+param([string]$LocalOnly, [switch]$BuildOnly, [string]$LockOwner)
 $ErrorActionPreference = 'Stop'
 $workspaceRoot = Split-Path -Parent $PSScriptRoot
 . (Join-Path $PSScriptRoot 'build-jobs.ps1')  # Get-BuildJobs: the compile jobs at once
 $sdkRoot = Join-Path $workspaceRoot 'external/ofxr/external/FidelityFX-SDK-v1.1.4'
 $wrapper = Join-Path $PSScriptRoot 'msvc.cmd'
+if ($LockOwner) { $env:DCSC_LOCK_OWNER = $LockOwner }   # msvc.cmd's ctest gate reads it
 if (-not (Test-Path -LiteralPath $sdkRoot)) {
     & git clone --depth 1 --filter=blob:none --sparse --branch v1.1.4 https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK.git $sdkRoot
     if ($LASTEXITCODE -ne 0) { throw 'FidelityFX download failed.' }
@@ -252,11 +256,13 @@ if ($unpaired.Count) { throw "OFXR fork tests labelled pacing but not alone: $($
 & $wrapper ctest --test-dir $forkBuild --output-on-failure --parallel 2 --timeout 300 -LE "`"bench|^alone$`"" -E tray_lifecycle
 if ($LASTEXITCODE -ne 0) { throw 'OFXR fork tests failed.' }
 . (Join-Path $PSScriptRoot 'build-stamp.ps1')
-if ($env:DCSC_SKIP_TIMING_TESTS -eq '1') {
-    # An intermediate build while a game is running (the pacing tests need a quiet CPU): no stamp, so
-    # build-release.ps1 refuses this DLL until a build with the pacing tests has passed.
-    Write-Host 'Pacing tests skipped (DCSC_SKIP_TIMING_TESTS=1): this build is not stamped for a release.'
-    if ($LocalOnly) { Save-BuildStamp 'ofxr' -LocalOnly "$LocalOnly (pacing tests skipped)" }
+$pacingRefused = $env:DCSC_SKIP_TIMING_TESTS -ne '1' -and -not (Test-TimingAllowed 'OFXR pacing phase' $LockOwner)
+if ($env:DCSC_SKIP_TIMING_TESTS -eq '1' -or $pacingRefused) {
+    # An intermediate build while a game is running or the pilot uses the PC (the pacing tests need a quiet CPU): no
+    # stamp, so build-release.ps1 refuses this DLL until a build with the pacing tests has passed.
+    $skipWhy = if ($pacingRefused) { 'pilot-busy.flag' } else { 'DCSC_SKIP_TIMING_TESTS=1' }
+    Write-Host "Pacing tests skipped ($skipWhy): this build is not stamped for a release."
+    if ($LocalOnly) { Save-BuildStamp 'ofxr' -LocalOnly "$LocalOnly (pacing tests skipped: $skipWhy)" }
     else { Remove-Item -LiteralPath (Get-BuildStampPath 'ofxr') -Force -ErrorAction SilentlyContinue }
     return
 }

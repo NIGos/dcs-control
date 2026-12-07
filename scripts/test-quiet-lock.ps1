@@ -1,0 +1,134 @@
+#Requires -Version 7
+# Tests for scripts/quiet-lock.ps1, scripts/quiet-lock-gate.ps1 and msvc.cmd's ctest gate, on a private lane in TEMP
+# (DCSC_QUIET_LOCK / DCSC_PILOT_BUSY): the machine's real lock and flag are never read or written. No build, no GPU.
+#   pwsh -NoProfile -File scripts\test-quiet-lock.ps1
+$ErrorActionPreference = 'Stop'
+$lane = Join-Path ([IO.Path]::GetTempPath()) ("dcsc-quietlock-test-" + [Guid]::NewGuid().ToString('N').Substring(0, 8))
+New-Item -ItemType Directory -Path $lane | Out-Null
+$saved = @{}
+foreach ($n in 'DCSC_QUIET_LOCK', 'DCSC_PILOT_BUSY', 'DCSC_LOCK_OWNER', 'DCSC_QUIET_WAIT_SEC', 'DCSC_QUIET_POLL_SEC') { $saved[$n] = [Environment]::GetEnvironmentVariable($n) }
+$env:DCSC_QUIET_LOCK = Join-Path $lane 'quiet.lock'
+$env:DCSC_PILOT_BUSY = Join-Path $lane 'pilot-busy.flag'
+Remove-Item Env:DCSC_LOCK_OWNER -ErrorAction SilentlyContinue
+$script:fail = 0; $script:pass = 0
+function Check([string]$Name, [bool]$Ok) {
+    if ($Ok) { $script:pass++ } else { $script:fail++; Write-Host "FAIL $Name" }
+}
+function Set-Lock([string]$Text) { Set-Content -LiteralPath $env:DCSC_QUIET_LOCK -Value $Text -Encoding utf8 }
+function Clear-Lane { Remove-Item -LiteralPath $env:DCSC_QUIET_LOCK, $env:DCSC_PILOT_BUSY -Force -ErrorAction SilentlyContinue }
+$gate = Join-Path $PSScriptRoot 'quiet-lock-gate.ps1'
+function Invoke-Gate([string[]]$GateArgs) {
+    & pwsh -NoProfile -File $gate @GateArgs *> $null
+    return $LASTEXITCODE
+}
+try {
+    . (Join-Path $PSScriptRoot 'quiet-lock.ps1')
+    . $gate   # functions only (Test-TimingCtest)
+
+    $l = Get-QuietLane
+    Check 'lane from DCSC_QUIET_LOCK' ($l.Lock -eq [IO.Path]::GetFullPath($env:DCSC_QUIET_LOCK))
+    Check 'busy flag from DCSC_PILOT_BUSY' ($l.Busy -eq [IO.Path]::GetFullPath($env:DCSC_PILOT_BUSY))
+    $b = $env:DCSC_PILOT_BUSY; Remove-Item Env:DCSC_PILOT_BUSY
+    Check 'busy flag next to the lock by default' ((Get-QuietLane).Busy -eq (Join-Path $lane 'pilot-busy.flag'))
+    $env:DCSC_PILOT_BUSY = $b
+
+    # Owner parsing
+    Clear-Lane
+    Check 'no lock: owner null' ($null -eq (Get-QuietLockOwner))
+    Check 'no lock: not foreign' (-not (Test-QuietLockForeign))
+    Set-Lock 'bench-runner, OFXR pacing, started 19:40, 30 min'
+    Check 'owner = first comma field' ((Get-QuietLockOwner) -eq 'bench-runner')
+    Set-Lock 'live-prep block1 started 21:00 90'
+    Check 'owner = first word without comma' ((Get-QuietLockOwner) -eq 'live-prep')
+    Set-Lock 'release matrix (tools\release-matrix\run-matrix.ps1, pid 1), started 10:00, expected 40 minutes'
+    Check 'matrix text: owner release' ((Get-QuietLockOwner) -eq 'release')
+    Set-Lock ''
+    Check 'empty lock: owner empty' ((Get-QuietLockOwner) -eq '')
+    Check 'empty lock: foreign even with an owner' (Test-QuietLockForeign 'x')
+
+    # Foreign or own
+    Set-Lock 'bench-runner, OFXR pacing, started 19:40, 30 min'
+    Check 'other owner: foreign' (Test-QuietLockForeign)
+    Check 'param owner matches: own' (-not (Test-QuietLockForeign 'bench-runner'))
+    Check 'case-insensitive owner' (-not (Test-QuietLockForeign 'Bench-Runner'))
+    Check 'prefix is not the owner' (Test-QuietLockForeign 'bench')
+    $env:DCSC_LOCK_OWNER = 'bench-runner'
+    Check 'env owner matches: own' (-not (Test-QuietLockForeign))
+    Check 'param wins over env' (Test-QuietLockForeign 'someone-else')
+    Remove-Item Env:DCSC_LOCK_OWNER
+
+    # Wait-QuietLock
+    Clear-Lane
+    Check 'no lock: no wait' ((Wait-QuietLock -What 't' -TimeoutSec 5 -PollSec 1) -eq 0)
+    Set-Lock 'bench-runner, x'
+    $threw = $false; try { [void](Wait-QuietLock -What 't' -TimeoutSec 0) } catch { $threw = $_.Exception.Message -match 'not started' }
+    Check 'foreign lock, timeout 0: throws' $threw
+    $env:DCSC_QUIET_WAIT_SEC = '0'
+    $threw = $false; try { [void](Wait-QuietLock -What 't') } catch { $threw = $true }
+    Check 'DCSC_QUIET_WAIT_SEC=0: throws' $threw
+    Remove-Item Env:DCSC_QUIET_WAIT_SEC
+    Check 'own lock: no wait' ((Wait-QuietLock -What 't' -LockOwner 'bench-runner' -TimeoutSec 0) -eq 0)
+    $job = Start-ThreadJob -ScriptBlock { param($p) Start-Sleep -Seconds 2; Remove-Item -LiteralPath $p -Force } -ArgumentList $env:DCSC_QUIET_LOCK
+    $w = Wait-QuietLock -What 't' -TimeoutSec 30 -PollSec 1
+    $job | Wait-Job | Remove-Job
+    Check 'waits until the lock is released' ($w -ge 1 -and $w -le 10 -and -not (Test-Path -LiteralPath $env:DCSC_QUIET_LOCK))
+
+    # Test-TimingAllowed
+    Clear-Lane
+    Check 'quiet lane: timing allowed' (Test-TimingAllowed 't')
+    New-Item -ItemType File -Path $env:DCSC_PILOT_BUSY | Out-Null
+    Check 'pilot busy: timing refused' (-not (Test-TimingAllowed 't'))
+    Check 'pilot busy: refused even for the lock owner' (-not (Test-TimingAllowed 't' 'bench-runner'))
+    Clear-Lane
+
+    # Which ctest runs are timing runs
+    Check 'plain ctest: not timing' (-not (Test-TimingCtest @('--test-dir', 'x', '--output-on-failure')))
+    Check '-LE bench (exclusion): not timing' (-not (Test-TimingCtest @('-LE', 'bench|^alone$')))
+    Check '-L ^alone$: timing' (Test-TimingCtest @('-L', '"^alone$"'))
+    Check '-L bench: timing' (Test-TimingCtest @('--test-dir', 'x', '-L', 'bench'))
+    Check '--label-regex=pacing: timing' (Test-TimingCtest @('--label-regex=pacing'))
+    $env:QV_BBOX_PERF = '1'
+    Check 'QV_BBOX_PERF=1: timing' (Test-TimingCtest @('--test-dir', 'x'))
+    $env:QV_BBOX_PERF = '0'
+    Check 'QV_BBOX_PERF=0: not timing' (-not (Test-TimingCtest @('--test-dir', 'x')))
+    Remove-Item Env:QV_BBOX_PERF
+
+    # The gate script and msvc.cmd (exit codes; msvc.cmd stops before the toolset when the gate says no)
+    Clear-Lane
+    Check 'gate: quiet lane, plain ctest = 0' ((Invoke-Gate @('--test-dir', 'x')) -eq 0)
+    New-Item -ItemType File -Path $env:DCSC_PILOT_BUSY | Out-Null
+    Check 'gate: pilot busy, plain ctest = 0' ((Invoke-Gate @('--test-dir', 'x')) -eq 0)
+    Check 'gate: pilot busy, -L alone = 3' ((Invoke-Gate @('--test-dir', 'x', '-L', '^alone$')) -eq 3)
+    Remove-Item -LiteralPath $env:DCSC_PILOT_BUSY
+    Set-Lock 'bench-runner, x'
+    $env:DCSC_QUIET_WAIT_SEC = '0'
+    Check 'gate: foreign lock, no wait = 4' ((Invoke-Gate @('--test-dir', 'x')) -eq 4)
+    $env:DCSC_LOCK_OWNER = 'bench-runner'
+    Check 'gate: own lock = 0' ((Invoke-Gate @('--test-dir', 'x', '-L', 'alone')) -eq 0)
+    Remove-Item Env:DCSC_LOCK_OWNER
+    & cmd /d /c "`"$(Join-Path $PSScriptRoot 'msvc.cmd')`" ctest --test-dir x" *> $null
+    Check 'msvc.cmd ctest: foreign lock stops it (4)' ($LASTEXITCODE -eq 4)
+    Remove-Item Env:DCSC_QUIET_WAIT_SEC
+    Clear-Lane
+    New-Item -ItemType File -Path $env:DCSC_PILOT_BUSY | Out-Null
+    & cmd /d /c "`"$(Join-Path $PSScriptRoot 'msvc.cmd')`" ctest --test-dir x -L bench" *> $null
+    Check 'msvc.cmd ctest -L bench: pilot busy stops it (3)' ($LASTEXITCODE -eq 3)
+    Clear-Lane
+
+    # build-jobs.ps1: Get-BuildJobs waits once for a foreign lock, then counts as usual
+    Set-Lock 'bench-runner, x'
+    $env:DCSC_QUIET_WAIT_SEC = '0'
+    $r = & pwsh -NoProfile -Command ". '$(Join-Path $PSScriptRoot 'build-jobs.ps1')'; try { Get-BuildJobs; 'NOTHROW' } catch { 'THREW' }"
+    Check 'Get-BuildJobs: foreign lock, no wait = throws' (($r | Select-Object -Last 1) -eq 'THREW')
+    $r = & pwsh -NoProfile -Command "`$LockOwner = 'bench-runner'; . '$(Join-Path $PSScriptRoot 'build-jobs.ps1')'; Get-BuildJobs"
+    Check 'Get-BuildJobs: caller owns the lock (-LockOwner) = job count' (($r | Select-Object -Last 1) -match '^\d+$')
+    Remove-Item Env:DCSC_QUIET_WAIT_SEC
+    Clear-Lane
+    $r = & pwsh -NoProfile -Command ". '$(Join-Path $PSScriptRoot 'build-jobs.ps1')'; Get-BuildJobs"
+    Check 'Get-BuildJobs: no lock = job count' (($r | Select-Object -Last 1) -match '^\d+$')
+} finally {
+    foreach ($n in $saved.Keys) { [Environment]::SetEnvironmentVariable($n, $saved[$n]) }
+    Remove-Item -LiteralPath $lane -Recurse -Force -ErrorAction SilentlyContinue
+}
+Write-Host "quiet-lock tests: $script:pass passed, $script:fail failed"
+if ($script:fail) { exit 1 }
