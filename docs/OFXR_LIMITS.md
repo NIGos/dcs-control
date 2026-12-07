@@ -161,6 +161,7 @@ line each, and the off arm is what the `*_off` tests run) unless marked otherwis
 | `foveated_uncovered_exact` | 0080 | 0 | unshipped experiment |
 | `[diagnostics] hud_capture` | 0053 | 0 | developer capture |
 | `[diagnostics] join_probe` | 0150 | 0 | developer diagnostic: the JoinProbe (records 913, 914, 916); also on with `frame_records=1` |
+| `[diagnostics] copy_timers` | 0156 | 0 | developer diagnostic: GPU timestamps around every OFXR copy (bridge, history, current, repeat, prime, HUD clean copy, backups and restore, cockpit mask copy queue), one `copy_gpu` record per application frame and kind (`result` kind, `dur_us` GPU us, `a` copies, `b` bytes, `c` frame + untimed copies << 40); parser `tools\rig\copy_gpu.py`. Off: one relaxed load per frame, no query heap |
 | `vulkan_bridge`, `control_event`, `frame_generation` | upstream | 1 / empty / - | upstream's own |
 
 **Written by the app with one constant value.**
