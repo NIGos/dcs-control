@@ -161,6 +161,14 @@ struct ConfiguredNvidiaOptions {
 [[nodiscard]] bool read_free_cadence(
     const std::filesystem::path& module_directory) noexcept;
 
+// DCS Control (0190). `[ofxr] frame_contract`: read DCS Control's frame
+// contract (Local\DcsVrFrameContract_v1; xrfg/frame_contract_reader.hpp):
+// tag each application frame with DCS's content time and log the display vs
+// content step once a second (adaptive_switch result 41). Measure only. Off
+// unless set to 1. Read at each session's start.
+[[nodiscard]] bool read_frame_contract(
+    const std::filesystem::path& module_directory) noexcept;
+
 // DCS Control (0160). `[ofxr] max_extra_latency_ms`: under free cadence, a
 // frame whose told time lies more than this past what adaptive cadence's own
 // level would tell it gets adaptive cadence's level and hold instead. 0 (the

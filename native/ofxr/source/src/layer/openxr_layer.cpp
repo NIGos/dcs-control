@@ -14,6 +14,7 @@
 #include "xrfg/smooth_cursor_templates.hpp"
 #include "xrfg/latency_control.hpp"
 #include "xrfg/free_cadence.hpp" // DCS Control (0160)
+#include "xrfg/frame_contract_reader.hpp" // DCS Control (0190)
 #include "xrfg/embedded_control.hpp"
 #include "xrfg/provider_api.hpp"
 #include <atomic>
@@ -2313,6 +2314,33 @@ void log_free_cadence_event(
         frames,
         lead_us | (static_cast<std::uint64_t>(std::min<std::uint32_t>(samples, 0xffffU)) << 32) |
             (static_cast<std::uint64_t>(std::min<std::uint32_t>(late, 0xffffU)) << 48));
+}
+
+// DCS Control (0190): the frame contract's reader (`[ofxr] frame_contract`,
+// read at each session's start; see xrfg/frame_contract_reader.hpp). Measure
+// only: it tags the application's frames with DCS's content time and logs the
+// display-vs-content step once a second; nothing it reads moves a frame.
+std::atomic<bool> frame_contract_on{false};
+xrfg::frame_contract::Reader& frame_contract_reader() {
+    static xrfg::frame_contract::Reader reader;
+    return reader;
+}
+
+// DCS Control (0190): adaptive_switch result 41 (see bridge_flight_logger.hpp).
+void log_frame_contract_window(const xrfg::frame_contract::Window& w) noexcept {
+    const auto us = [](double ms) {
+        return static_cast<std::uint64_t>(std::clamp(ms * 1000.0 + 0.5, 0.0, 4294967295.0));
+    };
+    xrfg::bridge_flight_logger().event(
+        xrfg::BridgeFlightOperation::adaptive_switch,
+        41,
+        1,
+        static_cast<std::uint64_t>(std::min<std::uint32_t>(w.frames, 0xffffU)) |
+            (static_cast<std::uint64_t>(std::min<std::uint32_t>(w.tagged, 0xffffU)) << 16) |
+            (static_cast<std::uint64_t>(std::min<std::uint32_t>(w.pose, 0xffffU)) << 32) |
+            (static_cast<std::uint64_t>(std::min<std::uint32_t>(w.outliers, 0xffU)) << 48) |
+            (static_cast<std::uint64_t>(std::min<std::uint32_t>(w.scene_changes, 0xffU)) << 56),
+        us(w.sd()) | (us(w.p95_abs()) << 32));
 }
 
 // DCS Control (0160): free cadence starts over (samples forgotten; the waits
@@ -7302,6 +7330,14 @@ XrResult layer_create_session_impl(
     // controller keeps the configuration through every start().
     state->cadence_preference =
         xrfg::implicit_layer::read_cadence_preference(current_layer_directory());
+    // DCS Control (0190): the frame contract's reader, measure only.
+    {
+        const bool contract = xrfg::implicit_layer::read_frame_contract(current_layer_directory());
+        frame_contract_on.store(contract);
+        if (contract) {
+            xrfg::bridge_flight_logger().event(xrfg::BridgeFlightOperation::adaptive_switch, 41, 0, 0, 0);
+        }
+    }
     // DCS Control (0160): free cadence, only with adaptive cadence.
     state->free_cadence_configured = state->cadence_configured &&
         xrfg::implicit_layer::read_free_cadence(current_layer_directory());
@@ -22641,6 +22677,16 @@ XRAPI_ATTR XrResult XRAPI_CALL layer_end_frame(
         handle_value(session),
         end_info ? static_cast<std::uint64_t>(end_info->displayTime) : 0,
         end_info ? end_info->layerCount : 0);
+    // DCS Control (0190): the frame contract's tag and window (measure only).
+    if (frame_contract_on.load(std::memory_order_relaxed) && end_info != nullptr) {
+        try {
+            xrfg::frame_contract::Window window;
+            if (frame_contract_reader().on_end_frame(end_info->displayTime, window)) {
+                log_frame_contract_window(window);
+            }
+        } catch (...) {
+        }
+    }
     const XrResult result = guard_c_api_boundary([&] {
         return layer_end_frame_impl(session, end_info);
     });

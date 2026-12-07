@@ -308,6 +308,11 @@ bool read_free_cadence(const std::filesystem::path& module_directory) noexcept {
     return read_ofxr_switch(module_directory, L"free_cadence", false);
 }
 
+// DCS Control (0190): off unless set to 1.
+bool read_frame_contract(const std::filesystem::path& module_directory) noexcept {
+    return read_ofxr_switch(module_directory, L"frame_contract", false);
+}
+
 // DCS Control (0160): 0 (no cap) unless set, at most 200.
 std::uint32_t read_max_extra_latency_ms(
     const std::filesystem::path& module_directory) noexcept {

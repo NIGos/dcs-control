@@ -369,6 +369,15 @@ enum class BridgeFlightOperation : std::uint32_t {
     //      (bits 0-31, signed 32-bit), the samples in the window (32-47), the
     //      late frames in the late window (48-63). Its frames' cadences are in
     //      result=6 of adaptive_throughput, as adaptive cadence's.
+    //   41 (DCS Control 0190) the frame contract's reader (`[ofxr]
+    //      frame_contract`; xrfg/frame_contract_reader.hpp): a= 0 configured
+    //      (at the session's start), 1 a window (once a second); b= the
+    //      application frames (bits 0-15), those found in the contract by
+    //      display time (16-31), of them with DCS's own content time (32-47),
+    //      |d(display) - d(content)| over 50 ms (48-55), scene generation
+    //      changes (56-63); c= sd of d(display) - d(content) between
+    //      consecutive found frames of one scene in us (bits 0-31), the p95 of
+    //      its absolute value in us (32-63).
     // DCS Control (0047): for results 1-7, c's p90 is bits 0-31; bits 32-39
     // are the back-off level the switch left (3X holds 5 s doubled per
     // level, at most 40 s, before it may leave; see AdaptiveConfig::
