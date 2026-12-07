@@ -2853,13 +2853,21 @@ replace('src/support_report.cpp', '''    out << "nr_brightness_match=" << s.nr_b
 ''')
 
 # A1 tests. Fixture SR that copies its input into its output (tiled), so DCS's output follows each frame's render.
-replace('tests/fake_ngx.cpp', 'bool copy_nr_color{};\n', 'bool copy_nr_color{};\nbool copy_sr_color{}; // DCS Control (A1)\n')
+replace('tests/fake_ngx.cpp', 'bool copy_nr_color{};\n', 'bool copy_nr_color{};\nbool copy_sr_color{}, remove_device_next{}; // DCS Control (A1)\n')
 replace('tests/fake_ngx.cpp', 'EXPORT void CheekyFakeCopyNrColor(bool enabled) { copy_nr_color = enabled; }\n',
     'EXPORT void CheekyFakeCopyNrColor(bool enabled) { copy_nr_color = enabled; }\n'
-    'EXPORT void CheekyFakeCopySrColor(bool enabled) { copy_sr_color = enabled; }\n')
+    'EXPORT void CheekyFakeCopySrColor(bool enabled) { copy_sr_color = enabled; }\n'
+    '// DCS Control (A1): the next D3D12 evaluation removes its device (ID3D12Device5::RemoveDevice) and fails.\n'
+    'EXPORT void CheekyFakeRemoveDeviceOnNextEvaluation(bool enabled) { remove_device_next = enabled; }\n')
 replace('tests/fake_ngx.cpp', '''    if (ngx_succeeded(result) && copy_nr_color) {
         ID3D12Resource* color{}; ID3D12Resource* output{};
-        params->Get("DLSSNR.Color", &color);''', '''    if (ngx_succeeded(result) && copy_sr_color) { // DCS Control (A1): SR output = its input, tiled
+        params->Get("DLSSNR.Color", &color);''', '''    if (remove_device_next) { // DCS Control (A1): the device is removed during this evaluation
+        remove_device_next = false;
+        Microsoft::WRL::ComPtr<ID3D12Device5> device;
+        if (SUCCEEDED(list->GetDevice(IID_PPV_ARGS(&device)))) device->RemoveDevice();
+        return 0xBAD00007U;
+    }
+    if (ngx_succeeded(result) && copy_sr_color) { // DCS Control (A1): SR output = its input, tiled
         ID3D12Resource* color{}; ID3D12Resource* output{};
         params->Get("Color", &color); params->Get("Output", &output);
         if (color && output) {
@@ -2885,7 +2893,7 @@ replace('tests/fake_ngx.cpp', '''    if (ngx_succeeded(result) && copy_nr_color)
     if (ngx_succeeded(result) && copy_nr_color) {
         ID3D12Resource* color{}; ID3D12Resource* output{};
         params->Get("DLSSNR.Color", &color);''')
-replace('tests/fake_ngx.cpp', '#include <atomic>\n', '#include <atomic>\n#include <algorithm>\n')
+replace('tests/fake_ngx.cpp', '#include <atomic>\n', '#include <atomic>\n#include <algorithm>\n#include <d3d12.h>\n#include <wrl/client.h>\n')
 shutil.copyfile(root / 'patches/cheeky/dcs_transport_worker_tests.inc', source / 'tests/dcs_transport_worker_tests.inc')
 shutil.copyfile(root / 'patches/cheeky/dcs_transport_worker_unit_tests.inc', source / 'tests/dcs_transport_worker_unit_tests.inc')
 replace('tests/runtime_host_tests.cpp', '#include "dcs_transport_exposure_tests.inc"\n',
@@ -2896,7 +2904,9 @@ replace('tests/runtime_host_tests.cpp', '''            else if (arg == "--transp
             else if (arg.starts_with("--transport-dcs-worker")) { // DCS Control (A1): dcs_transport_worker_tests.inc
                 transport = dx11 = dcs_deferred_mode = true; dcs_deferred_scenario = 6;
                 const auto mode = arg.substr(22);
-                dcs_worker_scenario = mode.empty() ? 0 : mode == "-sr-fail" ? 1 : mode == "-nr-fail" ? 2 : mode == "-timing" ? 3 : -1;
+                dcs_worker_scenario = mode.empty() ? 0 : mode == "-sr-fail" ? 1 : mode == "-nr-fail" ? 2 : mode == "-timing" ? 3
+                    : mode == "-device-removed" ? 4 : mode == "-device-removed-key-off" ? 5 : mode == "-inline" ? 6 : mode == "-device-removed-nr" ? 7 : -1;
+                if (dcs_worker_scenario == 6) SetEnvironmentVariableW(L"DCSVR_TRANSPORT_WORKER_INLINE", L"1");
                 require(dcs_worker_scenario >= 0, "Known transport worker fixture");
             }
 ''')
@@ -2908,6 +2918,10 @@ replace('tests/runtime_host_tests.cpp', '''        if (dcs_exposure_mode) { // D
             puts(dcs_worker_scenario == 0 ? "PASS: DCS transport worker: byte-identical output with DLSS 5 and the key toggled live, feature recreated, 600-frame stress"
                 : dcs_worker_scenario == 1 ? "PASS: DCS transport worker: a failing SR evaluation completes the frame, stops the worker, render thread identical again"
                 : dcs_worker_scenario == 2 ? "PASS: DCS transport worker: a failing DLSS 5 evaluation completes the frame, stops the worker, DLSS 5 goes on"
+                : dcs_worker_scenario == 4 ? "PASS: DCS transport worker: private device removed on the worker, DCS's frames never wait forever"
+                : dcs_worker_scenario == 7 ? "PASS: DCS transport worker: private device removed inside DLSS 5 on the worker, DCS's frames never wait forever"
+                : dcs_worker_scenario == 5 ? "PASS: DCS transport, key off: private device removed, DCS's frames never wait forever (baseline)"
+                : dcs_worker_scenario == 6 ? "PASS: DCS transport worker without its thread: the same work inline, byte-identical output"
                 : "PASS: DCS transport worker timing");
             return 0;
         }
@@ -2923,6 +2937,10 @@ replace('cmake/Standalone.cmake', '''    add_test(NAME CheekyRuntimeStandalone-T
     add_test(NAME CheekyRuntimeStandalone-TransportDcsWorker COMMAND CheekyRuntimeHostTests --transport-dcs-worker)
     add_test(NAME CheekyRuntimeStandalone-TransportDcsWorkerSrFail COMMAND CheekyRuntimeHostTests --transport-dcs-worker-sr-fail)
     add_test(NAME CheekyRuntimeStandalone-TransportDcsWorkerNrFail COMMAND CheekyRuntimeHostTests --transport-dcs-worker-nr-fail)
+    add_test(NAME CheekyRuntimeStandalone-TransportDcsWorkerDeviceRemoved COMMAND CheekyRuntimeHostTests --transport-dcs-worker-device-removed)
+    add_test(NAME CheekyRuntimeStandalone-TransportDcsWorkerDeviceRemovedKeyOff COMMAND CheekyRuntimeHostTests --transport-dcs-worker-device-removed-key-off)
+    add_test(NAME CheekyRuntimeStandalone-TransportDcsWorkerDeviceRemovedNr COMMAND CheekyRuntimeHostTests --transport-dcs-worker-device-removed-nr)
+    add_test(NAME CheekyRuntimeStandalone-TransportDcsWorkerInline COMMAND CheekyRuntimeHostTests --transport-dcs-worker-inline)
 ''')
 replace('tests/openxr_calibration_tests.cpp', '#include "dcs_efficiency_tests.inc"\n',
     '#include "dcs_efficiency_tests.inc"\n#include "../src/dcs_transport_worker.hpp"\n#include "dcs_transport_worker_unit_tests.inc"\n')

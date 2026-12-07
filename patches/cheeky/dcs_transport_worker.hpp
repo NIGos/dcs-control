@@ -10,6 +10,7 @@
 // The thread is made on the first push and lives until the process ends (it is never joined: joining in DllMain at
 // unload deadlocks on the loader lock). If it cannot be made, push() returns false and the caller runs the task itself.
 #include <windows.h>
+#include <d3d12.h>
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
@@ -28,6 +29,12 @@ public:
     bool start() noexcept {
         std::lock_guard lock(mutex_);
         return start_locked();
+    }
+
+    // From now on behave as if the thread could not be made (only before it exists; tests).
+    void refuse_thread() noexcept {
+        std::lock_guard lock(mutex_);
+        if (thread_ == nullptr) start_failed_ = true;
     }
 
     // Queues a task. False (task not taken) when the thread cannot be made; the caller then runs it inline.
@@ -146,6 +153,27 @@ enum class DcsWorkerRoute : std::uint32_t { worker, key_off, latched_off, periph
     case DcsWorkerRoute::nr_separate_textures: return "DLSS 5 on separate textures";
     }
     return "?";
+}
+
+// The "done" value must reach the shared fence whatever happened on the worker, or DCS's D3D11 queue waits forever.
+// queue: an empty Wait(ready) + Signal(done) on the private queue, so the value still follows DCS's inputs on the GPU.
+// cpu: the queue is unusable (null, or its calls fail): wait on the CPU (at most bound_ms) until DCS's ready value is
+// there (or the device is removed: the fence reads UINT64_MAX), then signal done from the CPU.
+// failed: even the CPU signal failed (device removed: the removal itself completes every wait on the fence).
+enum class DcsForceDone : std::uint32_t { queue, cpu, failed };
+[[nodiscard]] inline DcsForceDone dcs_force_fence_done(ID3D12CommandQueue* const queue, ID3D12Fence* const fence,
+    const std::uint64_t ready, const std::uint64_t done, const DWORD bound_ms = 2000U) noexcept {
+    if (fence == nullptr) return DcsForceDone::failed;
+    if (queue != nullptr && SUCCEEDED(queue->Wait(fence, ready)) && SUCCEEDED(queue->Signal(fence, done)))
+        return DcsForceDone::queue;
+    const auto start = GetTickCount64();
+    for (;;) {
+        const auto completed = fence->GetCompletedValue();
+        if (completed == UINT64_MAX || completed >= ready) break;
+        if (GetTickCount64() - start >= bound_ms) break;
+        Sleep(1);
+    }
+    return SUCCEEDED(fence->Signal(done)) ? DcsForceDone::cpu : DcsForceDone::failed;
 }
 
 }  // namespace cheeky::dcsvr

@@ -10,6 +10,8 @@
 //   1 a DLSS SR evaluation failing on the worker: the frame completes (no wait forever), the worker stops for the
 //     session (logged once), the next frames run on the render thread and are byte-identical again;
 //   2 a DLSS 5 evaluation failing on the worker: the same, DLSS 5 goes on (on the render thread);
+//   4/7 the private device removed inside SR / DLSS 5 on the worker, 5 the same with the key off (baseline): every
+//     DCS frame completes; 6 no worker thread (the job runs inline): byte-identical;
 //   3 timing (not a ctest): the render thread's time in DCS's evaluate call, key off and on in alternating blocks;
 //     DCSC_TEST_HARDWARE=1 runs it on the GPU instead of WARP.
 int dcs_worker_scenario{-1};
@@ -282,6 +284,46 @@ void verify_dcs_transport_worker(CheekyRuntimeCommandFn command, CheekyRuntimeSn
             "The next frames are logged back on the render thread");
         require(nr_active(), "DLSS 5 goes on after one failure");
         require(log_count("DCS transport worker stopped for this session") == 1U, "Stopped once");
+    } else if (scenario == 4 || scenario == 5 || scenario == 7) {
+        // The private D3D12 device is removed inside the SR evaluation (the fixture calls ID3D12Device5::RemoveDevice).
+        // On the worker (4) the queue is gone: the "done" value must still reach DCS's D3D11 Wait (from the CPU, or
+        // by the removal itself), so every DCS frame completes; the worker stops. 5 is the same with the key off.
+        if (scenario != 5) set("set", "DcsTransportWorker=true");
+        for (unsigned c = 0; c < 8U; ++c) check(c, "Before the removal: byte-identical output");
+        if (scenario != 5) require(log_count("DCS transport worker engaged") == 1U, "Engaged");
+        // 7: removed inside DLSS 5, so the SR evaluation, Close and the queue's Signal meet a removed device.
+        proc<void(*)(bool)>(scenario == 7 ? nr_module : ngx, "CheekyFakeRemoveDeviceOnNextEvaluation")(true);
+        unsigned failed{};
+        for (unsigned i = 0; i < 30U; ++i) {
+            dcs_clear(device, context, textures[0].Get(), palette[i % 8U]);
+            publish_proven();
+            failed += ngx_succeeded(evaluate(context, focus, &parameters, nullptr)) ? 0U : 1U;
+            context->Flush();
+            dcs_worker_read_all(device, context, output); // fails after 10 s if the frame never completes
+        }
+        if (scenario != 5)
+            require(log_count("DCS transport worker stopped for this session") == 1U, "The removal stops the worker, logged once");
+        else
+            require(log_count("DCS transport worker engaged") == 0U, "Key off: never engaged");
+        std::printf("A1 device removed (%s): 30 frames completed after the removal, %u returned a failure to DCS\n",
+            scenario == 4 ? "worker, in SR" : scenario == 7 ? "worker, in DLSS 5" : "key off", failed);
+    } else if (scenario == 6) {
+        // No worker thread (DCSVR_TRANSPORT_WORKER_INLINE=1): the job runs inline on the render thread, unchanged.
+        set("set", "DcsTransportWorker=true");
+        for (unsigned round = 0; round < 3U; ++round)
+            for (unsigned c = 0; c < 8U; ++c) check(c, "Inline, DLSS 5 on: byte-identical output");
+        set("set_session", "NrEnabled=0"); nr_on = false;
+        for (unsigned c = 0; c < 8U; ++c) check(c, "Inline, DLSS 5 off: byte-identical output");
+        set("set_session", "NrEnabled=1"); nr_on = true;
+        for (unsigned i = 0; i < 50 && !nr_active(); ++i) frame(0U);
+        const auto tail = GetTickCount64();
+        unsigned c = 0;
+        while (GetTickCount64() - tail < 1200U) check(c++ % 8U, "Inline tail: byte-identical output");
+        require(log_count("its thread could not be made") == 1U && log_count("DCS transport worker engaged") == 0U,
+            "No thread: logged once, never engaged");
+        require(logged_worker_frames() == 0U && log_count("focus evaluations off the render thread in") >= 1U &&
+            log_count("(inline 0,") == 0U, "The per-second line counts the frames run inline, none off the render thread");
+        require(log_count("DCS transport worker stopped for this session") == 0U, "No failure inline");
     } else if (scenario == 3) {
         const auto timed = [&](bool key_on, unsigned frames, std::vector<double>& out) {
             set("set", key_on ? "DcsTransportWorker=true" : "DcsTransportWorker=false");

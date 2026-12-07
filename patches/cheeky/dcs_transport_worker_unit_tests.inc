@@ -100,5 +100,54 @@ void dcs_transport_worker_unit_test() {
     }
     // The pilot's configuration (DLSS 5 before upscaling, in place) and SR alone (DLSS 5 off) go to the worker.
     require(worker_frames == 13U, "Route: 13 of 128 combinations run on the worker");
-    std::cout << "DCS transport worker: order, drain, exceptions, 100000-task stress and 128 routes passed\n";
+    // The fence is always signalled (dcs_force_fence_done), on a WARP D3D12 device.
+    {
+        using cheeky::dcsvr::DcsForceDone;
+        using cheeky::dcsvr::dcs_force_fence_done;
+        Microsoft::WRL::ComPtr<IDXGIFactory4> factory;
+        Microsoft::WRL::ComPtr<IDXGIAdapter> adapter;
+        Microsoft::WRL::ComPtr<ID3D12Device> device12;
+        Microsoft::WRL::ComPtr<ID3D12CommandQueue> queue;
+        Microsoft::WRL::ComPtr<ID3D12Fence> fence;
+        check(CreateDXGIFactory1(IID_PPV_ARGS(&factory)));
+        check(factory->EnumWarpAdapter(IID_PPV_ARGS(&adapter)));
+        check(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&device12)));
+        const D3D12_COMMAND_QUEUE_DESC desc{D3D12_COMMAND_LIST_TYPE_DIRECT};
+        check(device12->CreateCommandQueue(&desc, IID_PPV_ARGS(&queue)));
+        check(device12->CreateFence(0U, D3D12_FENCE_FLAG_SHARED, IID_PPV_ARGS(&fence)));
+        const auto wait_value = [&](std::uint64_t value) {
+            for (unsigned i = 0; i < 2000U && fence->GetCompletedValue() < value; ++i) Sleep(1);
+            return fence->GetCompletedValue() >= value;
+        };
+        // Queue path: done follows ready on the GPU, never before it.
+        require(dcs_force_fence_done(queue.Get(), fence.Get(), 1U, 2U) == DcsForceDone::queue, "Usable queue: queue path");
+        Sleep(50);
+        require(fence->GetCompletedValue() == 0U, "Queue path: done never passes DCS's ready value");
+        check(fence->Signal(1U)); // DCS's D3D11 Signal of ready
+        require(wait_value(2U), "Queue path: done reached once ready is there");
+        // CPU path, ready arrives later: waits for it, then signals done.
+        std::thread dcs([&] { Sleep(100); static_cast<void>(fence->Signal(3U)); });
+        const auto started = GetTickCount64();
+        require(dcs_force_fence_done(nullptr, fence.Get(), 3U, 4U) == DcsForceDone::cpu, "Unusable queue: CPU path");
+        const auto cpu_waited = GetTickCount64() - started;
+        dcs.join();
+        require(cpu_waited >= 80U && fence->GetCompletedValue() == 4U, "CPU path: waits for ready, then done");
+        // CPU path, ready never arrives: bounded, done signalled anyway (DCS never waits forever).
+        const auto bounded = GetTickCount64();
+        require(dcs_force_fence_done(nullptr, fence.Get(), 10U, 11U, 200U) == DcsForceDone::cpu &&
+            fence->GetCompletedValue() == 11U, "CPU path without ready: done after the bound");
+        require(GetTickCount64() - bounded < 1000U, "CPU path: the wait is bounded");
+        // No fence at all: reported, nothing to signal.
+        require(dcs_force_fence_done(queue.Get(), nullptr, 1U, 2U) == DcsForceDone::failed, "No fence: failed");
+        // Device removed: the fence reads UINT64_MAX, so no wait at all.
+        Microsoft::WRL::ComPtr<ID3D12Device5> device5;
+        if (SUCCEEDED(device12.As(&device5))) {
+            device5->RemoveDevice();
+            const auto removed = GetTickCount64();
+            static_cast<void>(dcs_force_fence_done(nullptr, fence.Get(), 100U, 101U));
+            require(GetTickCount64() - removed < 1000U && fence->GetCompletedValue() == UINT64_MAX,
+                "Device removed: no wait, every wait on the fence completes");
+        }
+    }
+    std::cout << "DCS transport worker: order, drain, exceptions, 100000-task stress, 128 routes and fence signalling passed\n";
 }

@@ -24,7 +24,13 @@ using cheeky::dcsvr::DcsSerialWorker;
 using cheeky::dcsvr::DcsWorkerRoute;
 
 DcsSerialWorker& dcs_transport_worker() noexcept {
-    static auto* const worker = new DcsSerialWorker; // never destroyed: its thread outlives static destruction
+    static auto* const worker = [] {
+        auto* made = new DcsSerialWorker; // never destroyed: its thread outlives static destruction
+        // DCSVR_TRANSPORT_WORKER_INLINE=1 (tests): as if the thread could not be made, so the inline path runs.
+        wchar_t value[2]{};
+        if (GetEnvironmentVariableW(L"DCSVR_TRANSPORT_WORKER_INLINE", value, 2) == 1 && value[0] == L'1') made->refuse_thread();
+        return made;
+    }();
     return *worker;
 }
 
@@ -115,23 +121,14 @@ struct DcsTransportJob {
 // If the queue itself is gone (device removed): wait on the CPU (bounded) for the ready value, then signal from the CPU.
 void dcs_worker_force_done(const DcsTransportJob& job) noexcept {
     auto& device = *job.device;
-    if (device.queue12 && device.fence12 && SUCCEEDED(device.queue12->Wait(device.fence12, job.ready_value)) &&
-        SUCCEEDED(device.queue12->Signal(device.fence12, job.done_value))) {
+    const auto how = cheeky::dcsvr::dcs_force_fence_done(device.queue12, device.fence12, job.ready_value, job.done_value);
+    if (how == cheeky::dcsvr::DcsForceDone::queue)
         trace_event("DCS transport worker: private work not submitted for fence %llu; the fence is signalled after "
             "DCS's inputs so the game never waits on it", static_cast<unsigned long long>(job.done_value));
-        return;
-    }
-    if (!device.fence12) return;
-    const auto start = GetTickCount64();
-    for (;;) {
-        const auto completed = device.fence12->GetCompletedValue();
-        if (completed == UINT64_MAX || completed >= job.ready_value) break; // removed, or DCS's inputs are there
-        if (GetTickCount64() - start >= 2000U) break;
-        Sleep(1);
-    }
-    const auto signalled = SUCCEEDED(device.fence12->Signal(job.done_value));
-    trace_event("DCS transport worker: private queue unusable; fence %llu signalled from the CPU (%s)",
-        static_cast<unsigned long long>(job.done_value), signalled ? "ok" : "failed, device removed");
+    else
+        trace_event("DCS transport worker: private queue unusable; fence %llu signalled from the CPU (%s)",
+            static_cast<unsigned long long>(job.done_value),
+            how == cheeky::dcsvr::DcsForceDone::cpu ? "ok" : "failed, device removed");
 }
 
 // The render thread's private D3D12 work of a transport frame, unchanged, from the queue's Wait on DCS's inputs to
