@@ -1,0 +1,150 @@
+Final audit 2026-12-06 P13 (DCS Control, P_EFFICIENCY.md): the layer's JoinProbe (records 913, 914 and 916 of
+presenter_vsync_lock: when the runtime's queue got past a hand-over's join) ran in every flight recorded with the
+recorder on (the app writes logging_enabled=1 with frame generation on): two Signals of its fence per presented frame
+on the runtime's queue, a thread woken ~180 times a second, ~16,600 lines each per flight, read by no tool (the app's
+LastFlight and tools/rig/analyze.py read latency_status, adaptive_switch, adaptive_throughput 6 and logger only).
+It now runs only with logging on and `[diagnostics] join_probe=1` (a developer key the app never writes) or
+frame_records=1 (the app's detailed recorder, which already pays per-frame records). Off: signal_join_probe returns
+before making the probe, so no fence, no thread, no Signal; image, pacing and every other record unchanged.
+Test: off with logging alone, on with join_probe=1 or frame_records=1, off with logging off and after shutdown.
+
+diff --git a/include/xrfg/bridge_flight_logger.hpp b/include/xrfg/bridge_flight_logger.hpp
+index 35442cf..d418728 100644
+--- a/include/xrfg/bridge_flight_logger.hpp
++++ b/include/xrfg/bridge_flight_logger.hpp
+@@ -1025,6 +1025,14 @@ public:
+     [[nodiscard]] std::uint32_t hud_capture() const noexcept {
+         return hud_capture_.load(std::memory_order_relaxed);
+     }
++    // DCS Control (0150): the JoinProbe in the layer (records 913, 914, 916:
++    // when the runtime's queue got past a hand-over's join), with logging on
++    // and `[diagnostics] join_probe=1` (a developer key, the app never writes
++    // it) or frame_records=1. Off: no probe fence Signals on the runtime's
++    // queue and no probe thread. One relaxed load.
++    [[nodiscard]] bool join_probe() const noexcept {
++        return join_probe_.load(std::memory_order_relaxed);
++    }
+ 
+     // Places a QueryPerformanceCounter value on this log's own timeline,
+     // so a GPU timestamp calibrated to QPC can be compared directly with
+@@ -1068,6 +1076,7 @@ private:
+     std::unique_ptr<Impl> impl_;
+     std::atomic<bool> frame_records_{false}; // DCS Control (0048)
+     std::atomic<std::uint32_t> hud_capture_{0}; // DCS Control (0053)
++    std::atomic<bool> join_probe_{false}; // DCS Control (0150)
+ };
+ 
+ // DCS Control (0048): how long the calling thread has waited on the CPU for a
+diff --git a/src/layer/bridge_flight_logger.cpp b/src/layer/bridge_flight_logger.cpp
+index 995016d..7498b9a 100644
+--- a/src/layer/bridge_flight_logger.cpp
++++ b/src/layer/bridge_flight_logger.cpp
+@@ -895,6 +895,7 @@ BridgeFlightLogger::~BridgeFlightLogger() {
+         }
+         frame_records_.store(false, std::memory_order_relaxed);
+         hud_capture_.store(0, std::memory_order_relaxed);
++        join_probe_.store(false, std::memory_order_relaxed); // 0150
+         g_frame_hold_timing.store(false, std::memory_order_relaxed);
+         Impl& impl = *impl_;
+         if (impl.thread == nullptr) {
+@@ -1007,6 +1008,16 @@ void BridgeFlightLogger::initialize(
+                     config_path.c_str()),
+                 10000U),
+             std::memory_order_relaxed);
++        // DCS Control (0150): the layer's JoinProbe, with logging only, on
++        // its own developer key or with the per-frame records.
++        join_probe_.store(
++            frame_records_.load(std::memory_order_relaxed) ||
++                GetPrivateProfileIntW(
++                    kConfigurationSection,
++                    L"join_probe",
++                    0,
++                    config_path.c_str()) != 0,
++            std::memory_order_relaxed);
+         event(
+             BridgeFlightOperation::logger,
+             XRFG_IMPLEMENTATION_VERSION,
+@@ -1033,6 +1044,7 @@ void BridgeFlightLogger::shutdown() noexcept {
+         }
+         frame_records_.store(false, std::memory_order_relaxed); // 0048
+         hud_capture_.store(0, std::memory_order_relaxed); // 0053
++        join_probe_.store(false, std::memory_order_relaxed); // 0150
+         g_frame_hold_timing.store(false, std::memory_order_relaxed);
+         Impl& impl = *impl_;
+         impl.stop_writer();
+diff --git a/src/layer/openxr_layer.cpp b/src/layer/openxr_layer.cpp
+index 1720f4a..0fc0dbc 100644
+--- a/src/layer/openxr_layer.cpp
++++ b/src/layer/openxr_layer.cpp
+@@ -668,7 +668,8 @@ enum class GenerationQuarantineReason : std::int64_t {
+ #define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
+ #endif
+ 
+-// Diagnostic only, and only with logging on. Measures when the application's
++// Diagnostic only, and only with logging on and `[diagnostics] join_probe=1`
++// or frame_records=1 (DCS Control 0150). Measures when the application's
+ // own queue gets past the join a hand-over queues on it.
+ //
+ // On a native D3D12 session the runtime orders its use of a private image
+@@ -2357,8 +2358,13 @@ void signal_join_probe(
+     std::int64_t record,
+     std::uint64_t b,
+     std::uint64_t c) noexcept {
++    // DCS Control (0150): with its own diagnostic key (or frame_records), no
++    // longer with logging alone: two Signals per presented frame on the
++    // runtime's queue and a thread waking ~180 times a second, for every
++    // recorded flight, for records no tool reads.
+     if (state == nullptr || runtime_queue(*state) == nullptr ||
+-        !xrfg::bridge_flight_logger().enabled()) {
++        !xrfg::bridge_flight_logger().enabled() ||
++        !xrfg::bridge_flight_logger().join_probe()) {
+         return;
+     }
+     try {
+diff --git a/tests/bridge_flight_logger_tests.cpp b/tests/bridge_flight_logger_tests.cpp
+index 5b634a4..4963596 100644
+--- a/tests/bridge_flight_logger_tests.cpp
++++ b/tests/bridge_flight_logger_tests.cpp
+@@ -577,7 +577,26 @@ int main(int argc, char** argv) {
+                 "frame records: on with frame_records=0");
+             // DCS Control (0053): no hud_capture key, no HUD captures.
+             require(off.hud_capture() == 0, "hud capture: on without the key");
++            // DCS Control (0150): logging alone does not run the JoinProbe.
++            require(!off.join_probe(), "join probe: on with logging alone");
+             off.shutdown();
++            require(!off.join_probe(), "join probe: on after shutdown");
++            {
++                // Its own key, without the per-frame records.
++                const fs::path probe_directory = temporary.path / "join-probe";
++                fs::create_directories(probe_directory);
++                write(
++                    probe_directory / "ofxr_bridge.ini",
++                    "[diagnostics]\r\n"
++                    "logging_enabled=1\r\n"
++                    "join_probe=1\r\n");
++                xrfg::BridgeFlightLogger probe;
++                probe.initialize(probe_directory);
++                require(probe.enabled() && probe.join_probe() && !probe.frame_records(),
++                    "join probe: off with join_probe=1");
++                probe.shutdown();
++                require(!probe.join_probe(), "join probe: on after shutdown");
++            }
+ 
+             const fs::path no_log_directory = temporary.path / "frames-no-log";
+             fs::create_directories(no_log_directory);
+@@ -592,6 +611,7 @@ int main(int argc, char** argv) {
+             require(!no_log.enabled() && !no_log.frame_records(),
+                 "frame records: on with logging off");
+             require(no_log.hud_capture() == 0, "hud capture: on with logging off");
++            require(!no_log.join_probe(), "join probe: on with logging off"); // 0150
+ 
+             const fs::path on_directory = temporary.path / "frames-on";
+             fs::create_directories(on_directory);
+@@ -606,6 +626,7 @@ int main(int argc, char** argv) {
+             require(on.enabled() && on.frame_records(),
+                 "frame records: off with frame_records=1");
+             require(on.hud_capture() == 3, "hud capture: not 3 with hud_capture=3");
++            require(on.join_probe(), "join probe: off with frame_records=1"); // 0150
+             const fs::path on_path = on.log_path();
+             on.timed_event(xrfg::BridgeFlightOperation::frame, 7, 9000,
+                 123456789012345ULL, 22222, 2ULL | (1ULL << 9) | (1ULL << 11));
