@@ -465,6 +465,16 @@ DWORD WINAPI SuiteThread(void*) {
     gpt::g_statsWanted = false;
     Chime(1000, 60);
   }
+  if (ok && g_cfg.suiteGapAttrib > 0 && !g_benchAbort && !gap::g_running.load()) {  // GPU map (G1, measure only)
+    Log("-- between-pass GPU gaps: outside-pass ops bracketed, CPU issue time of every stamp, gap pipeline "
+        "statistics, GPU clock calibrated every %d frames (gap_attrib.h, %d s) --",
+        g_cfg.suiteGapAttribCalEvery, g_cfg.suiteGapAttrib);
+    gapat::g_dumpPath = g_cfg.suiteGapAttribDump && !g_devDir.empty() ? g_devDir + L"gap_passes.csv" : std::wstring();
+    gpt::g_statsWanted = g_cfg.suiteGpuPassStats;
+    gapat::Measure(g_cfg.suiteGapAttrib * 1000, g_cfg.suiteGapAttribCalEvery, g_quadFrame);
+    gpt::g_statsWanted = false;
+    Chime(1000, 60);
+  }
   if (ok && vrsp::g_keyBlock.load() > 0 && !g_benchAbort) {  // R139: measure-only VRS probe ([Suite] VrsProbe)
     vrsp::SuitePhase(g_quadFrame);
     Chime(1000, 60);

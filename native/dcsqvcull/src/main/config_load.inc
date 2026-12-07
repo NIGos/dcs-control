@@ -201,6 +201,11 @@ void LoadConfig(bool initial) {
   c.suiteForwardSplit = std::max(0, std::min(3600, static_cast<int>(GetPrivateProfileIntW(L"Suite", L"ForwardSplit", 0, ini.c_str()))));
   c.suiteGpuPassTiming = GetPrivateProfileIntW(L"Suite", L"GpuPassTiming", 0, ini.c_str()) != 0;
   c.suiteGpuPassStats = GetPrivateProfileIntW(L"Suite", L"GpuPassStats", 0, ini.c_str()) != 0;
+  // GPU map (G1, measure only, default 0): between-pass gap attribution, and the dev-only draw ablation's switch.
+  c.suiteGapAttrib = (std::max)(0, (std::min)(60, static_cast<int>(GetPrivateProfileIntW(L"Suite", L"GapAttrib", 0, ini.c_str()))));
+  c.suiteGapAttribCalEvery = (std::max)(0, (std::min)(1000, static_cast<int>(GetPrivateProfileIntW(L"Suite", L"GapAttribCalEvery", 40, ini.c_str()))));
+  c.suiteGapAttribDump = GetPrivateProfileIntW(L"Suite", L"GapAttribDump", 0, ini.c_str()) != 0;
+  c.gapDev = GetPrivateProfileIntW(L"GapDev", L"Enable", 0, ini.c_str()) != 0;
   c.peripheralLodScale = (std::max)(0, (std::min)(99, static_cast<int>(GetPrivateProfileIntW(L"Model", L"PeripheralLodScale", 0, ini.c_str()))));
   c.suitePeriphLodTiming = (std::max)(0, (std::min)(99, static_cast<int>(GetPrivateProfileIntW(L"Suite", L"PeriphLodTiming", 0, ini.c_str()))));
   c.suitePeriphLodImage = (std::max)(0, (std::min)(120, static_cast<int>(GetPrivateProfileIntW(L"Suite", L"PeriphLodImage", 0, ini.c_str()))));

@@ -93,6 +93,10 @@ struct Config {
   int suiteForwardSplit = 0;             // [Suite] ForwardSplit: seconds between "fwd split:" lines while flying (fwd_split.h; 0 = off)
   bool suiteGpuPassTiming = false;       // [Suite] GpuPassTiming (gpu_pass_timing.h: GPU ms and context ops per pass)
   bool suiteGpuPassStats = false;        // [Suite] GpuPassStats (with GpuPassTiming: pipeline statistics and samples passed per pass)
+  int suiteGapAttrib = 0;                // [Suite] GapAttrib (gap_attrib.h: between-pass GPU gap attribution, seconds; 0 = off)
+  int suiteGapAttribCalEvery = 40;       // [Suite] GapAttribCalEvery (frames between GPU clock calibrations; 0 = none)
+  bool suiteGapAttribDump = false;       // [Suite] GapAttribDump (1 = gap_passes.csv in the dev folder: pass intervals on the QPC clock)
+  bool gapDev = false;                   // [GapDev] Enable: DEVELOPMENT ONLY (gap_ablate.h / gap_run.h: draw classes and ablation by gap_plan.txt), default 0
   int peripheralLodScale = 0;            // [Model] PeripheralLodScale (periph_lod.h: LOSSY prototype, periphery instancer LOD factors x percent/100; 0 = off)
   int suitePeriphLodTiming = 0;          // [Suite] PeriphLodTiming (periph_lod.h: GPU timing OFF/ON x percent; 0 = off)
   int suitePeriphLodImage = 0;           // [Suite] PeriphLodImage (periph_lod.h: frames of final per-view images per configuration; 0 = off)
@@ -873,9 +877,6 @@ const RetiredKey kRetiredKeys[] = {
     {L"Color", L"OutputGamma", kRetR40, kSwitch},
     {L"Suite", L"GpuSplit", kRetGpu, kSwitch},
     {L"Suite", L"GpuSplitFrames", kRetGpu, kTuning},
-    {L"Suite", L"GapAttrib", kRetGpu, kSwitch},
-    {L"Suite", L"GapAttribCalEvery", kRetGpu, kTuning},
-    {L"Suite", L"GapAttribDump", kRetGpu, kSwitch},
     {L"Suite", L"LodProbe", kRetGpu, kSwitch},
     {L"Suite", L"GpuDedup", kRetGpu, kSwitch},
     {L"Suite", L"GpuDedupWarm", kRetGpu, kTuning},

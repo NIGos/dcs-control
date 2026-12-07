@@ -292,7 +292,7 @@ void RetiredKeysLogged() {
     FILE* f = nullptr;
     _wfopen_s(&f, ini.c_str(), L"w");
     if (f) {
-      fputs("[Suite]\nGpuDedupWarm=30\nGpuDedupHashCap=16384\nGapAttribCalEvery=40\nGpuSplitFrames=60\n[D3D]\n"
+      fputs("[Suite]\nGpuDedupWarm=30\nGpuDedupHashCap=16384\nGpuSplitFrames=60\n[D3D]\n"
             "PeriphInstCoreMargin=16\nPeriphInstCoreEdge=200\nPeriphInstCoreShape=8\n",
             f);
       fclose(f);
@@ -304,7 +304,8 @@ void RetiredKeysLogged() {
                           GetPrivateProfileIntW(L"D3D", L"PeriphInstCoreShape", 0, ini.c_str()) == 8;
   const int tuning = NoteRetiredKeys(ini);
   // R115 I2/I3: every retired key switched on (7, a value not used above): each switch key logged once, the tuning
-  // keys never; a second call logs nothing. 22 switch + 13 tuning keys (R115; [Suite] PeriphCensus live again for audit B6, 2026-11-11).
+  // keys never; a second call logs nothing. 20 switch + 12 tuning keys (R115; [Suite] PeriphCensus live again for audit B6, 2026-11-11;
+  // [Suite] GapAttrib / GapAttribCalEvery / GapAttribDump live again for the GPU map, G1 2026-12-07).
   DeleteFileW(ini.c_str());
   int nSwitch = 0, nTuning = 0, readAll = 0;
   for (const RetiredKey& r : kRetiredKeys) {
@@ -320,7 +321,7 @@ void RetiredKeysLogged() {
   Check(none == 0 && written0 > 0 && read0 == written0 && first == 1 && again == 0,
         "R107 retired keys: the template's constant 0s are silent (each section once, every key read back); a "
         "non-zero retired key is logged once per session and ignored");
-  Check(tuningRead && tuning == 0 && readAll == kRetiredCount && nSwitch == 22 && nTuning == 13 &&
+  Check(tuningRead && tuning == 0 && readAll == kRetiredCount && nSwitch == 20 && nTuning == 12 &&
             allOn == nSwitch && allAgain == 0,
         "R115 retired keys: the dev ini's old tuning defaults (GpuDedupWarm=30 ... PeriphInstCoreShape=8) log "
         "nothing; every retired key switched on logs exactly the switch keys, once");

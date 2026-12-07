@@ -67,6 +67,19 @@ namespace gpt {
 struct FrameSlot;
 struct Done;
 }  // namespace gpt
+// gap_attrib.h ([Suite] GapAttrib, default 0): between-pass gap attribution.
+// Every call below is behind gapat::g_on (relaxed load), false unless that
+// phase runs.
+namespace gapat {
+extern std::atomic<bool> g_on;
+bool OpBegin(int op);   // CountOp outside passes: true = bracket opened
+void OpEnd();           // after the forwarded op
+void OnTopBegin();      // top-level pass begin, before its stamp
+void OnTopEnd();        // top-level pass end, after its stamp
+void OnClose(gpt::FrameSlot& f);
+void OnOpen(gpt::FrameSlot& f);
+void OnRead(gpt::FrameSlot& f, gpt::Done& d);
+}  // namespace gapat
 
 // chain_fast.h ([Suite] ChainFastVerify, default 0): same-frame check of the
 // culling-chain kernels against the stock ones. Behind chainfast::g_verify
@@ -99,13 +112,16 @@ constexpr int kMaxEvents = 2048;    // timestamps per frame
 constexpr int kMaxDepth = 64;
 constexpr int kMaxStats = 256;      // statistics query pairs per frame (outermost passes)
 
-// kOpBegin/kOpEnd/kCal: gap_attrib.h only (pass = the op index, kCal = clock calibration).
+// kOpBegin/kOpEnd/kCal: gap_attrib.h (outside passes; kOpEnd's pass = the caller id) and gap_ablate.h's plan line
+// "ops 1" (inside passes; pass = the op index for both), kCal = clock calibration.
 enum EvType : uint8_t { kBegin, kEnd, kXrBegin, kXrEnd, kOpBegin, kOpEnd, kCal };
 struct Event {
   void* pass;
   uint8_t type;
   uint8_t depth;
+  uint16_t kind = 0;  // gap_ablate.h (development only): the pass kind while a run classifies, else 0
 };
+uint16_t g_stampKind = 0;  // render thread: the kind of the pass whose boundary is being stamped (gap_ablate.h)
 
 enum Op {
   kCopyResource, kCopySubresourceRegion, kResolveSubresource, kUpdateSubresource, kClearRTV, kClearDSV,
@@ -233,6 +249,7 @@ inline void CountOp(Ctx* c, int op) {
     k->n[op]++;
   } else {
     g_outside[op].fetch_add(1, std::memory_order_relaxed);
+    if (gapat::g_on.load(std::memory_order_relaxed)) gapat::OpBegin(op);
   }
 }
 template <class F>
@@ -246,8 +263,10 @@ bool g_tableWritable = false;  // DCS's table is inside the context object (heap
 // the slot, offline on this PC), which would drop the hook for the rest of the
 // pass. Take the new entry as the original and hook again at once.
 inline void Rearm(Ctx* c, int op) {
+  if (gapat::g_on.load(std::memory_order_relaxed)) gapat::OpEnd();
   void** vt = g_table;
   if (*reinterpret_cast<void***>(c) != vt || !g_opsHooked.load(std::memory_order_relaxed)) return;
+  gap::Repatch(vt, c);  // development only (one relaxed load unless a gap run wants its draw hooks)
   void* cur = vt[g_slot[op]];
   if (cur == HookOf(op)) return;
   g_orig[op] = cur;
@@ -258,26 +277,58 @@ inline void Rearm(Ctx* c, int op) {
   ++g_s.rearms;
 }
 
+// gap_ablate.h (development only, plan line "ops 1"): a timestamp pair around each copy / clear / dispatch DCS issues
+// inside a pass, so the part of a pass that is not draws can be sized (events kOpBegin / kOpEnd, pass = the op).
+// One relaxed load when no gap run asked for it.
+void Stamp(EvType type, void* pass, int depth);
+struct OpStamp {
+  bool on;
+  int op;
+  OpStamp(Ctx* c, int o) : op(o) {
+    on = o >= 0 && gap::g_stampOps.load(std::memory_order_relaxed) && c == g_ctx && g_rOpen >= 0 && t_cur && gap::g_curKind;
+    if (on) {
+      g_stampKind = static_cast<uint16_t>(gap::g_curKind);
+      Stamp(kOpBegin, reinterpret_cast<void*>(static_cast<intptr_t>(op)), 0);
+    }
+  }
+  ~OpStamp() {
+    if (!on) return;
+    g_stampKind = static_cast<uint16_t>(gap::g_curKind);
+    Stamp(kOpEnd, reinterpret_cast<void*>(static_cast<intptr_t>(op)), 0);
+  }
+};
+
 void STDMETHODCALLTYPE H_CopyResource(Ctx* c, ID3D11Resource* d, ID3D11Resource* s) {
   CountOp(c, kCopyResource);
+  OpStamp os(c, kCopyResource);
   Orig<decltype(&H_CopyResource)>(kCopyResource)(c, d, s);
   Rearm(c, kCopyResource);
 }
 void STDMETHODCALLTYPE H_CopySubresourceRegion(Ctx* c, ID3D11Resource* d, UINT ds, UINT x, UINT y, UINT z,
                                                ID3D11Resource* s, UINT ss, const D3D11_BOX* b) {
   CountOp(c, kCopySubresourceRegion);
+  OpStamp os(c, kCopySubresourceRegion);
   Orig<decltype(&H_CopySubresourceRegion)>(kCopySubresourceRegion)(c, d, ds, x, y, z, s, ss, b);
   Rearm(c, kCopySubresourceRegion);
 }
 void STDMETHODCALLTYPE H_ResolveSubresource(Ctx* c, ID3D11Resource* d, UINT ds, ID3D11Resource* s, UINT ss,
                                             DXGI_FORMAT f) {
   CountOp(c, kResolveSubresource);
+  OpStamp os(c, kResolveSubresource);
   Orig<decltype(&H_ResolveSubresource)>(kResolveSubresource)(c, d, ds, s, ss, f);
   Rearm(c, kResolveSubresource);
 }
 void STDMETHODCALLTYPE H_UpdateSubresource(Ctx* c, ID3D11Resource* d, UINT ds, const D3D11_BOX* b, const void* p,
                                            UINT rp, UINT dp) {
   CountOp(c, kUpdateSubresource);
+  // gap_ablate.h (development only, "ops 1"): one upload in 16 gets a timestamp pair, and an empty pair before it
+  // (what the two stamps cost by themselves; op index kOpCount).
+  static uint32_t s_updN = 0;
+  const bool sample_ = gap::g_stampOps.load(std::memory_order_relaxed) && (++s_updN & 15) == 0;
+  if (sample_) {
+    OpStamp cal(c, kOpCount);
+  }
+  OpStamp os(c, sample_ ? static_cast<int>(kUpdateSubresource) : -1);
   if (auto o = ptiming::g_uploadObserver.load(std::memory_order_relaxed)) o(c, d, ds, b, p);  // R139 (VRS probe)
   // W1 (w1_water.h): inside a predicated water block a buffer upload is kept for the replay after it, anything else
   // goes through unpredicated.
@@ -290,31 +341,37 @@ void STDMETHODCALLTYPE H_UpdateSubresource(Ctx* c, ID3D11Resource* d, UINT ds, c
 }
 void STDMETHODCALLTYPE H_ClearRenderTargetView(Ctx* c, ID3D11RenderTargetView* v, const FLOAT col[4]) {
   CountOp(c, kClearRTV);
+  OpStamp os(c, kClearRTV);
   Orig<decltype(&H_ClearRenderTargetView)>(kClearRTV)(c, v, col);
   Rearm(c, kClearRTV);
 }
 void STDMETHODCALLTYPE H_ClearDepthStencilView(Ctx* c, ID3D11DepthStencilView* v, UINT f, FLOAT d, UINT8 s) {
   CountOp(c, kClearDSV);
+  OpStamp os(c, kClearDSV);
   Orig<decltype(&H_ClearDepthStencilView)>(kClearDSV)(c, v, f, d, s);
   Rearm(c, kClearDSV);
 }
 void STDMETHODCALLTYPE H_ClearUAVUint(Ctx* c, ID3D11UnorderedAccessView* v, const UINT val[4]) {
   CountOp(c, kClearUAVUint);
+  OpStamp os(c, kClearUAVUint);
   Orig<decltype(&H_ClearUAVUint)>(kClearUAVUint)(c, v, val);
   Rearm(c, kClearUAVUint);
 }
 void STDMETHODCALLTYPE H_ClearUAVFloat(Ctx* c, ID3D11UnorderedAccessView* v, const FLOAT val[4]) {
   CountOp(c, kClearUAVFloat);
+  OpStamp os(c, kClearUAVFloat);
   Orig<decltype(&H_ClearUAVFloat)>(kClearUAVFloat)(c, v, val);
   Rearm(c, kClearUAVFloat);
 }
 void STDMETHODCALLTYPE H_GenerateMips(Ctx* c, ID3D11ShaderResourceView* v) {
   CountOp(c, kGenerateMips);
+  OpStamp os(c, kGenerateMips);
   Orig<decltype(&H_GenerateMips)>(kGenerateMips)(c, v);
   Rearm(c, kGenerateMips);
 }
 void STDMETHODCALLTYPE H_Dispatch(Ctx* c, UINT x, UINT y, UINT z) {
   CountOp(c, kDispatch);
+  OpStamp os(c, kDispatch);
   const bool cfv = chainfast::g_verify.load(std::memory_order_relaxed);
   if (cfv) chainfast::PreDispatch(c);
   if (!sfast::g_live.load(std::memory_order_relaxed) ||
@@ -325,6 +382,7 @@ void STDMETHODCALLTYPE H_Dispatch(Ctx* c, UINT x, UINT y, UINT z) {
 }
 void STDMETHODCALLTYPE H_DispatchIndirect(Ctx* c, ID3D11Buffer* b, UINT o) {
   CountOp(c, kDispatchIndirect);
+  OpStamp os(c, kDispatchIndirect);
   const bool cfv = chainfast::g_verify.load(std::memory_order_relaxed);
   if (cfv) chainfast::PreDispatch(c);
   Orig<decltype(&H_DispatchIndirect)>(kDispatchIndirect)(c, b, o);
@@ -346,6 +404,7 @@ void* HookOf(int op) { return kHooks[op]; }
 // the original. Render thread (or the stopping thread when nothing renders).
 void RepatchOps() {
   void** vt = g_table;
+  gap::Repatch(vt, g_ctx);  // development only (one relaxed load unless a gap run wants its draw hooks)
   for (int i = 0; i < kOpCount; ++i) {
     void* cur = vt[g_slot[i]];
     if (cur == kHooks[i]) continue;
@@ -370,6 +429,7 @@ bool SafeRepatch() {
 void WithdrawOps() {
   if (!g_opsHooked.exchange(false)) return;
   __try {
+    gap::Withdraw(g_table);  // development only: its draw hooks leave with ours
     for (int i = 0; i < kOpCount; ++i)
       if (g_table[g_slot[i]] == kHooks[i]) d3ds::WriteTablePointer(&g_table[g_slot[i]], g_orig[i]);
   } __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -500,6 +560,7 @@ bool TryRead(FrameSlot& f) {
     }
     if (!d.stats.empty()) ++g_s.statsRead;
   }
+  if (gapat::g_on.load(std::memory_order_relaxed)) gapat::OnRead(f, d);
   ++g_s.framesRead;
   std::lock_guard<std::mutex> lock(g_doneMutex);
   g_done.push_back(std::move(d));
@@ -521,8 +582,13 @@ void Stamp(EvType type, void* pass, int depth) {
     f.truncated = true;
     return;
   }
+  if (gapat::g_on.load(std::memory_order_relaxed)) {
+    LARGE_INTEGER q;
+    QueryPerformanceCounter(&q);
+    f.cpu[f.n] = q.QuadPart;  // issue time: the stamp cannot run on the GPU before it
+  }
   g_ctx->End(f.ts[f.n]);
-  f.ev[f.n] = {pass, static_cast<uint8_t>(type), static_cast<uint8_t>(depth < 255 ? depth : 255)};
+  f.ev[f.n] = {pass, static_cast<uint8_t>(type), static_cast<uint8_t>(depth < 255 ? depth : 255), g_stampKind};
   ++f.n;
 }
 
@@ -542,11 +608,13 @@ void OpenFrame() {
   LARGE_INTEGER q;
   QueryPerformanceCounter(&q);
   f.qpc = q.QuadPart;
+  if (gapat::g_on.load(std::memory_order_relaxed)) gapat::OnOpen(f);
   g_ctx->Begin(f.disjoint);
   g_rOpen = s;
   g_rXrSeen = false;
   g_rFrameAtOpen = g_frameCounter ? g_frameCounter->load(std::memory_order_relaxed) : 0;
   ++g_s.framesOpened;
+  gap::FrameOpen(f.serial);  // development only (one relaxed load unless a gap run classifies)
 }
 
 // GpuPassStats: the outermost pass's query pair (render thread, non-light).
@@ -580,6 +648,7 @@ void CloseFrame() {
     f.sOpen = -1;
     f.sBroken = true;
   }
+  if (gapat::g_on.load(std::memory_order_relaxed)) gapat::OnClose(f);
   g_ctx->End(f.disjoint);
   f.pending = true;
   g_rOpen = -1;
@@ -617,6 +686,7 @@ void Deactivate() {
       g_ctx->End(f.oq[f.sOpen]);
       f.sOpen = -1;
     }
+    if (gapat::g_on.load(std::memory_order_relaxed)) gapat::OnClose(f);
     g_ctx->End(g_ring[g_rOpen].disjoint);
     g_rOpen = -1;
   }
@@ -669,7 +739,9 @@ void OnBoundary(void* pass, bool begin, int depth) {
     Stamp(begin ? kBegin : kEnd, pass, depth);
   } else if (g_active.load(std::memory_order_relaxed)) {
     if (g_opsHooked.load(std::memory_order_relaxed)) RepatchOps();
+    g_stampKind = g_rOpen >= 0 ? gap::Boundary(pass, begin) : 0;  // development only (0 unless a gap run classifies)
     if (begin) {
+      if (depth == 0 && gapat::g_on.load(std::memory_order_relaxed)) gapat::OnTopBegin();
       Stamp(kBegin, pass, depth);
       if (g_statsOn.load(std::memory_order_relaxed)) StatsBoundary(pass, true, depth);
       if (g_rSp < kMaxDepth) g_rStack[g_rSp] = t_cur;
@@ -680,6 +752,7 @@ void OnBoundary(void* pass, bool begin, int depth) {
       if (g_rSp == 0) t_cur = nullptr;
       if (g_statsOn.load(std::memory_order_relaxed)) StatsBoundary(pass, false, depth);
       Stamp(kEnd, pass, depth);
+      if (depth == 0 && gapat::g_on.load(std::memory_order_relaxed)) gapat::OnTopEnd();
     }
   }
   QueryPerformanceCounter(&b);

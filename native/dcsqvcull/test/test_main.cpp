@@ -383,6 +383,8 @@ void Build(Scene& s, int count, const int64_t* handles, int props8, int transp, 
 #include "payload_hygiene_test.h"  // payload hygiene: RtLeanOff 16384 / 32768, recorder pool, log writer, audio ini, module scan (QV_PHYG_ONLY=1: only these)
 #include "dlss_repair_perf_test.h"  // the DLSS repair's passes: the tone pass's tile skip is exact (WARP); QV_DLSS_REPAIR_PERF=1: GPU cost per pass
 #include "dlss_inject_perf_test.h"  // QV_DLSS_INJECT_PERF=1: the DLSS injection = its 2026-12-05 reference (WARP, GPU) and its GPU cost
+#include "gap_attrib_test.h"  // GPU map (G1): gap_attrib.h's analysis (calibration, gap = ops + starve + rest, causality)
+#include "gap_test.h"  // GPU map (G1): gap_ablate.h / gap_run.h (specs, schedule, blocks, W2, WARP hook path); QV_GAP_W2_PERF=1: the W2 GPU bench
 #include "audio_test.h"       // binaural audio module (fake ed_sound image, real ed_sound checks, ownership, null test)
 
 // R60: QV_TEST_LOAD=<n> (off by default): n busy threads of normal priority inside this process for the whole run.
@@ -522,6 +524,13 @@ int main() {
     vbsptest::Run();
     bbpktest::Run();
     bbflattest::Run();
+    PrintSummary();
+    return g_fail ? 1 : 0;
+  }
+  if (getenv("QV_GAP_ONLY") || getenv("QV_GAP_W2_PERF")) {  // GPU map (G1): its tests; perf: the W2 GPU bench (quiet lock, no DCS)
+    gatest::Run();
+    gaptest::Run();
+    if (getenv("QV_GAP_W2_PERF")) gaptest::Perf();
     PrintSummary();
     return g_fail ? 1 : 0;
   }
@@ -2268,6 +2277,8 @@ int main() {
   mktest::Run();  // the measurement kit's pure parts (perf audit 2026-11-10)
   bsgate::Run();  // blind-spot audit B3: bench / census gating
   pctest::Run();  // audit B6 periphery instance census
+  gatest::Run();  // GPU map (G1): between-pass gap attribution analysis
+  gaptest::Run();  // GPU map (G1): draw classes, ablation schedule, block rows, W2 (WARP)
   estest::Run();  // 0.7 early shaders: SSAO patch, identity by output, swap, census parts
   vbsptest::Run();  // billboard VB spread (pure parts, the WARP draw path through the arm)
   sx2test::Run();  // small exact 2: pass records and the tone-map check cache against the paths they replace
