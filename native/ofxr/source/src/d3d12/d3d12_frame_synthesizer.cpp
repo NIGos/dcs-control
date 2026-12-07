@@ -2052,19 +2052,11 @@ struct D3D12FrameSynthesizer::Impl {
     // null: wait_once is queue->Wait.
     std::shared_ptr<D3D12QueueWaitLedger> wait_ledger;
     // queue->Wait(fence, value), unless this queue already has that Wait (or
-    // a later one of the same fence) queued, by the ledger.
+    // a later one of the same fence) queued, by the ledger. DCS Control
+    // (0151): nor when the fence has completed the value already (a no-op
+    // Wait); see d3d12_queue_wait_once.
     [[nodiscard]] HRESULT wait_once(ID3D12Fence* wait_fence, std::uint64_t value) noexcept {
-        if (wait_ledger == nullptr) {
-            return queue->Wait(wait_fence, value);
-        }
-        if (wait_ledger->covered(queue.Get(), wait_fence, value)) {
-            return S_OK;
-        }
-        const HRESULT result = queue->Wait(wait_fence, value);
-        if (SUCCEEDED(result)) {
-            wait_ledger->note(queue.Get(), wait_fence, value);
-        }
-        return result;
+        return d3d12_queue_wait_once(queue.Get(), wait_fence, value, wait_ledger.get());
     }
     // Foveated layers: the view of `frame`'s mask an eye of this swapchain
     // reads: on the focus layer's swapchains the eye's focus view, where the

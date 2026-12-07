@@ -501,6 +501,45 @@ private:
     std::uint64_t skipped_{};
 };
 
+// DCS Control (0151): queue->Wait(fence, value), left out when it would be a
+// no-op: the fence has already completed `value` (GetCompletedValue, a read of
+// the fence's CPU-visible value), so the queue would pass it at once. Fence
+// values only grow here (every fence a synthesizer waits for is signalled
+// with increasing values), so a value completed now is completed when the
+// queue gets there. A removed device (UINT64_MAX) or no fence: the Wait as
+// before, with its result. Otherwise the ledger's rule (foveated layers,
+// D3D12QueueWaitLedger) where there is one, then the Wait. `skipped`, when
+// given: set to whether nothing was queued.
+[[nodiscard]] inline HRESULT d3d12_queue_wait_once(ID3D12CommandQueue* queue, ID3D12Fence* fence,
+    std::uint64_t value, D3D12QueueWaitLedger* ledger, bool* skipped = nullptr) noexcept {
+    if (skipped != nullptr) {
+        *skipped = false;
+    }
+    if (fence != nullptr) {
+        const std::uint64_t completed = fence->GetCompletedValue();
+        if (completed != UINT64_MAX && completed >= value) {
+            if (skipped != nullptr) {
+                *skipped = true;
+            }
+            return S_OK;
+        }
+    }
+    if (ledger == nullptr) {
+        return queue->Wait(fence, value);
+    }
+    if (ledger->covered(queue, fence, value)) {
+        if (skipped != nullptr) {
+            *skipped = true;
+        }
+        return S_OK;
+    }
+    const HRESULT result = queue->Wait(fence, value);
+    if (SUCCEEDED(result)) {
+        ledger->note(queue, fence, value);
+    }
+    return result;
+}
+
 // Foveated layers, round 4: the smooth cursor's positions between the two
 // layers. Both layers of an eye have the same pose, so each image is an affine
 // function of the tangent plane (z = -1): a position of one image (in pixels

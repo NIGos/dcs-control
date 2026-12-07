@@ -52,6 +52,7 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <thread> // DCS Control (0151)
 #include <vector>
 
 namespace {
@@ -1653,6 +1654,56 @@ void test_queue_wait_ledger(Gpu& gpu) {
     std::cout << "cockpit mask: the ledger of queued waits (foveated layers)\n";
 }
 
+// DCS Control (0151): d3d12_queue_wait_once leaves out a Wait the fence has
+// already completed (it would not hold the queue), and only that: a Wait for a
+// value not reached is queued and holds the queue's later work until the fence
+// gets there; with a ledger, a skipped Wait notes nothing.
+void test_queue_wait_reached(Gpu& gpu) {
+    ComPtr<ID3D12Fence> producer;
+    ComPtr<ID3D12Fence> marker;
+    require_hresult(gpu.device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(producer.GetAddressOf())),
+        "reached: fence");
+    require_hresult(gpu.device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(marker.GetAddressOf())),
+        "reached: fence");
+    D3D12_COMMAND_QUEUE_DESC description{};
+    description.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
+    ComPtr<ID3D12CommandQueue> queue;
+    require_hresult(gpu.device->CreateCommandQueue(&description, IID_PPV_ARGS(queue.GetAddressOf())),
+        "reached: queue");
+    require_hresult(producer->Signal(5), "reached: CPU signal");
+    xrfg::D3D12QueueWaitLedger ledger;
+    for (xrfg::D3D12QueueWaitLedger* with : {static_cast<xrfg::D3D12QueueWaitLedger*>(nullptr), &ledger}) {
+        bool skipped = false;
+        for (const std::uint64_t value : {0ULL, 3ULL, 5ULL}) {
+            require(SUCCEEDED(xrfg::d3d12_queue_wait_once(queue.Get(), producer.Get(), value, with, &skipped)) &&
+                    skipped,
+                "reached: a completed value is not queued");
+        }
+        require(with == nullptr || !ledger.covered(queue.Get(), producer.Get(), 1),
+            "reached: a skipped wait notes nothing in the ledger");
+    }
+    // Not reached: queued, and the queue's next signal waits for it.
+    bool skipped = true;
+    require(SUCCEEDED(xrfg::d3d12_queue_wait_once(queue.Get(), producer.Get(), 7, nullptr, &skipped)) && !skipped,
+        "reached: a value not completed is queued");
+    require_hresult(queue->Signal(marker.Get(), 1), "reached: marker");
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    require(marker->GetCompletedValue() == 0, "reached: the queue passed a wait not completed");
+    require_hresult(producer->Signal(7), "reached: CPU signal");
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (marker->GetCompletedValue() < 1 && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    require(marker->GetCompletedValue() == 1, "reached: the queue did not go on once the fence got there");
+    // With a ledger, the queued one is noted and covers the same value again.
+    require(SUCCEEDED(xrfg::d3d12_queue_wait_once(queue.Get(), producer.Get(), 9, &ledger, &skipped)) && !skipped,
+        "reached: with a ledger, a value not completed is queued");
+    require(SUCCEEDED(xrfg::d3d12_queue_wait_once(queue.Get(), producer.Get(), 9, &ledger, &skipped)) && skipped,
+        "reached: with a ledger, the same wait again is covered");
+    require_hresult(producer->Signal(9), "reached: CPU signal");
+    std::cout << "cockpit mask: waits on a completed fence value are left out (0151)\n";
+}
+
 // Foveated layers, round 4: what the two layers' synthesizers tell each other
 // (D3D12FoveatedLink). A cursor record is found only by its eye and by the
 // very two frames it was made of; a record without a state buffer, a fence or
@@ -2862,6 +2913,7 @@ int main() {
         test_focus_views_and_counters(gpu); // DCS Control (0034)
         test_focus_view_texels(gpu); // foveated layers
         test_queue_wait_ledger(gpu); // foveated layers
+        test_queue_wait_reached(gpu); // DCS Control (0151)
         test_foveated_link(gpu); // foveated layers, round 4
         test_depth_pairing_and_heartbeats(gpu); // DCS Control (0035)
         test_depth_without_block(gpu); // DCS Control (0035)
