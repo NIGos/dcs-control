@@ -1,0 +1,341 @@
+Final audit 2026-12-06 P14 (DCS Control, P_EFFICIENCY.md), the part that is exact: the GPU statistics sampler reads
+video memory only while a consumer reads it. Its two consumers, both behind `[ofxr] diag_vram`, are the flight log's
+vram_status record (once a second while logging is on) and the diagnostic panel's VRAM line (while the panel is
+shown); with diag_vram on, logging off and the panel hidden, the sampler still made a DXGI QueryVideoMemoryInfo and
+one D3DKMTQueryStatistics per segment every 500 ms for nobody. The layer now tells the sampler on each xrEndFrame
+whether memory is wanted (gpu_stats_vram_wanted, set_sample_vram on a change); turned on, the sampler's thread is
+woken at once and reads memory within a millisecond, then every 500 ms as before. A consumer never sees an older
+reading than before while it reads: the log only runs with logging on, which always wants memory (no change there);
+the panel is given the sampler's reading unless it is over 1 s old (only right after the panel is shown with logging
+off), when the line reads "not available", as before a session's first reading, until the fresh one lands (one 250 ms
+panel refresh at most). The busy sampling is untouched: 250 ms, every engine, for adaptive 2X/3X and 0148's gate.
+Not done, and why: a slower busy rate (the meter's reading is a 250 ms window: a longer one changes the judged GPU
+figure, so adaptive decisions, and 0148 opens the D3D11 bracket for a reading over 500 ms old), and pausing busy
+sampling while adaptive is off (re-enabled live, the first second would be judged on brackets instead of the reading).
+Test (real GPU, skipped without one): a sampler made without a consumer takes no memory reading in 1.3 s while busy
+time is read; a consumer appears: the first reading lands at once; for 3 s, polled every 10 ms, the memory reading is
+never older than 500 ms + 250 ms slack, the busy reading never older than 250 ms + slack, 0148's gate never opens a
+bracket and the panel never loses its reading; the consumer goes: no further memory reading, busy time goes on, and a
+reading over 1 s old is not given to the panel as current.
+
+diff --git a/include/xrfg/gpu_stats_sampler.hpp b/include/xrfg/gpu_stats_sampler.hpp
+index d19fc52..cf36c5f 100644
+--- a/include/xrfg/gpu_stats_sampler.hpp
++++ b/include/xrfg/gpu_stats_sampler.hpp
+@@ -31,8 +31,37 @@ namespace xrfg {
+ struct GpuStatsSnapshot {
+     latency::GpuBusyReading busy;
+     VramStatus vram;
++    // DCS Control (0153): when `vram` was read (steady clock, ns; 0 never)
++    // and how many memory readings the sampler has taken.
++    latency::Nanoseconds vram_at{};
++    std::uint64_t vram_samples{};
+ };
+ 
++// DCS Control (0153): the memory reading has two consumers, both behind
++// `[ofxr] diag_vram`: the flight log's vram_status record (once a second
++// while logging is on) and the diagnostic panel's VRAM line (while the panel
++// is shown). It is sampled only while one of them reads it; with neither
++// (diag_vram on, logging off, panel hidden) the sampler reads no memory.
++[[nodiscard]] inline constexpr bool gpu_stats_vram_wanted(
++    bool diag_vram, bool logging, bool panel_visible) noexcept {
++    return diag_vram && (logging || panel_visible);
++}
++
++// DCS Control (0153): the reading the panel is given. While memory is wanted
++// the sampler reads it every kVramIntervalMs, so this is the snapshot's
++// reading, as before. A reading older than kVramStaleNs (the panel just
++// opened after memory was not wanted, and the fresh reading the sampler takes
++// at once has not landed) is not shown as current: the panel's line reads
++// "not available", as before the first reading of a session, until it lands.
++inline constexpr latency::Nanoseconds kVramStaleNs = 1000 * latency::kMillisecond;
++[[nodiscard]] inline VramStatus gpu_stats_vram_for_panel(
++    const GpuStatsSnapshot& snapshot, latency::Nanoseconds now) noexcept {
++    if (snapshot.vram_at == 0 || now - snapshot.vram_at > kVramStaleNs) {
++        return VramStatus{};
++    }
++    return snapshot.vram;
++}
++
+ class GpuStatsSampler {
+ public:
+     // `frames`: the application frames ended so far, read at each busy
+@@ -51,6 +80,10 @@ public:
+     // (`[ofxr] diag_vram` changed live). Its thread takes it at its next
+     // wake, within kBusyIntervalMs; off keeps the last reading. A sampler
+     // made with neither busy time nor memory has no thread: nothing changes.
++    // DCS Control (0153): the layer turns it on and off as a consumer starts
++    // or stops reading memory (gpu_stats_vram_wanted). On wakes the thread
++    // at once, so the first reading lands without waiting for the next busy
++    // sample; the busy sampling keeps its own schedule either way.
+     void set_sample_vram(bool sample_vram) noexcept;
+ 
+     static constexpr std::int64_t kBusyIntervalMs = 250;
+diff --git a/src/layer/gpu_stats_sampler.cpp b/src/layer/gpu_stats_sampler.cpp
+index 132ac67..3a8cc7b 100644
+--- a/src/layer/gpu_stats_sampler.cpp
++++ b/src/layer/gpu_stats_sampler.cpp
+@@ -52,8 +52,11 @@ struct GpuStatsSampler::Impl {
+     mutable std::mutex mutex;
+     std::condition_variable condition;
+     bool stop{};
++    bool vram_kick{};              // mutex; DCS Control (0153)
+     latency::GpuBusyMeter meter;   // mutex
+     VramStatus vram;               // mutex
++    latency::Nanoseconds vram_at{};   // mutex; DCS Control (0153)
++    std::uint64_t vram_samples{};     // mutex; DCS Control (0153)
+     std::thread thread;
+ 
+     [[nodiscard]] bool query_running_time(
+@@ -200,8 +203,11 @@ struct GpuStatsSampler::Impl {
+             }
+             status.adapter_used = any ? resident : 0;
+         }
++        const latency::Nanoseconds at = steady_now(); // DCS Control (0153)
+         std::scoped_lock lock(mutex);
+         vram = status;
++        vram_at = at;
++        ++vram_samples;
+     }
+ 
+     void run() noexcept {
+@@ -228,9 +234,13 @@ struct GpuStatsSampler::Impl {
+                     wake = now + std::chrono::milliseconds(kBusyIntervalMs);
+                 }
+                 std::unique_lock lock(mutex);
+-                if (condition.wait_until(lock, wake, [&] { return stop; })) {
++                // DCS Control (0153): set_sample_vram(true) wakes it early
++                // (vram_kick); only memory is due then, busy keeps next_busy.
++                if (condition.wait_until(lock, wake, [&] { return stop || vram_kick; }) &&
++                    stop) {
+                     return;
+                 }
++                vram_kick = false;
+             }
+         } catch (...) {
+         }
+@@ -272,7 +282,16 @@ GpuStatsSampler::~GpuStatsSampler() {
+ 
+ void GpuStatsSampler::set_sample_vram(bool sample_vram) noexcept {
+     if (impl_) {
+-        impl_->sample_vram.store(sample_vram, std::memory_order_relaxed);
++        const bool was = impl_->sample_vram.exchange(sample_vram, std::memory_order_relaxed);
++        // DCS Control (0153): turned on: the thread wakes now and reads memory
++        // (its next_vram is already due), not at its next busy sample.
++        if (sample_vram && !was && impl_->thread.joinable()) {
++            {
++                std::scoped_lock lock(impl_->mutex);
++                impl_->vram_kick = true;
++            }
++            impl_->condition.notify_all();
++        }
+     }
+ }
+ 
+@@ -284,6 +303,8 @@ GpuStatsSnapshot GpuStatsSampler::snapshot() const noexcept {
+     std::scoped_lock lock(impl_->mutex);
+     snapshot.busy = impl_->meter.latest();
+     snapshot.vram = impl_->vram;
++    snapshot.vram_at = impl_->vram_at;           // DCS Control (0153)
++    snapshot.vram_samples = impl_->vram_samples; // DCS Control (0153)
+     return snapshot;
+ }
+ 
+diff --git a/src/layer/openxr_layer.cpp b/src/layer/openxr_layer.cpp
+index 0fc0dbc..878b739 100644
+--- a/src/layer/openxr_layer.cpp
++++ b/src/layer/openxr_layer.cpp
+@@ -2031,6 +2031,9 @@ struct SessionState {
+     // Application frames ended, read by the GPU statistics sampler.
+     std::atomic<std::uint64_t> application_frames_ended{0};
+     bool gpu_stats_tried{}; // the xrEndFrame thread
++    // DCS Control (0153): whether the sampler was last told to read memory
++    // (apply_vram_demand); the xrEndFrame thread.
++    bool vram_sampling{};
+     // The skip itself (see xrfg::latency::LateFrameSkipController): while it
+     // is on, the application's xrEndFrame makes one synthetic per frame, at
+     // the second synthetic's instant, and the presenter re-presents the
+@@ -19847,6 +19850,30 @@ void create_application_gpu_timer(SessionState& state) noexcept {
+ // DCS VR Control (0007): the GPU statistics sampler (busy time for adaptive
+ // 2X/3X, memory for `[ofxr] diag_vram`), made on the xrEndFrame thread the
+ // first time either is wanted, on the adapter the session renders on.
++// DCS Control (0153): whether a consumer reads the memory reading now: the
++// flight log (logging on) or the diagnostic panel (shown), both only with
++// `[ofxr] diag_vram`. The panel's lock is taken only when the answer hangs on
++// it (diag_vram on, logging off).
++[[nodiscard]] bool vram_wanted(SessionState& state) noexcept {
++    const bool logging = state.diag_vram && xrfg::bridge_flight_logger().enabled();
++    const bool panel = state.diag_vram && !logging && state.fps_overlay &&
++        state.fps_overlay->diagnostic_visible();
++    return xrfg::gpu_stats_vram_wanted(state.diag_vram, logging, panel);
++}
++
++// DCS Control (0153): the sampler reads memory only while a consumer reads
++// it; on each xrEndFrame, after apply_live_diag_vram.
++void apply_vram_demand(SessionState& state) noexcept {
++    if (!state.gpu_stats) {
++        return;
++    }
++    const bool wanted = vram_wanted(state);
++    if (wanted != state.vram_sampling) {
++        state.vram_sampling = wanted;
++        state.gpu_stats->set_sample_vram(wanted);
++    }
++}
++
+ void ensure_gpu_stats(SessionState& state) noexcept {
+     const bool busy = state.adaptive_active.load();
+     if (state.gpu_stats_tried || (!busy && !state.diag_vram)) {
+@@ -19873,8 +19900,11 @@ void ensure_gpu_stats(SessionState& state) noexcept {
+         if (found) {
+             // Busy time is sampled for as long as the session lives once it
+             // is wanted: adaptive control can be turned on again.
++            // DCS Control (0153): memory only with a consumer (vram_wanted;
++            // apply_vram_demand follows it from here).
++            state.vram_sampling = vram_wanted(state);
+             state.gpu_stats = std::make_unique<xrfg::GpuStatsSampler>(
+-                adapter, true, state.diag_vram,
++                adapter, true, state.vram_sampling,
+                 &state.application_frames_ended);
+         }
+     } catch (...) {
+@@ -19930,7 +19960,7 @@ void apply_live_diag_vram(SessionState& state) noexcept {
+     }
+     state.diag_vram = live != 0;
+     if (state.gpu_stats) {
+-        state.gpu_stats->set_sample_vram(state.diag_vram);
++        apply_vram_demand(state); // DCS Control (0153): was diag_vram alone
+     } else if (state.diag_vram && (state.d3d12_device || state.d3d11_device)) {
+         ensure_gpu_stats(state);
+     }
+@@ -20277,6 +20307,7 @@ XrResult layer_end_frame_impl(
+     apply_live_frame_multiplier(state, use_continuous_presenter);
+     apply_embedded_control(state);
+     apply_live_diag_vram(*state); // DCS Control (0095)
++    apply_vram_demand(*state); // DCS Control (0153)
+     log_vram_status(*state); // DCS VR Control (0011)
+     const bool manually_disarmed = state->manual_control.stop_requested();
+     if (manually_disarmed && !state->manual_stop_applied) {
+@@ -20319,7 +20350,11 @@ XrResult layer_end_frame_impl(
+         // DCS VR Control (0007): `[ofxr] diag_vram`.
+         std::optional<xrfg::VramStatus> vram;
+         if (state->diag_vram && state->gpu_stats) {
+-            vram = state->gpu_stats->snapshot().vram;
++            // DCS Control (0153): a reading from before the panel was shown
++            // (memory not wanted then) is not passed off as current.
++            vram = xrfg::gpu_stats_vram_for_panel(
++                state->gpu_stats->snapshot(),
++                steady_nanoseconds(std::chrono::steady_clock::now()));
+         }
+         gpu_lock.unlock();
+         state->fps_overlay->set_generation_status(generation);
+diff --git a/tests/gpu_stats_sampler_tests.cpp b/tests/gpu_stats_sampler_tests.cpp
+index df18b09..a4be94c 100644
+--- a/tests/gpu_stats_sampler_tests.cpp
++++ b/tests/gpu_stats_sampler_tests.cpp
+@@ -17,6 +17,7 @@
+ #include <stdexcept>
+ #include <string>
+ #include <thread>
++#include <algorithm> // DCS Control (0153)
+ 
+ using Microsoft::WRL::ComPtr;
+ 
+@@ -135,6 +136,97 @@ int main() {
+             require(live.snapshot().vram.known, "0095: memory sampled once turned on live");
+             live.set_sample_vram(false);
+         }
++        // DCS Control (0153): memory read only while a consumer reads it, and
++        // every consumer's freshness kept. A sampler made as the layer makes
++        // it with diag_vram on but no consumer (logging off, panel hidden):
++        // busy time on its 250 ms schedule, no memory reading at all. A
++        // consumer appears: the thread is woken, the first reading lands at
++        // once, and from then on the reading the consumers take is never
++        // older than one memory interval (plus scheduling slack) and the busy
++        // reading never older than one busy interval: 0148's gate (bracket
++        // only when the busy reading is older than kSecond - kGpuBracketLead
++        // = 500 ms) never opens a bracket. The consumer goes: no more memory
++        // readings, busy time unchanged.
++        {
++            std::atomic<std::uint64_t> demand_frames{0};
++            std::atomic<bool> rendering{true};
++            // Frames for the busy reading's per_frame, as the layer counts them.
++            std::thread frames_thread([&] {
++                while (rendering.load()) {
++                    demand_frames.fetch_add(1);
++                    std::this_thread::sleep_for(std::chrono::milliseconds(11));
++                }
++            });
++            const auto steady = [] {
++                return std::chrono::duration_cast<std::chrono::nanoseconds>(
++                    std::chrono::steady_clock::now().time_since_epoch()).count();
++            };
++            constexpr std::int64_t kSlackMs = 250;
++            require(xrfg::gpu_stats_vram_wanted(true, true, false) &&
++                        xrfg::gpu_stats_vram_wanted(true, false, true) &&
++                        !xrfg::gpu_stats_vram_wanted(true, false, false) &&
++                        !xrfg::gpu_stats_vram_wanted(false, true, true),
++                "0153: the consumer rule");
++            xrfg::GpuStatsSampler demand(
++                device->GetAdapterLuid(), true,
++                xrfg::gpu_stats_vram_wanted(true, false, false), &demand_frames);
++            std::this_thread::sleep_for(std::chrono::milliseconds(1300));
++            auto quiet = demand.snapshot();
++            require(quiet.vram_samples == 0 && !quiet.vram.known && quiet.vram_at == 0,
++                "0153: memory read with no consumer");
++            require(quiet.busy.valid, "0153: busy time not sampled while memory is off");
++            require(!xrfg::gpu_stats_vram_for_panel(quiet, steady()).known,
++                "0153: the panel was given a reading that does not exist");
++            // A consumer: the panel is shown.
++            const auto asked = std::chrono::steady_clock::now();
++            demand.set_sample_vram(xrfg::gpu_stats_vram_wanted(true, false, true));
++            while (demand.snapshot().vram_samples == 0 &&
++                   std::chrono::steady_clock::now() - asked < std::chrono::seconds(3)) {
++                std::this_thread::sleep_for(std::chrono::milliseconds(1));
++            }
++            const auto first_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
++                std::chrono::steady_clock::now() - asked).count();
++            require(demand.snapshot().vram_samples >= 1, "0153: no memory reading once wanted");
++            // Every 10 ms for 3 s, as the layer's consumers read it.
++            std::int64_t worst_vram_ms = 0;
++            std::int64_t worst_busy_ms = 0;
++            bool bracket_opened = false;
++            bool panel_stale = false;
++            const auto watch = std::chrono::steady_clock::now();
++            while (std::chrono::steady_clock::now() - watch < std::chrono::seconds(3)) {
++                const auto now = steady();
++                const auto reading = demand.snapshot();
++                worst_vram_ms = std::max<std::int64_t>(worst_vram_ms, (now - reading.vram_at) / 1'000'000);
++                worst_busy_ms = std::max<std::int64_t>(worst_busy_ms, (now - reading.busy.at) / 1'000'000);
++                bracket_opened |= xrfg::latency::frame_gpu_bracket_wanted(true, reading.busy, now);
++                panel_stale |= !xrfg::gpu_stats_vram_for_panel(reading, now).known;
++                std::this_thread::sleep_for(std::chrono::milliseconds(10));
++            }
++            require(worst_vram_ms <= xrfg::GpuStatsSampler::kVramIntervalMs + kSlackMs,
++                "0153: memory reading older than its interval: " + std::to_string(worst_vram_ms) + " ms");
++            require(worst_busy_ms <= xrfg::GpuStatsSampler::kBusyIntervalMs + kSlackMs,
++                "0153: busy reading older than its interval: " + std::to_string(worst_busy_ms) + " ms");
++            require(!bracket_opened, "0153: the 0148 gate would have opened a GPU bracket");
++            require(!panel_stale, "0153: the panel lost its reading while it was wanted");
++            // The consumer goes.
++            demand.set_sample_vram(xrfg::gpu_stats_vram_wanted(true, false, false));
++            std::this_thread::sleep_for(std::chrono::milliseconds(
++                xrfg::GpuStatsSampler::kVramIntervalMs + kSlackMs));
++            const auto stopped = demand.snapshot().vram_samples;
++            std::this_thread::sleep_for(std::chrono::milliseconds(1200));
++            const auto after = demand.snapshot();
++            require(after.vram_samples == stopped, "0153: memory still read with no consumer");
++            require(steady() - after.busy.at <=
++                        (xrfg::GpuStatsSampler::kBusyIntervalMs + kSlackMs) * 1'000'000,
++                "0153: busy time stopped with memory");
++            require(!xrfg::gpu_stats_vram_for_panel(after, steady()).known,
++                "0153: a reading over 1 s old was given to the panel as current");
++            rendering.store(false);
++            frames_thread.join();
++            std::cout << "0153: no memory reading without a consumer; first reading " << first_ms
++                      << " ms after one appeared; worst age memory " << worst_vram_ms << " ms, busy "
++                      << worst_busy_ms << " ms; no 0148 bracket\n";
++        }
+         std::cout << "GPU statistics sampler passed: busy " << snapshot.busy.per_frame / 1000
+                   << " us/frame, process " << snapshot.busy.process_load * 100.0 << "%, adapter "
+                   << snapshot.busy.adapter_load * 100.0 << "%, VRAM app "

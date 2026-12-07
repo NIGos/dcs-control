@@ -1,0 +1,191 @@
+Final audit 2026-12-06 P16, its OFXR part (DCS Control, P_EFFICIENCY.md): the flight log's writer thread no longer
+wakes every 10 ms to look at the ring (~100 wake-ups a second for the whole flight, with or without lines). It sleeps
+until its next drain is due (100 ms after the last one, measured on the performance counter: GetTickCount64's 15.6 ms
+steps ended a sleep a step short and woke it twice); a caller whose line makes 512 lines pending (kFlushSlots) wakes it
+with one SetEvent (only a burst of 512 lines within 100 ms does that: a flight logs ~1,600 a second, so never in
+flight); stop, the flush request and test_flush wake it as before; while a test holds it, it waits 10 ms as before. The
+same drains (pending >= 512, 100 ms, stop, request), the same lines in the same order: only when the writer wakes
+changed, ~10 times a second instead of ~100. Nothing on the render thread. Test: idle, 5 to 40 wake-ups in 2 s (19-20
+measured; the 10 ms poll made ~200); a lone line reaches the file within the interval with nobody asking; a 512-line
+burst is drained at once (0.3 ms measured), not after the interval; the stress, backpressure and 0152 tests check every
+line, its text and its order.
+
+diff --git a/include/xrfg/bridge_flight_logger.hpp b/include/xrfg/bridge_flight_logger.hpp
+index 1932e49..55abc5a 100644
+--- a/include/xrfg/bridge_flight_logger.hpp
++++ b/include/xrfg/bridge_flight_logger.hpp
+@@ -1000,12 +1000,14 @@ public:
+     // flush_each_event=1, none otherwise).
+     // DCS Control (0063): `dropped` counts only the full buffer's drops;
+     // `oversized` the lines too long for a buffer slot (none today).
++    // DCS Control (0154): `writer_wakes` the writer thread's wake-ups.
+     struct TestCounters {
+         std::uint64_t dropped{};
+         std::uint64_t oversized{};
+         std::uint64_t queued{};
+         std::uint64_t file_writes{};
+         std::uint64_t caller_file_writes{};
++        std::uint64_t writer_wakes{};
+     };
+     [[nodiscard]] TestCounters test_counters() const noexcept;
+     // Holds the writer thread as a stalled disk would (until false).
+diff --git a/src/layer/bridge_flight_logger.cpp b/src/layer/bridge_flight_logger.cpp
+index a13c51a..8da1806 100644
+--- a/src/layer/bridge_flight_logger.cpp
++++ b/src/layer/bridge_flight_logger.cpp
+@@ -269,6 +269,13 @@ constexpr std::uint32_t kSlotBytes = 244;   // the longest line is 225
+ constexpr std::size_t kFlushBytes = 64 * 1024;
+ constexpr std::uint64_t kFlushSlots = kFlushBytes / 128;
+ constexpr ULONGLONG kFlushIntervalMs = 100;
++// DCS Control (0154): the writer no longer wakes every kPollMs to look. It
++// sleeps until its next drain is due (kFlushIntervalMs after the last one);
++// a caller whose line makes kFlushSlots pending wakes it (one SetEvent, only
++// for a burst of 512 lines within 100 ms: a flight logs ~1,600 a second, so
++// in flight never), and stop, test_flush and the flush request wake it as
++// before. Same drains, same lines, same order: ~10 wake-ups a second instead
++// of ~100. kPollMs stays the wait while a test holds the writer.
+ constexpr DWORD kPollMs = 10;
+ constexpr DWORD kShutdownWaitMs = 2000;
+ constexpr ULONGLONG kShutdownDrainMs = 1500;
+@@ -358,6 +365,7 @@ struct BridgeFlightLogger::Impl {
+     std::atomic<std::uint64_t> flushed_through{0};
+     std::atomic<std::uint64_t> file_writes{0};
+     std::atomic<std::uint64_t> caller_file_writes{0};
++    std::atomic<std::uint64_t> writer_wakes{0}; // DCS Control (0154): tests
+     // The synchronous mode's callers take turns on the file under this.
+     // DCS Control (0063): the writer thread drains under it too (alone on
+     // it in the ring mode, so it costs nothing), which lets the mode switch
+@@ -635,6 +643,12 @@ struct BridgeFlightLogger::Impl {
+                         std::memory_order_relaxed)) {
+                     slot.fields = fields;
+                     slot.sequence.store(position + 1, std::memory_order_release);
++                    // DCS Control (0154): the line that makes kFlushSlots
++                    // pending wakes the writer, which no longer polls.
++                    if (position + 1 - dequeue_position.load(std::memory_order_relaxed) ==
++                        kFlushSlots) {
++                        SetEvent(wake);
++                    }
+                     return;
+                 }
+             } else if (difference < 0) {
+@@ -699,28 +713,47 @@ struct BridgeFlightLogger::Impl {
+         flush_staging();
+     }
+ 
++    // DCS Control (0154): milliseconds on the performance counter. The
++    // interval between drains is measured on it: GetTickCount64's 15.6 ms
++    // steps would end a 100 ms sleep a step short and wake the writer twice.
++    [[nodiscard]] std::int64_t precise_ms() const noexcept {
++        LARGE_INTEGER now{};
++        QueryPerformanceCounter(&now);
++        return frequency.QuadPart > 0 ? now.QuadPart * 1000 / frequency.QuadPart
++                                      : static_cast<std::int64_t>(GetTickCount64());
++    }
++
+     void writer_loop() noexcept {
+-        ULONGLONG last_write = GetTickCount64();
++        std::int64_t last_write = precise_ms();
+         for (;;) {
+-            static_cast<void>(WaitForSingleObject(wake, kPollMs));
++            // DCS Control (0154): until the next drain is due, not kPollMs.
++            DWORD timeout = kPollMs;
++            if (!test_paused.load(std::memory_order_relaxed)) {
++                const std::int64_t remaining =
++                    last_write + static_cast<std::int64_t>(kFlushIntervalMs) - precise_ms();
++                timeout = remaining > 0 ? static_cast<DWORD>(remaining) : 0;
++            }
++            static_cast<void>(WaitForSingleObject(wake, timeout));
++            writer_wakes.fetch_add(1, std::memory_order_relaxed);
+             const bool stopping = stop.load(std::memory_order_acquire);
+             if (!stopping && test_paused.load(std::memory_order_relaxed)) {
+                 continue;
+             }
+             const bool requested = flush_requested.exchange(false, std::memory_order_acq_rel);
+             const ULONGLONG now = GetTickCount64();
++            const std::int64_t now_precise = precise_ms(); // DCS Control (0154)
+             const std::uint64_t pending =
+                 enqueue_position.load(std::memory_order_relaxed) -
+                 dequeue_position.load(std::memory_order_relaxed);
+             if (stopping || requested || pending >= kFlushSlots ||
+-                now - last_write >= kFlushIntervalMs) {
++                now_precise - last_write >= static_cast<std::int64_t>(kFlushIntervalMs)) {
+                 // DCS Control (0063): under file_lock, as the synchronous
+                 // callers write after a switch.
+                 AcquireSRWLockExclusive(&file_lock);
+                 drain(stopping ? DrainMode::stopping : DrainMode::pass,
+                     now + kShutdownDrainMs);
+                 ReleaseSRWLockExclusive(&file_lock);
+-                last_write = now;
++                last_write = now_precise;
+                 flushed_through.store(
+                     dequeue_position.load(std::memory_order_relaxed),
+                     std::memory_order_release);
+@@ -1179,6 +1212,7 @@ BridgeFlightLogger::TestCounters BridgeFlightLogger::test_counters() const noexc
+     counters.file_writes = impl_->file_writes.load(std::memory_order_relaxed);
+     counters.caller_file_writes =
+         impl_->caller_file_writes.load(std::memory_order_relaxed);
++    counters.writer_wakes = impl_->writer_wakes.load(std::memory_order_relaxed); // 0154
+     return counters;
+ }
+ 
+diff --git a/tests/bridge_flight_logger_tests.cpp b/tests/bridge_flight_logger_tests.cpp
+index 2c3242f..8e34295 100644
+--- a/tests/bridge_flight_logger_tests.cpp
++++ b/tests/bridge_flight_logger_tests.cpp
+@@ -1234,6 +1234,56 @@ int main(int argc, char** argv) {
+                       << " lines formatted by the writer thread, identical to the callers' own formatting\n";
+         }
+ 
++        // DCS Control (0154): the writer thread sleeps until a drain is due
++        // instead of waking every 10 ms. Idle: about one wake-up per 100 ms
++        // (the 10 ms poll made ~200 in 2 s). A line still reaches the file
++        // within the flush interval with nobody asking. A burst of 512 lines
++        // (kFlushSlots) wakes it at once, as the poll found it within 10 ms:
++        // drained well before the 100 ms interval would have (best of three,
++        // each right after a drain). Every line in the file, in order, is
++        // checked by the stress, backpressure and 0152 tests above.
++        {
++            const fs::path directory = logger_directory("writer-wakes", "");
++            xrfg::BridgeFlightLogger sleeper;
++            sleeper.initialize(directory);
++            require(sleeper.test_writer_running(), "0154: no writer thread");
++            const fs::path sleeper_path = sleeper.log_path();
++            sleeper.test_flush();
++            const auto wakes_before = sleeper.test_counters().writer_wakes;
++            Sleep(2000);
++            const auto idle_wakes = sleeper.test_counters().writer_wakes - wakes_before;
++            require(idle_wakes >= 5 && idle_wakes <= 40,
++                ("0154: idle writer wake-ups in 2 s: " + std::to_string(idle_wakes)).c_str());
++            sleeper.event(xrfg::BridgeFlightOperation::frame, 41, 1, 2, 3);
++            const auto line_at = now_ticks();
++            bool landed = false;
++            while (!landed && microseconds(now_ticks() - line_at) < 2'000'000.0) {
++                landed = read(sleeper_path).find(" op=frame result=41 dur_us=0 a=1 b=2 c=3\r\n") !=
++                    std::string::npos;
++                if (!landed) Sleep(5);
++            }
++            const double landed_ms = microseconds(now_ticks() - line_at) / 1000.0;
++            require(landed, "0154: a line never reached the file without a flush request");
++            double best_burst_ms = 1e9;
++            for (int attempt = 0; attempt < 3 && best_burst_ms >= 50.0; ++attempt) {
++                sleeper.test_flush();
++                const auto burst_at = now_ticks();
++                for (int index = 0; index < 512; ++index) {
++                    sleeper.event(xrfg::BridgeFlightOperation::synthesis_pair, index, 5, 6, 7);
++                }
++                while (sleeper.test_counters().queued != 0 &&
++                       microseconds(now_ticks() - burst_at) < 2'000'000.0) {
++                    std::this_thread::yield();
++                }
++                best_burst_ms = std::min(best_burst_ms, microseconds(now_ticks() - burst_at) / 1000.0);
++            }
++            require(best_burst_ms < 50.0,
++                ("0154: a 512-line burst waited for the interval: " + std::to_string(best_burst_ms) + " ms").c_str());
++            sleeper.shutdown();
++            std::cout << "0154: idle writer " << idle_wakes << " wake-ups in 2 s; a lone line in the file after "
++                      << landed_ms << " ms; a 512-line burst drained in " << best_burst_ms << " ms\n";
++        }
++
+         std::cout << "Bridge flight logger tests passed.\n";
+         return 0;
+     } catch (const std::exception& exception) {
