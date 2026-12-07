@@ -303,6 +303,43 @@ bool read_adaptive_cadence(const std::filesystem::path& module_directory) noexce
     return read_ofxr_switch(module_directory, L"adaptive_cadence", false);
 }
 
+// DCS Control (0160): off unless set to 1.
+bool read_free_cadence(const std::filesystem::path& module_directory) noexcept {
+    return read_ofxr_switch(module_directory, L"free_cadence", false);
+}
+
+// DCS Control (0160): 0 (no cap) unless set, at most 200.
+std::uint32_t read_max_extra_latency_ms(
+    const std::filesystem::path& module_directory) noexcept {
+    try {
+        if (module_directory.empty()) {
+            return 0;
+        }
+        const auto ini_path = module_directory / L"ofxr_bridge.ini";
+        const INT value = static_cast<INT>(GetPrivateProfileIntW(
+            L"ofxr", L"max_extra_latency_ms", 0, ini_path.c_str()));
+        return value <= 0 ? 0U : (value > 200 ? 200U : static_cast<std::uint32_t>(value));
+    } catch (...) {
+        return 0;
+    }
+}
+
+// DCS Control (0160): 1000 unless set; 0 no guard, at most 5000.
+std::uint32_t read_free_cadence_synthesis_us(
+    const std::filesystem::path& module_directory) noexcept {
+    try {
+        if (module_directory.empty()) {
+            return 1000;
+        }
+        const auto ini_path = module_directory / L"ofxr_bridge.ini";
+        const INT value = static_cast<INT>(GetPrivateProfileIntW(
+            L"ofxr", L"free_cadence_synthesis_us", 1000, ini_path.c_str()));
+        return value <= 0 ? 0U : (value > 5000 ? 5000U : static_cast<std::uint32_t>(value));
+    } catch (...) {
+        return 1000;
+    }
+}
+
 // DCS Control (0070): 0 unless set to 1 or 2.
 std::uint32_t read_cadence_preference(
     const std::filesystem::path& module_directory) noexcept {

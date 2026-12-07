@@ -355,6 +355,20 @@ enum class BridgeFlightOperation : std::uint32_t {
     //      moves its hold blocked since its last record (this one included)
     //      bits 8-23, the hold in force in ms bits 24-39.
     //      DCS Control (0062): the hold in ms is bits 24-47 (up to 120000).
+    //   40 (DCS Control 0160) free cadence (`[ofxr] free_cadence`; see
+    //      xrfg::latency::free_cadence): a= the event, 0 configured (once, at
+    //      the session's start), 1 active (enough samples: its frames are
+    //      planned from here on and not held for their cadence), 2 fell back
+    //      (too many late frames: adaptive cadence's own hold for 30 s), 3
+    //      resumed, 4 reset (a scene change, adaptive cadence stopped, 1X),
+    //      5 capped (`[ofxr] max_extra_latency_ms` exceeded: adaptive
+    //      cadence's level and hold from this frame), 6 uncapped;
+    //      b= the frame's cadence (0 when not active; at 0, configured, the
+    //      latency cap in ms, 0 none; there c's lead is the GPU-queue guard's
+    //      synthesis in us and its samples the most periods a frame gets, 3); c= the lead in us
+    //      (bits 0-31, signed 32-bit), the samples in the window (32-47), the
+    //      late frames in the late window (48-63). Its frames' cadences are in
+    //      result=6 of adaptive_throughput, as adaptive cadence's.
     // DCS Control (0047): for results 1-7, c's p90 is bits 0-31; bits 32-39
     // are the back-off level the switch left (3X holds 5 s doubled per
     // level, at most 40 s, before it may leave; see AdaptiveConfig::

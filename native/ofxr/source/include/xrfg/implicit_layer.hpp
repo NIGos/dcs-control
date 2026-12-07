@@ -154,6 +154,27 @@ struct ConfiguredNvidiaOptions {
 [[nodiscard]] std::uint32_t read_cadence_preference(
     const std::filesystem::path& module_directory) noexcept;
 
+// DCS Control (0160). `[ofxr] free_cadence`: under adaptive cadence, the
+// application is not held to its frame's cadence; each frame's cadence is
+// the refreshes until its successor can be ready (see
+// xrfg::latency::free_cadence). Off unless set to 1. Read once per session.
+[[nodiscard]] bool read_free_cadence(
+    const std::filesystem::path& module_directory) noexcept;
+
+// DCS Control (0160). `[ofxr] max_extra_latency_ms`: under free cadence, a
+// frame whose told time lies more than this past what adaptive cadence's own
+// level would tell it gets adaptive cadence's level and hold instead. 0 (the
+// default) no cap; at most 200.
+[[nodiscard]] std::uint32_t read_max_extra_latency_ms(
+    const std::filesystem::path& module_directory) noexcept;
+
+// DCS Control (0160). `[ofxr] free_cadence_synthesis_us`: free cadence's
+// GPU-queue guard, the GPU time of one synthetic in us (a frame's synthetics
+// are queued ahead of the next frame's GPU work). Default 1000; 0 no guard;
+// at most 5000.
+[[nodiscard]] std::uint32_t read_free_cadence_synthesis_us(
+    const std::filesystem::path& module_directory) noexcept;
+
 // DCS VR Control (0007). `[ofxr] own_binding_queue`: a D3D11 session the
 // bridge took over hands every runtime a queue of the layer's own, as it
 // always did on SteamVR, so a submission waits on the GPU only for what it

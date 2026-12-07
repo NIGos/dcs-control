@@ -13,6 +13,7 @@
 #include "xrfg/implicit_layer.hpp"
 #include "xrfg/smooth_cursor_templates.hpp"
 #include "xrfg/latency_control.hpp"
+#include "xrfg/free_cadence.hpp" // DCS Control (0160)
 #include "xrfg/embedded_control.hpp"
 #include "xrfg/provider_api.hpp"
 #include <atomic>
@@ -647,6 +648,9 @@ struct PendingApplicationFrame {
     // DCS Control (0063): the resync offset it was told with, in periods
     // (CadenceTimeResync::periods_for at its xrWaitFrame), for observe.
     std::int64_t resync_periods{};
+    // DCS Control (0160): its cadence is free cadence's (`[ofxr]
+    // free_cadence`): it is not held for it in xrEndFrame.
+    bool free_running{};
 };
 
 enum class GenerationQuarantineReason : std::int64_t {
@@ -2118,6 +2122,20 @@ struct SessionState {
     // presenter's slots are theirs until they are handed over (see
     // cadence_one_deadline_due_locked).
     std::atomic<std::uint32_t> cadence_last_told{0};
+    // DCS Control (0160): free cadence (`[ofxr] free_cadence`, read once per
+    // session, under adaptive cadence; see xrfg::latency::free_cadence). The
+    // planner (under free_cadence_mutex) decides each frame's cadence at its
+    // xrWaitFrame from when the frames before were ready; such a frame is not
+    // held in xrEndFrame. Off: none of this runs.
+    bool free_cadence_configured{};
+    std::mutex free_cadence_mutex;
+    xrfg::latency::free_cadence::Planner free_cadence_planner;
+    // Whether the last wait under the presenter was at adaptive cadence (the
+    // wait thread's): the planner starts over when it stops.
+    bool free_cadence_was_cadence{};
+    // The steady time the presenter's frame state was taken (presenter_mutex),
+    // which maps now onto the display timeline for the planner.
+    std::int64_t presenter_frame_state_steady_ns{};
     xrfg::latency::CadenceController cadence_controller;
     // The hold of the application's last release, which its display time
     // counts from while that hold lasts (presenter_mutex). Outside adaptive
@@ -2258,6 +2276,40 @@ struct SessionState {
     // the order they are numbered.
     std::mutex join_probe_mutex;
 };
+
+// DCS Control (0160): free cadence's record, adaptive_switch result 40 (see
+// bridge_flight_logger.hpp): a the event (0 configured, 1 active, 2 fell
+// back, 3 resumed, 4 reset), b the frame's cadence, c the lead in us (bits
+// 0-31, signed), the samples in the window (32-47) and the late frames in the
+// late window (48-63).
+void log_free_cadence_event(
+    std::uint32_t event,
+    std::uint32_t frames,
+    std::int64_t lead_ns,
+    std::uint32_t samples,
+    std::uint32_t late) noexcept {
+    const std::uint64_t lead_us =
+        static_cast<std::uint32_t>(static_cast<std::int32_t>(std::clamp<std::int64_t>(
+            lead_ns / 1000,
+            std::numeric_limits<std::int32_t>::min(),
+            std::numeric_limits<std::int32_t>::max())));
+    xrfg::bridge_flight_logger().event(
+        xrfg::BridgeFlightOperation::adaptive_switch,
+        40,
+        event,
+        frames,
+        lead_us | (static_cast<std::uint64_t>(std::min<std::uint32_t>(samples, 0xffffU)) << 32) |
+            (static_cast<std::uint64_t>(std::min<std::uint32_t>(late, 0xffffU)) << 48));
+}
+
+// DCS Control (0160): free cadence starts over (samples forgotten; the waits
+// in flight kept), logged once.
+void free_cadence_reset(SessionState& state) noexcept {
+    {
+        std::scoped_lock free_lock(state.free_cadence_mutex);
+        state.free_cadence_planner.reset();
+    }
+}
 
 // The queue the runtime orders swapchain images against: the layer's own
 // binding queue where one was arranged, otherwise whatever the runtime was
@@ -7140,6 +7192,26 @@ XrResult layer_create_session_impl(
     // controller keeps the configuration through every start().
     state->cadence_preference =
         xrfg::implicit_layer::read_cadence_preference(current_layer_directory());
+    // DCS Control (0160): free cadence, only with adaptive cadence.
+    state->free_cadence_configured = state->cadence_configured &&
+        xrfg::implicit_layer::read_free_cadence(current_layer_directory());
+    if (state->free_cadence_configured) {
+        // `[ofxr] max_extra_latency_ms` (0: no cap), in the record's b.
+        const std::uint32_t cap_ms =
+            xrfg::implicit_layer::read_max_extra_latency_ms(current_layer_directory());
+        xrfg::latency::free_cadence::Config free_config{};
+        free_config.max_extra_latency =
+            static_cast<xrfg::latency::free_cadence::Ns>(cap_ms) * xrfg::latency::free_cadence::kMs;
+        // `[ofxr] free_cadence_synthesis_us`: the GPU-queue guard (the
+        // synthesis a frame queues ahead of the next one's GPU work).
+        const std::uint32_t synthesis_us =
+            xrfg::implicit_layer::read_free_cadence_synthesis_us(current_layer_directory());
+        free_config.synthesis =
+            static_cast<xrfg::latency::free_cadence::Ns>(synthesis_us) * 1000;
+        state->free_cadence_planner = xrfg::latency::free_cadence::Planner(free_config);
+        log_free_cadence_event(
+            0, cap_ms, free_config.synthesis, free_config.max_frames, 0);
+    }
     state->cadence_controller = xrfg::latency::CadenceController(
         xrfg::latency::cadence_config_for(
             xrfg::latency::cadence_preference_from(state->cadence_preference)));
@@ -7769,6 +7841,10 @@ XrResult layer_wait_frame_impl(
     std::uint32_t cadence_frames = 0;
     std::uint32_t cadence_told_periods = 0;
     std::int64_t cadence_resync_periods = 0; // DCS Control (0063)
+    // DCS Control (0160): free cadence planned this frame, and the hold the
+    // application is kept before it returns (0: none).
+    bool free_frame_planned = false;
+    std::int64_t free_hold_ns = 0;
     if (!use_continuous_presenter && state->application_frame_in_progress) {
         if (!state->application_frame_has_overlapping_wait) {
             state->application_frame_has_overlapping_wait = true;
@@ -7844,7 +7920,15 @@ XrResult layer_wait_frame_impl(
             state->cadence_told_base = 0;
             state->cadence_resync.reset(); // DCS Control (0059)
         }
-        const XrDuration virtual_period = generation_off
+        // DCS Control (0160): free cadence starts over whenever adaptive
+        // cadence stops (the tray's stop, a 3X switch, adaptive off).
+        if (state->free_cadence_configured &&
+            state->free_cadence_was_cadence && !cadence) {
+            free_cadence_reset(*state);
+        }
+        state->free_cadence_was_cadence = cadence;
+        // DCS Control (0160): reassigned below for a frame free cadence plans.
+        XrDuration virtual_period = generation_off
             ? state->presenter_frame_state.predictedDisplayPeriod
             : cadence
             ? virtual_display_period(cadence_period, cadence_level)
@@ -7933,24 +8017,150 @@ XrResult layer_wait_frame_impl(
                 state->cadence_resync.settle(static_cast<xrfg::latency::Nanoseconds>(
                     state->last_virtual_display_time));
             }
-            const XrTime base = static_cast<XrTime>(xrfg::latency::cadence_told_time(
-                static_cast<xrfg::latency::Nanoseconds>(state->cadence_told_base),
-                cadence_frames,
-                slip,
-                static_cast<xrfg::latency::Nanoseconds>(estimate),
-                static_cast<xrfg::latency::Nanoseconds>(cadence_period)));
+            // DCS Control (0160): free cadence. The planner decides the
+            // frame's cadence (the refreshes until its successor can be ready)
+            // and its told time, the frame before's plus that cadence and the
+            // slip, as adaptive cadence's; the frame is then not held in
+            // xrEndFrame (free_frame_planned), and the application is held
+            // here, after the locks, only when it is ahead of the grid. Not
+            // active (warming up, fallen back, 1X): adaptive cadence's own.
+            XrTime base = 0;
+            if (state->free_cadence_configured && cadence_period > 0) {
+                const std::int64_t now_ns =
+                    steady_nanoseconds(std::chrono::steady_clock::now());
+                // Now on the display timeline: the presenter's prediction
+                // plus the time since it was taken.
+                // Now on the shown timeline: the presenter's prediction
+                // plus the time since it was taken, plus the offset frames
+                // are told with at level 2 (the correction and the resync
+                // offset: where real frames land against the presenter's
+                // estimate - the queue ahead of them at the deep pipeline,
+                // 70-100 ms on the call chain). Without it the frame before's
+                // told time sat past the planner's window every frame: the
+                // told time was re-anchored each frame and the cadence came
+                // out 1 with a hold (the call chain's real frames shown
+                // 3 periods and more before their told time).
+                const XrDuration shown_offset = display_time_correction +
+                    static_cast<XrDuration>(state->cadence_resync.offset_for(
+                        2U, static_cast<xrfg::latency::Nanoseconds>(cadence_period)));
+                const xrfg::latency::free_cadence::Ns display_now =
+                    static_cast<xrfg::latency::free_cadence::Ns>(
+                        state->presenter_frame_state.predictedDisplayTime) +
+                    std::max<std::int64_t>(
+                        0, now_ns - state->presenter_frame_state_steady_ns) +
+                    static_cast<xrfg::latency::free_cadence::Ns>(shown_offset);
+                // The frame before's told time as it was told (base plus the
+                // correction and the resync offset): the time its real frame
+                // is shown at, on display_now's timeline. The base alone is
+                // off from it by that offset (70 ms on the call chain).
+                const xrfg::latency::free_cadence::Ns told_previous_shown =
+                    state->cadence_told_base != 0
+                    ? static_cast<xrfg::latency::free_cadence::Ns>(
+                          state->last_virtual_display_time)
+                    : 0;
+                xrfg::latency::free_cadence::Step step{};
+                xrfg::latency::free_cadence::Ns told = 0;
+                {
+                    std::scoped_lock free_lock(state->free_cadence_mutex);
+                    auto& planner = state->free_cadence_planner;
+                    if (slip > 0) {
+                        planner.late(now_ns, static_cast<std::uint32_t>(slip));
+                    }
+                    step = planner.decide(
+                        now_ns,
+                        display_now,
+                        told_previous_shown,
+                        static_cast<xrfg::latency::free_cadence::Ns>(cadence_period),
+                        cadence_level,
+                        // The deep pipeline keeps a period queued ahead.
+                        state->deep_pipeline ? 1U : 0U);
+                    told = planner.told_time(
+                        step,
+                        told_previous_shown,
+                        slip,
+                        display_now,
+                        static_cast<xrfg::latency::free_cadence::Ns>(cadence_period));
+                }
+                if (step.event != xrfg::latency::free_cadence::Event::none) {
+                    log_free_cadence_event(
+                        static_cast<std::uint32_t>(step.event),
+                        step.frames,
+                        step.lead,
+                        step.samples,
+                        step.late);
+                }
+                if (step.active && told > 0) {
+                    free_frame_planned = true;
+                    cadence_frames = step.frames;
+                    virtual_period =
+                        virtual_display_period(cadence_period, cadence_frames);
+                    // Where the planner advanced the frame before's told
+                    // time (by its cadence and the slip), the base advances
+                    // by the same: the correction and the resync offset
+                    // added below then keep following where real frames
+                    // land. A base taken back from the shown time each frame
+                    // froze them at their value when free cadence engaged:
+                    // every real frame after was shown off its told time.
+                    // Re-anchored by the planner: back from the shown time.
+                    const xrfg::latency::free_cadence::Ns step_ns =
+                        (static_cast<xrfg::latency::free_cadence::Ns>(step.frames) + slip) *
+                        static_cast<xrfg::latency::free_cadence::Ns>(cadence_period);
+                    if (state->cadence_told_base != 0 && told_previous_shown > 0 &&
+                        told == told_previous_shown + step_ns) {
+                        base = static_cast<XrTime>(state->cadence_told_base + step_ns);
+                    } else {
+                        // On the presenter's grid (display_now is not: it
+                        // runs on with the time since the prediction), the
+                        // first refresh at or after the planner's time.
+                        const XrTime grid = state->presenter_frame_state.predictedDisplayTime;
+                        const XrTime off_grid = static_cast<XrTime>(told - shown_offset);
+                        base = off_grid <= grid
+                            ? grid
+                            : grid + (off_grid - grid + cadence_period - 1) /
+                                  cadence_period * cadence_period;
+                    }
+                    // At most two periods: the hold only keeps an application
+                    // that is ahead off the grid's edge.
+                    free_hold_ns = std::min<std::int64_t>(
+                        step.hold, 2 * static_cast<std::int64_t>(cadence_period));
+                }
+            }
+            if (base == 0) {
+                base = static_cast<XrTime>(xrfg::latency::cadence_told_time(
+                    static_cast<xrfg::latency::Nanoseconds>(state->cadence_told_base),
+                    cadence_frames,
+                    slip,
+                    static_cast<xrfg::latency::Nanoseconds>(estimate),
+                    static_cast<xrfg::latency::Nanoseconds>(cadence_period)));
+            }
             state->cadence_told_base = base;
             // DCS Control (0059): plus this level's resynchronised offset
             // (xrfg::latency::CadenceTimeResync), outside the base: the
             // base's own drift bound is against the presenter's estimate.
             // Signed: 1X's offset is negative (add_display_duration ignores
             // one); the floor below keeps the told time advancing.
+            // DCS Control (0160): a frame free cadence planned is told and
+            // judged at one level (2) whatever its cadence: its base is the
+            // frame before's told time plus its own periods, so the offset
+            // where its real frames land is one, and per-level offsets that
+            // differ would move every told interval whose cadence changed.
+            // And with the key on, adaptive cadence's own frames of 2 and 3
+            // as well (warming up, fallen back): the offset is then one
+            // across the hand-over in both directions. Per level, the
+            // frames told at 3 after a fallback took a level-3 offset the
+            // free frames never updated, and landed off by it until the
+            // resync caught up (the call chain: 100 frames and more).
+            const std::uint32_t resync_level =
+                free_frame_planned ||
+                    (state->free_cadence_configured && cadence_frames >= 2)
+                ? 2U
+                : cadence_frames;
             const XrDuration told_offset = display_time_correction +
                 static_cast<XrDuration>(state->cadence_resync.offset_for(
-                    cadence_frames,
+                    resync_level,
                     static_cast<xrfg::latency::Nanoseconds>(cadence_period)));
             // DCS Control (0063): carried with the frame to its observe.
-            cadence_resync_periods = state->cadence_resync.periods_for(cadence_frames);
+            cadence_resync_periods = state->cadence_resync.periods_for(resync_level);
             virtual_time = told_offset >= 0
                 ? add_display_duration(base, told_offset)
                 : base > -told_offset ? base + told_offset : 1;
@@ -8122,7 +8332,11 @@ XrResult layer_wait_frame_impl(
                     : 0;
         }
         // DCS Control (0135): see SessionState::cadence_last_told.
-        state->cadence_last_told.store(cadence_frames, std::memory_order_relaxed);
+        // DCS Control (0160): a frame free cadence planned is told at its
+        // level (2): a cadence of 1 there is not 1X, whose deadline it would
+        // arm.
+        state->cadence_last_told.store(
+            free_frame_planned ? 2U : cadence_frames, std::memory_order_relaxed);
         state->pending_frames.push_back({
             frame_state->predictedDisplayTime,
             frame_state->predictedDisplayPeriod,
@@ -8130,6 +8344,7 @@ XrResult layer_wait_frame_impl(
             cadence_told_periods,
             cadence_frames != 0,
             cadence_resync_periods, // DCS Control (0063)
+            free_frame_planned, // DCS Control (0160)
         });
         constexpr std::size_t kMaximumPendingFrameRecords = 32;
         while (state->pending_frames.size() > kMaximumPendingFrameRecords) {
@@ -8141,6 +8356,23 @@ XrResult layer_wait_frame_impl(
         xrfg::bridge_flight_logger().frame_records()) {
         note_frame_record_wait(
             *state, frame_state->predictedDisplayTime, cadence_frames);
+    }
+    // DCS Control (0160): the application ahead of free cadence's grid is
+    // held here, with every lock released (xrEndFrame on another thread must
+    // not wait behind it), as a hold of the layer's; and every wait is noted
+    // for the planner, in call order, when it returns.
+    if (state->free_cadence_configured && XR_SUCCEEDED(result)) {
+        if (frame_call_lock.owns_lock()) {
+            frame_call_lock.unlock();
+        }
+        if (free_hold_ns > 0) {
+            ApplicationBlockedScope blocked; // DCS VR Control (0004)
+            std::this_thread::sleep_for(std::chrono::nanoseconds(free_hold_ns));
+        }
+        const std::int64_t returned_ns =
+            steady_nanoseconds(std::chrono::steady_clock::now());
+        std::scoped_lock free_lock(state->free_cadence_mutex);
+        state->free_cadence_planner.waited(returned_ns, free_hold_ns);
     }
     return result;
 }
@@ -10090,6 +10322,9 @@ struct GeneratedFrameEndInfo {
     // DCS Control (0063): the resync offset its application frame was told
     // with (PendingApplicationFrame::resync_periods).
     std::int64_t cadence_resync_periods{};
+    // DCS Control (0160): the resync level it is judged at: 2 for a frame
+    // free cadence planned, its cadence_frames otherwise.
+    std::uint32_t cadence_resync_level{};
     // DCS Control (0099): under `[ofxr] foveated_layers`, a frame of exactly
     // two projection layers: which of `projections` is the periphery
     // (foveated_periphery_layer); -1 otherwise. The presenter composes the two
@@ -11852,6 +12087,11 @@ void continuous_presenter_main(
             state->presenter_frame_state = frame_state;
             state->presenter_frame_state.next = nullptr;
             state->presenter_frame_state_valid = true;
+            // DCS Control (0160): when it was taken (free cadence's now).
+            if (state->free_cadence_configured) {
+                state->presenter_frame_state_steady_ns =
+                    steady_nanoseconds(std::chrono::steady_clock::now());
+            }
             // One tick per presenter frame. The application's wait counts these
             // so that it is released once per pair rather than once per frame.
             ++state->presenter_frame_serial;
@@ -12723,8 +12963,12 @@ void continuous_presenter_main(
                             real_info->displayTime > 0 &&
                             frame_state.predictedDisplayTime > 0 &&
                             state->presenter_display_period > 0) {
+                            // DCS Control (0160): the resync level (2 for a
+                            // frame free cadence planned).
                             const std::uint32_t frames =
-                                request->owned_frame->cadence_frames;
+                                request->owned_frame->cadence_resync_level != 0
+                                ? request->owned_frame->cadence_resync_level
+                                : request->owned_frame->cadence_frames;
                             resync_moved = state->cadence_resync.observe(
                                 frames,
                                 static_cast<xrfg::latency::Nanoseconds>(
@@ -19174,6 +19418,11 @@ void restart_scene_controllers(
             cadence_step = state->cadence_controller.scene_changed(now_ns);
         }
     }
+    // DCS Control (0160): a scene change (a load, the F10 map, a mission
+    // switch) starts free cadence over.
+    if (state->free_cadence_configured) {
+        free_cadence_reset(*state);
+    }
     if (cadence_step) {
         apply_cadence_step(*state, *cadence_step);
     }
@@ -20248,6 +20497,32 @@ XrResult layer_end_frame_impl(
             }
         }
         state->scene_last_end_entry = entered;
+        // DCS Control (0160): the frame is ready (free cadence's sample),
+        // less what the layer held the application over the sample's span
+        // (every thread's holds up to the frame's xrBeginFrame, as the
+        // throughput sample counts them).
+        if (state->free_cadence_configured) {
+            const std::int64_t at = steady_nanoseconds(entered);
+            std::int64_t from = 0;
+            {
+                std::scoped_lock free_lock(state->free_cadence_mutex);
+                from = state->free_cadence_planner.sample_from();
+            }
+            std::int64_t blocked = 0;
+            if (from > 0 && from < at) {
+                const std::int64_t begin_at = state->application_begin_entered_ns.load();
+                const std::int64_t other_until =
+                    begin_at > from && begin_at <= at ? begin_at : from;
+                try {
+                    std::scoped_lock lock(g_blocked_mutex);
+                    blocked = g_blocked_log.blocked(
+                        from, at, GetCurrentThreadId(), other_until).total;
+                } catch (...) {
+                }
+            }
+            std::scoped_lock free_lock(state->free_cadence_mutex);
+            state->free_cadence_planner.ready(at, blocked);
+        }
     }
     // DCS Control (0043): before any pass-through return below.
     drop_idle_cockpit_mask(*state);
@@ -20476,6 +20751,11 @@ XrResult layer_end_frame_impl(
     const bool cadence_frame =
         cadence_record && cadence_record->cadence && cadence_record->frames != 0;
     const bool cadence_one = cadence_frame && cadence_record->frames == 1;
+    // DCS Control (0160): a frame free cadence planned is not held for its
+    // cadence (the capacity bound still keeps the rings safe); one of 1 goes
+    // out alone (no synthetic before it), as 1X's do, without 1X's hold.
+    const bool free_planned = cadence_frame && cadence_record->free_running;
+    const bool free_frame = free_planned && !cadence_one;
     // Its hold; 0 (the multiplier's, as before) for a frame told without one.
     const std::uint32_t cadence_hold_frames =
         cadence_frame ? cadence_record->frames : 0U;
@@ -20864,7 +21144,8 @@ XrResult layer_end_frame_impl(
         if (state->generation_stalled.load()) {
             return bypass_stalled();
         }
-        if (presenter_hold_at_admission(*state) && metadata_pairable) {
+        if (presenter_hold_at_admission(*state) && metadata_pairable &&
+            !free_frame) { // DCS Control (0160)
             // The once-per-pair hold, ahead of synthesis rather than after the
             // hand-over: see presenter_hold_at_admission for why the placement
             // matters. Only a frame that will pair is held, as it was after
@@ -21169,6 +21450,12 @@ XrResult layer_end_frame_impl(
     // DCS Control (0059): and its own cadence, for the presenter.
     first_generated.cadence_frames = cadence_hold_frames;
     current_generated.cadence_frames = cadence_hold_frames;
+    // DCS Control (0160): and its resync level.
+    first_generated.cadence_resync_level =
+        free_planned || (state->free_cadence_configured && cadence_hold_frames >= 2)
+        ? 2U
+        : cadence_hold_frames;
+    current_generated.cadence_resync_level = first_generated.cadence_resync_level;
     // DCS Control (0063): and the resync offset it was told with.
     first_generated.cadence_resync_periods =
         cadence_frame ? cadence_record->resync_periods : 0;
@@ -21622,7 +21909,9 @@ XrResult layer_end_frame_impl(
     if (use_continuous_presenter && cadence_one && presenter_first_frame &&
         !pair_ready && XR_SUCCEEDED(result)) {
         frame_call_lock.unlock();
-        static_cast<void>(wait_for_presenter_pair(state, 1U, true)); // 0050
+        if (!free_planned) { // DCS Control (0160)
+            static_cast<void>(wait_for_presenter_pair(state, 1U, true)); // 0050
+        }
         return result;
     }
 
@@ -21652,7 +21941,7 @@ XrResult layer_end_frame_impl(
         // DCS Control (0032): under adaptive cadence, for the frame's own
         // cadence.
         frame_call_lock.unlock();
-        if (!presenter_hold_at_admission(*state)) {
+        if (!presenter_hold_at_admission(*state) && !free_frame) { // 0160
             static_cast<void>(
                 wait_for_presenter_pair(state, cadence_hold_frames, true)); // 0050
         }

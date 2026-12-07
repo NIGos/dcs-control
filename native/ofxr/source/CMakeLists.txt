@@ -91,6 +91,14 @@ if(XRFG_BUILD_TESTS)
         target_compile_definitions(xrfg_latency_control_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
     endif()
     add_test(NAME xrfg_latency_control_tests COMMAND xrfg_latency_control_tests)
+    # DCS Control (0160): free cadence's planner.
+    add_executable(xrfg_free_cadence_tests tests/free_cadence_tests.cpp)
+    target_link_libraries(xrfg_free_cadence_tests PRIVATE xrfg_core)
+    if(MSVC)
+        target_compile_options(xrfg_free_cadence_tests PRIVATE /W4 /permissive- /EHsc)
+        target_compile_definitions(xrfg_free_cadence_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+    endif()
+    add_test(NAME xrfg_free_cadence_tests COMMAND xrfg_free_cadence_tests)
 
     add_executable(xrfg_optical_flow_tests tests/optical_flow_tests.cpp)
     target_link_libraries(xrfg_optical_flow_tests PRIVATE xrfg_core)
@@ -1705,6 +1713,39 @@ if(WIN32 AND XRFG_BUILD_LAYER)
             set_tests_properties(xrfg_layer_adaptive_cadence_${cadence_case}
                 PROPERTIES TIMEOUT 120)
         endforeach()
+        # DCS Control (0160): free cadence's key absent on dcs-cadence's load
+        # and ini (no free cadence record); the key on in the call chain's
+        # dcs-free-cadence (a load of 2.6 periods, a heavy stretch, 1.5
+        # periods; on a fixed display grid), without and with
+        # pipelined_deep_hold (the app's default). Pacing tests ("adaptive"
+        # in the name).
+        foreach(free_case IN ITEMS off on on_deep_hold)
+            if(free_case STREQUAL "on")
+                set(free_ini "ofxr_bridge_free_cadence.ini")
+                set(free_mode "dcs-free-cadence")
+                set(free_off "")
+            elseif(free_case STREQUAL "on_deep_hold")
+                set(free_ini "ofxr_bridge_free_cadence_deep_hold.ini")
+                set(free_mode "dcs-free-cadence")
+                set(free_off "")
+            else()
+                set(free_ini "ofxr_bridge_adaptive_cadence.ini")
+                set(free_mode "dcs-cadence")
+                set(free_off "-DKEY_OFF=1")
+            endif()
+            add_test(
+                NAME xrfg_layer_adaptive_free_cadence_${free_case}
+                COMMAND "${CMAKE_COMMAND}"
+                    "-DLAYER_DLL=$<TARGET_FILE:XR_APILAYER_XRFrameBridge_diagnostic>"
+                    "-DCALL_CHAIN=$<TARGET_FILE:xrfg_layer_call_chain>"
+                    "-DCADENCE_INI=${CMAKE_CURRENT_SOURCE_DIR}/tests/${free_ini}"
+                    "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/adaptive-free-cadence-${free_case}"
+                    "-DMODE=${free_mode}"
+                    ${free_off}
+                    -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_free_cadence.cmake")
+            set_tests_properties(xrfg_layer_adaptive_free_cadence_${free_case}
+                PROPERTIES TIMEOUT 120)
+        endforeach()
         # DCS Control (0138): the steady 2X deadline at a fixed 2X (no
         # adaptive control), with and without the held pair.
         foreach(fixed_two_case IN ITEMS stall steady)
@@ -2328,6 +2369,10 @@ set(XRFG_DCS_PACING_TESTS
         xrfg_layer_adaptive_cadence_jitter
         xrfg_layer_adaptive_cadence_stall
         xrfg_layer_adaptive_cadence_stall_left
+        # 0160: free cadence's key absent on dcs-cadence's load, and on.
+        xrfg_layer_adaptive_free_cadence_off
+        xrfg_layer_adaptive_free_cadence_on
+        xrfg_layer_adaptive_free_cadence_on_deep_hold
         xrfg_layer_adaptive_cadence_stall_two
         xrfg_layer_adaptive_cadence_steady_two
         xrfg_layer_fixed_two_stall

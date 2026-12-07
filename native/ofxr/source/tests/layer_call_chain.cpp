@@ -457,6 +457,22 @@ constexpr int kPresenterStallMs = 2500;
 // Then light long enough for 1X - its frames shown alone, no synthetic - and
 // heavy until it leaves. layer_adaptive_cadence.cmake checks the flight log.
 bool g_cadence_mode = false;
+// dcs-free-cadence (DCS Control, 0160): `[ofxr] free_cadence=1` under adaptive
+// cadence at the deep pipeline (tests/ofxr_bridge_free_cadence.ini). An
+// application at about 2.6 periods a frame (no whole cadence fits it: 3 holds
+// it, 2 makes it late), then a heavy stretch past 3 periods (eight frames,
+// every one late, short of the fallback: the slots the presenter loses for
+// them carried in the told times after it), the 2.6 load again, and a
+// quick stretch at about 1.5 periods (cadences of 1 and 2: a frame of 1 shown
+// alone, without a synthetic). Through every stretch but the heavy one, real
+// frames are shown at their told time and with as many synthetics before them
+// as periods between the told times less one; nothing out of order, no slot
+// empty; at 2.6 the application runs faster than adaptive cadence's 3 holds it.
+// On a fixed display grid (a late frame loses its slot, as on a headset); with
+// tests/ofxr_bridge_free_cadence.ini, and with its pipelined_deep_hold=1 copy
+// (the app's default: the presenter re-presents a real frame for a synthetic
+// too young to go, 406).
+bool g_free_cadence_mode = false;
 // dcs-cadence-exit (DCS Control, 0059): dcs-cadence's shape under `[ofxr]
 // pipelined_deep_hold` as well (DCS's R110 run): light until 1X, two seconds
 // in it, then left on missed slots as R110's exits were - two primes held
@@ -4034,7 +4050,8 @@ int call_chain_main(int argc, char** argv) {
             "dcs-adaptive-scenes|dcs-presenter-stall|dcs-triple-shrink|"
             "dcs-cadence|dcs-deep-hold|dcs-async-arm|dcs-cadence-exit|"
             "dcs-cadence-jitter|dcs-cadence-stall|dcs-cadence-idle|"
-            "dcs-cadence-reidle|dcs-cadence-pause|dcs-cadence-close]\n";
+            "dcs-cadence-reidle|dcs-cadence-pause|dcs-cadence-close|"
+            "dcs-free-cadence]\n";
         return EXIT_FAILURE;
     }
     g_dcs_d3d11_mode = argc == 4 && std::strcmp(argv[3], "dcs-d3d11") == 0;
@@ -4077,6 +4094,8 @@ int call_chain_main(int argc, char** argv) {
             argc == 4 && std::strcmp(argv[3], "dcs-presenter-stall") == 0;
         // DCS Control (0032).
         g_cadence_mode = argc == 4 && std::strcmp(argv[3], "dcs-cadence") == 0;
+        // DCS Control (0160).
+        g_free_cadence_mode = argc == 4 && std::strcmp(argv[3], "dcs-free-cadence") == 0;
         // DCS Control (0059).
         g_cadence_exit_mode = argc == 4 && std::strcmp(argv[3], "dcs-cadence-exit") == 0;
         g_cadence_jitter_mode =
@@ -4118,7 +4137,8 @@ int call_chain_main(int argc, char** argv) {
         }
         g_fixed_display_grid = g_cadence_jitter_mode || g_cadence_stall_mode ||
             g_cadence_idle_mode || g_cadence_61_mode || g_c23_held_mode ||
-            g_c23_fixed_mode; // 0131
+            g_c23_fixed_mode || // 0131
+            g_free_cadence_mode; // 0160: late frames lose slots, as on a headset
         if (g_cadence_stall_mode) {
             SetEnvironmentVariableA("XRFG_TEST_SLOW_PRIME", "150");
         } else if (g_cadence_exit_mode) {
@@ -4192,6 +4212,7 @@ int call_chain_main(int argc, char** argv) {
     g_display_latency_mode = g_adaptive_latency_mode || g_late_skip_mode ||
         g_triple_deep_mode || g_scenes_mode || g_presenter_stall_mode ||
         g_cadence_mode || g_deep_hold_mode || g_async_arm_mode || // 0050
+        g_free_cadence_mode || // 0160
         g_cadence_exit_mode || g_cadence_jitter_shape || // 0059
         g_c23_mode || // 0079
         (argc == 4 && std::strcmp(argv[3], "dcs-latency") == 0);
@@ -6093,6 +6114,7 @@ int call_chain_main(int argc, char** argv) {
         const int kOverlappingFrames =
             (g_adaptive_latency_mode || g_late_skip_mode || g_triple_deep_mode ||
              g_scenes_mode || g_presenter_stall_mode || g_cadence_mode ||
+             g_free_cadence_mode || // 0160
              g_deep_hold_mode || g_async_arm_mode || // 0050
              g_cadence_exit_mode || g_cadence_jitter_shape || // 0059
              g_c23_mode) ? 0 // 0079
@@ -6108,6 +6130,7 @@ int call_chain_main(int argc, char** argv) {
         if (g_display_latency_mode && !g_adaptive_latency_mode &&
             !g_late_skip_mode && !g_triple_deep_mode && !g_scenes_mode &&
             !g_presenter_stall_mode && !g_cadence_mode &&
+            !g_free_cadence_mode && // 0160
             !g_deep_hold_mode && !g_async_arm_mode && // 0050
             !g_cadence_exit_mode && !g_cadence_jitter_shape && // 0059
             !g_c23_mode) { // 0079
@@ -6374,6 +6397,70 @@ int call_chain_main(int argc, char** argv) {
             cadence_to = scene_mark();
             g_simulated_render_us = kLightUs;
             cadence_settle_frames = run_until_settled(kSettleBound);
+            g_simulated_render_us = 0;
+        }
+        // dcs-free-cadence (0160): the stretches (see g_free_cadence_mode),
+        // where each starts in the records and when it started.
+        constexpr std::size_t kFreeStretches = 4;
+        std::array<std::size_t, kFreeStretches + 1> free_marks{};
+        std::array<std::chrono::steady_clock::time_point, kFreeStretches + 1> free_started{};
+        std::array<int, kFreeStretches> free_frames{};
+        int free_settle_frames = 0;
+        if (g_free_cadence_mode) {
+            // The application's frame (its interval, every layer call in it)
+            // is steered onto a target by its simulated render time: what the
+            // test shape itself takes on WARP varies from 6 to 20 ms with the
+            // machine's load, and a fixed render time left the "2.6 periods"
+            // anywhere from 2 to 3.4. Targets at the fake's 10 ms period:
+            // 2.6 periods, and 1.5; the heavy stretch is the steady render
+            // time plus 12 ms, past 3 periods, not steered.
+            constexpr int kSteadyTargetUs = 26'000;
+            constexpr int kQuickTargetUs = 15'000;
+            int render_us = 12'000;
+            const auto steered_frame = [&](int target_us) {
+                const auto started = std::chrono::steady_clock::now();
+                g_simulated_render_us = render_us;
+                sequence_succeeded = sequence_succeeded && run_frame(true);
+                if (target_us > 0) {
+                    const auto took = std::chrono::duration_cast<std::chrono::microseconds>(
+                        std::chrono::steady_clock::now() - started).count();
+                    render_us = std::clamp<int>(
+                        render_us + static_cast<int>(target_us - took) / 8, 0, 60'000);
+                }
+            };
+            // The heavy stretch short of free cadence's fallback (10 late
+            // frames within 2 s): its late frames' slots must be carried in
+            // the told times after it.
+            const std::array<int, kFreeStretches> count{250, 8, 250, 200};
+            const std::array<int, kFreeStretches> target{
+                kSteadyTargetUs, 0, kSteadyTargetUs, kQuickTargetUs};
+            // Warm-up: adaptive cadence holds the application to its level
+            // until free cadence is active (a few dozen frames), so the
+            // steering starts after them.
+            for (int index = 0; sequence_succeeded && index < 250; ++index) {
+                steered_frame(index < 40 ? 0 : kSteadyTargetUs);
+            }
+            int steady_render_us = render_us;
+            for (std::size_t stretch = 0; stretch < kFreeStretches; ++stretch) {
+                free_marks[stretch] = scene_mark();
+                free_started[stretch] = std::chrono::steady_clock::now();
+                if (stretch == 1) {
+                    steady_render_us = render_us;
+                    render_us = steady_render_us + 12'000;
+                } else if (stretch == 2) {
+                    render_us = steady_render_us;
+                } else if (stretch == 3) {
+                    render_us = std::max(0, render_us - 11'000);
+                }
+                for (int index = 0; sequence_succeeded && index < count[stretch]; ++index) {
+                    steered_frame(target[stretch]);
+                    ++free_frames[stretch];
+                }
+            }
+            free_marks[kFreeStretches] = scene_mark();
+            free_started[kFreeStretches] = std::chrono::steady_clock::now();
+            g_simulated_render_us = steady_render_us;
+            free_settle_frames = run_until_settled(kSettleBound);
             g_simulated_render_us = 0;
         }
         // DCS Control (0079): dcs-cadence-held / -limit / -hitch (see
@@ -7319,6 +7406,173 @@ int call_chain_main(int argc, char** argv) {
             }
             std::cout << "OpenXR DCS cadence issue-23 test passed: " << summary.str()
                       << '\n';
+            return EXIT_SUCCESS;
+        }
+        if (g_free_cadence_mode) {
+            // 0160: per stretch, as dcs-cadence's check: between two real
+            // frames shown, as many synthetics as periods between their told
+            // times less one; real frames at their told time; the heavy
+            // stretch (late frames, repeats) judged only for order.
+            std::vector<EndFrameRecord> records;
+            {
+                std::scoped_lock lock(g_end_records_mutex);
+                records = g_end_records;
+            }
+            std::vector<std::pair<float, XrTime>> told;
+            {
+                std::scoped_lock lock(g_told_mutex);
+                told = g_told_by_pose;
+            }
+            const auto told_for = [&](float pose_x) -> XrTime {
+                for (const auto& [pose, time] : told) {
+                    if (pose == pose_x) {
+                        return time;
+                    }
+                }
+                return -1;
+            };
+            std::size_t unordered = 0;
+            XrTime last_told = 0;
+            for (const EndFrameRecord& record : records) {
+                if (record.layer_count == 0 ||
+                    (record.target != SubmittedTarget::current &&
+                     record.target != SubmittedTarget::synthetic)) {
+                    continue;
+                }
+                const XrTime time = told_for(record.poses[0].position.x);
+                if (time >= 0) {
+                    unordered += time < last_told ? 1U : 0U;
+                    last_told = std::max(last_told, time);
+                }
+            }
+            struct StretchCount {
+                std::size_t pairs{};
+                std::size_t mismatched{};
+                std::size_t told_off{};
+                std::size_t repeats{};
+                std::size_t empty{};
+                std::array<std::size_t, 4> by_synthetics{};
+                double rate{};
+                // Where real frames were shown against their told time, in
+                // periods (-3 or earlier .. +3 or later).
+                std::array<std::size_t, 7> offset{};
+                // Shown before the time it was told (never right); and real
+                // frames off their told time by the same periods as the two
+                // before them: a slot lost and not carried in the told times
+                // (a late frame itself is shown late once, which is right).
+                std::size_t early{};
+                std::size_t stuck{};
+            };
+            std::array<StretchCount, kFreeStretches> counts{};
+            std::ostringstream mismatches;
+            for (std::size_t stretch = 0; stretch < kFreeStretches; ++stretch) {
+                StretchCount& c = counts[stretch];
+                XrTime previous_real_told = -1;
+                std::uint32_t synthetics = 0;
+                XrDuration run_offset = 0;
+                std::size_t run_length = 0;
+                const std::size_t end = std::min(free_marks[stretch + 1], records.size());
+                for (std::size_t index = free_marks[stretch]; index < end; ++index) {
+                    const EndFrameRecord& record = records[index];
+                    if (record.layer_count == 0) {
+                        ++c.empty;
+                        continue;
+                    }
+                    if (record.target == SubmittedTarget::synthetic) {
+                        ++synthetics;
+                        continue;
+                    }
+                    if (record.target != SubmittedTarget::current) {
+                        continue;
+                    }
+                    if (index > 0 && records[index - 1].target == SubmittedTarget::current &&
+                        records[index - 1].poses[0].position.x == record.poses[0].position.x) {
+                        ++c.repeats;
+                        continue;
+                    }
+                    const XrTime time = told_for(record.poses[0].position.x);
+                    c.told_off += time != record.display_time ? 1U : 0U;
+                    if (time >= 0) {
+                        const XrDuration off = record.display_time - time;
+                        c.early += off < 0 ? 1U : 0U;
+                        run_length = off != 0 && off == run_offset ? run_length + 1 : 1;
+                        run_offset = off;
+                        c.stuck += off != 0 && run_length >= 3 ? 1U : 0U;
+                        const XrDuration rounded = (off >= 0 ? off + kFakeDisplayPeriod / 2
+                                                             : off - kFakeDisplayPeriod / 2) /
+                            kFakeDisplayPeriod;
+                        ++c.offset[static_cast<std::size_t>(std::clamp<XrDuration>(rounded, -3, 3) + 3)];
+                    }
+                    if (previous_real_told >= 0 && time > previous_real_told) {
+                        const XrDuration periods = (time - previous_real_told) / kFakeDisplayPeriod;
+                        ++c.pairs;
+                        if (periods < 1 || static_cast<XrDuration>(synthetics) != periods - 1) {
+                            ++c.mismatched;
+                            if (stretch != 1 && c.mismatched <= 6) {
+                                mismatches << ' ' << stretch << ':' << periods << '/' << synthetics;
+                            }
+                        } else {
+                            ++c.by_synthetics[std::min<std::size_t>(synthetics, 3)];
+                        }
+                    }
+                    previous_real_told = time;
+                    synthetics = 0;
+                }
+                const double seconds = std::chrono::duration<double>(
+                    free_started[stretch + 1] - free_started[stretch]).count();
+                c.rate = seconds > 0.0 ? free_frames[stretch] / seconds : 0.0;
+            }
+            const auto judged = [](const StretchCount& c) {
+                return c.pairs >= 100 && c.early == 0 && c.stuck * 20 <= c.pairs &&
+                    c.told_off * 5 <= c.pairs && c.mismatched * 5 <= c.pairs &&
+                    c.empty == 0;
+            };
+            const bool settled = settled_exact();
+            valid = sequence_succeeded && teardown_succeeded && presenter_seen &&
+                violations == 0 && unordered == 0 &&
+                judged(counts[0]) && judged(counts[2]) && judged(counts[3]) &&
+                counts[1].empty == 0 &&
+                // 2.6 periods: cadences of 2 and 3, faster than 3 holds it.
+                counts[0].by_synthetics[1] >= 20 && counts[0].by_synthetics[2] >= 20 &&
+                // Steered to 2.6 periods: faster than adaptive cadence's 3
+                // would hold it (33.3 a second).
+                counts[0].rate > 35.0 &&
+                counts[1].early == 0 &&
+                // 1.5 periods: frames of 1, shown alone (where the machine
+                // let the application run under 1.8 periods a frame).
+                (counts[3].rate < 1000.0 / 18.0 || counts[3].by_synthetics[0] >= 10) &&
+                settled && free_settle_frames < kSettleBound &&
+                g_waited_display_times.empty() && !g_begun_display_time;
+            std::ostringstream summary;
+            static constexpr std::array<const char*, kFreeStretches> kNames{
+                "steady", "heavy", "steady", "quick"};
+            for (std::size_t stretch = 0; stretch < kFreeStretches; ++stretch) {
+                const StretchCount& c = counts[stretch];
+                summary << kNames[stretch] << " {pairs " << c.pairs << ", 0/1/2 synthetics "
+                        << c.by_synthetics[0] << '/' << c.by_synthetics[1] << '/' << c.by_synthetics[2]
+                        << ", mismatched " << c.mismatched << ", told off " << c.told_off
+                        << ", repeats " << c.repeats << ", empty " << c.empty
+                        << ", early " << c.early << ", stuck " << c.stuck
+                        << ", shown-told -3..3 ";
+                for (std::size_t k = 0; k < c.offset.size(); ++k) {
+                    summary << (k ? "/" : "") << c.offset[k];
+                }
+                summary << ", " << std::fixed << std::setprecision(1) << c.rate << " fps} ";
+            }
+            summary << "settled after " << free_settle_frames;
+            if (!valid) {
+                std::cerr << "DCS free cadence validation failed: sequence="
+                          << sequence_succeeded << " teardown=" << teardown_succeeded
+                          << " promoted=" << presenter_seen
+                          << " violations=" << violations
+                          << " unordered=" << unordered
+                          << " settled=" << settled
+                          << " records=" << records.size() << "; "
+                          << summary.str() << "; first mismatches (stretch:periods/synthetics):"
+                          << mismatches.str() << '\n';
+                return EXIT_FAILURE;
+            }
+            std::cout << "OpenXR DCS free cadence test passed: " << summary.str() << '\n';
             return EXIT_SUCCESS;
         }
         if (g_cadence_mode) {
