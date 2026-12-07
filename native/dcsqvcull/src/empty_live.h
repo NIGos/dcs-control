@@ -40,6 +40,7 @@
 // Included from rt_measure.h (uses sfast, asubg, chainfast, eoracle, Log).
 #pragma once
 #include "empty_oracle.h"
+#include "empty_skip_live.h"  // [RtMeasure] EmptySkip: the skip's glue (state, hook, verify); called from here
 #if defined(DCSQV_HAVE_COMMIT_STAMP)
 #include "dcsqv_commit.h"
 #else
@@ -218,6 +219,10 @@ struct FastJob {
   uint32_t missing = 0;
   uint64_t tStart = 0, tDone = 0;
   eoracle::Result res;
+  // EmptySkip (empty_skip_live.h): the chain's cascade (-1: none), the data generation at the dispatch, its skip list
+  int cascade = -1;
+  uint64_t gen = 0;
+  eskiplive::SkipP skip;
 };
 using FastP = std::shared_ptr<FastJob>;
 // One MetaMaterial_Instancer2 item inside a captured chain (E9, ItemHook).
@@ -240,9 +245,13 @@ struct Prod {
   Copy c3, c4, c8, cSub;     // mirror copies issued by this capture
   BcP bc;                    // its instances
 };
+inline bool Cascade3(int rtmPass) { return eskiplive::Cascade(rtmPass) >= 0; }
 struct DrawRec {
   uint8_t pass;
   uint32_t gap;
+  const void* im = nullptr;  // EmptySkip: the sub's instance manager and args offset (the last "yes" before the draw)
+  int32_t aoff = 0;
+  uint32_t off = 0;          // the draw's byte offset into DCS's args buffer
 };
 struct Cap {
   size_t n = 0;   // producers in use (prods keeps its staging copies between captures)
@@ -495,6 +504,7 @@ MirP MirFor(ID3D11Buffer* b, bool& copy) {
       g_mirs.erase(g_mirs.begin() + static_cast<ptrdiff_t>(ix));
     }
     m = std::make_shared<Mir>();
+    eskiplive::BumpData();  // EmptySkip: a table buffer not seen before
     m->buf = b, b->AddRef();
     g_mirs.push_back(m);
   }
@@ -569,11 +579,12 @@ void ObsUpload(Ctx*, ID3D11Resource* r, const D3D11_BOX* b, const void* p) {
   if (!On() || !r || !p) return;
   Shadow* s = r == g_list.buf ? &g_list : r == g_cb10.buf ? &g_cb10 : r == g_cb11.buf ? &g_cb11 : nullptr;
   if (!s) {  // levers audit E2: DCS writing a table we mirror, or the instance buffer
-    if (g_bc && r == static_cast<ID3D11Resource*>(g_bc->buf)) c_t7Writes.fetch_add(1, std::memory_order_relaxed);
+    if (g_bc && r == static_cast<ID3D11Resource*>(g_bc->buf)) c_t7Writes.fetch_add(1, std::memory_order_relaxed), eskiplive::BumpData();
     else
       for (auto& m : g_mirs)
         if (r == static_cast<ID3D11Resource*>(m->buf)) {
           c_tableWrites.fetch_add(1, std::memory_order_relaxed);
+          eskiplive::BumpData();
           m->uses = kMirRefresh - 1;  // the next use copies it again
           break;
         }
@@ -605,6 +616,12 @@ FastP FastOnParse(Ctx* c, ID3D11ComputeShader* cs, UINT x, ID3D11ShaderResourceV
   if (g_cb11.buf != cb[1]) g_cb11 = Shadow{}, g_cb11.buf = cb[1];
   const bool fresh = g_list.seq > g_parseSeq;
   g_parseSeq = g_upSeq;
+  // EmptySkip: arm this chain from its CPU inputs (a region proof of an earlier chain of the same cascade)
+  const bool listOk = fresh && g_list.bytes.size() >= static_cast<size_t>(x) * 4;
+  eskiplive::ArmChain(listOk ? reinterpret_cast<const uint32_t*>(g_list.bytes.data()) : nullptr, listOk ? x : 0, listOk,
+                      g_cb10.bytes, g_cb11.bytes);
+  const int skipCascade = eskiplive::g_on.load(std::memory_order_relaxed)
+                              ? eskiplive::Cascade(eskiplive::g_pass.load(std::memory_order_relaxed)) : -1;
   FastP j;
   if (g_alive.load(std::memory_order_relaxed) && (captured || g_frame % kFastEvery == 0)) {
     j = std::make_shared<FastJob>();
@@ -613,6 +630,7 @@ FastP FastOnParse(Ctx* c, ID3D11ComputeShader* cs, UINT x, ID3D11ShaderResourceV
     j->x = x;
     j->obj = cs;
     j->listFresh = fresh;
+    j->cascade = skipCascade, j->gen = eskiplive::g_dataGen.load(std::memory_order_acquire), j->skip = eskiplive::g_chainList;
     if (fresh && g_list.bytes.size() >= static_cast<size_t>(x) * 4)
       j->t9.assign(reinterpret_cast<const uint32_t*>(g_list.bytes.data()),
                    reinterpret_cast<const uint32_t*>(g_list.bytes.data()) + x);
@@ -720,6 +738,25 @@ void FastRun(FastJob& j, std::unordered_map<uint32_t, Sum>& sums, const BlockCac
     for (const eoracle::Rec& r : s.recs) eoracle::EvalRec(tabs, cam, blk, r, j.res);
   }
   if (!j.missing) eoracle::CloseChildren(tabs, j.res);
+  if (!j.missing && j.cascade >= 0 && eskiplive::g_on.load(std::memory_order_relaxed)) {
+    // EmptySkip: the region proof of this cascade from the same summaries (blocks outside t8 or unfetched: none here)
+    std::vector<eskip::BlockIn> bin;
+    bin.reserve(j.t9.size());
+    for (uint32_t g = 0; g < j.x && g < j.t9.size(); ++g) {
+      const uint32_t b = j.t9[g];
+      if (b >= n8) continue;  // MakeProof: a listed block without its entry proves nothing
+      eskip::BlockIn bi;
+      bi.id = b, bi.blk = blocks[b], bi.sig = 1;
+      if (blocks[b].count) {
+        auto si = sums.find(b);
+        if (si == sums.end()) continue;
+        bi.recs = si->second.recs;
+      }
+      bin.push_back(std::move(bi));
+    }
+    std::vector<uint32_t> list(j.t9.begin(), j.t9.begin() + (std::min<size_t>)(j.x, j.t9.size()));
+    eskiplive::PublishProof(j.cascade, tabs, j.gen, cam, list, bin, j.id);
+  }
   ReleaseSRWLockShared(&g_dataLock);
   if (!want.empty()) {
     std::lock_guard<std::mutex> lock(g_reqMu);
@@ -975,7 +1012,7 @@ void ObsDispatch(Ctx* c, ID3D11ComputeShader* hinted, UINT x, UINT y, UINT z) {
   c->CSGetUnorderedAccessViews(0, 2, u);
   uint8_t k = fam;
   if (fam == kParseFamily) k = (Stride(sr[7]) == 32 && Stride(sr[8]) == 20 && Stride(sr[9]) == 4) ? kParseBlocks : kParseAux;
-  if (k == kParseAux) c_seenAux.fetch_add(1, std::memory_order_relaxed);
+  if (k == kParseAux) c_seenAux.fetch_add(1, std::memory_order_relaxed), eskiplive::OnAux();
   if (k == kAsub) c_seenAsub.fetch_add(1, std::memory_order_relaxed), c_totAsub.fetch_add(1, std::memory_order_relaxed);
   if (k == kParseBlocks) {  // a new chain
     c_chains.fetch_add(1, std::memory_order_relaxed);
@@ -1041,6 +1078,7 @@ void ObsDispatch(Ctx* c, ID3D11ComputeShader* hinted, UINT x, UINT y, UINT z) {
         if (!g_bc || g_bc->buf != b7) {  // a new instance buffer (mission change): a new cache
           if (g_bc) Rel(g_bc->buf), g_bc->buf = nullptr;
           g_bc = std::make_shared<BlockCache>();
+          eskiplive::BumpData();
           g_bc->buf = b7, b7->AddRef();
           g_bc->bytes = Bytes(b7);
         }
@@ -1137,6 +1175,9 @@ void LogTrace() {
 // vb_spread.h's counted draw (render thread; gap = DCS's time since our previous draw hook of the pass).
 void OnDraw(Ctx* c, ID3D11Device* d, ID3D11Buffer* args, UINT off, int pass, uint32_t gap) {
   if (fastp::g_chainJob) FastAtDraw(pass);
+  const void* skIm = eskiplive::g_lastValid ? eskiplive::g_lastIm : nullptr;  // EmptySkip: this draw's sub
+  const int32_t skAoff = eskiplive::g_lastAoff;
+  eskiplive::g_lastValid = false;
   if (g_cur < 0 || !args || !d) return;
   Cap& e = g_cap[g_cur];
   if (e.state != 1 || e.n == 0) return;
@@ -1166,7 +1207,7 @@ void OnDraw(Ctx* c, ID3D11Device* d, ID3D11Buffer* args, UINT off, int pass, uin
   }
   const D3D11_BOX box{off, 0, 0, off + 32, 1, 1};
   c->CopySubresourceRegion(e.args.st, 0, static_cast<UINT>(e.draws.size() * 32), 0, 0, args, 0, &box);
-  e.draws.push_back(DrawRec{static_cast<uint8_t>(pass), gap});
+  e.draws.push_back(DrawRec{static_cast<uint8_t>(pass), gap, skIm, skAoff, off});
 }
 
 template <class F>
@@ -1258,6 +1299,7 @@ void IssueFetch(Ctx* c, ID3D11Device* d) {
 // tables, classified shader objects); the capture in progress is dropped. Jobs already with the worker keep their bytes.
 void MissionReset() {
   c_missionResets.fetch_add(1, std::memory_order_relaxed);
+  eskiplive::BumpData(), eskiplive::ForgetMap();  // EmptySkip: new managers, new tables
   if (g_cur >= 0 && g_cap[g_cur].state == 1) Discard(g_cap[g_cur]);
   g_cur = -1;
   Rel(g_mainUav), g_mainUav = nullptr;
@@ -1424,7 +1466,7 @@ void FillMirror(MirP& m, Copy& k, Agg& a) {
     std::vector<uint8_t> b(k.p, k.p + k.bytes);
     if (m->ready.load()) {  // a real re-read: an opportunity to see a change
       ++a.mirrorRechecked;
-      if (b != m->bytes) ++a.mirrorChanged;
+      if (b != m->bytes) ++a.mirrorChanged, eskiplive::BumpData();
     }
     AcquireSRWLockExclusive(&fastp::g_dataLock);  // the fast proof's thread reads the bytes
     m->bytes.swap(b);
@@ -1606,7 +1648,7 @@ void TakeFetch(Agg& a) {
       auto it = bc->blocks.find(r.block);
       if (it != bc->blocks.end()) {  // a re-read of a cached block (levers audit E2): compared
         ++a.blocksRechecked;
-        if (it->second != w) ++a.blocksChanged;
+        if (it->second != w) ++a.blocksChanged, eskiplive::BumpData();
         bc->words -= it->second.size();
       }
       bc->words += w.size();
@@ -1806,17 +1848,19 @@ void Evaluate(const Job& j, double tscHz, Agg& a) {
   }
   if (tabs.obj) eoracle::CloseChildren(tabs, res);
   // E10: the captured chain's CPU-side inputs against the GPU's, and the fast proof against this one
+  int cpuInputs = -1;  // EmptySkip verify: -1 not compared, 0 differ, 1 same
   if (j.fastJob && !j.prods.empty() && j.prods[0].kind == kParseBlocks) {
     const FastJob& fj = *j.fastJob;
     const JProd& q0 = j.prods[0];
     if (fj.t9.empty()) fastp::c_cpuT9Missing.fetch_add(1, std::memory_order_relaxed);
-    else (fj.t9 == q0.t9 ? fastp::c_cpuT9Same : fastp::c_cpuT9Diff).fetch_add(1, std::memory_order_relaxed);
+    else (fj.t9 == q0.t9 ? fastp::c_cpuT9Same : fastp::c_cpuT9Diff).fetch_add(1, std::memory_order_relaxed), cpuInputs = fj.t9 == q0.t9;
     if (fj.cb10.empty() || fj.cb11.empty()) fastp::c_cpuCbMissing.fetch_add(1, std::memory_order_relaxed);
     else {
       const bool cbSame = fj.cb10.size() >= q0.cb10.size() && fj.cb11.size() >= q0.cb11.size() &&
                           !memcmp(fj.cb10.data(), q0.cb10.data(), q0.cb10.size()) &&
                           !memcmp(fj.cb11.data(), q0.cb11.data(), q0.cb11.size());
       (cbSame ? fastp::c_cpuCbSame : fastp::c_cpuCbDiff).fetch_add(1, std::memory_order_relaxed);
+      if (!cbSame) cpuInputs = 0;
     }
     if (fj.status.load(std::memory_order_acquire) != 1 || res.all) fastp::c_fastNotReady.fetch_add(1, std::memory_order_relaxed);
     else {
@@ -1831,6 +1875,11 @@ void Evaluate(const Job& j, double tscHz, Agg& a) {
   // per-bucket record counts (the draw's count check)
   std::unordered_map<uint32_t, uint32_t> recCount;
   for (uint32_t r = 0; r < end; ++r) ++recCount[j.main[static_cast<size_t>(r) * 16] & 0xffffff];
+  if (j.fastJob && j.fastJob->skip)  // EmptySkip: the chain was armed: its skipped buckets against DCS's records
+    eskiplive::VerifyChain(j.fastJob->skip, [&](uint32_t b) {
+      auto it = recCount.find(b);
+      return it == recCount.end() ? 0u : it->second;
+    }, cpuInputs != 0, hasAux);
   int jobPass = -1;
   std::vector<uint8_t> dEmpty(j.draws.size(), 0), dProven(j.draws.size(), 0), dValid(j.draws.size(), 0);  // E9
   for (size_t k = 0; k < j.draws.size() && k * 8 + 7 < j.args.size(); ++k) {
@@ -1838,6 +1887,7 @@ void Evaluate(const Job& j, double tscHz, Agg& a) {
     if (dr.pass >= kPassN) continue;
     if (jobPass < 0) jobPass = dr.pass;
     const uint32_t count = j.args[k * 8 + 1], bucket = j.args[k * 8 + 7];
+    if (dr.im && Cascade3(dr.pass)) eskiplive::Learn(dr.im, dr.aoff, bucket, dr.off);  // EmptySkip: (manager, args offset) -> bucket
     dValid[k] = 1, dEmpty[k] = count == 0, dProven[k] = !hasAux && !res.Possible(bucket);
     PassAgg& pa = a.p[dr.pass];
     ++pa.draws;

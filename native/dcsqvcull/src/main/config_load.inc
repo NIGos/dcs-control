@@ -302,6 +302,7 @@ void LoadConfig(bool initial) {
   c.rtmEmptyOracle = GetPrivateProfileIntW(L"RtMeasure", L"EmptyOracle", 0, ini.c_str()) != 0;
   c.rtmEmptyOracleEvery = (std::max)(1, (std::min)(1000, static_cast<int>(GetPrivateProfileIntW(L"RtMeasure", L"EmptyOracleEvery", 30, ini.c_str()))));
   c.rtmEmptyOracleDump = (std::max)(0, (std::min)(20, static_cast<int>(GetPrivateProfileIntW(L"RtMeasure", L"EmptyOracleDump", 0, ini.c_str()))));
+  c.rtmEmptySkip = GetPrivateProfileIntW(L"RtMeasure", L"EmptySkip", 0, ini.c_str()) != 0;
   c.rtmEmptyIndirect = GetPrivateProfileIntW(L"RtMeasure", L"EmptyIndirect", 0, ini.c_str()) != 0;
   c.rtmEmptyEvery = (std::max)(1, (std::min)(1000, static_cast<int>(GetPrivateProfileIntW(L"RtMeasure", L"EmptyIndirectEvery", 8, ini.c_str()))));
   c.rtmTerrainRt = GetPrivateProfileIntW(L"RtMeasure", L"TerrainRt", 0, ini.c_str()) != 0;

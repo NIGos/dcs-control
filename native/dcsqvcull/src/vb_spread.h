@@ -772,6 +772,10 @@ bool PassBegin(void* pass, const char* label, Ctx* c, ID3D11Device* d) {
     const int tk = plod::KindRaw(pass);
     terrcount::g_passTag.store(rtm::PassOf(label, tk == plod::kGBuffer, tk == plod::kCascade), std::memory_order_relaxed);
   }
+  if (eskiplive::g_on.load(std::memory_order_relaxed)) {  // [RtMeasure] EmptySkip: the cascade the chains belong to
+    const int tk = plod::KindRaw(pass);
+    eskiplive::g_pass.store(rtm::PassOf(label, tk == plod::kGBuffer, tk == plod::kCascade), std::memory_order_relaxed);
+  }
   if (g_disabled.load(std::memory_order_relaxed)) return false;
   const int stride = g_stride.load(std::memory_order_relaxed);
   const int timing = g_timing.load(std::memory_order_relaxed);

@@ -1,6 +1,6 @@
 // Empty terrain buckets: the decision core of the native skip (REVIEW-2 2026-12-07 §1.1, routes V1 + V2), ground
-// shadow cascades c0-c2 first. Pure code: no D3D, no hooks, no DCS memory. NOT wired into the payload yet (no ini key,
-// nothing installed): the glue it needs is listed at the end of this comment, with what is still unknown.
+// shadow cascades c0-c2 first. Pure code: no D3D, no hooks, no DCS memory. The glue is empty_skip_live.h ([RtMeasure]
+// EmptySkip, default 0).
 //
 // Route:
 //   - worker: from the last captured chain of cascade p (its block list, the listed blocks' instance summaries, the
@@ -32,11 +32,9 @@
 //     change the picture in the worst case, so the lever is an OFF-by-default option until (a) is measured and (b) is
 //     replayed (the recorder's RestoreRaw does both for skipped items).
 //
-// Glue still to write (and what each needs live): CPU capture of cb10 / cb11 / t9 at DCS's uploads for the current
-// chain (UpdateSubresource source bytes; empty_live.h has the GPU-copy side); the (v, sub) -> bucket map (table entry
-// im+0xe0[(v*3+sub)*16]+0xc = the args dword offset; word 7 of that args entry = the bucket, learned by readback and
-// checked stable); the pass of the current chain (cascade index); the vtable swap of InstanceManager2 slot 30 with a
-// pass-through when no proof is armed; the readback ring for verify.
+// Glue: empty_skip_live.h (CPU inputs from DCS's uploads via empty_live.h's fast proof, the (manager, args offset) ->
+// bucket map learnt from captured chains, the cascade from vb_spread.h's pass begin, InstanceManager2 vt[30], verify on
+// the oracle's captured chains).
 #pragma once
 #include <atomic>
 #include <memory>
@@ -156,31 +154,31 @@ class Gate {
   bool VerifyDue(uint64_t frame) const { return every_ > 0 && frame % static_cast<uint64_t>(every_) == 0; }
   // a sampled count came back: > 0 = a false empty (latch, keep the first reason)
   void OnCount(int pass, uint32_t bucket, uint32_t count) {
-    ++verified_;
+    verified_.fetch_add(1, std::memory_order_relaxed);
     if (count == 0) return;
     Latch(pass, bucket, "verify: a skipped bucket had instances");
   }
   // the chain's real inputs (GPU copies) differed from the CPU capture used by Arm
   void OnInputMismatch(int pass) { Latch(pass, 0xffffffffu, "verify: the GPU's chain inputs differ from the capture"); }
+  // any thread (the worker's verify): Skip and Arm read the latch first, so the render thread's armed proofs need no
+  // reset here
   void Latch(int pass, uint32_t bucket, const char* why) {
-    bool was = latched_.exchange(true);
-    if (!was) {
-      std::lock_guard<std::mutex> l(mu_);
-      latchPass_ = pass, latchBucket_ = bucket, latchWhy_ = why;
-    }
-    for (auto& a : armed_) a = nullptr;
+    std::lock_guard<std::mutex> l(mu_);
+    if (latched_.load()) return;
+    latchPass_ = pass, latchBucket_ = bucket, latchWhy_ = why;
+    latched_.store(true);
   }
   void SetOn(bool on) { on_ = on; }
   void SetVerifyEvery(int n) { every_ = n; }
   bool Latched() const { return latched_.load(); }
-  const char* LatchWhy() const { return latchWhy_; }
-  int LatchPass() const { return latchPass_; }
-  uint32_t LatchBucket() const { return latchBucket_; }
+  const char* LatchWhy() const { return latched_.load() ? latchWhy_ : ""; }
+  int LatchPass() const { return latched_.load() ? latchPass_ : -1; }
+  uint32_t LatchBucket() const { return latched_.load() ? latchBucket_ : 0; }
   uint64_t Skipped(int p) const { return skipped_[p]; }
   uint64_t Kept(int p) const { return kept_[p]; }
   uint64_t ArmedChains(int p) const { return armedChains_[p]; }
   uint64_t WhyCount(int p, int w) const { return why_[p][w]; }
-  uint64_t Verified() const { return verified_; }
+  uint64_t Verified() const { return verified_.load(); }
   const Proof* Current(int p) const { return cur_[p].get(); }
 
  private:
@@ -225,7 +223,8 @@ class Gate {
   int latchPass_ = -1;
   uint32_t latchBucket_ = 0;
   const char* latchWhy_ = "";
-  uint64_t skipped_[kPasses] = {}, kept_[kPasses] = {}, armedChains_[kPasses] = {}, why_[kPasses][kWhyN] = {}, verified_ = 0;
+  uint64_t skipped_[kPasses] = {}, kept_[kPasses] = {}, armedChains_[kPasses] = {}, why_[kPasses][kWhyN] = {};
+  std::atomic<uint64_t> verified_{0};
 };
 
 }  // namespace eskip

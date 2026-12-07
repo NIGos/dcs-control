@@ -712,6 +712,7 @@ struct Keys {
   bool lightDiag = false, emptyIndirect = false, terrainRt = false, quadtreeWalk = false, emptyOracle = false;
   int emptyOracleEvery = 30, emptyEvery = 8, quadtreeEvery = 30, logSec = 10, block = 0;
   int emptyOracleDump = 0;  // [RtMeasure] EmptyOracleDump (levers audit E8)
+  bool emptySkip = false;   // [RtMeasure] EmptySkip (empty_skip_live.h): runs the oracle's capture too
 };
 
 void TickQuadtree(const Keys& k, bool due, double sec, uint64_t frames) {
@@ -780,7 +781,7 @@ void TickQuadtree(const Keys& k, bool due, double sec, uint64_t frames) {
 }
 
 void TickOracle(const Keys& k, bool due, double sec, int block) {
-  const bool on = k.emptyOracle;
+  const bool on = k.emptyOracle || k.emptySkip;  // EmptySkip needs the CPU inputs, the proofs and the verify of the oracle
   if (on) {
     sfast::g_obsOnSet = &eolive::ObsOnSet;
     sfast::g_obsDispatch = &eolive::ObsDispatch;
@@ -812,6 +813,7 @@ void TickOracle(const Keys& k, bool due, double sec, int block) {
   }
   eolive::g_every = (std::max)(1, k.emptyOracleEvery);
   eolive::g_on = on;
+  eskiplive::Tick(k.emptySkip, due);
   eolive::WorkerRun(g_tscHz);
   if (due && (on || eolive::c_caps.exchange(0))) {  // several log lines (each under the log's 2048-character cut)
     const std::string all = eolive::Line(sec, block, kPassName);

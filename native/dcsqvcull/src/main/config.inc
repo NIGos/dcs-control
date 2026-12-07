@@ -156,6 +156,7 @@ struct Config {
   bool rtmEmptyOracle = false;           // [RtMeasure] EmptyOracle: read-only check of the empty-bucket proof (empty_live.h)
   int rtmEmptyOracleEvery = 30;          // [RtMeasure] EmptyOracleEvery: frames between captured chains
   int rtmEmptyOracleDump = 0;            // [RtMeasure] EmptyOracleDump: N complete chains per pass written for the offline tests
+  bool rtmEmptySkip = false;             // [RtMeasure] EmptySkip: skip the cascade c0-c2 draws a region proof shows empty (empty_skip_live.h)
   bool rtmEmptyIndirect = false;         // [RtMeasure] EmptyIndirect: DCS's indexed indirect draws per pass, how many had zero instances
   int rtmEmptyEvery = 8;                 // [RtMeasure] EmptyIndirectEvery: frames between the read-back of the instance counts
   bool rtmTerrainRt = false;             // [RtMeasure] TerrainRt: TerrainRenderable::render calls and ms per shading model and pass
