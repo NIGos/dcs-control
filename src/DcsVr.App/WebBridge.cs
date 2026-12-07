@@ -680,6 +680,9 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
                         && simulate.TryGetProperty("simulate", out var running) && running.ValueKind is JsonValueKind.True or JsonValueKind.False) _offlineDcs = running.GetBoolean();
                     if (offline && doc.RootElement.TryGetProperty("data", out var stuckData) && stuckData.ValueKind == JsonValueKind.Object
                         && stuckData.TryGetProperty("stuck", out var stuckNow)) _offlineStuck = stuckNow.ValueKind == JsonValueKind.String ? stuckNow.GetString() : null;
+                    // Its census before a flight: "demo" (the audit's idle PC) or none; the next scan shows it.
+                    if (offline && doc.RootElement.TryGetProperty("data", out var vramData) && vramData.ValueKind == JsonValueKind.Object
+                        && vramData.TryGetProperty("vram", out var vramNow)) _offlineVram = vramNow.ValueKind == JsonValueKind.String && vramNow.GetString() == "demo" ? OfflineVramDemo() : null;
                     var runningNow = DcsRunning();
                     NoteDcsRunning(runningNow);
                     // While DCS runs, the watch's own 8 s reading (one at a time: asking a DCS that does not answer waits
@@ -918,6 +921,7 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
                     // too), DCS starts on the monitor. No headset step runs for it (see ControlService.SyncAndLaunch).
                     var in2D = action == "launch2d";
                     Invalidate(); await Capture();
+                    if (_vram is { } vramBefore) AppLog.Info("Video memory before launch: " + VramCensusReader.Summary(vramBefore));
                     if (offline)
                     {
                         // The offline verification host never starts the game: everything up to the process start runs.
@@ -1220,6 +1224,33 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
         if (_options is null && _inventory.OptionsPath is { } found) { _options = found; _autoOptions = found; }
         _dcs ??= _inventory.DcsExecutable;
         await RefreshEyeResolution();
+        await RefreshVram();
+    }
+    private VramCensus? _vram;
+    private string? _vramLine;
+    /// <summary>The offline verification's stand-in census (its smoke test picks it); the host never reads this PC's processes.</summary>
+    private VramCensus? _offlineVram;
+    /// <summary>Who holds video memory, read at every scan while DCS is closed (start, Rescan, before each launch): the
+    /// Overview's one line when other programs hold 1.5 GB or more (<see cref="VramCensusReader.Line"/>). Read only, off
+    /// the UI thread; a census that fails leaves no line.</summary>
+    private async Task RefreshVram()
+    {
+        if (DcsRunning()) { _vram = null; _vramLine = null; return; }
+        _vram = offline ? _offlineVram : await Task.Run(() =>
+        {
+            try { return VramCensusReader.Provider(); }
+            catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException or IOException or UnauthorizedAccessException) { AppLog.Error("Video memory census", e); return null; }
+        });
+        _vramLine = VramCensusReader.Line(_vram);
+    }
+    /// <summary>The offline smoke test's census: the audit's idle PC (a browser, dwm, Discord, the headset software; 0.8 GB uncharged).</summary>
+    private static VramCensus OfflineVramDemo()
+    {
+        const long MiB = 1024L * 1024;
+        BoostProcessFact P(int pid, string name, int session = 1) => new(pid, name, 1, true, session);
+        var snapshot = new BoostSnapshot([P(10, "msedge.exe"), P(11, "msedge.exe"), P(20, "dwm.exe"), P(30, "Discord.exe"), P(40, "pi_server.exe", 0), P(60, "Spotify.exe")], null, 1);
+        return VramCensusReader.Build(snapshot, 3883 * MiB, new Dictionary<int, long> { [10] = 700 * MiB, [11] = 222 * MiB, [30] = 512 * MiB, [60] = 205 * MiB },
+            new HashSet<int> { 20, 40 }, new Dictionary<int, long> { [20] = 820 * MiB, [40] = 600 * MiB }, -1);
     }
     private (int Width, int Height)? _eyeResolution;
     /// <summary>The per-eye resolution from dcs.log, read off the UI thread (head of the file only, cached by length
@@ -1292,7 +1323,7 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
             originals = new { count = originals.Count + leftovers.Count, files = originals.Files.Concat(leftovers.Select(l => new OriginalItem(l.Path, l.RenameTo is null ? "remove" : "restore", false, l.Detail + "; not in the record of originals"))).ToArray(), state = originals.State, problem = originals.Problem, lastAction = originals.LastAction, lastActionAt = originals.LastActionAt, folder = originals.Folder },
             launchReady = applied is not null, appliedProfile = applied?.Journal.ProfileId, appliedName = applied?.Profile?.Name ?? applied?.Journal.ProfileId,
             // The applied profile.json content, so the page labels a draft "Applied" only when it matches it.
-            appliedDraft = applied?.Profile is { } appliedProfile ? JsonData.ProfileNode(appliedProfile) : null, appliedDcs = applied?.Executable, appliedOptions = applied?.OptionsPath, foveaChanged = FoveaChanged(applied), dcsRunning = dcsNow, dcsStuck = DcsStuckLast(dcsNow),
+            appliedDraft = applied?.Profile is { } appliedProfile ? JsonData.ProfileNode(appliedProfile) : null, appliedDcs = applied?.Executable, appliedOptions = applied?.OptionsPath, foveaChanged = FoveaChanged(applied), dcsRunning = dcsNow, dcsStuck = DcsStuckLast(dcsNow), vramLine = dcsNow ? null : _vramLine,
             // The settings Live mode writes while DCS runs (LiveSettings): the page tags them.
             liveFields = LiveSettings.AvailableFields(applied?.Profile, applied?.Journal),
             savedRuntime = SavedRuntimeView(), retainedRuntime = RetainedRuntime(), sboysReady = _sboys is not null, launcherBlocked, launcherUnknown = LaunchSafety.LauncherRestartUnknown, dcsDefaultKeys, readiness,
