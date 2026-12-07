@@ -7,15 +7,21 @@ Per application frame (the thread that calls xrEndFrame, i.e. DCS's render threa
   work      app_begin_frame E -> app_end_frame B                               DCS's own frame (render thread, layers above OFXR inside)
   end       app_end_frame dur                                                  the time xrEndFrame holds the render thread, split into
     synth     sum of synthesis_pair durations inside it                       (OFXR's generation work on that thread)
-    down      downstream_first_end_frame dur                                   (the runtime's / lower layers' xrEndFrame)
-    hold      the rest                                                         (waits inside OFXR: pair release, queue)
+    down      downstream_first_end_frame dur. In presenter mode (FG on: internal_* records on another thread) the
+              render thread never calls the runtime: this span wraps enqueue_presenter_pair and the presenter-capacity
+              wait after it (fork openxr_layer.cpp:21365), i.e. OFXR's pacing hold, and is labelled so. Without a
+              presenter thread it is the lower layers' / runtime's xrEndFrame.
+    hold      the rest of xrEndFrame                                           (other waits inside OFXR: pair release)
+    ofxr      end - synth: all of xrEndFrame that is not synthesis work (the A4 re-check metric)
   gap       app_end_frame E -> app_begin_frame(i+1) B                          (xrWaitFrame on DCS's side and anything else)
   gpu       nvidia_gpu_total b inside app_end_frame (us)                       (OFXR's measured GPU time of the frame)
   told      app_wait_frame b (ns): the predicted display period handed to DCS (33.3 ms at 3X)
+Runtime cost in presenter mode: internal_end_frame / internal_wait_frame durations on the presenter thread (median, p90).
 Report: medians and p90 of each part, for all frames and for the frames whose work is within --work-band (default
 28..31 ms: "a ~30 ms render-thread frame"); how many of those frames end inside one slot (period <= slot + 1 ms) and,
-for the ones that do not, which part pushes them over (work + end + gap vs the slot). A4 re-check line: the share of
-frames whose OFXR hold is under --hold-under (0.8 ms). Exit 0, 3 when no frame pairs.
+for the ones that do not, which part pushes them over (work + end + gap vs the slot) and what is left without OFXR's
+hold (work + synth + gap in presenter mode). A4 re-check line: the share of frames with app_end_frame - synthesis_pair
+under --hold-under (0.8 ms); pass >= 20 % in a CPU-bound FG scene. Exit 0, 3 when no frame pairs.
 """
 import argparse, collections, os, re, statistics, sys
 
@@ -43,6 +49,7 @@ def frames(path, t_from, t_to):
     inner = []                          # (t, op, dur, b) of synthesis_pair E, downstream_first_end_frame E, nvidia_gpu_total I
     end_tid = None
     open_end = {}
+    internal = collections.defaultdict(list)    # op -> [(tid, dur ms)] of internal_end_frame / internal_wait_frame E
     for t, tid, ph, op, res, dur, a, b, c in records(path):
         if op == 'app_begin_frame' and ph == 'E':
             begins.append((t, tid))
@@ -57,8 +64,12 @@ def frames(path, t_from, t_to):
             inner.append((t, op, dur / 1000.0, tid))
         elif op == 'nvidia_gpu_total' and ph == 'I':
             inner.append((t, op, b / 1000.0, tid))
+        elif op in ('internal_end_frame', 'internal_wait_frame') and ph == 'E' and t_from <= t / 1000.0 <= t_to:
+            internal[op].append((tid, dur / 1000.0))
     if end_tid is None:
-        return []
+        return [], {}
+    runtime = {op: [d for tid, d in v if tid != end_tid] for op, v in internal.items()}
+    runtime = {op: v for op, v in runtime.items() if v}
     bs = [t for t, tid in begins if tid == end_tid]
     out = []
     j = 0
@@ -78,8 +89,9 @@ def frames(path, t_from, t_to):
         gpu = sum(x[2] for x in ins if x[1] == 'nvidia_gpu_total')
         told = next((w[2] for w in reversed(waits) if w[0] <= b0), None) if waits else None
         out.append({'t': b0 / 1000.0, 'period': b1 - b0, 'work': eb - b0, 'end': edur, 'synth': synth, 'down': down,
-                    'hold': max(0.0, edur - synth - down), 'gap': b1 - ee, 'gpu': gpu, 'told': told})
-    return out
+                    'hold': max(0.0, edur - synth - down), 'ofxr': max(0.0, edur - synth), 'gap': b1 - ee, 'gpu': gpu,
+                    'told': told})
+    return out, runtime
 
 
 def main(argv=None):
@@ -98,13 +110,23 @@ def main(argv=None):
         if not c:
             print(f'INVALID: no OFXR flight log in {path}'); return 3
         path = os.path.join(path, c[-1][1])
-    fr = frames(path, o.t_from, o.t_to)
+    fr, runtime = frames(path, o.t_from, o.t_to)
+    presenter = 'internal_end_frame' in runtime
     if len(fr) < 10:
         print(f'INVALID: {len(fr)} application frames paired in {path}'); return 3
-    parts = ['period', 'work', 'end', 'synth', 'down', 'hold', 'gap', 'gpu']
+    parts = ['period', 'work', 'end', 'synth', 'down', 'hold', 'ofxr', 'gap', 'gpu']
     told = [f['told'] for f in fr if f['told']]
     print(f'== {os.path.basename(path)}: {len(fr)} application frames, {fr[0]["t"]:.0f}..{fr[-1]["t"]:.0f} s; '
           f'told period median {statistics.median(told) if told else float("nan"):.2f} ms; slot {o.slot:.2f} ms')
+    if presenter:
+        print('  presenter mode (internal_* records on the presenter thread): "down" = OFXR pacing hold (enqueue_presenter_pair '
+              '+ presenter-capacity wait), not the runtime; the render thread never calls the runtime')
+        for op in ('internal_end_frame', 'internal_wait_frame'):
+            if op in runtime:
+                v = runtime[op]
+                print(f'  runtime on the presenter thread: {op} median {pct(v, 0.5):.3f} ms, p90 {pct(v, 0.9):.3f} ms ({len(v)} calls)')
+    else:
+        print('  no presenter thread: "down" = the lower layers\' / runtime\'s xrEndFrame on the render thread')
 
     def table(sel, title):
         print(f'  {title}: {len(sel)} frames')
@@ -112,8 +134,8 @@ def main(argv=None):
         for lab, q in (('median', 0.5), ('p90', 0.9)):
             print('    ' + ''.join(f'{pct([f[p] for f in sel], q):9.2f}' for p in parts) + f'   {lab}')
     table(fr, 'all frames (ms)')
-    hu = sum(1 for f in fr if f['hold'] < o.hold_under)
-    print(f'  A4 re-check: frames held in the OFXR xrEndFrame < {o.hold_under:g} ms (the wait before submit): {hu} of {len(fr)} = '
+    hu = sum(1 for f in fr if f['ofxr'] < o.hold_under)
+    print(f'  A4 re-check: app_end_frame - synthesis_pair < {o.hold_under:g} ms in {hu} of {len(fr)} frames = '
           f'{100.0 * hu / len(fr):.1f} % (pass: >= 20 % in a CPU-bound FG scene)')
     lo, hi = o.work_band
     band = [f for f in fr if lo <= f['work'] <= hi]
@@ -127,10 +149,17 @@ def main(argv=None):
             def share(p):
                 return statistics.fmean(f[p] for f in over)
             w, e, g = share('work'), share('end'), share('gap')
-            print(f'    the longer ones, mean: work {w:.2f} + xrEndFrame {e:.2f} (synth {share("synth"):.2f}, downstream '
-                  f'{share("down"):.2f}, held in OFXR {share("hold"):.2f}) + gap {g:.2f} = {w + e + g:.2f} ms vs slot {o.slot:.2f}')
-            print(f'    -> over the slot by {w + e + g - o.slot:+.2f} ms; without the xrEndFrame hold it would be '
-                  f'{w + e - share("hold") + g - o.slot:+.2f} ms')
+            sy = share('synth')
+            if presenter:
+                print(f'    the longer ones, mean: work {w:.2f} + xrEndFrame {e:.2f} (synth {sy:.2f}, OFXR pacing hold '
+                      f'{share("down"):.2f}, other OFXR waits {share("hold"):.2f}) + gap {g:.2f} = {w + e + g:.2f} ms vs slot {o.slot:.2f}')
+                print(f'    -> over the slot by {w + e + g - o.slot:+.2f} ms; without OFXR\'s hold (work + synth + gap) '
+                      f'{w + sy + g - o.slot:+.2f} ms')
+            else:
+                print(f'    the longer ones, mean: work {w:.2f} + xrEndFrame {e:.2f} (synth {sy:.2f}, downstream '
+                      f'{share("down"):.2f}, held in OFXR {share("hold"):.2f}) + gap {g:.2f} = {w + e + g:.2f} ms vs slot {o.slot:.2f}')
+                print(f'    -> over the slot by {w + e + g - o.slot:+.2f} ms; without OFXR\'s hold '
+                      f'{w + e - share("hold") + g - o.slot:+.2f} ms')
     if o.tsv:
         with open(o.tsv, 'w', encoding='utf-8') as fh:
             fh.write('t\t' + '\t'.join(parts) + '\n')

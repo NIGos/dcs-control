@@ -168,27 +168,48 @@ with tempfile.TemporaryDirectory() as root:
           'loadprobe: our API layer 4.443 s before loadCache, the Lua loader 36.393 s after', o)
 
     # ---- ofxrpath: 20 frames, work 29 ms, xrEndFrame 9 ms (synth 1, downstream 5, hold 3), gap 0.5 -> period 38.5
+    def ofxr_log(path, presenter, short_every=0):
+        with open(path, 'w') as fh:
+            seq = [0]
+            def rec(t, tid, ph, op, dur=0, b=0):
+                seq[0] += 1
+                fh.write(f'seq={seq[0]} ms={t:.3f} tid={tid} phase={ph} op={op} result=0 dur_us={int(dur * 1000)} a=0 b={b} c=0\n')
+            t = 1000.0
+            for k in range(21):
+                rec(t, 9, 'E', 'app_wait_frame', 0.01, 33333333)
+                rec(t, 5, 'B', 'app_begin_frame'); rec(t + 0.002, 5, 'E', 'app_begin_frame', 0.002)
+                eb = t + 29.0
+                short = short_every and k % short_every == 0        # xrEndFrame = synthesis + 0.5 ms only
+                rec(eb, 5, 'B', 'app_end_frame')
+                rec(eb + 1.0, 5, 'E', 'synthesis_pair', 1.0)
+                rec(eb + 1.01, 5, 'I', 'nvidia_gpu_total', 0, 4000)
+                if not short:
+                    rec(eb + 6.0, 5, 'E', 'downstream_first_end_frame', 5.0)
+                rec(eb + (1.5 if short else 9.0), 5, 'E', 'app_end_frame', 1.5 if short else 9.0)
+                if presenter:                                         # the presenter thread: runtime calls, 0.33 ms end frame
+                    for q in range(3):
+                        rec(t + 11 * q + 10.0, 7, 'E', 'internal_wait_frame', 10.0)
+                        rec(t + 11 * q + 10.5, 7, 'E', 'internal_end_frame', 0.33)
+                t = eb + (2.0 if short else 9.5)
     op_ = os.path.join(root, 'ofxr-bridge-flight-20261207-010000-pid1.log')
-    with open(op_, 'w') as fh:
-        seq = 0
-        def rec(t, tid, ph, op, dur=0, b=0):
-            global_seq[0] += 1
-            fh.write(f'seq={global_seq[0]} ms={t:.3f} tid={tid} phase={ph} op={op} result=0 dur_us={int(dur * 1000)} a=0 b={b} c=0\n')
-        global_seq = [0]
-        t = 1000.0
-        for k in range(21):
-            rec(t, 9, 'E', 'app_wait_frame', 0.01, 33333333)
-            rec(t, 5, 'B', 'app_begin_frame'); rec(t + 0.002, 5, 'E', 'app_begin_frame', 0.002)
-            eb = t + 29.0
-            rec(eb, 5, 'B', 'app_end_frame')
-            rec(eb + 1.0, 5, 'E', 'synthesis_pair', 1.0)
-            rec(eb + 1.01, 5, 'I', 'nvidia_gpu_total', 0, 4000)
-            rec(eb + 6.0, 5, 'E', 'downstream_first_end_frame', 5.0)
-            rec(eb + 9.0, 5, 'E', 'app_end_frame', 9.0)
-            t = eb + 9.5
+    ofxr_log(op_, presenter=False)
     c, o = run('ofxrpath.py', [op_])
-    check(c == 0 and '20 application frames' in o and 'over the slot by +5.17 ms' in o and 'without the xrEndFrame hold it would be +2.17 ms' in o,
-          'ofxrpath: work 29 + xrEndFrame 9 (hold 3) + gap 0.5 = 38.5 ms, +5.17 over a 33.33 slot, +2.17 without the hold', o)
+    check(c == 0 and '20 application frames' in o and 'over the slot by +5.17 ms' in o and "without OFXR's hold +2.17 ms" in o
+          and 'no presenter thread' in o,
+          'ofxrpath, no presenter: work 29 + xrEndFrame 9 (hold 3) + gap 0.5 = 38.5 ms, +5.17 over a 33.33 slot, +2.17 without the hold', o)
+    pd_ = os.path.join(root, 'pres'); os.makedirs(pd_)
+    ofxr_log(os.path.join(pd_, 'ofxr-bridge-flight-20261207-010000-pid2.log'), presenter=True)
+    c, o = run('ofxrpath.py', [pd_])
+    check(c == 0 and 'presenter mode' in o and 'OFXR pacing hold 5.00' in o and 'over the slot by +5.17 ms' in o
+          and "without OFXR's hold (work + synth + gap) -2.83 ms" in o,
+          'ofxrpath, presenter mode: downstream relabelled OFXR pacing hold; work + synth + gap = 30.5 ms, -2.83 under the slot', o)
+    check('internal_end_frame median 0.330 ms' in o and 'internal_wait_frame median 10.000 ms' in o and 'in 0 of 20 frames = 0.0 %' in o,
+          'ofxrpath, presenter mode: runtime cost from the presenter thread (end frame 0.33 ms); A4 metric 0 % (end - synth = 8 ms)', o)
+    pa_ = os.path.join(root, 'pres4'); os.makedirs(pa_)
+    ofxr_log(os.path.join(pa_, 'ofxr-bridge-flight-20261207-010000-pid3.log'), presenter=True, short_every=4)
+    c, o = run('ofxrpath.py', [pa_])
+    check(c == 0 and re.search(r'app_end_frame - synthesis_pair < 0.8 ms in 5 of 20 frames = 25\.0 %', o) is not None,
+          'ofxrpath A4 metric: frames with app_end_frame - synthesis_pair = 0.5 ms count (5 of 20 = 25 %)', o)
 
 print(f'{passes} passed, {fails} failed')
 sys.exit(1 if fails else 0)
