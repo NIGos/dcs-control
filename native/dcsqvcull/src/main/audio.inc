@@ -1000,13 +1000,46 @@ void PublishRt() {
   g_luaWanted.store(c.binaural && g_cfgRead.space.Effective() > 0, std::memory_order_relaxed);
 }
 
+// Payload hygiene (P_EFFICIENCY.md P16; audio control thread only): ReadConfig ran EffectiveIni every 250 ms, which reads
+// [Dev] IniPath out of the deployed ini (the file opened and parsed, a 64 KB buffer) only to learn which file to look
+// at. The key's string can change only with the deployed file: it is kept while that file's write time, size and
+// presence are unchanged (the same test ReadConfig already trusts for a reparse), and only classified again every time
+// (the dev file's presence, as ReadDevPath checks it). The same `ini` and `devDir` as EffectiveIni at every call.
+struct DevIniCache {
+  bool valid = false;
+  bool present = false;
+  FILETIME time{};
+  uint64_t size = 0;
+  std::wstring raw;  // [Dev] IniPath as read
+};
+DevIniCache g_devIniCache;              // control thread
+std::atomic<uint64_t> g_devIniReads{0};  // tests: reads of the key
+std::wstring EffectiveIniCached(std::wstring* devDir, const std::wstring& deployed, bool present,
+                                const WIN32_FILE_ATTRIBUTE_DATA& d) {
+  DevIniCache& c = g_devIniCache;
+  const uint64_t size = static_cast<uint64_t>(d.nFileSizeHigh) << 32 | d.nFileSizeLow;
+  if (!c.valid || c.present != present || CompareFileTime(&c.time, &d.ftLastWriteTime) != 0 || c.size != size) {
+    c.raw = qvdev::ReadDevValue(L"IniPath", deployed);
+    c.valid = true, c.present = present, c.time = d.ftLastWriteTime, c.size = size;
+    g_devIniReads.fetch_add(1, std::memory_order_relaxed);
+  }
+  const qvdev::DevPath dp = qvdev::ClassifyDevPath(c.raw);
+  if (dp.state == qvdev::kDevOk) {
+    *devDir = dp.path.substr(0, dp.path.find_last_of(L"\\/") + 1);
+    return dp.path;
+  }
+  devDir->clear();
+  return deployed;
+}
+
 std::wstring g_devDirAudio;
 void ReadConfig(bool force) {
   std::wstring devDir;
-  const std::wstring ini = EffectiveIni(&devDir);
+  const std::wstring deployed = g_dir + L"DcsQvCull.ini";
   WIN32_FILE_ATTRIBUTE_DATA a{}, d{};
+  const bool present = GetFileAttributesExW(deployed.c_str(), GetFileExInfoStandard, &d) != FALSE;
+  const std::wstring ini = EffectiveIniCached(&devDir, deployed, present, d);
   GetFileAttributesExW(ini.c_str(), GetFileExInfoStandard, &a);
-  GetFileAttributesExW((g_dir + L"DcsQvCull.ini").c_str(), GetFileExInfoStandard, &d);
   if (!force && ini == g_cfgIni && CompareFileTime(&a.ftLastWriteTime, &g_cfgTime) == 0 &&
       CompareFileTime(&d.ftLastWriteTime, &g_cfgDevTime) == 0)
     return;

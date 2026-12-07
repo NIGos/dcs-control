@@ -147,7 +147,7 @@ struct Config {
   // [Perception] CockpitTrueIpdOwnshipOneRead, each behind its own key; the three keys below are the cumulative A/B's.
   bool smallExactOff = false;            // [D3D] SmallExactOff (measure only, live): 1 holds every small exact lever off (EarlyShaders as 0, the ownship one-read off) whatever their own keys say
   // Render-thread efficiency round (2026-12-05, cockpit_ipd.h kLean*): exact levers, all on by default; a set bit holds one off.
-  uint32_t rtLeanOff = 512;               // [D3D] RtLeanOff (measure only, live): bit 1 ownship scan prefetch, 2 DrawPre masks-only path, 4 G-buffer probe VS memo, 8 G-buffer probe back-off, 16 table-write region cache, 32 mask replay save, 64 recorder texture-check prefetch, 128 pass record cache, 256 pass name compare in place, 512 recorder command lists released off the render thread, 1024 G-buffer observer per-thread counters, 2048 billboard DrawPre single-writer counters, 4096 texture-bind hook one flag load, 8192 mask replay reuse (blend from the classification, no glass shader save); 16383 = all off
+  uint32_t rtLeanOff = 512;               // [D3D] RtLeanOff (measure only, live): bit 1 ownship scan prefetch, 2 DrawPre masks-only path, 4 G-buffer probe VS memo, 8 G-buffer probe back-off, 16 table-write region cache, 32 mask replay save, 64 recorder texture-check prefetch, 128 pass record cache, 256 pass name compare in place, 512 recorder command lists released off the render thread, 1024 G-buffer observer per-thread counters, 2048 billboard DrawPre single-writer counters, 4096 texture-bind hook one flag load, 8192 mask replay reuse (blend from the classification, no glass shader save), 16384 idle log writer woken by queued lines; 32767 = all off
   bool smallRt2Timing = false;           // [D3D] SmallRt2Timing (measure only, live, default 0): the small RT 2 levers' rdtsc scope timers, one "small rt2:" line per SmallExactLogSec window
   int smallExactLogSec = 0;              // [D3D] SmallExactLogSec: seconds per "small exact:" window line (0 = no line, the default; else 2..3600)
   int smallExactBlock = 0;               // [D3D] SmallExactBlock: the A/B runner's block tag (a change starts a new window; measure only)
@@ -424,14 +424,23 @@ enum : uint32_t { kSr2ClRelease = 512, kSr2ObsLane = 1024, kSr2VbCount = 2048, k
 //                      MaskReplayBegin (no second OMGetBlendState for the same draw, E2); the cockpit glass replay,
 //                      which runs DCS's own pixel shader, neither reads it nor sets it again (E3)
 enum : uint32_t { kSr3MaskReplay = 8192, kSr3All = 8192 };
-// every RtLeanOff bit (1..16 first round, 32..256 second, 512..4096 small RT 2, 8192 mask replay)
-constexpr uint32_t kRtLeanOffMask = 16383;
+// Payload hygiene (2026-12-07, artifacts\final-audit-2026-12-06\PAYLOAD_HYGIENE.md; P_EFFICIENCY.md P16): a further
+// bit of [D3D] RtLeanOff for the one hygiene lever that also runs on the render thread, same rule (a set bit = the old
+// code, live; 0 ships). It changes no D3D11 call and no value any decision reads (test/payload_hygiene_test.h runs both
+// paths). The other hygiene levers run off the render thread only (recorder pool, config and audio threads): no bit.
+// 16384 kSr4LogKick   main/log.inc, log_writer.inc: after a poll that wrote nothing the log writer waits idle (up to
+//                     250 ms) and the next queued line wakes it (KickIdleWriter: a fence and a flag read per queued line,
+//                     one SetEvent per idle period), instead of polling every 10 ms for ~8 lines/s; the same lines in the
+//                     same order with the same stamps, none later than with the poll
+enum : uint32_t { kSr4LogKick = 16384, kSr4All = 16384 };
+// every RtLeanOff bit (1..16 first round, 32..256 second, 512..4096 small RT 2, 8192 mask replay, 16384 payload hygiene)
+constexpr uint32_t kRtLeanOffMask = 32767;
 // Default 512: the off-thread command-list release (bit 512) stays off until a profile shows a render-thread gain
 // (live A/B 2026-12-07: ~0 alone, more total CPU; review N_SMALL_RT2 F1-F10). Every other lever ships on.
 constexpr uint32_t kRtLeanOffDefault = 512;
 std::atomic<uint32_t> g_smallRtOff{kRtLeanOffDefault & kSr2All};  // until the first configure: the shipped default
 inline bool SmallRt(uint32_t bit) { return (g_smallRtOff.load(std::memory_order_relaxed) & bit) == 0; }
-inline void SetSmallRtOff(uint32_t bits) { g_smallRtOff.store(bits & (kSrAll | kSr2All | kSr3All), std::memory_order_relaxed); }
+inline void SetSmallRtOff(uint32_t bits) { g_smallRtOff.store(bits & (kSrAll | kSr2All | kSr3All | kSr4All), std::memory_order_relaxed); }
 // Small RT 2's scope timers ([D3D] SmallRt2Timing). Render-thread scopes: one writer, a plain load and store (Bump).
 namespace srt2 {
 std::atomic<bool> g_timing{false};

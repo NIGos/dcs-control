@@ -733,6 +733,7 @@ void RunYawProfile(int stepDeg, std::atomic<uint64_t>& frameCounter, std::atomic
     Log("  yaw profile: the view cannot be held (Quad-Views-Foveated hook unavailable)");
     return;
   }
+  const shrec::LoadMeasureScope loadMeasure;  // the recorders' worker-region load: measured for the stock lines below
   SessionBegin(frameCounter, tscHz);
   struct Row {
     int yaw;

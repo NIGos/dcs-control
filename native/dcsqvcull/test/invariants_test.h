@@ -387,7 +387,7 @@ void EarlyShadersUnderBench() {
     for (uint32_t o : bits) each = each && SmallRt(o);
     g_smallRtOff = smallOff0;
     // (small RT 2's bits 512..4096: test/small_rt2_test.h KeyTests)
-    Check(distinct && all == kSrAll && (kSrAll | kSr2All | kSr3All | first) == kRtLeanOffMask && loadMask && wired && each,
+    Check(distinct && all == kSrAll && (kSrAll | kSr2All | kSr3All | kSr4All | first) == kRtLeanOffMask && loadMask && wired && each,
           "invariants: [D3D] RtLeanOff's small render-thread bits (32 mask save, 64 texture-check prefetch, 128 pass "
           "record cache, 256 pass name compare) are distinct from the first round's, kept by the key's load, wired to "
           "SetSmallRtOff, and each holds only its own lever off");
@@ -399,7 +399,7 @@ void EarlyShadersUnderBench() {
     // ReplayVerify read, handed to the replays and its line written by the worker.
     const uint32_t earlier = 1u | 2u | 4u | 8u | 16u | kSrAll | kSr2All;
     const uint32_t b = kSr3MaskReplay;
-    const bool distinct = b && !(b & (b - 1)) && !(b & earlier) && kSr3All == b && (earlier | b) == kRtLeanOffMask;
+    const bool distinct = b && !(b & (b - 1)) && !(b & earlier) && kSr3All == b && (earlier | b | kSr4All) == kRtLeanOffMask;
     const uint32_t off0 = g_smallRtOff.load();
     const bool legacy0 = ::dmask::g_replayLegacy.load();
     bool each = true;

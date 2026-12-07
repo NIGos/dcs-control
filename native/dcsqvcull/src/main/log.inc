@@ -78,6 +78,29 @@ std::atomic<uint64_t> g_waited{0}, g_waitMaxUs{0}, g_frameDropped{0};
 uint64_t g_waitedLogged = 0;        // under g_drainMutex
 uint64_t g_frameDroppedLogged = 0;  // under g_drainMutex (R115 L5: the frame-thread share of the dropped report)
 HANDLE g_wake = nullptr;
+// Payload hygiene (P_EFFICIENCY.md P16, RtLeanOff 16384 kSr4LogKick; g_kickOn set from the key by perception_tick.inc).
+// The writer polled every 10 ms for ~8 lines/s (~100 wake-ups/s). Now, while lines flow, it still drains every
+// kWriterPollMs; after a poll that found no line it goes idle: it marks g_writerIdle and waits up to kWriterIdleMs, and
+// the next queued line wakes it at once (KickIdleWriter: one SetEvent per idle period). So no line waits longer than
+// with the poll (the first line after a quiet spell less), the file gets the same lines in the same order with the same
+// stamps, and an idle writer wakes ~4 times a second. Off (the bit set): the 10 ms poll, Push never wakes it (the old
+// code).
+constexpr DWORD kWriterPollMs = 10;
+constexpr DWORD kWriterIdleMs = 250;
+std::atomic<bool> g_kickOn{true};
+std::atomic<bool> g_writerIdle{false};  // the writer is in (or entering) its idle wait
+std::atomic<uint64_t> g_kicks{0};       // tests: idle waits ended by a queued line
+// After a line was published (Push). The fence orders the slot's publication before the idle flag's read, against the
+// writer's flag store before its last look at the ring (LogWriterThread): either the writer sees the line, or this sees
+// the flag and wakes it.
+inline void KickIdleWriter() {
+  if (!g_kickOn.load(std::memory_order_relaxed)) return;
+  std::atomic_thread_fence(std::memory_order_seq_cst);
+  if (g_writerIdle.load(std::memory_order_relaxed) && g_writerIdle.exchange(false, std::memory_order_acq_rel) && g_wake) {
+    g_kicks.fetch_add(1, std::memory_order_relaxed);
+    SetEvent(g_wake);
+  }
+}
 using LogAtFn = void (*)(const char* line, const SYSTEMTIME* st);
 LogAtFn g_logAt = nullptr;          // the loader's DcsQvCull_LogAt (resolved at start; null: g_api->log)
 
@@ -103,6 +126,7 @@ bool Push(const char* line, const SYSTEMTIME& st) {
   strncpy_s(s->text, sizeof(s->text), line, _TRUNCATE);
   SetSeq(*s, idx, pos + 1);
   g_queued.fetch_add(1, std::memory_order_relaxed);
+  KickIdleWriter();
   return true;
 }
 
