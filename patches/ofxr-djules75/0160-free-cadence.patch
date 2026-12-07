@@ -47,10 +47,18 @@ back) take level 2's resync offset too, so the offset is one across the hand-ove
 as before: a runtime skip (the first cadence_slip site) and a slot re-presented, 406 at pipelined_deep_hold included
 (the second); a late frame is shown one period late itself and the told times after it carry the slot.
 
+Latency cap, `[ofxr] max_extra_latency_ms` (0 = none, the default; at most 200): a frame whose told time lies more than
+the cap past adaptive cadence's own time for it (display_now + (level - 1) periods + the frame's own need at the
+quantile + the margin) is handed back to adaptive cadence's level and hold (record 40 events 5 capped / 6 uncapped; b of
+event 0 carries the cap). Modelled in fgmodel._grid (cap_ms) and replay_free (7th field): 100.000 % agreement kept
+(329,105 decisions, caps 0/10/25 ms among the cases). Step 0 says it does not pay: handing back keeps the told chain
+where it was, so a capped stretch keeps the latency and loses the free frames (p1206b: +15.3 % uncapped, -0.1 % at
+10 ms, +0.7 % at 20 ms, latency p50 55 -> 82 ms). Leave it at 0 unless a pull-back of the chain is added.
+
 Tests: tests/free_cadence_tests.cpp (the planner: model golden sequences for min_frames 1 and 2, warm-up, a steady
 2.6-period application unheld at its own rate, the hold, over the cap, 1X, fallback and resume, samples and stalls,
 reset keeping the waits in flight, the told time's slip and re-anchor, the re-anchor window from the target, the
-quantile); the call chain's dcs-free-cadence on a fixed display grid (xrfg_layer_adaptive_free_cadence_on, and
+latency cap, the quantile); the call chain's dcs-free-cadence on a fixed display grid (xrfg_layer_adaptive_free_cadence_on, and
 _on_deep_hold with pipelined_deep_hold=1, the app's default): an application steered to 2.6 periods, eight heavy frames
 past 3, 2.6 again, 1.5 - real frames at their told time (none early, no offset left standing), synthetics = periods - 1,
 nothing out of order or empty, cadences 2 and 3 both handed and the application faster than 3 holds it (36-46 frames a
@@ -128,10 +136,10 @@ index 4f08ac6..90ce0f2 100644
          xrfg_layer_adaptive_cadence_steady_two
          xrfg_layer_fixed_two_stall
 diff --git a/include/xrfg/bridge_flight_logger.hpp b/include/xrfg/bridge_flight_logger.hpp
-index 55abc5a..fa11aea 100644
+index 55abc5a..338b899 100644
 --- a/include/xrfg/bridge_flight_logger.hpp
 +++ b/include/xrfg/bridge_flight_logger.hpp
-@@ -355,6 +355,16 @@ enum class BridgeFlightOperation : std::uint32_t {
+@@ -355,6 +355,19 @@ enum class BridgeFlightOperation : std::uint32_t {
      //      moves its hold blocked since its last record (this one included)
      //      bits 8-23, the hold in force in ms bits 24-39.
      //      DCS Control (0062): the hold in ms is bits 24-47 (up to 120000).
@@ -140,8 +148,11 @@ index 55abc5a..fa11aea 100644
 +    //      the session's start), 1 active (enough samples: its frames are
 +    //      planned from here on and not held for their cadence), 2 fell back
 +    //      (too many late frames: adaptive cadence's own hold for 30 s), 3
-+    //      resumed, 4 reset (a scene change, adaptive cadence stopped, 1X);
-+    //      b= the frame's cadence (0 when not active); c= the lead in us
++    //      resumed, 4 reset (a scene change, adaptive cadence stopped, 1X),
++    //      5 capped (`[ofxr] max_extra_latency_ms` exceeded: adaptive
++    //      cadence's level and hold from this frame), 6 uncapped;
++    //      b= the frame's cadence (0 when not active; at 0, configured, the
++    //      latency cap in ms, 0 none); c= the lead in us
 +    //      (bits 0-31, signed 32-bit), the samples in the window (32-47), the
 +    //      late frames in the late window (48-63). Its frames' cadences are in
 +    //      result=6 of adaptive_throughput, as adaptive cadence's.
@@ -150,10 +161,10 @@ index 55abc5a..fa11aea 100644
      // level, at most 40 s, before it may leave; see AdaptiveConfig::
 diff --git a/include/xrfg/free_cadence.hpp b/include/xrfg/free_cadence.hpp
 new file mode 100644
-index 0000000..675efd3
+index 0000000..084a3e7
 --- /dev/null
 +++ b/include/xrfg/free_cadence.hpp
-@@ -0,0 +1,312 @@
+@@ -0,0 +1,348 @@
 +#pragma once
 +// DCS Control (0160): free cadence (`[ofxr] free_cadence=1`, under adaptive_frame_gen=1 and adaptive_cadence=1).
 +//
@@ -215,6 +226,12 @@ index 0000000..675efd3
 +    Ns fallback_hold{30 * kS};
 +    // A sample over this (a stall, a load) is not taken.
 +    Ns stall{250 * kMs};
++    // `[ofxr] max_extra_latency_ms`: a frame whose told time lies more than this past where adaptive cadence's own
++    // level would show it - display_now + (level - 1) periods + the frame's own need (the quantile of ready - its
++    // own wait) + the margin: held to the level, its successor starts level periods after it and must be ready one
++    // period after its told time - is not planned (Step::capped): the caller keeps adaptive cadence's level and
++    // hold for it. 0: no cap.
++    Ns max_extra_latency{0};
 +};
 +
 +enum class Event : std::uint32_t {
@@ -223,6 +240,8 @@ index 0000000..675efd3
 +    fell_back = 2,  // too many late frames: adaptive cadence's own level for fallback_hold
 +    resumed = 3,    // the fallback ran out
 +    reset = 4,      // scene change, stop, 1X: samples forgotten
++    capped = 5,     // max_extra_latency exceeded: adaptive cadence's level and hold from this frame
++    uncapped = 6,   // back within it
 +};
 +
 +struct Step {
@@ -234,6 +253,7 @@ index 0000000..675efd3
 +    Event event{Event::none};
 +    std::uint32_t samples{};
 +    std::uint32_t late{};    // late frames in late_window
++    bool capped{};           // over max_extra_latency: not planned (active false), adaptive cadence's own
 +};
 +
 +class Planner {
@@ -255,6 +275,7 @@ index 0000000..675efd3
 +        sample_next_ = 0;
 +        has_previous_wait_ = false;
 +        active_ = false;
++        capped_ = false;
 +        pending_event_ = Event::reset;
 +    }
 +
@@ -381,7 +402,7 @@ index 0000000..675efd3
 +                periods, config_.min_frames, config_.max_frames));
 +            step.told = display_now + static_cast<Ns>(step.frames) * period;
 +            step.active = true;
-+            return step;
++            return cap(step, display_now, period, level, own_need + margin);
 +        }
 +        Ns periods = ceil_div(target - told_previous, period);
 +        if (periods < static_cast<Ns>(config_.min_frames)) {
@@ -398,7 +419,7 @@ index 0000000..675efd3
 +        step.frames = static_cast<std::uint32_t>(periods);
 +        step.told = told_previous + periods * period;
 +        step.active = true;
-+        return step;
++        return cap(step, display_now, period, level, own_need + margin);
 +    }
 +
 +    // The told display time: the frame before's plus (frames + slip) periods - slip, the slots the presenter lost
@@ -424,6 +445,31 @@ index 0000000..675efd3
 +    }
 +
 +private:
++    // max_extra_latency: a planned frame told past adaptive cadence's own time for it (display_now + (level - 1)
++    // periods + its own need and the margin, `own`) by more than the cap is handed back (not active, no hold):
++    // adaptive cadence's level and hold. capped/uncapped on the change.
++    Step cap(Step step, Ns display_now, Ns period, std::uint32_t level, Ns own) noexcept {
++        const Ns today = display_now + (static_cast<Ns>(level) - 1) * period + own;
++        const bool over = config_.max_extra_latency > 0 && step.told - today > config_.max_extra_latency;
++        if (over != capped_) {
++            capped_ = over;
++            // Recorded with this frame, or with the next where this one has its own event.
++            if (step.event == Event::none) {
++                step.event = over ? Event::capped : Event::uncapped;
++            } else {
++                pending_event_ = over ? Event::capped : Event::uncapped;
++            }
++        }
++        if (over) {
++            step.capped = true;
++            step.active = false;
++            step.frames = 0;
++            step.told = 0;
++            step.hold = 0;
++        }
++        return step;
++    }
++
 +    struct Sample {
 +        Ns at{};
 +        Ns value{};
@@ -462,15 +508,16 @@ index 0000000..675efd3
 +    std::size_t late_next_{};
 +    Ns fallback_until_{};
 +    bool active_{};
++    bool capped_{};
 +    Event pending_event_{Event::none};
 +};
 +
 +}  // namespace xrfg::latency::free_cadence
 diff --git a/include/xrfg/implicit_layer.hpp b/include/xrfg/implicit_layer.hpp
-index 36d238c..a1c8102 100644
+index 36d238c..a38c017 100644
 --- a/include/xrfg/implicit_layer.hpp
 +++ b/include/xrfg/implicit_layer.hpp
-@@ -154,6 +154,13 @@ struct ConfiguredNvidiaOptions {
+@@ -154,6 +154,20 @@ struct ConfiguredNvidiaOptions {
  [[nodiscard]] std::uint32_t read_cadence_preference(
      const std::filesystem::path& module_directory) noexcept;
  
@@ -481,14 +528,21 @@ index 36d238c..a1c8102 100644
 +[[nodiscard]] bool read_free_cadence(
 +    const std::filesystem::path& module_directory) noexcept;
 +
++// DCS Control (0160). `[ofxr] max_extra_latency_ms`: under free cadence, a
++// frame whose told time lies more than this past what adaptive cadence's own
++// level would tell it gets adaptive cadence's level and hold instead. 0 (the
++// default) no cap; at most 200.
++[[nodiscard]] std::uint32_t read_max_extra_latency_ms(
++    const std::filesystem::path& module_directory) noexcept;
++
  // DCS VR Control (0007). `[ofxr] own_binding_queue`: a D3D11 session the
  // bridge took over hands every runtime a queue of the layer's own, as it
  // always did on SteamVR, so a submission waits on the GPU only for what it
 diff --git a/layer/ofxr_bridge.ini b/layer/ofxr_bridge.ini
-index de30f81..edff358 100644
+index de30f81..d6e202f 100644
 --- a/layer/ofxr_bridge.ini
 +++ b/layer/ofxr_bridge.ini
-@@ -70,6 +70,11 @@ adaptive_probe=1
+@@ -70,6 +70,15 @@ adaptive_probe=1
  ; with no generated frames. 0 off (default), 1 on. Read when the game starts
  ; its session.
  adaptive_cadence=0
@@ -497,14 +551,18 @@ index de30f81..edff358 100644
 +; one can be ready. More real frames where the GPU has room. 0 off (default),
 +; 1 on. Read when the game starts its session.
 +free_cadence=0
++; Under free_cadence=1: the most a frame may be shown later than adaptive
++; cadence would show it, in ms; a frame past it is held as adaptive cadence
++; holds it. 0 no limit (default).
++max_extra_latency_ms=0
  ; 3X: while first synthetics keep missing their slot even with the deepest
  ; pipeline, show the previous real frame in their slot instead (two fresh
  ; frames in three). A last resort for a game below a third of the refresh
 diff --git a/src/common/implicit_layer.cpp b/src/common/implicit_layer.cpp
-index ee28edc..ab5bfd0 100644
+index ee28edc..bc4a8dd 100644
 --- a/src/common/implicit_layer.cpp
 +++ b/src/common/implicit_layer.cpp
-@@ -303,6 +303,11 @@ bool read_adaptive_cadence(const std::filesystem::path& module_directory) noexce
+@@ -303,6 +303,27 @@ bool read_adaptive_cadence(const std::filesystem::path& module_directory) noexce
      return read_ofxr_switch(module_directory, L"adaptive_cadence", false);
  }
  
@@ -513,11 +571,27 @@ index ee28edc..ab5bfd0 100644
 +    return read_ofxr_switch(module_directory, L"free_cadence", false);
 +}
 +
++// DCS Control (0160): 0 (no cap) unless set, at most 200.
++std::uint32_t read_max_extra_latency_ms(
++    const std::filesystem::path& module_directory) noexcept {
++    try {
++        if (module_directory.empty()) {
++            return 0;
++        }
++        const auto ini_path = module_directory / L"ofxr_bridge.ini";
++        const INT value = static_cast<INT>(GetPrivateProfileIntW(
++            L"ofxr", L"max_extra_latency_ms", 0, ini_path.c_str()));
++        return value <= 0 ? 0U : (value > 200 ? 200U : static_cast<std::uint32_t>(value));
++    } catch (...) {
++        return 0;
++    }
++}
++
  // DCS Control (0070): 0 unless set to 1 or 2.
  std::uint32_t read_cadence_preference(
      const std::filesystem::path& module_directory) noexcept {
 diff --git a/src/layer/openxr_layer.cpp b/src/layer/openxr_layer.cpp
-index 878b739..12a7e66 100644
+index 878b739..babd4bc 100644
 --- a/src/layer/openxr_layer.cpp
 +++ b/src/layer/openxr_layer.cpp
 @@ -12,6 +12,7 @@
@@ -600,7 +674,7 @@ index 878b739..12a7e66 100644
  // The queue the runtime orders swapchain images against: the layer's own
  // binding queue where one was arranged, otherwise whatever the runtime was
  // given (the application's queue, or the D3D11 session's bridge queue).
-@@ -7136,6 +7188,12 @@ XrResult layer_create_session_impl(
+@@ -7136,6 +7188,19 @@ XrResult layer_create_session_impl(
      // controller keeps the configuration through every start().
      state->cadence_preference =
          xrfg::implicit_layer::read_cadence_preference(current_layer_directory());
@@ -608,12 +682,19 @@ index 878b739..12a7e66 100644
 +    state->free_cadence_configured = state->cadence_configured &&
 +        xrfg::implicit_layer::read_free_cadence(current_layer_directory());
 +    if (state->free_cadence_configured) {
-+        log_free_cadence_event(0, 0, 0, 0, 0);
++        // `[ofxr] max_extra_latency_ms` (0: no cap), in the record's b.
++        const std::uint32_t cap_ms =
++            xrfg::implicit_layer::read_max_extra_latency_ms(current_layer_directory());
++        xrfg::latency::free_cadence::Config free_config{};
++        free_config.max_extra_latency =
++            static_cast<xrfg::latency::free_cadence::Ns>(cap_ms) * xrfg::latency::free_cadence::kMs;
++        state->free_cadence_planner = xrfg::latency::free_cadence::Planner(free_config);
++        log_free_cadence_event(0, cap_ms, 0, 0, 0);
 +    }
      state->cadence_controller = xrfg::latency::CadenceController(
          xrfg::latency::cadence_config_for(
              xrfg::latency::cadence_preference_from(state->cadence_preference)));
-@@ -7765,6 +7823,10 @@ XrResult layer_wait_frame_impl(
+@@ -7765,6 +7830,10 @@ XrResult layer_wait_frame_impl(
      std::uint32_t cadence_frames = 0;
      std::uint32_t cadence_told_periods = 0;
      std::int64_t cadence_resync_periods = 0; // DCS Control (0063)
@@ -624,7 +705,7 @@ index 878b739..12a7e66 100644
      if (!use_continuous_presenter && state->application_frame_in_progress) {
          if (!state->application_frame_has_overlapping_wait) {
              state->application_frame_has_overlapping_wait = true;
-@@ -7840,7 +7902,15 @@ XrResult layer_wait_frame_impl(
+@@ -7840,7 +7909,15 @@ XrResult layer_wait_frame_impl(
              state->cadence_told_base = 0;
              state->cadence_resync.reset(); // DCS Control (0059)
          }
@@ -641,7 +722,7 @@ index 878b739..12a7e66 100644
              ? state->presenter_frame_state.predictedDisplayPeriod
              : cadence
              ? virtual_display_period(cadence_period, cadence_level)
-@@ -7929,24 +7999,150 @@ XrResult layer_wait_frame_impl(
+@@ -7929,24 +8006,150 @@ XrResult layer_wait_frame_impl(
                  state->cadence_resync.settle(static_cast<xrfg::latency::Nanoseconds>(
                      state->last_virtual_display_time));
              }
@@ -800,7 +881,7 @@ index 878b739..12a7e66 100644
              virtual_time = told_offset >= 0
                  ? add_display_duration(base, told_offset)
                  : base > -told_offset ? base + told_offset : 1;
-@@ -8118,7 +8314,11 @@ XrResult layer_wait_frame_impl(
+@@ -8118,7 +8321,11 @@ XrResult layer_wait_frame_impl(
                      : 0;
          }
          // DCS Control (0135): see SessionState::cadence_last_told.
@@ -813,7 +894,7 @@ index 878b739..12a7e66 100644
          state->pending_frames.push_back({
              frame_state->predictedDisplayTime,
              frame_state->predictedDisplayPeriod,
-@@ -8126,6 +8326,7 @@ XrResult layer_wait_frame_impl(
+@@ -8126,6 +8333,7 @@ XrResult layer_wait_frame_impl(
              cadence_told_periods,
              cadence_frames != 0,
              cadence_resync_periods, // DCS Control (0063)
@@ -821,7 +902,7 @@ index 878b739..12a7e66 100644
          });
          constexpr std::size_t kMaximumPendingFrameRecords = 32;
          while (state->pending_frames.size() > kMaximumPendingFrameRecords) {
-@@ -8138,6 +8339,23 @@ XrResult layer_wait_frame_impl(
+@@ -8138,6 +8346,23 @@ XrResult layer_wait_frame_impl(
          note_frame_record_wait(
              *state, frame_state->predictedDisplayTime, cadence_frames);
      }
@@ -845,7 +926,7 @@ index 878b739..12a7e66 100644
      return result;
  }
  
-@@ -10086,6 +10304,9 @@ struct GeneratedFrameEndInfo {
+@@ -10086,6 +10311,9 @@ struct GeneratedFrameEndInfo {
      // DCS Control (0063): the resync offset its application frame was told
      // with (PendingApplicationFrame::resync_periods).
      std::int64_t cadence_resync_periods{};
@@ -855,7 +936,7 @@ index 878b739..12a7e66 100644
      // DCS Control (0099): under `[ofxr] foveated_layers`, a frame of exactly
      // two projection layers: which of `projections` is the periphery
      // (foveated_periphery_layer); -1 otherwise. The presenter composes the two
-@@ -11848,6 +12069,11 @@ void continuous_presenter_main(
+@@ -11848,6 +12076,11 @@ void continuous_presenter_main(
              state->presenter_frame_state = frame_state;
              state->presenter_frame_state.next = nullptr;
              state->presenter_frame_state_valid = true;
@@ -867,7 +948,7 @@ index 878b739..12a7e66 100644
              // One tick per presenter frame. The application's wait counts these
              // so that it is released once per pair rather than once per frame.
              ++state->presenter_frame_serial;
-@@ -12719,8 +12945,12 @@ void continuous_presenter_main(
+@@ -12719,8 +12952,12 @@ void continuous_presenter_main(
                              real_info->displayTime > 0 &&
                              frame_state.predictedDisplayTime > 0 &&
                              state->presenter_display_period > 0) {
@@ -881,7 +962,7 @@ index 878b739..12a7e66 100644
                              resync_moved = state->cadence_resync.observe(
                                  frames,
                                  static_cast<xrfg::latency::Nanoseconds>(
-@@ -19142,6 +19372,11 @@ void restart_scene_controllers(
+@@ -19142,6 +19379,11 @@ void restart_scene_controllers(
              cadence_step = state->cadence_controller.scene_changed(now_ns);
          }
      }
@@ -893,7 +974,7 @@ index 878b739..12a7e66 100644
      if (cadence_step) {
          apply_cadence_step(*state, *cadence_step);
      }
-@@ -20192,6 +20427,32 @@ XrResult layer_end_frame_impl(
+@@ -20192,6 +20434,32 @@ XrResult layer_end_frame_impl(
              }
          }
          state->scene_last_end_entry = entered;
@@ -926,7 +1007,7 @@ index 878b739..12a7e66 100644
      }
      // DCS Control (0043): before any pass-through return below.
      drop_idle_cockpit_mask(*state);
-@@ -20419,6 +20680,11 @@ XrResult layer_end_frame_impl(
+@@ -20419,6 +20687,11 @@ XrResult layer_end_frame_impl(
      const bool cadence_frame =
          cadence_record && cadence_record->cadence && cadence_record->frames != 0;
      const bool cadence_one = cadence_frame && cadence_record->frames == 1;
@@ -938,7 +1019,7 @@ index 878b739..12a7e66 100644
      // Its hold; 0 (the multiplier's, as before) for a frame told without one.
      const std::uint32_t cadence_hold_frames =
          cadence_frame ? cadence_record->frames : 0U;
-@@ -20807,7 +21073,8 @@ XrResult layer_end_frame_impl(
+@@ -20807,7 +21080,8 @@ XrResult layer_end_frame_impl(
          if (state->generation_stalled.load()) {
              return bypass_stalled();
          }
@@ -948,7 +1029,7 @@ index 878b739..12a7e66 100644
              // The once-per-pair hold, ahead of synthesis rather than after the
              // hand-over: see presenter_hold_at_admission for why the placement
              // matters. Only a frame that will pair is held, as it was after
-@@ -21112,6 +21379,12 @@ XrResult layer_end_frame_impl(
+@@ -21112,6 +21386,12 @@ XrResult layer_end_frame_impl(
      // DCS Control (0059): and its own cadence, for the presenter.
      first_generated.cadence_frames = cadence_hold_frames;
      current_generated.cadence_frames = cadence_hold_frames;
@@ -961,7 +1042,7 @@ index 878b739..12a7e66 100644
      // DCS Control (0063): and the resync offset it was told with.
      first_generated.cadence_resync_periods =
          cadence_frame ? cadence_record->resync_periods : 0;
-@@ -21565,7 +21838,9 @@ XrResult layer_end_frame_impl(
+@@ -21565,7 +21845,9 @@ XrResult layer_end_frame_impl(
      if (use_continuous_presenter && cadence_one && presenter_first_frame &&
          !pair_ready && XR_SUCCEEDED(result)) {
          frame_call_lock.unlock();
@@ -972,7 +1053,7 @@ index 878b739..12a7e66 100644
          return result;
      }
  
-@@ -21595,7 +21870,7 @@ XrResult layer_end_frame_impl(
+@@ -21595,7 +21877,7 @@ XrResult layer_end_frame_impl(
          // DCS Control (0032): under adaptive cadence, for the frame's own
          // cadence.
          frame_call_lock.unlock();
@@ -983,10 +1064,10 @@ index 878b739..12a7e66 100644
          }
 diff --git a/tests/free_cadence_tests.cpp b/tests/free_cadence_tests.cpp
 new file mode 100644
-index 0000000..f68b647
+index 0000000..a992bfa
 --- /dev/null
 +++ b/tests/free_cadence_tests.cpp
-@@ -0,0 +1,382 @@
+@@ -0,0 +1,418 @@
 +// DCS Control (0160): free cadence's planner (xrfg/free_cadence.hpp).
 +#include "xrfg/free_cadence.hpp"
 +
@@ -1331,6 +1412,41 @@ index 0000000..f68b647
 +    require(planner.told_time(off, prev, 0, next, kPeriod) == 0, "told: 0 when not active");
 +}
 +
++// max_extra_latency: a frame told more than the cap past display_now + level periods is handed back (adaptive
++// cadence's level and hold), with capped / uncapped on the change.
++void cap_tests() {
++    Config config = model_config(1, 3);
++    config.max_extra_latency = ms(5.0);
++    Planner planner(config);
++    const Ns next = ms(60000.0);
++    // Samples of 26 ms: lead = 26 + 2 - 11.11 = 16.89 ms.
++    for (Ns t = next - ms(13.0 * 20); t < next; t += ms(13.0)) {
++        planner.waited(t);
++        planner.ready(t + ms(13.0));
++    }
++    // Planned first (its event is active), then the frame before told 3 periods ahead: N = 1 (and a hold), told
++    // next + 4 periods, 2 periods past level 2's.
++    Step step = planner.decide(next, next, next + kPeriod, kPeriod, 2);
++    require(step.active && step.event == Event::active, "cap: active first");
++    step = planner.decide(next, next, next + 3 * kPeriod, kPeriod, 2);
++    require(step.capped && !step.active && step.frames == 0 && step.told == 0 && step.hold == 0,
++            "cap: over the cap, handed back");
++    require(step.event == Event::capped, "cap: capped on the change");
++    step = planner.decide(next, next, next + 3 * kPeriod, kPeriod, 2);
++    require(step.capped && step.event == Event::none, "cap: capped once");
++    // The frame before one period ahead: N = 1, told next + 2 periods, level 2's own: planned.
++    step = planner.decide(next, next, next + kPeriod, kPeriod, 2);
++    require(step.active && !step.capped && step.frames == 1 && step.event == Event::uncapped, "cap: uncapped");
++    // No cap (0): never handed back.
++    Planner open(model_config(1, 3));
++    for (Ns t = next - ms(13.0 * 20); t < next; t += ms(13.0)) {
++        open.waited(t);
++        open.ready(t + ms(13.0));
++    }
++    step = open.decide(next, next, next + 3 * kPeriod, kPeriod, 2);
++    require(step.active && !step.capped, "cap: none by default");
++}
++
 +// The quantile is the ceil(q * n)-th smallest, as the model takes it.
 +void quantile_tests() {
 +    Config config = model_config(1, 3);
@@ -1361,6 +1477,7 @@ index 0000000..f68b647
 +        sample_tests();
 +        reset_pairing_tests();
 +        told_time_tests();
++        cap_tests();
 +        quantile_tests();
 +    } catch (const std::exception& error) {
 +        std::cerr << "free_cadence_tests failed: " << error.what() << '\n';

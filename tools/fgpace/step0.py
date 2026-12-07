@@ -10,6 +10,13 @@ import fgparse  # noqa: E402
 import fgmodel  # noqa: E402
 
 POLICY = 'slew'
+# `[ofxr] max_extra_latency_ms` caps modelled beside the uncapped grid (N 1..3): grid key 'c<ms>' (--caps=10,20).
+CAPS = (10.0, 20.0)
+
+
+def variants():
+    """(key, n_cap, n_min, cap_ms) of the grid variants: N<=3, N<=4, N in 2..3, and N<=3 under each cap."""
+    return [(3, 3, 1, 0.0), (4, 4, 1, 0.0), (23, 3, 2, 0.0)] + [('c%g' % c, 3, 1, c) for c in CAPS]
 
 
 def summarise(label, res, tail):
@@ -35,18 +42,18 @@ def summarise(label, res, tail):
     stretch_r0 = []          # today's real frames of the seconds in the stretch
     unsim = [0.0, 0]         # today's real frames and seconds left out of every stretch (1X, short stretches)
     prev_t = None
-    grid = {k: {'frames': 0, 'slots': 0, 'late': 0, 'hist': {}, 'lat': []} for k in (3, 4, 23)}
+    grid = {k: {'frames': 0, 'slots': 0, 'late': 0, 'hist': {}, 'lat': [], 'capped': 0} for k, _, _, _ in variants()}
     def flush():
         if len(stretch_T) <= 40:
             unsim[0] += sum(stretch_r0); unsim[1] += len(stretch_r0)
         if len(stretch_T) > 40:
-            for cap in (3, 4, 23):
+            for cap, _, _, _ in variants():
                 grid[cap]['today'] = grid[cap].get('today', 0.0) + sum(stretch_r0)
                 grid[cap]['secs'] = grid[cap].get('secs', 0) + len(stretch_r0)
-            for cap in (3, 4, 23):
-                g = fgmodel.simulate_grid(stretch_T, P, tail, n_cap=3 if cap == 23 else cap, n_min=2 if cap == 23 else 1)
+            for cap, n_cap, n_min, cap_ms in variants():
+                g = fgmodel.simulate_grid(stretch_T, P, tail, n_cap=n_cap, n_min=n_min, cap_ms=cap_ms)
                 G = grid[cap]
-                G['frames'] += g['frames']; G['slots'] += g['slots']; G['late'] += g['late']
+                G['frames'] += g['frames']; G['slots'] += g['slots']; G['late'] += g['late']; G['capped'] += g['capped']
                 G['elapsed'] = G.get('elapsed', 0.0) + g['elapsed']
                 for k, x in g['hist'].items():
                     G['hist'][k] = G['hist'].get(k, 0) + x
@@ -104,7 +111,7 @@ def summarise(label, res, tail):
             w = sum(x[2] for x in G['lat'])
             grid_out[cap] = {'fps_all': fps_all, 'fps_stretch': fps_stretch, 'today_stretch': today_stretch,
                              'gain_pct': 100.0 * (fps_all / ((G['today'] + unsim[0]) / (G['secs'] + unsim[1])) - 1.0),
-                             'late_per_min': 60.0 * G['late'] / secs,
+                             'late_per_min': 60.0 * G['late'] / secs, 'capped_share': G['capped'] / max(1, G['frames']),
                              'n_hist': {str(k): v for k, v in sorted(G['hist'].items())},
                              'lat_p50': sum(x[0] * x[2] for x in G['lat']) / w, 'lat_p95': sum(x[1] * x[2] for x in G['lat']) / w}
     out = {
@@ -134,7 +141,7 @@ def summarise(label, res, tail):
 
 
 def main(argv):
-    global POLICY
+    global POLICY, CAPS
     out_path = argv[0]
     use_p90 = '--p90' in argv
     tail = fgmodel.TAIL_MS
@@ -145,6 +152,8 @@ def main(argv):
             POLICY = a.split('=', 1)[1]
         if a == '--serial':
             fgmodel.SERIAL = True
+        if a.startswith('--caps='):
+            CAPS = tuple(float(x) for x in a.split('=', 1)[1].split(',') if x)
         if a.startswith('--margin='):
             fgmodel.MARGIN_FRAC = float(a.split('=', 1)[1])
     fgmodel.TAIL_MS = tail
@@ -174,8 +183,9 @@ def main(argv):
               f"late/min logged {s['today_late_frames_per_min']:.1f} model {s['model_today_late_per_min']:.1f}  synth share today {s['today_synth_share']:.2f} free "
               f"{(s['free_synth_share'] or 0):.2f}  GPU-limited (free) {s['free_gpu_limited_share']:.2f}")
         for cap, g in s['grid'].items():
-            print(f"    grid {'N 2..3' if cap == 23 else 'N<=' + str(cap)}: real fps {g['fps_all']:.1f} ({g['gain_pct']:+.1f} %)  late/min {g['late_per_min']:.1f}  N {g['n_hist']}"
-                  f"  latency p50 {g['lat_p50']:.1f} p95 {g['lat_p95']:.1f} ms")
+            name = 'N 2..3' if cap == 23 else ('N<=3 cap ' + str(cap)[1:] + ' ms' if isinstance(cap, str) else 'N<=' + str(cap))
+            print(f"    grid {name}: real fps {g['fps_all']:.1f} ({g['gain_pct']:+.1f} %)  late/min {g['late_per_min']:.1f}  N {g['n_hist']}"
+                  f"  latency p50 {g['lat_p50']:.1f} p95 {g['lat_p95']:.1f} ms  capped {100 * g['capped_share']:.1f} %")
         for k, d in s['by_regime'].items():
             print(f"    today {k:>2}: {d['seconds']:4d} s  {d['today']:.1f} -> free {d['free']:.1f} ({d['gain_free_pct']:+.1f} %)"
                   f"  short {d['short']:.1f}")
@@ -190,7 +200,7 @@ def main(argv):
             'gain_short_pct': 100.0 * (sum(s['real_fps_short'] * s['seconds'] for s in summaries) /
                                        sum(s['real_fps_today'] * s['seconds'] for s in summaries) - 1.0),
         }
-        for cap in (3, 4, 23):
+        for cap, _, _, _ in variants():
             gs = [s for s in summaries if cap in s['grid']]
             if gs:
                 tot_t = sum(s['real_fps_today'] * s['seconds'] for s in gs)
@@ -203,6 +213,10 @@ def main(argv):
               f"  grid N<=4 {pooled.get('gain_grid4_pct', 0):+.1f} % ({pooled.get('grid4_late_per_min', 0):.1f} late/min)"
               f"  grid N in 2..3 {pooled.get('gain_grid23_pct', 0):+.1f} % ({pooled.get('grid23_late_per_min', 0):.1f} late/min)"
               f"  today late/min {pooled['today_late_logged_per_min']:.1f}  short late/min {pooled['short_late_per_min']:.1f}")
+        for c in CAPS:
+            k = 'c%g' % c
+            print(f"POOLED {secs} s: grid N<=3 cap {c:g} ms {pooled.get(f'gain_grid{k}_pct', 0):+.1f} %"
+                  f" ({pooled.get(f'grid{k}_late_per_min', 0):.1f} late/min)")
         print(f"POOLED {secs} s: free {pooled['gain_free_pct']:+.1f} %  short {pooled['gain_short_pct']:+.1f} %"
               f"  (late-rule calibration: tail {cal[0]} ms, predicted {cal[2]} vs logged {cal[3]} late)")
     with open(out_path, 'w', encoding='utf-8') as fh:

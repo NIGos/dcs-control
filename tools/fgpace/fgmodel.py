@@ -211,11 +211,11 @@ def simulate_free_display(T, cpu, P, tail=None, policy='slew'):
             'step_sd': sd, 'steps': len(steps)}
 
 
-def simulate_grid(T, P, tail=None, n_cap=4, hold_one=True, n_min=1, default_frames=3, trace=None):
-    return _grid(T, P, tail, n_cap, hold_one, n_min, default_frames, trace)
+def simulate_grid(T, P, tail=None, n_cap=4, hold_one=True, n_min=1, default_frames=3, trace=None, cap_ms=0.0):
+    return _grid(T, P, tail, n_cap, hold_one, n_min, default_frames, trace, cap_ms)
 
 
-def _grid(T, P, tail, n_cap, hold_one, n_min, default_frames, trace):
+def _grid(T, P, tail, n_cap, hold_one, n_min, default_frames, trace, cap_ms=0.0):
     """(a') Free running on the refresh grid - the rule of OFXR's free cadence (patch 0160, free_cadence.hpp), mirrored
     here line for line so that replay_free.cpp (the C++ planner on the same frames) gives the same decisions.
 
@@ -228,6 +228,10 @@ def _grid(T, P, tail, n_cap, hold_one, n_min, default_frames, trace):
     the last LAT_WINDOW_MS, + SYNTH_MS - P; target = u_k + lead; N = ceil((target - told_{k-1}) / P) within
     [n_min, n_cap] (under n_min DCS waits told_{k-1} + n_min * P - target - P/2 if hold_one); told_k = told_{k-1} + N * P.
     With fewer than 5 samples: N = default_frames (adaptive cadence's own level in the layer).
+    cap_ms (`[ofxr] max_extra_latency_ms`, 0 none): a planned frame whose told time lies more than cap_ms past
+    adaptive cadence's own time for it, u_k + (default_frames - 1) * P + own_q + SYNTH_MS (own_q: the LAT_Q of the
+    frames' own need, done - their own start; u_k before the planner's hold), is handed back: N = default_frames,
+    told_{k-1} + N * P, and today's hold, modelled as a start no earlier than u_{k-1} + N * P.
     Returns real frames, DCS's elapsed time (holds included; a late frame does not hold DCS), slots, the N histogram,
     late count, latency percentiles (frame start to told display). `trace` (a list) gets (N, late) per frame."""
     # Integer nanoseconds, as the planner: the decisions then match replay_free.exe exactly (float ms drift by
@@ -235,7 +239,8 @@ def _grid(T, P, tail, n_cap, hold_one, n_min, default_frames, trace):
     tail = TAIL_MS if tail is None else tail
     ns = lambda v: int(round(v * 1e6))
     P_ms = P
-    P = ns(P); tail = ns(tail); S = ns(SYNTH_MS); W = ns(LAT_WINDOW_MS)
+    P = ns(P); tail = ns(tail); S = ns(SYNTH_MS); W = ns(LAT_WINDOW_MS); cap = ns(cap_ms)
+    capped = 0
     T = [ns(t) for t in T]
     cdiv = lambda a, b: -((-a) // b)
     u = 0
@@ -266,6 +271,13 @@ def _grid(T, P, tail, n_cap, hold_one, n_min, default_frames, trace):
                     n = n_min
                 n = min(n, n_cap)
                 told = told_prev + n * P
+            if cap > 0 and told - (u - hold) - (default_frames - 1) * P -                     pctl([o for d, _, o in known if d <= u - hold and u - hold - d <= W], LAT_Q) - S > cap:
+                u -= hold
+                n = default_frames
+                told = (told_prev + n * P) if told_prev is not None else u + n * P
+                hold = max(0, u_prev + n * P - u) if u_prev is not None else 0
+                u += hold
+                capped += 1
         else:
             n = default_frames
             told = (told_prev + n * P) if told_prev is not None else u + n * P
@@ -292,7 +304,7 @@ def _grid(T, P, tail, n_cap, hold_one, n_min, default_frames, trace):
         told_prev = told
         u_prev = u
         u += t
-    return {'frames': len(T), 'slots': slots, 'elapsed': u / 1e6, 'hist': hist, 'late': late,
+    return {'frames': len(T), 'slots': slots, 'elapsed': u / 1e6, 'hist': hist, 'late': late, 'capped': capped,
             'lat_p50': pctl(lats, 0.5) / 1e6, 'lat_p95': pctl(lats, 0.95) / 1e6}
 
 

@@ -12,7 +12,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import fgparse  # noqa: E402
 import fgmodel  # noqa: E402
 
-CASES = ((1, 3, 3), (2, 3, 3), (1, 4, 3))   # (n_min, n_cap, default_frames)
+# (n_min, n_cap, default_frames, cap_ms: max_extra_latency, 0 none)
+CASES = ((1, 3, 3, 0.0), (2, 3, 3, 0.0), (1, 4, 3, 0.0), (1, 3, 3, 10.0), (1, 3, 3, 25.0))
 
 
 def stretches_from_log(path, use_p90=False):
@@ -52,13 +53,14 @@ def synthetic():
 
 def run(exe, P, seqs, tail):
     total = agree_n = agree_late = 0
-    for n_min, n_cap, dflt in CASES:
+    for n_min, n_cap, dflt, cap in CASES:
         lines, py = [], []
         for seq in seqs:
             trace = []
-            fgmodel.simulate_grid(seq, P, tail, n_cap=n_cap, n_min=n_min, default_frames=dflt, trace=trace)
+            fgmodel.simulate_grid(seq, P, tail, n_cap=n_cap, n_min=n_min, default_frames=dflt, trace=trace, cap_ms=cap)
             py.append(trace)
-            lines.append(' '.join([repr(P), repr(tail), repr(fgmodel.SYNTH_MS), str(n_min), str(n_cap), str(dflt)] +
+            lines.append(' '.join([repr(P), repr(tail), repr(fgmodel.SYNTH_MS), str(n_min), str(n_cap), str(dflt),
+                                   repr(cap)] +
                                   [repr(x) for x in seq]))
         proc = subprocess.run([exe], input='\n'.join(lines) + '\n', capture_output=True, text=True, check=True)
         outs = [ln.split() for ln in proc.stdout.splitlines()]
