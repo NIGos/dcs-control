@@ -71,6 +71,7 @@ void OnMissionEvent(uint32_t event) {
   chainfast::NoteMissionEvent();
   sfast::NoteMissionEvent();
   asubg::NoteMissionEvent();  // addsubobjects grid: read-backs in flight dropped, identification open again
+  eolive::NoteMissionEvent();  // EmptyOracle: its references on DCS's buffers and shader objects go (levers audit E11)
   Log("payload: %s; recorder jobs in flight are dropped",
       event == 2 ? "mission load begins" : event == 3 ? "local player changed slot" : "simulation stopped");
 }
@@ -218,6 +219,7 @@ extern "C" __declspec(dllexport) void DcsQvPayload_Stop() {
   srvtrim::Shutdown();  // the same two call sites back to stock if the trim was on
   fxskip::Shutdown();   // A3: SPassBlock Apply slot back to stock (no-op unless [D3D] FxApplySkip was on)
   plod::Shutdown();     // stock LOD tables back, view callback and vt[24] hook out (no-op unless used)
+  rtm::Shutdown();      // rt-audit measurement round: the quadtree walk's call sites back (no-op unless [RtMeasure] QuadtreeWalk ran)
   cascache::Shutdown(); // R33 cascade cache: SceneRender slot and the innermost execute out, textures released (no-op unless used)
   tviews::Shutdown();   // 0.7 three views: disengaged, CSSetConstantBuffers entry and CS bind callback out (no-op unless used)
   fixdepth::Shutdown(); // depth callback out and drained, worker joined, D3D objects and file mappings released

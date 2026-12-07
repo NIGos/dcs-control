@@ -372,8 +372,12 @@ void Build(Scene& s, int count, const int64_t* handles, int props8, int transp, 
 #include "periph_census_test.h"  // Perf audit B6: periphery instance census (pure parts, kernels, one WARP run)
 #include "early_shaders_test.h"  // 0.7 early shaders (SSAO patch and build, identity by output on WARP, swap, census)
 #include "vb_spread_test.h"  // billboard VB spread (identification, copy layout, the WARP draw path through the arm)
+#include "empty_skip_test.h"  // empty terrain buckets: region proof soundness, Inside(), skip gate, live dumps (SKIP when absent)
+#include "empty_skip_live_test.h"  // [RtMeasure] EmptySkip glue: hook decision on a fake manager, learning, arming, verify latches, DCS build check
 #include "bb_pack_test.h"  // billboard packing (args, layout, VS patch, cache scan, status; WARP: identification + packed draw = stock, latches)
 #include "bb_pack_flat_test.h"  // k16flat: packing in the flat shadow pass with DCS's own flat VS / PS (WARP; QV_BBPK_FLAT_PERF=1: the GPU)
+#include "empty_oracle_test.h"  // empty indirect draws (L2 step 1): the proof on DCS's Parse kernels, the read-only live check
+#include "rt_measure_test.h"  // rt-audit 2026-12-05 measurement round: [RtMeasure] keys off = stock, the counters on the existing rigs
 #include "small_exact2_test.h"  // small exact 2: pass records = stock maps (seeded sequence), tone-map check cache = CheckBound (WARP)
 #include "trees_by_limit_test.h"  // N4: distant trees by what limits (pure rule, perf_mon wiring; QV_TREES_ONLY=1: only these)
 #include "ipd_learn_sparse_test.h"  // extended IPD dormancy: the learner frame decision ([D3D] CockpitIpdLearnSparse)
@@ -520,6 +524,23 @@ int main() {
   }
   if (getenv("QV_EARLY_ONLY")) {  // 0.7: only the early-shader tests (QV_EARLY_OUT=<folder>: the SSAO blobs too)
     estest::Run();
+    PrintSummary();
+    return g_fail ? 1 : 0;
+  }
+  if (getenv("QV_ESKIP_ONLY")) {  // only the empty terrain bucket tests
+    eskiptest::Run();
+    eskiplivetest::Run();
+    PrintSummary();
+    return g_fail ? 1 : 0;
+  }
+  if (getenv("QV_EOR_ONLY")) {  // only the empty-draw proof tests (empty_oracle_test.h)
+    eotest::Run();
+    PrintSummary();
+    return g_fail ? 1 : 0;
+  }
+  if (getenv("QV_RTM_ONLY")) {  // only the rt-audit 2026-12-05 measurement round's tests (rt_measure_test.h)
+    eotest::Run();
+    rtmtest::Run();
     PrintSummary();
     return g_fail ? 1 : 0;
   }
@@ -2297,9 +2318,13 @@ int main() {
   gaptest::Run();  // GPU map (G1): draw classes, ablation schedule, block rows, W2 (WARP)
   estest::Run();  // 0.7 early shaders: SSAO patch, identity by output, swap, census parts
   vbsptest::Run();  // billboard VB spread (pure parts, the WARP draw path through the arm)
+  eskiptest::Run();  // empty terrain buckets: region proof and skip gate
+  eskiplivetest::Run();  // [RtMeasure] EmptySkip glue (fake manager, learning, arming, verify latches, DCS build check)
   sx2test::Run();  // small exact 2: pass records and the tone-map check cache against the paths they replace
   bbpktest::Run();  // billboard packing (pure parts and the patch, packed draw = stock on WARP, the safety latches, rescan)
   bbflattest::Run();  // k16flat: packing in the flat shadow pass with DCS's own flat VS / PS (this PC's cache; else SKIP)
+  eotest::Run();  // empty indirect draws, L2 step 1 (the proof on DCS's Parse kernels on WARP, the read-only live path)
+  rtmtest::Run();  // rt-audit 2026-12-05 measurement round ([RtMeasure]: off = stock; counts on WARP, the fake parse, DCS's own walk)
   invtest::Run();  // engine parts: all off and the kill switch = stock, the app's ini read back, defaults (last: it reloads the config)
 
   // Suite: configuration check + short profile, report file written.

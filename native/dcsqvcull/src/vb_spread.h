@@ -418,7 +418,8 @@ std::atomic<bool> g_sizeCacheLeanOff{false};  // [D3D] RtLeanOff bit 32768 (perc
 std::atomic<bool> g_cpuCost{false};
 inline bool Wanted() {
   return !g_disabled.load(std::memory_order_relaxed) &&
-         (g_stride.load(std::memory_order_relaxed) > 0 || g_timing.load(std::memory_order_relaxed) != 0);
+         (g_stride.load(std::memory_order_relaxed) > 0 || g_timing.load(std::memory_order_relaxed) != 0 ||
+          rtm::indempty::On() || terrcount::g_liveOn.load(std::memory_order_relaxed));  // rt_measure.h (measure only)
 }
 
 // --- counters (render thread adds, worker takes per window) ---
@@ -590,6 +591,10 @@ struct Rt {
   UINT ibOffSet = 0;
   ID3D11Buffer* vbSet = nullptr;  // pointer only, never dereferenced
   UINT vbStrideSet = 0, vbOffSet = 0;
+  // rt_measure.h ([RtMeasure] EmptyIndirect, measure only): the counted pass's index (-1: not counted) and whether the
+  // pass is armed for the count alone (the spread does not select it: no spread, no timing, no spread counters)
+  int countPass = -1;
+  bool countOnly = false;
   // a matched draw in flight (Pre -> Post)
   bool pending = false;
   bool restore = false;
@@ -748,6 +753,7 @@ void PollVerify(Ctx* c) {
 // Every top-level pass begin while nothing of ours is armed (early_shaders.h OnBoundaryBody): cache reset, frame
 // bookkeeping, the timing ring's read-back, the copies' check.
 void FrameStep(Ctx* c, ID3D11Device* d, uint64_t frame) {
+  rtm::indempty::FrameStep(c, frame);  // measure only: frame bookkeeping and read-back of the empty-indirect counter
   if (g_resetReq.load(std::memory_order_relaxed) && g_resetReq.exchange(false, std::memory_order_acq_rel)) ReleaseCache();
   if (g_sizeAssocWant.load(std::memory_order_relaxed) != g_sizeAssoc) {  // R2: the size table switched (render thread)
     ClearSizes();
@@ -801,17 +807,47 @@ bool PassBegin(void* pass, const char* label, Ctx* c, ID3D11Device* d) {
   g_rt.passOpen = false;
   g_rt.passTs = -1;
   g_rt.oneWriter = SmallRt(kSr2VbCount);  // small RT 2: live, per pass
+  g_rt.countPass = -1;
+  g_rt.countOnly = false;
+  // rt_measure.h (measure only): the top-level pass the terrain render calls belong to ([RtMeasure] TerrainRt)
+  if (terrcount::g_liveOn.load(std::memory_order_relaxed)) {
+    const int tk = plod::KindRaw(pass);
+    terrcount::g_passTag.store(rtm::PassOf(label, tk == plod::kGBuffer, tk == plod::kCascade), std::memory_order_relaxed);
+  }
+  if (eskiplive::g_on.load(std::memory_order_relaxed)) {  // [RtMeasure] EmptySkip: the cascade the chains belong to
+    const int tk = plod::KindRaw(pass);
+    eskiplive::g_pass.store(rtm::PassOf(label, tk == plod::kGBuffer, tk == plod::kCascade), std::memory_order_relaxed);
+  }
   if (g_disabled.load(std::memory_order_relaxed)) return false;
   const int stride = g_stride.load(std::memory_order_relaxed);
   const int timing = g_timing.load(std::memory_order_relaxed);
-  if (stride <= 0 && !timing) return false;
+  const bool count = rtm::indempty::On();
+  if (stride <= 0 && !timing && !count) return false;
   const uint32_t passes = g_passes.load(std::memory_order_relaxed);
   const uint32_t timePasses = g_timePasses.load(std::memory_order_relaxed);
   const int k = plod::KindRaw(pass);
+  if (count) g_rt.countPass = rtm::PassOf(label, k == plod::kGBuffer, k == plod::kCascade);
   const bool flat = ((passes | timePasses) & 4u) && IsFlatShadowLabel(label);
-  const PassSel ps = SelectPass(k == plod::kGBuffer, k == plod::kCascade, flat, passes, timePasses, timing, stride);
+  // (the spread's own selection exactly as without the counter: nothing selected at stride 0 without timing)
+  const PassSel ps = stride > 0 || timing
+                         ? SelectPass(k == plod::kGBuffer, k == plod::kCascade, flat, passes, timePasses, timing, stride)
+                         : PassSel{};
   const int kind = ps.kind;
-  if (kind < 0) return false;
+  if (kind < 0) {
+    if (g_rt.countPass < 0) return false;
+    // armed for the empty-indirect count alone (rt_measure.h): DCS's binding, no timestamp, no spread counter
+    g_rt.passOpen = true;
+    g_rt.countOnly = true;
+    g_rt.passKind = -1;
+    g_rt.stride = 0;
+    g_rt.packK = 0;
+    g_rt.timing = 0;
+    g_rt.passIndirect = 0;
+    strncpy_s(g_rt.label, label ? label : "?", _TRUNCATE);
+    rtm::indempty::PassBegin(g_rt.countPass);
+    return true;
+  }
+  if (g_rt.countPass >= 0) rtm::indempty::PassBegin(g_rt.countPass);
   if (kind == kPairFlat) c_flatPasses.fetch_add(1, std::memory_order_relaxed);
   g_rt.passOpen = true;
   g_rt.passKind = kind;
@@ -834,15 +870,20 @@ bool PassBegin(void* pass, const char* label, Ctx* c, ID3D11Device* d) {
 void PassArmed(bool wanted, bool armed) {
   if (!wanted) return;
   g_rt.inPass = armed;
+  if (g_rt.countPass >= 0) rtm::indempty::PassArmed(armed);
+  if (g_rt.countOnly) return;  // a pass armed for the count alone: not a spread pass
   (armed ? c_passesArmed : c_passesRefused).fetch_add(1, std::memory_order_relaxed);
 }
 // The top-level pass ends (depth 0): its end timestamp.
 void PassEnd(Ctx* c, ID3D11Device* d) {
+  if (terrcount::g_liveOn.load(std::memory_order_relaxed)) terrcount::g_passTag.store(-1, std::memory_order_relaxed);
   if (!g_rt.passOpen) return;
   if (g_rt.passTs >= 0) AddPair(g_rt.passTs, Stamp(c, d), g_rt.passKind);
   g_rt.passOpen = false;
   g_rt.inPass = false;
   g_rt.passTs = -1;
+  g_rt.countPass = -1;
+  g_rt.countOnly = false;
 }
 
 // Our copy of src at the stride (made, or recopied once per frame for a non-immutable source); null: stock.
@@ -1053,6 +1094,9 @@ bool DrawPreBody(Ctx* c, ID3D11Device* d) {
   g_rt.pending = g_rt.restore = false;
   g_rt.drawTs = -1;
   if (!g_rt.inPass || g_disabled.load(std::memory_order_relaxed)) return false;
+  // rt_measure.h (measure only): the draw counted, its InstanceCount copied on sampled frames; DCS's state untouched
+  if (g_rt.countPass >= 0) rtm::indempty::OnDraw(c, d, g_rt.dcsArgs, g_rt.dcsArgsOff, g_rt.countPass);
+  if (g_rt.countOnly) return false;
   if (PrefilterRejects()) {
     CountRt(g_rt.passKind == kPairFlat ? c_flatIndirect : c_indirect);
     ++g_rt.passIndirect;
@@ -1173,6 +1217,8 @@ void DrawAbort(Ctx* c) {
 void ReleaseAll() {
   ReleaseCache();
   bbpk::ReleaseAll();
+  rtm::indempty::ReleaseAll();
+  eolive::ReleaseAll();
   for (Slot& s : g_ring) {
     if (s.disjoint) s.disjoint->Release(), s.disjoint = nullptr;
     for (ID3D11Query*& q : s.ts)

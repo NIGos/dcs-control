@@ -117,7 +117,8 @@ const NotParts kNotParts[] = {
      "suiteFrameStartGapSec suiteRunnableThreads suiteRunnableThreadsSec suiteRunnableThreadsEvery suiteBenchFrameHeap "
      "billboardVbSpreadTiming billboardVbSpreadTimePasses billboardVbSpreadLogSec billboardVbSpreadBlock asubGpuGridTiming asubGpuGridLogSec "
      "asubGpuGridBlock smallExactOff rtLeanOff smallRt2Timing smallExactLogSec smallExactBlock smallExact2Off suitePassInfoCacheVerify "
-     "suiteCheckBoundCacheVerify "
+     "suiteCheckBoundCacheVerify rtmLightDiag rtmEmptyIndirect rtmEmptyEvery rtmEmptyOracle rtmEmptyOracleEvery rtmEmptyOracleDump rtmEmptySkip rtmTerrainRt rtmQuadtreeWalk "
+     "rtmQuadtreeEvery rtmLogSec rtmBlock "
      "suiteBenchFilter suiteBenchCull suiteBenchThreads suiteBenchTimer d3dMeter recorderDetail logCensus perfIntervalSec "
      "reloadFrameTimes vramIntervalSec shadowDebugInvert"},
     {"perception / visual feature (Depth boost, far depth, Framegen exports, night tone): not an engine "

@@ -188,6 +188,7 @@ struct Tag {
   float V[16] = {};
   float P[16] = {};
   Box win{};
+  float anchor[3] = {};  // the camera anchor at that parse (the light-view diagnostic only; Decide never reads it)
 };
 
 struct In {
@@ -225,6 +226,81 @@ Mode Decide(const Tag& t, const In& in, const Params& p, Reason* why) {
 }
 
 // ---------------------------------------------------------------------------
+// Light-view diagnostic (measure only; rt-audit 2026-12-05 B L1-A, [RtMeasure] LightDiag, default 0). When Decide
+// refuses for "light moved", which parts of the light view V changed between the capture and this frame: the 3x3
+// rotation (rows 0-2, columns 0-2), the translation (row 3, columns 0-2) or column 3; the largest change of each; and
+// whether the translation's change is the camera anchor's change seen through the capture's rotation (row vectors:
+// p' = p R + t, so a light view whose origin follows the camera moves t by dA R, either sign). An exact repair
+// (compare the rotation only, carry the window by the translation's change) is possible only when the rotation never
+// changes. Pure (unit-tested); the counters below are the parse thread's.
+// ---------------------------------------------------------------------------
+struct LightDelta {
+  bool rot = false, trans = false, col3 = false;
+  double maxRot = 0, maxTrans = 0;  // largest |change| of a rotation element, of a translation element (m)
+  double dt[3] = {}, pred[3] = {};  // translation change, anchor change through the capture's rotation
+  double transLen = 0, anchorLen = 0;
+  double residPlus = 0, residMinus = 0;  // |dt - pred|, |dt + pred|
+};
+inline LightDelta CompareLight(const float* Vold, const float* Vnew, const float* aOld, const float* aNew) {
+  LightDelta d;
+  for (int r = 0; r < 4; ++r)
+    for (int c = 0; c < 4; ++c) {
+      const int i = r * 4 + c;
+      if (memcmp(&Vold[i], &Vnew[i], 4) == 0) continue;
+      const double v = std::fabs(double(Vnew[i]) - double(Vold[i]));
+      if (c == 3) d.col3 = true;
+      else if (r < 3) d.rot = true, d.maxRot = (std::max)(d.maxRot, v);
+      else d.trans = true, d.maxTrans = (std::max)(d.maxTrans, v);
+    }
+  double da[3], pp = 0, pm = 0;
+  for (int a = 0; a < 3; ++a) da[a] = double(aNew[a]) - double(aOld[a]);
+  for (int c = 0; c < 3; ++c) {
+    d.dt[c] = double(Vnew[12 + c]) - double(Vold[12 + c]);
+    d.pred[c] = da[0] * Vold[0 * 4 + c] + da[1] * Vold[1 * 4 + c] + da[2] * Vold[2 * 4 + c];
+    d.transLen += d.dt[c] * d.dt[c];
+    pp += (d.dt[c] - d.pred[c]) * (d.dt[c] - d.pred[c]);
+    pm += (d.dt[c] + d.pred[c]) * (d.dt[c] + d.pred[c]);
+  }
+  d.transLen = std::sqrt(d.transLen);
+  d.anchorLen = std::sqrt(da[0] * da[0] + da[1] * da[1] + da[2] * da[2]);
+  d.residPlus = std::sqrt(pp);
+  d.residMinus = std::sqrt(pm);
+  return d;
+}
+// The translation change "tracks the camera" when one sign's residual is within 1 % of the change plus 1 mm.
+inline int TracksCamera(const LightDelta& d) {
+  const double tol = 0.01 * d.transLen + 1e-3;
+  if (d.residPlus <= tol) return 1;
+  if (d.residMinus <= tol) return -1;
+  return 0;
+}
+struct LightDiagStats {
+  uint64_t n = 0, rot = 0, transOnly = 0, col3 = 0, none = 0, tracksPlus = 0, tracksMinus = 0, tracksNot = 0,
+           anchorStill = 0;
+  double maxRot = 0, maxTrans = 0, sumTrans = 0, maxResid = 0, sumAnchor = 0;
+  void Add(const LightDelta& d) {
+    ++n;
+    if (d.rot) ++rot;
+    else if (d.trans) ++transOnly;
+    if (d.col3) ++col3;
+    if (!d.rot && !d.trans && !d.col3) ++none;
+    maxRot = (std::max)(maxRot, d.maxRot);
+    maxTrans = (std::max)(maxTrans, d.maxTrans);
+    sumTrans += d.transLen;
+    sumAnchor += d.anchorLen;
+    if (d.trans) {
+      if (d.anchorLen == 0) ++anchorStill;
+      const int t = TracksCamera(d);
+      (t > 0 ? tracksPlus : t < 0 ? tracksMinus : tracksNot)++;
+      if (t == 0) maxResid = (std::max)(maxResid, (std::min)(d.residPlus, d.residMinus));
+    }
+  }
+};
+std::atomic<bool> g_lightDiag{false};
+std::mutex g_diagLock;
+LightDiagStats g_diag[4];  // per CascadeShadowPass number, under g_diagLock
+
+// ---------------------------------------------------------------------------
 // State
 // ---------------------------------------------------------------------------
 std::atomic<int> g_state{0};        // 0 not installed, 1 installed, -1 unavailable
@@ -254,6 +330,7 @@ struct Plan {
   float V[16] = {};
   float P[16] = {};
   Box win{};
+  float anchor[3] = {};  // the camera anchor of this parse (copied into the capture's tag; the diagnostic only)
 };
 
 struct Slot {
@@ -446,14 +523,21 @@ const float* PlanCascade(void* self, int idx, const float* view, const float* pr
   In in{r.V, fresh, fs.tightValid[i], fs.tight[i], r.size, fs.frame, fs.forced, fs.refreshed};
   Plan plan;
   Reason why;
+  const bool diag = g_lightDiag.load(std::memory_order_relaxed);
+  float diagV[16] = {}, diagA[3] = {};
   {
     std::lock_guard<std::mutex> lock(g_lock);
     const Mode m = Decide(sl.tag, in, p, &why);
+    if (diag && why == kRLight) {
+      memcpy(diagV, sl.tag.V, sizeof(diagV));
+      memcpy(diagA, sl.tag.anchor, sizeof(diagA));
+    }
     plan.mode = m;
     plan.used = false;
     plan.frame = fs.frame;
     plan.size = r.size;
     memcpy(plan.V, r.V, sizeof(plan.V));
+    memcpy(plan.anchor, r.anchor, sizeof(plan.anchor));
     if (m == kReuse) {
       plan.gen = sl.tag.gen;
       memcpy(plan.P, sl.tag.P, sizeof(plan.P));
@@ -469,6 +553,11 @@ const float* PlanCascade(void* self, int idx, const float* view, const float* pr
   }
   g_st.reason[i][why]++;
   (plan.mode == kReuse ? g_st.planReuse : g_st.planRefresh)[i]++;
+  if (diag && why == kRLight) {
+    const LightDelta d = CompareLight(diagV, r.V, diagA, r.anchor);
+    std::lock_guard<std::mutex> lock(g_diagLock);
+    g_diag[i].Add(d);
+  }
   float sm[16];
   ShadowMatrixOf(r.V, plan.P, sm);
   if (!WriteSM(r.impl, i, sm)) {
@@ -964,6 +1053,7 @@ void ExecInner(void* pass, void* ctx) {
     memcpy(t.V, plan.V, sizeof(t.V));
     memcpy(t.P, plan.P, sizeof(t.P));
     t.win = plan.win;
+    memcpy(t.anchor, plan.anchor, sizeof(t.anchor));
   }
   if (plan.mode == kReuse && g_cur.restored) {
     g_st.restored++;
@@ -1134,6 +1224,51 @@ bool Apply(bool on, uint32_t mask, uint32_t maxAge, uint32_t marginPct, uint32_t
 }
 
 void OnMissionEvent() { g_missionGen.fetch_add(1); }
+
+// The light-view diagnostic's line (worker, every [RtMeasure] LogSec while LightDiag is on), one per cascade with
+// refusals: then the counters start again. block: [RtMeasure] Block.
+std::string LightDiagLine(int k, const LightDiagStats& s, double sec, int block) {
+  char b[640];
+  const double n = s.n ? double(s.n) : 1.0;
+  const uint64_t tr = s.tracksPlus + s.tracksMinus + s.tracksNot;
+  snprintf(b, sizeof(b),
+           "cascade light diag %.1f s block=%d CascadeShadowPass%d: light-moved refusals=%llu | rotation changed=%llu "
+           "(%.1f %%) translation only=%llu column3=%llu bitwise-equal=%llu | max rotation delta=%.3g max translation "
+           "delta=%.4g m mean |dt|=%.4g m mean |d anchor|=%.4g m | translation tracks camera: +%llu -%llu no=%llu of "
+           "%llu (anchor still %llu, worst residual %.4g m)",
+           sec, block, k, (unsigned long long)s.n, (unsigned long long)s.rot, 100.0 * s.rot / n,
+           (unsigned long long)s.transOnly, (unsigned long long)s.col3, (unsigned long long)s.none, s.maxRot,
+           s.maxTrans, s.sumTrans / n, s.sumAnchor / n, (unsigned long long)s.tracksPlus,
+           (unsigned long long)s.tracksMinus, (unsigned long long)s.tracksNot, (unsigned long long)tr,
+           (unsigned long long)s.anchorStill, s.maxResid);
+  return b;
+}
+void LightDiagTick(bool on, int logSec, int block) {
+  static ULONGLONG t0 = 0;
+  static int lastBlock = 0;
+  const ULONGLONG now = GetTickCount64();
+  const bool was = g_lightDiag.exchange(on);
+  if (on && (!was || block != lastBlock)) {
+    std::lock_guard<std::mutex> lock(g_diagLock);
+    for (auto& s : g_diag) s = LightDiagStats{};
+    t0 = now;
+    lastBlock = block;
+    return;
+  }
+  if (!on || now - t0 < static_cast<ULONGLONG>((std::max)(2, logSec)) * 1000) return;
+  LightDiagStats copy[4];
+  {
+    std::lock_guard<std::mutex> lock(g_diagLock);
+    for (int k = 0; k < 4; ++k) copy[k] = g_diag[k], g_diag[k] = LightDiagStats{};
+  }
+  const double sec = (now - t0) / 1000.0;
+  t0 = now;
+  bool any = false;
+  for (int k = 0; k < 4; ++k)
+    if (copy[k].n) any = true, Log("%s", LightDiagLine(k, copy[k], sec, block).c_str());
+  if (!any) Log("cascade light diag %.1f s block=%d: no light-moved refusal (cache %s)", sec, block,
+                g_on.load() ? "on" : "off");
+}
 
 void LogCounters(const char* when) {
   Log("cascade cache counters (%s): state %d%s, parses %llu in %llu frames, matrix writes %llu, bad proj %llu, faults "

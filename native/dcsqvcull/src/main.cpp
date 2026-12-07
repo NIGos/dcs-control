@@ -26,6 +26,8 @@
 #include <cstring>
 #include <deque>
 #include <map>
+#include <memory>
+#include <chrono>
 #include <set>
 #include <mutex>
 #include <tuple>
