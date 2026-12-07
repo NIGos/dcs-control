@@ -292,10 +292,75 @@ std::atomic<int> g_modState{0};  // 0 not scanned, 1 none yet, 2 found
 ULONGLONG g_modLast = 0;         // config thread
 ModuleWrapper g_mod;             // under g_lineMutex
 
+// Payload hygiene (P_EFFICIENCY.md P16; config thread only): without a wrapper (no ReShade: nearly always) the 5-s scan
+// ran for the whole session: every module's path, two export lookups and a file-version read, ~300 modules. A scan's
+// verdict depends only on which modules are loaded (a module's path, exports and version do not change while it is
+// loaded) and an unload can only take a wrapper away, so a scan finds nothing new unless a module was loaded since the
+// last one. The loader's load notification (LdrRegisterDllNotification, registered before the first scan; only counts,
+// under the loader lock) tells: the 5-s check scans again only when the count moved, or when kModFullRescanMs passed
+// since the last scan (the safety rescan), or when the notification is not registered (then every 5 s, as before).
+// Unregistered by Stop (ModNotifyStop) before the payload can unload.
+constexpr ULONGLONG kModFullRescanMs = 60000;
+struct LdrNotifyData {
+  ULONG Flags;
+  const void* FullDllName;
+  const void* BaseDllName;
+  void* DllBase;
+  ULONG SizeOfImage;
+};
+std::atomic<uint64_t> g_modLoads{0};       // module loads seen by the notification
+std::atomic<void*> g_modCookie{nullptr};   // the registration (config thread registers, Stop takes it)
+std::atomic<bool> g_modStopped{false};     // Stop ran: never registered again
+bool g_modNotifyTried = false;             // config thread
+uint64_t g_modLoadsAtScan = 0;             // config thread: g_modLoads before the last scan
+ULONGLONG g_modLastFull = 0;               // config thread: the last scan
+std::atomic<uint64_t> g_modScans{0}, g_modSkips{0};  // tests
+VOID CALLBACK OnModLoad(ULONG reason, const LdrNotifyData*, PVOID) {
+  if (reason == 1) g_modLoads.fetch_add(1, std::memory_order_release);  // 1 = loaded
+}
+inline void ModUnregister(void* cookie) {
+  using UnregFn = LONG(NTAPI*)(PVOID);
+  if (const auto unreg = reinterpret_cast<UnregFn>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "LdrUnregisterDllNotification")))
+    unreg(cookie);
+}
+inline void ModNotifyStart() {
+  if (g_modNotifyTried) return;
+  g_modNotifyTried = true;
+  if (g_modStopped.load()) return;
+  using RegFn = LONG(NTAPI*)(ULONG, VOID(CALLBACK*)(ULONG, const LdrNotifyData*, PVOID), PVOID, PVOID*);
+  const auto reg = reinterpret_cast<RegFn>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "LdrRegisterDllNotification"));
+  void* cookie = nullptr;
+  if (!reg || reg(0, &OnModLoad, nullptr, &cookie) != 0 || !cookie) return;
+  g_modCookie.store(cookie);
+  // A Stop that ran meanwhile (a worker that outlived StopWorkerThreads' wait) found no cookie: taken back here.
+  if (g_modStopped.load())
+    if (void* c = g_modCookie.exchange(nullptr)) ModUnregister(c);
+}
+// DcsQvPayload_Stop: the callback out before the payload can be unloaded, and never registered again.
+inline void ModNotifyStop() {
+  g_modStopped.store(true);
+  if (void* c = g_modCookie.exchange(nullptr)) ModUnregister(c);
+}
+// Whether the 5-s check must scan: always the first time, without the notification, after a module load since the
+// last scan, or kModFullRescanMs after the last scan.
+inline bool ModScanNeeded(ULONGLONG now) {
+  if (g_modState.load() == 0 || !g_modCookie.load()) return true;
+  if (g_modLoads.load(std::memory_order_acquire) != g_modLoadsAtScan) return true;
+  return now - g_modLastFull >= kModFullRescanMs;
+}
+
 inline bool ModuleWrapperFound(ULONGLONG now) {
   if (g_modState.load() == 2) return true;
   if (g_modState.load() == 1 && now - g_modLast < 5000) return false;
   g_modLast = now;
+  ModNotifyStart();  // before the first scan's count: a load during it moves the count
+  if (!ModScanNeeded(now)) {
+    g_modSkips.fetch_add(1, std::memory_order_relaxed);
+    return false;  // g_modState stays 1: nothing loaded since a scan that found none
+  }
+  g_modLoadsAtScan = g_modLoads.load(std::memory_order_acquire);
+  g_modLastFull = now;
+  g_modScans.fetch_add(1, std::memory_order_relaxed);
   const ModuleWrapper w = ScanModules();
   if (!w.found) {
     g_modState = 1;

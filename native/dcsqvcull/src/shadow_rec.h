@@ -254,9 +254,23 @@ struct WorkLoad {
 };
 std::atomic<int> g_activeRegions{0};  // both recorders
 WorkLoad g_load;                      // this recorder's regions
+// Payload hygiene (P_EFFICIENCY.md P11; recorder pool only): the load is read by one line only, the yaw profile's
+// "drawn stock" lines (view_profile.h RunYawProfile, StockText's "worker regions ..." part). The regions are measured
+// (two QueryThreadCycleTime syscalls, two QPC reads, four locked adds each) only while such a profile runs
+// (g_loadMeasure > 0, LoadMeasureScope); a region already running when it starts is not counted (its snapshot is
+// taken after a 2 s settle anyway).
+std::atomic<int> g_loadMeasure{0};
+class LoadMeasureScope {
+ public:
+  LoadMeasureScope() { g_loadMeasure.fetch_add(1, std::memory_order_relaxed); }
+  ~LoadMeasureScope() { g_loadMeasure.fetch_sub(1, std::memory_order_relaxed); }
+  LoadMeasureScope(const LoadMeasureScope&) = delete;
+  LoadMeasureScope& operator=(const LoadMeasureScope&) = delete;
+};
 class LoadScope {
  public:
-  explicit LoadScope(WorkLoad& l) : l_(l) {
+  explicit LoadScope(WorkLoad& l) : l_(l), on_(g_loadMeasure.load(std::memory_order_relaxed) > 0) {
+    if (!on_) return;
     const uint64_t a = static_cast<uint64_t>(g_activeRegions.fetch_add(1, std::memory_order_relaxed) + 1);
     l_.concSum.fetch_add(a, std::memory_order_relaxed);
     uint64_t cur = l_.concPeak.load(std::memory_order_relaxed);
@@ -266,6 +280,7 @@ class LoadScope {
     q0_ = defrec::Qpc();
   }
   ~LoadScope() {
+    if (!on_) return;
     ULONG64 c1 = 0;
     QueryThreadCycleTime(GetCurrentThread(), &c1);
     l_.wallNs.fetch_add(static_cast<uint64_t>((defrec::Qpc() - q0_) * defrec::QpcToUs() * 1000.0),
@@ -279,6 +294,7 @@ class LoadScope {
 
  private:
   WorkLoad& l_;
+  const bool on_;  // measured (decided at entry, so a region never counts half)
   int64_t q0_ = 0;
   ULONG64 c0_ = 0;
 };
@@ -3110,18 +3126,29 @@ bool JobBody(defrec::Worker& w, Job& j) {
 
 // Helper t: waits for recPhase to move past `seen` (spins kHelperSpinUs,
 // then blocks on its own event; bounded from t0). The new phase, or kRpEnd.
+// Payload hygiene (P_EFFICIENCY.md P11; recorder pool helpers only, never the render thread): the spin reads the clock
+// once per kSpinClockEvery pauses instead of after every pause (QPC was 2.6 % of the pool's CPU). recPhase is still
+// read before every pause, so a new phase is seen as soon as before; only the switch from spinning to the event wait
+// can come up to kSpinClockEvery - 1 pauses (well under 1 us on current CPUs) after kHelperSpinUs.
+constexpr uint32_t kSpinClockEvery = 32;
 int WaitPhase(Job& j, int t, int seen, int64_t t0) {
   const double k = defrec::QpcToUs();
   const double limitMs = kStartWaitMs + kGoWaitMs + 50;
   const int64_t s0 = defrec::Qpc();
-  for (;;) {
+  bool spinning = true;
+  for (uint32_t spin = 0;; ++spin) {
     const int ph = j.recPhase.load(std::memory_order_seq_cst);
     if (ph != seen) return ph;  // phases only move forward
-    const int64_t now = defrec::Qpc();
-    if ((now - s0) * k < kHelperSpinUs) {
+    if (spinning && spin % kSpinClockEvery != 0) {
       _mm_pause();
       continue;
     }
+    const int64_t now = defrec::Qpc();
+    if (spinning && (now - s0) * k < kHelperSpinUs) {
+      _mm_pause();
+      continue;
+    }
+    spinning = false;  // past the spin: the bounded event waits, the clock read every time as before
     const double spentMs = (now - t0) * k / 1000.0;
     if (spentMs >= limitMs) return kRpEnd;
     WaitForSingleObject(j.helperGo[t], static_cast<DWORD>(limitMs - spentMs) + 1);
