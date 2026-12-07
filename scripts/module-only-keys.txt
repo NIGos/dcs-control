@@ -15,6 +15,7 @@ ChainFast	AsubGpuGridLogSec	tuning of AsubGpuGrid (summary line period; default 
 ChainFast	AsubGpuGridTiming	measure only (Faster object culling A/B GPU timing and parent counts, dev ini)
 ChainFast	AsubGpuGridVerifySec	safety check of AsubGpuGrid (exactness check period; default 300 s ships, a FAIL turns the grid off; 0 only for a dev A/B)
 Color	ArmRepair	dev A/B of the tone-map arm repair (R47); default 3 is the shipped behaviour
+Color	GlareHalfAlloc	VRAM option (f7: glare textures at half the allocation, same image by construction; real-GPU byte compare QV_GLARE_HW=1 pending), default 0 ships until that compare
 Color	Timing	measure only (colour pass GPU timing, dev ini)
 Color	ToneProbeHdr	measure only (R41 tone probe, dev ini)
 Color	ToneProbeViews	measure only (R41 tone probe, dev ini)
@@ -45,6 +46,7 @@ D3D	BillboardPrefilterCache	off by default until a live A/B (fable audit 2026-12
 D3D	CockpitIpdLearnSparse	off by default until a live A/B (fable audit 2026-12-07 A5; dev ini)
 Dev	EmptySkipResearch	developer key (REVIEW-3 §4: [RtMeasure] EmptySkip needs it too; research only, never shipped)
 Dev	SymbologyPublishAlways	developer key (R97: publish without the reader's heartbeat)
+Dev	TrimAfterFlySec	developer key (f7 VRAM item H: one IDXGIDevice3::Trim after a load, live check only), default 0
 DLSS	EdgeRepairDepthRatio	tuning of EdgeRepair (depth source)
 DLSS	EdgeRepairFlatFrames	tuning of EdgeRepair (flat backgrounds)
 DLSS	EdgeRepairFrames	tuning of EdgeRepair
@@ -80,6 +82,7 @@ Perception	CockpitTrueIpdOverlayMvp	tuning of CockpitTrueIpd overlays, default 1
 Perception	CockpitTrueIpdOverlayRestore	developer A/B (dev ini), default 0
 Perception	CockpitTrueIpdPrevLog	developer trace (dev ini)
 Perception	CockpitTrueIpdTestShiftMm	developer test shift (dev ini), default 0
+Perception	FarDepthMaskPostInPlace	FarDepthOverlayMask VRAM option (post read in place, exact; 0 = fallback to the 2w pair scratch), default 1 ships
 Perception	FarDepthOverlayMask	FarDepthExport VRAM option (R8 overlay mask, exact), default 0 ships until a live HUD check
 Perception	FarDepthOverlayTrace	developer trace (dev ini)
 Perception	FarDepthPostOverlay	tuning of FarDepthExport, default 1 ships

@@ -1683,6 +1683,59 @@ void WriteConstants(int v, const FrameView& fv, const Learn& L, const Pack& pk) 
   }
 }
 
+// f7 vram-engine-2: the scan signature texture, sized to the views. R95 made 512 x 512 tiles at the set's build
+// (views up to 4096 px, 1.05 MB); the pilot's largest view (focus 1952 x 1928) needs 244 x 241. Made at the first
+// scan that needs it, on the render thread (PassBegin of the view, before its replay: no scan run of another view is
+// open), grown (never shrunk) in steps of kSigStep tiles up to kScanTiles, released with the set (ReleaseRender). A
+// scan writes (MODE 1) and reads (MODE 2) only the tiles below its view's (tx, ty), each written before it is read in
+// the same run, so any texture at least that large gives the same bounds as the 512 x 512 one. A failed create keeps
+// the old texture and postpones the scan (it stays requested / due): no scan runs on a texture too small.
+constexpr uint32_t kSigStep = 64;
+std::atomic<uint64_t> g_sigMade{0}, g_sigFail{0}, g_sigWait{0};
+inline uint32_t SigTiles(uint32_t px) {
+  const uint32_t t = std::min((px + kTile - 1) / kTile, kScanTiles);
+  return std::min(kScanTiles, (t + kSigStep - 1) / kSigStep * kSigStep);
+}
+bool EnsureSig(int v, uint32_t bw, uint32_t bh) {
+  const uint32_t tx = std::min((bw + kTile - 1) / kTile, kScanTiles), ty = std::min((bh + kTile - 1) / kTile, kScanTiles);
+  uint32_t cw = 0, ch = 0;
+  if (g_r.sSig) {
+    D3D11_TEXTURE2D_DESC d{};
+    g_r.sSig->GetDesc(&d);
+    cw = d.Width, ch = d.Height;
+  }
+  if (g_r.sSigUav && tx <= cw && ty <= ch) return true;
+  for (int u = 0; u < kViews; ++u)
+    if (u != v && g_fv[u].seen && g_fv[u].scan && g_fv[u].cur) {  // its run still reads the signatures
+      g_sigWait++;
+      return false;
+    }
+  if (!g_s.dev) return false;
+  D3D11_TEXTURE2D_DESC pd{};
+  pd.Width = std::max(cw, SigTiles(bw));
+  pd.Height = std::max(ch, SigTiles(bh));
+  pd.MipLevels = pd.ArraySize = 1;
+  pd.Format = DXGI_FORMAT_R32_UINT;
+  pd.SampleDesc.Count = 1;
+  pd.Usage = D3D11_USAGE_DEFAULT;
+  pd.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
+  ID3D11Texture2D* t = nullptr;
+  ID3D11UnorderedAccessView* u = nullptr;
+  if (FAILED(g_s.dev->CreateTexture2D(&pd, nullptr, &t)) || !t || FAILED(g_s.dev->CreateUnorderedAccessView(t, nullptr, &u)) ||
+      !u) {
+    RelP(t);
+    if (g_sigFail++ == 0) Log("symbology: scan signature texture %ux%u not created; the scan waits", pd.Width, pd.Height);
+    return false;
+  }
+  RelP(g_r.sSigUav);
+  RelP(g_r.sSig);
+  g_r.sSig = t, g_r.sSigUav = u;
+  g_sigMade++;
+  Log("symbology: scan signatures %ux%u tiles R32_UINT, %.2f MB (view %d, %ux%u px; was %ux%u)", pd.Width, pd.Height,
+      double(pd.Width) * pd.Height * 4 / 1e6, v, bw, bh, cw, ch);
+  return true;
+}
+
 // OverlayHDRPass begin of HMD view v (fixation_depth.h's boundary callback, first in the boundary).
 void PassBegin(int v) {
   if (v < 0 || v >= kViews || !Ready()) return;
@@ -1709,6 +1762,7 @@ void PassBegin(int v) {
   fv.pose = PredictPose(v);
   const bool learnt = L.col.ok || HelmetExtent(L, g_frameN).ok;
   fv.scan = ScanDue(L, g_frameN, v, learnt);  // R101: + every kScanFallback frames in the fallback / overflow
+  if (fv.scan && !EnsureSig(v, L.bw, L.bh)) fv.scan = false;  // f7: not now (stays due: L.scanReq / lastScan kept)
   if (fv.scan) {
     L.scanReq = false;
     L.lastScan = g_frameN;
@@ -2523,7 +2577,9 @@ struct Vram {
   double e = 0, cls = 0, shared = 0, pre = 0, acc = 0, sig = 0, priv = 0, stats = 0, total = 0;
   uint32_t snap = 0;
 };
-inline Vram VramOf(uint32_t atlasW, uint32_t atlasH, uint32_t capP, uint32_t capF) {
+// sigW / sigH: the scan signature texture in tiles (f7: made at the first scan, sized to the views; 0 before).
+inline Vram VramOf(uint32_t atlasW, uint32_t atlasH, uint32_t capP, uint32_t capF, uint32_t sigW = kScanTiles,
+                   uint32_t sigH = kScanTiles) {
   Vram v;
   const double MB = 1e6;
   v.e = double(atlasW) * atlasH * 8 / MB;
@@ -2532,7 +2588,7 @@ inline Vram VramOf(uint32_t atlasW, uint32_t atlasH, uint32_t capP, uint32_t cap
   v.snap = std::max(capP, capF);
   v.pre = double(v.snap) * v.snap * 8 / MB;
   v.acc = double(v.snap) * v.snap * 16 / MB;
-  v.sig = double(kScanTiles) * kScanTiles * 4 / MB;
+  v.sig = double(sigW) * sigH * 4 / MB;
   v.priv = v.pre + v.acc + v.sig;
   v.stats = double(kViews) * kStatU * 4 * (1 + kRing) / MB + double(kViews) * (kCbBytes + 64) / MB;
   v.total = v.shared + v.priv + v.stats;

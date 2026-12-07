@@ -166,6 +166,13 @@
 //     and Quad Views needs no change. The dispatch saves and restores every
 //     CS binding it touches (t0-t1, u0, b0-b1, the shader). No CS (compile or
 //     create failed): the pair as before, logged once.
+//  5g. Post read in place (f7 vram-engine, [Perception] FarDepthMaskPostInPlace, default 1, only with 5f): the
+//     scratch holds the pre copy only (w x h, ~30 MB less at 1952x1928) and MaskMain reads the post colour straight
+//     from DCS's HDR source subresource at the ToneMappingPass begin (an SRV in the source's own SRV format over the
+//     same box, so the texels it loads are the bytes the post copy would have made). D3D11 binds a resource that is
+//     still bound as an output (RTV, DSV or UAV) as a null input: the bound t1 is read back, and if it is null the
+//     post box is copied into a w x h post scratch (made at the first such frame, logged once, kept) and read from
+//     there, as the copy path. Same mask either way (far_depth_test, tests/depthwarp). 0: the 2w x h pair as in 5f.
 // [Perception] FarDepthLogProj = N logs P20/P21/P23 and the viewport origin of
 // the focus views for the next N frames (DLSS jitter measurement); it arms the
 // upload capture even when Quad Views wants nothing.
@@ -183,6 +190,7 @@ std::atomic<bool> g_on{false};        // [Perception] FarDepthExport
 std::atomic<bool> g_preOn{true};      // [Perception] FarDepthPreOverlay
 std::atomic<bool> g_postOn{true};     // [Perception] FarDepthPostOverlay (only with the pre-overlay)
 std::atomic<bool> g_maskOn{false};    // [Perception] FarDepthOverlayMask (5f; hdr mode, with the post copy)
+std::atomic<bool> g_maskInPlace{true};  // [Perception] FarDepthMaskPostInPlace (5g; only with 5f)
 // [Perception] FarDepthCoverageMode: 1 hdr, the default (5d: the DLSS output
 // from the DLSSPass end to the ToneMappingPass begin; per view 5e falls back
 // to overlay), 0 overlay (pre at the OverlayLDRPass, post at CopyToHMDPass
@@ -242,7 +250,7 @@ std::atomic<uint64_t> g_frames{0}, g_wantedFrames{0}, g_noLayer{0}, g_noExport{0
     g_hdrPre{0}, g_hdrPost{0}, g_hdrNoSource{0}, g_hdrMismatch{0}, g_hdrNoPost{0}, g_hdrLearns{0}, g_hdrFallback{0},
     g_hdrBadFormat{0}, g_hdrToOverlay{0}, g_hdrToHdr{0}, g_hdrOverlayFrames{0}, g_hdrNoPair[4] = {},
     g_notPushedReleases{0}, g_msaaNotices{0}, g_maskRuns{0}, g_maskFails{0}, g_maskNoCs{0}, g_scratchCreates{0},
-    g_scratchSecond{0}, g_scratchFails{0};
+    g_scratchSecond{0}, g_scratchFails{0}, g_maskInPlaceRuns{0}, g_maskPostBound{0}, g_postScratchCreates{0};
 std::atomic<bool> g_msaaLogged{false};  // GitHub #53: "far depth: off, DCS uses MSAA" written once
 std::atomic<uint32_t> g_lastMask{0};
 std::atomic<bool> g_loggedFirst{false};
@@ -454,10 +462,15 @@ struct PendingPush {
   int scratch = -1;
   ID3D11Texture2D* maskDst = nullptr;
   DXGI_FORMAT maskViewFmt = DXGI_FORMAT_UNKNOWN;
+  bool maskInPlace = false;  // 5g: the scratch holds the pre copy only; the post is read from postSrc in place
 };
-// 5f. The scratch pairs (2w x h, the HDR source's typeless format) and the HMD view holding each (-1: free).
+// 5f. The scratch pairs (2w x h, the HDR source's typeless format; w x h with 5g) and the HMD view holding each
+// (-1: free).
 Tex g_scratch[2];
 int g_scratchOwner[2] = {-1, -1};
+// 5g. The post scratch (w x h): only for a frame whose HDR source is still bound as an output at the post point; used
+// and done within FarPostOverlay, so one serves both views.
+Tex g_postScratch;
 // Drops a waiting descriptor and the post-overlay source reference.
 void ClearPend(PendingPush& p) {
   if (p.postSrc) p.postSrc->Release();
@@ -568,6 +581,7 @@ bool HaveTextures() {
       if (t.t) return true;
   for (Tex& t : g_scratch)
     if (t.t) return true;
+  if (g_postScratch.t) return true;
   return false;
 }
 
@@ -592,17 +606,18 @@ void NoteHeld(uint32_t gen) {
   g_held[g_heldN++] = gen;
 }
 
-// 5f. The views MaskMain binds (the scratch pair's SRV, the ring texture's UAV), cached per texture: a view holds its
-// texture, so every cached view goes when the generation changes (every release of a ring makes a new one) and at
-// ReleaseAll.
+// 5f. The views MaskMain binds (the scratch pair's SRV, the ring texture's UAV; 5g: DCS's HDR source subresource and
+// the post scratch), cached per texture: a view holds its texture, so every cached view goes when the generation
+// changes (every release of a ring makes a new one), at ReleaseAll, and (5g) when the learnt HDR source changes.
 struct MaskView {
   ID3D11Texture2D* tex = nullptr;  // identity
   DXGI_FORMAT fmt = DXGI_FORMAT_UNKNOWN;
   bool uav = false;
+  UINT sub = 0;  // 5g: the subresource (mip + slice) the view names
   uint32_t gen = 0;
   ID3D11View* v = nullptr;
 };
-MaskView g_maskViews[8];
+MaskView g_maskViews[12];
 void ReleaseMaskViews() {
   for (MaskView& m : g_maskViews) {
     if (m.v) m.v->Release();
@@ -618,17 +633,20 @@ void ReleaseMaskViewsOf(const ID3D11Texture2D* tex) {
       m = MaskView{};
     }
 }
-ID3D11View* MaskViewFor(ID3D11Device* dev, ID3D11Texture2D* tex, DXGI_FORMAT fmt, bool uav) {
+// sub (SRVs only): the one mip the view names (MostDetailedMip sub, MipLevels 1), so Load(int3(p, 0)) reads that
+// subresource as CopySubresourceRegion would. Null for an array or multisampled texture (MaskMain declares Texture2D;
+// the caller copies instead).
+ID3D11View* MaskViewFor(ID3D11Device* dev, ID3D11Texture2D* tex, DXGI_FORMAT fmt, bool uav, UINT sub = 0) {
   MaskView* free = nullptr;
   for (MaskView& m : g_maskViews) {
     if (m.v && m.gen != g_gen) {
       m.v->Release();
       m = MaskView{};
     }
-    if (m.v && m.tex == tex && m.fmt == fmt && m.uav == uav) return m.v;
+    if (m.v && m.tex == tex && m.fmt == fmt && m.uav == uav && m.sub == sub) return m.v;
     if (!m.v && !free) free = &m;
   }
-  if (!free) {  // full (never in practice: 2 scratch SRVs + 4 ring UAVs): start over
+  if (!free) {  // full (never in practice: 2 scratch + 2 source + 1 post SRVs, 4 ring UAVs): start over
     ReleaseMaskViews();
     free = &g_maskViews[0];
   }
@@ -641,15 +659,19 @@ ID3D11View* MaskViewFor(ID3D11Device* dev, ID3D11Texture2D* tex, DXGI_FORMAT fmt
     if (FAILED(dev->CreateUnorderedAccessView(tex, &d, &u)) || !u) return nullptr;
     v = u;
   } else {
+    D3D11_TEXTURE2D_DESC td{};
+    tex->GetDesc(&td);
+    if (td.ArraySize != 1 || td.SampleDesc.Count != 1 || sub >= (td.MipLevels ? td.MipLevels : 1)) return nullptr;
     D3D11_SHADER_RESOURCE_VIEW_DESC d{};
     d.Format = fmt;
     d.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+    d.Texture2D.MostDetailedMip = sub;
     d.Texture2D.MipLevels = 1;
     ID3D11ShaderResourceView* r = nullptr;
     if (FAILED(dev->CreateShaderResourceView(tex, &d, &r)) || !r) return nullptr;
     v = r;
   }
-  *free = MaskView{tex, fmt, uav, g_gen, v};
+  *free = MaskView{tex, fmt, uav, sub, g_gen, v};
   return v;
 }
 
@@ -662,6 +684,42 @@ void ReleaseScratch() {
     g_scratch[i] = Tex{};
     g_scratchOwner[i] = -1;
   }
+  if (g_postScratch.t) {  // 5g: never held across calls
+    ReleaseMaskViewsOf(g_postScratch.t);
+    g_postScratch.t->Release();
+  }
+  g_postScratch = Tex{};
+}
+
+// 5g. The post scratch for a frame whose HDR source is still bound as an output: fmt, at least w x h (kept once made;
+// a free one of another format or too small is remade, grown to both sizes). Null when it cannot be made.
+ID3D11Texture2D* TakePostScratch(ID3D11Device* dev, DXGI_FORMAT fmt, UINT w, UINT h) {
+  Tex& t = g_postScratch;
+  if (t.t && t.fmt == fmt && t.w >= w && t.h >= h) return t.t;
+  if (t.t && t.fmt == fmt) {
+    w = std::max(w, t.w);
+    h = std::max(h, t.h);
+  }
+  if (t.t) ReleaseMaskViewsOf(t.t), t.t->Release();
+  t = Tex{};
+  D3D11_TEXTURE2D_DESC d{};
+  d.Width = w;
+  d.Height = h;
+  d.MipLevels = 1;
+  d.ArraySize = 1;
+  d.Format = fmt;
+  d.SampleDesc.Count = 1;
+  d.Usage = D3D11_USAGE_DEFAULT;
+  d.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+  ID3D11Texture2D* nt = nullptr;
+  if (FAILED(dev->CreateTexture2D(&d, nullptr, &nt)) || !nt) return nullptr;
+  t = Tex{nt, fmt, w, h};
+  if (g_postScratchCreates++ == 0)
+    Log("far depth: overlay mask: the HDR source cannot be read in place at the ToneMappingPass begin (still bound "
+        "as an output, or not a single 2D texture): its post box is copied into a %ux%u scratch (format %u) for "
+        "MaskMain when that happens (logged once)",
+        w, h, static_cast<unsigned>(fmt));
+  return t.t;
 }
 
 // 5f. A free scratch pair of fmt / w x h for HMD view `view`, taken (owner = view) until its post copy or ClearPend;
@@ -672,7 +730,8 @@ ID3D11Texture2D* TakeScratch(ID3D11Device* dev, int view, DXGI_FORMAT fmt, UINT 
   for (int i = 0; i < 2; ++i) {
     if (g_scratchOwner[i] >= 0) continue;
     Tex& t = g_scratch[i];
-    // Large enough is enough (the pair is copied to (0, 0) and (w, 0), MaskMain reads only w x h of each): two focus
+    // Large enough is enough (the pair is copied to (0, 0) and (w, 0), 5g: the pre copy only to (0, 0); MaskMain
+    // reads only w x h of each): two focus
     // views of different sizes share one scratch instead of remaking it at every view. A remake grows to both sizes.
     if (!(t.t && t.fmt == fmt && t.w >= w && t.h >= h)) {
       if (t.t && t.fmt == fmt) {

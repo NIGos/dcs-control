@@ -8,9 +8,11 @@ SEC = ("  %3d s: local %.2f / %.2f GB (%.1f%%), avail %.2f, reserved %.2f | non-
        "longest frame %.1f ms%s")
 
 
-def sec_line(ts, s, usage, budget, created=None, gpu=None):
+def sec_line(ts, s, usage, budget, created=None, gpu=None, freed=None):
     nv = ' | GPU used %.2f of %.1f GB' % gpu if gpu else ''
     cr = ' | created %d tex %.1f MB, %d buf %.1f MB' % created if created else ''
+    if freed:  # G4 (vram_count.h): freed tex/buf and the tracked creates still alive
+        cr += ' | freed %d tex %.1f MB, %d buf %.1f MB | tracked alive %.1f MB' % freed
     return ts + ' ' + SEC % (s, usage, budget, 100.0 * usage / budget, budget - usage, 0.0, 0.3, 16.0, nv, 45.0, 30.5, cr)
 
 
@@ -34,6 +36,90 @@ LOG = [
     '09:02:00.000 vram: DCS uses 26000 of 28400 MB local budget (92%), non-local 330 MB   <-- near the budget (textures may be demoted or paged)',
     '09:03:00.000 vram: DCS uses 26100 of 25000 MB local budget (104%), non-local 330 MB   <-- near the budget (textures may be demoted or paged)',
 ]
+
+
+# G4 (f7 vram-engine-2): a phase across a mission load, in vram_count.h's format strings.
+LOG_G4 = [
+    "10:00:00.000 -- video memory: DXGI budget and usage per second, DcsQvCull's own buffers, model-data pages, the "
+    "recorders' texture tables (stale and orphaned views), DCS's buffer/texture creates (5 s) --",
+    sec_line('10:00:01.000', 1, 20.00, 28.00, (2, 10.0, 0, 0.0), None, (0, 0.0, 0, 0.0, 10.0)),
+    '10:00:01.500   vram load: mission load begins at phase +1.5 s (second 2)',
+    sec_line('10:00:02.000', 2, 16.00, 28.00, (0, 0.0, 0, 0.0), None, (1, 5.0, 0, 0.0, 5.0)),
+    sec_line('10:00:03.000', 3, 23.00, 28.00, (900, 3000.0, 50, 100.0), None, (10, 40.0, 3, 2.0, 3063.0)),
+    '10:00:03.900   vram load: first world frame 2.4 s after the load began (phase +3.9 s)',
+    sec_line('10:00:04.000', 4, 24.00, 28.00, (10, 50.0, 0, 0.0), None, (0, 0.0, 0, 0.0, 3113.0)),
+    sec_line('10:00:05.000', 5, 21.50, 28.00, (0, 0.0, 0, 0.0), None, (400, 1500.0, 20, 13.0, 1600.0)),
+    "10:00:05.002   creates on DCS's device during the phase: 912 textures 3060.0 MB, 50 buffers 100.0 MB, 0 failed; same "
+    "description and first 4 KB of initial data as an earlier create: 0, 0.0 MB",
+    '10:00:05.003     tex2d fmt 98 usage 0 bind 0x8                     800 creates    2800.0 MB',
+    "10:00:05.004   destroyed during the phase (sentinels on its creates): 411 textures 1545.0 MB, 23 buffers 15.0 MB; "
+    "still alive at the end 1600.0 MB; sentinels 962, not attached 0",
+    '10:00:05.005   freed by lifetime: < 1 s 20 1.0 MB, 1-10 s 414 1559.0 MB, 10-60 s 0 0.0 MB, >= 60 s 0 0.0 MB',
+    '10:00:05.006   post-load split: usage peak 24576 MB at second 4 (2 s after the load began), end 22016 MB: peak - end '
+    '2560 MB; tracked creates alive at the peak 3113 MB, at the end 1600 MB: peak - end 1513 MB; the rest 1047 MB is not '
+    "this device's tracked creates (older resources, other devices, the driver)",
+    '10:00:05.007     split tex2d fmt 98 usage 0 bind 0x8                  alive at the peak    2850.0 MB, at the end    '
+    '1400.0 MB, peak - end    1450.0 MB (created 800 2800.0 MB, freed 390 1400.0 MB)',
+    '10:00:05.008     split buffer fmt 0 usage 0 bind 0x8                  alive at the peak      90.0 MB, at the end    '
+    '  27.0 MB, peak - end      63.0 MB (created 50 100.0 MB, freed 23 15.0 MB)',
+]
+LOG_G4_NOLOAD = [
+    "11:00:00.000 -- video memory: DXGI budget and usage per second, DcsQvCull's own buffers, model-data pages, the "
+    "recorders' texture tables (stale and orphaned views), DCS's buffer/texture creates (1 s) --",
+    sec_line('11:00:01.000', 1, 20.00, 28.00, (2, 10.0, 0, 0.0), None, (1, 4.0, 0, 0.0, 6.0)),
+    "11:00:01.004   destroyed during the phase (sentinels on its creates): 1 textures 4.0 MB, 0 buffers 0.0 MB; "
+    "still alive at the end 6.0 MB; sentinels 2, not attached 0",
+    '11:00:01.005   freed by lifetime: < 1 s 1 4.0 MB, 1-10 s 0 0.0 MB, 10-60 s 0 0.0 MB, >= 60 s 0 0.0 MB',
+    '11:00:01.006   post-load split: no mission load began during the phase',
+    '11:00:01.007     freed tex2d fmt 10 usage 0 bind 0x28                    1 of       2 creates,       4.0 of      '
+    '10.0 MB, alive at the end       6.0 MB',
+]
+
+
+class VramCountG4Tests(unittest.TestCase):
+    def setUp(self):
+        self.p = vramcount.parse(LOG_G4)['phases'][0]
+
+    def test_seconds_freed_tracked(self):
+        s = self.p['seconds']
+        self.assertEqual(len(s), 5)
+        self.assertAlmostEqual(s[2]['freedMb'], 42.0)
+        self.assertEqual(s[4]['frees'], 420)
+        self.assertAlmostEqual(s[3]['trackedAliveMb'], 3113.0)
+        self.assertAlmostEqual(s[2]['createdMb'], 3100.0)  # the created part still parses with the G4 tail
+        self.assertAlmostEqual(self.p['derived']['measuredFreedMb'], 5 + 42 + 1513)
+
+    def test_load_destroyed_lifetime(self):
+        self.assertEqual(self.p['load'], {'beginPhaseS': 1.5, 'second': 2, 'firstFrameAfterS': 2.4})
+        d = self.p['destroyed']
+        self.assertEqual((d['textures'], d['buffers'], d['sentinels'], d['notAttached']), (411, 23, 962, 0))
+        self.assertAlmostEqual(d['aliveMb'], 1600.0)
+        self.assertEqual([b['n'] for b in self.p['lifetime']], [20, 414, 0, 0])
+
+    def test_split_rows_not_census_rows(self):
+        x = self.p['split']
+        self.assertEqual((x['peakSecond'], x['afterLoadS']), (4, 2))
+        self.assertAlmostEqual(x['dropMb'], 2560)
+        self.assertAlmostEqual(x['trackedDropMb'], 1513)
+        self.assertAlmostEqual(x['untrackedDropMb'], 1047)
+        self.assertEqual([r['desc'] for r in self.p['splitRows']],
+                         ['tex2d fmt 98 usage 0 bind 0x8', 'buffer fmt 0 usage 0 bind 0x8'])
+        self.assertAlmostEqual(self.p['splitRows'][0]['dropMb'], 1450.0)
+        self.assertEqual([r['desc'] for r in self.p['rows']], ['tex2d fmt 98 usage 0 bind 0x8'])  # census rows only
+
+    def test_report_g4(self):
+        text = vramcount.report(vramcount.parse(LOG_G4))
+        self.assertIn('mission load began at phase +1.5 s (second 2); first world frame after 2.4 s', text)
+        self.assertIn('tracked creates 1513 MB of it, untracked 1047 MB', text)
+        self.assertIn('freed by lifetime: < 1 s 1.0 MB (20)', text)
+
+    def test_no_load(self):
+        p = vramcount.parse(LOG_G4_NOLOAD)['phases'][0]
+        self.assertIs(p['split'], False)
+        self.assertEqual(p['freedRows'][0]['frees'], 1)
+        self.assertAlmostEqual(p['freedRows'][0]['aliveMb'], 6.0)
+        self.assertEqual(p['rows'], [])
+        self.assertIn('no mission load during the phase', vramcount.report({'phases': [p], 'periodic': []}))
 
 
 class VramCountTests(unittest.TestCase):

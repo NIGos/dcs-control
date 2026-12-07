@@ -16,11 +16,26 @@
 //  - Frames and the longest gap between two frame-counter steps (a lower
 //    bound of the worst frame time at ~2 ms resolution).
 //  - VramCountCreates=1: ID3D11Device CreateBuffer / CreateTexture1D/2D/3D on
-//    DCS's device are counted (count and bytes by description; destruction is
-//    not visible), with a "same description and same first 4 KB of initial
-//    data as an earlier create in the phase" counter (possible duplicate
-//    uploads). The device table is patched during the phase only and put
-//    back at its end and at payload stop (Shutdown).
+//    DCS's device are counted (count and bytes by description), with a "same
+//    description and same first 4 KB of initial data as an earlier create in
+//    the phase" counter (possible duplicate uploads). The device table is
+//    patched during the phase only and put back at its end and at payload
+//    stop (Shutdown).
+//  - G4 (f7 vram-engine-2, VRAM audit gap G4), with VramCountCreates=1: each
+//    counted create gets a sentinel (SetPrivateDataInterface, a small IUnknown
+//    of ours); d3d11 releases a resource's private data when the resource
+//    itself is destroyed (its last public and view reference gone), so the
+//    sentinel's final Release records the bytes freed, the second and the
+//    resource's lifetime, by the create's description category. Only creates
+//    made during the phase are seen (older resources freed during it show in
+//    DXGI's usage only). The driver may free the memory later than the API
+//    object (GPU work still queued); the second counted is the API
+//    destruction. A mission load during the phase (main/exports.inc
+//    OnMissionEvent, "mission load begins") is marked: its second, the first
+//    world frame after it, and the split of "post-load peak minus end" of
+//    DXGI usage against the tracked creates alive at that peak and at the end,
+//    by category. Sentinels outlive the phase (resources DCS keeps); one of an
+//    older phase only frees itself (generation check).
 //
 // At the start and at the end (suite thread):
 //  - DcsQvCull's own D3D11 memory by category: the recorders' constant-buffer
@@ -320,8 +335,157 @@ std::atomic<bool> g_counting{false};
 std::atomic<uint64_t> g_texCreates{0}, g_texBytes{0}, g_bufCreates{0}, g_bufBytes{0}, g_failed{0};
 std::mutex g_censusMutex;
 std::unordered_map<uint64_t, uint32_t> g_seen;        // description + data hash -> creates
-std::map<std::string, std::pair<uint64_t, uint64_t>> g_byDesc;  // "kind format usage bind" -> (count, bytes)
 uint64_t g_dupCreates = 0, g_dupBytes = 0;
+
+// ---- G4: categories and destruction sentinels ----
+// A category is a create description "kind fmt F usage U bind 0xB" (the census's rows). Index kCats - 1 collects
+// the categories past the first kCats - 1 of a phase.
+constexpr int kCats = 256;
+struct Cat {
+  std::atomic<uint64_t> creates{0}, bytes{0}, frees{0}, freedBytes{0};
+};
+Cat g_cat[kCats];
+std::map<std::string, int> g_catIdx;  // under g_censusMutex
+std::string g_catName[kCats];         // under g_censusMutex
+int g_catN = 0;                       // under g_censusMutex
+// The phase generation: a sentinel counts only while its own phase runs (g_counting and the same generation).
+std::atomic<uint32_t> g_gen{1};
+std::atomic<uint64_t> g_freedTex{0}, g_freedTexBytes{0}, g_freedBuf{0}, g_freedBufBytes{0};
+std::atomic<uint64_t> g_sentinels{0}, g_sentinelFail{0};
+std::atomic<int64_t> g_sentinelsAlive{0};  // every phase's (they outlive it)
+// Freed bytes by the resource's lifetime: < 1 s, 1-10 s, 10-60 s, >= 60 s.
+constexpr int kLifeBins = 4;
+std::atomic<uint64_t> g_lifeBytes[kLifeBins] = {}, g_lifeN[kLifeBins] = {};
+inline int LifeBin(double sec) { return sec < 1.0 ? 0 : sec < 10.0 ? 1 : sec < 60.0 ? 2 : 3; }
+// The mission load mark (main/exports.inc OnMissionEvent, event 2, any thread): QPC of the newest load begin.
+// One relaxed store per mission event: nothing else runs with the key off.
+std::atomic<int64_t> g_loadQpc{0};
+inline void NoteMissionEvent(uint32_t event) {
+  if (event != 2) return;
+  LARGE_INTEGER q;
+  QueryPerformanceCounter(&q);
+  g_loadQpc.store(q.QuadPart, std::memory_order_release);
+}
+
+// {6c1f0a3e-4b7d-4e21-9a55-d3c5f07e2b44}: ours only.
+constexpr GUID kSentinelGuid = {0x6c1f0a3e, 0x4b7d, 0x4e21, {0x9a, 0x55, 0xd3, 0xc5, 0xf0, 0x7e, 0x2b, 0x44}};
+
+void NoteFree(uint32_t gen, int cat, bool tex, uint64_t bytes, int64_t createdQpc) {
+  g_sentinelsAlive.fetch_sub(1, std::memory_order_relaxed);
+  if (!g_counting.load(std::memory_order_relaxed) || gen != g_gen.load(std::memory_order_relaxed)) return;
+  LARGE_INTEGER now, f;
+  QueryPerformanceCounter(&now);
+  QueryPerformanceFrequency(&f);
+  Cat& c = g_cat[cat];
+  c.frees.fetch_add(1, std::memory_order_relaxed);
+  c.freedBytes.fetch_add(bytes, std::memory_order_relaxed);
+  (tex ? g_freedTex : g_freedBuf).fetch_add(1, std::memory_order_relaxed);
+  (tex ? g_freedTexBytes : g_freedBufBytes).fetch_add(bytes, std::memory_order_relaxed);
+  const int b = LifeBin(static_cast<double>(now.QuadPart - createdQpc) / static_cast<double>(f.QuadPart));
+  g_lifeBytes[b].fetch_add(bytes, std::memory_order_relaxed);
+  g_lifeN[b].fetch_add(1, std::memory_order_relaxed);
+}
+
+// The sentinel: d3d11's private data store holds the reference that lasts; its final Release is the resource's
+// destruction (d3d11 releases private data interfaces when the object is destroyed).
+class Sentinel final : public IUnknown {
+ public:
+  Sentinel(uint32_t gen, int cat, bool tex, uint64_t bytes, int64_t qpc)
+      : gen_(gen), cat_(static_cast<uint16_t>(cat)), tex_(tex), bytes_(bytes), qpc_(qpc) {}
+  HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** out) override {
+    if (!out) return E_POINTER;
+    if (riid == __uuidof(IUnknown)) {
+      *out = static_cast<IUnknown*>(this);
+      AddRef();
+      return S_OK;
+    }
+    *out = nullptr;
+    return E_NOINTERFACE;
+  }
+  ULONG STDMETHODCALLTYPE AddRef() override { return refs_.fetch_add(1, std::memory_order_relaxed) + 1; }
+  ULONG STDMETHODCALLTYPE Release() override {
+    const ULONG n = refs_.fetch_sub(1, std::memory_order_acq_rel) - 1;
+    if (n == 0) {
+      NoteFree(gen_, cat_, tex_, bytes_, qpc_);
+      delete this;
+    }
+    return n;
+  }
+
+ private:
+  std::atomic<ULONG> refs_{1};
+  uint32_t gen_;
+  uint16_t cat_;
+  bool tex_;
+  uint64_t bytes_;
+  int64_t qpc_;
+};
+
+// Attaches a sentinel to a resource just created (the hook's thread). A failure is counted; the create still counts.
+void Attach(ID3D11DeviceChild* r, int cat, bool tex, uint64_t bytes) {
+  if (!r) return;
+  LARGE_INTEGER q;
+  QueryPerformanceCounter(&q);
+  Sentinel* s = new (std::nothrow) Sentinel(g_gen.load(std::memory_order_relaxed), cat, tex, bytes, q.QuadPart);
+  if (!s) {
+    g_sentinelFail.fetch_add(1, std::memory_order_relaxed);
+    return;
+  }
+  g_sentinelsAlive.fetch_add(1, std::memory_order_relaxed);
+  if (SUCCEEDED(r->SetPrivateDataInterface(kSentinelGuid, s)))
+    g_sentinels.fetch_add(1, std::memory_order_relaxed);
+  else
+    g_sentinelFail.fetch_add(1, std::memory_order_relaxed);
+  s->Release();  // ours; the store's reference (if it took one) is the one that lasts
+}
+
+// Live bytes of the phase's tracked creates per category (created - freed), and their sum.
+uint64_t AliveByCat(uint64_t out[kCats]) {
+  uint64_t sum = 0;
+  for (int i = 0; i < kCats; ++i) {
+    const uint64_t c = g_cat[i].bytes.load(std::memory_order_relaxed),
+                   f = g_cat[i].freedBytes.load(std::memory_order_relaxed);
+    out[i] = c > f ? c - f : 0;
+    sum += out[i];
+  }
+  return sum;
+}
+
+// A new phase: categories, sentinel counters and lifetime bins from 0; the older phases' sentinels stop counting.
+void ResetTracking() {
+  g_gen.fetch_add(1, std::memory_order_relaxed);
+  std::lock_guard<std::mutex> lock(g_censusMutex);
+  for (Cat& c : g_cat) c.creates = 0, c.bytes = 0, c.frees = 0, c.freedBytes = 0;
+  g_catIdx.clear();
+  for (std::string& n : g_catName) n.clear();
+  g_catN = 0;
+  g_freedTex = g_freedTexBytes = g_freedBuf = g_freedBufBytes = 0;
+  g_sentinels = g_sentinelFail = 0;
+  for (int i = 0; i < kLifeBins; ++i) g_lifeBytes[i] = 0, g_lifeN[i] = 0;
+}
+
+// G4, pure (offline tested): the load split. Per second after the load mark, DXGI usage and the tracked alive bytes;
+// the peak second is the one with the highest usage at or after the load's second; the end is the last second.
+struct LoadSplit {
+  bool ok = false;
+  int peakIdx = -1, endIdx = -1;
+  double peakMb = 0, endMb = 0, trackedPeakMb = 0, trackedEndMb = 0;
+  double usageDropMb() const { return peakMb - endMb; }
+  double trackedDropMb() const { return trackedPeakMb - trackedEndMb; }
+};
+inline LoadSplit SplitAfterLoad(const std::vector<double>& usageMb, const std::vector<double>& trackedMb, int loadIdx) {
+  LoadSplit r;
+  const int n = static_cast<int>(std::min(usageMb.size(), trackedMb.size()));
+  if (loadIdx < 0 || loadIdx >= n) return r;
+  r.peakIdx = loadIdx;
+  for (int i = loadIdx; i < n; ++i)
+    if (usageMb[i] > usageMb[r.peakIdx]) r.peakIdx = i;
+  r.endIdx = n - 1;
+  r.peakMb = usageMb[r.peakIdx], r.endMb = usageMb[r.endIdx];
+  r.trackedPeakMb = trackedMb[r.peakIdx], r.trackedEndMb = trackedMb[r.endIdx];
+  r.ok = true;
+  return r;
+}
 
 inline uint64_t Fnv(uint64_t h, const void* p, size_t n) {
   const uint8_t* b = static_cast<const uint8_t*>(p);
@@ -329,21 +493,34 @@ inline uint64_t Fnv(uint64_t h, const void* p, size_t n) {
   return h;
 }
 
-void Note(const char* kind, int fmt, UINT usage, UINT bind, uint64_t bytes, const void* desc, size_t descLen,
-          const D3D11_SUBRESOURCE_DATA* init, size_t initBytes) {
+// Counts the create in its category; returns the category index (for its sentinel).
+int Note(const char* kind, int fmt, UINT usage, UINT bind, uint64_t bytes, const void* desc, size_t descLen,
+         const D3D11_SUBRESOURCE_DATA* init, size_t initBytes) {
   uint64_t h = Fnv(0xcbf29ce484222325ull, desc, descLen);
   const bool hashed = init && init->pSysMem;
   if (hashed) h = Fnv(h, init->pSysMem, std::min<size_t>(initBytes, 4096));
   char key[96];
   snprintf(key, sizeof(key), "%s fmt %d usage %u bind 0x%x", kind, fmt, usage, bind);
   std::lock_guard<std::mutex> lock(g_censusMutex);
-  auto& d = g_byDesc[key];
-  ++d.first;
-  d.second += bytes;
+  int idx;
+  auto it = g_catIdx.find(key);
+  if (it != g_catIdx.end()) {
+    idx = it->second;
+  } else if (g_catN < kCats - 1) {
+    idx = g_catN++;
+    g_catIdx.emplace(key, idx);
+    g_catName[idx] = key;
+  } else {
+    idx = kCats - 1;
+    g_catName[idx] = "(other categories)";
+  }
+  g_cat[idx].creates.fetch_add(1, std::memory_order_relaxed);
+  g_cat[idx].bytes.fetch_add(bytes, std::memory_order_relaxed);
   if (hashed && g_seen[h]++) {
     ++g_dupCreates;
     g_dupBytes += bytes;
   }
+  return idx;
 }
 
 using CreateBufferFn = HRESULT(STDMETHODCALLTYPE*)(ID3D11Device*, const D3D11_BUFFER_DESC*,
@@ -364,7 +541,9 @@ HRESULT STDMETHODCALLTYPE H_CreateBuffer(ID3D11Device* d, const D3D11_BUFFER_DES
     } else {
       g_bufCreates.fetch_add(1, std::memory_order_relaxed);
       g_bufBytes.fetch_add(desc->ByteWidth, std::memory_order_relaxed);
-      Note("buffer", 0, desc->Usage, desc->BindFlags, desc->ByteWidth, desc, sizeof(*desc), init, desc->ByteWidth);
+      const int cat =
+          Note("buffer", 0, desc->Usage, desc->BindFlags, desc->ByteWidth, desc, sizeof(*desc), init, desc->ByteWidth);
+      Attach(*out, cat, false, desc->ByteWidth);
     }
   }
   return hr;
@@ -379,8 +558,9 @@ HRESULT STDMETHODCALLTYPE H_CreateTex1(ID3D11Device* d, const D3D11_TEXTURE1D_DE
       const uint64_t b = TextureBytes(desc->Format, desc->Width, 1, 1, desc->MipLevels, desc->ArraySize, 1);
       g_texCreates.fetch_add(1, std::memory_order_relaxed);
       g_texBytes.fetch_add(b, std::memory_order_relaxed);
-      Note("tex1d", desc->Format, desc->Usage, desc->BindFlags, b, desc, sizeof(*desc), init,
-           TextureBytes(desc->Format, desc->Width, 1, 1, 1, 1, 1));
+      const int cat = Note("tex1d", desc->Format, desc->Usage, desc->BindFlags, b, desc, sizeof(*desc), init,
+                           TextureBytes(desc->Format, desc->Width, 1, 1, 1, 1, 1));
+      Attach(*out, cat, true, b);
     }
   }
   return hr;
@@ -396,8 +576,9 @@ HRESULT STDMETHODCALLTYPE H_CreateTex2(ID3D11Device* d, const D3D11_TEXTURE2D_DE
                                       desc->SampleDesc.Count);
       g_texCreates.fetch_add(1, std::memory_order_relaxed);
       g_texBytes.fetch_add(b, std::memory_order_relaxed);
-      Note("tex2d", desc->Format, desc->Usage, desc->BindFlags, b, desc, sizeof(*desc), init,
-           TextureBytes(desc->Format, desc->Width, desc->Height, 1, 1, 1, 1));
+      const int cat = Note("tex2d", desc->Format, desc->Usage, desc->BindFlags, b, desc, sizeof(*desc), init,
+                           TextureBytes(desc->Format, desc->Width, desc->Height, 1, 1, 1, 1));
+      Attach(*out, cat, true, b);
     }
   }
   return hr;
@@ -412,8 +593,9 @@ HRESULT STDMETHODCALLTYPE H_CreateTex3(ID3D11Device* d, const D3D11_TEXTURE3D_DE
       const uint64_t b = TextureBytes(desc->Format, desc->Width, desc->Height, desc->Depth, desc->MipLevels, 1, 1);
       g_texCreates.fetch_add(1, std::memory_order_relaxed);
       g_texBytes.fetch_add(b, std::memory_order_relaxed);
-      Note("tex3d", desc->Format, desc->Usage, desc->BindFlags, b, desc, sizeof(*desc), init,
-           TextureBytes(desc->Format, desc->Width, desc->Height, 1, 1, 1, 1));
+      const int cat = Note("tex3d", desc->Format, desc->Usage, desc->BindFlags, b, desc, sizeof(*desc), init,
+                           TextureBytes(desc->Format, desc->Width, desc->Height, 1, 1, 1, 1));
+      Attach(*out, cat, true, b);
     }
   }
   return hr;
@@ -710,6 +892,7 @@ void Measure(int seconds, bool creates, std::atomic<uint64_t>& frameCounter, std
   if (!OpenAdapter(dev)) Log("  vram count: no IDXGIAdapter3 on DCS's device; budget and usage not read");
   LogOwn("start");
   TableCensus("start");
+  if (creates) ResetTracking();  // G4: before the hooks (a phase's sentinels carry its generation)
   const bool hooked = creates && HookCreates(dev);
   if (creates && !hooked) Log("  vram count: device create hooks already present; creates not counted");
   seconds = std::max(1, std::min(600, seconds));
@@ -717,9 +900,21 @@ void Measure(int seconds, bool creates, std::atomic<uint64_t>& frameCounter, std
   LARGE_INTEGER freq;
   QueryPerformanceFrequency(&freq);
   const double gb = 1.0 / (1024.0 * 1024.0 * 1024.0), mb = 1.0 / 1048576.0;
+  // G4: the load mark, per-second usage and tracked alive bytes, the per-category alive bytes at the post-load peak.
+  const int64_t loadAtStart = g_loadQpc.load(std::memory_order_acquire);
+  int64_t loadQpc = 0;      // the load seen during the phase (the newest)
+  int loadIdx = -1;         // its second (sample index)
+  bool loadEnded = false;   // the first world frame after a >= 1 s gap since the load began
+  std::vector<double> usageMb, trackedMb;
+  static uint64_t alive[kCats], alivePeak[kCats];
+  double peakUsage = -1;
+  LARGE_INTEGER phase0;
+  QueryPerformanceCounter(&phase0);
   for (int s = 0; s < seconds && !abort.load() && !g_stop.load(); ++s) {
     const uint64_t t0c = g_texCreates.load(), t0b = g_texBytes.load(), b0c = g_bufCreates.load(),
                    b0b = g_bufBytes.load();
+    const uint64_t ft0 = g_freedTex.load(), ftb0 = g_freedTexBytes.load(), fb0 = g_freedBuf.load(),
+                   fbb0 = g_freedBufBytes.load();
     LARGE_INTEGER start, now, lastStep;
     QueryPerformanceCounter(&start);
     lastStep = start;
@@ -731,11 +926,27 @@ void Measure(int seconds, bool creates, std::atomic<uint64_t>& frameCounter, std
       QueryPerformanceCounter(&now);
       const uint64_t fc = frameCounter.load();
       if (fc != f) {
-        worst = std::max(worst, (now.QuadPart - lastStep.QuadPart) * 1000.0 / freq.QuadPart);
+        const double gapMs = (now.QuadPart - lastStep.QuadPart) * 1000.0 / freq.QuadPart;
+        worst = std::max(worst, gapMs);
+        if (loadQpc && !loadEnded && gapMs >= 1000.0 && lastStep.QuadPart >= loadQpc - 2 * freq.QuadPart) {
+          loadEnded = true;
+          Log("  vram load: first world frame %.1f s after the load began (phase +%.1f s)",
+              (now.QuadPart - loadQpc) / static_cast<double>(freq.QuadPart),
+              (now.QuadPart - phase0.QuadPart) / static_cast<double>(freq.QuadPart));
+        }
         lastStep = now;
         f = fc;
       }
     } while ((now.QuadPart - start.QuadPart) < freq.QuadPart);
+    const int64_t lq = g_loadQpc.load(std::memory_order_acquire);
+    if (lq && lq != loadAtStart && lq != loadQpc) {  // a (newer) load began during the phase
+      loadQpc = lq;
+      loadIdx = s;
+      loadEnded = false;
+      peakUsage = -1;
+      Log("  vram load: mission load begins at phase +%.1f s (second %d)",
+          (lq - phase0.QuadPart) / static_cast<double>(freq.QuadPart), s + 1);
+    }
     Sample x;
     ReadMem(x);
     x.frames = frameCounter.load() - f0;
@@ -746,20 +957,31 @@ void Measure(int seconds, bool creates, std::atomic<uint64_t>& frameCounter, std
     x.bufCreates = g_bufCreates.load() - b0c;
     x.bufBytes = g_bufBytes.load() - b0b;
     samples.push_back(x);
+    const uint64_t trackedNow = hooked ? AliveByCat(alive) : 0;
+    usageMb.push_back(x.local.usage * mb);
+    trackedMb.push_back(trackedNow * mb);
+    if (hooked && loadIdx >= 0 && usageMb.back() > peakUsage) {  // the post-load peak so far: its categories
+      peakUsage = usageMb.back();
+      memcpy(alivePeak, alive, sizeof(alive));
+    }
     char nv[64] = "";
     if (x.gpuTotal) snprintf(nv, sizeof(nv), " | GPU used %.2f of %.1f GB", x.gpuUsed * gb, x.gpuTotal * gb);
-    char cr[96] = "";
-    if (hooked)
-      snprintf(cr, sizeof(cr), " | created %llu tex %.1f MB, %llu buf %.1f MB",
+    char cr[200] = "";
+    if (hooked)  // G4: freed (sentinels) and the tracked creates still alive appended after "created"
+      snprintf(cr, sizeof(cr), " | created %llu tex %.1f MB, %llu buf %.1f MB | freed %llu tex %.1f MB, %llu buf %.1f MB"
+               " | tracked alive %.1f MB",
                static_cast<unsigned long long>(x.texCreates), x.texBytes * mb,
-               static_cast<unsigned long long>(x.bufCreates), x.bufBytes * mb);
+               static_cast<unsigned long long>(x.bufCreates), x.bufBytes * mb,
+               static_cast<unsigned long long>(g_freedTex.load() - ft0), (g_freedTexBytes.load() - ftb0) * mb,
+               static_cast<unsigned long long>(g_freedBuf.load() - fb0), (g_freedBufBytes.load() - fbb0) * mb,
+               trackedNow * mb);
     Log("  %3d s: local %.2f / %.2f GB (%.1f%%), avail %.2f, reserved %.2f | non-local %.2f / %.2f GB%s | %.1f fps, "
         "longest frame %.1f ms%s",
         s + 1, x.local.usage * gb, x.local.budget * gb,
         x.local.budget ? 100.0 * x.local.usage / x.local.budget : 0.0, x.local.avail * gb, x.local.reserv * gb,
         x.nonLocal.usage * gb, x.nonLocal.budget * gb, nv, x.frames / std::max(1e-6, x.seconds), x.worstMs, cr);
   }
-  if (hooked) UnhookCreates();
+  if (hooked) UnhookCreates();  // g_counting off: later frees are not counted
   const Summary sm = Summarize(samples);
   if (sm.n) {
     Log("  vram summary (%d s): local mean %.2f GB, max %.2f GB, smallest budget %.2f GB, max %.1f%% of the budget "
@@ -771,26 +993,76 @@ void Measure(int seconds, bool creates, std::atomic<uint64_t>& frameCounter, std
         sm.medianWorstMs, sm.maxWorstMs, sm.hitchSecs, sm.hitchWithCreates, sm.hitchNearBudget);
   }
   if (hooked) {
-    std::vector<std::pair<std::string, std::pair<uint64_t, uint64_t>>> rows;
+    struct Row {
+      std::string name;
+      uint64_t creates, bytes, frees, freed, aliveEnd, alivePeak;
+    };
+    std::vector<Row> rows;
     uint64_t dups = 0, dupBytes = 0;
     {
       std::lock_guard<std::mutex> lock(g_censusMutex);
-      rows.assign(g_byDesc.begin(), g_byDesc.end());
+      for (int i = 0; i < kCats; ++i) {
+        if (g_catName[i].empty()) continue;
+        rows.push_back({g_catName[i], g_cat[i].creates.load(), g_cat[i].bytes.load(), g_cat[i].frees.load(),
+                        g_cat[i].freedBytes.load(), alive[i], loadIdx >= 0 ? alivePeak[i] : 0});
+      }
       dups = g_dupCreates;
       dupBytes = g_dupBytes;
-      g_byDesc.clear();
       g_seen.clear();
       g_dupCreates = g_dupBytes = 0;
     }
-    std::sort(rows.begin(), rows.end(), [](const auto& a, const auto& b) { return a.second.second > b.second.second; });
+    std::sort(rows.begin(), rows.end(), [](const Row& a, const Row& b) { return a.bytes > b.bytes; });
     Log("  creates on DCS's device during the phase: %llu textures %.1f MB, %llu buffers %.1f MB, %llu failed; "
         "same description and first 4 KB of initial data as an earlier create: %llu, %.1f MB",
         static_cast<unsigned long long>(g_texCreates.load()), g_texBytes.load() * mb,
         static_cast<unsigned long long>(g_bufCreates.load()), g_bufBytes.load() * mb,
         static_cast<unsigned long long>(g_failed.load()), static_cast<unsigned long long>(dups), dupBytes * mb);
     for (size_t i = 0; i < rows.size() && i < 12; ++i)
-      Log("    %-44s %7llu creates %9.1f MB", rows[i].first.c_str(),
-          static_cast<unsigned long long>(rows[i].second.first), rows[i].second.second * mb);
+      Log("    %-44s %7llu creates %9.1f MB", rows[i].name.c_str(), static_cast<unsigned long long>(rows[i].creates),
+          rows[i].bytes * mb);
+    // G4: destructions of the phase's creates (sentinels), their lifetimes, what of them is still alive.
+    uint64_t aliveSum = 0;
+    for (const Row& r : rows) aliveSum += r.aliveEnd;
+    Log("  destroyed during the phase (sentinels on its creates): %llu textures %.1f MB, %llu buffers %.1f MB; "
+        "still alive at the end %.1f MB; sentinels %llu, not attached %llu",
+        static_cast<unsigned long long>(g_freedTex.load()), g_freedTexBytes.load() * mb,
+        static_cast<unsigned long long>(g_freedBuf.load()), g_freedBufBytes.load() * mb, aliveSum * mb,
+        static_cast<unsigned long long>(g_sentinels.load()), static_cast<unsigned long long>(g_sentinelFail.load()));
+    Log("  freed by lifetime: < 1 s %llu %.1f MB, 1-10 s %llu %.1f MB, 10-60 s %llu %.1f MB, >= 60 s %llu %.1f MB",
+        static_cast<unsigned long long>(g_lifeN[0].load()), g_lifeBytes[0].load() * mb,
+        static_cast<unsigned long long>(g_lifeN[1].load()), g_lifeBytes[1].load() * mb,
+        static_cast<unsigned long long>(g_lifeN[2].load()), g_lifeBytes[2].load() * mb,
+        static_cast<unsigned long long>(g_lifeN[3].load()), g_lifeBytes[3].load() * mb);
+    const LoadSplit ls = SplitAfterLoad(usageMb, trackedMb, loadIdx);
+    if (ls.ok) {
+      Log("  post-load split: usage peak %.0f MB at second %d (%d s after the load began), end %.0f MB: peak - end "
+          "%.0f MB; tracked creates alive at the peak %.0f MB, at the end %.0f MB: peak - end %.0f MB; the rest %.0f MB "
+          "is not this device's tracked creates (older resources, other devices, the driver)",
+          ls.peakMb, ls.peakIdx + 1, ls.peakIdx - loadIdx, ls.endMb, ls.usageDropMb(), ls.trackedPeakMb,
+          ls.trackedEndMb, ls.trackedDropMb(), ls.usageDropMb() - ls.trackedDropMb());
+      std::sort(rows.begin(), rows.end(), [](const Row& a, const Row& b) {
+        return static_cast<int64_t>(a.alivePeak - a.aliveEnd) > static_cast<int64_t>(b.alivePeak - b.aliveEnd);
+      });
+      for (size_t i = 0; i < rows.size() && i < 12; ++i) {
+        const Row& r = rows[i];
+        if (r.alivePeak <= r.aliveEnd) break;
+        Log("    split %-44s alive at the peak %9.1f MB, at the end %9.1f MB, peak - end %9.1f MB (created %llu %.1f MB, "
+            "freed %llu %.1f MB)",
+            r.name.c_str(), r.alivePeak * mb, r.aliveEnd * mb, (r.alivePeak - r.aliveEnd) * mb,
+            static_cast<unsigned long long>(r.creates), r.bytes * mb, static_cast<unsigned long long>(r.frees),
+            r.freed * mb);
+      }
+    } else {
+      Log("  post-load split: no mission load began during the phase");
+      std::sort(rows.begin(), rows.end(), [](const Row& a, const Row& b) { return a.freed > b.freed; });
+      for (size_t i = 0; i < rows.size() && i < 12; ++i) {
+        const Row& r = rows[i];
+        if (!r.freed) break;
+        Log("    freed %-44s %7llu of %7llu creates, %9.1f of %9.1f MB, alive at the end %9.1f MB", r.name.c_str(),
+            static_cast<unsigned long long>(r.frees), static_cast<unsigned long long>(r.creates), r.freed * mb,
+            r.bytes * mb, r.aliveEnd * mb);
+      }
+    }
     g_texCreates = g_texBytes = g_bufCreates = g_bufBytes = g_failed = 0;
   }
   TableCensus("end");

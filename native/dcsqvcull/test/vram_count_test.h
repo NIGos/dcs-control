@@ -172,7 +172,7 @@ void Device() {
   if (buf) buf->Release();
   vramc::g_texCreates = vramc::g_texBytes = vramc::g_bufCreates = vramc::g_bufBytes = 0;
   vramc::g_dupCreates = vramc::g_dupBytes = 0;
-  vramc::g_byDesc.clear();
+  vramc::ResetTracking();
   vramc::g_seen.clear();
   if (vramc::g_adapter) {
     vramc::g_adapter->Release();
@@ -182,9 +182,118 @@ void Device() {
   dev->Release();
 }
 
+// G4: the load split (pure) and the load mark.
+void G4Pure() {
+  // usage 10000, load at second 2 (index 1), peaks at 13000 (index 3), ends at 11000; tracked 500 -> 2500 -> 900.
+  const std::vector<double> use = {10000, 9000, 12000, 13000, 12500, 11000};
+  const std::vector<double> trk = {500, 400, 2000, 2500, 1800, 900};
+  const vramc::LoadSplit ls = vramc::SplitAfterLoad(use, trk, 1);
+  Check(ls.ok && ls.peakIdx == 3 && ls.endIdx == 5 && ls.usageDropMb() == 2000 && ls.trackedDropMb() == 1600,
+        "vram count G4: post-load peak and end, usage and tracked drops");
+  // A peak before the load does not count: the peak is searched from the load's second on.
+  const std::vector<double> use2 = {20000, 9000, 9500, 9200};
+  const vramc::LoadSplit l2 = vramc::SplitAfterLoad(use2, trk, 1);
+  Check(l2.ok && l2.peakIdx == 2 && l2.endIdx == 3, "vram count G4: the peak is after the load (the last of 4 seconds ends it)");
+  Check(!vramc::SplitAfterLoad(use, trk, -1).ok && !vramc::SplitAfterLoad(use, trk, 6).ok,
+        "vram count G4: no load, no split");
+  Check(vramc::LifeBin(0.2) == 0 && vramc::LifeBin(1.0) == 1 && vramc::LifeBin(59.9) == 2 && vramc::LifeBin(600) == 3,
+        "vram count G4: lifetime bins");
+  const int64_t before = vramc::g_loadQpc.load();
+  vramc::NoteMissionEvent(3);  // a slot change is not a load
+  vramc::NoteMissionEvent(1);  // nor a simulation stop
+  const bool unchanged = vramc::g_loadQpc.load() == before;
+  vramc::NoteMissionEvent(2);
+  Check(unchanged && vramc::g_loadQpc.load() > before, "vram count G4: only a mission load begin is marked");
+}
+
+// G4 on a real device: sentinels count the phase's destructions by category, with their bytes; a texture kept alive
+// by a view is freed when the view goes; a resource still alive is not freed; a sentinel of an older phase and frees
+// after the phase are not counted.
+void G4Device() {
+  ID3D11Device* dev = nullptr;
+  ID3D11DeviceContext* ctx = nullptr;
+  D3D_FEATURE_LEVEL fl = D3D_FEATURE_LEVEL_11_0;
+  if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, &fl, 1, D3D11_SDK_VERSION, &dev, nullptr,
+                               &ctx))) {
+    Check(false, "vram count G4: create a WARP device");
+    return;
+  }
+  D3D11_TEXTURE2D_DESC td{};
+  td.Width = td.Height = 128, td.MipLevels = 1, td.ArraySize = 1, td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+  td.SampleDesc.Count = 1, td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+  const uint64_t tb = 128ull * 128 * 4;
+  // Phase 1: one texture made, kept past the phase (its sentinel is phase 1's).
+  vramc::ResetTracking();
+  Check(vramc::HookCreates(dev), "vram count G4: hooks in (phase 1)");
+  ID3D11Texture2D* old = nullptr;
+  dev->CreateTexture2D(&td, nullptr, &old);
+  vramc::UnhookCreates();
+  const uint64_t s1 = vramc::g_sentinels.load();
+  // Phase 2.
+  vramc::ResetTracking();
+  Check(vramc::HookCreates(dev), "vram count G4: hooks in (phase 2)");
+  const int64_t alive0 = vramc::g_sentinelsAlive.load();
+  ID3D11Texture2D* a = nullptr;
+  ID3D11Texture2D* b = nullptr;
+  ID3D11Texture2D* keep = nullptr;
+  ID3D11Buffer* buf = nullptr;
+  dev->CreateTexture2D(&td, nullptr, &a);
+  dev->CreateTexture2D(&td, nullptr, &b);
+  dev->CreateTexture2D(&td, nullptr, &keep);
+  D3D11_BUFFER_DESC bd{};
+  bd.ByteWidth = 65536, bd.Usage = D3D11_USAGE_DEFAULT, bd.BindFlags = D3D11_BIND_VERTEX_BUFFER;
+  dev->CreateBuffer(&bd, nullptr, &buf);
+  Check(s1 == 1 && vramc::g_sentinels.load() == 4 && vramc::g_sentinelFail.load() == 0 &&
+            vramc::g_sentinelsAlive.load() == alive0 + 4,
+        "vram count G4: a sentinel on every counted create");
+  ID3D11ShaderResourceView* v = nullptr;
+  dev->CreateShaderResourceView(b, nullptr, &v);
+  a->Release();          // destroyed now
+  b->Release();          // its view keeps it
+  old->Release();        // phase 1's sentinel: not counted in phase 2
+  const bool viewHolds = vramc::g_freedTex.load() == 1 && vramc::g_freedTexBytes.load() == tb;
+  if (v) v->Release();   // b goes with its view
+  ctx->Flush();
+  buf->Release();
+  uint64_t alive[vramc::kCats];
+  const uint64_t sum = vramc::AliveByCat(alive);
+  int texCat = -1, bufCat = -1;
+  for (int i = 0; i < vramc::kCats; ++i) {
+    if (vramc::g_catName[i].rfind("tex2d", 0) == 0) texCat = i;
+    if (vramc::g_catName[i].rfind("buffer", 0) == 0) bufCat = i;
+  }
+  printf("     G4: freed %llu tex %llu B, %llu buf %llu B; tracked alive %llu B; lifetime < 1 s %llu\n",
+         static_cast<unsigned long long>(vramc::g_freedTex.load()),
+         static_cast<unsigned long long>(vramc::g_freedTexBytes.load()),
+         static_cast<unsigned long long>(vramc::g_freedBuf.load()),
+         static_cast<unsigned long long>(vramc::g_freedBufBytes.load()), static_cast<unsigned long long>(sum),
+         static_cast<unsigned long long>(vramc::g_lifeN[0].load()));
+  Check(viewHolds, "vram count G4: a texture held by a view is not freed until the view goes");
+  Check(vramc::g_freedTex.load() == 2 && vramc::g_freedTexBytes.load() == 2 * tb && vramc::g_freedBuf.load() == 1 &&
+            vramc::g_freedBufBytes.load() == 65536,
+        "vram count G4: destructions counted with their bytes (the older phase's texture not)");
+  Check(texCat >= 0 && bufCat >= 0 && vramc::g_cat[texCat].creates.load() == 3 && vramc::g_cat[texCat].frees.load() == 2 &&
+            alive[texCat] == tb && alive[bufCat] == 0 && sum == tb,
+        "vram count G4: per category created - freed = the texture still alive");
+  Check(vramc::g_lifeN[0].load() == 3 && vramc::g_lifeBytes[0].load() == 2 * tb + 65536,
+        "vram count G4: lifetimes (all under 1 s)");
+  vramc::UnhookCreates();
+  keep->Release();  // after the phase: not counted
+  Check(vramc::g_freedTex.load() == 2 && vramc::g_sentinelsAlive.load() == alive0 - 1,
+        "vram count G4: frees after the phase are not counted; every sentinel freed itself");
+  vramc::ResetTracking();
+  vramc::g_texCreates = vramc::g_texBytes = vramc::g_bufCreates = vramc::g_bufBytes = 0;
+  vramc::g_dupCreates = vramc::g_dupBytes = 0;
+  vramc::g_seen.clear();
+  ctx->Release();
+  dev->Release();
+}
+
 void Run() {
   Pure();
   Device();
+  G4Pure();
+  G4Device();
 }
 
 }  // namespace vctest

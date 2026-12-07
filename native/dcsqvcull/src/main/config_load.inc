@@ -644,6 +644,8 @@ void LoadConfig(bool initial) {
   }
   c.farDepthPostOverlay = GetPrivateProfileIntW(L"Perception", L"FarDepthPostOverlay", 1, ini.c_str()) != 0;
   c.farDepthOverlayMask = GetPrivateProfileIntW(L"Perception", L"FarDepthOverlayMask", 0, ini.c_str()) != 0;
+  c.devTrimAfterFlySec = (std::max)(0, (std::min)(3600, static_cast<int>(GetPrivateProfileIntW(L"Dev", L"TrimAfterFlySec", 0, ini.c_str()))));
+  c.farDepthMaskPostInPlace = GetPrivateProfileIntW(L"Perception", L"FarDepthMaskPostInPlace", 1, ini.c_str()) != 0;
   c.farDepthOverlayTrace =
       (std::max)(0, (std::min)(600, static_cast<int>(GetPrivateProfileIntW(L"Perception", L"FarDepthOverlayTrace", 0,
                                                                            ini.c_str()))));
@@ -769,6 +771,14 @@ void LoadConfig(bool initial) {
     // R47 (dev A/B, default 3): bit 0 normalize the context table at the tone-map arm, bit 1 its state-call toggle
     // points and the normal-not-ours repair.
     cpass::g_armRepair = static_cast<int>(GetPrivateProfileIntW(L"Color", L"ArmRepair", 3, ini.c_str())) & 3;
+    // f7 vram-engine-2 (VRAM): the glare / night-vision textures at half the allocation (a periphery up to 1280 px; a
+    // wider one switches to the full one by itself). Read with the colour shaders' first compile: from the next DCS start.
+    {
+      const int half = GetPrivateProfileIntW(L"Color", L"GlareHalfAlloc", 0, ini.c_str()) != 0 ? 1 : 0;
+      if (half != cpass::g_glareHalfKey.exchange(half) && (half || !initial))
+        Log("config: [Color] GlareHalfAlloc=%d (glare textures at %s allocation; applies when the colour shaders are "
+            "first made: at DCS start)", half, half ? "half the" : "the full");
+    }
     g_colorCfg.fix = cgrade::ReadModeIni(ini.c_str(), 1);
     g_colorCfg.enh = cgrade::ReadModeIni(ini.c_str(), 2);
     wchar_t hk[64] = {};
