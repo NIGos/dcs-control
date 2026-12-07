@@ -6,6 +6,7 @@ Usage:
   py -3 -I stacks.py main   <dump.txt> [--process DCS.exe] [--tid T] [--rules rules.json] [--top 25]   G7 (mainstacks)
   py -3 -I stacks.py miss   <dump.txt> [--process DCS.exe] [--tid T] [--top 25]             RT misses (profile rtmiss)
   py -3 -I stacks.py threads <dump.txt> [--process DCS.exe]                                    the process's threads
+  any command: --symbols [CACHE]   DCS frames without a function ("module+0x<rva>") get names from tools\\symbols maps
 
 Thread choice (--tid overrides): kernel / miss: the process's thread with most samples (the render thread in a
 cockpit hold: check against DcsQvCull.log's render-thread id). main: the busiest thread that started in the .exe
@@ -29,6 +30,18 @@ import etwlib, stacklib
 DEFAULT_RULES = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'main_rules.json')
 
 
+def load_symbols(arg):
+    """symload.SymbolMaps for --symbols (None when not asked for)."""
+    if arg is None:
+        return None
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'symbols'))
+    import symload
+    sm = symload.SymbolMaps(arg or None)
+    if not sm.index:
+        print(f'note: no DCS symbol maps under {sm.cache} (run tools\\symbols\\symmap.py build)')
+    return sm
+
+
 def pick_threads(samples, process):
     c = collections.Counter(s.tid for s in samples if s.proc and s.proc.lower() == process.lower())
     return c
@@ -41,7 +54,7 @@ def secs(samples):
 
 def cmd_threads(o):
     samples, images, other = stacklib.read(o.dump, keep=lambda s: bool(s.proc) and s.proc.lower() == o.process.lower(),
-                                           extra={'ThreadName'})
+                                           symbols=o.syms, extra={'ThreadName'})
     names = {etwlib.num(e.get('ThreadID'), -1): e.get('ThreadName', '') for e in other if e.name == 'ThreadName'}
     c = pick_threads(samples, o.process)
     starts = {}
@@ -69,7 +82,7 @@ def rt_running(other, tid):
 
 def cmd_kernel(o):
     samples, images, other = stacklib.read(o.dump, keep=lambda s: bool(s.proc) and s.proc.lower() == o.process.lower(),
-                                           extra={'CSwitch', 'DPC', 'Interrupt', 'TimerDPC', 'ThreadDPC'})
+                                           symbols=o.syms, extra={'CSwitch', 'DPC', 'Interrupt', 'TimerDPC', 'ThreadDPC'})
     c = pick_threads(samples, o.process)
     if not c:
         print(f'INVALID: no sample of {o.process}'); return 3
@@ -138,7 +151,7 @@ def classify(s, rules):
 
 def cmd_main(o):
     samples, images, other = stacklib.read(o.dump, keep=lambda s: bool(s.proc) and s.proc.lower() == o.process.lower(),
-                                           extra={'CSwitch', 'ThreadName'})
+                                           symbols=o.syms, extra={'CSwitch', 'ThreadName'})
     c = pick_threads(samples, o.process)
     if not c:
         print(f'INVALID: no sample of {o.process}'); return 3
@@ -189,7 +202,8 @@ INTERVAL = {'TotalCycles': 5e6, 'FRRetiredx86Instructions': 5e6, 'InstructionRet
 
 
 def cmd_miss(o):
-    samples, images, other = stacklib.read(o.dump, keep=lambda s: bool(s.proc) and s.proc.lower() == o.process.lower())
+    samples, images, other = stacklib.read(o.dump, keep=lambda s: bool(s.proc) and s.proc.lower() == o.process.lower(),
+                                           symbols=o.syms)
     c = pick_threads(samples, o.process)
     if not c:
         print(f'INVALID: no sample of {o.process}'); return 3
@@ -240,7 +254,11 @@ def main(argv=None):
     ap.add_argument('--fps', type=float)
     ap.add_argument('--top', type=int, default=25)
     ap.add_argument('--rules', default=DEFAULT_RULES)
+    ap.add_argument('--symbols', nargs='?', const='', default=None, metavar='CACHE',
+                    help='name DCS frames from the tools\\symbols maps (default cache: DCSC_SYMBOL_CACHE, else the '
+                         "main checkout's .cache\\symbols); off when not given")
     o = ap.parse_args(argv)
+    o.syms = load_symbols(o.symbols)
     return {'kernel': cmd_kernel, 'main': cmd_main, 'miss': cmd_miss, 'threads': cmd_threads}[o.cmd](o)
 
 

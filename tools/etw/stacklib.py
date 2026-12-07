@@ -3,7 +3,9 @@ capture had -stackwalk and the export -stacktimeshifting), shared by dpcisr.py, 
 
 Frame text: "module!function" when symbols resolved it; "module!0x<address>" or "module!Unknown" otherwise. Frames
 without a function become "module+0x<rva>" from the image loads (I-DCStart / I-Start / I-DCEnd: BaseAddr, EndAddr,
-FileName), so DCS's modules get stable names that tools_A / symyield tables can map later.
+FileName), so DCS's modules get stable names that tools_A / symyield tables can map later. With a symbol map
+(read(..., symbols=symload.SymbolMaps()), tools\\symbols) they become "module!name+0x<off>" from the map of the build
+whose module TimeDateStamp matches the image load (the newest map when the dump has no TimeDateStamp).
 Frames are innermost first (Stack "No." 1 = the sampled instruction).
 """
 import bisect, collections, os, re, sys
@@ -33,12 +35,25 @@ class Sample:
 
 class Images:
     def __init__(self):
-        self.by_pid = collections.defaultdict(list)   # pid -> sorted [(base, end, name)]
+        self.by_pid = collections.defaultdict(list)   # pid -> sorted [(base, end, name, timestamp)]
         self._sorted = set()
 
-    def add(self, pid, base, end, name):
-        self.by_pid[pid].append((base, end, os.path.basename(name.strip('"')).lower()))
+    def add(self, pid, base, end, name, timestamp=None):
+        self.by_pid[pid].append((base, end, os.path.basename(name.strip('"')).lower(), timestamp or None))
         self._sorted.discard(pid)
+
+    def locate(self, pid, addr):
+        """(module, rva, TimeDateStamp or None) of addr, or None."""
+        for p in ((pid, 0, 4) if addr >= KERNEL_MIN else (pid,)):
+            lst = self.by_pid.get(p)
+            if not lst:
+                continue
+            if p not in self._sorted:
+                lst.sort(key=lambda x: x[:2]); self._sorted.add(p)
+            i = bisect.bisect_right(lst, (addr, float('inf')), key=lambda x: x[:2]) - 1
+            if i >= 0 and lst[i][0] <= addr < lst[i][1]:
+                return lst[i][2], addr - lst[i][0], lst[i][3]
+        return None
 
     def name(self, pid, addr):
         for p in ((pid, 0, 4) if addr >= KERNEL_MIN else (pid,)):
@@ -46,23 +61,30 @@ class Images:
             if not lst:
                 continue
             if p not in self._sorted:
-                lst.sort(); self._sorted.add(p)
-            i = bisect.bisect_right(lst, (addr, float('inf'), '')) - 1
+                lst.sort(key=lambda x: x[:2]); self._sorted.add(p)
+            i = bisect.bisect_right(lst, (addr, float('inf')), key=lambda x: x[:2]) - 1
             if i >= 0 and lst[i][0] <= addr < lst[i][1]:
                 return f'{lst[i][2]}+0x{addr - lst[i][0]:x}'
         return None
 
 
-def fix(frame, addr, pid, images):
+def fix(frame, addr, pid, images, symbols=None):
     mod, _, fn = frame.partition('!')
     if fn and not fn.startswith('0x') and fn != 'Unknown' and fn != '?':
         return frame
+    if symbols is not None and addr:
+        loc = images.locate(pid, addr)
+        if loc:
+            n = symbols.name(loc[0], loc[1], loc[2])
+            if n:
+                return f'{loc[0]}!{n}'
     n = images.name(pid, addr) if addr else None
     return n or frame
 
 
-def read(path, keep=lambda s: True, extra=frozenset()):
-    """(samples, images, other events). keep(sample) filters early (by pid / tid); extra: other event names to return."""
+def read(path, keep=lambda s: True, extra=frozenset(), symbols=None):
+    """(samples, images, other events). keep(sample) filters early (by pid / tid); extra: other event names to return;
+    symbols: a symload.SymbolMaps naming DCS frames that have no function."""
     images, out, other = Images(), [], []
     cur = None
     want = SAMPLE | IMAGE | {'Stack'} | set(extra)
@@ -71,7 +93,7 @@ def read(path, keep=lambda s: True, extra=frozenset()):
             if cur is not None and e.us == cur[0].us and etwlib.num(e.get('ThreadID'), -2) == cur[0].tid:
                 no = etwlib.num(e.get('No.'), 0)
                 addr = etwlib.num(e.get('Address'), 0) or 0
-                fr = fix(e.get('Image!Function', '?'), addr, cur[0].pid, images)
+                fr = fix(e.get('Image!Function', '?'), addr, cur[0].pid, images, symbols)
                 if no == 1:
                     cur[0].frames = [fr]
                 else:
@@ -80,11 +102,11 @@ def read(path, keep=lambda s: True, extra=frozenset()):
         if e.name in IMAGE:
             b, en = etwlib.num(e.get('BaseAddr'), None), etwlib.num(e.get('EndAddr'), None)
             if b is not None and en is not None and e.pid is not None:
-                images.add(e.pid, b, en, e.get('FileName', '?'))
+                images.add(e.pid, b, en, e.get('FileName', '?'), etwlib.num(e.get('TimeDateStamp'), None))
             continue
         if e.name in SAMPLE:
             s = Sample(e)
-            s.frames = [fix(s.frames[0], s.pc, s.pid, images)]
+            s.frames = [fix(s.frames[0], s.pc, s.pid, images, symbols)]
             cur = (s,) if keep(s) else None
             if cur:
                 out.append(s)
