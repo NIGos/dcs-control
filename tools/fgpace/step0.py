@@ -15,8 +15,23 @@ CAPS = (10.0, 20.0)
 
 
 def variants():
-    """(key, n_cap, n_min, cap_ms) of the grid variants: N<=3, N<=4, N in 2..3, and N<=3 under each cap."""
-    return [(3, 3, 1, 0.0), (4, 4, 1, 0.0), (23, 3, 2, 0.0)] + [('c%g' % c, 3, 1, c) for c in CAPS]
+    """(key, n_cap, n_min, cap_ms, gpu) of the grid variants: N<=3, N<=4, N in 2..3, and N<=3 under each cap, with no
+    synthesis queue (gpu None); then N<=3 / N<=4 with the synthesis queued ahead of the next frame delaying it (the
+    log's GPU time per synthetic): 'q' without the planner's GPU-queue guard, 'g' with it."""
+    return [(3, 3, 1, 0.0, None), (4, 4, 1, 0.0, None), (23, 3, 2, 0.0, None)] +         [('c%g' % c, 3, 1, c, None) for c in CAPS] +         [('q3', 3, 1, 0.0, 'q'), ('g3', 3, 1, 0.0, 'g'), ('q4', 4, 1, 0.0, 'q'), ('g4', 4, 1, 0.0, 'g'),
+         ('t', 3, 1, 0.0, 't')]
+
+
+def variant_name(key):
+    if key == 23:
+        return 'N 2..3'
+    if isinstance(key, str) and key[0] == 'c':
+        return 'N<=3 cap ' + key[1:] + ' ms'
+    if key == 't':
+        return 'today (model, logged cadence, queue)'
+    if isinstance(key, str):
+        return 'N<=' + key[1:] + (' queue, guard' if key[0] == 'g' else ' queue, no guard')
+    return 'N<=' + str(key)
 
 
 def summarise(label, res, tail):
@@ -42,22 +57,27 @@ def summarise(label, res, tail):
     stretch_r0 = []          # today's real frames of the seconds in the stretch
     unsim = [0.0, 0]         # today's real frames and seconds left out of every stretch (1X, short stretches)
     prev_t = None
-    grid = {k: {'frames': 0, 'slots': 0, 'late': 0, 'hist': {}, 'lat': [], 'capped': 0} for k, _, _, _ in variants()}
+    grid = {k: {'frames': 0, 'slots': 0, 'late': 0, 'hist': {}, 'lat': [], 'capped': 0, 'sd': [0.0, 0]}
+            for k, _, _, _, _ in variants()}
+    stretch_n = []           # today's cadence per frame (the log's)
     def flush():
         if len(stretch_T) <= 40:
             unsim[0] += sum(stretch_r0); unsim[1] += len(stretch_r0)
         if len(stretch_T) > 40:
-            for cap, _, _, _ in variants():
+            for cap, _, _, _, _ in variants():
                 grid[cap]['today'] = grid[cap].get('today', 0.0) + sum(stretch_r0)
                 grid[cap]['secs'] = grid[cap].get('secs', 0) + len(stretch_r0)
-            for cap, n_cap, n_min, cap_ms in variants():
-                g = fgmodel.simulate_grid(stretch_T, P, tail, n_cap=n_cap, n_min=n_min, cap_ms=cap_ms)
+            for cap, n_cap, n_min, cap_ms, gq in variants():
+                g = fgmodel.simulate_grid(stretch_T, P, tail, n_cap=n_cap, n_min=n_min, cap_ms=cap_ms,
+                                          gpu_ms=res['s_cost'] if gq else 0.0, guard=gq == 'g',
+                                          today_levels=stretch_n if gq == 't' else None)
                 G = grid[cap]
                 G['frames'] += g['frames']; G['slots'] += g['slots']; G['late'] += g['late']; G['capped'] += g['capped']
                 G['elapsed'] = G.get('elapsed', 0.0) + g['elapsed']
                 for k, x in g['hist'].items():
                     G['hist'][k] = G['hist'].get(k, 0) + x
                 G['lat'].append((g['lat_p50'], g['lat_p95'], g['frames']))
+                G['sd'][0] += g['step_sd'] ** 2 * g['steps']; G['sd'][1] += g['steps']
             d = fgmodel.simulate_free_display(stretch_T, stretch_c, P, tail, POLICY)
             if d['step_sd'] is not None:
                 disp['sdw'] += d['step_sd'] ** 2 * d['steps']; disp['sdn'] += d['steps']
@@ -67,13 +87,13 @@ def summarise(label, res, tail):
             lat50.append((d['lat_p50'], d['lat_p95'], d['refreshes']))
     for r in rows:
         if prev_t is not None and r['t'] - prev_t > 1500:
-            flush(); stretch_T.clear(); stretch_c.clear(); stretch_r0.clear()
+            flush(); stretch_T.clear(); stretch_c.clear(); stretch_r0.clear(); stretch_n.clear()
         prev_t = r['t']
         if r['free_raw'] >= 1000.0 / P - 0.5:   # 1X: real every refresh, nothing to interpolate
-            flush(); stretch_T.clear(); stretch_c.clear(); stretch_r0.clear()
+            flush(); stretch_T.clear(); stretch_c.clear(); stretch_r0.clear(); stretch_n.clear()
             unsim[0] += r['r0']; unsim[1] += 1
             continue
-        stretch_r0.append(r['r0']); stretch_T.extend(r['T']); stretch_c.extend(r['T'])   # ready when its own time (CPU or GPU) is done
+        stretch_r0.append(r['r0']); stretch_T.extend(r['T']); stretch_c.extend(r['T']); stretch_n.extend(r['n'])   # ready when its own time (CPU or GPU) is done
     flush()
     # today's display: repeats (slots that showed nothing new), synthetic share, real interval jitter
     rep = sum((r['repeat'] or 0) for r in rows)
@@ -113,7 +133,9 @@ def summarise(label, res, tail):
                              'gain_pct': 100.0 * (fps_all / ((G['today'] + unsim[0]) / (G['secs'] + unsim[1])) - 1.0),
                              'late_per_min': 60.0 * G['late'] / secs, 'capped_share': G['capped'] / max(1, G['frames']),
                              'n_hist': {str(k): v for k, v in sorted(G['hist'].items())},
-                             'lat_p50': sum(x[0] * x[2] for x in G['lat']) / w, 'lat_p95': sum(x[1] * x[2] for x in G['lat']) / w}
+                             'lat_p50': sum(x[0] * x[2] for x in G['lat']) / w, 'lat_p95': sum(x[1] * x[2] for x in G['lat']) / w,
+                             'step_sd': (G['sd'][0] / G['sd'][1]) ** 0.5 if G['sd'][1] else None, 'late': G['late'],
+                             'frames': G['frames']}
     out = {
         'grid': grid_out,
         'label': label, 'seconds': secs, 'period_ms': P, 'synth_gpu_ms': res['s_cost'],
@@ -156,6 +178,8 @@ def main(argv):
             CAPS = tuple(float(x) for x in a.split('=', 1)[1].split(',') if x)
         if a.startswith('--margin='):
             fgmodel.MARGIN_FRAC = float(a.split('=', 1)[1])
+        if a.startswith('--synth='):     # S, synthesis + hand-over before a refresh (GPU contention: 3-4 ms)
+            fgmodel.SYNTH_MS = float(a.split('=', 1)[1])
     fgmodel.TAIL_MS = tail
     logs = []
     for a in argv[1:]:
@@ -183,7 +207,7 @@ def main(argv):
               f"late/min logged {s['today_late_frames_per_min']:.1f} model {s['model_today_late_per_min']:.1f}  synth share today {s['today_synth_share']:.2f} free "
               f"{(s['free_synth_share'] or 0):.2f}  GPU-limited (free) {s['free_gpu_limited_share']:.2f}")
         for cap, g in s['grid'].items():
-            name = 'N 2..3' if cap == 23 else ('N<=3 cap ' + str(cap)[1:] + ' ms' if isinstance(cap, str) else 'N<=' + str(cap))
+            name = variant_name(cap)
             print(f"    grid {name}: real fps {g['fps_all']:.1f} ({g['gain_pct']:+.1f} %)  late/min {g['late_per_min']:.1f}  N {g['n_hist']}"
                   f"  latency p50 {g['lat_p50']:.1f} p95 {g['lat_p95']:.1f} ms  capped {100 * g['capped_share']:.1f} %")
         for k, d in s['by_regime'].items():
@@ -200,7 +224,7 @@ def main(argv):
             'gain_short_pct': 100.0 * (sum(s['real_fps_short'] * s['seconds'] for s in summaries) /
                                        sum(s['real_fps_today'] * s['seconds'] for s in summaries) - 1.0),
         }
-        for cap, _, _, _ in variants():
+        for cap, _, _, _, _ in variants():
             gs = [s for s in summaries if cap in s['grid']]
             if gs:
                 tot_t = sum(s['real_fps_today'] * s['seconds'] for s in gs)
@@ -217,6 +241,15 @@ def main(argv):
             k = 'c%g' % c
             print(f"POOLED {secs} s: grid N<=3 cap {c:g} ms {pooled.get(f'gain_grid{k}_pct', 0):+.1f} %"
                   f" ({pooled.get(f'grid{k}_late_per_min', 0):.1f} late/min)")
+        for k in ('q3', 'g3', 'q4', 'g4', 't'):
+            gs = [x for x in summaries if k in x['grid']]
+            w = sum(x['grid'][k]['frames'] for x in gs) or 1
+            sdw = sum((x['grid'][k]['step_sd'] or 0) ** 2 * x['grid'][k]['frames'] for x in gs)
+            print(f"POOLED {secs} s: grid {variant_name(k)} {pooled.get(f'gain_grid{k}_pct', 0):+.1f} %"
+                  f" ({pooled.get(f'grid{k}_late_per_min', 0):.1f} late/min)"
+                  f"  latency p50 {sum(x['grid'][k]['lat_p50'] * x['grid'][k]['frames'] for x in gs) / w:.1f}"
+                  f" p95 {sum(x['grid'][k]['lat_p95'] * x['grid'][k]['frames'] for x in gs) / w:.1f} ms"
+                  f"  content step sd {(sdw / w) ** 0.5:.2f} ms")
         print(f"POOLED {secs} s: free {pooled['gain_free_pct']:+.1f} %  short {pooled['gain_short_pct']:+.1f} %"
               f"  (late-rule calibration: tail {cal[0]} ms, predicted {cal[2]} vs logged {cal[3]} late)")
     with open(out_path, 'w', encoding='utf-8') as fh:

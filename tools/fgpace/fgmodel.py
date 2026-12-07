@@ -211,11 +211,13 @@ def simulate_free_display(T, cpu, P, tail=None, policy='slew'):
             'step_sd': sd, 'steps': len(steps)}
 
 
-def simulate_grid(T, P, tail=None, n_cap=4, hold_one=True, n_min=1, default_frames=3, trace=None, cap_ms=0.0):
-    return _grid(T, P, tail, n_cap, hold_one, n_min, default_frames, trace, cap_ms)
+def simulate_grid(T, P, tail=None, n_cap=4, hold_one=True, n_min=1, default_frames=3, trace=None, cap_ms=0.0,
+                  gpu_ms=0.0, guard=False, today_levels=None):
+    return _grid(T, P, tail, n_cap, hold_one, n_min, default_frames, trace, cap_ms, gpu_ms, guard, today_levels)
 
 
-def _grid(T, P, tail, n_cap, hold_one, n_min, default_frames, trace, cap_ms=0.0):
+def _grid(T, P, tail, n_cap, hold_one, n_min, default_frames, trace, cap_ms=0.0, gpu_ms=0.0, guard=False,
+          today_levels=None):
     """(a') Free running on the refresh grid - the rule of OFXR's free cadence (patch 0160, free_cadence.hpp), mirrored
     here line for line so that replay_free.cpp (the C++ planner on the same frames) gives the same decisions.
 
@@ -232,6 +234,15 @@ def _grid(T, P, tail, n_cap, hold_one, n_min, default_frames, trace, cap_ms=0.0)
     adaptive cadence's own time for it, u_k + (default_frames - 1) * P + own_q + SYNTH_MS (own_q: the LAT_Q of the
     frames' own need, done - their own start; u_k before the planner's hold), is handed back: N = default_frames,
     told_{k-1} + N * P, and today's hold, modelled as a start no earlier than u_{k-1} + N * P.
+    gpu_ms (GPU time of one synthetic): the n_{k-1} - 1 synthetics between frames k-1 and k are queued ahead of frame
+    k+1's GPU work and delay its readiness by (n_{k-1} - 1) * gpu_ms (the physics, guard or not). guard (the planner's
+    GPU-queue guard, `[ofxr] free_cadence_synthesis_us`): samples net of the synthesis queued ahead of their own frame,
+    the lead adds back (N - 1) * gpu_ms for the N it picks (the smallest N that leaves room for it), own need adds the
+    synthesis ahead of the frame itself.
+    today_levels (one cadence per frame, the log's): today on the same physics - N = the frame's logged cadence (1..3),
+    told_{k-1} + N * P, and adaptive cadence's hold (a start no earlier than u_{k-1} + N * P); no planner.
+    step_sd: the sd of (u_k - u_{k-1}) - (told_k - told_{k-1}) in ms, the content time against the shown time per
+    real frame (judder), same metric for every variant.
     Returns real frames, DCS's elapsed time (holds included; a late frame does not hold DCS), slots, the N histogram,
     late count, latency percentiles (frame start to told display). `trace` (a list) gets (N, late) per frame."""
     # Integer nanoseconds, as the planner: the decisions then match replay_free.exe exactly (float ms drift by
@@ -239,7 +250,9 @@ def _grid(T, P, tail, n_cap, hold_one, n_min, default_frames, trace, cap_ms=0.0)
     tail = TAIL_MS if tail is None else tail
     ns = lambda v: int(round(v * 1e6))
     P_ms = P
-    P = ns(P); tail = ns(tail); S = ns(SYNTH_MS); W = ns(LAT_WINDOW_MS); cap = ns(cap_ms)
+    P = ns(P); tail = ns(tail); S = ns(SYNTH_MS); W = ns(LAT_WINDOW_MS); cap = ns(cap_ms); G = ns(gpu_ms)
+    Gp = G if guard else 0     # what the planner counts
+    n_last = 0                 # N of the frame before (synthetics it queued ahead of this frame: n_last - 1)
     capped = 0
     T = [ns(t) for t in T]
     cdiv = lambda a, b: -((-a) // b)
@@ -250,28 +263,45 @@ def _grid(T, P, tail, n_cap, hold_one, n_min, default_frames, trace, cap_ms=0.0)
     late = 0
     slots = 0
     lats = []
+    steps = []
     known = []    # (time the sample is known, sample = done_k - u_{k-1} - hold_k)
     for t in T:
         w = [x for d, x, _ in known if d <= u and u - d <= W]
         hold = 0
-        if len(w) >= 5:
-            lead = pctl(w, LAT_Q) + S - P
-            target = u + lead
+        ahead_real = G * max(0, n_last - 1)     # delays this frame's readiness
+        ahead = Gp * max(0, n_last - 1)         # what the planner counts for it
+        clampn = lambda v: min(max(v, n_min), n_cap)
+        if today_levels is not None:
+            lv = today_levels[len(lats)] if len(lats) < len(today_levels) else None
+            n = min(max(int(lv), 1), 3) if lv else default_frames
+            told = (told_prev + n * P) if told_prev is not None else u + n * P
+            hold = max(0, u_prev + n * P - u) if u_prev is not None else 0
+            u += hold
+        elif len(w) >= 5:
+            base = pctl(w, LAT_Q) + S - P
+            frm = u if told_prev is None else told_prev
+            n = cdiv(u + base - frm, P)
+            if Gp > 0:
+                for _ in range(n_cap):
+                    grown = cdiv(u + base + Gp * (clampn(n) - 1) - frm, P)
+                    if grown <= n:
+                        break
+                    n = grown
             if told_prev is None:
-                n = min(max(cdiv(lead, P), n_min), n_cap)
+                n = clampn(n)
                 told = u + n * P
             else:
-                n = cdiv(target - told_prev, P)
+                target = u + base + Gp * (clampn(n) - 1)
                 if n < n_min:
                     if hold_one:
-                        own_q = pctl([o for d, _, o in known if d <= u and u - d <= W], LAT_Q)
+                        own_q = pctl([o for d, _, o in known if d <= u and u - d <= W], LAT_Q) + ahead
                         # half a period short of the edge, and never past this frame's own deadline
                         hold = max(0, min(told_prev + n_min * P - target - P // 2, told_prev + P - S - u - own_q))
                         u += hold
                     n = n_min
                 n = min(n, n_cap)
                 told = told_prev + n * P
-            if cap > 0 and told - (u - hold) - (default_frames - 1) * P -                     pctl([o for d, _, o in known if d <= u - hold and u - hold - d <= W], LAT_Q) - S > cap:
+            if cap > 0 and told - (u - hold) - (default_frames - 1) * P - ahead -                     pctl([o for d, _, o in known if d <= u - hold and u - hold - d <= W], LAT_Q) - S > cap:
                 u -= hold
                 n = default_frames
                 told = (told_prev + n * P) if told_prev is not None else u + n * P
@@ -284,7 +314,8 @@ def _grid(T, P, tail, n_cap, hold_one, n_min, default_frames, trace, cap_ms=0.0)
         if told_prev is not None:
             hist[n] = hist.get(n, 0) + 1
             slots += n
-        done = u + t + tail
+        done = u + t + tail + ahead_real
+        n_last = n
         is_late = False
         if told_prev is not None:
             deadline = told_prev + P - S
@@ -295,17 +326,20 @@ def _grid(T, P, tail, n_cap, hold_one, n_min, default_frames, trace, cap_ms=0.0)
                 slots += lost
                 told += lost * P
         if u_prev is not None:
-            known.append((done, done - u_prev - hold, done - u))   # less the planner's own hold of this frame; own
+            known.append((done, done - u_prev - hold - ahead, done - u - ahead))   # less the planner's own hold of this frame; own
             if len(known) > 600:
                 del known[:100]
         if trace is not None:
             trace.append((n, 1 if is_late else 0))
         lats.append(told - u)
+        if told_prev is not None:
+            steps.append(((u - u_prev) - (told - told_prev)) / 1e6)
         told_prev = told
         u_prev = u
         u += t
     return {'frames': len(T), 'slots': slots, 'elapsed': u / 1e6, 'hist': hist, 'late': late, 'capped': capped,
-            'lat_p50': pctl(lats, 0.5) / 1e6, 'lat_p95': pctl(lats, 0.95) / 1e6}
+            'lat_p50': pctl(lats, 0.5) / 1e6, 'lat_p95': pctl(lats, 0.95) / 1e6,
+            'step_sd': st.pstdev(steps) if len(steps) > 1 else 0.0, 'steps': len(steps)}
 
 
 def today_late_check(v, P, tail):
