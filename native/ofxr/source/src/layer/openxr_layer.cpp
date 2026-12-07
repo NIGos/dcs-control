@@ -19313,6 +19313,28 @@ void apply_scene_change(const std::shared_ptr<SessionState>& state) noexcept {
     }
 }
 
+// DCS Control (0157): what apply_live_frame_multiplier's quarter-second poll
+// reads: the live watcher's reading of the two keys (read_ofxr_section on its
+// own thread, whenever the file changed), else the file itself, as before,
+// while no watcher has a reading. `file_read` (optional) tells which.
+[[nodiscard]] xrfg::implicit_layer::OfxrSectionValues frame_multiplier_poll_values(
+    bool* file_read = nullptr) noexcept {
+    xrfg::implicit_layer::OfxrSectionValues values{};
+    xrfg::embedded::LiveFrameMultiplierIni live{};
+    const bool from_watcher = xrfg::embedded::live_frame_multiplier_ini(live);
+    if (from_watcher) {
+        values.found = live.found;
+        values.triple_frame_gen = live.triple_frame_gen;
+        values.adaptive_frame_gen = live.adaptive_frame_gen;
+    } else {
+        values = xrfg::implicit_layer::read_ofxr_section(current_layer_directory());
+    }
+    if (file_read != nullptr) {
+        *file_read = !from_watcher;
+    }
+    return values;
+}
+
 void apply_live_frame_multiplier(
     const std::shared_ptr<SessionState>& state,
     bool use_continuous_presenter) noexcept {
@@ -19348,7 +19370,9 @@ void apply_live_frame_multiplier(
         xrfg::implicit_layer::OfxrSectionValues ini_values{};
         if (now >= state->triple_poll_at) {
             state->triple_poll_at = now + std::chrono::milliseconds(250);
-            ini_values = xrfg::implicit_layer::read_ofxr_section(current_layer_directory());
+            // DCS Control (0157): the live watcher's reading of the same two
+            // keys; the file itself only while no watcher has one.
+            ini_values = frame_multiplier_poll_values();
         }
         if (ini_values.found) {
             ini_triple = ini_values.triple_frame_gen;
@@ -22115,6 +22139,18 @@ XRAPI_ATTR XrResult XRAPI_CALL layer_end_frame(
 }
 
 }  // namespace
+
+// DCS Control (0157): private, for the live-ini test: one read of the frame
+// multiplier's poll (frame_multiplier_poll_values, as
+// apply_live_frame_multiplier makes it): found (bit 0), triple_frame_gen
+// (bit 1), adaptive_frame_gen (bit 2), and bit 3 when it read the file itself
+// (no watcher reading).
+extern "C" __declspec(dllexport) int OFXR_FrameMultiplierPollV1() noexcept {
+    bool file_read = false;
+    const auto values = frame_multiplier_poll_values(&file_read);
+    return (values.found ? 1 : 0) | (values.triple_frame_gen ? 2 : 0) |
+        (values.adaptive_frame_gen ? 4 : 0) | (file_read ? 8 : 0);
+}
 
 extern "C" __declspec(dllexport) XRAPI_ATTR XrResult XRAPI_CALL xrNegotiateLoaderApiLayerInterface(
     const XrNegotiateLoaderInfo* loader_info,

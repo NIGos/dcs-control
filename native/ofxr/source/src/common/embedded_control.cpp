@@ -198,6 +198,39 @@ void publish_live_overlay(const OverlayIniValues* values) noexcept {
 }
 }
 
+// DCS Control (0157): the frame multiplier's two keys as the newest watcher
+// read them; see live_frame_multiplier_ini. Dropped with the overlay's
+// reading when the last watcher goes.
+namespace {
+struct LiveMultiplierIni {
+    std::mutex mutex;
+    LiveFrameMultiplierIni values;
+    bool known{};
+};
+LiveMultiplierIni& live_multiplier() { static LiveMultiplierIni state; return state; }
+void publish_live_multiplier(const LiveFrameMultiplierIni* values) noexcept {
+    try {
+        auto& multiplier = live_multiplier();
+        std::scoped_lock lock(multiplier.mutex);
+        multiplier.known = values != nullptr;
+        if (values != nullptr) multiplier.values = *values;
+    } catch (...) {
+    }
+}
+}
+
+bool live_frame_multiplier_ini(LiveFrameMultiplierIni& values) noexcept {
+    try {
+        auto& multiplier = live_multiplier();
+        std::scoped_lock lock(multiplier.mutex);
+        if (!multiplier.known) return false;
+        values = multiplier.values;
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
 bool live_overlay_ini(OverlayIniValues& values) noexcept {
     try {
         auto& overlay = live_overlay();
@@ -224,6 +257,7 @@ struct LiveIniWatcher::Impl {
     std::array<std::wstring, implicit_layer::kOfxrStartOnlyKeys.size()> baseline{};
     std::uint32_t start_only_logged{};
     bool overlay_published{}; // DCS Control (0149)
+    bool multiplier_published{}; // DCS Control (0157)
 
     // DCS Control (0149): one more watcher alive; the last one gone drops the
     // overlay's reading.
@@ -239,6 +273,7 @@ struct LiveIniWatcher::Impl {
             if (--overlay.watchers <= 0) {
                 overlay.watchers = 0;
                 overlay.known = false;
+                publish_live_multiplier(nullptr); // DCS Control (0157)
             }
         } catch (...) {
         }
@@ -255,6 +290,17 @@ struct LiveIniWatcher::Impl {
         overlay_published = true;
     }
 
+    // DCS Control (0157): the frame multiplier's keys from a read of the
+    // [ofxr] section (found or not), for apply_live_frame_multiplier.
+    void publish_multiplier(const implicit_layer::OfxrSectionValues& values) noexcept {
+        LiveFrameMultiplierIni multiplier;
+        multiplier.found = values.found;
+        multiplier.triple_frame_gen = values.triple_frame_gen;
+        multiplier.adaptive_frame_gen = values.adaptive_frame_gen;
+        publish_live_multiplier(&multiplier);
+        multiplier_published = true;
+    }
+
     void poll(bool first) noexcept {
         try {
             WIN32_FILE_ATTRIBUTE_DATA data{};
@@ -263,6 +309,10 @@ struct LiveIniWatcher::Impl {
                 // (its defaults) itself, as it did before.
                 publish_live_overlay(nullptr);
                 overlay_published = false;
+                // DCS Control (0157): and none for the frame multiplier: its
+                // poll reads the (missing) file itself, as before.
+                publish_live_multiplier(nullptr);
+                multiplier_published = false;
                 return;
             }
             const std::uint64_t size =
@@ -270,6 +320,12 @@ struct LiveIniWatcher::Impl {
             if (stamped && CompareFileTime(&data.ftLastWriteTime, &last_write) == 0 && size == last_size) {
                 // DCS Control (0149): back after a poll that found no file.
                 if (!overlay_published) publish_overlay();
+                // DCS Control (0157): likewise, with one read of the section.
+                if (!multiplier_published) {
+                    auto& c = control();
+                    std::scoped_lock io_lock(c.io_mutex);
+                    publish_multiplier(implicit_layer::read_ofxr_section(directory));
+                }
                 return;
             }
             auto& c = control();
@@ -282,6 +338,9 @@ struct LiveIniWatcher::Impl {
                 // again at the next poll, this included).
                 publish_overlay();
                 values = implicit_layer::read_ofxr_section(directory);
+                // DCS Control (0157): this read is the frame multiplier's too,
+                // a read without a section included (its poll skips it).
+                publish_multiplier(values);
                 // No section (a file being written in place): read again next time.
                 if (!values.found) return;
                 adoption = adopt_live(live_flow_of(values), first);
@@ -416,6 +475,15 @@ int exchange_live_reset_prime_private(int value) noexcept {
 // next xrEndFrame.
 extern "C" __declspec(dllexport) int OFXR_LiveDiagVramV1() noexcept {
     return xrfg::embedded::live_diag_vram();
+}
+
+// DCS Control (0157): private, for the live-ini test: the frame multiplier's
+// reading as the live watcher last published it: -1 none, else found (bit 0),
+// triple_frame_gen (bit 1), adaptive_frame_gen (bit 2).
+extern "C" __declspec(dllexport) int OFXR_LiveFrameMultiplierV1() noexcept {
+    xrfg::embedded::LiveFrameMultiplierIni values;
+    if (!xrfg::embedded::live_frame_multiplier_ini(values)) return -1;
+    return (values.found ? 1 : 0) | (values.triple_frame_gen ? 2 : 0) | (values.adaptive_frame_gen ? 4 : 0);
 }
 
 // DCS Control (0123): the live contract of the generated-frame settings, which

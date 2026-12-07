@@ -108,6 +108,21 @@ int exchange_live_reset_prime_private(int value) noexcept;
 // the overlay by OpenXrFpsOverlay::set_ini_source.
 [[nodiscard]] bool live_overlay_ini(OverlayIniValues& values) noexcept;
 
+// DCS Control (0157): [ofxr] triple_frame_gen and adaptive_frame_gen as the
+// live watcher last read them with read_ofxr_section (the same function and
+// file the session's quarter-second poll in apply_live_frame_multiplier read
+// on the render thread), off every frame thread. `found` false: the watcher's
+// last read found the file without an [ofxr] section (the poll then changes
+// nothing, as before). The function returns false while no watcher has a
+// reading (none made yet or all destroyed, or the file could not be found at
+// the last poll): the poll then reads the file itself, as before.
+struct LiveFrameMultiplierIni {
+    bool found{};
+    bool triple_frame_gen{};
+    bool adaptive_frame_gen{};
+};
+[[nodiscard]] bool live_frame_multiplier_ini(LiveFrameMultiplierIni& values) noexcept;
+
 // DCS Control (0066): one per session. It reads ofxr_bridge.ini once when made
 // (on the xrCreateSession thread), then every 250 ms on a thread of its own:
 // only when the file's time or size changed, and then the [ofxr] section in

@@ -104,6 +104,27 @@ int main(int argc, char** argv) {
         }
         module = LoadLibraryW(dll.c_str());
         require(module != nullptr, "load exact candidate DLL");
+        if (live_ini) {
+            // DCS Control (0157): before any session there is no live watcher:
+            // the frame multiplier's poll reads the file itself (bit 3), and
+            // takes its values from it (found, triple, adaptive).
+            using MultiplierPoll = int (*)();
+            const auto poll =
+                reinterpret_cast<MultiplierPoll>(GetProcAddress(module, "OFXR_FrameMultiplierPollV1"));
+            require(poll != nullptr, "frame multiplier poll export (0157)");
+            std::string start_ini;
+            {
+                std::ifstream in(root / L"ofxr_bridge.ini", std::ios::binary);
+                start_ini.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+            }
+            {
+                std::ofstream(root / L"ofxr_bridge.ini", std::ios::binary | std::ios::trunc)
+                    << "[ofxr]\ntriple_frame_gen=1\nadaptive_frame_gen=1\n";
+            }
+            require(poll() == (1 | 2 | 4 | 8), "multiplier poll: no watcher, the file's values (0157)");
+            { std::ofstream(root / L"ofxr_bridge.ini", std::ios::binary | std::ios::trunc) << start_ini; }
+            require(poll() == (1 | 8), "multiplier poll: no watcher, the start file (0157)");
+        }
         const auto negotiate = reinterpret_cast<PFN_xrNegotiateLoaderApiLayerInterface>(
             GetProcAddress(module, "xrNegotiateLoaderApiLayerInterface"));
         require(negotiate != nullptr, "negotiation export");
@@ -299,6 +320,50 @@ int main(int argc, char** argv) {
             const auto live_diag_vram =
                 reinterpret_cast<LiveDiagVram>(GetProcAddress(module, "OFXR_LiveDiagVramV1"));
             require(live_diag_vram != nullptr && live_diag_vram() == 1, "live ini: diag_vram taken in live");
+            // DCS Control (0157): the frame multiplier's keys come from the
+            // watcher's read of the same file (found, triple and adaptive
+            // missing: off), the render thread's poll takes them from there.
+            using LiveMultiplier = int (*)();
+            const auto live_multiplier =
+                reinterpret_cast<LiveMultiplier>(GetProcAddress(module, "OFXR_LiveFrameMultiplierV1"));
+            require(live_multiplier != nullptr && live_multiplier() == 1,
+                "live ini: the frame multiplier's reading is the watcher's (found, 2X, adaptive off)");
+            // The render thread's poll (apply_live_frame_multiplier) takes it
+            // from the watcher, not the file (bit 3 clear).
+            using MultiplierPoll = int (*)();
+            const auto multiplier_poll =
+                reinterpret_cast<MultiplierPoll>(GetProcAddress(module, "OFXR_FrameMultiplierPollV1"));
+            require(multiplier_poll != nullptr && multiplier_poll() == 1,
+                "live ini: the multiplier poll takes the watcher's reading (0157)");
+            {
+                const auto replace = [&](const std::string& text) {
+                    const auto temporary = root / L"ofxr_bridge.ini.tmp";
+                    { std::ofstream(temporary, std::ios::binary | std::ios::trunc) << text; }
+                    require(MoveFileExW(temporary.c_str(), (root / L"ofxr_bridge.ini").c_str(),
+                                MOVEFILE_REPLACE_EXISTING) != FALSE,
+                        "live ini: replace the ini (0157)");
+                };
+                const auto reads = [&](int expected) {
+                    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+                    while (live_multiplier() != expected && std::chrono::steady_clock::now() < until) {
+                        Sleep(20);
+                    }
+                    return live_multiplier() == expected;
+                };
+                // A file without [ofxr]: a reading with found off (the poll
+                // changes nothing, as after its own read of such a file).
+                replace("[diagnostics]\nlogging_enabled=1\n[overlay]\nposition=off\n");
+                require(reads(0), "live ini: a file without [ofxr] reads as not found (0157)");
+                // Gone: no reading (the poll reads the file itself, as before).
+                require(DeleteFileW((root / L"ofxr_bridge.ini").c_str()) != FALSE, "live ini: remove the ini");
+                require(reads(-1), "live ini: no file, no reading (0157)");
+                require(multiplier_poll() == 8,
+                    "live ini: no reading, the poll reads the (missing) file itself (0157)");
+                // Back as it was: found again, the flow keys unchanged.
+                replace(live_ini_written);
+                require(reads(1), "live ini: the file back, the reading back (0157)");
+                require(multiplier_poll() == 1, "live ini: the poll back on the watcher's reading (0157)");
+            }
             // DCS Control (0123): the live contract DCS Control looks for.
             const auto* contract = reinterpret_cast<const char*>(GetProcAddress(module, "OFXR_LiveFgContract"));
             require(contract != nullptr && std::string(contract) == "DCSC-OFXR-LIVE-FG/2",
