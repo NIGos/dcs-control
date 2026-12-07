@@ -9,8 +9,14 @@
 // through DX11Renderer vt[37], dx11backend 0x14d30). Each item call is bracketed with __rdtsc (exclusive of nothing:
 // the item's whole work), each render call too (the view's loop, items plus the loop's own work).
 // Grouping: the pass the render thread is in (diag_kit.h dpass: G-buffer, cascades, flat shadows, other) and, in the
-// G-buffer, the view: the ordinal of the depth target bound at the render call among those seen this frame (DCS renders
-// periphery L, periphery R, focus L, focus R [M memory note dcs-depth-targets]; 4 = a fifth target).
+// G-buffer, the view: DCS's own per-view depth target bound at the render call (each HMD view has its own persistent
+// depth texture, bound only inside its passes [M memory note dcs-depth-targets]). Review 3: the view is that texture's
+// identity, not its ordinal among the targets seen this frame (a skipped view shifted every later one and could move a
+// periphery view into the focus pair, flipping the FocusTwin verdict). ViewMap learns texture -> HMD view from a frame
+// with exactly four G-buffer depth textures in the QV shape (two equal periphery widths, then two equal larger focus
+// widths; DCS renders periphery L, periphery R, focus L, focus R) and keeps it while later frames skip, add (MFD sensor
+// views in F1) or reorder views; a texture it does not know is view 4 "other" (not counted as focus). A new clean
+// four-target frame with other textures (a resize, a new mission) relearns.
 // Empty items: on every TerrainItemsEmptyEvery-th frame each indirect draw an Instancer2 item issues gets its
 // InstanceCount (4 bytes at args offset + 4) copied into a buffer of ours (CopySubresourceRegion on DCS's immediate
 // context, no binding changed), read back later without waiting; an item whose indirect draws all had 0 instances is
@@ -20,9 +26,12 @@
 //
 // Decision thresholds (REPORT.md B1), printed with the summary:
 //   G-buffer item mean >= 1.6 us  -> a G-buffer terrain recorder can pay (up to ~1.5 ms); below: NO-GO;
-//   focus views (2 + 3) loop >= 3.0 ms per frame -> FocusTwin reopens; below: stays closed.
+//   focus views (2 + 3) loop >= 3.0 ms per frame, NET -> FocusTwin reopens; below: stays closed.
 // The timer floor (two back-to-back __rdtsc, measured at install) is printed; per-item means are given raw and with the
-// floor taken off.
+// floor taken off. Review 3: the focus loop contains this instrument's own per-item work (two __rdtsc, the thread check,
+// the histogram), so the verdict uses the loop net of it: items timed in views 2 + 3 per frame x the per-item overhead
+// measured at install (ItemOverheadTicks: the item path around an empty call, against the empty call alone). The
+// hook's extra call level is not in that figure (a few ns per item). Both the raw and the net loop are printed.
 //
 // Included once from main.cpp (main/features.inc, after diag_kit.h) inside its anonymous namespace.
 #pragma once
@@ -37,12 +46,39 @@ constexpr uint32_t kRendVt = 0xb2a60, kRendIndirect = 0x14d30;  // dx11backend D
 constexpr int kTerrSlot = 6, kMatSlot = 8, kIndSlot = 37;
 
 constexpr int kGroups = 4;  // gbuffer, cascades, flat, other
-constexpr int kViews = 5;   // G-buffer depth-target ordinal 0..3, 4 = more; other groups use 0
+constexpr int kViews = 5;   // G-buffer HMD view 0..3 by depth texture identity, 4 = other; other groups use 0
 constexpr int kCls = 2;     // 0 patch (MetaMaterial), 1 Instancer2
 constexpr int kBins = 32;   // per-item histogram, 0.25 us per bin, the last one open
 const char* const kGroupNames[kGroups] = {"gbuffer", "cascades", "flat", "other"};
 const char* const kClsNames[kCls] = {"patch", "inst"};
-const char* const kViewNames[kViews] = {"periph-L", "periph-R", "focus-L", "focus-R", "extra"};
+const char* const kViewNames[kViews] = {"periph-L", "periph-R", "focus-L", "focus-R", "other"};
+
+// Texture -> HMD view (pure; offline tested). See the header.
+struct ViewMap {
+  const void* tex[4] = {};
+  uint32_t w[4] = {};
+  bool learnt = false;
+  uint64_t learns = 0;
+  // A frame's G-buffer depth textures (distinct, first-bind order) and their widths: learnt when it has the QV shape.
+  bool Learn(const void* const* t, const uint32_t* wd, int n) {
+    if (n != 4 || !(wd[0] == wd[1] && wd[2] == wd[3] && wd[2] > wd[0])) return false;
+    for (int i = 0; i < 4; ++i)
+      if (!t[i]) return false;
+    bool same = learnt;
+    for (int i = 0; i < 4; ++i) same = same && tex[i] == t[i];
+    if (same) return true;
+    for (int i = 0; i < 4; ++i) tex[i] = t[i], w[i] = wd[i];
+    learnt = true;
+    ++learns;
+    return true;
+  }
+  int Lookup(const void* t) const {
+    if (!learnt || !t) return 4;
+    for (int i = 0; i < 4; ++i)
+      if (tex[i] == t) return i;
+    return 4;
+  }
+};
 
 inline int GroupOf(int bucket) {
   switch (bucket) {
@@ -90,6 +126,7 @@ std::atomic<int> g_inHook{0};
 std::atomic<int> g_emptyEvery{8};
 double g_tscHzLocal = 0;
 double g_floorTicks = 0;
+double g_itemOvhTicks = 0;  // the instrument's own work per timed item (ItemOverheadTicks, at install)
 
 ID3D11Device* g_dev = nullptr;          // AddRef'd while installed
 ID3D11DeviceContext* g_ctx = nullptr;
@@ -105,8 +142,10 @@ int g_group = 3, g_view = 0;
 bool g_inItem = false;
 int g_itemCls = 0;
 uint32_t g_itemSerial = 0;
-void* g_dsv[8] = {};
-int g_ndsv = 0;
+ViewMap g_map;
+const void* g_ftex[8] = {};  // this frame's G-buffer depth textures (identity only, no reference held)
+uint32_t g_fw[8] = {};
+int g_nf = 0;
 // Worker handshake: the render thread hands its accumulator over at a frame boundary.
 std::atomic<bool> g_swapReq{false}, g_swapDone{false};
 Acc g_taken;
@@ -216,19 +255,33 @@ void NewFrame(uint64_t fc) {
     ++g_acc.sampledFrames;
   else
     ++g_acc.timedFrames;
-  g_ndsv = 0;
+  g_map.Learn(g_ftex, g_fw, g_nf);  // the frame that ended: a clean four-view frame (re)learns the map
+  g_nf = 0;
   g_itemSerial = 0;
 }
 
+// The HMD view of the G-buffer render call: the bound depth texture looked up in the learnt map.
 int ViewOfDsv() {
-  if (!g_ctx) return 0;
+  if (!g_ctx) return 4;
   ID3D11DepthStencilView* d = nullptr;
   g_ctx->OMGetRenderTargets(0, nullptr, &d);
-  if (d) d->Release();  // the pointer is an identity only
-  for (int i = 0; i < g_ndsv; ++i)
-    if (g_dsv[i] == d) return i < 4 ? i : 4;
-  if (g_ndsv < 8) g_dsv[g_ndsv++] = d;
-  return g_ndsv - 1 < 4 ? g_ndsv - 1 : 4;
+  if (!d) return 4;
+  ID3D11Resource* r = nullptr;
+  d->GetResource(&r);
+  d->Release();
+  if (!r) return 4;
+  r->Release();  // the pointer is an identity only: DCS holds its depth targets
+  const void* t = r;
+  int i = 0;
+  while (i < g_nf && g_ftex[i] != t) ++i;
+  if (i == g_nf && g_nf < 8) {
+    D3D11_RESOURCE_DIMENSION dim = D3D11_RESOURCE_DIMENSION_UNKNOWN;
+    r->GetType(&dim);
+    D3D11_TEXTURE2D_DESC td{};
+    if (dim == D3D11_RESOURCE_DIMENSION_TEXTURE2D) static_cast<ID3D11Texture2D*>(r)->GetDesc(&td);
+    g_ftex[g_nf] = t, g_fw[g_nf] = td.Width, ++g_nf;
+  }
+  return g_map.Lookup(t);
 }
 
 inline bool OnRt() { return GetCurrentThreadId() == dpass::g_rt.load(std::memory_order_relaxed); }
@@ -257,6 +310,17 @@ void __fastcall TerrHook(void* self, int shading, void* ctx, uint32_t flags) {
   g_inHook.fetch_sub(1, std::memory_order_relaxed);
 }
 
+// One item's bookkeeping (also timed by ItemOverheadTicks).
+inline void Account(Cell& c, uint64_t dt, bool sampled, double tscHz) {
+  ++c.items;
+  if (!sampled) {
+    ++c.timedItems;
+    c.ticks += dt;
+    const double us = tscHz > 0 ? dt * 1e6 / tscHz : 0;
+    int b = static_cast<int>(us * 4.0);
+    c.hist[b < 0 ? 0 : b >= kBins ? kBins - 1 : b]++;
+  }
+}
 inline void Item(MatFn orig, int cls, void* mat, void* item, void* ctx, void* r) {
   if (!g_on.load(std::memory_order_relaxed) || g_depth == 0 || g_inItem || !OnRt()) return orig(mat, item, ctx, r);
   g_inItem = true;
@@ -266,15 +330,7 @@ inline void Item(MatFn orig, int cls, void* mat, void* item, void* ctx, void* r)
   const uint64_t dt = __rdtsc() - t0;
   g_inItem = false;
   ++g_itemSerial;
-  Cell& c = g_acc.c[g_group][g_view][cls];
-  ++c.items;
-  if (!g_sampled) {
-    ++c.timedItems;
-    c.ticks += dt;
-    const double us = g_tscHzLocal > 0 ? dt * 1e6 / g_tscHzLocal : 0;
-    int b = static_cast<int>(us * 4.0);
-    c.hist[b < 0 ? 0 : b >= kBins ? kBins - 1 : b]++;
-  }
+  Account(g_acc.c[g_group][g_view][cls], dt, g_sampled, g_tscHzLocal);
 }
 void __fastcall MatHook(void* mat, void* item, void* ctx, void* r) { Item(g_matOrig, 0, mat, item, ctx, r); }
 void __fastcall InstHook(void* mat, void* item, void* ctx, void* r) { Item(g_instOrig, 1, mat, item, ctx, r); }
@@ -323,6 +379,32 @@ double TimerFloorTicks() {
   return static_cast<double>(best);
 }
 
+// The instrument's work per timed item, in ticks: the item path (thread check, two __rdtsc, Account) around an empty
+// call, minus the empty call alone; the lower of 5 runs of 2000 (a preempted run only raises it).
+volatile int g_emptyItemSink = 0;
+__declspec(noinline) void __fastcall EmptyItem(void*, void*, void*, void*) { g_emptyItemSink = 0; }
+double ItemOverheadTicks(double tscHz) {
+  MatFn volatile fn = &EmptyItem;
+  Cell scratch;
+  double best = 1e30;
+  for (int rep = 0; rep < 5; ++rep) {
+    const uint64_t a0 = __rdtsc();
+    for (int i = 0; i < 2000; ++i) {
+      volatile DWORD tid = GetCurrentThreadId();
+      (void)tid;
+      const uint64_t t0 = __rdtsc();
+      fn(nullptr, nullptr, nullptr, nullptr);
+      Account(scratch, __rdtsc() - t0, false, tscHz);
+    }
+    const uint64_t a1 = __rdtsc();
+    for (int i = 0; i < 2000; ++i) fn(nullptr, nullptr, nullptr, nullptr);
+    const uint64_t a2 = __rdtsc();
+    const double per = (static_cast<double>(a1 - a0) - static_cast<double>(a2 - a1)) / 2000.0;
+    if (per < best) best = per;
+  }
+  return best > 0 ? best : 0.0;
+}
+
 void Unhook() {
   if (g_terrSlot) UnhookSlot(g_terrSlot, reinterpret_cast<void*>(g_terrOrig)), g_terrSlot = nullptr;
   if (g_matSlot) UnhookSlot(g_matSlot, reinterpret_cast<void*>(g_matOrig)), g_matSlot = nullptr;
@@ -345,6 +427,9 @@ std::string Install(double tscHz) {
   if (!why.empty()) return why;
   g_tscHzLocal = tscHz;
   g_floorTicks = TimerFloorTicks();
+  g_itemOvhTicks = ItemOverheadTicks(tscHz);
+  g_map = ViewMap{};
+  g_nf = 0;
   g_dev = perfmon::DcsDevice();
   if (g_dev) {
     g_dev->GetImmediateContext(&g_ctx);
@@ -422,10 +507,12 @@ inline double HistQ(const uint64_t* h, double q) {
 }
 struct Verdict {
   double gbItemUs = 0, gbPatchUs = 0, gbInstUs = 0;  // floor taken off
-  double focusMs = 0;                                // views 2 + 3 loop per frame
+  double focusRawMs = 0;                             // views 2 + 3 loop per frame, as timed
+  double focusItems = 0;                             // items timed in views 2 + 3 per timed frame
+  double focusMs = 0;                                // the same net of the instrument's per-item work (the verdict)
   bool recorderGo = false, twinReopen = false;
 };
-inline Verdict Decide(const Acc& a, double tscHz, double floorTicks) {
+inline Verdict Decide(const Acc& a, double tscHz, double floorTicks, double itemOvhTicks = 0) {
   Verdict r;
   if (tscHz <= 0) return r;
   const double us = 1e6 / tscHz;
@@ -439,23 +526,30 @@ inline Verdict Decide(const Acc& a, double tscHz, double floorTicks) {
   r.gbInstUs = mean(t[1], n[1]);
   r.gbItemUs = mean(t[0] + t[1], n[0] + n[1]);
   const double tf = a.timedFrames ? static_cast<double>(a.timedFrames) : 1.0;
-  r.focusMs = (a.v[0][2].ticks + a.v[0][3].ticks) * us / 1000.0 / tf;
+  r.focusRawMs = (a.v[0][2].ticks + a.v[0][3].ticks) * us / 1000.0 / tf;
+  uint64_t fi = 0;
+  for (int v = 2; v <= 3; ++v)
+    for (int c = 0; c < kCls; ++c) fi += a.c[0][v][c].timedItems;
+  r.focusItems = fi / tf;
+  r.focusMs = std::max(0.0, r.focusRawMs - r.focusItems * itemOvhTicks * us / 1000.0);
   r.recorderGo = r.gbItemUs >= 1.6;
   r.twinReopen = r.focusMs >= 3.0;
   return r;
 }
 // The summary lines: "terrain items: ..." (one), "terrain items view: ..." (one per group/view with items),
 // "terrain items B1: ..." (the verdict). Every per-frame figure divides by the frames it was measured in.
-inline std::vector<std::string> FormatLines(const Acc& a, double sec, double tscHz, double floorTicks) {
+inline std::vector<std::string> FormatLines(const Acc& a, double sec, double tscHz, double floorTicks,
+                                            double itemOvhTicks = 0) {
   std::vector<std::string> out;
   char b[512];
   const double us = tscHz > 0 ? 1e6 / tscHz : 0;
   snprintf(b, sizeof(b),
-           "terrain items: sec=%.1f frames=%llu timed=%llu sampled=%llu read=%llu lost=%llu overflow=%llu floor_ns=%.1f",
+           "terrain items: sec=%.1f frames=%llu timed=%llu sampled=%llu read=%llu lost=%llu overflow=%llu floor_ns=%.1f "
+           "item_ovh_ns=%.1f",
            sec, static_cast<unsigned long long>(a.frames), static_cast<unsigned long long>(a.timedFrames),
            static_cast<unsigned long long>(a.sampledFrames), static_cast<unsigned long long>(a.readFrames),
            static_cast<unsigned long long>(a.lostFrames), static_cast<unsigned long long>(a.overflow),
-           floorTicks * us * 1000.0);
+           floorTicks * us * 1000.0, itemOvhTicks * us * 1000.0);
   out.push_back(b);
   const double f = a.frames ? static_cast<double>(a.frames) : 1.0;
   const double tf = a.timedFrames ? static_cast<double>(a.timedFrames) : 1.0;
@@ -464,8 +558,12 @@ inline std::vector<std::string> FormatLines(const Acc& a, double sec, double tsc
       const ViewCell& vc = a.v[g][v];
       if (!vc.calls) continue;
       std::string s;
-      snprintf(b, sizeof(b), "terrain items view: group=%s view=%d(%s) calls=%.2f loop_ms=%.3f", kGroupNames[g], v,
-               g == 0 ? kViewNames[v] : "all", vc.calls / f, vc.ticks * us / 1000.0 / tf);
+      uint64_t vi = 0;
+      for (int c = 0; c < kCls; ++c) vi += a.c[g][v][c].timedItems;
+      const double loopMs = vc.ticks * us / 1000.0 / tf;
+      snprintf(b, sizeof(b), "terrain items view: group=%s view=%d(%s) calls=%.2f loop_ms=%.3f loop_net_ms=%.3f",
+               kGroupNames[g], v, g == 0 ? kViewNames[v] : "all", vc.calls / f, loopMs,
+               std::max(0.0, loopMs - vi / tf * itemOvhTicks * us / 1000.0));
       s += b;
       for (int c = 0; c < kCls; ++c) {
         const Cell& x = a.c[g][v][c];
@@ -485,11 +583,12 @@ inline std::vector<std::string> FormatLines(const Acc& a, double sec, double tsc
       }
       out.push_back(s);
     }
-  const Verdict r = Decide(a, tscHz, floorTicks);
+  const Verdict r = Decide(a, tscHz, floorTicks, itemOvhTicks);
   snprintf(b, sizeof(b),
            "terrain items B1: gbuffer_item_us=%.3f patch_us=%.3f inst_us=%.3f -> gbuffer recorder %s (threshold 1.6 us); "
-           "focus_loop_ms=%.3f -> FocusTwin %s (threshold 3.0 ms per frame, views 2+3)",
-           r.gbItemUs, r.gbPatchUs, r.gbInstUs, r.recorderGo ? "GO" : "NO-GO", r.focusMs,
+           "focus_loop_ms=%.3f focus_items=%.1f focus_loop_net_ms=%.3f -> FocusTwin %s (threshold 3.0 ms per frame on "
+           "the net loop, views 2+3 by depth target identity)",
+           r.gbItemUs, r.gbPatchUs, r.gbInstUs, r.recorderGo ? "GO" : "NO-GO", r.focusRawMs, r.focusItems, r.focusMs,
            r.twinReopen ? "REOPEN" : "stays closed");
   out.push_back(b);
   return out;

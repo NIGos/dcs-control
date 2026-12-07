@@ -18,6 +18,22 @@
 //         waiting, ring of 4), giving GPU ms per bucket. One "blackbox:" line every BlackBoxSec seconds (format:
 //         FormatLine; parser: tools\diag_report.py blackbox). The line ends with self_us: the render-thread time of this
 //         instrument's own callbacks per frame, measured in place (the cost check for shipping it on).
+//         GPU attribution (review 3): stamp i's bucket owns [t_i, t_i+1), so GPU idle time and bubbles between two
+//         stamps (the GPU waiting for the CPU, a queue drain, a present) are charged to the bucket of the stamp BEFORE
+//         the gap, silently: a bucket's GPU ms is "GPU time from its first command to the next bucket's", not its busy
+//         time. The "blackbox: on" line and tools\diag_report.py say so.
+//         d3d11 table toggles (review 3, finding confirmed): the read-back is GetData with DONOTFLUSH on DCS's
+//         immediate context, and DONOTFLUSH does NOT keep d3d11 from toggling: on WARP the first GetData after
+//         recorded work writes d3d11's "after flush" variants into 24 draw / copy / update / clear entries
+//         (test/diag_test.h BoxToggle: GetData 24 entries, the Flush after it 0, the next clear 24 back). The poll
+//         therefore copies the table first and, when a read-back changed it, puts it back the way d3d11 itself does at
+//         DCS's next draw: one getter (re-validation) and one private 16-byte upload through the current entry
+//         (as early_shaders.h Normalize / fixation_depth.h NormalizeTable). After that the table equals the copy
+//         (counted). Why that is enough: the poll runs in the diag boundary callback, first at a top-level pass
+//         start, before any arm of this payload is taken for the pass, and every arm normalizes before writing
+//         entries; a hook a toggle overwrote is lost the same way at DCS's own toggle points (its Flush / Map /
+//         GetData), which their owners already repair. gtog= counts polls that toggled the table, gtogleft= those
+//         after which the table still differed from the copy (expected 0; live check).
 //         DCS Control's diagnostic package already takes DcsQvCull.log, so a user's package carries the lines (G12).
 // fmark   G8b ([Diag] FrameMarks: 1 ETW events, 2 also frame_marks_<time>.tsv next to the log): frame_marks_provider.h.
 //
@@ -304,6 +320,8 @@ inline std::string TsvRow(const Mark& m) {
 
 }  // namespace fmark
 
+extern "C" int DcsQv_ContextSlotCount(void);  // d3d_vtbl.c
+
 namespace bbox {
 
 using dpass::kBuckets;
@@ -353,7 +371,8 @@ bool g_createOnRt = false;
 int g_created = 0;                      // queries made so far (render-thread creation, in steps)
 int g_open = -1;
 uint64_t g_serial = 0;
-std::atomic<uint64_t> g_gpuDropped{0}, g_gpuTrunc{0}, g_gpuDisjoint{0};
+std::atomic<uint64_t> g_gpuDropped{0}, g_gpuTrunc{0}, g_gpuDisjoint{0}, g_gpuToggled{0}, g_gpuToggleLeft{0};
+ID3D11Buffer* g_tiny = nullptr;  // our 16-byte constant buffer for the normalizing upload (made with the queries)
 
 void ReleaseQueries() {
   if (!g_slots) return;
@@ -366,6 +385,7 @@ void ReleaseQueries() {
     x.n = 0;
     x.pending = false;
   }
+  if (g_tiny) g_tiny->Release(), g_tiny = nullptr;
   g_created = 0;
   g_open = -1;
   g_gpuReady = false;
@@ -375,6 +395,10 @@ bool CreateQueries(int budget) {
   if (!g_slots) g_slots = new (std::nothrow) Slot[kRing];
   if (!g_slots || !g_dev) return false;
   D3D11_QUERY_DESC dj{D3D11_QUERY_TIMESTAMP_DISJOINT, 0}, ts{D3D11_QUERY_TIMESTAMP, 0};
+  if (!g_tiny) {
+    D3D11_BUFFER_DESC bd{16, D3D11_USAGE_DEFAULT, D3D11_BIND_CONSTANT_BUFFER};
+    if (FAILED(g_dev->CreateBuffer(&bd, nullptr, &g_tiny))) return g_tiny = nullptr, false;
+  }
   for (int s = 0; s < kRing; ++s) {
     Slot& x = g_slots[s];
     if (!x.dj) {
@@ -436,11 +460,45 @@ bool TryRead(Slot& x) {
   return true;
 }
 
+// The context table's entries, for gtog: a copy before the read-backs, compared after (a few hundred bytes, once per
+// polled frame). Any changed entry counts (d3d11 toggles draw / copy / update / clear entries together).
+constexpr int kTableMax = 192;
+inline bool TableChanged(void* const* vt, void* const* before, int n) {
+  for (int i = 0; i < n; ++i)
+    if (vt[i] != before[i]) return true;
+  return false;
+}
+
+inline int TableCount() {
+  return DcsQv_ContextSlotCount() < kTableMax ? DcsQv_ContextSlotCount() : kTableMax;
+}
+// After a read-back that toggled DCS's table (render thread): d3d11's own way back, a getter (a table left in the
+// first-call state) and one private 16-byte upload through the current entry. Counted; true when the table equals
+// the copy taken before the read-backs again.
+bool RepairToggle(void* const* before, int n) {
+  g_gpuToggled.fetch_add(1, std::memory_order_relaxed);
+  void** const vt = *reinterpret_cast<void***>(g_ctx);
+  D3D11_PRIMITIVE_TOPOLOGY t;
+  g_ctx->IAGetPrimitiveTopology(&t);
+  if (g_tiny) {
+    static const uint32_t zero[4] = {};
+    g_ctx->UpdateSubresource(g_tiny, 0, nullptr, zero, 0, 0);
+  }
+  if (!TableChanged(vt, before, n)) return true;
+  g_gpuToggleLeft.fetch_add(1, std::memory_order_relaxed);
+  return false;
+}
+
 void Poll() {
+  void** const vt = *reinterpret_cast<void***>(g_ctx);
+  const int n = TableCount();
+  void* before[kTableMax];
+  for (int i = 0; i < n; ++i) before[i] = vt[i];
   for (uint64_t k = g_serial > kRing ? g_serial - kRing : 0; k < g_serial; ++k) {
     Slot& x = g_slots[k % kRing];
     if (x.pending && !TryRead(x)) break;  // later ones are not done either
   }
+  if (TableChanged(vt, before, n)) RepairToggle(before, n);
 }
 
 // Render thread, at a frame boundary: the open GPU frame ends, finished ones are read, the next sampled one opens.
@@ -529,7 +587,7 @@ struct Window {
   double busyMs = 0, selfMs = 0, passes = 0;
   uint64_t gpuFrames = 0;
   double gpuMs[kBuckets] = {};
-  uint64_t dropped = 0, gpuDropped = 0, gpuTrunc = 0, gpuDisjoint = 0;
+  uint64_t dropped = 0, gpuDropped = 0, gpuTrunc = 0, gpuDisjoint = 0, gpuToggled = 0, gpuToggleLeft = 0;
   double sec = 0;
 };
 inline void AddFrame(Window& w, const FrameRec& r, double tscHz) {
@@ -548,7 +606,8 @@ inline void AddGpu(Window& w, const GpuRec& r) {
   for (int b = 0; b < kBuckets; ++b) w.gpuMs[b] += r.ticks[b] * 1000.0 / static_cast<double>(r.freq);
 }
 // One line: "blackbox: sec=.. frames=.. fps=.. ft_p50=.. ft_p95=.. rt_busy=.. cad_hz=.. cad=k1/k2/k3/k4/off |
-// rt <bucket>=ms ... passes=ms | gpu n=.. <bucket>=ms ... sum=ms | self_us=.. drop=.. gdrop=.. gtrunc=.. gdisj=..".
+// rt <bucket>=ms ... passes=ms | gpu n=.. <bucket>=ms ... sum=ms | self_us=.. drop=.. gdrop=.. gtrunc=.. gdisj=..
+// gtog=.. gtogleft=..". GPU bucket ms include the idle gaps after the bucket's last stamp (see the header).
 // Every ms figure is per frame (mean over the window's frames; GPU over its sampled frames).
 inline std::string FormatLine(const Window& w) {
   std::string s;
@@ -577,10 +636,11 @@ inline std::string FormatLine(const Window& w) {
     s += b;
     sum += w.gpuMs[k] / g;
   }
-  snprintf(b, sizeof(b), " sum=%.3f | self_us=%.2f drop=%llu gdrop=%llu gtrunc=%llu gdisj=%llu", sum,
+  snprintf(b, sizeof(b), " sum=%.3f | self_us=%.2f drop=%llu gdrop=%llu gtrunc=%llu gdisj=%llu gtog=%llu gtogleft=%llu", sum,
            1000.0 * w.selfMs / f, static_cast<unsigned long long>(w.dropped),
            static_cast<unsigned long long>(w.gpuDropped), static_cast<unsigned long long>(w.gpuTrunc),
-           static_cast<unsigned long long>(w.gpuDisjoint));
+           static_cast<unsigned long long>(w.gpuDisjoint), static_cast<unsigned long long>(w.gpuToggled),
+           static_cast<unsigned long long>(w.gpuToggleLeft));
   s += b;
   return s;
 }

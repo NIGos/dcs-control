@@ -17,7 +17,7 @@ struct State {
   bool box = false, boxXr = false;
   ULONGLONG boxWinStart = 0;
   bbox::Window win;
-  uint64_t dropped0 = 0, gdrop0 = 0, gtrunc0 = 0, gdisj0 = 0;
+  uint64_t dropped0 = 0, gdrop0 = 0, gtrunc0 = 0, gdisj0 = 0, gtog0 = 0, gtogl0 = 0;
   // B1
   bool items = false;
   std::string itemsWhy;
@@ -73,12 +73,16 @@ void BoxStart(int gpuEvery) {
   s.gdrop0 = bbox::g_gpuDropped.load();
   s.gtrunc0 = bbox::g_gpuTrunc.load();
   s.gdisj0 = bbox::g_gpuDisjoint.load();
+  s.gtog0 = bbox::g_gpuToggled.load();
+  s.gtogl0 = bbox::g_gpuToggleLeft.load();
   s.win = bbox::Window{};
   s.boxWinStart = GetTickCount64();
   dpass::g_users.fetch_or(dpass::kUserBox);
   bbox::g_on = true;
   s.box = true;
-  Log("blackbox: on (every %d s; GPU stamps %s%s; xrEndFrame %s; tsc %.1f MHz)", g_cfg.diagBlackBoxSec,
+  Log("blackbox: on (every %d s; GPU stamps %s%s; xrEndFrame %s; tsc %.1f MHz). GPU ms per bucket run from the "
+      "bucket's first stamp to the next bucket's: GPU idle and bubbles are charged to the bucket before the gap",
+      g_cfg.diagBlackBoxSec,
       bbox::g_gpuWant.load() ? "every " : "off", bbox::g_gpuWant.load() ? std::to_string(gpuEvery).c_str() : "",
       s.boxXr ? "hooked" : "not hooked (xr bucket empty)", g_tscHz / 1e6);
 }
@@ -121,10 +125,11 @@ void BoxDrain(int sec) {
   if (now - s.boxWinStart < static_cast<ULONGLONG>(sec) * 1000) return;
   s.win.sec = (now - s.boxWinStart) / 1000.0;
   const uint64_t d = bbox::g_frames.dropped.load(), gd = bbox::g_gpuDropped.load(), gt = bbox::g_gpuTrunc.load(),
-                 gj = bbox::g_gpuDisjoint.load();
+                 gj = bbox::g_gpuDisjoint.load(), gg = bbox::g_gpuToggled.load(),
+                 gl = bbox::g_gpuToggleLeft.load();
   s.win.dropped = d - s.dropped0, s.win.gpuDropped = gd - s.gdrop0, s.win.gpuTrunc = gt - s.gtrunc0;
-  s.win.gpuDisjoint = gj - s.gdisj0;
-  s.dropped0 = d, s.gdrop0 = gd, s.gtrunc0 = gt, s.gdisj0 = gj;
+  s.win.gpuDisjoint = gj - s.gdisj0, s.win.gpuToggled = gg - s.gtog0, s.win.gpuToggleLeft = gl - s.gtogl0;
+  s.dropped0 = d, s.gdrop0 = gd, s.gtrunc0 = gt, s.gdisj0 = gj, s.gtog0 = gg, s.gtogl0 = gl;
   if (s.win.frames) Log("%s", bbox::FormatLine(s.win).c_str());
   s.win = bbox::Window{};
   s.boxWinStart = now;
@@ -160,14 +165,17 @@ void ItemsTick(bool want) {
     }
     s.items = true;
     s.itemsLast = now;
-    Log("terrain items: on (every %d s; empty count every %d frames%s; timer floor %.1f ns)", g_cfg.diagTerrainItemsSec,
+    Log("terrain items: on (every %d s; empty count every %d frames%s; timer floor %.1f ns; item overhead %.1f ns, "
+        "taken off the focus loop for the B1 verdict; views by depth target identity)", g_cfg.diagTerrainItemsSec,
         g_cfg.diagTerrainItemsEmptyEvery, titem::g_indSlot ? "" : " (off: no D3D device yet)",
-        g_tscHz > 0 ? titem::g_floorTicks * 1e9 / g_tscHz : 0.0);
+        g_tscHz > 0 ? titem::g_floorTicks * 1e9 / g_tscHz : 0.0,
+        g_tscHz > 0 ? titem::g_itemOvhTicks * 1e9 / g_tscHz : 0.0);
     return;
   }
   if (titem::g_swapDone.load(std::memory_order_acquire)) {
     const double sec = (now - s.itemsLast) / 1000.0;
-    for (const std::string& l : titem::FormatLines(titem::g_taken, sec, g_tscHz, titem::g_floorTicks))
+    for (const std::string& l : titem::FormatLines(titem::g_taken, sec, g_tscHz, titem::g_floorTicks,
+                                                         titem::g_itemOvhTicks))
       Log("%s", l.c_str());
     titem::g_swapReq.store(false, std::memory_order_release);
     titem::g_swapDone.store(false, std::memory_order_release);
