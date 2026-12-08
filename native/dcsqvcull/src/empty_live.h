@@ -2374,7 +2374,10 @@ void ReleaseAll() {
     for (Copy* k : {&e.mainBuf, &e.sumsFinal, &e.args}) Rel(k->st), k->st = nullptr;
     e = Cap{};
   }
-  if (g_fetch.state != 2) Rel(g_fetch.st.st), g_fetch = Fetch{};
+  // A mapped fetch (state 2) is the worker's: it stays, with its ready flag, so the worker's next TakeFetch takes it and
+  // the next FrameStep unmaps it. Clearing the flag alone stranded it in state 2: FrameStep issues a fetch only from
+  // state 0, so no block was ever fetched again and every later job timed out (WARP test flake, 2026-12-08).
+  if (g_fetch.state != 2) Rel(g_fetch.st.st), g_fetch = Fetch{}, g_fetchReady = false;
   for (auto& m : g_mirs) Rel(m->buf), m->buf = nullptr;
   g_mirs.clear();
   if (g_bc) Rel(g_bc->buf), g_bc->buf = nullptr, g_bc = nullptr;
@@ -2401,7 +2404,6 @@ void ReleaseAll() {
   c_totAsub = 0;
   g_staging = 0;
   g_mainCopyBytes = 16u << 20;
-  g_fetchReady = false;
   {
     std::lock_guard<std::mutex> lock(g_jobMu);
     g_jobs.clear();

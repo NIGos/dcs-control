@@ -813,6 +813,26 @@ void LiveTests(Dev& D, ID3D11ComputeShader* cs) {
           "empty oracle live: cached blocks and mirrored tables are really read again and compared (levers audit E2): "
           "re-reads > 0, no change on unchanged data");
   }
+  // A block fetch mapped (state 2) when everything is released stays the worker's: its next run takes it, the next frame
+  // unmaps it. Before, ReleaseAll cleared only the ready flag: the fetch stayed mapped for good, no block was fetched
+  // again and every later job of this group timed out (the intermittent all-zero failure: 0 of 117 proven, fast 0 jobs,
+  // 0 of 44 items, self-check, hidden bind). The soak's last FrameStep can map a fetch right before the ReleaseAll below.
+  {
+    eolive::g_on = false;
+    eolive::ReleaseAll();
+    eolive::g_fetch.state = 2;  // as the soak may leave it (TakeFetch with no staging only hands it back)
+    eolive::g_fetchReady = true;
+    eolive::ReleaseAll();
+    const bool kept = eolive::g_fetch.state == 2 && eolive::g_fetchReady.load();
+    eolive::WorkerRun(1e9);
+    const bool taken = eolive::g_fetch.state == 3;
+    eolive::FrameStep(D.c, 6990);
+    const bool freed = eolive::g_fetch.state == 0;
+    eolive::ReleaseAll();
+    Check(kept && taken && freed,
+          "empty oracle live: a block fetch mapped when everything is released is still taken by the worker and unmapped "
+          "(never stranded in state 2: no block would be fetched again)");
+  }
   // the same chain without aux producers: the proof counts. The draw arguments are the aux run's, so the aux bucket
   // keeps its count of 2 with no record behind it: proven impossible, a false empty "other" (as it must be). The child
   // bucket stays the one false empty attributed to the children.
