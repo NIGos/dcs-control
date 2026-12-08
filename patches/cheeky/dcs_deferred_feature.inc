@@ -47,6 +47,17 @@ using NgxCoreArg = void*;
 using NgxD3D11ShutdownFn = NgxResult (*)(NgxCoreArg, NgxCoreArg, NgxCoreArg, NgxCoreArg);
 using NgxD3D11Shutdown1Fn = NgxResult (*)(ID3D11Device*, std::uint32_t*, NgxCoreArg, NgxCoreArg);
 using NgxCoreReleaseD3D11Fn = NgxResult (*)(NgxHandle*, NgxCoreArg, NgxCoreArg, NgxCoreArg);
+// Audit 2026-12-08 (gaps): Cheeky's own calls into the core's D3D11 ReleaseFeature (a deferred handle's real feature)
+// pass all four registers too: the handle, a status pointer of Cheeky's own (as the SDK's Shutdown1 passes one;
+// driver 32.0.16.2147's ReleaseFeature reads rcx only) and null for the other two, never whatever a call before left in
+// rdx, r8 and r9. Four arguments are safe on x64 whatever the callee's real arity.
+inline constexpr std::uint32_t dcs_ngx_status_unset = 0xFFFFFFFFU;
+NgxResult dcs_core_release_d3d11(NgxHandle* const handle) {
+    const auto release = real_core_release_d3d11.load(std::memory_order_acquire);
+    if (release == nullptr) return 0xBAD00007U;
+    std::uint32_t status = dcs_ngx_status_unset;
+    return reinterpret_cast<NgxCoreReleaseD3D11Fn>(release)(handle, &status, nullptr, nullptr);
+}
 std::atomic<EvaluateD3D11Fn> real_core_evaluate_d3d11{};
 std::atomic<EvaluateD3D11CFn> real_core_evaluate_d3d11_c{};
 std::atomic<NgxD3D11ShutdownFn> real_core_shutdown_d3d11{};
@@ -341,7 +352,7 @@ void dcs_deferred_pop_create_values() noexcept {
         }
     }
     if (ngx_succeeded(result) && real && !keep) {
-        static_cast<void>(real_core_release_d3d11.load(std::memory_order_acquire)(real));
+        static_cast<void>(dcs_core_release_d3d11(real));
         real = nullptr;
         result = 0xBAD00005U;
     }
@@ -734,8 +745,7 @@ bool dcs_release_deferred_d3d11(NgxHandle* const handle, NgxResult& result) noex
     }
     result = dcs_traced_feature_release(1U, handle, [&]() -> NgxResult {
         if (entry.real) {
-            const auto release_feature = real_core_release_d3d11.load(std::memory_order_acquire);
-            if (release_feature) return release_feature(entry.real);
+            if (real_core_release_d3d11.load(std::memory_order_acquire)) return dcs_core_release_d3d11(entry.real);
         }
         return 1U;
     });

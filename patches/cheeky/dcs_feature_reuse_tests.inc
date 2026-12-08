@@ -265,6 +265,26 @@ void verify_dcs_feature_reuse(CheekyRuntimeCommandFn command, CheekyRuntimeSnaps
         require(received == &status, "The core's Shutdown1 got DCS's status pointer (its second argument)");
         require(status == 0U, "The core wrote DCS's status");
         require(log_count("DCS deferred DX11 DLSS shutdown1: forgot") == 1U, "Cheeky forgot the core-owned features once");
+        // Audit 2026-12-08 (M10): the other core hooks that do work before a non-tail call to the core, the D3D12
+        // Shutdown1 and both ReleaseFeature hooks, hand rdx, r8 and r9 on as they got them (markers here; the
+        // releases free a handle the fixture core made, which Cheeky does not know).
+        const auto core_argument = proc<void*(*)(unsigned, unsigned)>(core, "CheekyFakeCoreArgument");
+        const auto new_feature = proc<NgxHandle*(*)()>(core, "CheekyFakeNewFeature");
+        const auto marker2 = reinterpret_cast<void*>(std::uintptr_t{0x2222CAFEU});
+        const auto forwarded = [&](unsigned which) {
+            return core_argument(which, 2U) == marker2 && core_argument(which, 3U) == marker3 &&
+                core_argument(which, 4U) == marker4;
+        };
+        const auto shutdown12 = proc<NgxResult(*)(ID3D12Device*, void*, void*, void*)>(core, "NVSDK_NGX_D3D12_Shutdown1");
+        proc<void(*)(bool)>(core, "CheekyFakeStrictStatus")(false); // markers, not a status: no status check here
+        require(ngx_succeeded(shutdown12(nullptr, marker2, marker3, marker4)) && forwarded(0U),
+            "The core's D3D12 Shutdown1 got the caller's second, third and fourth register arguments unchanged");
+        const auto release11 = proc<NgxResult(*)(NgxHandle*, void*, void*, void*)>(core, "NVSDK_NGX_D3D11_ReleaseFeature");
+        require(ngx_succeeded(release11(new_feature(), marker2, marker3, marker4)) && forwarded(1U),
+            "The core's D3D11 ReleaseFeature got the caller's second, third and fourth register arguments unchanged");
+        const auto release12 = proc<NgxResult(*)(NgxHandle*, void*, void*, void*)>(core, "NVSDK_NGX_D3D12_ReleaseFeature");
+        require(ngx_succeeded(release12(new_feature(), marker2, marker3, marker4)) && forwarded(2U),
+            "The core's D3D12 ReleaseFeature got the caller's second, third and fourth register arguments unchanged");
         // The last frame still completes (its D3D11 Wait on the private fence is satisfied).
         context->Flush();
         dcs_worker_read_all(device, context, output);

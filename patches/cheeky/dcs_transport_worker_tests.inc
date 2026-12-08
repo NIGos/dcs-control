@@ -311,6 +311,9 @@ void verify_dcs_transport_worker(CheekyRuntimeCommandFn command, CheekyRuntimeSn
         while (GetTickCount64() - tail < 1200U) check(static_cast<unsigned>(next() % 8U), "Tail: byte-identical output");
         require(logged_worker_frames() > 0U && log_count("focus evaluations off the render thread") >= 1U,
             "The per-second line counts frames evaluated off the render thread");
+        // The running counts are labelled as such (audit 2026-12-08 M3): the rest of the line is per second.
+        require(log_count("; since start: failures ") >= 1U,
+            "The per-second line labels its running counts since start");
         require(log_count("DCS transport worker stopped for this session") == 0U, "No failure on the worker");
         require(counter(core, "CheekyFakeCreates") == core_creates0 && counter(core, "CheekyFakeEvaluates") == core_evaluates0,
             "DCS's own feature never created or evaluated");

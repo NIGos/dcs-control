@@ -146,7 +146,7 @@ void dcs_worker_log_second() noexcept {
     const auto longest = dcs_worker_drain_max_us.exchange(0U, std::memory_order_relaxed);
     trace_event("DCS transport worker: %llu focus evaluations off the render thread in %.2f s (inline %llu, first "
         "frames of new features or textures inline %llu, render thread waited for the worker %llu times, %llu us in "
-        "all, longest %llu us; failures %llu; total %llu)",
+        "all, longest %llu us; since start: failures %llu, frames %llu)",
         static_cast<unsigned long long>(frames), static_cast<double>(elapsed) / 1000.0,
         static_cast<unsigned long long>(inline_frames),
         static_cast<unsigned long long>(dcs_worker_first_frames.exchange(0U, std::memory_order_relaxed)),

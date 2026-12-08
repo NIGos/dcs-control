@@ -412,8 +412,13 @@ void verify_dcs_deferred(CheekyRuntimeCommandFn command, CheekyRuntimeSnapshotFn
             require(materialized_after >= 2900U && counter(core, "CheekyFakeCreates") == creates0 + 1U &&
                 log_count("reason=transport-failure-timeout") == 1U,
                 "A transport failing for longer than the bound creates DCS's own feature once");
+            const auto status_calls0 = counter(core, "CheekyFakeStatusCalls"); // audit 2026-12-08 (gaps)
             require(ngx_succeeded(release(focus)) && counter(core, "CheekyFakeReleases") == releases0 + 1U,
                 "The materialized feature is released with the handle");
+            // Cheeky's own call into the core's ReleaseFeature (the materialized feature) passes a status of its own
+            // in rdx and null r8 and r9, not what the game's call left there; the fixture core writes through rdx.
+            require(counter(core, "CheekyFakeStatusCalls") == status_calls0 + 1U,
+                "Cheeky's own core ReleaseFeature call passes its own status pointer and null r8 and r9");
         } else {
             // DLSS 5 toggled off in flight on a proven focus view, then on again.
             publish_frame(true);
