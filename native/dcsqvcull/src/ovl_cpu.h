@@ -102,6 +102,8 @@
 // stays at DCS's camera; the learned table is not persisted across reloads.
 #pragma once
 
+#include "fnv.h"
+
 namespace ocpu {
 
 // ---------------------------------------------------------------------------
@@ -264,14 +266,7 @@ constexpr uint32_t kFnImpl = 0x38;                    // MSVC std::function: the
 constexpr uint32_t kHRecs = 0x20, kHViews = 0x98, kHViewsEnd = 0xa0, kHComposite = 0x4b0;
 constexpr uint32_t kRecSize = 0xd0, kRecC8 = 0xc8, kRecC9 = 0xc9;
 
-inline uint64_t Fnv(const uint8_t* p, size_t n) {
-  uint64_t h = 0xcbf29ce484222325ull;
-  for (size_t i = 0; i < n; ++i) {
-    h ^= p[i];
-    h *= 0x100000001b3ull;
-  }
-  return h;
-}
+inline uint64_t Fnv(const uint8_t* p, size_t n) { return qvfnv::Fnv64(p, n); }
 // Pure: the sites in module images (image[m]: the module by RVA, null when not loaded; valueBase[m]: what its
 // vtable pointers are relative to, the load address or, in an unrelocated image, the preferred base). slotValue
 // reads a vtable slot (the loader registry's original: another payload version may hold it). Null: all match.

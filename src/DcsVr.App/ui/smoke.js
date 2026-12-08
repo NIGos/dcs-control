@@ -41,6 +41,8 @@ window.runWebSmoke = async function() {
   const sleep = ms => new Promise(r => setTimeout(r,ms));
   // The right panel's checklist, profile name and setup buttons fit without scrolling at the 1320 × 920 verification size.
   const panelFits = () => { const t = document.querySelector('.topbar'); return t.scrollWidth <= t.clientWidth && $('launch').getBoundingClientRect().right <= document.querySelector('.window-controls').getBoundingClientRect().left; };
+  // Waits (at most tries x 20 ms) until test() holds, and returns whether it does: the way to wait for a reply or a render, instead of a fixed sleep.
+  const until = async (test, tries = 150) => { for (let i = 0; i < tries && !test(); i++) await sleep(20); return test(); };
   const waitIdle = async () => { for(let i=0;i<500 && document.body.classList.contains('busy');i++) await new Promise(r => setTimeout(r,20)); };
   // The right-panel checklist, used exactly as a user would: route switch, then one checkbox per feature.
   function select(route,features) {
@@ -255,13 +257,13 @@ window.runWebSmoke = async function() {
       check('Last flight is read from the logs: headset frames, 2x/3x share, frame time, DLSS 5, CPU Boost and the terrain prefetch fix',!result.running && f && f.closed && f.dcsPid === 4242 && f.headset.seconds > 60 && f.headset.averageFps > 80 && f.framegen.seconds2x > 0 && f.framegen.seconds3x > 0 && f.frameTime.p90Ms >= f.frameTime.p50Ms && f.dlss5.state === 'ran' && (f.dlss5.version === null || /^\d+\.\d+/.test(f.dlss5.version)) && f.dlss5.toggles === 2 && f.dlss5.onAtExit === true && !f.dlss5.error && f.boost.moved === 3 && f.boost.errors.length === 1 && f.prefetch.skippedPercent > 90);
       check('Last flight reads the engine optimizations from the module log: all on after the warm-up, none turned off',f.engine && f.engine.on === 18 && f.engine.configured === 18 && !f.engine.turnedOff.length && !f.engine.offSeconds && f.engine.warmupSeconds === 95);
       check('Last flight reads 3D headphone audio from the module log: on, 32 sounds at 0.21 ms',f.audio && f.audio.state === 'running' && f.audio.sounds === 32 && Math.abs(f.audio.costMs - 0.21) < 1e-9 && f.audio.hrtf === 'default' && f.audio.headTracking === true && !f.audio.backoffs);
-      ui.loadFlight(0); await sleep(150);
+      ui.loadFlight(0); await until(() => $('flightStrip').querySelectorAll('.flight-cell').length === 3 && $('flightStrip').textContent.includes('mostly 2'));
       { const cells = [...$('flightStrip').querySelectorAll('.flight-cell')].map(c => c.querySelector('small').textContent+'='+c.querySelector('b').textContent), folded = $('flightBody').hidden;
         $('flightDetails').click(); const opened = !$('flightBody').hidden && $('flightDetails').getAttribute('aria-expanded') === 'true'; $('flightDetails').click();
         check('Home shows the last flight as one strip (length, frame rate with the frame generation it mostly used, smoothness), its details behind Details, with 3D audio'+' ('+cells.join('; ')+')',cells.length === 3 && /^Length=\d+min$/.test(cells[0]) && /^Frame rate=\d+FPS · mostly 2× generated$/.test(cells[1]) && /^Smoothness=\d+%of the time at 90 Hz$/.test(cells[2]) && folded && opened && $('flightBody').hidden
           && $('flightBody').querySelectorAll('.flight-item').length === 8 && $('flightBody').textContent.includes('32 sounds · 0.21 ms p99') &&$('flightBody').textContent.includes('18 of 18 parts running') && $('flightBody').textContent.includes('warm-up 2 min') && !$('flightTitle').textContent.includes('min') && $('flightBody').textContent.includes('3×') && /DLSS 5\s*Ran/.test($('flightBody').textContent)); }
       check('Home opens with the launch status and the checks in one line, without a separate list of problems',!$('overviewNotes') && $('dashStatus').querySelector('.dash-main b') && $('dashStatus').querySelector('.dash-chip') && $('featureList').querySelectorAll('.feature').length >= 5 && $('featureList').closest('#page-overview')); }
-    { await sleep(150); const side = $('homeSide'), ids = () => [...side.querySelectorAll('.home-card:not([hidden]), .home-tip')].map(c => c.id.replace('homeCard-','')).join();
+    { await until(() => $('homeCard-news')?.textContent.includes('Fixture notes') && $('homeSide').querySelector('.home-video img')); const side = $('homeSide'), ids = () => [...side.querySelectorAll('.home-card:not([hidden]), .home-tip')].map(c => c.id.replace('homeCard-','')).join();
       const before = ids(); ui.supportPrompt = true; const withSupport = ids(), bannerHidden = $('supportBanner').hidden, support = $('homeCard-support').textContent;
       side.querySelector('[data-hide-card=news]').click(); const hiddenNews = ids(), remembered = (localStorage.getItem('homeHiddenCards') || '').includes('news');
       side.querySelector('[data-unhide-cards]').click(); const back = ids();
@@ -589,7 +591,7 @@ window.runWebSmoke = async function() {
       check('Without an eye-tracked gaze the page says why and links to the setting',!$('pupilNeeds').hidden && $('pupilNeeds').textContent.includes('Focus movement') && ($('pupilFix').click(), !$('page-foveation').hidden));
       document.querySelector(`#routeSwitch [data-route="${route}"]`).click();
       edit('gaze',was.gaze); edit('quadViews',was.quadViews); edit('pupilShift',was.pupilShift); edit('engineOptimizations',was.engine); ui.navigate('pupil');
-      await new Promise(r => setTimeout(r,300)); check('The pupil shift status reads the log through the bridge',!!$('pupilStatus').querySelector('.engine-state')); }
+      await until(() => $('pupilStatus').querySelector('.engine-state')); check('The pupil shift status reads the log through the bridge',!!$('pupilStatus').querySelector('.engine-state')); }
     { const was = {on:ui.profile.peripheryStability, quadViews:ui.profile.quadViews, strength:ui.profile.peripheryStabilityStrength, neural:ui.profile.neuralRendering, foveated:ui.profile.foveatedDlss}; ui.navigate('foveation');
       const f = ui.fields.find(x => x.path === 'peripheryStabilityStrength');
       check('Periphery stability is a card on the Quad Views page, off by default, not marked experimental',f.page === 'foveation' && $('stabilityControls').textContent.includes('Periphery stability') && ![...$('stabilityControls').querySelectorAll('.tag')].some(t => t.textContent.trim() === 'EXPERIMENTAL') && (was.on || f.input.disabled) && ui.fields.find(x => x.path === 'peripheryStability').type === 'toggle');
@@ -623,7 +625,7 @@ window.runWebSmoke = async function() {
       check('Brightness is in stops, explained in plain words',$('help-colorEnhancedExposureEv').textContent.includes('twice as bright') && !$('setting-colorEnhancedExposureEv').textContent.includes('EV'));
       edit('colorMode',was.mode); edit('colorModeKey',was.key ?? 'Off'); }
     const nrWas = ui.profile.neuralRendering; edit('neuralRendering',true);
-    ui.navigate('support'); await new Promise(r => setTimeout(r,300));
+    ui.navigate('support'); await until(() => !$('dlssFocusCard').hidden && $('ranTable').querySelector('table') && $('dlssFocus').textContent.includes('No session'));
     check('Help & support explains DLSS 5 on the focus area from the last session and offers the diagnostic package and the text report',!$('dlssFocusCard').hidden && $('dlssFocusCard').closest('#page-support') && $('export').closest('#page-support') && $('diagnosticPackage').closest('#page-support') && $('dlssFocus').textContent.includes('No session') && $('diagnosticPackage').textContent.startsWith('Create diagnostic package') && $('page-support').textContent.includes('<user>'));
     check('Help & support shows the configured vs ran table of the last DCS start, with Copy',$('ranCard').closest('#page-support') && $('ranTable').querySelector('table') && $('ranTable').textContent.includes('Quad Views') && $('ranTable').textContent.includes('DCS start') && $('copyRan').textContent === 'Copy');
     edit('neuralRendering',false); check('Help & support hides DLSS 5 on the focus area while DLSS 5 is off',$('dlssFocusCard').hidden); edit('neuralRendering',nrWas);
@@ -640,7 +642,7 @@ window.runWebSmoke = async function() {
       check('The VRAM counter sits with the headset panel settings on the Keys & headset panel page, off by default',vram.page === 'osd' && vram.type === 'toggle' && $('setting-diagnosticVram').closest('.card') === $('setting-headsetPanel').closest('.card') && ui.profile.diagnosticVram === false);
       check('With Frame generation the headset panel switch gives way to a line saying the panel is always on',ui.profile.desktop || (ui.profile.frameGen !== 'Off' ? $('setting-headsetPanel').hidden && !$('headsetPanelAlways').hidden : !$('setting-headsetPanel').hidden && $('headsetPanelAlways').hidden)); }
     // The draft on screen is saved a moment after an edit, so it survives an app restart.
-    edit('quadSharpening',.62); await sleep(900); check('The draft is saved after an edit',ui.savedDraft === JSON.stringify(ui.draft()));
+    edit('quadSharpening',.62); await until(() => ui.savedDraft === JSON.stringify(ui.draft()), 200); check('The draft is saved after an edit',ui.savedDraft === JSON.stringify(ui.draft()));
     check('Profile name follows the route and the checked features',ui.profile.name === 'Pimax · Quad Views + DLSS 5 + Frame generation + CPU Boost' && ui.profile.id === 'pimax-qv-dlss5-fg-boost');
     check('Home shows CPU Boost under Performance, next to Engine Optimizations',$('feature-boost').closest('#homePerformance') && $('feature-engine').closest('#homePerformance') && $('feature-boost').classList.contains('on'));
     { const rows = [...$('pipeline').querySelectorAll('[data-row]')], row = id => $('pipeline').querySelector(`[data-row=${id}]`), panelSwitch = row('osd').querySelector('[data-home-field=headsetPanel]');
@@ -784,9 +786,12 @@ window.runWebSmoke = async function() {
       check('Each CPU Boost app-list check opens the list it names, inside its fold',bg?.action?.reveal === 'boostBackgroundApps' && vram?.action?.reveal === 'freeVramApps' && bg.title === 'CPU Boost app lists' && opened); }
     edit('freeVramApps',vramDefaults); edit('freeVram',false); const boostPlan = await ui.request('boostPlan',ui.draft());
     // What happens at launch is fetched again for Boost and route edits, not for other edits.
-    ui.navigate('boost'); await sleep(450); let requests = ui.boostRequests; edit('quadSharpening',.61); edit('neuralIntensity',.8); await sleep(450);
+    { const first = ui.boostRequests; ui.navigate('boost'); await until(() => ui.boostRequests > first); }
+    let requests = ui.boostRequests; edit('quadSharpening',.61); edit('neuralIntensity',.8);
+    // A negative check: nothing observable happens when no refetch is due, so wait past the refresh delay (300 ms) and see that none came.
+    await sleep(450);
     check('Non-Boost edits do not refetch the Boost plan',ui.boostRequests === requests);
-    edit('boostDcsPriority','High'); await sleep(450); check('Boost edits refetch the Boost plan once',ui.boostRequests === requests + 1); edit('boostDcsPriority','AboveNormal'); await sleep(450);
+    edit('boostDcsPriority','High'); await until(() => ui.boostRequests > requests); check('Boost edits refetch the Boost plan once',ui.boostRequests === requests + 1); edit('boostDcsPriority','AboveNormal'); await until(() => ui.boostRequests > requests + 1);
     const [planA, planB] = await Promise.all([ui.request('boostPlan',ui.draft()), ui.request('pimaxFovea')]);
     check('The Boost plan answers next to other commands and is reused for unchanged Boost settings',Array.isArray(planA.plan.processes) && planB.pimax.found);
     { ui.renderBoostPlan(boostPlan); const b = boostPlan.plan, rows = $('boostPlan').querySelectorAll('.vram-table tbody tr'), select = $('input-flightDisplayMode');
@@ -839,7 +844,7 @@ window.runWebSmoke = async function() {
       edit('quadSharpening',.45); check(route+' the draft differs again, so Apply without launching is offered',!$('apply').disabled && $('statusTitle').textContent === 'Changes apply at launch');
       $('apply').click(); await waitIdle();
       check(route+' Apply without launching applies the draft and starts nothing',ui.matchesApplied() && ui.state.originals.lastActionAt !== secondAt && ui.state.status.includes('Launch DCS so it receives') && !ui.state.status.includes('not started'));
-      await ui.request('launchCheck'); check(route+' saved launch contract verified',true);
+      const verified = await ui.request('launchCheck'); check(route+' saved launch contract verified',/^Launch contract verified: \S/.test(verified?.report ?? ''));
       { const at2d = ui.state.originals.lastActionAt; $('launch2d').click(); await waitIdle();
         check(route+' Launch in 2D keeps the applied profile and starts DCS with its monitor switch',ui.matchesApplied() && ui.state.originals.lastActionAt === at2d && ui.state.status.includes('not started in 2D') && ui.state.report.includes('--force_disable_VR') && !ui.state.report.includes('--force_enable_VR')); }
       // DCS running (reported by the 4 s poll): Launch, Apply and Restore lock.
@@ -905,7 +910,7 @@ window.runWebSmoke = async function() {
         await ui.run('preview'); check(route+' supplied neural DLL verified through web bridge',ui.plan.files.some(f => f.path.endsWith('nvngx_dlssnr.dll')));
         { const need = ui.state.cadence.requiredRenderedFps; check(route+' combined neural pipeline carries the frame limit DCS needs (the refresh rate with Only when needed)',need === 90 && ui.state.cadence.dcsCap === need && ui.plan.files.some(f => f.luaChanges?.some(c => c.path === 'graphics.maxFPS' && c.installedRaw === String(need)))); }
         await ui.run('launch'); check(route+' neural + framegen + foveation deployed from WebView2',ui.state.launchReady && ui.matchesApplied());
-        await ui.request('launchCheck'); check(route+' neural launch contract checked without DCS',true);
+        const neuralVerified = await ui.request('launchCheck'); check(route+' neural launch contract checked without DCS',/^Launch contract verified: \S/.test(neuralVerified?.report ?? ''));
         await ui.run('restore'); check(route+' neural deployment restored',!ui.state.launchReady && ui.state.originals.count === 0);
       }
       // Selected once: the app keeps a verified copy, and a profile without a runtime path uses it.

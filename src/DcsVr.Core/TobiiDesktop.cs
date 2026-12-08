@@ -58,7 +58,7 @@ public static class TobiiDesktop
         // Tobii Experience's user-session processes end with its service; any left over would keep the device open.
         if (stopped.Any(s => s.Equals(ExperienceService, StringComparison.OrdinalIgnoreCase)))
             foreach (var name in new[] { "Tobii.EyeX.Engine", "Tobii.EyeX.Interaction" })
-                foreach (var process in SafeGetProcesses(name))
+                foreach (var process in ProcessList.ByName(name))
                     using (process) try { process.Kill(); process.WaitForExit(5000); } catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception) { }
         return (stopped, errors);
     }
@@ -147,11 +147,5 @@ public static class TobiiDesktop
             return (process.ExitCode, output + error.Result);
         }
         catch (Exception e) when (e is System.ComponentModel.Win32Exception or IOException or InvalidOperationException) { return (-1, "sc.exe: " + e.Message); }
-    }
-
-    private static Process[] SafeGetProcesses(string name)
-    {
-        try { return Process.GetProcessesByName(name); }
-        catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception) { return []; }
     }
 }

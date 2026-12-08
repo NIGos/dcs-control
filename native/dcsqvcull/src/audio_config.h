@@ -18,6 +18,7 @@
 #include <string>
 
 #include "binaural_config.h"
+#include "ini_read.h"
 #include "cockpit_space.h"  // the cockpit space's families (native/binaural)
 
 namespace audcfg {
@@ -72,7 +73,7 @@ inline const binaural_config::KeyInfo& Key(const wchar_t* name) {
 inline double Number(Read& r, const wchar_t* ini, const wchar_t* name) {
   const binaural_config::KeyInfo& k = Key(name);
   wchar_t buf[64] = {};
-  GetPrivateProfileStringW(binaural_config::kSection, name, L"", buf, 64, ini);
+  qvini::TextInto(binaural_config::kSection, name, L"", buf, 64, ini);
   if (!buf[0]) return k.defaultValue;
   wchar_t* end = nullptr;
   const double v = wcstod(buf, &end);
@@ -109,7 +110,7 @@ inline Read ReadIni(const wchar_t* ini) {
   c.binaural = Number(r, ini, L"Binaural") != 0;
   {
     wchar_t buf[128] = {};
-    GetPrivateProfileStringW(binaural_config::kSection, L"Hrtf", binaural_config::kDefaultHrtfName, buf, 128, ini);
+    qvini::TextInto(binaural_config::kSection, L"Hrtf", binaural_config::kDefaultHrtfName, buf, 128, ini);
     if (!buf[0]) wcscpy_s(buf, binaural_config::kDefaultHrtfName);
     if (binaural_config::IsValidHrtfName(buf)) {
       wcsncpy_s(c.hrtf, buf, _TRUNCATE);
@@ -127,7 +128,7 @@ inline Read ReadIni(const wchar_t* ini) {
   c.cpuBudgetPercent = static_cast<int>(std::lround(Number(r, ini, L"CpuBudgetPercent")));
   {
     wchar_t buf[128] = {};
-    GetPrivateProfileStringW(binaural_config::kSection, L"ExcludeContexts", L"", buf, 128, ini);
+    qvini::TextInto(binaural_config::kSection, L"ExcludeContexts", L"", buf, 128, ini);
     uint32_t mask = 0;
     if (!binaural_config::ParseExcludeContexts(buf, &mask)) {
       Note(r, "audio: config: ExcludeContexts=%ls is not a list of context ids 0-7, none", buf);
@@ -139,7 +140,7 @@ inline Read ReadIni(const wchar_t* ini) {
   {  // cockpit space
     SpaceConfig& s = r.space;
     wchar_t buf[64] = {};
-    GetPrivateProfileStringW(binaural_config::kSection, L"CockpitSpace", L"", buf, 64, ini);
+    qvini::TextInto(binaural_config::kSection, L"CockpitSpace", L"", buf, 64, ini);
     if (buf[0]) {
       wchar_t* end = nullptr;
       const double v = wcstod(buf, &end);
@@ -152,7 +153,7 @@ inline Read ReadIni(const wchar_t* ini) {
         s.level = static_cast<int>(l);
       }
     }
-    GetPrivateProfileStringW(binaural_config::kSection, L"CockpitSpaceFamily", L"auto", buf, 64, ini);
+    qvini::TextInto(binaural_config::kSection, L"CockpitSpaceFamily", L"auto", buf, 64, ini);
     bool isAuto = true;
     cockpit_space::Family f = cockpit_space::Family::Generic;
     if (!buf[0]) {
@@ -164,7 +165,7 @@ inline Read ReadIni(const wchar_t* ini) {
       Note(r, "audio: config: CockpitSpaceFamily is not a cockpit type (%zu characters), auto", wcslen(buf));
       s.familyAuto = true;
     }
-    GetPrivateProfileStringW(binaural_config::kSection, L"CockpitSpaceCanopy", L"", buf, 64, ini);
+    qvini::TextInto(binaural_config::kSection, L"CockpitSpaceCanopy", L"", buf, 64, ini);
     if (buf[0]) {
       wchar_t* end = nullptr;
       const double v = wcstod(buf, &end);
@@ -173,9 +174,9 @@ inline Read ReadIni(const wchar_t* ini) {
     }
     // [AudioTest] (binaural_config::kTestSection): Level counts only with Active=1 and a whole number 0..3; anything
     // else is the pilot's own level (never noted: the app writes the section, and a note would name the level).
-    GetPrivateProfileStringW(binaural_config::kTestSection, L"Active", L"", buf, 64, ini);
+    qvini::TextInto(binaural_config::kTestSection, L"Active", L"", buf, 64, ini);
     if (!wcscmp(buf, L"1")) {
-      GetPrivateProfileStringW(binaural_config::kTestSection, L"Level", L"", buf, 64, ini);
+      qvini::TextInto(binaural_config::kTestSection, L"Level", L"", buf, 64, ini);
       wchar_t* end = nullptr;
       const long l = buf[0] ? wcstol(buf, &end, 10) : -1;
       if (buf[0] && end && !*end && l >= 0 && l <= kSpaceLevelMax) s.testLevel = static_cast<int>(l);
@@ -183,7 +184,7 @@ inline Read ReadIni(const wchar_t* ini) {
   }
   {
     wchar_t hk[64] = {};
-    GetPrivateProfileStringW(binaural_config::kHotkeySection, L"AudioToggle", L"0:0", hk, 64, ini);
+    qvini::TextInto(binaural_config::kHotkeySection, L"AudioToggle", L"0:0", hk, 64, ini);  // empty reads as missing: "0:0", key off
     if (!ParseToggle(hk, &r.toggleVk, &r.toggleMods)) Note(r, "audio: config: [Hotkeys] AudioToggle=%ls is invalid; key disabled", hk);
   }
   return r;

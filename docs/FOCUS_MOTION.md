@@ -505,7 +505,7 @@ Final verdict (targets: within 1 px > 0.8, cross-fade < 0.4, ghostW clearly lowe
 ## Live A/B plan (validation-08)
 
 Nothing below has been flown. The harness is `artifacts/validation-08` (`go-v8.ps1`, `scenarios/make_scenarios.py`,
-`tools/run-scenario-v8.ps1`); its sessions, metrics and verdict rules are the ones in `ORBIT-STATUS.md` (orbit) and
+`tools/rig/run-scenario.ps1`); its sessions, metrics and verdict rules are the ones in `ORBIT-STATUS.md` (orbit) and
 `ghostfree/stats.txt` (distant aircraft), unchanged. Only the keys and the gates are new.
 
 ### What is toggled, and how

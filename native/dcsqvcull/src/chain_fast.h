@@ -65,6 +65,8 @@
 // split_filter.h.
 #pragma once
 
+#include "fnv.h"
+
 extern "C" int DcsQv_DeviceSlot(const char* name);
 
 namespace chainfast {
@@ -85,11 +87,7 @@ constexpr StockSig kStock[kKinds] = {
     {528, 0x56f4964d4f876cfdull, 1780, 0xf565e9b09c8023c3ull, "instancemanager2.calccounters"},
     {1320, 0x6316a28a1fd496ccull, 1968, 0xdc6442a28065e94cull, "airflowcomputetiles.computeOffsets"}};
 
-inline uint64_t Fnv64(const uint8_t* p, size_t n) {
-  uint64_t h = 0xcbf29ce484222325ull;
-  for (size_t i = 0; i < n; ++i) h = (h ^ p[i]) * 0x100000001b3ull;
-  return h;
-}
+inline uint64_t Fnv64(const uint8_t* p, size_t n) { return qvfnv::Fnv64(p, n); }
 
 // The SHEX (or SHDR) chunk payload of a DXBC container; false if malformed.
 inline bool ShexChunk(const void* code, size_t n, const uint8_t** out, uint32_t* len) {

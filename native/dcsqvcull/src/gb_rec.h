@@ -4706,10 +4706,10 @@ std::wstring DumpIni() {
 // Any thread but the render thread: reads the switches, appends the queued lines.
 void PollStateDump() {
   const std::wstring ini = DumpIni();
-  const bool on = GetPrivateProfileIntW(L"Suite", L"GBufferRecStateDump", 0, ini.c_str()) != 0;
+  const bool on = qvini::Bool(L"Suite", L"GBufferRecStateDump", false, ini.c_str());
   // Re-recording of segments whose textures changed, and swaps done ahead (both on unless set to 0).
-  const bool redo = GetPrivateProfileIntW(L"Model", L"GBufferRecorderRedo", 1, ini.c_str()) != 0;
-  const bool ahead = GetPrivateProfileIntW(L"Model", L"GBufferRecorderSwapAhead", 1, ini.c_str()) != 0;
+  const bool redo = qvini::Bool(L"Model", L"GBufferRecorderRedo", true, ini.c_str());
+  const bool ahead = qvini::Bool(L"Model", L"GBufferRecorderSwapAhead", true, ini.c_str());
   if (redo != g_redoOn.load() || ahead != g_swapAhead.load()) {
     g_redoOn = redo;
     g_swapAhead = ahead;

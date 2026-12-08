@@ -32,6 +32,7 @@
 
 #include "audio_sigs.h"
 #include "audio_voice.h"
+#include "fnv.h"
 #include "sigscan.h"
 
 namespace audhk {
@@ -157,14 +158,7 @@ inline uint8_t* MakeThunks(uint8_t* nearAddr, void* const original[kSiteCount], 
 inline uint8_t* ThunkOf(uint8_t* page, int k) { return page + kThunkCodeAt + kThunkStride * k; }
 
 // ---- resolution -----------------------------------------------------------------------------------------------------
-inline uint64_t Fnv(const uint8_t* p, size_t n) {
-  uint64_t h = 0xcbf29ce484222325ull;
-  for (size_t i = 0; i < n; ++i) {
-    h ^= p[i];
-    h *= 0x100000001b3ull;
-  }
-  return h;
-}
+inline uint64_t Fnv(const uint8_t* p, size_t n) { return qvfnv::Fnv64(p, n); }
 
 // Masked FNV of loc's function at its resolved location. False when out of the image or unreadable.
 inline bool MaskedHash(const uint8_t* base, const SigTable& t, const audsig::Loc& l, const uint8_t* at, uint64_t* out) {

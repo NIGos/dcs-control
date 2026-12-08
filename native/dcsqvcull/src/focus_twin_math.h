@@ -12,6 +12,8 @@
 // Included by focus_twin.h; header-only, C++17, <cmath> / <cstring> / <cstdint> / <cstdio> only.
 #pragma once
 
+#include "fnv.h"
+
 namespace ftwin {
 
 // ---------------------------------------------------------------------------
@@ -32,14 +34,7 @@ inline bool PerViewRow(int r) {
          (r >= kRowPlane0 && r < kRowPlane0 + 4) || r == kRowSize || r == kRow132;
 }
 
-inline uint64_t Fnv1a(const void* p, size_t n, uint64_t h = 0xcbf29ce484222325ull) {
-  const uint8_t* b = static_cast<const uint8_t*>(p);
-  for (size_t i = 0; i < n; ++i) {
-    h ^= b[i];
-    h *= 0x100000001b3ull;
-  }
-  return h;
-}
+inline uint64_t Fnv1a(const void* p, size_t n, uint64_t h = qvfnv::kOffset) { return qvfnv::Fnv64(p, n, h); }
 inline uint64_t Mix64(uint64_t h, uint64_t v) { return Fnv1a(&v, sizeof(v), h); }
 
 inline const float* TcRow(const uint8_t* tc, int r) { return reinterpret_cast<const float*>(tc + 16 * r); }

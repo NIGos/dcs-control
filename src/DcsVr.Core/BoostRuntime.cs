@@ -604,7 +604,7 @@ public sealed class BoostRuntime
     private static IReadOnlyList<DcsCandidate> DcsCandidates()
     {
         var result = new List<DcsCandidate>();
-        foreach (var process in SafeGetProcesses(BoostPlanner.DcsProcessName))
+        foreach (var process in ProcessList.ByName(BoostPlanner.DcsProcessName))
             using (process)
                 try
                 {
@@ -921,12 +921,6 @@ public sealed class BoostRuntime
             catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
             return _restoredCount;
         }
-    }
-
-    private static IEnumerable<Process> SafeGetProcesses(string name)
-    {
-        try { return Process.GetProcessesByName(name); }
-        catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception) { return []; }
     }
 
     private static string SafeName(Process process) => process.ProcessName;

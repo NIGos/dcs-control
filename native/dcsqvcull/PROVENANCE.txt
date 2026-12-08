@@ -74,3 +74,20 @@ The headers this module shares with the other components are listed in
 scripts/contracts.json with their canonical copy; scripts/check-contracts.ps1
 compares every copy. Change one only on both sides and then record it with
 check-contracts.ps1 -Update.
+
+Edited here on 2026-12-08 (tech-debt round, branch cons/f8-techdebt)
+--------------------------------------------------------------------
+These vendored files were changed in this repository and differ from the peer
+tree; do not re-vendor over them (use -Only for other files):
+- ini readers through qvini (R107 rule): src/ini_read.h (Int, Bool, Text,
+  TextInto), src/audio_config.h, src/vrfx.h, src/gb_rec.h,
+  src/shader_cache_dir.h, src/dev_path.h, test/ini_keys_test.h.
+- one FNV-1a 64: src/fnv.h (new, namespace qvfnv) and test/fnv_test.h (new,
+  known answers per call site). Call sites switched, same names and same
+  results: src/reloc.h, ovl_cpu.h, chain_fast.h, audio_hooks.h,
+  rt_measure.h (qtwalk, short offset), focus_twin_math.h, shadow_inst.h,
+  gb_count.h, empty_skip.h (short offset); test/test_main.cpp runs
+  fnvtest::Run(). The FNV loops in vram_count.h (other argument order) and the
+  other differing copies were left as they are.
+- tools/cb_upload_bench/run.ps1: the quiet lock through Enter-QuietLock /
+  Exit-QuietLock.

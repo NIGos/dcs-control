@@ -27,6 +27,7 @@
 #include <vector>
 
 #include "color_grade.h"
+#include "ini_read.h"
 
 namespace vrfx {
 
@@ -82,7 +83,7 @@ inline bool Same(const Params& a, const Params& b) {  // field by field (the str
 
 inline Params ReadIni(const wchar_t* ini) {
   Params p;
-  auto i = [&](const wchar_t* k, int d) { return static_cast<int>(GetPrivateProfileIntW(L"VrFx", k, d, ini)); };
+  auto i = [&](const wchar_t* k, int d) { return qvini::Int(L"VrFx", k, d, ini); };  // missing, empty or bad: the default (R107)
   auto f = [&](const wchar_t* k, double d) { return cgrade::IniD(ini, L"VrFx", k, d); };
   p.dof = i(L"GazeDof", 0);
   p.dofStrength = f(L"GazeDofStrength", p.dofStrength);

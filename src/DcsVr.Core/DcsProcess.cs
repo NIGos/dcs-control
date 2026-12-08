@@ -489,10 +489,7 @@ public static class DcsProcess
         var found = new List<RunningDcsHelper>(ReadServers());
         foreach (var name in BinHelperNames)
         {
-            Process[] processes;
-            try { processes = Process.GetProcessesByName(name); }
-            catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception) { continue; }
-            foreach (var process in processes)
+            foreach (var process in ProcessList.ByName(name))
                 using (process)
                 {
                     if (HasExited(process)) continue;
@@ -507,10 +504,7 @@ public static class DcsProcess
 
     private static IReadOnlyList<IDcsProcessEntry> ListSystem()
     {
-        Process[] processes;
-        try { processes = Process.GetProcessesByName("DCS"); }
-        catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception) { return []; }
-        return processes.Select(p => (IDcsProcessEntry)new SystemEntry(p)).ToArray();
+        return ProcessList.ByName("DCS").Select(p => (IDcsProcessEntry)new SystemEntry(p)).ToArray();
     }
 
     private sealed class SystemEntry(Process process) : IDcsProcessEntry

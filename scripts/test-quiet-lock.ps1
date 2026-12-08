@@ -73,6 +73,64 @@ try {
     $job | Wait-Job | Remove-Job
     Check 'waits until the lock is released' ($w -ge 1 -and $w -le 10 -and -not (Test-Path -LiteralPath $env:DCSC_QUIET_LOCK))
 
+    # Enter-QuietLock / Exit-QuietLock
+    Clear-Lane
+    Check 'enter: free lane creates the lock' ((Enter-QuietLock -What 'bench x' -Owner 'alpha' -ExpectedMinutes 7 -TimeoutSec 0) -eq $true)
+    $line = (Get-Content -LiteralPath $env:DCSC_QUIET_LOCK -TotalCount 1)
+    Check 'enter: one line "<owner>, <what>, started HH:mm, expected N min"' ($line -match '^alpha, bench x, started \d\d:\d\d, expected 7 min$')
+    Check 'enter: owner parses back' ((Get-QuietLockOwner) -eq 'alpha')
+    Check 'enter: own lock is not taken again (false), file unchanged' ((Enter-QuietLock -What 'other' -Owner 'alpha' -TimeoutSec 0) -eq $false -and (Get-Content -LiteralPath $env:DCSC_QUIET_LOCK -TotalCount 1) -eq $line)
+    $threw = $false; try { [void](Enter-QuietLock -What 'bench y' -Owner 'beta' -TimeoutSec 0) } catch { $threw = $_.Exception.Message -match 'not started' }
+    Check 'enter: someone else''s lock, timeout 0: throws and leaves it' ($threw -and (Get-QuietLockOwner) -eq 'alpha')
+    $env:DCSC_LOCK_OWNER = 'alpha'
+    Check 'enter: DCSC_LOCK_OWNER wins over -Owner (own lock, false)' ((Enter-QuietLock -What 'z' -Owner 'beta' -TimeoutSec 0) -eq $false)
+    Remove-Item Env:DCSC_LOCK_OWNER
+    Check 'exit: another owner does not remove it' ((Exit-QuietLock -Owner 'beta') -eq $false -and (Test-Path -LiteralPath $env:DCSC_QUIET_LOCK))
+    Check 'exit: a prefix of the owner does not remove it' ((Exit-QuietLock -Owner 'alph') -eq $false -and (Test-Path -LiteralPath $env:DCSC_QUIET_LOCK))
+    Check 'exit: the owner removes it' ((Exit-QuietLock -Owner 'alpha') -eq $true -and -not (Test-Path -LiteralPath $env:DCSC_QUIET_LOCK))
+    Check 'exit: no lock is a no-op' ((Exit-QuietLock -Owner 'alpha') -eq $false)
+    Set-Lock 'release matrix (x), started 10:00, expected 40 minutes'
+    Check 'exit: a hand-written lock of the same first word is removed by that owner only' ((Exit-QuietLock -Owner 'other') -eq $false -and (Exit-QuietLock -Owner 'release') -eq $true)
+    Set-Lock ''
+    Check 'exit: an empty lock is nobody''s' ((Exit-QuietLock -Owner 'alpha') -eq $false -and (Test-Path -LiteralPath $env:DCSC_QUIET_LOCK))
+    Clear-Lane
+    $env:DCSC_LOCK_OWNER = 'gamma'
+    [void](Enter-QuietLock -What 'w' -Owner 'alpha' -TimeoutSec 0)
+    Check 'enter: DCSC_LOCK_OWNER names the lock' ((Get-QuietLockOwner) -eq 'gamma')
+    Check 'exit: DCSC_LOCK_OWNER is the owner it checks' ((Exit-QuietLock -Owner 'alpha') -eq $true)
+    Remove-Item Env:DCSC_LOCK_OWNER
+    $threw = $false; try { [void](Enter-QuietLock -What 'w' -Owner 'two words' -TimeoutSec 0) } catch { $threw = $true }
+    Check 'enter: an owner with a space is refused' ($threw -and -not (Test-Path -LiteralPath $env:DCSC_QUIET_LOCK))
+    Clear-Lane
+    Check 'enter: creates the lane folder' ((Enter-QuietLock -What 'w' -Owner 'alpha' -TimeoutSec 0 -LockPath (Join-Path $lane 'sub\dir\q.lock')) -eq $true -and (Test-Path -LiteralPath (Join-Path $lane 'sub\dir\q.lock')))
+    # Atomic: eight jobs race for a free lock, exactly one creates it.
+    Clear-Lane
+    $racers = 1..8 | ForEach-Object {
+        Start-ThreadJob -ArgumentList $_, (Join-Path $PSScriptRoot 'quiet-lock.ps1'), $env:DCSC_QUIET_LOCK -ScriptBlock {
+            param($n, $script, $path)
+            . $script
+            try { Enter-QuietLock -What 'race' -Owner "racer$n" -TimeoutSec 0 -LockPath $path } catch { $false }
+        }
+    }
+    $won = @($racers | Wait-Job | Receive-Job | Where-Object { $_ -eq $true }).Count
+    $racers | Remove-Job
+    Check 'enter: of eight racers exactly one takes a free lock' ($won -eq 1)
+    Clear-Lane
+    # Enter waits like Wait-QuietLock: a foreign lock released within the timeout is then taken.
+    Set-Lock 'bench-runner, x'
+    $job = Start-ThreadJob -ScriptBlock { param($p) Start-Sleep -Seconds 2; Remove-Item -LiteralPath $p -Force } -ArgumentList $env:DCSC_QUIET_LOCK
+    $took = Enter-QuietLock -What 'waiter' -Owner 'alpha' -TimeoutSec 30 -PollSec 1
+    $job | Wait-Job | Remove-Job
+    Check 'enter: waits for a foreign lock, then takes it' ($took -eq $true -and (Get-QuietLockOwner) -eq 'alpha')
+    Clear-Lane
+    # The scripts that take the lock use these (no hand-rolled take or release left in them)
+    $root = Split-Path -Parent $PSScriptRoot
+    foreach ($s in 'scripts\cheeky-a1-gpu-gate.ps1', 'tools\bench\copybench\run.ps1', 'tools\bench\evictshare\run.ps1', 'tools\rig\bf.ps1', 'tools\rig\bfloop.ps1', 'tools\rig\run-scenario.ps1', 'native\dcsqvcull\tools\cb_upload_bench\run.ps1') {
+        $text = Get-Content -LiteralPath (Join-Path $root $s) -Raw
+        Check "$s takes the lock with Enter-QuietLock and releases it with Exit-QuietLock" ($text -match 'Enter-QuietLock' -and $text -match 'Exit-QuietLock' -and $text -notmatch 'Set-Content[^\r\n]*\$lock\b' -and $text -notmatch 'Remove-Item[^\r\n]*\$lock\b' -and $text -notmatch 'Remove-Item[^\r\n]*\$Lock\b')
+    }
+    Check 'cb_upload_bench: no hard-coded drive path' ((Get-Content -LiteralPath (Join-Path $root 'native\dcsqvcull\tools\cb_upload_bench\run.ps1') -Raw) -notmatch '[A-Za-z]:\\')
+
     # Test-TimingAllowed
     Clear-Lane
     Check 'quiet lane: timing allowed' (Test-TimingAllowed 't')

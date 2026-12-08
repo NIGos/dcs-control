@@ -22,12 +22,14 @@ $common = git -C $PSScriptRoot rev-parse --path-format=absolute --git-common-dir
 $lane = Join-Path (Split-Path $common) 'artifacts\.lane'
 if (Get-Process DCS -ErrorAction SilentlyContinue) { 'NOT RUN: DCS is running (the gate uses the GPU).'; exit 2 }
 if (Test-Path (Join-Path $lane 'pilot-busy.flag')) { 'NOT RUN: pilot-busy.flag exists (the gate uses the GPU); run it once the pilot is done.'; exit 2 }
+. (Join-Path $PSScriptRoot 'quiet-lock.ps1')
 $lock = Join-Path $lane 'quiet.lock'
-if (Test-Path $lock) { "NOT RUN: quiet.lock held: $(Get-Content $lock -Raw)"; exit 2 }
+if (Test-QuietLockForeign $null $lock) { "NOT RUN: quiet.lock held: $(Get-Content $lock -Raw)"; exit 2 }
 $exe = Join-Path (Resolve-Path $Bin) 'CheekyRuntimeHostTests.exe'
 if (-not (Test-Path $exe)) { throw "Not built: $exe" }
-New-Item -ItemType Directory -Force $lane | Out-Null
-Set-Content -Path $lock -Value "Cheeky A1 GPU gate (cheeky-a1-gpu-gate.ps1), started $(Get-Date -Format 'yyyy-MM-dd HH:mm'), about 5 minutes"
+# Atomic take (DCSC_LOCK_OWNER wins over the script's name); $tookLock is false when the lock was already ours.
+try { $tookLock = Enter-QuietLock -What 'Cheeky A1 GPU gate (cheeky-a1-gpu-gate.ps1)' -Owner 'cheeky-a1-gate' -ExpectedMinutes 5 -TimeoutSec 0 -LockPath $lock }
+catch { "NOT RUN: quiet.lock held: $(Get-Content $lock -Raw)"; exit 2 }
 $runs = @(
     @{ mode = ''; blocking = $true }, @{ mode = ''; blocking = $true }, @{ mode = ''; blocking = $true },
     @{ mode = ''; blocking = $false },
@@ -62,7 +64,7 @@ try {
         Get-Content $stdout, $stderr -ErrorAction SilentlyContinue | Where-Object { $_ -match 'A1 |PASS|FAIL' } | ForEach-Object { "    $_" }
     }
 } finally {
-    Remove-Item $lock -Force -ErrorAction SilentlyContinue
+    if ($tookLock) { [void](Exit-QuietLock -Owner 'cheeky-a1-gate' -LockPath $lock) }
     Remove-Item Env:DCSC_TEST_HARDWARE, Env:DCSC_TEST_BLOCKING_MAP -ErrorAction SilentlyContinue
     Remove-Item $out -Recurse -Force -ErrorAction SilentlyContinue
 }

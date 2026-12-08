@@ -35,12 +35,14 @@ const FEATURES = [
   ['dlss','DLSS 5','neural rendering · VR','dlss'],
   ['framegen','Frame generation','generated frames · VR','framegen']
 ];
+// <uses-rules>
 /** The engine optimizations a profile turns on (Engine Optimizations page). */
 const ENGINE_PARTS = ['engineShaderTimeCache','enginePartitionBoost','engineCostWeights','engineShadowInstancing','engineFrameHeap','engineTaskQueueClock','engineModelAllocator','engineTextureDedupe','engineEffectBufferSkip','enginePlainCounter','engineStateFilter','engineShadowRecorder','engineGBufferRecorder'];
 // The Engine page's GPU savings (their own fold), in its order: Cache distant shadows and Skip hidden water (off by
 // default), then Faster terrain and shader paths, Faster distant trees, Packed distant trees, Faster object culling and
 // Skip unused effects (on by default).
 const GPU_SAVINGS = ['engineShadowCache','engineWaterSkip','engineFastShaderPaths','engineBillboardSpread','engineBillboardPack','engineAsubGpuGrid','engineIdleEffectSkip'];
+// </uses-rules>
 let state, profile, dcs = '', options = '', page = 'overview', busy = false, plan = null;
 let sequence = 0, toastTimer, searchResults = [], lastProvider = 'QuadViewsFoveated', lastFrameGen = 'Nvidia', savedDraftJson = null, draftTimer, flight = null;
 const pending = new Map(), fields = [], invalid = new Set();
@@ -64,6 +66,8 @@ const PIMAX = {
   peripheralPercent: d => 1 + (d - .01) / .98 * 99, peripheryFromPercent: v => fixed4(.01 + fixed4((v - 1) / 99) * .98),
   offsetFromStored: s => s * 200, storedFromOffset: v => fixed4(v / 200)
 };
+/** The bounds [min, max, step] of the focus fields, in Pimax Play's units. The tests drive ProfileValidation with them: each end is accepted there and one step beyond it is not. */
+const FOCUS_RANGES = {center:[50,200,1], peripheral:[16,100,1], fov:[10,90,1]};
 // </uses-rules>
 /** Shown like Pimax Play shows its sliders: whole percent, rounded half up. Stored values change only when edited. */
 const whole = v => Math.round(v);
@@ -246,12 +250,14 @@ function setFeature(p, key, on) {
 const ROUTES = {Pimax:{name:'Pimax',id:'pimax',software:'Pimax Play'}, SboysSteamVr:{name:'Sboys',id:'sboys',software:'SteamVR'}, VirtualDesktop:{name:'Quest 3 VD',id:'vd',software:'Virtual Desktop'}};
 const routeOf = p => ROUTES[p.runtime] || ROUTES.Pimax;
 const vdRoute = p => p.runtime === 'VirtualDesktop';
+// <uses-rules>
 /** Quest 3 starting focus values, the same as C# HeadsetRoute.WithQuest3Focus (fixed focus 0.55 × 0.75, periphery 0.40). */
 const QUEST3_FOCUS = {foveaSource:'Profile', gaze:'Fixed', foveaWidth:.55, foveaHeight:.75, peripheralScale:.4, quadFocusScale:1, quadEdgeBlend:.2};
 /** Quest 3 refresh rates in Virtual Desktop, the only ones the VD route accepts (C# ProfileValidation.Quest3RefreshHz); its slider snaps to them. */
 const QUEST3_REFRESH = [72, 80, 90, 120];
 /** The Quest 3 rate nearest to hz (144 becomes 120). */
 const questRefresh = hz => QUEST3_REFRESH.reduce((best, r) => Math.abs(r - hz) < Math.abs(best - hz) ? r : best);
+// </uses-rules>
 /** The focus values (and refresh rate) a profile had before it switched to Virtual Desktop, so leaving VD gives them back (this session only). */
 const preVdFocus = new WeakMap();
 /** Switches the headset route. Virtual Desktop starts from the Quest 3 focus values and the nearest Quest 3 refresh rate; leaving it gives back the
@@ -309,6 +315,7 @@ function effectiveFovea(p) {
 /** The refresh rate in use: the headset's own when it follows the headset and one was read, otherwise the profile's. */
 const refreshHz = p => p.refreshFromHeadset && state?.headsetRefresh?.hz ? state.headsetRefresh.hz : p.headsetRefreshHz;
 const PRIORITY = {Normal:'normal priority',AboveNormal:'above-normal priority',High:'high priority'};
+// <uses-rules>
 /** The Engine facts the backend sends (ControlService.EngineFacts: one rule for the launch and the page): the draft's
  *  (state.engine, cleared on every edit until the next reply), the applied profile's (state.appliedEngine), or another
  *  profile's asked with loadEngineFacts (the guided setup's preview); null before a reply. */
@@ -322,25 +329,37 @@ async function loadEngineFacts(p) {
   if (!otherEngineFacts.has(key)) { const facts = await request('engineFacts',{profile:p}); if (otherEngineFacts.size >= 50) otherEngineFacts.clear(); otherEngineFacts.set(key, facts); }
   return otherEngineFacts.get(key);
 }
+/** Low-power frame pacing is AMD-only (MONITORX): editable on an AMD CPU (or one not known), or while it is on, so it can be switched off (state.gpu.amdCpu false: another CPU). */
+const amdCpu = () => state?.gpu?.amdCpu !== false;
+const lowPowerPacerEditable = p => amdCpu() || Boolean(p.engineCpuOptLowPowerPacer);
+/** The Home line of Engine Optimizations: what runs, from the page's parts and the backend's facts. */
+function engineSummary(p) {
+  if (!p.engineOptimizations) return 'DCS as shipped';
+  // The terrain prefetch fix counts as one more part when it skips repeats (Observe only counts calls).
+  const n = ENGINE_PARTS.filter(k => p[k]).length + (p.boostPrefetch === 'Skip' ? 1 : 0), total = ENGINE_PARTS.length + 1;
+  // The GPU savings (their own fold on the Engine page) only when some are on.
+  const gpu = GPU_SAVINGS.filter(k => p[k]).length;
+  // No part on (the backend's VrProfile.EngineNothingToRun, GitHub #34): DCS is launched as with Engine Optimizations off.
+  if (engineFacts(p)?.nothingToRun) return 'No part is on, so nothing runs';
+  const parts = n === total ? 'All parts on' : n ? `${n} of ${total} parts on` : 'No CPU part on';
+  return parts + (gpu ? `, ${gpu} GPU saving${gpu > 1 ? 's' : ''}` : '');
+}
+/** The Home line of "Quad Views off": what the planner does (DeploymentPlanner.OwnQuadViewsOff, GitHub #65), from the backend's ownQuadViews facts. */
+function quadOffSummary(p) {
+  const own = state?.ownQuadViews; return own?.off ? 'Normal stereo rendering' : own?.installed ? 'Your own Quad Views stays on' : p.runtime === 'Pimax' ? "Pimax's own Quad Views runs if it is on in Pimax Play" : own?.installed === false ? 'Normal stereo rendering' : 'Your own Quad Views, if installed, stays as it is';
+}
+// </uses-rules>
 function featureSummary(key, p) {
   // Home shows each feature's switch, so the line says what it does, not again whether it is on.
   if (key === 'engine') {
-    if (!p.engineOptimizations) return 'DCS as shipped';
-    // The terrain prefetch fix counts as one more part when it skips repeats (Observe only counts calls).
-    const n = ENGINE_PARTS.filter(k => p[k]).length + (p.boostPrefetch === 'Skip' ? 1 : 0), total = ENGINE_PARTS.length + 1;
-    // The GPU savings (their own fold on the Engine page) only when some are on.
-    const gpu = GPU_SAVINGS.filter(k => p[k]).length;
-    // No part on (the backend's VrProfile.EngineNothingToRun, GitHub #34): DCS is launched as with Engine Optimizations off.
-    if (engineFacts(p)?.nothingToRun) return 'No part is on, so nothing runs';
-    const parts = n === total ? 'All parts on' : n ? `${n} of ${total} parts on` : 'No CPU part on';
-    return parts + (gpu ? `, ${gpu} GPU saving${gpu > 1 ? 's' : ''}` : '');
+    return engineSummary(p);
   }
   if (key === 'quad') {
     // The planner's own rule, from the backend (DeploymentPlanner.OwnQuadViewsOff, GitHub #65): with any layer of ours the
     // pilot's own Quad Views is turned off for DCS; without, it stays, and is named when Windows has one registered.
     // Off with a layer of ours also sets DCS's quad views option off, so Pimax's own quad views cannot run either; without,
     // DCS's option stays as the pilot has it and Pimax Play decides on the Pimax route.
-    if (p.quadViews === 'None') { const own = state?.ownQuadViews; return own?.off ? 'Normal stereo rendering' : own?.installed ? 'Your own Quad Views stays on' : p.runtime === 'Pimax' ? "Pimax's own Quad Views runs if it is on in Pimax Play" : own?.installed === false ? 'Normal stereo rendering' : 'Your own Quad Views, if installed, stays as it is'; }
+    if (p.quadViews === 'None') return quadOffSummary(p);
     if (p.quadViews === 'PimaxNative') return "Pimax's own · " + (state?.pimax?.found ? 'Pimax ' + state.pimax.short : "uses Pimax Play's settings");
     const gaze = p.gaze === 'EyeTracked' ? 'Follows your eyes' : 'Fixed focus';
     if (p.quadViewsLayerDirectory) return 'Your own Quad Views layer · ' + gaze.toLowerCase();
@@ -765,10 +784,10 @@ function buildFields() {
   const pimaxBox = document.createElement('div'); pimaxBox.id = 'pimaxFovea'; pimaxBox.className = 'pimax-fovea'; pimaxBox.hidden = true; c.append(pimaxBox);
   // This profile's own focus with bundled Quad Views, edited like Pimax Play's Quick sliders and converted exactly as Pimax converts them.
   const ownFocusHidden = p => p.quadViews !== 'QuadViewsFoveated' || pimaxSource(p);
-  field(c,'quadFocusScale','Center resolution','Resolution inside the focus area. Above 100% increases detail and GPU load.','number',[50,200,1],quad,'%',ownFocusHidden,{prop:'quadFocusScale',get:p => whole(PIMAX.centerFromDensity(p.quadFocusScale)),set:(p,v) => p.quadFocusScale = PIMAX.densityFromCenter(v)});
-  field(c,'pimaxPeripheral','Peripheral resolution',['Lower values reduce GPU load outside the focus area.', 'Bundled Quad Views requires at least 16%.'],'number',[16,100,1],quad,'%',ownFocusHidden,{prop:'peripheralScale',get:p => whole(PIMAX.peripheralPercent(p.peripheralScale)),set:(p,v) => p.peripheralScale = PIMAX.peripheryFromPercent(v)});
-  field(c,'pimaxHorizontalFov','Horizontal FOV','Focus area width as a percentage of the view, using Pimax Play Quick mode units.','number',[10,90,1],quad,'%',ownFocusHidden,{prop:'foveaWidth',get:p => whole(PIMAX.quickFromShare(p.foveaWidth)),set:(p,v) => p.foveaWidth = PIMAX.shareFromQuick(v)});
-  field(c,'pimaxVerticalFov','Vertical FOV','Focus area height as a percentage of the view, using Pimax Play Quick mode units.','number',[10,90,1],quad,'%',ownFocusHidden,{prop:'foveaHeight',get:p => whole(PIMAX.quickFromShare(p.foveaHeight)),set:(p,v) => p.foveaHeight = PIMAX.shareFromQuick(v)});
+  field(c,'quadFocusScale','Center resolution','Resolution inside the focus area. Above 100% increases detail and GPU load.','number',FOCUS_RANGES.center,quad,'%',ownFocusHidden,{prop:'quadFocusScale',get:p => whole(PIMAX.centerFromDensity(p.quadFocusScale)),set:(p,v) => p.quadFocusScale = PIMAX.densityFromCenter(v)});
+  field(c,'pimaxPeripheral','Peripheral resolution',['Lower values reduce GPU load outside the focus area.', 'Bundled Quad Views requires at least 16%.'],'number',FOCUS_RANGES.peripheral,quad,'%',ownFocusHidden,{prop:'peripheralScale',get:p => whole(PIMAX.peripheralPercent(p.peripheralScale)),set:(p,v) => p.peripheralScale = PIMAX.peripheryFromPercent(v)});
+  field(c,'pimaxHorizontalFov','Horizontal FOV','Focus area width as a percentage of the view, using Pimax Play Quick mode units.','number',FOCUS_RANGES.fov,quad,'%',ownFocusHidden,{prop:'foveaWidth',get:p => whole(PIMAX.quickFromShare(p.foveaWidth)),set:(p,v) => p.foveaWidth = PIMAX.shareFromQuick(v)});
+  field(c,'pimaxVerticalFov','Vertical FOV','Focus area height as a percentage of the view, using Pimax Play Quick mode units.','number',FOCUS_RANGES.fov,quad,'%',ownFocusHidden,{prop:'foveaHeight',get:p => whole(PIMAX.quickFromShare(p.foveaHeight)),set:(p,v) => p.foveaHeight = PIMAX.shareFromQuick(v)});
   field(c,'pimaxVerticalOffset','Vertical offset',['Moves the focus area vertically. Negative values move it down.', '100 equals one quarter of the view height. For cockpit gauges, try −10 to −20. With fixed focus, the offset is relative to the center.'],'number',[-100,100,1],quad,'',ownFocusHidden,{prop:'quadVerticalOffset',get:p => whole(PIMAX.offsetFromStored(Number(p.quadVerticalOffset) || 0)),set:(p,v) => p.quadVerticalOffset = PIMAX.storedFromOffset(v)});
   field(c,'pimaxHorizontalOffset','Horizontal offset',['Moves the fixed focus area sideways. Negative values move it inward.', 'Both eyes move as a mirror image: inward is toward the nose. 100 equals one quarter of the view width.'],'number',[-100,100,1],p => quad(p) && p.gaze === 'Fixed','',ownFocusHidden,{prop:'quadHorizontalOffset',get:p => whole(PIMAX.offsetFromStored(Number(p.quadHorizontalOffset) || 0)),set:(p,v) => p.quadHorizontalOffset = PIMAX.storedFromOffset(v)});
   // Quad Views 0035-0037: one switch hides the focus edge when the eyes move (on by default); its parts, Soft focus edge
@@ -998,8 +1017,6 @@ function buildFields() {
     'toggle');
   // AMD CPUs only (MONITORX): greyed out on another CPU, where it does nothing (state.gpu.amdCpu false; null: unknown).
   // A profile that has it on there (made on an AMD PC) can still switch it off; once off it is greyed out.
-  const amdCpu = () => state?.gpu?.amdCpu !== false;
-  const lowPowerPacerEditable = p => amdCpu() || Boolean(p.engineCpuOptLowPowerPacer);
   // R127 live: no change (the same MWAITX idea as DcsQvCull's pacer). Shown with Developer options, or while on so it can
   // be turned off (options review 2026-12-02); the profile keeps it either way.
   field(cpuOpt,'engineCpuOptLowPowerPacer','Low-power frame pacing (AMD)',['Lets supported AMD CPUs idle briefly while waiting for a frame.', 'Other CPUs use standard pacing.'],

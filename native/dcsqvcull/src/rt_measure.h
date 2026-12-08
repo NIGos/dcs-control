@@ -37,6 +37,7 @@
 // users, <algorithm> via profiler.h's.)
 
 #include "empty_live.h"
+#include "fnv.h"
 
 namespace eshd {
 bool CreatedHash(void* obj, std::array<uint8_t, 16>* h);  // early_shaders.h: the VS's DXBC checksum when recorded
@@ -397,11 +398,7 @@ inline bool BoxPasses(const Plane* pl, int n, const float* box) {
   return true;
 }
 
-inline uint64_t Fnv(const uint8_t* p, size_t n) {
-  uint64_t h = 1469598103934665603ull;
-  for (size_t i = 0; i < n; ++i) h = (h ^ p[i]) * 1099511628211ull;
-  return h;
-}
+inline uint64_t Fnv(const uint8_t* p, size_t n) { return qvfnv::Fnv64(p, n, qvfnv::kOffsetShort); }
 
 // What the visitor's closure holds besides the frustum [G: read from the visitor's code; +0x30 -> camera object with
 // the position at +0x20, +0x38 / +0x40 -> distance limits, +0x50 -> level, +0x00 / +0x20 / +0x28 -> flags, +0x08 ->

@@ -42,17 +42,14 @@
 #include <vector>
 #include <algorithm>
 #include "empty_region.h"
+#include "fnv.h"
 
 namespace eskip {
 
 constexpr int kPasses = 3;  // cascades c0, c1, c2
 
 // FNV-1a over bytes: signatures of lists and tables (worker and tests; the render thread compares numbers only).
-inline uint64_t Sig(const void* p, size_t n, uint64_t h = 1469598103934665603ull) {
-  const uint8_t* b = static_cast<const uint8_t*>(p);
-  for (size_t i = 0; i < n; ++i) h = (h ^ b[i]) * 1099511628211ull;
-  return h;
-}
+inline uint64_t Sig(const void* p, size_t n, uint64_t h = qvfnv::kOffsetShort) { return qvfnv::Fnv64(p, n, h); }
 
 // One block's input to the proof: its t8 entry and its instance summaries; sig = its content signature (t8 entry +
 // instance words) as the capture computed it when the block was fetched.

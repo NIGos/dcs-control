@@ -362,6 +362,7 @@ void Build(Scene& s, int count, const int64_t* handles, int props8, int transp, 
 #include "shelved_build_test.h"  // the shelved research code behind DCSQV_DEV_RESEARCH / DCSQV_DEV_SRVTRIM (stand-ins)
 #include "r111_test.h"      // R111: [Color] PanelGamut (sRGB -> DCI-P3 compensation for a wide-gamut panel)
 #include "log_phrases_test.h"  // R107: the log phrases DCS Control parses stay in the source byte-exact
+#include "fnv_test.h"  // the shared FNV-1a 64 and its known answers per call site
 #include "ini_keys_test.h"  // R107: every key the app writes is still read (live or retired)
 #include "shader_cache_dir_test.h"  // [Model] ShaderCacheDir / ShaderCompileWorkers: the cache folder outside the module
 #include "r142_test.h"  // R142: the ini reload diff, the engine key set, frame times around a reload
@@ -887,6 +888,7 @@ int main() {
   }
   potest::EarlyFixationTick();  // R107: before any test maps GraphicsCore.dll (perception_only_test.h)
   lptest::Run();  // R107: app-parsed log phrases
+  fnvtest::Run();  // src/fnv.h: known answers for every call site that uses it
   iktest::Run();  // R107: the app's ini keys, retired keys
   audiotest::Run();  // binaural audio module
   // The cache prewarm compiles on the workers whenever they idle: off for the suite (counts of D3DCompile calls
