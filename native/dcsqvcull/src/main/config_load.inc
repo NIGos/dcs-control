@@ -662,7 +662,7 @@ void LoadConfig(bool initial) {
   c.farDepthPostOverlay = GetPrivateProfileIntW(L"Perception", L"FarDepthPostOverlay", 1, ini.c_str()) != 0;
   c.farDepthOverlayMask = GetPrivateProfileIntW(L"Perception", L"FarDepthOverlayMask", 0, ini.c_str()) != 0;
   c.devTrimAfterFlySec = (std::max)(0, (std::min)(3600, static_cast<int>(GetPrivateProfileIntW(L"Dev", L"TrimAfterFlySec", 0, ini.c_str()))));
-  c.farDepthMaskPostInPlace = GetPrivateProfileIntW(L"Perception", L"FarDepthMaskPostInPlace", 1, ini.c_str()) != 0;
+  c.farDepthMaskPostInPlace = GetPrivateProfileIntW(L"Perception", L"FarDepthMaskPostInPlace", 0, ini.c_str()) != 0;  // 0: D regression on 5090 copy-point check, off until fixed
   c.farDepthOverlayTrace =
       (std::max)(0, (std::min)(600, static_cast<int>(GetPrivateProfileIntW(L"Perception", L"FarDepthOverlayTrace", 0,
                                                                            ini.c_str()))));

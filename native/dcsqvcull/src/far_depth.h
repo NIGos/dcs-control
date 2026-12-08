@@ -166,7 +166,8 @@
 //     and Quad Views needs no change. The dispatch saves and restores every
 //     CS binding it touches (t0-t1, u0, b0-b1, the shader). No CS (compile or
 //     create failed): the pair as before, logged once.
-//  5g. Post read in place (f7 vram-engine, [Perception] FarDepthMaskPostInPlace, default 1, only with 5f): the
+//  5g. Post read in place (f7 vram-engine, [Perception] FarDepthMaskPostInPlace, default 0 since 2026-12-08: D
+//     regression on 5090 copy-point check, off until fixed; only with 5f): the
 //     scratch holds the pre copy only (w x h, ~30 MB less at 1952x1928) and MaskMain reads the post colour straight
 //     from DCS's HDR source subresource at the ToneMappingPass begin (an SRV in the source's own SRV format over the
 //     same box, so the texels it loads are the bytes the post copy would have made). D3D11 binds a resource that is
@@ -190,7 +191,7 @@ std::atomic<bool> g_on{false};        // [Perception] FarDepthExport
 std::atomic<bool> g_preOn{true};      // [Perception] FarDepthPreOverlay
 std::atomic<bool> g_postOn{true};     // [Perception] FarDepthPostOverlay (only with the pre-overlay)
 std::atomic<bool> g_maskOn{false};    // [Perception] FarDepthOverlayMask (5f; hdr mode, with the post copy)
-std::atomic<bool> g_maskInPlace{true};  // [Perception] FarDepthMaskPostInPlace (5g; only with 5f)
+std::atomic<bool> g_maskInPlace{false};  // [Perception] FarDepthMaskPostInPlace (5g; only with 5f; default 0)
 // [Perception] FarDepthCoverageMode: 1 hdr, the default (5d: the DLSS output
 // from the DLSSPass end to the ToneMappingPass begin; per view 5e falls back
 // to overlay), 0 overlay (pre at the OverlayLDRPass, post at CopyToHMDPass

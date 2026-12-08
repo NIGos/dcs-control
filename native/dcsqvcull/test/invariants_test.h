@@ -681,6 +681,8 @@ const KeyRow kKeys[] = {
     {L"Perception", L"FixationDepth", kNum, L"0", IV(g_cfg.fixationDepth)},
     {L"Perception", L"AltitudeExport", kNum, L"0", IV(g_cfg.altitudeExport)},  // Depth boost's low-altitude gate
     {L"Perception", L"FarDepthExport", kNum, L"0", IV(g_cfg.farDepthExport)},
+    // D (5g) off by default: D regression on 5090 copy-point check, off until fixed (fix/f7-fardepth-d).
+    {L"Perception", L"FarDepthMaskPostInPlace", kNum, L"0", IV(g_cfg.farDepthMaskPostInPlace ? 1 : 0)},
     {L"Perception", L"CockpitMaskExport", kNum, L"0", IV(g_cfg.cockpitMaskExport)},
     {L"Perception", L"CockpitDepthExport", kNum, L"0", IV(g_cfg.cockpitDepthExport)},
     {L"Perception", L"CockpitMotionExport", kNum, L"0", IV(g_cfg.cockpitMotionExport)},
