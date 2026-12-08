@@ -1,0 +1,168 @@
+Audit 2026-12-08 (I1, DCS Control): free cadence (0160) fell back about 0.1 s after it engaged.
+
+The planner's fall-back counts presenter slips ("lates") in a 2 s window: 10 of them hold adaptive cadence's level for
+30 s. late() counted them whether or not the planner was active, and reset() kept them, so the slips of the warm-up
+(adaptive cadence running, before the planner had its five samples) were still in the window when it engaged: arm A of
+the 2026-12-08 slots flight engaged at 110.586 s with 7 lates already counted and fell back at 110.698 s with 13.
+Now late() returns at once while the planner is not active, and reset() forgets the window. Arm B's two fall-backs of
+that flight (141.35 s and 300.18 s) are not this: both followed bursts of repeats at ~78 ms spacing while the planner
+was active (one late of the ten at 141.35 s was from before activation); they would still happen.
+
+The model mirrors it: tools/fgpace/fgmodel.py simulate_grid (fallback_late, late_window_ms, fallback_hold_ms: slips
+count only while the planner is on) and replay_free.cpp (Planner::late before decide), compare_replay.py with three
+fall-back cases, 100 % agreement. Test: free_cadence_tests late_before_active_tests (lates of the warm-up give no
+fall-back and the planner engages with late=0; arm A's replay gives 2 lates, not a fall-back; ten of its own fall back;
+none counted while fallen back; reset forgets nine). fallback_tests now notes its late frames right after the
+warm-up, while the planner is active (it noted them 10 s later, the planner already inactive for want of samples).
+
+diff --git a/include/xrfg/free_cadence.hpp b/include/xrfg/free_cadence.hpp
+index 4fa6fb2..ff99694 100644
+--- a/include/xrfg/free_cadence.hpp
++++ b/include/xrfg/free_cadence.hpp
+@@ -38,7 +38,10 @@
+ // Until `min_samples` samples are in the window, and while fallen back, the planner is not active and the caller
+ // keeps adaptive cadence's own level and hold. It falls back for `fallback_hold` when `fallback_late` or more late
+ // real frames came within `late_window` (a pathological run: the pilot's flights had 1-4 a second at worst today),
+-// and starts over (samples forgotten) on a scene change, a stop or a level of 1X.
++// and starts over (samples and late frames forgotten) on a scene change, a stop or a level of 1X. Only late frames
++// noted while it is active count: those of adaptive cadence's own frames before (a scene's start, warming up) are
++// not its own, and counted they made it fall back a tenth of a second after it engaged, at every scene start
++// (DCS Control 0212; flight 2026-12-08 block 2: arm A engaged with 8 late, fell back 53 ms later).
+ //
+ // Header only, free of Windows, D3D and OpenXR; all times are nanoseconds. Two timelines: the steady one (now,
+ // waited, ready, late: only their differences are taken) and the display one (display_now, the told times); the
+@@ -119,11 +122,14 @@ public:
+     [[nodiscard]] bool active() const noexcept { return active_; }
+     [[nodiscard]] bool fallen_back(Ns now) const noexcept { return fallback_until_ > now; }
+ 
+-    // Scene change, stop, mission switch, 1X: forget every sample and wait (the fallback is kept). The waits still
+-    // outstanding are kept: they are the frames in flight, and their xrEndFrame calls pair with them in call order.
++    // Scene change, stop, mission switch, 1X: forget every sample and late frame and wait (the fallback is kept).
++    // The waits still outstanding are kept: they are the frames in flight, and their xrEndFrame calls pair with them
++    // in call order.
+     void reset() noexcept {
+         sample_count_ = 0;
+         sample_next_ = 0;
++        late_count_ = 0; // DCS Control (0212)
++        late_next_ = 0;
+         has_previous_wait_ = false;
+         active_ = false;
+         capped_ = false;
+@@ -180,8 +186,12 @@ public:
+     // Where the next ready's sample counts from (the wait before that frame's own), 0 when it takes none.
+     [[nodiscard]] Ns sample_from() const noexcept { return has_previous_wait_ ? previous_wait_ : 0; }
+ 
+-    // A late real frame (the presenter lost `count` slots for it).
++    // A late real frame (the presenter lost `count` slots for it). DCS Control (0212): counted only while the
++    // planner is active (its own frames); before it engages, while it warms up or is fallen back, not at all.
+     void late(Ns at, std::uint32_t count = 1) noexcept {
++        if (!active_) {
++            return;
++        }
+         for (std::uint32_t i = 0; i < count; ++i) {
+             late_[late_next_] = at;
+             late_next_ = (late_next_ + 1) % kLate;
+diff --git a/tests/free_cadence_tests.cpp b/tests/free_cadence_tests.cpp
+index edca678..de624ea 100644
+--- a/tests/free_cadence_tests.cpp
++++ b/tests/free_cadence_tests.cpp
+@@ -219,9 +219,12 @@ void fallback_tests() {
+     config.late_window = 2 * kS;
+     config.fallback_hold = 30 * kS;
+     Planner planner(config);
+-    static_cast<void>(simulate(planner, std::vector<double>(20, 26.0), 3.0, 3));
+-    const Ns now = ms(10000.0);
+-    for (int i = 0; i < 9; ++i) planner.late(now - ms(100.0 * i));
++    // DCS Control (0212): late frames count only while the planner is active, so they come right after the warm-up,
++    // while its samples are in the window (it was 10 s later, the planner already inactive).
++    const Run warm = simulate(planner, std::vector<double>(20, 26.0), 3.0, 3);
++    const Ns now = ms(1000.0) + warm.elapsed;
++    require(planner.active(), "fallback: active after the warm-up");
++    for (int i = 0; i < 9; ++i) planner.late(now - ms(10.0 * i));
+     Step step = planner.decide(now, now, 0, kPeriod, 2);
+     require(step.late == 9 && step.event != Event::fell_back, "fallback: 9 late frames do not trip it");
+     planner.late(now);
+@@ -243,6 +246,75 @@ void fallback_tests() {
+     require(step.event != Event::fell_back, "fallback: only late frames within the window");
+ }
+ 
++// DCS Control (0212): late frames noted before the planner is active (adaptive cadence's own frames while it warms up
++// at a scene's start, or while it is fallen back) never count, and a reset forgets the ones it had. Flight 2026-12-08,
++// block 2, arm A: engaged with 8 late frames in the window (a scene start) and fell back 53 ms later at 10, for 30 s.
++// The layer's order each frame: late(slip) for what the presenter lost since, then decide().
++void late_before_active_tests() {
++    Config config = model_config(1, 3);
++    config.fallback_late = 10;
++    config.late_window = 2 * kS;
++    config.fallback_hold = 30 * kS;
++    // Warming up: frames of 26 ms, the presenter late for many of them (12 slots) before the planner engages.
++    Planner planner(config);
++    Ns t = ms(1000.0);
++    planner.waited(t);
++    bool engaged = false;
++    for (int i = 0; i < 40 && !engaged; ++i) {
++        planner.late(t, i < 12 ? 1U : 0U);
++        const Step step = planner.decide(t, t, 0, kPeriod, 3);
++        require(step.event != Event::fell_back, "late before active: never a fallback while warming up");
++        engaged = step.event == Event::active;
++        if (engaged) {
++            require(step.active && step.late == 0, "late before active: engaged with none counted, got " +
++                                                       std::to_string(step.late));
++        }
++        planner.ready(t + ms(26.0));
++        t += ms(26.0);
++        planner.waited(t);
++    }
++    require(engaged, "late before active: the planner engaged");
++    // Arm A: two more late frames within 53 ms of engaging: 2, not 10.
++    planner.late(t, 1);
++    Step step = planner.decide(t, t, 0, kPeriod, 3);
++    planner.late(t + ms(26.0), 1);
++    step = planner.decide(t + ms(26.0), t + ms(26.0), 0, kPeriod, 3);
++    require(step.active && step.event != Event::fell_back && step.late == 2,
++            "late before active: only the late frames since it engaged count, got " + std::to_string(step.late));
++    // Eight more (ten since it engaged): its own late frames trip it as before.
++    for (int i = 0; i < 8; ++i) planner.late(t + ms(30.0 + i), 1);
++    step = planner.decide(t + ms(40.0), t + ms(40.0), 0, kPeriod, 3);
++    require(!step.active && step.event == Event::fell_back && step.late == 10,
++            "late before active: ten of its own within the window still fall back");
++    // While fallen back nothing is counted either: resumed with none.
++    for (int i = 0; i < 12; ++i) planner.late(t + 29 * kS + ms(10.0 * i), 1);
++    step = planner.decide(t + 31 * kS, t + 31 * kS, 0, kPeriod, 3);
++    require(step.event == Event::resumed && step.late == 0, "late before active: none counted while fallen back");
++
++    // A reset (a scene change) forgets the late frames: 9 before it and 1 after are not 10.
++    Planner other(config);
++    static_cast<void>(simulate(other, std::vector<double>(20, 26.0), 3.0, 3));
++    require(other.active(), "late after reset: active before");
++    const Ns now = ms(10000.0);
++    for (int i = 0; i < 9; ++i) other.late(now - ms(10.0 * i));
++    other.reset();
++    // Active again at once: samples since the reset (waits and ends in turn, as reset_pairing_tests).
++    Ns r = now;
++    other.waited(r);
++    for (int i = 0; i < 8; ++i) {
++        other.ready(r + ms(25.0));
++        r += ms(25.0);
++        other.waited(r);
++    }
++    step = other.decide(r, r, 0, kPeriod, 3);
++    require(step.active && step.late == 0, "late after reset: the late frames before the reset are forgotten");
++    other.late(r, 1);
++    step = other.decide(r + ms(1.0), r + ms(1.0), 0, kPeriod, 3);
++    require(step.active && step.event != Event::fell_back && step.late == 1,
++            "late after reset: one late frame since, got " + std::to_string(step.late));
++    std::cout << "free cadence: late frames count only while the planner is active (0212)\n";
++}
++
+ // A sample over `stall` (a load) is not taken; samples are ready - the wait before the frame's own.
+ void sample_tests() {
+     Config config = model_config(1, 3);
+@@ -438,6 +510,7 @@ int main() {
+         over_cap_tests();
+         one_x_tests();
+         fallback_tests();
++        late_before_active_tests(); // DCS Control (0212)
+         sample_tests();
+         reset_pairing_tests();
+         told_time_tests();
