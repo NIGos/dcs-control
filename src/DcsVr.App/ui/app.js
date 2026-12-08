@@ -322,7 +322,7 @@ function featureSummary(key, p) {
     // pilot's own Quad Views is turned off for DCS; without, it stays, and is named when Windows has one registered.
     // Off with a layer of ours also sets DCS's quad views option off, so Pimax's own quad views cannot run either; without,
     // DCS's option stays as the pilot has it and Pimax Play decides on the Pimax route.
-    if (p.quadViews === 'None') { const own = state?.ownQuadViews; return own?.off ? 'Off · normal stereo rendering' : own?.installed ? 'Off · your own Quad Views stays on' : p.runtime === 'Pimax' ? "Off · Pimax's own Quad Views is used if it is on in Pimax Play" : 'Off · your own Quad Views, if installed, stays as it is'; }
+    if (p.quadViews === 'None') { const own = state?.ownQuadViews; return own?.off ? 'Off · normal stereo rendering' : own?.installed ? 'Off · your own Quad Views stays on' : p.runtime === 'Pimax' ? "Off · Pimax's own Quad Views is used if it is on in Pimax Play" : own?.installed === false ? 'Off · normal stereo rendering' : 'Off · your own Quad Views, if installed, stays as it is'; }
     if (p.quadViews === 'PimaxNative') return 'Pimax native · ' + (state?.pimax?.found ? 'Pimax ' + state.pimax.short : 'uses Pimax Play settings');
     const e = effectiveFovea(p), gaze = p.gaze === 'EyeTracked' ? 'eye tracked' : 'fixed';
     if (p.quadViewsLayerDirectory) return 'Alternative provider · '+gaze;

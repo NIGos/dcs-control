@@ -2717,7 +2717,9 @@ Test("Quad Views off: the page's summary says what the planner does (normal ster
     Require(line.Success, "featureSummary's Quad Views off line");
     var script = "let state; function summary(p) {\n" + line.Value + "\n return null; }\nconst out = [];"
         + " for (const [off, installed, runtime] of [[true,false,'Pimax'],[true,true,'SteamVR'],[false,true,'Pimax'],[false,false,'Pimax'],[false,false,'SteamVR']]) {"
-        + " state = {ownQuadViews:{off, installed}}; out.push(summary({quadViews:'None', runtime})); } process.stdout.write(JSON.stringify(out));";
+        + " state = {ownQuadViews:{off, installed}}; out.push(summary({quadViews:'None', runtime})); }"
+        // Not known yet (before the first scan): the hedged line.
+        + " state = {}; out.push(summary({quadViews:'None', runtime:'SteamVR'})); process.stdout.write(JSON.stringify(out));";
     ProcessStartInfo start = new("node") { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true };
     start.ArgumentList.Add("-e"); start.ArgumentList.Add(script);
     Process node;
@@ -2730,7 +2732,7 @@ Test("Quad Views off: the page's summary says what the planner does (normal ster
         Require(node.ExitCode == 0, "node: " + error.Result);
         var texts = System.Text.Json.JsonDocument.Parse(output.Result).RootElement.EnumerateArray().Select(e => e.GetString()).ToArray();
         string[] expected = ["Off · normal stereo rendering", "Off · normal stereo rendering", "Off · your own Quad Views stays on",
-            "Off · Pimax's own Quad Views is used if it is on in Pimax Play", "Off · your own Quad Views, if installed, stays as it is"];
+            "Off · Pimax's own Quad Views is used if it is on in Pimax Play", "Off · normal stereo rendering", "Off · your own Quad Views, if installed, stays as it is"];
         Require(texts.SequenceEqual(expected), string.Join(" / ", texts));
     }
 });
