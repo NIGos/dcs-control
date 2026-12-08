@@ -605,6 +605,13 @@ Test("Release scripts: a signed build stops before packaging when KnownComponent
     var zip = release.IndexOf("[IO.Compression.ZipFile]::CreateFromDirectory($releaseRoot", StringComparison.Ordinal);
     var signing = release.IndexOf("sign-release.ps1') -Files", StringComparison.Ordinal);
     Require(written > 0 && stop > written && zip > stop && signing > zip, "written, then -Sign stops, before the ZIP and the signing");
+    // Audit 2026-12-08 F5: only a signed release labels its lines with the version; any other build is "dev <commit>".
+    Require(release.Contains("$knownLabel = if ($Sign) { $version } elseif", StringComparison.Ordinal) && release.Contains("\"$hash $component ($knownLabel)\"", StringComparison.Ordinal)
+        && !release.Contains("\"$hash $component ($version)\"", StringComparison.Ordinal), "a build without -Sign is labelled dev <commit>");
+    var known = File.ReadAllText(Path.Combine(workspace, "src", "DcsVr.Core", "KnownComponents.txt"));
+    foreach (var hash in new[] { "81d85197", "1c063099", "d1c838be", "0168e53c", "b264019c" })
+        Require(known.Split('\n').Single(l => l.StartsWith(hash, StringComparison.Ordinal)).TrimEnd('\r').EndsWith(")", StringComparison.Ordinal)
+            && known.Split('\n').Single(l => l.StartsWith(hash, StringComparison.Ordinal)).Contains("(dev ", StringComparison.Ordinal), "integration build " + hash + ": kept, labelled dev");
     var docs = File.ReadAllText(Path.Combine(workspace, "docs", "DEVELOPING.md"));
     Require(docs.Contains("build-release.ps1 -Sign` stops before packaging", StringComparison.Ordinal), "DEVELOPING.md gives the order: build, commit, build -Sign");
     // Review 2026-11-29 #8: ReadyToRun needs its runtime packs restored by the publish itself (NETSDK1094 otherwise).
