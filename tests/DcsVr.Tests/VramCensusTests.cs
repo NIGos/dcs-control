@@ -44,7 +44,11 @@ static class VramCensusTests
             require(census.Read == 12 && census.FromCounters == 3, "12 read with D3DKMT, 3 from the counter");
             require(census.UnchargedBytes == 5 * GiB - census.Holders.Sum(h => h.Bytes), "uncharged = resident minus every holder");
             require(!census.Holders.Any(h => h.Bytes == 0), "processes holding nothing are left out");
-            require(!VramCensusReader.Summary(census).Contains("notepad") && VramCensusReader.Summary(census).Contains("dwm 820 MB (windows, counter)"), "the log line lists holders from 50 MB with their kind");
+            // The app log's line (app.log goes into public diagnostic packages): totals by kind, no program's name.
+            var summary = VramCensusReader.Summary(census);
+            require(summary == "others 3.6 GB, resident 5.0 GB, uncharged 1.4 GB; DCS 0 MB, headset software 900 MB, Windows 910 MB, services 30 MB, "
+                + "DCS Control 210 MB, virtual machine 0 MB, other programs 1659 MB; counter reads 1450 MB, counted 1450 MB; read 12, from counters 3", summary);
+            require(!new[] { "msedge", "Discord", "Spotify", "notepad", "dwm", "pi_server", "NVDisplay", "explorer" }.Any(n => summary.Contains(n, StringComparison.OrdinalIgnoreCase)), "no program named: " + summary);
         });
 
         test("Pre-flight VRAM line: nothing below 1.5 GB to close, nothing without a program to close, DCS never counted", () =>
@@ -115,9 +119,38 @@ static class VramCensusTests
             require(VramCensusReader.Line(alone) == "Video memory: WSL or a virtual machine 2.0 GB can be closed (2.0 GB held outside DCS).", "the virtual machine alone: " + VramCensusReader.Line(alone));
         });
 
+        test("Pre-flight VRAM census off the scan's path: no wait, one at a time, kept 30 s, dropped while DCS runs", () =>
+        {
+            var clock = new DateTime(2026, 12, 8, 16, 0, 0, DateTimeKind.Utc);
+            var calls = 0; using var release = new ManualResetEventSlim(false);
+            var census = Census(new() { [10] = 2 * GiB }, resident: 4 * GiB);
+            var cache = new VramCensusCache(() => { Interlocked.Increment(ref calls); release.Wait(10000); return census; }, () => clock);
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            var first = cache.Refresh();
+            require(watch.ElapsedMilliseconds < 1000 && !first.IsCompleted && cache.Census is null, "the scan goes on while the census is read");
+            require(ReferenceEquals(cache.Refresh(), first), "a second scan waits for the same census, not a second one");
+            release.Set(); require(first.Wait(10000) && first.Result == census && cache.Census == census, "it lands");
+            clock += TimeSpan.FromSeconds(29);
+            require(cache.Refresh() is { IsCompleted: true } kept && kept.Result == census && calls == 1, "kept below 30 s");
+            clock += TimeSpan.FromSeconds(2);
+            require(cache.Refresh().Wait(10000) && calls == 2, "read again from 30 s");
+            // DCS starts while a census is read: it is dropped, and nothing is shown.
+            clock += TimeSpan.FromSeconds(60); release.Reset();
+            var late = cache.Refresh(); cache.Clear(); release.Set();
+            require(late.Wait(10000) && late.Result is null && cache.Census is null, "a census that lands after DCS started is dropped");
+            var failing = new VramCensusCache(() => throw new InvalidOperationException("no adapter"), () => clock);
+            require(failing.Refresh().Wait(10000) && failing.Census is null, "a census that fails leaves no line");
+        });
+
         test("Pre-flight VRAM census reads this PC without administrator rights (read only)", () =>
         {
+            // m4's measurement: what Launch DCS waited for before (one census) and what it waits for now (starting one).
+            var watch = System.Diagnostics.Stopwatch.StartNew();
             var census = VramCensusReader.Take();
+            var blocking = watch.Elapsed.TotalMilliseconds;
+            var cache = new VramCensusCache(VramCensusReader.Take);
+            watch.Restart(); var started = cache.Refresh(); var background = watch.Elapsed.TotalMilliseconds; started.Wait(30000);
+            Console.WriteLine($"  census timing: awaited in the scan {blocking:0.0} ms, started in the background {background:0.000} ms");
             if (census is null) return; // no hardware adapter (a virtual machine): nothing to read, the line stays away
             Console.WriteLine("  census: " + VramCensusReader.Summary(census) + " | line: " + (VramCensusReader.Line(census) ?? "none"));
             require(census.ResidentBytes > 0 && census.Read > 0, "the card's resident memory and at least this user's own processes are read");

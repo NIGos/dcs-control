@@ -151,11 +151,21 @@ public static class VramCensusReader
         return line;
     }
 
-    /// <summary>The app log's line: every holder from 50 MB with its kind, and how the census was read.</summary>
-    public static string Summary(VramCensus census) =>
-        $"others {Gb(census.OthersBytes)} GB, resident {Gb(census.ResidentBytes)} GB, uncharged {(census.UnchargedBytes is { } u ? Gb(u) + " GB" : "unknown")}; "
-        + string.Join(", ", census.Holders.Where(h => h.Bytes >= 50L * 1024 * 1024).Select(h => $"{h.Name} {h.Bytes / (1024 * 1024)} MB ({h.Kind.ToString().ToLowerInvariant()}{(h.Exact ? "" : ", counter")})"))
-        + $"; read {census.Read}, from counters {census.FromCounters}";
+    /// <summary>The app log's line: totals by kind of holder, never a program's name (app.log goes into diagnostic packages
+    /// that pilots post in public issues), and how the census was read. A kind's figure counts the exact reads and the
+    /// counter reads as read; the counter reads count only up to what the card holds after the exact reads ("counted").</summary>
+    public static string Summary(VramCensus census)
+    {
+        static long Mb(long bytes) => bytes / (1024 * 1024);
+        long Of(params VramHolderKind[] kinds) => census.Holders.Where(h => kinds.Contains(h.Kind)).Sum(h => h.Bytes);
+        var counter = census.Holders.Where(h => !h.Exact).Sum(h => h.Bytes);
+        var exact = census.Holders.Where(h => h.Exact).Sum(h => h.Bytes);
+        var counted = Math.Min(counter, Math.Max(0, census.ResidentBytes - exact));
+        return $"others {Gb(census.OthersBytes)} GB, resident {Gb(census.ResidentBytes)} GB, uncharged {(census.UnchargedBytes is { } u ? Gb(u) + " GB" : "unknown")}; "
+            + $"DCS {Mb(Of(VramHolderKind.Dcs))} MB, headset software {Mb(Of(VramHolderKind.Headset))} MB, Windows {Mb(Of(VramHolderKind.Windows))} MB, "
+            + $"services {Mb(Of(VramHolderKind.Service))} MB, DCS Control {Mb(Of(VramHolderKind.Own))} MB, virtual machine {Mb(Of(VramHolderKind.VirtualMachine))} MB, "
+            + $"other programs {Mb(Of(VramHolderKind.Program))} MB; counter reads {Mb(counter)} MB, counted {Mb(counted)} MB; read {census.Read}, from counters {census.FromCounters}";
+    }
 
     /// <summary>Gigabytes with one decimal, as on screen: "3.4".</summary>
     public static string Gb(long bytes) => (bytes / (double)GiB).ToString("0.0", CultureInfo.InvariantCulture);
@@ -255,4 +265,53 @@ public static class VramCensusReader
     [DllImport("gdi32.dll")] static extern int D3DKMTCloseAdapter(ref D3DKMT_CLOSEADAPTER close);
     [DllImport("kernel32.dll", SetLastError = true)] static extern IntPtr OpenProcess(uint access, bool inherit, uint processId);
     [DllImport("kernel32.dll", SetLastError = true)] static extern bool CloseHandle(IntPtr handle);
+}
+
+/// <summary>
+/// The app's census before a flight, off the scan's path: every scan (start, Rescan, Launch DCS) used to wait for a full
+/// census (one D3DKMT query per process and the GPU Process Memory counter over every process), so Launch DCS waited for it
+/// too. Now a scan starts one in the background and goes on; the Overview's line appears when it lands. A census younger
+/// than <see cref="MaxAge"/> is kept, and only one runs at a time. Read only, like the census itself.
+/// </summary>
+public sealed class VramCensusCache(Func<VramCensus?> provider, Func<DateTime>? clock = null)
+{
+    public static readonly TimeSpan MaxAge = TimeSpan.FromSeconds(30);
+    readonly Func<DateTime> now = clock ?? (() => DateTime.UtcNow);
+    readonly object gate = new();
+    VramCensus? census;
+    DateTime? takenAt;
+    Task<VramCensus?>? running;
+    int generation;
+
+    /// <summary>The last census that landed (null: none yet, the census failed, or DCS runs).</summary>
+    public VramCensus? Census { get { lock (gate) return census; } }
+
+    /// <summary>Starts a census in the background unless one younger than <see cref="MaxAge"/> is there or one is running;
+    /// returns at once with the census to come (completed when the kept one is used).</summary>
+    public Task<VramCensus?> Refresh()
+    {
+        lock (gate)
+        {
+            if (running is { } inFlight) return inFlight;
+            if (takenAt is { } at && now() - at < MaxAge) return Task.FromResult(census);
+            var mine = generation;
+            var task = Task.Run(provider);
+            running = task.ContinueWith(t =>
+            {
+                var result = t.IsCompletedSuccessfully ? t.Result : null;
+                lock (gate)
+                {
+                    running = null;
+                    // DCS started while it was read (Clear): the census is dropped, a running DCS has no line.
+                    if (mine != generation) return null;
+                    census = result; takenAt = now();
+                }
+                return result;
+            }, TaskScheduler.Default);
+            return running;
+        }
+    }
+
+    /// <summary>DCS runs: no census and no line; the next scan with DCS closed reads again.</summary>
+    public void Clear() { lock (gate) { census = null; takenAt = null; running = null; generation++; } }
 }

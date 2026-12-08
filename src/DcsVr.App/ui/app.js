@@ -2105,7 +2105,9 @@ document.addEventListener('change', e => {
 // DCS can start or close outside the app: Launch and Restore lock while it runs.
 async function pollDcs() {
   if (!state || busy || document.hidden) return;
-  try { const {dcsRunning, dcsStuck} = await request('dcsStatus');
+  try { const {dcsRunning, dcsStuck, vramLine} = await request('dcsStatus');
+    // The video memory census lands after the scan that started it: its line appears with the next poll.
+    if (state && vramLine !== undefined && (vramLine || null) !== (state.vramLine || null)) { state.vramLine = vramLine || null; renderDashboard(); }
     // A DCS with no window, or one that stopped answering, is offered to be ended (GitHub #21): on the Overview and in
     // the top bar. The app counts how long on its own (DcsStuckWatch), so this only reads the answer.
     if (state && (dcsStuck || null) !== (state.dcsStuck || null)) { state.dcsStuck = dcsStuck || null; endDcsArmed = false; renderDashboard(); updateWorkflow(); }
