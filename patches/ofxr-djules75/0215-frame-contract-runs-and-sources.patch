@@ -1,0 +1,238 @@
+Audit 2026-12-08 (M5, M10, DCS Control): the frame contract's reader (0190) and free slots' contract window (0210).
+
+M5: the per-frame judder compared each tagged frame with the previous tagged one, even across application frames the
+contract did not tag (the display step then spans two frames, a judder of a whole frame) and between a pose content
+time and a begin one (two clocks of the frame). Now an untagged frame ends the run (Reader::on_end_frame clears the
+previous tag), and only tags of the same content source are compared, in the reader and in note_free_slots' contract
+pairs (41 a=3).
+
+Tests (frame_contract_tests): untagged_frame_breaks_run, content_sources_not_mixed, and (M10) block_rejected: a block
+with bad magic, another version, inactive, another frame count, or an odd sequence number (a write in progress) leaves
+the frame untagged; the good block tags it.
+
+diff --git a/include/xrfg/frame_contract_reader.hpp b/include/xrfg/frame_contract_reader.hpp
+index 1a591fe..9667d65 100644
+--- a/include/xrfg/frame_contract_reader.hpp
++++ b/include/xrfg/frame_contract_reader.hpp
+@@ -8,7 +8,9 @@
+ //     time (tag(displayTime): what a later synthesis or cadence change would read);
+ //   - measures, between consecutive tagged frames of one scene, d(display time) - d(content time): how far the
+ //     display steps of real frames differ from the content steps they show (the A2 model's per-frame judder,
+-//     tools/fgpace/contract_ct.py in DCS Control), sd and p95, once a second.
++//     tools/fgpace/contract_ct.py in DCS Control), sd and p95, once a second. DCS Control (0215): consecutive means
++//     no untagged frame between them (an untagged frame ends the run), and both with the same content source (a pose
++//     content time and a begin one are different clocks of the frame: never compared).
+ // It changes nothing the layer shows, places or holds: synthetics stay where 0057 puts them (k/N by display times).
+ // The A2 model (pilot flights, 2026-12-07) found that placing synthetics by the true content time does not reduce the
+ // per-refresh content-step sd under free cadence (k/N is the smoothest per refresh; content-time placement +44 % step
+@@ -99,6 +101,7 @@ public:
+             open();
+         }
+         ++win_.frames;
++        bool tagged = false; // DCS Control (0215)
+         if (view_) {
+             if (now - last_heartbeat_ >= freq() / 4) {
+                 dfc::reader_heartbeat(view_, now);
+@@ -116,9 +119,14 @@ public:
+                     t.sim = (f.flags & dfc::frame_flags::sim) != 0;
+                     t.sim_time = f.simTime;
+                     note(t);
++                    tagged = true;
+                 }
+             }
+         }
++        if (!tagged) {
++            // DCS Control (0215): the next tagged frame is not this run's next: its step spans the untagged one(s).
++            have_prev_ = false;
++        }
+         if (window_start_ == 0) {
+             window_start_ = now;
+         }
+@@ -152,7 +160,8 @@ public:
+         if (have_prev_) {
+             if (t.scene_generation != prev_.scene_generation) {
+                 ++win_.scene_changes;
+-            } else if (t.content_ns && prev_.content_ns && t.display_time > prev_.display_time) {
++            } else if (t.content_ns && prev_.content_ns && t.display_time > prev_.display_time &&
++                       t.content_source == prev_.content_source) { // DCS Control (0215): one clock
+                 win_.add(static_cast<double>((t.display_time - prev_.display_time) - (t.content_ns - prev_.content_ns)) /
+                          1e6);
+             }
+diff --git a/src/layer/openxr_layer.cpp b/src/layer/openxr_layer.cpp
+index 4c2dd99..16ab717 100644
+--- a/src/layer/openxr_layer.cpp
++++ b/src/layer/openxr_layer.cpp
+@@ -2197,6 +2197,7 @@ struct SessionState {
+     std::int64_t free_slots_last_contract{};
+     std::int64_t free_slots_frame_contract{};
+     std::uint32_t free_slots_frame_scene{};
++    std::uint32_t free_slots_frame_source{}; // DCS Control (0215): its content source
+     std::int64_t free_slots_window_start{};
+     // DCS Control (0210): the window's last pair (steady ns; 0 none).
+     std::int64_t free_slots_window_last{};
+@@ -2584,7 +2585,8 @@ void note_free_slots(SessionState& state, const FreeSlotsPlan& plan, XrTime disp
+         const bool continued = !plan.fallback && state.free_slots_last_display != 0 &&
+             std::llabs(state.free_slots_last_display - plan.t0) <= P / 2;
+         const bool contract_pair = tagged && state.free_slots_frame_contract != 0 &&
+-            tag.scene_generation == state.free_slots_frame_scene && tag.content_ns > state.free_slots_frame_contract;
++            tag.scene_generation == state.free_slots_frame_scene && tag.content_ns > state.free_slots_frame_contract &&
++            tag.content_source == state.free_slots_frame_source; // DCS Control (0215): pose and begin not mixed
+         std::int64_t d_prev = plan.t0;
+         std::int64_t x_prev = state.free_slots_last_content;
+         std::int64_t c_prev = state.free_slots_last_contract;
+@@ -2625,6 +2627,7 @@ void note_free_slots(SessionState& state, const FreeSlotsPlan& plan, XrTime disp
+         state.free_slots_last_contract = contract_pair ? c_prev : (tagged ? c1 : 0);
+         state.free_slots_frame_contract = tagged ? tag.content_ns : 0;
+         state.free_slots_frame_scene = tagged ? tag.scene_generation : 0;
++        state.free_slots_frame_source = tagged ? tag.content_source : 0;
+         const std::uint64_t latency_us = static_cast<std::uint32_t>(static_cast<std::int32_t>(
+             std::clamp<std::int64_t>(plan.latency / 1000, std::numeric_limits<std::int32_t>::min(),
+                 std::numeric_limits<std::int32_t>::max())));
+diff --git a/tests/frame_contract_tests.cpp b/tests/frame_contract_tests.cpp
+index ccb773d..c9914c2 100644
+--- a/tests/frame_contract_tests.cpp
++++ b/tests/frame_contract_tests.cpp
+@@ -83,6 +83,133 @@ void tags_window() {
+             "window: d(display) - d(content) between frames of one scene; a scene change counted, not compared");
+ }
+ 
++// DCS Control (0215): an application frame the contract does not tag ends the run: the next tagged frame is not
++// compared with the one before the gap (its display step spans the untagged frame).
++void untagged_frame_breaks_run() {
++    Reader r;
++    Window w;
++    r.on_end_frame(0, w);  // starts the window (untagged)
++    Tag a{};
++    a.display_time = 1'000'000'000;
++    a.content_ns = 500'000'000;
++    a.scene_generation = 3;
++    a.content_source = dfc::content_source::pose;
++    r.note(a);
++    r.on_end_frame(1'011'111'111, w);  // no block: this frame is not tagged
++    Tag b = a;
++    b.display_time += 2 * 11'111'111;
++    b.content_ns += 11'111'111;  // one content step for two display steps: 11.1 ms of judder if compared
++    r.note(b);
++    Tag c = b;
++    c.display_time += 11'111'111;
++    c.content_ns += 10'611'111;
++    r.note(c);
++    Sleep(1050);
++    require(r.on_end_frame(0, w), "untagged: window closed after a second");
++    require(w.tagged == 3 && w.judder_ms.size() == 1 && std::fabs(w.judder_ms[0] - 0.5) < 1e-9 && w.outliers == 0,
++            "untagged: the step across an untagged frame is not compared (" + std::to_string(w.judder_ms.size()) +
++                " compared)");
++}
++
++// DCS Control (0215): a pose content time and a begin one are not compared (different clocks of the frame).
++void content_sources_not_mixed() {
++    Reader r;
++    Tag a{};
++    a.display_time = 1'000'000'000;
++    a.content_ns = 500'000'000;
++    a.scene_generation = 3;
++    a.content_source = dfc::content_source::pose;
++    r.note(a);
++    Tag b = a;
++    b.display_time += 11'111'111;
++    b.content_ns += 14'111'111;  // a begin time: later in the frame than the pose
++    b.content_source = dfc::content_source::begin;
++    r.note(b);
++    Tag c = b;
++    c.display_time += 11'111'111;
++    c.content_ns += 10'611'111;
++    r.note(c);
++    Tag d = c;
++    d.display_time += 11'111'111;
++    d.content_ns += 8'111'111;  // back to the pose clock
++    d.content_source = dfc::content_source::pose;
++    r.note(d);
++    Window w;
++    r.on_end_frame(0, w);
++    Sleep(1050);
++    require(r.on_end_frame(0, w), "sources: window closed after a second");
++    require(w.tagged == 4 && w.pose == 2 && w.judder_ms.size() == 1 && std::fabs(w.judder_ms[0] - 0.5) < 1e-9,
++            "sources: only the begin-begin step compared (" + std::to_string(w.judder_ms.size()) + " compared)");
++}
++
++// DCS Control (0215): a block the reader must not read: bad magic, another version, inactive, another frame count,
++// a write in progress (odd sequence number). Each leaves the frame untagged; the good block tags it.
++void block_rejected() {
++    SetEnvironmentVariableW(L"DCSVR_PERCEPTION_SHM_SUFFIX", L"_ofxr0215test");
++    const std::wstring name = std::wstring(dfc::block_name) + L"_ofxr0215test";
++    HANDLE m = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, dfc::block_size, name.c_str());
++    require(m != nullptr, "rejected: block made");
++    auto* v = static_cast<dfc::Header*>(MapViewOfFile(m, FILE_MAP_ALL_ACCESS, 0, 0, dfc::block_size));
++    require(v != nullptr, "rejected: block mapped");
++    LARGE_INTEGER f, q;
++    QueryPerformanceFrequency(&f);
++    QueryPerformanceCounter(&q);
++    const auto good = [&] {
++        dfc::Header h{};
++        h.magic = dfc::block_magic;
++        h.version = dfc::block_version;
++        h.structSize = sizeof(dfc::Header);
++        h.flags = dfc::header_flags::active | dfc::header_flags::reader_heartbeat;
++        h.revision = dfc::contract_revision;
++        h.ownerPid = GetCurrentProcessId();
++        h.qpcFrequency = f.QuadPart;
++        h.frameCount = dfc::frame_count;
++        h.newestSeq = 1;
++        dfc::Frame& fr = h.frame[0];
++        fr.seq = 1;
++        fr.flags = dfc::frame_flags::complete | dfc::frame_flags::display_time | dfc::frame_flags::pose;
++        fr.displayTime = 3'000'000'000;
++        fr.contentQpc = q.QuadPart;
++        fr.contentSource = dfc::content_source::pose;
++        fr.sceneGeneration = 1;
++        return h;
++    };
++    struct Case {
++        const char* what;
++        void (*spoil)(dfc::Header&);
++        bool odd;
++    };
++    const Case cases[] = {
++        {"bad magic", [](dfc::Header& h) { h.magic ^= 1u; }, false},
++        {"another version", [](dfc::Header& h) { h.version = dfc::block_version + 1; }, false},
++        {"inactive", [](dfc::Header& h) { h.flags &= ~dfc::header_flags::active; }, false},
++        {"another frame count", [](dfc::Header& h) { h.frameCount = dfc::frame_count + 1; }, false},
++        {"odd sequence number", [](dfc::Header&) {}, true},
++        {"good block", [](dfc::Header&) {}, false},
++    };
++    for (const Case& c : cases) {
++        dfc::Header h = good();
++        c.spoil(h);
++        dfc::seqlock_write(v, h);
++        if (c.odd) {
++            dfc::seq_of(v).fetch_add(1);  // a writer between its two stores
++        }
++        Reader r;
++        Window w;
++        r.on_end_frame(3'000'000'000, w);
++        Tag t{};
++        const bool expect = std::string(c.what) == "good block";
++        require(r.attached(), std::string("rejected: attached for ") + c.what);
++        require(r.tag(3'000'000'000, t) == expect,
++                std::string("rejected: ") + c.what + (expect ? " tags the frame" : " leaves the frame untagged"));
++        r.close();
++        dfc::seq_of(v).store(0);
++    }
++    UnmapViewOfFile(v);
++    CloseHandle(m);
++    SetEnvironmentVariableW(L"DCSVR_PERCEPTION_SHM_SUFFIX", nullptr);
++}
++
+ void block_round_trip() {
+     SetEnvironmentVariableW(L"DCSVR_PERCEPTION_SHM_SUFFIX", L"_ofxr0190test");
+     const std::wstring name = std::wstring(dfc::block_name) + L"_ofxr0190test";
+@@ -142,6 +269,9 @@ int main() {
+         tags();
+         tags_window();
+         block_round_trip();
++        untagged_frame_breaks_run();
++        content_sources_not_mixed();
++        block_rejected();
+     } catch (const std::exception& e) {
+         std::cerr << "FAIL " << e.what() << '\n';
+         return 1;
