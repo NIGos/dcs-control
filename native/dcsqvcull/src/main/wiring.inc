@@ -27,9 +27,11 @@ void ApplyPrefetch() {
     else
       Log("prefetch: spin cap off: only 256 back-to-back skips yield");
   }
-  // R39 [Prefetch] TableBits: the repeat table's size (16 = the original 2^16 table).
+  // R39 [Prefetch] TableBits: the repeat table's size (16 = the original 2^16 table). Only while the fix is installed:
+  // with Mode=off (or the kill switch, or an install that failed) nothing reads the table, so the 2^20 one (8 MB) is not
+  // allocated (issue #34 audit, finding 3). The next ApplyPrefetch with the fix on sizes it, after Install as before.
   const unsigned bits = static_cast<unsigned>(g_cfg.prefetchTableBits);
-  if (pffix::TableBits() != bits) {
+  if (pffix::g_state.load() == 1 && pffix::TableBits() != bits) {
     if (pffix::SetTableBits(bits))
       Log("prefetch: repeat table 2^%u entries (%u KB)", bits, static_cast<unsigned>((8ull << bits) >> 10));
     else

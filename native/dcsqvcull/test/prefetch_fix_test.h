@@ -584,6 +584,32 @@ void TableBits() {
         "prefetch table: back to the static 2^16 table");
   for (auto& e : pffix::g_table) e.store(0);
 }
+// Issue #34 audit (finding 3): the config path (main/wiring.inc ApplyPrefetch) sizes the repeat table only while the fix
+// is installed. Mode=off keeps the static 2^16 table (no 2^21 allocation here: 16 MB); observe then sizes it after
+// Install, as before. 2^21: no other test allocates that size.
+void ApplyOffNoTable() {
+  pffix::Apply(pffix::kOff, 1000);
+  pffix::SetTableBits(16);
+  const Config saved = g_cfg;
+  const bool engineOff = g_engineOff.exchange(false);
+  g_cfg.prefetchMode = pffix::kOff;
+  g_cfg.prefetchTableBits = 21;
+  ApplyPrefetch();
+  Check(pffix::g_state.load() == 0 && pffix::TableBits() == 16 && pffix::g_tab.load() == &pffix::g_staticTable &&
+            !pffix::g_bigTables[21].e,
+        "prefetch table: Mode=off allocates no repeat table (the static 2^16 one stays)");
+  g_cfg.prefetchMode = pffix::kObserve;
+  ApplyPrefetch();
+  Check(pffix::g_state.load() == 1 && pffix::TableBits() == 21 && pffix::g_bigTables[21].e,
+        "prefetch table: Mode=observe sizes the table to TableBits after Install");
+  g_cfg.prefetchMode = pffix::kOff;
+  ApplyPrefetch();
+  Check(pffix::g_state.load() == 0 && pffix::TableBits() == 21, "prefetch table: Mode=off again keeps the sized table");
+  pffix::SetTableBits(16);
+  g_cfg = saved;
+  g_engineOff = engineOff;
+  for (auto& e : pffix::g_table) e.store(0);
+}
 
 // #52: the spin cap against a terrain worker streaming new ranges. Each run is its own thread (fresh thread-local cap
 // state) that is not the "render thread", so it may sleep. Key k: an address inside g_buffer and a size, all distinct.
@@ -722,6 +748,7 @@ void Run() {
 
   Pure();
   TableBits();
+  ApplyOffNoTable();
   Modes(imp, impKernel);
   CapStreaming();
   Unload(imp, impKernel);
