@@ -3058,9 +3058,10 @@ replace('tests/fake_ngx.cpp', '#include <atomic>\n', '#include <atomic>\n#includ
 replace('src/d3d11_d3d12_transport.hpp', 'using NgxD3D12Shutdown1Fn = NgxResult (*)(ID3D12Device*);\n',
     '// DCS Control (audit 2026-12-08): four register arguments, the status pointer second (see hooks.cpp).\n'
     'using NgxD3D12Shutdown1Fn = NgxResult (*)(ID3D12Device*, std::uint32_t*, void*, void*);\n')
-replace('src/d3d11_d3d12_transport.cpp', '''        static_cast<void>(device.shutdown(device.device12));''', '''        // DCS Control (audit 2026-12-08): a status of its own second, null r8 and r9 (NgxD3D12Shutdown1Fn).
-        std::uint32_t status = 0xFFFFFFFFU;
-        static_cast<void>(device.shutdown(device.device12, &status, nullptr, nullptr));''')
+replace('src/d3d11_d3d12_transport.cpp', '''        static_cast<void>(device.shutdown(device.device12));''', '''        // DCS Control (audit 2026-12-08): a status of its own second, null r8 and r9 (NgxD3D12Shutdown1Fn). Round 7
+        // review (M4): the low 32 bits of a 16-byte aligned, zeroed buffer, so a wider write cannot clobber the stack.
+        alignas(16) std::uint64_t status[2]{0xFFFFFFFFU, 0U};
+        static_cast<void>(device.shutdown(device.device12, reinterpret_cast<std::uint32_t*>(status), nullptr, nullptr));''')
 replace('src/hooks.cpp', '''NgxResult hook_shutdown_d3d12_1(ID3D12Device* const device) {
     const auto original = real_shutdown_d3d12_1.load(std::memory_order_acquire);
     return original == nullptr ? 0xBAD00007U : original(device);
@@ -3071,7 +3072,9 @@ replace('src/hooks.cpp', '''NgxResult hook_shutdown_d3d12_1(ID3D12Device* const 
     return original == nullptr ? 0xBAD00007U : original(device, status, a3, a4);
 }''')
 # The fixture's callees check what Cheeky's own calls pass: a status pointer on the calling thread's stack that holds
-# 0xFFFFFFFF (Cheeky's unset status), and null r8 and r9. A good call gets 0 written through rdx, as the drivers do;
+# 0xFFFFFFFF (Cheeky's unset status), and null r8 and r9; since the round 7 review (M4) the pointer is 16-byte aligned
+# and the 12 bytes after the status are zero (Cheeky's 16-byte buffer). A good call gets 8 zero bytes written through
+# rdx, wider than the drivers' 32-bit status, as a driver that wrote too much would;
 # any other call is counted (CheekyFakeStatusCalls / CheekyFakeBadStatusCalls) and never written through. The
 # D3D12 Shutdown1 ends the process on a bad call (before this change the transport passed rdx as the call before left
 # it), unless a test turns that off for its own calls (CheekyFakeStrictStatus: the host tests load copies of this one
@@ -3084,9 +3087,9 @@ bool status_call(void* a2, void* a3, void* a4) {
     ULONG_PTR low{}, high{};
     GetCurrentThreadStackLimits(&low, &high);
     const auto at = reinterpret_cast<ULONG_PTR>(a2);
-    const bool good = a3 == nullptr && a4 == nullptr && at >= low && at + sizeof(std::uint32_t) <= high &&
-        *static_cast<std::uint32_t*>(a2) == 0xFFFFFFFFU;
-    if (good) { *static_cast<std::uint32_t*>(a2) = 0U; ++status_calls; } else ++bad_status_calls;
+    const bool good = a3 == nullptr && a4 == nullptr && at >= low && at + 16U <= high && (at & 15U) == 0U &&
+        static_cast<std::uint64_t*>(a2)[0] == 0xFFFFFFFFULL && static_cast<std::uint64_t*>(a2)[1] == 0U;
+    if (good) { *static_cast<std::uint64_t*>(a2) = 0U; ++status_calls; } else ++bad_status_calls;
     return good;
 }
 EXPORT unsigned CheekyFakeStatusCalls() { return status_calls.load(); }
