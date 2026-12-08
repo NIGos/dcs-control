@@ -230,6 +230,7 @@ bool have_last_qv{};
 // after everything queued before it.
 io::LogQueue log_queue;
 std::atomic<bool> log_async{};
+io::Worker io_worker;  // the I/O worker (below): log() wakes it when a line is queued
 void log(const char* format, ...) {
     if (!log_file) return;
     SYSTEMTIME t; GetLocalTime(&t);
@@ -257,7 +258,8 @@ void log(const char* format, ...) {
     // process (handled ones too), would run file calls in a crashing process, possibly on a thread that holds the CRT's
     // or the queue's lock, and must be removed before the DLL unloads. A synchronous line is rare (failures, retries at
     // most about once a second) and needs none of that.
-    log_queue.log_line(std::move(line), log_file, log_async.load(std::memory_order_acquire));
+    // Queued for the worker: it sleeps up to io::kIdleMs between rounds (overhead audit 2026-12-08, item 2), so a queued line wakes it.
+    if (!log_queue.log_line(std::move(line), log_file, log_async.load(std::memory_order_acquire))) io_worker.wake();
 }
 
 // PupilShift.ini, checked and parsed off the render thread (settings_io.hpp): the I/O worker stats the file when a frame
@@ -324,10 +326,10 @@ void apply_settings_locked(const io::LoadedSettings& loaded) {
 }
 
 // ---- The I/O worker ------------------------------------------------------------------------------------------------
-// One small thread from the first instance to the last one's xrDestroyInstance: writes the queued log lines (every 50 ms,
+// One small thread from the first instance to the last one's xrDestroyInstance: writes the queued log lines (a line wakes it, written within ~20 ms; idle rounds every 1 s,
 // one flush per batch) and checks PupilShift.ini when a frame asks. Each worker holds a reference to this DLL and drops
 // it as it ends (io::Worker), so the loader unloading the layer cannot remove its code first.
-io::Worker io_worker;
+// (io_worker is declared with the log queue above: log() wakes it.)
 std::atomic<unsigned> checks_requested{}, checks_done{};
 
 void io_round() {
@@ -348,7 +350,7 @@ void io_start() {
         return;
     }
     checks_done.store(checks_requested.load());
-    if (!io_worker.start(&io_round, &io_last, self)) {
+    if (!io_worker.start(&io_round, &io_last, self, THREAD_PRIORITY_BELOW_NORMAL, io::kIdleMs)) {
         const DWORD error = GetLastError();
         FreeLibrary(self);
         log("io: the I/O worker could not start (%lu): the ini is checked and the log written on the frame thread\n", error);
