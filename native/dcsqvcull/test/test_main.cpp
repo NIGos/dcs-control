@@ -373,6 +373,8 @@ void Build(Scene& s, int count, const int64_t* handles, int props8, int transp, 
 #include "periph_census_test.h"  // Perf audit B6: periphery instance census (pure parts, kernels, one WARP run)
 #include "early_shaders_test.h"  // 0.7 early shaders (SSAO patch and build, identity by output on WARP, swap, census)
 #include "vb_spread_test.h"  // billboard VB spread (identification, copy layout, the WARP draw path through the arm)
+#include "vb_pin_test.h"     // billboard VB pinned at creation (pure parts, allocator model, WARP table path)
+#include "vb_pin_hw_test.h"  // ... the k1ppin criterion on the GPU (QV_VBPIN_HW=1)
 #include "empty_skip_test.h"  // empty terrain buckets: region proof soundness, Inside(), skip gate, live dumps (SKIP when absent)
 #include "empty_skip_live_test.h"  // [RtMeasure] EmptySkip glue: hook decision on a fake manager, learning, arming, verify latches, DCS build check
 #include "bb_pack_test.h"  // billboard packing (args, layout, VS patch, cache scan, status; WARP: identification + packed draw = stock, latches)
@@ -547,8 +549,15 @@ int main() {
     PrintSummary();
     return g_fail ? 1 : 0;
   }
+  if (getenv("QV_VBPIN_ONLY")) {  // only the billboard VB pin tests (QV_VBPIN_HW=1: the GPU criterion too)
+    vbpintest::Run();
+    vbpinhw::Run();
+    PrintSummary();
+    return g_fail ? 1 : 0;
+  }
   if (getenv("QV_VBSP_ONLY")) {  // only the billboard VB spread tests
     vbsptest::Run();
+    vbpintest::Run();
     bbpktest::Run();
     bbflattest::Run();
     PrintSummary();
@@ -2334,6 +2343,8 @@ int main() {
   gaptest::Run();  // GPU map (G1): draw classes, ablation schedule, block rows, W2 (WARP)
   estest::Run();  // 0.7 early shaders: SSAO patch, identity by output, swap, census parts
   vbsptest::Run();  // billboard VB spread (pure parts, the WARP draw path through the arm)
+  vbpintest::Run();  // billboard VB pinned at creation (pure parts, allocator model, WARP table path)
+  vbpinhw::Run();    // ... the GPU criterion (QV_VBPIN_HW=1; else one line)
   eskiptest::Run();  // empty terrain buckets: region proof and skip gate
   eskiplivetest::Run();  // [RtMeasure] EmptySkip glue (fake manager, learning, arming, verify latches, DCS build check)
   sx2test::Run();  // small exact 2: pass records and the tone-map check cache against the paths they replace

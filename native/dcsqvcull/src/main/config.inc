@@ -388,6 +388,11 @@ struct Config {
   // R2 (fable audit 2026-12-07, vb_spread.h): [D3D] BillboardPrefilterCache 1 = the prefilter's size cache 4-way,
   // 4096 slots (default 0: 512 direct-mapped slots). Exact (one-way); live.
   int billboardPrefilterCache = 0;
+  // VB pinned at creation (fable audit 2026-12-07 REVIEW-2 §1.2, vb_pin.h): [D3D] BillboardPinAtCreation 0 off (default:
+  // nothing installed), 1 = DCS's 720-byte IMMUTABLE VBs get a fast GPU address at CreateBuffer (exact: DCS's bytes,
+  // another allocation; the spread's per-draw hook goes out once every billboard VB is pinned and BillboardPack is
+  // off), 2 = observe (stock addresses classified and logged only). Live.
+  int billboardPinAtCreation = 0;
   // Extended IPD dormancy (fable audit 2026-12-07 A5, cockpit_ipd.h LearnFrameH0): [D3D] CockpitIpdLearnSparse 1 = the
   // overlay learner's h-0 arm one frame in 16 instead of 4 while its table is complete and unchanged (default 0).
   bool cockpitIpdLearnSparse = false;

@@ -501,6 +501,7 @@ const KeyVal kModuleOnlyOn[] = {
     {L"Views", L"ThreeViews", L"1"},       {L"Cull", L"Enabled", L"1"},
     {L"Scene", L"CollectThreadsMax", L"8"}, {L"Scene", L"FineTimerResolution", L"1"}, {L"Shadow", L"TightCasters", L"1"},
     {L"D3D", L"Filter", L"1"},            {L"General", L"Diagnostics", L"0"},
+    {L"D3D", L"BillboardPinAtCreation", L"1"},
 };
 // "On" by hand where the off path is a plain assignment, so the kill switch must clear it (offline nothing installs).
 void PresetRequested() {
@@ -513,6 +514,7 @@ void PresetRequested() {
   eshd::g_mask = 3;
   vbsp::g_stride = 256;
   vbsp::g_packK = 16;
+  vbpin::g_want = true;
   asubg::g_on = true;
   plod::g_pct = 50;
   plod::g_swapOn = true;
