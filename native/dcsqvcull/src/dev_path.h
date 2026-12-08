@@ -12,6 +12,8 @@
 #include <string>
 #include <vector>
 
+#include "ini_read.h"
+
 namespace qvdev {
 
 enum DevPathState { kDevEmpty = 0, kDevOk, kDevTooLong, kDevMissing };
@@ -24,9 +26,7 @@ struct DevPath {
 // The key's raw value (empty: missing). Split from ReadDevPath so a caller can keep the string while the ini file is
 // unchanged and only classify it again (the audio control thread, main/audio.inc EffectiveIniCached).
 inline std::wstring ReadDevValue(const wchar_t* key, const std::wstring& ini) {
-  std::vector<wchar_t> buf(32768);
-  const DWORD n = GetPrivateProfileStringW(L"Dev", key, L"", buf.data(), static_cast<DWORD>(buf.size()), ini.c_str());
-  return std::wstring(buf.data(), n);
+  return qvini::Text(L"Dev", key, ini.c_str());
 }
 
 // ReadDevPath's verdict on a raw value: the same length test and the same existence check, made now.
@@ -43,10 +43,8 @@ inline DevPath ClassifyDevPath(std::wstring raw) {
 }
 
 inline DevPath ReadDevPath(const wchar_t* key, const std::wstring& ini) {
-  std::vector<wchar_t> buf(32768);
-  const DWORD n = GetPrivateProfileStringW(L"Dev", key, L"", buf.data(), static_cast<DWORD>(buf.size()), ini.c_str());
   DevPath d;
-  d.path.assign(buf.data(), n);
+  d.path = qvini::Text(L"Dev", key, ini.c_str());
   if (d.path.empty()) return d;
   if (d.path.size() >= MAX_PATH) {
     d.state = kDevTooLong;

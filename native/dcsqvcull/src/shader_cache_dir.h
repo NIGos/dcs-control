@@ -21,6 +21,8 @@
 #include <string>
 #include <vector>
 
+#include "ini_read.h"
+
 namespace qvcachedir {
 
 constexpr int kMaxWorkers = 8;
@@ -101,10 +103,7 @@ inline bool CreateTree(const std::wstring& dir) {
 
 // [Model] ShaderCacheDir of the deployed ini, whole (a path cut at a buffer's end would name another folder).
 inline std::wstring ReadConfigured(const std::wstring& ini) {
-  std::vector<wchar_t> buf(32768);
-  const DWORD n =
-      GetPrivateProfileStringW(L"Model", L"ShaderCacheDir", L"", buf.data(), static_cast<DWORD>(buf.size()), ini.c_str());
-  return std::wstring(buf.data(), n);
+  return qvini::Text(L"Model", L"ShaderCacheDir", ini.c_str());
 }
 
 // Compile workers for `logical` processors: a quarter of them, 2 to 6. They compile at idle priority, so they only
@@ -120,12 +119,12 @@ inline int Workers(int configured, unsigned logical) {
 }
 
 inline int ReadWorkers(const std::wstring& ini) {
-  return static_cast<int>(GetPrivateProfileIntW(L"Model", L"ShaderCompileWorkers", 0, ini.c_str()));
+  return qvini::Int(L"Model", L"ShaderCompileWorkers", 0, ini.c_str());
 }
 
 // [Model] ShaderCachePrewarm (default 1): stale cache entries are recompiled from payload start on (shadow_inst.h).
 inline bool ReadPrewarm(const std::wstring& ini) {
-  return GetPrivateProfileIntW(L"Model", L"ShaderCachePrewarm", 1, ini.c_str()) != 0;
+  return qvini::Bool(L"Model", L"ShaderCachePrewarm", true, ini.c_str());
 }
 
 inline unsigned LogicalProcessors() {

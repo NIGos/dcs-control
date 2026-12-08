@@ -405,12 +405,88 @@ void IniHelpers() {
         "(missing, empty, unparsable -> the default) for ReadDouble and IniD");
 }
 
+// 2026-12-08: the last direct readers (audio_config.h, vrfx.h, gb_rec.h, shader_cache_dir.h, dev_path.h) go through
+// qvini (ini_read.h). A valid value reads as before; a missing, empty or bad one is the default (R107): the
+// whole number keys that GetPrivateProfileInt read as 0 ("abc", "") or by their leading digits ("1e10") now read the default.
+void IniReaders() {
+  wchar_t tmp[MAX_PATH] = {};
+  GetTempPathW(MAX_PATH, tmp);
+  const std::wstring base = std::wstring(tmp) + L"qv_inireaders_" + std::to_wstring(GetCurrentProcessId());
+  const std::wstring valid = base + L"_valid.ini", bad = base + L"_bad.ini", none = base + L"_none.ini";
+  const std::wstring longPath = L"C:\\" + std::wstring(300, L'a');
+  auto write = [](const std::wstring& path, const std::string& text) {
+    FILE* f = nullptr;
+    _wfopen_s(&f, path.c_str(), L"wb");
+    if (f) {
+      fputs(text.c_str(), f);
+      fclose(f);
+    }
+  };
+  write(valid,
+        "[A]\nInt=7\nNeg=-3\nFrac=5.7\nZero=0\nOne=1\nPath=C:\\Windows\n"
+        "[VrFx]\nGazeDof=1\nGazeDofSaccadeRelease=0\nGVision=1\nGVisionUseGaze=0\nGVisionRedout=0\nGVisionMode=2\n"
+        "[Model]\nShaderCompileWorkers=4\nShaderCachePrewarm=0\nShaderCacheDir=" + std::string(longPath.begin(), longPath.end()) + "\n"
+        "[Dev]\nIniPath=C:\\Windows\nPayloadPath=" + std::string(longPath.begin(), longPath.end()) + "\n"
+        "[Audio]\nBinaural=1\nMaxObjects=32\nHrtf=Mine\nCockpitSpace=2\nCockpitSpaceFamily=helicopter\nCockpitSpaceCanopy=0\n"
+        "[AudioTest]\nActive=1\nLevel=3\n[Hotkeys]\nAudioToggle=121:6\n");
+  write(bad,
+        "[A]\nEmpty=\nWord=abc\nBig=1e10\nNan=nan\nPath=\n"
+        "[VrFx]\nGazeDof=junk\nGazeDofSaccadeRelease=abc\nGVision=zz\nGVisionUseGaze=\nGVisionRedout=xyz\nGVisionMode=1e10\n"
+        "[Model]\nShaderCompileWorkers=abc\nShaderCachePrewarm=abc\nShaderCacheDir=\n"
+        "[Dev]\nIniPath=\n"
+        "[Audio]\nBinaural=zz\nMaxObjects=many\nHrtf=\nCockpitSpace=abc\nCockpitSpaceFamily=\nCockpitSpaceCanopy=abc\n"
+        "[AudioTest]\nActive=1\nLevel=abc\n[Hotkeys]\nAudioToggle=\n");
+  DeleteFileW(none.c_str());
+  const wchar_t *v = valid.c_str(), *b = bad.c_str(), *n = none.c_str();
+  // qvini::Int / Bool / Text on their own.
+  const bool ints = qvini::Int(L"A", L"Int", 9, v) == 7 && qvini::Int(L"A", L"Neg", 9, v) == -3 && qvini::Int(L"A", L"Frac", 9, v) == 5 &&
+                    qvini::Int(L"A", L"Missing", 9, v) == 9 && qvini::Int(L"A", L"Empty", 9, b) == 9 && qvini::Int(L"A", L"Word", 9, b) == 9 &&
+                    qvini::Int(L"A", L"Big", 9, b) == 9 && qvini::Int(L"A", L"Nan", 9, b) == 9 && qvini::Int(L"A", L"Int", 9, n) == 9;
+  const bool bools = qvini::Bool(L"A", L"Zero", true, v) == false && qvini::Bool(L"A", L"One", false, v) == true && qvini::Bool(L"A", L"Int", false, v) &&
+                     qvini::Bool(L"A", L"Word", true, b) && !qvini::Bool(L"A", L"Word", false, b) && qvini::Bool(L"A", L"Empty", true, b) &&
+                     qvini::Bool(L"A", L"Missing", true, v) && !qvini::Bool(L"A", L"Missing", false, v);
+  const bool texts = qvini::Text(L"A", L"Path", v) == L"C:\\Windows" && qvini::Text(L"A", L"Path", b).empty() && qvini::Text(L"A", L"Path", b, L"dflt") == L"dflt" &&
+                     qvini::Text(L"A", L"Missing", v, L"dflt") == L"dflt" && qvini::Text(L"Model", L"ShaderCacheDir", v) == longPath;
+  // vrfx::ReadIni: valid values as written, bad ones the Params defaults.
+  const vrfx::Params vp = vrfx::ReadIni(v), vb = vrfx::ReadIni(b), vn = vrfx::ReadIni(n);
+  const bool fx = vp.dof == 1 && vp.dofSaccadeRelease == 0 && vp.gv == 1 && vp.gvUseGaze == 0 && vp.gvRedout == 0 && vp.gvMode == 2 &&
+                  vb.dof == vn.dof && vb.dofSaccadeRelease == 1 && vb.gv == vn.gv && vb.gvUseGaze == 1 && vb.gvRedout == 1 && vb.gvMode == vn.gvMode;
+  // shader_cache_dir.h and dev_path.h.
+  const bool cache = qvcachedir::ReadWorkers(valid) == 4 && !qvcachedir::ReadPrewarm(valid) && qvcachedir::ReadConfigured(valid) == longPath &&
+                     qvcachedir::ReadWorkers(bad) == 0 && qvcachedir::ReadPrewarm(bad) && qvcachedir::ReadConfigured(bad).empty() &&
+                     qvcachedir::ReadWorkers(none) == 0 && qvcachedir::ReadPrewarm(none);
+  const bool dev = qvdev::ReadDevPath(L"IniPath", valid).state == qvdev::kDevOk && qvdev::ReadDevPath(L"IniPath", valid).path == L"C:\\Windows" &&
+                   qvdev::ReadDevValue(L"PayloadPath", valid) == longPath && qvdev::ReadDevPath(L"PayloadPath", valid).state == qvdev::kDevTooLong &&
+                   qvdev::ReadDevPath(L"IniPath", bad).state == qvdev::kDevEmpty && qvdev::ReadDevPath(L"IniPath", none).state == qvdev::kDevEmpty &&
+                   qvdev::ReadDevValue(L"IniPath", bad).empty();
+  // audcfg::ReadIni: valid values as written; bad, empty and missing ones the defaults of a missing file, and an empty
+  // hotkey is the unset one (no note).
+  const audcfg::Read ap = audcfg::ReadIni(v), ab = audcfg::ReadIni(b), an = audcfg::ReadIni(n);
+  const bool audio = ap.cfg.binaural && ap.cfg.maxObjects == 32 && !wcscmp(ap.cfg.hrtf, L"Mine") && ap.space.level == 2 && !ap.space.familyAuto &&
+                     ap.space.family == cockpit_space::Family::Helicopter && !ap.space.canopy && ap.space.testLevel == 3 && ap.toggleVk == 121 && ap.toggleMods == 6 &&
+                     ab.cfg.binaural == an.cfg.binaural && ab.cfg.maxObjects == an.cfg.maxObjects && !wcscmp(ab.cfg.hrtf, an.cfg.hrtf) &&
+                     ab.space.level == an.space.level && ab.space.familyAuto && ab.space.canopy == an.space.canopy && ab.space.testLevel == -1 &&
+                     ab.toggleVk == 0 && ab.toggleMods == 0 && an.noteCount == 0;
+  // (a file of its own: a Read keeps only four notes, and the bad file already fills them)
+  const std::wstring hk = base + L"_hk.ini";
+  write(hk, "[Hotkeys]\nAudioToggle=\n");
+  const audcfg::Read ah = audcfg::ReadIni(hk.c_str());
+  const bool audioNoted = ah.noteCount != 0 || ah.toggleVk != 0 || ah.toggleMods != 0;
+  DeleteFileW(hk.c_str());
+  DeleteFileW(v);
+  DeleteFileW(b);
+  Check(ints && bools && texts && fx && cache && dev && audio && !audioNoted,
+        "2026-12-08 ini readers through qvini (audio_config, vrfx, gb_rec's switches, shader_cache_dir, dev_path): valid values read as "
+        "written (also 5.7 -> 5, a 300-character path whole); missing, empty or bad values are the default; an empty AudioToggle is the unset key, not an error");
+}
+
 void Run() {
   AppKeysRead();
   ColorKeysRead();
   RetiredKeysLogged();
   IniHelpers();
   IniInts();
+  IniReaders();
 }
 
 }  // namespace iktest
