@@ -404,12 +404,15 @@ $knownList = Join-Path $workspaceRoot 'src/DcsVr.Core/KnownComponents.txt'
 $knownText = [IO.File]::ReadAllText($knownList)
 $known = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
 foreach ($line in $knownText -split "`n") { $token = ($line -split ' ', 2)[0].Trim(); if ($token -match '^[0-9a-fA-F]{64}$') { [void]$known.Add($token) } }
+# Each line names the build it came from: the version for a signed release, "dev <commit>" for any other build (an
+# integration or a test build is not that release; Back to stock DCS recognises its files all the same).
+$knownLabel = if ($Sign) { $version } elseif ($sourceHead -match '^[0-9a-f]{40,64}$') { 'dev ' + $sourceHead.Substring(0, 8) + $(if ($sourceChanges.Count) { '-dirty' } else { '' }) } else { 'dev' }
 $componentsRoot = Join-Path $payloadRoot 'components'
 $added = foreach ($sha in Get-ChildItem -LiteralPath $componentsRoot -Recurse -File -Filter '*.sha256' | Sort-Object FullName) {
     $component = [IO.Path]::GetRelativePath($componentsRoot, $sha.FullName).Replace('\', '/') -replace '\.sha256$', ''
     if (-not ($recordedComponents | Where-Object { $component.StartsWith($_, [StringComparison]::OrdinalIgnoreCase) })) { continue }
     $hash = (Get-Content -LiteralPath $sha.FullName -Raw).Trim().Split(' ')[0].ToLowerInvariant()
-    if ($hash -match '^[0-9a-f]{64}$' -and $known.Add($hash)) { "$hash $component ($version)" }
+    if ($hash -match '^[0-9a-f]{64}$' -and $known.Add($hash)) { "$hash $component ($knownLabel)" }
 }
 if ($added) {
     [IO.File]::WriteAllText($knownList, $knownText.TrimEnd("`r", "`n") + "`n" + (($added) -join "`n") + "`n")

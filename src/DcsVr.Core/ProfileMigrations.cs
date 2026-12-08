@@ -48,6 +48,12 @@ public static class ProfileMigrations
     /// 0.09-0.29 ms more. Pilot decision 2026-12-05: a saved true becomes false (0.7.0-0.7.4 always wrote the key; earlier
     /// versions did not have it). 0.7.0 reads false.</summary>
     public const string ParallelEyesOff = "parallel-eyes-off";
+    /// <summary>Foveated Super Resolution (Cheeky in stereo) got its own periphery resolution, "foveatedDlssPeripheralScale"
+    /// (default 0.75, c662d89f). Before, it took Quad Views' Peripheral resolution ("peripheralScale", default 0.19), raised
+    /// to Cheeky's floor 0.2. A profile with Foveated Super Resolution on, Quad Views off and its own Peripheral resolution
+    /// (not 0.19) keeps what it ran: the new key gets that value, clamped to 0.2-1. Every other profile loads 0.75. 0.7.0-0.7.5
+    /// refuse unknown keys, so only a value other than 0.75 is written, as the app itself does ([WrittenWhenChanged]).</summary>
+    public const string FoveatedSrPeriphery = "foveated-sr-periphery";
     public const string FileName = "migrations.json";
 
     /// <param name="Key">The profile key (JSON name; any casing, every occurrence in a hand-edited file).</param>
@@ -59,7 +65,10 @@ public static class ProfileMigrations
     /// <param name="Effect">What the pilot gets from the setting: the status line names it only when this changes.</param>
     /// <param name="Since">When the change was made (UTC): a profile file last written before it was written by an earlier
     /// version (<see cref="ForImport"/>).</param>
-    private sealed record Migration(string Id, string Key, JsonValueKind From, JsonValueKind? To, string? Requires, string Log, string Status, Func<VrProfile, bool> Effect, DateTime Since);
+    /// <param name="Set">Instead of From/To: the number <see cref="Key"/> gets in this profile (its JSON object), or null to
+    /// leave it alone; the key is added, or replaced when present.</param>
+    private sealed record Migration(string Id, string Key, JsonValueKind From, JsonValueKind? To, string? Requires, string Log, string Status, Func<VrProfile, bool> Effect, DateTime Since,
+        Func<JsonElement, double?>? Set = null);
 
     /// <summary>In the order they run (and are applied to the applied profile).</summary>
     private static readonly Migration[] Migrations =
@@ -76,7 +85,25 @@ public static class ProfileMigrations
             "Generate both eyes in parallel is now off (slower in DCS)",
             "Generate both eyes in parallel is now off", p => p.FrameGenParallelEyes && p.FrameGen != FrameGeneration.Off,
             new DateTime(2026, 12, 5, 20, 38, 0, DateTimeKind.Utc)),
+        new(FoveatedSrPeriphery, "foveatedDlssPeripheralScale", JsonValueKind.Undefined, null, null,
+            "Foveated Super Resolution keeps your periphery resolution",
+            "Foveated Super Resolution keeps your periphery resolution", p => p.UsesFoveatedDlss && p.FoveatedDlssPeripheralScale != new VrProfile().FoveatedDlssPeripheralScale,
+            new DateTime(2026, 12, 7, 19, 25, 12, DateTimeKind.Utc), StereoPeriphery),
     ];
+
+    /// <summary><see cref="FoveatedSrPeriphery"/>: the pilot's own Peripheral resolution for a stereo Foveated Super
+    /// Resolution profile that has no value of its own yet; null for every other profile.</summary>
+    private static double? StereoPeriphery(JsonElement profile)
+    {
+        if (profile.EnumerateObject().Any(p => p.Name.Equals("foveatedDlssPeripheralScale", StringComparison.OrdinalIgnoreCase))) return null;
+        VrProfile read;
+        try { read = JsonData.Deserialize<VrProfile>(profile.GetRawText()); }
+        catch (Exception e) when (e is JsonException or InvalidDataException or NotSupportedException) { return null; }
+        var defaults = new VrProfile();
+        if (!read.FoveatedDlss || read.QuadViews != QuadProvider.None || !double.IsFinite(read.PeripheralScale) || read.PeripheralScale == defaults.PeripheralScale) return null;
+        var scale = Math.Clamp(read.PeripheralScale, .2, 1);
+        return scale == defaults.FoveatedDlssPeripheralScale ? null : scale;
+    }
     /// <summary>Every migration's id, in the order they run.</summary>
     public static IReadOnlyList<string> All { get; } = [.. Migrations.Select(m => m.Id)];
 
@@ -284,7 +311,10 @@ public static class ProfileMigrations
             var root = document.RootElement;
             if (root.ValueKind != JsonValueKind.Object) return null;
             var profile = inDraft ? root.EnumerateObject().Where(p => p.NameEquals("profile")).Select(p => p.Value).LastOrDefault() : root;
-            if (profile.ValueKind != JsonValueKind.Object || !profile.EnumerateObject().Any(p => Matches(p, migration))) return null;
+            if (profile.ValueKind != JsonValueKind.Object) return null;
+            double? set = null;
+            if (migration.Set is { } compute) { if ((set = compute(profile)) is null) return null; }
+            else if (!profile.EnumerateObject().Any(p => Matches(p, migration))) return null;
             if (migration.Requires is { } required && !profile.EnumerateObject().Any(p => p.Name.Equals(required, StringComparison.OrdinalIgnoreCase))) return null;
             using var stream = new MemoryStream();
             using (var writer = new Utf8JsonWriter(stream, new JsonWriterOptions { Indented = true }))
@@ -293,22 +323,24 @@ public static class ProfileMigrations
                 {
                     writer.WriteStartObject();
                     foreach (var property in root.EnumerateObject())
-                        if (property.NameEquals("profile") && property.Value.ValueKind == JsonValueKind.Object) { writer.WritePropertyName(property.Name); WriteProfile(writer, property.Value, migration); }
+                        if (property.NameEquals("profile") && property.Value.ValueKind == JsonValueKind.Object) { writer.WritePropertyName(property.Name); WriteProfile(writer, property.Value, migration, set); }
                         else property.WriteTo(writer);
                     writer.WriteEndObject();
                 }
-                else WriteProfile(writer, root, migration);
+                else WriteProfile(writer, root, migration, set);
             }
             return stream.ToArray();
         }
     }
     private static bool Matches(JsonProperty p, Migration m) => p.Name.Equals(m.Key, StringComparison.OrdinalIgnoreCase) && p.Value.ValueKind == m.From;
-    private static void WriteProfile(Utf8JsonWriter writer, JsonElement profile, Migration migration)
+    private static void WriteProfile(Utf8JsonWriter writer, JsonElement profile, Migration migration, double? set)
     {
         writer.WriteStartObject();
         foreach (var property in profile.EnumerateObject())
-            if (!Matches(property, migration)) property.WriteTo(writer);
+            if (set is not null) { if (!property.Name.Equals(migration.Key, StringComparison.OrdinalIgnoreCase)) property.WriteTo(writer); }
+            else if (!Matches(property, migration)) property.WriteTo(writer);
             else if (migration.To is { } to) writer.WriteBoolean(property.Name, to == JsonValueKind.True);
+        if (set is { } value) writer.WriteNumber(migration.Key, value);
         writer.WriteEndObject();
     }
 

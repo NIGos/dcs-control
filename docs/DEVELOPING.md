@@ -109,7 +109,9 @@ The build scripts keep the rule themselves (`scripts/quiet-lock.ps1`, tests in `
   (`scripts/build-release.ps1`, or `-Sign` itself) and it records the new lines; (2) commit the file; (3) build with
   `-Sign` again, and tag that commit. When the file would gain lines, `build-release.ps1 -Sign` stops before packaging
   (no ZIP, setup or signature) after writing them, so a signed package is never built from a commit that lacks them. A
-  build without `-Sign` writes them and goes on.
+  build without `-Sign` writes them and goes on. Only a `-Sign` build labels its lines with the version; any other
+  build labels them `(dev <commit>)`: an integration build is not that release, and Back to stock DCS recognises it all
+  the same.
 - `-NoRestore` does nothing: the ReadyToRun publish restores its own runtime packs (`--no-restore` gave NETSDK1094).
   With every package in `.cache\nuget` that restore needs no network.
 - The components (Quad Views, OFXR, Cheeky) are not rebuilt by a release: it takes them as built and refuses one
@@ -147,7 +149,8 @@ The build scripts keep the rule themselves (`scripts/quiet-lock.ps1`, tests in `
   address or key belongs in the repository, in a release or in the sources ZIP. The repository holds only generic
   patterns; the values that identify you (user name, PC name, device serials) go in a local file outside it,
   `%USERPROFILE%\.dcs-control\personal-data.txt` (or `DCSC_PERSONAL_PATTERNS`), as `pattern <name> <regex>` lines.
-  Create it on every PC you commit from: without it the checker warns.
+  Create it on every PC you commit from: without it the check fails. It also checks the staged file names, text in
+  UTF-16, and (the `commit-msg` hook) the commit message; its tests: `pwsh -File scripts/test-check-personal-data.ps1`.
 
 ## Parked features
 

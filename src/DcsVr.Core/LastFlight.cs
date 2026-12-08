@@ -405,11 +405,16 @@ public static partial class LastFlight
     [GeneratedRegex(@"\bphase=I op=logger result=(-?\d+) dur_us=\d+ a=(\d+) b=(\d+) c=(\d+)\r?$")] private static partial Regex OfxrLoggerRegex();
 
     /// <summary>latency_status (once a second: result = multiplier, +10 under adaptive control; a = that second's p90 of
-    /// max(CPU, GPU) per DCS frame in microseconds) and adaptive_switch (a multiplier change, or adaptive turned on/off).</summary>
+    /// max(CPU, GPU) per DCS frame in microseconds) and adaptive_switch (a multiplier change, or adaptive turned on/off).
+    /// Under adaptive cadence (Only when needed) the seconds at 1X, 2X and 3X come from adaptive_throughput 6 instead, which
+    /// counts the frames each multiplier actually showed: latency_status gives the multiplier cadence aims at, and a DCS
+    /// that cannot hold it is shown at 3X while it still says 2X (GitHub #60: "2x 257 s" for a flight at 72/3). Each such
+    /// second is shared between the multipliers by the refreshes their frames took.</summary>
     public static OfxrResult? ParseOfxr(IEnumerable<string>? lines)
     {
         if (lines is null) return null;
         int one = 0, two = 0, three = 0, switches = 0; bool adaptive = false, cadence = false; var frames = new List<double>(); var gpuAtOne = new List<double>(); var preference = PassThroughPreference.Steady;
+        double shown1 = 0, shown2 = 0, shown3 = 0; var shownSeconds = 0;
         foreach (var line in lines)
         {
             var m = OfxrLineRegex().Match(line);
@@ -431,8 +436,11 @@ public static partial class LastFlight
             {
                 if (result != 6) continue;
                 cadence = true;
-                ulong atOne = a & 0xFFFF, generated = ((a >> 16) & 0xFFFF) + ((a >> 32) & 0xFFFF), gpu = b >> 32;
+                ulong atOne = a & 0xFFFF, atTwo = (a >> 16) & 0xFFFF, atThree = (a >> 32) & 0xFFFF, generated = atTwo + atThree, gpu = b >> 32;
                 if (generated > atOne && gpu > 0 && gpu < 1_000_000) gpuAtOne.Add(gpu / 1000.0);
+                // The second as shown: each multiplier's share of the refreshes (a frame at 3X takes three).
+                double refreshes = atOne + 2.0 * atTwo + 3.0 * atThree;
+                if (refreshes > 0) { shown1 += atOne / refreshes; shown2 += 2.0 * atTwo / refreshes; shown3 += 3.0 * atThree / refreshes; shownSeconds++; }
             }
             // Reason 5 is adaptive control turned on or off; the others change the multiplier between 2 and 3. Adaptive
             // cadence: 8 enters 1X, 9-12 leave it; 13 turns cadence on (a=0) or off (b=0). 14 and up are told-time offset
@@ -448,6 +456,7 @@ public static partial class LastFlight
             // 13 with a and b both 2 or 3 is cadence moving the session between 3X and 2X; with 0 it only turns cadence on or off.
             else if (result != 5 && a != b && a is 2 or 3 && b is 2 or 3) switches++;
         }
+        if (shownSeconds > 0) { one = (int)Math.Round(shown1); two = (int)Math.Round(shown2); three = (int)Math.Round(shown3); }
         if (one + two + three == 0 && frames.Count == 0) return null;
         frames.Sort(); gpuAtOne.Sort();
         return new(one + two + three == 0 ? null : new(two, three, switches, adaptive, one, cadence || one > 0, gpuAtOne.Count == 0 ? null : Percentile(gpuAtOne, .5), preference),frames.Count == 0 ? null : new(Percentile(frames, .5), Percentile(frames, .9), frames.Count));

@@ -605,6 +605,13 @@ Test("Release scripts: a signed build stops before packaging when KnownComponent
     var zip = release.IndexOf("[IO.Compression.ZipFile]::CreateFromDirectory($releaseRoot", StringComparison.Ordinal);
     var signing = release.IndexOf("sign-release.ps1') -Files", StringComparison.Ordinal);
     Require(written > 0 && stop > written && zip > stop && signing > zip, "written, then -Sign stops, before the ZIP and the signing");
+    // Audit 2026-12-08 F5: only a signed release labels its lines with the version; any other build is "dev <commit>".
+    Require(release.Contains("$knownLabel = if ($Sign) { $version } elseif", StringComparison.Ordinal) && release.Contains("\"$hash $component ($knownLabel)\"", StringComparison.Ordinal)
+        && !release.Contains("\"$hash $component ($version)\"", StringComparison.Ordinal), "a build without -Sign is labelled dev <commit>");
+    var known = File.ReadAllText(Path.Combine(workspace, "src", "DcsVr.Core", "KnownComponents.txt"));
+    foreach (var hash in new[] { "81d85197", "1c063099", "d1c838be", "0168e53c", "b264019c" })
+        Require(known.Split('\n').Single(l => l.StartsWith(hash, StringComparison.Ordinal)).TrimEnd('\r').EndsWith(")", StringComparison.Ordinal)
+            && known.Split('\n').Single(l => l.StartsWith(hash, StringComparison.Ordinal)).Contains("(dev ", StringComparison.Ordinal), "integration build " + hash + ": kept, labelled dev");
     var docs = File.ReadAllText(Path.Combine(workspace, "docs", "DEVELOPING.md"));
     Require(docs.Contains("build-release.ps1 -Sign` stops before packaging", StringComparison.Ordinal), "DEVELOPING.md gives the order: build, commit, build -Sign");
     // Review 2026-11-29 #8: ReadyToRun needs its runtime packs restored by the publish itself (NETSDK1094 otherwise).
@@ -619,6 +626,39 @@ Test("Release scripts: the release test updates from 0.3.0 and from the latest p
         && !System.Text.RegularExpressions.Regex.IsMatch(release, @"^\s*&?\s*gh\s", System.Text.RegularExpressions.RegexOptions.Multiline), "the 0.7.4 package is the published asset, never fetched by the script");
     foreach (var check in new[] { "draft.json", "settings.json", "presets/My Pimax.json", "& $upgradedCli restore --state", "does not read the record of originals", "& $cli app-install --source $releaseRoot --destination $latestInstall --state" })
         Require(release.Contains(check, StringComparison.Ordinal), "the 0.7.2 update checks " + check);
+});
+Test("Setup: a setup file without its package says it is damaged; only the uninstaller looks for an installation (audit 2026-12-08 M1, M2)", () =>
+{
+    var setup = File.ReadAllText(Path.Combine(workspace, "native", "setup", "setup.cpp")).Replace("\r\n", "\n");
+    // M2: the package's directory size is checked (64 MiB, inside the package) before anything is allocated, and a failed
+    // allocation is caught.
+    var check = setup.IndexOf("if (directorySize == 0 || directorySize >= (64u << 20) || static_cast<uint64_t>(directoryOffset) + directorySize > payload.bytes) break;", StringComparison.Ordinal);
+    var allocate = setup.IndexOf("try { directory.resize(directorySize); }\n            catch (const std::bad_alloc&)", StringComparison.Ordinal);
+    Require(check > 0 && allocate > check && !setup.Contains("std::vector<unsigned char> directory(directorySize);"), "checked before the allocation, which is caught");
+    // M1, run: the program without a package under a download's name, quiet, logs the damage and exits 1; the old code
+    // took it for the uninstaller and looked for an installation in its own folder.
+    var stub = Path.Combine(workspace, "artifacts", "native", "setup", "DcsControlSetup.exe");
+    if (!File.Exists(stub) || File.GetLastWriteTimeUtc(stub) < File.GetLastWriteTimeUtc(Path.Combine(workspace, "native", "setup", "setup.cpp")))
+    { Skip("the setup is not built from this setup.cpp (scripts/build-setup.ps1)"); return; }
+    var folder = Path.Combine(root, "setup-damaged"); var temp = Path.Combine(folder, "temp"); Directory.CreateDirectory(temp);
+    var download = Path.Combine(folder, "DcsControl-9.9.9-preview-Setup.exe"); File.Copy(stub, download, true);
+    int Run(string exe, params string[] arguments)
+    {
+        var start = new ProcessStartInfo(exe) { UseShellExecute = false, CreateNoWindow = true };
+        foreach (var argument in arguments) start.ArgumentList.Add(argument);
+        start.Environment["TMP"] = temp; start.Environment["TEMP"] = temp;
+        using var process = Process.Start(start)!;
+        if (!process.WaitForExit(60000)) { process.Kill(true); throw new Exception(exe + " timed out"); }
+        return process.ExitCode;
+    }
+    var code = Run(download, "--quiet");
+    var log = Path.Combine(temp, "DcsControl-Setup.log");
+    Require(code == 1 && File.Exists(log) && File.ReadAllText(log).Contains("This setup file is damaged or incomplete (no DCS Control package inside). Download it again.")
+        && !File.Exists(Path.Combine(temp, "DcsControl-Uninstall.log")), $"exit {code}: " + (File.Exists(log) ? File.ReadAllText(log) : "no setup log"));
+    // The uninstaller is still the uninstaller: --uninstall on a folder with no installation goes the uninstall way.
+    File.Delete(log);
+    var empty = Path.Combine(folder, "empty"); Directory.CreateDirectory(empty);
+    Require(Run(download, "--uninstall", "--quiet", "--destination", empty) == 1 && File.Exists(Path.Combine(temp, "DcsControl-Uninstall.log")) && !File.Exists(log), "--uninstall: the uninstaller's way");
 });
 Test("Setup: deleting the settings needs Back to stock first; DCS's updater and server matter only when DCS is restored", () =>
 {
@@ -1343,6 +1383,29 @@ Test("Foveated Super Resolution profiles saved by 0.7.4 load Cheeky's periphery 
     // Saved again at the defaults it is still a file 0.7.4 reads (no new key).
     var saved = JsonData.Serialize(loaded);
     Require(new[] { "foveatedDlssPeripheralScale", "foveatedDlssCenterPreset", "foveatedDlssPeripheryPreset" }.All(k => !saved.Contains(k, StringComparison.Ordinal)), "no new key at the defaults");
+    // The one-time update (ProfileMigrations.FoveatedSrPeriphery, audit 2026-12-08 F3): Quad Views' default 0.19 keeps the
+    // new 0.75; a Peripheral resolution of the pilot's own keeps running, clamped to Cheeky's 0.2-1; with Quad Views on, or
+    // Foveated Super Resolution off, nothing changes. A preset (import of a file written before the change) and the draft.
+    var before = new DateTime(2026, 12, 1, 0, 0, 0, DateTimeKind.Utc);
+    VrProfile Migrated(double scale, string quadViews = "None", bool foveated = true)
+    {
+        var n = node.DeepClone().AsObject(); n["peripheralScale"] = scale; n["quadViews"] = quadViews; n["foveatedDlss"] = foveated;
+        return JsonData.Deserialize<VrProfile>(ProfileMigrations.ForImport(n.ToJsonString(), before));
+    }
+    Require(Migrated(.19).FoveatedDlssPeripheralScale == .75, "Quad Views' default: Cheeky's 0.75");
+    Require(Migrated(.4) is { FoveatedDlssPeripheralScale: .4, PeripheralScale: .4 }, "the pilot's own value keeps running");
+    Require(Migrated(.1).FoveatedDlssPeripheralScale == .2 && Migrated(1).FoveatedDlssPeripheralScale == 1, "clamped to 0.2-1");
+    Require(Migrated(.4, "QuadViewsFoveated").FoveatedDlssPeripheralScale == .75 && Migrated(.4, foveated: false).FoveatedDlssPeripheralScale == .75, "Quad Views on or Foveated SR off: 0.75");
+    Require(ProfileMigrations.ForImport(node.ToJsonString(), DateTime.UtcNow) == node.ToJsonString(), "a file written after the change is left as it is");
+    var draftState = Path.Combine(root, "foveated-sr-migration"); Directory.CreateDirectory(Path.Combine(draftState, "presets"));
+    var own = node.DeepClone().AsObject(); own["peripheralScale"] = .3;
+    File.WriteAllText(Path.Combine(draftState, "draft.json"), new System.Text.Json.Nodes.JsonObject { ["profile"] = own }.ToJsonString());
+    File.WriteAllText(Path.Combine(draftState, "presets", "Quad.json"), JsonData.Serialize(loaded with { QuadViews = QuadProvider.QuadViewsFoveated, PeripheralScale = .3 }));
+    Require(ProfileMigrations.Run(draftState).Contains(ProfileMigrations.FoveatedSrPeriphery), "runs once");
+    var draftProfile = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(Path.Combine(draftState, "draft.json")))!["profile"]!.ToJsonString();
+    Require(JsonData.Deserialize<VrProfile>(draftProfile).FoveatedDlssPeripheralScale == .3, "the draft keeps 0.3: " + draftProfile);
+    Require(!File.ReadAllText(Path.Combine(draftState, "presets", "Quad.json")).Contains("foveatedDlssPeripheralScale", StringComparison.Ordinal), "a Quad Views preset is left as it is");
+    Require(ProfileMigrations.Status(JsonData.Deserialize<VrProfile>(own.ToJsonString()), JsonData.Deserialize<VrProfile>(draftProfile))?.Contains("Foveated Super Resolution keeps your periphery resolution", StringComparison.Ordinal) == true, "the editor's line");
 });
 Test("The DLSS 5 toggle key reaches Cheeky as virtual-key:modifiers and unknown keys are rejected", () =>
 {
@@ -2009,7 +2072,19 @@ Test("Last flight: dcs.log session, Pimax frames, OFXR modes and frame time, DLS
         "seq=2 ms=1000 tid=1 phase=I op=latency_status result=12 dur_us=0 a=12000 b=0 c=0", "seq=3 ms=1000 tid=1 phase=I op=adaptive_throughput result=6 dur_us=0 a=2949120 b=44667659890400 c=0",
         "seq=4 ms=2000 tid=1 phase=I op=latency_status result=12 dur_us=0 a=12100 b=0 c=0", "seq=5 ms=2000 tid=1 phase=I op=adaptive_throughput result=6 dur_us=0 a=2949120 b=45526653349700 c=0",
         "seq=6 ms=2500 tid=1 phase=I op=adaptive_throughput result=6 dur_us=0 a=90 b=8589934595000 c=0", "seq=7 ms=2600 tid=1 phase=I op=adaptive_throughput result=4 dur_us=0 a=2 b=3 c=0"])!;
-    Require(held.Share is { Seconds2x: 2, Seconds1x: 0, Switches: 0, Cadence: true, GpuAt1xMs: 10.4 }, "GPU time at 1X while frames were generated");
+    // The seconds come from the same records (the frames each multiplier showed): two at 2X and the one at 1X.
+    Require(held.Share is { Seconds2x: 2, Seconds1x: 1, Switches: 0, Cadence: true, GpuAt1xMs: 10.4 }, "GPU time at 1X while frames were generated");
+    // GitHub #60 (audit 2026-12-08): latency_status said 2X (result 12) the whole flight while every frame was shown at
+    // 3X (adaptive_throughput 6: 24-25 frames a second at 3X on a 72 Hz headset; the module's "capped 24.0 fps = 72/3").
+    // The summary said "2x 257 s, 3x 0 s"; the excerpt of that flight log (12 s) now reads as 3X.
+    var issue60 = File.ReadAllLines(Path.Combine(workspace, "tests/DcsVr.Tests/fixtures/issue60/ofxr-flight-excerpt.txt")).Where(l => !l.StartsWith('#')).ToArray();
+    var at3 = LastFlight.ParseOfxr(issue60)!.Share!;
+    Require(at3 is { Seconds1x: 0, Seconds2x: 0, Seconds3x: 12, Cadence: true, Adaptive: true }, $"#60: {at3}");
+    Require(LastFlight.ParseOfxr(issue60.Where(l => !l.Contains("op=adaptive_throughput", StringComparison.Ordinal)))!.Share is { Seconds2x: 12, Seconds3x: 0 }, "without the throughput records: latency_status's multiplier, as before");
+    // A second shared between multipliers: 20 frames at 2X and 10 at 3X take 40 and 30 of 70 refreshes.
+    var mixed = LastFlight.ParseOfxr([$"seq=1 ms=0 tid=1 phase=I op=adaptive_throughput result=6 dur_us=0 a={(20UL << 16) | (10UL << 32)} b=0 c=0",
+        $"seq=2 ms=1000 tid=1 phase=I op=adaptive_throughput result=6 dur_us=0 a={(20UL << 16) | (10UL << 32)} b=0 c=0"])!.Share!;
+    Require(mixed is { Seconds2x: 1, Seconds3x: 1 }, mixed.ToString());
     Require(FramegenShare.PassThroughLimitMs(90) == 8.9 && FramegenShare.PassThroughLimitMs(72) == 11.1 && FramegenShare.PassThroughLimitMs(0) == 0 && held.Share!.GpuAt1xMs > FramegenShare.PassThroughLimitMs(90), "1X needs CPU and GPU under 80% of a refresh period");
     Require(LastFlight.ParseOfxr(["seq=1 ms=1000 tid=1 phase=I op=latency_status result=2 dur_us=0 a=20000 b=0 c=0"])!.Share is { GpuAt1xMs: null, Cadence: false }, "No estimate without cadence");
     // Cheeky: the runtime came up, the hotkey toggled it twice; a failure is reported as such.
@@ -2520,6 +2595,66 @@ Test("Experimental CPU options deploy independently, leave DCS files alone, and 
     Make("cpu-opt/saved/DCS/Scripts/Hooks/DcsCpuOpt.lua", "-- standalone mod");
     Throws<InvalidDataException>(() => planner.Build(profile, inventory, managed));
 });
+Test("Engine Optimizations on with no part on deploys as off and says nothing to run; a part turned on installs the module again (GitHub #34)", () =>
+{
+    var exe = Make("engine-none/bin/DCS.exe", "fixture");
+    var options = Make("engine-none/saved/DCS/Config/options.lua", "options = {}");
+    var engine = Path.GetDirectoryName(Make("engine-none/components/dcsqvcull/DcsQvCull.dll", "loader"))!;
+    Make("engine-none/components/dcsqvcull/DcsQvCullPayload.dll", "payload");
+    Make("engine-none/components/dcsqvcull/DcsQvCull.lua", "-- hook");
+    Make("engine-none/components/dcsqvcull/dcs_cpu_opt.dll", "cpu opt");
+    var inventory = new InventorySnapshot { DcsExecutable = exe, OptionsPath = options };
+    var planner = new DeploymentPlanner(new(null, null, null, EngineDirectory: engine));
+    var managed = Path.Combine(root, "engine-none/managed");
+    var scripts = Path.Combine(Path.GetDirectoryName(Path.GetDirectoryName(options))!, "Scripts");
+    var moduleIni = Path.Combine(scripts, "DcsQvCull", "DcsQvCull.ini"); var hook = Path.Combine(scripts, "Hooks", "DcsQvCull.lua");
+    string[] Files(VrProfile p) => [.. planner.Build(p, inventory, managed).Files.Select(f => f.Path + "|" + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(f.Content))).Order(StringComparer.Ordinal)];
+    string? Ini(VrProfile p) => planner.Build(p, inventory, managed).Files.SingleOrDefault(f => f.Path == moduleIni) is { } ini ? IniFile.Decode(ini.Content).ReplaceLineEndings("\n") : null;
+    // Every part a bool Engine* property; these only tune parts, or run without Engine Optimizations (Perception-only).
+    var notParts = new HashSet<string> { "EngineOptimizations", "EngineBeeps", "EngineThreeViews", "EngineShaderCachePrewarm",
+        "EngineCpuOptInflate", "EngineCpuOptTerrain", "EngineCpuOptGroundRoutes", "EngineCpuOptLowPowerPacer", "EngineCpuOptSoundCull" };
+    var parts = typeof(VrProfile).GetProperties().Where(x => x.PropertyType == typeof(bool) && x.CanWrite && x.Name.StartsWith("Engine", StringComparison.Ordinal) && !notParts.Contains(x.Name)).ToArray();
+    VrProfile With(VrProfile p, System.Reflection.PropertyInfo? on)
+    {
+        var copy = JsonData.Deserialize<VrProfile>(JsonData.Serialize(p));
+        foreach (var part in parts) part.SetValue(copy, part == on);
+        // Developer mode needs its payload and settings file.
+        return copy.EngineDevMode ? copy with { EngineDevPayloadPath = Make("engine-none/dev/DcsQvCullPayload.dll", "dev payload"), EngineDevIniPath = Make("engine-none/dev/DcsQvCull.ini", "[General]\n") } : copy;
+    }
+    var none = With(new VrProfile { Desktop = true, EngineOptimizations = true, BoostPrefetch = PrefetchFix.Off }, null);
+    Require(none.EngineNothingToRun && !none.EnginePartsOn && !none.ForLaunch().EngineOptimizations && !none.ForLaunch().UsesEngineModule, "no part on: launched as off");
+    Require(Files(none).SequenceEqual(Files(none with { EngineOptimizations = false })) && Ini(none) is null && !Files(none).Any(f => f.StartsWith(hook + "|", StringComparison.Ordinal)),
+        "no hook, loader, payload or ini: " + string.Join(", ", Files(none)));
+    // Each part alone needs the module, with the optimizations running (PerceptionOnly=0); so do the prefetch fix, both modes.
+    foreach (var part in parts)
+    {
+        var one = With(none, part);
+        Require(one.EnginePartsOn && !one.EngineNothingToRun && one.ForLaunch().EngineOptimizations && Ini(one) is { } ini && ini.Contains("\nPerceptionOnly=0\n"), part.Name + " alone installs the module");
+    }
+    foreach (var mode in new[] { PrefetchFix.Observe, PrefetchFix.Skip })
+        Require(Ini(none with { BoostPrefetch = mode }) is { } prefetch && prefetch.Contains("\nPerceptionOnly=0\n") && prefetch.Contains("\nMode=" + mode.ToString().ToLowerInvariant() + "\n"), "the prefetch fix " + mode);
+    // The page's lists (app.js ENGINE_PARTS and GPU_SAVINGS) are the same parts, so its "nothing to run" agrees with the launch.
+    var app = File.ReadAllText(Path.Combine(workspace, "src/DcsVr.App/ui/app.js"));
+    var listed = new[] { "ENGINE_PARTS", "GPU_SAVINGS" }.SelectMany(name => System.Text.RegularExpressions.Regex.Matches(
+        System.Text.RegularExpressions.Regex.Match(app, "const " + name + @" = \[([^\]]*)\]").Groups[1].Value, "'([^']+)'").Select(m => m.Groups[1].Value)).ToHashSet();
+    var named = parts.Select(x => char.ToLowerInvariant(x.Name[0]) + x.Name[1..]).Except(["engineDiagnosticHooks", "engineDevMode"]).ToHashSet();
+    Require(listed.SetEquals(named), "app.js lists: " + string.Join(",", listed.Except(named)) + " / C#: " + string.Join(",", named.Except(listed)));
+    Require(app.Contains("'On · no part on, nothing to run'", StringComparison.Ordinal), "the page's summary");
+    // Another feature that needs the module (the CPU optimizations here; Depth boost, 3D audio, the DLSS options alike): the
+    // module runs Perception-only, exactly as with Engine Optimizations off.
+    var cpu = none with { EngineCpuOptInflate = true };
+    Require(Ini(cpu) is { } cpuIni && cpuIni.Contains("\nPerceptionOnly=1\n") && Files(cpu).SequenceEqual(Files(cpu with { EngineOptimizations = false })), "with the CPU optimizations: Perception-only, as with them off");
+    // Live mode: the engine parts are live only when DCS started with a part on; turning one on waits for the next launch.
+    var journal = new TransactionJournal { Id = "t", ProfileId = "p", AppVersion = ProductInfo.Version, Entries = [new() { Path = moduleIni, InstalledSha256 = "x" }] };
+    var one2 = With(none, typeof(VrProfile).GetProperty(nameof(VrProfile.EngineShaderTimeCache)));
+    Require(!LiveSettings.AvailableFields(cpu, journal).Contains("engineShaderTimeCache") && LiveSettings.AvailableFields(one2, journal).Contains("engineShaderTimeCache")
+        && LiveSettings.AvailableFields(one2, journal).Contains("engineCostWeights"), "live: not from nothing, still with a part on");
+    // The diagnostic table: no "!!" for a module not installed for nothing.
+    var row = Diagnostics.ConfiguredVsRan(none, null, null, null, null, null).Single(r => r.Part == "Engine Optimizations");
+    Require(row is { Configured: "on, no part on", Ran: "nothing to run (installed as with them off)", Mismatch: false }, row.ToString());
+    // Turning a part on redeploys: the plan differs, so Launch DCS applies again.
+    Require(!Files(one2).SequenceEqual(Files(none)) && Ini(one2) is not null, "the next Apply or Launch installs the module");
+});
 Test("Optimizations only leaves DCS, its VR setting, runtime and layers as the user has them, and adds only the optimizations", () =>
 {
     var exe = Make("desktop/bin/DCS.exe", "fixture");
@@ -2595,6 +2730,12 @@ Test("GitHub #65: a VR profile with Quad Views off and none of our OpenXR layers
     Require(Chain(panel) == "XR_APILAYER_XRFrameBridge_diagnostic" && panel.LaunchEnvironment[OwnQv] == "1", "headset panel (OFXR): " + Chain(panel));
     var fg = Build(issue with { FrameGen = FrameGeneration.Nvidia });
     Require(Chain(fg) == "XR_APILAYER_XRFrameBridge_diagnostic" && fg.LaunchEnvironment[OwnQv] == "1", "frame generation (OFXR): " + Chain(fg));
+    // The page promises normal stereo there, so DCS's own quad view option goes off too: on the Pimax route the runtime
+    // would otherwise still give DCS Pimax's quad views. Owned, so Back to stock DCS puts true back.
+    LuaValueChange? QuadOption(ApplyPlan p) => p.Files.Where(f => f.Path == options).SelectMany(f => f.LuaChanges ?? []).FirstOrDefault(c => c.Path == "VR.openxr_quadView");
+    foreach (var (name, built) in new[] { ("frame generation", fg), ("headset panel", panel), ("head pose", withHeadPose) })
+        Require(QuadOption(built) is { } change && change.InstalledRaw == "false" && change.PreviousRaw == "true", $"{name}: openxr_quadView {QuadOption(built)?.InstalledRaw ?? "(unchanged)"}");
+    Require(QuadOption(withoutHeadPose) is null, "no layer of ours: DCS's quad view option is left as it is");
     // VectorXR's head rotation kept: VectorXR is loaded explicitly, so the chain is not empty.
     Make("own-qv/vxr/layer.dll", "fixture layer");
     var vxrManifest = Make("own-qv/vxr/vectorxr.json", "{\"file_format_version\":\"1.0.0\",\"api_layer\":{\"name\":\"" + VectorXr.LayerName + "\",\"library_path\":\".\\\\layer.dll\",\"api_version\":\"1.1\",\"implementation_version\":\"1\",\"description\":\"fixture\",\"disable_environment\":\"" + VectorXr.DisableVariable + "\"}}");
@@ -2627,6 +2768,33 @@ Test("GitHub #65: a VR profile with Quad Views off and none of our OpenXR layers
     Require(service.OwnQuadViews(issue, inventory with { Layers = [Qv(true)] }) == (false, true) && service.OwnQuadViews(issue, inventory) == (false, false)
         && service.OwnQuadViews(issue, inventory with { Layers = [Qv(false)] }) == (false, false) && service.OwnQuadViews(issue with { FrameGen = FrameGeneration.Nvidia }, inventory with { Layers = [Qv(true)] }) == (true, true),
         "registered and on; none; turned off in Windows; frame generation turns it off");
+});
+Test("Quad Views off: the page's summary says what the planner does (normal stereo, the pilot's own, Pimax's own) (Node)", () =>
+{
+    // app.js's line as written (featureSummary's Quad Views off case), run with the backend's ownQuadViews facts.
+    var app = File.ReadAllText(Path.Combine(workspace, "src/DcsVr.App/ui/app.js"));
+    var line = System.Text.RegularExpressions.Regex.Match(app, @"^\s*if \(p\.quadViews === 'None'\) \{ const own = state\?\.ownQuadViews;.*\}$", System.Text.RegularExpressions.RegexOptions.Multiline);
+    Require(line.Success, "featureSummary's Quad Views off line");
+    var script = "let state; function summary(p) {\n" + line.Value + "\n return null; }\nconst out = [];"
+        + " for (const [off, installed, runtime] of [[true,false,'Pimax'],[true,true,'SteamVR'],[false,true,'Pimax'],[false,false,'Pimax'],[false,false,'SteamVR']]) {"
+        + " state = {ownQuadViews:{off, installed}}; out.push(summary({quadViews:'None', runtime})); }"
+        // Not known yet (before the first scan): the hedged line.
+        + " state = {}; out.push(summary({quadViews:'None', runtime:'SteamVR'})); process.stdout.write(JSON.stringify(out));";
+    ProcessStartInfo start = new("node") { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true };
+    start.ArgumentList.Add("-e"); start.ArgumentList.Add(script);
+    Process node;
+    try { node = Process.Start(start)!; }
+    catch (System.ComponentModel.Win32Exception) { Skip("node is not on PATH"); return; }
+    using (node)
+    {
+        var output = node.StandardOutput.ReadToEndAsync(); var error = node.StandardError.ReadToEndAsync();
+        if (!node.WaitForExit(30000)) { node.Kill(true); throw new Exception("node timed out"); }
+        Require(node.ExitCode == 0, "node: " + error.Result);
+        var texts = System.Text.Json.JsonDocument.Parse(output.Result).RootElement.EnumerateArray().Select(e => e.GetString()).ToArray();
+        string[] expected = ["Off · normal stereo rendering", "Off · normal stereo rendering", "Off · your own Quad Views stays on",
+            "Off · Pimax's own Quad Views is used if it is on in Pimax Play", "Off · normal stereo rendering", "Off · your own Quad Views, if installed, stays as it is"];
+        Require(texts.SequenceEqual(expected), string.Join(" / ", texts));
+    }
 });
 Test("Profile launches skip the DCS launcher, whose restart loses the profile process", () =>
 {
@@ -3328,7 +3496,12 @@ Test("The CLI's launch records its DCS launch line in app.log as the app does; t
     new HrtfLibrary(state).Import(Make("cli-launch-record-in/mine.sofa", "fixture"), "Giulia", new FixtureHrtfConverter());
     var report = Diagnostics.ReportText("{\"binauralHrtf\": \"Giulia\"}", state);
     Require(!report.Contains("Giulia") && report.Contains("personal set"), report);
-    Require(Diagnostics.ReportText("{\"binauralHrtf\": \"Giulia\"}").Contains("Giulia"), "without a state folder only the user and PC names go");
+    // Without a state folder there is no library, but the patterns that name a set still run; a free word stays.
+    Require(Diagnostics.ReportText("{\"binauralHrtf\": \"Giulia\"} Giulia said").EndsWith("{\"binauralHrtf\": \"personal set\"} Giulia said", StringComparison.Ordinal), Diagnostics.ReportText("{\"binauralHrtf\": \"Giulia\"} Giulia said"));
+    // The set deleted (audit 2026-12-08 I1): no set of the pilot's own left, yet the profile and the check's message name it.
+    var deleted = Path.Combine(root, "cli-launch-record-deleted"); Directory.CreateDirectory(deleted);
+    var missingSet = Diagnostics.ReportText("{\"binauralHrtf\": \"Giulia\", \"issues\": [\"Your HRTF set \\\"Giulia\\\" is missing\"]}", deleted);
+    Require(!Diagnostics.HasPersonalSets(deleted, null) && !missingSet.Contains("Giulia") && missingSet.Contains("Your HRTF set \\\"personal set\\\" is missing"), missingSet);
 });
 Test("Configured vs ran after Launch in 2D: the VR layers were not expected to run, nothing else changes", () =>
 {
@@ -4926,7 +5099,7 @@ Test("Profile migrations of 0.7.5: real 0.7.3 and 0.7.4 files (draft, presets, t
         var log = new List<string>();
 
         var ran = ProfileMigrations.Run(state, log.Add);
-        Require(ran.SequenceEqual([ProfileMigrations.IdleEffectSkipOn, ProfileMigrations.ParallelEyesOff]), version + ": the two new updates run, the 0.7.1 one stays done: " + string.Join(",", ran));
+        Require(ran.SequenceEqual([ProfileMigrations.IdleEffectSkipOn, ProfileMigrations.ParallelEyesOff, ProfileMigrations.FoveatedSrPeriphery]), version + ": the new updates run (the Foveated SR one changes none of these Quad Views profiles), the 0.7.1 one stays done: " + string.Join(",", ran));
         Require(File.ReadAllText(appliedPath) == appliedText, version + ": the applied profile's own file is never rewritten (part of the install record)");
         foreach (var file in files)
         {
@@ -4992,18 +5165,18 @@ Test("Profile migrations of 0.7.5: real 0.7.3 and 0.7.4 files (draft, presets, t
 });
 Test("Profile migration: a state folder of the 0.7.5 trial that ran dlss-auto-exposure-off (retired) starts without error, nothing runs again, auto exposure stays as the pilot set it", () =>
 {
-    Require(!ProfileMigrations.All.Contains(ProfileMigrations.DlssAutoExposureOff) && ProfileMigrations.All.SequenceEqual([ProfileMigrations.EmulatedListsOn, ProfileMigrations.IdleEffectSkipOn, ProfileMigrations.ParallelEyesOff]),
+    Require(!ProfileMigrations.All.Contains(ProfileMigrations.DlssAutoExposureOff) && ProfileMigrations.All.SequenceEqual([ProfileMigrations.EmulatedListsOn, ProfileMigrations.IdleEffectSkipOn, ProfileMigrations.ParallelEyesOff, ProfileMigrations.FoveatedSrPeriphery]),
         "retired: no longer in the list");
     var state = Path.GetFullPath(Path.Combine(root, "migration-trial-075")); if (Directory.Exists(state)) Directory.Delete(state, true);
     Directory.CreateDirectory(Path.Combine(state, "presets"));
-    // The pilot's folder after the trial: every trial update done (the retired one included, in the trial's order), auto
+    // The pilot's folder after the trial and this version's start: every update done (the retired one included), auto
     // exposure turned on again by hand in the draft, left off (as the trial set it) in a preset.
     var mineOn = JsonData.Serialize(new VrProfile { EngineOptimizations = true, DlssImprovements = true, DlssAutoExposure = true });
     var leftOff = JsonData.Serialize(new VrProfile { EngineOptimizations = true, DlssImprovements = true, DlssAutoExposure = false });
     new DraftStore(state).Save(JsonData.Deserialize<VrProfile>(mineOn), @"C:\DCS\bin\DCS.exe", null);
     File.WriteAllText(Path.Combine(state, "presets", "Night.json"), leftOff);
     var draftText = File.ReadAllText(Path.Combine(state, "draft.json"));
-    var trialRecord = "{\"done\": [\"recorders-emulated-lists-on\", \"dlss-auto-exposure-off\", \"idle-effect-skip-on\", \"parallel-eyes-off\"], \"pending\": {}, \"seen\": {}}";
+    var trialRecord = "{\"done\": [\"recorders-emulated-lists-on\", \"dlss-auto-exposure-off\", \"idle-effect-skip-on\", \"parallel-eyes-off\", \"foveated-sr-periphery\"], \"pending\": {}, \"seen\": {}}";
     File.WriteAllText(ProfileMigrations.MarkerPath(state), trialRecord);
     var log = new List<string>();
     Require(ProfileMigrations.Run(state, log.Add).Count == 0 && log.Count == 0, "nothing runs, nothing logged: " + string.Join(" | ", log));
@@ -5014,7 +5187,7 @@ Test("Profile migration: a state folder of the 0.7.5 trial that ran dlss-auto-ex
     var started = ProfileMigrations.AtStart(state, null, log.Add);
     Require(started is { Ran.Count: 0, MigratedApplied: null }, "the app's and the CLI's start: nothing");
     // The trial left it pending (a locked file then): no error, and the retired update never runs on that file.
-    File.WriteAllText(ProfileMigrations.MarkerPath(state), "{\"done\": [\"recorders-emulated-lists-on\", \"idle-effect-skip-on\", \"parallel-eyes-off\"], \"pending\": {\"dlss-auto-exposure-off\": [\"presets\\\\Day.json\"]}, \"seen\": {}}");
+    File.WriteAllText(ProfileMigrations.MarkerPath(state), "{\"done\": [\"recorders-emulated-lists-on\", \"idle-effect-skip-on\", \"parallel-eyes-off\", \"foveated-sr-periphery\"], \"pending\": {\"dlss-auto-exposure-off\": [\"presets\\\\Day.json\"]}, \"seen\": {}}");
     var day = JsonData.Serialize(new VrProfile { EngineOptimizations = true, DlssImprovements = true, DlssAutoExposure = true });
     File.WriteAllText(Path.Combine(state, "presets", "Day.json"), day);
     Require(ProfileMigrations.Run(state, log.Add).Count == 0 && File.ReadAllText(Path.Combine(state, "presets", "Day.json")) == day, "a retired update left pending: never run");
@@ -7882,6 +8055,19 @@ Test("The diagnostic package keeps a long log's start and end", () =>
     Require(cut.StartsWith("startup line\n", StringComparison.Ordinal) && cut.EndsWith("last line\n", StringComparison.Ordinal) && cut.Contains("bytes left out by the diagnostic package", StringComparison.Ordinal), cut);
     Require(cut.Split('\n').All(l => l.Length == 0 || l.StartsWith("block ", StringComparison.Ordinal) || l.StartsWith("startup", StringComparison.Ordinal) || l.StartsWith("last", StringComparison.Ordinal) || l.StartsWith("[...", StringComparison.Ordinal)), "only whole lines");
     Require(Diagnostics.HeadAndTail(path, 1 << 20, 1 << 20) == File.ReadAllText(path), "a short file is whole");
+    // Audit 2026-12-08 M5: a UTF-16 log (LE and BE, odd cut points) is decoded as UTF-16 in both parts, so the redaction
+    // finds names in its tail; a UTF-8 log with a mark loses only the mark.
+    var body = "startup line Sig Rossi\n" + string.Concat(Enumerable.Range(0, 2000).Select(i => $"block {i}\n")) + "user Sig Rossi at the end\nlast line\n";
+    foreach (var (encoding, name) in new (Encoding, string)[] { (Encoding.Unicode, "le"), (Encoding.BigEndianUnicode, "be"), (new UTF8Encoding(true), "utf8bom") })
+        foreach (var (head, tail) in new[] { (101L, 151L), (100L, 150L) })
+        {
+            var file = Path.Combine(root, $"diagnostic-head-tail-{name}.log");
+            File.WriteAllBytes(file, encoding.GetPreamble().Concat(encoding.GetBytes(body)).ToArray());
+            var text = Diagnostics.HeadAndTail(file, head, tail);
+            Require(text.StartsWith("startup line Sig Rossi\n", StringComparison.Ordinal) && text.EndsWith("user Sig Rossi at the end\nlast line\n", StringComparison.Ordinal)
+                && !text.Contains('\0') && !text.Contains('�') && !text.Contains('﻿'), $"{name} {head}/{tail}: {text}");
+            Require(Diagnostics.Tail(file, tail).EndsWith("last line\n", StringComparison.Ordinal) && !Diagnostics.Tail(file, tail).Contains('\0'), $"{name} tail {tail}: {Diagnostics.Tail(file, tail)}");
+        }
 });
 Test("NVIDIA MFAA On is named before the flight and in the engine status; Threaded optimization Off is not blamed", () =>
 {
@@ -10448,6 +10634,29 @@ Test("3D audio: the diagnostic package lists the HRTF sets and the module's audi
     Require(Diagnostics.AudioSummary(none, noneSg) is null && !Diagnostics.HasPersonalSets(none, noneSg), "never on, no set: no summary");
     var noneEntries = Diagnostics.CreatePackage(new DiagnosticSources(none, null, noneOptions, null, RuntimeKind.Pimax), "{\"draft\": {\"binauralHrtf\": \"default\"}}", Path.Combine(root, "audio-diag-none", "package.zip"));
     Require(!noneEntries.Any(e => e.Name == "dcs-control/audio.txt"), "no audio.txt: " + string.Join(", ", noneEntries.Select(e => e.Name)));
+});
+Test("3D audio: a set the pilot deleted is not named in the diagnostic package (profiles, the report's message, originals.log)", () =>
+{
+    // Audit 2026-12-08 I1: with no set left, the profile still names it; so do the check's message in the report and the
+    // record of the files Launch DCS once wrote. The patterns run without a set of the pilot's own; the free-word pass not.
+    var state = Path.Combine(root, "audio-diag-deleted", "state"); var sg = Path.Combine(root, "audio-diag-deleted", "Saved Games", "DCS");
+    var options = Make("audio-diag-deleted/Saved Games/DCS/Config/options.lua", "options = {}");
+    Make("audio-diag-deleted/state/draft.json", "{\"profile\": {\"binauralAudio\": true, \"binauralHrtf\": \"Marta Rossi\"}}");
+    Make("audio-diag-deleted/state/originals/originals.log", "2026-12-01 10:00:00 wrote " + Path.Combine(sg, "Scripts", "DcsQvCull", "hrtf", "Marta Rossi.dcshrtf") + "\n2026-12-01 10:00:00 wrote a note about Marta Rossi\n");
+    Require(!Diagnostics.HasPersonalSets(state, sg), "no set of the pilot's own");
+    var zip = Path.Combine(root, "audio-diag-deleted", "package.zip");
+    Diagnostics.CreatePackage(new DiagnosticSources(state, null, options, null, RuntimeKind.Pimax), "{\"issues\": [\"Your HRTF set \\\"Marta Rossi\\\" is missing\"]}", zip);
+    var seen = new List<string>();
+    using (var package = System.IO.Compression.ZipFile.OpenRead(zip))
+        foreach (var entry in package.Entries)
+        {
+            using var reader = new StreamReader(entry.Open());
+            var content = reader.ReadToEnd();
+            seen.Add(entry.FullName);
+            // The free word in originals.log stays: without a set of the pilot's own that pass does not run.
+            Require(!content.Replace("a note about Marta Rossi", "").Contains("Marta Rossi"), entry.FullName + " names a deleted set: " + content);
+        }
+    Require(new[] { "dcs-control/draft.json", "dcs-control/originals/originals.log" }.All(seen.Contains), string.Join(", ", seen));
 });
 Test("3D audio: set names of earlier logs go from the diagnostic package (config line, app.log import, files), generic titles stay words", () =>
 {

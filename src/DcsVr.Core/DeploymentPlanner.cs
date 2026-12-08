@@ -117,9 +117,13 @@ public sealed class DeploymentPlanner(ComponentLocations components)
         }
         // Optimizations only leaves DCS's VR setting as the user has it (another headset, or the monitor).
         if (!profile.Desktop) Require("VR.enable", true);
-        // DCS asks for quad views only with this option on; stereo Cheeky needs it off, otherwise it is left alone.
+        // DCS asks for quad views only with this option on. Stereo Cheeky needs it off, and so does any VR profile with Quad
+        // Views off that loads a layer of ours (OwnQuadViewsOff): the page promises normal stereo there, and with the option
+        // on the Pimax runtime would still give DCS its own quad views. With none of our layers it is left alone, so the
+        // pilot's own Quad Views (Quad-Views-Foveated, or Pimax's) runs as on any other day (GitHub #65).
         if (profile.QuadViews != QuadProvider.None) Require("VR.openxr_quadView", true);
-        else if (profile.UsesCheeky && current.Get("VR", "openxr_quadView") is not null) Require("VR.openxr_quadView", false);
+        else if ((profile.UsesCheeky || OwnQuadViewsOff(profile, inventory, components.PupilShiftDll is { } shift && File.Exists(shift)))
+                 && current.Get("VR", "openxr_quadView") is not null) Require("VR.openxr_quadView", false);
         // Cheeky and DLSS 5 work on DCS's DLSS Super Resolution.
         if (profile.UsesCheeky) Require("graphics.Upscaling", "DLSS");
         // Frame pacing is set for the headset; on a monitor DCS keeps the user's own frame cap and vertical sync.

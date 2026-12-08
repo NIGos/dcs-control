@@ -4,7 +4,7 @@ using System.Runtime.InteropServices;
 namespace DcsVr.Core;
 
 /// <summary>Who a process holding video memory is, for the pre-flight line: only <see cref="Program"/> is named as
-/// something to close; every kind except <see cref="Dcs"/> counts in the total other programs hold.</summary>
+/// something to close (with the virtual machine, the only bytes the line's threshold counts); every kind except <see cref="Dcs"/> counts in the total held outside DCS.</summary>
 public enum VramHolderKind { Program, Windows, Headset, Service, Own, Dcs, VirtualMachine }
 
 /// <summary>One process's video memory on the card DCS renders on. <paramref name="Exact"/>: the bytes resident in the
@@ -31,13 +31,13 @@ public sealed record VramCensus(long ResidentBytes, IReadOnlyList<VramHolder> Ho
 /// Before a flight: one census of who holds video memory (VRAM audit 2026-12-07, item B; the same D3DKMT query as
 /// tools\vram\vramsnap, in process). Without administrator rights D3DKMTQueryStatistics needs PROCESS_QUERY_INFORMATION,
 /// so this user's own programs are read exactly; dwm.exe, services and elevated programs come from the GPU Process Memory
-/// counter. The Overview shows one line only when other programs hold 1.5 GB or more, naming the ones that can be closed.
+/// counter. The Overview shows one line only when programs that can be closed hold 1.5 GB or more, naming them.
 /// Read only: nothing is closed or changed.
 /// </summary>
 public static class VramCensusReader
 {
     public const long GiB = 1024L * 1024 * 1024;
-    /// <summary>The line appears from 1.5 GB held by other programs; the restart note from 1.5 GB nobody is charged for.</summary>
+    /// <summary>The line appears from 1.5 GB held by programs that can be closed; the restart note from 1.5 GB nobody is charged for.</summary>
     public const long LineThreshold = GiB * 3 / 2, UnchargedThreshold = GiB * 3 / 2;
     /// <summary>A program is named from 0.1 GB (as rounded on screen), at most three.</summary>
     public const long NameThreshold = GiB / 20;
@@ -125,37 +125,47 @@ public static class VramCensusReader
         return new(residentBytes, holders.OrderByDescending(h => h.Bytes).ToArray(), others, uncharged, read, fromCounters, vm, wsl);
     }
 
-    /// <summary>The Overview's line, or null: shown only when other programs hold <see cref="LineThreshold"/> or more and at
-    /// least one of them can be closed. Programs are grouped by name (a browser's processes together), the largest three
-    /// named. WSL 2 or another virtual machine (Hyper-V's vmwp) is named too, with "wsl --shutdown" when WSL runs. dwm.exe,
-    /// Windows, the headset software, services, DCS Control and other processes read only from the counter count in the
-    /// total but are never named.</summary>
+    /// <summary>The Overview's line, or null: shown only when what can be closed (this pilot's programs read exactly, and
+    /// WSL or another virtual machine) holds <see cref="LineThreshold"/> or more. Programs are grouped by name (a browser's
+    /// processes together), the largest three named, with "wsl --shutdown" when WSL runs. dwm.exe, Windows, the headset
+    /// software, services, DCS Control and other processes read only from the counter are never named and never reach the
+    /// threshold: they only count in the total held outside DCS, given in brackets.</summary>
     const string VirtualMachineName = "WSL or a virtual machine";
 
     public static string? Line(VramCensus? census)
     {
         if (census is null) return null;
-        var others = census.OthersBytes;
-        if (others < LineThreshold) return null;
-        var named = census.Holders.Where(h => h.Kind == VramHolderKind.Program && h.Exact)
+        var programs = census.Holders.Where(h => h.Kind == VramHolderKind.Program && h.Exact)
             .GroupBy(h => h.Name, StringComparer.OrdinalIgnoreCase)
             .Select(g => (Name: g.First().Name, Bytes: g.Sum(h => h.Bytes)))
-            .Append((Name: VirtualMachineName, Bytes: census.VirtualMachineBytes))
-            .Where(g => g.Bytes >= NameThreshold)
+            .Append((Name: VirtualMachineName, Bytes: census.VirtualMachineBytes)).ToArray();
+        if (programs.Sum(g => g.Bytes) < LineThreshold) return null;
+        var named = programs.Where(g => g.Bytes >= NameThreshold)
             .OrderByDescending(g => g.Bytes).ThenBy(g => g.Name, StringComparer.OrdinalIgnoreCase)
             .Take(MaxNamed).ToArray();
         if (named.Length == 0) return null;
-        var line = $"Other programs hold {Gb(others)} GB of video memory: {string.Join(", ", named.Select(n => n.Name + " " + Gb(n.Bytes) + (n.Name == VirtualMachineName && census.WslRunning ? " (wsl --shutdown closes WSL)" : "")))}. {(named.Length == 1 ? "Closing it" : "Closing them")} gives DCS more room.";
+        var line = $"Video memory: {string.Join(", ", named.Select(n => n.Name + " " + Gb(n.Bytes)))} GB can be closed ({Gb(census.OthersBytes)} GB held outside DCS).";
+        if (census.WslRunning && named.Any(n => n.Name == VirtualMachineName)) line += " wsl --shutdown closes WSL.";
         if (census.UnchargedBytes is { } uncharged && uncharged >= UnchargedThreshold)
             line += $" Another {Gb(uncharged)} GB is held by Windows or the graphics driver; restarting the PC frees it.";
         return line;
     }
 
-    /// <summary>The app log's line: every holder from 50 MB with its kind, and how the census was read.</summary>
-    public static string Summary(VramCensus census) =>
-        $"others {Gb(census.OthersBytes)} GB, resident {Gb(census.ResidentBytes)} GB, uncharged {(census.UnchargedBytes is { } u ? Gb(u) + " GB" : "unknown")}; "
-        + string.Join(", ", census.Holders.Where(h => h.Bytes >= 50L * 1024 * 1024).Select(h => $"{h.Name} {h.Bytes / (1024 * 1024)} MB ({h.Kind.ToString().ToLowerInvariant()}{(h.Exact ? "" : ", counter")})"))
-        + $"; read {census.Read}, from counters {census.FromCounters}";
+    /// <summary>The app log's line: totals by kind of holder, never a program's name (app.log goes into diagnostic packages
+    /// that pilots post in public issues), and how the census was read. A kind's figure counts the exact reads and the
+    /// counter reads as read; the counter reads count only up to what the card holds after the exact reads ("counted").</summary>
+    public static string Summary(VramCensus census)
+    {
+        static long Mb(long bytes) => bytes / (1024 * 1024);
+        long Of(params VramHolderKind[] kinds) => census.Holders.Where(h => kinds.Contains(h.Kind)).Sum(h => h.Bytes);
+        var counter = census.Holders.Where(h => !h.Exact).Sum(h => h.Bytes);
+        var exact = census.Holders.Where(h => h.Exact).Sum(h => h.Bytes);
+        var counted = Math.Min(counter, Math.Max(0, census.ResidentBytes - exact));
+        return $"others {Gb(census.OthersBytes)} GB, resident {Gb(census.ResidentBytes)} GB, uncharged {(census.UnchargedBytes is { } u ? Gb(u) + " GB" : "unknown")}; "
+            + $"DCS {Mb(Of(VramHolderKind.Dcs))} MB, headset software {Mb(Of(VramHolderKind.Headset))} MB, Windows {Mb(Of(VramHolderKind.Windows))} MB, "
+            + $"services {Mb(Of(VramHolderKind.Service))} MB, DCS Control {Mb(Of(VramHolderKind.Own))} MB, virtual machine {Mb(Of(VramHolderKind.VirtualMachine))} MB, "
+            + $"other programs {Mb(Of(VramHolderKind.Program))} MB; counter reads {Mb(counter)} MB, counted {Mb(counted)} MB; read {census.Read}, from counters {census.FromCounters}";
+    }
 
     /// <summary>Gigabytes with one decimal, as on screen: "3.4".</summary>
     public static string Gb(long bytes) => (bytes / (double)GiB).ToString("0.0", CultureInfo.InvariantCulture);
@@ -255,4 +265,53 @@ public static class VramCensusReader
     [DllImport("gdi32.dll")] static extern int D3DKMTCloseAdapter(ref D3DKMT_CLOSEADAPTER close);
     [DllImport("kernel32.dll", SetLastError = true)] static extern IntPtr OpenProcess(uint access, bool inherit, uint processId);
     [DllImport("kernel32.dll", SetLastError = true)] static extern bool CloseHandle(IntPtr handle);
+}
+
+/// <summary>
+/// The app's census before a flight, off the scan's path: every scan (start, Rescan, Launch DCS) used to wait for a full
+/// census (one D3DKMT query per process and the GPU Process Memory counter over every process), so Launch DCS waited for it
+/// too. Now a scan starts one in the background and goes on; the Overview's line appears when it lands. A census younger
+/// than <see cref="MaxAge"/> is kept, and only one runs at a time. Read only, like the census itself.
+/// </summary>
+public sealed class VramCensusCache(Func<VramCensus?> provider, Func<DateTime>? clock = null)
+{
+    public static readonly TimeSpan MaxAge = TimeSpan.FromSeconds(30);
+    readonly Func<DateTime> now = clock ?? (() => DateTime.UtcNow);
+    readonly object gate = new();
+    VramCensus? census;
+    DateTime? takenAt;
+    Task<VramCensus?>? running;
+    int generation;
+
+    /// <summary>The last census that landed (null: none yet, the census failed, or DCS runs).</summary>
+    public VramCensus? Census { get { lock (gate) return census; } }
+
+    /// <summary>Starts a census in the background unless one younger than <see cref="MaxAge"/> is there or one is running;
+    /// returns at once with the census to come (completed when the kept one is used).</summary>
+    public Task<VramCensus?> Refresh()
+    {
+        lock (gate)
+        {
+            if (running is { } inFlight) return inFlight;
+            if (takenAt is { } at && now() - at < MaxAge) return Task.FromResult(census);
+            var mine = generation;
+            var task = Task.Run(provider);
+            running = task.ContinueWith(t =>
+            {
+                var result = t.IsCompletedSuccessfully ? t.Result : null;
+                lock (gate)
+                {
+                    running = null;
+                    // DCS started while it was read (Clear): the census is dropped, a running DCS has no line.
+                    if (mine != generation) return null;
+                    census = result; takenAt = now();
+                }
+                return result;
+            }, TaskScheduler.Default);
+            return running;
+        }
+    }
+
+    /// <summary>DCS runs: no census and no line; the next scan with DCS closed reads again.</summary>
+    public void Clear() { lock (gate) { census = null; takenAt = null; running = null; generation++; } }
 }

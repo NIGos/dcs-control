@@ -688,7 +688,8 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
                     // While DCS runs, the watch's own 8 s reading (one at a time: asking a DCS that does not answer waits
                     // up to 5 seconds), not a second one beside it; gone, the count starts again at once.
                     var stuckFor = runningNow ? DcsStuckLast(true) : DcsStuck(false);
-                    return Reply(statusId, new { dcsRunning = runningNow, dcsStuck = stuckFor });
+                    // The census's line too, which lands after the scan that started it.
+                    return Reply(statusId, new { dcsRunning = runningNow, dcsStuck = stuckFor, vramLine = runningNow ? null : _vramLine });
                 }
             }
             catch (Exception e) { return JsonData.Serialize(new { id = statusId, ok = false, error = e.Message }); }
@@ -921,7 +922,9 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
                     // too), DCS starts on the monitor. No headset step runs for it (see ControlService.SyncAndLaunch).
                     var in2D = action == "launch2d";
                     Invalidate(); await Capture();
-                    if (_vram is { } vramBefore) AppLog.Info("Video memory before launch: " + VramCensusReader.Summary(vramBefore));
+                    // Logged when the census lands (the scan's own, or one younger than 30 s): the launch does not wait for it.
+                    _ = (offline || DcsRunning() ? Task.FromResult(_vram) : _vramCache.Refresh()).ContinueWith(t =>
+                    { if (t.IsCompletedSuccessfully && t.Result is { } vramBefore) AppLog.Info("Video memory before launch: " + VramCensusReader.Summary(vramBefore)); }, TaskScheduler.Default);
                     if (offline)
                     {
                         // The offline verification host never starts the game: everything up to the process start runs.
@@ -1224,26 +1227,32 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
         if (_options is null && _inventory.OptionsPath is { } found) { _options = found; _autoOptions = found; }
         _dcs ??= _inventory.DcsExecutable;
         await RefreshEyeResolution();
-        await RefreshVram();
+        RefreshVram();
     }
-    private VramCensus? _vram;
-    private string? _vramLine;
+    /// <summary>The census shown now: the offline host's stand-in as of its last scan, or the last one that landed.</summary>
+    private VramCensus? _vram => offline ? _offlineVramShown : _vramCache.Census;
+    private string? _vramLine => VramCensusReader.Line(_vram);
+    private VramCensus? _offlineVramShown;
+    private readonly VramCensusCache _vramCache = new(() =>
+    {
+        try { return VramCensusReader.Provider(); }
+        catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException or IOException or UnauthorizedAccessException) { AppLog.Error("Video memory census", e); return null; }
+    });
     /// <summary>The offline verification's stand-in census (its smoke test picks it); the host never reads this PC's processes.</summary>
     private VramCensus? _offlineVram;
     /// <summary>Who holds video memory, read at every scan while DCS is closed (start, Rescan, before each launch): the
-    /// Overview's one line when other programs hold 1.5 GB or more (<see cref="VramCensusReader.Line"/>). Read only, off
-    /// the UI thread; a census that fails leaves no line.</summary>
-    private async Task RefreshVram()
+    /// Overview's one line when programs that can be closed hold 1.5 GB or more (<see cref="VramCensusReader.Line"/>). Read only, off
+    /// the UI thread; a census that fails leaves no line. The scan does not wait for it (<see cref="VramCensusCache"/>): the
+    /// line reaches the page with the next DCS status poll once it lands.</summary>
+    private void RefreshVram()
     {
-        if (DcsRunning()) { _vram = null; _vramLine = null; return; }
-        _vram = offline ? _offlineVram : await Task.Run(() =>
-        {
-            try { return VramCensusReader.Provider(); }
-            catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException or IOException or UnauthorizedAccessException) { AppLog.Error("Video memory census", e); return null; }
-        });
-        _vramLine = VramCensusReader.Line(_vram);
+        if (DcsRunning()) { _vramCache.Clear(); _offlineVramShown = null; return; }
+        if (offline) _offlineVramShown = _offlineVram;
+        else _ = _vramCache.Refresh();
     }
-    /// <summary>The offline smoke test's census: the audit's idle PC (a browser, dwm, Discord, the headset software; 0.8 GB uncharged).</summary>
+    /// <summary>The offline smoke test's census: the audit's idle PC (a browser, dwm, Discord, the headset software; 0.8 GB uncharged).
+    /// 3.0 GB is held outside DCS, 1.6 GB of it by programs that can be closed (msedge, Discord, Spotify): over the line's
+    /// 1.5 GB threshold, which counts only those (dwm's 0.8 and pi_server's 0.6 GB never do).</summary>
     private static VramCensus OfflineVramDemo()
     {
         const long MiB = 1024L * 1024;

@@ -315,12 +315,16 @@ function featureSummary(key, p) {
     const n = ENGINE_PARTS.filter(k => p[k]).length + (p.boostPrefetch === 'Skip' ? 1 : 0);
     // The GPU savings (their own fold on the Engine page) only when some are on.
     const gpu = GPU_SAVINGS.filter(k => p[k]).length;
+    // No part on (VrProfile.EnginePartsOn, GitHub #34): DCS is launched as with Engine Optimizations off.
+    if (!n && !gpu && p.boostPrefetch === 'Off' && !p.engineDiagnosticHooks && !p.engineDevMode) return 'On · no part on, nothing to run';
     return `${n} of ${ENGINE_PARTS.length + 1} on${gpu ? ` · ${gpu} GPU saving${gpu > 1 ? 's' : ''}` : ''} · stays on outside the app`;
   }
   if (key === 'quad') {
     // The planner's own rule, from the backend (DeploymentPlanner.OwnQuadViewsOff, GitHub #65): with any layer of ours the
     // pilot's own Quad Views is turned off for DCS; without, it stays, and is named when Windows has one registered.
-    if (p.quadViews === 'None') { const own = state?.ownQuadViews; return own?.off ? 'Off · normal stereo rendering' : own?.installed ? 'Off · your own Quad Views stays on' : 'Off · your own Quad Views, if installed, stays as it is'; }
+    // Off with a layer of ours also sets DCS's quad views option off, so Pimax's own quad views cannot run either; without,
+    // DCS's option stays as the pilot has it and Pimax Play decides on the Pimax route.
+    if (p.quadViews === 'None') { const own = state?.ownQuadViews; return own?.off ? 'Off · normal stereo rendering' : own?.installed ? 'Off · your own Quad Views stays on' : p.runtime === 'Pimax' ? "Off · Pimax's own Quad Views is used if it is on in Pimax Play" : own?.installed === false ? 'Off · normal stereo rendering' : 'Off · your own Quad Views, if installed, stays as it is'; }
     if (p.quadViews === 'PimaxNative') return 'Pimax native · ' + (state?.pimax?.found ? 'Pimax ' + state.pimax.short : 'uses Pimax Play settings');
     const e = effectiveFovea(p), gaze = p.gaze === 'EyeTracked' ? 'eye tracked' : 'fixed';
     if (p.quadViewsLayerDirectory) return 'Alternative provider · '+gaze;
@@ -2103,7 +2107,9 @@ document.addEventListener('change', e => {
 // DCS can start or close outside the app: Launch and Restore lock while it runs.
 async function pollDcs() {
   if (!state || busy || document.hidden) return;
-  try { const {dcsRunning, dcsStuck} = await request('dcsStatus');
+  try { const {dcsRunning, dcsStuck, vramLine} = await request('dcsStatus');
+    // The video memory census lands after the scan that started it: its line appears with the next poll.
+    if (state && vramLine !== undefined && (vramLine || null) !== (state.vramLine || null)) { state.vramLine = vramLine || null; renderDashboard(); }
     // A DCS with no window, or one that stopped answering, is offered to be ended (GitHub #21): on the Overview and in
     // the top bar. The app counts how long on its own (DcsStuckWatch), so this only reads the answer.
     if (state && (dcsStuck || null) !== (state.dcsStuck || null)) { state.dcsStuck = dcsStuck || null; endDcsArmed = false; renderDashboard(); updateWorkflow(); }
@@ -2262,7 +2268,7 @@ function renderDashboard() {
   const stuckState = mode === 'running' && stuckDcs();
   const stuck = stuckState ? `<span class="dash-stuck" role="status">${escape(`${STUCK_WORDS[stuckState][0]}. ${STUCK_WORDS[stuckState][1]}`)}</span><button class="button secondary dash-end" data-end-dcs>${endDcsLabel()}</button>` : '';
   const reset = state.appliedDraft && mode === 'changes' ? '<button class="link-button" data-reset-applied="1">Undo changes</button>' : '';
-  // Before a flight only: other programs holding 1.5 GB or more of video memory, named (C# VramCensusReader). No buttons.
+  // Before a flight only: programs that can be closed holding 1.5 GB or more of video memory, named (C# VramCensusReader). No buttons.
   const vram = mode !== 'running' && state.vramLine ? `<p class="dash-vram">${escape(state.vramLine)}</p>` : '';
   $('dashStatus').className = 'dash-status '+mode;
   $('dashStatus').innerHTML = `<span class="dash-dot" aria-hidden="true"></span><div class="dash-main"><b>${titleHtml}</b><p>${escape(details[mode])}</p>${vram}${small ?`<small>${escape(small)}</small>` : ''}</div><div class="dash-side">${stuck}${chips}${reset}${guided}</div>`;

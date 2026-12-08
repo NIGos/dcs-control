@@ -53,7 +53,7 @@ struct Config {
   bool suiteBenchAllocSlabs = false;
   bool texDedupe = false;        // [Texture] StreamDedupe
   bool suiteBenchTexDedupe = false;
-  bool suiteBenchEngine = true;   // all measured optimizations vs stock DCS (R107: default 1, as shipped)
+  bool suiteBenchEngine = true;   // all measured optimizations vs parts off, module loaded (R107: default 1, as shipped)
   int motionSeconds = 60;         // run_motion.flag recording length
   bool suiteQuick = true;  // R107: default 1, as shipped
   bool triPlain = false;          // [Model] PlainTriangleCounter

@@ -340,7 +340,7 @@ static class OldDcsQvCullTemplate
         AutoStartSec=0
         ThreadsB=12
 
-        ; Ctrl+Alt+F11 in the cockpit: about 3 minutes of A/B, all optimizations OFF (stock DCS) against ON, written to
+        ; Ctrl+Alt+F11 in the cockpit: about 3 minutes of A/B, all optimizations OFF (parts off, module loaded) against ON, written to
         ; report_*.txt and bench_*.csv next to this file. Nothing runs until the key is pressed.
         [Suite]
         SelfTest=0

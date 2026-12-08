@@ -29,6 +29,7 @@
 #include <atomic>
 #include <cstdint>
 #include <mutex>
+#include <new>
 #include <string>
 #include <thread>
 #include <vector>
@@ -321,8 +322,13 @@ uint64_t PayloadUnpackedBytes(const Payload& payload) {
             uint32_t directorySize = 0, directoryOffset = 0;
             memcpy(&directorySize, &end[at + 12], 4);
             memcpy(&directoryOffset, &end[at + 16], 4);
-            std::vector<unsigned char> directory(directorySize);
-            if (directorySize > 0 && directorySize < (64u << 20) && readAt(directoryOffset, directory.data(), directorySize)) {
+            // The sizes come from a ZIP whose SHA-256 is not checked yet: checked before anything is allocated (at most
+            // 64 MiB, inside the package), and a failed allocation leaves the size unknown instead of ending the setup.
+            if (directorySize == 0 || directorySize >= (64u << 20) || static_cast<uint64_t>(directoryOffset) + directorySize > payload.bytes) break;
+            std::vector<unsigned char> directory;
+            try { directory.resize(directorySize); }
+            catch (const std::bad_alloc&) { Log(L"The package's size could not be read (not enough memory for its directory); the setup goes on without it."); break; }
+            if (readAt(directoryOffset, directory.data(), directorySize)) {
                 for (size_t entry = 0; entry + 46 <= directory.size();) {
                     if (directory[entry] != 0x50 || directory[entry + 1] != 0x4b || directory[entry + 2] != 0x01 || directory[entry + 3] != 0x02) break;
                     uint32_t unpacked = 0;
@@ -1209,8 +1215,19 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     Options options = Parse();
     Payload payload;
     const bool hasPayload = ReadPayload(payload);
-    // The program without its package is the uninstaller, also when double-clicked in the installation.
+    // The program without its package is the uninstaller: started with --uninstall (Settings > Apps, the relocated copy)
+    // or under the uninstaller's own name (double-clicked in the installation). Any other file without its package is a
+    // setup download that was cut short or damaged: it says so instead of looking for an installation in its folder.
     if (!hasPayload) {
+        if (!options.uninstall && _wcsicmp(PathFindFileNameW(SelfPath().c_str()), kUninstallerName) != 0) {
+            constexpr wchar_t damaged[] = L"This setup file is damaged or incomplete (no DCS Control package inside). Download it again.";
+            g_log = TempFolder() + L"\\DcsControl-Setup.log";
+            DeleteFileW(g_log.c_str());
+            Log(std::wstring(kSetupTitle) + L": " + GetCommandLineW());
+            Log(damaged);
+            if (!options.quiet) MessageBoxW(nullptr, damaged, kSetupTitle, MB_OK | MB_ICONERROR);
+            return 1;
+        }
         options.uninstall = true;
         if (options.destination.empty()) options.destination = Parent(SelfPath());
     }
