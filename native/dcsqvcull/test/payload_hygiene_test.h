@@ -230,13 +230,17 @@ void AudioIni() {
     FILE* f = _wfopen(p.c_str(), L"wb");
     if (f) fwrite(s.data(), 1, s.size(), f), fclose(f);
   };
-  auto bump = [](const std::wstring& p, int sec) {  // a distinct write time
+  // Write times are set exactly: base + sec, base taken once. Before 2026-12-08 each bump read the clock again, and the
+  // "cleared" and "size" steps (both +2 s) differed only by the time between them; the clock ticks every 0.5-15.6 ms, so
+  // in about 1 run in 5 both read the same tick and, the two files being the same size, nothing told them apart.
+  FILETIME base;
+  GetSystemTimeAsFileTime(&base);
+  auto bump = [&base](const std::wstring& p, int sec) {  // write time base + sec
     HANDLE h = CreateFileW(p.c_str(), FILE_WRITE_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
     if (h == INVALID_HANDLE_VALUE) return;
-    FILETIME ft;
-    GetSystemTimeAsFileTime(&ft);
-    ULARGE_INTEGER u{ft.dwLowDateTime, ft.dwHighDateTime};
+    ULARGE_INTEGER u{base.dwLowDateTime, base.dwHighDateTime};
     u.QuadPart += static_cast<uint64_t>(sec) * 10000000ull;
+    FILETIME ft;
     ft.dwLowDateTime = u.LowPart, ft.dwHighDateTime = u.HighPart;
     SetFileTime(h, nullptr, nullptr, &ft);
     CloseHandle(h);
@@ -285,9 +289,14 @@ void AudioIni() {
   bump(deployed, 2);
   const std::wstring e5 = step("cleared");
   const bool r5 = reads == 1 && e5 == deployed;
-  // Another size, the same time: read again.
-  write(deployed, "[Dev]\r\nIniPath=" + utf8Dev + "\r\n");
+  // Another size, the same time: read again. (The key line alone would be exactly the cleared file's size: a section
+  // after it makes the size differ, and the time is the cleared step's own.)
+  const std::string sized = "[Dev]\r\nIniPath=" + utf8Dev + "\r\n[Other]\r\nX=1\r\n";
+  write(deployed, sized);
   bump(deployed, 2);
+  WIN32_FILE_ATTRIBUTE_DATA sz{};
+  GetFileAttributesExW(deployed.c_str(), GetFileExInfoStandard, &sz);
+  const bool otherSize = sz.nFileSizeLow == sized.size() && sized.size() != blank.size();
   const std::wstring e6 = step("size");
   const bool r6 = reads == 1 && e6 == devIni;
   // Deleted: the deployed path, read again.
@@ -299,7 +308,10 @@ void AudioIni() {
   DeleteFileW(devIni.c_str());
   RemoveDirectoryW(dev.c_str());
   RemoveDirectoryW(dir.c_str());
-  Check(same && r0 && r1 && r2 && r3 && r4 && r5 && r6 && r7,
+  if (!(same && r0 && r1 && r2 && r3 && r4 && r5 && r6 && r7 && otherSize))
+    printf("     (audio ini steps: r0..r7 %d%d%d%d%d%d%d%d, size step other size %d)\n", r0, r1, r2, r3, r4, r5, r6, r7,
+           otherSize ? 1 : 0);
+  Check(same && r0 && r1 && r2 && r3 && r4 && r5 && r6 && r7 && otherSize,
         "payload hygiene: the audio thread's effective ini equals EffectiveIni at every step, [Dev] IniPath read only "
         "when the deployed ini's time, size or presence changed, the dev copy's presence checked every time");
   const std::string au = invtest::ReadText(invtest::SrcDir() + L"main\\audio.inc");

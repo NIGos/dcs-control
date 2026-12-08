@@ -483,7 +483,20 @@ void OnW(int i, int r, int k, UINT a, UINT b, const void* d) {
   g_recs.push_back(WRec{i, r, k, a, b, d != nullptr, d ? *static_cast<const uint8_t*>(d) : uint8_t(0)});
 }
 int g_gaps = 0;
-void OnG(const char*) { ++g_gaps; }
+std::vector<std::string> g_gapWhy;  // every gap's reason, in order (a failed count names what it found)
+void OnG(const char* why) {
+  ++g_gaps;
+  g_gapWhy.push_back(why ? why : "");
+}
+// The gaps since index `from` whose reason starts with `prefix`.
+inline int GapsSince(size_t from, const char* prefix) {
+  int n = 0;
+  for (size_t i = from; i < g_gapWhy.size(); ++i) n += g_gapWhy[i].rfind(prefix, 0) == 0 ? 1 : 0;
+  return n;
+}
+inline void PrintGapsSince(size_t from) {
+  for (size_t i = from; i < g_gapWhy.size(); ++i) printf("     gap %zu: %s\n", i + 1, g_gapWhy[i].c_str());
+}
 inline bool Last(int idx, int kind, UINT x0, UINT x1) {
   if (g_recs.empty()) return false;
   const WRec& r = g_recs.back();
@@ -543,7 +556,7 @@ inline void RunWarp() {
   c->UpdateSubresource(norm, 0, nullptr, z4, 0, 0);
   ResetCountersForTests();
   g_onWrite = &OnW, g_onGap = &OnG;
-  g_recs.clear(), g_gaps = 0;
+  g_recs.clear(), g_gaps = 0, g_gapWhy.clear();
   const bool in = eswatch::Install(c);
   Check(in && g_live.load() && Covered() && g_gaps == 1, "empty skip2 watch: installed over d3d11's own entries, covered (one 'installed' gap)");
   if (!in) {
@@ -644,17 +657,32 @@ inline void RunWarp() {
           "empty skip2 watch: a real d3d11 toggle inside Flush / a recorder's ExecuteCommandList: put back at once, no gap");
     c->UpdateSubresource(list, 0, &bx, data, 0, 0);
     Check(Last(5, kUpdate, 8, 16), "empty skip2 watch: after the repair the next write is seen");
+    // A known start for the list's gap: d3d11 may flush inside a call the watch does not wrap (timing: e.g. an upload
+    // into a buffer WARP still reads), and the watch rightly counts that as a gap at its next toggle point. Before
+    // 2026-12-08 such a gap landed in the list's ExecuteCommandList below and broke both absolute counts (1 run in 4,
+    // epoch 10 instead of 9 at the live-table test). A check here takes it (repaired) and names it.
+    if (!eswatch::Check(c)) printf("  empty skip2 watch: an entry was lost before DCS's list (%s): counted there\n",
+                                   eswatch::WhyUncovered().c_str());
+    const int g0 = g_gaps;
+    const size_t w0 = g_gapWhy.size();
     const uint64_t ep = Epoch();
     g_eclAllForeign = true;
     if (dc && SUCCEEDED(dc->FinishCommandList(FALSE, &cl)) && cl) c->ExecuteCommandList(cl, TRUE), cl->Release();
     g_eclAllForeign = false;
-    Check(g_gaps == 2 && Epoch() > ep && Covered(), "empty skip2 watch: a command list of DCS's: a gap (new epoch), covered again");
+    const bool dcsGap = g_gaps == g0 + 1 && GapsSince(w0, "a command list of DCS's ran") == 1;
+    if (!dcsGap) PrintGapsSince(w0);
+    Check(dcsGap && Epoch() > ep && Covered(), "empty skip2 watch: a command list of DCS's: a gap (new epoch), covered again");
     SafeRel(dc);
     // an entry lost outside any toggle point (simulated: d3d11's own entry written back into the slot)
+    const int g1 = g_gaps;
+    const size_t w1 = g_gapWhy.size();
     d3ds::WriteTablePointer(&eswatch::g_vt[eswatch::g_slot[wCopyRegion]], eswatch::g_orig[wCopyRegion]);
     c->CopySubresourceRegion(t7, 0, 0, 0, 0, src7, 0, &b64);
     const bool unseen = g_recs.back().kind != kCopy || g_recs.back().x0 != 0 || g_recs.back().idx != 4;
-    Check(unseen && !eswatch::Check(c) && g_gaps == 3 && Covered(),
+    const bool chk = eswatch::Check(c);
+    const bool lostGap = g_gaps == g1 + 1 && GapsSince(w1, "an entry was lost between two checks") == 1;
+    if (!lostGap) PrintGapsSince(w1);
+    Check(unseen && !chk && lostGap && Covered(),
           "empty skip2 watch: an entry lost between two checks: the check says so (a gap, no arm), the entry put back");
   }
 
