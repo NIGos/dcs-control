@@ -1409,7 +1409,7 @@ void TestPipeline() {
       }
       if (variant < 2) continue;
       hdrPop = false;
-      fdexport::g_maskInPlace = false;  // back to the default (FarDepthMaskPostInPlace 0)
+      fdexport::g_maskInPlace = true;
       fdexport::g_maskOn = false;
       for (int f = 0; f < 3; ++f) frame(order);  // back to the HDR pair
       bool back = true;

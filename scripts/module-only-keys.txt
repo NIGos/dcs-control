@@ -84,7 +84,7 @@ Perception	CockpitTrueIpdOverlayMvp	tuning of CockpitTrueIpd overlays, default 1
 Perception	CockpitTrueIpdOverlayRestore	developer A/B (dev ini), default 0
 Perception	CockpitTrueIpdPrevLog	developer trace (dev ini)
 Perception	CockpitTrueIpdTestShiftMm	developer test shift (dev ini), default 0
-Perception	FarDepthMaskPostInPlace	FarDepthOverlayMask VRAM option (post read in place; 0 = the 2w pair scratch), default 0 ships: D regression on 5090 copy-point check, off until fixed
+Perception	FarDepthMaskPostInPlace	FarDepthOverlayMask VRAM option (post read in place, exact; 0 = fallback to the 2w pair scratch), default 1 ships
 Perception	FarDepthOverlayMask	FarDepthExport VRAM option (R8 overlay mask, exact), default 0 ships until a live HUD check
 Perception	FarDepthOverlayTrace	developer trace (dev ini)
 Perception	FarDepthPostOverlay	tuning of FarDepthExport, default 1 ships
