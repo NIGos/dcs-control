@@ -41,7 +41,9 @@ using DestroyFn = unsigned (*)(NgxParam*);
 using CreateFn = unsigned (*)(ID3D11DeviceContext*, unsigned, NgxParam*, void**);
 using EvalFn = unsigned (*)(ID3D11DeviceContext*, const void*, const NgxParam*, void*);
 using ReleaseFn = unsigned (*)(void*);
-using ShutdownFn = unsigned (*)(ID3D11Device*);
+// The core's Shutdown1 takes a second argument the public SDK header does not show: a pointer to a 32-bit status it
+// writes unconditionally (DCS Control 2026-12-08 exit crash). Call it as shutdown(device, &status).
+using ShutdownFn = unsigned (*)(ID3D11Device*, unsigned*);
 bool Ok(unsigned r) { return (r & 0xFFF00000U) != 0xBAD00000U; }
 FILE* g_ngxLog = nullptr;
 void NgxLog(const char* m, int, int) {

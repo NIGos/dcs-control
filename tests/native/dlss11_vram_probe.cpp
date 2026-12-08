@@ -40,7 +40,9 @@ using Destroy = unsigned (*)(NgxParameterTable*);
 using Create = unsigned (*)(ID3D11DeviceContext*, unsigned, NgxParameterTable*, void**);
 using Evaluate = unsigned (*)(ID3D11DeviceContext*, const void*, const NgxParameterTable*, void*);
 using Release = unsigned (*)(void*);
-using Shutdown1 = unsigned (*)(ID3D11Device*);
+// The core's export takes a second argument the public SDK header does not show: a pointer to a 32-bit status the
+// core writes unconditionally (the SDK's static library passes it; DCS Control 2026-12-08 exit crash).
+using Shutdown1 = unsigned (*)(ID3D11Device*, std::uint32_t*);
 void ngx_log(const char* message, int, int) { if (message && (std::getenv("DCSVR_NGX_VERBOSE") || std::strstr(message, "rror"))) fputs(message, stdout); }
 bool ok(unsigned r) { return (r & 0xFFF00000U) != 0xBAD00000U; }
 void require(bool v, const char* s) { if (!v) throw std::runtime_error(s); }
@@ -175,7 +177,8 @@ int wmain(int argc, wchar_t** argv) {
                 const auto initialized = init(app, temp, p.device.Get(), 0x13U, feature_info);
                 printf("NVSDK_NGX_D3D11_Init app=%llu featurePath=%s result=0x%08X\n", app, feature_info == &info ? "game" : "none", initialized);
                 if (ok(initialized)) measured = measure();
-                shutdown(p.device.Get());
+                std::uint32_t shutdown_status{};
+                shutdown(p.device.Get(), &shutdown_status);
                 p.idle(); Sleep(1000); p.idle();
                 printf("After NGX D3D11 Shutdown1: %.1f MiB\n", p.mb());
                 if (measured) break;
