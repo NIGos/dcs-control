@@ -2304,16 +2304,18 @@ function renderDashboard() {
   const guided = `<button id="guidedSetup" class="${first ? 'button primary dash-setup' : 'link-button'}">${first ? 'First time? Guided setup' : 'Guided setup'}</button>`;
   // While DCS runs the top bar says what can change now; the flight summary below says when it comes.
   const details = {running:'',
-    ready:state.foveaChanged ? state.foveaChanged : 'Settings applied. Launch DCS starts DCS with them.', changes:state.appliedDraft ? 'You changed settings since the last launch. Launch DCS applies them.' : 'Nothing applied yet. Launch DCS saves DCS\'s original files first, then applies these settings.',
+    ready:state.foveaChanged ? state.foveaChanged : 'Settings applied. Launch DCS starts DCS with them.', changes:state.appliedDraft ? 'You changed settings since the last launch. Launch DCS applies them.' : 'Launch DCS saves DCS\'s original files first, then applies these settings.',
     invalid:'Correct the marked values before launching.'};
-  const chips = [fix ? `<button class="dash-chip fix" data-open-page="diagnostics">${fix} must fix</button>` : '', check ? `<button class="dash-chip check" data-open-page="diagnostics">${check} to check yourself</button>` : '', !fix && !check ? '<button class="dash-chip ok" data-open-page="diagnostics">Nothing to fix</button>' : ''].join('');
+  const chips = [fix ? `<button class="dash-chip fix" data-open-page="diagnostics">${fix} thing${fix > 1 ? 's' : ''} to fix</button>` : '', check ? `<button class="dash-chip check" data-open-page="diagnostics">${check} thing${check > 1 ? 's' : ''} to check</button>` : '', !fix && !check ? '<button class="dash-chip ok" data-open-page="diagnostics">Nothing to fix</button>' : ''].join('');
   const stuckState = mode === 'running' && stuckDcs();
   const stuck = stuckState ? `<span class="dash-stuck" role="status">${escape(`${STUCK_WORDS[stuckState][0]}. ${STUCK_WORDS[stuckState][1]}`)}</span><button class="button secondary dash-end" data-end-dcs>${endDcsLabel()}</button>` : '';
   const reset = state.appliedDraft && mode === 'changes' ? '<button class="link-button" data-reset-applied="1">Undo changes</button>' : '';
   // Before a flight only: programs that can be closed holding 1.5 GB or more of video memory, named (C# VramCensusReader). No buttons.
   const vram = mode !== 'running' && state.vramLine ? `<p class="dash-vram">${escape(state.vramLine)}</p>` : '';
   $('dashStatus').className = 'dash-status '+mode;
-  $('dashStatus').innerHTML = `<span class="dash-dot" aria-hidden="true"></span><div class="dash-main"><b><span class="dash-state">${escape(STATE_WORDS[mode])}</span></b>${details[mode] ? `<p>${escape(details[mode])}</p>` : ''}${vram}${inDcs ? `<small>${escape(inDcs)}</small>` : ''}</div><div class="dash-side">${stuck}${chips}${reset}${guided}</div>`;
+  // The top bar says "Changes apply at launch"; the card says where things stand instead of repeating it.
+  const headline = mode === 'changes' ? (state.appliedDraft ? 'Ready to launch' : 'Not applied yet') : STATE_WORDS[mode];
+  $('dashStatus').innerHTML = `<span class="dash-dot" aria-hidden="true"></span><div class="dash-main"><b><span class="dash-state">${escape(headline)}</span></b>${details[mode] ? `<p>${escape(details[mode])}</p>` : ''}${vram}${inDcs ? `<small>${escape(inDcs)}</small>` : ''}</div><div class="dash-side">${stuck}${chips}${reset}${guided}</div>`;
   // While DCS runs the side column folds away, so the status is what the page shows.
   const folded = mode === 'running'; if ($('home').classList.contains('dcs-running') !== folded) { $('home').classList.toggle('dcs-running', folded); renderSupportPrompt(); }
 }
