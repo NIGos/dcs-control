@@ -1,0 +1,5 @@
+#!/bin/sh
+# Refuses a commit message that holds personal data (scripts/check-personal-data.ps1 -MessageFile).
+# Enabled with the pre-commit hook, once per clone: git config core.hooksPath .githooks
+command -v pwsh >/dev/null 2>&1 || { echo "pwsh 7 is needed for the personal-data check (or commit with --no-verify)" >&2; exit 1; }
+exec pwsh -NoProfile -ExecutionPolicy Bypass -File "$(git rev-parse --show-toplevel)/scripts/check-personal-data.ps1" -MessageFile "$1"

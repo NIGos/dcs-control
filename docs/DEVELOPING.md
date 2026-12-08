@@ -149,7 +149,8 @@ The build scripts keep the rule themselves (`scripts/quiet-lock.ps1`, tests in `
   address or key belongs in the repository, in a release or in the sources ZIP. The repository holds only generic
   patterns; the values that identify you (user name, PC name, device serials) go in a local file outside it,
   `%USERPROFILE%\.dcs-control\personal-data.txt` (or `DCSC_PERSONAL_PATTERNS`), as `pattern <name> <regex>` lines.
-  Create it on every PC you commit from: without it the checker warns.
+  Create it on every PC you commit from: without it the check fails. It also checks the staged file names, text in
+  UTF-16, and (the `commit-msg` hook) the commit message; its tests: `pwsh -File scripts/test-check-personal-data.ps1`.
 
 ## Parked features
 
