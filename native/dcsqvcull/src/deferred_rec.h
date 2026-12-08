@@ -63,6 +63,34 @@
 namespace defrec {
 
 // ---------------------------------------------------------------------------
+// List writes (EmptySkip2's write watch, empty_skip_watch.h)
+// ---------------------------------------------------------------------------
+// The shadow and G-buffer recorders' lists write buffers only through this pool's constant-buffer ring (Pool::Create
+// below: Map / UpdateSubresource of its own buffers) and shadow_rec.h's t127 offset buffers. Each of those buffers
+// carries this private-data tag from its creation. A recorder executes its lists inside an OwnedWritesEcl scope: the
+// watch then knows the list can write tagged buffers only, and takes a gap just when a watched buffer is tagged. Any
+// other command list of this payload (no scope) is a gap, as DCS's are. A new write into a recorder list must go to a
+// tagged buffer, or its ExecuteCommandList must leave the scope out.
+// {8D04D755-B3EC-4DB0-99B7-2283C95E927C}
+constexpr GUID kListOwnedTag = {0x8d04d755, 0xb3ec, 0x4db0, {0x99, 0xb7, 0x22, 0x83, 0xc9, 0x5e, 0x92, 0x7c}};
+inline void TagListOwned(ID3D11DeviceChild* r) {
+  static const uint8_t one = 1;
+  if (r) r->SetPrivateData(kListOwnedTag, 1, &one);
+}
+inline bool ListOwned(ID3D11DeviceChild* r) {
+  uint8_t v = 0;
+  UINT n = 1;
+  return r && SUCCEEDED(r->GetPrivateData(kListOwnedTag, &n, &v)) && n == 1 && v == 1;
+}
+thread_local int t_ownedWritesEcl = 0;  // > 0: an ExecuteCommandList on this thread holds tagged writes only
+struct OwnedWritesEcl {
+  OwnedWritesEcl() { ++t_ownedWritesEcl; }
+  ~OwnedWritesEcl() { --t_ownedWritesEcl; }
+  OwnedWritesEcl(const OwnedWritesEcl&) = delete;
+  OwnedWritesEcl& operator=(const OwnedWritesEcl&) = delete;
+};
+
+// ---------------------------------------------------------------------------
 // Capabilities
 // ---------------------------------------------------------------------------
 struct Caps {
@@ -739,6 +767,7 @@ class CbRing {
     d.CPUAccessFlags = usage == D3D11_USAGE_DYNAMIC ? D3D11_CPU_ACCESS_WRITE : 0;
     const bool ok = SUCCEEDED(dev_->CreateBuffer(&d, nullptr, out)) && *out;  // free-threaded
     if (ok) {
+      TagListOwned(*out);  // written inside the lists (the watch's proof: List writes above)
       ++created;
       createdBytes += size;
     }

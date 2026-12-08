@@ -7,8 +7,16 @@
 // dispatches, which are not watched, so the glue never arms on it. For every other buffer the writes are exactly
 // [D3D11 / D3D11.1; Hermes corpus audit 1, dx11backend's entry list]: Map (WRITE*) + Unmap, UpdateSubresource(1),
 // CopyResource, CopySubresourceRegion(1), CopyStructureCount, DiscardResource, DiscardView(1); plus ExecuteCommandList
-// of a command list we did not record and SwapDeviceContextState (contents unknown: a gap). Each of those entries is
-// hooked here; ClearUnorderedAccessView* / ClearView / Dispatch* need a view that a non-writable buffer cannot have.
+// and SwapDeviceContextState (contents unknown: a gap). Each of those entries is hooked here;
+// ClearUnorderedAccessView* / ClearView / Dispatch* need a view that a non-writable buffer cannot have.
+//   - ExecuteCommandList: DCS's lists are a gap. So is every list of this payload, except the shadow and G-buffer
+//     recorders' inside their defrec::OwnedWritesEcl scope: those lists write only buffers tagged at creation
+//     (deferred_rec.h "List writes"), so they are a gap only when a watched buffer carries the tag (Watched::listOwned).
+//     Before 2026-12-08 every list of this payload passed as write-free; the recorders' lists hold the replayed casters'
+//     constant buffers and offsets, written inside the list.
+//   - Predication (SetPredication: W1's water blocks, w1_water.h BeginUnpred, or DCS's own): an UpdateSubresource made
+//     while a predicate is set may be dropped by the GPU, so its bytes are not taken: the write is reported with its
+//     content unknown (the glue's shadow of that buffer is then unknown until a write it can see settles it).
 //
 // Coverage, and d3d11's table toggle (vb_spread.h / fixation_depth.h R32 4.5: every draw, dispatch, copy, update,
 // clear entry is one of d3d11's 22 toggled entries; a Flush, a GetData, a waiting Map or an ExecuteCommandList writes
@@ -20,7 +28,13 @@
 //     own code (fixdepth::InD3d11), so it never forwards to another hook of ours: no mutual forwarding.
 //   - a slot is covered when its chain reaches our thunk: the head is the thunk, or a registered co-tenant (a hook of
 //     this payload whose forward pointer is a variable read at each call and refreshed from the slot at each re-arm:
-//     asub_grid.h H_Tp*, fixation_depth.h UsHook / Us1Hook / toggle points) whose forward pointer leads to it.
+//     asub_grid.h H_Tp*, fixation_depth.h UsHook / Us1Hook / toggle points, split_filter.h's ExecuteCommandList and
+//     SwapDeviceContextState hooks) whose forward pointer leads to it.
+//     Live 2026-12-08 (first EmptySkip2 flight): the split filter hooks ExecuteCommandList and SwapDeviceContextState
+//     on DCS's context before the watch installs. They were not registered, so Arm found a payload hook at the head of
+//     those two slots and refused it at every repair (refused = 2 x gaps), no check ever saw full coverage and every
+//     toggle point became a gap (covered=0, skipped=0 for the whole flight). They are co-tenants now. Through the
+//     split filter's hook our return address is that hook's: W_Ecl reads the real caller from sfilt::t_eclCaller.
 //   - d3d11 never writes a thunk back, and a co-tenant re-arm takes the slot's current entry: once lost, coverage only
 //     comes back through Arm here, which counts it. So "covered at two checks and no re-arm between" means no write
 //     went past the watch in between. A loss found at a check, a re-arm outside a toggle point, an unknown command list:
@@ -54,6 +68,7 @@ struct Watched {
   ID3D11Resource* r = nullptr;  // AddRef'd while watched (an address can not come back as another buffer meanwhile)
   int role = -1;
   bool writable = false;        // UAV / SO / RT bind flags, or not a buffer: GPU writes possible, never proven
+  bool listOwned = false;       // tagged as written inside the recorders' command lists (defrec::ListOwned)
   UINT bytes = 0;
   void* mapped = nullptr;       // a Map(WRITE*) in progress: its pointer (the content is taken at Unmap)
 };
@@ -77,8 +92,19 @@ ID3D11Buffer* g_tiny = nullptr;     // our 16-byte upload target (Normalize)
 ID3D11Device* g_tinyDev = nullptr;  // its device (a key only)
 thread_local bool t_inRepair = false;
 std::atomic<uint64_t> c_writes{0}, c_gaps{0}, c_repairs{0}, c_rearms{0}, c_refused{0}, c_unmapCaptures{0},
-    c_foreignEcl{0}, c_checks{0};
+    c_foreignEcl{0}, c_checks{0}, c_ownedEcl{0};
 const char* g_lastGap = "";
+// Why coverage is missing: the first slot whose chain does not reach our thunk, as found at the last check or toggle
+// point that lost an entry, and per cause how often (render thread writes; Line() reads).
+enum Lost : int { kLostNone = 0, kLostToggled, kLostNormal, kLostOurs, kLostOther, kLostCount };
+const char* const kLostName[kLostCount] = {
+    "none", "d3d11's after-flush entry (d3d11 toggled inside a call the watch does not wrap)",
+    "d3d11's normal entry (written back outside a toggle point)", "a hook of this payload the watch cannot sit under",
+    "another module's hook"};
+int g_lastLostSlot = -1;
+int g_lastLostKind = kLostNone;
+const void* g_lastLostHead = nullptr;
+std::atomic<uint64_t> c_lost[kLostCount] = {};
 
 // A co-tenant: a hook of this payload sitting in one of our slots, and the variable it forwards through.
 struct Cotenant {
@@ -129,6 +155,7 @@ inline bool Watch(int idx, ID3D11Resource* r, int role) {
     r->AddRef();
     w.r = r, w.role = role;
     w.writable = WritableDesc(r, &w.bytes);
+    w.listOwned = defrec::ListOwned(r);
   }
   return true;
 }
@@ -148,6 +175,22 @@ inline bool AnyWritable() {
   for (const Watched& w : g_w)
     if (w.r && w.writable) return true;
   return false;
+}
+inline bool AnyListOwned() {
+  for (const Watched& w : g_w)
+    if (w.r && w.listOwned) return true;
+  return false;
+}
+// A predicate set on the context: an UpdateSubresource now may be dropped by the GPU (its bytes are not taken).
+std::atomic<uint64_t> c_predicated{0};
+inline bool Predicated(Ctx* c) {
+  ID3D11Predicate* p = nullptr;
+  BOOL v = FALSE;
+  c->GetPredication(&p, &v);
+  if (!p) return false;
+  p->Release();
+  c_predicated.fetch_add(1, std::memory_order_relaxed);
+  return true;
 }
 inline void Note(int idx, int kind, UINT x0, UINT x1, const void* data) {
   c_writes.fetch_add(1, std::memory_order_relaxed);
@@ -171,6 +214,32 @@ inline bool HeadsOk() {
   for (int i = 0; i < kSlots; ++i)
     if (!SlotOk(i)) return false;
   return true;
+}
+// Slot i's chain end (the first entry that is neither our thunk nor a registered co-tenant) and what it is.
+inline int LostKind(int i, const void** end) {
+  if (end) *end = nullptr;
+  if (!g_vt || g_slot[i] < 0) return kLostOther;
+  const void* h = g_vt[g_slot[i]];
+  for (int depth = 0; depth < 8; ++depth) {
+    if (h == g_thunk[i]) return kLostNone;
+    const Cotenant* co = FindCo(i, h);
+    if (!co) break;
+    h = *co->orig;
+  }
+  if (end) *end = h;
+  if (fixdepth::InD3d11(h)) return h == g_orig[i] ? kLostNormal : kLostToggled;
+  return d3ds::InPayload(h) ? kLostOurs : kLostOther;
+}
+// The first slot not covered: remembered for the log line, counted by cause.
+inline void NoteLost() {
+  for (int i = 0; i < kSlots; ++i) {
+    const void* end = nullptr;
+    const int k = LostKind(i, &end);
+    if (k == kLostNone) continue;
+    g_lastLostSlot = i, g_lastLostKind = k, g_lastLostHead = end;
+    c_lost[k].fetch_add(1, std::memory_order_relaxed);
+    return;
+  }
 }
 // Our thunk in slot i: at the head over d3d11's entry, or under the last registered co-tenant of the chain.
 inline bool Arm(int i) {
@@ -220,18 +289,55 @@ inline bool Repair(Ctx* c) {
 }
 // The glue's check (render thread; FrameStep and every chain it may arm): true = covered since the last check. A loss
 // found here is a gap (repaired, but false: writes may have gone past the watch; the caller does not arm on it).
+// Back-off. Live 2026-12-08 (block 2, before the co-tenant fix): no check ever covered, and every failed check and
+// toggle point paid a repair (rearms 1.35 M, refused 59 M; ON - OFF about +2.4 ms in all 6 pairs) for no skip. A watch
+// with no covered check for g_giveUpSec takes itself out for the session: one log line with the reason, the skip stays
+// inert (no arm ever covered), nothing of it runs any more.
+double g_giveUpSec = 10.0;  // the tests shorten it
+std::atomic<bool> g_gaveUp{false};
+int64_t g_coveredQpc = 0;  // render thread: the install, or the last check that found every slot covered
+char g_gaveUpWhy[400] = "";
+inline int64_t QpcNow() {
+  LARGE_INTEGER q;
+  QueryPerformanceCounter(&q);
+  return q.QuadPart;
+}
+inline int64_t QpcFreq() {
+  static const int64_t f = [] {
+    LARGE_INTEGER x;
+    QueryPerformanceFrequency(&x);
+    return x.QuadPart;
+  }();
+  return f;
+}
+inline void Uninstall();
+inline std::string WhyUncovered();
+inline void GiveUp() {
+  snprintf(g_gaveUpWhy, sizeof g_gaveUpWhy, "%s", WhyUncovered().c_str());
+  g_gaveUp = true;
+  Uninstall();
+  Log("empty skip2 watch: no covered check for %.0f s (uncovered: %s; refused %llu, rearms %llu): watch taken out, the "
+      "skip stays off for this session",
+      g_giveUpSec, g_gaveUpWhy, (unsigned long long)c_refused.load(), (unsigned long long)c_rearms.load());
+}
 inline bool Check(Ctx* c) {
   if (!g_live.load(std::memory_order_relaxed) || c != g_ctx || t_inRepair) return false;
   c_checks.fetch_add(1, std::memory_order_relaxed);
-  if (HeadsOk()) return true;
+  if (HeadsOk()) {
+    g_coveredQpc = QpcNow();
+    return true;
+  }
+  NoteLost();
   Gap("an entry was lost between two checks");
   Repair(c);
+  if (static_cast<double>(QpcNow() - g_coveredQpc) > g_giveUpSec * static_cast<double>(QpcFreq())) GiveUp();
   return false;
 }
 // toggle points: before / after d3d11's call
 inline bool TogglePre(Ctx* c) { return Mine(c) && HeadsOk(); }
 inline void ToggleAfter(Ctx* c, bool pre) {
   if (!Mine(c) || HeadsOk()) return;
+  if (!pre) NoteLost();  // lost before this call: why (a toggle inside this call is the expected case, not counted)
   const bool ok = Repair(c);
   if (pre && ok) {
     c_repairs.fetch_add(1, std::memory_order_relaxed);
@@ -301,7 +407,7 @@ void STDMETHODCALLTYPE W_Update(Ctx* c, ID3D11Resource* r, UINT s, const D3D11_B
     if (const int k = Find(r); k >= 0) {
       UINT x0, x1;
       Range(b, g_w[k].bytes, x0, x1);
-      Note(k, kUpdate, x0, x1, s == 0 ? p : nullptr);
+      Note(k, kUpdate, x0, x1, s == 0 && !Predicated(c) ? p : nullptr);
     }
 }
 void STDMETHODCALLTYPE W_Update1(ID3D11DeviceContext1* c, ID3D11Resource* r, UINT s, const D3D11_BOX* b, const void* p,
@@ -312,7 +418,7 @@ void STDMETHODCALLTYPE W_Update1(ID3D11DeviceContext1* c, ID3D11Resource* r, UIN
       UINT x0, x1;
       Range(b, g_w[k].bytes, x0, x1);
       if (fl & D3D11_COPY_DISCARD) Note(k, kDiscard, 0, g_w[k].bytes, nullptr);  // the rest is undefined now
-      Note(k, kUpdate, x0, x1, s == 0 ? p : nullptr);
+      Note(k, kUpdate, x0, x1, s == 0 && !Predicated(c) ? p : nullptr);
     }
 }
 void STDMETHODCALLTYPE W_Copy(Ctx* c, ID3D11Resource* d, ID3D11Resource* src) {
@@ -371,12 +477,19 @@ void STDMETHODCALLTYPE W_DiscardView1(ID3D11DeviceContext1* c, ID3D11View* v, co
 }
 void STDMETHODCALLTYPE W_Ecl(Ctx* c, ID3D11CommandList* l, BOOL restore) {
   const bool pre = TogglePre(c);
-  const bool foreign = g_eclAllForeign || !d3ds::InPayload(_ReturnAddress());
+  // Our caller, or under the split filter's hook (a co-tenant: our return address is then inside it) its caller.
+  const void* caller = _ReturnAddress();
+  if (sfilt::t_eclCaller && d3ds::InPayload(caller)) caller = sfilt::t_eclCaller;
+  const bool foreign = g_eclAllForeign || !d3ds::InPayload(caller);
+  const bool ownedOnly = defrec::t_ownedWritesEcl > 0;  // a recorder's lists: tagged buffers written only
   O<EclFn>(wEcl)(c, l, restore);
   if (Mine(c)) {
     if (foreign) c_foreignEcl.fetch_add(1, std::memory_order_relaxed);
     ToggleAfter(c, pre);
     if (foreign) Gap("a command list of DCS's ran (its writes are not seen)");
+    else if (!ownedOnly) Gap("a command list of this payload outside a recorder's scope ran (its writes are not seen)");
+    else if (AnyListOwned()) Gap("a recorder's command list ran while a watched buffer is one it writes");
+    else c_ownedEcl.fetch_add(1, std::memory_order_relaxed);
   }
 }
 void STDMETHODCALLTYPE W_Swap(ID3D11DeviceContext1* c, ID3DDeviceContextState* s, ID3DDeviceContextState** prev) {
@@ -434,11 +547,15 @@ inline void RegisterCotenants() {
   AddCotenant(wMap, fixdepth::TogglePointHook(fixdepth::kTpMap), reinterpret_cast<void* volatile*>(&fixdepth::g_tpOrig[fixdepth::kTpMap]));
   AddCotenant(wGetData, fixdepth::TogglePointHook(fixdepth::kTpGetData), reinterpret_cast<void* volatile*>(&fixdepth::g_tpOrig[fixdepth::kTpGetData]));
   AddCotenant(wUnmap, fixdepth::TogglePointHook(fixdepth::kTpUnmap), reinterpret_cast<void* volatile*>(&fixdepth::g_tpOrig[fixdepth::kTpUnmap]));
+  // the split filter (live: hooked on DCS's context before the watch installs); both forward through sfilt::g_orig,
+  // read at each call, taken from the slot at each re-hook
+  AddCotenant(wEcl, sfilt::kHooks[sfilt::kHExecuteCommandList], &sfilt::g_orig[sfilt::kHExecuteCommandList]);
+  AddCotenant(wSwap, sfilt::kHooks[sfilt::kHSwap], &sfilt::g_orig[sfilt::kHSwap]);
 }
 // Render thread, on DCS's context. False: not installed (logged by the glue from Line()).
 inline bool Install(Ctx* c) {
   if (g_live.load()) return true;
-  if (!c || !MakeThunks()) return false;
+  if (g_gaveUp.load() || !c || !MakeThunks()) return false;  // gave up: never again this session
   for (int i = 0; i < kSlots; ++i) g_slot[i] = DcsQv_ContextSlot(kName[i]);
   for (int i = 0; i < kSlots; ++i)
     if (g_slot[i] < 0) return false;
@@ -446,6 +563,7 @@ inline bool Install(Ctx* c) {
   g_ctx = c;
   g_vt = *reinterpret_cast<void***>(c);
   const bool ok = Repair(c);
+  g_coveredQpc = QpcNow();
   g_live = true;
   Gap("installed");  // nothing seen before now
   return ok;
@@ -474,22 +592,50 @@ inline void Uninstall() {
 }
 inline bool Covered() { return g_live.load(std::memory_order_relaxed) && HeadsOk(); }
 
+// One short reason coverage is missing now (or was missing last): the slot and what its chain ends in.
+inline std::string WhyUncovered() {
+  int slot = -1, kind = kLostNone;
+  const void* end = nullptr;
+  if (g_live.load(std::memory_order_relaxed))
+    for (int i = 0; i < kSlots && slot < 0; ++i)
+      if ((kind = LostKind(i, &end)) != kLostNone) slot = i;
+  const bool now = slot >= 0;
+  if (!now) slot = g_lastLostSlot, kind = g_lastLostKind, end = g_lastLostHead;
+  if (slot < 0 || kind == kLostNone) return "never lost";
+  char where[160] = "";
+  if (kind == kLostOurs || kind == kLostOther) {
+    char d[128];
+    d3ds::DescribeAddress(const_cast<void*>(end), d, sizeof d);
+    snprintf(where, sizeof where, " (%s)", d);
+  }
+  char b[320];
+  snprintf(b, sizeof b, "%s %s: %s%s", now ? "now" : "last", kName[slot], kLostName[kind], where);
+  return b;
+}
 inline std::string Line() {
-  char b[400];
+  char b[900];
   snprintf(b, sizeof b,
-           "empty skip2 watch: live=%d covered=%d epoch=%llu gaps=%llu (last: %s) repairs=%llu rearms=%llu refused=%llu "
-           "writes=%llu unmapCaptures=%llu foreignEcl=%llu checks=%llu writableInputs=%d",
-           g_live.load() ? 1 : 0, Covered() ? 1 : 0, (unsigned long long)Epoch(), (unsigned long long)c_gaps.load(),
+           "empty skip2 watch: live=%d gaveUp=%d covered=%d epoch=%llu gaps=%llu (last: %s) repairs=%llu rearms=%llu refused=%llu "
+           "writes=%llu unmapCaptures=%llu foreignEcl=%llu recorderEcl=%llu predicatedUpdates=%llu checks=%llu "
+           "writableInputs=%d; lost found: toggled=%llu "
+           "normal=%llu ours=%llu other=%llu; uncovered: %s",
+           g_live.load() ? 1 : 0, g_gaveUp.load() ? 1 : 0, Covered() ? 1 : 0, (unsigned long long)Epoch(), (unsigned long long)c_gaps.load(),
            g_lastGap, (unsigned long long)c_repairs.load(), (unsigned long long)c_rearms.load(),
            (unsigned long long)c_refused.load(), (unsigned long long)c_writes.load(),
            (unsigned long long)c_unmapCaptures.load(), (unsigned long long)c_foreignEcl.load(),
-           (unsigned long long)c_checks.load(), AnyWritable() ? 1 : 0);
+           (unsigned long long)c_ownedEcl.load(), (unsigned long long)c_predicated.load(),
+           (unsigned long long)c_checks.load(), AnyWritable() ? 1 : 0, (unsigned long long)c_lost[kLostToggled].load(),
+           (unsigned long long)c_lost[kLostNormal].load(), (unsigned long long)c_lost[kLostOurs].load(),
+           (unsigned long long)c_lost[kLostOther].load(), WhyUncovered().c_str());
   return b;
 }
 
 // The tests' fresh state (after Uninstall).
 inline void ResetCountersForTests() {
-  c_writes = 0, c_gaps = 0, c_repairs = 0, c_rearms = 0, c_refused = 0, c_unmapCaptures = 0, c_foreignEcl = 0, c_checks = 0;
+  c_writes = 0, c_gaps = 0, c_repairs = 0, c_rearms = 0, c_refused = 0, c_unmapCaptures = 0, c_foreignEcl = 0, c_checks = 0, c_ownedEcl = 0, c_predicated = 0;
+  for (auto& n : c_lost) n = 0;
+  g_lastLostSlot = -1, g_lastLostKind = kLostNone, g_lastLostHead = nullptr;
+  g_gaveUp = false, g_gaveUpWhy[0] = 0, g_giveUpSec = 10.0;
 }
 
 }  // namespace eswatch

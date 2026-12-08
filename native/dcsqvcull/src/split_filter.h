@@ -386,10 +386,17 @@ void STDMETHODCALLTYPE H_ClearState(Ctx* c) {
 // Command lists executed on DCS's immediate context through this hook (early_shaders.h hot-air skip: a heat pass
 // that executed one is not known to be empty).
 std::atomic<uint64_t> g_eclCount{0};
+// The caller of the ExecuteCommandList this hook is forwarding on this thread (null outside one). The EmptySkip2 write
+// watch (empty_skip_watch.h) sits under this hook as a co-tenant; its own return address is then this hook's, so it
+// reads the real caller here to tell DCS's command lists from this payload's.
+thread_local const void* t_eclCaller = nullptr;
 void STDMETHODCALLTYPE H_ExecuteCommandList(Ctx* c, ID3D11CommandList* l, BOOL restore) {
   g_eclCount.fetch_add(1, std::memory_order_relaxed);
   Reset(c);
+  const void* const outer = t_eclCaller;
+  t_eclCaller = _ReturnAddress();
   Orig<decltype(&H_ExecuteCommandList)>(kHExecuteCommandList)(c, l, restore);
+  t_eclCaller = outer;
   if (Mine(c)) g_sh.ForgetAll();
   NotifyEcl(c);
 }
