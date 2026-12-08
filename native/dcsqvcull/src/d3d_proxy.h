@@ -122,6 +122,10 @@ inline Verdict Classify(const void* obj) {
   int own = 0;
   for (int i = 0; i < 4; ++i) {
     if (!g_testNoPayloadSkip && d3ds::InPayload(head[i])) continue;
+    if (d3dsub::IsBase(head[i])) {  // f7 [D3D] SubmitThread: the private table's stubs front d3d11's own entries
+      ++own;
+      continue;
+    }
     const HMODULE m = OwnerOf(head[i]);
     if (IsSystemD3d11(m)) {
       ++own;

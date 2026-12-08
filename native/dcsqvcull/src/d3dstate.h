@@ -15,6 +15,8 @@
 
 #include <d3d11_1.h>
 
+#include "d3d11_submit.h"  // f7 [D3D] SubmitThread: IsBase (its private table's entries count as d3d11's)
+
 #pragma comment(lib, "d3d11.lib")
 
 extern "C" int DcsQv_ContextSlot(const char* name);

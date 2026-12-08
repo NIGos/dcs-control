@@ -297,6 +297,11 @@ void LoadConfig(bool initial) {
   // The small exact levers' A/B (measure only, live): the master switch, the window line and its block tag.
   c.smallExactOff = GetPrivateProfileIntW(L"D3D", L"SmallExactOff", 0, ini.c_str()) != 0;
   c.rtLeanOff = GetPrivateProfileIntW(L"D3D", L"RtLeanOff", kRtLeanOffDefault, ini.c_str()) & kRtLeanOffMask;
+  c.submitThread = GetPrivateProfileIntW(L"D3D", L"SubmitThread", 0, ini.c_str()) != 0 ? 1 : 0;  // f7 d3d11 submission thread (prototype)
+  {
+    const int ls = static_cast<int>(GetPrivateProfileIntW(L"D3D", L"SubmitThreadLogSec", 10, ini.c_str()));
+    c.submitThreadLogSec = ls <= 0 ? 0 : ls < 2 ? 2 : ls > 3600 ? 3600 : ls;
+  }
   c.smallRt2Timing = GetPrivateProfileIntW(L"D3D", L"SmallRt2Timing", 0, ini.c_str()) != 0;  // small RT 2 scopes (measure only)
   {
     const int ls = static_cast<int>(GetPrivateProfileIntW(L"D3D", L"SmallExactLogSec", 0, ini.c_str()));

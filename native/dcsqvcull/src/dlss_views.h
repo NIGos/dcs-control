@@ -1951,6 +1951,9 @@ int __cdecl EvalHook(void* ctx, const void* h, const NgxParam* p, void* cb) {
       return RefuseEval(h);
     }
   }
+  // f7 [D3D] SubmitThread: NGX (and the repair around it) reads what DCS's queued calls produce: everything queued
+  // is replayed first, and the calls up to this hook's return run directly (no-op when the submit window is closed).
+  d3dsub::Section submitSection(d3dsub::wNgx);
   // The repair's state is shared with the worker's idle release (drep::IdleTick): held around our use of it, not
   // across NGX. (Counted in g_inFlight first: the worker frees only with none in flight.)
   AcquireSRWLockExclusive(&drep::g_evalLock);

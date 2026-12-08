@@ -2675,7 +2675,8 @@ bool InD3d11(const void* p) {
     }
   }
   const uintptr_t a = reinterpret_cast<uintptr_t>(p);
-  return lo && a >= lo && a < hi;
+  // f7 [D3D] SubmitThread: the private table's stubs stand for d3d11's entries (hooks sit on top of them)
+  return (lo && a >= lo && a < hi) || d3dsub::IsBase(p);
 }
 void ArmTpExtendedD3d11Only(void** vt) {
   for (int k = kTpBasic; k < kTpCount; ++k) {

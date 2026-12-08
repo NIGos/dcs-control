@@ -129,6 +129,11 @@ set(DCSQV_TEST_DIR ${CMAKE_CURRENT_BINARY_DIR}/test-run)
 file(MAKE_DIRECTORY ${DCSQV_TEST_DIR})
 add_test(NAME DcsQvCullTests COMMAND DcsQvCullTests WORKING_DIRECTORY ${DCSQV_TEST_DIR})
 set_tests_properties(DcsQvCullTests PROPERTIES PASS_REGULAR_EXPRESSION "\n0 failure\\(s\\)" TIMEOUT 900)  # about 4 min idle; much longer when another game loads the PC
+# The same suite with the f7 d3d11 submission thread ([D3D] SubmitThread) on every device it creates (test_main.cpp
+# subvar): every test's context calls go through the private table, the shadow getters and the deferred releases.
+add_test(NAME DcsQvCullTestsSubmit COMMAND DcsQvCullTests WORKING_DIRECTORY ${DCSQV_TEST_DIR})
+set_tests_properties(DcsQvCullTestsSubmit PROPERTIES ENVIRONMENT "DCSQV_TEST_SUBMIT=1"
+  PASS_REGULAR_EXPRESSION "submit variant: [1-9][0-9]* contexts ran it.*\n0 failure\\(s\\)" TIMEOUT 1200)
 
 # Binaural audio end to end: the payload's audio module on the fake ed_sound image with the real BinauralCore and the
 # core harness's synthetic spherical-head set (native/binaural/test): ITD / ILD trajectory of a circling source, the
@@ -163,9 +168,10 @@ target_compile_definitions(DcsQvCullDetourTests PRIVATE NOMINMAX)
 add_test(NAME DcsQvCullDetourTests COMMAND DcsQvCullDetourTests WORKING_DIRECTORY ${DCSQV_TEST_DIR})
 set_tests_properties(DcsQvCullDetourTests PROPERTIES PASS_REGULAR_EXPRESSION "PASS new layout never faults" TIMEOUT 300)
 
-# d3d11 submission thread, stage-1 prototype (src/d3d11_submit.h; artifacts/fable-audit-2026-12-07/D3D11-SUBMIT-DESIGN.md):
-# slot map, vptr kept across d3d11's table rewrites, and the replayed scene byte-identical to the direct one on WARP and
-# on the hardware device. "D3d11SubmitTests --bench" is a CPU timing bench (quiet machine), not run by ctest.
+# d3d11 submission thread (src/d3d11_submit.h; artifacts/fable-audit-2026-12-07/D3D11-SUBMIT-DESIGN.md): slot map,
+# vptr kept across d3d11's table rewrites, shadow getters field by field against d3d11's, deferred final releases, the
+# replayed scene byte-identical to the direct one (kill switch, foreign thread, mutations caught) on WARP and on the
+# hardware device. "D3d11SubmitTests --bench" is a CPU timing bench (quiet machine), not run by ctest.
 add_executable(D3d11SubmitTests test/d3d11_submit_test.cpp)
 target_compile_options(D3d11SubmitTests PRIVATE ${DCSQV_OPTS})
 target_compile_definitions(D3d11SubmitTests PRIVATE ${DCSQV_DEFS})

@@ -35,6 +35,8 @@ D3D	SmallExactBlock	measure only (small exact levers A/B block tag, dev ini)
 D3D	SmallExactLogSec	measure only (small exact levers A/B window line period; default 0 = no line)
 D3D	SmallExactOff	measure only (small exact levers A/B master: 1 holds them off; default 0 ships, dev ini)
 D3D	SmallRt2Timing	measure only (small RT 2 levers' rdtsc scope timers and their "small rt2:" line; default 0, dev ini)
+D3D	SubmitThread	opt-in prototype (f7 d3d11 submission thread, D3D11-SUBMIT-DESIGN.md), default 0 = nothing installed until a rig A/B; no app option
+D3D	SubmitThreadLogSec	measure only (d3d11 submission thread summary line period; default 10)
 D3D	TreesByLimit	off by default until a live A/B (N4 trees by what limits, fable audit 2026-12-07; dev ini)
 D3D	TreesByLimitDwellSec	off by default until a live A/B (N4 trees by what limits, fable audit 2026-12-07; dev ini)
 D3D	TreesByLimitGpuMs	off by default until a live A/B (N4 trees by what limits, fable audit 2026-12-07; dev ini)
