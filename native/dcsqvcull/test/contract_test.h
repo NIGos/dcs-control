@@ -478,12 +478,12 @@ void Sources() {
             ex.find("ShutdownContract();") != std::string::npos,
         "contract: the taps at their call sites (collect, G-buffer depth, xrEndFrame, xrLocateViews, pass chain, "
         "mission events, stop)");
-  Check(kContractDefault == 0 && cl.find("clampKey(L\"Enable\", kContractDefault, 0, 1)") != std::string::npos &&
+  Check(kContractDefault == 1 && cl.find("clampKey(L\"Enable\", kContractDefault, 0, 1)") != std::string::npos &&
             cl.find("clampKey(L\"LogSec\", 10, 2, 600)") != std::string::npos &&
             cl.find("clampKey(L\"LuaCrossCheck\", 0, 0, 1)") != std::string::npos &&
             ex.find("fct::NoteLuaSim(modelTime);") != std::string::npos &&
             ex.find("fct::g_luaWant.load(std::memory_order_relaxed) ? 1 : 0") != std::string::npos,
-        "contract: [Contract] Enable off by default until its cost is measured; LogSec 2-600; LuaCrossCheck off, fed "
+        "contract: [Contract] Enable on by default (cost measured at 1.44 us/frame); LogSec 2-600; LuaCrossCheck off, fed "
         "by the G-load call");
   Config c;
   Check(c.contractEnable == kContractDefault && c.contractLogSec == 10 && c.contractLuaCrossCheck == 0, "contract: Config defaults equal the ini fallbacks");

@@ -1,4 +1,4 @@
-// Frame contract ([Contract] Enable, default kContractDefault = 0; fable audit 2026-12-07, ED-WISHLIST.md section D):
+// Frame contract ([Contract] Enable, default kContractDefault = 1; fable audit 2026-12-07, ED-WISHLIST.md section D):
 // ONE place in the payload that states, per DCS frame, what Eagle Dynamics would give as a runtime contract, built
 // from what the module already infers, with self-checks. Passive: it reads what other parts already see and changes
 // nothing DCS draws or does. Shared-memory side: contract_shm.h (Local\DcsVrFrameContract_v1); worker side:

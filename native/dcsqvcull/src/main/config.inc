@@ -2,9 +2,9 @@
 // [Diag] BlackBox's default (G3): 0 until its cost is measured at <= 0.02 ms per frame offline (then 1; the key turns it
 // off). main/diag.inc.
 constexpr int kBlackBoxDefault = 0;
-// [Contract] Enable's default (contract_frame.h, main/contract_tick.inc): 0 until its render-thread cost is measured
-// ~0 offline (QV_CONTRACT_PERF on the WARP fixtures; then 1, the key the kill switch).
-constexpr int kContractDefault = 0;
+// [Contract] Enable's default (contract_frame.h, main/contract_tick.inc): 1 since its render-thread cost was measured at
+// 1.44 us per frame offline (QV_CONTRACT_PERF, backlog 2026-12-08; threshold 2 us). The key is the kill switch.
+constexpr int kContractDefault = 1;
 struct Config {
   // Defaults below equal LoadConfig's ini fallbacks (an empty or missing ini
   // gives the same configuration as a fresh Config).
