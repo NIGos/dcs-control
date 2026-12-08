@@ -2669,7 +2669,7 @@ Test("Engine Optimizations on with no part on deploys as off and says nothing to
     ProcessStartInfo nodeStart = new("node") { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true };
     nodeStart.ArgumentList.Add("-e"); nodeStart.ArgumentList.Add(script);
     Process? node = null;
-    try { node = Process.Start(nodeStart)!; } catch (System.ComponentModel.Win32Exception) { Console.WriteLine("NOTE #34: node is not on PATH, the page's summary is not run"); }
+    try { node = Process.Start(nodeStart)!; } catch (System.ComponentModel.Win32Exception) { Skip("node is not on PATH, the page's summary is not run (the rest of this test still runs)"); }
     if (node is not null) using (node)
     {
         var output = node.StandardOutput.ReadToEndAsync(); var error = node.StandardError.ReadToEndAsync();
