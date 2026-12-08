@@ -1,0 +1,284 @@
+Audit 2026-12-08 (M4, M9, C4, DCS Control): copy GPU timers (0156).
+
+M4: a timer's armed pairs went into the ledger only when its own site harvested (its next begin, or that site's own
+frame end), so the copy_gpu records of xrEndFrame lagged and came in bursts, and a timer whose site stopped copying
+was never harvested again. Every initialized CopyGpuTimer is now on a process-wide list, and log_copy_gpu_records
+harvests them all before it takes the ledger (harvest_copy_gpu_timers; lock order: the list, then a timer). Test:
+cockpit_mask_tests test_copy_timers, the first mask copy in the ledger after one harvest_copy_gpu_timers, without a
+second copy.
+
+M9: the cockpit mask consumer's copy whose queue Signal failed kept its timer pair recorded for good (never armed: no
+fence value). It is cancelled now (later lists on that queue run after it). Test: test_copy_failures_release, with
+copy timers on the pair count is 0 after the failure (CockpitMaskConsumer::test_copy_timer_pairs).
+
+C4: 0156 put log_copy_gpu_records between note_bridged_submissions and its doc comment; the comment is back above
+note_bridged_submissions.
+
+diff --git a/include/xrfg/cockpit_mask.hpp b/include/xrfg/cockpit_mask.hpp
+index 979eb4b..38118e5 100644
+--- a/include/xrfg/cockpit_mask.hpp
++++ b/include/xrfg/cockpit_mask.hpp
+@@ -959,6 +959,10 @@ public:
+ 
+     [[nodiscard]] CockpitMaskConsumerStats stats() const noexcept;
+ 
++    // Tests (DCS Control 0214): the copy timer's pairs recorded or armed and
++    // not yet harvested or cancelled (0 without a timer).
++    [[nodiscard]] std::uint32_t test_copy_timer_pairs() const noexcept;
++
+ private:
+     struct Impl;
+     std::unique_ptr<Impl> impl_;
+diff --git a/include/xrfg/copy_gpu_timer.hpp b/include/xrfg/copy_gpu_timer.hpp
+index ae9d97d..e03f231 100644
+--- a/include/xrfg/copy_gpu_timer.hpp
++++ b/include/xrfg/copy_gpu_timer.hpp
+@@ -11,8 +11,12 @@
+ // list is submitted the site arms the pair with the fence value its queue
+ // signals behind it; a later harvest reads the pairs whose fence has passed
+ // and adds their time, count and bytes into the process-wide ledger by kind.
+-// The layer's xrEndFrame takes the ledger once per application frame and
+-// writes one copy_gpu record per kind that had a copy (bridge_flight_logger.hpp).
++// The layer's xrEndFrame harvests every timer (harvest_copy_gpu_timers) and
++// takes the ledger once per application frame, writing one copy_gpu record per
++// kind that had a copy (bridge_flight_logger.hpp). DCS Control (0214): before,
++// only a site's own begin or end-of-frame harvested its timer, so a kind's
++// copies were logged late, in bursts, or (a timer no site harvested again)
++// not at all.
+ //
+ // The times are upper bounds: the opening timestamp completes only after the
+ // work recorded before it in the same list (and on the queue), so a bracket
+@@ -125,6 +129,20 @@ inline CopyGpuLedger g_copy_gpu_ledger;
+     return g_copy_gpu_timing.load(std::memory_order_relaxed);
+ }
+ 
++class CopyGpuTimer;
++
++// DCS Control (0214): every initialized timer of the process, for
++// harvest_copy_gpu_timers. Lock order: this list's mutex, then a timer's.
++// Never destroyed (timers may outlive static destruction at exit).
++struct CopyGpuTimerList {
++    std::mutex mutex;
++    std::vector<CopyGpuTimer*> timers;
++};
++[[nodiscard]] inline CopyGpuTimerList& copy_gpu_timer_list() noexcept {
++    static CopyGpuTimerList* list = new CopyGpuTimerList;
++    return *list;
++}
++
+ // The bytes a copy of the whole resource moves (all subresources), as the
+ // device lays them out for a copy; 0 when unknown.
+ [[nodiscard]] inline std::uint64_t copy_gpu_bytes(
+@@ -183,6 +201,7 @@ public:
+         ID3D12CommandQueue* queue,
+         D3D12_COMMAND_LIST_TYPE type,
+         std::uint32_t pairs = 32) noexcept {
++        enlist(); // DCS Control (0214): before the timer's own lock
+         std::scoped_lock lock(mutex_);
+         reset_locked();
+         if (device == nullptr || queue == nullptr || pairs == 0) {
+@@ -345,7 +364,8 @@ public:
+         return dropped;
+     }
+ 
+-    // Every armed pair whose fence has passed, into the ledger.
++    // Every armed pair whose fence has passed, into the ledger. Also from
++    // harvest_copy_gpu_timers, each xrEndFrame (0214).
+     void harvest() noexcept {
+         std::scoped_lock lock(mutex_);
+         harvest_locked();
+@@ -372,6 +392,31 @@ public:
+     }
+ 
+ private:
++    // DCS Control (0214): into copy_gpu_timer_list, once (no timer lock held).
++    void enlist() noexcept {
++        try {
++            auto& list = copy_gpu_timer_list();
++            std::scoped_lock lock(list.mutex);
++            for (const CopyGpuTimer* timer : list.timers) {
++                if (timer == this) {
++                    return;
++                }
++            }
++            list.timers.push_back(this);
++        } catch (...) {
++        }
++    }
++    void delist() noexcept {
++        auto& list = copy_gpu_timer_list();
++        std::scoped_lock lock(list.mutex);
++        for (auto found = list.timers.begin(); found != list.timers.end(); ++found) {
++            if (*found == this) {
++                list.timers.erase(found);
++                return;
++            }
++        }
++    }
++
+     // recorded: the opening timestamp is in a list; ended: the closing one
+     // and the resolve too; armed: submitted, waiting for its fence value.
+     enum class State : std::uint8_t { free, recorded, ended, armed };
+@@ -450,6 +495,7 @@ private:
+ public:
+     CopyGpuTimer() = default;
+     ~CopyGpuTimer() {
++        delist(); // DCS Control (0214): before the timer's own lock
+         std::scoped_lock lock(mutex_);
+         reset_locked();
+     }
+@@ -457,4 +503,21 @@ public:
+     CopyGpuTimer& operator=(const CopyGpuTimer&) = delete;
+ };
+ 
++// DCS Control (0214): every timer's armed pairs whose fence has passed, into
++// the ledger: the layer's xrEndFrame, before it takes the ledger.
++inline void harvest_copy_gpu_timers() noexcept {
++    auto& list = copy_gpu_timer_list();
++    std::scoped_lock lock(list.mutex);
++    for (CopyGpuTimer* timer : list.timers) {
++        timer->harvest();
++    }
++}
++
++// Tests: how many timers harvest_copy_gpu_timers reaches.
++[[nodiscard]] inline std::size_t test_copy_gpu_timer_count() noexcept {
++    auto& list = copy_gpu_timer_list();
++    std::scoped_lock lock(list.mutex);
++    return list.timers.size();
++}
++
+ } // namespace xrfg
+diff --git a/src/d3d12/cockpit_mask.cpp b/src/d3d12/cockpit_mask.cpp
+index 26091d0..6c3a8cd 100644
+--- a/src/d3d12/cockpit_mask.cpp
++++ b/src/d3d12/cockpit_mask.cpp
+@@ -2399,6 +2399,12 @@ struct CockpitMaskConsumer::Impl {
+             // goes back behind them on the same queue (never a newer one, and
+             // never before the copy has read it), as after a copy that worked.
+             signal_release(source.maskSeq);
++            if (copy_timer) {
++                // DCS Control (0214): no fence value to arm the pair on (it
++                // stayed taken for good); later lists on this queue run
++                // after it.
++                copy_timer->cancel(copy_token);
++            }
+             return CockpitMaskLookup::copy_failed;
+         }
+         // After the copy on the same queue: the slot is ours no longer.
+@@ -2796,6 +2802,14 @@ void CockpitMaskConsumer::drop_idle() noexcept {
+     }
+ }
+ 
++std::uint32_t CockpitMaskConsumer::test_copy_timer_pairs() const noexcept {
++    if (impl_ == nullptr) {
++        return 0;
++    }
++    std::scoped_lock lock(impl_->mutex);
++    return impl_->copy_timer ? impl_->copy_timer->test_recorded() + impl_->copy_timer->test_armed() : 0U;
++}
++
+ CockpitMaskConsumerStats CockpitMaskConsumer::stats() const noexcept {
+     if (impl_ == nullptr) {
+         CockpitMaskConsumerStats none{};
+diff --git a/src/layer/openxr_layer.cpp b/src/layer/openxr_layer.cpp
+index a767a96..4c2dd99 100644
+--- a/src/layer/openxr_layer.cpp
++++ b/src/layer/openxr_layer.cpp
+@@ -19283,21 +19283,18 @@ struct PrivateDepthStrip {
+     return true;
+ }
+ 
+-// A bridged D3D11 session: tells every bridged swapchain whether this frame
+-// names it, before anything of the frame goes downstream. A swapchain that
+-// had stopped copying and is named again gets its last released image copied
+-// here, on the session's queue; the release mark that follows puts that copy
+-// ahead of the binding queue's join for this frame, as a copy at release
+-// would have been. Called before app_end_frame_release_value is taken.
+ // DCS Control (0156): with [diagnostics] copy_timers, one copy_gpu record
+ // per copy kind whose GPU copies finished since the previous xrEndFrame:
+ // result = kind, dur_us = summed GPU time, a = copies, b = bytes, c = frame
+ // number (bits 0-39) and copies that got no timestamps (bits 40-55). Off:
+-// one relaxed load.
++// one relaxed load. DCS Control (0214): every D3D12 copy timer is harvested
++// here first, so a copy is counted at the first xrEndFrame after its fence
++// passed (before, only when its own site harvested again).
+ void log_copy_gpu_records(SessionState& state) noexcept {
+     if (!xrfg::copy_gpu_timing()) {
+         return;
+     }
++    xrfg::harvest_copy_gpu_timers();
+     const std::uint64_t frame =
+         state.copy_gpu_frames.fetch_add(1, std::memory_order_relaxed) + 1;
+     for (std::size_t kind = 0; kind < xrfg::kCopyGpuKinds; ++kind) {
+@@ -19317,6 +19314,12 @@ void log_copy_gpu_records(SessionState& state) noexcept {
+     }
+ }
+ 
++// A bridged D3D11 session: tells every bridged swapchain whether this frame
++// names it, before anything of the frame goes downstream. A swapchain that
++// had stopped copying and is named again gets its last released image copied
++// here, on the session's queue; the release mark that follows puts that copy
++// ahead of the binding queue's join for this frame, as a copy at release
++// would have been. Called before app_end_frame_release_value is taken.
+ void note_bridged_submissions(
+     const std::shared_ptr<SessionState>& state,
+     const XrFrameEndInfo* end_info) noexcept {
+diff --git a/tests/cockpit_mask_tests.cpp b/tests/cockpit_mask_tests.cpp
+index 94f0215..517f736 100644
+--- a/tests/cockpit_mask_tests.cpp
++++ b/tests/cockpit_mask_tests.cpp
+@@ -1263,12 +1263,19 @@ void test_copy_failures_release(Gpu& gpu) {
+     FakeProducer producer(gpu, suffix);
+     auto options = test_options(suffix);
+     options.test_copy_failure = Options::kTestFailCopySignal;
++    // DCS Control (0214): with copy timers, the failed signal's pair is
++    // given back (it was never armed: no fence value).
++    xrfg::g_copy_gpu_timing.store(true);
+     xrfg::CockpitMaskConsumer consumer;
+     require_hresult(consumer.initialize(gpu.device.Get(), {}, options), "consumer initialize");
++    xrfg::g_copy_gpu_timing.store(false);
+     const std::uint64_t own = producer.commit(9400, 255);
+     const std::uint64_t newer = producer.commit(9401, 255);
+     require(consumer.acquire(9400) == nullptr && consumer.stats().last == xrfg::CockpitMaskLookup::copy_failed,
+         "copy failure after the copy: reported");
++    require(consumer.test_copy_timer_pairs() == 0,
++        "copy failure after the copy: the copy timer's pair was given back (0214), " +
++            std::to_string(consumer.test_copy_timer_pairs()) + " still taken");
+     Sleep(100);
+     require(producer.release_fence_->GetCompletedValue() == 0,
+         "copy failure after the copy: nothing released before the copy has run");
+@@ -1566,12 +1573,33 @@ void test_copy_timers(Gpu& gpu) {
+         const auto first = consumer.acquire(6000);
+         require(first != nullptr && first->ready_fence, "timers: the first frame copied");
+         gpu.wait(first->ready_fence.Get(), first->ready_value);
++        // DCS Control (0214): the layer's xrEndFrame harvests every timer:
++        // the first copy is in the ledger without another copy first.
++        // (done_fence, the pair's, is signalled right behind ready_fence.)
++        xrfg::CopyGpuTotals harvested{};
++        for (int attempt = 0; attempt < 100 && harvested.count == 0; ++attempt) {
++            xrfg::harvest_copy_gpu_timers();
++            harvested = xrfg::g_copy_gpu_ledger.take(xrfg::CopyGpuKind::mask);
++            if (harvested.count == 0 && timing) {
++                Sleep(10);
++            } else {
++                break;
++            }
++        }
++        if (timing) {
++            require(harvested.count == 1 && harvested.bytes > 0,
++                "timers: the first copy harvested at xrEndFrame (0214), count " +
++                    std::to_string(harvested.count));
++        } else {
++            require(harvested.count == 0 && harvested.missed == 0, "timers off: nothing harvested");
++        }
+         // The next copy harvests the first one's timestamps.
+         seq = producer.commit(6001, 255, 15U);
+         producer.signal(seq);
+         const auto second = consumer.acquire(6001);
+         require(second != nullptr, "timers: the second frame copied");
+         gpu.wait(second->ready_fence.Get(), second->ready_value);
++        xrfg::harvest_copy_gpu_timers();
+         const auto mask = xrfg::g_copy_gpu_ledger.take(xrfg::CopyGpuKind::mask);
+         if (timing) {
+             require(mask.count >= 1 && mask.bytes > 0 && mask.nanoseconds >= 0,
