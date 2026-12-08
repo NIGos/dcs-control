@@ -181,10 +181,11 @@ public static partial class Diagnostics
         var savedGamesForNames = sources.OptionsPath is { } namesOptions ? Path.GetDirectoryName(Path.GetDirectoryName(Path.GetFullPath(namesOptions))) : null;
         // Names the redaction patterns find in one file (an older log's "Hrtf=x", a removed set's path) go from every file.
         var learnedNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        // Without any set of the pilot's own (in the library or deployed next to the module) there is no name to remove:
-        // the name patterns do not run at all.
+        // The patterns that name a set always run: a profile, a message or originals.log can still name a set the pilot
+        // has deleted. Only the free-word pass needs a set of the pilot's own (in the library or deployed next to the
+        // module); without one it stays off, and nothing is learnt for it.
         var personalSets = sources.StateRoot is { } namesState && HasPersonalSets(namesState, savedGamesForNames);
-        var hrtfNames = personalSets ? HrtfNameRedactor(sources.StateRoot!, savedGamesForNames, learnedNames) : (text => text);
+        var hrtfNames = HrtfNameRedactor(sources.StateRoot, savedGamesForNames, learnedNames, freeWords: personalSets);
         Func<string, string> redactor = text => hrtfNames(pilot(text));
         var temp = zipPath + ".tmp";
         var learning = true;
@@ -437,7 +438,7 @@ public static partial class Diagnostics
             catch (Exception e) when (e is IOException or UnauthorizedAccessException) { text.Append("  unreadable: ").Append(e.Message).Append('\n'); }
         }
         if (sets.Count == 0 && audioLines == 0) return null;
-        return personalSets ? HrtfNameRedactor(stateRoot, savedGamesRoot)(text.ToString()) : text.ToString();
+        return HrtfNameRedactor(stateRoot, savedGamesRoot, freeWords: personalSets)(text.ToString());
     }
 
     /// <summary>The pilot has a set of their own: in the library, or deployed next to the module.</summary>
@@ -460,11 +461,14 @@ public static partial class Diagnostics
     /// module's own word for any of the pilot's sets) stay. The patterns that name a set run first; then the library's
     /// names, and the names the patterns found (<paramref name="learned"/>, filled from every file of a package first), are
     /// replaced as whole words elsewhere, except names under three characters and generic ones ("HRTF", "SOFA file",
-    /// "Subject 3": every word a common term or a number), which would rewrite ordinary text.</summary>
-    internal static Func<string, string> HrtfNameRedactor(string stateRoot, string? savedGamesRoot, HashSet<string>? learned = null)
+    /// "Subject 3": every word a common term or a number), which would rewrite ordinary text.
+    /// <paramref name="freeWords"/> false (the pilot has no set of their own): only the patterns run, so a deleted set's
+    /// name still goes where a profile, a message or a path names it. Without <paramref name="stateRoot"/> there is no
+    /// library: the patterns label every name "personal set".</summary>
+    internal static Func<string, string> HrtfNameRedactor(string? stateRoot, string? savedGamesRoot, HashSet<string>? learned = null, bool freeWords = true)
     {
         var labels = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        var sets = new HrtfLibrary(stateRoot).List();
+        IReadOnlyList<HrtfSet> sets = stateRoot is null ? [] : new HrtfLibrary(stateRoot).List();
         for (var i = 0; i < sets.Count; i++)
             foreach (var name in new[] { sets[i].Name, sets[i].Title }) if (name.Trim().Length > 0) labels.TryAdd(name.Trim(), "personal set " + (i + 1));
         if (savedGamesRoot is not null)
@@ -490,6 +494,7 @@ public static partial class Diagnostics
         (Regex Regex, string Label)[] cache = [];
         (Regex Regex, string Label)[] Words()
         {
+            if (!freeWords) return [];
             if (cacheCount == found.Count) return cache;
             var all = new Dictionary<string, string>(labels, StringComparer.OrdinalIgnoreCase);
             foreach (var name in found) all.TryAdd(name, "personal set");
@@ -567,7 +572,9 @@ public static partial class Diagnostics
     internal static string ReportText(string text, string? stateRoot = null, string? savedGamesRoot = null)
     {
         var redacted = Redactor()(text);
-        return stateRoot is not null && HasPersonalSets(stateRoot, savedGamesRoot) ? HrtfNameRedactor(stateRoot, savedGamesRoot)(redacted) : redacted;
+        // The set-naming patterns always run (a deleted set is still named in a profile or a message); the free-word pass
+        // only with a set of the pilot's own.
+        return HrtfNameRedactor(stateRoot, savedGamesRoot, freeWords: stateRoot is not null && HasPersonalSets(stateRoot, savedGamesRoot))(redacted);
     }
 
     /// <summary>The Saved Games\DCS folder above an options.lua (Config\options.lua); null without one.</summary>
@@ -678,7 +685,9 @@ public static partial class Diagnostics
     [GeneratedRegex(@"(?<key>\bmac(?:[ _]?addr(?:ess)?)?\b)(?<sep>[""']?\s*[:=]\s*[""']?)[0-9A-F]{12}\b", RegexOptions.IgnoreCase)] private static partial Regex MacLabelledRegex();
 
     /// <summary>A file another program may be writing: whole up to <paramref name="head"/> + <paramref name="tail"/> bytes,
-    /// otherwise its first <paramref name="head"/> and last <paramref name="tail"/> bytes with a line saying what was left out.</summary>
+    /// otherwise its first <paramref name="head"/> and last <paramref name="tail"/> bytes with a line saying what was left out.
+    /// Both parts are decoded with the encoding the file's byte order mark names (UTF-8 without one): a UTF-16 log's tail
+    /// has no mark of its own, and read as UTF-8 no name in it could be found and removed.</summary>
     internal static string HeadAndTail(string path, long head, long tail)
     {
         using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
@@ -686,20 +695,39 @@ public static partial class Diagnostics
         if (length <= head + tail) { using var whole = new StreamReader(stream, Encoding.UTF8, true); return whole.ReadToEnd(); }
         var start = new byte[head];
         stream.ReadExactly(start);
-        var cut = Array.LastIndexOf(start, (byte)'\n') is var newline and > 0 ? newline + 1 : start.Length;
-        stream.Seek(-tail, SeekOrigin.End);
-        using var reader = new StreamReader(stream, Encoding.UTF8, true);
+        var (encoding, mark) = ByteOrderMark(start);
+        var first = encoding.GetString(start, mark, start.Length - mark);
+        // Up to the last whole line (a character cut at the end of the head goes with it).
+        if (first.LastIndexOf('\n') is var newline and > 0) first = first[..(newline + 1)];
+        // A UTF-16 tail starts on a whole code unit, counted from the file's start.
+        var from = length - tail;
+        if (encoding is UnicodeEncoding && from % 2 != 0) from++;
+        stream.Seek(from, SeekOrigin.Begin);
+        using var reader = new StreamReader(stream, encoding, false);
         var end = reader.ReadToEnd();
-        var resume = end.IndexOf('\n') is var first and >= 0 && first < end.Length - 1 ? end[(first + 1)..] : end;
-        return Encoding.UTF8.GetString(start, 0, cut) + string.Create(CultureInfo.InvariantCulture, $"\n[... {length - head - tail:N0} bytes left out by the diagnostic package ...]\n") + resume;
+        var resume = end.IndexOf('\n') is var cut and >= 0 && cut < end.Length - 1 ? end[(cut + 1)..] : end;
+        return first + string.Create(CultureInfo.InvariantCulture, $"\n[... {length - head - tail:N0} bytes left out by the diagnostic package ...]\n") + resume;
     }
 
+    /// <summary>The encoding a file's first bytes name (UTF-8, UTF-16 LE or BE) and the mark's length; UTF-8 without one.</summary>
+    internal static (Encoding Encoding, int Length) ByteOrderMark(ReadOnlySpan<byte> start) =>
+        start is [0xEF, 0xBB, 0xBF, ..] ? (Encoding.UTF8, 3)
+        : start is [0xFF, 0xFE, ..] ? (Encoding.Unicode, 2)
+        : start is [0xFE, 0xFF, ..] ? (Encoding.BigEndianUnicode, 2)
+        : (Encoding.UTF8, 0);
     /// <summary>The last <paramref name="limit"/> bytes of a file another program may be writing.</summary>
     internal static string Tail(string path, long limit)
     {
         using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-        if (stream.Length > limit) stream.Seek(-limit, SeekOrigin.End);
-        using var reader = new StreamReader(stream, Encoding.UTF8, true);
+        if (stream.Length <= limit) { using var whole = new StreamReader(stream, Encoding.UTF8, true); return whole.ReadToEnd(); }
+        // The cut-off tail has no byte order mark: the encoding comes from the file's first bytes, as in HeadAndTail.
+        Span<byte> mark = stackalloc byte[3];
+        var read = stream.ReadAtLeast(mark, 3, throwOnEndOfStream: false);
+        var (encoding, _) = ByteOrderMark(mark[..read]);
+        var from = stream.Length - limit;
+        if (encoding is UnicodeEncoding && from % 2 != 0) from++;
+        stream.Seek(from, SeekOrigin.Begin);
+        using var reader = new StreamReader(stream, encoding, false);
         return reader.ReadToEnd();
     }
 

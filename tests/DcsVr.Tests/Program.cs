@@ -3389,7 +3389,12 @@ Test("The CLI's launch records its DCS launch line in app.log as the app does; t
     new HrtfLibrary(state).Import(Make("cli-launch-record-in/mine.sofa", "fixture"), "Giulia", new FixtureHrtfConverter());
     var report = Diagnostics.ReportText("{\"binauralHrtf\": \"Giulia\"}", state);
     Require(!report.Contains("Giulia") && report.Contains("personal set"), report);
-    Require(Diagnostics.ReportText("{\"binauralHrtf\": \"Giulia\"}").Contains("Giulia"), "without a state folder only the user and PC names go");
+    // Without a state folder there is no library, but the patterns that name a set still run; a free word stays.
+    Require(Diagnostics.ReportText("{\"binauralHrtf\": \"Giulia\"} Giulia said").EndsWith("{\"binauralHrtf\": \"personal set\"} Giulia said", StringComparison.Ordinal), Diagnostics.ReportText("{\"binauralHrtf\": \"Giulia\"} Giulia said"));
+    // The set deleted (audit 2026-12-08 I1): no set of the pilot's own left, yet the profile and the check's message name it.
+    var deleted = Path.Combine(root, "cli-launch-record-deleted"); Directory.CreateDirectory(deleted);
+    var missingSet = Diagnostics.ReportText("{\"binauralHrtf\": \"Giulia\", \"issues\": [\"Your HRTF set \\\"Giulia\\\" is missing\"]}", deleted);
+    Require(!Diagnostics.HasPersonalSets(deleted, null) && !missingSet.Contains("Giulia") && missingSet.Contains("Your HRTF set \\\"personal set\\\" is missing"), missingSet);
 });
 Test("Configured vs ran after Launch in 2D: the VR layers were not expected to run, nothing else changes", () =>
 {
@@ -7943,6 +7948,19 @@ Test("The diagnostic package keeps a long log's start and end", () =>
     Require(cut.StartsWith("startup line\n", StringComparison.Ordinal) && cut.EndsWith("last line\n", StringComparison.Ordinal) && cut.Contains("bytes left out by the diagnostic package", StringComparison.Ordinal), cut);
     Require(cut.Split('\n').All(l => l.Length == 0 || l.StartsWith("block ", StringComparison.Ordinal) || l.StartsWith("startup", StringComparison.Ordinal) || l.StartsWith("last", StringComparison.Ordinal) || l.StartsWith("[...", StringComparison.Ordinal)), "only whole lines");
     Require(Diagnostics.HeadAndTail(path, 1 << 20, 1 << 20) == File.ReadAllText(path), "a short file is whole");
+    // Audit 2026-12-08 M5: a UTF-16 log (LE and BE, odd cut points) is decoded as UTF-16 in both parts, so the redaction
+    // finds names in its tail; a UTF-8 log with a mark loses only the mark.
+    var body = "startup line Sig Rossi\n" + string.Concat(Enumerable.Range(0, 2000).Select(i => $"block {i}\n")) + "user Sig Rossi at the end\nlast line\n";
+    foreach (var (encoding, name) in new (Encoding, string)[] { (Encoding.Unicode, "le"), (Encoding.BigEndianUnicode, "be"), (new UTF8Encoding(true), "utf8bom") })
+        foreach (var (head, tail) in new[] { (101L, 151L), (100L, 150L) })
+        {
+            var file = Path.Combine(root, $"diagnostic-head-tail-{name}.log");
+            File.WriteAllBytes(file, encoding.GetPreamble().Concat(encoding.GetBytes(body)).ToArray());
+            var text = Diagnostics.HeadAndTail(file, head, tail);
+            Require(text.StartsWith("startup line Sig Rossi\n", StringComparison.Ordinal) && text.EndsWith("user Sig Rossi at the end\nlast line\n", StringComparison.Ordinal)
+                && !text.Contains('\0') && !text.Contains('�') && !text.Contains('﻿'), $"{name} {head}/{tail}: {text}");
+            Require(Diagnostics.Tail(file, tail).EndsWith("last line\n", StringComparison.Ordinal) && !Diagnostics.Tail(file, tail).Contains('\0'), $"{name} tail {tail}: {Diagnostics.Tail(file, tail)}");
+        }
 });
 Test("NVIDIA MFAA On is named before the flight and in the engine status; Threaded optimization Off is not blamed", () =>
 {
@@ -10509,6 +10527,29 @@ Test("3D audio: the diagnostic package lists the HRTF sets and the module's audi
     Require(Diagnostics.AudioSummary(none, noneSg) is null && !Diagnostics.HasPersonalSets(none, noneSg), "never on, no set: no summary");
     var noneEntries = Diagnostics.CreatePackage(new DiagnosticSources(none, null, noneOptions, null, RuntimeKind.Pimax), "{\"draft\": {\"binauralHrtf\": \"default\"}}", Path.Combine(root, "audio-diag-none", "package.zip"));
     Require(!noneEntries.Any(e => e.Name == "dcs-control/audio.txt"), "no audio.txt: " + string.Join(", ", noneEntries.Select(e => e.Name)));
+});
+Test("3D audio: a set the pilot deleted is not named in the diagnostic package (profiles, the report's message, originals.log)", () =>
+{
+    // Audit 2026-12-08 I1: with no set left, the profile still names it; so do the check's message in the report and the
+    // record of the files Launch DCS once wrote. The patterns run without a set of the pilot's own; the free-word pass not.
+    var state = Path.Combine(root, "audio-diag-deleted", "state"); var sg = Path.Combine(root, "audio-diag-deleted", "Saved Games", "DCS");
+    var options = Make("audio-diag-deleted/Saved Games/DCS/Config/options.lua", "options = {}");
+    Make("audio-diag-deleted/state/draft.json", "{\"profile\": {\"binauralAudio\": true, \"binauralHrtf\": \"Marta Rossi\"}}");
+    Make("audio-diag-deleted/state/originals/originals.log", "2026-12-01 10:00:00 wrote " + Path.Combine(sg, "Scripts", "DcsQvCull", "hrtf", "Marta Rossi.dcshrtf") + "\n2026-12-01 10:00:00 wrote a note about Marta Rossi\n");
+    Require(!Diagnostics.HasPersonalSets(state, sg), "no set of the pilot's own");
+    var zip = Path.Combine(root, "audio-diag-deleted", "package.zip");
+    Diagnostics.CreatePackage(new DiagnosticSources(state, null, options, null, RuntimeKind.Pimax), "{\"issues\": [\"Your HRTF set \\\"Marta Rossi\\\" is missing\"]}", zip);
+    var seen = new List<string>();
+    using (var package = System.IO.Compression.ZipFile.OpenRead(zip))
+        foreach (var entry in package.Entries)
+        {
+            using var reader = new StreamReader(entry.Open());
+            var content = reader.ReadToEnd();
+            seen.Add(entry.FullName);
+            // The free word in originals.log stays: without a set of the pilot's own that pass does not run.
+            Require(!content.Replace("a note about Marta Rossi", "").Contains("Marta Rossi"), entry.FullName + " names a deleted set: " + content);
+        }
+    Require(new[] { "dcs-control/draft.json", "dcs-control/originals/originals.log" }.All(seen.Contains), string.Join(", ", seen));
 });
 Test("3D audio: set names of earlier logs go from the diagnostic package (config line, app.log import, files), generic titles stay words", () =>
 {
