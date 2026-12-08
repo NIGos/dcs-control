@@ -1845,6 +1845,10 @@ void TestPipeline() {
               fdexport::g_learnCopies.load() - lc0 == 6 && fdexport::g_cmpCopies.load() - cc0 == 14 &&
               fdexport::g_preCopies.load() - pc0 == 14,
           "far depth copy point: the decision is cached (no more learning), one copy per view and frame");
+    printf("     copy point state: composite snapshot %s, module checks %llu (differences %llu), table clean %d, lost %llu\n",
+           cmpStateOk ? "same" : "DIFFERENT", static_cast<unsigned long long>(fdexport::g_stateChecks.load() - sc0),
+           static_cast<unsigned long long>(fdexport::g_stateDiffs.load() - sd0), tableClean ? 1 : 0,
+           static_cast<unsigned long long>(fdexport::g_drawLost.load()));
     Check(cmpStateOk && fdexport::g_stateChecks.load() > sc0 && fdexport::g_stateDiffs.load() == sd0 && tableClean &&
               fdexport::g_drawLost.load() == 0,
           "far depth copy point: DCS's bindings identical across the hooked composite draw and the copy after it; "
