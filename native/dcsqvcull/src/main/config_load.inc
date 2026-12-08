@@ -315,6 +315,8 @@ void LoadConfig(bool initial) {
     c.rtmEmptySkip = asked && research;
     if (asked && !research) Log("config: [RtMeasure] EmptySkip=1 ignored: it also needs [Dev] EmptySkipResearch=1 (research only)");
   }
+  // v2 (empty_skip_live.h, empty_skip2.h, empty_skip_watch.h): its own key, default 0 = nothing installed
+  c.rtmEmptySkip2 = GetPrivateProfileIntW(L"RtMeasure", L"EmptySkip2", 0, ini.c_str()) != 0;
   c.rtmEmptyIndirect = GetPrivateProfileIntW(L"RtMeasure", L"EmptyIndirect", 0, ini.c_str()) != 0;
   c.rtmEmptyEvery = (std::max)(1, (std::min)(1000, static_cast<int>(GetPrivateProfileIntW(L"RtMeasure", L"EmptyIndirectEvery", 8, ini.c_str()))));
   c.rtmTerrainRt = GetPrivateProfileIntW(L"RtMeasure", L"TerrainRt", 0, ini.c_str()) != 0;

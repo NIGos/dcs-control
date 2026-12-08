@@ -118,7 +118,7 @@ const NotParts kNotParts[] = {
      "suiteFrameStartGapSec suiteRunnableThreads suiteRunnableThreadsSec suiteRunnableThreadsEvery suiteBenchFrameHeap "
      "billboardVbSpreadTiming billboardVbSpreadTimePasses billboardVbSpreadLogSec billboardVbSpreadBlock asubGpuGridTiming asubGpuGridLogSec "
      "asubGpuGridBlock smallExactOff rtLeanOff smallRt2Timing smallExactLogSec smallExactBlock smallExact2Off suitePassInfoCacheVerify "
-     "suiteCheckBoundCacheVerify rtmLightDiag rtmEmptyIndirect rtmEmptyEvery rtmEmptyOracle rtmEmptyOracleEvery rtmEmptyOracleDump rtmEmptySkip rtmTerrainRt rtmQuadtreeWalk "
+     "suiteCheckBoundCacheVerify rtmLightDiag rtmEmptyIndirect rtmEmptyEvery rtmEmptyOracle rtmEmptyOracleEvery rtmEmptyOracleDump rtmEmptySkip rtmEmptySkip2 rtmTerrainRt rtmQuadtreeWalk "
      "rtmQuadtreeEvery rtmLogSec rtmBlock "
      "suiteBenchFilter suiteBenchCull suiteBenchThreads suiteBenchTimer d3dMeter recorderDetail logCensus perfIntervalSec "
      "reloadFrameTimes vramIntervalSec devTrimAfterFlySec shadowDebugInvert"},
@@ -1034,6 +1034,10 @@ void Run() {
   WriteIni("; no keys\n");
   Load(true);
   Check(!g_cfg.rtmEmptySkip, "EmptySkip: off by default");
+  Check(!g_cfg.rtmEmptySkip2, "EmptySkip2: off by default");
+  WriteIni("[RtMeasure]\r\nEmptySkip2=1\r\n");
+  Load(true);
+  Check(g_cfg.rtmEmptySkip2 && !g_cfg.rtmEmptySkip, "EmptySkip2=1: v2 on (its own key), v1 stays off");
   DeleteFileW(IniPath().c_str());
   RemoveDirectoryW(g_dir.c_str());
 }

@@ -375,6 +375,7 @@ void Build(Scene& s, int count, const int64_t* handles, int props8, int transp, 
 #include "vb_spread_test.h"  // billboard VB spread (identification, copy layout, the WARP draw path through the arm)
 #include "empty_skip_test.h"  // empty terrain buckets: region proof soundness, Inside(), skip gate, live dumps (SKIP when absent)
 #include "empty_skip_live_test.h"  // [RtMeasure] EmptySkip glue: hook decision on a fake manager, learning, arming, verify latches, DCS build check
+#include "empty_skip2_test.h"  // [RtMeasure] EmptySkip2: caller gate, exact locations, signatures, write watch (WARP), read-back latches, R33
 #include "bb_pack_test.h"  // billboard packing (args, layout, VS patch, cache scan, status; WARP: identification + packed draw = stock, latches)
 #include "bb_pack_flat_test.h"  // k16flat: packing in the flat shadow pass with DCS's own flat VS / PS (WARP; QV_BBPK_FLAT_PERF=1: the GPU)
 #include "empty_oracle_test.h"  // empty indirect draws (L2 step 1): the proof on DCS's Parse kernels, the read-only live check
@@ -533,6 +534,7 @@ int main() {
   if (getenv("QV_ESKIP_ONLY")) {  // only the empty terrain bucket tests
     eskiptest::Run();
     eskiplivetest::Run();
+    eskip2test::Run();
     PrintSummary();
     return g_fail ? 1 : 0;
   }
@@ -2336,6 +2338,7 @@ int main() {
   vbsptest::Run();  // billboard VB spread (pure parts, the WARP draw path through the arm)
   eskiptest::Run();  // empty terrain buckets: region proof and skip gate
   eskiplivetest::Run();  // [RtMeasure] EmptySkip glue (fake manager, learning, arming, verify latches, DCS build check)
+  eskip2test::Run();  // [RtMeasure] EmptySkip2 (REVIEW-3 §4: one check group per weakness; WARP watch and read-back)
   sx2test::Run();  // small exact 2: pass records and the tone-map check cache against the paths they replace
   bbpktest::Run();  // billboard packing (pure parts and the patch, packed draw = stock on WARP, the safety latches, rescan)
   bbflattest::Run();  // k16flat: packing in the flat shadow pass with DCS's own flat VS / PS (this PC's cache; else SKIP)

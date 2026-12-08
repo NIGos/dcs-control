@@ -109,10 +109,16 @@ inline std::shared_ptr<const Proof> MakeProof(const eoracle::Tables& t, uint64_t
 }
 
 // Why a chain is not armed (counted per pass for the log line).
-enum Why : int { kArmed = 0, kOff, kLatched, kNoProof, kNothingProven, kOutside, kTables, kListNew, kBlockChanged, kWhyN };
+// v2 ([RtMeasure] EmptySkip2, empty_skip_live.h) adds the reasons from kStale on.
+enum Why : int {
+  kArmed = 0, kOff, kLatched, kNoProof, kNothingProven, kOutside, kTables, kListNew, kBlockChanged,
+  kStale, kCover, kWritable, kR33, kNoReadback, kBusy, kWhyN
+};
 inline const char* WhyName(int w) {
   static const char* const k[kWhyN] = {"armed", "off", "latched", "no proof", "nothing proven", "camera outside region",
-                                       "tables changed", "block not in proof", "block changed"};
+                                       "tables changed", "block not in proof", "block changed", "inputs not fresh",
+                                       "write watch gap", "input GPU-writable", "cascade cache refresh",
+                                       "no read-back room", "block cache busy"};
   return w >= 0 && w < kWhyN ? k[w] : "?";
 }
 
@@ -139,6 +145,12 @@ class Gate {
   }
   void Disarm(int pass) {
     if (pass >= 0 && pass < kPasses) armed_[pass] = nullptr;
+  }
+  // render thread (v2): a chain of `pass` not armed for a reason found before Arm (counted like Arm's own reasons)
+  void Refuse(int pass, int why) {
+    if (pass < 0 || pass >= kPasses || why <= kArmed || why >= kWhyN) return;
+    armed_[pass] = nullptr;
+    ++why_[pass][why];
   }
   // render thread, per sub DCS is about to draw: true = answer "no instances" (DCS skips the sub).
   bool Skip(int pass, uint32_t bucket) {
