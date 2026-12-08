@@ -8,9 +8,10 @@
 //   - optionally ("cold", the default first mode) a 256 MiB buffer copy runs between the write and the copy, so the
 //     source is not served from the L2 cache the write just filled ("hot" runs without it; both are printed);
 // and the copy alone sits between two timestamps (the write and the L2 flush are outside them).
-// Sanity: every result is checked against the adapter's memory bandwidth. A copy moves its bytes twice (read + write);
-// a p50 whose (read + write) rate is above the bandwidth is not a measurement (metadata copy, timer error): the case
-// prints INVALID and the program exits 4. The bandwidth comes from --max-gbps or a table of known adapters (no guess:
+// Sanity: the written, L2-flushed results are checked against the adapter's memory bandwidth. A copy moves its bytes
+// twice (read + write); such a p50 whose (read + write) rate is above the bandwidth is not a measurement (metadata copy,
+// timer error): the case prints INVALID and the program exits 4. Hot rows may exceed it legitimately (a texture that
+// fits the L2 is read from the cache) and are only labelled. The bandwidth comes from --max-gbps or a table of known adapters (no guess:
 // an unknown adapter without --max-gbps refuses to report, exit 5). A control case copies an UNWRITTEN source the same
 // way and is printed for comparison only (it is expected to be impossibly fast).
 // It also reads one 4x4 block of the destination back after the last copy of each case and checks the pattern.
@@ -286,11 +287,16 @@ int main(int argc, char** argv) {
             const double gbps = 2.0 * static_cast<double>(bytes) / (p(0.5) * 1e3); // read + write
             const bool over = gbps > max_gbps;
             const char* label = mode == 0 ? "written, L2 flushed" : mode == 1 ? "written, hot" : "CONTROL unwritten";
+            // Only the L2-flushed written rows are bound by DRAM bandwidth. A hot row of a texture that fits the L2 (the
+            // 5090's 96 MB: focus 30.6 MB, periphery 9.2 MB) is read from the cache the write just filled, so it may be
+            // faster than DRAM; it is printed as an L2 figure, not a validity failure (backlog 20261208-0157 flagged
+            // focus hot 4052 GB/s / periphery hot 1982 GB/s as INVALID). The control is informational only.
+            const char* verdict = mode == 2 ? (over ? "(above bandwidth, as expected: not a measurement)" : "(control)")
+                : mode == 1 ? (over ? "(above DRAM bandwidth: served from L2, not a DRAM figure)" : "ok")
+                            : over ? "INVALID: above the memory bandwidth" : "ok";
             std::printf("%-48s %-20s %7.1f MB  n=%zu  p10 %7.1f  p50 %7.1f  p90 %7.1f  max %7.1f us  %6.0f GB/s r+w at p50  %s\n",
-                c.name, label, static_cast<double>(bytes) / 1e6, us.size(), p(0.1), p(0.5), p(0.9), us.back(), gbps,
-                mode == 2 ? (over ? "(above bandwidth, as expected: not a measurement)" : "(control)")
-                          : over ? "INVALID: above the memory bandwidth" : "ok");
-            if (mode != 2 && over) invalid = true;
+                c.name, label, static_cast<double>(bytes) / 1e6, us.size(), p(0.1), p(0.5), p(0.9), us.back(), gbps, verdict);
+            if (mode == 0 && over) invalid = true;
         }
     }
     std::printf("%s\n", invalid ? "RESULT INVALID (a result above the memory bandwidth or a wrong destination)" : "RESULT VALID");

@@ -2,7 +2,8 @@
 <#
   REVIEW-3 §5 (A3): build and run the GPU copy bench (copybench.cpp): full-texture copies of the sizes OFXR copies, the
   source written by a draw before every copy, L2 flushed or hot, an unwritten-source control, and a bandwidth sanity
-  check (a result above the adapter's memory bandwidth is INVALID, exit 4).
+  check (a written, L2-flushed result above the adapter's memory bandwidth is INVALID, exit 4; hot rows may exceed it
+  from the L2 and are only labelled; the control is informational).
   pwsh -File tools\bench\copybench\run.ps1 [-Rounds 6] [-PerRound 40] [-MaxGbps <GB/s>] [-BuildOnly]
   The exe goes to <main checkout>\artifacts\bench-bin\copybench (not in git); the output to its run-<time>.txt.
   Running (not building) uses the GPU: it refuses while artifacts\.lane\pilot-busy.flag exists, while DCS.exe runs, or
