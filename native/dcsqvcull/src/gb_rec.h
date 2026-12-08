@@ -4419,6 +4419,7 @@ int ExecSegment(PassCtx& pc, int k) {
     const bool t9 = pc.verify == 2;
     if (t9) defrec::Capture(g_ctx, &before);
     const int64_t e0 = defrec::Qpc();
+    const defrec::OwnedWritesEcl owned;  // the lists write tagged buffers only (deferred_rec.h List writes)
     if (redo) {
       g_ctx->ExecuteCommandList(j.redoCl[k], TRUE);
       sl.st.redoExecuted++;

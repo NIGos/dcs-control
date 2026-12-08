@@ -4232,11 +4232,13 @@ void FirstCaster(PassCtx& pc) {
               : nullptr;
       if (nested) {
         g_nestNs.fetch_add(NsSince(e0), std::memory_order_relaxed);
+        const defrec::OwnedWritesEcl owned;  // the lists write tagged buffers only (deferred_rec.h List writes)
         g_ctx->ExecuteCommandList(nested, TRUE);
         nested->Release();
         g_nestPasses.fetch_add(1, std::memory_order_relaxed);
         g_nestLists.fetch_add(static_cast<uint64_t>(lists), std::memory_order_relaxed);
       } else {
+        const defrec::OwnedWritesEcl owned;  // the lists write tagged buffers only (deferred_rec.h List writes)
         for (ID3D11CommandList* l : pc.cl)
           if (l) g_ctx->ExecuteCommandList(l, TRUE);
       }
@@ -5542,6 +5544,7 @@ bool Install() {
   static_assert(kThreads * kSlots <= defrec::Pool::kMaxWorkers, "a worker per cascade thread");
   for (int w = 0; w < kThreads * kSlots; ++w)
     if (!g_offBuf[w] && !CreateOffsets(dev, &g_offBuf[w], &g_offSrv[w])) return fail("no t127 offset buffers");
+    else defrec::TagListOwned(g_offBuf[w]);  // Mapped inside the lists (deferred_rec.h List writes)
   defrec::PoolConfig pc;
   pc.workers = kThreads * kSlots;
   pc.cb.mode = cbMode;

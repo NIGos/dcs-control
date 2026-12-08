@@ -9,6 +9,9 @@
 //   - b10 / b11 freshness: shadows with byte coverage per watch epoch (pure, and through the watch on WARP).
 //   - a read-back mismatch disarms: WARP args records read back (count 0 passes; count > 0 and another bucket latch).
 //   - R33: never armed while the cascade cache refreshes a slice; a latch makes it redraw.
+//   - the live table of 2026-12-08 (RunLiveTable): the split filter's hooks over ExecuteCommandList / Swap first, d3d11
+//     toggles at and between checks, command lists (DCS's, this payload's, a recorder's), an unknown hook named; and an
+//     upload under a predicate (W1's water blocks) never taken into a shadow.
 #pragma once
 
 namespace eskip2test {
@@ -591,10 +594,13 @@ inline void RunWarp() {
     ID3D11DeviceContext* dc = nullptr;
     W.d->CreateDeferredContext(0, &dc);
     ID3D11CommandList* cl = nullptr;
-    if (dc && SUCCEEDED(dc->FinishCommandList(FALSE, &cl)) && cl) c->ExecuteCommandList(cl, TRUE), cl->Release();
+    if (dc && SUCCEEDED(dc->FinishCommandList(FALSE, &cl)) && cl) {
+      const defrec::OwnedWritesEcl owned;  // a recorder's list (writes only tagged buffers)
+      c->ExecuteCommandList(cl, TRUE), cl->Release();
+    }
     printf("  empty skip2 watch: Flush + own ExecuteCommandList: repairs %llu\n", (unsigned long long)(c_repairs.load() - rep0));
     Check(Covered() && g_gaps == 1 && c_repairs.load() > rep0,
-          "empty skip2 watch: a real d3d11 toggle inside Flush / our ExecuteCommandList: put back at once, no gap");
+          "empty skip2 watch: a real d3d11 toggle inside Flush / a recorder's ExecuteCommandList: put back at once, no gap");
     c->UpdateSubresource(list, 0, &bx, data, 0, 0);
     Check(Last(5, kUpdate, 8, 16), "empty skip2 watch: after the repair the next write is seen");
     const uint64_t ep = Epoch();
@@ -680,6 +686,38 @@ inline void RunWarp() {
     c->UpdateSubresource(list, 0, nullptr, data, 0, 0), c->UpdateSubresource(cb11, 0, nullptr, data + 16, 0, 0);
     if (SUCCEEDED(c->Map(cb10, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) memcpy(m.pData, data, 800), c->Unmap(cb10, 0);
     Check(V2Inputs(sr, list, cbs, 16, bc) == eskip::kArmed, "empty skip2 b10 / b11: all rewritten after the gap: current");
+    // W1's predicated water block (w1_water.h BeginUnpred: SetPredication around DCS's uploads): the GPU may drop an
+    // UpdateSubresource made under a predicate, so the shadow must not take its bytes
+    {
+      ID3D11Predicate* pr = nullptr;
+      D3D11_QUERY_DESC qd{D3D11_QUERY_OCCLUSION_PREDICATE, 0};
+      W.d->CreatePredicate(&qd, &pr);
+      if (pr) {
+        c->Begin(pr), c->End(pr);
+        const uint64_t pc0 = c_predicated.load();
+        uint8_t other[1008];
+        for (int i = 0; i < 1008; ++i) other[i] = static_cast<uint8_t>(i * 13 + 5);
+        c->SetPredication(pr, FALSE);
+        c->UpdateSubresource(cb11, 0, nullptr, other, 0, 0);
+        c->SetPredication(nullptr, FALSE);
+        Check(c_predicated.load() == pc0 + 1 && V2Inputs(sr, list, cbs, 16, bc) == eskip::kStale,
+              "empty skip2 b11: an UpdateSubresource under a predicate (W1's water block): its bytes not taken, b11 unknown");
+        // then W1's unpredicated replay or DCS's next uploads, at the glue's check. On WARP d3d11 also switches its
+        // table inside calls the watch does not wrap here (the query's End, an upload): such a gap makes every shadow
+        // unknown again, and the next round of uploads settles them (at most a few rounds).
+        int again = eskip::kStale;
+        for (int round = 0; round < 4 && again != eskip::kArmed; ++round) {
+          eswatch::Check(c);
+          c->UpdateSubresource(list, 0, nullptr, data, 0, 0);
+          if (SUCCEEDED(c->Map(cb10, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) memcpy(m.pData, data, 800), c->Unmap(cb10, 0);
+          c->UpdateSubresource(cb11, 0, nullptr, data + 16, 0, 0);
+          again = V2Inputs(sr, list, cbs, 16, bc);
+        }
+        Check(again == eskip::kArmed && !memcmp(fastp::g_v2Cb11.bytes.data(), data + 16, 1008),
+              "empty skip2 b11: written again without a predicate: known, current");
+        pr->Release();
+      } else QvSkip("empty skip2 b11: no occlusion predicate on WARP\n");
+    }
     // a table write: its mirror is stale, the generation moves (every proof made before is void)
     mt->vseq = mt->wseq.load();
     const uint64_t g1 = eskiplive::g_dataGen.load();
@@ -815,6 +853,34 @@ inline void RunWarp() {
     Check(!Answer2(true, im, 0, 0, retVf8) && c2_notInItem.load() == 1 && g_itemWant.empty(),
           "empty skip2 read-back: a skip outside a vt[8] wrapper: copied at once");
     Check(pump(c2_judged, 1) && !g_gate.Latched(), "empty skip2 read-back: ... and verified");
+    // a skip whose read-back copy is issued under a predicate (W1's water block): D3D11 drops a predicated
+    // CopySubresourceRegion, and the reused staging slot would keep an older frame's "count 0" (a false verify). Here
+    // the record has 3 instances: only a copy that really ran can latch.
+    {
+      Check(session() && arm(), "empty skip2 read-back: new session, armed");
+      setRec(0, 3, 20);
+      ID3D11Predicate* pr = nullptr;
+      D3D11_QUERY_DESC qd{D3D11_QUERY_OCCLUSION_PREDICATE, 0};
+      W.d->CreatePredicate(&qd, &pr);
+      if (pr) {
+        c->Begin(pr), c->End(pr);      // nothing drawn: the predicate's data is FALSE
+        c->SetPredication(pr, FALSE);  // calls are dropped while the data is FALSE
+        BeforeItem();
+        Answer2(true, im, 0, 0, retVf8);
+        AfterItem();
+        ID3D11Predicate* now = nullptr;
+        BOOL nv = TRUE;
+        c->GetPredication(&now, &nv);
+        const bool restored = now == pr && nv == FALSE;
+        if (now) now->Release();
+        c->SetPredication(nullptr, FALSE);
+        Check(restored && c2_rbUnpredicated.load() == 1,
+              "empty skip2 read-back: under a predicate the copy runs unpredicated, the predicate put back exactly");
+        Check(pump(c2_judged, 1) && g_gate.Latched() && strstr(g_gate.LatchWhy(), "had instances") && g_latchInfo.count == 3,
+              "empty skip2 read-back: ... the skipped record's real count read back (3 instances): latched");
+        pr->Release();
+      } else QvSkip("empty skip2 read-back: no occlusion predicate on WARP\n");
+    }
     ResetForTests();
     g_caller.Clear();
     g_argsOf.addRef = nullptr, g_argsOf.release = nullptr;
@@ -831,6 +897,358 @@ inline void RunWarp() {
   W.Release();
 }
 
+// ---- WARP: the live table of 2026-12-08 (first EmptySkip2 flight: covered=0, refused = 2 x gaps, skipped=0) ---------
+// The split filter hooks ExecuteCommandList and SwapDeviceContextState on DCS's context before the watch installs, and
+// d3d11 rewrites the toggled entries between checks (a toggle inside a call the watch does not wrap) and at the toggle
+// points. The watch must be covered under the split filter's hooks, repair a toggle at a toggle point without a gap,
+// call a toggle or a write-back between two checks a gap (then be covered again), and still see DCS's own command
+// lists through the split filter's hook as a gap.
+// A caller outside this image ("DCS"): calls ctx->vtable[slot](ctx, rdx, r8) from a VirtualAlloc'd stub.
+struct ForeignCaller {
+  uint8_t* p = nullptr;
+  bool Make(int slot) {
+    p = static_cast<uint8_t*>(VirtualAlloc(nullptr, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+    if (!p) return false;
+    const int32_t disp = slot * 8;
+    uint8_t code[] = {0x48, 0x83, 0xec, 0x28,              // sub rsp, 28h
+                      0x48, 0x8b, 0x01,                    // mov rax, [rcx]
+                      0xff, 0x90, 0, 0, 0, 0,              // call [rax + disp32]
+                      0x48, 0x83, 0xc4, 0x28,              // add rsp, 28h
+                      0xc3};                               // ret
+    memcpy(code + 9, &disp, 4);
+    memcpy(p, code, sizeof code);
+    DWORD old;
+    VirtualProtect(p, 4096, PAGE_EXECUTE_READ, &old);
+    FlushInstructionCache(GetCurrentProcess(), p, 4096);
+    return true;
+  }
+  void Ecl(ID3D11DeviceContext* c, ID3D11CommandList* l, BOOL restore) {
+    reinterpret_cast<void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*, ID3D11CommandList*, BOOL)>(p)(c, l, restore);
+  }
+  ~ForeignCaller() {
+    if (p) VirtualFree(p, 0, MEM_RELEASE);
+  }
+};
+// A hook of this image the watch does not know (an unregistered co-tenant): forwards to d3d11's Swap entry.
+void* volatile g_unknownSwapOrig = nullptr;
+void STDMETHODCALLTYPE UnknownSwapHook(ID3D11DeviceContext1* c, ID3DDeviceContextState* s, ID3DDeviceContextState** p) {
+  reinterpret_cast<void(STDMETHODCALLTYPE*)(ID3D11DeviceContext1*, ID3DDeviceContextState*, ID3DDeviceContextState**)>(
+      g_unknownSwapOrig)(c, s, p);
+}
+
+inline void RunLiveTable() {
+  Warp W;
+  if (!W.Make()) {
+    QvSkip("empty skip2 live table: no WARP device\n");
+    return;
+  }
+  using namespace eswatch;
+  ID3D11DeviceContext* c = W.c;
+  ID3D11Buffer* norm = W.Buf(16, D3D11_USAGE_DEFAULT, D3D11_BIND_CONSTANT_BUFFER, 0);
+  const uint32_t z4[4] = {};
+  c->UpdateSubresource(norm, 0, nullptr, z4, 0, 0);  // d3d11's normal entries
+  // the split filter's hooks as live: on DCS's context before the watch (its own state left alone: not "DCS's" here)
+  sfilt::Ctx* const saveSf = sfilt::g_ctx.load();
+  sfilt::g_ctx = nullptr;
+  auto* const saveAfter = sfilt::g_afterEcl.load();
+  auto* const saveProbe = sfilt::g_afterEclProbe.load();
+  sfilt::g_afterEcl = nullptr, sfilt::g_afterEclProbe = nullptr;
+  void** const vt = *reinterpret_cast<void***>(c);
+  const int sE = DcsQv_ContextSlot("ExecuteCommandList"), sS = DcsQv_ContextSlot("SwapDeviceContextState");
+  constexpr int hE = sfilt::kHExecuteCommandList, hS = sfilt::kHSwap;
+  void* const saveOrigE = sfilt::g_orig[hE];
+  void* const saveOrigS = sfilt::g_orig[hS];
+  void* const d3dE = vt[sE];
+  void* const d3dS = vt[sS];
+  sfilt::g_orig[hE] = d3dE, sfilt::g_orig[hS] = d3dS;
+  d3ds::WriteTablePointer(&vt[sE], sfilt::kHooks[hE]);
+  d3ds::WriteTablePointer(&vt[sS], sfilt::kHooks[hS]);
+
+  ResetCountersForTests();
+  g_onWrite = &OnW, g_onGap = &OnG;
+  g_recs.clear(), g_gaps = 0;
+  Install(c);
+  printf("  %s\n", Line().c_str());
+  Check(g_live.load() && Covered() && c_refused.load() == 0 && vt[sE] == sfilt::kHooks[hE] &&
+            sfilt::g_orig[hE] == g_thunk[wEcl] && sfilt::g_orig[hS] == g_thunk[wSwap],
+        "empty skip2 live table: the split filter's ExecuteCommandList / SwapDeviceContextState hooks there first: "
+        "the watch goes in under them, covered, nothing refused");
+  const bool c1 = eswatch::Check(c), c2 = eswatch::Check(c);
+  Check(c1 && c2 && g_gaps == 1, "empty skip2 live table: two checks in a row: covered since the last check (no gap)");
+
+  // an empty command list of a deferred context (WARP toggles d3d11's table on Flush in one state, on
+  // ExecuteCommandList in another: empty_oracle_test.h), and a buffer list watched as the chain's t9
+  ID3D11DeviceContext* dc = nullptr;
+  W.d->CreateDeferredContext(0, &dc);
+  auto emptyList = [&]() {
+    ID3D11CommandList* l = nullptr;
+    return dc && SUCCEEDED(dc->FinishCommandList(FALSE, &l)) ? l : nullptr;
+  };
+  ID3D11Buffer* t9 = W.Srv(64, 4);
+  Watch(5, t9, kList);
+
+  // d3d11 toggles inside a toggle point we wrap (Flush, a recorder's ExecuteCommandList): repaired there, not a gap
+  {
+    const uint64_t rep0 = c_repairs.load();
+    c->UpdateSubresource(norm, 0, nullptr, z4, 0, 0);  // some work to submit
+    c->Flush();
+    if (ID3D11CommandList* l = emptyList()) {
+      const defrec::OwnedWritesEcl owned;
+      c->ExecuteCommandList(l, TRUE), l->Release();
+    }
+    const bool ok = eswatch::Check(c);
+    Check(ok && g_gaps == 1 && c_repairs.load() > rep0,
+          "empty skip2 live table: d3d11 toggles inside Flush / a recorder's list (split filter's hooks in place): "
+          "repaired, the check covered");
+  }
+  // d3d11 toggles inside a call the watch does not wrap (here: d3d11's own Flush / ExecuteCommandList entries, called
+  // past our hooks)
+  {
+    c->UpdateSubresource(norm, 0, nullptr, z4, 0, 0);
+    reinterpret_cast<void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*)>(g_orig[wFlush])(c);
+    if (Covered())
+      if (ID3D11CommandList* l = emptyList())
+        reinterpret_cast<void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*, ID3D11CommandList*, BOOL)>(g_orig[wEcl])(c, l, TRUE),
+            l->Release();
+    const bool lostNow = !Covered();
+    const std::string why = WhyUncovered();
+    const bool chk = eswatch::Check(c);
+    printf("  toggled between checks: lost=%d, reason \"%s\"\n", lostNow ? 1 : 0, why.c_str());
+    Check(lostNow && !chk && g_gaps == 2 && c_lost[kLostToggled].load() == 1 && strstr(why.c_str(), "after-flush"),
+          "empty skip2 live table: a toggle inside a call the watch does not wrap: the check says gap, reason 'after-flush'");
+    Check(eswatch::Check(c) && g_gaps == 2, "empty skip2 live table: ... repaired at that check, the next check covered");
+  }
+  // d3d11's normal entry written back between two checks (the first call through a toggled entry)
+  {
+    d3ds::WriteTablePointer(&g_vt[g_slot[wCopy]], g_orig[wCopy]);
+    const bool chk = eswatch::Check(c);
+    Check(!chk && g_gaps == 3 && c_lost[kLostNormal].load() == 1 && eswatch::Check(c),
+          "empty skip2 live table: d3d11's normal entry back between two checks: a gap, then covered");
+  }
+  // a toggle point that runs while an entry is lost: a gap there (never a repair counted as safe)
+  {
+    d3ds::WriteTablePointer(&g_vt[g_slot[wUpdate]], g_orig[wUpdate]);
+    c->Flush();
+    Check(g_gaps == 4 && !strcmp(g_lastGap, "a toggle point ran while an entry was lost") && Covered() &&
+              eswatch::Check(c),
+          "empty skip2 live table: a toggle point with an entry already lost: a gap, covered after it");
+  }
+  // the split filter re-hooks over us (its re-hook takes the slot's entry, our thunk, as its original)
+  {
+    d3ds::WriteTablePointer(&vt[sE], sfilt::g_orig[hE]);  // its withdraw: our thunk at the head
+    const bool a = eswatch::Check(c);
+    sfilt::g_orig[hE] = vt[sE];
+    d3ds::WriteTablePointer(&vt[sE], sfilt::kHooks[hE]);
+    const bool b = eswatch::Check(c);
+    Check(a && b && g_gaps == 4, "empty skip2 live table: the split filter withdraws and re-hooks over the thunk: covered throughout");
+  }
+  // command lists through the split filter's hook. DCS's (a caller outside this image): a gap. This payload's outside
+  // a recorder's scope: a gap (it may hold DCS's commands or other writes). A recorder's (tagged writes only): no gap,
+  // unless a watched buffer carries the tag.
+  {
+    ForeignCaller dcs;
+    const uint64_t f0 = c_foreignEcl.load(), o0 = c_ownedEcl.load();
+    ID3D11CommandList* cl = dcs.Make(sE) ? emptyList() : nullptr;
+    if (cl) dcs.Ecl(c, cl, TRUE), cl->Release();
+    Check(c_foreignEcl.load() == f0 + 1 && g_gaps == 5 && sfilt::t_eclCaller == nullptr,
+          "empty skip2 live table: DCS's command list through the split filter's hook: seen as DCS's, a gap");
+    Check(eswatch::Check(c), "empty skip2 live table: ... covered after it");
+    // a list of this payload that writes the watched t9 (as a replayed DCS upload would), executed outside any scope
+    uint8_t bytes[64];
+    for (int i = 0; i < 64; ++i) bytes[i] = static_cast<uint8_t>(i * 3 + 1);
+    if (dc) dc->UpdateSubresource(t9, 0, nullptr, bytes, 0, 0);
+    if ((cl = emptyList())) c->ExecuteCommandList(cl, TRUE), cl->Release();
+    Check(c_foreignEcl.load() == f0 + 1 && g_gaps == 6 &&
+              strstr(g_lastGap, "outside a recorder's scope"),
+          "empty skip2 live table: this payload's command list outside a recorder's scope (it writes t9): a gap");
+    Check(eswatch::Check(c), "empty skip2 live table: ... covered after it");
+    // a recorder's list: it writes only a tagged ring buffer; nothing watched is tagged
+    ID3D11Buffer* ring = W.Buf(256, D3D11_USAGE_DYNAMIC, D3D11_BIND_CONSTANT_BUFFER, D3D11_CPU_ACCESS_WRITE);
+    defrec::TagListOwned(ring);
+    D3D11_MAPPED_SUBRESOURCE m{};
+    if (dc && ring && SUCCEEDED(dc->Map(ring, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) memcpy(m.pData, bytes, 64), dc->Unmap(ring, 0);
+    if ((cl = emptyList())) {
+      const defrec::OwnedWritesEcl owned;
+      c->ExecuteCommandList(cl, TRUE), cl->Release();
+    }
+    Check(g_gaps == 6 && c_ownedEcl.load() == o0 + 1 && eswatch::Check(c) && defrec::t_ownedWritesEcl == 0,
+          "empty skip2 live table: a recorder's command list (tagged ring writes only): not a gap, covered");
+    // the same, with a watched buffer that carries the tag (a recorder's buffer bound as a chain input)
+    Watch(6, ring, kCb10);
+    if ((cl = emptyList())) {
+      const defrec::OwnedWritesEcl owned;
+      c->ExecuteCommandList(cl, TRUE), cl->Release();
+    }
+    Check(g_gaps == 7 && strstr(g_lastGap, "a watched buffer is one it writes"),
+          "empty skip2 live table: a recorder's command list while a watched buffer is tagged: a gap");
+    Watch(6, nullptr, kCb10);
+    SafeRel(ring);
+  }
+  // a hook of this payload the watch does not know, over its Swap chain: not covered, refused, named in the log
+  {
+    const uint64_t r0 = c_refused.load();
+    g_unknownSwapOrig = vt[sS];
+    d3ds::WriteTablePointer(&vt[sS], reinterpret_cast<void*>(&UnknownSwapHook));
+    const bool chk = eswatch::Check(c);
+    const std::string why = WhyUncovered();
+    printf("  unknown hook: reason \"%s\"\n", why.c_str());
+    Check(!chk && !Covered() && c_refused.load() > r0 && c_lost[kLostOurs].load() == 1 &&
+              strstr(why.c_str(), "now SwapDeviceContextState") && strstr(why.c_str(), "cannot sit under"),
+          "empty skip2 live table: an unknown hook of ours over the Swap chain: refused, not covered, the reason names it");
+    const int gapsThen = g_gaps;
+    d3ds::WriteTablePointer(&vt[sS], g_unknownSwapOrig);  // it leaves, putting back what it found (the split filter's)
+    Check(eswatch::Check(c) && g_gaps == gapsThen && Covered(),
+          "empty skip2 live table: ... gone again: covered at the next check (its time was one gap)");
+  }
+  printf("  %s\n", Line().c_str());
+
+  Uninstall();
+  Check(vt[sE] == sfilt::kHooks[hE] && sfilt::g_orig[hE] == d3dE && vt[sS] == sfilt::kHooks[hS] && sfilt::g_orig[hS] == d3dS,
+        "empty skip2 live table: uninstalled under the split filter: its hooks stay, forwarding to d3d11 again");
+  // the back-off (block 2: never covered, a repair at every check for nothing): an entry that stays refused takes the
+  // watch out after g_giveUpSec, for the session
+  {
+    ResetCountersForTests();
+    const bool in = Install(c) && eswatch::Check(c);
+    g_unknownSwapOrig = vt[sS];
+    d3ds::WriteTablePointer(&vt[sS], reinterpret_cast<void*>(&UnknownSwapHook));
+    const bool first = eswatch::Check(c);  // refused, but covered a moment ago: still installed
+    const bool stillLive = g_live.load() && !g_gaveUp.load();
+    g_giveUpSec = 0.0;
+    const bool second = eswatch::Check(c);  // no covered check for longer than g_giveUpSec: out
+    printf("  back-off: %s\n", Line().c_str());
+    Check(in && !first && stillLive && !second && g_gaveUp.load() && !g_live.load() &&
+              strstr(g_gaveUpWhy, "SwapDeviceContextState"),
+          "empty skip2 back-off: a slot refused for longer than g_giveUpSec: the watch takes itself out, reason kept");
+    Check(!Install(c) && !g_live.load() && !eswatch::Check(c) && vt[sE] == sfilt::kHooks[hE] && sfilt::g_orig[hE] == d3dE &&
+              vt[g_slot[wMap]] == g_orig[wMap],
+          "empty skip2 back-off: never installed again this session; d3d11's entries back (the split filter's forward too)");
+    d3ds::WriteTablePointer(&vt[sS], g_unknownSwapOrig);
+    // the Swap thunk under the unknown hook could not be reached: it stays, forwarding only (never observing)
+    Check(sfilt::g_orig[hS] == d3dS || (sfilt::g_orig[hS] == g_thunk[wSwap] && g_orig[wSwap] == d3dS),
+          "empty skip2 back-off: an unreachable thunk is left forwarding to d3d11");
+    sfilt::g_orig[hS] = d3dS;
+  }
+  d3ds::WriteTablePointer(&vt[sE], d3dE), d3ds::WriteTablePointer(&vt[sS], d3dS);
+  sfilt::g_orig[hE] = saveOrigE, sfilt::g_orig[hS] = saveOrigS;
+  sfilt::g_afterEcl = saveAfter, sfilt::g_afterEclProbe = saveProbe;
+  sfilt::g_ctx = saveSf;
+  ResetCountersForTests();
+  g_onWrite = nullptr, g_onGap = nullptr;
+  SafeRel(norm), SafeRel(t9), SafeRel(dc);
+  W.Release();
+}
+
+// ---- the recorders' convention (deferred_rec.h "List writes"): every buffer write recorded into a list goes to a
+// tagged buffer. Verified by hooking the deferred context's write entries while the constant-buffer ring runs in each
+// of its modes; a write into an untagged buffer is counted (and a deliberate one must be). A new write site that
+// breaks the convention in the ring fails here.
+namespace ringverify {
+ID3D11DeviceContext* g_dc = nullptr;
+int g_tagged = 0, g_untagged = 0;
+enum { kMap = 0, kUpd, kUpd1, kCopy, kCopyReg, kCopyReg1, kN };
+const char* const kNames[kN] = {"Map", "UpdateSubresource", "UpdateSubresource1", "CopyResource", "CopySubresourceRegion",
+                                "CopySubresourceRegion1"};
+int g_s[kN];
+void* g_o[kN];
+inline void Seen(void* c, ID3D11Resource* r) {
+  if (c == g_dc) (defrec::ListOwned(r) ? g_tagged : g_untagged)++;
+}
+HRESULT STDMETHODCALLTYPE HMap(ID3D11DeviceContext* c, ID3D11Resource* r, UINT s, D3D11_MAP t, UINT f, D3D11_MAPPED_SUBRESOURCE* m) {
+  if (t != D3D11_MAP_READ) Seen(c, r);
+  return reinterpret_cast<eswatch::MapFn>(g_o[kMap])(c, r, s, t, f, m);
+}
+void STDMETHODCALLTYPE HUpd(ID3D11DeviceContext* c, ID3D11Resource* r, UINT s, const D3D11_BOX* b, const void* p, UINT rp, UINT dp) {
+  Seen(c, r);
+  reinterpret_cast<eswatch::UpdFn>(g_o[kUpd])(c, r, s, b, p, rp, dp);
+}
+void STDMETHODCALLTYPE HUpd1(ID3D11DeviceContext1* c, ID3D11Resource* r, UINT s, const D3D11_BOX* b, const void* p, UINT rp,
+                             UINT dp, UINT fl) {
+  Seen(c, r);
+  reinterpret_cast<eswatch::Upd1Fn>(g_o[kUpd1])(c, r, s, b, p, rp, dp, fl);
+}
+void STDMETHODCALLTYPE HCopy(ID3D11DeviceContext* c, ID3D11Resource* d, ID3D11Resource* s) {
+  Seen(c, d);
+  reinterpret_cast<eswatch::CopyFn>(g_o[kCopy])(c, d, s);
+}
+void STDMETHODCALLTYPE HCopyReg(ID3D11DeviceContext* c, ID3D11Resource* d, UINT ds, UINT x, UINT y, UINT z, ID3D11Resource* s,
+                                UINT ss, const D3D11_BOX* b) {
+  Seen(c, d);
+  reinterpret_cast<eswatch::CopyRegFn>(g_o[kCopyReg])(c, d, ds, x, y, z, s, ss, b);
+}
+void STDMETHODCALLTYPE HCopyReg1(ID3D11DeviceContext1* c, ID3D11Resource* d, UINT ds, UINT x, UINT y, UINT z,
+                                 ID3D11Resource* s, UINT ss, const D3D11_BOX* b, UINT fl) {
+  Seen(c, d);
+  reinterpret_cast<eswatch::CopyReg1Fn>(g_o[kCopyReg1])(c, d, ds, x, y, z, s, ss, b, fl);
+}
+void* const kH[kN] = {reinterpret_cast<void*>(&HMap),    reinterpret_cast<void*>(&HUpd),
+                      reinterpret_cast<void*>(&HUpd1),   reinterpret_cast<void*>(&HCopy),
+                      reinterpret_cast<void*>(&HCopyReg), reinterpret_cast<void*>(&HCopyReg1)};
+}  // namespace ringverify
+
+inline void RunRingWritesTagged() {
+  Warp W;
+  if (!W.Make()) {
+    QvSkip("empty skip2 recorder writes: no WARP device\n");
+    return;
+  }
+  using namespace ringverify;
+  const defrec::Caps caps = defrec::QueryCaps(W.d);
+  ID3D11DeviceContext* dc = nullptr;
+  if (FAILED(W.d->CreateDeferredContext(0, &dc)) || !dc) {
+    QvSkip("empty skip2 recorder writes: no deferred context\n");
+    W.Release();
+    return;
+  }
+  g_dc = dc, g_tagged = 0, g_untagged = 0;
+  void** const vt = *reinterpret_cast<void***>(dc);
+  for (int k = 0; k < kN; ++k) {
+    g_s[k] = DcsQv_ContextSlot(kNames[k]);
+    g_o[k] = vt[g_s[k]];
+    d3ds::WriteTablePointer(&vt[g_s[k]], kH[k]);
+  }
+  bool listsOk = true;
+  int modes = 0;
+  for (defrec::CbMode mode : {defrec::CbMode::kDiscard, defrec::CbMode::kOffsets, defrec::CbMode::kUpdatePlain}) {
+    defrec::CbRing ring;
+    defrec::CbConfig cc;
+    cc.mode = mode;
+    cc.plainReserve = 8;
+    ring.Init(W.d, dc, caps, cc);
+    if (ring.Mode() != mode) {
+      ring.Release();
+      continue;  // kOffsets without ConstantBufferOffsetting on this device
+    }
+    ++modes;
+    for (int list = 0; list < 2; ++list) {
+      ring.Reset();
+      uint8_t bytes[304] = {};
+      for (int i = 0; i < 6; ++i) listsOk = ring.Upload(bytes, sizeof bytes) && listsOk;  // within kDiscard's perBucket
+      ring.Close();
+      ID3D11CommandList* cl = nullptr;
+      listsOk = SUCCEEDED(dc->FinishCommandList(FALSE, &cl)) && cl && listsOk;
+      SafeRel(cl);
+    }
+    ring.Release();
+  }
+  const int ringTagged = g_tagged, ringUntagged = g_untagged;
+  // the checker itself: a write into an untagged buffer is counted
+  ID3D11Buffer* plain = W.Buf(64, D3D11_USAGE_DYNAMIC, D3D11_BIND_CONSTANT_BUFFER, D3D11_CPU_ACCESS_WRITE);
+  D3D11_MAPPED_SUBRESOURCE m{};
+  if (plain && SUCCEEDED(dc->Map(plain, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) dc->Unmap(plain, 0);
+  const int caught = g_untagged - ringUntagged;
+  for (int k = 0; k < kN; ++k)
+    if (vt[g_s[k]] == kH[k]) d3ds::WriteTablePointer(&vt[g_s[k]], g_o[k]);
+  printf("  recorder writes: %d ring modes, tagged %d, untagged %d, checker caught %d\n", modes, ringTagged, ringUntagged, caught);
+  Check(listsOk && modes >= 2 && ringTagged > 0 && ringUntagged == 0 && caught == 1,
+        "empty skip2 recorder writes: the constant-buffer ring writes only tagged buffers in every mode (checker counts an "
+        "untagged write)");
+  g_dc = nullptr;
+  SafeRel(plain);
+  SafeRel(dc);
+  W.Release();
+}
+
 inline void Run() {
   printf("-- empty skip2 ([RtMeasure] EmptySkip2, REVIEW-3 §4) --\n");
   RunCaller();
@@ -838,6 +1256,8 @@ inline void Run() {
   RunAnswer();
   RunDcsImage();
   RunWarp();
+  RunLiveTable();
+  RunRingWritesTagged();
 }
 
 }  // namespace eskip2test

@@ -223,7 +223,7 @@ V2Yes g_v2Yes;
 std::vector<eskip2::Want> g_itemWant;  // render thread: this vt[8] call's skipped records (copied when it returns)
 std::atomic<uint64_t> c2_vf8{0}, c2_vf6{0}, c2_otherCaller{0}, c2_skipped{0}, c2_noBuf{0}, c2_noBucket{0}, c2_noRoom{0},
     c2_r33{0}, c2_judged{0}, c2_seeds{0}, c2_learnt{0}, c2_rbLost{0}, c2_copies{0}, c2_copyBytes{0}, c2_drawPairs{0},
-    c2_offMismatch{0}, c2_bufConflict{0}, c2_notInItem{0};
+    c2_offMismatch{0}, c2_bufConflict{0}, c2_notInItem{0}, c2_rbUnpredicated{0};
 std::atomic<uint64_t> c2_locN{0}, c2_locConflicts{0}, c2_mgrN{0};  // the render thread's map sizes, for the log line
 // the latch's details (render thread writes before the latch, Tick logs)
 struct LatchInfo {
@@ -265,12 +265,22 @@ inline bool RbCopy(ID3D11DeviceContext* c, std::vector<eskip2::Want>& w) {
   std::vector<eskip2::CopyOp> ops;
   const UINT need = eskip2::Plan(w, s.used, ops);
   if (s.used + need > kRbBytes) return false;
+  // Predication. The SetPredication documentation lists CopyResource and CopySubresourceRegion among the calls a set
+  // predicate affects (with the draws, dispatches, clears, UpdateSubresource, GenerateMips, ResolveSubresource): under
+  // one (W1's water blocks, w1_water.h BeginUnpred, or DCS's own) the GPU may drop this copy, and the reused staging
+  // slot would keep an older frame's bytes (a false "verified empty", a false seed). The copies run unpredicated: the
+  // predicate is cleared for them and put back exactly (same object, same value), nothing else runs in between.
+  ID3D11Predicate* pred = nullptr;
+  BOOL predValue = FALSE;
+  c->GetPredication(&pred, &predValue);
+  if (pred) c->SetPredication(nullptr, FALSE), c2_rbUnpredicated.fetch_add(1, std::memory_order_relaxed);
   for (const eskip2::CopyOp& op : ops) {
     const D3D11_BOX box{op.src, 0, 0, op.src + op.bytes, 1, 1};
     c->CopySubresourceRegion(s.st, 0, op.dst, 0, 0, static_cast<ID3D11Buffer*>(const_cast<void*>(op.buf)), 0, &box);
     c2_copies.fetch_add(1, std::memory_order_relaxed);
     c2_copyBytes.fetch_add(op.bytes, std::memory_order_relaxed);
   }
+  if (pred) c->SetPredication(pred, predValue), pred->Release();
   for (const eskip2::Want& x : w) s.skips |= x.kind == eskip2::kSkip;
   s.w.insert(s.w.end(), w.begin(), w.end());
   s.used += need;
@@ -625,7 +635,7 @@ inline void ResetForTests() {
   g_rbFill = -1, g_seedsLeft = 0;
   for (auto* c : {&c2_vf8, &c2_vf6, &c2_otherCaller, &c2_skipped, &c2_noBuf, &c2_noBucket, &c2_noRoom, &c2_r33, &c2_judged,
                   &c2_seeds, &c2_learnt, &c2_rbLost, &c2_copies, &c2_copyBytes, &c2_drawPairs, &c2_offMismatch,
-                  &c2_bufConflict, &c2_notInItem})
+                  &c2_bufConflict, &c2_notInItem, &c2_rbUnpredicated})
     c->store(0);
 }
 
@@ -655,7 +665,7 @@ inline void Tick(bool on, bool v2, bool due) {
   if (v2) {
     Log("empty skip2: callers vf8=%llu vf6=%llu other=%llu; skipped=%llu (outside vt[8] %llu) noArgsBuffer=%llu "
         "noBucket=%llu noRoom=%llu r33=%llu; draws paired=%llu offMismatch=%llu bufConflict=%llu; read-back seeds=%llu "
-        "learnt=%llu judged=%llu lost=%llu copies=%llu bytes=%llu; locations=%llu (conflicts %llu) managers=%llu",
+        "learnt=%llu judged=%llu lost=%llu copies=%llu bytes=%llu unpredicated=%llu; locations=%llu (conflicts %llu) managers=%llu",
         (unsigned long long)c2_vf8.exchange(0), (unsigned long long)c2_vf6.exchange(0),
         (unsigned long long)c2_otherCaller.exchange(0), (unsigned long long)c2_skipped.exchange(0),
         (unsigned long long)c2_notInItem.exchange(0), (unsigned long long)c2_noBuf.exchange(0),
@@ -665,6 +675,7 @@ inline void Tick(bool on, bool v2, bool due) {
         (unsigned long long)c2_seeds.exchange(0), (unsigned long long)c2_learnt.exchange(0),
         (unsigned long long)c2_judged.exchange(0), (unsigned long long)c2_rbLost.load(),
         (unsigned long long)c2_copies.exchange(0), (unsigned long long)c2_copyBytes.exchange(0),
+        (unsigned long long)c2_rbUnpredicated.exchange(0),
         (unsigned long long)c2_locN.load(), (unsigned long long)c2_locConflicts.load(), (unsigned long long)c2_mgrN.load());
     Log("%s", eswatch::Line().c_str());
   }
