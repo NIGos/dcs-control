@@ -29,6 +29,8 @@
   function renderChoose() {
     const preview = plan(), notes = ui().featureNotes(preview), on = ui().featureState(preview);
     el('setupFeatures').innerHTML = ui().FEATURES.map(([key,title]) => `<label class="setup-feature ${on[key] ? 'on' : ''}"><input type="checkbox" id="setupFeature-${key}" data-feature="${key}" ${choices.features[key] ? 'checked' : ''}><span><b>${title}</b><small>${text(ui().featureSummary(key,preview))}</small>${notes[key].map(n => `<em class="${n[0]}">${text(n[1])}</em>`).join('')}</span></label>`).join('');
+    // Engine Optimizations' "nothing to run" comes from the backend for this preview too (not the draft's facts).
+    if (preview.engineOptimizations && !ui().engineFacts(preview)) ui().loadEngineFacts(preview).then(() => { if (step === 0) render(); }).catch(() => {});
     el('setupGazeRow').hidden = !choices.features.quad || choices.route === 'Desktop' || choices.route === 'VirtualDesktop';
     // Optimizations only: only Engine Optimizations and CPU Boost are offered.
     for (const [key] of ui().FEATURES) if (!['engine','boost'].includes(key)) el('setupFeature-'+key).closest('.setup-feature').hidden = choices.route === 'Desktop';

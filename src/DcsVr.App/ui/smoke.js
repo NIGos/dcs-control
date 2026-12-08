@@ -650,8 +650,46 @@ window.runWebSmoke = async function() {
       sw().click(); check('Audio\'s switch on Home changes the same setting as its page, both ways',flipped && Boolean(ui.profile.binauralAudio) === audioWas && $('input-binauralAudio').checked === audioWas); }
     { const rail = [...$('navigation').children].map(e => e.classList.contains('rail-group') ? '|'+e.textContent : e.id.replace('nav-','')).join(' ');
       check('The rail has Home\'s groups in Home\'s order'+' ('+rail+')',rail === 'overview presets guide |Performance engine boost |Image foveation dlss framegen |In the headset pupil visual audio osd |Setup setup diagnostics |Help support recovery' && $('nav-overview').textContent.startsWith('Home')); }
-    { const out = $('homeOutput'), p = ui.profile;
-      check('Under the Image steps: what reaches the headset, from the refresh rate and the frame limit'+' ('+out.textContent+')',out.hidden || /^In the headset up to [\d.,]+ FPS at [\d.,]+ Hz$/.test(out.textContent)); }
+    { // Under the Image steps: what reaches the headset (round 8 review 4, 5), in known states.
+      const out = $('homeOutput'), saved = JSON.stringify(ui.profile), savedInventory = ui.state.inventory, savedRunning = ui.state.dcsRunning, savedApplied = ui.state.appliedDraft, savedRefresh = ui.state.headsetRefresh;
+      const base = {...JSON.parse(saved), desktop:false, refreshFromHeadset:false, headsetRefreshHz:90, fpsLimit:'Custom', renderedFpsCap:45, frameGen:'Nvidia', frameGenFactor:2, frameGenAdaptiveCadence:false};
+      const st = {headsetRefresh:{hz:72}, inventory:{dcsSettings:{}}}, text = o => o ? o.fps+'@'+o.hz : 'hidden';
+      const cases = [text(ui.homeOutput(base, st)), text(ui.homeOutput({...base, refreshFromHeadset:true}, st)), text(ui.homeOutput({...base, refreshFromHeadset:true}, {})),
+        text(ui.homeOutput({...base, fpsLimit:'Preserve', frameGen:'Off'}, st)), text(ui.homeOutput({...base, fpsLimit:'Preserve', frameGen:'Off'}, {...st, inventory:{dcsSettings:{'graphics.maxFPS':'60'}}})),
+        text(ui.homeOutput({...base, desktop:true}, st))].join(' ');
+      check('The FPS line: the profile\'s Hz with follow-headset off, the headset\'s with it on, hidden while that is unread, hidden for Preserve without a maxFPS read, DCS\'s maxFPS with it, none on a monitor ('+cases+')',cases === '90@90 72@72 hidden hidden 60@90 hidden');
+      Object.assign(ui.profile, base); ui.state.inventory = {...(savedInventory ?? {}), autoexecPath:null, dcsSettings:{}}; ui.state.dcsRunning = false; ui.renderFeatures();
+      const custom = !out.hidden && out.textContent === 'In the headset up to 90 FPS at 90 Hz';
+      Object.assign(ui.profile, {fpsLimit:'Preserve', frameGen:'Off'}); ui.renderFeatures(); const hiddenUnread = out.hidden && out.textContent === '';
+      Object.assign(ui.profile, base); ui.state.dcsRunning = true; ui.state.appliedDraft = {...base, renderedFpsCap:30}; ui.renderFeatures();
+      const applied = out.textContent === 'In the headset up to 60 FPS at 90 Hz';
+      for (const k of Object.keys(ui.profile)) delete ui.profile[k]; Object.assign(ui.profile, JSON.parse(saved));
+      ui.state.inventory = savedInventory; ui.state.dcsRunning = savedRunning; ui.state.appliedDraft = savedApplied; ui.state.headsetRefresh = savedRefresh; ui.renderFeatures();
+      check('On Home the FPS line reads exactly from the draft, is hidden for Preserve with no maxFPS read, and while DCS runs reads the applied profile',custom && hiddenUnread && applied); }
+    { // Engine Optimizations with no part on (round 8 review 1, 2, 7, 8): the backend's facts, also for a profile that is
+      // not the draft (the guided setup's preview); what runs and the tooltip follow them, an edit drops the old facts.
+      const until = async test => { for (let i = 0; i < 150 && !test(); i++) await sleep(20); return test(); };
+      const none = JSON.parse(JSON.stringify(ui.profile)); none.engineOptimizations = true; none.boostPrefetch = 'Off';
+      for (const k of Object.keys(none)) if (k.startsWith('engine') && k !== 'engineOptimizations' && typeof none[k] === 'boolean') none[k] = false;
+      const one = {...none, engineCostWeights:true};
+      await ui.loadEngineFacts(none); await ui.loadEngineFacts(one);
+      check('A profile other than the draft gets its own Engine facts: nothing to run with no part on, runs with one',ui.featureSummary('engine', none) === 'No part is on, so nothing runs' && !ui.engineRuns(none)
+        && ui.featureSummary('engine', one) !== 'No part is on, so nothing runs' && ui.engineRuns(one) && !ui.runsWith(none).includes('Engine Optimizations'));
+      const savedEngine = ui.state.engine, savedOn = ui.profile.engineOptimizations;
+      ui.profile.engineOptimizations = true; ui.state.engine = {runs:false, nothingToRun:true, moduleUsed:false}; ui.renderFeatures();
+      const nothing = ui.featureSummary('engine', ui.profile) === 'No part is on, so nothing runs' && !ui.runsWith(ui.profile).includes('Engine Optimizations') && !$('featureSummary-engine').title.includes('Also runs when DCS starts');
+      ui.profile.engineOptimizations = savedOn; ui.state.engine = savedEngine; ui.renderFeatures();
+      ui.invalidate(); const cleared = ui.state.engine === null, back = await until(() => ui.state.engine);
+      check('With no part on, what runs and the summary\'s tooltip leave Engine Optimizations out; an edit drops the draft\'s facts until the reply brings new ones',nothing && cleared && back); }
+    { // links.json tips (round 8 review 9): the profile's own keys, the headset panel's tip only in VR, none with a key off.
+      const p = ui.profile, eng = ui.keyLabel(ui.parseKey(p.engineToggleKey)), osd = ui.keyLabel(ui.parseKey(p.diagnosticOverlayKey));
+      check('A tip names the profile\'s keys; the headset panel tip is left out with Optimizations only, a tip whose key is off is left out',ui.tipText('In flight, {engineToggleKey} turns it off', {...p, desktop:false}) === 'In flight, '+eng+' turns it off'
+        && ui.tipText('{diagnosticOverlayKey} shows the panel', {...p, desktop:false}) === osd+' shows the panel' && ui.tipText('{diagnosticOverlayKey} shows the panel', {...p, desktop:true}) === null
+        && ui.tipText('{engineToggleKey} x', {...p, engineToggleKey:'0:0'}) === null && ui.tipText('Ctrl+K finds any setting.', p) === 'Ctrl+K finds any setting.' && !$('homeSide').textContent.includes('{')); }
+    { // The last flight's Details button reads Details again when there is no flight to show (round 8 review 6).
+      const savedFlight = ui.flight; $('flightDetails').textContent = 'Hide details'; ui.flight = {running:false, flight:null}; ui.renderFlight();
+      const reset = $('flightDetails').textContent === 'Details' && $('flightDetails').hidden; ui.flight = savedFlight; ui.renderFlight();
+      check('With no flight to show the Details button is hidden and reads Details again',reset); }
     edit('quadViews','PimaxNative');
     check('DLSS 5 with Quad Views keeps the bundled provider and the focus adapter, explained in one short note',ui.profile.quadViews === 'QuadViewsFoveated' && ui.profile.quadFocusAdapter && $('featureNotes-quad').textContent.includes("can't run with DLSS 5") && $('featureNotes-quad').textContent.length < 60 && $('input-quadViews').querySelector('[value=PimaxNative]').disabled);
     check('DLSS 5 without its runtime file asks for it inline',ui.profile.neuralRuntimePath || $('featureNotes-dlss').textContent.includes('Select file'));
@@ -1051,6 +1089,8 @@ window.runWebSmoke = async function() {
       check('A DCS that stopped answering is named in the top bar, with End DCS next to it',bar() === 'DCS is not responding|It may still be loading a mission.' && shown(end) && end.textContent === 'End DCS');
       await poll({stuck:'Crashed'});
       check('A DCS that crashed and still shows its crash window is named in the top bar, with End DCS next to it',bar() === 'DCS has crashed|Its crash window is still open.' && shown(end) && end.textContent === 'End DCS' && dot.classList.contains('stuck'));
+      { ui.navigate('overview'); ui.renderDashboard(); const head = $('dashStatus').querySelector('.dash-main b')?.textContent, line = $('dashStatus').querySelector('.dash-stuck')?.textContent; ui.navigate('support');
+        check('On Home a crashed DCS is the headline, not Flying now, with its line next to End DCS (round 8 review 3)',head === 'DCS has crashed' && line === 'Its crash window is still open.'); }
       await poll({stuck:'NoWindow'});
       check('On a page other than Home the top bar says DCS has no window, with its dot marked and End DCS on the line',$('page-overview').hidden && bar() === 'DCS has no window|It still runs in the background.'
         && shown(end) && end.textContent === 'End DCS' && dot.classList.contains('stuck') && !dot.classList.contains('error') && $('launch').disabled && document.documentElement.scrollWidth <= innerWidth);

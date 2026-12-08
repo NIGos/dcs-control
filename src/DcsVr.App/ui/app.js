@@ -104,7 +104,7 @@ function sendChangedSoon(keep = false) {
 function applyChanged(r) {
   if (!state || !r || !r.issues) return;
   state.issues = r.issues; state.foreignDxgi = r.foreignDxgi ?? null; if ('headsetRefresh' in r) state.headsetRefresh = r.headsetRefresh; if ('ownQuadViews' in r) state.ownQuadViews = r.ownQuadViews;
-  if ('engine' in r) { state.engine = r.engine; if (engineStatus) renderEngine(); }
+  if ('engine' in r) { state.engine = r.engine; renderFeatures(); if (engineStatus) renderEngine(); }
   renderEdits(); updateControls();
 }
 /** The draft on screen survives an app restart: saved (state root\draft.json) a moment after it last changed. */
@@ -309,11 +309,19 @@ function effectiveFovea(p) {
 /** The refresh rate in use: the headset's own when it follows the headset and one was read, otherwise the profile's. */
 const refreshHz = p => p.refreshFromHeadset && state?.headsetRefresh?.hz ? state.headsetRefresh.hz : p.headsetRefreshHz;
 const PRIORITY = {Normal:'normal priority',AboveNormal:'above-normal priority',High:'high priority'};
-/** The Engine facts the backend sends for the draft (ControlService.EngineFacts: one rule for the launch and the page);
- *  null for any other profile, or before the first reply. */
-const engineFacts = p => p && p === profile && state?.engine ? state.engine : null;
+/** The Engine facts the backend sends (ControlService.EngineFacts: one rule for the launch and the page): the draft's
+ *  (state.engine, cleared on every edit until the next reply), the applied profile's (state.appliedEngine), or another
+ *  profile's asked with loadEngineFacts (the guided setup's preview); null before a reply. */
+const engineFacts = p => !p ? null : p === profile ? state?.engine ?? null : p === state?.appliedDraft ? state?.appliedEngine ?? null : otherEngineFacts.get(JSON.stringify(p)) ?? null;
 /** Engine Optimizations run in DCS with this profile (VrProfile.EngineRuns): on with a part on. */
 const engineRuns = p => Boolean(p?.engineOptimizations) && (engineFacts(p)?.runs ?? true);
+const otherEngineFacts = new Map();
+/** Asks the backend for the facts of a profile that is neither the draft nor the applied one (cached by content). */
+async function loadEngineFacts(p) {
+  const key = JSON.stringify(p);
+  if (!otherEngineFacts.has(key)) { const facts = await request('engineFacts',{profile:p}); if (otherEngineFacts.size >= 50) otherEngineFacts.clear(); otherEngineFacts.set(key, facts); }
+  return otherEngineFacts.get(key);
+}
 function featureSummary(key, p) {
   // Home shows each feature's switch, so the line says what it does, not again whether it is on.
   if (key === 'engine') {
@@ -408,6 +416,8 @@ function resetToApplied() {
   $('status').textContent = 'Back to the applied settings.';
 }
 function change() {
+  // The draft's Engine facts belong to the draft as it was: none until the reply to this edit (applyChanged).
+  if (state) state.engine = null;
   resolveFeatures(profile);
   // Pimax native comes back once nothing forces the bundled provider any more (DLSS off, Pimax route again).
   if (profile.quadViews === 'QuadViewsFoveated' && lastProvider === 'PimaxNative' && nativeAllowed(profile) && !profile.quadViewsLayerDirectory) profile.quadViews = 'PimaxNative';
@@ -1290,16 +1300,23 @@ function buildFeatureList() {
 }
 /** Under the Image steps: what reaches the headset, from the same values as the Frame generation page's numbers. Nothing
  *  when a value is not known (a refresh rate not read yet, DCS's own frame limit not read, autoexec.cfg's limit). */
-function renderHomeOutput() {
-  const out = $('homeOutput'), p = profile, hz = refreshHz(p);
-  const limit = p.fpsLimit === 'Preserve' && usesAdaptiveCadence(p) ? 'MatchRefresh' : p.fpsLimit, detected = Number(state?.inventory?.dcsSettings?.['graphics.maxFPS']);
-  const unknown = p.desktop || !(hz > 0) || (p.refreshFromHeadset && !state?.headsetRefresh?.hz) || (limit === 'Preserve' && !state?.inventory)
-    || Boolean(state?.inventory?.autoexecPath && (state.inventory.autoexecMaxFps !== null || state.inventory.autoexecPacingUnknown));
-  out.hidden = unknown; if (unknown) { out.innerHTML = ''; return; }
+function homeOutput(p, st) {
+  if (!p || p.desktop) return null;
+  // The headset's refresh rate when the profile follows it and one was read; the profile's own when it does not follow it.
+  const hz = p.refreshFromHeadset ? st?.headsetRefresh?.hz : p.headsetRefreshHz;
+  const limit = p.fpsLimit === 'Preserve' && usesAdaptiveCadence(p) ? 'MatchRefresh' : p.fpsLimit, detected = Number(st?.inventory?.dcsSettings?.['graphics.maxFPS']);
+  // Preserve keeps DCS's own maxFPS: unknown until it was read.
+  if (!(hz > 0) || (limit === 'Preserve' && !(detected > 0))
+    || Boolean(st?.inventory?.autoexecPath && (st.inventory.autoexecMaxFps !== null || st.inventory.autoexecPacingUnknown))) return null;
   const multiplier = p.frameGen !== 'Off' ? (p.frameGenFactor === 3 ? 3 : 2) : 1, target = hz / capDivider(p);
-  const cap = limit === 'Preserve' ? (detected > 0 ? detected : null) : limit === 'RuntimeHeadroom' ? null : limit === 'MatchRefresh' ? Math.max(30, target) : p.renderedFpsCap;
-  const n = v => Number(v.toFixed(1)).toLocaleString('en-US'), fps = cap === null ? hz : Math.min(hz, cap * multiplier);
-  out.innerHTML = `In the headset <b>up to ${n(fps)} FPS</b> at ${n(hz)} Hz`;
+  const cap = limit === 'Preserve' ? detected : limit === 'RuntimeHeadroom' ? null : limit === 'MatchRefresh' ? Math.max(30, target) : p.renderedFpsCap;
+  const n = v => Number(v.toFixed(1)).toLocaleString('en-US');
+  return {fps: n(cap === null ? hz : Math.min(hz, cap * multiplier)), hz: n(hz)};
+}
+function renderHomeOutput() {
+  // While DCS runs, what reaches the headset is what was applied, not the draft.
+  const out = $('homeOutput'), p = state?.dcsRunning && state.appliedDraft ? state.appliedDraft : profile, o = homeOutput(p, state);
+  out.hidden = !o; out.innerHTML = o ? `In the headset <b>up to ${o.fps} FPS</b> at ${o.hz} Hz` : '';
 }
 function navigate(id) {
   // The VR pages are hidden with Optimizations only: whatever leads there (Ctrl+number, a link, search) opens Home.
@@ -2298,7 +2315,7 @@ document.addEventListener('click', e => {
 function runsWith(p) {
   if (!p) return 'DCS as it is';
   const on = featureState(p), vr = !p.desktop, route = p.desktop ? 'Optimizations only' : routeOf(p).name;
-  const running = [vr && on.quad && (p.quadViews === 'PimaxNative' ? 'Pimax Quad Views' : 'Quad Views'), vr && (p.neuralRendering ? 'DLSS 5' : foveatedSr(p) && 'Foveated Super Resolution'), vr && on.framegen && 'Frame generation', on.boost && 'CPU Boost', on.engine && 'Engine Optimizations'].filter(Boolean);
+  const running = [vr && on.quad && (p.quadViews === 'PimaxNative' ? 'Pimax Quad Views' : 'Quad Views'), vr && (p.neuralRendering ? 'DLSS 5' : foveatedSr(p) && 'Foveated Super Resolution'), vr && on.framegen && 'Frame generation', on.boost && 'CPU Boost', engineRuns(p) && 'Engine Optimizations'].filter(Boolean);
   return route+' · '+(running.length ? running.join(' + ') : 'DCS as it is');
 }
 /** Home: what Launch DCS will do now and the checks in one line. What runs is the groups below; the route is in the top bar. */
@@ -2319,13 +2336,14 @@ function renderDashboard() {
     invalid:'Correct the marked values before launching.'};
   const chips = [fix ? `<button class="dash-chip fix" data-open-page="diagnostics">${fix} thing${fix > 1 ? 's' : ''} to fix</button>` : '', check ? `<button class="dash-chip check" data-open-page="diagnostics">${check} thing${check > 1 ? 's' : ''} to check</button>` : '', !fix && !check ? '<button class="dash-chip ok" data-open-page="diagnostics">Nothing to fix</button>' : ''].join('');
   const stuckState = mode === 'running' && stuckDcs();
-  const stuck = stuckState ? `<span class="dash-stuck" role="status">${escape(`${STUCK_WORDS[stuckState][0]}. ${STUCK_WORDS[stuckState][1]}`)}</span><button class="button secondary dash-end" data-end-dcs>${endDcsLabel()}</button>` : '';
+  // A DCS that looks stuck is the headline (not "Flying now"); its line is next to End DCS.
+  const stuck = stuckState ? `<span class="dash-stuck" role="status">${escape(STUCK_WORDS[stuckState][1])}</span><button class="button secondary dash-end" data-end-dcs>${endDcsLabel()}</button>` : '';
   const reset = state.appliedDraft && mode === 'changes' ? '<button class="link-button" data-reset-applied="1">Undo changes</button>' : '';
   // Before a flight only: programs that can be closed holding 1.5 GB or more of video memory, named (C# VramCensusReader). No buttons.
   const vram = mode !== 'running' && state.vramLine ? `<p class="dash-vram">${escape(state.vramLine)}</p>` : '';
   $('dashStatus').className = 'dash-status '+mode;
   // The top bar keeps the short state (STATE_WORDS); the card's headline says what is useful in it without repeating it.
-  const headline = {ready:'All set', running:'Flying now', changes:state.appliedDraft ? 'Ready to launch' : 'Not applied yet', invalid:'Some values are out of range'}[mode] ?? STATE_WORDS[mode];
+  const headline = stuckState ? STUCK_WORDS[stuckState][0] : {ready:'All set', running:'Flying now', changes:state.appliedDraft ? 'Ready to launch' : 'Not applied yet', invalid:'Some values are out of range'}[mode] ?? STATE_WORDS[mode];
   $('dashStatus').innerHTML = `<span class="dash-dot" aria-hidden="true"></span><div class="dash-main"><b><span class="dash-state">${escape(headline)}</span></b>${details[mode] ? `<p>${escape(details[mode])}</p>` : ''}${vram}${inDcs ? `<small>${escape(inDcs)}</small>` : ''}</div><div class="dash-side">${stuck}${chips}${reset}${guided}</div>`;
   // While DCS runs the side column folds away, so the status is what the page shows.
   const folded = mode === 'running'; if ($('home').classList.contains('dcs-running') !== folded) { $('home').classList.toggle('dcs-running', folded); renderSupportPrompt(); }
@@ -2355,7 +2373,7 @@ const share = v => Math.round(v*100)+'%';
 function duration(seconds) { const t = Math.round(seconds), m = Math.floor(t/60), h = Math.floor(m/60); return h ? `${h} h ${m%60} min` : m ? `${m} min ${t%60} s` : `${t} s`; }
 function renderFlight() {
   const body = $('flightBody'), f = flight?.flight;
-  const strip = $('flightStrip'), details = $('flightDetails'), none = text => { strip.innerHTML = `<p class="fine">${text}</p>`; details.hidden = true; body.hidden = true; details.setAttribute('aria-expanded','false'); };
+  const strip = $('flightStrip'), details = $('flightDetails'), none = text => { strip.innerHTML = `<p class="fine">${text}</p>`; details.hidden = true; body.hidden = true; details.setAttribute('aria-expanded','false'); details.textContent = 'Details'; };
   if (flight?.running) { $('flightTitle').textContent = ''; body.innerHTML = ''; none('Your flight summary appears here when DCS closes.'); return; }
   if (!f) { $('flightTitle').textContent = 'No flight recorded yet'; body.innerHTML = ''; none('After a flight: how long, the frame rate, how smooth it was and what each feature did, read from the logs.'); return; }
   const start = new Date(f.start), seconds = (new Date(f.end) - start) / 1000;
@@ -2913,6 +2931,15 @@ async function loadHomeSide() {
   homeTip = homeLinks.tips?.length ? Math.floor(Math.random() * homeLinks.tips.length) : 0;
   renderHomeSide(); renderSupportMenu();
 }
+/** A tip from links.json for this profile: {engineToggleKey} and {diagnosticOverlayKey} become the profile's keys (a key
+ *  that is off drops the tip); the headset panel's tip only in VR (not with Optimizations only). */
+function tipText(tip, p) {
+  if (!p) return tip.includes('{') ? null : tip;
+  if (tip.includes('{diagnosticOverlayKey}') && p.desktop) return null;
+  let off = false;
+  const out = tip.replace(/\{(engineToggleKey|diagnosticOverlayKey)\}/g, (_, k) => { const key = parseKey(p[k]); if (!key || !key[0]) off = true; return keyLabel(key); });
+  return off || /[{}]/.test(out) ? null : out;
+}
 const ICON = {report:'M4 4h16v12H8l-4 4Z', manual:'M6 3h9l4 4v14H6Z M14 3v5h5', stock:'M4.5 12a7.5 7.5 0 1 0 2.2-5.3L4.5 9 M4.5 4.5V9H9 M12 8.5v3.5l2.5 1.8'};
 function renderHomeSide() {
   const hidden = hiddenCards(), close = (id, label) => `<button type="button" class="icon-button home-card-close" data-hide-card="${id}" aria-label="${label}" title="${label}">×</button>`;
@@ -2925,7 +2952,7 @@ function renderHomeSide() {
   const v = homeLinks.video;
   if (v && linkSet('video') && !hidden.has('video')) cards.push(card('video','Video','',`<button type="button" class="home-video" data-link="video" title="Opens YouTube in your browser"><span class="home-thumb">${v.thumbnail ? `<img src="${escape(v.thumbnail)}" alt="">` : ''}${v.length ? `<i>${escape(v.length)}</i>` : ''}</span><b>${escape(v.title)}</b><small>YouTube · opens in your browser</small></button>`));
   if (!hidden.has('help')) cards.push(card('help','Help','',`<div class="home-help"><button type="button" data-home-help="report"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="${ICON.report}"/></svg>Report a problem<small>Diagnostic package</small></button>${linkSet('manual') ? `<button type="button" data-link="manual"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="${ICON.manual}"/></svg>User manual<small>Opens in your browser</small></button>` : ''}<button type="button" data-open-page="recovery"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="${ICON.stock}"/></svg>Put DCS back as it was<small>Stock DCS</small></button></div>`));
-  const tip = homeLinks.tips?.[homeTip % Math.max(1, homeLinks.tips.length)];
+  const tips = (homeLinks.tips ?? []).map(t => tipText(t, profile)).filter(Boolean), tip = tips[homeTip % Math.max(1, tips.length)];
   if (tip && !hidden.has('tip')) cards.push(`<div class="home-tip" id="homeCard-tip"><b>Tip</b><span>${escape(tip)}</span>${close('tip','Hide tips')}</div>`);
   if (hidden.size) cards.push('<button type="button" class="link-button home-unhide" data-unhide-cards>Show hidden cards</button>');
   $('homeSide').innerHTML = cards.join('');
@@ -3033,7 +3060,7 @@ function adoptDraft(next) {
   showProfile(); change(); boostChanged();
 }
 // Test hooks exercise the same controls and command bridge; the fixture host never starts DCS or opens dialogs.
-window.dcsUi = {renderHomeSide,renderSupportMenu,newsBullets,get homeLinks(){return homeLinks;},set homeLinks(v){homeLinks = v;},set supportPrompt(v){supportPrompt = v; renderHomeSide();},get supportPrompt(){return supportPrompt;},request,run,pollDcs,renderDashboard,setBusy,askDxgiFirst,askDxgiFresh,checkUpdates,installUpdate,goBack,renderUpdates,set updates(v){updates = v;},setUpdateChecks,notesFragment,get updates(){return updates;},saveRuntime,forgetRuntime,adoptDraft,launchState,checkItems,loadFlight,resetToApplied,parseKey,keyLabel,get flight(){return flight;},get savedDraft(){return savedDraftJson;},set hrtfFixture(v){hrtfFixture = v;},importHrtf,removeHrtf,refreshAudio,get audioStatus(){return audioStatus;},refreshWorkflow:() => { renderOriginals(); updateWorkflow(); renderDashboard(); },applyLive,get liveStatus(){return liveStatus;},runsWith,navigate,draft,sync,showProfile,invalidate:change,fields,withFeatures,featureState,featureNotes,featureSummary,deriveIdentity,FEATURES,ENGINE_PARTS,HIDE_PARTS,DLSS_PARTS,rereadPimax,refreshBoostPlan,renderBoostPlan,matchesApplied,effectiveFovea,revealSetting,get boostRequests(){return boostSequence;},engineShaderRows:(w,c) => { engineWarmup = w; engineCache = c; return shaderRows(); },get profile(){return profile;},get plan(){return plan;},get invalid(){return invalid;},get state(){return state;}};
+window.dcsUi = {renderHomeSide,renderSupportMenu,tipText,homeOutput,engineFacts,loadEngineFacts,engineRuns,renderFeatures,renderFlight,set flight(v){flight = v;},newsBullets,get homeLinks(){return homeLinks;},set homeLinks(v){homeLinks = v;},set supportPrompt(v){supportPrompt = v; renderHomeSide();},get supportPrompt(){return supportPrompt;},request,run,pollDcs,renderDashboard,setBusy,askDxgiFirst,askDxgiFresh,checkUpdates,installUpdate,goBack,renderUpdates,set updates(v){updates = v;},setUpdateChecks,notesFragment,get updates(){return updates;},saveRuntime,forgetRuntime,adoptDraft,launchState,checkItems,loadFlight,resetToApplied,parseKey,keyLabel,get flight(){return flight;},get savedDraft(){return savedDraftJson;},set hrtfFixture(v){hrtfFixture = v;},importHrtf,removeHrtf,refreshAudio,get audioStatus(){return audioStatus;},refreshWorkflow:() => { renderOriginals(); updateWorkflow(); renderDashboard(); },applyLive,get liveStatus(){return liveStatus;},runsWith,navigate,draft,sync,showProfile,invalidate:change,fields,withFeatures,featureState,featureNotes,featureSummary,deriveIdentity,FEATURES,ENGINE_PARTS,HIDE_PARTS,DLSS_PARTS,rereadPimax,refreshBoostPlan,renderBoostPlan,matchesApplied,effectiveFovea,revealSetting,get boostRequests(){return boostSequence;},engineShaderRows:(w,c) => { engineWarmup = w; engineCache = c; return shaderRows(); },get profile(){return profile;},get plan(){return plan;},get invalid(){return invalid;},get state(){return state;}};
 // More / Less: shows or hides a setting's (or a card's) detail text; every page load starts with it folded.
 document.addEventListener('click', e => {
   const b = e.target.closest('.more-toggle'); if (!b) return; const detail = $(b.getAttribute('aria-controls')); if (!detail) return;

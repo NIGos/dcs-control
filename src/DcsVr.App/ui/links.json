@@ -1,5 +1,5 @@
 {
-  "about": "Links of the Home side column and the Support menu. Change them with a release. A value that is not an https address on patreon.com, ko-fi.com, youtube.com, youtu.be or github.com is not shown: the empty values below (Patreon, YouTube, the video) are filled when the pages exist; until then the app hides those links and the video card.",
+  "about": "Links of the Home side column and the Support menu. Change them with a release. A value that is not an https address on patreon.com, ko-fi.com, youtube.com, youtu.be or github.com is not shown: the empty values below (Patreon, YouTube, the video) are filled when the pages exist; until then the app hides those links and the video card. In tips, {engineToggleKey} and {diagnosticOverlayKey} become the profile's keys.",
   "patreon": "",
   "kofi": "https://ko-fi.com/nigos",
   "youtube": "",
@@ -13,8 +13,8 @@
     "thumbnail": "video-thumb.svg"
   },
   "tips": [
-    "In flight, Alt+Shift+F11 turns Engine Optimizations off and on, so you can compare.",
-    "In flight, Alt+Shift+F12 shows or hides the headset panel.",
+    "In flight, {engineToggleKey} turns Engine Optimizations off and on, so you can compare.",
+    "In flight, {diagnosticOverlayKey} shows or hides the headset panel.",
     "Ctrl+K finds any setting.",
     "Presets keep whole setups: one for day, one for night, one for a heavy mission.",
     "Something went wrong in flight? Create a diagnostic package before you start DCS again.",

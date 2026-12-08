@@ -742,6 +742,10 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
                 case "ready":
                     if (!_shownApplied) { _shownApplied = true; ShowAppliedProfile(); }
                     await Capture(); break;
+                case "engineFacts":
+                    // Another profile's Engine facts (the guided setup's preview): the same rule as the draft's, nothing kept.
+                    try { return Reply(id, EngineView(JsonData.Deserialize<VrProfile>(data.GetProperty("profile").GetRawText()))); }
+                    catch (Exception e) when (e is JsonException or InvalidDataException or KeyNotFoundException or InvalidOperationException) { return Reply(id, new { }); }
                 case "changed":
                     // Every edit: the checks and the dxgi.dll question follow the draft as it is now (the page shows them
                     // without a full refresh). A draft that cannot be read yet (a value being typed) only drops the plan.
@@ -1353,7 +1357,7 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
             // 3D headphone audio: the pilot's own HRTF sets (the generic one is always there), and whether this build has
             // the pupil shift layer that publishes the head pose.
             // The SOFA converter (DcsVr.Cli hrtf-convert, out of process) ships with every build: nothing is probed here.
-            ownQuadViews = OwnQuadViewsView(_profile), engine = EngineView(_profile), appliedEngineRuns = applied?.Profile.EngineRuns, hrtfSets = service.Hrtf.List(), headPoseLayer = File.Exists(Path.Combine(service.DistributionRoot, "components/pupilshift/XR_APILAYER_DCSVR_pupil_shift.dll")) };
+            ownQuadViews = OwnQuadViewsView(_profile), engine = EngineView(_profile), appliedEngine = applied?.Profile is { } appliedFacts ? EngineView(appliedFacts) : null, appliedEngineRuns = applied?.Profile.EngineRuns, hrtfSets = service.Hrtf.List(), headPoseLayer = File.Exists(Path.Combine(service.DistributionRoot, "components/pupilshift/XR_APILAYER_DCSVR_pupil_shift.dll")) };
     }
     /// <summary>The Quad Views summary's facts (GitHub #65): off = Launch DCS turns off the pilot's own Quad Views for DCS
     /// (the planner's rule), installed = one is registered and on in Windows.</summary>
