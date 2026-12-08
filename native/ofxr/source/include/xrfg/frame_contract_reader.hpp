@@ -8,7 +8,9 @@
 //     time (tag(displayTime): what a later synthesis or cadence change would read);
 //   - measures, between consecutive tagged frames of one scene, d(display time) - d(content time): how far the
 //     display steps of real frames differ from the content steps they show (the A2 model's per-frame judder,
-//     tools/fgpace/contract_ct.py in DCS Control), sd and p95, once a second.
+//     tools/fgpace/contract_ct.py in DCS Control), sd and p95, once a second. DCS Control (0215): consecutive means
+//     no untagged frame between them (an untagged frame ends the run), and both with the same content source (a pose
+//     content time and a begin one are different clocks of the frame: never compared).
 // It changes nothing the layer shows, places or holds: synthetics stay where 0057 puts them (k/N by display times).
 // The A2 model (pilot flights, 2026-12-07) found that placing synthetics by the true content time does not reduce the
 // per-refresh content-step sd under free cadence (k/N is the smoothest per refresh; content-time placement +44 % step
@@ -99,6 +101,7 @@ public:
             open();
         }
         ++win_.frames;
+        bool tagged = false; // DCS Control (0215)
         if (view_) {
             if (now - last_heartbeat_ >= freq() / 4) {
                 dfc::reader_heartbeat(view_, now);
@@ -116,8 +119,13 @@ public:
                     t.sim = (f.flags & dfc::frame_flags::sim) != 0;
                     t.sim_time = f.simTime;
                     note(t);
+                    tagged = true;
                 }
             }
+        }
+        if (!tagged) {
+            // DCS Control (0215): the next tagged frame is not this run's next: its step spans the untagged one(s).
+            have_prev_ = false;
         }
         if (window_start_ == 0) {
             window_start_ = now;
@@ -152,7 +160,8 @@ public:
         if (have_prev_) {
             if (t.scene_generation != prev_.scene_generation) {
                 ++win_.scene_changes;
-            } else if (t.content_ns && prev_.content_ns && t.display_time > prev_.display_time) {
+            } else if (t.content_ns && prev_.content_ns && t.display_time > prev_.display_time &&
+                       t.content_source == prev_.content_source) { // DCS Control (0215): one clock
                 win_.add(static_cast<double>((t.display_time - prev_.display_time) - (t.content_ns - prev_.content_ns)) /
                          1e6);
             }

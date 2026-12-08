@@ -2197,6 +2197,7 @@ struct SessionState {
     std::int64_t free_slots_last_contract{};
     std::int64_t free_slots_frame_contract{};
     std::uint32_t free_slots_frame_scene{};
+    std::uint32_t free_slots_frame_source{}; // DCS Control (0215): its content source
     std::int64_t free_slots_window_start{};
     // DCS Control (0210): the window's last pair (steady ns; 0 none).
     std::int64_t free_slots_window_last{};
@@ -2584,7 +2585,8 @@ void note_free_slots(SessionState& state, const FreeSlotsPlan& plan, XrTime disp
         const bool continued = !plan.fallback && state.free_slots_last_display != 0 &&
             std::llabs(state.free_slots_last_display - plan.t0) <= P / 2;
         const bool contract_pair = tagged && state.free_slots_frame_contract != 0 &&
-            tag.scene_generation == state.free_slots_frame_scene && tag.content_ns > state.free_slots_frame_contract;
+            tag.scene_generation == state.free_slots_frame_scene && tag.content_ns > state.free_slots_frame_contract &&
+            tag.content_source == state.free_slots_frame_source; // DCS Control (0215): pose and begin not mixed
         std::int64_t d_prev = plan.t0;
         std::int64_t x_prev = state.free_slots_last_content;
         std::int64_t c_prev = state.free_slots_last_contract;
@@ -2625,6 +2627,7 @@ void note_free_slots(SessionState& state, const FreeSlotsPlan& plan, XrTime disp
         state.free_slots_last_contract = contract_pair ? c_prev : (tagged ? c1 : 0);
         state.free_slots_frame_contract = tagged ? tag.content_ns : 0;
         state.free_slots_frame_scene = tagged ? tag.scene_generation : 0;
+        state.free_slots_frame_source = tagged ? tag.content_source : 0;
         const std::uint64_t latency_us = static_cast<std::uint32_t>(static_cast<std::int32_t>(
             std::clamp<std::int64_t>(plan.latency / 1000, std::numeric_limits<std::int32_t>::min(),
                 std::numeric_limits<std::int32_t>::max())));

@@ -83,6 +83,133 @@ void tags_window() {
             "window: d(display) - d(content) between frames of one scene; a scene change counted, not compared");
 }
 
+// DCS Control (0215): an application frame the contract does not tag ends the run: the next tagged frame is not
+// compared with the one before the gap (its display step spans the untagged frame).
+void untagged_frame_breaks_run() {
+    Reader r;
+    Window w;
+    r.on_end_frame(0, w);  // starts the window (untagged)
+    Tag a{};
+    a.display_time = 1'000'000'000;
+    a.content_ns = 500'000'000;
+    a.scene_generation = 3;
+    a.content_source = dfc::content_source::pose;
+    r.note(a);
+    r.on_end_frame(1'011'111'111, w);  // no block: this frame is not tagged
+    Tag b = a;
+    b.display_time += 2 * 11'111'111;
+    b.content_ns += 11'111'111;  // one content step for two display steps: 11.1 ms of judder if compared
+    r.note(b);
+    Tag c = b;
+    c.display_time += 11'111'111;
+    c.content_ns += 10'611'111;
+    r.note(c);
+    Sleep(1050);
+    require(r.on_end_frame(0, w), "untagged: window closed after a second");
+    require(w.tagged == 3 && w.judder_ms.size() == 1 && std::fabs(w.judder_ms[0] - 0.5) < 1e-9 && w.outliers == 0,
+            "untagged: the step across an untagged frame is not compared (" + std::to_string(w.judder_ms.size()) +
+                " compared)");
+}
+
+// DCS Control (0215): a pose content time and a begin one are not compared (different clocks of the frame).
+void content_sources_not_mixed() {
+    Reader r;
+    Tag a{};
+    a.display_time = 1'000'000'000;
+    a.content_ns = 500'000'000;
+    a.scene_generation = 3;
+    a.content_source = dfc::content_source::pose;
+    r.note(a);
+    Tag b = a;
+    b.display_time += 11'111'111;
+    b.content_ns += 14'111'111;  // a begin time: later in the frame than the pose
+    b.content_source = dfc::content_source::begin;
+    r.note(b);
+    Tag c = b;
+    c.display_time += 11'111'111;
+    c.content_ns += 10'611'111;
+    r.note(c);
+    Tag d = c;
+    d.display_time += 11'111'111;
+    d.content_ns += 8'111'111;  // back to the pose clock
+    d.content_source = dfc::content_source::pose;
+    r.note(d);
+    Window w;
+    r.on_end_frame(0, w);
+    Sleep(1050);
+    require(r.on_end_frame(0, w), "sources: window closed after a second");
+    require(w.tagged == 4 && w.pose == 2 && w.judder_ms.size() == 1 && std::fabs(w.judder_ms[0] - 0.5) < 1e-9,
+            "sources: only the begin-begin step compared (" + std::to_string(w.judder_ms.size()) + " compared)");
+}
+
+// DCS Control (0215): a block the reader must not read: bad magic, another version, inactive, another frame count,
+// a write in progress (odd sequence number). Each leaves the frame untagged; the good block tags it.
+void block_rejected() {
+    SetEnvironmentVariableW(L"DCSVR_PERCEPTION_SHM_SUFFIX", L"_ofxr0215test");
+    const std::wstring name = std::wstring(dfc::block_name) + L"_ofxr0215test";
+    HANDLE m = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, dfc::block_size, name.c_str());
+    require(m != nullptr, "rejected: block made");
+    auto* v = static_cast<dfc::Header*>(MapViewOfFile(m, FILE_MAP_ALL_ACCESS, 0, 0, dfc::block_size));
+    require(v != nullptr, "rejected: block mapped");
+    LARGE_INTEGER f, q;
+    QueryPerformanceFrequency(&f);
+    QueryPerformanceCounter(&q);
+    const auto good = [&] {
+        dfc::Header h{};
+        h.magic = dfc::block_magic;
+        h.version = dfc::block_version;
+        h.structSize = sizeof(dfc::Header);
+        h.flags = dfc::header_flags::active | dfc::header_flags::reader_heartbeat;
+        h.revision = dfc::contract_revision;
+        h.ownerPid = GetCurrentProcessId();
+        h.qpcFrequency = f.QuadPart;
+        h.frameCount = dfc::frame_count;
+        h.newestSeq = 1;
+        dfc::Frame& fr = h.frame[0];
+        fr.seq = 1;
+        fr.flags = dfc::frame_flags::complete | dfc::frame_flags::display_time | dfc::frame_flags::pose;
+        fr.displayTime = 3'000'000'000;
+        fr.contentQpc = q.QuadPart;
+        fr.contentSource = dfc::content_source::pose;
+        fr.sceneGeneration = 1;
+        return h;
+    };
+    struct Case {
+        const char* what;
+        void (*spoil)(dfc::Header&);
+        bool odd;
+    };
+    const Case cases[] = {
+        {"bad magic", [](dfc::Header& h) { h.magic ^= 1u; }, false},
+        {"another version", [](dfc::Header& h) { h.version = dfc::block_version + 1; }, false},
+        {"inactive", [](dfc::Header& h) { h.flags &= ~dfc::header_flags::active; }, false},
+        {"another frame count", [](dfc::Header& h) { h.frameCount = dfc::frame_count + 1; }, false},
+        {"odd sequence number", [](dfc::Header&) {}, true},
+        {"good block", [](dfc::Header&) {}, false},
+    };
+    for (const Case& c : cases) {
+        dfc::Header h = good();
+        c.spoil(h);
+        dfc::seqlock_write(v, h);
+        if (c.odd) {
+            dfc::seq_of(v).fetch_add(1);  // a writer between its two stores
+        }
+        Reader r;
+        Window w;
+        r.on_end_frame(3'000'000'000, w);
+        Tag t{};
+        const bool expect = std::string(c.what) == "good block";
+        require(r.attached(), std::string("rejected: attached for ") + c.what);
+        require(r.tag(3'000'000'000, t) == expect,
+                std::string("rejected: ") + c.what + (expect ? " tags the frame" : " leaves the frame untagged"));
+        r.close();
+        dfc::seq_of(v).store(0);
+    }
+    UnmapViewOfFile(v);
+    CloseHandle(m);
+    SetEnvironmentVariableW(L"DCSVR_PERCEPTION_SHM_SUFFIX", nullptr);
+}
+
 void block_round_trip() {
     SetEnvironmentVariableW(L"DCSVR_PERCEPTION_SHM_SUFFIX", L"_ofxr0190test");
     const std::wstring name = std::wstring(dfc::block_name) + L"_ofxr0190test";
@@ -142,6 +269,9 @@ int main() {
         tags();
         tags_window();
         block_round_trip();
+        untagged_frame_breaks_run();
+        content_sources_not_mixed();
+        block_rejected();
     } catch (const std::exception& e) {
         std::cerr << "FAIL " << e.what() << '\n';
         return 1;
