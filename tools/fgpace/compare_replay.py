@@ -22,9 +22,15 @@ STRETCH_GPU = [0.8]   # the last log's synthesis cost (s_cost), for the slot cas
 
 # (n_min, n_cap, default_frames, cap_ms: max_extra_latency, 0 none)
 # (n_min, n_cap, default_frames, cap_ms, gpu_ms per synthetic, GPU-queue guard)
-CASES = ((1, 3, 3, 0.0, 0.0, False), (2, 3, 3, 0.0, 0.0, False), (1, 4, 3, 0.0, 0.0, False), (1, 3, 3, 10.0, 0.0, False),
-         (1, 3, 3, 25.0, 0.0, False), (1, 4, 3, 0.0, 0.8, False), (1, 4, 3, 0.0, 0.8, True), (1, 3, 3, 0.0, 0.8, True),
-         (1, 4, 3, 10.0, 0.8, True), (2, 4, 3, 0.0, 1.5, True))
+# DCS Control (0212): and the planner's fallback, (fallback_late, late_window_ms, fallback_hold_ms); fallback_late 0:
+# none (the model's default). The hold is short here so a sequence also sees the planner resume.
+NO_FALLBACK = (0, 2000.0, 30000.0)
+CASES = tuple(c + NO_FALLBACK for c in (
+    (1, 3, 3, 0.0, 0.0, False), (2, 3, 3, 0.0, 0.0, False), (1, 4, 3, 0.0, 0.0, False), (1, 3, 3, 10.0, 0.0, False),
+    (1, 3, 3, 25.0, 0.0, False), (1, 4, 3, 0.0, 0.8, False), (1, 4, 3, 0.0, 0.8, True), (1, 3, 3, 0.0, 0.8, True),
+    (1, 4, 3, 10.0, 0.8, True), (2, 4, 3, 0.0, 1.5, True))) + (
+    (1, 3, 3, 0.0, 0.0, False, 3, 2000.0, 3000.0), (1, 3, 3, 0.0, 0.8, True, 5, 2000.0, 3000.0),
+    (2, 3, 3, 10.0, 0.0, False, 2, 1000.0, 1500.0))
 
 
 def stretches_from_log(path, use_p90=False, cached=None):
@@ -69,15 +75,17 @@ def synthetic():
 
 def run(exe, P, seqs, tail):
     total = agree_n = agree_late = 0
-    for n_min, n_cap, dflt, cap, gpu, guard in CASES:
+    for n_min, n_cap, dflt, cap, gpu, guard, fb, fb_window, fb_hold in CASES:
         lines, py = [], []
         for seq in seqs:
             trace = []
             fgmodel.simulate_grid(seq, P, tail, n_cap=n_cap, n_min=n_min, default_frames=dflt, trace=trace, cap_ms=cap,
-                                  gpu_ms=gpu, guard=guard)
+                                  gpu_ms=gpu, guard=guard, fallback_late=fb, late_window_ms=fb_window,
+                                  fallback_hold_ms=fb_hold)
             py.append(trace)
             lines.append(' '.join([repr(P), repr(tail), repr(fgmodel.SYNTH_MS), str(n_min), str(n_cap), str(dflt),
-                                   repr(cap), repr(gpu), '1' if guard else '0'] +
+                                   repr(cap), repr(gpu), '1' if guard else '0', str(fb), repr(fb_window),
+                                   repr(fb_hold)] +
                                   [repr(x) for x in seq]))
         proc = subprocess.run([exe], input='\n'.join(lines) + '\n', capture_output=True, text=True, check=True)
         outs = [ln.split() for ln in proc.stdout.splitlines()]

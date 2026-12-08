@@ -3022,6 +3022,126 @@ replace('src/hooks.cpp', '''NgxResult hook_core_release_d3d12(NgxHandle* const h
     if (has_d3d12_game_view(handle)) forget_d3d12_game_view(handle);
     return original(handle);
 }''')
+# Audit 2026-12-08 (M10): the fixture core records the register arguments after the first that its D3D12 Shutdown1
+# and both ReleaseFeature exports got, so the exit tests see that Cheeky's hooks pass rdx, r8 and r9 on unchanged
+# (rcx: the device or handle the call works on). Cheeky's own one-argument calls into them leave whatever the
+# registers hold; nothing here reads through those values. CheekyFakeNewFeature makes a handle only the release frees.
+replace('tests/fake_ngx.cpp', 'EXPORT NgxResult NVSDK_NGX_D3D12_Shutdown1(ID3D12Device*) { return 1U; }\n',
+    '// Audit 2026-12-08 (M10): 0 D3D12 Shutdown1, 1 D3D11 ReleaseFeature, 2 D3D12 ReleaseFeature; arguments 2-4.\n'
+    'std::atomic<void*> core_arguments[3][3]{};\n'
+    'void record_core_arguments(unsigned which, void* a2, void* a3, void* a4) {\n'
+    '    core_arguments[which][0] = a2; core_arguments[which][1] = a3; core_arguments[which][2] = a4;\n'
+    '}\n'
+    'EXPORT void* CheekyFakeCoreArgument(unsigned which, unsigned index) {\n'
+    '    return which < 3U && index >= 2U && index <= 4U ? core_arguments[which][index - 2U].load() : nullptr;\n'
+    '}\n'
+    'EXPORT NgxResult NVSDK_NGX_D3D12_Shutdown1(ID3D12Device*, void* a2, void* a3, void* a4) {\n'
+    '    record_core_arguments(0U, a2, a3, a4); return 1U;\n'
+    '}\n')
+replace('tests/fake_ngx.cpp', '''EXPORT NgxResult NVSDK_NGX_D3D11_ReleaseFeature(NgxHandle* handle) {
+    auto* feature = reinterpret_cast<Feature*>(handle);''', '''EXPORT NgxHandle* CheekyFakeNewFeature() { return reinterpret_cast<NgxHandle*>(new Feature{}); }
+EXPORT NgxResult NVSDK_NGX_D3D11_ReleaseFeature(NgxHandle* handle, void* a2, void* a3, void* a4) {
+    record_core_arguments(1U, a2, a3, a4);
+    auto* feature = reinterpret_cast<Feature*>(handle);''')
+replace('tests/fake_ngx.cpp', '''EXPORT NgxResult NVSDK_NGX_D3D12_ReleaseFeature(NgxHandle* handle) {
+    auto* feature = reinterpret_cast<Feature*>(handle);''', '''EXPORT NgxResult NVSDK_NGX_D3D12_ReleaseFeature(NgxHandle* handle, void* a2, void* a3, void* a4) {
+    record_core_arguments(2U, a2, a3, a4);
+    auto* feature = reinterpret_cast<Feature*>(handle);''')
+# Audit 2026-12-08 (gaps): Cheeky's own direct calls into an NGX Shutdown1 pass four arguments: the device, a status
+# pointer of its own (the drivers' Shutdown1 writes one, unconditionally: _nvngx 32.0.16.2147, rdx -> rsi -> r9) and
+# null for r8 and r9, never whatever the call before left there. DCS's nvngx_dlss.dll (the transport's public runtime)
+# takes the device only (`mov dl,1; jmp`, its shared shutdown reads rcx and dl), so this changes nothing for it; a
+# runtime whose Shutdown1 is the core's (or a later snippet that takes the status) now gets a valid pointer. Four
+# arguments are safe on x64 whatever the callee's arity. The public D3D12 Shutdown1 hook forwards all four registers
+# as received, as the core hooks do (5ded3d24).
+replace('tests/fake_ngx.cpp', '#include <atomic>\n', '#include <atomic>\n#include <cstdio>\n')
+replace('src/d3d11_d3d12_transport.hpp', 'using NgxD3D12Shutdown1Fn = NgxResult (*)(ID3D12Device*);\n',
+    '// DCS Control (audit 2026-12-08): four register arguments, the status pointer second (see hooks.cpp).\n'
+    'using NgxD3D12Shutdown1Fn = NgxResult (*)(ID3D12Device*, std::uint32_t*, void*, void*);\n')
+replace('src/d3d11_d3d12_transport.cpp', '''        static_cast<void>(device.shutdown(device.device12));''', '''        // DCS Control (audit 2026-12-08): a status of its own second, null r8 and r9 (NgxD3D12Shutdown1Fn).
+        std::uint32_t status = 0xFFFFFFFFU;
+        static_cast<void>(device.shutdown(device.device12, &status, nullptr, nullptr));''')
+replace('src/hooks.cpp', '''NgxResult hook_shutdown_d3d12_1(ID3D12Device* const device) {
+    const auto original = real_shutdown_d3d12_1.load(std::memory_order_acquire);
+    return original == nullptr ? 0xBAD00007U : original(device);
+}''', '''NgxResult hook_shutdown_d3d12_1(ID3D12Device* const device, std::uint32_t* const status, void* const a3,
+    void* const a4) {
+    // DCS Control (audit 2026-12-08): every register argument passed through, as hook_core_shutdown_d3d12_1.
+    const auto original = real_shutdown_d3d12_1.load(std::memory_order_acquire);
+    return original == nullptr ? 0xBAD00007U : original(device, status, a3, a4);
+}''')
+# The fixture's callees check what Cheeky's own calls pass: a status pointer on the calling thread's stack that holds
+# 0xFFFFFFFF (Cheeky's unset status), and null r8 and r9. A good call gets 0 written through rdx, as the drivers do;
+# any other call is counted (CheekyFakeStatusCalls / CheekyFakeBadStatusCalls) and never written through. The
+# D3D12 Shutdown1 ends the process on a bad call (before this change the transport passed rdx as the call before left
+# it), unless a test turns that off for its own calls (CheekyFakeStrictStatus: the host tests load copies of this one
+# fixture as both nvngx_dlss.dll and _nvngx.dll, so the module cannot tell by itself who calls it).
+replace('tests/fake_ngx.cpp', 'std::atomic<void*> core_arguments[3][3]{};\n', '''std::atomic<void*> core_arguments[3][3]{};
+std::atomic<unsigned> status_calls{}, bad_status_calls{};
+std::atomic<bool> strict_status{true};
+EXPORT void CheekyFakeStrictStatus(bool on) { strict_status = on; }
+bool status_call(void* a2, void* a3, void* a4) {
+    ULONG_PTR low{}, high{};
+    GetCurrentThreadStackLimits(&low, &high);
+    const auto at = reinterpret_cast<ULONG_PTR>(a2);
+    const bool good = a3 == nullptr && a4 == nullptr && at >= low && at + sizeof(std::uint32_t) <= high &&
+        *static_cast<std::uint32_t*>(a2) == 0xFFFFFFFFU;
+    if (good) { *static_cast<std::uint32_t*>(a2) = 0U; ++status_calls; } else ++bad_status_calls;
+    return good;
+}
+EXPORT unsigned CheekyFakeStatusCalls() { return status_calls.load(); }
+EXPORT unsigned CheekyFakeBadStatusCalls() { return bad_status_calls.load(); }
+''')
+replace('tests/fake_ngx.cpp', '    record_core_arguments(0U, a2, a3, a4); return 1U;\n', '''    record_core_arguments(0U, a2, a3, a4);
+    if (!status_call(a2, a3, a4) && strict_status.load()) {
+        std::fputs("FAIL: the transport's NGX D3D12 Shutdown1 got no status pointer of its own\\n", stderr);
+        std::fflush(stderr);
+        TerminateProcess(GetCurrentProcess(), 0xBAD5U);
+    }
+    return 1U;
+''')
+replace('tests/fake_ngx.cpp', '    record_core_arguments(1U, a2, a3, a4);\n', '    record_core_arguments(1U, a2, a3, a4);\n    static_cast<void>(status_call(a2, a3, a4));\n')
+# The transport's own D3D12 Shutdown1 runs when its private device goes after NGX was initialized on it. In the
+# fixtures that happens when the core's AllocateParameters fails right after a good Init_Ext:
+# --transport-allocate-failure is --transport-init-failure with that failure instead, and checks that the public
+# copy's Shutdown1 got one good status call from it (a bad one ends the process, see above).
+replace('tests/fake_ngx.cpp', 'bool fail_initialization{};\n', 'bool fail_initialization{}, fail_allocation{};\n')
+replace('tests/fake_ngx.cpp', 'EXPORT void CheekyFakeFailInitialization(bool fail) { fail_initialization = fail; }\n',
+    'EXPORT void CheekyFakeFailInitialization(bool fail) { fail_initialization = fail; }\n'
+    'EXPORT void CheekyFakeFailAllocation(bool fail) { fail_allocation = fail; }\n')
+replace('tests/fake_ngx.cpp',
+    'EXPORT NgxResult NVSDK_NGX_D3D12_AllocateParameters(NgxParameters** out) { *out = new MockNgxParameters; return 1U; }',
+    'EXPORT NgxResult NVSDK_NGX_D3D12_AllocateParameters(NgxParameters** out) {\n'
+    '    if (fail_allocation) { *out = nullptr; return 0xBAD00003U; }\n'
+    '    *out = new MockNgxParameters; return 1U;\n'
+    '}')
+replace('tests/runtime_host_tests.cpp',
+    'bool contains(const std::string& text, const char* part) { return text.find(part) != std::string::npos; }\n',
+    'bool contains(const std::string& text, const char* part) { return text.find(part) != std::string::npos; }\n'
+    'bool transport_allocate_failure{}; // DCS Control: --transport-allocate-failure\n')
+replace('tests/runtime_host_tests.cpp',
+    '    if (init_failure) proc<void(*)(bool)>(core_runtime, "CheekyFakeFailInitialization")(true);\n',
+    '    if (init_failure) proc<void(*)(bool)>(core_runtime,\n'
+    '        transport_allocate_failure ? "CheekyFakeFailAllocation" : "CheekyFakeFailInitialization")(true);\n')
+replace('tests/runtime_host_tests.cpp',
+    '        proc<void(*)(bool)>(core_runtime, "CheekyFakeFailInitialization")(false);\n',
+    '        proc<void(*)(bool)>(core_runtime, "CheekyFakeFailInitialization")(false);\n'
+    '        proc<void(*)(bool)>(core_runtime, "CheekyFakeFailAllocation")(false);\n')
+replace('tests/runtime_host_tests.cpp',
+    '    require(active, "Actual private DX12 transport executes from generic DX11 host");\n',
+    '    require(active, "Actual private DX12 transport executes from generic DX11 host");\n'
+    '    if (transport_allocate_failure)\n'
+    '        require(proc<unsigned(*)()>(ngx, "CheekyFakeStatusCalls")() == 1U &&\n'
+    '            proc<unsigned(*)()>(ngx, "CheekyFakeBadStatusCalls")() == 0U,\n'
+    '            "The transport\'s NGX D3D12 Shutdown1 got its own status pointer and null r8 and r9");\n')
+replace('tests/runtime_host_tests.cpp',
+    '            else if (arg == "--transport-init-failure") { transport = dx11 = init_failure = true; }\n',
+    '            else if (arg == "--transport-init-failure") { transport = dx11 = init_failure = true; }\n'
+    '            else if (arg == "--transport-allocate-failure") { transport = dx11 = init_failure = transport_allocate_failure = true; }\n')
+replace('cmake/Standalone.cmake',
+    '    add_test(NAME CheekyRuntimeStandalone-TransportInitFailure COMMAND CheekyRuntimeHostTests --transport-init-failure)\n',
+    '    add_test(NAME CheekyRuntimeStandalone-TransportInitFailure COMMAND CheekyRuntimeHostTests --transport-init-failure)\n'
+    '    add_test(NAME CheekyRuntimeStandalone-TransportAllocateFailure COMMAND CheekyRuntimeHostTests --transport-allocate-failure)\n')
 shutil.copyfile(root / 'patches/cheeky/dcs_transport_worker_tests.inc', source / 'tests/dcs_transport_worker_tests.inc')
 shutil.copyfile(root / 'patches/cheeky/dcs_transport_worker_unit_tests.inc', source / 'tests/dcs_transport_worker_unit_tests.inc')
 replace('tests/runtime_host_tests.cpp', '#include "dcs_transport_exposure_tests.inc"\n',

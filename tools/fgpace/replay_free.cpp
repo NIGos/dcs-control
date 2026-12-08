@@ -1,7 +1,11 @@
 // replay_free: OFXR's free cadence planner (patch 0160, xrfg/free_cadence.hpp) on frame sequences, for the check that
 // the planner decides what the step-0 model (fgmodel.simulate_grid) decides.
 //
-// Input (stdin), one stretch per line:  P_ms tail_ms synth_ms n_min n_cap default_frames cap_ms gpu_ms guard T1_ms ...
+// Input (stdin), one stretch per line:
+//   P_ms tail_ms synth_ms n_min n_cap default_frames cap_ms gpu_ms guard fallback_late late_window_ms fallback_hold_ms
+//   T1_ms ...
+// (fallback_late: Config::fallback_late, 0 none - the model's default; the slots the frame before lost are noted
+// with Planner::late at the frame's decision, before it, as the layer does with the presenter's slip.)
 // (gpu_ms: GPU time of one synthetic - the N - 1 synthetics of a frame delay the next frame's readiness by
 // (N - 1) * gpu_ms, the model's physics; guard 1: the planner counts it, Config::synthesis = gpu_ms.)
 // (cap_ms: max_extra_latency, 0 none; a frame handed back keeps default_frames and today's hold, modelled as a start no
@@ -132,8 +136,10 @@ int main() {
         }
         double p_ms = 0, tail_ms = 0, synth_ms = 0, cap_ms = 0, gpu_ms = 0;
         int guard = 0;
-        std::uint32_t n_min = 1, n_cap = 3, default_frames = 3;
-        if (!(in >> p_ms >> tail_ms >> synth_ms >> n_min >> n_cap >> default_frames >> cap_ms >> gpu_ms >> guard)) {
+        std::uint32_t n_min = 1, n_cap = 3, default_frames = 3, fallback_late = 0;
+        double late_window_ms = 0, fallback_hold_ms = 0;
+        if (!(in >> p_ms >> tail_ms >> synth_ms >> n_min >> n_cap >> default_frames >> cap_ms >> gpu_ms >> guard >>
+              fallback_late >> late_window_ms >> fallback_hold_ms)) {
             continue;
         }
         std::vector<double> frames;
@@ -146,7 +152,10 @@ int main() {
         config.min_frames = n_min;
         config.max_frames = n_cap;
         config.stall = 1000 * fc::kS; // the model takes every sample
-        config.fallback_late = 1U << 30; // the model has no fallback
+        // DCS Control (0212): the model's fallback where the line asks for one (0: none).
+        config.fallback_late = fallback_late != 0 ? fallback_late : 1U << 30;
+        config.late_window = ms(late_window_ms);
+        config.fallback_hold = ms(fallback_hold_ms);
         config.max_extra_latency = ms(cap_ms);
         config.synthesis = guard != 0 ? ms(gpu_ms) : 0;
         const fc::Ns gpu = ms(gpu_ms);
@@ -160,8 +169,12 @@ int main() {
         fc::Ns told_prev = 0;
         bool have_prev = false;
         std::ostringstream out;
+        std::uint32_t lost_prev = 0;
         for (const double t_ms : frames) {
             const fc::Ns t = ms(t_ms);
+            if (lost_prev > 0) {
+                planner.late(u, lost_prev);
+            }
             const fc::Step step = planner.decide(u, u, have_prev ? told_prev : 0, period, 3);
             std::uint32_t n = 0;
             fc::Ns told = 0;
@@ -183,12 +196,14 @@ int main() {
             const fc::Ns done = u + t + tail + gpu * static_cast<fc::Ns>(n_last > 1 ? n_last - 1 : 0);
             n_last = n;
             bool late = false;
+            lost_prev = 0;
             if (have_prev) {
                 const fc::Ns deadline = told_prev + period - synth;
                 if (done > deadline) {
                     late = true;
                     const fc::Ns lost = (done - deadline + period - 1) / period;
                     told += lost * period;
+                    lost_prev = static_cast<std::uint32_t>(lost);
                 }
             }
             planner.ready(done);

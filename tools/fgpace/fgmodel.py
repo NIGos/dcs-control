@@ -213,13 +213,14 @@ def simulate_free_display(T, cpu, P, tail=None, policy='slew'):
 
 
 def simulate_grid(T, P, tail=None, n_cap=4, hold_one=True, n_min=1, default_frames=3, trace=None, cap_ms=0.0,
-                  gpu_ms=0.0, guard=False, today_levels=None, frames_out=None):
+                  gpu_ms=0.0, guard=False, today_levels=None, frames_out=None, fallback_late=0,
+                  late_window_ms=2000.0, fallback_hold_ms=30000.0):
     return _grid(T, P, tail, n_cap, hold_one, n_min, default_frames, trace, cap_ms, gpu_ms, guard, today_levels,
-                 frames_out)
+                 frames_out, fallback_late, late_window_ms, fallback_hold_ms)
 
 
 def _grid(T, P, tail, n_cap, hold_one, n_min, default_frames, trace, cap_ms=0.0, gpu_ms=0.0, guard=False,
-          today_levels=None, frames_out=None):
+          today_levels=None, frames_out=None, fallback_late=0, late_window_ms=2000.0, fallback_hold_ms=30000.0):
     """(a') Free running on the refresh grid - the rule of OFXR's free cadence (patch 0160, free_cadence.hpp), mirrored
     here line for line so that replay_free.cpp (the C++ planner on the same frames) gives the same decisions.
 
@@ -245,6 +246,11 @@ def _grid(T, P, tail, n_cap, hold_one, n_min, default_frames, trace, cap_ms=0.0,
     told_{k-1} + N * P, and adaptive cadence's hold (a start no earlier than u_{k-1} + N * P); no planner.
     step_sd: the sd of (u_k - u_{k-1}) - (told_k - told_{k-1}) in ms, the content time against the shown time per
     real frame (judder), same metric for every variant.
+    fallback_late (`Config::fallback_late`, 0: none, the model's default): the planner's fallback. Each frame, before
+    its decision at u_k (before any hold), the slots the frame before lost are noted as late at u_k - only while the
+    planner is active (it was after the frame before's decision; DCS Control 0212: adaptive cadence's own late frames
+    before it engages, and those while it is fallen back, never count). fallback_late or more within late_window_ms
+    (at most the last 64): not active (default_frames) for fallback_hold_ms, late frames forgotten; then it resumes.
     Returns real frames, DCS's elapsed time (holds included; a late frame does not hold DCS), slots, the N histogram,
     late count, latency percentiles (frame start to told display). `trace` (a list) gets (N, late) per frame."""
     # Integer nanoseconds, as the planner: the decisions then match replay_free.exe exactly (float ms drift by
@@ -267,8 +273,30 @@ def _grid(T, P, tail, n_cap, hold_one, n_min, default_frames, trace, cap_ms=0.0,
     lats = []
     steps = []
     known = []    # (time the sample is known, sample = done_k - u_{k-1} - hold_k)
+    FB_W = ns(late_window_ms); FB_H = ns(fallback_hold_ms)
+    late_at = []          # the planner's late ring (0212: noted only while active), at most 64
+    fb_until = 0          # fallen back until (0: not)
+    fb_active = False     # the planner's active_ after the decision before
+    lost_prev = 0         # the slots the frame before lost
     for t in T:
         w = [x for d, x, _ in known if d <= u and u - d <= W]
+        planner_on = len(w) >= 5
+        if fallback_late > 0:
+            if lost_prev > 0 and fb_active:
+                late_at.extend([u] * lost_prev)
+                del late_at[:-64]
+            late_n = sum(1 for x in late_at if x <= u and u - x <= FB_W)
+            fallen = False
+            if fb_until > u:
+                fallen = True
+            else:
+                fb_until = 0
+                if late_n >= fallback_late:
+                    fb_until = u + FB_H
+                    late_at = []
+                    fallen = True
+            planner_on = planner_on and not fallen
+            fb_active = planner_on
         hold = 0
         ahead_real = G * max(0, n_last - 1)     # delays this frame's readiness
         ahead = Gp * max(0, n_last - 1)         # what the planner counts for it
@@ -279,7 +307,7 @@ def _grid(T, P, tail, n_cap, hold_one, n_min, default_frames, trace, cap_ms=0.0,
             told = (told_prev + n * P) if told_prev is not None else u + n * P
             hold = max(0, u_prev + n * P - u) if u_prev is not None else 0
             u += hold
-        elif len(w) >= 5:
+        elif planner_on:
             base = pctl(w, LAT_Q) + S - P
             frm = u if told_prev is None else told_prev
             n = cdiv(u + base - frm, P)
@@ -319,12 +347,14 @@ def _grid(T, P, tail, n_cap, hold_one, n_min, default_frames, trace, cap_ms=0.0,
         done = u + t + tail + ahead_real
         n_last = n
         is_late = False
+        lost_prev = 0
         if told_prev is not None:
             deadline = told_prev + P - S
             if done > deadline:
                 is_late = True
                 late += 1
                 lost = cdiv(done - deadline, P)
+                lost_prev = lost
                 slots += lost
                 told += lost * P
         if u_prev is not None:
