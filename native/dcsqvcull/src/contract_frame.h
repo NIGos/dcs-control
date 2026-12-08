@@ -295,6 +295,10 @@ dfc::Frame g_latest;
 // Shared memory (worker opens; render thread writes while g_shmLive).
 HANDLE g_map_ = nullptr;
 std::atomic<dfc::Header*> g_view{nullptr};
+// Audit 2026-12-08 M1: Publish calls in flight (render thread). Publish counts itself in before it loads g_view; the
+// worker's Stop takes g_view out first and then waits for 0 before it writes the last header and unmaps (both seq_cst:
+// either Publish sees null, or Stop sees it counted).
+std::atomic<int> g_pubIn{0};
 dfc::Header g_hdr;             // the render thread's copy (the worker fills it only while the render side is off)
 std::atomic<bool> g_shmLive{false};  // a reader is alive: frames go to the block
 std::atomic<uint32_t> g_hdrFlags{0};  // header_flags the worker decided (render thread copies into g_hdr)
@@ -532,9 +536,13 @@ void Finish(const void* xrInfo, uint64_t t) {
 // Shared memory (the render thread is the block's one writer while the contract runs): the finished frame into the
 // ring and the header out while a reader is alive; without one, the header alone (flags idle) once a second.
 int64_t g_idleWriteQpc = 0;
+void PublishTo(dfc::Header* v);
 void Publish() {
-  dfc::Header* v = g_view.load(std::memory_order_acquire);
-  if (!v) return;
+  g_pubIn.fetch_add(1, std::memory_order_seq_cst);
+  if (dfc::Header* v = g_view.load(std::memory_order_seq_cst)) PublishTo(v);
+  g_pubIn.fetch_sub(1, std::memory_order_release);
+}
+void PublishTo(dfc::Header* v) {
   const bool live = g_shmLive.load(std::memory_order_acquire);
   LARGE_INTEGER q;
   QueryPerformanceCounter(&q);

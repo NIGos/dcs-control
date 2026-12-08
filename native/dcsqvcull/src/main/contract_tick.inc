@@ -48,9 +48,27 @@ bool OpenBlock() {
   return true;
 }
 
-void CloseBlock() {
-  dcsvr_frame_contract::Header* v = fct::g_view.exchange(nullptr);
-  if (v) UnmapViewOfFile(v);
+// Takes the view out of reach of the render thread's Publish, waits for the calls in flight (fct::g_pubIn, audit
+// 2026-12-08 M1), then unmaps. last: the header written last, not active (readers let go); g_hdr is read only here,
+// once no Publish can touch it. A Publish that does not finish within 2 s: the view stays mapped for the session.
+void CloseBlock(bool last = false) {
+  dcsvr_frame_contract::Header* v = fct::g_view.exchange(nullptr, std::memory_order_seq_cst);
+  if (v) {
+    for (int i = 0; i < 2000 && fct::g_pubIn.load(std::memory_order_seq_cst) != 0; ++i) Sleep(1);
+    if (fct::g_pubIn.load(std::memory_order_seq_cst) != 0) {
+      Log("frame contract: a block write did not finish in 2 s; the block stays mapped for the session");
+      fct::g_map_ = nullptr;  // (the view keeps the mapping)
+      return;
+    }
+    if (last) {
+      static dcsvr_frame_contract::Header h;  // large: off the worker's stack
+      h = fct::g_hdr;
+      FillHeader(h, 0);
+      h.heartbeatQpc = NowQpc();
+      dcsvr_frame_contract::seqlock_write(v, h);
+    }
+    UnmapViewOfFile(v);
+  }
   if (fct::g_map_) CloseHandle(fct::g_map_), fct::g_map_ = nullptr;
 }
 
@@ -127,15 +145,9 @@ void Stop(const char* why) {
   fcttap::g_depth.store(nullptr, std::memory_order_release);
   fcttap::g_xrEnd.store(nullptr, std::memory_order_release);
   fcttap::g_wantLocate.store(false, std::memory_order_release);
-  Sleep(20);  // a callback in flight finishes
+  Sleep(20);  // a callback in flight finishes (the block itself: CloseBlock waits for the writes in flight)
   fct::g_shmLive.store(false);
-  if (dcsvr_frame_contract::Header* v = fct::g_view.load()) {
-    dcsvr_frame_contract::Header h = fct::g_hdr;
-    FillHeader(h, 0);  // not active: readers let go
-    h.heartbeatQpc = NowQpc();
-    dcsvr_frame_contract::seqlock_write(v, h);
-  }
-  CloseBlock();
+  CloseBlock(true);  // not active: readers let go
   diagw::g_s.contract = false;
   s.on = false;
   Log("frame contract: stopped (%s); frames %llu, unknown passes %llu, unknown views %llu, depth mismatches %llu",

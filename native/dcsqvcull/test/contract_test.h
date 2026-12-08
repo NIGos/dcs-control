@@ -461,6 +461,47 @@ void Block() {
         "paired by display time");
 }
 
+// Audit 2026-12-08 M1: Stop against a Publish in flight. A render-thread frame end that passed fct::g_on before Stop
+// keeps writing the block while the worker unmaps it. A thread publishes without pause (every call a full header write:
+// g_qpcFreq 0) while the worker opens and stops the block again and again; a write into the unmapped view is an access
+// violation, counted. Old code: Stop's 20 ms sleep, then the unmap under the writer.
+std::atomic<bool> g_raceStop{false};
+std::atomic<long> g_raceAv{0}, g_racePub{0};
+int PublishGuarded() {
+  __try {
+    fct::Publish();
+    return 0;
+  } __except (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) {
+    return 1;
+  }
+}
+void StopRace() {
+  SetEnvironmentVariableW(L"DCSVR_PERCEPTION_SHM_SUFFIX", L"_contractrace");
+  const int64_t freq0 = fct::g_qpcFreq;
+  fct::g_hdr = dfc::Header{};
+  fct::g_qpcFreq = 0;  // every Publish writes the whole header (no idle once-a-second limit)
+  fct::g_idleWriteQpc = 0;
+  g_raceStop = false, g_raceAv = 0, g_racePub = 0;
+  std::thread pub([] {
+    while (!g_raceStop.load()) g_raceAv += PublishGuarded(), ++g_racePub;
+  });
+  int opened = 0;
+  for (int i = 0; i < 40; ++i) {
+    fctw::g_s.on = true;
+    opened += fctw::OpenBlock() ? 1 : 0;
+    Sleep(3);  // the writer writes into the open block
+    fctw::Stop("contract race test");
+    Sleep(1);
+  }
+  g_raceStop = true;
+  pub.join();
+  fct::g_qpcFreq = freq0;
+  SetEnvironmentVariableW(L"DCSVR_PERCEPTION_SHM_SUFFIX", nullptr);
+  printf("  stop race: %d opens, %ld publishes, %ld access violations\n", opened, g_racePub.load(), g_raceAv.load());
+  Check(opened == 40 && g_racePub.load() > 40 && g_raceAv.load() == 0 && !fct::g_view.load(),
+        "contract: Stop against a Publish in flight: no write into the unmapped block (40 stops under a writer)");
+}
+
 void Sources() {
   const std::string vi = invtest::ReadText(invtest::SrcDir() + L"main\\views.inc");
   const std::string fd = invtest::ReadText(invtest::SrcDir() + L"fixation_depth.h");
@@ -478,12 +519,12 @@ void Sources() {
             ex.find("ShutdownContract();") != std::string::npos,
         "contract: the taps at their call sites (collect, G-buffer depth, xrEndFrame, xrLocateViews, pass chain, "
         "mission events, stop)");
-  Check(kContractDefault == 1 && cl.find("clampKey(L\"Enable\", kContractDefault, 0, 1)") != std::string::npos &&
+  Check(kContractDefault == 0 && cl.find("clampKey(L\"Enable\", kContractDefault, 0, 1)") != std::string::npos &&
             cl.find("clampKey(L\"LogSec\", 10, 2, 600)") != std::string::npos &&
             cl.find("clampKey(L\"LuaCrossCheck\", 0, 0, 1)") != std::string::npos &&
             ex.find("fct::NoteLuaSim(modelTime);") != std::string::npos &&
             ex.find("fct::g_luaWant.load(std::memory_order_relaxed) ? 1 : 0") != std::string::npos,
-        "contract: [Contract] Enable on by default (cost measured at 1.44 us/frame); LogSec 2-600; LuaCrossCheck off, fed "
+        "contract: [Contract] Enable off by default (audit 2026-12-08 I4: 20-30 us/frame in flight); LogSec 2-600; LuaCrossCheck off, fed "
         "by the G-load call");
   Config c;
   Check(c.contractEnable == kContractDefault && c.contractLogSec == 10 && c.contractLuaCrossCheck == 0, "contract: Config defaults equal the ini fallbacks");
@@ -544,6 +585,7 @@ void Run() {
   Compare();
   Line();
   Block();
+  StopRace();
   if (getenv("QV_CONTRACT_PERF")) Perf();
 }
 
