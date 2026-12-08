@@ -163,6 +163,15 @@ target_compile_definitions(DcsQvCullDetourTests PRIVATE NOMINMAX)
 add_test(NAME DcsQvCullDetourTests COMMAND DcsQvCullDetourTests WORKING_DIRECTORY ${DCSQV_TEST_DIR})
 set_tests_properties(DcsQvCullDetourTests PROPERTIES PASS_REGULAR_EXPRESSION "PASS new layout never faults" TIMEOUT 300)
 
+# d3d11 submission thread, stage-1 prototype (src/d3d11_submit.h; artifacts/fable-audit-2026-12-07/D3D11-SUBMIT-DESIGN.md):
+# slot map, vptr kept across d3d11's table rewrites, and the replayed scene byte-identical to the direct one on WARP and
+# on the hardware device. "D3d11SubmitTests --bench" is a CPU timing bench (quiet machine), not run by ctest.
+add_executable(D3d11SubmitTests test/d3d11_submit_test.cpp)
+target_compile_options(D3d11SubmitTests PRIVATE ${DCSQV_OPTS})
+target_compile_definitions(D3d11SubmitTests PRIVATE ${DCSQV_DEFS})
+add_test(NAME D3d11SubmitTests COMMAND D3d11SubmitTests WORKING_DIRECTORY ${DCSQV_TEST_DIR})
+set_tests_properties(D3d11SubmitTests PROPERTIES PASS_REGULAR_EXPRESSION "PASS d3d11 submit" TIMEOUT 600)
+
 # Signature scanner and relocation of the hook sites after a DCS patch ([General] SigScan), checked offline.
 add_executable(DcsQvCullSigscanTests test/sigscan_test_main.cpp)
 target_compile_options(DcsQvCullSigscanTests PRIVATE /W4 /O2 /EHsc)
