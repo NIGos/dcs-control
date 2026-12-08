@@ -2504,15 +2504,16 @@ Test("An installation from before the rename keeps its state folder; a new one u
     Directory.CreateDirectory(Path.Combine(earlier, "DcsControl"));
     Require(ControlService.StateRootIn(earlier) == Path.Combine(earlier, "DcsControl"));
 });
+// app.js's <uses-rules> regions as one text (what the page's pure rules are made of; the twin test above evaluates the same regions).
+string UsesRulesRegions(string app) => string.Join("\n", System.Text.RegularExpressions.Regex.Matches(app, @"// <uses-rules>\r?\n([\s\S]*?)// </uses-rules>").Select(m => m.Groups[1].Value));
 Test("Low-power frame pacing greyed out on another CPU can still be switched off while it is on (Node)", () =>
 {
-    // app.js's rule as written (the Engine page's field condition), run with the page's inputs: AMD CPU or not, on or off.
+    // app.js's rule (the Engine page's field condition, in a <uses-rules> region), run with the page's inputs: AMD CPU or not, on or off.
     var app = File.ReadAllText(Path.Combine(workspace, "src/DcsVr.App/ui/app.js"));
-    var amd = System.Text.RegularExpressions.Regex.Match(app, @"^\s*const amdCpu = .*;$", System.Text.RegularExpressions.RegexOptions.Multiline);
-    var rule = System.Text.RegularExpressions.Regex.Match(app, @"^\s*const lowPowerPacerEditable = .*;$", System.Text.RegularExpressions.RegexOptions.Multiline);
-    Require(amd.Success && rule.Success && app.Contains("field(cpuOpt,'engineCpuOptLowPowerPacer',", StringComparison.Ordinal)
+    var regions = UsesRulesRegions(app);
+    Require(regions.Contains("const amdCpu = ", StringComparison.Ordinal) && regions.Contains("const lowPowerPacerEditable = ", StringComparison.Ordinal) && app.Contains("field(cpuOpt,'engineCpuOptLowPowerPacer',", StringComparison.Ordinal)
         && System.Text.RegularExpressions.Regex.IsMatch(app, @"field\(cpuOpt,'engineCpuOptLowPowerPacer',[^\n]*\n\s*'toggle',null,lowPowerPacerEditable,"), "the field uses the rule");
-    var script = "const engine = p => p.engineOptimizations; let state;\n" + amd.Value + "\n" + rule.Value + "\n"
+    var script = "const engine = p => p.engineOptimizations; let state, profile;\n" + regions + "\n"
         + "const out = []; for (const cpu of [true, false, null]) for (const on of [false, true]) for (const eng of [false, true]) { state = {gpu:{amdCpu:cpu}};"
         + " out.push([cpu, on, eng, lowPowerPacerEditable({engineOptimizations:eng, engineCpuOptLowPowerPacer:on})]); } process.stdout.write(JSON.stringify(out));";
     ProcessStartInfo start = new("node") { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true };
@@ -2649,8 +2650,9 @@ Test("Engine Optimizations on with no part on deploys as off and says nothing to
         Require(Ini(none with { BoostPrefetch = mode }) is { } prefetch && prefetch.Contains("\nPerceptionOnly=0\n") && prefetch.Contains("\nMode=" + mode.ToString().ToLowerInvariant() + "\n"), "the prefetch fix " + mode);
     // The page's lists (app.js ENGINE_PARTS and GPU_SAVINGS) are the same parts, so its "nothing to run" agrees with the launch.
     var app = File.ReadAllText(Path.Combine(workspace, "src/DcsVr.App/ui/app.js"));
+    var regions = UsesRulesRegions(app);
     var listed = new[] { "ENGINE_PARTS", "GPU_SAVINGS" }.SelectMany(name => System.Text.RegularExpressions.Regex.Matches(
-        System.Text.RegularExpressions.Regex.Match(app, "const " + name + @" = \[([^\]]*)\]").Groups[1].Value, "'([^']+)'").Select(m => m.Groups[1].Value)).ToHashSet();
+        System.Text.RegularExpressions.Regex.Match(regions, "const " + name + @" = \[([^\]]*)\]").Groups[1].Value, "'([^']+)'").Select(m => m.Groups[1].Value)).ToHashSet();
     var named = parts.Select(x => char.ToLowerInvariant(x.Name[0]) + x.Name[1..]).Except(["engineDiagnosticHooks", "engineDevMode"]).ToHashSet();
     Require(listed.SetEquals(named), "app.js lists: " + string.Join(",", listed.Except(named)) + " / C#: " + string.Join(",", named.Except(listed)));
     // The page takes "nothing to run" and what runs from the backend (ControlService.EngineFacts), not from its own list
@@ -2658,14 +2660,13 @@ Test("Engine Optimizations on with no part on deploys as off and says nothing to
     var facts = ControlService.EngineFacts(none, Path.Combine(root, "engine-none/no-distribution"));
     Require(facts == (false, true, false) && ControlService.EngineFacts(one2Of(nameof(VrProfile.EngineCostWeights)), engine) == (true, false, true)
         && ControlService.EngineFacts(none with { EngineCpuOptInflate = true }, engine) == (false, true, true), "facts: " + facts);
-    var summaryStart = app.IndexOf("const engineFacts = ", StringComparison.Ordinal); var summaryEnd = app.IndexOf("  if (key === 'quad') {", summaryStart, StringComparison.Ordinal);
-    Require(summaryStart > 0 && summaryEnd > summaryStart, "engineFacts and featureSummary in app.js");
-    string Js(string name) => System.Text.RegularExpressions.Regex.Match(app, "const " + name + @" = \[[^\]]*\];").Value;
-    var script = "let state, profile;\n" + Js("ENGINE_PARTS") + "\n" + Js("GPU_SAVINGS") + "\n" + app[summaryStart..summaryEnd] + " return null; }\n"
+    Require(regions.Contains("const engineFacts = ", StringComparison.Ordinal) && regions.Contains("function engineSummary(p)", StringComparison.Ordinal)
+        && app.Contains("return engineSummary(p);", StringComparison.Ordinal), "engineFacts and engineSummary in app.js's <uses-rules>, used by featureSummary");
+    var script = "let state, profile;\n" + regions + "\n"
         + "const packOnly = {engineOptimizations:true, boostPrefetch:'Off', engineBillboardPack:true}; profile = packOnly; const out = [];"
-        + " state = {engine:{runs:false, nothingToRun:true, moduleUsed:false}}; out.push(featureSummary('engine', packOnly), engineRuns(packOnly));"
-        + " state = {engine:{runs:true, nothingToRun:false, moduleUsed:true}}; out.push(featureSummary('engine', packOnly), engineRuns(packOnly));"
-        + " out.push(featureSummary('engine', {engineOptimizations:false})); process.stdout.write(JSON.stringify(out));";
+        + " state = {engine:{runs:false, nothingToRun:true, moduleUsed:false}}; out.push(engineSummary(packOnly), engineRuns(packOnly));"
+        + " state = {engine:{runs:true, nothingToRun:false, moduleUsed:true}}; out.push(engineSummary(packOnly), engineRuns(packOnly));"
+        + " out.push(engineSummary({engineOptimizations:false})); process.stdout.write(JSON.stringify(out));";
     ProcessStartInfo nodeStart = new("node") { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true };
     nodeStart.ArgumentList.Add("-e"); nodeStart.ArgumentList.Add(script);
     Process? node = null;
@@ -2823,11 +2824,11 @@ Test("GitHub #65: a VR profile with Quad Views off and none of our OpenXR layers
 });
 Test("Quad Views off: the page's summary says what the planner does (normal stereo, the pilot's own, Pimax's own) (Node)", () =>
 {
-    // app.js's line as written (featureSummary's Quad Views off case), run with the backend's ownQuadViews facts.
+    // app.js's rule (quadOffSummary, in a <uses-rules> region, used by featureSummary's Quad Views off case), run with the backend's ownQuadViews facts.
     var app = File.ReadAllText(Path.Combine(workspace, "src/DcsVr.App/ui/app.js"));
-    var line = System.Text.RegularExpressions.Regex.Match(app, @"^\s*if \(p\.quadViews === 'None'\) \{ const own = state\?\.ownQuadViews;.*\}$", System.Text.RegularExpressions.RegexOptions.Multiline);
-    Require(line.Success, "featureSummary's Quad Views off line");
-    var script = "let state; function summary(p) {\n" + line.Value + "\n return null; }\nconst out = [];"
+    var regions = UsesRulesRegions(app);
+    Require(regions.Contains("function quadOffSummary(p)", StringComparison.Ordinal) && app.Contains("if (p.quadViews === 'None') return quadOffSummary(p);", StringComparison.Ordinal), "featureSummary's Quad Views off rule");
+    var script = "let state, profile; const summary = quadOffSummary;\n" + regions + "\nconst out = [];"
         + " for (const [off, installed, runtime] of [[true,false,'Pimax'],[true,true,'SteamVR'],[false,true,'Pimax'],[false,false,'Pimax'],[false,false,'SteamVR']]) {"
         + " state = {ownQuadViews:{off, installed}}; out.push(summary({quadViews:'None', runtime})); }"
         // Not known yet (before the first scan): the hedged line.
@@ -9836,7 +9837,9 @@ Test("UI rules match C#: app.js's <uses-rules> give VrProfile.Uses* and ResolveF
           offsetFromStored:PIMAX.offsetFromStored((v * 2 - 101) / 200), storedFromOffset:PIMAX.storedFromOffset(v * 2 - 101)}))`, {});
         // The constants the page keeps next to the rules: Quest 3 focus and refresh rates, Cheeky's floor, the focus fields' bounds.
         const constants = vm.runInNewContext(regions.join('\n') + `
-        ;({quest3Focus:QUEST3_FOCUS, quest3Refresh:QUEST3_REFRESH, cheekyMin:CHEEKY_MIN, ranges:FOCUS_RANGES, nearest:Array.from({length:121}, (_, i) => [40 + i, questRefresh(40 + i)])})`, {});
+        ;({quest3Focus:QUEST3_FOCUS, quest3Refresh:QUEST3_REFRESH, cheekyMin:CHEEKY_MIN, ranges:FOCUS_RANGES, nearest:Array.from({length:121}, (_, i) => [40 + i, questRefresh(40 + i)]),
+          // The rules other tests run in Node (the Engine page's Home line, Quad Views off, low-power pacing) are in the regions, so they evaluate here too.
+          kinds:[typeof amdCpu, typeof lowPowerPacerEditable, typeof engineSummary, typeof quadOffSummary, typeof engineRuns, typeof ENGINE_PARTS, typeof GPU_SAVINGS]})`, {});
         process.stdout.write(JSON.stringify({result, pimax, constants}));
         """);
     ProcessStartInfo start = new("node") { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true };
@@ -9910,6 +9913,8 @@ Test("UI rules match C#: app.js's <uses-rules> give VrProfile.Uses* and ResolveF
     // The page's constants against C#: the Quest 3 focus and refresh rates, Cheeky's floor and the focus fields' bounds. A change on
     // either side alone fails here (the ranges are driven through ProfileValidation: each end passes and one step beyond it does not).
     var constants = json.RootElement.GetProperty("constants");
+    var kinds = constants.GetProperty("kinds").EnumerateArray().Select(x => x.GetString()).ToArray();
+    if (!kinds.SequenceEqual(["function", "function", "function", "function", "function", "object", "object"])) mismatches.Add("the Node-tested rules are not all in <uses-rules> regions: " + string.Join(",", kinds));
     var quest = JsonData.ProfileNode(HeadsetRoute.WithQuest3Focus(new VrProfile()));
     var uiFocus = constants.GetProperty("quest3Focus").EnumerateObject().ToArray(); Require(uiFocus.Length == 7, "QUEST3_FOCUS keys: " + uiFocus.Length);
     foreach (var item in uiFocus)

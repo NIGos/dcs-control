@@ -35,12 +35,14 @@ const FEATURES = [
   ['dlss','DLSS 5','neural rendering · VR','dlss'],
   ['framegen','Frame generation','generated frames · VR','framegen']
 ];
+// <uses-rules>
 /** The engine optimizations a profile turns on (Engine Optimizations page). */
 const ENGINE_PARTS = ['engineShaderTimeCache','enginePartitionBoost','engineCostWeights','engineShadowInstancing','engineFrameHeap','engineTaskQueueClock','engineModelAllocator','engineTextureDedupe','engineEffectBufferSkip','enginePlainCounter','engineStateFilter','engineShadowRecorder','engineGBufferRecorder'];
 // The Engine page's GPU savings (their own fold), in its order: Cache distant shadows and Skip hidden water (off by
 // default), then Faster terrain and shader paths, Faster distant trees, Packed distant trees, Faster object culling and
 // Skip unused effects (on by default).
 const GPU_SAVINGS = ['engineShadowCache','engineWaterSkip','engineFastShaderPaths','engineBillboardSpread','engineBillboardPack','engineAsubGpuGrid','engineIdleEffectSkip'];
+// </uses-rules>
 let state, profile, dcs = '', options = '', page = 'overview', busy = false, plan = null;
 let sequence = 0, toastTimer, searchResults = [], lastProvider = 'QuadViewsFoveated', lastFrameGen = 'Nvidia', savedDraftJson = null, draftTimer, flight = null;
 const pending = new Map(), fields = [], invalid = new Set();
@@ -313,6 +315,7 @@ function effectiveFovea(p) {
 /** The refresh rate in use: the headset's own when it follows the headset and one was read, otherwise the profile's. */
 const refreshHz = p => p.refreshFromHeadset && state?.headsetRefresh?.hz ? state.headsetRefresh.hz : p.headsetRefreshHz;
 const PRIORITY = {Normal:'normal priority',AboveNormal:'above-normal priority',High:'high priority'};
+// <uses-rules>
 /** The Engine facts the backend sends (ControlService.EngineFacts: one rule for the launch and the page): the draft's
  *  (state.engine, cleared on every edit until the next reply), the applied profile's (state.appliedEngine), or another
  *  profile's asked with loadEngineFacts (the guided setup's preview); null before a reply. */
@@ -326,25 +329,37 @@ async function loadEngineFacts(p) {
   if (!otherEngineFacts.has(key)) { const facts = await request('engineFacts',{profile:p}); if (otherEngineFacts.size >= 50) otherEngineFacts.clear(); otherEngineFacts.set(key, facts); }
   return otherEngineFacts.get(key);
 }
+/** Low-power frame pacing is AMD-only (MONITORX): editable on an AMD CPU (or one not known), or while it is on, so it can be switched off (state.gpu.amdCpu false: another CPU). */
+const amdCpu = () => state?.gpu?.amdCpu !== false;
+const lowPowerPacerEditable = p => amdCpu() || Boolean(p.engineCpuOptLowPowerPacer);
+/** The Home line of Engine Optimizations: what runs, from the page's parts and the backend's facts. */
+function engineSummary(p) {
+  if (!p.engineOptimizations) return 'DCS as shipped';
+  // The terrain prefetch fix counts as one more part when it skips repeats (Observe only counts calls).
+  const n = ENGINE_PARTS.filter(k => p[k]).length + (p.boostPrefetch === 'Skip' ? 1 : 0), total = ENGINE_PARTS.length + 1;
+  // The GPU savings (their own fold on the Engine page) only when some are on.
+  const gpu = GPU_SAVINGS.filter(k => p[k]).length;
+  // No part on (the backend's VrProfile.EngineNothingToRun, GitHub #34): DCS is launched as with Engine Optimizations off.
+  if (engineFacts(p)?.nothingToRun) return 'No part is on, so nothing runs';
+  const parts = n === total ? 'All parts on' : n ? `${n} of ${total} parts on` : 'No CPU part on';
+  return parts + (gpu ? `, ${gpu} GPU saving${gpu > 1 ? 's' : ''}` : '');
+}
+/** The Home line of "Quad Views off": what the planner does (DeploymentPlanner.OwnQuadViewsOff, GitHub #65), from the backend's ownQuadViews facts. */
+function quadOffSummary(p) {
+  const own = state?.ownQuadViews; return own?.off ? 'Normal stereo rendering' : own?.installed ? 'Your own Quad Views stays on' : p.runtime === 'Pimax' ? "Pimax's own Quad Views runs if it is on in Pimax Play" : own?.installed === false ? 'Normal stereo rendering' : 'Your own Quad Views, if installed, stays as it is';
+}
+// </uses-rules>
 function featureSummary(key, p) {
   // Home shows each feature's switch, so the line says what it does, not again whether it is on.
   if (key === 'engine') {
-    if (!p.engineOptimizations) return 'DCS as shipped';
-    // The terrain prefetch fix counts as one more part when it skips repeats (Observe only counts calls).
-    const n = ENGINE_PARTS.filter(k => p[k]).length + (p.boostPrefetch === 'Skip' ? 1 : 0), total = ENGINE_PARTS.length + 1;
-    // The GPU savings (their own fold on the Engine page) only when some are on.
-    const gpu = GPU_SAVINGS.filter(k => p[k]).length;
-    // No part on (the backend's VrProfile.EngineNothingToRun, GitHub #34): DCS is launched as with Engine Optimizations off.
-    if (engineFacts(p)?.nothingToRun) return 'No part is on, so nothing runs';
-    const parts = n === total ? 'All parts on' : n ? `${n} of ${total} parts on` : 'No CPU part on';
-    return parts + (gpu ? `, ${gpu} GPU saving${gpu > 1 ? 's' : ''}` : '');
+    return engineSummary(p);
   }
   if (key === 'quad') {
     // The planner's own rule, from the backend (DeploymentPlanner.OwnQuadViewsOff, GitHub #65): with any layer of ours the
     // pilot's own Quad Views is turned off for DCS; without, it stays, and is named when Windows has one registered.
     // Off with a layer of ours also sets DCS's quad views option off, so Pimax's own quad views cannot run either; without,
     // DCS's option stays as the pilot has it and Pimax Play decides on the Pimax route.
-    if (p.quadViews === 'None') { const own = state?.ownQuadViews; return own?.off ? 'Normal stereo rendering' : own?.installed ? 'Your own Quad Views stays on' : p.runtime === 'Pimax' ? "Pimax's own Quad Views runs if it is on in Pimax Play" : own?.installed === false ? 'Normal stereo rendering' : 'Your own Quad Views, if installed, stays as it is'; }
+    if (p.quadViews === 'None') return quadOffSummary(p);
     if (p.quadViews === 'PimaxNative') return "Pimax's own · " + (state?.pimax?.found ? 'Pimax ' + state.pimax.short : "uses Pimax Play's settings");
     const gaze = p.gaze === 'EyeTracked' ? 'Follows your eyes' : 'Fixed focus';
     if (p.quadViewsLayerDirectory) return 'Your own Quad Views layer · ' + gaze.toLowerCase();
@@ -1002,8 +1017,6 @@ function buildFields() {
     'toggle');
   // AMD CPUs only (MONITORX): greyed out on another CPU, where it does nothing (state.gpu.amdCpu false; null: unknown).
   // A profile that has it on there (made on an AMD PC) can still switch it off; once off it is greyed out.
-  const amdCpu = () => state?.gpu?.amdCpu !== false;
-  const lowPowerPacerEditable = p => amdCpu() || Boolean(p.engineCpuOptLowPowerPacer);
   // R127 live: no change (the same MWAITX idea as DcsQvCull's pacer). Shown with Developer options, or while on so it can
   // be turned off (options review 2026-12-02); the profile keeps it either way.
   field(cpuOpt,'engineCpuOptLowPowerPacer','Low-power frame pacing (AMD)',['Lets supported AMD CPUs idle briefly while waiting for a frame.', 'Other CPUs use standard pacing.'],
