@@ -226,6 +226,11 @@ public static partial class Diagnostics
             "other-app" => "no DCS start in Quad-Views-Foveated.log (last written for " + quadViews.Application + ")",
             _ => "no Quad-Views-Foveated.log",
         } + (quadViews?.LogTime is { } qt ? $" [log {qt:yyyy-MM-dd HH:mm}]" : "");
+        // Quad Views off in the profile, yet the layer wrote its log for this DCS start: the pilot's own install ran (a VR
+        // profile with none of our layers leaves it on, GitHub #65).
+        if (p?.QuadViews == QuadProvider.None && quadViews?.State is "ran" or "started" or "bypassed"
+            && quadViews?.LogTime is { } written && launch?.SessionStart is { } session && written >= session.LocalDateTime.AddMinutes(-1))
+            quadRan = "your own Quad Views: " + quadRan;
         AddVr("Quad Views", quadWanted, quadRan, p?.QuadViews == QuadProvider.QuadViewsFoveated && quadViews?.State is "bypassed" or "no-log" or "other-app"
             || p?.QuadViews == QuadProvider.QuadViewsFoveated && p.Gaze == GazeMode.EyeTracked && quadViews?.EyeTracking == false);
 

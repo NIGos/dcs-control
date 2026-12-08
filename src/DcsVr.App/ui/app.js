@@ -103,7 +103,7 @@ function sendChangedSoon(keep = false) {
 }
 function applyChanged(r) {
   if (!state || !r || !r.issues) return;
-  state.issues = r.issues; state.foreignDxgi = r.foreignDxgi ?? null; if ('headsetRefresh' in r) state.headsetRefresh = r.headsetRefresh;
+  state.issues = r.issues; state.foreignDxgi = r.foreignDxgi ?? null; if ('headsetRefresh' in r) state.headsetRefresh = r.headsetRefresh; if ('ownQuadViews' in r) state.ownQuadViews = r.ownQuadViews;
   renderEdits(); updateControls();
 }
 /** The draft on screen survives an app restart: saved (state root\draft.json) a moment after it last changed. */
@@ -318,7 +318,9 @@ function featureSummary(key, p) {
     return `${n} of ${ENGINE_PARTS.length + 1} on${gpu ? ` · ${gpu} GPU saving${gpu > 1 ? 's' : ''}` : ''} · stays on outside the app`;
   }
   if (key === 'quad') {
-    if (p.quadViews === 'None') return 'Off · normal stereo rendering';
+    // The planner's own rule, from the backend (DeploymentPlanner.OwnQuadViewsOff, GitHub #65): with any layer of ours the
+    // pilot's own Quad Views is turned off for DCS; without, it stays, and is named when Windows has one registered.
+    if (p.quadViews === 'None') { const own = state?.ownQuadViews; return own?.off ? 'Off · normal stereo rendering' : own?.installed ? 'Off · your own Quad Views stays on' : 'Off · your own Quad Views, if installed, stays as it is'; }
     if (p.quadViews === 'PimaxNative') return 'Pimax native · ' + (state?.pimax?.found ? 'Pimax ' + state.pimax.short : 'uses Pimax Play settings');
     const e = effectiveFovea(p), gaze = p.gaze === 'EyeTracked' ? 'eye tracked' : 'fixed';
     if (p.quadViewsLayerDirectory) return 'Alternative provider · '+gaze;
@@ -716,7 +718,7 @@ function buildFields() {
   // Quad Views page: provider and focus movement (with what follows the eyes) first, then the focus area's size and shape;
   // its sharpness has its own card under the coverage preview.
   let c = card('foveationControls','Foveated rendering','Set the Quad Views provider and focus tracking.');
-  segmented(field(c,'quadViews','Quad Views provider',['Bundled Quad Views supports all DCS Control features.', 'Pimax native uses Quad Views from Pimax Play and is available on the Pimax route with DLSS 5 off.'],'select',[['None','Off · normal stereo'],['QuadViewsFoveated','Bundled Quad Views (recommended)'],['PimaxNative','Pimax native Quad Views']]),{None:'Off',QuadViewsFoveated:'Bundled',PimaxNative:'Pimax native'});
+  segmented(field(c,'quadViews','Quad Views provider',['Bundled Quad Views supports all DCS Control features.', 'Pimax native uses Quad Views from Pimax Play and is available on the Pimax route with DLSS 5 off.'],'select',[['None','Off'],['QuadViewsFoveated','Bundled Quad Views (recommended)'],['PimaxNative','Pimax native Quad Views']]),{None:'Off',QuadViewsFoveated:'Bundled',PimaxNative:'Pimax native'});
   segmented(field(c,'gaze','Focus movement','Eye tracked follows your gaze. Fixed keeps the focus area centered.','select',[['EyeTracked','Eye tracked'],['Fixed','Fixed (centered)']],p => p.quadViews !== 'None','',vdRoute),{EyeTracked:'Eye tracked',Fixed:'Fixed'});
   // The eye-tracking options (here, Eye-focus blur and G vision's Follow my eyes) are hidden on Quest 3 VD: no eye tracking.
   const tracked = p => quad(p) && p.gaze === 'EyeTracked';
