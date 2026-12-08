@@ -1042,15 +1042,20 @@ public sealed record VrProfile
     /// <summary>Engine Optimizations on with nothing for the module to run: every part, GPU saving, the prefetch fix and the
     /// developer options off (GitHub #34's "0 of 0 on"). The page says "nothing to run"; the launch is as with them off.</summary>
     [JsonIgnore] public bool EngineNothingToRun => EngineOptimizations && !EnginePartsOn;
-    /// <summary>A part of Engine Optimizations that only the module runs with PerceptionOnly=0 is on: the CPU parts, the GPU
-    /// savings, the terrain prefetch fix (Skip or Observe), Diagnostic hooks or Developer mode. Beeps, the in-flight key,
-    /// the timer refresh and the shader cache settings only tune those parts; the CPU optimizations, 3D audio, the DLSS
-    /// options and the VR features run without Engine Optimizations (Perception-only).</summary>
+    /// <summary>A part of Engine Optimizations that only the module runs with PerceptionOnly=0 is on and does something: the CPU
+    /// parts, the GPU savings, the terrain prefetch fix (Skip or Observe), Diagnostic hooks or Developer mode. Packed distant
+    /// trees counts only with Faster distant trees and the task-queue clock only with the streaming timer cache (each is
+    /// written 0 without the other). Beeps, the in-flight key, the timer refresh and the shader cache settings only tune
+    /// those parts; the CPU optimizations, 3D audio, the DLSS options and the VR features run without Engine Optimizations
+    /// (Perception-only).</summary>
     [JsonIgnore] public bool EnginePartsOn =>
         EngineShaderTimeCache || EnginePartitionBoost || EngineCostWeights || EngineShadowInstancing || EngineModelAllocator || EngineFrameHeap
-        || EngineTaskQueueClock || EngineTextureDedupe || EngineEffectBufferSkip || EngineStateFilter || EngineFastShaderPaths || EngineBillboardSpread
-        || EngineBillboardPack || EngineAsubGpuGrid || EngineShadowCache || EngineWaterSkip || EngineIdleEffectSkip || EngineShadowRecorder
+        || EngineTextureDedupe || EngineEffectBufferSkip || EngineStateFilter || EngineFastShaderPaths || EngineBillboardSpread
+        || EngineAsubGpuGrid || EngineShadowCache || EngineWaterSkip || EngineIdleEffectSkip || EngineShadowRecorder
         || EngineGBufferRecorder || EnginePlainCounter || BoostPrefetch != PrefetchFix.Off || EngineDiagnosticHooks || EngineDevMode;
+    /// <summary>Engine Optimizations run in DCS with this profile (<see cref="ForLaunch"/>): what the Engine page, its
+    /// test suite and the in-flight key follow.</summary>
+    [JsonIgnore] public bool EngineRuns => ForLaunch().EngineOptimizations;
     public override string ToString() => Name;
 }
 

@@ -739,7 +739,7 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
                     // Off the UI thread: the checks read the applied record (its lock) and the dxgi.dll check hashes files.
                     var draftNow = _profile;
                     var (issues, foreignDxgi, headsetRefresh, ownQuadViews) = await Task.Run(() => (Issues(), service.ForeignDxgi(draftNow, CurrentInventory), HeadsetRefresh.Detect(draftNow.Runtime), OwnQuadViewsView(draftNow)));
-                    return Reply(id, new { invalidated = true, issues, foreignDxgi, headsetRefresh, ownQuadViews });
+                    return Reply(id, new { invalidated = true, issues, foreignDxgi, headsetRefresh, ownQuadViews, engine = EngineView(draftNow) });
                 case "detect":
                     EnsureInteractive();
                     // Proposes a profile from the running headset route and existing tool settings. Nothing is applied
@@ -875,9 +875,9 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
                 case "engineSuite":
                     EnsureInteractive();
                     var suiteOptions = EngineOptionsPath() ?? throw new InvalidOperationException("Select DCS's options.lua first.");
-                    // Installed for Depth boost alone, the module runs no test suite: the flag would wait for a later flight.
-                    if (service.ReadAppliedProfile() is { } suiteApplied && !suiteApplied.Profile.EngineOptimizations)
-                        throw new InvalidOperationException("The test suite compares Engine Optimizations off and on: turn them on and start DCS with Launch DCS first.");
+                    // Installed for Depth boost alone, or with no part on, the module runs no test suite: the flag would wait for a
+                    // later flight.
+                    if (EngineOptimizations.SuiteRefusal(service.ReadAppliedProfile()?.Profile) is { } suiteRefused) throw new InvalidOperationException(suiteRefused);
                     return Reply(id, new { message = EngineOptimizations.StartSuite(suiteOptions, DcsRunning()) });
                 case "engineClearShaderCache":
                     // The same as DcsVr.Cli clear-shader-cache; never while DCS runs (the module reads and writes it).
@@ -1237,7 +1237,7 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
     {
         try { return VramCensusReader.Provider(); }
         catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException or IOException or UnauthorizedAccessException) { AppLog.Error("Video memory census", e); return null; }
-    });
+    }, failed: e => AppLog.Error("Video memory census", e));
     /// <summary>The offline verification's stand-in census (its smoke test picks it); the host never reads this PC's processes.</summary>
     private VramCensus? _offlineVram;
     /// <summary>Who holds video memory, read at every scan while DCS is closed (start, Rescan, before each launch): the
@@ -1339,11 +1339,15 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
             // 3D headphone audio: the pilot's own HRTF sets (the generic one is always there), and whether this build has
             // the pupil shift layer that publishes the head pose.
             // The SOFA converter (DcsVr.Cli hrtf-convert, out of process) ships with every build: nothing is probed here.
-            ownQuadViews = OwnQuadViewsView(_profile), hrtfSets = service.Hrtf.List(), headPoseLayer = File.Exists(Path.Combine(service.DistributionRoot, "components/pupilshift/XR_APILAYER_DCSVR_pupil_shift.dll")) };
+            ownQuadViews = OwnQuadViewsView(_profile), engine = EngineView(_profile), appliedEngineRuns = applied?.Profile.EngineRuns, hrtfSets = service.Hrtf.List(), headPoseLayer = File.Exists(Path.Combine(service.DistributionRoot, "components/pupilshift/XR_APILAYER_DCSVR_pupil_shift.dll")) };
     }
     /// <summary>The Quad Views summary's facts (GitHub #65): off = Launch DCS turns off the pilot's own Quad Views for DCS
     /// (the planner's rule), installed = one is registered and on in Windows.</summary>
     private object OwnQuadViewsView(VrProfile draft) { var (off, installed) = service.OwnQuadViews(draft, CurrentInventory); return new { off, installed }; }
+    /// <summary>The Engine page's facts from the profile's own rule (GitHub #34), so the page keeps no second list of parts:
+    /// runs = Engine Optimizations run in DCS (<see cref="VrProfile.EngineRuns"/>), nothingToRun = on with no part on,
+    /// moduleUsed = Launch DCS installs the module (the planner's condition).</summary>
+    private object EngineView(VrProfile draft) { var f = ControlService.EngineFacts(draft, service.DistributionRoot); return new { runs = f.Runs, nothingToRun = f.NothingToRun, moduleUsed = f.ModuleUsed }; }
     /// <summary>The app's saved DLSS 5 runtime copy, shown on the DLSS 5 page; null when there is none (or it was forgotten).</summary>
     private object? SavedRuntimeView() => service.SavedRuntime.Current() is { } s
         ? new { path = s.Path, version = s.Version, sha256 = s.Sha256, originalPath = s.OriginalPath, originalExists = File.Exists(s.OriginalPath), savedAt = s.SavedAt, modified = s.Modified, note = GpuInfo.RuntimeNote(s.Modified) } : null;

@@ -273,7 +273,7 @@ public static class VramCensusReader
 /// too. Now a scan starts one in the background and goes on; the Overview's line appears when it lands. A census younger
 /// than <see cref="MaxAge"/> is kept, and only one runs at a time. Read only, like the census itself.
 /// </summary>
-public sealed class VramCensusCache(Func<VramCensus?> provider, Func<DateTime>? clock = null)
+public sealed class VramCensusCache(Func<VramCensus?> provider, Func<DateTime>? clock = null, Action<Exception>? failed = null)
 {
     public static readonly TimeSpan MaxAge = TimeSpan.FromSeconds(30);
     readonly Func<DateTime> now = clock ?? (() => DateTime.UtcNow);
@@ -298,13 +298,15 @@ public sealed class VramCensusCache(Func<VramCensus?> provider, Func<DateTime>? 
             var task = Task.Run(provider);
             running = task.ContinueWith(t =>
             {
+                // A census that throws leaves no line, and says why.
+                if (t.Exception is { } error) failed?.Invoke(error.GetBaseException());
                 var result = t.IsCompletedSuccessfully ? t.Result : null;
                 lock (gate)
                 {
-                    running = null;
-                    // DCS started while it was read (Clear): the census is dropped, a running DCS has no line.
+                    // DCS started while it was read (Clear): the census is dropped, a running DCS has no line, and a census
+                    // started since then is left as it is (its own task, its own result).
                     if (mine != generation) return null;
-                    census = result; takenAt = now();
+                    running = null; census = result; takenAt = now();
                 }
                 return result;
             }, TaskScheduler.Default);

@@ -2085,6 +2085,10 @@ Test("Last flight: dcs.log session, Pimax frames, OFXR modes and frame time, DLS
     var mixed = LastFlight.ParseOfxr([$"seq=1 ms=0 tid=1 phase=I op=adaptive_throughput result=6 dur_us=0 a={(20UL << 16) | (10UL << 32)} b=0 c=0",
         $"seq=2 ms=1000 tid=1 phase=I op=adaptive_throughput result=6 dur_us=0 a={(20UL << 16) | (10UL << 32)} b=0 c=0"])!.Share!;
     Require(mixed is { Seconds2x: 1, Seconds3x: 1 }, mixed.ToString());
+    // A flight at a fixed 2X (no adaptive control, no record 6) switched to Only when needed later (round 7 M5): its five
+    // seconds at 2X still count, beside #60's twelve shown at 3X.
+    string[] fixedFirst = [.. Enumerable.Range(0, 5).Select(i => $"seq={i + 1} ms={200000 + i * 1000}.000 tid=1 phase=I op=latency_status result=2 dur_us=0 a=12000 b=24 c=13888"), .. issue60];
+    Require(LastFlight.ParseOfxr(fixedFirst)!.Share is { Seconds2x: 5, Seconds3x: 12, Seconds1x: 0 }, "fixed 2X, then cadence: " + LastFlight.ParseOfxr(fixedFirst)!.Share);
     Require(FramegenShare.PassThroughLimitMs(90) == 8.9 && FramegenShare.PassThroughLimitMs(72) == 11.1 && FramegenShare.PassThroughLimitMs(0) == 0 && held.Share!.GpuAt1xMs > FramegenShare.PassThroughLimitMs(90), "1X needs CPU and GPU under 80% of a refresh period");
     Require(LastFlight.ParseOfxr(["seq=1 ms=1000 tid=1 phase=I op=latency_status result=2 dur_us=0 a=20000 b=0 c=0"])!.Share is { GpuAt1xMs: null, Cadence: false }, "No estimate without cadence");
     // Cheeky: the runtime came up, the hotkey toggled it twice; a failure is reported as such.
@@ -2622,11 +2626,21 @@ Test("Engine Optimizations on with no part on deploys as off and says nothing to
         return copy.EngineDevMode ? copy with { EngineDevPayloadPath = Make("engine-none/dev/DcsQvCullPayload.dll", "dev payload"), EngineDevIniPath = Make("engine-none/dev/DcsQvCull.ini", "[General]\n") } : copy;
     }
     var none = With(new VrProfile { Desktop = true, EngineOptimizations = true, BoostPrefetch = PrefetchFix.Off }, null);
+    VrProfile one2Of(string part) => With(none, typeof(VrProfile).GetProperty(part));
     Require(none.EngineNothingToRun && !none.EnginePartsOn && !none.ForLaunch().EngineOptimizations && !none.ForLaunch().UsesEngineModule, "no part on: launched as off");
     Require(Files(none).SequenceEqual(Files(none with { EngineOptimizations = false })) && Ini(none) is null && !Files(none).Any(f => f.StartsWith(hook + "|", StringComparison.Ordinal)),
         "no hook, loader, payload or ini: " + string.Join(", ", Files(none)));
     // Each part alone needs the module, with the optimizations running (PerceptionOnly=0); so do the prefetch fix, both modes.
-    foreach (var part in parts)
+    // Two parts do something only with another (round 7 M2): written 0 alone, so alone they are nothing to run.
+    var needs = new Dictionary<string, string> { [nameof(VrProfile.EngineBillboardPack)] = nameof(VrProfile.EngineBillboardSpread), [nameof(VrProfile.EngineTaskQueueClock)] = nameof(VrProfile.EngineShaderTimeCache) };
+    foreach (var (part, partner) in needs)
+    {
+        var alone = With(none, typeof(VrProfile).GetProperty(part));
+        Require(alone.EngineNothingToRun && !alone.EngineRuns && Ini(alone) is null, part + " alone: nothing to run");
+        var both = alone; typeof(VrProfile).GetProperty(partner)!.SetValue(both, true);
+        Require(both.EngineRuns && Ini(both) is { } bothIni && bothIni.Contains("\nPerceptionOnly=0\n"), part + " with " + partner);
+    }
+    foreach (var part in parts.Where(x => !needs.ContainsKey(x.Name)))
     {
         var one = With(none, part);
         Require(one.EnginePartsOn && !one.EngineNothingToRun && one.ForLaunch().EngineOptimizations && Ini(one) is { } ini && ini.Contains("\nPerceptionOnly=0\n"), part.Name + " alone installs the module");
@@ -2639,14 +2653,52 @@ Test("Engine Optimizations on with no part on deploys as off and says nothing to
         System.Text.RegularExpressions.Regex.Match(app, "const " + name + @" = \[([^\]]*)\]").Groups[1].Value, "'([^']+)'").Select(m => m.Groups[1].Value)).ToHashSet();
     var named = parts.Select(x => char.ToLowerInvariant(x.Name[0]) + x.Name[1..]).Except(["engineDiagnosticHooks", "engineDevMode"]).ToHashSet();
     Require(listed.SetEquals(named), "app.js lists: " + string.Join(",", listed.Except(named)) + " / C#: " + string.Join(",", named.Except(listed)));
-    Require(app.Contains("'On · no part on, nothing to run'", StringComparison.Ordinal), "the page's summary");
+    // The page takes "nothing to run" and what runs from the backend (ControlService.EngineFacts), not from its own list
+    // (round 7 I1, C1): Packed distant trees alone is a GPU saving by the page's count, but nothing to run.
+    var facts = ControlService.EngineFacts(none, Path.Combine(root, "engine-none/no-distribution"));
+    Require(facts == (false, true, false) && ControlService.EngineFacts(one2Of(nameof(VrProfile.EngineCostWeights)), engine) == (true, false, true)
+        && ControlService.EngineFacts(none with { EngineCpuOptInflate = true }, engine) == (false, true, true), "facts: " + facts);
+    var summaryStart = app.IndexOf("const engineFacts = ", StringComparison.Ordinal); var summaryEnd = app.IndexOf("  if (key === 'quad') {", summaryStart, StringComparison.Ordinal);
+    Require(summaryStart > 0 && summaryEnd > summaryStart, "engineFacts and featureSummary in app.js");
+    string Js(string name) => System.Text.RegularExpressions.Regex.Match(app, "const " + name + @" = \[[^\]]*\];").Value;
+    var script = "let state, profile;\n" + Js("ENGINE_PARTS") + "\n" + Js("GPU_SAVINGS") + "\n" + app[summaryStart..summaryEnd] + " return null; }\n"
+        + "const packOnly = {engineOptimizations:true, boostPrefetch:'Off', engineBillboardPack:true}; profile = packOnly; const out = [];"
+        + " state = {engine:{runs:false, nothingToRun:true, moduleUsed:false}}; out.push(featureSummary('engine', packOnly), engineRuns(packOnly));"
+        + " state = {engine:{runs:true, nothingToRun:false, moduleUsed:true}}; out.push(featureSummary('engine', packOnly), engineRuns(packOnly));"
+        + " out.push(featureSummary('engine', {engineOptimizations:false})); process.stdout.write(JSON.stringify(out));";
+    ProcessStartInfo nodeStart = new("node") { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true };
+    nodeStart.ArgumentList.Add("-e"); nodeStart.ArgumentList.Add(script);
+    Process? node = null;
+    try { node = Process.Start(nodeStart)!; } catch (System.ComponentModel.Win32Exception) { Console.WriteLine("NOTE #34: node is not on PATH, the page's summary is not run"); }
+    if (node is not null) using (node)
+    {
+        var output = node.StandardOutput.ReadToEndAsync(); var error = node.StandardError.ReadToEndAsync();
+        if (!node.WaitForExit(30000)) { node.Kill(true); throw new Exception("node timed out"); }
+        Require(node.ExitCode == 0, "node: " + error.Result);
+        Require(output.Result == "[\"On · nothing to run\",false,\"0 of 14 on · 1 GPU saving · stays on outside the app\",true,\"Off · DCS as shipped\"]", output.Result);
+    }
+    // The Engine page, its suite button and note, the in-flight key and the recorders' option follow what runs, never the
+    // switch alone (the "Launch DCS installs it" note stayed forever with no part on).
+    string Body(string name) { var body = app[app.IndexOf(name, StringComparison.Ordinal)..]; return body[..body.IndexOf("\n}\n", StringComparison.Ordinal)]; }
+    var engineBody = Body("function renderEngine()");
+    Require(!engineBody.Contains("profile.engineOptimizations", StringComparison.Ordinal) && !engineBody.Contains("profile?.engineOptimizations", StringComparison.Ordinal)
+        && engineBody.Contains("!engineRuns(profile)", StringComparison.Ordinal), "renderEngine follows what runs, not the switch alone");
+    Require(Body("function renderSuiteNote()").Contains("!engineRuns(profile) ?", StringComparison.Ordinal), "the suite note says a part must be on");
+    // (The recorders' option keeps the switch: a recorder on is a part on, so it runs; it is a twin of a C# rule.)
+    Require(app.Contains("used:p => engineRuns(p),name:'Engine Optimizations'", StringComparison.Ordinal), "the in-flight key");
+    // The test suite (round 7 I2): refused for a DCS started with nothing to run or Perception-only, as the module ignores it.
+    Require(EngineOptimizations.SuiteRefusal(none) is { } refusedNone && refusedNone.Contains("nothing to run", StringComparison.Ordinal)
+        && EngineOptimizations.SuiteRefusal(none with { EngineOptimizations = false, EngineCpuOptInflate = true }) is not null
+        && EngineOptimizations.SuiteRefusal(one2Of(nameof(VrProfile.EngineCostWeights))) is null && EngineOptimizations.SuiteRefusal(null) is null, "suite refusal");
+    var nativeWorker = File.ReadAllText(Path.Combine(workspace, "native/dcsqvcull/src/main/worker.inc"));
+    Require(nativeWorker.Contains("suite: run_suite.flag ignored: Perception-only mode runs no test suite", StringComparison.Ordinal), "the module says it ignores the flag instead of logging a start");
     // Another feature that needs the module (the CPU optimizations here; Depth boost, 3D audio, the DLSS options alike): the
     // module runs Perception-only, exactly as with Engine Optimizations off.
     var cpu = none with { EngineCpuOptInflate = true };
     Require(Ini(cpu) is { } cpuIni && cpuIni.Contains("\nPerceptionOnly=1\n") && Files(cpu).SequenceEqual(Files(cpu with { EngineOptimizations = false })), "with the CPU optimizations: Perception-only, as with them off");
     // Live mode: the engine parts are live only when DCS started with a part on; turning one on waits for the next launch.
     var journal = new TransactionJournal { Id = "t", ProfileId = "p", AppVersion = ProductInfo.Version, Entries = [new() { Path = moduleIni, InstalledSha256 = "x" }] };
-    var one2 = With(none, typeof(VrProfile).GetProperty(nameof(VrProfile.EngineShaderTimeCache)));
+    var one2 = one2Of(nameof(VrProfile.EngineShaderTimeCache));
     Require(!LiveSettings.AvailableFields(cpu, journal).Contains("engineShaderTimeCache") && LiveSettings.AvailableFields(one2, journal).Contains("engineShaderTimeCache")
         && LiveSettings.AvailableFields(one2, journal).Contains("engineCostWeights"), "live: not from nothing, still with a part on");
     // The diagnostic table: no "!!" for a module not installed for nothing.

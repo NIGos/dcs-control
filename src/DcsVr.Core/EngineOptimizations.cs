@@ -95,7 +95,7 @@ public static class EngineOptimizations
         var log = ModuleLog(module);
         var (report, reportAt) = NewestReport(module);
         if (!File.Exists(loader) || !File.Exists(hook))
-            return new("not-installed", "Launch DCS (or Apply without launching) installs it when Engine Optimizations is on.", [], false, false, false, false, module, null, report, reportAt, null);
+            return new("not-installed", "Launch DCS (or Apply without launching) installs it when a part of Engine Optimizations, or a feature that uses it, is on.", [], false, false, false, false, module, null, report, reportAt, null);
         var warnings = new List<string>();
         var lines = ReadShared(log);
         var noLists = lines is not null && HasNoDriverCommandLists(lines);
@@ -278,6 +278,14 @@ public static class EngineOptimizations
         || line.Contains("is not an analysed build", StringComparison.Ordinal) || line.Contains("is not the analysed build", StringComparison.Ordinal)
         || line.Contains("build mismatch", StringComparison.Ordinal)
         || line.Contains("NOT hooked", StringComparison.Ordinal) || line.Contains("exports not found", StringComparison.Ordinal);
+
+    /// <summary>Why the test suite cannot run in the DCS started from <paramref name="applied"/>, or null. The module runs it
+    /// only with Engine Optimizations running (<see cref="VrProfile.EngineRuns"/>): installed for another feature alone, or
+    /// with no part on (GitHub #34), it runs Perception-only and ignores the request. Null without an applied profile
+    /// (<see cref="StartSuite"/> still needs the installed module).</summary>
+    public static string? SuiteRefusal(VrProfile? applied) => applied is null || applied.EngineRuns ? null
+        : applied.EngineNothingToRun ? "Engine Optimizations have nothing to run: turn a part on and start DCS with Launch DCS first."
+        : "The test suite compares Engine Optimizations off and on: turn them on and start DCS with Launch DCS first.";
 
     /// <summary>Starts the in-game test suite: DcsQvCull checks for run_suite.flag next to its DLL every second.</summary>
     public static string StartSuite(string optionsPath, bool dcsRunning)

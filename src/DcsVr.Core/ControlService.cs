@@ -1242,6 +1242,15 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
         return parts.Length == 0 ? null : string.Join(" and ", parts);
     }
 
+    /// <summary>The Engine page's facts for a draft, from the profile's own rule (GitHub #34): Runs, Engine Optimizations run
+    /// in DCS (<see cref="VrProfile.EngineRuns"/>); NothingToRun, on with no part on; ModuleUsed, Launch DCS installs the
+    /// module (the planner's condition: frame generation's exports alone need the bundled component).</summary>
+    public static (bool Runs, bool NothingToRun, bool ModuleUsed) EngineFacts(VrProfile draft, string distributionRoot)
+    {
+        var launch = draft.ForLaunch();
+        return (launch.EngineOptimizations, draft.EngineNothingToRun,
+            launch.UsesEngineModule && (launch.EngineModuleRequired || Directory.Exists(Path.Combine(distributionRoot, "components/dcsqvcull"))));
+    }
     /// <summary>For the Quad Views summary on the page (GitHub #65): whether Launch DCS turns off the pilot's own Quad
     /// Views for DCS with this draft (<see cref="DeploymentPlanner.OwnQuadViewsOff(VrProfile, InventorySnapshot, bool)"/>),
     /// and whether one is registered and on in Windows. Cheap: no plan is built.</summary>
