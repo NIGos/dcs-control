@@ -124,6 +124,10 @@ public static partial class Diagnostics
     /// <see cref="LaunchLineRegex"/> reads.</summary>
     public static string AppLogLine(string text, DateTimeOffset at) => $"{at:yyyy-MM-dd HH:mm:ss.fff} {ProductInfo.Version} {text}";
 
+    /// <summary>An error as app.log may keep it when its message can name what is on the PC (a process, a path): only
+    /// its type and HResult, e.g. "Win32Exception 0x80004005".</summary>
+    public static string ErrorKind(Exception error) => $"{error.GetType().Name} 0x{error.HResult:X8}";
+
     /// <summary>Appends <paramref name="text"/> to app.log at <paramref name="path"/>, which goes to app.log.old past 1 MB.
     /// Throws on IO errors; callers that must never fail catch them.</summary>
     public static void AppendAppLog(string path, string text)

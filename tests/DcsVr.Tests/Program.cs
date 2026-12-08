@@ -8498,6 +8498,17 @@ Test("Home's links come only from ui/links.json: https on the allowed sites, pla
     var unset = SupportLinks.Keys.Where(k => SupportLinks.Url(shipped, k) is null).ToArray();
     if (unset.Length > 0) Console.WriteLine("    links.json: not set yet (hidden in the app): " + string.Join(", ", unset));
 });
+Test("Round 8 review: Ko-fi opens from links.json only; the video memory census logs an error's type and HResult, never its message", () =>
+{
+    var bridge = File.ReadAllText(Path.Combine(workspace, "src/DcsVr.App/WebBridge.cs"));
+    // 10: one source for Ko-fi (the Support menu and the "Support" buttons open the same address).
+    Require(!bridge.Contains("ko-fi.com", StringComparison.OrdinalIgnoreCase) && bridge.Contains("SupportLinks.Url(Links(), \"kofi\")", StringComparison.Ordinal), "supportOpen goes through SupportLinks");
+    // 16: a process name or path in the exception's message stays out of app.log.
+    Require(!bridge.Contains("AppLog.Error(\"Video memory census\"", StringComparison.Ordinal) && bridge.Contains("\"Video memory census: \" + Diagnostics.ErrorKind(e)", StringComparison.Ordinal), "census errors logged by kind");
+    var error = new System.ComponentModel.Win32Exception(5, "Access denied: C:\Users\someone\secret.exe");
+    Require(Diagnostics.ErrorKind(error) == "Win32Exception 0x" + error.HResult.ToString("X8") && !Diagnostics.ErrorKind(error).Contains("someone", StringComparison.Ordinal), Diagnostics.ErrorKind(error));
+    Require(Diagnostics.ErrorKind(new IOException("x", unchecked((int)0x80070020))) == "IOException 0x80070020");
+});
 Test("The User Guide and the README name this version: the guide's version line, the newest New in, the downloads", () =>
 {
     var version = ProductInfo.Version; var brief = ReleaseVersion.Parse(version)!.Short;

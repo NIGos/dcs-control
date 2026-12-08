@@ -122,7 +122,6 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
     // ---- Updates and What's new: answered outside the command lock (a check waits up to 10 s, a download longer) ----
     private readonly Updates _updates = updates ?? new Updates(service.StateRoot);
     private AppSettingsStore Settings => new(service.StateRoot);
-    private const string SupportPage = "https://ko-fi.com/nigos";
     private readonly Lock _updateLock = new();
     private Task<UpdateCheck>? _checking;
     private UpdateCheck? _lastCheck;
@@ -264,7 +263,9 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
                         return Reply(id, new { show = Settings.TakeSupport(DateTimeOffset.Now) });
                     case "supportOpen":
                         EnsureInteractive();
-                        using (Process.Start(new ProcessStartInfo(SupportPage) { UseShellExecute = true })) { }
+                        // Ko-fi from ui\links.json, as the Support menu opens it: one place for the address.
+                        var kofi = SupportLinks.Url(Links(), "kofi") ?? throw new InvalidOperationException("This link is not set in this version.");
+                        using (Process.Start(new ProcessStartInfo(kofi) { UseShellExecute = true })) { }
                         return Reply(id, new { });
                     case "supportLinks":
                         // The links of the Home side column and the Support menu, from the file shipped with the interface.
@@ -1254,8 +1255,8 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
     private readonly VramCensusCache _vramCache = new(() =>
     {
         try { return VramCensusReader.Provider(); }
-        catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException or IOException or UnauthorizedAccessException) { AppLog.Error("Video memory census", e); return null; }
-    }, failed: e => AppLog.Error("Video memory census", e));
+        catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException or IOException or UnauthorizedAccessException) { AppLog.Info("Video memory census: " + Diagnostics.ErrorKind(e)); return null; }
+    }, failed: e => AppLog.Info("Video memory census: " + Diagnostics.ErrorKind(e)));
     /// <summary>The offline verification's stand-in census (its smoke test picks it); the host never reads this PC's processes.</summary>
     private VramCensus? _offlineVram;
     /// <summary>Who holds video memory, read at every scan while DCS is closed (start, Rescan, before each launch): the
