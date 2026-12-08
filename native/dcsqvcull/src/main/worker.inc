@@ -546,14 +546,19 @@ DWORD WINAPI WorkerThread(void*) {
                      g_censusOn.load(std::memory_order_relaxed));
       if (!po)  // small RT 2's scopes ([D3D] SmallRt2Timing, measure only)
         srt2::Tick(g_cfg.smallExactLogSec, g_cfg.smallExactBlock, g_cfg.rtLeanOff, g_cfg.smallRt2Timing);
-      if (!po) {  // rt-audit 2026-12-05 measurement round ([RtMeasure], measure only; all 0: nothing installed)
+      {  // rt-audit 2026-12-05 measurement round ([RtMeasure]; all 0: nothing installed). Audit 2026-12-08 I3: always
+         // called, so PerceptionOnly takes everything down (all keys off) and the kill switch or a benchmark holds
+         // EmptySkip / EmptySkip2 off (an engine part, parts.inc) instead of leaving them as they were.
         rtm::Keys k;
-        k.lightDiag = g_cfg.rtmLightDiag, k.emptyIndirect = g_cfg.rtmEmptyIndirect, k.terrainRt = g_cfg.rtmTerrainRt;
-        k.quadtreeWalk = g_cfg.rtmQuadtreeWalk, k.emptyEvery = g_cfg.rtmEmptyEvery, k.quadtreeEvery = g_cfg.rtmQuadtreeEvery;
-        k.logSec = g_cfg.rtmLogSec, k.block = g_cfg.rtmBlock;
-        k.emptyOracle = g_cfg.rtmEmptyOracle, k.emptyOracleEvery = g_cfg.rtmEmptyOracleEvery;
-        k.emptyOracleDump = g_cfg.rtmEmptyOracleDump;
-        k.emptySkip = g_cfg.rtmEmptySkip, k.emptySkip2 = g_cfg.rtmEmptySkip2;
+        if (!po) {
+          k.lightDiag = g_cfg.rtmLightDiag, k.emptyIndirect = g_cfg.rtmEmptyIndirect, k.terrainRt = g_cfg.rtmTerrainRt;
+          k.quadtreeWalk = g_cfg.rtmQuadtreeWalk, k.emptyEvery = g_cfg.rtmEmptyEvery, k.quadtreeEvery = g_cfg.rtmQuadtreeEvery;
+          k.logSec = g_cfg.rtmLogSec, k.block = g_cfg.rtmBlock;
+          k.emptyOracle = g_cfg.rtmEmptyOracle, k.emptyOracleEvery = g_cfg.rtmEmptyOracleEvery;
+          k.emptyOracleDump = g_cfg.rtmEmptyOracleDump;
+          k.emptySkip = g_cfg.rtmEmptySkip, k.emptySkip2 = g_cfg.rtmEmptySkip2;
+        }
+        k.engineOff = g_engineOff.load() || g_benchRunningFlag.load();
         rtm::Tick(k);
       }
       nighttone::Tick({g_cfg.nightTone, g_cfg.nightFloor, g_cfg.nightToe, g_cfg.nightEv, g_cfg.nightGate});  // R37, opt-in

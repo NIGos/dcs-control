@@ -1,7 +1,8 @@
-# Keys the engine module reads (native/dcsqvcull/src/main/config_load.inc) in a section DCS Control writes, but that
-# the app never writes: section, key, why the module default is what ships. scripts/check-written-keys.ps1 fails when
-# config_load.inc reads a key of such a section that is neither written (scripts/written-keys.txt) nor listed here, and
-# when a line here is stale (the key is written now, or no longer read). Add a key here only with a reason.
+# Keys the engine module reads (native/dcsqvcull/src/**, tests excluded) that the app never writes, with the reason the
+# module default is what ships: section, key, reason (tab separated); or section, *, reason for a section the app never
+# writes at all. scripts/check-written-keys.ps1 fails when the module reads a key that is neither written
+# (scripts/written-keys.txt) nor declared here, and when a line here is stale (the key or section is written now, or
+# no longer read). Add a line here only with a reason.
 Bench	FrameAb	measure only (frame-block A/B, final audit T1 / T2, dev ini)
 Bench	FrameAbFrames	measure only (frame-block A/B, final audit T1 / T2, dev ini)
 Bench	FrameAbGuard	measure only (frame-block A/B, final audit T1 / T2, dev ini)
@@ -19,11 +20,15 @@ Color	GlareHalfAlloc	VRAM option (f7: glare textures at half the allocation, sam
 Color	Timing	measure only (colour pass GPU timing, dev ini)
 Color	ToneProbeHdr	measure only (R41 tone probe, dev ini)
 Color	ToneProbeViews	measure only (R41 tone probe, dev ini)
+Contract	*	measure only (frame contract, contract_frame.h): off by default since the audit 2026-12-08 (I4, 20-30 us/frame in flight); dev ini
+D3D	BillboardPinAtCreation	off by default until a live A/B against the spread (VB pinned at creation, fable audit 2026-12-07 REVIEW-2 1.2; dev ini)
+D3D	BillboardPrefilterCache	off by default until a live A/B (fable audit 2026-12-07 A5; dev ini)
 D3D	BillboardVbSpreadBlock	measure only (Faster distant trees A/B block tag, dev ini)
 D3D	BillboardVbSpreadLogSec	tuning of BillboardVbSpread (summary line period; default 60)
 D3D	BillboardVbSpreadPasses	tuning of BillboardVbSpread (passes it acts in); default 5 = G-buffer + flat shadows (both measured live), the cascades bit stays off
 D3D	BillboardVbSpreadTimePasses	measure only (Faster distant trees A/B: passes timed without the spread, dev ini)
 D3D	BillboardVbSpreadTiming	measure only (Faster distant trees A/B GPU timing, dev ini)
+D3D	CockpitIpdLearnSparse	off by default until a live A/B (fable audit 2026-12-07 A5; dev ini)
 D3D	FxApplySkip	opt-in research part (A3), default 0 = nothing installed; no app option
 D3D	FxApplySkipLogSec	tuning of FxApplySkip (log period)
 D3D	FxApplySkipVerify	tuning of FxApplySkip (test only)
@@ -42,27 +47,27 @@ D3D	TreesByLimitMarginMs	off by default until a live A/B (N4 trees by what limit
 D3D	TreesByLimitRenderPct	off by default until a live A/B (N4 trees by what limits, fable audit 2026-12-07; dev ini)
 D3D	TreesByLimitRtMs	off by default until a live A/B (N4 trees by what limits, fable audit 2026-12-07; dev ini)
 D3D	TreesByLimitSec	off by default until a live A/B (N4 trees by what limits, fable audit 2026-12-07; dev ini)
-D3D	BillboardPrefilterCache	off by default until a live A/B (fable audit 2026-12-07 A5; dev ini)
-D3D	CockpitIpdLearnSparse	off by default until a live A/B (fable audit 2026-12-07 A5; dev ini)
-D3D	BillboardPinAtCreation	off by default until a live A/B against the spread (VB pinned at creation, fable audit 2026-12-07 REVIEW-2 1.2; dev ini)
+Dev	AudioRoomNoMatch	dev bisection of the cockpit-space level match (audio.inc); default 0 = the match ships
 Dev	EmptySkipResearch	developer key (REVIEW-3 §4: [RtMeasure] EmptySkip needs it too; research only, never shipped)
 Dev	SymbologyPublishAlways	developer key (R97: publish without the reader's heartbeat)
 Dev	TrimAfterFlySec	developer key (f7 VRAM item H: one IDXGIDevice3::Trim after a load, live check only), default 0
+Diag	*	measure only (Fable audit field instruments, main/diag.inc): black box per kBlackBoxDefault, the rest default 0; dev ini
 DLSS	EdgeRepairDepthRatio	tuning of EdgeRepair (depth source)
 DLSS	EdgeRepairFlatFrames	tuning of EdgeRepair (flat backgrounds)
 DLSS	EdgeRepairFrames	tuning of EdgeRepair
 DLSS	EdgeRepairInject	tuning of the injection before DLSS (0 turns the whole injection off; otherwise the brightness fallback's ratio in percent, 110..2000, used only for a view without the exact emitter mask, whose lit test is a fixed 1.5x); the app's light, Particles and Glass switches need it > 0 (default 300, pinned in invariants_test.h)
 DLSS	EdgeRepairInjectReach	tuning of EdgeRepairInject (reach along the emitter mask)
 DLSS	EdgeRepairLightMask	dev switch of every mask of DCS's draws (emitter, alpha effect, glass) for the repair's light clamp gate and the injection; the app's Particles and Glass switches need it on (default 1, pinned)
-DLSS	EdgeRepairParkAfter	VRAM fallback of EdgeRepairLowLight (f7: closed-gate evaluations before a view's repair textures are freed, exact; default 600, 0 keeps them as before)
-DLSS	EdgeRepairLowLightLevel	tuning of EdgeRepairLowLight (the scene level below which the low-light gate opens, log-average luminance x 100000; default 1000 measured on day, dusk and night flights)
 DLSS	EdgeRepairLights	tuning of EdgeRepair (light trails after DLSS, percent; 0 off)
+DLSS	EdgeRepairLowLightLevel	tuning of EdgeRepairLowLight (the scene level below which the low-light gate opens, log-average luminance x 100000; default 1000 measured on day, dusk and night flights)
+DLSS	EdgeRepairParkAfter	VRAM fallback of EdgeRepairLowLight (f7: closed-gate evaluations before a view's repair textures are freed, exact; default 600, 0 keeps them as before)
 DLSS	EdgeRepairStrength	tuning of EdgeRepair
 DLSS	Instrument	measure only (R130 read-only DLSS lifetime counters, dev ini)
-DLSS	ReplayLegacy	dev A/B only (perf-ground 2026-12-03: the DLSS mask replays as before R1-R2); default 0 ships
-DLSS	ReplayVerify	dev check only (mask replay reuse, RtLeanOff 8192: the reused state read again and compared, differences logged); default 0 ships
 DLSS	ReleaseAfterEvals	tuning of ReleaseIdleSets
 DLSS	ReleaseIdleSets	opt-in (R132), never written since 0.7 (released nothing on DCS 2.9.31); default 0
+DLSS	ReplayLegacy	dev A/B only (perf-ground 2026-12-03: the DLSS mask replays as before R1-R2); default 0 ships
+DLSS	ReplayVerify	dev check only (mask replay reuse, RtLeanOff 8192: the reused state read again and compared, differences logged); default 0 ships
+GapDev	*	research only (gap ablation, gap_ablate.h), default 0 = nothing installed; dev ini
 General	PatchMode	lossless infrastructure (R90), default 1 ships; 0 only for an A/B in a dev ini
 Governor	CadenceFreePct	tuning of the governor under a frame-generation cadence (step back up below this share of the next cadence's frame time); default 80 ships
 Governor	CadenceGpuPct	tuning of the governor under a frame-generation cadence (exact stages 1-2 when DCS's GPU ms per frame reach this share of the next cadence's frame time; 0 = hold while capped, as before); default 90 ships
@@ -75,6 +80,7 @@ Model	PeripheralLodScale	opt-in LOSSY prototype, default 0 = nothing installed; 
 Model	ShadowPlanWaitUs	tuning of ShadowPlanAsync (R90 H1), default ships
 Model	ShadowRecorderNest	opt-in measurement variant of the shadow recorder (perf audit A6 b), default 0
 Model	SmallGpuBundle	opt-in measurement variant of the shadow recorder (perf audit A6), default 0
+Night	*	opt-in research (R37 night tone), default 0 = nothing installed; no app option
 Perception	CockpitIpdDormant	tuning of CockpitTrueIpd (R128), default 1 ships
 Perception	CockpitTrueIpdFrameDump	developer dump (dev ini)
 Perception	CockpitTrueIpdFrameDumpViews	developer dump (dev ini)
@@ -94,7 +100,10 @@ Perception	SymbologyTraceEffects	measure only (fg-ghosting effects trace, dev in
 Perception	SymbologyTraceSegments	developer trace (R94, dev ini)
 Perception	SymbologyTraceTone	developer trace (R94, dev ini)
 Perception	SymbologyTraceViews	developer trace (R94, dev ini)
+Perf	*	measure only (frame timeline, pose probe, event log), default 0; dev ini
 Prefetch	SpinCap	tuning of the prefetch fix (0.7), default 600 ships, 0 = off, hand edit only
+Profile	*	measure only (sampling profiler window), dev ini
+RtMeasure	*	measure only (rt-audit 2026-12-05 round) and the EmptySkip research parts (engine parts under the kill switch, default 0; EmptySkip also needs [Dev] EmptySkipResearch); dev ini
 Shadow	FloorY	tuning of TightCasters (research, off)
 Shadow	MarginFrac	tuning of TightCasters (research, off)
 Shadow	MarginMin	tuning of TightCasters (research, off)
@@ -122,13 +131,13 @@ Suite	FocusTwinTapBaseline	tuning of FocusTwin (research, off)
 Suite	FocusTwinTrust	tuning of FocusTwin (research, off)
 Suite	FocusTwinVerify	tuning of FocusTwin (research, off)
 Suite	ForwardSplit	measure only (suite, dev ini)
+Suite	GapAttrib	measure only (GPU map: between-pass gap attribution, suite, dev ini)
+Suite	GapAttribCalEvery	measure only (GPU map: between-pass gap attribution, suite, dev ini)
+Suite	GapAttribDump	measure only (GPU map: between-pass gap attribution, suite, dev ini)
 Suite	GBufferRecVerifyDump	test only (recorder verify, dev ini)
 Suite	GBufferRecVerifyDumpAll	test only (recorder verify, dev ini)
 Suite	GBufferRecVerifyLive	test only (recorder verify, dev ini)
 Suite	GBufferRecVerifyNoLatch	test only (recorder verify, dev ini)
-Suite	GapAttrib	measure only (GPU map: between-pass gap attribution, suite, dev ini)
-Suite	GapAttribCalEvery	measure only (GPU map: between-pass gap attribution, suite, dev ini)
-Suite	GapAttribDump	measure only (GPU map: between-pass gap attribution, suite, dev ini)
 Suite	GpuBundlePairs	measure only (suite, dev ini)
 Suite	GpuBundleTiming	measure only (suite, dev ini)
 Suite	HoldPitchDeg	test only (synthetic pose, dev ini)
@@ -136,14 +145,33 @@ Suite	HoldPose	test only (synthetic pose, dev ini)
 Suite	Label	measure only (suite report label, dev ini)
 Suite	PassInfoCacheVerify	measure only (small exact 2: the pass records verified against the stock maps, dev ini)
 Suite	PassTimelineSec	measure only (suite, dev ini)
+Suite	PerEyeC2	parked research (per-eye single pass, per_eye_live.h), default 0 = nothing installed; dev ini
+Suite	PerEyeC4	parked research (per-eye single pass, per_eye_live.h), default 0 = nothing installed; dev ini
+Suite	PerEyeC5	parked research (per-eye single pass, per_eye_live.h), default 0 = nothing installed; dev ini
+Suite	PerEyeC7	parked research (per-eye single pass, per_eye_live.h), default 0 = nothing installed; dev ini
+Suite	PerEyeLogSec	measure only (per-eye single-pass log period, parked research), dev ini
 Suite	PerEyePassCensus	measure only (suite / census, dev ini)
 Suite	PeriphLodImage	measure only (suite, dev ini)
 Suite	PeriphLodTiming	measure only (suite, dev ini)
 Suite	PoseRotateDps	test only (synthetic pose, dev ini)
 Suite	PoseWallClock	test only (synthetic pose, dev ini)
 Suite	ThreeViewsTiming	measure only (suite, dev ini)
+Suite	VrsProbe	R138 VRS study (closed), research builds only (vrs_probe.h under DCSQV_DEV_RESEARCH); dev ini
+Suite	VrsProbeArms	R138 VRS study (closed), research builds only (vrs_probe.h under DCSQV_DEV_RESEARCH); dev ini
+Suite	VrsProbeImage	R138 VRS study (closed), research builds only (vrs_probe.h under DCSQV_DEV_RESEARCH); dev ini
+Suite	VrsProbeImageArms	R138 VRS study (closed), research builds only (vrs_probe.h under DCSQV_DEV_RESEARCH); dev ini
+Suite	VrsProbeImageWaitSec	R138 VRS study (closed), research builds only (vrs_probe.h under DCSQV_DEV_RESEARCH); dev ini
+Suite	VrsProbeInnerDeg	R138 VRS study (closed), research builds only (vrs_probe.h under DCSQV_DEV_RESEARCH); dev ini
+Suite	VrsProbePasses	R138 VRS study (closed), research builds only (vrs_probe.h under DCSQV_DEV_RESEARCH); dev ini
+Suite	VrsProbeRate	R138 VRS study (closed), research builds only (vrs_probe.h under DCSQV_DEV_RESEARCH); dev ini
+Suite	VrsProbeRepeats	R138 VRS study (closed), research builds only (vrs_probe.h under DCSQV_DEV_RESEARCH); dev ini
+Suite	VrsProbeRingDeg	R138 VRS study (closed), research builds only (vrs_probe.h under DCSQV_DEV_RESEARCH); dev ini
+Suite	VrsProbeSettleMs	R138 VRS study (closed), research builds only (vrs_probe.h under DCSQV_DEV_RESEARCH); dev ini
+Suite	VrsProbeStartDelay	R138 VRS study (closed), research builds only (vrs_probe.h under DCSQV_DEV_RESEARCH); dev ini
+Suite	VrsProbeViews	R138 VRS study (closed), research builds only (vrs_probe.h under DCSQV_DEV_RESEARCH); dev ini
 Suite	WaterSkipTiming	measure only (suite, dev ini)
 Suite	WaterSkipTimingFrames	measure only (suite, dev ini)
 Threads	CensusSec	measure only (thread census period)
 Threads	PlaceRecheckMode	lossless infrastructure (R90), default 1 ships; 0 only for an A/B in a dev ini
+Views	*	ThreeViews research part (0.7 three_views.h), default 0 = nothing installed; no app option
 Water	NoSubmitProbe	tuning of SkipHiddenWater, default 4 ships

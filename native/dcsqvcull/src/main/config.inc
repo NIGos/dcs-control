@@ -2,9 +2,10 @@
 // [Diag] BlackBox's default (G3): 0 until its cost is measured at <= 0.02 ms per frame offline (then 1; the key turns it
 // off). main/diag.inc.
 constexpr int kBlackBoxDefault = 0;
-// [Contract] Enable's default (contract_frame.h, main/contract_tick.inc): 1 since its render-thread cost was measured at
-// 1.44 us per frame offline (QV_CONTRACT_PERF, backlog 2026-12-08; threshold 2 us). The key is the kill switch.
-constexpr int kContractDefault = 1;
+// [Contract] Enable's default (contract_frame.h, main/contract_tick.inc): 0 since the native audit 2026-12-08 (I4). Its taps
+// cost 1.44 us per frame offline (QV_CONTRACT_PERF), but the whole contract (every tap, the worker's tick and the shared
+// block) costs 20-30 us per frame in flight, and nothing reads it by default: Enable=1 turns it on (diagnostics).
+constexpr int kContractDefault = 0;
 struct Config {
   // Defaults below equal LoadConfig's ini fallbacks (an empty or missing ini
   // gives the same configuration as a fresh Config).

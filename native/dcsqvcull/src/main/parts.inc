@@ -75,6 +75,11 @@ const EnginePart kEngineParts[] = {
             kGateApplied),
     QV_PART("billboard packing", "[D3D] BillboardPack", c.billboardPack != 0, QV_REQ(vbsp::g_packK.load() != 0), kGateApplied),
     QV_PART("addsubobjects grid", "[ChainFast] AsubGpuGrid", c.asubGpuGrid != 0, QV_REQ(asubg::g_on.load()), kGateApplied),
+    // Audit 2026-12-08 I3: they change what DCS draws; [Dev] EmptySkipResearch gates the first at load (config_load.inc).
+    QV_PART("empty skip", "[RtMeasure] EmptySkip", c.rtmEmptySkip,
+            QV_REQ(eskiplive::g_on.load() || eskiplive::g_hookLive.load()), kGateApplied),
+    QV_PART("empty skip 2", "[RtMeasure] EmptySkip2", c.rtmEmptySkip2,
+            QV_REQ(eskiplive::g_v2.load() || eskiplive::g_on.load() || eskiplive::g_hookLive.load()), kGateApplied),
     QV_PART("shadow cascade cache", "[Shadows] CascadeCache", c.cascadeCache, QV_REQ(cascache::g_on.load()),
             kGateApplied),
     QV_PART("periphery LOD scale", "[Model] PeripheralLodScale", c.peripheralLodScale > 0 && c.peripheralLodScale < 100,

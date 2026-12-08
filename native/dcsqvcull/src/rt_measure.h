@@ -714,7 +714,14 @@ struct Keys {
   int emptyOracleDump = 0;  // [RtMeasure] EmptyOracleDump (levers audit E8)
   bool emptySkip = false;   // [RtMeasure] EmptySkip (empty_skip_live.h): runs the oracle's capture too
   bool emptySkip2 = false;  // [RtMeasure] EmptySkip2 (v2; takes v1's place when both are set)
+  // Audit 2026-12-08 I3: the engine kill switch (g_engineOff) or a running benchmark. EmptySkip / EmptySkip2 change what
+  // DCS draws (an engine part, parts.inc), so either holds them off whatever their keys say; the oracle (measure only)
+  // keeps its own key.
+  bool engineOff = false;
 };
+// The skip's keys as applied: on only with the kill switch off and no benchmark running.
+inline bool SkipOn(const Keys& k) { return (k.emptySkip || k.emptySkip2) && !k.engineOff; }
+inline bool Skip2On(const Keys& k) { return k.emptySkip2 && !k.engineOff; }
 
 void TickQuadtree(const Keys& k, bool due, double sec, uint64_t frames) {
   using namespace qtwalk;
@@ -782,7 +789,7 @@ void TickQuadtree(const Keys& k, bool due, double sec, uint64_t frames) {
 }
 
 void TickOracle(const Keys& k, bool due, double sec, int block) {
-  const bool on = k.emptyOracle || k.emptySkip || k.emptySkip2;  // EmptySkip needs the CPU inputs, the proofs and the verify of the oracle
+  const bool on = k.emptyOracle || SkipOn(k);  // EmptySkip needs the CPU inputs, the proofs and the verify of the oracle
   if (on) {
     sfast::g_obsOnSet = &eolive::ObsOnSet;
     sfast::g_obsDispatch = &eolive::ObsDispatch;
@@ -814,7 +821,7 @@ void TickOracle(const Keys& k, bool due, double sec, int block) {
   }
   eolive::g_every = (std::max)(1, k.emptyOracleEvery);
   eolive::g_on = on;
-  eskiplive::Tick(k.emptySkip || k.emptySkip2, k.emptySkip2, due);
+  eskiplive::Tick(SkipOn(k), Skip2On(k), due);
   eolive::WorkerRun(g_tscHz);
   if (due && (on || eolive::c_caps.exchange(0))) {  // several log lines (each under the log's 2048-character cut)
     const std::string all = eolive::Line(sec, block, kPassName);

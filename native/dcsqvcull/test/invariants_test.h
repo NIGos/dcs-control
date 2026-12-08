@@ -118,7 +118,7 @@ const NotParts kNotParts[] = {
      "suiteFrameStartGapSec suiteRunnableThreads suiteRunnableThreadsSec suiteRunnableThreadsEvery suiteBenchFrameHeap "
      "billboardVbSpreadTiming billboardVbSpreadTimePasses billboardVbSpreadLogSec billboardVbSpreadBlock asubGpuGridTiming asubGpuGridLogSec "
      "asubGpuGridBlock smallExactOff rtLeanOff smallRt2Timing smallExactLogSec smallExactBlock smallExact2Off suitePassInfoCacheVerify "
-     "suiteCheckBoundCacheVerify rtmLightDiag rtmEmptyIndirect rtmEmptyEvery rtmEmptyOracle rtmEmptyOracleEvery rtmEmptyOracleDump rtmEmptySkip rtmEmptySkip2 rtmTerrainRt rtmQuadtreeWalk "
+     "suiteCheckBoundCacheVerify rtmLightDiag rtmEmptyIndirect rtmEmptyEvery rtmEmptyOracle rtmEmptyOracleEvery rtmEmptyOracleDump rtmTerrainRt rtmQuadtreeWalk "
      "rtmQuadtreeEvery rtmLogSec rtmBlock "
      "suiteBenchFilter suiteBenchCull suiteBenchThreads suiteBenchTimer d3dMeter recorderDetail logCensus perfIntervalSec "
      "reloadFrameTimes vramIntervalSec devTrimAfterFlySec shadowDebugInvert"},
@@ -502,6 +502,7 @@ const KeyVal kModuleOnlyOn[] = {
     {L"Scene", L"CollectThreadsMax", L"8"}, {L"Scene", L"FineTimerResolution", L"1"}, {L"Shadow", L"TightCasters", L"1"},
     {L"D3D", L"Filter", L"1"},            {L"General", L"Diagnostics", L"0"},
     {L"D3D", L"BillboardPinAtCreation", L"1"},
+    {L"RtMeasure", L"EmptySkip", L"1"}, {L"Dev", L"EmptySkipResearch", L"1"}, {L"RtMeasure", L"EmptySkip2", L"1"},  // audit I3
 };
 // "On" by hand where the off path is a plain assignment, so the kill switch must clear it (offline nothing installs).
 void PresetRequested() {
@@ -521,6 +522,7 @@ void PresetRequested() {
   w1::g_mode = 3;
   fxskip::g_mode = 2;
   ftwin::g_active = true;
+  eskiplive::g_on = eskiplive::g_hookLive = eskiplive::g_v2 = true;  // audit I3 (SetEngineOff leaves g_v2UninstallReq set: cleared after)
 }
 
 void KillSwitch(const std::string& onIni) {
@@ -577,6 +579,17 @@ void KillSwitch(const std::string& onIni) {
     }
   }
   Check(w.size() > 10000 && bad == 0, "invariants: the worker passes the kill switch to the worker placement and three views ticks");
+  // Audit 2026-12-08 I3: EmptySkip / EmptySkip2 (kGateApplied: SetEngineOff takes them down at once) are also held off
+  // by the worker while the kill switch or a benchmark is on, and PerceptionOnly ticks them with every key off.
+  {
+    const size_t a = w.find("k.engineOff = g_engineOff.load() || g_benchRunningFlag.load();");
+    const size_t b = a == std::string::npos ? a : w.find("rtm::Tick(k);", a);
+    const bool poOff = w.find("if (!po) {\r\n          k.lightDiag") != std::string::npos ||
+                       w.find("if (!po) {\n          k.lightDiag") != std::string::npos;
+    Check(a != std::string::npos && b != std::string::npos && b - a < 200 && poOff,
+          "invariants: the worker ticks [RtMeasure] in both modes, the skip keys held off by the kill switch or a benchmark");
+    eskiplive::g_v2UninstallReq = false;
+  }
   // The DLSS parts are not engine parts (0.7.4): TickEngineParts no longer ticks them; the worker's loop calls
   // TickDlssParts in both modes (not under `if (!po)`), before TickFixationDepth (which installs for their masks), and
   // TickDlssParts hands dlssv::Tick its own kill input, never the engine kill switch.
@@ -678,8 +691,8 @@ const KeyRow kKeys[] = {
     {L"DLSS", L"EdgeRepairLowLight", kNum, L"0", IV(g_cfg.dlss[dkeys::kEdgeRepairLowLight])},
     {L"Log", L"ReloadFrameTimes", kNum, L"0", IV(g_cfg.reloadFrameTimes)},
     {L"Log", L"Census", kNum, L"1", IV(g_cfg.logCensus)},  // small exact 2: the app writes 0 (1 with Diagnostics)
-    // Frame contract (contract_frame.h): on by default since its cost was measured at 1.44 us/frame; not written by the app.
-    {L"Contract", L"Enable", kNum, L"1", IV(g_cfg.contractEnable)},
+    // Frame contract (contract_frame.h): off by default since the audit 2026-12-08 (I4); not written by the app.
+    {L"Contract", L"Enable", kNum, L"0", IV(g_cfg.contractEnable)},  // audit 2026-12-08 I4
     {L"Perception", L"FixationDepth", kNum, L"0", IV(g_cfg.fixationDepth)},
     {L"Perception", L"AltitudeExport", kNum, L"0", IV(g_cfg.altitudeExport)},  // Depth boost's low-altitude gate
     {L"Perception", L"FarDepthExport", kNum, L"0", IV(g_cfg.farDepthExport)},

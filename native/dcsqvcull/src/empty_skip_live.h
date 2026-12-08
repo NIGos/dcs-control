@@ -164,7 +164,9 @@ using HasFn = bool(__fastcall*)(void*, int, int);
 HasFn g_orig = nullptr;
 std::atomic<bool> g_hookLive{false};
 std::atomic<int> g_install{0};  // 0 not tried, 1 in, 2 refused (this build)
-DWORD g_rtThread = 0;           // the render thread (learnt at the first Arm)
+// The render thread: learnt at the first Arm, and taken again at every frame step (audit 2026-12-08 M4: a mission
+// reload may render on a new thread; the hook answers only on this one).
+std::atomic<DWORD> g_rtThread{0};
 // render thread: the last "yes" (the draw that follows is its sub's)
 const void* g_lastIm = nullptr;
 int32_t g_lastAoff = 0;
@@ -225,6 +227,65 @@ std::atomic<uint64_t> c2_vf8{0}, c2_vf6{0}, c2_otherCaller{0}, c2_skipped{0}, c2
     c2_r33{0}, c2_judged{0}, c2_seeds{0}, c2_learnt{0}, c2_rbLost{0}, c2_copies{0}, c2_copyBytes{0}, c2_drawPairs{0},
     c2_offMismatch{0}, c2_bufConflict{0}, c2_notInItem{0}, c2_rbUnpredicated{0};
 std::atomic<uint64_t> c2_locN{0}, c2_locConflicts{0}, c2_mgrN{0};  // the render thread's map sizes, for the log line
+// Audit 2026-12-08 M6: the "other" callers' return addresses (render thread counts, open addressing, until the worker
+// logged the top 4 once per session: then nothing more is counted). A full table drops new addresses (counted).
+namespace othercallers {
+constexpr int kN = 64;        // a power of two
+constexpr uint64_t kLogMin = 256;  // samples before the line (or 3 log windows with any)
+std::atomic<const void*> g_addr[kN];
+std::atomic<uint64_t> g_count[kN];
+std::atomic<uint64_t> g_samples{0}, g_dropped{0};
+std::atomic<bool> g_logged{false};
+int g_windows = 0;  // worker
+inline void Note(const void* ret) {
+  if (g_logged.load(std::memory_order_relaxed)) return;
+  g_samples.fetch_add(1, std::memory_order_relaxed);
+  const uint64_t h = (static_cast<uint64_t>(reinterpret_cast<uintptr_t>(ret)) * 0x9E3779B97F4A7C15ull) >> 58;
+  for (int i = 0; i < 8; ++i) {
+    const int s = static_cast<int>((h + static_cast<uint64_t>(i)) & (kN - 1));
+    const void* a = g_addr[s].load(std::memory_order_relaxed);
+    if (!a && g_addr[s].compare_exchange_strong(a, ret, std::memory_order_relaxed)) a = ret;
+    if (a == ret) {
+      g_count[s].fetch_add(1, std::memory_order_relaxed);
+      return;
+    }
+  }
+  g_dropped.fetch_add(1, std::memory_order_relaxed);
+}
+// The top `n` addresses, "module+offset xcount" (d3ds::DescribeAddress), most frequent first.
+inline std::string Top(int n) {
+  std::vector<std::pair<uint64_t, const void*>> v;
+  for (int i = 0; i < kN; ++i)
+    if (const void* a = g_addr[i].load(std::memory_order_relaxed)) v.emplace_back(g_count[i].load(std::memory_order_relaxed), a);
+  std::sort(v.begin(), v.end(), [](const auto& x, const auto& y) { return x.first > y.first; });
+  std::string s;
+  for (int i = 0; i < n && i < static_cast<int>(v.size()); ++i) {
+    char d[160];
+    d3ds::DescribeAddress(const_cast<void*>(v[i].second), d, sizeof d);
+    char e[200];
+    snprintf(e, sizeof e, "%s%s x%llu", s.empty() ? "" : ", ", d, static_cast<unsigned long long>(v[i].first));
+    s += e;
+  }
+  return s.empty() ? std::string("none") : s;
+}
+// Worker, at a log window (EmptySkip2 on): the line once, when there are enough samples.
+inline void MaybeLog() {
+  const uint64_t n = g_samples.load(std::memory_order_relaxed);
+  if (g_logged.load(std::memory_order_relaxed) || !n) return;
+  if (n < kLogMin && ++g_windows < 3) return;
+  g_logged.store(true, std::memory_order_relaxed);
+  Log("empty skip2: other callers, top 4 return addresses of %llu samples (%zu addresses%s; once): %s",
+      static_cast<unsigned long long>(n), [] {
+        size_t k = 0;
+        for (int i = 0; i < kN; ++i) k += g_addr[i].load(std::memory_order_relaxed) ? 1 : 0;
+        return k;
+      }(), g_dropped.load() ? ", some dropped: table full" : "", Top(4).c_str());
+}
+inline void ResetForTests() {
+  for (int i = 0; i < kN; ++i) g_addr[i] = nullptr, g_count[i] = 0;
+  g_samples = 0, g_dropped = 0, g_logged = false, g_windows = 0;
+}
+}  // namespace othercallers
 // the latch's details (render thread writes before the latch, Tick logs)
 struct LatchInfo {
   const void* buf = nullptr;
@@ -314,6 +375,7 @@ inline bool Answer2(bool dcs, void* im, int v, int sub, const void* ret) {
   const int cls = g_caller.Classify(ret);
   if (cls != eskip2::kVf8) {  // vt[6] (the whole-item gate) and everything else: DCS's answer, always
     (cls == eskip2::kVf6 ? c2_vf6 : c2_otherCaller).fetch_add(1, std::memory_order_relaxed);
+    if (cls != eskip2::kVf6) othercallers::Note(ret);  // M6
     return true;
   }
   c2_vf8.fetch_add(1, std::memory_order_relaxed);
@@ -398,6 +460,40 @@ inline void JudgeSlot(const uint8_t* p, RbSlot& s) {
     else g_gate.OnCount(w.cascade, w.bucket, 0);  // verified empty
   }
 }
+#define DCSQV_ESKIP_NOARM_GIVEUP 1  // (the tests of it compile against a build without it, and fail there)
+// The second give-up (audit 2026-12-08 I2): chains of the skip's cascades seen, none armed for g_noArmGiveUpSec of
+// chain time (a pause without chains, a menu or a load, does not count). The watch then costs its hooks and checks for
+// nothing: it is taken out for the session (as eswatch's own give-up), one log line with the refusals.
+double g_noArmGiveUpSec = 60.0;  // the tests shorten it
+int64_t g_noArmSince = 0;        // render thread: the last arm, or the first chain after the install
+int64_t g_noArmLastChain = 0;    // render thread: the previous chain seen
+uint64_t g_noArmChains = 0;      // chains seen since the last arm
+inline void ResetNoArm() { g_noArmSince = 0, g_noArmLastChain = 0, g_noArmChains = 0; }
+inline void GiveUpNoArm(int64_t now) {
+  char why[600];
+  int n = snprintf(why, sizeof why, "no chain armed for %.0f s while %llu chains were seen (refused:",
+                   double(now - g_noArmSince) / double(eswatch::QpcFreq()), (unsigned long long)g_noArmChains);
+  for (int k = 1; k < eskip::kWhyN && n < static_cast<int>(sizeof why) - 40; ++k) {
+    uint64_t c = 0;
+    for (int p = 0; p < eskip::kPasses; ++p) c += g_gate.WhyCount(p, k);
+    if (c) n += snprintf(why + n, sizeof why - n, " %s=%llu", eskip::WhyName(k), (unsigned long long)c);
+  }
+  snprintf(why + n, sizeof why - n, ")");
+  eswatch::GiveUpFor(why);
+  Log("empty skip2: %s: watch taken out, the skip stays off for this session", why);
+}
+// Every chain of a cascade (ArmChainV2), before its decision. False: given up now.
+inline bool NoteChainSeen(int64_t now) {
+  const int64_t f = eswatch::QpcFreq();
+  if (!g_noArmSince) g_noArmSince = now;
+  if (g_noArmLastChain && now - g_noArmLastChain > f) g_noArmSince += now - g_noArmLastChain;  // a pause: not counted
+  g_noArmLastChain = now;
+  ++g_noArmChains;
+  if (now - g_noArmSince <= static_cast<int64_t>(g_noArmGiveUpSec * double(f)) || !eswatch::g_live.load()) return true;
+  GiveUpNoArm(now);
+  return false;
+}
+
 // Frame step (empty_live.h FrameStep, render thread, every top-level pass begin; newFrame at the first of a frame).
 inline void FrameStepV2(ID3D11DeviceContext* c, bool newFrame) {
   if (g_v2UninstallReq.exchange(false)) {
@@ -405,9 +501,10 @@ inline void FrameStepV2(ID3D11DeviceContext* c, bool newFrame) {
     g_argsOf.Forget();
     g_loc.Forget();
   }
+  if (c) g_rtThread.store(GetCurrentThreadId(), std::memory_order_relaxed);  // M4: the thread that renders now
   if (!g_v2.load(std::memory_order_relaxed) || !c) return;
   g_v2Ctx = c;
-  if (!eswatch::g_live.load()) eswatch::Install(c);
+  if (!eswatch::g_live.load()) eswatch::Install(c), ResetNoArm();  // I2: the no-arm clock starts at the install
   eswatch::Check(c);
   if (!newFrame) return;
   FlushItem();
@@ -458,13 +555,15 @@ inline int ArmChainV2(const uint32_t* list, size_t n, int inputsWhy, const std::
                       const std::vector<uint8_t>& cb11, SRWLOCK* sigLock, SigFn sig) {
   g_chainList = nullptr, g_armedCascade = -1, g_lastValid = false;
   if (!g_on.load(std::memory_order_relaxed) || !g_v2.load(std::memory_order_relaxed)) return eskip::kOff;
-  if (!g_rtThread) g_rtThread = GetCurrentThreadId();
+  if (!g_rtThread.load(std::memory_order_relaxed)) g_rtThread.store(GetCurrentThreadId(), std::memory_order_relaxed);
   const int p = Cascade(g_pass.load(std::memory_order_relaxed));
   if (p < 0) return eskip::kNoProof;
   auto refuse = [&](int w) {
     g_gate.Refuse(p, w);
     return w;
   };
+  const int64_t now = eswatch::QpcNow();
+  if (!NoteChainSeen(now)) return refuse(eskip::kCover);  // I2: given up (the watch is out)
   if (g_gate.Latched()) return refuse(eskip::kLatched);
   if (R33Refreshing()) return refuse(eskip::kR33);
   if (!eswatch::Check(g_v2Ctx)) return refuse(eskip::kCover);
@@ -481,6 +580,7 @@ inline int ArmChainV2(const uint32_t* list, size_t n, int inputsWhy, const std::
     g_armedCascade = p;
     g_chainList = std::make_shared<SkipList>();
     g_chainList->cascade = p;
+    g_noArmSince = now, g_noArmChains = 0;  // I2
   }
   return w;
 }
@@ -517,7 +617,7 @@ inline bool SetupV2() {
 
 bool __fastcall H_Has(void* im, int v, int sub) {
   const bool r = g_orig(im, v, sub);
-  if (!g_hookLive.load(std::memory_order_relaxed) || GetCurrentThreadId() != g_rtThread) return r;
+  if (!g_hookLive.load(std::memory_order_relaxed) || GetCurrentThreadId() != g_rtThread.load(std::memory_order_relaxed)) return r;
   if (g_v2.load(std::memory_order_relaxed)) return Answer2(r, im, v, sub, _ReturnAddress());
   return Answer(r, im, v, sub);
 }
@@ -578,7 +678,7 @@ inline int ArmChain(const uint32_t* list, size_t n, bool listFresh, const std::v
                     const std::vector<uint8_t>& cb11) {
   g_chainList = nullptr, g_armedCascade = -1, g_lastValid = false;
   if (!g_on.load(std::memory_order_relaxed)) return eskip::kOff;
-  if (!g_rtThread) g_rtThread = GetCurrentThreadId();
+  if (!g_rtThread.load(std::memory_order_relaxed)) g_rtThread.store(GetCurrentThreadId(), std::memory_order_relaxed);
   const int p = Cascade(g_pass.load(std::memory_order_relaxed));
   if (p < 0) return eskip::kNoProof;
   eoracle::Cam cam;
@@ -626,6 +726,8 @@ inline void ResetForTests() {
   ForgetMap();
   g_chainList = nullptr, g_armedCascade = -1, g_lastValid = false, g_lastIm = nullptr;
   g_pass = -1, g_on = false, g_hookLive = false, g_rtThread = 0;
+  othercallers::ResetForTests();
+  ResetNoArm(), g_noArmGiveUpSec = 60.0;
   c_asked = 0, c_skipped = 0, c_unknownKey = 0, c_learnConflicts = 0, c_offEq = 0, c_offX4 = 0, c_offX32 = 0, c_offOther = 0;
   // v2 (the read-back staging buffers are kept: the same device in every test)
   g_v2 = false, g_v2Yes = V2Yes{}, g_itemWant.clear(), g_itemDepth = 0, g_itemSeq = 0, g_latchInfo = LatchInfo{};
@@ -678,6 +780,7 @@ inline void Tick(bool on, bool v2, bool due) {
         (unsigned long long)c2_rbUnpredicated.exchange(0),
         (unsigned long long)c2_locN.load(), (unsigned long long)c2_locConflicts.load(), (unsigned long long)c2_mgrN.load());
     Log("%s", eswatch::Line().c_str());
+    othercallers::MaybeLog();  // M6: the other callers, once
   }
   {  // why chains were not armed, per cascade (cumulative)
     char w[1024];
