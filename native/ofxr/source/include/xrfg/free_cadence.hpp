@@ -38,7 +38,10 @@
 // Until `min_samples` samples are in the window, and while fallen back, the planner is not active and the caller
 // keeps adaptive cadence's own level and hold. It falls back for `fallback_hold` when `fallback_late` or more late
 // real frames came within `late_window` (a pathological run: the pilot's flights had 1-4 a second at worst today),
-// and starts over (samples forgotten) on a scene change, a stop or a level of 1X.
+// and starts over (samples and late frames forgotten) on a scene change, a stop or a level of 1X. Only late frames
+// noted while it is active count: those of adaptive cadence's own frames before (a scene's start, warming up) are
+// not its own, and counted they made it fall back a tenth of a second after it engaged, at every scene start
+// (DCS Control 0212; flight 2026-12-08 block 2: arm A engaged with 8 late, fell back 53 ms later).
 //
 // Header only, free of Windows, D3D and OpenXR; all times are nanoseconds. Two timelines: the steady one (now,
 // waited, ready, late: only their differences are taken) and the display one (display_now, the told times); the
@@ -119,11 +122,14 @@ public:
     [[nodiscard]] bool active() const noexcept { return active_; }
     [[nodiscard]] bool fallen_back(Ns now) const noexcept { return fallback_until_ > now; }
 
-    // Scene change, stop, mission switch, 1X: forget every sample and wait (the fallback is kept). The waits still
-    // outstanding are kept: they are the frames in flight, and their xrEndFrame calls pair with them in call order.
+    // Scene change, stop, mission switch, 1X: forget every sample and late frame and wait (the fallback is kept).
+    // The waits still outstanding are kept: they are the frames in flight, and their xrEndFrame calls pair with them
+    // in call order.
     void reset() noexcept {
         sample_count_ = 0;
         sample_next_ = 0;
+        late_count_ = 0; // DCS Control (0212)
+        late_next_ = 0;
         has_previous_wait_ = false;
         active_ = false;
         capped_ = false;
@@ -180,8 +186,12 @@ public:
     // Where the next ready's sample counts from (the wait before that frame's own), 0 when it takes none.
     [[nodiscard]] Ns sample_from() const noexcept { return has_previous_wait_ ? previous_wait_ : 0; }
 
-    // A late real frame (the presenter lost `count` slots for it).
+    // A late real frame (the presenter lost `count` slots for it). DCS Control (0212): counted only while the
+    // planner is active (its own frames); before it engages, while it warms up or is fallen back, not at all.
     void late(Ns at, std::uint32_t count = 1) noexcept {
+        if (!active_) {
+            return;
+        }
         for (std::uint32_t i = 0; i < count; ++i) {
             late_[late_next_] = at;
             late_next_ = (late_next_ + 1) % kLate;
