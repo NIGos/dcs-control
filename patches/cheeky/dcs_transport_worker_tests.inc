@@ -495,10 +495,17 @@ void verify_dcs_transport_worker(CheekyRuntimeCommandFn command, CheekyRuntimeSn
         const auto in_evaluation = proc<bool(*)()>(ngx, "CheekyFakeInEvaluation");
         for (unsigned i = 0; i < 2000U && !in_evaluation(); ++i) Sleep(1);
         require(in_evaluation(), "The worker is inside the slow SR evaluation");
+        // Shutdown1 as DCS's SDK library calls the core: the device and a pointer to the status the core writes.
+        std::uint32_t status = 0xFFFFFFFFU;
+        proc<void(*)(std::uint32_t*)>(core, "CheekyFakeExpectShutdownStatus")(&status);
         const auto started = GetTickCount64();
         if (scenario == 11) require(ngx_succeeded(proc<NgxResult(*)()>(core, "NVSDK_NGX_D3D11_Shutdown")()), "Shutdown");
-        else require(ngx_succeeded(proc<NgxResult(*)(ID3D11Device*)>(core, "NVSDK_NGX_D3D11_Shutdown1")(device)), "Shutdown1");
+        else require(ngx_succeeded(proc<NgxResult(*)(ID3D11Device*, std::uint32_t*, void*, void*)>(core,
+            "NVSDK_NGX_D3D11_Shutdown1")(device, &status, nullptr, nullptr)), "Shutdown1");
         const auto shutdown_ms = GetTickCount64() - started;
+        if (scenario == 12)
+            require(proc<std::uint32_t*(*)()>(core, "CheekyFakeShutdownStatus")() == &status && status == 0U,
+                "Shutdown1 after the drain: the core got DCS's status pointer and wrote it");
         proc<void(*)(unsigned)>(ngx, "CheekyFakeSlowEvaluations")(0U);
         proc<void(*)(void(*)())>(core, "CheekyFakeObserveShutdown")(nullptr);
         dcs_worker_read_all(device, context, output);

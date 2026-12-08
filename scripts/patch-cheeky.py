@@ -2938,12 +2938,90 @@ replace('tests/fake_ngx.cpp', 'EXPORT void CheekyFakeCopySrColor(bool enabled) {
     'EXPORT void CheekyFakeObserveShutdown(void (*callback)()) { observe_shutdown = callback; }\n'
     'EXPORT unsigned CheekyFakeShutdowns() { return shutdowns.load(); }\n'
     'EXPORT NgxResult NVSDK_NGX_D3D11_Shutdown() { ++shutdowns; if (observe_shutdown) observe_shutdown(); return 1U; }\n'
-    'EXPORT NgxResult NVSDK_NGX_D3D11_Shutdown1(ID3D11Device*) { ++shutdowns; if (observe_shutdown) observe_shutdown(); return 1U; }\n')
+    '// DCS exit (2026-12-08): the core\'s Shutdown1 has the status pointer the SDK\'s static library passes second. The\n'
+    '// driver writes it unconditionally; here only when it is the pointer the test passed (CheekyFakeExpectShutdownStatus),\n'
+    '// so a lost argument fails the check instead of writing through a stray pointer.\n'
+    'std::atomic<std::uint32_t*> shutdown_status{}, expected_shutdown_status{};\n'
+    'std::atomic<void*> shutdown_r8{}, shutdown_r9{}; // the third and fourth register arguments the core got\n'
+    'EXPORT void CheekyFakeExpectShutdownStatus(std::uint32_t* status) { expected_shutdown_status = status; shutdown_status = nullptr; }\n'
+    'EXPORT std::uint32_t* CheekyFakeShutdownStatus() { return shutdown_status.load(); }\n'
+    'EXPORT void* CheekyFakeShutdownArgument(unsigned index) { return index == 3U ? shutdown_r8.load() : shutdown_r9.load(); }\n'
+    'EXPORT NgxResult NVSDK_NGX_D3D11_Shutdown1(ID3D11Device*, std::uint32_t* status, void* a3, void* a4) {\n'
+    '    ++shutdowns; if (observe_shutdown) observe_shutdown();\n'
+    '    shutdown_status = status; shutdown_r8 = a3; shutdown_r9 = a4;\n'
+    '    if (status != nullptr && status == expected_shutdown_status.load()) *status = 0U;\n'
+    '    return 1U;\n'
+    '}\n')
 replace('tests/fake_ngx.cpp', '''EXPORT NgxResult NVSDK_NGX_D3D12_EvaluateFeature(ID3D12GraphicsCommandList* list, const NgxHandle* handle, const NgxParameters* params, NgxProgressCallback callback) {
     const auto result = evaluate(handle, params);''', '''EXPORT NgxResult NVSDK_NGX_D3D12_EvaluateFeature(ID3D12GraphicsCommandList* list, const NgxHandle* handle, const NgxParameters* params, NgxProgressCallback callback) {
     struct Running { Running() { in_d3d12_evaluation = true; if (const auto ms = slow_evaluation_ms.load()) Sleep(ms); }
         ~Running() { in_d3d12_evaluation = false; } } running; // DCS Control (A1 review, M1)
     const auto result = evaluate(handle, params);''')
+# DCS exit crash (2026-12-08): the core's D3D12 Shutdown1 also takes the SDK's hidden status pointer second (driver
+# 32.0.16.2147: rdx kept in rsi, passed on as r9 to the shared shutdown, written unconditionally), like the D3D11 one
+# (dcs_deferred_feature.inc). Upstream's forwarding hook only worked because it compiles to a tail jump that leaves rdx
+# alone; it now hands the pointer on explicitly. The snippet's (nvngx_dlss.dll) D3D12 Shutdown1, which the private
+# transport calls, takes the device only (it sets dl itself), so NgxD3D12Shutdown1Fn stays as it is for that one.
+# Review of the fix: an export's arity is known only from one driver's code, so this hook, like the D3D11 shutdowns,
+# takes and forwards all four register arguments (rcx, rdx, r8, r9) exactly as received.
+replace('src/hooks.cpp', 'std::atomic<NgxD3D12Shutdown1Fn> real_core_shutdown_d3d12_1{};\n',
+    '// DCS Control: the core\'s, with the status pointer second and the other two register arguments passed through.\n'
+    'using NgxCoreD3D12Shutdown1Fn = NgxResult (*)(ID3D12Device*, std::uint32_t*, void*, void*);\n'
+    'std::atomic<NgxCoreD3D12Shutdown1Fn> real_core_shutdown_d3d12_1{};\n')
+replace('src/hooks.cpp', '''NgxResult hook_core_shutdown_d3d12_1(ID3D12Device* const device) {
+    const auto original = real_core_shutdown_d3d12_1.load(std::memory_order_acquire);
+    return original == nullptr ? 0xBAD00007U : original(device);
+}''', '''NgxResult hook_core_shutdown_d3d12_1(ID3D12Device* const device, std::uint32_t* const status, void* const a3,
+    void* const a4) {
+    const auto original = real_core_shutdown_d3d12_1.load(std::memory_order_acquire);
+    return original == nullptr ? 0xBAD00007U : original(device, status, a3, a4);
+}''')
+# The same for the core ReleaseFeature hooks: they do work before a non-tail call to the core (the D3D11 one drains the
+# worker and releases the transport view; the D3D12 one runs Cheeky's bookkeeping), so the argument registers after
+# the handle would not survive. Driver 32.0.16.2147 reads only rcx there; they are passed through all the same. The
+# storage keeps the one-argument type: Cheeky's own calls (dcs_release_deferred_d3d11, the registered release) pass
+# the handle only, as before.
+replace('src/hooks.cpp', '''NgxResult hook_core_release_d3d11(NgxHandle* const handle) {
+    dcs_transport_worker_drain(); // DCS Control (A1)
+''', '''NgxResult hook_core_release_d3d11(NgxHandle* const handle, void* const a2, void* const a3, void* const a4) {
+    dcs_transport_worker_drain(); // DCS Control (A1)
+''')
+replace('src/hooks.cpp', '''    return dcs_traced_feature_release(1U, handle, [&]() -> NgxResult {
+        return original == nullptr ? 0xBAD00007U : original(handle);''', '''    return dcs_traced_feature_release(1U, handle, [&]() -> NgxResult {
+        return original == nullptr ? 0xBAD00007U : reinterpret_cast<NgxCoreReleaseD3D11Fn>(original)(handle, a2, a3, a4);''')
+replace('src/hooks.cpp', '''NgxResult hook_core_release_d3d12(NgxHandle* const handle) {
+    const auto original = real_core_release_d3d12.load(
+        std::memory_order_acquire
+    );
+    if (original == nullptr) return 0xBAD00007U;
+    detect_afw_runtime();
+    if (protected_ngx_core_enabled()) {
+        if (afw_reject_core_reentry()) return 0xBAD00007U;
+        return original(handle);
+    }
+    D3D12NgxInterceptionScope scope;
+    if (!scope.outermost()) return original(handle);
+    if (has_d3d12_game_view(handle)) forget_d3d12_game_view(handle);
+    return original(handle);
+}''', '''NgxResult hook_core_release_d3d12(NgxHandle* const handle, void* const a2, void* const a3, void* const a4) {
+    const auto loaded = real_core_release_d3d12.load(
+        std::memory_order_acquire
+    );
+    if (loaded == nullptr) return 0xBAD00007U;
+    // DCS Control: every register argument passed through (see hook_core_shutdown_d3d12_1).
+    const auto original = [&](NgxHandle* const h) {
+        return reinterpret_cast<NgxResult (*)(NgxHandle*, void*, void*, void*)>(loaded)(h, a2, a3, a4);
+    };
+    detect_afw_runtime();
+    if (protected_ngx_core_enabled()) {
+        if (afw_reject_core_reentry()) return 0xBAD00007U;
+        return original(handle);
+    }
+    D3D12NgxInterceptionScope scope;
+    if (!scope.outermost()) return original(handle);
+    if (has_d3d12_game_view(handle)) forget_d3d12_game_view(handle);
+    return original(handle);
+}''')
 shutil.copyfile(root / 'patches/cheeky/dcs_transport_worker_tests.inc', source / 'tests/dcs_transport_worker_tests.inc')
 shutil.copyfile(root / 'patches/cheeky/dcs_transport_worker_unit_tests.inc', source / 'tests/dcs_transport_worker_unit_tests.inc')
 replace('tests/runtime_host_tests.cpp', '#include "dcs_transport_exposure_tests.inc"\n',
@@ -3381,7 +3459,8 @@ replace('tests/runtime_host_tests.cpp', '''            else if (arg.starts_with(
                 transport = dx11 = dcs_deferred_mode = true; dcs_deferred_scenario = 7;
                 const auto mode = arg.substr(21);
                 dcs_reuse_scenario = mode.empty() ? 0 : mode == "-mismatch" ? 1 : mode == "-unclaimed" ? 2 : mode == "-key-off" ? 3
-                    : mode == "-worker" ? 4 : mode == "-off" ? 5 : -1;
+                    : mode == "-worker" ? 4 : mode == "-off" ? 5 : mode == "-exit" ? 6 : mode == "-exit-worker" ? 7
+                    : mode == "-exit-off" ? 8 : mode == "-exit-off-worker" ? 9 : -1;
                 SetEnvironmentVariableW(L"DCSVR_REUSE_UNCLAIMED_MS", L"1500");
                 require(dcs_reuse_scenario >= 0, "Known feature reuse fixture");
             }
@@ -3397,6 +3476,7 @@ replace('tests/runtime_host_tests.cpp', '''        if (dcs_worker_scenario >= 0)
                 : dcs_reuse_scenario == 2 ? "PASS: DCS feature reuse: features nobody claims are released after the window"
                 : dcs_reuse_scenario == 3 ? "PASS: DCS feature reuse: key off releases the parked features at the next view"
                 : dcs_reuse_scenario == 4 ? "PASS: DCS feature reuse with the transport worker: parked after the drain, adopted, same output"
+                : dcs_reuse_scenario >= 6 ? "PASS: DCS exit: the core's NGX D3D11 Shutdown1 gets DCS's status pointer, last frame completes, clean detach"
                 : "PASS: DCS feature reuse off: features released and created as before");
             return 0;
         }
@@ -3410,6 +3490,10 @@ replace('cmake/Standalone.cmake', '''    add_test(NAME CheekyRuntimeStandalone-T
     add_test(NAME CheekyRuntimeStandalone-TransportDcsReuseKeyOff COMMAND CheekyRuntimeHostTests --transport-dcs-reuse-key-off)
     add_test(NAME CheekyRuntimeStandalone-TransportDcsReuseWorker COMMAND CheekyRuntimeHostTests --transport-dcs-reuse-worker)
     add_test(NAME CheekyRuntimeStandalone-TransportDcsReuseOff COMMAND CheekyRuntimeHostTests --transport-dcs-reuse-off)
+    add_test(NAME CheekyRuntimeStandalone-TransportDcsExit COMMAND CheekyRuntimeHostTests --transport-dcs-reuse-exit)
+    add_test(NAME CheekyRuntimeStandalone-TransportDcsExitWorker COMMAND CheekyRuntimeHostTests --transport-dcs-reuse-exit-worker)
+    add_test(NAME CheekyRuntimeStandalone-TransportDcsExitReuseOff COMMAND CheekyRuntimeHostTests --transport-dcs-reuse-exit-off)
+    add_test(NAME CheekyRuntimeStandalone-TransportDcsExitReuseOffWorker COMMAND CheekyRuntimeHostTests --transport-dcs-reuse-exit-off-worker)
 ''')
 
 # The D3D shaders are embedded as bytecode (src/d3d_shaders.hpp, generated by Cheeky's scripts/build-d3d-shaders.py

@@ -484,7 +484,9 @@ void dcs_transport_worker_drain() noexcept {
     if (warned || drained.end != End::idle)
         trace_event("DCS transport worker watchdog: the render thread's wait ended after %.1f ms (%s)",
             static_cast<double>(drained.waited_us) / 1000.0,
-            drained.end == End::idle ? "worker idle" : drained.end == End::thread_gone ? "worker thread gone"
+            // "finished": the wait lasted as long as the worker's queued work (e.g. a DLSS-NR feature create at DLSS 5's
+            // start, the same time the render thread spends on it with the key off), not a missed wakeup.
+            drained.end == End::idle ? "the worker finished its queued work" : drained.end == End::thread_gone ? "worker thread gone"
             : drained.end == End::process_exit ? "process exiting" : "timeout");
 }
 

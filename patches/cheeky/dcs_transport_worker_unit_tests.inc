@@ -50,6 +50,37 @@ void dcs_transport_worker_unit_test() {
     require(finished && waited >= 10000U, "drain() waited for the running task (about 30 ms)");
     require(inner_on_worker && inner_drain == 0U, "drain() from a task returns at once");
 
+    // Flight 2026-12-08 (A1 on): "the render thread's wait ended after 610.8 ms (worker idle)" was the worker's own job
+    // (the first DLSS 5 frame: D3D12 observer set-up and the DLSS-NR feature create, ~600 ms; the render thread spends
+    // ~750 ms on it with the key off), not a lost wakeup. This pins that: a drain ends right after the work it waits for,
+    // never later. 200 rounds of a task of 0-3 ms racing the drain, then one task of 600 ms; the drain must return
+    // within 50 ms of the task's last instruction (the drain polls every millisecond, so a missed notify costs ~1 ms).
+    {
+        LARGE_INTEGER frequency{}; QueryPerformanceFrequency(&frequency);
+        const auto now_us = [&] {
+            LARGE_INTEGER t{}; QueryPerformanceCounter(&t);
+            return static_cast<std::uint64_t>(t.QuadPart * 1000000 / frequency.QuadPart);
+        };
+        std::uint64_t worst_late_us{}, long_late_us{}, long_waited_us{};
+        for (unsigned round = 0; round <= 200U; ++round) {
+            const DWORD work_ms = round == 200U ? 600U : round % 4U;
+            std::atomic<std::uint64_t> ended_us{};
+            require(worker.push([&, work_ms] { Sleep(work_ms); ended_us = now_us(); }), "Push a timed task");
+            if (round % 3U == 1U) Sleep(1); // sometimes the drain starts with the task already running
+            const auto waited = worker.drain();
+            const auto returned = now_us();
+            require(ended_us != 0U, "drain() returned after the task ran");
+            const auto late = returned - ended_us;
+            if (round == 200U) { long_late_us = late; long_waited_us = waited; }
+            else worst_late_us = (std::max)(worst_late_us, late);
+        }
+        std::printf("A1 drain wakeup: worst %llu us after a short task ended; 600 ms task: waited %llu us, returned %llu us "
+            "after it ended\n", static_cast<unsigned long long>(worst_late_us),
+            static_cast<unsigned long long>(long_waited_us), static_cast<unsigned long long>(long_late_us));
+        require(worst_late_us < 50000U && long_late_us < 50000U, "A drain ends within 50 ms of the work it waits for");
+        require(long_waited_us >= 550000U, "A long job is waited for (the 610 ms flight waits were the job itself)");
+    }
+
     // A throwing task does not kill the worker.
     std::atomic<bool> after_throw{};
     require(worker.push([] { throw std::runtime_error("worker task failure"); }) &&
