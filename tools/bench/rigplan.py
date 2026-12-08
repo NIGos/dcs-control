@@ -37,7 +37,7 @@ Live-prep plans (2026-12-07, LIVE_PLAN block 1 and the night run; one scenario f
            (iii) stereo + plain DLSS; FG off, DLSS 5 off, GPU pass timing; --mission (ramp) and --mission2 (low flight).
 
 Common options: --profile lab|pilot (lab = FG off, DLSS 5 off, LAB_PROFILES.md; pilot = the pilot's profile copy as is,
-freeVram false in both), --mission <miz> (default: the template's), --tools <folder> (the tools\\etw folder on the
+freeVram and lowerMonitor false in both), --mission <miz> (default: the template's), --tools <folder> (the tools\\etw folder on the
 rig; default: next to this file, or <--repo>\\tools\\etw), --repo <checkout> (where the rig finds tools\\etw and tools\\vram;
 for a placeholder filled later), --holdpose (adds [Suite] HoldPose=1 to engineIniPre: the module holds the pose on
 top of the simulated head), --playlist (also writes playlist.json for go-fgdiag.next.ps1 -Playlist), --fg foveated|normal
@@ -49,7 +49,7 @@ LEVERS (night): [{"name": "spread", "kind": "frameab", "mask": 2048, "frames": 3
 "section": "D3D", "key": "K16", "a": "0", "b": "1", "block": 60}]. kind frameab = the payload's FrameAb (RtLeanOff bits
 only, today); kind ini = ABBA minute blocks written through engineini, read by ab_verdict.py (block = seconds).
 
-Every scenario keeps the template's machine paths (payload, developer ini, rig extension) and sets freeVram false.
+Every scenario keeps the template's machine paths (payload, developer ini, rig extension) and sets freeVram and lowerMonitor false.
 """
 import argparse, copy, json, os, sys
 
@@ -107,6 +107,7 @@ def base(o, name, measures, cannot):
         sc['mission'] = o.mission
     po = sc.setdefault('profileOverrides', {})
     po['freeVram'] = False
+    po['lowerMonitor'] = False   # 2026-12-08: the monitor mode switch moved windows over DCS's (shots of the desktop)
     sc['fgMode'] = o.fg
     if o.profile == 'lab':
         po.update(LAB)
@@ -367,11 +368,13 @@ def plan_fardepth(o, name='fardepth'):
         s.mark('fd on')
         for k, t in enumerate((60, 60, 50), 1):
             s.wait(t).add({'do': 'shot', 'name': f'hud{k}'})
+            # the headset image itself (capture layer, inside the process): no window, focus or desktop mode in the way
+            s.add({'do': 'capture', 'frames': 2, 'budget_mb': 400, 'tag': f'hud{k}'})
         s.wait(10)
     sc = plan_simple(o, name, 'D: Far depth R8 overlay mask ([Perception] FarDepthOverlayMask=1, post read in place) on an '
-                     'F-16 HUD scene, 3 min in F1; three DCS window shots for the pilot. Read: the "far depth:" lines (no '
-                     'fallback, no off), vram lines; the pilot looks at the HUD in the shots.', 'The headset image (shots '
-                     'are DCS\'s window); HUDs of other aircraft.', build, fg='foveated')
+                     'F-16 HUD scene, 3 min in F1; three DCS window shots and three headset captures (capture layer) for the pilot. Read: the "far depth:" lines (no '
+                     'fallback, no off), vram lines; the pilot looks at the HUD in the shots and captures.', 'HUDs of other aircraft.',
+                     build, fg='foveated')
     sc['profileOverrides'].update({'frameGen': 'Nvidia'})
     if o.mission2:
         sc['mission'] = o.mission2
