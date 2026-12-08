@@ -81,7 +81,7 @@ window.runWebSmoke = async function() {
         const videoCard = document.getElementById('homeCard-video');
         ui.homeLinks = saved; ui.supportPrompt = prompt; ui.renderSupportMenu();
         check('Links links.json leaves empty (Patreon, YouTube, the video) are hidden: the Support menu shows Ko-fi and GitHub only, Home has no video card and no Patreon button',
-          menu === 'kofi,github' && unsetShown === 0 && kofiShown && !videoCard && $('supportMenu').querySelector('hr').hidden); }
+          menu === 'kofi,github' && unsetShown === 0 && kofiShown && !videoCard && !$('supportMenu').querySelector('hr').hidden); }
       $('appVersionButton').click(); check("The rail's version number opens What's new again",await until(() => $('whatsNewDialog').open) && $('whatsNewTitle').textContent.includes(ui.state.version.split('-')[0]));
       $('whatsNewClose').click();
       check('An available update shows a banner on Home and a dot on the version',await until(() => !$('updateBanner').hidden) && $('updateBannerText').textContent === `DCS Control ${short} is available`

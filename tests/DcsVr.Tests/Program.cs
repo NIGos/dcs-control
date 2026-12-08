@@ -8505,7 +8505,7 @@ Test("Round 8 review: Ko-fi opens from links.json only; the video memory census 
     Require(!bridge.Contains("ko-fi.com", StringComparison.OrdinalIgnoreCase) && bridge.Contains("SupportLinks.Url(Links(), \"kofi\")", StringComparison.Ordinal), "supportOpen goes through SupportLinks");
     // 16: a process name or path in the exception's message stays out of app.log.
     Require(!bridge.Contains("AppLog.Error(\"Video memory census\"", StringComparison.Ordinal) && bridge.Contains("\"Video memory census: \" + Diagnostics.ErrorKind(e)", StringComparison.Ordinal), "census errors logged by kind");
-    var error = new System.ComponentModel.Win32Exception(5, "Access denied: C:\Users\someone\secret.exe");
+    var error = new System.ComponentModel.Win32Exception(5, @"Access denied: C:\Users\someone\secret.exe");
     Require(Diagnostics.ErrorKind(error) == "Win32Exception 0x" + error.HResult.ToString("X8") && !Diagnostics.ErrorKind(error).Contains("someone", StringComparison.Ordinal), Diagnostics.ErrorKind(error));
     Require(Diagnostics.ErrorKind(new IOException("x", unchecked((int)0x80070020))) == "IOException 0x80070020");
 });
