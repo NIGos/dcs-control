@@ -194,7 +194,7 @@ The images in `docs/screenshots` are rendered by the app itself with a neutral d
 $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--force-device-scale-factor=1'
 $env:DCSVR_SMOKE_DEMO_ROOT = 'C:\DcsVrDemo'
 $env:DCSVR_SMOKE_DOC_VIEWS = '1'
-$env:DCSVR_TEST_NEURAL_PATH = 'C:\DcsVrDemo\Downloads\nvngx_dlssnr.dll'
+$env:DCSVR_TEST_NEURAL_PATH = '<repo>\.cache\runtimes\nvngx_dlssnr.dll'  # your copy of NVIDIA's runtime, never committed
 ./DcsControl.exe --web-smoke <output-folder>\interface
 ```
 
