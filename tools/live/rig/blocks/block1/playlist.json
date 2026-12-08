@@ -1,0 +1,57 @@
+{
+  "items": [
+    {
+      "scenario": "E:\\Storage\\Code Projects\\DCSControl\\artifacts\\fable-audit-2026-12-07\\live\\block1\\live1_aa.json",
+      "arms": "live1_aa_1,live1_aa_2",
+      "label": "live1_aa"
+    },
+    {
+      "scenario": "E:\\Storage\\Code Projects\\DCSControl\\artifacts\\fable-audit-2026-12-07\\live\\block1\\live1_cad.json",
+      "arms": "live1_cad_abba",
+      "label": "live1_cad"
+    },
+    {
+      "scenario": "E:\\Storage\\Code Projects\\DCSControl\\artifacts\\fable-audit-2026-12-07\\live\\block1\\g9copy.json",
+      "arms": "g9copy_normal,g9copy_foveated",
+      "label": "g9copy"
+    },
+    {
+      "scenario": "E:\\Storage\\Code Projects\\DCSControl\\artifacts\\fable-audit-2026-12-07\\live\\block1\\instr.json",
+      "arms": "instr",
+      "label": "instr"
+    },
+    {
+      "scenario": "E:\\Storage\\Code Projects\\DCSControl\\artifacts\\fable-audit-2026-12-07\\live\\block1\\vramreg.json",
+      "arms": "vramreg",
+      "label": "vramreg"
+    },
+    {
+      "scenario": "E:\\Storage\\Code Projects\\DCSControl\\artifacts\\fable-audit-2026-12-07\\live\\block1\\lazyevict.json",
+      "arms": "lazyevict",
+      "label": "lazyevict"
+    },
+    {
+      "scenario": "E:\\Storage\\Code Projects\\DCSControl\\artifacts\\fable-audit-2026-12-07\\live\\block1\\trim.json",
+      "arms": "trim",
+      "label": "trim"
+    },
+    {
+      "scenario": "E:\\Storage\\Code Projects\\DCSControl\\artifacts\\fable-audit-2026-12-07\\live\\block1\\fardepth.json",
+      "arms": "fardepth",
+      "label": "fardepth"
+    },
+    {
+      "scenario": "E:\\Storage\\Code Projects\\DCSControl\\artifacts\\fable-audit-2026-12-07\\live\\block1\\heavy.json",
+      "arms": "heavy",
+      "label": "heavy"
+    },
+    {
+      "scenario": "E:\\Storage\\Code Projects\\DCSControl\\artifacts\\fable-audit-2026-12-07\\live\\block1\\vramhog.json",
+      "arms": "vramhog",
+      "label": "vramhog"
+    }
+  ],
+  "pauseSec": 60,
+  "readyMinSec": 15,
+  "keepGoing": true
+}

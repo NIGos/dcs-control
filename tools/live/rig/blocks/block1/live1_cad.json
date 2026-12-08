@@ -1,0 +1,186 @@
+{
+  "name": "live1_cad",
+  "status": "ready",
+  "measures": "G13: one DCS start, OFXR fixed at 2X by the profile, [ofxr] triple_frame_gen written live (60 s blocks x2 x3 x3 x2, 10 s settle), GPU pass timing on. Read-out: the cadence-3 share per block confirms the live switch; per pass x3 - x2 per block pair (passtab tables).",
+  "cannotJudge": "Pass timing costs ~0.6 ms of render thread in both arms; the pilot's adaptive cadence (frameGenFactor 0).",
+  "mission": "E:\\Storage\\Code Projects\\DCSControl\\artifacts\\gpu-review\\live\\missions\\census_f4_germany_f2.miz",
+  "seconds": 285,
+  "minFps": 15,
+  "windowAtOrigin": false,
+  "simGaze": "mode=fixed;x=0;y=0",
+  "simHead": "mode=fixed;x=0;y=0",
+  "simHeadBase": "origin",
+  "skipVerdict": true,
+  "maxDiskMb": 3000,
+  "engineDevIni": "@@ENGINE_INI@@",
+  "engineIniPre": {
+    "General": {
+      "Beeps": "0"
+    },
+    "Log": {
+      "PerfIntervalSec": "2",
+      "VramIntervalSec": "10"
+    },
+    "Suite": {
+      "HoldPose": "1",
+      "GpuPassTiming": "1",
+      "PassTimelineSec": "10"
+    }
+  },
+  "profileOverrides": {
+    "freeVram": false,
+    "developerOptions": true,
+    "engineDevMode": true,
+    "engineDevPayloadPath": "@@PAYLOAD@@",
+    "engineDevIniPath": "@@ENGINE_INI@@",
+    "frameGen": "Nvidia"
+  },
+  "ofxr": {},
+  "diagnostics": {},
+  "quadviews": {},
+  "tapEnv": {
+    "DCSC_RIG_EXT": "E:\\Storage\\Code Projects\\DCSControl\\artifacts\\validation-08\\orbit\\rig_orbit.lua"
+  },
+  "verdict": {
+    "crops": []
+  },
+  "sideEffects": [
+    "no input, no focus; rig autostart; simulated head and gaze; F2 then F1",
+    "frame generation, where on: foveated (fgMode foveated)",
+    "the pilot profile copy, freeVram off, pilot profile as is",
+    "the pilot profile re-applied after"
+  ],
+  "fgMode": "foveated",
+  "schedule": [],
+  "arms": [
+    {
+      "name": "live1_cad_abba",
+      "options": [
+        false
+      ],
+      "mission": "E:\\Storage\\Code Projects\\DCSControl\\artifacts\\gpu-review\\live\\missions\\census_f4_germany_f2.miz",
+      "seconds": 285,
+      "schedule": [
+        {
+          "do": "orbit",
+          "cmd": {
+            "view": "air",
+            "mode": "off"
+          },
+          "label": "F2",
+          "at": 15.01
+        },
+        {
+          "do": "wait",
+          "seconds": 15,
+          "at": 15.02
+        },
+        {
+          "do": "orbit",
+          "cmd": {
+            "view": "cockpit",
+            "mode": "off"
+          },
+          "label": "F1",
+          "at": 15.03
+        },
+        {
+          "do": "wait",
+          "seconds": 10,
+          "at": 15.04
+        },
+        {
+          "do": "copyini",
+          "file": "ofxr\\ofxr_bridge.ini",
+          "section": "ofxr",
+          "set": {
+            "triple_frame_gen": "0",
+            "adaptive_frame_gen": "0"
+          },
+          "at": 15.05
+        },
+        {
+          "do": "mark",
+          "label": "block 1 cad x2",
+          "at": 15.06
+        },
+        {
+          "do": "wait",
+          "seconds": 60,
+          "at": 15.07
+        },
+        {
+          "do": "copyini",
+          "file": "ofxr\\ofxr_bridge.ini",
+          "section": "ofxr",
+          "set": {
+            "triple_frame_gen": "1",
+            "adaptive_frame_gen": "0"
+          },
+          "at": 15.08
+        },
+        {
+          "do": "mark",
+          "label": "block 2 cad x3",
+          "at": 15.09
+        },
+        {
+          "do": "wait",
+          "seconds": 60,
+          "at": 15.1
+        },
+        {
+          "do": "copyini",
+          "file": "ofxr\\ofxr_bridge.ini",
+          "section": "ofxr",
+          "set": {
+            "triple_frame_gen": "1",
+            "adaptive_frame_gen": "0"
+          },
+          "at": 15.11
+        },
+        {
+          "do": "mark",
+          "label": "block 3 cad x3",
+          "at": 15.12
+        },
+        {
+          "do": "wait",
+          "seconds": 60,
+          "at": 15.13
+        },
+        {
+          "do": "copyini",
+          "file": "ofxr\\ofxr_bridge.ini",
+          "section": "ofxr",
+          "set": {
+            "triple_frame_gen": "0",
+            "adaptive_frame_gen": "0"
+          },
+          "at": 15.14
+        },
+        {
+          "do": "mark",
+          "label": "block 4 cad x2",
+          "at": 15.15
+        },
+        {
+          "do": "wait",
+          "seconds": 60,
+          "at": 15.16
+        },
+        {
+          "do": "mark",
+          "label": "end",
+          "at": 15.17
+        }
+      ],
+      "profileOverrides": {
+        "frameGenFactor": 2
+      }
+    }
+  ],
+  "flyOrder": [
+    "live1_cad_abba"
+  ]
+}

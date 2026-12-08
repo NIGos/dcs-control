@@ -1,0 +1,21 @@
+{
+  "plan": "night",
+  "leverMinutes": 30.0,
+  "aaMinutes": 10.0,
+  "flights": [
+    {
+      "arm": "night1",
+      "levers": [
+        {
+          "name": "r2",
+          "kind": "ini",
+          "key": "D3D.BillboardPrefilterCache",
+          "group": "r2",
+          "metric": "rt",
+          "settle": 6
+        }
+      ],
+      "minutes": 40.7
+    }
+  ]
+}

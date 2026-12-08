@@ -1,0 +1,314 @@
+{
+  "name": "a1live",
+  "status": "ready",
+  "measures": "A1 in one start: Cheeky DcsTransportWorker switched live (deployed Cheeky ini, Cheeky's live reload applies it per evaluation), ABBA 12 x 40 s off on on off ... Confirmed per switch by Cheeky's \"DCS Control live reload: applied ... DcsTransportWorker\" line and the \"engaged\" route line. Exact lever: kill when slower (CI above 0), GPU p90 over +0.2 ms, more hitches, a deferred done waiter gave up, or a watchdog \"wait ended after >= 100 ms (worker idle)\" (a defect); pass when faster with the CI below 0.",
+  "cannotJudge": "The DLSS 5 toggle; a visible difference in the focus view (PILOT CHECK); a switch Cheeky does not apply live in this build (then NO DATA).",
+  "mission": "@@HEAVY_MISSION@@",
+  "seconds": 525.0,
+  "minFps": 15,
+  "windowAtOrigin": false,
+  "simGaze": "mode=fixed;x=0;y=0",
+  "simHead": "mode=fixed;x=0;y=0",
+  "simHeadBase": "origin",
+  "skipVerdict": true,
+  "maxDiskMb": 3000,
+  "engineDevIni": "@@ENGINE_INI@@",
+  "engineIniPre": {
+    "General": {
+      "Beeps": "0"
+    },
+    "Log": {
+      "PerfIntervalSec": "2",
+      "VramIntervalSec": "10"
+    },
+    "Suite": {
+      "HoldPose": "1"
+    },
+    "D3D": {
+      "SmallExactLogSec": "2"
+    }
+  },
+  "profileOverrides": {
+    "developerOptions": true,
+    "engineDevMode": true,
+    "engineDevPayloadPath": "@@PAYLOAD@@",
+    "engineDevIniPath": "@@ENGINE_INI@@",
+    "freeVram": false,
+    "lowerMonitor": false
+  },
+  "ofxr": {},
+  "diagnostics": {},
+  "quadviews": {},
+  "tapEnv": {
+    "DCSC_RIG_EXT": "E:\\Storage\\Code Projects\\DCSControl\\artifacts\\validation-08\\orbit\\rig_orbit.lua"
+  },
+  "verdict": {
+    "crops": []
+  },
+  "sideEffects": [
+    "DCS kept in front from FLY on (keepDcsFront, pilot 2026-12-08), no other input; rig autostart; simulated head and gaze; HoldPose; F2 then F1",
+    "pilot profile copy (freeVram off, lowerMonitor off), frame generation foveated",
+    "the pilot profile re-applied after",
+    "1 DCS start",
+    "the deployed Cheeky ini rewritten during the flight (rig step cheekyini), written back after it"
+  ],
+  "fgMode": "foveated",
+  "schedule": [],
+  "arms": [
+    {
+      "name": "a1live",
+      "options": [
+        false
+      ],
+      "mission": "@@HEAVY_MISSION@@",
+      "seconds": 525,
+      "schedule": [
+        {
+          "do": "orbit",
+          "cmd": {
+            "view": "air",
+            "mode": "off"
+          },
+          "label": "F2",
+          "at": 15.01
+        },
+        {
+          "do": "wait",
+          "seconds": 15,
+          "at": 15.02
+        },
+        {
+          "do": "orbit",
+          "cmd": {
+            "view": "cockpit",
+            "mode": "off"
+          },
+          "label": "F1",
+          "at": 15.03
+        },
+        {
+          "do": "wait",
+          "seconds": 10,
+          "at": 15.04
+        },
+        {
+          "do": "cheekyini",
+          "set": {
+            "DcsTransportWorker": "0"
+          },
+          "at": 15.05
+        },
+        {
+          "do": "mark",
+          "label": "block 1 a1live off",
+          "at": 15.06
+        },
+        {
+          "do": "wait",
+          "seconds": 40,
+          "at": 15.07
+        },
+        {
+          "do": "cheekyini",
+          "set": {
+            "DcsTransportWorker": "1"
+          },
+          "at": 15.08
+        },
+        {
+          "do": "mark",
+          "label": "block 2 a1live on",
+          "at": 15.09
+        },
+        {
+          "do": "wait",
+          "seconds": 40,
+          "at": 15.1
+        },
+        {
+          "do": "cheekyini",
+          "set": {
+            "DcsTransportWorker": "1"
+          },
+          "at": 15.11
+        },
+        {
+          "do": "mark",
+          "label": "block 3 a1live on",
+          "at": 15.12
+        },
+        {
+          "do": "wait",
+          "seconds": 40,
+          "at": 15.13
+        },
+        {
+          "do": "cheekyini",
+          "set": {
+            "DcsTransportWorker": "0"
+          },
+          "at": 15.14
+        },
+        {
+          "do": "mark",
+          "label": "block 4 a1live off",
+          "at": 15.15
+        },
+        {
+          "do": "wait",
+          "seconds": 40,
+          "at": 15.16
+        },
+        {
+          "do": "cheekyini",
+          "set": {
+            "DcsTransportWorker": "0"
+          },
+          "at": 15.17
+        },
+        {
+          "do": "mark",
+          "label": "block 5 a1live off",
+          "at": 15.18
+        },
+        {
+          "do": "wait",
+          "seconds": 40,
+          "at": 15.19
+        },
+        {
+          "do": "cheekyini",
+          "set": {
+            "DcsTransportWorker": "1"
+          },
+          "at": 15.2
+        },
+        {
+          "do": "mark",
+          "label": "block 6 a1live on",
+          "at": 15.21
+        },
+        {
+          "do": "wait",
+          "seconds": 40,
+          "at": 15.22
+        },
+        {
+          "do": "cheekyini",
+          "set": {
+            "DcsTransportWorker": "1"
+          },
+          "at": 15.23
+        },
+        {
+          "do": "mark",
+          "label": "block 7 a1live on",
+          "at": 15.24
+        },
+        {
+          "do": "wait",
+          "seconds": 40,
+          "at": 15.25
+        },
+        {
+          "do": "cheekyini",
+          "set": {
+            "DcsTransportWorker": "0"
+          },
+          "at": 15.26
+        },
+        {
+          "do": "mark",
+          "label": "block 8 a1live off",
+          "at": 15.27
+        },
+        {
+          "do": "wait",
+          "seconds": 40,
+          "at": 15.28
+        },
+        {
+          "do": "cheekyini",
+          "set": {
+            "DcsTransportWorker": "0"
+          },
+          "at": 15.29
+        },
+        {
+          "do": "mark",
+          "label": "block 9 a1live off",
+          "at": 15.3
+        },
+        {
+          "do": "wait",
+          "seconds": 40,
+          "at": 15.31
+        },
+        {
+          "do": "cheekyini",
+          "set": {
+            "DcsTransportWorker": "1"
+          },
+          "at": 15.32
+        },
+        {
+          "do": "mark",
+          "label": "block 10 a1live on",
+          "at": 15.33
+        },
+        {
+          "do": "wait",
+          "seconds": 40,
+          "at": 15.34
+        },
+        {
+          "do": "cheekyini",
+          "set": {
+            "DcsTransportWorker": "1"
+          },
+          "at": 15.35
+        },
+        {
+          "do": "mark",
+          "label": "block 11 a1live on",
+          "at": 15.36
+        },
+        {
+          "do": "wait",
+          "seconds": 40,
+          "at": 15.37
+        },
+        {
+          "do": "cheekyini",
+          "set": {
+            "DcsTransportWorker": "0"
+          },
+          "at": 15.38
+        },
+        {
+          "do": "mark",
+          "label": "block 12 a1live off",
+          "at": 15.39
+        },
+        {
+          "do": "wait",
+          "seconds": 40,
+          "at": 15.4
+        },
+        {
+          "do": "mark",
+          "label": "end",
+          "at": 15.41
+        }
+      ],
+      "cheekyIni": {
+        "DcsTransportWorker": "0"
+      },
+      "estSeconds": 525
+    }
+  ],
+  "flyOrder": [
+    "a1live"
+  ],
+  "keepDcsFront": true
+}

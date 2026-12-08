@@ -1,0 +1,114 @@
+{
+  "generated": "2026-12-08T05:29:07",
+  "generator": "gen-block2.ps1",
+  "placeholders": [
+    "@@PAYLOAD@@",
+    "@@ENGINE_INI@@",
+    "@@REPO@@",
+    "@@HEAVY_MISSION@@"
+  ],
+  "blocks": {
+    "block2": {
+      "items": [
+        {
+          "name": "vbpin",
+          "file": "block2\\vbpin.json",
+          "arms": [
+            {
+              "name": "vbpin_c",
+              "seconds": 585,
+              "flightSeconds": 585,
+              "fgMode": "foveated"
+            },
+            {
+              "name": "vbpin_b",
+              "seconds": 585,
+              "flightSeconds": 585,
+              "fgMode": "foveated"
+            }
+          ],
+          "starts": 2,
+          "minutes": 28.5,
+          "measures": "VB pin. S1 (pin observe=2): render-thread ABBA C (spread 256 + BillboardPack 272) / A (BillboardPack 0), then GPU blocks with vb spread pass timing; S2 (pin=1 from the start): ABBA B (BillboardPack 0, spread hook out) / CP (BillboardPack 272 over pinned sources), then GPU blocks. Preconditions from the log: CreateBuffer hook in with no mission before it, 0 fallbacks, spread per-draw hook out in B. Pass: B render thread < C by >= 0.3 ms, GPU per pass (G-buffer, flat shadows, cascades) within +0.03 ms."
+        },
+        {
+          "name": "emptyskip2",
+          "file": "block2\\emptyskip2.json",
+          "arms": [
+            {
+              "name": "emptyskip2",
+              "seconds": 80,
+              "flightSeconds": 980,
+              "fgMode": "foveated"
+            }
+          ],
+          "starts": 1,
+          "minutes": 20.8,
+          "measures": "EmptySkip v2 ([RtMeasure] EmptySkip2, live): render-thread ABBA 12 x 45 s, GPU blocks 8 x 30 s (vb spread cascade_ms), one shot per state (PILOT CHECK), a mission restart with the skip on. Report: skips/frame, read-back copies/frame, watch gaps, latches. Pass: render-thread gain >= 0.2 ms, 0 latches, GPU read-back cost <= 0.05 ms. Kill: any latch (false empty) or image difference."
+        },
+        {
+          "name": "a2slots",
+          "file": "block2\\a2slots.json",
+          "arms": [
+            {
+              "name": "a2_a",
+              "seconds": 345,
+              "flightSeconds": 345,
+              "fgMode": "foveated"
+            },
+            {
+              "name": "a2_b",
+              "seconds": 345,
+              "flightSeconds": 345,
+              "fgMode": "foveated"
+            },
+            {
+              "name": "a2_c",
+              "seconds": 345,
+              "flightSeconds": 345,
+              "fgMode": "foveated"
+            }
+          ],
+          "starts": 3,
+          "minutes": 30.8,
+          "measures": "A2 free cadence slots, 3 DCS starts (A free_cadence=1, B free_cadence=1 + free_cadence_slots=1, C today free_cadence=0), Auto factor with adaptive cadence, [Contract] Enable=1 + [ofxr] frame_contract=1, 6 x 50 s windows each. Pass: B fps within 2 % of A, B step sd (record 41 a=3) <= 0.9 x C, B late and repeats <= 1.1 x A. Kill: B step sd >= C, fps < A - 3 %, repeats > 1.25 x A. PILOT CHECK separate."
+        },
+        {
+          "name": "a1worker",
+          "file": "block2\\a1worker.json",
+          "arms": [
+            {
+              "name": "a1_off1",
+              "seconds": 110,
+              "flightSeconds": 410,
+              "fgMode": "foveated"
+            },
+            {
+              "name": "a1_on1",
+              "seconds": 110,
+              "flightSeconds": 410,
+              "fgMode": "foveated"
+            },
+            {
+              "name": "a1_on2",
+              "seconds": 110,
+              "flightSeconds": 410,
+              "fgMode": "foveated"
+            },
+            {
+              "name": "a1_off2",
+              "seconds": 110,
+              "flightSeconds": 410,
+              "fgMode": "foveated"
+            }
+          ],
+          "starts": 4,
+          "minutes": 45.3,
+          "measures": "A1 Cheeky DcsTransportWorker (read at Cheeky's init): 4 DCS starts off on on off (ABBA across starts), 5 x 40 s windows, a mission restart, 2 x 40 s windows. Pass: engaged line, render thread -0.5 ms or better, GPU frame time (OFXR gpu p90) <= +0.2 ms, hitches <= baseline. Kill: a hang (deferred done waiter gave up), \"stopped for this session\", gain < 0.3 ms."
+        }
+      ],
+      "starts": 10.0,
+      "minutes": 131.0
+    }
+  }
+}

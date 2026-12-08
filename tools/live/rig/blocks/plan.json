@@ -1,0 +1,261 @@
+{
+  "generated": "2026-12-08T01:55:15",
+  "rigplan": "E:\\Storage\\Code Projects\\DCSControl\\.claude\\worktrees\\f7-live-prep\\tools\\bench\\rigplan.py",
+  "placeholders": [
+    "@@PAYLOAD@@",
+    "@@ENGINE_INI@@",
+    "@@REPO@@",
+    "@@HEAVY_MISSION@@"
+  ],
+  "blocks": {
+    "block1": {
+      "items": [
+        {
+          "name": "live1_aa",
+          "file": "block1\\live1_aa.json",
+          "arms": [
+            {
+              "name": "live1_aa_1",
+              "seconds": 165,
+              "fgMode": "foveated"
+            },
+            {
+              "name": "live1_aa_2",
+              "seconds": 165,
+              "fgMode": "foveated"
+            }
+          ],
+          "starts": 2,
+          "minutes": 14.5,
+          "measures": "G11: 2 launches of the same scene (A/A between DCS starts), 2.0 min in F1 each, a mark every 20 s; with instr's 6 A/A windows = 3 launches. Verdict: launchvar.py, MDE of a launch-vs-launch A/B with 3 launches per arm <= 0.1 ms, else A/B inside one launch only."
+        },
+        {
+          "name": "live1_cad",
+          "file": "block1\\live1_cad.json",
+          "arms": [
+            {
+              "name": "live1_cad_abba",
+              "seconds": 285,
+              "fgMode": "foveated"
+            }
+          ],
+          "starts": 1,
+          "minutes": 9.2,
+          "measures": "G13: one DCS start, OFXR fixed at 2X by the profile, [ofxr] triple_frame_gen written live (60 s blocks x2 x3 x3 x2, 10 s settle), GPU pass timing on. Read-out: the cadence-3 share per block confirms the live switch; per pass x3 - x2 per block pair (passtab tables)."
+        },
+        {
+          "name": "g9copy",
+          "file": "block1\\g9copy.json",
+          "arms": [
+            {
+              "name": "g9copy_normal",
+              "seconds": 165,
+              "fgMode": "normal"
+            },
+            {
+              "name": "g9copy_foveated",
+              "seconds": 165,
+              "fgMode": "foveated"
+            }
+          ],
+          "starts": 2,
+          "minutes": 14.5,
+          "measures": "G9 / A3: GPU time of every OFXR copy (OFXR 0156 [diagnostics] copy_timers=1) per application frame, normal FG (A3 decider: build \"reference instead of copy\" if >= 0.4 ms/frame) and foveated FG. Read: copy_gpu.py on each flight log; ab_verdict --budget (T3)."
+        },
+        {
+          "name": "instr",
+          "file": "block1\\instr.json",
+          "arms": [
+            {
+              "name": "instr",
+              "seconds": 705,
+              "fgMode": "foveated"
+            }
+          ],
+          "starts": 1,
+          "minutes": 16.2,
+          "measures": "G11 3rd A/A launch (6 x 20 s windows before any toggle), then G3 black box: its own cost self_us in the BlackBox ON blocks (diag_report) decides ON at <= 0.02 ms/frame; ABBA 60 s blocks off on on off off on (ab_verdict --metric rt --group bbox) only guards against a gross regression; then B1 terrain items, G6 terrain phases and G8b frame marks on together."
+        },
+        {
+          "name": "vramreg",
+          "file": "block1\\vramreg.json",
+          "arms": [
+            {
+              "name": "vramreg",
+              "seconds": 400,
+              "fgMode": "foveated"
+            }
+          ],
+          "starts": 1,
+          "minutes": 11.2,
+          "measures": "G3 (VRAM audit): OFXR allocation registry ([diagnostics] vram_registry=1, vram_status result=20-25) and G4 [Suite] VramCount across a mission restart. Read: vram_registry.py, vramcount.py, vramsnap.py (DCS.exe)."
+        },
+        {
+          "name": "lazyevict",
+          "file": "block1\\lazyevict.json",
+          "arms": [
+            {
+              "name": "lazyevict",
+              "seconds": 400,
+              "fgMode": "foveated"
+            }
+          ],
+          "starts": 1,
+          "minutes": 11.2,
+          "measures": "C: lazy runtime swapchains Evicted after 3000 ms instead of destroyed ([ofxr] lazy_runtime_evict_ms), registry on to count them; the same schedule as vramreg (its baseline). Read: vram_registry.py (evicted / made resident / failures, lazy_runtime live bytes) against vramreg."
+        },
+        {
+          "name": "trim",
+          "file": "block1\\trim.json",
+          "arms": [
+            {
+              "name": "trim",
+              "seconds": 185,
+              "fgMode": "foveated"
+            }
+          ],
+          "starts": 1,
+          "minutes": 7.6,
+          "measures": "H: one IDXGIDevice3::Trim on DCS's device 70 s into steady flight ([Dev] TrimAfterFlySec=70), DXGI usage before / after / +2 s / +10 s. Read: the \"dxgi trim:\" lines; perf lines around it (hitch)."
+        },
+        {
+          "name": "fardepth",
+          "file": "block1\\fardepth.json",
+          "arms": [
+            {
+              "name": "fardepth",
+              "seconds": 225,
+              "fgMode": "foveated"
+            }
+          ],
+          "starts": 1,
+          "minutes": 8.2,
+          "measures": "D: Far depth R8 overlay mask ([Perception] FarDepthOverlayMask=1, post read in place) on an F-16 HUD scene, 3 min in F1; three DCS window shots for the pilot. Read: the \"far depth:\" lines (no fallback, no off), vram lines; the pilot looks at the HUD in the shots."
+        },
+        {
+          "name": "heavy",
+          "file": "block1\\heavy.json",
+          "arms": [
+            {
+              "name": "heavy",
+              "seconds": 250,
+              "fgMode": "foveated"
+            }
+          ],
+          "starts": 1,
+          "minutes": 8.7,
+          "measures": "G7 main-thread stacks, G5 DPC/ISR with stacks, G2 GPU queue, R1.4B RT cache-miss proxy, G4 NVIDIA counters, one after the other on a heavy mission (each capture alone: they share the kernel logger). Readers: stacks.py main / kernel / miss, gpuqueue.py, nsys_passes.py."
+        },
+        {
+          "name": "vramhog",
+          "file": "block1\\vramhog.json",
+          "arms": [
+            {
+              "name": "vramhog",
+              "seconds": 345,
+              "fgMode": "foveated"
+            }
+          ],
+          "starts": 1,
+          "minutes": 10.2,
+          "measures": "G5: over-budget behaviour with the rig VRAM guard on: vramhog.exe holds 2 GB more every 30 s (2 -> 12 GB) from FLY+25 s. Expected: the guard closes DCS (budget - usage > 512 MB for 20 s) before any freeze. Read: vram-guard.txt, vram.tsv (headroom), vramhog\\hog-steps.tsv, perf lines."
+        }
+      ],
+      "starts": 12.0,
+      "minutes": 120.0
+    },
+    "night": {
+      "items": [
+        {
+          "name": "aa5",
+          "file": "night\\aa5.json",
+          "arms": [
+            {
+              "name": "aa5_1",
+              "seconds": 165,
+              "fgMode": "foveated"
+            },
+            {
+              "name": "aa5_2",
+              "seconds": 165,
+              "fgMode": "foveated"
+            },
+            {
+              "name": "aa5_3",
+              "seconds": 165,
+              "fgMode": "foveated"
+            },
+            {
+              "name": "aa5_4",
+              "seconds": 165,
+              "fgMode": "foveated"
+            },
+            {
+              "name": "aa5_5",
+              "seconds": 165,
+              "fgMode": "foveated"
+            }
+          ],
+          "starts": 5,
+          "minutes": 36.2,
+          "measures": "G11: 5 launches of the same scene (A/A between DCS starts), 2.0 min in F1 each, a mark every 20 s. Verdict: launchvar.py (between- and within-launch sd, ICC, launches needed for an MDE)."
+        },
+        {
+          "name": "night1",
+          "file": "night\\night1.json",
+          "arms": [
+            {
+              "name": "night1",
+              "seconds": 2445,
+              "fgMode": "foveated"
+            }
+          ],
+          "starts": 1,
+          "minutes": 45.2,
+          "measures": "G8a night run, flight 1: r2, 30.0 min each, A/A 10.0 min first and last. Verdict: nightrun.py report (frame_ab.py / ab_verdict.py, MDE)."
+        },
+        {
+          "name": "dfr",
+          "file": "night\\dfr.json",
+          "arms": [
+            {
+              "name": "dfr_ramp_qv",
+              "seconds": 165,
+              "fgMode": "foveated"
+            },
+            {
+              "name": "dfr_ramp_fsr",
+              "seconds": 165,
+              "fgMode": "foveated"
+            },
+            {
+              "name": "dfr_ramp_dlss",
+              "seconds": 165,
+              "fgMode": "foveated"
+            },
+            {
+              "name": "dfr_low_qv",
+              "seconds": 165,
+              "fgMode": "foveated"
+            },
+            {
+              "name": "dfr_low_fsr",
+              "seconds": 165,
+              "fgMode": "foveated"
+            },
+            {
+              "name": "dfr_low_dlss",
+              "seconds": 165,
+              "fgMode": "foveated"
+            }
+          ],
+          "starts": 6,
+          "minutes": 43.5,
+          "measures": "DFR study (LIVE_PLAN, user suggestion 2026-12-07): (i) bundled Quad Views with per-view presets, (ii) stereo + eye-tracked Foveated SR (simulated gaze, centre), (iii) stereo + plain DLSS; FG off, DLSS 5 off, same Pimax render resolution; per scene. Read: rt (small exact2), fps, GPU frame / pass ms (GpuPassTiming, the DLSS pass), DCS VRAM (vramsnap) per arm."
+        }
+      ],
+      "starts": 12.0,
+      "minutes": 130.0
+    }
+  }
+}

@@ -1,0 +1,47 @@
+{
+  "items": [
+    {
+      "scenario": "E:\\Storage\\Code Projects\\DCSControl\\artifacts\\fable-audit-2026-12-07\\live\\block3\\vbpin.json",
+      "arms": "vbpin_c,vbpin_b",
+      "label": "vbpin"
+    },
+    {
+      "scenario": "E:\\Storage\\Code Projects\\DCSControl\\artifacts\\fable-audit-2026-12-07\\live\\block3\\a2slots.json",
+      "arms": "a2_a1,a2_b1,a2_c1,a2_c2,a2_b2,a2_a2",
+      "label": "a2slots"
+    },
+    {
+      "scenario": "E:\\Storage\\Code Projects\\DCSControl\\artifacts\\fable-audit-2026-12-07\\live\\block3\\a1worker.json",
+      "arms": "a1_on3,a1_off3",
+      "label": "a1worker"
+    },
+    {
+      "scenario": "E:\\Storage\\Code Projects\\DCSControl\\artifacts\\fable-audit-2026-12-07\\live\\block3\\a1live.json",
+      "arms": "a1live",
+      "label": "a1live"
+    },
+    {
+      "scenario": "E:\\Storage\\Code Projects\\DCSControl\\artifacts\\fable-audit-2026-12-07\\live\\block3\\emptyskip2.json",
+      "arms": "emptyskip2",
+      "label": "emptyskip2"
+    },
+    {
+      "scenario": "E:\\Storage\\Code Projects\\DCSControl\\artifacts\\fable-audit-2026-12-07\\live\\block3\\fardepth.json",
+      "arms": "fardepth",
+      "label": "fardepth"
+    },
+    {
+      "scenario": "E:\\Storage\\Code Projects\\DCSControl\\artifacts\\fable-audit-2026-12-07\\live\\block3\\trim2.json",
+      "arms": "trim2_ctl,trim2_on",
+      "label": "trim2"
+    },
+    {
+      "scenario": "E:\\Storage\\Code Projects\\DCSControl\\artifacts\\fable-audit-2026-12-07\\live\\block3\\exitcheck.json",
+      "arms": "exit_1,exit_2,exit_3",
+      "label": "exitcheck"
+    }
+  ],
+  "pauseSec": 60,
+  "readyMinSec": 15,
+  "keepGoing": true
+}

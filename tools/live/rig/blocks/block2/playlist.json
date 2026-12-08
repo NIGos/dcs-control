@@ -1,0 +1,27 @@
+{
+  "items": [
+    {
+      "scenario": "E:\\Storage\\Code Projects\\DCSControl\\artifacts\\fable-audit-2026-12-07\\live\\block2\\vbpin.json",
+      "arms": "vbpin_c,vbpin_b",
+      "label": "vbpin"
+    },
+    {
+      "scenario": "E:\\Storage\\Code Projects\\DCSControl\\artifacts\\fable-audit-2026-12-07\\live\\block2\\emptyskip2.json",
+      "arms": "emptyskip2",
+      "label": "emptyskip2"
+    },
+    {
+      "scenario": "E:\\Storage\\Code Projects\\DCSControl\\artifacts\\fable-audit-2026-12-07\\live\\block2\\a2slots.json",
+      "arms": "a2_a,a2_b,a2_c",
+      "label": "a2slots"
+    },
+    {
+      "scenario": "E:\\Storage\\Code Projects\\DCSControl\\artifacts\\fable-audit-2026-12-07\\live\\block2\\a1worker.json",
+      "arms": "a1_off1,a1_on1,a1_on2,a1_off2",
+      "label": "a1worker"
+    }
+  ],
+  "pauseSec": 60,
+  "readyMinSec": 15,
+  "keepGoing": true
+}

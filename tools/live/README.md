@@ -1,0 +1,60 @@
+# tools/live: live-test rig and verdict readers (history copy)
+
+These are the scripts that fly the unattended DCS live tests and turn the runs into GO / NO-GO verdicts. Their working
+copies live under `artifacts\` (git-ignored); this folder keeps them under version control so they have a history.
+
+**The originals in `artifacts\` are still the working copies the rig uses today.** The absolute paths inside the
+scripts (`E:\Storage\Code Projects\DCSControl\artifacts\...`, worktree paths, playlists naming
+`artifacts\fable-audit-2026-12-07\live\...`) are NOT rewritten in this step, so most scripts do not run from here as is.
+The only change against the originals: in `rig\blocks\a6-repeat.ps1` the user temp folder is `$env:TEMP`.
+
+## readers/ (from artifacts\fable-audit-2026-12-07\live)
+
+| File | What it is |
+|---|---|
+| `readout_block1.py` | Reads a filled block-1 (and night) round and writes the verdict table (GO / KILL / NO DATA per lever). |
+| `readout_block2.py` | Same for block 2 (A1 worker, A2 slots, EmptySkip2, VB pin); imports `readout_block1`. |
+| `readout_block3.py` | Same for block 3 (a1live, exit check, trim2, far depth...); imports blocks 1 and 2. |
+| `test_readout_block1..3.py` | Self-contained tests with synthetic runs in a temp folder: `py -3 -I test_readout_block3.py`. |
+
+## rig/ (from artifacts\motion-study\fg-diag and its tools\)
+
+| File | What it is |
+|---|---|
+| `go-fgdiag.ps1` | Round driver: quiet lock, backup, prep, one or more flight items or a playlist, finish. |
+| `run-scenario-fgdiag.ps1` | The flight runner: starts DCS, flies the scenario arms, captures, writes run.json. |
+| `*.next.ps1` | The staged copies `swap-next.ps1` swaps in (identical to the live ones at copy time). |
+| `swap-next.ps1` | Swaps the `.next` runner/driver in, keeping a dated backup. |
+| `vramguard.ps1` | VRAM guard dot-sourced by the runner (closes DCS on VRAM exhaustion). |
+| `make_runner.py` | Built the first fg-diag runner from validation-08's `run-scenario-v8.ps1` (historical). |
+
+## rig/blocks/ (from artifacts\fable-audit-2026-12-07\live)
+
+| File | What it is |
+|---|---|
+| `gen-block1..3.ps1` | Generate the block scenario files and `plan*.json` from `template.json`. |
+| `run-block1..3.ps1` | Fly a block (dry run or live) via `go-fgdiag.ps1`, then read it out. |
+| `readout-block1.ps1` | Wrapper that runs the block-1 reader on a filled round. |
+| `pc-free-backlog.ps1` | Offline benches run while the PC is free (no DCS). |
+| `a6-repeat.ps1` | The A6 cb_upload_bench repeat. |
+| `plan.json`, `plan2.json`, `plan3.json`, `template.json` | Block plans and the scenario template. |
+| `block1\`, `block2\`, `block3\`, `night\` | Scenario files and playlists of each block. |
+
+## validation/ (from artifacts\validation-08\tools)
+
+| File | What it is |
+|---|---|
+| `backup.ps1` | Saves the pilot's state (profile, Saved Games files, installed app, Pimax) before a round. |
+| `prep.ps1` | Headset awake / screen-saver / tracking preparation before each flight. |
+| `finish.ps1` | Restores everything `backup.ps1` saved and releases the quiet lock. |
+| `deploy-hashes.ps1` | Hashes deployed and Saved Games files; called by `backup.ps1` and `finish.ps1`. |
+
+## Refreshing the copy
+
+```
+pwsh -NoProfile -File tools\live\sync-from-artifacts.ps1 [-Artifacts <artifacts folder>]
+```
+
+It copies the same file set again (no run outputs, logs, `.bak*` files, images or run folders), replaces personal data
+in the copies only, and runs `scripts\check-personal-data.ps1 -Paths` on every copied file. It stages nothing; review
+`git diff` and commit by hand. The default source is the main checkout's `artifacts\` (`DCSC_ARTIFACTS` overrides).

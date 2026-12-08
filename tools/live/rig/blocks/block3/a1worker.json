@@ -1,0 +1,342 @@
+{
+  "name": "a1worker",
+  "status": "ready",
+  "measures": "A1 Cheeky DcsTransportWorker across starts: 2 more starts ON then OFF (block 2 flew OFF ON ON OFF), 5 x 40 s windows, a mission restart, 2 x 40 s windows; pooled with block 2's arms (--block2-run). Window 1 of each start is dropped (warm-up). The launch-to-launch sd comes from the pooled starts (floor 1 ms while fewer than 5 starts per arm), not from G11's lab variance. FG-cadence guard: an arm > 3 % off the median submissions per app frame is left out. The in-start ABBA (a1live) decides; this is the cross-check.",
+  "cannotJudge": "The DLSS 5 toggle (the pilot does it); a visible difference in the focus view (PILOT CHECK).",
+  "mission": "@@HEAVY_MISSION@@",
+  "seconds": 110.0,
+  "minFps": 15,
+  "windowAtOrigin": false,
+  "simGaze": "mode=fixed;x=0;y=0",
+  "simHead": "mode=fixed;x=0;y=0",
+  "simHeadBase": "origin",
+  "skipVerdict": true,
+  "maxDiskMb": 3000,
+  "engineDevIni": "@@ENGINE_INI@@",
+  "engineIniPre": {
+    "General": {
+      "Beeps": "0"
+    },
+    "Log": {
+      "PerfIntervalSec": "2",
+      "VramIntervalSec": "10"
+    },
+    "Suite": {
+      "HoldPose": "1"
+    },
+    "D3D": {
+      "SmallExactLogSec": "2"
+    }
+  },
+  "profileOverrides": {
+    "developerOptions": true,
+    "engineDevMode": true,
+    "engineDevPayloadPath": "@@PAYLOAD@@",
+    "engineDevIniPath": "@@ENGINE_INI@@",
+    "freeVram": false,
+    "lowerMonitor": false
+  },
+  "ofxr": {},
+  "diagnostics": {},
+  "quadviews": {},
+  "tapEnv": {
+    "DCSC_RIG_EXT": "E:\\Storage\\Code Projects\\DCSControl\\artifacts\\validation-08\\orbit\\rig_orbit.lua"
+  },
+  "verdict": {
+    "crops": []
+  },
+  "sideEffects": [
+    "DCS kept in front from FLY on (keepDcsFront, pilot 2026-12-08), no other input; rig autostart; simulated head and gaze; HoldPose; F2 then F1",
+    "pilot profile copy (freeVram off, lowerMonitor off), frame generation foveated",
+    "the pilot profile re-applied after",
+    "2 DCS starts, 1 mission restart each",
+    "Cheeky DcsTransportWorker in the deployed Cheeky ini per start (written back after each flight)"
+  ],
+  "fgMode": "foveated",
+  "schedule": [],
+  "arms": [
+    {
+      "name": "a1_on3",
+      "options": [
+        false
+      ],
+      "mission": "@@HEAVY_MISSION@@",
+      "seconds": 110,
+      "schedule": [
+        {
+          "do": "orbit",
+          "cmd": {
+            "view": "air",
+            "mode": "off"
+          },
+          "label": "F2",
+          "at": 15.01
+        },
+        {
+          "do": "wait",
+          "seconds": 15,
+          "at": 15.02
+        },
+        {
+          "do": "orbit",
+          "cmd": {
+            "view": "cockpit",
+            "mode": "off"
+          },
+          "label": "F1",
+          "at": 15.03
+        },
+        {
+          "do": "wait",
+          "seconds": 10,
+          "at": 15.04
+        },
+        {
+          "do": "mark",
+          "label": "win 1 a1 on",
+          "at": 15.05
+        },
+        {
+          "do": "wait",
+          "seconds": 40,
+          "at": 15.06
+        },
+        {
+          "do": "mark",
+          "label": "win 2 a1 on",
+          "at": 15.07
+        },
+        {
+          "do": "wait",
+          "seconds": 40,
+          "at": 15.08
+        },
+        {
+          "do": "mark",
+          "label": "win 3 a1 on",
+          "at": 15.09
+        },
+        {
+          "do": "wait",
+          "seconds": 40,
+          "at": 15.1
+        },
+        {
+          "do": "mark",
+          "label": "win 4 a1 on",
+          "at": 15.11
+        },
+        {
+          "do": "wait",
+          "seconds": 40,
+          "at": 15.12
+        },
+        {
+          "do": "mark",
+          "label": "win 5 a1 on",
+          "at": 15.13
+        },
+        {
+          "do": "wait",
+          "seconds": 40,
+          "at": 15.14
+        },
+        {
+          "do": "mark",
+          "label": "reload a1 on",
+          "at": 15.15
+        },
+        {
+          "do": "restart",
+          "label": "a1 on",
+          "timeoutSec": 120,
+          "at": 15.16
+        },
+        {
+          "do": "wait",
+          "seconds": 10,
+          "at": 15.01,
+          "leg": 2
+        },
+        {
+          "do": "mark",
+          "label": "win 6 a1 on",
+          "at": 15.02,
+          "leg": 2
+        },
+        {
+          "do": "wait",
+          "seconds": 40,
+          "at": 15.03,
+          "leg": 2
+        },
+        {
+          "do": "mark",
+          "label": "win 7 a1 on",
+          "at": 15.04,
+          "leg": 2
+        },
+        {
+          "do": "wait",
+          "seconds": 40,
+          "at": 15.05,
+          "leg": 2
+        },
+        {
+          "do": "mark",
+          "label": "end",
+          "at": 15.06,
+          "leg": 2
+        }
+      ],
+      "cheekyIni": {
+        "DcsTransportWorker": "1"
+      },
+      "estSeconds": 410
+    },
+    {
+      "name": "a1_off3",
+      "options": [
+        false
+      ],
+      "mission": "@@HEAVY_MISSION@@",
+      "seconds": 110,
+      "schedule": [
+        {
+          "do": "orbit",
+          "cmd": {
+            "view": "air",
+            "mode": "off"
+          },
+          "label": "F2",
+          "at": 15.01
+        },
+        {
+          "do": "wait",
+          "seconds": 15,
+          "at": 15.02
+        },
+        {
+          "do": "orbit",
+          "cmd": {
+            "view": "cockpit",
+            "mode": "off"
+          },
+          "label": "F1",
+          "at": 15.03
+        },
+        {
+          "do": "wait",
+          "seconds": 10,
+          "at": 15.04
+        },
+        {
+          "do": "mark",
+          "label": "win 1 a1 off",
+          "at": 15.05
+        },
+        {
+          "do": "wait",
+          "seconds": 40,
+          "at": 15.06
+        },
+        {
+          "do": "mark",
+          "label": "win 2 a1 off",
+          "at": 15.07
+        },
+        {
+          "do": "wait",
+          "seconds": 40,
+          "at": 15.08
+        },
+        {
+          "do": "mark",
+          "label": "win 3 a1 off",
+          "at": 15.09
+        },
+        {
+          "do": "wait",
+          "seconds": 40,
+          "at": 15.1
+        },
+        {
+          "do": "mark",
+          "label": "win 4 a1 off",
+          "at": 15.11
+        },
+        {
+          "do": "wait",
+          "seconds": 40,
+          "at": 15.12
+        },
+        {
+          "do": "mark",
+          "label": "win 5 a1 off",
+          "at": 15.13
+        },
+        {
+          "do": "wait",
+          "seconds": 40,
+          "at": 15.14
+        },
+        {
+          "do": "mark",
+          "label": "reload a1 off",
+          "at": 15.15
+        },
+        {
+          "do": "restart",
+          "label": "a1 off",
+          "timeoutSec": 120,
+          "at": 15.16
+        },
+        {
+          "do": "wait",
+          "seconds": 10,
+          "at": 15.01,
+          "leg": 2
+        },
+        {
+          "do": "mark",
+          "label": "win 6 a1 off",
+          "at": 15.02,
+          "leg": 2
+        },
+        {
+          "do": "wait",
+          "seconds": 40,
+          "at": 15.03,
+          "leg": 2
+        },
+        {
+          "do": "mark",
+          "label": "win 7 a1 off",
+          "at": 15.04,
+          "leg": 2
+        },
+        {
+          "do": "wait",
+          "seconds": 40,
+          "at": 15.05,
+          "leg": 2
+        },
+        {
+          "do": "mark",
+          "label": "end",
+          "at": 15.06,
+          "leg": 2
+        }
+      ],
+      "cheekyIni": {
+        "DcsTransportWorker": "0"
+      },
+      "estSeconds": 410
+    }
+  ],
+  "flyOrder": [
+    "a1_on3",
+    "a1_off3"
+  ],
+  "keepDcsFront": true
+}

@@ -1,0 +1,202 @@
+{
+  "name": "heavy",
+  "status": "ready",
+  "measures": "G7 main-thread stacks, G5 DPC/ISR with stacks, G2 GPU queue, R1.4B RT cache-miss proxy, G4 NVIDIA counters, one after the other on a heavy mission (each capture alone: they share the kernel logger). Readers: stacks.py main / kernel / miss, gpuqueue.py, nsys_passes.py.",
+  "cannotJudge": "Costs of the captures themselves (mainstacks ~1 kHz sampling with stacks); anything outside the captured windows.",
+  "mission": "@@HEAVY_MISSION@@",
+  "seconds": 250,
+  "minFps": 15,
+  "windowAtOrigin": false,
+  "simGaze": "mode=fixed;x=0;y=0",
+  "simHead": "mode=fixed;x=0;y=0",
+  "simHeadBase": "origin",
+  "skipVerdict": true,
+  "maxDiskMb": 3000,
+  "engineDevIni": "@@ENGINE_INI@@",
+  "engineIniPre": {
+    "General": {
+      "Beeps": "0"
+    },
+    "Log": {
+      "PerfIntervalSec": "2",
+      "VramIntervalSec": "10"
+    }
+  },
+  "profileOverrides": {
+    "freeVram": false,
+    "developerOptions": true,
+    "engineDevMode": true,
+    "engineDevPayloadPath": "@@PAYLOAD@@",
+    "engineDevIniPath": "@@ENGINE_INI@@"
+  },
+  "ofxr": {},
+  "diagnostics": {},
+  "quadviews": {},
+  "tapEnv": {
+    "DCSC_RIG_EXT": "E:\\Storage\\Code Projects\\DCSControl\\artifacts\\validation-08\\orbit\\rig_orbit.lua"
+  },
+  "verdict": {
+    "crops": []
+  },
+  "sideEffects": [
+    "no input, no focus; rig autostart; simulated head and gaze; F2 then F1",
+    "frame generation, where on: foveated (fgMode foveated)",
+    "the pilot profile copy, freeVram off, pilot profile as is",
+    "the pilot profile re-applied after",
+    "elevated ETW / Nsight captures (UAC prompt-free only when the runner is elevated); exports after the flight"
+  ],
+  "fgMode": "foveated",
+  "schedule": [],
+  "arms": [
+    {
+      "name": "heavy",
+      "options": [
+        false
+      ],
+      "mission": "@@HEAVY_MISSION@@",
+      "seconds": 250,
+      "schedule": [
+        {
+          "do": "orbit",
+          "cmd": {
+            "view": "air",
+            "mode": "off"
+          },
+          "label": "F2",
+          "at": 15.01
+        },
+        {
+          "do": "wait",
+          "seconds": 15,
+          "at": 15.02
+        },
+        {
+          "do": "orbit",
+          "cmd": {
+            "view": "cockpit",
+            "mode": "off"
+          },
+          "label": "F1",
+          "at": 15.03
+        },
+        {
+          "do": "wait",
+          "seconds": 10,
+          "at": 15.04
+        },
+        {
+          "do": "mark",
+          "label": "etw mainstacks",
+          "at": 15.05
+        },
+        {
+          "do": "sidescript",
+          "script": "@@REPO@@\\tools\\etw\\etwcap.ps1",
+          "name": "etw-mainstacks",
+          "seconds": 30,
+          "args": {
+            "Profile": "mainstacks",
+            "Export": "later"
+          },
+          "at": 15.06
+        },
+        {
+          "do": "wait",
+          "seconds": 55,
+          "at": 15.07
+        },
+        {
+          "do": "mark",
+          "label": "etw dpcisr",
+          "at": 15.08
+        },
+        {
+          "do": "sidescript",
+          "script": "@@REPO@@\\tools\\etw\\etwcap.ps1",
+          "name": "etw-dpcisr",
+          "seconds": 20,
+          "args": {
+            "Profile": "dpcisr",
+            "Export": "later"
+          },
+          "at": 15.09
+        },
+        {
+          "do": "wait",
+          "seconds": 45,
+          "at": 15.1
+        },
+        {
+          "do": "mark",
+          "label": "etw gpuqueue",
+          "at": 15.11
+        },
+        {
+          "do": "sidescript",
+          "script": "@@REPO@@\\tools\\etw\\etwcap.ps1",
+          "name": "etw-gpuqueue",
+          "seconds": 10,
+          "args": {
+            "Profile": "gpuqueue",
+            "Export": "later"
+          },
+          "at": 15.12
+        },
+        {
+          "do": "wait",
+          "seconds": 35,
+          "at": 15.13
+        },
+        {
+          "do": "mark",
+          "label": "etw rtmiss",
+          "at": 15.14
+        },
+        {
+          "do": "sidescript",
+          "script": "@@REPO@@\\tools\\etw\\etwcap.ps1",
+          "name": "etw-rtmiss",
+          "seconds": 15,
+          "args": {
+            "Profile": "rtmiss",
+            "Export": "later"
+          },
+          "at": 15.15
+        },
+        {
+          "do": "wait",
+          "seconds": 40,
+          "at": 15.16
+        },
+        {
+          "do": "mark",
+          "label": "nsys gpumetrics",
+          "at": 15.17
+        },
+        {
+          "do": "sidescript",
+          "script": "@@REPO@@\\tools\\etw\\nsys-gpumetrics.ps1",
+          "name": "nsys",
+          "seconds": 8,
+          "args": {
+            "Export": "later"
+          },
+          "at": 15.18
+        },
+        {
+          "do": "wait",
+          "seconds": 30,
+          "at": 15.19
+        },
+        {
+          "do": "mark",
+          "label": "end",
+          "at": 15.2
+        }
+      ]
+    }
+  ],
+  "flyOrder": [
+    "heavy"
+  ]
+}

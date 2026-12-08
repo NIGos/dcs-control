@@ -1,0 +1,144 @@
+{
+  "name": "fardepth",
+  "status": "ready",
+  "measures": "D: Far depth R8 overlay mask ([Perception] FarDepthOverlayMask=1, post read in place) on an F-16 HUD scene, 3 min in F1; three DCS window shots for the pilot. Read: the \"far depth:\" lines (no fallback, no off), vram lines; the pilot looks at the HUD in the shots.",
+  "cannotJudge": "The headset image (shots are DCS's window); HUDs of other aircraft.",
+  "mission": "E:\\Storage\\Code Projects\\DCSControl\\artifacts\\gpu-review\\live\\missions\\census_germany_low.miz",
+  "seconds": 225,
+  "minFps": 15,
+  "windowAtOrigin": false,
+  "simGaze": "mode=fixed;x=0;y=0",
+  "simHead": "mode=fixed;x=0;y=0",
+  "simHeadBase": "origin",
+  "skipVerdict": true,
+  "maxDiskMb": 3000,
+  "engineDevIni": "@@ENGINE_INI@@",
+  "engineIniPre": {
+    "General": {
+      "Beeps": "0"
+    },
+    "Log": {
+      "PerfIntervalSec": "2",
+      "VramIntervalSec": "10"
+    },
+    "Suite": {
+      "HoldPose": "1"
+    },
+    "Perception": {
+      "FarDepthOverlayMask": "1"
+    }
+  },
+  "profileOverrides": {
+    "freeVram": false,
+    "developerOptions": true,
+    "engineDevMode": true,
+    "engineDevPayloadPath": "@@PAYLOAD@@",
+    "engineDevIniPath": "@@ENGINE_INI@@",
+    "frameGen": "Nvidia"
+  },
+  "ofxr": {},
+  "diagnostics": {},
+  "quadviews": {},
+  "tapEnv": {
+    "DCSC_RIG_EXT": "E:\\Storage\\Code Projects\\DCSControl\\artifacts\\validation-08\\orbit\\rig_orbit.lua"
+  },
+  "verdict": {
+    "crops": []
+  },
+  "sideEffects": [
+    "no input, no focus; rig autostart; simulated head and gaze; F2 then F1",
+    "frame generation, where on: foveated (fgMode foveated)",
+    "the pilot profile copy, freeVram off, pilot profile as is",
+    "the pilot profile re-applied after"
+  ],
+  "fgMode": "foveated",
+  "schedule": [],
+  "arms": [
+    {
+      "name": "fardepth",
+      "options": [
+        false
+      ],
+      "mission": "E:\\Storage\\Code Projects\\DCSControl\\artifacts\\gpu-review\\live\\missions\\census_germany_low.miz",
+      "seconds": 225,
+      "schedule": [
+        {
+          "do": "orbit",
+          "cmd": {
+            "view": "air",
+            "mode": "off"
+          },
+          "label": "F2",
+          "at": 15.01
+        },
+        {
+          "do": "wait",
+          "seconds": 15,
+          "at": 15.02
+        },
+        {
+          "do": "orbit",
+          "cmd": {
+            "view": "cockpit",
+            "mode": "off"
+          },
+          "label": "F1",
+          "at": 15.03
+        },
+        {
+          "do": "wait",
+          "seconds": 10,
+          "at": 15.04
+        },
+        {
+          "do": "mark",
+          "label": "fd on",
+          "at": 15.05
+        },
+        {
+          "do": "wait",
+          "seconds": 60,
+          "at": 15.06
+        },
+        {
+          "do": "shot",
+          "name": "hud1",
+          "at": 15.07
+        },
+        {
+          "do": "wait",
+          "seconds": 60,
+          "at": 15.08
+        },
+        {
+          "do": "shot",
+          "name": "hud2",
+          "at": 15.09
+        },
+        {
+          "do": "wait",
+          "seconds": 50,
+          "at": 15.1
+        },
+        {
+          "do": "shot",
+          "name": "hud3",
+          "at": 15.11
+        },
+        {
+          "do": "wait",
+          "seconds": 10,
+          "at": 15.12
+        },
+        {
+          "do": "mark",
+          "label": "end",
+          "at": 15.13
+        }
+      ]
+    }
+  ],
+  "flyOrder": [
+    "fardepth"
+  ]
+}
