@@ -159,6 +159,7 @@ public static class DcsProcess
     /// never keeps an exited DCS listed (GitHub #49).</summary>
     private sealed class HeldDcs(Process process)
     {
+        public Process Process => process;
         private int _exited;
         private RegisteredWaitHandle? _wait;
         public bool Exited => Volatile.Read(ref _exited) != 0;
@@ -207,10 +208,33 @@ public static class DcsProcess
 
     /// <summary><see cref="Health"/>, or NotRunning without a running DCS, from one listing of the processes when both
     /// readers are the system's own: <see cref="ReadHealth"/> lists them itself and says NotRunning when no DCS runs, so
-    /// <see cref="AnyRunning"/> before it would list them twice (every 8 s, DcsStuckWatch).</summary>
-    public static DcsHealth HealthIfRunning() =>
-        Equals(Provider, (Func<IReadOnlyList<RunningDcs>>)ReadRunning) && Equals(HealthProvider, (Func<DcsHealth>)ReadHealth) ? ReadHealth()
-        : AnyRunning() ? Health() : DcsHealth.NotRunning;
+    /// <see cref="AnyRunning"/> before it would list them twice (every 8 s, DcsStuckWatch). While a DCS is held
+    /// (<see cref="AnyRunning"/>) and its window answers, that window is the answer, without listing the processes: a
+    /// healthy DCS of this session is what <see cref="ReadHealth"/> would also answer. Anything else lists them.</summary>
+    public static DcsHealth HealthIfRunning()
+    {
+        if (!(Equals(Provider, (Func<IReadOnlyList<RunningDcs>>)ReadRunning) && Equals(HealthProvider, (Func<DcsHealth>)ReadHealth)))
+            return AnyRunning() ? Health() : DcsHealth.NotRunning;
+        if (HeldHealthy()) return DcsHealth.Healthy;
+        return ReadHealth(hold: Equals(Source, (Func<IReadOnlyList<IDcsProcessEntry>>)ListSystem));
+    }
+
+    /// <summary>The DCS <see cref="AnyRunning"/> holds, as a process entry that does not own it (its Dispose does nothing);
+    /// null when none is held. Replaceable for tests.</summary>
+    internal static Func<IDcsProcessEntry?> HeldEntry { get; set; } = () => Volatile.Read(ref _held) is { Exited: false } held ? new SystemEntry(held.Process, owned: false) : null;
+
+    /// <summary>True when the held DCS is of this session, still runs, is not a dedicated server and its window answers.</summary>
+    internal static bool HeldHealthy()
+    {
+        try
+        {
+            using var entry = HeldEntry();
+            if (entry is null || entry.Exited || !InThisSession(entry) || IsServer(entry)) return false;
+            return entry.MainWindow() is { } window && Classify(window.Class, window.Title, window.Responding) == DcsHealth.Healthy;
+        }
+        // It exited and was released meanwhile, or its window cannot be read: the processes are listed.
+        catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException or NotSupportedException) { return false; }
+    }
 
     /// <summary>Ends every DCS.exe (the user asked for it, for a DCS that is stuck) and waits a moment for them to go.
     /// Replaceable for tests, like <see cref="Provider"/>.</summary>
@@ -307,10 +331,14 @@ public static class DcsProcess
     /// several counts as healthy; of the others the most telling state wins (crashed, then not responding, then no window).</summary>
     /// <remarks>A DCS that has exited but is still listed (another program holds a handle to it, GitHub #49) is not
     /// running: it has no window, so it would otherwise read as "no window" for ever.</remarks>
-    internal static DcsHealth ReadHealth() => WithEntries(entries =>
+    internal static DcsHealth ReadHealth() => ReadHealth(hold: false);
+
+    /// <param name="hold">Hold the first game DCS found (<see cref="Hold"/>), so the next reading can ask its window alone.</param>
+    private static DcsHealth ReadHealth(bool hold) => WithEntries(entries =>
     {
         // A dedicated server has no game window to judge (GitHub #62).
         var live = entries.Where(e => !e.Exited && !IsServer(e)).ToArray();
+        if (hold && live.Length > 0 && !Holding) Hold(live[0].Pid);
         // Another session's DCS is running, but not this pilot's to judge (it has no window here): healthy, never offered.
         var mine = live.Where(InThisSession).ToArray();
         if (live.Length == 0) return DcsHealth.NotRunning;
@@ -513,7 +541,9 @@ public static class DcsProcess
         return processes.Select(p => (IDcsProcessEntry)new SystemEntry(p)).ToArray();
     }
 
-    private sealed class SystemEntry(Process process) : IDcsProcessEntry
+    /// <param name="owned">False for the held DCS: Dispose leaves the process open, and its window is read afresh
+    /// (a <see cref="Process"/> keeps the main window it read first).</param>
+    private sealed class SystemEntry(Process process, bool owned = true) : IDcsProcessEntry
     {
         private bool? _exited;
         public int Pid => process.Id;
@@ -552,10 +582,11 @@ public static class DcsProcess
         private static readonly Dictionary<(int Pid, long Started), string> CommandLines = [];
         public DcsWindow? MainWindow()
         {
+            if (!owned) process.Refresh();
             var window = process.MainWindowHandle;
             return window == IntPtr.Zero ? null : new DcsWindow(WindowClass(window), process.MainWindowTitle, Responds(window));
         }
         public bool Kill(TimeSpan wait) { process.Kill(); return process.WaitForExit(wait); }
-        public void Dispose() => process.Dispose();
+        public void Dispose() { if (owned) process.Dispose(); }
     }
 }

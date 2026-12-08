@@ -4848,6 +4848,21 @@ Test("DCS engine optimizations install in Saved Games Scripts with the profile's
     Require(!Directory.Exists(module) && !File.Exists(Path.Combine(scripts, "Hooks", "DcsQvCull.lua")) && File.ReadAllText(otherHook) == "-- user's own hook");
     Require(EngineOptimizations.Read(options, dcsLog, false) is { State: "not-installed" });
 });
+Test("Engine page: the shader cache is listed again only when its folder's write time changes", () =>
+{
+    var cache = Path.Combine(root, "shader-cache-stats/g"); Directory.CreateDirectory(cache);
+    File.WriteAllText(Path.Combine(cache, "a.qvc"), "one"); File.WriteAllText(Path.Combine(cache, "b.qvc"), "two");
+    var written = Directory.GetLastWriteTimeUtc(cache);
+    Require(EngineShaderCache.CachedStats(cache) == (2, 6L), "first reading lists the folder");
+    // An entry that grows in place (never done by the module) leaves the folder's write time as it was: not listed again.
+    File.AppendAllText(Path.Combine(cache, "a.qvc"), "-grown"); Directory.SetLastWriteTimeUtc(cache, written);
+    Require(EngineShaderCache.CachedStats(cache) == (2, 6L), "same write time: the last listing, the folder is not read");
+    // A new entry (the module writes a temporary file, then renames it) changes the write time: listed again.
+    File.WriteAllText(Path.Combine(cache, "c.qvc.7.tmp"), "three"); File.Move(Path.Combine(cache, "c.qvc.7.tmp"), Path.Combine(cache, "c.qvc"));
+    Directory.SetLastWriteTimeUtc(cache, written.AddSeconds(5));
+    Require(EngineShaderCache.CachedStats(cache) == (3, (long)"one-grown".Length + "two".Length + "three".Length), "a new entry: listed again");
+    Require(EngineShaderCache.Clear(cache).Files == 3 && EngineShaderCache.CachedStats(cache) == (0, 0L) && EngineShaderCache.CachedStats(null) == (0, 0L), "cleared or no folder: 0 variants");
+});
 Test("Engine shader cache: kept in the state folder across Back to stock DCS, adopted from the module's folder, cleared on request", () =>
 {
     var exe = Make("shader-cache/game/bin/DCS.exe", "fixture"); var options = Make("shader-cache/sg/DCS/Config/options.lua", Lua);
@@ -8505,7 +8520,7 @@ Test("Round 8 review: Ko-fi opens from links.json only; the video memory census 
     Require(!bridge.Contains("ko-fi.com", StringComparison.OrdinalIgnoreCase) && bridge.Contains("SupportLinks.Url(Links(), \"kofi\")", StringComparison.Ordinal), "supportOpen goes through SupportLinks");
     // 16: a process name or path in the exception's message stays out of app.log.
     Require(!bridge.Contains("AppLog.Error(\"Video memory census\"", StringComparison.Ordinal) && bridge.Contains("\"Video memory census: \" + Diagnostics.ErrorKind(e)", StringComparison.Ordinal), "census errors logged by kind");
-    var error = new System.ComponentModel.Win32Exception(5, "Access denied: C:\Users\someone\secret.exe");
+    var error = new System.ComponentModel.Win32Exception(5, @"Access denied: C:\Users\someone\secret.exe");
     Require(Diagnostics.ErrorKind(error) == "Win32Exception 0x" + error.HResult.ToString("X8") && !Diagnostics.ErrorKind(error).Contains("someone", StringComparison.Ordinal), Diagnostics.ErrorKind(error));
     Require(Diagnostics.ErrorKind(new IOException("x", unchecked((int)0x80070020))) == "IOException 0x80070020");
 });
@@ -11020,6 +11035,27 @@ Test("Live: an edit reads none of the copied components; a launch deploys them b
     Throws<IOException>(() => g.Service.Apply(swapPlan));
     Require(!File.Exists(deployed) || Hashing.FileSha256(deployed) != Hashing.FileSha256(loader), "the swapped loader is not deployed");
 });
+Test("While DCS runs, the CPU Boost page lists no processes and reads no GPU counters: it shows what was read before", () =>
+{
+    int captures = 0, counters = 0; var clock = new DateTimeOffset(2026, 12, 8, 18, 42, 0, TimeSpan.Zero); var readBefore = clock;
+    var snapshot = new BoostSnapshot([new(1, "explorer", 0, true), new(300, "PimaxClient", 1, true), new(400, "obs64", 1, true)], null);
+    var reader = new BoostPlanReader(() => { captures++; return snapshot; }, () => { counters++; return new Dictionary<int, long> { [400] = 512L << 20 }; }, () => null, () => clock);
+    var profile = new VrProfile { CpuBoost = true, FreeVram = true, FreeVramApps = ["obs64"] };
+    // The app opened in flight: nothing read, and the page says so.
+    var opened = reader.Describe(profile, null, dcsRunning: true);
+    Require(captures == 0 && counters == 0 && opened is { DcsRunning: true, ReadAt: null } && opened.Plan.FreeVram!.Single().Processes == 0, "opened in flight: nothing read");
+    var before = reader.Describe(profile, null, dcsRunning: false);
+    Require(captures == 1 && counters == 1 && before is { DcsRunning: false, ReadAt: null } && before.Plan.FreeVramBytes == 512L << 20, "before the flight: read now");
+    clock = clock.AddMinutes(30);
+    for (var i = 0; i < 3; i++)
+    {
+        var flight = reader.Describe(profile, null, dcsRunning: true);
+        Require(captures == 1 && counters == 1 && flight.ReadAt == readBefore && flight.Plan.FreeVramBytes == 512L << 20
+            && flight.Plan.Processes.Single(p => p.Name == "PimaxClient").Running, "in flight: the figures from before it started, nothing read");
+    }
+    var after = reader.Describe(profile, null, dcsRunning: false);
+    Require(captures == 2 && counters == 2 && after.ReadAt is null, "after the flight: read again");
+});
 Test("CPU Boost status.json is written only when what it says changes, and still atomically", () =>
 {
     var path = Path.Combine(root, "boost-status/status.json"); var file = new BoostStatusFile(path);
@@ -11139,6 +11175,28 @@ Test("DcsStuckWatch reads the processes once per reading", () =>
         Require(watch.Read() is null, "not running: no health asked");
     }
     finally { (DcsProcess.Source, DcsProcess.Provider, DcsProcess.HealthProvider) = (source, provider, health); }
+});
+Test("DcsStuckWatch asks the held DCS's window and lists no processes while it answers", () =>
+{
+    var ping = Path.Combine(Environment.SystemDirectory, "PING.EXE");
+    if (!File.Exists(ping)) { Skip("no PING.EXE"); return; }
+    var (source, provider, health, heldEntry) = (DcsProcess.Source, DcsProcess.Provider, DcsProcess.HealthProvider, DcsProcess.HeldEntry);
+    using var process = Process.Start(new ProcessStartInfo(ping, "-n 30 127.0.0.1") { CreateNoWindow = true, UseShellExecute = false, RedirectStandardOutput = true })!;
+    try
+    {
+        int session; using (var self = Process.GetCurrentProcess()) session = self.SessionId;
+        var listings = 0; DcsWindow? window = new("DCS", "Digital Combat Simulator", true);
+        DcsProcess.Source = () => { listings++; return []; };
+        DcsProcess.Provider = DcsProcess.ReadRunning; DcsProcess.HealthProvider = DcsProcess.ReadHealth;
+        DcsProcess.Hold(process.Id); Require(DcsProcess.Holding, "held");
+        DcsProcess.HeldEntry = () => new FakeDcsEntry(process.Id, session, window: window);
+        for (var i = 0; i < 3; i++) Require(DcsProcess.HealthIfRunning() == DcsHealth.Healthy, "a held DCS with a healthy window is healthy");
+        Require(listings == 0, $"{listings} process listings while the held DCS answers");
+        // Its window stops answering: the processes are listed, as before.
+        window = new("DCS", "Digital Combat Simulator", false);
+        DcsProcess.HealthIfRunning(); Require(listings == 1, "a window that does not answer is judged from a listing");
+    }
+    finally { (DcsProcess.Source, DcsProcess.Provider, DcsProcess.HealthProvider, DcsProcess.HeldEntry) = (source, provider, health, heldEntry); if (!process.HasExited) process.Kill(); }
 });
 Test("Inventory: the app scans without hashing DCS.exe and its DLLs; the hashes are filled in when shown, as a hashing scan has them", () =>
 {

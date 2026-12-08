@@ -161,6 +161,29 @@ public static class EngineShaderCache
         return (files, bytes);
     }
 
+    private static readonly Lock StatsLock = new();
+    private static (string Directory, DateTime WriteTime, int Files, long Bytes)? _lastStats;
+
+    /// <summary><see cref="Stats"/> for the DCS Engine page, which asks every 5 s: the folder is listed again only when its
+    /// write time changed. The module adds and replaces each entry through a temporary file and a rename, and its pruning
+    /// and Clear delete them, all of which change the folder's write time; nothing rewrites an entry in place.</summary>
+    public static (int Files, long Bytes) CachedStats(string? directory)
+    {
+        DateTime written;
+        try
+        {
+            if (directory is null || !Directory.Exists(directory)) return (0, 0);
+            written = Directory.GetLastWriteTimeUtc(directory);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Security.SecurityException or ArgumentException or NotSupportedException) { return Stats(directory); }
+        var key = Path.GetFullPath(directory);
+        lock (StatsLock)
+            if (_lastStats is { } last && last.WriteTime == written && string.Equals(last.Directory, key, StringComparison.OrdinalIgnoreCase)) return (last.Files, last.Bytes);
+        var (files, bytes) = Stats(directory);
+        lock (StatsLock) _lastStats = (key, written, files, bytes);
+        return (files, bytes);
+    }
+
     /// <summary>Deletes the cache in <paramref name="directory"/>: its entries and unfinished writes, then the folder if
     /// nothing else is in it. Returns the files deleted and their size. The module compiles the variants again.</summary>
     public static (int Files, long Bytes) Clear(string? directory)

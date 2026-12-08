@@ -40,3 +40,35 @@ public static partial class BoostPlanner
     public static BoostPlan Describe(VrProfile profile, string? dcsLogPath = null) =>
         Compose(profile, CpuTopology.Detect(dcsLogPath), CaptureProcesses(), FreeVram.DedicatedVideoMemory(), new WindowsDisplayModes());
 }
+
+/// <summary>A plan for the CPU Boost page. <paramref name="ReadAt"/>: while DCS runs, when its running programs and video
+/// memory were read (before DCS started); null when they were read now, or when DCS runs and none were read before.</summary>
+public sealed record BoostPlanReading(BoostPlan Plan, bool DcsRunning, DateTimeOffset? ReadAt);
+
+/// <summary>"What happens at launch" for the CPU Boost page. Listing every process and reading every process's GPU memory
+/// counter take time from DCS in flight, so while DCS runs neither is read: the plan uses what the last reading before DCS
+/// started found (or nothing, when the app opened during the flight). Everything else is read as before.</summary>
+public sealed class BoostPlanReader(Func<BoostSnapshot> capture, Func<IReadOnlyDictionary<int, long>?> videoMemory, Func<IDisplayModes?> displays, Func<DateTimeOffset> now)
+{
+    public BoostPlanReader() : this(() => BoostPlanner.CaptureProcesses(), FreeVram.DedicatedVideoMemory, () => new WindowsDisplayModes(), () => DateTimeOffset.Now) { }
+    private readonly Lock _lock = new();
+    private (BoostSnapshot Processes, IReadOnlyDictionary<int, long>? VideoMemory, DateTimeOffset At)? _beforeFlight;
+
+    public BoostPlanReading Describe(VrProfile profile, string? dcsLogPath, bool dcsRunning)
+    {
+        BoostSnapshot processes; IReadOnlyDictionary<int, long>? memory; DateTimeOffset? at = null;
+        if (!dcsRunning)
+        {
+            processes = capture(); memory = videoMemory();
+            lock (_lock) _beforeFlight = (processes, memory, now());
+        }
+        else
+        {
+            (BoostSnapshot Processes, IReadOnlyDictionary<int, long>? VideoMemory, DateTimeOffset At)? held;
+            lock (_lock) held = _beforeFlight;
+            if (held is { } h) { processes = h.Processes; memory = h.VideoMemory; at = h.At; }
+            else { processes = new BoostSnapshot([], null); memory = null; }
+        }
+        return new(BoostPlanner.Compose(profile, CpuTopology.Detect(dcsLogPath), processes, memory, displays()), dcsRunning, at);
+    }
+}
