@@ -1,0 +1,1872 @@
+F7 A2 (DCS Control, free cadence's slots): `[ofxr] free_cadence_slots=1`, under free_cadence=1 (0160). Off unless set
+to 1; read at each session's start. Keys: free_cadence_slots_eps_us (default 1000), free_cadence_slots_cap_us (default
+10000, 0 none), free_cadence_slots_tail_us (default 3000).
+
+Free cadence releases the game as soon as a frame ends, so real frames land on the display grid at uneven content
+times: the world moves in uneven steps (A2's judder: per-refresh content step sd 2.3 -> 3.2 ms on the pilot's flights).
+Here every refresh shows content on one smooth line (xrfg/free_slots.hpp, the model tools/fgpace/slots.py): slot i of
+the pair (k-1, k) shows content time x_i = d_i - L, the latency L moved at most 0.5 ms a slot, kept inside the pair's
+band (never past either real frame) and at most `cap` above its bottom. Each slot is a synthetic of the pair at
+f = (x - u_{k-1}) / (u_k - u_{k-1}), also the slot of the real frame k (the synthesizer draws the pair's current
+output as a synthetic: D3D12PairSlots::current_fraction), or the real frame k as it is where x lies within `eps` of
+u_k. OFXR's shape: only the last slot of a pair of two or more can be the real frame; a pair of one slot is always its
+synthetic, presented alone. The layer places a pair's slots at its xrEndFrame from the presenter's queue (the slot
+after the last queued image, or the first refresh the pair can reach when the queue ran dry: those refreshes show the
+last image again, `skip`); the planner counts the compositions a pair really queued (Planner::queued, and
+Config::slot_synthetic: N synthetics for N).
+
+Model (slots_search.py, OFXR's shape, the pilot's flights and the rig's 204 flights at margins 0.10/0.15), winner
+g0.5_0_e1_c10_t3_o (rate 0.5 ms, margin 0, eps 1 ms, cap 10 ms, tail 3 ms), against today's hold and 0160 alone:
+the fps gain is 0160's (11.7 / 8.1 % pilot, 15.3 / 9.8 % rig); per-refresh step sd 1.94 / 2.08 / 1.19 / 1.19 ms
+(today 2.26 / 2.87 / 1.53 / 2.35, 0160 3.24 / 3.28 / 3.07 / 2.85); position error rms 3.07 / 3.18 / 2.65 / 2.49
+(today 3.18 / 3.70 / 2.56 / 3.09: +3.5 % on the rig at 0.10 only); late and repeated frames as 0160's; latency of
+what is shown +3.4 ms p50, +7.5 ms p95 on average over today (0160 -2.2 / +3.0); 2.0 synthetics per real frame
+(today 1.4) and 93 % of refreshes a synthetic.
+
+Records: adaptive_switch 42 (a=0 configured, a=1 each pair: slot fractions and kinds, skip, L, the largest step
+error; a=2 a free frame of 1 placed without the controller), 41 a=2 once a second (pairs, synthetic and real slots,
+repeats, sd and p95 of the per-refresh step error by release times) and a=3 (the same by DCS's content times, with
+frame_contract=1). Tests: tests/free_slots_tests.cpp; tools/fgpace/compare_replay.py --slots-only (replay_free.cpp)
+agrees 100 % with the model on all four sets.
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 50b7330..a33fa24 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -99,6 +99,14 @@ if(XRFG_BUILD_TESTS)
+         target_compile_definitions(xrfg_free_cadence_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+     endif()
+     add_test(NAME xrfg_free_cadence_tests COMMAND xrfg_free_cadence_tests)
++    # DCS Control (0210): free cadence's slots.
++    add_executable(xrfg_free_slots_tests tests/free_slots_tests.cpp)
++    target_link_libraries(xrfg_free_slots_tests PRIVATE xrfg_core)
++    if(MSVC)
++        target_compile_options(xrfg_free_slots_tests PRIVATE /W4 /permissive- /EHsc)
++        target_compile_definitions(xrfg_free_slots_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
++    endif()
++    add_test(NAME xrfg_free_slots_tests COMMAND xrfg_free_slots_tests)
+     # DCS Control (0190): the frame contract's reader.
+     add_executable(xrfg_frame_contract_tests tests/frame_contract_tests.cpp)
+     target_link_libraries(xrfg_frame_contract_tests PRIVATE xrfg_core)
+diff --git a/include/xrfg/bridge_flight_logger.hpp b/include/xrfg/bridge_flight_logger.hpp
+index 48df4f3..1cbf02b 100644
+--- a/include/xrfg/bridge_flight_logger.hpp
++++ b/include/xrfg/bridge_flight_logger.hpp
+@@ -378,6 +378,24 @@ enum class BridgeFlightOperation : std::uint32_t {
+     //      changes (56-63); c= sd of d(display) - d(content) between
+     //      consecutive found frames of one scene in us (bits 0-31), the p95 of
+     //      its absolute value in us (32-63).
++    //      DCS Control (0210): with `[ofxr] free_cadence_slots`, a=2 its
++    //      refreshes once a second: b= the pairs (bits 0-15), the slots that
++    //      are synthetics (16-31), real frames (32-47), the slots the last
++    //      image was shown again before a pair (48-63); c= sd and p95 of
++    //      |d(display) - d(content)| between consecutive refreshes, content by
++    //      the frames' releases (the controller's own), in us as above. a=3
++    //      the same with DCS's content times (pairs whose two frames the
++    //      contract tags): b= the refreshes (0-15), over 50 ms (48-55).
++    //   42 (DCS Control 0210) free cadence's slots (xrfg/free_slots.hpp):
++    //      a= 0 configured (at the session's start: b= eps us, bits 0-31, cap
++    //      us 32-63, 0 none; c= tail us 0-23, rate us 24-43, margin us 44-63),
++    //      1 a pair queued, 2 a free frame of 1 placed without the controller
++    //      (its synthetic at 1); b= each slot's fraction x 65535 (slot i bits
++    //      16i, up to 3 slots), each slot's kind (1 synthetic, 3 the real frame;
++    //      2 bits each from bit 48), the slots (54-55), the slots repeated
++    //      before them (56-63); c= the controller's latency in us (bits 0-31,
++    //      signed), the largest |content step error| of the pair's refreshes
++    //      in us (32-63).
+     // DCS Control (0047): for results 1-7, c's p90 is bits 0-31; bits 32-39
+     // are the back-off level the switch left (3X holds 5 s doubled per
+     // level, at most 40 s, before it may leave; see AdaptiveConfig::
+diff --git a/include/xrfg/d3d12_frame_synthesizer.hpp b/include/xrfg/d3d12_frame_synthesizer.hpp
+index 699b785..3481681 100644
+--- a/include/xrfg/d3d12_frame_synthesizer.hpp
++++ b/include/xrfg/d3d12_frame_synthesizer.hpp
+@@ -818,6 +818,15 @@ struct D3D12ExtraSynthetic {
+     float interpolation_fraction{0.5F};
+ };
+ 
++// DCS Control (0210): free cadence's slots (`[ofxr] free_cadence_slots`). Given, the pair's fractions are taken as
++// they are (0..1, clamped; no fallback to half for a fraction near 0 or 1), and with current_fraction the current
++// output is drawn as a synthetic of the pair at that fraction instead of being copied: the slot at the real frame's
++// display time shows a synthetic. The history keeps the real frame for the next pair either way. One composition
++// more (with DCS's motion vectors and a third output, one resample more), in the same submission.
++struct D3D12PairSlots {
++    std::optional<float> current_fraction;
++};
++
+ // DCS Control (0057): 0038's D3D12OpticalFlowChain (`[ofxr]
+ // parallel_eye_synthesis=2`, the eyes' optical-flow jobs in one order) is
+ // gone with that level.
+@@ -891,7 +900,9 @@ public:
+         // submission and complete at the same fence value. Its destination
+         // is another image of the synthetic set and must differ from
+         // synthetic_destination_index.
+-        std::optional<D3D12ExtraSynthetic> extra_synthetic = std::nullopt) noexcept;
++        std::optional<D3D12ExtraSynthetic> extra_synthetic = std::nullopt,
++        // DCS Control (0210): free cadence's slots (D3D12PairSlots); none: as before.
++        std::optional<D3D12PairSlots> slots = std::nullopt) noexcept;
+ 
+     // Executes the current output's copy, which submit_pair records but
+     // deliberately leaves unsubmitted. The synthetic frame is handed to the
+diff --git a/include/xrfg/free_cadence.hpp b/include/xrfg/free_cadence.hpp
+index 5ea9b90..4fa6fb2 100644
+--- a/include/xrfg/free_cadence.hpp
++++ b/include/xrfg/free_cadence.hpp
+@@ -79,6 +79,10 @@ struct Config {
+     // frame k+1 adds back what this frame's N queues ahead of it (N and that delay settled together: the smallest N
+     // whose told time leaves room for it). 0: no guard (the samples carry today's queue as they come).
+     Ns synthesis{0};
++    // DCS Control (0210): free cadence's slots (`[ofxr] free_cadence_slots`, xrfg/free_slots.hpp): the real frame's
++    // slot may be a synthetic too, so a frame's N queues up to N synthetics: the guard counts N for its own frame,
++    // and the caller says what the pair before really queued (queued()).
++    bool slot_synthetic{false};
+ };
+ 
+ enum class Event : std::uint32_t {
+@@ -166,6 +170,13 @@ public:
+         has_previous_wait_ = true;
+     }
+ 
++    // DCS Control (0210): the synthetics the pair ending with the frame just ended really queued ahead of the next
++    // frame's GPU work (free_slots: 0 to N; 0 where no pair was made). Replaces N - 1 at the next decide().
++    void queued(std::uint32_t synthetics) noexcept {
++        queued_ = synthetics;
++        queued_set_ = true;
++    }
++
+     // Where the next ready's sample counts from (the wait before that frame's own), 0 when it takes none.
+     [[nodiscard]] Ns sample_from() const noexcept { return has_previous_wait_ ? previous_wait_ : 0; }
+ 
+@@ -190,7 +201,10 @@ public:
+         step.event = pending_event_;
+         pending_event_ = Event::none;
+         // The synthesis the frame before queued ahead of this frame (its N - 1 synthetics), for this frame's wait.
+-        const Ns ahead = config_.synthesis * static_cast<Ns>(last_frames_ > 1 ? last_frames_ - 1 : 0);
++        // DCS Control (0210): what the pair really queued, where the caller said it (queued()).
++        const Ns ahead = config_.synthesis * static_cast<Ns>(
++            queued_set_ ? queued_ : (last_frames_ > 1 ? last_frames_ - 1 : 0));
++        queued_set_ = false;
+         pending_ahead_ = ahead;
+         last_frames_ = level < 2 ? 1U : level;
+         if (period <= 0 || level < 2) {
+@@ -253,16 +267,19 @@ public:
+         // The smallest N whose told time leaves room for the (N - 1) synthetics it queues: N only grows, and stops
+         // at max_frames (at most max_frames passes).
+         Ns periods = ceil_div(display_now + base - from, period);
++        // DCS Control (0210): the real frame's slot may be a synthetic: N of them for the frame's own N.
++        const Ns own_extra = config_.slot_synthetic ? 1 : 0;
+         for (std::uint32_t pass = 0; config_.synthesis > 0 && pass < config_.max_frames; ++pass) {
+             const Ns n = std::clamp<Ns>(periods, config_.min_frames, config_.max_frames);
+-            const Ns grown = ceil_div(display_now + base + config_.synthesis * (n - 1) - from, period);
++            const Ns grown = ceil_div(display_now + base + config_.synthesis * (n - 1 + own_extra) - from, period);
+             if (grown <= periods) {
+                 break;
+             }
+             periods = grown;
+         }
+         const auto queued = [&](Ns n) {
+-            return config_.synthesis * (std::clamp<Ns>(n, config_.min_frames, config_.max_frames) - 1);
++            return config_.synthesis *
++                (std::clamp<Ns>(n, config_.min_frames, config_.max_frames) - 1 + own_extra);
+         };
+         if (told_previous <= 0) {
+             // No frame before: the first refresh at or after the target, counted from display_now.
+@@ -387,6 +404,8 @@ private:
+     Event pending_event_{Event::none};
+     std::uint32_t last_frames_{};  // N of the last decide (the caller's level where the planner stood aside)
+     Ns pending_ahead_{};           // synthesis ahead of the frame decided last, for its waited()
++    std::uint32_t queued_{};       // DCS Control (0210): queued(), for the next decide
++    bool queued_set_{};
+ };
+ 
+ }  // namespace xrfg::latency::free_cadence
+diff --git a/include/xrfg/free_slots.hpp b/include/xrfg/free_slots.hpp
+new file mode 100644
+index 0000000..470af85
+--- /dev/null
++++ b/include/xrfg/free_slots.hpp
+@@ -0,0 +1,175 @@
++#pragma once
++// DCS Control (0210): free cadence's slots (`[ofxr] free_cadence_slots=1`, under free_cadence=1).
++//
++// Free cadence (0160) releases the application as soon as a frame ends and tells each frame the first refresh its
++// successor can be ready for. Real frame k is then shown at its told time t_k, which lies a whole number of periods
++// after t_{k-1} while its content time u_k (when the application was released for it) does not: the latency
++// t_k - u_k jumps by up to a period from frame to frame, and the world moves in uneven steps (A2's judder; the model's
++// per-refresh content step sd 2.3 -> 3.2 ms). Today's hold avoids it by holding the application to the grid, which is
++// the fps free cadence wins back.
++//
++// Here every refresh shows content on one smooth line instead: slot i of the pair (k-1, k) - the refresh
++// t_{k-1} + i period, i = 1..N, the slot at t_k included - shows content time x_i = d_i - L, with the latency L
++// moved at most `rate` per slot and kept inside the pair's band [t_k - u_k, t_{k-1} + period - u_{k-1}] (the slot at
++// t_k shows no content past u_k and the first no content before u_{k-1}: nothing outside the pair, so the readiness
++// of the told chain is unchanged), `margin` inside it where the band allows, and at most `cap` above its bottom (the
++// latency bound). A slot is then a synthetic of the pair at f = (x - u_{k-1}) / (u_k - u_{k-1}), the real frame k
++// where x lies within `eps` of u_k (no synthesis), or the real frame k-1 again within `eps_previous` of u_{k-1}.
++// The slot at t_k is a synthetic where it is not the real frame: one synthesis more per real frame than 0160.
++// (Config::ofxr_shape: a real frame decided for any other slot is drawn as a synthetic at fraction 0 or 1.)
++//
++// A late frame: OFXR decides a pair's slots when the frame ends (its synthesis is queued there), before the GPU
++// says whether it is late. The caller passes the slots it expects lost (`skip`, expected_skip: the frame's end on
++// the display timeline plus its GPU tail and the synthesis queued ahead, against t_{k-1} + period - margin); the
++// controller runs over N + skip slots and returns the last N, which the presenter shows no earlier than planned.
++//
++// Header only, free of Windows, D3D and OpenXR; times in nanoseconds; content times (u) and display times (t, d)
++// may be on two timelines: L carries their offset, only differences are taken. The model is tools/fgpace/slots.py
++// (Controller), decision for decision (tools/fgpace/compare_replay.py).
++#include <algorithm>
++#include <cstdint>
++
++namespace xrfg::latency::free_slots {
++
++using Ns = std::int64_t;
++
++enum class Kind : std::uint8_t {
++    synthetic = 1,      // a synthetic of the pair at `fraction`
++    real_previous = 2,  // the real frame k-1 again
++    real_current = 3,   // the real frame k as it is
++};
++
++struct Slot {
++    Ns display{};   // the slot's display time (nominal: t_{k-1} + (skip + i) period)
++    Ns content{};   // the content time it shows
++    Kind kind{Kind::synthetic};
++    float fraction{};  // (content - u_{k-1}) / (u_k - u_{k-1}), 0..1
++};
++
++// Defaults: the model's winner (tools/fgpace/slots_search.py, variant g0.5_0_e1_c10_t3_o on the pilot's and the
++// rig's flights at margins 0.10 and 0.15; patch 0210's header has the table).
++struct Config {
++    Ns rate{500'000};          // the most L moves per slot
++    Ns margin{0};              // L kept this far inside the band where it allows
++    Ns eps{1'000'000};         // a slot within this of u_k shows the real frame k
++    Ns eps_previous{0};        // within this of u_{k-1}: the real frame k-1 again
++    Ns cap{10'000'000};        // the band's top at most this above its bottom (-1: none)
++    Ns pull{-1};               // L's target: the band's bottom + pull (-1: L stays while the band allows)
++    // OFXR's shape: the presenter shows a pair's slots as its synthetics and then its current image, so only the
++    // last slot can show a real frame as is. A real frame decided for an earlier slot (or the real frame k-1 for
++    // the last) is drawn as a synthetic at fraction 0 or 1 (its content stays u_{k-1} or u_k: the same picture,
++    // one synthesis more); a pair of one slot is always its synthetic (presented alone, the current image unshown).
++    bool ofxr_shape{true};
++};
++
++// floor(v / 2), for any sign (the model's v // 2).
++[[nodiscard]] constexpr Ns half(Ns v) noexcept { return v >= 0 ? v / 2 : -((-v + 1) / 2); }
++
++[[nodiscard]] constexpr Ns ceil_div(Ns value, Ns divisor) noexcept {
++    return value <= 0 ? -((-value) / divisor) : (value + divisor - 1) / divisor;
++}
++
++// The slots a frame is expected to lose: it is expected ready (its first synthetic submittable) at `ready_display`
++// on the display timeline; the pair's first slot t_{k-1} + period needs it by t_{k-1} + period - margin.
++[[nodiscard]] constexpr std::uint32_t expected_skip(Ns ready_display, Ns told_previous, Ns period,
++                                                    Ns margin) noexcept {
++    const Ns deadline = told_previous + period - margin;
++    if (period <= 0 || ready_display <= deadline) {
++        return 0;
++    }
++    return static_cast<std::uint32_t>(ceil_div(ready_display - deadline, period));
++}
++
++class Controller {
++public:
++    static constexpr std::uint32_t kMaxSlots = 16;
++
++    explicit Controller(Config config = {}) noexcept : config_(config) {}
++
++    [[nodiscard]] const Config& config() const noexcept { return config_; }
++    // Scene change, stop, fallback: L starts over at the next pair's band.
++    void reset() noexcept { has_latency_ = false; }
++    [[nodiscard]] bool started() const noexcept { return has_latency_; }
++    [[nodiscard]] Ns latency() const noexcept { return latency_; }
++
++    // The pair (u0 shown at t0, u1 told for t0 + (count + skip) period): writes `count` slots (the slots after the
++    // `skip` expected lost) to out[0..count) and returns how many are synthetics. count <= kMaxSlots (more are not
++    // written); any skip (its slots are computed, not written).
++    std::uint32_t pair(Ns u0, Ns t0, Ns u1, std::uint32_t count, std::uint32_t skip, Ns period,
++                       Slot* out) noexcept {
++        count = std::min(count, kMaxSlots);
++        const std::uint32_t n = count + skip;
++        const Ns t1 = t0 + static_cast<Ns>(n) * period;
++        const Ns lo = t1 - u1;
++        Ns hi = t0 + period - u0;
++        if (config_.cap >= 0) {
++            hi = std::min(hi, lo + config_.cap);
++        }
++        if (!has_latency_) {
++            latency_ = lo + half(hi - lo);
++            has_latency_ = true;
++        }
++        Ns target = 0;
++        if (hi >= lo) {
++            const Ns m = std::min(config_.margin, half(hi - lo));
++            const Ns base = config_.pull < 0 ? latency_ : lo + config_.pull;
++            target = std::min(std::max(base, lo + m), hi - m);
++        } else {
++            target = lo + half(hi - lo);
++        }
++        Ns latency = latency_;
++        std::uint32_t synthetics = 0;
++        for (std::uint32_t i = 1; i <= n; ++i) {
++            const Ns d = t0 + static_cast<Ns>(i) * period;
++            if (target > latency) {
++                latency = std::min(target, latency + config_.rate);
++            } else if (target < latency) {
++                latency = std::max(target, latency - config_.rate);
++            }
++            latency = std::min(std::max(latency, d - u1), d - u0);
++            if (i <= skip) {
++                continue;  // expected lost: computed, not shown
++            }
++            Slot& slot = out[i - 1 - skip];
++            const Ns x = d - latency;
++            slot.display = d;
++            if (x >= u1 - config_.eps) {
++                slot.content = u1;
++                slot.kind = Kind::real_current;
++                slot.fraction = 1.0F;
++            } else if (x <= u0 + config_.eps_previous) {
++                slot.content = u0;
++                slot.kind = Kind::real_previous;
++                slot.fraction = 0.0F;
++            } else {
++                slot.content = x;
++                slot.kind = Kind::synthetic;
++                slot.fraction = u1 > u0 ? static_cast<float>(static_cast<double>(x - u0) /
++                                                             static_cast<double>(u1 - u0))
++                                        : 1.0F;
++                ++synthetics;
++            }
++        }
++        latency_ = latency;
++        if (config_.ofxr_shape) {
++            const std::uint32_t shown = count;
++            synthetics = 0;
++            for (std::uint32_t i = 0; i < shown; ++i) {
++                Slot& slot = out[i];
++                if (slot.kind != Kind::synthetic &&
++                    !(i + 1 == shown && shown > 1 && slot.kind == Kind::real_current)) {
++                    slot.kind = Kind::synthetic;
++                }
++                synthetics += slot.kind == Kind::synthetic ? 1U : 0U;
++            }
++        }
++        return synthetics;
++    }
++
++private:
++    Config config_;
++    Ns latency_{};
++    bool has_latency_{};
++};
++
++}  // namespace xrfg::latency::free_slots
+diff --git a/include/xrfg/implicit_layer.hpp b/include/xrfg/implicit_layer.hpp
+index 8bb21e2..c147be4 100644
+--- a/include/xrfg/implicit_layer.hpp
++++ b/include/xrfg/implicit_layer.hpp
+@@ -161,6 +161,23 @@ struct ConfiguredNvidiaOptions {
+ [[nodiscard]] bool read_free_cadence(
+     const std::filesystem::path& module_directory) noexcept;
+ 
++// DCS Control (0210). `[ofxr] free_cadence_slots`: under free cadence, each
++// pair's slots show content on one smooth line (xrfg/free_slots.hpp): its
++// synthetics at the slots' own fractions, and the slot at the real frame's
++// display time a synthetic where it is not the real frame. Off unless set to 1
++// (and nothing without free_cadence=1). Read once per session.
++[[nodiscard]] bool read_free_cadence_slots(
++    const std::filesystem::path& module_directory) noexcept;
++
++// DCS Control (0210). A free cadence's slots value in us, `[ofxr] <key>`:
++// `fallback` where absent, clamped to [low, high].
++[[nodiscard]] std::int32_t read_free_cadence_slots_us(
++    const std::filesystem::path& module_directory,
++    const wchar_t* key,
++    std::int32_t fallback,
++    std::int32_t low,
++    std::int32_t high) noexcept;
++
+ // DCS Control (0190). `[ofxr] frame_contract`: read DCS Control's frame
+ // contract (Local\DcsVrFrameContract_v1; xrfg/frame_contract_reader.hpp):
+ // tag each application frame with DCS's content time and log the display vs
+diff --git a/layer/ofxr_bridge.ini b/layer/ofxr_bridge.ini
+index 201c004..7f63e2d 100644
+--- a/layer/ofxr_bridge.ini
++++ b/layer/ofxr_bridge.ini
+@@ -83,6 +83,22 @@ max_extra_latency_ms=0
+ ; so a frame is planned with room for the generated frames queued ahead of
+ ; it. 0 leaves it out. Default 1000.
+ free_cadence_synthesis_us=1000
++; Under free_cadence=1: every refresh shows the world on one smooth line,
++; with generated frames placed between the game's frames by when the game
++; made them, instead of the world moving in uneven steps. The game's frame
++; is shown as it is where it falls on the line. 0 off (default), 1 on. Read
++; when the game starts its session.
++free_cadence_slots=0
++; Under free_cadence_slots=1: how close, in microseconds, a refresh's place
++; on the line must be to the game's own frame to show that frame instead of
++; a generated one. Default 1000.
++free_cadence_slots_eps_us=1000
++; Under free_cadence_slots=1: the most the line may lag behind the newest
++; frame, in microseconds. 0 no limit. Default 10000.
++free_cadence_slots_cap_us=10000
++; Under free_cadence_slots=1: the GPU time after a frame ends before its
++; generated frames can be shown, in microseconds. Default 3000.
++free_cadence_slots_tail_us=3000
+ ; 3X: while first synthetics keep missing their slot even with the deepest
+ ; pipeline, show the previous real frame in their slot instead (two fresh
+ ; frames in three). A last resort for a game below a third of the refresh
+diff --git a/src/common/implicit_layer.cpp b/src/common/implicit_layer.cpp
+index 1e3b8d8..9e7e4d7 100644
+--- a/src/common/implicit_layer.cpp
++++ b/src/common/implicit_layer.cpp
+@@ -308,6 +308,31 @@ bool read_free_cadence(const std::filesystem::path& module_directory) noexcept {
+     return read_ofxr_switch(module_directory, L"free_cadence", false);
+ }
+ 
++// DCS Control (0210): off unless set to 1.
++bool read_free_cadence_slots(const std::filesystem::path& module_directory) noexcept {
++    return read_ofxr_switch(module_directory, L"free_cadence_slots", false);
++}
++
++// DCS Control (0210): `fallback` unless set, within [low, high].
++std::int32_t read_free_cadence_slots_us(
++    const std::filesystem::path& module_directory,
++    const wchar_t* key,
++    std::int32_t fallback,
++    std::int32_t low,
++    std::int32_t high) noexcept {
++    try {
++        if (module_directory.empty() || key == nullptr) {
++            return fallback;
++        }
++        const auto ini_path = module_directory / L"ofxr_bridge.ini";
++        const INT value = static_cast<INT>(GetPrivateProfileIntW(
++            L"ofxr", key, fallback, ini_path.c_str()));
++        return value < low ? low : (value > high ? high : static_cast<std::int32_t>(value));
++    } catch (...) {
++        return fallback;
++    }
++}
++
+ // DCS Control (0190): off unless set to 1.
+ bool read_frame_contract(const std::filesystem::path& module_directory) noexcept {
+     return read_ofxr_switch(module_directory, L"frame_contract", false);
+diff --git a/src/d3d12/d3d12_frame_synthesizer.cpp b/src/d3d12/d3d12_frame_synthesizer.cpp
+index a9232f8..33e26c5 100644
+--- a/src/d3d12/d3d12_frame_synthesizer.cpp
++++ b/src/d3d12/d3d12_frame_synthesizer.cpp
+@@ -1919,17 +1919,54 @@ struct D3D12FrameSynthesizer::Impl {
+     // serves both.
+     std::optional<std::uint32_t> extra_synthetic_destination;
+     float extra_synthetic_fraction{0.5F};
++    // DCS Control (0210): free cadence's slots (D3D12PairSlots): the current
++    // output drawn as a synthetic at this fraction instead of copied, the
++    // pair's last output; set and cleared by each submit_pair as the above.
++    std::optional<float> current_output_fraction;
++    std::uint32_t current_output_destination{};
++    // DCS Control (0210): the MV resample's per-view constants of the pair
++    // (record_dcs_motion), for a third output's own resample.
++    std::array<DcsMotionParameters, kMaxReprojectionViews> pair_motion_views{};
+ 
+     [[nodiscard]] UINT synthetic_output_count() const noexcept {
+-        return extra_synthetic_destination ? 2U : 1U;
++        return (extra_synthetic_destination ? 2U : 1U) + (current_output_fraction ? 1U : 0U);
++    }
++    // DCS Control (0210): the current output, when it is drawn, is the last.
++    [[nodiscard]] bool output_is_current(UINT output) const noexcept {
++        return current_output_fraction.has_value() && output + 1U == synthetic_output_count();
+     }
+     [[nodiscard]] float synthetic_output_fraction(UINT output) const noexcept {
++        if (output_is_current(output)) {
++            return *current_output_fraction;
++        }
+         return output == 0U ? synthetic_fraction : extra_synthetic_fraction;
+     }
+     [[nodiscard]] std::uint32_t synthetic_output_destination(
+         UINT output,
+         std::uint32_t first_destination) const noexcept {
+-        return output == 0U ? first_destination : *extra_synthetic_destination;
++        return output == 0U ? first_destination : extra_synthetic_destination.value_or(first_destination);
++    }
++    // DCS Control (0210): an output's first RTV (its image's slice 0) and its
++    // image, the current output's included.
++    [[nodiscard]] UINT synthetic_output_first_rtv(
++        UINT output,
++        std::uint32_t first_destination) const noexcept {
++        return output_is_current(output)
++            ? current_rtv_base + current_output_destination * image_description.DepthOrArraySize
++            : synthetic_output_destination(output, first_destination) * image_description.DepthOrArraySize;
++    }
++    [[nodiscard]] ID3D12Resource* synthetic_output_resource(
++        UINT output,
++        std::uint32_t first_destination) const noexcept {
++        if (output_is_current(output)) {
++            return current_output_destination < current_destinations.size()
++                ? current_destinations[current_output_destination].resource.Get()
++                : nullptr;
++        }
++        const std::uint32_t destination = synthetic_output_destination(output, first_destination);
++        return destination < synthetic_destinations.size()
++            ? synthetic_destinations[destination].resource.Get()
++            : nullptr;
+     }
+     // The work slot whose current copy has been recorded and closed but not
+     // yet submitted, and the fence value that submission will signal. The
+@@ -6322,6 +6359,7 @@ struct D3D12FrameSynthesizer::Impl {
+             dcs_motion_counters.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+         list->ResourceBarrier(after_count, after.data());
+         fg_diag_record_header(list); // DCS Control (0129)
++        pair_motion_views = views; // DCS Control (0210)
+         pair_motion_bound = true;
+         if (current->counters) {
+             current->counters->motion_pairs.fetch_add(1U, std::memory_order_relaxed);
+@@ -6330,6 +6368,67 @@ struct D3D12FrameSynthesizer::Impl {
+         slot.motion_pair = current->display_time; // DCS Control (0040)
+     }
+ 
++    // DCS Control (0210): a third output (free cadence's slots: a pair of
++    // three whose current output is a synthetic). The resample keeps two
++    // outputs' instants (slices +1 and +2 of each view), so once outputs 0 and
++    // 1 are composed it runs again for this output's instant into output 0's
++    // slice (and the scatter's), which the output then reads (output bit 0).
++    // The same dispatches as record_dcs_motion's, the counters untouched.
++    // Leaves the compute pipeline set: the caller sets its composition's.
++    void resample_dcs_motion_output(ID3D12GraphicsCommandList* list, WorkSlot& slot, float fraction) noexcept {
++        if (!pair_motion_bound) {
++            return;
++        }
++        std::array<DcsMotionParameters, kMaxReprojectionViews> views = pair_motion_views;
++        for (DcsMotionParameters& view : views) {
++            view.outputs = 1U;
++            view.fraction0 = fraction;
++            view.fraction1 = fraction;
++        }
++        const std::array<D3D12_RESOURCE_BARRIER, 2> before{
++            transition_barrier(pair_motion_target, kShaderReadState, D3D12_RESOURCE_STATE_UNORDERED_ACCESS),
++            transition_barrier(
++                pair_motion_scatter, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS),
++        };
++        list->ResourceBarrier(static_cast<UINT>(before.size()), before.data());
++        ID3D12DescriptorHeap* heaps[] = {slot.descriptor_heap.Get()};
++        list->SetDescriptorHeaps(1, heaps);
++        list->SetComputeRootSignature(root_signature.Get());
++        const UINT base = kDcsMotionBlock * kDescriptorBlockSize;
++        const D3D12_GPU_DESCRIPTOR_HANDLE block = offset_gpu_handle(
++            slot.descriptor_heap->GetGPUDescriptorHandleForHeapStart(), base, descriptor_increment);
++        list->SetComputeRootDescriptorTable(0, block);
++        list->SetComputeRootDescriptorTable(1, offset_gpu_handle(block, kSrvDescriptorCount, descriptor_increment));
++        const auto dispatch_views = [&]() {
++            for (UINT index = 0; index < kMaxReprojectionViews; ++index) {
++                if (pair_motion_bits[index] == 0U) {
++                    continue;
++                }
++                list->SetComputeRoot32BitConstants(
++                    2, static_cast<UINT>(sizeof(DcsMotionParameters) / sizeof(UINT)), &views[index], 0);
++                list->Dispatch((views[index].output_width + 7U) / 8U, (views[index].output_height + 7U) / 8U, 1);
++            }
++        };
++        list->SetPipelineState(dcs_motion_resample_pipeline.Get());
++        dispatch_views();
++        const std::array<D3D12_RESOURCE_BARRIER, 2> resampled{
++            transition_barrier(pair_motion_target, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, kShaderReadState),
++            uav_barrier(pair_motion_scatter),
++        };
++        list->ResourceBarrier(static_cast<UINT>(resampled.size()), resampled.data());
++        list->SetPipelineState(dcs_motion_scatter_pipeline.Get());
++        dispatch_views();
++        if ((quality_bits() & kQualityCoverBit) != 0U && dcs_motion_near_pipeline != nullptr) {
++            const D3D12_RESOURCE_BARRIER scattered = uav_barrier(pair_motion_scatter);
++            list->ResourceBarrier(1, &scattered);
++            list->SetPipelineState(dcs_motion_near_pipeline.Get());
++            dispatch_views();
++        }
++        const D3D12_RESOURCE_BARRIER after = transition_barrier(
++            pair_motion_scatter, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
++        list->ResourceBarrier(1, &after);
++    }
++
+     // DCS Control (0036): after the composition: the MVs' targets back to
+     // COMMON, and the counters (cumulative) to this slot's readback region,
+     // read once the slot's work has completed.
+@@ -7520,11 +7619,11 @@ struct D3D12FrameSynthesizer::Impl {
+                 ? hud_pair.frames[from_current ? 1U : 0U].frame
+                 : hud_clean[static_cast<std::size_t>(from_current ? hud_pair.current_entry : hud_pair.previous_entry)]
+                       .texture.Get();
+-            const std::uint32_t destination_index = synthetic_output_destination(output, synthetic_destination_index);
+-            if (destination_index >= synthetic_destinations.size()) {
++            // DCS Control (0210): the current output's image when it is drawn.
++            ID3D12Resource* const destination = synthetic_output_resource(output, synthetic_destination_index);
++            if (destination == nullptr) {
+                 continue;
+             }
+-            ID3D12Resource* const destination = synthetic_destinations[destination_index].resource.Get();
+             for (UINT index = 0; index < view_count && index < source.view_count; ++index) {
+                 const UINT eye = cockpit_mask_eye(source.views[index], index);
+                 if (!hud_present_of(frame.hud_symbology, eye) ||
+@@ -7775,13 +7874,12 @@ struct D3D12FrameSynthesizer::Impl {
+                 continue;
+             }
+             plan.output = outputs == 2U ? (next_k[eye] - 1U) % 2U : 0U;
+-            const std::uint32_t destination_index =
+-                synthetic_output_destination(plan.output, synthetic_destination_index);
+-            if (destination_index >= synthetic_destinations.size()) {
++            ID3D12Resource* const destination = // DCS Control (0210)
++                synthetic_output_resource(plan.output, synthetic_destination_index);
++            if (destination == nullptr) {
+                 continue;
+             }
+-            plan.resources = {synthetic_destinations[destination_index].resource.Get(),
+-                previous_source.resource.Get(), current_source.resource.Get()};
++            plan.resources = {destination, previous_source.resource.Get(), current_source.resource.Get()};
+             const std::array<const D3D12ReprojectionView*, 3> views{
+                 &target_views[index], &previous_source.views[index], &current_source.views[index]};
+             bool usable = true;
+@@ -9536,8 +9634,7 @@ struct D3D12FrameSynthesizer::Impl {
+         for (UINT output = 0; output < synthetic_output_count(); ++output) {
+             parameters.synthesis_flags = (parameters.synthesis_flags & kSynthesisKeptBits) |
+                 packed_synthesis_fraction(synthetic_output_fraction(output));
+-            const UINT first_rtv =
+-                synthetic_output_destination(output, synthetic_destination_index) * image_description.DepthOrArraySize;
++            const UINT first_rtv = synthetic_output_first_rtv(output, synthetic_destination_index); // 0210
+             for (UINT view_index = 0; view_index < target_views.size(); ++view_index) {
+                 const UINT slice = resolved_array_slice(target_views[view_index], view_index,
+                     target_views.size(), image_description.DepthOrArraySize);
+@@ -9596,12 +9693,17 @@ struct D3D12FrameSynthesizer::Impl {
+ 
+         std::array<D3D12_RESOURCE_BARRIER, 5> after{};
+         UINT after_count = 0;
++        // DCS Control (0210): with the current output drawn above, no copy:
++        // the real frame back to COMMON, as the copy would leave it.
++        const bool current_drawn = current_output_fraction.has_value();
+         after[after_count++] = transition_barrier(previous_resource,
+             kShaderReadState, D3D12_RESOURCE_STATE_COMMON);
+         after[after_count++] = transition_barrier(current_resource,
+-            kShaderReadState, D3D12_RESOURCE_STATE_COPY_SOURCE);
+-        after[after_count++] = transition_barrier(current_destination,
+-            release_state, D3D12_RESOURCE_STATE_COPY_DEST);
++            kShaderReadState, current_drawn ? D3D12_RESOURCE_STATE_COMMON : D3D12_RESOURCE_STATE_COPY_SOURCE);
++        if (!current_drawn) {
++            after[after_count++] = transition_barrier(current_destination,
++                release_state, D3D12_RESOURCE_STATE_COPY_DEST);
++        }
+         for (UINT eye = 0; eye < guides->eye_count; ++eye) {
+             const auto& guide = guides->eyes[eye];
+             if (guide->resource_state != kShaderReadState &&
+@@ -9612,16 +9714,18 @@ struct D3D12FrameSynthesizer::Impl {
+             }
+         }
+         slot.command_list->ResourceBarrier(after_count, after.data());
+-        dred_marker(slot.command_list.Get(), "OFXR DLSS-vector current copy");
+-        const std::uint32_t copy_token = copy_time_begin(slot, slot.command_list.Get(), CopyGpuKind::current); // 0156
+-        slot.command_list->CopyResource(current_destination, current_resource);
+-        const std::array<D3D12_RESOURCE_BARRIER, 2> finish{
+-            transition_barrier(current_resource, D3D12_RESOURCE_STATE_COPY_SOURCE,
+-                D3D12_RESOURCE_STATE_COMMON),
+-            transition_barrier(current_destination, D3D12_RESOURCE_STATE_COPY_DEST,
+-                release_state)};
+-        slot.command_list->ResourceBarrier(static_cast<UINT>(finish.size()), finish.data());
+-        copy_time_end(slot, slot.command_list.Get(), copy_token, copy_time_bytes(current_destination));
++        if (!current_drawn) { // DCS Control (0210)
++            dred_marker(slot.command_list.Get(), "OFXR DLSS-vector current copy");
++            const std::uint32_t copy_token = copy_time_begin(slot, slot.command_list.Get(), CopyGpuKind::current); // 0156
++            slot.command_list->CopyResource(current_destination, current_resource);
++            const std::array<D3D12_RESOURCE_BARRIER, 2> finish{
++                transition_barrier(current_resource, D3D12_RESOURCE_STATE_COPY_SOURCE,
++                    D3D12_RESOURCE_STATE_COMMON),
++                transition_barrier(current_destination, D3D12_RESOURCE_STATE_COPY_DEST,
++                    release_state)};
++            slot.command_list->ResourceBarrier(static_cast<UINT>(finish.size()), finish.data());
++            copy_time_end(slot, slot.command_list.Get(), copy_token, copy_time_bytes(current_destination));
++        }
+         dred_marker(slot.command_list.Get(), "OFXR DLSS-vector complete");
+         // DCS Control (0016): this path resolves no timestamps, so the
+         // readback still holds an earlier pair's marks; the detection's time
+@@ -10216,13 +10320,15 @@ struct D3D12FrameSynthesizer::Impl {
+             : triple_depth != nullptr                                        ? triple_depth
+             : pair_mask_bound                                                ? masked_pipeline(triple_plain)
+                                                                              : triple_plain;
+-        if (synthetic_output_count() == 2U && triple_pipeline != nullptr) {
++        // DCS Control (0210): any pair of two outputs or more (free cadence's
++        // slots: a synthetic and the current output, or a pair of three whose
++        // third is the current output, composed after it on its own).
++        const bool triple_pass = synthetic_output_count() >= 2U && triple_pipeline != nullptr;
++        if (triple_pass) {
+             synthesis->SetPipelineState(with_extras(triple_pipeline)); // DCS Control (0123)
+             const UINT first_rtvs[2] = {
+-                synthetic_output_destination(0, synthetic_destination_index) *
+-                    image_description.DepthOrArraySize,
+-                synthetic_output_destination(1, synthetic_destination_index) *
+-                    image_description.DepthOrArraySize};
++                synthetic_output_first_rtv(0, synthetic_destination_index),
++                synthetic_output_first_rtv(1, synthetic_destination_index)};
+             const UINT second_fraction =
+                 packed_synthesis_fraction(synthetic_output_fraction(1)) >> 8U;
+             for (UINT view_index = 0;
+@@ -10283,15 +10389,19 @@ struct D3D12FrameSynthesizer::Impl {
+             }
+             parameters.game_motion_padding = 0U;
+         }
+-        for (UINT output = 0;
+-             !(synthetic_output_count() == 2U && triple_pipeline != nullptr) &&
+-             output < synthetic_output_count();
+-             ++output) {
++        for (UINT output = triple_pass ? 2U : 0U; output < synthetic_output_count(); ++output) {
++            // DCS Control (0210): a third output: the MVs resampled for its
++            // instant (output 0's slices), and the one-output composition.
++            const bool third = output == 2U;
++            if (third) {
++                resample_dcs_motion_output(synthesis, slot, synthetic_output_fraction(output));
++                synthesis->SetPipelineState(composition_pipeline(nvidia_options.bidirectional
++                    ? nvidia_bidirectional_graphics_pipeline.Get()
++                    : nvidia_graphics_pipeline.Get()));
++            }
+             parameters.synthesis_flags = (parameters.synthesis_flags & kSynthesisKeptBits) |
+                 packed_synthesis_fraction(synthetic_output_fraction(output));
+-            const UINT first_rtv =
+-                synthetic_output_destination(output, synthetic_destination_index) *
+-                image_description.DepthOrArraySize;
++            const UINT first_rtv = synthetic_output_first_rtv(output, synthetic_destination_index);
+             for (UINT view_index = 0;
+                  view_index < static_cast<UINT>(target_views.size());
+                  ++view_index) {
+@@ -10309,7 +10419,8 @@ struct D3D12FrameSynthesizer::Impl {
+                 apply_foveated_flow(parameters, view_index); // foveated layers, round 7
+                 // DCS Control (0036): the MVs' bits; without the single-pass
+                 // 3X composition, two passes: the second does not count.
+-                apply_dcs_motion(parameters, view_index, output);
++                // DCS Control (0210): a third output reads output 0's slices.
++                apply_dcs_motion(parameters, view_index, third ? 0U : output);
+                 apply_quality(parameters); // DCS Control (0104)
+                 const D3D12_GPU_DESCRIPTOR_HANDLE block = offset_gpu_handle(
+                     gpu_start,
+@@ -10418,87 +10529,97 @@ struct D3D12FrameSynthesizer::Impl {
+                 D3D12_QUERY_TYPE_TIMESTAMP,
+                 slot.timing_query_base + kSpanEnd);
+         }
+-        // The copy's own transitions travel with the copy, so the resources
+-        // are left in their normal states while it waits to be submitted.
+-        const std::array<D3D12_RESOURCE_BARRIER, 2> before_copy_states{
+-            transition_barrier(
+-                current_copy_resource, // DCS Control (0049): the real frame
+-                current_cleaned ? D3D12_RESOURCE_STATE_COMMON : kShaderReadState,
+-                D3D12_RESOURCE_STATE_COPY_SOURCE),
+-            transition_barrier(
+-                current_destination,
+-                release_state,
+-                D3D12_RESOURCE_STATE_COPY_DEST),
+-        };
+-        const std::uint32_t current_copy_token =
+-            copy_time_begin(slot, slot.current_copy_command_list.Get(), CopyGpuKind::current); // 0156
+-        slot.current_copy_command_list->ResourceBarrier(
+-            static_cast<UINT>(before_copy_states.size()),
+-            before_copy_states.data());
+-        // Recorded here but submitted only after the synthetic frame has gone
+-        // to the runtime; see flush_current_copy.
+-        dred_marker(slot.current_copy_command_list.Get(), "OFXR NVIDIA current copy");
+-        slot.current_copy_command_list->CopyResource(
+-            current_destination,
+-            current_copy_resource);
+-        // DIAGNOSTIC. The real frame is otherwise indistinguishable from one
+-        // that never arrived: the purple marker rides only on the synthetic,
+-        // so a steady purple square means either "only synthetics are shown"
+-        // or "both are shown and 45 Hz reads as steady". Green, offset to the
+-        // right of the purple one, separates those two readings in one look.
+-        if (debug_marker) {
+-            constexpr float green[4]{0.0F, 0.9F, 0.2F, 1.0F};
+-            const auto marker_to_rt = transition_barrier(
+-                current_destination,
+-                D3D12_RESOURCE_STATE_COPY_DEST,
+-                D3D12_RESOURCE_STATE_RENDER_TARGET);
+-            slot.current_copy_command_list->ResourceBarrier(1, &marker_to_rt);
+-            const D3D12_CPU_DESCRIPTOR_HANDLE marker_rtv_start =
+-                rtv_heap->GetCPUDescriptorHandleForHeapStart();
+-            const UINT marker_first_rtv = current_rtv_base +
+-                current_destination_index * image_description.DepthOrArraySize;
+-            for (UINT marker_view = 0;
+-                 marker_view < static_cast<UINT>(target_views.size());
+-                 ++marker_view) {
+-                const UINT marker_slice = resolved_array_slice(
+-                    target_views[marker_view],
+-                    marker_view,
+-                    target_views.size(),
+-                    image_description.DepthOrArraySize);
+-                clear_synthetic_marker(
+-                    slot.current_copy_command_list.Get(),
+-                    offset_cpu_handle(
+-                        marker_rtv_start,
+-                        marker_first_rtv + marker_slice,
+-                        rtv_increment),
+-                    target_views[marker_view],
+-                    static_cast<UINT>(image_description.Width),
+-                    image_description.Height,
+-                    debug_marker,
+-                    green,
+-                    1.6F);
++        // DCS Control (0210): the current output drawn above (free cadence's
++        // slots): no copy; the real frame back to COMMON, as the copy leaves it.
++        if (current_output_fraction) {
++            if (!current_cleaned) {
++                const D3D12_RESOURCE_BARRIER done = transition_barrier(
++                    current_copy_resource, kShaderReadState, D3D12_RESOURCE_STATE_COMMON);
++                slot.current_copy_command_list->ResourceBarrier(1, &done);
+             }
+-            const auto marker_from_rt = transition_barrier(
++        } else {
++            // The copy's own transitions travel with the copy, so the resources
++            // are left in their normal states while it waits to be submitted.
++            const std::array<D3D12_RESOURCE_BARRIER, 2> before_copy_states{
++                transition_barrier(
++                    current_copy_resource, // DCS Control (0049): the real frame
++                    current_cleaned ? D3D12_RESOURCE_STATE_COMMON : kShaderReadState,
++                    D3D12_RESOURCE_STATE_COPY_SOURCE),
++                transition_barrier(
++                    current_destination,
++                    release_state,
++                    D3D12_RESOURCE_STATE_COPY_DEST),
++            };
++            const std::uint32_t current_copy_token =
++                copy_time_begin(slot, slot.current_copy_command_list.Get(), CopyGpuKind::current); // 0156
++            slot.current_copy_command_list->ResourceBarrier(
++                static_cast<UINT>(before_copy_states.size()),
++                before_copy_states.data());
++            // Recorded here but submitted only after the synthetic frame has gone
++            // to the runtime; see flush_current_copy.
++            dred_marker(slot.current_copy_command_list.Get(), "OFXR NVIDIA current copy");
++            slot.current_copy_command_list->CopyResource(
+                 current_destination,
+-                D3D12_RESOURCE_STATE_RENDER_TARGET,
+-                D3D12_RESOURCE_STATE_COPY_DEST);
+-            slot.current_copy_command_list->ResourceBarrier(1, &marker_from_rt);
++                current_copy_resource);
++            // DIAGNOSTIC. The real frame is otherwise indistinguishable from one
++            // that never arrived: the purple marker rides only on the synthetic,
++            // so a steady purple square means either "only synthetics are shown"
++            // or "both are shown and 45 Hz reads as steady". Green, offset to the
++            // right of the purple one, separates those two readings in one look.
++            if (debug_marker) {
++                constexpr float green[4]{0.0F, 0.9F, 0.2F, 1.0F};
++                const auto marker_to_rt = transition_barrier(
++                    current_destination,
++                    D3D12_RESOURCE_STATE_COPY_DEST,
++                    D3D12_RESOURCE_STATE_RENDER_TARGET);
++                slot.current_copy_command_list->ResourceBarrier(1, &marker_to_rt);
++                const D3D12_CPU_DESCRIPTOR_HANDLE marker_rtv_start =
++                    rtv_heap->GetCPUDescriptorHandleForHeapStart();
++                const UINT marker_first_rtv = current_rtv_base +
++                    current_destination_index * image_description.DepthOrArraySize;
++                for (UINT marker_view = 0;
++                     marker_view < static_cast<UINT>(target_views.size());
++                     ++marker_view) {
++                    const UINT marker_slice = resolved_array_slice(
++                        target_views[marker_view],
++                        marker_view,
++                        target_views.size(),
++                        image_description.DepthOrArraySize);
++                    clear_synthetic_marker(
++                        slot.current_copy_command_list.Get(),
++                        offset_cpu_handle(
++                            marker_rtv_start,
++                            marker_first_rtv + marker_slice,
++                            rtv_increment),
++                        target_views[marker_view],
++                        static_cast<UINT>(image_description.Width),
++                        image_description.Height,
++                        debug_marker,
++                        green,
++                        1.6F);
++                }
++                const auto marker_from_rt = transition_barrier(
++                    current_destination,
++                    D3D12_RESOURCE_STATE_RENDER_TARGET,
++                    D3D12_RESOURCE_STATE_COPY_DEST);
++                slot.current_copy_command_list->ResourceBarrier(1, &marker_from_rt);
++            }
++            const std::array<D3D12_RESOURCE_BARRIER, 2> after_current_copy{
++                transition_barrier(
++                    current_copy_resource, // DCS Control (0049)
++                    D3D12_RESOURCE_STATE_COPY_SOURCE,
++                    D3D12_RESOURCE_STATE_COMMON),
++                transition_barrier(
++                    current_destination,
++                    D3D12_RESOURCE_STATE_COPY_DEST,
++                    release_state),
++            };
++            slot.current_copy_command_list->ResourceBarrier(
++                static_cast<UINT>(after_current_copy.size()),
++                after_current_copy.data());
++            copy_time_end(slot, slot.current_copy_command_list.Get(), current_copy_token,
++                copy_time_bytes(current_destination)); // 0156
+         }
+-        const std::array<D3D12_RESOURCE_BARRIER, 2> after_current_copy{
+-            transition_barrier(
+-                current_copy_resource, // DCS Control (0049)
+-                D3D12_RESOURCE_STATE_COPY_SOURCE,
+-                D3D12_RESOURCE_STATE_COMMON),
+-            transition_barrier(
+-                current_destination,
+-                D3D12_RESOURCE_STATE_COPY_DEST,
+-                release_state),
+-        };
+-        slot.current_copy_command_list->ResourceBarrier(
+-            static_cast<UINT>(after_current_copy.size()),
+-            after_current_copy.data());
+-        copy_time_end(slot, slot.current_copy_command_list.Get(), current_copy_token,
+-            copy_time_bytes(current_destination)); // 0156
+         if (nvidia_gpu_timing_enabled) {
+             synthesis->EndQuery(
+                 nvidia_timestamp_heap.Get(),
+@@ -10702,9 +10823,7 @@ struct D3D12FrameSynthesizer::Impl {
+         for (UINT output = 0; output < synthetic_output_count(); ++output) {
+             parameters.synthesis_flags = (parameters.synthesis_flags & kSynthesisKeptBits) |
+                 packed_synthesis_fraction(synthetic_output_fraction(output));
+-            const UINT first_rtv =
+-                synthetic_output_destination(output, synthetic_destination_index) *
+-                image_description.DepthOrArraySize;
++            const UINT first_rtv = synthetic_output_first_rtv(output, synthetic_destination_index); // 0210
+             for (UINT view_index = 0;
+                  view_index < static_cast<UINT>(target_views.size());
+                  ++view_index) {
+@@ -10791,87 +10910,97 @@ struct D3D12FrameSynthesizer::Impl {
+                 static_cast<UINT64>(slot.timing_query_base) *
+                     sizeof(std::uint64_t));
+         }
+-        // The copy's own transitions travel with the copy, so the resources
+-        // are left in their normal states while it waits to be submitted.
+-        const std::array<D3D12_RESOURCE_BARRIER, 2> before_copy_states{
+-            transition_barrier(
+-                current_copy_resource, // DCS Control (0049): the real frame
+-                current_cleaned ? D3D12_RESOURCE_STATE_COMMON : kShaderReadState,
+-                D3D12_RESOURCE_STATE_COPY_SOURCE),
+-            transition_barrier(
+-                current_destination,
+-                release_state,
+-                D3D12_RESOURCE_STATE_COPY_DEST),
+-        };
+-        const std::uint32_t current_copy_token =
+-            copy_time_begin(slot, slot.current_copy_command_list.Get(), CopyGpuKind::current); // 0156
+-        slot.current_copy_command_list->ResourceBarrier(
+-            static_cast<UINT>(before_copy_states.size()),
+-            before_copy_states.data());
+-        // Recorded here but submitted only after the synthetic frame has gone
+-        // to the runtime; see flush_current_copy.
+-        dred_marker(slot.current_copy_command_list.Get(), "OFXR FidelityFX current copy");
+-        slot.current_copy_command_list->CopyResource(
+-            current_destination,
+-            current_copy_resource);
+-        // DIAGNOSTIC. The real frame is otherwise indistinguishable from one
+-        // that never arrived: the purple marker rides only on the synthetic,
+-        // so a steady purple square means either "only synthetics are shown"
+-        // or "both are shown and 45 Hz reads as steady". Green, offset to the
+-        // right of the purple one, separates those two readings in one look.
+-        if (debug_marker) {
+-            constexpr float green[4]{0.0F, 0.9F, 0.2F, 1.0F};
+-            const auto marker_to_rt = transition_barrier(
+-                current_destination,
+-                D3D12_RESOURCE_STATE_COPY_DEST,
+-                D3D12_RESOURCE_STATE_RENDER_TARGET);
+-            slot.current_copy_command_list->ResourceBarrier(1, &marker_to_rt);
+-            const D3D12_CPU_DESCRIPTOR_HANDLE marker_rtv_start =
+-                rtv_heap->GetCPUDescriptorHandleForHeapStart();
+-            const UINT marker_first_rtv = current_rtv_base +
+-                current_destination_index * image_description.DepthOrArraySize;
+-            for (UINT marker_view = 0;
+-                 marker_view < static_cast<UINT>(target_views.size());
+-                 ++marker_view) {
+-                const UINT marker_slice = resolved_array_slice(
+-                    target_views[marker_view],
+-                    marker_view,
+-                    target_views.size(),
+-                    image_description.DepthOrArraySize);
+-                clear_synthetic_marker(
+-                    slot.current_copy_command_list.Get(),
+-                    offset_cpu_handle(
+-                        marker_rtv_start,
+-                        marker_first_rtv + marker_slice,
+-                        rtv_increment),
+-                    target_views[marker_view],
+-                    static_cast<UINT>(image_description.Width),
+-                    image_description.Height,
+-                    debug_marker,
+-                    green,
+-                    1.6F);
++        // DCS Control (0210): the current output drawn above (free cadence's
++        // slots): no copy; the real frame back to COMMON, as the copy leaves it.
++        if (current_output_fraction) {
++            if (!current_cleaned) {
++                const D3D12_RESOURCE_BARRIER done = transition_barrier(
++                    current_copy_resource, kShaderReadState, D3D12_RESOURCE_STATE_COMMON);
++                slot.current_copy_command_list->ResourceBarrier(1, &done);
+             }
+-            const auto marker_from_rt = transition_barrier(
++        } else {
++            // The copy's own transitions travel with the copy, so the resources
++            // are left in their normal states while it waits to be submitted.
++            const std::array<D3D12_RESOURCE_BARRIER, 2> before_copy_states{
++                transition_barrier(
++                    current_copy_resource, // DCS Control (0049): the real frame
++                    current_cleaned ? D3D12_RESOURCE_STATE_COMMON : kShaderReadState,
++                    D3D12_RESOURCE_STATE_COPY_SOURCE),
++                transition_barrier(
++                    current_destination,
++                    release_state,
++                    D3D12_RESOURCE_STATE_COPY_DEST),
++            };
++            const std::uint32_t current_copy_token =
++                copy_time_begin(slot, slot.current_copy_command_list.Get(), CopyGpuKind::current); // 0156
++            slot.current_copy_command_list->ResourceBarrier(
++                static_cast<UINT>(before_copy_states.size()),
++                before_copy_states.data());
++            // Recorded here but submitted only after the synthetic frame has gone
++            // to the runtime; see flush_current_copy.
++            dred_marker(slot.current_copy_command_list.Get(), "OFXR FidelityFX current copy");
++            slot.current_copy_command_list->CopyResource(
+                 current_destination,
+-                D3D12_RESOURCE_STATE_RENDER_TARGET,
+-                D3D12_RESOURCE_STATE_COPY_DEST);
+-            slot.current_copy_command_list->ResourceBarrier(1, &marker_from_rt);
++                current_copy_resource);
++            // DIAGNOSTIC. The real frame is otherwise indistinguishable from one
++            // that never arrived: the purple marker rides only on the synthetic,
++            // so a steady purple square means either "only synthetics are shown"
++            // or "both are shown and 45 Hz reads as steady". Green, offset to the
++            // right of the purple one, separates those two readings in one look.
++            if (debug_marker) {
++                constexpr float green[4]{0.0F, 0.9F, 0.2F, 1.0F};
++                const auto marker_to_rt = transition_barrier(
++                    current_destination,
++                    D3D12_RESOURCE_STATE_COPY_DEST,
++                    D3D12_RESOURCE_STATE_RENDER_TARGET);
++                slot.current_copy_command_list->ResourceBarrier(1, &marker_to_rt);
++                const D3D12_CPU_DESCRIPTOR_HANDLE marker_rtv_start =
++                    rtv_heap->GetCPUDescriptorHandleForHeapStart();
++                const UINT marker_first_rtv = current_rtv_base +
++                    current_destination_index * image_description.DepthOrArraySize;
++                for (UINT marker_view = 0;
++                     marker_view < static_cast<UINT>(target_views.size());
++                     ++marker_view) {
++                    const UINT marker_slice = resolved_array_slice(
++                        target_views[marker_view],
++                        marker_view,
++                        target_views.size(),
++                        image_description.DepthOrArraySize);
++                    clear_synthetic_marker(
++                        slot.current_copy_command_list.Get(),
++                        offset_cpu_handle(
++                            marker_rtv_start,
++                            marker_first_rtv + marker_slice,
++                            rtv_increment),
++                        target_views[marker_view],
++                        static_cast<UINT>(image_description.Width),
++                        image_description.Height,
++                        debug_marker,
++                        green,
++                        1.6F);
++                }
++                const auto marker_from_rt = transition_barrier(
++                    current_destination,
++                    D3D12_RESOURCE_STATE_RENDER_TARGET,
++                    D3D12_RESOURCE_STATE_COPY_DEST);
++                slot.current_copy_command_list->ResourceBarrier(1, &marker_from_rt);
++            }
++            const std::array<D3D12_RESOURCE_BARRIER, 2> after_current_copy{
++                transition_barrier(
++                    current_copy_resource, // DCS Control (0049)
++                    D3D12_RESOURCE_STATE_COPY_SOURCE,
++                    D3D12_RESOURCE_STATE_COMMON),
++                transition_barrier(
++                    current_destination,
++                    D3D12_RESOURCE_STATE_COPY_DEST,
++                    release_state),
++            };
++            slot.current_copy_command_list->ResourceBarrier(
++                static_cast<UINT>(after_current_copy.size()),
++                after_current_copy.data());
++            copy_time_end(slot, slot.current_copy_command_list.Get(), current_copy_token,
++                copy_time_bytes(current_destination)); // 0156
+         }
+-        const std::array<D3D12_RESOURCE_BARRIER, 2> after_current_copy{
+-            transition_barrier(
+-                current_copy_resource, // DCS Control (0049)
+-                D3D12_RESOURCE_STATE_COPY_SOURCE,
+-                D3D12_RESOURCE_STATE_COMMON),
+-            transition_barrier(
+-                current_destination,
+-                D3D12_RESOURCE_STATE_COPY_DEST,
+-                release_state),
+-        };
+-        slot.current_copy_command_list->ResourceBarrier(
+-            static_cast<UINT>(after_current_copy.size()),
+-            after_current_copy.data());
+-        copy_time_end(slot, slot.current_copy_command_list.Get(), current_copy_token,
+-            copy_time_bytes(current_destination)); // 0156
+         dred_marker(slot.command_list.Get(), "OFXR FidelityFX pair complete");
+         return S_OK;
+     }
+@@ -11499,10 +11628,17 @@ struct D3D12FrameSynthesizer::Impl {
+         std::shared_ptr<const DlssMotionVectorSet> motion_vectors,
+         bool defer_current_copy,
+         float interpolation_fraction,
+-        const std::optional<D3D12ExtraSynthetic>& extra_synthetic) noexcept {
++        const std::optional<D3D12ExtraSynthetic>& extra_synthetic,
++        const std::optional<D3D12PairSlots>& slots) noexcept {
+         // A degenerate interval says the pairing is not in a steady cadence;
+         // half is the safe answer there, not an extrapolation.
+-        const auto usable_fraction = [](float fraction) noexcept {
++        // DCS Control (0210): free cadence's slots place every output where
++        // its slot's content is, 0 and 1 included: clamped, as given.
++        const bool exact_fractions = slots.has_value();
++        const auto usable_fraction = [exact_fractions](float fraction) noexcept {
++            if (exact_fractions) {
++                return fraction >= 0.0F ? (fraction <= 1.0F ? fraction : 1.0F) : 0.0F;
++            }
+             return fraction > 0.05F && fraction < 0.95F ? fraction : 0.5F;
+         };
+         // DCS Control (0053): a HUD capture whose pair has completed goes to
+@@ -11510,6 +11646,11 @@ struct D3D12FrameSynthesizer::Impl {
+         write_hud_captures(false);
+         synthetic_fraction = usable_fraction(interpolation_fraction);
+         extra_synthetic_destination.reset();
++        current_output_fraction.reset(); // DCS Control (0210)
++        if (slots && slots->current_fraction) {
++            current_output_fraction = usable_fraction(*slots->current_fraction);
++            current_output_destination = current_destination_index;
++        }
+         // DCS Control (0031): consumed by this submission whatever happens.
+         std::shared_ptr<D3D12CockpitMaskFrame> current_mask = std::move(pending_cockpit_mask);
+         pending_cockpit_mask.reset();
+@@ -12165,7 +12306,8 @@ HRESULT D3D12FrameSynthesizer::submit_pair(
+     std::shared_ptr<const DlssMotionVectorSet> motion_vectors,
+     bool defer_current_copy,
+     float interpolation_fraction,
+-    std::optional<D3D12ExtraSynthetic> extra_synthetic) noexcept {
++    std::optional<D3D12ExtraSynthetic> extra_synthetic,
++    std::optional<D3D12PairSlots> slots) noexcept {
+     try {
+         std::scoped_lock lock(mutex_);
+         // DCS Control (0138): tests only, as XRFG_TEST_SLOW_PRIME for the
+@@ -12206,7 +12348,8 @@ HRESULT D3D12FrameSynthesizer::submit_pair(
+             std::move(motion_vectors),
+             defer_current_copy,
+             interpolation_fraction,
+-            extra_synthetic);
++            extra_synthetic,
++            slots);
+     } catch (...) {
+         if (ticket != nullptr) {
+             *ticket = {};
+diff --git a/src/layer/openxr_layer.cpp b/src/layer/openxr_layer.cpp
+index ecb399c..2f91dae 100644
+--- a/src/layer/openxr_layer.cpp
++++ b/src/layer/openxr_layer.cpp
+@@ -14,6 +14,7 @@
+ #include "xrfg/smooth_cursor_templates.hpp"
+ #include "xrfg/latency_control.hpp"
+ #include "xrfg/free_cadence.hpp" // DCS Control (0160)
++#include "xrfg/free_slots.hpp" // DCS Control (0210)
+ #include "xrfg/frame_contract_reader.hpp" // DCS Control (0190)
+ #include "xrfg/embedded_control.hpp"
+ #include "xrfg/provider_api.hpp"
+@@ -2150,6 +2151,34 @@ struct SessionState {
+     // The steady time the presenter's frame state was taken (presenter_mutex),
+     // which maps now onto the display timeline for the planner.
+     std::int64_t presenter_frame_state_steady_ns{};
++    // DCS Control (0210): free cadence's slots (`[ofxr] free_cadence_slots`,
++    // read once per session, under free cadence; xrfg/free_slots.hpp): each
++    // free pair's slots show content on one smooth line - its synthetics at
++    // the slots' own fractions, the slot of the real frame a synthetic where
++    // it is not the real frame, a free frame of 1 its one synthetic. Off: none
++    // of this runs. The controller and the free_slots_* below are under
++    // free_cadence_mutex.
++    bool free_slots_configured{};
++    xrfg::latency::free_slots::Controller free_slots_controller;
++    // When the pair is expected queued, after its xrEndFrame's start (its
++    // synthesis on the CPU), ns: `[ofxr] free_cadence_slots_tail_us`.
++    std::int64_t free_slots_tail_ns{3'000'000};
++    // The display time of the last image the presenter took from its queue
++    // (presenter_mutex): a pair's slots follow the last image queued.
++    XrTime presenter_popped_display{};
++    // The last pair's last slot (its display time, its content by release and
++    // by the frame contract, the contract's scene; 0: none), the last frame's
++    // contract content, and the windows of record 41's a=2 and a=3.
++    std::int64_t free_slots_last_display{};
++    std::int64_t free_slots_last_content{};
++    std::int64_t free_slots_last_contract{};
++    std::int64_t free_slots_frame_contract{};
++    std::uint32_t free_slots_frame_scene{};
++    std::int64_t free_slots_window_start{};
++    xrfg::frame_contract::Window free_slots_window;
++    xrfg::frame_contract::Window free_slots_contract_window;
++    // pairs, synthetic slots, real slots, slots repeated before a pair
++    std::array<std::uint32_t, 4> free_slots_counts{};
+     xrfg::latency::CadenceController cadence_controller;
+     // The hold of the application's last release, which its display time
+     // counts from while that hold lasts (presenter_mutex). Outside adaptive
+@@ -2349,6 +2378,221 @@ void free_cadence_reset(SessionState& state) noexcept {
+     {
+         std::scoped_lock free_lock(state.free_cadence_mutex);
+         state.free_cadence_planner.reset();
++        // DCS Control (0210): and the slots' latency and last slot.
++        state.free_slots_controller.reset();
++        state.free_slots_last_display = 0;
++        state.free_slots_frame_contract = 0;
++    }
++}
++
++// DCS Control (0210): free cadence's slots for one pair (xrfg/free_slots.hpp),
++// planned at the pair's xrEndFrame, before its synthesis.
++struct FreeSlotsPlan {
++    std::uint32_t count{};      // the slots shown: the frame's cadence (1-3)
++    std::uint32_t skip{};       // the slots the last image is shown again before them
++    std::uint32_t synthetics{}; // the compositions made (the planner's queued)
++    std::int64_t period{};
++    std::int64_t t0{};          // the last image queued before: its display time
++    std::int64_t u0{};          // the two frames' content times (their releases)
++    std::int64_t u1{};
++    std::int64_t latency{};     // the controller's latency after the pair
++    bool fallback{};            // a free frame of 1 with nothing to place it by: its synthetic at 1
++    std::array<xrfg::latency::free_slots::Slot, 3> slots{};
++
++    [[nodiscard]] float synthetic_fraction() const noexcept { return slots[0].fraction; }
++    [[nodiscard]] std::optional<float> extra_fraction() const noexcept {
++        return count == 3 ? std::optional<float>(slots[1].fraction) : std::nullopt;
++    }
++    // The synthesizer's part: the fractions as given, and the current output
++    // a synthetic where the last slot is not the real frame.
++    [[nodiscard]] xrfg::D3D12PairSlots pair_slots() const noexcept {
++        xrfg::D3D12PairSlots out{};
++        if (count >= 2 && slots[count - 1].kind != xrfg::latency::free_slots::Kind::real_current) {
++            out.current_fraction = slots[count - 1].fraction;
++        }
++        return out;
++    }
++};
++
++// The pair (previous, current) of a free frame of `frames`: where its slots
++// fall on the presenter's display timeline. The presenter takes one queued
++// image per refresh and shows the last one again while its queue is empty, so
++// the pair's first slot is the refresh after the last image queued (t0), or
++// later when the pair is queued after the presenter has run out of images:
++// the first refresh whose turn comes once the pair is queued (now plus
++// free_slots_tail_ns). The slots in between show t0's image again (skip). The
++// controller then gives each slot its content; the planner counts the
++// compositions as queued ahead of the next frame (Planner::queued). Nothing
++// for a pair it cannot place, but a free frame of 1, which is a pair all the
++// same: its synthetic at 1, the controller untouched.
++[[nodiscard]] std::optional<FreeSlotsPlan> plan_free_slots(
++    SessionState& state,
++    const ProjectionSnapshot& previous,
++    const ProjectionSnapshot& current,
++    std::uint32_t frames) noexcept {
++    namespace fs = xrfg::latency::free_slots;
++    if (frames == 0 || frames > 3) {
++        return std::nullopt;
++    }
++    FreeSlotsPlan plan{};
++    plan.count = frames;
++    XrTime popped = 0;
++    XrTime display = 0;
++    XrDuration period = 0;
++    std::int64_t taken_ns = 0;
++    std::size_t queued = 0;
++    {
++        std::scoped_lock lock(state.presenter_mutex);
++        popped = state.presenter_popped_display;
++        display = state.presenter_frame_state.predictedDisplayTime;
++        period = state.presenter_frame_state.predictedDisplayPeriod;
++        taken_ns = state.presenter_frame_state_steady_ns;
++        queued = state.presenter_submissions.size();
++    }
++    const std::int64_t u0 = previous.released_at_ns;
++    const std::int64_t u1 = current.released_at_ns;
++    const bool usable = popped > 0 && display > 0 && period > 0 && taken_ns > 0 && u0 > 0 && u1 > u0;
++    if (!usable) {
++        if (frames != 1) {
++            return std::nullopt;
++        }
++        plan.fallback = true;
++        plan.synthetics = 1;
++        plan.slots[0] = fs::Slot{0, u1, fs::Kind::synthetic, 1.0F};
++        std::scoped_lock free_lock(state.free_cadence_mutex);
++        state.free_cadence_planner.queued(plan.synthetics);
++        return plan;
++    }
++    const std::int64_t P = static_cast<std::int64_t>(period);
++    // The presenter has decided its refresh `display` (it decides right
++    // after its frame state is taken): what is queued goes out from the next.
++    const std::int64_t t0 = queued == 0
++        ? static_cast<std::int64_t>(popped)
++        : static_cast<std::int64_t>(display) + static_cast<std::int64_t>(queued) * P;
++    const std::int64_t ready = steady_nanoseconds(std::chrono::steady_clock::now()) + state.free_slots_tail_ns;
++    const std::int64_t turn = std::max<std::int64_t>(1, fs::ceil_div(ready - taken_ns, P));
++    const std::int64_t first = std::max(t0 + P, static_cast<std::int64_t>(display) + turn * P);
++    plan.skip = static_cast<std::uint32_t>(std::clamp<std::int64_t>(
++        (first - t0 - P + P / 2) / P, 0, 255));
++    fs::Slot out[fs::Controller::kMaxSlots]{};
++    {
++        std::scoped_lock free_lock(state.free_cadence_mutex);
++        plan.synthetics = state.free_slots_controller.pair(u0, t0, u1, frames, plan.skip, P, out);
++        plan.latency = state.free_slots_controller.latency();
++        state.free_cadence_planner.queued(plan.synthetics);
++    }
++    for (std::uint32_t i = 0; i < frames; ++i) {
++        plan.slots[i] = out[i];
++    }
++    plan.period = P;
++    plan.t0 = t0;
++    plan.u0 = u0;
++    plan.u1 = u1;
++    return plan;
++}
++
++// DCS Control (0210): a pair's slots, once queued. Record 42 a=1 (see
++// bridge_flight_logger.hpp) per pair; the refreshes' content steps against
++// their display steps, (d_i - d_(i-1)) - (x_i - x_(i-1)), the slots placed by
++// release times (a=2) and, where the frame contract tags both frames of the
++// pair, by DCS's own content times (a=3), into record 41's windows, logged
++// once a second.
++void note_free_slots(SessionState& state, const FreeSlotsPlan& plan, XrTime display_time) noexcept {
++    namespace fs = xrfg::latency::free_slots;
++    try {
++        xrfg::frame_contract::Tag tag{};
++        const bool tagged = frame_contract_on.load(std::memory_order_relaxed) &&
++            frame_contract_reader().tag(display_time, tag) && tag.content_ns != 0;
++        const auto ms = [](std::int64_t ns) { return static_cast<double>(ns) / 1e6; };
++        std::uint64_t fractions = 0;
++        std::uint64_t kinds = 0;
++        std::int64_t worst = 0;
++        std::scoped_lock free_lock(state.free_cadence_mutex);
++        const std::int64_t P = plan.period;
++        const bool continued = !plan.fallback && state.free_slots_last_display != 0 &&
++            std::llabs(state.free_slots_last_display - plan.t0) <= P / 2;
++        const bool contract_pair = tagged && state.free_slots_frame_contract != 0 &&
++            tag.scene_generation == state.free_slots_frame_scene && tag.content_ns > state.free_slots_frame_contract;
++        std::int64_t d_prev = plan.t0;
++        std::int64_t x_prev = state.free_slots_last_content;
++        std::int64_t c_prev = state.free_slots_last_contract;
++        const auto step = [&](std::int64_t d, std::int64_t x, std::int64_t c) {
++            if (continued) {
++                const std::int64_t error = (d - d_prev) - (x - x_prev);
++                worst = std::max<std::int64_t>(worst, std::llabs(error));
++                state.free_slots_window.add(ms(error));
++                if (contract_pair && c_prev != 0) {
++                    state.free_slots_contract_window.add(ms((d - d_prev) - (c - c_prev)));
++                }
++            }
++            d_prev = d;
++            x_prev = x;
++            c_prev = c;
++        };
++        const std::int64_t c0 = state.free_slots_frame_contract;
++        const std::int64_t c1 = tagged ? tag.content_ns : 0;
++        for (std::uint32_t i = 0; i < plan.skip; ++i) {
++            step(plan.t0 + static_cast<std::int64_t>(i + 1) * P, x_prev, c_prev);
++        }
++        for (std::uint32_t i = 0; i < plan.count; ++i) {
++            const fs::Slot& slot = plan.slots[i];
++            const std::int64_t d = plan.t0 + static_cast<std::int64_t>(plan.skip + i + 1) * P;
++            const std::int64_t c = contract_pair
++                ? c0 + static_cast<std::int64_t>(static_cast<double>(slot.fraction) * static_cast<double>(c1 - c0))
++                : 0;
++            step(d, slot.content, c);
++            fractions |= static_cast<std::uint64_t>(std::clamp(slot.fraction, 0.0F, 1.0F) * 65535.0F + 0.5F)
++                << (16U * i);
++            kinds |= static_cast<std::uint64_t>(static_cast<std::uint8_t>(slot.kind) & 3U) << (2U * i);
++            ++state.free_slots_counts[slot.kind == fs::Kind::synthetic ? 1 : 2];
++        }
++        ++state.free_slots_counts[0];
++        state.free_slots_counts[3] += plan.skip;
++        state.free_slots_last_display = plan.fallback ? 0 : d_prev;
++        state.free_slots_last_content = x_prev;
++        state.free_slots_last_contract = contract_pair ? c_prev : (tagged ? c1 : 0);
++        state.free_slots_frame_contract = tagged ? tag.content_ns : 0;
++        state.free_slots_frame_scene = tagged ? tag.scene_generation : 0;
++        const std::uint64_t latency_us = static_cast<std::uint32_t>(static_cast<std::int32_t>(
++            std::clamp<std::int64_t>(plan.latency / 1000, std::numeric_limits<std::int32_t>::min(),
++                std::numeric_limits<std::int32_t>::max())));
++        xrfg::bridge_flight_logger().event(
++            xrfg::BridgeFlightOperation::adaptive_switch,
++            42,
++            plan.fallback ? 2 : 1,
++            fractions | (kinds << 48) | (static_cast<std::uint64_t>(plan.count & 3U) << 54) |
++                (static_cast<std::uint64_t>(std::min<std::uint32_t>(plan.skip, 0xffU)) << 56),
++            latency_us |
++                (static_cast<std::uint64_t>(std::min<std::int64_t>(worst / 1000, 0xffffffffLL)) << 32));
++        const std::int64_t now = steady_nanoseconds(std::chrono::steady_clock::now());
++        if (state.free_slots_window_start == 0) {
++            state.free_slots_window_start = now;
++        }
++        if (now - state.free_slots_window_start >= 1'000'000'000LL) {
++            const auto us = [](double v) {
++                return static_cast<std::uint64_t>(std::clamp(v * 1000.0 + 0.5, 0.0, 4294967295.0));
++            };
++            const auto& n = state.free_slots_counts;
++            const std::uint64_t counts = static_cast<std::uint64_t>(std::min<std::uint32_t>(n[0], 0xffffU)) |
++                (static_cast<std::uint64_t>(std::min<std::uint32_t>(n[1], 0xffffU)) << 16) |
++                (static_cast<std::uint64_t>(std::min<std::uint32_t>(n[2], 0xffffU)) << 32) |
++                (static_cast<std::uint64_t>(std::min<std::uint32_t>(n[3], 0xffffU)) << 48);
++            const auto& w = state.free_slots_window;
++            xrfg::bridge_flight_logger().event(xrfg::BridgeFlightOperation::adaptive_switch, 41, 2, counts,
++                us(w.sd()) | (us(w.p95_abs()) << 32));
++            const auto& cw = state.free_slots_contract_window;
++            if (!cw.judder_ms.empty()) {
++                xrfg::bridge_flight_logger().event(xrfg::BridgeFlightOperation::adaptive_switch, 41, 3,
++                    static_cast<std::uint64_t>(std::min<std::size_t>(cw.judder_ms.size(), 0xffffU)) |
++                        (static_cast<std::uint64_t>(std::min<std::uint32_t>(cw.outliers, 0xffU)) << 48),
++                    us(cw.sd()) | (us(cw.p95_abs()) << 32));
++            }
++            state.free_slots_window = {};
++            state.free_slots_contract_window = {};
++            state.free_slots_counts = {};
++            state.free_slots_window_start = now;
++        }
++    } catch (...) {
+     }
+ }
+ 
+@@ -7354,9 +7598,40 @@ XrResult layer_create_session_impl(
+             xrfg::implicit_layer::read_free_cadence_synthesis_us(current_layer_directory());
+         free_config.synthesis =
+             static_cast<xrfg::latency::free_cadence::Ns>(synthesis_us) * 1000;
++        // DCS Control (0210): `[ofxr] free_cadence_slots`, its synthetic in
++        // the real frame's slot counted by the planner (Config::slot_synthetic);
++        // `free_cadence_slots_eps_us`, `_cap_us` (0: none) and `_tail_us`.
++        state->free_slots_configured =
++            xrfg::implicit_layer::read_free_cadence_slots(current_layer_directory());
++        free_config.slot_synthetic = state->free_slots_configured;
+         state->free_cadence_planner = xrfg::latency::free_cadence::Planner(free_config);
+         log_free_cadence_event(
+             0, cap_ms, free_config.synthesis, free_config.max_frames, 0);
++        if (state->free_slots_configured) {
++            xrfg::latency::free_slots::Config slots_config{};
++            const std::int32_t eps_us = xrfg::implicit_layer::read_free_cadence_slots_us(
++                current_layer_directory(), L"free_cadence_slots_eps_us",
++                static_cast<std::int32_t>(slots_config.eps / 1000), 0, 5000);
++            const std::int32_t cap_us = xrfg::implicit_layer::read_free_cadence_slots_us(
++                current_layer_directory(), L"free_cadence_slots_cap_us",
++                slots_config.cap < 0 ? 0 : static_cast<std::int32_t>(slots_config.cap / 1000), 0, 50000);
++            const std::int32_t tail_us = xrfg::implicit_layer::read_free_cadence_slots_us(
++                current_layer_directory(), L"free_cadence_slots_tail_us", 3000, 0, 20000);
++            slots_config.eps = static_cast<xrfg::latency::free_slots::Ns>(eps_us) * 1000;
++            slots_config.cap = cap_us == 0 ? -1 : static_cast<xrfg::latency::free_slots::Ns>(cap_us) * 1000;
++            state->free_slots_tail_ns = static_cast<std::int64_t>(tail_us) * 1000;
++            state->free_slots_controller = xrfg::latency::free_slots::Controller(slots_config);
++            // Record 42 a=0: b= eps us (bits 0-31), cap us (32-63, 0 none);
++            // c= tail us (0-23), rate us (24-43), margin us (44-63).
++            xrfg::bridge_flight_logger().event(
++                xrfg::BridgeFlightOperation::adaptive_switch,
++                42,
++                0,
++                static_cast<std::uint64_t>(eps_us) | (static_cast<std::uint64_t>(cap_us) << 32),
++                (static_cast<std::uint64_t>(tail_us) & 0xffffffU) |
++                    ((static_cast<std::uint64_t>(slots_config.rate / 1000) & 0xfffffU) << 24) |
++                    ((static_cast<std::uint64_t>(slots_config.margin / 1000) & 0xfffffU) << 44));
++        }
+     }
+     state->cadence_controller = xrfg::latency::CadenceController(
+         xrfg::latency::cadence_config_for(
+@@ -13049,6 +13324,8 @@ void continuous_presenter_main(
+                         }
+                         request = front;
+                         state->presenter_submissions.pop_front();
++                        // DCS Control (0210): free cadence's slots follow it.
++                        state->presenter_popped_display = frame_state.predictedDisplayTime;
+                         const bool leader = request->owned_frame &&
+                             request->owned_frame->leads_frame;
+                         const bool leader_written = leader &&
+@@ -16911,7 +17188,9 @@ void fetch_output_fence(
+     bool earlier_swapchain_paired = false,
+     // DCS Control (0145): the frame's one bound for those waits, shared by
+     // all its swapchains (prepare_projection_frame); null: no wait.
+-    xrfg::PairBusyFrameBudget* busy_frame_budget = nullptr) noexcept {
++    xrfg::PairBusyFrameBudget* busy_frame_budget = nullptr,
++    // DCS Control (0210): free cadence's slots (submit_pair's); none: as before.
++    std::optional<xrfg::D3D12PairSlots> pair_slots = std::nullopt) noexcept {
+     PreparedGeneration output{};
+     try {
+         const auto state = find_swapchain(application_swapchain);
+@@ -17264,7 +17543,8 @@ void fetch_output_fence(
+                                           motion_vectors,
+                                           defer_current_copy,
+                                           interpolation_fraction,
+-                                          extra_synthetic)
++                                          extra_synthetic,
++                                          pair_slots) // DCS Control (0210)
+                                     : generation->synthesizer->submit_prime(
+                                           *capture,
+                                           current_source_views,
+@@ -17809,7 +18089,9 @@ void note_foveated_mode(
+     bool request_pair,
+     float interpolation_fraction,
+     std::optional<float> extra_interpolation_fraction,
+-    bool release_at_handover) noexcept {
++    bool release_at_handover,
++    // DCS Control (0210): free cadence's slots, for every swapchain's pair.
++    std::optional<xrfg::D3D12PairSlots> pair_slots = std::nullopt) noexcept {
+     PreparedProjectionFrame output{};
+     try {
+         if (mappings.empty()) {
+@@ -17897,7 +18179,8 @@ void note_foveated_mode(
+                 foveated_two_layers, // round 4
+                 foveated_premultiplied_layer(snapshot, mapping, periphery_layer), // 0092
+                 earlier_swapchain_paired, // DCS Control (0145)
+-                &busy_frame_budget);
++                &busy_frame_budget,
++                request_pair ? pair_slots : std::nullopt); // DCS Control (0210)
+             earlier_swapchain_paired = earlier_swapchain_paired ||
+                 (request_pair && generation.kind == PreparedGenerationKind::pair);
+             all_expected_kind =
+@@ -21019,6 +21302,9 @@ XrResult layer_end_frame_impl(
+     // out alone (no synthetic before it), as 1X's do, without 1X's hold.
+     const bool free_planned = cadence_frame && cadence_record->free_running;
+     const bool free_frame = free_planned && !cadence_one;
++    // DCS Control (0210): under free cadence's slots a free frame of 1 is a
++    // pair all the same: its one slot is its synthetic, presented alone.
++    const bool slot_one = free_planned && cadence_one && state->free_slots_configured;
+     // Its hold; 0 (the multiplier's, as before) for a frame told without one.
+     const std::uint32_t cadence_hold_frames =
+         cadence_frame ? cadence_record->frames : 0U;
+@@ -21340,7 +21626,7 @@ XrResult layer_end_frame_impl(
+     // DCS Control (0032): never at adaptive cadence's 1X.
+     const bool metadata_pairable =
+         latest_application_frame && previous_snapshot && snapshots_compatible &&
+-        !cadence_one;
++        (!cadence_one || slot_one); // DCS Control (0210)
+     if (previous_snapshot && !snapshots_compatible) {
+         if (!projection_resource_layout_compatible(
+                 *previous_snapshot,
+@@ -21408,7 +21694,7 @@ XrResult layer_end_frame_impl(
+             return bypass_stalled();
+         }
+         if (presenter_hold_at_admission(*state) && metadata_pairable &&
+-            !free_frame) { // DCS Control (0160)
++            !free_frame && !slot_one) { // DCS Control (0160, 0210)
+             // The once-per-pair hold, ahead of synthesis rather than after the
+             // hand-over: see presenter_hold_at_admission for why the placement
+             // matters. Only a frame that will pair is held, as it was after
+@@ -21482,6 +21768,13 @@ XrResult layer_end_frame_impl(
+                   1,
+                   cadence_frame))
+             : std::nullopt;
++    // DCS Control (0210): free cadence's slots: the pair's slots, their
++    // fractions in place of the above (FreeSlotsPlan); none, as before.
++    const std::optional<FreeSlotsPlan> slots_plan =
++        state->free_slots_configured && free_planned && metadata_pairable &&
++            use_continuous_presenter && !skip_led_frame && previous_snapshot
++        ? plan_free_slots(*state, *previous_snapshot, current_snapshot, cadence_record->frames)
++        : std::nullopt;
+     // DCS Control (0050): this frame's number for the private slot its
+     // capture writes (begin_capture_epoch), under `[ofxr]
+     // pipelined_deep_hold` on the presenter path; 0 otherwise (its real frame
+@@ -21519,9 +21812,10 @@ XrResult layer_end_frame_impl(
+             resource_mappings.mappings.data(),
+             resource_mappings.mappings.size()),
+         metadata_pairable,
+-        interpolation_fraction,
+-        extra_interpolation_fraction,
+-        prepare_release_at_handover);
++        slots_plan ? slots_plan->synthetic_fraction() : interpolation_fraction, // 0210
++        slots_plan ? slots_plan->extra_fraction() : extra_interpolation_fraction,
++        prepare_release_at_handover,
++        slots_plan ? std::optional<xrfg::D3D12PairSlots>(slots_plan->pair_slots()) : std::nullopt);
+     // DCS Control (0146): `[ofxr] reset_prime_private` (live; off unless 1):
+     // a frame a swapchain refused as busy goes down as a prime on the
+     // private swapchains (prime_busy_frame), not as the application's own.
+@@ -21780,6 +22074,27 @@ XrResult layer_end_frame_impl(
+         }
+     }
+ 
++    // DCS Control (0210): a pair of one slot (a free frame of 1 under free
++    // cadence's slots) goes to the presenter as its synthetic alone; the
++    // current image, written and never shown, is released with it.
++    const bool slot_one_pair = slot_one && pair_ready && presenter_first_frame &&
++        presenter_current_frame;
++    if (slot_one_pair) {
++        auto& releases = presenter_first_frame->pending_releases;
++        releases.insert(releases.end(),
++            presenter_current_frame->pending_releases.begin(),
++            presenter_current_frame->pending_releases.end());
++        presenter_current_frame->pending_releases.clear();
++        presenter_current_frame.reset();
++        if (presenter_extra_frame) {
++            releases.insert(releases.end(),
++                presenter_extra_frame->pending_releases.begin(),
++                presenter_extra_frame->pending_releases.end());
++            presenter_extra_frame->pending_releases.clear();
++            presenter_extra_frame.reset();
++        }
++    }
++
+     xrfg::bridge_flight_logger().event(
+         xrfg::BridgeFlightOperation::generation_prepare,
+         static_cast<std::int64_t>(prepare_reason),
+@@ -21800,7 +22115,7 @@ XrResult layer_end_frame_impl(
+     // DCS Control (0032): what this frame queued for the presenter.
+     std::uint32_t cadence_queued = 0;
+     if (use_continuous_presenter) {
+-        if (pair_ready) {
++        if (pair_ready && !slot_one_pair) { // DCS Control (0210)
+             // DCS VR Control: adaptive 2X/3X times this frame by its first
+             // synthetic; see ReadinessProbe. Taken before the presenter can
+             // see the frame.
+@@ -21975,6 +22290,10 @@ XrResult layer_end_frame_impl(
+             cadence_queued =
+                 XR_SUCCEEDED(result) && !borrowed_wait_ran_out ? 1U : 0U; // 0032
+         }
++        // DCS Control (0210): the pair's slots, once queued.
++        if (slots_plan && pair_ready && XR_SUCCEEDED(result) && cadence_queued != 0) {
++            note_free_slots(*state, *slots_plan, current_snapshot.display_time);
++        }
+         note_cadence_queued(cadence_queued); // DCS Control (0032)
+     } else {
+         // DCS VR Control (0006): the application's own composition, or a
+diff --git a/tests/free_slots_tests.cpp b/tests/free_slots_tests.cpp
+new file mode 100644
+index 0000000..29d07dc
+--- /dev/null
++++ b/tests/free_slots_tests.cpp
+@@ -0,0 +1,244 @@
++// DCS Control (0210): free cadence's slots (xrfg/free_slots.hpp) and the planner's slot accounting
++// (free_cadence.hpp Config::slot_synthetic, Planner::queued()).
++#include "xrfg/free_cadence.hpp"
++#include "xrfg/free_slots.hpp"
++
++#include <cmath>
++#include <cstdint>
++#include <iostream>
++#include <random>
++#include <stdexcept>
++#include <string>
++
++namespace {
++
++namespace fs = xrfg::latency::free_slots;
++namespace fc = xrfg::latency::free_cadence;
++using fs::Ns;
++
++void require(bool pass, const std::string& message) {
++    if (!pass) {
++        throw std::runtime_error(message);
++    }
++}
++
++constexpr Ns kMs = 1'000'000;
++constexpr Ns kP = 10 * kMs; // a round period, for hand-checked numbers
++
++bool near(float value, double expected) { return std::fabs(static_cast<double>(value) - expected) < 1e-5; }
++
++void helper_tests() {
++    // The defaults: the model's winner (g0.5_0_e1_c10_t3_o).
++    const fs::Config defaults{};
++    require(defaults.rate == 500'000 && defaults.margin == 0 && defaults.eps == kMs && defaults.eps_previous == 0 &&
++                defaults.cap == 10 * kMs && defaults.pull == -1 && defaults.ofxr_shape,
++            "defaults: the winner");
++    require(fs::half(7) == 3 && fs::half(-7) == -4 && fs::half(-8) == -4 && fs::half(0) == 0, "half: floor(v / 2)");
++    require(fs::ceil_div(1, 10) == 1 && fs::ceil_div(10, 10) == 1 && fs::ceil_div(11, 10) == 2, "ceil_div: up");
++    require(fs::ceil_div(0, 10) == 0 && fs::ceil_div(-15, 10) == -1, "ceil_div: zero and below");
++    // Deadline t_{k-1} + period - margin = 100 + 10 - 2 = 108 ms.
++    require(fs::expected_skip(108 * kMs, 100 * kMs, kP, 2 * kMs) == 0, "skip: ready at the deadline");
++    require(fs::expected_skip(108 * kMs + 1, 100 * kMs, kP, 2 * kMs) == 1, "skip: a nanosecond late loses a slot");
++    require(fs::expected_skip(123 * kMs, 100 * kMs, kP, 2 * kMs) == 2, "skip: 15 ms late loses two");
++    require(fs::expected_skip(200 * kMs, 100 * kMs, 0, 2 * kMs) == 0, "skip: no period, no skip");
++}
++
++fs::Config raw_config() {
++    fs::Config config{};
++    config.margin = kMs;
++    config.eps = 0;
++    config.cap = -1;
++    config.ofxr_shape = false;
++    return config;
++}
++
++// u0 = 0 shown at t0 = 50, u1 = 25 told for 70 (two slots): band [70 - 25, 60 - 0] = [45, 60], L starts at its middle
++// 52.5; slot 60 shows 7.5 (f 0.3), slot 70 shows 17.5 (f 0.7).
++void pair_tests() {
++    fs::Slot out[fs::Controller::kMaxSlots]{};
++    fs::Controller plain(raw_config());
++    require(!plain.started(), "pair: not started");
++    require(plain.pair(0, 50 * kMs, 25 * kMs, 2, 0, kP, out) == 2, "pair: two synthetics");
++    require(plain.started() && plain.latency() == 52'500'000, "pair: L at the band's middle");
++    require(out[0].display == 60 * kMs && out[0].content == 7'500'000 && out[0].kind == fs::Kind::synthetic &&
++                near(out[0].fraction, 0.3),
++            "pair: first slot");
++    require(out[1].display == 70 * kMs && out[1].content == 17'500'000 && out[1].kind == fs::Kind::synthetic &&
++                near(out[1].fraction, 0.7),
++            "pair: last slot");
++    plain.reset();
++    require(!plain.started(), "pair: reset starts over");
++
++    // eps 10 ms: 17.5 lies within it of u1 = 25, the last slot is the real frame k.
++    fs::Config config = raw_config();
++    config.eps = 10 * kMs;
++    fs::Controller eps(config);
++    require(eps.pair(0, 50 * kMs, 25 * kMs, 2, 0, kP, out) == 1, "eps: one synthetic");
++    require(out[1].kind == fs::Kind::real_current && out[1].content == 25 * kMs && near(out[1].fraction, 1.0),
++            "eps: the real frame in the last slot");
++    // OFXR's shape keeps a real frame in the last slot of two.
++    config.ofxr_shape = true;
++    fs::Controller eps_shaped(config);
++    require(eps_shaped.pair(0, 50 * kMs, 25 * kMs, 2, 0, kP, out) == 1 && out[1].kind == fs::Kind::real_current,
++            "shape: real frame kept in the last slot");
++
++    // eps_previous 10 ms: 7.5 lies within it of u0 = 0: the real frame k-1 again; OFXR's shape draws it as the
++    // synthetic at fraction 0 (content u0).
++    config = raw_config();
++    config.eps_previous = 10 * kMs;
++    fs::Controller previous(config);
++    require(previous.pair(0, 50 * kMs, 25 * kMs, 2, 0, kP, out) == 1 && out[0].kind == fs::Kind::real_previous &&
++                out[0].content == 0,
++            "eps_previous: the real frame k-1 again");
++    config.ofxr_shape = true;
++    fs::Controller previous_shaped(config);
++    require(previous_shaped.pair(0, 50 * kMs, 25 * kMs, 2, 0, kP, out) == 2 &&
++                out[0].kind == fs::Kind::synthetic && out[0].content == 0 && near(out[0].fraction, 0.0),
++            "shape: real frame k-1 drawn as the synthetic at 0");
++
++    // A pair of one slot (u0 = 0 at 50, u1 = 8 for 60): band [52, 60], L 56, content 4. With eps 5 ms the slot is the
++    // real frame; OFXR's shape always presents a one-slot pair as its synthetic (at fraction 1).
++    config = raw_config();
++    config.eps = 5 * kMs;
++    fs::Controller one(config);
++    require(one.pair(0, 50 * kMs, 8 * kMs, 1, 0, kP, out) == 0 && out[0].kind == fs::Kind::real_current,
++            "one slot: the real frame without the shape");
++    config.ofxr_shape = true;
++    fs::Controller one_shaped(config);
++    require(one_shaped.pair(0, 50 * kMs, 8 * kMs, 1, 0, kP, out) == 1 && out[0].kind == fs::Kind::synthetic &&
++                out[0].content == 8 * kMs && near(out[0].fraction, 1.0),
++            "shape: one slot is its synthetic");
++
++    // A skip: two slots shown after one expected lost, at t0 + 2 P and t0 + 3 P.
++    fs::Controller skipped(raw_config());
++    require(skipped.pair(0, 50 * kMs, 25 * kMs, 2, 1, kP, out) == 2, "skip: two slots written");
++    require(out[0].display == 70 * kMs && out[1].display == 80 * kMs, "skip: the slots after the lost one");
++    require(out[1].content <= 25 * kMs && out[0].content < out[1].content, "skip: content rises, within the pair");
++
++    // cap 0: L at the band's bottom (the lowest latency): the last slot shows u1 exactly.
++    config = raw_config();
++    config.cap = 0;
++    fs::Controller capped(config);
++    static_cast<void>(capped.pair(0, 50 * kMs, 25 * kMs, 2, 0, kP, out));
++    require(capped.latency() == 45 * kMs && out[1].content == 25 * kMs, "cap 0: L at the band's bottom");
++}
++
++// Random pairs: every slot's content lies within the pair and rises, fractions match it, and OFXR's shape leaves a
++// real frame only in the last slot of two or more (the model agreement, compare_replay.py, checks every decision).
++void fuzz_tests() {
++    std::mt19937 rng(11);
++    for (int shape = 0; shape < 2; ++shape) {
++        for (int config_index = 0; config_index < 4; ++config_index) {
++            fs::Config config{};
++            config.ofxr_shape = shape != 0;
++            config.rate = (config_index + 1) * 250'000;
++            config.margin = config_index % 2 == 0 ? 0 : kMs;
++            config.eps = config_index * 500'000;
++            config.eps_previous = config_index == 3 ? kMs : 0;
++            config.cap = config_index == 2 ? 8 * kMs : -1;
++            fs::Controller controller(config);
++            Ns u0 = 0, t0 = 40 * kMs;
++            for (int k = 0; k < 4000; ++k) {
++                const auto count = static_cast<std::uint32_t>(1 + rng() % 3);
++                const auto skip = static_cast<std::uint32_t>(rng() % 7 == 0 ? 1 + rng() % 2 : 0);
++                const Ns step = 5 * kMs + static_cast<Ns>(rng() % (35 * kMs));
++                const Ns u1 = u0 + step;
++                fs::Slot out[fs::Controller::kMaxSlots]{};
++                const std::uint32_t synthetics = controller.pair(u0, t0, u1, count, skip, kP, out);
++                std::uint32_t counted = 0;
++                for (std::uint32_t i = 0; i < count; ++i) {
++                    const fs::Slot& slot = out[i];
++                    require(slot.display == t0 + static_cast<Ns>(skip + i + 1) * kP, "fuzz: display times");
++                    require(slot.content >= u0 && slot.content <= u1, "fuzz: content within the pair");
++                    require(i == 0 || slot.content >= out[i - 1].content, "fuzz: content rises");
++                    require(slot.fraction >= 0.0F && slot.fraction <= 1.0F, "fuzz: fraction in 0..1");
++                    const double f = static_cast<double>(slot.content - u0) / static_cast<double>(u1 - u0);
++                    require(std::fabs(static_cast<double>(slot.fraction) - f) < 1e-4, "fuzz: fraction of the content");
++                    counted += slot.kind == fs::Kind::synthetic ? 1U : 0U;
++                    if (config.ofxr_shape) {
++                        require(slot.kind != fs::Kind::real_previous, "fuzz: shape draws k-1 as a synthetic");
++                        require(slot.kind != fs::Kind::real_current || (i + 1 == count && count > 1),
++                                "fuzz: shape leaves a real frame only in the last of two or more");
++                    }
++                }
++                require(counted == synthetics, "fuzz: the synthetics returned");
++                u0 = u1;
++                t0 += static_cast<Ns>(count + skip) * kP;
++                if (k % 500 == 499) {
++                    controller.reset();
++                }
++            }
++        }
++    }
++}
++
++// The planner: with slot_synthetic, the lead counts N synthetics for N (the real frame's slot too); queued() replaces
++// N - 1 in the next frame's sample.
++void planner_tests() {
++    constexpr fc::Ns period = 11'111'111;
++    const fc::Ns next = 60'000 * kMs;
++    const auto warm = [&](fc::Planner& planner) {
++        for (fc::Ns t = next - 21 * kMs * 10; t < next; t += 21 * kMs / 2) {
++            planner.waited(t);
++            planner.ready(t + 21 * kMs / 2);
++        }
++    };
++    fc::Config config{};
++    config.margin = 2 * kMs;
++    config.min_frames = 1;
++    config.max_frames = 3;
++    config.stall = 1000 * fc::kS;
++    config.fallback_late = 1U << 30;
++    config.synthesis = kMs;
++    fc::Planner open(config);
++    warm(open);
++    fc::Step step = open.decide(next, next, next, period, 2);
++    require(step.active && step.frames == 2 && step.lead == 21 * kMs + 2 * kMs - period + kMs,
++            "planner: N 2 queues one synthetic");
++    config.slot_synthetic = true;
++    fc::Planner slots(config);
++    warm(slots);
++    step = slots.decide(next, next, next, period, 2);
++    require(step.active && step.frames == 2 && step.lead == 21 * kMs + 2 * kMs - period + 2 * kMs,
++            "planner: with slots N 2 queues two");
++
++    // queued(): frames every 10 ms, each ready 14 ms after its wait (samples of 24 ms), each pair queuing q
++    // synthetics of 1 ms ahead of the next frame: the samples are taken net of them.
++    const auto run = [&](int q) {
++        fc::Planner planner(config);
++        fc::Ns t = next;
++        fc::Step last{};
++        for (int i = 0; i < 30; ++i) {
++            last = planner.decide(t, t, 0, period, 2);
++            planner.waited(t);
++            planner.ready(t + 14 * kMs);
++            if (q >= 0) {
++                planner.queued(static_cast<std::uint32_t>(q));
++            }
++            t += 10 * kMs;
++        }
++        return last;
++    };
++    const fc::Step none = run(0), three = run(3), unset = run(-1);
++    require(none.active && three.active && unset.active, "queued: active");
++    require(none.frames == three.frames && none.frames == unset.frames, "queued: same N");
++    require(none.lead - three.lead == 3 * kMs, "queued: three synthetics ahead come off the sample");
++    // Not said: N - 1 of the planner's last level (2): one synthetic.
++    require(none.lead - unset.lead == kMs, "queued: not said, N - 1");
++}
++
++} // namespace
++
++int main() {
++    try {
++        helper_tests();
++        pair_tests();
++        fuzz_tests();
++        planner_tests();
++    } catch (const std::exception& error) {
++        std::cerr << "free_slots_tests failed: " << error.what() << '\n';
++        return 1;
++    }
++    std::cout << "free_slots_tests passed\n";
++    return 0;
++}
