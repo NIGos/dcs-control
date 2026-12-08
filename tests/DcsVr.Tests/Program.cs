@@ -2072,7 +2072,19 @@ Test("Last flight: dcs.log session, Pimax frames, OFXR modes and frame time, DLS
         "seq=2 ms=1000 tid=1 phase=I op=latency_status result=12 dur_us=0 a=12000 b=0 c=0", "seq=3 ms=1000 tid=1 phase=I op=adaptive_throughput result=6 dur_us=0 a=2949120 b=44667659890400 c=0",
         "seq=4 ms=2000 tid=1 phase=I op=latency_status result=12 dur_us=0 a=12100 b=0 c=0", "seq=5 ms=2000 tid=1 phase=I op=adaptive_throughput result=6 dur_us=0 a=2949120 b=45526653349700 c=0",
         "seq=6 ms=2500 tid=1 phase=I op=adaptive_throughput result=6 dur_us=0 a=90 b=8589934595000 c=0", "seq=7 ms=2600 tid=1 phase=I op=adaptive_throughput result=4 dur_us=0 a=2 b=3 c=0"])!;
-    Require(held.Share is { Seconds2x: 2, Seconds1x: 0, Switches: 0, Cadence: true, GpuAt1xMs: 10.4 }, "GPU time at 1X while frames were generated");
+    // The seconds come from the same records (the frames each multiplier showed): two at 2X and the one at 1X.
+    Require(held.Share is { Seconds2x: 2, Seconds1x: 1, Switches: 0, Cadence: true, GpuAt1xMs: 10.4 }, "GPU time at 1X while frames were generated");
+    // GitHub #60 (audit 2026-12-08): latency_status said 2X (result 12) the whole flight while every frame was shown at
+    // 3X (adaptive_throughput 6: 24-25 frames a second at 3X on a 72 Hz headset; the module's "capped 24.0 fps = 72/3").
+    // The summary said "2x 257 s, 3x 0 s"; the excerpt of that flight log (12 s) now reads as 3X.
+    var issue60 = File.ReadAllLines(Path.Combine(workspace, "tests/DcsVr.Tests/fixtures/issue60/ofxr-flight-excerpt.txt")).Where(l => !l.StartsWith('#')).ToArray();
+    var at3 = LastFlight.ParseOfxr(issue60)!.Share!;
+    Require(at3 is { Seconds1x: 0, Seconds2x: 0, Seconds3x: 12, Cadence: true, Adaptive: true }, $"#60: {at3}");
+    Require(LastFlight.ParseOfxr(issue60.Where(l => !l.Contains("op=adaptive_throughput", StringComparison.Ordinal)))!.Share is { Seconds2x: 12, Seconds3x: 0 }, "without the throughput records: latency_status's multiplier, as before");
+    // A second shared between multipliers: 20 frames at 2X and 10 at 3X take 40 and 30 of 70 refreshes.
+    var mixed = LastFlight.ParseOfxr([$"seq=1 ms=0 tid=1 phase=I op=adaptive_throughput result=6 dur_us=0 a={(20UL << 16) | (10UL << 32)} b=0 c=0",
+        $"seq=2 ms=1000 tid=1 phase=I op=adaptive_throughput result=6 dur_us=0 a={(20UL << 16) | (10UL << 32)} b=0 c=0"])!.Share!;
+    Require(mixed is { Seconds2x: 1, Seconds3x: 1 }, mixed.ToString());
     Require(FramegenShare.PassThroughLimitMs(90) == 8.9 && FramegenShare.PassThroughLimitMs(72) == 11.1 && FramegenShare.PassThroughLimitMs(0) == 0 && held.Share!.GpuAt1xMs > FramegenShare.PassThroughLimitMs(90), "1X needs CPU and GPU under 80% of a refresh period");
     Require(LastFlight.ParseOfxr(["seq=1 ms=1000 tid=1 phase=I op=latency_status result=2 dur_us=0 a=20000 b=0 c=0"])!.Share is { GpuAt1xMs: null, Cadence: false }, "No estimate without cadence");
     // Cheeky: the runtime came up, the hotkey toggled it twice; a failure is reported as such.
