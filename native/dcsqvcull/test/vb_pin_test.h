@@ -358,6 +358,46 @@ void WarpTests() {
   for (ID3D11Buffer*& b : keep) Rel(b);
   Rel(b1);
 
+  // Audit 2026-12-08 M3: off and on again under a foreign hook (outside this payload) whose original is ours. Never
+  // called here: the chain is read from the table and g_orig (old code: our entry over the foreign one, its original the
+  // foreign one, whose original is ours: a loop at the next create).
+  {
+    ResetForTests();
+    g_queryOverride = &FakeQuery;
+    void* const ours = reinterpret_cast<void*>(&H_CreateBuffer);
+    void* const foreign = VirtualAlloc(nullptr, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+    if (foreign) memset(foreign, 0xCC, 4096);
+    Tick(1, 0, false);
+    const bool in = g_installed.load() && vt[kSlotCreateBuffer] == ours && g_orig == d3d11Entry;
+    if (foreign) d3ds::WriteTablePointer(&vt[kSlotCreateBuffer], foreign);  // the foreign hook goes on top (its original: ours)
+    Tick(0, 0, false);  // ours stays beneath it
+    const bool under = !g_installed.load() && vt[kSlotCreateBuffer] == foreign;
+    Tick(1, 0, false);  // back on
+    const bool loop = vt[kSlotCreateBuffer] == ours && g_orig == foreign;
+    const bool kept = g_installed.load() && vt[kSlotCreateBuffer] == foreign && g_orig == d3d11Entry;
+    printf("  vbpin under a foreign hook: in %d, left beneath %d, back on: loop %d, chain kept %d\n", in ? 1 : 0,
+           under ? 1 : 0, loop ? 1 : 0, kept ? 1 : 0);
+    Check(foreign && in && under && !loop && kept,
+          "vbpin warp: off and on again under a foreign hook: back on beneath it, nothing written, d3d11's original kept "
+          "(no loop)");
+    // the foreign hook replaced by a third one while ours is out: refused, nothing written
+    Tick(0, 0, false);
+    void* const third = static_cast<uint8_t*>(foreign) + 64;
+    if (foreign) d3ds::WriteTablePointer(&vt[kSlotCreateBuffer], third);
+    Tick(1, 0, false);
+    const bool refused = !g_installed.load() && vt[kSlotCreateBuffer] == third && g_orig == d3d11Entry;
+    // the foreign hooks go, d3d11's entry back: a plain install again
+    d3ds::WriteTablePointer(&vt[kSlotCreateBuffer], d3d11Entry);
+    Tick(1, 0, false);
+    const bool plain = g_installed.load() && vt[kSlotCreateBuffer] == ours && g_orig == d3d11Entry;
+    Check(foreign && refused && plain,
+          "vbpin warp: the chain changed while out: not put back; the foreign hooks gone: a plain install again");
+    Tick(0, 0, false);
+    if (vt[kSlotCreateBuffer] != d3d11Entry) d3ds::WriteTablePointer(&vt[kSlotCreateBuffer], d3d11Entry);
+    ResetForTests();
+    if (foreign) VirtualFree(foreign, 0, MEM_RELEASE);
+  }
+
   // a mission load before the hook: not covered
   ResetForTests();
   g_queryOverride = &FakeQuery;

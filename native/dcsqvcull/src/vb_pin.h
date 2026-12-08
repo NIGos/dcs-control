@@ -244,6 +244,12 @@ std::atomic<bool> g_disabled{false};    // fault latch (session)
 std::atomic<bool> g_loadSeen{false};    // a mission load began (any time this session)
 void** g_slot = nullptr;                // the table entry (worker)
 void* volatile g_orig = nullptr;        // the entry before ours (d3d11's or another hook's; never unloaded)
+// Audit 2026-12-08 M3: taken out under a foreign hook (its original is ours), our entry stays in the chain beneath it.
+// g_chained remembers that and the head we left (worker); a re-install keeps g_orig instead of taking that head as its
+// original (H -> foreign -> H: a loop).
+bool g_chained = false;
+void* g_chainedHead = nullptr;
+int g_refused = 0;  // why the last InstallOn refused: 1 a hook of this payload holds the entry, 2 the chain we left changed
 
 // NVAPI (bound on the worker; read by any thread after g_bound)
 nvva::GetHandleFn g_getHandle = nullptr;
@@ -443,14 +449,31 @@ bool InstallOn(ID3D11Device* dev) {
   if (!dev) return false;
   void** vt = *reinterpret_cast<void***>(dev);
   void** slot = &vt[kSlotCreateBuffer];
+  g_refused = 0;
   if (*slot == reinterpret_cast<void*>(&H_CreateBuffer)) {  // still ours (an earlier install never taken out)
     g_slot = slot;
     g_installed = true;
+    g_chained = false;
     return true;
+  }
+  if (g_chained && slot == g_slot) {
+    if (*slot == g_chainedHead) {  // the foreign hook we were left under still forwards to ours: back on, nothing written
+      g_installed = true;
+      g_chained = false;
+      return true;
+    }
+    if (*slot != g_orig) {  // the chain changed under us: whether ours is still in it is unknown. Refused (retried)
+      g_refused = 2;
+      return false;
+    }
+    g_chained = false;  // the foreign hook went and put our original back: a plain install
   }
   // Another hook of this payload holds the entry (vram_count.h's census phase): taking it as our original could close a
   // cycle (its original may be ours from an earlier install). Refused; the worker retries every second.
-  if (d3ds::InPayload(*slot)) return false;
+  if (d3ds::InPayload(*slot)) {
+    g_refused = 1;
+    return false;
+  }
   g_orig = *slot;
   g_slot = slot;
   d3ds::WriteTablePointer(slot, reinterpret_cast<void*>(&H_CreateBuffer));
@@ -461,7 +484,13 @@ bool InstallOn(ID3D11Device* dev) {
 void Uninstall() {
   g_mode = 0;
   if (!g_installed.load()) return;
-  if (g_slot && *g_slot == reinterpret_cast<void*>(&H_CreateBuffer)) d3ds::WriteTablePointer(g_slot, g_orig);
+  if (g_slot && *g_slot == reinterpret_cast<void*>(&H_CreateBuffer)) {
+    d3ds::WriteTablePointer(g_slot, g_orig);
+    g_chained = false;
+  } else if (g_slot) {  // M3: a hook on top: ours stays beneath it (forwarding at mode 0), g_orig kept for a re-install
+    g_chained = true;
+    g_chainedHead = *g_slot;
+  }
   g_installed = false;
   g_gap = true;  // from now on a billboard VB can be created unseen
   ReleaseParked();  // the parked slow losers: nothing to keep their slots taken for any more
@@ -560,7 +589,8 @@ void Tick(int key, uint64_t frames, bool bypass) {
     if (!ok) {
       if (!g_w.heldLogged)
         g_w.heldLogged = true,
-        Log("vb pin: the CreateBuffer entry is held by another hook of this payload (VRAM count phase): retried every second");
+        Log(g_refused == 2 ? "vb pin: the chain the CreateBuffer hook was left in changed: not put back (retried every second)"
+                           : "vb pin: the CreateBuffer entry is held by another hook of this payload (VRAM count phase): retried every second");
       return;
     }
     Log("vb pin: CreateBuffer hook in (shared device table), mode %d (%s)%s", mode,
@@ -618,6 +648,7 @@ void ResetForTests() {
   g_parkOn = true, g_parkFullLogged = false;
   g_gap = false, g_disabled = false, g_loadSeen = false, g_want = false, g_bound = 0;
   g_slot = nullptr;
+  g_chained = false, g_chainedHead = nullptr, g_refused = 0;
   for (auto* c : {&c_seen, &c_pinned, &c_created, &c_released, &c_releasedLive, &c_handed, &c_obsFast, &c_obsSlow,
                   &c_obsFail, &c_ticks, &c_maxTicks, &c_unseen, &c_faults, &c_parked})
     c->store(0);
