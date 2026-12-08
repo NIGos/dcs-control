@@ -409,12 +409,13 @@ public static partial class LastFlight
     /// Under adaptive cadence (Only when needed) the seconds at 1X, 2X and 3X come from adaptive_throughput 6 instead, which
     /// counts the frames each multiplier actually showed: latency_status gives the multiplier cadence aims at, and a DCS
     /// that cannot hold it is shown at 3X while it still says 2X (GitHub #60: "2x 257 s" for a flight at 72/3). Each such
-    /// second is shared between the multipliers by the refreshes their frames took.</summary>
+    /// second is shared between the multipliers by the refreshes their frames took. Seconds at a fixed multiplier (no
+    /// adaptive control, so no record 6) always count from latency_status.</summary>
     public static OfxrResult? ParseOfxr(IEnumerable<string>? lines)
     {
         if (lines is null) return null;
         int one = 0, two = 0, three = 0, switches = 0; bool adaptive = false, cadence = false; var frames = new List<double>(); var gpuAtOne = new List<double>(); var preference = PassThroughPreference.Steady;
-        double shown1 = 0, shown2 = 0, shown3 = 0; var shownSeconds = 0;
+        double shown1 = 0, shown2 = 0, shown3 = 0; var shownSeconds = 0; int fixed2 = 0, fixed3 = 0;
         foreach (var line in lines)
         {
             var m = OfxrLineRegex().Match(line);
@@ -425,8 +426,10 @@ public static partial class LastFlight
             if (m.Groups[1].Value == "latency_status")
             {
                 adaptive |= result >= 10;
-                // 11 is adaptive cadence at 1X (generation paused at full rate).
-                if (result == 11) one++; else if (result % 10 == 2) two++; else if (result % 10 == 3) three++;
+                // 11 is adaptive cadence at 1X (generation paused at full rate). A fixed multiplier (below 10) is counted
+                // apart: adaptive_throughput 6 replaces only the adaptive seconds.
+                if (result < 10) { if (result == 2) fixed2++; else if (result == 3) fixed3++; }
+                else if (result == 11) one++; else if (result % 10 == 2) two++; else if (result % 10 == 3) three++;
                 if (a > 0 && a < 1_000_000) frames.Add(a / 1000.0);
             }
             // adaptive_throughput 6, adaptive cadence's once-a-second record: a = that second's frames at 1X, 2 and 3
@@ -457,6 +460,8 @@ public static partial class LastFlight
             else if (result != 5 && a != b && a is 2 or 3 && b is 2 or 3) switches++;
         }
         if (shownSeconds > 0) { one = (int)Math.Round(shown1); two = (int)Math.Round(shown2); three = (int)Math.Round(shown3); }
+        // The seconds at a fixed multiplier stay as latency_status says (a flight at 2X switched to Only when needed later).
+        two += fixed2; three += fixed3;
         if (one + two + three == 0 && frames.Count == 0) return null;
         frames.Sort(); gpuAtOne.Sort();
         return new(one + two + three == 0 ? null : new(two, three, switches, adaptive, one, cadence || one > 0, gpuAtOne.Count == 0 ? null : Percentile(gpuAtOne, .5), preference),frames.Count == 0 ? null : new(Percentile(frames, .5), Percentile(frames, .9), frames.Count));

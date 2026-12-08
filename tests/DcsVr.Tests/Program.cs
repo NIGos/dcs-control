@@ -2085,6 +2085,10 @@ Test("Last flight: dcs.log session, Pimax frames, OFXR modes and frame time, DLS
     var mixed = LastFlight.ParseOfxr([$"seq=1 ms=0 tid=1 phase=I op=adaptive_throughput result=6 dur_us=0 a={(20UL << 16) | (10UL << 32)} b=0 c=0",
         $"seq=2 ms=1000 tid=1 phase=I op=adaptive_throughput result=6 dur_us=0 a={(20UL << 16) | (10UL << 32)} b=0 c=0"])!.Share!;
     Require(mixed is { Seconds2x: 1, Seconds3x: 1 }, mixed.ToString());
+    // A flight at a fixed 2X (no adaptive control, no record 6) switched to Only when needed later (round 7 M5): its five
+    // seconds at 2X still count, beside #60's twelve shown at 3X.
+    string[] fixedFirst = [.. Enumerable.Range(0, 5).Select(i => $"seq={i + 1} ms={200000 + i * 1000}.000 tid=1 phase=I op=latency_status result=2 dur_us=0 a=12000 b=24 c=13888"), .. issue60];
+    Require(LastFlight.ParseOfxr(fixedFirst)!.Share is { Seconds2x: 5, Seconds3x: 12, Seconds1x: 0 }, "fixed 2X, then cadence: " + LastFlight.ParseOfxr(fixedFirst)!.Share);
     Require(FramegenShare.PassThroughLimitMs(90) == 8.9 && FramegenShare.PassThroughLimitMs(72) == 11.1 && FramegenShare.PassThroughLimitMs(0) == 0 && held.Share!.GpuAt1xMs > FramegenShare.PassThroughLimitMs(90), "1X needs CPU and GPU under 80% of a refresh period");
     Require(LastFlight.ParseOfxr(["seq=1 ms=1000 tid=1 phase=I op=latency_status result=2 dur_us=0 a=20000 b=0 c=0"])!.Share is { GpuAt1xMs: null, Cadence: false }, "No estimate without cadence");
     // Cheeky: the runtime came up, the hotkey toggled it twice; a failure is reported as such.
