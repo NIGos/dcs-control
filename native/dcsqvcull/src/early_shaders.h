@@ -1318,9 +1318,12 @@ void STDMETHODCALLTYPE E_DrawIdxInd(Ctx* c, ID3D11Buffer* b, UINT o) {
   ID3D11Buffer* ab = b;
   UINT ao = o;
   if (ours && vbsp::g_rt.argsOverride) ab = vbsp::g_rt.argsOverride, ao = vbsp::g_rt.argsOffset;
-  const uint64_t tCall = __rdtsc();
+  // [RtMeasure] EmptyIndirect only: Pre's OnDraw left a record of a sampled frame for this call (g_lastRec >= 0), so the
+  // call is timed for it; otherwise no __rdtsc around the call (integ review c1).
+  const bool timed = ours && rtm::indempty::g_lastRec >= 0;
+  const uint64_t tCall = timed ? __rdtsc() : 0;
   reinterpret_cast<IndFn>(g_orig[kDIdxInd])(c, ab, ao);
-  if (ours && rtm::indempty::g_lastRec >= 0) rtm::indempty::OnCall(__rdtsc() - tCall);  // measure only (EmptyIndirect)
+  if (timed) rtm::indempty::OnCall(__rdtsc() - tCall);  // measure only (OnCall checks the record again)
   if (ours) vbsp::g_rt.dcsArgs = nullptr;
   Post(c, r);
 }
