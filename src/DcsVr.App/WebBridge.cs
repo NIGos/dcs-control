@@ -1237,7 +1237,7 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
     {
         try { return VramCensusReader.Provider(); }
         catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException or IOException or UnauthorizedAccessException) { AppLog.Error("Video memory census", e); return null; }
-    });
+    }, failed: e => AppLog.Error("Video memory census", e));
     /// <summary>The offline verification's stand-in census (its smoke test picks it); the host never reads this PC's processes.</summary>
     private VramCensus? _offlineVram;
     /// <summary>Who holds video memory, read at every scan while DCS is closed (start, Rescan, before each launch): the

@@ -138,8 +138,24 @@ static class VramCensusTests
             clock += TimeSpan.FromSeconds(60); release.Reset();
             var late = cache.Refresh(); cache.Clear(); release.Set();
             require(late.Wait(10000) && late.Result is null && cache.Census is null, "a census that lands after DCS started is dropped");
-            var failing = new VramCensusCache(() => throw new InvalidOperationException("no adapter"), () => clock);
-            require(failing.Refresh().Wait(10000) && failing.Census is null, "a census that fails leaves no line");
+            Exception? logged = null;
+            var failing = new VramCensusCache(() => throw new InvalidOperationException("no adapter"), () => clock, e => logged = e);
+            require(failing.Refresh().Wait(10000) && failing.Census is null && logged is InvalidOperationException { Message: "no adapter" }, "a census that fails leaves no line, and is logged");
+        });
+
+        test("Pre-flight VRAM census: one dropped by DCS starting does not clear the census started after it (round 7 M3)", () =>
+        {
+            var clock = new DateTime(2026, 12, 8, 18, 0, 0, DateTimeKind.Utc);
+            var calls = 0; using var first = new ManualResetEventSlim(false); using var second = new ManualResetEventSlim(false);
+            var census = Census(new() { [10] = 2 * GiB }, resident: 4 * GiB);
+            var cache = new VramCensusCache(() => { var n = Interlocked.Increment(ref calls); (n == 1 ? first : second).Wait(10000); return census; }, () => clock);
+            var dropped = cache.Refresh(); cache.Clear();
+            var current = cache.Refresh();
+            require(SpinWait.SpinUntil(() => Volatile.Read(ref calls) == 2, 10000), "the new census started");
+            // The dropped one lands while the new one still runs: the new one stays the one in flight.
+            first.Set(); require(dropped.Wait(10000) && dropped.Result is null, "dropped");
+            require(ReferenceEquals(cache.Refresh(), current) && calls == 2 && cache.Census is null, $"still one census in flight ({calls} started)");
+            second.Set(); require(current.Wait(10000) && cache.Census == census, "the new one lands");
         });
 
         test("Pre-flight VRAM census reads this PC without administrator rights (read only)", () =>
