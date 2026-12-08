@@ -1,0 +1,23 @@
+{
+  "about": "Links of the Home side column and the Support menu. Change them with a release. A value that is not an https address on patreon.com, ko-fi.com, youtube.com, youtu.be or github.com is not shown: the TODO values below are placeholders to fill before publishing.",
+  "patreon": "TODO: Patreon page (https://www.patreon.com/...)",
+  "kofi": "https://ko-fi.com/nigos",
+  "youtube": "TODO: YouTube channel (https://www.youtube.com/@...)",
+  "github": "https://github.com/NIGos/dcs-control",
+  "manual": "https://github.com/NIGos/dcs-control/blob/main/docs/USER_GUIDE.md",
+  "releases": "https://github.com/NIGos/dcs-control/releases",
+  "video": {
+    "title": "From install to first flight",
+    "length": "",
+    "url": "TODO: YouTube video (https://www.youtube.com/watch?v=...)",
+    "thumbnail": "video-thumb.svg"
+  },
+  "tips": [
+    "In flight, Alt+Shift+F11 turns Engine Optimizations off and on, so you can compare.",
+    "In flight, Alt+Shift+F12 shows or hides the headset panel.",
+    "Ctrl+K finds any setting.",
+    "Presets keep whole setups: one for day, one for night, one for a heavy mission.",
+    "Something went wrong in flight? Create a diagnostic package before you start DCS again.",
+    "Stock DCS puts every file DCS Control changed back as it was."
+  ]
+}

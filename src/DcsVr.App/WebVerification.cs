@@ -67,7 +67,7 @@ internal static class WebVerification
 
     /// <summary>The documentation views (docs/screenshots) at 1320 × 920, 100 %: a new profile's default values with every
     /// feature checked on the Pimax route and Pimax Play running, then Launch DCS (offline: DCS is never started) for the
-    /// applied Overview and Recovery, then Back to stock DCS. Written next to <paramref name="output"/> under the names
+    /// applied Home and Recovery, then Back to stock DCS. Written next to <paramref name="output"/> under the names
     /// the documentation uses.</summary>
     private static async Task DocumentationViews(CoreWebView2 core, CoreWebView2Controller controller, ControlService service, string output, string? neural, Action<string> log)
     {
@@ -98,7 +98,7 @@ internal static class WebVerification
         await Step("(()=>{const ui=window.dcsUi;ui.adoptDraft({profile:ui.withFeatures("+JsonData.ProfileNode(new VrProfile()).ToJsonString()+",{route:'Pimax',features:{engine:true,quad:true,dlss:true,framegen:true,boost:true}})});"
             + "return ui.run('refresh',ui.draft());})()");
         await Step("window.dcsUi.refreshBoostPlan ? window.dcsUi.refreshBoostPlan() : null");
-        // Two presets, the second one active: the Presets page, and the Preset button on the Overview.
+        // Two presets, the second one active: the Presets page, and the Preset button on Home.
         await Step("window.dcsUi.run('presetDelete',{name:'Heavy mission'})");
         await Step("window.dcsUi.run('presetSave',{name:'Day flying',replace:true})");
         await Step("window.dcsUi.run('presetSave',{name:'Night flying',replace:true})");
@@ -444,7 +444,13 @@ internal static class WebVerification
         // real SOFA file or the real converter.
         var sofa = Directory.CreateDirectory(Path.Combine(fixture, "sofa")).FullName;
         File.WriteAllText(Path.Combine(sofa, "My ears.sofa"), "warn: fixture SOFA"); File.WriteAllText(Path.Combine(sofa, "broken.sofa"), "reject: not a SimpleFreeFieldHRIR file");
-        var bridge = new WebBridge(service,capture: (_,_) => inventory,offline:true,flightSources:(_,_) => flight with { DcsLog = Path.Combine(logs, "dcs.log") },updates:update.Updates,releaseNotesPath:update.NotesPath,setupTemp:setupTemp,hrtfConverter:new FixtureHrtfConverter());
+        // The shipped links.json with every link set (the shipped one may still hold placeholders), so Home shows all of its cards.
+        var links = Path.Combine(fixture, "links.json");
+        File.WriteAllText(links, JsonData.Serialize(new { patreon = "https://www.patreon.com/example", kofi = "https://ko-fi.com/example", youtube = "https://www.youtube.com/@example", github = "https://github.com/NIGos/dcs-control",
+            manual = "https://github.com/NIGos/dcs-control/blob/main/docs/USER_GUIDE.md", releases = "https://github.com/NIGos/dcs-control/releases",
+            video = new { title = "From install to first flight", length = "5:12", url = "https://www.youtube.com/watch?v=example", thumbnail = "video-thumb.svg" },
+            tips = new[] { "Ctrl+K finds any setting.", "Presets keep whole setups: one for day, one for night, one for a heavy mission." } }));
+        var bridge = new WebBridge(service,capture: (_,_) => inventory,offline:true,flightSources:(_,_) => flight with { DcsLog = Path.Combine(logs, "dcs.log") },updates:update.Updates,releaseNotesPath:update.NotesPath,setupTemp:setupTemp,hrtfConverter:new FixtureHrtfConverter(),linksPath:links);
         using var source = new HwndSource(new HwndSourceParameters("DCS Control offline web verification") { Width = 1320, Height = 920, WindowStyle = unchecked((int)0x80000000), PositionX = -32000, PositionY = -32000 });
         var env = await CoreWebView2Environment.CreateAsync(null,Path.Combine(fixture,"browser"),new CoreWebView2EnvironmentOptions(WebHost.BrowserArguments + " --disable-background-networking --disable-component-update --no-first-run --disable-renderer-backgrounding --disable-background-timer-throttling --disable-features=CalculateNativeWinOcclusion"));
         Log("Environment ready");
@@ -620,18 +626,27 @@ internal static class WebVerification
                 if (service.Originals.Status() is not { Count: 0, Current: null } || File.Exists(settings.Path)) throw new IOException("Restore after the in-place update did not complete cleanly.");
             }
             finally { File.WriteAllText(pimax, pimaxBefore); }
-            // The update banner on the Overview (the smoke hid it), then the update dialog with the fixture's release notes.
+            // The update banner on Home (the smoke hid it), then the update dialog with the fixture's release notes.
             await core.ExecuteScriptAsync("document.getElementById('updateBanner').hidden=false;");
             await Capture("update-available");
             await core.ExecuteScriptAsync("document.getElementById('updateNotesOpen').click();");
             await Capture("update-dialog");
             await core.ExecuteScriptAsync("document.getElementById('updateLater').click();document.getElementById('updateBanner').hidden=true;");
-            // A DCS that looks stuck, as the top bar says it on a page other than the Overview (GitHub #21); then gone again.
+            // A DCS that looks stuck, as the top bar says it on a page other than Home (GitHub #21); then gone again.
             async Task<string> DcsNow(string says) => await Await("window.dcsUi.request('dcsStatus',"+says+").then(()=>window.dcsUi.pollDcs())") is var polled && polled != "done" ? polled
                 : await Text("document.getElementById('statusTitle').textContent+'|'+document.getElementById('statusEndDcs').hidden");
             if (await DcsNow("{simulate:true,stuck:'NoWindow'}") is var stuckBar && stuckBar != "DCS has no window|false") throw new IOException("The top bar does not offer to end a DCS with no window: " + stuckBar);
             await Capture("dcs-stuck", "support");
             if (await DcsNow("{simulate:false,stuck:null}") is var freeBar && (freeBar.StartsWith("DCS ", StringComparison.Ordinal) || !freeBar.EndsWith("|true", StringComparison.Ordinal))) throw new IOException("The top bar still shows a stuck DCS: " + freeBar);
+            // Home: the side column's Support card, the rail's Support menu, and DCS running (the side column folded away).
+            await core.ExecuteScriptAsync("window.dcsUi.supportPrompt=true;");
+            await Capture("home-support-card");
+            await core.ExecuteScriptAsync("window.dcsUi.supportPrompt=false;setTimeout(()=>document.getElementById('railSupport').click(),0);"); await Task.Delay(60);
+            await Capture("support-menu");
+            await core.ExecuteScriptAsync("document.body.click();");
+            if (await DcsNow("{simulate:true,stuck:null}") is var running && !running.StartsWith("DCS is running|", StringComparison.Ordinal)) throw new IOException("Home does not show DCS running: " + running);
+            await Capture("home-dcs-running");
+            await DcsNow("{simulate:false,stuck:null}");
             File.WriteAllText(output+"-renders.json",JsonData.Serialize(screenshots));
             // The same list, short, next to the checks: which screenshot file shows which page, at which size, scrolled or not.
             File.WriteAllText(Path.Combine(Path.GetDirectoryName(Path.GetFullPath(output))!,"screenshots.json"),JsonData.Serialize(ShotList(JsonData.Serialize(screenshots))));

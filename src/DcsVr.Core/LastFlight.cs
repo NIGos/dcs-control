@@ -227,7 +227,7 @@ public static partial class LastFlight
             // pvr_srv_log_YY-MM-DD-HH-MM-SS.txt starts at that local time; the one(s) open during the session.
             var files = Directory.EnumerateFiles(directory, "pvr_srv_log_*.txt").Select(f => new FileInfo(f))
                 .Where(f => f.LastWriteTimeUtc >= start.UtcDateTime && PimaxFileStart(f.Name) is { } s && s <= end).OrderBy(f => f.Name).ToArray();
-            // Pimax keeps writing its log after DCS exits, so the file cache below misses at every visit of the Overview: a
+            // Pimax keeps writing its log after DCS exits, so the file cache below misses at every visit of Home: a
             // finished session's result is kept (its seconds are all in the log by then).
             var key = string.Join("|", [Path.GetFullPath(directory), start.UtcTicks.ToString(CultureInfo.InvariantCulture), end.UtcTicks.ToString(CultureInfo.InvariantCulture), pid?.ToString(CultureInfo.InvariantCulture) ?? "", .. files.TakeLast(2).Select(f => f.Name)]);
             if (PimaxFinished.TryGetValue(key, out var known)) return known;

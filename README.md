@@ -11,7 +11,7 @@ Everything the app changes in DCS is backed up and comes back with one button, *
 > **Early beta.** Flown mostly on one PC so far (Pimax Crystal Super, RTX 5090, Windows 11, DCS 2.9 Steam, single player), so expect rough edges. It was built with an AI coding assistant. Bug reports are very welcome: see [Reporting a problem](docs/USER_GUIDE.md#reporting-a-problem).
 
 <p align="center">
-  <img src="docs/screenshots/overview-last-flight.png" alt="Overview: what runs at launch and a summary of the last flight" width="800">
+  <img src="docs/screenshots/overview-last-flight.png" alt="Home: what runs at launch and a summary of the last flight" width="800">
 </p>
 
 | Engine Optimizations (every pilot) | Quad Views, read from Pimax Play | Back to stock DCS |
@@ -74,7 +74,7 @@ Not on a Pimax or a Quest 3? Choose **Optimizations only**: DCS runs exactly as 
 - **On the Quest 3** (Virtual Desktop, VDXR): Quad Views with a fixed focus (the Quest 3 has no eye tracking), frame generation and the engine optimizations. DLSS 5 and foveated frame generation are offered but have had less testing on this route.
 - **VR helpers:** a small DCS window on the monitor, a lower monitor mode while you fly, the in-headset panel (FPS, frame-generation mode, DLSS state, VRAM).
 
-After each flight the Overview shows a **Last flight** summary.
+After each flight Home shows a **Last flight** summary.
 
 ## Requirements
 
@@ -93,8 +93,8 @@ From 0.6.3 or later, open **Help & support → Updates** to install this release
 
 ## First flight
 
-1. **Choose how you fly** in the top bar: **Pimax**, **Sboys**, **Quest 3 VD**, or **Optimizations only** (monitor or another headset). **Guided setup** on the Overview, or **Read settings from this PC** on the DCS & headset page, can do it for you.
-2. **Switch on the features** you want under **What runs** on the Overview. Each one has its own page if you want to adjust it.
+1. **Choose how you fly** in the top bar: **Pimax**, **Sboys**, **Quest 3 VD**, or **Optimizations only** (monitor or another headset). **Guided setup** on Home, or **Read settings from this PC** on the DCS & headset page, can do it for you.
+2. **Switch on the features** you want on **Home**. Each one has its own page if you want to adjust it.
 3. **Start your headset software** and press **Launch DCS**.
 
 Engine Optimizations then stay on whenever DCS starts. The VR features and CPU Boost need DCS to be started from the app.

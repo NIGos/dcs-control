@@ -4,7 +4,7 @@
 
 > **Early beta.** DCS Control has been flown mostly on one PC (Pimax Crystal Super, RTX 5090, DCS 2.9 Steam edition). Expect rough edges. Every file it changes is backed up and can be put back with one click (**Back to stock DCS**), so trying it is safe. Please read [Requirements](#requirements) and [Launch DCS](#launch-dcs) before your first flight.
 
-![Overview with the last flight](screenshots/overview-last-flight.png)
+![Home with the last flight](screenshots/overview-last-flight.png)
 
 ## Contents
 
@@ -14,7 +14,7 @@
 - [Install](#install) and [Updates](#updates)
 - [First run](#first-run): [Read settings from this PC](#read-settings-from-this-pc), [Guided setup](#guided-setup), [The window](#the-window), [Optimizations only](#optimizations-only-any-other-headset-or-no-vr), [Quest 3 through Virtual Desktop](#quest-3-through-virtual-desktop)
 - [The pages](#the-pages), in the order of the left rail:
-  [Overview](#overview),
+  [Home](#home),
   [Presets](#presets),
   [Feature guide](#feature-guide),
   [Engine Optimizations](#engine-optimizations),
@@ -123,7 +123,7 @@ Not on a Pimax or a Quest 3? Choose **Optimizations only** in the top bar: DCS r
 
 On the **Quest 3 VD** route the Quest 3 has no eye tracking, so the Quad Views focus area stays in the centre, and the features that follow your eyes are off (see [Quest 3 through Virtual Desktop](#quest-3-through-virtual-desktop)).
 
-You switch on the features you want on the Overview, adjust them on their pages if you like, and press **Launch DCS**. The app writes the needed files into DCS (backing up the originals the first time), starts DCS, and puts everything back when you press **Back to stock DCS**. What stays on without the app: Engine Optimizations, terrain prefetch fix included. What needs DCS started from the app: the VR features and CPU Boost's priority and cores.
+You switch on the features you want on Home, adjust them on their pages if you like, and press **Launch DCS**. The app writes the needed files into DCS (backing up the originals the first time), starts DCS, and puts everything back when you press **Back to stock DCS**. What stays on without the app: Engine Optimizations, terrain prefetch fix included. What needs DCS started from the app: the VR features and CPU Boost's priority and cores.
 
 What it does **not** do: it does not change Windows settings, your GPU driver settings, your global OpenXR runtime or your DCS graphics settings (apart from a few listed `options.lua` values such as the frame limit with the VR features, which it restores). It does not add NVIDIA DLSS Frame Generation to DCS; frame generation here is OFXR's optical flow.
 
@@ -170,7 +170,7 @@ The preview is not code-signed, so Windows SmartScreen may warn you the first ti
 
 ## Updates
 
-When DCS Control starts it asks GitHub whether a newer release is out (at most every 6 hours, or 30 minutes after a check that failed; only the list of releases is fetched, nothing about your PC is sent). When there is one, the **Overview** shows **DCS Control *version* is available** with:
+When DCS Control starts it asks GitHub whether a newer release is out (at most every 6 hours, or 30 minutes after a check that failed; only the list of releases is fetched, nothing about your PC is sent). When there is one, **Home** shows **DCS Control *version* is available** with:
 
 - **What's new**: that release's notes;
 - **Update**: downloads the release's setup, checks its **signature** against the release key built into the app and that it is the version announced (a download that does not match is deleted and nothing is installed), closes DCS Control, installs the new version in the same folder and starts it again. Your profiles, backups and the applied profile stay as they are. **Cancel download** (or closing the dialog) stops the download; a download that receives nothing for a minute stops by itself.
@@ -197,7 +197,7 @@ Click **Read settings from this PC** at the top of the **DCS & headset** page. T
 
 ### Guided setup
 
-Or click **Guided setup** for three short steps. It is on the Overview (a **First time? Guided setup** button until you first launch or apply a profile, a small link afterwards) and at the top of the **DCS & headset** page:
+Or click **Guided setup** for three short steps. It is on Home (a **First time? Guided setup** button until you first launch or apply a profile, a small link afterwards) and at the top of the **DCS & headset** page:
 
 1. **Choose** — how you fly (Pimax, Sboys, Quest 3 VD, or Optimizations only for a monitor or another headset), the features you want and, with Quad Views, whether the focus follows your eyes or stays centred. Your quality settings are kept.
 2. **Check** — the app checks files, the VR runtime, package hashes, the DLSS runtime file and (on Sboys) the driver and gaze bridge. Problems are listed first, under **Must fix** and **Check yourself** as on the Checks page; **DCS files** lets you pick `DCS.exe` and the DCS settings file (`options.lua`). Nothing is written in this step.
@@ -210,12 +210,12 @@ Closing the wizard before **Launch DCS** writes nothing.
 ### The window
 
 - **Top bar**: **how you fly** (**Pimax**, **Sboys**, **Quest 3 VD** or **Optimizations only**; a dot marks the VR software that is running, and the app warns you if your settings use another one), the status in one line, and **Launch DCS**, the one button you need. When a running DCS looks stuck, the status says **DCS has no window**, **DCS is not responding** or **DCS has crashed** and offers **End DCS** (see [DCS doesn't start](#dcs-doesnt-start)). The arrow beside Launch DCS opens **Review files** (what Launch will write, read-only), **Apply without launching** and, once DCS Control has changed files, **Stock DCS**. While DCS runs, the **Live** switch turns live changes on or off ([Live changes](#live-changes-while-dcs-runs)).
-- **Left rail**: **Overview**, **Presets** and **Feature guide**, then three groups: **Performance** (Engine, CPU Boost), **VR** (Quad Views, DLSS, Frame generation, Perception, Visual realism; hidden with Optimizations only) and **Setup** (DCS & headset, Keys & headset panel, Checks). **Help & support** and **Stock DCS** sit at the bottom, with the version number (click it for What's new). Next to each feature the rail says **ON** or **OFF**. In a narrow window it shows icons only.
+- **Left rail**: **Home**, **Presets** and **Feature guide**, then the same four groups as Home: **Performance** (Engine, CPU Boost), **Image** (Quad Views, DLSS, Frame generation), **In the headset** (Perception, Visual realism, Audio, Keys & headset panel) and **Setup** (DCS & headset, Checks). With Optimizations only, Quad Views, Frame generation, Perception and Visual realism are hidden. **Help & support** and **Stock DCS** sit at the bottom, with the version number (click it for What's new) and **Support** (a menu: Patreon, Ko-fi, YouTube, GitHub; the links open in your browser, nothing is sent from the app). Next to each feature the rail says **ON** or **OFF**. In a narrow window it shows icons only.
 - **Settings**: each shows one sentence; **More** opens the rest. A greyed-out setting says under its name what it is waiting for, often with a button that takes you there.
 
 Everything you change is saved as you change it and kept across app restarts; there is no Save button. Nothing is written to DCS until you press **Launch DCS** (or **Apply without launching**). **Undo changes** (shown when your settings differ from what is installed) brings back what is installed.
 
-Keyboard: **Ctrl+K** finds a setting. **Ctrl+1** Overview, **Ctrl+2** Feature guide, **Ctrl+3** Engine Optimizations, **Ctrl+4** CPU Boost, **Ctrl+5** Quad Views, **Ctrl+6** DLSS, **Ctrl+7** Frame generation, **Ctrl+8** Perception, **Ctrl+9** Visual realism, **Ctrl+0** Keys & headset panel, **Ctrl+Shift+C** Checks.
+Keyboard: **Ctrl+K** finds a setting. **Ctrl+1** Home, **Ctrl+2** Feature guide, **Ctrl+3** Engine Optimizations, **Ctrl+4** CPU Boost, **Ctrl+5** Quad Views, **Ctrl+6** DLSS, **Ctrl+7** Frame generation, **Ctrl+8** Perception, **Ctrl+9** Visual realism, **Ctrl+0** Keys & headset panel, **Ctrl+Shift+C** Checks.
 
 ### Optimizations only (any other headset, or no VR)
 
@@ -243,19 +243,22 @@ The **Quest 3 VD** route (contributed by @Mav87th in GitHub PR #29) is for a Met
 
 The pages in the order of the left rail. Each card shows its main settings; the rest sit in folds whose closed line says what is set ("3 of 4 on", "Defaults", "Off"). Search (**Ctrl+K**) and the links in Checks open the fold that holds a setting. While DCS runs, settings that apply in flight carry a **LIVE** tag ([Live changes](#live-changes-while-dcs-runs)). Settings tagged **EXPERIMENTAL** are new or flown less: try them one at a time.
 
-### Overview
+### Home
 
-![The Overview: the top bar, the left rail and What runs](screenshots/overview-what-runs.png)
+![Home: the top bar, the left rail and what runs](screenshots/overview-what-runs.png)
 
-- **The status card** at the top says what the next launch runs and whether it is applied, with **Guided setup** next to it and, when Checks found something, a link to it.
-- **What runs**: one card per feature, the optimizations first (Engine Optimizations, CPU Boost), then Quad Views, DLSS 5 and Frame generation. Switch it on or off, read its current settings at a glance, click the arrow to open its page. With Optimizations only, the VR features are hidden. The **Preset** button switches presets, or saves a new one, without leaving the page.
-- **In the headset**: Perception, Visual realism and Keys & headset panel, with ON or OFF; click one to open its page.
+- **The Preset button** next to the title switches presets, or saves a new one, without leaving the page.
+- **The status card** says where things stand without repeating the top bar: **All set** with what is on, **Ready to launch** (changed since the last launch), **Not applied yet**, **Flying now** while DCS runs, or **Some values are out of range**, with **Guided setup** and, when Checks found something, a link to it (or **Nothing to fix**). While DCS runs and your switches differ from what is in DCS, it names what is in DCS now.
+- **Image**: how each frame reaches the headset, in three steps: **Quad Views** (render), **DLSS 5** (upscale) and **Frame generation** (more frames). Each has its switch and one line on how it is set; click its name to open its page. Under them, what reaches the headset: **up to N FPS at H Hz** (left out while a value is not known, for example a refresh rate not read from the headset yet). Hidden with Optimizations only.
+- **Performance**: Engine Optimizations and CPU Boost, each with its switch and one line.
+- **In the headset**: Perception, Visual realism, Audio and the headset panel. Audio and the headset panel have their own switch (the panel is always on with frame generation); Perception and Visual realism say On or Off and which of their features are on. With Optimizations only this group is **Sound** and holds Audio alone.
 - **Last flight**: below, after DCS has run (see the next section).
+- **The side column** (under the rest in a narrow window): **What's new** in this version, a **video**, **Help** (Report a problem makes a diagnostic package; the user manual; Stock DCS) and a tip. Hide a card with its ×; **Show hidden cards** brings them back. About once a month a **Support** card appears there too (**Don't show again** keeps it away). While DCS runs the side column is folded away.
 - When an update is out, a line at the top offers **What's new** and **Update** (see [Updates](#updates)).
 
 #### Last flight
 
-After DCS exits, the **Overview** shows a summary read from the logs of that session (see the screenshot at the top):
+After DCS exits, **Home** shows a strip read from the logs of that session (see the screenshot at the top): how long the flight was, the frame rate in the headset with the frame generation it mostly used, and **Smoothness**, the share of the time the headset got its frames at the refresh rate. **Details** opens the rest:
 
 - **Headset** — average FPS delivered, share of time at the refresh rate, missed and discarded frames (Pimax runtime log).
 - **Frame generation** — how often frames were generated: the share of time with none, 2× and 3×, and how many times the level changed. With Only when needed, "None" is the time DCS kept up on its own; when frames were generated most of the flight, the row adds DCS's GPU time per frame and the time it has to stay under for frames to pass through (set by Stop generating).
@@ -280,7 +283,7 @@ A preset is a named copy of all your settings: one for day flying, one for night
 - **Rename**, **Duplicate**, **Delete** — on each preset's card, which also says what the preset runs and when it last changed. Delete asks for a second click; the settings on screen stay.
 - **Import from a file… / Export to a file…** — to share settings or move them to another PC (before 0.6.5: Load… and Save as…).
 
-The **Preset** button on the Overview switches presets, or saves a new one, without leaving the page.
+The **Preset** button next to Home's title switches presets, or saves a new one, without leaving the page.
 
 ### Feature guide
 
@@ -558,7 +561,7 @@ Use stereo headphones in VR or on a monitor. On a monitor, head tracking lets yo
 - **Advanced** (folded): **Per-ear positioning for close sounds** (on; switches and voices in the cockpit sound close, each ear on its own), **Cockpit type** (Automatic; picks the cockpit from the aircraft you fly: bubble canopy, framed canopy, helicopter cabin, warbird, transport flight deck, or generic for an aircraft it does not know; choose one here to use it in every aircraft), **Adjust reflections with canopy position** (on; with the canopy open there is less echo), **Maximum 3D sounds** (48; the loudest sounds at once in 3D, the rest keep DCS's panning), **3D sound level** (0 dB; 3D sounds louder or softer against the rest) and **CPU budget** (25%; how much of each sound block it may use before it renders fewer sounds in 3D; Cockpit space first leaves out its close reflections, then 3D audio renders fewer sounds).
 - **Diagnostics** (folded): **Sound log** (off) writes every 3D sound to a file next to the engine module's log, for a report.
 
-**Status in DCS** shows what the engine module's log says: *Running* with the number of sounds in 3D and the CPU time per sound block, *Switched off* (with its key), or *Off* with the reason. With Cockpit space on it also shows its level and the cockpit in use, for example *In the cockpit: F-16C_50, bubble canopy.* On anything it does not expect (a DCS update that changed the sound engine, a speaker layout that is not stereo) it stays off and DCS's own sound plays: Checks and the Overview's Last flight say so. While 3D audio is on, Launch DCS sets DCS's **Speaker layout** to **Stereo** (Back to stock DCS, or turning 3D audio off, puts yours back). Windows spatial sound for DCS (Windows Sonic, Dolby Atmos through `sound.driver_name = "spatial"`) is the other way to get 3D sound: use one or the other. Every setting here applies live while DCS runs; turning it on in VR (with Follow the head) or while DCS's speaker layout is not Stereo yet, or picking a set imported after the launch, waits for the next launch. Without any HRTF set (a DCS Control build without the generic one, and none of your own) the switch is greyed out and says why.
+**Status in DCS** shows what the engine module's log says: *Running* with the number of sounds in 3D and the CPU time per sound block, *Switched off* (with its key), or *Off* with the reason. With Cockpit space on it also shows its level and the cockpit in use, for example *In the cockpit: F-16C_50, bubble canopy.* On anything it does not expect (a DCS update that changed the sound engine, a speaker layout that is not stereo) it stays off and DCS's own sound plays: Checks and Home's Last flight say so. While 3D audio is on, Launch DCS sets DCS's **Speaker layout** to **Stereo** (Back to stock DCS, or turning 3D audio off, puts yours back). Windows spatial sound for DCS (Windows Sonic, Dolby Atmos through `sound.driver_name = "spatial"`) is the other way to get 3D sound: use one or the other. Every setting here applies live while DCS runs; turning it on in VR (with Follow the head) or while DCS's speaker layout is not Stereo yet, or picking a set imported after the launch, waits for the next launch. Without any HRTF set (a DCS Control build without the generic one, and none of your own) the switch is greyed out and says why.
 
 ### DCS & headset
 

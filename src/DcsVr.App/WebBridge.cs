@@ -11,7 +11,7 @@ namespace DcsVr.App;
 /// <summary>One serialized command channel. Web content never owns an approved deployment plan.</summary>
 internal sealed class WebBridge(ControlService service, Window? owner = null,
     Func<string?, string?, InventorySnapshot>? capture = null, bool offline = false, Func<string?, string?, FlightSources>? flightSources = null,
-    Updates? updates = null, string? releaseNotesPath = null, string? setupTemp = null, IHrtfConverter? hrtfConverter = null)
+    Updates? updates = null, string? releaseNotesPath = null, string? setupTemp = null, IHrtfConverter? hrtfConverter = null, string? linksPath = null)
 {
     private readonly SemaphoreSlim _commands = new(1);
     private volatile string? _writing;
@@ -183,7 +183,7 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
         {
             using var doc = JsonDocument.Parse(json);
             action = doc.RootElement.GetProperty("action").GetString();
-            if (action is not ("updateStatus" or "updateCheck" or "updateSettings" or "updateInstall" or "updateRollback" or "updateCancel" or "updatePage" or "whatsNew" or "support" or "supportOpen" or "supportOff")) return null;
+            if (action is not ("updateStatus" or "updateCheck" or "updateSettings" or "updateInstall" or "updateRollback" or "updateCancel" or "updatePage" or "whatsNew" or "support" or "supportOpen" or "supportOff" or "supportLinks" or "supportLink")) return null;
             id = doc.RootElement.GetProperty("id").GetString();
             data = doc.RootElement.TryGetProperty("data", out var d) ? d.Clone() : default;
         }
@@ -260,11 +260,23 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
                         var show = !Flag("startup") || (notes is not null && Settings.TakeWhatsNew(ProductInfo.Version, UsedBefore()));
                         return Reply(id, new { show, version = ProductInfo.Version, @short = ReleaseVersion.Parse(ProductInfo.Version)?.Short ?? ProductInfo.Version, notes });
                     case "support":
-                        // The Ko-fi note on the Overview: asked once per start, when neither What's new nor the tour opened.
+                        // The support prompt on Home (banner or side card): asked once per start, when neither What's new nor the tour opened.
                         return Reply(id, new { show = Settings.TakeSupport(DateTimeOffset.Now) });
                     case "supportOpen":
                         EnsureInteractive();
                         using (Process.Start(new ProcessStartInfo(SupportPage) { UseShellExecute = true })) { }
+                        return Reply(id, new { });
+                    case "supportLinks":
+                        // The links of the Home side column and the Support menu, from the file shipped with the interface.
+                        var links = Links();
+                        return Reply(id, new { urls = SupportLinks.Keys.Where(k => SupportLinks.Url(links, k) is not null).ToDictionary(k => k, _ => true), video = links.Video is { } v ? new { v.Title, v.Length, v.Thumbnail } : null, links.Tips });
+                    case "supportLink":
+                        // Opens one of those links in the browser: only an address the shipped file sets, never one from the page.
+                        var key = data.ValueKind == JsonValueKind.Object && data.TryGetProperty("key", out var k) && k.ValueKind == JsonValueKind.String ? k.GetString() : null;
+                        var url = key is not null && SupportLinks.Keys.Contains(key) ? SupportLinks.Url(Links(), key) : null;
+                        if (url is null) throw new InvalidOperationException("This link is not set in this version.");
+                        EnsureInteractive();
+                        using (Process.Start(new ProcessStartInfo(url) { UseShellExecute = true })) { }
                         return Reply(id, new { });
                     case "supportOff":
                         Settings.Save((Settings.Read() ?? throw new IOException("DCS Control's settings file could not be read just now. Try again.")) with { SupportOff = true });
@@ -279,6 +291,8 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
             }
         }
     }
+    /// <summary>ui\links.json next to the interface (the offline verification passes its own copy).</summary>
+    private SupportLinks.Links Links() => SupportLinks.Read(linksPath ?? Path.Combine(AppContext.BaseDirectory, "ui", "links.json"));
     /// <summary>This version's section of docs\RELEASE_NOTES.md (shipped in files\docs); null when the copy has none.</summary>
     private string? ReleaseNotes()
     {
@@ -375,7 +389,7 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
             try { restored = await Task.Run(() => service.RestoreOriginals(dcs, options)); }
             finally { _writing = null; }
             if (!restored.Complete) throw new InvalidOperationException("DCS could not be put back to stock first" + (restored.Conflicts.Count > 0 ? " (" + restored.Conflicts[0] + ")" : "") + ". Use Back to stock DCS, then go back.");
-            // From here DCS is stock: a failure says so, and the Overview shows nothing applied.
+            // From here DCS is stock: a failure says so, and Home shows nothing applied.
             static Exception LeftStock(Exception e) => e is IOException or UnauthorizedAccessException or InvalidOperationException or InvalidDataException or System.Text.Json.JsonException or System.ComponentModel.Win32Exception
                 ? new InvalidOperationException(e.Message.TrimEnd() + " DCS was put back to stock; Launch DCS applies your profile again.", e) : e;
             PendingRollback pending;
@@ -500,7 +514,7 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
     /// <summary>"NoWindow", "NotResponding" or "Crashed" once DCS has looked stuck for long enough to offer ending it; else null.</summary>
     private string? DcsStuck(bool running) => _stuck is null ? running ? _offlineStuck : null : _stuck.Read(running)?.ToString();
     /// <summary>The same as last read, without asking DCS again: every reply with the state carries it, so the top bar
-    /// and the Overview still say it after a command.</summary>
+    /// and Home still say it after a command.</summary>
     private string? DcsStuckLast(bool running) => !running ? null : _stuck is null ? _offlineStuck : _stuck.Last?.ToString();
     /// <summary>A DCS the offline verification's smoke test says is running (never set outside that host).</summary>
     private volatile bool _offlineDcs;
@@ -1241,7 +1255,7 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
     /// <summary>The offline verification's stand-in census (its smoke test picks it); the host never reads this PC's processes.</summary>
     private VramCensus? _offlineVram;
     /// <summary>Who holds video memory, read at every scan while DCS is closed (start, Rescan, before each launch): the
-    /// Overview's one line when programs that can be closed hold 1.5 GB or more (<see cref="VramCensusReader.Line"/>). Read only, off
+    /// Home's one line when programs that can be closed hold 1.5 GB or more (<see cref="VramCensusReader.Line"/>). Read only, off
     /// the UI thread; a census that fails leaves no line. The scan does not wait for it (<see cref="VramCensusCache"/>): the
     /// line reaches the page with the next DCS status poll once it lands.</summary>
     private void RefreshVram()

@@ -4,7 +4,7 @@ Run `DcsControl-<version>-Setup.exe` (recommended): it lets you choose the insta
 
 On this development PC the prerequisites are already present. Their missing-prerequisite installation branches have not been exercised on a clean Windows machine. For an offline PC, obtain the official Evergreen WebView2 standalone installer and C++ x64 runtime in advance. Do not substitute the Edge browser for WebView2 Runtime. The self-contained package includes .NET.
 
-Open **Guided setup** on the Overview (or at the top of the DCS & headset page):
+Open **Guided setup** on Home (or at the top of the DCS & headset page):
 
 1. **Choose**: the headset route (Pimax Play, Sboys/SteamVR or Quest 3 VD; the running route is preselected), the features (Engine Optimizations, CPU Boost, Quad Views, DLSS 5, frame generation; or Optimizations only for a monitor or another headset) and, for pipelines with Quad Views, eye-tracked or fixed focus. Your current quality values are kept. Changing routes clears a runtime override that belonged to the previous route.
 2. **Check**: the app checks files, runtime architecture, package hashes, the neural DLL signature/version, Sboys registration, SteamVR add-on blocking and the gaze bridge. Problems are listed first; passed checks and file paths are folded away and open by themselves when a path is the problem. DLSS 5 needs your signed NVIDIA nvngx_dlssnr.dll (tested contract 310.8). NVIDIA does not offer it for download on its own, and the app cannot provide it or point you to one. Nothing is written in this step.

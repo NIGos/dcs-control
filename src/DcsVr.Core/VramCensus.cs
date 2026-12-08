@@ -31,7 +31,7 @@ public sealed record VramCensus(long ResidentBytes, IReadOnlyList<VramHolder> Ho
 /// Before a flight: one census of who holds video memory (VRAM audit 2026-12-07, item B; the same D3DKMT query as
 /// tools\vram\vramsnap, in process). Without administrator rights D3DKMTQueryStatistics needs PROCESS_QUERY_INFORMATION,
 /// so this user's own programs are read exactly; dwm.exe, services and elevated programs come from the GPU Process Memory
-/// counter. The Overview shows one line only when programs that can be closed hold 1.5 GB or more, naming them.
+/// counter. Home shows one line only when programs that can be closed hold 1.5 GB or more, naming them.
 /// Read only: nothing is closed or changed.
 /// </summary>
 public static class VramCensusReader
@@ -125,7 +125,7 @@ public static class VramCensusReader
         return new(residentBytes, holders.OrderByDescending(h => h.Bytes).ToArray(), others, uncharged, read, fromCounters, vm, wsl);
     }
 
-    /// <summary>The Overview's line, or null: shown only when what can be closed (this pilot's programs read exactly, and
+    /// <summary>Home's line, or null: shown only when what can be closed (this pilot's programs read exactly, and
     /// WSL or another virtual machine) holds <see cref="LineThreshold"/> or more. Programs are grouped by name (a browser's
     /// processes together), the largest three named, with "wsl --shutdown" when WSL runs. dwm.exe, Windows, the headset
     /// software, services, DCS Control and other processes read only from the counter are never named and never reach the
@@ -270,7 +270,7 @@ public static class VramCensusReader
 /// <summary>
 /// The app's census before a flight, off the scan's path: every scan (start, Rescan, Launch DCS) used to wait for a full
 /// census (one D3DKMT query per process and the GPU Process Memory counter over every process), so Launch DCS waited for it
-/// too. Now a scan starts one in the background and goes on; the Overview's line appears when it lands. A census younger
+/// too. Now a scan starts one in the background and goes on; Home's line appears when it lands. A census younger
 /// than <see cref="MaxAge"/> is kept, and only one runs at a time. Read only, like the census itself.
 /// </summary>
 public sealed class VramCensusCache(Func<VramCensus?> provider, Func<DateTime>? clock = null, Action<Exception>? failed = null)

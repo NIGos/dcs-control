@@ -48,7 +48,7 @@ window.runWebSmoke = async function() {
     for (const [key] of ui.FEATURES) { const box = $('featureCheck-'+key); if (box.checked !== Boolean(features[key])) { box.checked = Boolean(features[key]); box.dispatchEvent(new Event('change',{bubbles:true})); } }
   }
   try {
-    check('Real WebView2 bridge bootstrap with the feature checklist',document.querySelectorAll('#featureList input[type=checkbox]').length === 5 && !$('profilePreset'));
+    check('Real WebView2 bridge bootstrap with the features on Home',document.querySelectorAll('#featureList input[data-feature]').length === 5 && $('homeChain').querySelectorAll('[data-feature]').length === 3 && $('homePerformance').querySelectorAll('[data-feature]').length === 2 && !$('profilePreset'));
     // Updates and What's new, against the host's fixtures (never the network): the settings record an earlier version,
     // so this version's notes open once at start; GitHub's fixture list offers the next patch version.
     { const until = async test => { for (let i = 0; i < 150 && !test(); i++) await sleep(20); return test(); };
@@ -63,11 +63,18 @@ window.runWebSmoke = async function() {
         check("What's new lays the notes out: an entry with its title, a Fixes section, code as code, nothing as markup",box.querySelectorAll('.note-item').length === 1 && item.querySelector('.note-title').textContent === 'Presets'
           && item.querySelector('p').textContent === 'A new Presets page, kept in presets.' && item.querySelector('p code').textContent === 'presets' && box.querySelector('h3.note-section').textContent === 'Fixes'
           && box.querySelectorAll('li').length === 2 && box.querySelector('li').textContent === 'One <b>fix</b>' && !box.querySelector('li b') && [...box.children].some(e => e.tagName === 'P' && e.querySelector('b')?.textContent === 'Loose bold')); }
-      check('Ko-fi is one quiet click away in three places: the rail, Help & support and What\'s new',$('railSupport').getAttribute('aria-label').includes('Ko-fi') && $('supportCard').closest('#page-support') && $('supportCardOpen').textContent.trim() === 'Ko-fi'
-        && $('whatsNewDialog').querySelector('[data-support]').textContent.includes('Ko-fi') && document.querySelectorAll('[data-support]').length === 3);
+      check('Ko-fi is one quiet click away in Help & support and What\'s new; the rail\'s Support opens a menu of the links links.json sets',$('railSupport').getAttribute('aria-haspopup') === 'true' && !$('railSupport').hasAttribute('data-support') && $('supportCard').closest('#page-support') && $('supportCardOpen').textContent.trim() === 'Ko-fi'
+        && $('whatsNewDialog').querySelector('[data-support]').textContent.includes('Ko-fi') && document.querySelectorAll('[data-support]').length === 2);
+      { $('railSupport').click(); const menu = $('supportMenu'), shown = [...menu.querySelectorAll('[data-link]')].filter(b => !b.hidden).map(b => b.dataset.link).join(',');
+        const open = !menu.hidden && $('railSupport').getAttribute('aria-expanded') === 'true', inView = (r => r.top >= 0 && r.bottom <= innerHeight && r.left >= 0 && r.right <= innerWidth)(menu.getBoundingClientRect());
+        document.body.click(); check('The Support menu lists Patreon first, then Ko-fi, YouTube and GitHub, in the window, says nothing is sent, and closes with a click elsewhere',open && inView && shown === 'patreon,kofi,youtube,github' && menu.querySelector('.support-item.main').dataset.link === 'patreon' && menu.textContent.includes('Nothing is sent from the app.') && menu.hidden && !/early access|preview/i.test(menu.textContent)); }
+      { const links = await ui.request('supportLinks'); let refused = '';
+        try { await ui.request('supportLink',{key:'kofi'}); } catch (e) { refused = e.message; }
+        let unknown = ''; try { await ui.request('supportLink',{key:'https://example.com'}); } catch (e) { unknown = e.message; }
+        check('The page learns only which links are set, never an address, and a link opens only from links.json',links.urls.patreon === true && links.urls.kofi === true && !JSON.stringify(links).includes('https:') && links.video.thumbnail === 'video-thumb.svg' && refused.includes('offline') && unknown === 'This link is not set in this version.'); }
       $('appVersionButton').click(); check("The rail's version number opens What's new again",await until(() => $('whatsNewDialog').open) && $('whatsNewTitle').textContent.includes(ui.state.version.split('-')[0]));
       $('whatsNewClose').click();
-      check('An available update shows a banner on the Overview and a dot on the version',await until(() => !$('updateBanner').hidden) && $('updateBannerText').textContent === `DCS Control ${short} is available`
+      check('An available update shows a banner on Home and a dot on the version',await until(() => !$('updateBanner').hidden) && $('updateBannerText').textContent === `DCS Control ${short} is available`
         && !$('railUpdate').hidden && ui.updates.update.version === next && ui.updates.update.canInstall && $('updateAuto').checked);
       check('Drafts, malformed tags and older releases are never offered',!ui.updates.update.version.startsWith('99.') && $('updateCheckStatus').textContent.includes(short));
       $('updateNotesOpen').click(); const box = $('updateNotes');
@@ -197,7 +204,7 @@ window.runWebSmoke = async function() {
     { const before = {runtime:ui.profile.runtime,quadViews:ui.profile.quadViews,frameGen:ui.profile.frameGen,neural:ui.profile.neuralRendering};
       document.querySelector('#routeSwitch [data-route="Desktop"]').click();
       ui.navigate('framegen'); const vrPageOpened = !$('page-framegen').hidden; ui.navigate('overview');
-      check('Optimizations only keeps the VR settings for later, hides their rows and pages and never opens them',!vrPageOpened && ui.profile.desktop === true && ui.profile.quadViews === before.quadViews && ui.profile.frameGen === before.frameGen && $('feature-quad').hidden && $('feature-dlss').hidden && $('feature-framegen').hidden && !$('feature-boost').hidden && $('nav-foveation').hidden && $('railGroup-foveation').hidden && $('nav-framegen').hidden && !$('nav-engine').hidden && ui.profile.name === 'Optimizations only' && ui.profile.id === 'desktop-optimizations');
+      check('Optimizations only keeps the VR settings for later, hides their rows and pages and never opens them',!vrPageOpened && ui.profile.desktop === true && ui.profile.quadViews === before.quadViews && ui.profile.frameGen === before.frameGen && $('feature-quad').hidden && $('feature-dlss').hidden && $('feature-framegen').hidden && !$('feature-boost').hidden && $('featureGroup-vr').hidden && $('nav-foveation').hidden && !$('railGroup-foveation').hidden && !$('nav-dlss').hidden && $('nav-framegen').hidden && !$('nav-engine').hidden && $('homeHeadsetTitle').textContent === 'Sound' && [...$('pipeline').querySelectorAll('[data-row]')].map(r => r.dataset.row).join() === 'audio' && $('homeOutput').hidden && ui.profile.name === 'Optimizations only' && ui.profile.id === 'desktop-optimizations');
       // 0.7.4: DLSS improvements work on a monitor, with or without Engine Optimizations: the DLSS page stays with them alone.
       { ui.navigate('dlss'); const dlssShown = !$('page-dlss').hidden && !$('nav-dlss').hidden;
         const vrHidden = ['dlssMissing','dlssControls','dlssProcessing','foveatedDlssControls','stereoFocusControls','neuralAdvanced'].every(id => $(id).hidden);
@@ -205,8 +212,8 @@ window.runWebSmoke = async function() {
         const usable = !$('setting-dlssImprovements').hidden && !$('input-dlssImprovements').disabled, presetsHidden = $('setting-focusDlssPreset').hidden && $('setting-peripheryDlssPreset').hidden;
         edit('engineOptimizations',eo); ui.navigate('overview');
         check('Optimizations only keeps the DLSS page with DLSS improvements alone, usable without Engine Optimizations; the VR cards and the presets are hidden',dlssShown && vrHidden && usable && presetsHidden); }
-      { const title = $('dashStatus').querySelector('.dash-main b').textContent, vrOn = ui.featureState(ui.profile);
-        check('With Optimizations only the Overview title names only what runs on a monitor',(vrOn.quad || vrOn.framegen || vrOn.dlss) && title.includes(' · Optimizations only · ') && !/Quad Views|DLSS 5|Foveated|Frame generation/.test(title)); }
+      { const title = $('dashStatus').querySelector('.dash-main b').textContent, runs = ui.runsWith(ui.profile), vrOn = ui.featureState(ui.profile);
+        check('With Optimizations only, what runs names only what runs on a monitor, and Home\'s status title does not repeat it',(vrOn.quad || vrOn.framegen || vrOn.dlss) && runs.startsWith('Optimizations only · ') && !/Quad Views|DLSS 5|Foveated|Frame generation/.test(runs) && !title.includes('Optimizations only')); }
       { const found = query => { $('searchInput').value = query; $('searchInput').dispatchEvent(new Event('input')); return [...$('searchResults').querySelectorAll('b')].map(b => b.textContent); };
         $('searchOpen').click();
         const panel = found('headset panel'), keys = found('in-flight keys'), focus = found('not applied'), helpers = found('small dcs window');
@@ -232,15 +239,27 @@ window.runWebSmoke = async function() {
         const expected = ui.profile.desktop && VR_PAGES.includes(g.page) ? 'overview' : g.page;
         if (page !== expected || $('page-'+expected).hidden) wrong.push(g.name); }
       check('The Feature guide has a card per feature, each with its benefit and an Open button that leads to its page'+(wrong.length ? ' ('+wrong.join(', ')+')' : ''),cards.length >= 10 && cards.length === shown.length && cards.every(c => c.querySelector('.guide-impact') && c.querySelector('[data-guide-page]')) && !wrong.length); ui.navigate('overview'); }
-    // Overview: launch status, the four feature tiles and the last flight, read from the fixture's logs.
+    // Home: launch status, the features and the last flight, read from the fixture's logs.
     ui.navigate('overview');
     { const result = await ui.request('lastFlight'), f = result.flight;
       check('Last flight is read from the logs: headset frames, 2x/3x share, frame time, DLSS 5, CPU Boost and the terrain prefetch fix',!result.running && f && f.closed && f.dcsPid === 4242 && f.headset.seconds > 60 && f.headset.averageFps > 80 && f.framegen.seconds2x > 0 && f.framegen.seconds3x > 0 && f.frameTime.p90Ms >= f.frameTime.p50Ms && f.dlss5.state === 'ran' && (f.dlss5.version === null || /^\d+\.\d+/.test(f.dlss5.version)) && f.dlss5.toggles === 2 && f.dlss5.onAtExit === true && !f.dlss5.error && f.boost.moved === 3 && f.boost.errors.length === 1 && f.prefetch.skippedPercent > 90);
       check('Last flight reads the engine optimizations from the module log: all on after the warm-up, none turned off',f.engine && f.engine.on === 18 && f.engine.configured === 18 && !f.engine.turnedOff.length && !f.engine.offSeconds && f.engine.warmupSeconds === 95);
       check('Last flight reads 3D headphone audio from the module log: on, 32 sounds at 0.21 ms',f.audio && f.audio.state === 'running' && f.audio.sounds === 32 && Math.abs(f.audio.costMs - 0.21) < 1e-9 && f.audio.hrtf === 'default' && f.audio.headTracking === true && !f.audio.backoffs);
       ui.loadFlight(0); await sleep(150);
-      check('Overview shows the last flight as one compact card, with 3D audio',$('flightBody').querySelectorAll('.flight-item').length === 8 && $('flightBody').textContent.includes('32 sounds · 0.21 ms p99') &&$('flightBody').textContent.includes('18 of 18 parts running') && $('flightBody').textContent.includes('warm-up 2 min') &&$('flightTitle').textContent.includes('min') && $('flightBody').textContent.includes('3×') && /DLSS 5\s*Ran/.test($('flightBody').textContent));
-      check('Overview opens with the launch status and the checks in one line, without a separate list of problems',!$('overviewNotes') && $('dashStatus').querySelector('.dash-main b') && $('dashStatus').querySelector('.dash-chip') && $('featureList').querySelectorAll('.feature').length >= 5 && $('featureList').closest('#page-overview')); }
+      { const cells = [...$('flightStrip').querySelectorAll('.flight-cell')].map(c => c.querySelector('small').textContent+'='+c.querySelector('b').textContent), folded = $('flightBody').hidden;
+        $('flightDetails').click(); const opened = !$('flightBody').hidden && $('flightDetails').getAttribute('aria-expanded') === 'true'; $('flightDetails').click();
+        check('Home shows the last flight as one strip (length, frame rate with the frame generation it mostly used, smoothness), its details behind Details, with 3D audio'+' ('+cells.join('; ')+')',cells.length === 3 && /^Length=\d+min$/.test(cells[0]) && /^Frame rate=\d+FPS · mostly 2× generated$/.test(cells[1]) && /^Smoothness=\d+%of the time at 90 Hz$/.test(cells[2]) && folded && opened && $('flightBody').hidden
+          && $('flightBody').querySelectorAll('.flight-item').length === 8 && $('flightBody').textContent.includes('32 sounds · 0.21 ms p99') &&$('flightBody').textContent.includes('18 of 18 parts running') && $('flightBody').textContent.includes('warm-up 2 min') && !$('flightTitle').textContent.includes('min') && $('flightBody').textContent.includes('3×') && /DLSS 5\s*Ran/.test($('flightBody').textContent)); }
+      check('Home opens with the launch status and the checks in one line, without a separate list of problems',!$('overviewNotes') && $('dashStatus').querySelector('.dash-main b') && $('dashStatus').querySelector('.dash-chip') && $('featureList').querySelectorAll('.feature').length >= 5 && $('featureList').closest('#page-overview')); }
+    { await sleep(150); const side = $('homeSide'), ids = () => [...side.querySelectorAll('.home-card:not([hidden]), .home-tip')].map(c => c.id.replace('homeCard-','')).join();
+      const before = ids(); ui.supportPrompt = true; const withSupport = ids(), bannerHidden = $('supportBanner').hidden, support = $('homeCard-support').textContent;
+      side.querySelector('[data-hide-card=news]').click(); const hiddenNews = ids(), remembered = (localStorage.getItem('homeHiddenCards') || '').includes('news');
+      side.querySelector('[data-unhide-cards]').click(); const back = ids();
+      side.querySelector('[data-hide-card=support]').click();
+      const bullets = ui.newsBullets('# 9.9.9\n\n## Compatibility\n\n- **DCS** 2.9\n\n## Added\n\n- **One** (page): text.\n- **One** again.\n- Plain bullet\n\n## Changed\n\n- **Two.** text\n\n## Fixed\n\n- **Three** text\n- **Four** text\n\n## Saved profiles\n\n- **Five** text');
+      check('Home\'s side column: What\'s new, the video, help and a tip; the support card only when its note is due, never with the banner; a hidden card stays hidden until Show hidden cards'+' ('+before+' / '+withSupport+')',before === 'news,video,help,tip' && withSupport === 'support,news,video,help,tip' && bannerHidden && support.includes('Patreon') && support.includes('Ko-fi') && support.includes("Don't show again") && hiddenNews === 'support,video,help,tip' && remembered && back === withSupport && ids() === before && !ui.supportPrompt
+        && side.querySelector('.home-video img').getAttribute('src') === 'video-thumb.svg' && $('homeCard-news').textContent.includes('Fixture notes') && $('homeCard-help').textContent.includes('Report a problem') && $('homeCard-help').textContent.includes('User manual')
+        && bullets.join('|') === 'One|Changed: Two|Fixed: Three|Fixed: Four'); }
     edit('fpsLimit','MatchRefresh'); edit('headsetRefreshHz',90); edit('frameGen','Nvidia');
     check('OFXR matching mode with frames only when needed lets DCS render up to 90 FPS at 90 Hz',$('cadenceMetrics').textContent.includes('90 FPS'));
     edit('frameGenAdaptiveCadence',false);
@@ -287,7 +306,7 @@ window.runWebSmoke = async function() {
     check('Smoke runs at the 1320 x 920 verification size',innerWidth === 1320 && innerHeight === 920);
     const panelSizes = () => { const t = document.querySelector('.topbar'); return ` (content ${t.scrollWidth} px in ${t.clientWidth} px; ` + [...t.children].map(c => (c.className || c.tagName)+' '+Math.round(c.getBoundingClientRect().width)).join(', ') + ')'; };
     check('Top bar fits with every feature on: route, status and Launch DCS in one line, nothing under the window buttons'+(panelFits() ? '' : panelSizes()),panelFits() && $('statusTitle').getBoundingClientRect().width > 0 && $('featureList').querySelectorAll('.feature').length >= 5);
-    check('Each feature is one card: switch, name, a short state that wraps and a chevron',ui.FEATURES.every(([key]) => { const row = $('feature-'+key), summary = $('featureSummary-'+key); return row.querySelector('input[type=checkbox]') && row.querySelector('.feature-open') && summary.closest('label') && getComputedStyle(summary).whiteSpace === 'normal' && getComputedStyle(row.querySelector('input')).appearance === 'none' && summary.title === summary.textContent; }));
+    check('Each feature is one card or row: a switch, and its name with a short state that wraps, opening its page',ui.FEATURES.every(([key]) => { const row = $('feature-'+key), summary = $('featureSummary-'+key), name = summary.closest('.home-name'); return row.querySelector('input.switch[data-feature]') && name?.dataset.openPage && getComputedStyle(summary).whiteSpace === 'normal' && getComputedStyle(row.querySelector('input')).appearance === 'none' && summary.title.startsWith(summary.textContent) && !/^(On|Off) · /.test(summary.textContent); }));
     check('Dependency notes are short and only where they apply',[...document.querySelectorAll('#featureList .feature-note span')].every(n => n.textContent.length <= 40) && $('featureNotes-framegen').textContent === '' && $('featureNotes-boost').textContent === '');
     // Compact settings: segmented choices, short help with More, fold values, folded program lists, toggle lists, density.
     { const SEGMENTED_S1 = ['quadViews','gaze','foveaSource','frameGen','frameGenFactor','frameGenPassThrough','fpsLimit','nvidiaFlowScale','flowPreset','boostDcsPriority'];
@@ -612,15 +631,23 @@ window.runWebSmoke = async function() {
       check('With Frame generation the headset panel switch gives way to a line saying the panel is always on',ui.profile.desktop || (ui.profile.frameGen !== 'Off' ? $('setting-headsetPanel').hidden && !$('headsetPanelAlways').hidden : !$('setting-headsetPanel').hidden && $('headsetPanelAlways').hidden)); }
     // The draft on screen is saved a moment after an edit, so it survives an app restart.
     edit('quadSharpening',.62); await sleep(900); check('The draft is saved after an edit',ui.savedDraft === JSON.stringify(ui.draft()));
-    check('Profile name follows the route and the checked features',ui.profile.name === 'Pimax · Quad Views + DLSS 5 + Frame generation + CPU Boost' && ui.profile.id === 'pimax-qv-dlss5-fg-boost' && $('profileName').textContent === ui.profile.name);
-    check('Overview shows a CPU Boost card next to the other features',$('feature-boost').closest('#page-overview') && $('feature-boost').classList.contains('on'));
-    check('Overview shows Perception, Visual realism and Keys & headset panel as a tile group in VR (three, so the row does not wrap), and 3D audio in its own Sound group',$('pipeline').querySelectorAll('.stage-group.extra:not(.sound) .stage').length === 3 && $('pipeline').querySelectorAll('.stage-group.sound .stage').length === 1 && $('pipeline').querySelector('.stage-group.sound [data-page=audio]').classList.contains('on') === Boolean(ui.profile.binauralAudio) &&$('pipeline').querySelector('.stage-group.extra [data-page=osd]').classList.contains('on') === (ui.profile.frameGen !== 'Off' || Boolean(ui.profile.headsetPanel)));
+    check('Profile name follows the route and the checked features',ui.profile.name === 'Pimax · Quad Views + DLSS 5 + Frame generation + CPU Boost' && ui.profile.id === 'pimax-qv-dlss5-fg-boost');
+    check('Home shows CPU Boost under Performance, next to Engine Optimizations',$('feature-boost').closest('#homePerformance') && $('feature-engine').closest('#homePerformance') && $('feature-boost').classList.contains('on'));
+    { const rows = [...$('pipeline').querySelectorAll('[data-row]')], row = id => $('pipeline').querySelector(`[data-row=${id}]`), panelSwitch = row('osd').querySelector('[data-home-field=headsetPanel]');
+      check('Home shows Perception, Visual realism, Audio and the headset panel under In the headset, in the rail\'s order; Audio and the panel with their switch',rows.map(r => r.dataset.row).join() === 'pupil,visual,audio,osd' && $('homeHeadsetTitle').textContent === 'In the headset' && row('audio').classList.contains('on') === Boolean(ui.profile.binauralAudio) && row('osd').classList.contains('on') === (ui.profile.frameGen !== 'Off' || Boolean(ui.profile.headsetPanel)) && panelSwitch.disabled === (ui.profile.frameGen !== 'Off') && row('pupil').querySelector('.home-state') && !row('pupil').querySelector('input'));
+      const audioWas = Boolean(ui.profile.binauralAudio), sw = () => $('pipeline').querySelector('[data-home-field=binauralAudio]');
+      sw().click(); const flipped = Boolean(ui.profile.binauralAudio) === !audioWas && $('input-binauralAudio').checked === !audioWas && sw().checked === !audioWas;
+      sw().click(); check('Audio\'s switch on Home changes the same setting as its page, both ways',flipped && Boolean(ui.profile.binauralAudio) === audioWas && $('input-binauralAudio').checked === audioWas); }
+    { const rail = [...$('navigation').children].map(e => e.classList.contains('rail-group') ? '|'+e.textContent : e.id.replace('nav-','')).join(' ');
+      check('The rail has Home\'s groups in Home\'s order'+' ('+rail+')',rail === 'overview presets guide |Performance engine boost |Image foveation dlss framegen |In the headset pupil visual audio osd |Setup setup diagnostics |Help support recovery' && $('nav-overview').textContent.startsWith('Home')); }
+    { const out = $('homeOutput'), p = ui.profile;
+      check('Under the Image steps: what reaches the headset, from the refresh rate and the frame limit'+' ('+out.textContent+')',out.hidden || /^In the headset up to [\d.,]+ FPS at [\d.,]+ Hz$/.test(out.textContent)); }
     edit('quadViews','PimaxNative');
-    check('DLSS 5 with Quad Views keeps the bundled provider and the focus adapter, explained in one short note',ui.profile.quadViews === 'QuadViewsFoveated' && ui.profile.quadFocusAdapter && $('featureNotes-quad').textContent.includes("can't host") && $('featureNotes-quad').textContent.length < 60 && $('input-quadViews').querySelector('[value=PimaxNative]').disabled);
+    check('DLSS 5 with Quad Views keeps the bundled provider and the focus adapter, explained in one short note',ui.profile.quadViews === 'QuadViewsFoveated' && ui.profile.quadFocusAdapter && $('featureNotes-quad').textContent.includes("can't run with DLSS 5") && $('featureNotes-quad').textContent.length < 60 && $('input-quadViews').querySelector('[value=PimaxNative]').disabled);
     check('DLSS 5 without its runtime file asks for it inline',ui.profile.neuralRuntimePath || $('featureNotes-dlss').textContent.includes('Select file'));
     edit('foveaSource','PimaxPlay'); ui.navigate('foveation'); await waitIdle();
     { const box = $('pimaxFovea'), shown = [...box.querySelectorAll('.pimax-controls dt')].map((dt,i) => dt.textContent+' '+box.querySelectorAll('.pimax-controls dd')[i].textContent).join(', ');
-      check('Pimax Play values replace the focus fields, read-only, in Pimax Play units',['pimaxHorizontalFov','pimaxVerticalFov','pimaxVerticalOffset','pimaxHorizontalOffset','quadFocusScale','pimaxPeripheral','foveaWidth','foveaHeight'].every(f => $('setting-'+f).hidden) && !box.hidden && box.textContent.includes(window.offlineFixture.pimaxMode+' mode') && shown === expectedControls && $('featureSummary-quad').textContent.includes("from Pimax Play's settings: "+expectedShort));
+      check('Pimax Play values replace the focus fields, read-only, in Pimax Play units',['pimaxHorizontalFov','pimaxVerticalFov','pimaxVerticalOffset','pimaxHorizontalOffset','quadFocusScale','pimaxPeripheral','foveaWidth','foveaHeight'].every(f => $('setting-'+f).hidden) && !box.hidden && box.textContent.includes(window.offlineFixture.pimaxMode+' mode') && shown === expectedControls && /focus \d+% × \d+% from Pimax Play$/.test($('featureSummary-quad').textContent));
       check('The conversion is folded away under its own heading',!box.textContent.includes('WRITES') && box.querySelector('details.pimax-details') && !box.querySelector('details.pimax-details').open && box.querySelector('details.pimax-details summary').textContent === 'How bundled Quad Views reproduces this' && box.querySelector('details.pimax-details').textContent.includes('percentage shown in Pimax Play') && box.querySelector('details.pimax-details').textContent.includes((fineFixture ? '2624 × 3976' : '2014 × 1988')+' px')); }
     // The real focus size is on the page wherever it comes from Pimax Play; a Pimax preset is rendered as measured, under its name.
     { const box = $('pimaxFovea'), pct = (w,h) => Math.round(w*100)+'% × '+Math.round(h*100)+'% of the view', more = ui.fields.find(x => x.path === 'foveaSource').detail;
@@ -631,7 +658,7 @@ window.runWebSmoke = async function() {
       Object.assign(ui.state.pimax,{preset:true,presetName:'Balanced',level:1,short:'preset Balanced',presetNote:'Balanced as measured.',mismatch:null,capNote:null,converted:Object.assign({},saved.converted,{width:.3123,height:.3216,focusScale:1.1,peripheralScale:.32,transition:true,clamped:false,asymmetric:false,nativeWidth:.3123,nativeHeight:.3216,preset:'Balanced',fixedWidth:.4573,fixedHeight:.4546})}); const gazeBefore = ui.profile.gaze; ui.profile.gaze = 'EyeTracked'; show();
       const e = ui.effectiveFovea(ui.profile);
       check('A Pimax preset is rendered by bundled Quad Views: its name, its focus size and its resolutions',e.pimax && e.w === .3123 && e.h === .3216 && e.focus === 1.1 && e.periphery === .32 && box.querySelector('.pimax-head b').textContent === 'Pimax · Quad View preset Balanced' && $('pimaxFocusSize').textContent === 'Focus area: 31% × 32% of the view, with eye tracking.' && box.textContent.includes('Balanced as measured.') && !box.querySelector('.warn') && !box.querySelector('.pimax-controls'));
-      check('The Coverage preview and the Overview name the preset and its focus size',$('coverageDetail').textContent === 'Pimax preset Balanced · focus 31% × 32% of the view' && $('coverageFocus').textContent.startsWith('Focus 31% × 32%') && $('featureSummary-quad').textContent.endsWith('Pimax preset Balanced · focus 31% × 32% of the view'));
+      check('The Coverage preview and Home name the preset and its focus size',$('coverageDetail').textContent === 'Pimax preset Balanced · focus 31% × 32% of the view' && $('coverageFocus').textContent.startsWith('Focus 31% × 32%') && $('featureSummary-quad').textContent.endsWith('Pimax Balanced · focus 31% × 32%'));
       ui.profile.gaze = 'Fixed'; show();
       check('With a fixed focus the preset has its larger size, the one measured without eye tracking',ui.effectiveFovea(ui.profile).w === .4573 && ui.effectiveFovea(ui.profile).h === .4546 && $('pimaxFocusSize').textContent === 'Focus area: 46% × 45% of the view, with a fixed focus.' && $('coverageDetail').textContent === 'Pimax preset Balanced · focus 46% × 45% of the view');
       ui.profile.gaze = gazeBefore;
@@ -651,7 +678,7 @@ window.runWebSmoke = async function() {
       edit('foveaSource','Profile'); check('This profile shows the editable focus fields in Pimax Quick units',!$('setting-pimaxHorizontalFov').hidden && !$('setting-quadFocusScale').hidden && $('setting-foveaWidth').hidden && $('pimaxFovea').hidden && $('input-pimaxHorizontalFov').value === String(Math.round(before.w*100)));
       check('Showing a profile in Pimax units changes none of its values',ui.profile.foveaWidth === before.w && ui.profile.foveaHeight === before.h && ui.profile.quadFocusScale === before.c && ui.profile.peripheralScale === before.p);
       edit('pimaxHorizontalFov',33); edit('pimaxVerticalFov',33); edit('quadFocusScale',120); edit('pimaxPeripheral',20);
-      check('Quick 33% × 33% · 120% · 20% maps exactly like Pimax Quick',ui.profile.foveaWidth === .33 && ui.profile.foveaHeight === .33 && ui.profile.quadFocusScale === 1.2 && ui.profile.peripheralScale === .1981 && $('featureSummary-quad').textContent.endsWith('33% × 33% · 120% · 20%'));
+      check('Quick 33% × 33% · 120% · 20% maps exactly like Pimax Quick',ui.profile.foveaWidth === .33 && ui.profile.foveaHeight === .33 && ui.profile.quadFocusScale === 1.2 && ui.profile.peripheralScale === .1981 && $('featureSummary-quad').textContent.endsWith('focus 33% × 33%'));
       edit('pimaxHorizontalFov',43); edit('pimaxVerticalFov',66); check('Fine 33/10 · 33/33 is Quick 43% × 66% here',ui.profile.foveaWidth === .43 && ui.profile.foveaHeight === .66);
       check('The focus fields reach no further than the 90% bundled Quad Views renders',ui.effectiveFovea(ui.profile).w <= .9);
       // Vertical offset (GitHub #24): next to Vertical FOV under Set here, in Pimax Play's Vertical Offset units; the preview moves the focus area.
@@ -699,7 +726,7 @@ window.runWebSmoke = async function() {
       check('Checks lists the problem once under Must fix, one line with a link to the list it names',row && row.querySelector('[data-reveal=freeVramApps]') && getComputedStyle(row.querySelector('.check-line')).whiteSpace === 'nowrap' && fix.filter(r => r.textContent.includes('CPU Boost app lists')).length === 1);
       check('Checks groups Must fix, Check yourself and OK, with OK folded',$('checkGroups').querySelector('.check-group.check-fix h3').textContent.includes('Must fix') && $('checkGroups').querySelector('.check-group.check-check h3').textContent.includes('Check yourself') && (!$('checkGroups').querySelector('details.check-ok') || !$('checkGroups').querySelector('details.check-ok').open));
       row.querySelector('.check-line').click(); check('A click shows the whole text',row.classList.contains('expanded'));
-      ui.navigate('overview'); check('Overview counts what to fix and links to Checks',$('dashStatus').querySelector('.dash-chip.fix[data-open-page=diagnostics]')?.textContent.includes('must fix')); }
+      ui.navigate('overview'); check('Home counts what to fix and links to Checks',$('dashStatus').querySelector('.dash-chip.fix[data-open-page=diagnostics]')?.textContent.match(/^\d+ things? to fix$/)); }
     // The same message for CPU Boost's Background apps opens that list, inside the closed Other programs fold.
     { const boost = ui.profile.cpuBoost, move = ui.profile.boostMoveBackgroundApps, apps = (ui.profile.boostBackgroundApps || []).join('\n'), fold = $('setting-boostBackgroundApps').closest('details');
       edit('cpuBoost',true); edit('boostMoveBackgroundApps',true); edit('boostBackgroundApps','steam'); await ui.run('refresh');
@@ -726,11 +753,11 @@ window.runWebSmoke = async function() {
       edit('neuralRendering',false); edit('foveatedDlss',true); edit('quadFocusScale',150); edit('quadSharpening',.456789123456); edit('quadEdgeBlend',.15); edit('flowPreset','Slow'); edit('bidirectionalFlow',true); edit('nvidiaFlowScale',100);
       // DLSS off would bring back the Pimax native provider picked earlier: this route test uses the bundled one.
       edit('quadViews','QuadViewsFoveated');
-      check(route+' with Quad Views Foveated Super Resolution stays off and hidden, so DLSS is off',!ui.profile.foveatedDlss && !ui.profile.quadFocusAdapter && $('foveatedDlssControls').hidden && !$('featureCheck-dlss').checked && $('featureSummary-dlss').textContent === 'Off · original image');
+      check(route+' with Quad Views Foveated Super Resolution stays off and hidden, so DLSS is off',!ui.profile.foveatedDlss && !ui.profile.quadFocusAdapter && $('foveatedDlssControls').hidden && !$('featureCheck-dlss').checked && $('featureSummary-dlss').textContent === 'Original image');
       edit('fpsLimit','Custom'); edit('renderedFpsCap',47.5); edit('disableDcsVSync',true);
       check(route+' custom quality retained',ui.profile.quadSharpening === .456789123456 && ui.profile.flowPreset === 'Slow');
-      check(route+' the focus area says it comes from Pimax Play\'s settings',ui.profile.foveaSource === 'PimaxPlay' && $('featureSummary-quad').textContent.includes("from Pimax Play's settings") && $('input-foveaSource').querySelector('[value=PimaxPlay]').textContent === 'From Pimax Play (recommended)');
-      check(route+' before the first launch the status says changes apply at launch',$('statusTitle').textContent === 'Changes apply at launch' && !$('launch').disabled && !$('apply').disabled && $('openRecovery').hidden);
+      check(route+' the focus area says it comes from Pimax Play\'s settings',ui.profile.foveaSource === 'PimaxPlay' && $('featureSummary-quad').textContent.includes('from Pimax Play') && $('input-foveaSource').querySelector('[value=PimaxPlay]').textContent === 'From Pimax Play (recommended)');
+      check(route+' before the first launch the status says changes apply at launch',$('statusTitle').textContent === 'Changes apply at launch' && !$('launch').disabled && !$('apply').disabled && $('openRecovery').hidden && $('dashStatus').querySelector('.dash-main b').textContent === 'Not applied yet');
       await ui.run('preview'); check(route+' Review files lists every file read-only, with nothing to approve',ui.plan.files.length > 5 && !('token' in ui.plan) && !$('page-diagnostics').hidden && $('plannedFiles').children.length === ui.plan.files.length && !ui.state.launchReady && ui.state.originals.count === 0 && ui.state.status.includes('Launch DCS backs up the originals'));
       check(route+' Quad Views without DLSS 5 deploys no Cheeky file',!ui.plan.files.some(f => /CheekyFoveatedDLSS/i.test(f.path)));
       check(route+' review reads Pimax Play and reports it in Pimax Play units',ui.state.status.includes(ui.state.pimax.summary) && ui.state.pimax.summary.startsWith('Pimax Play · '+window.offlineFixture.pimaxMode+': Center Resolution 113%, Peripheral Resolution 20%') && ui.state.report.includes('Focus area from Pimax Play') && ui.plan.foveaStamp === ui.state.pimax.stamp);
@@ -744,15 +771,15 @@ window.runWebSmoke = async function() {
       check(route+' Recovery shows one Original files card with every changed file and one Back to stock DCS button',$('originals').querySelectorAll('.originals-card').length === 1 && $('originals').textContent.includes(firstCount+' files changed by DCS Control') && $('originals').querySelectorAll('.original-file').length === firstCount && !!$('restoreOriginals') && !!$('openBackups') && !$('originals').querySelector('[data-restore]'));
       ui.navigate('overview');
       check(route+' the applied draft reads Ready to fly, with Back to stock DCS one click away',ui.matchesApplied() && $('statusTitle').textContent === 'Ready to fly' && $('statusDot').classList.contains('ready') && $('apply').disabled && !$('launch').disabled && !$('openRecovery').hidden && !$('openRecovery').disabled);
-      check(route+' Overview says Ready to fly, titled with what runs at the next launch',$('dashStatus').classList.contains('ready') && $('dashStatus').querySelector('.dash-main b').textContent === 'Ready to fly · Next launch · '+ui.runsWith(ui.profile) && $('resetApplied').hidden);
-      edit('quadSharpening',.33); check(route+' an edited draft offers Undo changes',!$('resetApplied').hidden && $('dashStatus').classList.contains('changes') && $('dashStatus').querySelector('.dash-main b').textContent.startsWith('Changes apply at launch · Next launch · ') && $('dashStatus').textContent.includes('Launch DCS applies them') && !!$('dashStatus').querySelector('[data-reset-applied]'));
-      $('resetApplied').click(); check(route+' Undo changes brings back the applied profile',ui.matchesApplied() && $('resetApplied').hidden && $('statusTitle').textContent === 'Ready to fly');
+      check(route+' Home says All set and what is on; the top bar keeps Ready to fly',$('statusTitle').textContent === 'Ready to fly' && $('dashStatus').classList.contains('ready') && $('dashStatus').querySelector('.dash-main b').textContent === 'All set' && / on\. Launch DCS starts DCS with them\.$|^DCS runs as it is\./.test($('dashStatus').querySelector('.dash-main p').textContent) && !$('dashStatus').querySelector('[data-reset-applied]') && !$('dashStatus').textContent.includes('Applied:'));
+      edit('quadSharpening',.33); check(route+' an edited draft offers Undo changes, once',$('dashStatus').classList.contains('changes') && $('dashStatus').querySelector('.dash-main b').textContent === 'Ready to launch' && $('dashStatus').textContent.includes('Launch DCS applies them') && document.querySelectorAll('[data-reset-applied]').length === 1);
+      $('dashStatus').querySelector('[data-reset-applied]').click(); check(route+' Undo changes brings back the applied profile',ui.matchesApplied() && !$('dashStatus').querySelector('[data-reset-applied]') && $('statusTitle').textContent === 'Ready to fly');
       { const appliedOptions = ui.state.appliedOptions, appliedDcs = ui.state.appliedDcs;
         check(route+' the applied DCS install and options.lua are known to the page',Boolean(appliedOptions && appliedDcs));
         edit('options',appliedOptions.toUpperCase().replace(/\\/g,'/')); check(route+' the same options.lua spelled differently is still Ready to fly',ui.matchesApplied());
         edit('options',appliedOptions.replace(/options\.lua$/i,'other\\options.lua'));
-        check(route+' another options.lua is a change, not Ready to fly',!ui.matchesApplied() && $('statusTitle').textContent === 'Changes apply at launch' && !$('resetApplied').hidden);
-        $('resetApplied').click(); check(route+' Undo changes brings back the applied options.lua',ui.matchesApplied() && $('input-options').value === appliedOptions && $('statusTitle').textContent === 'Ready to fly'); }
+        check(route+' another options.lua is a change, not Ready to fly',!ui.matchesApplied() && $('statusTitle').textContent === 'Changes apply at launch' && !!$('dashStatus').querySelector('[data-reset-applied]'));
+        $('dashStatus').querySelector('[data-reset-applied]').click(); check(route+' Undo changes brings back the applied options.lua',ui.matchesApplied() && $('input-options').value === appliedOptions && $('statusTitle').textContent === 'Ready to fly'); }
       const appliedCount = ui.state.originals.count, appliedAt = ui.state.originals.lastActionAt; $('launch').click(); await waitIdle();
       check(route+' Launch with no changes writes nothing and launches the applied profile',ui.state.originals.count === appliedCount && ui.state.originals.lastActionAt === appliedAt && ui.state.appliedProfile === firstApplied && ui.state.status.startsWith('Offline verification') && ui.state.report.startsWith('The applied profile is up to date.'));
       edit('quadSharpening',.44); await ui.run('refresh');
@@ -770,7 +797,7 @@ window.runWebSmoke = async function() {
       // DCS running (reported by the 4 s poll): Launch, Apply and Restore lock.
       ui.state.dcsRunning = true; ui.refreshWorkflow();
       { const draftWas = ui.profile.frameGen; edit('frameGen',draftWas === 'Off' ? 'Nvidia' : 'Off');
-        check(route+' while DCS runs the Overview names what was applied, not the draft',$('dashStatus').querySelector('.dash-main b').textContent === 'In DCS now · '+ui.runsWith(ui.state.appliedDraft) && ui.runsWith(ui.state.appliedDraft) !== ui.runsWith(ui.profile));
+        check(route+' while DCS runs Home names what was applied when the switches say otherwise, and folds its side column away',$('dashStatus').querySelector('.dash-main b').textContent === 'Flying now' && $('dashStatus').querySelector('.dash-main small').textContent === 'In DCS now: '+ui.runsWith(ui.state.appliedDraft).split(' · ').slice(1).join(' · ') && ui.runsWith(ui.state.appliedDraft) !== ui.runsWith(ui.profile) && $('home').classList.contains('dcs-running') && getComputedStyle($('homeSide')).display === 'none');
         edit('frameGen',draftWas); ui.refreshWorkflow(); }
       check(route+' while DCS runs Launch, Launch in 2D, Apply and Restore are locked',$('statusTitle').textContent === 'DCS is running' && $('launch').disabled && $('launch2d').disabled && $('apply').disabled && $('openRecovery').disabled && $('restoreOriginals').disabled);
       ui.state.dcsRunning = false; ui.refreshWorkflow(); check(route+' Launch unlocks when DCS closes',!$('launch').disabled && $('statusTitle').textContent === 'Ready to fly');
@@ -957,15 +984,15 @@ window.runWebSmoke = async function() {
     edit('quadViews','QuadViewsFoveated'); edit('foveatedDlss',true);
     check('With Quad Views Foveated Super Resolution never turns on, and the focus adapter follows DLSS 5',!ui.profile.foveatedDlss && ui.profile.quadFocusAdapter === Boolean(ui.profile.neuralRendering) && !$('featureSummary-dlss').textContent.includes('Foveated'));
     await ui.run('refresh'); $('toast').hidden = true;
-    // Presets: named copies kept by the app; every edit goes into the active one. The Overview button switches and saves
+    // Presets: named copies kept by the app; every edit goes into the active one. The button next to Home's title switches and saves
     // a new one; the Presets page manages them.
     { ui.navigate('overview'); const until = async test => { for (let i = 0; i < 250 && !test(); i++) await sleep(20); return test(); };
       const act = async fn => { fn(); await sleep(40); await waitIdle(); }, saved = async () => { await sleep(900); return until(() => $('presetSaved').textContent === 'Saved'); };
       const names = () => ui.state.presets.items.join('|'), before = ui.profile.quadSharpening, card = name => $('presetCards').querySelector(`[data-name="${name}"]`), press = (name,what) => card(name).querySelector(`[data-act=${what}]`).click();
       const typeIn = (name,value) => act(() => { const form = card(name).querySelector('form'); form.querySelector('input').value = value; form.requestSubmit(); });
-      check('Presets start empty: the Overview button says None, and the Presets page explains what a preset is',$('presetName').textContent === 'None' && $('presetList').textContent.includes('No presets yet') && $('profileName').hidden && $('presetCards').textContent.includes('No presets yet') && $('navState-presets').hidden);
+      check('Presets start empty: the button next to Home\'s title says None, and the Presets page explains what a preset is',$('presetName').textContent === 'None' && $('presetButton').closest('.page-heading') && !$('headingPreset').hidden && $('presetList').textContent.includes('No presets yet') && $('presetCards').textContent.includes('No presets yet') && $('navState-presets').hidden);
       $('presetMenu').open = true; $('presetNew').click(); const formOpen = !$('presetForm').hidden; await act(() => { $('presetInput').value = 'Day: flying?'; $('presetForm').requestSubmit(); });
-      check('Save as a new preset (Overview) keeps the settings under a clean name and makes it the active one',formOpen && ui.state.presets.active === 'Day flying' && names() === 'Day flying' && $('presetName').textContent === 'Day flying' && $('presetForm').hidden);
+      check('Save as a new preset (Home) keeps the settings under a clean name and makes it the active one',formOpen && ui.state.presets.active === 'Day flying' && names() === 'Day flying' && $('presetName').textContent === 'Day flying' && $('presetForm').hidden);
       edit('quadSharpening',.21); const savedDay = await saved();
       ui.navigate('presets'); $('presetPageNew').click(); const pageForm = !$('presetPageForm').hidden; await act(() => { $('presetPageInput').value = 'Night'; $('presetPageForm').requestSubmit(); });
       edit('quadSharpening',.44); const savedNight = await saved();
@@ -985,7 +1012,7 @@ window.runWebSmoke = async function() {
       press('Day flying','use'); await sleep(60);
       check('Using a preset while the settings on screen are in none warns first',ui.matchesApplied() || (card('Day flying').querySelector('.preset-error').textContent.includes('will be replaced') && card('Day flying').querySelector('[data-act=use]').textContent === 'Use anyway' && ui.profile.quadSharpening === .44 && ui.state.presets.active === null));
       document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'})); edit('quadSharpening',before); await saved(); }
-    // A DCS that looks stuck: the Overview says so and offers to end it, with a second click (GitHub #21).
+    // A DCS that looks stuck: Home says so and offers to end it, with a second click (GitHub #21).
     { ui.navigate('overview'); const poll = async data => { const r = await ui.request('dcsStatus',data); ui.state.dcsRunning = r.dcsRunning; ui.state.dcsStuck = r.dcsStuck || null; ui.renderDashboard(); return r; };
       const fine = await poll({simulate:true}), noOffer = !$('dashStatus').querySelector('[data-end-dcs]');
       const stuck = await poll({simulate:true, stuck:'NoWindow'}), button = () => $('dashStatus').querySelector('[data-end-dcs]');
@@ -1001,8 +1028,8 @@ window.runWebSmoke = async function() {
         && !line().querySelector('button,a') && !/dwm|pi_server/.test(line().textContent) && document.documentElement.scrollWidth <= innerWidth;
       await ui.request('dcsStatus',{simulate:true}); await ui.run('refresh'); ui.state.dcsRunning = true; ui.renderDashboard(); const running = !line();
       await ui.request('dcsStatus',{simulate:false, vram:null}); ui.state.dcsRunning = false; await ui.run('refresh'); ui.renderDashboard();
-      check('Before a flight the Overview names the programs holding video memory in one line, not dwm or the headset software, and says nothing while DCS runs or below 1.5 GB',none && shown && running && !line()); }
-    // The same on every other page, in the top bar: a pilot is rarely on the Overview when DCS hangs (GitHub #21). The
+      check('Before a flight Home names the programs holding video memory in one line, not dwm or the headset software, and says nothing while DCS runs or below 1.5 GB',none && shown && running && !line()); }
+    // The same on every other page, in the top bar: a pilot is rarely on Home when DCS hangs (GitHub #21). The
     // page's own poll reads it here, as it does every 4 seconds.
     { ui.navigate('support'); const end = $('statusEndDcs'), dot = $('statusDot'), bar = () => $('statusTitle').textContent+'|'+$('status').textContent;
       const poll = async data => { await ui.request('dcsStatus',data); await ui.pollDcs(); };
@@ -1015,15 +1042,15 @@ window.runWebSmoke = async function() {
       await poll({stuck:'Crashed'});
       check('A DCS that crashed and still shows its crash window is named in the top bar, with End DCS next to it',bar() === 'DCS has crashed|Its crash window is still open.' && shown(end) && end.textContent === 'End DCS' && dot.classList.contains('stuck'));
       await poll({stuck:'NoWindow'});
-      check('On a page other than the Overview the top bar says DCS has no window, with its dot marked and End DCS on the line',$('page-overview').hidden && bar() === 'DCS has no window|It still runs in the background.'
+      check('On a page other than Home the top bar says DCS has no window, with its dot marked and End DCS on the line',$('page-overview').hidden && bar() === 'DCS has no window|It still runs in the background.'
         && shown(end) && end.textContent === 'End DCS' && dot.classList.contains('stuck') && !dot.classList.contains('error') && $('launch').disabled && document.documentElement.scrollWidth <= innerWidth);
       await ui.run('refresh');
       check('It is still said after a command (the state carries it)',ui.state.dcsStuck === 'NoWindow' && bar().startsWith('DCS has no window|') && shown(end));
       end.click(); const asked = end.textContent === 'End DCS? Click again' && ui.state.dcsRunning;
       document.body.click(); const takenBack = end.textContent === 'End DCS' && ui.state.dcsRunning;
-      // One question for both places: asked in the top bar, the Overview's button shows it too.
+      // One question for both places: asked in the top bar, Home's button shows it too.
       end.click(); ui.navigate('overview'); const shared = $('dashStatus').querySelector('[data-end-dcs]')?.textContent === 'End DCS? Click again'; ui.navigate('support');
-      check('End DCS in the top bar asks once, a click elsewhere takes the question back, and the Overview shows the same question',asked && takenBack && shared && end.textContent === 'End DCS? Click again');
+      check('End DCS in the top bar asks once, a click elsewhere takes the question back, and Home shows the same question',asked && takenBack && shared && end.textContent === 'End DCS? Click again');
       end.click(); await sleep(60); await waitIdle();
       check('The second click in the top bar ends DCS and the top bar is free again',!ui.state.dcsRunning && end.hidden && !dot.classList.contains('stuck') && !bar().startsWith('DCS ') && !(await ui.request('dcsStatus',{})).dcsRunning);
       await poll({simulate:true, stuck:'NoWindow'}); const again = bar().startsWith('DCS has no window|') && shown(end);
