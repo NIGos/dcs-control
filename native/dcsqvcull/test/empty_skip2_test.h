@@ -375,6 +375,47 @@ inline void RunAnswer() {
   ResetForTests();
 }
 
+// Audit 2026-12-08 M6: the "other" callers' return addresses, the top 4 logged once (EmptySkip2's log window).
+inline void RunOtherCallers() {
+  using namespace eskiplive;
+  ResetForTests();
+  const Image img = MakeImage();
+  const uint8_t* B = img.base();
+  g_caller.Set(B, B + 0x1000, B + 0x1100);
+  FakeIm2 fim(2, 0x1234);
+  const int offs[5] = {0x1196, 0x11a0, 0x11b0, 0x11c0, 0x11d0};
+  const int counts[5] = {50, 40, 30, 20, 10};
+  for (int k = 0; k < 5; ++k)
+    for (int i = 0; i < counts[k]; ++i) (void)Answer2(true, fim.im(), 0, 0, B + offs[k]);
+  const uint64_t others = c2_otherCaller.load();
+  auto line = [] {
+    StartReportCapture();
+    eskiplive::Tick(true, true, true);  // a log window (EmptySkip2 asked; nothing installs here: no DCS module)
+    return StopReportCapture();
+  };
+  std::string first;
+  for (int w = 0; w < 3 && first.find("other callers") == std::string::npos; ++w) first += line();
+  const std::string again = line() + line() + line();
+  std::string want;
+  for (int k = 0; k < 4; ++k) {
+    char e[96];
+    snprintf(e, sizeof e, "%s%p (no module) x%d", k ? ", " : "", static_cast<const void*>(B + offs[k]), counts[k]);
+    want += e;
+  }
+  char fifth[48];
+  snprintf(fifth, sizeof fifth, "%p", static_cast<const void*>(B + offs[4]));
+  const size_t at = first.find("other callers");
+  const std::string got = at == std::string::npos ? std::string() : first.substr(at, first.find('\n', at) - at);
+  printf("  other callers: %llu counted; line: %s\n", (unsigned long long)others, got.empty() ? "(none)" : got.c_str());
+  Check(others == 150 && got.find(want) != std::string::npos && got.find(fifth) == std::string::npos,
+        "empty skip2 other callers: the top 4 return addresses, most frequent first, in one line");
+  Check(again.find("other callers") == std::string::npos, "empty skip2 other callers: the line is written once");
+  eskiplive::Tick(false, false, false);
+  g_v2UninstallReq = false;
+  g_caller.Clear();
+  ResetForTests();
+}
+
 // ---- DCS's own build: vt[8] / vt[6] resolved by RTTI and .pdata, their slot-30 call sites --------------------------
 inline void RunDcsImage() {
   const std::wstring bin = dcsinstall::Bin();
@@ -1139,6 +1180,126 @@ inline void RunLiveTable() {
   W.Release();
 }
 
+// ---- WARP: the payload's other hooks on the watch's slots (audit 2026-12-08 I1) -------------------------------------
+// W1's predicated water block (w1_water.h BeginUnpred, every frame with [Water] SkipHiddenWater on) puts its
+// UpdateSubresource hook over the watch's thunk. Unregistered, every check in the block was a gap (V2OnGap ->
+// BumpData) and every arm was refused. GPU pass timing's copy / update hooks and the D3D meter's ExecuteCommandList /
+// SwapDeviceContextState hooks (one forward variable per context table) sit there the same way.
+inline void RunCotenants() {
+  Warp W;
+  if (!W.Make()) {
+    QvSkip("empty skip2 co-tenants: no WARP device\n");
+    return;
+  }
+  using namespace eswatch;
+  ID3D11DeviceContext* c = W.c;
+  ID3D11Buffer* norm = W.Buf(16, D3D11_USAGE_DEFAULT, D3D11_BIND_CONSTANT_BUFFER, 0);
+  const uint32_t z4[4] = {};
+  c->UpdateSubresource(norm, 0, nullptr, z4, 0, 0);
+  void** const vt = *reinterpret_cast<void***>(c);
+  ResetCountersForTests();
+  UnwatchAll();
+  g_onWrite = &eolive::V2OnWrite, g_onGap = &eolive::V2OnGap;
+  ID3D11Predicate* pr = nullptr;
+  D3D11_QUERY_DESC qd{D3D11_QUERY_OCCLUSION_PREDICATE, 0};
+  W.d->CreatePredicate(&qd, &pr);
+  if (pr) c->Begin(pr), c->End(pr);
+  w1::Ctx* const saveW1 = w1::g_ctx;
+  w1::g_ctx = c;
+  {
+    using namespace eskiplive;
+    ResetForTests();
+    g_on = true, g_v2 = true, g_gate.SetOn(true), g_pass = 1, g_v2Ctx = c;
+    eskiplive::FrameStepV2(c, true);  // installs the watch, the read-back slot
+    const Cam cam = TestCam();
+    std::vector<uint8_t> b10, b11;
+    eskiplivetest::CamBytes(cam, b10, b11);
+    std::vector<Obj> obj;
+    std::vector<Lod> lod;
+    const uint32_t l5[1] = {5};
+    auto one = [](uint32_t) { return uint64_t(1); };
+    g_dataGen = 7;
+    g_gate.Publish(0, ProofOf(cam, 7, 5, 1, obj, lod));
+    // W1's block open over the watch: its hook at the head of UpdateSubresource, our thunk its original
+    const bool began = pr && w1::BeginUnpred(pr);
+    const int sU = DcsQv_ContextSlot("UpdateSubresource");
+    const bool w1Head = began && vt[sU] == reinterpret_cast<void*>(&w1::H_Upd) && w1::g_origUpd == g_thunk[wUpdate];
+    const bool chk = eswatch::Check(c);
+    const int arm = ArmChainV2(l5, 1, eskip::kArmed, b10, b11, nullptr, one);
+    if (began) w1::EndUnpred();
+    printf("  W1 block: began=%d head=%d check=%d arm=%d gen=%llu gaps=%llu\n", began ? 1 : 0, w1Head ? 1 : 0, chk ? 1 : 0,
+           arm, (unsigned long long)g_dataGen.load(), (unsigned long long)c_gaps.load());
+    Check(began && w1Head && chk && arm == eskip::kArmed && g_dataGen.load() == 7,
+          "empty skip2 co-tenants: W1's water block open over the watch: a covered check and an arm (no gap, generation kept)");
+    Check(vt[sU] == g_thunk[wUpdate] && Covered() && eswatch::Check(c),
+          "empty skip2 co-tenants: W1's block closed: our thunk back at the head, covered");
+    ResetForTests();
+  }
+  // GPU pass timing's hooks over CopyResource / CopySubresourceRegion / UpdateSubresource (its re-arm takes the slot's
+  // entry, our thunk, as its original)
+  {
+    const int ops[3] = {gpt::kCopyResource, gpt::kCopySubresourceRegion, gpt::kUpdateSubresource};
+    void* saveOrig[3];
+    int slot[3];
+    for (int i = 0; i < 3; ++i) {
+      slot[i] = DcsQv_ContextSlot(gpt::kSlotNames[ops[i]]);
+      saveOrig[i] = gpt::g_orig[ops[i]];
+      gpt::g_orig[ops[i]] = vt[slot[i]];
+      d3ds::WriteTablePointer(&vt[slot[i]], gpt::kHooks[ops[i]]);
+    }
+    const uint64_t g0 = c_gaps.load();
+    const bool a = eswatch::Check(c), b = eswatch::Check(c);
+    ID3D11Buffer* t = W.Srv(64, 4);
+    Watch(4, t, kInst);
+    uint8_t bytes[64] = {};
+    g_onWrite = &OnW, g_onGap = &OnG;
+    g_recs.clear();
+    c->UpdateSubresource(t, 0, nullptr, bytes, 0, 0);
+    const bool seen = Last(4, kUpdate, 0, 64);
+    Watch(4, nullptr, kInst);
+    SafeRel(t);
+    for (int i = 0; i < 3; ++i) {
+      d3ds::WriteTablePointer(&vt[slot[i]], gpt::g_orig[ops[i]]);
+      gpt::g_orig[ops[i]] = saveOrig[i];
+    }
+    printf("  gpu pass timing over the thunks: check %d %d, gaps %llu, upload seen %d (last gap: %s)\n", a ? 1 : 0, b ? 1 : 0,
+           (unsigned long long)(c_gaps.load() - g0), seen ? 1 : 0, g_lastGap);
+    Check(a && b && c_gaps.load() == g0 && seen,
+          "empty skip2 co-tenants: GPU pass timing's copy / update hooks over the thunks: covered, an upload through "
+          "them seen");
+  }
+  // the D3D meter's ExecuteCommandList / SwapDeviceContextState hooks: their forward variable is the table's own
+  {
+    const int n0 = d3ds::g_vtblCount.load();
+    void** const v0 = d3ds::g_vtbl[0];
+    void* const oE = d3ds::g_origs[0][d3ds::kExecuteCommandList];
+    void* const oS = d3ds::g_origs[0][d3ds::kSwapDeviceContextState];
+    const int sE = DcsQv_ContextSlot("ExecuteCommandList"), sS = DcsQv_ContextSlot("SwapDeviceContextState");
+    d3ds::g_vtbl[0] = vt;
+    d3ds::g_origs[0][d3ds::kExecuteCommandList] = vt[sE];
+    d3ds::g_origs[0][d3ds::kSwapDeviceContextState] = vt[sS];
+    d3ds::g_vtblCount = 1;
+    eswatch::Check(c);  // a toggle d3d11 made since (WARP flushes on its own): repaired before this part
+    d3ds::WriteTablePointer(&vt[sE], d3ds::kHooks[d3ds::kExecuteCommandList]);
+    d3ds::WriteTablePointer(&vt[sS], d3ds::kHooks[d3ds::kSwapDeviceContextState]);
+    const uint64_t g0 = c_gaps.load(), r0 = c_refused.load();
+    const bool a = eswatch::Check(c), b = eswatch::Check(c);
+    d3ds::WriteTablePointer(&vt[sE], d3ds::g_origs[0][d3ds::kExecuteCommandList]);
+    d3ds::WriteTablePointer(&vt[sS], d3ds::g_origs[0][d3ds::kSwapDeviceContextState]);
+    d3ds::g_vtblCount = n0, d3ds::g_vtbl[0] = v0;
+    d3ds::g_origs[0][d3ds::kExecuteCommandList] = oE, d3ds::g_origs[0][d3ds::kSwapDeviceContextState] = oS;
+    Check(a && b && c_gaps.load() == g0 && c_refused.load() == r0 && eswatch::Check(c),
+          "empty skip2 co-tenants: the D3D meter's ExecuteCommandList / Swap hooks over the thunks (per-table forward): "
+          "covered, nothing refused");
+  }
+  eswatch::Uninstall();
+  w1::g_ctx = saveW1;
+  ResetCountersForTests();
+  g_onWrite = nullptr, g_onGap = nullptr;
+  SafeRel(pr), SafeRel(norm);
+  W.Release();
+}
+
 // ---- the recorders' convention (deferred_rec.h "List writes"): every buffer write recorded into a list goes to a
 // tagged buffer. Verified by hooking the deferred context's write entries while the constant-buffer ring runs in each
 // of its modes; a write into an untagged buffer is counted (and a deliberate one must be). A new write site that
@@ -1249,6 +1410,335 @@ inline void RunRingWritesTagged() {
   W.Release();
 }
 
+// Audit 2026-12-08 I2: a Present between two frames' chains. DXGI's Present flushes DCS's immediate context, which writes
+// d3d11's "after flush" entries over the toggled slots inside a call the watch does not see.
+struct PresentRig {
+  HWND wnd = nullptr;
+  ID3D11Device* d = nullptr;
+  ID3D11DeviceContext* c = nullptr;
+  IDXGISwapChain* sc = nullptr;
+  bool Make() {
+    wnd = CreateWindowExW(0, L"STATIC", L"eskip2 present", WS_POPUP, 0, 0, 64, 64, nullptr, nullptr, nullptr, nullptr);
+    if (!wnd) return false;
+    DXGI_SWAP_CHAIN_DESC sd{};
+    sd.BufferDesc.Width = 64, sd.BufferDesc.Height = 64, sd.BufferDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    sd.SampleDesc.Count = 1, sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT, sd.BufferCount = 2;
+    sd.OutputWindow = wnd, sd.Windowed = TRUE, sd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+    return SUCCEEDED(D3D11CreateDeviceAndSwapChain(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION,
+                                                   &sd, &sc, &d, nullptr, &c)) &&
+           sc && d && c;
+  }
+  void Release() {
+    SafeRel(sc), SafeRel(c), SafeRel(d);
+    if (wnd) DestroyWindow(wnd), wnd = nullptr;
+  }
+};
+inline void RunPresentBoundary() {
+  PresentRig P;
+  if (!P.Make()) {
+    QvSkip("empty skip2 present: no WARP swap chain\n");
+    P.Release();
+    return;
+  }
+  using namespace eskiplive;
+  ID3D11DeviceContext* const c = P.c;
+  ResetForTests();
+  eswatch::ResetCountersForTests();
+  eswatch::UnwatchAll();
+  eswatch::g_onWrite = &eolive::V2OnWrite, eswatch::g_onGap = &eolive::V2OnGap;
+  g_on = true, g_v2 = true, g_gate.SetOn(true), g_pass = 1, g_v2Ctx = c;
+  FrameStepV2(c, true);  // the watch in
+  const Cam cam = TestCam();
+  std::vector<uint8_t> b10, b11;
+  eskiplivetest::CamBytes(cam, b10, b11);
+  std::vector<Obj> obj;
+  std::vector<Lod> lod;
+  const uint32_t l5[1] = {5};
+  auto one = [](uint32_t) { return uint64_t(1); };
+  g_dataGen = 7;
+  g_gate.Publish(0, ProofOf(cam, 7, 5, 1, obj, lod));
+  const int arm1 = ArmChainV2(l5, 1, eskip::kArmed, b10, b11, nullptr, one);
+  g_chainList = nullptr, g_armedCascade = -1;
+  // the frame ends: something drawn, then Present (DXGI flushes the context)
+  ID3D11Texture2D* bb = nullptr;
+  ID3D11RenderTargetView* rtv = nullptr;
+  if (SUCCEEDED(P.sc->GetBuffer(0, IID_PPV_ARGS(&bb))) && bb) P.d->CreateRenderTargetView(bb, nullptr, &rtv);
+  const float col[4] = {0.2f, 0.3f, 0.4f, 1.0f};
+  if (rtv) c->ClearRenderTargetView(rtv, col);
+  void** const vt = *reinterpret_cast<void***>(c);
+  void* before[eswatch::kSlots];
+  for (int i = 0; i < eswatch::kSlots; ++i) before[i] = eswatch::g_slot[i] >= 0 ? vt[eswatch::g_slot[i]] : nullptr;
+  const uint64_t gaps0 = eswatch::c_gaps.load();
+  const HRESULT hr = P.sc->Present(0, 0);
+  int changed = 0;
+  for (int i = 0; i < eswatch::kSlots; ++i) changed += eswatch::g_slot[i] >= 0 && vt[eswatch::g_slot[i]] != before[i];
+  // the next frame: its first top-level pass (the frame step checks), then its chain
+  FrameStepV2(c, true);
+  const uint64_t gaps1 = eswatch::c_gaps.load();
+  const int arm2 = ArmChainV2(l5, 1, eskip::kArmed, b10, b11, nullptr, one);
+  printf("  present: hr=0x%08lx, arm before %d, %d watched entries changed by Present, gaps at the next frame %llu, "
+         "data generation %llu, arm after %d (lost: %s)\n",
+         static_cast<unsigned long>(hr), arm1, changed, (unsigned long long)(gaps1 - gaps0),
+         (unsigned long long)g_dataGen.load(), arm2, eswatch::kLostName[eswatch::g_lastLostKind]);
+  // Result (WARP, 2026-12-08): Present leaves d3d11's NORMAL entries in the watched slots (it toggles and calls through
+  // them inside DXGI). At the next frame that state cannot be told from DCS having written through them after the
+  // Present, so the frame boundary must stay a gap: a repair there without one would be unsound. Only a hook around
+  // Present itself (only DXGI / d3d11 / overlay code runs inside, never a write of DCS's terrain buffers) could make it
+  // a toggle point; the payload has none. Pinned here: a Present that changes the watched entries is a gap, the arm
+  // with the old proof refused.
+  const bool sound = changed > 0 ? gaps1 > gaps0 && arm2 != eskip::kArmed && g_dataGen.load() > 7
+                                 : gaps1 == gaps0 && arm2 == eskip::kArmed;
+  Check(SUCCEEDED(hr) && arm1 == eskip::kArmed && sound,
+        "empty skip2 present: a Present that changes the watched entries is a gap at the next frame (the old proof "
+        "refused); none that does not");
+  SafeRel(rtv), SafeRel(bb);
+  eswatch::Uninstall();
+  eswatch::ResetCountersForTests();
+  eswatch::g_onWrite = nullptr, eswatch::g_onGap = nullptr;
+  ResetForTests();
+  P.Release();
+}
+
+// Audit 2026-12-08 I2: Quad Views' SwapDeviceContextState round trip inside every xrEndFrame. A state swap changes no
+// buffer: no gap, and a watched write made in the swapped state is seen. Another context table (a state for another
+// interface) is a gap, and so is its return.
+inline void RunSwapToggle() {
+  Warp W;
+  if (!W.Make()) {
+    QvSkip("empty skip2 swap: no WARP device\n");
+    return;
+  }
+  ID3D11Device1* d1 = nullptr;
+  ID3D11DeviceContext1* c1 = nullptr;
+  ID3DDeviceContextState* st = nullptr;
+  W.d->QueryInterface(IID_PPV_ARGS(&d1));
+  W.c->QueryInterface(IID_PPV_ARGS(&c1));
+  const D3D_FEATURE_LEVEL fl = W.d->GetFeatureLevel();
+  if (d1) d1->CreateDeviceContextState(0, &fl, 1, D3D11_SDK_VERSION, __uuidof(ID3D11Device1), nullptr, &st);
+  if (!d1 || !c1 || !st) {
+    QvSkip("empty skip2 swap: no ID3D11Device1 / context state\n");
+    SafeRel(st), SafeRel(c1), SafeRel(d1);
+    W.Release();
+    return;
+  }
+  using namespace eswatch;
+  ID3D11DeviceContext* const c = W.c;
+  ResetCountersForTests();
+  UnwatchAll();
+  g_onWrite = &OnW, g_onGap = &OnG;
+  g_recs.clear();
+  const bool in = eswatch::Install(c) && eswatch::Check(c);
+  ID3D11Buffer* t = W.Buf(64, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0);
+  Watch(4, t, kInst);
+  uint8_t bytes[64] = {};
+  // a bare round trip (Quad Views' swap in and out): no gap, still covered
+  const uint64_t g0 = c_gaps.load();
+  ID3DDeviceContextState* prev = nullptr;
+  c1->SwapDeviceContextState(st, &prev);
+  c1->SwapDeviceContextState(prev, nullptr);
+  SafeRel(prev);
+  const uint64_t gBare = c_gaps.load() - g0;
+  const bool bareCovered = eswatch::Check(c);
+  // a watched write in the swapped state: seen (on WARP d3d11 rewrites its Map entry inside that write: the swap back
+  // then finds an entry lost outside a toggle point, a gap; conservative, not counted against the round trip)
+  c1->SwapDeviceContextState(st, &prev);
+  c->UpdateSubresource(t, 0, nullptr, bytes, 0, 0);
+  c1->SwapDeviceContextState(prev, nullptr);
+  SafeRel(prev);
+  const bool seen = Last(4, kUpdate, 0, 64);
+  eswatch::Check(c);
+  const bool covered = eswatch::Check(c);
+  printf("  swap round trip: bare: gaps %llu, covered %d; with a watched write: seen %d (last gap: %s), covered after %d\n",
+         (unsigned long long)gBare, bareCovered ? 1 : 0, seen ? 1 : 0, g_lastGap, covered ? 1 : 0);
+  Check(in && gBare == 0 && bareCovered && seen && covered,
+        "empty skip2 swap: a SwapDeviceContextState round trip is no gap; a watched write in the swapped state is seen");
+  // another context table (a stand-in: a copy of the table with d3d11's own entries, as a state for another interface
+  // would bring): a gap while it is in, and when ours comes back; covered at the check after that
+  void** const vt = *reinterpret_cast<void***>(c);
+  static void* other[200];
+  memcpy(other, vt, sizeof other);
+  for (int i = 0; i < kSlots; ++i) other[g_slot[i]] = g_orig[i];
+  const uint64_t g1 = c_gaps.load();
+  *reinterpret_cast<void***>(c) = other;
+  c->UpdateSubresource(t, 0, nullptr, bytes, 0, 0);  // not seen: through the other table
+  const bool awayCovered = eswatch::Check(c);
+  *reinterpret_cast<void***>(c) = vt;
+  const bool backCovered = eswatch::Check(c);
+  const bool thenCovered = eswatch::Check(c);
+  const uint64_t gAway = c_gaps.load() - g1;
+  printf("  another table: covered while in %d, at its return %d, after %d; gaps %llu\n", awayCovered ? 1 : 0,
+         backCovered ? 1 : 0, thenCovered ? 1 : 0, (unsigned long long)gAway);
+  Check(!awayCovered && !backCovered && thenCovered && gAway >= 2,
+        "empty skip2 swap: another context table: a gap while it is in and when ours comes back");
+  Watch(4, nullptr, kInst);
+  SafeRel(t);
+  eswatch::Uninstall();
+  ResetCountersForTests();
+  g_onWrite = nullptr, g_onGap = nullptr;
+  SafeRel(st), SafeRel(c1), SafeRel(d1);
+  W.Release();
+}
+
+// Audit 2026-12-08 I2: the second give-up. Chains seen, none armed for g_noArmGiveUpSec of chain time: the watch goes,
+// one log line; a chain armed in time keeps it.
+inline void RunNoArmGiveUp() {
+#ifdef DCSQV_ESKIP_NOARM_GIVEUP
+  Warp W;
+  if (!W.Make()) {
+    QvSkip("empty skip2 no-arm give-up: no WARP device\n");
+    return;
+  }
+  using namespace eskiplive;
+  ID3D11DeviceContext* const c = W.c;
+  auto fresh = [&] {
+    ResetForTests();
+    eswatch::Uninstall();
+    eswatch::ResetCountersForTests();
+    eswatch::UnwatchAll();
+    eswatch::g_onWrite = &eolive::V2OnWrite, eswatch::g_onGap = &eolive::V2OnGap;
+    g_on = true, g_v2 = true, g_gate.SetOn(true), g_pass = 1, g_v2Ctx = c;
+    FrameStepV2(c, true);  // the watch in (the no-arm clock starts)
+  };
+  const Cam cam = TestCam();
+  std::vector<uint8_t> b10, b11;
+  eskiplivetest::CamBytes(cam, b10, b11);
+  std::vector<Obj> obj;
+  std::vector<Lod> lod;
+  const uint32_t l5[1] = {5};
+  auto one = [](uint32_t) { return uint64_t(1); };
+  // 1. chains armed in time: the watch stays
+  fresh();
+  g_noArmGiveUpSec = 0.3;
+  g_dataGen = 7;
+  g_gate.Publish(0, ProofOf(cam, 7, 5, 1, obj, lod));
+  int armed = 0;
+  for (ULONGLONG t0 = GetTickCount64(); GetTickCount64() - t0 < 800;) {
+    FrameStepV2(c, true);
+    armed += ArmChainV2(l5, 1, eskip::kArmed, b10, b11, nullptr, one) == eskip::kArmed;
+    g_chainList = nullptr, g_armedCascade = -1;
+    Sleep(20);
+  }
+  const bool kept = eswatch::g_live.load() && !eswatch::g_gaveUp.load() && armed > 10;
+  // 2. chains seen, none armed (their inputs never whole): taken out once, one line
+  fresh();
+  g_noArmGiveUpSec = 0.3;
+  StartReportCapture();
+  int seen = 0;
+  for (ULONGLONG t0 = GetTickCount64(); eswatch::g_live.load() && GetTickCount64() - t0 < 3000; ++seen) {
+    (void)ArmChainV2(l5, 1, eskip::kStale, b10, b11, nullptr, one);
+    Sleep(10);
+  }
+  const int after = ArmChainV2(l5, 1, eskip::kArmed, b10, b11, nullptr, one);
+  (void)ArmChainV2(l5, 1, eskip::kStale, b10, b11, nullptr, one);
+  const std::string log = StopReportCapture();
+  size_t lines = 0;
+  for (size_t at = log.find("no chain armed for"); at != std::string::npos; at = log.find("no chain armed for", at + 1)) ++lines;
+  const bool out = !eswatch::g_live.load() && eswatch::g_gaveUp.load() && after == eskip::kCover;
+  // 3. a pause without chains (a menu) does not count
+  fresh();
+  g_noArmGiveUpSec = 0.3;
+  (void)ArmChainV2(l5, 1, eskip::kStale, b10, b11, nullptr, one);
+  Sleep(1300);  // no chains
+  (void)ArmChainV2(l5, 1, eskip::kStale, b10, b11, nullptr, one);
+  const bool paused = eswatch::g_live.load();
+  printf("  no-arm give-up: armed in time %d (kept %d); none armed: %d chains, out %d, lines %zu, stale reason %d; "
+         "a pause kept %d\n", armed, kept ? 1 : 0, seen, out ? 1 : 0, lines,
+         log.find("inputs not fresh=") != std::string::npos ? 1 : 0, paused ? 1 : 0);
+  Check(kept, "empty skip2 no-arm give-up: chains armed in time keep the watch");
+  Check(out && lines == 1 && log.find("inputs not fresh=") != std::string::npos,
+        "empty skip2 no-arm give-up: chains seen, none armed for the limit: the watch out for the session, one line with "
+        "the refusals");
+  Check(paused, "empty skip2 no-arm give-up: a pause without chains is not counted");
+  eswatch::Uninstall();
+  eswatch::ResetCountersForTests();
+  eswatch::g_onWrite = nullptr, eswatch::g_onGap = nullptr;
+  ResetForTests();
+  W.Release();
+#else
+  Check(false, "empty skip2 no-arm give-up: not in this build (audit 2026-12-08 I2)");
+#endif
+}
+
+// Audit 2026-12-08 M4: a mission reload may render on a new thread. The hook answers only on g_rtThread, learnt at the
+// first arm; the frame step takes it again, so the new render thread is the one answered.
+inline void RunRenderThreadReload() {
+  Warp W;
+  if (!W.Make()) {
+    QvSkip("empty skip2 render thread: no WARP device\n");
+    return;
+  }
+  using namespace eskiplive;
+  ResetForTests();
+  g_on = true, g_v2 = true;
+  DWORD oldId = 0;
+  std::thread first([&] {  // the first mission's render thread: an arm (no pass open: refused) learns it
+    oldId = GetCurrentThreadId();
+    (void)ArmChainV2(nullptr, 0, eskip::kArmed, std::vector<uint8_t>(), std::vector<uint8_t>(), nullptr,
+                     [](uint32_t) { return uint64_t(1); });
+  });
+  first.join();
+  const DWORD learnt = g_rtThread;  // (a plain read: compiles on the old DWORD too)
+  g_v2 = false;  // the frame step only (nothing installed)
+  FrameStepV2(W.c, true);  // the reloaded mission's first frame, on this thread
+  const DWORD now = g_rtThread;
+  printf("  render thread: first %lu learnt %lu, after the reload's frame step %lu (this thread %lu)\n", oldId, learnt, now,
+         GetCurrentThreadId());
+  Check(learnt == oldId && now == GetCurrentThreadId(),
+        "empty skip2 render thread: a mission reload on a new render thread: the frame step takes the new thread");
+  ResetForTests();
+  W.Release();
+}
+
+// Audit 2026-12-08 M2: EmptySkip2 turned off live. Its key off makes vbsp::Wanted() false, so early_shaders.h's boundary
+// stepped nothing any more and the watch stayed in DCS's table (likewise a mission reset asked meanwhile). The pending
+// take-down and reset run at the next top-level pass begin whatever Wanted() says.
+inline void RunOffWithoutWanted() {
+  Warp W;
+  if (!W.Make()) {
+    QvSkip("empty skip2 off live: no WARP device\n");
+    return;
+  }
+  using namespace eskiplive;
+  ResetForTests();
+  eswatch::ResetCountersForTests();
+  eswatch::UnwatchAll();
+  ID3D11DeviceContext* const savedCtx = eshd::g_ctx;
+  ID3D11Device* const savedDev = eshd::g_dev;
+  const uint64_t savedFrame = ptiming::g_execFrame.load();
+  eshd::g_ctx = W.c, eshd::g_dev = W.d;
+  g_on = true, g_v2 = true, g_gate.SetOn(true);
+  FrameStepV2(W.c, true);  // the watch in
+  const bool in = eswatch::g_live.load();
+  eskiplive::Tick(false, false, false);  // the key goes off (the worker's tick): the render thread is asked to take the watch out
+  const bool asked = g_v2UninstallReq.load(), wanted = vbsp::Wanted();
+  static char fakePass[64] = {};
+  void* const pass = fakePass;
+  eshd::g_passLabel[pass] = "EmptySkip2OffTestPass";
+  eshd::g_passSsao[pass] = false;
+  ptiming::g_execFrame = savedFrame + 1000;
+  eshd::OnBoundaryBody(pass, true, 0);
+  eshd::OnBoundaryBody(pass, false, 0);
+  const bool out = !eswatch::g_live.load() && !g_v2UninstallReq.load();
+  eolive::g_missionReq = true;  // a mission event with nothing on
+  const uint64_t m0 = eolive::c_missionResets.load();
+  ptiming::g_execFrame = savedFrame + 1001;
+  eshd::OnBoundaryBody(pass, true, 0);
+  eshd::OnBoundaryBody(pass, false, 0);
+  const bool reset = !eolive::g_missionReq.load() && eolive::c_missionResets.load() == m0 + 1;
+  printf("  off live: watch in %d, take-down asked %d, Wanted %d, watch out at the next pass %d, mission reset run %d\n",
+         in ? 1 : 0, asked ? 1 : 0, wanted ? 1 : 0, out ? 1 : 0, reset ? 1 : 0);
+  Check(in && asked && !wanted && out,
+        "empty skip2 off live: with nothing else wanting the step, the next top-level pass begin takes the watch out");
+  Check(reset, "empty skip2 off live: a mission event with nothing on is reset at the next top-level pass begin");
+  if (eswatch::g_live.load()) eswatch::Uninstall();
+  eolive::g_missionReq = false, g_v2UninstallReq = false;
+  eshd::g_passLabel.erase(pass), eshd::g_passSsao.erase(pass);
+  eshd::g_ctx = savedCtx, eshd::g_dev = savedDev;
+  ptiming::g_execFrame = savedFrame;
+  ResetForTests();
+  W.Release();
+}
+
 inline void Run() {
   printf("-- empty skip2 ([RtMeasure] EmptySkip2, REVIEW-3 §4) --\n");
   RunCaller();
@@ -1257,7 +1747,15 @@ inline void Run() {
   RunDcsImage();
   RunWarp();
   RunLiveTable();
+  RunCotenants();
   RunRingWritesTagged();
+  // native audit 2026-12-08
+  RunOtherCallers();
+  RunRenderThreadReload();
+  RunOffWithoutWanted();
+  RunPresentBoundary();
+  RunSwapToggle();
+  RunNoArmGiveUp();
 }
 
 }  // namespace eskip2test

@@ -7,7 +7,8 @@
 // dispatches, which are not watched, so the glue never arms on it. For every other buffer the writes are exactly
 // [D3D11 / D3D11.1; Hermes corpus audit 1, dx11backend's entry list]: Map (WRITE*) + Unmap, UpdateSubresource(1),
 // CopyResource, CopySubresourceRegion(1), CopyStructureCount, DiscardResource, DiscardView(1); plus ExecuteCommandList
-// and SwapDeviceContextState (contents unknown: a gap). Each of those entries is hooked here;
+// (contents unknown: a gap) and SwapDeviceContextState (no buffer written; a gap only when it brings another context
+// table, audit 2026-12-08 I2). Each of those entries is hooked here;
 // ClearUnorderedAccessView* / ClearView / Dispatch* need a view that a non-writable buffer cannot have.
 //   - ExecuteCommandList: DCS's lists are a gap. So is every list of this payload, except the shadow and G-buffer
 //     recorders' inside their defrec::OwnedWritesEcl scope: those lists write only buffers tagged at creation
@@ -40,10 +41,15 @@
 //     went past the watch in between. A loss found at a check, a re-arm outside a toggle point, an unknown command list:
 //     a GAP. A gap starts a new epoch and calls g_onGap: the glue then treats every shadow, mirror and cached block as
 //     unknown, and bumps its data generation (no proof made before the gap can arm).
-//   - the toggle points we wrap (Map, Flush, GetData, ExecuteCommandList) repair right after d3d11's call returns: if
+//   - the toggle points we wrap (Map, Flush, GetData, ExecuteCommandList, SwapDeviceContextState) repair right after d3d11's call returns: if
 //     every slot was covered before the call and some are lost after it, the toggle happened inside this call and no
 //     other call ran since; one private 16-byte upload puts d3d11's normal entries back, then the thunks are put in
 //     again (not a gap). A toggle inside a call we do not wrap is found at the next check: a gap.
+//     Present (DXGI, not wrapped: the payload has no Present hook) is such a call: on WARP it leaves d3d11's NORMAL
+//     entries in 6 watched slots (audit 2026-12-08 I2, empty_skip2_test.h RunPresentBoundary). The next check cannot tell
+//     that from DCS writing through them after the Present, so it stays a gap; repairing it at the frame boundary would
+//     be unsound. Only a hook around Present itself (inside it run DXGI, d3d11 and overlays, never DCS's terrain
+//     writes) could make it a toggle point.
 // Writes of this payload's own copies (staging buffers, read-backs) go to buffers that are never watched.
 #pragma once
 #include <intrin.h>
@@ -80,7 +86,7 @@ void (*g_onGap)(const char* why) = nullptr;
 
 std::atomic<bool> g_live{false};
 Ctx* g_ctx = nullptr;  // DCS's immediate context (a key; chain_fast.h holds the reference)
-void** g_vt = nullptr;
+extern void** g_vt;    // its context table (below, with the co-tenants)
 int g_slot[kSlots];
 void* volatile g_orig[kSlots] = {};  // our forward pointers: d3d11's own entries
 void* g_thunk[kSlots] = {};
@@ -106,21 +112,32 @@ int g_lastLostKind = kLostNone;
 const void* g_lastLostHead = nullptr;
 std::atomic<uint64_t> c_lost[kLostCount] = {};
 
-// A co-tenant: a hook of this payload sitting in one of our slots, and the variable it forwards through.
+// A co-tenant: a hook of this payload sitting in one of our slots, and the variable it forwards through. A hook that
+// keeps one forward variable per context table (d3dstate.h's D3D meter) names it through origOf(table) instead (null:
+// that table is not one of its own, so the hook is not a co-tenant there).
 struct Cotenant {
   int slot = -1;
   const void* hook = nullptr;
   void* volatile* orig = nullptr;
+  void* volatile* (*origOf)(void** vt) = nullptr;
 };
-constexpr int kMaxCo = 16;
+constexpr int kMaxCo = 32;
 Cotenant g_co[kMaxCo];
 int g_coN = 0;
 inline void AddCotenant(int slot, const void* hook, void* volatile* orig) {
-  if (g_coN < kMaxCo && hook && orig) g_co[g_coN++] = Cotenant{slot, hook, orig};
+  if (g_coN < kMaxCo && hook && orig) g_co[g_coN++] = Cotenant{slot, hook, orig, nullptr};
 }
-inline const Cotenant* FindCo(int slot, const void* h) {
-  for (int i = 0; i < g_coN; ++i)
-    if (g_co[i].slot == slot && g_co[i].hook == h) return &g_co[i];
+inline void AddCotenantPerTable(int slot, const void* hook, void* volatile* (*origOf)(void** vt)) {
+  if (g_coN < kMaxCo && hook && origOf) g_co[g_coN++] = Cotenant{slot, hook, nullptr, origOf};
+}
+void** g_vt = nullptr;
+// The forward variable of the co-tenant hook h in slot `slot`, or null when h is not a co-tenant there.
+inline void* volatile* FindCo(int slot, const void* h) {
+  for (int i = 0; i < g_coN; ++i) {
+    if (g_co[i].slot != slot || g_co[i].hook != h) continue;
+    if (g_co[i].orig) return g_co[i].orig;
+    if (void* volatile* o = g_co[i].origOf(g_vt)) return o;
+  }
   return nullptr;
 }
 
@@ -204,13 +221,22 @@ inline bool SlotOk(int i) {
   const void* h = g_vt[g_slot[i]];
   for (int depth = 0; depth < 8; ++depth) {
     if (h == g_thunk[i]) return true;
-    const Cotenant* co = FindCo(i, h);
+    void* volatile* const co = FindCo(i, h);
     if (!co) return false;
-    h = *co->orig;
+    h = *co;
   }
   return false;
 }
+// The context's table is the one we sit in (audit 2026-12-08 I2). Another one (a SwapDeviceContextState to a state made
+// for another interface): its calls are not seen; g_away remembers it until a check finds ours back (a gap there too).
+bool g_away = false;  // render thread
+inline bool TableHome(Ctx* c) {
+  const bool home = c && g_vt && *reinterpret_cast<void***>(c) == g_vt;
+  if (!home) g_away = true;
+  return home;
+}
 inline bool HeadsOk() {
+  if (g_ctx && g_vt && *reinterpret_cast<void***>(g_ctx) != g_vt) return false;
   for (int i = 0; i < kSlots; ++i)
     if (!SlotOk(i)) return false;
   return true;
@@ -222,9 +248,9 @@ inline int LostKind(int i, const void** end) {
   const void* h = g_vt[g_slot[i]];
   for (int depth = 0; depth < 8; ++depth) {
     if (h == g_thunk[i]) return kLostNone;
-    const Cotenant* co = FindCo(i, h);
+    void* volatile* const co = FindCo(i, h);
     if (!co) break;
-    h = *co->orig;
+    h = *co;
   }
   if (end) *end = h;
   if (fixdepth::InD3d11(h)) return h == g_orig[i] ? kLostNormal : kLostToggled;
@@ -248,10 +274,10 @@ inline bool Arm(int i) {
   void* h = g_vt[g_slot[i]];
   for (int depth = 0; depth < 8; ++depth) {
     if (h == g_thunk[i]) return true;
-    const Cotenant* co = FindCo(i, h);
+    void* volatile* const co = FindCo(i, h);
     if (!co) break;
-    via = co->orig;
-    h = *co->orig;
+    via = co;
+    h = *co;
   }
   if (h == g_thunk[i]) return true;
   if (!fixdepth::InD3d11(h)) {  // a proxy's entry, a third party's hook, an unregistered hook of ours: not over it
@@ -320,9 +346,26 @@ inline void GiveUp() {
       "skip stays off for this session",
       g_giveUpSec, g_gaveUpWhy, (unsigned long long)c_refused.load(), (unsigned long long)c_rearms.load());
 }
+// Another component's give-up (the glue's: no chain armed for a long time, empty_skip_live.h GiveUpNoArm): the same
+// end, with its reason (logged by the caller).
+inline void GiveUpFor(const char* why) {
+  snprintf(g_gaveUpWhy, sizeof g_gaveUpWhy, "%s", why);
+  g_gaveUp = true;
+  Uninstall();
+}
 inline bool Check(Ctx* c) {
   if (!g_live.load(std::memory_order_relaxed) || c != g_ctx || t_inRepair) return false;
   c_checks.fetch_add(1, std::memory_order_relaxed);
+  if (!TableHome(c)) {
+    Gap("the context's table is another one (its calls are not seen)");
+    return false;
+  }
+  if (g_away) {  // back: what ran through the other table was not seen
+    g_away = false;
+    Gap("the context's table came back");
+    Repair(c);
+    return false;
+  }
   if (HeadsOk()) {
     g_coveredQpc = QpcNow();
     return true;
@@ -492,9 +535,19 @@ void STDMETHODCALLTYPE W_Ecl(Ctx* c, ID3D11CommandList* l, BOOL restore) {
     else c_ownedEcl.fetch_add(1, std::memory_order_relaxed);
   }
 }
+// Audit 2026-12-08 I2: a toggle point. Quad Views swaps its own state in and out inside every xrEndFrame; a gap here
+// made every frame a new data generation. A state swap changes bindings, never a buffer's bytes; what could go past the
+// watch is a context table other than the one we sit in (a state made for another interface): then a gap, and the
+// table must come back before anything is covered again (TableHome, Check).
 void STDMETHODCALLTYPE W_Swap(ID3D11DeviceContext1* c, ID3DDeviceContextState* s, ID3DDeviceContextState** prev) {
+  const bool pre = TogglePre(c);
   O<SwapFn>(wSwap)(c, s, prev);
-  if (Mine(c)) Gap("SwapDeviceContextState");
+  if (!Mine(c)) return;
+  if (!TableHome(c)) {
+    Gap("SwapDeviceContextState put another context table in (its calls are not seen)");
+    return;
+  }
+  ToggleAfter(c, pre);
 }
 void STDMETHODCALLTYPE W_Flush(Ctx* c) {
   const bool pre = TogglePre(c);
@@ -551,6 +604,39 @@ inline void RegisterCotenants() {
   // read at each call, taken from the slot at each re-hook
   AddCotenant(wEcl, sfilt::kHooks[sfilt::kHExecuteCommandList], &sfilt::g_orig[sfilt::kHExecuteCommandList]);
   AddCotenant(wSwap, sfilt::kHooks[sfilt::kHSwap], &sfilt::g_orig[sfilt::kHSwap]);
+  // Audit 2026-12-08 I1 (every d3ds::WriteTablePointer of the payload checked against the 15 slots):
+  //   - W1's predicated water block (w1_water.h BeginUnpred / EndUnpred, every frame with [Water] SkipHiddenWater on)
+  //     puts H_Upd over UpdateSubresource and takes the slot's entry, our thunk, as g_origUpd. Unregistered, every
+  //     frame was a gap (V2OnGap -> BumpData) and every arm was refused as "tables changed".
+  //   - GPU pass timing's copy / update hooks (gpu_pass_timing.h, suite phases): re-armed after each call, the slot's
+  //     entry taken as g_orig.
+  //   - the D3D meter's ExecuteCommandList / SwapDeviceContextState hooks (d3dstate.h, [D3D] Meter / Filter): one
+  //     forward variable per context table, refreshed from the slot by its refresher.
+  //   - the GPU map's Map / Unmap re-arm points (gap_ablate.h, [GapDev] Enable, development only).
+  //   - the VRS probe's upload hooks (vrs_probe.h, research build only).
+  // The other WriteTablePointer users write slots outside these 15 (draws, dispatches, setters, CreateBuffer).
+  AddCotenant(wUpdate, reinterpret_cast<const void*>(&w1::H_Upd), &w1::g_origUpd);
+  AddCotenant(wCopy, gpt::kHooks[gpt::kCopyResource], &gpt::g_orig[gpt::kCopyResource]);
+  AddCotenant(wCopyRegion, gpt::kHooks[gpt::kCopySubresourceRegion], &gpt::g_orig[gpt::kCopySubresourceRegion]);
+  AddCotenant(wUpdate, gpt::kHooks[gpt::kUpdateSubresource], &gpt::g_orig[gpt::kUpdateSubresource]);
+  AddCotenantPerTable(wEcl, d3ds::kHooks[d3ds::kExecuteCommandList], [](void** vt) -> void* volatile* {
+    const int n = d3ds::g_vtblCount.load(std::memory_order_acquire);
+    for (int v = 0; v < n; ++v)
+      if (d3ds::g_vtbl[v] == vt) return &d3ds::g_origs[v][d3ds::kExecuteCommandList];
+    return nullptr;
+  });
+  AddCotenantPerTable(wSwap, d3ds::kHooks[d3ds::kSwapDeviceContextState], [](void** vt) -> void* volatile* {
+    const int n = d3ds::g_vtblCount.load(std::memory_order_acquire);
+    for (int v = 0; v < n; ++v)
+      if (d3ds::g_vtbl[v] == vt) return &d3ds::g_origs[v][d3ds::kSwapDeviceContextState];
+    return nullptr;
+  });
+  AddCotenant(wMap, gap::AuxHookOf(4), &gap::g_auxOrig[4]);
+  AddCotenant(wUnmap, gap::AuxHookOf(5), &gap::g_auxOrig[5]);
+#if DCSQV_DEV_RESEARCH
+  AddCotenant(wUpdate, vrsp::HookFn(vrsp::kHUs), &vrsp::g_hOrig[vrsp::kHUs]);
+  AddCotenant(wUpdate1, vrsp::HookFn(vrsp::kHUs1), &vrsp::g_hOrig[vrsp::kHUs1]);
+#endif
 }
 // Render thread, on DCS's context. False: not installed (logged by the glue from Line()).
 inline bool Install(Ctx* c) {
@@ -562,6 +648,7 @@ inline bool Install(Ctx* c) {
   RegisterCotenants();
   g_ctx = c;
   g_vt = *reinterpret_cast<void***>(c);
+  g_away = false;
   const bool ok = Repair(c);
   g_coveredQpc = QpcNow();
   g_live = true;
@@ -576,10 +663,10 @@ inline void Uninstall() {
     void* volatile* via = nullptr;
     const void* h = g_vt[g_slot[i]];
     for (int depth = 0; depth < 8 && h != g_thunk[i]; ++depth) {
-      const Cotenant* co = FindCo(i, h);
+      void* volatile* const co = FindCo(i, h);
       if (!co) break;
-      via = co->orig;
-      h = *co->orig;
+      via = co;
+      h = *co;
     }
     if (h != g_thunk[i]) continue;
     if (via) *via = g_orig[i];
@@ -636,6 +723,7 @@ inline void ResetCountersForTests() {
   for (auto& n : c_lost) n = 0;
   g_lastLostSlot = -1, g_lastLostKind = kLostNone, g_lastLostHead = nullptr;
   g_gaveUp = false, g_gaveUpWhy[0] = 0, g_giveUpSec = 10.0;
+  g_away = false;
 }
 
 }  // namespace eswatch
