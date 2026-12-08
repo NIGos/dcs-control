@@ -83,6 +83,8 @@
 // inst_count.h, gb_count.h and shadow_tex.h.
 #pragma once
 
+#include "fnv.h"
+
 namespace shadowinst {
 
 // ---------------------------------------------------------------------------
@@ -725,14 +727,7 @@ inline std::wstring Widen(const std::string& s) {
 }
 
 // FNV-1a 64 (cache checksums and source content hashes).
-inline uint64_t Fnv64(const void* p, size_t n, uint64_t h = 0xcbf29ce484222325ull) {
-  const auto* b = static_cast<const uint8_t*>(p);
-  for (size_t i = 0; i < n; ++i) {
-    h ^= b[i];
-    h *= 0x100000001b3ull;
-  }
-  return h;
-}
+inline uint64_t Fnv64(const void* p, size_t n, uint64_t h = qvfnv::kOffset) { return qvfnv::Fnv64(p, n, h); }
 
 // What the compiles of one key read, for the disk cache: every source file
 // read by CompileEffect / FxInclude (path relative to the shaders root as

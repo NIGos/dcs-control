@@ -34,6 +34,7 @@
 #include <vector>
 
 #include "hook_sigs.h"
+#include "fnv.h"
 #include "ng_build.h"
 #include "sigscan.h"
 
@@ -100,14 +101,7 @@ inline uint32_t PtrToRva(const uint8_t* base, const void* p) {
 
 inline void* ReadSlot(void** slot) { return g_slotRead ? g_slotRead(slot) : *slot; }
 
-inline uint64_t Fnv(const uint8_t* p, size_t n) {
-  uint64_t h = 0xcbf29ce484222325ull;
-  for (size_t i = 0; i < n; ++i) {
-    h ^= p[i];
-    h *= 0x100000001b3ull;
-  }
-  return h;
-}
+inline uint64_t Fnv(const uint8_t* p, size_t n) { return qvfnv::Fnv64(p, n); }
 
 // FNV of [rva + at, + len) with loc's masked bytes zeroed (loc's masks are
 // relative to rva, its resolved address). False when out of the image.

@@ -15,6 +15,8 @@
 // inst_count.h.
 #pragma once
 
+#include "fnv.h"
+
 namespace gbcount {
 
 constexpr uint32_t kVtableRva = 0x59810;  // 2.9.31; SrVtblRva: this build's
@@ -47,10 +49,7 @@ struct KeyHash {
   }
 };
 
-uint64_t Fnv(const uint8_t* p, size_t n, uint64_t h = 0xcbf29ce484222325ull) {
-  for (size_t i = 0; i < n; ++i) h = (h ^ p[i]) * 0x100000001b3ull;
-  return h;
-}
+uint64_t Fnv(const uint8_t* p, size_t n, uint64_t h = qvfnv::kOffset) { return qvfnv::Fnv64(p, n, h); }
 
 std::unordered_map<Key, uint32_t, KeyHash> g_full, g_noMatrix, g_noCb, g_noSize, g_noSizeTex, g_matMesh, g_srvKey, g_srvNoM;
 std::unordered_map<uint32_t, uint64_t> g_byPass;  // pass number -> draws (whole window)
