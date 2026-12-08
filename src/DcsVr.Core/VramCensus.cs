@@ -4,7 +4,7 @@ using System.Runtime.InteropServices;
 namespace DcsVr.Core;
 
 /// <summary>Who a process holding video memory is, for the pre-flight line: only <see cref="Program"/> is named as
-/// something to close; every kind except <see cref="Dcs"/> counts in the total other programs hold.</summary>
+/// something to close (with the virtual machine, the only bytes the line's threshold counts); every kind except <see cref="Dcs"/> counts in the total held outside DCS.</summary>
 public enum VramHolderKind { Program, Windows, Headset, Service, Own, Dcs, VirtualMachine }
 
 /// <summary>One process's video memory on the card DCS renders on. <paramref name="Exact"/>: the bytes resident in the
@@ -31,13 +31,13 @@ public sealed record VramCensus(long ResidentBytes, IReadOnlyList<VramHolder> Ho
 /// Before a flight: one census of who holds video memory (VRAM audit 2026-12-07, item B; the same D3DKMT query as
 /// tools\vram\vramsnap, in process). Without administrator rights D3DKMTQueryStatistics needs PROCESS_QUERY_INFORMATION,
 /// so this user's own programs are read exactly; dwm.exe, services and elevated programs come from the GPU Process Memory
-/// counter. The Overview shows one line only when other programs hold 1.5 GB or more, naming the ones that can be closed.
+/// counter. The Overview shows one line only when programs that can be closed hold 1.5 GB or more, naming them.
 /// Read only: nothing is closed or changed.
 /// </summary>
 public static class VramCensusReader
 {
     public const long GiB = 1024L * 1024 * 1024;
-    /// <summary>The line appears from 1.5 GB held by other programs; the restart note from 1.5 GB nobody is charged for.</summary>
+    /// <summary>The line appears from 1.5 GB held by programs that can be closed; the restart note from 1.5 GB nobody is charged for.</summary>
     public const long LineThreshold = GiB * 3 / 2, UnchargedThreshold = GiB * 3 / 2;
     /// <summary>A program is named from 0.1 GB (as rounded on screen), at most three.</summary>
     public const long NameThreshold = GiB / 20;
@@ -125,27 +125,27 @@ public static class VramCensusReader
         return new(residentBytes, holders.OrderByDescending(h => h.Bytes).ToArray(), others, uncharged, read, fromCounters, vm, wsl);
     }
 
-    /// <summary>The Overview's line, or null: shown only when other programs hold <see cref="LineThreshold"/> or more and at
-    /// least one of them can be closed. Programs are grouped by name (a browser's processes together), the largest three
-    /// named. WSL 2 or another virtual machine (Hyper-V's vmwp) is named too, with "wsl --shutdown" when WSL runs. dwm.exe,
-    /// Windows, the headset software, services, DCS Control and other processes read only from the counter count in the
-    /// total but are never named.</summary>
+    /// <summary>The Overview's line, or null: shown only when what can be closed (this pilot's programs read exactly, and
+    /// WSL or another virtual machine) holds <see cref="LineThreshold"/> or more. Programs are grouped by name (a browser's
+    /// processes together), the largest three named, with "wsl --shutdown" when WSL runs. dwm.exe, Windows, the headset
+    /// software, services, DCS Control and other processes read only from the counter are never named and never reach the
+    /// threshold: they only count in the total held outside DCS, given in brackets.</summary>
     const string VirtualMachineName = "WSL or a virtual machine";
 
     public static string? Line(VramCensus? census)
     {
         if (census is null) return null;
-        var others = census.OthersBytes;
-        if (others < LineThreshold) return null;
-        var named = census.Holders.Where(h => h.Kind == VramHolderKind.Program && h.Exact)
+        var programs = census.Holders.Where(h => h.Kind == VramHolderKind.Program && h.Exact)
             .GroupBy(h => h.Name, StringComparer.OrdinalIgnoreCase)
             .Select(g => (Name: g.First().Name, Bytes: g.Sum(h => h.Bytes)))
-            .Append((Name: VirtualMachineName, Bytes: census.VirtualMachineBytes))
-            .Where(g => g.Bytes >= NameThreshold)
+            .Append((Name: VirtualMachineName, Bytes: census.VirtualMachineBytes)).ToArray();
+        if (programs.Sum(g => g.Bytes) < LineThreshold) return null;
+        var named = programs.Where(g => g.Bytes >= NameThreshold)
             .OrderByDescending(g => g.Bytes).ThenBy(g => g.Name, StringComparer.OrdinalIgnoreCase)
             .Take(MaxNamed).ToArray();
         if (named.Length == 0) return null;
-        var line = $"Other programs hold {Gb(others)} GB of video memory: {string.Join(", ", named.Select(n => n.Name + " " + Gb(n.Bytes) + (n.Name == VirtualMachineName && census.WslRunning ? " (wsl --shutdown closes WSL)" : "")))}. {(named.Length == 1 ? "Closing it" : "Closing them")} gives DCS more room.";
+        var line = $"Video memory: {string.Join(", ", named.Select(n => n.Name + " " + Gb(n.Bytes)))} GB can be closed ({Gb(census.OthersBytes)} GB held outside DCS).";
+        if (census.WslRunning && named.Any(n => n.Name == VirtualMachineName)) line += " wsl --shutdown closes WSL.";
         if (census.UnchargedBytes is { } uncharged && uncharged >= UnchargedThreshold)
             line += $" Another {Gb(uncharged)} GB is held by Windows or the graphics driver; restarting the PC frees it.";
         return line;

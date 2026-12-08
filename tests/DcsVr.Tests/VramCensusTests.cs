@@ -35,7 +35,7 @@ static class VramCensusTests
                 [Self] = 60 * MiB, [101] = 150 * MiB, [102] = 0, [41] = 300 * MiB, [70] = 0, [1] = 90 * MiB,
             }, resident: 5 * GiB, counters: new() { [20] = 820 * MiB, [40] = 600 * MiB, [50] = 30 * MiB }, denied: [20, 40, 50]);
             var line = VramCensusReader.Line(census);
-            require(line == "Other programs hold 3.6 GB of video memory: msedge 0.9, Discord 0.5, Spotify 0.2. Closing them gives DCS more room.", "the line, largest three, grouped by name: " + line);
+            require(line == "Video memory: msedge 0.9, Discord 0.5, Spotify 0.2 GB can be closed (3.6 GB held outside DCS).", "the line, largest three, grouped by name: " + line);
             var kinds = census.Holders.ToDictionary(h => h.Pid, h => h.Kind);
             require(kinds[20] == VramHolderKind.Windows && kinds[1] == VramHolderKind.Windows, "dwm and explorer are Windows");
             require(kinds[40] == VramHolderKind.Headset && kinds[41] == VramHolderKind.Headset, "the Pimax runtime and client are headset software");
@@ -47,18 +47,22 @@ static class VramCensusTests
             require(!VramCensusReader.Summary(census).Contains("notepad") && VramCensusReader.Summary(census).Contains("dwm 820 MB (windows, counter)"), "the log line lists holders from 50 MB with their kind");
         });
 
-        test("Pre-flight VRAM line: nothing below 1.5 GB, nothing without a program to close, DCS never counted", () =>
+        test("Pre-flight VRAM line: nothing below 1.5 GB to close, nothing without a program to close, DCS never counted", () =>
         {
             require(VramCensusReader.Line(null) is null, "no census, no line");
             var below = Census(new() { [10] = 1000 * MiB, [30] = 500 * MiB }, resident: 4 * GiB);
             require(VramCensusReader.Line(below) is null, "1.46 GB: no line");
             var at = Census(new() { [10] = 1024 * MiB, [30] = 512 * MiB }, resident: 2 * GiB);
-            require(VramCensusReader.Line(at) == "Other programs hold 1.5 GB of video memory: msedge 1.0, Discord 0.5. Closing them gives DCS more room.", "exactly 1.5 GB: the line");
+            require(VramCensusReader.Line(at) == "Video memory: msedge 1.0, Discord 0.5 GB can be closed (1.5 GB held outside DCS).", "exactly 1.5 GB to close: the line");
             // Only Windows, the headset and DCS Control: nothing to close, so nothing said.
             var noProgram = Census(new() { [1] = 400 * MiB, [41] = 900 * MiB, [101] = 400 * MiB, [80] = 40 * MiB }, resident: 4 * GiB);
             require(VramCensusReader.Line(noProgram) is null, "1.7 GB but no program from 0.1 GB: no line");
-            var one = Census(new() { [41] = 1200 * MiB, [60] = 400 * MiB }, resident: 2 * GiB);
-            require(VramCensusReader.Line(one) == "Other programs hold 1.6 GB of video memory: Spotify 0.4. Closing it gives DCS more room.", "one program: 'Closing it'");
+            // The threshold counts only what can be closed (audit 2026-12-08, F2): the headset software, dwm and DCS Control's
+            // own WebView2 holding 3.6 GB with Spotify 0.4 GB make no line.
+            var notClosable = Census(new() { [41] = 1200 * MiB, [60] = 400 * MiB, [101] = 1000 * MiB }, resident: 4 * GiB, counters: new() { [20] = 1024 * MiB }, denied: [20]);
+            require(notClosable.OthersBytes == 3624 * MiB && VramCensusReader.Line(notClosable) is null, "3.5 GB outside DCS, 0.4 GB to close: no line");
+            var one = Census(new() { [41] = 1200 * MiB, [60] = 1600 * MiB }, resident: 3 * GiB);
+            require(VramCensusReader.Line(one) == "Video memory: Spotify 1.6 GB can be closed (2.7 GB held outside DCS).", "one program: " + VramCensusReader.Line(one));
             // DCS itself (a census taken while it runs) is neither in the total nor named.
             var dcs = Census(new() { [90] = 12 * GiB, [60] = 400 * MiB }, resident: 14 * GiB, pc: [.. Pc, P(90, "DCS.exe")]);
             require(dcs.OthersBytes == 400 * MiB && VramCensusReader.Line(dcs) is null, "DCS is not another program");
@@ -71,7 +75,7 @@ static class VramCensusTests
         {
             var charged = new Dictionary<int, long> { [10] = 1200 * MiB, [30] = 600 * MiB };
             var note = VramCensusReader.Line(Census(charged, resident: 1800 * MiB + 1536 * MiB));
-            require(note == "Other programs hold 1.8 GB of video memory: msedge 1.2, Discord 0.6. Closing them gives DCS more room. Another 1.5 GB is held by Windows or the graphics driver; restarting the PC frees it.", "1.5 GB uncharged: the note: " + note);
+            require(note == "Video memory: msedge 1.2, Discord 0.6 GB can be closed (1.8 GB held outside DCS). Another 1.5 GB is held by Windows or the graphics driver; restarting the PC frees it.", "1.5 GB uncharged: the note: " + note);
             require(!VramCensusReader.Line(Census(charged, resident: 1800 * MiB + 1500 * MiB))!.Contains("restarting"), "1.46 GB uncharged: no note");
             // dwm could not be opened and the counter is unavailable: uncharged is unknown, so no note.
             var unknown = Census(charged, resident: 8 * GiB, counters: null, denied: [20]);
@@ -92,7 +96,7 @@ static class VramCensusTests
                 counters: new() { [20] = 74346 * MiB, [200] = 9199 * MiB, [201] = 21254 * MiB }, denied: [20, 200, 201], pc: pc);
             require(census.OthersBytes == 25190 * MiB && census.UnchargedBytes == 0, "never more than the card holds; nothing left uncharged");
             require(census.Holders.Single(h => h.Pid == 201).Kind == VramHolderKind.VirtualMachine && census.Holders.Single(h => h.Pid == 200).Kind == VramHolderKind.Program, "vmwp is the virtual machine");
-            require(VramCensusReader.Line(census) == "Other programs hold 24.6 GB of video memory: WSL or a virtual machine 20.8, msedge 0.3, Discord 0.2. Closing them gives DCS more room.",
+            require(VramCensusReader.Line(census) == "Video memory: WSL or a virtual machine 20.8, msedge 0.3, Discord 0.2 GB can be closed (24.6 GB held outside DCS).",
                 "exact reads and the virtual machine are named, never a counter-read program (NVIDIA Overlay): " + VramCensusReader.Line(census));
         });
 
@@ -102,13 +106,13 @@ static class VramCensusTests
             BoostProcessFact[] vm = [.. Pc, P(201, "vmwp.exe", session: 0)];
             var capped = Census(new() { [10] = 1024 * MiB }, resident: 8 * GiB, counters: new() { [201] = 30 * GiB }, denied: [201], pc: vm);
             require(capped.VirtualMachineBytes == 7 * GiB && capped.OthersBytes == 8 * GiB && capped.UnchargedBytes == 0 && !capped.WslRunning, "capped at the rest of the card");
-            require(VramCensusReader.Line(capped) == "Other programs hold 8.0 GB of video memory: WSL or a virtual machine 7.0, msedge 1.0. Closing them gives DCS more room.", "another VM: no WSL hint: " + VramCensusReader.Line(capped));
+            require(VramCensusReader.Line(capped) == "Video memory: WSL or a virtual machine 7.0, msedge 1.0 GB can be closed (8.0 GB held outside DCS).", "another VM: no WSL hint: " + VramCensusReader.Line(capped));
             var wsl = Census(new() { [10] = 100 * MiB }, resident: 2200 * MiB, counters: new() { [201] = 2 * GiB }, denied: [201], pc: [.. vm, P(202, "vmmemWSL", session: 0)]);
-            require(wsl.WslRunning && VramCensusReader.Line(wsl) == "Other programs hold 2.1 GB of video memory: WSL or a virtual machine 2.0 (wsl --shutdown closes WSL), msedge 0.1. Closing them gives DCS more room.",
+            require(wsl.WslRunning && VramCensusReader.Line(wsl) == "Video memory: WSL or a virtual machine 2.0, msedge 0.1 GB can be closed (2.1 GB held outside DCS). wsl --shutdown closes WSL.",
                 "WSL running: the hint: " + VramCensusReader.Line(wsl));
             // Only the virtual machine: it alone is something to close.
             var alone = Census(new(), resident: 3 * GiB, counters: new() { [201] = 2 * GiB }, denied: [201], pc: vm);
-            require(VramCensusReader.Line(alone) == "Other programs hold 2.0 GB of video memory: WSL or a virtual machine 2.0. Closing it gives DCS more room.", "the virtual machine alone: " + VramCensusReader.Line(alone));
+            require(VramCensusReader.Line(alone) == "Video memory: WSL or a virtual machine 2.0 GB can be closed (2.0 GB held outside DCS).", "the virtual machine alone: " + VramCensusReader.Line(alone));
         });
 
         test("Pre-flight VRAM census reads this PC without administrator rights (read only)", () =>

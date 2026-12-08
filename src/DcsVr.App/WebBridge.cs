@@ -1231,7 +1231,7 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
     /// <summary>The offline verification's stand-in census (its smoke test picks it); the host never reads this PC's processes.</summary>
     private VramCensus? _offlineVram;
     /// <summary>Who holds video memory, read at every scan while DCS is closed (start, Rescan, before each launch): the
-    /// Overview's one line when other programs hold 1.5 GB or more (<see cref="VramCensusReader.Line"/>). Read only, off
+    /// Overview's one line when programs that can be closed hold 1.5 GB or more (<see cref="VramCensusReader.Line"/>). Read only, off
     /// the UI thread; a census that fails leaves no line.</summary>
     private async Task RefreshVram()
     {
@@ -1243,7 +1243,9 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
         });
         _vramLine = VramCensusReader.Line(_vram);
     }
-    /// <summary>The offline smoke test's census: the audit's idle PC (a browser, dwm, Discord, the headset software; 0.8 GB uncharged).</summary>
+    /// <summary>The offline smoke test's census: the audit's idle PC (a browser, dwm, Discord, the headset software; 0.8 GB uncharged).
+    /// 3.0 GB is held outside DCS, 1.6 GB of it by programs that can be closed (msedge, Discord, Spotify): over the line's
+    /// 1.5 GB threshold, which counts only those (dwm's 0.8 and pi_server's 0.6 GB never do).</summary>
     private static VramCensus OfflineVramDemo()
     {
         const long MiB = 1024L * 1024;

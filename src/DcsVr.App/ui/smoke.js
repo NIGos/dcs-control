@@ -980,11 +980,11 @@ window.runWebSmoke = async function() {
       button().click(); const asked = button()?.textContent === 'End DCS? Click again' && ui.state.dcsRunning;
       button().click(); await sleep(60); await waitIdle();
       check('A DCS with no window is offered to be ended; the second click ends it and the app is free again',offered && asked && !ui.state.dcsRunning && !button() && !(await ui.request('dcsStatus',{})).dcsRunning); }
-    // Before a flight: one line when other programs hold 1.5 GB or more of video memory, naming what can be closed; no
+    // Before a flight: one line when programs that can be closed hold 1.5 GB or more of video memory, naming them; no
     // buttons, and nothing while DCS runs (VRAM audit 2026-12-07, item B; the host's census is the audit's idle PC).
     { ui.navigate('overview'); const line = () => $('dashStatus').querySelector('.dash-vram');
       const none = !line(); await ui.request('dcsStatus',{vram:'demo'}); await ui.run('refresh'); ui.renderDashboard();
-      const shown = line()?.textContent === 'Other programs hold 3.0 GB of video memory: msedge 0.9, Discord 0.5, Spotify 0.2. Closing them gives DCS more room.'
+      const shown = line()?.textContent === 'Video memory: msedge 0.9, Discord 0.5, Spotify 0.2 GB can be closed (3.0 GB held outside DCS).'
         && !line().querySelector('button,a') && !/dwm|pi_server/.test(line().textContent) && document.documentElement.scrollWidth <= innerWidth;
       await ui.request('dcsStatus',{simulate:true}); await ui.run('refresh'); ui.state.dcsRunning = true; ui.renderDashboard(); const running = !line();
       await ui.request('dcsStatus',{simulate:false, vram:null}); ui.state.dcsRunning = false; await ui.run('refresh'); ui.renderDashboard();
