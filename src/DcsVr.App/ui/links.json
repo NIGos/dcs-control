@@ -1,15 +1,15 @@
 {
-  "about": "Links of the Home side column and the Support menu. Change them with a release. A value that is not an https address on patreon.com, ko-fi.com, youtube.com, youtu.be or github.com is not shown: the TODO values below are placeholders to fill before publishing.",
-  "patreon": "TODO: Patreon page (https://www.patreon.com/...)",
+  "about": "Links of the Home side column and the Support menu. Change them with a release. A value that is not an https address on patreon.com, ko-fi.com, youtube.com, youtu.be or github.com is not shown: the empty values below (Patreon, YouTube, the video) are filled when the pages exist; until then the app hides those links and the video card.",
+  "patreon": "",
   "kofi": "https://ko-fi.com/nigos",
-  "youtube": "TODO: YouTube channel (https://www.youtube.com/@...)",
+  "youtube": "",
   "github": "https://github.com/NIGos/dcs-control",
   "manual": "https://github.com/NIGos/dcs-control/blob/main/docs/USER_GUIDE.md",
   "releases": "https://github.com/NIGos/dcs-control/releases",
   "video": {
     "title": "From install to first flight",
     "length": "",
-    "url": "TODO: YouTube video (https://www.youtube.com/watch?v=...)",
+    "url": "",
     "thumbnail": "video-thumb.svg"
   },
   "tips": [

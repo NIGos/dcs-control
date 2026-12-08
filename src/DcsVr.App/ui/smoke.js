@@ -72,6 +72,16 @@ window.runWebSmoke = async function() {
         try { await ui.request('supportLink',{key:'kofi'}); } catch (e) { refused = e.message; }
         let unknown = ''; try { await ui.request('supportLink',{key:'https://example.com'}); } catch (e) { unknown = e.message; }
         check('The page learns only which links are set, never an address, and a link opens only from links.json',links.urls.patreon === true && links.urls.kofi === true && !JSON.stringify(links).includes('https:') && links.video.thumbnail === 'video-thumb.svg' && refused.includes('offline') && unknown === 'This link is not set in this version.'); }
+      { // The shipped links.json leaves Patreon, YouTube and the video empty until those pages exist (the bridge then sends
+        // only the set keys and no video, as here): the page hides each of them, nothing points at an unset link.
+        const saved = ui.homeLinks, prompt = ui.supportPrompt;
+        ui.homeLinks = {urls:{kofi:true, github:true, manual:true, releases:true}, video:null, tips:['Ctrl+K finds any setting.']}; ui.supportPrompt = true; ui.renderSupportMenu();
+        const menu = [...$('supportMenu').querySelectorAll('[data-link]')].filter(b => !b.hidden).map(b => b.dataset.link).join(','), side = $('home').querySelectorAll('[data-link]');
+        const unsetShown = [...side].filter(b => ['patreon','youtube','video'].includes(b.dataset.link)).length, kofiShown = [...side].some(b => b.dataset.link === 'kofi');
+        const videoCard = document.getElementById('homeCard-video');
+        ui.homeLinks = saved; ui.supportPrompt = prompt; ui.renderSupportMenu();
+        check('Links links.json leaves empty (Patreon, YouTube, the video) are hidden: the Support menu shows Ko-fi and GitHub only, Home has no video card and no Patreon button',
+          menu === 'kofi,github' && unsetShown === 0 && kofiShown && !videoCard && $('supportMenu').querySelector('hr').hidden); }
       $('appVersionButton').click(); check("The rail's version number opens What's new again",await until(() => $('whatsNewDialog').open) && $('whatsNewTitle').textContent.includes(ui.state.version.split('-')[0]));
       $('whatsNewClose').click();
       check('An available update shows a banner on Home and a dot on the version',await until(() => !$('updateBanner').hidden) && $('updateBannerText').textContent === `DCS Control ${short} is available`
