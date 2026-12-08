@@ -91,3 +91,21 @@ tree; do not re-vendor over them (use -Only for other files):
   other differing copies were left as they are.
 - tools/cb_upload_bench/run.ps1: the quiet lock through Enter-QuietLock /
   Exit-QuietLock.
+
+
+Edited here on 2026-12-08 (round 9, branch integ/f9-offline: merges of cons/f8-techdebt, perf/overhead-native,
+perf/overhead-app, perf/f7-d3d11-submit)
+------------------------------------------------------------------------------------------------------------
+Same rule: do not re-vendor over these (use -Only for other files). The f8 files are listed in the section above.
+- perf/overhead-native fb498a67 (measure-only gates behind [Log] CostTiming; Census default 0; StatsIntervalSec 10;
+  DumpViews 0): src/cost_timing.h (new), cockpit_ipd.h, cockpit_mask.h, collect_timing.h, color_pass.h,
+  fixation_depth.h, gb_rec.h, main.cpp, main/config.inc, main/config_load.inc, main/suite.inc, main/wiring.inc,
+  main/worker.inc, perf_mon.h, symbology.h, tex_bind.h; test/overhead_audit_test.h (new), bs_gating_test.h,
+  invariants_test.h, test_main.cpp. gb_rec.h and test_main.cpp are also touched by f8 (qvini, fnv): both sides kept.
+- perf/f7-d3d11-submit 16130ba3 ([D3D] SubmitThread, default 0): CMakeLists.txt, src/d3d11_submit.h (new),
+  src/d3d11_submit_wire.h (new), d3d_proxy.h, d3dstate.h, dlss_views.h, fixation_depth.h (InD3d11 also accepts the
+  private table's stubs), focus_twin.h (same), main/config.inc, main/config_load.inc, main/exports.inc,
+  main/features.inc, main/worker.inc; test/d3d11_submit_test.cpp (new), invariants_test.h, test_main.cpp.
+  config.inc, config_load.inc, worker.inc, fixation_depth.h, invariants_test.h and test_main.cpp are touched by
+  overhead-native too (git merged them without a conflict).
+- perf/overhead-app 5a934030: no dcsqvcull file (app side only).
