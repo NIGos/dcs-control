@@ -521,8 +521,10 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
     private volatile bool _offlineDcs;
     private readonly Lock _boostCacheLock = new();
     private (DateTime At, string Key, object Reply)? _boostCache;
+    /// <summary>Keeps the running programs and video memory read before DCS started: while DCS runs they are not read again.</summary>
+    private readonly BoostPlanReader _boostReader = new();
     /// <summary>"What Boost will do" is read-only and slow (it inspects running processes and the DCS log), so it is
-    /// answered outside the command lock and reused for 3 s for the same Boost settings and log.</summary>
+    /// answered outside the command lock and reused for 3 s for the same Boost settings, log and DCS state.</summary>
     private Task<string>? BoostPlanRequest(string json)
     {
         if (json.Length > 128 * 1024 || !json.Contains("\"boostPlan\"", StringComparison.Ordinal)) return null;
@@ -536,9 +538,10 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
             var data = root.GetProperty("data");
             var draftProfile = JsonData.Deserialize<VrProfile>(data.GetProperty("profile").GetRawText());
             var log = DcsLogPath(Empty(data.GetProperty("options").GetString()) ?? _options ?? _inventory.OptionsPath);
+            var running = DcsRunning();
             var key = JsonData.Serialize(new { draftProfile.Desktop, draftProfile.CpuBoost, draftProfile.BoostDcsPriority, draftProfile.BoostMoveVrRuntime, draftProfile.BoostMoveBackgroundApps,
                 draftProfile.BoostBackgroundApps, draftProfile.BoostElevated, draftProfile.Runtime, log,
-                draftProfile.FreeVramApps, draftProfile.FlightDisplayWidth, draftProfile.FlightDisplayHeight, draftProfile.FlightDisplayRefresh });
+                draftProfile.FreeVramApps, draftProfile.FlightDisplayWidth, draftProfile.FlightDisplayHeight, draftProfile.FlightDisplayRefresh, running });
             lock (_boostCacheLock)
                 if (_boostCache is { } cached && cached.Key == key && DateTime.UtcNow - cached.At < TimeSpan.FromSeconds(3)) return Task.FromResult(Reply(id, cached.Reply));
             return Describe();
@@ -546,7 +549,8 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
             {
                 try
                 {
-                    var reply = new { plan = await Task.Run(() => BoostPlanner.Describe(draftProfile, log)), dcsLog = log };
+                    var reading = await Task.Run(() => _boostReader.Describe(draftProfile, log, running));
+                    var reply = new { plan = reading.Plan, dcsLog = log, dcsRunning = reading.DcsRunning, readAt = reading.ReadAt };
                     lock (_boostCacheLock) _boostCache = (DateTime.UtcNow, key, reply);
                     return Reply(id, reply);
                 }
@@ -591,7 +595,7 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
                         var running = DcsRunning();
                         // This DCS's own cache (one per Saved Games variant), or the module's folder when it refused that one.
                         var (cacheDirectory, cacheRefused) = await Task.Run(() => EngineShaderCache.InUse(service.StateRoot, engineOptions));
-                        var (cacheFiles, cacheBytes) = await Task.Run(() => EngineShaderCache.Stats(cacheDirectory));
+                        var (cacheFiles, cacheBytes) = await Task.Run(() => EngineShaderCache.CachedStats(cacheDirectory));
                         return Reply(id, new
                         {
                             status = engineOptions is null ? null : await Task.Run(() => EngineOptimizations.Read(engineOptions, DcsLogPath(engineOptions), running, EngineOptimizations.AppliedAt(service.Originals.ReadCurrent(), engineOptions))),

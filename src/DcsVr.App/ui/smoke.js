@@ -800,6 +800,12 @@ window.runWebSmoke = async function() {
       check('The flight monitor mode offers only modes the monitor reports, and shows current to flight mode',[...select.options].every(o => reported.includes(o.value) || o.value === own) && select.value === own && (!b.monitor || $('monitorPlan').textContent.includes('→')));
       check('The small DCS window shows the options.lua values it sets',$('boostPlan').textContent.includes('graphics.width = 1280') && $('boostPlan').textContent.includes('graphics.fullScreen = false')); }
     check('What happens at launch comes from the backend without changing the draft',Array.isArray(boostPlan.plan.processes) && Array.isArray(boostPlan.plan.notes) && /dcs\.log$/i.test(boostPlan.dcsLog) && ui.profile.cpuBoost);
+    // While DCS runs the plan lists no processes and reads no GPU counters: it shows what was read before DCS started.
+    { await ui.request('dcsStatus',{simulate:true}); const inFlight = await ui.request('boostPlan',ui.draft()); await ui.request('dcsStatus',{simulate:false});
+      ui.renderBoostPlan(inFlight); const note = $('boostPlanHeld')?.textContent || '';
+      const afterFlight = await ui.request('boostPlan',ui.draft()); ui.renderBoostPlan(afterFlight);
+      check('While DCS runs, What happens at launch shows the figures from before it started, and says so',inFlight.dcsRunning && !!inFlight.readAt && Array.isArray(inFlight.plan.processes)
+        && note.startsWith('DCS is running, so these figures are from before it started') && !afterFlight.dcsRunning && !afterFlight.readAt && !$('boostPlanHeld')); }
     $('featureCheck-boost').click(); check('Unchecking a feature renames the profile',!ui.profile.cpuBoost && ui.profile.name === 'Pimax · Quad Views + DLSS 5 + Frame generation');
     for (const route of ['Pimax','SboysSteamVr']) {
       select(route,{quad:true,dlss:true,framegen:true});
@@ -1113,6 +1119,21 @@ window.runWebSmoke = async function() {
       await poll({stuck:'NoWindow'}); await poll({simulate:false}); await ui.request('dcsStatus',{stuck:null});
       check('The top bar goes back as soon as DCS answers again or is gone',again && healthy && end.hidden && !dot.classList.contains('stuck') && !bar().startsWith('DCS ') && !ui.state.dcsRunning && !ui.state.dcsStuck);
       await sleep(60); await waitIdle(); }
+    // The Engine, Pupil and Audio pages re-read their status every 5 s only while the window is shown: hidden (minimised),
+    // the timer stops; shown again, the page reads its status at once and the timer starts again.
+    { const setHidden = hidden => { Object.defineProperty(document,'hidden',{configurable:true,get:() => hidden}); document.dispatchEvent(new Event('visibilitychange')); };
+      const until = async test => { for (let i = 0; i < 150 && !test(); i++) await sleep(20); return test(); };
+      const pages = ['engine','audio',...(ui.profile.desktop ? [] : ['pupil'])], failed = [];
+      try {
+        for (const id of pages) {
+          setHidden(false); ui.navigate(id); const armed = await until(() => ui.statusTimers.includes(id));
+          setHidden(true); const stopped = ui.statusTimers.length === 0; await sleep(150); const still = ui.statusTimers.length === 0;
+          setHidden(false); const resumed = await until(() => ui.statusTimers.includes(id));
+          if (!(armed && stopped && still && resumed)) failed.push(`${id} (armed ${armed}, stopped ${stopped}, still ${still}, resumed ${resumed})`);
+        }
+      } finally { delete document.hidden; }
+      ui.navigate('overview'); await waitIdle();
+      check(`The Engine, Pupil and Audio pages stop their 5 s status timer while the window is hidden and resume when it is shown${failed.length ? ': '+failed.join('; ') : ''}`,!failed.length && pages.includes('engine')); }
     // 3D headphone audio (Audio page): off by default with the generic ears, a card with its EXPERIMENTAL tag and no consent
     // gate, greyed settings that say why, Small/Medium/Large, SOFA import through the converter's test double (a name
     // taken asks for another, a refused file changes nothing), Remove, its key, the guide and the status from the log.

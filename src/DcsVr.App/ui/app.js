@@ -1429,12 +1429,12 @@ document.addEventListener('click', e => {
 let engineTimer, engineSequence = 0, engineStatus = null, engineWarmup = null, engineCache = null;
 /** The module's own log, read again every 5 s while the page is open (a test suite reports its end there). */
 async function refreshEngine() {
-  clearTimeout(engineTimer);
+  clearTimeout(engineTimer); engineTimer = null;
   const mine = ++engineSequence;
   try { const result = await request('engineStatus'); if (mine === engineSequence) { engineStatus = result.status; engineWarmup = result.warmup || null; engineCache = result.shaderCache || null; renderEngine();
     const lists = fields.find(f => f.path === 'engineRecordersEmulatedLists'); if (lists && profile) lists.element.hidden = emulatedListsHidden(profile); } }
   catch (error) { if (mine === engineSequence) $('engineStatus').innerHTML = `<p class="fine">${escape(error.message)}</p>`; }
-  if (page === 'engine' && mine === engineSequence) engineTimer = setTimeout(refreshEngine, 5000);
+  if (page === 'engine' && mine === engineSequence && !document.hidden) engineTimer = setTimeout(refreshEngine, 5000);
 }
 const ENGINE_STATE = {'not-installed':'Not installed', installed:'Installed', loaded:'Loaded', failed:'Load failed'};
 /** Multi-threaded shadows and G-buffer without driver support: hidden unless it can matter (as
@@ -1610,11 +1610,11 @@ function renderStabilityNeeds() {
 let pupilTimer, pupilSequence = 0, pupilStatus = null;
 /** The layer's log, read again every 5 s while the page is open (it writes once a second in flight). */
 async function refreshPupil() {
-  clearTimeout(pupilTimer);
+  clearTimeout(pupilTimer); pupilTimer = null;
   const mine = ++pupilSequence;
   try { const result = await request('pupilStatus'); if (mine === pupilSequence) { pupilStatus = result.status; renderPupil(); } }
   catch (error) { if (mine === pupilSequence) $('pupilStatus').innerHTML = `<p class="fine">${escape(error.message)}</p>`; }
-  if (page === 'pupil' && mine === pupilSequence) pupilTimer = setTimeout(refreshPupil, 5000);
+  if (page === 'pupil' && mine === pupilSequence && !document.hidden) pupilTimer = setTimeout(refreshPupil, 5000);
 }
 const PUPIL_STATE = {'not-installed':['Not installed',''], waiting:['Ready: starts with DCS',''], working:['Working','loaded'], 'no-gaze':['No gaze','failed'], off:['Switched off',''], 'not-restored':['Check the log','failed'], disabled:['Off','']};
 const DEPTH_STATE = {disabled:['Not running',''], waiting:['Ready: starts with DCS',''], working:['Working','loaded'], probing:['Waiting for both distances',''], 'no-depth':['No depth from the gaze','failed'], 'no-scene':['Normal depth: no depth from DCS yet',''], 'no-gaze':['No gaze','failed'], off:['Switched off',''], 'no-engine':['Waiting for the engine: ×1',''], 'engine-stopped':['Engine stopped it: ×1','']};
@@ -1739,11 +1739,11 @@ function renderAudioNeeds() {
 let audioTimer, audioSequence = 0, audioStatus = null;
 /** The module's audio lines, read again every 5 s while the page is open. */
 async function refreshAudio() {
-  clearTimeout(audioTimer);
+  clearTimeout(audioTimer); audioTimer = null;
   const mine = ++audioSequence;
   try { const result = await request('audioStatus'); if (mine === audioSequence) { audioStatus = result; renderAudio(); } }
   catch (error) { if (mine === audioSequence) $('audioStatus').innerHTML = `<p class="fine">${escape(error.message)}</p>`; }
-  if (page === 'audio' && mine === audioSequence) audioTimer = setTimeout(refreshAudio, 5000);
+  if (page === 'audio' && mine === audioSequence && !document.hidden) audioTimer = setTimeout(refreshAudio, 5000);
 }
 /** DCS's speaker layout ids (options.lua sound.main_layout) as its Audio options name them (Binaural.LayoutName). */
 const LAYOUT_NAMES = {'':'Auto', stereo:'Stereo', mono:'Mono', stereo_2_1:'2.1', quadraphonic:'Quadraphonic', suround_5_1:'5.1', surround_5_1:'5.1', suround_7_1:'7.1', surround_7_1:'7.1', spatial_8_1_4_4:'Spatial 8.1.4.4'};
@@ -1834,13 +1834,17 @@ function refreshBoostPlan(delay = 300) {
 }
 const cores = list => { if (!list?.length) return 'None'; const out = []; let start = list[0], prev = list[0]; for (const n of [...list.slice(1), null]) { if (n === prev + 1) { prev = n; continue; } out.push(start === prev ? String(start) : start+'–'+prev); start = prev = n; } return 'CPU '+out.join(', '); };
 const megabytes = bytes => bytes == null ? '—' : (bytes >= 1073741824 ? (bytes/1073741824).toFixed(1)+' GB' : Math.round(bytes/1048576)+' MB');
-function renderBoostPlan({plan:b, dcsLog}) {
+function renderBoostPlan({plan:b, dcsLog, dcsRunning, readAt}) {
   // Each section: a title, one summary line, and what it reads on this PC folded under "Details for this PC".
   const section = (title,summary,details,id = '') => `<h3 class="boost-section"${id ? ` id="${id}"` : ''}>${title}</h3><p class="boost-summary">${summary}</p>` + (details ? `<details class="boost-details"><summary>Details for this PC</summary>${details}</details>` : '');
   const plural = (n,one,many) => n+' '+(n === 1 ? one : many);
+  // While DCS runs the running programs and their video memory are not read again (that would cost DCS time): the
+  // plan shows what was read before DCS started, or says they show again once it closes.
+  const unread = dcsRunning && !readAt;
+  const held = !dcsRunning ? '' : `<p class="fine" id="boostPlanHeld">${readAt ? `DCS is running, so these figures are from before it started (${escape(new Date(readAt).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'}))}).` : 'DCS is running. Running programs and video memory show again once it closes.'}</p>`;
   // Free VRAM before flight: each listed program, running processes and their video memory now (approximate).
   const apps = b.freeVram || [], running = apps.filter(a => a.processes);
-  const vram = section('Free VRAM before flight',!apps.length ? 'The list is empty: nothing would be closed.' : (profile.freeVram ? 'Closes ' : 'Off. Now it would close ') + (running.length ? `${plural(running.length,'running program','running programs')}, about ${megabytes(b.freeVramBytes)} of video memory.` : 'nothing: none of the listed programs is running.'), apps.length
+  const vram = section('Free VRAM before flight',!apps.length ? 'The list is empty: nothing would be closed.' : unread ? (profile.freeVram ? 'On.' : 'Off.') + ' Shown again once DCS closes.' : (profile.freeVram ? 'Closes ' : 'Off. Now it would close ') + (running.length ? `${plural(running.length,'running program','running programs')}, about ${megabytes(b.freeVramBytes)} of video memory.` : 'nothing: none of the listed programs is running.'), apps.length
     ? `<table class="boost-table vram-table"><thead><tr><th>Program</th><th>Running</th><th>VRAM (approx.)</th></tr></thead><tbody>${apps.map(a => `<tr><td><b>${escape(a.name)}</b>${a.skipped ? '<small>Protected processes skipped</small>' : a.needsAdministrator ? '<small>Needs admin rights to close</small>' : ''}</td><td>${a.processes ? a.processes+(a.processes === 1 ? ' process' : ' processes') : 'No'}</td><td>${a.processes ? megabytes(a.dedicatedBytes) : '—'}</td></tr>`).join('')}</tbody><tfoot><tr><td><b>Total to free</b></td><td></td><td id="vramTotal"><b>${megabytes(b.freeVramBytes)}</b></td></tr></tfoot></table>`
       + '<p class="fine">Per-process GPU counters; memory shared between programs can be counted twice, so the total is approximate.</p>'
     : '<p class="fine">The list is empty: nothing would be closed.</p>','vramPlanTitle');
@@ -1863,7 +1867,7 @@ function renderBoostPlan({plan:b, dcsLog}) {
       `<dl class="boost-cores"><dt>Core ranking</dt><dd>${escape(b.sourceDescription)}</dd>${rows.map(([k,v]) => `<dt>${k}</dt><dd>${escape(cores(v))}</dd>`).join('')}<dt>DCS log</dt><dd>${escape(dcsLog)}</dd></dl>` + processes + (b.notes.length ? `<ul class="boost-notes">${b.notes.map(n => `<li>${escape(n)}</li>`).join('')}</ul>` : ''))
     : section('CPU Boost','Off. Turn on CPU Boost to see what it would change.','');
   // The helpers first, then CPU Boost.
-  $('boostPlan').innerHTML = vram + monitor + small + tobii + cpu;
+  $('boostPlan').innerHTML = held + vram + monitor + small + tobii + cpu;
   fillDisplayModes(m);
 }
 /** The reason a greyed-out field gives (field()'s why) as [text, path to open], or null. */
@@ -2210,8 +2214,14 @@ async function pollDcs() {
     sendChangedSoon(true); renderOriginals(); updateWorkflow(); renderDashboard(); renderInventory(); renderChecks(); loadFlight(dcsRunning ? 0 : 3000); } } catch { }
 }
 setInterval(pollDcs, 4000);
-// Back from the taskbar: what happened to DCS meanwhile is shown at once, not at the next turn of the timer.
-document.addEventListener('visibilitychange', () => { if (!document.hidden) pollDcs(); });
+// Back from the taskbar: what happened to DCS meanwhile is shown at once, not at the next turn of the timer. The Engine,
+// Pupil and Audio pages stop re-reading their status while the window is hidden, and read it again when it comes back.
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) { clearTimeout(engineTimer); clearTimeout(pupilTimer); clearTimeout(audioTimer); engineTimer = pupilTimer = audioTimer = null; return; }
+  pollDcs();
+  if (!profile) return;
+  if (page === 'engine') refreshEngine(); else if (page === 'pupil') refreshPupil(); else if (page === 'audio') refreshAudio();
+});
 // ---- Checks: one list, grouped Must fix / Check yourself / OK, each line with its way to the fix ---------------------
 // Titles and links for check ids (ProfileValidation codes, Readiness ids). [title, {reveal|page|guide, label, browse}]
 const CHECK_INFO = {
@@ -3077,7 +3087,7 @@ function adoptDraft(next) {
   showProfile(); change(); boostChanged();
 }
 // Test hooks exercise the same controls and command bridge; the fixture host never starts DCS or opens dialogs.
-window.dcsUi = {renderHomeSide,renderSupportMenu,tipText,homeOutput,engineFacts,loadEngineFacts,engineRuns,renderFeatures,renderFlight,set flight(v){flight = v;},newsBullets,get homeLinks(){return homeLinks;},set homeLinks(v){homeLinks = v;},set supportPrompt(v){supportPrompt = v; renderHomeSide();},get supportPrompt(){return supportPrompt;},request,run,pollDcs,renderDashboard,setBusy,askDxgiFirst,askDxgiFresh,checkUpdates,installUpdate,goBack,renderUpdates,set updates(v){updates = v;},setUpdateChecks,notesFragment,get updates(){return updates;},saveRuntime,forgetRuntime,adoptDraft,launchState,checkItems,loadFlight,resetToApplied,parseKey,keyLabel,get flight(){return flight;},get savedDraft(){return savedDraftJson;},set hrtfFixture(v){hrtfFixture = v;},importHrtf,removeHrtf,refreshAudio,get audioStatus(){return audioStatus;},refreshWorkflow:() => { renderOriginals(); updateWorkflow(); renderDashboard(); },applyLive,get liveStatus(){return liveStatus;},runsWith,navigate,draft,sync,showProfile,invalidate:change,fields,withFeatures,featureState,featureNotes,featureSummary,deriveIdentity,FEATURES,ENGINE_PARTS,HIDE_PARTS,DLSS_PARTS,rereadPimax,refreshBoostPlan,renderBoostPlan,matchesApplied,effectiveFovea,revealSetting,get boostRequests(){return boostSequence;},engineShaderRows:(w,c) => { engineWarmup = w; engineCache = c; return shaderRows(); },get profile(){return profile;},get plan(){return plan;},get invalid(){return invalid;},get state(){return state;}};
+window.dcsUi = {renderHomeSide,renderSupportMenu,tipText,homeOutput,engineFacts,loadEngineFacts,engineRuns,renderFeatures,renderFlight,set flight(v){flight = v;},newsBullets,get homeLinks(){return homeLinks;},set homeLinks(v){homeLinks = v;},set supportPrompt(v){supportPrompt = v; renderHomeSide();},get supportPrompt(){return supportPrompt;},request,run,pollDcs,renderDashboard,setBusy,askDxgiFirst,askDxgiFresh,checkUpdates,installUpdate,goBack,renderUpdates,set updates(v){updates = v;},setUpdateChecks,notesFragment,get updates(){return updates;},saveRuntime,forgetRuntime,adoptDraft,launchState,checkItems,loadFlight,resetToApplied,parseKey,keyLabel,get flight(){return flight;},get savedDraft(){return savedDraftJson;},set hrtfFixture(v){hrtfFixture = v;},importHrtf,removeHrtf,refreshAudio,get audioStatus(){return audioStatus;},refreshWorkflow:() => { renderOriginals(); updateWorkflow(); renderDashboard(); },applyLive,get liveStatus(){return liveStatus;},runsWith,navigate,draft,sync,showProfile,invalidate:change,fields,withFeatures,featureState,featureNotes,featureSummary,deriveIdentity,FEATURES,ENGINE_PARTS,HIDE_PARTS,DLSS_PARTS,rereadPimax,refreshBoostPlan,renderBoostPlan,matchesApplied,effectiveFovea,revealSetting,get boostRequests(){return boostSequence;},get statusTimers(){return [engineTimer && 'engine',pupilTimer && 'pupil',audioTimer && 'audio'].filter(Boolean);},engineShaderRows:(w,c) => { engineWarmup = w; engineCache = c; return shaderRows(); },get profile(){return profile;},get plan(){return plan;},get invalid(){return invalid;},get state(){return state;}};
 // More / Less: shows or hides a setting's (or a card's) detail text; every page load starts with it folded.
 document.addEventListener('click', e => {
   const b = e.target.closest('.more-toggle'); if (!b) return; const detail = $(b.getAttribute('aria-controls')); if (!detail) return;
