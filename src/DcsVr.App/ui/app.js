@@ -64,6 +64,8 @@ const PIMAX = {
   peripheralPercent: d => 1 + (d - .01) / .98 * 99, peripheryFromPercent: v => fixed4(.01 + fixed4((v - 1) / 99) * .98),
   offsetFromStored: s => s * 200, storedFromOffset: v => fixed4(v / 200)
 };
+/** The bounds [min, max, step] of the focus fields, in Pimax Play's units. The tests drive ProfileValidation with them: each end is accepted there and one step beyond it is not. */
+const FOCUS_RANGES = {center:[50,200,1], peripheral:[16,100,1], fov:[10,90,1]};
 // </uses-rules>
 /** Shown like Pimax Play shows its sliders: whole percent, rounded half up. Stored values change only when edited. */
 const whole = v => Math.round(v);
@@ -246,12 +248,14 @@ function setFeature(p, key, on) {
 const ROUTES = {Pimax:{name:'Pimax',id:'pimax',software:'Pimax Play'}, SboysSteamVr:{name:'Sboys',id:'sboys',software:'SteamVR'}, VirtualDesktop:{name:'Quest 3 VD',id:'vd',software:'Virtual Desktop'}};
 const routeOf = p => ROUTES[p.runtime] || ROUTES.Pimax;
 const vdRoute = p => p.runtime === 'VirtualDesktop';
+// <uses-rules>
 /** Quest 3 starting focus values, the same as C# HeadsetRoute.WithQuest3Focus (fixed focus 0.55 × 0.75, periphery 0.40). */
 const QUEST3_FOCUS = {foveaSource:'Profile', gaze:'Fixed', foveaWidth:.55, foveaHeight:.75, peripheralScale:.4, quadFocusScale:1, quadEdgeBlend:.2};
 /** Quest 3 refresh rates in Virtual Desktop, the only ones the VD route accepts (C# ProfileValidation.Quest3RefreshHz); its slider snaps to them. */
 const QUEST3_REFRESH = [72, 80, 90, 120];
 /** The Quest 3 rate nearest to hz (144 becomes 120). */
 const questRefresh = hz => QUEST3_REFRESH.reduce((best, r) => Math.abs(r - hz) < Math.abs(best - hz) ? r : best);
+// </uses-rules>
 /** The focus values (and refresh rate) a profile had before it switched to Virtual Desktop, so leaving VD gives them back (this session only). */
 const preVdFocus = new WeakMap();
 /** Switches the headset route. Virtual Desktop starts from the Quest 3 focus values and the nearest Quest 3 refresh rate; leaving it gives back the
@@ -765,10 +769,10 @@ function buildFields() {
   const pimaxBox = document.createElement('div'); pimaxBox.id = 'pimaxFovea'; pimaxBox.className = 'pimax-fovea'; pimaxBox.hidden = true; c.append(pimaxBox);
   // This profile's own focus with bundled Quad Views, edited like Pimax Play's Quick sliders and converted exactly as Pimax converts them.
   const ownFocusHidden = p => p.quadViews !== 'QuadViewsFoveated' || pimaxSource(p);
-  field(c,'quadFocusScale','Center resolution','Resolution inside the focus area. Above 100% increases detail and GPU load.','number',[50,200,1],quad,'%',ownFocusHidden,{prop:'quadFocusScale',get:p => whole(PIMAX.centerFromDensity(p.quadFocusScale)),set:(p,v) => p.quadFocusScale = PIMAX.densityFromCenter(v)});
-  field(c,'pimaxPeripheral','Peripheral resolution',['Lower values reduce GPU load outside the focus area.', 'Bundled Quad Views requires at least 16%.'],'number',[16,100,1],quad,'%',ownFocusHidden,{prop:'peripheralScale',get:p => whole(PIMAX.peripheralPercent(p.peripheralScale)),set:(p,v) => p.peripheralScale = PIMAX.peripheryFromPercent(v)});
-  field(c,'pimaxHorizontalFov','Horizontal FOV','Focus area width as a percentage of the view, using Pimax Play Quick mode units.','number',[10,90,1],quad,'%',ownFocusHidden,{prop:'foveaWidth',get:p => whole(PIMAX.quickFromShare(p.foveaWidth)),set:(p,v) => p.foveaWidth = PIMAX.shareFromQuick(v)});
-  field(c,'pimaxVerticalFov','Vertical FOV','Focus area height as a percentage of the view, using Pimax Play Quick mode units.','number',[10,90,1],quad,'%',ownFocusHidden,{prop:'foveaHeight',get:p => whole(PIMAX.quickFromShare(p.foveaHeight)),set:(p,v) => p.foveaHeight = PIMAX.shareFromQuick(v)});
+  field(c,'quadFocusScale','Center resolution','Resolution inside the focus area. Above 100% increases detail and GPU load.','number',FOCUS_RANGES.center,quad,'%',ownFocusHidden,{prop:'quadFocusScale',get:p => whole(PIMAX.centerFromDensity(p.quadFocusScale)),set:(p,v) => p.quadFocusScale = PIMAX.densityFromCenter(v)});
+  field(c,'pimaxPeripheral','Peripheral resolution',['Lower values reduce GPU load outside the focus area.', 'Bundled Quad Views requires at least 16%.'],'number',FOCUS_RANGES.peripheral,quad,'%',ownFocusHidden,{prop:'peripheralScale',get:p => whole(PIMAX.peripheralPercent(p.peripheralScale)),set:(p,v) => p.peripheralScale = PIMAX.peripheryFromPercent(v)});
+  field(c,'pimaxHorizontalFov','Horizontal FOV','Focus area width as a percentage of the view, using Pimax Play Quick mode units.','number',FOCUS_RANGES.fov,quad,'%',ownFocusHidden,{prop:'foveaWidth',get:p => whole(PIMAX.quickFromShare(p.foveaWidth)),set:(p,v) => p.foveaWidth = PIMAX.shareFromQuick(v)});
+  field(c,'pimaxVerticalFov','Vertical FOV','Focus area height as a percentage of the view, using Pimax Play Quick mode units.','number',FOCUS_RANGES.fov,quad,'%',ownFocusHidden,{prop:'foveaHeight',get:p => whole(PIMAX.quickFromShare(p.foveaHeight)),set:(p,v) => p.foveaHeight = PIMAX.shareFromQuick(v)});
   field(c,'pimaxVerticalOffset','Vertical offset',['Moves the focus area vertically. Negative values move it down.', '100 equals one quarter of the view height. For cockpit gauges, try −10 to −20. With fixed focus, the offset is relative to the center.'],'number',[-100,100,1],quad,'',ownFocusHidden,{prop:'quadVerticalOffset',get:p => whole(PIMAX.offsetFromStored(Number(p.quadVerticalOffset) || 0)),set:(p,v) => p.quadVerticalOffset = PIMAX.storedFromOffset(v)});
   field(c,'pimaxHorizontalOffset','Horizontal offset',['Moves the fixed focus area sideways. Negative values move it inward.', 'Both eyes move as a mirror image: inward is toward the nose. 100 equals one quarter of the view width.'],'number',[-100,100,1],p => quad(p) && p.gaze === 'Fixed','',ownFocusHidden,{prop:'quadHorizontalOffset',get:p => whole(PIMAX.offsetFromStored(Number(p.quadHorizontalOffset) || 0)),set:(p,v) => p.quadHorizontalOffset = PIMAX.storedFromOffset(v)});
   // Quad Views 0035-0037: one switch hides the focus edge when the eyes move (on by default); its parts, Soft focus edge

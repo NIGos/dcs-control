@@ -9834,7 +9834,10 @@ Test("UI rules match C#: app.js's <uses-rules> give VrProfile.Uses* and ResolveF
         ;Array.from({length:100}, (_, i) => i + 1).map(v => ({quickFromShare:PIMAX.quickFromShare(v / 100), shareFromQuick:PIMAX.shareFromQuick(v), centerFromDensity:PIMAX.centerFromDensity(v / 50),
           densityFromCenter:PIMAX.densityFromCenter(v * 2), peripheralPercent:PIMAX.peripheralPercent(PIMAX.peripheryFromPercent(v)), peripheryFromPercent:PIMAX.peripheryFromPercent(v),
           offsetFromStored:PIMAX.offsetFromStored((v * 2 - 101) / 200), storedFromOffset:PIMAX.storedFromOffset(v * 2 - 101)}))`, {});
-        process.stdout.write(JSON.stringify({result, pimax}));
+        // The constants the page keeps next to the rules: Quest 3 focus and refresh rates, Cheeky's floor, the focus fields' bounds.
+        const constants = vm.runInNewContext(regions.join('\n') + `
+        ;({quest3Focus:QUEST3_FOCUS, quest3Refresh:QUEST3_REFRESH, cheekyMin:CHEEKY_MIN, ranges:FOCUS_RANGES, nearest:Array.from({length:121}, (_, i) => [40 + i, questRefresh(40 + i)])})`, {});
+        process.stdout.write(JSON.stringify({result, pimax, constants}));
         """);
     ProcessStartInfo start = new("node") { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true };
     var catalog = Path.Combine(dir, "catalog.js"); File.WriteAllText(catalog, PageCatalog.Script);
@@ -9903,6 +9906,53 @@ Test("UI rules match C#: app.js's <uses-rules> give VrProfile.Uses* and ResolveF
             };
             if (!same) mismatches.Add($"profile {i}: {key} UI={actual.GetRawText()} C#={value}");
         }
+    }
+    // The page's constants against C#: the Quest 3 focus and refresh rates, Cheeky's floor and the focus fields' bounds. A change on
+    // either side alone fails here (the ranges are driven through ProfileValidation: each end passes and one step beyond it does not).
+    var constants = json.RootElement.GetProperty("constants");
+    var quest = JsonData.ProfileNode(HeadsetRoute.WithQuest3Focus(new VrProfile()));
+    var uiFocus = constants.GetProperty("quest3Focus").EnumerateObject().ToArray(); Require(uiFocus.Length == 7, "QUEST3_FOCUS keys: " + uiFocus.Length);
+    foreach (var item in uiFocus)
+    {
+        var csValue = quest[item.Name]; var uiValue = item.Value;
+        var same = csValue is null ? false : uiValue.ValueKind == System.Text.Json.JsonValueKind.String ? uiValue.GetString() == csValue.ToString() : Math.Abs(uiValue.GetDouble() - (double)csValue) < 1e-9;
+        if (!same) mismatches.Add($"QUEST3_FOCUS.{item.Name}: UI={item.Value.GetRawText()} C#={csValue}");
+    }
+    // Every field HeadsetRoute.WithQuest3Focus changes is in the page's object (the object may not miss one).
+    var csChanged = new[] { "foveaSource", "gaze", "foveaWidth", "foveaHeight", "peripheralScale", "quadFocusScale", "quadEdgeBlend" };
+    var csDefault = JsonData.ProfileNode(new VrProfile());
+    foreach (var key in csChanged.Where(k => quest[k]?.ToJsonString() != csDefault[k]?.ToJsonString()))
+        if (!constants.GetProperty("quest3Focus").TryGetProperty(key, out _)) mismatches.Add($"QUEST3_FOCUS lacks {key}, which WithQuest3Focus sets");
+    var uiRates = constants.GetProperty("quest3Refresh").EnumerateArray().Select(x => x.GetDouble()).ToArray();
+    if (!uiRates.SequenceEqual(ProfileValidation.Quest3RefreshHz)) mismatches.Add($"QUEST3_REFRESH: UI={string.Join(",", uiRates)} C#={string.Join(",", ProfileValidation.Quest3RefreshHz)}");
+    foreach (var pair in constants.GetProperty("nearest").EnumerateArray())
+        if (pair[1].GetDouble() != HeadsetRoute.NearestQuest3RefreshHz(pair[0].GetDouble())) mismatches.Add($"questRefresh({pair[0]}): UI={pair[1]} C#={HeadsetRoute.NearestQuest3RefreshHz(pair[0].GetDouble())}");
+    bool Accepts(VrProfile candidate, string code) => !ProfileValidation.Validate(candidate with { Id = "x", Name = "x" }).Any(issue => issue.Code == code);
+    var cheekyMin = constants.GetProperty("cheekyMin").GetDouble();
+    var stereoCheeky = new VrProfile { QuadViews = QuadProvider.None, FoveatedDlss = true };
+    if (!Accepts(stereoCheeky with { FoveatedDlssPeripheralScale = cheekyMin }, "foveated-sr-periphery") || Accepts(stereoCheeky with { FoveatedDlssPeripheralScale = cheekyMin - .01 }, "foveated-sr-periphery")) mismatches.Add($"CHEEKY_MIN={cheekyMin}: ProfileValidation's foveated-sr-periphery floor differs");
+    if (cheekyMin != 0.2) mismatches.Add($"CHEEKY_MIN={cheekyMin}: Cheeky's own floor (ConfigurationWriters, 0.2) differs");
+    var ranges = constants.GetProperty("ranges");
+    double[] RangeOf(string name) => ranges.GetProperty(name).EnumerateArray().Select(x => x.GetDouble()).ToArray();
+    var qv = new VrProfile { QuadViews = QuadProvider.QuadViewsFoveated };
+    void CheckRange(string name, string code, Func<double, VrProfile> with)
+    {
+        var r = RangeOf(name); var (lo, hi, step) = (r[0], r[1], r[2]);
+        if (!Accepts(with(lo), code)) mismatches.Add($"FOCUS_RANGES.{name}: the minimum {lo} is refused by {code}");
+        if (Accepts(with(lo - step), code)) mismatches.Add($"FOCUS_RANGES.{name}: {lo - step}, one step below the minimum {lo}, is accepted by {code}");
+        if (!Accepts(with(hi), code)) mismatches.Add($"FOCUS_RANGES.{name}: the maximum {hi} is refused by {code}");
+        // Peripheral resolution: the field stops at 100 %, a little under where the stored 1 lands (101 %), so only the lower end is a C# limit.
+        if (name == "peripheral") return;
+        if (Accepts(with(hi + step), code)) mismatches.Add($"FOCUS_RANGES.{name}: {hi + step}, one step above the maximum {hi}, is accepted by {code}");
+    }
+    CheckRange("center", "quad-focus-scale", v => qv with { QuadFocusScale = PimaxPlayUnits.DensityFromCenter(v) });
+    CheckRange("peripheral", "peripheral-scale", v => qv with { PeripheralScale = PimaxPlayUnits.PeripheryFromPercent(v) });
+    // The focus width and height: the lower end is ProfileValidation's (fovea-width/-height); the upper end is the bundled Quad Views' cap of 90 %.
+    var fov = RangeOf("fov");
+    foreach (var (code, with) in new (string, Func<double, VrProfile>)[] { ("fovea-width", v => qv with { FoveaWidth = PimaxPlayUnits.ShareFromQuickFov(v) }), ("fovea-height", v => qv with { FoveaHeight = PimaxPlayUnits.ShareFromQuickFov(v) }) })
+    {
+        if (!Accepts(with(fov[0]), code) || Accepts(with(fov[0] - fov[2]), code)) mismatches.Add($"FOCUS_RANGES.fov: the minimum {fov[0]} is not ProfileValidation's {code} floor");
+        if (!Accepts(with(fov[1]), "quad-coverage-cap") || Accepts(with(fov[1] + fov[2]), "quad-coverage-cap")) mismatches.Add($"FOCUS_RANGES.fov: the maximum {fov[1]} is not the bundled Quad Views' coverage cap");
     }
     Require(mismatches.Count == 0, "app.js differs from C#:\n  " + string.Join("\n  ", mismatches));
 });
