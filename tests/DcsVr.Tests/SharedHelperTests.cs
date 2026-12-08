@@ -34,6 +34,18 @@ static class SharedHelperTests
                 "a missing file throws as before (the callers catch IOException)");
         });
 
+        test("ProcessList.ByName lists by name and treats a failed listing as none", () =>
+        {
+            var self = System.Diagnostics.Process.GetCurrentProcess();
+            var found = ProcessList.ByName(self.ProcessName);
+            try { require(found.Any(p => p.Id == self.Id), "this process is listed by its own name"); }
+            finally { foreach (var p in found) p.Dispose(); }
+            require(ProcessList.ByName("no-such-process-dcsc-" + Guid.NewGuid().ToString("N")).Length == 0, "an unknown name lists nothing");
+            require(ProcessList.ByName("x", _ => throw new InvalidOperationException("counters missing")).Length == 0, "InvalidOperationException = none");
+            require(ProcessList.ByName("x", _ => throw new System.ComponentModel.Win32Exception(5)).Length == 0, "Win32Exception = none");
+            require(Throws<ArgumentException>(() => ProcessList.ByName("x", _ => throw new ArgumentException("bad"))), "any other exception still goes to the caller");
+        });
+
         test("LastFlight finds the module folder of a dcs.log as before", () =>
         {
             foreach (var log in new[] { Path.Combine(root, "Saved Games", "DCS", "Logs", "dcs.log"), Path.Combine(root, "Saved Games", "DCS.openbeta", "Logs", "dcs.log"), @"C:\dcs.log", @"C:\Logs\dcs.log" })
