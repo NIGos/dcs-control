@@ -32,3 +32,16 @@ foreach ($package in $packages) {
         Write-Output $revision
     }
 }
+# The FidelityFX SDK the OFXR fork builds against (scripts/build-ofxr-djules75.ps1 reads it from here and clones it itself
+# only when this step was skipped): a sparse checkout of the pinned tag inside external/ofxr, nothing patched here.
+$sdkRoot = Join-Path $externalRoot 'ofxr/external/FidelityFX-SDK-v1.1.4'
+$sdkRevision = 'c6efa6bf7f2027b3ec94f28578bb5965eabb9e55'
+if (-not (Test-Path -LiteralPath $sdkRoot)) {
+    & git clone --depth 1 --filter=blob:none --sparse --branch v1.1.4 https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK.git $sdkRoot
+    if ($LASTEXITCODE -ne 0) { throw 'FidelityFX download failed.' }
+    & git -C $sdkRoot sparse-checkout set sdk tools
+    if ($LASTEXITCODE -ne 0) { throw 'FidelityFX sparse checkout failed.' }
+}
+$sdkHead = & git -C $sdkRoot rev-parse HEAD
+if ($LASTEXITCODE -ne 0 -or $sdkHead -ne $sdkRevision) { throw 'Unexpected FidelityFX revision.' }
+Write-Output "Verified FidelityFX SDK v1.1.4 $sdkHead"
