@@ -949,11 +949,11 @@ try {
   $busyFlag = if ($env:DCSC_PILOT_BUSY) { [IO.Path]::GetFullPath($env:DCSC_PILOT_BUSY) } else { Join-Path (Split-Path $Lock) 'pilot-busy.flag' }
   if (Test-Path -LiteralPath $busyFlag) { throw "the pilot is using the PC ($busyFlag exists): no flight now" }
   if ($NoLock) { Note 'quiet lock: held by the caller (-NoLock)' }
-  $t0 = Get-Date; while (-not $NoLock -and (Test-Path -LiteralPath $Lock)) { if (((Get-Date) - $t0).TotalMinutes -gt 60) { throw "quiet.lock still held after 60 min: $(Get-Content -LiteralPath $Lock -TotalCount 1)" }; Write-Host "quiet.lock held ($(Get-Content -LiteralPath $Lock -TotalCount 1)): waiting"; Start-Sleep 20 }
+  if (-not $NoLock) { . (Join-Path $Repo 'scripts\quiet-lock.ps1'); [void](Wait-QuietLock -What 'rig scenario' -TimeoutSec 3600 -PollSec 20 -LockPath $Lock) }   # someone else's lock: waits up to 60 min, then throws
   while (Get-Process cl, link, MSBuild, ninja, ctest -ErrorAction SilentlyContinue) { Write-Host 'a build or test is running: waiting'; Start-Sleep 20 }
   if (-not $NoLock) {
-  [IO.Directory]::CreateDirectory((Split-Path $Lock -Parent)) | Out-Null      # a fresh clone or a worktree has no artifacts\.lane yet
-Set-Content -LiteralPath $Lock -Value "rig scenario $($sc.name) (live flight, run-scenario.ps1), started $(Get-Date -Format HH:mm), expected $([int](($options.Count * $(if ($FlyArms) { $FlyArms.Count } else { 1 }) * ([double]$sc.seconds + 150) + 240) / 60) + 1) minutes"; $lockMine = $true
+  # Atomic take (creates artifacts\.lane when a fresh clone or worktree has none); DCSC_LOCK_OWNER wins over the name. $lockMine stays false when the lock was already ours.
+  $lockMine = Enter-QuietLock -What "rig scenario $($sc.name) (live flight, run-scenario.ps1)" -Owner 'rig-scenario' -ExpectedMinutes ([int](($options.Count * $(if ($FlyArms) { $FlyArms.Count } else { 1 }) * ([double]$sc.seconds + 150) + 240) / 60) + 1) -TimeoutSec 0 -LockPath $Lock
   }
   Note "==== scenario $($sc.name), arm $($armDef.name), flights $($options.Count); quiet lock held"
   foreach ($n in $StateFiles) { $to = Join-Path $snapshot $n; [IO.Directory]::CreateDirectory((Split-Path $to -Parent)) | Out-Null; Copy-Item -LiteralPath (Join-Path $State $n) -Destination $to -Force }
@@ -996,7 +996,7 @@ finally {
   else { for ($i = 0; $i -lt 3; $i++) { Get-Process PimaxClient -ErrorAction SilentlyContinue | Stop-Process -Force -Confirm:$false; Start-Sleep 3 }; Note "PimaxClient closed (left: $(@(Get-Process PimaxClient -ErrorAction SilentlyContinue).Count))" }
   if (Test-Path -LiteralPath $snapshot) { State-Check $snapshot }
   Note "installed: $((Get-Content (Join-Path $env:LOCALAPPDATA 'Programs\DcsControl\installation.json') -Raw | ConvertFrom-Json).version); baseline: $((Applied).State); processes: $((Get-Process DCS, PimaxClient, DcsVr.Cli -ErrorAction SilentlyContinue | ForEach-Object Name) -join ' ')"
-  if ($lockMine -and (Test-Path -LiteralPath $Lock)) { Remove-Item -LiteralPath $Lock -Force -Confirm:$false; Note 'quiet lock removed' }
+  if ($lockMine -and (Exit-QuietLock -Owner 'rig-scenario' -LockPath $Lock)) { Note 'quiet lock removed' }
 }
 # A failed flight or run is not swallowed: everything above was still cleaned up, and the caller gets the result.
 if ($Script:Failed.Count) { Write-Host "RUN FAILED ($($Script:Failed.Count)):"; $Script:Failed | ForEach-Object { Write-Host "  $_" }; exit 1 }

@@ -29,9 +29,11 @@ if (-not (Test-Path $exe) -or (Get-Item $src).LastWriteTime -gt (Get-Item $exe).
 if ($BuildOnly) { Write-Host "built $exe"; exit 0 }
 if (Test-Path -LiteralPath (Join-Path $lane 'pilot-busy.flag')) { Write-Host 'refused: pilot-busy.flag exists (the pilot is using the PC)'; exit 2 }
 if (Get-Process DCS -ErrorAction SilentlyContinue) { Write-Host 'refused: DCS.exe is running'; exit 2 }
+. (Join-Path $repo 'scripts\quiet-lock.ps1')
 $lock = Join-Path $lane 'quiet.lock'
-if (Test-Path -LiteralPath $lock) { Write-Host "refused: quiet.lock held: $(Get-Content $lock -Raw)"; exit 2 }
-Set-Content -Path $lock -Value "A3 copy bench (tools\bench\copybench\run.ps1), started $(Get-Date -Format 'yyyy-MM-dd HH:mm'), about 3 minutes"
+# Atomic take (DCSC_LOCK_OWNER wins over the script's name); $tookLock is false when the lock was already ours.
+try { $tookLock = Enter-QuietLock -What 'A3 copy bench (tools\bench\copybench\run.ps1)' -Owner 'copybench' -ExpectedMinutes 3 -TimeoutSec 0 -LockPath $lock }
+catch { Write-Host "refused: quiet.lock held: $(Get-Content $lock -Raw)"; exit 2 }
 try {
   $out = Join-Path $bin ("run-{0}.txt" -f (Get-Date -Format 'yyyyMMdd-HHmmss'))
   $arguments = @('--rounds', $Rounds, '--per-round', $PerRound)
@@ -39,4 +41,4 @@ try {
   $p = Start-Process $exe -ArgumentList $arguments -NoNewWindow -PassThru -RedirectStandardOutput $out
   try { $p.PriorityClass = 'BelowNormal' } catch {}
   $p.WaitForExit(); Get-Content $out; exit $p.ExitCode
-} finally { Remove-Item -LiteralPath $lock -Force -ErrorAction SilentlyContinue }
+} finally { if ($tookLock) { [void](Exit-QuietLock -Owner 'copybench' -LockPath $lock) } }

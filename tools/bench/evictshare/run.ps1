@@ -26,11 +26,12 @@ if (-not (Test-Path $exe) -or (Get-Item $src).LastWriteTime -gt (Get-Item $exe).
 if ($BuildOnly) { Write-Host "built $exe"; exit 0 }
 if (Test-Path -LiteralPath $flag) { Write-Host "refused: $flag exists (the pilot is using the PC)"; exit 2 }
 if (Get-Process DCS -ErrorAction SilentlyContinue) { Write-Host 'refused: DCS.exe is running'; exit 2 }
-while (Test-Path -LiteralPath $lock) { Write-Host "waiting: $lock is held"; Start-Sleep -Seconds 20 }
-Set-Content -LiteralPath $lock -Value ("evictshare (vram-ofxr agent), two-process Evict test, started {0}, expected 2 minutes" -f (Get-Date -Format 'HH:mm'))
+. (Join-Path $repo 'scripts\quiet-lock.ps1')
+# Waits for someone else's lock without a limit, as before (a week), then takes it atomically; DCSC_LOCK_OWNER wins over the name.
+$tookLock = Enter-QuietLock -What 'evictshare two-process Evict test' -Owner 'evictshare' -ExpectedMinutes 2 -TimeoutSec 604800 -LockPath $lock
 try {
   $out = Join-Path $bin ("run-{0}-{1}.txt" -f (Get-Date -Format 'yyyyMMdd-HHmmss'), $Opener)
   $p = Start-Process $exe -ArgumentList '--textures', $Textures, '--width', $Width, '--height', $Height, '--array', $Array, '--opener', $Opener, '--busy-flag', "`"$flag`"" -NoNewWindow -PassThru -RedirectStandardOutput $out
   try { $p.PriorityClass = 'BelowNormal' } catch {}
   $p.WaitForExit(); Get-Content $out; exit $p.ExitCode
-} finally { Remove-Item -LiteralPath $lock -Force -ErrorAction SilentlyContinue }
+} finally { if ($tookLock) { [void](Exit-QuietLock -Owner 'evictshare' -LockPath $lock) } }

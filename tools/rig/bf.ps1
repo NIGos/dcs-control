@@ -8,17 +8,18 @@
 param([string]$What = 'run', [string]$BuildDir = 'split-a-build', [string[]]$Targets = @(), [string]$Tests = '',
       [int]$Repeat = 1, [string]$Tag = 'x', [int]$Minutes = 10, [int]$WaitMinutes = 30, [switch]$All,
       [scriptblock]$Extra = $null, [string]$WorkRoot = $env:DCSC_RIG_BUILDS, [string]$DcsBin)
-$r = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..')); $lock = if ($env:DCSC_QUIET_LOCK) { [IO.Path]::GetFullPath($env:DCSC_QUIET_LOCK) } else { "$r\artifacts\.lane\quiet.lock" }      # one lock for every checkout of a machine: DCSC_QUIET_LOCK
+$r = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..')); . "$r\scripts\quiet-lock.ps1"; $lane = Get-QuietLane; $lock = $lane.Lock      # one lock for every checkout of a machine (the main checkout's, or DCSC_QUIET_LOCK)
 $port = if ($WorkRoot) { [IO.Path]::GetFullPath($WorkRoot) } else { "$r\artifacts\rig\builds" }
 $b = "$port\$BuildDir"
-$busyFlag = if ($env:DCSC_PILOT_BUSY) { [IO.Path]::GetFullPath($env:DCSC_PILOT_BUSY) } else { Join-Path (Split-Path $lock) 'pilot-busy.flag' }   # the pilot uses the PC: like the lock
-for ($i = 0; $i -lt ($WaitMinutes * 3) -and ((Test-Path $lock) -or (Test-Path $busyFlag)); $i++) { Start-Sleep -Seconds 20 }
-if (Test-Path $lock) { "STILL LOCKED: " + (Get-Content $lock); exit 3 }
+$busyFlag = $lane.Busy   # the pilot uses the PC: like the lock
+for ($i = 0; $i -lt ($WaitMinutes * 3) -and ((Test-QuietLockForeign $null $lock) -or (Test-Path $busyFlag)); $i++) { Start-Sleep -Seconds 20 }
+if (Test-QuietLockForeign $null $lock) { "STILL LOCKED: " + (Get-Content $lock); exit 3 }
 if (Test-Path $busyFlag) { "PILOT BUSY: $busyFlag exists"; exit 3 }
 for ($i = 0; $i -lt 30 -and (Get-Process cl, link, ninja, ctest, MSBuild -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Seconds 10 }
 if (Get-Process DCS, cl, link, ninja, ctest, MSBuild -ErrorAction SilentlyContinue) { "machine busy (DCS or a build): not starting"; exit 4 }
-if (Test-Path $lock) { "LOCKED meanwhile: " + (Get-Content $lock); exit 3 }
-[IO.Directory]::CreateDirectory((Split-Path $lock -Parent)) | Out-Null; "rig bf.ps1, $What, started $(Get-Date -Format HH:mm), $Minutes min" | Set-Content $lock
+# Atomic take (DCSC_LOCK_OWNER wins over the name); $tookLock is false when the lock was already ours.
+try { $tookLock = Enter-QuietLock -What "rig bf.ps1, $What" -Owner 'rig-bf' -ExpectedMinutes $Minutes -TimeoutSec 0 -LockPath $lock }
+catch { "LOCKED meanwhile: " + (Get-Content $lock); exit 3 }
 try {
   "lock taken $(Get-Date -Format HH:mm:ss)"
   if ($Targets.Count -gt 0) {
@@ -43,4 +44,4 @@ try {
     Get-Content "$port\bugfix-ctest-$BuildDir-$Tag.txt" -Tail 14
   }
   if ($Extra) { & $Extra }
-} finally { Remove-Item $lock -Force -ErrorAction SilentlyContinue; "lock released $(Get-Date -Format HH:mm:ss)" }
+} finally { if ($tookLock) { [void](Exit-QuietLock -Owner 'rig-bf' -LockPath $lock) }; "lock released $(Get-Date -Format HH:mm:ss)" }

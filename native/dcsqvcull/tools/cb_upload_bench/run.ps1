@@ -8,15 +8,17 @@ param([switch]$Smoke, [string]$Exe = '', [string]$Out = '', [int]$Pin = -1, [swi
 $ErrorActionPreference = 'Stop'
 if (-not $Exe) { $Exe = Join-Path (Join-Path ([IO.Path]::GetTempPath()) 'dcsc-cb-upload-bench') 'cb_upload_bench.exe' }
 if (-not (Test-Path $Exe)) { throw "bench missing: run build.ps1 first" }
-$lock = $env:DCSC_QUIET_LOCK
-if (-not $lock) { $lock = 'E:\Storage\Code Projects\DCSControl\artifacts\.lane\quiet.lock' }
+# The lock helpers live in the repository's scripts folder (this bench is vendored at native\dcsqvcull\tools\cb_upload_bench).
+. (Join-Path $PSScriptRoot '..\..\..\..\scripts\quiet-lock.ps1')
+$lock = (Get-QuietLane).Lock   # the main checkout's artifacts\.lane\quiet.lock, or $env:DCSC_QUIET_LOCK
 if (Get-Process -Name DCS -ErrorAction SilentlyContinue) { Write-Host 'REFUSED: DCS.exe is running.'; exit 1 }
-if (Test-Path $lock) { Write-Host "REFUSED: quiet lock held: $(Get-Content $lock -Raw)"; exit 1 }
+if (Test-QuietLockForeign $null $lock) { Write-Host "REFUSED: quiet lock held: $(Get-Content $lock -Raw)"; exit 1 }
 $samples = @(); for ($i = 0; $i -lt 5; $i++) { $samples += [int]((& nvidia-smi --query-gpu=utilization.gpu --format=csv,noheader,nounits | Select-Object -First 1).Trim()); Start-Sleep 1 }
 Write-Host ("GPU utilization samples: {0}" -f ($samples -join ' '))
 if (($samples | Measure-Object -Maximum).Maximum -gt 20) { Write-Host 'REFUSED: GPU busy.'; exit 1 }
-New-Item -ItemType Directory -Force (Split-Path $lock) | Out-Null
-Set-Content $lock "levers agent (f7): A6 cb upload bench, started $(Get-Date -Format HH:mm), expected 15 min"
+# Atomic take (DCSC_LOCK_OWNER wins over the script's name); $tookLock is false when the lock was already ours.
+try { $tookLock = Enter-QuietLock -What 'A6 cb upload bench' -Owner 'cb-upload-bench' -ExpectedMinutes 15 -TimeoutSec 0 -LockPath $lock }
+catch { Write-Host "REFUSED: quiet lock held: $(Get-Content $lock -Raw)"; exit 1 }
 try {
   if (-not $Out) { $Out = Join-Path $PSScriptRoot 'results' }
   New-Item -ItemType Directory -Force $Out | Out-Null
@@ -31,4 +33,4 @@ try {
   $e = Get-Content "$log.err" -ErrorAction SilentlyContinue; if ($e) { Write-Host $e }
   Write-Host "exit $($p.ExitCode); log $log"
   exit $p.ExitCode
-} finally { Remove-Item $lock -ErrorAction SilentlyContinue }
+} finally { if ($tookLock) { [void](Exit-QuietLock -Owner 'cb-upload-bench' -LockPath $lock) } }
