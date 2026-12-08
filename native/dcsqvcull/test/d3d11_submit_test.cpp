@@ -567,6 +567,8 @@ const char* NameOf(const void* p) {
 }
 int g_opKind = -1, g_opIndex = -1;
 char g_opDesc[200] = {};
+bool g_noClear = false;
+uint32_t g_onlySeed = 0;  // --getters: that run only   // getter scene: no ClearState / ExecuteCommandList(FALSE) (the taint list must not fill up)
 struct Cmp {
   const char* label; int bad = 0, compares = 0;
   void Fail(const char* what, int i, const void* a, const void* b) {
@@ -750,7 +752,9 @@ void StateOp(Scene& s, Extra& x, Rng& r, int i) {
               c->OMSetRenderTargets(n, v, d); break; }
     case 12: { ID3D11RenderTargetView* v[2] = {nn(rtvs), nn(rtvs)}; ID3D11UnorderedAccessView* u[2] = {nn(uavs), nn(uavs)}; const UINT nrt = r(3);
                snprintf(g_opDesc, sizeof g_opDesc, "OMSetRTUAV nrt %u: %s %s; uav %s %s", nrt, NameOf(v[0]), NameOf(v[1]), NameOf(u[0]), NameOf(u[1]));
-               switch (r(4)) {
+               const uint32_t var = r(4);
+               { const size_t l = strlen(g_opDesc); snprintf(g_opDesc + l, sizeof g_opDesc - l, " (variant %u)", var); }
+               switch (var) {
                  case 0: c->OMSetRenderTargetsAndUnorderedAccessViews(nrt, v, nn(dsvs), nrt + r(2), 1 + r(2), u, nullptr); break;
                  case 1: c->OMSetRenderTargetsAndUnorderedAccessViews(D3D11_KEEP_RENDER_TARGETS_AND_DEPTH_STENCIL, nullptr, nullptr, 2 + r(2), 1, u, nullptr); break;
                  case 2: c->OMSetRenderTargetsAndUnorderedAccessViews(nrt, v, nn(dsvs), 0, D3D11_KEEP_UNORDERED_ACCESS_VIEWS, nullptr, nullptr); break;
@@ -767,8 +771,8 @@ void StateOp(Scene& s, Extra& x, Rng& r, int i) {
     case 19: { ID3D11Buffer* v[2] = {r(2) ? x.so : nullptr, nullptr}; const UINT off[2] = {r(2) ? 0u : ~0u, 0}; const UINT n = r(3);
                snprintf(g_opDesc, sizeof g_opDesc, "SOSetTargets %u: %s", n, NameOf(v[0])); c->SOSetTargets(n, v, off); break; }
     case 20: c->SetPredication(r(2) ? s.pred : nullptr, r(2) ? TRUE : FALSE); break;
-    case 21: if (r(6) == 0) { snprintf(g_opDesc, sizeof g_opDesc, "ClearState"); c->ClearState(); } else { snprintf(g_opDesc, sizeof g_opDesc, "Draw"); c->Draw(3, 0); } break;
-    case 22: if (r(3) == 0) { const BOOL keep = r(2) ? TRUE : FALSE; snprintf(g_opDesc, sizeof g_opDesc, "ExecuteCommandList(%d)", keep); c->ExecuteCommandList(s.clKeep, keep); } break;
+    case 21: if (r(6) == 0 && !g_noClear) { snprintf(g_opDesc, sizeof g_opDesc, "ClearState"); c->ClearState(); } else { snprintf(g_opDesc, sizeof g_opDesc, "Draw"); c->Draw(3, 0); } break;
+    case 22: if (r(3) == 0) { const BOOL keep = r(2) || g_noClear ? TRUE : FALSE; snprintf(g_opDesc, sizeof g_opDesc, "ExecuteCommandList(%d)", keep); c->ExecuteCommandList(s.clKeep, keep); } break;
     case 23: if (r(5) == 0) {
                snprintf(g_opDesc, sizeof g_opDesc, "SwapDeviceContextState there and back");
                ID3DDeviceContextState* prev = nullptr; c1->SwapDeviceContextState(x.state2, &prev);
@@ -788,8 +792,65 @@ void StateOp(Scene& s, Extra& x, Rng& r, int i) {
 Cmp* g_cmp = nullptr;
 void CompareAllOnce(Scene&, Extra&) { if (g_cmp) CompareAll(*g_cmp); }   // inside a swapped-in state: its own shadow
 
+// Diagnostic (D3DSUB_DIAG_DIRECT=<seed>): the getter scene's calls on d3d11 alone; after each call, every UAV d3d11's
+// getters list (CS or OM) is checked live: an SRV of it bound to VS slot 127 must come back NULL. The first call after
+// which d3d11 lists a UAV it no longer enforces is printed with the calls before it.
+void DiagDirect(D3D_DRIVER_TYPE type, const char* dev, uint32_t seed) {
+  Scene s; Extra x;
+  if (!s.Make(type, false) || !x.Make(s.dev)) { s.Free(); x.Free(); return; }
+  g_names.clear();
+  auto nm = [&](const void* o, const char* n) { g_names.push_back({o, n}); };
+  nm(s.uav, "uav"); nm(s.uavSrv, "uavSrv"); nm(x.mipUav, "mipUav"); nm(x.mipSrv1, "mipSrv1"); nm(x.mipRtv, "mipRtv"); nm(x.mipSrvAll, "mipSrvAll");
+  nm(s.rtv[0], "rtv0"); nm(s.rtv[1], "rtv1"); nm(s.rtSrv[0], "rtSrv0"); nm(s.rtSrv[1], "rtSrv1"); nm(x.dDsv, "dDsv"); nm(x.dRoDsv, "dRoDsv");
+  nm(x.dSrv, "dSrv"); nm(x.so, "so"); nm(x.soSrv, "soSrv");
+  for (int k = 0; k < 3; ++k) nm(s.tex[k], k == 0 ? "tex0" : k == 1 ? "tex1" : "tex2");
+  g_cmp = nullptr;
+  Rng r{seed};
+  ID3D11DeviceContext* c = s.ctx;
+  static char hist[40][220];
+  bool wasDead = false; int reports = 0;
+  for (int i = 0; i < 3000; ++i) {
+    StateOp(s, x, r, i);
+    snprintf(hist[i % 40], sizeof hist[0], "op %d kind %d stage %d: %s", i, g_opKind / 10, g_opKind % 10, g_opDesc);
+    (void)r(7);
+    const struct { ID3D11UnorderedAccessView* u; ID3D11ShaderResourceView* v; } pairs[] = {{s.uav, s.uavSrv}, {x.mipUav, x.mipSrv1}};
+    ID3D11UnorderedAccessView* cs[64] = {}; c->CSGetUnorderedAccessViews(0, static_cast<UINT>(d3dsub::g_uavSlots), cs);
+    ID3D11UnorderedAccessView* om[8] = {}; c->OMGetRenderTargetsAndUnorderedAccessViews(0, nullptr, nullptr, 0, 8, om);
+    const char* dead = nullptr; int where = -1, slot = -1;
+    for (auto& p : pairs) {
+      for (int k = 0; k < 64 && !dead; ++k)
+        if (cs[k] == p.u || (k < 8 && om[k] == p.u)) {
+          ID3D11ShaderResourceView* saved = nullptr; c->VSGetShaderResources(127, 1, &saved);
+          c->VSSetShaderResources(127, 1, &p.v);
+          ID3D11ShaderResourceView* got = nullptr; c->VSGetShaderResources(127, 1, &got);
+          if (got) { dead = NameOf(p.u); where = cs[k] == p.u ? 0 : 1; slot = k; }
+          SafeRelease(got);
+          c->VSSetShaderResources(127, 1, &saved); SafeRelease(saved);
+        }
+    }
+    for (auto& u : cs) SafeRelease(u);
+    for (auto& u : om) SafeRelease(u);
+    // every onset (dead now, not after the call before) with the 16 calls before it; at most 12 reports
+    if (dead && !wasDead && reports < 12) {
+      ++reports;
+      std::printf("%s diag seed %u: after op %d d3d11 lists %s (%s slot %d) but binds its SRV:\n", dev, seed, i, dead, where ? "OM" : "CS", slot);
+      for (int k = i >= 15 ? i - 15 : 0; k <= i; ++k) std::printf("  %s\n", hist[k % 40]);
+    }
+    wasDead = dead != nullptr;
+  }
+  s.Free(); x.Free();
+}
+
 void TestGetters(D3D_DRIVER_TYPE type, const char* dev) {
-  for (uint32_t seed : {4242u, 99u, 31337u}) {
+  if (const char* d = getenv("D3DSUB_DIAG_DIRECT")) { DiagDirect(type, dev, static_cast<uint32_t>(strtoul(d, nullptr, 10))); return; }
+  // three seeds of 3000 calls, then a long one with no ClearState / ExecuteCommandList(FALSE) (taints must not pile
+  // up). In every run, now and then a few calls (and their comparisons) run inside a Section (OpenXR or Present kind):
+  // the payload's direct calls, answered from the shadow in bypass mode.
+  struct Run { uint32_t seed; int ops; bool noClear; };
+  for (const Run run : {Run{4242u, 3000, false}, Run{99u, 3000, false}, Run{31337u, 3000, false}, Run{20261208u, 9000, true}}) {
+    const uint32_t seed = run.seed;
+    if (g_onlySeed && seed != g_onlySeed) continue;
+    g_noClear = run.noClear;
     Scene s; Extra x;
     if (!s.Make(type, false) || !x.Make(s.dev)) { std::printf("%s: no device, getter scene skipped\n", dev); s.Free(); x.Free(); return; }
     char label[64]; snprintf(label, sizeof label, "%s getters seed %u", dev, seed);
@@ -811,11 +872,18 @@ void TestGetters(D3D_DRIVER_TYPE type, const char* dev) {
     nm(x.mipRtv, "mipRtv"); nm(x.mipSrvAll, "mipSrvAll"); nm(x.mipSrv1, "mipSrv1"); nm(x.mipUav, "mipUav"); nm(x.dDsv, "dDsv"); nm(x.dRoDsv, "dRoDsv");
     nm(x.dSrv, "dSrv"); nm(x.so, "so"); nm(x.soSrv, "soSrv"); nm(x.bigCb, "bigCb");
     const bool every = getenv("D3DSUB_GETTER_EVERY") != nullptr;   // compare after every call (finds the first wrong one)
-    for (int i = 0; i < 3000; ++i) {
+    Rng rs{seed ^ 0x5ec7u};   // sections: their own stream, so the calls are the same as without them
+    int secLeft = 0, sections = 0;
+    for (int i = 0; i < run.ops; ++i) {
+      if (!secLeft && rs(25) == 0) {
+        d3dsub::SectionEnter(rs(2) ? d3dsub::wPresent : d3dsub::wXr);
+        secLeft = 1 + static_cast<int>(rs(8)); ++sections;
+      }
       StateOp(s, x, r, i);
       static char hist[24][220];
-      snprintf(hist[i % 24], sizeof hist[0], "op %d kind %d stage %d: %s", i, g_opKind / 10, g_opKind % 10, g_opDesc);
+      snprintf(hist[i % 24], sizeof hist[0], "op %d kind %d stage %d%s: %s", i, g_opKind / 10, g_opKind % 10, secLeft ? " (section)" : "", g_opDesc);
       if (r(7) == 0 || every) CompareAll(m);
+      if (secLeft && --secLeft == 0) d3dsub::SectionLeave();
       if (every && m.bad) {   // the shadow's outputs list at the first difference
         for (int k = i >= 23 ? i - 23 : 0; k <= i; ++k) std::printf("  %s\n", hist[k % 24]);
         nm(s.uavTex, "T:uavTex"); nm(s.rt[0], "T:rt0"); nm(s.rt[1], "T:rt1"); nm(s.depth, "T:depth"); nm(x.mip, "T:mip"); nm(x.dtex, "T:dtex");
@@ -826,7 +894,11 @@ void TestGetters(D3D_DRIVER_TYPE type, const char* dev) {
         break;
       }
     }
+    if (secLeft) d3dsub::SectionLeave();
     CompareAll(m);
+    std::printf("%s: %d calls, %d sections, taint list %u%s\n", label, run.ops, sections, d3dsub::g_nTaint, d3dsub::g_taintAll ? " (full: every resource)" : "");
+    CHECK(sections > 0, "%s: no Section reached", label);
+    if (run.noClear) CHECK(!d3dsub::g_taintAll, "%s: the taint list filled up in a run without ClearState", label);
     // mutation: one shadow entry corrupted on purpose must be reported (then marked unknown: read back next time)
     {
       const int before = m.bad;
@@ -853,6 +925,7 @@ void TestGetters(D3D_DRIVER_TYPE type, const char* dev) {
     d3dsub::End(); d3dsub::Uninstall();
     x.Free(); s.Free();
   }
+  g_noClear = false;
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -969,6 +1042,7 @@ std::vector<uint8_t> SceneBytes(D3D_DRIVER_TYPE type, int mode, uint32_t seed, c
 }
 
 void TestScene(D3D_DRIVER_TYPE type, const char* dev) {
+  if (getenv("D3DSUB_DIAG_DIRECT")) return;   // diagnostic run: getters only
   bool ok = false;
   for (uint32_t seed : {12345u, 777u}) {
     std::vector<uint64_t> ha, hb, hc, hf, hm, ha3;
@@ -1116,6 +1190,14 @@ int main(int argc, char** argv) {
   if (argc > 1 && std::string(argv[1]) == "--bench") {
     int work = argc > 2 ? atoi(argv[2]) : 640, objs = argc > 3 ? atoi(argv[3]) : 16384, rounds = argc > 4 ? atoi(argv[4]) : 7;
     return Bench(work, objs, rounds);
+  }
+  if (argc > 3 && std::string(argv[1]) == "--getters") {   // one getter run: --getters warp|hw <seed> (parallel runs)
+    g_onlySeed = static_cast<uint32_t>(strtoul(argv[3], nullptr, 10));
+    const bool hw = std::string(argv[2]) == "hw";
+    TestGetters(hw ? D3D_DRIVER_TYPE_HARDWARE : D3D_DRIVER_TYPE_WARP, hw ? "hardware" : "WARP");
+    if (g_fail) { std::printf("FAIL d3d11 submit getters: %d failure(s)\n", g_fail); return 1; }
+    std::printf("PASS d3d11 submit getters\n");
+    return 0;
   }
   std::printf("slots\n"); TestSlots();
   std::printf("vptr\n"); TestVptr();

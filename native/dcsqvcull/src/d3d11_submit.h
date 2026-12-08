@@ -22,7 +22,8 @@
 // in shape is refused (applied only when every view has one shape); ClearState leaves empty vertex-buffer slots' strides;
 // a vertex buffer that becomes a stream-out target is unbound with stride and offset zeroed, an index buffer is kept;
 // conflicting output bindings are resolved in d3d11's hazard tracking without its getters always showing it (such
-// resources are "tainted": every decision on them is unknown); ExecuteCommandList(TRUE) and SwapDeviceContextState
+// resources are "tainted": every decision on them is unknown, and so is any input against a UAV, which d3d11 may
+// list while no longer enforcing its hazard); ExecuteCommandList(TRUE) and SwapDeviceContextState
 // re-apply a state and resolve its conflicts on the way.
 //
 // Lifetime: nothing is AddRef'd per bind. d3d11's shared IUnknown::Release is detoured (InstallRelease): a release that
@@ -125,6 +126,7 @@ inline HANDLE g_worker = nullptr, g_wake = nullptr;
 inline std::atomic<bool> g_quit{false};
 inline std::atomic<bool> g_sleeping{false};
 inline int g_bypass = 0;                       // producer only: > 0 inside a Section (calls run directly)
+inline uint64_t g_leaveUnknown = 0;            // producer only: groups marked unknown when the outermost Section ends
 inline bool g_protected = false;               // d3d11's multithread protection was on before Install
 inline thread_local int t_mtDepth = 0;         // foreign thread inside ID3D11Multithread::Enter
 
@@ -579,7 +581,7 @@ inline void ShadowDefaults() {   // ClearState / ExecuteCommandList(FALSE): d3d1
   // last set (probed on WARP and the RTX driver): read back.
   g_unknown = GVb;
   TaintClear();   // d3d11 unbound everything: no binding of the old state is left to conflict with
-  g_foreignDirty.store(0, std::memory_order_relaxed);
+  // g_foreignDirty is kept: a foreign thread marks it before its call runs, so its call may land after this clear
 }
 
 // outputs list (rebuilt on every output set)
@@ -608,12 +610,18 @@ inline bool OutsKnown() { return !(g_unknown & GOutputs); }
 // a UAV on the OM and on CS, a render target that is a CS UAV, ...) or whose conflicts could not be checked (outputs
 // unknown). d3d11 resolves such a conflict in its hazard tracking without always changing what its getters report
 // (seen on WARP and the RTX driver: an SRV of a UAV that the CS getter still lists is bound). Every hazard decision on a
-// tainted resource is unknown, until ClearState / ExecuteCommandList(FALSE) / a new window.
+// tainted resource is unknown, until ClearState / ExecuteCommandList(FALSE) / a new window. A read-back of every
+// output group keeps only the taints of resources d3d11 then lists as outputs (TaintPrune: the state seen so far is a
+// listed binding d3d11 may not enforce; a resource bound nowhere has none left). The list is kept per state object
+// across SwapDeviceContextState with the shadow.
 constexpr uint32_t kTaintN = 32;
 inline void* g_taint[kTaintN] = {};
 inline uint32_t g_nTaint = 0;
 inline bool g_taintAll = false;   // the list overflowed: every resource counts as tainted
 inline void TaintClear() { g_nTaint = 0; g_taintAll = false; }
+struct TaintSet { void* r[kTaintN]; uint32_t n; bool all; };
+inline void TaintSave(TaintSet& t) { memcpy(t.r, g_taint, sizeof(g_taint)); t.n = g_nTaint; t.all = g_taintAll; }
+inline void TaintLoad(const TaintSet& t) { memcpy(g_taint, t.r, sizeof(g_taint)); g_nTaint = t.n; g_taintAll = t.all; }
 inline bool Tainted(const void* res) {
   if (g_taintAll) return true;
   for (uint32_t i = 0; i < g_nTaint; ++i) if (g_taint[i] == res) return true;
@@ -623,6 +631,20 @@ inline void Taint(void* res) {
   if (!res || Tainted(res)) return;
   if (g_nTaint < kTaintN) g_taint[g_nTaint++] = res; else g_taintAll = true;
   Bump(g_stats.hazardUnknown);
+}
+// Every output group was just read back (outputs list rebuilt from d3d11's answers): keep the taints of listed outputs.
+inline void TaintPrune() {
+  const Shadow& s = *g_sh;
+  void* keep[kTaintN]; uint32_t n = 0; bool all = false;
+  for (uint32_t o = 0; o < s.nOuts; ++o) {
+    void* r = s.outs[o].res;
+    if (!Tainted(r)) continue;
+    bool dup = false;
+    for (uint32_t k = 0; k < n; ++k) if (keep[k] == r) dup = true;
+    if (dup) continue;
+    if (n < kTaintN) keep[n++] = r; else all = true;
+  }
+  memcpy(g_taint, keep, sizeof(void*) * n); g_nTaint = n; g_taintAll = all;
 }
 // The views of an output set about to be applied (before the shadow's arrays change): a resource named twice, or bound
 // at another output point than the ones this call replaces (replacedWhere bits; for CS UAVs only slots csLo..csHi-1),
@@ -639,8 +661,12 @@ inline bool InOutOverlap();
 inline int InputHazard(void* res, bool plain) {
   const Shadow& s = *g_sh;
   if (Tainted(res)) return 2;
+  // against a UAV (CS or OM): unknown. d3d11 can list a UAV whose hazard it no longer enforces after sequences the
+  // shadow does not model (seen in random call walks on WARP and the RTX driver, never in isolated probes), so an SRV
+  // of a listed UAV may bind; only render targets, depth and stream-out decide exactly.
   for (uint32_t i = 0; i < s.nOuts; ++i)
-    if (s.outs[i].res == res) return plain && s.outs[i].plain ? 1 : 2;
+    if (s.outs[i].res == res)
+      return plain && s.outs[i].plain && s.outs[i].where != oCSUAV && s.outs[i].where != oOMUAV ? 1 : 2;
   return 0;
 }
 // The same for a vertex / index buffer: exact only against a stream-out target (probed: d3d11 binds NULL and keeps the
@@ -700,6 +726,7 @@ inline void TaintConflicts(const VArg* a, UINT n, uint8_t replacedWhere, UINT cs
     if (a[i].v) res[m++] = a[i].kind == kBuf ? a[i].v : Info(a[i].v, a[i].kind)->res;
   const Shadow& s = *g_sh;
   const bool blind = (g_unknown & blindGroups) != 0;
+  bool any = false;
   for (UINT i = 0; i < m; ++i) {
     bool c = blind;
     for (UINT k = 0; k < m && !c; ++k) if (k != i && res[k] == res[i]) c = true;
@@ -710,7 +737,15 @@ inline void TaintConflicts(const VArg* a, UINT n, uint8_t replacedWhere, UINT cs
       const bool replaced = ((replacedWhere >> out.where) & 1) && (!uavPoint || (out.slot >= csLo && out.slot < csHi));
       if (!replaced) c = true;
     }
-    if (c) Taint(res[i]);
+    if (c) { Taint(res[i]); any = true; }
+  }
+  // A conflicting set can leave d3d11's getters listing the previous occupant of a slot it replaced while that
+  // occupant's hazard is no longer enforced (probed: CSSetUnorderedAccessViews naming one UAV twice lists the old UAV
+  // of the second slot, and an SRV of it binds). Every output bound before the call is tainted too; when those
+  // outputs are not known, every resource is.
+  if (any) {
+    if (!OutsKnown()) { if (!g_taintAll) Bump(g_stats.hazardUnknown); g_taintAll = true; }
+    else for (uint32_t o = 0; o < s.nOuts; ++o) Taint(s.outs[o].res);
   }
 }
 inline bool InOutOverlap() {
@@ -908,10 +943,18 @@ inline int GetMode() {
   const DWORD t = Tid();
   if (t != g_producer.load(std::memory_order_relaxed)) return t == g_workerTid ? kDirect : kForeign;
   if (g_killReq.load(std::memory_order_relaxed)) { CloseForKill(); return kDirect; }
+  // another thread's setter changed d3d11 behind the shadow: unknown before any shadow update or hazard decision
+  if (g_foreignDirty.load(std::memory_order_relaxed)) g_unknown |= g_foreignDirty.exchange(0, std::memory_order_relaxed);
   return g_bypass ? kBypass : kRecord;
 }
 // A setter from another thread changed d3d11's state behind the shadow: all of it is read back when next asked.
 inline void ForeignSet() { ForeignWait(); g_foreignDirty.fetch_or(GAll, std::memory_order_relaxed); }
+// ... and again once the foreign call returned: the producer may have merged the first mark and read d3d11 back
+// before that call landed.
+struct ForeignGuard {
+  bool on = false;
+  ~ForeignGuard() { if (on) g_foreignDirty.fetch_or(GAll, std::memory_order_relaxed); }
+};
 
 // ---------------------------------------------------------------------------------------------------------------
 // recorders. Layout of every record: Hdr (8 bytes), then the fields below, padded to 16.
@@ -922,7 +965,7 @@ struct RArr { Hdr h; uint32_t start, n; void* p[1]; };
 template <int S, int ST, int K, class T>   // K: 0 SRV, 1 sampler, 2 CB
 void STDMETHODCALLTYPE RecArr(C* self, UINT start, UINT n, T* const* pp) {
   using F = void(STDMETHODCALLTYPE*)(C*, UINT, UINT, T* const*);
-  const int m = GetMode();
+  const int m = GetMode(); ForeignGuard fg_;
   if (m == kRecord || m == kBypass) {
     if (K == 0) ShSrv<ST>(start, n, reinterpret_cast<ID3D11ShaderResourceView* const*>(pp));
     else if (K == 1) ShSamp<ST>(start, n, reinterpret_cast<ID3D11SamplerState* const*>(pp));
@@ -937,7 +980,7 @@ void STDMETHODCALLTYPE RecArr(C* self, UINT start, UINT n, T* const* pp) {
     }
     if (m == kRecord) Drain(wArgs, S);
   } else if (m == kForeign) {
-    ForeignSet();
+    ForeignSet(); fg_.on = true;
   }
   Orig<F>(S)(self, start, n, pp);
 }
@@ -947,7 +990,7 @@ struct RShader { Hdr h; void* s; };
 template <int S, int ST, class T>
 void STDMETHODCALLTYPE RecShader(C* self, T* s, ID3D11ClassInstance* const* ci, UINT nci) {
   using F = void(STDMETHODCALLTYPE*)(C*, T*, ID3D11ClassInstance* const*, UINT);
-  const int m = GetMode();
+  const int m = GetMode(); ForeignGuard fg_;
   if (m == kRecord || m == kBypass) {
     ShShader<ST>(s, nci);
     if (m == kRecord && nci == 0) {
@@ -958,7 +1001,7 @@ void STDMETHODCALLTYPE RecShader(C* self, T* s, ID3D11ClassInstance* const* ci, 
     }
     if (m == kRecord) Drain(wArgs, S);
   } else if (m == kForeign) {
-    ForeignSet();
+    ForeignSet(); fg_.on = true;
   }
   Orig<F>(S)(self, s, ci, nci);
 }
@@ -968,7 +1011,7 @@ struct RCB1 { Hdr h; uint32_t start, n; uint8_t hasFirst, hasNum, hasArr, pad; u
 template <int S, int ST>
 void STDMETHODCALLTYPE RecCB1(C* self, UINT start, UINT n, ID3D11Buffer* const* pp, const UINT* first, const UINT* num) {
   using F = void(STDMETHODCALLTYPE*)(C*, UINT, UINT, ID3D11Buffer* const*, const UINT*, const UINT*);
-  const int m = GetMode();
+  const int m = GetMode(); ForeignGuard fg_;
   if (m == kRecord || m == kBypass) {
     ShCb1<ST>(start, n, pp, first, num);
     if (m == kRecord && n <= kCbN) {
@@ -984,7 +1027,7 @@ void STDMETHODCALLTYPE RecCB1(C* self, UINT start, UINT n, ID3D11Buffer* const* 
     }
     if (m == kRecord) Drain(wArgs, S);
   } else if (m == kForeign) {
-    ForeignSet();
+    ForeignSet(); fg_.on = true;
   }
   Orig<F>(S)(self, start, n, pp, first, num);
 }
@@ -996,12 +1039,12 @@ inline void CommitP(RP* r, int slot) { Commit(reinterpret_cast<uint8_t*>(r), slo
 
 // Generic body for the small setters / non-state calls: shadow update (sh), record (rec) or run (direct).
 #define D3DSUB_BODY(SLOT, SHADOW, RECORD, DIRECT)                       \
-  const int m_ = GetMode();                                             \
+  const int m_ = GetMode(); ForeignGuard fg_;                           \
   if (m_ == kRecord || m_ == kBypass) {                                 \
     SHADOW;                                                             \
     if (m_ == kRecord) { RECORD; return; }                              \
   } else if (m_ == kForeign) {                                          \
-    ForeignSet();                                                       \
+    ForeignSet(); fg_.on = true;                                        \
   }                                                                     \
   DIRECT;
 
@@ -1100,7 +1143,7 @@ inline void STDMETHODCALLTYPE R_Dispatch(C* self, UINT x, UINT y, UINT z) {
 struct RVB { Hdr h; uint32_t start, n; uint8_t hasB, hasS, hasO, pad; uint32_t pad2; uint8_t data[8]; };
 inline void STDMETHODCALLTYPE R_IASetVB(C* self, UINT start, UINT n, ID3D11Buffer* const* b, const UINT* s, const UINT* o) {
   using F = void(STDMETHODCALLTYPE*)(C*, UINT, UINT, ID3D11Buffer* const*, const UINT*, const UINT*);
-  const int m = GetMode();
+  const int m = GetMode(); ForeignGuard fg_;
   if (m == kRecord || m == kBypass) {
     ShVb(start, n, b, s, o);
     if (m == kRecord && n <= kVbN) {
@@ -1114,7 +1157,7 @@ inline void STDMETHODCALLTYPE R_IASetVB(C* self, UINT start, UINT n, ID3D11Buffe
     }
     if (m == kRecord) Drain(wArgs, sIASetVB);
   } else if (m == kForeign) {
-    ForeignSet();
+    ForeignSet(); fg_.on = true;
   }
   Orig<F>(sIASetVB)(self, start, n, b, s, o);
 }
@@ -1123,7 +1166,7 @@ inline void STDMETHODCALLTYPE R_IASetVB(C* self, UINT start, UINT n, ID3D11Buffe
 struct ROM { Hdr h; uint32_t n; uint32_t hasArr; void* dsv; void* rtv[1]; };
 inline void STDMETHODCALLTYPE R_OMSetRT(C* self, UINT n, ID3D11RenderTargetView* const* rt, ID3D11DepthStencilView* ds) {
   using F = void(STDMETHODCALLTYPE*)(C*, UINT, ID3D11RenderTargetView* const*, ID3D11DepthStencilView*);
-  const int m = GetMode();
+  const int m = GetMode(); ForeignGuard fg_;
   if (m == kRecord || m == kBypass) {
     ShOmRt(n, rt, ds);
     if (m == kRecord && n <= D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT) {
@@ -1136,7 +1179,7 @@ inline void STDMETHODCALLTYPE R_OMSetRT(C* self, UINT n, ID3D11RenderTargetView*
     }
     if (m == kRecord) Drain(wArgs, sOMSetRT);
   } else if (m == kForeign) {
-    ForeignSet();
+    ForeignSet(); fg_.on = true;
   }
   Orig<F>(sOMSetRT)(self, n, rt, ds);
 }
@@ -1149,7 +1192,7 @@ inline void STDMETHODCALLTYPE R_OMSetRTUAV(C* self, UINT nRT, ID3D11RenderTarget
                                       ID3D11UnorderedAccessView* const*, const UINT*);
   const bool keepRT = nRT == D3D11_KEEP_RENDER_TARGETS_AND_DEPTH_STENCIL, keepU = nUAV == D3D11_KEEP_UNORDERED_ACCESS_VIEWS;
   const UINT cRT = keepRT ? 0 : nRT, cU = keepU ? 0 : nUAV;
-  const int m = GetMode();
+  const int m = GetMode(); ForeignGuard fg_;
   if (m == kRecord || m == kBypass) {
     ShOmRtUav(nRT, rt, ds, uavStart, nUAV, uav);
     if (m == kRecord && cRT <= D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT && cU <= kUavN) {
@@ -1165,7 +1208,7 @@ inline void STDMETHODCALLTYPE R_OMSetRTUAV(C* self, UINT nRT, ID3D11RenderTarget
     }
     if (m == kRecord) Drain(wArgs, sOMSetRTUAV);
   } else if (m == kForeign) {
-    ForeignSet();
+    ForeignSet(); fg_.on = true;
   }
   Orig<F>(sOMSetRTUAV)(self, nRT, rt, ds, uavStart, nUAV, uav, counts);
 }
@@ -1174,7 +1217,7 @@ inline void STDMETHODCALLTYPE R_OMSetRTUAV(C* self, UINT nRT, ID3D11RenderTarget
 struct RCSU { Hdr h; uint32_t start, n; uint8_t hasArr, hasCounts, pad[6]; uint8_t data[8]; };
 inline void STDMETHODCALLTYPE R_CSSetUAV(C* self, UINT start, UINT n, ID3D11UnorderedAccessView* const* u, const UINT* counts) {
   using F = void(STDMETHODCALLTYPE*)(C*, UINT, UINT, ID3D11UnorderedAccessView* const*, const UINT*);
-  const int m = GetMode();
+  const int m = GetMode(); ForeignGuard fg_;
   if (m == kRecord || m == kBypass) {
     ShCsUav(start, n, u);
     if (m == kRecord && n <= kUavN) {
@@ -1188,7 +1231,7 @@ inline void STDMETHODCALLTYPE R_CSSetUAV(C* self, UINT start, UINT n, ID3D11Unor
     }
     if (m == kRecord) Drain(wArgs, sCSSetUAV);
   } else if (m == kForeign) {
-    ForeignSet();
+    ForeignSet(); fg_.on = true;
   }
   Orig<F>(sCSSetUAV)(self, start, n, u, counts);
 }
@@ -1197,7 +1240,7 @@ inline void STDMETHODCALLTYPE R_CSSetUAV(C* self, UINT start, UINT n, ID3D11Unor
 struct RSO { Hdr h; uint32_t n, hasB, hasO, pad; void* b[4]; uint32_t off[4]; };
 inline void STDMETHODCALLTYPE R_SOSetTargets(C* self, UINT n, ID3D11Buffer* const* b, const UINT* off) {
   using F = void(STDMETHODCALLTYPE*)(C*, UINT, ID3D11Buffer* const*, const UINT*);
-  const int m = GetMode();
+  const int m = GetMode(); ForeignGuard fg_;
   if (m == kRecord || m == kBypass) {
     ShSo(n, b, off);
     if (m == kRecord && n <= D3D11_SO_BUFFER_SLOT_COUNT) {
@@ -1209,7 +1252,7 @@ inline void STDMETHODCALLTYPE R_SOSetTargets(C* self, UINT n, ID3D11Buffer* cons
     }
     if (m == kRecord) Drain(wArgs, sSOSetTargets);
   } else if (m == kForeign) {
-    ForeignSet();
+    ForeignSet(); fg_.on = true;
   }
   Orig<F>(sSOSetTargets)(self, n, b, off);
 }
@@ -1242,7 +1285,7 @@ inline void ShSc(UINT n, const D3D11_RECT* v) {
 template <int S, class T>
 inline void STDMETHODCALLTYPE R_RSArr(C* self, UINT n, const T* v) {
   using F = void(STDMETHODCALLTYPE*)(C*, UINT, const T*);
-  const int m = GetMode();
+  const int m = GetMode(); ForeignGuard fg_;
   if (m == kRecord || m == kBypass) {
     if (S == sRSSetVP) ShVp(n, reinterpret_cast<const D3D11_VIEWPORT*>(v)); else ShSc(n, reinterpret_cast<const D3D11_RECT*>(v));
     if (m == kRecord && n <= kVpN) {
@@ -1254,7 +1297,7 @@ inline void STDMETHODCALLTYPE R_RSArr(C* self, UINT n, const T* v) {
     }
     if (m == kRecord) Drain(wArgs, S);
   } else if (m == kForeign) {
-    ForeignSet();
+    ForeignSet(); fg_.on = true;
   }
   Orig<F>(S)(self, n, v);
 }
@@ -1338,12 +1381,12 @@ inline void STDMETHODCALLTYPE R_UpdateSub1(C* self, ID3D11Resource* d, UINT sub,
 
 // --- SwapDeviceContextState (QVFR inside xrEndFrame): drain, run, and keep the shadow per state object, so the
 // state swapped back in gets the shadow it left with (any other state object: all unknown).
-struct SavedShadow { void* state; Shadow* sh; uint64_t unknown; };
+struct SavedShadow { void* state; Shadow* sh; uint64_t unknown; TaintSet taint; };
 inline SavedShadow g_saved[4] = {};
 inline void STDMETHODCALLTYPE R_SwapState(C* self, ID3DDeviceContextState* st, ID3DDeviceContextState** prev) {
   using F = void(STDMETHODCALLTYPE*)(C*, ID3DDeviceContextState*, ID3DDeviceContextState**);
   const int m = GetMode();
-  if (m == kForeign) { ForeignSet(); return Orig<F>(sSwapState)(self, st, prev); }
+  if (m == kForeign) { ForeignGuard fg_; ForeignSet(); fg_.on = true; return Orig<F>(sSwapState)(self, st, prev); }
   if (m == kDirect) return Orig<F>(sSwapState)(self, st, prev);
   Drain(wSwapState, sSwapState);
   ID3DDeviceContextState* old = nullptr;
@@ -1356,19 +1399,20 @@ inline void STDMETHODCALLTYPE R_SwapState(C* self, ID3DDeviceContextState* st, I
     if (slot->sh) {
       if (slot->state && slot->state != old) static_cast<IUnknown*>(slot->state)->Release();
       if (slot->state != old) old->AddRef();   // held while saved: its address cannot be reused meanwhile
-      memcpy(slot->sh, g_sh, sizeof(Shadow)); slot->state = old; slot->unknown = g_unknown;
+      memcpy(slot->sh, g_sh, sizeof(Shadow)); slot->state = old; slot->unknown = g_unknown; TaintSave(slot->taint);
     }
   }
   bool found = false;
   for (SavedShadow& s : g_saved)
     if (st && s.state == st && s.sh) {
       memcpy(g_sh, s.sh, sizeof(Shadow)); g_unknown = s.unknown | GVb;   // empty-slot strides are not per state (probed)
+      TaintLoad(s.taint);   // the conflicts this state left with
       // d3d11 re-applies the state: conflicts it held are resolved on the way (seen with an SRV and a CS UAV of one
       // mip): read back
       if (!OutsKnown() || OutsOverlap() || InOutOverlap()) Unknown(GOutputs | GInputs);
       static_cast<IUnknown*>(s.state)->Release(); s.state = nullptr; found = true; break;
     }
-  if (!found) Unknown(GAll);
+  if (!found) { Unknown(GAll); g_taintAll = true; }   // a state not seen: every resource conflicted until its outputs are read back
   if (prev) *prev = old; else if (old) old->Release();
 }
 
@@ -1424,7 +1468,8 @@ void STDMETHODCALLTYPE GetCB1(C* self, UINT start, UINT n, ID3D11Buffer** out, U
     if (m == kRecord || m == kBypass) Drain(wArgs, S); else if (m == kForeign) ForeignWait();
     return Orig<F>(S)(self, start, n, out, first, num);
   }
-  if ((first || num) && GetMode() == kRecord) {   // offsets asked: every slot of the range must have d3d11's answer
+  const int gm = GetMode();
+  if ((first || num) && (gm == kRecord || gm == kBypass)) {   // offsets asked: every slot of the range must have d3d11's answer
     const uint32_t want = n ? ((n >= 32 ? ~0u : ((1u << n) - 1)) << start) : 0;
     if ((g_sh->st[ST].cb1Known & want) != want) Unknown(GCb(ST));
   }
@@ -1439,7 +1484,8 @@ void STDMETHODCALLTYPE GetCB1(C* self, UINT start, UINT n, ID3D11Buffer** out, U
 template <int S, int ST, class T>
 void STDMETHODCALLTYPE GetShader(C* self, T** s, ID3D11ClassInstance** ci, UINT* nci) {
   using F = void(STDMETHODCALLTYPE*)(C*, T**, ID3D11ClassInstance**, UINT*);
-  if (ci || (nci && GetMode() == kRecord && g_sh->st[ST].classInst)) {   // class instances: d3d11's answer
+  const int gm = GetMode();
+  if (ci || (nci && (gm == kRecord || gm == kBypass) && g_sh->st[ST].classInst)) {   // class instances: d3d11's answer
     const int m = GetMode();
     if (m == kRecord || m == kBypass) Drain(wArgs, S); else if (m == kForeign) ForeignWait();
     return Orig<F>(S)(self, s, ci, nci);
@@ -1650,6 +1696,7 @@ inline void Resync(uint64_t groups) {
   if (groups & GPred) { ID3D11Predicate* p = nullptr; BOOL v = FALSE; Orig<void(STDMETHODCALLTYPE*)(C*, ID3D11Predicate**, BOOL*)>(sGetPredication)(c, &p, &v); s.pred = p; if (p) p->Release(); s.predValue = v; }
   if (groups & (GOutputs | GInputs)) RebuildOuts();
   g_unknown &= ~groups;
+  if ((groups & GOutputs) && OutsKnown()) TaintPrune();
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -1834,10 +1881,13 @@ inline void SectionEnter(int why) {
   const DWORD t = Tid();
   if (t != g_producer.load(std::memory_order_relaxed)) { if (t != g_workerTid) ForeignWait(); return; }
   if (g_bypass++ == 0) Drain(why);
+  // DXGI's Present / ResizeBuffers change the context's bindings inside DXGI (flip model unbinds the back buffer's
+  // render targets), behind the table: outputs and inputs are read back when next asked, in the section and after it
+  if (why == wPresent) { g_leaveUnknown |= GOutputs | GInputs; Unknown(GOutputs | GInputs); }
 }
 inline void SectionLeave() {
   if (Tid() != g_producer.load(std::memory_order_relaxed)) return;
-  if (g_bypass > 0) --g_bypass;
+  if (g_bypass > 0 && --g_bypass == 0 && g_leaveUnknown) { Unknown(g_leaveUnknown); g_leaveUnknown = 0; }
 }
 struct Section {
   explicit Section(int why) { SectionEnter(why); }
@@ -2180,7 +2230,7 @@ inline void Begin() {
   for (SavedShadow& s : g_saved)
     if (s.state) { static_cast<IUnknown*>(s.state)->Release(); s.state = nullptr; }
   g_foreignDirty.store(0);
-  g_bypass = 0;
+  g_bypass = 0; g_leaveUnknown = 0;
   g_producer.store(Tid(), std::memory_order_relaxed);
   g_active.store(true, std::memory_order_release);
   SetEvent(g_wake);
