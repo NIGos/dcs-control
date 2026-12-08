@@ -1,0 +1,414 @@
+// Billboard VB pinned at creation (vb_pin.h, [D3D] BillboardPinAtCreation). Offline:
+//  - the pure parts: which creates are candidates, the class of an address (K1P's 1 KB rule), the coverage and
+//    bypass rules, the key, the load line's words;
+//  - Pin on a synthetic allocator model (768-byte slots from a 1 KB boundary, LIFO reuse: stock gives the k1ppin
+//    pattern slow fast fast slow): pinning picks the fast class for every VB, the stock lottery is ~50 %, every
+//    candidate not handed is freed at once (the model's live set = the handed VBs only), the fallbacks (no fast slot,
+//    budget, probe failure, create failure) hand the first candidate or d3d11's own failure;
+//  - on WARP, the whole path through d3d11's device table with a fake nvapi_QueryInterface (WARP has no GPU address;
+//    the fake answers an allocator-like address sequence): the buffer DCS gets has its description and its bytes
+//    (read back), the candidates are freed (refcounts, in-flight 0, extra live 0), other creates pass untouched, the
+//    key at 0 installs nothing (the table entry unchanged, no create seen), the hook out puts d3d11's entry back and
+//    ends coverage for the session, a mission load before the hook ends it too, a failed probe falls back.
+// The hardware criterion (the k1ppin bench inside the payload's code): vb_pin_hw_test.h, QV_VBPIN_HW=1.
+// QV_VBPIN_ONLY=1 runs only these tests.
+#pragma once
+
+namespace vbpintest {
+using namespace vbpin;
+
+template <class T>
+void Rel(T*& p) {
+  if (p) p->Release();
+  p = nullptr;
+}
+
+void PureTests() {
+  D3D11_BUFFER_DESC d{720, D3D11_USAGE_IMMUTABLE, D3D11_BIND_VERTEX_BUFFER, 0, 0, 0};
+  uint8_t bytes[720] = {};
+  D3D11_SUBRESOURCE_DATA init{bytes, 0, 0};
+  Check(IsCandidate(&d, &init), "vbpin: a 720-byte IMMUTABLE VB with initial data is a candidate");
+  auto with = [&](auto f) {
+    D3D11_BUFFER_DESC x = d;
+    f(x);
+    return IsCandidate(&x, &init);
+  };
+  Check(!with([](D3D11_BUFFER_DESC& x) { x.ByteWidth = 576; }) && !with([](D3D11_BUFFER_DESC& x) { x.Usage = D3D11_USAGE_DEFAULT; }) &&
+            !with([](D3D11_BUFFER_DESC& x) { x.BindFlags |= D3D11_BIND_SHADER_RESOURCE; }) &&
+            !with([](D3D11_BUFFER_DESC& x) { x.MiscFlags = D3D11_RESOURCE_MISC_DRAWINDIRECT_ARGS; }) &&
+            !IsCandidate(&d, nullptr) && !IsCandidate(nullptr, &init),
+        "vbpin: another size, usage, bind, misc flag, no initial data or no description: not a candidate");
+  Check(ClassOfVa(0x100000, 720) == kSlow && ClassOfVa(0x100100, 720) == kSlow && ClassOfVa(0x100200, 720) == kFast &&
+            ClassOfVa(0x100300, 720) == kFast && ClassOfVa(0x100130, 720) == kSlow && ClassOfVa(0x100131, 720) == kFast &&
+            ClassOfVa(0, 720) == kFail,
+        "vbpin: inside one 1 KB block = slow (offsets 0, 256, up to 304), across two = fast, no address = probe failed");
+  Check(Covers(1, true, false, false, 0, 64) && !Covers(2, true, false, false, 0, 64) && !Covers(1, false, false, false, 0, 64) &&
+            !Covers(1, true, true, false, 0, 64) && !Covers(1, true, false, true, 0, 64) &&
+            !Covers(1, true, false, false, 1, 64) && !Covers(1, true, false, false, 0, 0),
+        "vbpin: covered only in mode 1, installed, no gap, no fault, no fallback, something pinned");
+  Check(SpreadBypass(true, 256, 0) && !SpreadBypass(true, 256, 272) && !SpreadBypass(true, 256, 16) &&
+            !SpreadBypass(false, 256, 0) && !SpreadBypass(true, 0, 0) && SpreadBypass(true, 256, 3),
+        "vbpin: the spread's hook goes out only when covered, the spread is on and no valid packing key rides on it");
+  Check(ModeFromKey(0) == 0 && ModeFromKey(1) == 1 && ModeFromKey(2) == 2 && ModeFromKey(3) == -1 && ModeFromKey(-1) == -1,
+        "vbpin: key 0 / 1 / 2, anything else refused");
+  Totals t;
+  t.seen = 64, t.pinned = 63, t.fallback[kNoFast] = 1, t.created = 120, t.released = 56, t.handed = 64, t.probeMs = 0.5,
+  t.maxUs = 40;
+  const std::string line = LoadLine(t, 1, false, false);
+  Check(ExtraLive(t) == 0 && line.find("64 billboard-size VBs") != std::string::npos &&
+            line.find("63 pinned to a fast address, 1 fallback (no fast address 1,") != std::string::npos &&
+            line.find("extra live 0 (0 B VRAM)") != std::string::npos &&
+            line.find("spread hook kept") != std::string::npos,
+        "vbpin: the load line's words (totals, fallbacks by reason, extra live, the spread hook)");
+  Check(LoadLine(t, 1, true, true).find("spread hook out (every billboard VB pinned)") != std::string::npos &&
+            LoadLine(t, 2, false, false).find("load total (observe)") != std::string::npos,
+        "vbpin: the load line with the hook out, and in observe mode");
+}
+
+// --- the synthetic allocator: 768-byte slots (720 rounded to 256) from a 1 KB boundary, freed slots reused first ---
+struct Model {
+  std::vector<uint64_t> freeList;
+  std::map<ID3D11Buffer*, uint64_t> live;
+  uint64_t next = 0x100000;
+  uintptr_t nextPtr = 0x10000;
+  int creates = 0, frees = 0, failAt = -1;  // failAt: the create index that fails (-1 none)
+  int classifyMode = 0;                     // 0 by address, 1 always slow, 2 fails
+  int64_t clock = 0, tick = 1;              // the fake QPC (tick per call)
+  ID3D11Buffer* Alloc() {
+    uint64_t a;
+    if (!freeList.empty()) a = freeList.back(), freeList.pop_back();
+    else a = next, next += 768;
+    ID3D11Buffer* p = reinterpret_cast<ID3D11Buffer*>(nextPtr += 16);  // compared, never dereferenced
+    live[p] = a;
+    ++creates;
+    return p;
+  }
+  static HRESULT Create(void* u, ID3D11Buffer** o) {
+    Model* m = static_cast<Model*>(u);
+    if (m->creates == m->failAt) return ++m->failAt, E_OUTOFMEMORY;
+    *o = m->Alloc();
+    return S_OK;
+  }
+  static int Classify(void* u, ID3D11Buffer* b, uint64_t* va) {
+    Model* m = static_cast<Model*>(u);
+    if (m->classifyMode == 2) return kFail;
+    *va = m->live[b];
+    return m->classifyMode == 1 ? kSlow : ClassOfVa(*va, 720);
+  }
+  static ULONG Release(void* u, ID3D11Buffer* b) {
+    Model* m = static_cast<Model*>(u);
+    m->freeList.push_back(m->live[b]);
+    m->live.erase(b);
+    ++m->frees;
+    return 0;
+  }
+  static int64_t Now(void* u) {
+    Model* m = static_cast<Model*>(u);
+    return m->clock += m->tick;
+  }
+  std::set<ID3D11Buffer*> parked;  // slow losers kept alive (still in live)
+  static bool Park(void* u, ID3D11Buffer* b) {
+    static_cast<Model*>(u)->parked.insert(b);
+    return true;
+  }
+  Ops MakeOps(bool park = false) {
+    Ops o;
+    o.user = this, o.create = &Create, o.classify = &Classify, o.release = &Release, o.now = &Now;
+    if (park) o.park = &Park;
+    return o;
+  }
+};
+
+void ModelTests() {
+  {  // stock (one candidate, as DCS gets it): the lottery exists in the model
+    Model m;
+    const Ops o = m.MakeOps();
+    int fast = 0;
+    for (int i = 0; i < 64; ++i) fast += Pin(o, 1, 1000).outcome == kPinned;
+    Check(fast == 32 && m.frees == 0 && m.live.size() == 64,
+          "vbpin model: stock allocation, 64 VBs: 32 fast (pattern slow fast fast slow, as k1ppin's 31 of 64)");
+  }
+  {  // losers freed at once: with LIFO reuse the slow slots come back first, the run grows, pinning falls back
+    Model m;
+    const Ops o = m.MakeOps(false);
+    int pinned = 0, firstFallback = -1;
+    for (int i = 0; i < 64; ++i) {
+      const Result r = Pin(o, kMaxCandidates, 1000);
+      pinned += r.outcome == kPinned;
+      if (r.outcome != kPinned && firstFallback < 0) firstFallback = i;
+    }
+    printf("     vbpin model: losers freed at once: %d of 64 pinned, first fallback at VB %d\n", pinned, firstFallback);
+    Check(pinned < 64 && m.live.size() == 64,
+          "vbpin model: losers freed at once + LIFO reuse: the slow run grows until a fallback (why slow losers are parked)");
+  }
+  {  // pinned with slow losers parked: every VB fast, nothing freed, live = the handed VBs + the parked ones
+    Model m;
+    const Ops o = m.MakeOps(true);
+    int pinned = 0, created = 0, released = 0, releasedLive = 0, parked = 0, allFast = 1;
+    std::set<ID3D11Buffer*> handed;
+    for (int i = 0; i < 64; ++i) {
+      const Result r = Pin(o, kMaxCandidates, 1000);
+      pinned += r.outcome == kPinned, created += r.created, released += r.released, releasedLive += r.releasedLive;
+      parked += r.parked;
+      allFast &= ClassOfVa(m.live.count(r.out) ? m.live[r.out] : 0, 720) == kFast && r.va == m.live[r.out];
+      handed.insert(r.out);
+    }
+    Check(pinned == 64 && allFast, "vbpin model: pinning, 64 VBs: every one handed a fast address");
+    Check(created == m.creates && released == 0 && parked == created - 64 && m.frees == 0 && releasedLive == 0 &&
+              m.live.size() == 64 + m.parked.size() && m.parked.size() == size_t(parked) && handed.size() == 64,
+          "vbpin model: every candidate not handed is parked (all slow); live = the 64 handed VBs + the parked (no leak)");
+    printf("     vbpin model: parked: %d candidates for 64 VBs, %d parked\n", created, parked);
+    Check(created <= 64 * 3, "vbpin model: at most 3 candidates per VB on the slow fast fast slow pattern");
+  }
+  {  // no fast slot within the cap: the first candidate is handed, the others freed
+    Model m;
+    m.classifyMode = 1;
+    const Result r = Pin(m.MakeOps(), kMaxCandidates, 1000);
+    Check(r.outcome == kNoFast && r.created == kMaxCandidates && r.released == kMaxCandidates - 1 && r.slow == kMaxCandidates &&
+              r.hr == S_OK && m.live.size() == 1 && m.live.count(r.out) && m.live[r.out] == 0x100000,
+          "vbpin model: no fast address in 6: fallback, DCS gets the first candidate, 5 freed");
+  }
+  {  // the budget: a slow clock stops after the first slow candidate
+    Model m;
+    m.tick = 1000;  // the first slot is slow; t0 = 1000, the check after it reads 2000 > 500
+    const Result r = Pin(m.MakeOps(), kMaxCandidates, 500);
+    Check(r.outcome == kBudget && r.created == 1 && r.released == 0 && m.live.size() == 1,
+          "vbpin model: over the time budget after a slow candidate: fallback with that one");
+  }
+  {  // the probe fails: fallback with the first candidate, nothing else created
+    Model m;
+    m.classifyMode = 2;
+    const Result r = Pin(m.MakeOps(), kMaxCandidates, 1000);
+    Check(r.outcome == kProbeFail && r.created == 1 && r.released == 0 && r.out && m.live.size() == 1,
+          "vbpin model: a failed probe: fallback with the one candidate");
+  }
+  {  // the first create fails: d3d11's answer, no buffer
+    Model m;
+    m.failAt = 0;
+    const Result r = Pin(m.MakeOps(), kMaxCandidates, 1000);
+    Check(r.outcome == kCreateFail && r.hr == E_OUTOFMEMORY && !r.out && r.created == 0 && m.live.empty(),
+          "vbpin model: the first create fails: DCS gets d3d11's own failure, nothing alive");
+  }
+  {  // a later create fails: the first candidate is handed
+    Model m;
+    m.failAt = 1;
+    const Result r = Pin(m.MakeOps(), kMaxCandidates, 1000);
+    Check(r.outcome == kNoFast && r.created == 1 && r.out && r.hr == S_OK && m.live.size() == 1,
+          "vbpin model: a later create fails: the first (slow) candidate is handed");
+  }
+}
+
+// --- WARP: through d3d11's device table, with a fake nvapi_QueryInterface ---
+uint64_t g_fakeNext = 0x200000;  // the fake driver's next address (768-byte steps from a 1 KB boundary)
+int g_fakeMode = 0;              // 0 allocator-like sequence, 1 always slow, 2 the address query fails
+std::vector<ID3D11Buffer*> g_fakeSeen;
+int __cdecl FakeInit() { return 0; }
+int __cdecl FakeHandle(ID3D11Device*, ID3D11Resource* r, nvva::Handle* h) {
+  *h = r;
+  g_fakeSeen.push_back(static_cast<ID3D11Buffer*>(r));
+  return 0;
+}
+int __cdecl FakeVa(ID3D11Device*, nvva::Handle, uint64_t* va) {
+  if (g_fakeMode == 2) return -1;
+  if (g_fakeMode == 1) return *va = 0x200000, 0;
+  *va = g_fakeNext;
+  g_fakeNext += 768;
+  return 0;
+}
+void* __cdecl FakeQuery(uint32_t id) {
+  switch (id) {
+    case nvva::kId_Initialize: return reinterpret_cast<void*>(&FakeInit);
+    case nvva::kId_D3D11_GetResourceHandle: return reinterpret_cast<void*>(&FakeHandle);
+    case nvva::kId_D3D11_GetResourceGPUVirtualAddress: return reinterpret_cast<void*>(&FakeVa);
+  }
+  return nullptr;
+}
+void* __cdecl FakeQueryNoVa(uint32_t id) {
+  return id == nvva::kId_D3D11_GetResourceGPUVirtualAddress ? nullptr : FakeQuery(id);
+}
+
+ID3D11Buffer* MakeVb(ID3D11Device* d, const uint8_t* bytes, HRESULT* hr, D3D11_USAGE usage = D3D11_USAGE_IMMUTABLE) {
+  D3D11_BUFFER_DESC desc{720, usage, D3D11_BIND_VERTEX_BUFFER, 0, 0, 0};
+  D3D11_SUBRESOURCE_DATA init{bytes, 0, 0};
+  ID3D11Buffer* b = nullptr;
+  *hr = d->CreateBuffer(&desc, &init, &b);
+  return b;
+}
+bool SameBytes(estest::Warp& w, ID3D11Buffer* b, const uint8_t* want) {
+  D3D11_BUFFER_DESC sd{720, D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ, 0, 0};
+  ID3D11Buffer* st = nullptr;
+  if (FAILED(w.d->CreateBuffer(&sd, nullptr, &st))) return false;
+  w.c->CopyResource(st, b);
+  D3D11_MAPPED_SUBRESOURCE m{};
+  bool ok = SUCCEEDED(w.c->Map(st, 0, D3D11_MAP_READ, 0, &m)) && memcmp(m.pData, want, 720) == 0;
+  if (m.pData) w.c->Unmap(st, 0);
+  Rel(st);
+  return ok;
+}
+// The buffer's own reference count (AddRef / Release, net zero).
+ULONG Refs(IUnknown* u) {
+  u->AddRef();
+  return u->Release();
+}
+
+void WarpTests() {
+  estest::Warp w;
+  if (!w.Make()) {
+    QvSkip("vbpin: WARP not available: the device-table path\n");
+    return;
+  }
+  ID3D11Device* const savedPriv = chainfast::g_privDev;
+  chainfast::g_privDev = w.d;  // the table device Tick uses (restored below)
+  void** const vt = *reinterpret_cast<void***>(w.d);
+  void* const d3d11Entry = vt[kSlotCreateBuffer];
+  uint8_t bytes[720];
+  for (int i = 0; i < 720; ++i) bytes[i] = static_cast<uint8_t>(i * 37 + 11);
+  HRESULT hr = S_OK;
+
+  ResetForTests();
+  g_queryOverride = &FakeQuery;
+  // key 0: nothing installed, nothing seen, the entry is d3d11's
+  Tick(0, 0, false);
+  ID3D11Buffer* b0 = MakeVb(w.d, bytes, &hr);
+  Check(!g_installed.load() && !g_want.load() && vt[kSlotCreateBuffer] == d3d11Entry && c_seen.load() == 0 &&
+            c_unseen.load() == 0 && g_bound.load() == 0 && b0 && SameBytes(w, b0, bytes),
+        "vbpin warp: key 0: no hook, no NVAPI bind, the create is d3d11's own (exactly as today)");
+  Rel(b0);
+
+  // key 1: bound (fake NVAPI), installed, a billboard VB pinned
+  Tick(1, 0, false);
+  Check(g_installed.load() && g_bound.load() == 1 && g_mode.load() == 1 &&
+            vt[kSlotCreateBuffer] == reinterpret_cast<void*>(&H_CreateBuffer),
+        "vbpin warp: key 1: NVAPI bound, the CreateBuffer entry is ours");
+  g_fakeNext = 0x200000;  // slow, fast, fast, slow, ...
+  g_fakeSeen.clear();
+  ID3D11Buffer* b1 = MakeVb(w.d, bytes, &hr);
+  D3D11_BUFFER_DESC got{};
+  if (b1) b1->GetDesc(&got);
+  Check(SUCCEEDED(hr) && b1 && got.ByteWidth == 720 && got.Usage == D3D11_USAGE_IMMUTABLE &&
+            got.BindFlags == D3D11_BIND_VERTEX_BUFFER && got.CPUAccessFlags == 0 && got.MiscFlags == 0,
+        "vbpin warp: the pinned VB has DCS's description");
+  Check(b1 && SameBytes(w, b1, bytes), "vbpin warp: the pinned VB holds DCS's bytes (read back, 720 of 720)");
+  Check(c_seen.load() == 1 && c_pinned.load() == 1 && c_created.load() == 2 && c_released.load() == 0 && c_parked.load() == 1 && ParkedNow() == 1 &&
+            g_fakeSeen.size() == 2 && g_fakeSeen[1] == b1 && b1 && Refs(b1) == 1,
+        "vbpin warp: first candidate slow (parked), second fast (handed, DCS's reference only)");
+  Check(g_inFlight.load() == 0 && c_releasedLive.load() == 0 && ExtraLive(ReadTotals()) == 0,
+        "vbpin warp: no candidate left alive besides the handed and parked ones (in flight 0, extra live 0)");
+  // 63 more: all pinned
+  std::vector<ID3D11Buffer*> keep;
+  int sameBytes = 0;
+  for (int i = 0; i < 63; ++i) {
+    bytes[0] = static_cast<uint8_t>(i);
+    ID3D11Buffer* b = MakeVb(w.d, bytes, &hr);
+    sameBytes += b && SameBytes(w, b, bytes);
+    keep.push_back(b);
+  }
+  Check(c_pinned.load() == 64 && Fallbacks() == 0 && sameBytes == 63 && ExtraLive(ReadTotals()) == 0 &&
+            c_releasedLive.load() == 0 && g_inFlight.load() == 0,
+        "vbpin warp: 64 VBs pinned, every one byte-identical, no leak");
+  Check(CoversNow() && SpreadBypass(CoversNow(), 256, 0) && !SpreadBypass(CoversNow(), 256, 272),
+        "vbpin warp: every billboard VB pinned: the spread's hook may go out (not with the packing on)");
+  // other creates pass untouched
+  const uint64_t seen0 = c_seen.load(), created0 = c_created.load();
+  ID3D11Buffer* bd = MakeVb(w.d, bytes, &hr, D3D11_USAGE_DEFAULT);
+  Check(bd && c_seen.load() == seen0 && c_created.load() == created0 && SameBytes(w, bd, bytes),
+        "vbpin warp: a DEFAULT 720-byte VB is not a candidate: d3d11's create, nothing counted");
+  Rel(bd);
+
+  // fallback: no fast address -> the first candidate, the spread stays
+  g_fakeMode = 1;
+  ID3D11Buffer* bf = MakeVb(w.d, bytes, &hr);
+  Check(bf && SameBytes(w, bf, bytes) && c_fallback[kNoFast].load() == 1 && Refs(bf) == 1 && !CoversNow() &&
+            !SpreadBypass(CoversNow(), 256, 0) && g_inFlight.load() == 0 && ExtraLive(ReadTotals()) == 0,
+        "vbpin warp: no fast address: fallback (DCS's bytes, first candidate), the spread keeps its hook, no leak");
+  Rel(bf);
+  // a failed address query -> fallback with one candidate
+  g_fakeMode = 2;
+  const uint64_t cr = c_created.load();
+  ID3D11Buffer* bp = MakeVb(w.d, bytes, &hr);
+  Check(bp && SameBytes(w, bp, bytes) && c_fallback[kProbeFail].load() == 1 && c_created.load() == cr + 1,
+        "vbpin warp: the address query fails: fallback with the one candidate");
+  Rel(bp);
+  g_fakeMode = 0;
+  // parking off: a slow loser is freed at once (released, held by nobody)
+  g_parkOn = false;
+  g_fakeNext = 0x200000;
+  const uint64_t rel0 = c_released.load(), park0 = c_parked.load();
+  ID3D11Buffer* bn = MakeVb(w.d, bytes, &hr);
+  Check(bn && SameBytes(w, bn, bytes) && c_released.load() == rel0 + 1 && c_parked.load() == park0 &&
+            c_releasedLive.load() == 0 && g_inFlight.load() == 0 && ExtraLive(ReadTotals()) == 0,
+        "vbpin warp: parking off: the slow loser freed at once, held by nobody");
+  Rel(bn);
+  g_parkOn = true;
+  const int parkedBefore = ParkedNow();
+  Check(parkedBefore > 0 && parkedBefore == static_cast<int>(c_parked.load()),
+        "vbpin warp: the parked count matches the parked total");
+
+  // the load line after 3 quiet ticks (counters taken into the base)
+  for (int i = 0; i < 4; ++i) Tick(1, 0, false);
+  Check(vbpin::g_w.base.seen == c_seen.load(), "vbpin warp: the per-load line is written after 3 quiet seconds");
+
+  // key back to 0: d3d11's entry back, the session's coverage ends
+  Tick(0, 0, false);
+  Check(!g_installed.load() && vt[kSlotCreateBuffer] == d3d11Entry && g_gap.load() && ParkedNow() == 0,
+        "vbpin warp: key 0 again: d3d11's entry back, the parked buffers released; coverage ends for the session");
+  Tick(1, 0, false);
+  Check(g_installed.load() && !CoversNow(), "vbpin warp: back on: installed, but the spread keeps its hook (gap)");
+  Tick(0, 0, false);
+  for (ID3D11Buffer*& b : keep) Rel(b);
+  Rel(b1);
+
+  // a mission load before the hook: not covered
+  ResetForTests();
+  g_queryOverride = &FakeQuery;
+  NoteMissionEvent(2);
+  Tick(1, 1, false);  // frames moving: the bind is allowed after a load began
+  g_fakeNext = 0x200200;
+  ID3D11Buffer* bm = MakeVb(w.d, bytes, &hr);
+  Check(g_installed.load() && c_pinned.load() == 1 && !CoversNow(),
+        "vbpin warp: a mission load began before the hook: pinned, but not covered (the spread stays)");
+  Rel(bm);
+  Tick(0, 0, false);
+  // world frames before the hook: not covered either
+  ResetForTests();
+  g_queryOverride = &FakeQuery;
+  Tick(1, 500, false);
+  g_fakeNext = 0x200200;
+  bm = MakeVb(w.d, bytes, &hr);
+  Check(g_installed.load() && c_pinned.load() == 1 && !CoversNow(),
+        "vbpin warp: world frames before the hook: not covered");
+  Rel(bm);
+  Tick(0, 0, false);
+
+  // NVAPI without the address query: nothing installed
+  ResetForTests();
+  g_queryOverride = &FakeQueryNoVa;
+  Tick(1, 0, false);
+  Check(!g_installed.load() && g_bound.load() == -1 && vt[kSlotCreateBuffer] == d3d11Entry,
+        "vbpin warp: an NVAPI entry missing: nothing installed (the spread as today)");
+  // observe mode: one candidate, stock address classified
+  ResetForTests();
+  g_queryOverride = &FakeQuery;
+  Tick(2, 0, false);
+  g_fakeNext = 0x200000;
+  const uint64_t c0 = c_created.load();
+  ID3D11Buffer* bo = MakeVb(w.d, bytes, &hr);
+  Check(bo && c_created.load() == c0 + 1 && c_obsSlow.load() == 1 && c_pinned.load() == 0 && !CoversNow() &&
+            SameBytes(w, bo, bytes),
+        "vbpin warp: observe: the stock allocation handed and classified (slow), never covered");
+  Rel(bo);
+  Tick(0, 0, false);
+  Check(vt[kSlotCreateBuffer] == d3d11Entry, "vbpin warp: d3d11's entry back at the end");
+
+  ResetForTests();
+  g_queryOverride = nullptr;
+  chainfast::g_privDev = savedPriv;
+}
+
+void Run() {
+  PureTests();
+  ModelTests();
+  WarpTests();
+}
+
+}  // namespace vbpintest

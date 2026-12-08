@@ -96,7 +96,12 @@ void TickEngineParts() {
   if (!g_benchRunningFlag.load()) vbCfg = g_cfg.billboardVbSpread, pkCfg = g_cfg.billboardPack;
   // N4 ([D3D] TreesByLimit=1, perf_mon.h TreesByLimitTick): the spread (and with it the packing) stock while the
   // render thread limits and the GPU has room; the copies stay cached, so going back on rebuilds nothing.
-  const int vbNow = perfmon::g_treesStock.load(std::memory_order_relaxed) ? 0 : vbCfg;
+  // VB pinned at creation (vb_pin.h; key 0: nothing installed): the CreateBuffer hook, and the spread's per-draw hook
+  // out (stride 0) while every billboard VB is pinned and the packing (which rides on that hook) is not configured.
+  // One fallback (a VB without a fast address) and the spread is back at the next tick, exactly as today.
+  const bool pinBypass = vbpin::SpreadBypass(vbpin::CoversNow(), vbCfg, pkCfg);
+  vbpin::Tick(g_engineOff.load() ? 0 : g_cfg.billboardPinAtCreation, g_quadFrame.load(), pinBypass);
+  const int vbNow = perfmon::g_treesStock.load(std::memory_order_relaxed) || pinBypass ? 0 : vbCfg;
   vbsp::g_sizeAssocWant.store(g_cfg.billboardPrefilterCache != 0 && !g_engineOff.load(), std::memory_order_relaxed);  // R2
   vbsp::Configure(g_engineOff.load() ? 0 : vbNow, g_cfg.billboardVbSpreadPasses,
                   g_engineOff.load() ? 0 : static_cast<int>(g_cfg.billboardVbSpreadTiming), g_cfg.billboardVbSpreadLogSec,

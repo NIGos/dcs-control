@@ -66,6 +66,7 @@
 #include "rt_measure.h"  // rt-audit 2026-12-05 measurement round ([RtMeasure] keys; measure only, developer ini, default 0)
 #include "vb_spread.h"  // billboard VB spread, "Faster distant trees" ([D3D] BillboardVbSpread; the app writes 256 on, 0 off; module default 0)
 #include "early_shaders.h"  // 0.7: shaders DCS creates before load: identity by output, SSAO water skip, census ([D3D] EarlyShaders / [Suite] EarlyShaderCensus, default 0)
+#include "vb_pin.h"  // billboard VB pinned at creation ([D3D] BillboardPinAtCreation; default 0: nothing installed; 1 pin, 2 observe)
 #include "gap_run.h"  // GPU map: the plan runner of gap_ablate.h (gap_plan.txt next to the dev ini, [GapDev] Enable only)
 #include "shcat_capture.h"  // f7 [Diag] ShaderCatalog (measure only, default 0): every shader DCS creates, written once
 #include "small_exact.h"  // small exact levers' A/B: [D3D] SmallExactOff / SmallExactLogSec / SmallExactBlock (measure only, default 0)

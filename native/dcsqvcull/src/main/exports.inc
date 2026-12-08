@@ -73,6 +73,7 @@ void OnMissionEvent(uint32_t event) {
   sfast::NoteMissionEvent();
   asubg::NoteMissionEvent();  // addsubobjects grid: read-backs in flight dropped, identification open again
   eolive::NoteMissionEvent();  // EmptyOracle: its references on DCS's buffers and shader objects go (levers audit E11)
+  vbpin::NoteMissionEvent(event);  // VB pin: a load before its hook is in = billboard VBs it did not see
   vramc::NoteMissionEvent(event);  // G4: a [Suite] VramCount phase marks the load (one store; nothing else when off)
   Log("payload: %s; recorder jobs in flight are dropped",
       event == 2 ? "mission load begins" : event == 3 ? "local player changed slot" : "simulation stopped");
@@ -243,6 +244,7 @@ extern "C" __declspec(dllexport) void DcsQvPayload_Stop() {
   eshd::Shutdown();        // 0.7 early shaders: boundary callback, draw arms, creation record out, objects released
   chainfast::Shutdown(); // R34: CSSetShader and CreateComputeShader hooks out, kernel pairs released (no-op unless used)
   pflush::Shutdown();   // pass flush callback and xrBeginFrame hook out, our context reference released
+  vbpin::Shutdown();    // VB pin: its CreateBuffer entry out of the shared device table (no-op unless installed)
   vramc::Shutdown();    // the VRAM count's device create hooks, if a phase was running
   sfilt::Shutdown();    // call sites, FX call-table entries and context table back to stock
   jointail::Shutdown();

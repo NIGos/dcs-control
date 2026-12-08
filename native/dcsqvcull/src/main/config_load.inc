@@ -631,6 +631,8 @@ void LoadConfig(bool initial) {
     c.treesByLimitDwellSec = clampInt(L"D3D", L"TreesByLimitDwellSec", 60, 5, 3600);
     c.treesByLimitRenderPct = clampInt(L"D3D", L"TreesByLimitRenderPct", 85, 10, 200);
     c.billboardPrefilterCache = clampInt(L"D3D", L"BillboardPrefilterCache", 0, 0, 1);  // R2 (vb_spread.h)
+    // VB pinned at creation (vb_pin.h); read raw so a value out of 0..2 is logged as refused there
+    c.billboardPinAtCreation = static_cast<int>(GetPrivateProfileIntW(L"D3D", L"BillboardPinAtCreation", 0, ini.c_str()));
     c.cockpitIpdLearnSparse = clampInt(L"D3D", L"CockpitIpdLearnSparse", 0, 0, 1) != 0;  // extended IPD dormancy
   }
   c.fixationDepth = GetPrivateProfileIntW(L"Perception", L"FixationDepth", 0, ini.c_str()) != 0;

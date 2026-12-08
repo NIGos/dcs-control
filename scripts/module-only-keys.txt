@@ -44,6 +44,7 @@ D3D	TreesByLimitRtMs	off by default until a live A/B (N4 trees by what limits, f
 D3D	TreesByLimitSec	off by default until a live A/B (N4 trees by what limits, fable audit 2026-12-07; dev ini)
 D3D	BillboardPrefilterCache	off by default until a live A/B (fable audit 2026-12-07 A5; dev ini)
 D3D	CockpitIpdLearnSparse	off by default until a live A/B (fable audit 2026-12-07 A5; dev ini)
+D3D	BillboardPinAtCreation	off by default until a live A/B against the spread (VB pinned at creation, fable audit 2026-12-07 REVIEW-2 1.2; dev ini)
 Dev	EmptySkipResearch	developer key (REVIEW-3 §4: [RtMeasure] EmptySkip needs it too; research only, never shipped)
 Dev	SymbologyPublishAlways	developer key (R97: publish without the reader's heartbeat)
 Dev	TrimAfterFlySec	developer key (f7 VRAM item H: one IDXGIDevice3::Trim after a load, live check only), default 0
