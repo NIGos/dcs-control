@@ -1930,17 +1930,54 @@ struct D3D12FrameSynthesizer::Impl {
     // serves both.
     std::optional<std::uint32_t> extra_synthetic_destination;
     float extra_synthetic_fraction{0.5F};
+    // DCS Control (0210): free cadence's slots (D3D12PairSlots): the current
+    // output drawn as a synthetic at this fraction instead of copied, the
+    // pair's last output; set and cleared by each submit_pair as the above.
+    std::optional<float> current_output_fraction;
+    std::uint32_t current_output_destination{};
+    // DCS Control (0210): the MV resample's per-view constants of the pair
+    // (record_dcs_motion), for a third output's own resample.
+    std::array<DcsMotionParameters, kMaxReprojectionViews> pair_motion_views{};
 
     [[nodiscard]] UINT synthetic_output_count() const noexcept {
-        return extra_synthetic_destination ? 2U : 1U;
+        return (extra_synthetic_destination ? 2U : 1U) + (current_output_fraction ? 1U : 0U);
+    }
+    // DCS Control (0210): the current output, when it is drawn, is the last.
+    [[nodiscard]] bool output_is_current(UINT output) const noexcept {
+        return current_output_fraction.has_value() && output + 1U == synthetic_output_count();
     }
     [[nodiscard]] float synthetic_output_fraction(UINT output) const noexcept {
+        if (output_is_current(output)) {
+            return *current_output_fraction;
+        }
         return output == 0U ? synthetic_fraction : extra_synthetic_fraction;
     }
     [[nodiscard]] std::uint32_t synthetic_output_destination(
         UINT output,
         std::uint32_t first_destination) const noexcept {
-        return output == 0U ? first_destination : *extra_synthetic_destination;
+        return output == 0U ? first_destination : extra_synthetic_destination.value_or(first_destination);
+    }
+    // DCS Control (0210): an output's first RTV (its image's slice 0) and its
+    // image, the current output's included.
+    [[nodiscard]] UINT synthetic_output_first_rtv(
+        UINT output,
+        std::uint32_t first_destination) const noexcept {
+        return output_is_current(output)
+            ? current_rtv_base + current_output_destination * image_description.DepthOrArraySize
+            : synthetic_output_destination(output, first_destination) * image_description.DepthOrArraySize;
+    }
+    [[nodiscard]] ID3D12Resource* synthetic_output_resource(
+        UINT output,
+        std::uint32_t first_destination) const noexcept {
+        if (output_is_current(output)) {
+            return current_output_destination < current_destinations.size()
+                ? current_destinations[current_output_destination].resource.Get()
+                : nullptr;
+        }
+        const std::uint32_t destination = synthetic_output_destination(output, first_destination);
+        return destination < synthetic_destinations.size()
+            ? synthetic_destinations[destination].resource.Get()
+            : nullptr;
     }
     // The work slot whose current copy has been recorded and closed but not
     // yet submitted, and the fence value that submission will signal. The
@@ -6352,12 +6389,74 @@ struct D3D12FrameSynthesizer::Impl {
             dcs_motion_counters.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
         list->ResourceBarrier(after_count, after.data());
         fg_diag_record_header(list); // DCS Control (0129)
+        pair_motion_views = views; // DCS Control (0210)
         pair_motion_bound = true;
         if (current->counters) {
             current->counters->motion_pairs.fetch_add(1U, std::memory_order_relaxed);
         }
         slot.motion_sink = current->counters;
         slot.motion_pair = current->display_time; // DCS Control (0040)
+    }
+
+    // DCS Control (0210): a third output (free cadence's slots: a pair of
+    // three whose current output is a synthetic). The resample keeps two
+    // outputs' instants (slices +1 and +2 of each view), so once outputs 0 and
+    // 1 are composed it runs again for this output's instant into output 0's
+    // slice (and the scatter's), which the output then reads (output bit 0).
+    // The same dispatches as record_dcs_motion's, the counters untouched.
+    // Leaves the compute pipeline set: the caller sets its composition's.
+    void resample_dcs_motion_output(ID3D12GraphicsCommandList* list, WorkSlot& slot, float fraction) noexcept {
+        if (!pair_motion_bound) {
+            return;
+        }
+        std::array<DcsMotionParameters, kMaxReprojectionViews> views = pair_motion_views;
+        for (DcsMotionParameters& view : views) {
+            view.outputs = 1U;
+            view.fraction0 = fraction;
+            view.fraction1 = fraction;
+        }
+        const std::array<D3D12_RESOURCE_BARRIER, 2> before{
+            transition_barrier(pair_motion_target, kShaderReadState, D3D12_RESOURCE_STATE_UNORDERED_ACCESS),
+            transition_barrier(
+                pair_motion_scatter, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS),
+        };
+        list->ResourceBarrier(static_cast<UINT>(before.size()), before.data());
+        ID3D12DescriptorHeap* heaps[] = {slot.descriptor_heap.Get()};
+        list->SetDescriptorHeaps(1, heaps);
+        list->SetComputeRootSignature(root_signature.Get());
+        const UINT base = kDcsMotionBlock * kDescriptorBlockSize;
+        const D3D12_GPU_DESCRIPTOR_HANDLE block = offset_gpu_handle(
+            slot.descriptor_heap->GetGPUDescriptorHandleForHeapStart(), base, descriptor_increment);
+        list->SetComputeRootDescriptorTable(0, block);
+        list->SetComputeRootDescriptorTable(1, offset_gpu_handle(block, kSrvDescriptorCount, descriptor_increment));
+        const auto dispatch_views = [&]() {
+            for (UINT index = 0; index < kMaxReprojectionViews; ++index) {
+                if (pair_motion_bits[index] == 0U) {
+                    continue;
+                }
+                list->SetComputeRoot32BitConstants(
+                    2, static_cast<UINT>(sizeof(DcsMotionParameters) / sizeof(UINT)), &views[index], 0);
+                list->Dispatch((views[index].output_width + 7U) / 8U, (views[index].output_height + 7U) / 8U, 1);
+            }
+        };
+        list->SetPipelineState(dcs_motion_resample_pipeline.Get());
+        dispatch_views();
+        const std::array<D3D12_RESOURCE_BARRIER, 2> resampled{
+            transition_barrier(pair_motion_target, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, kShaderReadState),
+            uav_barrier(pair_motion_scatter),
+        };
+        list->ResourceBarrier(static_cast<UINT>(resampled.size()), resampled.data());
+        list->SetPipelineState(dcs_motion_scatter_pipeline.Get());
+        dispatch_views();
+        if ((quality_bits() & kQualityCoverBit) != 0U && dcs_motion_near_pipeline != nullptr) {
+            const D3D12_RESOURCE_BARRIER scattered = uav_barrier(pair_motion_scatter);
+            list->ResourceBarrier(1, &scattered);
+            list->SetPipelineState(dcs_motion_near_pipeline.Get());
+            dispatch_views();
+        }
+        const D3D12_RESOURCE_BARRIER after = transition_barrier(
+            pair_motion_scatter, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+        list->ResourceBarrier(1, &after);
     }
 
     // DCS Control (0036): after the composition: the MVs' targets back to
@@ -7550,11 +7649,11 @@ struct D3D12FrameSynthesizer::Impl {
                 ? hud_pair.frames[from_current ? 1U : 0U].frame
                 : hud_clean[static_cast<std::size_t>(from_current ? hud_pair.current_entry : hud_pair.previous_entry)]
                       .texture.Get();
-            const std::uint32_t destination_index = synthetic_output_destination(output, synthetic_destination_index);
-            if (destination_index >= synthetic_destinations.size()) {
+            // DCS Control (0210): the current output's image when it is drawn.
+            ID3D12Resource* const destination = synthetic_output_resource(output, synthetic_destination_index);
+            if (destination == nullptr) {
                 continue;
             }
-            ID3D12Resource* const destination = synthetic_destinations[destination_index].resource.Get();
             for (UINT index = 0; index < view_count && index < source.view_count; ++index) {
                 const UINT eye = cockpit_mask_eye(source.views[index], index);
                 if (!hud_present_of(frame.hud_symbology, eye) ||
@@ -7805,13 +7904,12 @@ struct D3D12FrameSynthesizer::Impl {
                 continue;
             }
             plan.output = outputs == 2U ? (next_k[eye] - 1U) % 2U : 0U;
-            const std::uint32_t destination_index =
-                synthetic_output_destination(plan.output, synthetic_destination_index);
-            if (destination_index >= synthetic_destinations.size()) {
+            ID3D12Resource* const destination = // DCS Control (0210)
+                synthetic_output_resource(plan.output, synthetic_destination_index);
+            if (destination == nullptr) {
                 continue;
             }
-            plan.resources = {synthetic_destinations[destination_index].resource.Get(),
-                previous_source.resource.Get(), current_source.resource.Get()};
+            plan.resources = {destination, previous_source.resource.Get(), current_source.resource.Get()};
             const std::array<const D3D12ReprojectionView*, 3> views{
                 &target_views[index], &previous_source.views[index], &current_source.views[index]};
             bool usable = true;
@@ -9566,8 +9664,7 @@ struct D3D12FrameSynthesizer::Impl {
         for (UINT output = 0; output < synthetic_output_count(); ++output) {
             parameters.synthesis_flags = (parameters.synthesis_flags & kSynthesisKeptBits) |
                 packed_synthesis_fraction(synthetic_output_fraction(output));
-            const UINT first_rtv =
-                synthetic_output_destination(output, synthetic_destination_index) * image_description.DepthOrArraySize;
+            const UINT first_rtv = synthetic_output_first_rtv(output, synthetic_destination_index); // 0210
             for (UINT view_index = 0; view_index < target_views.size(); ++view_index) {
                 const UINT slice = resolved_array_slice(target_views[view_index], view_index,
                     target_views.size(), image_description.DepthOrArraySize);
@@ -9626,12 +9723,17 @@ struct D3D12FrameSynthesizer::Impl {
 
         std::array<D3D12_RESOURCE_BARRIER, 5> after{};
         UINT after_count = 0;
+        // DCS Control (0210): with the current output drawn above, no copy:
+        // the real frame back to COMMON, as the copy would leave it.
+        const bool current_drawn = current_output_fraction.has_value();
         after[after_count++] = transition_barrier(previous_resource,
             kShaderReadState, D3D12_RESOURCE_STATE_COMMON);
         after[after_count++] = transition_barrier(current_resource,
-            kShaderReadState, D3D12_RESOURCE_STATE_COPY_SOURCE);
-        after[after_count++] = transition_barrier(current_destination,
-            release_state, D3D12_RESOURCE_STATE_COPY_DEST);
+            kShaderReadState, current_drawn ? D3D12_RESOURCE_STATE_COMMON : D3D12_RESOURCE_STATE_COPY_SOURCE);
+        if (!current_drawn) {
+            after[after_count++] = transition_barrier(current_destination,
+                release_state, D3D12_RESOURCE_STATE_COPY_DEST);
+        }
         for (UINT eye = 0; eye < guides->eye_count; ++eye) {
             const auto& guide = guides->eyes[eye];
             if (guide->resource_state != kShaderReadState &&
@@ -9642,16 +9744,18 @@ struct D3D12FrameSynthesizer::Impl {
             }
         }
         slot.command_list->ResourceBarrier(after_count, after.data());
-        dred_marker(slot.command_list.Get(), "OFXR DLSS-vector current copy");
-        const std::uint32_t copy_token = copy_time_begin(slot, slot.command_list.Get(), CopyGpuKind::current); // 0156
-        slot.command_list->CopyResource(current_destination, current_resource);
-        const std::array<D3D12_RESOURCE_BARRIER, 2> finish{
-            transition_barrier(current_resource, D3D12_RESOURCE_STATE_COPY_SOURCE,
-                D3D12_RESOURCE_STATE_COMMON),
-            transition_barrier(current_destination, D3D12_RESOURCE_STATE_COPY_DEST,
-                release_state)};
-        slot.command_list->ResourceBarrier(static_cast<UINT>(finish.size()), finish.data());
-        copy_time_end(slot, slot.command_list.Get(), copy_token, copy_time_bytes(current_destination));
+        if (!current_drawn) { // DCS Control (0210)
+            dred_marker(slot.command_list.Get(), "OFXR DLSS-vector current copy");
+            const std::uint32_t copy_token = copy_time_begin(slot, slot.command_list.Get(), CopyGpuKind::current); // 0156
+            slot.command_list->CopyResource(current_destination, current_resource);
+            const std::array<D3D12_RESOURCE_BARRIER, 2> finish{
+                transition_barrier(current_resource, D3D12_RESOURCE_STATE_COPY_SOURCE,
+                    D3D12_RESOURCE_STATE_COMMON),
+                transition_barrier(current_destination, D3D12_RESOURCE_STATE_COPY_DEST,
+                    release_state)};
+            slot.command_list->ResourceBarrier(static_cast<UINT>(finish.size()), finish.data());
+            copy_time_end(slot, slot.command_list.Get(), copy_token, copy_time_bytes(current_destination));
+        }
         dred_marker(slot.command_list.Get(), "OFXR DLSS-vector complete");
         // DCS Control (0016): this path resolves no timestamps, so the
         // readback still holds an earlier pair's marks; the detection's time
@@ -10246,13 +10350,15 @@ struct D3D12FrameSynthesizer::Impl {
             : triple_depth != nullptr                                        ? triple_depth
             : pair_mask_bound                                                ? masked_pipeline(triple_plain)
                                                                              : triple_plain;
-        if (synthetic_output_count() == 2U && triple_pipeline != nullptr) {
+        // DCS Control (0210): any pair of two outputs or more (free cadence's
+        // slots: a synthetic and the current output, or a pair of three whose
+        // third is the current output, composed after it on its own).
+        const bool triple_pass = synthetic_output_count() >= 2U && triple_pipeline != nullptr;
+        if (triple_pass) {
             synthesis->SetPipelineState(with_extras(triple_pipeline)); // DCS Control (0123)
             const UINT first_rtvs[2] = {
-                synthetic_output_destination(0, synthetic_destination_index) *
-                    image_description.DepthOrArraySize,
-                synthetic_output_destination(1, synthetic_destination_index) *
-                    image_description.DepthOrArraySize};
+                synthetic_output_first_rtv(0, synthetic_destination_index),
+                synthetic_output_first_rtv(1, synthetic_destination_index)};
             const UINT second_fraction =
                 packed_synthesis_fraction(synthetic_output_fraction(1)) >> 8U;
             for (UINT view_index = 0;
@@ -10313,15 +10419,19 @@ struct D3D12FrameSynthesizer::Impl {
             }
             parameters.game_motion_padding = 0U;
         }
-        for (UINT output = 0;
-             !(synthetic_output_count() == 2U && triple_pipeline != nullptr) &&
-             output < synthetic_output_count();
-             ++output) {
+        for (UINT output = triple_pass ? 2U : 0U; output < synthetic_output_count(); ++output) {
+            // DCS Control (0210): a third output: the MVs resampled for its
+            // instant (output 0's slices), and the one-output composition.
+            const bool third = output == 2U;
+            if (third) {
+                resample_dcs_motion_output(synthesis, slot, synthetic_output_fraction(output));
+                synthesis->SetPipelineState(composition_pipeline(nvidia_options.bidirectional
+                    ? nvidia_bidirectional_graphics_pipeline.Get()
+                    : nvidia_graphics_pipeline.Get()));
+            }
             parameters.synthesis_flags = (parameters.synthesis_flags & kSynthesisKeptBits) |
                 packed_synthesis_fraction(synthetic_output_fraction(output));
-            const UINT first_rtv =
-                synthetic_output_destination(output, synthetic_destination_index) *
-                image_description.DepthOrArraySize;
+            const UINT first_rtv = synthetic_output_first_rtv(output, synthetic_destination_index);
             for (UINT view_index = 0;
                  view_index < static_cast<UINT>(target_views.size());
                  ++view_index) {
@@ -10339,7 +10449,8 @@ struct D3D12FrameSynthesizer::Impl {
                 apply_foveated_flow(parameters, view_index); // foveated layers, round 7
                 // DCS Control (0036): the MVs' bits; without the single-pass
                 // 3X composition, two passes: the second does not count.
-                apply_dcs_motion(parameters, view_index, output);
+                // DCS Control (0210): a third output reads output 0's slices.
+                apply_dcs_motion(parameters, view_index, third ? 0U : output);
                 apply_quality(parameters); // DCS Control (0104)
                 const D3D12_GPU_DESCRIPTOR_HANDLE block = offset_gpu_handle(
                     gpu_start,
@@ -10448,87 +10559,97 @@ struct D3D12FrameSynthesizer::Impl {
                 D3D12_QUERY_TYPE_TIMESTAMP,
                 slot.timing_query_base + kSpanEnd);
         }
-        // The copy's own transitions travel with the copy, so the resources
-        // are left in their normal states while it waits to be submitted.
-        const std::array<D3D12_RESOURCE_BARRIER, 2> before_copy_states{
-            transition_barrier(
-                current_copy_resource, // DCS Control (0049): the real frame
-                current_cleaned ? D3D12_RESOURCE_STATE_COMMON : kShaderReadState,
-                D3D12_RESOURCE_STATE_COPY_SOURCE),
-            transition_barrier(
-                current_destination,
-                release_state,
-                D3D12_RESOURCE_STATE_COPY_DEST),
-        };
-        const std::uint32_t current_copy_token =
-            copy_time_begin(slot, slot.current_copy_command_list.Get(), CopyGpuKind::current); // 0156
-        slot.current_copy_command_list->ResourceBarrier(
-            static_cast<UINT>(before_copy_states.size()),
-            before_copy_states.data());
-        // Recorded here but submitted only after the synthetic frame has gone
-        // to the runtime; see flush_current_copy.
-        dred_marker(slot.current_copy_command_list.Get(), "OFXR NVIDIA current copy");
-        slot.current_copy_command_list->CopyResource(
-            current_destination,
-            current_copy_resource);
-        // DIAGNOSTIC. The real frame is otherwise indistinguishable from one
-        // that never arrived: the purple marker rides only on the synthetic,
-        // so a steady purple square means either "only synthetics are shown"
-        // or "both are shown and 45 Hz reads as steady". Green, offset to the
-        // right of the purple one, separates those two readings in one look.
-        if (debug_marker) {
-            constexpr float green[4]{0.0F, 0.9F, 0.2F, 1.0F};
-            const auto marker_to_rt = transition_barrier(
-                current_destination,
-                D3D12_RESOURCE_STATE_COPY_DEST,
-                D3D12_RESOURCE_STATE_RENDER_TARGET);
-            slot.current_copy_command_list->ResourceBarrier(1, &marker_to_rt);
-            const D3D12_CPU_DESCRIPTOR_HANDLE marker_rtv_start =
-                rtv_heap->GetCPUDescriptorHandleForHeapStart();
-            const UINT marker_first_rtv = current_rtv_base +
-                current_destination_index * image_description.DepthOrArraySize;
-            for (UINT marker_view = 0;
-                 marker_view < static_cast<UINT>(target_views.size());
-                 ++marker_view) {
-                const UINT marker_slice = resolved_array_slice(
-                    target_views[marker_view],
-                    marker_view,
-                    target_views.size(),
-                    image_description.DepthOrArraySize);
-                clear_synthetic_marker(
-                    slot.current_copy_command_list.Get(),
-                    offset_cpu_handle(
-                        marker_rtv_start,
-                        marker_first_rtv + marker_slice,
-                        rtv_increment),
-                    target_views[marker_view],
-                    static_cast<UINT>(image_description.Width),
-                    image_description.Height,
-                    debug_marker,
-                    green,
-                    1.6F);
+        // DCS Control (0210): the current output drawn above (free cadence's
+        // slots): no copy; the real frame back to COMMON, as the copy leaves it.
+        if (current_output_fraction) {
+            if (!current_cleaned) {
+                const D3D12_RESOURCE_BARRIER done = transition_barrier(
+                    current_copy_resource, kShaderReadState, D3D12_RESOURCE_STATE_COMMON);
+                slot.current_copy_command_list->ResourceBarrier(1, &done);
             }
-            const auto marker_from_rt = transition_barrier(
+        } else {
+            // The copy's own transitions travel with the copy, so the resources
+            // are left in their normal states while it waits to be submitted.
+            const std::array<D3D12_RESOURCE_BARRIER, 2> before_copy_states{
+                transition_barrier(
+                    current_copy_resource, // DCS Control (0049): the real frame
+                    current_cleaned ? D3D12_RESOURCE_STATE_COMMON : kShaderReadState,
+                    D3D12_RESOURCE_STATE_COPY_SOURCE),
+                transition_barrier(
+                    current_destination,
+                    release_state,
+                    D3D12_RESOURCE_STATE_COPY_DEST),
+            };
+            const std::uint32_t current_copy_token =
+                copy_time_begin(slot, slot.current_copy_command_list.Get(), CopyGpuKind::current); // 0156
+            slot.current_copy_command_list->ResourceBarrier(
+                static_cast<UINT>(before_copy_states.size()),
+                before_copy_states.data());
+            // Recorded here but submitted only after the synthetic frame has gone
+            // to the runtime; see flush_current_copy.
+            dred_marker(slot.current_copy_command_list.Get(), "OFXR NVIDIA current copy");
+            slot.current_copy_command_list->CopyResource(
                 current_destination,
-                D3D12_RESOURCE_STATE_RENDER_TARGET,
-                D3D12_RESOURCE_STATE_COPY_DEST);
-            slot.current_copy_command_list->ResourceBarrier(1, &marker_from_rt);
+                current_copy_resource);
+            // DIAGNOSTIC. The real frame is otherwise indistinguishable from one
+            // that never arrived: the purple marker rides only on the synthetic,
+            // so a steady purple square means either "only synthetics are shown"
+            // or "both are shown and 45 Hz reads as steady". Green, offset to the
+            // right of the purple one, separates those two readings in one look.
+            if (debug_marker) {
+                constexpr float green[4]{0.0F, 0.9F, 0.2F, 1.0F};
+                const auto marker_to_rt = transition_barrier(
+                    current_destination,
+                    D3D12_RESOURCE_STATE_COPY_DEST,
+                    D3D12_RESOURCE_STATE_RENDER_TARGET);
+                slot.current_copy_command_list->ResourceBarrier(1, &marker_to_rt);
+                const D3D12_CPU_DESCRIPTOR_HANDLE marker_rtv_start =
+                    rtv_heap->GetCPUDescriptorHandleForHeapStart();
+                const UINT marker_first_rtv = current_rtv_base +
+                    current_destination_index * image_description.DepthOrArraySize;
+                for (UINT marker_view = 0;
+                     marker_view < static_cast<UINT>(target_views.size());
+                     ++marker_view) {
+                    const UINT marker_slice = resolved_array_slice(
+                        target_views[marker_view],
+                        marker_view,
+                        target_views.size(),
+                        image_description.DepthOrArraySize);
+                    clear_synthetic_marker(
+                        slot.current_copy_command_list.Get(),
+                        offset_cpu_handle(
+                            marker_rtv_start,
+                            marker_first_rtv + marker_slice,
+                            rtv_increment),
+                        target_views[marker_view],
+                        static_cast<UINT>(image_description.Width),
+                        image_description.Height,
+                        debug_marker,
+                        green,
+                        1.6F);
+                }
+                const auto marker_from_rt = transition_barrier(
+                    current_destination,
+                    D3D12_RESOURCE_STATE_RENDER_TARGET,
+                    D3D12_RESOURCE_STATE_COPY_DEST);
+                slot.current_copy_command_list->ResourceBarrier(1, &marker_from_rt);
+            }
+            const std::array<D3D12_RESOURCE_BARRIER, 2> after_current_copy{
+                transition_barrier(
+                    current_copy_resource, // DCS Control (0049)
+                    D3D12_RESOURCE_STATE_COPY_SOURCE,
+                    D3D12_RESOURCE_STATE_COMMON),
+                transition_barrier(
+                    current_destination,
+                    D3D12_RESOURCE_STATE_COPY_DEST,
+                    release_state),
+            };
+            slot.current_copy_command_list->ResourceBarrier(
+                static_cast<UINT>(after_current_copy.size()),
+                after_current_copy.data());
+            copy_time_end(slot, slot.current_copy_command_list.Get(), current_copy_token,
+                copy_time_bytes(current_destination)); // 0156
         }
-        const std::array<D3D12_RESOURCE_BARRIER, 2> after_current_copy{
-            transition_barrier(
-                current_copy_resource, // DCS Control (0049)
-                D3D12_RESOURCE_STATE_COPY_SOURCE,
-                D3D12_RESOURCE_STATE_COMMON),
-            transition_barrier(
-                current_destination,
-                D3D12_RESOURCE_STATE_COPY_DEST,
-                release_state),
-        };
-        slot.current_copy_command_list->ResourceBarrier(
-            static_cast<UINT>(after_current_copy.size()),
-            after_current_copy.data());
-        copy_time_end(slot, slot.current_copy_command_list.Get(), current_copy_token,
-            copy_time_bytes(current_destination)); // 0156
         if (nvidia_gpu_timing_enabled) {
             synthesis->EndQuery(
                 nvidia_timestamp_heap.Get(),
@@ -10732,9 +10853,7 @@ struct D3D12FrameSynthesizer::Impl {
         for (UINT output = 0; output < synthetic_output_count(); ++output) {
             parameters.synthesis_flags = (parameters.synthesis_flags & kSynthesisKeptBits) |
                 packed_synthesis_fraction(synthetic_output_fraction(output));
-            const UINT first_rtv =
-                synthetic_output_destination(output, synthetic_destination_index) *
-                image_description.DepthOrArraySize;
+            const UINT first_rtv = synthetic_output_first_rtv(output, synthetic_destination_index); // 0210
             for (UINT view_index = 0;
                  view_index < static_cast<UINT>(target_views.size());
                  ++view_index) {
@@ -10821,87 +10940,97 @@ struct D3D12FrameSynthesizer::Impl {
                 static_cast<UINT64>(slot.timing_query_base) *
                     sizeof(std::uint64_t));
         }
-        // The copy's own transitions travel with the copy, so the resources
-        // are left in their normal states while it waits to be submitted.
-        const std::array<D3D12_RESOURCE_BARRIER, 2> before_copy_states{
-            transition_barrier(
-                current_copy_resource, // DCS Control (0049): the real frame
-                current_cleaned ? D3D12_RESOURCE_STATE_COMMON : kShaderReadState,
-                D3D12_RESOURCE_STATE_COPY_SOURCE),
-            transition_barrier(
-                current_destination,
-                release_state,
-                D3D12_RESOURCE_STATE_COPY_DEST),
-        };
-        const std::uint32_t current_copy_token =
-            copy_time_begin(slot, slot.current_copy_command_list.Get(), CopyGpuKind::current); // 0156
-        slot.current_copy_command_list->ResourceBarrier(
-            static_cast<UINT>(before_copy_states.size()),
-            before_copy_states.data());
-        // Recorded here but submitted only after the synthetic frame has gone
-        // to the runtime; see flush_current_copy.
-        dred_marker(slot.current_copy_command_list.Get(), "OFXR FidelityFX current copy");
-        slot.current_copy_command_list->CopyResource(
-            current_destination,
-            current_copy_resource);
-        // DIAGNOSTIC. The real frame is otherwise indistinguishable from one
-        // that never arrived: the purple marker rides only on the synthetic,
-        // so a steady purple square means either "only synthetics are shown"
-        // or "both are shown and 45 Hz reads as steady". Green, offset to the
-        // right of the purple one, separates those two readings in one look.
-        if (debug_marker) {
-            constexpr float green[4]{0.0F, 0.9F, 0.2F, 1.0F};
-            const auto marker_to_rt = transition_barrier(
-                current_destination,
-                D3D12_RESOURCE_STATE_COPY_DEST,
-                D3D12_RESOURCE_STATE_RENDER_TARGET);
-            slot.current_copy_command_list->ResourceBarrier(1, &marker_to_rt);
-            const D3D12_CPU_DESCRIPTOR_HANDLE marker_rtv_start =
-                rtv_heap->GetCPUDescriptorHandleForHeapStart();
-            const UINT marker_first_rtv = current_rtv_base +
-                current_destination_index * image_description.DepthOrArraySize;
-            for (UINT marker_view = 0;
-                 marker_view < static_cast<UINT>(target_views.size());
-                 ++marker_view) {
-                const UINT marker_slice = resolved_array_slice(
-                    target_views[marker_view],
-                    marker_view,
-                    target_views.size(),
-                    image_description.DepthOrArraySize);
-                clear_synthetic_marker(
-                    slot.current_copy_command_list.Get(),
-                    offset_cpu_handle(
-                        marker_rtv_start,
-                        marker_first_rtv + marker_slice,
-                        rtv_increment),
-                    target_views[marker_view],
-                    static_cast<UINT>(image_description.Width),
-                    image_description.Height,
-                    debug_marker,
-                    green,
-                    1.6F);
+        // DCS Control (0210): the current output drawn above (free cadence's
+        // slots): no copy; the real frame back to COMMON, as the copy leaves it.
+        if (current_output_fraction) {
+            if (!current_cleaned) {
+                const D3D12_RESOURCE_BARRIER done = transition_barrier(
+                    current_copy_resource, kShaderReadState, D3D12_RESOURCE_STATE_COMMON);
+                slot.current_copy_command_list->ResourceBarrier(1, &done);
             }
-            const auto marker_from_rt = transition_barrier(
+        } else {
+            // The copy's own transitions travel with the copy, so the resources
+            // are left in their normal states while it waits to be submitted.
+            const std::array<D3D12_RESOURCE_BARRIER, 2> before_copy_states{
+                transition_barrier(
+                    current_copy_resource, // DCS Control (0049): the real frame
+                    current_cleaned ? D3D12_RESOURCE_STATE_COMMON : kShaderReadState,
+                    D3D12_RESOURCE_STATE_COPY_SOURCE),
+                transition_barrier(
+                    current_destination,
+                    release_state,
+                    D3D12_RESOURCE_STATE_COPY_DEST),
+            };
+            const std::uint32_t current_copy_token =
+                copy_time_begin(slot, slot.current_copy_command_list.Get(), CopyGpuKind::current); // 0156
+            slot.current_copy_command_list->ResourceBarrier(
+                static_cast<UINT>(before_copy_states.size()),
+                before_copy_states.data());
+            // Recorded here but submitted only after the synthetic frame has gone
+            // to the runtime; see flush_current_copy.
+            dred_marker(slot.current_copy_command_list.Get(), "OFXR FidelityFX current copy");
+            slot.current_copy_command_list->CopyResource(
                 current_destination,
-                D3D12_RESOURCE_STATE_RENDER_TARGET,
-                D3D12_RESOURCE_STATE_COPY_DEST);
-            slot.current_copy_command_list->ResourceBarrier(1, &marker_from_rt);
+                current_copy_resource);
+            // DIAGNOSTIC. The real frame is otherwise indistinguishable from one
+            // that never arrived: the purple marker rides only on the synthetic,
+            // so a steady purple square means either "only synthetics are shown"
+            // or "both are shown and 45 Hz reads as steady". Green, offset to the
+            // right of the purple one, separates those two readings in one look.
+            if (debug_marker) {
+                constexpr float green[4]{0.0F, 0.9F, 0.2F, 1.0F};
+                const auto marker_to_rt = transition_barrier(
+                    current_destination,
+                    D3D12_RESOURCE_STATE_COPY_DEST,
+                    D3D12_RESOURCE_STATE_RENDER_TARGET);
+                slot.current_copy_command_list->ResourceBarrier(1, &marker_to_rt);
+                const D3D12_CPU_DESCRIPTOR_HANDLE marker_rtv_start =
+                    rtv_heap->GetCPUDescriptorHandleForHeapStart();
+                const UINT marker_first_rtv = current_rtv_base +
+                    current_destination_index * image_description.DepthOrArraySize;
+                for (UINT marker_view = 0;
+                     marker_view < static_cast<UINT>(target_views.size());
+                     ++marker_view) {
+                    const UINT marker_slice = resolved_array_slice(
+                        target_views[marker_view],
+                        marker_view,
+                        target_views.size(),
+                        image_description.DepthOrArraySize);
+                    clear_synthetic_marker(
+                        slot.current_copy_command_list.Get(),
+                        offset_cpu_handle(
+                            marker_rtv_start,
+                            marker_first_rtv + marker_slice,
+                            rtv_increment),
+                        target_views[marker_view],
+                        static_cast<UINT>(image_description.Width),
+                        image_description.Height,
+                        debug_marker,
+                        green,
+                        1.6F);
+                }
+                const auto marker_from_rt = transition_barrier(
+                    current_destination,
+                    D3D12_RESOURCE_STATE_RENDER_TARGET,
+                    D3D12_RESOURCE_STATE_COPY_DEST);
+                slot.current_copy_command_list->ResourceBarrier(1, &marker_from_rt);
+            }
+            const std::array<D3D12_RESOURCE_BARRIER, 2> after_current_copy{
+                transition_barrier(
+                    current_copy_resource, // DCS Control (0049)
+                    D3D12_RESOURCE_STATE_COPY_SOURCE,
+                    D3D12_RESOURCE_STATE_COMMON),
+                transition_barrier(
+                    current_destination,
+                    D3D12_RESOURCE_STATE_COPY_DEST,
+                    release_state),
+            };
+            slot.current_copy_command_list->ResourceBarrier(
+                static_cast<UINT>(after_current_copy.size()),
+                after_current_copy.data());
+            copy_time_end(slot, slot.current_copy_command_list.Get(), current_copy_token,
+                copy_time_bytes(current_destination)); // 0156
         }
-        const std::array<D3D12_RESOURCE_BARRIER, 2> after_current_copy{
-            transition_barrier(
-                current_copy_resource, // DCS Control (0049)
-                D3D12_RESOURCE_STATE_COPY_SOURCE,
-                D3D12_RESOURCE_STATE_COMMON),
-            transition_barrier(
-                current_destination,
-                D3D12_RESOURCE_STATE_COPY_DEST,
-                release_state),
-        };
-        slot.current_copy_command_list->ResourceBarrier(
-            static_cast<UINT>(after_current_copy.size()),
-            after_current_copy.data());
-        copy_time_end(slot, slot.current_copy_command_list.Get(), current_copy_token,
-            copy_time_bytes(current_destination)); // 0156
         dred_marker(slot.command_list.Get(), "OFXR FidelityFX pair complete");
         return S_OK;
     }
@@ -11529,10 +11658,17 @@ struct D3D12FrameSynthesizer::Impl {
         std::shared_ptr<const DlssMotionVectorSet> motion_vectors,
         bool defer_current_copy,
         float interpolation_fraction,
-        const std::optional<D3D12ExtraSynthetic>& extra_synthetic) noexcept {
+        const std::optional<D3D12ExtraSynthetic>& extra_synthetic,
+        const std::optional<D3D12PairSlots>& slots) noexcept {
         // A degenerate interval says the pairing is not in a steady cadence;
         // half is the safe answer there, not an extrapolation.
-        const auto usable_fraction = [](float fraction) noexcept {
+        // DCS Control (0210): free cadence's slots place every output where
+        // its slot's content is, 0 and 1 included: clamped, as given.
+        const bool exact_fractions = slots.has_value();
+        const auto usable_fraction = [exact_fractions](float fraction) noexcept {
+            if (exact_fractions) {
+                return fraction >= 0.0F ? (fraction <= 1.0F ? fraction : 1.0F) : 0.0F;
+            }
             return fraction > 0.05F && fraction < 0.95F ? fraction : 0.5F;
         };
         // DCS Control (0053): a HUD capture whose pair has completed goes to
@@ -11540,6 +11676,11 @@ struct D3D12FrameSynthesizer::Impl {
         write_hud_captures(false);
         synthetic_fraction = usable_fraction(interpolation_fraction);
         extra_synthetic_destination.reset();
+        current_output_fraction.reset(); // DCS Control (0210)
+        if (slots && slots->current_fraction) {
+            current_output_fraction = usable_fraction(*slots->current_fraction);
+            current_output_destination = current_destination_index;
+        }
         // DCS Control (0031): consumed by this submission whatever happens.
         std::shared_ptr<D3D12CockpitMaskFrame> current_mask = std::move(pending_cockpit_mask);
         pending_cockpit_mask.reset();
@@ -12195,7 +12336,8 @@ HRESULT D3D12FrameSynthesizer::submit_pair(
     std::shared_ptr<const DlssMotionVectorSet> motion_vectors,
     bool defer_current_copy,
     float interpolation_fraction,
-    std::optional<D3D12ExtraSynthetic> extra_synthetic) noexcept {
+    std::optional<D3D12ExtraSynthetic> extra_synthetic,
+    std::optional<D3D12PairSlots> slots) noexcept {
     try {
         std::scoped_lock lock(mutex_);
         // DCS Control (0138): tests only, as XRFG_TEST_SLOW_PRIME for the
@@ -12236,7 +12378,8 @@ HRESULT D3D12FrameSynthesizer::submit_pair(
             std::move(motion_vectors),
             defer_current_copy,
             interpolation_fraction,
-            extra_synthetic);
+            extra_synthetic,
+            slots);
     } catch (...) {
         if (ticket != nullptr) {
             *ticket = {};

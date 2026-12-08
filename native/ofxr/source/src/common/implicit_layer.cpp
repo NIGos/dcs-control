@@ -308,6 +308,31 @@ bool read_free_cadence(const std::filesystem::path& module_directory) noexcept {
     return read_ofxr_switch(module_directory, L"free_cadence", false);
 }
 
+// DCS Control (0210): off unless set to 1.
+bool read_free_cadence_slots(const std::filesystem::path& module_directory) noexcept {
+    return read_ofxr_switch(module_directory, L"free_cadence_slots", false);
+}
+
+// DCS Control (0210): `fallback` unless set, within [low, high].
+std::int32_t read_free_cadence_slots_us(
+    const std::filesystem::path& module_directory,
+    const wchar_t* key,
+    std::int32_t fallback,
+    std::int32_t low,
+    std::int32_t high) noexcept {
+    try {
+        if (module_directory.empty() || key == nullptr) {
+            return fallback;
+        }
+        const auto ini_path = module_directory / L"ofxr_bridge.ini";
+        const INT value = static_cast<INT>(GetPrivateProfileIntW(
+            L"ofxr", key, fallback, ini_path.c_str()));
+        return value < low ? low : (value > high ? high : static_cast<std::int32_t>(value));
+    } catch (...) {
+        return fallback;
+    }
+}
+
 // DCS Control (0190): off unless set to 1.
 bool read_frame_contract(const std::filesystem::path& module_directory) noexcept {
     return read_ofxr_switch(module_directory, L"frame_contract", false);

@@ -161,6 +161,23 @@ struct ConfiguredNvidiaOptions {
 [[nodiscard]] bool read_free_cadence(
     const std::filesystem::path& module_directory) noexcept;
 
+// DCS Control (0210). `[ofxr] free_cadence_slots`: under free cadence, each
+// pair's slots show content on one smooth line (xrfg/free_slots.hpp): its
+// synthetics at the slots' own fractions, and the slot at the real frame's
+// display time a synthetic where it is not the real frame. Off unless set to 1
+// (and nothing without free_cadence=1). Read once per session.
+[[nodiscard]] bool read_free_cadence_slots(
+    const std::filesystem::path& module_directory) noexcept;
+
+// DCS Control (0210). A free cadence's slots value in us, `[ofxr] <key>`:
+// `fallback` where absent, clamped to [low, high].
+[[nodiscard]] std::int32_t read_free_cadence_slots_us(
+    const std::filesystem::path& module_directory,
+    const wchar_t* key,
+    std::int32_t fallback,
+    std::int32_t low,
+    std::int32_t high) noexcept;
+
 // DCS Control (0190). `[ofxr] frame_contract`: read DCS Control's frame
 // contract (Local\DcsVrFrameContract_v1; xrfg/frame_contract_reader.hpp):
 // tag each application frame with DCS's content time and log the display vs

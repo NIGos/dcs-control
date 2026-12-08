@@ -79,6 +79,10 @@ struct Config {
     // frame k+1 adds back what this frame's N queues ahead of it (N and that delay settled together: the smallest N
     // whose told time leaves room for it). 0: no guard (the samples carry today's queue as they come).
     Ns synthesis{0};
+    // DCS Control (0210): free cadence's slots (`[ofxr] free_cadence_slots`, xrfg/free_slots.hpp): the real frame's
+    // slot may be a synthetic too, so a frame's N queues up to N synthetics: the guard counts N for its own frame,
+    // and the caller says what the pair before really queued (queued()).
+    bool slot_synthetic{false};
 };
 
 enum class Event : std::uint32_t {
@@ -166,6 +170,13 @@ public:
         has_previous_wait_ = true;
     }
 
+    // DCS Control (0210): the synthetics the pair ending with the frame just ended really queued ahead of the next
+    // frame's GPU work (free_slots: 0 to N; 0 where no pair was made). Replaces N - 1 at the next decide().
+    void queued(std::uint32_t synthetics) noexcept {
+        queued_ = synthetics;
+        queued_set_ = true;
+    }
+
     // Where the next ready's sample counts from (the wait before that frame's own), 0 when it takes none.
     [[nodiscard]] Ns sample_from() const noexcept { return has_previous_wait_ ? previous_wait_ : 0; }
 
@@ -190,7 +201,10 @@ public:
         step.event = pending_event_;
         pending_event_ = Event::none;
         // The synthesis the frame before queued ahead of this frame (its N - 1 synthetics), for this frame's wait.
-        const Ns ahead = config_.synthesis * static_cast<Ns>(last_frames_ > 1 ? last_frames_ - 1 : 0);
+        // DCS Control (0210): what the pair really queued, where the caller said it (queued()).
+        const Ns ahead = config_.synthesis * static_cast<Ns>(
+            queued_set_ ? queued_ : (last_frames_ > 1 ? last_frames_ - 1 : 0));
+        queued_set_ = false;
         pending_ahead_ = ahead;
         last_frames_ = level < 2 ? 1U : level;
         if (period <= 0 || level < 2) {
@@ -253,16 +267,19 @@ public:
         // The smallest N whose told time leaves room for the (N - 1) synthetics it queues: N only grows, and stops
         // at max_frames (at most max_frames passes).
         Ns periods = ceil_div(display_now + base - from, period);
+        // DCS Control (0210): the real frame's slot may be a synthetic: N of them for the frame's own N.
+        const Ns own_extra = config_.slot_synthetic ? 1 : 0;
         for (std::uint32_t pass = 0; config_.synthesis > 0 && pass < config_.max_frames; ++pass) {
             const Ns n = std::clamp<Ns>(periods, config_.min_frames, config_.max_frames);
-            const Ns grown = ceil_div(display_now + base + config_.synthesis * (n - 1) - from, period);
+            const Ns grown = ceil_div(display_now + base + config_.synthesis * (n - 1 + own_extra) - from, period);
             if (grown <= periods) {
                 break;
             }
             periods = grown;
         }
         const auto queued = [&](Ns n) {
-            return config_.synthesis * (std::clamp<Ns>(n, config_.min_frames, config_.max_frames) - 1);
+            return config_.synthesis *
+                (std::clamp<Ns>(n, config_.min_frames, config_.max_frames) - 1 + own_extra);
         };
         if (told_previous <= 0) {
             // No frame before: the first refresh at or after the target, counted from display_now.
@@ -387,6 +404,8 @@ private:
     Event pending_event_{Event::none};
     std::uint32_t last_frames_{};  // N of the last decide (the caller's level where the planner stood aside)
     Ns pending_ahead_{};           // synthesis ahead of the frame decided last, for its waited()
+    std::uint32_t queued_{};       // DCS Control (0210): queued(), for the next decide
+    bool queued_set_{};
 };
 
 }  // namespace xrfg::latency::free_cadence

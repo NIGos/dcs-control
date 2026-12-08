@@ -99,6 +99,14 @@ if(XRFG_BUILD_TESTS)
         target_compile_definitions(xrfg_free_cadence_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
     endif()
     add_test(NAME xrfg_free_cadence_tests COMMAND xrfg_free_cadence_tests)
+    # DCS Control (0210): free cadence's slots.
+    add_executable(xrfg_free_slots_tests tests/free_slots_tests.cpp)
+    target_link_libraries(xrfg_free_slots_tests PRIVATE xrfg_core)
+    if(MSVC)
+        target_compile_options(xrfg_free_slots_tests PRIVATE /W4 /permissive- /EHsc)
+        target_compile_definitions(xrfg_free_slots_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+    endif()
+    add_test(NAME xrfg_free_slots_tests COMMAND xrfg_free_slots_tests)
     # DCS Control (0190): the frame contract's reader.
     add_executable(xrfg_frame_contract_tests tests/frame_contract_tests.cpp)
     target_link_libraries(xrfg_frame_contract_tests PRIVATE xrfg_core)
@@ -1727,7 +1735,17 @@ if(WIN32 AND XRFG_BUILD_LAYER)
         # periods; on a fixed display grid), without and with
         # pipelined_deep_hold (the app's default). Pacing tests ("adaptive"
         # in the name).
-        foreach(free_case IN ITEMS off on on_deep_hold)
+        # DCS Control (0210): and `slots`, free cadence's slots on the
+        # deep-hold copy (dcs-free-cadence-slots): configured (42 a=0), a pair
+        # placed for nearly every free frame (42 a=1; one per engagement while
+        # a free frame's release stood at the last hold's) and record 41 a=2
+        # once a second, each window timed and never over 1.5 s; and the
+        # readiness latency stays that of a frame (MAX_LATENCY_US): a free
+        # frame's release is its xrWaitFrame's return (the on cases log no
+        # readiness latency in this scenario).
+        foreach(free_case IN ITEMS off on on_deep_hold slots)
+            set(free_count "")
+            set(free_latency "")
             if(free_case STREQUAL "on")
                 set(free_ini "ofxr_bridge_free_cadence.ini")
                 set(free_mode "dcs-free-cadence")
@@ -1736,6 +1754,14 @@ if(WIN32 AND XRFG_BUILD_LAYER)
                 set(free_ini "ofxr_bridge_free_cadence_deep_hold.ini")
                 set(free_mode "dcs-free-cadence")
                 set(free_off "")
+            elseif(free_case STREQUAL "slots")
+                set(free_ini "ofxr_bridge_free_cadence_slots.ini")
+                set(free_mode "dcs-free-cadence-slots")
+                set(free_off "")
+                set(free_count
+                    "-DREQUIRE_COUNT=op=adaptive_switch result=42 dur_us=0 a=0 =>1@@op=adaptive_switch result=42 dur_us=0 a=1 =>200@@op=adaptive_switch result=41 dur_us=[0-9]+ a=2 =>5"
+                    "-DSLOT_WINDOW_MAX_US=1500000")
+                set(free_latency "-DMAX_LATENCY_US=150000")
             else()
                 set(free_ini "ofxr_bridge_adaptive_cadence.ini")
                 set(free_mode "dcs-cadence")
@@ -1750,6 +1776,8 @@ if(WIN32 AND XRFG_BUILD_LAYER)
                     "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/adaptive-free-cadence-${free_case}"
                     "-DMODE=${free_mode}"
                     ${free_off}
+                    ${free_count}
+                    ${free_latency}
                     -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_free_cadence.cmake")
             set_tests_properties(xrfg_layer_adaptive_free_cadence_${free_case}
                 PROPERTIES TIMEOUT 120)
@@ -2395,6 +2423,8 @@ set(XRFG_DCS_PACING_TESTS
         xrfg_layer_adaptive_free_cadence_off
         xrfg_layer_adaptive_free_cadence_on
         xrfg_layer_adaptive_free_cadence_on_deep_hold
+        # 0210: free cadence's slots, its pairs placed.
+        xrfg_layer_adaptive_free_cadence_slots
         xrfg_layer_adaptive_cadence_stall_two
         xrfg_layer_adaptive_cadence_steady_two
         xrfg_layer_fixed_two_stall

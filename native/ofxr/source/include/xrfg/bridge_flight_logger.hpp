@@ -378,6 +378,28 @@ enum class BridgeFlightOperation : std::uint32_t {
     //      changes (56-63); c= sd of d(display) - d(content) between
     //      consecutive found frames of one scene in us (bits 0-31), the p95 of
     //      its absolute value in us (32-63).
+    //      DCS Control (0210): with `[ofxr] free_cadence_slots`, a=2 its
+    //      refreshes once a second: b= the pairs (bits 0-15), the slots that
+    //      are synthetics (16-31), real frames (32-47), the slots the last
+    //      image was shown again before a pair (48-63); c= sd and p95 of
+    //      |d(display) - d(content)| between consecutive refreshes, content by
+    //      the frames' releases (the controller's own), in us as above. a=3
+    //      the same with DCS's content times (pairs whose two frames the
+    //      contract tags): b= the refreshes (0-15), over 50 ms (48-55).
+    //      a=2 and a=3: dur_us= the window's span, from its first pair to
+    //      its close: a second, or less where it closed at its last pair -
+    //      after a gap of over 2 s without a pair, or at free cadence's reset
+    //      (a scene change, a stop): a window never spans either.
+    //   42 (DCS Control 0210) free cadence's slots (xrfg/free_slots.hpp):
+    //      a= 0 configured (at the session's start: b= eps us, bits 0-31, cap
+    //      us 32-63, 0 none; c= tail us 0-23, rate us 24-43, margin us 44-63),
+    //      1 a pair queued, 2 a free frame of 1 placed without the controller
+    //      (its synthetic at 1); b= each slot's fraction x 65535 (slot i bits
+    //      16i, up to 3 slots), each slot's kind (1 synthetic, 3 the real frame;
+    //      2 bits each from bit 48), the slots (54-55), the slots repeated
+    //      before them (56-63); c= the controller's latency in us (bits 0-31,
+    //      signed), the largest |content step error| of the pair's refreshes
+    //      in us (32-63).
     // DCS Control (0047): for results 1-7, c's p90 is bits 0-31; bits 32-39
     // are the back-off level the switch left (3X holds 5 s doubled per
     // level, at most 40 s, before it may leave; see AdaptiveConfig::

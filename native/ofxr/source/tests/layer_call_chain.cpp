@@ -473,6 +473,13 @@ bool g_cadence_mode = false;
 // (the app's default: the presenter re-presents a real frame for a synthetic
 // too young to go, 406).
 bool g_free_cadence_mode = false;
+// dcs-free-cadence-slots (DCS Control, 0210): dcs-free-cadence with `[ofxr]
+// free_cadence_slots=1` (tests/ofxr_bridge_free_cadence_slots.ini): the same
+// stretches and checks, but a frame of 1 is a pair of one slot there (its
+// synthetic shown alone, its current image not), so the quick stretch's
+// frames shown alone are not asked for. layer_free_cadence.cmake counts the
+// pairs the slots placed (record 42 a=1) in the flight log.
+bool g_free_slots_mode = false;
 // dcs-cadence-exit (DCS Control, 0059): dcs-cadence's shape under `[ofxr]
 // pipelined_deep_hold` as well (DCS's R110 run): light until 1X, two seconds
 // in it, then left on missed slots as R110's exits were - two primes held
@@ -4070,7 +4077,7 @@ int call_chain_main(int argc, char** argv) {
             "dcs-cadence|dcs-deep-hold|dcs-async-arm|dcs-cadence-exit|"
             "dcs-cadence-jitter|dcs-cadence-stall|dcs-cadence-idle|"
             "dcs-cadence-reidle|dcs-cadence-pause|dcs-cadence-close|"
-            "dcs-free-cadence]\n";
+            "dcs-free-cadence|dcs-free-cadence-slots]\n";
         return EXIT_FAILURE;
     }
     g_dcs_d3d11_mode = argc == 4 && std::strcmp(argv[3], "dcs-d3d11") == 0;
@@ -4115,6 +4122,9 @@ int call_chain_main(int argc, char** argv) {
         g_cadence_mode = argc == 4 && std::strcmp(argv[3], "dcs-cadence") == 0;
         // DCS Control (0160).
         g_free_cadence_mode = argc == 4 && std::strcmp(argv[3], "dcs-free-cadence") == 0;
+        // DCS Control (0210): the same scenario under free cadence's slots.
+        g_free_slots_mode = argc == 4 && std::strcmp(argv[3], "dcs-free-cadence-slots") == 0;
+        g_free_cadence_mode = g_free_cadence_mode || g_free_slots_mode;
         // DCS Control (0059).
         g_cadence_exit_mode = argc == 4 && std::strcmp(argv[3], "dcs-cadence-exit") == 0;
         g_cadence_jitter_mode =
@@ -7559,7 +7569,10 @@ int call_chain_main(int argc, char** argv) {
                 counts[1].early == 0 &&
                 // 1.5 periods: frames of 1, shown alone (where the machine
                 // let the application run under 1.8 periods a frame).
-                (counts[3].rate < 1000.0 / 18.0 || counts[3].by_synthetics[0] >= 10) &&
+                // DCS Control (0210): under the slots a frame of 1 is its
+                // synthetic alone, never a real frame shown alone.
+                (g_free_slots_mode || counts[3].rate < 1000.0 / 18.0 ||
+                    counts[3].by_synthetics[0] >= 10) &&
                 settled && free_settle_frames < kSettleBound &&
                 g_waited_display_times.empty() && !g_begun_display_time;
             std::ostringstream summary;

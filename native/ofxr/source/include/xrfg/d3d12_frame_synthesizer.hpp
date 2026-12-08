@@ -828,6 +828,15 @@ struct D3D12ExtraSynthetic {
     float interpolation_fraction{0.5F};
 };
 
+// DCS Control (0210): free cadence's slots (`[ofxr] free_cadence_slots`). Given, the pair's fractions are taken as
+// they are (0..1, clamped; no fallback to half for a fraction near 0 or 1), and with current_fraction the current
+// output is drawn as a synthetic of the pair at that fraction instead of being copied: the slot at the real frame's
+// display time shows a synthetic. The history keeps the real frame for the next pair either way. One composition
+// more (with DCS's motion vectors and a third output, one resample more), in the same submission.
+struct D3D12PairSlots {
+    std::optional<float> current_fraction;
+};
+
 // DCS Control (0057): 0038's D3D12OpticalFlowChain (`[ofxr]
 // parallel_eye_synthesis=2`, the eyes' optical-flow jobs in one order) is
 // gone with that level.
@@ -901,7 +910,9 @@ public:
         // submission and complete at the same fence value. Its destination
         // is another image of the synthetic set and must differ from
         // synthetic_destination_index.
-        std::optional<D3D12ExtraSynthetic> extra_synthetic = std::nullopt) noexcept;
+        std::optional<D3D12ExtraSynthetic> extra_synthetic = std::nullopt,
+        // DCS Control (0210): free cadence's slots (D3D12PairSlots); none: as before.
+        std::optional<D3D12PairSlots> slots = std::nullopt) noexcept;
 
     // Executes the current output's copy, which submit_pair records but
     // deliberately leaves unsubmitted. The synthetic frame is handed to the
