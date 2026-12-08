@@ -223,6 +223,7 @@ bool GBufferRecPhase(bool verify) {
 DWORD WINAPI SuiteThread(void*) {
   InstallDiagnostics();
   g_benchRunningFlag = true;
+  ApplyCostTiming();  // a suite reads the render thread's counters (cost_timing.h)
   g_benchAbort = false;
   if (g_stop.load() || g_collectMissing.load()) g_benchAbort = true;  // payload stopping (StopWorkerThreads sets g_stop first)
   StartReportCapture();
@@ -238,6 +239,7 @@ DWORD WINAPI SuiteThread(void*) {
     Log("==== suite aborted: session never became FOCUSED ====");
     StopReportCapture();
     g_benchRunningFlag = false;
+    ApplyCostTiming();
     return 0;
   }
   if (!g_cfg.suiteQuick) {
@@ -1102,6 +1104,7 @@ DWORD WINAPI SuiteThread(void*) {
   else
     Chime(300, 300);
   g_benchRunningFlag = false;
+  ApplyCostTiming();
   return 0;
 }
 

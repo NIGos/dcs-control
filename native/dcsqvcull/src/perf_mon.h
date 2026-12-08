@@ -607,12 +607,16 @@ LeverSnap TakeLevers() {
 std::string LeverText(const LeverSnap& cur, const LeverSnap& prev, double secs) {
   auto d = [](uint64_t c, uint64_t p) { return c >= p ? c - p : c; };
   const double s = secs > 0 ? secs : 1.0;
+  // The request count (texbind::g_passed) runs only with [Log] CostTiming=1 (cost_timing.h): off, the line says so.
+  char passedText[64];
+  if (qvcost::On()) snprintf(passedText, sizeof(passedText), "%.0f/s", d(cur.texPassed, prev.texPassed) / s);
+  else snprintf(passedText, sizeof(passedText), "not counted (CostTiming=0)");
   char b[512];
   snprintf(b, sizeof(b),
-           "levers (last %.0f s): texdedupe hook %s, requests passed %.0f/s; cbskip hook %s; timer cache %.0f "
+           "levers (last %.0f s): texdedupe hook %s, requests passed %s; cbskip hook %s; timer cache %.0f "
            "refreshes/s; shadow batching %llu passes, %llu casters, %llu instanced draws, %llu casters skipped into them, "
            "%llu fallbacks; shadow instancing keys ok %u of %u",
-           secs, cur.texHook ? "in" : "out", d(cur.texPassed, prev.texPassed) / s, cur.cbHook ? "in" : "out",
+           secs, cur.texHook ? "in" : "out", passedText, cur.cbHook ? "in" : "out",
            d(cur.refreshes, prev.refreshes) / s, static_cast<unsigned long long>(d(cur.sbPasses, prev.sbPasses)),
            static_cast<unsigned long long>(d(cur.sbCasters, prev.sbCasters)),
            static_cast<unsigned long long>(d(cur.sbLeaders, prev.sbLeaders)),

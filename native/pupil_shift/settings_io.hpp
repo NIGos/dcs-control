@@ -307,6 +307,7 @@ public:
         _fflush_nolock(file);
         return true;
     }
+    void set_cap(std::size_t bytes) { cap_ = bytes; }  // tests
     std::size_t size() {
         std::lock_guard lock(queue_mutex_);
         return queue_.size();
@@ -320,10 +321,26 @@ private:
             lines.swap(queue_);
         }
         if (!file || lines.empty()) return 0;
-        for (const auto& l : lines) std::fwrite(l.data(), 1, l.size(), file);
+        for (const auto& l : lines) {
+            // The size cap (overhead audit 2026-12-08, item 1): the once-a-second stats lines are ~5 MB an hour; past the
+            // cap the file stops growing (one notice; the lines that say something failed still go in).
+            if (written_ + l.size() > cap_ && !urgent(l)) {
+                if (!capped_) {
+                    capped_ = true;
+                    static const char notice[] = "log: size limit reached; further lines are dropped until the next start\n";
+                    std::fwrite(notice, 1, sizeof notice - 1, file);
+                }
+                continue;
+            }
+            written_ += l.size();
+            std::fwrite(l.data(), 1, l.size(), file);
+        }
         std::fflush(file);
         return lines.size();
     }
+    std::size_t written_ = 0;
+    std::size_t cap_ = 64u * 1024 * 1024;  // bytes of one session's file
+    bool capped_ = false;
     std::timed_mutex write_mutex_;  // timed: try_write waits a bounded time
     std::mutex queue_mutex_;
     std::deque<std::string> queue_;
@@ -335,18 +352,22 @@ private:
 // generation on and wakes the worker; it finishes its round, runs `last` (the final drain) and ends, dropping the module
 // reference it was started with (FreeLibraryAndExitThread), so the DLL is never unloaded under it. start() makes a new
 // worker at once, also while an earlier one is still ending: each runs only while the generation is its own.
+// The I/O worker's wait between rounds when nothing wakes it (was a fixed 50 ms: 20 wakes a second for nothing). A queued
+// log line and a settings check wake it at once.
+inline constexpr DWORD kIdleMs = 1000;
+
 class Worker {
 public:
     using Round = void (*)();
-    // round: one pass, every 50 ms or when woken; last: once as the worker ends. module: a reference to the DLL taken for
+    // round: one pass, every idle_ms (50 ms by default) or when woken; last: once as the worker ends. module: a reference to the DLL taken for
     // this worker, dropped as it ends (null in tests). True when a worker runs; false when the thread could not start
     // (the reference is then still the caller's).
-    bool start(Round round, Round last, HMODULE module, int priority = THREAD_PRIORITY_BELOW_NORMAL) {
+    bool start(Round round, Round last, HMODULE module, int priority = THREAD_PRIORITY_BELOW_NORMAL, DWORD idle_ms = 50) {
         if (running_.load(std::memory_order_acquire)) return true;
         if (!wake_) wake_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
         if (!wake_) return false;
         const unsigned own = generation_.fetch_add(1, std::memory_order_acq_rel) + 1;
-        auto* context = new (std::nothrow) Context{this, own, round, last, module};
+        auto* context = new (std::nothrow) Context{this, own, round, last, module, idle_ms ? idle_ms : 50};
         if (!context) return false;
         HANDLE thread = CreateThread(nullptr, 0, &Worker::main, context, CREATE_SUSPENDED, nullptr);
         if (!thread) {
@@ -369,6 +390,7 @@ public:
     void wake() {
         if (wake_) SetEvent(wake_);
     }
+    static constexpr DWORD kBatchMs = 20;
     bool running() const { return running_.load(std::memory_order_acquire); }
     unsigned started() const { return started_.load(std::memory_order_relaxed); }
     unsigned ended() const { return ended_.load(std::memory_order_acquire); }
@@ -379,13 +401,20 @@ private:
         unsigned own;
         Round round, last;
         HMODULE module;
+        DWORD idle_ms;  // the wait between rounds when nobody wakes the worker
     };
     static DWORD WINAPI main(LPVOID parameter) {
         const Context c = *static_cast<Context*>(parameter);
         delete static_cast<Context*>(parameter);
         while (c.worker->generation_.load(std::memory_order_acquire) == c.own) {
-            WaitForSingleObject(c.worker->wake_, 50);
+            const DWORD woken = WaitForSingleObject(c.worker->wake_, c.idle_ms);
             if (c.worker->generation_.load(std::memory_order_acquire) != c.own) break;
+            // A wake (a log line queued, a settings check asked for) starts a round after a short batch delay, so the
+            // lines of one burst are written and flushed together, as the fixed 50 ms rounds did.
+            if (woken == WAIT_OBJECT_0 && c.idle_ms > kBatchMs) {
+                Sleep(kBatchMs);
+                if (c.worker->generation_.load(std::memory_order_acquire) != c.own) break;
+            }
             c.round();
         }
         c.last();

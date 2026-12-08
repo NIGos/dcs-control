@@ -252,6 +252,7 @@
 // Included from fixation_depth.h inside namespace fixdepth (after State, the
 // shared-memory globals and far_depth.h).
 #pragma once
+#include "cost_timing.h"  // [Log] CostTiming
 
 namespace ckipd {
 
@@ -1283,15 +1284,18 @@ std::atomic<uint64_t> g_cost[kCostParts] = {};
 struct CostScope {
   int part;
   uint64_t t0;
-  explicit CostScope(int p) : part(p), t0(__rdtsc()) {}
-  ~CostScope() { g_cost[part].fetch_add(__rdtsc() - t0, std::memory_order_relaxed); }
+  // [Log] CostTiming=0 (default): no rdtsc and no locked add (qvcost::On, cost_timing.h); the cost line then logs no costs.
+  explicit CostScope(int p) : part(qvcost::On() ? p : -1), t0(part >= 0 ? __rdtsc() : 0) {}
+  ~CostScope() {
+    if (part >= 0) g_cost[part].fetch_add(__rdtsc() - t0, std::memory_order_relaxed);
+  }
 };
 // R126: a scope that times only when `on` (fixation_depth.h's draw hooks: far depth's own draw arms run with cockpit
 // ipd off too, and its cost line is logged only while it is on).
 struct CostScopeIf {
   int part;
   uint64_t t0;
-  CostScopeIf(int p, bool on) : part(on ? p : -1), t0(on ? __rdtsc() : 0) {}
+  CostScopeIf(int p, bool on) : part(on && qvcost::On() ? p : -1), t0(part >= 0 ? __rdtsc() : 0) {}
   ~CostScopeIf() {
     if (part >= 0) g_cost[part].fetch_add(__rdtsc() - t0, std::memory_order_relaxed);
   }
@@ -6768,7 +6772,8 @@ void DormantDecide() {
                     g_dumpActive || g_dumpReq.load(std::memory_order_relaxed) > 0;
   const bool mode1 = g_cfgMode.load(std::memory_order_relaxed) == 1 && !f.observe;
   f.dormEligible = mode1 && !f.off && f.h == 0 && !f.lo.ambiguous && quiet && !diag;
-  f.dormRef = f.dormEligible && DormRefFrame(g_frame);
+  // The 1-in-32 full-work reference frames exist only to compare cost: with [Log] CostTiming=0 every eligible frame is dormant.
+  f.dormRef = f.dormEligible && qvcost::On() && DormRefFrame(g_frame);
   const bool on = g_cfgDormant.load(std::memory_order_relaxed);
   f.dormant = f.dormEligible && on && !f.dormRef;
   if (f.dormEligible) g_dormEligible.fetch_add(1, std::memory_order_relaxed);
@@ -6808,6 +6813,10 @@ void DormantDecide() {
 // At the end of EndFrame: the frame's render-thread cost (every part of the cost line) for an eligible frame, by
 // kind. The window from the previous frame end: this frame's work before its latch included.
 void DormEndFrame(const Frame& f) {
+  if (!qvcost::On()) {  // no cost scopes ran: nothing to compare (the first frame after a live switch on starts a new base)
+    g_costBaseOk = false;
+    return;
+  }
   const uint32_t e1 = g_costEpoch.load(std::memory_order_acquire);
   uint64_t sum = 0;
   for (int i = 0; i < kCostParts; ++i) sum += g_cost[i].load(std::memory_order_relaxed);
@@ -7002,6 +7011,14 @@ void LogStats() {
     const double fUs = cfN ? g_fullCostTicks.load() * 1e6 / tps / cfN : 0.0;
     const double saved = cdN && cfN ? fUs - dUs : 0.0;
     g_dormLogBudget = 10;
+    if (!qvcost::On()) {  // [Log] CostTiming=0 (default): no cost scopes ran, no full-work reference frames
+      Log("cockpit ipd: render-thread cost per frame: not timed ([Log] CostTiming=1 times it); MVP scans full %llu "
+          "cached %llu; dormant %.1f %% of frames (CockpitIpdDormant=%d; scale 1 frames %llu); transitions to dormant "
+          "%llu, to active %llu (lines suppressed %llu)",
+          static_cast<unsigned long long>(g_mvpFull.load()), static_cast<unsigned long long>(g_mvpFast.load()),
+          100.0 * static_cast<double>(dn) / static_cast<double>(nf), g_cfgDormant.load() ? 1 : 0,
+          static_cast<unsigned long long>(en), u(g_dormToDormant), u(g_dormToActive), u(g_dormLogSuppressed));
+    } else
     Log("cockpit ipd: render-thread cost per frame: uploads %.0f us, overlay draw hooks %.0f us, G-buffer observer "
         "%.0f us, pass boundaries %.0f us, cpu overlay path (replay / filter hooks, frame end) %.0f us (total %.0f "
         "us); MVP scans full %llu cached %llu; dormant %.1f %% of frames (CockpitIpdDormant=%d; scale 1 frames %llu, "

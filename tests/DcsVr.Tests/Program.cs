@@ -3906,14 +3906,15 @@ Test("DcsQvCull.ini trim: the module reads the same values as from the old full 
     // [Perception] CockpitTrueIpdOwnshipOneRead (small exact lever R3, module default 0 = what the old file meant), and
     // [D3D] EarlyShaders=3, written for a new profile since Skip unused effects is on by default (small exact levers).
     // Small exact 2: [D3D] PassInfoCache=1, [Color] CheckBoundCache=1 (module default 0) and [Log] Census=0 (module
-    // default 1; 1 with Diagnostics), written since the second small exact round.
+    // default 1 until 2026-12-08, 0 since; 1 with Diagnostics), written since the second small exact round.
     // GitHub #64: [Perception] SymbologyHelmetOnly=1 with frame generation and Sharp HUD off (module default 0).
     var newSinceTrim = new HashSet<(string, string)> { ("D3D", "BillboardVbSpread"), ("D3D", "BillboardPack"), ("ChainFast", "AsubGpuGrid"),
         ("Perception", "CockpitTrueIpdOwnshipOneRead"), ("D3D", "EarlyShaders"), ("D3D", "PassInfoCache"), ("Color", "CheckBoundCache"), ("Log", "Census"),
         ("Perception", "SymbologyHelmetOnly") };
     // Constants whose module default changed on purpose after the trim (old template value, default now): [Model]
     // GBufferRecorderCockpit 0 -> 1 (2026-12-03, GROUND #1: cockpit G-buffer draws recorded, verified exact live).
-    var changedDefaults = new Dictionary<(string, string), (string Old, string Now)> { [("Model", "GBufferRecorderCockpit")] = ("0", "1") };
+    // Overhead audit 2026-12-08: [Log] StatsIntervalSec 2 -> 10 and DumpViews 1 -> 0 (the stats line every 10 s; no view dump formatted on the render thread).
+    var changedDefaults = new Dictionary<(string, string), (string Old, string Now)> { [("Model", "GBufferRecorderCockpit")] = ("0", "1"), [("Log", "StatsIntervalSec")] = ("2", "10"), [("Log", "DumpViews")] = ("1", "0") };
     var qv = new VrProfile { QuadViews = QuadProvider.PimaxNative, Gaze = GazeMode.EyeTracked, EngineOptimizations = true };
     var profiles = new (string Name, VrProfile Profile)[]
     {
@@ -8792,7 +8793,7 @@ Test("Engine settings 0.7: Skip hidden water and Skip unused effects are written
 });
 Test("Small exact levers 2: PassInfoCache and Census=0 always, CheckBoundCache with a tone-map user; live; the census back with Diagnostics", () =>
 {
-    // SMALL_EXACT2.md: exact render-thread savings, on by default through the app's ini (module defaults: 0, 0, Census 1).
+    // SMALL_EXACT2.md: exact render-thread savings, on by default through the app's ini (module defaults: 0, 0, Census 0 since 2026-12-08).
     string Ini(VrProfile p) => ConfigurationWriters.DcsQvCull(p).ReplaceLineEndings("\n");
     string Section(string ini, string name)
     {

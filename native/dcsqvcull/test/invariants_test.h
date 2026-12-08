@@ -120,7 +120,7 @@ const NotParts kNotParts[] = {
      "asubGpuGridBlock smallExactOff rtLeanOff smallRt2Timing smallExactLogSec smallExactBlock smallExact2Off suitePassInfoCacheVerify "
      "suiteCheckBoundCacheVerify rtmLightDiag rtmEmptyIndirect rtmEmptyEvery rtmEmptyOracle rtmEmptyOracleEvery rtmEmptyOracleDump rtmTerrainRt rtmQuadtreeWalk "
      "rtmQuadtreeEvery rtmLogSec rtmBlock "
-     "suiteBenchFilter suiteBenchCull suiteBenchThreads suiteBenchTimer d3dMeter recorderDetail logCensus perfIntervalSec "
+     "suiteBenchFilter suiteBenchCull suiteBenchThreads suiteBenchTimer d3dMeter recorderDetail logCensus costTiming perfIntervalSec "
      "reloadFrameTimes vramIntervalSec devTrimAfterFlySec shadowDebugInvert"},
     {"perception / visual feature (Depth boost, far depth, Framegen exports, night tone): not an engine "
      "optimization, outside the kill switch by design",
@@ -690,7 +690,10 @@ const KeyRow kKeys[] = {
     {L"DLSS", L"EdgeRepairLightMotion", kNum, L"0", IV(g_cfg.dlss[dkeys::kEdgeRepairLightMotion])},
     {L"DLSS", L"EdgeRepairLowLight", kNum, L"0", IV(g_cfg.dlss[dkeys::kEdgeRepairLowLight])},
     {L"Log", L"ReloadFrameTimes", kNum, L"0", IV(g_cfg.reloadFrameTimes)},
-    {L"Log", L"Census", kNum, L"1", IV(g_cfg.logCensus)},  // small exact 2: the app writes 0 (1 with Diagnostics)
+    {L"Log", L"Census", kNum, L"0", IV(g_cfg.logCensus)},  // small exact 2: the app writes 0 (1 with Diagnostics); the module default 0 too since the overhead audit 2026-12-08
+    {L"Log", L"CostTiming", kNum, L"0", IV(g_cfg.costTiming)},  // overhead audit 2026-12-08: the render thread's cost timers and counters, measure only
+    {L"Log", L"StatsIntervalSec", kNum, L"10", IV(g_cfg.statsIntervalSec)},  // was 2
+    {L"Log", L"DumpViews", kNum, L"0", IV(g_cfg.dumpViews)},  // was 1
     // Frame contract (contract_frame.h): off by default since the audit 2026-12-08 (I4); not written by the app.
     {L"Contract", L"Enable", kNum, L"0", IV(g_cfg.contractEnable)},  // audit 2026-12-08 I4
     {L"Perception", L"FixationDepth", kNum, L"0", IV(g_cfg.fixationDepth)},

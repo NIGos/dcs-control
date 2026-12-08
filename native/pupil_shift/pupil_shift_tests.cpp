@@ -7,6 +7,8 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <fstream>
+#include <iterator>
 #include <atomic>
 #include <map>
 #include <mutex>
@@ -1413,6 +1415,61 @@ static void settings_io_tests() {
         while (worker_under_test.ended() < 2 && GetTickCount64() - end2_from < 2000) Sleep(1);
         check(worker_under_test.ended() == 2 && lasts.load() == 2 && !worker_under_test.running(), "worker: the second one drains and ends after stop", worker_under_test.ended(), 2);
         CloseHandle(release);
+    }
+
+    // Overhead audit 2026-12-08 (item 2): a worker started with a long idle wait does not run rounds on its own within
+    // that wait, a wake runs one at once (after the short batch delay), and stop still ends it at once.
+    {
+        static std::atomic<int> idle_rounds{}, idle_lasts{};
+        static Worker idle_worker;
+        const auto idle_round = [] { ++idle_rounds; };
+        const auto idle_last = [] { ++idle_lasts; };
+        check(idle_worker.start(idle_round, idle_last, nullptr, THREAD_PRIORITY_BELOW_NORMAL, kIdleMs) && idle_worker.running(), "idle worker: starts");
+        Sleep(300);
+        check(idle_rounds.load() == 0, "idle worker: no rounds of its own within 300 ms (was 6 at 50 ms)", idle_rounds.load(), 0);
+        idle_worker.wake();
+        const ULONGLONG woke_from = GetTickCount64();
+        while (idle_rounds.load() == 0 && GetTickCount64() - woke_from < 2000) Sleep(1);
+        const ULONGLONG woke_after = GetTickCount64() - woke_from;
+        check(idle_rounds.load() == 1 && woke_after < 300, "idle worker: a wake runs a round within the batch delay", static_cast<double>(woke_after), 300);
+        const ULONGLONG stop_from = GetTickCount64();
+        idle_worker.stop();
+        while (idle_worker.ended() < 1 && GetTickCount64() - stop_from < 2000) Sleep(1);
+        check(idle_worker.ended() == 1 && idle_lasts.load() == 1 && GetTickCount64() - stop_from < 300, "idle worker: stop ends it at once with its last drain", idle_worker.ended(), 1);
+    }
+
+    // Overhead audit 2026-12-08 (item 1): the log file stops growing at its size cap (one notice), but a line that says
+    // something failed is still written.
+    {
+        wchar_t tmp[MAX_PATH]{};
+        GetTempPathW(MAX_PATH, tmp);
+        const std::wstring path = std::wstring(tmp) + L"pupil_shift_cap_" + std::to_wstring(GetCurrentProcessId()) + L".log";
+        FILE* f = _wfsopen(path.c_str(), L"w", _SH_DENYNO);
+        LogQueue q;
+        q.set_cap(100);
+        for (int i = 0; i < 20; ++i) q.push("stats: line " + std::to_string(i) + "\n");
+        q.push("pvr: gaze unavailable: x\n");
+        q.write(f);
+        q.push("stats: later\n");
+        q.write(f);
+        std::fclose(f);
+        std::string text;
+        {
+            std::ifstream in(path, std::ios::binary);
+            text.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+        }
+        DeleteFileW(path.c_str());
+        text.erase(std::remove(text.begin(), text.end(), '\r'), text.end());  // the file is opened in text mode
+        const auto count = [&](const char* s) { int n = 0; for (std::size_t p = text.find(s); p != std::string::npos; p = text.find(s, p + 1)) ++n; return n; };
+        check(text.size() < 400 && count("size limit reached") == 1 && count("stats: line 0\n") == 1 && count("stats: line 19\n") == 0 &&
+                  count("gaze unavailable") == 1 && count("stats: later") == 0,
+              "log cap: stops at the limit with one notice, urgent lines still written", static_cast<double>(text.size()), 400);
+        LogQueue open;  // the default cap is far above a normal session
+        FILE* g = _wfsopen(path.c_str(), L"w", _SH_DENYNO);
+        for (int i = 0; i < 1000; ++i) open.push("stats: x\n");
+        check(open.write(g) == 1000, "log cap: under the default cap every line is written");
+        std::fclose(g);
+        DeleteFileW(path.c_str());
     }
 
     // PupilShift.log held by another process (an earlier DCS): this session writes PupilShift.<pid>.log; old fallback

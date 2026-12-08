@@ -46,6 +46,7 @@
 #include "head_pose_reader.h"
 
 #include "build_flags.h"  // DCSQV_DEV_RESEARCH / DCSQV_DEV_SRVTRIM: shelved research code, 0 in the shipped build
+#include "cost_timing.h"  // [Log] CostTiming: the render thread's measure-only cost timers and counters (default off)
 #include "loader_api.h"
 #include "log_utf8.h"
 #include "dev_path.h"  // R62: [Dev] IniPath read whole, an unusable one logged

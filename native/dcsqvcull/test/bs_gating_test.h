@@ -1,7 +1,7 @@
 // Blind-spot audit 2026-11-29 B3: the bench and census hooks on the collect path cost nothing while nothing measures.
 // BenchOnFrame (every quad-view frame) used to call QueryThreadCycleTime and take g_bench.mutex on every frame, even
 // with no bench; CensusRecord took a lock and a map lookup per collect call. Now BenchOnFrame returns at once unless a
-// bench runs (as BenchOnWholeFrame did), and CensusRecord unless [Log] Census is on (default 1, the current lines).
+// bench runs (as BenchOnWholeFrame did), and CensusRecord unless [Log] Census is on (default 0 since the overhead audit 2026-12-08).
 #pragma once
 
 namespace bsgate {
@@ -38,8 +38,8 @@ void Run() {
     }
     g_benchRunning = runningSave;
   }
-  {  // census: recorded with [Log] Census=1 (default), not at all with 0; the switch follows a config read (live)
-    Check(Config{}.logCensus, "B3: [Log] Census on by default (the 10-s census lines as before)");
+  {  // census: recorded with [Log] Census=1, not at all with 0 (the default); the switch follows a config read (live)
+    Check(!Config{}.logCensus, "B3: [Log] Census off by default (overhead audit 2026-12-08; the app writes 0, Diagnostics 1)");
     const Config cfgSave = g_cfg;
     const bool onSave = g_censusOn.load();
     std::map<uint64_t, CensusEntry> saved;

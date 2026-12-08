@@ -342,6 +342,7 @@ void Build(Scene& s, int count, const int64_t* handles, int props8, int transp, 
 #include "focus_twin_test.h"  // R123: the focus twin (census TerrainContexts; WARP pipeline vs stock, byte-exact)
 #endif
 #include "r126_test.h"       // R126: lossless overhead speed-ups (each against the code it replaced)
+#include "overhead_audit_test.h"  // overhead audit 2026-12-08: measure-only costs off by default ([Log] CostTiming)
 #include "r130_test.h"       // R130: read-only DLSS feature lifetime instrumentation (fake NGX core)
 #include "r132_test.h"       // R132: opt-in release of idle DLSS sets (fake NGX core)
 #include "dlss_golden.h"  // golden hashes of the DLSS WARP outputs (refactors keep them)
@@ -454,6 +455,8 @@ void UseTempOutputDir() {
 int TestMain() {
 #else
 int main() {
+  qvcost::g_testForce = true;
+  qvcost::g_on = true;  // the tests of the cost lines, timers and counters run with [Log] CostTiming=1 (their default off is ohtest::Run)
 #endif
   if (getenv("QV_UNBUFFERED")) setvbuf(stdout, nullptr, _IONBF, 0);  // R97: the order of lines around a crash
   g_log = stdout;
@@ -2276,6 +2279,7 @@ int main() {
   r123test::Run();  // R123: focus twin ([Model] FocusTwin; census TerrainContexts, WARP pipeline byte-exact vs stock)
 #endif
   r126test::Run();  // R126: lossless overhead speed-ups (cost scopes on the TSC, MatchWorld)
+  ohtest::Run();  // overhead audit 2026-12-08: [Log] CostTiming gates (default off)
   r130test::Run();  // R130: DLSS feature lifetime instrumentation ([DLSS] Instrument; fake NGX core, read-only)
   r132test::Run();  // R132: opt-in release of idle DLSS sets ([DLSS] ReleaseIdleSets; fake NGX core)
   dlsspartstest::Run();  // the DLSS parts on their own ([DLSS] EdgeRepair vs the injection; pure, no GPU)

@@ -23,8 +23,8 @@ struct Config {
   double focusRatio = 0.80;      // focus half-angle must be below ratio * peripheral
   double apexTolerance = 0.02;   // metres between focus and peripheral eye position
   int collectThreadsMax = 0;     // 0 = leave DCS default
-  int statsIntervalSec = 2;
-  int dumpViews = 1;             // number of view dumps written to the log (1 since 2026-12-07: each dump is ~700 lines on the render thread at the first 3D frame, audit Q #5)
+  int statsIntervalSec = 10;     // [Log] StatsIntervalSec: the "stats:" line (10 since the overhead audit 2026-12-08, was 2)
+  int dumpViews = 0;             // [Log] DumpViews: view dumps to the log, formatted on the render thread at the first 3D frame (~700 lines, 1-2 ms once; 0 since the overhead audit 2026-12-08, 1 before)
   int benchBlocks = 24;          // A/B benchmark: number of blocks (even)
   int benchBlockSec = 5;
   double benchSettleSec = 1.0;   // ignored time at the start of each block
@@ -357,7 +357,8 @@ struct Config {
   int shaderTimeCacheUs = 1000;
   // R30 field diagnostics (perf_mon.h) and the GPU-bound governor (gov.h).
   bool recorderDetail = false;   // [Log] RecorderDetail: the recorders' full 10-s blocks (else one line each)
-  bool logCensus = true;         // [Log] Census: the collect census and its 10-s lines (0 = not recorded per frame)
+  bool logCensus = false;        // [Log] Census: the collect census and its 10-s lines (0 = not recorded per frame; default 0 since the overhead audit 2026-12-08, was 1)
+  bool costTiming = false;       // [Log] CostTiming: the render thread's measure-only cost timers and counters (cost_timing.h; default 0; Diagnostics=1 turns it on)
   int perfIntervalSec = 10;      // [Log] PerfIntervalSec: perf/features lines (0 = off)
   bool reloadFrameTimes = false;  // R142 [Log] ReloadFrameTimes: frame times around each ini reload (log line + CSV)
   int vramIntervalSec = 60;      // [Log] VramIntervalSec: vram line (0 = off)
@@ -801,6 +802,7 @@ Config PerceptionOnlyConfig(const Config& c) {
   p.dumpViews = c.dumpViews;
   p.perfIntervalSec = c.perfIntervalSec;
   p.reloadFrameTimes = c.reloadFrameTimes;
+  p.costTiming = c.costTiming;
   p.vramIntervalSec = c.vramIntervalSec;
   // [Perception]
   p.fixationDepth = c.fixationDepth;

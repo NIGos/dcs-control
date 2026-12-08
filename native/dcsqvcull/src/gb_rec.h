@@ -1800,6 +1800,17 @@ std::atomic<uint64_t> g_ckUnclean[kCkUncleanN] = {};
 std::atomic<uint64_t> g_ckItems{0}, g_ckResidualUnclean{0};
 std::atomic<const char*> g_ckReadsWhy{nullptr};  // the last rejected cockpit read set's reason (static strings)
 std::atomic<int> g_ckInheritRec{-1};             // one parameter record a cockpit item inherited (-1: none)
+// Audit 2026-12-08 (overhead 11): CommitBuild counts a cockpit job's items and unclean causes in locals and adds them to
+// the globals once, when it returns (the totals equal one atomic add per item).
+struct CkTally {
+  uint64_t items = 0;
+  uint64_t unclean[kCkUncleanN] = {};
+  ~CkTally() {
+    if (items) g_ckItems.fetch_add(items, std::memory_order_relaxed);
+    for (int k = 0; k < kCkUncleanN; ++k)
+      if (unclean[k]) g_ckUnclean[k].fetch_add(unclean[k], std::memory_order_relaxed);
+  }
+};
 inline void Implausible(Job& j, Pre& p) {
   g_implausible.fetch_add(1, std::memory_order_relaxed);
   j.recycled.store(1, std::memory_order_relaxed);
@@ -2028,6 +2039,7 @@ int FinishBuild(Job& j);
 // the decisions (pass 2), the verify stride, the island rule and the
 // segment limit, then FinishBuild. Plain.
 int CommitBuild(Job& j) {
+  CkTally tally;  // audit 2026-12-08 (overhead 11): added to g_ckItems / g_ckUnclean once, when this returns
   NextStamp(j);
   j.ownItems = j.ownRuns = j.ownRecItems = 0;
   for (int t = 0; t < kThreads; ++t) {
@@ -2061,10 +2073,10 @@ int CommitBuild(Job& j) {
     it.shader = m->shaderIdx;
     m->last = static_cast<int32_t>(i);
     ShaderRec* sh = m->shaderIdx != ~0u ? &j.shaders[m->shaderIdx] : nullptr;
-    if (ck) g_ckItems.fetch_add(1, std::memory_order_relaxed);
+    if (ck) ++tally.items;
     if (!p.pass1 || m->transparent) {
       m->excluded = true;  // another route writes other material bytes
-      if (sh && ck && !sh->unclean) g_ckUnclean[kCkPassOrTransp].fetch_add(1, std::memory_order_relaxed);
+      if (sh && ck && !sh->unclean) ++tally.unclean[kCkPassOrTransp];
       if (sh) sh->unclean = 1;
       it.reason = static_cast<uint8_t>(!p.pass1 ? kRPass : kRTransparent);
       continue;
@@ -2076,7 +2088,7 @@ int CommitBuild(Job& j) {
     }
     if (j.cockpit && m->ck != ck) {  // one material, two techniques in this vector: DCS draws it
       m->excluded = m->mixed = true;
-      if (sh && !sh->unclean) g_ckUnclean[kCkMixed].fetch_add(1, std::memory_order_relaxed);
+      if (sh && !sh->unclean) ++tally.unclean[kCkMixed];
       if (sh) sh->unclean = 1;
       it.reason = kRCockpitMix;
       continue;
@@ -2097,18 +2109,18 @@ int CommitBuild(Job& j) {
         p.pm && p.pm->shader == m->shader && PmTech(p.pm, ck) == m->tech ? PmReads(p.pm, ck) : nullptr;
     if (!rd) {
       WantReads(j, m->shader, m->tech);
-      if (ck) g_ckUnclean[kCkNoReads].fetch_add(1, std::memory_order_relaxed);
+      if (ck) ++tally.unclean[kCkNoReads];
       sh->unclean = 1;
       continue;
     }
     if (ck) {  // the first cause only (as the shader turns unclean)
       if (rd->state <= 0) {
-        g_ckUnclean[kCkReadsRejected].fetch_add(1, std::memory_order_relaxed);
+        ++tally.unclean[kCkReadsRejected];
         if (rd->why) g_ckReadsWhy.store(rd->why, std::memory_order_relaxed);
       } else if (p.inherit) {
-        g_ckUnclean[kCkInherit].fetch_add(1, std::memory_order_relaxed);
+        ++tally.unclean[kCkInherit];
       } else if (!p.pageOk) {
-        g_ckUnclean[kCkPage].fetch_add(1, std::memory_order_relaxed);
+        ++tally.unclean[kCkPage];
       }
     }
     if (rd->state <= 0 || p.inherit || !p.pageOk) sh->unclean = 1;

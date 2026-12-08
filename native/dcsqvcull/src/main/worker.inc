@@ -610,7 +610,13 @@ DWORD WINAPI WorkerThread(void*) {
             loaded ? "Quad-Views-Foveated layer" : "runtime native quad views (QVFR not loaded)",
             EffectiveKeep());
       }
-      double sm = loaded ? ReadQvfrSmoothing() : -1.0;
+      // The QVFR log is read whole: every 10 s only while [Cull] Enabled can use the value (EffectiveKeep); with the cull
+      // off the smoothing is only shown in log lines, so one read per session of that log is enough (overhead audit
+      // 2026-12-08, item 12). The read repeats while the first one found no value.
+      static bool smoothingRead = false;
+      const bool wantSmoothing = g_enabled.load() || g_cfg.enabled || !smoothingRead;
+      double sm = loaded && wantSmoothing ? ReadQvfrSmoothing() : -1.0;
+      if (loaded && wantSmoothing && sm >= 0) smoothingRead = true;
       if (sm >= 0 && sm != g_qvSmoothing.load()) {
         g_qvSmoothing = sm;
         Log("qvfr: edge smoothing %.2f -> excluded focus area %.0f%% x %.0f%% of each focus view", sm,

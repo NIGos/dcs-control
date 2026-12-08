@@ -1293,6 +1293,49 @@ fn append_log(path: &PathBuf, line: &str) {
     }
 }
 
+/// DcsCpuOpt.log is trimmed at init when it has grown past this (it was never trimmed; one line every 30 s adds up over
+/// many sessions). The file is emptied, not rotated (a session is a few hundred lines).
+const LOG_TRIM_BYTES: u64 = 4 * 1024 * 1024;
+
+fn trim_log(path: &PathBuf) {
+    trim_log_over(path, LOG_TRIM_BYTES);
+}
+
+fn trim_log_over(path: &PathBuf, limit: u64) {
+    if let Ok(meta) = fs::metadata(path) {
+        if meta.len() > limit {
+            let _ = fs::write(path, format!("event=log_trimmed was_bytes={}\n", meta.len()));
+        }
+    }
+}
+
+type LogSender = std::sync::mpsc::Sender<(PathBuf, String)>;
+
+/// The lines written from DCS's Lua thread (the periodic line every few seconds, the probes' events in `DcsCpuOpt_Tick`):
+/// queued for a small writer thread, so the Lua thread never opens, appends and closes a file (overhead audit
+/// 2026-12-08, item 3). If that thread cannot start, the line is written here as before. Lines of the init and shutdown
+/// calls stay synchronous (the process may end right after them).
+fn append_log_deferred(path: &PathBuf, line: String) {
+    static WRITER: std::sync::OnceLock<Option<Mutex<LogSender>>> = std::sync::OnceLock::new();
+    let writer = WRITER.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::channel::<(PathBuf, String)>();
+        let spawned = std::thread::Builder::new().name("dcs-cpu-opt-log".into()).spawn(move || {
+            while let Ok((path, line)) = rx.recv() {
+                append_log(&path, &line);
+            }
+        });
+        spawned.ok().map(|_| Mutex::new(tx))
+    });
+    if let Some(tx) = writer {
+        if let Ok(tx) = tx.lock() {
+            if tx.send((path.clone(), line.clone())).is_ok() {
+                return;
+            }
+        }
+    }
+    append_log(path, &line);
+}
+
 fn read_config() -> Config {
     let dll_dir = self_dll_dir();
     let ini_path = dll_dir.join("DcsCpuOpt.ini");
@@ -1604,7 +1647,7 @@ fn flush_window(st: &mut HookState, now_qpc: i64, reason: &str) {
         route_suffix,
         zlib_suffix,
     );
-    append_log(&st.log_path, &line);
+    append_log_deferred(&st.log_path, line);
 
     st.window_start_qpc = now_qpc;
 }
@@ -1815,6 +1858,7 @@ fn install_sound(cfg: &Config) -> Result<ResolvedAddrs, String> {
 
 fn install_hook() -> Result<String, String> {
     let cfg = read_config();
+    trim_log(&cfg.log_path);
     if !cfg.enabled {
         let msg = format!(
             "event=disabled ini={}",
@@ -1984,7 +2028,7 @@ pub extern "C" fn DcsCpuOpt_Tick(_lua_state: *mut c_void) -> i32 {
                 if let Some((tt, msg)) = try_install_terrain_opt() {
                     st.terrain_target = tt;
                     st.terrain_opt_wanted = false;
-                    append_log(&st.log_path, &format!("event=terrain_init {}", msg));
+                    append_log_deferred(&st.log_path, format!("event=terrain_init {}", msg));
                 }
             }
             if st.route_opt_wanted
@@ -1995,7 +2039,7 @@ pub extern "C" fn DcsCpuOpt_Tick(_lua_state: *mut c_void) -> i32 {
                 if let Some((rt, msg)) = try_install_transport_route_opt() {
                     st.route_target = rt;
                     st.route_opt_wanted = false;
-                    append_log(&st.log_path, &format!("event=route_init {}", msg));
+                    append_log_deferred(&st.log_path, format!("event=route_init {}", msg));
                 }
             }
             if st.zlib_opt_wanted
@@ -2006,7 +2050,7 @@ pub extern "C" fn DcsCpuOpt_Tick(_lua_state: *mut c_void) -> i32 {
                 if let Some((inst, msg)) = try_install_zlib_opt() {
                     st.zlib_installed = inst;
                     st.zlib_opt_wanted = false;
-                    append_log(&st.log_path, &format!("event=zlib_init {}", msg));
+                    append_log_deferred(&st.log_path, format!("event=zlib_init {}", msg));
                 }
             }
             // The periodic line, with or without the sound hook (B2: never from inside SND_process any more). Two
@@ -2083,6 +2127,38 @@ fn test_dcs_file(test: &str, name: &str) -> Option<Vec<u16>> {
 
 #[cfg(test)]
 mod tests {
+    // Overhead audit 2026-12-08 (item 3): the Lua thread's log lines go to a writer thread, and a log past the limit is
+    // trimmed at init.
+    #[test]
+    fn deferred_log_lines_reach_the_file_in_order_and_an_oversize_log_is_trimmed() {
+        use std::time::{Duration, Instant};
+        let dir = std::env::temp_dir().join(format!("dcs_cpu_opt_log_test_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("DcsCpuOpt.log");
+        let _ = std::fs::remove_file(&path);
+        for i in 0..5 {
+            super::append_log_deferred(&path, format!("event=test n={}", i));
+        }
+        let want = "event=test n=0\nevent=test n=1\nevent=test n=2\nevent=test n=3\nevent=test n=4\n";
+        let start = Instant::now();
+        loop {
+            let text = std::fs::read_to_string(&path).unwrap_or_default();
+            if text == want {
+                break;
+            }
+            assert!(start.elapsed() < Duration::from_secs(5), "the writer thread wrote the five lines in order, got {:?}", text);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // Under the limit: untouched. Over it: one line naming the old size.
+        super::trim_log_over(&path, 1000);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), want, "a small log is kept");
+        super::trim_log_over(&path, 10);
+        let trimmed = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(trimmed, format!("event=log_trimmed was_bytes={}\n", want.len()), "an oversize log is emptied");
+        super::trim_log_over(&dir.join("absent.log"), 0);  // no file: nothing happens
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     // Blind-spot audit B2: the SND_process hook's gate and counters never wait on STATE (held here by "Tick" writing
     // its line), and the periodic line reports the counters' differences.
     #[test]

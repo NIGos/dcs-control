@@ -13,6 +13,7 @@
 // size is passed by value. Without dedupe the hook only counts.
 // Included once from main.cpp inside its anonymous namespace, after g_quadFrame.
 #pragma once
+#include "cost_timing.h"  // [Log] CostTiming
 
 namespace texbind {
 
@@ -115,7 +116,8 @@ inline uint32_t FastTick() {
 }
 
 // Requests that reached dx11backend through the fast path (not skipped as a
-// repeat): a plain add on the render thread, read as differences by the
+// repeat): a plain add on the render thread, only with [Log] CostTiming=1 (it ran ~190,000 times per frame; the overhead
+// audit 2026-12-08), read as differences by the
 // suite's YawProfile / RotationProfile (view_profile.h).
 uint64_t g_passed = 0;
 
@@ -124,7 +126,7 @@ uint64_t __fastcall Hook(void* tex, uint64_t packedSize) {
   const int32_t w = static_cast<int32_t>(packedSize);
   const int32_t h = static_cast<int32_t>(packedSize >> 32);
   if (static_cast<int16_t>(w) != w || static_cast<int16_t>(h) != h) {
-    ++g_passed;
+    if (qvcost::On()) ++g_passed;  // [Log] CostTiming: the request counter (audit 2026-12-08)
     return g_orig(tex, packedSize);
   }
   const uint32_t size = static_cast<uint16_t>(w) | static_cast<uint32_t>(static_cast<uint16_t>(h)) << 16;
@@ -134,7 +136,7 @@ uint64_t __fastcall Hook(void* tex, uint64_t packedSize) {
   e.tex = tex;
   e.size = size;
   e.tick = tick;
-  ++g_passed;
+  if (qvcost::On()) ++g_passed;  // [Log] CostTiming: the request counter (audit 2026-12-08)
   return g_orig(tex, packedSize);
 }
 
@@ -150,7 +152,7 @@ uint64_t __fastcall HookOne(void* tex, uint64_t packedSize) {
   const int32_t w = static_cast<int32_t>(packedSize);
   const int32_t h = static_cast<int32_t>(packedSize >> 32);
   if (static_cast<int16_t>(w) != w || static_cast<int16_t>(h) != h) {
-    ++g_passed;
+    if (qvcost::On()) ++g_passed;  // [Log] CostTiming: the request counter (audit 2026-12-08)
     return g_orig(tex, packedSize);
   }
   const uint32_t size = static_cast<uint16_t>(w) | static_cast<uint32_t>(static_cast<uint16_t>(h)) << 16;
@@ -162,7 +164,7 @@ uint64_t __fastcall HookOne(void* tex, uint64_t packedSize) {
   e.tex = tex;
   e.size = size;
   e.tick = tick;
-  ++g_passed;
+  if (qvcost::On()) ++g_passed;  // [Log] CostTiming: the request counter (audit 2026-12-08)
   return g_orig(tex, packedSize);
 }
 
