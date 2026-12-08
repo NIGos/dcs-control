@@ -1242,6 +1242,13 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
         return parts.Length == 0 ? null : string.Join(" and ", parts);
     }
 
+    /// <summary>For the Quad Views summary on the page (GitHub #65): whether Launch DCS turns off the pilot's own Quad
+    /// Views for DCS with this draft (<see cref="DeploymentPlanner.OwnQuadViewsOff(VrProfile, InventorySnapshot, bool)"/>),
+    /// and whether one is registered and on in Windows. Cheap: no plan is built.</summary>
+    public (bool Off, bool Installed) OwnQuadViews(VrProfile draft, InventorySnapshot inventory) =>
+        (DeploymentPlanner.OwnQuadViewsOff(draft, inventory, File.Exists(Path.Combine(DistributionRoot, "components/pupilshift/XR_APILAYER_DCSVR_pupil_shift.dll"))),
+         inventory.Layers.Any(l => l.Enabled && l.LibraryExists && string.Equals(l.Name, DeploymentPlanner.QuadViewsLayerName, StringComparison.OrdinalIgnoreCase)));
+
     /// <summary>
     /// For the Checks and Live mode: a registered OpenXR layer the applied profile moves (Ultraleap hand tracking below Quad
     /// Views, the eye-tracker bridge below the add-ons) was turned on or off in Windows after the last launch, so the

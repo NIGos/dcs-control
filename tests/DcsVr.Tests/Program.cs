@@ -2556,6 +2556,78 @@ Test("Optimizations only leaves DCS, its VR setting, runtime and layers as the u
     try { planner.Build(ProfileValidation.ResolveFeatures(vr with { NeuralRendering = false }), inventory, Path.Combine(root, "desktop/managed-vr")); Require(false, "VR without a runtime must be refused"); }
     catch (InvalidDataException e) { Require(e.Message.Contains("OpenXR runtime")); }
 });
+Test("GitHub #65: a VR profile with Quad Views off and none of our OpenXR layers leaves the pilot's own Quad Views on; our layers or a provider still turn it off", () =>
+{
+    const string OwnQv = "DISABLE_XR_APILAYER_MBUCCHIA_quad_views_foveated";
+    var exe = Make("own-qv/bin/DCS.exe", "fixture");
+    var options = Make("own-qv/sg/DCS/Config/options.lua", "options = {\n\t[\"VR\"] = {\n\t\t[\"enable\"] = true,\n\t\t[\"openxr_quadView\"] = true,\n\t},\n\t[\"graphics\"] = {\n\t\t[\"maxFPS\"] = 90,\n\t\t[\"sync\"] = true,\n\t},\n}\n");
+    var runtime = Make("own-qv/runtime.json", "{\"runtime\":{\"library_path\":\"runtime.dll\"}}"); Make("own-qv/runtime.dll", "fixture");
+    var engine = Path.GetDirectoryName(Make("own-qv/components/dcsqvcull/DcsQvCull.dll", "loader"))!;
+    Make("own-qv/components/dcsqvcull/DcsQvCullPayload.dll", "payload"); Make("own-qv/components/dcsqvcull/DcsQvCull.lua", "-- hook");
+    Make("own-qv/components/dcsqvcull/" + ConfigurationWriters.CpuOptDll, "cpu opt");
+    var ofxrDll = Make("own-qv/components/ofxr/XR_APILAYER_XRFrameBridge_diagnostic.dll", "fixture ofxr");
+    var pupilDll = Make("own-qv/components/pupilshift/XR_APILAYER_DCSVR_pupil_shift.dll", "fixture pupil shift");
+    var inventory = new InventorySnapshot { DcsExecutable = exe, OptionsPath = options, PimaxRuntime = runtime };
+    var planner = new DeploymentPlanner(new(null, null, null, OfxrLayerDll: ofxrDll, EngineDirectory: engine, PupilShiftDll: pupilDll));
+    var noLayerPlanner = new DeploymentPlanner(new(null, null, null, OfxrLayerDll: ofxrDll, EngineDirectory: engine));
+    var n = 0;
+    ApplyPlan Build(VrProfile p, DeploymentPlanner? other = null) => (other ?? planner).Build(p, inventory, Path.Combine(root, "own-qv/managed" + n++));
+    static string Chain(ApplyPlan plan) => plan.LaunchEnvironment.GetValueOrDefault("XR_ENABLE_API_LAYERS") ?? "(unset)";
+    // The reporter's profile: Pimax headset, Quad Views off, no frame generation, DLSS 5, pupil shift or Depth boost; only
+    // Engine Optimizations and CPU Boost. DCS's own openxr_quadView = true stays, and their Quad-Views-Foveated install
+    // (registered in Windows) keeps running for DCS: before the fix it was turned off and DCS rendered full stereo.
+    var issue = ProfileValidation.ResolveFeatures(new VrProfile { Runtime = RuntimeKind.Pimax, QuadViews = QuadProvider.None, FrameGen = FrameGeneration.Off,
+        NeuralRendering = false, FoveatedDlss = false, PupilShift = false, DepthBoost = false, EngineOptimizations = true, CpuBoost = true, EngineCpuOptInflate = true });
+    var plan = Build(issue);
+    Require(Chain(plan) == "" && plan.LaunchEnvironment["XR_API_LAYER_PATH"] == "", "no layer of ours: " + Chain(plan));
+    Require(!plan.LaunchEnvironment.ContainsKey(OwnQv), "the pilot's own Quad Views is left on: " + string.Join(",", plan.LaunchEnvironment.Keys));
+    Require(plan.Files.Any(f => f.Path.EndsWith("DcsQvCull.ini", StringComparison.OrdinalIgnoreCase)), "Engine Optimizations installed");
+    Require(plan.Files.Where(f => f.Path == options).SelectMany(f => f.LuaChanges ?? []).All(c => c.Path != "VR.openxr_quadView"), "DCS's quad view option is left as it is");
+    Require(plan.LaunchEnvironment[VectorXr.DisableVariable] == "1" && plan.LaunchEnvironment["XRFG_DISABLE_OFXR_BRIDGE"] == "1", "VectorXR and a registered OFXR stay off for DCS as before");
+    Require(!DeploymentPlanner.OwnQuadViewsOff(issue, []), "the rule on its own");
+    // 3D audio's late head tracking loads the pupil shift layer only when the component is there: the rule follows the chain.
+    var audio = issue with { BinauralAudio = true, BinauralLateHeadTracking = true };
+    var withHeadPose = Build(audio); var withoutHeadPose = Build(audio, noLayerPlanner);
+    Require(Chain(withHeadPose) == "XR_APILAYER_DCSVR_pupil_shift" && withHeadPose.LaunchEnvironment[OwnQv] == "1", "pupil shift layer in the chain: own Quad Views off; " + Chain(withHeadPose));
+    Require(Chain(withoutHeadPose) == "" && !withoutHeadPose.LaunchEnvironment.ContainsKey(OwnQv), "no pupil shift component, no layer: own Quad Views on; " + Chain(withoutHeadPose));
+    // Our layers in the chain, with Quad Views off: the pilot's own Quad Views is turned off as before (it would load above them).
+    var panel = Build(issue with { HeadsetPanel = true });
+    Require(Chain(panel) == "XR_APILAYER_XRFrameBridge_diagnostic" && panel.LaunchEnvironment[OwnQv] == "1", "headset panel (OFXR): " + Chain(panel));
+    var fg = Build(issue with { FrameGen = FrameGeneration.Nvidia });
+    Require(Chain(fg) == "XR_APILAYER_XRFrameBridge_diagnostic" && fg.LaunchEnvironment[OwnQv] == "1", "frame generation (OFXR): " + Chain(fg));
+    // VectorXR's head rotation kept: VectorXR is loaded explicitly, so the chain is not empty.
+    Make("own-qv/vxr/layer.dll", "fixture layer");
+    var vxrManifest = Make("own-qv/vxr/vectorxr.json", "{\"file_format_version\":\"1.0.0\",\"api_layer\":{\"name\":\"" + VectorXr.LayerName + "\",\"library_path\":\".\\\\layer.dll\",\"api_version\":\"1.1\",\"implementation_version\":\"1\",\"description\":\"fixture\",\"disable_environment\":\"" + VectorXr.DisableVariable + "\"}}");
+    var withVxr = new DeploymentPlanner(new(null, null, null, EngineDirectory: engine)).Build(issue with { KeepVectorXrHeadRotation = true },
+        inventory with { Layers = [new("HKLM", vxrManifest, true, VectorXr.LayerName, Path.Combine(Path.GetDirectoryName(vxrManifest)!, "layer.dll"), true)] }, Path.Combine(root, "own-qv/managed-vxr"));
+    Require(Chain(withVxr) == VectorXr.LayerName && withVxr.LaunchEnvironment[OwnQv] == "1", "VectorXR kept: " + Chain(withVxr));
+    // A Quad Views provider picked in the profile runs alone: bundled (it sets the variable itself) and Pimax's own, also
+    // with none of our layers.
+    var pimaxNative = Build(issue with { QuadViews = QuadProvider.PimaxNative });
+    Require(Chain(pimaxNative) == "" && pimaxNative.LaunchEnvironment[OwnQv] == "1", "Pimax's own Quad Views: " + Chain(pimaxNative));
+    Require(DeploymentPlanner.OwnQuadViewsOff(issue with { QuadViews = QuadProvider.QuadViewsFoveated }, []) && DeploymentPlanner.OwnQuadViewsOff(issue, ["XR_APILAYER_CHEEKY_foveated_dlss"]),
+        "bundled Quad Views; stereo Cheeky's layer");
+    // Optimizations only keeps it as before.
+    Require(!DeploymentPlanner.OwnQuadViewsOff(issue with { Desktop = true, QuadViews = QuadProvider.PimaxNative }, ["XR_APILAYER_DCSVR_pupil_shift"]), "Optimizations only");
+    // The page's flag (no plan built) is the planner's own rule: it agrees with every Build above, chain and variable.
+    var vxrInventory = inventory with { Layers = [new("HKLM", vxrManifest, true, VectorXr.LayerName, Path.Combine(Path.GetDirectoryName(vxrManifest)!, "layer.dll"), true)] };
+    foreach (var (name, built, profile, inv, present) in new[] {
+        ("#65", plan, issue, inventory, true), ("head pose", withHeadPose, audio, inventory, true), ("head pose, no component", withoutHeadPose, audio, inventory, false),
+        ("panel", panel, issue with { HeadsetPanel = true }, inventory, true), ("frame generation", fg, issue with { FrameGen = FrameGeneration.Nvidia }, inventory, true),
+        ("VectorXR", withVxr, issue with { KeepVectorXrHeadRotation = true }, vxrInventory, false), ("Pimax native", pimaxNative, issue with { QuadViews = QuadProvider.PimaxNative }, inventory, true) })
+    {
+        var flag = DeploymentPlanner.OwnQuadViewsOff(profile, inv, present);
+        Require(flag == built.LaunchEnvironment.ContainsKey(OwnQv) && DeploymentPlanner.LoadsOwnLayers(profile.ForLaunch(), inv, present) == (Chain(built) != ""),
+            $"{name}: page flag {flag}, chain '{Chain(built)}'");
+    }
+    // What the page gets (ControlService.OwnQuadViews): the flag, and whether Windows has a Quad Views registered and on.
+    var service = new ControlService(Path.Combine(root, "own-qv/distribution"), Path.Combine(root, "own-qv/state"));
+    var qvDll = Make("own-qv/registered-qv/XR_APILAYER_MBUCCHIA_quad_views_foveated.dll", "fixture");
+    LayerFact Qv(bool enabled) => new("HKLM", Path.Combine(Path.GetDirectoryName(qvDll)!, "openxr-api-layer.json"), enabled, DeploymentPlanner.QuadViewsLayerName, qvDll, true);
+    Require(service.OwnQuadViews(issue, inventory with { Layers = [Qv(true)] }) == (false, true) && service.OwnQuadViews(issue, inventory) == (false, false)
+        && service.OwnQuadViews(issue, inventory with { Layers = [Qv(false)] }) == (false, false) && service.OwnQuadViews(issue with { FrameGen = FrameGeneration.Nvidia }, inventory with { Layers = [Qv(true)] }) == (true, true),
+        "registered and on; none; turned off in Windows; frame generation turns it off");
+});
 Test("Profile launches skip the DCS launcher, whose restart loses the profile process", () =>
 {
     var exe = Make("nolauncher/bin/DCS.exe", "fixture"); var options = Make("nolauncher/options.lua", "options = {\n\t[\"miscellaneous\"] = {\n\t\t[\"launcher\"] = true,\n\t},\n\t[\"graphics\"] = {\n\t},\n\t[\"VR\"] = {\n\t},\n}\n");
@@ -3169,6 +3241,13 @@ Test("Configured vs ran: the applied profile against the logs of the last DCS st
     Require(Row("Engine Optimizations") is { Configured: "on", Mismatch: false } e && e.Ran.StartsWith("15 of 17 on; turned off for safety: Shadow recorder", StringComparison.Ordinal), Row("Engine Optimizations").ToString());
     Require(Row("3D audio") is { Configured: "on", Mismatch: true } && Row("DCS start") is { Mismatch: true } s && s.Ran.StartsWith("not with Launch DCS", StringComparison.Ordinal), Row("DCS start").ToString());
     Require(Row("Frame generation (OFXR)") is { Configured: "off", Mismatch: false } && Row("DLSS 5 / Foveated SR (Cheeky)") is { Configured: "off", Mismatch: false }, "off and not running agree");
+    // GitHub #65: Quad Views off in the profile and the pilot's own install wrote its log for this DCS start: named as theirs,
+    // not a mismatch. An older log (their install turned off for this start) is shown as it is.
+    var ownRan = ran with { LogTime = start.LocalDateTime.AddSeconds(20) };
+    var own = Diagnostics.ConfiguredVsRan(profile with { QuadViews = QuadProvider.None }, flight, null, null, ownRan, new LaunchEvidence("launch-dcs", start, start)).Single(r => r.Part == "Quad Views");
+    var stale = Diagnostics.ConfiguredVsRan(profile with { QuadViews = QuadProvider.None }, flight, null, null, ran with { LogTime = start.LocalDateTime.AddDays(-1) }, new LaunchEvidence("launch-dcs", start, start)).Single(r => r.Part == "Quad Views");
+    Require(own is { Configured: "off", Mismatch: false } && own.Ran.StartsWith("your own Quad Views: ran on PimaxXR 1.2.3", StringComparison.Ordinal), own.ToString());
+    Require(stale is { Configured: "off", Mismatch: false } && stale.Ran.StartsWith("ran on PimaxXR", StringComparison.Ordinal), stale.ToString());
     var none = Diagnostics.ConfiguredVsRan(null, null, null, null, null, null);
     Require(none.Count == rows.Count && none.All(r => !r.Mismatch) && none.Single(r => r.Part == "Pupil shift").Configured == "no profile applied", "without a profile nothing is a mismatch");
     var text = Diagnostics.FormatRanTable(rows);

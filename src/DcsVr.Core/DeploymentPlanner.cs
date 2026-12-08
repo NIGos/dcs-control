@@ -301,10 +301,10 @@ public sealed class DeploymentPlanner(ComponentLocations components)
             layerNames.Add("XR_APILAYER_MBUCCHIA_quad_views_foveated");
             environment["DISABLE_XR_APILAYER_MBUCCHIA_quad_views_foveated"] = "1";
         }
-        // Optimizations only keeps the user's own OpenXR layers (for example their own Quad Views) as they are.
-        else if (!profile.Desktop) environment["DISABLE_XR_APILAYER_MBUCCHIA_quad_views_foveated"] = "1";
+        // The pilot's own Quad Views (a registered Quad-Views-Foveated install) for any other profile: decided below, once
+        // every layer of this profile is known (OwnQuadViewsOff).
 
-        if (profile.FrameGen != FrameGeneration.Off || profile.UsesHeadsetPanel)
+        if (LoadsOfxr(profile))
         {
             // The fork build is used whenever it is available; the upstream package is only a fallback for stereo
             // profiles in development fixtures, because software Quad Views needs the fork's submitted-only swapchains.
@@ -373,7 +373,7 @@ public sealed class DeploymentPlanner(ComponentLocations components)
         // every layer below it sees the frame as if it were not there. The same layer
         // carries Depth boost and publishes the gaze for Visual realism, so it is deployed for any of them. For 3D audio's
         // head pose alone it is optional: without the component 3D audio follows DCS's own head direction.
-        if (profile.UsesPerceptionLayer && (profile.PerceptionLayerRequired || components.PupilShiftDll is { } optional && File.Exists(optional)))
+        if (LoadsPerceptionLayer(profile, components.PupilShiftDll is { } optional && File.Exists(optional)))
         {
             var source = components.PupilShiftDll is { } built && File.Exists(built) ? built : throw new InvalidDataException("The pupil shift layer is unavailable.");
             var folder = PathPolicy.UnderRoot(profileRoot, "pupilshift");
@@ -387,7 +387,8 @@ public sealed class DeploymentPlanner(ComponentLocations components)
         }
         // VectorXR is an implicit layer that sits above every add-on here: its frame generation, Quadviews and Depth
         // would stack on Framegen, Quad Views, Cheeky and Depth boost (two frame generators, two Quad Views providers). It
-        // is turned off for DCS started with any VR profile; other games keep it.
+        // is turned off for DCS started with any VR profile; other games keep it. Also with none of our layers in the chain
+        // (OwnQuadViewsOff, GitHub #65): the pilot's own Quad Views then stays on, and VectorXR's Quadviews would stack on it.
         // Keep VectorXR head rotation keeps it, for its Pivot module only (Checks reads its settings, VectorXr.Checks), but
         // not where Windows registers it: on top of the chain VectorXR 0.21 takes XR_VARJO_quad_views for itself (it cannot
         // see that the Quad Views below provides it) and DCS falls back to full-size stereo (rig 2026-12-03, run 0848). Every
@@ -413,6 +414,7 @@ public sealed class DeploymentPlanner(ComponentLocations components)
                 layerNames.Insert(VectorXr.InsertAt(layerNames), vector.Name!);
             }
         }
+        if (OwnQuadViewsOff(profile, layerNames)) environment["DISABLE_XR_APILAYER_MBUCCHIA_quad_views_foveated"] = "1";
         if (layerNames.Count > 0)
         {
             environment["XR_API_LAYER_PATH"] = layersRoot;
@@ -483,6 +485,44 @@ public sealed class DeploymentPlanner(ComponentLocations components)
         layerName.Equals(HandTrackingLayer.LayerName, StringComparison.OrdinalIgnoreCase) ? "Ultraleap hand tracking"
         : layerName.Equals(VectorXr.LayerName, StringComparison.OrdinalIgnoreCase) ? "VectorXR"
         : GazeBridge.IsGazeLayerName(layerName) ? "the eye-tracker bridge (" + layerName + ")" : null;
+
+    /// <summary>Quad-Views-Foveated's layer name: the bundled copy and the pilot's own registered install.</summary>
+    public const string QuadViewsLayerName = "XR_APILAYER_MBUCCHIA_quad_views_foveated";
+
+    /// <summary>Whether DCS started with this profile gets DISABLE_XR_APILAYER_MBUCCHIA_quad_views_foveated, which turns off
+    /// the pilot's own Quad Views (Quad-Views-Foveated registered in Windows) for DCS only. <paramref name="layerNames"/> is
+    /// the chain <see cref="Build"/> enables. Off when the profile picks a Quad Views provider (bundled, another folder,
+    /// Pimax's own): that one runs alone. Off when any layer of ours loads: a registered layer loads above every enabled
+    /// one, so it would sit between DCS and Pupil shift, Cheeky or OFXR. Left as installed for Optimizations only, and for a
+    /// VR profile with Quad Views off and none of our layers (Engine Optimizations, CPU optimizations): nothing of ours is in
+    /// the chain, so DCS keeps the pilot's own Quad Views as on any other day (GitHub #65).</summary>
+    public static bool OwnQuadViewsOff(VrProfile profile, IReadOnlyCollection<string> layerNames) =>
+        !profile.Desktop && (profile.QuadViews != QuadProvider.None || layerNames.Count > 0);
+
+    /// <summary><see cref="OwnQuadViewsOff(VrProfile, IReadOnlyCollection{string})"/> without building a plan, for the
+    /// page: the same rule on <see cref="LoadsOwnLayers"/>. <paramref name="perceptionLayerPresent"/>: the distribution has
+    /// the pupil shift layer (3D audio's head pose alone loads it only then).</summary>
+    public static bool OwnQuadViewsOff(VrProfile profile, InventorySnapshot inventory, bool perceptionLayerPresent)
+    {
+        profile = profile.ForLaunch();
+        return !profile.Desktop && (profile.QuadViews != QuadProvider.None || LoadsOwnLayers(profile, inventory, perceptionLayerPresent));
+    }
+
+    /// <summary>Build enables at least one OpenXR layer for this launch profile: the conditions of its layer blocks, in their
+    /// order (Cheeky, bundled Quad Views, OFXR, eye-tracker bridge, Ultraleap, pupil shift, VectorXR). A new layer block
+    /// adds its condition here; the planner tests compare this with Build's chain.</summary>
+    public static bool LoadsOwnLayers(VrProfile profile, InventorySnapshot inventory, bool perceptionLayerPresent) =>
+        profile.UsesCheeky || profile.QuadViews == QuadProvider.QuadViewsFoveated || LoadsOfxr(profile)
+        || GazeBridge.Required(profile) && GazeBridge.Find(inventory) is not null
+        || LoadsPerceptionLayer(profile, perceptionLayerPresent)
+        || !profile.Desktop && profile.KeepsVectorXr && HandTrackingLayer.PlanFor(inventory, VectorXr.LayerName).Load is not null;
+
+    /// <summary>OFXR is loaded: frame generation, or the headset panel without it.</summary>
+    internal static bool LoadsOfxr(VrProfile profile) => profile.FrameGen != FrameGeneration.Off || profile.UsesHeadsetPanel;
+
+    /// <summary>The pupil shift layer is loaded: a feature needs it, or 3D audio's head pose and the component is there.</summary>
+    internal static bool LoadsPerceptionLayer(VrProfile profile, bool componentPresent) =>
+        profile.UsesPerceptionLayer && (profile.PerceptionLayerRequired || componentPresent);
 
     /// <summary>A component file to copy. One the release ships with its .sha256 (ControlService checks those before it
     /// plans) is planned with exactly the hash that file names (<see cref="FileContent.FromFile(string, string)"/>): what
