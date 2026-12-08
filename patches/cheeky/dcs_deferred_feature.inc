@@ -51,12 +51,14 @@ using NgxCoreReleaseD3D11Fn = NgxResult (*)(NgxHandle*, NgxCoreArg, NgxCoreArg, 
 // pass all four registers too: the handle, a status pointer of Cheeky's own (as the SDK's Shutdown1 passes one;
 // driver 32.0.16.2147's ReleaseFeature reads rcx only) and null for the other two, never whatever a call before left in
 // rdx, r8 and r9. Four arguments are safe on x64 whatever the callee's real arity.
+// Round 7 review (M4): the status is the low 32 bits of a 16-byte aligned, zeroed buffer of Cheeky's own, so a driver
+// that wrote 8 (or up to 16) bytes through the pointer would not clobber the next stack slot.
 inline constexpr std::uint32_t dcs_ngx_status_unset = 0xFFFFFFFFU;
 NgxResult dcs_core_release_d3d11(NgxHandle* const handle) {
     const auto release = real_core_release_d3d11.load(std::memory_order_acquire);
     if (release == nullptr) return 0xBAD00007U;
-    std::uint32_t status = dcs_ngx_status_unset;
-    return reinterpret_cast<NgxCoreReleaseD3D11Fn>(release)(handle, &status, nullptr, nullptr);
+    alignas(16) std::uint64_t status[2]{dcs_ngx_status_unset, 0U};
+    return reinterpret_cast<NgxCoreReleaseD3D11Fn>(release)(handle, status, nullptr, nullptr);
 }
 std::atomic<EvaluateD3D11Fn> real_core_evaluate_d3d11{};
 std::atomic<EvaluateD3D11CFn> real_core_evaluate_d3d11_c{};
