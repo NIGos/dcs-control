@@ -153,6 +153,10 @@ struct Mir {  // CPU copy of one static DCS buffer (t3 objects, t4 LODs, t8 bloc
   std::atomic<bool> pending{false};  // a copy in flight
   uint32_t uses = 0;                 // render thread
   uint64_t lastFrame = 0;            // render thread
+  // EmptySkip2 (empty_skip_watch.h): writes seen into the buffer (render thread adds), the count at the copy in flight's
+  // issue, and the count the bytes are current for (worker sets at FillMirror). Fresh = ready && vseq == wseq.
+  std::atomic<uint64_t> wseq{1}, cseq{0}, vseq{0};
+  bool Fresh() const { return ready.load() && vseq.load(std::memory_order_acquire) == wseq.load(std::memory_order_acquire); }
 };
 using MirP = std::shared_ptr<Mir>;
 std::vector<MirP> g_mirs;  // render thread
@@ -168,6 +172,19 @@ struct BlockCache {  // t7 blocks fetched on demand, keyed by the t7 buffer
   // the t8 entry (position, count) each block was fetched for: a block whose entry changed since (DCS streams terrain
   // into reused block slots: flight 20261206-1835, 320 entries changed) is fetched again (worker only)
   std::unordered_map<uint32_t, eoracle::Block> ent;
+  // EmptySkip2: writes into the buffer per 4096-byte block = per t8 block (render thread marks), the write count each
+  // cached block's copy was issued at, and its content signature (worker, under fastp::g_dataLock)
+  std::shared_ptr<eskip2::BlockSeq> seq;
+  std::unordered_map<uint32_t, uint32_t> issued;
+  std::unordered_map<uint32_t, uint64_t> sig;
+  // v2: the block's cached bytes are DCS's current ones (worker / fast thread under g_dataLock, render thread shared)
+  bool FreshSig(uint32_t b, uint64_t& s) const {
+    auto i = issued.find(b);
+    auto g = sig.find(b);
+    if (!seq || i == issued.end() || g == sig.end() || !seq->Fresh(b, i->second)) return false;
+    s = g->second;
+    return true;
+  }
 };
 using BcP = std::shared_ptr<BlockCache>;
 BcP g_bc;  // render thread: the current t7 buffer's cache
@@ -189,6 +206,7 @@ struct Fetch {
   std::vector<Req> reqs;
   std::vector<UINT> off;  // staging byte offset of each request (UINT_MAX: past the buffer's end, zeros)
   int waits = 0;
+  uint32_t issued = 0;    // EmptySkip2: the instance buffer's write count when the copy was issued
 };
 Fetch g_fetch;
 constexpr UINT kFetchBytes = 16u << 20;
@@ -223,6 +241,7 @@ struct FastJob {
   int cascade = -1;
   uint64_t gen = 0;
   eskiplive::SkipP skip;
+  bool v2 = false;  // EmptySkip2: only current mirrors and blocks, real block signatures
 };
 using FastP = std::shared_ptr<FastJob>;
 // One MetaMaterial_Instancer2 item inside a captured chain (E9, ItemHook).
@@ -510,7 +529,10 @@ MirP MirFor(ID3D11Buffer* b, bool& copy) {
   }
   m->lastFrame = g_frame;
   ++m->uses;
-  if (!m->pending.load() && (!m->ready.load() || m->uses % kMirRefresh == 0)) copy = true, m->pending = true;
+  if (!m->pending.load() && (!m->ready.load() || m->uses % kMirRefresh == 0 || !m->Fresh())) {
+    copy = true, m->pending = true;
+    m->cseq.store(m->wseq.load(std::memory_order_acquire), std::memory_order_release);  // the copy is issued next
+  }
   return m;
 }
 // A mirror copy that will not reach the worker (capture dropped): the mirror may be copied again.
@@ -551,6 +573,9 @@ struct Shadow {  // DCS's last upload into one buffer (the buffer is a key only:
   uint64_t seq = 0;
 };
 Shadow g_list, g_cb10, g_cb11;  // render thread
+// EmptySkip2: the same three from every write the watch sees, with byte coverage in the watch's epoch (render thread)
+eskip2::Shadow g_v2List, g_v2Cb10, g_v2Cb11;
+uint64_t g_v2Seq = 0;
 uint64_t g_upSeq = 0, g_parseSeq = 0, g_jobIds = 0;
 MirP g_subMir;  // the last sub-object table mirror (render thread)
 FastP g_chainJob;    // the current chain's job (render thread); null: not sampled
@@ -577,6 +602,7 @@ double g_tscHz = 0;
 void ObsUpload(Ctx*, ID3D11Resource* r, const D3D11_BOX* b, const void* p) {
   using namespace fastp;
   if (!On() || !r || !p) return;
+  if (eskiplive::g_v2.load(std::memory_order_relaxed)) return;  // v2: the write watch sees these (V2OnWrite)
   Shadow* s = r == g_list.buf ? &g_list : r == g_cb10.buf ? &g_cb10 : r == g_cb11.buf ? &g_cb11 : nullptr;
   if (!s) {  // levers audit E2: DCS writing a table we mirror, or the instance buffer
     if (g_bc && r == static_cast<ID3D11Resource*>(g_bc->buf)) c_t7Writes.fetch_add(1, std::memory_order_relaxed), eskiplive::BumpData();
@@ -604,6 +630,89 @@ inline MirP FindMir(ID3D11Buffer* b) {
   return nullptr;
 }
 
+// ---------------------------------------------------------------------------
+// EmptySkip2 glue: the watch's callbacks and the chain's inputs (render thread)
+// ---------------------------------------------------------------------------
+// the watch's fixed input indices (eswatch::Watch)
+enum V2In : int { kInT3 = 0, kInT4, kInT8, kInSub, kInT7, kInT9, kInCb10, kInCb11, kInN };
+inline eskip2::Shadow* V2ShadowOf(int idx) {
+  using namespace fastp;
+  return idx == kInT9 ? &g_v2List : idx == kInCb10 ? &g_v2Cb10 : idx == kInCb11 ? &g_v2Cb11 : nullptr;
+}
+inline void V2MirStale(const void* r) {
+  for (auto& m : g_mirs)
+    if (static_cast<const void*>(m->buf) == r) m->wseq.fetch_add(1, std::memory_order_acq_rel);
+}
+// A write the watch saw into a watched input.
+void V2OnWrite(int idx, int role, int kind, UINT x0, UINT x1, const void* data) {
+  using namespace fastp;
+  const void* r = idx >= 0 && idx < eswatch::kMaxWatched ? eswatch::g_w[idx].r : nullptr;
+  if (!r) return;
+  if (role == eswatch::kTable) {  // the mirror is stale until a copy issued after this write is read
+    c_tableWrites.fetch_add(1, std::memory_order_relaxed);
+    V2MirStale(r);
+    eskiplive::BumpData();
+  } else if (role == eswatch::kInst) {  // the blocks it touches are stale until fetched again
+    c_t7Writes.fetch_add(1, std::memory_order_relaxed);
+    if (g_bc && g_bc->seq && static_cast<const void*>(g_bc->buf) == r) {
+      if (kind == eswatch::kUpdate || kind == eswatch::kCopy) g_bc->seq->Write(x0, x1);
+      else g_bc->seq->WriteAll();
+    }
+  } else if (eskip2::Shadow* s = V2ShadowOf(idx)) {
+    if (s->buf != r) s->Reset(r, eswatch::g_w[idx].bytes);
+    if (data && (kind == eswatch::kUpdate || kind == eswatch::kMapped)) s->Write(x0, x1, data, eswatch::Epoch(), ++g_v2Seq);
+    else s->Unknown();  // a GPU copy into it, a discard, a mapped write of unknown content
+  }
+}
+// The watch could not see some writes: nothing known before is trusted (shadows: their epoch is old now).
+void V2OnGap(const char*) {
+  eskiplive::BumpData();
+  for (auto& m : g_mirs) m->wseq.fetch_add(1, std::memory_order_acq_rel);
+  if (g_bc && g_bc->seq) g_bc->seq->WriteAll();
+}
+// A watched input is now another buffer (or watched for the first time): its writes meanwhile were not seen.
+inline void V2OnWatchChange(int idx, ID3D11Buffer* b) {
+  eskiplive::BumpData();
+  if (!b) return;
+  if (idx <= kInSub) V2MirStale(b);
+  else if (idx == kInT7) {
+    if (g_bc && g_bc->seq && g_bc->buf == b) g_bc->seq->WriteAll();
+  } else if (eskip2::Shadow* s = V2ShadowOf(idx)) s->Reset(b, Bytes(b));
+}
+// A block's v2 signature now (0: unknown): FNV of its t8 entry and instance words, for a block cached for this exact
+// entry with no write into it since its copy was issued; a block with no instances is its entry alone. Caller holds
+// fastp::g_dataLock (shared or exclusive); m8 is the t8 mirror the caller checked fresh (or the proof's gen covers it).
+inline uint64_t V2Sig(const BlockCache* bc, const Mir* m8, uint32_t b) {
+  if (!m8 || b >= m8->bytes.size() / sizeof(eoracle::Block)) return 0;
+  eoracle::Block blk;
+  memcpy(&blk, m8->bytes.data() + static_cast<size_t>(b) * sizeof blk, sizeof blk);
+  if (!blk.count) return eskip2::BlockSig(&blk, nullptr, 0);
+  if (!bc) return 0;
+  auto e = bc->ent.find(b);
+  uint64_t s = 0;
+  if (e == bc->ent.end() || memcmp(&e->second, &blk, sizeof blk) != 0 || !bc->FreshSig(b, s)) return 0;
+  return s;
+}
+// The chain's inputs into the watch; kArmed when the list (x entries), b10 and b11 are whole and current.
+inline int V2Inputs(ID3D11ShaderResourceView* const* sr, ID3D11Buffer* b9, ID3D11Buffer* const* cb, UINT x, BcP& bc) {
+  using namespace fastp;
+  ID3D11Buffer* own[4] = {BufOf(sr[3]), BufOf(sr[4]), BufOf(sr[8]), BufOf(sr[7])};
+  ID3D11Buffer* in[kInN] = {own[0], own[1], own[2], g_subMir ? g_subMir->buf : nullptr, own[3], b9, cb[0], cb[1]};
+  static const int kRole[kInN] = {eswatch::kTable, eswatch::kTable, eswatch::kTable, eswatch::kTable,
+                                  eswatch::kInst,  eswatch::kList,  eswatch::kCb10,  eswatch::kCb11};
+  for (int i = 0; i < kInN; ++i)
+    if (eswatch::Watch(i, in[i], kRole[i])) V2OnWatchChange(i, in[i]);
+  bc = g_bc && g_bc->buf == own[3] ? g_bc : nullptr;
+  int why = eskip::kArmed;
+  const uint64_t ep = eswatch::Epoch();
+  if (!b9 || !cb[0] || !cb[1] || !own[3]) why = eskip::kStale;
+  else if (g_v2List.buf != b9 || !g_v2List.Valid(ep, static_cast<size_t>(x) * 4)) why = eskip::kStale;
+  else if (g_v2Cb10.buf != cb[0] || !g_v2Cb10.Valid(ep, eoracle::kCb10Bytes)) why = eskip::kStale;
+  else if (g_v2Cb11.buf != cb[1] || !g_v2Cb11.Valid(ep, eoracle::kCb11Bytes)) why = eskip::kStale;
+  for (ID3D11Buffer* b : own) Rel(b);
+  return why;
+}
+
 // A Parse with blocks is dispatched (render thread, ObsDispatch): the CPU-side inputs, a job for the thread.
 FastP FastOnParse(Ctx* c, ID3D11ComputeShader* cs, UINT x, ID3D11ShaderResourceView* const* sr, bool captured) {
   using namespace fastp;
@@ -617,9 +726,25 @@ FastP FastOnParse(Ctx* c, ID3D11ComputeShader* cs, UINT x, ID3D11ShaderResourceV
   const bool fresh = g_list.seq > g_parseSeq;
   g_parseSeq = g_upSeq;
   // EmptySkip: arm this chain from its CPU inputs (a region proof of an earlier chain of the same cascade)
-  const bool listOk = fresh && g_list.bytes.size() >= static_cast<size_t>(x) * 4;
-  eskiplive::ArmChain(listOk ? reinterpret_cast<const uint32_t*>(g_list.bytes.data()) : nullptr, listOk ? x : 0, listOk,
-                      g_cb10.bytes, g_cb11.bytes);
+  const bool v2 = eskiplive::g_v2.load(std::memory_order_relaxed);
+  bool v2In = false;  // v2: the list, b10, b11 shadows are DCS's current bytes
+  if (v2) {
+    BcP bc;
+    const int inWhy = V2Inputs(sr, b9, cb, x, bc);
+    v2In = inWhy == eskip::kArmed;
+    const BlockCache* bcp = bc.get();
+    ID3D11Buffer* b8 = BufOf(sr[8]);
+    const MirP m8 = FindMir(b8);
+    Rel(b8);
+    const Mir* m8p = m8.get();
+    eskiplive::ArmChainV2(v2In ? reinterpret_cast<const uint32_t*>(g_v2List.bytes.data()) : nullptr, v2In ? x : 0, inWhy,
+                          g_v2Cb10.bytes, g_v2Cb11.bytes, &g_dataLock,
+                          [bcp, m8p](uint32_t b) { return V2Sig(bcp, m8p, b); });  // 0: unknown, not armed
+  } else {
+    const bool listOk = fresh && g_list.bytes.size() >= static_cast<size_t>(x) * 4;
+    eskiplive::ArmChain(listOk ? reinterpret_cast<const uint32_t*>(g_list.bytes.data()) : nullptr, listOk ? x : 0, listOk,
+                        g_cb10.bytes, g_cb11.bytes);
+  }
   const int skipCascade = eskiplive::g_on.load(std::memory_order_relaxed)
                               ? eskiplive::Cascade(eskiplive::g_pass.load(std::memory_order_relaxed)) : -1;
   FastP j;
@@ -631,10 +756,19 @@ FastP FastOnParse(Ctx* c, ID3D11ComputeShader* cs, UINT x, ID3D11ShaderResourceV
     j->obj = cs;
     j->listFresh = fresh;
     j->cascade = skipCascade, j->gen = eskiplive::g_dataGen.load(std::memory_order_acquire), j->skip = eskiplive::g_chainList;
-    if (fresh && g_list.bytes.size() >= static_cast<size_t>(x) * 4)
-      j->t9.assign(reinterpret_cast<const uint32_t*>(g_list.bytes.data()),
-                   reinterpret_cast<const uint32_t*>(g_list.bytes.data()) + x);
-    j->cb10 = g_cb10.bytes, j->cb11 = g_cb11.bytes;
+    j->v2 = v2;
+    if (v2) {  // the shadows the watch keeps (only when whole and current: else no CPU list, no proof)
+      if (v2In) {
+        j->t9.assign(reinterpret_cast<const uint32_t*>(g_v2List.bytes.data()),
+                     reinterpret_cast<const uint32_t*>(g_v2List.bytes.data()) + x);
+        j->cb10 = g_v2Cb10.bytes, j->cb11 = g_v2Cb11.bytes;
+      }
+    } else {
+      if (fresh && g_list.bytes.size() >= static_cast<size_t>(x) * 4)
+        j->t9.assign(reinterpret_cast<const uint32_t*>(g_list.bytes.data()),
+                     reinterpret_cast<const uint32_t*>(g_list.bytes.data()) + x);
+      j->cb10 = g_cb10.bytes, j->cb11 = g_cb11.bytes;
+    }
     ID3D11Buffer* b3 = BufOf(sr[3]);
     ID3D11Buffer* b4 = BufOf(sr[4]);
     ID3D11Buffer* b7 = BufOf(sr[7]);
@@ -708,6 +842,11 @@ void FastRun(FastJob& j, std::unordered_map<uint32_t, Sum>& sums, const BlockCac
     ReleaseSRWLockShared(&g_dataLock);
     return fail(6);
   }
+  // v2: a mirror with a write since its copy was issued is not DCS's table (a copy is asked at the next capture)
+  if (j.v2 && (!j.m3->Fresh() || !j.m4->Fresh() || !j.m8->Fresh() || !j.mSub->Fresh())) {
+    ReleaseSRWLockShared(&g_dataLock);
+    return fail(!j.mSub->Fresh() ? 6 : 2);
+  }
   if (sumsOf != j.bc.get()) sums.clear(), sumsOf = j.bc.get();
   eoracle::Tables tabs{};
   tabs.obj = reinterpret_cast<const eoracle::Obj*>(j.m3->bytes.data()), tabs.nObj = j.m3->bytes.size() / 64;
@@ -723,7 +862,9 @@ void FastRun(FastJob& j, std::unordered_map<uint32_t, Sum>& sums, const BlockCac
     const eoracle::Block& blk = blocks[b];
     const size_t need = static_cast<size_t>((std::min)(blk.count, 128u)) * 8;
     auto bi = j.bc->blocks.find(b);
-    if (bi == j.bc->blocks.end() || bi->second.size() < need) {
+    // v2: only a block fetched for this t8 entry with no write into it since the fetch was issued (else fetched again)
+    const bool v2Stale = j.v2 && !V2Sig(j.bc.get(), j.m8.get(), b);
+    if (bi == j.bc->blocks.end() || bi->second.size() < need || v2Stale) {
       ++j.missing;
       auto a = asked.find(b);
       if ((a == asked.end() || now - a->second > static_cast<uint64_t>(2 * g_tscHz)) && want.size() < 256)
@@ -746,7 +887,9 @@ void FastRun(FastJob& j, std::unordered_map<uint32_t, Sum>& sums, const BlockCac
       const uint32_t b = j.t9[g];
       if (b >= n8) continue;  // MakeProof: a listed block without its entry proves nothing
       eskip::BlockIn bi;
-      bi.id = b, bi.blk = blocks[b], bi.sig = 1;
+      bi.id = b, bi.blk = blocks[b], bi.sig = 1;  // v1 (research only: REVIEW-3 §4 TODO 1)
+      // v2: the signature Arm will compare (t8 entry + instance words, or the entry alone with no instances)
+      if (j.v2 && !(bi.sig = V2Sig(j.bc.get(), j.m8.get(), b))) continue;
       if (blocks[b].count) {
         auto si = sums.find(b);
         if (si == sums.end()) continue;
@@ -905,9 +1048,13 @@ uint64_t __fastcall ItemHook(void* mat, void* item, void* ctx, void* x) {
   const bool cap = ::eolive::g_cur >= 0 && g_cap[::eolive::g_cur].state == 1;
   const int capIx = ::eolive::g_cur;
   const uint32_t d0 = cap ? static_cast<uint32_t>(g_cap[capIx].draws.size()) : 0;
+  // EmptySkip2: the skipped records of this call are copied when it returns (nothing in between writes DCS's args)
+  const bool v2 = eskiplive::g_v2.load(std::memory_order_relaxed);
+  if (v2) eskiplive::BeforeItem();
   const uint64_t t0 = __rdtsc();
   const uint64_t r = g_orig(mat, item, ctx, x);
   const uint64_t dt = __rdtsc() - t0;
+  if (v2) eskiplive::AfterItem();
   g_item = prev;
   // the same capture still open: the item's draws are the ones added meanwhile
   if (cap && ::eolive::g_cur == capIx && g_cap[capIx].state == 1) {
@@ -1081,6 +1228,9 @@ void ObsDispatch(Ctx* c, ID3D11ComputeShader* hinted, UINT x, UINT y, UINT z) {
           eskiplive::BumpData();
           g_bc->buf = b7, b7->AddRef();
           g_bc->bytes = Bytes(b7);
+          g_bc->seq = std::make_shared<eskip2::BlockSeq>(g_bc->bytes);
+          // EmptySkip2: writes before now were not marked: nothing fetched before counts (a new cache has nothing)
+          g_bc->seq->WriteAll();
         }
         g_bcFrame = g_frame;
         p.bc = g_bc;
@@ -1175,6 +1325,7 @@ void LogTrace() {
 // vb_spread.h's counted draw (render thread; gap = DCS's time since our previous draw hook of the pass).
 void OnDraw(Ctx* c, ID3D11Device* d, ID3D11Buffer* args, UINT off, int pass, uint32_t gap) {
   if (fastp::g_chainJob) FastAtDraw(pass);
+  eskiplive::OnDrawV2(c, args, off, pass);  // EmptySkip2: the manager's args buffer, a seed read-back
   const void* skIm = eskiplive::g_lastValid ? eskiplive::g_lastIm : nullptr;  // EmptySkip: this draw's sub
   const int32_t skAoff = eskiplive::g_lastAoff;
   eskiplive::g_lastValid = false;
@@ -1263,6 +1414,7 @@ void IssueFetch(Ctx* c, ID3D11Device* d) {
     return;
   }
   g_fetch.off.assign(take.size(), UINT_MAX);
+  g_fetch.issued = bc->seq ? bc->seq->Now() : 0;  // every write numbered above it comes after these copies
   UINT dst = 0;
   size_t i = 0;
   uint64_t runs = 0;
@@ -1313,12 +1465,19 @@ void MissionReset() {
   fastp::g_subMir = nullptr;
   fastp::g_chainJob = nullptr;
   fastp::g_list = fastp::Shadow{}, fastp::g_cb10 = fastp::Shadow{}, fastp::g_cb11 = fastp::Shadow{};
+  // EmptySkip2: DCS's managers and buffers are new; the watch lets go of the old ones (re-watched at the next chain)
+  eskiplive::g_argsOf.Forget(), eskiplive::g_loc.Forget();
+  eswatch::UnwatchAll();
+  fastp::g_v2List = eskip2::Shadow{}, fastp::g_v2Cb10 = eskip2::Shadow{}, fastp::g_v2Cb11 = eskip2::Shadow{};
 }
 inline void NoteMissionEvent() { g_missionReq.store(true, std::memory_order_release); }
 
 void FrameStep(Ctx* c, uint64_t frame) {
   itemt::g_rtTid = GetCurrentThreadId();
   if (g_missionReq.exchange(false, std::memory_order_acq_rel)) MissionReset();
+  // EmptySkip2: the write watch (in, checked), the read-backs judged, this frame's staging slot
+  if (!eswatch::g_onWrite) eswatch::g_onWrite = &V2OnWrite, eswatch::g_onGap = &V2OnGap;
+  eskiplive::FrameStepV2(c, frame != g_frame);
   asubg::WithdrawTp();
   if (g_upWithdrawReq.exchange(false)) asubg::WithdrawUpload();  // the toggle points never stay in across a top-level pass begin (graphics passes arm their own)
   if (frame != g_frame && On()) trace::OnFrame();
@@ -1470,6 +1629,7 @@ void FillMirror(MirP& m, Copy& k, Agg& a) {
     }
     AcquireSRWLockExclusive(&fastp::g_dataLock);  // the fast proof's thread reads the bytes
     m->bytes.swap(b);
+    m->vseq.store(m->cseq.load(std::memory_order_acquire), std::memory_order_release);  // v2: current as of the issue
     ReleaseSRWLockExclusive(&fastp::g_dataLock);
     m->ready = true;
   }
@@ -1634,7 +1794,7 @@ void TakeFetch(Agg& a) {
   BcP bc = g_fetch.bc;
   AcquireSRWLockExclusive(&fastp::g_dataLock);  // the fast proof's thread reads the cache
   if (bc) {
-    if (bc->words > kBcMaxWords) bc->blocks.clear(), bc->words = 0;
+    if (bc->words > kBcMaxWords) bc->blocks.clear(), bc->sig.clear(), bc->issued.clear(), bc->words = 0;
     for (size_t i = 0; i < g_fetch.reqs.size(); ++i) {
       const Req& r = g_fetch.reqs[i];
       const size_t n = (std::min)(r.count, 128u);
@@ -1648,10 +1808,13 @@ void TakeFetch(Agg& a) {
       auto it = bc->blocks.find(r.block);
       if (it != bc->blocks.end()) {  // a re-read of a cached block (levers audit E2): compared
         ++a.blocksRechecked;
-        if (it->second != w) ++a.blocksChanged, eskiplive::BumpData();
+        // v2: the block's own signature carries a change (BumpData would void every cascade's proof)
+        if (it->second != w) ++a.blocksChanged, (eskiplive::g_v2.load() ? void() : eskiplive::BumpData());
         bc->words -= it->second.size();
       }
       bc->words += w.size();
+      bc->sig[r.block] = eskip2::BlockSig(&r.ent, w.data(), w.size());
+      bc->issued[r.block] = g_fetch.issued;
       bc->blocks[r.block] = std::move(w);
       bc->ent[r.block] = r.ent;
       bc->asked.erase(r.block);
