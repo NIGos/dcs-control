@@ -2595,6 +2595,12 @@ Test("GitHub #65: a VR profile with Quad Views off and none of our OpenXR layers
     Require(Chain(panel) == "XR_APILAYER_XRFrameBridge_diagnostic" && panel.LaunchEnvironment[OwnQv] == "1", "headset panel (OFXR): " + Chain(panel));
     var fg = Build(issue with { FrameGen = FrameGeneration.Nvidia });
     Require(Chain(fg) == "XR_APILAYER_XRFrameBridge_diagnostic" && fg.LaunchEnvironment[OwnQv] == "1", "frame generation (OFXR): " + Chain(fg));
+    // The page promises normal stereo there, so DCS's own quad view option goes off too: on the Pimax route the runtime
+    // would otherwise still give DCS Pimax's quad views. Owned, so Back to stock DCS puts true back.
+    LuaValueChange? QuadOption(ApplyPlan p) => p.Files.Where(f => f.Path == options).SelectMany(f => f.LuaChanges ?? []).FirstOrDefault(c => c.Path == "VR.openxr_quadView");
+    foreach (var (name, built) in new[] { ("frame generation", fg), ("headset panel", panel), ("head pose", withHeadPose) })
+        Require(QuadOption(built) is { } change && change.InstalledRaw == "false" && change.PreviousRaw == "true", $"{name}: openxr_quadView {QuadOption(built)?.InstalledRaw ?? "(unchanged)"}");
+    Require(QuadOption(withoutHeadPose) is null, "no layer of ours: DCS's quad view option is left as it is");
     // VectorXR's head rotation kept: VectorXR is loaded explicitly, so the chain is not empty.
     Make("own-qv/vxr/layer.dll", "fixture layer");
     var vxrManifest = Make("own-qv/vxr/vectorxr.json", "{\"file_format_version\":\"1.0.0\",\"api_layer\":{\"name\":\"" + VectorXr.LayerName + "\",\"library_path\":\".\\\\layer.dll\",\"api_version\":\"1.1\",\"implementation_version\":\"1\",\"description\":\"fixture\",\"disable_environment\":\"" + VectorXr.DisableVariable + "\"}}");
@@ -2627,6 +2633,31 @@ Test("GitHub #65: a VR profile with Quad Views off and none of our OpenXR layers
     Require(service.OwnQuadViews(issue, inventory with { Layers = [Qv(true)] }) == (false, true) && service.OwnQuadViews(issue, inventory) == (false, false)
         && service.OwnQuadViews(issue, inventory with { Layers = [Qv(false)] }) == (false, false) && service.OwnQuadViews(issue with { FrameGen = FrameGeneration.Nvidia }, inventory with { Layers = [Qv(true)] }) == (true, true),
         "registered and on; none; turned off in Windows; frame generation turns it off");
+});
+Test("Quad Views off: the page's summary says what the planner does (normal stereo, the pilot's own, Pimax's own) (Node)", () =>
+{
+    // app.js's line as written (featureSummary's Quad Views off case), run with the backend's ownQuadViews facts.
+    var app = File.ReadAllText(Path.Combine(workspace, "src/DcsVr.App/ui/app.js"));
+    var line = System.Text.RegularExpressions.Regex.Match(app, @"^\s*if \(p\.quadViews === 'None'\) \{ const own = state\?\.ownQuadViews;.*\}$", System.Text.RegularExpressions.RegexOptions.Multiline);
+    Require(line.Success, "featureSummary's Quad Views off line");
+    var script = "let state; function summary(p) {\n" + line.Value + "\n return null; }\nconst out = [];"
+        + " for (const [off, installed, runtime] of [[true,false,'Pimax'],[true,true,'SteamVR'],[false,true,'Pimax'],[false,false,'Pimax'],[false,false,'SteamVR']]) {"
+        + " state = {ownQuadViews:{off, installed}}; out.push(summary({quadViews:'None', runtime})); } process.stdout.write(JSON.stringify(out));";
+    ProcessStartInfo start = new("node") { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true };
+    start.ArgumentList.Add("-e"); start.ArgumentList.Add(script);
+    Process node;
+    try { node = Process.Start(start)!; }
+    catch (System.ComponentModel.Win32Exception) { Skip("node is not on PATH"); return; }
+    using (node)
+    {
+        var output = node.StandardOutput.ReadToEndAsync(); var error = node.StandardError.ReadToEndAsync();
+        if (!node.WaitForExit(30000)) { node.Kill(true); throw new Exception("node timed out"); }
+        Require(node.ExitCode == 0, "node: " + error.Result);
+        var texts = System.Text.Json.JsonDocument.Parse(output.Result).RootElement.EnumerateArray().Select(e => e.GetString()).ToArray();
+        string[] expected = ["Off · normal stereo rendering", "Off · normal stereo rendering", "Off · your own Quad Views stays on",
+            "Off · Pimax's own Quad Views is used if it is on in Pimax Play", "Off · your own Quad Views, if installed, stays as it is"];
+        Require(texts.SequenceEqual(expected), string.Join(" / ", texts));
+    }
 });
 Test("Profile launches skip the DCS launcher, whose restart loses the profile process", () =>
 {
