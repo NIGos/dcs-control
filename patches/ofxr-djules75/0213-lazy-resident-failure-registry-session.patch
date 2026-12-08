@@ -1,0 +1,489 @@
+Audit 2026-12-08 (I2, M7, M8, DCS Control): the lazy runtime swapchains' make-resident (0181) and the VRAM registry
+(0180).
+
+I2: with lazy_runtime_evict_ms, a make-resident that failed (refused, or its 2 s wait ran out) left the runtime
+swapchain Evicted, and every later catch-up or lazy translation enqueued it again and waited 2 s, frame after frame.
+Now a make-resident whose wait ran out keeps its fence value and is polled, never enqueued again (resident once it
+passes, record 17 c=1); one that failed leaves the swapchain unavailable at once, one record 18, and
+reclaim_lazy_runtimes gives the runtime swapchain back as soon as nothing names, pins or copies into it and its
+pending make-resident has passed (whether eviction runs or not), so the next frame naming the swapchain makes a new
+one, resident. Eviction stays off for the session after a failure, as before. Tests only:
+XRFG_TEST_LAZY_RESIDENT_FAIL=<n> makes the next n make-residents fail (E_OUTOFMEMORY, nothing enqueued).
+Test: xrfg_layer_d3d11_bridge_resident_fail (the vram-levers run with 50 failures: one record 18, the runtime
+swapchain given back and made again after it; the call chain's fall-back loses exactly one pass-through frame,
+the failed one: the old code lost every frame until the test's failures ran out).
+
+M7: vram_registry.hpp gave lazy_runtime_evict_ms's range as 1000-600000; the reader takes 100-600000.
+
+M8: the registry removed an entry only at xrDestroySwapchain. Swapchains a session still had at xrDestroySession (the
+application's own, a lazy runtime swapchain not given back) are destroyed by the runtime with it and stayed counted as
+live in every later summary. Entries now carry their session; a destroyed session's are removed with a record 21
+each (Registry::remove_session). Test: the vram-levers run (and the resident-fail one) end with as many records 21 as
+records 20, and xrfg_layer_d3d11_bridge_registry_session leaves the named swapchain to xrDestroySession
+(XRFG_TEST_IMPLICIT_SWAPCHAIN_DESTROY, call chain): 8 made, 8 given back (the old code: 7).
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index a063e15..77a0539 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -1995,6 +1995,35 @@ if(WIN32 AND XRFG_BUILD_LAYER)
+                 "-DEXPECT_VRAM_LEVERS=ON"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_lazy_history.cmake")
+         set_tests_properties(xrfg_layer_d3d11_bridge_vram_levers PROPERTIES TIMEOUT 60)
++        # DCS Control (0213): the same with every make-resident failing: one
++        # record 18, the runtime swapchain given back and made again.
++        add_test(
++            NAME xrfg_layer_d3d11_bridge_resident_fail
++            COMMAND "${CMAKE_COMMAND}"
++                "-DLAYER_DLL=$<TARGET_FILE:XR_APILAYER_XRFrameBridge_diagnostic>"
++                "-DCALL_CHAIN=$<TARGET_FILE:xrfg_layer_call_chain>"
++                "-DPIPELINE_INI=${CMAKE_CURRENT_SOURCE_DIR}/tests/ofxr_bridge_d3d11_bridge_vram_levers.ini"
++                "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/d3d11-bridge-resident-fail"
++                "-DEXPECT_LAZY=ON"
++                "-DEXPECT_VRAM_LEVERS=ON"
++                "-DRESIDENT_FAIL=50"
++                -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_lazy_history.cmake")
++        set_tests_properties(xrfg_layer_d3d11_bridge_resident_fail PROPERTIES TIMEOUT 120)
++        # DCS Control (0213): the vram-levers run with the named swapchain
++        # left to xrDestroySession: the registry still ends with every
++        # runtime swapchain given back (record 21 per record 20).
++        add_test(
++            NAME xrfg_layer_d3d11_bridge_registry_session
++            COMMAND "${CMAKE_COMMAND}"
++                "-DLAYER_DLL=$<TARGET_FILE:XR_APILAYER_XRFrameBridge_diagnostic>"
++                "-DCALL_CHAIN=$<TARGET_FILE:xrfg_layer_call_chain>"
++                "-DPIPELINE_INI=${CMAKE_CURRENT_SOURCE_DIR}/tests/ofxr_bridge_d3d11_bridge_vram_levers.ini"
++                "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/d3d11-bridge-registry-session"
++                "-DEXPECT_LAZY=ON"
++                "-DEXPECT_VRAM_LEVERS=ON"
++                "-DIMPLICIT_DESTROY=ON"
++                -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_lazy_history.cmake")
++        set_tests_properties(xrfg_layer_d3d11_bridge_registry_session PROPERTIES TIMEOUT 60)
+         # DCS Control (0146): a pair refused as busy after the lazy runtime
+         # swapchain was given back: with [ofxr] reset_prime_private=1 the
+         # frame is primed on the private swapchains and nothing is made
+diff --git a/include/xrfg/vram_registry.hpp b/include/xrfg/vram_registry.hpp
+index e905abf..69c3bf0 100644
+--- a/include/xrfg/vram_registry.hpp
++++ b/include/xrfg/vram_registry.hpp
+@@ -28,7 +28,9 @@
+ //        focus) and image count (16-31); b= the images' bytes; c= the
+ //        process's usage after minus before, bytes, as a signed 64-bit value.
+ //      result=21 one given back: a= category and role; b= its bytes; c= the
+-//        handle.
++//        handle. DCS Control (0213): also one for each swapchain its session
++//        still had at xrDestroySession (destroyed with the session, never by
++//        xrDestroySwapchain): before, those stayed counted as live.
+ //      result=22 a bracketed creation: dur_us= its time; a= category and role;
+ //        b= 0; c= the measured delta as result=20's.
+ //      result=23 summary, one per category with anything live or ever made:
+@@ -39,7 +41,7 @@
+ //        (32-63); b= every live counted byte; c= the summary's number.
+ //    Parser: tools\rig\vram_registry.py.
+ //
+-// 2. `[ofxr] lazy_runtime_evict_ms` (0 = off, the default; 1000-600000): a lazy
++// 2. `[ofxr] lazy_runtime_evict_ms` (0 = off, the default; 100-600000): a lazy
+ //    runtime swapchain no frame has named for that long is Evicted
+ //    (ID3D12Device::Evict) instead of being given back after
+ //    lazy_runtime_reclaim_ms, and made resident again
+@@ -47,10 +49,16 @@
+ //    runtime or a copy touches an image) when a frame names it again. Contents
+ //    are kept by Evict, so the image is the same. Records d3d11_bridge
+ //    result=16 (evicted: a= the swapchain, b= images, c= ms unused), 17 (made
+-//    resident: dur_us= until its fence, a= the swapchain, b= images), 18 (a
+-//    failure: a= the swapchain, b= the HRESULT, c= 1 Evict, 2 make resident,
+-//    3 its fence timed out): after one, eviction is off for the session and
+-//    the swapchain is given back as before (the kill path).
++//    resident: dur_us= until its fence, a= the swapchain, b= images; c= 0,
++//    or 1 where a make-resident whose wait ran out was found passed later,
++//    DCS Control 0213), 18 (a failure: a= the swapchain, b= the HRESULT, c=
++//    1 Evict, 2 make resident, 3 its fence timed out): after one, eviction
++//    is off for the session and the swapchain is given back as before (the
++//    kill path). DCS Control (0213): one record 18 per failure: a runtime
++//    swapchain whose make-resident failed is not made resident again (a
++//    pending one's fence is polled, never enqueued again, never waited on
++//    again); it is given back as soon as nothing holds it, and the next frame
++//    naming its swapchain makes a new one (records 10, then 9).
+ //
+ // 3. `[ofxr] residency_priority=1` (off by default): the composed swapchain's
+ //    and the private rings' images get D3D12_RESIDENCY_PRIORITY_HIGH
+@@ -73,6 +81,8 @@
+ #include <mutex>
+ #include <span>
+ #include <unordered_map>
++#include <utility>
++#include <vector>
+ 
+ #include "xrfg/bridge_flight_logger.hpp"
+ 
+@@ -196,12 +206,13 @@ public:
+         std::scoped_lock lock(mutex_);
+         return usage_locked().CurrentUsage;
+     }
++    // `session`: the handle of the session the swapchain belongs to (0213).
+     void add(std::uint64_t key, Category category, std::uint32_t role, std::uint32_t images,
+-        std::uint64_t bytes, std::int64_t measured, std::uint64_t duration_us) noexcept {
++        std::uint64_t bytes, std::int64_t measured, std::uint64_t duration_us, std::uint64_t session = 0) noexcept {
+         try {
+             {
+                 std::scoped_lock lock(mutex_);
+-                live_[key] = Entry{category, role, bytes};
++                live_[key] = Entry{category, role, bytes, session};
+                 ++made_[index(category)];
+                 measured_[index(category)] += measured;
+             }
+@@ -228,6 +239,32 @@ public:
+         } catch (...) {
+         }
+     }
++    // DCS Control (0213): a session destroyed: every swapchain of it still
++    // live went with it (record 21 for each). How many.
++    std::size_t remove_session(std::uint64_t session) noexcept {
++        std::size_t removed = 0;
++        try {
++            std::vector<std::pair<std::uint64_t, Entry>> gone;
++            {
++                std::scoped_lock lock(mutex_);
++                for (auto found = live_.begin(); found != live_.end();) {
++                    if (found->second.session == session) {
++                        gone.emplace_back(found->first, found->second);
++                        found = live_.erase(found);
++                    } else {
++                        ++found;
++                    }
++                }
++            }
++            for (const auto& [key, entry] : gone) {
++                bridge_flight_logger().event(BridgeFlightOperation::vram_status, 21,
++                    packed_category(entry.category, entry.role), entry.bytes, key);
++            }
++            removed = gone.size();
++        } catch (...) {
++        }
++        return removed;
++    }
+     void bracketed(Category category, std::uint32_t role, std::int64_t measured, std::uint64_t duration_us) noexcept {
+         try {
+             {
+@@ -289,6 +326,7 @@ private:
+         Category category{};
+         std::uint32_t role{};
+         std::uint64_t bytes{};
++        std::uint64_t session{}; // DCS Control (0213)
+     };
+     [[nodiscard]] static std::size_t index(Category category) noexcept {
+         const auto value = static_cast<std::size_t>(category);
+@@ -351,7 +389,7 @@ private:
+ // The keys of items 2 and 3, read from the layer's ini like its other [ofxr]
+ // keys (implicit_layer.cpp).
+ 
+-// 0: off (the default). Otherwise 1000-600000 ms; out of range is off.
++// 0: off (the default). Otherwise 100-600000 ms; out of range is off.
+ [[nodiscard]] inline std::uint32_t read_lazy_runtime_evict_ms(const std::filesystem::path& module_directory) noexcept {
+     try {
+         if (module_directory.empty()) {
+diff --git a/src/layer/openxr_layer.cpp b/src/layer/openxr_layer.cpp
+index f959a08..a767a96 100644
+--- a/src/layer/openxr_layer.cpp
++++ b/src/layer/openxr_layer.cpp
+@@ -1297,6 +1297,10 @@ struct SessionState {
+     Microsoft::WRL::ComPtr<ID3D12Fence> residency_fence;
+     std::atomic<std::uint64_t> residency_fence_value{0};
+     std::atomic<bool> lazy_evict_killed{false};
++    // DCS Control (0213): tests only (XRFG_TEST_LAZY_RESIDENT_FAIL=<n> set
++    // when the bridge is set up): the next n EnqueueMakeResident calls of
++    // lazy_make_resident_locked fail (E_OUTOFMEMORY) without being made.
++    std::atomic<std::uint32_t> test_resident_failures{0};
+     // DCS Control (0182): `[ofxr] residency_priority`.
+     bool residency_priority{};
+     // DCS VR Control (0008): the runtime's visibility mask per view of
+@@ -3715,6 +3719,15 @@ struct SwapchainState {
+         // DCS Control (0181): the runtime images are Evicted (not resident
+         // on the session's device): made resident before any use.
+         bool evicted{};
++        // DCS Control (0213): the residency fence value of a make-resident
++        // whose bounded wait ran out (0: none): polled, never enqueued again;
++        // and a make-resident failed (refused, or that wait ran out): the
++        // runtime swapchain is not used again, and reclaim_lazy_runtimes
++        // gives it back (once nothing names, pins or copies into it, and its
++        // pending make-resident has passed), so the next frame naming the
++        // swapchain makes a new one. Until then each use fails at once.
++        std::uint64_t resident_value{};
++        bool resident_failed{};
+     } lazy;
+     std::mutex lazy_mutex;
+ };
+@@ -3755,7 +3768,8 @@ XRAPI_ATTR XrResult XRAPI_CALL vram_create_swapchain(
+         }
+         registry.add(handle_value(*swapchain), category, role, count, bytes,
+             static_cast<std::int64_t>(after) - static_cast<std::int64_t>(before),
+-            static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(duration).count()));
++            static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(duration).count()),
++            handle_value(session));
+     } catch (...) {
+     }
+     return result;
+@@ -7571,6 +7585,14 @@ XrResult layer_create_session_impl(
+                     IID_PPV_ARGS(state->residency_fence.GetAddressOf())))) {
+                 state->lazy_runtime_evict = std::chrono::milliseconds(0);
+             }
++            {
++                // DCS Control (0213): see SessionState::test_resident_failures.
++                wchar_t failures[16]{};
++                if (GetEnvironmentVariableW(L"XRFG_TEST_LAZY_RESIDENT_FAIL", failures, 16) != 0) {
++                    const long count = std::wcstol(failures, nullptr, 10);
++                    state->test_resident_failures = count > 0 && count < 1000 ? static_cast<std::uint32_t>(count) : 0U;
++                }
++            }
+             bridge_binding.device = state->d3d12_device.Get();
+             bridge_binding.queue = state->d3d12_queue.Get();
+             // Whatever the application chained after its binding stays
+@@ -8051,6 +8073,13 @@ XrResult layer_destroy_session_impl(XrSession session) {
+     }
+     if (XR_SUCCEEDED(result)) {
+         forget_private_images(); // DCS Control (0090)
++        // DCS Control (0213): the swapchains the session still had (the
++        // application's own, a lazy runtime swapchain not given back) were
++        // destroyed with it, never through xrDestroySwapchain: out of the
++        // VRAM registry too, or its summaries counted them live for ever.
++        if (xrfg::vram::registry_on()) {
++            static_cast<void>(xrfg::vram::registry().remove_session(handle_value(session)));
++        }
+     }
+     return result;
+ }
+@@ -10375,6 +10404,8 @@ using OwnedCompositionLayer = std::variant<
+         state.lazy.runtime = handle;
+         state.lazy.runtime_images = std::move(images);
+         state.lazy.evicted = false; // DCS Control (0181)
++        state.lazy.resident_value = 0; // DCS Control (0213)
++        state.lazy.resident_failed = false;
+         state.lazy.unwaited = false;
+         state.lazy.released_any = false; // DCS Control (0042)
+         ++state.lazy.creations;
+@@ -10410,12 +10441,34 @@ using OwnedCompositionLayer = std::variant<
+ // (bounded, 2 s). False: they may still not be resident; the caller treats
+ // the swapchain as not available this time (as a creation that failed), and
+ // eviction is off for the session (the kill path). lazy_mutex held.
++// DCS Control (0213): once per runtime swapchain. A make-resident whose wait
++// ran out is not enqueued again: its fence is polled (resident once it
++// passes); one that failed (or timed out and has not passed) leaves the
++// swapchain unavailable at once, without another 2 s wait, until
++// reclaim_lazy_runtimes gives it back and a frame makes a new one. Before,
++// every catch-up and lazy translation enqueued again and waited 2 s, frame
++// after frame (lazy.evicted stayed set). One record 18 per failure.
+ [[nodiscard]] bool lazy_make_resident_locked(SwapchainState& state) noexcept {
+     if (!state.lazy.evicted) {
+         return true;
+     }
+     SessionState& session = *state.session;
+     const auto started = std::chrono::steady_clock::now();
++    if (state.lazy.resident_value != 0) {
++        if (session.residency_fence &&
++            session.residency_fence->GetCompletedValue() >= state.lazy.resident_value) {
++            state.lazy.resident_value = 0;
++            state.lazy.resident_failed = false;
++            state.lazy.evicted = false;
++            xrfg::bridge_flight_logger().timed_event(xrfg::BridgeFlightOperation::d3d11_bridge, 17, 0,
++                handle_value(state.handle), state.lazy.runtime_images.size(), 1);
++            return true;
++        }
++        return false;
++    }
++    if (state.lazy.resident_failed) {
++        return false;
++    }
+     HRESULT result = E_FAIL;
+     std::uint64_t stage = 2;
+     try {
+@@ -10428,8 +10481,14 @@ using OwnedCompositionLayer = std::variant<
+             SUCCEEDED(session.d3d12_device.As(&device))) {
+             const std::uint64_t value =
+                 session.residency_fence_value.fetch_add(1, std::memory_order_relaxed) + 1;
+-            result = device->EnqueueMakeResident(D3D12_RESIDENCY_FLAG_NONE,
+-                static_cast<UINT>(objects.size()), objects.data(), session.residency_fence.Get(), value);
++            // DCS Control (0213): tests only (test_resident_failures).
++            std::uint32_t failures = session.test_resident_failures.load(std::memory_order_relaxed);
++            const bool test_failure = failures != 0 &&
++                session.test_resident_failures.compare_exchange_strong(failures, failures - 1);
++            result = test_failure
++                ? E_OUTOFMEMORY
++                : device->EnqueueMakeResident(D3D12_RESIDENCY_FLAG_NONE,
++                      static_cast<UINT>(objects.size()), objects.data(), session.residency_fence.Get(), value);
+             if (SUCCEEDED(result) && session.residency_fence->GetCompletedValue() < value) {
+                 stage = 3;
+                 HANDLE event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+@@ -10438,6 +10497,8 @@ using OwnedCompositionLayer = std::variant<
+                     : session.residency_fence->SetEventOnCompletion(value, event);
+                 if (SUCCEEDED(result) && WaitForSingleObject(event, 2000) != WAIT_OBJECT_0) {
+                     result = HRESULT_FROM_WIN32(WAIT_TIMEOUT);
++                    // DCS Control (0213): polled from here, never enqueued again.
++                    state.lazy.resident_value = value;
+                 }
+                 if (event != nullptr) {
+                     CloseHandle(event);
+@@ -10449,6 +10510,7 @@ using OwnedCompositionLayer = std::variant<
+     }
+     if (FAILED(result)) {
+         session.lazy_evict_killed.store(true, std::memory_order_relaxed);
++        state.lazy.resident_failed = true; // DCS Control (0213)
+         xrfg::bridge_flight_logger().event(xrfg::BridgeFlightOperation::d3d11_bridge, 18,
+             handle_value(state.handle), static_cast<std::uint64_t>(static_cast<std::uint32_t>(result)), stage);
+         return false;
+@@ -19599,10 +19661,12 @@ void reclaim_lazy_runtimes(
+             std::scoped_lock lazy_lock(entry.lazy_state->lazy_mutex);
+             const auto& lazy = entry.lazy_state->lazy;
+             // 0142: a pinned one is due too, for result=15.
++            // DCS Control (0213): and one whose make-resident failed, at once.
+             any_due = any_due ||
+                 (lazy.runtime != XR_NULL_HANDLE &&
+-                 (evicting ? !lazy.evicted && now - lazy.last_used >= state->lazy_runtime_evict
+-                           : now - lazy.last_used >= state->lazy_runtime_reclaim));
++                 (lazy.resident_failed ||
++                  (evicting ? !lazy.evicted && now - lazy.last_used >= state->lazy_runtime_evict
++                            : now - lazy.last_used >= state->lazy_runtime_reclaim)));
+         }
+         if (!any_due) {
+             return;
+@@ -19645,11 +19709,22 @@ void reclaim_lazy_runtimes(
+                     }
+                     continue;
+                 }
+-                if (evicting) {
++                // DCS Control (0213): a runtime swapchain whose make-resident
++                // failed is given back as soon as nothing holds it (its
++                // pending make-resident passed too), whether eviction runs or
++                // not and however recently a frame named it: the next frame
++                // naming the swapchain makes a new one, resident.
++                const bool resident_failed = lazy.runtime != XR_NULL_HANDLE && lazy.resident_failed;
++                if (resident_failed && lazy.resident_value != 0 &&
++                    (!state->residency_fence ||
++                     state->residency_fence->GetCompletedValue() < lazy.resident_value)) {
++                    continue;
++                }
++                if (evicting && !resident_failed) {
+                     continue;
+                 }
+                 if (lazy.runtime == XR_NULL_HANDLE ||
+-                    now - lazy.last_used < state->lazy_runtime_reclaim) {
++                    (!resident_failed && now - lazy.last_used < state->lazy_runtime_reclaim)) {
+                     continue;
+                 }
+                 idle_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+@@ -19669,6 +19744,9 @@ void reclaim_lazy_runtimes(
+                     lazy.runtime = XR_NULL_HANDLE;
+                     lazy.runtime_images.clear();
+                     lazy.unwaited = false;
++                    lazy.evicted = false; // DCS Control (0213)
++                    lazy.resident_value = 0;
++                    lazy.resident_failed = false;
+                 }
+             }
+             if (runtime == XR_NULL_HANDLE) {
+diff --git a/tests/layer_call_chain.cpp b/tests/layer_call_chain.cpp
+index 2995747..4694051 100644
+--- a/tests/layer_call_chain.cpp
++++ b/tests/layer_call_chain.cpp
+@@ -5773,9 +5773,15 @@ int call_chain_main(int argc, char** argv) {
+                 stale_checks += skipped ? 1 : 0;
+             }
+         }
++        // DCS Control (0213): XRFG_TEST_IMPLICIT_SWAPCHAIN_DESTROY=1 leaves the
++        // named colour swapchain to xrDestroySession (the runtime destroys it
++        // with the session), as an application may.
++        wchar_t implicit_destroy[4]{};
++        const bool keep_swapchain = GetEnvironmentVariableW(
++            L"XRFG_TEST_IMPLICIT_SWAPCHAIN_DESTROY", implicit_destroy, 4) != 0 && implicit_destroy[0] == L'1';
+         const bool teardown_succeeded =
+             XR_SUCCEEDED(end_session(session)) &&
+-            XR_SUCCEEDED(destroy_swapchain(swapchain)) &&
++            (keep_swapchain || XR_SUCCEEDED(destroy_swapchain(swapchain))) &&
+             (depth_swapchain == XR_NULL_HANDLE ||
+              XR_SUCCEEDED(destroy_swapchain(depth_swapchain))) &&
+             (unused_swapchain == XR_NULL_HANDLE ||
+@@ -5817,6 +5823,14 @@ int call_chain_main(int argc, char** argv) {
+             g_bridge_named_checks.load(std::memory_order_relaxed);
+         const std::uint32_t named_stale =
+             g_bridge_named_stale.load(std::memory_order_relaxed);
++        // DCS Control (0213): with XRFG_TEST_LAZY_RESIDENT_FAIL the fall-back's
++        // first frame finds its runtime swapchain's make-resident failed and
++        // goes down without it; the runtime swapchain is given back and the
++        // next frame makes a new one: one pass-through frame fewer, no more
++        // (the old code retried and failed every frame).
++        wchar_t resident_fail[16]{};
++        const int resident_lost = GetEnvironmentVariableW(
++            L"XRFG_TEST_LAZY_RESIDENT_FAIL", resident_fail, 16) != 0 ? 1 : 0;
+         const int expected_deferred = g_unsubmitted_mode ? 10
+             : g_bridge_fallback_mode ? 6
+             : 5;
+@@ -5826,7 +5840,7 @@ int call_chain_main(int argc, char** argv) {
+              // DCS VR Control (0008): the real frames came through.
+              current_hits + 2 >= generated_frames && current_hits >= 3 &&
+              (!g_bridge_fallback_mode ||
+-              (passthrough_frames >= 4 && named_checks >= 4)));
++              (passthrough_frames + resident_lost >= 4 && static_cast<int>(named_checks) + resident_lost >= 4)));
+         const bool valid = frame_sequence_succeeded && teardown_succeeded &&
+             (off_thread == 0 || g_vulkan_mode) && pixel_failures == 0 &&
+             budget_valid && unsubmitted_valid && deferral_valid &&
+diff --git a/tests/layer_lazy_history.cmake b/tests/layer_lazy_history.cmake
+index 1f9c7c8..df99201 100644
+--- a/tests/layer_lazy_history.cmake
++++ b/tests/layer_lazy_history.cmake
+@@ -23,6 +23,20 @@ file(COPY "${PIPELINE_INI}" DESTINATION "${WORK_DIR}")
+ get_filename_component(pipeline_ini_name "${PIPELINE_INI}" NAME)
+ file(RENAME "${WORK_DIR}/${pipeline_ini_name}" "${WORK_DIR}/ofxr_bridge.ini")
+ 
++# DCS Control (0213): RESIDENT_FAIL=<n> (with EXPECT_VRAM_LEVERS): the layer's
++# next n make-residents fail (XRFG_TEST_LAZY_RESIDENT_FAIL, tests only).
++if(DEFINED RESIDENT_FAIL)
++    set(ENV{XRFG_TEST_LAZY_RESIDENT_FAIL} "${RESIDENT_FAIL}")
++else()
++    unset(ENV{XRFG_TEST_LAZY_RESIDENT_FAIL})
++endif()
++# DCS Control (0213): IMPLICIT_DESTROY=ON: the call chain leaves the named
++# swapchain to xrDestroySession (XRFG_TEST_IMPLICIT_SWAPCHAIN_DESTROY).
++if(IMPLICIT_DESTROY)
++    set(ENV{XRFG_TEST_IMPLICIT_SWAPCHAIN_DESTROY} "1")
++else()
++    unset(ENV{XRFG_TEST_IMPLICIT_SWAPCHAIN_DESTROY})
++endif()
+ get_filename_component(layer_name "${LAYER_DLL}" NAME)
+ execute_process(
+     COMMAND "${CALL_CHAIN}"
+@@ -122,6 +136,36 @@ if(EXPECT_VRAM_LEVERS)
+     list(LENGTH evicted evicted_count)
+     string(REGEX MATCHALL "op=d3d11_bridge result=17 dur_us=[0-9]+ a=${named_handle} b=[0-9]+ " resident "${contents}")
+     list(LENGTH resident resident_count)
++    # DCS Control (0213): every runtime swapchain the registry counted was
++    # given back by the end, those the session still had at xrDestroySession
++    # included (before, they stayed live in the registry).
++    string(REGEX MATCHALL "op=vram_status result=20 " registry_made "${contents}")
++    list(LENGTH registry_made registry_made_count)
++    string(REGEX MATCHALL "op=vram_status result=21 " registry_gone "${contents}")
++    list(LENGTH registry_gone registry_gone_count)
++    if(NOT registry_made_count EQUAL registry_gone_count)
++        message(FATAL_ERROR "The registry counted ${registry_made_count} swapchains made and ${registry_gone_count} given back: some stayed live after xrDestroySession")
++    endif()
++    if(DEFINED RESIDENT_FAIL)
++        # DCS Control (0213): the make-resident fails (every attempt the
++        # test lets fail): logged once, never tried again on that runtime
++        # swapchain (before: every frame, each with a 2 s wait); it is given
++        # back and the next frame naming it makes a new one.
++        string(REGEX MATCHALL "op=d3d11_bridge result=18 dur_us=0 a=${named_handle} " failed "${contents}")
++        list(LENGTH failed failed_count)
++        if(NOT failed_count EQUAL 1)
++            message(FATAL_ERROR "Expected one failed make-resident (record 18), found ${failed_count}")
++        endif()
++        string(FIND "${contents}" "op=d3d11_bridge result=18 dur_us=0 a=${named_handle} " failed_at)
++        string(SUBSTRING "${contents}" ${failed_at} -1 after_failure)
++        string(FIND "${after_failure}" "op=d3d11_bridge result=10 dur_us=0 a=${named_handle} " given_back)
++        string(FIND "${after_failure}" "op=d3d11_bridge result=9 dur_us=0 a=${named_handle} " made_again)
++        if(given_back EQUAL -1 OR made_again EQUAL -1 OR made_again LESS given_back)
++            message(FATAL_ERROR "After the failed make-resident the runtime swapchain was not given back and made again (given back at ${given_back}, made at ${made_again})")
++        endif()
++        message(STATUS "Failed make-resident verified: one record 18, given back, made again; registry ${registry_made_count} made, ${registry_gone_count} given back")
++        return()
++    endif()
+     if(NOT made_count EQUAL 1 OR NOT reclaimed_count EQUAL 0)
+         message(FATAL_ERROR "With eviction the runtime swapchain is made once and never given back: made ${made_count}, given back ${reclaimed_count}")
+     endif()
