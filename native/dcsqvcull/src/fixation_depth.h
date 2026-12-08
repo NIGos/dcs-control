@@ -6594,6 +6594,13 @@ void DrawPost(int act) {
       FarPreCopy(view, g_cmp.rtv, res, g_cmp.vp, 1);  // this frame's scene, before any overlay
       fdexport::g_cmpCopies++;
     }
+    // The draw hooks go right below (CmpFinish), before the re-arm at the end: re-arm them here, after our own copy.
+    // With d3d11's table still in its after-flush state (a flushing call before the pass), our pre copy goes through
+    // d3d11's after-flush copy entry, which writes d3d11's normal entries over all 24 slots, our draw hooks included
+    // (5090, QV_FAR_HW: a learning frame's copy). DrawRearm learns those entries, so the disarm puts back exactly what
+    // d3d11 wrote; no DCS call runs between the copy and the disarm (was counted as a lost hook).
+    g_lastCall = 3;
+    DrawRearm();
     CmpFinish();
   }
   g_lastCall = 3;  // (before the re-arm: a toggle found here came from this draw, repaired before any upload)
