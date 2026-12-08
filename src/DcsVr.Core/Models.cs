@@ -1026,9 +1026,28 @@ public sealed record VrProfile
     public double NeuralEdgeFeather => Math.Min(0.45, 2 * QuadEdgeBlend);
     /// <summary>What a launch runs: with <see cref="Desktop"/> (Optimizations only) the VR features are off, whatever the
     /// profile keeps for the next VR flight; otherwise the profile itself.</summary>
-    public VrProfile ForLaunch() => Desktop
-        ? this with { QuadViews = QuadProvider.None, NeuralRendering = false, FoveatedDlss = false, FrameGen = FrameGeneration.Off, QuadFocusAdapter = false, PauseTobiiDesktop = false }
-        : this;
+    /// <remarks>Engine Optimizations on with no part on (<see cref="EnginePartsOn"/>, GitHub #34): launched as with them off,
+    /// so no hook, loader, payload or ini is installed for nothing (or the module runs Perception-only for another feature).
+    /// Turning a part on changes the plan, so the next Apply or Launch installs the module again.</remarks>
+    public VrProfile ForLaunch()
+    {
+        var launch = Desktop
+            ? this with { QuadViews = QuadProvider.None, NeuralRendering = false, FoveatedDlss = false, FrameGen = FrameGeneration.Off, QuadFocusAdapter = false, PauseTobiiDesktop = false }
+            : this;
+        return launch.EngineOptimizations && !launch.EnginePartsOn ? launch with { EngineOptimizations = false } : launch;
+    }
+    /// <summary>Engine Optimizations on with nothing for the module to run: every part, GPU saving, the prefetch fix and the
+    /// developer options off (GitHub #34's "0 of 0 on"). The page says "nothing to run"; the launch is as with them off.</summary>
+    [JsonIgnore] public bool EngineNothingToRun => EngineOptimizations && !EnginePartsOn;
+    /// <summary>A part of Engine Optimizations that only the module runs with PerceptionOnly=0 is on: the CPU parts, the GPU
+    /// savings, the terrain prefetch fix (Skip or Observe), Diagnostic hooks or Developer mode. Beeps, the in-flight key,
+    /// the timer refresh and the shader cache settings only tune those parts; the CPU optimizations, 3D audio, the DLSS
+    /// options and the VR features run without Engine Optimizations (Perception-only).</summary>
+    [JsonIgnore] public bool EnginePartsOn =>
+        EngineShaderTimeCache || EnginePartitionBoost || EngineCostWeights || EngineShadowInstancing || EngineModelAllocator || EngineFrameHeap
+        || EngineTaskQueueClock || EngineTextureDedupe || EngineEffectBufferSkip || EngineStateFilter || EngineFastShaderPaths || EngineBillboardSpread
+        || EngineBillboardPack || EngineAsubGpuGrid || EngineShadowCache || EngineWaterSkip || EngineIdleEffectSkip || EngineShadowRecorder
+        || EngineGBufferRecorder || EnginePlainCounter || BoostPrefetch != PrefetchFix.Off || EngineDiagnosticHooks || EngineDevMode;
     public override string ToString() => Name;
 }
 

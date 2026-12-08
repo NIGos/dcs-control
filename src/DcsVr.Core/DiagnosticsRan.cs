@@ -200,12 +200,15 @@ public static partial class Diagnostics
             ? $"{e.On} of {e.Configured} on" + (e.TurnedOff.Count > 0 ? "; turned off for safety: " + string.Join(", ", e.TurnedOff) : "") + (e.NotStarted.Count > 0 ? "; never started: " + string.Join(", ", e.NotStarted) : "")
                 + (e.OffAtExit ? "; off with the in-flight key at the end" : "")
             : engine is not null ? $"{engine.State}: {engine.Summary}" : "no module log";
-        rows.Add(new("Engine Optimizations", engineOn is null ? noProfile : OnOff(engineOn.Value), engineRan,
+        // On with no part on (GitHub #34): launched as with them off, so a module not loaded for them is no mismatch.
+        if (applied?.EngineNothingToRun == true)
+            rows.Add(new("Engine Optimizations", "on, no part on", "nothing to run (installed as with them off)", false));
+        else rows.Add(new("Engine Optimizations", engineOn is null ? noProfile : OnOff(engineOn.Value), engineRan,
             engineOn == true && (flight?.Engine is { On: 0 } || flight?.Engine is null && engine?.State is "not-installed" or "waiting")));
 
         // CPU optimizations (DcsCpuOpt.log).
         var cpuWanted = p is null ? null : new[] { (p.EngineCpuOptInflate, "Faster asset decompression"), (p.EngineCpuOptTerrain, "Faster terrain lookups"),
-            (p.EngineCpuOptGroundRoutes, "ground routes"), (p.EngineCpuOptLowPowerPacer, "low-power pacer"), (p.UsesCpuOptSoundCull, "sound culling") }.Where(x => x.Item1 && p.EngineOptimizations).Select(x => x.Item2).ToList();
+            (p.EngineCpuOptGroundRoutes, "ground routes"), (p.EngineCpuOptLowPowerPacer, "low-power pacer"), (p.UsesCpuOptSoundCull, "sound culling") }.Where(x => x.Item1).Select(x => x.Item2).ToList();
         var cpuParts = engine?.CpuOpt ?? [];
         rows.Add(new("CPU optimizations", cpuWanted is null ? noProfile : cpuWanted.Count == 0 ? "off" : string.Join(", ", cpuWanted),
             cpuParts.Count == 0 ? "no DcsCpuOpt.log since install" : string.Join("; ", cpuParts.Select(c => c.Name + ": " + c.State + (c.Reason is null ? "" : " (" + c.Reason + ")"))),

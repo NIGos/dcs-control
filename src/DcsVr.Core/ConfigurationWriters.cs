@@ -389,7 +389,7 @@ public static class ConfigurationWriters
         ; Written by DCS Control for the applied profile; edits here are replaced the next time it is applied.
         ; DcsQvCull re-reads this file every second while DCS runs. Only the settings that follow the profile are
         ; written; every other key takes the module's built-in default.
-        ; Ctrl+Alt+F11 in the cockpit: about 3 minutes of A/B, all optimizations OFF (stock DCS) against ON, written to
+        ; Ctrl+Alt+F11 in the cockpit: about 3 minutes of A/B, all optimizations OFF (parts off, module loaded) against ON, written to
         ; report_*.txt and bench_*.csv next to this file. Nothing runs until the key is pressed.
         ; DcsQvCull.log: a perf line every 10 s (fps, frame times, CPU- or GPU-bound), VRAM every 60 s.
 

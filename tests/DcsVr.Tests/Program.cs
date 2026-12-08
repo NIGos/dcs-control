@@ -2595,6 +2595,66 @@ Test("Experimental CPU options deploy independently, leave DCS files alone, and 
     Make("cpu-opt/saved/DCS/Scripts/Hooks/DcsCpuOpt.lua", "-- standalone mod");
     Throws<InvalidDataException>(() => planner.Build(profile, inventory, managed));
 });
+Test("Engine Optimizations on with no part on deploys as off and says nothing to run; a part turned on installs the module again (GitHub #34)", () =>
+{
+    var exe = Make("engine-none/bin/DCS.exe", "fixture");
+    var options = Make("engine-none/saved/DCS/Config/options.lua", "options = {}");
+    var engine = Path.GetDirectoryName(Make("engine-none/components/dcsqvcull/DcsQvCull.dll", "loader"))!;
+    Make("engine-none/components/dcsqvcull/DcsQvCullPayload.dll", "payload");
+    Make("engine-none/components/dcsqvcull/DcsQvCull.lua", "-- hook");
+    Make("engine-none/components/dcsqvcull/dcs_cpu_opt.dll", "cpu opt");
+    var inventory = new InventorySnapshot { DcsExecutable = exe, OptionsPath = options };
+    var planner = new DeploymentPlanner(new(null, null, null, EngineDirectory: engine));
+    var managed = Path.Combine(root, "engine-none/managed");
+    var scripts = Path.Combine(Path.GetDirectoryName(Path.GetDirectoryName(options))!, "Scripts");
+    var moduleIni = Path.Combine(scripts, "DcsQvCull", "DcsQvCull.ini"); var hook = Path.Combine(scripts, "Hooks", "DcsQvCull.lua");
+    string[] Files(VrProfile p) => [.. planner.Build(p, inventory, managed).Files.Select(f => f.Path + "|" + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(f.Content))).Order(StringComparer.Ordinal)];
+    string? Ini(VrProfile p) => planner.Build(p, inventory, managed).Files.SingleOrDefault(f => f.Path == moduleIni) is { } ini ? IniFile.Decode(ini.Content).ReplaceLineEndings("\n") : null;
+    // Every part a bool Engine* property; these only tune parts, or run without Engine Optimizations (Perception-only).
+    var notParts = new HashSet<string> { "EngineOptimizations", "EngineBeeps", "EngineThreeViews", "EngineShaderCachePrewarm",
+        "EngineCpuOptInflate", "EngineCpuOptTerrain", "EngineCpuOptGroundRoutes", "EngineCpuOptLowPowerPacer", "EngineCpuOptSoundCull" };
+    var parts = typeof(VrProfile).GetProperties().Where(x => x.PropertyType == typeof(bool) && x.CanWrite && x.Name.StartsWith("Engine", StringComparison.Ordinal) && !notParts.Contains(x.Name)).ToArray();
+    VrProfile With(VrProfile p, System.Reflection.PropertyInfo? on)
+    {
+        var copy = JsonData.Deserialize<VrProfile>(JsonData.Serialize(p));
+        foreach (var part in parts) part.SetValue(copy, part == on);
+        // Developer mode needs its payload and settings file.
+        return copy.EngineDevMode ? copy with { EngineDevPayloadPath = Make("engine-none/dev/DcsQvCullPayload.dll", "dev payload"), EngineDevIniPath = Make("engine-none/dev/DcsQvCull.ini", "[General]\n") } : copy;
+    }
+    var none = With(new VrProfile { Desktop = true, EngineOptimizations = true, BoostPrefetch = PrefetchFix.Off }, null);
+    Require(none.EngineNothingToRun && !none.EnginePartsOn && !none.ForLaunch().EngineOptimizations && !none.ForLaunch().UsesEngineModule, "no part on: launched as off");
+    Require(Files(none).SequenceEqual(Files(none with { EngineOptimizations = false })) && Ini(none) is null && !Files(none).Any(f => f.StartsWith(hook + "|", StringComparison.Ordinal)),
+        "no hook, loader, payload or ini: " + string.Join(", ", Files(none)));
+    // Each part alone needs the module, with the optimizations running (PerceptionOnly=0); so do the prefetch fix, both modes.
+    foreach (var part in parts)
+    {
+        var one = With(none, part);
+        Require(one.EnginePartsOn && !one.EngineNothingToRun && one.ForLaunch().EngineOptimizations && Ini(one) is { } ini && ini.Contains("\nPerceptionOnly=0\n"), part.Name + " alone installs the module");
+    }
+    foreach (var mode in new[] { PrefetchFix.Observe, PrefetchFix.Skip })
+        Require(Ini(none with { BoostPrefetch = mode }) is { } prefetch && prefetch.Contains("\nPerceptionOnly=0\n") && prefetch.Contains("\nMode=" + mode.ToString().ToLowerInvariant() + "\n"), "the prefetch fix " + mode);
+    // The page's lists (app.js ENGINE_PARTS and GPU_SAVINGS) are the same parts, so its "nothing to run" agrees with the launch.
+    var app = File.ReadAllText(Path.Combine(workspace, "src/DcsVr.App/ui/app.js"));
+    var listed = new[] { "ENGINE_PARTS", "GPU_SAVINGS" }.SelectMany(name => System.Text.RegularExpressions.Regex.Matches(
+        System.Text.RegularExpressions.Regex.Match(app, "const " + name + @" = \[([^\]]*)\]").Groups[1].Value, "'([^']+)'").Select(m => m.Groups[1].Value)).ToHashSet();
+    var named = parts.Select(x => char.ToLowerInvariant(x.Name[0]) + x.Name[1..]).Except(["engineDiagnosticHooks", "engineDevMode"]).ToHashSet();
+    Require(listed.SetEquals(named), "app.js lists: " + string.Join(",", listed.Except(named)) + " / C#: " + string.Join(",", named.Except(listed)));
+    Require(app.Contains("'On · no part on, nothing to run'", StringComparison.Ordinal), "the page's summary");
+    // Another feature that needs the module (the CPU optimizations here; Depth boost, 3D audio, the DLSS options alike): the
+    // module runs Perception-only, exactly as with Engine Optimizations off.
+    var cpu = none with { EngineCpuOptInflate = true };
+    Require(Ini(cpu) is { } cpuIni && cpuIni.Contains("\nPerceptionOnly=1\n") && Files(cpu).SequenceEqual(Files(cpu with { EngineOptimizations = false })), "with the CPU optimizations: Perception-only, as with them off");
+    // Live mode: the engine parts are live only when DCS started with a part on; turning one on waits for the next launch.
+    var journal = new TransactionJournal { Id = "t", ProfileId = "p", AppVersion = ProductInfo.Version, Entries = [new() { Path = moduleIni, InstalledSha256 = "x" }] };
+    var one2 = With(none, typeof(VrProfile).GetProperty(nameof(VrProfile.EngineShaderTimeCache)));
+    Require(!LiveSettings.AvailableFields(cpu, journal).Contains("engineShaderTimeCache") && LiveSettings.AvailableFields(one2, journal).Contains("engineShaderTimeCache")
+        && LiveSettings.AvailableFields(one2, journal).Contains("engineCostWeights"), "live: not from nothing, still with a part on");
+    // The diagnostic table: no "!!" for a module not installed for nothing.
+    var row = Diagnostics.ConfiguredVsRan(none, null, null, null, null, null).Single(r => r.Part == "Engine Optimizations");
+    Require(row is { Configured: "on, no part on", Ran: "nothing to run (installed as with them off)", Mismatch: false }, row.ToString());
+    // Turning a part on redeploys: the plan differs, so Launch DCS applies again.
+    Require(!Files(one2).SequenceEqual(Files(none)) && Ini(one2) is not null, "the next Apply or Launch installs the module");
+});
 Test("Optimizations only leaves DCS, its VR setting, runtime and layers as the user has them, and adds only the optimizations", () =>
 {
     var exe = Make("desktop/bin/DCS.exe", "fixture");

@@ -1045,7 +1045,7 @@ DWORD WINAPI SuiteThread(void*) {
     Chime(1000, 60);
   }
   if (ok && g_cfg.suiteBenchEngine && !g_benchAbort) {
-    Log("-- A/B: all engine optimizations (OFF = stock DCS behaviour, ON = as configured) --");
+    Log("-- A/B: all engine optimizations (OFF = parts off, module loaded, ON = as configured) --");
     ok = RunBenchmark(11, false);
     Chime(1000, 60);
   }

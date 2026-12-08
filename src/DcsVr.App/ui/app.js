@@ -315,6 +315,8 @@ function featureSummary(key, p) {
     const n = ENGINE_PARTS.filter(k => p[k]).length + (p.boostPrefetch === 'Skip' ? 1 : 0);
     // The GPU savings (their own fold on the Engine page) only when some are on.
     const gpu = GPU_SAVINGS.filter(k => p[k]).length;
+    // No part on (VrProfile.EnginePartsOn, GitHub #34): DCS is launched as with Engine Optimizations off.
+    if (!n && !gpu && p.boostPrefetch === 'Off' && !p.engineDiagnosticHooks && !p.engineDevMode) return 'On · no part on, nothing to run';
     return `${n} of ${ENGINE_PARTS.length + 1} on${gpu ? ` · ${gpu} GPU saving${gpu > 1 ? 's' : ''}` : ''} · stays on outside the app`;
   }
   if (key === 'quad') {
