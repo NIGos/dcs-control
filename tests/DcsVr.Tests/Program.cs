@@ -1343,6 +1343,29 @@ Test("Foveated Super Resolution profiles saved by 0.7.4 load Cheeky's periphery 
     // Saved again at the defaults it is still a file 0.7.4 reads (no new key).
     var saved = JsonData.Serialize(loaded);
     Require(new[] { "foveatedDlssPeripheralScale", "foveatedDlssCenterPreset", "foveatedDlssPeripheryPreset" }.All(k => !saved.Contains(k, StringComparison.Ordinal)), "no new key at the defaults");
+    // The one-time update (ProfileMigrations.FoveatedSrPeriphery, audit 2026-12-08 F3): Quad Views' default 0.19 keeps the
+    // new 0.75; a Peripheral resolution of the pilot's own keeps running, clamped to Cheeky's 0.2-1; with Quad Views on, or
+    // Foveated Super Resolution off, nothing changes. A preset (import of a file written before the change) and the draft.
+    var before = new DateTime(2026, 12, 1, 0, 0, 0, DateTimeKind.Utc);
+    VrProfile Migrated(double scale, string quadViews = "None", bool foveated = true)
+    {
+        var n = node.DeepClone().AsObject(); n["peripheralScale"] = scale; n["quadViews"] = quadViews; n["foveatedDlss"] = foveated;
+        return JsonData.Deserialize<VrProfile>(ProfileMigrations.ForImport(n.ToJsonString(), before));
+    }
+    Require(Migrated(.19).FoveatedDlssPeripheralScale == .75, "Quad Views' default: Cheeky's 0.75");
+    Require(Migrated(.4) is { FoveatedDlssPeripheralScale: .4, PeripheralScale: .4 }, "the pilot's own value keeps running");
+    Require(Migrated(.1).FoveatedDlssPeripheralScale == .2 && Migrated(1).FoveatedDlssPeripheralScale == 1, "clamped to 0.2-1");
+    Require(Migrated(.4, "QuadViewsFoveated").FoveatedDlssPeripheralScale == .75 && Migrated(.4, foveated: false).FoveatedDlssPeripheralScale == .75, "Quad Views on or Foveated SR off: 0.75");
+    Require(ProfileMigrations.ForImport(node.ToJsonString(), DateTime.UtcNow) == node.ToJsonString(), "a file written after the change is left as it is");
+    var draftState = Path.Combine(root, "foveated-sr-migration"); Directory.CreateDirectory(Path.Combine(draftState, "presets"));
+    var own = node.DeepClone().AsObject(); own["peripheralScale"] = .3;
+    File.WriteAllText(Path.Combine(draftState, "draft.json"), new System.Text.Json.Nodes.JsonObject { ["profile"] = own }.ToJsonString());
+    File.WriteAllText(Path.Combine(draftState, "presets", "Quad.json"), JsonData.Serialize(loaded with { QuadViews = QuadProvider.QuadViewsFoveated, PeripheralScale = .3 }));
+    Require(ProfileMigrations.Run(draftState).Contains(ProfileMigrations.FoveatedSrPeriphery), "runs once");
+    var draftProfile = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(Path.Combine(draftState, "draft.json")))!["profile"]!.ToJsonString();
+    Require(JsonData.Deserialize<VrProfile>(draftProfile).FoveatedDlssPeripheralScale == .3, "the draft keeps 0.3: " + draftProfile);
+    Require(!File.ReadAllText(Path.Combine(draftState, "presets", "Quad.json")).Contains("foveatedDlssPeripheralScale", StringComparison.Ordinal), "a Quad Views preset is left as it is");
+    Require(ProfileMigrations.Status(JsonData.Deserialize<VrProfile>(own.ToJsonString()), JsonData.Deserialize<VrProfile>(draftProfile))?.Contains("Foveated Super Resolution keeps your periphery resolution", StringComparison.Ordinal) == true, "the editor's line");
 });
 Test("The DLSS 5 toggle key reaches Cheeky as virtual-key:modifiers and unknown keys are rejected", () =>
 {
@@ -4957,7 +4980,7 @@ Test("Profile migrations of 0.7.5: real 0.7.3 and 0.7.4 files (draft, presets, t
         var log = new List<string>();
 
         var ran = ProfileMigrations.Run(state, log.Add);
-        Require(ran.SequenceEqual([ProfileMigrations.IdleEffectSkipOn, ProfileMigrations.ParallelEyesOff]), version + ": the two new updates run, the 0.7.1 one stays done: " + string.Join(",", ran));
+        Require(ran.SequenceEqual([ProfileMigrations.IdleEffectSkipOn, ProfileMigrations.ParallelEyesOff, ProfileMigrations.FoveatedSrPeriphery]), version + ": the new updates run (the Foveated SR one changes none of these Quad Views profiles), the 0.7.1 one stays done: " + string.Join(",", ran));
         Require(File.ReadAllText(appliedPath) == appliedText, version + ": the applied profile's own file is never rewritten (part of the install record)");
         foreach (var file in files)
         {
@@ -5023,18 +5046,18 @@ Test("Profile migrations of 0.7.5: real 0.7.3 and 0.7.4 files (draft, presets, t
 });
 Test("Profile migration: a state folder of the 0.7.5 trial that ran dlss-auto-exposure-off (retired) starts without error, nothing runs again, auto exposure stays as the pilot set it", () =>
 {
-    Require(!ProfileMigrations.All.Contains(ProfileMigrations.DlssAutoExposureOff) && ProfileMigrations.All.SequenceEqual([ProfileMigrations.EmulatedListsOn, ProfileMigrations.IdleEffectSkipOn, ProfileMigrations.ParallelEyesOff]),
+    Require(!ProfileMigrations.All.Contains(ProfileMigrations.DlssAutoExposureOff) && ProfileMigrations.All.SequenceEqual([ProfileMigrations.EmulatedListsOn, ProfileMigrations.IdleEffectSkipOn, ProfileMigrations.ParallelEyesOff, ProfileMigrations.FoveatedSrPeriphery]),
         "retired: no longer in the list");
     var state = Path.GetFullPath(Path.Combine(root, "migration-trial-075")); if (Directory.Exists(state)) Directory.Delete(state, true);
     Directory.CreateDirectory(Path.Combine(state, "presets"));
-    // The pilot's folder after the trial: every trial update done (the retired one included, in the trial's order), auto
+    // The pilot's folder after the trial and this version's start: every update done (the retired one included), auto
     // exposure turned on again by hand in the draft, left off (as the trial set it) in a preset.
     var mineOn = JsonData.Serialize(new VrProfile { EngineOptimizations = true, DlssImprovements = true, DlssAutoExposure = true });
     var leftOff = JsonData.Serialize(new VrProfile { EngineOptimizations = true, DlssImprovements = true, DlssAutoExposure = false });
     new DraftStore(state).Save(JsonData.Deserialize<VrProfile>(mineOn), @"C:\DCS\bin\DCS.exe", null);
     File.WriteAllText(Path.Combine(state, "presets", "Night.json"), leftOff);
     var draftText = File.ReadAllText(Path.Combine(state, "draft.json"));
-    var trialRecord = "{\"done\": [\"recorders-emulated-lists-on\", \"dlss-auto-exposure-off\", \"idle-effect-skip-on\", \"parallel-eyes-off\"], \"pending\": {}, \"seen\": {}}";
+    var trialRecord = "{\"done\": [\"recorders-emulated-lists-on\", \"dlss-auto-exposure-off\", \"idle-effect-skip-on\", \"parallel-eyes-off\", \"foveated-sr-periphery\"], \"pending\": {}, \"seen\": {}}";
     File.WriteAllText(ProfileMigrations.MarkerPath(state), trialRecord);
     var log = new List<string>();
     Require(ProfileMigrations.Run(state, log.Add).Count == 0 && log.Count == 0, "nothing runs, nothing logged: " + string.Join(" | ", log));
@@ -5045,7 +5068,7 @@ Test("Profile migration: a state folder of the 0.7.5 trial that ran dlss-auto-ex
     var started = ProfileMigrations.AtStart(state, null, log.Add);
     Require(started is { Ran.Count: 0, MigratedApplied: null }, "the app's and the CLI's start: nothing");
     // The trial left it pending (a locked file then): no error, and the retired update never runs on that file.
-    File.WriteAllText(ProfileMigrations.MarkerPath(state), "{\"done\": [\"recorders-emulated-lists-on\", \"idle-effect-skip-on\", \"parallel-eyes-off\"], \"pending\": {\"dlss-auto-exposure-off\": [\"presets\\\\Day.json\"]}, \"seen\": {}}");
+    File.WriteAllText(ProfileMigrations.MarkerPath(state), "{\"done\": [\"recorders-emulated-lists-on\", \"idle-effect-skip-on\", \"parallel-eyes-off\", \"foveated-sr-periphery\"], \"pending\": {\"dlss-auto-exposure-off\": [\"presets\\\\Day.json\"]}, \"seen\": {}}");
     var day = JsonData.Serialize(new VrProfile { EngineOptimizations = true, DlssImprovements = true, DlssAutoExposure = true });
     File.WriteAllText(Path.Combine(state, "presets", "Day.json"), day);
     Require(ProfileMigrations.Run(state, log.Add).Count == 0 && File.ReadAllText(Path.Combine(state, "presets", "Day.json")) == day, "a retired update left pending: never run");
