@@ -305,6 +305,10 @@ DWORD WINAPI WorkerThread(void*) {
   perfmon::Start();  // R30 L3: the env line (DCS, CPU, OpenXR runtime and layers, streamers)
   g_dumpsLeft = g_cfg.dumpViews;
   const bool po = g_perceptionOnly.load();  // latched by LoadConfig(true)
+  // f7 [D3D] SubmitThread: its capture of DCS's first draw goes in before anything of this payload can hook the
+  // context's table (the private table must be under every table hook); retried each tick while dx11backend is absent.
+  const bool submitAtStart = g_cfg.submitThread != 0;  // read at start only (a live 1 -> 0 kills it for the session)
+  if (submitAtStart) d3dsubw::Arm(po, g_cfg.d3dMeter);
   if (!Install()) {  // the collect hook (observer only in PerceptionOnly: HookCollect)
     if (g_stop.load()) return 0;
     if (po) {
@@ -347,6 +351,10 @@ DWORD WINAPI WorkerThread(void*) {
   g_statusSink.Publish(StatusWordNow());  // hooks installed: running (PerceptionOnly: running + bit 38 only)
   while (!g_stop.load() && !qvexit::Exiting()) {
     Sleep(50);
+    if (submitAtStart) {  // f7 [D3D] SubmitThread: capture retry, kill inputs, log
+      if (d3dsubw::g_state.load() == 0 && g_cfg.submitThread) d3dsubw::Arm(po, g_cfg.d3dMeter);
+      d3dsubw::Tick(g_cfg.submitThread != 0, g_engineOff.load(), g_cfg.submitThreadLogSec, g_tscHz);
+    }
     // Small RT 2 (config.inc kSr2ClRelease): recorder lists still queued (a recorder turned off, its workers idle) are
     // released here at the latest; a pool worker's job end takes them first in flight. One relaxed load when empty.
     defrec::DrainRetired(defrec::kDrainTick);

@@ -1936,7 +1936,15 @@ inline void LogInputs(const NgxParam* p) {
 // lifetime code, whose IsCheekyStandIn / SafeRead it uses.
 #include "dlss_repair.h"
 
+int EvalHookBody(void* ctx, const void* h, const NgxParam* p, void* cb);
+// f7 [D3D] SubmitThread: NGX (and the repair around it) reads what DCS's queued calls produce: everything queued is
+// replayed first, and the calls up to this hook's return run directly (no-op when the submit window is closed). The
+// section is an object with a destructor, so it lives here and not in the body, which uses __try.
 int __cdecl EvalHook(void* ctx, const void* h, const NgxParam* p, void* cb) {
+  d3dsub::Section submitSection(d3dsub::wNgx);
+  return EvalHookBody(ctx, h, p, cb);
+}
+int EvalHookBody(void* ctx, const void* h, const NgxParam* p, void* cb) {
   g_inFlight.fetch_add(1, std::memory_order_seq_cst);
   drep::g_lastEvalQpc.store(drep::NowQpc(), std::memory_order_relaxed);  // DCS evaluates DLSS: the masks are worth drawing (Tick)
   if (GuardAny()) {  // R132 guard after: a handle we released never reaches NGX

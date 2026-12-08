@@ -762,7 +762,7 @@ inline int Filt(unsigned long code) {
 // ---------------------------------------------------------------------------
 inline bool InD3d11(const void* p) {
   const uintptr_t a = reinterpret_cast<uintptr_t>(p);
-  return a >= g_tbl.d3dLo && a < g_tbl.d3dHi;
+  return (a >= g_tbl.d3dLo && a < g_tbl.d3dHi) || d3dsub::IsBase(p);  // f7: the private table's stubs count as d3d11's
 }
 // Swaps DCS's context to our copy for the window. False: refused (another table in place).
 bool SwapIn() {

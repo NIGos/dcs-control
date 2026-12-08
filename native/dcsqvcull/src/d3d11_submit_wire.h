@@ -1,0 +1,355 @@
+// [D3D] SubmitThread (default 0: nothing installed): the payload's side of the d3d11 submission thread
+// (d3d11_submit.h; design and rig plan: artifacts/fable-audit-2026-12-07/D3D11-SUBMIT-DESIGN.md).
+//
+// Install (render thread, DCS's first DX11Renderer::draw, before anything of this payload hooks the context table):
+// d3d11's shared IUnknown::Release detoured (deferred final releases), the OpenXR frame and swapchain calls wrapped as
+// sections (Visualizer's dispatch table: 13 DestroySession, 24..31, 33..35), DXGI Present / Present1 / ResizeBuffers /
+// ResizeBuffers1 sections, then the context's private table. Any step refused: the line says which, nothing is opened.
+// The window opens at the return of an xrEndFrame on the thread that drew (the render thread), once NGX's evaluate is
+// a section too (dlss_views.h EvalHook; the NGX core not loaded counts as ready, its later arrival unhooked kills).
+// Kill (latched for the session; calls go straight to d3d11 through the same table): the key at 0, the engine kill
+// switch, an OpenXR dispatch entry no longer ours, NGX's evaluate unhooked, or d3d11_submit.h's own doubts.
+// Log: one line per [D3D] SubmitThreadLogSec (default 10 s): render-thread and worker CPU ms per frame, recorded calls,
+// waits per frame by reason (drained slots by name), getters answered, read-backs, hazards, deferred releases; one
+// line per kill.
+namespace d3dsubw {
+
+std::atomic<int> g_state{0};   // 0 idle, 1 capture armed, 2 installed, -1 refused (latched)
+void** g_drawSlot = nullptr;
+using DrawFn = void(__fastcall*)(void*, int, void*, int, int, int, int, const char*);
+DrawFn g_drawOrig = nullptr;
+std::atomic<bool> g_taken{false};
+std::atomic<DWORD> g_renderTid{0};
+dlssv::Detour g_relDetour{"d3d11 IUnknown::Release"};
+std::atomic<bool> g_ready{false}, g_engagedLogged{false}, g_killLogged{false};
+const char* g_refusal = nullptr;   // the install's refusal (logged by the worker)
+
+// ---- OpenXR: Visualizer's dispatch table (frame_start.h's build table), entries chained in front of what is there
+constexpr int kXrIdx[] = {13, 24, 25, 26, 27, 28, 29, 30, 31, 33, 34, 35};
+constexpr int kXrN = sizeof(kXrIdx) / sizeof(kXrIdx[0]);
+void** g_xrDisp = nullptr;
+void* g_xrNext[64] = {};
+void* g_xrMine[64] = {};
+using XrFn = int32_t(__cdecl*)(uint64_t, uint64_t, uint64_t, uint64_t);   // every wrapped call: <= 4 integer arguments
+
+void AfterEndFrame();
+template <int I>
+int32_t __cdecl XrWrap(uint64_t a, uint64_t b, uint64_t c, uint64_t d) {
+  d3dsub::SectionEnter(d3dsub::wXr);
+  const int32_t r = reinterpret_cast<XrFn>(g_xrNext[I])(a, b, c, d);
+  d3dsub::SectionLeave();
+  if (I == 35) AfterEndFrame();
+  return r;
+}
+template <int... Is>
+void* WrapFor(int i, std::integer_sequence<int, Is...>) {
+  void* r = nullptr;
+  ((i == Is ? (r = reinterpret_cast<void*>(&XrWrap<Is>), 0) : 0), ...);
+  return r;
+}
+void* XrWrapper(int i) { return WrapFor(i, std::make_integer_sequence<int, 36>{}); }
+
+bool InstallXr(const char** why) {
+  auto* vis = reinterpret_cast<uint8_t*>(GetModuleHandleW(L"Visualizer.dll"));
+  if (!vis) { *why = "Visualizer.dll not loaded (no OpenXR sections)"; return false; }
+  const int build = fstart::VisBuildOf(vis);
+  if (build < 0) { *why = "Visualizer.dll is not an analysed build (no OpenXR sections)"; return false; }
+  void** disp = fstart::DispatchGuarded(vis, build);
+  if (!disp || !gpt::Readable(disp) || !gpt::Readable(&disp[40])) { *why = "OpenXR dispatch table not found"; return false; }
+  for (int k = 0; k < kXrN; ++k) {
+    const int i = kXrIdx[k];
+    if (!disp[i]) { *why = "an OpenXR dispatch entry is empty"; return false; }
+  }
+  for (int k = 0; k < kXrN; ++k) {
+    const int i = kXrIdx[k];
+    g_xrNext[i] = disp[i];
+    g_xrMine[i] = XrWrapper(i);
+    d3ds::WriteTablePointer(&disp[i], g_xrMine[i]);
+  }
+  g_xrDisp = disp;
+  return true;
+}
+bool XrStillOurs() {
+  if (!g_xrDisp) return false;
+  __try {
+    for (int k = 0; k < kXrN; ++k)
+      if (g_xrDisp[kXrIdx[k]] != g_xrMine[kXrIdx[k]]) return false;
+    return true;
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    return false;
+  }
+}
+void UninstallXr() {
+  if (!g_xrDisp) return;
+  __try {
+    for (int k = 0; k < kXrN; ++k) {
+      const int i = kXrIdx[k];
+      if (g_xrDisp[i] == g_xrMine[i]) d3ds::WriteTablePointer(&g_xrDisp[i], g_xrNext[i]);
+    }
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+  }
+  g_xrDisp = nullptr;
+}
+
+// ---- DXGI swapchain (DX11Renderer+0x40)
+using PresentFn = HRESULT(STDMETHODCALLTYPE*)(IDXGISwapChain*, UINT, UINT);
+using Present1Fn = HRESULT(STDMETHODCALLTYPE*)(IDXGISwapChain1*, UINT, UINT, const DXGI_PRESENT_PARAMETERS*);
+using ResizeFn = HRESULT(STDMETHODCALLTYPE*)(IDXGISwapChain*, UINT, UINT, UINT, DXGI_FORMAT, UINT);
+using Resize1Fn = HRESULT(STDMETHODCALLTYPE*)(IDXGISwapChain3*, UINT, UINT, UINT, DXGI_FORMAT, UINT, const UINT*, IUnknown* const*);
+PresentFn g_present = nullptr; Present1Fn g_present1 = nullptr; ResizeFn g_resize = nullptr; Resize1Fn g_resize1 = nullptr;
+void** g_scSlots[4] = {};
+HRESULT STDMETHODCALLTYPE H_Present(IDXGISwapChain* s, UINT a, UINT b) { d3dsub::Section sec(d3dsub::wPresent); return g_present(s, a, b); }
+HRESULT STDMETHODCALLTYPE H_Present1(IDXGISwapChain1* s, UINT a, UINT b, const DXGI_PRESENT_PARAMETERS* p) {
+  d3dsub::Section sec(d3dsub::wPresent); return g_present1(s, a, b, p);
+}
+HRESULT STDMETHODCALLTYPE H_Resize(IDXGISwapChain* s, UINT n, UINT w, UINT h, DXGI_FORMAT f, UINT fl) {
+  d3dsub::Section sec(d3dsub::wPresent); return g_resize(s, n, w, h, f, fl);
+}
+HRESULT STDMETHODCALLTYPE H_Resize1(IDXGISwapChain3* s, UINT n, UINT w, UINT h, DXGI_FORMAT f, UINT fl, const UINT* m, IUnknown* const* q) {
+  d3dsub::Section sec(d3dsub::wPresent); return g_resize1(s, n, w, h, f, fl, m, q);
+}
+bool InstallPresent(void* renderer, const char** why) {
+  void* sc = pdev::ReadPtrSeh(static_cast<uint8_t*>(renderer) + 0x40);
+  if (!sc) return true;   // no swapchain: nothing presents
+  IDXGISwapChain* s = nullptr;
+  __try {
+    if (FAILED(static_cast<IUnknown*>(sc)->QueryInterface(__uuidof(IDXGISwapChain), reinterpret_cast<void**>(&s))) || !s) s = nullptr;
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    s = nullptr;
+  }
+  if (!s) { *why = "DX11Renderer+0x40 is not a DXGI swapchain"; return false; }
+  void** vt = *reinterpret_cast<void***>(s);
+  IDXGISwapChain3* s3 = nullptr;
+  s->QueryInterface(__uuidof(IDXGISwapChain3), reinterpret_cast<void**>(&s3));
+  void** vt3 = s3 ? *reinterpret_cast<void***>(s3) : nullptr;
+  if (s3) s3->Release();
+  s->Release();
+  if (vt3 && vt3 != vt) { *why = "the swapchain's interfaces use different tables"; return false; }
+  g_present = reinterpret_cast<PresentFn>(SlotOriginal(&vt[8]));
+  g_resize = reinterpret_cast<ResizeFn>(SlotOriginal(&vt[13]));
+  if (!HookSlot(&vt[8], reinterpret_cast<void*>(&H_Present), nullptr) || !HookSlot(&vt[13], reinterpret_cast<void*>(&H_Resize), nullptr)) {
+    *why = "Present / ResizeBuffers not hooked";
+    return false;
+  }
+  g_scSlots[0] = &vt[8]; g_scSlots[1] = &vt[13];
+  if (vt3) {
+    g_present1 = reinterpret_cast<Present1Fn>(SlotOriginal(&vt[22]));
+    g_resize1 = reinterpret_cast<Resize1Fn>(SlotOriginal(&vt[39]));
+    if (!HookSlot(&vt[22], reinterpret_cast<void*>(&H_Present1), nullptr) || !HookSlot(&vt[39], reinterpret_cast<void*>(&H_Resize1), nullptr)) {
+      *why = "Present1 / ResizeBuffers1 not hooked";
+      return false;
+    }
+    g_scSlots[2] = &vt[22]; g_scSlots[3] = &vt[39];
+  }
+  return true;
+}
+void UninstallPresent() {
+  void* orig[4] = {reinterpret_cast<void*>(g_present), reinterpret_cast<void*>(g_resize), reinterpret_cast<void*>(g_present1), reinterpret_cast<void*>(g_resize1)};
+  for (int i = 0; i < 4; ++i)
+    if (g_scSlots[i]) { UnhookSlot(g_scSlots[i], orig[i]); g_scSlots[i] = nullptr; }
+}
+
+// ---- d3d11's shared Release
+bool InstallRelease(ID3D11Device* dev, const char** why) {
+  if (d3dsub::g_relOrig) return true;
+  if (!d3dsub::FindRelease(dev, why)) return false;
+  const int r = dlssv::InstallDetour(static_cast<uint8_t*>(d3dsub::g_relTarget), reinterpret_cast<void*>(&d3dsub::RelHook), &g_relDetour);
+  if (r < 0) { *why = dlssv::DetourError(r); return false; }
+  d3dsub::g_relOrig = reinterpret_cast<d3dsub::RefFn>(g_relDetour.tramp);
+  return true;
+}
+
+// ---- capture (render thread, first DX11Renderer::draw)
+void InstallAll(void* renderer, ID3D11DeviceContext* ctx) {
+  const char* why = nullptr;
+  ID3D11Device* dev = nullptr;
+  ctx->GetDevice(&dev);
+  bool ok = dev && InstallRelease(dev, &why);
+  if (dev) dev->Release();
+  if (ok) ok = InstallXr(&why);
+  if (ok) ok = InstallPresent(renderer, &why);
+  if (ok) ok = d3dsub::Install(ctx, &why);
+  if (!ok) {
+    UninstallXr();
+    UninstallPresent();
+    g_refusal = why ? why : "?";
+    g_state = -1;
+    return;
+  }
+  g_renderTid = GetCurrentThreadId();
+  g_state = 2;
+}
+
+void __fastcall CaptureDraw(void* self, int a, void* b, int c, int d, int e, int f, const char* g) {
+  if (!g_taken.exchange(true)) {
+    ID3D11DeviceContext* ctx = pdev::CheckContextSeh(pdev::ReadPtrSeh(static_cast<uint8_t*>(self) + pdev::kRendererContext));
+    if (ctx) InstallAll(self, ctx);
+    else { g_refusal = "DX11Renderer+0x30 is not d3d11's immediate context"; g_state = -1; }
+    if (g_drawSlot) UnhookSlot(g_drawSlot, reinterpret_cast<void*>(g_drawOrig));
+  }
+  g_drawOrig(self, a, b, c, d, e, f, g);
+}
+
+// Worker, at start (before any other install): the capture on DX11Renderer::draw. dx11backend not there yet: false
+// (the worker retries each second while g_state is 0).
+bool Arm(bool perceptionOnly, bool meter) {
+  if (g_state.load() != 0) return g_state.load() > 0;
+  if (perceptionOnly || meter) {
+    g_refusal = perceptionOnly ? "PerceptionOnly (its device capture owns DX11Renderer::draw)" : "[D3D] Meter (its capture owns DX11Renderer::draw)";
+    g_state = -1;
+    return false;
+  }
+  HMODULE dx = GetModuleHandleW(L"dx11backend.dll");
+  if (!dx) return false;
+  auto** vtbl = reinterpret_cast<void**>(GetProcAddress(dx, pdev::kRendererVtbl));
+  void* draw = reinterpret_cast<void*>(GetProcAddress(dx, pdev::kRendererDraw));
+  if (!vtbl || !draw) { g_refusal = "DX11Renderer exports not found"; g_state = -1; return false; }
+  void** slot = nullptr;
+  for (int i = 0; i < 256 && !slot; ++i)
+    if (SlotOriginal(&vtbl[i]) == draw) slot = &vtbl[i];
+  if (!slot) { g_refusal = "draw not found in DX11Renderer's table"; g_state = -1; return false; }
+  g_drawOrig = reinterpret_cast<DrawFn>(draw);
+  g_drawSlot = slot;
+  if (!HookSlot(slot, reinterpret_cast<void*>(&CaptureDraw), nullptr)) { g_refusal = "DX11Renderer::draw not hooked"; g_state = -1; return false; }
+  g_state = 1;
+  Log("d3d submit: [D3D] SubmitThread 1: waiting for DCS's first draw to take the context");
+  return true;
+}
+
+// xrEndFrame's return on the render thread: open the window once everything is in place.
+void AfterEndFrame() {
+  d3dsub::Bump(d3dsub::g_stats.frames);
+  if (!g_ready.load(std::memory_order_relaxed) || d3dsub::Active() || d3dsub::Killed() || !d3dsub::Installed()) return;
+  if (GetCurrentThreadId() != g_renderTid.load()) return;
+  d3dsub::Begin();
+}
+
+// ---- worker tick: key, kill inputs, readiness, log
+const char* SlotName(int s, char* buf, size_t n) {
+  switch (s) {
+    case d3dsub::sMap: return "Map";
+    case 15: return "Unmap";
+    case d3dsub::sGetData: return "GetData";
+    case d3dsub::sFlush: return "Flush";
+    case 38: return "DrawAuto";
+    case 49: return "CopyStructureCount";
+    case 54: return "GenerateMips";
+    case 55: return "SetResourceMinLOD";
+    case 56: return "GetResourceMinLOD";
+    case 57: return "ResolveSubresource";
+    case 114: return "FinishCommandList";
+    case 115: return "CopySubresourceRegion1";
+    case 117: return "DiscardResource";
+    case 118: return "DiscardView";
+    case d3dsub::sSwapState: return "SwapDeviceContextState";
+    case 132: return "ClearView";
+    case 133: return "DiscardView1";
+    case 147: return "Signal";
+    case 148: return "Wait";
+    case d3dsub::sUpdateSub: return "UpdateSubresource";
+    case d3dsub::sUpdateSub1: return "UpdateSubresource1";
+    default: snprintf(buf, n, "slot %d", s); return buf;
+  }
+}
+
+uint64_t g_lastLog = 0;
+d3dsub::Snap g_prev{};
+uint64_t g_prevSlot[d3dsub::kSlots] = {};
+
+void Tick(bool key, bool engineOff, int logSec, double tscHz) {
+  const int st = g_state.load();
+  if (st == -1 && g_refusal) {
+    Log("d3d submit: not installed: %s; DCS runs as without it", g_refusal);
+    g_refusal = nullptr;
+  }
+  if (st != 2) return;
+  if (!key) d3dsub::Kill("[D3D] SubmitThread 0");
+  if (engineOff) d3dsub::Kill("engine kill switch");
+  if (!XrStillOurs()) d3dsub::Kill("an OpenXR dispatch entry is no longer the section wrapper");
+  bool ngxOk = true;
+  if (GetModuleHandleW(dlssv::kNgxCore)) {
+    if (dlssv::life::g_evalState.load() == 0) dlssv::life::Install();
+    ngxOk = dlssv::life::g_evalState.load() == 1;
+    if (!ngxOk && d3dsub::Active()) d3dsub::Kill("NGX's evaluate is not hooked (no section around DLSS)");
+  }
+  g_ready = ngxOk && !d3dsub::Killed();
+  if (d3dsub::Active() && !g_engagedLogged.exchange(true))
+    Log("d3d submit: ENGAGED on the render thread (tid %lu): DCS's context calls are replayed by the submit worker (tid %lu)",
+        static_cast<unsigned long>(d3dsub::g_producer.load()), static_cast<unsigned long>(d3dsub::g_workerTid));
+  if (d3dsub::Killed() && !g_killLogged.exchange(true)) {
+    const char* w = d3dsub::g_killWhy.load();
+    Log("d3d submit: KILLED: %s; every call goes straight to d3d11 for the rest of the session", w ? w : "?");
+  }
+  const uint64_t now = GetTickCount64();
+  if (!logSec || now - g_lastLog < static_cast<uint64_t>(logSec) * 1000) return;
+  const uint64_t span = g_lastLog ? now - g_lastLog : 0;
+  g_lastLog = now;
+  const d3dsub::Snap s = d3dsub::TakeSnap();
+  const d3dsub::Snap p = g_prev;
+  g_prev = s;
+  uint64_t slot[d3dsub::kSlots];
+  for (int i = 0; i < d3dsub::kSlots; ++i) slot[i] = d3dsub::g_stats.perSlotDrained[i].load();
+  if (!span) { memcpy(g_prevSlot, slot, sizeof(slot)); return; }
+  const double fr = static_cast<double>(s.frames - p.frames);
+  if (fr < 1) { memcpy(g_prevSlot, slot, sizeof(slot)); return; }
+  LARGE_INTEGER qf; QueryPerformanceFrequency(&qf);
+  const double cyc2ms = tscHz > 0 ? 1000.0 / tscHz : 0;
+  char waits[700]; size_t n = 0;
+  double waitMs = 0;
+  for (int i = 0; i < d3dsub::kWaitReasons; ++i) {
+    const uint64_t dw = s.waits[i] - p.waits[i];
+    waitMs += static_cast<double>(s.waitTicks[i] - p.waitTicks[i]) * 1000.0 / static_cast<double>(qf.QuadPart);
+    if (dw) n += static_cast<size_t>(snprintf(waits + n, sizeof(waits) - n, "%s%s %.1f", n ? ", " : "", d3dsub::kWaitName[i], dw / fr));
+    if (n >= sizeof(waits)) n = sizeof(waits) - 1;
+  }
+  if (!n) snprintf(waits, sizeof(waits), "none");
+  // the four slots drained most (names from d3d_vtbl.c)
+  char top[300]; size_t tn = 0;
+  bool used[d3dsub::kSlots] = {};
+  for (int k = 0; k < 4; ++k) {
+    int best = -1; uint64_t bv = 0;
+    for (int i = 0; i < d3dsub::kSlots; ++i)
+      if (!used[i] && slot[i] - g_prevSlot[i] > bv) { bv = slot[i] - g_prevSlot[i]; best = i; }
+    if (best < 0) break;
+    used[best] = true;
+    char nb[24];
+    tn += static_cast<size_t>(snprintf(top + tn, sizeof(top) - tn, "%s%s %.1f", tn ? ", " : "", SlotName(best, nb, sizeof nb), bv / fr));
+    if (tn >= sizeof(top)) tn = sizeof(top) - 1;
+  }
+  if (!tn) snprintf(top, sizeof(top), "none");
+  memcpy(g_prevSlot, slot, sizeof(slot));
+  Log("d3d submit: %.1f s, %.0f frames: render thread %.2f ms/frame (cpu), worker %.2f ms/frame (cpu); recorded %.0f/frame, "
+      "replayed %.0f/frame; waits/frame: %s (%.3f ms/frame waiting); drained slots/frame: %s; getters from the shadow "
+      "%.0f/frame, read-backs %.2f/frame; hazards exact %.1f, unknown %.2f /frame; releases deferred %.1f/frame (other "
+      "threads %.1f); kills %llu",
+      span / 1000.0, fr, (s.producerCycles - p.producerCycles) * cyc2ms / fr, (s.workerCycles - p.workerCycles) * cyc2ms / fr,
+      (s.recorded - p.recorded) / fr, (s.replayed - p.replayed) / fr, waits, waitMs / fr, top, (s.getterHits - p.getterHits) / fr,
+      (s.resyncs - p.resyncs) / fr, (s.hazardExact - p.hazardExact) / fr, (s.hazardUnknown - p.hazardUnknown) / fr,
+      (s.deferred - p.deferred) / fr, (s.foreignDeferred - p.foreignDeferred) / fr, static_cast<unsigned long long>(s.kills));
+}
+
+// Payload stop: killed and closed (the render thread's next call drains; bounded wait), the worker ended, the
+// sections and the Release detour out. The private tables stay under the context (pass-through from here on; a
+// payload loaded after this one finds no d3d11 table in the context and logs its refusal: restart DCS to use it).
+void Stop() {
+  if (g_state.load() == 1 && g_drawSlot && !g_taken.exchange(true)) UnhookSlot(g_drawSlot, reinterpret_cast<void*>(g_drawOrig));
+  if (g_state.load() != 2) return;
+  d3dsub::Kill("payload stop");
+  for (int i = 0; i < 200 && d3dsub::Active(); ++i) Sleep(5);
+  if (d3dsub::Active()) {
+    // Closing it from here could race a call the render thread is recording: left installed and latched killed (its
+    // next call drains and closes it; this image is never unloaded, the sections stay in place until then).
+    Log("d3d submit: the render thread did not close the window within 1 s at stop; left installed, killed (its next "
+        "call closes it)");
+    return;
+  }
+  // Closed and latched: every call goes through the private table straight to d3d11 (no queue, no shadow). The
+  // table stays (see StopWorker); the worker ends, the sections and the Release detour go.
+  d3dsub::StopWorker();
+  UninstallXr();
+  UninstallPresent();
+  dlssv::Release(&g_relDetour);
+  g_state = 0;
+}
+
+}  // namespace d3dsubw

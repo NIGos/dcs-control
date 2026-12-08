@@ -41,8 +41,87 @@ void QvSkip(const char* fmt, ...) {
   while (!s.empty() && (s.back() == '\n' || s.back() == '\r')) s.pop_back();
   g_skipped.push_back(s);
 }
+// f7 [D3D] SubmitThread, the suite's second way (DCSQV_TEST_SUBMIT=1; ctest DcsQvCullTestsSubmit): every device this
+// executable creates through d3d11.dll's D3D11CreateDevice gets the submission thread on its immediate context (one at
+// a time: a device created while another one still holds it runs direct), the window opened on the creating thread,
+// so every test drives its context through the private table, the shadow getters, the deferred releases and the
+// payload's own table hooks on top of it. The device is held until only that reference is left, then the private
+// table goes (before the device can be destroyed). The summary says how many contexts ran it.
+namespace subvar {
+using CreateFn = HRESULT(WINAPI*)(IDXGIAdapter*, D3D_DRIVER_TYPE, HMODULE, UINT, const D3D_FEATURE_LEVEL*, UINT, UINT,
+                                  ID3D11Device**, D3D_FEATURE_LEVEL*, ID3D11DeviceContext**);
+CreateFn g_real = nullptr;
+ID3D11Device* g_held = nullptr;
+int g_installs = 0, g_refused = 0, g_busy = 0;
+std::string g_firstRefusal;
+std::mutex g_mu;
+void Reap(bool force) {
+  if (!g_held) return;
+  const ULONG c = g_held->AddRef();
+  g_held->Release();
+  if (c > 2 && !force) return;   // the test still holds it
+  d3dsub::Uninstall();
+  g_held->Release();
+  g_held = nullptr;
+}
+HRESULT WINAPI Create(IDXGIAdapter* a, D3D_DRIVER_TYPE t, HMODULE sw, UINT fl, const D3D_FEATURE_LEVEL* lv, UINT n,
+                      UINT sdk, ID3D11Device** dev, D3D_FEATURE_LEVEL* got, ID3D11DeviceContext** ctx) {
+  std::lock_guard<std::mutex> lock(g_mu);
+  Reap(false);
+  const HRESULT hr = g_real(a, t, sw, fl, lv, n, sdk, dev, got, ctx);
+  if (FAILED(hr) || !dev || !*dev) return hr;
+  if (d3dsub::Installed()) { ++g_busy; return hr; }
+  const char* why = nullptr;
+  ID3D11DeviceContext* ic = nullptr;
+  (*dev)->GetImmediateContext(&ic);
+  bool ok = ic && d3dsubw::InstallRelease(*dev, &why);
+  if (ok) ok = d3dsub::Install(ic, &why);
+  if (ic) ic->Release();
+  if (!ok) {
+    if (g_firstRefusal.empty()) g_firstRefusal = why ? why : "?";
+    ++g_refused;
+    return hr;
+  }
+  g_held = *dev;
+  g_held->AddRef();
+  d3dsub::Begin();
+  ++g_installs;
+  return hr;
+}
+void Start() {
+  if (!getenv("DCSQV_TEST_SUBMIT")) return;
+  void** slot = timercache::FindImport(GetModuleHandleW(nullptr), "d3d11.dll", "D3D11CreateDevice");
+  if (!slot) { printf("FAIL submit variant: D3D11CreateDevice is not imported\n"); return; }
+  g_real = reinterpret_cast<CreateFn>(*slot);
+  DWORD old = 0;
+  VirtualProtect(slot, sizeof(void*), PAGE_READWRITE, &old);
+  *slot = reinterpret_cast<void*>(&Create);
+  VirtualProtect(slot, sizeof(void*), old, &old);
+  printf("     (submit variant: [D3D] SubmitThread on every device this suite creates)\n");
+}
+void Report() {
+  if (!g_real) return;
+  {
+    std::lock_guard<std::mutex> lock(g_mu);
+    Reap(true);
+  }
+  const d3dsub::Snap s = d3dsub::TakeSnap();
+  printf("submit variant: %d contexts ran it (%d created while another held it, %d refused%s%s); recorded %llu, "
+         "replayed %llu, getters from the shadow %llu, read-backs %llu, releases deferred %llu, kills %llu\n",
+         g_installs, g_busy, g_refused, g_refused ? ": " : "", g_firstRefusal.c_str(),
+         static_cast<unsigned long long>(s.recorded), static_cast<unsigned long long>(s.replayed),
+         static_cast<unsigned long long>(s.getterHits), static_cast<unsigned long long>(s.resyncs),
+         static_cast<unsigned long long>(s.deferred), static_cast<unsigned long long>(s.kills));
+  if (g_installs == 0 || s.recorded == 0) {
+    printf("FAIL submit variant: no context ran the submission thread\n");
+    ++g_fail;
+  }
+}
+}  // namespace subvar
+
 // The last lines of every run: the skipped checks, then "N failure(s), M skipped".
 void PrintSummary() {
+  subvar::Report();
   if (!g_skipped.empty()) {
     printf("SKIPPED (%zu):\n", g_skipped.size());
     for (const std::string& s : g_skipped) printf("  SKIP %s\n", s.c_str());
@@ -465,6 +544,7 @@ int main() {
   g_testGazeReader = 1;  // FixationDepth's cone runs as if the pupil shift layer published a gaze
   r90::NoteRingAtLoad();  // R115 (L2): the async log ring before any test (checked in r90::AsyncLog)
   StartTestLoad();
+  subvar::Start();  // DCSQV_TEST_SUBMIT=1: the suite's [D3D] SubmitThread way
   // QV_R146_ONLY=1: only the R146 proxy tests (after the split filter's, which they build on).
   if (getenv("QV_R146_ONLY")) {
     sftest::Run();

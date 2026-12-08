@@ -204,6 +204,7 @@ extern "C" __declspec(dllexport) void DcsQvPayload_Stop() {
   // Worker and suite out first: neither may install a hook after the
   // Shutdown calls below (bounded wait, see StopWorkerThreads).
   const bool workerIdle = StopWorkerThreads(15000);
+  d3dsubw::Stop();  // f7 [D3D] SubmitThread: closed and out before any section's hook (NGX, OpenXR, Present) goes
   audio::Stop();  // binaural audio: owned voices faded back to DCS's panning, ed_sound's call sites restored
   if (workerIdle) perfmon::Shutdown();  // the render-thread handle and our adapter reference (worker-owned)
   if (workerIdle) tplace::Shutdown();   // R39: our threads' previous affinity masks back (worker-owned)
