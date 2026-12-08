@@ -22,6 +22,7 @@
 #include <d3dcompiler.h>
 
 #include <atomic>
+#include "cost_timing.h"  // [Log] CostTiming
 #include <mutex>
 #include <string>
 #include <vector>
@@ -2249,8 +2250,9 @@ inline int ToneDrawPre(ID3D11DeviceContext* c, int v) {
   if (symV) ps = o->psSym[fxOn ? (stockPs ? 2 : 1) : 0];
   c->PSSetShader(ps, nullptr, 0);
   if (symV) {  // b10, t25, OM UAV 1 (2 in tests) saved, ours bound (the target stays bound: UAVs after RTV 0)
-    LARGE_INTEGER q0, q1;
-    QueryPerformanceCounter(&q0);
+    LARGE_INTEGER q0{}, q1{};
+    const bool bindTimed = qvcost::On();  // [Log] CostTiming (see ToneDrawPost)
+    if (bindTimed) QueryPerformanceCounter(&q0);
     Rt& rr = g_rt;
     c->PSGetConstantBuffers(kPsSymCbSlot, 1, &rr.oldSymCb);
     c->PSGetShaderResources(kPsSymSrvSlot, 1, &rr.oldSymSrv);
@@ -2263,8 +2265,8 @@ inline int ToneDrawPre(ID3D11DeviceContext* c, int v) {
                                                  kPsSymUavSlot, nu, u, nullptr);
     rr.symView = v;
     g_symDraws++;
-    QueryPerformanceCounter(&q1);
-    g_symBindQpc += q1.QuadPart - q0.QuadPart;
+    if (bindTimed) QueryPerformanceCounter(&q1);
+    if (bindTimed) g_symBindQpc += q1.QuadPart - q0.QuadPart;
   }
   c->PSSetConstantBuffers(kPsCbSlot, 1, &o->cb);
   c->PSSetShaderResources(kPsStateSlot, 1, &o->stateSrv);
@@ -2309,8 +2311,9 @@ inline void ToneDrawPost(ID3D11DeviceContext* c, int v, int act) {
     r.swapped = false;
     FxViewPost(c);  // R51
     if (r.symView >= 0) {  // R95: the symbology's slots back, then the export learns that E was written
-      LARGE_INTEGER q0, q1;
-      QueryPerformanceCounter(&q0);
+      LARGE_INTEGER q0{}, q1{};
+      const bool bindTimed = qvcost::On();  // [Log] CostTiming: the symbology slots' binding time (cost line only)
+      if (bindTimed) QueryPerformanceCounter(&q0);
       const UINT nu = g_symTestC ? 2 : 1;
       c->OMSetRenderTargetsAndUnorderedAccessViews(D3D11_KEEP_RENDER_TARGETS_AND_DEPTH_STENCIL, nullptr, nullptr,
                                                    kPsSymUavSlot, nu, r.oldSymUav, nullptr);
@@ -2320,8 +2323,8 @@ inline void ToneDrawPost(ID3D11DeviceContext* c, int v, int act) {
         if (u) u->Release(), u = nullptr;
       if (r.oldSymCb) r.oldSymCb->Release(), r.oldSymCb = nullptr;
       if (r.oldSymSrv) r.oldSymSrv->Release(), r.oldSymSrv = nullptr;
-      QueryPerformanceCounter(&q1);
-      g_symBindQpc += q1.QuadPart - q0.QuadPart;
+      if (bindTimed) QueryPerformanceCounter(&q1);
+      if (bindTimed) g_symBindQpc += q1.QuadPart - q0.QuadPart;
       if (g_symDone) g_symDone(r.symView, true);
       r.symView = -1;
     }

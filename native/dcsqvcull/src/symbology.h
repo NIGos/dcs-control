@@ -41,6 +41,7 @@
 // when even the long field's HUD alone overflows; faster scans in the fallback and in overflow.
 // Included from cockpit_mask.h inside namespace fixdepth::cmask (after cockpit_overlay.h: covl::RunOv).
 #pragma once
+#include "cost_timing.h"  // [Log] CostTiming
 
 namespace sym {
 
@@ -1515,10 +1516,14 @@ inline double QpcToUs() {
   return k;
 }
 struct CpuScope {
-  LARGE_INTEGER t0;
+  LARGE_INTEGER t0{};
   int cat;
-  explicit CpuScope(int c) : cat(c) { QueryPerformanceCounter(&t0); }
+  bool on;  // [Log] CostTiming (cost_timing.h): off = no QPC pair, no frame-work mark (the cost line shows 0)
+  explicit CpuScope(int c) : cat(c), on(qvcost::On()) {
+    if (on) QueryPerformanceCounter(&t0);
+  }
   ~CpuScope() {
+    if (!on) return;
     LARGE_INTEGER t1;
     QueryPerformanceCounter(&t1);
     g_frameCpu[cat] += (t1.QuadPart - t0.QuadPart) * QpcToUs();
@@ -1590,7 +1595,7 @@ void FrameBegin() {
   g_frameWork = false;
   ckipd::ocpu::g_symViews = 0;
   if (g_f.sym) ++g_frameN;
-  g_timed = g_frameN % kTimeEvery == 0;
+  g_timed = qvcost::On() && g_frameN % kTimeEvery == 0;  // [Log] CostTiming: GPU stamps (cost line only)
 }
 
 // The pose the window is chosen with: the located views of the frame being rendered, else the last committed one.
@@ -2184,8 +2189,9 @@ void ProcessStats(const RingMeta& m, const uint32_t* w) {
 
 // The frame end (cockpit_mask.h Commit, every frame, committed or not): the statistics to the ring, older ones read.
 void FrameEnd(bool committed) {
-  LARGE_INTEGER t0;
-  QueryPerformanceCounter(&t0);
+  LARGE_INTEGER t0{};
+  const bool costOn = qvcost::On();  // [Log] CostTiming: CPU time of the frame end (cost line only)
+  if (costOn) QueryPerformanceCounter(&t0);
   ID3D11DeviceContext* c = g_s.ctx;
   ckipd::ocpu::g_symViews = 0;
   g_watch = -1;
@@ -2280,12 +2286,12 @@ void FrameEnd(bool committed) {
       ProcessStats(m, w);
       m.pending = false;
     }
-  LARGE_INTEGER t1;
-  QueryPerformanceCounter(&t1);
+  LARGE_INTEGER t1{};
+  if (costOn) QueryPerformanceCounter(&t1);
   // The colour pass's binding of our slots around the draw (color_pass.h, this frame) belongs to the tone stage.
   const int64_t bind = cpass::g_symBindQpc;
   cpass::g_symBindQpc = 0;
-  if (any || g_frameWork) {
+  if (costOn && (any || g_frameWork)) {
     g_frameCpu[kCEnd] += (t1.QuadPart - t0.QuadPart) * QpcToUs();
     g_frameCpu[kCTone] += bind * QpcToUs();
     std::lock_guard<std::mutex> lock(g_statMu);

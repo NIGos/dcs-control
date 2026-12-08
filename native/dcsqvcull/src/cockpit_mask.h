@@ -119,6 +119,7 @@
 // off for this load (fixation_depth.h g_fault for the callback, g_fault here for the hook).
 // Included from fixation_depth.h inside namespace fixdepth, after RunCs.
 #pragma once
+#include "cost_timing.h"  // [Log] CostTiming
 
 namespace cmask {
 
@@ -2109,7 +2110,7 @@ bool BeginFrame() {
     return false;
   }
   const int f = g_tsNext;
-  if (!g_r.tsPending[f] && g_r.dj[f]) {
+  if (qvcost::On() && !g_r.tsPending[f] && g_r.dj[f]) {
     g_f.tsFrame = f;
     g_tsNext = (g_tsNext + 1) % kTsFrames;
     g_s.ctx->Begin(g_r.dj[f]);
@@ -2179,8 +2180,9 @@ ID3D11ShaderResourceView* MvSrvOf(ID3D11RenderTargetView* rtv, UINT& w, UINT& h,
 void Capture(const Run& r, int idx, int point, ID3D11RenderTargetView* mvRtv = nullptr) {
   State& s = g_s;
   if (!Active() || !s.ctx || !s.dev) return;
-  LARGE_INTEGER t0, t1;
-  QueryPerformanceCounter(&t0);
+  LARGE_INTEGER t0{}, t1{};
+  const bool timed = qvcost::On();  // [Log] CostTiming: the capture's CPU time (cost line only)
+  if (timed) QueryPerformanceCounter(&t0);
   if (!EnsureBase(s.dev, s.ctx)) {
     g_skipNoRes++;
     return;
@@ -2431,8 +2433,10 @@ void Capture(const Run& r, int idx, int point, ID3D11RenderTargetView* mvRtv = n
   }
   g_captures++;
   (point == 0 ? g_afterWater : point == 1 ? g_atLighting : point == 2 ? g_atTransparent : g_atOther)++;
-  QueryPerformanceCounter(&t1);
-  g_f.cpuUs += (t1.QuadPart - t0.QuadPart) * g_qpcToUs;
+  if (timed) {
+    QueryPerformanceCounter(&t1);
+    g_f.cpuUs += (t1.QuadPart - t0.QuadPart) * g_qpcToUs;
+  }
 }
 
 // Flushes every pending view (point as Capture).
@@ -4071,12 +4075,13 @@ void Commit(int64_t displayTime, bool paired, const XrFrameInfo* xr = nullptr) {
     const uint64_t seq = ++g_seq;
     if (f.depth || f.motion) ctime::Make(seq, displayTime, paired, xr, t0.QuadPart);  // R74a: before both companions
     if (g_r.ctx4 && g_r.fence) {
-      LARGE_INTEGER s0, s1;
-      QueryPerformanceCounter(&s0);
+      LARGE_INTEGER s0{}, s1{};
+      const bool sigTimed = qvcost::On();  // [Log] CostTiming: the fence signal's flush time (cost line only)
+      if (sigTimed) QueryPerformanceCounter(&s0);
       g_r.ctx4->Signal(g_r.fence, seq);
-      QueryPerformanceCounter(&s1);
+      if (sigTimed) QueryPerformanceCounter(&s1);
       g_signals++;
-      sigUs = (s1.QuadPart - s0.QuadPart) * g_qpcToUs;
+      if (sigTimed) sigUs = (s1.QuadPart - s0.QuadPart) * g_qpcToUs;
     }
     sym::Commit(f, seq, displayTime, paired, xr);  // R95: first (before the other companions and the mask header)
     symCommitted = true;
@@ -4118,6 +4123,7 @@ void Commit(int64_t displayTime, bool paired, const XrFrameInfo* xr = nullptr) {
   PollDumps();
   PollFg();  // R71
   if (g_relayout) Relayout();
+  if (!qvcost::On()) return;  // [Log] CostTiming=0: no CPU time sample (the cost line shows 0)
   QueryPerformanceCounter(&t1);
   const double us = f.cpuUs + (t1.QuadPart - t0.QuadPart) * g_qpcToUs;
   std::lock_guard<std::mutex> lock(g_statMutex);

@@ -321,7 +321,7 @@ public static class ConfigurationWriters
         Prefetch: WindowMs=5000 TableBits=20
         Threads: Census=0 WorkerPlacement=2 PlaceRecheckSec=60
         Color: ToneProbe=0 SwapProbe=0
-        Log: StatsIntervalSec=2 DumpViews=1 RecorderDetail=0 PerfIntervalSec=10 VramIntervalSec=60
+        Log: StatsIntervalSec=10 DumpViews=0 RecorderDetail=0 PerfIntervalSec=10 VramIntervalSec=60
         Governor: Enabled=1 GpuBusyPct=92 RenderIdlePct=85 CpuBusyPct=92 GpuFreePct=80 GpuFullPct=98 WindowSec=8 NeedSec=6 MinDwellSec=10 MinGainPct=2.0 TrialSec=20 RecheckSec=10 RevertBackoffSec=300
         Perception: DepthGrid=0 SceneCutReset=1 FixationDepthVerify=0 FixationDepthDump=0 FarDepthExportSlots=1 FarDepthPreOverlay=1 CockpitMaskViews=3 CockpitMaskDivisor=0 CockpitMaskNearM=1.0 CockpitMaskDilate=0 CockpitMaskDump=0 CockpitMaskLog=0 CockpitDepthDump=0 CockpitMotionClass=1 CockpitMotionDump=0 CockpitFgDump=0 CockpitMaskOverlay=0:retired SymbologyAlpha=1 FarDepthCoverageMode=hdr FarDepthLogProj=0 CockpitTrueIpdLighting=1 CockpitTrueIpdForward=1 CockpitTrueIpdHelmet=1 CockpitTrueIpdOverlays=1 CockpitTrueIpdOverlayPath=cpu CockpitTrueIpdToggle=0:0
         Bench: Blocks=24 BlockSec=5 SettleSec=1.0 AutoStartSec=0 ThreadsB=12

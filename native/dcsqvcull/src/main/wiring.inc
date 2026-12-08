@@ -1,6 +1,18 @@
-// [Log] Census (default 1, live): the collect census behind the 10-s "census over" lines; 0 = no map lookup and no
+// [Log] Census (default 0 since the overhead audit 2026-12-08, was 1; live): the collect census behind the 10-s "census over" lines; 0 = no map lookup and no
 // lock on each collect call (blind-spot audit B3).
-std::atomic<bool> g_censusOn{true};
+std::atomic<bool> g_censusOn{false};
+
+// [Log] CostTiming (default 0, live; cost_timing.h): the render thread's measure-only cost timers and counters. On with
+// the key, with [General] Diagnostics=1 and while a suite runs (its profiles read these counters).
+void ApplyCostTiming() {
+  const bool want = g_cfg.costTiming || g_cfg.diagnostics || g_benchRunningFlag.load() || qvcost::g_testForce.load();
+  static bool announced = false;  // said once per load, so a log without cost figures says why
+  if (qvcost::g_on.exchange(want) != want || !std::exchange(announced, true))
+    Log("cost timing: %s ([Log] CostTiming=%d%s)",
+        want ? "on, the render thread's cost lines are timed"
+             : "off: the cost figures of the lines below read 0 (cockpit ipd cost line, mask / depth / symbology costs, texdedupe request count)",
+        g_cfg.costTiming ? 1 : 0, want && !g_cfg.costTiming ? ", on with Diagnostics or a suite" : "");
+}
 
 // R90: the keys of the hitch fixes that are not read where they act (LoadConfig, every config read).
 void ApplyR90Config() {
@@ -9,6 +21,7 @@ void ApplyR90Config() {
   if (g_censusOn.exchange(census) != census)
     Log("census: %s ([Log] Census=%d%s)", census ? "on, a census line every 10 s" : "off", g_cfg.logCensus ? 1 : 0,
         g_cfg.smallExact2Off && !g_cfg.logCensus ? ", held on by [D3D] SmallExact2Off" : "");
+  ApplyCostTiming();
   qvpatch::g_mode = g_cfg.patchMode;
   SetAsyncLogWanted(g_cfg.asyncLog);  // R115 (L3): g_on only while a writer runs (log_writer.inc)
   shadowbatch::g_planWaitCapUs = static_cast<uint32_t>(g_cfg.shadowPlanWaitUs);

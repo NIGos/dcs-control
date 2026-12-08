@@ -115,8 +115,8 @@ void LoadConfig(bool initial) {
   c.focusRatio = ReadDouble(L"Cull", L"FocusRatio", c.focusRatio, ini);
   c.apexTolerance = ReadDouble(L"Cull", L"ApexTolerance", c.apexTolerance, ini);
   c.collectThreadsMax = GetPrivateProfileIntW(L"Scene", L"CollectThreadsMax", 0, ini.c_str());
-  c.statsIntervalSec = GetPrivateProfileIntW(L"Log", L"StatsIntervalSec", 2, ini.c_str());
-  c.dumpViews = GetPrivateProfileIntW(L"Log", L"DumpViews", 1, ini.c_str());
+  c.statsIntervalSec = GetPrivateProfileIntW(L"Log", L"StatsIntervalSec", 10, ini.c_str());
+  c.dumpViews = GetPrivateProfileIntW(L"Log", L"DumpViews", 0, ini.c_str());
   c.benchBlocks = GetPrivateProfileIntW(L"Bench", L"Blocks", c.benchBlocks, ini.c_str());
   c.benchBlockSec = GetPrivateProfileIntW(L"Bench", L"BlockSec", c.benchBlockSec, ini.c_str());
   c.benchSettleSec = ReadDouble(L"Bench", L"SettleSec", c.benchSettleSec, ini);
@@ -601,7 +601,8 @@ void LoadConfig(bool initial) {
       return v < lo ? lo : v > hi ? hi : v;
     };
     c.recorderDetail = GetPrivateProfileIntW(L"Log", L"RecorderDetail", 0, ini.c_str()) != 0;
-    c.logCensus = GetPrivateProfileIntW(L"Log", L"Census", 1, ini.c_str()) != 0;  // blind-spot audit B3
+    c.logCensus = GetPrivateProfileIntW(L"Log", L"Census", 0, ini.c_str()) != 0;  // blind-spot audit B3; default 0 (overhead audit 2026-12-08)
+    c.costTiming = GetPrivateProfileIntW(L"Log", L"CostTiming", 0, ini.c_str()) != 0;  // overhead audit 2026-12-08: cost_timing.h
     c.perfIntervalSec = clampInt(L"Log", L"PerfIntervalSec", 10, 0, 3600);
     c.vramIntervalSec = clampInt(L"Log", L"VramIntervalSec", 60, 0, 3600);
     c.reloadFrameTimes = GetPrivateProfileIntW(L"Log", L"ReloadFrameTimes", 0, ini.c_str()) != 0;  // R142

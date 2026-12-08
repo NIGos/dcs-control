@@ -7,6 +7,7 @@
 //   sort       : IView::sortAndBatchRenderables (slot 4)
 // Included once from main.cpp after the globals it uses (Log, g_qpcToUs).
 #pragma once
+#include "cost_timing.h"  // [Log] CostTiming
 
 namespace ctiming {
 
@@ -27,7 +28,12 @@ inline int64_t Now() {
   return t.QuadPart;
 }
 
+// The timeline measures only once Install ran (suite or [General] Diagnostics=1): HookCollect calls Add on every collect
+// call and, before the overhead audit 2026-12-08, paid 3 locked adds and a thread-id exchange for numbers nothing read.
+std::atomic<bool> g_installed{false};
+
 inline void Add(Phase p, int64_t t0, int64_t t1) {
+  if (!g_installed.load(std::memory_order_relaxed)) return;
   Acc& a = g_acc[p];
   a.us.fetch_add(static_cast<uint64_t>((t1 - t0) * g_qpcToUs), std::memory_order_relaxed);
   a.calls.fetch_add(1, std::memory_order_relaxed);
@@ -72,6 +78,7 @@ void __cdecl HookAggregated(uint32_t n, void* req, void* tq, bool b, void* stats
 bool PatchPtr(void** slot, void* hook, void** orig) { return HookSlot(slot, hook, orig); }
 
 void Install(HMODULE scene) {
+  g_installed.store(true, std::memory_order_relaxed);
   // ISceneObjectsProvider vtable of DCSScene: slot 1 = collectRenderables.
   auto prov = reinterpret_cast<void**>(GetProcAddress(scene, "??_7DCSScene@@6BISceneObjectsProvider@render@@@"));
   void* provFn = reinterpret_cast<void*>(GetProcAddress(

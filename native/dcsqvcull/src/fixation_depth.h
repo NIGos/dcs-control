@@ -124,6 +124,7 @@
 // Included once from main.cpp inside its anonymous namespace, after
 // pass_timing.h and periph_lod.h (plod::KindRaw).
 #pragma once
+#include "cost_timing.h"  // [Log] CostTiming
 // (Inside main.cpp's anonymous namespace: no standard headers here; main.cpp
 // has <algorithm>, <condition_variable>, <thread>, d3d11_1.h, d3dcompiler.h.)
 
@@ -3257,15 +3258,16 @@ bool Dispatch(const Run& r, Slot& sl) {
   const bool check = g_verify.load(std::memory_order_relaxed) != 0;
   Bind before;
   if (check) before = ReadBind(c, s.ctx1);
-  if (sl.dj) c->Begin(sl.dj);
-  if (sl.ts0) c->End(sl.ts0);
+  const bool tm = qvcost::On();  // [Log] CostTiming: the dispatch's GPU timestamps (cost line only)
+  if (tm && sl.dj) c->Begin(sl.dj);
+  if (tm && sl.ts0) c->End(sl.ts0);
   RunCs(r, s.params, s.cs[r.variant], srvs, s.uav, static_cast<UINT>((sl.G + 7) / 8),
         static_cast<UINT>((sl.G + 7) / 8));
   D3D11_BOX box{0, 0, 0, static_cast<UINT>((kHeader + 2 * sl.G * sl.G) * 4), 1, 1};
   c->CopySubresourceRegion(sl.staging, 0, 0, 0, 0, s.out, 0, &box);
-  if (sl.ts1) c->End(sl.ts1);
-  if (sl.dj) c->End(sl.dj);
-  sl.timed = sl.ts0 && sl.ts1 && sl.dj;
+  if (tm && sl.ts1) c->End(sl.ts1);
+  if (tm && sl.dj) c->End(sl.dj);
+  sl.timed = tm && sl.ts0 && sl.ts1 && sl.dj;
   if (check) {
     g_stateChecks++;
     if (!(ReadBind(c, s.ctx1) == before)) g_stateDiffs++;
@@ -3397,8 +3399,9 @@ inline double CyclopeanHalfEye(const ckipd::psh::BoostOut* b, int64_t gazeTime, 
 
 void Sample(const Run& r, int rank, int w, int h, bool hmd, bool afterWater) {
   State& s = g_s;
-  LARGE_INTEGER t0, t1;
-  QueryPerformanceCounter(&t0);
+  LARGE_INTEGER t0{}, t1{};
+  const bool timed = qvcost::On();  // [Log] CostTiming: CPU time per sample (cost line only)
+  if (timed) QueryPerformanceCounter(&t0);
   Decide();
   const GazeOut& g = s.gaze;
   const bool haveGaze = s.haveGaze;
@@ -3472,8 +3475,12 @@ void Sample(const Run& r, int rank, int w, int h, bool hmd, bool afterWater) {
   sl.gpu = true;
   ++s.count;
   g_dispatches++;
-  QueryPerformanceCounter(&t1);
-  sl.cpuUs = (t1.QuadPart - t0.QuadPart) * g_qpcToUs;
+  if (timed) {
+    QueryPerformanceCounter(&t1);
+    sl.cpuUs = (t1.QuadPart - t0.QuadPart) * g_qpcToUs;
+  } else {
+    sl.cpuUs = 0;
+  }
 }
 
 // Maps the oldest slots (in order) with DO_NOT_WAIT.
@@ -3510,10 +3517,12 @@ void Poll() {
             s.ctx->GetData(sl.ts1, &b, sizeof(b), D3D11_ASYNC_GETDATA_DONOTFLUSH) == S_OK && b >= a)
           j.gpuUs = (b - a) * 1e6 / static_cast<double>(dj.Frequency);
       }
-      std::lock_guard<std::mutex> lock(g_statMutex);
-      g_cpuUsSum += sl.cpuUs;
-      g_cpuUsMax = std::max(g_cpuUsMax, sl.cpuUs);
-      ++g_cpuN;
+      if (qvcost::On()) {  // [Log] CostTiming: the sample's CPU time (cost line only)
+        std::lock_guard<std::mutex> lock(g_statMutex);
+        g_cpuUsSum += sl.cpuUs;
+        g_cpuUsMax = std::max(g_cpuUsMax, sl.cpuUs);
+        ++g_cpuN;
+      }
     }
     sl.busy = false;
     sl.gpu = false;
@@ -4206,8 +4215,9 @@ void PollGrid() {
 void FarCapture(const Run& r, int idx, bool seaEnd) {
   State& s = g_s;
   if (!fdexport::Active() || !(fdexport::g_mask & (1u << idx)) || !s.ctx || !s.dev) return;
-  LARGE_INTEGER t0, t1;
-  QueryPerformanceCounter(&t0);
+  LARGE_INTEGER t0{}, t1{};
+  const bool timed = qvcost::On();  // [Log] CostTiming (cost line only)
+  if (timed) QueryPerformanceCounter(&t0);
   // Identity must be certain (FAR_DEPTH.md duty 5).
   if (!r.armOk) {
     fdexport::g_skipArm++;
@@ -4298,6 +4308,7 @@ void FarCapture(const Run& r, int idx, bool seaEnd) {
   // Pushed with its pre-overlay colour (FarPreOverlay, at the overlay pass
   // end) or at the view's CopyToHMDPass end; at once without the pre-overlay.
   if (!fdexport::g_preOn.load(std::memory_order_relaxed)) fdexport::DoPush(idx);
+  if (!timed) return;  // [Log] CostTiming=0: no CPU time sample
   QueryPerformanceCounter(&t1);
   const double us = (t1.QuadPart - t0.QuadPart) * g_qpcToUs;
   std::lock_guard<std::mutex> lock(fdexport::g_statMutex);
