@@ -678,6 +678,8 @@ const KeyRow kKeys[] = {
     {L"DLSS", L"EdgeRepairLowLight", kNum, L"0", IV(g_cfg.dlss[dkeys::kEdgeRepairLowLight])},
     {L"Log", L"ReloadFrameTimes", kNum, L"0", IV(g_cfg.reloadFrameTimes)},
     {L"Log", L"Census", kNum, L"1", IV(g_cfg.logCensus)},  // small exact 2: the app writes 0 (1 with Diagnostics)
+    // Frame contract (contract_frame.h): on by default since its cost was measured at 1.44 us/frame; not written by the app.
+    {L"Contract", L"Enable", kNum, L"1", IV(g_cfg.contractEnable)},
     {L"Perception", L"FixationDepth", kNum, L"0", IV(g_cfg.fixationDepth)},
     {L"Perception", L"AltitudeExport", kNum, L"0", IV(g_cfg.altitudeExport)},  // Depth boost's low-altitude gate
     {L"Perception", L"FarDepthExport", kNum, L"0", IV(g_cfg.farDepthExport)},
