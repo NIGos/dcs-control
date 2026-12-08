@@ -15,6 +15,13 @@
 //   3 the key switched off after the park: the next view releases the parked features and creates its own;
 //   4 scenario 0 with the A1 transport worker on (the release drains the worker before parking);
 //   5 the key off: the old behaviour (released at the idle release, created again).
+// DCS exit (2026-12-08 regression, every exit with Cheeky crashed in _nvngx under DCS's NGX shutdown):
+//   6 reuse on, worker off; 7 reuse on, worker on; 8 reuse off, worker off; 9 reuse off, worker on. Two loads as above,
+//     then what DCS does at exit, in its order: a last frame (no Flush, no wait), no ReleaseFeature (DCS never releases
+//     its features), then DX11Renderer::shutdown's NVSDK_NGX_D3D11_Shutdown1(device), whose SDK library calls the
+//     core's export with a second argument, a pointer to a 32-bit status the core writes and DCS checks is 0. The core
+//     must get that very pointer; then the last frame completes and the host detaches the runtime (the unload drain
+//     and transport release with features still alive, parked ones included when the key is on).
 int dcs_reuse_scenario{-1};
 
 void verify_dcs_feature_reuse(CheekyRuntimeCommandFn command, CheekyRuntimeSnapshotFn get,
@@ -41,11 +48,13 @@ void verify_dcs_feature_reuse(CheekyRuntimeCommandFn command, CheekyRuntimeSnaps
         const auto text = "1\n" + std::to_string(++sequence) + "\n" + verb + "\n" + body;
         require(command(attachment, text.c_str()), body);
     };
-    const bool key = scenario != 5;
+    const bool dcs_exit = scenario >= 6 && scenario <= 9;
+    const bool key = scenario != 5 && scenario != 8 && scenario != 9;
+    const bool worker = scenario == 4 || scenario == 7 || scenario == 9;
     set("set", "Enabled=false\nNrEnabled=true\nNrFoveated=true\nPeripheralDlaa=false\nNrProcessingOrder=1\n"
         "D3D11D3D12Transport=true\nAutoStereoAlignment=false");
     set("set", key ? "DcsReuseFeatures=true" : "DcsReuseFeatures=false");
-    set("set", scenario == 4 ? "DcsTransportWorker=true" : "DcsTransportWorker=false");
+    set("set", worker ? "DcsTransportWorker=true" : "DcsTransportWorker=false");
     const auto counter = [&](HMODULE module, const char* name) { return proc<unsigned(*)()>(module, name)(); };
     const auto create = proc<Create>(core, "NVSDK_NGX_D3D11_CreateFeature");
     const auto evaluate = proc<Evaluate>(core, "NVSDK_NGX_D3D11_EvaluateFeature");
@@ -181,7 +190,12 @@ void verify_dcs_feature_reuse(CheekyRuntimeCommandFn command, CheekyRuntimeSnaps
     if (key) require(log_count("FEATURE_REUSE parked kind=NR") == 1U, "The old view's DLSS-NR feature is parked");
     else require(log_count("FEATURE_REUSE") == 0U && nr_releases() == nr_r0 + 1U, "Key off: the DLSS-NR feature is released");
 
-    if (scenario == 0 || scenario == 4) {
+    if (dcs_exit) {
+        if (key) require(sr_creates() == sr_c0 && nr_creates() == nr_c0 && log_count("FEATURE_REUSE adopted kind=SR") == 1U &&
+            log_count("FEATURE_REUSE adopted kind=NR") == 1U, "Exit fixture, key on: the new view took both parked features");
+        else require(sr_creates() == sr_c0 + 1U && nr_creates() == nr_c0 + 1U, "Exit fixture, key off: new features");
+        for (unsigned c = 0; c < 8U; ++c) require(frame(second, c) == reference[c], "Exit fixture: same output");
+    } else if (scenario == 0 || scenario == 4) {
         require(sr_creates() == sr_c0 && nr_creates() == nr_c0, "The new view creates no feature");
         require(log_count("FEATURE_REUSE adopted kind=SR") == 1U && log_count("FEATURE_REUSE adopted kind=NR") == 1U,
             "The new view takes both parked features");
@@ -223,6 +237,39 @@ void verify_dcs_feature_reuse(CheekyRuntimeCommandFn command, CheekyRuntimeSnaps
         for (unsigned c = 0; c < 8U; ++c) require(frame(second, c) == reference[c], "Key off: same output");
     }
     require(counter(core, "CheekyFakeCreates") == core_creates0, "DCS's own feature never created");
+
+    if (dcs_exit) {
+        // DCS's last frame: evaluated, not flushed, not waited for (with the worker on it may still be evaluating).
+        dcs_clear(device, context, textures[0].Get(), palette[6]);
+        dcs_clear(device, context, output, sentinel);
+        publish_proven();
+        require(ngx_succeeded(evaluate(context, second, &parameters, nullptr)), "Last frame before the exit");
+        // No ReleaseFeature: DX11Renderer::shutdown goes straight to the SDK's Shutdown1, which calls the core's
+        // export with the device and &status (status set to 0 before, checked to be 0 after; any value here would do).
+        std::uint32_t status = 0xFFFFFFFFU;
+        proc<void(*)(std::uint32_t*)>(core, "CheekyFakeExpectShutdownStatus")(&status);
+        const auto shutdowns0 = counter(core, "CheekyFakeShutdowns");
+        // DCS passes two arguments; r8 and r9 carry markers here, so the test also sees that the hook hands every
+        // register argument on as it got it (a future core reading a third or fourth one gets the caller's value).
+        const auto shutdown1 = proc<NgxResult(*)(ID3D11Device*, std::uint32_t*, void*, void*)>(core, "NVSDK_NGX_D3D11_Shutdown1");
+        const auto marker3 = reinterpret_cast<void*>(std::uintptr_t{0x3333CAFEU});
+        const auto marker4 = reinterpret_cast<void*>(std::uintptr_t{0x4444CAFEU});
+        require(ngx_succeeded(shutdown1(device, &status, marker3, marker4)), "DCS exit: NGX D3D11 Shutdown1 succeeds");
+        const auto argument = proc<void*(*)(unsigned)>(core, "CheekyFakeShutdownArgument");
+        require(argument(3U) == marker3 && argument(4U) == marker4,
+            "The core's Shutdown1 got the caller's third and fourth register arguments unchanged");
+        const auto received = proc<std::uint32_t*(*)()>(core, "CheekyFakeShutdownStatus")();
+        std::printf("DCS exit (reuse %s, worker %s): the core's Shutdown1 got status pointer %p (DCS passed %p), status 0x%08X\n",
+            key ? "on" : "off", worker ? "on" : "off", static_cast<void*>(received), static_cast<void*>(&status), status);
+        require(counter(core, "CheekyFakeShutdowns") == shutdowns0 + 1U, "The core's Shutdown1 ran once");
+        require(received == &status, "The core's Shutdown1 got DCS's status pointer (its second argument)");
+        require(status == 0U, "The core wrote DCS's status");
+        require(log_count("DCS deferred DX11 DLSS shutdown1: forgot") == 1U, "Cheeky forgot the core-owned features once");
+        // The last frame still completes (its D3D11 Wait on the private fence is satisfied).
+        context->Flush();
+        dcs_worker_read_all(device, context, output);
+        return; // the host detaches the runtime next, as the process exit unloads it
+    }
 
     // DCS releases both handles (as at exit): every private feature created is released, nothing stays parked.
     require(ngx_succeeded(release(second)) && ngx_succeeded(release(first)), "Release both handles");

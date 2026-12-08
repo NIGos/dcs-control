@@ -34,8 +34,19 @@
 // stall to the next fallback. The saving is the feature never evaluated:
 // ~3.4 MiB when only created, ~254.5 MiB per 2076x2048 focus view once evaluated.
 
-using NgxD3D11ShutdownFn = NgxResult (*)();
-using NgxD3D11Shutdown1Fn = NgxResult (*)(ID3D11Device*);
+// The core's (_nvngx.dll) D3D11 Shutdown1 export takes a second argument the public SDK header does not show: the
+// SDK's static library (DCS's dx11backend NVSDK_NGX_D3D11_Shutdown1) passes a pointer to a 32-bit status, which the
+// core writes unconditionally (driver 32.0.16.2147: rdx kept in rsi, passed on as r9, stored through r13) and DCS
+// then checks is 0. The hook must hand it on: with the one-argument type, whatever the hook left in rdx reached the
+// core, and the 2026-12-08 exits faulted writing through 0x3e4 (dcs_transport_worker_drain had reused rdx).
+// A core hook that does work before its (non-tail) call to the core cannot rely on the argument registers surviving,
+// and an export's real arity is known only from one driver's code. So the hooks whose arity is not certain (the
+// shutdowns here, the core ReleaseFeature hooks in hooks.cpp) take and forward all four register arguments
+// (rcx, rdx, r8, r9): whatever the caller passed, the core gets, whether it reads them or not.
+using NgxCoreArg = void*;
+using NgxD3D11ShutdownFn = NgxResult (*)(NgxCoreArg, NgxCoreArg, NgxCoreArg, NgxCoreArg);
+using NgxD3D11Shutdown1Fn = NgxResult (*)(ID3D11Device*, std::uint32_t*, NgxCoreArg, NgxCoreArg);
+using NgxCoreReleaseD3D11Fn = NgxResult (*)(NgxHandle*, NgxCoreArg, NgxCoreArg, NgxCoreArg);
 std::atomic<EvaluateD3D11Fn> real_core_evaluate_d3d11{};
 std::atomic<EvaluateD3D11CFn> real_core_evaluate_d3d11_c{};
 std::atomic<NgxD3D11ShutdownFn> real_core_shutdown_d3d11{};
@@ -752,20 +763,22 @@ void dcs_forget_deferred_reals(const char* reason) noexcept {
             reason, forgotten, dcs_deferred_features.size());
 }
 
-NgxResult hook_core_shutdown_d3d11() {
+// Both shutdown hooks forward the four register arguments exactly as received (see NgxCoreArg above).
+NgxResult hook_core_shutdown_d3d11(NgxCoreArg const a1, NgxCoreArg const a2, NgxCoreArg const a3, NgxCoreArg const a4) {
     // DCS Control (A1 review M1): the core's shutdown never runs while the transport worker evaluates.
     dcs_transport_worker_drain();
     const auto original = real_core_shutdown_d3d11.load(std::memory_order_acquire);
-    const auto result = original ? original() : 0xBAD00007U;
+    const auto result = original ? original(a1, a2, a3, a4) : 0xBAD00007U;
     dcs_forget_deferred_reals("shutdown");
     return result;
 }
 
-NgxResult hook_core_shutdown_d3d11_1(ID3D11Device* const device) {
+NgxResult hook_core_shutdown_d3d11_1(ID3D11Device* const device, std::uint32_t* const status, NgxCoreArg const a3,
+    NgxCoreArg const a4) {
     // DCS Control (A1 review M1): the core's shutdown never runs while the transport worker evaluates.
     dcs_transport_worker_drain();
     const auto original = real_core_shutdown_d3d11_1.load(std::memory_order_acquire);
-    const auto result = original ? original(device) : 0xBAD00007U;
+    const auto result = original ? original(device, status, a3, a4) : 0xBAD00007U; // the caller's status pointer, untouched
     dcs_forget_deferred_reals("shutdown1");
     return result;
 }
