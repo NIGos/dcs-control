@@ -11,7 +11,9 @@
 // hold) is the planner's. Build, after the OFXR fork is patched (0160 adds the header):
 //   scripts/msvc.cmd cl /std:c++20 /O2 /EHsc /I external/ofxr-djules75/include tools/fgpace/replay_free.cpp
 #include "xrfg/free_cadence.hpp"
+#include "xrfg/free_slots.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <iostream>
@@ -23,10 +25,111 @@ namespace fc = xrfg::latency::free_cadence;
 
 static fc::Ns ms(double value) { return static_cast<fc::Ns>(std::llround(value * 1e6)); }
 
+// DCS Control (0210): free cadence's slots (xrfg/free_slots.hpp), the model tools/fgpace/slots.py sim_slots. Line:
+//   slots P S G_guard G_real S_late throttle pred_tail hold_pair rate margin eps eps_prev cap pull shape  T1@tail1 ...
+// every value integer nanoseconds (pred_tail, cap, pull: -1 none); T@tail: the frame's time and its GPU tail.
+// Output: per frame N:late, and for a frame that ends a pair :lost:skip:kind/content,kind/content,...
+static std::string replay_slots(std::istringstream& in) {
+    namespace fs = xrfg::latency::free_slots;
+    fc::Ns period = 0, synth = 0, gpu_guard = 0, gpu_real = 0, synth_late = 0, pred_tail = -1;
+    long long throttle = 0, hold_pair = 1, shape = 1;
+    fs::Config slots_config{};
+    if (!(in >> period >> synth >> gpu_guard >> gpu_real >> synth_late >> throttle >> pred_tail >> hold_pair >>
+          slots_config.rate >> slots_config.margin >> slots_config.eps >> slots_config.eps_previous >>
+          slots_config.cap >> slots_config.pull >> shape)) {
+        return {};
+    }
+    slots_config.ofxr_shape = shape != 0;
+    std::vector<std::pair<fc::Ns, fc::Ns>> frames;
+    for (std::string token; in >> token;) {
+        const auto at = token.find('@');
+        frames.emplace_back(std::stoll(token.substr(0, at)), std::stoll(token.substr(at + 1)));
+    }
+    fc::Config config{};
+    config.window = 4 * fc::kS;
+    config.quantile = 0.98;
+    config.min_samples = 5;
+    config.margin = synth;
+    config.min_frames = 1;
+    config.max_frames = 3;
+    config.stall = 1000 * fc::kS;
+    config.fallback_late = 1U << 30;
+    config.synthesis = gpu_guard;
+    config.slot_synthetic = true;
+    fc::Planner planner(config);
+    fs::Controller controller(slots_config);
+    std::vector<fc::Ns> dones;
+    std::uint32_t queued_before = 0;
+    fc::Ns u = 0, u_prev = 0, told_prev = 0;
+    bool have_prev = false;
+    std::ostringstream out;
+    for (const auto& [t, tail] : frames) {
+        fc::Ns hold = 0;
+        if (throttle > 0 && dones.size() >= static_cast<std::size_t>(throttle)) {
+            const fc::Ns h = std::max<fc::Ns>(0, dones[dones.size() - static_cast<std::size_t>(throttle)] - u);
+            hold += h;
+            u += h;
+        }
+        const fc::Step step = planner.decide(u, u, have_prev ? told_prev : 0, period, 3);
+        std::uint32_t n = 3;
+        fc::Ns told = (have_prev ? told_prev : u) + 3 * period;
+        if (step.active) {
+            n = step.frames;
+            told = step.told;
+            hold += step.hold;
+            u += step.hold;
+        }
+        planner.waited(u, hold);
+        const fc::Ns ahead = gpu_guard * static_cast<fc::Ns>(queued_before);
+        const fc::Ns done = u + t + tail + gpu_real * static_cast<fc::Ns>(queued_before);
+        fc::Ns lost = 0;
+        std::uint32_t skip = 0;
+        if (have_prev) {
+            const fc::Ns deadline = told_prev + period - synth_late;
+            if (done > deadline) {
+                lost = (done - deadline + period - 1) / period;
+            }
+            if (pred_tail >= 0) {
+                skip = fs::expected_skip(u + t + pred_tail + ahead, told_prev, period, synth);
+                if (hold_pair != 0) {
+                    lost = std::max<fc::Ns>(lost, skip);
+                }
+            }
+            told += lost * period;
+        }
+        planner.ready(done);
+        out << n << ':' << (lost > 0 ? 1 : 0);
+        if (have_prev) {
+            fs::Slot slots[fs::Controller::kMaxSlots]{};
+            queued_before = controller.pair(u_prev, told_prev, u, n, skip, period, slots);
+            out << ':' << lost << ':' << skip << ':';
+            for (std::uint32_t i = 0; i < n; ++i) {
+                out << (i ? "," : "") << static_cast<int>(slots[i].kind) << '/' << slots[i].content;
+            }
+        } else {
+            queued_before = 0;
+        }
+        planner.queued(queued_before);
+        out << ' ';
+        dones.push_back(done);
+        told_prev = told;
+        have_prev = true;
+        u_prev = u;
+        u += t;
+    }
+    return out.str();
+}
+
 int main() {
     std::string line;
     while (std::getline(std::cin, line)) {
         std::istringstream in(line);
+        if (line.rfind("slots ", 0) == 0) {
+            std::string tag;
+            in >> tag;
+            std::cout << replay_slots(in) << '\n';
+            continue;
+        }
         double p_ms = 0, tail_ms = 0, synth_ms = 0, cap_ms = 0, gpu_ms = 0;
         int guard = 0;
         std::uint32_t n_min = 1, n_cap = 3, default_frames = 3;

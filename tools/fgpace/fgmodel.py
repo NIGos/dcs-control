@@ -27,6 +27,7 @@ import statistics as st
 TAIL_MS = 3.0        # GPU work after the CPU's last submit, plus hand-over; calibrated by today's late rule (calibrate())
 SYNTH_MS = 2.0       # S: a synthetic must be ready this long before its refresh (synthesis + hand-over)
 MARGIN_FRAC = 0.10   # GPU headroom kept per refresh for the compositor / synthesis jitter (free schedule)
+SYNTH_WORK = 1.0     # synthesis GPU work under contention, x the measured (slots.py; 1: step 0 as built)
 UP = 0.95
 SCENE_GUARD_MS = 3000.0
 
@@ -106,7 +107,7 @@ def free_frames(v, P, s_cost, use_p90=False, seed=0):
     """Frame times of the free schedule for one second's frames, and the second's mean GPU-bound time."""
     G = v['G90'] if use_p90 else v['G']
     g_app = max(0.0, G - v['L'])
-    avail = P - s_cost - v['other'] - MARGIN_FRAC * P
+    avail = P - s_cost * SYNTH_WORK - v['other'] - MARGIN_FRAC * P
     tgpu = g_app * P / avail if avail > 0.5 else float('inf')
     if not GPU_JITTER or use_p90 or not math.isfinite(tgpu):
         return [max(c + (TAIL_MS if SERIAL else 0.0), tgpu) for c in v['cpu']], tgpu
