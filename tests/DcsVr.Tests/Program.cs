@@ -627,6 +627,39 @@ Test("Release scripts: the release test updates from 0.3.0 and from the latest p
     foreach (var check in new[] { "draft.json", "settings.json", "presets/My Pimax.json", "& $upgradedCli restore --state", "does not read the record of originals", "& $cli app-install --source $releaseRoot --destination $latestInstall --state" })
         Require(release.Contains(check, StringComparison.Ordinal), "the 0.7.2 update checks " + check);
 });
+Test("Setup: a setup file without its package says it is damaged; only the uninstaller looks for an installation (audit 2026-12-08 M1, M2)", () =>
+{
+    var setup = File.ReadAllText(Path.Combine(workspace, "native", "setup", "setup.cpp")).Replace("\r\n", "\n");
+    // M2: the package's directory size is checked (64 MiB, inside the package) before anything is allocated, and a failed
+    // allocation is caught.
+    var check = setup.IndexOf("if (directorySize == 0 || directorySize >= (64u << 20) || static_cast<uint64_t>(directoryOffset) + directorySize > payload.bytes) break;", StringComparison.Ordinal);
+    var allocate = setup.IndexOf("try { directory.resize(directorySize); }\n            catch (const std::bad_alloc&)", StringComparison.Ordinal);
+    Require(check > 0 && allocate > check && !setup.Contains("std::vector<unsigned char> directory(directorySize);"), "checked before the allocation, which is caught");
+    // M1, run: the program without a package under a download's name, quiet, logs the damage and exits 1; the old code
+    // took it for the uninstaller and looked for an installation in its own folder.
+    var stub = Path.Combine(workspace, "artifacts", "native", "setup", "DcsControlSetup.exe");
+    if (!File.Exists(stub) || File.GetLastWriteTimeUtc(stub) < File.GetLastWriteTimeUtc(Path.Combine(workspace, "native", "setup", "setup.cpp")))
+    { Skip("the setup is not built from this setup.cpp (scripts/build-setup.ps1)"); return; }
+    var folder = Path.Combine(root, "setup-damaged"); var temp = Path.Combine(folder, "temp"); Directory.CreateDirectory(temp);
+    var download = Path.Combine(folder, "DcsControl-9.9.9-preview-Setup.exe"); File.Copy(stub, download, true);
+    int Run(string exe, params string[] arguments)
+    {
+        var start = new ProcessStartInfo(exe) { UseShellExecute = false, CreateNoWindow = true };
+        foreach (var argument in arguments) start.ArgumentList.Add(argument);
+        start.Environment["TMP"] = temp; start.Environment["TEMP"] = temp;
+        using var process = Process.Start(start)!;
+        if (!process.WaitForExit(60000)) { process.Kill(true); throw new Exception(exe + " timed out"); }
+        return process.ExitCode;
+    }
+    var code = Run(download, "--quiet");
+    var log = Path.Combine(temp, "DcsControl-Setup.log");
+    Require(code == 1 && File.Exists(log) && File.ReadAllText(log).Contains("This setup file is damaged or incomplete (no DCS Control package inside). Download it again.")
+        && !File.Exists(Path.Combine(temp, "DcsControl-Uninstall.log")), $"exit {code}: " + (File.Exists(log) ? File.ReadAllText(log) : "no setup log"));
+    // The uninstaller is still the uninstaller: --uninstall on a folder with no installation goes the uninstall way.
+    File.Delete(log);
+    var empty = Path.Combine(folder, "empty"); Directory.CreateDirectory(empty);
+    Require(Run(download, "--uninstall", "--quiet", "--destination", empty) == 1 && File.Exists(Path.Combine(temp, "DcsControl-Uninstall.log")) && !File.Exists(log), "--uninstall: the uninstaller's way");
+});
 Test("Setup: deleting the settings needs Back to stock first; DCS's updater and server matter only when DCS is restored", () =>
 {
     var setup = File.ReadAllText(Path.Combine(workspace, "native", "setup", "setup.cpp")).Replace("\r\n", "\n");
