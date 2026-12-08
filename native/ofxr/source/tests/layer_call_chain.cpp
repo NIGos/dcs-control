@@ -5773,9 +5773,15 @@ int call_chain_main(int argc, char** argv) {
                 stale_checks += skipped ? 1 : 0;
             }
         }
+        // DCS Control (0213): XRFG_TEST_IMPLICIT_SWAPCHAIN_DESTROY=1 leaves the
+        // named colour swapchain to xrDestroySession (the runtime destroys it
+        // with the session), as an application may.
+        wchar_t implicit_destroy[4]{};
+        const bool keep_swapchain = GetEnvironmentVariableW(
+            L"XRFG_TEST_IMPLICIT_SWAPCHAIN_DESTROY", implicit_destroy, 4) != 0 && implicit_destroy[0] == L'1';
         const bool teardown_succeeded =
             XR_SUCCEEDED(end_session(session)) &&
-            XR_SUCCEEDED(destroy_swapchain(swapchain)) &&
+            (keep_swapchain || XR_SUCCEEDED(destroy_swapchain(swapchain))) &&
             (depth_swapchain == XR_NULL_HANDLE ||
              XR_SUCCEEDED(destroy_swapchain(depth_swapchain))) &&
             (unused_swapchain == XR_NULL_HANDLE ||
@@ -5817,6 +5823,14 @@ int call_chain_main(int argc, char** argv) {
             g_bridge_named_checks.load(std::memory_order_relaxed);
         const std::uint32_t named_stale =
             g_bridge_named_stale.load(std::memory_order_relaxed);
+        // DCS Control (0213): with XRFG_TEST_LAZY_RESIDENT_FAIL the fall-back's
+        // first frame finds its runtime swapchain's make-resident failed and
+        // goes down without it; the runtime swapchain is given back and the
+        // next frame makes a new one: one pass-through frame fewer, no more
+        // (the old code retried and failed every frame).
+        wchar_t resident_fail[16]{};
+        const int resident_lost = GetEnvironmentVariableW(
+            L"XRFG_TEST_LAZY_RESIDENT_FAIL", resident_fail, 16) != 0 ? 1 : 0;
         const int expected_deferred = g_unsubmitted_mode ? 10
             : g_bridge_fallback_mode ? 6
             : 5;
@@ -5826,7 +5840,7 @@ int call_chain_main(int argc, char** argv) {
              // DCS VR Control (0008): the real frames came through.
              current_hits + 2 >= generated_frames && current_hits >= 3 &&
              (!g_bridge_fallback_mode ||
-              (passthrough_frames >= 4 && named_checks >= 4)));
+              (passthrough_frames + resident_lost >= 4 && static_cast<int>(named_checks) + resident_lost >= 4)));
         const bool valid = frame_sequence_succeeded && teardown_succeeded &&
             (off_thread == 0 || g_vulkan_mode) && pixel_failures == 0 &&
             budget_valid && unsubmitted_valid && deferral_valid &&

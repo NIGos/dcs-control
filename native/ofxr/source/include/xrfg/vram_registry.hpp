@@ -28,7 +28,9 @@
 //        focus) and image count (16-31); b= the images' bytes; c= the
 //        process's usage after minus before, bytes, as a signed 64-bit value.
 //      result=21 one given back: a= category and role; b= its bytes; c= the
-//        handle.
+//        handle. DCS Control (0213): also one for each swapchain its session
+//        still had at xrDestroySession (destroyed with the session, never by
+//        xrDestroySwapchain): before, those stayed counted as live.
 //      result=22 a bracketed creation: dur_us= its time; a= category and role;
 //        b= 0; c= the measured delta as result=20's.
 //      result=23 summary, one per category with anything live or ever made:
@@ -39,7 +41,7 @@
 //        (32-63); b= every live counted byte; c= the summary's number.
 //    Parser: tools\rig\vram_registry.py.
 //
-// 2. `[ofxr] lazy_runtime_evict_ms` (0 = off, the default; 1000-600000): a lazy
+// 2. `[ofxr] lazy_runtime_evict_ms` (0 = off, the default; 100-600000): a lazy
 //    runtime swapchain no frame has named for that long is Evicted
 //    (ID3D12Device::Evict) instead of being given back after
 //    lazy_runtime_reclaim_ms, and made resident again
@@ -47,10 +49,16 @@
 //    runtime or a copy touches an image) when a frame names it again. Contents
 //    are kept by Evict, so the image is the same. Records d3d11_bridge
 //    result=16 (evicted: a= the swapchain, b= images, c= ms unused), 17 (made
-//    resident: dur_us= until its fence, a= the swapchain, b= images), 18 (a
-//    failure: a= the swapchain, b= the HRESULT, c= 1 Evict, 2 make resident,
-//    3 its fence timed out): after one, eviction is off for the session and
-//    the swapchain is given back as before (the kill path).
+//    resident: dur_us= until its fence, a= the swapchain, b= images; c= 0,
+//    or 1 where a make-resident whose wait ran out was found passed later,
+//    DCS Control 0213), 18 (a failure: a= the swapchain, b= the HRESULT, c=
+//    1 Evict, 2 make resident, 3 its fence timed out): after one, eviction
+//    is off for the session and the swapchain is given back as before (the
+//    kill path). DCS Control (0213): one record 18 per failure: a runtime
+//    swapchain whose make-resident failed is not made resident again (a
+//    pending one's fence is polled, never enqueued again, never waited on
+//    again); it is given back as soon as nothing holds it, and the next frame
+//    naming its swapchain makes a new one (records 10, then 9).
 //
 // 3. `[ofxr] residency_priority=1` (off by default): the composed swapchain's
 //    and the private rings' images get D3D12_RESIDENCY_PRIORITY_HIGH
@@ -73,6 +81,8 @@
 #include <mutex>
 #include <span>
 #include <unordered_map>
+#include <utility>
+#include <vector>
 
 #include "xrfg/bridge_flight_logger.hpp"
 
@@ -196,12 +206,13 @@ public:
         std::scoped_lock lock(mutex_);
         return usage_locked().CurrentUsage;
     }
+    // `session`: the handle of the session the swapchain belongs to (0213).
     void add(std::uint64_t key, Category category, std::uint32_t role, std::uint32_t images,
-        std::uint64_t bytes, std::int64_t measured, std::uint64_t duration_us) noexcept {
+        std::uint64_t bytes, std::int64_t measured, std::uint64_t duration_us, std::uint64_t session = 0) noexcept {
         try {
             {
                 std::scoped_lock lock(mutex_);
-                live_[key] = Entry{category, role, bytes};
+                live_[key] = Entry{category, role, bytes, session};
                 ++made_[index(category)];
                 measured_[index(category)] += measured;
             }
@@ -227,6 +238,32 @@ public:
                 BridgeFlightOperation::vram_status, 21, packed_category(entry.category, entry.role), entry.bytes, key);
         } catch (...) {
         }
+    }
+    // DCS Control (0213): a session destroyed: every swapchain of it still
+    // live went with it (record 21 for each). How many.
+    std::size_t remove_session(std::uint64_t session) noexcept {
+        std::size_t removed = 0;
+        try {
+            std::vector<std::pair<std::uint64_t, Entry>> gone;
+            {
+                std::scoped_lock lock(mutex_);
+                for (auto found = live_.begin(); found != live_.end();) {
+                    if (found->second.session == session) {
+                        gone.emplace_back(found->first, found->second);
+                        found = live_.erase(found);
+                    } else {
+                        ++found;
+                    }
+                }
+            }
+            for (const auto& [key, entry] : gone) {
+                bridge_flight_logger().event(BridgeFlightOperation::vram_status, 21,
+                    packed_category(entry.category, entry.role), entry.bytes, key);
+            }
+            removed = gone.size();
+        } catch (...) {
+        }
+        return removed;
     }
     void bracketed(Category category, std::uint32_t role, std::int64_t measured, std::uint64_t duration_us) noexcept {
         try {
@@ -289,6 +326,7 @@ private:
         Category category{};
         std::uint32_t role{};
         std::uint64_t bytes{};
+        std::uint64_t session{}; // DCS Control (0213)
     };
     [[nodiscard]] static std::size_t index(Category category) noexcept {
         const auto value = static_cast<std::size_t>(category);
@@ -351,7 +389,7 @@ private:
 // The keys of items 2 and 3, read from the layer's ini like its other [ofxr]
 // keys (implicit_layer.cpp).
 
-// 0: off (the default). Otherwise 1000-600000 ms; out of range is off.
+// 0: off (the default). Otherwise 100-600000 ms; out of range is off.
 [[nodiscard]] inline std::uint32_t read_lazy_runtime_evict_ms(const std::filesystem::path& module_directory) noexcept {
     try {
         if (module_directory.empty()) {

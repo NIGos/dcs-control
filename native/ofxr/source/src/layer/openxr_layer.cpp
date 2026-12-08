@@ -1297,6 +1297,10 @@ struct SessionState {
     Microsoft::WRL::ComPtr<ID3D12Fence> residency_fence;
     std::atomic<std::uint64_t> residency_fence_value{0};
     std::atomic<bool> lazy_evict_killed{false};
+    // DCS Control (0213): tests only (XRFG_TEST_LAZY_RESIDENT_FAIL=<n> set
+    // when the bridge is set up): the next n EnqueueMakeResident calls of
+    // lazy_make_resident_locked fail (E_OUTOFMEMORY) without being made.
+    std::atomic<std::uint32_t> test_resident_failures{0};
     // DCS Control (0182): `[ofxr] residency_priority`.
     bool residency_priority{};
     // DCS VR Control (0008): the runtime's visibility mask per view of
@@ -3715,6 +3719,15 @@ struct SwapchainState {
         // DCS Control (0181): the runtime images are Evicted (not resident
         // on the session's device): made resident before any use.
         bool evicted{};
+        // DCS Control (0213): the residency fence value of a make-resident
+        // whose bounded wait ran out (0: none): polled, never enqueued again;
+        // and a make-resident failed (refused, or that wait ran out): the
+        // runtime swapchain is not used again, and reclaim_lazy_runtimes
+        // gives it back (once nothing names, pins or copies into it, and its
+        // pending make-resident has passed), so the next frame naming the
+        // swapchain makes a new one. Until then each use fails at once.
+        std::uint64_t resident_value{};
+        bool resident_failed{};
     } lazy;
     std::mutex lazy_mutex;
 };
@@ -3755,7 +3768,8 @@ XRAPI_ATTR XrResult XRAPI_CALL vram_create_swapchain(
         }
         registry.add(handle_value(*swapchain), category, role, count, bytes,
             static_cast<std::int64_t>(after) - static_cast<std::int64_t>(before),
-            static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(duration).count()));
+            static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(duration).count()),
+            handle_value(session));
     } catch (...) {
     }
     return result;
@@ -7571,6 +7585,14 @@ XrResult layer_create_session_impl(
                     IID_PPV_ARGS(state->residency_fence.GetAddressOf())))) {
                 state->lazy_runtime_evict = std::chrono::milliseconds(0);
             }
+            {
+                // DCS Control (0213): see SessionState::test_resident_failures.
+                wchar_t failures[16]{};
+                if (GetEnvironmentVariableW(L"XRFG_TEST_LAZY_RESIDENT_FAIL", failures, 16) != 0) {
+                    const long count = std::wcstol(failures, nullptr, 10);
+                    state->test_resident_failures = count > 0 && count < 1000 ? static_cast<std::uint32_t>(count) : 0U;
+                }
+            }
             bridge_binding.device = state->d3d12_device.Get();
             bridge_binding.queue = state->d3d12_queue.Get();
             // Whatever the application chained after its binding stays
@@ -8051,6 +8073,13 @@ XrResult layer_destroy_session_impl(XrSession session) {
     }
     if (XR_SUCCEEDED(result)) {
         forget_private_images(); // DCS Control (0090)
+        // DCS Control (0213): the swapchains the session still had (the
+        // application's own, a lazy runtime swapchain not given back) were
+        // destroyed with it, never through xrDestroySwapchain: out of the
+        // VRAM registry too, or its summaries counted them live for ever.
+        if (xrfg::vram::registry_on()) {
+            static_cast<void>(xrfg::vram::registry().remove_session(handle_value(session)));
+        }
     }
     return result;
 }
@@ -10375,6 +10404,8 @@ using OwnedCompositionLayer = std::variant<
         state.lazy.runtime = handle;
         state.lazy.runtime_images = std::move(images);
         state.lazy.evicted = false; // DCS Control (0181)
+        state.lazy.resident_value = 0; // DCS Control (0213)
+        state.lazy.resident_failed = false;
         state.lazy.unwaited = false;
         state.lazy.released_any = false; // DCS Control (0042)
         ++state.lazy.creations;
@@ -10410,12 +10441,34 @@ using OwnedCompositionLayer = std::variant<
 // (bounded, 2 s). False: they may still not be resident; the caller treats
 // the swapchain as not available this time (as a creation that failed), and
 // eviction is off for the session (the kill path). lazy_mutex held.
+// DCS Control (0213): once per runtime swapchain. A make-resident whose wait
+// ran out is not enqueued again: its fence is polled (resident once it
+// passes); one that failed (or timed out and has not passed) leaves the
+// swapchain unavailable at once, without another 2 s wait, until
+// reclaim_lazy_runtimes gives it back and a frame makes a new one. Before,
+// every catch-up and lazy translation enqueued again and waited 2 s, frame
+// after frame (lazy.evicted stayed set). One record 18 per failure.
 [[nodiscard]] bool lazy_make_resident_locked(SwapchainState& state) noexcept {
     if (!state.lazy.evicted) {
         return true;
     }
     SessionState& session = *state.session;
     const auto started = std::chrono::steady_clock::now();
+    if (state.lazy.resident_value != 0) {
+        if (session.residency_fence &&
+            session.residency_fence->GetCompletedValue() >= state.lazy.resident_value) {
+            state.lazy.resident_value = 0;
+            state.lazy.resident_failed = false;
+            state.lazy.evicted = false;
+            xrfg::bridge_flight_logger().timed_event(xrfg::BridgeFlightOperation::d3d11_bridge, 17, 0,
+                handle_value(state.handle), state.lazy.runtime_images.size(), 1);
+            return true;
+        }
+        return false;
+    }
+    if (state.lazy.resident_failed) {
+        return false;
+    }
     HRESULT result = E_FAIL;
     std::uint64_t stage = 2;
     try {
@@ -10428,8 +10481,14 @@ using OwnedCompositionLayer = std::variant<
             SUCCEEDED(session.d3d12_device.As(&device))) {
             const std::uint64_t value =
                 session.residency_fence_value.fetch_add(1, std::memory_order_relaxed) + 1;
-            result = device->EnqueueMakeResident(D3D12_RESIDENCY_FLAG_NONE,
-                static_cast<UINT>(objects.size()), objects.data(), session.residency_fence.Get(), value);
+            // DCS Control (0213): tests only (test_resident_failures).
+            std::uint32_t failures = session.test_resident_failures.load(std::memory_order_relaxed);
+            const bool test_failure = failures != 0 &&
+                session.test_resident_failures.compare_exchange_strong(failures, failures - 1);
+            result = test_failure
+                ? E_OUTOFMEMORY
+                : device->EnqueueMakeResident(D3D12_RESIDENCY_FLAG_NONE,
+                      static_cast<UINT>(objects.size()), objects.data(), session.residency_fence.Get(), value);
             if (SUCCEEDED(result) && session.residency_fence->GetCompletedValue() < value) {
                 stage = 3;
                 HANDLE event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
@@ -10438,6 +10497,8 @@ using OwnedCompositionLayer = std::variant<
                     : session.residency_fence->SetEventOnCompletion(value, event);
                 if (SUCCEEDED(result) && WaitForSingleObject(event, 2000) != WAIT_OBJECT_0) {
                     result = HRESULT_FROM_WIN32(WAIT_TIMEOUT);
+                    // DCS Control (0213): polled from here, never enqueued again.
+                    state.lazy.resident_value = value;
                 }
                 if (event != nullptr) {
                     CloseHandle(event);
@@ -10449,6 +10510,7 @@ using OwnedCompositionLayer = std::variant<
     }
     if (FAILED(result)) {
         session.lazy_evict_killed.store(true, std::memory_order_relaxed);
+        state.lazy.resident_failed = true; // DCS Control (0213)
         xrfg::bridge_flight_logger().event(xrfg::BridgeFlightOperation::d3d11_bridge, 18,
             handle_value(state.handle), static_cast<std::uint64_t>(static_cast<std::uint32_t>(result)), stage);
         return false;
@@ -19599,10 +19661,12 @@ void reclaim_lazy_runtimes(
             std::scoped_lock lazy_lock(entry.lazy_state->lazy_mutex);
             const auto& lazy = entry.lazy_state->lazy;
             // 0142: a pinned one is due too, for result=15.
+            // DCS Control (0213): and one whose make-resident failed, at once.
             any_due = any_due ||
                 (lazy.runtime != XR_NULL_HANDLE &&
-                 (evicting ? !lazy.evicted && now - lazy.last_used >= state->lazy_runtime_evict
-                           : now - lazy.last_used >= state->lazy_runtime_reclaim));
+                 (lazy.resident_failed ||
+                  (evicting ? !lazy.evicted && now - lazy.last_used >= state->lazy_runtime_evict
+                            : now - lazy.last_used >= state->lazy_runtime_reclaim)));
         }
         if (!any_due) {
             return;
@@ -19645,11 +19709,22 @@ void reclaim_lazy_runtimes(
                     }
                     continue;
                 }
-                if (evicting) {
+                // DCS Control (0213): a runtime swapchain whose make-resident
+                // failed is given back as soon as nothing holds it (its
+                // pending make-resident passed too), whether eviction runs or
+                // not and however recently a frame named it: the next frame
+                // naming the swapchain makes a new one, resident.
+                const bool resident_failed = lazy.runtime != XR_NULL_HANDLE && lazy.resident_failed;
+                if (resident_failed && lazy.resident_value != 0 &&
+                    (!state->residency_fence ||
+                     state->residency_fence->GetCompletedValue() < lazy.resident_value)) {
+                    continue;
+                }
+                if (evicting && !resident_failed) {
                     continue;
                 }
                 if (lazy.runtime == XR_NULL_HANDLE ||
-                    now - lazy.last_used < state->lazy_runtime_reclaim) {
+                    (!resident_failed && now - lazy.last_used < state->lazy_runtime_reclaim)) {
                     continue;
                 }
                 idle_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -19669,6 +19744,9 @@ void reclaim_lazy_runtimes(
                     lazy.runtime = XR_NULL_HANDLE;
                     lazy.runtime_images.clear();
                     lazy.unwaited = false;
+                    lazy.evicted = false; // DCS Control (0213)
+                    lazy.resident_value = 0;
+                    lazy.resident_failed = false;
                 }
             }
             if (runtime == XR_NULL_HANDLE) {

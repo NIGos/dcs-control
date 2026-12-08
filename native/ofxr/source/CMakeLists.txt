@@ -1995,6 +1995,35 @@ if(WIN32 AND XRFG_BUILD_LAYER)
                 "-DEXPECT_VRAM_LEVERS=ON"
                 -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_lazy_history.cmake")
         set_tests_properties(xrfg_layer_d3d11_bridge_vram_levers PROPERTIES TIMEOUT 60)
+        # DCS Control (0213): the same with every make-resident failing: one
+        # record 18, the runtime swapchain given back and made again.
+        add_test(
+            NAME xrfg_layer_d3d11_bridge_resident_fail
+            COMMAND "${CMAKE_COMMAND}"
+                "-DLAYER_DLL=$<TARGET_FILE:XR_APILAYER_XRFrameBridge_diagnostic>"
+                "-DCALL_CHAIN=$<TARGET_FILE:xrfg_layer_call_chain>"
+                "-DPIPELINE_INI=${CMAKE_CURRENT_SOURCE_DIR}/tests/ofxr_bridge_d3d11_bridge_vram_levers.ini"
+                "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/d3d11-bridge-resident-fail"
+                "-DEXPECT_LAZY=ON"
+                "-DEXPECT_VRAM_LEVERS=ON"
+                "-DRESIDENT_FAIL=50"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_lazy_history.cmake")
+        set_tests_properties(xrfg_layer_d3d11_bridge_resident_fail PROPERTIES TIMEOUT 120)
+        # DCS Control (0213): the vram-levers run with the named swapchain
+        # left to xrDestroySession: the registry still ends with every
+        # runtime swapchain given back (record 21 per record 20).
+        add_test(
+            NAME xrfg_layer_d3d11_bridge_registry_session
+            COMMAND "${CMAKE_COMMAND}"
+                "-DLAYER_DLL=$<TARGET_FILE:XR_APILAYER_XRFrameBridge_diagnostic>"
+                "-DCALL_CHAIN=$<TARGET_FILE:xrfg_layer_call_chain>"
+                "-DPIPELINE_INI=${CMAKE_CURRENT_SOURCE_DIR}/tests/ofxr_bridge_d3d11_bridge_vram_levers.ini"
+                "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/d3d11-bridge-registry-session"
+                "-DEXPECT_LAZY=ON"
+                "-DEXPECT_VRAM_LEVERS=ON"
+                "-DIMPLICIT_DESTROY=ON"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_lazy_history.cmake")
+        set_tests_properties(xrfg_layer_d3d11_bridge_registry_session PROPERTIES TIMEOUT 60)
         # DCS Control (0146): a pair refused as busy after the lazy runtime
         # swapchain was given back: with [ofxr] reset_prime_private=1 the
         # frame is primed on the private swapchains and nothing is made

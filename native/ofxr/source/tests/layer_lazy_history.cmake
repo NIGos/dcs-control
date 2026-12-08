@@ -23,6 +23,20 @@ file(COPY "${PIPELINE_INI}" DESTINATION "${WORK_DIR}")
 get_filename_component(pipeline_ini_name "${PIPELINE_INI}" NAME)
 file(RENAME "${WORK_DIR}/${pipeline_ini_name}" "${WORK_DIR}/ofxr_bridge.ini")
 
+# DCS Control (0213): RESIDENT_FAIL=<n> (with EXPECT_VRAM_LEVERS): the layer's
+# next n make-residents fail (XRFG_TEST_LAZY_RESIDENT_FAIL, tests only).
+if(DEFINED RESIDENT_FAIL)
+    set(ENV{XRFG_TEST_LAZY_RESIDENT_FAIL} "${RESIDENT_FAIL}")
+else()
+    unset(ENV{XRFG_TEST_LAZY_RESIDENT_FAIL})
+endif()
+# DCS Control (0213): IMPLICIT_DESTROY=ON: the call chain leaves the named
+# swapchain to xrDestroySession (XRFG_TEST_IMPLICIT_SWAPCHAIN_DESTROY).
+if(IMPLICIT_DESTROY)
+    set(ENV{XRFG_TEST_IMPLICIT_SWAPCHAIN_DESTROY} "1")
+else()
+    unset(ENV{XRFG_TEST_IMPLICIT_SWAPCHAIN_DESTROY})
+endif()
 get_filename_component(layer_name "${LAYER_DLL}" NAME)
 execute_process(
     COMMAND "${CALL_CHAIN}"
@@ -122,6 +136,36 @@ if(EXPECT_VRAM_LEVERS)
     list(LENGTH evicted evicted_count)
     string(REGEX MATCHALL "op=d3d11_bridge result=17 dur_us=[0-9]+ a=${named_handle} b=[0-9]+ " resident "${contents}")
     list(LENGTH resident resident_count)
+    # DCS Control (0213): every runtime swapchain the registry counted was
+    # given back by the end, those the session still had at xrDestroySession
+    # included (before, they stayed live in the registry).
+    string(REGEX MATCHALL "op=vram_status result=20 " registry_made "${contents}")
+    list(LENGTH registry_made registry_made_count)
+    string(REGEX MATCHALL "op=vram_status result=21 " registry_gone "${contents}")
+    list(LENGTH registry_gone registry_gone_count)
+    if(NOT registry_made_count EQUAL registry_gone_count)
+        message(FATAL_ERROR "The registry counted ${registry_made_count} swapchains made and ${registry_gone_count} given back: some stayed live after xrDestroySession")
+    endif()
+    if(DEFINED RESIDENT_FAIL)
+        # DCS Control (0213): the make-resident fails (every attempt the
+        # test lets fail): logged once, never tried again on that runtime
+        # swapchain (before: every frame, each with a 2 s wait); it is given
+        # back and the next frame naming it makes a new one.
+        string(REGEX MATCHALL "op=d3d11_bridge result=18 dur_us=0 a=${named_handle} " failed "${contents}")
+        list(LENGTH failed failed_count)
+        if(NOT failed_count EQUAL 1)
+            message(FATAL_ERROR "Expected one failed make-resident (record 18), found ${failed_count}")
+        endif()
+        string(FIND "${contents}" "op=d3d11_bridge result=18 dur_us=0 a=${named_handle} " failed_at)
+        string(SUBSTRING "${contents}" ${failed_at} -1 after_failure)
+        string(FIND "${after_failure}" "op=d3d11_bridge result=10 dur_us=0 a=${named_handle} " given_back)
+        string(FIND "${after_failure}" "op=d3d11_bridge result=9 dur_us=0 a=${named_handle} " made_again)
+        if(given_back EQUAL -1 OR made_again EQUAL -1 OR made_again LESS given_back)
+            message(FATAL_ERROR "After the failed make-resident the runtime swapchain was not given back and made again (given back at ${given_back}, made at ${made_again})")
+        endif()
+        message(STATUS "Failed make-resident verified: one record 18, given back, made again; registry ${registry_made_count} made, ${registry_gone_count} given back")
+        return()
+    endif()
     if(NOT made_count EQUAL 1 OR NOT reclaimed_count EQUAL 0)
         message(FATAL_ERROR "With eviction the runtime swapchain is made once and never given back: made ${made_count}, given back ${reclaimed_count}")
     endif()
