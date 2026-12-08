@@ -11,8 +11,12 @@
 // list is submitted the site arms the pair with the fence value its queue
 // signals behind it; a later harvest reads the pairs whose fence has passed
 // and adds their time, count and bytes into the process-wide ledger by kind.
-// The layer's xrEndFrame takes the ledger once per application frame and
-// writes one copy_gpu record per kind that had a copy (bridge_flight_logger.hpp).
+// The layer's xrEndFrame harvests every timer (harvest_copy_gpu_timers) and
+// takes the ledger once per application frame, writing one copy_gpu record per
+// kind that had a copy (bridge_flight_logger.hpp). DCS Control (0214): before,
+// only a site's own begin or end-of-frame harvested its timer, so a kind's
+// copies were logged late, in bursts, or (a timer no site harvested again)
+// not at all.
 //
 // The times are upper bounds: the opening timestamp completes only after the
 // work recorded before it in the same list (and on the queue), so a bracket
@@ -125,6 +129,20 @@ inline CopyGpuLedger g_copy_gpu_ledger;
     return g_copy_gpu_timing.load(std::memory_order_relaxed);
 }
 
+class CopyGpuTimer;
+
+// DCS Control (0214): every initialized timer of the process, for
+// harvest_copy_gpu_timers. Lock order: this list's mutex, then a timer's.
+// Never destroyed (timers may outlive static destruction at exit).
+struct CopyGpuTimerList {
+    std::mutex mutex;
+    std::vector<CopyGpuTimer*> timers;
+};
+[[nodiscard]] inline CopyGpuTimerList& copy_gpu_timer_list() noexcept {
+    static CopyGpuTimerList* list = new CopyGpuTimerList;
+    return *list;
+}
+
 // The bytes a copy of the whole resource moves (all subresources), as the
 // device lays them out for a copy; 0 when unknown.
 [[nodiscard]] inline std::uint64_t copy_gpu_bytes(
@@ -183,6 +201,7 @@ public:
         ID3D12CommandQueue* queue,
         D3D12_COMMAND_LIST_TYPE type,
         std::uint32_t pairs = 32) noexcept {
+        enlist(); // DCS Control (0214): before the timer's own lock
         std::scoped_lock lock(mutex_);
         reset_locked();
         if (device == nullptr || queue == nullptr || pairs == 0) {
@@ -345,7 +364,8 @@ public:
         return dropped;
     }
 
-    // Every armed pair whose fence has passed, into the ledger.
+    // Every armed pair whose fence has passed, into the ledger. Also from
+    // harvest_copy_gpu_timers, each xrEndFrame (0214).
     void harvest() noexcept {
         std::scoped_lock lock(mutex_);
         harvest_locked();
@@ -372,6 +392,31 @@ public:
     }
 
 private:
+    // DCS Control (0214): into copy_gpu_timer_list, once (no timer lock held).
+    void enlist() noexcept {
+        try {
+            auto& list = copy_gpu_timer_list();
+            std::scoped_lock lock(list.mutex);
+            for (const CopyGpuTimer* timer : list.timers) {
+                if (timer == this) {
+                    return;
+                }
+            }
+            list.timers.push_back(this);
+        } catch (...) {
+        }
+    }
+    void delist() noexcept {
+        auto& list = copy_gpu_timer_list();
+        std::scoped_lock lock(list.mutex);
+        for (auto found = list.timers.begin(); found != list.timers.end(); ++found) {
+            if (*found == this) {
+                list.timers.erase(found);
+                return;
+            }
+        }
+    }
+
     // recorded: the opening timestamp is in a list; ended: the closing one
     // and the resolve too; armed: submitted, waiting for its fence value.
     enum class State : std::uint8_t { free, recorded, ended, armed };
@@ -450,11 +495,29 @@ private:
 public:
     CopyGpuTimer() = default;
     ~CopyGpuTimer() {
+        delist(); // DCS Control (0214): before the timer's own lock
         std::scoped_lock lock(mutex_);
         reset_locked();
     }
     CopyGpuTimer(const CopyGpuTimer&) = delete;
     CopyGpuTimer& operator=(const CopyGpuTimer&) = delete;
 };
+
+// DCS Control (0214): every timer's armed pairs whose fence has passed, into
+// the ledger: the layer's xrEndFrame, before it takes the ledger.
+inline void harvest_copy_gpu_timers() noexcept {
+    auto& list = copy_gpu_timer_list();
+    std::scoped_lock lock(list.mutex);
+    for (CopyGpuTimer* timer : list.timers) {
+        timer->harvest();
+    }
+}
+
+// Tests: how many timers harvest_copy_gpu_timers reaches.
+[[nodiscard]] inline std::size_t test_copy_gpu_timer_count() noexcept {
+    auto& list = copy_gpu_timer_list();
+    std::scoped_lock lock(list.mutex);
+    return list.timers.size();
+}
 
 } // namespace xrfg

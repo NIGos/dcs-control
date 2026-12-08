@@ -2399,6 +2399,12 @@ struct CockpitMaskConsumer::Impl {
             // goes back behind them on the same queue (never a newer one, and
             // never before the copy has read it), as after a copy that worked.
             signal_release(source.maskSeq);
+            if (copy_timer) {
+                // DCS Control (0214): no fence value to arm the pair on (it
+                // stayed taken for good); later lists on this queue run
+                // after it.
+                copy_timer->cancel(copy_token);
+            }
             return CockpitMaskLookup::copy_failed;
         }
         // After the copy on the same queue: the slot is ours no longer.
@@ -2794,6 +2800,14 @@ void CockpitMaskConsumer::drop_idle() noexcept {
         impl_->drop_retired();
     } catch (...) {
     }
+}
+
+std::uint32_t CockpitMaskConsumer::test_copy_timer_pairs() const noexcept {
+    if (impl_ == nullptr) {
+        return 0;
+    }
+    std::scoped_lock lock(impl_->mutex);
+    return impl_->copy_timer ? impl_->copy_timer->test_recorded() + impl_->copy_timer->test_armed() : 0U;
 }
 
 CockpitMaskConsumerStats CockpitMaskConsumer::stats() const noexcept {

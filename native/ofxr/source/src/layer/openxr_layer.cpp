@@ -19283,21 +19283,18 @@ struct PrivateDepthStrip {
     return true;
 }
 
-// A bridged D3D11 session: tells every bridged swapchain whether this frame
-// names it, before anything of the frame goes downstream. A swapchain that
-// had stopped copying and is named again gets its last released image copied
-// here, on the session's queue; the release mark that follows puts that copy
-// ahead of the binding queue's join for this frame, as a copy at release
-// would have been. Called before app_end_frame_release_value is taken.
 // DCS Control (0156): with [diagnostics] copy_timers, one copy_gpu record
 // per copy kind whose GPU copies finished since the previous xrEndFrame:
 // result = kind, dur_us = summed GPU time, a = copies, b = bytes, c = frame
 // number (bits 0-39) and copies that got no timestamps (bits 40-55). Off:
-// one relaxed load.
+// one relaxed load. DCS Control (0214): every D3D12 copy timer is harvested
+// here first, so a copy is counted at the first xrEndFrame after its fence
+// passed (before, only when its own site harvested again).
 void log_copy_gpu_records(SessionState& state) noexcept {
     if (!xrfg::copy_gpu_timing()) {
         return;
     }
+    xrfg::harvest_copy_gpu_timers();
     const std::uint64_t frame =
         state.copy_gpu_frames.fetch_add(1, std::memory_order_relaxed) + 1;
     for (std::size_t kind = 0; kind < xrfg::kCopyGpuKinds; ++kind) {
@@ -19317,6 +19314,12 @@ void log_copy_gpu_records(SessionState& state) noexcept {
     }
 }
 
+// A bridged D3D11 session: tells every bridged swapchain whether this frame
+// names it, before anything of the frame goes downstream. A swapchain that
+// had stopped copying and is named again gets its last released image copied
+// here, on the session's queue; the release mark that follows puts that copy
+// ahead of the binding queue's join for this frame, as a copy at release
+// would have been. Called before app_end_frame_release_value is taken.
 void note_bridged_submissions(
     const std::shared_ptr<SessionState>& state,
     const XrFrameEndInfo* end_info) noexcept {

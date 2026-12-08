@@ -959,6 +959,10 @@ public:
 
     [[nodiscard]] CockpitMaskConsumerStats stats() const noexcept;
 
+    // Tests (DCS Control 0214): the copy timer's pairs recorded or armed and
+    // not yet harvested or cancelled (0 without a timer).
+    [[nodiscard]] std::uint32_t test_copy_timer_pairs() const noexcept;
+
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;

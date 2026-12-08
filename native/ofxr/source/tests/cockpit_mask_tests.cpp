@@ -1263,12 +1263,19 @@ void test_copy_failures_release(Gpu& gpu) {
     FakeProducer producer(gpu, suffix);
     auto options = test_options(suffix);
     options.test_copy_failure = Options::kTestFailCopySignal;
+    // DCS Control (0214): with copy timers, the failed signal's pair is
+    // given back (it was never armed: no fence value).
+    xrfg::g_copy_gpu_timing.store(true);
     xrfg::CockpitMaskConsumer consumer;
     require_hresult(consumer.initialize(gpu.device.Get(), {}, options), "consumer initialize");
+    xrfg::g_copy_gpu_timing.store(false);
     const std::uint64_t own = producer.commit(9400, 255);
     const std::uint64_t newer = producer.commit(9401, 255);
     require(consumer.acquire(9400) == nullptr && consumer.stats().last == xrfg::CockpitMaskLookup::copy_failed,
         "copy failure after the copy: reported");
+    require(consumer.test_copy_timer_pairs() == 0,
+        "copy failure after the copy: the copy timer's pair was given back (0214), " +
+            std::to_string(consumer.test_copy_timer_pairs()) + " still taken");
     Sleep(100);
     require(producer.release_fence_->GetCompletedValue() == 0,
         "copy failure after the copy: nothing released before the copy has run");
@@ -1566,12 +1573,33 @@ void test_copy_timers(Gpu& gpu) {
         const auto first = consumer.acquire(6000);
         require(first != nullptr && first->ready_fence, "timers: the first frame copied");
         gpu.wait(first->ready_fence.Get(), first->ready_value);
+        // DCS Control (0214): the layer's xrEndFrame harvests every timer:
+        // the first copy is in the ledger without another copy first.
+        // (done_fence, the pair's, is signalled right behind ready_fence.)
+        xrfg::CopyGpuTotals harvested{};
+        for (int attempt = 0; attempt < 100 && harvested.count == 0; ++attempt) {
+            xrfg::harvest_copy_gpu_timers();
+            harvested = xrfg::g_copy_gpu_ledger.take(xrfg::CopyGpuKind::mask);
+            if (harvested.count == 0 && timing) {
+                Sleep(10);
+            } else {
+                break;
+            }
+        }
+        if (timing) {
+            require(harvested.count == 1 && harvested.bytes > 0,
+                "timers: the first copy harvested at xrEndFrame (0214), count " +
+                    std::to_string(harvested.count));
+        } else {
+            require(harvested.count == 0 && harvested.missed == 0, "timers off: nothing harvested");
+        }
         // The next copy harvests the first one's timestamps.
         seq = producer.commit(6001, 255, 15U);
         producer.signal(seq);
         const auto second = consumer.acquire(6001);
         require(second != nullptr, "timers: the second frame copied");
         gpu.wait(second->ready_fence.Get(), second->ready_value);
+        xrfg::harvest_copy_gpu_timers();
         const auto mask = xrfg::g_copy_gpu_ledger.take(xrfg::CopyGpuKind::mask);
         if (timing) {
             require(mask.count >= 1 && mask.bytes > 0 && mask.nanoseconds >= 0,
