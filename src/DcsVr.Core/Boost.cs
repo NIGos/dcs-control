@@ -168,7 +168,7 @@ public sealed record BoostStatus
 
 /// <summary>status.json of the CPU Boost helper, written only when what it says changed: the helper rescans every 15 s
 /// and used to rewrite (and force to disk) the same status each time. <see cref="BoostStatus.UpdatedAt"/> alone does not
-/// count as a change, so it says when the status last changed (the Overview matches it to the flight's time window). The
+/// count as a change, so it says when the status last changed (Home matches it to the flight's time window). The
 /// replace stays atomic, without the write-through: a status lost in a power cut is written again at the next change.</summary>
 internal sealed class BoostStatusFile(string path)
 {

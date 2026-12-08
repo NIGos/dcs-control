@@ -14,7 +14,7 @@
     step = 0; source = structuredClone(ui().profile); candidate = null; report = null;
     const draft = ui().draft(); paths = {dcs:draft.dcs,options:draft.options,neuralRuntimePath:source.neuralRuntimePath || ''};
     const running = ui().state?.activeRoute?.route;
-    // The same features as the checklist on the Overview, starting from the current draft.
+    // The same features as the checklist on Home, starting from the current draft.
     choices = {route:source.desktop ? 'Desktop' : running || source.runtime,features:ui().featureState(source),gaze:source.gaze};
     message(''); render(); el('setupDialog').showModal();
   }
@@ -119,7 +119,7 @@
       }
     } catch(e) { message(e.message); } finally { checking = false; if (el('setupDialog').open) render(); }
   }
-  // Overview's button is drawn again with the status card, so clicks are taken at the document.
+  // Home's button is drawn again with the status card, so clicks are taken at the document.
   document.addEventListener('click',e => { if (e.target.closest('#guidedSetup, #guidedSetupHere')) open(); }); el('setupClose').addEventListener('click',() => { if (!checking) el('setupDialog').close(); });
   el('setupDialog').addEventListener('cancel',e => { if (checking) e.preventDefault(); });
   el('setupBack').addEventListener('click',() => { if (checking || step === 0) return; step--; if (step === 0) report = null; message(''); render(); });

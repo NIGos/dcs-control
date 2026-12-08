@@ -133,7 +133,7 @@ input[type=range]:disabled::-webkit-slider-thumb{background:var(--faint)}
 .toggle-list .setting-label,.toggle-list .switch-row .setting-label{font-size:13px}
 /* Pipeline: three status tiles at the top of Flight setup */
 .pipeline{gap:10px;margin-bottom:20px}
-/* Overview tiles in two groups, one row each: the optimizations for every pilot (2), then the VR features (3). */
+/* Home tiles in two groups, one row each: the optimizations for every pilot (2), then the VR features (3). */
 .pipeline{display:grid;grid-template-columns:minmax(0,1fr);gap:12px}
 .stage-group{display:grid;gap:6px;min-width:0}
 .stage-group-label{font:700 10px var(--display);letter-spacing:1.4px;text-transform:uppercase;color:var(--muted)}
@@ -442,7 +442,7 @@ details.advanced>summary:hover{color:var(--accent-hi)}
 .cadence-card .card-heading .fine{margin-top:2px}
 .cadence-card .budget-grid{margin:14px 0 0}
 .cadence-card .budget{margin-bottom:0}
-/* Overview: launch status, the five features, the last flight. */
+/* Home: launch status, the five features, the last flight. */
 .dash-status{display:flex;align-items:center;gap:14px;padding:14px 16px;margin:0 0 14px;background:var(--s0);border:1px solid var(--line);border-left:3px solid var(--accent);border-radius:var(--radius)}
 .dash-status:empty{display:none}
 .dash-dot{width:11px;height:11px;border-radius:50%;background:var(--accent);flex-shrink:0;box-shadow:0 0 0 4px var(--accent-dim)}
@@ -527,7 +527,7 @@ details.detected-card[open]>summary{margin-bottom:10px}
 @media(max-width:900px){#shell{grid-template-columns:52px minmax(0,1fr) 240px}.setting{grid-template-columns:1fr}.setting>select,.setting>.setting-number,.setting>.path-row{grid-column:1;grid-row:auto;margin-top:6px}.pipeline{grid-template-columns:1fr}.wordmark b{font-size:34px}.wordmark span{font-size:16px}.page-heading,#scrollArea{padding-left:18px;padding-right:18px}}
 /* Windows high contrast: switches show on/off and the selected route stays marked without background colours. */
 @media (forced-colors: active){.switch{border:1px solid ButtonText}.switch:before{background:ButtonText}.switch:checked{background:Highlight}.switch:checked:before{background:HighlightText}.route-switch button.selected{outline:3px solid Highlight;outline-offset:-3px}.status-dot{forced-color-adjust:none}}
-/* Updates: the rail's version opens What's new (a dot when an update is available), a banner on the Overview, and the
+/* Updates: the rail's version opens What's new (a dot when an update is available), a banner on Home, and the
    release notes as plain text (built with textContent, never as HTML). */
 button.rail-version{display:inline-flex;align-items:center;gap:5px;border:0;background:transparent;cursor:pointer}
 button.rail-version:hover{color:var(--soft)}
@@ -642,7 +642,7 @@ details.detected-card>summary{justify-content:flex-start}
 details.detected-card>summary>.tag{margin-left:auto}
 /* Five rail groups: the labelled rail fits at 920 px high without scrolling. */
 @media(min-width:1181px) and (max-height:1000px){.rail-group{margin-top:10px;line-height:1.25;letter-spacing:1px}.rail-group:first-child{margin-top:4px}.nav-item{padding-top:8px;padding-bottom:8px}}
-/* Overview: the third tile group, and the guided setup button under the checks. */
+/* Home: the third tile group, and the guided setup button under the checks. */
 .stage-group.extra .stage b{font-size:14px}
 .dash-setup{min-height:30px;padding:5px 14px;font-size:12px;white-space:nowrap}
 @media(min-width:1101px){.guide-start.two{grid-template-columns:repeat(2,minmax(0,1fr))}}
@@ -665,7 +665,7 @@ details.boost-details[open]>summary{margin-bottom:6px}
 
 /* ==== 0.6.5 interface =================================================================================================
    Two columns instead of three: a labelled rail that says what is on, and a top bar with the route, the status and
-   Launch DCS (the right panel is gone; its feature checklist is now "What runs" on the Overview). One meaning per
+   Launch DCS (the right panel is gone; its feature checklist is now "What runs" on Home). One meaning per
    colour: orange = the main action and the current choice, green = working, yellow = a warning or experimental,
    blue = an explanation. Everything here overrides the rules above; ids and class names are unchanged. */
 :root{
@@ -786,7 +786,7 @@ details>summary:before{color:var(--muted)}
 .budget{border-radius:12px}
 dialog{border-radius:12px;background:var(--s0)}
 .needs{border-radius:8px;border-left:0;background:#2a2415;border:1px solid #6b5a2a}
-/* Overview: status, what runs (the feature checklist as cards), the rest in VR, the last flight */
+/* Home: status, what runs (the feature checklist as cards), the rest in VR, the last flight */
 .dash-status{padding:20px 24px;margin-bottom:18px;border:1px solid var(--line);border-left-width:1px;border-radius:12px;gap:18px}
 .dash-status.ready,.dash-status.running,.dash-status.invalid{border-left-color:var(--line)}
 .dash-dot{width:14px;height:14px;box-shadow:0 0 0 6px var(--accent-dim)}
@@ -890,7 +890,7 @@ dialog{border-radius:12px;background:var(--s0)}
 @media(max-height:1000px){.feature{padding:14px 16px}.feature-list{gap:12px}}
 .setting>select.seg-native,.setting.inactive>select.seg-native{border:0}
 .setting-number input[type=number],.setting-number input.number-input{min-height:var(--control-h)}
-/* Overview status: the state is the headline, what runs sits under it (one sentence in the markup). */
+/* Home status: the state is the headline, what runs sits under it (one sentence in the markup). */
 .dash-main b{display:flex;flex-direction:column;gap:3px}
 .dash-sep{display:none}
 .dash-runs{font:500 14.5px/1.35 "Segoe UI",Interface,sans-serif;color:var(--text)}
@@ -1072,3 +1072,122 @@ nav::-webkit-scrollbar{width:0;height:0}
 #hrtfReport ul{margin:4px 0 0 18px;padding:0}
 .setting>.head-presets,.setting>#hrtfActions,.setting>#hrtfNameForm,.setting>#hrtfReport{grid-column:1 / -1}
 .head-presets .button{min-height:30px;padding:0 12px}
+/* ---- Home: status, Image as three steps, Performance and In the headset as rows, the last flight; a side column ---- */
+.page-heading{display:flex;align-items:flex-end;justify-content:space-between;gap:16px}
+.page-heading>div:first-child{min-width:0}
+.page-heading .heading-preset{flex-shrink:0;margin:0;position:relative;z-index:30}
+.page-heading .heading-preset[hidden]{display:none}
+.page-heading summary,.page-heading .preset-pop{app-region:no-drag;-webkit-app-region:no-drag}
+.home{display:grid;grid-template-columns:minmax(0,1fr) 280px;gap:22px;align-items:start}
+.home-main{min-width:0}
+.home.dcs-running{grid-template-columns:minmax(0,1fr)}
+.home.dcs-running .home-side{display:none}
+.home-sec{display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 10px;margin:20px 0 9px}
+.home-sec h2,.home-group h2{margin:0;font:600 12px "Segoe UI",Interface,sans-serif;letter-spacing:1.2px;text-transform:uppercase;color:var(--soft)}
+.home-sec>span{font-size:12px;color:var(--faint)}
+.home-sec-actions{display:flex;gap:16px;margin-left:auto}
+.home-sec-actions .link-button{font-size:12.5px}
+.home-sec-actions .link-button[hidden]{display:none}
+.home-image[hidden]{display:none}
+.home-chain{display:grid;grid-template-columns:minmax(0,1fr) 18px minmax(0,1fr) 18px minmax(0,1fr);align-items:stretch}
+.home-arrow{display:grid;place-items:center;color:var(--accent);opacity:.55;font-size:20px}
+/* The older feature-card rules above (the VR / EVERY PILOT label, the tall card) do not apply to Home's stages and rows. */
+#featureList .feature:before{content:none;display:none}
+#featureList .home-stage,#featureList .home-row{min-height:0}
+#featureList .home-stage{display:flex;flex-direction:column;gap:3px;min-width:0;padding:10px 13px 11px;border:1px solid var(--line);border-radius:8px;background:var(--s0)}
+#featureList .home-stage.on{border-color:var(--accent-dark)}
+.home-stage-top{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.home-stage-top small{font:600 11px "Segoe UI",Interface,sans-serif;letter-spacing:.4px;color:var(--faint)}
+.home-name{display:block;width:100%;min-width:0;padding:0;border:0;background:transparent;color:inherit;font:inherit;text-align:left;cursor:pointer}
+.home-name b{display:block;font:600 15px/1.3 "Segoe UI",Interface,sans-serif;color:var(--text)}
+.home-stage .home-name b{font:700 17px/1.25 var(--display)}
+.home-name small{display:block;margin-top:1px;font-size:12px;line-height:1.35;color:var(--muted);white-space:normal;overflow-wrap:anywhere}
+.home-name:hover b{color:var(--accent-hi)}
+.home-name b:after{content:" \203A";color:var(--faint);font-weight:400}
+.home-name:hover b:after{color:var(--accent)}
+#featureList .feature:not(.on) .home-name b,.home-row.off .home-name b{color:var(--soft)}
+.home-output{margin:10px 0 0;padding:8px 14px;border:1px dashed var(--accent-dark);border-radius:8px;background:#2a2419;font-size:13px;color:var(--soft)}
+.home-output[hidden]{display:none}
+.home-output b{margin:0 3px;font:700 17px var(--display);color:var(--text)}
+.home-groups{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin-top:20px;align-items:start}
+.home-group{border:1px solid var(--line);border-radius:8px;background:var(--panel);overflow:hidden}
+.home-group h2{padding:10px 14px 9px;border-bottom:1px solid var(--line)}
+#featureList .home-row,.home-row{display:grid;grid-template-columns:20px minmax(0,1fr) auto;column-gap:12px;align-items:center;padding:9px 14px;border:0;border-top:1px solid #2f2f2f;border-radius:0;background:transparent}
+.home-rows>.home-row:first-child{border-top:0}
+.home-icon{width:18px;height:18px;fill:none;stroke:var(--accent);stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+.home-row:not(.on) .home-icon{stroke:var(--faint)}
+.home-state{padding:1px 9px;border:1px solid var(--line-strong);border-radius:999px;font:600 11.5px "Segoe UI",Interface,sans-serif;color:var(--muted)}
+.home-state.on{border-color:#2f6b4f;color:var(--green)}
+#featureList .feature-notes{grid-column:2 / -1}
+#featureList .feature-note{margin:6px 0 0}
+.also-on{margin:10px 2px 0}
+.home-flight{margin-top:2px}
+.flight-strip{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));border:1px solid var(--line);border-radius:8px;background:var(--panel);overflow:hidden}
+.flight-strip>p{grid-column:1 / -1;margin:0;padding:12px 16px}
+.flight-cell{min-width:0;padding:10px 16px;border-right:1px solid var(--line)}
+.flight-cell:last-child{border-right:0}
+.flight-cell small{display:block;font:600 11px "Segoe UI",Interface,sans-serif;letter-spacing:.4px;color:var(--faint)}
+.flight-cell b{display:block;font:700 22px/1.25 var(--display);color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.flight-cell b i{margin-left:5px;font:400 12px "Segoe UI",Interface,sans-serif;font-style:normal;color:var(--muted)}
+.flight-cell.good b{color:var(--green)}
+.flight-cell.warn b{color:var(--accent)}
+.flight-cell b i{color:var(--muted)}
+#flightBody[hidden]{display:none}
+#flightBody .flight-grid{margin-top:10px}
+.home-side{display:flex;flex-direction:column;gap:12px;min-width:0}
+.home-side:empty{display:none}
+.home-card{position:relative;padding:12px 15px 13px;border:1px solid var(--line);border-radius:8px;background:var(--panel)}
+.home-card[hidden]{display:none}
+.home-card.support{border-color:var(--accent-dark);background:#2a2419}
+.home-kicker{display:block;padding-right:22px;font:600 11px "Segoe UI",Interface,sans-serif;letter-spacing:.6px;color:var(--accent)}
+.home-card h3{margin:2px 0 6px;font:700 16px/1.25 var(--display);color:var(--text)}
+.home-card p{margin:0;font-size:12.5px;line-height:1.45;color:var(--soft)}
+.home-card ul{margin:0;padding:0;list-style:none}
+.home-card li{position:relative;padding:2px 0 2px 13px;font-size:12.5px;line-height:1.4;color:var(--soft)}
+.home-card li:before{content:"";position:absolute;left:0;top:9px;width:5px;height:5px;border-radius:50%;background:var(--accent)}
+.home-card-links{display:flex;flex-wrap:wrap;gap:4px 14px;margin-top:9px}
+.home-card-links .link-button{font-size:12.5px}
+.home-card-links .link-button.quiet{color:var(--faint)}
+.home-card-close{position:absolute;top:6px;right:7px;padding:1px 5px;font-size:16px;line-height:1;color:var(--faint)}
+.home-video{display:block;width:100%;margin-top:7px;padding:0;border:0;background:transparent;color:inherit;font:inherit;text-align:left;cursor:pointer}
+.home-thumb{position:relative;display:block;aspect-ratio:16 / 9;overflow:hidden;border:1px solid var(--line);border-radius:6px;background:#1d1d1d}
+.home-thumb img{display:block;width:100%;height:100%;object-fit:cover}
+.home-thumb i{position:absolute;right:6px;bottom:5px;padding:0 4px;border-radius:3px;background:#000000a8;font:11px "Segoe UI",Interface,sans-serif;font-style:normal;color:#ddd}
+.home-video b{display:block;margin-top:7px;font:600 13.5px "Segoe UI",Interface,sans-serif;color:var(--text)}
+.home-video small{font-size:11.5px;color:var(--faint)}
+.home-video:hover b{color:var(--accent-hi)}
+.home-help{display:flex;flex-direction:column;margin-top:4px}
+.home-help button{display:flex;align-items:center;gap:10px;padding:7px 0;border:0;border-top:1px solid var(--line);background:transparent;color:var(--soft);font:13px "Segoe UI",Interface,sans-serif;text-align:left;cursor:pointer}
+.home-help button:first-child{border-top:0}
+.home-help button:hover:not(:disabled){color:var(--accent-hi)}
+.home-help svg{flex:none;width:16px;height:16px;fill:none;stroke:var(--accent);stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.home-help small{margin-left:auto;font-size:11px;color:var(--faint)}
+.home-tip{position:relative;display:flex;align-items:baseline;gap:10px;padding:2px 24px 0 2px;font-size:12.5px;line-height:1.45;color:var(--muted)}
+.home-tip b{font:600 11px "Segoe UI",Interface,sans-serif;letter-spacing:.6px;color:var(--accent)}
+.home-tip .home-card-close{top:0;right:0}
+.home-unhide{align-self:flex-start;font-size:12px}
+@media(max-width:1199px){
+  .home{grid-template-columns:minmax(0,1fr)}
+  .home-side{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));align-items:start}
+  .home-tip,.home-unhide{grid-column:1 / -1}
+}
+@media(max-width:760px){.home-chain{grid-template-columns:minmax(0,1fr)}.home-arrow{transform:rotate(90deg);height:16px}.home-groups{grid-template-columns:minmax(0,1fr)}}
+/* The rail's Support: a small menu of links (placed by the script next to the button: the rail clips what overflows it). */
+.support-menu{position:fixed;z-index:60;width:300px;padding:14px;background:#232323;border:1px solid var(--line-strong);border-radius:10px;box-shadow:0 18px 40px #000000aa}
+.support-menu[hidden]{display:none}
+.support-menu h2{margin:0;font:700 15px var(--display);color:var(--text)}
+.support-menu>p{margin:3px 0 10px;font-size:12px;line-height:1.4;color:var(--muted)}
+.support-item{display:flex;align-items:center;gap:11px;width:100%;padding:8px 10px;border:1px solid transparent;border-radius:7px;background:transparent;color:var(--text);font:13.5px "Segoe UI",Interface,sans-serif;text-align:left;cursor:pointer}
+.support-item[hidden]{display:none}
+.support-item:hover{background:#ffffff0d}
+.support-item.main{border-color:var(--accent-dark);background:var(--accent-dim)}
+.support-item b{display:block;font-weight:600}
+.support-item small{display:block;font-size:11.5px;color:var(--faint)}
+.support-mark{display:grid;place-items:center;flex:none;width:30px;height:30px;border-radius:7px;font:700 13px "Segoe UI",Interface,sans-serif;color:#fff}
+.support-mark.patreon{background:#f96854}.support-mark.kofi{background:#29abe0}.support-mark.youtube{background:#ff0033}.support-mark.github{background:#2b2b2b;border:1px solid #444}
+.support-go{margin-left:auto;color:var(--faint)}
+.support-menu hr{margin:8px 0;border:0;border-top:1px solid var(--line)}
+.support-menu hr[hidden]{display:none}
+.support-note{margin:8px 2px 0;font-size:11px;color:var(--faint)}
+.rail-support.open{background:var(--accent-dim);color:var(--accent-hi)}
+.rail-support.open svg{stroke:var(--accent);fill:var(--accent)}

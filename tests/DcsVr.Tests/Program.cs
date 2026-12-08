@@ -70,7 +70,7 @@ DcsVr.Tests.LayerLocationTests.Register(Test, Require, root);
 DcsVr.Tests.SettingsMatrixTests.Register(Test, Require, Skip, workspace, root);
 // Helpers merged by the technical-debt pass, each against a copy of the code it replaced (SharedHelperTests.cs).
 DcsVr.Tests.SharedHelperTests.Register(Test, Require, root);
-// The pre-flight video memory line on the Overview: thresholds, who is named, the restart note (VramCensusTests.cs).
+// The pre-flight video memory line on Home: thresholds, who is named, the restart note (VramCensusTests.cs).
 DcsVr.Tests.VramCensusTests.Register(Test, Require);
 void Throws<T>(Action action) where T : Exception { try { action(); } catch (T) { return; } throw new Exception("Expected " + typeof(T).Name); }
 string DeferredOfxr = Path.Combine(workspace, "artifacts/native/ofxr-djules75/XR_APILAYER_XRFrameBridge_diagnostic.dll");
@@ -2639,7 +2639,7 @@ Test("Engine Optimizations on with no part on deploys as off and says nothing to
         System.Text.RegularExpressions.Regex.Match(app, "const " + name + @" = \[([^\]]*)\]").Groups[1].Value, "'([^']+)'").Select(m => m.Groups[1].Value)).ToHashSet();
     var named = parts.Select(x => char.ToLowerInvariant(x.Name[0]) + x.Name[1..]).Except(["engineDiagnosticHooks", "engineDevMode"]).ToHashSet();
     Require(listed.SetEquals(named), "app.js lists: " + string.Join(",", listed.Except(named)) + " / C#: " + string.Join(",", named.Except(listed)));
-    Require(app.Contains("'On · no part on, nothing to run'", StringComparison.Ordinal), "the page's summary");
+    Require(app.Contains("'No part is on, so nothing runs'", StringComparison.Ordinal), "the page's summary");
     // Another feature that needs the module (the CPU optimizations here; Depth boost, 3D audio, the DLSS options alike): the
     // module runs Perception-only, exactly as with Engine Optimizations off.
     var cpu = none with { EngineCpuOptInflate = true };
@@ -2791,8 +2791,9 @@ Test("Quad Views off: the page's summary says what the planner does (normal ster
         if (!node.WaitForExit(30000)) { node.Kill(true); throw new Exception("node timed out"); }
         Require(node.ExitCode == 0, "node: " + error.Result);
         var texts = System.Text.Json.JsonDocument.Parse(output.Result).RootElement.EnumerateArray().Select(e => e.GetString()).ToArray();
-        string[] expected = ["Off · normal stereo rendering", "Off · normal stereo rendering", "Off · your own Quad Views stays on",
-            "Off · Pimax's own Quad Views is used if it is on in Pimax Play", "Off · normal stereo rendering", "Off · your own Quad Views, if installed, stays as it is"];
+        // Home shows the switch off next to it, so the line says only what happens instead.
+        string[] expected = ["Normal stereo rendering", "Normal stereo rendering", "Your own Quad Views stays on",
+            "Pimax's own Quad Views runs if it is on in Pimax Play", "Normal stereo rendering", "Your own Quad Views, if installed, stays as it is"];
         Require(texts.SequenceEqual(expected), string.Join(" / ", texts));
     }
 });
@@ -8418,6 +8419,26 @@ Test("Release notes: the section of the running version, from its heading to the
     Require(Updates.ReleaseNotesSection("# 1.0.0\n\nFinal.", "1.0.0") == "Final." && Updates.ReleaseNotesSection("# 0.5.6 preview\n\n# 0.5.5 preview\nx", "0.5.6-preview") is null);
     var shipped = File.ReadAllText(Path.Combine(workspace, "docs/RELEASE_NOTES.md"));
     Require(Updates.ReleaseNotesSection(shipped, ProductInfo.Version) is { Length: > 100 }, "docs/RELEASE_NOTES.md has a section for " + ProductInfo.Version);
+});
+Test("Home's links come only from ui/links.json: https on the allowed sites, placeholders and other sites left out", () =>
+{
+    Require(SupportLinks.Usable("https://ko-fi.com/nigos") == "https://ko-fi.com/nigos" && SupportLinks.Usable("https://www.youtube.com/@x") is not null && SupportLinks.Usable("https://youtu.be/abc") is not null);
+    Require(SupportLinks.Usable("http://ko-fi.com/nigos") is null && SupportLinks.Usable("https://ko-fi.com.evil.example/") is null && SupportLinks.Usable("https://evilgithub.com/") is null
+        && SupportLinks.Usable("https://user@github.com/") is null && SupportLinks.Usable("https://github.com:8443/") is null && SupportLinks.Usable("TODO: Patreon page") is null && SupportLinks.Usable("") is null && SupportLinks.Usable("javascript:alert(1)") is null);
+    var dir = Directory.CreateDirectory(Path.Combine(root, "support-links")).FullName; var file = Path.Combine(dir, "links.json");
+    File.WriteAllText(file, """{"patreon":"TODO","kofi":"https://ko-fi.com/a","github":"https://example.com/","video":{"title":"T","length":"1:00","url":"https://youtu.be/x","thumbnail":"../secret.png"},"tips":["One",7,""]}""");
+    var read = SupportLinks.Read(file);
+    Require(read.Urls["patreon"] is null && read.Urls["kofi"] == "https://ko-fi.com/a" && read.Urls["github"] is null && read.Video is { Title: "T", Thumbnail: null } && read.Tips.SequenceEqual(["One"]), "placeholders, other sites and a thumbnail outside the interface folder are left out");
+    File.WriteAllText(file, "{ not json"); Require(SupportLinks.Read(file).Urls.Count == 0 && SupportLinks.Read(Path.Combine(dir, "missing.json")).Video is null);
+    // The shipped file: every link it sets is usable, its thumbnail ships next to it, and it has tips. Placeholders are allowed
+    // here (they are not shown) and listed for the release checklist.
+    var ui = Path.Combine(workspace, "src/DcsVr.App/ui");
+    var shipped = SupportLinks.Read(Path.Combine(ui, "links.json"));
+    Require(shipped.Urls["kofi"] is not null && shipped.Urls["github"] is not null && shipped.Urls["manual"] is not null && shipped.Urls["releases"] is not null && shipped.Tips.Count >= 3, "links.json sets Ko-fi, GitHub, the manual and the release notes, with tips");
+    using (var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(Path.Combine(ui, "links.json"))))
+        if (doc.RootElement.GetProperty("video").GetProperty("thumbnail").GetString() is { } thumb) Require(File.Exists(Path.Combine(ui, thumb)), "the video thumbnail ships with the interface: " + thumb);
+    var unset = SupportLinks.Keys.Where(k => SupportLinks.Url(shipped, k) is null).ToArray();
+    if (unset.Length > 0) Console.WriteLine("    links.json: not set yet (hidden in the app): " + string.Join(", ", unset));
 });
 Test("The User Guide and the README name this version: the guide's version line, the newest New in, the downloads", () =>
 {
