@@ -104,6 +104,7 @@ function sendChangedSoon(keep = false) {
 function applyChanged(r) {
   if (!state || !r || !r.issues) return;
   state.issues = r.issues; state.foreignDxgi = r.foreignDxgi ?? null; if ('headsetRefresh' in r) state.headsetRefresh = r.headsetRefresh; if ('ownQuadViews' in r) state.ownQuadViews = r.ownQuadViews;
+  if ('engine' in r) { state.engine = r.engine; if (engineStatus) renderEngine(); }
   renderEdits(); updateControls();
 }
 /** The draft on screen survives an app restart: saved (state root\draft.json) a moment after it last changed. */
@@ -308,6 +309,11 @@ function effectiveFovea(p) {
 /** The refresh rate in use: the headset's own when it follows the headset and one was read, otherwise the profile's. */
 const refreshHz = p => p.refreshFromHeadset && state?.headsetRefresh?.hz ? state.headsetRefresh.hz : p.headsetRefreshHz;
 const PRIORITY = {Normal:'Normal priority',AboveNormal:'Above normal',High:'High priority'};
+/** The Engine facts the backend sends for the draft (ControlService.EngineFacts: one rule for the launch and the page);
+ *  null for any other profile, or before the first reply. */
+const engineFacts = p => p && p === profile && state?.engine ? state.engine : null;
+/** Engine Optimizations run in DCS with this profile (VrProfile.EngineRuns): on with a part on. */
+const engineRuns = p => Boolean(p?.engineOptimizations) && (engineFacts(p)?.runs ?? true);
 function featureSummary(key, p) {
   if (key === 'engine') {
     if (!p.engineOptimizations) return 'Off · DCS as shipped';
@@ -315,8 +321,8 @@ function featureSummary(key, p) {
     const n = ENGINE_PARTS.filter(k => p[k]).length + (p.boostPrefetch === 'Skip' ? 1 : 0);
     // The GPU savings (their own fold on the Engine page) only when some are on.
     const gpu = GPU_SAVINGS.filter(k => p[k]).length;
-    // No part on (VrProfile.EnginePartsOn, GitHub #34): DCS is launched as with Engine Optimizations off.
-    if (!n && !gpu && p.boostPrefetch === 'Off' && !p.engineDiagnosticHooks && !p.engineDevMode) return 'On · no part on, nothing to run';
+    // No part on (the backend's VrProfile.EngineNothingToRun, GitHub #34): DCS is launched as with Engine Optimizations off.
+    if (engineFacts(p)?.nothingToRun) return 'On · nothing to run';
     return `${n} of ${ENGINE_PARTS.length + 1} on${gpu ? ` · ${gpu} GPU saving${gpu > 1 ? 's' : ''}` : ''} · stays on outside the app`;
   }
   if (key === 'quad') {
@@ -606,7 +612,7 @@ function keyProblem([vk,mods]) {
 const HOTKEYS = {
   neuralToggleKey:{others:['diagnosticOverlayKey','engineToggleKey','pupilShiftToggleKey','depthBoostToggleKey','farDepthToggleKey','colorModeKey'],used:p => p.neuralRendering,name:'DLSS 5',fallback:'Ctrl+Shift+F12'},
   diagnosticOverlayKey:{others:['neuralToggleKey','engineToggleKey','pupilShiftToggleKey','depthBoostToggleKey','farDepthToggleKey','colorModeKey'],used:p => headsetPanelWanted(p),name:'headset panel',fallback:'Alt+Shift+F12'},
-  engineToggleKey:{others:['neuralToggleKey','diagnosticOverlayKey','pupilShiftToggleKey','depthBoostToggleKey','farDepthToggleKey','colorModeKey'],used:p => p.engineOptimizations,name:'Engine Optimizations',fallback:'122:6'},
+  engineToggleKey:{others:['neuralToggleKey','diagnosticOverlayKey','pupilShiftToggleKey','depthBoostToggleKey','farDepthToggleKey','colorModeKey'],used:p => engineRuns(p),name:'Engine Optimizations',fallback:'122:6'},
   pupilShiftToggleKey:{others:['neuralToggleKey','diagnosticOverlayKey','engineToggleKey','depthBoostToggleKey','farDepthToggleKey','colorModeKey'],used:p => usesPupilShift(p),name:'Pupil shift',fallback:'121:5'},
   depthBoostToggleKey:{others:['neuralToggleKey','diagnosticOverlayKey','engineToggleKey','pupilShiftToggleKey','farDepthToggleKey','colorModeKey'],used:p => usesDepthBoost(p),name:'Depth boost',fallback:'121:6'},
   farDepthToggleKey:{others:['neuralToggleKey','diagnosticOverlayKey','engineToggleKey','pupilShiftToggleKey','depthBoostToggleKey','colorModeKey'],used:p => usesFarDepth(p),name:'Far depth',fallback:'119:6'},
@@ -1376,7 +1382,7 @@ function renderEngine() {
   const cpuOpt = (s.cpuOpt || []).map(p => `<dt>${escape(p.name)}</dt><dd class="cpu-opt-${escape(p.state)}">${escape(CPU_STATE[p.state] || p.state)}${p.reason ? ': ' + escape(p.reason) : ''}</dd>`).join('');
   // Depth boost, Visual realism, Far depth, frame generation or 3D headphone audio alone installs the module too, with none of the
   // optimizations (its Perception-only mode; VrProfile.UsesEngineModule, EngineModuleRequired).
-  const moduleUsed = Boolean(profile && (profile.engineOptimizations || usesDepthBoost(profile) || usesVisualRealism(profile) || usesFarDepth(profile) || (profile.frameGen !== 'Off' && !profile.desktop) || usesBinauralAudio(profile)
+  const moduleUsed = engineFacts(profile) ? engineFacts(profile).moduleUsed : Boolean(profile && (engineRuns(profile) || usesDepthBoost(profile) || usesVisualRealism(profile) || usesFarDepth(profile) || (profile.frameGen !== 'Off' && !profile.desktop) || usesBinauralAudio(profile)
     || usesAnyDlssImprovement(profile) || usesDlssViewPresets(profile) || usesCpuOpt(profile)));
   const pending = profile && moduleUsed !== (s.state !== 'not-installed') ? `<p class="fine">${moduleUsed ? 'Launch DCS installs it with this profile.' : 'Launch DCS removes it with this profile.'}</p>` : '';
   const frameGenOn = Boolean(profile && profile.frameGen !== 'Off' && !profile.desktop);
@@ -1385,13 +1391,14 @@ function renderEngine() {
     frameGenOn ? 'frame generation' : null, usesHudSymbology(profile) ? 'Sharp HUD' : null, usesBinauralAudio(profile) ? '3D headphone audio' : null,
     usesAnyDlssImprovement(profile) ? 'DLSS improvements' : null, usesDlssViewPresets(profile) ? 'the DLSS presets' : null, usesCpuOpt(profile) ? 'the CPU optimizations' : null].filter(Boolean) : [];
   const users = names.length > 1 ? names.slice(0, -1).join(', ') + ' and ' + names[names.length - 1] : names.join('');
-  const perceptionOnly = profile && !profile.engineOptimizations && users ? `<p class="fine">Used by ${users} only: none of the optimizations run, and there is no test suite.</p>` : '';
-  const devNote = profile?.engineOptimizations && profile.engineDevMode ? '<p class="pimax-note warn">Developer mode is on: DCS loads the module and its settings from the developer paths, not the ones this release installs. Turn it off on the left for normal flying.</p>' : '';
-  box.innerHTML = devNote + `<div class="engine-state ${escape(s.state)}"><b>${escape(ENGINE_STATE[s.state] || s.state)}</b><span>${escape(s.summary)}</span></div>${pending}${perceptionOnly}`
+  const nothing = engineFacts(profile)?.nothingToRun ? '<p class="fine">No part is on, so Engine Optimizations have nothing to run. Turn a part on to use them.</p>' : '';
+  const perceptionOnly = profile && !engineRuns(profile) && users ? `<p class="fine">Used by ${users} only: none of the optimizations run, and there is no test suite.</p>` : '';
+  const devNote = engineRuns(profile) && profile.engineDevMode ? '<p class="pimax-note warn">Developer mode is on: DCS loads the module and its settings from the developer paths, not the ones this release installs. Turn it off on the left for normal flying.</p>' : '';
+  box.innerHTML = devNote + `<div class="engine-state ${escape(s.state)}"><b>${escape(ENGINE_STATE[s.state] || s.state)}</b><span>${escape(s.summary)}</span></div>${pending}${nothing}${perceptionOnly}`
     + s.warnings.map(w => `<p class="pimax-note warn">${escape(w)}</p>`).join('')
     + (s.suiteRunning ? '<p class="pimax-note">The test suite is running in DCS. Keep the view still (in VR, keep the headset on); it takes about 7 minutes.</p>' : '')
     + `<dl class="pimax-values">${cpuOpt}${report}</dl>` + shaderRows();
-  $('engineSuite').disabled = busy || s.state !== 'loaded' || s.suiteRunning || !profile?.engineOptimizations;
+  $('engineSuite').disabled = busy || s.state !== 'loaded' || s.suiteRunning || !engineRuns(profile) || state?.appliedEngineRuns === false;
   $('engineReport').disabled = busy || !s.lastReport;
   $('engineLog').disabled = busy || !s.logPath;
   renderSuiteNote();
@@ -1410,7 +1417,8 @@ function shaderRows() {
 /** Above the test suite's buttons: what makes Run test suite available. */
 function renderSuiteNote() {
   const note = $('engineSuiteNote'); if (!note || !profile) return;
-  const text = !profile.engineOptimizations ? 'Turn on Engine Optimizations to measure them in flight.' : engineStatus?.state !== 'loaded' ? 'Available while DCS runs with Engine Optimizations on.' : '';
+  const text = !profile.engineOptimizations ? 'Turn on Engine Optimizations to measure them in flight.' : !engineRuns(profile) ? 'Turn a part on to measure Engine Optimizations in flight.'
+    : state?.appliedEngineRuns === false ? 'Launch DCS with this profile first: the running DCS has no Engine Optimizations to measure.' : engineStatus?.state !== 'loaded' ? 'Available while DCS runs with Engine Optimizations on.' : '';
   note.textContent = text; note.hidden = !text;
 }
 async function engineAction(action, data) {

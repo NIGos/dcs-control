@@ -711,7 +711,10 @@ DWORD WINAPI WorkerThread(void*) {
       if (!devFlag.empty() && GetFileAttributesW(devFlag.c_str()) != INVALID_FILE_ATTRIBUTES) flag = devFlag;
       if (GetFileAttributesW(flag.c_str()) != INVALID_FILE_ATTRIBUTES) {
         DeleteFileW(flag.c_str());
-        if (!g_benchRunningFlag.load()) {
+        // PerceptionOnly runs no suite (StartBench returns): say so instead of a start that never reports.
+        if (g_perceptionOnly.load()) {
+          Log("suite: run_suite.flag ignored: Perception-only mode runs no test suite");
+        } else if (!g_benchRunningFlag.load()) {
           Log("suite: started by run_suite.flag");
           StartBench();
         }
