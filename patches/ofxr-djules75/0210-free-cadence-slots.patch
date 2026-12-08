@@ -54,8 +54,25 @@ xrfg_layer_adaptive_free_cadence_slots (call chain dcs-free-cadence-slots, dcs-f
 deep-hold ini with free_cadence_slots=1; layer_free_cadence.cmake REQUIRE_COUNT: 42 a=0, at least 200 records 42 a=1,
 at least five 41 a=2). Pacing-labelled, as the other free cadence layer tests.
 
+Audit 2026-12-08 (M1): the release of a frame free cadence planned is now application_released_at itself, not a
+field of 0211's beside it. Every frame's xrWaitFrame return (after the planner's hold) goes into its pending record
+(PendingApplicationFrame::waited_ns); at a frame's xrEndFrame, with free_cadence=1, a frame no xrEndFrame hold released
+(free cadence planned it, or it is the first after one: SessionState::free_cadence_released_last) sets
+application_released_at to that return (free_slots::frame_content). So the snapshot's released_at_ns, the readiness
+probe's latency (adaptive_throughput result=2 c) and the release offset guard read the frame's own release; before,
+under free cadence they read the last held frame's, growing for as long as free cadence ran. Adaptive cadence's held
+frames keep the hold's release; with free_cadence off nothing changes. With free_cadence_slots=0 the slots are not
+placed and nothing else changes in 0160's planning: only that latency and the guard read the fresh release.
+Test: layer_free_cadence.cmake MAX_LATENCY_US (the slots case), every readiness latency logged at most 150 ms (the old
+code logged up to 217 ms in that scenario).
+
+Audit 2026-12-08 (M2): record 41 a=2 (and a=3) is written per window that closes a second after its first pair, at
+free_cadence_reset (logged up to its last pair) and before a pair that comes over 2 s after the last one (closed at
+that last pair); dur_us is the window's span. Before, a window stayed open across a fall-back or a load and spanned
+30 s and more. Test: the slots layer test, every 41 a=2 with 0 < dur_us <= 1.5 s.
+
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index 50b7330..fd6bbf7 100644
+index 50b7330..a063e15 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
 @@ -99,6 +99,14 @@ if(XRFG_BUILD_TESTS)
@@ -73,22 +90,26 @@ index 50b7330..fd6bbf7 100644
      # DCS Control (0190): the frame contract's reader.
      add_executable(xrfg_frame_contract_tests tests/frame_contract_tests.cpp)
      target_link_libraries(xrfg_frame_contract_tests PRIVATE xrfg_core)
-@@ -1727,7 +1735,13 @@ if(WIN32 AND XRFG_BUILD_LAYER)
+@@ -1727,7 +1735,17 @@ if(WIN32 AND XRFG_BUILD_LAYER)
          # periods; on a fixed display grid), without and with
          # pipelined_deep_hold (the app's default). Pacing tests ("adaptive"
          # in the name).
 -        foreach(free_case IN ITEMS off on on_deep_hold)
-+        # DCS Control (0211): and `slots`, free cadence's slots on the
++        # DCS Control (0210): and `slots`, free cadence's slots on the
 +        # deep-hold copy (dcs-free-cadence-slots): configured (42 a=0), a pair
-+        # placed for nearly every free frame (42 a=1; before 0211 one per
-+        # engagement: a free frame's release stood at the last hold's) and
-+        # record 41 a=2 once a second.
++        # placed for nearly every free frame (42 a=1; one per engagement while
++        # a free frame's release stood at the last hold's) and record 41 a=2
++        # once a second, each window timed and never over 1.5 s; and the
++        # readiness latency stays that of a frame (MAX_LATENCY_US): a free
++        # frame's release is its xrWaitFrame's return (the on cases log no
++        # readiness latency in this scenario).
 +        foreach(free_case IN ITEMS off on on_deep_hold slots)
 +            set(free_count "")
++            set(free_latency "")
              if(free_case STREQUAL "on")
                  set(free_ini "ofxr_bridge_free_cadence.ini")
                  set(free_mode "dcs-free-cadence")
-@@ -1736,6 +1750,12 @@ if(WIN32 AND XRFG_BUILD_LAYER)
+@@ -1736,6 +1754,14 @@ if(WIN32 AND XRFG_BUILD_LAYER)
                  set(free_ini "ofxr_bridge_free_cadence_deep_hold.ini")
                  set(free_mode "dcs-free-cadence")
                  set(free_off "")
@@ -97,32 +118,35 @@ index 50b7330..fd6bbf7 100644
 +                set(free_mode "dcs-free-cadence-slots")
 +                set(free_off "")
 +                set(free_count
-+                    "-DREQUIRE_COUNT=op=adaptive_switch result=42 dur_us=0 a=0 =>1@@op=adaptive_switch result=42 dur_us=0 a=1 =>200@@op=adaptive_switch result=41 dur_us=0 a=2 =>5")
++                    "-DREQUIRE_COUNT=op=adaptive_switch result=42 dur_us=0 a=0 =>1@@op=adaptive_switch result=42 dur_us=0 a=1 =>200@@op=adaptive_switch result=41 dur_us=[0-9]+ a=2 =>5"
++                    "-DSLOT_WINDOW_MAX_US=1500000")
++                set(free_latency "-DMAX_LATENCY_US=150000")
              else()
                  set(free_ini "ofxr_bridge_adaptive_cadence.ini")
                  set(free_mode "dcs-cadence")
-@@ -1750,6 +1770,7 @@ if(WIN32 AND XRFG_BUILD_LAYER)
+@@ -1750,6 +1776,8 @@ if(WIN32 AND XRFG_BUILD_LAYER)
                      "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/adaptive-free-cadence-${free_case}"
                      "-DMODE=${free_mode}"
                      ${free_off}
 +                    ${free_count}
++                    ${free_latency}
                      -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_free_cadence.cmake")
              set_tests_properties(xrfg_layer_adaptive_free_cadence_${free_case}
                  PROPERTIES TIMEOUT 120)
-@@ -2395,6 +2416,8 @@ set(XRFG_DCS_PACING_TESTS
+@@ -2395,6 +2423,8 @@ set(XRFG_DCS_PACING_TESTS
          xrfg_layer_adaptive_free_cadence_off
          xrfg_layer_adaptive_free_cadence_on
          xrfg_layer_adaptive_free_cadence_on_deep_hold
-+        # 0211: free cadence's slots, its pairs placed.
++        # 0210: free cadence's slots, its pairs placed.
 +        xrfg_layer_adaptive_free_cadence_slots
          xrfg_layer_adaptive_cadence_stall_two
          xrfg_layer_adaptive_cadence_steady_two
          xrfg_layer_fixed_two_stall
 diff --git a/include/xrfg/bridge_flight_logger.hpp b/include/xrfg/bridge_flight_logger.hpp
-index 48df4f3..1cbf02b 100644
+index 48df4f3..d92557e 100644
 --- a/include/xrfg/bridge_flight_logger.hpp
 +++ b/include/xrfg/bridge_flight_logger.hpp
-@@ -378,6 +378,24 @@ enum class BridgeFlightOperation : std::uint32_t {
+@@ -378,6 +378,28 @@ enum class BridgeFlightOperation : std::uint32_t {
      //      changes (56-63); c= sd of d(display) - d(content) between
      //      consecutive found frames of one scene in us (bits 0-31), the p95 of
      //      its absolute value in us (32-63).
@@ -134,6 +158,10 @@ index 48df4f3..1cbf02b 100644
 +    //      the frames' releases (the controller's own), in us as above. a=3
 +    //      the same with DCS's content times (pairs whose two frames the
 +    //      contract tags): b= the refreshes (0-15), over 50 ms (48-55).
++    //      a=2 and a=3: dur_us= the window's span, from its first pair to
++    //      its close: a second, or less where it closed at its last pair -
++    //      after a gap of over 2 s without a pair, or at free cadence's reset
++    //      (a scene change, a stop): a window never spans either.
 +    //   42 (DCS Control 0210) free cadence's slots (xrfg/free_slots.hpp):
 +    //      a= 0 configured (at the session's start: b= eps us, bits 0-31, cap
 +    //      us 32-63, 0 none; c= tail us 0-23, rate us 24-43, margin us 44-63),
@@ -252,10 +280,10 @@ index 5ea9b90..4fa6fb2 100644
  }  // namespace xrfg::latency::free_cadence
 diff --git a/include/xrfg/free_slots.hpp b/include/xrfg/free_slots.hpp
 new file mode 100644
-index 0000000..1f4a852
+index 0000000..ef4553e
 --- /dev/null
 +++ b/include/xrfg/free_slots.hpp
-@@ -0,0 +1,189 @@
+@@ -0,0 +1,191 @@
 +#pragma once
 +// DCS Control (0210): free cadence's slots (`[ofxr] free_cadence_slots=1`, under free_cadence=1).
 +//
@@ -338,13 +366,15 @@ index 0000000..1f4a852
 +    return static_cast<std::uint32_t>(ceil_div(ready_display - deadline, period));
 +}
 +
-+// DCS Control (0211): a frame's content time u for the slots, when the application was released to start it (the
-+// model's u_k: frame k starts, its waits over). A frame free cadence planned is released at its xrWaitFrame's return,
-+// after the planner's hold (`free_release`, steady ns): free cadence holds no xrEndFrame, so the hold's release
-+// (`hold_release`: application_released_at, ProjectionSnapshot::released_at_ns) stands still while it runs - every
-+// free frame after the first carried the same one, no pair after the first was placeable (u_k == u_{k-1}), and the
-+// slots ran one pair per engagement (flight 2026-12-08, arm a2slots_a2_b: four records 42 a=1 in seven minutes).
-+// A frame adaptive cadence held: the hold's release, as before. 0: not known.
++// A frame's content time u, when the application was released to start it (the model's u_k: frame k starts, its waits
++// over). A frame no xrEndFrame hold released - one free cadence planned, or the first after one - is released at its
++// xrWaitFrame's return, after the planner's hold (`free_release`, steady ns): free cadence holds no xrEndFrame, so the
++// hold's release (`hold_release`: application_released_at) stands still while it runs. Taken as it was, every free
++// frame after the first carried the same one, no pair after the first was placeable (u_k == u_{k-1}) and the slots
++// ran one pair per engagement (flight 2026-12-08, arm a2slots_a2_b: four records 42 a=1 in seven minutes); the
++// readiness latency, a synthetic's measured fraction and the release offset guard read it stale too. The layer sets
++// application_released_at to this at the frame's xrEndFrame, so ProjectionSnapshot::released_at_ns carries it.
++// A frame adaptive cadence held (after a held one): the hold's release, as before. 0: not known.
 +[[nodiscard]] constexpr Ns frame_content(Ns hold_release, Ns free_release) noexcept {
 +    return free_release > 0 ? free_release : hold_release;
 +}
@@ -1240,7 +1270,7 @@ index a9232f8..33e26c5 100644
          if (ticket != nullptr) {
              *ticket = {};
 diff --git a/src/layer/openxr_layer.cpp b/src/layer/openxr_layer.cpp
-index ecb399c..6372eea 100644
+index ecb399c..f959a08 100644
 --- a/src/layer/openxr_layer.cpp
 +++ b/src/layer/openxr_layer.cpp
 @@ -14,6 +14,7 @@
@@ -1251,29 +1281,50 @@ index ecb399c..6372eea 100644
  #include "xrfg/frame_contract_reader.hpp" // DCS Control (0190)
  #include "xrfg/embedded_control.hpp"
  #include "xrfg/provider_api.hpp"
-@@ -582,6 +583,10 @@ struct ProjectionSnapshot {
+@@ -581,6 +582,9 @@ struct ProjectionSnapshot {
+     // DCS Control (0029): when the once-per-pair hold released the
      // application to start this frame (steady clock, ns; 0 not known), for
      // xrfg::latency::measured_interpolation_fraction.
++    // DCS Control (0210): under free cadence, a frame no xrEndFrame hold
++    // released (one free cadence planned, or the first after one): its
++    // xrWaitFrame's return (see SessionState::free_cadence_released_last).
      std::int64_t released_at_ns{};
-+    // DCS Control (0211): a frame free cadence planned under its slots: when
-+    // its xrWaitFrame returned (PendingApplicationFrame::free_released_ns);
-+    // 0 otherwise. Read by plan_free_slots only (free_slots::frame_content).
-+    std::int64_t free_released_ns{};
      // DCS Control (0057): 0037's content_ns and 0039's slot_content_ns are
      // gone with their keys.
-     // DCS Control (0040): the frame's own cadence (presenter frames it was
-@@ -654,6 +659,10 @@ struct PendingApplicationFrame {
+@@ -654,6 +658,10 @@ struct PendingApplicationFrame {
      // DCS Control (0160): its cadence is free cadence's (`[ofxr]
      // free_cadence`): it is not held for it in xrEndFrame.
      bool free_running{};
-+    // DCS Control (0211): under free cadence's slots, a frame free cadence
-+    // planned: when its xrWaitFrame returned, after the planner's hold (the
-+    // application's release for it; steady ns). 0 otherwise.
-+    std::int64_t free_released_ns{};
++    // DCS Control (0210): with free cadence configured, when its xrWaitFrame
++    // returned, after the planner's hold (steady ns; 0 not known): the
++    // application's release for it where no xrEndFrame hold released it.
++    std::int64_t waited_ns{};
  };
  
  enum class GenerationQuarantineReason : std::int64_t {
-@@ -2150,6 +2159,34 @@ struct SessionState {
+@@ -1923,6 +1931,9 @@ struct SessionState {
+     bool adaptive_ini_triple{};
+     // When the once-per-pair hold last released the application; the start
+     // of its work. The application's xrEndFrame thread only.
++    // DCS Control (0210): under free cadence also a frame's xrWaitFrame
++    // return, set at its xrEndFrame where no hold released it (see
++    // free_cadence_released_last).
+     std::chrono::steady_clock::time_point application_released_at{};
+     std::chrono::steady_clock::time_point latency_status_at{};
+     // DCS VR Control (0004): throughput evidence (the xrEndFrame thread), and
+@@ -2147,9 +2158,48 @@ struct SessionState {
+     // Whether the last wait under the presenter was at adaptive cadence (the
+     // wait thread's): the planner starts over when it stops.
+     bool free_cadence_was_cadence{};
++    // DCS Control (0210): the frame ended last was one free cadence planned,
++    // so no xrEndFrame hold released the next one: its release is its own
++    // xrWaitFrame's return (PendingApplicationFrame::waited_ns), not
++    // application_released_at, which stands still while free cadence runs.
++    // Taken stale it read the readiness latency at 188-238 ms (51 ms true),
++    // put a synthetic at a wrong fraction at a free -> held transition and let
++    // the release offset guard pass releases after a free run. The
++    // application's xrEndFrame thread only.
++    bool free_cadence_released_last{};
      // The steady time the presenter's frame state was taken (presenter_mutex),
      // which maps now onto the display timeline for the planner.
      std::int64_t presenter_frame_state_steady_ns{};
@@ -1301,6 +1352,8 @@ index ecb399c..6372eea 100644
 +    std::int64_t free_slots_frame_contract{};
 +    std::uint32_t free_slots_frame_scene{};
 +    std::int64_t free_slots_window_start{};
++    // DCS Control (0210): the window's last pair (steady ns; 0 none).
++    std::int64_t free_slots_window_last{};
 +    xrfg::frame_contract::Window free_slots_window;
 +    xrfg::frame_contract::Window free_slots_contract_window;
 +    // pairs, synthetic slots, real slots, slots repeated before a pair
@@ -1308,14 +1361,57 @@ index ecb399c..6372eea 100644
      xrfg::latency::CadenceController cadence_controller;
      // The hold of the application's last release, which its display time
      // counts from while that hold lasts (presenter_mutex). Outside adaptive
-@@ -2349,6 +2386,223 @@ void free_cadence_reset(SessionState& state) noexcept {
+@@ -2343,12 +2393,255 @@ void log_frame_contract_window(const xrfg::frame_contract::Window& w) noexcept {
+         us(w.sd()) | (us(w.p95_abs()) << 32));
+ }
+ 
++// DCS Control (0210): record 41 a=2 (and a=3) for the slots' window that ends
++// at `end` (steady ns), timed: dur_us= the window's span, from its first pair
++// to `end`. Then a new window. Nothing for an empty window.
++// free_cadence_mutex held.
++void flush_free_slots_window_locked(SessionState& state, std::int64_t end) noexcept {
++    const auto& n = state.free_slots_counts;
++    if (state.free_slots_window_start != 0 && n[0] != 0) {
++        const auto us = [](double v) {
++            return static_cast<std::uint64_t>(std::clamp(v * 1000.0 + 0.5, 0.0, 4294967295.0));
++        };
++        const std::uint64_t span_us = static_cast<std::uint64_t>(
++            std::max<std::int64_t>(0, end - state.free_slots_window_start) / 1000);
++        const std::uint64_t counts = static_cast<std::uint64_t>(std::min<std::uint32_t>(n[0], 0xffffU)) |
++            (static_cast<std::uint64_t>(std::min<std::uint32_t>(n[1], 0xffffU)) << 16) |
++            (static_cast<std::uint64_t>(std::min<std::uint32_t>(n[2], 0xffffU)) << 32) |
++            (static_cast<std::uint64_t>(std::min<std::uint32_t>(n[3], 0xffffU)) << 48);
++        const auto& w = state.free_slots_window;
++        xrfg::bridge_flight_logger().timed_event(xrfg::BridgeFlightOperation::adaptive_switch, 41, span_us, 2,
++            counts, us(w.sd()) | (us(w.p95_abs()) << 32));
++        const auto& cw = state.free_slots_contract_window;
++        if (!cw.judder_ms.empty()) {
++            xrfg::bridge_flight_logger().timed_event(xrfg::BridgeFlightOperation::adaptive_switch, 41, span_us, 3,
++                static_cast<std::uint64_t>(std::min<std::size_t>(cw.judder_ms.size(), 0xffffU)) |
++                    (static_cast<std::uint64_t>(std::min<std::uint32_t>(cw.outliers, 0xffU)) << 48),
++                us(cw.sd()) | (us(cw.p95_abs()) << 32));
++        }
++    }
++    state.free_slots_window = {};
++    state.free_slots_contract_window = {};
++    state.free_slots_counts = {};
++    state.free_slots_window_start = 0;
++    state.free_slots_window_last = 0;
++}
++
+ // DCS Control (0160): free cadence starts over (samples forgotten; the waits
+ // in flight kept), logged once.
+ void free_cadence_reset(SessionState& state) noexcept {
      {
          std::scoped_lock free_lock(state.free_cadence_mutex);
          state.free_cadence_planner.reset();
-+        // DCS Control (0210): and the slots' latency and last slot.
++        // DCS Control (0210): and the slots' latency and last slot, and the
++        // window of record 41 a=2 (logged up to its last pair: a window kept
++        // across the reset spanned 30 s and more).
 +        state.free_slots_controller.reset();
 +        state.free_slots_last_display = 0;
 +        state.free_slots_frame_contract = 0;
++        flush_free_slots_window_locked(state, state.free_slots_window_last);
 +    }
 +}
 +
@@ -1383,10 +1479,10 @@ index ecb399c..6372eea 100644
 +        taken_ns = state.presenter_frame_state_steady_ns;
 +        queued = state.presenter_submissions.size();
 +    }
-+    // DCS Control (0211): a free frame's content time is its own release (its
-+    // xrWaitFrame's return, free_released_ns), not the last hold's.
-+    const std::int64_t u0 = fs::frame_content(previous.released_at_ns, previous.free_released_ns);
-+    const std::int64_t u1 = fs::frame_content(current.released_at_ns, current.free_released_ns);
++    // A free frame's content time is its own release (its xrWaitFrame's
++    // return: released_at_ns, set at its xrEndFrame), not the last hold's.
++    const std::int64_t u0 = previous.released_at_ns;
++    const std::int64_t u1 = current.released_at_ns;
 +    const bool usable = popped > 0 && display > 0 && period > 0 && taken_ns > 0 && fs::placeable(u0, u1);
 +    if (!usable) {
 +        if (frames != 1) {
@@ -1444,6 +1540,14 @@ index ecb399c..6372eea 100644
 +        std::uint64_t kinds = 0;
 +        std::int64_t worst = 0;
 +        std::scoped_lock free_lock(state.free_cadence_mutex);
++        // DCS Control (0210): after a gap of over 2 s without a pair (free
++        // cadence fallen back, capped, a load) the window closes at its last
++        // pair, before this one is counted: a window never spans the gap (it
++        // ran 30 s and more); this pair starts the next one.
++        const std::int64_t now = steady_nanoseconds(std::chrono::steady_clock::now());
++        if (state.free_slots_window_last != 0 && now - state.free_slots_window_last > 2'000'000'000LL) {
++            flush_free_slots_window_locked(state, state.free_slots_window_last);
++        }
 +        const std::int64_t P = plan.period;
 +        const bool continued = !plan.fallback && state.free_slots_last_display != 0 &&
 +            std::llabs(state.free_slots_last_display - plan.t0) <= P / 2;
@@ -1500,39 +1604,20 @@ index ecb399c..6372eea 100644
 +                (static_cast<std::uint64_t>(std::min<std::uint32_t>(plan.skip, 0xffU)) << 56),
 +            latency_us |
 +                (static_cast<std::uint64_t>(std::min<std::int64_t>(worst / 1000, 0xffffffffLL)) << 32));
-+        const std::int64_t now = steady_nanoseconds(std::chrono::steady_clock::now());
++        // The window of record 41 a=2 closes a second after its first pair
++        // (state.free_slots_window_start, set below).
 +        if (state.free_slots_window_start == 0) {
 +            state.free_slots_window_start = now;
 +        }
++        state.free_slots_window_last = now;
 +        if (now - state.free_slots_window_start >= 1'000'000'000LL) {
-+            const auto us = [](double v) {
-+                return static_cast<std::uint64_t>(std::clamp(v * 1000.0 + 0.5, 0.0, 4294967295.0));
-+            };
-+            const auto& n = state.free_slots_counts;
-+            const std::uint64_t counts = static_cast<std::uint64_t>(std::min<std::uint32_t>(n[0], 0xffffU)) |
-+                (static_cast<std::uint64_t>(std::min<std::uint32_t>(n[1], 0xffffU)) << 16) |
-+                (static_cast<std::uint64_t>(std::min<std::uint32_t>(n[2], 0xffffU)) << 32) |
-+                (static_cast<std::uint64_t>(std::min<std::uint32_t>(n[3], 0xffffU)) << 48);
-+            const auto& w = state.free_slots_window;
-+            xrfg::bridge_flight_logger().event(xrfg::BridgeFlightOperation::adaptive_switch, 41, 2, counts,
-+                us(w.sd()) | (us(w.p95_abs()) << 32));
-+            const auto& cw = state.free_slots_contract_window;
-+            if (!cw.judder_ms.empty()) {
-+                xrfg::bridge_flight_logger().event(xrfg::BridgeFlightOperation::adaptive_switch, 41, 3,
-+                    static_cast<std::uint64_t>(std::min<std::size_t>(cw.judder_ms.size(), 0xffffU)) |
-+                        (static_cast<std::uint64_t>(std::min<std::uint32_t>(cw.outliers, 0xffU)) << 48),
-+                    us(cw.sd()) | (us(cw.p95_abs()) << 32));
-+            }
-+            state.free_slots_window = {};
-+            state.free_slots_contract_window = {};
-+            state.free_slots_counts = {};
-+            state.free_slots_window_start = now;
++            flush_free_slots_window_locked(state, now);
 +        }
 +    } catch (...) {
      }
  }
  
-@@ -7354,9 +7608,40 @@ XrResult layer_create_session_impl(
+@@ -7354,9 +7647,40 @@ XrResult layer_create_session_impl(
              xrfg::implicit_layer::read_free_cadence_synthesis_us(current_layer_directory());
          free_config.synthesis =
              static_cast<xrfg::latency::free_cadence::Ns>(synthesis_us) * 1000;
@@ -1573,14 +1658,15 @@ index ecb399c..6372eea 100644
      }
      state->cadence_controller = xrfg::latency::CadenceController(
          xrfg::latency::cadence_config_for(
-@@ -8517,6 +8802,21 @@ XrResult layer_wait_frame_impl(
+@@ -8517,6 +8841,22 @@ XrResult layer_wait_frame_impl(
          }
          const std::int64_t returned_ns =
              steady_nanoseconds(std::chrono::steady_clock::now());
-+        // DCS Control (0211): under free cadence's slots, the release of a
-+        // frame free cadence planned is this return (free_slots::
-+        // frame_content): its record, the newest with its display time.
-+        if (free_frame_planned && state->free_slots_configured && frame_state != nullptr) {
++        // DCS Control (0210): this return, after the planner's hold, is the
++        // release of a frame no xrEndFrame hold released (one free cadence
++        // planned, or the first after one; see free_cadence_released_last):
++        // into its record, the newest with its display time.
++        if (frame_state != nullptr) {
 +            std::scoped_lock lock(state->mutex);
 +            const auto record = std::find_if(
 +                state->pending_frames.rbegin(),
@@ -1589,13 +1675,13 @@ index ecb399c..6372eea 100644
 +                    return candidate.display_time == frame_state->predictedDisplayTime;
 +                });
 +            if (record != state->pending_frames.rend()) {
-+                record->free_released_ns = returned_ns;
++                record->waited_ns = returned_ns;
 +            }
 +        }
          std::scoped_lock free_lock(state->free_cadence_mutex);
          state->free_cadence_planner.waited(returned_ns, free_hold_ns);
      }
-@@ -13049,6 +13349,8 @@ void continuous_presenter_main(
+@@ -13049,6 +13389,8 @@ void continuous_presenter_main(
                          }
                          request = front;
                          state->presenter_submissions.pop_front();
@@ -1604,7 +1690,7 @@ index ecb399c..6372eea 100644
                          const bool leader = request->owned_frame &&
                              request->owned_frame->leads_frame;
                          const bool leader_written = leader &&
-@@ -16911,7 +17213,9 @@ void fetch_output_fence(
+@@ -16911,7 +17253,9 @@ void fetch_output_fence(
      bool earlier_swapchain_paired = false,
      // DCS Control (0145): the frame's one bound for those waits, shared by
      // all its swapchains (prepare_projection_frame); null: no wait.
@@ -1615,7 +1701,7 @@ index ecb399c..6372eea 100644
      PreparedGeneration output{};
      try {
          const auto state = find_swapchain(application_swapchain);
-@@ -17264,7 +17568,8 @@ void fetch_output_fence(
+@@ -17264,7 +17608,8 @@ void fetch_output_fence(
                                            motion_vectors,
                                            defer_current_copy,
                                            interpolation_fraction,
@@ -1625,7 +1711,7 @@ index ecb399c..6372eea 100644
                                      : generation->synthesizer->submit_prime(
                                            *capture,
                                            current_source_views,
-@@ -17809,7 +18114,9 @@ void note_foveated_mode(
+@@ -17809,7 +18154,9 @@ void note_foveated_mode(
      bool request_pair,
      float interpolation_fraction,
      std::optional<float> extra_interpolation_fraction,
@@ -1636,7 +1722,7 @@ index ecb399c..6372eea 100644
      PreparedProjectionFrame output{};
      try {
          if (mappings.empty()) {
-@@ -17897,7 +18204,8 @@ void note_foveated_mode(
+@@ -17897,7 +18244,8 @@ void note_foveated_mode(
                  foveated_two_layers, // round 4
                  foveated_premultiplied_layer(snapshot, mapping, periphery_layer), // 0092
                  earlier_swapchain_paired, // DCS Control (0145)
@@ -1646,29 +1732,46 @@ index ecb399c..6372eea 100644
              earlier_swapchain_paired = earlier_swapchain_paired ||
                  (request_pair && generation.kind == PreparedGenerationKind::pair);
              all_expected_kind =
-@@ -21019,6 +21327,9 @@ XrResult layer_end_frame_impl(
+@@ -21019,6 +21367,30 @@ XrResult layer_end_frame_impl(
      // out alone (no synthetic before it), as 1X's do, without 1X's hold.
      const bool free_planned = cadence_frame && cadence_record->free_running;
      const bool free_frame = free_planned && !cadence_one;
++    // DCS Control (0210): a frame no xrEndFrame hold released - one free
++    // cadence planned, or the first after one - started at its xrWaitFrame's
++    // return (see free_cadence_released_last): that is its release, for this
++    // frame's snapshot, the readiness latency and the release offset guard.
++    // Adaptive cadence's held frames keep the hold's release (unchanged).
++    if (state->free_cadence_configured) {
++        const std::int64_t free_release = cadence_record &&
++                (cadence_record->free_running || state->free_cadence_released_last)
++            ? cadence_record->waited_ns
++            : 0;
++        const std::int64_t release = xrfg::latency::free_slots::frame_content(
++            state->application_released_at != std::chrono::steady_clock::time_point{}
++                ? steady_nanoseconds(state->application_released_at)
++                : 0,
++            free_release);
++        if (release > 0) {
++            state->application_released_at =
++                std::chrono::steady_clock::time_point(std::chrono::nanoseconds(release));
++        }
++        state->free_cadence_released_last = free_planned;
++    }
 +    // DCS Control (0210): under free cadence's slots a free frame of 1 is a
 +    // pair all the same: its one slot is its synthetic, presented alone.
 +    const bool slot_one = free_planned && cadence_one && state->free_slots_configured;
      // Its hold; 0 (the multiplier's, as before) for a frame told without one.
      const std::uint32_t cadence_hold_frames =
          cadence_frame ? cadence_record->frames : 0U;
-@@ -21222,6 +21533,11 @@ XrResult layer_end_frame_impl(
+@@ -21222,6 +21594,7 @@ XrResult layer_end_frame_impl(
          current_snapshot.released_at_ns =
              steady_nanoseconds(state->application_released_at);
      }
-+    // DCS Control (0211): a frame free cadence planned under its slots: its
-+    // own release, its xrWaitFrame's return (no hold moved the above for it).
-+    if (cadence_record && cadence_record->free_running) {
-+        current_snapshot.free_released_ns = cadence_record->free_released_ns;
-+    }
++
      ProjectionMappingResult resource_mappings{};
      if (has_projection) {
          resource_mappings = build_projection_resource_mappings(current_snapshot);
-@@ -21340,7 +21656,7 @@ XrResult layer_end_frame_impl(
+@@ -21340,7 +21713,7 @@ XrResult layer_end_frame_impl(
      // DCS Control (0032): never at adaptive cadence's 1X.
      const bool metadata_pairable =
          latest_application_frame && previous_snapshot && snapshots_compatible &&
@@ -1677,7 +1780,7 @@ index ecb399c..6372eea 100644
      if (previous_snapshot && !snapshots_compatible) {
          if (!projection_resource_layout_compatible(
                  *previous_snapshot,
-@@ -21408,7 +21724,7 @@ XrResult layer_end_frame_impl(
+@@ -21408,7 +21781,7 @@ XrResult layer_end_frame_impl(
              return bypass_stalled();
          }
          if (presenter_hold_at_admission(*state) && metadata_pairable &&
@@ -1686,7 +1789,7 @@ index ecb399c..6372eea 100644
              // The once-per-pair hold, ahead of synthesis rather than after the
              // hand-over: see presenter_hold_at_admission for why the placement
              // matters. Only a frame that will pair is held, as it was after
-@@ -21482,6 +21798,13 @@ XrResult layer_end_frame_impl(
+@@ -21482,6 +21855,13 @@ XrResult layer_end_frame_impl(
                    1,
                    cadence_frame))
              : std::nullopt;
@@ -1700,7 +1803,7 @@ index ecb399c..6372eea 100644
      // DCS Control (0050): this frame's number for the private slot its
      // capture writes (begin_capture_epoch), under `[ofxr]
      // pipelined_deep_hold` on the presenter path; 0 otherwise (its real frame
-@@ -21519,9 +21842,10 @@ XrResult layer_end_frame_impl(
+@@ -21519,9 +21899,10 @@ XrResult layer_end_frame_impl(
              resource_mappings.mappings.data(),
              resource_mappings.mappings.size()),
          metadata_pairable,
@@ -1714,7 +1817,7 @@ index ecb399c..6372eea 100644
      // DCS Control (0146): `[ofxr] reset_prime_private` (live; off unless 1):
      // a frame a swapchain refused as busy goes down as a prime on the
      // private swapchains (prime_busy_frame), not as the application's own.
-@@ -21780,6 +22104,27 @@ XrResult layer_end_frame_impl(
+@@ -21780,6 +22161,27 @@ XrResult layer_end_frame_impl(
          }
      }
  
@@ -1742,7 +1845,7 @@ index ecb399c..6372eea 100644
      xrfg::bridge_flight_logger().event(
          xrfg::BridgeFlightOperation::generation_prepare,
          static_cast<std::int64_t>(prepare_reason),
-@@ -21800,7 +22145,7 @@ XrResult layer_end_frame_impl(
+@@ -21800,7 +22202,7 @@ XrResult layer_end_frame_impl(
      // DCS Control (0032): what this frame queued for the presenter.
      std::uint32_t cadence_queued = 0;
      if (use_continuous_presenter) {
@@ -1751,7 +1854,7 @@ index ecb399c..6372eea 100644
              // DCS VR Control: adaptive 2X/3X times this frame by its first
              // synthetic; see ReadinessProbe. Taken before the presenter can
              // see the frame.
-@@ -21975,6 +22320,10 @@ XrResult layer_end_frame_impl(
+@@ -21975,6 +22377,10 @@ XrResult layer_end_frame_impl(
              cadence_queued =
                  XR_SUCCEEDED(result) && !borrowed_wait_ran_out ? 1U : 0U; // 0032
          }
@@ -1764,7 +1867,7 @@ index ecb399c..6372eea 100644
          // DCS VR Control (0006): the application's own composition, or a
 diff --git a/tests/free_slots_tests.cpp b/tests/free_slots_tests.cpp
 new file mode 100644
-index 0000000..7834830
+index 0000000..390555f
 --- /dev/null
 +++ b/tests/free_slots_tests.cpp
 @@ -0,0 +1,314 @@
@@ -1998,7 +2101,7 @@ index 0000000..7834830
 +    require(none.lead - unset.lead == kMs, "queued: not said, N - 1");
 +}
 +
-+// DCS Control (0211): a frame's content time (frame_content) and a placeable pair. The flight of 2026-12-08 (arm
++// DCS Control (0210): a frame's content time (frame_content) and a placeable pair. The flight of 2026-12-08 (arm
 +// a2slots_a2_b): free cadence holds no xrEndFrame, so the hold's release (the snapshot's released_at_ns) stood at the
 +// last held frame's while free cadence ran; with it as u, the first free pair was placed and no other (four records
 +// 42 a=1 in seven minutes, one per engagement; 41 a=3 never). Replayed here as the layer keeps the times: three
@@ -2013,7 +2116,7 @@ index 0000000..7834830
 +
 +    struct Frame {
 +        Ns hold_release{};  // ProjectionSnapshot::released_at_ns (application_released_at at its xrEndFrame)
-+        Ns free_release{};  // ProjectionSnapshot::free_released_ns (0: a held frame)
++        Ns free_release{};  // PendingApplicationFrame::waited_ns where no hold released it (0: a held frame)
 +    };
 +    constexpr Ns kPeriod = 11'111'111;
 +    constexpr int kHeld = 3;
@@ -2074,7 +2177,7 @@ index 0000000..7834830
 +        pair_tests();
 +        fuzz_tests();
 +        planner_tests();
-+        release_tests(); // DCS Control (0211)
++        release_tests(); // DCS Control (0210)
 +    } catch (const std::exception& error) {
 +        std::cerr << "free_slots_tests failed: " << error.what() << '\n';
 +        return 1;
@@ -2083,14 +2186,14 @@ index 0000000..7834830
 +    return 0;
 +}
 diff --git a/tests/layer_call_chain.cpp b/tests/layer_call_chain.cpp
-index d43adcf..11a4ee8 100644
+index d43adcf..2995747 100644
 --- a/tests/layer_call_chain.cpp
 +++ b/tests/layer_call_chain.cpp
 @@ -473,6 +473,13 @@ bool g_cadence_mode = false;
  // (the app's default: the presenter re-presents a real frame for a synthetic
  // too young to go, 406).
  bool g_free_cadence_mode = false;
-+// dcs-free-cadence-slots (DCS Control, 0211): dcs-free-cadence with `[ofxr]
++// dcs-free-cadence-slots (DCS Control, 0210): dcs-free-cadence with `[ofxr]
 +// free_cadence_slots=1` (tests/ofxr_bridge_free_cadence_slots.ini): the same
 +// stretches and checks, but a frame of 1 is a pair of one slot there (its
 +// synthetic shown alone, its current image not), so the quick stretch's
@@ -2113,7 +2216,7 @@ index d43adcf..11a4ee8 100644
          g_cadence_mode = argc == 4 && std::strcmp(argv[3], "dcs-cadence") == 0;
          // DCS Control (0160).
          g_free_cadence_mode = argc == 4 && std::strcmp(argv[3], "dcs-free-cadence") == 0;
-+        // DCS Control (0211): the same scenario under free cadence's slots.
++        // DCS Control (0210): the same scenario under free cadence's slots.
 +        g_free_slots_mode = argc == 4 && std::strcmp(argv[3], "dcs-free-cadence-slots") == 0;
 +        g_free_cadence_mode = g_free_cadence_mode || g_free_slots_mode;
          // DCS Control (0059).
@@ -2124,7 +2227,7 @@ index d43adcf..11a4ee8 100644
                  // 1.5 periods: frames of 1, shown alone (where the machine
                  // let the application run under 1.8 periods a frame).
 -                (counts[3].rate < 1000.0 / 18.0 || counts[3].by_synthetics[0] >= 10) &&
-+                // DCS Control (0211): under the slots a frame of 1 is its
++                // DCS Control (0210): under the slots a frame of 1 is its
 +                // synthetic alone, never a real frame shown alone.
 +                (g_free_slots_mode || counts[3].rate < 1000.0 / 18.0 ||
 +                    counts[3].by_synthetics[0] >= 10) &&
@@ -2132,14 +2235,14 @@ index d43adcf..11a4ee8 100644
                  g_waited_display_times.empty() && !g_begun_display_time;
              std::ostringstream summary;
 diff --git a/tests/layer_free_cadence.cmake b/tests/layer_free_cadence.cmake
-index 4a60e92..d6358cc 100644
+index 4a60e92..7b86a38 100644
 --- a/tests/layer_free_cadence.cmake
 +++ b/tests/layer_free_cadence.cmake
-@@ -78,6 +78,29 @@ if(DEFINED REQUIRE)
+@@ -78,6 +78,82 @@ if(DEFINED REQUIRE)
          endif()
      endforeach()
  endif()
-+# DCS Control (0211): REQUIRE_COUNT, "<regular expression>=><least count>"
++# DCS Control (0210): REQUIRE_COUNT, "<regular expression>=><least count>"
 +# items separated by @@: the flight log has at least that many lines
 +# matching (free cadence's slots: a placed pair per free frame, not one per
 +# engagement).
@@ -2161,6 +2264,59 @@ index 4a60e92..d6358cc 100644
 +                "The flight log has ${found_count} lines matching ${pattern}, fewer than ${least}")
 +        endif()
 +    endforeach()
++endif()
++# DCS Control (0210): MAX_LATENCY_US, the readiness latency (adaptive_throughput
++# result=2 c, release to first synthetic, p90 of a second) stays under it in
++# every second that has one, and at least one second has one: a free frame's
++# release is its own xrWaitFrame's return. Taken from the last hold's release,
++# which stands still while free cadence runs, it grew with every free frame.
++if(DEFINED MAX_LATENCY_US)
++    string(REGEX MATCHALL "op=adaptive_throughput result=2 dur_us=[0-9]+ a=[0-9]+ b=[0-9]+ c=[0-9]+" latency_lines
++        "${contents}")
++    set(latency_samples 0)
++    set(latency_max 0)
++    foreach(line IN LISTS latency_lines)
++        string(REGEX MATCH "c=([0-9]+)$" latency_field "${line}")
++        set(latency "${CMAKE_MATCH_1}")
++        if(latency GREATER 0)
++            math(EXPR latency_samples "${latency_samples} + 1")
++            if(latency GREATER latency_max)
++                set(latency_max ${latency})
++            endif()
++        endif()
++    endforeach()
++    message(STATUS "Readiness latency: ${latency_samples} seconds with a p90, largest ${latency_max} us (at most ${MAX_LATENCY_US})")
++    if(latency_samples EQUAL 0)
++        message(FATAL_ERROR "No second with a readiness latency (adaptive_throughput result=2 c)")
++    endif()
++    if(latency_max GREATER MAX_LATENCY_US)
++        message(FATAL_ERROR "Readiness latency ${latency_max} us over ${MAX_LATENCY_US} us: a free frame's release is stale")
++    endif()
++endif()
++# DCS Control (0210): SLOT_WINDOW_MAX_US, every window of record 41 a=2 is
++# timed (dur_us= its span, from its first pair to its close) and spans at most
++# that: a second, less where it closed at its last pair; never a reset or a gap.
++if(DEFINED SLOT_WINDOW_MAX_US)
++    string(REGEX MATCHALL "op=adaptive_switch result=41 dur_us=[0-9]+ a=2 " window_lines "${contents}")
++    list(LENGTH window_lines window_count)
++    if(window_count EQUAL 0)
++        message(FATAL_ERROR "No record 41 a=2")
++    endif()
++    set(window_max 0)
++    foreach(line IN LISTS window_lines)
++        string(REGEX MATCH "dur_us=([0-9]+)" window_field "${line}")
++        set(span "${CMAKE_MATCH_1}")
++        if(span EQUAL 0)
++            message(FATAL_ERROR "A window of record 41 a=2 without its span: ${line}")
++        endif()
++        if(span GREATER window_max)
++            set(window_max ${span})
++        endif()
++    endforeach()
++    message(STATUS "Record 41 a=2: ${window_count} windows, the longest ${window_max} us (at most ${SLOT_WINDOW_MAX_US})")
++    if(window_max GREATER SLOT_WINDOW_MAX_US)
++        message(FATAL_ERROR "A window of record 41 a=2 spans ${window_max} us, over ${SLOT_WINDOW_MAX_US} us")
++    endif()
 +endif()
  if(DEFINED FORBID)
      string(REPLACE "@@" ";" forbidden_patterns "${FORBID}")
