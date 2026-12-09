@@ -27,6 +27,11 @@
 // slices are copied: CopyOut after the paired passes (both eyes), and CopyIn where DCS drew into its targets before
 // the paired part (ClearPair mirrors DCS's clears instead, which costs nothing).
 //
+// Measured (test/lrp_targets_test.h, QV_LRPT_HW=1, RTX 5090, 2026-12-09): the G-buffer binding's copy-out of both
+// eyes (2 x 7 copies) costs a median 52 us at 476x468, 54 us at 624x616, 76 us at 1132x1120 GPU time, about 3.7 us
+// per copy whatever its size (fixed cost per copy); copy-in costs the same. Arrays: 16.1 MiB at 624x616 by texel bytes
+// (+14.8 MiB process local usage measured). SPS into these views = two stock passes byte for byte on the GPU.
+//
 // Rules kept: no draw dropped (a refused binding = stock path: Prepare returns null and says why); our own calls go
 // through Calls (S9 passes the original context entries when they are hooked); nothing here touches NVAPI (the
 // stereo switch is S1/S9's). Header only, d3d11 only, so tests and the payload include it alike.
