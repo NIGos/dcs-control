@@ -96,6 +96,7 @@ void verify_dcs_transport_worker(CheekyRuntimeCommandFn command, CheekyRuntimeSn
     const auto core = GetModuleHandleW(L"_nvngx.dll");
     require(core != nullptr, "Fixture NGX core loaded");
     const auto log_count = [&](const char* text) {
+        dcs_flush_trace_log(); // the runtime's ring first (audit 2026-12-08, item 4)
         std::ifstream log(log_path);
         unsigned count{};
         for (std::string line; std::getline(log, line);) count += line.find(text) != std::string::npos ? 1U : 0U;
@@ -103,6 +104,7 @@ void verify_dcs_transport_worker(CheekyRuntimeCommandFn command, CheekyRuntimeSn
     };
     // The frames counted by the per-second lines.
     const auto logged_worker_frames = [&] {
+        dcs_flush_trace_log(); // the runtime's ring first (audit 2026-12-08, item 4)
         std::ifstream log(log_path);
         std::uint64_t total{};
         const std::string key = "DCS transport worker: ";

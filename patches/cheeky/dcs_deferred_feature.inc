@@ -72,8 +72,7 @@ constexpr unsigned dcs_deferred_magic = 0x44435346U; // "DCSF"
 constexpr std::uint64_t dcs_deferred_unknown_hold_ms = 3000;
 
 [[nodiscard]] bool dcs_quad_focus_env() noexcept {
-    wchar_t value[2]{};
-    return GetEnvironmentVariableW(L"DCSVR_QUAD_FOCUS", value, 2) == 1 && value[0] == L'1';
+    return cheeky::dcsvr::dcs_quad_focus_env(); // read once per process (dcs_quad_focus_env.hpp)
 }
 
 // What DCS holds instead of a core handle. NVSDK_NGX_Handle is { unsigned Id; }.

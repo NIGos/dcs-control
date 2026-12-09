@@ -214,6 +214,28 @@ public:
         dcs_status_store(*view_, value);
     }
     const DcsVrStatusV1* view() const noexcept { return view_; }
+    // Whether anything besides this publisher holds a handle to the mapping (a reader opened it by name and keeps it:
+    // the OFXR panel, the engine module's DLSS repair, a tool). The section's handle count from NtQueryObject
+    // (ObjectBasicInformation), one handle being the publisher's own. True when it cannot be told, so that the block is
+    // then published as before. Only while a reader is attached the runtime publishes every 100 ms and samples the GPU
+    // timestamps (audit 2026-12-08, item 6).
+    bool reader_attached() const noexcept {
+        if (!mapping_) return true;
+        struct BasicInformation {
+            ULONG attributes; ACCESS_MASK granted_access; ULONG handle_count, pointer_count;
+            ULONG paged_pool, non_paged_pool, reserved[3], name_size, type_size, security_size;
+            LARGE_INTEGER creation_time;
+        };
+        using QueryObject = LONG(NTAPI*)(HANDLE, int, PVOID, ULONG, PULONG);
+        static const auto query = reinterpret_cast<QueryObject>(
+            [] { const auto ntdll = GetModuleHandleW(L"ntdll.dll"); return ntdll ? GetProcAddress(ntdll, "NtQueryObject") : nullptr; }());
+        if (!query) return true;
+        BasicInformation information{};
+        ULONG returned{};
+        if (query(mapping_, 0 /* ObjectBasicInformation */, &information, sizeof(information), &returned) < 0 ||
+            information.handle_count == 0U) return true;
+        return information.handle_count > 1U;
+    }
     void close() noexcept {
         if (view_) UnmapViewOfFile(view_);
         if (mapping_) CloseHandle(mapping_);

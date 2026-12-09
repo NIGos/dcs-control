@@ -79,6 +79,7 @@ def replace(relative, before, after, count=1):
         raise RuntimeError(f'{relative}: expected {count} anchors, found {actual}')
     path.write_text(value.replace(before, after), encoding='utf-8', newline='\n')
 
+shutil.copyfile(root / 'patches/cheeky/dcs_quad_focus_env.hpp', source / 'src/dcs_quad_focus_env.hpp')
 shutil.copyfile(root / 'patches/cheeky/dcs_quad_focus_policy.hpp', source / 'src/dcs_quad_focus_policy.hpp')
 shutil.copyfile(root / 'patches/cheeky/dcs_quad_focus_gate.inc', source / 'src/dcs_quad_focus_gate.inc')
 replace('openxr_layer/projection_selection.hpp', '    bool unsupported{};', '    bool unsupported{};\n    unsigned first_view{};')
@@ -88,8 +89,7 @@ replace('openxr_layer/projection_selection.hpp', '        selected.projection = 
 
 helper = '''// DCS VR Control: opt-in focus-pair adapter; stereo behavior stays upstream.
 bool dcs_quad_focus_enabled() noexcept {
-    wchar_t value[2]{};
-    return GetEnvironmentVariableW(L"DCSVR_QUAD_FOCUS", value, 2) == 1 && value[0] == L'1';
+    return cheeky::dcsvr::dcs_quad_focus_env(); // read once per process (dcs_quad_focus_env.hpp)
 }
 bool dcs_supported_view_configuration(XrViewConfigurationType type) noexcept {
     return type == XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO ||
@@ -1695,10 +1695,7 @@ replace('uevr/runtime.cpp', '''        update_settings(settings); ++s.revision; 
         update_settings(settings); ++s.revision; s.applied_request = id;''')
 replace('uevr/runtime.cpp', '''        static bool was_down{};
         const bool down = (GetAsyncKeyState(VK_MENU)''', '''        // DCS VR Control: under DCS quad focus DCS Control's own key owns DLSS 5; these keys would save to the INI.
-        const bool dcs_quad_focus = [] {
-            wchar_t value[2]{};
-            return GetEnvironmentVariableW(L"DCSVR_QUAD_FOCUS", value, 2) == 1 && value[0] == L'1';
-        }();
+        const bool dcs_quad_focus = cheeky::dcsvr::dcs_quad_focus_env(); // read once per process
         static bool was_down{};
         const bool down = (GetAsyncKeyState(VK_MENU)''')
 replace('uevr/runtime.cpp', '        if (down && !was_down) {', '        if (!dcs_quad_focus && down && !was_down) {')
@@ -3617,6 +3614,327 @@ replace('cmake/Standalone.cmake', '''    add_test(NAME CheekyRuntimeStandalone-T
     add_test(NAME CheekyRuntimeStandalone-TransportDcsExitWorker COMMAND CheekyRuntimeHostTests --transport-dcs-reuse-exit-worker)
     add_test(NAME CheekyRuntimeStandalone-TransportDcsExitReuseOff COMMAND CheekyRuntimeHostTests --transport-dcs-reuse-exit-off)
     add_test(NAME CheekyRuntimeStandalone-TransportDcsExitReuseOffWorker COMMAND CheekyRuntimeHostTests --transport-dcs-reuse-exit-off-worker)
+''')
+
+# Production overhead audit 2026-12-08, item 3: DCSVR_QUAD_FOCUS is read once per process (dcs_quad_focus_env.hpp,
+# copied above) instead of by GetEnvironmentVariableW about 15 times a frame: the OpenXR layer's helper, the gate, the
+# deferred feature and the runtime's hotkey read all use it. The tests that change the variable inside one process set
+# DCSVR_QUAD_FOCUS_UNCACHED_FOR_TESTS=1 first (CheekyTests, CheekyRuntimeHostTests) and read it on every call as before;
+# CheekyTests --dcs-quad-focus-env runs without it and checks that the value is read once.
+replace('src/hooks.cpp', '#include "dcs_log_roll.hpp"\n', '#include "dcs_log_roll.hpp"\n#include "dcs_quad_focus_env.hpp"\n')
+replace('uevr/runtime.cpp', '#include "dcs_session_settings.hpp"\n', '#include "dcs_session_settings.hpp"\n#include "dcs_quad_focus_env.hpp"\n')
+replace('tests/gaze_tests.cpp', 'int main(int argc, char** argv) {\n', """int main(int argc, char** argv) {
+    if (argc == 2 && std::strcmp(argv[1], "--dcs-quad-focus-env") == 0) { int run_dcs_quad_focus_env_tests(); return run_dcs_quad_focus_env_tests(); }
+    // The tests below change DCSVR_QUAD_FOCUS inside this process: read it on every call (dcs_quad_focus_env.hpp).
+    SetEnvironmentVariableW(L"DCSVR_QUAD_FOCUS_UNCACHED_FOR_TESTS", L"1");
+""")
+replace('tests/runtime_host_tests.cpp', 'int main(int argc, char** argv) {\n', """int main(int argc, char** argv) {
+    // The scenarios change DCSVR_QUAD_FOCUS inside this process: read it on every call (dcs_quad_focus_env.hpp).
+    SetEnvironmentVariableW(L"DCSVR_QUAD_FOCUS_UNCACHED_FOR_TESTS", L"1");
+""")
+replace('tests/openxr_calibration_tests.cpp', 'int run_dcs_quad_focus_layer_tests() {', """int run_dcs_quad_focus_env_tests() {
+    // Production mode (the uncached switch is not set in this mode): the first call reads the variable, a later change of
+    // it is not seen, and the helper the OpenXR layer uses agrees.
+    try {
+        require(GetEnvironmentVariableW(L"DCSVR_QUAD_FOCUS_UNCACHED_FOR_TESTS", nullptr, 0) == 0, "the uncached switch is not set");
+        SetEnvironmentVariableW(L"DCSVR_QUAD_FOCUS", L"1");
+        require(cheeky::dcsvr::dcs_quad_focus_env(), "DCSVR_QUAD_FOCUS=1 is read");
+        SetEnvironmentVariableW(L"DCSVR_QUAD_FOCUS", nullptr);
+        require(cheeky::dcsvr::dcs_quad_focus_env_read() == false, "the variable is now gone");
+        require(cheeky::dcsvr::dcs_quad_focus_env(), "the value is read once: a later change is not seen");
+        return 0;
+    } catch (const std::exception& e) {
+        std::cerr << "DCS quad focus env: " << e.what() << '\\n';
+        return 1;
+    }
+}
+int run_dcs_quad_focus_layer_tests() {""")
+replace('CMakeLists.txt', 'add_test(NAME DcsNrFocusTests COMMAND CheekyTests --dcs-nr-focus)', 'add_test(NAME DcsNrFocusTests COMMAND CheekyTests --dcs-nr-focus)\nadd_test(NAME DcsQuadFocusEnvTests COMMAND CheekyTests --dcs-quad-focus-env)')
+
+# Production overhead audit 2026-12-08, item 4: the runtime's trace_event (the lines of CheekyFoveatedDLSS-Standalone.log,
+# -Host.log, ...) took the log mutex, formatted and called WriteFile on the calling (render) thread, about one line a
+# second in a flight. It now formats the line there (the time stamp and thread id are the call's), appends it to a
+# memory ring under the same mutex and returns; the persistence worker (one wake a second at least) writes the ring with
+# one WriteFile. The same lines in the same order, the same file. A ring that has no room for a line is written out by
+# the caller (a burst loses nothing); an error line (log_error), the snapshot, command and CheekyRuntime_FlushLog exports,
+# a detach, the end of a start, the crash handler and process exit write it at once, so a reader of the log sees what it
+# asked about. The ring itself is dcs_trace_ring.hpp (CheekyTests --dcs-trace-ring: no line lost, none reordered, under
+# concurrent appends and flushes). The callers that must never block on the lock (crash handler, a detach that a host's
+# DllMain makes at process exit, the runtime's own process-exit flush) only try it.
+shutil.copyfile(root / 'patches/cheeky/dcs_trace_ring.hpp', source / 'src/dcs_trace_ring.hpp')
+replace('uevr/runtime.cpp', '#include "dcs_quad_focus_env.hpp"\n', '#include "dcs_quad_focus_env.hpp"\n#include "dcs_trace_ring.hpp"\n')
+replace('uevr/runtime.cpp', '''    std::mutex mutex, log_mutex;
+''', '''    std::mutex mutex, log_mutex;
+    // DCS Control (audit 2026-12-08, item 4): lines waiting for the persistence worker (under log_mutex).
+    cheeky::dcsvr::DcsTraceRing<128U * 1024U> log_ring;
+''')
+replace('uevr/runtime.cpp', '''State& state() { static auto* instance = new State; return *instance; }
+''', '''State& state() { static auto* instance = new State; return *instance; }
+// DCS Control (audit 2026-12-08, item 4): set once the log file is open, so the crash and process-exit flushes never
+// construct the state.
+std::atomic<bool> log_ring_live{};
+void write_log_file(State& s, const char* data, std::size_t size) noexcept {
+    if (s.log == INVALID_HANDLE_VALUE) return;
+    DWORD written{};
+    WriteFile(s.log, data, static_cast<DWORD>(size), &written, nullptr);
+}
+// The ring's lines to the log file, in order, in one write (under log_mutex).
+void flush_log_ring_locked(State& s) noexcept {
+    s.log_ring.flush([&](const char* data, std::size_t size) noexcept { write_log_file(s, data, size); });
+}
+void flush_log_ring() noexcept {
+    if (!log_ring_live.load(std::memory_order_acquire)) return;
+    try {
+        auto& s = state(); std::lock_guard lock(s.log_mutex);
+        flush_log_ring_locked(s);
+    } catch (...) {
+    }
+}
+// Waits at most wait_ms for the lock (0: one try); the lines stay in the ring when it is not taken.
+void flush_log_ring_no_wait(unsigned wait_ms) noexcept {
+    if (!log_ring_live.load(std::memory_order_acquire)) return;
+    auto& s = state();
+    static_cast<void>(cheeky::dcsvr::dcs_trace_ring_try_flush(s.log_mutex, wait_ms, [&] { flush_log_ring_locked(s); }));
+}
+// The crash handler's write (hooks.cpp, the vectored exception handler): the faulting thread may hold the lock.
+void flush_log_ring_for_crash() noexcept { flush_log_ring_no_wait(0U); }
+// Flushes the ring when the scope ends (every way out of a start).
+struct LogRingFlushAtExit { ~LogRingFlushAtExit() { flush_log_ring(); } };
+// The runtime DLL is pinned, so its static objects end only at process exit, after the persistence worker is gone: the
+// last second's lines are written then (one try: a thread that held the lock may have been ended mid-write).
+struct LogRingFlushAtProcessExit { ~LogRingFlushAtProcessExit() { flush_log_ring_no_wait(0U); } } log_ring_flush_at_process_exit;
+''')
+replace('uevr/runtime.cpp', '''            s.log = CreateFileW((s.directory / runtime_log_filename(s.host)).c_str(), FILE_APPEND_DATA,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+''', '''            s.log = CreateFileW((s.directory / runtime_log_filename(s.host)).c_str(), FILE_APPEND_DATA,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+            log_ring_live.store(true, std::memory_order_release); // DCS Control (audit 2026-12-08, item 4)
+''')
+replace('uevr/runtime.cpp', '''        // DCS Control: wakes at least once a second for the live INI reload (dcs_live_reload_runtime.inc).
+        WaitForSingleObject(s.save_event, 1000);
+''', '''        // DCS Control: wakes at least once a second for the live INI reload (dcs_live_reload_runtime.inc).
+        WaitForSingleObject(s.save_event, 1000);
+        flush_log_ring(); // DCS Control (audit 2026-12-08, item 4): the trace lines of the last second
+''')
+replace('uevr/runtime.cpp', '''    auto& s = state(); std::lock_guard lock(s.log_mutex);
+    if (s.log == INVALID_HANDLE_VALUE) return;
+    char message[3072]{};
+    va_list args; va_start(args, format); vsnprintf_s(message, sizeof(message), _TRUNCATE, format, args); va_end(args);
+    SYSTEMTIME now; GetLocalTime(&now); char line[3328]{};
+    const auto n = snprintf(line, sizeof(line), "%02u:%02u:%02u.%03u [T%lu] %s\\r\\n", now.wHour, now.wMinute, now.wSecond, now.wMilliseconds, GetCurrentThreadId(), message);
+    if (n > 0) { DWORD written; WriteFile(s.log, line, static_cast<DWORD>((std::min)(static_cast<std::size_t>(n), sizeof(line)-1)), &written, nullptr); }
+}''', '''    auto& s = state();
+    char message[3072]{};
+    va_list args; va_start(args, format); vsnprintf_s(message, sizeof(message), _TRUNCATE, format, args); va_end(args);
+    SYSTEMTIME now; GetLocalTime(&now); char line[3328]{};
+    const auto n = snprintf(line, sizeof(line), "%02u:%02u:%02u.%03u [T%lu] %s\\r\\n", now.wHour, now.wMinute, now.wSecond, now.wMilliseconds, GetCurrentThreadId(), message);
+    if (n <= 0) return;
+    // DCS Control (audit 2026-12-08, item 4): into the ring, not the file; the persistence worker writes it.
+    const auto length = (std::min)(static_cast<std::size_t>(n), sizeof(line) - 1);
+    std::lock_guard lock(s.log_mutex);
+    if (s.log == INVALID_HANDLE_VALUE) return;
+    s.log_ring.append(line, length, [&](const char* data, std::size_t size) noexcept { write_log_file(s, data, size); });
+}''')
+replace('uevr/runtime.cpp', '''void log_error(const char* message) noexcept { log_message(1, message); }''', '''void log_error(const char* message) noexcept { log_message(1, message); flush_log_ring(); } // DCS Control: an error line is written at once''')
+replace('uevr/runtime.cpp', '''extern "C" __declspec(dllexport) bool CheekyRuntime_Start(const CheekyRuntimeStart* input) {
+    try {''', '''extern "C" __declspec(dllexport) bool CheekyRuntime_Start(const CheekyRuntimeStart* input) {
+    LogRingFlushAtExit flush_log_at_exit; // DCS Control (audit 2026-12-08, item 4)
+    trace_crash_flush.store(&flush_log_ring_for_crash, std::memory_order_release); // the crash handler writes the ring too
+    try {''')
+replace('uevr/runtime.cpp', '''extern "C" __declspec(dllexport) void CheekyRuntime_Detach(std::uint64_t attachment) {
+    if (!attachment || active_attachment.load(std::memory_order_acquire) != attachment) return;
+    adapter_attached.store(false, std::memory_order_release);''', '''// DCS Control (audit 2026-12-08, item 4): writes the trace lines waiting in the ring now, for an in-process reader of
+// the log file (the test host reads it after frames; the snapshot and command exports flush the same way).
+extern "C" __declspec(dllexport) void CheekyRuntime_FlushLog() { flush_log_ring(); }
+extern "C" __declspec(dllexport) void CheekyRuntime_Detach(std::uint64_t attachment) {
+    if (!attachment || active_attachment.load(std::memory_order_acquire) != attachment) return;
+    // DCS Control (audit 2026-12-08, item 4): a host may detach from its DllMain at process exit (uevr/plugin.cpp),
+    // where a thread that held the log lock may be gone: wait for it 100 ms at most.
+    flush_log_ring_no_wait(100U);
+    adapter_attached.store(false, std::memory_order_release);''')
+replace('uevr/runtime.cpp', '''        if (!command || strnlen_s(command, 8193) > 8192 || !adapter_attached.load() || attachment != active_attachment.load()) return false;
+        auto& s = state(); std::lock_guard lock(s.mutex);''', '''        if (!command || strnlen_s(command, 8193) > 8192 || !adapter_attached.load() || attachment != active_attachment.load()) return false;
+        flush_log_ring(); // DCS Control (audit 2026-12-08, item 4): a command's reader finds the log current
+        auto& s = state(); std::lock_guard lock(s.mutex);''')
+replace('uevr/runtime.cpp', '''        if (!output || !capacity) return false;
+        output[0] = 0; auto& s = state(); std::lock_guard lock(s.mutex);''', '''        if (!output || !capacity) return false;
+        flush_log_ring(); // DCS Control (audit 2026-12-08, item 4): a snapshot's reader finds the log current
+        output[0] = 0; auto& s = state(); std::lock_guard lock(s.mutex);''')
+# The host tests read the real log file; before each read they ask the runtime to write its ring (CheekyRuntime_FlushLog),
+# as a reader of the log would. Without it a read right after frames missed that frames' lines (the Transport family's
+# allocation counts, 2026-12-09). The .inc tests (patches/cheeky/dcs_*_tests.inc) call dcs_flush_trace_log() the same way.
+replace('tests/runtime_host_tests.cpp', '''void verify_transport(CheekyRuntimeCommandFn command, CheekyRuntimeSnapshotFn get,
+''', '''// DCS Control (audit 2026-12-08, item 4): the runtime's trace lines wait in a ring; a read of the log writes it first.
+void (*dcs_runtime_flush_log)() = nullptr;
+void dcs_flush_trace_log() { if (dcs_runtime_flush_log) dcs_runtime_flush_log(); }
+void verify_transport(CheekyRuntimeCommandFn command, CheekyRuntimeSnapshotFn get,
+''')
+replace('tests/runtime_host_tests.cpp', '''        std::ifstream log(log_path);
+        require(log.good(), "Read allocation diagnostics");''', '''        dcs_flush_trace_log();
+        std::ifstream log(log_path);
+        require(log.good(), "Read allocation diagnostics");''')
+replace('tests/runtime_host_tests.cpp', '''    const auto log_count = [&](const char* text) {
+        std::ifstream log(log_path);''', '''    const auto log_count = [&](const char* text) {
+        dcs_flush_trace_log();
+        std::ifstream log(log_path);''')
+replace('tests/runtime_host_tests.cpp', '''                std::ifstream log(directory / "CheekyFoveatedDLSS-Standalone.log");
+                const std::string value(''', '''                dcs_flush_trace_log();
+                std::ifstream log(directory / "CheekyFoveatedDLSS-Standalone.log");
+                const std::string value(''')
+replace('tests/runtime_host_tests.cpp', '''        const auto get = proc<CheekyRuntimeSnapshotFn>(runtime, "CheekyRuntime_Snapshot");
+''', '''        const auto get = proc<CheekyRuntimeSnapshotFn>(runtime, "CheekyRuntime_Snapshot");
+        dcs_runtime_flush_log = proc<void (*)()>(runtime, "CheekyRuntime_FlushLog");
+''')
+# CheekyTests --dcs-trace-ring: the ring keeps every line, in append order, through overflows, lines longer than the ring,
+# concurrent appends from several threads with flushes and no-wait flushes in between, and a no-wait flush refused while
+# another thread holds the lock (its lines are written by the next flush).
+replace('tests/openxr_calibration_tests.cpp', '#include "../src/dcs_status_block.hpp"\n', '#include "../src/dcs_status_block.hpp"\n#include "../src/dcs_trace_ring.hpp"\n#include <atomic>\n#include <cstdio>\n#include <mutex>\n#include <sstream>\n#include <string>\n')
+replace('tests/openxr_calibration_tests.cpp', 'int run_dcs_quad_focus_env_tests() {', """int run_dcs_trace_ring_tests() {
+    using cheeky::dcsvr::DcsTraceRing;
+    using cheeky::dcsvr::dcs_trace_ring_try_flush;
+    try {
+        std::string out;
+        std::vector<std::size_t> writes;
+        const auto sink = [&](const char* data, std::size_t size) noexcept { out.append(data, size); writes.push_back(size); };
+        {
+            DcsTraceRing<16> ring;
+            ring.append("aaaa\\n", 5, sink); ring.append("bbbb\\n", 5, sink); ring.append("cccc\\n", 5, sink);
+            require(out.empty() && ring.pending() == 15U, "lines wait in the ring");
+            ring.append("dddd\\n", 5, sink);
+            require(out == "aaaa\\nbbbb\\ncccc\\n" && writes.size() == 1U && ring.pending() == 5U,
+                "a line that does not fit writes the waiting ones first, in one write");
+            ring.append("0123456789abcdefXYZ\\n", 20, sink);
+            require(out == "aaaa\\nbbbb\\ncccc\\ndddd\\n0123456789abcdefXYZ\\n" && ring.pending() == 0U,
+                "a line longer than the ring follows the waiting ones");
+            const auto before = writes.size();
+            ring.flush(sink);
+            require(writes.size() == before, "an empty ring writes nothing");
+        }
+        {
+            std::mutex mutex;
+            DcsTraceRing<64> ring;
+            out.clear();
+            { std::lock_guard lock(mutex); ring.append("x\\n", 2, sink); }
+            bool refused_once{}, refused_waiting{};
+            mutex.lock();
+            std::thread([&] {
+                refused_once = !dcs_trace_ring_try_flush(mutex, 0U, [&] { ring.flush(sink); });
+                refused_waiting = !dcs_trace_ring_try_flush(mutex, 20U, [&] { ring.flush(sink); });
+            }).join();
+            mutex.unlock();
+            require(refused_once && refused_waiting && out.empty() && ring.pending() == 2U,
+                "a no-wait flush is refused while another thread holds the lock, and keeps the line");
+            require(dcs_trace_ring_try_flush(mutex, 0U, [&] { ring.flush(sink); }) && out == "x\\n",
+                "the next flush writes it");
+        }
+        {
+            // Four writers, a flusher and a no-wait flusher; the sequence number is taken under the lock, so the file must
+            // hold 0..N-1 in order, and each writer's lines in its own order.
+            constexpr unsigned writers = 4U, lines = 5000U;
+            std::mutex mutex;
+            DcsTraceRing<512> ring;
+            std::string file;
+            unsigned sequence{};
+            const auto file_sink = [&](const char* data, std::size_t size) noexcept { file.append(data, size); };
+            std::atomic<bool> stop{};
+            std::vector<std::thread> threads;
+            for (unsigned writer = 0; writer < writers; ++writer) threads.emplace_back([&, writer] {
+                for (unsigned i = 0; i < lines; ++i) {
+                    char line[64];
+                    std::lock_guard lock(mutex);
+                    const int n = std::snprintf(line, sizeof(line), "%u %u %u\\r\\n", sequence++, writer, i);
+                    ring.append(line, static_cast<std::size_t>(n), file_sink);
+                }
+            });
+            std::thread flusher([&] {
+                while (!stop.load()) {
+                    { std::lock_guard lock(mutex); ring.flush(file_sink); }
+                    static_cast<void>(dcs_trace_ring_try_flush(mutex, 0U, [&] { ring.flush(file_sink); }));
+                    std::this_thread::yield();
+                }
+            });
+            for (auto& thread : threads) thread.join();
+            stop.store(true);
+            flusher.join();
+            { std::lock_guard lock(mutex); ring.flush(file_sink); }
+            std::istringstream in(file);
+            unsigned expected{}, seq{}, writer{}, index{};
+            std::vector<unsigned> next(writers, 0U);
+            while (in >> seq >> writer >> index) {
+                require(seq == expected, "the lines keep the order they were appended in");
+                require(writer < writers && index == next[writer], "each writer's lines keep their order");
+                ++next[writer]; ++expected;
+            }
+            require(expected == writers * lines, "no line is lost");
+        }
+        return 0;
+    } catch (const std::exception& e) {
+        std::cerr << "DCS trace ring: " << e.what() << '\\n';
+        return 1;
+    }
+}
+int run_dcs_quad_focus_env_tests() {""")
+replace('tests/gaze_tests.cpp', '''    if (argc == 2 && std::strcmp(argv[1], "--dcs-quad-focus-env") == 0) {''', '''    if (argc == 2 && std::strcmp(argv[1], "--dcs-trace-ring") == 0) { int run_dcs_trace_ring_tests(); return run_dcs_trace_ring_tests(); }
+    if (argc == 2 && std::strcmp(argv[1], "--dcs-quad-focus-env") == 0) {''')
+replace('CMakeLists.txt', 'add_test(NAME DcsQuadFocusEnvTests COMMAND CheekyTests --dcs-quad-focus-env)', 'add_test(NAME DcsQuadFocusEnvTests COMMAND CheekyTests --dcs-quad-focus-env)\nadd_test(NAME DcsTraceRingTests COMMAND CheekyTests --dcs-trace-ring)')
+
+# Production overhead audit 2026-12-08, item 6: the GPU timestamp sampling (every 125 ms, queries around the SR/NR passes)
+# and the 10 Hz status publish run only while a reader is attached. The readers: whoever holds the status block's
+# mapping (the OFXR panel, the engine module's DLSS repair, a tool: DcsStatusPublisher::reader_attached, found by the
+# publisher's 100 ms check) and whoever asks for a snapshot (diagnostic_snapshot: the runtime's snapshot and report, the
+# support report). diagnostic_note_reader keeps the sampling on for 3 s; the publisher's own snapshot does not count. The
+# block is still made and filled once at the first check, so a reader that opens it at once finds a valid first read.
+replace('tests/openxr_calibration_tests.cpp', '#include "../src/dcs_status_block.hpp"\n', '#include "../src/dcs_status_block.hpp"\n#include "../src/diagnostics.hpp"\n')
+replace('src/diagnostics.hpp', '''[[nodiscard]] bool diagnostic_should_sample_gpu_time(
+    DiagnosticGpuTiming timing
+) noexcept;''', '''[[nodiscard]] bool diagnostic_should_sample_gpu_time(
+    DiagnosticGpuTiming timing
+) noexcept;
+// DCS Control (audit 2026-12-08, item 6): the GPU timestamps are sampled only while a reader is attached. Called by
+// whoever reads the diagnostics (diagnostic_snapshot does, unless told it is not a reader) and by the status
+// publisher while the status block's mapping is held by a reader; sampling goes on for 3 s after the last call.
+void diagnostic_note_reader() noexcept;
+[[nodiscard]] bool diagnostic_reader_active() noexcept;''')
+replace('src/diagnostics.hpp', '''[[nodiscard]] DiagnosticSnapshot diagnostic_snapshot(
+    DiagnosticApi api
+) noexcept;''', '''[[nodiscard]] DiagnosticSnapshot diagnostic_snapshot(
+    DiagnosticApi api,
+    bool counts_as_reader = true
+) noexcept;''')
+replace('src/diagnostics.cpp', '''bool diagnostic_should_sample_gpu_time(
+    const DiagnosticGpuTiming timing
+) noexcept {
+    const auto now = steady_now_ns();''', '''namespace {
+std::atomic<std::int64_t> last_reader_ns{};
+constexpr std::int64_t reader_hold_ns = 3'000'000'000LL;
+}
+
+void diagnostic_note_reader() noexcept {
+    last_reader_ns.store(steady_now_ns(), std::memory_order_release);
+}
+
+bool diagnostic_reader_active() noexcept {
+    const auto last = last_reader_ns.load(std::memory_order_acquire);
+    return last != 0 && steady_now_ns() - last <= reader_hold_ns;
+}
+
+bool diagnostic_should_sample_gpu_time(
+    const DiagnosticGpuTiming timing
+) noexcept {
+    if (!diagnostic_reader_active()) return false; // DCS Control (audit 2026-12-08, item 6)
+    const auto now = steady_now_ns();''')
+replace('src/diagnostics.cpp', '''DiagnosticSnapshot diagnostic_snapshot(const DiagnosticApi api) noexcept {
+    const auto& data = for_api(api);''', '''DiagnosticSnapshot diagnostic_snapshot(const DiagnosticApi api, const bool counts_as_reader) noexcept {
+    if (counts_as_reader) diagnostic_note_reader();
+    const auto& data = for_api(api);''')
+
+# Item 4, crash path: the vectored exception handler of the hook diagnostics (hooks.cpp, HOOKDBG) writes the trace ring
+# before it logs a fault, through a hook the runtime sets (the other modules that define trace_event have no ring).
+replace('src/runtime.hpp', '#include <cstdint>\n', '#include <atomic>\n#include <cstdint>\n')
+replace('src/runtime.hpp', 'void close_trace_log() noexcept;\n', 'void close_trace_log() noexcept;\n// DCS Control (audit 2026-12-08, item 4): set by the runtime, whose trace lines wait in a ring; the crash handler calls it.\ninline std::atomic<void (*)() noexcept> trace_crash_flush{nullptr};\n')
+replace('src/hooks.cpp', '''    struct ReportingReset { bool& flag; ~ReportingReset() { flag = false; } } reset{reporting};
+''', '''    struct ReportingReset { bool& flag; ~ReportingReset() { flag = false; } } reset{reporting};
+    if (const auto flush_trace = trace_crash_flush.load(std::memory_order_acquire)) flush_trace(); // DCS Control: the trace lines before the fault
 ''')
 
 # The D3D shaders are embedded as bytecode (src/d3d_shaders.hpp, generated by Cheeky's scripts/build-d3d-shaders.py
