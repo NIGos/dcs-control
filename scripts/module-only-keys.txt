@@ -33,6 +33,7 @@ D3D	FxApplySkip	opt-in research part (A3), default 0 = nothing installed; no app
 D3D	FxApplySkipLogSec	tuning of FxApplySkip (log period)
 D3D	FxApplySkipVerify	tuning of FxApplySkip (test only)
 D3D	FxApplySkipVerifyEvery	tuning of FxApplySkip (test only)
+D3D	MtLockBench	measure only (live, needs SubmitThread=1 and the window closed: the render thread times d3d11 context Enter+Leave pairs at its frame boundary, "d3d submit: mtlock probe:" line; default 0, dev ini)
 D3D	ProxyGuard	safety guard (R146), default 1 ships; 0 only for an A/B in a dev ini
 D3D	RtLeanOff	measure only (render-thread efficiency levers A/B: a set bit holds one off, 1..16 first round, 32 mask replay save, 64 texture-check prefetch, 128 pass record cache, 256 pass name compare, 512 recorder lists released off the render thread, 1024 observer lanes, 2048 DrawPre counters, 4096 texture-bind one flag load, 8192 mask replay reuse, 16384 log writer kick, 32768 prefilter size cache; default 512 ships (bit 512 held off), dev ini)
 D3D	SmallExact2Off	measure only (small exact 2 A/B master: 1 holds PassInfoCache / CheckBoundCache off and the census on; default 0 ships, dev ini)
@@ -42,6 +43,7 @@ D3D	SmallExactOff	measure only (small exact levers A/B master: 1 holds them off;
 D3D	SmallRt2Timing	measure only (small RT 2 levers' rdtsc scope timers and their "small rt2:" line; default 0, dev ini)
 D3D	SubmitThread	opt-in prototype (f7 d3d11 submission thread, D3D11-SUBMIT-DESIGN.md), default 0 = nothing installed until a rig A/B; no app option
 D3D	SubmitThreadLogSec	measure only (d3d11 submission thread summary line period; default 10)
+D3D	SubmitThreadPause	measure only (live, needs SubmitThread=1: 1 closes the d3d11 submission window at the next xrEndFrame return, 0 opens it; each switch logs "d3d submit: SWITCH ... qpc="; default 0, dev ini)
 D3D	TreesByLimit	off by default until a live A/B (N4 trees by what limits, fable audit 2026-12-07; dev ini)
 D3D	TreesByLimitDwellSec	off by default until a live A/B (N4 trees by what limits, fable audit 2026-12-07; dev ini)
 D3D	TreesByLimitGpuMs	off by default until a live A/B (N4 trees by what limits, fable audit 2026-12-07; dev ini)

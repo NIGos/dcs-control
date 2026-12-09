@@ -12,6 +12,13 @@
 // Log: one line per [D3D] SubmitThreadLogSec (default 10 s): render-thread and worker CPU ms per frame, recorded calls,
 // waits per frame by reason (drained slots by name), getters answered, read-backs, hazards, deferred releases; one
 // line per kill.
+// Live (hot-reloaded, both default 0, measure only; both need SubmitThread=1):
+//   [D3D] SubmitThreadPause=1: the window is closed at the render thread's next xrEndFrame return (ring drained, calls
+//     go straight to d3d11 through the private table, nothing killed); =0 opens it again at the next one. Log lines:
+//     "PAUSE REQUEST a -> b at qpc=<ticks>" (worker, when the key changed) and "SWITCH seq=<n> state=PAUSED|ENGAGED
+//     qpc=<ticks> qpc_hz=<hz> frame=<n>" (the render thread's QPC taken right after the window changed state).
+//   [D3D] MtLockBench=1: with the window closed the render thread times ID3D11Multithread Enter+Leave pairs at its frame
+//     boundary (d3d11_submit.h MtProbe); one "mtlock probe:" line per log period.
 namespace d3dsubw {
 
 std::atomic<int> g_state{0};   // 0 idle, 1 capture armed, 2 installed, -1 refused (latched)
@@ -219,9 +226,14 @@ bool Arm(bool perceptionOnly, bool meter) {
 // xrEndFrame's return on the render thread: open the window once everything is in place.
 void AfterEndFrame() {
   d3dsub::Bump(d3dsub::g_stats.frames);
-  if (!g_ready.load(std::memory_order_relaxed) || d3dsub::Active() || d3dsub::Killed() || !d3dsub::Installed()) return;
+  if (d3dsub::Killed() || !d3dsub::Installed()) return;
   if (GetCurrentThreadId() != g_renderTid.load()) return;
-  d3dsub::Begin();
+  // The live pause ([D3D] SubmitThreadPause) and the lock probe ([D3D] MtLockBench) act here, on the render thread,
+  // outside every section: End() drains the ring and closes the window, Begin() opens it again (once ready).
+  d3dsub::TrySwitch(g_ready.load(std::memory_order_relaxed), d3dsub::g_stats.frames.load(std::memory_order_relaxed));
+  if (d3dsub::g_mtBench.load(std::memory_order_relaxed) && !d3dsub::Active() &&
+      (d3dsub::g_stats.frames.load(std::memory_order_relaxed) % d3dsub::kProbeEvery) == 0)
+    d3dsub::MtProbe();
 }
 
 // ---- worker tick: key, kill inputs, readiness, log
@@ -255,8 +267,42 @@ const char* SlotName(int s, char* buf, size_t n) {
 uint64_t g_lastLog = 0;
 d3dsub::Snap g_prev{};
 uint64_t g_prevSlot[d3dsub::kSlots] = {};
+uint32_t g_probePrev = 0;
 
-void Tick(bool key, bool engineOff, int logSec, double tscHz) {
+// [D3D] MtLockBench: the probes taken since the last line (d3d11_submit.h MtProbe: cold = one Enter+Leave pair timed on
+// its own at the render thread's frame boundary, hot = 1024 back to back; both minus the empty-timer cost). Probes
+// run only while the window is closed (paused / not yet engaged), so the line says how many there were.
+void LogProbe(uint64_t spanMs, double tscHz) {
+  const uint32_t n = d3dsub::g_probeN.load(std::memory_order_acquire);
+  const uint32_t fresh = n - g_probePrev;
+  g_probePrev = n;
+  if (!fresh || tscHz <= 0) {
+    Log("d3d submit: mtlock probe: no probes in %.1f s (the window must be closed: SubmitThreadPause=1, or not yet engaged)",
+        spanMs / 1000.0);
+    return;
+  }
+  const uint32_t take = fresh < static_cast<uint32_t>(d3dsub::kProbeRing) ? fresh : static_cast<uint32_t>(d3dsub::kProbeRing);
+  std::vector<uint32_t> med, mx, hot;
+  for (uint32_t i = 0; i < take; ++i) {
+    const uint32_t k = (n - 1 - i) % d3dsub::kProbeRing;
+    med.push_back(d3dsub::g_probeMedian[k].load(std::memory_order_relaxed));
+    mx.push_back(d3dsub::g_probeMax[k].load(std::memory_order_relaxed));
+    hot.push_back(d3dsub::g_probeHot[k].load(std::memory_order_relaxed));
+  }
+  const double base = d3dsub::g_probeBase.load(std::memory_order_relaxed);
+  auto pct = [&](std::vector<uint32_t>& v, int p) {
+    std::sort(v.begin(), v.end());
+    const double c = v[(v.size() - 1) * static_cast<size_t>(p) / 100];
+    return (c > base ? c - base : 0.0) * 1e9 / tscHz;
+  };
+  const double coldMed = pct(med, 50), coldP90 = pct(med, 90), worst = pct(mx, 100), hotMed = pct(hot, 50);
+  Log("d3d submit: mtlock probe: %u probes in %.1f s (window closed, d3d11's protection on): enter+leave pair, cold median %.1f ns "
+      "(p90 of probe medians %.1f, slowest single pair %.1f), hot (1024 back to back) median %.1f ns; timer overhead %.1f ns removed; "
+      "per protected call the lock costs about one pair",
+      take, spanMs / 1000.0, coldMed, coldP90, worst, hotMed, base * 1e9 / tscHz);
+}
+
+void Tick(bool key, bool engineOff, int logSec, double tscHz, bool pause = false, bool mtBench = false) {
   const int st = g_state.load();
   if (st == -1 && g_refusal) {
     Log("d3d submit: not installed: %s; DCS runs as without it", g_refusal);
@@ -273,10 +319,26 @@ void Tick(bool key, bool engineOff, int logSec, double tscHz) {
     if (!ngxOk && d3dsub::Active()) d3dsub::Kill("NGX's evaluate is not hooked (no section around DLSS)");
   }
   g_ready = ngxOk && !d3dsub::Killed();
+  // Live pause ([D3D] SubmitThreadPause): the request is the key's value, applied by the render thread at its next
+  // xrEndFrame return (AfterEndFrame). A request line here (worker's QPC), one SWITCH line per applied change.
+  if (d3dsub::PauseRequested() != pause) {
+    d3dsub::SetPause(pause);
+    LARGE_INTEGER q; QueryPerformanceCounter(&q);
+    Log("d3d submit: PAUSE REQUEST %d -> %d at qpc=%lld (the render thread applies it at its next xrEndFrame return)",
+        pause ? 0 : 1, pause ? 1 : 0, static_cast<long long>(q.QuadPart));
+  }
+  d3dsub::g_mtBench.store(mtBench, std::memory_order_relaxed);
+  for (d3dsub::SwitchRec r; d3dsub::PopSwitch(&r);) {
+    LARGE_INTEGER qf; QueryPerformanceFrequency(&qf);
+    Log("d3d submit: SWITCH seq=%u state=%s qpc=%lld qpc_hz=%lld frame=%llu (the render thread, at an xrEndFrame return)",
+        r.seq, r.open ? "ENGAGED" : "PAUSED", static_cast<long long>(r.qpc), static_cast<long long>(qf.QuadPart),
+        static_cast<unsigned long long>(r.frame));
+  }
+  if (const uint32_t dropped = d3dsub::g_swDropped.exchange(0)) Log("d3d submit: %u SWITCH records dropped (ring full)", dropped);
   if (d3dsub::Active() && !g_engagedLogged.exchange(true))
     Log("d3d submit: ENGAGED on the render thread (tid %lu): DCS's context calls are replayed by the submit worker (tid %lu)",
         static_cast<unsigned long>(d3dsub::g_producer.load()), static_cast<unsigned long>(d3dsub::g_workerTid));
-  if (d3dsub::Killed() && !g_killLogged.exchange(true)) {
+  if ((d3dsub::Killed() || (d3dsub::KillRequested() && !d3dsub::Active())) && !g_killLogged.exchange(true)) {
     const char* w = d3dsub::g_killWhy.load();
     Log("d3d submit: KILLED: %s; every call goes straight to d3d11 for the rest of the session", w ? w : "?");
   }
@@ -284,6 +346,7 @@ void Tick(bool key, bool engineOff, int logSec, double tscHz) {
   if (!logSec || now - g_lastLog < static_cast<uint64_t>(logSec) * 1000) return;
   const uint64_t span = g_lastLog ? now - g_lastLog : 0;
   g_lastLog = now;
+  if (mtBench) LogProbe(span, tscHz);
   const d3dsub::Snap s = d3dsub::TakeSnap();
   const d3dsub::Snap p = g_prev;
   g_prev = s;
@@ -321,11 +384,12 @@ void Tick(bool key, bool engineOff, int logSec, double tscHz) {
   Log("d3d submit: %.1f s, %.0f frames: render thread %.2f ms/frame (cpu), worker %.2f ms/frame (cpu); recorded %.0f/frame, "
       "replayed %.0f/frame; waits/frame: %s (%.3f ms/frame waiting); drained slots/frame: %s; getters from the shadow "
       "%.0f/frame, read-backs %.2f/frame; hazards exact %.1f, unknown %.2f /frame; releases deferred %.1f/frame (other "
-      "threads %.1f); kills %llu",
+      "threads %.1f); kills %llu; window %s",
       span / 1000.0, fr, (s.producerCycles - p.producerCycles) * cyc2ms / fr, (s.workerCycles - p.workerCycles) * cyc2ms / fr,
       (s.recorded - p.recorded) / fr, (s.replayed - p.replayed) / fr, waits, waitMs / fr, top, (s.getterHits - p.getterHits) / fr,
       (s.resyncs - p.resyncs) / fr, (s.hazardExact - p.hazardExact) / fr, (s.hazardUnknown - p.hazardUnknown) / fr,
-      (s.deferred - p.deferred) / fr, (s.foreignDeferred - p.foreignDeferred) / fr, static_cast<unsigned long long>(s.kills));
+      (s.deferred - p.deferred) / fr, (s.foreignDeferred - p.foreignDeferred) / fr, static_cast<unsigned long long>(s.kills),
+      d3dsub::Active() ? "open" : "closed");
 }
 
 // Payload stop: killed and closed (the render thread's next call drains; bounded wait), the worker ended, the

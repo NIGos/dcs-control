@@ -2271,6 +2271,101 @@ inline bool StopWorker() {
 inline bool Installed() { return g_installed.load(); }
 inline bool Active() { return g_active.load(); }
 inline bool Killed() { return g_killed.load(); }
+inline bool KillRequested() { return g_killReq.load(); }
+
+// ---------------------------------------------------------------------------------------------------------------
+// live pause ([D3D] SubmitThreadPause, default 0; measure / A-B only). The window can be closed and opened again by
+// the producer thread at its safe point (the return of an xrEndFrame, outside every Section): closing is End() (the
+// ring drained, the queued releases run, every later call goes straight to d3d11 through the same private table),
+// opening is Begin() (the shadow starts unknown and is read back on first use). Both already existed for the install
+// and the kill; the pause only makes the pair repeatable. The request is one atomic; a switch happens at the next safe
+// point after it, never inside a call group. Not a kill: Killed() stays false, the worker thread keeps running (idle),
+// d3d11's multithread protection stays on as at Install.
+// Every switch is stamped (QPC, taken on the producer right after the window changed state) into a small ring the
+// worker logs from, so a reader can align it with the frame-time lines.
+struct SwitchRec { int64_t qpc; uint64_t frame; uint32_t seq; uint32_t open; };
+constexpr uint32_t kSwitchRing = 64;
+inline std::atomic<bool> g_pauseReq{false};
+inline SwitchRec g_swRing[kSwitchRing] = {};
+inline std::atomic<uint32_t> g_swHead{0}, g_swTail{0};   // head: producer; tail: the logging thread
+inline std::atomic<uint32_t> g_swDropped{0};
+inline uint32_t g_swSeq = 0;                              // producer only
+
+inline void SetPause(bool on) { g_pauseReq.store(on, std::memory_order_relaxed); }
+inline bool PauseRequested() { return g_pauseReq.load(std::memory_order_relaxed); }
+
+// Producer thread only, at a safe point (not inside a Section: g_bypass == 0). Applies the request:
+//   active and paused requested  -> End() (drain, close);
+//   closed and not requested     -> Begin() when allowBegin (the caller's readiness: NGX hooked, ...).
+// Returns true when the window changed state (a record is queued for the log).
+inline bool TrySwitch(bool allowBegin, uint64_t frame) {
+  if (!g_installed.load() || g_killed.load() || g_killReq.load()) return false;
+  if (g_bypass > 0) return false;
+  const bool want = g_pauseReq.load(std::memory_order_relaxed);
+  const bool act = g_active.load(std::memory_order_acquire);
+  bool open;
+  if (act && want) { End(); open = false; }
+  else if (!act && !want && allowBegin) { Begin(); if (!g_active.load()) return false; open = true; }
+  else return false;
+  const uint32_t h = g_swHead.load(std::memory_order_relaxed);
+  if (h - g_swTail.load(std::memory_order_acquire) >= kSwitchRing) { g_swDropped.fetch_add(1, std::memory_order_relaxed); return true; }
+  SwitchRec& r = g_swRing[h % kSwitchRing];
+  r.qpc = Qpc(); r.frame = frame; r.seq = ++g_swSeq; r.open = open ? 1u : 0u;
+  g_swHead.store(h + 1, std::memory_order_release);
+  return true;
+}
+// The logging thread: the next queued record, if any.
+inline bool PopSwitch(SwitchRec* out) {
+  const uint32_t t = g_swTail.load(std::memory_order_relaxed);
+  if (t == g_swHead.load(std::memory_order_acquire)) return false;
+  *out = g_swRing[t % kSwitchRing];
+  g_swTail.store(t + 1, std::memory_order_release);
+  return true;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// lock probe ([D3D] MtLockBench, default 0; measure only). What it measures: the cost of one acquire + release of the
+// context's own lock (ID3D11Multithread::Enter / Leave through d3d11's ORIGINAL table entries, i.e. what every
+// protected call pays once), taken by the render thread at its frame boundary, with the window closed (no worker
+// replaying, so the lock is free except for a foreign thread's use). Per probe: kProbeCold single pairs timed one by one
+// (rdtscp, the render thread's caches as DCS left them: the median is the "cold" figure) and kProbeHot pairs back to
+// back (one timed run: the "hot" mean). It does not switch d3d11's protection and makes no context call. Risk: the
+// render thread holds the lock for a few ns kProbeCold + kProbeHot times per probed frame (a foreign thread inside the
+// context makes that probe's samples slower, which the max shows); no state of the context is touched.
+constexpr int kProbeCold = 16, kProbeHot = 1024, kProbeEvery = 8, kProbeRing = 256;
+inline std::atomic<bool> g_mtBench{false};
+inline std::atomic<uint32_t> g_probeMedian[kProbeRing] = {};   // cycles of one cold pair, median of a probe
+inline std::atomic<uint32_t> g_probeMax[kProbeRing] = {};      // the slowest single pair of that probe
+inline std::atomic<uint32_t> g_probeHot[kProbeRing] = {};      // cycles per pair over the hot run
+inline std::atomic<uint32_t> g_probeN{0};
+inline std::atomic<uint32_t> g_probeBase{0};                    // cycles of an empty rdtscp pair (the reader subtracts it)
+
+// Producer thread, window closed, outside a Section.
+inline void MtProbe() {
+  if (!g_mtObj || !g_mtOrigVt || g_active.load(std::memory_order_acquire) || g_bypass > 0) return;
+  const auto enter = reinterpret_cast<MtVoid>(g_mtOrigVt[3]);
+  const auto leave = reinterpret_cast<MtVoid>(g_mtOrigVt[4]);
+  unsigned aux;
+  uint32_t s[kProbeCold];
+  uint64_t base = ~0ull;
+  for (int i = 0; i < 8; ++i) { const uint64_t a = __rdtscp(&aux); const uint64_t b = __rdtscp(&aux); if (b - a < base) base = b - a; }
+  for (int i = 0; i < kProbeCold; ++i) {
+    const uint64_t a = __rdtscp(&aux);
+    enter(g_mtObj); leave(g_mtObj);
+    const uint64_t b = __rdtscp(&aux);
+    s[i] = static_cast<uint32_t>(b - a);
+  }
+  const uint64_t h0 = __rdtscp(&aux);
+  for (int i = 0; i < kProbeHot; ++i) { enter(g_mtObj); leave(g_mtObj); }
+  const uint64_t h1 = __rdtscp(&aux);
+  for (int i = 1; i < kProbeCold; ++i) { const uint32_t v = s[i]; int j = i - 1; while (j >= 0 && s[j] > v) { s[j + 1] = s[j]; --j; } s[j + 1] = v; }
+  const uint32_t n = g_probeN.load(std::memory_order_relaxed);
+  g_probeBase.store(static_cast<uint32_t>(base), std::memory_order_relaxed);
+  g_probeMedian[n % kProbeRing].store(s[kProbeCold / 2], std::memory_order_relaxed);
+  g_probeMax[n % kProbeRing].store(s[kProbeCold - 1], std::memory_order_relaxed);
+  g_probeHot[n % kProbeRing].store(static_cast<uint32_t>((h1 - h0) / kProbeHot), std::memory_order_relaxed);
+  g_probeN.store(n + 1, std::memory_order_release);
+}
 
 // ---------------------------------------------------------------------------------------------------------------
 // d3d11's shared Release: found from a private device's objects of every class the ring names; detoured by the

@@ -54,23 +54,69 @@ CreateFn g_real = nullptr;
 ID3D11Device* g_held = nullptr;
 int g_installs = 0, g_refused = 0, g_busy = 0;
 std::string g_firstRefusal;
-std::mutex g_mu;
-void Reap(bool force) {
-  if (!g_held) return;
-  const ULONG c = g_held->AddRef();
-  g_held->Release();
-  if (c > 2 && !force) return;   // the test still holds it
+std::recursive_mutex g_mu;
+// The harness's own reference on the device is hidden from the test: the held device's vptr points at a private copy of
+// d3d11's device table whose AddRef / Release subtract it (a test that counts references, or checks that its last
+// Release returns 0, sees what it would see without the variant). The app's last Release (only ours left) takes the
+// private table off the context (draining the ring and running the queued releases) before it destroys the device.
+// Every AddRef / Release on the producer thread first settles the deferred releases (Drain: the worker replayed
+// everything, queued final releases ran): a count taken there is the count once d3d11 has finished with the calls
+// the test made, which is when it would have been taken without the ring.
+void** g_devOrig = nullptr;
+void** g_devOwn = nullptr;
+constexpr int kDevSlots = 80;
+using RefFn = ULONG(WINAPI*)(void*);
+void Settle() {
+  if (d3dsub::Active() && d3dsub::Tid() == d3dsub::g_producer.load()) d3dsub::Drain(d3dsub::wEnd);
+}
+void Teardown() {   // g_held's last app reference is gone
+  ID3D11Device* d = g_held;
+  *reinterpret_cast<void***>(d) = g_devOrig;
   d3dsub::Uninstall();
-  g_held->Release();
   g_held = nullptr;
+  reinterpret_cast<RefFn>(g_devOrig[2])(d);   // the harness's own reference: the device is destroyed here
+}
+ULONG WINAPI DevAddRef(void* d) {
+  if (d == g_held) Settle();
+  const ULONG c = reinterpret_cast<RefFn>(g_devOrig[1])(d);
+  return d == g_held && c > 1 ? c - 1 : c;
+}
+ULONG WINAPI DevRelease(void* d) {
+  if (d != g_held) return reinterpret_cast<RefFn>(g_devOrig[2])(d);
+  Settle();
+  std::lock_guard<std::recursive_mutex> lock(g_mu);
+  if (d != g_held) return reinterpret_cast<RefFn>(g_devOrig[2])(d);
+  const ULONG c = reinterpret_cast<RefFn>(g_devOrig[2])(d);   // includes ours
+  if (c == 1) { Teardown(); return 0; }
+  return c > 1 ? c - 1 : c;
+}
+void Reap(bool force) {   // g_mu held
+  if (!g_held) return;
+  if (!force) {
+    const ULONG c = reinterpret_cast<RefFn>(g_devOrig[1])(g_held);
+    reinterpret_cast<RefFn>(g_devOrig[2])(g_held);
+    if (c > 2) return;   // the test still holds it
+  }
+  Teardown();
 }
 HRESULT WINAPI Create(IDXGIAdapter* a, D3D_DRIVER_TYPE t, HMODULE sw, UINT fl, const D3D_FEATURE_LEVEL* lv, UINT n,
                       UINT sdk, ID3D11Device** dev, D3D_FEATURE_LEVEL* got, ID3D11DeviceContext** ctx) {
-  std::lock_guard<std::mutex> lock(g_mu);
+  std::lock_guard<std::recursive_mutex> lock(g_mu);
   Reap(false);
   const HRESULT hr = g_real(a, t, sw, fl, lv, n, sdk, dev, got, ctx);
   if (FAILED(hr) || !dev || !*dev) return hr;
-  if (d3dsub::Installed()) { ++g_busy; return hr; }
+  if (d3dsub::Installed()) {
+    ++g_busy;
+    static void* reported = nullptr;
+    if (g_held && g_held != reported) {   // once per held device: which one the tests keep, and how many references they hold
+      reported = g_held;
+      const ULONG c = reinterpret_cast<RefFn>(g_devOrig[1])(g_held);
+      reinterpret_cast<RefFn>(g_devOrig[2])(g_held);
+      printf("     (submit variant: a device was created while device %p is still held by the test: %lu reference(s) besides ours; it runs direct)\n",
+             static_cast<void*>(g_held), static_cast<unsigned long>(c - 2));
+    }
+    return hr;
+  }  // (a test whose device ran direct: counted, not installed)
   const char* why = nullptr;
   ID3D11DeviceContext* ic = nullptr;
   (*dev)->GetImmediateContext(&ic);
@@ -83,9 +129,16 @@ HRESULT WINAPI Create(IDXGIAdapter* a, D3D_DRIVER_TYPE t, HMODULE sw, UINT fl, c
     return hr;
   }
   g_held = *dev;
-  g_held->AddRef();
+  g_devOrig = *reinterpret_cast<void***>(g_held);
+  if (!g_devOwn) g_devOwn = static_cast<void**>(VirtualAlloc(nullptr, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+  memcpy(g_devOwn, g_devOrig, kDevSlots * sizeof(void*));   // d3d11's device table (ID3D11Device5 and below: < 80 entries)
+  g_devOwn[1] = reinterpret_cast<void*>(&DevAddRef);
+  g_devOwn[2] = reinterpret_cast<void*>(&DevRelease);
+  reinterpret_cast<RefFn>(g_devOrig[1])(g_held);   // the harness's reference (hidden from the test, see above)
+  *reinterpret_cast<void***>(g_held) = g_devOwn;
   d3dsub::Begin();
   ++g_installs;
+  printf("     (submit variant: device %p runs the submission thread (context %d))\n", static_cast<void*>(g_held), g_installs);
   return hr;
 }
 void Start() {
@@ -102,7 +155,7 @@ void Start() {
 void Report() {
   if (!g_real) return;
   {
-    std::lock_guard<std::mutex> lock(g_mu);
+    std::lock_guard<std::recursive_mutex> lock(g_mu);
     Reap(true);
   }
   const d3dsub::Snap s = d3dsub::TakeSnap();
@@ -135,6 +188,28 @@ void Check(bool ok, const char* what) {
     if (g_failed.empty()) atexit(&PrintFailedChecks);
     g_failed.push_back(what);
   }
+}
+// Before a test's last device Release: d3d11 destroys a resource (and drops the device reference it holds) only once the
+// GPU is done with it and the context has processed the queued destroys, which the driver may do on its own thread.
+// A "device released to 0" check made right after ClearState raced that (it failed on some runs only). This drains it:
+// ClearState + Flush, then waits (bounded) for an event query, so every release the test made has taken effect.
+// A real leak is untouched: its reference stays after the drain.
+void SettleGpu(ID3D11Device* dev, ID3D11DeviceContext* ctx) {
+  if (!dev || !ctx) return;
+  ctx->ClearState();
+  ctx->Flush();
+  D3D11_QUERY_DESC qd = {D3D11_QUERY_EVENT, 0};
+  ID3D11Query* q = nullptr;
+  if (SUCCEEDED(dev->CreateQuery(&qd, &q)) && q) {
+    ctx->End(q);
+    ctx->Flush();
+    BOOL done = FALSE;
+    for (int i = 0; i < 2000 && ctx->GetData(q, &done, sizeof(done), 0) != S_OK; ++i) Sleep(1);
+    q->Release();
+  }
+  ctx->Flush();
+  Sleep(20);   // the driver's own release thread
+  ctx->Flush();
 }
 
 // QV_TEST_SPIN=1 (off by default): two below-normal-priority spinner threads

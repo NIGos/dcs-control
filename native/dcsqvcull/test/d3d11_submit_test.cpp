@@ -236,11 +236,12 @@ struct Scene {
   // are read back and hashed (a Map READ: a drain point), so a lost or reordered call anywhere shows, not only in the
   // last frames before the end.
   std::vector<uint64_t> hashes;
+  bool toggle = false; int switches = 0;   // mode 5: the window is closed and opened at random iterations (SetPause + TrySwitch)
   static uint64_t Fnv(const std::vector<uint8_t>& v) { uint64_t h = 1469598103934665603ull; for (uint8_t b : v) { h ^= b; h *= 1099511628211ull; } return h; }
   void Base() { ctx->IASetInputLayout(layout); ctx->VSSetShader(vs, nullptr, 0); ctx->PSSetShader(ps, nullptr, 0); }
   void Run(int iters, uint32_t seed, int killAt) {
     hashes.clear();
-    Rng r{seed};
+    Rng r{seed}; Rng rtg{seed ^ 0x51adu};
     const float black[4] = {0, 0, 0, 0};
     ctx->ClearRenderTargetView(rtv[0], black); ctx->ClearRenderTargetView(rtv[1], black);
     ctx->ClearDepthStencilView(dsv, D3D11_CLEAR_DEPTH, 1.0f, 0);
@@ -249,6 +250,7 @@ struct Scene {
     int target = 0;
     for (int i = 0; i < iters; ++i) {
       if (i == killAt) d3dsub::Kill("test");
+      if (toggle) { if (rtg(17) == 0) d3dsub::SetPause(!d3dsub::PauseRequested()); if (d3dsub::TrySwitch(true, static_cast<uint64_t>(i))) ++switches; }
       if (i % 40 == 39) { ID3D11RenderTargetView* none = nullptr; ctx->OMSetRenderTargets(1, &none, nullptr); hashes.push_back(Fnv(ReadAll())); }
       if (r(7) == 0) { target = static_cast<int>(r(2)); ID3D11RenderTargetView* v = rtv[target]; ctx->OMSetRenderTargets(1, &v, r(3) ? dsv : nullptr); }
       if (i % 4 == 0) ctx->OMSetRenderTargets(1, &rtv[target], dsv);
@@ -551,6 +553,41 @@ void TestVptr() {
   s.Free();
 }
 
+// The live pause and the lock probe (d3d11_submit.h): the switch rules, the log records, the probe's gates.
+void TestPauseProbe() {
+  Scene s; if (!s.Make(D3D_DRIVER_TYPE_WARP, false)) { CHECK(false, "pause: no WARP device"); return; }
+  if (!Install(s.ctx, "pause")) { s.Free(); return; }
+  d3dsub::SetPause(false);
+  d3dsub::SwitchRec rec{};
+  while (d3dsub::PopSwitch(&rec)) {}
+  const uint32_t n0 = d3dsub::g_probeN.load(), seq0 = d3dsub::g_swSeq;
+  d3dsub::MtProbe();
+  CHECK(d3dsub::g_probeN.load() == n0, "pause: the lock probe ran with the window open");
+  CHECK(!d3dsub::TrySwitch(true, 1), "pause: a switch without a request");
+  d3dsub::SetPause(true);
+  { d3dsub::Section sec(d3dsub::wXr);
+    CHECK(!d3dsub::TrySwitch(true, 2) && d3dsub::Active(), "pause: the window closed inside a Section"); }
+  s.ctx->Draw(3, 0);
+  CHECK(d3dsub::TrySwitch(true, 3) && !d3dsub::Active(), "pause: the window did not close at a safe point");
+  CHECK(d3dsub::PopSwitch(&rec) && rec.open == 0 && rec.frame == 3 && rec.seq == seq0 + 1 && rec.qpc > 0, "pause: no close record");
+  CHECK(!d3dsub::TrySwitch(true, 4), "pause: a second close");
+  CHECK(!d3dsub::Killed() && !d3dsub::KillRequested(), "pause: counted as a kill");
+  d3dsub::MtProbe(); d3dsub::MtProbe();
+  CHECK(d3dsub::g_probeN.load() == n0 + 2, "pause: the lock probe did not run with the window closed");
+  CHECK(d3dsub::g_probeHot[n0 % d3dsub::kProbeRing].load() > 0 && d3dsub::g_probeMedian[n0 % d3dsub::kProbeRing].load() > 0, "pause: empty probe samples");
+  s.ctx->Draw(3, 0); s.ctx->Flush();   // closed: straight to d3d11
+  d3dsub::SetPause(false);
+  CHECK(!d3dsub::TrySwitch(false, 5) && !d3dsub::Active(), "pause: the window opened while not ready");
+  CHECK(d3dsub::TrySwitch(true, 6) && d3dsub::Active(), "pause: the window did not reopen");
+  CHECK(d3dsub::PopSwitch(&rec) && rec.open == 1 && rec.seq == seq0 + 2, "pause: no open record");
+  auto px = s.Read(s.rt[0]); CHECK(px.size() == 128 * 128 * 4, "pause: read-back after reopening");
+  d3dsub::SetPause(true); d3dsub::TrySwitch(true, 7);
+  d3dsub::SetPause(false); d3dsub::Kill("test");
+  CHECK(!d3dsub::TrySwitch(true, 8), "pause: a switch after a kill request");
+  d3dsub::End(); d3dsub::Uninstall();
+  s.Free();
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // getters: the shadow's answer (through the private table) vs d3d11's own (its in-object entry, after a drain)
 ID3D11DeviceContext* g_gc = nullptr;
@@ -846,8 +883,11 @@ void TestGetters(D3D_DRIVER_TYPE type, const char* dev) {
   // three seeds of 3000 calls, then a long one with no ClearState / ExecuteCommandList(FALSE) (taints must not pile
   // up). In every run, now and then a few calls (and their comparisons) run inside a Section (OpenXR or Present kind):
   // the payload's direct calls, answered from the shadow in bypass mode.
-  struct Run { uint32_t seed; int ops; bool noClear; };
-  for (const Run run : {Run{4242u, 3000, false}, Run{99u, 3000, false}, Run{31337u, 3000, false}, Run{20261208u, 9000, true}}) {
+  struct Run { uint32_t seed; int ops; bool noClear; bool toggle = false; };
+  // The last two also close and open the window at random points ([D3D] SubmitThreadPause: SetPause + TrySwitch, as
+  // the payload does at an xrEndFrame return; inside a Section TrySwitch refuses, as it must).
+  for (const Run run : {Run{4242u, 3000, false}, Run{99u, 3000, false}, Run{31337u, 3000, false}, Run{20261208u, 9000, true},
+                        Run{2468u, 6000, false, true}, Run{1357u, 9000, true, true}}) {
     const uint32_t seed = run.seed;
     if (g_onlySeed && seed != g_onlySeed) continue;
     g_noClear = run.noClear;
@@ -874,10 +914,26 @@ void TestGetters(D3D_DRIVER_TYPE type, const char* dev) {
     const bool every = getenv("D3DSUB_GETTER_EVERY") != nullptr;   // compare after every call (finds the first wrong one)
     Rng rs{seed ^ 0x5ec7u};   // sections: their own stream, so the calls are the same as without them
     int secLeft = 0, sections = 0;
+    Rng rt{seed ^ 0x7091eu};   // toggles: their own stream, so the calls are the same as without them
+    int switches = 0, openOps = 0, closedOps = 0, refusedInSection = 0;
     for (int i = 0; i < run.ops; ++i) {
       if (!secLeft && rs(25) == 0) {
         d3dsub::SectionEnter(rs(2) ? d3dsub::wPresent : d3dsub::wXr);
         secLeft = 1 + static_cast<int>(rs(8)); ++sections;
+      }
+      if (run.toggle) {
+        // a request now and then, applied at the next try (every few calls); tries inside a Section included
+        if (rt(23) == 0) d3dsub::SetPause(!d3dsub::PauseRequested());
+        if (rt(3) == 0) {
+          const bool before = d3dsub::Active();
+          const bool inSection = d3dsub::g_bypass > 0;
+          if (d3dsub::TrySwitch(true, static_cast<uint64_t>(i))) {
+            ++switches;
+            CHECK(before != d3dsub::Active(), "%s: a switch left the window as it was", label);
+            CHECK(!inSection, "%s: a switch inside a Section", label);
+          } else if (inSection && d3dsub::PauseRequested() == before) ++refusedInSection;
+        }
+        if (d3dsub::Active()) ++openOps; else ++closedOps;
       }
       StateOp(s, x, r, i);
       static char hist[24][220];
@@ -895,6 +951,18 @@ void TestGetters(D3D_DRIVER_TYPE type, const char* dev) {
       }
     }
     if (secLeft) d3dsub::SectionLeave();
+    if (run.toggle) {   // the run ends with the window open (the mutation check below needs the shadow)
+      CompareAll(m);
+      d3dsub::SetPause(false);
+      d3dsub::TrySwitch(true, static_cast<uint64_t>(run.ops));
+      CHECK(d3dsub::Active(), "%s: the window did not reopen at the end", label);
+      std::printf("%s: %d window switches (%d refused inside a Section), %d calls with the window open, %d closed\n", label, switches,
+                  refusedInSection, openOps, closedOps);
+      CHECK(switches >= 40 && openOps > 500 && closedOps > 500, "%s: the toggle run did not switch enough (%d switches, %d open, %d closed)", label, switches, openOps, closedOps);
+      uint32_t n = 0; d3dsub::SwitchRec rec;
+      while (d3dsub::PopSwitch(&rec)) ++n;
+      CHECK(n + d3dsub::g_swDropped.load() >= static_cast<uint32_t>(switches), "%s: %u switch records logged for %d switches", label, n, switches);
+    }
     CompareAll(m);
     std::printf("%s: %d calls, %d sections, taint list %u%s\n", label, run.ops, sections, d3dsub::g_nTaint, d3dsub::g_taintAll ? " (full: every resource)" : "");
     CHECK(sections > 0, "%s: no Section reached", label);
@@ -993,9 +1061,11 @@ void STDMETHODCALLTYPE DropDraw(ID3D11DeviceContext* c, UINT n, UINT first) {   
   reinterpret_cast<void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*, UINT, UINT)>(g_drawThunk)(c, n, first);
 }
 
+int g_lastSwitches = 0;
 std::vector<uint8_t> SceneBytes(D3D_DRIVER_TYPE type, int mode, uint32_t seed, const char* label, bool* ok, std::vector<uint64_t>* hashes) {
   // mode 0 direct, 1 submit, 2 submit + kill at the middle, 3 submit + protected + a foreign thread on the context,
-  // 4 submit with one Draw in 50 dropped (mutation: must differ)
+  // 4 submit with one Draw in 50 dropped (mutation: must differ), 5 submit with the window closed and opened at random
+  // iterations (the live pause)
   Scene s; *ok = false;
   if (!s.Make(type, mode == 3)) return {};
   const int iters = 2400;
@@ -1027,7 +1097,9 @@ std::vector<uint8_t> SceneBytes(D3D_DRIVER_TYPE type, int mode, uint32_t seed, c
       }
     });
   }
+  s.toggle = mode == 5; d3dsub::SetPause(false);
   s.Run(iters, seed, mode == 2 ? iters / 2 : -1);
+  g_lastSwitches = s.switches; d3dsub::SetPause(false);
   if (other.joinable()) { other.join(); }
   if (mode == 4) { d3dsub::g_own[d3dsub::sDraw] = g_drawThunk; std::printf("%s: mutation: %d Draw calls, %d dropped\n", label, g_drawN, g_drawN / 50); }
   if (mode >= 1) d3dsub::End();
@@ -1045,7 +1117,7 @@ void TestScene(D3D_DRIVER_TYPE type, const char* dev) {
   if (getenv("D3DSUB_DIAG_DIRECT")) return;   // diagnostic run: getters only
   bool ok = false;
   for (uint32_t seed : {12345u, 777u}) {
-    std::vector<uint64_t> ha, hb, hc, hf, hm, ha3;
+    std::vector<uint64_t> ha, hb, hc, hf, hm, ha3, hz;
     auto a = SceneBytes(type, 0, seed, dev, &ok, &ha); if (!ok) { std::printf("%s: no device, scene skipped\n", dev); return; }
     const uint64_t b0 = d3dsub::g_stats.recorded.load(), r0 = d3dsub::g_stats.replayed.load(), w0 = AllWaits(), g0 = d3dsub::g_stats.getterHits.load();
     auto b = SceneBytes(type, 1, seed, dev, &ok, &hb);
@@ -1054,6 +1126,7 @@ void TestScene(D3D_DRIVER_TYPE type, const char* dev) {
     auto f = SceneBytes(type, 3, seed, dev, &ok, &hf);
     auto mu = SceneBytes(type, 4, seed, dev, &ok, &hm);
     auto a3 = SceneBytes(type, 0, seed, dev, &ok, &ha3);   // direct again: the device itself is deterministic
+    auto pz = SceneBytes(type, 5, seed, dev, &ok, &hz); const int pauseSwitches = g_lastSwitches;
     auto hd = [&](const std::vector<uint64_t>& x) { size_t n = 0; for (size_t k = 0; k < std::min(x.size(), ha.size()); ++k) n += x[k] != ha[k]; return n + (x.size() != ha.size() ? 1000 : 0); };
     const size_t dRep = Diff(a, a3) + hd(ha3), dSub = Diff(a, b) + hd(hb), dKill = Diff(a, c) + hd(hc), dFor = Diff(a, f) + hd(hf), dMut = Diff(a, mu) + hd(hm);
     std::printf("%s seed %u: %zu bytes + %zu snapshots; differing bytes/snapshots: direct vs direct %zu, vs submit %zu (%llu recorded, %llu replayed, "
@@ -1065,6 +1138,10 @@ void TestScene(D3D_DRIVER_TYPE type, const char* dev) {
     CHECK(dKill == 0, "%s seed %u: kill switch differs in %zu bytes", dev, seed, dKill);
     CHECK(dFor == 0, "%s seed %u: foreign thread run differs in %zu bytes", dev, seed, dFor);
     CHECK(dMut != 0, "%s seed %u: the mutation run (Draws dropped) was not detected", dev, seed);
+    const size_t dPause = Diff(a, pz) + hd(hz);
+    std::printf("%s seed %u: live pause: %d switches, differing bytes/snapshots vs direct %zu\n", dev, seed, pauseSwitches, dPause);
+    CHECK(dPause == 0, "%s seed %u: the live-pause run differs in %zu bytes", dev, seed, dPause);
+    CHECK(pauseSwitches >= 30, "%s seed %u: the live-pause run switched only %d times", dev, seed, pauseSwitches);
     CHECK(b1 - b0 > 30000 && r1 - r0 == b1 - b0, "%s seed %u: recorded %llu, replayed %llu", dev, seed,
           static_cast<unsigned long long>(b1 - b0), static_cast<unsigned long long>(r1 - r0));
   }
@@ -1201,6 +1278,7 @@ int main(int argc, char** argv) {
   }
   std::printf("slots\n"); TestSlots();
   std::printf("vptr\n"); TestVptr();
+  std::printf("pause / probe\n"); TestPauseProbe();
   std::printf("release / getters / scenes\n");
   TestRelease();
   TestGetters(D3D_DRIVER_TYPE_WARP, "WARP");
