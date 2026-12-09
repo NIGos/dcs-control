@@ -425,6 +425,17 @@ void Build(Scene& s, int count, const int64_t* handles, int props8, int transp, 
 
 }  // namespace stx
 
+// A fixture test lays out its fake ModelMaterialMT for one NGModel build (the texture handles at +0x240 or +0x248,
+// ngb::Tex / TextureFieldShift): it pins ngb::g_build to that build for its whole run, so a real-install check that
+// ran before it (ngb::Use on the installed NGModel.dll: 2.9.32, 2.9.33, a future 'unknown') never leaks into it.
+struct NgBuildPin {
+  int saved;
+  explicit NgBuildPin(int build = ngb::k2931) : saved(ngb::g_build.load()) { ngb::g_build.store(build); }
+  ~NgBuildPin() { ngb::g_build.store(saved); }
+  NgBuildPin(const NgBuildPin&) = delete;
+  NgBuildPin& operator=(const NgBuildPin&) = delete;
+};
+
 }  // namespace
 
 #include "dcs_install.h"  // DCS install lookup (no machine-specific paths)
@@ -448,6 +459,7 @@ void Build(Scene& s, int count, const int64_t* handles, int props8, int transp, 
 #include "frame_start_test.h"
 #include "vram_count_test.h"
 #include "pass_flush_test.h"
+#include "dcs2933_test.h"  // DCS 2.9.33.31054: its stamps take the 2.9.32 layouts; unknown builds still refused
 #include "fwd_rec_count_test.h"
 #include "fwd_split_test.h"
 #if DCSQV_DEV_SRVTRIM
@@ -2393,6 +2405,8 @@ int main() {
   vptest::Run();
   // Frame-start bubble attribution and runnable threads (R22 E1, E3): classes, segments, snapshots, gate, live probes.
   fsttest::Run();
+  // DCS 2.9.33: the 2.9.32 layouts by stamp (NGModel also by drawShadow's bytes); unknown builds refused.
+  d2933test::Run();
   // VRAM census: format sizes, pinned-view rules, summary, device create hooks and refcounts.
   vctest::Run();
   // Pass flush: Flush decisions per mask bit, paired A/B statistics, Flush through the execute hook on a device.

@@ -32,8 +32,8 @@
 // At() maps a 2.9.31 RVA to this build's, CodeIs() checks a 2.9.31 range at
 // this build's place with this build's hash; Tex() / TexN() read the texture
 // handles and their count where this build has them. Use() picks the build
-// from the module's PE header (timestamp and size, as kVisBuilds does: 2.9.32,
-// or the analysed 2.9.31) or from drawShadow's bytes at its 2.9.31 place (they hold the
+// from the module's PE header (timestamp and size, as kVisBuilds does: 2.9.32, 2.9.33,
+// or the analysed 2.9.31) or from drawShadow's bytes at its 2.9.31 or 2.9.32 place (they hold the
 // texture field displacements); any other NGModel.dll is kUnknown (review L7):
 // Tex() / TexN() then give no handles, so no part reads a material layout it
 // does not know, and the hooks' own checks refuse the rest. Header-only, included from
@@ -48,6 +48,10 @@ namespace ngb {
 enum : int { k2931 = 0, k2932 = 1, kUnknown = 2 };
 constexpr uint32_t kStamp2932 = 0x6ae72a12u, kSize2932 = 0x7b000u;
 constexpr uint32_t kStamp2931 = 0x6acb85e4u, kSize2931 = 0x7b000u;  // the analysed build (hook_sigs.h kModules)
+// DCS 2.9.33.31054 (NGModel PE 0x6b127c95, size 0x7b000): a rebuild of 2.9.32's NGModel code. Every kCode2932 range
+// hashes as 2.9.32 at its 2.9.32 place and every kMoved2932 target is where 2.9.32 had it (checked offline,
+// 2026-12-10), so it takes 2.9.32's layout. Any other build with 2.9.32's drawShadow bytes does too (below).
+constexpr uint32_t kStamp2933 = 0x6b127c95u, kSize2933 = 0x7b000u;
 
 struct Moved {
   uint32_t from, to;
@@ -105,8 +109,11 @@ inline int BuildOf(const uint8_t* ng) {
     const auto* nt = sigscan::NtHeaders(ng);
     if (!nt) return kUnknown;
     if (nt->FileHeader.TimeDateStamp == kStamp2932 && nt->OptionalHeader.SizeOfImage == kSize2932) return k2932;
+    if (nt->FileHeader.TimeDateStamp == kStamp2933 && nt->OptionalHeader.SizeOfImage == kSize2933) return k2932;
     if (nt->FileHeader.TimeDateStamp == kStamp2931 && nt->OptionalHeader.SizeOfImage == kSize2931) return k2931;
     if (nt->OptionalHeader.SizeOfImage > 0x17892 && RawIs(ng, 0x17750, 0x17892, 0x49534eb2132118cfull)) return k2931;
+    // drawShadow's bytes hold the texture field displacements (+0x248 / +0x2e0): 2.9.32's code at 2.9.32's place.
+    if (nt->OptionalHeader.SizeOfImage > 0x17922 && RawIs(ng, 0x177e0, 0x17922, 0xb2b3d868d0193ae9ull)) return k2932;
     return kUnknown;
   } __except (EXCEPTION_EXECUTE_HANDLER) {
     return kUnknown;
@@ -118,7 +125,7 @@ inline int Use(const uint8_t* ng) {
   g_build.store(b, std::memory_order_relaxed);
   return b;
 }
-inline const char* Name(int b) { return b == k2932 ? "2.9.32" : b == k2931 ? "2.9.31" : "unknown"; }
+inline const char* Name(int b) { return b == k2932 ? "2.9.32/2.9.33" : b == k2931 ? "2.9.31" : "unknown"; }
 
 // rva (a 2.9.31 RVA) in the build of ng.
 inline uint32_t At(const uint8_t* ng, uint32_t rva) {

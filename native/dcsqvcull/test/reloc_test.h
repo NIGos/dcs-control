@@ -228,6 +228,9 @@ struct BuildStamp {
 };
 constexpr BuildStamp k2932[] = {{L"NGModel.dll", 0x6ae72a12}, {L"edCore.dll", 0x6ae72047}, {L"dx11backend.dll", 0x6ae720bd},
                                 {L"Visualizer.dll", 0x6afec037}, {L"animator.dll", 0x6ae721ab}, {L"GraphicsCore.dll", 0x6ae7209b}};
+// DCS 2.9.33.31054: a rebuild of 2.9.32 (new stamps); tools/dcs_patch_check.py finds every location where 2.9.32 had it.
+constexpr BuildStamp k2933[] = {{L"NGModel.dll", 0x6b127c95}, {L"edCore.dll", 0x6b127b0b}, {L"dx11backend.dll", 0x6b127b27},
+                                {L"Visualizer.dll", 0x6b127d20}, {L"animator.dll", 0x6b127b57}, {L"GraphicsCore.dll", 0x6b127b49}};
 struct Moved {
   hooksig::Id id;
   uint32_t rva;
@@ -238,14 +241,22 @@ constexpr Moved k2932Moved[] = {
     {hooksig::NG_ModelMaterialMT_drawShadow, 0x177e0},          {hooksig::NG_ModelMaterialMT_submit, 0x131f0},
     {hooksig::GC_CascadeShadowPass_execute, 0xa6eb0},           {hooksig::VIS_GraphSceneObject_vtbl, 0x23bf18}};
 
-// True when the mapped modules are DCS 2.9.32's and its checks ran (false: another build, the caller skips).
-bool TestScannedBuild() {
+// True when the mapped modules are DCS 2.9.32's (or 2.9.33's, the same places) and its checks ran (false: another
+// build, the caller skips).
+template <size_t N>
+bool MappedAre(const BuildStamp (&build)[N]) {
   for (const auto& m : hooksig::kModules) {
     const BuildStamp* known = nullptr;
-    for (const auto& b : k2932) known = !wcscmp(b.module, m.name) ? &b : known;
+    for (const auto& b : build) known = !wcscmp(b.module, m.name) ? &b : known;
     const uint8_t* base = MappedBase(m.name);
     if (!known || !base || sigscan::NtHeaders(base)->FileHeader.TimeDateStamp != known->stamp) return false;
   }
+  return true;
+}
+bool TestScannedBuild() {
+  const bool v2933 = MappedAre(k2933);
+  if (!v2933 && !MappedAre(k2932)) return false;
+  printf("     reloc: the mapped DCS modules are %s's\n", v2933 ? "2.9.33.31054" : "2.9.32.30490");
   const reloc::Table t = reloc::Generated();
   const auto expected = [&](size_t i) {
     for (const auto& m : k2932Moved)
@@ -262,7 +273,7 @@ bool TestScannedBuild() {
       ++bad;
     }
   }
-  Check(bad == 0, "dcs 2.9.32: every hook_sigs.h location found by scanning, where dcs_patch_check.py finds it");
+  Check(bad == 0, "dcs 2.9.32/2.9.33: every hook_sigs.h location found by scanning, where dcs_patch_check.py finds it");
   bad = 0;
   for (size_t k = 0; k < t.hashCount; ++k) {
     const hooksig::Hash& h = t.hashes[k];
@@ -277,7 +288,7 @@ bool TestScannedBuild() {
     }
   }
   ngb::g_build.store(ngb::k2931);  // HashIn picked the 2.9.32 layout for drawShadow
-  Check(bad == 0, "dcs 2.9.32: every FNV check holds at the found RVA (masked where only addresses moved)");
+  Check(bad == 0, "dcs 2.9.32/2.9.33: every FNV check holds at the found RVA (masked where only addresses moved)");
   {
     // Review L7: an NGModel.dll that is neither 2.9.32 (PE header) nor 2.9.31 (drawShadow's bytes) is unknown, and
     // the material's texture handles are then refused (TexN 0, Tex a row of -1) instead of read at a guessed offset.
@@ -303,7 +314,7 @@ bool TestScannedBuild() {
     const auto id = static_cast<hooksig::Id>(i);
     bad += reloc::Rva(id) != expected(i) || !reloc::Scanned(id);
   }
-  Check(bad == 0, "dcs 2.9.32 api: not the analysed build, every RVA by scanning");
+  Check(bad == 0, "dcs 2.9.32/2.9.33 api: not the analysed build, every RVA by scanning");
   ResetResolver(false);
   return true;
 }

@@ -508,6 +508,7 @@ std::string Roles(const World& w) {
 }
 
 void Planner() {
+  NgBuildPin pin;  // fake materials laid out for 2.9.31 (no real-install build leaks in)
   uint8_t* md = LoadBin(L"ModelDesc.dll");
   uint8_t* ng = LoadBin(L"NGModel.dll");
   if (!md || !ng) {
