@@ -6,7 +6,7 @@ $ErrorActionPreference = 'Stop'
 $lane = Join-Path ([IO.Path]::GetTempPath()) ("dcsc-quietlock-test-" + [Guid]::NewGuid().ToString('N').Substring(0, 8))
 New-Item -ItemType Directory -Path $lane | Out-Null
 $saved = @{}
-foreach ($n in 'DCSC_QUIET_LOCK', 'DCSC_PILOT_BUSY', 'DCSC_LOCK_OWNER', 'DCSC_QUIET_WAIT_SEC', 'DCSC_QUIET_POLL_SEC') { $saved[$n] = [Environment]::GetEnvironmentVariable($n) }
+foreach ($n in 'DCSC_QUIET_LOCK', 'DCSC_PILOT_BUSY', 'DCSC_LOCK_OWNER', 'DCSC_QUIET_WAIT_SEC', 'DCSC_QUIET_POLL_SEC', 'DCSC_QUIET_LOCK_TOKEN') { $saved[$n] = [Environment]::GetEnvironmentVariable($n) }
 $env:DCSC_QUIET_LOCK = Join-Path $lane 'quiet.lock'
 $env:DCSC_PILOT_BUSY = Join-Path $lane 'pilot-busy.flag'
 Remove-Item Env:DCSC_LOCK_OWNER -ErrorAction SilentlyContinue
@@ -115,6 +115,93 @@ try {
     $won = @($racers | Wait-Job | Receive-Job | Where-Object { $_ -eq $true }).Count
     $racers | Remove-Job
     Check 'enter: of eight racers exactly one takes a free lock' ($won -eq 1)
+    Clear-Lane
+    # Holding is per token (holder line), not per owner name
+    Clear-Lane
+    Remove-Item Env:DCSC_QUIET_LOCK_TOKEN -ErrorAction SilentlyContinue; $global:DcscQuietLockHeld = @{}
+    $qlScript = Join-Path $PSScriptRoot 'quiet-lock.ps1'
+    $hold = {
+        param($script, $path, $sig, $owner)
+        . $script
+        $t = Enter-QuietLock -What 'job' -Owner $owner -TimeoutSec 0 -LockPath $path
+        "took=$t"
+        $n = 0; while (-not (Test-Path -LiteralPath $sig) -and $n -lt 600) { Start-Sleep -Milliseconds 100; $n++ }
+        "exit=$(Exit-QuietLock -Owner $owner -LockPath $path)"
+    }
+    function Wait-Holder { for ($i = 0; $i -lt 300 -and -not (Get-QuietLockHolder); $i++) { Start-Sleep -Milliseconds 100 }; Get-QuietLockHolder }
+    Check 'enter: free lane, same runspace' ((Enter-QuietLock -What 'w' -Owner 'alpha' -TimeoutSec 0) -eq $true)
+    $lines = @(Get-Content -LiteralPath $env:DCSC_QUIET_LOCK)
+    $h = Get-QuietLockHolder
+    Check 'enter: two lines, the first unchanged for readers, the second the holder' ($lines.Count -eq 2 -and $lines[0] -match '^alpha, w, started \d\d:\d\d, expected 10 min$' -and $lines[1] -match '^holder pid \d+, process started \S+, token [0-9a-f]{32}$')
+    Check 'enter: holder line = this process and the runspace token' ($h.Pid -eq $PID -and $h.Token -eq (Get-QuietLockHeldToken) -and $env:DCSC_QUIET_LOCK_TOKEN -eq $h.Token)
+    Check 'enter: same runspace re-entry = false, file unchanged' ((Enter-QuietLock -What 'again' -Owner 'alpha' -TimeoutSec 0) -eq $false -and (Get-QuietLockHolder).Token -eq $h.Token)
+    Check 'own tokened lock: not foreign (no name needed)' (-not (Test-QuietLockForeign))
+    $threw = $false; try { [void](Enter-QuietLock -What 'x' -Owner 'beta' -TimeoutSec 0) } catch { $threw = $true }
+    Check 'enter: another name in the holder runspace still throws' $threw
+    Check 'exit: same name, another token does not remove it' ((Exit-QuietLock -Owner 'alpha' -LockToken ([Guid]::NewGuid().ToString('N'))) -eq $false -and (Test-Path -LiteralPath $env:DCSC_QUIET_LOCK))
+    Check 'exit: another name with the right token does not remove it' ((Exit-QuietLock -Owner 'beta' -LockToken $h.Token) -eq $false -and (Test-Path -LiteralPath $env:DCSC_QUIET_LOCK))
+    # A child process of the holder inherits the token: its builds and gates count as the holder; it never releases it.
+    $child = & pwsh -NoProfile -Command ". '$qlScript'; Test-QuietLockForeign; Enter-QuietLock -What c -Owner alpha -TimeoutSec 0; Exit-QuietLock -Owner alpha"
+    Check 'child of the holder: not foreign, re-entry false, cannot release' ((@($child) -join ',') -eq 'False,False,False' -and (Get-QuietLockHolder).Token -eq $h.Token)
+    Check 'gate: child of the holder, no DCSC_LOCK_OWNER = 0' ((Invoke-Gate @('--test-dir', 'x', '-L', 'alone')) -eq 0)
+    $saveTok = $env:DCSC_QUIET_LOCK_TOKEN; $env:DCSC_LOCK_OWNER = 'alpha'; Remove-Item Env:DCSC_QUIET_LOCK_TOKEN
+    $other = & pwsh -NoProfile -Command ". '$qlScript'; Test-QuietLockForeign; try { Enter-QuietLock -What c -Owner alpha -TimeoutSec 0 } catch { 'THREW' }; Exit-QuietLock -Owner alpha"
+    Check 'another process, same DCSC_LOCK_OWNER, no token: foreign, enter throws, exit false' ((@($other) | Where-Object { $_ -notmatch 'waits' }) -join ',' -eq 'True,THREW,False' -and (Get-QuietLockHolder).Token -eq $h.Token)
+    $env:DCSC_QUIET_WAIT_SEC = '0'
+    Check 'gate: same DCSC_LOCK_OWNER without the token = 4' ((Invoke-Gate @('--test-dir', 'x')) -eq 4)
+    Remove-Item Env:DCSC_QUIET_WAIT_SEC, Env:DCSC_LOCK_OWNER; $env:DCSC_QUIET_LOCK_TOKEN = $saveTok
+    # explicit token: another runspace that was given it re-enters
+    $tj = Start-ThreadJob -ArgumentList $qlScript, $env:DCSC_QUIET_LOCK, $h.Token -ScriptBlock { param($s, $p, $t) . $s; Enter-QuietLock -What 'x' -Owner 'alpha' -TimeoutSec 0 -LockPath $p -LockToken $t }
+    Check 'enter: explicit -LockToken in another runspace = re-entry (false)' (($tj | Wait-Job | Receive-Job) -eq $false)
+    $tj | Remove-Job
+    Check 'exit: the holder runspace removes it and restores the token variable' ((Exit-QuietLock -Owner 'alpha') -eq $true -and -not (Test-Path -LiteralPath $env:DCSC_QUIET_LOCK) -and -not $env:DCSC_QUIET_LOCK_TOKEN -and -not (Get-QuietLockHeldToken))
+    # Two background jobs (separate processes) under the same owner name: only the first holds it.
+    Clear-Lane
+    $sig = Join-Path $lane 'release.sig'
+    $j1 = Start-Job -ScriptBlock $hold -ArgumentList $qlScript, $env:DCSC_QUIET_LOCK, $sig, 'agentx'
+    $h1 = Wait-Holder
+    $j2 = Start-Job -ArgumentList $qlScript, $env:DCSC_QUIET_LOCK -ScriptBlock { param($s, $p) . $s; Test-QuietLockForeign 'agentx' $p; try { Enter-QuietLock -What 'job2' -Owner 'agentx' -TimeoutSec 0 -LockPath $p } catch { 'THREW' }; Exit-QuietLock -Owner 'agentx' -LockPath $p }
+    $r2 = @($j2 | Wait-Job -Timeout 120 | Receive-Job 6> $null) -join ','
+    $j2 | Remove-Job -Force
+    Check 'two processes, same owner name: the second is foreign, cannot enter, cannot release' ($h1 -and $h1.Pid -ne $PID -and $r2 -eq 'True,THREW,False' -and (Get-QuietLockHolder).Token -eq $h1.Token)
+    $env:DCSC_LOCK_OWNER = 'agentx'
+    Check 'same name in this process: foreign while another process holds it' (Test-QuietLockForeign)
+    Remove-Item Env:DCSC_LOCK_OWNER
+    New-Item -ItemType File -Path $sig | Out-Null
+    $r1 = @($j1 | Wait-Job -Timeout 120 | Receive-Job) -join ','
+    $j1 | Remove-Job -Force
+    Check 'two processes: the first took it and released it' ($r1 -eq 'took=True,exit=True' -and -not (Test-Path -LiteralPath $env:DCSC_QUIET_LOCK))
+    Remove-Item -LiteralPath $sig -Force
+    # Two thread jobs (one process, sibling runspaces; the token variable is shared): only the first holds it.
+    $t1 = Start-ThreadJob -ScriptBlock $hold -ArgumentList $qlScript, $env:DCSC_QUIET_LOCK, $sig, 'agentx'
+    $h1 = Wait-Holder
+    $t2 = Start-ThreadJob -ArgumentList $qlScript, $env:DCSC_QUIET_LOCK -ScriptBlock { param($s, $p) . $s; Test-QuietLockForeign 'agentx' $p; try { Enter-QuietLock -What 'job2' -Owner 'agentx' -TimeoutSec 0 -LockPath $p } catch { 'THREW' }; Exit-QuietLock -Owner 'agentx' -LockPath $p }
+    $r2 = @($t2 | Wait-Job -Timeout 60 | Receive-Job 6> $null) -join ','
+    $t2 | Remove-Job -Force
+    Check 'two thread jobs, same owner name: the second is foreign, cannot enter, cannot release' ($h1 -and $h1.Pid -eq $PID -and $env:DCSC_QUIET_LOCK_TOKEN -eq $h1.Token -and $r2 -eq 'True,THREW,False' -and (Get-QuietLockHolder).Token -eq $h1.Token)
+    Check 'thread jobs: exit from this runspace (same name, shared token variable) does not remove it' ((Exit-QuietLock -Owner 'agentx') -eq $false -and (Test-Path -LiteralPath $env:DCSC_QUIET_LOCK))
+    New-Item -ItemType File -Path $sig | Out-Null
+    $r1 = @($t1 | Wait-Job -Timeout 60 | Receive-Job) -join ','
+    $t1 | Remove-Job -Force
+    Check 'thread jobs: the first took it and released it' ($r1 -eq 'took=True,exit=True' -and -not (Test-Path -LiteralPath $env:DCSC_QUIET_LOCK))
+    Remove-Item -LiteralPath $sig -Force; Remove-Item Env:DCSC_QUIET_LOCK_TOKEN -ErrorAction SilentlyContinue
+    # Stale: the holder process is gone, or its PID was reused by a process started at another time
+    Clear-Lane
+    $dead = Start-Process -FilePath (Get-Process -Id $PID).Path -ArgumentList '-NoProfile', '-Command', 'exit' -PassThru -WindowStyle Hidden
+    $dead.WaitForExit()
+    $now = [DateTime]::UtcNow.ToString('o')
+    Set-Lock "ghost, dead job, started 01:00, expected 5 min`nholder pid $($dead.Id), process started $now, token $([Guid]::NewGuid().ToString('N'))"
+    Check 'stale (holder gone): not foreign, no wait' (-not (Test-QuietLockForeign 'someone') -and (Wait-QuietLock -What 't' -TimeoutSec 0) -eq 0)
+    Check 'stale (holder gone): enter removes it and takes it' ((Enter-QuietLock -What 'w' -Owner 'beta' -TimeoutSec 0 6> $null) -eq $true -and (Get-QuietLockOwner) -eq 'beta' -and (Get-QuietLockHolder).Pid -eq $PID)
+    [void](Exit-QuietLock -Owner 'beta')
+    Set-Lock "ghost, reused pid, started 01:00, expected 5 min`nholder pid $PID, process started 2001-01-01T00:00:00.0000000Z, token $([Guid]::NewGuid().ToString('N'))"
+    Check 'stale (PID reused): enter takes it' ((Enter-QuietLock -What 'w' -Owner 'beta' -TimeoutSec 0 6> $null) -eq $true -and (Get-QuietLockOwner) -eq 'beta')
+    [void](Exit-QuietLock -Owner 'beta')
+    $alive = (Get-Process -Id $PID).StartTime.ToUniversalTime().ToString('o')
+    Set-Lock "ghost, live, started 01:00, expected 5 min`nholder pid $PID, process started $alive, token $([Guid]::NewGuid().ToString('N'))"
+    $threw = $false; try { [void](Enter-QuietLock -What 'w' -Owner 'ghost' -TimeoutSec 0) } catch { $threw = $true }
+    Check 'live holder, another token, same name: foreign, enter throws, exit false, lock kept' ((Test-QuietLockForeign 'ghost') -and $threw -and (Exit-QuietLock -Owner 'ghost') -eq $false -and (Get-QuietLockOwner) -eq 'ghost')
+    Check 'remove-stale: a live holder''s lock is never removed' ((Remove-StaleQuietLock $env:DCSC_QUIET_LOCK (Get-QuietLockHolder).Token) -eq $false -and (Test-Path -LiteralPath $env:DCSC_QUIET_LOCK))
     Clear-Lane
     # Enter waits like Wait-QuietLock: a foreign lock released within the timeout is then taken.
     Set-Lock 'bench-runner, x'
