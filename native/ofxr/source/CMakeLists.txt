@@ -2525,7 +2525,20 @@ set(XRFG_DCS_ALONE_ONLY_TESTS
         xrfg_layer_triple_deep_steady
         xrfg_layer_triple_deep_jitter
         xrfg_layer_triple_deep_quad
-        xrfg_layer_triple_deep_shrink)
+        xrfg_layer_triple_deep_shrink
+        xrfg_layer_late_skip_on
+        xrfg_layer_late_skip_off
+        xrfg_layer_display_time_deep
+        xrfg_layer_display_time_shallow
+        xrfg_layer_display_time_triple
+        xrfg_layer_frame_records
+        xrfg_layer_frame_records_off
+        xrfg_layer_copy_timers
+        xrfg_layer_copy_timers_off
+        xrfg_bridge_flight_logger_tests
+        xrfg_pair_busy_tests
+        xrfg_gpu_stats_sampler_tests
+        xrfg_cockpit_mask_tests)
 if(TEST xrfg_layer_adaptive_cadence)
     foreach(XRFG_DCS_TEST IN LISTS XRFG_DCS_PACING_TESTS XRFG_DCS_ALONE_ONLY_TESTS)
         if(NOT TEST ${XRFG_DCS_TEST})
