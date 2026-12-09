@@ -178,6 +178,7 @@ std::vector<uint32_t> ReadBuffer(ID3D11Device* dev, ID3D11DeviceContext* ctx, ui
 }
 
 void Run() {
+  NgBuildPin pin;  // fake materials laid out for 2.9.31 (no real-install build leaks in)
   namespace sb = shadowbatch;
   ID3D11Device* dev = nullptr;
   ID3D11DeviceContext* dctx = nullptr;

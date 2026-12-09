@@ -276,6 +276,7 @@ void InitJob(Job& j, World& w, const Tables& t) {
 // Pure tests
 // ---------------------------------------------------------------------------
 void MeshTests() {
+  NgBuildPin pin;  // fake materials laid out for 2.9.31 (no real-install build leaks in)
   World* w = new World;
   w->Init();
   MeshLive a, b;
@@ -332,6 +333,7 @@ void MeshTests() {
 }
 
 void TableTests() {
+  NgBuildPin pin;  // fake materials laid out for 2.9.31 (no real-install build leaks in)
   Tables t;
   Check(AllocTables(t), "shadow rec: tables allocated");
   World* w = new World;
@@ -616,6 +618,7 @@ void StreamTests() {
 }
 
 void JobTests() {
+  NgBuildPin pin;  // fake materials laid out for 2.9.31 (no real-install build leaks in)
   TexFakes fakes;
   World* w = new World;
   w->Init();
@@ -1237,6 +1240,7 @@ void SortSiteTests() {
 }
 
 void DeviceTests(Compiler& comp) {
+  NgBuildPin pin;  // fake materials laid out for 2.9.31 (no real-install build leaks in)
   TexFakes fakes;
   World* w = new World;
   w->Init();
@@ -1442,6 +1446,7 @@ int g_vt18Calls = 0;
 void __fastcall FakeVt18(void*) { ++g_vt18Calls; }
 
 void TextureJobTests() {
+  NgBuildPin pin;  // fake materials laid out for 2.9.31 (no real-install build leaks in)
   TexFakes fakes;
   World* w = new World;
   w->Init();
@@ -1751,6 +1756,7 @@ void TextureJobTests() {
 // untextured casters, DCS's loop over the exec list
 // ---------------------------------------------------------------------------
 void DeviceMultiTests(Compiler& comp) {
+  NgBuildPin pin;  // fake materials laid out for 2.9.31 (no real-install build leaks in)
   TexFakes fakes;
   World* w = new World;
   w->Init();
@@ -2149,6 +2155,7 @@ bool R61Faults(const void* p) {  // reading p faults (what PreOne+0x91 did with 
 }
 
 void RestartF10Tests() {
+  NgBuildPin pin;  // fake materials laid out for 2.9.31 (no real-install build leaks in)
   TexFakes fakes;
   World* w = new World;
   w->Init();

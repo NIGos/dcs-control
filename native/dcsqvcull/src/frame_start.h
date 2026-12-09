@@ -551,6 +551,12 @@ int VisBuildOf(uint8_t* vis) {
     if (nt->FileHeader.TimeDateStamp == kVisBuilds[b].stamp &&
         gpt::CodeMatches(vis + kVisBuilds[b].instLeaRva, kVisBuilds[b].instLea, sizeof(kVisBuilds[b].instLea)))
       return b;
+  // DCS 2.9.33.31054 (PE 0x6b127d20): 2.9.32's column. The getter's lea, the four OpenXR trampolines, the xrEndFrame /
+  // xrLocateViews trampolines and the OpenXR vt[9] / vt[10] slots are 2.9.32's, byte for byte (checked offline
+  // 2026-12-10); the lea is still checked here and every caller checks its own trampoline bytes.
+  if (nt->FileHeader.TimeDateStamp == 0x6b127d20u &&
+      gpt::CodeMatches(vis + kVisBuilds[2].instLeaRva, kVisBuilds[2].instLea, sizeof(kVisBuilds[2].instLea)))
+    return 2;
   return -1;
 }
 struct Tramp {

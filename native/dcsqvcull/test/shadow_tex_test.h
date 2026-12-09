@@ -388,6 +388,7 @@ void Run() {
   // skipped member's sets always equal its leader's.
   {
     using namespace stx;
+    NgBuildPin pin;  // fake materials laid out for 2.9.31 (no real-install build leaks in)
     auto* a = new Scene;
     auto* c = new Scene;
     const int64_t handles[4] = {0, 1, -1, 2};
