@@ -5120,6 +5120,7 @@ void TestPipeline() {
   Rel(defDsv), Rel(defTex), Rel(ckDss), Rel(cbA), Rel(cbB), Rel(cbC);
   Rel(litRtv), Rel(litTex), Rel(litVs), Rel(litPs), Rel(addBlend), Rel(maxBlend), Rel(noDepth), Rel(fxCb);
   Rel(ldrRtv), Rel(ldrTex);
+  SettleGpu(dev, imm);
   Rel(g_c), Rel(imm);
   const ULONG last = dev->Release();
   Check(last == 0, "cockpit ipd pipeline: no D3D reference leaked (device released to 0)");

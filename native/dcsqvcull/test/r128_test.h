@@ -339,6 +339,7 @@ ULONG ReleaseRig(Rig& r) {
   }
   if (fixdepth::g_passDsv) rel(fixdepth::g_passDsv);  // the last G-buffer pass's pick (released at the next one)
   if (fixdepth::g_passMv) rel(fixdepth::g_passMv);
+  SettleGpu(r.dev, r.imm);
   rel(r.c), rel(r.imm);
   const ULONG last = r.dev->Release();
   r.dev = nullptr;

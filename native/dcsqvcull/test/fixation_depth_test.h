@@ -1181,6 +1181,7 @@ void TestPipeline() {
   g_depthName.clear();
   g_gridName.clear();
   g_gridOn = false;
+  SettleGpu(dev, imm);
   Rel(c), Rel(imm);
   const ULONG last = dev->Release();
   Check(last == 0, "fixdepth: no D3D reference leaked (device released to 0)");

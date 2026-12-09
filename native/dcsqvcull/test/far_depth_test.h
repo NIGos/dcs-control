@@ -2085,6 +2085,7 @@ void TestPipeline() {
   if (gview) UnmapViewOfFile(gview);
   if (gm) CloseHandle(gm);
   g_qvDevice = nullptr;
+  SettleGpu(dev, imm);
   Rel(c), Rel(imm);
   const ULONG last = dev->Release();
   Check(last == 0, "far depth: no D3D reference leaked (device released to 0)");
@@ -2191,6 +2192,7 @@ void TestRealLayer() {
             "far depth real layer: push round trips: null/short -> 0, valid without a session -> 5 (not wanted), no "
             "reference kept; Release(any generation) harmless");
       Rel(t);
+      SettleGpu(dev, c);
       c->Release();
       Check(dev->Release() == 0, "far depth real layer: no reference to our device left in the layer");
     }

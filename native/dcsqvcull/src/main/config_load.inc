@@ -302,6 +302,8 @@ void LoadConfig(bool initial) {
     const int ls = static_cast<int>(GetPrivateProfileIntW(L"D3D", L"SubmitThreadLogSec", 10, ini.c_str()));
     c.submitThreadLogSec = ls <= 0 ? 0 : ls < 2 ? 2 : ls > 3600 ? 3600 : ls;
   }
+  c.submitThreadPause = GetPrivateProfileIntW(L"D3D", L"SubmitThreadPause", 0, ini.c_str()) != 0 ? 1 : 0;  // live: pause / resume the submit window
+  c.mtLockBench = GetPrivateProfileIntW(L"D3D", L"MtLockBench", 0, ini.c_str()) != 0 ? 1 : 0;  // live: the d3d11 lock probe (measure only)
   c.smallRt2Timing = GetPrivateProfileIntW(L"D3D", L"SmallRt2Timing", 0, ini.c_str()) != 0;  // small RT 2 scopes (measure only)
   {
     const int ls = static_cast<int>(GetPrivateProfileIntW(L"D3D", L"SmallExactLogSec", 0, ini.c_str()));
