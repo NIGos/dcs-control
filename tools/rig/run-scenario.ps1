@@ -953,7 +953,7 @@ try {
   while (Get-Process cl, link, MSBuild, ninja, ctest -ErrorAction SilentlyContinue) { Write-Host 'a build or test is running: waiting'; Start-Sleep 20 }
   if (-not $NoLock) {
   # Atomic take (creates artifacts\.lane when a fresh clone or worktree has none); DCSC_LOCK_OWNER wins over the name. $lockMine stays false when the lock was already ours.
-  $lockMine = Enter-QuietLock -What "rig scenario $($sc.name) (live flight, run-scenario.ps1)" -Owner 'rig-scenario' -ExpectedMinutes ([int](($options.Count * $(if ($FlyArms) { $FlyArms.Count } else { 1 }) * ([double]$sc.seconds + 150) + 240) / 60) + 1) -TimeoutSec 0 -LockPath $Lock
+  $lockMine = Enter-QuietLock -What "rig scenario $($sc.name) (live flight, run-scenario.ps1)" -Owner 'rig-scenario' -ExpectedMinutes ([int](($options.Count * $(if ($FlyArms) { $FlyArms.Count } else { 1 }) * ([double]$sc.seconds + 150) + 240) / 60) + 1) -TimeoutSec 3600 -PollSec 20 -LockPath $Lock   # waits for builds' and tests' shared holds to end (writers first)
   }
   Note "==== scenario $($sc.name), arm $($armDef.name), flights $($options.Count); quiet lock held"
   foreach ($n in $StateFiles) { $to = Join-Path $snapshot $n; [IO.Directory]::CreateDirectory((Split-Path $to -Parent)) | Out-Null; Copy-Item -LiteralPath (Join-Path $State $n) -Destination $to -Force }

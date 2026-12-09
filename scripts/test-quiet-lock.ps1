@@ -6,7 +6,7 @@ $ErrorActionPreference = 'Stop'
 $lane = Join-Path ([IO.Path]::GetTempPath()) ("dcsc-quietlock-test-" + [Guid]::NewGuid().ToString('N').Substring(0, 8))
 New-Item -ItemType Directory -Path $lane | Out-Null
 $saved = @{}
-foreach ($n in 'DCSC_QUIET_LOCK', 'DCSC_PILOT_BUSY', 'DCSC_LOCK_OWNER', 'DCSC_QUIET_WAIT_SEC', 'DCSC_QUIET_POLL_SEC', 'DCSC_QUIET_LOCK_TOKEN') { $saved[$n] = [Environment]::GetEnvironmentVariable($n) }
+foreach ($n in 'DCSC_QUIET_LOCK', 'DCSC_PILOT_BUSY', 'DCSC_LOCK_OWNER', 'DCSC_QUIET_WAIT_SEC', 'DCSC_QUIET_POLL_SEC', 'DCSC_QUIET_LOCK_TOKEN', 'DCSC_QUIET_SHARED_TOKEN', 'DCSC_SHARED_MAX', 'DCSC_QUIET_MODE', 'DCSC_BUILD_JOBS') { $saved[$n] = [Environment]::GetEnvironmentVariable($n) }
 $env:DCSC_QUIET_LOCK = Join-Path $lane 'quiet.lock'
 $env:DCSC_PILOT_BUSY = Join-Path $lane 'pilot-busy.flag'
 Remove-Item Env:DCSC_LOCK_OWNER -ErrorAction SilentlyContinue
@@ -15,7 +15,7 @@ function Check([string]$Name, [bool]$Ok) {
     if ($Ok) { $script:pass++ } else { $script:fail++; Write-Host "FAIL $Name" }
 }
 function Set-Lock([string]$Text) { Set-Content -LiteralPath $env:DCSC_QUIET_LOCK -Value $Text -Encoding utf8 }
-function Clear-Lane { Remove-Item -LiteralPath $env:DCSC_QUIET_LOCK, $env:DCSC_PILOT_BUSY -Force -ErrorAction SilentlyContinue }
+function Clear-Lane { Remove-Item -LiteralPath $env:DCSC_QUIET_LOCK, $env:DCSC_PILOT_BUSY, ($env:DCSC_QUIET_LOCK + '.pending'), (Join-Path $lane 'shared') -Recurse -Force -ErrorAction SilentlyContinue }
 $gate = Join-Path $PSScriptRoot 'quiet-lock-gate.ps1'
 function Invoke-Gate([string[]]$GateArgs) {
     & pwsh -NoProfile -File $gate @GateArgs *> $null
@@ -220,7 +220,10 @@ try {
 
     # Test-TimingAllowed
     Clear-Lane
-    Check 'quiet lane: timing allowed' (Test-TimingAllowed 't')
+    Check 'quiet lane: timing allowed, and it takes the exclusive lock' ((Test-TimingAllowed 't') -and (Get-QuietLockOwner) -eq 'timing' -and (Get-QuietLockHolder).Pid -eq $PID)
+    Check 'timing allowed: a second call in the holder needs nothing new' ((Test-TimingAllowed 't') -and (Get-QuietLockHolder).Token -eq (Get-QuietLockHeldToken))
+    Exit-QuietAuto
+    Check 'Exit-QuietAuto: the timing lock is released' (-not (Test-Path -LiteralPath $env:DCSC_QUIET_LOCK))
     New-Item -ItemType File -Path $env:DCSC_PILOT_BUSY | Out-Null
     Check 'pilot busy: timing refused' (-not (Test-TimingAllowed 't'))
     Check 'pilot busy: refused even for the lock owner' (-not (Test-TimingAllowed 't' 'bench-runner'))
@@ -295,6 +298,216 @@ try {
     Clear-Lane
     $r = & pwsh -NoProfile -Command ". '$(Join-Path $PSScriptRoot 'build-jobs.ps1')'; Get-BuildJobs"
     Check 'Get-BuildJobs: no lock = job count' (($r | Select-Object -Last 1) -match '^\d+$')
+
+    # ---- Two levels: shared holds (compiles, functional tests) and the exclusive lock (timing) -----------------------
+    Clear-Lane
+    Remove-Item Env:DCSC_QUIET_LOCK_TOKEN, Env:DCSC_QUIET_SHARED_TOKEN, Env:DCSC_LOCK_OWNER, Env:DCSC_SHARED_MAX, Env:DCSC_QUIET_MODE -ErrorAction SilentlyContinue
+    $global:DcscQuietLockHeld = @{}; $global:DcscQuietSharedHeld = @{}
+    $L = $env:DCSC_QUIET_LOCK
+    $sdir = Join-Path $lane 'shared'; $pend = $L + '.pending'
+    function Wait-Until([scriptblock]$Cond, [int]$Sec = 30) { for ($i = 0; $i -lt $Sec * 10; $i++) { if (& $Cond) { return $true }; Start-Sleep -Milliseconds 100 }; return [bool](& $Cond) }
+    function Wait-Sleep([int]$Sec) { Start-Sleep -Seconds $Sec; $true }
+    function Clear-TokenEnv { Remove-Item Env:DCSC_QUIET_LOCK_TOKEN, Env:DCSC_QUIET_SHARED_TOKEN -ErrorAction SilentlyContinue }
+    function Get-Live { @(Get-QuietSharedHolds $L -AliveOnly).Count }
+    # A holder in its own runspace (a thread job: same PID, its own token) until its signal file appears.
+    $sharedJob = {
+        param($script, $path, $sig, $timeout)
+        . $script
+        try { $t = Enter-QuietShared -What "job $(Split-Path -Leaf $sig)" -LockPath $path -TimeoutSec $timeout -PollSec 1 6> $null; "took=$t" } catch { 'THREW'; return }
+        "at=$([DateTime]::UtcNow.Ticks)"
+        $n = 0; while (-not (Test-Path -LiteralPath $sig) -and $n -lt 1200) { Start-Sleep -Milliseconds 100; $n++ }
+        "exit=$(Exit-QuietShared -LockPath $path)"
+    }
+    $exclJob = {
+        param($script, $path, $sig, $owner, $timeout)
+        . $script
+        try { $t = Enter-QuietLock -What 'timing job' -Owner $owner -LockPath $path -TimeoutSec $timeout -PollSec 1 6> $null; "took=$t" } catch { 'THREW'; return }
+        "at=$([DateTime]::UtcNow.Ticks)"
+        $n = 0; while (-not (Test-Path -LiteralPath $sig) -and $n -lt 1200) { Start-Sleep -Milliseconds 100; $n++ }
+        "exit=$(Exit-QuietLock -Owner $owner -LockPath $path)"
+    }
+    function Start-Holder([string]$Kind, [string]$Name, [int]$Timeout = 60) {
+        $sig = Join-Path $lane "$Name.sig"
+        if ($Kind -eq 'shared') { Start-ThreadJob -ScriptBlock $sharedJob -ArgumentList $qlScript, $L, $sig, $Timeout }
+        else { Start-ThreadJob -ScriptBlock $exclJob -ArgumentList $qlScript, $L, $sig, $Name, $Timeout }
+    }
+    function Stop-Holder([string]$Name) { New-Item -ItemType File -Path (Join-Path $lane "$Name.sig") -Force | Out-Null }
+    function Get-Out($Job) { @($Job | Wait-Job -Timeout 90 | Receive-Job) }
+
+    # three shared holds at once; the fourth waits
+    $s1 = Start-Holder shared s1; $s2 = Start-Holder shared s2; $s3 = Start-Holder shared s3
+    Check 'shared: three holds at once (default DCSC_SHARED_MAX 3)' (Wait-Until { (Get-Live) -eq 3 })
+    Check 'shared: each hold is its own file with a holder line' (@(Get-ChildItem -LiteralPath $sdir -Filter '*.lock').Count -eq 3 -and @(Get-QuietSharedHolds $L | Where-Object { $_.Line -match '^build, job s\d\.sig \(shared\), started \d\d:\d\d$' }).Count -eq 3)
+    Check 'shared: no exclusive file, so the rig readers see a free lock' (-not (Test-Path -LiteralPath $L))
+    $threw = $false; try { [void](Enter-QuietShared -What 'fourth' -TimeoutSec 0) } catch { $threw = $_.Exception.Message -match 'shared slot' }
+    Check 'shared: the fourth waits (timeout 0: throws, names the slots)' ($threw -and (Get-Live) -eq 3)
+    Check 'shared: a wait that ended leaves no waiting file' (@(Get-ChildItem -LiteralPath $sdir -Filter '*.wait').Count -eq 0)
+    $s4 = Start-Holder shared s4
+    Check 'shared: the fourth registers as waiting' (Wait-Until { @(Get-ChildItem -LiteralPath $sdir -Filter '*.wait').Count -eq 1 })
+    Stop-Holder s1
+    Check 'shared: a slot freed lets the fourth in' (Wait-Until { (Get-Live) -eq 3 -and @(Get-ChildItem -LiteralPath $sdir -Filter '*.wait').Count -eq 0 -and $s4.State -eq 'Running' -and (@($s4 | Receive-Job -Keep) -contains 'took=True') })
+    Check 'shared: the first released its own file' ((Get-Out $s1)[-1] -eq 'exit=True')
+    $env:DCSC_SHARED_MAX = '4'
+    Check 'DCSC_SHARED_MAX=4: a fourth starts now' ((Enter-QuietShared -What 'fourth' -TimeoutSec 0) -eq $true -and (Get-Live) -eq 4)
+    Check 'shared: this runspace again = no second hold (false)' ((Enter-QuietShared -What 'again' -TimeoutSec 0) -eq $false -and (Get-Live) -eq 4)
+    Check 'shared: DCSC_QUIET_SHARED_TOKEN set for children' ($env:DCSC_QUIET_SHARED_TOKEN -eq $global:DcscQuietSharedHeld[(Get-QuietLockKey $L)].Token)
+    $child = & pwsh -NoProfile -Command ". '$qlScript'; Enter-QuietShared -What child -TimeoutSec 0; @(Get-QuietSharedHolds -AliveOnly).Count"
+    Check 'shared: a child process of a holder is inside its hold (false, no fifth file)' ((@($child) -join ',') -eq 'False,4')
+    $myShared = $global:DcscQuietSharedHeld[(Get-QuietLockKey $L)].Token
+    Check 'shared: exit releases this runspace''s hold and its token variable' ((Exit-QuietShared) -eq $true -and (Get-Live) -eq 3 -and $env:DCSC_QUIET_SHARED_TOKEN -ne $myShared -and -not $global:DcscQuietSharedHeld[(Get-QuietLockKey $L)])
+    Remove-Item Env:DCSC_SHARED_MAX
+    # Job division: (logical - 2) / active shared holds, at least 4, never above the undivided count
+    Check 'jobs: one hold = logical - 2' ((Get-QuietJobCount 16 1) -eq 14 -and (Get-QuietJobCount 16 0) -eq 14 -and (Get-QuietJobCount 2 1) -eq 1)
+    Check 'jobs: divided by the holds' ((Get-QuietJobCount 16 2) -eq 7 -and (Get-QuietJobCount 32 3) -eq 10)
+    Check 'jobs: at least 4' ((Get-QuietJobCount 16 3) -eq 4 -and (Get-QuietJobCount 16 5) -eq 4)
+    Check 'jobs: never above logical - 2 on a small PC' ((Get-QuietJobCount 4 3) -eq 2)
+    Stop-Holder s2
+    [void](Wait-Until { (Get-Live) -eq 2 })
+    Clear-TokenEnv
+    $r = & pwsh -NoProfile -Command ". '$(Join-Path $PSScriptRoot 'build-jobs.ps1')'; Get-BuildJobs 6> `$null; @(Get-QuietSharedHolds -AliveOnly).Count"
+    Check 'Get-BuildJobs: takes a shared hold and divides the jobs by the holds (2 others + its own)' ((@($r) -join ',') -eq "$(Get-QuietJobCount ([Environment]::ProcessorCount) 3),3")
+    Check 'Get-BuildJobs: its hold ends with its process' (Wait-Until { (Get-Live) -eq 2 } 10)
+    $env:DCSC_BUILD_JOBS = '5'
+    $r = & pwsh -NoProfile -Command ". '$(Join-Path $PSScriptRoot 'build-jobs.ps1')'; Get-BuildJobs"
+    Check 'Get-BuildJobs: DCSC_BUILD_JOBS still wins' (($r | Select-Object -Last 1) -eq '5')
+    Remove-Item Env:DCSC_BUILD_JOBS
+
+    # Writers first: an exclusive request stops new shared holds and waits for the running ones (s3, s4)
+    $e1 = Start-Holder exclusive ex1
+    Check 'exclusive request: pending file while shared holds run, no lock yet' ((Wait-Until { Test-Path -LiteralPath $pend }) -and -not (Test-Path -LiteralPath $L))
+    $threw = $false; try { [void](Enter-QuietShared -What 'late build' -TimeoutSec 0) } catch { $threw = $_.Exception.Message -match 'exclusive request' }
+    Check 'exclusive request pending: a new shared hold does not start' ($threw -and (Get-Live) -eq 2)
+    Stop-Holder s3
+    Check 'exclusive request: still waits for the last shared hold' ((Wait-Until { (Get-Live) -eq 1 }) -and (Wait-Sleep 2) -and -not (Test-Path -LiteralPath $L))
+    Stop-Holder s4
+    Check 'exclusive request: takes the lock once the shared holds ended, pending gone' ((Wait-Until { Test-Path -LiteralPath $L }) -and (Get-QuietLockOwner) -eq 'ex1' -and -not (Test-Path -LiteralPath $pend))
+    Check 'shared holders released their files' ((Get-Out $s2)[-1] -eq 'exit=True' -and (Get-Out $s3)[-1] -eq 'exit=True' -and (Get-Out $s4)[-1] -eq 'exit=True')
+    $threw = $false; try { [void](Enter-QuietShared -What 'build' -TimeoutSec 0) } catch { $threw = $true }
+    $threw2 = $false; try { [void](Enter-QuietLock -What 'other timing' -Owner 'other' -TimeoutSec 0) } catch { $threw2 = $true }
+    Check 'exclusive held: no shared hold and no other exclusive lock' ($threw -and $threw2 -and (Get-Live) -eq 0 -and (Get-QuietLockOwner) -eq 'ex1' -and -not (Test-Path -LiteralPath $pend))
+    $env:DCSC_QUIET_WAIT_SEC = '0'; Clear-TokenEnv
+    Check 'exclusive held: the msvc.cmd gate refuses a plain ctest (4)' ((Invoke-Gate @('--dcsc-hold', '--test-dir', 'x')) -eq 4)
+    Remove-Item Env:DCSC_QUIET_WAIT_SEC
+    Stop-Holder ex1
+    Check 'exclusive: released by its holder' ((Get-Out $e1)[-1] -eq 'exit=True' -and -not (Test-Path -LiteralPath $L))
+    Clear-Lane; Clear-TokenEnv
+    # Inside the exclusive lock: shared requests need nothing (own token, a child with the token, a hand-written lock by name)
+    [void](Enter-QuietLock -What 'timing' -Owner 'alpha' -TimeoutSec 0)
+    Check 'own exclusive: Enter-QuietShared = false, no shared file' ((Enter-QuietShared -What 'b' -TimeoutSec 0) -eq $false -and @(Get-ChildItem -LiteralPath $sdir -ErrorAction SilentlyContinue).Count -eq 0)
+    $child = & pwsh -NoProfile -Command ". '$qlScript'; Enter-QuietShared -What child -TimeoutSec 0; @(Get-QuietSharedHolds).Count"
+    Check 'own exclusive: a child process (token) needs no shared hold' ((@($child) -join ',') -eq 'False,0')
+    Check 'own exclusive: gate --dcsc-hold for the holder''s child = 0, nothing taken' ((Invoke-Gate @('--dcsc-hold', '--test-dir', 'x', '-L', 'alone')) -eq 0 -and (Get-Live) -eq 0 -and (Get-QuietLockHolder).Pid -eq $PID)
+    [void](Exit-QuietLock -Owner 'alpha')
+    Set-Lock 'bench-runner, OFXR pacing, started 19:40, 30 min'
+    $threw = $false; try { [void](Enter-QuietShared -What 'b' -TimeoutSec 0) } catch { $threw = $true }
+    Check 'hand-written exclusive lock: shared waits' $threw
+    Check 'hand-written exclusive lock, DCSC_LOCK_OWNER / -LockOwner of its owner: inside it (false)' ((Enter-QuietShared -What 'b' -TimeoutSec 0 -LockOwner 'bench-runner') -eq $false -and (Get-Live) -eq 0)
+    $r = & pwsh -NoProfile -Command "`$LockOwner = 'bench-runner'; . '$(Join-Path $PSScriptRoot 'build-jobs.ps1')'; Get-BuildJobs; @(Get-QuietSharedHolds).Count"
+    Check 'Get-BuildJobs under a hand-written lock of its -LockOwner: full job count, no shared hold' ((@($r) -join ',') -eq "$(Get-QuietJobCount ([Environment]::ProcessorCount) 1),0")
+    Clear-Lane
+    # Upgrade: a shared holder that asks for the exclusive lock gives its shared hold up first (no self-deadlock)
+    [void](Enter-QuietShared -What 'build' -TimeoutSec 0)
+    Check 'upgrade: shared hold -> exclusive lock at once, shared file gone' ((Enter-QuietLock -What 'pacing' -Owner 'up' -TimeoutSec 0 6> $null) -eq $true -and (Get-Live) -eq 0 -and -not $global:DcscQuietSharedHeld[(Get-QuietLockKey $L)])
+    [void](Exit-QuietLock -Owner 'up')
+    [void](Enter-QuietShared -What 'build' -TimeoutSec 0)
+    $child = & pwsh -NoProfile -Command ". '$qlScript'; Enter-QuietLock -What c -Owner kid -TimeoutSec 0 6> `$null; @(Get-QuietSharedHolds).Count; Exit-QuietLock -Owner kid"
+    Check 'upgrade from a child process: the inherited shared hold is given up, the child takes exclusive' ((@($child) -join ',') -eq 'True,0,True')
+    Check 'upgrade: the parent''s next shared request takes a new hold' ((Enter-QuietShared -What 'build again' -TimeoutSec 0) -eq $true -and (Get-Live) -eq 1)
+    [void](Exit-QuietShared)
+    Clear-Lane
+    # No starvation the other way: a shared requester already waiting goes before a later exclusive request
+    Clear-TokenEnv; Set-Lock 'bench-runner, x'
+    $w = Start-Holder shared w1
+    [void](Wait-Until { @(Get-ChildItem -LiteralPath $sdir -Filter '*.wait' -ErrorAction SilentlyContinue).Count -eq 1 })
+    Start-Sleep -Milliseconds 200
+    $e2 = Start-Holder exclusive ex2
+    Start-Sleep -Seconds 2
+    Check 'fairness: a later exclusive request does not jump the waiting build (no pending file)' (-not (Test-Path -LiteralPath $pend))
+    Remove-Item -LiteralPath $L
+    Check 'fairness: the waiting build gets in, then the exclusive request is pending' ((Wait-Until { (Get-Live) -eq 1 }) -and (Wait-Until { Test-Path -LiteralPath $pend }) -and -not (Test-Path -LiteralPath $L))
+    Stop-Holder w1
+    Check 'fairness: then the exclusive request takes the lock' (Wait-Until { (Get-QuietLockOwner) -eq 'ex2' })
+    $ow = Get-Out $w; Stop-Holder ex2; $oe = Get-Out $e2
+    $tw = [long](($ow | Where-Object { $_ -like 'at=*' }) -replace 'at=', ''); $te = [long](($oe | Where-Object { $_ -like 'at=*' }) -replace 'at=', '')
+    Check 'fairness: order build then timing, both released' ($tw -gt 0 -and $te -gt $tw -and $ow[-1] -eq 'exit=True' -and $oe[-1] -eq 'exit=True' -and -not (Test-Path -LiteralPath $L))
+    Clear-Lane
+    # Stale files: a dead holder's shared hold, pending request or waiting file never blocks anyone
+    $dead = Start-Process -FilePath (Get-Process -Id $PID).Path -ArgumentList '-NoProfile', '-Command', 'exit' -PassThru -WindowStyle Hidden
+    $dead.WaitForExit()
+    New-Item -ItemType Directory -Path $sdir -Force | Out-Null
+    $deadLine = "holder pid $($dead.Id), process started $([DateTime]::UtcNow.ToString('o')), token "
+    Set-Content -LiteralPath (Join-Path $sdir 'a.lock') -Value "ghost, build (shared)`n$deadLine$([Guid]::NewGuid().ToString('N'))"
+    Check 'stale shared hold: not counted' ((Get-Live) -eq 0 -and @(Get-QuietSharedHolds $L).Count -eq 1)
+    Check 'stale shared hold: exclusive does not wait for it and removes it' ((Enter-QuietLock -What 't' -Owner 'alpha' -TimeoutSec 0) -eq $true -and -not (Test-Path -LiteralPath (Join-Path $sdir 'a.lock')))
+    [void](Exit-QuietLock -Owner 'alpha')
+    Set-Content -LiteralPath $pend -Value "ghost, timing (waiting)`n$deadLine$([Guid]::NewGuid().ToString('N'))`npoll 20 s"
+    Check 'stale pending request: shared starts and removes it' ((Enter-QuietShared -What 'b' -TimeoutSec 0) -eq $true -and -not (Test-Path -LiteralPath $pend))
+    [void](Exit-QuietShared)
+    $alive = (Get-Process -Id $PID).StartTime.ToUniversalTime().ToString('o')
+    Set-Content -LiteralPath $pend -Value "ghost, timing (waiting)`nholder pid $PID, process started $alive, token $([Guid]::NewGuid().ToString('N'))`npoll 1 s"
+    $threw = $false; try { [void](Enter-QuietShared -What 'b' -TimeoutSec 0) } catch { $threw = $true }
+    Check 'current pending request (live, touched): shared waits' $threw
+    [IO.File]::SetLastWriteTimeUtc($pend, [DateTime]::UtcNow.AddMinutes(-5))
+    Check 'pending request not touched for 3 polls + 30 s (stuck requester): shared starts' ((Enter-QuietShared -What 'b' -TimeoutSec 0) -eq $true -and -not (Test-Path -LiteralPath $pend))
+    [void](Exit-QuietShared)
+    $wf = Join-Path $sdir 'w.wait'
+    Set-Content -LiteralPath $wf -Value "ghost, build (waiting)`nholder pid $PID, process started $alive, token $([Guid]::NewGuid().ToString('N'))`npoll 1 s"
+    [IO.File]::SetLastWriteTimeUtc($wf, [DateTime]::UtcNow.AddMinutes(-5))
+    Check 'stale waiting file: an exclusive request does not wait for it' ((Enter-QuietLock -What 't' -Owner 'alpha' -TimeoutSec 0) -eq $true -and -not (Test-Path -LiteralPath $wf))
+    [void](Exit-QuietLock -Owner 'alpha')
+    $j = Start-ThreadJob -ArgumentList $qlScript, $L -ScriptBlock { param($s, $p) . $s; $null = Enter-QuietShared -What 'x' -LockPath $p -TimeoutSec 0; 'held' }
+    [void]($j | Wait-Job | Receive-Job); $j | Remove-Job
+    Check 'a shared hold of a live process stays counted' ((Get-Live) -eq 1)
+    Remove-Item -LiteralPath $sdir -Recurse -Force
+    Clear-Lane
+
+    Clear-TokenEnv
+    # Classification (msvc.cmd's gate and build-jobs.ps1)
+    Check 'mode: plain ctest = Shared' ((Get-CtestQuietMode @('--test-dir', 'x', '--output-on-failure')) -eq 'Shared')
+    Check 'mode: -LE bench|^alone$ (exclusion) = Shared' ((Get-CtestQuietMode @('-LE', '"bench|^alone$"', '-E', 'tray')) -eq 'Shared')
+    Check 'mode: -L bench / ^alone$ / --label-regex=pacing = Exclusive' ((Get-CtestQuietMode @('-L', 'bench')) -eq 'Exclusive' -and (Get-CtestQuietMode @('-L', '"^alone$"')) -eq 'Exclusive' -and (Get-CtestQuietMode @('--label-regex=pacing')) -eq 'Exclusive')
+    $env:PUPIL_SHIFT_BENCH = '1'
+    Check 'mode: a *_BENCH switch = Exclusive (ctest and build)' ((Get-CtestQuietMode @('--test-dir', 'x')) -eq 'Exclusive' -and (Get-QuietMode '') -eq 'Exclusive')
+    Check 'mode: an explicit Shared wins over the switch' ((Get-QuietMode 'Shared') -eq 'Shared')
+    Remove-Item Env:PUPIL_SHIFT_BENCH
+    $env:DCSC_QUIET_MODE = 'exclusive'
+    Check 'mode: DCSC_QUIET_MODE=exclusive makes a plain ctest Exclusive' ((Get-CtestQuietMode @('--test-dir', 'x')) -eq 'Exclusive')
+    $env:DCSC_QUIET_MODE = 'Shared'
+    Check 'mode: DCSC_QUIET_MODE=Shared makes -L alone Shared' ((Get-CtestQuietMode @('-L', 'alone')) -eq 'Shared')
+    $env:DCSC_QUIET_MODE = 'quiet'
+    $threw = $false; try { [void](Get-QuietMode '') } catch { $threw = $true }
+    Check 'mode: an unknown DCSC_QUIET_MODE is refused' $threw
+    Remove-Item Env:DCSC_QUIET_MODE
+    Check 'mode: plain build = Shared' ((Get-QuietMode '') -eq 'Shared')
+    $r = & pwsh -NoProfile -Command "`$QuietMode = 'Exclusive'; . '$(Join-Path $PSScriptRoot 'build-jobs.ps1')'; Get-BuildJobs 6> `$null; (Get-QuietLockHolder).Pid -eq `$PID; @(Get-QuietSharedHolds).Count"
+    Check 'Get-BuildJobs, $QuietMode Exclusive: takes the exclusive lock, full job count, no shared hold' ((@($r) -join ',') -eq "$(Get-QuietJobCount ([Environment]::ProcessorCount) 1),True,0")
+    Clear-Lane
+
+    # msvc.cmd's gate with a hold: shared or exclusive for its parent (cmd.exe), released by --dcsc-release
+    Check 'gate --dcsc-hold plain ctest: 0, a shared hold for the parent' ((Invoke-Gate @('--dcsc-hold', '--test-dir', 'x')) -eq 0 -and @(Get-QuietSharedHolds $L -AliveOnly | Where-Object { $_.Pid -eq $PID }).Count -eq 1 -and -not (Test-Path -LiteralPath $L))
+    Check 'gate --dcsc-release: the parent''s hold is gone' ((Invoke-Gate @('--dcsc-release')) -eq 0 -and (Get-Live) -eq 0)
+    Check 'gate --dcsc-hold -L alone: 0, the exclusive lock for the parent' ((Invoke-Gate @('--dcsc-hold', '--test-dir', 'x', '-L', 'alone')) -eq 0 -and (Get-QuietLockHolder).Pid -eq $PID -and (Get-QuietLockOwner) -eq 'ctest' -and (Get-Live) -eq 0)
+    Check 'gate --dcsc-release: the parent''s exclusive lock is gone' ((Invoke-Gate @('--dcsc-release')) -eq 0 -and -not (Test-Path -LiteralPath $L))
+    New-Item -ItemType File -Path $env:DCSC_PILOT_BUSY | Out-Null
+    Check 'gate --dcsc-hold -L bench, pilot busy: 3, nothing taken' ((Invoke-Gate @('--dcsc-hold', '-L', 'bench')) -eq 3 -and -not (Test-Path -LiteralPath $L))
+    Check 'gate --dcsc-hold plain ctest, pilot busy: 0 (functional tests run)' ((Invoke-Gate @('--dcsc-hold', '--test-dir', 'x')) -eq 0)
+    [void](Invoke-Gate @('--dcsc-release'))
+    Remove-Item -LiteralPath $env:DCSC_PILOT_BUSY
+    $env:DCSC_SHARED_MAX = '1'; $env:DCSC_QUIET_WAIT_SEC = '0'
+    $j = Start-Holder shared full1
+    [void](Wait-Until { (Get-Live) -eq 1 }); Clear-TokenEnv
+    Check 'gate --dcsc-hold, shared slots full, no wait: 4' ((Invoke-Gate @('--dcsc-hold', '--test-dir', 'x')) -eq 4)
+    Stop-Holder full1; [void](Get-Out $j)
+    Remove-Item Env:DCSC_SHARED_MAX, Env:DCSC_QUIET_WAIT_SEC
+    Clear-Lane
+    $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+    Clear-TokenEnv
+    if (Test-Path -LiteralPath $vswhere) {
+        & cmd /d /c "`"$(Join-Path $PSScriptRoot 'msvc.cmd')`" ctest --version" *> $null
+        Check 'msvc.cmd ctest --version: runs, and its hold is released after the run' ($LASTEXITCODE -eq 0 -and (Get-Live) -eq 0 -and @(Get-ChildItem -LiteralPath $sdir -ErrorAction SilentlyContinue).Count -eq 0 -and -not (Test-Path -LiteralPath $L))
+    } else { Write-Host 'SKIP msvc.cmd ctest --version (no Visual Studio Installer)' }
+    Get-Job | Remove-Job -Force
+    Clear-Lane
 } finally {
     foreach ($n in $saved.Keys) { [Environment]::SetEnvironmentVariable($n, $saved[$n]) }
     Remove-Item -LiteralPath $lane -Recurse -Force -ErrorAction SilentlyContinue

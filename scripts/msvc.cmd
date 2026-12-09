@@ -1,8 +1,10 @@
 @echo off
-rem A ctest run waits for someone else's quiet lock and refuses timing suites while the pilot uses the PC
-rem (scripts/quiet-lock-gate.ps1, docs/DEVELOPING.md "The quiet lock"). DCSC_LOCK_OWNER=<name>: the caller holds the lock.
+rem A ctest run holds the quiet lane while it runs (scripts/quiet-lock-gate.ps1, docs/DEVELOPING.md "The quiet lock"):
+rem a timing run (-L bench|alone|pacing, a *_PERF / *_BENCH switch) the exclusive lock, refused while the pilot uses
+rem the PC; any other ctest a shared hold. Both are this cmd.exe's and end after the run. DCSC_LOCK_OWNER=<name>: the
+rem caller holds a lock written by hand; DCSC_QUIET_MODE=Shared|Exclusive overrides the choice.
 if /i not "%~1"=="ctest" goto :toolset
-pwsh -NoProfile -File "%~dp0quiet-lock-gate.ps1" %*
+pwsh -NoProfile -File "%~dp0quiet-lock-gate.ps1" --dcsc-hold %*
 if errorlevel 1 exit /b %errorlevel%
 :toolset
 setlocal
@@ -19,7 +21,9 @@ rem finds it on PATH ("'vswhere.exe' is not recognized" otherwise).
 endlocal & set "PATH=%PATH%;%ProgramFiles(x86)%\Microsoft Visual Studio\Installer" & call "%VCVARS%" >nul
 if errorlevel 1 exit /b %errorlevel%
 %*
-exit /b %errorlevel%
+set "DCSC_GATE_RC=%errorlevel%"
+if /i "%~1"=="ctest" pwsh -NoProfile -File "%~dp0quiet-lock-gate.ps1" --dcsc-release
+exit /b %DCSC_GATE_RC%
 :novswhere
 echo vswhere.exe not found. Install Visual Studio Build Tools with the C++ x64 toolset. 1>&2
 exit /b 1

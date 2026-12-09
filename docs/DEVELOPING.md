@@ -45,38 +45,46 @@ instead leaves `external\` patched for the other line, and the next build starts
 
 ## The quiet lock
 
-Pacing tests and fps measurements need a quiet machine. Instead of fixed hours there is one lock file,
-`artifacts\.lane\quiet.lock`:
+Timing work needs a quiet machine; builds and functional tests only need not to swamp each other. The lane folder
+`artifacts\.lane` has two levels (`scripts/quiet-lock.ps1`, tests in `scripts/test-quiet-lock.ps1`):
 
-- You need a quiet machine (the pacing suite, a measurement flight): create the file with one line saying who, what,
-  started HH:MM and the expected minutes. Delete it the moment you are done, also after a failure.
-- You are about to start a build, a GPU bench or a test suite: look first. While the file exists, wait (check every
-  20 s), then start. Reading, writing code and analysing logs never wait.
-- Before taking the lock, check that no build or bench is running (`cl.exe`, `link.exe`, MSBuild, `ninja`, `ctest`,
-  the bench executables). If one is, wait for it to end, then take the lock.
-- A lock older than its expected minutes plus 15 is stale: say so in your report and remove it.
+- **Exclusive**, `quiet.lock`: timing suites (OFXR pacing, `ctest -L bench|alone|pacing`, a `*_PERF` / `*_BENCH`
+  switch, the GPU benches) and measurement flights. While it exists nothing else builds
+  or tests. Its first line says who, what, started HH:MM and the expected minutes; the rig reads that line.
+- **Shared**, `shared\<token>.lock`, one file per holder: compiles and functional tests, WARP and GPU-correctness
+  ctests included. Up to 3 run at once (`DCSC_SHARED_MAX`).
+
+Take them with the functions, never by writing the file: `Enter-QuietLock` / `Exit-QuietLock` (exclusive),
+`Enter-QuietShared` / `Exit-QuietShared` (shared). The build scripts do it for you:
+
+- `build-jobs.ps1` takes a shared hold for every build (the exclusive lock when a `*_PERF` / `*_BENCH` switch is set).
+  `msvc.cmd ctest` takes one for the run: exclusive for a timing run, else shared; `Test-TimingAllowed` (OFXR's pacing
+  phase, BinauralCore's A12 re-runs) takes the exclusive lock. `DCSC_QUIET_MODE=Shared|Exclusive`, or `-Mode` on
+  `Get-BuildJobs`, overrides the choice.
+- An exclusive request comes first: it leaves `quiet.lock.pending`, so no new shared hold starts, waits for the running
+  ones to end, then takes the lock. A build that was already waiting goes before a later exclusive request.
+- Inside your own exclusive lock your builds and tests take nothing more: the token reaches child processes
+  (`DCSC_QUIET_LOCK_TOKEN`), and a lock written by hand is yours with `DCSC_LOCK_OWNER=<name>` (or `-LockOwner` on
+  `build-ofxr-djules75.ps1` and `build-binaural.ps1`). A build that asks for the exclusive lock gives up its own
+  shared hold first.
+- A hold ends with its process: a hold whose process is gone, or a waiting file no longer touched, counts for nobody
+  and is cleared by the next taker. A lock written by hand (no holder line) never expires: remove it yourself.
+- Every wait prints a line per poll and stops after `DCSC_QUIET_WAIT_SEC` (default 3600 s).
+- Timing suites are refused while `artifacts\.lane\pilot-busy.flag` exists (`DCSC_PILOT_BUSY` names another file).
+  OFXR's build then ends unstamped or local-only, as with `DCSC_SKIP_TIMING_TESTS=1`.
 - A flight also needs DCS and the headset: one flight at a time on a machine, and no test suite while `DCS.exe` runs.
 
-A machine has one lock, whatever the number of checkouts: in a second checkout or worktree set `DCSC_QUIET_LOCK` to
-the first one's file. The rig's scripts read it (`tools\rig`).
-
-The build scripts keep the rule themselves (`scripts/quiet-lock.ps1`, tests in `scripts/test-quiet-lock.ps1`):
-
-- Every build that asks `build-jobs.ps1` for its job count, and every `ctest` started through `msvc.cmd`, waits while
-  someone else holds the lock (a message per poll; `DCSC_QUIET_WAIT_SEC`, default 3600 s, then it stops).
-- The owner is the name the lock's first line starts with (up to the first comma or space). The holder runs its own
-  builds and tests with `DCSC_LOCK_OWNER=<name>` (or `-LockOwner <name>` on `build-ofxr-djules75.ps1` and
-  `build-binaural.ps1`).
-- Timing suites are refused while `artifacts\.lane\pilot-busy.flag` exists (`DCSC_PILOT_BUSY` names another file):
-  OFXR's pacing phase (the build ends unstamped or local-only, as with `DCSC_SKIP_TIMING_TESTS=1`), BinauralCore's
-  A12 re-runs, and any `ctest -L bench|alone|pacing` or ctest with a `*_PERF` / `*_BENCH` switch set.
+A machine has one lane, whatever the number of checkouts: the scripts find the main checkout's, and
+`DCSC_QUIET_LOCK` names another lock file (its folder holds `shared\` and the pending file). Scripts outside the repo
+that dot-source `quiet-lock.ps1` find it with `DCSC_QUIET_LOCK_SCRIPT`.
 
 ## Build speed
 
-- Native builds run as many compile jobs as the PC has logical processors less two (`scripts/build-jobs.ps1`);
-  `DCSC_BUILD_JOBS=<n>` sets the number. Start builds that share the PC with someone at BelowNormal priority (lower
-  your shell first: `(Get-Process -Id $PID).PriorityClass = 'BelowNormal'`): compilers and tests inherit it and yield
-  to the user's programs however many jobs there are. The job count never changes what is built.
+- Native builds run as many compile jobs as the PC has logical processors less two (`scripts/build-jobs.ps1`). While
+  several shared holds run, that number is divided by them, at least 4. `DCSC_BUILD_JOBS=<n>` sets the number. Start
+  builds that share the PC with someone at BelowNormal priority (lower your shell first:
+  `(Get-Process -Id $PID).PriorityClass = 'BelowNormal'`): compilers and tests inherit it and yield to the user's
+  programs however many jobs there are. The job count never changes what is built.
 - Quad Views is reset and patched again only when its patches or its own sources (`native/quadviews`) changed, or the
   checkout is no longer exactly as the last apply left it (a record in its `.git` folder). It is built again only
   when those inputs, the folder, the compiler or the MSBuild options changed, or its outputs are not the ones the last

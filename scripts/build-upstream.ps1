@@ -59,12 +59,12 @@ if (Test-NativeTestsCurrent $nativeBuild $testFingerprint) {
     return
 }
 # ctest runs directly, not through msvc.cmd: cmd would split the exclusion pattern at its '|'. So it passes msvc.cmd's
-# gate itself (scripts/quiet-lock-gate.ps1): waits for someone else's quiet lock right before the run, not only at
+# gate itself (scripts/quiet-lock-gate.ps1, with -Hold: the run's hold, shared or exclusive, for this process) right before the run, not only at
 # the build start.
 $ctest = (& $nativeWrapper where ctest | Select-Object -First 1)
 if (-not $ctest) { throw 'ctest not found.' }
 . (Join-Path $PSScriptRoot 'quiet-lock-gate.ps1')
-$gate = Get-CtestGateCode $testOptions
+$gate = Get-CtestGateCode $testOptions -Hold
 if ($gate -ne 0) { throw "Native tests not started (quiet-lock gate ${gate}: $(if ($gate -eq 3) { 'the pilot is using the PC' } else { 'the quiet lock was not released in time' }))." }
 & $ctest @testOptions
 if ($LASTEXITCODE -ne 0) { throw 'Native tests failed.' }

@@ -44,6 +44,7 @@ param([string]$Matrix, [string[]]$Scenes, [string]$Label, [string]$Baseline, [sw
   [string]$Payload = $env:DCSC_MATRIX_PAYLOAD, [switch]$SimHeadWhenUntracked, [string]$RestoreOnly)
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'matrix-lib.ps1')
+. (Join-Path $PSScriptRoot '..\..\scripts\quiet-lock.ps1')   # Enter-QuietLock: the run's exclusive quiet lock
 if ($Scenes) { $Scenes = @($Scenes | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ }) }
 
 # ---- where things are ---------------------------------------------------------------------------------------------
@@ -417,8 +418,11 @@ while ($true) {
   $busy = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -in $BuildProcs -or $_.ProcessName -like 'xrfg*' } | ForEach-Object { $_.ProcessName } | Sort-Object -Unique)
   $held = (Test-Path -LiteralPath $QuietLock) -or (Test-Path -LiteralPath $BusyFlag)   # pilot-busy.flag: the pilot uses the PC
   if (-not $busy -and -not $held) {
-    try { [IO.Directory]::CreateDirectory((Split-Path $QuietLock)) | Out-Null; $fs = [IO.File]::Open($QuietLock, 'CreateNew', 'Write'); $w = New-Object IO.StreamWriter($fs); $w.WriteLine($lockText); $w.Dispose(); $lockMine = $true; break }
-    catch [IO.IOException] { }   # taken between the look and the create: wait again
+    # The exclusive quiet lock (scripts\quiet-lock.ps1): waits for the shared holds still running (builds, functional
+    # tests) within what is left of -QuietWaitMin; $lockText becomes the lock's first line (the restore compares it).
+    $left = [int][Math]::Max(0, $QuietWaitMin * 60 - ((Get-Date) - $t0).TotalSeconds)
+    try { $lockMine = Enter-QuietLock -What "release matrix (run-matrix.ps1, pid $PID)" -Owner 'release-matrix' -ExpectedMinutes $totalMin -TimeoutSec $left -PollSec 30 -LockPath $QuietLock; $lockText = ([string](Get-Content -LiteralPath $QuietLock -TotalCount 1)).Trim(); break }
+    catch { Write-Host $_.Exception.Message }   # not taken in time: the check below ends the run
   }
   if (((Get-Date) - $t0).TotalMinutes -gt $QuietWaitMin) { Note "not a quiet machine within $QuietWaitMin min (busy: $($busy -join ' '); lock: $(if ($held) { Get-Content -LiteralPath $QuietLock -TotalCount 1 })): nothing changed, not flying"; exit 3 }
   Write-Host "waiting for a quiet machine (busy: $($busy -join ' '); lock: $(if ($held) { Get-Content -LiteralPath $QuietLock -TotalCount 1 } else { 'free' }))"; Start-Sleep 30
