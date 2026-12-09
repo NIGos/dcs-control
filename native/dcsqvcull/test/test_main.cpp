@@ -436,6 +436,7 @@ void Build(Scene& s, int count, const int64_t* handles, int props8, int transp, 
 #if DCSQV_DEV_RESEARCH
 #include "per_eye_live_test.h"  // per-eye pass stage 2: the live captures' pure parts (per_eye_live.h)
 #include "lr_periphery_test.h"  // [Views] LrPeriphery: the left+right periphery one-pass ceiling (strip culling, live key)
+#include "lrp_targets_test.h"  // lrp S2: render-target slice plumbing (array pass + copy-out = stock; QV_LRPT_ONLY=1, QV_LRPT_HW=1 the GPU)
 #endif
 #if DCSQV_DEV_RESEARCH
 #include "vrs_probe_test.h"  // R139: the measure-only VRS probe (keys, schedule, ring map, NvAPI binding, WARP + fake NvAPI)
@@ -600,6 +601,13 @@ int main() {
     PrintSummary();
     return g_fail ? 1 : 0;
   }
+#if DCSQV_DEV_RESEARCH
+  if (getenv("QV_LRPT_ONLY")) {  // lrp S2: only the render-target slice plumbing (QV_LRPT_HW=1: also the GPU, SPS, cost)
+    lrpttest::Run();
+    PrintSummary();
+    return g_fail ? 1 : 0;
+  }
+#endif
   if (getenv("QV_PEP_ONLY")) {  // only the per-eye pass tests (QV_PEP_ARCHIVE=<folder>: also the census of that folder)
     peptest::Run();
 #if DCSQV_DEV_RESEARCH
@@ -2386,6 +2394,7 @@ int main() {
 #if DCSQV_DEV_RESEARCH
   pepltest::Run();  // per-eye pass stage 2: the live captures' pure parts (views from TerrainContexts, C2 / C4 / C5 / C7 verdicts)
   lrptest::Run();   // [Views] LrPeriphery: the left+right periphery one-pass ceiling (strip culling, live key)
+  lrpttest::Run();  // lrp S2: render-target slice plumbing (one array pass + copy-out = two stock passes)
 #endif
   shelvedtest::Run();  // the shelved research code: stand-ins in the shipped build (build_flags.h)
   vfxtest::Run();
