@@ -1,4 +1,5 @@
 #include "dlss_keys.h"  // the [DLSS] edge repair / injection keys: defaults and ranges (one table)
+#include "lrp_passes.h"  // the left+right periphery pairing's keys ([Views] LrPair*, lrp S6) and its pass plan
 // [Diag] BlackBox's default (G3): 0 until its cost is measured at <= 0.02 ms per frame offline (then 1; the key turns it
 // off). main/diag.inc.
 constexpr int kBlackBoxDefault = 0;
@@ -140,6 +141,7 @@ struct Config {
   int threeViewsIsolate = 0;             // [Views] ThreeViewsIsolate (dev bitmask, default 0): 1 no post-transparent depth, 2 no engine fill, 4 no terrain chain narrowing, 8 no motion target record, 16 terrain planes in our own constant buffer instead of DCS's
   int threeViewsKeyVk = 0, threeViewsKeyMods = 0;  // [Views] ThreeViewsKey (vk:mods, default 0:0 = none): toggles it in flight
   int suiteThreeViewsTiming = 0;         // [Suite] ThreeViewsTiming: OFF / ON pairs (0 = off), [Suite] WaterSkipTimingFrames frames per block
+  lrpp::Keys lrPair;                     // [Views] LrPair / LrPairPasses / LrPairModels / LrPairTerrain (lrp_passes.h, live, all off by default): the left+right periphery one-pass pairing
   int lrPeriphery = 0;                   // [Views] LrPeriphery (dev, live, default 0; research build only): the left+right periphery one-pass CEILING, step 0 (three_views.h): 1 the right periphery's world culled to its outer strip, 2 its cockpit too; nothing fills the rest (the picture is wrong on purpose)
   int billboardVbSpread = 0;             // [D3D] BillboardVbSpread (vb_spread.h, "Faster distant trees": the SpeedTree billboard draws' 720-byte VB rebound to a copy with this stride, 72..4096 multiple of 4; the app writes 256 on, 0 off; default 0 = nothing installed)
   uint32_t billboardVbSpreadPasses = 5;  // [D3D] BillboardVbSpreadPasses: bit 0 G-buffer passes, bit 1 cascade passes, bit 2 the flat shadow pass (default 5 = G-buffer + flat shadows, live GO 2026-12-05/06: F-14B -0.27 ms, F-4E Germany -0.37 ms GPU; the cascades are unmeasured; live)
