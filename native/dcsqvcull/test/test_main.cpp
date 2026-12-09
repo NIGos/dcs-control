@@ -435,6 +435,7 @@ void Build(Scene& s, int count, const int64_t* handles, int props8, int transp, 
 #include "per_eye_pass_test.h"  // per-eye pass stage 0 (exact focus rows, the vertex-shader clone on WARP, the census)
 #if DCSQV_DEV_RESEARCH
 #include "per_eye_live_test.h"  // per-eye pass stage 2: the live captures' pure parts (per_eye_live.h)
+#include "lr_periphery_test.h"  // [Views] LrPeriphery: the left+right periphery one-pass ceiling (strip culling, live key)
 #endif
 #if DCSQV_DEV_RESEARCH
 #include "vrs_probe_test.h"  // R139: the measure-only VRS probe (keys, schedule, ring map, NvAPI binding, WARP + fake NvAPI)
@@ -2384,6 +2385,7 @@ int main() {
   peptest::Run();   // per-eye pass stage 0: exact focus rows, the vertex-shader clone against stock on WARP, the census
 #if DCSQV_DEV_RESEARCH
   pepltest::Run();  // per-eye pass stage 2: the live captures' pure parts (views from TerrainContexts, C2 / C4 / C5 / C7 verdicts)
+  lrptest::Run();   // [Views] LrPeriphery: the left+right periphery one-pass ceiling (strip culling, live key)
 #endif
   shelvedtest::Run();  // the shelved research code: stand-ins in the shipped build (build_flags.h)
   vfxtest::Run();

@@ -421,9 +421,12 @@ DWORD WINAPI WorkerThread(void*) {
             "motion target record, 16 terrain planes in our own constant buffer)", tvc::g_isolate.load());
       }
       const bool tvKey = g_cfg.threeViewsKeyVk > 0 && KeyDown(g_cfg.threeViewsKeyVk) && ModifiersMatch(g_cfg.threeViewsKeyMods);
-      if (g_cfg.threeViews || tvc::g_cfgOn.load() || tviews::vstrip::CbOnTable())
+      // [Views] LrPeriphery (dev): the left+right periphery one-pass ceiling rides on the same strip culling.
+      const int lrp = g_perceptionOnly.load() ? 0 : g_cfg.lrPeriphery;
+      if (g_cfg.threeViews || lrp > 0 || tvc::g_cfgOn.load() || tviews::vstrip::CbOnTable())
         tviews::Tick(g_cfg.threeViews && !g_perceptionOnly.load(), g_cfg.threeViewsStripNdc, g_cfg.threeViewsKeyVk,
-                     g_cfg.threeViewsKeyMods, g_engineOff.load() || g_faulted.load(), fixdepth::g_installed.load(), tvKey);
+                     g_cfg.threeViewsKeyMods, g_engineOff.load() || g_faulted.load(), fixdepth::g_installed.load(), tvKey,
+                     lrp);
       static ULONGLONG lastTv = 0;
       if (tvc::g_cfgOn.load() && GetTickCount64() - lastTv >= 10000) {
         lastTv = GetTickCount64();

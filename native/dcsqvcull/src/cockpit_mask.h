@@ -3934,7 +3934,10 @@ bool CommitMotion(const Frame& f, uint64_t seq, int64_t displayTime, bool paired
   }
   // 0.7 three views: the right periphery's MVs are unproven while it is culled (see TvRightMvUnproven).
   uint32_t mvMask = f.motionMask;
-  if (TvRightMvUnproven(tvc::g_engaged.load(std::memory_order_relaxed)) && (mvMask & 2u)) {
+  // [Views] LrPeriphery (the one-pass ceiling): the flag stays off, as in the pairing it stands in for (that view's MVs
+  // would be drawn by the merged pass), so frame generation reads both eyes as in the off state.
+  if (TvRightMvUnproven(tvc::g_engaged.load(std::memory_order_relaxed) && tvc::g_lrp.load(std::memory_order_relaxed) == 0) &&
+      (mvMask & 2u)) {
     mvMask &= ~2u;
     ms.view[1].flags &= ~cmv::view_flags::valid;
     g_mTvViews++;

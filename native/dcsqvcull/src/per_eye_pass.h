@@ -390,6 +390,17 @@ struct ViewRow {
 // row 44; x is the fixed-distance flag every instancer shader tests, y its distance: shared), row 132's pair.
 constexpr ViewRow kTcViewRows[] = {{16, 0xf}, {17, 0xf}, {20, 0xf}, {21, 0xf}, {24, 0xf}, {25, 0xf},
                                    {28, 0xf}, {29, 0xf}, {30, 0xf}, {31, 0xf}, {44, 0xc}, {132, 0x3}};
+// The LEFT and RIGHT periphery of one frame (lr periphery lever, R123 census gdd_cb.csv of four ramp / low runs, 27
+// L/R pairs, union of every component that ever differs): the camera rows 0-14 (eye positions 64 mm apart), the
+// projection's z of rows 16 / 17, the view-projection 20-23, the side planes 24-42, the render size and a handful of
+// eye-position derived rows. Far more than focus / periphery: every shader that takes the camera position into a
+// branch (LOD by distance) is refused by the patcher (kPwFlow), which is the documented LOD case.
+constexpr ViewRow kTcViewRowsLr[] = {
+    {0, 0xf},  {1, 0xf},  {2, 0xf},  {4, 0xf},  {5, 0xf},  {6, 0xf},  {8, 0xf},  {9, 0xf},  {10, 0xf}, {12, 0xf},
+    {13, 0xf}, {14, 0xf}, {16, 0x4}, {17, 0x4}, {18, 0xc}, {20, 0xf}, {21, 0xf}, {22, 0xf}, {23, 0xf}, {24, 0x8},
+    {25, 0x8}, {27, 0xc}, {28, 0xf}, {29, 0xf}, {30, 0xf}, {31, 0xf}, {32, 0xf}, {33, 0xf}, {34, 0xe}, {36, 0x8},
+    {37, 0xf}, {38, 0xf}, {39, 0xf}, {40, 0xf}, {41, 0xf}, {42, 0xf}, {44, 0xc}, {50, 0x8}, {65, 0x8}, {69, 0x8},
+    {70, 0x8}, {121, 0x4}, {125, 0x1}, {126, 0x4}, {127, 0x1}, {129, 0xc}, {130, 0xe}, {131, 0x8}};
 struct PatchOpts {
   uint32_t cb = 11;                      // the buffer that holds the per-view rows
   const ViewRow* rows = kTcViewRows;

@@ -283,6 +283,7 @@ void LoadConfig(bool initial) {
       Log("config: [Views] ThreeViewsKey=%ls is invalid; key disabled", hk);
   }
   c.suiteThreeViewsTiming = (std::max)(0, (std::min)(60, static_cast<int>(GetPrivateProfileIntW(L"Suite", L"ThreeViewsTiming", 0, ini.c_str()))));
+  c.lrPeriphery = (std::max)(0, (std::min)(2, static_cast<int>(GetPrivateProfileIntW(L"Views", L"LrPeriphery", 0, ini.c_str()))));  // three_views.h (dev)
   {  // periph_census.h (audit B6): seconds per census line, 0 = off (values 1..4 are taken as 5)
     const int s = static_cast<int>(GetPrivateProfileIntW(L"Suite", L"PeriphCensus", 0, ini.c_str()));
     c.suitePeriphCensus = s <= 0 ? 0 : (std::max)(5, (std::min)(3600, s));

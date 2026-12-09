@@ -232,6 +232,15 @@ VSOut vs_lod_open(VSIn i) {
   o.uv = i.uv;
   return o;
 }
+VSOut vs_camlod(VSIn i) {
+  VSOut o;
+  float4 w = float4(i.pos, 1);
+  [branch] if (dot(w, tc[2]) > 40) w.xyz *= 0.5;   // a LOD by camera distance: shared between focus and periphery,
+  o.pos = Project(w);                               // per view between the left and the right eye
+  o.wpos = w.xyz;
+  o.uv = i.uv;
+  return o;
+}
 VSOut vs_noview(VSIn i) {
   VSOut o;
   float4 w = float4(i.pos, 1);
@@ -413,10 +422,7 @@ std::vector<uint8_t> Injected(const pep::PatchResult& r, const uint8_t* tcFocus)
   return b;
 }
 // The clone against the stock shader: 0 = every byte as required, else a step number.
-int CloneCheck(const std::vector<uint8_t>& stock, const pep::PatchResult& r, const CensusPair& cp) {
-  uint8_t tcP[pep::kTcBytes], tcF[pep::kTcBytes];
-  MakeTc(cp, false, tcP);
-  MakeTc(cp, true, tcF);
+int CloneCheckTc(const std::vector<uint8_t>& stock, const pep::PatchResult& r, const uint8_t* tcP, const uint8_t* tcF) {
   std::vector<uint8_t> a, b, c;
   UINT sa = 0, sb = 0, sc = 0;
   if (!RunVs(stock, tcP, 0, nullptr, a, &sa) || !RunVs(stock, tcF, 0, nullptr, b, &sb)) return 1;
@@ -434,6 +440,23 @@ int CloneCheck(const std::vector<uint8_t>& stock, const pep::PatchResult& r, con
     differs |= memcmp(pa, pb, 8) != 0;
   }
   return differs ? 0 : 7;
+}
+int CloneCheck(const std::vector<uint8_t>& stock, const pep::PatchResult& r, const CensusPair& cp) {
+  uint8_t tcP[pep::kTcBytes], tcF[pep::kTcBytes];
+  MakeTc(cp, false, tcP);
+  MakeTc(cp, true, tcF);
+  return CloneCheckTc(stock, r, tcP, tcF);
+}
+// The left and right periphery of one frame: census pairs 1 / 0 and 2 / 3 (the same frame, eyes 64 mm apart); every
+// other row of pep::kTcViewRowsLr moved in the right eye's context, so a clone that read one of them unmirrored fails.
+void MakeTcLr(int frame, bool right, uint8_t* tc) {
+  MakeTc(kPairs[frame == 0 ? (right ? 0 : 1) : (right ? 3 : 2)], false, tc);
+  if (!right) return;
+  float* f = reinterpret_cast<float*>(tc);
+  for (const pep::ViewRow& r : pep::kTcViewRowsLr)
+    if (r.row > 2 && r.row != 16 && r.row != 17 && r.row != 20 && r.row != 21 && r.row != 22 && r.row != 23 && r.row != 44)
+      for (int k = 0; k < 4; ++k)
+        if (r.comps >> k & 1) f[r.row * 4 + k] += 0.37f;
 }
 
 void Clone() {
@@ -515,6 +538,38 @@ void Clone() {
   if (rl.why != pep::kPwOk || rlv.why != pep::kPwDynamicRow || rlo.why != pep::kPwDynamicRow)
     printf("     lod %d (bounded %u), lod on a view row %d, lod without a lower bound %d\n", rl.why, rl.boundedRows, rlv.why,
            rlo.why);
+  // Left + right periphery in one pass (lr periphery lever): the same clone with the L/R row list, the left eye's
+  // context bound, the right eye's rows injected; the second position = the stock RIGHT run, byte for byte.
+  {
+    pep::PatchOpts lr;
+    lr.rows = pep::kTcViewRowsLr, lr.nRows = sizeof(pep::kTcViewRowsLr) / sizeof(pep::kTcViewRowsLr[0]);
+    const std::vector<uint8_t> camlod = Compile("vs_camlod", "vs_5_0");
+    const std::vector<uint8_t>* lrCases[] = {&plain, &inst, &size, &plain4, &lod};
+    int failed = 0;
+    for (const std::vector<uint8_t>* b : lrCases) {
+      const pep::PatchResult r = pep::PatchVsDualPosition(b->data(), b->size(), lr);
+      int step = r.why == pep::kPwOk ? 0 : 100 + r.why;
+      for (int frame = 0; frame < 2 && !step; ++frame) {
+        uint8_t tcL[pep::kTcBytes], tcR[pep::kTcBytes];
+        MakeTcLr(frame, false, tcL);
+        MakeTcLr(frame, true, tcR);
+        step = CloneCheckTc(*b, r, tcL, tcR);
+      }
+      if (step) {
+        printf("     lr clone %d: step %d (opcode %u)\n", static_cast<int>(b == &plain ? 0 : b == &inst ? 1 : b == &size ? 2 : b == &plain4 ? 3 : 4), step, r.badOp);
+        ++failed;
+      }
+    }
+    Check(failed == 0,
+          "per-eye pass: left + right periphery clone (L/R row list, 48 rows): own outputs = stock LEFT run, second "
+          "position = stock RIGHT run, byte for byte (plain, instanced, render size, vs_4_0, clamped LOD row; 2 frames)");
+    const pep::PatchResult cf = pep::PatchVsDualPosition(camlod.data(), camlod.size());
+    const pep::PatchResult cl = pep::PatchVsDualPosition(camlod.data(), camlod.size(), lr);
+    Check(!camlod.empty() && cf.why == pep::kPwOk && cl.why == pep::kPwFlow && cl.blob.empty(),
+          "per-eye pass: a LOD branch on the camera row is cloned for focus + periphery and refused for left + right "
+          "(the documented LOD case: that shader stays one draw per eye)");
+    if (cf.why != pep::kPwOk || cl.why != pep::kPwFlow) printf("     camlod focus %d, lr %d\n", cf.why, cl.why);
+  }
   // A slot the shader already declares is never used for the injected rows.
   pep::PatchOpts o6;
   o6.preferSlot = 6;
@@ -574,9 +629,14 @@ void Clone() {
   const DWORD n = GetEnvironmentVariableW(L"QV_PEP_ARCHIVE", arc, MAX_PATH);
   if (n > 0 && n < MAX_PATH) {
     pep::Census real;
-    if (pep::CensusFolder(arc, pep::PatchOpts(), real))
+    if (pep::CensusFolder(arc, pep::PatchOpts(), real)) {
       printf("%s", pep::CensusText(real).c_str());
-    else
+      pep::PatchOpts lr;  // the same cache with the left + right periphery row list
+      lr.rows = pep::kTcViewRowsLr, lr.nRows = sizeof(pep::kTcViewRowsLr) / sizeof(pep::kTcViewRowsLr[0]);
+      pep::Census lrc;
+      pep::CensusFolder(arc, lr, lrc);
+      printf("left + right periphery rows:\n%s", pep::CensusText(lrc).c_str());
+    } else
       printf("     QV_PEP_ARCHIVE: no *.meta2 / *.dxbc files there\n");
   }
 }

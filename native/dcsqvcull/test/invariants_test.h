@@ -86,6 +86,9 @@ const NotParts kNotParts[] = {
      "billboardPrefilterCache"},
     {"extended IPD dormancy (cockpit_ipd.h LearnFrameH0): the learner's sampling rate only; off by default",
      "cockpitIpdLearnSparse"},
+    {"lr periphery ceiling (three_views.h, research build only): a timing-only mode of the three-views machinery, "
+     "under its kill path (the engine kill switch, fixation depth's hooks); dev key, off by default",
+     "lrPeriphery"},
     {"governor: steps the recorders' settings only, nothing of its own",
      "govEnabled govGpuBusyPct govRenderIdlePct govCpuBusyPct govGpuFreePct govGpuFullPct govWindowSec govNeedSec "
      "govDwellSec govMinGainPct govTrialSec govRecheckSec govRevertBackoffSec govCadenceGpuPct govCadenceFreePct "

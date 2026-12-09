@@ -69,14 +69,14 @@ void Run() {
   {
     tviews::g_notBuiltLogged = false;
     StartReportCapture();
-    tviews::Tick(false, 0.55, 0, 0, false, true, false);
-    tviews::Tick(true, 0.55, 0, 0, false, true, false);
-    tviews::Tick(true, 0.55, 0, 0, false, true, false);
+    tviews::Tick(false, 0.55, 0, 0, false, true, false, 0);
+    tviews::Tick(true, 0.55, 0, 0, false, true, false, 0);
+    tviews::Tick(true, 0.55, 0, 0, false, true, false, 2);
     const std::string log = StopReportCapture();
     Check(Count(log, "three views: not in this build") == 1 && !tvc::g_cfgOn.load() && !tvc::g_engaged.load() &&
               tvc::g_onPass.load() == nullptr && !tviews::vstrip::CbOnTable(),
-          "shelved: [Views] ThreeViews=1 in a build without it: one \"not in this build\" line, never configured or "
-          "engaged, no pass callback");
+          "shelved: [Views] ThreeViews=1 / LrPeriphery=2 in a build without it: one \"not in this build\" line, never "
+          "configured or engaged, no pass callback");
   }
   {
     plod::g_notBuiltLogged = false;

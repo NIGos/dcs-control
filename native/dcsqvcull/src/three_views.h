@@ -373,9 +373,16 @@ int g_lastCfg = -1;
 std::string g_lastWhy;
 
 // Worker, every loop: decides tvc::g_engaged and installs / removes the render-thread parts.
+// lrp: [Views] LrPeriphery (0..2, dev): the left+right periphery one-pass CEILING (step 0 of that lever,
+// artifacts\audit-2026-12-09\lr-periphery\PLAN.md). Above 0 it configures the mode by itself, engages without the
+// hotkey and without Quad Views asking for the periphery views (nothing is pushed or filled: fixation_depth.h stores an
+// empty wanted mask while tvc::g_lrp is set), and with 2 the right periphery's cockpit is culled to the strip as well
+// (TvPatch). It wins over [Views] ThreeViews. A change of the value is live (worker loop); 0 disengages.
 void Tick(bool cfgOn, double stripNdc, int keyVk, int keyMods, bool engineOff, bool fixInstalled,
-          bool keyDown) {
+          bool keyDown, int lrp) {
   (void)keyMods;  // the caller matched the modifiers (keyDown)
+  lrp = lrp < 0 ? 0 : lrp > 2 ? 2 : lrp;
+  if (lrp > 0) cfgOn = true;
   tvc::g_cfgOn = cfgOn;
   tvc::g_stripNdc = Clamp(stripNdc, 0.2, 0.9);
   tvc::g_onPass = cfgOn ? &OnPass : nullptr;
@@ -395,14 +402,22 @@ void Tick(bool cfgOn, double stripNdc, int keyVk, int keyMods, bool engineOff, b
   kPrev = keyDown;
   const uint32_t mask = tvc::g_layerMask.load(std::memory_order_relaxed);
   const int force = g_suiteForce.load();
-  const bool want = force >= 0 ? force == 1 : g_userOn;
+  const bool want = lrp > 0 ? true : force >= 0 ? force == 1 : g_userOn;
   std::string why;
   if (!cfgOn) why = "[Views] ThreeViews=0";
   else if (!want) why = force >= 0 ? "timing OFF block" : "hotkey OFF";
   else if (engineOff) why = "engine optimizations off (kill switch)";
   else if (!fixInstalled) why = "fixation depth's pass hooks not installed";
-  else if ((mask & 3u) != 3u) why = "the Quad Views layer does not ask for the periphery views (not a three-views build)";
+  else if (lrp == 0 && (mask & 3u) != 3u) why = "the Quad Views layer does not ask for the periphery views (not a three-views build)";
   const bool on = why.empty();
+  // [Views] LrPeriphery: the mode the collect hook reads. Set before an engage (the first strip volume sees it), cleared
+  // after a disengage; a 1 <-> 2 change while engaged is taken by the next collect.
+  static int s_lrpLogged = 0;
+  if (on && lrp != tvc::g_lrp.load()) {
+    tvc::g_lrp = lrp;
+    if (tvc::g_engaged.load())
+      Log("lr periphery: mode %d (%s)", lrp, lrp == 2 ? "right periphery's world and cockpit culled to the strip" : lrp == 1 ? "right periphery's world culled to the strip, cockpit kept" : "three views");
+  }
   if (on != tvc::g_engaged.load()) {
     // W1's per-view gate learnt the right periphery while it drew only its strip (or the whole view): it tests again.
     w1::g_rearms.fetch_add(1, std::memory_order_relaxed);
@@ -411,25 +426,38 @@ void Tick(bool cfgOn, double stripNdc, int keyVk, int keyMods, bool engineOff, b
       tvc::g_logLeft = 2;
       g_cbWanted = true;
       tvc::g_engaged = true;
-      Log("three views: engaged (right periphery = strip NDC x >= %.3f + cockpit, the rest filled by Quad Views from "
-          "the left periphery; terrain chain narrowing: %s)",
-          tvc::g_stripNdc.load(),
-          !chainfast::g_ctx ? "OFF, ChainFast's context hook absent (only objects and terrain patches are culled)"
-          : chainfast::g_onSetCensus.load() == &vstrip::OnCsSet ? "on"
-                                                                : "constant-buffer binds only (the CS bind callback is another feature's)");
+      const char* chain = !chainfast::g_ctx ? "OFF, ChainFast's context hook absent (only objects and terrain patches are culled)"
+                          : chainfast::g_onSetCensus.load() == &vstrip::OnCsSet ? "on"
+                                                                                : "constant-buffer binds only (the CS bind callback is another feature's)";
+      if (lrp > 0) {
+        s_lrpLogged = lrp;
+        Log("lr periphery: ENGAGED mode %d (one-pass ceiling: the right periphery's world%s culled to its outer strip NDC "
+            "x >= %.3f, nothing filled, Quad Views not asked; terrain chain narrowing: %s)",
+            lrp, lrp == 2 ? " and cockpit" : "", tvc::g_stripNdc.load(), chain);
+      } else {
+        Log("three views: engaged (right periphery = strip NDC x >= %.3f + cockpit, the rest filled by Quad Views from "
+            "the left periphery; terrain chain narrowing: %s)",
+            tvc::g_stripNdc.load(), chain);
+      }
     } else {
       tvc::g_engaged = false;
       g_cbWanted = false;
       vstrip::g_arm = false;
       auto me = &vstrip::OnCsSet;
       chainfast::g_onSetCensus.compare_exchange_strong(me, nullptr);
-      Log("three views: disengaged (%s)", why.c_str());
+      if (s_lrpLogged > 0)
+        Log("lr periphery: off (%s)", lrp == 0 ? "[Views] LrPeriphery=0" : why.c_str());
+      else
+        Log("three views: disengaged (%s)", why.c_str());
+      s_lrpLogged = 0;
+      tvc::g_lrp = 0;
     }
     g_lastWhy = why;
   } else if (!on && why != g_lastWhy && force < 0) {
-    Log("three views: not engaged (%s)", why.c_str());
+    Log("%s: not engaged (%s)", lrp > 0 ? "lr periphery" : "three views", why.c_str());
     g_lastWhy = why;
   }
+  if (!on && tvc::g_lrp.load() != 0 && !tvc::g_engaged.load()) tvc::g_lrp = 0;
   // [Views] ThreeViews set to 0: the pass callback is out from this tick, so the render thread never takes our
   // CSSetConstantBuffers entry off the table (OnPass does that at a pass end only while the key is on). It goes here
   // one tick later (the worker loop sleeps 50-100 ms: a pass boundary that loaded the callback and saw the mode
@@ -466,6 +494,13 @@ void Shutdown() {
 
 // The status line (worker, every few seconds while configured).
 void LogStatus() {
+  if (tvc::g_lrp.load() > 0)  // [Views] LrPeriphery: one greppable line for the flight's read-out (readout_lrp.py)
+    Log("lr periphery: mode %d %s; strip volumes %llu, refused %llu, cockpit kept %llu culled %llu; terrain chain patches %llu "
+        "(not matched %llu, kernel %s)",
+        tvc::g_lrp.load(), tvc::g_engaged.load() ? "ENGAGED" : "off", (unsigned long long)tvc::g_patched.load(),
+        (unsigned long long)tvc::g_refused.load(), (unsigned long long)tvc::g_ckKept.load(),
+        (unsigned long long)tvc::g_ckCulled.load(), (unsigned long long)vstrip::g_patches.load(),
+        (unsigned long long)vstrip::g_notOk.load(), vstrip::g_failed ? "FAILED" : (vstrip::g_cs ? "ok" : "not built"));
   Log("three views: %s; collect: strip volumes %llu, refused %llu, cockpit collections kept %llu; terrain chain: "
       "patches %llu (binds %llu, CB binds %llu, no TerrainContext %llu, during identification %llu, diag ok %llu / "
       "not matched %llu / other view %llu, kernel %s, own buffer binds %llu restores %llu, foreign table %llu); periphery depth: copies %llu, pushes %llu, accepted %llu, "
@@ -618,10 +653,10 @@ namespace vstrip {
 bool CbOnTable() { return false; }  // never installed
 }  // namespace vstrip
 bool g_notBuiltLogged = false;  // the "not in this build" line, once per payload
-void Tick(bool cfgOn, double, int, int, bool, bool, bool) {
-  if (cfgOn && !g_notBuiltLogged) {
+void Tick(bool cfgOn, double, int, int, bool, bool, bool, int lrp) {
+  if ((cfgOn || lrp > 0) && !g_notBuiltLogged) {
     g_notBuiltLogged = true;
-    Log("three views: not in this build ([Views] ThreeViews ignored)");
+    Log("three views: not in this build ([Views] ThreeViews / LrPeriphery ignored)");
   }
 }
 void Shutdown() {}

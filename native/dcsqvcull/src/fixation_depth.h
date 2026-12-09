@@ -2429,7 +2429,8 @@ void KeepDsv(ID3D11DeviceContext* c, ID3D11DepthStencilView* d) {
 void KeepMv(ID3D11DeviceContext* c, ID3D11DepthStencilView* d, UINT n, ID3D11RenderTargetView* const* r) {
   if (!d || c != g_s.ctx ||
       !(g_mvWanted.load(std::memory_order_relaxed) ||
-        (tvc::g_engaged.load(std::memory_order_relaxed) && !(tvc::g_isolate.load(std::memory_order_relaxed) & 8u))) ||
+        (tvc::g_engaged.load(std::memory_order_relaxed) && !(tvc::g_isolate.load(std::memory_order_relaxed) & 8u) &&
+         tvc::g_lrp.load(std::memory_order_relaxed) == 0)) ||
       !g_seqN || g_seq[g_seqN - 1] != d)
     return;
   if (ID3D11RenderTargetView* mv = MvOfBind(n, r)) g_seqMv[g_seqN - 1] = mv;
@@ -3636,7 +3637,8 @@ void FrameStart(uint64_t frame) {
     g_tail = kTvTail;
   else if (g_tail > 0)
     --g_tail;
-  tvc::g_layerMask.store(fdexport::QvWanted(), std::memory_order_relaxed);
+  // [Views] LrPeriphery (the one-pass ceiling): Quad Views is not asked, so nothing is copied, pushed or filled.
+  tvc::g_layerMask.store(tvc::g_lrp.load(std::memory_order_relaxed) ? 0u : fdexport::QvWanted(), std::memory_order_relaxed);
   // Idle: Quad Views drops its references to our copies, but the copies are kept (made once, remade only when DCS's
   // depth changes size or format; released with the device): a switch-on reuses textures the GPU is long done with.
   if (!tvc::g_engaged.load(std::memory_order_relaxed) && g_tail == 0 && (frame % 240) == 0 && g_held) {

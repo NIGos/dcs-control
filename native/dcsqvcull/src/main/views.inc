@@ -35,6 +35,12 @@ std::atomic<bool> g_engaged{false};    // the right periphery is rendered as str
 std::atomic<uint32_t> g_layerMask{0};  // Quad Views' DcsVr_QuadViewsDepthWanted() of the last frame (render thread)
 std::atomic<double> g_stripNdc{0.55};  // [Views] ThreeViewsStripNdc: the right periphery's world is drawn for NDC x >= it
 std::atomic<uint64_t> g_patched{0}, g_refused{0}, g_ckKept{0};
+// [Views] LrPeriphery (dev, step 0 of the left+right periphery one-pass lever, three_views.h): the mode while the strip
+// culling is engaged by it (0 = not, or engaged by [Views] ThreeViews). 1: the right periphery's world is culled to its
+// outer strip; 2: its cockpit collections too. Nothing is asked of Quad Views and nothing fills the rest: the CEILING of
+// what pairing the right periphery's draws with the left's can save (the pairing's own costs are not in it).
+std::atomic<int> g_lrp{0};
+std::atomic<uint64_t> g_ckCulled{0};  // cockpit collections culled to the strip ([Views] LrPeriphery=2)
 std::atomic<int> g_logLeft{0};         // collect log lines left (set on each engage)
 // [Views] ThreeViewsIsolate (dev, default 0, hot): parts of the mode left out to isolate a fault. 1 no post-transparent
 // depth copy / push, 2 no fill inside the engine (Quad Views' fill only), 4 no terrain chain narrowing, 8 no motion
@@ -405,7 +411,8 @@ uint8_t* TvStripVolume(const ViewInfo& v, const ViewInfo& other, const uint8_t* 
 }
 
 // Three views, engaged: every collection of the right periphery (the second periphery view in collect order) except
-// the cockpit's (shading model 4 or viewport tag 600: they keep DCS's full volume) culls with the strip volume. Returns the right
+// the cockpit's (shading model 4 or viewport tag 600: they keep DCS's full volume; not with [Views] LrPeriphery=2) culls
+// with the strip volume. Returns the right
 // periphery's view index (R3's exclusion leaves it alone), or -1 when nothing was patched.
 int TvPatch(uint32_t count, uint8_t* infos, Patch* patches, size_t maxPatches, int* patchedOut,
             const std::vector<ViewInfo>& views) {
@@ -441,9 +448,14 @@ int TvPatch(uint32_t count, uint8_t* infos, Patch* patches, size_t maxPatches, i
     // The cockpit keeps DCS's full volume: shading model 4 (its opaque G-buffer) and every collection under the
     // cockpit viewport tag 600 (shading models 9 / 10 there: the cockpit's transparent materials, the HUD combiner
     // glass and its frame among them; culled to the strip they went missing from the right eye's view).
+    // [Views] LrPeriphery=2: the cockpit is culled to the strip as well (the ceiling of a pairing that takes the models).
     if (*reinterpret_cast<const uint16_t*>(o + kCiShadingModel) == 4 || *reinterpret_cast<const uint32_t*>(o + kCiViewportTag) == 600) {
-      tvc::g_ckKept++;
-      continue;
+      if (tvc::g_lrp.load(std::memory_order_relaxed) == 2) {
+        tvc::g_ckCulled++;
+      } else {
+        tvc::g_ckKept++;
+        continue;
+      }
     }
     patches[n].slot = o + kCiClipVolume;
     patches[n].original = src;
