@@ -220,3 +220,12 @@ add_executable(DcsQvCullPepP1Probe test/pep_p1_probe.cpp)
 target_compile_options(DcsQvCullPepP1Probe PRIVATE /W4 /O2 /EHsc)
 target_compile_definitions(DcsQvCullPepP1Probe PRIVATE NOMINMAX)
 set_target_properties(DcsQvCullPepP1Probe PROPERTIES OUTPUT_NAME pep_p1_probe RUNTIME_OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/test)
+
+# lrp S4: the exactness harness on DCS's own vertex shaders (every L/R clone of S1's cache drawn stock LEFT, stock RIGHT
+# and merged under single-pass stereo on the NVIDIA GPU, compared byte for byte; the refusal list by hash). Built, never
+# run by ctest (it needs the GPU, a shader cache copy and an R123 census capture): see the head of the source for the
+# command line.
+add_executable(DcsQvCullPepExactLr test/pep_exact_lr.cpp)
+target_compile_options(DcsQvCullPepExactLr PRIVATE /W4 /O2 /EHsc)
+target_compile_definitions(DcsQvCullPepExactLr PRIVATE NOMINMAX)
+set_target_properties(DcsQvCullPepExactLr PROPERTIES OUTPUT_NAME pep_exact_lr RUNTIME_OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/test)
