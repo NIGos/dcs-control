@@ -433,6 +433,7 @@ void Build(Scene& s, int count, const int64_t* handles, int props8, int transp, 
 #include "dlss_lifecycle_test.h"  // the DLSS repair's idle release (B1) and DLSS 5 colour transfer (A2, WARP)
 #include "r133_test.h"       // R133: the recorder's motion vectors (exec-time freshness rig, the verify's bracket, dump)
 #include "per_eye_pass_test.h"  // per-eye pass stage 0 (exact focus rows, the vertex-shader clone on WARP, the census)
+#include "lrp_guard_test.h"  // lr periphery pairing S8: fallbacks, kill switch, self-test (QV_LRPG_ONLY=1; QV_LRP_HW=1: the GPU)
 #if DCSQV_DEV_RESEARCH
 #include "per_eye_live_test.h"  // per-eye pass stage 2: the live captures' pure parts (per_eye_live.h)
 #include "lr_periphery_test.h"  // [Views] LrPeriphery: the left+right periphery one-pass ceiling (strip culling, live key)
@@ -597,6 +598,11 @@ int main() {
   if (getenv("QV_R133_ONLY")) {  // R133: only the recorder motion-vector tests (QV_R95_HW=1: the GPU too)
     r133test::Run();
     if (const char* hw = getenv("QV_R95_HW"); hw && atoi(hw) != 0) r133test::Run(true);
+    PrintSummary();
+    return g_fail ? 1 : 0;
+  }
+  if (getenv("QV_LRPG_ONLY")) {  // only the lr periphery guard tests (QV_LRP_HW=1: the GPU self-test too; quiet lock)
+    lrpgtest::Run(getenv("QV_LRP_HW") != nullptr);
     PrintSummary();
     return g_fail ? 1 : 0;
   }
@@ -2382,6 +2388,7 @@ int main() {
 #if DCSQV_DEV_RESEARCH
   vrstest::Run();   // R139: the measure-only VRS probe ([Suite] VrsProbe; pure parts, WARP with a fake NvAPI)
 #endif
+  lrpgtest::Run(getenv("QV_LRP_HW") != nullptr);  // lr periphery pairing S8: the guard (pure, WARP; the GPU with QV_LRP_HW=1)
   peptest::Run();   // per-eye pass stage 0: exact focus rows, the vertex-shader clone against stock on WARP, the census
 #if DCSQV_DEV_RESEARCH
   pepltest::Run();  // per-eye pass stage 2: the live captures' pure parts (views from TerrainContexts, C2 / C4 / C5 / C7 verdicts)
