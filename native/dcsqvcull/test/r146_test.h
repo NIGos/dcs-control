@@ -132,6 +132,7 @@ void ProtectRace() {
 }
 
 void Run() {
+  subvar::NoWrap noWrap;   // asserts d3d11's own tables: its device runs direct (the variant's summary counts the opt-out)
   ProtectRace();
   ID3D11Device* dev = nullptr;
   ID3D11DeviceContext* ic = nullptr;

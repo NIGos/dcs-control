@@ -2217,6 +2217,14 @@ inline bool Install(ID3D11DeviceContext* ctx, const char** why = nullptr) {
   return true;
 }
 
+// The context states swapped out by SwapDeviceContextState are held (AddRef) while their shadow is saved. They are let
+// go whenever the window closes (the saved shadows are dead by then: Begin starts from nothing) and at Uninstall, so a
+// closed or removed submission thread keeps no reference on DCS's state objects (nor, through them, on the device).
+inline void ReleaseSavedStates() {
+  for (SavedShadow& s : g_saved)
+    if (s.state) { static_cast<IUnknown*>(s.state)->Release(); s.state = nullptr; }
+}
+
 // Open the window on the calling thread (the producer). The shadow starts unknown (read back on first use).
 inline void Begin() {
   if (!g_installed.load() || g_killed.load() || g_killReq.load()) return;
@@ -2227,8 +2235,7 @@ inline void Begin() {
   // nor a saved shadow of a swapped-out state
   CacheClear();
   TaintClear();
-  for (SavedShadow& s : g_saved)
-    if (s.state) { static_cast<IUnknown*>(s.state)->Release(); s.state = nullptr; }
+  ReleaseSavedStates();
   g_foreignDirty.store(0);
   g_bypass = 0; g_leaveUnknown = 0;
   g_producer.store(Tid(), std::memory_order_relaxed);
@@ -2241,7 +2248,7 @@ inline void End() {
   if (!g_active.load(std::memory_order_acquire)) return;
   if (Tid() == g_producer.load()) Drain(wEnd); else ForeignWait();
   g_active.store(false, std::memory_order_release);
-  if (Tid() == g_producer.load()) ProcessPending(~0ull);
+  if (Tid() == g_producer.load()) { ProcessPending(~0ull); ReleaseSavedStates(); }
 }
 
 // Put d3d11's vptr back (producer thread) and stop the worker. Thunks and table stay mapped.
@@ -2256,6 +2263,7 @@ inline void Uninstall() {
   g_quit.store(true); SetEvent(g_wake);
   if (g_worker) { WaitForSingleObject(g_worker, INFINITE); CloseHandle(g_worker); g_worker = nullptr; }
   g_installed.store(false);
+  ReleaseSavedStates();
 }
 
 // Payload stop (window closed and killed): the worker thread ends; the private tables stay in place for good, so
