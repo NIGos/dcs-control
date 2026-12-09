@@ -1,0 +1,37 @@
+Quiet lock (DCS Control, 2026-12-09): the remaining tests whose verdict is a wall-clock time join the alone label
+(XRFG_DCS_ALONE_ONLY_TESTS, 0091), so scripts/msvc.cmd's ctest gate runs them under the exclusive quiet lock instead of
+beside other builds, and the OFXR build leaves them out while the pilot uses the PC, with its other alone tests.
+
+- xrfg_layer_late_skip_on/_off: the late-skip scenario (frames released past their deadline under a real cadence).
+- xrfg_layer_display_time_deep/_shallow/_triple: predicted display times against the real refresh grid.
+- xrfg_layer_frame_records/_off, xrfg_layer_copy_timers/_off: the dcs-adaptive scenario (as adaptive_frame_gen, alone).
+- xrfg_bridge_flight_logger_tests: logger enqueue p99 < 20 us.
+- xrfg_pair_busy_tests: a frame of four refused swapchains waits under the 2 ms budget + 2 ms.
+- xrfg_gpu_stats_sampler_tests: reading ages within the sampler intervals + slack.
+- xrfg_cockpit_mask_tests: stall recovery not before the hold (ms), fence waits within 5 s.
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -2525,7 +2525,20 @@ set(XRFG_DCS_ALONE_ONLY_TESTS
+         xrfg_layer_triple_deep_steady
+         xrfg_layer_triple_deep_jitter
+         xrfg_layer_triple_deep_quad
+-        xrfg_layer_triple_deep_shrink)
++        xrfg_layer_triple_deep_shrink
++        xrfg_layer_late_skip_on
++        xrfg_layer_late_skip_off
++        xrfg_layer_display_time_deep
++        xrfg_layer_display_time_shallow
++        xrfg_layer_display_time_triple
++        xrfg_layer_frame_records
++        xrfg_layer_frame_records_off
++        xrfg_layer_copy_timers
++        xrfg_layer_copy_timers_off
++        xrfg_bridge_flight_logger_tests
++        xrfg_pair_busy_tests
++        xrfg_gpu_stats_sampler_tests
++        xrfg_cockpit_mask_tests)
+ if(TEST xrfg_layer_adaptive_cadence)
+     foreach(XRFG_DCS_TEST IN LISTS XRFG_DCS_PACING_TESTS XRFG_DCS_ALONE_ONLY_TESTS)
+         if(NOT TEST ${XRFG_DCS_TEST})

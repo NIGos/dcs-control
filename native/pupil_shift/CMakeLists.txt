@@ -42,6 +42,11 @@ add_executable(head_pose_tests head_pose_tests.cpp)
 add_test(NAME head_pose COMMAND head_pose_tests)
 add_test(NAME pupil_shift_harness COMMAND pupil_shift_harness $<TARGET_FILE:pupil_shift> ${CMAKE_CURRENT_BINARY_DIR}/harness_out
     $<TARGET_FILE:fake_quadviews> $<TARGET_FILE:fake_pvr>)
+# Wall-clock verdicts, so they run with the machine to themselves (label alone: msvc.cmd's ctest gate takes the
+# exclusive quiet lock; scripts/build-pupil-shift.ps1 leaves them out while the pilot uses the PC):
+# pupil_shift: worker start/stop/wake within 50-300 ms; head_pose: publish/write throughput per second;
+# pupil_shift_harness: head_pose_cost added p99 < 20 us, head_pose_stress frames in 10 s, io_restart < 1000 ms.
+set_tests_properties(pupil_shift head_pose pupil_shift_harness PROPERTIES LABELS alone)
 add_test(NAME drs_filter COMMAND drs_filter_test WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 set_tests_properties(drs_filter PROPERTIES SKIP_RETURN_CODE 2)
 # GitHub #43: motion compensation above pupil shift above the real Quad Views above a fake runtime, with 3D audio's head

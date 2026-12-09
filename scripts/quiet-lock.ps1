@@ -620,6 +620,19 @@ function Get-QuietJobCount([int]$Logical = [Environment]::ProcessorCount, [int]$
     return [Math]::Min($base, [Math]::Max(4, [int][Math]::Floor($base / $SharedHolds)))
 }
 
+# Why a build leaves its timing tests (ctest label alone) out now, or $null to run them: the pilot uses the PC
+# (pilot-busy.flag) or DCSC_SKIP_TIMING_TESTS=1. The build then runs `ctest -LE alone` only, prints
+# Write-TimingTestsSkipped's line and saves no test pass or stamp, as OFXR's pacing phase does.
+function Get-TimingSkipReason {
+    if (Test-Path -LiteralPath (Get-QuietLane).Busy) { return 'pilot-busy.flag: the pilot is using the PC' }
+    if ($env:DCSC_SKIP_TIMING_TESTS -eq '1') { return 'DCSC_SKIP_TIMING_TESTS=1' }
+    return $null
+}
+# The line every build prints for skipped timing tests; build-release.ps1 refuses a release to publish (-Sign) on it.
+function Write-TimingTestsSkipped([string]$Component, [string]$Reason) {
+    Write-Host "$Component timing tests (ctest label alone) SKIPPED ($Reason): TIMING TESTS NOT VERIFIED. The other tests ran; no test pass is recorded, so the next build runs them all."
+}
+
 # Timing and pacing suites: refused (returns $false with the reason on the host) while the pilot uses the PC; else takes
 # the exclusive lock for this process (Enter-QuietLock as -LockOwner / DCSC_LOCK_OWNER, or 'timing'; nothing when the
 # caller holds it already) and returns $true. The lock ends with the process (or Exit-QuietAuto). -CheckOnly: only

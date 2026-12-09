@@ -59,13 +59,23 @@ try {
         if (Test-Path -LiteralPath $testRun) { Get-ChildItem -LiteralPath $testRun -Force | Remove-Item -Recurse -Force }
         # The whole run is kept next to the build, so an intermittent failure can be read afterwards.
         $testLog = Join-Path $build 'ctest-last.log'
-        & $wrapper ctest --test-dir $build --output-on-failure 2>&1 | Tee-Object -FilePath $testLog
+        # Two runs: the tests without wall-clock verdicts beside other builds (a shared quiet-lock hold), then the
+        # timing ones (label alone: DcsQvCullTests, its Submit variant, the audio end-to-end test) with the machine to
+        # themselves (msvc.cmd's gate takes the exclusive lock). While the pilot uses the PC the timing run is left
+        # out: the build passes unrecorded, as OFXR's pacing phase.
+        $timingSkip = Get-TimingSkipReason
+        & $wrapper ctest --test-dir $build --output-on-failure -LE alone 2>&1 | Tee-Object -FilePath $testLog
         $testExit = $LASTEXITCODE
+        if ($testExit -eq 0 -and -not $timingSkip) {
+            & $wrapper ctest --test-dir $build --output-on-failure -L alone 2>&1 | Tee-Object -FilePath $testLog -Append
+            $testExit = $LASTEXITCODE
+        }
         if ($testExit -ne 0) {
             Copy-Item -LiteralPath $testLog -Destination (Join-Path $build ('ctest-failed-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '.log')) -Force
             throw "DcsQvCull tests failed (full output: $testLog)."
         }
-        Save-NativeTestsPassed $build $testFingerprint
+        if ($timingSkip) { Write-TimingTestsSkipped 'DcsQvCull' $timingSkip }
+        else { Save-NativeTestsPassed $build $testFingerprint }
         # The checks that could not run here (no DCS, no GPU, ...): counted and listed, never counted as passes.
         $lastTest = Join-Path $build 'Testing/Temporary/LastTest.log'  # every test's full output, also the passing ones'
         $skips = @(Get-Content -LiteralPath $lastTest -ErrorAction SilentlyContinue | Where-Object { $_ -match '^\s*SKIP ' } | ForEach-Object { $_.Trim() } | Select-Object -Unique)

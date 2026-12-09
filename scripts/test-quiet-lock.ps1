@@ -241,6 +241,51 @@ try {
     Check 'QV_BBOX_PERF=0: not timing' (-not (Test-TimingCtest @('--test-dir', 'x')))
     Remove-Item Env:QV_BBOX_PERF
 
+    # A plain ctest run is a timing run when a test it would start carries a timing label (CTestTestfile.cmake)
+    $td = Join-Path $lane 'ctest-dir'; New-Item -ItemType Directory -Path (Join-Path $td 'sub') -Force | Out-Null
+    Set-Content -LiteralPath (Join-Path $td 'CTestTestfile.cmake') -Encoding utf8 -Value @(
+        '# CMake generated Testfile', 'add_test("fast" "a.exe")', 'set_tests_properties("fast" PROPERTIES  _BACKTRACE_TRIPLES "x;1;add_test")',
+        'add_test([=[timed one]=] "b.exe")', 'set_tests_properties([=[timed one]=] PROPERTIES  LABELS "gpu;alone" TIMEOUT "120" _BACKTRACE_TRIPLES "x")',
+        'subdirs("sub")')
+    Set-Content -LiteralPath (Join-Path $td 'sub\CTestTestfile.cmake') -Encoding utf8 -Value @(
+        'add_test("paced" "c.exe")', 'set_tests_properties("paced" PROPERTIES  LABELS "pacing;alone" _BACKTRACE_TRIPLES "x")',
+        'add_test("warp" "d.exe")', 'set_tests_properties("warp" PROPERTIES  LABELS "warp" _BACKTRACE_TRIPLES "x")')
+    Check 'labels: plain run lists both timing tests (bracket name, subdirs)' ((@(Get-CtestTimingTests @('--test-dir', $td)) -join ',') -eq 'timed one,paced')
+    Check 'labels: plain run is timing' (Test-TimingCtest @('--test-dir', $td, '--output-on-failure'))
+    Check 'labels: --test-dir=<dir> form' (Test-TimingCtest @("--test-dir=$td"))
+    Check 'labels: -LE alone leaves none' (-not (Test-TimingCtest @('--test-dir', $td, '-LE', 'alone')))
+    Check 'labels: -LE "bench|^alone$" (quoted) leaves none' (-not (Test-TimingCtest @('--test-dir', $td, '-LE', '"bench|^alone$"')))
+    Check 'labels: -R fast selects no timing test' (-not (Test-TimingCtest @('--test-dir', $td, '-R', 'fast')))
+    Check 'labels: -R paced is timing' ((@(Get-CtestTimingTests @('--test-dir', $td, '-R', 'paced')) -join ',') -eq 'paced')
+    Check 'labels: -E "timed|paced" leaves none' (-not (Test-TimingCtest @('--test-dir', $td, '-E', 'timed|paced')))
+    Check 'labels: -L warp selects no timing test' (-not (Test-TimingCtest @('--test-dir', $td, '-L', 'warp')))
+    Check 'labels: -L gpu selects the timed one' ((@(Get-CtestTimingTests @('--test-dir', $td, '-L', 'gpu')) -join ',') -eq 'timed one')
+    Check 'labels: -N (list only) is not timing' (-not (Test-TimingCtest @('--test-dir', $td, '-N')))
+    Check 'labels: no test file (nothing built) is not timing' (-not (Test-TimingCtest @('--test-dir', (Join-Path $lane 'none'))))
+    Check 'labels: mode Exclusive for the plain run, Shared with -LE alone' ((Get-CtestQuietMode @('--test-dir', $td)) -eq 'Exclusive' -and (Get-CtestQuietMode @('--test-dir', $td, '-LE', 'alone')) -eq 'Shared')
+    Push-Location $td
+    try { Check 'labels: no --test-dir reads the current folder' (Test-TimingCtest @('--output-on-failure')) } finally { Pop-Location }
+
+    # A build's timing tests are left out while the pilot uses the PC or DCSC_SKIP_TIMING_TESTS=1
+    $skipSaved = $env:DCSC_SKIP_TIMING_TESTS; Remove-Item Env:DCSC_SKIP_TIMING_TESTS -ErrorAction SilentlyContinue
+    try {
+        Check 'timing skip: quiet lane runs them' ($null -eq (Get-TimingSkipReason))
+        Set-Content -LiteralPath $env:DCSC_PILOT_BUSY -Value 'x'
+        Check 'timing skip: pilot-busy.flag' ((Get-TimingSkipReason) -match 'pilot-busy')
+        Remove-Item -LiteralPath $env:DCSC_PILOT_BUSY
+        $env:DCSC_SKIP_TIMING_TESTS = '1'
+        Check 'timing skip: DCSC_SKIP_TIMING_TESTS=1' ((Get-TimingSkipReason) -eq 'DCSC_SKIP_TIMING_TESTS=1')
+        $line = (Write-TimingTestsSkipped 'Pupil shift' 'r' 6>&1 | Out-String)
+        Check 'timing skip: the line names the suite and TIMING TESTS NOT VERIFIED' ($line -match '^Pupil shift timing tests .*SKIPPED \(r\).*TIMING TESTS NOT VERIFIED')
+    } finally { if ($null -eq $skipSaved) { Remove-Item Env:DCSC_SKIP_TIMING_TESTS -ErrorAction SilentlyContinue } else { $env:DCSC_SKIP_TIMING_TESTS = $skipSaved } }
+    Clear-Lane
+
+    # Pilot busy: a plain ctest over alone-labelled tests is refused by the gate (3), -LE alone runs (0)
+    Set-Content -LiteralPath $env:DCSC_PILOT_BUSY -Value 'x'
+    Check 'gate: pilot busy, plain run over alone tests = 3' ((Invoke-Gate @('--test-dir', $td)) -eq 3)
+    Check 'gate: pilot busy, -LE alone = 0' ((Invoke-Gate @('--test-dir', $td, '-LE', 'alone')) -eq 0)
+    Clear-Lane
+
     # The gate script and msvc.cmd (exit codes; msvc.cmd stops before the toolset when the gate says no)
     Clear-Lane
     Check 'gate: quiet lane, plain ctest = 0' ((Invoke-Gate @('--test-dir', 'x')) -eq 0)
@@ -283,9 +328,14 @@ try {
     Clear-Lane
     # build-upstream.ps1: its direct ctest call is gated right before it runs (not only at the build start)
     $bu = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'build-upstream.ps1') -Raw
-    $gateAt = $bu.IndexOf('Get-CtestGateCode $testOptions'); $runAt = $bu.IndexOf('& $ctest @testOptions')
+    $gateAt = $bu.IndexOf('Get-CtestGateCode $runOptions -Hold'); $runAt = $bu.IndexOf('& $ctest @runOptions')
     Check 'build-upstream.ps1: gate right before the direct ctest' ($gateAt -gt 0 -and $runAt -gt $gateAt)
     Check 'build-upstream.ps1: no other direct ctest call' (([regex]::Matches($bu, '&\s*\$ctest\b')).Count -eq 1)
+    # The builds that run alone-labelled tests: -LE alone first, the -L alone run left out on a skip reason, no record then
+    foreach ($b in 'build-pupil-shift.ps1', 'build-dcsqvcull.ps1', 'build-binaural.ps1', 'build-upstream.ps1') {
+        $src = Get-Content -LiteralPath (Join-Path $PSScriptRoot $b) -Raw
+        Check "${b}: functional run (-LE alone), then timing run (-L alone) unless Get-TimingSkipReason" (($src.Contains("'-LE', 'alone'") -or $src.Contains('-LE alone')) -and ($src.Contains("'-L', 'alone'") -or $src.Contains('-L alone')) -and $src.Contains('Get-TimingSkipReason') -and $src.Contains('Write-TimingTestsSkipped'))
+    }
 
     # build-jobs.ps1: Get-BuildJobs waits once for a foreign lock, then counts as usual
     Set-Lock 'bench-runner, x'

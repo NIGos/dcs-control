@@ -48,8 +48,8 @@ instead leaves `external\` patched for the other line, and the next build starts
 Timing work needs a quiet machine; builds and functional tests only need not to swamp each other. The lane folder
 `artifacts\.lane` has two levels (`scripts/quiet-lock.ps1`, tests in `scripts/test-quiet-lock.ps1`):
 
-- **Exclusive**, `quiet.lock`: timing suites (OFXR pacing, `ctest -L bench|alone|pacing`, a `*_PERF` / `*_BENCH`
-  switch, the GPU benches) and measurement flights. While it exists nothing else builds
+- **Exclusive**, `quiet.lock`: timing suites (OFXR pacing, a ctest run that starts a test labelled `bench`, `alone` or
+  `pacing`, a `*_PERF` / `*_BENCH` switch, the GPU benches) and measurement flights. While it exists nothing else builds
   or tests. Its first line says who, what, started HH:MM and the expected minutes; the rig reads that line.
 - **Shared**, `shared\<token>.lock`, one file per holder: compiles and functional tests, WARP and GPU-correctness
   ctests included. Up to 3 run at once (`DCSC_SHARED_MAX`).
@@ -72,6 +72,14 @@ Take them with the functions, never by writing the file: `Enter-QuietLock` / `Ex
 - Every wait prints a line per poll and stops after `DCSC_QUIET_WAIT_SEC` (default 3600 s).
 - Timing suites are refused while `artifacts\.lane\pilot-busy.flag` exists (`DCSC_PILOT_BUSY` names another file).
   OFXR's build then ends unstamped or local-only, as with `DCSC_SKIP_TIMING_TESTS=1`.
+- A test whose verdict is a wall-clock time (a p99 in microseconds, a deadline in milliseconds, frames per second,
+  real-time load) carries the ctest label `alone`. `msvc.cmd ctest` reads the labels from the build folder's
+  `CTestTestfile.cmake`, so a plain `ctest` (no `-L`) that would start one takes the exclusive lock. The DcsQvCull,
+  pupil shift, BinauralCore and Cheeky builds run `-LE alone` first (shared), then `-L alone` (exclusive); while the
+  pilot uses the PC (or with `DCSC_SKIP_TIMING_TESTS=1`) they leave the second run out, print
+  `TIMING TESTS NOT VERIFIED` and record no test pass or stamp, so the next build runs everything again.
+  `build-release.ps1` refuses to sign on that line and warns otherwise. A new timing check goes in a test with the
+  label (OFXR: `XRFG_DCS_ALONE_ONLY_TESTS`, Cheeky: `patch-cheeky.py`), never in an unlabelled one.
 - A flight also needs DCS and the headset: one flight at a time on a machine, and no test suite while `DCS.exe` runs.
 
 A machine has one lane, whatever the number of checkouts: the scripts find the main checkout's, and
@@ -106,7 +114,8 @@ that dot-source `quiet-lock.ps1` find it with `DCSC_QUIET_LOCK_SCRIPT`.
   reads, and the Cheeky and Quad Views tests both use the GPU.
 - ctest parallelism stays as it was: DcsQvCull and pupil shift are one long test each (about 4 minutes, the pupil shift
   harness in real time), OFXR's labelled `alone` / `pacing` tests run one at a time, its other tests and Cheeky's two
-  at a time (GPU and WARP tests, never checked with more neighbours).
+  at a time (GPU and WARP tests, never checked with more neighbours). A release builds pupil shift and BinauralCore
+  each alone, after DcsQvCull and dcs-cpu-opt.
 
 ## Releases
 

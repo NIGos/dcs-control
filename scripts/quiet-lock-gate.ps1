@@ -14,15 +14,58 @@
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'quiet-lock.ps1')
 
-# $true when these ctest arguments (labels) or this environment (*_PERF / *_BENCH switches) ask for a timing run.
-function Test-TimingCtest([string[]]$Arguments) {
+# The value of a ctest option in these arguments ('-R x', '--tests-regex x' or '--tests-regex=x'), quotes removed, or $null.
+function Get-CtestOption([string[]]$Arguments, [string[]]$Names) {
     for ($i = 0; $i -lt $Arguments.Count; $i++) {
         $a = $Arguments[$i]
-        $label = $null
-        if ($a -in '-L', '--label-regex') { if ($i + 1 -lt $Arguments.Count) { $label = $Arguments[$i + 1] } }
-        elseif ($a -like '--label-regex=*') { $label = $a.Substring(14) }
-        if ($label -and $label.Trim('"') -match '(?i)bench|alone|pacing') { return $true }
+        foreach ($n in $Names) {
+            if ($a -ceq $n -and $i + 1 -lt $Arguments.Count) { return $Arguments[$i + 1].Trim('"') }
+            if ($n.StartsWith('--') -and $a.StartsWith("$n=")) { return $a.Substring($n.Length + 1).Trim('"') }
+        }
     }
+    return $null
+}
+
+# The tests a ctest run would start that carry a timing label (bench, alone or pacing): read from the test folder's
+# CTestTestfile.cmake files (--test-dir, else the current folder, and their subdirs), filtered by the run's -R, -E, -L
+# and -LE. Empty when the folder has no test file yet (nothing built) or the run only lists tests (-N).
+function Get-CtestTimingTests([string[]]$Arguments) {
+    if ($Arguments | Where-Object { $_ -in '-N', '--show-only' -or $_ -like '--show-only=*' }) { return @() }
+    $dir = Get-CtestOption $Arguments @('--test-dir')
+    if (-not $dir) { $dir = (Get-Location).Path }
+    $labels = @{}; $names = [Collections.Generic.List[string]]::new()
+    $name = '(?:\[=\[(?<n>.*?)\]=\]|"(?<n>[^"]*)"|(?<n>[^\s")]+))'
+    $todo = [Collections.Generic.Queue[string]]::new(); $todo.Enqueue([IO.Path]::GetFullPath($dir))
+    $seen = 0
+    while ($todo.Count -and $seen -lt 500) {
+        $d = $todo.Dequeue(); $seen++
+        $file = Join-Path $d 'CTestTestfile.cmake'
+        if (-not (Test-Path -LiteralPath $file)) { continue }
+        foreach ($line in [IO.File]::ReadLines($file)) {
+            if ($line -match "^\s*add_test\(\s*$name") { $names.Add($Matches.n) }
+            elseif ($line -match "^\s*set_tests_properties\(\s*$name\s+PROPERTIES\b.*?\sLABELS\s+`"(?<l>[^`"]*)`"") { $labels[$Matches.n] = @($Matches.l -split ';') }
+            elseif ($line -match '^\s*subdirs\(\s*"?(?<s>[^")]+)"?\s*\)') { $todo.Enqueue([IO.Path]::GetFullPath((Join-Path $d $Matches.s))) }
+        }
+    }
+    $include = Get-CtestOption $Arguments @('-R', '--tests-regex'); $exclude = Get-CtestOption $Arguments @('-E', '--exclude-regex')
+    $labelIn = Get-CtestOption $Arguments @('-L', '--label-regex'); $labelOut = Get-CtestOption $Arguments @('-LE', '--label-exclude')
+    @(foreach ($n in @($names | Select-Object -Unique)) {   # multi-config generators list a test once per configuration
+        $l = @($labels[$n] | Where-Object { $_ })
+        if (-not @($l | Where-Object { $_ -match '^(bench|alone|pacing)$' }).Count) { continue }
+        if ($include -and $n -notmatch $include) { continue }
+        if ($exclude -and $n -match $exclude) { continue }
+        if ($labelIn -and -not @($l | Where-Object { $_ -match $labelIn }).Count) { continue }
+        if ($labelOut -and @($l | Where-Object { $_ -match $labelOut }).Count) { continue }
+        $n
+    })
+}
+
+# $true when this ctest run is a timing run: a label bench, alone or pacing asked for (-L), a test it would start
+# carries one of those labels (Get-CtestTimingTests), or a *_PERF / *_BENCH switch is set in the environment.
+function Test-TimingCtest([string[]]$Arguments) {
+    $label = Get-CtestOption $Arguments @('-L', '--label-regex')
+    if ($label -and $label -match '(?i)bench|alone|pacing') { return $true }
+    if (@(Get-CtestTimingTests $Arguments).Count) { return $true }
     return (Test-QuietTimingSwitch)
 }
 

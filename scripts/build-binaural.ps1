@@ -65,41 +65,53 @@ function Get-CpuLoad {
 }
 if ($DumpDir -or -not (Test-NativeTestsCurrent $build $testFingerprint)) {
     if ($DumpDir) { $env:BINAURAL_DUMP_DIR = $DumpDir }
+    $timingSkip = Get-TimingSkipReason
     try {
-        $lines = @(& $wrapper ctest --test-dir $build --output-on-failure -V 2>&1 | ForEach-Object { $s = "$_"; Write-Host $s; $s })
+        # Two runs: the tests without wall-clock verdicts beside other builds (a shared quiet-lock hold), then the timing
+        # ones (label alone: binaural_core with A11/A12, binaural_room with C9/C11/R10) with the machine to themselves
+        # (msvc.cmd's gate takes the exclusive lock). While the pilot uses the PC the timing run is left out: the build
+        # passes unrecorded, as OFXR's pacing phase.
+        $lines = @(& $wrapper ctest --test-dir $build --output-on-failure -V -LE alone 2>&1 | ForEach-Object { $s = "$_"; Write-Host $s; $s })
+        if ($LASTEXITCODE -ne 0) { throw 'BinauralCore tests failed.' }
+        if (-not $timingSkip) { $lines += @(& $wrapper ctest --test-dir $build --output-on-failure -V -L alone 2>&1 | ForEach-Object { $s = "$_"; Write-Host $s; $s }) }
         $code = $LASTEXITCODE
         if ($code -ne 0) { throw 'BinauralCore tests failed.' }
     } finally { if ($DumpDir) { Remove-Item Env:BINAURAL_DUMP_DIR } }
-    $verified = -not ($lines | Where-Object { $_.Contains($skipMark) })
-    $attempts = 3
-    if ($env:BINAURAL_RT_RETRIES -match '^\d+$') { $attempts = [int]$env:BINAURAL_RT_RETRIES }
-    # A12 is a timing measure: no re-runs while the pilot uses the PC or someone else holds the quiet lock.
-    if (-not $verified -and $attempts -gt 0 -and -not (Test-TimingAllowed 'A12 real-time re-runs' $LockOwner)) { $attempts = 0 }
-    if ($verified) {
-        Set-Content -LiteralPath $a12Stamp -Value $sourcesHash -Encoding ascii
-    } elseif ($env:DCSC_FORCE_TESTS -ne '1' -and (Test-Path -LiteralPath $a12Stamp) -and (Get-Content -LiteralPath $a12Stamp -Raw).Trim() -eq $sourcesHash) {
-        Write-Host ("A12 real time: a scene was SKIPPED on a busy PC, but A12 already passed on these binaural sources and toolchain ({0}, {1:yyyy-MM-dd HH:mm}): verified, no re-runs (DCSC_FORCE_TESTS=1 measures again)." -f $sourcesHash.Substring(0, 12), (Get-Item -LiteralPath $a12Stamp).LastWriteTime)
-        $verified = $true
-    } elseif ($attempts -eq 0) {
-        Write-Host "A12 real time: a scene was SKIPPED on a busy PC; no re-runs (BINAURAL_RT_RETRIES=0)."
+    if ($timingSkip) {
+        Write-TimingTestsSkipped 'BinauralCore' $timingSkip
+        Write-Host "A12 NOT VERIFIED: binaural_core (A12) and binaural_room did not run ($timingSkip). The test cache was not saved."
     } else {
-        Write-Host "A12 real time: a scene was SKIPPED on a busy PC; measuring A12 again, alone."
-        $exe = Get-ChildItem -LiteralPath $build -Filter 'binaural_core_test.exe' -Recurse -File | Select-Object -First 1
-        if (-not $exe) { throw 'binaural_core_test.exe not found after the build.' }
-        for ($attempt = 1; $attempt -le $attempts -and -not $verified; $attempt++) {
-            $load = Get-CpuLoad
-            for ($waited = 0; $waited -lt 60 -and $load -ge 10; $waited += 5) { Start-Sleep -Seconds 5; $load = Get-CpuLoad }
-            Write-Host ("A12 re-run {0} of {1} (PC load {2})" -f $attempt, $attempts, $(if ($load -ge 0) { "$load %" } else { 'unknown' }))
-            $again = @(& $exe.FullName --real-time 2>&1 | ForEach-Object { $s = "$_"; Write-Host $s; $s })
-            $againCode = $LASTEXITCODE
-            if ($againCode -ne 0) { throw "BinauralCore A12 (real time) failed on re-run $attempt." }
-            $verified = -not ($again | Where-Object { $_.Contains($skipMark) })
+        $verified = -not ($lines | Where-Object { $_.Contains($skipMark) })
+        $attempts = 3
+        if ($env:BINAURAL_RT_RETRIES -match '^\d+$') { $attempts = [int]$env:BINAURAL_RT_RETRIES }
+        # A12 is a timing measure: no re-runs while the pilot uses the PC or someone else holds the quiet lock.
+        if (-not $verified -and $attempts -gt 0 -and -not (Test-TimingAllowed 'A12 real-time re-runs' $LockOwner)) { $attempts = 0 }
+        if ($verified) {
+            Set-Content -LiteralPath $a12Stamp -Value $sourcesHash -Encoding ascii
+        } elseif ($env:DCSC_FORCE_TESTS -ne '1' -and (Test-Path -LiteralPath $a12Stamp) -and (Get-Content -LiteralPath $a12Stamp -Raw).Trim() -eq $sourcesHash) {
+            Write-Host ("A12 real time: a scene was SKIPPED on a busy PC, but A12 already passed on these binaural sources and toolchain ({0}, {1:yyyy-MM-dd HH:mm}): verified, no re-runs (DCSC_FORCE_TESTS=1 measures again)." -f $sourcesHash.Substring(0, 12), (Get-Item -LiteralPath $a12Stamp).LastWriteTime)
+            $verified = $true
+        } elseif ($attempts -eq 0) {
+            Write-Host "A12 real time: a scene was SKIPPED on a busy PC; no re-runs (BINAURAL_RT_RETRIES=0)."
+        } else {
+            Write-Host "A12 real time: a scene was SKIPPED on a busy PC; measuring A12 again, alone."
+            $exe = Get-ChildItem -LiteralPath $build -Filter 'binaural_core_test.exe' -Recurse -File | Select-Object -First 1
+            if (-not $exe) { throw 'binaural_core_test.exe not found after the build.' }
+            for ($attempt = 1; $attempt -le $attempts -and -not $verified; $attempt++) {
+                $load = Get-CpuLoad
+                for ($waited = 0; $waited -lt 60 -and $load -ge 10; $waited += 5) { Start-Sleep -Seconds 5; $load = Get-CpuLoad }
+                Write-Host ("A12 re-run {0} of {1} (PC load {2})" -f $attempt, $attempts, $(if ($load -ge 0) { "$load %" } else { 'unknown' }))
+                $again = @(& $exe.FullName --real-time 2>&1 | ForEach-Object { $s = "$_"; Write-Host $s; $s })
+                $againCode = $LASTEXITCODE
+                if ($againCode -ne 0) { throw "BinauralCore A12 (real time) failed on re-run $attempt." }
+                $verified = -not ($again | Where-Object { $_.Contains($skipMark) })
+            }
+            if ($verified) { Set-Content -LiteralPath $a12Stamp -Value $sourcesHash -Encoding ascii }
         }
-        if ($verified) { Set-Content -LiteralPath $a12Stamp -Value $sourcesHash -Encoding ascii }
-    }
-    if ($verified) {
-        Save-NativeTestsPassed $build $testFingerprint
-    } else {
-        Write-Host "A12 NOT VERIFIED: the real-time test (A12) was SKIPPED on a busy PC in every run ($attempts re-runs). Run 'binaural_core_test --real-time' on a quiet PC (or BINAURAL_RT_STRICT=1). The test cache was not saved."
+        if ($verified) {
+            Save-NativeTestsPassed $build $testFingerprint
+        } else {
+            Write-Host "A12 NOT VERIFIED: the real-time test (A12) was SKIPPED on a busy PC in every run ($attempts re-runs). Run 'binaural_core_test --real-time' on a quiet PC (or BINAURAL_RT_STRICT=1). The test cache was not saved."
+        }
     }
 }

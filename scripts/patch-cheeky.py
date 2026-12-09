@@ -3943,6 +3943,22 @@ replace('src/hooks.cpp', '''    struct ReportingReset { bool& flag; ~ReportingRe
 # single-load codec patch above changed only the source, never the shipped bytecode.)
 import os
 import subprocess
+# Quiet lock (2026-12-09): the tests whose verdict is a wall-clock time get the ctest label alone, so msvc.cmd's gate
+# (and scripts/build-upstream.ps1's direct run) give them the exclusive quiet lock, and they are left out while the pilot
+# uses the PC. DcsVrStatusTests: the transport worker's drain within 50 ms and flushes within 1 s
+# (dcs_transport_worker_unit_tests.inc); CheekyCalibrationModesTests: more than 20 frames before the wide search, which
+# the policy starts after 5 s of wall clock; TransportDcsWorker(Inline)NoFlush: longest evaluate < 1000 ms
+# (dcs_transport_worker_tests.inc, scenarios 8 and 9).
+replace('CMakeLists.txt', 'set_tests_properties(DcsNrCodecTests PROPERTIES TIMEOUT 300)\n',
+        'set_tests_properties(DcsNrCodecTests PROPERTIES TIMEOUT 300)\n'
+        '# DCS Control quiet lock: wall-clock verdicts run with the machine to themselves (label alone).\n'
+        'set_tests_properties(DcsVrStatusTests CheekyCalibrationModesTests PROPERTIES LABELS alone)\n')
+replace('cmake/Standalone.cmake',
+        '    add_test(NAME CheekyRuntimeStandalone-TransportDcsWorkerInlineNoFlush COMMAND CheekyRuntimeHostTests --transport-dcs-worker-inline-no-flush)\n',
+        '    add_test(NAME CheekyRuntimeStandalone-TransportDcsWorkerInlineNoFlush COMMAND CheekyRuntimeHostTests --transport-dcs-worker-inline-no-flush)\n'
+        '    # DCS Control quiet lock: longest evaluate < 1000 ms of wall clock (label alone).\n'
+        '    set_tests_properties(CheekyRuntimeStandalone-TransportDcsWorkerNoFlush CheekyRuntimeStandalone-TransportDcsWorkerInlineNoFlush PROPERTIES LABELS alone)\n')
+
 import sys
 kits = Path(os.environ.get('ProgramFiles(x86)', r'C:\Program Files (x86)')) / 'Windows Kits/10/bin'
 fxc_candidates = sorted(kits.glob('10.*/x64/fxc.exe'),

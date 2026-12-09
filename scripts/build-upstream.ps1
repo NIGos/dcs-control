@@ -64,15 +64,27 @@ if (Test-NativeTestsCurrent $nativeBuild $testFingerprint) {
 $ctest = (& $nativeWrapper where ctest | Select-Object -First 1)
 if (-not $ctest) { throw 'ctest not found.' }
 . (Join-Path $PSScriptRoot 'quiet-lock-gate.ps1')
-$gate = Get-CtestGateCode $testOptions -Hold
-if ($gate -ne 0) { throw "Native tests not started (quiet-lock gate ${gate}: $(if ($gate -eq 3) { 'the pilot is using the PC' } else { 'the quiet lock was not released in time' }))." }
-& $ctest @testOptions
-if ($LASTEXITCODE -ne 0) { throw 'Native tests failed.' }
+# Two runs: the tests without wall-clock verdicts beside other builds (a shared quiet-lock hold), then the timing ones
+# (label alone, patch-cheeky.py) with the machine to themselves (the exclusive lock). While the pilot uses the PC the
+# timing run is left out: the build passes unrecorded (no test pass, no build stamp), as OFXR's pacing phase.
+$timingSkip = Get-TimingSkipReason
+foreach ($phase in @(@('-LE', 'alone'), @('-L', 'alone'))) {
+    $runOptions = $testOptions + $phase
+    if ($phase[0] -eq '-L') {
+        if (-not @(Get-CtestTimingTests $runOptions).Count) { break }   # no timing tests in this suite
+        if ($timingSkip) { Write-TimingTestsSkipped $Component $timingSkip; break }
+    }
+    $gate = Get-CtestGateCode $runOptions -Hold
+    if ($gate -ne 0) { throw "Native tests not started (quiet-lock gate ${gate}: $(if ($gate -eq 3) { 'the pilot is using the PC' } else { 'the quiet lock was not released in time' }))." }
+    & $ctest @runOptions
+    if ($LASTEXITCODE -ne 0) { throw 'Native tests failed.' }
+}
 if ($Component -eq 'cheeky') {
     # Through msvc.cmd: its gate waits again for a lock taken while the first run was going.
     & $nativeWrapper ctest --test-dir $nativeBuild --output-on-failure --parallel 1 -R MixedCalibration
     if ($LASTEXITCODE -ne 0) { throw 'Mixed calibration tests failed.' }
 }
+if ($timingSkip -and @(Get-CtestTimingTests ($testOptions + @('-L', 'alone'))).Count) { return }   # timing tests not run: nothing recorded
 Save-NativeTestsPassed $nativeBuild $testFingerprint
 # Built and tested: build-release.ps1 ships the Cheeky DLLs only while their sources and patches match this stamp.
 if ($Component -eq 'cheeky') { . (Join-Path $PSScriptRoot 'build-stamp.ps1'); Save-BuildStamp 'cheeky' }
