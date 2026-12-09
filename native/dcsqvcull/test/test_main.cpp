@@ -434,6 +434,7 @@ void Build(Scene& s, int count, const int64_t* handles, int props8, int transp, 
 #include "r133_test.h"       // R133: the recorder's motion vectors (exec-time freshness rig, the verify's bracket, dump)
 #include "per_eye_pass_test.h"  // per-eye pass stage 0 (exact focus rows, the vertex-shader clone on WARP, the census)
 #include "lrp_clone_test.h"  // lrp S1: the L/R vertex-shader clone at bind time (canonical b13, cache, per-frame b13; WARP)
+#include "lrp_cull_test.h"  // lr pairing S5: one collect for the pair (union L+R, null right view, chain widening on WARP)
 #if DCSQV_DEV_RESEARCH
 #include "per_eye_live_test.h"  // per-eye pass stage 2: the live captures' pure parts (per_eye_live.h)
 #include "lr_periphery_test.h"  // [Views] LrPeriphery: the left+right periphery one-pass ceiling (strip culling, live key)
@@ -619,6 +620,11 @@ int main() {
   }
   if (getenv("QV_LRPC_ONLY")) {  // lrp S1 only (QV_PEP_ARCHIVE=<folder>: also the cache over that folder)
     lrpctest::Run();
+    PrintSummary();
+    return g_fail ? 1 : 0;
+  }
+  if (getenv("QV_LRPCULL_ONLY")) {  // only the lr pairing S5 culling tests (lrp_cull_test.h)
+    lrpcultest::Run();
     PrintSummary();
     return g_fail ? 1 : 0;
   }
@@ -2398,6 +2404,7 @@ int main() {
 #endif
   peptest::Run();   // per-eye pass stage 0: exact focus rows, the vertex-shader clone against stock on WARP, the census
   lrpctest::Run();  // lrp S1: the L/R vertex-shader clone at bind time (canonical b13, cache, per-frame b13)
+  lrpcultest::Run();  // lr pairing S5: one collect for the pair (union L+R, null right view, chain widening on WARP)
 #if DCSQV_DEV_RESEARCH
   pepltest::Run();  // per-eye pass stage 2: the live captures' pure parts (views from TerrainContexts, C2 / C4 / C5 / C7 verdicts)
   lrptest::Run();   // [Views] LrPeriphery: the left+right periphery one-pass ceiling (strip culling, live key)
