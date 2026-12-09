@@ -433,6 +433,7 @@ void Build(Scene& s, int count, const int64_t* handles, int props8, int transp, 
 #include "dlss_lifecycle_test.h"  // the DLSS repair's idle release (B1) and DLSS 5 colour transfer (A2, WARP)
 #include "r133_test.h"       // R133: the recorder's motion vectors (exec-time freshness rig, the verify's bracket, dump)
 #include "per_eye_pass_test.h"  // per-eye pass stage 0 (exact focus rows, the vertex-shader clone on WARP, the census)
+#include "lrp_clone_test.h"  // lrp S1: the L/R vertex-shader clone at bind time (canonical b13, cache, per-frame b13; WARP)
 #if DCSQV_DEV_RESEARCH
 #include "per_eye_live_test.h"  // per-eye pass stage 2: the live captures' pure parts (per_eye_live.h)
 #include "lr_periphery_test.h"  // [Views] LrPeriphery: the left+right periphery one-pass ceiling (strip culling, live key)
@@ -605,6 +606,11 @@ int main() {
 #if DCSQV_DEV_RESEARCH
     pepltest::Run();
 #endif
+    PrintSummary();
+    return g_fail ? 1 : 0;
+  }
+  if (getenv("QV_LRPC_ONLY")) {  // lrp S1 only (QV_PEP_ARCHIVE=<folder>: also the cache over that folder)
+    lrpctest::Run();
     PrintSummary();
     return g_fail ? 1 : 0;
   }
@@ -2383,6 +2389,7 @@ int main() {
   vrstest::Run();   // R139: the measure-only VRS probe ([Suite] VrsProbe; pure parts, WARP with a fake NvAPI)
 #endif
   peptest::Run();   // per-eye pass stage 0: exact focus rows, the vertex-shader clone against stock on WARP, the census
+  lrpctest::Run();  // lrp S1: the L/R vertex-shader clone at bind time (canonical b13, cache, per-frame b13)
 #if DCSQV_DEV_RESEARCH
   pepltest::Run();  // per-eye pass stage 2: the live captures' pure parts (views from TerrainContexts, C2 / C4 / C5 / C7 verdicts)
   lrptest::Run();   // [Views] LrPeriphery: the left+right periphery one-pass ceiling (strip culling, live key)

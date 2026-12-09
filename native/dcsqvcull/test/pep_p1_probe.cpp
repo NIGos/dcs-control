@@ -29,6 +29,7 @@
 #include "../src/nvapi_sps_min.h"
 #define DCSQV_PEP_NO_RUNTIME
 #include "../src/per_eye_pass.h"
+#include "../src/lrp_clone.h"
 
 #pragma comment(lib, "d3d11.lib")
 #pragma comment(lib, "dxgi.lib")
@@ -776,23 +777,337 @@ int RunClone() {
   return 0;
 }
 
+// ---------------------------------------------------------------------------
+// lrp S1 ("clone_lr"): the LEFT + RIGHT periphery pair in one stereo draw, through src/lrp_clone.h. A DCS-shaped vertex
+// shader (TerrainContext at b11: the position from rows 20-23, camera rows 0 / 12 / 13 inside it, a clamped surfaceLod
+// row) is registered in an lrpc::Cache, bound once (pending), created by Pump through NvAPI_D3D11_CreateVertexShaderEx
+// and handed out by the next bind; one stereo draw with the LEFT periphery's TerrainContext at b11 and lrpc::B13Buffer
+// (the RIGHT periphery's whole TerrainContext + mask) at b13 is compared with two stock draws (stock shader, left /
+// right TerrainContext), byte for byte: colour (3 targets), depth, stencil. Both views of equal size (the L/R pair);
+// the pixel shader reads no per-view value (a VS-only pass). TerrainContexts: census pairs 1 (left) and 0 (right) of
+// per_eye_pass_test.h, the same frame. With QV_PEP_ARCHIVE=<copy of metashaders2>: every canonical L/R clone of that
+// cache is also offered to CreateVertexShaderEx (created and released; nothing drawn).
+// ---------------------------------------------------------------------------
+const char kCloneLrHlsl[] = R"(
+cbuffer cPerFrame : register(b6) { float4 gFrame[4]; };
+cbuffer TerrainContext : register(b11) { float4 tc[136]; };
+struct VSIn { float3 pos : POSITION; float2 uv : TEXCOORD0; uint iid : SV_InstanceID; };
+struct VSOut { float4 pos : SV_Position; float3 wpos : TEXCOORD0; float2 uv : TEXCOORD1; };
+VSOut vs(VSIn i) {
+  VSOut o;
+  int l = max(min((int)gFrame[3].z, 3), 0);
+  float3 p = i.pos * gFrame[0].w + gFrame[0].xyz + tc[45 + l].xyz * (float)i.iid;
+  float3 q = p + 0.0001 * (tc[0].xyz * tc[12].w + tc[13].xyz);
+  float4 w = float4(q, 1);
+  o.pos = float4(dot(w, tc[20]), dot(w, tc[21]), dot(w, tc[22]), dot(w, tc[23]));
+  o.wpos = p;
+  o.uv = i.uv;
+  return o;
+}
+struct PO { uint4 o0 : SV_Target0; float4 o1 : SV_Target1; float4 o2 : SV_Target2; };
+PO ps(VSOut i) {
+  PO o;
+  o.o0 = uint4(asuint(i.pos.z), 0, 0, 0xC0DE);
+  o.o1 = float4(i.wpos, i.pos.w);
+  o.o2 = float4(i.pos.xy, ddx(i.uv.x), ddy(i.uv.y));
+  return o;
+}
+)";
+const uint32_t kSharedR[12] = {0x3e52294c, 0x3c9da20b, 0x3f7a8083, 0x416add47, 0x3e8161de, 0x3f770152,
+                               0xbd9367a0, 0x410ea8af, 0x3f720e0e, 0xbe862ab3, 0xbe45cc40, 0x3f84da8c};
+const uint32_t kPeriphRowsR[16] = {0x3f47dedb, 0x00000000, 0xbe44bd07, 0x00000000, 0x00000000, 0x3f4a678c,
+                                   0x3a86d904, 0x00000000, 0xbcaf8380, 0x3d85e04e, 0x3f4d141f, 0x41342dac,
+                                   0x3e4d961e, 0x3f433948, 0xbd69e728, 0x40e19e5b};
+// The periphery context of one eye: census rows, rows 12 / 13 an eye position of its own, the rest shared.
+void MakeTcLr(bool right, uint8_t* tc) {
+  memset(tc, 0, pep::kTcBytes);
+  const uint32_t* sh = right ? kSharedR : kShared;
+  const uint32_t* pr = right ? kPeriphRowsR : kPeriphRows;
+  memcpy(tc, sh, 48);
+  memcpy(tc + 16 * 23, sh + 8, 16);
+  const float z[4] = {0, 0, 0, 0.02f};
+  memcpy(tc + 16 * 22, z, 16);
+  memcpy(tc + 16 * 16, pr, 32);
+  memcpy(tc + 16 * 20, pr + 8, 32);
+  const float size[4] = {0, 0, 640.0f, 400.0f};
+  memcpy(tc + 16 * 44, size, 16);
+  const float eye[2][4] = {{1000.0f, 50.0f, -2000.0f, 0.5f}, {12.0f, -3.0f, 7.0f, 0}};
+  for (int r = 0; r < 2; ++r) {
+    float e[4];
+    memcpy(e, eye[r], 16);
+    if (right) e[0] += 0.064f, e[3] += 0.25f;
+    memcpy(tc + 16 * (12 + r), e, 16);
+  }
+  for (int l = 0; l < 4; ++l) {
+    const float lod[4] = {3.0f + l, 1.0f, 2.0f - l, 0};
+    memcpy(tc + 16 * (45 + l), lod, 16);
+  }
+}
+
+void OfferLrCacheClones(ID3D11Device* dev, const nvsps::Api& api, const std::wstring& dir) {
+  lrpc::Cache cache;
+  cache.SetNvapiAllowed(true);
+  uint32_t files = 0, accepted = 0, refused = 0;
+  int firstStatus = 0;
+  std::unordered_set<uint64_t> seen;
+  WIN32_FIND_DATAW fd;
+  HANDLE h = FindFirstFileW((dir + L"\\*.meta2").c_str(), &fd);
+  if (h == INVALID_HANDLE_VALUE) {
+    printf("P1 clone_lr dcs_clones: no *.meta2 files in the folder of QV_PEP_ARCHIVE\n");
+    return;
+  }
+  do {
+    std::vector<uint8_t> f;
+    if (!pep::ReadFileBytes(dir + L"\\" + fd.cFileName, f, 256ull << 20)) continue;
+    ++files;
+    for (size_t i = 0; i + 32 <= f.size();) {
+      const void* hit = memchr(&f[i], 'D', f.size() - i - 3);
+      if (!hit) break;
+      i = static_cast<size_t>(static_cast<const uint8_t*>(hit) - f.data());
+      const uint32_t size = pep::ContainerSize(&f[i], f.size() - i);
+      if (!size) {
+        ++i;
+        continue;
+      }
+      const uint8_t* b = &f[i];
+      i += size;
+      if (!pep::ChecksumOk(b, size) || !seen.insert(lrpc::BytecodeKey(b, size)).second) continue;
+      const lrpc::Clone* c = cache.Prepare(b, size);
+      if (!c || c->why != lrpc::kOk) continue;
+      nvsps::CustomSemantic sem[2] = {nvsps::MakeSemantic(nvsps::kSemXyzwRight, "NV_XYZW_RIGHT"),
+                                      nvsps::MakeSemantic(nvsps::kSemViewportMask, "NV_VIEWPORT_MASK")};
+      nvsps::CreateVsEx args = {nvsps::kCreateVsExVer, 2u, sem, FALSE, FALSE};
+      ID3D11VertexShader* vs = nullptr;
+      const int st = api.createVsEx(dev, c->blob.data(), c->blob.size(), nullptr, &args, &vs);
+      if (st == 0 && vs)
+        ++accepted;
+      else if (++refused, !firstStatus)
+        firstStatus = st ? st : -9999;
+      if (vs) vs->Release();
+    }
+  } while (FindNextFileW(h, &fd));
+  FindClose(h);
+  const lrpc::Counters k = cache.Snapshot();
+  printf("P1 clone_lr dcs_clones: %u cache files, %llu distinct shaders, %llu canonical L/R clones, "
+         "NvAPI_D3D11_CreateVertexShaderEx accepted %u, refused %u (first status %d)\n",
+         files, static_cast<unsigned long long>(k.misses), static_cast<unsigned long long>(k.prepared[lrpc::kOk]), accepted, refused,
+         firstStatus);
+}
+
+int RunCloneLr() {
+  const char* name = "clone_lr";
+  IDXGIFactory1* fac = nullptr;
+  if (FAILED(CreateDXGIFactory1(__uuidof(IDXGIFactory1), reinterpret_cast<void**>(&fac)))) return 3;
+  IDXGIAdapter1* ad = nullptr;
+  DXGI_ADAPTER_DESC1 desc = {};
+  for (UINT i = 0; fac->EnumAdapters1(i, &ad) != DXGI_ERROR_NOT_FOUND; ++i) {
+    ad->GetDesc1(&desc);
+    if (desc.VendorId == 0x10de) break;
+    Rel(ad);
+  }
+  ID3D11Device* dev = nullptr;
+  ID3D11DeviceContext* ctx = nullptr;
+  const D3D_FEATURE_LEVEL fl = D3D_FEATURE_LEVEL_11_0;
+  nvsps::Api api;
+  if (!ad || FAILED(D3D11CreateDevice(ad, D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, &fl, 1, D3D11_SDK_VERSION, &dev, nullptr, &ctx)) ||
+      nvsps::Bind(LoadLibraryW(L"nvapi64.dll"), api) != 0) {
+    printf("P1 %s: SKIP no NVIDIA device or NVAPI\n", name);
+    return 3;
+  }
+  ID3DBlob *vsB = nullptr, *psB = nullptr, *err = nullptr;
+  if (FAILED(D3DCompile(kCloneLrHlsl, sizeof(kCloneLrHlsl) - 1, "p1lr", nullptr, nullptr, "vs", "vs_5_0", 0, 0, &vsB, &err)) ||
+      FAILED(D3DCompile(kCloneLrHlsl, sizeof(kCloneLrHlsl) - 1, "p1lr", nullptr, nullptr, "ps", "ps_5_0", 0, 0, &psB, &err))) {
+    printf("P1 %s: FAIL compile: %s\n", name, err ? static_cast<const char*>(err->GetBufferPointer()) : "");
+    return 0;
+  }
+  ID3D11VertexShader* vsStock = nullptr;
+  ID3D11PixelShader* ps = nullptr;
+  dev->CreateVertexShader(vsB->GetBufferPointer(), vsB->GetBufferSize(), nullptr, &vsStock);
+  dev->CreatePixelShader(psB->GetBufferPointer(), psB->GetBufferSize(), nullptr, &ps);
+  // The cache's path: register, bind (NvAPI gate, then pending), Pump through NvAPI, bind again.
+  lrpc::Cache cache;
+  const bool reg = vsStock && cache.Register(vsStock, vsB->GetBufferPointer(), vsB->GetBufferSize());
+  int why0 = -1, why1 = -1, why2 = -1;
+  cache.Bind(vsStock, false, &why0);
+  cache.SetNvapiAllowed(true);
+  cache.Bind(vsStock, false, &why1);
+  const int made = cache.Pump(dev, api, 4);
+  ID3D11VertexShader* vsClone = cache.Bind(vsStock, false, &why2);
+  const lrpc::Clone* info = cache.Lookup(vsStock);
+  if (!reg || why0 != lrpc::kRfNvapiGate || why1 != lrpc::kRfPending || made != 1 || !vsClone || !ps) {
+    printf("P1 %s: FAIL cache path: registered %d, binds %s / %s / %s, created %d, NvAPI status %d\n", name, reg, lrpc::WhyName(why0),
+           lrpc::WhyName(why1), lrpc::WhyName(why2), made, info ? info->createStatus : -1);
+    return 0;
+  }
+  const D3D11_INPUT_ELEMENT_DESC il[] = {{"POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0, D3D11_INPUT_PER_VERTEX_DATA, 0},
+                                         {"TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 12, D3D11_INPUT_PER_VERTEX_DATA, 0}};
+  ID3D11InputLayout* layout = nullptr;
+  dev->CreateInputLayout(il, 2, vsB->GetBufferPointer(), vsB->GetBufferSize(), &layout);
+
+  uint8_t tcL[pep::kTcBytes], tcR[pep::kTcBytes];
+  MakeTcLr(false, tcL);
+  MakeTcLr(true, tcR);
+  // A grid in front of the left census camera (the right one is 64 mm away: both see it).
+  float rs[12];
+  memcpy(rs, kShared, 48);
+  constexpr int kN = 32;
+  std::vector<float> vb;
+  std::vector<uint16_t> ib;
+  for (int y = 0; y <= kN; ++y)
+    for (int x = 0; x <= kN; ++x) {
+      const float u = -1.0f + 2.0f * x / kN, w = -1.0f + 2.0f * y / kN;
+      const float view[3] = {u * 12.0f - rs[3], w * 12.0f - rs[7], 20.0f + 8.0f * ((x * 7 + y * 13) % 11) / 11.0f - rs[11]};
+      float vtx[5] = {0, 0, 0, static_cast<float>(x) / kN, static_cast<float>(y) / kN};
+      for (int k = 0; k < 3; ++k) vtx[k] = rs[k] * view[0] + rs[4 + k] * view[1] + rs[8 + k] * view[2];
+      vb.insert(vb.end(), vtx, vtx + 5);
+    }
+  for (int y = 0; y < kN; ++y)
+    for (int x = 0; x < kN; ++x) {
+      const uint16_t a = static_cast<uint16_t>(y * (kN + 1) + x), b = a + 1, c = static_cast<uint16_t>(a + kN + 1), d = c + 1;
+      const uint16_t tri[6] = {a, b, c, b, d, c};
+      ib.insert(ib.end(), tri, tri + 6);
+    }
+  const float frame[16] = {0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2.0f, 0};
+  auto buffer = [&](UINT bytes, UINT bind, const void* data) {
+    D3D11_BUFFER_DESC bd = {bytes, D3D11_USAGE_DEFAULT, bind, 0, 0, 0};
+    D3D11_SUBRESOURCE_DATA sd = {data, 0, 0};
+    ID3D11Buffer* b = nullptr;
+    dev->CreateBuffer(&bd, data ? &sd : nullptr, &b);
+    return b;
+  };
+  ID3D11Buffer* vbuf = buffer(static_cast<UINT>(vb.size() * 4), D3D11_BIND_VERTEX_BUFFER, vb.data());
+  ID3D11Buffer* ibuf = buffer(static_cast<UINT>(ib.size() * 2), D3D11_BIND_INDEX_BUFFER, ib.data());
+  ID3D11Buffer* cbL = buffer(pep::kTcBytes, D3D11_BIND_CONSTANT_BUFFER, tcL);
+  ID3D11Buffer* cbR = buffer(pep::kTcBytes, D3D11_BIND_CONSTANT_BUFFER, tcR);
+  ID3D11Buffer* cbFrame = buffer(64, D3D11_BIND_CONSTANT_BUFFER, frame);
+  lrpc::B13Buffer b13;
+  const bool b13ok = b13.Create(dev) && b13.Update(ctx, tcL, tcR) == 0;
+  D3D11_DEPTH_STENCIL_DESC dsd = {};
+  dsd.DepthEnable = TRUE;
+  dsd.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ALL;
+  dsd.DepthFunc = D3D11_COMPARISON_GREATER_EQUAL;
+  dsd.StencilEnable = TRUE;
+  dsd.StencilReadMask = dsd.StencilWriteMask = 0xff;
+  dsd.FrontFace = {D3D11_STENCIL_OP_KEEP, D3D11_STENCIL_OP_KEEP, D3D11_STENCIL_OP_REPLACE, D3D11_COMPARISON_ALWAYS};
+  dsd.BackFace = dsd.FrontFace;
+  ID3D11DepthStencilState* dss = nullptr;
+  dev->CreateDepthStencilState(&dsd, &dss);
+  D3D11_RASTERIZER_DESC rd = {};
+  rd.FillMode = D3D11_FILL_SOLID;
+  rd.CullMode = D3D11_CULL_NONE;
+  rd.DepthClipEnable = TRUE;
+  rd.ScissorEnable = TRUE;
+  ID3D11RasterizerState* rs2 = nullptr;
+  dev->CreateRasterizerState(&rd, &rs2);
+  Targets tS, tR;
+  if (!MakeTargets(dev, tS) || !MakeTargets(dev, tR) || !vbuf || !ibuf || !cbL || !cbR || !cbFrame || !b13ok || !dss || !rs2 ||
+      !layout) {
+    printf("P1 %s: FAIL toy resources\n", name);
+    return 0;
+  }
+  // The L/R pair: the same viewport size in both views.
+  const D3D11_VIEWPORT vpLr[2] = {{0, 0, 640, 400, 0, 1}, {0, 0, 640, 400, 0, 1}};
+  const D3D11_RECT scLr[2] = {{0, 0, 640, 400}, {0, 0, 640, 400}};
+  Clear(ctx, tS);
+  Clear(ctx, tR);
+  const UINT stride = 20, off = 0;
+  ctx->IASetInputLayout(layout);
+  ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+  ctx->IASetVertexBuffers(0, 1, &vbuf, &stride, &off);
+  ctx->IASetIndexBuffer(ibuf, DXGI_FORMAT_R16_UINT, 0);
+  ctx->VSSetConstantBuffers(6, 1, &cbFrame);
+  ctx->OMSetDepthStencilState(dss, 0x45);
+  ctx->RSSetState(rs2);
+  ctx->PSSetShader(ps, nullptr, 0);
+  const UINT nIdx = static_cast<UINT>(ib.size());
+  for (int view = 0; view < 2; ++view) {  // stock: one eye at a time
+    ctx->VSSetConstantBuffers(11, 1, view ? &cbR : &cbL);
+    ctx->OMSetRenderTargets(3, tR.rtvSlice[view], tR.dsvSlice[view]);
+    ctx->RSSetViewports(1, &vpLr[view]);
+    ctx->RSSetScissorRects(1, &scLr[view]);
+    ctx->VSSetShader(vsStock, nullptr, 0);
+    ctx->DrawIndexedInstanced(nIdx, 2, 0, 0, 0);
+  }
+  {  // paired: the clone, the LEFT context at b11, b13 = the RIGHT context + mask
+    ID3D11Buffer* inj = b13.Get();
+    ctx->VSSetConstantBuffers(11, 1, &cbL);
+    ctx->VSSetConstantBuffers(lrpc::kSlot, 1, &inj);
+    ctx->OMSetRenderTargets(3, tS.rtvAll, tS.dsvAll);
+    ctx->RSSetViewports(2, vpLr);
+    ctx->RSSetScissorRects(2, scLr);
+    api.setMode(ctx, 2, 1, 1);
+    ctx->VSSetShader(vsClone, nullptr, 0);
+    ctx->DrawIndexedInstanced(nIdx, 2, 0, 0, 0);
+    ctx->VSSetShader(nullptr, nullptr, 0);
+    api.setMode(ctx, 1, 0, 0);
+  }
+  ctx->OMSetRenderTargets(0, nullptr, nullptr);
+  ctx->Flush();
+
+  bool exact = true, differs = false;
+  std::string line;
+  char buf[384];
+  std::vector<uint8_t> refSlice[2];
+  for (UINT s = 0; s < 2; ++s) {
+    std::vector<uint8_t> a[4], b[4];
+    for (int c = 0; c < 4; ++c)
+      if (!ReadSlice(dev, ctx, c < 3 ? tS.col[c] : tS.depth, s, c < 3 ? 16 : 8, a[c]) ||
+          !ReadSlice(dev, ctx, c < 3 ? tR.col[c] : tR.depth, s, c < 3 ? 16 : 8, b[c])) {
+        printf("P1 %s: FAIL readback\n", name);
+        return 0;
+      }
+    refSlice[s] = b[1];
+    const size_t px = static_cast<size_t>(kW) * kH;
+    size_t covered = 0, refCovered = 0, dCov = 0, dZ = 0, dAttr = 0, dPos = 0, dDepth = 0, dStencil = 0;
+    for (size_t i = 0; i < px; ++i) {
+      uint32_t w[4], q[4];
+      memcpy(w, &a[0][i * 16], 16);
+      memcpy(q, &b[0][i * 16], 16);
+      const bool cov = w[3] == 0xC0DE, rcov = q[3] == 0xC0DE;
+      covered += cov, refCovered += rcov, dCov += cov != rcov;
+      dZ += memcmp(&a[0][i * 16], &b[0][i * 16], 16) != 0;
+      dAttr += memcmp(&a[1][i * 16], &b[1][i * 16], 16) != 0;
+      dPos += memcmp(&a[2][i * 16], &b[2][i * 16], 16) != 0;
+      dDepth += memcmp(&a[3][i * 8], &b[3][i * 8], 4) != 0;
+      dStencil += a[3][i * 8 + 4] != b[3][i * 8 + 4];
+    }
+    if (covered == 0 || dCov || dZ || dAttr || dPos || dDepth || dStencil) exact = false;
+    snprintf(buf, sizeof(buf), " | slice%u covered=%zu stock=%zu diff(cov/z/attr/pos/depth/stencil)=%zu/%zu/%zu/%zu/%zu/%zu", s, covered,
+             refCovered, dCov, dZ, dAttr, dPos, dDepth, dStencil);
+    line += buf;
+  }
+  differs = refSlice[0] != refSlice[1];  // the two eyes must differ, or the comparison proves nothing
+  printf("P1 %s: canonical clone repeats %u of %u instructions, %u right-eye rows read from b13, CreateVertexShaderEx via "
+         "lrpc::Cache::Pump=%d | paired = stock LEFT + stock RIGHT: %s, eyes differ: %s%s\n",
+         name, info->twinned, info->ins, info->rows, info->createStatus, exact ? "EXACT" : "DIFFERENT", differs ? "yes" : "NO",
+         line.c_str());
+  wchar_t arc[MAX_PATH] = {};
+  const DWORD n = GetEnvironmentVariableW(L"QV_PEP_ARCHIVE", arc, MAX_PATH);
+  if (n > 0 && n < MAX_PATH) OfferLrCacheClones(dev, api, arc);
+  fflush(stdout);
+  return 0;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
   if (argc > 1) {
     if (strcmp(argv[1], "clone") == 0) return RunClone();
+    if (strcmp(argv[1], "clone_lr") == 0) return RunCloneLr();
     const int i = atoi(argv[1]);
     return i >= 0 && i < kVariantCount ? RunVariant(i) : 2;
   }
   wchar_t exe[MAX_PATH];
   GetModuleFileNameW(nullptr, exe, MAX_PATH);
-  for (int i = 0; i <= kVariantCount; ++i) {  // the last one: the patched clone
-    const char* name = i < kVariantCount ? kVariants[i].name : "patched_clone";
+  for (int i = 0; i <= kVariantCount + 1; ++i) {  // the last two: the patched clone, the L/R clone (lrp S1)
+    const char* name = i < kVariantCount ? kVariants[i].name : i == kVariantCount ? "patched_clone" : "clone_lr";
     wchar_t cmd[MAX_PATH + 32];
     if (i < kVariantCount)
       swprintf_s(cmd, L"\"%s\" %d", exe, i);
-    else
+    else if (i == kVariantCount)
       swprintf_s(cmd, L"\"%s\" clone", exe);
+    else
+      swprintf_s(cmd, L"\"%s\" clone_lr", exe);
     STARTUPINFOW si = {sizeof(si)};
     PROCESS_INFORMATION pi = {};
     fflush(stdout);
