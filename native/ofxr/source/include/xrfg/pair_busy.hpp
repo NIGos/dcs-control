@@ -26,11 +26,14 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <limits>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <span>
+#include <thread>
 
 #ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
 #define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
@@ -270,13 +273,16 @@ inline constexpr std::chrono::seconds kBusyFenceWatchStale{1};
 // thread-pool wait so that nothing waits for it (synthesis_busy result=3,
 // bridge_flight_logger.hpp; the layer gives the sink). One at a time per
 // session: a refusal while one is pending is not watched, unless the pending
-// one is stale (busy_fence_watch_rearm): then its wait is cancelled, its
-// callback drained, and the new one armed on a fresh event (the old event is
-// closed when its fence has passed the value, else left open: closed, its
-// handle value could be reused and signalled later; at most
-// kMaxAbandonedEvents per session, then nothing more is watched).
-// Destroyed with the session: the wait is cancelled and its callback drained
-// first.
+// one is stale (busy_fence_watch_rearm): then the new one is armed at once on
+// a fresh wait and event, and the stale wait is cancelled, its callback
+// drained and its event closed by a thread-pool work item (DCS Control 0216:
+// the application's thread, which makes the refusal, never waits for a
+// callback; a callback of a wait that is no longer the current one does
+// nothing). The old event is closed when its fence has passed the value, else
+// left open: closed, its handle value could be reused and signalled later; at
+// most kMaxAbandonedEvents per session, then nothing more is watched.
+// Destroyed with the session: the work items finish, then the wait is
+// cancelled and its callback drained.
 class BusyFenceWatch {
 public:
     using Sink = void (*)(std::uint64_t elapsed_us, std::uint64_t a, std::uint64_t b,
@@ -289,6 +295,11 @@ public:
     BusyFenceWatch(const BusyFenceWatch&) = delete;
     BusyFenceWatch& operator=(const BusyFenceWatch&) = delete;
     ~BusyFenceWatch() {
+        {
+            // DCS Control (0216): the retiring work items (they use this).
+            std::unique_lock lock(mutex_);
+            retire_done_.wait(lock, [this] { return retiring_ == 0; });
+        }
         if (wait_ != nullptr) {
             SetThreadpoolWait(wait_, nullptr, nullptr);
             WaitForThreadpoolWaitCallbacks(wait_, TRUE);
@@ -307,6 +318,7 @@ public:
             return;
         }
         try {
+            PTP_WAIT stale_wait{};
             HANDLE stale_event{};
             ID3D12Fence* stale_fence{};
             std::uint64_t stale_value{};
@@ -323,6 +335,8 @@ public:
                     // stale: taken out under the lock, cancelled below without it (the
                     // callback takes the lock)
                     armed_ = false;
+                    stale_wait = wait_;
+                    wait_ = nullptr; // the next arming makes its own (0216)
                     stale_event = event_;
                     event_ = nullptr;
                     stale_fence = fence_;
@@ -331,22 +345,11 @@ public:
                     ++rearmed_;
                 }
             }
-            if (stale_event != nullptr || stale_fence != nullptr) {
-                if (wait_ != nullptr) {
-                    SetThreadpoolWait(wait_, nullptr, nullptr);
-                    WaitForThreadpoolWaitCallbacks(wait_, TRUE);
-                }
-                std::scoped_lock lock(mutex_);
-                close_or_abandon(stale_event, stale_fence, stale_value, true);
-                if (stale_fence != nullptr) {
-                    stale_fence->Release();
-                }
-                if (abandoned_ >= kMaxAbandonedEvents) {
-                    return;
-                }
+            if (stale_wait != nullptr || stale_event != nullptr || stale_fence != nullptr) {
+                retire({this, stale_wait, stale_event, stale_fence, stale_value});
             }
             std::scoped_lock lock(mutex_);
-            if (armed_) {
+            if (armed_ || abandoned_ >= kMaxAbandonedEvents) {
                 return;
             }
             if (event_ == nullptr) {
@@ -390,14 +393,86 @@ public:
         std::scoped_lock lock(mutex_);
         return abandoned_;
     }
+    // DCS Control (0216): stale watches retired so far, and the thread of the
+    // last one (a pool thread: never the one that called watch).
+    [[nodiscard]] int retired() noexcept {
+        std::scoped_lock lock(mutex_);
+        return retired_;
+    }
+    [[nodiscard]] std::thread::id last_retire_thread() noexcept {
+        std::scoped_lock lock(mutex_);
+        return last_retire_thread_;
+    }
 
 private:
+    // DCS Control (0216): a stale watch taken out of the object.
+    struct Retired {
+        BusyFenceWatch* owner{};
+        PTP_WAIT wait{};
+        HANDLE event{};
+        ID3D12Fence* fence{};
+        std::uint64_t value{};
+    };
+
+    // Cancels the wait, drains its callback, closes it; then its event is
+    // closed or left open, and its fence released.
+    void retire_now(const Retired& stale) noexcept {
+        if (stale.wait != nullptr) {
+            SetThreadpoolWait(stale.wait, nullptr, nullptr);
+            WaitForThreadpoolWaitCallbacks(stale.wait, TRUE);
+            CloseThreadpoolWait(stale.wait);
+        }
+        std::scoped_lock lock(mutex_);
+        close_or_abandon(stale.event, stale.fence, stale.value, true);
+        if (stale.fence != nullptr) {
+            stale.fence->Release();
+        }
+        ++retired_;
+        last_retire_thread_ = std::this_thread::get_id();
+    }
+
+    // On a thread-pool thread; the application's thread only queues it. When
+    // the pool refuses the work item it is done here, as before 0216.
+    void retire(const Retired& stale) noexcept {
+        try {
+            auto* const job = new Retired(stale);
+            {
+                std::scoped_lock lock(mutex_);
+                ++retiring_;
+            }
+            if (TrySubmitThreadpoolCallback(&BusyFenceWatch::retire_work, job, nullptr)) {
+                return;
+            }
+            {
+                std::scoped_lock lock(mutex_);
+                --retiring_;
+            }
+            delete job;
+        } catch (...) {
+        }
+        retire_now(stale);
+    }
+
+    static void CALLBACK retire_work(PTP_CALLBACK_INSTANCE, PVOID context) noexcept {
+        std::unique_ptr<Retired> job(static_cast<Retired*>(context));
+        BusyFenceWatch* const self = job->owner;
+        try {
+            self->retire_now(*job);
+        } catch (...) {
+        }
+        std::scoped_lock lock(self->mutex_);
+        --self->retiring_;
+        self->retire_done_.notify_all(); // under the lock: the destructor waits on it
+    }
+
     static void CALLBACK fired(
-        PTP_CALLBACK_INSTANCE, PVOID context, PTP_WAIT, TP_WAIT_RESULT) noexcept {
+        PTP_CALLBACK_INSTANCE, PVOID context, PTP_WAIT wait, TP_WAIT_RESULT) noexcept {
         auto* const self = static_cast<BusyFenceWatch*>(context);
         try {
             std::scoped_lock lock(self->mutex_);
-            if (!self->armed_) {
+            // DCS Control (0216): a wait that was replaced (its watch stale)
+            // and is being drained must not complete the new watch.
+            if (!self->armed_ || wait != self->wait_) {
                 return;
             }
             const auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(
@@ -441,6 +516,10 @@ private:
     bool armed_{};
     int rearmed_{};
     int abandoned_{};
+    std::condition_variable retire_done_; // DCS Control (0216)
+    int retiring_{};
+    int retired_{};
+    std::thread::id last_retire_thread_{};
 };
 
 } // namespace xrfg

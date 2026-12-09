@@ -250,6 +250,18 @@ int fence_waits() {
             check(watch.armed() && watch.rearmed() == 0, "same fence, fresh: the pending watch is kept");
             watch.watch(later.Get(), 5, 2, 22, 1);
             check(watch.armed() && watch.rearmed() == 1, "another fence: the stale watch is re-armed");
+            // DCS Control (0216): the stale watch is cancelled and drained by
+            // a pool thread, never by the thread that made the refusal, and
+            // its old fence coming later completes nothing.
+            for (int i = 0; i < 200 && watch.retired() < 1; ++i) {
+                std::this_thread::sleep_for(milliseconds(5));
+            }
+            check(watch.retired() == 1 && watch.last_retire_thread() != std::this_thread::get_id(),
+                "the stale watch is retired on a pool thread, not on the calling thread (0216)");
+            static_cast<void>(never->Signal(11));
+            std::this_thread::sleep_for(milliseconds(60));
+            check(g_sink_calls.load() == 0 && watch.armed(),
+                "the retired watch's old fence coming does not complete the new watch (0216)");
             static_cast<void>(later->Signal(5));
             for (int i = 0; i < 200 && g_sink_calls.load() == 0; ++i) {
                 std::this_thread::sleep_for(milliseconds(5));
@@ -260,12 +272,17 @@ int fence_waits() {
             std::this_thread::sleep_for(milliseconds(80));
             watch.watch(never.Get(), 21, 3, 34, 1);
             check(watch.armed() && watch.rearmed() == 2, "same fence, older than the stale bound: re-armed");
+            // The retirement looks at the old fence before it is signalled.
+            for (int i = 0; i < 200 && watch.retired() < 2; ++i) {
+                std::this_thread::sleep_for(milliseconds(5));
+            }
             static_cast<void>(never->Signal(21));
             for (int i = 0; i < 200 && g_sink_calls.load() < 2; ++i) {
                 std::this_thread::sleep_for(milliseconds(5));
             }
             check(g_sink_calls.load() == 2 && g_sink_b.load() == 34, "the re-armed watch on the same fence fires");
-            check(watch.abandoned() == 2, "the two events whose fence had not come yet when re-armed are left open, counted");
+            check(watch.retired() == 2 && watch.abandoned() == 2,
+                "the two events whose fence had not come yet when re-armed are left open, counted");
         }
     }
     return 0;
