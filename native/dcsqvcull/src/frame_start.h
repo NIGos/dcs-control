@@ -58,6 +58,8 @@
 // Included once from main.cpp after gpu_pass_timing.h and run_threads.h.
 #pragma once
 
+#include "xr_chain.h"
+
 namespace fstart {
 
 // ---------------------------------------------------------------------------
@@ -610,6 +612,7 @@ bool InstallXr() {
       continue;
     }
     g_xrSlotPtr[i] = slot;
+    xrchain::Register(kXrHook[i], &g_xrOrig[i]);   // the submission thread's section wrapper sits behind it
     gpt::ModRva(g_xrOrig[i], m, sizeof(m));
     where += where.empty() ? "" : ", ";
     where += std::string(kXrName[i]) + " -> " + m;
@@ -621,6 +624,7 @@ bool InstallXr() {
 void UninstallXr() {
   for (int i = 0; i < kXrSlots; ++i)
     if (g_xrSlotPtr[i]) {
+      xrchain::Unregister(kXrHook[i]);
       UnhookSlot(g_xrSlotPtr[i], g_xrOrig[i]);
       g_xrSlotPtr[i] = nullptr;
     }

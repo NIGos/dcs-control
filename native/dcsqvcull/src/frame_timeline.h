@@ -63,6 +63,8 @@
 
 #include <cstddef>
 
+#include "xr_chain.h"
+
 namespace ftl {
 
 // ---------------------------------------------------------------------------
@@ -944,11 +946,13 @@ bool InstallOn(void** disp) {
     const ChainState cs = ChainBehindMask(i, slot);
     if (cs == kChainYes) {
       g_chained[i] = true;
+      xrchain::Register(kHookFn[i], &g_orig[i]);   // behind the cockpit mask's hook: the chain ends at what it called
       continue;
     }
     if (cs == kChainNo) g_orig[i] = SlotOriginal(slot);
     if (cs == kChainFail || !g_orig[i] || !HookSlot(slot, kHookFn[i], nullptr)) {
       for (int k = 0; k < i; ++k) {
+        xrchain::Unregister(kHookFn[k]);
         if (g_armed[k]) {
           UnhookSlot(&disp[kHookSlot[k]], g_orig[k]);
           g_armed[k] = false;
@@ -961,6 +965,7 @@ bool InstallOn(void** disp) {
       return false;
     }
     g_armed[i] = true;
+    xrchain::Register(kHookFn[i], &g_orig[i]);   // the submission thread's section wrapper may sit behind it
   }
   return true;
 }
@@ -969,6 +974,7 @@ void UninstallHooks() {
   g_on = false;
   if (!g_disp) return;
   for (int i = 0; i < kHooked; ++i) {
+    xrchain::Unregister(kHookFn[i]);
     if (g_armed[i]) {
       void** slot = &g_disp[kHookSlot[i]];
       if (*slot == kHookFn[i]) UnhookSlot(slot, g_orig[i]);

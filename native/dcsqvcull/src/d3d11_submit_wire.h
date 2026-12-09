@@ -19,6 +19,8 @@
 //     qpc=<ticks> qpc_hz=<hz> frame=<n>" (the render thread's QPC taken right after the window changed state).
 //   [D3D] MtLockBench=1: with the window closed the render thread times ID3D11Multithread Enter+Leave pairs at its frame
 //     boundary (d3d11_submit.h MtProbe); one "mtlock probe:" line per log period.
+#include "xr_chain.h"  // our own hooks in front of the section wrapper still count as the wrapper (XrStillOurs)
+
 namespace d3dsubw {
 
 std::atomic<int> g_state{0};   // 0 idle, 1 capture armed, 2 installed, -1 refused (latched)
@@ -80,7 +82,7 @@ bool XrStillOurs() {
   if (!g_xrDisp) return false;
   __try {
     for (int k = 0; k < kXrN; ++k)
-      if (g_xrDisp[kXrIdx[k]] != g_xrMine[kXrIdx[k]]) return false;
+      if (!xrchain::Reaches(g_xrDisp[kXrIdx[k]], g_xrMine[kXrIdx[k]])) return false;   // the entry, or our own hooks in front of it (xr_chain.h)
     return true;
   } __except (EXCEPTION_EXECUTE_HANDLER) {
     return false;

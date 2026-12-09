@@ -119,6 +119,7 @@
 // off for this load (fixation_depth.h g_fault for the callback, g_fault here for the hook).
 // Included from fixation_depth.h inside namespace fixdepth, after RunCs.
 #pragma once
+#include "xr_chain.h"  // d3d11_submit_wire.h follows our hooks on the OpenXR entries through it
 #include "cost_timing.h"  // [Log] CostTiming
 
 namespace cmask {
@@ -4330,6 +4331,14 @@ int32_t __stdcall H_EndFrame(void* session, const void* info) {
   return orig(session, info);
 }
 
+// What H_EndFrame calls next (the chained observer, else the original), for xr_chain.h: the submission thread's section
+// wrapper (d3d11_submit_wire.h) sits at the end of this chain when it was installed first.
+void* XeNextTarget() {
+  const XrEndFn n = g_xeNext.load(std::memory_order_acquire);
+  return reinterpret_cast<void*>(n ? n : g_xeOrig);
+}
+void ChainRegister() { xrchain::Register(reinterpret_cast<const void*>(&H_EndFrame), nullptr, &XeNextTarget); }
+
 // Config thread (install): DCS's OpenXR dispatch table through Visualizer's verified instance (frame_start.h's
 // stamp, lea and trampoline checks, plus the xrEndFrame trampoline).
 bool InstallXr() {
@@ -4361,6 +4370,7 @@ bool InstallXr() {
     return false;
   }
   g_xeSlot = &disp[kXeSlot];
+  ChainRegister();
   g_xeOn = true;
   g_xrHooked = true;
   Log("cockpit mask: xrEndFrame hooked (-> %s): masks committed with DCS's displayTime", where);
@@ -4386,6 +4396,7 @@ void UninstallXr() {
   ctime::Uninstall();  // R74a: first (drained, its slot back)
   g_xeOn = false;
   g_xeNext = nullptr;  // R93: a chained observer (FrameTimeline) re-arms on its own once the slot is free
+  xrchain::Unregister(reinterpret_cast<const void*>(&H_EndFrame));
   if (g_xeSlot) {
     // R76: put the original back only while the slot still holds our hook (else it is another feature's now).
     if (*g_xeSlot == reinterpret_cast<void*>(&H_EndFrame)) UnhookSlot(g_xeSlot, reinterpret_cast<void*>(g_xeOrig));
