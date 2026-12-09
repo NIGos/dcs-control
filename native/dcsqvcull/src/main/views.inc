@@ -466,6 +466,7 @@ int TvPatch(uint32_t count, uint8_t* infos, Patch* patches, size_t maxPatches, i
   return v.index;
 }
 
+#include "lrp_cull.h"  // left + right periphery pairing S5: one collect for the pair (union L+R; off by default)
 // Swaps in replacement volumes. Returns the number of patched views.
 void Prepare(uint32_t count, uint8_t* infos, Patch* patches, size_t maxPatches, int* pairsOut,
              int* patchedOut, std::vector<ViewInfo>& views) {
@@ -514,7 +515,7 @@ void Prepare(uint32_t count, uint8_t* infos, Patch* patches, size_t maxPatches, 
   // Three views (engaged by the worker only with the engine on): the right periphery's strip, before R3's exclusion.
   const int tvRight = tvEngaged && !g_faulted.load()
                           ? TvPatch(count, infos, patches, maxPatches, patchedOut, views)
-                          : -1;
+                          : lrpcull::OnCollect(count, infos, patches, maxPatches, patchedOut, views, hold);  // lr pairing S5 (lrp_cull.h; off = -1)
   if (!g_enabled.load() || g_faulted.load() || g_perceptionOnly.load(std::memory_order_relaxed)) return;
   const bool hole = g_debugHole.load();
   if (hold && !hole) return;
