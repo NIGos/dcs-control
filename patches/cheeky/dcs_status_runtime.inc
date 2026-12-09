@@ -23,10 +23,18 @@ void dcs_status_publish(State& s, std::uint32_t renderer) noexcept {
         }();
         ++presents;
         const auto now = GetTickCount64();
-        if (!publisher->due(now) || !publisher->open(GetCurrentProcessId())) return;
+        if (!publisher->due(now)) return;
+        // Audit 2026-12-08, item 6: the block is made and filled once, so that a reader that opens it at once finds
+        // a valid first read; after that it is published, and the GPU timestamps are sampled (diagnostic_note_reader),
+        // only while a reader holds the mapping, which the 100 ms check below finds within one interval.
+        const bool first_publish = publisher->view() == nullptr;
+        if (!publisher->open(GetCurrentProcessId())) return;
+        const bool reader = publisher->reader_attached();
+        if (reader) diagnostic_note_reader();
+        else if (!first_publish) return;
         const auto settings = current_settings();
         const auto nr = dlss_nr_snapshot();
-        const auto diagnostic = diagnostic_snapshot(renderer == 1 ? DiagnosticApi::d3d12 : DiagnosticApi::d3d11);
+        const auto diagnostic = diagnostic_snapshot(renderer == 1 ? DiagnosticApi::d3d12 : DiagnosticApi::d3d11, false);
         const auto focus = cheeky::dcsvr::dcs_focus_activity().sample(now);
         wchar_t quad[2]{};
         cheeky::dcsvr::DcsVrStatusV1 status{};

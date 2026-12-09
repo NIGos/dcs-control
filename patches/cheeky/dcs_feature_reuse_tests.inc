@@ -35,6 +35,7 @@ void verify_dcs_feature_reuse(CheekyRuntimeCommandFn command, CheekyRuntimeSnaps
     const auto core = GetModuleHandleW(L"_nvngx.dll");
     require(core != nullptr, "Fixture NGX core loaded");
     const auto log_count = [&](const char* text) {
+        dcs_flush_trace_log(); // the runtime's ring first (audit 2026-12-08, item 4)
         std::ifstream log(log_path);
         unsigned count{};
         for (std::string line; std::getline(log, line);) count += line.find(text) != std::string::npos ? 1U : 0U;
