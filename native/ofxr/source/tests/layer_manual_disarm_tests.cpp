@@ -124,6 +124,24 @@ int main(int argc, char** argv) {
             require(poll() == (1 | 2 | 4 | 8), "multiplier poll: no watcher, the file's values (0157)");
             { std::ofstream(root / L"ofxr_bridge.ini", std::ios::binary | std::ios::trunc) << start_ini; }
             require(poll() == (1 | 8), "multiplier poll: no watcher, the start file (0157)");
+            // DCS Control (0216): the same before any watcher: the submission
+            // trace's switch is looked at in the file (bit 1), off here; on
+            // with the ini key, and on with the flag file.
+            using TraceWanted = int (*)();
+            const auto trace_wanted =
+                reinterpret_cast<TraceWanted>(GetProcAddress(module, "OFXR_SubmissionTraceWantedV1"));
+            require(trace_wanted != nullptr, "submission trace switch export (0216)");
+            require(trace_wanted() == 2, "trace switch: no watcher, the file says off (0216)");
+            {
+                std::ofstream(root / L"ofxr_bridge.ini", std::ios::binary | std::ios::trunc)
+                    << "[ofxr]\ndev_submission_trace=1\n";
+            }
+            require(trace_wanted() == 3, "trace switch: no watcher, the ini key says on (0216)");
+            { std::ofstream(root / L"ofxr_bridge.ini", std::ios::binary | std::ios::trunc) << start_ini; }
+            { std::ofstream(root / L"ofxr_submission_trace.flag", std::ios::binary | std::ios::trunc) << "x"; }
+            require(trace_wanted() == 3, "trace switch: no watcher, the flag file says on (0216)");
+            require(DeleteFileW((root / L"ofxr_submission_trace.flag").c_str()) != FALSE, "remove the trace flag");
+            require(trace_wanted() == 2, "trace switch: no watcher, flag removed (0216)");
         }
         const auto negotiate = reinterpret_cast<PFN_xrNegotiateLoaderApiLayerInterface>(
             GetProcAddress(module, "xrNegotiateLoaderApiLayerInterface"));
@@ -363,6 +381,35 @@ int main(int argc, char** argv) {
                 replace(live_ini_written);
                 require(reads(1), "live ini: the file back, the reading back (0157)");
                 require(multiplier_poll() == 1, "live ini: the poll back on the watcher's reading (0157)");
+                // DCS Control (0216): the submission trace's switch is the
+                // watcher's too: off with this file, on with the ini key,
+                // back off, on with the flag file next to the layer, back
+                // off; the application's thread takes each from the
+                // watcher (bit 1 clear), not from the file system.
+                using LiveTrace = int (*)();
+                const auto live_trace =
+                    reinterpret_cast<LiveTrace>(GetProcAddress(module, "OFXR_LiveSubmissionTraceV1"));
+                const auto trace_wanted =
+                    reinterpret_cast<LiveTrace>(GetProcAddress(module, "OFXR_SubmissionTraceWantedV1"));
+                require(live_trace != nullptr && trace_wanted != nullptr, "trace switch exports (0216)");
+                const auto trace_reads = [&](int expected) {
+                    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+                    while (live_trace() != expected && std::chrono::steady_clock::now() < until) {
+                        Sleep(20);
+                    }
+                    return live_trace() == expected && trace_wanted() == expected;
+                };
+                require(trace_reads(0), "live ini: the trace switch reads off, from the watcher (0216)");
+                std::string with_trace = live_ini_written;
+                with_trace.insert(with_trace.find("[ofxr]\n") + 7, "dev_submission_trace=1\n");
+                replace(with_trace);
+                require(trace_reads(1), "live ini: dev_submission_trace=1 reads on (0216)");
+                replace(live_ini_written);
+                require(trace_reads(0), "live ini: the key gone, off again (0216)");
+                { std::ofstream(root / L"ofxr_submission_trace.flag", std::ios::binary | std::ios::trunc) << "x"; }
+                require(trace_reads(1), "live ini: the flag file reads on, ini unchanged (0216)");
+                require(DeleteFileW((root / L"ofxr_submission_trace.flag").c_str()) != FALSE, "remove the trace flag");
+                require(trace_reads(0), "live ini: the flag file gone, off again (0216)");
             }
             // DCS Control (0123): the live contract DCS Control looks for.
             const auto* contract = reinterpret_cast<const char*>(GetProcAddress(module, "OFXR_LiveFgContract"));

@@ -3219,7 +3219,8 @@ void log_runtime_end_frame_images(
 // array slice, the rectangle, the FOV and the orientation.
 // On with `[ofxr] dev_submission_trace=1` in ofxr_bridge.ini or a file
 // ofxr_submission_trace.flag next to the layer; both are looked at every
-// two seconds on the application's thread, so it can be switched during a
+// two seconds (0216: by the live ini watcher's thread, every 250 ms; the
+// application's thread takes its reading), so it can be switched during a
 // flight, and every switch writes a line. The file, ofxr_submission_trace.txt
 // next to the layer, is a ring: a header line, then kSubmissionTraceRecords
 // lines of kSubmissionTraceLine bytes, line `seq % records` overwritten; the
@@ -3265,7 +3266,31 @@ void write_submission_trace_header(SubmissionTrace& trace, const char* note) noe
     std::fwrite(header, 1, sizeof(header), trace.file);
 }
 
-// The switch, read on the application's thread (`may_check`).
+// DCS Control (0216): the switch as the live watcher last looked (its own
+// thread, every 250 ms: embedded::live_submission_trace); no file IO on the
+// application's thread. Only while no watcher has looked yet (none made, its
+// first read failed) it looks itself, as it always did. `self_read` (optional)
+// tells which.
+[[nodiscard]] bool submission_trace_wanted(
+    const std::filesystem::path& directory, bool* self_read = nullptr) noexcept {
+    const int live = xrfg::embedded::live_submission_trace();
+    if (self_read != nullptr) {
+        *self_read = live < 0;
+    }
+    if (live >= 0) {
+        return live != 0;
+    }
+    try {
+        const auto ini = directory / L"ofxr_bridge.ini";
+        std::error_code error;
+        return GetPrivateProfileIntW(L"ofxr", L"dev_submission_trace", 0, ini.c_str()) != 0 ||
+            std::filesystem::exists(directory / L"ofxr_submission_trace.flag", error);
+    } catch (...) {
+        return false;
+    }
+}
+
+// The switch, taken on the application's thread (`may_check`).
 void update_submission_trace_switch(SubmissionTrace& trace) noexcept {
     try {
         if (trace.directory.empty()) {
@@ -3274,11 +3299,7 @@ void update_submission_trace_switch(SubmissionTrace& trace) noexcept {
         if (trace.directory.empty()) {
             return;
         }
-        const auto ini = trace.directory / L"ofxr_bridge.ini";
-        std::error_code error;
-        const bool wanted =
-            GetPrivateProfileIntW(L"ofxr", L"dev_submission_trace", 0, ini.c_str()) != 0 ||
-            std::filesystem::exists(trace.directory / L"ofxr_submission_trace.flag", error);
+        const bool wanted = submission_trace_wanted(trace.directory);
         if (wanted && trace.file == nullptr) {
             const auto path = trace.directory / L"ofxr_submission_trace.txt";
             trace.file = _wfsopen(path.c_str(), L"wb", _SH_DENYNO); // readable during the flight
@@ -23191,6 +23212,15 @@ XRAPI_ATTR XrResult XRAPI_CALL layer_end_frame(
 }
 
 }  // namespace
+
+// DCS Control (0216): private, for the live-ini test: the submission trace's
+// switch as trace_runtime_submission takes it: bit 0 on, bit 1 when it looked
+// at the ini and the flag file itself (no watcher reading yet).
+extern "C" __declspec(dllexport) int OFXR_SubmissionTraceWantedV1() noexcept {
+    bool self_read = false;
+    const bool wanted = submission_trace_wanted(current_layer_directory(), &self_read);
+    return (wanted ? 1 : 0) | (self_read ? 2 : 0);
+}
 
 // DCS Control (0157): private, for the live-ini test: one read of the frame
 // multiplier's poll (frame_multiplier_poll_values, as

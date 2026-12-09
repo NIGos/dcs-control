@@ -162,6 +162,7 @@ constexpr std::size_t kDiagVramIndex = diag_vram_index();
 static_assert(kDiagVramIndex < implicit_layer::kOfxrStartOnlyKeys.size(), "diag_vram is in kOfxrStartOnlyKeys");
 std::atomic<int> g_live_diag_vram{-1};
 std::atomic<int> g_live_busy_wait_us{-1}; // DCS Control (0145)
+std::atomic<int> g_live_submission_trace{-1}; // DCS Control (0216)
 // DCS Control (0099): foveated_single_layer, the last of kOfxrStartOnlyKeys.
 constexpr std::size_t kFoveatedSingleLayerIndex = implicit_layer::kOfxrStartOnlyKeys.size() - 1;
 static_assert(implicit_layer::kOfxrStartOnlyKeys[kFoveatedSingleLayerIndex][0] == L'f' &&
@@ -173,6 +174,7 @@ std::atomic<int> g_live_foveated_single_layer{-1};
 
 int live_diag_vram() noexcept { return g_live_diag_vram.load(std::memory_order_acquire); }
 int live_busy_wait_us() noexcept { return g_live_busy_wait_us.load(std::memory_order_acquire); } // 0145
+int live_submission_trace() noexcept { return g_live_submission_trace.load(std::memory_order_acquire); } // 0216
 int live_foveated_single_layer() noexcept { return g_live_foveated_single_layer.load(std::memory_order_acquire); }
 
 // DCS Control (0149): the overlay's ini values as the newest watcher read them;
@@ -301,7 +303,23 @@ struct LiveIniWatcher::Impl {
         multiplier_published = true;
     }
 
+    // DCS Control (0216): the submission trace's switch (the ini key or the
+    // flag file next to the layer), looked at on every poll, whether or not the
+    // ini changed (the flag file is not the ini), as the render thread looked
+    // at it every two seconds before.
+    void publish_submission_trace() noexcept {
+        try {
+            std::error_code error;
+            const bool wanted =
+                GetPrivateProfileIntW(L"ofxr", L"dev_submission_trace", 0, ini.c_str()) != 0 ||
+                std::filesystem::exists(directory / L"ofxr_submission_trace.flag", error);
+            g_live_submission_trace.store(wanted ? 1 : 0, std::memory_order_release);
+        } catch (...) {
+        }
+    }
+
     void poll(bool first) noexcept {
+        publish_submission_trace(); // DCS Control (0216)
         try {
             WIN32_FILE_ATTRIBUTE_DATA data{};
             if (!GetFileAttributesExW(ini.c_str(), GetFileExInfoStandard, &data)) {
@@ -475,6 +493,12 @@ int exchange_live_reset_prime_private(int value) noexcept {
 // next xrEndFrame.
 extern "C" __declspec(dllexport) int OFXR_LiveDiagVramV1() noexcept {
     return xrfg::embedded::live_diag_vram();
+}
+
+// DCS Control (0216): private, for the live-ini test: the submission trace's
+// switch as the live watcher last published it: -1 none, 0 off, 1 on.
+extern "C" __declspec(dllexport) int OFXR_LiveSubmissionTraceV1() noexcept {
+    return xrfg::embedded::live_submission_trace();
 }
 
 // DCS Control (0157): private, for the live-ini test: the frame multiplier's

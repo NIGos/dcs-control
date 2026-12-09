@@ -86,6 +86,14 @@ LiveAdoption adopt_live(const LiveFlow& flow, bool first = false);
 // an earlier swapchain of the frame paired.
 [[nodiscard]] int live_busy_wait_us() noexcept;
 
+// DCS Control (0216): whether the submission trace (0093) is switched on, as
+// the live watcher last looked: `[ofxr] dev_submission_trace` non-zero (read as
+// GetPrivateProfileIntW reads it) or a file ofxr_submission_trace.flag next to
+// the layer, 1 on and 0 off; -1 before any read. The watcher looks on every
+// poll (250 ms, on its own thread), so trace_runtime_submission reads an atomic
+// instead of the ini and the file system on the application's thread.
+[[nodiscard]] int live_submission_trace() noexcept;
+
 // DCS Control (0099): `[ofxr] foveated_single_layer` as the live watcher last
 // read it (1 also when the key is missing, 0 when it is 0); -1 before any
 // read. Each session's presenter follows it from its next fresh submission.
