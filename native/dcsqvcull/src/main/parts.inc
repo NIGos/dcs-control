@@ -64,6 +64,8 @@ const EnginePart kEngineParts[] = {
             kGateApplied),
     QV_PART("hidden water skip", "[Water] SkipHiddenWater", c.waterSkip != 0, QV_REQ(w1::g_mode.load() != 0),
             kGateApplied),
+    QV_PART("water sample merge", "[Water] MergeWaterSample", c.waterMerge != 0, QV_REQ(wmerge::g_mode.load() != 0),
+            kGateApplied),
     QV_PART("terrain prefetch fix", "[Prefetch] Mode", c.prefetchMode != 0, QV_REQ(pffix::g_state.load() == 1),
             kGateApplied),
     QV_PART("chain fast", "[D3D] ChainFast", c.chainFast != 0, QV_REQ(chainfast::g_mask.load() != 0), kGateApplied),

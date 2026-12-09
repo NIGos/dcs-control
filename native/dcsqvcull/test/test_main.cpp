@@ -343,6 +343,7 @@ void Build(Scene& s, int count, const int64_t* handles, int props8, int transp, 
 #include "shadow_rec_test.h"
 #include "gpu_pass_timing_test.h"
 #include "w1_water_test.h"  // W1: [Water] SkipHiddenWater (decision logic, recorded-frame replay, the device path)
+#include "water_merge_test.h"  // F9: [Water] MergeWaterSample / FrustumLogEvery, [Log] LogicWait (containment, decisions, guard, lines)
 #include "gb_rec_count_test.h"
 #include "gb_rec_test.h"
 #include "gb_rec_cockpit_test.h"
@@ -948,6 +949,12 @@ int main() {
   // QV_INVARIANTS_ONLY=1: only the engine-part invariants (invariants_test.h).
   if (getenv("QV_INVARIANTS_ONLY")) {
     invtest::Run();
+    PrintSummary();
+    return g_fail ? 1 : 0;
+  }
+  // QV_WMERGE_ONLY=1: only the F9 water merge tests (water_merge.h).
+  if (getenv("QV_WMERGE_ONLY")) {
+    wmtest::Run();
     PrintSummary();
     return g_fail ? 1 : 0;
   }
@@ -2286,6 +2293,8 @@ int main() {
   gpttest::Run();
   // W1 water skip: the gate, recorded live frames through it, the predicated block on a device with fake passes.
   w1test::Run();
+  // F9 water sample merge: containment geometry, merge decisions, version guard, logic wait, log lines.
+  wmtest::Run();
   // G-buffer recorder S0 counters (R18): segments, gates, item walk, guard masks, setup probe and Execute(TRUE).
   grctest::Run();
   // G-buffer recorder (R18 S1-S3): texture table, keys, jobs, restores, device segments vs stock.

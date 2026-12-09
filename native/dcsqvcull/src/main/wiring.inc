@@ -372,6 +372,7 @@ void __fastcall HookCollect(void* self, uint32_t count, uint8_t* infos, uint8_t*
 
   uint64_t us = static_cast<uint64_t>((t1.QuadPart - t0.QuadPart) * g_qpcToUs);
   if (mainFrame) BenchOnWholeFrame(t1.QuadPart, us);  // every frame, quad views or not (the stereo fallback)
+  if (mainFrame) wmerge::lwait::OnFrame();  // F9 [Log] LogicWait: DCS's last render-waits-for-logic time (off: one load)
   CensusRecord(count, infos, us);
   if (g_entryDumpRequest.exchange(false)) DumpEntries(static_cast<uint8_t*>(self));
   if (g_infoSnapRequest.load() && infos && count <= kMaxCollectInfos) {
@@ -613,6 +614,14 @@ void ApplyFxApplySkip(int mode, bool verify, int verifyEvery) {
 // to the dev ini when one is used, else next to the log.
 void ApplyWaterSkip(bool engineOff) {
   w1::Apply(engineOff ? 0 : g_cfg.waterSkip, g_cfg.waterProbe, (g_devDir.empty() ? g_dir : g_devDir) + L"DcsQvCull_water.csv");
+}
+
+// F9 (water_merge.h): the merge hook (an engine part: off with the kill switch), its frustum instrument and DCS's logic
+// wait read (measure only). Each installs only on Visualizer.dll of DCS 2.9.32.30490 and only once its key is on.
+void ApplyWaterMerge(bool engineOff) {
+  wmerge::Apply(engineOff ? 0 : g_cfg.waterMerge, g_cfg.waterFrustumLog, g_cfg.waterMergeLogSec);
+  wmerge::ApplyTap(g_cfg.waterFrustumLog);
+  wmerge::lwait::Apply(g_cfg.logicWait);
 }
 
 // Bench mode 34 ended: sampled timing back on, the configured mode back.

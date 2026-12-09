@@ -805,6 +805,22 @@ inline bool DryProof(uint8_t state, uint8_t plan, uint8_t reason, bool testOn, b
 FILE* g_csv = nullptr;
 std::wstring g_csvPath;
 
+// F9 water merge, mode 2 (water_merge.h): each view's last decision, left out (mode 3's skipped or probed view: its
+// real water passes not drawn) or drawn, with its QPC; and the views the merge merged while dry that W1 then drew.
+std::atomic<bool> g_leftOut[kViews];
+std::atomic<int64_t> g_leftOutQpc[kViews];
+std::atomic<int> g_mergedDry[kViews];             // set by the merge at parse time, taken by the next decision
+std::atomic<uint64_t> g_cMergedDrawn[kViews];
+inline void NoteOut(int v, bool out) {
+  if (v < 0 || v >= kViews) return;
+  LARGE_INTEGER q;
+  QueryPerformanceCounter(&q);
+  g_leftOutQpc[v].store(q.QuadPart, std::memory_order_relaxed);
+  g_leftOut[v].store(out, std::memory_order_release);
+  if (g_mergedDry[v].exchange(0, std::memory_order_acq_rel) && !out)
+    g_cMergedDrawn[v].fetch_add(1, std::memory_order_relaxed);
+}
+
 void NoOp(void*, uint64_t) {}
 // M's CPU side at its own slot, its GPU work under a predicate known FALSE: the constant buffers it uploads (the
 // view's cbWaterParams: wave time, grid, matrices) are current for the test, which then sees what the real passes see.
@@ -857,6 +873,7 @@ void Flush(uint8_t reason) {
       g_ctx->End(f.r[g_view].pred);
     }
     f.state[g_view] = kStForced, f.reason[g_view] = reason;
+    NoteOut(g_view, false);
   }
   g_testOpen = false;
   g_skipView = false;
@@ -896,6 +913,7 @@ void SeaBlock(void* pass, uint64_t frame) {
     // Mode 3's probe: the test alone; M ran its CPU side only, R and the real water passes are not drawn.
     f.reason[g_view] = reason;
     f.state[g_view] = kStProbe;
+    NoteOut(g_view, true);
     g_pM = g_pR = g_pRiv = nullptr;
     g_st = kIdle;
     return;
@@ -905,6 +923,7 @@ void SeaBlock(void* pass, uint64_t frame) {
   if (!verify && reason != kRsNone) g_cReasons[reason].fetch_add(1, std::memory_order_relaxed);
   f.reason[g_view] = reason;
   f.state[g_view] = verify ? kStVerify : predicated ? kStPredicated : kStForced;
+  NoteOut(g_view, false);
   if (g_pM) {
     ptiming::g_orig(g_pM, g_execArg);
     if (verify) {
@@ -1144,17 +1163,20 @@ ExecFn Intercept(void* pass, uint64_t frame) {
         if (GuardPlan(g_plan, cam.ok && g_proofs[g_view].Covers(cam, kSlackDeg)) == kPlanUncovered) {
           Cur().state[g_view] = kStUncovered;
           Cur().plan[g_view] = g_plan;  // what the time-only plan would have done (mode 4's account)
+          NoteOut(g_view, false);
           g_st = kStockRefr;
           return nullptr;
         }
       }
       if ((g_rMode == 1 || g_rMode == 3) && g_plan == kPlanStock) {
         Cur().state[g_view] = kStStock;
+        NoteOut(g_view, false);
         g_st = kStockRefr;
         return nullptr;
       }
       if (g_rMode == 4 && g_plan == kPlanSkip) {  // verify: drawn, counted; mode 3 would not submit it
         Cur().state[g_view] = kStVerifySkip;
+        NoteOut(g_view, false);
         g_st = kStockRefr;
         return nullptr;
       }
@@ -1188,6 +1210,7 @@ ExecFn Intercept(void* pass, uint64_t frame) {
       if (g_st != kWantRefr && g_st != kWantRivers && g_st != kWantSea) return nullptr;
       if (g_skipView) {  // mode 3: the view's water passes are not submitted
         Cur().state[g_view] = kStSkipped;
+        NoteOut(g_view, true);
         g_pM = g_pR = g_pRiv = nullptr;
         g_skipView = false;
         g_st = kIdle;
