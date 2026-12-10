@@ -59,8 +59,8 @@ fn refusal_text(kind: u32, thread: u32, error: u32) -> String {
     }
 }
 
-// Expected first 15 bytes of ed_sound.dll!SND_process (first read on DCS 2.9.31.29434; the build check in install_sound
-// pins the ed_sound.dll images in ED_SOUND_BUILDS, where these bytes were read again):
+// Expected first 15 bytes of ed_sound.dll!SND_process (first read on DCS 2.9.31.29434; the content gate in install_sound
+// hashes the whole function, these bytes included):
 // 0x180004980: MOV [RSP+0x08], RBX  (48 89 5c 24 08)
 // 0x180004985: MOV [RSP+0x10], RBP  (48 89 6c 24 10)
 // 0x18000498a: MOV [RSP+0x18], RSI  (48 89 74 24 18)
@@ -100,7 +100,7 @@ const SRC_LAST_FRAME: usize = 0x1b8;      // i32
 const SRC_ACTIVE_FLAG: usize = 0x1bc;     // i32
 const SRC_VOICE_PTR: usize = 0x1f0;       // *const u8
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct ResolvedAddrs {
     update_source: usize,
     frame_counter: usize,
@@ -134,8 +134,8 @@ unsafe fn pe_image_size(base: usize) -> Option<usize> {
 }
 
 // The layout-sensitive hooks use offsets inside DCS objects. A matching instruction sequence alone does not establish
-// those layouts on another build: the sound hooks take a listed PE identity, the terrain and route hooks the content
-// gates below (and their original 2.9.32 identity).
+// those layouts on another build: the sound, terrain and route hooks take the content gates below (and the identities
+// of the builds they were first proven on).
 unsafe fn verified_image_size(base: usize, timestamp: u32, size: usize) -> Option<usize> {
     verified_image_size_of(base, &[(timestamp, size)])
 }
@@ -148,11 +148,22 @@ unsafe fn verified_image_size_of(base: usize, builds: &[(u32, usize)]) -> Option
     builds.iter().any(|&(t, s)| actual_timestamp == t && actual_size == s).then_some(actual_size)
 }
 
-// ed_sound.dll builds the sound hooks were checked on: DCS 2.9.32.30490 (0x6ae7205a) and DCS 2.9.33.31054 (0x6b127b3f),
-// a rebuild of 2.9.32's ed_sound: the same image size, SND_process and FUN_180008d40 at the same RVAs with the same
-// prologues, and every global the SND_process scan resolves at 2.9.32's RVA (checked offline 2026-12-10, read-only;
-// resolve_real_ed_sound_dll asserts those RVAs on the installed build). Any other build: no sound hook.
-const ED_SOUND_BUILDS: [(u32, usize); 2] = [(0x6ae7205a, 0xd0c4000), (0x6b127b3f, 0xd0c4000)];
+// ed_sound.dll builds the sound hooks were first proven on (by identity, as shipped in 0.7.5): DCS 2.9.32.30490
+// (0x6ae7205a) and DCS 2.9.33.31054 (0x6b127b3f), a rebuild of 2.9.32's ed_sound: the same image size, SND_process and
+// FUN_180008d40 at the same RVAs with the same prologues, and every global the SND_process scan resolves at 2.9.32's
+// RVA (checked offline 2026-12-10, read-only). They keep that proof when the content gate (verify_sound_code) does not
+// pass; any other build needs the content gate.
+const ED_SOUND_BUILDS: [(u32, usize, &str); 2] =
+    [(0x6ae7205a, 0xd0c4000, "build_2.9.32"), (0x6b127b3f, 0xd0c4000, "build_2.9.33")];
+
+/// The name of the listed ed_sound.dll build the image at `base` is, if any.
+unsafe fn ed_sound_listed_build(base: usize) -> Option<&'static str> {
+    let builds: Vec<(u32, usize)> = ED_SOUND_BUILDS.iter().map(|&(t, s, _)| (t, s)).collect();
+    verified_image_size_of(base, &builds)?;
+    let pe = base + ptr::read_unaligned((base + 0x3c) as *const u32) as usize;
+    let stamp = ptr::read_unaligned((pe + 8) as *const u32);
+    ED_SOUND_BUILDS.iter().find(|b| b.0 == stamp).map(|b| b.2)
+}
 
 // The DCS 2.9.32.30490 Steam identity (TimeDateStamp, SizeOfImage) the terrain and route hooks were first proven on.
 const EDTERRAIN4_2932: (u32, usize) = (0x6ae721cb, 0x14c2000);
@@ -658,6 +669,144 @@ unsafe fn verify_terrain_lookup(base: usize, image_size: usize, fn_addr: usize, 
         return Err("lookup_insert_call_moved".to_string());
     }
     verify_function(base, image_size, insert_addr, &TERRAIN_INSERT_GATE, "insert")
+}
+
+// ed_sound.dll (SoundCull). The hooks replace no DCS code: they skip whole calls of SND_process (the rate cap) and of
+// update_source (FUN_180008d40) for a quiet far source, and read the fields below. What has to hold is the code those
+// skips and reads were proven against (DCS 2.9.33.31054, ed_sound 0x6b127b3f, read only with capstone and pefile):
+//   - SND_process (the export, its signature unique in the code sections): ctx array stride 0x388, source list +0xb0,
+//     listener x/z +8/+0x18, source active flag +0x1bc and voice +0x1f0; the frame counter increment (+0x1a5); both
+//     source loops call update_source (+0x1e4, +0x2a8); the telemetry globals the scan resolves;
+//   - update_source: the frame check at +0x1b8 against the same frame counter, host link +0x50, quadtree item +0x18,
+//     world x/z +0x68/+0x78, max radius +0x148;
+//   - the three functions a skipped update_source would have run (calls at +0x48, +0xc7, +0x102), the first of them
+//     reading the same frame counter (+0x26d).
+// Every function is hashed whole (extent from .pdata, displacements leaving it masked, as above).
+const SND_PROCESS_SIGNATURE: [u8; 47] = [
+    0x48, 0x89, 0x5c, 0x24, 0x08,       // mov [rsp+8], rbx
+    0x48, 0x89, 0x6c, 0x24, 0x10,       // mov [rsp+0x10], rbp
+    0x48, 0x89, 0x74, 0x24, 0x18,       // mov [rsp+0x18], rsi
+    0x57, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57, // push rdi, r12-r15
+    0x48, 0x83, 0xec, 0x60,             // sub rsp, 0x60
+    0x0f, 0x29, 0x74, 0x24, 0x50,       // movaps [rsp+0x50], xmm6
+    0x0f, 0x29, 0x7c, 0x24, 0x40,       // movaps [rsp+0x40], xmm7
+    0x44, 0x0f, 0x29, 0x44, 0x24, 0x30, // movaps [rsp+0x30], xmm8
+    0x48, 0x8d, 0x0d,                   // lea rcx, [rip+...]
+];
+const SND_PROCESS_GATE: FnGate = FnGate {
+    len: 0x442,
+    hash: 0xc395_0991_0f22_1b2b,
+    masks: &[
+        0x2f, 0x35, 0x3b, 0x47, 0x4c, 0x51, 0x5d, 0x66, 0x6c, 0x7b, 0x15b, 0x18d, 0x196, 0x1a5, 0x1ad, 0x1b6, 0x1bc,
+        0x1c5, 0x1d4, 0x1e4, 0x1ec, 0x1f3, 0x1ff, 0x207, 0x213, 0x21f, 0x22e, 0x237, 0x249, 0x272, 0x2a8, 0x2b3, 0x2eb,
+        0x323, 0x329, 0x336, 0x343, 0x34e, 0x354, 0x367, 0x387, 0x393, 0x39b, 0x3a0, 0x3a6, 0x3c1, 0x3d4, 0x3df, 0x3f5,
+        0x401, 0x40a, 0x410,
+    ],
+};
+const SND_UPDATE_SOURCE_CALLS: [u16; 2] = [0x1e4, 0x2a8];
+const SND_FRAME_COUNTER_INC: u16 = 0x1a5;
+/// Where the SND_process scan's globals sit in the hashed body: (disp32 offset, bytes after it in the instruction).
+const SND_STATE_AT: (u16, usize) = (0x3b, 1);
+const SND_CTX_COUNT_AT: u16 = 0x6c;
+const SND_CTX_ARRAY_AT: u16 = 0x5d;
+const SND_SORTED_VOICES_AT: u16 = 0x1ad;
+const SND_ACTIVE_VOICES_AT: u16 = 0x1bc;
+const UPDATE_SOURCE_GATE: FnGate = FnGate {
+    len: 0x12a,
+    hash: 0x5740_9ce0_1d79_c22d,
+    masks: &[0x1a, 0x20, 0x29, 0x48, 0x5d, 0x72, 0xbc, 0xc7, 0x102, 0x10a, 0x110],
+};
+const UPDATE_SOURCE_FRAME_READ: u16 = 0x29;
+const SOURCE_WORKER_GATE: FnGate = FnGate {
+    len: 0x28b,
+    hash: 0xc415_92fb_1b50_ae38,
+    masks: &[0xc, 0x44, 0x89, 0x9e, 0xef, 0x26d, 0x280],
+};
+const SOURCE_WORKER_FRAME_READ: u16 = 0x26d;
+const SOURCE_SCALE_GATE: FnGate = FnGate { len: 0x3c, hash: 0x6b19_7cb6_2944_4b3d, masks: &[0x16, 0x26, 0x32] };
+const SOURCE_PLACE_GATE: FnGate = FnGate { len: 0x175, hash: 0x4658_3eab_aaac_35f8, masks: &[0xfa, 0x102] };
+/// update_source's calls of the functions a skip leaves out (the first one is the worker).
+const UPDATE_SOURCE_CALLEES: [(u16, &FnGate, &str); 3] = [
+    (0x48, &SOURCE_WORKER_GATE, "source_worker"),
+    (0xc7, &SOURCE_SCALE_GATE, "source_scale"),
+    (0x102, &SOURCE_PLACE_GATE, "source_place"),
+];
+
+/// SND_process by its signature, unique in the code sections (two matches refuse).
+unsafe fn find_snd_process_fn(base: usize, image_size: usize) -> Result<usize, String> {
+    let mut hit: Option<usize> = None;
+    for s in pe_sections(base, image_size).iter().filter(|s| s.chars & SCN_EXEC != 0) {
+        if s.size < SND_PROCESS_SIGNATURE.len() {
+            continue;
+        }
+        let code = std::slice::from_raw_parts((base + s.va) as *const u8, s.size);
+        for (i, w) in code.windows(SND_PROCESS_SIGNATURE.len()).enumerate() {
+            if w == SND_PROCESS_SIGNATURE {
+                if hit.is_some() {
+                    return Err("ambiguous_snd_process_match".to_string());
+                }
+                hit = Some(base + s.va + i);
+            }
+        }
+    }
+    hit.ok_or_else(|| "snd_process_pattern_not_found".to_string())
+}
+
+/// The sound code is the analysed code (see above): SND_process at `snd_export` is the one signature match, it and the
+/// functions it reaches hash as analysed, and their shared globals agree. Returns the scan's addresses, each checked
+/// against the hashed instruction it must come from.
+unsafe fn verify_sound_code(base: usize, image_size: usize, snd_export: usize) -> Result<ResolvedAddrs, String> {
+    if find_snd_process_fn(base, image_size)? != snd_export {
+        return Err("snd_process_not_the_export".to_string());
+    }
+    verify_function(base, image_size, snd_export, &SND_PROCESS_GATE, "snd_process")?;
+    let update_source = masked_target(snd_export, SND_UPDATE_SOURCE_CALLS[0], 0);
+    if SND_UPDATE_SOURCE_CALLS.iter().any(|&at| masked_target(snd_export, at, 0) != update_source) {
+        return Err("snd_update_source_calls_differ".to_string());
+    }
+    verify_function(base, image_size, update_source, &UPDATE_SOURCE_GATE, "update_source")?;
+    for &(at, gate, what) in &UPDATE_SOURCE_CALLEES {
+        verify_function(base, image_size, masked_target(update_source, at, 0), gate, what)?;
+    }
+    let worker = masked_target(update_source, UPDATE_SOURCE_CALLEES[0].0, 0);
+    let frame_counter = masked_target(snd_export, SND_FRAME_COUNTER_INC, 0);
+    if masked_target(update_source, UPDATE_SOURCE_FRAME_READ, 0) != frame_counter
+        || masked_target(worker, SOURCE_WORKER_FRAME_READ, 0) != frame_counter
+    {
+        return Err("snd_frame_counter_differs".to_string());
+    }
+    let secs = pe_sections(base, image_size);
+    let data = in_image(frame_counter, base, image_size)
+        .then(|| section_at(&secs, frame_counter - base))
+        .flatten()
+        .filter(|s| s.chars & SCN_WRITE != 0 && s.chars & SCN_EXEC == 0 && frame_counter - base + 4 <= s.va + s.size);
+    if data.is_none() {
+        return Err("snd_frame_counter_not_data".to_string());
+    }
+
+    let addrs = resolve_from_snd_process(base, image_size, snd_export)?;
+    let expected = (
+        update_source,
+        frame_counter,
+        Some(masked_target(snd_export, SND_STATE_AT.0, SND_STATE_AT.1)),
+        Some(masked_target(snd_export, SND_CTX_COUNT_AT, 0)),
+        Some(masked_target(snd_export, SND_CTX_ARRAY_AT, 0)),
+        Some(masked_target(snd_export, SND_ACTIVE_VOICES_AT, 0)),
+        Some(masked_target(snd_export, SND_SORTED_VOICES_AT, 0)),
+    );
+    let got = (
+        addrs.update_source,
+        addrs.frame_counter,
+        addrs.snd_state,
+        addrs.ctx_count,
+        addrs.ctx_array,
+        addrs.active_voices,
+        addrs.sorted_voices,
+    );
+    if got != expected {
+        return Err("snd_scan_differs".to_string());
+    }
+    Ok(addrs)
 }
 
 // Transport.dll route projection (0xa1600..0xa1b90 on 2.9.33, 7 chained unwind entries). What the replacement
@@ -2628,21 +2777,33 @@ fn try_install_zlib_opt() -> Option<(bool, String)> {
     }
 }
 
-fn install_sound(cfg: &Config) -> Result<ResolvedAddrs, String> {
+/// The sound hooks' addresses and the proof they were taken by: the content gate (any build), or the identity of a
+/// build in ED_SOUND_BUILDS when the content gate does not pass there. Refuses otherwise.
+unsafe fn resolve_sound(base: usize, snd_export: usize) -> Result<(ResolvedAddrs, String), String> {
+    let image_size = pe_image_size(base).ok_or_else(|| "bad_pe_image".to_string())?;
+    match verify_sound_code(base, image_size, snd_export) {
+        Ok(addrs) => Ok((addrs, "content".to_string())),
+        Err(e) => match ed_sound_listed_build(base) {
+            Some(build) => Ok((resolve_from_snd_process(base, image_size, snd_export)?, format!("{build}[{e}]"))),
+            None => Err(e),
+        },
+    }
+}
+
+fn install_sound(cfg: &Config) -> Result<(ResolvedAddrs, String), String> {
     let hmod = unsafe { GetModuleHandleA(b"ed_sound.dll\0".as_ptr()) };
     if hmod.is_null() {
         return Err("ed_sound.dll not loaded".to_string());
     }
     let base = hmod as usize;
-    let image_size = unsafe { verified_image_size_of(base, &ED_SOUND_BUILDS) }
-        .ok_or_else(|| format!("unverified ed_sound.dll image at 0x{:x}", base))?;
 
     let snd_target = unsafe { GetProcAddress(hmod, b"SND_process\0".as_ptr()) } as *mut u8;
     if snd_target.is_null() {
         return Err("SND_process export not found".to_string());
     }
 
-    let addrs = unsafe { resolve_from_snd_process(base, image_size, snd_target as usize)? };
+    // By content (any build); the 2.9.32 / 2.9.33 identities keep their original proof.
+    let (addrs, proof) = unsafe { resolve_sound(base, snd_target as usize)? };
     FRAME_COUNTER_ADDR.store(addrs.frame_counter as u64, Ordering::Release);
     let _ = SAMPLE_ADDRS.set(addrs);
 
@@ -2661,7 +2822,7 @@ fn install_sound(cfg: &Config) -> Result<ResolvedAddrs, String> {
     // Restoring it here would race callers already executing its trampoline.
     unsafe { patch_inline(snd_target, &EXPECTED_SND_PROCESS_PROLOGUE, detour, &SND_TRAMP_PTR)? };
     CULL_ENABLED.store(cfg.mode.uses_cull(), Ordering::Release);
-    Ok(addrs)
+    Ok((addrs, proof))
 }
 
 fn install_hook() -> Result<String, String> {
@@ -2683,7 +2844,7 @@ fn install_hook() -> Result<String, String> {
     let now = qpc_now();
     let (addrs, sound_status) = if cfg.sound_cull {
         match install_sound(&cfg) {
-            Ok(addrs) => (Some(addrs), "on".to_string()),
+            Ok((addrs, proof)) => (Some(addrs), format!("on(by={proof})")),
             Err(e) => (None, format!("skip({e})")),
         }
     } else {
@@ -2922,12 +3083,12 @@ fn test_skip(test: &str, why: &str) {
 }
 
 /// The DCS install's bin\<name> (DCSC_CPU_OPT_DCS = the install folder; the build script sets it from the app's
-/// draft or the Steam / registry install), or None after a SKIP when there is none.
+/// draft or the Steam / registry install; DCS_ROOT when that is not set), or None after a SKIP when there is none.
 #[cfg(test)]
 fn test_dcs_file(test: &str, name: &str) -> Option<Vec<u16>> {
     use std::os::windows::ffi::OsStrExt;
-    let Some(root) = std::env::var_os("DCSC_CPU_OPT_DCS") else {
-        test_skip(test, "no DCS install (DCSC_CPU_OPT_DCS not set)");
+    let Some(root) = std::env::var_os("DCSC_CPU_OPT_DCS").or_else(|| std::env::var_os("DCS_ROOT")) else {
+        test_skip(test, "no DCS install (DCSC_CPU_OPT_DCS / DCS_ROOT not set)");
         return None;
     };
     let root = PathBuf::from(root);
@@ -3074,42 +3235,132 @@ mod tests {
         b
     }
 
+    // The identities that keep their original proof when the content gate does not pass.
     #[test]
-    fn ed_sound_gate_takes_2932_and_2933_only() {
-        let ok = |t: u32, s: u32| unsafe { verified_image_size_of(fake_pe(t, s).as_ptr() as usize, &ED_SOUND_BUILDS) };
-        assert_eq!(ok(0x6ae7205a, 0xd0c4000), Some(0xd0c4000), "DCS 2.9.32.30490");
-        assert_eq!(ok(0x6b127b3f, 0xd0c4000), Some(0xd0c4000), "DCS 2.9.33.31054");
-        assert_eq!(ok(0x6b127b3f, 0xd0c5000), None, "2.9.33's stamp with another size");
-        assert_eq!(ok(0x6b127b40, 0xd0c4000), None, "another build");
-        assert_eq!(ok(0x6acb8057, 0xd0c4000), None, "2.9.31: never checked for these hooks");
+    fn ed_sound_listed_builds_are_2932_and_2933_only() {
+        let build = |t: u32, s: u32| unsafe { ed_sound_listed_build(fake_pe(t, s).as_ptr() as usize) };
+        assert_eq!(build(0x6ae7205a, 0xd0c4000), Some("build_2.9.32"), "DCS 2.9.32.30490");
+        assert_eq!(build(0x6b127b3f, 0xd0c4000), Some("build_2.9.33"), "DCS 2.9.33.31054");
+        assert_eq!(build(0x6b127b3f, 0xd0c5000), None, "2.9.33's stamp with another size");
+        assert_eq!(build(0x6b127b40, 0xd0c4000), None, "another build");
+        assert_eq!(build(0x6acb8057, 0xd0c4000), None, "2.9.31: never checked for these hooks");
     }
 
+    // The SND_process signature is taken when found once; two copies refuse, none refuses.
     #[test]
-    fn resolve_real_ed_sound_dll() {
-        let Some(path) = test_dcs_file("resolve_real_ed_sound_dll", "ed_sound.dll") else { return };
+    fn snd_process_signature_found_once_and_two_copies_refuse() {
+        unsafe {
+            let mut img = fake_image(&[]);
+            assert_eq!(find_snd_process_fn(img.as_ptr() as usize, img.len()), Err("snd_process_pattern_not_found".to_string()));
+            img[0x1180..0x1180 + SND_PROCESS_SIGNATURE.len()].copy_from_slice(&SND_PROCESS_SIGNATURE);
+            let base = img.as_ptr() as usize;
+            assert_eq!(find_snd_process_fn(base, img.len()), Ok(base + 0x1180));
+            // Without its whole-function check (no .pdata here) the gate refuses even the one match.
+            assert_eq!(verify_sound_code(base, img.len(), base + 0x1180).err(), Some("snd_process_no_unwind_extent".to_string()));
+            img[0x2380..0x2380 + SND_PROCESS_SIGNATURE.len()].copy_from_slice(&SND_PROCESS_SIGNATURE);
+            let base = img.as_ptr() as usize;
+            assert_eq!(find_snd_process_fn(base, img.len()), Err("ambiguous_snd_process_match".to_string()));
+            assert_eq!(verify_sound_code(base, img.len(), base + 0x1180).err(), Some("ambiguous_snd_process_match".to_string()));
+        }
+    }
+
+    // The content gate on the installed ed_sound.dll: it passes on the analysed build and finds the same addresses the
+    // scan (and, on 2.9.32 / 2.9.33, the identity path) uses; a changed copy refuses, and on an unlisted identity the
+    // refusal stands.
+    #[test]
+    fn sound_gate_on_the_installed_ed_sound_dll() {
+        const TEST: &str = "sound_gate_on_the_installed_ed_sound_dll";
+        let Some(path) = test_dcs_file(TEST, "ed_sound.dll") else { return };
         unsafe {
             let hmod = LoadLibraryExW(path.as_ptr(), ptr::null_mut(), DONT_RESOLVE_DLL_REFERENCES);
-            assert!(!hmod.is_null(), "LoadLibraryExA failed for ed_sound.dll");
-            let base = hmod as usize;
-            let Some(image_size) = verified_image_size_of(base, &ED_SOUND_BUILDS) else {
-                FreeLibrary(hmod);
-                return test_skip("resolve_real_ed_sound_dll", "the installed ed_sound.dll is not the build this part was checked on");
-            };
-            let snd = GetProcAddress(hmod, b"SND_process\0".as_ptr()) as usize;
-            assert!(snd > base, "SND_process export not found");
-
-            let addrs = resolve_from_snd_process(base, image_size, snd)
-                .expect("resolve_from_snd_process failed");
-
-            assert_eq!(addrs.update_source - base, 0x8d40, "update_source RVA");
-            assert_eq!(addrs.frame_counter - base, 0x3ad68, "frame_counter RVA");
-            assert_eq!(addrs.snd_state.map(|a| a - base), Some(0x3ad70), "snd_state RVA");
-            assert_eq!(addrs.ctx_count.map(|a| a - base), Some(0x3ad74), "ctx_count RVA");
-            assert_eq!(addrs.active_voices.map(|a| a - base), Some(0x3ad80), "active_voices RVA");
-            assert_eq!(addrs.sorted_voices.map(|a| a - base), Some(0x3ad84), "sorted_voices RVA");
-            assert_eq!(addrs.ctx_array.map(|a| a - base), Some(0x3d370), "ctx_array RVA");
-
+            assert!(!hmod.is_null(), "LoadLibraryExW failed for ed_sound.dll");
+            let live = hmod as usize;
+            let snd_rva = GetProcAddress(hmod, b"SND_process\0".as_ptr()) as usize - live;
+            assert!(snd_rva > 0 && snd_rva < 0x100_0000, "SND_process export not found");
+            let live_size = pe_image_size(live).unwrap();
+            let live_gate = verify_sound_code(live, live_size, live + snd_rva);
+            let live_scan = resolve_from_snd_process(live, live_size, live + snd_rva);
+            let mut img = copy_image(live);
             FreeLibrary(hmod);
+            let size = img.len();
+            let base = img.as_ptr() as usize;
+            let snd = base + snd_rva;
+            let rel = |a: ResolvedAddrs, b: usize| (a.update_source - b, a.frame_counter - b, a.snd_state.map(|x| x - b),
+                a.ctx_count.map(|x| x - b), a.ctx_array.map(|x| x - b), a.active_voices.map(|x| x - b), a.sorted_voices.map(|x| x - b));
+            let addrs = match verify_sound_code(base, size, snd) {
+                Ok(a) => a,
+                Err(e) => {
+                    assert_ne!(stamp_of(&img), 0x6b127b3f, "DCS 2.9.33.31054 ed_sound.dll refused: {e}");
+                    return test_skip(TEST, &format!("the installed ed_sound.dll is not the analysed code: {e}"));
+                }
+            };
+            assert_eq!(live_gate.map(|a| rel(a, live)), Ok(rel(addrs, base)), "the copy reads as the module");
+            assert_eq!(live_scan.map(|a| rel(a, live)), Ok(rel(addrs, base)), "the gate finds the scan's targets");
+            assert_eq!(find_snd_process_fn(base, size), Ok(snd));
+            println!("SND_process RVA 0x{snd_rva:x}, update_source RVA 0x{:x}, stamp 0x{:x}", addrs.update_source - base, stamp_of(&img));
+            if ed_sound_listed_build(base).is_some() {
+                // The targets the identity path took on 2.9.32 / 2.9.33 (0.7.5): the content path takes the same.
+                assert_eq!(
+                    rel(addrs, base),
+                    (0x8d40, 0x3ad68, Some(0x3ad70), Some(0x3ad74), Some(0x3d370), Some(0x3ad80), Some(0x3ad84)),
+                    "the analysed RVAs"
+                );
+                assert_eq!(resolve_sound(base, snd).map(|(a, p)| (rel(a, base), p)), Ok((rel(addrs, base), "content".to_string())));
+            }
+
+            let check = |img: &Vec<u8>| verify_sound_code(img.as_ptr() as usize, size, img.as_ptr() as usize + snd_rva).err();
+            let upd = addrs.update_source - base;
+            let worker = masked_target(addrs.update_source, UPDATE_SOURCE_CALLEES[0].0, 0) - base;
+            let flip = |img: &mut Vec<u8>, at: usize, want: &str| {
+                img[at] ^= 0x08;
+                assert_eq!(check(img).as_deref(), Some(want), "byte 0x{at:x}");
+                img[at] ^= 0x08;
+                assert_eq!(check(img), None);
+            };
+            // Hashed bytes: the context stride (imul rbp, rax, 0x388 at +0x8f), the source frame field (+0x1b8 in
+            // update_source's cmp at +0x2d), a byte of the worker.
+            assert_eq!(img[snd_rva + 0x92..snd_rva + 0x94], [0x88, 0x03]);
+            flip(&mut img, snd_rva + 0x92, "snd_process_body_changed");
+            assert_eq!(img[upd + 0x2f..upd + 0x31], [0xb8, 0x01]);
+            flip(&mut img, upd + 0x2f, "update_source_body_changed");
+            flip(&mut img, worker + 0x10, "source_worker_body_changed");
+            if let Some(build) = ed_sound_listed_build(base) {
+                // On its own identity a changed copy keeps the original proof, and says so (as in 0.7.5).
+                img[snd_rva + 0x92] ^= 0x08;
+                let b = img.as_ptr() as usize;
+                assert_eq!(resolve_sound(b, b + snd_rva).map(|(_, p)| p), Ok(format!("{build}[snd_process_body_changed]")));
+                img[snd_rva + 0x92] ^= 0x08;
+            }
+
+            // A displacement moved: one update_source call elsewhere, the frame counter read elsewhere.
+            let bump = |img: &mut Vec<u8>, at: usize, by: i32, want: &str| {
+                let d = i32::from_le_bytes(img[at..at + 4].try_into().unwrap());
+                img[at..at + 4].copy_from_slice(&(d + by).to_le_bytes());
+                assert_eq!(check(img).as_deref(), Some(want), "disp 0x{at:x}");
+                img[at..at + 4].copy_from_slice(&d.to_le_bytes());
+                assert_eq!(check(img), None);
+            };
+            bump(&mut img, snd_rva + SND_UPDATE_SOURCE_CALLS[0] as usize, 0x10, "snd_update_source_calls_differ");
+            bump(&mut img, upd + UPDATE_SOURCE_FRAME_READ as usize, 4, "snd_frame_counter_differs");
+
+            // A second copy of SND_process's signature refuses (ambiguous).
+            let copy: Vec<u8> = img[snd_rva..snd_rva + SND_PROCESS_SIGNATURE.len()].to_vec();
+            let other = snd_rva + 0x10000;
+            let saved: Vec<u8> = img[other..other + copy.len()].to_vec();
+            img[other..other + copy.len()].copy_from_slice(&copy);
+            assert_eq!(check(&img).as_deref(), Some("ambiguous_snd_process_match"));
+            img[other..other + copy.len()].copy_from_slice(&saved);
+
+            // Another build (an unlisted identity): the content gate alone decides. Unchanged code passes; a changed
+            // byte refuses, where the listed identity would keep its original proof.
+            let pe = u32::from_le_bytes(img[0x3c..0x40].try_into().unwrap()) as usize;
+            img[pe + 8..pe + 12].copy_from_slice(&0x7000_0001u32.to_le_bytes());
+            let base = img.as_ptr() as usize;
+            assert_eq!(ed_sound_listed_build(base), None);
+            assert_eq!(resolve_sound(base, base + snd_rva).map(|(_, p)| p), Ok("content".to_string()));
+            img[snd_rva + 0x92] ^= 0x08;
+            let base = img.as_ptr() as usize;
+            assert_eq!(resolve_sound(base, base + snd_rva).err().as_deref(), Some("snd_process_body_changed"));
         }
     }
 

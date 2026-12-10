@@ -115,7 +115,12 @@ build resolves by pattern. Seven rows must resolve or 3D audio stays off and DCS
   the extent from `.pdata`, a hash of every byte except relocated displacements, and the displacement targets checked.
   2.9.32 builds are also accepted by PE identity (a legacy fast path).
 - Low-power pacer: the full wait-loop pattern in Visualizer.
-- Reduce sound update frequency: a PE-identity allowlist (see the open list).
+- Reduce sound update frequency (r12, `robust/cpuopt-sound` ffe45931): the same scheme. `SND_process` is the export and its
+  signature's only match in the code sections; it, `update_source` and the three functions a skipped `update_source`
+  would run are hashed whole (`.pdata` extent, outgoing displacements masked); both `update_source` call sites, the
+  frame counter and the scan's telemetry globals must agree with the hashed instructions. Any mismatch refuses. The
+  2.9.32 / 2.9.33 ed_sound identities remain only as a fallback proof; the init line names the proof
+  (`sound=on(by=content)`).
 
 ### 6. Fixed addresses and stamps
 
@@ -194,18 +199,6 @@ Each checks RTTI or an exact code hash at a recorded RVA and refuses otherwise. 
 Rule for all of them until ported: a measurement that logged "refused" or never started is no evidence. A NO-GO cannot
 rest on it ("NO-GO needs evidence").
 
-### dcs-cpu-opt: sound cull ed_sound allowlist
-
-`native/dcs-cpu-opt/src/lib.rs` `ED_SOUND_BUILDS`: (stamp, SizeOfImage) = (`0x6ae7205a`, `0xd0c4000`) for 2.9.32.30490
-and (`0x6b127b3f`, `0xd0c4000`) for 2.9.33.31054; then the `SND_process` export, a scan and a prologue compare. Any other
-ed_sound build: no hook, the log says "unverified ed_sound.dll image" (fails closed).
-
-- Breaks: "Reduce sound update frequency" stops at every DCS update until a row is added.
-- Plan: the terrain/transport scheme: a signature unique in ed_sound's code sections, the `.pdata` extent, a masked hash
-  of the function and the call-target checks; the allowlist stays only as a fast path that is verified the same way.
-  The audio resolver's ed_sound patterns (`audio_sigs.h`) show the masks needed for this module. Until then, after
-  each DCS update: check the prologue on the new build and add its row.
-
 ### Dead: [General] SigScan, reloc.h and hook_sigs.h
 
 `[General] SigScan` is still read (`main/config_load.inc`) and toggles `reloc::g_enabled`, but no `reloc::Rva` caller is
@@ -224,5 +217,5 @@ left: nothing locates DCS code through `reloc.h` / `hook_sigs.h` any more. What 
 2. Run the engine module's suite against the real install (`DCS_ROOT` set, not `none`): the resolver tests then show
    which dependencies moved.
 3. Read the module's `resolve:` summary lines in `DcsQvCull.log`: every lever that refused names its dependency.
-4. Check the fixed-address items above (`ovl_cpu.h` build match, `dcs-cpu-opt` sound cull, the developer counters) and
+4. Check the fixed-address items above (`ovl_cpu.h` build match, the developer counters) and
    update [LEVERS.md](LEVERS.md)'s 2.9.x column.

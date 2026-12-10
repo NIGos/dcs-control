@@ -240,7 +240,7 @@ in-flight kill switch.
 | Alternative terrain lookup | [DcsCpuOpt] TerrainLookupOpt | 0 (2 = measure only) | Replaces an edterrain4 lookup function with its own. | own resolver (unique signature, .pdata extent, masked hash, displacement targets; 2.9.32 also by PE identity) | yes | [KILL 2026-12-10 (2.9.33): +42 us per call slower](MEASUREMENTS.md#terrain-lookup-replacement-ours-vs-dcs-s-own) | shipped (option, off) |
 | Faster ground vehicle routes | [DcsCpuOpt] TransportRouteOpt | 0 | Replaces Transport.dll's route search. | own resolver (as terrain) | yes | - | shipped (option, off) |
 | Low-power frame pacing (AMD) | [DcsCpuOpt] LowPowerPacer | 0 | MONITORX/MWAITX in Visualizer's frame wait loop. | own resolver (full wait-loop pattern) | yes | - | dev-only (AMD; shown while on) |
-| Reduce sound update frequency | [DcsCpuOpt] SoundCull | 0 (off while 3D audio is on) | Caps ed_sound updates at 60 Hz, checks distant silent sources less often. | stamp (ed_sound allowlist: 2.9.32 and 2.9.33) then a prologue check | conditional | - | shipped (option, off) |
+| Reduce sound update frequency | [DcsCpuOpt] SoundCull | 0 (off while 3D audio is on) | Caps ed_sound updates at 60 Hz, checks distant silent sources less often. | own resolver (content gate: `SND_process` signature, whole-function masked hashes, call-site and frame-counter checks; the 2.9.32 / 2.9.33 identities only as a fallback; r12) | yes | - | shipped (option, off) |
 
 ---
 
