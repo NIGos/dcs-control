@@ -1,3 +1,11 @@
+# Unreleased
+
+Draft for the next version; its heading becomes the version when it is released.
+
+## Compatibility
+
+- **DCS World 2.9.33.31054.** The engine optimizations find DCS's code by what it contains (a unique pattern, the function's extent and a checksum of its bytes), not by where it was in a known DCS build. A lever whose code changed, or is found more than once or not at all, stays off and DCS runs that part as stock; `DcsQvCull.log` names the lever and the reason. 3D headphone audio and the CPU optimizations find their code the same way. Two parts still check DCS's code against the builds they know and stay off on any other: the cockpit displays of Depth boost's dual camera and the HUD layer for frame generation (2.9.30 to 2.9.33), and Reduce sound update frequency (2.9.32 and 2.9.33).
+
 # 0.7.5 preview
 
 ## Compatibility

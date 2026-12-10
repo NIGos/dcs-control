@@ -1,13 +1,26 @@
 # Performance and quality controls
 
-The performance audit keeps original quality defaults. No actual DCS settings, clocks, power limits or VR drivers were changed during the audit. There are no quality presets (the optional starting points of earlier versions were removed in 0.4.2): every quality setting is edited directly on its feature's page and saved in the profile. Apply and launch are separate actions.
+Every lever, its ini key and its default as shipped are in [LEVERS.md](LEVERS.md); every verdict and its evidence is in
+[MEASUREMENTS.md](MEASUREMENTS.md). This page explains the controls the app shows and keeps the GPU stage costs and the
+October 2026 optimization round. The engine levers of the 0.5-0.7 releases (Engine Optimizations, the GPU savings, the
+DLSS improvements) are described in LEVERS.md, not here.
+
+The app keeps DCS's original quality defaults. It changes no clocks, power limits or VR drivers. There are no quality
+presets (the optional starting points of earlier versions were removed in 0.4.2): every setting is edited on its
+feature's page and saved in the profile. Apply and launch are separate actions.
 
 ## Individual controls
 
-- **Quad Views / DLSS 5 / Frame rate:** focus width/height, peripheral resolution, neural intensity, neural working scale, before/after DLSS SR placement and optical flow resolution (50/75/100%).
-- **Quad Views:** focus resolution (0.5–2×), sharpening (0–100%), edge blending (0–50%), Fast/Medium/Slow flow and bidirectional flow. Zero sharpening skips the provider's additional sharpening pass. A lower neural intensity changes visual strength; it does not reduce neural inference work.
-- **DLSS 5 (Advanced image controls):** tone, structure, skin response, mask, UI correction, colour/HDR reconstruction and depth/motion inputs. See [NEURAL_TUNING.md](NEURAL_TUNING.md).
-- **Frame rate (In-headset diagnostics):** diagnostic panel key and start state, OFXR FPS counter and OFXR log.
+- **Quad Views page:** Center resolution, Peripheral resolution, focus size and offsets, Focus sharpening (0 skips the
+  sharpening pass), edge blending, round focus, Periphery contrast, Periphery stability and the eye-movement controls.
+- **DLSS page:** Use DLSS 5, its area and edge fade, processing order, Working scale and Intensity (a lower intensity
+  changes the visual strength; it does not reduce the neural work), Advanced image controls (tone, structure, skin,
+  mask, UI correction, colour and HDR, depth and motion inputs; see [NEURAL_TUNING.md](NEURAL_TUNING.md)), the
+  per-view DLSS presets, the DLSS improvements and Foveated Super Resolution.
+- **Frame generation page:** method, Generated frames (Auto 2X/3X), the smoothness buffer, Only when needed, Optical
+  flow resolution (50/75/100 %), Optical flow quality and bidirectional flow, and the DCS Frame limit.
+- **Keys & headset panel page:** the headset panel key and start state, the FPS counter, the VRAM counter and the frame
+  generation log.
 
 DCS's DLSS Super Resolution quality, render resolution, pixel density, textures, shadows and other game settings remain editable in DCS. The manager preserves their current values. Changing a profile control invalidates an existing file preview, requiring a fresh validation before apply. Settings take effect after applying the profile and restarting DCS.
 
@@ -67,8 +80,8 @@ Measurements from the script prototype this feature is based on (Ryzen 7 9800X3D
 Three more options sit on the CPU Boost page, each off by default and each usable without CPU Boost. The helper is started when any of them (or CPU Boost) is on.
 
 - **Free VRAM before flight** closes listed programs when DCS starts, so the video memory they hold goes to DCS. Default list (process names, editable, `*`/`?` wildcards): `NVIDIA Overlay`, `msedge`, `ChatGPT`, `HueSync`, `RazerCortex`, `RazerAppEngine` (Razer Synapse 4), `wallpaper64`, `wallpaper32` (Wallpaper Engine). Voice chat (Discord) and recording (OBS) are deliberately not listed; `nvsphelper64` (NVIDIA's capture helper) is not either, so Instant Replay keeps working. Measured on the development PC (RTX 5090, 3840×1600 desktop) with GPU Process Memory\Dedicated Usage: NVIDIA Overlay about 1.4 GB, Hue Sync 250 MB, Razer AppEngine 90 MB, Edge 80–130 MB. Each program gets a normal close request (its main window, or WM_CLOSE to its windows); helper processes of a listed program close with it. After 5 s a program still running is ended only with **End programs that do not close**; otherwise it keeps running. The same protections as CPU Boost apply: never DCS, its ancestors, launchers (Steam, Explorer, Epic, the DCS launcher and updater, this app), `dwm`, `audiodg` or other system processes, whatever the list says. No program setting (NVIDIA App, Instant Replay) and no Windows setting is touched. Each closed process's path and command line are recorded first; with **Reopen after the flight** (on by default when the option is used) each program is started once more when DCS exits, as the signed-in user and never elevated (through the shell, or with Explorer's token when the helper runs elevated), unless it is already running again (NVIDIA App restarts its overlay itself). Chromium/CEF helpers (`--type=…`) are never started on their own. What Boost will do shows each program, its running processes and their VRAM now, and the total. The per-process counters can count memory shared between programs twice, so the figures are approximate.
-- **Small DCS window in VR** sets `graphics.width = 1280`, `graphics.height = 720`, `graphics.fullScreen = false` (and `graphics.aspect` to 16:9 when DCS stores one) in `options.lua`, as owned settings like the frame limit: turning it off or Back to stock DCS puts your values back. The headset image is rendered at the headset's resolution either way; DCS and Windows only keep smaller desktop buffers, which saves some VRAM and GPU time on the mirror window.
-- **Lower the monitor while flying** switches the primary monitor to the chosen mode (only modes the monitor reports are offered; 1920×1080 at 60 Hz is suggested) when the helper starts with DCS, using `ChangeDisplaySettingsEx` without `CDS_UPDATEREGISTRY`, so Windows never saves it and a restart also brings the saved mode back. The exact previous mode (resolution, refresh, colour depth, position) is set back when DCS exits, on Ctrl+C, console close, logoff or shutdown, on an unhandled error, and at the next app or helper start when `boost\display-mode.json` shows a change that was not undone. If the monitor no longer shows the flight mode (you changed it), it is left as it is. HDR is not changed: turning it off through the DisplayConfig API is a setting Windows keeps, so it could not be made as safe as the mode change.
+- **Smaller VR mirror window** sets `graphics.width = 1280`, `graphics.height = 720`, `graphics.fullScreen = false` (and `graphics.aspect` to 16:9 when DCS stores one) in `options.lua`, as owned settings like the frame limit: turning it off or Back to stock DCS puts your values back. The headset image is rendered at the headset's resolution either way; DCS and Windows only keep smaller desktop buffers, which saves some VRAM and GPU time on the mirror window.
+- **Switch monitor mode during flight** switches the primary monitor to the chosen mode (only modes the monitor reports are offered; 1920×1080 at 60 Hz is suggested) when the helper starts with DCS, using `ChangeDisplaySettingsEx` without `CDS_UPDATEREGISTRY`, so Windows never saves it and a restart also brings the saved mode back. The exact previous mode (resolution, refresh, colour depth, position) is set back when DCS exits, on Ctrl+C, console close, logoff or shutdown, on an unhandled error, and at the next app or helper start when `boost\display-mode.json` shows a change that was not undone. If the monitor no longer shows the flight mode (you changed it), it is left as it is. HDR is not changed: turning it off through the DisplayConfig API is a setting Windows keeps, so it could not be made as safe as the mode change.
 
 ### Terrain prefetch fix (Engine Optimizations)
 
@@ -87,7 +100,7 @@ Since 0.5.5 the fix is part of the DCS engine optimizations module (`native/dcsq
 
 ## Optimization round, October 2026
 
-An audit of our own code (OFXR fork, Cheeky, Quad Views edits, the app), every change measured or proved equivalent offline on the RTX 5090. Not yet flown.
+An audit of our own code (OFXR fork, Cheeky, Quad Views edits, the app), every change measured or proved equivalent offline on the RTX 5090. These changes have shipped (see [MEASUREMENTS.md](MEASUREMENTS.md#shipped-go)).
 
 | Change | Where | Measured | Image |
 | --- | --- | --- | --- |

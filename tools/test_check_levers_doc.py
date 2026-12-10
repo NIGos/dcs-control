@@ -63,6 +63,22 @@ class MissingTest(unittest.TestCase):
         self.assertEqual(len(self._run(keys, '')), 1)
 
 
+class LinkTest(unittest.TestCase):
+    MEAS = '# Ledger\n\n## Shipped GO\n\n| <a id="split-filter"></a>Split filter | x |\n'
+
+    def test_row_and_heading_anchors_resolve(self):
+        doc = '[a](MEASUREMENTS.md#split-filter) [b](MEASUREMENTS.md#shipped-go)'
+        self.assertEqual(cld.broken_links(doc, self.MEAS), [])
+
+    def test_unknown_anchor_is_reported_once(self):
+        doc = '[a](MEASUREMENTS.md#gone) [b](MEASUREMENTS.md#gone) [c](MEASUREMENTS.md#split-filter)'
+        self.assertEqual(cld.broken_links(doc, self.MEAS), ['gone'])
+
+    def test_heading_anchor(self):
+        self.assertEqual(cld.heading_anchor(' Not resolved / parked / invalid'), 'not-resolved--parked--invalid')
+        self.assertEqual(cld.heading_anchor(' NO-GO (strong evidence)'), 'no-go-strong-evidence')
+
+
 class RepoTest(unittest.TestCase):
     def test_extractors_find_keys(self):
         comps = {c for c, _, _, _ in cld.all_keys(cld.ROOT)}
@@ -72,6 +88,11 @@ class RepoTest(unittest.TestCase):
     def test_levers_doc_is_complete(self):
         doc = os.path.join(cld.ROOT, 'docs', 'LEVERS.md')
         self.assertEqual(cld.missing_keys(cld.ROOT, doc), [])
+
+    def test_levers_verdict_links_resolve(self):
+        docs = os.path.join(cld.ROOT, 'docs')
+        self.assertEqual(cld.broken_links(cld.read(os.path.join(docs, 'LEVERS.md')),
+                                          cld.read(os.path.join(docs, 'MEASUREMENTS.md'))), [])
 
 
 if __name__ == '__main__':

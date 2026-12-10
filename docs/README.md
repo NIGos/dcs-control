@@ -30,7 +30,7 @@ Every document in the repository, grouped by who reads it. One line each. The pr
 - [INTERFACE.md](INTERFACE.md): the web interface: pages, layout rules, colours and the WebView2 host.
 - [APP_ICON.md](APP_ICON.md): the application icon and its files.
 - [APPROACHES.md](APPROACHES.md): the October 2026 comparison of ways to combine DLSS, Quad Views and frame generation,
-  and the approach chosen.
+  and the approach chosen (a historical record).
 
 ## Performance
 
@@ -49,6 +49,8 @@ Every document in the repository, grouped by who reads it. One line each. The pr
   track of levers.
 - [PARKED.md](PARKED.md): work that lives only on branches outside the integration branch, and branches to delete.
 - [VALIDATION.md](VALIDATION.md): offline validation evidence of the 0.2-0.4 releases (a historical record).
+- [history/PLAN_DCS_VR.md](history/PLAN_DCS_VR.md): the feasibility and development plan of October 2026 for the
+  0.2-0.4 previews (a historical record).
 - [THIRD_PARTY.md](THIRD_PARTY.md): pinned third-party components, their revisions, licences and local changes.
 - [../README.md#for-developers](../README.md#for-developers): how the pieces fit, build and test commands, the command
   line, documentation screenshots.
@@ -103,21 +105,7 @@ Every document in the repository, grouped by who reads it. One line each. The pr
 
 ## Needs update
 
-Found while building this index. Not rewritten here.
-
-- [QUAD_FOCUS_ADAPTER.md](QUAD_FOCUS_ADAPTER.md): titled "Experimental" and describes "the 0.2 preview". The adapter is
-  now the normal route for DLSS 5 on the Quad Views focus views; the title and the first paragraph need updating.
-- [APPROACHES.md](APPROACHES.md): written for the 0.2 preview (2 October 2026) with no historical-record note, unlike
-  VALIDATION.md and PLAN_DCS_VR.md. Add the note or update it.
-- [PLAN_DCS_VR.md](../PLAN_DCS_VR.md): a historical plan at the repository root. Move it into `docs/` next to the other
-  records, or leave it with its note.
-- [PERFORMANCE.md](PERFORMANCE.md): covers the October round and the controls up to 11-23. The 0.7.x levers and verdicts
-  are in LEVERS.md and MEASUREMENTS.md; add a pointer to them.
-- [NEURAL_TUNING.md](NEURAL_TUNING.md): names Cheeky's DLSS-NR 310.8 evaluator (October); check against the runtime the
-  current build ships.
-- [DEVELOPING.md](DEVELOPING.md), section Branches: describes `release/<version>` plus topic branches; current work runs
-  through integration branches (`r10/integ`, `r11/integ`). Describe that flow.
-- [RELEASE_NOTES.md](RELEASE_NOTES.md): the 0.7.5 section states DCS 2.9.32.30490. The next section must state 2.9.33.
+Nothing open. When a document falls behind the app, list it here with what to change.
 
 Checked and still accurate: PUPIL_SHIFT.md's "(experimental)" title (the app still tags Pupil shift EXPERIMENTAL);
-VALIDATION.md, PLAN_DCS_VR.md and tools/rig/RIG.md carry their historical-record notes.
+VALIDATION.md, APPROACHES.md, history/PLAN_DCS_VR.md and tools/rig/RIG.md carry their historical-record notes.

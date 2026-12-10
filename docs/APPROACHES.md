@@ -1,5 +1,10 @@
 # Combining DCS VR rendering: approaches and decision
 
+> **Historical record.** The comparison of 2 October 2026 for the 0.2 preview, kept as it was written (note added
+> 2026-12-10). The chosen route (Cheeky focus adapter, bundled Quad Views, OFXR) still holds, but the details have
+> changed since. For the current state see the [user guide](USER_GUIDE.md), [LEVERS.md](LEVERS.md) and the
+> [Quad Views focus adapter](QUAD_FOCUS_ADAPTER.md).
+
 Research and implementation review: 2 October 2026. This comparison covers the relevant integration families found in primary project documentation and the pinned source code. It cannot certify every unpublished mod or predict which configuration will be fastest in a headset.
 
 ## Selected approach

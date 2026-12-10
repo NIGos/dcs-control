@@ -14,7 +14,9 @@ lost. The keys come from:
   Quad Views the added lines of patches/quadviews/*.patch: name == "<key>".
 A key with a section must appear in LEVERS.md after its "[Section]" in the same table cell (or as `Section.Key`); a key
 without one (OFXR, Cheeky, Quad Views, the colour keys) must appear as a word. IGNORED lists pure plumbing keys, each with
-its reason. Exit 0: every key is documented; 1: the missing keys are listed. Standard library only.
+its reason. Every MEASUREMENTS.md#anchor link in LEVERS.md must name an anchor docs/MEASUREMENTS.md defines (an
+<a id> tag or a heading). Exit 0: every key is documented and every link resolves; 1: the problems are listed.
+Standard library only.
 """
 import argparse
 import os
@@ -263,6 +265,35 @@ def missing_keys(root, doc_path):
     return out
 
 
+ANCHOR_LINK = re.compile(r'MEASUREMENTS\.md#([A-Za-z0-9_-]+)')
+ANCHOR_ID = re.compile(r'<a\s+id="([^"]+)"')
+
+
+def heading_anchor(title):
+    """GitHub's anchor for a markdown heading."""
+    s = re.sub(r'[^\w\- ]', '', title.strip().lower())
+    return s.replace(' ', '-')
+
+
+def measurement_anchors(text):
+    """Every anchor MEASUREMENTS.md defines: explicit <a id> tags and its headings."""
+    out = set(ANCHOR_ID.findall(text))
+    for line in text.splitlines():
+        if line.startswith('#'):
+            out.add(heading_anchor(line.lstrip('#')))
+    return out
+
+
+def broken_links(doc_text, measurements_text):
+    """MEASUREMENTS.md#anchor links in the doc that MEASUREMENTS.md does not define, in order, without repeats."""
+    have = measurement_anchors(measurements_text)
+    out = []
+    for a in ANCHOR_LINK.findall(doc_text):
+        if a not in have and a not in out:
+            out.append(a)
+    return out
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument('--root', default=ROOT)
@@ -288,7 +319,17 @@ def main(argv=None):
             print('MISSING %s %s' % (comp, where))
         print('%d keys are not in docs/LEVERS.md: add a row (or a key to an existing row) for each.' % len(missing))
         return 1
-    print('docs/LEVERS.md: every key has a row')
+    meas = os.path.join(os.path.dirname(doc), 'MEASUREMENTS.md')
+    if not os.path.exists(meas):
+        print('PROBLEM: %s is missing' % meas)
+        return 1
+    broken = broken_links(read(doc), read(meas))
+    for a in broken:
+        print('BROKEN LINK MEASUREMENTS.md#%s' % a)
+    if broken:
+        print('%d verdict links in docs/LEVERS.md name no anchor in docs/MEASUREMENTS.md.' % len(broken))
+        return 1
+    print('docs/LEVERS.md: every key has a row, every verdict link resolves')
     return 0
 
 
