@@ -1,0 +1,89 @@
+# Parked work
+
+Work that exists only outside the integration branch: local branches with commits that `r11/integ` (9e07e4ed) does
+not hold, and the tooling that lives on them. State: 2026-12-10.
+
+How it was checked: `git rev-list r11/integ..<branch>` plus `git cherry r11/integ <branch>` (a patch-equivalent or
+rebased copy counts as merged), then a search of the `r11/integ` tree and log for each lever's keys. `main` and
+`v0.7.5-preview` are ancestors of `r11/integ`: nothing shipped in 0.7.5 is missing from it.
+
+The verdicts behind each row are in [MEASUREMENTS.md](MEASUREMENTS.md); the keys in [LEVERS.md](LEVERS.md). Paths
+under `artifacts/` are in the developer's local evidence folder, which git ignores.
+
+## Branches with unmerged work
+
+"Unique" counts the commits `git cherry` reports as not in `r11/integ`.
+
+| Branch | Head | Unique | What | Last verdict | What it needs | Recommendation |
+|---|---|---|---|---|---|---|
+| `perf/f9-water-merge` | 258b8653 | 1 | `[Water] MergeWaterSample` 1/2/3: merges each view's 50 km water sample into its main terrain sample through DCS's own merge path (Visualizer +0xcb6e0). Adds the measure-only `[Water] FrustumLogEvery` and `[Log] LogicWait`. Default off | None. The terrain-visits study rates it the best upstream lever; never flown. Allowed under the zone-check rule (it reduces visits upstream and never touches the visitor) | Port to DCS 2.9.33 (it is locked to 2.9.32.30490, so it never engages now), then the flight in `artifacts/audit-2026-12-08/live-ready/RUNNER_PLAN.md` §8: exactness first, then 16 × 45 s ABBA, FG regime | Keep. Port and fly it |
+| `perf/f9-vram-keys` | ad06e48b | 1 | `[Dev] VramCensus*`, `TexturesGcAtFlySec`, `TexturesGcNow`: calls DCS's resource list, render-graph dump and texture GC. Measure only, default off, locked to 2.9.32. Not the app's `VramCensus.cs`, which is in r11 | None (VRAM X2 / X3 "re-read offline", outside the ranking) | A 2.9.33 port when the VRAM question returns (weak W-24) | Keep parked |
+| `perf/f9-fg-keys` | 44ea34dc | 1 (WIP) | OFXR 0220 (free cadence live switch) and 0221 (frame contract rev 2, raw model time), plus the DcsQvCull side | None. The commit says WIP and unverified; the live-switch test fails intermittently | Fix the live-switch test, then decide together with the free-cadence planner v2 (A2 as built is harmful) | Keep parked; finish or drop explicitly, with the planner v2 |
+| `exp/sharp-composition` | b50fc5cf | 2 | OFXR 0141 `[ofxr] sharp_composition`: Catmull-Rom composition for foveated frame generation; app field `frameGenSharpComposition`. Default 0 | Rig PASS twice (12-07); cost +0.2-0.4 ms, detail 70-75 → 78-85 % | The pilot's blind headset test | Merge after the pilot test (default 0) |
+| `claude/perf-terrain-recorder-696cbf` | b46b76f2 | 25 | `[TerrainRec]` Observe / Replay / Verify and `[TerrainCensus]`: the terrain shadow recorder (about 7k lines, 4 tests) | NO-GO on a modelled floor at FG off; reopened as weak W-3 (maybe −0.5..−1 ms under FG) | Trim, port to 2.9.33, measure the per-item stock cost on accepted items, one FG-on read | Keep parked (reopen candidate) |
+| `lrp/integ` | dc0eb30d | 12 | `[Views] LrPeriphery` ceiling plus the S1-S8 left/right periphery pairing (VS clone, RT slices, capture, GPU exactness, cull, passes, PS, guard, terrain per eye). Superset of every `lrp/*` branch | Pairing NO-GO after the S9 verify (eye order blocks decal, forward and water; ~0-0.07 ms net). Ceiling GO-TO-BUILD (−1.44 ms) is not reachable exactly. The objects-only variant (LRP-O, −0.65..−0.75 predicted) was never flown | Nothing, unless LRP-O is wanted | Keep as the one lrp archive |
+| `diag/rt-measure` | 7c0c37df | 1 | rt-measure v2: `[RtMeasure] QuadtreeWalk` v2, LightDiag ULP buckets and light steps, `[Profile] Payload=1` (per-function profile of the engine module). Measure only. The 12-05 round (31133e34) is already in r11 | Instrument, no verdict | Profile Payload and LightDiag are the missing tools for weak W-26 | Keep parked for Profile Payload and LightDiag only. **Do not merge QuadtreeWalk v2: it times the terrain visitor, which the zone-check rule forbids** |
+| `dlss/day-artifact` | 7247f253 | 6 | `[DLSS] EdgeRepairFlatMode` (kAccChroma: chroma from an accumulation of the world), the kAccUnjit sweep, the day-artifact harness, KnownComponents of the A/B build | Discarded 12-02: kAccChroma gave no live gain and costs two textures per view | Nothing; the harness copy is in the artifacts | Delete candidate |
+| `exp/dlss-exposure` | 56950d1b | 2 | `[DLSS] HistoryFix` prototype; `dlss_history_harness` A1 exposure mode | Offline verdict: not worth shipping (`HISTORY-FIX-PROTOTYPE.md`) | Nothing | Keep as research, or delete (the verdict is written down) |
+| `archive/wip-chainfast2`, `archive/wip-threeviews`, `archive/wip-vbspread` | 2ca79987, f382859d, 2a811308 | 1 each | Uncommitted worktree state saved in the 12-05 cleanup (patch copies in `artifacts/repo-cleanup-2026-12-05/wip`). The levers are merged (ChainFast 2, spread) or closed (three views) | — | Nothing | Keep as archives (cheap) |
+| `archive/wip-ground`, `archive/wip-dlss-parts` | 842bb2b9, ebfe548a | 1 each | The same, for the ground-levers and DLSS parts-cost research instruments. Not in r11 | — | Nothing unless those instruments are needed | Keep as archives |
+| `tool/live-rig` | aaf2c1a7 | 1 | `tools/live`: the live-test rig and verdict readers (63 files, about 22k lines). r11 has no `tools/live`; every flight in MEASUREMENTS.md since 12-08 was run and read by it | Tooling | A review pass, then a merge | **Merge**: the rig belongs under version control |
+| `video/075` | 9283bd3e | 2 | 0.7.5 video stills (v075-*) and two documentation views in the video views smoke (`WebVerification.cs`) | Tooling | Nothing | Merge or drop (small) |
+
+### Tooling inside r11 held as work in progress
+
+| Where | Commit | What | State | Recommendation |
+|---|---|---|---|---|
+| `tools/fgpace/wip/0219-free-cadence-own-time.patch` | 1cf63fb4 | OFXR patch 0219: free cadence on the game's own time. `tools/fgpace` replays DCS's own frame-call timings through the free-cadence planner | Held as WIP; not in the patch series | Apply only after it passes the offline replay; it is the base of the free-cadence planner v2 (see MEASUREMENTS.md, Never measured) |
+
+### Superseded branches (delete candidates)
+
+Their unique commits are in r11 under another form, or were replaced.
+
+| Branch | Head | Why |
+|---|---|---|
+| `lrp/s1-clone`, `lrp/s2-targets`, `lrp/s3-capture`, `lrp/s4-exact`, `lrp/s5-cull`, `lrp/s6-passes`, `lrp/s7-ps`, `lrp/s8-guard`, `lrp/wave1` | 8341ca79, d9cc00d9, cd9470e6, 223eb7af, a8e82434, 2a7ea174, 1e70e41e, e379e1a2, 4bd3300a | all in `lrp/integ` |
+| `perf/f9-lr-periphery`, `r10-lrp-pairing` | 9460ba51 | in `lrp/integ` |
+| `dlss/day-aclf-live`, `archive/wip-dlss-aclf` | cf1a7783, 2f20a0ae | subset of `dlss/day-artifact`, discarded |
+| `exp/edgerepair-lists` | 694290dc | tile lists are in r11 (DREP_TILE_LIST, rebased); the other commit is WIP instrumentation |
+| `perf/f7-a2-best` | 13533458 | r11 has a newer OFXR 0210 plus 0212-0218 |
+| `perf/f9-submit-chain` | 6d0ff1f6 | replaced in r11 by the chain behind the submit wrapper (604223dd) |
+| `feat/ofxr-submit-offthread` | 635f9a42 | in r11 as 35339b27 |
+| `feat/migrations-075` | 00bb1adb | equivalent or superseded in r11 (33657527, c75244d3, b1b20fef) |
+| `foveated-fg` | 6dce9d59 | its last two commits are in r11 (7052d46c, bb9ba58c); it is the main checkout's current branch, so switch that checkout first |
+
+## Fully merged branches (delete candidates)
+
+These have no commit that `r11/integ` lacks (`git cherry` reports none). Nothing is deleted now. Several still have a
+worktree: remove the worktree first, after listing its links (see [DEVELOPING.md](DEVELOPING.md#working-in-parallel-people-agents-scripts)).
+`main`, `r11/integ` and the branch in work are not candidates.
+
+- Fixes: `fix/app-issues-2026-12-03`, `fix/cheeky-exposure`, `fix/day-gate`, `fix/dcs-2933`, `fix/dcs-2933-f9`,
+  `fix/dcs-2933-rest`, `fix/dlss-repair-test-flake`, `fix/f7-a2slots-rt`, `fix/f7-audit-app`,
+  `fix/f7-audit-components`, `fix/f7-audit-native`, `fix/f7-cheeky-exit-crash`, `fix/f7-emptyskip2-watch`,
+  `fix/f7-fardepth-d`, `fix/f7-misc`, `fix/f7-review3`, `fix/f7-round7-app`, `fix/f7-round7-cheeky`,
+  `fix/feature-health`, `fix/issue-64`, `fix/issue65-own-quadviews`, `fix/native-issues-2026-12-03`, `fix/ofxr-drops`,
+  `fix/review-r1`, `fix/review-r3`, `fix/review-r4`, `fix/review-r5`, `fix/review-r7`, `fix/ui-text-census`,
+  `fix/water-mode3-margin`.
+- Features: `feat/billboard-vb-spread`, `feat/cockpit-recorder`, `feat/f7-frame-contract`, `feat/fardepth-r8`,
+  `feat/ground-exact`, `feat/home-b`, `feat/small-exact`, `feat/small-exact-2`, `feat/stereo-fsr-presets`,
+  `feat/vectorxr-compat`, `feat/vram-fixes`, `feat/vram-preflight-line`, `ux/075-options`.
+- Performance: `perf/app-hygiene`, `perf/billboard-vb-spread`, `perf/chainfast2-asub`, `perf/efficiency-build`,
+  `perf/efficiency-gpu`, `perf/efficiency-rt`, `perf/f7-a2-judder`, `perf/f7-cadence`, `perf/f7-cheeky-a1`,
+  `perf/f7-cheeky-reuse`, `perf/f7-d3d11-submit`, `perf/f7-empty`, `perf/f7-emptyskip-v2`, `perf/f7-ofxr`,
+  `perf/f7-payload-levers`, `perf/f7-shaders`, `perf/f7-vbpin`, `perf/f7-vram-engine`, `perf/f7-vram-engine-2`,
+  `perf/f7-vram-ofxr`, `perf/f9-live-keys`, `perf/flat-spread`, `perf/k16-flat`, `perf/mask-replay`, `perf/ofxr-eff`,
+  `perf/ofxr-hygiene`, `perf/overhead-app`, `perf/overhead-layers`, `perf/overhead-native`, `perf/payload-hygiene`,
+  `perf/prefilter-size-cache`, `perf/recorder-probe`, `perf/small-rt`, `perf/small-rt2`, `perf/three-views-retest`,
+  `r10-submit-batch`, `r10-vbpin-gate`, `claude/perf-empty-indirect-8d88ed`.
+- Research and diagnostics: `diag/f7-instruments`, `diag/f7-instruments-g1`, `dlss/flat0`, `exp/dlss-parts-cost`,
+  `exp/edgerepair-cost`, `exp/ground-levers`.
+- Robustness: `robust/cpuopt-sound`, `robust/integ`, `robust/s1-ngmodel`, `robust/s2-visualizer`, `robust/s3-gcore`,
+  `robust/s45-scene-dx11`, `robust/s6-layout`, `robust/wave0`.
+- Integration, release and consolidation: `integ/f7-offline`, `integ/f9-offline`, `integ/frameab-test`,
+  `integ/perf-2026-12-03`, `r10/integ`, `rc/post-074`, `release/0.7.4` (tagged), `review/overnight-2026-12-01`,
+  `cons/f7-native`, `cons/f8-techdebt`, `docs/0.7.5`.
+- Tooling: `tool/f7-live-prep`, `tool/f7-symbols`, `tool/f7-tooling`, `tool/f7-vram-tools`, `tool/frame-ab`.
+- Agent and scratch branches: `hermes/workspace`, `worktree-agent-a39384851f150ea35`,
+  `worktree-agent-a7b20930832060f3d`, `worktree-agent-ab0080b4de5369928`, `worktree-agent-acc9b0d683b199b3e`,
+  `worktree-agent-afacc8fc4dd296b56`.

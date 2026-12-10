@@ -169,6 +169,15 @@ that dot-source `quiet-lock.ps1` find it with `DCSC_QUIET_LOCK_SCRIPT`.
   Create it on every PC you commit from: without it the check fails. It also checks the staged file names, text in
   UTF-16, and (the `commit-msg` hook) the commit message; its tests: `pwsh -File scripts/test-check-personal-data.ps1`.
 
+## Keeping track of levers
+
+- Every new lever or ini key gets a row in [LEVERS.md](LEVERS.md) in the same commit: key, default, what it does.
+  `tools/check_levers_doc.py` fails when a key the code reads has no row.
+- Every live verdict gets a row in [MEASUREMENTS.md](MEASUREMENTS.md): lever, key, verdict, date, DCS version,
+  effect with its CI, scene and the readout it comes from. INVALID and NO DATA runs get a row too.
+- Every branch parked with unmerged work gets a row in [PARKED.md](PARKED.md): head, what it holds, last verdict,
+  what it needs. Remove the row when the branch is merged or deleted.
+
 ## Parked features
 
 - **Three views** (DcsQvCull `[Views] ThreeViews=1`, `native/quadviews/dcsvr_threeviews.h`, Quad Views patch 0020):
