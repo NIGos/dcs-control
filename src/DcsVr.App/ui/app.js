@@ -968,7 +968,7 @@ function buildFields() {
   const lowPowerPacerEditable = p => amdCpu() || Boolean(p.engineCpuOptLowPowerPacer);
   field(cpuOpt,'engineCpuOptLowPowerPacer','Low-power frame pacing (AMD)',['Lets supported AMD CPUs idle briefly while waiting for a frame.', 'Other CPUs use standard pacing.'],
     'toggle',null,lowPowerPacerEditable,'',null,null,'Needs an AMD CPU.');
-  field(cpuOpt,'engineCpuOptSoundCull','Reduce sound update frequency',['Caps sound updates at 60 Hz and checks distant silent sources less often.', 'Some sounds may update later. Available on DCS 2.9.32.30490 for Steam.'],
+  field(cpuOpt,'engineCpuOptSoundCull','Reduce sound update frequency',['Caps sound updates at 60 Hz and checks distant silent sources less often.', 'Some sounds may update later. Available on DCS 2.9.32 and 2.9.33 for Steam.'],
     'toggle',null,p => !p.binauralAudio,'',null,null,['3D headphone audio takes priority.','binauralAudio']);
   // GPU savings in their own fold after the CPU parts, with how many are on: the card itself is about the CPU, and the
   // rows at its top pushed the parts below the fold. Faster terrain and shader paths, Faster distant trees, Packed distant

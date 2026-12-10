@@ -60,7 +60,7 @@ fn refusal_text(kind: u32, thread: u32, error: u32) -> String {
 }
 
 // Expected first 15 bytes of ed_sound.dll!SND_process (first read on DCS 2.9.31.29434; the build check in install_sound
-// pins the ed_sound.dll image 0x6ae7205a / 0xd0c4000, where these bytes were read again):
+// pins the ed_sound.dll images in ED_SOUND_BUILDS, where these bytes were read again):
 // 0x180004980: MOV [RSP+0x08], RBX  (48 89 5c 24 08)
 // 0x180004985: MOV [RSP+0x10], RBP  (48 89 6c 24 10)
 // 0x18000498a: MOV [RSP+0x18], RSI  (48 89 74 24 18)
@@ -82,7 +82,7 @@ const EXPECTED_UPDATE_SRC_PROLOGUE: [u8; 15] = [
     0x0f, 0x29, 0x74, 0x24, 0x40,
 ];
 
-// Context struct layout (verified from SND_process in DCS 2.9.31.29434; the same RVAs and layout on 2.9.32.30490)
+// Context struct layout (verified from SND_process in DCS 2.9.31.29434; the same RVAs and layout on 2.9.32.30490 and 2.9.33.31054)
 const CTX_STRIDE: usize = 0x388;
 const CTX_LISTENER_X: usize = 0x08;       // f64
 const CTX_LISTENER_Z: usize = 0x18;       // f64
@@ -136,11 +136,22 @@ unsafe fn pe_image_size(base: usize) -> Option<usize> {
 // The three layout-sensitive hooks use offsets inside DCS objects. A matching instruction sequence
 // alone does not establish those layouts on another build.
 unsafe fn verified_image_size(base: usize, timestamp: u32, size: usize) -> Option<usize> {
+    verified_image_size_of(base, &[(timestamp, size)])
+}
+
+/// The image's size when its PE identity (timestamp, SizeOfImage) is one of `builds`.
+unsafe fn verified_image_size_of(base: usize, builds: &[(u32, usize)]) -> Option<usize> {
     let actual_size = pe_image_size(base)?;
     let pe = base + ptr::read_unaligned((base + 0x3c) as *const u32) as usize;
     let actual_timestamp = ptr::read_unaligned((pe + 8) as *const u32);
-    (actual_timestamp == timestamp && actual_size == size).then_some(actual_size)
+    builds.iter().any(|&(t, s)| actual_timestamp == t && actual_size == s).then_some(actual_size)
 }
+
+// ed_sound.dll builds the sound hooks were checked on: DCS 2.9.32.30490 (0x6ae7205a) and DCS 2.9.33.31054 (0x6b127b3f),
+// a rebuild of 2.9.32's ed_sound: the same image size, SND_process and FUN_180008d40 at the same RVAs with the same
+// prologues, and every global the SND_process scan resolves at 2.9.32's RVA (checked offline 2026-12-10, read-only;
+// resolve_real_ed_sound_dll asserts those RVAs on the installed build). Any other build: no sound hook.
+const ED_SOUND_BUILDS: [(u32, usize); 2] = [(0x6ae7205a, 0xd0c4000), (0x6b127b3f, 0xd0c4000)];
 
 #[inline]
 fn in_image(addr: usize, base: usize, image_size: usize) -> bool {
@@ -1783,7 +1794,7 @@ fn install_sound(cfg: &Config) -> Result<ResolvedAddrs, String> {
         return Err("ed_sound.dll not loaded".to_string());
     }
     let base = hmod as usize;
-    let image_size = unsafe { verified_image_size(base, 0x6ae7205a, 0xd0c4000) }
+    let image_size = unsafe { verified_image_size_of(base, &ED_SOUND_BUILDS) }
         .ok_or_else(|| format!("unverified ed_sound.dll image at 0x{:x}", base))?;
 
     let snd_target = unsafe { GetProcAddress(hmod, b"SND_process\0".as_ptr()) } as *mut u8;
@@ -2175,6 +2186,28 @@ mod tests {
         fn FreeLibrary(hLibModule: *mut c_void) -> i32;
     }
 
+    // A PE header with the given identity, for the build gate.
+    fn fake_pe(timestamp: u32, size: u32) -> Vec<u8> {
+        let mut b = vec![0u8; 0x200];
+        b[0] = b'M';
+        b[1] = b'Z';
+        b[0x3c..0x40].copy_from_slice(&0x80u32.to_le_bytes());
+        b[0x80..0x84].copy_from_slice(b"PE  ");
+        b[0x88..0x8c].copy_from_slice(&timestamp.to_le_bytes());
+        b[0xd0..0xd4].copy_from_slice(&size.to_le_bytes());
+        b
+    }
+
+    #[test]
+    fn ed_sound_gate_takes_2932_and_2933_only() {
+        let ok = |t: u32, s: u32| unsafe { verified_image_size_of(fake_pe(t, s).as_ptr() as usize, &ED_SOUND_BUILDS) };
+        assert_eq!(ok(0x6ae7205a, 0xd0c4000), Some(0xd0c4000), "DCS 2.9.32.30490");
+        assert_eq!(ok(0x6b127b3f, 0xd0c4000), Some(0xd0c4000), "DCS 2.9.33.31054");
+        assert_eq!(ok(0x6b127b3f, 0xd0c5000), None, "2.9.33's stamp with another size");
+        assert_eq!(ok(0x6b127b40, 0xd0c4000), None, "another build");
+        assert_eq!(ok(0x6acb8057, 0xd0c4000), None, "2.9.31: never checked for these hooks");
+    }
+
     #[test]
     fn resolve_real_ed_sound_dll() {
         let Some(path) = test_dcs_file("resolve_real_ed_sound_dll", "ed_sound.dll") else { return };
@@ -2182,7 +2215,7 @@ mod tests {
             let hmod = LoadLibraryExW(path.as_ptr(), ptr::null_mut(), DONT_RESOLVE_DLL_REFERENCES);
             assert!(!hmod.is_null(), "LoadLibraryExA failed for ed_sound.dll");
             let base = hmod as usize;
-            let Some(image_size) = verified_image_size(base, 0x6ae7205a, 0xd0c4000) else {
+            let Some(image_size) = verified_image_size_of(base, &ED_SOUND_BUILDS) else {
                 FreeLibrary(hmod);
                 return test_skip("resolve_real_ed_sound_dll", "the installed ed_sound.dll is not the build this part was checked on");
             };

@@ -49,6 +49,32 @@ foreach ($name in @($testEnvironment.Keys)) {
     $callerEnvironment[$name] = [Environment]::GetEnvironmentVariable($name)
     if (-not $callerEnvironment[$name] -and ($name -ne 'DCSVR_QV_DLL' -or (Test-Path -LiteralPath $testEnvironment[$name]))) { Set-Item "env:$name" $testEnvironment[$name] }
 }
+# DCS's own stock kernels for the chain fast, shader fast and asub grid checks (without them those checks SKIP): copied
+# out of the install's Bazar\shaders\fxo\fxo.edcz (read only) by tools\extract_stock_dxbc.py into the build folder,
+# named by MD5 as the tests read them. ED's bytecode stays under artifacts\ (ignored by git). Each variable is set only
+# when all of its kernels were found; one the install no longer ships is said loudly (its lever would not engage).
+$stockDcsBin = [Environment]::GetEnvironmentVariable('DCS_BIN')
+$stockFxo = if ($stockDcsBin) { Join-Path (Split-Path -Parent $stockDcsBin) 'Bazar/shaders/fxo/fxo.edcz' }
+if ($stockFxo -and (Test-Path -LiteralPath $stockFxo) -and (Get-Command py -ErrorAction SilentlyContinue)) {
+    $stockDir = Join-Path $build 'stock-dxbc'
+    & py -3 -I (Join-Path $workspaceRoot 'native/dcsqvcull/tools/extract_stock_dxbc.py') --fxo $stockFxo --out $stockDir
+    $stockSets = [ordered]@{
+        QV_R34_STOCK_DIR = @('7fa44bc571591d74ca45a2e8eb14de88', 'e04d8a271d158223394c66f6bb4ad4f5', 'e492c7c173036520cf5b41c1021bd63d')
+        QV_R36_STOCK_DIR = @('e837e87ef7fd45cada7f58d459f1d775', '8d918e57ed41b3c3389fee74bb5de7ce')
+        QV_ASUB_DXBC     = @('e24f7d0ae3df0fe759992e53fb2351c3')
+    }
+    foreach ($name in @($stockSets.Keys)) {
+        if ([Environment]::GetEnvironmentVariable($name)) { continue }  # the caller's own
+        $files = @($stockSets[$name] | ForEach-Object { Join-Path $stockDir "$_.dxbc" })
+        if (@($files | Where-Object { -not (Test-Path -LiteralPath $_) }).Count) {
+            Write-Warning "DcsQvCull tests: $name not set: DCS's fxo.edcz lacks $($stockSets[$name] -join ', ') (a DCS update changed a stock kernel, or zstandard is missing)."
+            continue
+        }
+        $testEnvironment[$name] = $name -eq 'QV_ASUB_DXBC' ? $files[0] : $stockDir
+        $callerEnvironment[$name] = $null
+        Set-Item "env:$name" $testEnvironment[$name]
+    }
+}
 try {
     $testSources = @((Join-Path $workspaceRoot 'native/dcsqvcull/test'), (Join-Path $workspaceRoot 'native/dcsqvcull/lua'), (Join-Path $workspaceRoot 'native/dcsqvcull/CMakeLists.txt'),
         (Join-Path $workspaceRoot 'native/binaural/src'), (Join-Path $workspaceRoot 'native/binaural/include'), (Join-Path $workspaceRoot 'native/binaural/test'))
