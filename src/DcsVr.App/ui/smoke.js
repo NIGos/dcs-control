@@ -502,7 +502,6 @@ window.runWebSmoke = async function() {
           'depthControls',
           'setting-frameGenHudSymbology',
           'setting-frameGenFoveated',
-          'setting-engineWaterSkip',
           'audioControls',
           'setting-cockpitSpace'];
         const tags = [...document.querySelectorAll('#pages .tag')].filter(t => t.textContent.trim() === 'EXPERIMENTAL' && !t.closest('#page-guide'));

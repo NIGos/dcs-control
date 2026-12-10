@@ -678,7 +678,7 @@ public static partial class LastFlight
         ["AllocSlabs"] = "model data allocator", ["BigPages"] = "large memory pages", ["FrameHeap"] = "frame memory per thread",
         ["TriCounter"] = "statistics counter without lock", ["TaskClock"] = "task queue clock cache", ["TimerCache"] = "streaming timer cache",
         ["TexDedupe"] = "texture streaming dedupe", ["CbSkip"] = "effect constant-buffer skip", ["CostWeights"] = "culling partition by real cost",
-        ["PartitionBoost"] = "culling partition boost", ["ShadowInst"] = "shadow caster instancing", ["ShadowBatch"] = "shadow batching",
+        ["PartitionBoost"] = "culling partition boost", ["ShadowInst"] = "faster shadow drawing", ["ShadowBatch"] = "shadow batching",
         ["PlanAsync"] = "shadow planning in parallel", ["ShadowTexSkip"] = "shadow texture skip", ["ShadowRec"] = "multi-threaded shadows",
         ["GBufferRec"] = "multi-threaded G-buffer", ["SplitFilter"] = "redundant state filter", ["Prefetch"] = "terrain prefetch fix",
     };

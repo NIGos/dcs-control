@@ -1034,7 +1034,7 @@ function buildFields() {
   // 0.7: [Water] SkipHiddenWater=3 (no-submit, not exact for a few frames; off by default) and [D3D] EarlyShaders=3
   // (SSAO water skip + hot-air idle skip, both the stock picture; small, so one switch; on by default since the small
   // exact levers round). Live like the other engine parts.
-  field(gpuFold,'engineWaterSkip','<span class="tag">EXPERIMENTAL</span> Skip hidden water',['Skips rendering water when it is out of view.', 'Water may take a few frames to appear as it comes into view.'],'toggle',null,engine);
+  field(gpuFold,'engineWaterSkip','Skip hidden water',['Skips rendering water when it is out of view.', 'Water may take a few frames to appear as it comes into view.'],'toggle',null,engine);
   field(gpuFold,'engineFastShaderPaths','Faster terrain and shader paths','Speeds up DCS’s terrain and shader work, with the same image.','toggle',null,engine);
   // Faster distant trees covers the trees' flat shadows too ([D3D] BillboardVbSpread).
   field(gpuFold,'engineBillboardSpread','Faster distant trees','Draws distant trees and their shadows faster, with the same image.','toggle',null,engine);
