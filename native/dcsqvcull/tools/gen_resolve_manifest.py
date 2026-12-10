@@ -13,6 +13,9 @@ written out.
     py -3 native/dcsqvcull/tools/gen_resolve_manifest.py [--check]
 
 --check: regenerate in memory and fail when the header differs (CI / update rehearsal).
+--zone-selftest: check that the zone-check guard (zone_guard) refuses dependencies on or bracketing the check.
+The guard runs on every generation: no edterrainGraphics41 dependency but the anchors may overlap the zone check's
+code, and no written / hooked / timed one may be a function that calls into it (directly or through E8 / E9 chains).
 Needs pefile and capstone (offline only; the payload never runs this).
 """
 
@@ -648,7 +651,72 @@ def build(bin_dir):
     build_w2(ims, deps, dep, uses, levers, sigs, sig_of)  # wave 2: the levers left on reloc.h's stamp fast path
     build_wm(ims, deps, dep, uses, levers, sigs, sig_of)  # F9 water merge + logic wait (robust/water-merge)
     build_s6(ims, deps, dep, uses, levers, sigs, sig_of)  # S6: Scene's structure layout, the overlay camera sites
+    zone_guard(etg, deps, sigs, forbid)
     return ims, deps, uses, levers, sigs, forbid, n_all, slot
+
+
+def zone_extents(etg, deps, sigs, forbid):
+    """The zone check's code on the analysed build: the hard ranges, every anchor's extent and its out-of-function
+    callees (what forbid.h builds at run time); and every function that reaches the check itself (the hard ranges and
+    the anchors, not their generic helpers) through direct calls (E8 / E9 chains): a hook or timer on such a caller
+    would bracket the check."""
+    zones = list(forbid["hard"])
+    for a in forbid["anchors"]:
+        s = sigs[deps[a]["sig"]]
+        zones.append((s["rva"], s["rva"] + s["len"]))
+        for at, _, kind, _ in s["masks"]:
+            if kind == K_CALL:
+                t = etg.rel32(s["rva"] + at - 1)
+                zones.append(next(((b, e) for b, e in etg.fns.items() if b <= t < e), (t, t + 1)))
+    core = list(forbid["hard"]) + [(sigs[deps[a]["sig"]]["rva"], sigs[deps[a]["sig"]]["rva"] + sigs[deps[a]["sig"]]["len"])
+                                   for a in forbid["anchors"]]
+    inside = lambda b, e: any(b < ze and zb < e for zb, ze in core)  # the check itself (not its generic helpers)
+    callers = {}  # callee function -> the functions calling it directly
+    for fb, fe in etg.fns.items():
+        try:
+            ms = etg.masks(fb)
+        except SystemExit:  # data inside the extent: its decoded part still counts
+            ms = []
+            for ins in etg.md.disasm(etg.img[fb:fe], fb):
+                if ins.group(capstone.CS_GRP_BRANCH_RELATIVE) and ins.imm_size == 4:
+                    ms.append((ins.address + ins.imm_offset - fb, 4, K_CALL, 0))
+        for at, _, kind, _ in ms:
+            if kind in (K_CALL, K_JUMP):
+                t = etg.rel32(fb + at - 1)
+                callers.setdefault(t, set()).add(fb)
+    brackets = set()
+    todo = [fb for fb, fe in etg.fns.items() if inside(fb, fe)]
+    while todo:
+        f = todo.pop()
+        for c in callers.get(f, ()):
+            if c not in brackets and not inside(c, etg.fns[c]):
+                brackets.add(c)
+                todo.append(c)
+    return zones, brackets
+
+
+def zone_guard(etg, deps, sigs, forbid):
+    """The zone-check rule at generation time (forbid.h applies it again at run time): no dependency of
+    edterrainGraphics41 other than the anchors may overlap the zone check's code, and no kWrite dependency (written,
+    hooked or timed) may be a function that calls into it (a timer there would time the check)."""
+    M_ETG = MODULES.index("edterrainGraphics41.dll")
+    zones, brackets = zone_extents(etg, deps, sigs, forbid)
+    for d in deps:
+        if d["module"] != M_ETG or "kAnchor" in d["flags"]:
+            continue
+        k, hint = d["kind"], d.get("hint", 0)
+        if k.startswith("Function"):
+            s = sigs.get(d["sig"]) if d.get("sig") else None
+            ext = (hint, hint + (s["len"] if s else 1))
+        elif k == "CallSiteIn":
+            ext = (hint, hint + max(1, len(d["pattern"].split()) - d["patOffset"])) if hint else None
+        else:
+            ext = None  # vtables, globals, fields, imports: data, never code of the check
+        if ext and any(ext[0] < ze and zb < ext[1] for zb, ze in zones):
+            sys.exit("zone check: %s (0x%x..0x%x) overlaps the zone check's code" % (d["id"], ext[0], ext[1]))
+        if ext and "kWrite" in d["flags"] and k.startswith("Function") and hint in brackets:
+            sys.exit("zone check: %s (0x%x) calls into the zone check: a hook or timer there brackets it" %
+                     (d["id"], hint))
 
 # ---------------------------------------------------------------------------------------------------------------
 # Update-robust S1: NGModel.dll (ng_build.h's content-derived layout, the model hooks), the shadow caster counter's
@@ -2329,8 +2397,35 @@ def emit(ims, deps, uses, levers, sigs, forbid, n_all, plod_slot):
     return "\n".join(L) + "\n"
 
 
+def zone_selftest(built):
+    """--zone-selftest: the guard refuses a dependency on the visitor, one on the decoder, a hooked caller of the walk
+    (0x72f80, the per-level walk call) and a call site inside the walk range; it passes a read-only vtable."""
+    ims, deps, _, _, sigs, forbid = built[:6]
+    etg = ims["edterrainGraphics41.dll"]
+    M = MODULES.index("edterrainGraphics41.dll")
+    cases = [(dict(id="t.visitor", kind="FunctionByHash", module=M, sig=None, flags="0", hint=0x6EAE0), True),
+             (dict(id="t.decoder", kind="FunctionByHash", module=M, sig=None, flags="kWrite", hint=0x61050), True),
+             (dict(id="t.walkCaller", kind="FunctionByHash", module=M, sig=None, flags="kWrite", hint=0x72F80), True),
+             (dict(id="t.walkSite", kind="CallSiteIn", module=M, pattern="E8 ?? ?? ?? ??", patOffset=0, flags="0",
+                   hint=0x6EF30), True),
+             (dict(id="t.vtable", kind="VtableByRtti", module=M, flags="0", hint=0x6EAE0), False)]
+    for d, refused in cases:
+        try:
+            zone_guard(etg, deps + [d], sigs, forbid)
+            got = False
+        except SystemExit:
+            got = True
+        if got != refused:
+            sys.exit("zone selftest: %s %s" % (d["id"], "passed the guard" if refused else "was refused"))
+    print("zone selftest: %d cases ok" % len(cases))
+
+
 def main():
-    text = emit(*build(dcs_bin()))
+    built = build(dcs_bin())
+    if "--zone-selftest" in sys.argv:
+        zone_selftest(built)
+        return
+    text = emit(*built)
     if "--check" in sys.argv:
         old = open(OUT, encoding="utf-8").read() if os.path.exists(OUT) else ""
         if old != text:
