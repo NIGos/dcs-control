@@ -169,16 +169,19 @@ inline void Run() {
   const uint8_t* base = reinterpret_cast<const uint8_t*>(reinterpret_cast<uintptr_t>(h) & ~uintptr_t(3));
   const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
   const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(base + dos->e_lfanew);
-  const uint64_t pref = nt->OptionalHeader.ImageBase;
-  const uint64_t* vt = reinterpret_cast<const uint64_t*>(base + kVtableRva);
-  void* has = const_cast<uint8_t*>(base + (vt[kHasSlot] - pref));
-  void* args = const_cast<uint8_t*>(base + (vt[kArgsOffSlot] - pref));
-  const bool ok = BuildMatches(base, nullptr, has, args);
+  (void)nt;
+  // S7c: the vtable by RTTI, both slots' leaves by their exact bytes, the layout by CodeMatches (a private engine).
+  resolve::Engine e(resolve::gen::kManifest);
+  slotres::Slot has;
+  const char* why = ResolveIn(e, base, &has);
   char m[200];
-  snprintf(m, sizeof m, "empty skip glue: this DCS build's InstanceManager2 matches (slot 30 +0x%llx, slot 33 +0x%llx)",
-           (unsigned long long)(vt[kHasSlot] - pref), (unsigned long long)(vt[kArgsOffSlot] - pref));
-  Check(ok, m);
-  Check(!BuildMatches(base, nullptr, args, has), "empty skip glue: swapped slots are refused");
+  snprintf(m, sizeof m, "empty skip glue: this DCS build's InstanceManager2 is found by content (slot 30 +0x%x, slot 33 "
+           "+0x%x)%s%s", e.Dep(resolve::gen::ETG_im2HasInstances).rva, e.Dep(resolve::gen::ETG_im2ArgsEntry).rva,
+           why ? ": " : "", why ? why : "");
+  Check(!why && has.ok(), m);
+  const uint8_t* hasCode = base + e.Dep(resolve::gen::ETG_im2HasInstances).rva;
+  const uint8_t* argsCode = base + e.Dep(resolve::gen::ETG_im2ArgsEntry).rva;
+  Check(CodeMatches(hasCode, argsCode) && !CodeMatches(argsCode, hasCode), "empty skip glue: swapped slots are refused");
   FreeLibrary(h);
 }
 

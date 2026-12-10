@@ -470,8 +470,7 @@ struct NgBuildPin {
 #include "robust_w2_test.h"  // update-robust wave 2: cascade pass, triangle counter, partition weights, dx levers
 #include "robust_wm_test.h"  // robust/water-merge: F9 water merge + logic wait found by content (Visualizer)
 #include "robust_s6_test.h"  // update-robust S6: Scene structure layout, the cockpit overlay camera sites by content
-#include "robust_s7a_test.h"  // update-robust S7a: task timing, join tail counter, direct upload by content
-#include "robust_s7b_test.h"  // update-robust S7b: FX pass Apply levers, forward pass counters by content
+#include "robust_s7_test.h"  // update-robust S7: the last fixed-address developer levers and counters by content
 #include "fwd_rec_count_test.h"
 #include "fwd_split_test.h"
 #if DCSQV_DEV_SRVTRIM
@@ -678,8 +677,7 @@ int main() {
     rw2test::Run();
     rwmtest::Run();
     rs6test::Run();
-    rs7atest::Run();
-    rs7btest::Run();
+    rs7test::Run();
     PrintSummary();
     return g_fail ? 1 : 0;
   }
@@ -2456,8 +2454,7 @@ int main() {
   rw2test::Run();  // update-robust wave 2 (the levers left on reloc.h)
   rwmtest::Run();  // robust/water-merge (F9 water merge, logic wait)
   rs6test::Run();  // update-robust S6 (scene layout, overlay camera sites)
-  rs7atest::Run();  // update-robust S7a (task timing, join tail counter, direct upload)
-  rs7btest::Run();  // update-robust S7b (FX Apply levers, forward pass counters)
+  rs7test::Run();  // update-robust S7 (task timing, join tail, direct upload, FX Apply, forward, terrain, motion)
   // VRAM census: format sizes, pinned-view rules, summary, device create hooks and refcounts.
   vctest::Run();
   // Pass flush: Flush decisions per mask bit, paired A/B statistics, Flush through the execute hook on a device.

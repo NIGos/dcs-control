@@ -653,6 +653,7 @@ def build(bin_dir):
     build_s6(ims, deps, dep, uses, levers, sigs, sig_of)  # S6: Scene's structure layout, the overlay camera sites
     build_s7a(ims, deps, dep, uses, levers, sigs, sig_of)  # S7a: task timing, join tail, direct upload
     build_s7b(ims, deps, dep, uses, levers, sigs, sig_of)  # S7b: FX pass Apply levers, forward pass counters
+    build_s7c(ims, deps, dep, uses, levers, sigs, sig_of)  # S7c: terrain counters, empty skip, motion probes
     zone_guard(etg, deps, sigs, forbid)
     return ims, deps, uses, levers, sigs, forbid, n_all, slot
 
@@ -2655,6 +2656,163 @@ def build_s7b(ims, deps_ref, dep, uses, levers, sigs, sig_of):
     levers.append(("ForwardPass", "SimplePassData pass (forward counters)", [d_spvt, d_spexec, d_spthunk] + sp_fields))
 
 
+# ---------------------------------------------------------------------------------------------------------------
+# Update-robust S7c: the terrain-side developer counters that still found DCS by a fixed address or the 2.9.32 stamp.
+#   TerrainCount       [RtMeasure] TerrainRt / [Suite] Terrain (terrain_count.h): TerrainRenderable vt[6] render, timed.
+#   TerrainItems       [Diag] TerrainItems (terrain_items.h): TerrainRenderable vt[6], MetaMaterial vt[8],
+#                      MetaMaterial_Instancer2 vt[8] timed; DX11Renderer vt[37] (indexed indirect draw) hooked for the
+#                      empty-item count (TerrainItemsIndirect).
+#   TerrainPhases      [Diag] TerrainPhases (terrain_phases.h): ITerrainGraphicsImpl4 vt[2] hooked (NOT timed: its phase
+#                      B loop runs surface5FileGraphics vf10, the parse with the zone check); the update body and its
+#                      tail by call, hashed (their store sites and layer-vector reads are in the hashed bytes).
+#   EmptySkip          [RtMeasure] EmptySkip / EmptySkip2 (empty_skip_live.h): InstanceManager2 vt[30] hasInstances
+#                      (hooked) and vt[33] (read), pdata-less leaves: exact bytes (kLeaves); MetaMaterial_Instancer2 vt[8]
+#                      and vt[6] (the caller ranges v2 compares return addresses with).
+#   EmptyOracleItems   [RtMeasure] EmptyOracle (empty_live.h itemt): MetaMaterial_Instancer2 vt[8] timed per item.
+#   Motion*            [Suite] MotionProfile (motion_probes.h): Visualizer's render-thread task drain lambda (a thunk
+#                      to edCore's make_render_thread_tasks: shape, IAT slot, import), dx11backend's DecMipmap finalize
+#                      lambda, edterrainGraphics41's parseSample "build spatial" lambda. The "build objects" lambda
+#                      (+0xe5030) is gone: it calls buildObjectsForRegularSquare2, whose lambda calls the decoder.
+# Every hooked or timed edterrainGraphics41 function is kWrite (forbid.h at run time, zone_guard here). The installed
+# build's places (2.9.33 = 2.9.32's code): starting points and test oracles only.
+# ---------------------------------------------------------------------------------------------------------------
+
+ETG_TERR_VT, ETG_MAT_VT, ETG_INST_VT, ETG_IMPL4_VT = 0x150EC0, 0x151850, 0x1513F8, 0x156B88
+ETG_TERR_RENDER, ETG_MAT_RENDER, ETG_INST_RENDER, ETG_INST_GATE = 0x12E3E0, 0xB99E0, 0xB4180, 0xB40D0
+ETG_UPDATE, ETG_UPDATE_BODY, ETG_UPDATE_TAIL = 0x10A380, 0x10A4D0, 0x107EC0
+ETG_IM2_HAS, ETG_IM2_ARGS = 0xA1F30, 0xA0980
+ETG_SPATIAL_VT, ETG_SPATIAL = 0x155290, 0xE51B0
+DX_IND_SLOT, DX_IND = 37, 0x14D30
+DX_MIP_VT, DX_MIP = 0xC0638, 0x69D60
+VIS_DRAIN_VT, VIS_DRAIN = 0x243E08, 0x18C9E0
+ED_RT_TASKS = "?make_render_thread_tasks@ed@@YA_NN@Z"
+S7C_FACTS = []
+
+
+def leaf_whole(im, rva, limit=0x80):
+    """A pdata-less leaf whose early returns sit inside it (`test; jns; xor al; ret; ...`): its exact bytes through the
+    ret no earlier branch jumps past; no RIP operand, no branch out."""
+    far = rva
+    for ins in insns(im, rva, rva + limit):
+        if any(op.type == capstone.x86.X86_OP_MEM and op.mem.base == capstone.x86.X86_REG_RIP for op in ins.operands):
+            sys.exit("leaf 0x%x has a RIP operand" % rva)
+        if ins.group(capstone.CS_GRP_BRANCH_RELATIVE):
+            t = ins.operands[0].imm
+            if not rva <= t < rva + limit:
+                sys.exit("leaf 0x%x branches out" % rva)
+            far = max(far, t)
+        if ins.mnemonic == "ret" and ins.address >= far:
+            return list(im.img[rva:ins.address + ins.size])
+    sys.exit("leaf 0x%x: no final ret" % rva)
+
+
+def build_s7c(ims, deps_ref, dep, uses, levers, sigs, sig_of):
+    etg, dx, vis = ims["edterrainGraphics41.dll"], ims["dx11backend.dll"], ims["Visualizer.dll"]
+    ETGM, DXM, VISM = (MODULES.index(m) for m in ("edterrainGraphics41.dll", "dx11backend.dll", "Visualizer.dll"))
+
+    def by_enum(enum):
+        return next(i for i, d in enumerate(deps_ref) if d["enum"] == enum)
+
+    def vtable(im, module, enum, id_, rva):
+        name, col = im.col(rva)
+        return dep(id=id_, enum=enum, kind="VtableByRtti", module=module, rtti=name, colOffset=col,
+                   vtLen=im.vtable_len(rva), flags="0", hint=rva)
+
+    def slot(im, module, enum, id_, d_vt, vt, at, want, flags, signed=True, switch=False):
+        if im.ptr_rva(vt + 8 * at) != want:
+            sys.exit("%s: vt[%d] is not 0x%x" % (id_, at, want))
+        s = sig_of(im, enum, want) if signed and not switch else None
+        if switch:  # the extent ends in its switch's jump table: entries masked, their relative hash a fact
+            sigs[enum], rel = sig_switch(im, want)
+            s = enum
+            S7C_FACTS.append("inline constexpr uint64_t kImageRelHash_%s = 0x%016xull;  // its switch table, relative"
+                             % (enum, rel))
+        return dep(id=id_, enum=enum, kind="FunctionBySlot", module=module, parent=d_vt, at=at, sig=s, flags=flags,
+                   hint=want)
+
+    def by_call(im, module, enum, id_, parent, parent_rva, rva, flags="0"):
+        s = sig_of(im, enum, rva)
+        return dep(id=id_, enum=enum, kind="FunctionByCall", module=module, parent=parent,
+                   at=call_at(im, parent_rva, rva), sig=s, flags=flags, hint=rva)
+
+    # ---- edterrainGraphics41: the terrain renderable and the two materials (render stage) ----------------------
+    d_tvt = vtable(etg, ETGM, "ETG_terrRenderableVtbl", "etg.terrainRenderable.vtable", ETG_TERR_VT)
+    d_tr = slot(etg, ETGM, "ETG_terrRender", "etg.terrainRenderable.render", d_tvt, ETG_TERR_VT, 6, ETG_TERR_RENDER,
+                "kWrite")
+    d_mvt = vtable(etg, ETGM, "ETG_metaMaterialVtbl", "etg.metaMaterial.vtable", ETG_MAT_VT)
+    d_mr = slot(etg, ETGM, "ETG_metaMaterialRender", "etg.metaMaterial.render", d_mvt, ETG_MAT_VT, 8, ETG_MAT_RENDER,
+                "kWrite")
+    d_ivt = vtable(etg, ETGM, "ETG_instancerVtbl", "etg.metaMaterialInstancer2.vtable", ETG_INST_VT)
+    d_ir = slot(etg, ETGM, "ETG_instancerRender", "etg.metaMaterialInstancer2.render", d_ivt, ETG_INST_VT, 8,
+                ETG_INST_RENDER, "kWrite")
+    d_ig = slot(etg, ETGM, "ETG_instancerGate", "etg.metaMaterialInstancer2.gate", d_ivt, ETG_INST_VT, 6,
+                ETG_INST_GATE, "0")
+    levers.append(("TerrainCount", "terrain counter (TerrainRenderable render)", [d_tvt, d_tr]))
+    levers.append(("TerrainItems", "terrain items (render, MetaMaterial, Instancer2)", [d_tvt, d_tr, d_mvt, d_mr, d_ivt,
+                                                                                     d_ir]))
+    levers.append(("EmptyOracleItems", "empty oracle per-item cost (Instancer2 render)", [d_ivt, d_ir]))
+    levers.append(("EmptySkipCaller", "empty skip v2 caller ranges (Instancer2 vt[8] / vt[6])", [d_ivt, d_ir, d_ig]))
+
+    # ---- dx11backend: DX11Renderer vt[37], the indexed indirect draw (reads the args object's buffer at +0x20) ----
+    d_rvt = by_enum("DX_rendererVtbl")
+    d_ind = slot(dx, DXM, "DX_rendererIndirect", "dx.dx11Renderer.drawIndexedIndirect", d_rvt, deps_ref[d_rvt]["hint"],
+                 DX_IND_SLOT, DX_IND, "kWrite", switch=True)
+    levers.append(("TerrainItemsIndirect", "terrain items empty count (DX11Renderer vt[37])", [d_rvt, d_ind]))
+
+    # ---- InstanceManager2 vt[30] hasInstances (hooked) and vt[33] the args entry (read): exact leaves ----------
+    d_im2 = by_enum("ETG_periphLodVtbl")
+    if etg.col(deps_ref[d_im2]["hint"])[0] != ".?AVInstanceManager2@edtg41@@":
+        sys.exit("ETG_periphLodVtbl is not InstanceManager2's vtable")
+    vt = deps_ref[d_im2]["hint"]
+    d_has = slot(etg, ETGM, "ETG_im2HasInstances", "etg.instanceManager2.hasInstances", d_im2, vt, 30, ETG_IM2_HAS,
+                 "kWrite", signed=False)
+    d_args = slot(etg, ETGM, "ETG_im2ArgsEntry", "etg.instanceManager2.argsEntry", d_im2, vt, 33, ETG_IM2_ARGS, "0",
+                  signed=False)
+    for enum, rva in (("ETG_im2HasInstances", ETG_IM2_HAS), ("ETG_im2ArgsEntry", ETG_IM2_ARGS)):
+        if rva in etg.fns:
+            sys.exit("%s has a .pdata extent now: hash it" % enum)
+        fact_bytes("kLeaf_" + enum, leaf_whole(etg, rva))
+    levers.append(("EmptySkip", "empty skip (InstanceManager2 hasInstances)", [d_im2, d_has, d_args]))
+
+    # ---- ITerrainGraphicsImpl4 vt[2]: the per-frame update (hooked, not timed), its body and tail (hashed) -------
+    d_pvt = vtable(etg, ETGM, "ETG_terrainImplVtbl", "etg.terrainGraphicsImpl4.vtable", ETG_IMPL4_VT)
+    d_up = slot(etg, ETGM, "ETG_terrainUpdate", "etg.terrainGraphicsImpl4.update", d_pvt, ETG_IMPL4_VT, 2, ETG_UPDATE,
+                "kWrite")
+    d_body = by_call(etg, ETGM, "ETG_terrainUpdateBody", "etg.terrainGraphicsImpl4.updateBody", d_up, ETG_UPDATE,
+                     ETG_UPDATE_BODY)
+    d_tail = by_call(etg, ETGM, "ETG_terrainUpdateTail", "etg.terrainGraphicsImpl4.updateTail", d_body, ETG_UPDATE_BODY,
+                     ETG_UPDATE_TAIL)
+    levers.append(("TerrainPhases", "terrain phases (ITerrainGraphicsImpl4 update)", [d_pvt, d_up, d_body, d_tail]))
+
+    # ---- motion probes: each lambda's vtable by its full RTTI name, its _Do_call (slot 2) ------------------------
+    d_svt = vtable(etg, ETGM, "ETG_spatialVtbl", "etg.parseSample.buildSpatial.vtable", ETG_SPATIAL_VT)
+    d_sp = slot(etg, ETGM, "ETG_spatialCall", "etg.parseSample.buildSpatial.call", d_svt, ETG_SPATIAL_VT, 2, ETG_SPATIAL,
+                "kWrite")
+    levers.append(("MotionSpatial", "motion probe terrain build spatial", [d_svt, d_sp]))
+    d_xvt = vtable(dx, DXM, "DX_mipFinalizeVtbl", "dx.decMipmapFinalize.vtable", DX_MIP_VT)
+    d_xp = slot(dx, DXM, "DX_mipFinalizeCall", "dx.decMipmapFinalize.call", d_xvt, DX_MIP_VT, 2, DX_MIP, "kWrite")
+    levers.append(("MotionMip", "motion probe texture mip finalize", [d_xvt, d_xp]))
+    # Visualizer: vt[2] is `movsd xmm0, [rip + k]; jmp [rip + iat]` (no .pdata): its shape (compared in
+    # motion_probes.h), the jmp's slot (a Global) and the edCore import it must be.
+    d_vvt = vtable(vis, VISM, "VIS_taskDrainVtbl", "vis.renderThreadTaskDrain.vtable", VIS_DRAIN_VT)
+    if VIS_DRAIN in vis.fns or vis.img[VIS_DRAIN:VIS_DRAIN + 4] != b"\xF2\x0F\x10\x05" or \
+            vis.img[VIS_DRAIN + 8:VIS_DRAIN + 11] != b"\x48\xFF\x25":
+        sys.exit("the render-thread task drain lambda is not `movsd xmm0, [rip]; jmp [rip]`")
+    D = len(deps_ref)
+    d_vp = dep(id="vis.renderThreadTaskDrain.call", enum="VIS_taskDrainCall", kind="FunctionBySlot", module=VISM,
+               parent=d_vvt, at=2, sig=None, flags="kWrite", hint=VIS_DRAIN)
+    assert d_vp == D
+    iat = export_iat(vis, "edCore.dll", ED_RT_TASKS)
+    first = len(uses)
+    uses.append(rip_use(vis, D, VIS_DRAIN, VIS_DRAIN + 8, iat))
+    d_vslot = dep(id="vis.renderThreadTaskDrain.importSlot", enum="VIS_taskDrainSlot", kind="GlobalFrom", module=VISM,
+                  useFirst=first, useCount=1, secNeed="IMAGE_SCN_MEM_READ", secNot="IMAGE_SCN_MEM_EXECUTE", size=8,
+                  flags="0", hint=iat)
+    d_vimp = dep(id="vis.import.makeRenderThreadTasks", enum="VIS_impRtTasks", kind="ImportOf", module=VISM,
+                 dll="edCore.dll", name=ED_RT_TASKS, flags="0")
+    levers.append(("MotionDrain", "motion probe frame-start task drain", [d_vvt, d_vp, d_vslot, d_vimp]))
+
+
 def export_iat(im, dll, name):
     """The IAT slot RVA of an import by name."""
     for d in im.pe.DIRECTORY_ENTRY_IMPORT:
@@ -2794,6 +2952,8 @@ def emit(ims, deps, uses, levers, sigs, forbid, n_all, plod_slot):
     for line in S7A_FACTS:
         w(line)
     for line in S7B_FACTS:
+        w(line)
+    for line in S7C_FACTS:
         w(line)
     w("inline constexpr LeafBytes kLeaves[] = {")
     for enum in W2_LEAVES:

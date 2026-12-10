@@ -1,7 +1,18 @@
 // Streaming probes for the motion profile (measurement only, nothing is
-// skipped or reordered). Each probe wraps one vtable slot, checked against its
-// RTTI class name, and counts calls and TSC cycles. Addresses from
-// docs/research/R5_motion.md (DCS 2.9.30).
+// skipped or reordered). Each probe wraps one std::function _Do_call slot
+// (known arity: this + up to 3 arguments in registers) and counts calls and
+// TSC cycles. Origins: docs/research/R5_motion.md (DCS 2.9.30).
+// Update-robust S7c: each lambda's vtable by its full RTTI name and its slot 2
+// by its masked hash (resolve/manifest_gen.h kLeverMotion*), any build; the
+// Visualizer one is a thunk without .pdata (`movsd xmm0, [rip + k]; jmp [rip +
+// iat]`): its shape and its jump slot = edCore's make_render_thread_tasks
+// import. Slots are written only through the resolver's grants. The
+// edterrainGraphics41 probe is kWrite: forbid.h and the generator's zone_guard
+// apply. Removed in S7c: "terrain build objects" (the parseSample lambda that
+// calls RegularSquare::buildObjectsForRegularSquare2, whose own lambda calls the
+// terrain zone check's decoder): timing it would time the zone check.
+// "terrain build spatial" stays: it runs buildSpatial and pushes a pool task
+// (a 6-byte state setter); nothing it calls reaches the zone check's code.
 // Included once from main.cpp inside its anonymous namespace.
 #pragma once
 
@@ -11,23 +22,16 @@ using Fn = uint64_t(__fastcall*)(void*, void*, void*, void*);
 
 struct Probe {
   const char* name;
-  const wchar_t* module;
-  uint32_t vtRva;
-  int slot;
-  const char* rttiPart;  // substring of the class name
-  uint32_t vtRvaAlt[2];  // other analysed builds' vtable RVAs (0: none); the first whose class name matches is hooked
+  uint16_t lever;  // resolve::gen lever
+  uint16_t dep;    // its FunctionBySlot dependency (slot 2)
   Fn orig = nullptr;
   std::atomic<uint64_t> calls{0}, cycles{0};
 };
 
-// Only std::function _Do_call slots (known arity: this + up to 3 arguments
-// in registers); functions with unknown signatures are not wrapped.
 Probe g_probes[] = {
-    // DCS 2.9.30 0x215698; 2.9.31 0x243da8 (R147: the same RTTI class, RenderThreadHandler's lambda_1); 2.9.32 0x243e08.
-    {"frame-start task drain", L"Visualizer.dll", 0x215698, 2, "_Func_impl_no_alloc@V<lambda_1>@?1???R1?1??RenderThreadHandler@", {0x243da8, 0x243e08}},
-    {"texture mip finalize", L"dx11backend.dll", 0xc0638, 2, "_Func_impl", {0, 0}},
-    {"terrain build spatial", L"edterrainGraphics41.dll", 0x155290, 2, "_Func_impl", {0, 0}},
-    {"terrain build objects", L"edterrainGraphics41.dll", 0x155300, 2, "_Func_impl", {0, 0}},
+    {"frame-start task drain", resolve::gen::kLeverMotionDrain, resolve::gen::VIS_taskDrainCall},
+    {"texture mip finalize", resolve::gen::kLeverMotionMip, resolve::gen::DX_mipFinalizeCall},
+    {"terrain build spatial", resolve::gen::kLeverMotionSpatial, resolve::gen::ETG_spatialCall},
 };
 constexpr int kProbes = sizeof(g_probes) / sizeof(g_probes[0]);
 
@@ -45,14 +49,23 @@ constexpr std::array<void*, sizeof...(I)> MakeHooks(std::integer_sequence<int, I
   return {reinterpret_cast<void*>(&Hook<I>)...};
 }
 
-std::string RttiName(uint8_t* base, void** vtbl) {
-  void* col = nullptr;
-  if (!allocslab::ReadBytes(vtbl - 1, &col, sizeof(col)) || !col) return "";
-  uint32_t td = 0;
-  if (!allocslab::ReadBytes(static_cast<uint8_t*>(col) + 12, &td, 4)) return "";
-  char buf[200] = {};
-  if (!allocslab::ReadBytes(base + td + 16, buf, sizeof(buf) - 1)) return "";
-  return buf;
+// Probe p's slot in engine `e` for the module images `bases` (production: the payload's and DCS's modules; tests: a
+// private engine and images). nullptr when found, else why not.
+const char* ResolveIn(resolve::Engine& e, const Probe& p, const uint8_t* const* bases, slotres::Slot* out) {
+  namespace rg = resolve::gen;
+  static thread_local std::string line;
+  if (const char* why = slotres::Lever(e, p.lever, bases, &line)) return why;
+  if (p.lever == rg::kLeverMotionDrain) {
+    if (e.Dep(rg::VIS_taskDrainSlot).rva != e.Dep(rg::VIS_impRtTasks).rva)
+      return "the task drain lambda does not jump through make_render_thread_tasks' import";
+    const uint8_t* f = bases[rg::kVisualizer] + e.Dep(rg::VIS_taskDrainCall).rva;
+    static const uint8_t kMovsd[4] = {0xF2, 0x0F, 0x10, 0x05}, kJmp[3] = {0x48, 0xFF, 0x25};
+    uint8_t b[11];
+    if (!resolve::ReadSafe(f, b, sizeof b) || memcmp(b, kMovsd, 4) != 0 || memcmp(b + 8, kJmp, 3) != 0)
+      return "the task drain lambda is not `movsd xmm0, [rip]; jmp [rip]`";
+  }
+  *out = slotres::At(e, bases[rg::kDeps[p.dep].module], p.dep);
+  return out->ok() ? nullptr : "no write grant";
 }
 
 bool g_installed = false;
@@ -61,26 +74,25 @@ void Install() {
   if (g_installed) return;
   g_installed = true;
   static const auto hooks = MakeHooks(std::make_integer_sequence<int, kProbes>{});
+  const uint8_t* bases[resolve::gen::kModuleCount] = {};
+  for (uint8_t m = 0; m < resolve::gen::kModuleCount; ++m) bases[m] = resolve::payload::ModuleBase(m);
   int ok = 0;
   for (int i = 0; i < kProbes; ++i) {
     Probe& p = g_probes[i];
-    auto* base = reinterpret_cast<uint8_t*>(GetModuleHandleW(p.module));
-    if (!base) continue;
-    auto** vtbl = reinterpret_cast<void**>(base + p.vtRva);
-    std::string name = RttiName(base, vtbl);
-    for (uint32_t alt : p.vtRvaAlt)
-      if (alt && (name.empty() || name.find(p.rttiPart) == std::string::npos)) {
-        vtbl = reinterpret_cast<void**>(base + alt);
-        name = RttiName(base, vtbl);
-      }
-    if (name.empty() || (p.rttiPart[0] && name.find(p.rttiPart) == std::string::npos)) {
-      Log("motion probe %s: vtable class '%s' unexpected; skipped", p.name, name.c_str());
+    slotres::Slot sl;
+    const char* why = nullptr;
+    {
+      std::lock_guard<std::mutex> lock(resolve::payload::Mu());
+      why = ResolveIn(resolve::payload::Get(), p, bases, &sl);
+    }
+    if (why) {
+      Log("motion probe %s: %s; skipped", p.name, why);
       continue;
     }
-    p.orig = reinterpret_cast<Fn>(SlotOriginal(&vtbl[p.slot]));
-    if (HookSlot(&vtbl[p.slot], hooks[i], nullptr)) {
+    p.orig = reinterpret_cast<Fn>(SlotOriginal(sl.slot));
+    if (slotres::Hook(sl, hooks[i], nullptr)) {
       ++ok;
-      Log("motion probe %s: %.80s", p.name, name.c_str());
+      Log("motion probe %s: %s", p.name, resolve::gen::kLevers[p.lever].name);
     } else {
       p.orig = nullptr;
     }

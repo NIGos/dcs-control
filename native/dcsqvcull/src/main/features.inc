@@ -3,6 +3,7 @@ static const bool g_resolveWired = (resolve::ledger::g_hookSlot = &HookSlot, res
 #include "d3d_proxy.h"  // R146: DCS's D3D11 objects behind a device proxy (ReShade): detection, one log line
 #include "shadow_tight.h"
 #include "alloc_slab.h"
+#include "slot_resolve.h"  // S7c: developer counters' vtable slots found and written through the resolver
 #include "tex_bind.h"
 #include "part_weights.h"
 #include "terrain_count.h"
