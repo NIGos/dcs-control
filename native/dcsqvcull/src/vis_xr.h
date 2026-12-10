@@ -82,6 +82,57 @@ inline resolve::Grant Slot(const resolve::Grant& table, int index) {
                                            : resolve::Grant();
 }
 
+// ---- Update-robust S2: the other Visualizer levers (GPU pass timing, pass flush, view profile, low-power pacer) ----
+// Each asks for its lever on the Visualizer image at `vis` (the loaded module, or a test's private mapping), and gets
+// a grant over exactly what it writes, or reads through; a refusal is the resolver's one line (logged once per lever).
+
+// Caller holds resolve::payload::Mu(). The lever ready on the image at `vis` (resolved again when the image changed).
+inline bool ReadyLocked(const uint8_t* vis, uint16_t lever, std::string* why) {
+  resolve::Engine& e = resolve::payload::Get();
+  e.ResolveModule(rg::kVisualizer, vis);
+  const resolve::Engine::Decision d = e.Lever(lever);
+  if (d.ready) return true;
+  if (why) *why = d.line;
+  if (!g_logged[lever] && resolve::g_log) resolve::g_log(d.line.c_str());
+  g_logged[lever] = true;
+  return false;
+}
+
+// A vtable entry of a Visualizer class a lever hooks: the grant over that one pointer (vtable dependency `vtDep`,
+// entry `index`) and the function the resolver verified there (`fnDep`, the slot's target). Empty when refused.
+struct SlotHook {
+  resolve::Grant slot;
+  void* fn = nullptr;
+};
+inline SlotHook VtableSlot(const uint8_t* vis, uint16_t lever, uint16_t vtDep, uint16_t fnDep, int index,
+                           std::string* why) {
+  SlotHook h;
+  if (!vis) {
+    if (why) *why = "Visualizer.dll not loaded";
+    return h;
+  }
+  std::lock_guard<std::mutex> lock(resolve::payload::Mu());
+  if (!ReadyLocked(vis, lever, why)) return h;
+  resolve::Engine& e = resolve::payload::Get();
+  h.slot = e.GrantFor(vtDep, static_cast<uint32_t>(index) * 8u, 8);
+  const resolve::Outcome& f = e.Dep(fnDep);
+  if (h.slot.ok() && f.state == resolve::State::Verified) h.fn = const_cast<uint8_t*>(vis) + f.rva;
+  if (!h.fn) h.slot = resolve::Grant();
+  return h;
+}
+
+// [off, off + len) of dependency `dep` as a grant when `lever` is ready on `vis`; empty otherwise.
+inline resolve::Grant LeverGrant(const uint8_t* vis, uint16_t lever, uint16_t dep, uint32_t off, uint32_t len,
+                                 std::string* why) {
+  if (!vis) {
+    if (why) *why = "Visualizer.dll not loaded";
+    return resolve::Grant();
+  }
+  std::lock_guard<std::mutex> lock(resolve::payload::Mu());
+  if (!ReadyLocked(vis, lever, why)) return resolve::Grant();
+  return resolve::payload::Get().GrantFor(dep, off, len);
+}
+
 // The analysed RVA of the instance static on this Visualizer.dll (0: not resolved), for log lines.
 inline uint32_t InstanceStaticRva() {
   std::lock_guard<std::mutex> lock(resolve::payload::Mu());

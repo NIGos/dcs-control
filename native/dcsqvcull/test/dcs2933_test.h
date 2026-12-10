@@ -116,44 +116,30 @@ void Visualizer() {
   e.ResolveModule(resolve::gen::kVisualizer, vis.p, false);
   const bool noCode = !e.Lever(resolve::gen::kLeverFrameStartXr).ready;
   Check(noCode, "dcs 2.9.33: Visualizer 0x6b127d20's stamp without the code it rests on is no analysed build");
-  // The per-stamp tables of the Visualizer hooks: 2.9.33 gets 2.9.32's entry; an unknown stamp none.
-  const int bf = IndexOf(pflush::kXrBeginStamps, 0x6b127d20u), bf32 = IndexOf(pflush::kXrBeginStamps, 0x6afec037u);
-  const int ef = IndexOf(gpt::kXrEndStamps, 0x6b127d20u), ef32 = IndexOf(gpt::kXrEndStamps, 0x6afec037u);
-  int pc = -1, pc32 = -1;
-  for (int i = 0; i < static_cast<int>(sizeof(vprof::kPacerBuilds) / sizeof(vprof::kPacerBuilds[0])); ++i) {
-    if (vprof::kPacerBuilds[i].stamp == 0x6b127d20u) pc = i;
-    if (vprof::kPacerBuilds[i].stamp == 0x6afec037u) pc32 = i;
-  }
-  const bool tables = bf >= 0 && bf32 >= 0 && pflush::kXrBeginRvas[bf] == pflush::kXrBeginRvas[bf32] && ef >= 0 &&
-                      ef32 >= 0 && gpt::kXrEndRvas[ef] == gpt::kXrEndRvas[ef32] && pc >= 0 && pc32 >= 0 &&
-                      vprof::kPacerBuilds[pc].objRva == vprof::kPacerBuilds[pc32].objRva &&
-                      IndexOf(pflush::kXrBeginStamps, 0x6b127d21u) < 0 && IndexOf(gpt::kXrEndStamps, 0x6b127d21u) < 0;
-  Check(tables,
-        "dcs 2.9.33: xrBeginFrame (pass flush), xrEndFrame (GPU pass timing) and the pacer object (view profile) take "
-        "2.9.32's RVAs for Visualizer 0x6b127d20; an unknown stamp has no entry");
-  // The pacer pointer on 2.9.33: its stamp AND `mov rcx, [rip+disp]` at 0x185f8f loading 0x2ef508.
+  // Update-robust S2: the per-stamp tables of the other Visualizer levers are gone too (GPU pass timing xrEndFrame,
+  // pass flush xrBeginFrame, the view profile's pacer object, the low-power pacer's site): 2.9.33's stamp (or the one
+  // load of the pacer static at its 2.9.33 place) on an image without the code they rest on gives nothing.
+  // test/robust_s2_test.h resolves them on copies of the installed Visualizer.dll (restamped, moved, changed).
   static const uint8_t kLoad[7] = {0x48, 0x8B, 0x0D, 0x72, 0x95, 0x16, 0x00};  // 0x185f96 + 0x169572 = 0x2ef508
-  vis.Header(0x6b127d20u, 0x340000u);
-  memset(vis.p + 0x185f8f, 0, sizeof(kLoad));
-  const bool pacerNoLoad = vprof::PacerObjRva(vis.p) == 0;
   memcpy(vis.p + 0x185f8f, kLoad, sizeof(kLoad));
-  const bool pacerLoad = vprof::PacerObjRva(vis.p) == 0x2ef508;
-  vis.p[0x185f8f + 3] ^= 0x08;  // another static
-  const bool pacerOtherStatic = vprof::PacerObjRva(vis.p) == 0;
-  vis.p[0x185f8f + 3] ^= 0x08;
-  vis.p[0x185f8f + 2] = 0x15;  // rdx, not rcx
-  const bool pacerOtherReg = vprof::PacerObjRva(vis.p) == 0;
-  vis.Header(0x6b127d21u, 0x340000u);
-  const bool pacerOtherStamp = vprof::PacerObjRva(vis.p) == 0;
+  auto forget = [] {  // the payload engine re-resolves only on a new address; a freed image's address can come back
+    std::lock_guard<std::mutex> lock(resolve::payload::Mu());
+    resolve::payload::Get().ResolveModule(resolve::gen::kVisualizer, nullptr);
+  };
+  forget();
+  std::string why;
+  const bool stampAlone = vprof::PacerObjRva(vis.p) == 0 && !gpt::XrEndSlot(vis.p, &why).slot.ok() &&
+                          !pflush::XrBeginSlot(vis.p, &why).slot.ok() && !pacer::SiteGrant(vis.p, &why).ok();
+  forget();
   bool pacerInstalled = true;
   if (HMODULE real = dcsinstall::Found() ? dcsinstall::LoadBinary(L"Visualizer.dll") : nullptr) {
-    const auto* rb = reinterpret_cast<const uint8_t*>(real);
-    if (sigscan::NtHeaders(rb)->FileHeader.TimeDateStamp == 0x6b127d20u) pacerInstalled = vprof::PacerObjRva(rb) == 0x2ef508;
+    pacerInstalled = vprof::PacerObjRva(reinterpret_cast<const uint8_t*>(real)) == 0x2ef508;
+    forget();
     FreeLibrary(real);
   }
-  Check(pacerNoLoad && pacerLoad && pacerOtherStatic && pacerOtherReg && pacerOtherStamp && pacerInstalled,
-        "dcs 2.9.33: the view profile's pacer pointer on Visualizer 0x6b127d20 only when 0x185f8f loads [0x2ef508] "
-        "(the installed 2.9.33 Visualizer.dll does); no load, another static or register, or another stamp: none");
+  Check(stampAlone && pacerInstalled,
+        "dcs 2.9.33: Visualizer 0x6b127d20's stamp and the pacer static's load alone give no xrEndFrame / xrBeginFrame "
+        "slot, pacer pointer or pacer site; the installed Visualizer.dll's pacer pointer is 0x2ef508, by content");
 }
 
 void Run() {

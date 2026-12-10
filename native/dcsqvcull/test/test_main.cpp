@@ -284,6 +284,7 @@ struct NgBuildPin {
 #include "pass_flush_test.h"
 #include "resolve_test.h"  // update-robust wave 0: the resolver's mutation suite, F2 / F3 / F5
 #include "robust_s1_test.h"  // update-robust S1: NGModel by content
+#include "robust_s2_test.h"  // update-robust S2: GPU pass timing, pass flush, view profile pacer, low-power pacer
 #include "dcs2933_test.h"  // DCS 2.9.33.31054: its stamps take the 2.9.32 layouts; unknown builds still refused
 #include "fwd_rec_count_test.h"
 #include "fwd_split_test.h"
@@ -2168,6 +2169,7 @@ int main() {
   d2933test::Run();
   rstest::Run();  // update-robust wave 0
   rs1test::Run();  // update-robust S1: NGModel by content
+  rs2test::Run();  // update-robust S2 (Visualizer)
   // VRAM census: format sizes, pinned-view rules, summary, device create hooks and refcounts.
   vctest::Run();
   // Pass flush: Flush decisions per mask bit, paired A/B statistics, Flush through the execute hook on a device.

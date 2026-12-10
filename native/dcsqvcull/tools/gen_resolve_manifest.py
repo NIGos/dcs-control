@@ -199,6 +199,18 @@ XR_SLOTS = [("waitFrame", 33, 0x1E3FD0), ("beginFrame", 34, 0x1E2C1F), ("endFram
             ("locateViews", 36, 0x1E3B99), ("locateSpace", 18, 0x1E3AF5), ("createReferenceSpace", 15, 0x1E2EA0),
             ("acquireSwapchainImage", 27, 0x1E2AA0), ("waitSwapchainImage", 28, 0x1E404F)]
 VIS_GETTER, VIS_STATIC = 0x1F3A20, 0x2F6038  # the analysed build's instance getter and static (oracles)
+# Update-robust S2 (oracles of the analysed build): DCS's OpenXR class vtable (COL offset 0) and the wrappers GPU pass
+# timing (vt[10], xrEndFrame) and pass flush (vt[9], xrBeginFrame) hook; the view profile's pacer object (the static
+# loaded right before the render-side pacer wait is called, the wait's store of its time); the low-power pacer's loop
+# (its four PAUSEs). The old per-stamp tables of gpu_pass_timing.h / pass_flush.h / view_profile.h / pacer.h.
+VIS_OPENXR_VT = 0x23F8C8
+VIS_OPENXR_SLOTS = [("beginFrame", 9, 0x150FC0), ("endFrame", 10, 0x151130)]
+VIS_PACER_WAIT, VIS_PACER_CALL, VIS_PACER_STATIC, VIS_PACER_FIELD = 0xBABC0, 0x185F8F, 0x2EF508, 0x118
+VIS_PACER_SITE = 0xBA95E
+# dcs-cpu-opt's own Visualizer pacer patch (native/dcs-cpu-opt/src/lib.rs EXPECTED_VIS_SPIN_LOOP, VIS_PAUSE_OFFSET):
+# 6 bytes at +22 of that 38-byte loop inside the pacer wait, rewritten to `jmp stub; nop` in DCS's process.
+CPU_OPT_SPIN_LOOP = bytes.fromhex("40383b7421488b4d384885c97408488b01ff5010eb06f390f390f390f3908b4304903bf073da")
+CPU_OPT_PATCH_AT, CPU_OPT_PATCH_LEN = 22, 6
 GC_PARSE_VT, GC_PARSE = 0xD98D0, 0xA8170     # cascade cache: ShadowMapModule SceneRender vtable, parseShadowMap
 DX_SB_VT, DX_SB_UPDATE = 0xB5980, 0x32290    # parallel upload: DX11StructuredBuffer vtable, update (slot 2)
 ETG_PLOD_SLOT, ETG_PLOD = 0x14F5B8, 0xA3700  # peripheral LOD scale: the slot and its target
@@ -217,8 +229,19 @@ def build(bin_dir):
         deps.append(kw)
         return len(deps) - 1
 
-    def sig_of(im, name, rva):
+    def sig_of(im, name, rva, extra=()):
+        """extra: masks beyond the relocations (kExtract: a field a dependency reads, or bytes our own patches
+        rewrite in DCS's process); none may overlap another."""
         s = im.sig(rva)
+        if extra:
+            m = sorted(s["masks"] + list(extra))
+            for a, b in zip(m, m[1:]):
+                if a[0] + a[1] > b[0]:
+                    sys.exit("0x%x: masks overlap at +0x%x" % (rva, b[0]))
+            buf = bytearray(im.img[rva:rva + s["len"]])
+            for at, ln, _, _ in m:
+                buf[at:at + ln] = b"\0" * ln
+            s = dict(s, masks=m, hash=fnv(buf))
         sigs[name] = s
         return name
 
@@ -289,6 +312,92 @@ def build(bin_dir):
     levers.append(("FrameTimelineXr", "frame timeline OpenXR hooks",
                    base + [tramp[n] for n in ("waitFrame", "beginFrame", "endFrame", "locateViews", "locateSpace",
                                               "createReferenceSpace")]))
+
+    # ---- Visualizer (S2): the OpenXR class's wrappers, the pacer object, the pacer loop ------------------------
+    # GPU pass timing hooks OpenXR vt[10] (xrEndFrame wrapper), pass flush vt[9] (xrBeginFrame wrapper): the vtable by
+    # RTTI (the primary one, COL offset 0; a second COL at another offset is another vtable), each wrapper by the
+    # masked hash of the slot's target (timed: kWrite).
+    name, col = vis.col(VIS_OPENXR_VT)
+    if col != 0:
+        sys.exit("OpenXR vtable: not the primary vtable")
+    d_xvt = dep(id="vis.openXr.vtable", enum="VIS_openXrVtbl", kind="VtableByRtti", module=0, rtti=name, colOffset=col,
+                vtLen=vis.vtable_len(VIS_OPENXR_VT), flags="0", hint=VIS_OPENXR_VT)
+    xslot = {}
+    for name_, slot, rva in VIS_OPENXR_SLOTS:
+        if vis.ptr_rva(VIS_OPENXR_VT + 8 * slot) != rva:
+            sys.exit("OpenXR vt[%d] is not 0x%x" % (slot, rva))
+        s = sig_of(vis, "VIS_openXr_" + name_, rva)
+        xslot[name_] = dep(id="vis.openXr." + name_, enum="VIS_openXr_" + name_, kind="FunctionBySlot", module=0,
+                           parent=d_xvt, at=slot, sig=s, flags="kWrite", hint=rva)
+    levers.append(("GpuPassTimingXr", "GPU pass timing xrEndFrame", [d_xvt, xslot["endFrame"]]))
+    levers.append(("PassFlushXr", "pass flush xrBeginFrame", [d_xvt, xslot["beginFrame"]]))
+
+    # View profile: the render-side pacer wait stores its time (a double, ms) at S+FIELD; its caller passes S as
+    # `mov rcx, [rip+static]; call wait`. S's static = that load's RIP target (writable data); FIELD = the wait's
+    # store displacement, the same in all three of its stores (learnt, masked out of the hash). The 6 bytes
+    # dcs-cpu-opt's own pacer patch rewrites in the wait are masked too: that patch does not refuse the read.
+    wfn = VIS_PACER_WAIT
+    wend = vis.fns[wfn]
+    loop = vis.img.find(CPU_OPT_SPIN_LOOP, wfn, wend)
+    if loop < 0 or vis.img.find(CPU_OPT_SPIN_LOOP, loop + 1, wend) >= 0:
+        sys.exit("pacer wait: dcs-cpu-opt's spin loop not exactly once inside it")
+    extra = [(loop + CPU_OPT_PATCH_AT - wfn, CPU_OPT_PATCH_LEN, K_EXTRACT, 0)]
+    field_uses = []
+    for ins in vis.md.disasm(vis.img[wfn:wend], wfn):
+        mem = [op for op in ins.operands if op.type == capstone.x86.X86_OP_MEM]
+        if not mem or mem[0].mem.base == capstone.x86.X86_REG_RIP or mem[0].mem.disp != VIS_PACER_FIELD:
+            continue
+        if ins.operands[0].type != capstone.x86.X86_OP_MEM or ins.disp_size != 4:
+            sys.exit("pacer wait: a use of +0x%x at 0x%x is not a disp32 store" % (VIS_PACER_FIELD, ins.address))
+        at = ins.address + ins.disp_offset - wfn
+        if vis.img[wfn + at - 1] >> 6 != 2:
+            sys.exit("pacer wait: ModRM at 0x%x is not [reg+disp32]" % ins.address)
+        extra.append((at, 4, K_EXTRACT, 0))
+        field_uses.append(at)
+    if len(field_uses) != 3:
+        sys.exit("pacer wait: %d stores of +0x%x (3 analysed)" % (len(field_uses), VIS_PACER_FIELD))
+    w = sig_of(vis, "VIS_pacerWait", wfn, extra)
+    d_wait = dep(id="vis.pacer.wait", enum="VIS_pacerWait", kind="FunctionByPattern", module=0,
+                 pattern=pat_text(head_pattern(vis, sigs[w])), patOffset=0, sig=w, flags="0", hint=wfn)
+    cfn = next(b for b, e in vis.fns.items() if b <= VIS_PACER_CALL < e)
+    c = sig_of(vis, "VIS_pacerWaitCaller", cfn)
+    d_caller = dep(id="vis.pacer.waitCaller", enum="VIS_pacerWaitCaller", kind="FunctionByPattern", module=0,
+                   pattern=pat_text(head_pattern(vis, sigs[c])), patOffset=0, sig=c, flags="0", hint=cfn)
+    callp = [0x48, 0x8B, 0x0D, None, None, None, None, 0xE8, None, None, None, None]
+    if vis.count(callp, cfn, vis.fns[cfn]) != [VIS_PACER_CALL] or vis.rel32(VIS_PACER_CALL + 7) != wfn:
+        sys.exit("pacer wait call: not the one `mov rcx, [rip]; call wait` of its caller")
+    if vis.rip(VIS_PACER_CALL + 3, 0) != VIS_PACER_STATIC:
+        sys.exit("pacer wait call: does not load the analysed static")
+    d_call = dep(id="vis.pacer.waitCall", enum="VIS_pacerWaitCall", kind="CallSiteIn", module=0, parent=d_caller,
+                 pattern=pat_text(callp), patOffset=0, callee=d_wait, calleeAt=7, flags="0", minCount=1,
+                 hint=VIS_PACER_CALL)
+    first = len(uses)
+    uses.append(dict(parent=d_call, at=3, width=4, tail=0, addend=0, modrmAt=-1, mod=0))
+    d_pstatic = dep(id="vis.pacer.static", enum="VIS_pacerStatic", kind="GlobalFrom", module=0, useFirst=first,
+                    useCount=1, secNeed="IMAGE_SCN_MEM_WRITE", secNot="IMAGE_SCN_MEM_EXECUTE", size=8, flags="0",
+                    hint=VIS_PACER_STATIC)
+    first = len(uses)
+    uses.extend(dict(parent=d_wait, at=at, width=4, tail=0, addend=0, modrmAt=-1, mod=2) for at in field_uses)
+    d_pfield = dep(id="vis.pacer.waitField", enum="VIS_pacerWaitField", kind="FieldFrom", module=0, useFirst=first,
+                   useCount=len(field_uses), flags="0", hint=VIS_PACER_FIELD)
+    levers.append(("ViewProfilePacer", "view profile pacer wait", [d_wait, d_caller, d_call, d_pstatic, d_pfield]))
+
+    # Low-power pacer: the Main-thread pacer loop's four PAUSEs become `call [slot]; nop`. The loop function by its
+    # head and masked hash with those 8 bytes masked (an earlier payload's patch keeps it verified; the install
+    # accepts there only the four PAUSEs or its own patch), the site by the exact bytes around it inside it.
+    lfn = next(b for b, e in vis.fns.items() if b <= VIS_PACER_SITE < e)
+    if vis.img[VIS_PACER_SITE:VIS_PACER_SITE + 8] != b"\xf3\x90" * 4:
+        sys.exit("pacer loop: no four PAUSEs at the site")
+    lp = sig_of(vis, "VIS_pacerLoop", lfn, [(VIS_PACER_SITE - lfn, 8, K_EXTRACT, 0)])
+    d_loop = dep(id="vis.pacer.loop", enum="VIS_pacerLoop", kind="FunctionByPattern", module=0,
+                 pattern=pat_text(head_pattern(vis, sigs[lp])), patOffset=0, sig=lp, flags="kWrite", hint=lfn)
+    sitep = list(vis.img[VIS_PACER_SITE - 9:VIS_PACER_SITE]) + [None] * 8 + list(vis.img[VIS_PACER_SITE + 8:VIS_PACER_SITE + 13])
+    if vis.count(sitep, lfn, vis.fns[lfn]) != [VIS_PACER_SITE - 9]:
+        sys.exit("pacer loop site: not unique inside its function")
+    d_site = dep(id="vis.pacer.loopSite", enum="VIS_pacerLoopSite", kind="CallSiteIn", module=0, parent=d_loop,
+                 pattern=pat_text(sitep), patOffset=9, callee=-1, calleeAt=0, flags="kWrite", minCount=1,
+                 hint=VIS_PACER_SITE)
+    levers.append(("LowPowerPacer", "low-power pacer", [d_loop, d_site]))
 
     # ---- GraphicsCore: cascade cache's parseShadowMap through its SceneRender vtable -------------------------
     name, col = gc.col(GC_PARSE_VT)
