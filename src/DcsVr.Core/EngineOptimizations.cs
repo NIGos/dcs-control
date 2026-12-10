@@ -210,7 +210,7 @@ public static class EngineOptimizations
     private static readonly (string Prefix, string Name)[] StatusParts = [("chain fast", "Faster terrain and shader paths (terrain)"), ("shader fast", "Faster terrain and shader paths (shaders)"),
         ("early shaders", "Skip unused effects"), ("water skip", "Skip hidden water"), ("billboard spread", "Faster distant trees"), ("billboard pack", "Packed distant trees"), ("asub grid", "Faster object culling")];
 
-    private static readonly (string Key, string Name)[] CpuOptKeys = [("zlib", "Faster asset decompression"), ("terrain", "Faster terrain lookups"),
+    private static readonly (string Key, string Name)[] CpuOptKeys = [("zlib", "Faster asset decompression"), ("terrain", "Alternative terrain lookup"),
         ("route", "Faster ground vehicle routes"), ("pacer", "Low-power frame pacing (AMD)"), ("sound", "Reduce sound update frequency")];
 
     /// <summary>The CPU optimizations at the last DCS start, from Scripts\DcsQvCull\cpu-opt\DcsCpuOpt.log

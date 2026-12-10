@@ -1011,7 +1011,7 @@ function buildFields() {
   // With or without Engine Optimizations (VrProfile.UsesCpuOpt): the module is installed for them alone too.
   field(cpuOpt,'engineCpuOptInflate','Faster asset decompression','Speeds up decompression for supported texture and model archives. The output is unchanged.',
     'toggle');
-  field(cpuOpt,'engineCpuOptTerrain','Faster terrain lookups',['Builds a lookup from the current terrain data.', 'Available on DCS 2.9.32 and 2.9.33 for Steam.'],
+  field(cpuOpt,'engineCpuOptTerrain','Alternative terrain lookup',["Uses its own terrain lookup instead of DCS's. Slower than DCS's own in testing.", 'Available on DCS 2.9.32 and 2.9.33 for Steam.'],
     'toggle');
   field(cpuOpt,'engineCpuOptGroundRoutes','Faster ground vehicle routes',['Optimizes route searches for moving ground vehicles.', 'Available on DCS 2.9.32 and 2.9.33 for Steam.'],
     'toggle');

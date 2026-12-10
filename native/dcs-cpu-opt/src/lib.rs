@@ -2110,7 +2110,14 @@ fn read_config() -> Config {
     let dll_dir = self_dll_dir();
     let ini_path = dll_dir.join("DcsCpuOpt.ini");
     let log_path = dll_dir.join("DcsCpuOpt.log");
+    let text = fs::read_to_string(&ini_path).ok();
+    let env_mode = std::env::var("DCSC_CPU_OPT_TERRAIN_MODE").ok();
+    parse_config(text.as_deref(), env_mode.as_deref(), ini_path, log_path)
+}
 
+/// The Config from DcsCpuOpt.ini's text (None: no ini). Every hook is off unless the ini turns it on; the terrain
+/// lookup too (TerrainLookupOpt=1 measured slower than DCS's own lookup in the 2026-12-10 A/B, so it stays opt-in).
+fn parse_config(text: Option<&str>, env_mode: Option<&str>, ini_path: PathBuf, log_path: PathBuf) -> Config {
     let mut enabled = false;
     let mut sound_cull = false;
     let mut mode = CullMode::Cull60;
@@ -2124,7 +2131,7 @@ fn read_config() -> Config {
     let mut transport_route_opt = false;
     let mut zlib_inflate_opt = false;
 
-    if let Ok(text) = fs::read_to_string(&ini_path) {
+    if let Some(text) = text {
         for raw in text.lines() {
             let line = raw.trim();
             if line.is_empty() || line.starts_with(';') || line.starts_with('#') || line.starts_with('[') {
@@ -2193,8 +2200,7 @@ fn read_config() -> Config {
         .next_power_of_two()
         .min(64);
     let cull_mask = (div - 1) as i32;
-    let env_mode = std::env::var("DCSC_CPU_OPT_TERRAIN_MODE").ok();
-    let (terrain_lookup_opt, terrain_mode_from_env) = terrain_mode_with_env(terrain_lookup_opt, env_mode.as_deref());
+    let (terrain_lookup_opt, terrain_mode_from_env) = terrain_mode_with_env(terrain_lookup_opt, env_mode);
 
     Config {
         enabled,
@@ -3820,6 +3826,21 @@ mod tests {
         assert_eq!(terrain_mode_with_env(1, Some("0")), (1, false));
         assert_eq!(terrain_mode_with_env(0, Some("2")), (0, false));
         assert_eq!(terrain_mode_with_env(0, Some("1")), (0, false));
+    }
+
+    #[test]
+    fn terrain_lookup_off_unless_ini_turns_it_on() {
+        let cfg = |text: Option<&str>, env: Option<&str>| {
+            parse_config(text, env, PathBuf::from("DcsCpuOpt.ini"), PathBuf::from("DcsCpuOpt.log")).terrain_lookup_opt
+        };
+        // no ini, an ini without the key, and the app's ini with the option off: the hook is not installed
+        assert_eq!(cfg(None, None), 0);
+        assert_eq!(cfg(None, Some("1")), 0);
+        assert_eq!(cfg(Some("[DcsCpuOpt]\nEnabled=1\nZlibInflateOpt=1\nTransportRouteOpt=1\n"), None), 0);
+        assert_eq!(cfg(Some("[DcsCpuOpt]\nEnabled=1\nTerrainLookupOpt=0\n"), Some("2")), 0);
+        // opt-in stays available, and mode 2 (measure only) with it
+        assert_eq!(cfg(Some("[DcsCpuOpt]\nEnabled=1\nTerrainLookupOpt=1\n"), None), 1);
+        assert_eq!(cfg(Some("[DcsCpuOpt]\nTerrainLookupOpt=2\n"), None), 2);
     }
 
     // A fake ITerrainContext for the mode-2 path: this+8 = provider, provider's vtable slots 0x178 / 0xd0 return the

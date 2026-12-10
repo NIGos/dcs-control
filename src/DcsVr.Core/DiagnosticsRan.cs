@@ -211,7 +211,7 @@ public static partial class Diagnostics
             engineOn == true && (flight?.Engine is { On: 0 } || flight?.Engine is null && engine?.State is "not-installed" or "waiting")));
 
         // CPU optimizations (DcsCpuOpt.log).
-        var cpuWanted = p is null ? null : new[] { (p.EngineCpuOptInflate, "Faster asset decompression"), (p.EngineCpuOptTerrain, "Faster terrain lookups"),
+        var cpuWanted = p is null ? null : new[] { (p.EngineCpuOptInflate, "Faster asset decompression"), (p.EngineCpuOptTerrain, "Alternative terrain lookup"),
             (p.EngineCpuOptGroundRoutes, "ground routes"), (p.EngineCpuOptLowPowerPacer, "low-power pacer"), (p.UsesCpuOptSoundCull, "sound culling") }.Where(x => x.Item1).Select(x => x.Item2).ToList();
         var cpuParts = engine?.CpuOpt ?? [];
         rows.Add(new("CPU optimizations", cpuWanted is null ? noProfile : cpuWanted.Count == 0 ? "off" : string.Join(", ", cpuWanted),

@@ -2546,6 +2546,16 @@ Test("Disabled experimental CPU settings stay out of saved profiles and still ap
     var selected = profile with { EngineCpuOptInflate = true, EngineCpuOptSoundCull = true };
     Require(JsonData.Deserialize<VrProfile>(JsonData.Serialize(selected)) == selected, "selected options round-trip");
 });
+Test("The CPU optimizations' terrain lookup is off unless chosen (2026-12-10 A/B: slower than DCS's own)", () =>
+{
+    Require(!new VrProfile().EngineCpuOptTerrain, "new profile");
+    Require(ProfilePresets.All.All(p => !p.EngineCpuOptTerrain), "no preset turns it on");
+    var profile = JsonData.Deserialize<VrProfile>("{\"schemaVersion\":1,\"engineOptimizations\":true,\"engineCpuOptInflate\":true,\"engineCpuOptGroundRoutes\":true}");
+    Require(!profile.EngineCpuOptTerrain && profile.UsesCpuOpt, "a profile with the other CPU options");
+    var ini = ConfigurationWriters.CpuOpt(profile);
+    Require(ini.Contains("TerrainLookupOpt=0\n", StringComparison.Ordinal) && ini.Contains("ZlibInflateOpt=1\n", StringComparison.Ordinal), ini);
+    Require(ConfigurationWriters.CpuOpt(profile with { EngineCpuOptTerrain = true }).Contains("TerrainLookupOpt=1\n", StringComparison.Ordinal), "still available as an opt-in");
+});
 Test("Experimental CPU options deploy independently, leave DCS files alone, and restore", () =>
 {
     var exe = Make("cpu-opt/bin/DCS.exe", "fixture");
@@ -6314,7 +6324,7 @@ Test("The Engine page shows each CPU optimization as DcsCpuOpt.log started it, a
     Require(parts.Single(p => p.Name == "Reduce sound update frequency") is { State: "on", Reason: null }, "sound on");
     Require(parts.Single(p => p.Name == "Low-power frame pacing (AMD)") is { State: "off", Reason: "needs an AMD CPU" }, "pacer on an Intel CPU");
     Require(parts.Single(p => p.Name == "Faster ground vehicle routes") is { State: "off", UnknownBuild: true }, "route on another DCS build");
-    Require(parts.Single(p => p.Name == "Faster terrain lookups") is { State: "off", UnknownBuild: false } terrain && terrain.Reason!.Contains("another program", StringComparison.Ordinal), "the deferred terrain part, refused later");
+    Require(parts.Single(p => p.Name == "Alternative terrain lookup") is { State: "off", UnknownBuild: false } terrain && terrain.Reason!.Contains("another program", StringComparison.Ordinal), "the deferred terrain part, refused later");
     // A refusal reads the same whether the module appends ", thread_id=N, status=0x..." to every reason (older) or only to
     // the thread-related ones (newer): the suffix is dropped, the mapping kept.
     foreach (var (reason, shown) in new[] {
@@ -6465,7 +6475,7 @@ Test("The Engine page reads a real DCS 2.9.32 module log and CPU optimization lo
         string.Join(" | ", refused.Select(p => p.Name + "=" + p.State + " " + p.Reason)));
     var deferred = Parts(head + "sound=disabled mode=cull60 max_hz=60 cull_div=16 safe_margin_m=2000 log_interval_s=30 pacer=no_monitorx terrain=deferred route=deferred zlib=deferred",
         "event=terrain_init flat_hash@0x15870(ins=0x105f0)", "event=zlib_init skip(unverified_dcs_build)");
-    Require(deferred.Single(p => p.Name == "Faster terrain lookups").State == "on" && deferred.Single(p => p.Name == "Faster ground vehicle routes").State == "waiting"
+    Require(deferred.Single(p => p.Name == "Alternative terrain lookup").State == "on" && deferred.Single(p => p.Name == "Faster ground vehicle routes").State == "waiting"
         && deferred.Single(p => p.Name == "Faster asset decompression") is { State: "off", UnknownBuild: true } && deferred.Single(p => p.Name == "Low-power frame pacing (AMD)").Reason == "needs an AMD CPU",
         string.Join(" | ", deferred.Select(p => p.Name + "=" + p.State + " " + p.Reason)));
     var status2 = EngineOptimizations.Read(options, null, false);
