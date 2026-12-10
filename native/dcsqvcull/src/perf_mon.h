@@ -1065,18 +1065,20 @@ void TreesByLimitTick(const Sec& s) {
     g_treesPinnedWas = pinned ? 1 : 0;
   }
   const uint32_t ev = g_missionEvents.load(std::memory_order_acquire);
+  const bool missionEvent = ev != g_treesMissionSeen;
   const bool frozen = g_perceptionOnly.load() || g_engineOff.load() || g_benchRunningFlag.load() ||
-                      g_cfg.billboardVbSpread == 0 || ev != g_treesMissionSeen;
+                      g_cfg.billboardVbSpread == 0 || missionEvent;
   g_treesMissionSeen = ev;
   if (c.mode != g_treesModeWas) {
     if (c.mode != treelim::kOff)
-      Log("trees by limit: %s ([D3D] TreesByLimit=%d): distant trees stock after %d s with the render thread >= %d%% "
-          "of the deciding frame and at least %.1f ms above the GPU per frame (the switch's own shift %.1f ms + margin "
-          "%.1f ms); back on after %d s with the GPU within %.1f ms of it or "
-          "the render thread (with the trees' %.1f ms) below %d%%; at least %d s between switches",
-          c.mode == treelim::kOn ? "on" : "observe only", c.mode, c.needSec, c.renderPct,
-          c.gpuCostMs + c.rtCostMs + c.marginMs, c.gpuCostMs + c.rtCostMs, c.marginMs, c.needSec, c.marginMs / 2,
-          c.rtCostMs, c.renderPct - 10, c.dwellSec);
+      Log("trees by limit: %s ([D3D] TreesByLimit=%d): judged on the means of the last %d s (at least %d of them "
+          "judged): distant trees stock with the render thread >= %d%% "
+          "of the deciding frame and at least %.2f ms above the GPU per frame (the switch's own shift %.2f ms + margin "
+          "%.2f ms); back on with the GPU within %.2f ms of it or "
+          "the render thread (with the trees' %.2f ms) below %d%%; at least %d s between switches",
+          c.mode == treelim::kOn ? "on" : "observe only", c.mode, treelim::WindowSec(c.needSec),
+          treelim::MinValid(treelim::WindowSec(c.needSec)), c.renderPct, c.gpuCostMs + c.rtCostMs + c.marginMs,
+          c.gpuCostMs + c.rtCostMs, c.marginMs, c.marginMs / 2, c.rtCostMs, c.renderPct - 10, c.dwellSec);
     else
       Log("trees by limit: off ([D3D] TreesByLimit=0): the distant trees follow their own keys");
     g_treesModeWas = c.mode;
@@ -1085,7 +1087,10 @@ void TreesByLimitTick(const Sec& s) {
   }
   if (frozen || c.mode == treelim::kOff) {
     if (g_trees.stock && c.mode == treelim::kOn) Log("trees by limit: distant trees back on (mission event, kill switch, benchmark or the spread off)");
-    g_trees.Reset();
+    if (missionEvent)
+      g_trees.Settle(s.t);  // the first kSettleSec seconds of a mission are not judged
+    else
+      g_trees.Reset();
     g_treesStock.store(false, std::memory_order_relaxed);
     return;
   }

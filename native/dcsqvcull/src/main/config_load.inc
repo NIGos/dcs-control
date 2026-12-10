@@ -638,7 +638,7 @@ void LoadConfig(bool initial) {
     c.treesByLimitRenderPct = clampInt(L"D3D", L"TreesByLimitRenderPct", 85, 10, 200);
     c.treesByLimitPinnedGpuMs = (std::max)(0.0, (std::min)(20.0, ReadDouble(L"D3D", L"TreesByLimitPinnedGpuMs", 1.0, ini)));
     c.treesByLimitPinnedRtMs = (std::max)(0.0, (std::min)(20.0, ReadDouble(L"D3D", L"TreesByLimitPinnedRtMs", 0.5, ini)));
-    c.treesByLimitPinnedMarginMs = (std::max)(0.0, (std::min)(20.0, ReadDouble(L"D3D", L"TreesByLimitPinnedMarginMs", 0.5, ini)));
+    c.treesByLimitPinnedMarginMs = (std::max)(0.0, (std::min)(20.0, ReadDouble(L"D3D", L"TreesByLimitPinnedMarginMs", 0.25, ini)));
     c.billboardPrefilterCache = clampInt(L"D3D", L"BillboardPrefilterCache", 0, 0, 1);  // R2 (vb_spread.h)
     // VB pinned at creation (vb_pin.h); read raw so a value out of 0..2 is logged as refused there
     c.billboardPinAtCreation = static_cast<int>(GetPrivateProfileIntW(L"D3D", L"BillboardPinAtCreation", 0, ini.c_str()));

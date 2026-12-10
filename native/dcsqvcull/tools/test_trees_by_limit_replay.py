@@ -99,6 +99,70 @@ def test_pilot_flight_closed_loop():
         assert s.switches <= old.switches and s.switches == 2, (rte, ge, s.switches, old.switches)
 
 
+PIN = tr.Rule(gpu_cost=1.0, rt_cost=0.5, margin=0.25)
+
+
+def scatter(t0, n, gpus, step=2):
+    # 2-s perf lines at 50 fps (20 ms frame), render thread 97 % = 19.4 ms, the adapter's GPU cycling through gpus
+    return [line(t0 + step * i, 50.0, 19.9, 22.0, 97, gpus[i % len(gpus)], 70) for i in range(n)]
+
+
+def test_window_enters_where_streak_never_did():
+    # r10 vbgate 20261210-0900 vg_cpu: G scatters around the entry (here 1.4 / 1.8 / 2.0 / 1.6 / 2.6 ms, mean 1.88):
+    # never 10 s in a row at the pinned entry (1.75), but the 10-s mean is: one switch, held on the pinned effect.
+    lines = scatter(8 * 3600, 300, [90, 88, 87, 89, 84])
+    s, judged, stock = run(lines, "--apply-effect", rule=PIN, rt_effect=0.48, gpu_effect=0.98)
+    assert s.switches == 1 and s.stock and s.own == 0 and stock > 0.95 * judged, (s.switches, s.events)
+    old = tr.Rule(gpu_cost=1.0, rt_cost=0.5, margin=0.25, streak=True)
+    s, _, _ = run(lines, "--apply-effect", rule=old, rt_effect=0.48, gpu_effect=0.98)
+    assert s.switches == 0, s.events
+    # 0.2 ms lower (mean 1.68 < 1.75): never.
+    s, _, _ = run(scatter(8 * 3600, 300, [91, 89, 88, 90, 85]), "--apply-effect", rule=PIN, rt_effect=0.48, gpu_effect=0.98)
+    assert s.switches == 0, s.events
+
+
+def test_window_needs_8_of_10_judged():
+    # 2-s lines; every fifth line under 10 fps (unjudged): 8 of 10 judged, still decides. Every other line (from an
+    # unjudged first line, replayed as 10 s): never.
+    lines = []
+    for i in range(100):
+        fps = 5.0 if i % 5 == 4 else 50.0
+        lines.append(line(8 * 3600 + 2 * i, fps, 19.9, 22.0, 97, 84, 70))
+    s, _, _ = run(lines, rule=PIN)
+    assert s.switches == 1 and s.stock, s.events
+    lines = [line(8 * 3600 + 2 * i, 50.0 if i % 2 else 5.0, 19.9, 22.0, 97, 84, 70) for i in range(100)]
+    s, _, _ = run(lines, rule=PIN)
+    assert s.switches == 0, s.events
+
+
+def mode_line(t, what):
+    hh, rem = divmod(t, 3600)
+    return f"{hh:02d}:{rem // 60:02d}:{rem % 60:02d}.000 trees by limit: {what} ([D3D] TreesByLimit=x): ..."
+
+
+def test_mode_blocks():
+    # A live-reload A/B: rule off, on 120 s, off 120 s, on 120 s. Only the on blocks are judged; off resets.
+    t0 = 8 * 3600
+    lines = scatter(t0, 60, [84])
+    lines += [mode_line(t0 + 119, "on")] + scatter(t0 + 120, 60, [84])
+    lines += [mode_line(t0 + 239, "off")] + scatter(t0 + 240, 60, [84])
+    lines += [mode_line(t0 + 359, "on")] + scatter(t0 + 360, 60, [84])
+    s, judged, stock = run(lines, rule=PIN)
+    assert len(s.blocks) == 2 and all(b[3] == 1 and b[2] > 0 for b in s.blocks.values()), s.blocks
+    assert judged == 240 and s.switches == 2, (judged, s.switches)
+    # Without mode lines (--all) the whole flight is one block.
+    with tempfile.NamedTemporaryFile("w", suffix=".log", delete=False, encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")
+        name = f.name
+    try:
+        with open(name, encoding="utf-8") as fh:
+            w = tr.parse(fh, 90, follow_modes=False)
+    finally:
+        os.unlink(name)
+    s, judged, _ = tr.replay(w, PIN, False)
+    assert len(s.blocks) == 1 and judged == 488 and s.switches == 1, (s.blocks, judged, s.switches)
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):

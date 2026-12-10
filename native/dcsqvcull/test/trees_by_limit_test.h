@@ -75,17 +75,17 @@ void ClosedLoop() {
 // r10 vbpin gate (PinnedCosts): the readings of run 20261209-1605 vbpin_p (heavy_germany_f4, DLSS off, FG off; per-block
 // means from its perf lines): pinned with the spread + packing on, render thread 19.23 ms, adapter GPU 16.72 ms, frame
 // 19.82 ms; pinned without the hook (BillboardPack 0), 18.75 / 17.70 / 19.32 ms (effect RT -0.48, GPU +0.98).
-// The scene's seconds scatter around G = 2.5 (p10 2.12, p90 3.08): the pinned set enters at G >= 2.0 (shift 1.5 +
-// margin 0.5), so the block mean (G 2.51) enters; the unpinned set (3.0 + 1.0) never does.
+// The scene's seconds scatter around G = 2.5 (p10 2.12, p90 3.08): the pinned set enters at G >= 1.75 (shift 1.5 +
+// margin 0.25 since the r10 vbgate fix), so the block mean (G 2.51) enters; the unpinned set (3.0 + 1.0) never does.
 void Pinned() {
   Rule base;
   base.mode = kOn;
-  const Rule pin = treelim::PinnedCosts(base, true, 1.0, 0.5, 0.5);
+  const Rule pin = treelim::PinnedCosts(base, true, 1.0, 0.5, 0.25);
   Check(pin.pinned && std::fabs(pin.gpuCostMs - 1.0) < 1e-9 && std::fabs(pin.rtCostMs - 0.5) < 1e-9 &&
-            std::fabs(pin.marginMs - 0.5) < 1e-9 && std::fabs(treelim::Shift(pin) - 1.5) < 1e-9 &&
+            std::fabs(pin.marginMs - 0.25) < 1e-9 && std::fabs(treelim::Shift(pin) - 1.5) < 1e-9 &&
             pin.needSec == base.needSec && pin.dwellSec == base.dwellSec && pin.renderPct == base.renderPct,
         "trees by limit pinned: PinnedCosts swaps the costs and the margin only (shift 1.5 ms), the rest as configured");
-  const Rule unp = treelim::PinnedCosts(base, false, 1.0, 0.5, 0.5);
+  const Rule unp = treelim::PinnedCosts(base, false, 1.0, 0.5, 0.25);
   Check(!unp.pinned && unp.gpuCostMs == base.gpuCostMs && unp.rtCostMs == base.rtCostMs && unp.marginMs == base.marginMs,
         "trees by limit pinned: not covered: the configured (unpinned) costs and margin");
   const Input on = Sec(19.23, 16.72, 19.82);       // G 2.51: hook on (vbpin_p OFF state, block mean)
@@ -103,9 +103,9 @@ void Pinned() {
   Check(p.stock && ev == kToStock, "trees by limit pinned: 10 seconds of the vbpin_p reading: stock (pin without the hook)");
   for (int i = 0; i < 1200; ++i) Step(p, pin, p.stock ? stockMean : on, t += 1);
   Check(p.stock && p.switches == 1 && p.bounces == 0, "trees by limit pinned: the measured stock reading is held 20 min");
-  // Closed loop over the pinned effect range (real shift 1.2-1.7 ms, below shift + margin / 2 = 1.75): a scene just
+  // Closed loop over the pinned effect range (real shift 1.2-1.6 ms, below shift + margin / 2 = 1.625; measured 1.46): a scene just
   // above the entry switches once and never bounces from its own effect.
-  const double effects[][2] = {{0.48, 0.98}, {0.4, 0.8}, {0.5, 1.2}, {0.4, 1.3}};
+  const double effects[][2] = {{0.48, 0.98}, {0.4, 0.8}, {0.5, 1.1}, {0.4, 1.2}};
   for (const auto& e : effects) {
     for (const double gOn : {treelim::Shift(pin) + pin.marginMs + 0.01, treelim::Shift(pin) + pin.marginMs + 1.0}) {
       State s;
@@ -119,6 +119,26 @@ void Pinned() {
       Check(s.switches == 1 && s.stock && s.bounces == 0, what);
     }
   }
+  // r10 vbgate 20261210-0900 vg_cpu: the adapter's G scatters p10 1.39 / p50 1.86 / p90 2.56 ms (about 1 ms of other
+  // processes' GPU work). A 10-s cycle with those spreads (mean 1.857 ms): never 10 seconds in a row at the entry, so the
+  // streak rule never entered; the window's mean does, once, and holds on the measured effect (stock mean 0.40 ms).
+  const double scatter[10] = {1.39, 1.6, 1.86, 1.86, 2.1, 2.56, 1.5, 1.9, 2.2, 1.6};
+  State w;
+  t = 0;
+  for (int i = 0; i < 1200; ++i) {
+    const double gOn = scatter[i % 10], gpuOn = 17.5, rtOn = gpuOn + gOn, frame = rtOn + 0.5;
+    Step(w, pin, w.stock ? Sec(rtOn - 0.48, gpuOn + 0.98, frame - 0.48) : Sec(rtOn, gpuOn, frame), t += 1);
+  }
+  Check(w.stock && w.switches == 1 && w.bounces == 0 && w.lastChange == 10,
+        "trees by limit pinned: vg_cpu scatter (G p10 1.39, p50 1.86): stock at the 10th second, held 20 min");
+  // The same scatter 0.3 ms lower (mean 1.557 < 1.75): never.
+  State w2;
+  t = 0;
+  for (int i = 0; i < 1200; ++i) {
+    const double gOn = scatter[i % 10] - 0.3, gpuOn = 17.5, rtOn = gpuOn + gOn;
+    Step(w2, pin, Sec(rtOn, gpuOn, rtOn + 0.5), t += 1);
+  }
+  Check(w2.switches == 0, "trees by limit pinned: the scatter 0.3 ms lower (mean below the entry): never stock");
   // GPU-bound (DLSS on, factorial 20261209-0958: GPU at or above the render thread) and the FG 3X ramp (k2trees
   // 20261209-1038: render thread 21.2 ms, DCS's GPU 32.7 ms against the 22.2 ms budget): never stock.
   State g;
@@ -126,7 +146,7 @@ void Pinned() {
   for (int i = 0; i < 600; ++i) Step(g, pin, Sec(20.5, 20.9, 21.5), t += 1);
   for (int i = 0; i < 600; ++i) Step(g, pin, Sec(21.2, 32.7, 22.2), t += 1);
   Check(!g.stock && g.switches == 0, "trees by limit pinned: GPU-bound (DLSS on) and FG 3X readings: never stock");
-  // The scene turns GPU-bound while stock: back on, and held on (G 1.2 < the 2.0 entry).
+  // The scene turns GPU-bound while stock: back on, and held on (G 1.2 < the 1.75 entry).
   State b;
   t = 0;
   for (int i = 0; i < 10; ++i) Step(b, pin, on, t += 1);
@@ -147,27 +167,45 @@ void Pure() {
   int ev = 0;
   double t = 0;
   for (int i = 0; i < 9; ++i) ev |= Step(s, c, kRamp, t += 1);
-  Check(ev == 0 && !s.stock && s.streak == 9, "trees by limit: 9 render-bound seconds: no switch yet (needSec 10)");
+  Check(ev == 0 && !s.stock && s.n == 9, "trees by limit: 9 render-bound seconds: no switch yet (window 10 s)");
   Check(Step(s, c, kRamp, t += 1) == kToStock && s.stock && HoldsStock(s, c),
         "trees by limit: the 10th render-bound second with the GPU 5.7 ms below: trees stock");
   ev = 0;
   for (int i = 0; i < 120; ++i) ev |= Step(s, c, kRampStock, t += 1);
   Check(ev == 0 && s.stock, "trees by limit: stock with the render thread still limiting: held (no flapping)");
-  // The scene turns GPU-bound: back on after needSec seconds (dwell long passed).
-  for (int i = 0; i < 9; ++i) ev |= Step(s, c, kForest, t += 1);
-  Check(ev == 0 && s.stock, "trees by limit: 9 GPU-bound seconds: still stock");
-  Check(Step(s, c, kForest, t += 1) == kToOn && !s.stock, "trees by limit: the 10th GPU-bound second: trees back on");
+  // The scene turns GPU-bound: back on once the window's mean G (stock 3.4 ms, forest -7.5 ms) falls to margin / 2
+  // (dwell long passed): 2 forest seconds in 10 leave 1.22 ms, 3 leave 0.13 ms.
+  for (int i = 0; i < 2; ++i) ev |= Step(s, c, kForest, t += 1);
+  Check(ev == 0 && s.stock, "trees by limit: 2 GPU-bound seconds in the window: still stock");
+  Check(Step(s, c, kForest, t += 1) == kToOn && !s.stock, "trees by limit: the 3rd GPU-bound second: trees back on");
   Check(s.switches == 2 && s.bounces == 0 && s.dwell == c.dwellSec, "trees by limit: two switches, no bounce");
 
-  // A broken streak: an invalid or a non-qualifying second restarts the count.
+  // The window (r10 vbgate fix): the means of the last 10 s with at least 8 of them judged, not 10 in a row.
   State b;
   t = 0;
   for (int i = 0; i < 9; ++i) Step(b, c, kRamp, t += 1);
-  Step(b, c, Input(), t += 1);
-  for (int i = 0; i < 9; ++i) Step(b, c, kRamp, t += 1);
-  Check(!b.stock && b.streak == 9, "trees by limit: a second without a reading restarts the streak");
-  Step(b, c, Sec(29.4, 27.0, 33.3), t += 1);  // GPU only 2.4 ms below: not enough room for the trees' 2 ms + 1 ms
-  Check(!b.stock && b.streak == 0, "trees by limit: GPU without room for the stock trees: no switch, streak reset");
+  Check(Step(b, c, Input(), t += 1) == kToStock && b.stock && b.lastValid == 9 && b.lastWindow == 10,
+        "trees by limit: one second without a reading in the window: 9 of 10 judged, stock at the 10th second");
+  State b3;
+  t = 0;
+  ev = 0;
+  for (int i = 0; i < 7; ++i) ev |= Step(b3, c, kRamp, t += 1);
+  for (int i = 0; i < 3; ++i) ev |= Step(b3, c, Input(), t += 1);
+  for (int i = 0; i < 7; ++i) ev |= Step(b3, c, kRamp, t += 1);  // t 17: the window still holds the 3 unjudged
+  Check(ev == 0 && !b3.stock, "trees by limit: 3 unjudged seconds in the window (7 of 10 judged): no decision");
+  Check(Step(b3, c, kRamp, t += 1) == kToStock && b3.lastValid == 8,
+        "trees by limit: the first unjudged second leaves the window (8 of 10): stock");
+  State b1;
+  t = 0;
+  ev = 0;
+  for (int i = 0; i < 9; ++i) ev |= Step(b1, c, kRamp, t += 1);
+  // One second with the GPU only 2.4 ms below (no room for the trees' 2 + 1 ms) in a window of 5.7 ms: mean 5.37.
+  ev |= Step(b1, c, Sec(29.4, 27.0, 33.3), t += 1);
+  Check(ev == kToStock && b1.stock, "trees by limit: one second without room in a window with room: the mean decides, stock");
+  State b0;
+  t = 0;
+  for (int i = 0; i < 60; ++i) Step(b0, c, Sec(29.4, 27.0, 33.3), t += 1);
+  Check(!b0.stock && b0.switches == 0, "trees by limit: GPU without room for the stock trees: no switch");
   // Render thread with room (busy below 85 % of the deciding frame): no switch even with a GPU far below.
   State r;
   t = 0;
@@ -181,9 +219,29 @@ void Pure() {
     in.fps = 4.7;
     Step(l, c, in, t += 1);
   }
-  Check(!l.stock && l.streak == 0, "trees by limit: seconds under 10 fps (loading) are not judged");
+  Check(!l.stock && l.switches == 0 && l.lastValid == 0, "trees by limit: seconds under 10 fps (loading) are not judged");
   for (int i = 0; i < 30; ++i) Step(l, c, Sec(80.2, 20.8, 22.2), t += 1);
-  Check(!l.stock && l.streak == 0, "trees by limit: a render thread over two deciding frames (a stall) is not judged");
+  Check(!l.stock && l.switches == 0 && l.lastValid == 0,
+        "trees by limit: a render thread over two deciding frames (a stall) is not judged");
+  // A mission start (Settle): the vg_fg start (render thread 38.6 ms against a 26.5 ms GPU for 2 s, then G -2.4 ms,
+  // then the FG ramp's G 2.9-5.4 ms) is not judged for 30 s; the same window later would be.
+  State st;
+  st.Settle(0);
+  t = 0;
+  ev = 0;
+  for (int i = 0; i < 30; ++i) ev |= Step(st, c, kRamp, t += 1);
+  Check(ev == 0 && !st.stock && st.lastValid == 0, "trees by limit: the 30 s after a mission event are not judged");
+  for (int i = 0; i < 10; ++i) ev |= Step(st, c, kRamp, t += 1);
+  Check(ev == kToStock && st.lastChange == 38 && st.lastValid == 8,
+        "trees by limit: judged again from second 31: stock at second 38 (8 of the last 10 judged)");
+  // Two stall seconds inside a render-bound window are left out of the means (8 of 10 judged): stock.
+  State l2;
+  t = 0;
+  ev = 0;
+  for (int i = 0; i < 8; ++i) ev |= Step(l2, c, kRamp, t += 1);
+  for (int i = 0; i < 2; ++i) ev |= Step(l2, c, Sec(80.2, 20.8, 22.2), t += 1);
+  Check(ev == kToStock && l2.stock && std::fabs(l2.lastRt - 29.4) < 1e-3,
+        "trees by limit: stall seconds in the window are not in the means");
 
   // Dwell and bounce: switch, back after the dwell, again: the dwell doubles, then halves back after a calm switch.
   State d;
@@ -256,9 +314,21 @@ void Wiring() {
   s.t = 131;
   perfmon::TreesByLimitTick(s);
   Check(!perfmon::g_treesStock.load(), "trees by limit wiring: a mission event puts the trees back on");
+  // The mission's first kSettleSec (30) seconds are not judged: render-bound seconds 132..161 switch nothing.
+  for (int i = 0; i < 30; ++i) {
+    s.t = 132 + i;
+    perfmon::TreesByLimitTick(s);
+  }
+  Check(!perfmon::g_treesStock.load() && perfmon::g_trees.switches == 0 && perfmon::g_trees.lastValid == 0,
+        "trees by limit wiring: 30 s after a mission event: nothing judged");
+  for (int i = 0; i < 10; ++i) {
+    s.t = 162 + i;
+    perfmon::TreesByLimitTick(s);
+  }
+  Check(perfmon::g_treesStock.load(), "trees by limit wiring: 10 judged seconds after the settle: stock");
   g_cfg.treesByLimit = 2;
   for (int i = 0; i < 12; ++i) {
-    s.t = 140 + i;
+    s.t = 180 + i;
     perfmon::TreesByLimitTick(s);
   }
   Check(!perfmon::g_treesStock.load() && perfmon::g_trees.stock,
@@ -266,7 +336,7 @@ void Wiring() {
   g_cfg.treesByLimit = 1;
   g_cfg.billboardVbSpread = 0;
   for (int i = 0; i < 12; ++i) {
-    s.t = 160 + i;
+    s.t = 200 + i;
     perfmon::TreesByLimitTick(s);
   }
   Check(!perfmon::g_treesStock.load() && !perfmon::g_trees.stock, "trees by limit wiring: spread key 0: nothing to switch");
@@ -318,9 +388,9 @@ void CheckKeys(const ::Config& c) {
   ::Config d;
   Check(d.treesByLimit == 0, "trees by limit keys: off by default");
   Check(std::fabs(c.treesByLimitPinnedGpuMs - 1.0) < 1e-9 && std::fabs(c.treesByLimitPinnedRtMs - 0.5) < 1e-9 &&
-            std::fabs(c.treesByLimitPinnedMarginMs - 0.5) < 1e-9 && std::fabs(d.treesByLimitPinnedGpuMs - 1.0) < 1e-9 &&
-            std::fabs(d.treesByLimitPinnedRtMs - 0.5) < 1e-9 && std::fabs(d.treesByLimitPinnedMarginMs - 0.5) < 1e-9,
-        "trees by limit keys: pinned costs default 1.0 / 0.5 ms, pinned margin 0.5 ms");
+            std::fabs(c.treesByLimitPinnedMarginMs - 0.25) < 1e-9 && std::fabs(d.treesByLimitPinnedGpuMs - 1.0) < 1e-9 &&
+            std::fabs(d.treesByLimitPinnedRtMs - 0.5) < 1e-9 && std::fabs(d.treesByLimitPinnedMarginMs - 0.25) < 1e-9,
+        "trees by limit keys: pinned costs default 1.0 / 0.5 ms, pinned margin 0.25 ms (r10 vbgate fix)");
 }
 
 void Run() {
