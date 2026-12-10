@@ -32,6 +32,21 @@
 // reading (menus, loading, fewer than 3 frames, unknown GPU share) breaks the streak. Mission events, the kill switch,
 // a benchmark and mode 0 put the trees back on and clear the state.
 // Kill path: TreesByLimit=0 (live reload), the engine kill switch, BillboardVbSpread=0.
+//
+// Pinned cost set (r10 vbpin gate, 2026-12-09): with [D3D] BillboardPinAtCreation=1 covering every billboard VB
+// (vb_pin.h CoversNow: each 720-byte VB already has a fast address), "stock" is no longer DCS's slow VB: it is the
+// pinned VB drawn without the spread's per-draw hook, so the only GPU the switch adds is the packing's saving (the
+// packing rides on that hook). Measured on that very contrast (run 20261209-1605 vbpin_p, heavy_germany_f4, DLSS off,
+// FG off, 12 ABBA pairs, BillboardPack 272 -> 0 with the pin fixed): DCS GPU +1.01 ms per frame (adapter +0.98),
+// render thread -0.48 ms, frame -0.50 ms (stock G = rt - GPU 1.05 ms, on G 2.51 ms: real shift 1.46 ms). The unpinned
+// defaults (2.0 + 1.0 = 3.0 ms shift + 1.0 margin) never let the rule switch there (replay: 0 switches). The pinned
+// set ([D3D] TreesByLimitPinnedGpuMs 1.0, TreesByLimitPinnedRtMs 0.5, TreesByLimitPinnedMarginMs 0.5: enter at G >=
+// 2.0 ms, back on at G <= 0.25 ms) enters within 10-20 s in 11 of that flight's 12 trees-on blocks (G p10 2.12, p50
+// 2.55) and holds (closed-loop replay: 1 switch, 99 % stock, no own-effect bounce for any real shift up to 1.75 ms =
+// shift + margin / 2), and still never switches in the DLSS-on factorial (20261209-0958) or the FG 3X ramp
+// (20261209-1038 k2trees). The smaller margin is safe only because the pinned stock state is cheap (no slow VB):
+// the unpinned set keeps its own. PinnedCosts below picks the set;
+// perf_mon.h passes the pin's coverage every second, and coverage lost while stock puts the trees back on at once.
 // Included from main.cpp after gov.h (pure: the offline tests drive it with synthetic seconds).
 #pragma once
 
@@ -57,6 +72,7 @@ struct Config {
   int needSec = 10;
   int dwellSec = 60;
   int renderPct = 85;
+  bool pinned = false;  // the pinned cost set is in use (PinnedCosts; the log line names it)
 };
 
 struct Input {
@@ -77,6 +93,14 @@ struct State {
   double lastRt = -1, lastGpu = -1, lastBudget = -1;  // the last judged second (for the log line)
   void Reset() { *this = State(); }
 };
+
+// The cost set the rule judges with: the configured (unpinned) costs and margin, or the pinned ones while every billboard VB is
+// pinned at creation (the stock state is then the pinned VB without the hook: only the packing's GPU saving is lost).
+inline Config PinnedCosts(Config c, bool pinned, double pinnedGpuMs, double pinnedRtMs, double pinnedMarginMs) {
+  c.pinned = pinned;
+  if (pinned) c.gpuCostMs = pinnedGpuMs, c.rtCostMs = pinnedRtMs, c.marginMs = pinnedMarginMs;
+  return c;
+}
 
 // How far a switch moves G = rtMs - gpuMs (down going stock, up going back on).
 inline double Shift(const Config& c) { return c.gpuCostMs + c.rtCostMs; }
@@ -126,11 +150,12 @@ inline void EventLine(char* out, size_t n, Event e, const State& s, const Config
   const int needSec = c.needSec < 1 ? 1 : c.needSec;
   snprintf(out, n,
            "trees by limit%s: render thread %.1f ms, GPU %.1f ms per frame (frame %.1f ms) for %d s -> %s "
-           "(switch %d, dwell now %.0f s%s; shift %.2f ms)",
+           "(switch %d, dwell now %.0f s%s; shift %.2f ms%s)",
            c.mode == kObserve ? " (observe only, nothing switched)" : "", s.lastRt, s.lastGpu, s.lastBudget, needSec,
            e == kToStock ? "distant trees stock (spread and packing off: the render thread limits, the GPU has room)"
                          : "distant trees back on (the GPU limits or the render thread has room)",
-           s.switches, s.dwell, s.lastBounce ? ", a bounce: dwell doubled" : "", Shift(c));
+           s.switches, s.dwell, s.lastBounce ? ", a bounce: dwell doubled" : "", Shift(c),
+           c.pinned ? ", billboard VBs pinned" : "");
 }
 
 }  // namespace treelim

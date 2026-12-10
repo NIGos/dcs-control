@@ -101,6 +101,8 @@ void TickEngineParts() {
   // One fallback (a VB without a fast address) and the spread is back at the next tick, exactly as today.
   const bool pinBypass = vbpin::SpreadBypass(vbpin::CoversNow(), vbCfg, pkCfg);
   vbpin::Tick(g_engineOff.load() ? 0 : g_cfg.billboardPinAtCreation, g_quadFrame.load(), pinBypass);
+  // r10 vbpin gate: N4 judges with the pinned cost set while every billboard VB is pinned (perf_mon.h TreesByLimitTick).
+  perfmon::g_treesPinned.store(vbpin::CoversNow(), std::memory_order_relaxed);
   const int vbNow = perfmon::g_treesStock.load(std::memory_order_relaxed) || pinBypass ? 0 : vbCfg;
   vbsp::g_sizeAssocWant.store(g_cfg.billboardPrefilterCache != 0 && !g_engineOff.load(), std::memory_order_relaxed);  // R2
   vbsp::Configure(g_engineOff.load() ? 0 : vbNow, g_cfg.billboardVbSpreadPasses,

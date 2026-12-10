@@ -392,6 +392,11 @@ struct Config {
   int treesByLimitSec = 10;          // [D3D] TreesByLimitSec: judged seconds in a row before a switch
   int treesByLimitDwellSec = 60;     // [D3D] TreesByLimitDwellSec: least seconds between switches (doubles on a bounce)
   int treesByLimitRenderPct = 85;    // [D3D] TreesByLimitRenderPct: render thread ms per frame, % of the deciding frame
+  // r10 vbpin gate: the costs while every billboard VB is pinned at creation (vb_pin.h CoversNow; stock = the pinned VB
+  // without the spread's hook, only the packing's GPU saving lost). Measured 20261209-1605 vbpin_p: GPU +1.0, RT -0.48.
+  double treesByLimitPinnedGpuMs = 1.0;  // [D3D] TreesByLimitPinnedGpuMs
+  double treesByLimitPinnedRtMs = 0.5;   // [D3D] TreesByLimitPinnedRtMs
+  double treesByLimitPinnedMarginMs = 0.5;  // [D3D] TreesByLimitPinnedMarginMs (the pinned stock state is cheap)
   // R2 (fable audit 2026-12-07, vb_spread.h): [D3D] BillboardPrefilterCache 1 = the prefilter's size cache 4-way,
   // 4096 slots (default 0: 512 direct-mapped slots). Exact (one-way); live.
   int billboardPrefilterCache = 0;
