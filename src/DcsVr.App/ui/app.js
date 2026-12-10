@@ -958,9 +958,9 @@ function buildFields() {
   // With or without Engine Optimizations (VrProfile.UsesCpuOpt): the module is installed for them alone too.
   field(cpuOpt,'engineCpuOptInflate','Faster asset decompression','Speeds up decompression for supported texture and model archives. The output is unchanged.',
     'toggle');
-  field(cpuOpt,'engineCpuOptTerrain','Faster terrain lookups',['Builds a lookup from the current terrain data.', 'Available on DCS 2.9.32.30490 for Steam. Other builds use the standard lookup.'],
+  field(cpuOpt,'engineCpuOptTerrain','Faster terrain lookups',['Builds a lookup from the current terrain data.', 'Available on DCS 2.9.32 and 2.9.33 for Steam.'],
     'toggle');
-  field(cpuOpt,'engineCpuOptGroundRoutes','Faster ground vehicle routes',['Optimizes route searches for moving ground vehicles.', 'Available on DCS 2.9.32.30490 for Steam. Other builds use the standard route search.'],
+  field(cpuOpt,'engineCpuOptGroundRoutes','Faster ground vehicle routes',['Optimizes route searches for moving ground vehicles.', 'Available on DCS 2.9.32 and 2.9.33 for Steam.'],
     'toggle');
   // AMD CPUs only (MONITORX): greyed out on another CPU, where it does nothing (state.gpu.amdCpu false; null: unknown).
   // A profile that has it on there (made on an AMD PC) can still switch it off; once off it is greyed out.
