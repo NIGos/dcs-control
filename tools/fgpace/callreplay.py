@@ -36,7 +36,7 @@ MS = 1_000_000
 CURRENT = {'policy': 1, 'net': 0, 'depth': 1, 'margin': 2 * MS, 'synthesis': 1 * MS, 'slots': 1, 'min_samples': 5}
 FIXED = dict(CURRENT, net=1, end_cost=1_500_000, min_samples=45, min_span=1000 * MS, settle=1000 * MS,
              stall_ratio=3, from_level=1, lead_up=2 * MS, lead_down=MS // 2, pull_after=45,
-             trim_up=MS // 2, trim_back=3 * MS)
+             trim_up=MS // 2, trim_back=3 * MS, trim_floor=10 * MS)
 ADAPTIVE = {'policy': 0}
 SKIP_S = 10.0          # seconds after a stretch's start left out of the figures (the replay's own start)
 

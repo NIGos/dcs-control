@@ -65,7 +65,7 @@ int main() {
         {"slots", 1}, {"min_samples", 5}, {"window", 4'000'000'000LL}, {"fallback_late", 10},
         {"stall", 250'000'000}, {"hold_cap", 2}, {"end_cost", 0}, {"min_span", 0}, {"settle", 0},
         {"stall_ratio", 0}, {"from_level", 0}, {"lead_up", 0}, {"lead_down", 0}, {"pull_after", 0},
-        {"pull_margin", 1'000'000}, {"trim_up", 0}, {"trim_back", 0}, {"trim_quiet", 2'000'000'000}};
+        {"pull_margin", 1'000'000}, {"trim_up", 0}, {"trim_back", 0}, {"trim_quiet", 2'000'000'000}, {"trim_floor", 0}};
     std::vector<Frame> frames;
     bool pending_reset = false;
     while (std::getline(std::cin, line)) {
@@ -117,6 +117,7 @@ int main() {
     config.trim_up = cfg["trim_up"];
     config.trim_back = cfg["trim_back"];
     config.trim_quiet = cfg["trim_quiet"];
+    config.trim_floor = cfg["trim_floor"];
     fc::LayerTime layer_time;
 #else
     if (cfg["net"] != 0) {
