@@ -185,19 +185,17 @@ void GraphicsCore() {
     Check(false, "dcs 2.9.33: fake GraphicsCore header allocated");
     return;
   }
+  // The collection descriptor code is found by content now (gb_batch.h IsGraphicsCore2932, test/robust_s3_test.h):
+  // 2.9.32's or 2.9.33's stamp on a header without the code is not 2.9.32's code, nor is any other stamp.
   gc.Header(0x6ae7209bu, 0x12a000u);
-  const bool v2932 = gbpass::IsGraphicsCore2932(gc.p);
+  const bool v2932 = !gbpass::IsGraphicsCore2932(gc.p);
   gc.Header(0x6b127b49u, 0x12a000u);
-  const bool v2933 = gbpass::IsGraphicsCore2932(gc.p);
-  gc.Header(0x6b127b4au, 0x12a000u);
-  const bool other = !gbpass::IsGraphicsCore2932(gc.p);
-  gc.Header(0x6b127b49u, 0x12b000u);
-  const bool otherSize = !gbpass::IsGraphicsCore2932(gc.p);
-  gc.Header(0x6acb805cu, 0x12a000u);  // the analysed 2.9.31 GraphicsCore: its own layout
+  const bool v2933 = !gbpass::IsGraphicsCore2932(gc.p);
+  gc.Header(0x6acb805cu, 0x12a000u);
   const bool v2931 = !gbpass::IsGraphicsCore2932(gc.p);
-  Check(v2932 && v2933 && other && otherSize && v2931,
-        "dcs 2.9.33: GraphicsCore 0x6b127b49 (size 0x12a000) takes 2.9.32's parseShadowMap / collection layout; "
-        "another stamp or size does not");
+  Check(v2932 && v2933 && v2931,
+        "dcs 2.9.33: a GraphicsCore header with 2.9.32's, 2.9.33's or 2.9.31's stamp but without the code is not "
+        "2.9.32's collection layout (decided by content)");
 }
 
 void Visualizer() {

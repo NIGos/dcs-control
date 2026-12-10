@@ -59,8 +59,17 @@ namespace cascache {
 // ---------------------------------------------------------------------------
 // DCS layout [V GraphicsCore.dll 2.9.30]
 // ---------------------------------------------------------------------------
-// ShadowMapModule's SceneRender vtable (0xd98d0) and parseShadowMap (0xa8180 on 2.9.30 / 2.9.31, 0xa8170 on 2.9.32 /
-// 2.9.33) are found by content (resolve/manifest_gen.h GC_*, ParseTarget below); the RVAs are oracles only.
+// Found and verified by content (update-robust S3; resolve/manifest_gen.h GC_*, lever kLeverCascadeCache; the RVAs
+// in this file are the analysed builds' and oracles only):
+//   - ShadowMapModule's SceneRender vtable by RTTI (0xd98d0), its slot 1 = ShadowMapModule::parseShadowMap (0xa8180
+//     on 2.9.30 / 2.9.31, 0xa8170 on 2.9.32 / 2.9.33), the whole function by its .pdata extent and masked hash;
+//   - ShadowMapModule's constructor (0xa4870 on 2.9.33) by its masked hash, unique: it stores that same vtable, the
+//     cascade count (also read by parseShadowMap) and the Shadows pointer, so both offsets are learnt from the code;
+//   - enlight::Shadows::parseShadowMap (0x6c3a0) by its masked hash, unique: it calls SceneRender slot 1 per cascade
+//     ([rax+8]) and holds every impl offset the hook reads and the ShadowMatrix it writes (first cascade, texel
+//     size, box base and stride, view, ShadowMatrix); all learnt from its instructions, every use agreeing.
+// The constants below are those values on the analysed builds: the defaults of Layout (tests build fakes with them).
+// The anchor (+0x20c) is read only to notice a camera jump (a forced refresh); it is not in these functions.
 constexpr int kParseSlot = 1;
 constexpr uint32_t kModCount = 0x1a74;   // cascade count (data index = count - 1 - idx, GC 0xa8748)
 constexpr uint32_t kModShadows = 0x1ab0; // enlight::Shadows; its impl pointer at +0
@@ -68,6 +77,14 @@ constexpr uint32_t kImplSize = 0x30, kImplBox = 0x70, kBoxStride = 0x38, kImplVi
                    kImplFirst = 0x1d4, kImplSM = 0x244;
 constexpr uint32_t kPassData = 0x60, kDataCtx = 0x10, kCtxBytes = 0x588;
 constexpr uint32_t kSmrVtblRva = 0x59828;  // NGModel ShadowMapRenderable (R17 2)
+
+// What the hook reads and writes in DCS's objects: the analysed values, replaced at Install by the values learnt from
+// this GraphicsCore's code (LayoutFrom).
+struct Layout {
+  uint32_t count = kModCount, shadows = kModShadows, implFirst = kImplFirst, implSize = kImplSize, implBox = kImplBox,
+           boxStride = kBoxStride, implSM = kImplSM;
+};
+Layout g_layout;
 
 constexpr int kMax = 8;  // pass data indices handled
 
@@ -340,18 +357,19 @@ bool ReadRaw(void* self, const float* view, const float* proj, Raw* r) {
   __try {
     auto* s = static_cast<uint8_t*>(self);
     if (g_expectVtbl && *reinterpret_cast<void**>(s) != g_expectVtbl) return false;
-    r->impl = *reinterpret_cast<uint8_t**>(s + kModShadows);
+    const Layout& l = g_layout;
+    r->impl = *reinterpret_cast<uint8_t**>(s + l.shadows);
     if (!r->impl) return false;
-    int count = *reinterpret_cast<int32_t*>(s + kModCount);
-    if (count < 1 || count > kMax) count = *reinterpret_cast<uint16_t*>(s + kModCount);
+    int count = *reinterpret_cast<int32_t*>(s + l.count);
+    if (count < 1 || count > kMax) count = *reinterpret_cast<uint16_t*>(s + l.count);
     r->count = count;
-    r->first = *reinterpret_cast<int32_t*>(r->impl + kImplFirst);
-    r->size = *reinterpret_cast<int32_t*>(r->impl + kImplSize);
+    r->first = *reinterpret_cast<int32_t*>(r->impl + l.implFirst);
+    r->size = *reinterpret_cast<int32_t*>(r->impl + l.implSize);
     memcpy(r->anchor, r->impl + kImplAnchor, sizeof(r->anchor));
     memcpy(r->V, view, sizeof(r->V));
     memcpy(r->P, proj, sizeof(r->P));
     for (int j = 0; j < 4; ++j) {
-      const float* f = reinterpret_cast<const float*>(r->impl + kImplBox + kBoxStride * j);
+      const float* f = reinterpret_cast<const float*>(r->impl + l.implBox + l.boxStride * j);
       bool ok = true;
       for (int a = 0; a < 3; ++a) {
         r->box[j].lo[a] = f[a];
@@ -368,7 +386,7 @@ bool ReadRaw(void* self, const float* view, const float* proj, Raw* r) {
 
 bool WriteSM(uint8_t* impl, int i, const float* sm) {
   __try {
-    memcpy(impl + kImplSM + 64 * i, sm, 64);
+    memcpy(impl + g_layout.implSM + 64 * i, sm, 64);
     return true;
   } __except (EXCEPTION_EXECUTE_HANDLER) {
     return false;
@@ -1029,15 +1047,48 @@ void ModuleRange(const wchar_t* name, uintptr_t* lo, uintptr_t* hi) {
   *hi = *lo + nt->OptionalHeader.SizeOfImage;
 }
 
-// parseShadowMap through ShadowMapModule's SceneRender vtable, both found and verified by content (update-robust F6:
-// the RTTI-named vtable, its slot 1, and the whole function by its .pdata extent and masked hash, on every build; the
-// old 2.9.31 path checked only a 16-byte generic prologue before writing matrices). nullptr: refused.
-uint8_t* ParseTarget(uint8_t* base, void*** vtblOut = nullptr, resolve::Grant* slotGrant = nullptr) {
+// The layout the hook relies on, from a resolution where the cascade cache lever is Ready: nullptr, or why not.
+// Beyond the resolver's checks: the constructor stores the very SceneRender vtable found by RTTI (so the count and
+// Shadows offsets are that class's), Shadows::parseShadowMap calls slot kParseSlot, and the values are sane.
+inline const char* LayoutFrom(const resolve::Engine& e, Layout* out) {
+  namespace rg = resolve::gen;
+  auto v = [&](uint16_t dep) { return e.Dep(dep).value; };
+  if (e.Dep(rg::GC_shadowMapModuleCtorVtbl).rva != e.Dep(rg::GC_shadowMapSceneRenderVtbl).rva)
+    return "ShadowMapModule's constructor stores another vtable";
+  if (v(rg::GC_shSceneRenderCall) != kParseSlot * 8) return "Shadows::parseShadowMap calls another SceneRender slot";
+  const int64_t box = v(rg::GC_shBoxHi) + v(rg::GC_shBoxLoFromHi);
+  const int64_t vals[] = {v(rg::GC_smCascadeCount), v(rg::GC_smShadows), v(rg::GC_shFirst), v(rg::GC_shTexelSize),
+                          box, v(rg::GC_shBoxStride), v(rg::GC_shShadowMatrix)};
+  for (int64_t x : vals)
+    if (x < 0 || x >= 0x10000) return "a learnt offset is out of range";
+  if (v(rg::GC_shBoxLoFromHi) != -12 || v(rg::GC_shBoxStride) < 24) return "the cascade box is not lo[3], hi[3]";
+  Layout l;
+  l.count = static_cast<uint32_t>(vals[0]), l.shadows = static_cast<uint32_t>(vals[1]);
+  l.implFirst = static_cast<uint32_t>(vals[2]), l.implSize = static_cast<uint32_t>(vals[3]);
+  l.implBox = static_cast<uint32_t>(vals[4]), l.boxStride = static_cast<uint32_t>(vals[5]);
+  l.implSM = static_cast<uint32_t>(vals[6]);
+  if (out) *out = l;
+  return nullptr;
+}
+
+// parseShadowMap through ShadowMapModule's SceneRender vtable, found and verified by content with everything the
+// hook relies on (update-robust F6 / S3: no stamp, no fixed RVA; the old 2.9.31 path checked only a 16-byte generic
+// prologue before writing matrices). nullptr: refused, *why the resolver's line (or LayoutFrom's).
+uint8_t* ParseTarget(uint8_t* base, void*** vtblOut = nullptr, resolve::Grant* slotGrant = nullptr,
+                     Layout* layout = nullptr, std::string* why = nullptr) {
   namespace rg = resolve::gen;
   std::lock_guard<std::mutex> lock(resolve::payload::Mu());
   resolve::Engine& e = resolve::payload::Get();
   e.ResolveModule(rg::kGraphicsCore, base);
-  if (!e.Lever(rg::kLeverCascadeCache).ready) return nullptr;
+  const resolve::Engine::Decision d = e.Lever(rg::kLeverCascadeCache);
+  if (!d.ready) {
+    if (why) *why = d.line;
+    return nullptr;
+  }
+  if (const char* bad = LayoutFrom(e, layout)) {
+    if (why) *why = std::string("resolve: cascade cache off: ") + bad;
+    return nullptr;
+  }
   if (vtblOut) *vtblOut = reinterpret_cast<void**>(base + e.Dep(rg::GC_shadowMapSceneRenderVtbl).rva);
   if (slotGrant) *slotGrant = e.GrantFor(rg::GC_shadowMapSceneRenderVtbl, kParseSlot * 8, 8);
   return base + e.Dep(rg::GC_parseShadowMap).rva;
@@ -1050,8 +1101,11 @@ bool Install() {
   auto* base = reinterpret_cast<uint8_t*>(gc);
   void** vtbl = nullptr;
   resolve::Grant slotGrant;
-  auto* parse = ParseTarget(base, &vtbl, &slotGrant);
+  Layout layout;
+  std::string why;
+  auto* parse = ParseTarget(base, &vtbl, &slotGrant, &layout, &why);
   if (!parse) {
+    Log("%s", why.c_str());  // the resolver's reason; the next line is the one the app reads
     Log("cascade cache: GraphicsCore.dll is not the analysed build (SceneRender slot 1 / parseShadowMap); unavailable");
     g_state = -1;
     return false;
@@ -1065,6 +1119,7 @@ bool Install() {
   QueryPerformanceFrequency(&f);
   g_gapQpc = f.QuadPart / 4;
   g_expectVtbl = vtbl;
+  g_layout = layout;
   g_parseOrig = reinterpret_cast<ParseFn>(parse);
   resolve::ledger::Register(slotGrant);
   if (!resolve::ledger::HookSlot(slotGrant, reinterpret_cast<void*>(&ParseHook), nullptr)) {

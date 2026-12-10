@@ -197,6 +197,12 @@ XR_SLOTS = [("waitFrame", 33, 0x1E3FD0), ("beginFrame", 34, 0x1E2C1F), ("endFram
             ("acquireSwapchainImage", 27, 0x1E2AA0), ("waitSwapchainImage", 28, 0x1E404F)]
 VIS_GETTER, VIS_STATIC = 0x1F3A20, 0x2F6038  # the analysed build's instance getter and static (oracles)
 GC_PARSE_VT, GC_PARSE = 0xD98D0, 0xA8170     # cascade cache: ShadowMapModule SceneRender vtable, parseShadowMap
+# GraphicsCore (update-robust S3), the analysed build's places (oracles and the generator's starting points only):
+GC_SM_CTOR = 0xA4870      # ShadowMapModule's constructor: stores the SceneRender vtable, the cascade count, the Shadows
+GC_SH_PARSE = 0x6C3A0     # enlight::Shadows::parseShadowMap: the impl layout, calls SceneRender slot 1 per cascade
+GC_GB_VT, GC_GB_SLOT = 0xD8770, 19   # the G-buffer pass vtable and its execute slot (a thunk, no .pdata)
+GC_GB_THUNK, GC_GB_EXEC = 0x8B9E0, 0x88DE0
+GC_COLL_PUSH, GC_COLL_COPY, GC_COLL_DUMP = 0x56A60, 0x40A20, 0x50F10  # collection node + descriptor push / copy / dump
 DX_SB_VT, DX_SB_UPDATE = 0xB5980, 0x32290    # parallel upload: DX11StructuredBuffer vtable, update (slot 2)
 ETG_PLOD_SLOT, ETG_PLOD = 0x14F5B8, 0xA3700  # peripheral LOD scale: the slot and its target
 # The zone check (never patched, hooked, timed, cached, skipped or fed: forbid.h). Anchors: the decoder, the walk
@@ -204,6 +210,205 @@ ETG_PLOD_SLOT, ETG_PLOD = 0x14F5B8, 0xA3700  # peripheral LOD scale: the slot an
 ETG_HARD = [(0x6E050, 0x72F80), (0x61050, 0x613A3), (0x6EF35, 0x6EF36)]
 ETG_ANCHORS = [("zoneDecoder", 0x61050), ("zoneWalk", 0x6E050), ("zoneVisitor", 0x6EAE0), ("zoneWalkLast", 0x726A0)]
 
+
+
+def insn_at(im, rva):
+    return next(im.md.disasm(im.img[rva:rva + 16], rva))
+
+
+def field_use(im, parent, base, insn, value, part="disp"):
+    """A Use reading `value` from the instruction at `insn` (its displacement or its immediate), relative to `base`
+    (the parent's RVA: a function, or one site of a call site); with its ModRM mod checked when it has one."""
+    ins = insn_at(im, insn)
+    off, size = (ins.disp_offset, ins.disp_size) if part == "disp" else (ins.imm_offset, ins.imm_size)
+    if size not in (1, 4):
+        sys.exit("0x%x: no %s of 1 or 4 bytes" % (insn, part))
+    v = struct.unpack_from("<b" if size == 1 else "<i", im.img, insn + off)[0]
+    if v != value:
+        sys.exit("0x%x: %s is 0x%x, not 0x%x" % (insn, part, v, value))
+    modrm_at, mod = (ins.modrm_offset - off, ins.modrm >> 6) if ins.modrm_offset else (0, 0)
+    return dict(parent=parent, at=insn + off - base, width=size, tail=0, addend=0, modrmAt=modrm_at, mod=mod)
+
+
+def sig_with_fields(im, sigs, name, rva, extracts):
+    """The function's signature with the field bytes it lends as layout values masked (kExtract)."""
+    s = im.sig(rva)
+    buf = bytearray(im.img[rva:rva + s["len"]])
+    masks = list(s["masks"])
+    for at, ln in extracts:
+        if any(a < at + ln and at < a + l for a, l, _, _ in masks):
+            sys.exit("0x%x: field +0x%x overlaps a relocation mask" % (rva, at))
+        masks.append((at, ln, K_EXTRACT, 0))
+    masks.sort()
+    for at, ln, _, _ in masks:
+        buf[at:at + ln] = b"\0" * ln
+    s["masks"], s["hash"] = masks, fnv(buf)
+    sigs[name] = s
+    return name
+
+
+def unique_by_sig(im, s):
+    """The function is the only one in the .pdata index with its extent length and masked hash."""
+    n = 0
+    for fb, fe in im.fns.items():
+        if fe - fb != s["len"]:
+            continue
+        buf = bytearray(im.img[fb:fe])
+        for at, ln, _, _ in s["masks"]:
+            buf[at:at + ln] = b"\0" * ln
+        n += fnv(buf) == s["hash"]
+    return n == 1
+
+
+def graphics_core(gc, deps_ref, dep, uses, levers, sigs):
+    """GraphicsCore (update-robust S3): cascade cache, the G-buffer pass hook, the collection descriptors."""
+
+    def by_hash(id_, enum, name, rva, extracts, flags="0"):
+        s = sig_with_fields(gc, sigs, name, rva, extracts)
+        if not unique_by_sig(gc, sigs[s]):
+            sys.exit("0x%x: its signature is not unique" % rva)
+        return dep(id=id_, enum=enum, kind="FunctionByHash", module=1, sig=s, flags=flags, hint=rva)
+
+    def ext(us):
+        return [(u["at"], u["width"]) for u in us]
+
+    # ---- Cascade cache: ShadowMapModule's SceneRender vtable -> slot 1 parseShadowMap (written through: its slot);
+    # the module's cascade count and Shadows pointer, and the Shadows impl layout the hook reads and writes.
+    name, col = gc.col(GC_PARSE_VT)
+    d_gvt = dep(id="gc.shadowMapModule.sceneRender", enum="GC_shadowMapSceneRenderVtbl", kind="VtableByRtti", module=1,
+                rtti=name, colOffset=col, vtLen=gc.vtable_len(GC_PARSE_VT), flags="0", hint=GC_PARSE_VT)
+    if gc.ptr_rva(GC_PARSE_VT + 8) != GC_PARSE:
+        sys.exit("SceneRender slot 1 is not parseShadowMap")
+    P = len(deps_ref)
+    count_parse = field_use(gc, P, GC_PARSE, 0xA8738, 0x1A74)
+    p = sig_with_fields(gc, sigs, "GC_parseShadowMap", GC_PARSE, ext([count_parse]))
+    d_parse = dep(id="gc.parseShadowMap", enum="GC_parseShadowMap", kind="FunctionBySlot", module=1, parent=d_gvt,
+                  at=1, sig=p, flags="kWrite", hint=GC_PARSE)
+    assert d_parse == P
+    C = len(deps_ref)
+    count_ctor = field_use(gc, C, GC_SM_CTOR, 0xA48C9, 0x1A74)
+    shadows_ctor = field_use(gc, C, GC_SM_CTOR, 0xA4955, 0x1AB0)
+    vt_insn = insn_at(gc, 0xA4882)  # lea rax, [rip + SceneRender vtable]; mov [rcx], rax
+    if vt_insn.mnemonic != "lea" or gc.rip(0xA4882 + vt_insn.disp_offset, 0) != GC_PARSE_VT:
+        sys.exit("ShadowMapModule's constructor does not store its SceneRender vtable first")
+    d_ctor = by_hash("gc.shadowMapModule.ctor", "GC_shadowMapModuleCtor", "GC_shadowMapModuleCtor", GC_SM_CTOR,
+                     ext([count_ctor, shadows_ctor]))
+    assert d_ctor == C
+    first = len(uses)
+    uses.append(dict(parent=d_ctor, at=0xA4882 + vt_insn.disp_offset - GC_SM_CTOR, width=4, tail=0, addend=0,
+                     modrmAt=0, mod=0))
+    d_ctor_vt = dep(id="gc.shadowMapModule.ctorVtable", enum="GC_shadowMapModuleCtorVtbl", kind="GlobalFrom", module=1,
+                    useFirst=first, useCount=1, secNeed="IMAGE_SCN_MEM_READ",
+                    secNot="IMAGE_SCN_MEM_WRITE | IMAGE_SCN_MEM_EXECUTE", size=8, flags="0", hint=GC_PARSE_VT)
+    S = len(deps_ref)
+    sh = [  # (id, enum, [(insn, value, part)])
+        ("gc.shadows.sceneRenderCall", "GC_shSceneRenderCall", [(0x6C72F, 8, "disp")]),
+        ("gc.shadows.first", "GC_shFirst", [(0x6C42B, 0x1D4, "disp"), (0x6C728, 0x1D4, "disp")]),
+        ("gc.shadows.shadowMatrix", "GC_shShadowMatrix", [(0x6C44C, 0x244, "disp")]),
+        ("gc.shadows.view", "GC_shView", [(0x6C5C2, 0x150, "disp"), (0x6C6FB, 0x150, "disp")]),
+        ("gc.shadows.texelSize", "GC_shTexelSize", [(0x6C578, 0x30, "disp")]),
+        ("gc.shadows.boxStride", "GC_shBoxStride", [(0x6C46C, 0x38, "imm"), (0x6C739, 0x38, "imm")]),
+        ("gc.shadows.boxHi", "GC_shBoxHi", [(0x6C48A, 0x7C, "imm")]),
+        ("gc.shadows.boxLoFromHi", "GC_shBoxLoFromHi", [(0x6C4A3, -0xC, "disp")]),
+    ]
+    sh_uses = [(i, e, [field_use(gc, S, GC_SH_PARSE, a, v, k) for a, v, k in us]) for i, e, us in sh]
+    d_sh = by_hash("gc.shadows.parseShadowMap", "GC_shadowsParse", "GC_shadowsParse", GC_SH_PARSE,
+                   ext([u for _, _, us in sh_uses for u in us]))
+    assert d_sh == S
+    first = len(uses)
+    uses.extend([count_parse, count_ctor])
+    d_count = dep(id="gc.shadowMapModule.cascadeCount", enum="GC_smCascadeCount", kind="FieldFrom", module=1,
+                  useFirst=first, useCount=2, flags="0", hint=0x1A74)
+    first = len(uses)
+    uses.append(shadows_ctor)
+    d_shadows = dep(id="gc.shadowMapModule.shadows", enum="GC_smShadows", kind="FieldFrom", module=1, useFirst=first,
+                    useCount=1, flags="0", hint=0x1AB0)
+    sh_deps = []
+    for (id_, enum, us), (_, _, spec) in zip(sh_uses, sh):
+        first = len(uses)
+        uses.extend(us)
+        sh_deps.append(dep(id=id_, enum=enum, kind="FieldFrom", module=1, useFirst=first, useCount=len(us), flags="0",
+                           hint=spec[0][1] & 0xFFFFFFFF))
+    levers.append(("CascadeCache", "cascade cache",
+                   [d_gvt, d_parse, d_ctor, d_ctor_vt, d_sh, d_count, d_shadows] + sh_deps))
+
+    # ---- The G-buffer pass: its vtable by RTTI; slot 19 is a thunk (no .pdata) that adjusts the pass and jumps to
+    # the execute body. The thunk: a call site (exact bytes but its two offsets and the jump) whose jump reaches the
+    # execute body, verified by its masked hash; the caller checks that slot 19 points at it. The item vector's
+    # offsets are learnt from the thunk and the body.
+    name, col = gc.col(GC_GB_VT)
+    gb_vlen = gc.vtable_len(GC_GB_VT)
+    if gb_vlen <= GC_GB_SLOT or gc.ptr_rva(GC_GB_VT + 8 * GC_GB_SLOT) != GC_GB_THUNK:
+        sys.exit("G-buffer pass slot 19 is not the thunk")
+    d_gbvt = dep(id="gc.gbufferPass.vtable", enum="GC_gbufferPassVtbl", kind="VtableByRtti", module=1, rtti=name,
+                 colOffset=col, vtLen=gb_vlen, flags="0", hint=GC_GB_VT)
+    E = len(deps_ref)
+    node_off = field_use(gc, E, GC_GB_EXEC, 0x88ECF, 0x40)
+    node_idx = field_use(gc, E, GC_GB_EXEC, 0x88ED8, 0x38)
+    vectors = field_use(gc, E, GC_GB_EXEC, 0x88EE3, 0x438)
+    d_exec = by_hash("gc.gbufferPass.execute", "GC_gbufferPassExec", "GC_gbufferPassExec", GC_GB_EXEC,
+                     ext([node_off, node_idx, vectors]))
+    assert d_exec == E
+    tp = [0x4C, 0x8B, 0xC2, 0x48, 0x8D, 0x51, None, 0x48, 0x81, 0xC1, None, None, None, None, 0xE9, None, None, None,
+          None]
+    if not all(b is None or gc.img[GC_GB_THUNK + k] == b for k, b in enumerate(tp)) or gc.rel32(GC_GB_THUNK + 14) != GC_GB_EXEC:
+        sys.exit("the G-buffer pass thunk has another shape")
+    hits = [h for h in gc.count(tp) if gc.rel32(h + 14) == GC_GB_EXEC]
+    if hits != [GC_GB_THUNK]:
+        sys.exit("thunks reaching the execute body: %s" % [hex(h) for h in hits])
+    d_thunk = dep(id="gc.gbufferPass.thunk", enum="GC_gbufferPassThunk", kind="CallSiteIn", module=1, parent=-1,
+                  pattern=pat_text(tp), patOffset=0, callee=d_exec, calleeAt=14, flags="kMulti", minCount=1,
+                  hint=GC_GB_THUNK)
+    data_off = field_use(gc, d_thunk, GC_GB_THUNK, GC_GB_THUNK + 3, 0x48)
+    gb_fields = []
+    for id_, enum, us, hint in (("gc.gbufferPass.dataOffset", "GC_gbDataOffset", [data_off], 0x48),
+                                ("gc.gbufferPass.nodeOffset", "GC_gbNodeOffset", [node_off], 0x40),
+                                ("gc.gbufferPass.nodeIndex", "GC_gbNodeIndex", [node_idx], 0x38),
+                                ("gc.gbufferPass.vectors", "GC_gbVectors", [vectors], 0x438)):
+        first = len(uses)
+        uses.extend(us)
+        gb_fields.append(dep(id=id_, enum=enum, kind="FieldFrom", module=1, useFirst=first, useCount=len(us),
+                             flags="0", hint=hint))
+    levers.append(("GBufferPass", "g-buffer pass", [d_gbvt, d_exec, d_thunk] + gb_fields))
+
+    # ---- The collection descriptors (the G-buffer recorder's R24 reading): push (node + descriptor), the
+    # descriptor copy it calls, the dump that reads node k / descriptor k / vector k together.
+    U = len(deps_ref)
+    descs_push = field_use(gc, U, GC_COLL_PUSH, 0x56A74, 0x408)
+    stride_push = field_use(gc, U, GC_COLL_PUSH, 0x56A93, 0x6D8, "imm")
+    idx_push = field_use(gc, U, GC_COLL_PUSH, 0x56AEA, 0x38)
+    if gc.rel32(GC_COLL_PUSH + 0x2E) != GC_COLL_COPY:
+        sys.exit("the push does not call the descriptor copy at +0x2e")
+    d_push = by_hash("gc.collections.push", "GC_collPush", "GC_collPush", GC_COLL_PUSH,
+                     ext([descs_push, stride_push, idx_push]))
+    assert d_push == U
+    Y = len(deps_ref)
+    tag_copy = [field_use(gc, Y, GC_COLL_COPY, 0x40AEA, 0x690), field_use(gc, Y, GC_COLL_COPY, 0x40AF0, 0x690)]
+    ctx_copy = field_use(gc, Y, GC_COLL_COPY, 0x40A47, 0x588, "imm")
+    s = sig_with_fields(gc, sigs, "GC_collCopy", GC_COLL_COPY, ext(tag_copy + [ctx_copy]))
+    d_copy = dep(id="gc.collections.copy", enum="GC_collCopy", kind="FunctionByCall", module=1, parent=d_push, at=0x2E,
+                 sig=s, flags="0", hint=GC_COLL_COPY)
+    assert d_copy == Y
+    D = len(deps_ref)
+    vectors_dump = field_use(gc, D, GC_COLL_DUMP, 0x50FA4, 0x438)
+    stride_dump = field_use(gc, D, GC_COLL_DUMP, 0x50FAF, 0x6D8, "imm")
+    descs_dump = field_use(gc, D, GC_COLL_DUMP, 0x50FB6, 0x408)
+    tag_dump = field_use(gc, D, GC_COLL_DUMP, 0x50FBD, 0x690)
+    d_dump = by_hash("gc.collections.dump", "GC_collDump", "GC_collDump", GC_COLL_DUMP,
+                     ext([vectors_dump, stride_dump, descs_dump, tag_dump]))
+    assert d_dump == D
+    coll_fields = []
+    for id_, enum, us, hint in (("gc.collections.descriptors", "GC_collDescs", [descs_push, descs_dump], 0x408),
+                                ("gc.collections.stride", "GC_collStride", [stride_push, stride_dump], 0x6D8),
+                                ("gc.collections.tag", "GC_collTag", tag_copy + [tag_dump], 0x690),
+                                ("gc.collections.nodeIndex", "GC_collNodeIndex", [idx_push], 0x38),
+                                ("gc.collections.vectors", "GC_collVectors", [vectors_dump], 0x438),
+                                ("gc.collections.contextBytes", "GC_collContextBytes", [ctx_copy], 0x588)):
+        first = len(uses)
+        uses.extend(us)
+        coll_fields.append(dep(id=id_, enum=enum, kind="FieldFrom", module=1, useFirst=first, useCount=len(us),
+                               flags="0", hint=hint))
+    levers.append(("GBufferCollections", "g-buffer collection descriptors", [d_push, d_copy, d_dump] + coll_fields))
 
 def build(bin_dir):
     ims = {m: Image(os.path.join(bin_dir, m)) for m in MODULES}
@@ -287,17 +492,7 @@ def build(bin_dir):
                    base + [tramp[n] for n in ("waitFrame", "beginFrame", "endFrame", "locateViews", "locateSpace",
                                               "createReferenceSpace")]))
 
-    # ---- GraphicsCore: cascade cache's parseShadowMap through its SceneRender vtable -------------------------
-    name, col = gc.col(GC_PARSE_VT)
-    vlen = gc.vtable_len(GC_PARSE_VT)
-    d_gvt = dep(id="gc.shadowMapModule.sceneRender", enum="GC_shadowMapSceneRenderVtbl", kind="VtableByRtti", module=1,
-                rtti=name, colOffset=col, vtLen=vlen, flags="0", hint=GC_PARSE_VT)
-    if gc.ptr_rva(GC_PARSE_VT + 8) != GC_PARSE:
-        sys.exit("SceneRender slot 1 is not parseShadowMap")
-    p = sig_of(gc, "GC_parseShadowMap", GC_PARSE)
-    d_parse = dep(id="gc.parseShadowMap", enum="GC_parseShadowMap", kind="FunctionBySlot", module=1, parent=d_gvt,
-                  at=1, sig=p, flags="kWrite", hint=GC_PARSE)
-    levers.append(("CascadeCache", "cascade cache", [d_gvt, d_parse]))
+    graphics_core(gc, deps, dep, uses, levers, sigs)
 
     # ---- dx11backend: parallel upload's DX11StructuredBuffer::update --------------------------------------
     name, col = dx.col(DX_SB_VT)

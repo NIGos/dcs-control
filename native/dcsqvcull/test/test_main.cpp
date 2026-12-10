@@ -284,6 +284,7 @@ struct NgBuildPin {
 #include "pass_flush_test.h"
 #include "resolve_test.h"  // update-robust wave 0: the resolver's mutation suite, F2 / F3 / F5
 #include "dcs2933_test.h"  // DCS 2.9.33.31054: its stamps take the 2.9.32 layouts; unknown builds still refused
+#include "robust_s3_test.h"  // update-robust S3: GraphicsCore by content (cascade cache, g-buffer pass, collections)
 #include "fwd_rec_count_test.h"
 #include "fwd_split_test.h"
 #if DCSQV_DEV_SRVTRIM
@@ -2166,6 +2167,7 @@ int main() {
   // DCS 2.9.33: the 2.9.32 layouts by stamp (NGModel also by drawShadow's bytes); unknown builds refused.
   d2933test::Run();
   rstest::Run();  // update-robust wave 0
+  s3test::Run();  // update-robust S3: GraphicsCore mutation tests
   // VRAM census: format sizes, pinned-view rules, summary, device create hooks and refcounts.
   vctest::Run();
   // Pass flush: Flush decisions per mask bit, paired A/B statistics, Flush through the execute hook on a device.

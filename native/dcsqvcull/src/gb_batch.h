@@ -74,6 +74,16 @@
 
 namespace gbpass {
 
+// Found and verified by content (update-robust S3; resolve/manifest_gen.h GC_gbufferPass*, lever kLeverGBufferPass):
+//   - the vtable by its RTTI name (the whole name, unique, 21 entries);
+//   - the execute body (0x88de0 on the analysed builds) by its .pdata extent and masked hash, unique in the module:
+//     the item vector read and the item loop above lie inside it, so they are covered byte for byte (relocations and
+//     the learnt offsets masked);
+//   - slot 19's thunk: mov r8, rdx; lea rdx, [rcx + D]; add rcx, B; jmp <execute body>, every byte checked but D, B
+//     and the jump, whose target must be the verified body; slot 19 (as DCS set it) must point at that thunk;
+//   - the item vector's offsets learnt from the code (Layout below): D from the thunk, node / index / vectors from
+//     the body. Any byte change elsewhere refuses the hook (one log line).
+// The RVAs below are the analysed build's (2.9.30-2.9.33): oracles for the tests and tools/hooks_curated.py only.
 constexpr uint32_t kVtableRva = 0xd8770;
 constexpr int kExecSlot = 19;
 constexpr uint32_t kThunkRva = 0x8b9e0;
@@ -87,6 +97,14 @@ constexpr Code kCode[] = {
     {0x88ecc, 0x88efc, 0x2503ea11534e7a33ull},  // item vector
     {0x896e1, 0x8971a, 0x69b08482daa8b795ull},  // item loop
 };
+
+// The item vector [V 0x88ecc-0x88efc]: [[ctx] + vectors] + word[[pass + data + node] + nodeIndex] * 24. The defaults
+// are the analysed build's; Install takes the values learnt from the code (equal on every build so far).
+struct Layout {
+  uint32_t data = 0x48, node = 0x40, nodeIndex = 0x38, vectors = 0x438;
+};
+Layout g_layout;
+void** g_vtbl = nullptr;  // the verified vtable (Uninstall)
 
 using ExecFn = void(__fastcall*)(void* pass, void* ctx);
 ExecFn g_orig = nullptr;
@@ -128,12 +146,13 @@ void __fastcall Hook(void* pass, void* ctx) {
 
 // The pass's item vector {begin, end, cap}, or nullptr (empty static vector).
 void** ItemVector(void* pass, void* ctx) {
+  const Layout l = g_layout;
   __try {
-    auto* node = *reinterpret_cast<uint8_t**>(static_cast<uint8_t*>(pass) + 0x48 + 0x40);
+    auto* node = *reinterpret_cast<uint8_t**>(static_cast<uint8_t*>(pass) + l.data + l.node);
     if (!node) return nullptr;
-    const int16_t idx = *reinterpret_cast<int16_t*>(node + 0x38);
+    const int16_t idx = *reinterpret_cast<int16_t*>(node + l.nodeIndex);
     if (idx == -1) return nullptr;
-    auto* base = *reinterpret_cast<uint8_t**>(*static_cast<uint8_t**>(ctx) + 0x438);
+    auto* base = *reinterpret_cast<uint8_t**>(*static_cast<uint8_t**>(ctx) + l.vectors);
     if (!base) return nullptr;
     return reinterpret_cast<void**>(base + static_cast<int64_t>(idx) * 24);
   } __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -141,21 +160,96 @@ void** ItemVector(void* pass, void* ctx) {
   }
 }
 
-bool IsGraphicsCore2932(const uint8_t* gc) {
-  const auto* headers = sigscan::NtHeaders(gc);
-  if (!headers || headers->OptionalHeader.SizeOfImage != 0x12a000) return false;
-  // 2.9.32.30490, and 2.9.33.31054 (PE 0x6b127b49): the same GraphicsCore code (parseShadowMap at 0x10 lower and
-  // the collection descriptor copy hash as 2.9.32; checked offline 2026-12-10).
-  return headers->FileHeader.TimeDateStamp == 0x6ae7209b || headers->FileHeader.TimeDateStamp == 0x6b127b49;
+// A learnt offset a lever may use as a layout value: a Verified field in [0, 0x10000).
+inline bool FieldValue(const resolve::Engine& e, uint16_t dep, uint32_t* out) {
+  const resolve::Outcome& o = e.Dep(dep);
+  if (o.state != resolve::State::Verified || o.value < 0 || o.value >= 0x10000) return false;
+  *out = static_cast<uint32_t>(o.value);
+  return true;
 }
 
-const char* VerifyBuild(uint8_t* gc) {
-  auto** vtbl = reinterpret_cast<void**>(gc + kVtableRva);
-  if (!allocslab::RttiIs(gc, vtbl, kRtti) || reinterpret_cast<uint8_t*>(SlotOriginal(&vtbl[kExecSlot])) != gc + kThunkRva)
-    return "g-buffer pass: GraphicsCore G-buffer pass vtable does not match this build";
-  for (const Code& c : kCode)
-    if (!shadowtex::CodeIs(gc, c.begin, c.end, c.hash)) return "g-buffer pass: GraphicsCore pass code does not match this build";
+// The G-buffer pass in the GraphicsCore image at `gc` as `e` resolved it (e.ResolveModule done): nullptr and *vtbl,
+// *slot (slot 19's grant) and *layout, or why not (the resolver's one line, or the slot check). Pure on the engine.
+inline const char* FindIn(resolve::Engine& e, const uint8_t* gc, void*** vtbl, resolve::Grant* slot, Layout* layout,
+                          std::string* line) {
+  namespace rg = resolve::gen;
+  const resolve::Engine::Decision d = e.Lever(rg::kLeverGBufferPass);
+  if (!d.ready) {
+    *line = "g-buffer pass: " + d.line;
+    return line->c_str();
+  }
+  auto** vt = reinterpret_cast<void**>(const_cast<uint8_t*>(gc) + e.Dep(rg::GC_gbufferPassVtbl).rva);
+  void* target = resolve::g_slotRead ? resolve::g_slotRead(&vt[kExecSlot]) : vt[kExecSlot];
+  const uint32_t t = resolve::pe::PtrToRva(gc, reinterpret_cast<uint64_t>(target));
+  bool atThunk = false;
+  for (uint32_t s : e.Dep(rg::GC_gbufferPassThunk).sites) atThunk = atThunk || (t && s == t);
+  if (!atThunk) {
+    *line = "g-buffer pass: GraphicsCore's G-buffer pass slot 19 is not the verified thunk to its execute body";
+    return line->c_str();
+  }
+  Layout l;
+  if (!FieldValue(e, rg::GC_gbDataOffset, &l.data) || !FieldValue(e, rg::GC_gbNodeOffset, &l.node) ||
+      !FieldValue(e, rg::GC_gbNodeIndex, &l.nodeIndex) || !FieldValue(e, rg::GC_gbVectors, &l.vectors)) {
+    *line = "g-buffer pass: an item vector offset learnt from GraphicsCore's code is out of range";
+    return line->c_str();
+  }
+  if (vtbl) *vtbl = vt;
+  if (slot) *slot = e.GrantFor(rg::GC_gbufferPassVtbl, kExecSlot * 8, 8);
+  if (layout) *layout = l;
   return nullptr;
+}
+
+// GraphicsCore's collection descriptors as R24 reads them (gb_rec.h), found and verified by content: the push
+// (node and descriptor pushed together, word +nodeIndex = index), the descriptor copy it calls (shading model at +0,
+// volume at +8, then contextBytes at +0x10; the tag at +tag), and the dump that reads node k, descriptor k (stride
+// bytes, at [graph + descriptors]) and vector k ([graph + vectors]) together. Each by its .pdata extent and masked
+// hash, the offsets learnt from every instruction that uses them (they must agree). nullptr, or why not.
+struct CollLayout {
+  uint32_t descriptors = 0x408, stride = 0x6d8, tag = 0x690, nodeIndex = 0x38, vectors = 0x438, contextBytes = 0x588;
+};
+inline const char* CollectionsIn(resolve::Engine& e, CollLayout* out, std::string* line) {
+  namespace rg = resolve::gen;
+  const resolve::Engine::Decision d = e.Lever(rg::kLeverGBufferCollections);
+  if (!d.ready) {
+    *line = d.line;
+    return line->c_str();
+  }
+  CollLayout c;
+  if (!FieldValue(e, rg::GC_collDescs, &c.descriptors) || !FieldValue(e, rg::GC_collStride, &c.stride) ||
+      !FieldValue(e, rg::GC_collTag, &c.tag) || !FieldValue(e, rg::GC_collNodeIndex, &c.nodeIndex) ||
+      !FieldValue(e, rg::GC_collVectors, &c.vectors) || !FieldValue(e, rg::GC_collContextBytes, &c.contextBytes) ||
+      c.tag + 4 > c.stride || 0x10 + c.contextBytes > c.stride) {
+    *line = "GraphicsCore's collection descriptor offsets learnt from its code are out of range";
+    return line->c_str();
+  }
+  if (out) *out = c;
+  return nullptr;
+}
+// The same through the payload's resolver for the GraphicsCore image at gc.
+inline const char* Collections(const uint8_t* gc, CollLayout* out) {
+  static thread_local std::string line;
+  if (!gc) return "GraphicsCore.dll not loaded";
+  std::lock_guard<std::mutex> lock(resolve::payload::Mu());
+  resolve::Engine& e = resolve::payload::Get();
+  e.ResolveModule(resolve::gen::kGraphicsCore, gc);
+  return CollectionsIn(e, out, &line);
+}
+
+// Whether this GraphicsCore has the collection descriptor code R24 analysed in its 2.9.32 form (the descriptor copy
+// that copies the shading model, the volume, then 0x588 bytes at +0x10), decided by content: Collections() above.
+// No PE stamp or size takes part: 2.9.33's restamp of the same code is true, a header without the code is false,
+// and 2.9.31's copy (another body) is false, as before. gb_rec.h's CollBuildWhy picks its hash set with it.
+bool IsGraphicsCore2932(const uint8_t* gc) { return Collections(gc, nullptr) == nullptr; }
+
+// nullptr when GraphicsCore's G-buffer pass is the analysed code (found by content, wherever it lies); else the
+// refusal line. *vtbl / *slot / *layout as FindIn.
+const char* VerifyBuild(uint8_t* gc, void*** vtbl = nullptr, resolve::Grant* slot = nullptr, Layout* layout = nullptr) {
+  static thread_local std::string line;
+  if (!gc) return "g-buffer pass: GraphicsCore.dll not loaded";
+  std::lock_guard<std::mutex> lock(resolve::payload::Mu());
+  resolve::Engine& e = resolve::payload::Get();
+  e.ResolveModule(resolve::gen::kGraphicsCore, gc);
+  return FindIn(e, gc, vtbl, slot, layout, &line);
 }
 
 bool Install() {
@@ -163,14 +257,22 @@ bool Install() {
   auto* gc = reinterpret_cast<uint8_t*>(GetModuleHandleW(L"GraphicsCore.dll"));
   if (!gc) return false;
   g_state = -1;
-  if (const char* why = VerifyBuild(gc)) {
+  void** vtbl = nullptr;
+  resolve::Grant slot;
+  Layout layout;
+  if (const char* why = VerifyBuild(gc, &vtbl, &slot, &layout)) {
     Log("%s; skipped", why);
     return false;
   }
-  auto** vtbl = reinterpret_cast<void**>(gc + kVtableRva);
-  if (!HookSlot(&vtbl[kExecSlot], reinterpret_cast<void*>(&Hook), reinterpret_cast<void**>(&g_orig))) return false;
+  g_layout = layout;
+  resolve::ledger::Register(slot);
+  if (!resolve::ledger::HookSlot(slot, reinterpret_cast<void*>(&Hook), reinterpret_cast<void**>(&g_orig))) return false;
+  g_vtbl = vtbl;
   g_state = 1;
-  Log("g-buffer pass: hooked execute (slot 19)");
+  Log("g-buffer pass: hooked execute (slot 19; GraphicsCore found by content: vtable 0x%x, item vector +0x%x/+0x%x/"
+      "+0x%x/+0x%x)",
+      static_cast<unsigned>(reinterpret_cast<uint8_t*>(vtbl) - gc), layout.data, layout.node, layout.nodeIndex,
+      layout.vectors);
   return true;
 }
 
@@ -178,10 +280,8 @@ bool Install() {
 // hook itself (gb_rec_count.h) and only when nothing wraps it any more;
 // g_orig stays valid for calls in flight.
 void Uninstall() {
-  if (g_state != 1 || g_wrap.load()) return;
-  auto* gc = reinterpret_cast<uint8_t*>(GetModuleHandleW(L"GraphicsCore.dll"));
-  if (!gc) return;
-  UnhookSlot(&reinterpret_cast<void**>(gc + kVtableRva)[kExecSlot], reinterpret_cast<void*>(g_orig));
+  if (g_state != 1 || g_wrap.load() || !g_vtbl) return;
+  UnhookSlot(&g_vtbl[kExecSlot], reinterpret_cast<void*>(g_orig));
   g_state = 0;
 }
 

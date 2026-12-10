@@ -35,10 +35,52 @@ inline constexpr FnSig kSig_VIS_instanceStatic = {0x62u, 0x32f1c7a69a0ca91dull, 
 inline constexpr Mask kMasks_GC_parseShadowMap[] = {
     {0x1e, 4, 1, 0}, {0x30, 4, 0, 0}, {0xa1, 4, 1, 0}, {0xc3, 4, 0, 0}, {0x14e, 4, 0, 0}, {0x165, 4, 1, 0},
     {0x1c5, 4, 1, 0}, {0x1d8, 4, 1, 0}, {0x238, 4, 1, 0}, {0x24b, 4, 1, 0}, {0x352, 4, 1, 0}, {0x430, 4, 1, 0},
-    {0x561, 4, 0, 0}, {0x593, 4, 1, 0}, {0x5a6, 4, 1, 0}, {0x5c4, 4, 1, 0}, {0x5f8, 4, 1, 0}, {0x64f, 4, 1, 0},
-    {0x67e, 4, 1, 0},
+    {0x561, 4, 0, 0}, {0x593, 4, 1, 0}, {0x5a6, 4, 1, 0}, {0x5c4, 4, 1, 0}, {0x5ca, 4, 3, 0}, {0x5f8, 4, 1, 0},
+    {0x64f, 4, 1, 0}, {0x67e, 4, 1, 0},
 };
-inline constexpr FnSig kSig_GC_parseShadowMap = {0x6a5u, 0x71becc24ffa744edull, kMasks_GC_parseShadowMap, 19};
+inline constexpr FnSig kSig_GC_parseShadowMap = {0x6a5u, 0x06fe3181a429a353ull, kMasks_GC_parseShadowMap, 20};
+inline constexpr Mask kMasks_GC_shadowMapModuleCtor[] = {
+    {0x15, 4, 0, 0}, {0x1f, 4, 0, 0}, {0x2e, 4, 0, 0}, {0x3a, 4, 0, 0}, {0x4a, 4, 1, 0}, {0x5c, 4, 3, 0},
+    {0xe8, 4, 3, 0}, {0x116, 4, 1, 0}, {0x14f, 4, 1, 0},
+};
+inline constexpr FnSig kSig_GC_shadowMapModuleCtor = {0x217u, 0xb5f5e667b159ef42ull, kMasks_GC_shadowMapModuleCtor, 9};
+inline constexpr Mask kMasks_GC_shadowsParse[] = {
+    {0x46, 4, 0, 0}, {0x75, 4, 0, 0}, {0x8e, 4, 3, 0}, {0xaf, 4, 3, 0}, {0xc8, 4, 0, 0}, {0xcf, 1, 3, 0},
+    {0xdd, 4, 0, 0}, {0xed, 1, 3, 0}, {0x106, 1, 3, 0}, {0x17e, 4, 1, 0}, {0x1dd, 1, 3, 0}, {0x20d, 4, 1, 0},
+    {0x225, 4, 3, 0}, {0x241, 4, 0, 0}, {0x24d, 4, 0, 0}, {0x2b4, 4, 0, 0}, {0x2d6, 4, 0, 0}, {0x2e1, 4, 0, 0},
+    {0x322, 4, 1, 0}, {0x329, 4, 0, 0}, {0x34a, 4, 1, 0}, {0x35e, 4, 3, 0}, {0x38b, 4, 3, 0}, {0x391, 1, 3, 0},
+    {0x39c, 1, 3, 0}, {0x4f8, 4, 1, 0}, {0x504, 4, 1, 0}, {0x54d, 4, 1, 0},
+};
+inline constexpr FnSig kSig_GC_shadowsParse = {0x58fu, 0xf8abcf1661e4db70ull, kMasks_GC_shadowsParse, 28};
+inline constexpr Mask kMasks_GC_gbufferPassExec[] = {
+    {0x1f, 4, 0, 0}, {0x4a, 4, 1, 0}, {0x5f, 4, 1, 0}, {0x96, 4, 1, 0}, {0xd6, 4, 1, 0}, {0xf2, 1, 3, 0},
+    {0xfc, 1, 3, 0}, {0x106, 4, 3, 0}, {0x120, 4, 0, 0}, {0x13b, 4, 0, 0}, {0x148, 4, 0, 0}, {0x1af, 4, 1, 0},
+    {0x1fe, 4, 1, 0}, {0x245, 4, 1, 0}, {0x279, 4, 1, 0}, {0x2ad, 4, 1, 0}, {0x2e1, 4, 1, 0}, {0x315, 4, 1, 0},
+    {0x34a, 4, 1, 0}, {0x36c, 4, 1, 0}, {0x374, 4, 0, 0}, {0x388, 4, 1, 0}, {0x3b7, 4, 1, 0}, {0x3fe, 4, 1, 0},
+    {0x432, 4, 1, 0}, {0x466, 4, 1, 0}, {0x49a, 4, 1, 0}, {0x4ce, 4, 1, 0}, {0x503, 4, 1, 0}, {0x525, 4, 1, 0},
+    {0x52d, 4, 0, 0}, {0x541, 4, 1, 0}, {0x596, 4, 1, 0}, {0x5dd, 4, 1, 0}, {0x611, 4, 1, 0}, {0x645, 4, 1, 0},
+    {0x679, 4, 1, 0}, {0x6ad, 4, 1, 0}, {0x6cf, 4, 1, 0}, {0x6d7, 4, 0, 0}, {0x6eb, 4, 1, 0}, {0x71a, 4, 1, 0},
+    {0x761, 4, 1, 0}, {0x795, 4, 1, 0}, {0x7c9, 4, 1, 0}, {0x7fd, 4, 1, 0}, {0x831, 4, 1, 0}, {0x853, 4, 1, 0},
+    {0x85b, 4, 0, 0}, {0x86f, 4, 1, 0}, {0x8c1, 4, 1, 0}, {0x8d1, 4, 0, 0}, {0x8ef, 4, 0, 0}, {0x94a, 4, 0, 0},
+    {0x968, 4, 0, 0}, {0x97d, 4, 0, 0}, {0xa45, 4, 1, 0}, {0xa67, 4, 0, 0}, {0xa6c, 4, 1, 0}, {0xa72, 4, 0, 1},
+    {0xa84, 4, 0, 0}, {0xa8d, 4, 0, 0}, {0xa94, 4, 0, 0}, {0xa99, 4, 1, 0}, {0xaa0, 4, 0, 0}, {0xaa5, 4, 1, 0},
+};
+inline constexpr FnSig kSig_GC_gbufferPassExec = {0xaafu, 0x60f54d84d276aa50ull, kMasks_GC_gbufferPassExec, 66};
+inline constexpr Mask kMasks_GC_collPush[] = {
+    {0x17, 4, 3, 0}, {0x2f, 4, 1, 0}, {0x37, 4, 3, 0}, {0x3e, 4, 1, 0}, {0x5a, 4, 0, 0}, {0x73, 4, 0, 0},
+    {0x8d, 1, 3, 0}, {0x144, 4, 1, 0},
+};
+inline constexpr FnSig kSig_GC_collPush = {0x16eu, 0xc4381d17d8d67845ull, kMasks_GC_collPush, 8};
+inline constexpr Mask kMasks_GC_collCopy[] = {
+    {0x29, 4, 3, 0}, {0x2e, 4, 1, 0}, {0xcc, 4, 3, 0}, {0xd2, 4, 3, 0},
+};
+inline constexpr FnSig kSig_GC_collCopy = {0x10du, 0x484562508d1a2352ull, kMasks_GC_collCopy, 4};
+inline constexpr Mask kMasks_GC_collDump[] = {
+    {0x20, 4, 0, 0}, {0x88, 4, 0, 0}, {0x90, 4, 0, 0}, {0x97, 4, 3, 0}, {0xa2, 4, 3, 0}, {0xa9, 4, 3, 0},
+    {0xb1, 4, 3, 0}, {0x125, 4, 0, 0}, {0x154, 4, 0, 0}, {0x15f, 4, 0, 0}, {0x179, 4, 1, 0}, {0x190, 4, 0, 0},
+    {0x1c5, 4, 1, 0},
+};
+inline constexpr FnSig kSig_GC_collDump = {0x1e7u, 0x7a3761201f689862ull, kMasks_GC_collDump, 13};
 inline constexpr Mask kMasks_DX_structuredBufferUpdate[] = {
     {0xc, 4, 0, 0}, {0x3f, 4, 1, 0}, {0xa8, 4, 0, 0}, {0xb4, 4, 0, 0}, {0xb9, 4, 1, 0}, {0xc8, 4, 1, 0},
 };
@@ -96,15 +138,44 @@ enum DepId : uint16_t {
   VIS_dispatchField = 12,
   GC_shadowMapSceneRenderVtbl = 13,
   GC_parseShadowMap = 14,
-  DX_structuredBufferVtbl = 15,
-  DX_structuredBufferUpdate = 16,
-  ETG_zoneDecoder = 17,
-  ETG_zoneWalk = 18,
-  ETG_zoneVisitor = 19,
-  ETG_zoneWalkLast = 20,
-  ETG_periphLodVtbl = 21,
-  ETG_periphLod = 22,
-  kDepCount = 23
+  GC_shadowMapModuleCtor = 15,
+  GC_shadowMapModuleCtorVtbl = 16,
+  GC_shadowsParse = 17,
+  GC_smCascadeCount = 18,
+  GC_smShadows = 19,
+  GC_shSceneRenderCall = 20,
+  GC_shFirst = 21,
+  GC_shShadowMatrix = 22,
+  GC_shView = 23,
+  GC_shTexelSize = 24,
+  GC_shBoxStride = 25,
+  GC_shBoxHi = 26,
+  GC_shBoxLoFromHi = 27,
+  GC_gbufferPassVtbl = 28,
+  GC_gbufferPassExec = 29,
+  GC_gbufferPassThunk = 30,
+  GC_gbDataOffset = 31,
+  GC_gbNodeOffset = 32,
+  GC_gbNodeIndex = 33,
+  GC_gbVectors = 34,
+  GC_collPush = 35,
+  GC_collCopy = 36,
+  GC_collDump = 37,
+  GC_collDescs = 38,
+  GC_collStride = 39,
+  GC_collTag = 40,
+  GC_collNodeIndex = 41,
+  GC_collVectors = 42,
+  GC_collContextBytes = 43,
+  DX_structuredBufferVtbl = 44,
+  DX_structuredBufferUpdate = 45,
+  ETG_zoneDecoder = 46,
+  ETG_zoneWalk = 47,
+  ETG_zoneVisitor = 48,
+  ETG_zoneWalkLast = 49,
+  ETG_periphLodVtbl = 50,
+  ETG_periphLod = 51,
+  kDepCount = 52
 };
 inline constexpr Use kUses[] = {
     {VIS_instanceStaticGetter, 0x21, 4, 0, 8, 0, 0},
@@ -121,6 +192,35 @@ inline constexpr Use kUses[] = {
     {VIS_xr_acquireSwapchainImage, 0x3, 1, 0, 0, -1, 1},
     {VIS_xr_waitSwapchainImage, 0x3, 1, 0, 0, -1, 1},
     {VIS_xr_all, 0x11, 1, 0, 0, -1, 1},
+    {GC_shadowMapModuleCtor, 0x15, 4, 0, 0, 0, 0},
+    {GC_parseShadowMap, 0x5ca, 4, 0, 0, -1, 2},
+    {GC_shadowMapModuleCtor, 0x5c, 4, 0, 0, -1, 2},
+    {GC_shadowMapModuleCtor, 0xe8, 4, 0, 0, -1, 2},
+    {GC_shadowsParse, 0x391, 1, 0, 0, -1, 1},
+    {GC_shadowsParse, 0x8e, 4, 0, 0, -1, 2},
+    {GC_shadowsParse, 0x38b, 4, 0, 0, -1, 2},
+    {GC_shadowsParse, 0xaf, 4, 0, 0, -1, 2},
+    {GC_shadowsParse, 0x225, 4, 0, 0, -1, 2},
+    {GC_shadowsParse, 0x35e, 4, 0, 0, -1, 2},
+    {GC_shadowsParse, 0x1dd, 1, 0, 0, -1, 1},
+    {GC_shadowsParse, 0xcf, 1, 0, 0, -1, 3},
+    {GC_shadowsParse, 0x39c, 1, 0, 0, -1, 3},
+    {GC_shadowsParse, 0xed, 1, 0, 0, -1, 3},
+    {GC_shadowsParse, 0x106, 1, 0, 0, -1, 1},
+    {GC_gbufferPassThunk, 0x6, 1, 0, 0, -1, 1},
+    {GC_gbufferPassExec, 0xf2, 1, 0, 0, -1, 1},
+    {GC_gbufferPassExec, 0xfc, 1, 0, 0, -1, 1},
+    {GC_gbufferPassExec, 0x106, 4, 0, 0, -1, 2},
+    {GC_collPush, 0x17, 4, 0, 0, -1, 2},
+    {GC_collDump, 0xa9, 4, 0, 0, -1, 2},
+    {GC_collPush, 0x37, 4, 0, 0, -2, 1},
+    {GC_collDump, 0xa2, 4, 0, 0, -1, 3},
+    {GC_collCopy, 0xcc, 4, 0, 0, -1, 2},
+    {GC_collCopy, 0xd2, 4, 0, 0, -1, 2},
+    {GC_collDump, 0xb1, 4, 0, 0, -2, 2},
+    {GC_collPush, 0x8d, 1, 0, 0, -1, 1},
+    {GC_collDump, 0x97, 4, 0, 0, -1, 2},
+    {GC_collCopy, 0x29, 4, 0, 0, 0, 0},
 };
 inline constexpr Dep kDeps[] = {
     FunctionByPattern("vis.getInstance", 0, "48 89 5C 24 18 48 89 74 24 20 55 57 41 56 48 8D 6C 24 B9 48 81 EC C0 00", 0, kSig_VIS_getInstance, 0, 0x1f3a20u),
@@ -138,6 +238,35 @@ inline constexpr Dep kDeps[] = {
     FieldFrom("vis.instance.dispatchField", 0, 5, 9, nullptr, 0, 0, 0x48u),
     VtableByRtti("gc.shadowMapModule.sceneRender", 1, ".?AVShadowMapModule@render@@", 0x0, 5, 0, 0xd98d0u),
     FunctionBySlot("gc.parseShadowMap", 1, GC_shadowMapSceneRenderVtbl, 1, kSig_GC_parseShadowMap, kWrite, 0xa8170u),
+    FunctionByHash("gc.shadowMapModule.ctor", 1, kSig_GC_shadowMapModuleCtor, 0, 0xa4870u),
+    GlobalFrom("gc.shadowMapModule.ctorVtable", 1, 14, 1, IMAGE_SCN_MEM_READ, IMAGE_SCN_MEM_WRITE | IMAGE_SCN_MEM_EXECUTE, 8, 0, 0xd98d0u),
+    FunctionByHash("gc.shadows.parseShadowMap", 1, kSig_GC_shadowsParse, 0, 0x6c3a0u),
+    FieldFrom("gc.shadowMapModule.cascadeCount", 1, 15, 2, nullptr, 0, 0, 0x1a74u),
+    FieldFrom("gc.shadowMapModule.shadows", 1, 17, 1, nullptr, 0, 0, 0x1ab0u),
+    FieldFrom("gc.shadows.sceneRenderCall", 1, 18, 1, nullptr, 0, 0, 0x8u),
+    FieldFrom("gc.shadows.first", 1, 19, 2, nullptr, 0, 0, 0x1d4u),
+    FieldFrom("gc.shadows.shadowMatrix", 1, 21, 1, nullptr, 0, 0, 0x244u),
+    FieldFrom("gc.shadows.view", 1, 22, 2, nullptr, 0, 0, 0x150u),
+    FieldFrom("gc.shadows.texelSize", 1, 24, 1, nullptr, 0, 0, 0x30u),
+    FieldFrom("gc.shadows.boxStride", 1, 25, 2, nullptr, 0, 0, 0x38u),
+    FieldFrom("gc.shadows.boxHi", 1, 27, 1, nullptr, 0, 0, 0x7cu),
+    FieldFrom("gc.shadows.boxLoFromHi", 1, 28, 1, nullptr, 0, 0, 0xfffffff4u),
+    VtableByRtti("gc.gbufferPass.vtable", 1, ".?AV?$TBaseRenderingPassWithData@UGBufferPassData@?1??addGBufferPass@DeferredShadingModule@render@@QEAAXAEAVRenderGraph@4@AEBUISceneRenderContextBinder@4@AEBUParams@34@AEBUSceneRenderContext@4@AEAUClippingVolume@4@UGBuffer@34@VRenderGraphTexture@4@6VShadingModel@4@_N8PEBVIRenderGraphDependencyList@4@AEBVViewportTag@4@@Z@V<lambda_1>@?1??234@QEAAX012345667889AEBVViewportTag@4@@Z@V<lambda_2>@?1??234@QEAAX012345667889AEBVViewportTag@4@@Z@P6AXAEAUIRenderingPass@4@AEAU1?1??234@QEAAX012345667889AEBVViewportTag@4@@Z@AEAVRenderGraphPrePassResources@4@0@Z@render@@", 0x0, 21, 0, 0xd8770u),
+    FunctionByHash("gc.gbufferPass.execute", 1, kSig_GC_gbufferPassExec, 0, 0x88de0u),
+    CallSiteIn("gc.gbufferPass.thunk", 1, kNoDep, "4C 8B C2 48 8D 51 ?? 48 81 C1 ?? ?? ?? ?? E9 ?? ?? ?? ??", 0, GC_gbufferPassExec, 14, kMulti, 1, 0x8b9e0u),
+    FieldFrom("gc.gbufferPass.dataOffset", 1, 29, 1, nullptr, 0, 0, 0x48u),
+    FieldFrom("gc.gbufferPass.nodeOffset", 1, 30, 1, nullptr, 0, 0, 0x40u),
+    FieldFrom("gc.gbufferPass.nodeIndex", 1, 31, 1, nullptr, 0, 0, 0x38u),
+    FieldFrom("gc.gbufferPass.vectors", 1, 32, 1, nullptr, 0, 0, 0x438u),
+    FunctionByHash("gc.collections.push", 1, kSig_GC_collPush, 0, 0x56a60u),
+    FunctionByCall("gc.collections.copy", 1, GC_collPush, 0x2e, kSig_GC_collCopy, 0, 0x40a20u),
+    FunctionByHash("gc.collections.dump", 1, kSig_GC_collDump, 0, 0x50f10u),
+    FieldFrom("gc.collections.descriptors", 1, 33, 2, nullptr, 0, 0, 0x408u),
+    FieldFrom("gc.collections.stride", 1, 35, 2, nullptr, 0, 0, 0x6d8u),
+    FieldFrom("gc.collections.tag", 1, 37, 3, nullptr, 0, 0, 0x690u),
+    FieldFrom("gc.collections.nodeIndex", 1, 40, 1, nullptr, 0, 0, 0x38u),
+    FieldFrom("gc.collections.vectors", 1, 41, 1, nullptr, 0, 0, 0x438u),
+    FieldFrom("gc.collections.contextBytes", 1, 42, 1, nullptr, 0, 0, 0x588u),
     VtableByRtti("dx.structuredBuffer", 2, ".?AVDX11StructuredBuffer@RenderAPI@@", 0x0, 14, 0, 0xb5980u),
     FunctionBySlot("dx.structuredBuffer.update", 2, DX_structuredBufferVtbl, 2, kSig_DX_structuredBufferUpdate, kWrite, 0x32290u),
     FunctionByHash("etg.zoneDecoder", 3, kSig_ETG_zoneDecoder, kAnchor, 0x61050u),
@@ -154,15 +283,19 @@ enum LeverId : uint16_t {
   kLeverFrameStartXr = 2,
   kLeverFrameTimelineXr = 3,
   kLeverCascadeCache = 4,
-  kLeverParallelUpload = 5,
-  kLeverPeripheralLodScale = 6,
-  kLeverCount = 7
+  kLeverGBufferPass = 5,
+  kLeverGBufferCollections = 6,
+  kLeverParallelUpload = 7,
+  kLeverPeripheralLodScale = 8,
+  kLeverCount = 9
 };
 inline constexpr uint16_t kLeverDeps_CockpitMaskXr[] = {VIS_getInstance, VIS_instanceStaticGetter, VIS_instanceStatic, VIS_xr_all, VIS_dispatchField, VIS_xr_endFrame};
 inline constexpr uint16_t kLeverDeps_ContentTimeXr[] = {VIS_getInstance, VIS_instanceStaticGetter, VIS_instanceStatic, VIS_xr_all, VIS_dispatchField, VIS_xr_locateViews};
 inline constexpr uint16_t kLeverDeps_FrameStartXr[] = {VIS_getInstance, VIS_instanceStaticGetter, VIS_instanceStatic, VIS_xr_all, VIS_dispatchField, VIS_xr_waitFrame, VIS_xr_beginFrame, VIS_xr_acquireSwapchainImage, VIS_xr_waitSwapchainImage};
 inline constexpr uint16_t kLeverDeps_FrameTimelineXr[] = {VIS_getInstance, VIS_instanceStaticGetter, VIS_instanceStatic, VIS_xr_all, VIS_dispatchField, VIS_xr_waitFrame, VIS_xr_beginFrame, VIS_xr_endFrame, VIS_xr_locateViews, VIS_xr_locateSpace, VIS_xr_createReferenceSpace};
-inline constexpr uint16_t kLeverDeps_CascadeCache[] = {GC_shadowMapSceneRenderVtbl, GC_parseShadowMap};
+inline constexpr uint16_t kLeverDeps_CascadeCache[] = {GC_shadowMapSceneRenderVtbl, GC_parseShadowMap, GC_shadowMapModuleCtor, GC_shadowMapModuleCtorVtbl, GC_shadowsParse, GC_smCascadeCount, GC_smShadows, GC_shSceneRenderCall, GC_shFirst, GC_shShadowMatrix, GC_shView, GC_shTexelSize, GC_shBoxStride, GC_shBoxHi, GC_shBoxLoFromHi};
+inline constexpr uint16_t kLeverDeps_GBufferPass[] = {GC_gbufferPassVtbl, GC_gbufferPassExec, GC_gbufferPassThunk, GC_gbDataOffset, GC_gbNodeOffset, GC_gbNodeIndex, GC_gbVectors};
+inline constexpr uint16_t kLeverDeps_GBufferCollections[] = {GC_collPush, GC_collCopy, GC_collDump, GC_collDescs, GC_collStride, GC_collTag, GC_collNodeIndex, GC_collVectors, GC_collContextBytes};
 inline constexpr uint16_t kLeverDeps_ParallelUpload[] = {DX_structuredBufferVtbl, DX_structuredBufferUpdate};
 inline constexpr uint16_t kLeverDeps_PeripheralLodScale[] = {ETG_periphLodVtbl, ETG_periphLod};
 inline constexpr Lever kLevers[] = {
@@ -170,7 +303,9 @@ inline constexpr Lever kLevers[] = {
     {"cockpit mask xrLocateViews", kLeverDeps_ContentTimeXr, 6},
     {"frame start OpenXR timing", kLeverDeps_FrameStartXr, 9},
     {"frame timeline OpenXR hooks", kLeverDeps_FrameTimelineXr, 11},
-    {"cascade cache", kLeverDeps_CascadeCache, 2},
+    {"cascade cache", kLeverDeps_CascadeCache, 15},
+    {"g-buffer pass", kLeverDeps_GBufferPass, 7},
+    {"g-buffer collection descriptors", kLeverDeps_GBufferCollections, 9},
     {"parallel upload", kLeverDeps_ParallelUpload, 2},
     {"peripheral LOD scale", kLeverDeps_PeripheralLodScale, 2},
 };
@@ -185,7 +320,7 @@ inline constexpr ForbidDef kForbids[] = {
 // Facts of the build the manifest was generated from (tests compare the resolution with them).
 constexpr int kAllTrampolinesOnAnalysedBuild = 39;
 constexpr int kPeriphLodSlot = 24;
-constexpr uint64_t kVersion = 0xe68afe34aed15a19ull;
+constexpr uint64_t kVersion = 0x78b792f81eadd7deull;
 inline constexpr Manifest kManifest = {kModules, kModuleCount, kDeps, kDepCount, kUses,
                                        static_cast<uint16_t>(sizeof(kUses) / sizeof(kUses[0])), kLevers,
                                        kLeverCount, kForbids, 1, kVersion};
