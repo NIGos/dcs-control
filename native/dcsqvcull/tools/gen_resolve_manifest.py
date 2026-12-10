@@ -190,7 +190,7 @@ def head_pattern(im, sig, minimum=24):
 # ---------------------------------------------------------------------------------------------------------------
 
 MODULES = ["Visualizer.dll", "GraphicsCore.dll", "dx11backend.dll", "edterrainGraphics41.dll", "NGModel.dll",
-           "metaShader.dll", "Scene.dll", "edCore.dll", "animator.dll"]
+           "metaShader.dll", "Scene.dll", "edCore.dll", "animator.dll", "CockpitBase.dll", "GraphicsVista.dll"]
 # Extra "constexpr" facts a stream emits after the shared ones (name, C++ type, value text).
 FACTS = []
 # OpenXR XrGeneratedDispatchTable indices the levers hook, with the trampoline each is reached through on the
@@ -647,6 +647,7 @@ def build(bin_dir):
     build_w1b(ims, deps, dep, uses, levers, sigs, sig_of)  # wave 1 remainder: model allocator, task-queue clock, dx
     build_w2(ims, deps, dep, uses, levers, sigs, sig_of)  # wave 2: the levers left on reloc.h's stamp fast path
     build_wm(ims, deps, dep, uses, levers, sigs, sig_of)  # F9 water merge + logic wait (robust/water-merge)
+    build_s6(ims, deps, dep, uses, levers, sigs, sig_of)  # S6: Scene's structure layout, the overlay camera sites
     return ims, deps, uses, levers, sigs, forbid, n_all, slot
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -1848,6 +1849,344 @@ def build_wm(ims, deps_ref, dep, uses, levers, sigs, sig_of):
             sys.exit("%s [0x%x, 0x%x) overlaps Visualizer's protection-decoder range" % (d["id"], b, e))
 
 
+# ---------------------------------------------------------------------------------------------------------------
+# Update-robust S6: the structure layouts and fixed addresses the census found unchecked.
+#   SceneLayout  Scene.dll's render::CollectionInfo (stride, shading model, clip volume, viewport tag, aux callback,
+#                the context block), render::ClippingVolume (plane set, plane masks, distance max, exclusion
+#                small_vector) and the per-collection output vector stride (scene_layout.h), each learnt from the DCS
+#                functions that read or write it: exported SceneBase members, their callees by call, the volume
+#                constructor by its signature. The collect hook classifies views only when every value is the one
+#                scene_layout.h is compiled for.
+#   OverlayCpu   ovl_cpu.h's per-build tables: CockpitBase's record replay (ccMTHandlerImpl vt[3]), the composite
+#                filter lambda (vt[2]), the range and record loop the replay calls, the recorder; Visualizer's overlay
+#                filter lambda (a leaf: exact bytes); GraphicsCore's current context (its getter's RIP target, the
+#                export); GraphicsVista's MVP builders (the getter they call, ctx + 0x1b4). The render point's import
+#                slot is the record loop's `call [rip]` target, its return address the end of that call.
+# The installed build's places (2.9.33 = 2.9.32's code for these modules): starting points and test oracles only.
+# ---------------------------------------------------------------------------------------------------------------
+
+SC_GROUP_EXPORT = ("?groupCollectionsByUniqueFrustum@?$SceneBase@UObjectCollections@DCSSceneCollections@@ULightCollecti"
+                   "ons@2@@Graphics@@IEBAXIQEBUCollectionInfo@render@@W4ObjectCollectionType@DCSSceneCollections@@AEAU"
+                   "?$array@UUniqueClippingVolumeMapAligned@?$SceneBase@UObjectCollections@DCSSceneCollections@@ULight"
+                   "Collections@2@@Graphics@@$06@ed@@@Z")
+SC_CALC_EXPORT = ("?calcClippingVolumeDistanceMax@?$SceneBase@UObjectCollections@DCSSceneCollections@@ULightCollection"
+                  "s@2@@Graphics@@IEBANAEBUCollectionInfo@render@@W4ObjectCollectionType@DCSSceneCollections@@@Z")
+SC_MODIFY_EXPORT = ("?modifyClippingVolumeDistanceMax@?$SceneBase@UObjectCollections@DCSSceneCollections@@ULightCollect"
+                    "ions@2@@Graphics@@IEBAPEAUClippingVolume@render@@AEAU34@AEBUCollectionInfo@4@W4ObjectCollectionTy"
+                    "pe@DCSSceneCollections@@@Z")
+SC_COLLECT_EXPORT = ("?collectSceneObjectsRenderables@?$SceneBase@UObjectCollections@DCSSceneCollections@@ULightCollec"
+                     "tions@2@@Graphics@@MEBAXIQEBUCollectionInfo@render@@QEAV?$vector@PEAUISceneRenderable@render@@V?"
+                     "$allocator@PEAUISceneRenderable@render@@@ed@@@ed@@PEAVTaskQueue@6@I@Z")
+SC_GROUP, SC_CALC, SC_MODIFY, SC_COLLECT_FN = 0x229A0, 0x1D9A0, 0x23910, 0x1FE40
+SC_VOL_ASSIGN, SC_SV_ASSIGN, SC_BLOCK_COPY = 0x16FD0, 0x117D0, 0xDB60  # modify -> volume = ; small_vector = ; blocks
+SC_BUILDER_WRAP, SC_PLANE_BUILDER = 0x9850, 0x8BC0                    # modify -> volume from planes -> plane builder
+SC_VOL_CTOR, SC_CI_COPY = 0x138D0, 0x13F60                            # ClippingVolume(); CollectionInfo copy
+CB_HANDLER_VT, CB_COMP_VT, VIS_OVL_VT = 0x55EAD0, 0x55EB58, 0x243EE8
+CB_REPLAY, CB_COMP, CB_RANGE, CB_LOOP, CB_RECORDER = 0x4B5890, 0x4B3100, 0x4B5960, 0x4B4EF0, 0x4B5EE0
+CB_RENDER_IMPORT = "?render@RenderObject@Graphics@@UEAAXW4Pass@2@@Z"
+GC_CTX_EXPORT, GC_CTX_GETTER_EXPORT = ("?currentContext@ContextBase@GraphicsCore@@1PEAV12@EA",
+                                       "?getCurrentContext@ContextBase@GraphicsCore@@SAPEAV12@XZ")
+GC_UPDATE_BUFFERS = 0x18BD0
+GV_BUILDERS = [0x188D0, 0x138D0, 0x18C90, 0x1A5D0]  # the indicator material first
+S6_LEAVES = []
+
+
+def export_rva(im, name):
+    hits = [e.address for e in im.pe.DIRECTORY_ENTRY_EXPORT.symbols if e.name and e.name.decode() == name]
+    if len(hits) != 1:
+        sys.exit("export %s: %d entries" % (name, len(hits)))
+    return hits[0]
+
+
+def rip_use(im, parent, base, insn, target):
+    """A Use taking the RIP target of the instruction at insn (relative to base) as a Global; checked to be target."""
+    ins = insn_at(im, insn)
+    if ins.disp_size != 4 or im.rip(insn + ins.disp_offset, ins.size - ins.disp_offset - 4) != target:
+        sys.exit("0x%x: no RIP operand reaching 0x%x" % (insn, target))
+    return dict(parent=parent, at=insn + ins.disp_offset - base, width=4, tail=ins.size - ins.disp_offset - 4,
+                addend=0, modrmAt=ins.modrm_offset - ins.disp_offset, mod=ins.modrm >> 6)
+
+
+def build_s6(ims, deps_ref, dep, uses, levers, sigs, sig_of):
+    sc, cb, vis = ims["Scene.dll"], ims["CockpitBase.dll"], ims["Visualizer.dll"]
+    gc, gv = ims["GraphicsCore.dll"], ims["GraphicsVista.dll"]
+    SCM, CBM, VISM, GCM, GVM = (MODULES.index(m) for m in ("Scene.dll", "CockpitBase.dll", "Visualizer.dll",
+                                                          "GraphicsCore.dll", "GraphicsVista.dll"))
+    fields = {}  # enum -> (module, id, [uses], hint): one Field dependency each, its uses from every function below
+
+    def learn(module, enum, id_, hint, us):
+        if enum in fields:
+            fields[enum][2].extend(us)
+        else:
+            fields[enum] = (module, id_, list(us), hint)
+
+    def uses_of(im, parent, fn, value, part="disp", only=None):
+        """The uses of value in fn (only: the instruction addresses to take, else every one found)."""
+        at = only if only is not None else find_uses(im, fn, value, part)
+        if not at:
+            sys.exit("0x%x: no use of 0x%x" % (fn, value))
+        return [field_use(im, parent, fn, a, value, part) for a in at]
+
+    def hashed(im, module, enum, id_, kind, rva, spec, flags="0", **kw):
+        """A function dependency with the fields spec lends: [(field enum, field id, value, part, only)]."""
+        D = len(deps_ref)
+        lent = []
+        for fenum, fid, value, part, only in spec:
+            us = uses_of(im, D, rva, value, part, only)
+            learn(module, fenum, fid, value, us)
+            lent.extend(us)
+        s = sig_with_fields(im, sigs, enum, rva, [(u["at"], u["width"]) for u in lent])
+        if kind == "FunctionByHash" and not unique_by_sig(im, sigs[s]):
+            sys.exit("%s: its signature is not unique" % id_)
+        d = dep(id=id_, enum=enum, kind=kind, module=module, sig=s, flags=flags, hint=rva, **kw)
+        assert d == D
+        return d
+
+    def by_call(im, module, enum, id_, parent, parent_rva, rva, spec, flags="0", at=None):
+        if at is None:
+            at = call_at(im, parent_rva, rva)
+        elif im.img[parent_rva + at] != 0xE8 or im.rel32(parent_rva + at) != rva:
+            sys.exit("0x%x+0x%x: no call to 0x%x" % (parent_rva, at, rva))
+        return hashed(im, module, enum, id_, "FunctionByCall", rva, spec, flags, parent=parent, at=at)
+
+    def by_export(im, module, enum, id_, name, rva, spec, flags="0"):
+        if export_rva(im, name) != rva:
+            sys.exit("%s: the export is not at 0x%x" % (id_, rva))
+        return hashed(im, module, enum, id_, "FunctionByExport", rva, spec, flags, name=name)
+
+    def vtable(im, module, enum, id_, rva):
+        name, col = im.col(rva)
+        return dep(id=id_, enum=enum, kind="VtableByRtti", module=module, rtti=name, colOffset=col,
+                   vtLen=im.vtable_len(rva), flags="0", hint=rva)
+
+    def glob(module, enum, id_, us, need, deny, hint):
+        first = len(uses)
+        uses.extend(us)
+        return dep(id=id_, enum=enum, kind="GlobalFrom", module=module, useFirst=first, useCount=len(us),
+                   secNeed=need, secNot=deny, size=8, flags="0", hint=hint)
+
+    # ---- Scene: render::CollectionInfo -----------------------------------------------------------------------
+    CI_STRIDE = ("SC_ciStride", "scene.collectionInfo.stride")
+    CI_SHADING = ("SC_ciShadingModel", "scene.collectionInfo.shadingModel")
+    CI_VOL = ("SC_ciClipVolume", "scene.collectionInfo.clipVolume")
+    CI_TAG = ("SC_ciViewportTag", "scene.collectionInfo.viewportTag")
+    CI_AUX = ("SC_ciAuxCallback", "scene.collectionInfo.auxCallback")
+    VOL_DMAX = ("SC_volDistanceMax", "scene.clippingVolume.distanceMax")
+    sc_deps = []
+    # groupCollectionsByUniqueFrustum walks the infos: imul by the stride, the shading model (word [ci+0], a disp8
+    # of 0 on rbp), the tag's address, the aux callback, the clip volume.
+    sc_deps.append(by_export(sc, SCM, "SC_groupFrustum", "scene.groupCollectionsByUniqueFrustum", SC_GROUP_EXPORT,
+                             SC_GROUP, [CI_STRIDE + (0x6D8, "imm", None), CI_SHADING + (0, "disp", [0x22A18]),
+                                        CI_TAG + (0x690, "disp", None), CI_AUX + (0x6D0, "disp", None),
+                                        CI_VOL + (8, "disp", [0x22ABA])]))
+    # calcClippingVolumeDistanceMax: the clip volume, the volume's distance max, the tag (>= 0 test).
+    sc_deps.append(by_export(sc, SCM, "SC_calcDistMax", "scene.calcClippingVolumeDistanceMax", SC_CALC_EXPORT,
+                             SC_CALC, [CI_VOL + (8, "disp", None), VOL_DMAX + (0x1F0, "disp", None),
+                                       CI_TAG + (0x690, "disp", None)]))
+    # collectSceneObjectsRenderables: the info walk (stride, tag) next to the output vectors' walk (+0x18 each).
+    sc_deps.append(by_export(sc, SCM, "SC_collectLayout", "scene.collectSceneObjectsRenderables.layout",
+                             SC_COLLECT_EXPORT, SC_COLLECT_FN,
+                             [CI_STRIDE + (0x6D8, "imm", None), CI_TAG + (0x690, "disp", None),
+                              CI_VOL + (8, "disp", [0x20B73]),
+                              ("SC_outVectorStride", "scene.collect.outVectorStride", 0x18, "imm", [0x20BFF])]))
+    d_collect = sc_deps[-1]
+    # The CollectionInfo copy the collect makes of each info (its callee): shading / clip volume / the context block
+    # (+0x10, 0x588 bytes: the view-projection at +0x198 lies inside it), the tag, the aux std::function (+0x698, its
+    # _Impl pointer at +0x38: +0x6d0).
+    sc_deps.append(by_call(sc, SCM, "SC_ciCopy", "scene.collectionInfo.copy", d_collect, SC_COLLECT_FN, SC_CI_COPY,
+                           [("SC_ciContextAt", "scene.collectionInfo.contextAt", 0x10, "imm", [0x13F88]),
+                            ("SC_ciContextBytes", "scene.collectionInfo.contextBytes", 0x588, "imm", None),
+                            CI_TAG + (0x690, "disp", None), CI_AUX + (0x6D0, "disp", None),
+                            ("SC_ciAuxFunction", "scene.collectionInfo.auxFunction", 0x698, "disp", None),
+                            ("SC_fnImpl", "scene.stdFunction.impl", 0x38, "disp", [0x1405A])]))
+    # ---- Scene: render::ClippingVolume ---------------------------------------------------------------------------
+    PL_STRIDE = ("SC_planeStride", "scene.planes.stride")
+    PL_EXTRA = ("SC_planeExtraAt", "scene.planes.extraArray")
+    PL_COUNT = ("SC_planeCount", "scene.planes.count")
+    PL_XCOUNT = ("SC_planeExtraCount", "scene.planes.extraCount")
+    PL_BLOCK = ("SC_planeBlockSize", "scene.planes.blockSize")
+    PL_MAX = ("SC_planeMax", "scene.planes.max")
+    EX_PTR = ("SC_exclPtr", "scene.clippingVolume.exclusion.data")
+    d_modify = by_export(sc, SCM, "SC_modifyDistMax", "scene.modifyClippingVolumeDistanceMax", SC_MODIFY_EXPORT,
+                         SC_MODIFY, [CI_VOL + (8, "disp", None), VOL_DMAX + (0x1F0, "disp", [0x2395F, 0x239E9]),
+                                     CI_TAG + (0x690, "disp", None), PL_BLOCK + (0x1B0, "disp", None)])
+    sc_deps.append(d_modify)
+    # ClippingVolume::operator= (modify's callee): the plane block (0x1b0 bytes) copied, then the exclusion vector.
+    d_assign = by_call(sc, SCM, "SC_volAssign", "scene.clippingVolume.assign", d_modify, SC_MODIFY, SC_VOL_ASSIGN,
+                       [PL_BLOCK + (0x1B0, "disp", None), EX_PTR + (0x2C0, "disp", None)])
+    # small_vector<PlaneBlock>::assign (its callee): element size; then the element range copy (its callee): each
+    # block's counts, plane stride, extra array, block size.
+    d_sva = by_call(sc, SCM, "SC_exclAssign", "scene.clippingVolume.exclusion.assign", d_assign, SC_VOL_ASSIGN,
+                    SC_SV_ASSIGN, [PL_BLOCK + (0x1B0, "imm", None)])
+    d_copy = by_call(sc, SCM, "SC_blockCopy", "scene.planes.blockCopy", d_sva, SC_SV_ASSIGN, SC_BLOCK_COPY,
+                     [PL_COUNT + (0x1A8, "disp", [0xDB9C, 0xDBA9, 0xDBF3]),
+                      PL_XCOUNT + (0x1AC, "disp", None), PL_STRIDE + (0x28, "disp", None),
+                      PL_EXTRA + (0x190, "disp", None), PL_BLOCK + (0x1B0, "imm", None)])
+    # The volume from planes (modify's other callee): ten planes zeroed, the extra array, the counts; and the plane
+    # builder it calls: each plane's n.x (bias -8 from the pointer), d, the sign masks, the next plane.
+    d_wrap = by_call(sc, SCM, "SC_volFromPlanes", "scene.clippingVolume.fromPlanes", d_modify, SC_MODIFY,
+                     SC_BUILDER_WRAP, [PL_MAX + (10, "imm", None), PL_STRIDE + (0x28, "disp", [0x98A3, 0x98F3]),
+                                       PL_EXTRA + (0x190, "disp", None), PL_COUNT + (0x1A8, "disp", None),
+                                       PL_XCOUNT + (0x1AC, "disp", None)])
+    d_build = by_call(sc, SCM, "SC_planeBuilder", "scene.planes.builder", d_wrap, SC_BUILDER_WRAP, SC_PLANE_BUILDER,
+                      [("SC_builderBase", "scene.planeBuilder.nx", -8, "disp", [0x8E4D, 0x9017]),
+                       ("SC_builderD", "scene.planeBuilder.d", 0x10, "disp", [0x8E7F, 0x9025]),
+                       ("SC_builderMaskP", "scene.planeBuilder.maskP", 0x18, "disp", [0x8E6D, 0x9059]),
+                       ("SC_builderMaskN", "scene.planeBuilder.maskN", 0x1C, "disp", [0x8E7C, 0x9061]),
+                       PL_STRIDE + (0x28, "imm", [0x8E84, 0x9064])])
+    # ClippingVolume's constructor: ten planes of 0x28 zeroed, the extra array and counts, the frustum part after the
+    # block, then the exclusion small_vector: data -> inline storage, size 0, capacity 2.
+    d_ctor = hashed(sc, SCM, "SC_volCtor", "scene.clippingVolume.ctor", "FunctionByHash", SC_VOL_CTOR,
+                    [PL_MAX + (10, "imm", None), PL_STRIDE + (0x28, "disp", None), PL_EXTRA + (0x190, "disp", None),
+                     PL_COUNT + (0x1A8, "disp", None), PL_BLOCK + (0x1B0, "imm", None), EX_PTR + (0x2C0, "disp", None),
+                     ("SC_exclSize", "scene.clippingVolume.exclusion.size", 0x2C8, "disp", None),
+                     ("SC_exclCap", "scene.clippingVolume.exclusion.capacity", 0x2D0, "disp", None),
+                     ("SC_exclInline", "scene.clippingVolume.exclusion.inline", 0x2D8, "disp", None),
+                     ("SC_exclInlineCap", "scene.clippingVolume.exclusion.inlineCapacity", 2, "imm", None)])
+    sc_deps += [d_assign, d_sva, d_copy, d_wrap, d_build, d_ctor]
+    sc_fields = []
+    for enum, (module, id_, us, hint) in list(fields.items()):
+        first = len(uses)
+        uses.extend(us)
+        sc_fields.append(dep(id=id_, enum=enum, kind="FieldFrom", module=module, useFirst=first, useCount=len(us),
+                             flags="0", hint=hint & 0xFFFFFFFF))
+    fields.clear()
+    levers.append(("SceneLayout", "scene layout (CollectionInfo, ClippingVolume)", sc_deps + sc_fields))
+
+    # ---- CockpitBase: the record replay and what it calls ----------------------------------------------------
+    d_hvt = vtable(cb, CBM, "CB_handlerVtbl", "cockpit.ccMTHandlerImpl.vtable", CB_HANDLER_VT)
+    if cb.ptr_rva(CB_HANDLER_VT + 8 * 3) != CB_REPLAY:
+        sys.exit("ccMTHandlerImpl vt[3] is not the replay")
+    FN_IMPL = ("CB_fnImpl", "cockpit.stdFunction.impl")
+    H_COMP = ("CB_hComposite", "cockpit.handler.extraFilter")
+    REC_SIZE = ("CB_recSize", "cockpit.record.size")
+    REC_C8, REC_C9 = ("CB_recC8", "cockpit.record.c8"), ("CB_recC9", "cockpit.record.c9")
+    D = len(deps_ref)
+    comp_ref = rip_use(cb, D, CB_REPLAY, 0x4B58D8, CB_COMP_VT)
+    d_replay = hashed(cb, CBM, "CB_replay", "cockpit.handler.replay", "FunctionBySlot", CB_REPLAY,
+                      [("CB_hViews", "cockpit.handler.views", 0x98, "disp", None),
+                       ("CB_hViewsEnd", "cockpit.handler.viewsEnd", 0xA0, "disp", None),
+                       H_COMP + (0x4B0, "disp", None), FN_IMPL + (0x38, "disp", None)], "kWrite",
+                      parent=d_hvt, at=3)
+    assert d_replay == D
+    d_cvt = vtable(cb, CBM, "CB_compVtbl", "cockpit.compositeFilter.vtable", CB_COMP_VT)
+    d_cref = glob(CBM, "CB_compVtblRef", "cockpit.handler.replay.compositeVtable", [comp_ref], "IMAGE_SCN_MEM_READ",
+                  "IMAGE_SCN_MEM_WRITE | IMAGE_SCN_MEM_EXECUTE", CB_COMP_VT)
+    if cb.ptr_rva(CB_COMP_VT + 8 * 2) != CB_COMP:
+        sys.exit("the composite filter lambda's vt[2] is not its _Do_call")
+    d_comp = hashed(cb, CBM, "CB_compFilter", "cockpit.compositeFilter.call", "FunctionBySlot", CB_COMP,
+                    [H_COMP + (0x4B0, "disp", None), FN_IMPL + (0x38, "disp", [0x4B311D])], "kWrite",
+                    parent=d_cvt, at=2)
+    d_range = by_call(cb, CBM, "CB_range", "cockpit.handler.replayRange", d_replay, CB_REPLAY, CB_RANGE,
+                      [REC_SIZE + (0xD0, "imm", None),
+                       ("CB_hRecs", "cockpit.handler.records", 0x20, "disp", [0x4B5999, 0x4B59B8])],
+                      at=0x6B)  # (the replay calls it twice: its two halves; the first is pinned)
+    # The record loop: every record 0xd0 apart, the filter's _Impl, the bytes it passes (+0xc9, +0xc8), the
+    # RenderObject on its frame (rbp = rsp + 0x100 by its prologue, pinned in the hash) that it hands to render
+    # (+0x78 = record + 0x40, +0x60 / +0x68 = the record's +8 / +0), the render import call.
+    L = len(deps_ref)
+    loop_calls = [(0x4B5385, CB_RENDER_IMPORT, "render", "renderCall"),
+                  (0x4B5019, "??0RenderObject@Graphics@@QEAA@W4AllocType@@@Z", "roCtor", "roCtorCall"),
+                  (0x4B5374, "?getCurrentContext@Context@Graphics@@SAPEAV12@XZ", "getCtx", "getCtxCall"),
+                  (0x4B5391, "??1RenderObject@Graphics@@UEAA@XZ", "roDtor", "roDtorCall")]
+    loop_uses = [rip_use(cb, L, CB_LOOP, insn, export_iat(cb, "GraphicsVista.dll", name))
+                 for insn, name, _, _ in loop_calls]
+    d_loop = by_call(cb, CBM, "CB_recordLoop", "cockpit.handler.recordLoop", d_range, CB_RANGE, CB_LOOP,
+                     [REC_SIZE + (0xD0, "imm", None), FN_IMPL + (0x38, "disp", None), REC_C8 + (0xC8, "disp", None),
+                      REC_C9 + (0xC9, "disp", None),
+                      ("CB_recFromRo", "cockpit.renderObject.recordOffset", 0x40, "disp", [0x4B5336]),
+                      ("CB_frameLea", "cockpit.recordLoop.frameBase", -0x128, "disp", None),
+                      ("CB_frameSize", "cockpit.recordLoop.frameSize", 0x200, "imm", None),
+                      ("CB_roAt", "cockpit.recordLoop.renderObject", 0x70, "disp", [0x4B5014, 0x4B5380, 0x4B538C]),
+                      ("CB_roRec", "cockpit.renderObject.record", -0x18, "disp", [0x4B533A]),
+                      ("CB_roObj8", "cockpit.renderObject.obj8", -0x30, "disp", [0x4B535F]),
+                      ("CB_roObj0", "cockpit.renderObject.obj0", -0x28, "disp", [0x4B5366])])
+    assert d_loop == L
+    # The loop's four GraphicsVista calls through the IAT (RenderObject constructed, the context, render, destroyed):
+    # each call's slot (a Global from the masked displacement) must be the import of that name (compared in
+    # ovl_cpu.h). The render slot is written (the per-record point): kWrite.
+    loop_deps = []
+    for (insn, name, short, call), u in zip(loop_calls, loop_uses):
+        imp = dep(id="cockpit.import." + short, enum="CB_imp_" + short, kind="ImportOf", module=CBM,
+                  dll="GraphicsVista.dll", name=name, flags="kWrite" if short == "render" else "0")
+        ref = glob(CBM, "CB_" + call, "cockpit.recordLoop." + call, [u], "IMAGE_SCN_MEM_READ",
+                   "IMAGE_SCN_MEM_EXECUTE", export_iat(cb, "GraphicsVista.dll", name))
+        loop_deps += [imp, ref]
+    d_rec = hashed(cb, CBM, "CB_recorder", "cockpit.recorder", "FunctionByHash", CB_RECORDER,
+                   [("CB_elemObj0", "cockpit.element.obj0", 0x68, "disp", [0x4B6090]),
+                    ("CB_elemObj8", "cockpit.element.obj8", 0x60, "disp", None),
+                    REC_C8 + (0xC8, "disp", None), REC_C9 + (0xC9, "disp", None)])
+    # ---- Visualizer: the overlay filter lambda (vt[2], a leaf: its exact bytes) ------------------------------
+    d_vvt = vtable(vis, VISM, "VIS_ovlFilterVtbl", "vis.overlayFilter.vtable", VIS_OVL_VT)
+    t = vis.ptr_rva(VIS_OVL_VT + 8 * 2)
+    if t in vis.fns:
+        sys.exit("the overlay filter lambda's vt[2] has a .pdata extent now: hash it")
+    fact_bytes("kLeaf_VIS_ovlFilter", leaf_bytes(vis, t))
+    d_vf = dep(id="vis.overlayFilter.call", enum="VIS_ovlFilter", kind="FunctionBySlot", module=VISM, parent=d_vvt,
+               at=2, sig=None, flags="kWrite", hint=t)
+    # ---- GraphicsCore: the current context (the getter's RIP target is the export) and updateBuffers' +0x1b4 ---
+    ctx = export_rva(gc, GC_CTX_EXPORT)
+    getter = export_rva(gc, GC_CTX_GETTER_EXPORT)
+    if getter in gc.fns or list(gc.img[getter:getter + 3]) != [0x48, 0x8B, 0x05] or gc.img[getter + 7] != 0xC3:
+        sys.exit("GraphicsCore's getCurrentContext is not `mov rax, [rip + static]; ret`")
+    G = len(deps_ref)
+    d_gget = dep(id="gc.getCurrentContext", enum="GC_getCurrentContext", kind="FunctionByExport", module=GCM,
+                 name=GC_CTX_GETTER_EXPORT, sig=None, flags="0", hint=getter)
+    assert d_gget == G
+    d_gctx = glob(GCM, "GC_currentContext", "gc.currentContext", [rip_use(gc, G, getter, getter, ctx)],
+                  "IMAGE_SCN_MEM_WRITE", "IMAGE_SCN_MEM_EXECUTE", ctx)
+    d_gexp = dep(id="gc.export.currentContext", enum="GC_currentContextExport", kind="ExportOf", module=GCM,
+                 name=GC_CTX_EXPORT, flags="0")
+    CTX_VP = ("GC_ctxViewProj", "graphics.context.viewProj")
+    d_gupd = hashed(gc, GCM, "GC_updateBuffers", "gc.context.updateBuffers", "FunctionByHash", GC_UPDATE_BUFFERS,
+                    [CTX_VP + (0x1B4, "disp", None)])
+    # ---- GraphicsVista: the MVP builders, each through its getCurrentContext (the import of GraphicsCore's static)
+    gv_deps = []
+    gv_getter = None
+    for k, fn in enumerate(GV_BUILDERS):
+        gv_deps.append(hashed(gv, GVM, "GV_mvpBuilder%d" % k, "gv.mvpBuilder%d" % k, "FunctionByHash", fn,
+                              [("GV_ctxViewProj", "gv.context.viewProj", 0x1B4, "disp", None)]))
+        at = call_at(gv, fn, export_rva(gv, "?getCurrentContext@Context@Graphics@@SAPEAV12@XZ"))
+        tgt = gv.rel32(fn + at)
+        if gv_getter not in (None, tgt):
+            sys.exit("GraphicsVista's MVP builders call different getters")
+        gv_getter = tgt
+        P = len(deps_ref)
+        gv_deps.append(dep(id="gv.mvpBuilder%d.getCurrentContext" % k, enum="GV_getCtx%d" % k, kind="FunctionByCall",
+                           module=GVM, parent=gv_deps[-1], at=at, sig=None, flags="0", hint=tgt))
+        assert gv_deps[-1] == P
+        if k == 0:
+            if list(gv.img[tgt:tgt + 3]) != [0x48, 0x8B, 0x05] or list(gv.img[tgt + 7:tgt + 11]) != [0x48, 0x8B, 0x00,
+                                                                                                    0xC3]:
+                sys.exit("GraphicsVista's getCurrentContext is not `mov rax, [rip + import]; mov rax, [rax]; ret`")
+            gv_iat = export_iat(gv, "GraphicsCore.dll", GC_CTX_EXPORT)
+            gv_deps.append(glob(GVM, "GV_ctxImportRef", "gv.getCurrentContext.import", [rip_use(gv, P, tgt, tgt, gv_iat)],
+                                "IMAGE_SCN_MEM_READ", "IMAGE_SCN_MEM_EXECUTE", gv_iat))
+    d_gvimp = dep(id="gv.import.currentContext", enum="GV_ctxImport", kind="ImportOf", module=GVM,
+                  dll="GraphicsCore.dll", name=GC_CTX_EXPORT, flags="0")
+    ov_fields = []
+    for enum, (module, id_, us, hint) in list(fields.items()):
+        first = len(uses)
+        uses.extend(us)
+        ov_fields.append(dep(id=id_, enum=enum, kind="FieldFrom", module=module, useFirst=first, useCount=len(us),
+                             flags="0", hint=hint & 0xFFFFFFFF))
+    fields.clear()
+    levers.append(("OverlayCpu", "cockpit overlay camera (record replay)",
+                   [d_hvt, d_replay, d_cvt, d_cref, d_comp, d_range, d_loop] + loop_deps + [d_rec, d_vvt, d_vf,
+                    d_gget, d_gctx, d_gexp, d_gupd] + gv_deps + [d_gvimp] + ov_fields))
+
+
+def export_iat(im, dll, name):
+    """The IAT slot RVA of an import by name."""
+    for d in im.pe.DIRECTORY_ENTRY_IMPORT:
+        if d.dll.decode().lower() != dll.lower():
+            continue
+        for i in d.imports:
+            if i.name and i.name.decode() == name:
+                return i.address - im.base
+    sys.exit("import %s!%s not found" % (dll, name))
+
+
 def emit(ims, deps, uses, levers, sigs, forbid, n_all, plod_slot):
     L = []
     w = L.append
@@ -1911,8 +2250,8 @@ def emit(ims, deps, uses, levers, sigs, forbid, n_all, plod_slot):
                 d["id"], d["module"], e(d["parent"]), d["at"], "kSig_" + d["sig"] if d["sig"] else "FnSig{}",
                 d["flags"], d["hint"]))
         elif k == "FunctionByExport":
-            w('    FunctionByExport("%s", %d, "%s", kSig_%s, %s, 0x%xu),' % (
-                d["id"], d["module"], d["name"], d["sig"], d["flags"], d["hint"]))
+            w('    FunctionByExport("%s", %d, "%s", %s, %s, 0x%xu),' % (
+                d["id"], d["module"], d["name"], "kSig_" + d["sig"] if d["sig"] else "FnSig{}", d["flags"], d["hint"]))
         elif k == "ExportOf":
             w('    ExportOf("%s", %d, "%s", %s),' % (d["id"], d["module"], d["name"], d["flags"]))
         elif k == "FunctionByHash":

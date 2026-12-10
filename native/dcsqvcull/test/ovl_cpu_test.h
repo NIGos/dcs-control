@@ -1185,50 +1185,65 @@ void TestSignatures() {
   if (!mapped) {
     QvSkip("ovl cpu signatures: a DLL could not be mapped\n");
   } else {
-    // R147: one table per DCS build (2.9.30, 2.9.31, 2.9.32); the installed DLLs must be exactly one of them.
-    int bi = -1;
-    const char* why = oc::VerifySites(img, pref, &oc::PlainSlot, &bi);
+    namespace rg = ::resolve::gen;
+    // S6: every site found by content (resolver lever OverlayCpu); on the installed DCS (2.9.33 = 2.9.32's code for
+    // these modules) the places R147's 2.9.32 table had, which the install used before.
+    auto verify = [&](uint8_t* const im[oc::kModCount], oc::Sites* s) {
+      ::resolve::Engine e(rg::kManifest);
+      static std::string line;
+      return oc::VerifySitesIn(e, im, pref, &oc::PlainSlot, s, &line);
+    };
+    oc::Sites s;
+    const char* why = verify(img, &s);
     if (why) printf("     (signature: %s)\n", why);
-    if (!why && bi >= 0) printf("     (signature: DCS %s sites)\n", oc::kBuilds[bi].name);
-    Check(!why && bi >= 0 && bi < oc::kBuildCount,
-          "ovl cpu signatures: every code range (with the record array walk and layout) and vtable target "
-          "matches one known DCS build's DLLs (2.9.30, 2.9.31 or 2.9.32, as installed)");
-    const oc::Build& b = oc::kBuilds[bi >= 0 ? bi : oc::kBuildCount - 1];
-    Check(bi >= 0 &&
-              sigscan::ImportSlotRva(img[oc::kModCockpit], "GraphicsVista.dll", oc::kRenderImport) == b.renderIat &&
-              sigscan::ExportRva(img[oc::kModGv], oc::kRenderImport) != 0,
+    Check(!why && s.vt[oc::kVtReplay] == 0x55ead0 && s.target[oc::kVtReplay] == 0x4b5890 &&
+              s.vt[oc::kVtComp] == 0x55eb58 && s.target[oc::kVtComp] == 0x4b3100 && s.vt[oc::kVtVis] == 0x243ee8 &&
+              s.target[oc::kVtVis] == 0x18cf70 && s.renderIat == 0x537530 && s.renderRet == 0x4b538b &&
+              s.curCtx == 0x11d510,
+          "ovl cpu signatures (S6): every site found by content on the installed DCS, at the places the 2.9.32 table "
+          "had (replay, composite and overlay filter slots, render import and return, currentContext)");
+    Check(!why && sigscan::ImportSlotRva(img[oc::kModCockpit], "GraphicsVista.dll", oc::kRenderImport) == s.renderIat &&
+              sigscan::ExportRva(img[oc::kModGv], oc::kRenderImport) != 0 &&
+              sigscan::ExportRva(img[oc::kModGc], oc::kCurCtxExport) == s.curCtx,
           "ovl cpu signatures (R32 r4): CockpitBase imports RenderObject::render at the render point's slot, "
-          "GraphicsVista exports it");
-    // The other builds' tables refuse these DLLs (a build is never mistaken for another).
-    bool othersRefused = true;
-    for (int o = 0; o < oc::kBuildCount; ++o)
-      if (o != bi && oc::VerifyBuild(oc::kBuilds[o], img, pref, &oc::PlainSlot) == nullptr) othersRefused = false;
-    Check(bi >= 0 && othersRefused, "ovl cpu signatures (R147): the other known builds' sites refuse the installed DLLs");
-    // A copy of CockpitBase's image with one flipped byte (the filter call; the record stride), then a moved
-    // vtable target. The bytes: the call in the per-record range (code[1] + 0x2c), the 0xd0 of add rbx, 0xd0 (code[8]
-    // + 3), in the build that matched.
+          "GraphicsVista exports it, GraphicsCore exports currentContext where its getter reads");
+    // A copy of CockpitBase's image: one flipped hashed byte (the per-record filter call), the record stride in one
+    // use, then in every use, then a moved vtable target: each refused (never a site or stride taken from a guess).
     std::vector<uint8_t> copy(sizeOf[oc::kModCockpit], 0);
     for (uint32_t o = 0; o < sizeOf[oc::kModCockpit]; o += 4096)
       allocslab::ReadBytes(img[oc::kModCockpit] + o, copy.data() + o, std::min<uint32_t>(4096, sizeOf[oc::kModCockpit] - o));
     uint8_t* keep = img[oc::kModCockpit];
     img[oc::kModCockpit] = copy.data();
-    const bool copyOk = bi >= 0 && oc::VerifySites(img, pref) == nullptr;
-    const uint32_t filterCall = b.code[1].begin + 0x2c, stride = b.code[8].begin + 3;
-    const bool strideIsD0 = copy[stride] == 0xd0;
+    const bool copyOk = !why && verify(img, nullptr) == nullptr;
+    const uint32_t filterCall = 0x4b4f70 + 0x2c, stride = 0x4b5397 + 3;  // call [rax+0x10] (ff 50 10); add rbx, 0xd0
+    const bool strideIsD0 = copy[stride] == 0xd0 && copy[filterCall] == 0xff;  // ff 50 10: the opcode
     copy[filterCall] ^= 0x01;
-    const bool flipRefused = oc::VerifySites(img, pref) != nullptr;
+    const bool flipRefused = verify(img, nullptr) != nullptr;
     copy[filterCall] ^= 0x01;
-    copy[stride] ^= 0x01;  // add rbx, 0xd0
-    const bool strideRefused = oc::VerifySites(img, pref) != nullptr;
-    copy[stride] ^= 0x01;
-    uint64_t* slot = reinterpret_cast<uint64_t*>(copy.data() + b.vt[oc::kVtReplay].vt + 8 * b.vt[oc::kVtReplay].slot);
+    copy[stride] = 0xe0;
+    const bool strideRefused = verify(img, nullptr) != nullptr;
+    const uint32_t strideUses[] = {0x4b5397 + 3, 0x4b4f44 + 4, 0x4b598d + 3, 0x4b59a4 + 3};  // every 0xd0 use
+    bool allD0 = true;
+    for (uint32_t u : strideUses) {
+      allD0 = allD0 && (copy[u] == 0xd0 || u == stride);
+      copy[u] = 0xe0;
+    }
+    const char* allWhy = verify(img, nullptr);
+    const bool allRefused = allWhy && strstr(allWhy, "record size is 0xe0") != nullptr;
+    if (allWhy) printf("     (stride in every use: %s)\n", allWhy);
+    for (uint32_t u : strideUses) copy[u] = 0xd0;
+    uint64_t* slot = reinterpret_cast<uint64_t*>(copy.data() + 0x55ead0 + 8 * 3);
     *slot += 16;
-    const bool vtRefused = oc::VerifySites(img, pref) != nullptr;
+    const bool vtRefused = verify(img, nullptr) != nullptr;
     *slot -= 16;
+    const bool backOk = verify(img, nullptr) == nullptr;
     img[oc::kModCockpit] = keep;
-    Check(copyOk && strideIsD0 && flipRefused && strideRefused && vtRefused,
-          "ovl cpu signatures: one flipped code byte (filter call, record stride), one moved vtable target: install "
-          "refused");
+    if (!(copyOk && strideIsD0 && flipRefused && strideRefused && allD0 && allRefused && vtRefused && backOk))
+      printf("     (copy %d bytes %d flip %d one %d allD0 %d all %d vt %d back %d)\n", copyOk, strideIsD0, flipRefused,
+             strideRefused, allD0, allRefused, vtRefused, backOk);
+    Check(copyOk && strideIsD0 && flipRefused && strideRefused && allD0 && allRefused && vtRefused && backOk,
+          "ovl cpu signatures: one flipped code byte (filter call), the record stride in one use (uses disagree) or "
+          "in every use (learnt 0xe0, compiled 0xd0), one moved vtable target: install refused; restored: verified");
   }
   for (HMODULE m : h)
     if (m) FreeLibrary(m);

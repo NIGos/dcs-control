@@ -258,6 +258,8 @@ void Collect() {
   g_partitionBoost = true;
   g_shadowTight = true;
   fixdepth::ckipd::g_on = true;  // option 3 running: the hook notes the eye separation
+  const int lv0 = layout::g_verified.load();
+  layout::g_verified = 1;  // S6: a Scene.dll whose CollectionInfo / ClippingVolume layout was learnt and matched
   HookCollect(self, 5, infos, nullptr, nullptr, 3);
   bool same = true;
   for (int i = 0; i < 4; ++i) same = same && g_seenVol[i] == vols[i];
@@ -281,16 +283,26 @@ void Collect() {
   const int sl0 = g_sceneLayout.load();
   g_sceneLayout = 1;  // R63 U2: a Scene.dll whose collect code was verified
   HookCollect(self, 5, infos, nullptr, nullptr, 3);
-  g_sceneLayout = sl0;
-  allocslab::g_state = as0;
-  directupload::g_state = du0;
-  partw::g_orig = pw0;
-  g_faulted = fl0;
   const bool patchedBefore = g_seenVol[0] != vols[0] && g_seenFlags == 7 &&
                              *reinterpret_cast<uint32_t*>(sceneObj + kSceneCollectThreadsMax) == 8;
   Check(patchedBefore && *reinterpret_cast<uint8_t**>(infos + kCiClipVolume) == vols[0] &&
             fixdepth::ckipd::g_cullSeq.load() == seq0 + 2,
         "PerceptionOnly=0: the collect hook culls and boosts as before (volumes restored after the call)");
+  // S6: the same call on a Scene.dll whose CollectionInfo / ClippingVolume layout did not verify (a shifted field):
+  // nothing classified, DCS's volumes reach it untouched, no separation measured; the thread limit (its own check,
+  // scene_check.h) still applies.
+  layout::g_verified = -1;
+  HookCollect(self, 5, infos, nullptr, nullptr, 3);
+  bool untouched = true;
+  for (int i = 0; i < 4; ++i) untouched = untouched && g_seenVol[i] == vols[i];
+  Check(untouched && g_seenVol[4] == vols[0] && fixdepth::ckipd::g_cullSeq.load() == seq0 + 2,
+        "S6 scene layout refused: the collect hook passes every volume through and reads no CollectionInfo");
+  g_sceneLayout = sl0;
+  layout::g_verified = lv0;
+  allocslab::g_state = as0;
+  directupload::g_state = du0;
+  partw::g_orig = pw0;
+  g_faulted = fl0;
   g_perceptionOnly = true;
   fixdepth::ckipd::g_on = ck0;
   fixdepth::ckipd::g_cullSep = sep0;

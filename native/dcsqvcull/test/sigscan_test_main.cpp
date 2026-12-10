@@ -1,8 +1,6 @@
-// Standalone runner for sigscan_test.h and reloc_test.h (built by
-// build_sigscan_test.bat). `sigscan_test.exe --reloc DIR` instead resolves
-// every hook_sigs.h location in the DLLs of DIR (tools/test_reloc.py).
+// Standalone runner for sigscan_test.h (the scanner the resolver builds on) and the model layout check (built by
+// build_sigscan_test.bat; CMake target DcsQvCullSigscanTests).
 #include "sigscan_test.h"
-#include "reloc_test.h"
 
 #include "../src/ng_build.h"
 
@@ -39,11 +37,9 @@ static void TestModelLayout() {
   ngb::g_build.store(saved);
 }
 
-int wmain(int argc, wchar_t** argv) {
-  if (argc == 3 && wcscmp(argv[1], L"--reloc") == 0) return reloc_test::RelocMain(argv[2]);
+int wmain(int, wchar_t**) {
   TestModelLayout();
   sigscan_test::RunAll();
-  reloc_test::RunAll();
-  printf("%d passed, %d failed, %d skipped (sigscan and reloc)\n", sigscan_test::g_pass, sigscan_test::g_fail, sigscan_test::g_skip);
+  printf("%d passed, %d failed, %d skipped (sigscan)\n", sigscan_test::g_pass, sigscan_test::g_fail, sigscan_test::g_skip);
   return sigscan_test::g_fail ? 1 : 0;
 }

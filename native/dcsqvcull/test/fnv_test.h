@@ -23,8 +23,6 @@ void Run() {
             qvfnv::Fnv64(s, 9, qvfnv::kOffsetShort) == kShortS,
         "fnv.h: Fnv64 known answers, chained over two buffers = over their concatenation");
   // Each switched call site, on the same inputs as the old copy it replaced.
-  Check(reloc::Fnv(a, 256) == kA && reloc::Fnv(s, 9) == kS && reloc::Fnv(a, 0) == kEmpty, "fnv known answers: reloc.h Fnv");
-  Check(::fixdepth::ckipd::ocpu::Fnv(a, 256) == kA && ::fixdepth::ckipd::ocpu::Fnv(s, 9) == kS && ::fixdepth::ckipd::ocpu::Fnv(a, 0) == kEmpty, "fnv known answers: ovl_cpu.h Fnv");
   Check(chainfast::Fnv64(a, 256) == kA && chainfast::Fnv64(s, 9) == kS && chainfast::Fnv64(a, 0) == kEmpty, "fnv known answers: chain_fast.h Fnv64");
   Check(audhk::Fnv(a, 256) == kA && audhk::Fnv(s, 9) == kS && audhk::Fnv(a, 0) == kEmpty, "fnv known answers: audio_hooks.h Fnv");
 #if DCSQV_DEV_RESEARCH  // focus_twin_math.h is compiled only in the research build (FocusTwin is shelved)

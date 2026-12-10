@@ -936,6 +936,7 @@ constexpr const char* kRetPif = "R38 rank 1 periph inst filter, research_archive
 constexpr const char* kRetR40 = "R40 [Color] grading (superseded by R42 Mode), research_archive\\R40_color_grading";
 constexpr const char* kRetGpu = "R26-R29 closed GPU probes, research_archive\\R26_R29_closed_gpu_probes";
 constexpr const char* kRetOvl = "R74b cockpit mask overlay (value 128, producer retired in R107; 128 stays reserved)";
+constexpr const char* kRetSig = "S6 hook_sigs.h signature scan (DCS code is always found by content: src/resolve)";
 const RetiredKey kRetiredKeys[] = {
     {L"D3D", L"FocusBroadcast", kRetFbc, kSwitch},
     {L"D3D", L"FocusBroadcastArchive", kRetFbc, kTuning},
@@ -969,6 +970,7 @@ const RetiredKey kRetiredKeys[] = {
     {L"Suite", L"GpuDedupSnap", kRetGpu, kSwitch},
     {L"Suite", L"UavOverlap", kRetGpu, kSwitch},
     {L"Perception", L"CockpitMaskOverlay", kRetOvl, kSwitch},
+    {L"General", L"SigScan", kRetSig, kTuning},  // the dev ini wrote 1 (the old default): never logged
 };
 // The retired switch keys of `ini` with a non-zero value not logged before (same key and value) in this session:
 // logged now. Returns how many.

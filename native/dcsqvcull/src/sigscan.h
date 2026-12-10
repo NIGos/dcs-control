@@ -1,4 +1,4 @@
-// Runtime signature scanning for DCS modules (used by reloc.h).
+// Runtime signature scanning for DCS modules (used by the resolver, src/resolve).
 //
 // Lets a hook find its target in a DCS build other than the one it was
 // written against, instead of trusting a fixed RVA:

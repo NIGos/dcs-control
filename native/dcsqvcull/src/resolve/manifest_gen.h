@@ -9,6 +9,8 @@
 //   Scene.dll                0x6b127baf 0x4c000
 //   edCore.dll               0x6b127b0b 0xaad000
 //   animator.dll             0x6b127b57 0xda000
+//   CockpitBase.dll          0x6b127d35 0x68e000
+//   GraphicsVista.dll        0x6b127b50 0x62000
 // The zone-check anchors carry only their extent, mask offsets and masked hash (forbid.h).
 #pragma once
 
@@ -17,7 +19,7 @@
 namespace resolve {
 namespace gen {
 
-enum Module : uint8_t { kVisualizer, kGraphicsCore, kdx11backend, kedterrainGraphics41, kNGModel, kmetaShader, kScene, kedCore, kanimator, kModuleCount };
+enum Module : uint8_t { kVisualizer, kGraphicsCore, kdx11backend, kedterrainGraphics41, kNGModel, kmetaShader, kScene, kedCore, kanimator, kCockpitBase, kGraphicsVista, kModuleCount };
 inline constexpr ModuleDef kModules[] = {
     {L"Visualizer.dll", 0x6b127d20u, 0x340000u},
     {L"GraphicsCore.dll", 0x6b127b49u, 0x12a000u},
@@ -28,6 +30,8 @@ inline constexpr ModuleDef kModules[] = {
     {L"Scene.dll", 0x6b127bafu, 0x4c000u},
     {L"edCore.dll", 0x6b127b0bu, 0xaad000u},
     {L"animator.dll", 0x6b127b57u, 0xda000u},
+    {L"CockpitBase.dll", 0x6b127d35u, 0x68e000u},
+    {L"GraphicsVista.dll", 0x6b127b50u, 0x62000u},
 };
 
 inline constexpr Mask kMasks_VIS_getInstance[] = {
@@ -437,6 +441,142 @@ inline constexpr Mask kMasks_VIS_wmCamSetup[] = {
     {0x90e, 4, 0, 0}, {0x94c, 4, 1, 0}, {0x97e, 4, 1, 0},
 };
 inline constexpr FnSig kSig_VIS_wmCamSetup = {0x9a7u, 0x6a224a37ec00b518ull, kMasks_VIS_wmCamSetup, 51};
+inline constexpr Mask kMasks_SC_groupFrustum[] = {
+    {0x69, 4, 3, 0}, {0x7b, 1, 3, 0}, {0x7f, 4, 3, 0}, {0xc0, 4, 1, 0}, {0xcd, 4, 3, 0}, {0xf0, 4, 0, 0},
+    {0xf9, 4, 1, 0}, {0x11d, 1, 3, 0}, {0x13c, 4, 1, 0}, {0x1b4, 4, 1, 0}, {0x1f1, 4, 1, 0}, {0x204, 4, 1, 0},
+    {0x30b, 4, 0, 0}, {0x31d, 4, 0, 0}, {0x323, 4, 0, 0}, {0x34b, 4, 1, 0}, {0x363, 4, 1, 0}, {0x372, 4, 0, 0},
+    {0x422, 4, 0, 0}, {0x434, 4, 0, 0}, {0x43a, 4, 0, 0}, {0x465, 4, 1, 0}, {0x47d, 4, 1, 0}, {0x48d, 4, 0, 0},
+    {0x526, 4, 1, 0}, {0x52c, 4, 1, 0},
+};
+inline constexpr FnSig kSig_SC_groupFrustum = {0x531u, 0x666d33a2b7aa7115ull, kMasks_SC_groupFrustum, 26};
+inline constexpr Mask kMasks_SC_calcDistMax[] = {
+    {0x18, 1, 3, 0}, {0x2b, 4, 3, 0}, {0x4e, 4, 3, 0}, {0x6e, 1, 3, 0}, {0x7a, 4, 3, 0}, {0x8b, 1, 3, 0},
+    {0x90, 4, 3, 0},
+};
+inline constexpr FnSig kSig_SC_calcDistMax = {0x9au, 0x2c3facf4cf8e0ca1ull, kMasks_SC_calcDistMax, 7};
+inline constexpr Mask kMasks_SC_collectLayout[] = {
+    {0x13, 4, 1, 0}, {0x39, 4, 0, 0}, {0x81, 4, 1, 0}, {0xd0, 4, 0, 0}, {0xfe, 4, 1, 0}, {0x157, 4, 1, 0},
+    {0x173, 4, 1, 0}, {0x1c1, 4, 0, 0}, {0x1f3, 4, 1, 0}, {0x20f, 4, 1, 0}, {0x231, 4, 1, 0}, {0x24b, 4, 1, 0},
+    {0x26e, 4, 1, 0}, {0x2a3, 4, 1, 0}, {0x311, 4, 1, 0}, {0x38a, 4, 0, 0}, {0x39d, 4, 0, 0}, {0x3a3, 4, 0, 0},
+    {0x3c1, 4, 1, 0}, {0x3d2, 4, 1, 0}, {0x418, 4, 1, 0}, {0x445, 4, 0, 0}, {0x46d, 4, 1, 0}, {0x491, 4, 0, 0},
+    {0x4e6, 4, 0, 0}, {0x546, 4, 0, 0}, {0x57f, 4, 1, 0}, {0x5c8, 4, 0, 0}, {0x855, 4, 0, 0}, {0x861, 4, 0, 0},
+    {0x878, 4, 1, 0}, {0x904, 4, 1, 0}, {0x94d, 4, 0, 0}, {0x9fd, 4, 1, 0}, {0xa6d, 4, 1, 0}, {0xaa9, 4, 1, 0},
+    {0xb4f, 4, 0, 0}, {0xb66, 4, 1, 0}, {0xb99, 4, 1, 0}, {0xba3, 4, 1, 0}, {0xbb7, 4, 0, 0}, {0xbc6, 4, 0, 0},
+    {0xc0b, 4, 1, 0}, {0xc3b, 4, 0, 0}, {0xc52, 4, 1, 0}, {0xc8c, 4, 0, 0}, {0xca3, 4, 1, 0}, {0xcc5, 4, 0, 0},
+    {0xcd4, 4, 0, 0}, {0xd0a, 4, 3, 0}, {0xd2e, 4, 1, 0}, {0xd36, 1, 3, 0}, {0xd3f, 4, 1, 0}, {0xd69, 4, 1, 0},
+    {0xd94, 4, 0, 0}, {0xdbb, 4, 3, 0}, {0xdc2, 1, 3, 0}, {0xe62, 4, 0, 0}, {0xe73, 4, 3, 0}, {0xe7e, 4, 0, 0},
+    {0xe85, 4, 0, 0}, {0xe9c, 4, 0, 0}, {0xea8, 4, 0, 0}, {0xeaf, 4, 0, 0}, {0xebc, 4, 0, 0}, {0xec3, 4, 0, 0},
+    {0xee0, 4, 0, 0}, {0xf01, 4, 0, 0}, {0xf07, 4, 0, 0}, {0xfb2, 4, 0, 0}, {0xfc4, 4, 0, 0}, {0xfca, 4, 0, 0},
+    {0xff0, 4, 1, 0}, {0x1008, 4, 1, 0}, {0x1018, 4, 0, 0}, {0x105f, 4, 0, 0}, {0x1065, 4, 0, 0}, {0x1089, 4, 0, 0},
+    {0x1117, 4, 0, 0}, {0x1129, 4, 0, 0}, {0x112f, 4, 0, 0}, {0x1155, 4, 1, 0}, {0x116d, 4, 1, 0}, {0x117d, 4, 0, 0},
+    {0x11be, 4, 0, 0}, {0x11c4, 4, 0, 0}, {0x11ed, 4, 0, 0}, {0x127b, 4, 0, 0}, {0x128d, 4, 0, 0}, {0x1293, 4, 0, 0},
+    {0x12b9, 4, 1, 0}, {0x12d1, 4, 1, 0}, {0x12e1, 4, 0, 0}, {0x1315, 4, 0, 0}, {0x1354, 4, 1, 0}, {0x1385, 4, 0, 0},
+    {0x13a5, 4, 1, 0}, {0x13ce, 4, 1, 0},
+};
+inline constexpr FnSig kSig_SC_collectLayout = {0x13d3u, 0x1f2c8db0943cfc91ull, kMasks_SC_collectLayout, 98};
+inline constexpr Mask kMasks_SC_ciCopy[] = {
+    {0x2b, 1, 3, 0}, {0x32, 4, 3, 0}, {0x37, 4, 1, 0}, {0xe4, 4, 3, 0}, {0xea, 4, 3, 0}, {0xf1, 4, 3, 0},
+    {0xfd, 1, 3, 0}, {0x105, 4, 3, 0},
+};
+inline constexpr FnSig kSig_SC_ciCopy = {0x12du, 0x58922a531549d03cull, kMasks_SC_ciCopy, 8};
+inline constexpr Mask kMasks_SC_modifyDistMax[] = {
+    {0xf, 4, 0, 0}, {0x3c, 1, 3, 0}, {0x53, 4, 3, 0}, {0x83, 4, 3, 0}, {0x8e, 4, 1, 0}, {0xb8, 1, 3, 0},
+    {0xbc, 4, 3, 0}, {0xc4, 4, 0, 0}, {0xdd, 4, 3, 0}, {0xf5, 4, 1, 0}, {0x100, 4, 1, 0}, {0x10c, 1, 3, 0},
+    {0x119, 4, 1, 0}, {0x12a, 4, 1, 0},
+};
+inline constexpr FnSig kSig_SC_modifyDistMax = {0x12fu, 0xa1bf69dc1512381cull, kMasks_SC_modifyDistMax, 14};
+inline constexpr Mask kMasks_SC_volAssign[] = {
+    {0x11, 4, 1, 0}, {0x18, 4, 3, 0}, {0x24, 4, 3, 0}, {0x91, 4, 3, 0}, {0x98, 4, 3, 0}, {0xa6, 4, 1, 0},
+};
+inline constexpr FnSig kSig_SC_volAssign = {0xb8u, 0x6656a5332cef55c9ull, kMasks_SC_volAssign, 6};
+inline constexpr Mask kMasks_SC_exclAssign[] = {
+    {0x17, 4, 3, 0}, {0x51, 4, 1, 0}, {0x73, 4, 0, 0}, {0x94, 4, 1, 0}, {0xd0, 4, 1, 0},
+};
+inline constexpr FnSig kSig_SC_exclAssign = {0xecu, 0x650c71ae4fafa075ull, kMasks_SC_exclAssign, 5};
+inline constexpr Mask kMasks_SC_blockCopy[] = {
+    {0x3f, 4, 3, 0}, {0x4c, 4, 3, 0}, {0x53, 4, 3, 0}, {0x5d, 4, 3, 0}, {0x7a, 1, 3, 0}, {0x96, 4, 3, 0},
+    {0xa1, 4, 3, 0}, {0xaa, 4, 3, 0}, {0xcc, 4, 3, 0}, {0xd5, 4, 3, 0}, {0xdc, 4, 3, 0}, {0x101, 4, 2, 0},
+    {0x16a, 1, 3, 0}, {0x1cb, 4, 3, 0},
+};
+inline constexpr FnSig kSig_SC_blockCopy = {0x1e4u, 0xd0a89e8f5d5bdc58ull, kMasks_SC_blockCopy, 14};
+inline constexpr Mask kMasks_SC_volFromPlanes[] = {
+    {0x15, 4, 0, 0}, {0x25, 4, 3, 0}, {0x56, 1, 3, 0}, {0x7e, 4, 1, 0}, {0xa6, 1, 3, 0}, {0xb0, 4, 3, 0},
+    {0xc4, 4, 3, 0}, {0xca, 4, 3, 0}, {0xe7, 4, 1, 0}, {0xfa, 4, 1, 0},
+};
+inline constexpr FnSig kSig_SC_volFromPlanes = {0x113u, 0xd63e42aba9e81d2eull, kMasks_SC_volFromPlanes, 10};
+inline constexpr Mask kMasks_SC_planeBuilder[] = {
+    {0xdb, 4, 0, 0}, {0xea, 4, 0, 0}, {0x125, 4, 0, 0}, {0x208, 4, 1, 0}, {0x291, 1, 3, 0}, {0x2af, 1, 3, 0},
+    {0x2b5, 4, 0, 0}, {0x2be, 1, 3, 0}, {0x2c3, 1, 3, 0}, {0x2c7, 1, 3, 0}, {0x2d6, 4, 0, 0}, {0x2ec, 4, 0, 0},
+    {0x2f9, 4, 0, 0}, {0x3de, 4, 1, 0}, {0x43a, 4, 0, 0}, {0x45b, 1, 3, 0}, {0x469, 1, 3, 0}, {0x49b, 1, 3, 0},
+    {0x4a3, 1, 3, 0}, {0x4a7, 1, 3, 0}, {0x4c0, 4, 0, 0}, {0x4f3, 4, 0, 0}, {0xa10, 4, 1, 0}, {0xa65, 4, 1, 0},
+    {0xa8e, 4, 0, 0}, {0xae2, 4, 0, 0},
+};
+inline constexpr FnSig kSig_SC_planeBuilder = {0xc82u, 0x90d09eedab669e6full, kMasks_SC_planeBuilder, 26};
+inline constexpr Mask kMasks_SC_volCtor[] = {
+    {0x12, 4, 3, 0}, {0x36, 1, 3, 0}, {0x40, 4, 3, 0}, {0x55, 4, 3, 0}, {0x5c, 4, 3, 0}, {0x61, 4, 1, 0},
+    {0x68, 4, 3, 0}, {0x6f, 4, 3, 0}, {0x76, 4, 3, 0}, {0x80, 4, 3, 0}, {0x84, 4, 3, 0},
+};
+inline constexpr FnSig kSig_SC_volCtor = {0x93u, 0xb8d564469d5e92b8ull, kMasks_SC_volCtor, 11};
+inline constexpr Mask kMasks_CB_replay[] = {
+    {0xe, 4, 0, 0}, {0x24, 4, 3, 0}, {0x2e, 4, 3, 0}, {0x41, 4, 3, 0}, {0x4b, 4, 0, 0}, {0x6c, 4, 1, 0},
+    {0x93, 4, 1, 0}, {0x9b, 1, 3, 0}, {0xb0, 1, 3, 0}, {0xbe, 4, 1, 0},
+};
+inline constexpr FnSig kSig_CB_replay = {0xcbu, 0xad9556e791043c30ull, kMasks_CB_replay, 10};
+inline constexpr Mask kMasks_CB_compFilter[] = {
+    {0x20, 1, 3, 0}, {0x63, 4, 3, 0}, {0x92, 4, 1, 0},
+};
+inline constexpr FnSig kSig_CB_compFilter = {0x97u, 0xe268a063ca53dbdbull, kMasks_CB_compFilter, 3};
+inline constexpr Mask kMasks_CB_range[] = {
+    {0x18, 4, 0, 0}, {0x30, 4, 3, 0}, {0x3c, 1, 3, 0}, {0x47, 4, 3, 0}, {0x5b, 1, 3, 0}, {0x79, 4, 0, 0},
+    {0x98, 4, 1, 0}, {0x15a, 4, 1, 0}, {0x16a, 4, 1, 0},
+};
+inline constexpr FnSig kSig_CB_range = {0x186u, 0x2d9ad60fe26c028cull, kMasks_CB_range, 9};
+inline constexpr Mask kMasks_CB_recordLoop[] = {
+    {0x11, 4, 3, 0}, {0x18, 4, 3, 0}, {0x58, 4, 3, 0}, {0x83, 1, 3, 0}, {0x8c, 4, 3, 0}, {0x97, 4, 3, 0},
+    {0xe5, 4, 0, 0}, {0x107, 4, 0, 0}, {0x128, 1, 3, 0}, {0x12b, 4, 0, 0}, {0x442, 4, 1, 0}, {0x449, 1, 3, 0},
+    {0x44d, 1, 3, 0}, {0x472, 1, 3, 0}, {0x479, 1, 3, 0}, {0x486, 4, 0, 0}, {0x494, 1, 3, 0}, {0x497, 4, 0, 0},
+    {0x4a0, 1, 3, 0}, {0x4a3, 4, 0, 0}, {0x4aa, 4, 3, 0},
+};
+inline constexpr FnSig kSig_CB_recordLoop = {0x4f6u, 0x4707d45701d35d90ull, kMasks_CB_recordLoop, 21};
+inline constexpr Mask kMasks_CB_recorder[] = {
+    {0x51, 4, 1, 0}, {0x12c, 4, 1, 0}, {0x1b3, 1, 3, 0}, {0x1bf, 1, 3, 0}, {0x1c7, 4, 0, 0}, {0x1cd, 4, 3, 0},
+    {0x1d4, 4, 0, 0}, {0x1da, 4, 3, 0}, {0x242, 4, 1, 0},
+};
+inline constexpr FnSig kSig_CB_recorder = {0x28cu, 0x3744e19090c48c45ull, kMasks_CB_recorder, 9};
+inline constexpr Mask kMasks_GC_updateBuffers[] = {
+    {0x1c, 4, 0, 0}, {0x68, 4, 0, 0}, {0x119, 4, 3, 0}, {0x354, 4, 0, 0}, {0x3f7, 4, 1, 0}, {0x423, 4, 0, 0},
+    {0x4c8, 4, 1, 0}, {0x503, 4, 0, 0}, {0x527, 4, 0, 0}, {0x77c, 4, 0, 0}, {0x784, 4, 0, 0}, {0x89b, 4, 1, 0},
+    {0x8a4, 4, 1, 0}, {0x8b0, 4, 1, 0}, {0x8bc, 4, 1, 0}, {0x8c8, 4, 1, 0}, {0x8d4, 4, 1, 0}, {0x8e0, 4, 1, 0},
+    {0x8ec, 4, 1, 0}, {0x8f8, 4, 1, 0}, {0x904, 4, 1, 0}, {0x910, 4, 1, 0}, {0x91c, 4, 1, 0}, {0x928, 4, 1, 0},
+    {0x934, 4, 1, 0}, {0x93a, 4, 0, 0}, {0x941, 4, 0, 0}, {0x953, 4, 0, 0}, {0x972, 4, 0, 0}, {0x989, 4, 0, 0},
+};
+inline constexpr FnSig kSig_GC_updateBuffers = {0x9efu, 0x3399cc357444d643ull, kMasks_GC_updateBuffers, 30};
+inline constexpr Mask kMasks_GV_mvpBuilder0[] = {
+    {0x11, 4, 0, 0}, {0x37, 4, 1, 0}, {0x63, 4, 3, 0}, {0x7f, 4, 1, 0}, {0x10e, 4, 1, 0}, {0x130, 4, 1, 0},
+};
+inline constexpr FnSig kSig_GV_mvpBuilder0 = {0x142u, 0xbb6f9573679c61f7ull, kMasks_GV_mvpBuilder0, 6};
+inline constexpr Mask kMasks_GV_mvpBuilder1[] = {
+    {0x14, 4, 0, 0}, {0x54, 4, 0, 0}, {0x17d, 4, 0, 0}, {0x184, 4, 0, 0}, {0x1c7, 4, 0, 0}, {0x1d0, 4, 0, 0},
+    {0x1d5, 4, 1, 0}, {0x1db, 4, 0, 1}, {0x1e5, 4, 0, 0}, {0x1ec, 4, 0, 0}, {0x1f1, 4, 1, 0}, {0x238, 4, 0, 0},
+    {0x241, 4, 0, 0}, {0x246, 4, 1, 0}, {0x24c, 4, 0, 1}, {0x256, 4, 0, 0}, {0x25d, 4, 0, 0}, {0x262, 4, 1, 0},
+    {0x286, 4, 0, 0}, {0x28f, 4, 0, 0}, {0x294, 4, 1, 0}, {0x29a, 4, 0, 1}, {0x2a4, 4, 0, 0}, {0x2ab, 4, 0, 0},
+    {0x2b0, 4, 1, 0}, {0x2e9, 4, 1, 0}, {0x355, 4, 0, 0}, {0x35e, 4, 0, 0}, {0x363, 4, 1, 0}, {0x369, 4, 0, 1},
+    {0x373, 4, 0, 0}, {0x37a, 4, 0, 0}, {0x37f, 4, 1, 0}, {0x3b5, 4, 0, 0}, {0x3be, 4, 0, 0}, {0x3c3, 4, 1, 0},
+    {0x3c9, 4, 0, 1}, {0x3d3, 4, 0, 0}, {0x3da, 4, 0, 0}, {0x3df, 4, 1, 0}, {0x415, 4, 0, 0}, {0x41e, 4, 0, 0},
+    {0x423, 4, 1, 0}, {0x429, 4, 0, 1}, {0x433, 4, 0, 0}, {0x43a, 4, 0, 0}, {0x43f, 4, 1, 0}, {0x487, 4, 0, 0},
+    {0x490, 4, 0, 0}, {0x495, 4, 1, 0}, {0x49b, 4, 0, 1}, {0x4a5, 4, 0, 0}, {0x4ac, 4, 0, 0}, {0x4b1, 4, 1, 0},
+    {0x4d3, 4, 1, 0}, {0x4e9, 4, 0, 0}, {0x4fe, 4, 0, 0}, {0x526, 4, 0, 0}, {0x599, 4, 1, 0}, {0x5c5, 4, 3, 0},
+    {0x5de, 4, 1, 0}, {0x6fa, 4, 1, 0},
+};
+inline constexpr FnSig kSig_GV_mvpBuilder1 = {0x709u, 0x19661ed7b48a4bb0ull, kMasks_GV_mvpBuilder1, 62};
+inline constexpr Mask kMasks_GV_mvpBuilder2[] = {
+    {0xe, 4, 0, 0}, {0xb0, 4, 1, 0}, {0xdd, 4, 3, 0}, {0xfc, 4, 1, 0}, {0x16d, 4, 1, 0},
+};
+inline constexpr FnSig kSig_GV_mvpBuilder2 = {0x17cu, 0xb951a31122ae7589ull, kMasks_GV_mvpBuilder2, 5};
+inline constexpr Mask kMasks_GV_mvpBuilder3[] = {
+    {0x16, 4, 0, 0}, {0x51, 4, 0, 0}, {0x262, 4, 1, 0}, {0x28d, 4, 3, 0}, {0x2a6, 4, 1, 0}, {0x32a, 4, 1, 0},
+};
+inline constexpr FnSig kSig_GV_mvpBuilder3 = {0x33bu, 0x0fe5351ef6d713e1ull, kMasks_GV_mvpBuilder3, 6};
 
 enum DepId : uint16_t {
   VIS_getInstance = 0,
@@ -632,7 +772,95 @@ enum DepId : uint16_t {
   VIS_wmCamPos = 190,
   VIS_wmCamWorld = 191,
   VIS_wmPlaneCount = 192,
-  kDepCount = 193
+  SC_groupFrustum = 193,
+  SC_calcDistMax = 194,
+  SC_collectLayout = 195,
+  SC_ciCopy = 196,
+  SC_modifyDistMax = 197,
+  SC_volAssign = 198,
+  SC_exclAssign = 199,
+  SC_blockCopy = 200,
+  SC_volFromPlanes = 201,
+  SC_planeBuilder = 202,
+  SC_volCtor = 203,
+  SC_ciStride = 204,
+  SC_ciShadingModel = 205,
+  SC_ciViewportTag = 206,
+  SC_ciAuxCallback = 207,
+  SC_ciClipVolume = 208,
+  SC_volDistanceMax = 209,
+  SC_outVectorStride = 210,
+  SC_ciContextAt = 211,
+  SC_ciContextBytes = 212,
+  SC_ciAuxFunction = 213,
+  SC_fnImpl = 214,
+  SC_planeBlockSize = 215,
+  SC_exclPtr = 216,
+  SC_planeCount = 217,
+  SC_planeExtraCount = 218,
+  SC_planeStride = 219,
+  SC_planeExtraAt = 220,
+  SC_planeMax = 221,
+  SC_builderBase = 222,
+  SC_builderD = 223,
+  SC_builderMaskP = 224,
+  SC_builderMaskN = 225,
+  SC_exclSize = 226,
+  SC_exclCap = 227,
+  SC_exclInline = 228,
+  SC_exclInlineCap = 229,
+  CB_handlerVtbl = 230,
+  CB_replay = 231,
+  CB_compVtbl = 232,
+  CB_compVtblRef = 233,
+  CB_compFilter = 234,
+  CB_range = 235,
+  CB_recordLoop = 236,
+  CB_imp_render = 237,
+  CB_renderCall = 238,
+  CB_imp_roCtor = 239,
+  CB_roCtorCall = 240,
+  CB_imp_getCtx = 241,
+  CB_getCtxCall = 242,
+  CB_imp_roDtor = 243,
+  CB_roDtorCall = 244,
+  CB_recorder = 245,
+  VIS_ovlFilterVtbl = 246,
+  VIS_ovlFilter = 247,
+  GC_getCurrentContext = 248,
+  GC_currentContext = 249,
+  GC_currentContextExport = 250,
+  GC_updateBuffers = 251,
+  GV_mvpBuilder0 = 252,
+  GV_getCtx0 = 253,
+  GV_ctxImportRef = 254,
+  GV_mvpBuilder1 = 255,
+  GV_getCtx1 = 256,
+  GV_mvpBuilder2 = 257,
+  GV_getCtx2 = 258,
+  GV_mvpBuilder3 = 259,
+  GV_getCtx3 = 260,
+  GV_ctxImport = 261,
+  CB_hViews = 262,
+  CB_hViewsEnd = 263,
+  CB_hComposite = 264,
+  CB_fnImpl = 265,
+  CB_recSize = 266,
+  CB_hRecs = 267,
+  CB_recC8 = 268,
+  CB_recC9 = 269,
+  CB_recFromRo = 270,
+  CB_frameLea = 271,
+  CB_frameSize = 272,
+  CB_roAt = 273,
+  CB_roRec = 274,
+  CB_roObj8 = 275,
+  CB_roObj0 = 276,
+  CB_elemObj0 = 277,
+  CB_elemObj8 = 278,
+  GC_ctxViewProj = 279,
+  GV_ctxViewProj = 280,
+  kDepCount = 281
 };
 inline constexpr Use kUses[] = {
     {VIS_instanceStaticGetter, 0x21, 4, 0, 8, 0, 0},
@@ -756,6 +984,122 @@ inline constexpr Use kUses[] = {
     {VIS_wmCamSetup, 0x6ed, 4, 0, 0, -1, 2},
     {VIS_wmCamBuild, 0x19d, 4, 0, 0, -1, 2},
     {VIS_wmCamBuild, 0x200, 4, 0, 0, -1, 2},
+    {SC_groupFrustum, 0x69, 4, 0, 0, -1, 3},
+    {SC_collectLayout, 0xdbb, 4, 0, 0, -1, 3},
+    {SC_collectLayout, 0xe73, 4, 0, 0, -1, 3},
+    {SC_groupFrustum, 0x7b, 1, 0, 0, -1, 1},
+    {SC_groupFrustum, 0x7f, 4, 0, 0, -1, 2},
+    {SC_calcDistMax, 0x4e, 4, 0, 0, -1, 2},
+    {SC_collectLayout, 0xd0a, 4, 0, 0, -1, 2},
+    {SC_ciCopy, 0xe4, 4, 0, 0, -1, 2},
+    {SC_ciCopy, 0xea, 4, 0, 0, -1, 2},
+    {SC_modifyDistMax, 0x83, 4, 0, 0, -1, 2},
+    {SC_groupFrustum, 0xcd, 4, 0, 0, -1, 2},
+    {SC_ciCopy, 0x105, 4, 0, 0, -1, 2},
+    {SC_groupFrustum, 0x11d, 1, 0, 0, -1, 1},
+    {SC_calcDistMax, 0x18, 1, 0, 0, -1, 1},
+    {SC_calcDistMax, 0x6e, 1, 0, 0, -1, 1},
+    {SC_calcDistMax, 0x8b, 1, 0, 0, -1, 1},
+    {SC_collectLayout, 0xd36, 1, 0, 0, -1, 1},
+    {SC_modifyDistMax, 0x3c, 1, 0, 0, -1, 1},
+    {SC_modifyDistMax, 0xb8, 1, 0, 0, -1, 1},
+    {SC_modifyDistMax, 0x10c, 1, 0, 0, -1, 1},
+    {SC_calcDistMax, 0x2b, 4, 0, 0, -1, 2},
+    {SC_calcDistMax, 0x7a, 4, 0, 0, -1, 2},
+    {SC_calcDistMax, 0x90, 4, 0, 0, -1, 2},
+    {SC_modifyDistMax, 0x53, 4, 0, 0, -1, 2},
+    {SC_modifyDistMax, 0xdd, 4, 0, 0, -1, 2},
+    {SC_collectLayout, 0xdc2, 1, 0, 0, -1, 3},
+    {SC_ciCopy, 0x2b, 1, 0, 0, -1, 3},
+    {SC_ciCopy, 0x32, 4, 0, 0, 0, 0},
+    {SC_ciCopy, 0xf1, 4, 0, 0, -1, 2},
+    {SC_ciCopy, 0xfd, 1, 0, 0, -1, 1},
+    {SC_modifyDistMax, 0xbc, 4, 0, 0, -1, 2},
+    {SC_volAssign, 0x18, 4, 0, 0, -1, 2},
+    {SC_volAssign, 0x24, 4, 0, 0, -1, 2},
+    {SC_exclAssign, 0x17, 4, 0, 0, -2, 1},
+    {SC_blockCopy, 0xd5, 4, 0, 0, -1, 3},
+    {SC_blockCopy, 0xdc, 4, 0, 0, -1, 3},
+    {SC_blockCopy, 0x1cb, 4, 0, 0, -1, 3},
+    {SC_volCtor, 0x5c, 4, 0, 0, -1, 3},
+    {SC_volAssign, 0x91, 4, 0, 0, -1, 2},
+    {SC_volAssign, 0x98, 4, 0, 0, -1, 2},
+    {SC_volCtor, 0x76, 4, 0, 0, -1, 2},
+    {SC_blockCopy, 0x3f, 4, 0, 0, -1, 2},
+    {SC_blockCopy, 0x4c, 4, 0, 0, -1, 2},
+    {SC_blockCopy, 0x96, 4, 0, 0, -1, 2},
+    {SC_volFromPlanes, 0xca, 4, 0, 0, -1, 2},
+    {SC_volCtor, 0x55, 4, 0, 0, -1, 2},
+    {SC_blockCopy, 0x53, 4, 0, 0, -1, 2},
+    {SC_blockCopy, 0x5d, 4, 0, 0, -1, 2},
+    {SC_blockCopy, 0xa1, 4, 0, 0, -1, 2},
+    {SC_blockCopy, 0xcc, 4, 0, 0, -1, 2},
+    {SC_volFromPlanes, 0xc4, 4, 0, 0, -1, 2},
+    {SC_blockCopy, 0x7a, 1, 0, 0, -1, 1},
+    {SC_blockCopy, 0x16a, 1, 0, 0, -1, 1},
+    {SC_volFromPlanes, 0x56, 1, 0, 0, -1, 1},
+    {SC_volFromPlanes, 0xa6, 1, 0, 0, -1, 1},
+    {SC_planeBuilder, 0x2c7, 1, 0, 0, -1, 3},
+    {SC_planeBuilder, 0x4a7, 1, 0, 0, -1, 3},
+    {SC_volCtor, 0x36, 1, 0, 0, -1, 1},
+    {SC_blockCopy, 0xaa, 4, 0, 0, -1, 2},
+    {SC_volFromPlanes, 0xb0, 4, 0, 0, -1, 2},
+    {SC_volCtor, 0x40, 4, 0, 0, -1, 2},
+    {SC_volFromPlanes, 0x25, 4, 0, 0, 0, 0},
+    {SC_volCtor, 0x12, 4, 0, 0, 0, 0},
+    {SC_planeBuilder, 0x291, 1, 0, 0, -1, 1},
+    {SC_planeBuilder, 0x45b, 1, 0, 0, -1, 1},
+    {SC_planeBuilder, 0x2c3, 1, 0, 0, -1, 1},
+    {SC_planeBuilder, 0x469, 1, 0, 0, -1, 1},
+    {SC_planeBuilder, 0x2af, 1, 0, 0, -1, 1},
+    {SC_planeBuilder, 0x49b, 1, 0, 0, -1, 1},
+    {SC_planeBuilder, 0x2be, 1, 0, 0, -1, 1},
+    {SC_planeBuilder, 0x4a3, 1, 0, 0, -1, 1},
+    {SC_volCtor, 0x6f, 4, 0, 0, -1, 2},
+    {SC_volCtor, 0x80, 4, 0, 0, -1, 2},
+    {SC_volCtor, 0x68, 4, 0, 0, -1, 2},
+    {SC_volCtor, 0x84, 4, 0, 0, -5, 2},
+    {CB_replay, 0x4b, 4, 0, 0, -1, 0},
+    {CB_recordLoop, 0x497, 4, 0, 0, -1, 0},
+    {CB_recordLoop, 0x12b, 4, 0, 0, -1, 0},
+    {CB_recordLoop, 0x486, 4, 0, 0, -1, 0},
+    {CB_recordLoop, 0x4a3, 4, 0, 0, -1, 0},
+    {GC_getCurrentContext, 0x3, 4, 0, 0, -1, 0},
+    {GV_getCtx0, 0x3, 4, 0, 0, -1, 0},
+    {CB_replay, 0x24, 4, 0, 0, -1, 2},
+    {CB_replay, 0x2e, 4, 0, 0, -1, 2},
+    {CB_replay, 0x41, 4, 0, 0, -1, 2},
+    {CB_compFilter, 0x63, 4, 0, 0, -1, 2},
+    {CB_replay, 0x9b, 1, 0, 0, -1, 1},
+    {CB_replay, 0xb0, 1, 0, 0, -1, 1},
+    {CB_compFilter, 0x20, 1, 0, 0, -1, 1},
+    {CB_recordLoop, 0x83, 1, 0, 0, -1, 1},
+    {CB_range, 0x30, 4, 0, 0, -1, 3},
+    {CB_range, 0x47, 4, 0, 0, -1, 3},
+    {CB_recordLoop, 0x58, 4, 0, 0, -2, 1},
+    {CB_recordLoop, 0x4aa, 4, 0, 0, -1, 3},
+    {CB_range, 0x3c, 1, 0, 0, -1, 1},
+    {CB_range, 0x5b, 1, 0, 0, -1, 1},
+    {CB_recordLoop, 0x97, 4, 0, 0, -1, 2},
+    {CB_recorder, 0x1cd, 4, 0, 0, -1, 2},
+    {CB_recordLoop, 0x8c, 4, 0, 0, -1, 2},
+    {CB_recorder, 0x1da, 4, 0, 0, -1, 2},
+    {CB_recordLoop, 0x449, 1, 0, 0, -1, 1},
+    {CB_recordLoop, 0x11, 4, 0, 0, -1, 2},
+    {CB_recordLoop, 0x18, 4, 0, 0, -1, 3},
+    {CB_recordLoop, 0x128, 1, 0, 0, -2, 1},
+    {CB_recordLoop, 0x494, 1, 0, 0, -2, 1},
+    {CB_recordLoop, 0x4a0, 1, 0, 0, -2, 1},
+    {CB_recordLoop, 0x44d, 1, 0, 0, -1, 1},
+    {CB_recordLoop, 0x472, 1, 0, 0, -1, 1},
+    {CB_recordLoop, 0x479, 1, 0, 0, -1, 1},
+    {CB_recorder, 0x1b3, 1, 0, 0, -1, 1},
+    {CB_recorder, 0x1bf, 1, 0, 0, -1, 1},
+    {GC_updateBuffers, 0x119, 4, 0, 0, -1, 2},
+    {GV_mvpBuilder0, 0x63, 4, 0, 0, -1, 2},
+    {GV_mvpBuilder1, 0x5c5, 4, 0, 0, -1, 2},
+    {GV_mvpBuilder2, 0xdd, 4, 0, 0, -1, 2},
+    {GV_mvpBuilder3, 0x28d, 4, 0, 0, -1, 2},
 };
 inline constexpr uint32_t kAllowed_NG_texHandles[] = {0x240u, 0x248u};
 inline constexpr uint32_t kAllowed_NG_texCount[] = {0x2d8u, 0x2e0u};
@@ -961,6 +1305,94 @@ inline constexpr Dep kDeps[] = {
     FieldFrom("vis.terrainCamera.position", 0, 98, 4, kAllowed_VIS_wmCamPos, 1, 0, 0x1b8u),
     FieldFrom("vis.terrainCamera.world", 0, 102, 3, kAllowed_VIS_wmCamWorld, 1, 0, 0x38u),
     FieldFrom("vis.clippingVolume.planeCount", 0, 105, 16, kAllowed_VIS_wmPlaneCount, 1, 0, 0x1a8u),
+    FunctionByExport("scene.groupCollectionsByUniqueFrustum", 6, "?groupCollectionsByUniqueFrustum@?$SceneBase@UObjectCollections@DCSSceneCollections@@ULightCollections@2@@Graphics@@IEBAXIQEBUCollectionInfo@render@@W4ObjectCollectionType@DCSSceneCollections@@AEAU?$array@UUniqueClippingVolumeMapAligned@?$SceneBase@UObjectCollections@DCSSceneCollections@@ULightCollections@2@@Graphics@@$06@ed@@@Z", kSig_SC_groupFrustum, 0, 0x229a0u),
+    FunctionByExport("scene.calcClippingVolumeDistanceMax", 6, "?calcClippingVolumeDistanceMax@?$SceneBase@UObjectCollections@DCSSceneCollections@@ULightCollections@2@@Graphics@@IEBANAEBUCollectionInfo@render@@W4ObjectCollectionType@DCSSceneCollections@@@Z", kSig_SC_calcDistMax, 0, 0x1d9a0u),
+    FunctionByExport("scene.collectSceneObjectsRenderables.layout", 6, "?collectSceneObjectsRenderables@?$SceneBase@UObjectCollections@DCSSceneCollections@@ULightCollections@2@@Graphics@@MEBAXIQEBUCollectionInfo@render@@QEAV?$vector@PEAUISceneRenderable@render@@V?$allocator@PEAUISceneRenderable@render@@@ed@@@ed@@PEAVTaskQueue@6@I@Z", kSig_SC_collectLayout, 0, 0x1fe40u),
+    FunctionByCall("scene.collectionInfo.copy", 6, SC_collectLayout, 0xd2d, kSig_SC_ciCopy, 0, 0x13f60u),
+    FunctionByExport("scene.modifyClippingVolumeDistanceMax", 6, "?modifyClippingVolumeDistanceMax@?$SceneBase@UObjectCollections@DCSSceneCollections@@ULightCollections@2@@Graphics@@IEBAPEAUClippingVolume@render@@AEAU34@AEBUCollectionInfo@4@W4ObjectCollectionType@DCSSceneCollections@@@Z", kSig_SC_modifyDistMax, 0, 0x23910u),
+    FunctionByCall("scene.clippingVolume.assign", 6, SC_modifyDistMax, 0x8d, kSig_SC_volAssign, 0, 0x16fd0u),
+    FunctionByCall("scene.clippingVolume.exclusion.assign", 6, SC_volAssign, 0xa5, kSig_SC_exclAssign, 0, 0x117d0u),
+    FunctionByCall("scene.planes.blockCopy", 6, SC_exclAssign, 0xcf, kSig_SC_blockCopy, 0, 0xdb60u),
+    FunctionByCall("scene.clippingVolume.fromPlanes", 6, SC_modifyDistMax, 0xf4, kSig_SC_volFromPlanes, 0, 0x9850u),
+    FunctionByCall("scene.planes.builder", 6, SC_volFromPlanes, 0x7d, kSig_SC_planeBuilder, 0, 0x8bc0u),
+    FunctionByHash("scene.clippingVolume.ctor", 6, kSig_SC_volCtor, 0, 0x138d0u),
+    FieldFrom("scene.collectionInfo.stride", 6, 121, 3, nullptr, 0, 0, 0x6d8u),
+    FieldFrom("scene.collectionInfo.shadingModel", 6, 124, 1, nullptr, 0, 0, 0x0u),
+    FieldFrom("scene.collectionInfo.viewportTag", 6, 125, 6, nullptr, 0, 0, 0x690u),
+    FieldFrom("scene.collectionInfo.auxCallback", 6, 131, 2, nullptr, 0, 0, 0x6d0u),
+    FieldFrom("scene.collectionInfo.clipVolume", 6, 133, 8, nullptr, 0, 0, 0x8u),
+    FieldFrom("scene.clippingVolume.distanceMax", 6, 141, 5, nullptr, 0, 0, 0x1f0u),
+    FieldFrom("scene.collect.outVectorStride", 6, 146, 1, nullptr, 0, 0, 0x18u),
+    FieldFrom("scene.collectionInfo.contextAt", 6, 147, 1, nullptr, 0, 0, 0x10u),
+    FieldFrom("scene.collectionInfo.contextBytes", 6, 148, 1, nullptr, 0, 0, 0x588u),
+    FieldFrom("scene.collectionInfo.auxFunction", 6, 149, 1, nullptr, 0, 0, 0x698u),
+    FieldFrom("scene.stdFunction.impl", 6, 150, 1, nullptr, 0, 0, 0x38u),
+    FieldFrom("scene.planes.blockSize", 6, 151, 8, nullptr, 0, 0, 0x1b0u),
+    FieldFrom("scene.clippingVolume.exclusion.data", 6, 159, 3, nullptr, 0, 0, 0x2c0u),
+    FieldFrom("scene.planes.count", 6, 162, 5, nullptr, 0, 0, 0x1a8u),
+    FieldFrom("scene.planes.extraCount", 6, 167, 5, nullptr, 0, 0, 0x1acu),
+    FieldFrom("scene.planes.stride", 6, 172, 7, nullptr, 0, 0, 0x28u),
+    FieldFrom("scene.planes.extraArray", 6, 179, 3, nullptr, 0, 0, 0x190u),
+    FieldFrom("scene.planes.max", 6, 182, 2, nullptr, 0, 0, 0xau),
+    FieldFrom("scene.planeBuilder.nx", 6, 184, 2, nullptr, 0, 0, 0xfffffff8u),
+    FieldFrom("scene.planeBuilder.d", 6, 186, 2, nullptr, 0, 0, 0x10u),
+    FieldFrom("scene.planeBuilder.maskP", 6, 188, 2, nullptr, 0, 0, 0x18u),
+    FieldFrom("scene.planeBuilder.maskN", 6, 190, 2, nullptr, 0, 0, 0x1cu),
+    FieldFrom("scene.clippingVolume.exclusion.size", 6, 192, 1, nullptr, 0, 0, 0x2c8u),
+    FieldFrom("scene.clippingVolume.exclusion.capacity", 6, 193, 1, nullptr, 0, 0, 0x2d0u),
+    FieldFrom("scene.clippingVolume.exclusion.inline", 6, 194, 1, nullptr, 0, 0, 0x2d8u),
+    FieldFrom("scene.clippingVolume.exclusion.inlineCapacity", 6, 195, 1, nullptr, 0, 0, 0x2u),
+    VtableByRtti("cockpit.ccMTHandlerImpl.vtable", 9, ".?AVccMTHandlerImpl@MultiThreading@cockpit@@", 0x0, 14, 0, 0x55ead0u),
+    FunctionBySlot("cockpit.handler.replay", 9, CB_handlerVtbl, 3, kSig_CB_replay, kWrite, 0x4b5890u),
+    VtableByRtti("cockpit.compositeFilter.vtable", 9, ".?AV?$_Func_impl_no_alloc@V<lambda_1>@?7??renderMainViewportWithFilter@ccMTHandlerImpl@MultiThreading@cockpit@@UEAAXHAEBUSceneRenderContext@render@@V?$function@$$A6A_NEE@Z@std@@@Z@_NEE@std@@", 0x0, 6, 0, 0x55eb58u),
+    GlobalFrom("cockpit.handler.replay.compositeVtable", 9, 196, 1, IMAGE_SCN_MEM_READ, IMAGE_SCN_MEM_WRITE | IMAGE_SCN_MEM_EXECUTE, 8, 0, 0x55eb58u),
+    FunctionBySlot("cockpit.compositeFilter.call", 9, CB_compVtbl, 2, kSig_CB_compFilter, kWrite, 0x4b3100u),
+    FunctionByCall("cockpit.handler.replayRange", 9, CB_replay, 0x6b, kSig_CB_range, 0, 0x4b5960u),
+    FunctionByCall("cockpit.handler.recordLoop", 9, CB_range, 0x159, kSig_CB_recordLoop, 0, 0x4b4ef0u),
+    ImportOf("cockpit.import.render", 9, "GraphicsVista.dll", "?render@RenderObject@Graphics@@UEAAXW4Pass@2@@Z", kWrite),
+    GlobalFrom("cockpit.recordLoop.renderCall", 9, 197, 1, IMAGE_SCN_MEM_READ, IMAGE_SCN_MEM_EXECUTE, 8, 0, 0x537530u),
+    ImportOf("cockpit.import.roCtor", 9, "GraphicsVista.dll", "??0RenderObject@Graphics@@QEAA@W4AllocType@@@Z", 0),
+    GlobalFrom("cockpit.recordLoop.roCtorCall", 9, 198, 1, IMAGE_SCN_MEM_READ, IMAGE_SCN_MEM_EXECUTE, 8, 0, 0x537580u),
+    ImportOf("cockpit.import.getCtx", 9, "GraphicsVista.dll", "?getCurrentContext@Context@Graphics@@SAPEAV12@XZ", 0),
+    GlobalFrom("cockpit.recordLoop.getCtxCall", 9, 199, 1, IMAGE_SCN_MEM_READ, IMAGE_SCN_MEM_EXECUTE, 8, 0, 0x537558u),
+    ImportOf("cockpit.import.roDtor", 9, "GraphicsVista.dll", "??1RenderObject@Graphics@@UEAA@XZ", 0),
+    GlobalFrom("cockpit.recordLoop.roDtorCall", 9, 200, 1, IMAGE_SCN_MEM_READ, IMAGE_SCN_MEM_EXECUTE, 8, 0, 0x537518u),
+    FunctionByHash("cockpit.recorder", 9, kSig_CB_recorder, 0, 0x4b5ee0u),
+    VtableByRtti("vis.overlayFilter.vtable", 0, ".?AV?$_Func_impl_no_alloc@V<lambda_1>@?7??HDROverlayRenderingCallback@SceneManagerRenderGraph@@CAXHAEBUSceneRenderContext@render@@W4DCSOverlayTypeMask@@@Z@_NEE@std@@", 0x0, 6, 0, 0x243ee8u),
+    FunctionBySlot("vis.overlayFilter.call", 0, VIS_ovlFilterVtbl, 2, FnSig{}, kWrite, 0x18cf70u),
+    FunctionByExport("gc.getCurrentContext", 1, "?getCurrentContext@ContextBase@GraphicsCore@@SAPEAV12@XZ", FnSig{}, 0, 0x1d70u),
+    GlobalFrom("gc.currentContext", 1, 201, 1, IMAGE_SCN_MEM_WRITE, IMAGE_SCN_MEM_EXECUTE, 8, 0, 0x11d510u),
+    ExportOf("gc.export.currentContext", 1, "?currentContext@ContextBase@GraphicsCore@@1PEAV12@EA", 0),
+    FunctionByHash("gc.context.updateBuffers", 1, kSig_GC_updateBuffers, 0, 0x18bd0u),
+    FunctionByHash("gv.mvpBuilder0", 10, kSig_GV_mvpBuilder0, 0, 0x188d0u),
+    FunctionByCall("gv.mvpBuilder0.getCurrentContext", 10, GV_mvpBuilder0, 0x36, FnSig{}, 0, 0x1f700u),
+    GlobalFrom("gv.getCurrentContext.import", 10, 202, 1, IMAGE_SCN_MEM_READ, IMAGE_SCN_MEM_EXECUTE, 8, 0, 0x40070u),
+    FunctionByHash("gv.mvpBuilder1", 10, kSig_GV_mvpBuilder1, 0, 0x138d0u),
+    FunctionByCall("gv.mvpBuilder1.getCurrentContext", 10, GV_mvpBuilder1, 0x598, FnSig{}, 0, 0x1f700u),
+    FunctionByHash("gv.mvpBuilder2", 10, kSig_GV_mvpBuilder2, 0, 0x18c90u),
+    FunctionByCall("gv.mvpBuilder2.getCurrentContext", 10, GV_mvpBuilder2, 0xaf, FnSig{}, 0, 0x1f700u),
+    FunctionByHash("gv.mvpBuilder3", 10, kSig_GV_mvpBuilder3, 0, 0x1a5d0u),
+    FunctionByCall("gv.mvpBuilder3.getCurrentContext", 10, GV_mvpBuilder3, 0x261, FnSig{}, 0, 0x1f700u),
+    ImportOf("gv.import.currentContext", 10, "GraphicsCore.dll", "?currentContext@ContextBase@GraphicsCore@@1PEAV12@EA", 0),
+    FieldFrom("cockpit.handler.views", 9, 203, 1, nullptr, 0, 0, 0x98u),
+    FieldFrom("cockpit.handler.viewsEnd", 9, 204, 1, nullptr, 0, 0, 0xa0u),
+    FieldFrom("cockpit.handler.extraFilter", 9, 205, 2, nullptr, 0, 0, 0x4b0u),
+    FieldFrom("cockpit.stdFunction.impl", 9, 207, 4, nullptr, 0, 0, 0x38u),
+    FieldFrom("cockpit.record.size", 9, 211, 4, nullptr, 0, 0, 0xd0u),
+    FieldFrom("cockpit.handler.records", 9, 215, 2, nullptr, 0, 0, 0x20u),
+    FieldFrom("cockpit.record.c8", 9, 217, 2, nullptr, 0, 0, 0xc8u),
+    FieldFrom("cockpit.record.c9", 9, 219, 2, nullptr, 0, 0, 0xc9u),
+    FieldFrom("cockpit.renderObject.recordOffset", 9, 221, 1, nullptr, 0, 0, 0x40u),
+    FieldFrom("cockpit.recordLoop.frameBase", 9, 222, 1, nullptr, 0, 0, 0xfffffed8u),
+    FieldFrom("cockpit.recordLoop.frameSize", 9, 223, 1, nullptr, 0, 0, 0x200u),
+    FieldFrom("cockpit.recordLoop.renderObject", 9, 224, 3, nullptr, 0, 0, 0x70u),
+    FieldFrom("cockpit.renderObject.record", 9, 227, 1, nullptr, 0, 0, 0xffffffe8u),
+    FieldFrom("cockpit.renderObject.obj8", 9, 228, 1, nullptr, 0, 0, 0xffffffd0u),
+    FieldFrom("cockpit.renderObject.obj0", 9, 229, 1, nullptr, 0, 0, 0xffffffd8u),
+    FieldFrom("cockpit.element.obj0", 9, 230, 1, nullptr, 0, 0, 0x68u),
+    FieldFrom("cockpit.element.obj8", 9, 231, 1, nullptr, 0, 0, 0x60u),
+    FieldFrom("graphics.context.viewProj", 1, 232, 1, nullptr, 0, 0, 0x1b4u),
+    FieldFrom("gv.context.viewProj", 10, 233, 4, nullptr, 0, 0, 0x1b4u),
 };
 static_assert(sizeof(kDeps) / sizeof(kDeps[0]) == kDepCount, "one kDeps row per DepId");
 
@@ -1011,7 +1443,9 @@ enum LeverId : uint16_t {
   kLeverShadowInstDx = 43,
   kLeverWaterMerge = 44,
   kLeverLogicWait = 45,
-  kLeverCount = 46
+  kLeverSceneLayout = 46,
+  kLeverOverlayCpu = 47,
+  kLeverCount = 48
 };
 inline constexpr uint16_t kLeverDeps_CockpitMaskXr[] = {VIS_getInstance, VIS_instanceStaticGetter, VIS_instanceStatic, VIS_xr_all, VIS_dispatchField, VIS_xr_endFrame};
 inline constexpr uint16_t kLeverDeps_ContentTimeXr[] = {VIS_getInstance, VIS_instanceStaticGetter, VIS_instanceStatic, VIS_xr_all, VIS_dispatchField, VIS_xr_locateViews};
@@ -1059,6 +1493,8 @@ inline constexpr uint16_t kLeverDeps_ShadowTextureSkipTex[] = {DX_shaderSetTextu
 inline constexpr uint16_t kLeverDeps_ShadowInstDx[] = {DX_shaderVtbl, DX_effectVtbl, DX_effectGetDevice, DX_shaderVarVtbl, DX_getVertexShader, DX_techVtbl, DX_passVtbl, DX_shaderCtor, DX_shaderKeyBuilder, DX_shaderMacroBuilder};
 inline constexpr uint16_t kLeverDeps_WaterMerge[] = {VIS_wmParser, VIS_wmAdd, VIS_wmAddCalls, VIS_wmCamBuild, VIS_wmCamSetup, VIS_wmCamBlock0, VIS_wmCamBlock1, VIS_wmCamBlock2, VIS_wmCamKind, VIS_wmCamPos, VIS_wmCamWorld, VIS_wmPlaneCount};
 inline constexpr uint16_t kLeverDeps_LogicWait[] = {VIS_pacerWait, VIS_pacerWaitCaller, VIS_pacerWaitCall, VIS_pacerStatic};
+inline constexpr uint16_t kLeverDeps_SceneLayout[] = {SC_groupFrustum, SC_calcDistMax, SC_collectLayout, SC_ciCopy, SC_modifyDistMax, SC_volAssign, SC_exclAssign, SC_blockCopy, SC_volFromPlanes, SC_planeBuilder, SC_volCtor, SC_ciStride, SC_ciShadingModel, SC_ciViewportTag, SC_ciAuxCallback, SC_ciClipVolume, SC_volDistanceMax, SC_outVectorStride, SC_ciContextAt, SC_ciContextBytes, SC_ciAuxFunction, SC_fnImpl, SC_planeBlockSize, SC_exclPtr, SC_planeCount, SC_planeExtraCount, SC_planeStride, SC_planeExtraAt, SC_planeMax, SC_builderBase, SC_builderD, SC_builderMaskP, SC_builderMaskN, SC_exclSize, SC_exclCap, SC_exclInline, SC_exclInlineCap};
+inline constexpr uint16_t kLeverDeps_OverlayCpu[] = {CB_handlerVtbl, CB_replay, CB_compVtbl, CB_compVtblRef, CB_compFilter, CB_range, CB_recordLoop, CB_imp_render, CB_renderCall, CB_imp_roCtor, CB_roCtorCall, CB_imp_getCtx, CB_getCtxCall, CB_imp_roDtor, CB_roDtorCall, CB_recorder, VIS_ovlFilterVtbl, VIS_ovlFilter, GC_getCurrentContext, GC_currentContext, GC_currentContextExport, GC_updateBuffers, GV_mvpBuilder0, GV_getCtx0, GV_ctxImportRef, GV_mvpBuilder1, GV_getCtx1, GV_mvpBuilder2, GV_getCtx2, GV_mvpBuilder3, GV_getCtx3, GV_ctxImport, CB_hViews, CB_hViewsEnd, CB_hComposite, CB_fnImpl, CB_recSize, CB_hRecs, CB_recC8, CB_recC9, CB_recFromRo, CB_frameLea, CB_frameSize, CB_roAt, CB_roRec, CB_roObj8, CB_roObj0, CB_elemObj0, CB_elemObj8, GC_ctxViewProj, GV_ctxViewProj};
 inline constexpr Lever kLevers[] = {
     {"cockpit mask xrEndFrame", kLeverDeps_CockpitMaskXr, 6},
     {"cockpit mask xrLocateViews", kLeverDeps_ContentTimeXr, 6},
@@ -1106,6 +1542,8 @@ inline constexpr Lever kLevers[] = {
     {"shadow instancing (dx11backend)", kLeverDeps_ShadowInstDx, 10},
     {"water merge", kLeverDeps_WaterMerge, 12},
     {"logic wait", kLeverDeps_LogicWait, 4},
+    {"scene layout (CollectionInfo, ClippingVolume)", kLeverDeps_SceneLayout, 37},
+    {"cockpit overlay camera (record replay)", kLeverDeps_OverlayCpu, 51},
 };
 
 // edterrainGraphics41's zone check: hard ranges of the analysed builds, and anchors found by content.
@@ -1145,6 +1583,7 @@ inline constexpr uint8_t kLeaf_DX_innerSlot4[] = {0x8b, 0x41, 0x10, 0x90, 0xc3};
 inline constexpr uint8_t kLeaf_DX_dummySlot4[] = {0x33, 0xc0, 0xc3};
 // DX11Shader's code shadow instancing re-implements: each range's offset in its function.
 inline constexpr uint32_t kShaderCtorFieldStores = 0x133;  // in DX_shaderCtor
+inline constexpr uint8_t kLeaf_VIS_ovlFilter[] = {0x8b, 0x41, 0x08, 0x41, 0x0f, 0xb6, 0x10, 0x0f, 0xa3, 0xd0, 0x0f, 0x92, 0xc0, 0xc3};
 // F9 water merge: TerrainParser add's switch table, relative to the function (ImageRelIs).
 inline constexpr uint64_t kImageRelHash_VIS_wmParser = 0x4731140c9022a020ull;
 // F9 water merge: the sample add's stock prologue (the bytes its detour relocates; masked in its hash).
@@ -1156,9 +1595,10 @@ inline constexpr LeafBytes kLeaves[] = {
     {DX_texSlot11, kLeaf_DX_texSlot11, static_cast<uint8_t>(sizeof(kLeaf_DX_texSlot11))},
     {DX_innerSlot4, kLeaf_DX_innerSlot4, static_cast<uint8_t>(sizeof(kLeaf_DX_innerSlot4))},
     {DX_dummySlot4, kLeaf_DX_dummySlot4, static_cast<uint8_t>(sizeof(kLeaf_DX_dummySlot4))},
+    {VIS_ovlFilter, kLeaf_VIS_ovlFilter, static_cast<uint8_t>(sizeof(kLeaf_VIS_ovlFilter))},
     {kNoDep, nullptr, 0},
 };
-constexpr uint64_t kVersion = 0x876ec920e87a5c60ull;
+constexpr uint64_t kVersion = 0x4203011b1d678174ull;
 inline constexpr Manifest kManifest = {kModules, kModuleCount, kDeps, kDepCount, kUses,
                                        static_cast<uint16_t>(sizeof(kUses) / sizeof(kUses[0])), kLevers,
                                        kLeverCount, kForbids, 1, kVersion};

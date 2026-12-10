@@ -128,10 +128,6 @@ void LoadConfig(bool initial) {
   c.suiteBenchIsolation = GetPrivateProfileIntW(L"Suite", L"BenchIsolation", 0, ini.c_str()) != 0;
   c.diagnostics = GetPrivateProfileIntW(L"General", L"Diagnostics", 0, ini.c_str()) != 0;
   g_beeps = GetPrivateProfileIntW(L"General", L"Beeps", 1, ini.c_str()) != 0;
-  // Re-locate moved DCS code by signature (reloc.h); 0 = recorded addresses only.
-  const bool sigScan = GetPrivateProfileIntW(L"General", L"SigScan", 1, ini.c_str()) != 0;
-  if (reloc::g_enabled.exchange(sigScan) != sigScan || (initial && !sigScan))
-    Log("config: signature scan %s", sigScan ? "on" : "off (recorded DCS addresses only)");
   {
     wchar_t hk[64];
     GetPrivateProfileStringW(L"Hotkeys", L"Toggle", L"122:6", hk, 64, ini.c_str());

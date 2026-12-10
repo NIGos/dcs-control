@@ -469,6 +469,7 @@ struct NgBuildPin {
 #include "robust_w1b_test.h"  // update-robust wave 1 remainder: allocator, big pages, task-queue clock, dx levers
 #include "robust_w2_test.h"  // update-robust wave 2: cascade pass, triangle counter, partition weights, dx levers
 #include "robust_wm_test.h"  // robust/water-merge: F9 water merge + logic wait found by content (Visualizer)
+#include "robust_s6_test.h"  // update-robust S6: Scene structure layout, the cockpit overlay camera sites by content
 #include "fwd_rec_count_test.h"
 #include "fwd_split_test.h"
 #if DCSQV_DEV_SRVTRIM
@@ -674,6 +675,7 @@ int main() {
     rw1btest::Run();
     rw2test::Run();
     rwmtest::Run();
+    rs6test::Run();
     PrintSummary();
     return g_fail ? 1 : 0;
   }
@@ -2173,9 +2175,7 @@ int main() {
     } else if (const char* why = VerifyBuild(reinterpret_cast<uint8_t*>(ngm), reinterpret_cast<uint8_t*>(dxm))) {
       Check(false, "shadow tex: installed NGModel/dx11backend passes compatibility checks");
       printf("     %s\n", why);
-    } else if (ngb::BuildOf(reinterpret_cast<const uint8_t*>(ngm)) != ngb::k2932 &&
-               !reloc::IsAnalysedBuild(reinterpret_cast<const uint8_t*>(ngm),
-                                       hooksig::kLocs[hooksig::NG_ModelMaterialMT_vtbl].module)) {
+    } else if (ngb::BuildOf(reinterpret_cast<const uint8_t*>(ngm)) == ngb::kUnknown) {
       QvSkip("shadow tex: execution fixture does not cover this layout\n");
     } else {
       auto* ng = reinterpret_cast<uint8_t*>(ngm);
@@ -2451,6 +2451,7 @@ int main() {
   rw1btest::Run();  // update-robust wave 1 remainder (integration round)
   rw2test::Run();  // update-robust wave 2 (the levers left on reloc.h)
   rwmtest::Run();  // robust/water-merge (F9 water merge, logic wait)
+  rs6test::Run();  // update-robust S6 (scene layout, overlay camera sites)
   // VRAM census: format sizes, pinned-view rules, summary, device create hooks and refcounts.
   vctest::Run();
   // Pass flush: Flush decisions per mask bit, paired A/B statistics, Flush through the execute hook on a device.

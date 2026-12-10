@@ -233,7 +233,7 @@ struct Saved {
   std::wstring dir = g_dir;
   bool engineOff = g_engineOff.load(), po = g_perceptionOnly.load(), startDone = g_startInstallsDone.load();
   bool enabled = g_enabled.load(), hole = g_debugHole.load(), tight = g_shadowTight.load(), beeps = g_beeps.load();
-  bool sig = reloc::g_enabled.load(), wantDof = vrfx::g_wantDof.load(), wantGv = vrfx::g_wantGv.load();
+  bool wantDof = vrfx::g_wantDof.load(), wantGv = vrfx::g_wantGv.load();
   int d3d = g_d3dMode.load(), colorKeyVk = g_colorKeyVk, colorKeyMods = g_colorKeyMods;
   cpass::Cfg color = g_colorCfg;
   ~Saved() {
@@ -246,7 +246,6 @@ struct Saved {
     g_debugHole = hole;
     g_shadowTight = tight;
     g_beeps = beeps;
-    reloc::g_enabled = sig;
     vrfx::g_wantDof = wantDof;
     vrfx::g_wantGv = wantGv;
     g_d3dMode = d3d;

@@ -1255,7 +1255,8 @@ bool InstallRenderer() {
   // code of dx11backend (in 2.9.30 it is string data; checked against the
   // shipped DLL). A relocated vtable of another build with more virtuals
   // would otherwise send a call to slot 92+ through whatever follows the copy.
-  if (reloc::InCode(dx, static_cast<const uint8_t*>(vtbl[kVtblCopy]), 1)) {
+  const auto* after = static_cast<const uint8_t*>(vtbl[kVtblCopy]);
+  if (after >= dx && resolve::pe::InCode(dx, static_cast<uint32_t>(after - dx), 1)) {
     Log("batching: DX11Renderer's vtable is longer than %d entries in this build; skipped", kVtblCopy);
     return false;
   }

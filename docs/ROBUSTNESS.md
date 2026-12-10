@@ -122,7 +122,21 @@ build resolves by pattern. Seven rows must resolve or 3D audio stays off and DCS
   2.9.32 / 2.9.33 ed_sound identities remain only as a fallback proof; the init line names the proof
   (`sound=on(by=content)`).
 
-### 6. Fixed addresses and stamps
+### 6. Scene layout and overlay camera sites (r12, `robust/s6-layout` 52cb60f3)
+
+- SceneLayout: `scene_layout.h`'s `render::CollectionInfo` / `ClippingVolume` values (the 0x6D8 stride included) are
+  learnt at install from Scene.dll's code: four exports, six callees by call, the volume constructor by hash, 26 field
+  derivations (`scene_layout_check.h`). The collect hook classifies views and reads CollectionInfo only when every
+  learnt value equals the compiled one; otherwise it passes every volume through and logs which value differs. One
+  value is weaker: the view-projection offset `kCiViewProj` is only range-checked, not derived from an instruction.
+- OverlayCpu: the dual camera's overlay path and Sharp HUD no longer use `ovl_cpu.h`'s per-build tables (2.9.30-2.9.32,
+  `kCurCtxRva`, now deleted). The replay / composite / Visualizer overlay vtable slots, the render import slot and return
+  site, `currentContext` and every record / RenderObject / context offset come from the OverlayCpu lever (CockpitBase,
+  Visualizer, GraphicsCore, GraphicsVista); writes go through ledger grants, a mismatch refuses with a named reason.
+- The dead signature-scan path is removed: `[General] SigScan` is a retired key, `hook_sigs.h`, `reloc.h` and
+  `gen_hook_sigs.py` are deleted (`InCode` is `resolve::pe::InCode`), the app no longer writes `SigScan=1`.
+
+### 7. Fixed addresses and stamps
 
 The items in the open list below. They check code bytes, a hash or RTTI at a recorded RVA before they act, so they never
 write into the wrong code; but on a build where the code moved they simply stay off.
@@ -130,45 +144,6 @@ write into the wrong code; but on a build where the code moved they simply stay 
 ## Open list: items that are not robust yet
 
 Each item: what it depends on, what breaks on a new DCS build, and the plan.
-
-### scene_layout.h: fixed Scene.dll struct offsets
-
-`native/dcsqvcull/src/scene_layout.h` holds 2.9.30 constants for `render::CollectionInfo` (shading model +0x000, clip
-volume +0x008, view-projection +0x198, viewport tag +0x690, aux callback +0x6D0), the plane block (stride 0x28, count
-+0x1A8, size 0x1B0) and `render::ClippingVolume` (distance max +0x1F0, exclusion small_vector +0x2C0..+0x2D8). Only
-`DCSScene+0x40` (the collect thread cap) is checked against the code (`scene_check.h`).
-
-- Breaks: the core view classification reads these on every collect call. If ED changes a struct, views can be
-  misclassified (wrong periphery/focus/cockpit) without any refusal. Users: everything that keys on views (recorders,
-  perception exports, quad frame detection), `[Cull] Enabled`, `[Shadow] TightCasters`, `[Views] ThreeViews`.
-- Plan: add `Field` dependencies to the manifest for each offset, read from the instructions that use them in Scene.dll's
-  collect path (the `CollectionInfo` array index, the clip-volume load, the view-projection load, the exclusion
-  small_vector's data/size/capacity), each with the allowed value of today. The hook stays off (`g_collectMissing`
-  latches, engine off with one log line) when any disagrees. Add a suite test that runs the resolution against the real
-  install (`DCS_ROOT` set, not `none`).
-
-### CollectionInfo stride 0x6D8, never re-derived
-
-Part of the item above but the most dangerous single value: `kCollectionInfoStride = 0x6D8` indexes the per-view array.
-A different stride reads the wrong views.
-
-- Plan: a `Field` dependency on the index scaling of the array in `SceneBase::collectRenderables` (the `imul`/`lea` with
-  0x6D8), allowed set {0x6D8}, as the first dependency of the collect hook; the same real-install suite test.
-
-### ovl_cpu.h: per-build address table (dual camera overlays, Sharp HUD)
-
-`native/dcsqvcull/src/ovl_cpu.h` `kBuilds[]` lists 2.9.30, 2.9.31 and 2.9.32: per build the RVAs of three vtables
-(`ccMTHandlerImpl`, two `_Func_impl_no_alloc` lambdas) with their slot targets, CockpitBase's import slot of
-`RenderObject::render` and the record loop's return address; `kCurCtxRva = 0x11d510` is GraphicsCore's
-`ContextBase::currentContext` (checked against the export). Every build's code ranges are compared byte for byte first.
-
-- Breaks: on a build none of the rows matches, `CockpitTrueIpdOverlayPath=cpu` cannot set DCS's MVP camera per record, so
-  the dual camera's overlays and the symbology export's record replay stay off. 2.9.33 matches the 2.9.32 row (same
-  code).
-- Plan: move every entry to the manifest: the three vtables as `Vtable` by RTTI name plus slot; the render point as an
-  `Import` by name in CockpitBase; the record loop's return as a `CallSite` inside the verified replay function;
-  `currentContext` as an `Export` by its decorated name (already known, `kCurCtxExport`). Then delete `kBuilds`.
-  The existing per-build tests become oracles for the generated hints.
 
 ### [Diag] TerrainItems and TerrainPhases: stamp gate
 
@@ -199,23 +174,11 @@ Each checks RTTI or an exact code hash at a recorded RVA and refuses otherwise. 
 Rule for all of them until ported: a measurement that logged "refused" or never started is no evidence. A NO-GO cannot
 rest on it ("NO-GO needs evidence").
 
-### Dead: [General] SigScan, reloc.h and hook_sigs.h
-
-`[General] SigScan` is still read (`main/config_load.inc`) and toggles `reloc::g_enabled`, but no `reloc::Rva` caller is
-left: nothing locates DCS code through `reloc.h` / `hook_sigs.h` any more. What remains: `reloc::InCode` in
-`shadow_batch.h`, the log and slot-read callbacks set in `main/worker.inc`, the include in `main.cpp`, and comments
-(`ng_build.h`, `part_weights.h`, `shadow_tex.h`). The app's developer mode still writes `SigScan=1`
-(`DcsQvCullConstantTable`).
-
-- Plan: move the code-section bounds check `InCode` into `resolve/pe.h`; delete `reloc.h`, `hook_sigs.h` and
-  `tools/gen_hook_sigs.py`'s output; add `[General] SigScan` to `kRetiredKeys` (logged when non-zero); drop it from
-  `DcsQvCullConstantTable`; update the comments that name hook_sigs.h's analysed build.
-
 ## After every DCS update
 
 1. Check `dcs.log`'s version against the install's `bin` dates before trusting a live result.
 2. Run the engine module's suite against the real install (`DCS_ROOT` set, not `none`): the resolver tests then show
    which dependencies moved.
 3. Read the module's `resolve:` summary lines in `DcsQvCull.log`: every lever that refused names its dependency.
-4. Check the fixed-address items above (`ovl_cpu.h` build match, the developer counters) and
+4. Check the fixed-address items above (the developer counters, the stamp-gated diagnostics) and
    update [LEVERS.md](LEVERS.md)'s 2.9.x column.

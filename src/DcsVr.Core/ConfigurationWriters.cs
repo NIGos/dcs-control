@@ -311,7 +311,7 @@ public static class ConfigurationWriters
     /// (kRetiredKeys in main/config.inc) and were written as these values. Section: Key=Value per item.
     /// </summary>
     internal const string DcsQvCullConstantTable = """
-        General: LowPowerPacer=0 LowPowerPacerTimeoutUs=10 SigScan=1
+        General: LowPowerPacer=0 LowPowerPacerTimeoutUs=10
         Hotkeys: DeveloperKeys=0
         Scene: CostWeightsSanity=0 CollectThreadsMax=0 FineTimerResolution=0
         Cull: Enabled=0 DebugHole=0 FocusKeepFraction=-1 SafetyNdc=0.05 NativeKeepFraction=0.35 SaccadeDeg=1.0 SaccadeHoldFrames=6 FocusRatio=0.80 ApexTolerance=0.02

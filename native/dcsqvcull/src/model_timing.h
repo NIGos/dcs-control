@@ -29,6 +29,7 @@ struct Stat {
 };
 
 int KindOf(const uint8_t* info) {
+  if (!layout::Verified()) return 3;  // S6: CollectionInfo not verified in this Scene.dll: no field read
   uint16_t sm = *reinterpret_cast<const uint16_t*>(info + layout::kCiShadingModel);
   uint32_t tag = *reinterpret_cast<const uint32_t*>(info + layout::kCiViewportTag);
   if (sm == 14) return 2;
@@ -99,6 +100,7 @@ void ReadDrawKeys(uint64_t epoch, uint32_t count, void** infos, void** outs, con
                   const void* sceneVtbl, void* instance, const void* root) {
   // The texture key is per model instance, shared by all of its opaque/decal/transparent renderables.
   // Read only entries appended by this ParseMT2 call, in a world collection.
+  if (!layout::Verified()) return;  // S6
   __try {
     for (uint32_t i = 0; i < count; ++i) {
       const auto* info = static_cast<const uint8_t*>(infos[i]);
