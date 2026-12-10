@@ -29,7 +29,7 @@
 // keep (SRV binds, dirty CB uploads, changed CB/sampler sets) and the rest,
 // which gives the estimate. The slot is restored afterwards.
 // Included once from main.cpp inside its anonymous namespace, after shadow_tex.h
-// (shadowtex::CodeIs) and pass_timing.h (ptiming::g_topTid).
+// and pass_timing.h (ptiming::g_topTid); the resolver (resolve/payload.h).
 #pragma once
 
 namespace fxapply {
@@ -38,18 +38,10 @@ constexpr uint32_t kPassVtbl = 0xb96b0;  // .?AUSPassBlock@D3DX11Effects@@
 constexpr int kSlot = 13;                // slot address 0xb9718
 constexpr uint32_t kApply = 0x65850;
 
-struct CodeRange {
-  uint32_t begin, end;
-  uint64_t hash;  // FNV-1a 64 of the bytes (shadowtex::CodeIs)
-};
-// Apply, ApplyPassBlock, ApplyRenderStateBlock and ApplyShaderBlock (three
-// parts): every offset read below comes from these.
-constexpr CodeRange kCode[] = {
-    {0x65850, 0x65893, 0x82ae1bb9caeeadf9ull}, {0x67f90, 0x68234, 0xc787fe71c10919ffull},
-    {0x68240, 0x68463, 0x08d547beb0aed40bull}, {0x68470, 0x68670, 0x31af43e49493ce58ull},
-    {0x68670, 0x68870, 0xdcbb1f94e1856f67ull}, {0x68870, 0x68918, 0x9b5985eebe0ad652ull},
-};
-
+// The analysed build's places above are test oracles only: Check finds them by content (update-robust S7b,
+// resolve/manifest_gen.h kLeverFxApplyCount): SPassBlock's vtable by RTTI, vt[13] Apply, the ApplyPassBlock it calls,
+// ApplyRenderStateBlock and ApplyShaderBlock by their .pdata extents and masked hashes (every offset read below is a
+// hashed instruction byte of these functions).
 using Fn = uint64_t(__fastcall*)(uint8_t* pass, uint64_t flags, void* ctx, uint64_t rsIndex);
 Fn g_orig = nullptr;
 void** g_slot = nullptr;
@@ -384,28 +376,28 @@ uint64_t __fastcall Hook(uint8_t* pass, uint64_t flags, void* ctx, uint64_t rsIn
   return r;
 }
 
-inline bool RangeIs(uint8_t* dx, const CodeRange& c) {
-  std::vector<uint8_t> buf(c.end - c.begin);
-  return allocslab::ReadBytes(dx + c.begin, buf.data(), buf.size()) && shadowtex::Fnv(buf.data(), buf.size()) == c.hash;
+// nullptr when the lever is Ready in `e` (dx resolved there): *slot = the grant of SPassBlock vt[13], *apply = Apply's
+// RVA; else why not (the resolver's one line).
+const char* CheckIn(resolve::Engine& e, const uint8_t* dx, resolve::Grant* slot, uint32_t* apply) {
+  namespace rg = resolve::gen;
+  static thread_local std::string line;
+  e.ResolveModule(rg::kdx11backend, dx);
+  const resolve::Engine::Decision d = e.Lever(rg::kLeverFxApplyCount);
+  if (!d.ready) {
+    line = "fx apply counter: " + d.line + "; skipped";
+    return line.c_str();
+  }
+  if (e.Dep(rg::DX_fxApplyApb).rva != e.Dep(rg::DX_applyPassBlock).rva)
+    return "fx apply counter: Apply does not call the verified ApplyPassBlock; skipped";
+  *slot = e.GrantFor(rg::DX_passVtbl, kSlot * 8, 8);
+  *apply = e.Dep(rg::DX_fxApply).rva;
+  return slot->ok() ? nullptr : "fx apply counter: no grant for SPassBlock's Apply slot; skipped";
 }
-
-const char* Check(uint8_t* dx) {
-  auto** vtbl = reinterpret_cast<void**>(dx + kPassVtbl);
-  if (!allocslab::RttiIs(dx, vtbl, ".?AUSPassBlock@D3DX11Effects@@") ||
-      reinterpret_cast<uint8_t*>(SlotOriginal(&vtbl[kSlot])) != dx + kApply)
-    return "fx apply counter: SPassBlock vtable does not match this dx11backend.dll build; skipped";
-  // Update-robust F5: a code hash mismatch refuses the hook, as every other gate does (it used to count anyway). The
-  // hashed ranges hold no base relocation (checked on 2.9.33's dx11backend.dll), so the loaded code hashes as the file.
-  // Two of the ranges are longer than shadowtex::CodeIs's 512-byte buffer (it returned false for them on every
-  // build, which the old "counting anyway" hid): each range is read whole here.
-  for (const CodeRange& c : kCode)
-    if (!RangeIs(dx, c)) {
-      static char why[160];
-      snprintf(why, sizeof(why), "fx apply counter: code at dx11backend+0x%x..0x%x does not match this build; skipped",
-               static_cast<unsigned>(c.begin), static_cast<unsigned>(c.end));
-      return why;
-    }
-  return nullptr;
+const char* Check(uint8_t* dx, resolve::Grant* slot = nullptr, uint32_t* apply = nullptr) {
+  resolve::Grant g;
+  uint32_t a = 0;
+  std::lock_guard<std::mutex> lock(resolve::payload::Mu());
+  return CheckIn(resolve::payload::Get(), dx, slot ? slot : &g, apply ? apply : &a);
 }
 
 // Solves (X'X + ridge) b = X'y by Gaussian elimination with partial pivoting.
@@ -439,12 +431,14 @@ void Measure(int ms, std::atomic<uint64_t>& frames, double tscHz) {
     Log("  fx apply counter: dx11backend.dll not loaded");
     return;
   }
-  if (const char* why = Check(dx)) {
+  resolve::Grant slot;
+  uint32_t apply = 0;
+  if (const char* why = Check(dx, &slot, &apply)) {
     Log("  %s", why);
     return;
   }
-  auto** vtbl = reinterpret_cast<void**>(dx + kPassVtbl);
-  g_slot = &vtbl[kSlot];
+  resolve::ledger::Register(slot);
+  g_slot = reinterpret_cast<void**>(slot.data());
   g_orig = reinterpret_cast<Fn>(SlotOriginal(g_slot));
   g_c = Counters{};
   g_buf[0].valid = g_buf[1].valid = false;
@@ -455,7 +449,7 @@ void Measure(int ms, std::atomic<uint64_t>& frames, double tscHz) {
     Log("  fx apply counter: render thread not known yet (pass timing not running); skipped");
     return;
   }
-  if (!HookSlot(g_slot, reinterpret_cast<void*>(&Hook), nullptr)) {
+  if (!resolve::ledger::HookSlot(slot, reinterpret_cast<void*>(&Hook), nullptr)) {
     Log("  fx apply counter: could not patch the SPassBlock vtable slot");
     return;
   }

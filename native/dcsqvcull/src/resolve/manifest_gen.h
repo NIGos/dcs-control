@@ -577,6 +577,53 @@ inline constexpr Mask kMasks_GV_mvpBuilder3[] = {
     {0x16, 4, 0, 0}, {0x51, 4, 0, 0}, {0x262, 4, 1, 0}, {0x28d, 4, 3, 0}, {0x2a6, 4, 1, 0}, {0x32a, 4, 1, 0},
 };
 inline constexpr FnSig kSig_GV_mvpBuilder3 = {0x33bu, 0x0fe5351ef6d713e1ull, kMasks_GV_mvpBuilder3, 6};
+inline constexpr Mask kMasks_DX_fxApply[] = {
+    {0x25, 4, 1, 0},
+};
+inline constexpr FnSig kSig_DX_fxApply = {0x43u, 0xd9c54537ccfafd2full, kMasks_DX_fxApply, 1};
+inline constexpr Mask kMasks_DX_fxPassRecords[] = {
+    {0x143, 4, 1, 0},
+};
+inline constexpr FnSig kSig_DX_fxPassRecords = {0x17au, 0xcd588492e07a29daull, kMasks_DX_fxPassRecords, 1};
+inline constexpr Mask kMasks_DX_fxRenderStateBlock[] = {
+    {0xe, 4, 0, 0}, {0x39, 4, 1, 0}, {0x214, 4, 1, 0},
+};
+inline constexpr FnSig kSig_DX_fxRenderStateBlock = {0x223u, 0xf339dac4d44570c8ull, kMasks_DX_fxRenderStateBlock, 3};
+inline constexpr Mask kMasks_DX_fxStateRecords[] = {
+    {0x110, 4, 1, 0},
+};
+inline constexpr FnSig kSig_DX_fxStateRecords = {0x14fu, 0x709b2bc62a5812f6ull, kMasks_DX_fxStateRecords, 1};
+inline constexpr Mask kMasks_DX_fxRendererGet[] = {
+    {0x3, 4, 0, 0},
+};
+inline constexpr FnSig kSig_DX_fxRendererGet = {0xbu, 0x87ec75b5c991c63bull, kMasks_DX_fxRendererGet, 1};
+inline constexpr FnSig kSig_DX_fxUavSetter = {0x31u, 0xdbcb1676e2cdf257ull, nullptr, 0};
+inline constexpr Mask kMasks_DX_fxTypeMap[] = {
+    {0x7, 4, 0, 0}, {0x19, 4, 0, 0}, {0x2b, 4, 0, 0}, {0x3d, 4, 0, 0}, {0x4f, 4, 0, 0}, {0x63, 4, 0, 0},
+};
+inline constexpr FnSig kSig_DX_fxTypeMap = {0x73u, 0x6eaff42d8aaf2093ull, kMasks_DX_fxTypeMap, 6};
+inline constexpr Mask kMasks_DX_drawIndirect[] = {
+    {0x1d, 4, 3, 0}, {0x71, 4, 0, 0}, {0x7d, 4, 0, 0}, {0x82, 4, 1, 0}, {0x92, 4, 0, 0}, {0x9e, 4, 0, 0},
+    {0xa3, 4, 1, 0}, {0xc1, 4, 0, 0}, {0xcd, 4, 0, 0}, {0xd2, 4, 1, 0}, {0xe5, 4, 3, 0}, {0x148, 4, 0, 0},
+    {0x154, 4, 0, 0}, {0x159, 4, 1, 0}, {0x170, 4, 1, 0}, {0x183, 4, 0, 0}, {0x18c, 4, 4, 0}, {0x227, 4, 0, 0},
+    {0x233, 4, 0, 0}, {0x238, 4, 1, 0}, {0x23e, 4, 3, 0}, {0x251, 4, 3, 0}, {0x266, 4, 0, 0}, {0x272, 4, 0, 0},
+    {0x277, 4, 1, 0}, {0x2b0, 4, 3, 0}, {0x2df, 4, 3, 0}, {0x324, 4, 4, 0}, {0x328, 4, 4, 0}, {0x32c, 4, 4, 0},
+    {0x330, 4, 4, 0}, {0x334, 4, 4, 0}, {0x338, 4, 4, 0}, {0x33c, 4, 4, 0}, {0x340, 4, 4, 0}, {0x344, 4, 4, 0},
+    {0x348, 4, 4, 0}, {0x34c, 4, 4, 0}, {0x350, 4, 4, 0}, {0x354, 4, 4, 0}, {0x358, 4, 4, 0}, {0x35c, 4, 4, 0},
+    {0x360, 4, 4, 0}, {0x364, 4, 4, 0}, {0x368, 4, 4, 0}, {0x36c, 4, 4, 0}, {0x370, 4, 4, 0}, {0x374, 4, 4, 0},
+    {0x378, 4, 4, 0},
+};
+inline constexpr FnSig kSig_DX_drawIndirect = {0x37cu, 0x745eea7c526ce3e0ull, kMasks_DX_drawIndirect, 49};
+inline constexpr Mask kMasks_GC_simplePassExec[] = {
+    {0x42, 4, 1, 0}, {0x57, 4, 1, 0}, {0x62, 1, 3, 0}, {0x6c, 1, 3, 0}, {0x76, 4, 3, 0}, {0x8b, 4, 0, 0},
+    {0xa6, 4, 0, 0}, {0xb3, 4, 0, 0}, {0x126, 4, 1, 0}, {0x15f, 4, 1, 0}, {0x181, 4, 1, 0}, {0x18e, 4, 0, 0},
+    {0x1a2, 4, 1, 0}, {0x1e6, 4, 0, 0}, {0x20c, 4, 0, 0}, {0x228, 4, 0, 0}, {0x270, 4, 1, 0}, {0x2a9, 4, 1, 0},
+    {0x2cb, 4, 1, 0}, {0x2d9, 4, 0, 0}, {0x2ed, 4, 1, 0}, {0x339, 4, 0, 0}, {0x35f, 4, 0, 0}, {0x372, 4, 0, 0},
+    {0x39d, 4, 3, 0}, {0x3a7, 4, 0, 0}, {0x3bb, 4, 3, 0}, {0x3c5, 4, 0, 0}, {0x3fa, 4, 3, 0}, {0x404, 4, 0, 0},
+    {0x418, 4, 3, 0}, {0x422, 4, 0, 0}, {0x43d, 4, 0, 0}, {0x4d0, 4, 0, 0}, {0x4d5, 4, 1, 0}, {0x4db, 4, 0, 1},
+    {0x4ed, 4, 0, 0}, {0x4f4, 4, 0, 0}, {0x4fb, 4, 0, 0}, {0x500, 4, 1, 0}, {0x507, 4, 0, 0}, {0x50c, 4, 1, 0},
+};
+inline constexpr FnSig kSig_GC_simplePassExec = {0x516u, 0x1ba230316d41cf5bull, kMasks_GC_simplePassExec, 42};
 
 enum DepId : uint16_t {
   VIS_getInstance = 0,
@@ -860,7 +907,33 @@ enum DepId : uint16_t {
   CB_elemObj8 = 278,
   GC_ctxViewProj = 279,
   GV_ctxViewProj = 280,
-  kDepCount = 281
+  DX_fxApply = 281,
+  DX_fxApplyApb = 282,
+  DX_fxApbAsb = 283,
+  DX_fxPassRecords = 284,
+  DX_fxRenderStateBlock = 285,
+  DX_fxStateRecords = 286,
+  DX_fxRendererGet = 287,
+  DX_fxRendererGet2 = 288,
+  DX_fxUavSetter = 289,
+  DX_fxTypeMap = 290,
+  DX_drawIndirect = 291,
+  DX_drawIndirectApply = 292,
+  DX_rendererFlags = 293,
+  DX_rendererDbg = 294,
+  DX_rendererFbGetter = 295,
+  DX_rendererVpGetter = 296,
+  GC_simplePassVtbl = 297,
+  GC_simplePassExec = 298,
+  GC_simplePassThunk = 299,
+  GC_spResOffset = 300,
+  GC_spDataOffset = 301,
+  GC_spNodeOffset = 302,
+  GC_spNodeIndex = 303,
+  GC_spVectors = 304,
+  GC_spWireframe = 305,
+  GC_spFlipWinding = 306,
+  kDepCount = 307
 };
 inline constexpr Use kUses[] = {
     {VIS_instanceStaticGetter, 0x21, 4, 0, 8, 0, 0},
@@ -1100,6 +1173,21 @@ inline constexpr Use kUses[] = {
     {GV_mvpBuilder1, 0x5c5, 4, 0, 0, -1, 2},
     {GV_mvpBuilder2, 0xdd, 4, 0, 0, -1, 2},
     {GV_mvpBuilder3, 0x28d, 4, 0, 0, -1, 2},
+    {DX_drawIndirect, 0x251, 4, 0, 0, -1, 2},
+    {DX_drawIndirect, 0x1d, 4, 0, 0, -1, 2},
+    {DX_drawIndirect, 0xe5, 4, 0, 0, -1, 2},
+    {DX_drawIndirect, 0x23e, 4, 0, 0, -1, 2},
+    {DX_drawIndirect, 0x2b0, 4, 0, 0, -1, 2},
+    {DX_drawIndirect, 0x2df, 4, 0, 0, -1, 2},
+    {GC_simplePassThunk, 0x6, 1, 0, 0, -1, 1},
+    {GC_simplePassThunk, 0xa, 1, 0, 0, -1, 3},
+    {GC_simplePassExec, 0x62, 1, 0, 0, -1, 1},
+    {GC_simplePassExec, 0x6c, 1, 0, 0, -1, 1},
+    {GC_simplePassExec, 0x76, 4, 0, 0, -1, 2},
+    {GC_simplePassExec, 0x39d, 4, 0, 0, -1, 2},
+    {GC_simplePassExec, 0x418, 4, 0, 0, -1, 2},
+    {GC_simplePassExec, 0x3bb, 4, 0, 0, -1, 2},
+    {GC_simplePassExec, 0x3fa, 4, 0, 0, -1, 2},
 };
 inline constexpr uint32_t kAllowed_NG_texHandles[] = {0x240u, 0x248u};
 inline constexpr uint32_t kAllowed_NG_texCount[] = {0x2d8u, 0x2e0u};
@@ -1393,6 +1481,32 @@ inline constexpr Dep kDeps[] = {
     FieldFrom("cockpit.element.obj8", 9, 231, 1, nullptr, 0, 0, 0x60u),
     FieldFrom("graphics.context.viewProj", 1, 232, 1, nullptr, 0, 0, 0x1b4u),
     FieldFrom("gv.context.viewProj", 10, 233, 4, nullptr, 0, 0, 0x1b4u),
+    FunctionBySlot("dx.fx.sPassBlock.apply", 2, DX_passVtbl, 13, kSig_DX_fxApply, kWrite, 0x65850u),
+    FunctionByCall("dx.fx.sPassBlock.apply.applyPassBlock", 2, DX_fxApply, 0x24, kSig_DX_applyPassBlock, 0, 0x67f90u),
+    FunctionByCall("dx.fx.applyPassBlock.applyShaderBlock", 2, DX_applyPassBlock, 0x156, kSig_DX_applyShaderBlock, 0, 0x68470u),
+    FunctionByCall("dx.fx.passRecords", 2, DX_applyPassBlock, 0x2d, kSig_DX_fxPassRecords, 0, 0x67e10u),
+    FunctionByCall("dx.fx.applyRenderStateBlock", 2, DX_applyPassBlock, 0x3e, kSig_DX_fxRenderStateBlock, 0, 0x68240u),
+    FunctionByCall("dx.fx.stateBlockRecords", 2, DX_fxRenderStateBlock, 0x38, kSig_DX_fxStateRecords, 0, 0x67cc0u),
+    FunctionByCall("dx.fx.rendererGetter", 2, DX_applyPassBlock, 0x227, FnSig{}, 0, 0x15da0u),
+    FunctionByCall("dx.fx.applyShaderBlock.rendererGetter", 2, DX_applyShaderBlock, 0x3a, FnSig{}, 0, 0x15da0u),
+    FunctionByCall("dx.fx.csUavSetter", 2, DX_applyShaderBlock, 0x110, FnSig{}, 0, 0x1a590u),
+    FunctionByCall("dx.fx.callTableType", 2, DX_applyShaderBlock, 0x304, FnSig{}, 0, 0x5e210u),
+    FunctionBySlot("dx.renderer.drawIndirect", 2, DX_rendererVtbl, 37, kSig_DX_drawIndirect, 0, 0x14d30u),
+    CallSiteIn("dx.renderer.drawIndirect.applyCall", 2, DX_drawIndirect, "FF 50 68", 0, kNoDep, 0, 0, 1, 0x14f8cu),
+    FieldFrom("dx.renderer.flags", 2, 237, 1, nullptr, 0, 0, 0xd4u),
+    FieldFrom("dx.renderer.field2120", 2, 238, 5, nullptr, 0, 0, 0x2120u),
+    FunctionBySlot("dx.renderer.frameBufferGetter", 2, DX_rendererVtbl, 54, FnSig{}, 0, 0x15d60u),
+    FunctionBySlot("dx.renderer.viewportGetter", 2, DX_rendererVtbl, 40, FnSig{}, 0, 0x17010u),
+    VtableByRtti("gc.simplePass.vtable", 1, ".?AV?$TBaseRenderingPassWithData@USimplePassData@?1??addSimpleRenderingPass@render@@YAXPEBDAEAVRenderGraph@3@AEBUISceneRenderContextBinder@3@AEBUSceneRenderContext@3@AEAUClippingVolume@3@VShadingModel@3@VRenderGraphTexture@3@6UShadowMapContext@53@_N8PEBVIRenderGraphDependencyList@3@MAEBVVec4f@osg@@AEBVViewportTag@3@PEBULODInfo@3@@Z@V<lambda_1>@?1??23@YAX012345667889MAEBVVec4f@osg@@AEBVViewportTag@3@PEBULODInfo@3@@Z@V<lambda_2>@?1??23@YAX012345667889MAEBVVec4f@osg@@AEBVViewportTag@3@PEBULODInfo@3@@Z@P6AXAEAUIRenderingPass@3@AEAU1?1??23@YAX012345667889MAEBVVec4f@osg@@AEBVViewportTag@3@PEBULODInfo@3@@Z@AEAVRenderGraphPrePassResources@3@1@Z@render@@", 0x0, 21, 0, 0xd9fc0u),
+    FunctionByHash("gc.simplePass.execute", 1, kSig_GC_simplePassExec, 0, 0xa95b0u),
+    CallSiteIn("gc.simplePass.thunk", 1, kNoDep, "4C 8B C2 48 8D 51 ?? 48 83 C1 ?? E9 ?? ?? ?? ??", 0, GC_simplePassExec, 11, kMulti, 1, 0xa9ec0u),
+    FieldFrom("gc.simplePass.resOffset", 1, 243, 1, nullptr, 0, 0, 0x48u),
+    FieldFrom("gc.simplePass.dataOffset", 1, 244, 1, nullptr, 0, 0, 0x70u),
+    FieldFrom("gc.simplePass.nodeOffset", 1, 245, 1, nullptr, 0, 0, 0x20u),
+    FieldFrom("gc.simplePass.nodeIndex", 1, 246, 1, nullptr, 0, 0, 0x38u),
+    FieldFrom("gc.simplePass.vectors", 1, 247, 1, nullptr, 0, 0, 0x438u),
+    FieldFrom("gc.simplePass.wireframe", 1, 248, 2, nullptr, 0, 0, 0x5acu),
+    FieldFrom("gc.simplePass.flipWinding", 1, 250, 2, nullptr, 0, 0, 0x5adu),
 };
 static_assert(sizeof(kDeps) / sizeof(kDeps[0]) == kDepCount, "one kDeps row per DepId");
 
@@ -1445,7 +1559,11 @@ enum LeverId : uint16_t {
   kLeverLogicWait = 45,
   kLeverSceneLayout = 46,
   kLeverOverlayCpu = 47,
-  kLeverCount = 48
+  kLeverFxApplyCount = 48,
+  kLeverFxApplySkip = 49,
+  kLeverForwardRenderer = 50,
+  kLeverForwardPass = 51,
+  kLeverCount = 52
 };
 inline constexpr uint16_t kLeverDeps_CockpitMaskXr[] = {VIS_getInstance, VIS_instanceStaticGetter, VIS_instanceStatic, VIS_xr_all, VIS_dispatchField, VIS_xr_endFrame};
 inline constexpr uint16_t kLeverDeps_ContentTimeXr[] = {VIS_getInstance, VIS_instanceStaticGetter, VIS_instanceStatic, VIS_xr_all, VIS_dispatchField, VIS_xr_locateViews};
@@ -1495,6 +1613,10 @@ inline constexpr uint16_t kLeverDeps_WaterMerge[] = {VIS_wmParser, VIS_wmAdd, VI
 inline constexpr uint16_t kLeverDeps_LogicWait[] = {VIS_pacerWait, VIS_pacerWaitCaller, VIS_pacerWaitCall, VIS_pacerStatic};
 inline constexpr uint16_t kLeverDeps_SceneLayout[] = {SC_groupFrustum, SC_calcDistMax, SC_collectLayout, SC_ciCopy, SC_modifyDistMax, SC_volAssign, SC_exclAssign, SC_blockCopy, SC_volFromPlanes, SC_planeBuilder, SC_volCtor, SC_ciStride, SC_ciShadingModel, SC_ciViewportTag, SC_ciAuxCallback, SC_ciClipVolume, SC_volDistanceMax, SC_outVectorStride, SC_ciContextAt, SC_ciContextBytes, SC_ciAuxFunction, SC_fnImpl, SC_planeBlockSize, SC_exclPtr, SC_planeCount, SC_planeExtraCount, SC_planeStride, SC_planeExtraAt, SC_planeMax, SC_builderBase, SC_builderD, SC_builderMaskP, SC_builderMaskN, SC_exclSize, SC_exclCap, SC_exclInline, SC_exclInlineCap};
 inline constexpr uint16_t kLeverDeps_OverlayCpu[] = {CB_handlerVtbl, CB_replay, CB_compVtbl, CB_compVtblRef, CB_compFilter, CB_range, CB_recordLoop, CB_imp_render, CB_renderCall, CB_imp_roCtor, CB_roCtorCall, CB_imp_getCtx, CB_getCtxCall, CB_imp_roDtor, CB_roDtorCall, CB_recorder, VIS_ovlFilterVtbl, VIS_ovlFilter, GC_getCurrentContext, GC_currentContext, GC_currentContextExport, GC_updateBuffers, GV_mvpBuilder0, GV_getCtx0, GV_ctxImportRef, GV_mvpBuilder1, GV_getCtx1, GV_mvpBuilder2, GV_getCtx2, GV_mvpBuilder3, GV_getCtx3, GV_ctxImport, CB_hViews, CB_hViewsEnd, CB_hComposite, CB_fnImpl, CB_recSize, CB_hRecs, CB_recC8, CB_recC9, CB_recFromRo, CB_frameLea, CB_frameSize, CB_roAt, CB_roRec, CB_roObj8, CB_roObj0, CB_elemObj0, CB_elemObj8, GC_ctxViewProj, GV_ctxViewProj};
+inline constexpr uint16_t kLeverDeps_FxApplyCount[] = {DX_passVtbl, DX_fxApply, DX_fxApplyApb, DX_applyPassBlock, DX_fxRenderStateBlock, DX_applyShaderBlock};
+inline constexpr uint16_t kLeverDeps_FxApplySkip[] = {DX_passVtbl, DX_fxApply, DX_fxApplyApb, DX_applyPassBlock, DX_fxRenderStateBlock, DX_applyShaderBlock, DX_fxApbAsb, DX_fxPassRecords, DX_fxStateRecords, DX_fxRendererGet, DX_fxRendererGet2, DX_fxUavSetter, DX_fxTypeMap, DX_setShaderResources, DX_srvSites, DX_sf_blend, DX_sf_depth, DX_sf_raster, DX_rendererVtbl, DX_drawIndirect, DX_drawIndirectApply};
+inline constexpr uint16_t kLeverDeps_ForwardRenderer[] = {DX_rendererVtbl, DX_rendererFbGetter, DX_rendererVpGetter, DX_drawIndirect, DX_rendererFlags, DX_rendererDbg};
+inline constexpr uint16_t kLeverDeps_ForwardPass[] = {GC_simplePassVtbl, GC_simplePassExec, GC_simplePassThunk, GC_spResOffset, GC_spDataOffset, GC_spNodeOffset, GC_spNodeIndex, GC_spVectors, GC_spWireframe, GC_spFlipWinding};
 inline constexpr Lever kLevers[] = {
     {"cockpit mask xrEndFrame", kLeverDeps_CockpitMaskXr, 6},
     {"cockpit mask xrLocateViews", kLeverDeps_ContentTimeXr, 6},
@@ -1544,6 +1666,10 @@ inline constexpr Lever kLevers[] = {
     {"logic wait", kLeverDeps_LogicWait, 4},
     {"scene layout (CollectionInfo, ClippingVolume)", kLeverDeps_SceneLayout, 37},
     {"cockpit overlay camera (record replay)", kLeverDeps_OverlayCpu, 51},
+    {"FX pass Apply counter", kLeverDeps_FxApplyCount, 6},
+    {"FX pass lean Apply", kLeverDeps_FxApplySkip, 21},
+    {"forward counter renderer reads", kLeverDeps_ForwardRenderer, 6},
+    {"SimplePassData pass (forward counters)", kLeverDeps_ForwardPass, 10},
 };
 
 // edterrainGraphics41's zone check: hard ranges of the analysed builds, and anchors found by content.
@@ -1584,10 +1710,14 @@ inline constexpr uint8_t kLeaf_DX_dummySlot4[] = {0x33, 0xc0, 0xc3};
 // DX11Shader's code shadow instancing re-implements: each range's offset in its function.
 inline constexpr uint32_t kShaderCtorFieldStores = 0x133;  // in DX_shaderCtor
 inline constexpr uint8_t kLeaf_VIS_ovlFilter[] = {0x8b, 0x41, 0x08, 0x41, 0x0f, 0xb6, 0x10, 0x0f, 0xa3, 0xd0, 0x0f, 0x92, 0xc0, 0xc3};
+inline constexpr uint8_t kLeaf_DX_rendererFbGetter[] = {0x48, 0x8b, 0xd1, 0x48, 0x8b, 0x89, 0xc8, 0x00, 0x00, 0x00, 0x48, 0x85, 0xc9, 0x75, 0x03, 0x33, 0xc0, 0xc3, 0x48, 0x8b, 0x82, 0xc0, 0x00, 0x00, 0x00, 0x48, 0xff, 0xc8, 0x48, 0x03, 0xc8, 0x48, 0x8b, 0x82, 0xb8, 0x00, 0x00, 0x00, 0x48, 0xff, 0xc8, 0x48, 0x23, 0xc8, 0x48, 0x8b, 0x82, 0xb0, 0x00, 0x00, 0x00, 0x48, 0x8b, 0x04, 0xc8, 0x48, 0x8b, 0x40, 0x08, 0xc3};
+inline constexpr uint8_t kLeaf_DX_rendererVpGetter[] = {0x4c, 0x8b, 0x81, 0xc8, 0x00, 0x00, 0x00, 0x4c, 0x8b, 0xc9, 0x48, 0x8b, 0x89, 0xc0, 0x00, 0x00, 0x00, 0x49, 0xff, 0xc8, 0x49, 0x03, 0xc8, 0x49, 0x8b, 0x81, 0xb8, 0x00, 0x00, 0x00, 0x48, 0xff, 0xc8, 0x48, 0x23, 0xc8, 0x49, 0x8b, 0x81, 0xb0, 0x00, 0x00, 0x00, 0x48, 0x8b, 0x0c, 0xc8, 0x4c, 0x8b, 0x41, 0x08, 0x49, 0x8b, 0x80, 0x00, 0x01, 0x00, 0x00, 0x49, 0x8b, 0x88, 0xf8, 0x00, 0x00, 0x00, 0x4c, 0x8d, 0x0c, 0x40, 0xf3, 0x42, 0x0f, 0x2c, 0x44, 0xc9, 0xf0, 0x89, 0x02, 0xf3, 0x42, 0x0f, 0x2c, 0x44, 0xc9, 0xf4, 0x89, 0x42, 0x04, 0x48, 0x8b, 0xc2, 0xc3};
 // F9 water merge: TerrainParser add's switch table, relative to the function (ImageRelIs).
 inline constexpr uint64_t kImageRelHash_VIS_wmParser = 0x4731140c9022a020ull;
 // F9 water merge: the sample add's stock prologue (the bytes its detour relocates; masked in its hash).
 inline constexpr uint8_t kWmAddPrologue[] = {0x40, 0x55, 0x53, 0x56, 0x57, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57, 0x48, 0x8d, 0xac, 0x24, 0x78, 0xff, 0xff, 0xff};
+inline constexpr uint64_t kImageRelHash_DX_drawIndirect = 0xa01eddc51887d415ull;  // its switch table, relative
+// S7b: the leaves FxApplySkip's lever compares itself (no .pdata): kSig_DX_fxRendererGet, kSig_DX_fxUavSetter, kSig_DX_fxTypeMap.
 inline constexpr LeafBytes kLeaves[] = {
     {VIS_gsoWeight, kLeaf_VIS_gsoWeight, static_cast<uint8_t>(sizeof(kLeaf_VIS_gsoWeight))},
     {DX_texCompatible, kLeaf_DX_texCompatible, static_cast<uint8_t>(sizeof(kLeaf_DX_texCompatible))},
@@ -1596,9 +1726,11 @@ inline constexpr LeafBytes kLeaves[] = {
     {DX_innerSlot4, kLeaf_DX_innerSlot4, static_cast<uint8_t>(sizeof(kLeaf_DX_innerSlot4))},
     {DX_dummySlot4, kLeaf_DX_dummySlot4, static_cast<uint8_t>(sizeof(kLeaf_DX_dummySlot4))},
     {VIS_ovlFilter, kLeaf_VIS_ovlFilter, static_cast<uint8_t>(sizeof(kLeaf_VIS_ovlFilter))},
+    {DX_rendererFbGetter, kLeaf_DX_rendererFbGetter, static_cast<uint8_t>(sizeof(kLeaf_DX_rendererFbGetter))},
+    {DX_rendererVpGetter, kLeaf_DX_rendererVpGetter, static_cast<uint8_t>(sizeof(kLeaf_DX_rendererVpGetter))},
     {kNoDep, nullptr, 0},
 };
-constexpr uint64_t kVersion = 0x4203011b1d678174ull;
+constexpr uint64_t kVersion = 0x5e577edb89a5d8ceull;
 inline constexpr Manifest kManifest = {kModules, kModuleCount, kDeps, kDepCount, kUses,
                                        static_cast<uint16_t>(sizeof(kUses) / sizeof(kUses[0])), kLevers,
                                        kLeverCount, kForbids, 1, kVersion};

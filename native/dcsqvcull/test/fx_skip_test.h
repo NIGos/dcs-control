@@ -4,8 +4,8 @@
 //     equal passes).
 //  2. When DCS is installed (dcs_install.h): a relocated copy of dx11backend.dll
 //     whose code runs for real (stock SPassBlock::Apply 0x65850 and the record
-//     evaluator 0x67cc0; no import is reached). The kCode hashes against the
-//     image; the evaluator's return value against WouldEvaluate on random
+//     evaluator 0x67cc0, found by the resolver; no import is reached). The places
+//     by content (S7b); the evaluator's return value against WouldEvaluate on random
 //     records; then random FX worlds (pass, state blocks, records, shader
 //     blocks with CB / sampler / SRV dependencies and tbuffers, a renderer with
 //     its SRV cache, a fake context and fake per-stage call tables that log
@@ -525,21 +525,31 @@ void Real() {
     QvSkip("fx repeat: dx11backend.dll not mapped\n");
     return;
   }
-  bool hashes = true;
-  for (const fs::CodeRange& cr : fs::kCode) hashes = hashes && fs::MaskedCodeIs(img, cr);
-  if (!hashes) {
-    QvSkip("fx repeat: dx11backend.dll is not the analysed build\n");
+  // Every place by content (update-robust S7b: the resolver's FxApplySkip lever, never the user's cache).
+  fs::Resolved res;
+  uint32_t stateRecs = 0;
+  const char* why;
+  {
+    const bool saved = resolve::cache::g_disabled;
+    resolve::cache::g_disabled = true;
+    resolve::Engine e(resolve::gen::kManifest);
+    why = fs::ResolveIn(e, img, &res);
+    stateRecs = e.Dep(resolve::gen::DX_fxStateRecords).rva;
+    resolve::cache::g_disabled = saved;
+  }
+  if (why) {
+    Check(false, (std::string("fx repeat: the lean Apply's dx11backend places found by content: ") + why).c_str());
     VirtualFree(img, 0, MEM_RELEASE);
     return;
   }
-  Check(true, "fx repeat: every checked dx11backend range matches the analysed build (masked FNV)");
+  Check(true, "fx repeat: the lean Apply's dx11backend places found by content (resolver lever FxApplySkip)");
   InitCtx();
   static Arena a;
 
   // 0x67cc0 (state block records): its return value = WouldEvaluate on any record; stamps = timer.
   {
     using EvalFn = uint8_t(__fastcall*)(uint8_t* blk, uint8_t* effect);
-    const auto eval = reinterpret_cast<EvalFn>(img + 0x67cc0);
+    const auto eval = reinterpret_cast<EvalFn>(img + stateRecs);
     bool ok = true;
     int evaluated = 0;
     for (int i = 0; i < 20000 && ok; ++i) {
@@ -563,12 +573,12 @@ void Real() {
     Check(ok && evaluated > 1000, what);
   }
 
-  // Renderer read by 0x15da0: [rip+0x9aaf1] = import slot 0xb0898 (a data import) -> pointer -> renderer.
+  // Renderer read by the getter: `mov rax, [rip+x]` = a data import slot -> pointer -> renderer.
   static void* rendererSlot = nullptr;
-  *reinterpret_cast<void**>(img + 0xb0898) = &rendererSlot;
+  *reinterpret_cast<void**>(img + resolve::pe::RipTarget(img, res.getter + 3, 0)) = &rendererSlot;
   void** rendererAt = &rendererSlot;
-  const auto stock = reinterpret_cast<fs::ApplyFn>(img + fs::kApply);
-  const fs::Sites sites = {img + fs::kSiteBlend, img + fs::kSiteDepth, img + fs::kSiteRaster, img + fs::kSiteSrv};
+  const auto stock = reinterpret_cast<fs::ApplyFn>(img + res.apply);
+  const fs::Sites sites = {img + res.sites[0], img + res.sites[1], img + res.sites[2], img + res.sites[3]};
   static uint8_t before[sizeof(Arena::mem)], afterStock[sizeof(Arena::mem)];
   static fs::ExpList x;
   int worlds = 0, fastStages = 0, slowStages = 0, uploads = 0, refused = 0, tessStages = 0;

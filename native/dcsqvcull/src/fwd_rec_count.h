@@ -82,19 +82,15 @@ constexpr uint32_t kCbOff = gbreccount::kCbOff, kCbLen = gbreccount::kCbLen, kCb
 // ---------------------------------------------------------------------------
 // Constants and pure helpers (offline tested)
 // ---------------------------------------------------------------------------
+// The analysed SimplePassData pass (2.9.30's places; 2.9.32 / 2.9.33 moved the thunk to 0xa9ec0): test oracles only.
+// ResolvePass finds it by content (update-robust S7b, resolve/manifest_gen.h kLeverForwardPass): the pass vtable by
+// RTTI, slot 19's thunk (data = pass+0x70, res = pass+0x48: learnt) and the execute body by its masked hash (node
+// +0x20, node index +0x38, item vectors +0x438, the toggles +0x5ac / +0x5ad: learnt). Every learnt offset must be
+// the one compiled below, else refused, naming it.
 constexpr uint32_t kVtableRva = 0xd9fc0;
 constexpr int kExecSlot = 19;
 constexpr uint32_t kThunkRva = 0xa9ed0;
 constexpr const char* kRtti = ".?AV?$TBaseRenderingPassWithData@USimplePassData@?1??addSimpleR";  // first 63 chars
-struct Code {
-  uint32_t begin, end;
-  uint64_t hash;
-};
-constexpr Code kCode[] = {
-    {0xa9ed0, 0xa9ee0, 0x898f193e482b56efull},  // slot 19 thunk: data = pass+0x70, res = pass+0x48
-    {0xa961c, 0xa9647, 0x71b9088f24edff3full},  // item vector
-    {0xa9997, 0xa99b8, 0x2ed39f5bb7da3930ull},  // item loop
-};
 
 constexpr int kSlots = 48;   // learned calls (graph, collection, name); index kSlots = not learnable
 constexpr int kMaxNs = 16;
@@ -726,6 +722,34 @@ CensusEntry* CensusFind(void* shader, uint64_t tech, uint32_t pass) {
 }
 
 // ---- Materials ----
+// ModelDesc's animated property classes by their RTTI name (update-robust S7b: not by fixed vtable RVAs): the bytes
+// a property of class `vt` writes, 0 when `vt` is not one of gb_batch's five in ModelDesc. Render thread; cached.
+struct PropSeen {
+  const void* vt;
+  uint32_t bytes;
+};
+PropSeen g_propSeen[32];
+std::atomic<int> g_propSeenN{0};
+uint32_t PropBytes(const void* vt) {
+  const int n = g_propSeenN.load(std::memory_order_acquire);
+  for (int i = 0; i < n; ++i)
+    if (g_propSeen[i].vt == vt) return g_propSeen[i].bytes;
+  uint32_t bytes = 0;
+  const auto* nt = resolve::pe::Nt(g_md);
+  const auto* v = static_cast<const uint8_t*>(vt);
+  if (nt && v > g_md && v < g_md + nt->OptionalHeader.SizeOfImage) {
+    char name[128];
+    VtName(const_cast<void*>(vt), name, sizeof(name));
+    for (const gbbatch::PropClass& pc : gbbatch::kProps)
+      if (strcmp(name, pc.rtti) == 0) bytes = pc.bytes;
+  }
+  if (n < static_cast<int>(sizeof(g_propSeen) / sizeof(g_propSeen[0]))) {
+    g_propSeen[n] = {vt, bytes};
+    g_propSeenN.store(n + 1, std::memory_order_release);
+  }
+  return bytes;
+}
+
 // Animated properties: their destinations are per-draw overrides; false when
 // a class is not one of the five gb_batch replicates (or the list is odd).
 bool AnimInfo(uint8_t* mat, uint64_t m[2]) {
@@ -740,12 +764,8 @@ bool AnimInfo(uint8_t* mat, uint64_t m[2]) {
     uint32_t bytes = 16;
     bool known = false;
     if (prop && g_md) {
-      const void* pv = *reinterpret_cast<void**>(prop);
-      for (const gbbatch::PropClass& pc : gbbatch::kProps)
-        if (pv == g_md + pc.vtbl) {
-          bytes = pc.bytes;
-          known = true;
-        }
+      const uint32_t pb = PropBytes(*reinterpret_cast<void**>(prop));
+      if (pb) bytes = pb, known = true;
     }
     ok &= known;
     MarkCb(m, (dst - mat) - static_cast<int64_t>(kCbOff), bytes);
@@ -1359,31 +1379,94 @@ void __fastcall Hook(void* pass, void* ctx) {
 // ---------------------------------------------------------------------------
 // Install / teardown
 // ---------------------------------------------------------------------------
-const char* VerifyBuild(uint8_t* gc) {
-  auto** vtbl = reinterpret_cast<void**>(gc + kVtableRva);
-  if (!allocslab::RttiIs(gc, vtbl, kRtti)) return "SimplePassData vtable not found at the analysed address";
-  if (reinterpret_cast<uint8_t*>(SlotOriginal(&vtbl[kExecSlot])) != gc + kThunkRva)
-    return "SimplePassData execute slot differs from the analysed build";
-  if (vtbl[kExecSlot] != SlotOriginal(&vtbl[kExecSlot])) return "SimplePassData execute slot hooked by another module";
-  for (const Code& c : kCode)
-    if (!shadowtex::CodeIs(gc, c.begin, c.end, c.hash)) return "SimplePassData execute code differs from the analysed build";
+// The SimplePassData pass in `gc` (Engine `e`; `slotValue` reads a vtable slot as DCS left it, `loadBase` = the
+// address its pointers are relative to). nullptr: *slot = slot 19's grant, *thunk = its target's RVA; else why not.
+using SlotReadFn = void* (*)(void** slot);
+inline void* RawSlot(void** slot) { return *slot; }
+const char* ResolvePassIn(resolve::Engine& e, const uint8_t* gc, uintptr_t loadBase, SlotReadFn slotValue,
+                          resolve::Grant* slot, uint32_t* thunk) {
+  namespace rg = resolve::gen;
+  static thread_local std::string line;
+  e.ResolveModule(rg::kGraphicsCore, gc);
+  const resolve::Engine::Decision d = e.Lever(rg::kLeverForwardPass);
+  if (!d.ready) return (line = d.line).c_str();
+  struct Want {
+    uint16_t dep;
+    int64_t value;
+    const char* name;
+  };
+  static constexpr Want kWant[] = {
+      {rg::GC_spResOffset, 0x48, "the pass's resource offset is not 0x48"},
+      {rg::GC_spDataOffset, 0x70, "the pass's data offset is not 0x70"},
+      {rg::GC_spNodeOffset, 0x20, "the pass data's node offset is not 0x20"},
+      {rg::GC_spNodeIndex, 0x38, "the node index offset is not 0x38"},
+      {rg::GC_spVectors, 0x438, "the context's item vectors are not at 0x438"},
+      {rg::GC_spWireframe, 0x5ac, "the first toggle is not at 0x5ac"},
+      {rg::GC_spFlipWinding, 0x5ad, "the second toggle is not at 0x5ad"},
+  };
+  for (const Want& w : kWant)
+    if (e.Dep(w.dep).value != w.value) return w.name;
+  const uint32_t vt = e.Dep(rg::GC_simplePassVtbl).rva;
+  auto** vtbl = reinterpret_cast<void**>(const_cast<uint8_t*>(gc) + vt);
+  const uintptr_t target = reinterpret_cast<uintptr_t>(slotValue(&vtbl[kExecSlot]));
+  const uint32_t t = target > loadBase ? static_cast<uint32_t>(target - loadBase) : 0;
+  const std::vector<uint32_t>& sites = e.Dep(rg::GC_simplePassThunk).sites;
+  if (std::find(sites.begin(), sites.end(), t) == sites.end())
+    return "SimplePassData execute slot is not a verified thunk of the execute body";
+  *slot = e.GrantFor(rg::GC_simplePassVtbl, kExecSlot * 8, 8);
+  *thunk = t;
+  return slot->ok() ? nullptr : "no grant for the SimplePassData execute slot";
+}
+
+// The payload's engine on the loaded GraphicsCore; also refuses a slot another module hooked.
+const char* VerifyBuild(uint8_t* gc, resolve::Grant* slot = nullptr) {
+  resolve::Grant g;
+  uint32_t thunk = 0;
+  const char* why;
+  {
+    std::lock_guard<std::mutex> lock(resolve::payload::Mu());
+    why = ResolvePassIn(resolve::payload::Get(), gc, reinterpret_cast<uintptr_t>(gc), &SlotOriginal, slot ? slot : &g,
+                        &thunk);
+  }
+  if (why) return why;
+  void** s = reinterpret_cast<void**>((slot ? slot : &g)->data());
+  if (*s != SlotOriginal(s)) return "SimplePassData execute slot hooked by another module";
   return nullptr;
 }
 
 bool HookPass() {
   auto* gc = reinterpret_cast<uint8_t*>(GetModuleHandleW(L"GraphicsCore.dll"));
   if (!gc) return false;
-  if (const char* why = VerifyBuild(gc)) {
+  resolve::Grant slot;
+  if (const char* why = VerifyBuild(gc, &slot)) {
     Log("  forward rec counter: %s; skipped", why);
     return false;
   }
-  g_slot19 = &reinterpret_cast<void**>(gc + kVtableRva)[kExecSlot];
+  resolve::ledger::Register(slot);
+  g_slot19 = reinterpret_cast<void**>(slot.data());
   g_orig = reinterpret_cast<ExecFn>(SlotOriginal(g_slot19));
-  if (!HookSlot(g_slot19, reinterpret_cast<void*>(&Hook), nullptr)) {
+  if (!resolve::ledger::HookSlot(slot, reinterpret_cast<void*>(&Hook), nullptr)) {
     g_slot19 = nullptr;
     return false;
   }
   return true;
+}
+
+// The renderer reads (ReadRendererRaw, gbbatch::FbNow / VpNow): DX11Renderer's vtable by RTTI, vt[54] / vt[40] by
+// their exact bytes, +0xd4 / +0x2120 learnt from drawIndirect (kLeverForwardRenderer). nullptr when `rv` (the
+// renderer vtable shadow_batch matched) is that vtable and every value is the compiled one; else why not.
+const char* RendererIn(resolve::Engine& e, const uint8_t* dx, void* const* rv) {
+  namespace rg = resolve::gen;
+  static thread_local std::string line;
+  e.ResolveModule(rg::kdx11backend, dx);
+  const resolve::Engine::Decision d = e.Lever(rg::kLeverForwardRenderer);
+  if (!d.ready) return (line = d.line).c_str();
+  if (const char* leaf = resolve::LeavesOk(e, dx, rg::kLeverForwardRenderer)) return leaf;
+  if (rv && reinterpret_cast<const uint8_t*>(rv) != dx + e.Dep(rg::DX_rendererVtbl).rva)
+    return "the matched renderer vtable is not DX11Renderer's";
+  if (e.Dep(rg::DX_rendererFlags).value != 0xd4) return "the renderer's flags are not at 0xd4";
+  if (e.Dep(rg::DX_rendererDbg).value != 0x2120) return "the renderer's 0x2120 field moved";
+  return nullptr;
 }
 
 void HookClasses() {
@@ -1874,11 +1957,13 @@ void Measure(int ms, std::atomic<uint64_t>& frames, double tscHz, const std::ato
   if (!shadowbatch::InstallRenderer()) {
     Log("  forward rec counter: DX11Renderer not matched: +0xd4/+0x2120 and ratios not read");
   } else {
-    auto** rv = shadowbatch::g_rendererVtbl;
-    g_ratioOk = reinterpret_cast<uint8_t*>(SlotOriginal(&rv[54])) == dx + 0x15d60 &&
-                reinterpret_cast<uint8_t*>(SlotOriginal(&rv[40])) == dx + 0x17010 &&
-                shadowtex::CodeIs(dx, gbbatch::kDxCode[2].begin, gbbatch::kDxCode[2].end, gbbatch::kDxCode[2].hash) &&
-                shadowtex::CodeIs(dx, gbbatch::kDxCode[3].begin, gbbatch::kDxCode[3].end, gbbatch::kDxCode[3].hash);
+    const char* why;
+    {
+      std::lock_guard<std::mutex> lock(resolve::payload::Mu());
+      why = RendererIn(resolve::payload::Get(), dx, shadowbatch::g_rendererVtbl);
+    }
+    g_ratioOk = why == nullptr;
+    if (why) Log("  forward rec counter: renderer getters: %s; ratios not read", why);
   }
   ID3D11Device* dev = shadowinst::g_device;
   if (dev) {
