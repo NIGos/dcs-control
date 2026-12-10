@@ -206,18 +206,13 @@ void Visualizer() {
     Check(false, "dcs 2.9.33: fake Visualizer image allocated");
     return;
   }
-  const fstart::VisBuild& b32 = fstart::kVisBuilds[2];
+  // The OpenXR dispatch table is found by content now (vis_xr.h, test/resolve_test.h): 2.9.33's stamp on an image
+  // without the code is refused, as is any other stamp.
   vis.Header(0x6b127d20u, 0x340000u);
-  const bool noLea = fstart::VisBuildOf(vis.p) == -1;  // 2.9.33's stamp alone is not enough
-  memcpy(vis.p + b32.instLeaRva, b32.instLea, sizeof(b32.instLea));
-  const bool v2933 = fstart::VisBuildOf(vis.p) == 2;
-  vis.Header(0x6afec037u, 0x340000u);
-  const bool v2932 = fstart::VisBuildOf(vis.p) == 2;
-  vis.Header(0x6b127d21u, 0x340000u);  // an unknown stamp with the same lea
-  const bool other = fstart::VisBuildOf(vis.p) == -1;
-  Check(noLea && v2933 && v2932 && other,
-        "dcs 2.9.33: Visualizer 0x6b127d20 with 2.9.32's getter lea is 2.9.32's column; without the lea, or another "
-        "stamp with it, no analysed build");
+  resolve::Engine e(resolve::gen::kManifest);
+  e.ResolveModule(resolve::gen::kVisualizer, vis.p, false);
+  const bool noCode = !e.Lever(resolve::gen::kLeverFrameStartXr).ready;
+  Check(noCode, "dcs 2.9.33: Visualizer 0x6b127d20's stamp without the code it rests on is no analysed build");
   // The per-stamp tables of the Visualizer hooks: 2.9.33 gets 2.9.32's entry; an unknown stamp none.
   const int bf = IndexOf(pflush::kXrBeginStamps, 0x6b127d20u), bf32 = IndexOf(pflush::kXrBeginStamps, 0x6afec037u);
   const int ef = IndexOf(gpt::kXrEndStamps, 0x6b127d20u), ef32 = IndexOf(gpt::kXrEndStamps, 0x6afec037u);

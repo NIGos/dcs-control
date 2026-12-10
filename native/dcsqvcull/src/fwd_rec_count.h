@@ -1396,6 +1396,14 @@ void HookClasses() {
       c.state = -1;  // another module's hook: untimed, never touched
       continue;
     }
+    // Update-robust F4: only a target in a loaded image, never one in (or overlapping) a forbidden zone (the
+    // terrain zone check of edterrainGraphics41, located by content; not locatable: every ETG target refused).
+    std::string fwhy;
+    if (!resolve::payload::TargetAllowed(*c.slot, &fwhy)) {
+      c.state = -2;
+      Log("  %s: %s untimed (vt[1] target refused: %s)", "fwd rec", c.name, fwhy.c_str());
+      continue;
+    }
     g_nsOrig[i] = *c.slot;
     c.state = HookSlot(c.slot, kNsHooks[i], nullptr) ? 1 : -1;
     c.timed = c.state == 1;

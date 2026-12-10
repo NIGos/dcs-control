@@ -282,6 +282,7 @@ struct NgBuildPin {
 #include "frame_start_test.h"
 #include "vram_count_test.h"
 #include "pass_flush_test.h"
+#include "resolve_test.h"  // update-robust wave 0: the resolver's mutation suite, F2 / F3 / F5
 #include "dcs2933_test.h"  // DCS 2.9.33.31054: its stamps take the 2.9.32 layouts; unknown builds still refused
 #include "fwd_rec_count_test.h"
 #include "fwd_split_test.h"
@@ -456,6 +457,14 @@ int main() {
   g_mute = true;
   UseTempOutputDir();
   g_testGazeReader = 1;  // FixationDepth's cone runs as if the pupil shift layer published a gaze
+  cpass::g_idAssumeForTests = true;  // update-robust F3: the colour rigs' stand-in DCS shader is not a tone map
+  resolve::cache::g_disabled = true;  // update-robust: no resolver cache in the user's folder from the tests
+  if (getenv("QV_RESOLVE_ONLY")) {  // only the resolver's mutation suite and the wave-0 safety fixes
+    d2933test::Run();
+    rstest::Run();
+    PrintSummary();
+    return g_fail ? 1 : 0;
+  }
   r90::NoteRingAtLoad();  // R115 (L2): the async log ring before any test (checked in r90::AsyncLog)
   StartTestLoad();
   // QV_R146_ONLY=1: only the R146 proxy tests (after the split filter's, which they build on).
@@ -2156,6 +2165,7 @@ int main() {
   fsttest::Run();
   // DCS 2.9.33: the 2.9.32 layouts by stamp (NGModel also by drawShadow's bytes); unknown builds refused.
   d2933test::Run();
+  rstest::Run();  // update-robust wave 0
   // VRAM census: format sizes, pinned-view rules, summary, device create hooks and refcounts.
   vctest::Run();
   // Pass flush: Flush decisions per mask bit, paired A/B statistics, Flush through the execute hook on a device.

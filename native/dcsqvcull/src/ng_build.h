@@ -215,6 +215,9 @@ inline int Use(const uint8_t* ng) {
   g_build.store(b, std::memory_order_relaxed);
   return b;
 }
+// The material layout (texture handles and their count) is a known one: textured casters may be keyed by their
+// textures (update-robust F2; shadow batching calls Use itself at install, so the k2931 default is never trusted).
+inline bool LayoutKnown() { return g_build.load(std::memory_order_relaxed) != kUnknown; }
 inline const char* Name(int b) { return b == k2932 ? "2.9.32/2.9.33" : b == k2931 ? "2.9.31" : "unknown"; }
 
 // rva (a 2.9.31 RVA) in the build of ng.

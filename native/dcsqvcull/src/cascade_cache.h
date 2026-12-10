@@ -59,12 +59,9 @@ namespace cascache {
 // ---------------------------------------------------------------------------
 // DCS layout [V GraphicsCore.dll 2.9.30]
 // ---------------------------------------------------------------------------
-constexpr uint32_t kVtblRva = 0xd98d0;   // ??_7ShadowMapModule@render@@6BSceneRender@Shadows@enlight@@@
+// ShadowMapModule's SceneRender vtable (0xd98d0) and parseShadowMap (0xa8180 on 2.9.30 / 2.9.31, 0xa8170 on 2.9.32 /
+// 2.9.33) are found by content (resolve/manifest_gen.h GC_*, ParseTarget below); the RVAs are oracles only.
 constexpr int kParseSlot = 1;
-constexpr uint32_t kParseRva = 0xa8180;  // ShadowMapModule::parseShadowMap(int, Matrixf const&, Matrixf const&)
-constexpr uint32_t kParseRva2932 = 0xa8170;  // same SceneRender slot; GraphicsCore 2.9.32.30490 moved the function
-constexpr uint8_t kParseBytes[16] = {0x48, 0x89, 0x5c, 0x24, 0x20, 0x55, 0x56, 0x57,
-                                     0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57};
 constexpr uint32_t kModCount = 0x1a74;   // cascade count (data index = count - 1 - idx, GC 0xa8748)
 constexpr uint32_t kModShadows = 0x1ab0; // enlight::Shadows; its impl pointer at +0
 constexpr uint32_t kImplSize = 0x30, kImplBox = 0x70, kBoxStride = 0x38, kImplView = 0x150, kImplAnchor = 0x20c,
@@ -1032,16 +1029,18 @@ void ModuleRange(const wchar_t* name, uintptr_t* lo, uintptr_t* hi) {
   *hi = *lo + nt->OptionalHeader.SizeOfImage;
 }
 
-uint8_t* ParseTarget(uint8_t* base) {
-  const bool build2932 = gbpass::IsGraphicsCore2932(base);
-  auto* parse = base + (build2932 ? kParseRva2932 : kParseRva);
-  auto** vtbl = reinterpret_cast<void**>(base + kVtblRva);
-  uint8_t pro[sizeof(kParseBytes)];
-  if (SlotOriginal(&vtbl[kParseSlot]) != parse || !allocslab::ReadBytes(parse, pro, sizeof(pro)) ||
-      memcmp(pro, kParseBytes, sizeof(pro)) != 0)
-    return nullptr;
-  if (build2932 && !ngb::RawIs(base, kParseRva2932, 0xa8815, 0xecd15f795c48fc8eull)) return nullptr;
-  return parse;
+// parseShadowMap through ShadowMapModule's SceneRender vtable, both found and verified by content (update-robust F6:
+// the RTTI-named vtable, its slot 1, and the whole function by its .pdata extent and masked hash, on every build; the
+// old 2.9.31 path checked only a 16-byte generic prologue before writing matrices). nullptr: refused.
+uint8_t* ParseTarget(uint8_t* base, void*** vtblOut = nullptr, resolve::Grant* slotGrant = nullptr) {
+  namespace rg = resolve::gen;
+  std::lock_guard<std::mutex> lock(resolve::payload::Mu());
+  resolve::Engine& e = resolve::payload::Get();
+  e.ResolveModule(rg::kGraphicsCore, base);
+  if (!e.Lever(rg::kLeverCascadeCache).ready) return nullptr;
+  if (vtblOut) *vtblOut = reinterpret_cast<void**>(base + e.Dep(rg::GC_shadowMapSceneRenderVtbl).rva);
+  if (slotGrant) *slotGrant = e.GrantFor(rg::GC_shadowMapSceneRenderVtbl, kParseSlot * 8, 8);
+  return base + e.Dep(rg::GC_parseShadowMap).rva;
 }
 
 bool Install() {
@@ -1049,8 +1048,9 @@ bool Install() {
   HMODULE gc = GetModuleHandleW(L"GraphicsCore.dll");
   if (!gc || !GetModuleHandleW(L"edterrainGraphics41.dll")) return false;  // retried
   auto* base = reinterpret_cast<uint8_t*>(gc);
-  auto** vtbl = reinterpret_cast<void**>(base + kVtblRva);
-  auto* parse = ParseTarget(base);
+  void** vtbl = nullptr;
+  resolve::Grant slotGrant;
+  auto* parse = ParseTarget(base, &vtbl, &slotGrant);
   if (!parse) {
     Log("cascade cache: GraphicsCore.dll is not the analysed build (SceneRender slot 1 / parseShadowMap); unavailable");
     g_state = -1;
@@ -1066,7 +1066,8 @@ bool Install() {
   g_gapQpc = f.QuadPart / 4;
   g_expectVtbl = vtbl;
   g_parseOrig = reinterpret_cast<ParseFn>(parse);
-  if (!HookSlot(&vtbl[kParseSlot], reinterpret_cast<void*>(&ParseHook), nullptr)) {
+  resolve::ledger::Register(slotGrant);
+  if (!resolve::ledger::HookSlot(slotGrant, reinterpret_cast<void*>(&ParseHook), nullptr)) {
     Log("cascade cache: the SceneRender slot could not be hooked; unavailable");
     g_state = -1;
     return false;

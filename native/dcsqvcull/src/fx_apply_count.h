@@ -43,7 +43,7 @@ struct CodeRange {
   uint64_t hash;  // FNV-1a 64 of the bytes (shadowtex::CodeIs)
 };
 // Apply, ApplyPassBlock, ApplyRenderStateBlock and ApplyShaderBlock (three
-// parts; CodeIs reads at most 512 bytes): every offset read below comes from these.
+// parts): every offset read below comes from these.
 constexpr CodeRange kCode[] = {
     {0x65850, 0x65893, 0x82ae1bb9caeeadf9ull}, {0x67f90, 0x68234, 0xc787fe71c10919ffull},
     {0x68240, 0x68463, 0x08d547beb0aed40bull}, {0x68470, 0x68670, 0x31af43e49493ce58ull},
@@ -384,18 +384,27 @@ uint64_t __fastcall Hook(uint8_t* pass, uint64_t flags, void* ctx, uint64_t rsIn
   return r;
 }
 
+inline bool RangeIs(uint8_t* dx, const CodeRange& c) {
+  std::vector<uint8_t> buf(c.end - c.begin);
+  return allocslab::ReadBytes(dx + c.begin, buf.data(), buf.size()) && shadowtex::Fnv(buf.data(), buf.size()) == c.hash;
+}
+
 const char* Check(uint8_t* dx) {
   auto** vtbl = reinterpret_cast<void**>(dx + kPassVtbl);
   if (!allocslab::RttiIs(dx, vtbl, ".?AUSPassBlock@D3DX11Effects@@") ||
       reinterpret_cast<uint8_t*>(SlotOriginal(&vtbl[kSlot])) != dx + kApply)
     return "fx apply counter: SPassBlock vtable does not match this dx11backend.dll build; skipped";
-  // Measurement only (every read is SEH-guarded, nothing is changed): a code
-  // hash mismatch is logged, not fatal. Loaded code can differ from the file
-  // where the loader applied relocations inside a hashed range.
+  // Update-robust F5: a code hash mismatch refuses the hook, as every other gate does (it used to count anyway). The
+  // hashed ranges hold no base relocation (checked on 2.9.33's dx11backend.dll), so the loaded code hashes as the file.
+  // Two of the ranges are longer than shadowtex::CodeIs's 512-byte buffer (it returned false for them on every
+  // build, which the old "counting anyway" hid): each range is read whole here.
   for (const CodeRange& c : kCode)
-    if (!shadowtex::CodeIs(dx, c.begin, c.end, c.hash))
-      Log("fx apply counter: code hash differs at dx11backend+0x%x..0x%x (relocated or patched); counting anyway",
-          static_cast<unsigned>(c.begin), static_cast<unsigned>(c.end));
+    if (!RangeIs(dx, c)) {
+      static char why[160];
+      snprintf(why, sizeof(why), "fx apply counter: code at dx11backend+0x%x..0x%x does not match this build; skipped",
+               static_cast<unsigned>(c.begin), static_cast<unsigned>(c.end));
+      return why;
+    }
   return nullptr;
 }
 

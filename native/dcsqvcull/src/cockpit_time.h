@@ -30,9 +30,8 @@ namespace ctime {
 
 constexpr int kRing = 32;
 constexpr int kLvSlot = 36;                    // XrGeneratedDispatchTable: xrLocateViews
-// Visualizer: mov r10, [rax+48h]; mov rax, [r10+120h], per fstart::kVisBuilds build (2.9.30; 2.9.31: R147, +0x2c790)
-constexpr uint32_t kLvTrampRva[fstart::kVisBuildCount] = {0x1b7409, 0x1e3b99, 0x1e3b99};  // 2.9.32: as 2.9.31
-const uint8_t kLvTramp[] = {0x4c, 0x8b, 0x50, 0x48, 0x49, 0x8b, 0x82, 0x20, 0x01, 0x00, 0x00};
+// Reached through Visualizer's xrLocateViews trampoline (mov r10, [rax+DISP]; mov rax, [r10+120h]), verified by
+// content (vis_xr.h, lever "cockpit mask xrLocateViews").
 constexpr const char* kModelTimeExport = "?modelTime@wTime@@0NA";  // World.dll: static double wTime::modelTime
 // Not proven (R74 doc §4): simTime advances once per rendered frame, but no live oracle tied its steps to the frame's
 // content (world / ownship motion); while false the writer never sets time_flags::sim_stable.
@@ -300,12 +299,16 @@ std::string LogText(int64_t commitQpc) {
 
 bool Install(uint8_t* vis, void** disp) {
   if (g_slot) return true;
-  const int build = fstart::VisBuildOf(vis);
-  if (build < 0 || !gpt::CodeMatches(vis + kLvTrampRva[build], kLvTramp, sizeof(kLvTramp)) ||
-      !gpt::Readable(&disp[kLvSlot])) {
-    Log("cockpit mask: xrLocateViews trampoline differs; no content time (slotTime)");
+  std::string why;
+  bool permanent = true;
+  const resolve::Grant table = visxr::Dispatch(vis, visxr::kContentTime, &why, &permanent);
+  if (!table.ok() || reinterpret_cast<void**>(table.data()) != disp || !gpt::Readable(&disp[kLvSlot])) {
+    Log("cockpit mask: xrLocateViews trampoline differs; no content time (slotTime)%s%s", why.empty() ? "" : ": ",
+        why.c_str());
     return false;
   }
+  const resolve::Grant slotGrant = visxr::Slot(table, kLvSlot);
+  resolve::ledger::Register(slotGrant);
   char where[200];
   void* orig = SlotOriginal(&disp[kLvSlot]);
   if (!orig || !gpt::ModRva(orig, where, sizeof(where))) {
@@ -315,7 +318,7 @@ bool Install(uint8_t* vis, void** disp) {
   if (HMODULE world = GetModuleHandleW(L"World.dll"))
     g_modelTime = reinterpret_cast<const double*>(GetProcAddress(world, kModelTimeExport));
   g_orig = reinterpret_cast<LocateFn>(orig);
-  if (!HookSlot(&disp[kLvSlot], reinterpret_cast<void*>(&H_LocateViews), nullptr)) {
+  if (!resolve::ledger::HookSlot(slotGrant, reinterpret_cast<void*>(&H_LocateViews), nullptr)) {
     Log("cockpit mask: could not hook xrLocateViews; no content time");
     return false;
   }

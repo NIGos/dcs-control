@@ -412,11 +412,9 @@ inline bool BytesAre(Id id, const uint8_t* cur, const uint8_t* expected, size_t 
   return true;
 }
 
-// A slot target the hook does not compare today: always true on the analysed
-// build; when scanned it must be id's resolved function (a vtable found by
-// RTTI alone could have its methods in other slots).
+// A slot target must be id's function: its resolved RVA on a scanned build, its analysed RVA otherwise (update-robust
+// F6: this used to return true unconditionally on the analysed build, so the slot was never compared there).
 inline bool SlotIs(Id id, const uint8_t* base, const void* target) {
-  if (!Scanned(id)) return true;
   const uint32_t r = Rva(id);
   return r && target == base + r;
 }

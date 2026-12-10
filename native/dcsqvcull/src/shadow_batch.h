@@ -312,6 +312,9 @@ Slot* PeekSlot(Plan& p, void* r) {
   return nullptr;
 }
 
+// Textured materials left out because the NGModel material layout is unknown (F2; tests and the stats line).
+std::atomic<uint64_t> g_texturedUnknownLayout{0};
+
 // Technique handle the shadow submit will use, and our VS for it.
 uint64_t TechOf(uint8_t* mat) {
   auto* props = *reinterpret_cast<uint8_t**>(mat + 0x28);
@@ -422,6 +425,14 @@ int BuildCore(Plan& p, void* const* c, size_t n, bool renderThread, int texMode)
                          ? 1
                          : 0;
       ml->textured = ml->eligible ? (instcount::IsTextured(mat) ? 1 : 0) : 0;
+      // Safety (update-robust F2): on an NGModel.dll whose material layout is not known, TexN is 0 and every textured
+      // caster's texture key would be the same constant: casters with different per-item textures could be grouped
+      // and drawn with the leader's. An unknown layout makes textured materials ineligible, never "no textures".
+      if (ml->textured && !ngb::LayoutKnown()) {
+        ml->eligible = 0;
+        ml->textured = 0;
+        g_texturedUnknownLayout.fetch_add(1, std::memory_order_relaxed);
+      }
       ml->mask = nullptr;
       if (ml->textured && (texMode & 1)) {
         bool defer = false;
@@ -1291,6 +1302,10 @@ bool Install() {
   g_state = 1;
   Log("shadow batching: ready (cascade execute and caster hooks, DX11Renderer instanced draw; group base %s)",
       g_psoDirect ? "passed to slot 5's copy, [item+0xd4] untouched" : "swapped into [item+0xd4] for the leader's call");
+  // F2: the layout this NGModel.dll really has (not the k2931 default some reader may have left).
+  if (const auto* ng = reinterpret_cast<const uint8_t*>(GetModuleHandleW(L"NGModel.dll"))) ngb::Use(ng);
+  if (!ngb::LayoutKnown())
+    Log("shadow batching: NGModel.dll material layout not recognised: textured casters are drawn one by one");
   // Planner threads (async plans): optional, the inline planner stays.
   if (InstallRenderHook() && StartWorkers())
     Log("shadow plan: hooked RenderGraph::render (imports:%s%s); %d planner threads", g_renderSlot ? " Visualizer" : "",

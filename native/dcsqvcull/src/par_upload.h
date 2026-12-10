@@ -20,6 +20,8 @@
 
 namespace parupload {
 
+// DX11StructuredBuffer's vtable (0xb5980 on 2.9.30-2.9.33) and update (0x32290): this hook finds both by content
+// (resolve, F6); the RVA stays for du_count.h / direct_upload.h, which check its RTTI and every slot they read.
 constexpr uint32_t kVtableRva = 0xb5980;  // .?AVDX11StructuredBuffer@RenderAPI@@
 constexpr int kSlot = 2;
 constexpr size_t kMinBytes = 512u << 10;
@@ -168,26 +170,24 @@ bool Install() {
     return false;
   }
   g_state = -1;
-  auto** vtbl = reinterpret_cast<void**>(base + kVtableRva);
-  if (!allocslab::RttiIs(base, vtbl, ".?AVDX11StructuredBuffer@RenderAPI@@") ||
-      SlotOriginal(&vtbl[kSlot]) != base + 0x32290) {
+  // Update-robust F6: DX11StructuredBuffer's vtable by RTTI and update (slot 2) by its whole .pdata extent and masked
+  // hash (the dynamic path's mode check, Map, memcpy, Unmap among it), on every build: it used to check 4 bytes.
+  namespace rg = resolve::gen;
+  const uint32_t vtRva = resolve::payload::Ready(rg::kLeverParallelUpload) ? resolve::payload::Rva(rg::DX_structuredBufferVtbl) : 0;
+  if (!vtRva) {
     Log("parallel upload: DX11StructuredBuffer does not match this build; skipped");
     return false;
   }
-  // The dynamic path's exact shape: mode check, Map(1), memcpy, Unmap [V 0x322a8].
-  const uint8_t kShape[] = {0x83, 0x79, 0x44, 0x03};
-  uint8_t got[4];
-  if (!allocslab::ReadBytes(base + 0x322a8, got, 4) || memcmp(got, kShape, 4) != 0) {
-    Log("parallel upload: DX11StructuredBuffer::update does not match this build; skipped");
-    return false;
-  }
+  auto** vtbl = reinterpret_cast<void**>(base + vtRva);
+  const resolve::Grant slotGrant = resolve::payload::GrantFor(rg::DX_structuredBufferVtbl, kSlot * 8, 8);
   if (!StartHelpers()) {
     StopHelpers();  // the helpers that did start
     return false;
   }
   g_slot = &vtbl[kSlot];
   g_orig = reinterpret_cast<UpdateFn>(SlotOriginal(g_slot));
-  if (!HookSlot(g_slot, reinterpret_cast<void*>(&Hook), nullptr)) return false;
+  resolve::ledger::Register(slotGrant);
+  if (!resolve::ledger::HookSlot(slotGrant, reinterpret_cast<void*>(&Hook), nullptr)) return false;
   g_state = 1;
   Log("parallel upload: DX11StructuredBuffer::update hooked (dynamic updates >= %zu KB split over %d threads)",
       kMinBytes >> 10, kHelpers + 1);

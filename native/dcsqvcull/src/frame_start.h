@@ -13,8 +13,8 @@
 //    (+0x108), 0x1b6450 (+0x110), 0x1b62d0 (+0xd8), 0x1b7880 (+0xe0); the
 //    xrBeginFrame wrapper vt[9] 0x1244c0 calls xrBeginFrame, then per
 //    swapchain 0x1a2ff0 = acquire + wait]; R147: DCS 2.9.31's Visualizer
-//    0x6ad87745 has the same code, .text +0x2c790, the static +0x2e010:
-//    kVisBuilds). xrWaitFrame's thread is recorded (R15: Main);
+//    0x6ad87745 has the same code, .text +0x2c790, the static +0x2e010;
+//    now found by content: vis_xr.h). xrWaitFrame's thread is recorded (R15: Main);
 //  - culling start/end (collectRenderablesAggregated, the timeline's IAT
 //    hook on the render thread: ctiming::g_aggObserver) and the first top-level pass
 //    (gpu_pass_timing.h's boundary callback; the same point that opens a GPU
@@ -525,79 +525,25 @@ int32_t __stdcall H_WaitImage(void* sc, const void* info) {
 void* const kXrHook[kXrSlots] = {reinterpret_cast<void*>(&H_WaitFrame), reinterpret_cast<void*>(&H_BeginFrame),
                                   reinterpret_cast<void*>(&H_Acquire), reinterpret_cast<void*>(&H_WaitImage)};
 
-// The analysed Visualizer.dll builds (DCS 2.9.30, 2.9.31 from R147, 2.9.32). 2.9.31 (PE 0x6ad87745) has the same OpenXR
-// trampolines, getter and instance layout; its .text moved +0x2c790 and the instance static +0x2e010 (re-derived
-// offline from the 2.9.31 binary: unique byte matches, the getter's lea). DCS 2.9.32.30490 (PE 0x6afec037): the
-// trampolines and the getter are at 2.9.31's RVAs with the same bytes; only the instance static moved, -0x40 to
-// 0x2f6038 (the getter's lea at 0x1f3d77; its init guard at +8), re-derived offline from the installed binary. Index =
-// the column of the per-build RVAs in kTramp and in frame_timeline.h / cockpit_mask.h / cockpit_time.h.
-constexpr int kVisBuildCount = 3;
-struct VisBuild {
-  uint32_t stamp;
-  const char* dcs;
-  uint32_t instStaticRva, instLeaRva;
-  uint8_t instLea[7];  // the getter's lea rax, [instance static]
-};
-const VisBuild kVisBuilds[kVisBuildCount] = {
-    {0x6ac12454u, "2.9.30", 0x2c8068, 0x1c75e7, {0x48, 0x8d, 0x05, 0x7a, 0x0a, 0x10, 0x00}},
-    {0x6ad87745u, "2.9.31", 0x2f6078, 0x1f3d77, {0x48, 0x8d, 0x05, 0xfa, 0x22, 0x10, 0x00}},
-    {0x6afec037u, "2.9.32", 0x2f6038, 0x1f3d77, {0x48, 0x8d, 0x05, 0xba, 0x22, 0x10, 0x00}},
-};
-// Which analysed build vis is (PE timestamp and the getter's lea, byte for byte); -1: none (hooks stay off).
-int VisBuildOf(uint8_t* vis) {
-  if (!vis) return -1;
-  auto* nt = reinterpret_cast<IMAGE_NT_HEADERS64*>(vis + reinterpret_cast<IMAGE_DOS_HEADER*>(vis)->e_lfanew);
-  for (int b = 0; b < kVisBuildCount; ++b)
-    if (nt->FileHeader.TimeDateStamp == kVisBuilds[b].stamp &&
-        gpt::CodeMatches(vis + kVisBuilds[b].instLeaRva, kVisBuilds[b].instLea, sizeof(kVisBuilds[b].instLea)))
-      return b;
-  // DCS 2.9.33.31054 (PE 0x6b127d20): 2.9.32's column. The getter's lea, the four OpenXR trampolines, the xrEndFrame /
-  // xrLocateViews trampolines and the OpenXR vt[9] / vt[10] slots are 2.9.32's, byte for byte (checked offline
-  // 2026-12-10); the lea is still checked here and every caller checks its own trampoline bytes.
-  if (nt->FileHeader.TimeDateStamp == 0x6b127d20u &&
-      gpt::CodeMatches(vis + kVisBuilds[2].instLeaRva, kVisBuilds[2].instLea, sizeof(kVisBuilds[2].instLea)))
-    return 2;
-  return -1;
-}
-struct Tramp {
-  uint32_t rva[kVisBuildCount];
-  uint8_t code[11];  // mov rX, [rax+48h]; mov rax, [rX+slot*8]
-};
-const Tramp kTramp[kXrSlots] = {
-    {{0x1b7840, 0x1e3fd0, 0x1e3fd0}, {0x4c, 0x8b, 0x48, 0x48, 0x49, 0x8b, 0x81, 0x08, 0x01, 0x00, 0x00}},
-    {{0x1b648f, 0x1e2c1f, 0x1e2c1f}, {0x4c, 0x8b, 0x40, 0x48, 0x49, 0x8b, 0x80, 0x10, 0x01, 0x00, 0x00}},
-    {{0x1b6310, 0x1e2aa0, 0x1e2aa0}, {0x4c, 0x8b, 0x48, 0x48, 0x49, 0x8b, 0x81, 0xd8, 0x00, 0x00, 0x00}},
-    {{0x1b78bf, 0x1e404f, 0x1e404f}, {0x4c, 0x8b, 0x40, 0x48, 0x49, 0x8b, 0x80, 0xe0, 0x00, 0x00, 0x00}}};
-
-// build: VisBuildOf(vis), checked by the caller (>= 0).
-void** DispatchGuarded(uint8_t* vis, int build) {
-  __try {
-    uint8_t* inst = *reinterpret_cast<uint8_t**>(vis + kVisBuilds[build].instStaticRva);
-    if (!inst) return nullptr;
-    return *reinterpret_cast<void***>(inst + 0x48);
-  } __except (EXCEPTION_EXECUTE_HANDLER) {
-    return nullptr;
-  }
-}
-
+// DCS's OpenXR dispatch table: found by content through the resolver (vis_xr.h; it replaced the per-stamp kVisBuilds
+// columns and the per-build trampoline RVAs, which are test oracles now). Each slot hooked here is reached through
+// its own verified trampoline, and only through the grant the resolver derives from the verified instance static.
 bool InstallXr() {
   auto* vis = reinterpret_cast<uint8_t*>(GetModuleHandleW(L"Visualizer.dll"));
   if (!vis) {
     Log("  frame start: Visualizer.dll not loaded; OpenXR calls not timed");
     return false;
   }
-  const int build = VisBuildOf(vis);
-  if (build < 0) {
-    Log("  frame start: Visualizer.dll is not an analysed build; OpenXR calls not timed");
+  std::string why;
+  bool permanent = true;
+  const resolve::Grant table = visxr::Dispatch(vis, visxr::kFrameStart, &why, &permanent);
+  if (!table.ok()) {
+    if (permanent) Log("  frame start: Visualizer.dll is not an analysed build (%s); OpenXR calls not timed", why.c_str());
+    else Log("  frame start: OpenXR dispatch table not found; OpenXR calls not timed");
     return false;
   }
-  for (const Tramp& t : kTramp)
-    if (!gpt::CodeMatches(vis + t.rva[build], t.code, sizeof(t.code))) {
-      Log("  frame start: OpenXR trampoline at Visualizer+0x%x differs; OpenXR calls not timed", t.rva[build]);
-      return false;
-    }
-  void** disp = DispatchGuarded(vis, build);
-  if (!disp || !gpt::Readable(disp) || !gpt::Readable(&disp[40])) {
+  void** disp = reinterpret_cast<void**>(table.data());
+  if (!gpt::Readable(disp) || !gpt::Readable(&disp[40])) {
     Log("  frame start: OpenXR dispatch table not found; OpenXR calls not timed");
     return false;
   }
@@ -609,9 +555,11 @@ bool InstallXr() {
     }
   std::string where;
   for (int i = 0; i < kXrSlots; ++i) {
+    const resolve::Grant slotGrant = visxr::Slot(table, kDispIndex[i]);
+    resolve::ledger::Register(slotGrant);
     void** slot = &disp[kDispIndex[i]];
     g_xrOrig[i] = SlotOriginal(slot);  // before the slot points at the hook
-    if (!HookSlot(slot, kXrHook[i], nullptr)) {
+    if (!resolve::ledger::HookSlot(slotGrant, kXrHook[i], nullptr)) {
       Log("  frame start: could not hook %s", kXrName[i]);
       continue;
     }

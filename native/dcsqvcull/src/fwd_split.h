@@ -552,6 +552,14 @@ void HookCandidates() {
       Log("fwd split: %s untimed (vt[1] hooked by another module)", rtti);
       continue;
     }
+    // Update-robust F4: a TerrainObject class lives in edterrainGraphics41: never time a vt[1] in (or overlapping) the
+    // zone check's forbidden zone, nor any ETG target when that zone cannot be located on this build.
+    std::string fwhy;
+    if (!resolve::payload::TargetAllowed(*slot, &fwhy)) {
+      ++g_terrUntimed;
+      Log("fwd split: %s untimed (vt[1] target refused: %s)", rtti, fwhy.c_str());
+      continue;
+    }
     const int i = g_nsN;
     g_nsOrig[i] = *slot;
     if (!HookSlot(slot, kNsHooks[i], nullptr)) {
