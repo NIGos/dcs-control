@@ -40,6 +40,7 @@
 #include "dlss_views.h"  // R122: per-view DLSS preset ([DLSS] PeripheryPreset / FocusPreset / IgnoreDriverPreset, default 0)
 #include "night_tone.h"   // R37: opt-in night darkening through DCS's tone mapper ([Night] NightTone, default 0)
 #include "run_threads.h"
+#include "d3d11_submit_xr.h"  // r10: the submission thread's OpenXR section wrapper state; our OpenXR hooks chain behind it (HookXr)
 #include "frame_start.h"
 #include "frame_heap.h"
 #include "big_pages.h"

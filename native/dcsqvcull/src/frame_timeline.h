@@ -574,6 +574,8 @@ bool g_armed[kHooked] = {};
 // R93: hooks that observe through the cockpit mask export's own hook instead of the slot (xrEndFrame 35 and
 // xrLocateViews 36 while the export owns them; see ChainBehindMask).
 bool g_chained[kHooked] = {};
+// r10: armed hooks chained behind the d3d11 submission thread's section wrapper (it owned the entry; d3d11_submit_xr.h).
+bool g_viaWrap[kHooked] = {};
 
 SRWLOCK g_lock = SRWLOCK_INIT;
 struct Wait {
@@ -891,7 +893,7 @@ inline void** MaskSlotFor(int i) {
 // The chained observer still in place for hook i (the export's hook in the slot, forwarding to ours).
 inline bool ChainIntact(int i) {
   void** slot = &g_disp[kHookSlot[i]];
-  if (MaskSlotFor(i) != slot || *slot != MaskHookFor(i)) return false;
+  if (MaskSlotFor(i) != slot || !::d3dsubw::Reaches(slot, MaskHookFor(i))) return false;  // r10: or behind the wrapper
   if (kHookSlot[i] == kSlotEnd)
     return reinterpret_cast<void*>(fixdepth::cmask::g_xeNext.load()) == kHookFn[i];
   return reinterpret_cast<void*>(fixdepth::cmask::ctime::g_next.load()) == kHookFn[i];
@@ -914,7 +916,7 @@ inline bool IsOwnHook(const void* fn, int i) {
 }
 // Hook i behind the export's hook when the export owns its slot.
 ChainState ChainBehindMask(int i, void** slot) {
-  if (!MaskHookFor(i) || MaskSlotFor(i) != slot || *slot != MaskHookFor(i)) return kChainNo;
+  if (!MaskHookFor(i) || MaskSlotFor(i) != slot || !::d3dsubw::Reaches(slot, MaskHookFor(i))) return kChainNo;
   if (kHookSlot[i] == kSlotEnd) {
     if (!fixdepth::cmask::g_xeOrig || IsOwnHook(reinterpret_cast<void*>(fixdepth::cmask::g_xeOrig), i))
       return kChainFail;
@@ -937,8 +939,9 @@ bool InstallOn(void** disp) {
   g_disp = disp;
   for (int i = 0; i < kHooked; ++i) {
     void** slot = &disp[kHookSlot[i]];
-    if (*slot == kHookFn[i]) {
+    if (::d3dsubw::Reaches(slot, kHookFn[i])) {  // r10: in the slot, or behind the section wrapper
       g_armed[i] = true;
+      g_viaWrap[i] = *slot != kHookFn[i];
       continue;
     }
     const ChainState cs = ChainBehindMask(i, slot);
@@ -946,11 +949,13 @@ bool InstallOn(void** disp) {
       g_chained[i] = true;
       continue;
     }
-    if (cs == kChainNo) g_orig[i] = SlotOriginal(slot);
-    if (cs == kChainFail || !g_orig[i] || !HookSlot(slot, kHookFn[i], nullptr)) {
+    if (cs == kChainNo) g_orig[i] = ::d3dsubw::OriginalFor(slot);  // r10: the wrapper's next where it owns the entry
+    if (cs == kChainFail || !g_orig[i] ||
+        !::d3dsubw::HookXr(slot, kHookFn[i], &g_orig[i], &g_viaWrap[i], "frame timeline")) {
       for (int k = 0; k < i; ++k) {
         if (g_armed[k]) {
-          UnhookSlot(&disp[kHookSlot[k]], g_orig[k]);
+          ::d3dsubw::UnhookXr(&disp[kHookSlot[k]], kHookFn[k], g_orig[k], g_viaWrap[k]);
+          g_viaWrap[k] = false;
           g_armed[k] = false;
         }
         if (g_chained[k]) {
@@ -971,8 +976,9 @@ void UninstallHooks() {
   for (int i = 0; i < kHooked; ++i) {
     if (g_armed[i]) {
       void** slot = &g_disp[kHookSlot[i]];
-      if (*slot == kHookFn[i]) UnhookSlot(slot, g_orig[i]);
+      ::d3dsubw::UnhookXr(slot, kHookFn[i], g_orig[i], g_viaWrap[i]);  // r10: from the slot or from behind the wrapper
       g_armed[i] = false;
+      g_viaWrap[i] = false;
     }
     if (g_chained[i]) {  // R93: the export keeps its slot; only our link behind it goes
       Unchain(i);
@@ -990,7 +996,7 @@ bool HooksIntact() {
       if (!ChainIntact(i)) return false;
       continue;
     }
-    if (!g_armed[i] || g_disp[kHookSlot[i]] != kHookFn[i]) return false;
+    if (!g_armed[i] || !::d3dsubw::Reaches(&g_disp[kHookSlot[i]], kHookFn[i])) return false;
   }
   return true;
 }
@@ -1000,8 +1006,8 @@ int BrokenBy() {
   if (!g_disp) return 0;
   for (int i = 0; i < kHooked; ++i) {
     if (g_chained[i] && !ChainIntact(i)) return 2;
-    if (g_armed[i] && g_disp[kHookSlot[i]] != kHookFn[i] && MaskHookFor(i) &&
-        g_disp[kHookSlot[i]] == MaskHookFor(i))
+    if (g_armed[i] && !::d3dsubw::Reaches(&g_disp[kHookSlot[i]], kHookFn[i]) && MaskHookFor(i) &&
+        ::d3dsubw::Reaches(&g_disp[kHookSlot[i]], MaskHookFor(i)))
       return 1;
   }
   return 0;
@@ -1047,7 +1053,7 @@ void** FindDispatch(std::string* why) {
   }
   char m[200];
   for (int s : {kSlotWait, kSlotBegin, kSlotEnd, kSlotLocate, kSlotLocateSpace, kSlotCreateRefSpace})
-    if (!gpt::ModRva(SlotOriginal(&disp[s]), m, sizeof(m))) {
+    if (!gpt::ModRva(::d3dsubw::OriginalFor(&disp[s]), m, sizeof(m))) {
       *why = "a dispatch entry is not in a loaded image";
       return nullptr;
     }
@@ -1314,7 +1320,8 @@ void Tick(const Cfg& c, const std::wstring& dir, double qpcToUs, double tscHz, i
     for (int i = 0; i < kHooked; ++i) {
       gpt::ModRva(g_orig[i], m, sizeof(m));
       where += std::string(where.empty() ? "" : ", ") + kHookName[i] + " -> " + m +
-               (g_chained[i] ? " (behind the cockpit mask export's hook, R93)" : "");
+               (g_chained[i] ? " (behind the cockpit mask export's hook, R93)" : "") +
+               (g_viaWrap[i] ? " (behind the d3d11 submission thread's section wrapper)" : "");
     }
     Log("timeline: on (FrameTimeline=%d, window %d s, PoseProbe=%d, EventLog=%d): %s", c.timeline, c.windowSec,
         c.pose ? 1 : 0, c.events ? 1 : 0, where.c_str());

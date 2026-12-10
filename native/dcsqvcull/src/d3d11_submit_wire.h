@@ -32,19 +32,16 @@ dlssv::Detour g_relDetour{"d3d11 IUnknown::Release"};
 std::atomic<bool> g_ready{false}, g_engagedLogged{false}, g_killLogged{false};
 const char* g_refusal = nullptr;   // the install's refusal (logged by the worker)
 
-// ---- OpenXR: Visualizer's dispatch table (frame_start.h's build table), entries chained in front of what is there
-constexpr int kXrIdx[] = {13, 24, 25, 26, 27, 28, 29, 30, 31, 33, 34, 35};
-constexpr int kXrN = sizeof(kXrIdx) / sizeof(kXrIdx[0]);
-void** g_xrDisp = nullptr;
-void* g_xrNext[64] = {};
-void* g_xrMine[64] = {};
+// ---- OpenXR: Visualizer's dispatch table (frame_start.h's build table), entries chained in front of what is there.
+// The wrapper's state (kXrIdx, g_xrDisp, g_xrNext, g_xrMine) and the chain helpers our own OpenXR hooks use (HookXr,
+// ChainBehind, Reaches, UnhookXr) are in d3d11_submit_xr.h (r10, 2026-12-10): one chain whatever the install order.
 using XrFn = int32_t(__cdecl*)(uint64_t, uint64_t, uint64_t, uint64_t);   // every wrapped call: <= 4 integer arguments
 
 void AfterEndFrame();
 template <int I>
 int32_t __cdecl XrWrap(uint64_t a, uint64_t b, uint64_t c, uint64_t d) {
   d3dsub::SectionEnter(d3dsub::wXr);
-  const int32_t r = reinterpret_cast<XrFn>(g_xrNext[I])(a, b, c, d);
+  const int32_t r = reinterpret_cast<XrFn>(g_xrNext[I].load(std::memory_order_acquire))(a, b, c, d);
   d3dsub::SectionLeave();
   if (I == 35) AfterEndFrame();
   return r;
@@ -56,6 +53,37 @@ void* WrapFor(int i, std::integer_sequence<int, Is...>) {
   return r;
 }
 void* XrWrapper(int i) { return WrapFor(i, std::make_integer_sequence<int, 36>{}); }
+
+// The wrapper's entries on disp (the caller proved the table). Entries that already hold one of our own hooks keep it
+// behind the wrapper (its next); the install-order line says which (logged by the worker, Tick).
+void InstallXrOn(void** disp) {
+  XrLockGuard l;
+  size_t n = 0;
+  int own = 0;
+  n += static_cast<size_t>(snprintf(g_orderLine + n, sizeof(g_orderLine) - n,
+                                    "d3d submit: OpenXR install order: section wrapper on %d dispatch entries", kXrN));
+  for (int k = 0; k < kXrN; ++k) {
+    const int i = kXrIdx[k];
+    g_xrNext[i].store(disp[i], std::memory_order_release);
+    g_xrMine[i] = XrWrapper(i);
+    for (int m = 0; m < g_ownN; ++m)
+      if (g_own[m].slot == &disp[i] && g_own[m].hook == disp[i] && n < sizeof(g_orderLine)) {
+        n += static_cast<size_t>(snprintf(g_orderLine + n, sizeof(g_orderLine) - n, "%s entry %d %s <- %s",
+                                          own++ ? "," : "; installed after our own hooks (kept behind the wrapper):", i,
+                                          XrEntryName(i), g_own[m].who));
+        break;
+      }
+  }
+  if (!own && n < sizeof(g_orderLine))
+    snprintf(g_orderLine + n, sizeof(g_orderLine) - n,
+             "; none of its entries held our own hooks (installed first: our later hooks chain behind it)");
+  g_xrDisp = disp;  // before the entries: an unlocked Reaches() never sees the wrapper in an entry without its table
+  for (int k = 0; k < kXrN; ++k) {
+    const int i = kXrIdx[k];
+    d3ds::WriteTablePointer(&disp[i], g_xrMine[i]);
+  }
+  g_orderPending = true;
+}
 
 bool InstallXr(const char** why) {
   auto* vis = reinterpret_cast<uint8_t*>(GetModuleHandleW(L"Visualizer.dll"));
@@ -75,35 +103,65 @@ bool InstallXr(const char** why) {
     const int i = kXrIdx[k];
     if (!disp[i]) { *why = "an OpenXR dispatch entry is empty"; return false; }
   }
-  for (int k = 0; k < kXrN; ++k) {
-    const int i = kXrIdx[k];
-    g_xrNext[i] = disp[i];
-    g_xrMine[i] = XrWrapper(i);
-    d3ds::WriteTablePointer(&disp[i], g_xrMine[i]);
-  }
-  g_xrDisp = disp;
+  InstallXrOn(disp);
   return true;
 }
-bool XrStillOurs() {
-  if (!g_xrDisp) return false;
-  __try {
-    for (int k = 0; k < kXrN; ++k)
-      if (g_xrDisp[kXrIdx[k]] != g_xrMine[kXrIdx[k]]) return false;
-    return true;
-  } __except (EXCEPTION_EXECUTE_HANDLER) {
-    return false;
-  }
-}
-void UninstallXr() {
-  if (!g_xrDisp) return;
+
+// Every wrapped entry still starts with the wrapper. r10: our own OpenXR hooks chain behind it (d3d11_submit_xr.h HookXr),
+// so they never take an entry; what does is another module (or a hook of ours that skipped HookXr: named as such).
+// *what: which entry and by whom (static text, the first loss).
+char g_lostText[200] = {};
+bool XrStillOurs(const char** what = nullptr) {
+  void** const d = g_xrDisp;
+  if (!d) return false;
   __try {
     for (int k = 0; k < kXrN; ++k) {
       const int i = kXrIdx[k];
-      if (g_xrDisp[i] == g_xrMine[i]) d3ds::WriteTablePointer(&g_xrDisp[i], g_xrNext[i]);
+      void* const cur = d[i];
+      if (cur == g_xrMine[i]) continue;
+      HMODULE m = nullptr, self = nullptr;
+      GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                         static_cast<LPCWSTR>(cur), &m);
+      GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                         reinterpret_cast<LPCWSTR>(&XrWrapper), &self);
+      char mod[MAX_PATH] = "no module";
+      if (m) {
+        char full[MAX_PATH] = {};
+        if (GetModuleFileNameA(m, full, MAX_PATH)) {
+          const char* b = strrchr(full, '\\');
+          snprintf(mod, sizeof(mod), "%s", b ? b + 1 : full);
+        }
+      }
+      if (!g_lostText[0])   // the first loss only: d3dsub::Kill keeps the first reason's pointer
+        snprintf(g_lostText, sizeof(g_lostText),
+               "an OpenXR dispatch entry is no longer the section wrapper (entry %d %s: %s %s)", i, XrEntryName(i),
+               m && m == self ? "taken by this payload's own hook (it skipped HookXr) in" : "replaced by",
+               mod);
+      if (what) *what = g_lostText;
+      return false;
+    }
+    return true;
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    if (what) *what = "an OpenXR dispatch entry is no longer the section wrapper (the table is not readable)";
+    return false;
+  }
+}
+void UninstallXrLocked() {
+  void** const d = g_xrDisp;
+  if (!d) return;
+  __try {
+    for (int k = 0; k < kXrN; ++k) {
+      const int i = kXrIdx[k];
+      if (d[i] == g_xrMine[i]) d3ds::WriteTablePointer(&d[i], g_xrNext[i].load(std::memory_order_acquire));
     }
   } __except (EXCEPTION_EXECUTE_HANDLER) {
   }
   g_xrDisp = nullptr;
+}
+void UninstallXr() {
+  AcquireSRWLockExclusive(&g_xrLock);   // not a guard object: UninstallXrLocked uses __try
+  UninstallXrLocked();
+  ReleaseSRWLockExclusive(&g_xrLock);
 }
 
 // ---- DXGI swapchain (DX11Renderer+0x40)
@@ -355,7 +413,11 @@ void Tick(bool key, bool engineOff, int logSec, double tscHz, bool pause = false
   if (st != 2) return;
   if (!key) d3dsub::Kill("[D3D] SubmitThread 0");
   if (engineOff) d3dsub::Kill("engine kill switch");
-  if (!XrStillOurs()) d3dsub::Kill("an OpenXR dispatch entry is no longer the section wrapper");
+  if (g_orderPending.exchange(false)) Log("%s", g_orderLine);   // r10: the wrapper's install order (render thread wrote it)
+  {
+    const char* lost = nullptr;
+    if (!XrStillOurs(&lost)) d3dsub::Kill(lost ? lost : "an OpenXR dispatch entry is no longer the section wrapper");
+  }
   bool ngxOk = true;
   if (GetModuleHandleW(dlssv::kNgxCore)) {
     if (dlssv::life::g_evalState.load() == 0) dlssv::life::Install();

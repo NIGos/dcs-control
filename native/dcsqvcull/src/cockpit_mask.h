@@ -4246,6 +4246,9 @@ constexpr uint32_t kXeTrampRva[fstart::kVisBuildCount] = {0x1b6abf, 0x1e324f, 0x
 const uint8_t kXeTramp[] = {0x4c, 0x8b, 0x40, 0x48, 0x49, 0x8b, 0x80, 0x18, 0x01, 0x00, 0x00};
 XrEndFn g_xeOrig = nullptr;  // kept after the unhook (a call in flight still forwards through it)
 void** g_xeSlot = nullptr;
+// r10: the hook sits behind the d3d11 submission thread's section wrapper (it owned the entry first; d3d11_submit_xr.h):
+// the wrapper calls this hook, not the slot.
+bool g_xeViaWrap = false;
 // R93: an observer chained behind this hook ([Perf] FrameTimeline's xrEndFrame hook, frame_timeline.h): when set, the
 // hook forwards to it instead of g_xeOrig, and it calls g_xeOrig. The slot keeps one owner (this hook); the loader
 // registry's one-true-original rule is untouched. Cleared by its owner (frame_timeline.h) and by UninstallXr.
@@ -4350,20 +4353,24 @@ bool InstallXr() {
     return false;
   }
   char where[200];
-  void* orig = SlotOriginal(&disp[kXeSlot]);
+  // r10: behind the d3d11 submission thread's section wrapper when it owns the entry (either install order: one chain)
+  void* orig = ::d3dsubw::OriginalFor(&disp[kXeSlot]);
   if (!orig || !gpt::ModRva(orig, where, sizeof(where))) {
     Log("cockpit mask: xrEndFrame dispatch entry is not in a loaded image; retried");
     return false;
   }
   g_xeOrig = reinterpret_cast<XrEndFn>(orig);
-  if (!HookSlot(&disp[kXeSlot], reinterpret_cast<void*>(&H_EndFrame), nullptr)) {
+  if (!::d3dsubw::HookXr(&disp[kXeSlot], reinterpret_cast<void*>(&H_EndFrame), &orig, &g_xeViaWrap,
+                         "cockpit mask xrEndFrame")) {
     Log("cockpit mask: could not hook xrEndFrame");
     return false;
   }
+  g_xeOrig = reinterpret_cast<XrEndFn>(orig);  // as HookXr took it under its lock (the same unless the wrapper just came)
   g_xeSlot = &disp[kXeSlot];
   g_xeOn = true;
   g_xrHooked = true;
-  Log("cockpit mask: xrEndFrame hooked (-> %s): masks committed with DCS's displayTime", where);
+  Log("cockpit mask: xrEndFrame hooked (-> %s%s): masks committed with DCS's displayTime", where,
+      g_xeViaWrap ? ", behind the d3d11 submission thread's section wrapper" : "");
   ctime::Install(vis, disp);  // R74a: xrLocateViews, the same verified table (failure: no slotTime, logged)
   return true;
 }
@@ -4373,7 +4380,7 @@ bool InstallXr() {
 // we own 35 / 36). Displaced: logged once, the stats say "not hooked", slot_time no longer advertised.
 std::atomic<bool> g_xeLost{false};
 void CheckXrSlots() {
-  if (g_xeSlot && !g_xeLost.load() && *g_xeSlot != reinterpret_cast<void*>(&H_EndFrame)) {
+  if (g_xeSlot && !g_xeLost.load() && !::d3dsubw::Reaches(g_xeSlot, reinterpret_cast<void*>(&H_EndFrame))) {
     g_xeLost = true;
     g_xrHooked = false;
     Log("cockpit mask: the xrEndFrame dispatch slot was replaced by another hook: frames committed late (no "
@@ -4388,7 +4395,9 @@ void UninstallXr() {
   g_xeNext = nullptr;  // R93: a chained observer (FrameTimeline) re-arms on its own once the slot is free
   if (g_xeSlot) {
     // R76: put the original back only while the slot still holds our hook (else it is another feature's now).
-    if (*g_xeSlot == reinterpret_cast<void*>(&H_EndFrame)) UnhookSlot(g_xeSlot, reinterpret_cast<void*>(g_xeOrig));
+    // r10: or unchain it from behind the submission thread's section wrapper (UnhookXr does both).
+    ::d3dsubw::UnhookXr(g_xeSlot, reinterpret_cast<void*>(&H_EndFrame), reinterpret_cast<void*>(g_xeOrig), g_xeViaWrap);
+    g_xeViaWrap = false;
     g_xeSlot = nullptr;
   }
   g_xeLost = false;
