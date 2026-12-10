@@ -155,6 +155,12 @@ line each, and the off arm is what the `*_off` tests run) unless marked otherwis
 | `cadence_accountable` | 0079 | 1 | kill switch |
 | `release_offset_guard` | 0081 | 1 | kill switch |
 | `steady_2x_deadline` | 0138 | 1 | kill switch: a steady 2X slot with nothing queued 3/4 of a period after its wait re-presents the last real frame (412); not yet flown |
+| `cadence_3x_exit` | 0098, 0102 | 1 | kill switch: adaptive cadence leaves 3X on the work it would cost at 2X (the learned 2X-to-3X excess is taken off before the 0.85-of-two-periods rule; 0.90 until measured). Balanced and Prefer refresh only. Made for the flight of 2026-11-23 (95 % of the mission at 3X). `0` keeps the older rule |
+| `foveated_single_layer` | 0099, 0101, 0103 | 1 | kill switch, live: with foveated frame generation the presenter composes the periphery and focus layers into one opaque image per eye before the runtime sees them (removes Pimax's red line at the focus border and the right-eye focus flicker of the 2026-11-22/23 flights). A refused composition sends that frame as two layers; only a failure that cannot be undone latches it off. Nothing without `foveated_layers=1` |
+| `foveated_single_layer_scale` | 0099 | 100 | the composed image's size in percent of the runtime's recommended view size (25-100; other values give 100), read at start |
+| `busy_wait_us` | 0145, 0217 | 0 | pacing diagnostic, live, off: a pair the synthesizer refuses as busy waits on one fence up to this bound (0-2000 us, one budget per frame) instead of passing the frame through. Offline PASS; rig A/B 2026-12-06 saw 0 busy events (no verdict) |
+| `reset_prime_private` | 0146 | 0 | pacing diagnostic, live, off: a frame refused as busy is primed on the private swapchains, so no lazy runtime swapchain is made again inside DCS's xrEndFrame. Same state as `busy_wait_us` |
+| `dev_submission_trace` | 0093, 0216 | 0 | developer trace: one line per runtime xrEndFrame in a ring file next to the layer (foveated flicker hunt, `tools\runtime-probe`). Also on with a file `ofxr_submission_trace.flag` next to the layer; the live watcher reads both every 250 ms |
 | `cockpit_parallax_limit` | 0034 | built in | tuning value, never exposed |
 | `late_frame_skip` | 0006 (off since 0009) | 0 | unshipped experiment: the late-skip path is permanently off, kept alive by its tests |
 | `foveated_uncovered_alpha` | 0080 | 0 | unshipped experiment |

@@ -1,0 +1,480 @@
+# Levers and features: the registry
+
+One row per lever or feature of DCS Control and the components it ships: the engine module (DcsQvCull), dcs-cpu-opt,
+3D headphone audio, the OFXR frame generation layer, Cheeky (DLSS 5 / Foveated SR), the bundled Quad Views, the pupil
+shift layer and what the app does itself. State: integration branch `r11/integ` (9e07e4ed), 2026-12-10.
+
+## How to use this file
+
+- **The rule: every new ini key or profile field needs a row here** (or its key added to an existing row) in the same
+  change. `py -3 -I tools/check_levers_doc.py` fails when a key the app writes, or a key a component reads, is not here.
+- Find a lever by its UI name, its ini key or what it does. Keys are written `[Section] Key1, Key2` so the check can
+  match them; OFXR, Cheeky and Quad Views keys are matched by name.
+- A lever that is removed moves to [Removed](#removed) (its keys stay listed while a reader still ignores them). A lever
+  that lives only on a branch outside the integration branch goes to
+  [Not in the integration branch](#not-in-the-integration-branch).
+- Numbers and the reasoning behind a verdict live in [MEASUREMENTS.md](MEASUREMENTS.md); parked work in
+  [PARKED.md](PARKED.md); how each lever finds DCS code, and what is not robust yet, in [ROBUSTNESS.md](ROBUSTNESS.md).
+
+Columns:
+
+- **Default**: what a new profile ships with. "app N" = the value DCS Control writes; otherwise the component's own
+  default applies (the app does not write the key).
+- **Finds DCS**: how the lever reaches DCS code.
+  `manifest` = content-resolved by the engine module's resolver (`native/dcsqvcull/src/resolve`, writes only through
+  ledger grants); `d3d11` = no DCS code address: D3D11/DXGI interception, DCS work identified by pass name, shader
+  output, draw shape or bound state; `own resolver` = the lever's own content lookup (export, import or RTTI name, the
+  audio resolver, dcs-cpu-opt signatures, the scene code matcher); `independent` = no DCS code touched (OS, OpenXR,
+  files, NVIDIA APIs, or an engine module export); `fixed` = fixed RVAs or an address table checked by code hash or RTTI
+  at that address; `stamp` = a PE-stamp allowlist.
+- **2.9.33**: `yes` = finds DCS by content, works on 2.9.33 and refuses cleanly when DCS changes; `conditional` = works
+  on 2.9.33 only because 2.9.33 kept 2.9.32's code layout (a later build can turn it off); `no` = off on 2.9.33.
+- **Verdict**: the latest one, with its date (DCS version in brackets). "-" = no measured verdict. A link opens the
+  [MEASUREMENTS.md](MEASUREMENTS.md) section that holds the evidence; a verdict without a link has no row there yet.
+- **Status**: `shipped` (in the app, on or as an option), `dev-only` (developer ini or a profile field without a
+  control), `diagnostic` (measures, changes nothing shown), `dead` (no effect).
+
+## Contents
+
+1. [Engine module (DcsQvCull.ini)](#engine-module-dcsqvcullini)
+2. [dcs-cpu-opt (DcsCpuOpt.ini)](#dcs-cpu-opt-dcscpuoptini)
+3. [3D headphone audio (DcsQvCull.ini [Audio])](#3d-headphone-audio)
+4. [OFXR frame generation (ofxr_bridge.ini)](#ofxr-frame-generation-ofxr_bridgeini)
+5. [Cheeky: DLSS 5 and Foveated SR (CheekyFoveatedDLSS.ini)](#cheeky-dlss-5-and-foveated-sr)
+6. [Quad Views (settings.cfg)](#quad-views-settingscfg)
+7. [Pupil shift layer (PupilShift.ini)](#pupil-shift-layer-pupilshiftini)
+8. [App-only features](#app-only-features)
+9. [Removed](#removed)
+10. [Not in the integration branch](#not-in-the-integration-branch)
+
+---
+
+## Engine module (DcsQvCull.ini)
+
+The app writes `Saved Games\DCS\Scripts\Hooks\..\DcsQvCull.ini` next to the module; only keys that follow the profile
+are written, every other key takes the module's default (`native/dcsqvcull/src/main/config.inc`,
+`main/config_load.inc`). The module re-reads it every second (live reload); a change to an engine key resets the
+in-flight kill switch.
+
+### Core and culling
+
+| Lever (UI name) | Keys | Default | What it does | Finds DCS | 2.9.33 | Verdict | Status |
+|---|---|---|---|---|---|---|---|
+| Collect hook and view classification (core) | [Cull] FocusKeepFraction, SafetyNdc, NativeKeepFraction, SaccadeDeg, SaccadeHoldFrames, FocusRatio, ApexTolerance | always on | Hooks Scene.dll's collect call and tells periphery, focus and cockpit views apart; every other feature keys on it. The thresholds also run in Perception-only mode. | own resolver (export, IView vtable) + fixed struct offsets (`scene_layout.h`) | conditional | - | shipped |
+| Peripheral exclusion culling | [Cull] Enabled, DebugHole; [Suite] BenchCull | 0 | Adds the focus region as an exclusion volume to the periphery's culling. | as the core | conditional | - | dev-only |
+| Culling partition boost | [Scene] PartitionBoost; [Suite] BenchPartition | app 1 | Raises DCS's collect thread cap (DCSScene+0x40 and the call's cap argument). | own resolver (`scene_check.h` code matcher) | yes | [NO-GO 2026-12-05 (2.9.32): collect 3.007 vs 2.974 ms/quad](MEASUREMENTS.md#no-go-strong-evidence); still on | shipped |
+| Collect threads max | [Scene] CollectThreadsMax; [Suite] BenchThreads | 0 | Overrides DCS's collect thread limit. | own resolver (as partition boost) | yes | [peer: no gain (2.9.30)](MEASUREMENTS.md#no-go-strong-evidence) | dev-only |
+| Balance culling by object cost | [Scene] CostWeights, CostWeightsSanity; [Suite] BenchCostWeights | app 1 | Partition weights from measured per-object costs, so collect chunks balance. | manifest | yes | [shipped (2.9.30): +2.75 % fps](MEASUREMENTS.md#shipped-go) | shipped |
+| Tight shadow casters | [Shadow] TightCasters, DebugInvert, MarginFrac, MarginMin, FloorY; [Suite] BenchShadow | 0 | Culls cascade casters whose shadow cannot reach a visible receiver. | fixed (collect volumes, `scene_layout.h`) | conditional | [peer: rejected (2.9.30)](MEASUREMENTS.md#no-go-strong-evidence) | dev-only |
+| Fine timer resolution | [Scene] FineTimerResolution; [Suite] BenchTimerRes | 0 | NtSetTimerResolution 0.5 ms for DCS. | independent | yes | [peer: no gain (2.9.30)](MEASUREMENTS.md#no-go-strong-evidence) | dev-only |
+| Three views | [Views] ThreeViews, ThreeViewsStripNdc, ThreeViewsIsolate, ThreeViewsKey; [Suite] ThreeViewsTiming | 0 | Right periphery drawn as an outer strip only; Quad Views fills the rest from the left view (Quad Views 0020/0029). | fixed (as the core) + d3d11 (terrain constant buffer by size) | conditional | [closed by the pilot 2026-12-03: GPU -0.7..-1.4 ms, artefacts](MEASUREMENTS.md#not-resolved--parked--invalid) | dev-only |
+| Scene-cut reset | [Perception] SceneCutReset | 1 | Resets Quad Views' temporal history on camera cuts. | independent (Quad Views export) | yes | - | shipped |
+
+### G-buffer and model
+
+| Lever (UI name) | Keys | Default | What it does | Finds DCS | 2.9.33 | Verdict | Status |
+|---|---|---|---|---|---|---|---|
+| Multi-threaded G-buffer | [Model] GBufferRecorder, GBufferRecorderScope, GBufferRecorderWaitUs, GBufferRecorderIsland, GBufferRecorderMaxSegments, GBufferRecorderHelpers, GBufferRecorderCockpit, GBufferRecorderByOrdinal, GBufferRecorderRedo, GBufferRecorderSwapAhead; [Suite] BenchGBufferRecorder, BenchGBufferRecorderCockpit, GBufferRecVerify, GBufferRecVerifySec, GBufferRecVerifyStride, GBufferRecVerifyDump, GBufferRecVerifyDumpAll, GBufferRecVerifyLive, GBufferRecVerifyNoLatch, GBufferRecStateDump | app 1 | Records G-buffer pass draws into deferred command lists on worker threads, runs them on the render thread. | manifest | yes | [shipped 2026-10-10 (2.9.30): +21.7 / +23.7 % fps, exact; cockpit recorder GO 2026-12-03: RT -0.155 ms](MEASUREMENTS.md#shipped-go) | shipped |
+| G-buffer batching | [Model] GBufferBatching; [Suite] GBufferInstCompile, GBufferInstVerify, BenchGBufferInst | 0 | Instanced G-buffer draws through compiled model VS variants. | manifest | yes | [peer: exact, no gain (2.9.30)](MEASUREMENTS.md#no-go-strong-evidence) | dev-only |
+| Multi-threading without driver support | [Model] RecordersEmulatedLists | auto: app 1 only on PCs without driver command lists | Runs both recorders on the D3D11 runtime's emulated command lists (AMD, Intel). | d3d11 | yes | - | shipped |
+| Prepare shaders in the main menu; Shader compile threads | [Model] ShaderCacheDir, ShaderCachePrewarm, ShaderCompileWorkers | app: the app's state folder; 1; 0 (auto) | Disk cache and main-menu prewarm of the compiled instanced VS variants. | independent | yes | - | shipped |
+| GPU-bound governor | [Governor] Enabled, GpuBusyPct, RenderIdlePct, CpuBusyPct, GpuFreePct, GpuFullPct, WindowSec, NeedSec, MinDwellSec, MinGainPct, TrialSec, RecheckSec, RevertBackoffSec, CadenceGpuPct, CadenceFreePct, CadenceRenderPct, CadenceReachPct | 1 | Steps the recorders' extra GPU work down while GPU-bound; keeps a step only when fps rises. | independent | yes | - | shipped |
+| Pass flush | [Model] PassFlush; [Suite] BenchPassFlush, BenchPassFlushMask | 0 | Flush mask per pass at xrBeginFrame. | manifest | yes | [peer: rejected 2026-10-10: fps -10.2 %](MEASUREMENTS.md#no-go-strong-evidence) | dev-only |
+| SRV tail trim | [Model] SrvTailTrim; [Suite] SrvTailTrimVerify, SrvTailTrimVerifySec, BenchSrvTailTrim, SrvSpanCount | 0 | Drops identical setShaderResources tails. | manifest | yes | [NOT RESOLVED 2026-12-10 (2.9.33): the suite did not run](MEASUREMENTS.md#no-go-weak-reopen-candidates) | dev-only |
+| Parallel upload | [Model] ParallelUpload; [Suite] BenchParallelUpload | 0 | Structured-buffer uploads on helper threads. | manifest | yes | [peer: rejected 2026-10-09: fps -11.3 %](MEASUREMENTS.md#no-go-strong-evidence) | dev-only |
+| Frame memory per thread | [Model] FrameHeapSlabs; [Suite] BenchFrameHeap | app 1 | Per-thread slabs for TFrameMemoryHeap; also the frame-heap generation the recorders check. | manifest | yes | [shipped (2.9.30): +1.53 % fps](MEASUREMENTS.md#shipped-go) | shipped |
+| Model data allocator | [Model] AllocSlabs, SlabBytes; [Suite] BenchAllocSlabs | app 1 | Per-thread slabs for NGModel's instance-data allocator. | manifest | yes | - | shipped |
+| Lock-free statistics counter | [Model] PlainTriangleCounter; [Suite] BenchTriPlain | app 1 | Removes the lock prefix of the triangle counter add (a 1-byte grant). | manifest | yes | [shipped (2.9.30): with the CB skip +3.6 % fps](MEASUREMENTS.md#shipped-go) | shipped |
+| Direct upload | [Model] DirectUpload; [Suite] DirectUploadCount, DirectUploadVerify, BenchDirectUpload | 0 | Per-frame model page upload straight into the mapped buffer. | fixed (NGModel, dx11backend RVAs) | conditional | [peer: exact, no gain (2.9.30)](MEASUREMENTS.md#no-go-strong-evidence) | dev-only |
+| Focus twin | [Model] FocusTwin, FocusTwinInstancer; [Suite] FocusTwinAuditEvery, FocusTwinChunk, FocusTwinEarlyStop, FocusTwinIsland, FocusTwinPatches, FocusTwinPredTol, FocusTwinShadow, FocusTwinTapBaseline, FocusTwinTrust, FocusTwinVerify | 0 | Focus views reuse the periphery's terrain and instancer items. | fixed (edterrainGraphics41, Visualizer RVAs) | conditional | [shelved 2026-11-11 (2.9.31): never engages, tee 0.85 ms/frame](MEASUREMENTS.md#no-go-strong-evidence) | dev-only |
+| Small GPU bundle | [Model] SmallGpuBundle; [Suite] GpuBundleTiming, GpuBundlePairs | 0 | Every built small exact GPU item at once, for measuring. | d3d11 | yes | - | diagnostic |
+
+### Shadows
+
+| Lever (UI name) | Keys | Default | What it does | Finds DCS | 2.9.33 | Verdict | Status |
+|---|---|---|---|---|---|---|---|
+| Multi-threaded shadows | [Model] ShadowRecorder, ShadowRecorderScope, ShadowRecorderWaitUs, ShadowRecorderPriority, ShadowRecorderSplit, ShadowRecorderHelpers, ShadowRecorderInstancing, ShadowRecorderNest; [Suite] ShadowRecVerify, ShadowRecVerifySec, BenchShadowRecorder | app 1; helpers app 3 (1 on 8 logical cores or fewer) | Records cascade shadow passes into command lists on worker threads. | manifest | yes | [shipped 2026-10-09 (2.9.30): +3..+5 % fps, exact](MEASUREMENTS.md#shipped-go) | shipped |
+| Shadow caster instancing (instancing, batching, planner) | [Model] ShadowInstancing, ShadowBatching, ShadowPlanAsync, ShadowPlanWaitUs; [Suite] ShadowInstCompile, ShadowInstVerify, BenchShadowInst, BenchShadowPlanAsync | app 1 (one switch drives five keys) | Compiles instanced shadow VS variants and draws matching casters together; plans batches on planner threads. | manifest | yes | [shipped (2.9.30): exact, motion frame -3.7 %](MEASUREMENTS.md#shipped-go) | shipped |
+| Shadow caster instancing (texture skip) | [Model] ShadowTextureSkip; [Suite] BenchShadowTex | app 1 | Skips texture binds the shadow shaders never read. | manifest | yes | [shipped (2.9.30): 97.5 % of shadow texture sets skipped](MEASUREMENTS.md#shipped-go) | shipped |
+| Shadow caster instancing (big pages) | [Model] BigModelPages, BigPageBytes; [Suite] BenchBigPages | app 1; 4 MiB | Larger NGModel allocator pages. | manifest | yes | - | shipped |
+| Cache distant shadows | [Shadows] CascadeCache, CascadeCacheMask, CascadeCacheMaxAge, CascadeCacheMarginPct, CascadeCacheVerify; [Suite] CascadeCacheTiming | 0 | Reuses far cascades' static depth for up to MaxAge frames. | manifest | yes | [NO-GO 2026-12-06 (2.9.32): +0.03..+0.08 ms GPU, reuse 5 %](MEASUREMENTS.md#no-go-strong-evidence) | shipped (option, off) |
+| Empty bucket skip | [RtMeasure] EmptySkip, EmptySkip2; [Dev] EmptySkipResearch | 0 | Skips cascade instancer draws proven empty. | fixed (InstanceManager2 vtable, code checks) | conditional | [EmptySkip2 INVALID 2026-12-08: inert; D3D-call skip NO-GO 2026-12-06](MEASUREMENTS.md#no-go-weak-reopen-candidates) | dev-only |
+
+### Trees and billboards
+
+| Lever (UI name) | Keys | Default | What it does | Finds DCS | 2.9.33 | Verdict | Status |
+|---|---|---|---|---|---|---|---|
+| Faster distant trees | [D3D] BillboardVbSpread, BillboardVbSpreadPasses, BillboardVbSpreadTimePasses, BillboardVbSpreadTiming, BillboardVbSpreadLogSec, BillboardVbSpreadBlock | app 256; passes 5 | Rebinds the SpeedTree billboard vertex buffer to a stride-256 copy (L2 spread), in the G-buffer and flat shadow passes. | d3d11 (draw shape, pass) | yes | [GO 2026-12-06 (2.9.32): flat shadows GPU -0.37 ms](MEASUREMENTS.md#shipped-go) | shipped |
+| Packed distant trees | [D3D] BillboardPack | app 272 (K16 + flat shadows, NVIDIA only) | Draws 16 billboards per instance with DCS's VS patched; a self-check turns it off on a mismatch. | d3d11 (VS identified by stream-output compare) | yes | [GO 2026-12-06 (2.9.32): flat pass -0.15 ms; set v2 GO 2026-12-10 (2.9.33)](MEASUREMENTS.md#shipped-go) | shipped |
+| VB pin at creation | [D3D] BillboardPinAtCreation | 0 | Billboard VBs get a fast address at CreateBuffer; the spread hook steps aside. | d3d11 | yes | [GO 2026-12-09 (2.9.32): FI -0.50 ms, 12/12 pairs](MEASUREMENTS.md#shipped-go) | dev-only |
+| Prefilter size cache | [D3D] BillboardPrefilterCache | 0 | A 4-way prefilter cache (RtLeanOff bit 32768 holds the base cache off). | d3d11 | yes | [PASS non-inferior 2026-12-09 (2.9.32): FI -0.08 ms](MEASUREMENTS.md#shipped-go) | dev-only |
+| Trees by limit | [D3D] TreesByLimit, TreesByLimitGpuMs, TreesByLimitRtMs, TreesByLimitMarginMs, TreesByLimitSec, TreesByLimitDwellSec, TreesByLimitRenderPct, TreesByLimitPinnedGpuMs, TreesByLimitPinnedRtMs, TreesByLimitPinnedMarginMs | 0 | Turns the tree levers to stock while the render thread limits and the GPU has room. | independent | yes | [GO 2026-12-09 (2.9.32): FI -0.09 ms; gate A/B NOT RESOLVED 2026-12-10 (2.9.33)](MEASUREMENTS.md#shipped-go) | dev-only |
+
+### D3D11 call path and exact render-thread levers
+
+| Lever (UI name) | Keys | Default | What it does | Finds DCS | 2.9.33 | Verdict | Status |
+|---|---|---|---|---|---|---|---|
+| Redundant state filter | [D3D] SplitFilter, SplitFilterOps; [Suite] SplitFilterVerify, BenchSplitFilter | app 1 | Filters redundant state calls in DCS's FX apply and draw; carries the hooks ChainFast and ShaderFast use. | manifest | yes | [net INVALID x3 2026-12-10 (2.9.33); own cost 0.33 ms](MEASUREMENTS.md#not-resolved--parked--invalid) | shipped |
+| Proxy guard | [D3D] ProxyGuard | 1 | Leaves the split filter stock under a device proxy (ReShade). | independent | yes | - | shipped |
+| Faster terrain and shader paths | [D3D] ChainFast, ShaderFast; [Suite] ChainFastTiming, ChainFastVerify, ShaderFastTiming, ShaderFastVerify, ChainCensusSec, ChainDeriveCensus, ChainDeriveCensusMB | 7 and 3 (app 0 and 0 when off) | Shorter culling compute chains; wider grids for single-SM kernels. Exact. | d3d11 (kernels identified by output) | yes | [2026-10-16 (2.9.30): ChainFast -0.42 ms, ShaderFast -0.23 ms](MEASUREMENTS.md#shipped-go) | shipped |
+| Faster object culling | [ChainFast] AsubGpuGrid, AsubGpuGridTiming, AsubGpuGridVerifySec, AsubGpuGridLogSec, AsubGpuGridBlock | app 1 | addsubobjects dispatched indirect with a GPU-sized grid; a verify every 300 s turns it off on a mismatch. | d3d11 (by output) | yes | [GO 2026-12-03 (2.9.32): frame -0.4..-1.1 ms, exact](MEASUREMENTS.md#shipped-go) | shipped |
+| Skip unused effects | [D3D] EarlyShaders; [Suite] EarlyShaderCensus | app 3 | Skips SSAO water work (bit 0) and idle hot-air passes (bit 1) when nothing drew. | d3d11 (by output, pass names) | yes | - | shipped |
+| Pass info cache | [D3D] PassInfoCache; [Suite] PassInfoCacheVerify | app 1 | One per-pass record lookup. | d3d11 | yes | [kept exact 2026-12-07; gain not resolved](MEASUREMENTS.md#shipped-go) | shipped |
+| Render-thread lean levers | [D3D] RtLeanOff | 512 | A/B mask over 16 exact render-thread levers (prefetch, caches, single-writer counters, mask replay reuse, log kick); a set bit holds one off. 512 holds the off-thread command-list release off. | d3d11 / independent | yes | [GO 2026-12-06 (2.9.32): recorder probe memo RT -2.73 ms](MEASUREMENTS.md#shipped-go) | shipped |
+| Small exact masters | [D3D] SmallExactOff, SmallExact2Off, SmallRt2Timing, SmallExactLogSec, SmallExactBlock | 0 | A/B switches that hold every small exact lever off, and their timers. | independent | yes | - | diagnostic |
+| Skip duplicate effect data | [Effects] SkipSameConstantBuffer; [Suite] BenchCbSkip | app 1 | Skips re-setting the same FX constant buffer. | manifest | yes | [shipped (2.9.30): with the counter +3.6 % fps](MEASUREMENTS.md#shipped-go) | shipped |
+| Constant upload skip | [Effects] SkipSameConstantUpload; [Suite] BenchCbUpload | 0 | Skips identical constant buffer uploads. | manifest | yes | [peer: rejected (2.9.30): 2 % repeats](MEASUREMENTS.md#no-go-strong-evidence) | dev-only |
+| Skip duplicate texture requests | [Texture] StreamDedupe; [Suite] BenchTexDedupe, BenchTexTable | app 1 | Dedupes repeated texture streaming requests. | manifest | yes | - | shipped |
+| Streaming timer cache | [Timing] ShaderTimeCache, CacheUs; [Suite] BenchTimer | app 1; 1000 us | Caches dx11backend's per-draw ED_get_time. | own resolver (import slot by name) | yes | - | shipped |
+| Task queue clock cache | [Timing] TaskQueueClock | app 1 (needs the timer cache) | SyncTaskQueue::proceed's clock reads use the cache. | manifest | yes | [shipped (2.9.30): frame-start drain 2.9 to 1.6 ms](MEASUREMENTS.md#shipped-go) | shipped |
+| FX apply skip | [D3D] FxApplySkip, FxApplySkipVerify, FxApplySkipVerifyEvery, FxApplySkipLogSec; [Suite] BenchFxApplySkip, FxApplyCount | 0 | Lean FX Apply on identical repeats. | fixed (dx11backend RVAs + masked hash) | conditional | [NO-GO 2026-11-11 (2.9.31): check 1.1-1.3 ms](MEASUREMENTS.md#no-go-strong-evidence) | dev-only |
+| D3D filter and meter | [D3D] Filter, Meter; [Suite] BenchFilter | 0 | The old redundant-state filter and its counter. | d3d11 | yes | [peer: rejected (2.9.30): -3..-5 %](MEASUREMENTS.md#no-go-strong-evidence) | dev-only |
+| Submit thread | [D3D] SubmitThread, SubmitThreadLogSec, SubmitThreadPause, MtLockBench | 0 | D3D11 submission on its own thread (prototype); MtLockBench times the context lock. | manifest (Visualizer OpenXR deps) + d3d11 | yes | [NO-GO at FG off 2026-12-09 (2.9.32): FI +0.44 ms; mtlock NO CHANGE 2026-12-10 (2.9.33)](MEASUREMENTS.md#no-go-strong-evidence) | dev-only |
+
+### Threads, timing and OS
+
+| Lever (UI name) | Keys | Default | What it does | Finds DCS | 2.9.33 | Verdict | Status |
+|---|---|---|---|---|---|---|---|
+| Worker placement | [Threads] WorkerPlacement, PlaceRecheckSec, PlaceRecheckMode | 2 | Moves the module's threads off DCS's render core. | independent | yes | - | shipped |
+| Thread census | [Threads] Census, CensusSec; [Suite] RunnableThreads, RunnableThreadsSec, RunnableThreadsEvery | 0 | Per-thread CPU and affinity lines. | independent | yes | - | diagnostic |
+| Patch mode | [General] PatchMode | 1 | Code-site writes without a system-wide thread snapshot. | independent | yes | - | shipped |
+| Async log | [Log] Async | 1 | DCS threads' log lines go through an async ring. | independent | yes | - | shipped |
+| Low-power pacer (engine module) | [General] LowPowerPacer, LowPowerPacerTimeoutUs; [Suite] BenchPacer | 0 | Replaces Visualizer's pacer spin with a wait. dcs-cpu-opt has its own pacer (below). | manifest | yes | [peer: parked (2.9.30): fps -0.74 +-1.61](MEASUREMENTS.md#no-go-strong-evidence) | dev-only |
+| Terrain prefetch fix | [Prefetch] Mode, WindowMs, TableBits, SpinCap; [Suite] BenchPrefetch, BenchPrefetchTableBits | app skip; 5000; 20; 600 | Skips repeated PrefetchVirtualMemory ranges from terrain threads (Observe only counts). | independent | yes | [on since 0.5.5: 94.9 % calls skipped; SpinCap 2026-11-23: RT -7.5 %](MEASUREMENTS.md#shipped-go) | shipped |
+| Render-thread isolation | [Suite] BenchIsolation | - | Reserves a core for the render thread (bench variant only). | independent | yes | [peer: no gain (2.9.30)](MEASUREMENTS.md#no-go-strong-evidence) | diagnostic |
+
+### Terrain and water
+
+| Lever (UI name) | Keys | Default | What it does | Finds DCS | 2.9.33 | Verdict | Status |
+|---|---|---|---|---|---|---|---|
+| Skip hidden water | [Water] SkipHiddenWater, NoSubmitProbe; [Suite] WaterSkipTiming, WaterSkipTimingFrames | 0 (app 3 when on) | Water mask, refraction and water passes skipped in views with no water (3 = no-submit). | d3d11 (pass names, GPU predicate) | yes | [correctness PASS 2026-12-06 (2.9.32); usefulness not measured with a real head](MEASUREMENTS.md#not-resolved--parked--invalid) | shipped (option, off) |
+| Peripheral LOD scale | [Model] PeripheralLodScale; [Suite] PeriphLodTiming, PeriphLodImage, BenchPeripheralLod | 0 | Lossy: periphery instancer LOD factors times a percent. | manifest | yes | [peer: no-go 2026-10-11 (2.9.30): PSNR 27-30](MEASUREMENTS.md#no-go-strong-evidence) | dev-only |
+
+### Colour and visual realism
+
+| Lever (UI name) | Keys | Default | What it does | Finds DCS | 2.9.33 | Verdict | Status |
+|---|---|---|---|---|---|---|---|
+| Color mode; Panel color correction; Color mode key | [Color] Mode, PanelGamut, ModeKey, ArmRepair, GlareHalfAlloc, Timing | Off; 0; 0:0 | Swaps DCS's tone-map pixel shader per view: Fix (black level, eye match) or Enhanced (filmic, adaptation). | d3d11 (tone-map pass, bound-state check) | yes | R47 colour checks pass (2.9.30); glare half allocation FAIL on hardware 2026-12-08 | shipped (option, off) |
+| Fine-tune Fix | [ColorFix] ExposureEV, NightEV, Saturation, Warmth, AdaptBright, AdaptDark | 0, 0, 1, 0, 0, 0 | Brightness, night brightness, saturation, golden-hour warmth, eye adaptation for Fix. | d3d11 | yes | - | shipped |
+| Fine-tune Enhanced, Night vision, Light glare | [ColorEnhanced] ExposureEV, NightEV, Saturation, Warmth, AdaptBright, AdaptDark, NightVision, NightVisionStrength, NightVisionBlue, NightVisionBlur, NightVisionScotopic, NightVisionPhotopic, Glare, GlareStrength, GlareThresholdEV, GlareRadius, GlareStreak | 0, 0, 1.15, 0.35, 0.4, 1.5; night vision on; glare on | Enhanced tuning; scotopic colour loss in the dark; halo on bright lights. | d3d11 | yes | - | shipped |
+| Tone curve tuning (not written) | [ColorFix] and [ColorEnhanced] EqualizeEc, NightFloor, NightGate, Slope, Toe, Shoulder, WhiteClip, HueKeep, HueShadow, ChromaNorm, WhiteStart, GamutKeepSat, DarkDesat, DarkDesatDay, Dither, MeterFocus, GlareDebug, SrgbMatch | module defaults | The tone curve's own parameters; hand edits only. | d3d11 | yes | - | dev-only |
+| Check-bound cache | [Color] CheckBoundCache; [Suite] CheckBoundCacheVerify | app 1 with Visual realism or the symbology layer | Caches the tone-map draw's bound-state verdict. | d3d11 | yes | [kept exact 2026-12-07](MEASUREMENTS.md#shipped-go) | shipped |
+| Colour probes | [Color] ToneProbe, ToneProbeHdr, ToneProbeViews, SwapProbe | 0 | Tone and swap diagnostics. | d3d11 | yes | - | diagnostic |
+| Night tone | [Night] NightTone, NightExposureFloor, NightToe, NightExposureEV, NightGate | 0 | Darkens DCS's exposure at night (research R37). | own resolver (GraphicsCore exports, in-function scan) | yes | - | dev-only |
+| Eye-focus blur | [VrFx] GazeDof, GazeDofStrength, GazeDofMaxArcmin, GazeDofSaccadeRelease, GazeDofSettleMs, GazeDofFadeInMs, GazeDofToleranceD, GazeDofFoveaGuardDeg, GazeDofPupilMm | off | Depth of field around the gaze distance (eye tracking). | d3d11 | yes | - | shipped (option, off) |
+| G-force vision effects | [VrFx] GVision, GVisionStrength, GVisionMode, GVisionTolerance, GVisionRedout, GVisionUseGaze | off | Grey-out, tunnel vision, blackout and red-out under G (G from the Lua export). | d3d11 | yes | - | shipped (option, off) |
+
+### DLSS (DCS's own)
+
+| Lever (UI name) | Keys | Default | What it does | Finds DCS | 2.9.33 | Verdict | Status |
+|---|---|---|---|---|---|---|---|
+| Periphery DLSS preset; Focus DLSS preset | [DLSS] PeripheryPreset, FocusPreset, IgnoreDriverPreset | off | DLSS preset of their own for the periphery and the focus; the driver's forced preset is hidden (pupil shift layer's DRS filter). Next mission. | own resolver (NGX, NVAPI exports) | yes | - | shipped (option, off) |
+| Canopy frame and aircraft trails | [DLSS] EdgeRepair, EdgeRepairFrames, EdgeRepairStrength, EdgeRepairDepthRatio, EdgeRepairFlatFrames, EdgeRepairLights, EdgeRepairLightMask, EdgeRepairInject, EdgeRepairInjectReach, EdgeRepairLowLight, EdgeRepairLowLightLevel, EdgeRepairParkAfter | app 1 with DLSS improvements; low light only (EdgeRepairLowLight 1) | Fills what a nearer object just uncovered from the current frame after DLSS; parks its textures by day. | own resolver + d3d11 | yes | [parking GO 2026-12-10 (2.9.33): 80 MB per view freed](MEASUREMENTS.md#shipped-go) | shipped (option, off) |
+| Light and afterburner trails | [DLSS] EdgeRepairLightMotion | app 1 with DLSS improvements | Lights and flames move with their aircraft. | d3d11 | yes | - | shipped (option, off) |
+| Wing vapour trails | [DLSS] EdgeRepairParticles | app 25 with DLSS improvements | Vapour and LERX vortices move with their aircraft. | d3d11 | yes | - | shipped (option, off) |
+| Cockpit glass trails | [DLSS] EdgeRepairGlass | app 10 with DLSS improvements | Canopy and HUD glass edges move with the cockpit. | d3d11 | yes | - | shipped (option, off) |
+| DLSS auto exposure | [DLSS] ForceAutoExposure | app 1 with DLSS improvements | DLSS works out the exposure itself (next mission). | own resolver | yes | - | shipped (option, off) |
+| Release idle DLSS sets | [DLSS] ReleaseIdleSets, ReleaseAfterEvals | 0 | Releases DLSS features DCS never evaluates again. Never written since 0.7. | own resolver | yes | released nothing on 2.9.31 | dev-only |
+| DLSS instrument and replay A/B | [DLSS] Instrument, ReplayLegacy, ReplayVerify | 0 | Feature-lifetime counters; mask replay A/B and verify. | own resolver / d3d11 | yes | [mask replay exact 2026-12-07: 0 differences](MEASUREMENTS.md#shipped-go) | diagnostic |
+
+### Perception and frame generation exports
+
+| Lever (UI name) | Keys | Default | What it does | Finds DCS | 2.9.33 | Verdict | Status |
+|---|---|---|---|---|---|---|---|
+| Perception-only mode | [General] PerceptionOnly | app 1 when Engine Optimizations are off | Installs only the perception features (depth, masks, symbology, DLSS fixes, colour). | own resolver (DX11Renderer exports) | yes | - | shipped |
+| Fixation depth (Depth boost) | [Perception] FixationDepth, DepthGrid, FixationDepthVerify, FixationDepthDump, FixationDepthTestGaze | app 1 with Depth boost | Publishes the scene depth around the gaze (`Local\DcsVrFixationDepth_v1`). | d3d11 (pass names) + own resolver | yes | - | shipped (option, off) |
+| Off near the ground | [Perception] AltitudeExport | app 1 with the altitude gate | Ownship height above ground from the Lua hook (`Local\DcsVrAltitude_v1`). | independent (Lua) | yes | - | shipped (option, off) |
+| Far depth export | [Perception] FarDepthExport, FarDepthExportSlots, FarDepthLogProj, FarDepthPreOverlay, FarDepthPostOverlay, FarDepthCoverageMode, FarDepthOverlayMask, FarDepthMaskPostInPlace, FarDepthOverlayTrace | app 1 with Far depth; slots 1 | The focus views' depth and colour for Quad Views' Far depth. | d3d11 + own resolver | yes | [PILOT CHECK 2026-12-10 (2.9.33)](MEASUREMENTS.md#not-resolved--parked--invalid) | shipped (option, off) |
+| Cockpit mask export | [Perception] CockpitMaskExport, CockpitMaskDivisor, CockpitMaskViews, CockpitMaskNearM, CockpitMaskDilate, CockpitMaskDump, CockpitMaskLog | app 1 with frame generation | Per-view cockpit coverage mask, only while OFXR reads it (heartbeat). | manifest (degrades to a late commit when not verified) | yes | [R65/R66 live PASS (2.9.30)](MEASUREMENTS.md#shipped-go) | shipped |
+| Cockpit depth export | [Perception] CockpitDepthExport, CockpitDepthDump | app 1 with frame generation | The mask's depth companion. | manifest | yes | [R69 live-checked (2.9.30)](MEASUREMENTS.md#shipped-go) | shipped |
+| Cockpit motion export | [Perception] CockpitMotionExport, CockpitMotionClass, CockpitMotionFocus, CockpitMotionDepth, CockpitMotionDump; [Dev] CockpitMotionFocusAssumeJitterFree | app 1 with frame generation; focus and depth only with their research fields | DCS's motion vectors, class, focus-view vectors and depth plane for OFXR. | manifest | yes | [R70 live-checked; R100 no smear (2.9.30)](MEASUREMENTS.md#shipped-go) | shipped |
+| FG fixture dump | [Perception] CockpitFgDump | 0 | N frames of vectors, class, depth and colour for test fixtures. | d3d11 | yes | - | diagnostic |
+| Sharp HUD; helmet symbology layer | [Perception] SymbologyExport, SymbologyAlpha, SymbologyHelmetOnly, SymbologyTrace, SymbologyTraceViews, SymbologyTraceSegments, SymbologyTraceTone, SymbologyTraceEffects; [Dev] SymbologyPublishAlways | app 1 with frame generation in VR; helmet only (app 1) unless Sharp HUD | HUD and helmet symbols as their own layer, taken out before synthesis and put back. | manifest + fixed (`ovl_cpu.h` build table) | conditional | R96 exact live, alpha unusable (2.9.30) | shipped |
+| Dual camera (Depth boost) | [Perception] CockpitTrueIpd, CockpitTrueIpdLighting, CockpitTrueIpdForward, CockpitTrueIpdHelmet, CockpitTrueIpdOverlays, CockpitTrueIpdOverlayMvp, CockpitTrueIpdOverlayPath, CockpitTrueIpdOverlayRestore, CockpitTrueIpdToggle, CockpitTrueIpdLog, CockpitTrueIpdPrevLog, CockpitTrueIpdFrameDump, CockpitTrueIpdFrameDumpViews, CockpitTrueIpdMvpDump, CockpitTrueIpdTestShiftMm | app 1 with Depth boost; overlay path cpu | Cockpit, its lighting and displays at the true eye distance while the world renders boosted. | manifest + own resolver; overlay CPU path fixed (`ovl_cpu.h`) | conditional | shipped 0.5.9 | shipped (option, off) |
+| Own aircraft at true depth | [Perception] CockpitTrueIpdOwnship, CockpitTrueIpdOwnshipOneRead | app 2 and 1 with Depth boost | The own aircraft's exterior model at the true eye. | own resolver (RTTI) + manifest | yes | - | shipped |
+| IPD dormancy | [Perception] CockpitIpdDormant; [D3D] CockpitIpdLearnSparse | 1; 0 | Skips the dual camera's work at boost scale 1; a sparser overlay learner. | independent | yes | [merged 2026-10-22: ~9-11 us](MEASUREMENTS.md#shipped-go) | shipped; sparse learner dev-only |
+| Perception contract tick | none | always | Perception shared memory (boost out, pupil FOV) and edObjects reads. | own resolver (edObjects export) | yes | - | shipped |
+
+### Diagnostics, suite and infrastructure
+
+| Lever (UI name) | Keys | Default | What it does | Finds DCS | 2.9.33 | Verdict | Status |
+|---|---|---|---|---|---|---|---|
+| Engine Optimizations key | [Hotkeys] Toggle | app 122:6 (Alt+Shift+F11) | All measured optimizations off and on in flight. | independent | yes | - | shipped |
+| In-flight toggle beeps | [General] Beeps | app 1 | One beep off, two on. | independent | yes | - | shipped |
+| Developer keys | [Hotkeys] DeveloperKeys | 0 | Ctrl+Alt F8-F12, PgUp, PgDn. | independent | yes | - | dev-only |
+| Keep measurement hooks active | [General] Diagnostics; [Log] Census, CostTiming | 0 | Installs the timing and counter hooks outside the suite. | own resolver; model timing manifest; task timing fixed | conditional | - | dev-only |
+| Log cadence | [Log] StatsIntervalSec, DumpViews, RecorderDetail, PerfIntervalSec, VramIntervalSec, ReloadFrameTimes | 10, 0, 0, 10, 60, 0 | The module's log lines. | independent | yes | [recorder probe repeats closed 2026-12-06](MEASUREMENTS.md#no-go-strong-evidence) | shipped |
+| Live reload | none | always | The ini is re-read every second; an engine key change resets the kill switch. | independent | yes | R143 joint test PASS | shipped |
+| Developer mode; payload; settings file | [Dev] PayloadPath, IniPath | empty | A hot-reloaded test payload and a replacement ini. | independent | yes | - | dev-only |
+| DXGI trim | [Dev] TrimAfterFlySec | 0 | One IDXGIDevice3::Trim after N seconds of flight. | d3d11 | yes | [KILL 2026-12-09 (2.9.32): 0 MB freed](MEASUREMENTS.md#no-go-strong-evidence) | dev-only |
+| Frame timeline | [Perf] FrameTimeline, TimelineSec, PoseProbe, EventLog | 0 | Per-frame timeline, pose probe and events. | manifest | yes | - | diagnostic |
+| Black box | [Diag] BlackBox, BlackBoxSec, BlackBoxGpuEvery | 0 | Per-pass render-thread and GPU ms, cadence. | own resolver / d3d11 | yes | [ship-on KILL 2026-12-08 (2.9.32): 72.7 us/frame](MEASUREMENTS.md#no-go-strong-evidence) | diagnostic |
+| Terrain items | [Diag] TerrainItems, TerrainItemsSec, TerrainItemsEmptyEvery | 0 | Terrain item cost per class and view. | stamp (edterrainGraphics41 2.9.32) | no | - | diagnostic |
+| Terrain phases | [Diag] TerrainPhases, TerrainPhasesSec | 0 | DCS's own terrain phase timers. | stamp (edterrainGraphics41 2.9.32) | no | - | diagnostic |
+| Frame marks | [Diag] FrameMarks | 0 | ETW frame events (2 adds a TSV). | independent | yes | - | diagnostic |
+| Shader catalog | [Diag] ShaderCatalog, ShaderCatalogDir | 0 | Writes every shader DCS creates. | d3d11 | yes | - | diagnostic |
+| Frame contract | [Contract] Enable, LogSec, LuaCrossCheck | 0 | Frame contract taps and shared block (OFXR `frame_contract` reads it). | own resolver (World.dll export) + Lua | yes | - | diagnostic |
+| A/B benchmark and test suite | [Bench] Blocks, BlockSec, SettleSec, AutoStartSec, ThreadsB; [Suite] Quick, BenchEngine, BenchMicro, Label, SelfTest, Profile, MotionCounters, BenchCull, BenchTimer, BenchPartition, BenchIsolation, BenchThreads, BenchTimerRes, BenchFilter, BenchShadow, BenchAllocSlabs, BenchCostWeights, BenchCbUpload, BenchPacer, BenchFrameHeap, BenchShadowInst, BenchBigPages, BenchShadowTex, BenchTexTable, BenchGBufferInst, BenchParallelUpload, BenchShadowPlanAsync, BenchDirectUpload, BenchShadowRecorder, BenchGBufferRecorder, BenchPassFlush, BenchPassFlushMask, BenchSrvTailTrim, BenchSplitFilter, BenchTexDedupe, BenchCbSkip, BenchTriPlain, BenchPrefetch | 24 blocks of 5 s; quick 1, engine 1 | Ctrl+Alt+F11 or `run_suite.flag`: optimizations OFF against ON in blocks, `report_*.txt` and `bench_*.csv`. | per lever | yes | - | shipped (on demand) |
+| Frame-block A/B | [Bench] FrameAb, FrameAbLever, FrameAbMask, FrameAbFrames, FrameAbGuard, FrameAbPassMs, FrameAbLogSec, PassMs | 0 | Alternates one lever every N frames. | independent | yes | [A/A PASS x2 2026-12-07](MEASUREMENTS.md#not-resolved--parked--invalid) | diagnostic |
+| Profiler | [Profile] Seconds, Threads, PeriodMs; [Suite] Profile | 20 s | In-process sampling profiler. | independent (.pdata) | yes | - | diagnostic |
+| Render-thread probes | [RtMeasure] LightDiag, EmptyOracle, EmptyOracleEvery, EmptyOracleDump, EmptyIndirect, EmptyIndirectEvery, TerrainRt, LogSec, Block | 0 | Read-only render-thread measurements. | EmptyOracle and TerrainRt fixed; the rest d3d11 | conditional | - | diagnostic |
+| Suite counters on fixed addresses | [Suite] JoinTailCount, Terrain, ForwardRecCount, ForwardSplit, FxApplyCount, DirectUploadCount, DirectUploadVerify, MotionProfile | 0 | Measure-only counters at recorded RVAs (checked by RTTI or code hash). | fixed | conditional | [JoinTailCount NOT RESOLVED 2026-12-10; ForwardSplit did not start 2026-12-03](MEASUREMENTS.md#no-go-weak-reopen-candidates) | diagnostic |
+| Suite counters on the manifest or D3D11 | [Suite] ShadowRecCount, GBufferRecCount, SrvSpanCount, GpuPassTiming, GpuPassStats, GapAttrib, GapAttribCalEvery, GapAttribDump, FrameStartGap, FrameStartGapSec, YawProfile, YawProfileStep, RotationProfile, RotationDegPerSec, RotationSeconds, VramCount, VramCountSec, VramCountCreates, GBufferTexCount, PeriphCensus, GeoOnlyProbe, PerEyePassCensus, PassTimelineSec | 0 | Measure-only counters and censuses. | manifest or d3d11 | yes | - | diagnostic |
+| Gap ablation | [GapDev] Enable | 0 | Draw-class ablation by `gap_plan.txt`. | d3d11 | yes | - | dev-only |
+| Test pose rig | [Suite] HoldYawDeg, HoldPitchDeg, HoldPose, PoseWallClock, PoseRotateDps, YawScan, MotionSweep, MotionTaxi, MotionSeconds | off (HoldYawDeg -1) | Synthetic head pose through Quad Views' xrLocateViews. | independent (Quad Views layer) | yes | - | diagnostic |
+| VRS probe | [Suite] VrsProbe, VrsProbeArms, VrsProbeImage, VrsProbeImageArms, VrsProbeImageWaitSec, VrsProbeInnerDeg, VrsProbePasses, VrsProbeRate, VrsProbeRepeats, VrsProbeRingDeg, VrsProbeSettleMs, VrsProbeStartDelay, VrsProbeViews | 0 | Variable-rate shading study, research builds only. | d3d11 | yes | [closed 2026-10-25 (2.9.30): lossy, PSNR ~28](MEASUREMENTS.md#no-go-strong-evidence) | dev-only |
+| Per-eye single pass | [Suite] PerEyeC2, PerEyeC4, PerEyeC5, PerEyeC7, PerEyeLogSec | 0 | Per-eye single-pass prototype parts. | d3d11 | yes | [parked 2026-11-19: frame +0.09 ms](MEASUREMENTS.md#no-go-strong-evidence) | dev-only |
+| Status word, part status, exit guard, module pin, disk prune | none | always | `DcsQvCull_Status`, the "status:" lines, shutdown fault guard, payload pin, output pruning. | independent | yes | - | shipped |
+| Cockpit space listening test | [AudioTest] Active, Seed, Trials, Level | absent | Written by `DcsVr.Cli audio-test` while the pilot's listening test runs; removed after. | independent | yes | - | diagnostic |
+
+---
+
+## dcs-cpu-opt (DcsCpuOpt.ini)
+
+`dcs_cpu_opt.dll` (`native/dcs-cpu-opt`), installed with or without Engine Optimizations. The app writes every key.
+
+| Lever (UI name) | Keys | Default | What it does | Finds DCS | 2.9.33 | Verdict | Status |
+|---|---|---|---|---|---|---|---|
+| Module switch | [DcsCpuOpt] Enabled | app 1 | Turns the module on; each part has its own key. | independent | yes | - | shipped |
+| Faster asset decompression | [DcsCpuOpt] ZlibInflateOpt | 0 | libdeflate in place of DCS's zlib inflate for supported streams; same output, per-stream fallback. | own resolver (the three zlib imports) | yes | - | shipped (option, off) |
+| Alternative terrain lookup | [DcsCpuOpt] TerrainLookupOpt | 0 (2 = measure only) | Replaces an edterrain4 lookup function with its own. | own resolver (unique signature, .pdata extent, masked hash, displacement targets; 2.9.32 also by PE identity) | yes | [KILL 2026-12-10 (2.9.33): +42 us per call slower](MEASUREMENTS.md#no-go-strong-evidence) | shipped (option, off) |
+| Faster ground vehicle routes | [DcsCpuOpt] TransportRouteOpt | 0 | Replaces Transport.dll's route search. | own resolver (as terrain) | yes | - | shipped (option, off) |
+| Low-power frame pacing (AMD) | [DcsCpuOpt] LowPowerPacer | 0 | MONITORX/MWAITX in Visualizer's frame wait loop. | own resolver (full wait-loop pattern) | yes | - | dev-only (AMD; shown while on) |
+| Reduce sound update frequency | [DcsCpuOpt] SoundCull | 0 (off while 3D audio is on) | Caps ed_sound updates at 60 Hz, checks distant silent sources less often. | stamp (ed_sound allowlist: 2.9.32 and 2.9.33) then a prologue check | conditional | - | shipped (option, off) |
+
+---
+
+## 3D headphone audio
+
+The `[Audio]` section of DcsQvCull.ini (`native/binaural/include/binaural_config.h`), read by the engine module's audio
+part; the DSP is `native/binaural`. Written only while 3D audio is on; every key applies in flight.
+
+| Lever (UI name) | Keys | Default | What it does | Finds DCS | 2.9.33 | Verdict | Status |
+|---|---|---|---|---|---|---|---|
+| Enable 3D headphone audio | [Audio] Binaural; [Hotkeys] AudioToggle | 0; Alt+Shift+F6 | HRTF rendering of DCS's mono 3D sounds; radio and intercom untouched. `toggle_audio.flag` switches it in flight. | own resolver (audio patterns, masked function hashes, call-target and mutex checks) | yes | HRTF live PASS (0.7.1) | shipped (option, off) |
+| HRTF profile; Head circumference | [Audio] Hrtf, HeadCircumferenceCm | default (SADIE II KU100); 57 cm | Generic or personal SOFA set; ITD from head size. | as above | yes | - | shipped |
+| Update head tracking between frames | [Audio] LateHeadTracking | 1 | Head pose at audio rate from the pupil shift layer (`[HeadPose] Publish`). | as above | yes | - | shipped |
+| Per-ear positioning for close sounds | [Audio] NearField | 1 | Near-field per-ear positioning. | as above | yes | - | shipped |
+| Maximum 3D sounds; 3D sound level; CPU budget | [Audio] MaxObjects, LevelTrimDb, CpuBudgetPercent | 48; 0 dB; 25 % | Limits and level; backs off under the CPU budget. | as above | yes | - | shipped |
+| Excluded contexts | [Audio] ExcludeContexts | none | Audio contexts kept on DCS's own panning (profile field only). | as above | yes | - | dev-only |
+| Sound log | [Audio] LogVoices | 0 | Per-source diagnostics. | as above | yes | - | shipped |
+| Cockpit space; Cockpit type; canopy | [Audio] CockpitSpace, CockpitSpaceFamily, CockpitSpaceCanopy; [Dev] AudioRoomNoMatch | 1 (Subtle); auto; 1 | Cockpit room acoustics, by aircraft family, less with the canopy open. | as above | yes | cockpit space live PASS 2026-11-26; listening test pending | shipped |
+
+---
+
+## OFXR frame generation (ofxr_bridge.ini)
+
+Fork `patches/ofxr-djules75` (0001-0218) on upstream OFXR. Section `[ofxr]` unless shown. The layer finds no DCS code:
+everything is OpenXR and D3D11/D3D12; DCS-specific data comes from the engine module's exports (cockpit mask, depth,
+motion, symbology, frame contract). See [OFXR_LIMITS.md](OFXR_LIMITS.md) section 6 for keys never written.
+
+### Pacing and cadence
+
+| Lever (UI name) | Keys | Default | What it does | Finds DCS | 2.9.33 | Verdict | Status |
+|---|---|---|---|---|---|---|---|
+| Method | [ofxr] enabled, backend, d3d11_bridge, motion_vectors | app: on with FG, nvidia, 1, off | Frame generation on, NVIDIA Optical Flow or FidelityFX; the D3D11 bridge copies only submitted swapchains (0002). | independent | yes | - | shipped |
+| Generated frames (Auto 2X/3X) | [ofxr] adaptive_frame_gen, triple_frame_gen | app 1 (Auto), 0 | Switches between 2X and 3X by measured throughput; read live by the watcher (0140, 0157). | independent | yes | R87 66-min soak PASS | shipped |
+| Latency control: told display time | [ofxr] display_time_correction | 1 | Tells DCS the display time its frame is really shown at (0003, 0004). | independent | yes | 3X ~88 ms, 2X ~55 ms frame to photon | shipped (kill switch) |
+| Probe of 2X from 3X | [ofxr] adaptive_probe | 1 | Probes whether 2X holds again from a stable 3X (0007). | independent | yes | - | shipped (kill switch) |
+| Own binding queue | [ofxr] own_binding_queue | 1 | Bridge copies on a queue of their own (0007). | independent | yes | - | shipped (kill switch) |
+| Smoothness buffer | [ofxr] deep_pipeline, pipelined_deep_hold | app 1, 1 (follows the buffer) | One more frame in flight; DCS's split-thread presenter also gets the held slot (0050). | independent | yes | [pipelined hold default 2026-10-20: late first synthetics 32 to ~2 per min](MEASUREMENTS.md#shipped-go) | shipped |
+| Only when needed | [ofxr] adaptive_cadence | app 1 | DCS at full refresh passes frames through (1X); 2X/3X takes over when it falls behind (0032, 0059-0062, 0067). | independent | yes | [R119 joint soak PASS](MEASUREMENTS.md#shipped-go) | shipped |
+| Stop generating | [ofxr] cadence_preference | app 1 (Balanced) | How readily 1X is tried: Steady, Balanced or Prefer refresh (0070-0075). | independent | yes | [flown, GitHub #17](MEASUREMENTS.md#shipped-go) | shipped |
+| Accountable rephase | [ofxr] cadence_accountable | 1 | Holds the application one presenter slot after missed slots at cadence 2 (0079). | independent | yes | [flown for GitHub #23](MEASUREMENTS.md#shipped-go) | shipped (kill switch) |
+| 3X exit learned | [ofxr] cadence_3x_exit | 1 | Leaves 3X on the work it would cost at 2X (0098, 0102). | independent | yes | made for the 2026-11-23 flight (95 % at 3X) | shipped (kill switch) |
+| Lazy synthetic slot | [ofxr] lazy_synthetic_slot | 1 | Makes the second synthetic slot only when 3X needs it (0034). | independent | yes | - | shipped (kill switch) |
+| Prepare in the background | [ofxr] async_arm | app 0 | Prepares generation for a new swapchain (leaving F10) on a worker (0050). | independent | yes | R92: leaving F10 40.5 vs 52.3 ms | shipped (option, off) |
+| Leader lead | [ofxr] leader_lead | 1 | Moves the release earlier when the runtime waits for an unwritten first synthetic (0078, 0082, 0083). | independent | yes | - | shipped (kill switch) |
+| Leader lead at fixed 2X | [ofxr] leader_lead_fixed | app 0 (profile field, no control) | Arms the lead at fixed 2X with Auto and the buffer off (0131, 0133). | independent | yes | flown 2026-11-28: arms, no gain | dev-only |
+| 2X release offset guard | [ofxr] release_offset_guard | 1 | Refuses release-offset raises that do not help (0081, 0084). | independent | yes | flown: offset 2.3-3.6 ms steady | shipped (kill switch) |
+| Steady 2X presenter deadline | [ofxr] steady_2x_deadline | 1 | A steady 2X slot with nothing queued re-presents the last real frame (0138). | independent | yes | - | shipped (kill switch) |
+| Busy pair bounded wait | [ofxr] busy_wait_us | 0 | A pair refused as busy waits up to the bound (0-2000 us) instead of passing through (0145, 0217). | independent | yes | [rig A/B 2026-12-06: 0 busy events, no verdict](MEASUREMENTS.md#no-go-weak-reopen-candidates) | dev-only |
+| Busy frame primed on private swapchains | [ofxr] reset_prime_private | 0 | A busy-refused frame becomes a prime on the private swapchains (0146). | independent | yes | [as busy_wait_us](MEASUREMENTS.md#no-go-weak-reopen-candidates) | dev-only |
+| Free cadence | [ofxr] free_cadence, max_extra_latency_ms, free_cadence_synthesis_us | 0, 0, 1000 | The application is not held to its frame's cadence; each frame gets the refreshes until its successor is ready (0160, 0212). | independent | yes | [harmful as built 2026-12-10 (2.9.33): real frames -33 %](MEASUREMENTS.md#no-go-strong-evidence) | dev-only |
+| Free cadence slots | [ofxr] free_cadence_slots, free_cadence_slots_eps_us, free_cadence_slots_cap_us, free_cadence_slots_tail_us | 0, 1000, 10000, 3000 | Every slot of a pair on one smooth content line under free cadence (0210, 0215). | independent (frame contract when on) | yes | [readout disputed](MEASUREMENTS.md#no-go-strong-evidence) | dev-only |
+| Lazy runtime swapchains, history in place, reclaim | [ofxr] lazy_runtime_swapchains, history_in_place, lazy_runtime_reclaim_ms | 1, 1, app 5000 (60000 foveated) | Runtime swapchains made only when used, history read in place (~667 MiB less), unused ones given back (0008, 0142). | independent | yes | [reclaim 864 MB at p50 60 s](MEASUREMENTS.md#no-go-weak-reopen-candidates) | shipped |
+| Lazy evict | [ofxr] lazy_runtime_evict_ms | 0 | Evicts unused lazy runtime swapchains instead of giving them back (0180, 0213). | independent | yes | [PASS "no gross hitch" only 2026-12-08](MEASUREMENTS.md#not-resolved--parked--invalid) | dev-only |
+| Residency priority | [ofxr] residency_priority | 0 | High residency priority on composed and ring images (0180). | independent | yes | - | dev-only |
+
+### Synthesis quality and foveated frame generation
+
+| Lever (UI name) | Keys | Default | What it does | Finds DCS | 2.9.33 | Verdict | Status |
+|---|---|---|---|---|---|---|---|
+| Optical flow resolution, quality, bidirectional | [ofxr] nvidia_input_scale, nvidia_preset, nvidia_bidirectional | app 50, medium, 0 | NVIDIA flow settings; scale and direction live, preset at the next launch (0066). | independent | yes | R148 flow settings | shipped |
+| Moving edges | [ofxr] nvidia_occlusion_aware | app 1 with Medium and one-way flow | Flow endpoint solved per pixel at moving edges (0030, 0057). | independent | yes | [better with Medium and one-way](MEASUREMENTS.md#no-go-strong-evidence) | shipped |
+| Generate both eyes in parallel | [ofxr] parallel_eye_synthesis | app 0 | Each eye on its own queue (0038, 0068). | independent | yes | [flown 2026-12: 0 overlaps in 11,120 pairs, +0.09-0.29 ms](MEASUREMENTS.md#no-go-weak-reopen-candidates) | dev-only |
+| Foveated frame generation | [ofxr] foveated_layers, foveated_periphery_flow_scale, foveated_uncovered_fill, warm_private_images | app 0; 100; 2 (1 with bidirectional); follows foveated | One generator per Quad Views layer; needs `dcsvr_two_layers=2` (0080-0094). | independent | yes | [stages a-d GO 2026-11-15; pair 3.76 vs 9.75 ms, 3 GB less VRAM](MEASUREMENTS.md#shipped-go) | shipped (option, off) |
+| Foveated single layer | [ofxr] foveated_single_layer, foveated_single_layer_scale | 1; 100 | Composes the two layers into one image per eye before the runtime (0099-0103). | independent | yes | [built for the 2026-11-22/23 flights](MEASUREMENTS.md#shipped-go) | shipped (kill switch) |
+| Foveated uncovered alpha and exact | [ofxr] foveated_uncovered_alpha, foveated_uncovered_exact | 0, 0 | Other fills for the strip uncovered after a fast eye move (0080). | independent | yes | - | dev-only |
+| Generated-frame Fine-tune | [ofxr] dcs_motion_sky_occlusion, nvidia_edge_choice, dcs_motion_mask_band, dcs_motion_hud_guard | app 0 (forced 0 while the edge repair runs) | Sky occlusion, best-agreeing edge vector, vectors in the mask band, HUD guard over sky (0104, 0105, 0123, 0125). | independent (engine module motion export) | yes | [round 08: no visible gain in the cockpit](MEASUREMENTS.md#no-go-strong-evidence) | dev-only |
+| Keep distant aircraft whole | [ofxr] dcs_motion_cover | app 0 | Spreads a distant aircraft's motion over its edge (0130). | independent (engine module motion export) | yes | [NO-GO as default 2026-11-26](MEASUREMENTS.md#no-go-strong-evidence) | dev-only |
+| Focus-view motion vectors | [ofxr] dcs_motion_focus | app 0 (profile field `frameGenFocusMotion`) | Focus area resampled from the focus views' own vectors (0127, 0128). | independent (engine module export) | yes | - | dev-only |
+| Smooth mouse cursor | [ofxr] smooth_cursor, cursor_follow_mouse, cursor_templates | app 0, 0, DCS.exe folder | Finds DCS's cursor in both real frames and redraws it in between (0010, 0011, 0087-0090). | independent (DCS's Visualizer.dll cursor images, read as files) | yes | flown: redraw 0.53-0.77 of pairs | shipped (option, off) |
+| Cockpit parallax limit | [ofxr] cockpit_parallax_limit | built in | The cockpit same-pixel rule needs the cockpit still in both frames (0034). | independent | yes | - | shipped (tuning) |
+
+### HUD and cockpit (engine module consumers)
+
+| Lever (UI name) | Keys | Default | What it does | Finds DCS | 2.9.33 | Verdict | Status |
+|---|---|---|---|---|---|---|---|
+| Cockpit mask | [ofxr] cockpit_mask | app 1 | Keeps the cockpit still in generated frames (0031-0044, 0097, 0143). | independent (engine module export) | yes | [R65/R66 live PASS](MEASUREMENTS.md#shipped-go) | shipped |
+| Cockpit depth | [ofxr] cockpit_depth | app 1 | Cockpit reprojected exactly with head motion (0035). | independent (engine module export) | yes | [R69](MEASUREMENTS.md#shipped-go) | shipped |
+| DCS motion vectors | [ofxr] dcs_motion | app 1 with NVIDIA | DCS's own vectors, checked against the colours (0036). | independent (engine module export) | yes | [R70; R100 no smear](MEASUREMENTS.md#shipped-go) | shipped |
+| HUD and helmet symbology layer; Sharp HUD | [ofxr] hud_symbology | app 1 with FG in VR | Symbols out before synthesis and back on generated frames (0049-0064). | independent (engine module export) | yes | R96 exact live | shipped |
+| Visibility mask | [ofxr] visibility_mask | app 1 with FG | Uses the runtime's visibility mask (0008). | independent | yes | - | shipped |
+| Frame contract reader | [ofxr] frame_contract | 0 | Tags frames with DCS content time; measure only (0190, 0215). | independent (engine module `[Contract]`) | yes | verdict called weak | diagnostic |
+
+### Diagnostics, logs and panel
+
+| Lever (UI name) | Keys | Default | What it does | Finds DCS | 2.9.33 | Verdict | Status |
+|---|---|---|---|---|---|---|---|
+| Headset panel; FPS counter; position | [overlay] position, panel_position; env `DCSVR_DIAG_HOTKEY`, `DCSVR_DIAG_OVERLAY` | app off (upper_right with FPS counter), upper_right | Panel with DLSS 5, engine, perception, cadence and warm-up lines. | independent (status exports) | yes | - | shipped |
+| VRAM counter | [ofxr] diag_vram | app 0 | VRAM in the panel and log. | independent | yes | - | shipped (option, off) |
+| Frame generation log; Log every frame | [diagnostics] logging_enabled, max_file_mb, flush_each_event, frame_records | app 1, 256 (1024 with frame records), 0, off | Async flight log with rotation; per-frame records. | independent | yes | - | shipped |
+| HUD capture | [diagnostics] hud_capture | 0 | Developer HUD capture (0053). | independent | yes | - | diagnostic |
+| Join probe | [diagnostics] join_probe | 0 | Records 913/914/916 (0150). | independent | yes | - | diagnostic |
+| Copy GPU timers | [diagnostics] copy_timers | 0 | GPU timestamps around every OFXR copy (0156, 0214). | independent | yes | 0.221 ms normal, 0.077 foveated | diagnostic |
+| VRAM registry | [diagnostics] vram_registry, vram_registry_interval_s | 0, 10 | Every runtime swapchain's bytes by category (0180, 0213). | independent | yes | - | diagnostic |
+| Submission trace | [ofxr] dev_submission_trace; file `ofxr_submission_trace.flag` | 0 | One line per runtime xrEndFrame in a ring file (0093, 0216). | independent | yes | - | diagnostic |
+| FG diagnosis dump | env `XRFG_DEV_FG_DIAG`, `XRFG_DEV_FG_DIAG_DIR` | off | Dumps the composition's per-pixel decisions (0129). | independent | yes | - | diagnostic |
+| Upstream keys | [ofxr] vulkan_bridge, control_event, frame_generation | upstream | Upstream's own. | independent | yes | - | shipped (upstream) |
+
+---
+
+## Cheeky: DLSS 5 and Foveated SR
+
+`CheekyFoveatedDLSS.ini`, built from upstream Cheeky by `scripts/patch-cheeky.py` with `patches/cheeky`. The layer finds no
+DCS code; the Quad Views focus adapter recognises DCS's DLSS features by their parameters through NGX.
+
+| Lever (UI name) | Keys | Default | What it does | Finds DCS | 2.9.33 | Verdict | Status |
+|---|---|---|---|---|---|---|---|
+| Use DLSS 5 | [CheekyFoveatedDLSS] NrEnabled, D3D11D3D12Transport, D3D12LowerHook; env `DCSVR_NR_HOTKEY` | app 0, 0, 1 | NVIDIA neural rendering on the focus area (with Quad Views) or the stereo view; in-game key toggles it without saving. | independent | yes | [DLSS 5 cost indication 2026-12-07](MEASUREMENTS.md#not-resolved--parked--invalid) | shipped (option, off) |
+| DLSS 5 area; edge fade; round focus | [CheekyFoveatedDLSS] NrFoveated, NrUseSrFoveation, NrWidth, NrHeight, NrRoundness, NrTransitionWidth | app from the profile (100 % area, fade on) | Central NR region, its edge fade (up to 0.45) and shape. | independent | yes | - | shipped |
+| Process at render resolution; working scale; intensity; style | [CheekyFoveatedDLSS] NrProcessingOrder, NrWorkingScale, NrIntensity, NrStyle | app 1, 0.75, 1, Standard | NR before upscaling (in place), its internal scale, blend and model style. | independent | yes | [stereo nr_in_place GO 2026-12-09](MEASUREMENTS.md#shipped-go) | shipped |
+| Advanced image controls | [CheekyFoveatedDLSS] NrLocalToneStrength, NrLocalStructureStrength, NrSkinStructureStrength, NrAutomaticMask, NrUiCorrection, NrColorStrength, NrHdrTransferStrength, NrPaperWhiteScale | app 1, 1, 1, 0, 0, 1, 1, 1 | DLSS 5 model tuning. | independent | yes | - | shipped |
+| Match brightness | [CheekyFoveatedDLSS] NrBrightnessMatch | app 0 | Per-frame gain evens the focus DLSS 5 area with the periphery. | independent | yes | - | shipped (option, off) |
+| Depth convention; motion scale | [CheekyFoveatedDLSS] NrDepthConvention, NrMotionScaleXMultiplier, NrMotionScaleYMultiplier | app Game, 1, 1 | Overrides the depth and motion inputs. | independent | yes | - | dev-only |
+| Use Foveated Super Resolution | [CheekyFoveatedDLSS] Enabled, PeripheralDlaa, PeripheralDlaaScale, PeripheralDlaaPreset, CenterPreset, Width, Height, CenterMode, AutoStereoAlignment, EyeCalibrationContinuous, GazeSmoothingMs, GazeHoldMs, TransitionWidth | app 0; periphery 0.75, preset E; focus 0.57 x 0.34 | Full DLSS in the focus, lighter outside (stereo, Quad Views off). | independent | yes | [periphery 0.75 KEEP 2026-12-10 (2.9.33)](MEASUREMENTS.md#shipped-go) | shipped (option, off) |
+| Quad Views focus adapter | env `DCSVR_QUAD_FOCUS`; profile field `quadFocusAdapter` | on with the combined presets | Classifies DCS's focus-view DLSS features by the four-view layout and runs DLSS 5 on them; no calibration, deferred DX11 feature, bilinear hold. | independent (DCS's DLSS feature pattern through NGX) | yes | flown since 0.6.x | shipped |
+| Transport worker | [CheekyFoveatedDLSS] DcsTransportWorker | 0 | Private D3D12 work (NGX SR/NR) on a Cheeky worker thread, not DCS's render thread. | independent | yes | [GO + PILOT CHECK 2026-12-09 (2.9.32): FI -0.35 ms, RT -0.67 ms](MEASUREMENTS.md#shipped-go) | dev-only |
+| Feature reuse across mission loads | [CheekyFoveatedDLSS] DcsReuseFeatures; env `DCSVR_REUSE_UNCLAIMED_MS` | 0 | Parks idle views' private SR/NR features and reuses them at the next load. | independent | yes | - | dev-only |
+| NR warm-up | env `DCSVR_NR_WARMUP_MS` | 2 s | DLSS 5 starts 2 s after the private device proves itself at mission load. | independent | yes | - | shipped |
+| Plumbing kept on (no key) | none | always | NR failure latch, single codec load, live INI reload, CEF children skipped, log rotation, game exposure on the transport, hook scan on module load only, one NR fence per queue, status block, feature ledger, NGX Shutdown1 fix, trace ring. | independent | yes | - | shipped |
+
+---
+
+## Quad Views (settings.cfg)
+
+Bundled Quad Views (`patches/quadviews`, section `[exe:DCS]`), used only with Quad Views provider "Bundled" and no custom
+layer folder. The layer finds no DCS code; Far depth reads the engine module's depth export.
+
+| Lever (UI name) | Keys | Default | What it does | Finds DCS | 2.9.33 | Verdict | Status |
+|---|---|---|---|---|---|---|---|
+| Center and peripheral resolution; focus size and offsets | [exe:DCS] focus_multiplier, peripheral_multiplier, horizontal_fixed_section, vertical_fixed_section, horizontal_focus_section, vertical_focus_section, vertical_fixed_offset, vertical_focus_offset, horizontal_fixed_offset | app from Pimax Play or Custom (1.125, 0.19, 0.57 x 0.34, offsets 0) | Focus and periphery resolution and size; offsets written only when not 0. | independent | yes | - | shipped |
+| Focus movement | [exe:DCS] force_no_eye_tracking | app 0 (eye tracked) | Eye tracked or fixed centre. | independent | yes | - | shipped |
+| Stereo output multiplier | [exe:DCS] stereo_output_multiplier | app 1 | Composited stereo image at runtime size (0002). | independent | yes | - | shipped |
+| Round focus area; edge blending; sharpening | [exe:DCS] focus_view_shape, smoothen_focus_view_edges, sharpen_focus_view, dcsvr_sharpen_taper | app 2 (round), 0.2, 0.7, 1 | Focus shape, edge width, CAS focus sharpening and its taper (0004, 0007, 0010). | independent | yes | - | shipped |
+| Periphery contrast | [exe:DCS] dcsvr_periphery_sharpen | app 0.3 | CAS on the periphery before enlargement (0011). | independent | yes | - | shipped |
+| Periphery stability | [exe:DCS] dcsvr_temporal, dcsvr_temporal_tau_ms, dcsvr_temporal_ramp_deg, dcsvr_temporal_clip, dcsvr_temporal_debug, dcsvr_temporal_saccade_reset | app 0; strength 0.5 | Temporal low-pass on the periphery against shimmer (0012, 0035). | independent | yes | - | shipped (option, off) |
+| Anticipate fast eye movements; end of a glance | [exe:DCS] dcsvr_saccade_widening, dcsvr_saccade_speed, dcsvr_saccade_lead_ms, dcsvr_saccade_max_extend, dcsvr_saccade_hold_ms, dcsvr_saccade_tail, dcsvr_saccade_end_speed | app 1 with eye tracking | Focus reaches ahead during saccades and until the eye settles (0009, 0018, 0026). | independent | yes | - | shipped |
+| Stabilize focus at rest; smooth return; smooth small moves | [exe:DCS] dcsvr_gaze_deadzone, dcsvr_lost_ease_ms, dcsvr_gaze_glide_ms | app 0.5, 150, 40 | Gaze jitter filter, ease to centre when tracking is lost, glide of small moves (0018, 0035). | independent | yes | - | shipped |
+| Soft focus edge | [exe:DCS] dcsvr_edge_match | app 0 (0.6 when on) | Focus detail tapers to periphery resolution in the band (0019, 0021, 0028). | independent | yes | - | shipped (option, off) |
+| Focus fade-in; match brightness and colour at the edge | [exe:DCS] dcsvr_focus_fade_in, dcsvr_band_match, dcsvr_band_match_color, dcsvr_band_stats | app 2, 1, 0; stats not written | Newly covered focus ramps in; per-eye gain evens the band (two layers) (0036, 0037). | independent | yes | - | shipped |
+| Two layers for foveated frame generation | [exe:DCS] dcsvr_two_layers, dcsvr_two_layers_alpha, dcsvr_two_layers_opaque_ramp | app 2 and 3 with foveated FG, else 0; ramp not written | Periphery and focus as two projection layers, opaque focus with a composed edge (0017-0034). | independent | yes | [flicker flights 2026-11-22/23 led to OFXR 0099](MEASUREMENTS.md#shipped-go) | shipped |
+| Far depth | [exe:DCS] dcsvr_far_depth, dcsvr_far_depth_preset, dcsvr_far_depth_toggle | app 0; default; Alt+Shift+F8 | Depth-selective disparity warp of distant scenery from the engine's depth (0015-0041). | independent (engine module export) | yes | [GitHub #53 MSAA notice](MEASUREMENTS.md#not-resolved--parked--invalid) | shipped (option, off) |
+| Far depth tuning (not written) | [exe:DCS] dcsvr_far_depth_allow_unmasked, dcsvr_far_depth_coverage, dcsvr_far_depth_coverage_dump, dcsvr_far_depth_coverage_sample, dcsvr_far_depth_debug, dcsvr_far_depth_debug_scale, dcsvr_far_depth_drift_per_s, dcsvr_far_depth_fade_end_m, dcsvr_far_depth_fade_start_m, dcsvr_far_depth_gamma, dcsvr_far_depth_gating, dcsvr_far_depth_hold_frames, dcsvr_far_depth_inner_deg, dcsvr_far_depth_max_arcmin, dcsvr_far_depth_mode, dcsvr_far_depth_outer_deg, dcsvr_far_depth_saccade_step, dcsvr_far_depth_world_ipd, dcsvr_far_depth_z0_m | layer defaults (preset) | The warp curve, gating and debug views. | independent | yes | - | dev-only |
+| Turbo mode | [exe:DCS] turbo_mode | app 0 (always 0 with FG) | Upstream turbo. | independent | yes | pose mismatch, old frames | dev-only |
+| Plumbing kept on (no key) | none | always | Per-process settings, direct source views, composition early out, cached views, sharpening only where shown, non-finite gaze guard, gaze export, live settings, submission log, session-end release, wide paths, eye tracker robustness. | independent | yes | [early-out + CAS tile skip: 0.01-0.03 ms GPU](MEASUREMENTS.md#shipped-go) | shipped |
+
+---
+
+## Pupil shift layer (PupilShift.ini)
+
+The pupil shift OpenXR layer (`native/pupil_shift`) carries Pupil shift, Depth boost, the head pose publisher and the
+NVIDIA DRS preset filter. It finds no DCS code: OpenXR, Quad Views' gaze export, Pimax PVR, nvapi64's export table.
+
+| Lever (UI name) | Keys | Default | What it does | Finds DCS | 2.9.33 | Verdict | Status |
+|---|---|---|---|---|---|---|---|
+| Pupil shift; key | [PupilShift] Enabled, Toggle | app 0; Ctrl+Shift+F10 | Shifts the eye point with the gaze to steady the cockpit. | independent | yes | - | shipped (option, off) |
+| Eye rotation radius; lens image distance | [PupilShift] EyeRadiusMm, VirtualImageM, MaxGazeDeg | app 10.5 mm, 1.5 m, 35 | Eye geometry. | independent | yes | - | shipped |
+| Eye distance (manual or DCS custom IPD) | [PupilShift] Ipd | app 0 (the headset's) | The layer applies the eye distance itself. | independent | yes | - | shipped |
+| Simulated gaze | [PupilShift] SimulateGaze, SimulateGazeXDeg, SimulateGazeYDeg | app 0 | A fixed gaze instead of the eye tracker (tests). | independent | yes | - | diagnostic |
+| Gaze routing | [PupilShift] PublishGaze, QuadViewsFixedFocus, OpenXrEyeGaze | written only when needed | Gaze for eye-focus blur and G vision; own gaze under a fixed Quad Views focus; no gaze when only presets or head pose run. | independent | yes | - | shipped |
+| Depth boost; key; mode; strength; distances | [DepthBoost] Enabled, Toggle, Mode, MaxScale, FarStartM, FarFullM, NearM, MinAglM | app 0; Alt+Shift+F10; realistic; 1.25; 150 m, 400 m; 1.5 m; 0 | Raises the render eye distance while the eyes fixate far. | independent (engine module depth export) | yes | - | shipped (option, off) |
+| Depth boost rates and transition | [DepthBoost] UpMmPerS, DownMmPerS, SaccadeStepMm, RecoverMs, HoldMs, Transition, TransitionToggle, PredictMinDeg, PredictMaxStepMm, PredictDisparityDeg, PredictLeadFrames, PredictPollHz | app 5, 40, 4, 800, 500, gradual, 0:0, 8, 12, 0.4, 0.5, 500 | How fast the scale moves; predictive landing during saccades. | independent | yes | - | shipped |
+| NVIDIA DRS preset filter | [DlssPreset] IgnoreDriverPreset | app 1 with per-view DLSS presets or DLSS improvements | Hides the driver profile's forced DLSS preset from DLSS inside DCS (read-only, one nvapi64 export redirected). | independent | yes | - | shipped |
+| Head pose publisher | [HeadPose] Publish | app 1 with late head tracking | Publishes the head pose (`Local\DcsVrHeadPose_v1`) for 3D audio. | independent | yes | - | shipped |
+
+---
+
+## App-only features
+
+Done by DCS Control itself, or written to DCS's `options.lua` / `autoexec.cfg`; no component ini key. Profile fields are
+in `src/DcsVr.Core/Models.cs`.
+
+| Feature (UI name) | Profile field | Default | What it does | Finds DCS | 2.9.33 | Verdict | Status |
+|---|---|---|---|---|---|---|---|
+| Headset route | runtime, desktop | Pimax, false | Pimax, Sboys, Quest 3 VD or Optimizations only. | independent | yes | - | shipped |
+| Engine Optimizations | engineOptimizations | off | Installs the engine module for every DCS launch (Perception-only when off and a perception feature needs it). | independent | yes | - | shipped |
+| Individual engine optimizations | engineGBufferRecorder, engineModelAllocator, engineShaderTimeCache, engineTaskQueueClock, boostPrefetch, engineShadowRecorder, engineShadowInstancing, engineCostWeights, enginePartitionBoost, engineTextureDedupe, engineEffectBufferSkip, enginePlainCounter, engineFrameHeap, engineStateFilter, engineBeeps | on (prefetch Skip) | Each drives the engine keys in its row above. | - | - | - | shipped |
+| GPU savings | engineShadowCache, engineWaterSkip, engineFastShaderPaths, engineBillboardSpread, engineBillboardPack, engineAsubGpuGrid, engineIdleEffectSkip | off, off, on, on, on, on, on | Each drives the engine keys in its row above. | - | - | - | shipped |
+| Engine developer options | engineDevMode, engineDevPayloadPath, engineDevIniPath, engineDiagnosticHooks, engineTimerRefreshUs, engineRecordersEmulatedLists, engineShaderCachePrewarm, engineShaderCompileWorkers, engineThreeViews | off, null, null, off, 1000, auto, on, 0, off | Developer mode writes every module constant (`DcsQvCullConstantTable`); three views is parked and no longer written. | - | - | - | dev-only |
+| CPU optimizations | engineCpuOptInflate, engineCpuOptTerrain, engineCpuOptGroundRoutes, engineCpuOptLowPowerPacer, engineCpuOptSoundCull | off | Drive the dcs-cpu-opt keys above. | - | - | - | shipped |
+| CPU Boost | cpuBoost, boostDcsPriority, boostMoveVrRuntime, boostMoveBackgroundApps, boostBackgroundApps, boostElevated | off, AboveNormal, on, on, browser/chat list, off | DCS priority and affinity at launch, services and background apps moved off DCS's cores; undone at exit. | independent | yes | - | shipped |
+| Free VRAM before flight | freeVram, freeVramApps, freeVramReopen, freeVramForce | off, list, on, off | Closes listed programs at launch and reopens them after DCS exits. | independent | yes | rig flights run with it off | shipped |
+| Pause the desktop Tobii eye tracker | pauseTobiiDesktop | off | Pauses Tobii services during a Pimax Crystal flight (admin). | independent | yes | - | shipped |
+| Smaller VR mirror window | smallDcsWindow | off | 1280x720 desktop mirror window (options.lua). | independent | yes | - | shipped |
+| Switch monitor mode during flight | lowerMonitor, flightDisplayWidth, flightDisplayHeight, flightDisplayRefresh | off, 1920x1080 @ 60 | Changes the monitor mode while DCS runs. | independent | yes | - | shipped |
+| Frame limit; custom limit | fpsLimit, renderedFpsCap | Keep, 45 | DCS frame cap (options.lua / autoexec.cfg). | independent | yes | - | shipped |
+| Headset refresh | refreshFromHeadset, headsetRefreshHz | on, 90 Hz | Refresh source for pacing. | independent | yes | - | shipped |
+| Disable desktop VSync | disableDcsVSync | off | `graphics.sync=false` in options.lua. | independent | yes | - | shipped |
+| Eye distance | eyeDistance, eyeDistanceMm | Headset, 64 mm | The headset's own, DCS custom IPD (options.lua) or manual (pupil shift layer). | independent | yes | - | shipped |
+| Quad Views provider; alternative layer | quadViews, quadViewsLayerDirectory, foveaSource | PimaxNative, null, PimaxPlay | Off, bundled or Pimax native; focus values from Pimax Play or Custom. | independent | yes | - | shipped |
+| DLSS 5 runtime file; keep dxgi.dll | neuralRuntimePath, keepOtherDxgi | saved verified copy, on | The DLSS 5 runtime; keeps ReShade or another dxgi.dll working. | independent | yes | - | shipped |
+| Keys | diagnosticOverlayKey, engineToggleKey, neuralToggleKey, pupilShiftToggleKey, depthBoostToggleKey, farDepthToggleKey, colorModeKey, audioToggleKey, headsetPanel, diagnosticOverlayAtStart, diagnosticVram, headsetPanelPosition | see each component | In-flight keys and the headset panel. | independent | yes | - | shipped |
+| DCS and headset paths | dcs, options, keepDcsLauncher, keepVectorXrHeadRotation, runtimeManifestPath | detected, off, off, null | DCS.exe, options.lua, launcher, VectorXR Pivot, OpenXR runtime override. | independent | yes | - | shipped |
+| Hidden profile fields | developerOptions, frameGenPipelinedDeepHold, frameGenLeaderLeadFixed, frameGenHelmetSymbologyOff, frameGenFocusMotion, quadFocusAdapter, diagnosticReloadFrameTimes, fgFocusMotionVectors, fgPerPixelDepth, binauralExcludeContexts | false (quadFocusAdapter true in combined presets) | No control; set by presets or by hand. `ForPilots()` resets developer items unless developerOptions. | - | - | - | dev-only |
+| Presets, import, export | preset store | "Pimax original configuration" | Named copies of the settings; import strips developer options and paths. | independent | yes | - | shipped |
+| Updates, rollback, Back to stock DCS | AppSettings.CheckForUpdates | on | Signed updates (ECDSA P-256), previous-version rollback, restore of every original file. | independent | yes | - | shipped |
+| Checks, diagnostic package, Configured vs ran | none | - | PC checks, anonymised log package, profile against the last start's logs. | independent | yes | - | shipped |
+| Live mode | none | on while DCS runs a launch-ready profile | Writes live settings to each component's file within a second. | independent | yes | R143 PASS | shipped |
+
+---
+
+## Removed
+
+Removed features whose keys a reader still recognises and ignores. Nothing here does anything.
+
+| Lever | Keys | Removed | What it was | Status |
+|---|---|---|---|---|
+| Focus broadcast (R53, R38 rank 2) | [D3D] FocusBroadcast, FocusBroadcastArchive, FocusBroadcastKinds, FocusBroadcastRelearnFrames, FocusBroadcastStartDelay, FocusBroadcastTestsPerFrame; [Suite] FocusGeomProbe, FocusBcastProbe, FocusBcastTiming, FocusBcastVerify, FocusVsCensus, FocusVsArchive | R107 (NO-GO 2026-10-17: early-Z lost) | Tree draws broadcast to both views. Logged when non-zero. | dead |
+| Peripheral instance filter (R38 rank 1) | [D3D] PeriphInstFilter, PeriphInstCoreMargin, PeriphInstCoreEdge, PeriphInstCoreShape; [Suite] PeriphInstTiming, PeriphInstVerify | R107 | Periphery instances filtered by the focus core. | dead |
+| Colour grading R40 | [Color] SrgbMatch, BlackFloor, Contrast, Saturation, OutputGamma | R107 (replaced by `[Color] Mode`) | The first colour grading keys. | dead |
+| Closed GPU probes R26-R29 | [Suite] GpuSplit, GpuSplitFrames, LodProbe, GpuDedup, GpuDedupWarm, GpuDedupHashCap, GpuDedupSnap, UavOverlap | R107 | GPU gap and dedup probes. | dead |
+| Cockpit mask overlay (R74b) | [Perception] CockpitMaskOverlay | R107 (value 128 stays reserved) | An overlay bit in the mask. | dead |
+| Signature scan switch | [General] SigScan | no locating caller left (robust wave 2) | Toggled `reloc.h` scanning; still read, still written by developer mode. See [ROBUSTNESS.md](ROBUSTNESS.md#dead-general-sigscan-reloch-and-hook_sigsh). | dead |
+| Late-frame skip | [ofxr] late_frame_skip | off since 0009 | Skipped a late first synthetic in 3X; kept alive by its tests. | dead |
+| Fast composition | [ofxr] fast_composition | 0057 (OFF 2026-10-19: +0.7 ms RT for -0.04 GPU) | Still-tile composition path. Old key ignored. | dead |
+| Content time fraction; slot content time | [ofxr] content_time_fraction, slot_content_time | 0057 | Synthetics placed by content time. | dead |
+| Occlusion-aware levels 2 and 3 | [ofxr] nvidia_occlusion_aware values 2, 3 | 0057 | Worse on a still canopy over a moving world. | dead |
+| Occlusion fill | [ofxr] dcs_motion_occlusion_fill | before 0.7.1 | Fill around moving aircraft; worse by day. | dead |
+| Defer until submitted | [ofxr] defer_until_submitted (`patches/ofxr`) | replaced by the fork | For the retired upstream 0.2.1 build. | dead |
+| Free unused DLSS memory (UI) | [DLSS] ReleaseIdleSets (no longer written) | 0.7 | The UI option; the key stays as a developer lever above. | dead (UI) |
+
+---
+
+## Not in the integration branch
+
+Levers that exist only on branches not merged into `r11/integ`. Details and what to do with each: [PARKED.md](PARKED.md).
+
+| Lever | Keys | Branch | State |
+|---|---|---|---|
+| Water sample merge | [Water] MergeWaterSample, FrustumLogEvery; [Log] LogicWait | `perf/f9-water-merge` | Best terrain-visit lever by the study; no live verdict; locked to 2.9.32. Upstream of the zone check (allowed). |
+| VRAM census and texture GC | [Dev] VramCensus, TexturesGcAtFlySec, TexturesGcNow | `perf/f9-vram-keys` | Measure only; locked to 2.9.32. |
+| Free cadence live switch; frame contract rev 2 | OFXR 0220, 0221 | `perf/f9-fg-keys` | WIP, unverified. |
+| Free cadence own time | OFXR WIP 0219 (`tools/fgpace/wip`, not in the patch series) | integration tree, not applied | Built for the 2026-12-10 failure; not flown. |
+| Sharp composition | [ofxr] sharp_composition; profile field frameGenSharpComposition | `exp/sharp-composition` | Rig PASS twice; waits for the pilot's blind test. |
+| Terrain shadow recorder | [TerrainRec] Observe, Replay, Verify; [TerrainCensus] | `claude/perf-terrain-recorder-696cbf` | Reopened (weak NO-GO); needs a 2.9.33 port. |
+| Left/right periphery pairing | [Views] LrPeriphery | `lrp/integ` | Pairing NO-GO after S9; objects-only ceiling never flown. |
+| Render-thread measure v2 | [RtMeasure] QuadtreeWalk, LightDiag ULP buckets; [Profile] Payload | `diag/rt-measure` | QuadtreeWalk must never be merged (zone-check rule). |
+| Edge repair flat mode | [DLSS] EdgeRepairFlatMode | `dlss/day-artifact` | Discarded: no live gain, two textures per view. |
+| DLSS history fix | [DLSS] HistoryFix | `exp/dlss-exposure` | Offline verdict: not worth shipping. |
