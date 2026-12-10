@@ -1011,9 +1011,9 @@ function buildFields() {
   // With or without Engine Optimizations (VrProfile.UsesCpuOpt): the module is installed for them alone too.
   field(cpuOpt,'engineCpuOptInflate','Faster asset decompression','Speeds up decompression for supported texture and model archives. The output is unchanged.',
     'toggle');
-  field(cpuOpt,'engineCpuOptTerrain','Faster terrain lookups',['Builds a lookup from the current terrain data.', 'Available on DCS 2.9.32.30490 for Steam. Other builds use the standard lookup.'],
+  field(cpuOpt,'engineCpuOptTerrain','Faster terrain lookups',['Builds a lookup from the current terrain data.', 'Available on DCS 2.9.32 and 2.9.33 for Steam.'],
     'toggle');
-  field(cpuOpt,'engineCpuOptGroundRoutes','Faster ground vehicle routes',['Optimizes route searches for moving ground vehicles.', 'Available on DCS 2.9.32.30490 for Steam. Other builds use the standard route search.'],
+  field(cpuOpt,'engineCpuOptGroundRoutes','Faster ground vehicle routes',['Optimizes route searches for moving ground vehicles.', 'Available on DCS 2.9.32 and 2.9.33 for Steam.'],
     'toggle');
   // AMD CPUs only (MONITORX): greyed out on another CPU, where it does nothing (state.gpu.amdCpu false; null: unknown).
   // A profile that has it on there (made on an AMD PC) can still switch it off; once off it is greyed out.
@@ -1021,7 +1021,7 @@ function buildFields() {
   // be turned off (options review 2026-12-02); the profile keeps it either way.
   field(cpuOpt,'engineCpuOptLowPowerPacer','Low-power frame pacing (AMD)',['Lets supported AMD CPUs idle briefly while waiting for a frame.', 'Other CPUs use standard pacing.'],
     'toggle',null,lowPowerPacerEditable,'',p => !lowPowerPacerShown(p),null,'Needs an AMD CPU.');
-  field(cpuOpt,'engineCpuOptSoundCull','Reduce sound update frequency',['Caps sound updates at 60 Hz and checks distant silent sources less often.', 'Some sounds may update later. Available on DCS 2.9.32.30490 for Steam.'],
+  field(cpuOpt,'engineCpuOptSoundCull','Reduce sound update frequency',['Caps sound updates at 60 Hz and checks distant silent sources less often.', 'Some sounds may update later. Available on DCS 2.9.32 and 2.9.33 for Steam.'],
     'toggle',null,p => !p.binauralAudio,'',null,null,['3D headphone audio takes priority.','binauralAudio']);
   // GPU savings in their own fold after the CPU parts, with how many are on: the card itself is about the CPU, and the
   // rows at its top pushed the parts below the fold. Faster terrain and shader paths, Faster distant trees, Packed distant

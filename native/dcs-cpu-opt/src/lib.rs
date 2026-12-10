@@ -60,7 +60,7 @@ fn refusal_text(kind: u32, thread: u32, error: u32) -> String {
 }
 
 // Expected first 15 bytes of ed_sound.dll!SND_process (first read on DCS 2.9.31.29434; the build check in install_sound
-// pins the ed_sound.dll image 0x6ae7205a / 0xd0c4000, where these bytes were read again):
+// pins the ed_sound.dll images in ED_SOUND_BUILDS, where these bytes were read again):
 // 0x180004980: MOV [RSP+0x08], RBX  (48 89 5c 24 08)
 // 0x180004985: MOV [RSP+0x10], RBP  (48 89 6c 24 10)
 // 0x18000498a: MOV [RSP+0x18], RSI  (48 89 74 24 18)
@@ -82,7 +82,7 @@ const EXPECTED_UPDATE_SRC_PROLOGUE: [u8; 15] = [
     0x0f, 0x29, 0x74, 0x24, 0x40,
 ];
 
-// Context struct layout (verified from SND_process in DCS 2.9.31.29434; the same RVAs and layout on 2.9.32.30490)
+// Context struct layout (verified from SND_process in DCS 2.9.31.29434; the same RVAs and layout on 2.9.32.30490 and 2.9.33.31054)
 const CTX_STRIDE: usize = 0x388;
 const CTX_LISTENER_X: usize = 0x08;       // f64
 const CTX_LISTENER_Z: usize = 0x18;       // f64
@@ -133,14 +133,30 @@ unsafe fn pe_image_size(base: usize) -> Option<usize> {
     Some(size_of_image)
 }
 
-// The three layout-sensitive hooks use offsets inside DCS objects. A matching instruction sequence
-// alone does not establish those layouts on another build.
+// The layout-sensitive hooks use offsets inside DCS objects. A matching instruction sequence alone does not establish
+// those layouts on another build: the sound hooks take a listed PE identity, the terrain and route hooks the content
+// gates below (and their original 2.9.32 identity).
 unsafe fn verified_image_size(base: usize, timestamp: u32, size: usize) -> Option<usize> {
+    verified_image_size_of(base, &[(timestamp, size)])
+}
+
+/// The image's size when its PE identity (timestamp, SizeOfImage) is one of `builds`.
+unsafe fn verified_image_size_of(base: usize, builds: &[(u32, usize)]) -> Option<usize> {
     let actual_size = pe_image_size(base)?;
     let pe = base + ptr::read_unaligned((base + 0x3c) as *const u32) as usize;
     let actual_timestamp = ptr::read_unaligned((pe + 8) as *const u32);
-    (actual_timestamp == timestamp && actual_size == size).then_some(actual_size)
+    builds.iter().any(|&(t, s)| actual_timestamp == t && actual_size == s).then_some(actual_size)
 }
+
+// ed_sound.dll builds the sound hooks were checked on: DCS 2.9.32.30490 (0x6ae7205a) and DCS 2.9.33.31054 (0x6b127b3f),
+// a rebuild of 2.9.32's ed_sound: the same image size, SND_process and FUN_180008d40 at the same RVAs with the same
+// prologues, and every global the SND_process scan resolves at 2.9.32's RVA (checked offline 2026-12-10, read-only;
+// resolve_real_ed_sound_dll asserts those RVAs on the installed build). Any other build: no sound hook.
+const ED_SOUND_BUILDS: [(u32, usize); 2] = [(0x6ae7205a, 0xd0c4000), (0x6b127b3f, 0xd0c4000)];
+
+// The DCS 2.9.32.30490 Steam identity (TimeDateStamp, SizeOfImage) the terrain and route hooks were first proven on.
+const EDTERRAIN4_2932: (u32, usize) = (0x6ae721cb, 0x14c2000);
+const TRANSPORT_2932: (u32, usize) = (0x6afebf8b, 0x367000);
 
 #[inline]
 fn in_image(addr: usize, base: usize, image_size: usize) -> bool {
@@ -406,6 +422,328 @@ unsafe fn patch_vis_pacer(target: *mut u8, timeout_cycles: u32) -> Result<(), St
         return Err(format!("guarded Visualizer.dll patch refused: {reason}"));
     }
     Ok(())
+}
+
+// ============================================================================
+// Content gates for the two hooks that replace a DCS function (terrain lookup, ground routes)
+// ============================================================================
+//
+// Both hooks run our own code instead of a DCS function, so what has to hold is that the function is the one the
+// replacement was proven against, not that the DLL carries a known PE stamp. The gate (artifacts plan
+// update-robust §2):
+//   - finds the function by its signature, unique in the code sections (two matches refuse);
+//   - takes its extent from .pdata: the RUNTIME_FUNCTION that starts there plus every entry chained to it, contiguous;
+//   - hashes that extent with FNV-1a 64, the rel32 and RIP displacements zeroed: a relink that only moves constants,
+//     globals or callees keeps the hash, any other changed byte (field offset, stride, branch, opcode) refuses;
+//   - checks what every zeroed displacement points at (constant values, scratch globals, the sqrt import, the
+//     set-insert callee and that callee's own hash).
+// The PE stamp grants nothing on its own. The one exception is the exact 2.9.32.30490 identity of each DLL, the build
+// the original proof was made on (identity + signature, as shipped in 0.7.5): it still accepts there when the content
+// check does not, and the log says which proof was used. The hashes and masks below were taken on DCS 2.9.33.31054
+// (Transport.dll 0x6b16b25b, edterrain4.dll 0x6b127b60) with a disassembler, read only; tools: capstone, pefile.
+
+#[derive(Clone, Copy)]
+struct FnGate {
+    /// Extent from .pdata (chained entries merged), bytes.
+    len: usize,
+    /// FNV-1a 64 of the extent with the 4 bytes at every mask zeroed.
+    hash: u64,
+    /// Offsets of rel32 / RIP disp32 fields, from the function start.
+    masks: &'static [u16],
+}
+
+fn masked_fnv(code: &[u8], masks: &[u16]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for (i, &b) in code.iter().enumerate() {
+        let masked = masks.iter().any(|&m| i >= m as usize && i < m as usize + 4);
+        h ^= if masked { 0 } else { b as u64 };
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    h
+}
+
+const SCN_EXEC: u32 = 0x2000_0000;
+const SCN_WRITE: u32 = 0x8000_0000;
+
+#[derive(Clone, Copy, Debug)]
+struct PeSection {
+    va: usize,
+    size: usize,
+    chars: u32,
+}
+
+/// Section headers of a mapped PE image, clipped to the image.
+unsafe fn pe_sections(base: usize, image_size: usize) -> Vec<PeSection> {
+    let pe_hdr = base + ptr::read_unaligned((base + 0x3c) as *const i32) as usize;
+    let num = ptr::read_unaligned((pe_hdr + 6) as *const u16) as usize;
+    let opt_size = ptr::read_unaligned((pe_hdr + 20) as *const u16) as usize;
+    let first = pe_hdr + 24 + opt_size;
+    let mut out = Vec::new();
+    for s in 0..num.min(96) {
+        let sh = first + s * 40;
+        let size = ptr::read_unaligned((sh + 8) as *const u32) as usize;
+        let va = ptr::read_unaligned((sh + 12) as *const u32) as usize;
+        let chars = ptr::read_unaligned((sh + 36) as *const u32);
+        if va < image_size && size > 0 {
+            out.push(PeSection { va, size: size.min(image_size - va), chars });
+        }
+    }
+    out
+}
+
+fn section_at(secs: &[PeSection], rva: usize) -> Option<PeSection> {
+    secs.iter().copied().find(|s| rva >= s.va && rva < s.va + s.size)
+}
+
+/// (rva, size) of data directory `index` of a mapped PE32+ image, inside the image.
+unsafe fn data_directory(base: usize, image_size: usize, index: usize) -> Option<(usize, usize)> {
+    let opt = base + ptr::read_unaligned((base + 0x3c) as *const i32) as usize + 24;
+    if ptr::read_unaligned(opt as *const u16) != 0x20b {
+        return None;
+    }
+    let count = ptr::read_unaligned((opt + 108) as *const u32) as usize;
+    if index >= count {
+        return None;
+    }
+    let rva = ptr::read_unaligned((opt + 112 + index * 8) as *const u32) as usize;
+    let size = ptr::read_unaligned((opt + 116 + index * 8) as *const u32) as usize;
+    (rva != 0 && size != 0 && rva.checked_add(size)? <= image_size).then_some((rva, size))
+}
+
+/// Begin RVA of the RUNTIME_FUNCTION at the root of an entry's unwind chain (the entry's own begin when it is not
+/// chained).
+unsafe fn unwind_chain_root(base: usize, image_size: usize, begin: u32, unwind: u32) -> Option<u32> {
+    let (mut b, mut u) = (begin, unwind as usize);
+    for _ in 0..8 {
+        if u.checked_add(4)? > image_size {
+            return None;
+        }
+        let flags = ptr::read((base + u) as *const u8) >> 3;
+        let codes = ptr::read((base + u + 2) as *const u8) as usize;
+        if flags & 0x4 == 0 {
+            return Some(b);
+        }
+        let next = u + 4 + ((codes + 1) & !1) * 2;
+        if next + 12 > image_size {
+            return None;
+        }
+        b = ptr::read_unaligned((base + next) as *const u32);
+        u = ptr::read_unaligned((base + next + 8) as *const u32) as usize;
+    }
+    None
+}
+
+/// Length of the function starting at `fn_rva`: its RUNTIME_FUNCTION plus every entry chained to it, which must be
+/// contiguous. None without an entry or with a gap.
+unsafe fn function_extent(base: usize, image_size: usize, fn_rva: usize) -> Option<usize> {
+    let (dir, size) = data_directory(base, image_size, 3)?;
+    let mut parts: Vec<(u32, u32)> = Vec::new();
+    for i in 0..size / 12 {
+        let e = base + dir + i * 12;
+        let b = ptr::read_unaligned(e as *const u32);
+        let end = ptr::read_unaligned((e + 4) as *const u32);
+        let u = ptr::read_unaligned((e + 8) as *const u32);
+        if end <= b || end as usize > image_size {
+            continue;
+        }
+        if b as usize >= fn_rva && unwind_chain_root(base, image_size, b, u) == Some(fn_rva as u32) {
+            parts.push((b, end));
+        }
+    }
+    parts.sort_unstable();
+    if parts.first()?.0 as usize != fn_rva {
+        return None;
+    }
+    let mut end = parts[0].1;
+    for &(b, e) in &parts[1..] {
+        if b != end {
+            return None;
+        }
+        end = e;
+    }
+    Some(end as usize - fn_rva)
+}
+
+/// Extent, then masked hash, of the function at `fn_addr`.
+unsafe fn verify_function(base: usize, image_size: usize, fn_addr: usize, gate: &FnGate, what: &str) -> Result<(), String> {
+    let rva = fn_addr.checked_sub(base).filter(|&r| r < image_size).ok_or_else(|| format!("{what}_outside_image"))?;
+    let len = function_extent(base, image_size, rva).ok_or_else(|| format!("{what}_no_unwind_extent"))?;
+    if len != gate.len || rva + len > image_size {
+        return Err(format!("{what}_extent_0x{len:x}"));
+    }
+    let code = std::slice::from_raw_parts(fn_addr as *const u8, len);
+    if masked_fnv(code, gate.masks) != gate.hash {
+        return Err(format!("{what}_body_changed"));
+    }
+    Ok(())
+}
+
+/// Target of the disp32 at `fn_addr + at` whose instruction ends `tail` bytes after it.
+#[inline]
+unsafe fn masked_target(fn_addr: usize, at: u16, tail: usize) -> usize {
+    read_rip_rel32(fn_addr + at as usize + 4 + tail, (fn_addr + at as usize) as *const u8)
+}
+
+/// (dll, function) imported through the IAT slot at `slot_rva`, read from the import directory's name table (works on
+/// a bound and on an unbound image).
+unsafe fn import_of_iat_slot(base: usize, image_size: usize, slot_rva: usize) -> Option<(String, String)> {
+    let (dir, size) = data_directory(base, image_size, 1)?;
+    let cstr = |rva: usize| -> Option<String> {
+        let mut s = Vec::new();
+        for k in 0..256 {
+            if rva + k >= image_size {
+                return None;
+            }
+            let c = ptr::read((base + rva + k) as *const u8);
+            if c == 0 {
+                return String::from_utf8(s).ok();
+            }
+            s.push(c);
+        }
+        None
+    };
+    for d in 0..size / 20 {
+        let desc = base + dir + d * 20;
+        let names = ptr::read_unaligned(desc as *const u32) as usize;
+        let dll = ptr::read_unaligned((desc + 12) as *const u32) as usize;
+        let iat = ptr::read_unaligned((desc + 16) as *const u32) as usize;
+        if names == 0 && dll == 0 && iat == 0 {
+            break;
+        }
+        if names == 0 || slot_rva < iat || (slot_rva - iat) % 8 != 0 {
+            continue;
+        }
+        let j = (slot_rva - iat) / 8;
+        // The slot belongs to this descriptor only when its name table reaches entry j before its terminator.
+        let reaches = (0..=j).all(|k| {
+            names + k * 8 + 8 <= image_size && ptr::read_unaligned((base + names + k * 8) as *const u64) != 0
+        });
+        if !reaches {
+            continue;
+        }
+        let entry = ptr::read_unaligned((base + names + j * 8) as *const u64);
+        if entry & (1 << 63) != 0 || entry as usize + 2 >= image_size {
+            return None;
+        }
+        return Some((cstr(dll)?.to_ascii_lowercase(), cstr(entry as usize + 2)?));
+    }
+    None
+}
+
+// edterrain4.dll lookup (FUN_15870 on 2.9.32 and 2.9.33, extent 0x15870..0x15a5c) and the set insert it calls
+// (0x105f0..0x1089b). What the replacement relies on, all inside these hashed bytes:
+//   - provider = [this+8]; first vt[0x178/8](provider), then vt[0xd0/8]([this+8]), in that order;
+//   - chunk vector [r15+0xd8, +0xe0), stride 0x1b0 (the 0x04bda12f684bda13 / sar 3 divide); key range of a chunk
+//     [chunk+0x110, +0x118), stride 0x40, key = u32 at +0;
+//   - the map is MSVC unordered_map<u32, u32>: list head +0xb0, buckets +0xc0, mask +0xd8, FNV-1a of the 4 key
+//     bytes; node prev +8, key +0x10, value +0x14; a missing key reads as 0xffffffff, compared zero-extended with
+//     the 64-bit target;
+//   - each key whose value equals the target calls insert(this+0x220, &ret, &chunk_index) (the call at +0x177);
+//   - insert is the same MSVC hash template on int (list head +8, size +0x10, buckets +0x18, mask +0x30, node next
+//     +0, prev +8): an existing key returns {node, false} and changes nothing, so one call per matching chunk (ours)
+//     leaves the same set as one call per matching key (DCS). The same template puts the map's list size at
+//     +0xb8 and its node's next pointer at +0, which the flat copy walks.
+const TERRAIN_LOOKUP_GATE: FnGate = FnGate { len: 0x1ec, hash: 0xb44d_13fe_6512_db18, masks: &[0x177] };
+const TERRAIN_INSERT_CALL_AT: u16 = 0x177;
+const TERRAIN_INSERT_GATE: FnGate = FnGate {
+    len: 0x2ab,
+    hash: 0xb088_d038_4c45_8da1,
+    masks: &[0xe6, 0xfa, 0x100, 0x17b, 0x185, 0x1e0, 0x2a1, 0x2a6],
+};
+
+/// The lookup and its set insert are the analysed code.
+unsafe fn verify_terrain_lookup(base: usize, image_size: usize, fn_addr: usize, insert_addr: usize) -> Result<(), String> {
+    verify_function(base, image_size, fn_addr, &TERRAIN_LOOKUP_GATE, "lookup")?;
+    if masked_target(fn_addr, TERRAIN_INSERT_CALL_AT, 0) != insert_addr {
+        return Err("lookup_insert_call_moved".to_string());
+    }
+    verify_function(base, image_size, insert_addr, &TERRAIN_INSERT_GATE, "insert")
+}
+
+// Transport.dll route projection (0xa1600..0xa1b90 on 2.9.33, 7 chained unwind entries). What the replacement
+// relies on, all inside the hashed bytes: route vector [this+0x18, +0x20), stride 0x38 (the 0x4924924924924925 /
+// sar 4 divide), node {s +0, seg_idx u32 +8, x +0x10, z +0x18, f4 +0x20, f5 +0x28, f6 +0x30}; upper_bound on s;
+// fewer than 2 nodes -> {s -1, seg -1, x 0, z 0, f4 DBL_MAX, f5 0, f6 0}, distance DBL_MAX; the anchor rule (start_s
+// > 0 and a later seg_idx: anchor.s + 1e-4); the interpolation ratio (s - a.s) / (b.s - a.s); out_dist from the best
+// point; returns the out pointer. The masked displacements are checked one by one:
+const TRANSPORT_ROUTE_GATE: FnGate = FnGate {
+    len: 0x590,
+    hash: 0x97af_0d9b_0d94_6f04,
+    masks: &[
+        0x164, 0x1d4, 0x292, 0x2a4, 0x2d1, 0x2dc, 0x2eb, 0x327, 0x32f, 0x337, 0x358, 0x363, 0x36e, 0x3a3, 0x3ca, 0x47c,
+        0x4fd,
+    ],
+};
+/// Constants the function loads: best distance DBL_MAX, 1.0 (the 1/len normalisation), the anchor step 1e-4.
+const ROUTE_CONSTANTS: [(u16, u64); 3] = [(0x1d4, 0x7fef_ffff_ffff_ffff), (0x2a4, 0x3ff0_0000_0000_0000), (0x47c, 0x3f1a_36e2_eb1c_432d)];
+/// Stores (and one reload) of the function's three scratch doubles {x, z, t} at G, G+8, G+0x10. The replacement does
+/// not write them; that is exact only while nothing else reads them.
+const ROUTE_SCRATCH: [(u16, usize); 10] = [
+    (0x2d1, 0x10), (0x2dc, 0x10), (0x2eb, 0), (0x327, 0x10), (0x32f, 0), (0x337, 8), (0x358, 0x10), (0x363, 0x10),
+    (0x36e, 0), (0x3a3, 0),
+];
+const ROUTE_SCRATCH_LEN: usize = 0x18;
+/// Calls of the CRT sqrt for a negative argument (a sum of squares: never taken); they must reach the sqrt import.
+const ROUTE_SQRT_CALLS: [u16; 4] = [0x164, 0x292, 0x3ca, 0x4fd];
+
+/// The route function is the analysed code, its constants hold the analysed values, its scratch globals are written
+/// only by it, and its sqrt calls reach the CRT sqrt.
+unsafe fn verify_transport_route(base: usize, image_size: usize, fn_addr: usize) -> Result<(), String> {
+    verify_function(base, image_size, fn_addr, &TRANSPORT_ROUTE_GATE, "route")?;
+    let secs = pe_sections(base, image_size);
+    let rva_of = |addr: usize| if in_image(addr, base, image_size) { Some(addr - base) } else { None };
+
+    for &(at, bits) in &ROUTE_CONSTANTS {
+        let t = masked_target(fn_addr, at, 0);
+        let sec = rva_of(t).and_then(|r| section_at(&secs, r)).ok_or("route_constant_outside_image")?;
+        if sec.chars & (SCN_EXEC | SCN_WRITE) != 0 || t - base + 8 > sec.va + sec.size {
+            return Err("route_constant_not_read_only".to_string());
+        }
+        if ptr::read_unaligned(t as *const u64) != bits {
+            return Err(format!("route_constant_changed@0x{:x}", at));
+        }
+    }
+
+    let mut scratch = None;
+    for &(at, off) in &ROUTE_SCRATCH {
+        let g = masked_target(fn_addr, at, 0).wrapping_sub(off);
+        if *scratch.get_or_insert(g) != g {
+            return Err("route_scratch_inconsistent".to_string());
+        }
+    }
+    let g = scratch.unwrap_or(0);
+    let sec = rva_of(g).and_then(|r| section_at(&secs, r)).ok_or("route_scratch_outside_image")?;
+    if sec.chars & SCN_WRITE == 0 || sec.chars & SCN_EXEC != 0 || g - base + ROUTE_SCRATCH_LEN > sec.va + sec.size {
+        return Err("route_scratch_not_data".to_string());
+    }
+    // No other code reaches G, G+8 or G+0x10 through a RIP displacement (every disp32-shaped field whose target is one
+    // of the three, ignoring the function's own sites). An instruction with an immediate after its displacement would
+    // land 1-4 bytes early: off the 8-byte grid, so a flag byte just past the scratch does not refuse.
+    let own: Vec<usize> = ROUTE_SCRATCH.iter().map(|&(at, _)| fn_addr + at as usize).collect();
+    for s in secs.iter().filter(|s| s.chars & SCN_EXEC != 0 && s.size >= 4) {
+        let code = std::slice::from_raw_parts((base + s.va) as *const u8, s.size);
+        for p in 0..=code.len() - 4 {
+            let disp = i32::from_le_bytes([code[p], code[p + 1], code[p + 2], code[p + 3]]) as isize;
+            let t = ((base + s.va + p + 4) as isize).wrapping_add(disp) as usize;
+            if t >= g && t < g + ROUTE_SCRATCH_LEN && (t - g) % 8 == 0 && !own.contains(&(base + s.va + p)) {
+                return Err(format!("route_scratch_used_elsewhere@0x{:x}", s.va + p));
+            }
+        }
+    }
+
+    let thunk = masked_target(fn_addr, ROUTE_SQRT_CALLS[0], 0);
+    if ROUTE_SQRT_CALLS.iter().any(|&at| masked_target(fn_addr, at, 0) != thunk) {
+        return Err("route_sqrt_calls_differ".to_string());
+    }
+    let tsec = rva_of(thunk).and_then(|r| section_at(&secs, r)).ok_or("route_sqrt_outside_image")?;
+    if tsec.chars & SCN_EXEC == 0 || thunk - base + 6 > tsec.va + tsec.size || ptr::read_unaligned(thunk as *const [u8; 2]) != [0xff, 0x25] {
+        return Err("route_sqrt_not_a_thunk".to_string());
+    }
+    let slot = rva_of(masked_target(thunk, 2, 0)).ok_or("route_sqrt_slot_outside_image")?;
+    match import_of_iat_slot(base, image_size, slot) {
+        Some((dll, f)) if f == "sqrt" && (dll.starts_with("api-ms-win-crt-math-") || dll == "ucrtbase.dll") => Ok(()),
+        _ => Err("route_sqrt_import".to_string()),
+    }
 }
 
 const EXPECTED_TERRAIN_LOOKUP_PROLOGUE: [u8; 17] = [
@@ -729,7 +1067,7 @@ extern "C" fn hook_terrain_lookup(self_ptr: *mut u8, target_val: u64) {
 // Transport.dll!FUN_1800a1600 closest-point-on-route optimization (v0.6.0)
 // ============================================================================
 //
-// In DCS 2.9.31.29434 and 2.9.32.30490 (the build check pins Transport.dll 0x6afebf8b), Transport.dll!FUN_1800a1600 (RVA 0xa1600, identical on
+// In DCS 2.9.31.29434, 2.9.32.30490 and 2.9.33.31054 (verify_transport_route checks the body), Transport.dll!FUN_1800a1600 (RVA 0xa1600, identical on
 // client and dedicated server) finds the closest point on a ground vehicle's
 // polyline route (std::vector<PathNode>, stride 0x38 = 56 bytes) starting from
 // std::upper_bound(start_s). Stock code linearly scans every remaining segment
@@ -1022,20 +1360,27 @@ fn try_install_transport_route_opt() -> Option<(*mut u8, String)> {
         return None;
     }
     let base = hmod as usize;
-    let sz = match unsafe { verified_image_size(base, 0x6afebf8b, 0x367000) } {
-        Some(s) => s,
-        None => return Some((ptr::null_mut(), "skip(unverified_dcs_build)".to_string())),
+    let Some(sz) = (unsafe { pe_image_size(base) }) else {
+        return Some((ptr::null_mut(), "skip(bad_pe_image)".to_string()));
     };
     let fn_addr = match unsafe { find_transport_route_fn(base, sz) } {
         Ok(a) => a,
         Err(e) => return Some((ptr::null_mut(), format!("skip({})", e))),
+    };
+    // By content (any build); the exact 2.9.32.30490 identity keeps its original proof.
+    let proof = match unsafe { verify_transport_route(base, sz, fn_addr) } {
+        Ok(()) => "content".to_string(),
+        Err(e) if unsafe { verified_image_size(base, TRANSPORT_2932.0, TRANSPORT_2932.1) }.is_some() => {
+            format!("build_2.9.32[{e}]")
+        }
+        Err(e) => return Some((ptr::null_mut(), format!("skip({e})"))),
     };
     let tt = fn_addr as *mut u8;
     let detour = hook_transport_route as *const () as usize as u64;
     match unsafe { patch_inline(tt, &EXPECTED_TRANSPORT_ROUTE_PROLOGUE, detour, &ROUTE_TRAMP_PTR) } {
         Ok(()) => {
             ROUTE_OPT_ACTIVE.store(true, Ordering::Release);
-            Some((tt, format!("fast_route@0x{:x}", fn_addr - base)))
+            Some((tt, format!("fast_route@0x{:x}(by={})", fn_addr - base, proof)))
         }
         Err(e) => Some((ptr::null_mut(), format!("err({})", e))),
     }
@@ -1786,13 +2131,20 @@ fn try_install_terrain_opt() -> Option<(*mut u8, String)> {
         return None;
     }
     let tbase = hterr as usize;
-    let tsz = match unsafe { verified_image_size(tbase, 0x6ae721cb, 0x14c2000) } {
-        Some(s) => s,
-        None => return Some((ptr::null_mut(), "skip(unverified_dcs_build)".to_string())),
+    let Some(tsz) = (unsafe { pe_image_size(tbase) }) else {
+        return Some((ptr::null_mut(), "skip(bad_pe_image)".to_string()));
     };
     let (fn_addr, ins_addr) = match unsafe { find_terrain_lookup_fn(tbase, tsz) } {
         Ok(pair) => pair,
         Err(e) => return Some((ptr::null_mut(), format!("skip({})", e))),
+    };
+    // By content (any build); the exact 2.9.32.30490 identity keeps its original proof.
+    let proof = match unsafe { verify_terrain_lookup(tbase, tsz, fn_addr, ins_addr) } {
+        Ok(()) => "content".to_string(),
+        Err(e) if unsafe { verified_image_size(tbase, EDTERRAIN4_2932.0, EDTERRAIN4_2932.1) }.is_some() => {
+            format!("build_2.9.32[{e}]")
+        }
+        Err(e) => return Some((ptr::null_mut(), format!("skip({e})"))),
     };
     let tt = fn_addr as *mut u8;
     let detour = hook_terrain_lookup as *const () as usize as u64;
@@ -1802,7 +2154,7 @@ fn try_install_terrain_opt() -> Option<(*mut u8, String)> {
             TERRAIN_OPT_ACTIVE.store(true, Ordering::Release);
             Some((
                 tt,
-                format!("flat_hash@0x{:x}(ins=0x{:x})", fn_addr - tbase, ins_addr - tbase),
+                format!("flat_hash@0x{:x}(ins=0x{:x},by={})", fn_addr - tbase, ins_addr - tbase, proof),
             ))
         }
         Err(e) => Some((ptr::null_mut(), format!("err({})", e))),
@@ -1826,7 +2178,7 @@ fn install_sound(cfg: &Config) -> Result<ResolvedAddrs, String> {
         return Err("ed_sound.dll not loaded".to_string());
     }
     let base = hmod as usize;
-    let image_size = unsafe { verified_image_size(base, 0x6ae7205a, 0xd0c4000) }
+    let image_size = unsafe { verified_image_size_of(base, &ED_SOUND_BUILDS) }
         .ok_or_else(|| format!("unverified ed_sound.dll image at 0x{:x}", base))?;
 
     let snd_target = unsafe { GetProcAddress(hmod, b"SND_process\0".as_ptr()) } as *mut u8;
@@ -2251,6 +2603,28 @@ mod tests {
         fn FreeLibrary(hLibModule: *mut c_void) -> i32;
     }
 
+    // A PE header with the given identity, for the build gate.
+    fn fake_pe(timestamp: u32, size: u32) -> Vec<u8> {
+        let mut b = vec![0u8; 0x200];
+        b[0] = b'M';
+        b[1] = b'Z';
+        b[0x3c..0x40].copy_from_slice(&0x80u32.to_le_bytes());
+        b[0x80..0x84].copy_from_slice(b"PE  ");
+        b[0x88..0x8c].copy_from_slice(&timestamp.to_le_bytes());
+        b[0xd0..0xd4].copy_from_slice(&size.to_le_bytes());
+        b
+    }
+
+    #[test]
+    fn ed_sound_gate_takes_2932_and_2933_only() {
+        let ok = |t: u32, s: u32| unsafe { verified_image_size_of(fake_pe(t, s).as_ptr() as usize, &ED_SOUND_BUILDS) };
+        assert_eq!(ok(0x6ae7205a, 0xd0c4000), Some(0xd0c4000), "DCS 2.9.32.30490");
+        assert_eq!(ok(0x6b127b3f, 0xd0c4000), Some(0xd0c4000), "DCS 2.9.33.31054");
+        assert_eq!(ok(0x6b127b3f, 0xd0c5000), None, "2.9.33's stamp with another size");
+        assert_eq!(ok(0x6b127b40, 0xd0c4000), None, "another build");
+        assert_eq!(ok(0x6acb8057, 0xd0c4000), None, "2.9.31: never checked for these hooks");
+    }
+
     #[test]
     fn resolve_real_ed_sound_dll() {
         let Some(path) = test_dcs_file("resolve_real_ed_sound_dll", "ed_sound.dll") else { return };
@@ -2258,7 +2632,7 @@ mod tests {
             let hmod = LoadLibraryExW(path.as_ptr(), ptr::null_mut(), DONT_RESOLVE_DLL_REFERENCES);
             assert!(!hmod.is_null(), "LoadLibraryExA failed for ed_sound.dll");
             let base = hmod as usize;
-            let Some(image_size) = verified_image_size(base, 0x6ae7205a, 0xd0c4000) else {
+            let Some(image_size) = verified_image_size_of(base, &ED_SOUND_BUILDS) else {
                 FreeLibrary(hmod);
                 return test_skip("resolve_real_ed_sound_dll", "the installed ed_sound.dll is not the build this part was checked on");
             };
@@ -2376,40 +2750,273 @@ mod tests {
         assert_eq!(hit.1 - base, 0x105f0, "insert_set RVA");
     }
 
+    // --- Content gates (terrain lookup, ground routes) ---
+
+    /// A copy of a mapped image: every readable page, zeros elsewhere (edterrain4's packer leaves some pages closed).
+    unsafe fn copy_image(base: usize) -> Vec<u8> {
+        #[repr(C)]
+        struct Mbi {
+            base: usize,
+            alloc_base: usize,
+            alloc_protect: u32,
+            partition: u16,
+            region: usize,
+            state: u32,
+            protect: u32,
+            kind: u32,
+        }
+        extern "system" {
+            fn VirtualQuery(addr: *const c_void, info: *mut Mbi, len: usize) -> usize;
+        }
+        let size = pe_image_size(base).expect("PE image");
+        let mut out = vec![0u8; size];
+        let mut at = 0usize;
+        while at < size {
+            let mut mbi: Mbi = std::mem::zeroed();
+            assert!(VirtualQuery((base + at) as *const c_void, &mut mbi, std::mem::size_of::<Mbi>()) != 0);
+            let end = (mbi.base + mbi.region - base).min(size);
+            if mbi.state == 0x1000 && mbi.protect & 0x101 == 0 && mbi.protect != 0 {
+                ptr::copy_nonoverlapping((base + at) as *const u8, out.as_mut_ptr().add(at), end - at);
+            }
+            at = end;
+        }
+        out
+    }
+
+    fn stamp_of(img: &[u8]) -> u32 {
+        let pe = u32::from_le_bytes(img[0x3c..0x40].try_into().unwrap()) as usize;
+        u32::from_le_bytes(img[pe + 8..pe + 12].try_into().unwrap())
+    }
+
+    // Every masked displacement of the route function is one the gate checks, and the lookup's only mask is its insert
+    // call: a mask without a check would let a relink point it anywhere.
     #[test]
-    fn find_real_terrain_lookup_fn() {
-        let Some(path) = test_dcs_file("find_real_terrain_lookup_fn", "edterrain4.dll") else { return };
+    fn content_gate_masks_are_all_checked() {
+        let mut checked: Vec<u16> = ROUTE_CONSTANTS.iter().map(|c| c.0)
+            .chain(ROUTE_SCRATCH.iter().map(|s| s.0))
+            .chain(ROUTE_SQRT_CALLS.iter().copied())
+            .collect();
+        checked.sort_unstable();
+        assert_eq!(checked, TRANSPORT_ROUTE_GATE.masks);
+        assert_eq!(TERRAIN_LOOKUP_GATE.masks, [TERRAIN_INSERT_CALL_AT]);
+        assert_eq!(f64::from_bits(ROUTE_CONSTANTS[0].1), f64::MAX);
+        assert_eq!(f64::from_bits(ROUTE_CONSTANTS[1].1), 1.0);
+        assert_eq!(f64::from_bits(ROUTE_CONSTANTS[2].1), 0.0001);
+    }
+
+    #[test]
+    fn masked_fnv_ignores_only_the_masked_bytes() {
+        let code: Vec<u8> = (0u8..32).collect();
+        let h = masked_fnv(&code, &[4, 20]);
+        let mut moved = code.clone();
+        moved[4..8].copy_from_slice(&[9, 9, 9, 9]);
+        moved[20..24].copy_from_slice(&[1, 2, 3, 4]);
+        assert_eq!(masked_fnv(&moved, &[4, 20]), h, "displacements may move");
+        for i in [0, 3, 8, 19, 24, 31] {
+            let mut changed = code.clone();
+            changed[i] ^= 1;
+            assert_ne!(masked_fnv(&changed, &[4, 20]), h, "byte {i} is hashed");
+        }
+        assert_eq!(masked_fnv(&[], &[]), 0xcbf2_9ce4_8422_2325);
+    }
+
+    /// A minimal PE32+ image: one code section at 0x1000 (0x3000 bytes), .pdata `entries` at 0x4000 and their unwind
+    /// infos at 0x5000.
+    fn fake_image(entries: &[(u32, u32, Option<u32>)]) -> Vec<u8> {
+        let mut b = vec![0u8; 0x6000];
+        b[0] = b'M';
+        b[1] = b'Z';
+        b[0x3c..0x40].copy_from_slice(&0x80u32.to_le_bytes());
+        b[0x80..0x84].copy_from_slice(b"PE\0\0");
+        b[0x86..0x88].copy_from_slice(&1u16.to_le_bytes()); // sections
+        b[0x94..0x96].copy_from_slice(&0xf0u16.to_le_bytes()); // optional header size
+        let opt = 0x98;
+        b[opt..opt + 2].copy_from_slice(&0x20bu16.to_le_bytes());
+        b[opt + 56..opt + 60].copy_from_slice(&0x6000u32.to_le_bytes()); // SizeOfImage
+        b[opt + 108..opt + 112].copy_from_slice(&16u32.to_le_bytes());
+        b[opt + 112 + 24..opt + 116 + 24].copy_from_slice(&0x4000u32.to_le_bytes());
+        b[opt + 116 + 24..opt + 120 + 24].copy_from_slice(&((entries.len() * 12) as u32).to_le_bytes());
+        let sh = opt + 0xf0;
+        b[sh..sh + 5].copy_from_slice(b".text");
+        b[sh + 8..sh + 12].copy_from_slice(&0x3000u32.to_le_bytes());
+        b[sh + 12..sh + 16].copy_from_slice(&0x1000u32.to_le_bytes());
+        b[sh + 36..sh + 40].copy_from_slice(&0x6000_0020u32.to_le_bytes());
+        for (i, &(begin, end, parent)) in entries.iter().enumerate() {
+            let u = 0x5000 + i * 0x20;
+            let e = 0x4000 + i * 12;
+            b[e..e + 4].copy_from_slice(&begin.to_le_bytes());
+            b[e + 4..e + 8].copy_from_slice(&end.to_le_bytes());
+            b[e + 8..e + 12].copy_from_slice(&(u as u32).to_le_bytes());
+            match parent {
+                None => b[u] = 1,
+                Some(p) => {
+                    b[u] = 1 | (4 << 3); // UNW_FLAG_CHAININFO, no codes: the parent follows at +4
+                    let pi = entries.iter().position(|x| x.0 == p).unwrap();
+                    let pu = 0x5000 + pi * 0x20;
+                    b[u + 4..u + 8].copy_from_slice(&p.to_le_bytes());
+                    b[u + 8..u + 12].copy_from_slice(&entries[pi].1.to_le_bytes());
+                    b[u + 12..u + 16].copy_from_slice(&(pu as u32).to_le_bytes());
+                }
+            }
+        }
+        b
+    }
+
+    #[test]
+    fn function_extent_merges_chained_entries_and_refuses_gaps() {
         unsafe {
-            // Loading edterrain4 unpacks its code before the scan.
-            let module = LoadLibraryExW(path.as_ptr(), ptr::null_mut(), 0x1100);
-            assert!(!module.is_null(), "LoadLibraryExW failed for edterrain4.dll");
-            let base = module as usize;
-            let Some(size) = verified_image_size(base, 0x6ae721cb, 0x14c2000) else {
-                FreeLibrary(module);
-                return test_skip("find_real_terrain_lookup_fn", "the installed edterrain4.dll is not the build this part was checked on");
+            let img = fake_image(&[(0x1000, 0x1040, None), (0x1040, 0x1080, Some(0x1000)), (0x1080, 0x10a0, Some(0x1040)),
+                (0x10a0, 0x10c0, None)]);
+            let base = img.as_ptr() as usize;
+            assert_eq!(function_extent(base, img.len(), 0x1000), Some(0xa0), "chain of chains merged, next function not");
+            assert_eq!(function_extent(base, img.len(), 0x10a0), Some(0x20));
+            assert_eq!(function_extent(base, img.len(), 0x1040), None, "a chained piece is not a function");
+            let gap = fake_image(&[(0x1000, 0x1040, None), (0x1050, 0x1080, Some(0x1000))]);
+            assert_eq!(function_extent(gap.as_ptr() as usize, gap.len(), 0x1000), None, "a gap refuses");
+            let gate = FnGate { len: 0xa0, hash: masked_fnv(&img[0x1000..0x10a0], &[]), masks: &[] };
+            assert!(verify_function(base, img.len(), base + 0x1000, &gate, "f").is_ok());
+            let short = FnGate { len: 0x40, ..gate };
+            assert_eq!(verify_function(base, img.len(), base + 0x1000, &short, "f"), Err("f_extent_0xa0".to_string()));
+        }
+    }
+
+    // Two copies of a signature refuse: the gate never picks one.
+    #[test]
+    fn ambiguous_signatures_refuse() {
+        unsafe {
+            let mut img = fake_image(&[]);
+            img[0x1100..0x1100 + TRANSPORT_ROUTE_SIGNATURE.len()].copy_from_slice(&TRANSPORT_ROUTE_SIGNATURE);
+            let base = img.as_ptr() as usize;
+            assert_eq!(find_transport_route_fn(base, img.len()), Ok(base + 0x1100));
+            img[0x2100..0x2100 + TRANSPORT_ROUTE_SIGNATURE.len()].copy_from_slice(&TRANSPORT_ROUTE_SIGNATURE);
+            assert_eq!(find_transport_route_fn(img.as_ptr() as usize, img.len()), Err("ambiguous_route_match".to_string()));
+
+            let mut img = fake_image(&[]);
+            let lookup = |img: &mut Vec<u8>, at: usize| {
+                img[at..at + 17].copy_from_slice(&EXPECTED_TERRAIN_LOOKUP_PROLOGUE);
+                img[at + 0x70..at + 0x7a].copy_from_slice(&FNV1A_PRIME_MOV);
+                img[at + 0x90..at + 0x9a].copy_from_slice(&FNV1A_BASIS_MOV);
+                img[at + 0x165..at + 0x177].copy_from_slice(&TERRAIN_INSERT_CALL_PREFIX);
+                img[at + 0x177..at + 0x17b].copy_from_slice(&(-0x200i32).to_le_bytes());
             };
-            let result = find_terrain_lookup_fn(base, size);
-            FreeLibrary(module);
-            let (lookup, insert) = result.expect("terrain lookup signatures");
-            println!("terrain lookup RVA 0x{:x}, set insert RVA 0x{:x}", lookup - base, insert - base);
+            lookup(&mut img, 0x1400);
+            let base = img.as_ptr() as usize;
+            assert_eq!(find_terrain_lookup_fn(base, img.len()), Ok((base + 0x1400, base + 0x1400 + 0x17b - 0x200)));
+            lookup(&mut img, 0x2400);
+            assert!(find_terrain_lookup_fn(img.as_ptr() as usize, img.len()).is_err());
         }
     }
 
     #[test]
-    fn find_real_transport_route_fn() {
-        let Some(path) = test_dcs_file("find_real_transport_route_fn", "Transport.dll") else { return };
+    fn route_gate_on_the_installed_transport_dll() {
+        let Some(path) = test_dcs_file("route_gate_on_the_installed_transport_dll", "Transport.dll") else { return };
         unsafe {
             let hmod = LoadLibraryExW(path.as_ptr(), ptr::null_mut(), DONT_RESOLVE_DLL_REFERENCES);
-            assert!(!hmod.is_null(), "LoadLibraryExA failed for Transport.dll");
-            let base = hmod as usize;
-            let Some(image_size) = verified_image_size(base, 0x6afebf8b, 0x367000) else {
-                FreeLibrary(hmod);
-                return test_skip("find_real_transport_route_fn", "the installed Transport.dll is not the build this part was checked on");
-            };
-            let addr = find_transport_route_fn(base, image_size)
-                .expect("find_transport_route_fn failed");
-            assert_eq!(addr - base, 0xa1600, "Transport route RVA");
+            assert!(!hmod.is_null(), "LoadLibraryExW failed for Transport.dll");
+            let mut img = copy_image(hmod as usize);
             FreeLibrary(hmod);
+            let size = img.len();
+            let base = img.as_ptr() as usize;
+            let fn_addr = find_transport_route_fn(base, size).expect("route signature");
+            if let Err(e) = verify_transport_route(base, size, fn_addr) {
+                // The analysed build must pass; another one is reported (the gate keeps the hook off there).
+                assert_ne!(stamp_of(&img), 0x6b16b25b, "DCS 2.9.33.31054 Transport.dll refused: {e}");
+                return test_skip("route_gate_on_the_installed_transport_dll", &format!("the installed Transport.dll is not the analysed code: {e}"));
+            }
+            let f = fn_addr - base;
+            println!("route RVA 0x{f:x}, stamp 0x{:x}", stamp_of(&img));
+            let at = |o: u16| f + o as usize;
+            let check = |img: &Vec<u8>| verify_transport_route(img.as_ptr() as usize, size, img.as_ptr() as usize + f);
+
+            // A hashed byte: the node stride in `add rbx, 0x38` (+0x8e).
+            assert_eq!(img[f + 0x8e], 0x38);
+            img[f + 0x8e] = 0x40;
+            assert_eq!(check(&img), Err("route_body_changed".to_string()));
+            img[f + 0x8e] = 0x38;
+            assert_eq!(check(&img), Ok(()));
+
+            // A constant's value (1.0 -> 2.0) refuses; the same value at another .rdata address passes (a relink).
+            let disp_at = at(0x2a4);
+            let one = masked_target(base + f, 0x2a4, 0) - base;
+            img[one + 7] = 0x40;
+            assert_eq!(check(&img), Err("route_constant_changed@0x2a4".to_string()));
+            img[one + 7] = 0x3f;
+            let secs = pe_sections(base, size);
+            let rdata = section_at(&secs, one).unwrap();
+            let other = (rdata.va..rdata.va + rdata.size - 8).step_by(8)
+                .find(|&r| r != one && img[r..r + 8] == 1.0f64.to_le_bytes()).expect("another 1.0 in .rdata");
+            let saved: [u8; 4] = img[disp_at..disp_at + 4].try_into().unwrap();
+            let disp = other as i64 - (disp_at + 4) as i64;
+            img[disp_at..disp_at + 4].copy_from_slice(&(disp as i32).to_le_bytes());
+            assert_eq!(check(&img), Ok(()), "a moved constant with the same value passes");
+            img[disp_at..disp_at + 4].copy_from_slice(&saved);
+
+            // One scratch store moved off the group refuses.
+            let s = at(0x337);
+            let d = i32::from_le_bytes(img[s..s + 4].try_into().unwrap());
+            img[s..s + 4].copy_from_slice(&(d + 8).to_le_bytes());
+            assert_eq!(check(&img), Err("route_scratch_inconsistent".to_string()));
+            img[s..s + 4].copy_from_slice(&d.to_le_bytes());
+
+            // Another function reading a scratch double refuses.
+            let g = masked_target(base + f, 0x2eb, 0) - base;
+            let site = f + 0x10000;
+            let saved: [u8; 4] = img[site..site + 4].try_into().unwrap();
+            img[site..site + 4].copy_from_slice(&((g + 8) as i64 - (site + 4) as i64).to_le_bytes()[..4]);
+            assert_eq!(check(&img), Err(format!("route_scratch_used_elsewhere@0x{site:x}")));
+            img[site..site + 4].copy_from_slice(&saved);
+
+            // A second copy of the function refuses (ambiguous signature).
+            let copy: Vec<u8> = img[f..f + 0x590].to_vec();
+            img[f + 0x20000..f + 0x20590].copy_from_slice(&copy);
+            assert_eq!(find_transport_route_fn(base, size), Err("ambiguous_route_match".to_string()));
+        }
+    }
+
+    #[test]
+    fn terrain_gate_on_the_installed_edterrain4_dll() {
+        let Some(path) = test_dcs_file("terrain_gate_on_the_installed_edterrain4_dll", "edterrain4.dll") else { return };
+        unsafe {
+            // A normal load, as in DCS: edterrain4's own loader maps its code before the scan. Only the mapped image is
+            // read, in memory.
+            let module = LoadLibraryExW(path.as_ptr(), ptr::null_mut(), 0x1100);
+            assert!(!module.is_null(), "LoadLibraryExW failed for edterrain4.dll");
+            let live = module as usize;
+            let live_size = pe_image_size(live).unwrap();
+            let live_found = find_terrain_lookup_fn(live, live_size);
+            let mut img = copy_image(live);
+            FreeLibrary(module);
+            let size = img.len();
+            let base = img.as_ptr() as usize;
+            let (lookup, insert) = find_terrain_lookup_fn(base, size).expect("terrain lookup signatures");
+            assert_eq!(live_found.map(|(l, i)| (l - live, i - live)), Ok((lookup - base, insert - base)), "the copy reads as the module");
+            if let Err(e) = verify_terrain_lookup(base, size, lookup, insert) {
+                assert_ne!(stamp_of(&img), 0x6b127b60, "DCS 2.9.33.31054 edterrain4.dll refused: {e}");
+                return test_skip("terrain_gate_on_the_installed_edterrain4_dll", &format!("the installed edterrain4.dll is not the analysed code: {e}"));
+            }
+            let (l, i) = (lookup - base, insert - base);
+            println!("terrain lookup RVA 0x{l:x}, set insert RVA 0x{i:x}, stamp 0x{:x}", stamp_of(&img));
+            let check = |img: &Vec<u8>| {
+                let b = img.as_ptr() as usize;
+                verify_terrain_lookup(b, size, b + l, b + i)
+            };
+
+            // The chunk stride in `imul rcx, rax, 0x1b0` (+0xa6).
+            assert_eq!(img[l + 0xa6..l + 0xa8], [0xb0, 0x01]);
+            img[l + 0xa6] = 0xb8;
+            assert_eq!(check(&img), Err("lookup_body_changed".to_string()));
+            img[l + 0xa6] = 0xb0;
+            // The insert's "already there" result byte, `mov byte [r14+8], 0` (+0xb1).
+            assert_eq!(img[i + 0xad..i + 0xb3], [0x41, 0xc6, 0x46, 0x08, 0x00, 0xe9]);
+            img[i + 0xb1] = 1;
+            assert_eq!(check(&img), Err("insert_body_changed".to_string()));
+            img[i + 0xb1] = 0;
+            assert_eq!(check(&img), Ok(()));
+
+            // A second copy of the lookup refuses (ambiguous signature).
+            let copy: Vec<u8> = img[l..l + 0x1ec].to_vec();
+            img[l + 0x100000..l + 0x1001ec].copy_from_slice(&copy);
+            assert!(find_terrain_lookup_fn(base, size).is_err());
         }
     }
 
