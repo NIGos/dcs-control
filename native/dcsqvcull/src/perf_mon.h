@@ -1054,7 +1054,7 @@ void TreesByLimitTick(const Sec& s) {
         ">= %.2f ms above the GPU, back on at <= %.2f ms)",
         pinned ? "pinned (every billboard VB pinned at creation: stock = the pinned VB without the spread's hook)"
                : "unpinned (stock = DCS's own billboard VB)",
-        c.gpuCostMs, c.rtCostMs, treelim::Shift(c), treelim::Shift(c) + c.marginMs, c.marginMs / 2);
+        c.gpuCostMs, c.rtCostMs, treelim::Shift(c), treelim::Shift(c) + c.marginMs, c.marginMs / 2 - treelim::Shift(c));
     // Coverage lost while stock (a billboard VB without a fast address): the stock state now draws a slow VB, which the
     // pinned costs do not describe. Back on at once; the rule judges again with the unpinned set.
     if (!pinned && g_treesPinnedWas == 1 && g_trees.stock) {
@@ -1074,11 +1074,11 @@ void TreesByLimitTick(const Sec& s) {
       Log("trees by limit: %s ([D3D] TreesByLimit=%d): judged on the means of the last %d s (at least %d of them "
           "judged): distant trees stock with the render thread >= %d%% "
           "of the deciding frame and at least %.2f ms above the GPU per frame (the switch's own shift %.2f ms + margin "
-          "%.2f ms); back on with the GPU within %.2f ms of it or "
+          "%.2f ms); back on with the GPU at least %.2f ms above it (the trees-on scene GPU-limited) or "
           "the render thread (with the trees' %.2f ms) below %d%%; at least %d s between switches",
           c.mode == treelim::kOn ? "on" : "observe only", c.mode, treelim::WindowSec(c.needSec),
           treelim::MinValid(treelim::WindowSec(c.needSec)), c.renderPct, c.gpuCostMs + c.rtCostMs + c.marginMs,
-          c.gpuCostMs + c.rtCostMs, c.marginMs, c.marginMs / 2, c.rtCostMs, c.renderPct - 10, c.dwellSec);
+          c.gpuCostMs + c.rtCostMs, c.marginMs, treelim::Shift(c) - c.marginMs / 2, c.rtCostMs, c.renderPct - 10, c.dwellSec);
     else
       Log("trees by limit: off ([D3D] TreesByLimit=0): the distant trees follow their own keys");
     g_treesModeWas = c.mode;

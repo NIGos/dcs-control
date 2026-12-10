@@ -150,8 +150,16 @@ void Pinned() {
   State b;
   t = 0;
   for (int i = 0; i < 10; ++i) Step(b, pin, on, t += 1);
-  for (int i = 0; i < 200; ++i) Step(b, pin, b.stock ? Sec(19.0, 19.3, 19.6) : Sec(19.5, 18.3, 19.9), t += 1);
+  // (stock G -1.6 + shift 1.5 = -0.1 <= 0.125: the trees-on scene is GPU-limited too)
+  for (int i = 0; i < 200; ++i) Step(b, pin, b.stock ? Sec(19.0, 20.6, 20.9) : Sec(19.5, 18.3, 19.9), t += 1);
   Check(!b.stock && b.switches == 2, "trees by limit pinned: GPU catches up while stock: back on, held");
+  // Exit fix: a stock scene the GPU limits only by the trees' own cost (stock G -0.3 ms: + shift 1.5 = 1.2 > 0.125)
+  // stays stock: trees back on would leave the trees-on scene render-bound (the factorial's own-effect bounces).
+  State x;
+  t = 0;
+  for (int i = 0; i < 10; ++i) Step(x, pin, on, t += 1);
+  for (int i = 0; i < 300; ++i) Step(x, pin, x.stock ? Sec(19.0, 19.3, 19.6) : on, t += 1);
+  Check(x.stock && x.switches == 1, "trees by limit pinned: G -0.3 ms while stock (trees-on scene G 1.2): held stock");
   char line[400];
   treelim::EventLine(line, sizeof(line), kToStock, p, pin);
   Check(strstr(line, "billboard VBs pinned") && strstr(line, "shift 1.50 ms"),
@@ -173,11 +181,11 @@ void Pure() {
   ev = 0;
   for (int i = 0; i < 120; ++i) ev |= Step(s, c, kRampStock, t += 1);
   Check(ev == 0 && s.stock, "trees by limit: stock with the render thread still limiting: held (no flapping)");
-  // The scene turns GPU-bound: back on once the window's mean G (stock 3.4 ms, forest -7.5 ms) falls to margin / 2
-  // (dwell long passed): 2 forest seconds in 10 leave 1.22 ms, 3 leave 0.13 ms.
-  for (int i = 0; i < 2; ++i) ev |= Step(s, c, kForest, t += 1);
-  Check(ev == 0 && s.stock, "trees by limit: 2 GPU-bound seconds in the window: still stock");
-  Check(Step(s, c, kForest, t += 1) == kToOn && !s.stock, "trees by limit: the 3rd GPU-bound second: trees back on");
+  // The scene turns GPU-bound: back on once the window's mean G (stock 3.4 ms, forest -7.5 ms) plus the shift (3.0)
+  // falls to margin / 2 (dwell long passed): 5 forest seconds in 10 leave G -2.05 (+3.0 = 0.95), 6 leave -3.14 (-0.14).
+  for (int i = 0; i < 5; ++i) ev |= Step(s, c, kForest, t += 1);
+  Check(ev == 0 && s.stock, "trees by limit: 5 GPU-bound seconds in the window: still stock (trees-on scene not GPU-limited)");
+  Check(Step(s, c, kForest, t += 1) == kToOn && !s.stock, "trees by limit: the 6th GPU-bound second: trees back on");
   Check(s.switches == 2 && s.bounces == 0 && s.dwell == c.dwellSec, "trees by limit: two switches, no bounce");
 
   // The window (r10 vbgate fix): the means of the last 10 s with at least 8 of them judged, not 10 in a row.

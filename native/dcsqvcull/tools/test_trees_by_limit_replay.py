@@ -163,6 +163,52 @@ def test_mode_blocks():
     assert len(s.blocks) == 1 and judged == 488 and s.switches == 1, (s.blocks, judged, s.switches)
 
 
+# The r10 vbgate MUST set (fixed 2026-12-10 before the replay of the exit change; the six flight logs on this PC, skipped
+# where they are absent): the module's rule (tr.module_rule(): pinned costs, settle, exit, dwell as treelim) closed loop
+# with the measured pinned effect (RT 0.48 / GPU 0.98 ms).
+RUNS = os.environ.get("TREES_REPLAY_RUNS", r"E:\Storage\Code Projects\DCSControl\artifacts\motion-study\fg-diag\runs")
+MUST_LOGS = {
+    "vg_cpu": r"20261210-0900\rig\vbgate_vg_cpu_1210-0901_off\DcsQvCull.log",
+    "vbpin_p": r"20261209-1605\rig\vbpin_vbpin_p_1209-1605_off\DcsQvCull.log",
+    "vg_dlss": r"20261210-0900\rig\vbgate_vg_dlss_1210-0901_off\DcsQvCull.log",
+    "vg_fg": r"20261210-0900\rig\vbgate_vg_fg_1210-0901_off\DcsQvCull.log",
+    "k2trees": r"20261209-1038\rig\k2trees_k2trees_1209-1103_off\DcsQvCull.log",
+    "factorial": r"20261209-0958\rig\factorial_factorial_1209-0959_off\DcsQvCull.log",
+}
+
+
+def must_replay(name):
+    p = os.path.join(RUNS, MUST_LOGS[name])
+    if not os.path.exists(p):
+        print("SKIP", name, "(log not on this PC)")
+        return None
+    with open(p, encoding="utf-8", errors="replace") as fh:
+        w = tr.parse(fh, 90)
+    return tr.replay(w, tr.module_rule(), True, 0.48, 0.98)
+
+
+def test_must_set_real_logs():
+    r = must_replay("vg_cpu")  # switches in >= 5 of 6 ON blocks, 0 bounces
+    if r:
+        s = r[0]
+        eng = sum(1 for b in s.blocks.values() if b[2] > 0)
+        assert len(s.blocks) == 6 and eng >= 5 and s.bounces == 0, (eng, s.bounces, s.events)
+    r = must_replay("vbpin_p")  # enter and hold, 0 bounces
+    if r:
+        s, judged, stock = r
+        assert s.switches == 1 and s.stock and s.events[0][1] == "stock" and s.bounces == 0, s.events
+        assert stock > 0.9 * judged, (stock, judged)
+    for name in ("vg_dlss", "vg_fg", "k2trees"):  # never
+        r = must_replay(name)
+        if r:
+            assert r[0].switches == 0, (name, r[0].events)
+    r = must_replay("factorial")  # 0 own-effect bounces; stock only on a trees-on 10-s window mean G >= 1.75 ms
+    if r:
+        s = r[0]
+        assert s.own == 0, s.events
+        assert all(e[5] is not None and e[5] >= 1.75 - 1e-9 for e in s.events if e[1] == "stock"), s.events
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):

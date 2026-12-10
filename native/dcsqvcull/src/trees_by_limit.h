@@ -24,11 +24,13 @@
 // of other processes' GPU work on the adapter, broke every streak: the hook never came out):
 //   trees on -> stock  when the window's means give rtMs >= renderPct % of budgetMs (the render thread is at the limit)
 //                      and G - shift >= marginMs (after the switch the GPU still stays marginMs below the render thread)
-//   stock -> trees on  when the window's means give G <= marginMs / 2 (the GPU is about to limit) or rtMs + rtCostMs <
-//                      (renderPct - 10) % of budgetMs (with the trees back the render thread would still have room)
+//   stock -> trees on  when the window's means give G + shift <= marginMs / 2 (with the trees back on the GPU would
+//                      still limit: exit fix below) or rtMs + rtCostMs < (renderPct - 10) % of budgetMs (with the trees
+//                      back the render thread would still have room)
 // No bounce from the rule's own effect while the real shift is at most the configured one: right after going stock
-// G >= marginMs > marginMs / 2; right after going back on G <= marginMs / 2 + shift < shift + marginMs. A larger real
-// shift can bounce; the dwell doubling below then bounds it (closed-loop replay: tools/trees_by_limit_replay.py).
+// G >= marginMs > marginMs / 2 - shift; going back on needs G + shift <= marginMs / 2, so the trees-on scene itself is
+// GPU-limited, and right after it G <= marginMs / 2 < shift + marginMs. A larger real shift can bounce; the dwell
+// doubling below then bounds it (closed-loop replay: tools/trees_by_limit_replay.py).
 // At least dwellSec between two switches; a switch back within 2 x dwell of the previous one is a bounce and doubles
 // the dwell (up to kMaxDwellSec); a switch that is not a bounce halves it back towards dwellSec. A second without a
 // reading (menus, loading, fewer than 3 frames, unknown GPU share) is an unjudged slot of the window; a switch empties
@@ -52,7 +54,7 @@
 // shift + margin / 2), and still never switches in the DLSS-on factorial (20261209-0958) or the FG 3X ramp
 // (20261209-1038 k2trees). The smaller margin is safe only because the pinned stock state is cheap (no slow VB):
 // the unpinned set keeps its own. Windowed rule (r10 vbgate fix, 2026-12-10): TreesByLimitPinnedMarginMs 0.5 -> 0.25
-// (enter at mean G >= 1.75 ms, back on at mean G <= 0.125 ms): vg_cpu's G p50 1.86 sat below the 2.0 entry with the
+// (enter at mean G >= 1.75 ms; back on at mean G <= 0.125 - 1.5 = -1.375 ms with the exit fix): vg_cpu's G p50 1.86 sat below the 2.0 entry with the
 // adapter's other GPU work (the adapter-wide input stays: it is the conservative one). No own-effect bounce for a real
 // shift up to shift + margin / 2 = 1.625 ms (measured 1.46 ms). PinnedCosts below picks the set;
 // perf_mon.h passes the pin's coverage every second, and coverage lost while stock puts the trees back on at once.
@@ -139,8 +141,14 @@ inline double Shift(const Config& c) { return c.gpuCostMs + c.rtCostMs; }
 inline bool LimitsRender(const Input& in, const Config& c, double shift) {
   return in.rtMs >= c.renderPct / 100.0 * in.budgetMs && in.rtMs - in.gpuMs - shift >= c.marginMs;
 }
+// Back on when, with the switch's own shift added back (the trees-on scene), the GPU would still be within margin / 2
+// of the render thread: G + shift <= marginMs / 2 (r10 vbgate exit fix, 2026-12-10). The first windowed rule left at
+// G <= marginMs / 2 and so went back on in scenes the trees-on state did not limit by the GPU: 3 own-effect bounces in
+// the replayed factorial (20261209-0958); this exit has none by construction while the real shift is at most the
+// configured one. Or the render thread with the trees back would still have room.
 inline bool BackOn(const Input& in, const Config& c) {
-  return in.rtMs - in.gpuMs <= c.marginMs / 2 || in.rtMs + c.rtCostMs < (c.renderPct - 10) / 100.0 * in.budgetMs;
+  return in.rtMs - in.gpuMs + Shift(c) <= c.marginMs / 2 ||
+         in.rtMs + c.rtCostMs < (c.renderPct - 10) / 100.0 * in.budgetMs;
 }
 
 // One second (t in seconds). Returns the switch taken this second, if any.

@@ -7,10 +7,12 @@ flight. The GPU input is the adapter's share (DCS's when the adapter's is n/a), 
 
 Rule (r10 vbgate fix, 2026-12-10, the default): the means of the last --need seconds since the last switch, with at
 least 8 in 10 of them judged, as treelim::Step. --streak replays the previous rule (--need judged seconds in a row
-each meeting the condition), which never entered in 20261210-0900 vg_cpu.
+each meeting the condition), which never entered in 20261210-0900 vg_cpu. Exit (2026-12-10): back on at window mean
+G + shift <= margin / 2 (the trees-on scene GPU-limited), as treelim::BackOn; --exit-g sets another G threshold.
 
 Deciding frame: inside a frame-generation cadence (p50 on k = 2..4 vsyncs of the refresh), the frame of the next faster
-cadence below the slowest division seen (p95's k if it is on the grid too), as the governor; else 1000 / fps.
+cadence below the slowest division seen (p95's k if it is on the grid too), as the governor; else 1000 / fps. In a log
+with governor lines, only after the governor logged a cadence (the factorial's FG-off 45 fps is no 2X cadence).
 
 Closed loop (review 3, the default): the log was flown with the trees on, so while the replayed rule holds them stock
 each second is moved by the switch's effect: render thread lighter by --rt-effect, GPU heavier by --gpu-effect (default
@@ -19,8 +21,9 @@ unpinned effect range (RT 0.45-0.96 ms x GPU 1.3-2.0 ms) closed loop and prints 
 replays the first rule (enter at G >= gpuCost + margin, leave at G <= margin), which bounced by construction.
 --pinned: the pinned cost set and its measured effect (r10 vbpin gate, run 20261209-1605 vbpin_p): GPU cost 1.0, RT
 cost 0.5, margin 0.25 (TreesByLimitPinned* defaults), effect RT 0.48 / GPU 0.98 ms; explicit options still win.
-Own-effect bounces: switches back that the open-loop replay of the same rule (the same window on the flown, unmoved
-seconds) does not take at that moment, counted in the summary as `own-effect`.
+Own-effect bounces: switches back on whose trees-on scene (the same window on the flown seconds, those flown stock moved
+back by the effect) is not GPU-limited (its mean G > margin / 2) or cannot be judged, counted in the summary as
+`own-effect`.
 
 Blocks: when the log has the module's mode lines (`trees by limit: on (`, `observe only (`, `off (`; a live-reload A/B
 toggling [D3D] TreesByLimit), only the seconds inside an on/observe block are judged and an off line resets the state,
@@ -47,7 +50,7 @@ import argparse
 import re
 import sys
 from collections import deque
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 PERF = re.compile(
     r"^(\d\d):(\d\d):(\d\d)\.(\d+) perf: fps=([\d.]+) ft p50/p95=([\d.]+)/([\d.]+) ms render-thread busy=(\d+|n/a)%? "
@@ -77,7 +80,13 @@ class Rule:
     streak: bool = False  # the streak rule (before the r10 vbgate fix), for comparison
     stat: str = "mean"    # the window's statistic: mean, trimmed (drop the 20 % highest and lowest G), median (of G)
     settle: int = 0       # seconds not judged after a reset (flight start, a mission load, a rule switched on)
+    exit_g: float = None  # back on at window mean G <= exit_g while stock (None: margin / 2 - shift, as treelim::BackOn)
 
+
+
+def module_rule() -> "Rule":
+    """The module's rule with the pinned cost set (treelim + the TreesByLimitPinned* defaults): mirror it when they change."""
+    return Rule(gpu_cost=1.0, rt_cost=0.5, margin=0.25, need=10, dwell=60, settle=30, exit_g=None)
 
 def window_sec(need: int) -> int:
     return max(1, min(MAX_WINDOW, need))
@@ -99,6 +108,7 @@ class State:
     bounces: int = 0
     own: int = 0
     events: list = field(default_factory=list)
+    last_flown_g: float = None  # the trees-on window mean G at the last decision (a switch's evidence)
 
 
 def judged(rt: float, gpu: float, budget: float) -> bool:
@@ -114,7 +124,8 @@ def wants(stock: bool, r: Rule, rt: float, gpu: float, budget: float) -> bool:
         return rt >= r.render_pct / 100.0 * budget and rt - gpu >= r.gpu_cost + r.margin
     shift = r.gpu_cost + r.rt_cost
     if stock:
-        return rt - gpu <= r.margin / 2 or rt + r.rt_cost < (r.render_pct - 10) / 100.0 * budget
+        exit_g = r.margin / 2 - shift if r.exit_g is None else r.exit_g  # treelim::BackOn: G + shift <= margin / 2
+        return rt - gpu <= exit_g or rt + r.rt_cost < (r.render_pct - 10) / 100.0 * budget
     return rt >= r.render_pct / 100.0 * budget and rt - gpu - shift >= r.margin
 
 
@@ -154,7 +165,7 @@ def step(s: State, r: Rule, rt: float, gpu: float, budget: float, t: float, flow
             s.streak = 0
             return ""
         want = wants(s.stock, r, rt, gpu, budget)
-        flown_wants = wants(s.stock, r, *flown) if flown else want
+        flown_wants = wants(s.stock, replace(r, exit_g=r.margin / 2), *(flown or (rt, gpu, budget)))
         s.streak = s.streak + 1 if want else 0
         if s.streak < max(1, r.need) or t - s.last_change < s.dwell:
             return ""
@@ -163,7 +174,10 @@ def step(s: State, r: Rule, rt: float, gpu: float, budget: float, t: float, flow
         fl = flown if flown else (rt, gpu, budget)
         s.flown.append(fl if judged(*fl) else None)
         want = window_wants(s.stock, r, s.win)
-        flown_wants = window_wants(s.stock, r, s.flown)
+        # own-effect reference: the trees-on scene GPU-limited (its G <= margin / 2), whatever exit_g
+        flown_wants = window_wants(s.stock, replace(r, exit_g=r.margin / 2), s.flown)
+        fm = window_means(s.flown, window_sec(r.need), r.stat)
+        s.last_flown_g = fm[0] - fm[1] if fm else None
         if not want or t - s.last_change < s.dwell:
             return ""
     bounce = t - s.last_change < 2 * s.dwell
@@ -230,12 +244,18 @@ def parse(lines, hz_default: int, follow_modes: bool = True, freeze_keys=()):
                 if k in freeze_keys and k not in seen:
                     others[k] = int(a)
                     seen.add(k)
+    # The deciding frame of a frame-generation cadence only where the module's governor found one: a log with governor
+    # lines and no "governor: cadence" line yet is free running (the factorial's FG-off 45 fps with p50 22 ms is no 2X).
+    gov_seen = cad_seen = False
     restart = True  # the first perf line, and the first after "no frames" (menu, loading): a mission (re)start
     out = []
     for line in lines:
         m = CADENCE_HZ.search(line)
         if m:
             hz = int(m.group(1))
+            cad_seen = True
+        if " governor: " in line:
+            gov_seen = True
         if "ini reloaded" in line:
             for k, _, b in RELOAD_KEY.findall(line):
                 if k == "BillboardPack":
@@ -269,7 +289,8 @@ def parse(lines, hz_default: int, follow_modes: bool = True, freeze_keys=()):
         gpu = None if gpu == "n/a" else float(gpu)
         secs = round(t - prev_t) if prev_t is not None else 10
         prev_t = t
-        out.append((t, max(1, min(60, secs)), fps, p50, p95, busy, gpu, hz, mode, block, pack == 0,
+        hz_now = hz if (cad_seen or not gov_seen) else 0
+        out.append((t, max(1, min(60, secs)), fps, p50, p95, busy, gpu, hz_now, mode, block, pack == 0,
                     spread == 0 or any(others.values()), restart))
         restart = False
     if block:  # the log has mode lines: before the first one the rule was off (the module logs only changes)
@@ -336,7 +357,7 @@ def replay(windows, r: Rule, apply_effect: bool, rt_effect=0.96, gpu_effect=2.0)
                     b[2] += 1
             if e:
                 b[3] += 1
-                s.events.append((tw, e, rr, gg, bud))
+                s.events.append((tw, e, rr, gg, bud, s.last_flown_g))
         b[4] = s.stock
     return s, judged_s, stock_secs
 
@@ -384,6 +405,7 @@ def main(argv=None) -> int:
     ap.add_argument("--stat", choices=("mean", "trimmed", "median"), default="mean")
     ap.add_argument("--settle", type=int, default=30, help="seconds not judged after a mission (re)start (treelim::kSettleSec)")
     ap.add_argument("--freeze-key", action="append", default=[], help="Section.Key whose non-zero value freezes the rule (repeatable)")
+    ap.add_argument("--exit-g", type=float, default=None, help="back on at window mean G <= this (default margin / 2 - shift, as the module)")
     a = ap.parse_args(argv)
     base = dict(PINNED) if a.pinned else dict(gpu_cost=2.0, rt_cost=1.0, margin=1.0, rt_effect=0.96, gpu_effect=2.0)
     for k in base:
@@ -393,7 +415,7 @@ def main(argv=None) -> int:
     with open(a.log, encoding="utf-8", errors="replace") as f:
         windows = parse(f, a.hz, not a.all, tuple(a.freeze_key))
     r = Rule(base["gpu_cost"], base["margin"], a.need, a.dwell, a.render_pct, base["rt_cost"], a.old_rule, a.streak,
-             a.stat, a.settle)
+             a.stat, a.settle, a.exit_g)
     if a.sweep:
         for rte in (0.45, 0.7, 0.96):
             for ge in (1.3, 1.6, 2.0):
@@ -401,8 +423,9 @@ def main(argv=None) -> int:
                 print(summary(windows, s, judged_s, stock_secs, f" (closed loop, effect RT {rte:.2f} GPU {ge:.2f} ms)"))
         return 0
     s, judged_s, stock_secs = replay(windows, r, not a.open_loop, base["rt_effect"], base["gpu_effect"])
-    for (tw, e, rt, g, b) in s.events:
-        print(f"{hms(tw)} -> {e}: render thread {rt:.1f} ms, GPU {g:.1f} ms, frame {b:.1f} ms")
+    for (tw, e, rt, g, b, fg) in s.events:
+        print(f"{hms(tw)} -> {e}: render thread {rt:.1f} ms, GPU {g:.1f} ms, frame {b:.1f} ms"
+              + (f" (trees-on window mean G {fg:.2f} ms)" if fg is not None else ""))
     for line in block_lines(s):
         print(line)
     print(summary(windows, s, judged_s, stock_secs, " (open loop)" if a.open_loop else
