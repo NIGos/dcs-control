@@ -16,6 +16,12 @@
 // span, and rdtsc around the call. A least-squares fit of call time against
 // the passed slot count gives the per-slot cost used for the estimate. The
 // call sites are restored afterwards.
+// Update-robust (wave 1, S5): setShaderResources by its export and its whole
+// .pdata extent and masked hash (the shadow layout above is inside it), the
+// two calls as `call rel32` to it inside ApplyShaderBlock, itself verified by
+// its masked hash, at the offsets the analysis found (resolve/manifest_gen.h
+// kLeverSrvSites); written only through their grants. kFn / kSites below are
+// the analysed build's (the tests' oracles), never patched by RVA.
 // Included once from main.cpp inside its anonymous namespace, after pacer.h
 // (AllocNear), pose_sweep.h (PatchAllSuspended), shadow_tex.h (CodeIs) and
 // pass_timing.h (ptiming::g_topTid).
@@ -42,6 +48,45 @@ uint8_t g_saved[2][5] = {};     // original call bytes
 std::atomic<bool> g_patched{false};
 uint8_t* g_dx = nullptr;
 DWORD g_renderTid = 0;
+
+// setShaderResources and its two call sites in a dx11backend image, found by content, each site with its grant
+// (srv_tail_trim.h uses the same).
+struct Resolved {
+  uint32_t fn = 0;
+  uint32_t sites[2] = {};
+  resolve::Grant grant[2];
+};
+Resolved g_res;
+std::string g_resolveWhy;
+
+// Through Engine `e` (production: the payload's; tests: a private one). nullptr: `out` filled; else why not.
+const char* ResolveIn(resolve::Engine& e, const uint8_t* dx, Resolved* out) {
+  namespace rg = resolve::gen;
+  e.ResolveModule(rg::kdx11backend, dx);
+  const resolve::Engine::Decision d = e.Lever(rg::kLeverSrvSites);
+  if (!d.ready) {
+    g_resolveWhy = d.line;
+    return g_resolveWhy.c_str();
+  }
+  const resolve::Outcome& o = e.Dep(rg::DX_srvSites);
+  const uint32_t asb = e.Dep(rg::DX_applyShaderBlock).rva;
+  if (o.sites.size() != 2) return "setShaderResources has another number of calls in ApplyShaderBlock";
+  Resolved r;
+  r.fn = e.Dep(rg::DX_setShaderResources).rva;
+  for (int i = 0; i < 2; ++i) {
+    r.sites[i] = o.sites[i];
+    if (r.sites[i] - asb != rg::kSrvSites[i]) return "a setShaderResources call is not where ApplyShaderBlock has it";
+    r.grant[i] = e.GrantFor(rg::DX_applyShaderBlock, r.sites[i] - asb, 5);
+    if (!r.grant[i].ok()) return "no grant for a setShaderResources call site";
+  }
+  *out = r;
+  return nullptr;
+}
+// Production: the payload's engine.
+const char* ResolveDcs(uint8_t* dx, Resolved* out) {
+  std::lock_guard<std::mutex> lock(resolve::payload::Mu());
+  return ResolveIn(resolve::payload::Get(), dx, out);
+}
 
 // Span-length buckets: 0, 1, 2, 3, 4, 5-8, 9-16, 17+.
 constexpr int kBuckets = 8;
@@ -164,20 +209,24 @@ void __fastcall Hook(uint8_t* self, int stage, void* setter, uint32_t start, uin
   }
 }
 
-// Checks the build: the export, the function bytes and both call sites.
+// Checks the build by content (g_res) and that both call sites still call the function now.
 const char* Check(uint8_t* dx) {
-  if (reinterpret_cast<uint8_t*>(GetProcAddress(reinterpret_cast<HMODULE>(dx), kExport)) != dx + kFn)
-    return "srv span counter: setShaderResources export is not at dx11backend+0x1ac20; skipped";
-  if (!shadowtex::CodeIs(dx, kFn, kFnEnd, kFnHash))
-    return "srv span counter: setShaderResources differs from the analysed build; skipped";
+  static std::string why;
+  if (const char* w = ResolveDcs(dx, &g_res)) {
+    why = std::string("srv span counter: ") + w + "; skipped";
+    return why.c_str();
+  }
   for (int i = 0; i < 2; ++i) {
     uint8_t b[5];
     int32_t rel;
-    if (!allocslab::ReadBytes(dx + kSites[i], b, 5) || b[0] != 0xE8)
+    if (!allocslab::ReadBytes(dx + g_res.sites[i], b, 5) || b[0] != 0xE8)
       return "srv span counter: unexpected bytes at an ApplyShaderBlock call site; skipped";
     memcpy(&rel, b + 1, 4);
-    if (dx + kSites[i] + 5 + rel != dx + kFn) return "srv span counter: call site does not call setShaderResources; skipped";
+    if (dx + g_res.sites[i] + 5 + rel != dx + g_res.fn)
+      return "srv span counter: call site does not call setShaderResources; skipped";
   }
+  resolve::ledger::Register(g_res.grant[0]);
+  resolve::ledger::Register(g_res.grant[1]);
   return nullptr;
 }
 
@@ -186,9 +235,10 @@ bool PatchSites(bool on) {
   // patch, the restore wrote site 1's never-saved (zero) bytes into
   // ApplyShaderBlock. Restoring an unpatched site now rewrites its own bytes.
   if (on)
-    for (int i = 0; i < 2; ++i) memcpy(g_saved[i], g_dx + kSites[i], 5);
+    for (int i = 0; i < 2; ++i) memcpy(g_saved[i], g_dx + g_res.sites[i], 5);
   for (int i = 0; i < 2; ++i) {
-    uint8_t* site = g_dx + kSites[i];
+    uint8_t* site = g_dx + g_res.sites[i];
+    if (!g_res.grant[i].Covers(site, 5) || !resolve::ledger::Check(site, 5)) return false;  // only through its grant
     uint8_t b[5];
     if (on) {
       b[0] = 0xE8;
@@ -219,7 +269,7 @@ void Measure(int ms, std::atomic<uint64_t>& frames, double tscHz) {
     return;
   }
   g_dx = dx;
-  g_fn = reinterpret_cast<Fn>(dx + kFn);
+  g_fn = reinterpret_cast<Fn>(dx + g_res.fn);
   if (!g_stub) {
     uint8_t* page = pacer::AllocNear(dx);
     if (!page) {

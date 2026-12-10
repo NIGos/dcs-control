@@ -1041,6 +1041,10 @@ using Tex23Fn = uint64_t(__fastcall*)(void* tex, uint64_t packedSize);
 // at the exec entry, after the checks and before the list: the draws before
 // the texture's first use in the list do not use it, so the mips are the ones
 // that first use would have generated [I].
+// Update-robust (wave 1, S4): the vtable by its RTTI name and slot 8 by its
+// whole .pdata extent and masked hash (resolve/manifest_gen.h kLeverInnerRt),
+// slot 4 by its four position-free bytes: on any build where they are
+// unchanged. kInnerRtVtbl / kInnerRtSlot8 are the analysed build's (oracles).
 // ---------------------------------------------------------------------------
 constexpr uint32_t kInnerRtVtbl = 0xb28d8;
 constexpr uint8_t kInnerRtSlot4[] = {0x8b, 0x41, 0x50, 0xc3};
@@ -1053,21 +1057,35 @@ constexpr uint8_t kInnerRtSlot8[] = {
     0x01, 0xff, 0x90, 0xb0, 0x01, 0x00, 0x00, 0xc6, 0x43, 0x54, 0x01, 0x48, 0x83, 0xc4, 0x20, 0x5b, 0xc3};
 const void* g_innerRt = nullptr;  // its vtable once verified (both recorders' installs)
 
-// Finds and verifies the class in dx11backend (base dx): RTTI name, slot 4
-// and slot 8 code. False: not supported (refused as before).
+// The class in dx11backend image `dx` through Engine `e` (production: the
+// payload's; tests: a private one): its vtable RVA, 0 when refused.
+uint32_t InnerRtIn(resolve::Engine& e, const uint8_t* dx) {
+  namespace rg = resolve::gen;
+  if (!dx) return 0;
+  e.ResolveModule(rg::kdx11backend, dx);
+  if (!e.Lever(rg::kLeverInnerRt).ready) return 0;
+  const uint32_t vt = e.Dep(rg::DX_innerRtVtbl).rva;
+  void* const* slot4 = reinterpret_cast<void* const*>(dx + vt) + 4;
+  void* p4 = resolve::g_slotRead ? resolve::g_slotRead(const_cast<void**>(slot4)) : *slot4;
+  const uint32_t r4 = resolve::pe::PtrToRva(dx, reinterpret_cast<uint64_t>(p4));
+  if (!r4 || !resolve::pe::InCode(dx, r4, sizeof(kInnerRtSlot4)) ||
+      memcmp(dx + r4, kInnerRtSlot4, sizeof(kInnerRtSlot4)) != 0)
+    return 0;
+  return vt;
+}
+
+// Finds and verifies the class in dx11backend (base dx) by content. False:
+// not supported (refused as before).
 bool InitInnerRt(uint8_t* dx) {
   if (g_innerRt) return true;
   if (!dx) return false;
-  void** vt = reinterpret_cast<void**>(dx + kInnerRtVtbl);
-  if (!allocslab::RttiIs(dx, vt, ".?AVDX11TextureInternalImpl@RenderAPI@@")) return false;
-  void* s4 = nullptr;
-  void* s8 = nullptr;
-  uint8_t b4[sizeof(kInnerRtSlot4)], b8[sizeof(kInnerRtSlot8)];
-  if (!allocslab::ReadBytes(vt + 4, &s4, sizeof(s4)) || !allocslab::ReadBytes(vt + 8, &s8, sizeof(s8)) || !s4 || !s8 ||
-      !allocslab::ReadBytes(s4, b4, sizeof(b4)) || !allocslab::ReadBytes(s8, b8, sizeof(b8)) ||
-      memcmp(b4, kInnerRtSlot4, sizeof(b4)) != 0 || memcmp(b8, kInnerRtSlot8, sizeof(b8)) != 0)
-    return false;
-  g_innerRt = vt;
+  uint32_t vt = 0;
+  {
+    std::lock_guard<std::mutex> lock(resolve::payload::Mu());
+    vt = InnerRtIn(resolve::payload::Get(), dx);
+  }
+  if (!vt) return false;
+  g_innerRt = dx + vt;
   return true;
 }
 
@@ -5297,7 +5315,14 @@ void OnRender(void* rg, void* renderables) {
 // three call sites (`call rel32`, return value unused) are pointed at a stub
 // that jumps to SortHook, which calls 0x25bf0 and then starts the armed job
 // whose vector this is. Written with every other thread suspended, restored
-// at unload; fixed RVAs with byte checks (a DCS update: start at render entry).
+// at unload. Update-robust (wave 1, S4): found by content on any build
+// (resolve/manifest_gen.h kLeverShadowRecSort): the sort function has an
+// identical twin, so it is the call target inside its unique caller, verified
+// by its whole masked hash; the three sites by their 21-byte patterns (call
+// target = that function) inside their callers, each caller verified by its
+// masked hash, at the offset the analysis found. Written only through their
+// grants. kSortRva / kSortSites are the analysed build's (the offline
+// fixture's shape and the tests' oracles), never patched by RVA.
 constexpr uint32_t kSortRva = 0x25bf0;
 constexpr uint8_t kSortFnBytes[21] = {0x48, 0x89, 0x6c, 0x24, 0x08, 0x48, 0x89, 0x74, 0x24, 0x18, 0x48,
                                       0x89, 0x7c, 0x24, 0x20, 0x41, 0x56, 0x48, 0x83, 0xec, 0x30};
@@ -5370,7 +5395,8 @@ uint64_t __fastcall SortHook(void* scene, void* ci, void** out, void* x) {
   return r;
 }
 
-// The sites' bytes as analysed (and the call target); nullptr or why not.
+// The analysed shape at the analysed RVAs (the offline fixture of
+// shadow_rec_test.h); production resolves by content (ResolveSortIn).
 const char* CheckSortSites(uint8_t* base) {
   uint8_t fn[sizeof(kSortFnBytes)];
   if (!allocslab::ReadBytes(base + kSortRva, fn, sizeof(fn)) || memcmp(fn, kSortFnBytes, sizeof(fn)) != 0)
@@ -5404,13 +5430,60 @@ void CallBytes(const uint8_t* site, const void* target, uint8_t out[5]) {
   memcpy(out + 1, &rel, 4);
 }
 
+// The sort function and its three call sites in Scene image `scene`, each
+// site with the grant it is written through.
+struct SortResolved {
+  uint32_t fn = 0;
+  uint32_t sites[3] = {};
+  resolve::Grant grant[3];
+};
+SortResolved g_sortRes;
+std::string g_sortWhy;
+
+// Through Engine `e` (production: the payload's; tests: a private one).
+// nullptr: `out` filled; else why not.
+const char* ResolveSortIn(resolve::Engine& e, const uint8_t* scene, SortResolved* out) {
+  namespace rg = resolve::gen;
+  e.ResolveModule(rg::kScene, scene);
+  const resolve::Engine::Decision d = e.Lever(rg::kLeverShadowRecSort);
+  if (!d.ready) {
+    g_sortWhy = d.line;
+    return g_sortWhy.c_str();
+  }
+  SortResolved r;
+  r.fn = e.Dep(rg::SC_sort).rva;
+  const resolve::Outcome& s1 = e.Dep(rg::SC_sortSite1);
+  if (s1.count != 1) return "Scene's second sort call site is not unique";
+  // Its caller has a twin by its bytes (found module-wide, call target = the sort): the function holding it must
+  // have the caller's signature.
+  const resolve::pe::Fn* c1 = e.Run(rg::kScene).idx.Containing(s1.rva);
+  const char* why = nullptr;
+  if (!c1 || !resolve::pe::VerifyFunction(scene, e.Run(rg::kScene).idx, c1->begin, rg::kSig_SC_sortCaller1, &why))
+    return "Scene's second sort caller differs from the analysed build";
+  const uint32_t callers[3] = {e.Dep(rg::SC_sortCaller0).rva, c1->begin, e.Dep(rg::SC_sortCaller2).rva};
+  const uint16_t siteDep[3] = {rg::SC_sortSite0, rg::SC_sortSite1, rg::SC_sortSite2};
+  for (int i = 0; i < 3; ++i) {
+    r.sites[i] = e.Dep(siteDep[i]).rva;
+    if (r.sites[i] - callers[i] != rg::kSortSiteInCaller[i]) return "a Scene sort call site is not where its caller has it";
+  }
+  r.grant[0] = e.GrantFor(rg::SC_sortCaller0, r.sites[0] - callers[0], 5);
+  r.grant[1] = e.GrantFor(rg::SC_sortSite1, 0, 5);
+  r.grant[2] = e.GrantFor(rg::SC_sortCaller2, r.sites[2] - callers[2], 5);
+  for (const resolve::Grant& g : r.grant)
+    if (!g.ok()) return "no grant for a Scene sort call site";
+  *out = r;
+  return nullptr;
+}
+
 bool PatchSortSites(bool on) {
   if (g_sortPatched == on || !g_sortBase || !g_sortStub) return g_sortPatched == on;
   uint8_t* sites[3];
   uint8_t want[3][5];
   for (int i = 0; i < 3; ++i) {
-    sites[i] = g_sortBase + kSortSites[i].rva;
-    CallBytes(sites[i], on ? static_cast<void*>(g_sortStub) : static_cast<void*>(g_sortBase + kSortRva), want[i]);
+    sites[i] = g_sortBase + g_sortRes.sites[i];
+    // Update-robust: only through the site's grant (inside its verified caller).
+    if (!g_sortRes.grant[i].Covers(sites[i], 5) || !resolve::ledger::Check(sites[i], 5)) return false;
+    CallBytes(sites[i], on ? static_cast<void*>(g_sortStub) : static_cast<void*>(g_sortBase + g_sortRes.fn), want[i]);
   }
   if (!WriteCallSitesSuspended(sites, want, 3)) return false;
   g_sortPatched = on;
@@ -5420,10 +5493,16 @@ bool PatchSortSites(bool on) {
 bool InstallSortHook() {
   auto* base = reinterpret_cast<uint8_t*>(GetModuleHandleW(L"Scene.dll"));
   if (!base) return false;
-  if (const char* why = CheckSortSites(base)) {
+  const char* why = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(resolve::payload::Mu());
+    why = ResolveSortIn(resolve::payload::Get(), base, &g_sortRes);
+  }
+  if (why) {
     Log("shadow recorder: %s; jobs start at RenderGraph::render entry", why);
     return false;
   }
+  for (const resolve::Grant& g : g_sortRes.grant) resolve::ledger::Register(g);
   uint8_t* page = pacer::AllocNear(base);
   if (!page) {
     Log("shadow recorder: no memory within reach of Scene.dll; jobs start at RenderGraph::render entry");
@@ -5439,7 +5518,7 @@ bool InstallSortHook() {
   FlushInstructionCache(GetCurrentProcess(), page, 4096);
   g_sortBase = base;
   g_sortStub = page;
-  g_sortOrig = reinterpret_cast<SortFn>(base + kSortRva);
+  g_sortOrig = reinterpret_cast<SortFn>(base + g_sortRes.fn);
   if (!PatchSortSites(true)) {
     Log("shadow recorder: could not patch Scene's sort call sites; jobs start at RenderGraph::render entry");
     return false;

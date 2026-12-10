@@ -189,7 +189,7 @@ def head_pattern(im, sig, minimum=24):
 # The manifest
 # ---------------------------------------------------------------------------------------------------------------
 
-MODULES = ["Visualizer.dll", "GraphicsCore.dll", "dx11backend.dll", "edterrainGraphics41.dll"]
+MODULES = ["Visualizer.dll", "GraphicsCore.dll", "dx11backend.dll", "edterrainGraphics41.dll", "Scene.dll", "edCore.dll"]
 # OpenXR XrGeneratedDispatchTable indices the levers hook, with the trampoline each is reached through on the
 # analysed build (frame_start.h / frame_timeline.h / cockpit_mask.h / cockpit_time.h tables, now test oracles).
 XR_SLOTS = [("waitFrame", 33, 0x1E3FD0), ("beginFrame", 34, 0x1E2C1F), ("endFrame", 35, 0x1E324F),
@@ -207,7 +207,7 @@ ETG_ANCHORS = [("zoneDecoder", 0x61050), ("zoneWalk", 0x6E050), ("zoneVisitor", 
 
 def build(bin_dir):
     ims = {m: Image(os.path.join(bin_dir, m)) for m in MODULES}
-    vis, gc, dx, etg = (ims[m] for m in MODULES)
+    vis, gc, dx, etg = (ims[m] for m in MODULES[:4])
     deps, uses, levers, sigs = [], [], [], {}
 
     def dep(**kw):
@@ -335,7 +335,296 @@ def build(bin_dir):
     levers.append(("PeripheralLodScale", "peripheral LOD scale", [d_evt, d_plod]))
     forbid = dict(module=3, hard=ETG_HARD, anchors=[anchors[n] for n, _ in ETG_ANCHORS],
                   spanFrom=anchors["zoneWalk"], spanTo=anchors["zoneWalkLast"])
+    build_s45(ims, dep, uses, levers, sigs, sig_of)
     return ims, deps, uses, levers, sigs, forbid, n_all, slot
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Wave 1, streams S4 (Scene) + S5 (dx11backend): the shipped levers first
+# ---------------------------------------------------------------------------------------------------------------
+
+# Mask kind of an image-relative 32-bit value inside a function's extent (a switch's jump-table entry, the table's own
+# RVA in `mov ecx, [rdx+rax*4+table]`): zeroed in the masked hash like a relocation; the lever checks those values
+# relative to the function's start against kImageRelHash_* (the switch's shape, wherever the function lies).
+K_IMAGE_REL = 4
+S45_FACTS = []
+
+# Scene: sortAndBatchSingleCollection and its three callers (shadow_rec.h kSortRva / kSortSites, oracles). The sort
+# function has an identical twin (another instantiation, 0x25aa0, its own three callers): it is identified as the
+# target of the call inside its unique caller 0xfd40, never by its own bytes.
+SC_SORT = 0x25BF0
+SC_SITES = [(0xFF87, 0xFD40), (0x1722C, 0x171E0), (0x259FA, 0x25780)]
+# dx11backend: split filter (split_filter.h kSites / kTables / kCode, oracles).
+DX_APB, DX_ASB = 0x67F90, 0x68470
+DX_DRAW_EXPORT = "?draw@DX11Renderer@RenderAPI@@UEAAXHPEAUIShader@2@W4PRIMTYPE_ENUM@render@@HHHPEBD@Z"
+DX_SVB_EXPORT = "?setVertexBuffers@DX11Renderer@RenderAPI@@IEAAXPEAVDX11Shader@2@AEAVDX11ShaderTechnique@2@H@Z"
+DX_SRV_EXPORT = ("?setShaderResources@DX11Renderer@RenderAPI@@QEAAXW4enShaderType@2@P8ID3D11DeviceContext@@EAAXIIPEBQ"
+                 "EAUID3D11ShaderResourceView@@@ZII1@Z")
+DX_DRAW, DX_SVB, DX_SRV = 0x14870, 0x1AD10, 0x1AC20
+DX_SF_SITES = {"blend": [0x67FF1], "depth": [0x68022], "raster": [0x6804C],
+               "topology": [0x149F2, 0x14A13, 0x14A38, 0x14A6A, 0x14A8F, 0x14ABD, 0x14ADE, 0x14B0D, 0x14B38],
+               "inputLayout": [0x1AD61, 0x1ADA4]}
+DX_SF_SLOT = {"blend": 35, "depth": 36, "raster": 43, "topology": 24, "inputLayout": 17}  # ID3D11DeviceContext
+DX_VS_TABLE, DX_PS_TABLE = 0x11D1A0, 0x11D178
+DX_SRV_SITES = [0x68546, 0x688B8]
+DX_INNER_RT_VT, DX_INNER_RT_SLOT8 = 0xB28D8, 0x33F70
+# Scene: the partition weight code (part_weights.h; Scene 0x20618 multiplies the weight by the visible count).
+SC_PART_FILL, SC_COLLECT = (0x17740, 0x17BE0), 0x1FE40
+# edCore: the frame heap (frame_heap.h). quick_get_memory is a leaf (no .pdata): its position-free bytes up to the ret.
+DX_CB_VT, DX_CB_UPDATE = 0xB1358, 0xB970  # tex_bind.h cbupload (oracles)
+ED_GET_EXPORT = "?quick_get_memory@?$TFrameMemoryHeap@$00@@QEAAPEAX_K@Z"
+ED_RESET_EXPORT = "?reset_memory@?$TFrameMemoryHeap@$00@@QEAAXXZ"
+
+
+def masks_until(im, fn, stop, end):
+    """Image.masks over [fn, stop) (the code before a trailing jump table), targets inside [fn, end) kept."""
+    out, last = [], fn
+    for ins in im.md.disasm(im.img[fn:stop], fn):
+        last = ins.address + ins.size
+        rip = [op for op in ins.operands if op.type == capstone.x86.X86_OP_MEM and op.mem.base == capstone.x86.X86_REG_RIP]
+        if rip and ins.disp_size == 4:
+            target = ins.address + ins.size + rip[0].mem.disp
+            if not fn <= target < end:
+                out.append((ins.address + ins.disp_offset - fn, 4, K_RIP, ins.size - ins.disp_offset - 4))
+        elif ins.disp_size == 4:
+            mem = [op for op in ins.operands if op.type == capstone.x86.X86_OP_MEM]
+            if mem and mem[0].mem.index != 0 and fn <= (mem[0].mem.disp & 0xFFFFFFFF) < end:
+                out.append((ins.address + ins.disp_offset - fn, 4, K_IMAGE_REL, 0))
+        if ins.group(capstone.CS_GRP_BRANCH_RELATIVE) and ins.imm_size == 4:
+            target = ins.operands[0].imm
+            if not fn <= target < end:
+                kind = K_CALL if ins.group(capstone.CS_GRP_CALL) else K_JUMP
+                out.append((ins.address + ins.imm_offset - fn, 4, kind, 0))
+    if last != stop:
+        sys.exit("0x%x: decode stops at 0x%x, code ends 0x%x" % (fn, last, stop))
+    return out
+
+
+def sig_switch(im, fn):
+    """A function whose .pdata extent ends in its switch's jump table: code masks as usual, the table's RVA operand
+    and every entry as K_IMAGE_REL; returns the signature and the hash of those values relative to the function."""
+    end = im.fns[fn]
+    table = None
+    for ins in im.md.disasm(im.img[fn:end], fn):
+        mem = [op for op in ins.operands if op.type == capstone.x86.X86_OP_MEM]
+        if ins.disp_size == 4 and mem and mem[0].mem.base != capstone.x86.X86_REG_RIP and mem[0].mem.index != 0:
+            d = mem[0].mem.disp & 0xFFFFFFFF
+            if fn < d < end:
+                table = d if table is None else min(table, d)
+        if table is not None and ins.address >= table:
+            break
+    if table is None or (end - table) % 4:
+        sys.exit("0x%x: no jump table at the end of its extent" % fn)
+    m = masks_until(im, fn, table, end)
+    for k in range((end - table) // 4):
+        e = struct.unpack_from("<I", im.img, table + 4 * k)[0]
+        if not fn <= e < table:
+            sys.exit("0x%x: jump-table entry %d leaves the function" % (fn, k))
+        m.append((table - fn + 4 * k, 4, K_IMAGE_REL, 0))
+    m.sort()
+    buf = bytearray(im.img[fn:end])
+    rel = bytearray()
+    for at, ln, kind, _ in m:
+        if kind == K_IMAGE_REL:
+            rel += struct.pack("<i", struct.unpack_from("<I", im.img, fn + at)[0] - fn)
+        buf[at:at + ln] = b"\0" * ln
+    return {"rva": fn, "len": end - fn, "hash": fnv(buf), "masks": m}, fnv(rel)
+
+
+def build_s45(ims, dep, uses, levers, sigs, sig_of):
+    dx, sc = ims["dx11backend.dll"], ims["Scene.dll"]
+    DXM, SCM = MODULES.index("dx11backend.dll"), MODULES.index("Scene.dll")
+
+    def unique_by_sig(im, name):
+        s = sigs[name]
+        n = 0
+        for b, e in im.fns.items():
+            if e - b != s["len"]:
+                continue
+            buf = bytearray(im.img[b:e])
+            for at, ln, _, _ in s["masks"]:
+                buf[at:at + ln] = b"\0" * ln
+            n += fnv(buf) == s["hash"]
+        return n
+
+    def site_offsets(name, parent_rva, rvas):
+        S45_FACTS.append("inline constexpr uint16_t %s[] = {%s};" % (name, ", ".join("0x%x" % (r - parent_rva) for r in rvas)))
+
+    # ---- ShadowRecorder (and GBufferRecorder, the dev counters): Scene's sort call sites ---------------------
+    callers = []
+    for k, (site, parent) in enumerate(SC_SITES):
+        if sc.rel32(site) != SC_SORT or sc.img[site] != 0xE8:
+            sys.exit("Scene sort site 0x%x does not call 0x%x" % (site, SC_SORT))
+        name = sig_of(sc, "SC_sortCaller%d" % k, parent)
+        if not sigs[name]["rva"] <= site < sigs[name]["rva"] + sigs[name]["len"]:
+            sys.exit("Scene sort site 0x%x outside its caller" % site)
+        callers.append(name)
+    for k in (0, 2):
+        if unique_by_sig(sc, callers[k]) != 1:
+            sys.exit("Scene sort caller %d is not unique by its signature" % k)
+    d_c0 = dep(id="scene.sortCaller0", enum="SC_sortCaller0", kind="FunctionByHash", module=SCM, sig=callers[0],
+               flags="kWrite", hint=SC_SITES[0][1])
+    srt = sig_of(sc, "SC_sort", SC_SORT)
+    d_sort = dep(id="scene.sortSingleCollection", enum="SC_sort", kind="FunctionByCall", module=SCM, parent=d_c0,
+                 at=SC_SITES[0][0] - SC_SITES[0][1], sig=srt, flags="0", hint=SC_SORT)
+    d_c2 = dep(id="scene.sortCaller2", enum="SC_sortCaller2", kind="FunctionByHash", module=SCM, sig=callers[2],
+               flags="kWrite", hint=SC_SITES[2][1])
+    site_deps = []
+    for k, (site, parent) in enumerate(SC_SITES):
+        p = list(sc.img[site - 8:site + 1]) + [None] * 4 + list(sc.img[site + 5:site + 13])
+        hits = [h for h in sc.count(p) if sc.rel32(h + 8) == SC_SORT]
+        if hits != [site - 8]:
+            sys.exit("Scene sort site %d: pattern + callee gives %s" % (k, [hex(h) for h in hits]))
+        if k == 1:  # its caller has a twin (0x17150, calling the twin sort): found module-wide, callee = the sort
+            site_deps.append(dep(id="scene.sortSite1", enum="SC_sortSite1", kind="CallSiteIn", module=SCM, parent=-1,
+                                 pattern=pat_text(p), patOffset=8, callee=d_sort, calleeAt=8, flags="kWrite | kMulti",
+                                 minCount=1, hint=site))
+        else:
+            site_deps.append(dep(id="scene.sortSite%d" % k, enum="SC_sortSite%d" % k, kind="CallSiteIn", module=SCM,
+                                 parent=d_c0 if k == 0 else d_c2, pattern=pat_text(p), patOffset=8, callee=d_sort,
+                                 calleeAt=8, flags="kWrite", minCount=1, hint=site))
+    S45_FACTS.append("// Each Scene sort call site's offset in its caller (site 1's caller has a twin by its bytes: the")
+    S45_FACTS.append("// lever checks the function containing that site against kSig_SC_sortCaller1).")
+    site_offsets("kSortSiteInCaller", 0, [s - p for s, p in SC_SITES])
+    levers.append(("ShadowRecSort", "shadow recorder Scene sort sites", [d_c0, d_sort, d_c2] + site_deps))
+
+    # ---- Shadow / G-buffer recorders: the render-target inner texture class ---------------------------------
+    name, col = dx.col(DX_INNER_RT_VT)
+    if name != ".?AVDX11TextureInternalImpl@RenderAPI@@" or dx.ptr_rva(DX_INNER_RT_VT + 64) != DX_INNER_RT_SLOT8:
+        sys.exit("DX11TextureInternalImpl vtable / slot 8 moved")
+    if dx.img[dx.ptr_rva(DX_INNER_RT_VT + 32):dx.ptr_rva(DX_INNER_RT_VT + 32) + 4] != bytes([0x8B, 0x41, 0x50, 0xC3]):
+        sys.exit("DX11TextureInternalImpl slot 4 is not the plain getter")
+    d_rtvt = dep(id="dx.textureInternalImpl", enum="DX_innerRtVtbl", kind="VtableByRtti", module=DXM, rtti=name,
+                 colOffset=col, vtLen=dx.vtable_len(DX_INNER_RT_VT), flags="0", hint=DX_INNER_RT_VT)
+    g8 = sig_of(dx, "DX_innerRtGenMips", DX_INNER_RT_SLOT8)
+    d_rt8 = dep(id="dx.textureInternalImpl.generateMips", enum="DX_innerRtGenMips", kind="FunctionBySlot", module=DXM,
+                parent=d_rtvt, at=8, sig=g8, flags="0", hint=DX_INNER_RT_SLOT8)
+    levers.append(("InnerRt", "recorders render-target textures", [d_rtvt, d_rt8]))
+
+    # ---- SplitFilter --------------------------------------------------------------------------------------
+    apb = sig_of(dx, "DX_applyPassBlock", DX_APB)
+    asb = sig_of(dx, "DX_applyShaderBlock", DX_ASB)
+    svb = sig_of(dx, "DX_setVertexBuffers", DX_SVB)
+    dsig, drel = sig_switch(dx, DX_DRAW)
+    sigs["DX_draw"] = dsig
+    exports = {e.name.decode(): e.address for e in dx.pe.DIRECTORY_ENTRY_EXPORT.symbols if e.name}
+    if exports.get(DX_DRAW_EXPORT) != DX_DRAW or exports.get(DX_SVB_EXPORT) != DX_SVB or exports.get(DX_SRV_EXPORT) != DX_SRV:
+        sys.exit("DX11Renderer draw / setVertexBuffers / setShaderResources exports moved")
+    d_apb = dep(id="dx.applyPassBlock", enum="DX_applyPassBlock", kind="FunctionByPattern", module=DXM,
+                pattern=pat_text(head_pattern(dx, sigs[apb])), patOffset=0, sig=apb, flags="kWrite", hint=DX_APB)
+    d_asb = dep(id="dx.applyShaderBlock", enum="DX_applyShaderBlock", kind="FunctionByPattern", module=DXM,
+                pattern=pat_text(head_pattern(dx, sigs[asb])), patOffset=0, sig=asb, flags="kWrite", hint=DX_ASB)
+    d_draw = dep(id="dx.renderer.draw", enum="DX_draw", kind="FunctionByExport", module=DXM, name=DX_DRAW_EXPORT,
+                 sig="DX_draw", flags="kWrite", hint=DX_DRAW)
+    d_svb = dep(id="dx.renderer.setVertexBuffers", enum="DX_setVertexBuffers", kind="FunctionByExport", module=DXM,
+                name=DX_SVB_EXPORT, sig=svb, flags="kWrite", hint=DX_SVB)
+    parents = {"blend": (d_apb, DX_APB), "depth": (d_apb, DX_APB), "raster": (d_apb, DX_APB),
+               "topology": (d_draw, DX_DRAW), "inputLayout": (d_svb, DX_SVB)}
+    sf = []
+    for op in ("blend", "depth", "raster", "topology", "inputLayout"):
+        parent, prva = parents[op]
+        p = [0xFF, 0x90] + list(struct.pack("<I", DX_SF_SLOT[op] * 8))
+        plen = sigs[{DX_APB: apb, DX_DRAW: "DX_draw", DX_SVB: svb}[prva]]["len"]
+        hits = dx.count(p, prva, prva + plen)
+        if hits != DX_SF_SITES[op]:
+            sys.exit("split filter %s sites: %s" % (op, [hex(h) for h in hits]))
+        multi = len(hits) > 1
+        sf.append(dep(id="dx.splitFilter." + op, enum="DX_sf_" + op, kind="CallSiteIn", module=DXM, parent=parent,
+                      pattern=pat_text(p), patOffset=0, callee=-1, calleeAt=0,
+                      flags="kWrite | kMulti" if multi else "kWrite", minCount=len(hits), hint=hits[0]))
+        site_offsets("kSf_" + op, prva, hits)
+    S45_FACTS.insert(0, "inline constexpr uint64_t kImageRelHash_DX_draw = 0x%016xull;  // its switch table, relative" % drel)
+    # The FX per-stage call tables: ApplyShaderBlock reads each table's SRV entry (+0x18) by RIP.
+    tables = {}
+    for stage, base_rva in (("Vs", DX_VS_TABLE), ("Ps", DX_PS_TABLE)):
+        found = []
+        for at, ln, kind, tail in sigs[asb]["masks"]:
+            if kind == K_RIP and dx.rip(DX_ASB + at, tail) == base_rva + 0x18:
+                found.append(dict(parent=d_asb, at=at, width=4, tail=tail, addend=0x18, modrmAt=0, mod=0))
+        if len(found) != 1:
+            sys.exit("ApplyShaderBlock: %d reads of the %s table's SRV entry" % (len(found), stage))
+        for k in range(5):  # five vcall thunks per stage: mov rax, [rcx]; jmp [rax+disp]
+            t = dx.ptr_rva(base_rva + 8 * k)
+            if t is None or dx.img[t:t + 4] != b"\x48\x8b\x01\xff":
+                sys.exit("FX %s call table entry %d is not a vcall thunk" % (stage, k))
+        first = len(uses)
+        uses.extend(found)
+        tables[stage] = dep(id="dx.fx%sCallTable" % stage, enum="DX_fx%sTable" % stage, kind="GlobalFrom", module=DXM,
+                            useFirst=first, useCount=1, secNeed="IMAGE_SCN_MEM_WRITE", secNot="IMAGE_SCN_MEM_EXECUTE",
+                            size=0x28, flags="kWrite", hint=base_rva)
+    levers.append(("SplitFilter", "split filter", [d_apb, d_asb, d_draw, d_svb] + sf + [tables["Vs"], tables["Ps"]]))
+
+    # ---- SrvTailTrim / SrvSpanCount: setShaderResources and its two calls in ApplyShaderBlock ----------------
+    srv = sig_of(dx, "DX_setShaderResources", DX_SRV)
+    d_srv = dep(id="dx.renderer.setShaderResources", enum="DX_setShaderResources", kind="FunctionByExport", module=DXM,
+                name=DX_SRV_EXPORT, sig=srv, flags="0", hint=DX_SRV)
+    p = [0xE8, None, None, None, None]
+    hits = [h for h in dx.count(p, DX_ASB, DX_ASB + sigs[asb]["len"]) if dx.rel32(h) == DX_SRV]
+    if hits != DX_SRV_SITES:
+        sys.exit("setShaderResources call sites: %s" % [hex(h) for h in hits])
+    d_srvs = dep(id="dx.applyShaderBlock.srvCalls", enum="DX_srvSites", kind="CallSiteIn", module=DXM, parent=d_asb,
+                 pattern=pat_text(p), patOffset=0, callee=d_srv, calleeAt=0, flags="kWrite | kMulti",
+                 minCount=len(hits), hint=hits[0])
+    site_offsets("kSrvSites", DX_ASB, hits)
+    levers.append(("SrvSites", "setShaderResources call sites", [d_asb, d_srv, d_srvs]))
+
+    # ---- CostWeights: Scene's partition code (the weight getter's two callers, the collect that splits by it) -----
+    # The lever times collectRenderables and returns its own weight from the getter (Visualizer / animator slots,
+    # reloc.h); what it relies on in Scene is that the weight only places chunk boundaries: the two functions that
+    # store the getter's value into the partition entries (+0x10, stride 0x48) and collectSceneObjectsRenderables,
+    # which multiplies it by the visible count and splits by it (IView+0x190). All three by their masked hash.
+    pw = []
+    for name, rva in (("SC_partitionFill0", SC_PART_FILL[0]), ("SC_partitionFill1", SC_PART_FILL[1]),
+                      ("SC_collectObjects", SC_COLLECT)):
+        sig_of(sc, name, rva)
+        if unique_by_sig(sc, name) != 1:
+            sys.exit("Scene %s is not unique by its signature" % name)
+        pw.append(dep(id="scene." + name[3:], enum=name, kind="FunctionByHash", module=SCM, sig=name, flags="0", hint=rva))
+    levers.append(("CostWeights", "partition weights Scene partition code", pw))
+
+    # ---- FrameHeapSlabs: edCore's TFrameMemoryHeap<1> -------------------------------------------------------
+    # The slabs read the heap's cursor (+0x18) and limit (+0x10) and take 16-byte aligned blocks: all of it is
+    # quick_get_memory's own code (lea / and -16 / lock xadd [rcx+0x18] / cmp [rcx+0x10] / cmova 0 / ret), compared
+    # whole by the lever (no displacement in it). reset_memory by its masked hash; the lever also checks that edCore
+    # never calls it itself (only the users' imports, which it hooks).
+    ed = ims["edCore.dll"]
+    EDM = MODULES.index("edCore.dll")
+    exports = {e.name.decode(): e.address for e in ed.pe.DIRECTORY_ENTRY_EXPORT.symbols if e.name}
+    get, reset = exports[ED_GET_EXPORT], exports[ED_RESET_EXPORT]
+    body = []
+    for ins in ed.md.disasm(ed.img[get:get + 0x40], get):
+        if ins.disp_size == 4 or ins.group(capstone.CS_GRP_BRANCH_RELATIVE) or "rip" in ins.op_str:
+            sys.exit("quick_get_memory is not position-free")
+        body += list(ins.bytes)
+        if ins.mnemonic == "ret":
+            break
+    else:
+        sys.exit("quick_get_memory: no ret")
+    if get in ed.fns:
+        sys.exit("quick_get_memory has a .pdata entry now: give it a signature")
+    calls = [h for op in (0xE8, 0xE9) for h in ed.count([op, None, None, None, None]) if ed.rel32(h) == reset]
+    if calls:
+        sys.exit("edCore calls reset_memory itself at %s" % [hex(h) for h in calls])
+    d_get = dep(id="edcore.quickGetMemory", enum="ED_quickGetMemory", kind="ExportOf", module=EDM, name=ED_GET_EXPORT,
+                flags="0")
+    rs = sig_of(ed, "ED_resetMemory", reset)
+    d_reset = dep(id="edcore.resetMemory", enum="ED_resetMemory", kind="FunctionByExport", module=EDM,
+                  name=ED_RESET_EXPORT, sig=rs, flags="0", hint=reset)
+    levers.append(("FrameHeap", "frame heap slabs", [d_get, d_reset]))
+
+    # ---- SkipSameConstantUpload (dev): DX11ConstantBuffer::update through its vtable ---------------------------
+    # The hook reads the object's GPU buffer (+0x28) and map mode (+0x20): both inside update's hashed bytes.
+    name, col = dx.col(DX_CB_VT)
+    if name != ".?AVDX11ConstantBuffer@RenderAPI@@" or dx.ptr_rva(DX_CB_VT + 16) != DX_CB_UPDATE:
+        sys.exit("DX11ConstantBuffer vtable / slot 2 moved")
+    d_cbvt = dep(id="dx.constantBuffer", enum="DX_constantBufferVtbl", kind="VtableByRtti", module=DXM, rtti=name,
+                 colOffset=col, vtLen=dx.vtable_len(DX_CB_VT), flags="0", hint=DX_CB_VT)
+    cu = sig_of(dx, "DX_constantBufferUpdate", DX_CB_UPDATE)
+    d_cbu = dep(id="dx.constantBuffer.update", enum="DX_constantBufferUpdate", kind="FunctionBySlot", module=DXM,
+                parent=d_cbvt, at=2, sig=cu, flags="kWrite", hint=DX_CB_UPDATE)
+    levers.append(("ConstantUpload", "constant buffer upload", [d_cbvt, d_cbu]))
+    S45_FACTS.append("inline constexpr uint8_t kQuickGetMemory[] = {%s};  // position-free, up to its ret" %
+                     ", ".join("0x%02x" % b for b in body))
 
 
 def emit(ims, deps, uses, levers, sigs, forbid, n_all, plod_slot):
@@ -393,6 +682,11 @@ def emit(ims, deps, uses, levers, sigs, forbid, n_all, plod_slot):
         elif k == "FunctionBySlot":
             w('    FunctionBySlot("%s", %d, %s, %d, kSig_%s, %s, 0x%xu),' % (
                 d["id"], d["module"], e(d["parent"]), d["at"], d["sig"], d["flags"], d["hint"]))
+        elif k == "FunctionByExport":
+            w('    FunctionByExport("%s", %d, "%s", kSig_%s, %s, 0x%xu),' % (
+                d["id"], d["module"], d["name"], d["sig"], d["flags"], d["hint"]))
+        elif k == "ExportOf":
+            w('    ExportOf("%s", %d, "%s", %s),' % (d["id"], d["module"], d["name"], d["flags"]))
         elif k == "FunctionByHash":
             w('    FunctionByHash("%s", %d, kSig_%s, %s, 0x%xu),' % (d["id"], d["module"], d["sig"], d["flags"], d["hint"]))
         elif k == "VtableByRtti":
@@ -434,6 +728,8 @@ def emit(ims, deps, uses, levers, sigs, forbid, n_all, plod_slot):
     w("// Facts of the build the manifest was generated from (tests compare the resolution with them).")
     w("constexpr int kAllTrampolinesOnAnalysedBuild = %d;" % n_all)
     w("constexpr int kPeriphLodSlot = %d;" % plod_slot)
+    for line in S45_FACTS:
+        w(line)
     body = "\n".join(L)
     version = fnv(body.encode())
     w("constexpr uint64_t kVersion = 0x%016xull;" % version)

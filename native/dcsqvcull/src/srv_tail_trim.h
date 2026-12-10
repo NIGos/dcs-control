@@ -47,7 +47,8 @@
 // ON = trim, no counting.
 // Off (key, kill switch, bench OFF, payload stop) restores both call sites.
 // Fail-safe: export, function hash or call-site mismatch turns it off with a
-// log line; the sites are checked again before every patch.
+// log line; the sites are checked again before every patch. Found by content
+// on any build (srv_span_count.h ResolveIn).
 // Included once from main.cpp inside its anonymous namespace, after
 // srv_span_count.h (constants), pacer.h (AllocNear), pose_sweep.h
 // (PatchAllSuspended), shadow_tex.h (CodeIs) and alloc_slab.h (ReadBytes).
@@ -327,11 +328,21 @@ const char* CheckSites(uint8_t* base) {
   return nullptr;
 }
 
+// Update-robust (wave 1, S5): the function and both sites found by content (srvspan::ResolveDcs); InstallAt then
+// checks that the sites passed are the resolved ones, and every write goes through their grants.
+srvspan::Resolved g_res;
+bool g_granted = false;
 const char* CheckDcs(uint8_t* dx) {
-  if (reinterpret_cast<uint8_t*>(GetProcAddress(reinterpret_cast<HMODULE>(dx), srvspan::kExport)) != dx + srvspan::kFn)
-    return "srv tail trim: setShaderResources export is not at dx11backend+0x1ac20; off";
-  if (!shadowtex::CodeIs(dx, srvspan::kFn, srvspan::kFnEnd, srvspan::kFnHash))
-    return "srv tail trim: setShaderResources differs from the analysed build; off";
+  static std::string why;
+  if (const char* w = srvspan::ResolveDcs(dx, &g_res)) {
+    why = std::string("srv tail trim: ") + w + "; off";
+    return why.c_str();
+  }
+  if (g_res.fn != g_fnRva || g_res.sites[0] != g_sites[0] || g_res.sites[1] != g_sites[1])
+    return "srv tail trim: the call sites passed are not the resolved ones; off";
+  resolve::ledger::Register(g_res.grant[0]);
+  resolve::ledger::Register(g_res.grant[1]);
+  g_granted = true;
   return nullptr;
 }
 
@@ -349,6 +360,7 @@ bool WriteSites(int mode) {
     }
     uint8_t cur[5];
     if (allocslab::ReadBytes(site, cur, 5) && memcmp(cur, b, 5) == 0) continue;
+    if (g_granted && (!g_res.grant[i].Covers(site, 5) || !resolve::ledger::Check(site, 5))) return false;
     if (!posesweep::PatchAllSuspended(site, b, 5)) return false;
   }
   return true;
@@ -401,7 +413,13 @@ bool Install() {
   if (g_state.load() != 0) return g_state.load() > 0;
   auto* dx = reinterpret_cast<uint8_t*>(GetModuleHandleW(L"dx11backend.dll"));
   if (!dx) return false;  // retried
-  return InstallAt(dx, srvspan::kSites, srvspan::kFn, true);
+  srvspan::Resolved r;
+  if (const char* why = srvspan::ResolveDcs(dx, &r)) {
+    Log("srv tail trim: %s; off", why);
+    g_state = -1;
+    return false;
+  }
+  return InstallAt(dx, r.sites, r.fn, true);
 }
 
 // verify = route the sites to TrimVerify. Each site must call the function

@@ -12,6 +12,13 @@
 // the weights of measured entries to their cost, scaled so the collection's
 // total weight is unchanged. Only the chunk boundaries move: the same objects
 // are culled with the same views and produce the same renderables.
+// Update-robust (wave 1, S4): that "only the chunk boundaries move" rests on
+// Scene's partition code (the two functions that store the getter's value in
+// the entries, and collectSceneObjectsRenderables, which multiplies it by the
+// visible count and splits by it). Install requires all three found and
+// verified by content (resolve/manifest_gen.h kLeverCostWeights, masked hash
+// of each whole function: the layout below is inside them) on any build; the
+// vtables and slots stay on reloc.h (RTTI + masked hash, no stamp).
 // Included once from main.cpp inside its anonymous namespace.
 #pragma once
 
@@ -211,10 +218,33 @@ void UpdateScale() {
   g_scale.store(c > 0 ? static_cast<float>(w / c) : 0.f, std::memory_order_relaxed);
 }
 
+// Scene's partition code in image `scene` through Engine `e` (production: the payload's; tests: a private one).
+// nullptr: verified; else the resolver's line.
+const char* SceneIn(resolve::Engine& e, const uint8_t* scene) {
+  static std::string why;
+  e.ResolveModule(resolve::gen::kScene, scene);
+  const resolve::Engine::Decision d = e.Lever(resolve::gen::kLeverCostWeights);
+  if (d.ready) return nullptr;
+  why = d.line;
+  return why.c_str();
+}
+
 bool Install() {
   if (g_orig) return true;
   auto* scene = reinterpret_cast<uint8_t*>(GetModuleHandleW(L"Scene.dll"));
   if (!scene) return false;
+  static bool refused = false;
+  if (refused) return false;
+  const char* why = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(resolve::payload::Mu());
+    why = SceneIn(resolve::payload::Get(), scene);
+  }
+  if (why) {
+    Log("partition weights: %s; skipped", why);
+    refused = true;
+    return false;
+  }
   auto* nt = reinterpret_cast<IMAGE_NT_HEADERS*>(scene + reinterpret_cast<IMAGE_DOS_HEADER*>(scene)->e_lfanew);
   g_sceneLo = scene;
   g_sceneHi = scene + nt->OptionalHeader.SizeOfImage;
