@@ -861,6 +861,19 @@ void LoadConfig(bool initial) {
                         g_devDir.empty() ? g_dir : g_devDir);
   }
   g_cfg = c;
+  {  // lrp (lrp_passes.h): the left+right periphery pairing's plan, one greppable "lrp passes:" line per change of its
+     // keys (and at start when one is set). Every group is refused today (terrain per eye, eye order, the right view's
+     // constants): nothing else of the pairing is installed, the keys only say why.
+    static lrpp::Keys lastLrp;
+    if (c.lrPair != lastLrp) {
+      lrpp::Env env;
+      env.recorderOn = c.gbufferRecorder, env.recorderScope = c.gbufferRecorderScope, env.recorderCockpit = c.gbufferRecorderCockpit;
+      char b[1400];
+      lrpp::PlanLine(c.lrPair, lrpp::MakePlan(c.lrPair, env), b, sizeof(b));
+      Log("%s", b);
+      lastLrp = c.lrPair;
+    }
+  }
   ApplyR90Config();
   if (reloadChanged && c.reloadFrameTimes) ArmReloadFrameTimes(reloadWhen, g_lastIniChanges);  // R142
   if (g_perceptionOnly.load()) {

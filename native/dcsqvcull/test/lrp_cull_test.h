@@ -4,11 +4,9 @@
 //   - canted views (5 degrees out each) and one apex: the enclosing pyramid holds both, its excess is printed;
 //   - Prepare on a fake CollectionInfo array with the switch on: L's paired collections cull with the union and the
 //     intersection of the two focus cores, R's paired ones with the null volume (R's pyramid byte for byte), both views'
-//     unpaired ones with R3's own exclusion, the focus views untouched; off: nothing changes; every refusal = stock;
-//   - kTerrain: the union pyramid holds both frusta, DCS's corner order kept, the chain frame published;
-//   - the chain widening on the census pair of TerrainContexts (s2b_low_f2, one frame, left 0d2108 / right 0e9356):
-//     the CPU reference turns L's inner side into R's own row and holds both frusta; R's buffer is left alone; the
-//     kernel on WARP gives the CPU reference's bytes (to float rounding) and puts DCS's compute state back;
+//     unpaired ones with R3's own exclusion, the focus views untouched; the shading model 0 collections (the terrain
+//     object's) keep their own eye's volume, both pyramids DCS's; off: nothing changes; every refusal = stock, and
+//     g_pairModels with bit 0 (the terrain's collections) is a refusal;
 //   - the LOD check's helpers (CompareLod, CountDistanceFlips).
 #pragma once
 
@@ -117,40 +115,8 @@ Vec3 Rot(Vec3 v, Vec3 axis, double deg) {  // Rodrigues
   return v * c + Cross(axis, v) * s + axis * (Dot(axis, v) * (1 - c));
 }
 
-// The census pair's rows 28..33 (exact bytes, s2b_low_f2 census_engine gdd_cb.csv): left 0d2108, right 0e9356.
-const uint32_t kTcL[24] = {0x3f6ca3e8, 0xbdbe570e, 0x3ebd6f16, 0xc21e6895, 0x3f0ec7e8, 0xbdd30986, 0xbf52d72e, 0x40afb1ef,
-                           0x3f55fd3f, 0x3f0475f4, 0xbe3b9038, 0xc1b400b4, 0x3f30796c, 0xbf368b41, 0xbe02e01a, 0xc187d000,
-                           0x3f78e647, 0xbdfe2d0d, 0xbe4b0007, 0xc1c92972, 0x3f78e647, 0xbdfe2d0d, 0xbe4b0007, 0xc1c97b5d};
-const uint32_t kTcR[24] = {0x3f56c91c, 0xbd9a19da, 0x3f09f4f7, 0xc226c340, 0x3f33fe6e, 0xbdeb1ece, 0xbf33a6a0, 0xc01f3d3b,
-                           0x3f55fd3f, 0x3f0475f4, 0xbe3b9038, 0xc1b400b5, 0x3f30796c, 0xbf368b41, 0xbe02e01a, 0xc187d001,
-                           0x3f78e647, 0xbdfe2d0d, 0xbe4b0007, 0xc1c92973, 0x3f78e647, 0xbdfe2d0d, 0xbe4b0007, 0xc1c97b5e};
-// A frustum in "world" (the buffer's frame moved by O) from a TerrainContext's rows: sides 28..31, near row 33,
-// far 2 km along the near plane's normal.
-Frustum TcFrustum(const uint32_t* rows, Vec3 O) {
-  float f[24];
-  memcpy(f, rows, sizeof(f));
-  auto pl = [&](int r) {
-    const Vec3 n{f[r * 4], f[r * 4 + 1], f[r * 4 + 2]};
-    const double l = Len(n);
-    const Plane p{n * (1.0 / l), f[r * 4 + 3] / l};
-    return Plane{p.n, p.d - Dot(p.n, O)};
-  };
-  Plane s[4] = {pl(0), pl(1), pl(2), pl(3)};
-  Vec3 apex;
-  SolveApex(s, 4, apex);
-  const Plane nearP = pl(5);
-  const Plane farP{nearP.n * -1.0, Dot(nearP.n, apex) + 2000.0};
-  alignas(64) static uint8_t vol[0x700];
-  memset(vol, 0, sizeof(vol));
-  WritePlane(vol, 0, nearP);
-  WritePlane(vol, 1, farP);
-  for (int i = 0; i < 4; ++i) WritePlane(vol, 2 + i, s[i]);
-  *reinterpret_cast<int32_t*>(vol + kPlaneCount) = 6;
-  return DecodeFrustum(vol);
-}
-
 void Run() {
-  printf("-- lr pairing S5: one collect for the pair (union L+R, null right view, chain widening, LOD helpers) --\n");
+  printf("-- lr pairing S5: one collect for the pair (union L+R, null right view, terrain per eye, LOD helpers) --\n");
   const Vec3 eye{1000.0, 50.0, -2000.0}, fwd{0, 0, 1}, up{0, 1, 0};
   const Vec3 right{fwd.y * up.z - fwd.z * up.y, fwd.z * up.x - fwd.x * up.z, fwd.x * up.y - fwd.y * up.x};
   const Vec3 eyeR = eye + right * 0.064;
@@ -210,9 +176,9 @@ void Run() {
     else Check(!uc.exact && uc.excessDeg < 6.0, "lr pairing cull: canted views: the pyramid fallback, excess under the cant");
   }
 
-  // 3. Prepare with the switch: a fake CollectionInfo array. 0..3 the views (L, R, focus L, focus R), 4 L shading 8
-  //    (unpaired), 5 R shading 8 (unpaired), 6 L shading 0 aux-free second paired collection (shading 0 + tag 600
-  //    cockpit-like, paired by model), 7 R shading 0 second.
+  // 3. Prepare with the switch: a fake CollectionInfo array. 0..3 the views (L, R, focus L, focus R; shading model 0,
+  //    the main pass with the terrain object: never paired), 4 L shading 8 (paired by model), 5 R shading 8 (paired),
+  //    6 L shading 0 aux-free second collection (tag 600, cockpit-like: unpaired), 7 R shading 0 second (unpaired).
   static uint8_t infos[8 * kCollectionInfoStride];
   auto at = [&](int i) { return infos + i * kCollectionInfoStride; };
   auto vol = [&](int i) { return *reinterpret_cast<uint8_t**>(at(i) + kCiClipVolume); };
@@ -234,7 +200,8 @@ void Run() {
   g_enabled = true;
   g_on = false;
   g_flags = kSkipRight;
-  g_pairModels = 1;
+  const uint64_t kModels = 1ull << 8;  // shading model 8 paired
+  g_pairModels = kModels;
   std::vector<ViewInfo> views;
   Patch patches[32];
   int pairs = 0, patched = 0;
@@ -272,13 +239,17 @@ void Run() {
     pairs = 0, patched = 0;
     const uint64_t e0 = g_exact.load(), x0 = g_pairExcl.load();
     Prepare(8, infos, patches, 32, &pairs, &patched, views);
-    uint8_t* uni = vol(0);
-    uint8_t* nul = vol(1);
-    const bool shapes = uni != vols[0] && vol(6) == uni && nul != vols[1] && vol(7) == nul && vol(4) != vols[0] &&
-                        vol(4) != uni && vol(5) != vols[1] && vol(5) != nul && vol(2) == vols[2] && vol(3) == vols[3];
+    uint8_t* uni = vol(4);
+    uint8_t* nul = vol(5);
+    const bool shapes = uni != vols[0] && nul != vols[1] && vol(0) != vols[0] && vol(6) == vol(0) && vol(0) != uni &&
+                        vol(1) != vols[1] && vol(7) == vol(1) && vol(1) != nul && vol(2) == vols[2] && vol(3) == vols[3];
     Check(pairs == 2 && shapes && g_exact.load() == e0 + 1,
-          "lr pairing cull: on: L's paired collections share the union, R's the null volume, the unpaired their own, "
-          "the focus views untouched");
+          "lr pairing cull: on: L's paired collections get the union, R's the null volume, the unpaired (shading model 0, "
+          "the terrain's) their own eye's R3 volume, the focus views untouched");
+    // The terrain's collections (shading model 0): each eye's own planes and pyramid, byte for byte (R3 adds only its
+    // exclusion list, as without this hook).
+    const bool terrain = memcmp(vol(0), vols[0], kVolExclPtr) == 0 && memcmp(vol(1), vols[1], kVolExclPtr) == 0;
+    Check(terrain, "lr pairing cull: on: the shading model 0 collections keep each eye's own planes and pyramid (terrain per eye)");
     // The union volume: its plane block holds L and R; one exclusion block = both cores' sides (8 planes).
     const Frustum fu = Decode(uni);
     bool holds = true;
@@ -293,14 +264,14 @@ void Run() {
     const Vec3 lCore = eye + (fwd + right * -0.09) * 0.5;    // L core half-width 0.3 * 0.35 = 0.105 per unit depth
     const Vec3 rCore = eyeR + (fwd + right * 0.09) * 0.5;
     const bool inter = InsideBlock(ex, both, 0.0) && !InsideBlock(ex, lCore, 0.0) && !InsideBlock(ex, rCore, 0.0);
-    const bool coresAlone = InsideBlock(*reinterpret_cast<uint8_t* const*>(vol(4) + kVolExclPtr), lCore, 0.0) &&
-                            InsideBlock(*reinterpret_cast<uint8_t* const*>(vol(5) + kVolExclPtr), rCore, 0.0);
+    const bool coresAlone = InsideBlock(*reinterpret_cast<uint8_t* const*>(vol(0) + kVolExclPtr), lCore, 0.0) &&
+                            InsideBlock(*reinterpret_cast<uint8_t* const*>(vol(1) + kVolExclPtr), rCore, 0.0);
     Check(fu.valid && holds && exOk && inter && coresAlone,
           "lr pairing cull: on: the union's plane block holds both; its exclusion is the cores' intersection (a point in "
           "one eye's core only is kept); the unpaired keep their own eye's core");
     if (!(fu.valid && holds && exOk && inter && coresAlone))
       printf("     fu %d holds %d exOk %d inter %d coresAlone %d\n", fu.valid, holds, exOk, inter, coresAlone);
-    // The null volume: nothing passes, R's pyramid and far / sides byte for byte; L's pyramid kept without kTerrain.
+    // The null volume: nothing passes, R's pyramid and far plane byte for byte; the union keeps L's pyramid.
     bool none = true;
     {
       std::mt19937 rng(3);
@@ -314,7 +285,7 @@ void Run() {
                       memcmp(nul + kPlaneStride, vols[1] + kPlaneStride, kPlaneStride) == 0;  // far plane
     const bool pyrL = memcmp(uni + 0x1b0, vols[0] + 0x1b0, kVolExclPtr - 0x1b0) == 0;
     Check(none && pyrR && pyrL,
-          "lr pairing cull: on: the null volume passes nothing; R's pyramid (terrain parse) and L's (no kTerrain) are DCS's");
+          "lr pairing cull: on: the null volume passes nothing; R's pyramid and L's (in the union) are DCS's");
     for (int i = patched - 1; i >= 0; --i) *reinterpret_cast<uint8_t**>(patches[i].slot) = patches[i].original;
     Check(memcmp(before, infos, sizeof(infos)) == 0, "lr pairing cull: on: restore gives DCS's array back");
   }
@@ -324,7 +295,8 @@ void Run() {
   {
     pairs = 0, patched = 0;
     Prepare(8, infos, patches, 32, &pairs, &patched, views);
-    const bool ok = vol(6) == vol(0) && vol(0) != vols[0] && vol(1) != vols[1] && vol(5) == vol(1) && vol(7) == vol(1) &&
+    const bool ok = vol(4) != vols[0] && vol(4) != vol(0) && vol(6) == vol(0) && vol(0) != vols[0] &&
+                    vol(1) != vols[1] && vol(5) == vol(1) && vol(7) == vol(1) &&
                     *reinterpret_cast<const uint64_t*>(vol(1) + kVolExclSize) == 1 &&
                     memcmp(vol(1), vols[1], kPlaneBlockSize) == 0;
     Check(ok, "lr pairing cull: without kSkipRight the right view is R3's (DCS's planes, its own core), L paired");
@@ -340,14 +312,14 @@ void Run() {
     int okCount = 0, total = 0;
     for (int c = 0; c < 5; ++c) {
       fill();
-      uint64_t models = 1;
+      uint64_t models = kModels;
       size_t cap = 32;
       bool hole = false;
       if (c == 0) *reinterpret_cast<uint8_t**>(at(2) + kCiClipVolume) = vols[0];  // focus shares L's volume
       if (c == 1) *reinterpret_cast<uint64_t*>(vols[1] + kVolExclSize) = 1;      // DCS's own exclusion on R
       if (c == 2) cap = 3;                                                      // too few patch slots
       if (c == 3) hole = true;
-      if (c == 4) models = 2;
+      if (c == 4) models = kModels | 1;  // shading model 0 (the terrain's collections) asked for: refused
       g_pairModels = models;
       g_debugHole = hole;
       static uint8_t before[sizeof(infos)];
@@ -362,182 +334,18 @@ void Run() {
       else printf("     refusal case %d: r %d n %d\n", c, r, n);
       *reinterpret_cast<uint64_t*>(vols[1] + kVolExclSize) = 0;
       g_debugHole = false;
-      g_pairModels = 1;
+      g_pairModels = kModels;
     }
-    Check(okCount == total, "lr pairing cull: refusals (shared volume, DCS's exclusion, patch slots, debug hole, no main "
-                            "pass) leave every collection DCS's, counted by reason");
-  }
-  // kTerrain: the union pyramid on L, DCS's corner order kept by quadrant, the chain frame published.
-  g_flags = kSkipRight | kTerrain;
-  fill();
-  {
-    pairs = 0, patched = 0;
-    const uint64_t p0 = g_pyramid.load();
-    Prepare(8, infos, patches, 32, &pairs, &patched, views);
-    uint8_t* uni = vol(0);
-    const double* pa = reinterpret_cast<const double*>(uni + 0x1b8);
-    const Vec3 A{pa[0], pa[1], pa[2]};
-    const double nearD = *reinterpret_cast<const double*>(uni + 0x1e8), farD = *reinterpret_cast<const double*>(uni + 0x1f0);
-    Union pu;
-    pu.apex = A, pu.fwd = u.fwd, pu.nearD = nearD, pu.farD = farD;
-    bool order = true;
-    for (int k = 0; k < 4; ++k) {
-      const double* q = reinterpret_cast<const double*>(uni + 0x200 + k * 0x18);
-      const double* o = reinterpret_cast<const double*>(vols[0] + 0x200 + k * 0x18);
-      const Vec3 d = Vec3{q[0], q[1], q[2]} - A, e = Vec3{o[0], o[1], o[2]} - eye;
-      pu.dir[k] = d * (1.0 / Dot(d, u.fwd));
-      order = order && (Dot(d, right) > 0) == (Dot(e, right) > 0) && (Dot(d, up) > 0) == (Dot(e, up) > 0);
-    }
-    Plane pp[6];
-    PyramidPlanes(pu, pp);
-    Vec3 vl[8], vr[8];
-    Verts(fL, vl), Verts(fR, vr);
-    bool all = true;
-    for (int k = 0; k < 8; ++k) all = all && InsidePlanes(pp, 6, vl[k], 1e-6) && InsidePlanes(pp, 6, vr[k], 1e-6);
-    ChainFrame cf;
-    const bool pub = ReadChain(cf) && cf.ok == 1;
-    Check(g_pyramid.load() == p0 + 1 && order && all && pub && memcmp(vol(1) + 0x1b0, vols[1] + 0x1b0, 0x110) == 0,
-          "lr pairing cull: kTerrain: L's pyramid is the union's (holds both, DCS's corner order), R's stays DCS's, the "
-          "chain frame is published");
-    for (int i = patched - 1; i >= 0; --i) *reinterpret_cast<uint8_t**>(patches[i].slot) = patches[i].original;
+    Check(okCount == total, "lr pairing cull: refusals (shared volume, DCS's exclusion, patch slots, debug hole, shading "
+                            "model 0 asked for) leave every collection DCS's, counted by reason");
   }
   g_on = false;
   g_flags = kSkipRight;
+  g_pairModels = 0;
   g_keepOverride = keep0;
   g_enabled = en0;
 
-  // 4. The chain widening on the census pair (the TerrainContext's frame = world moved by O).
-  const Vec3 O{-5123.25, 812.5, 30411.75};
-  const Frustum tL = TcFrustum(kTcL, O), tR = TcFrustum(kTcR, O);
-  Union tu;
-  const bool tub = tL.valid && tR.valid && BuildUnion(tL, tR, tu);
-  ChainFrame cf;
-  const bool cfb = tub && MakeChainFrame(tL, tu, cf);
-  static float inL[544], inR[544], outL[544], outR[544];
-  memset(inL, 0, sizeof(inL)), memset(inR, 0, sizeof(inR));
-  for (int i = 0; i < 544; ++i) inL[i] = inR[i] = static_cast<float>(i % 7) * 0.25f;  // other rows: any bytes
-  memcpy(inL + 28 * 4, kTcL, sizeof(kTcL));
-  memcpy(inR + 28 * 4, kTcR, sizeof(kTcR));
-  const uint32_t mL = cfb ? WidenTcCpu(inL, outL, cf) : 0, mR = cfb ? WidenTcCpu(inR, outR, cf) : 0;
-  {
-    // R's outer side in L's widened rows: one of L's rows now equals one of R's (float rounding: 2e-5 of 1 + |value|),
-    // the other five are L's own (the rewritten sides to the same rounding, the near rows byte for byte).
-    auto close = [](const float* a, const float* b) {
-      for (int c = 0; c < 4; ++c)
-        if (std::fabs(a[c] - b[c]) > 2e-5f * (1.0f + std::fabs(b[c]))) return false;
-      return true;
-    };
-    int equalR = 0, changed = 0;
-    for (int j = 0; j < 6; ++j) {
-      if (close(outL + (28 + j) * 4, inL + (28 + j) * 4)) continue;
-      ++changed;
-      for (int i = 0; i < 6; ++i)
-        if (close(outL + (28 + j) * 4, inR + (28 + i) * 4)) ++equalR;
-    }
-    const bool rest = memcmp(outL, inL, 28 * 16) == 0 && memcmp(outL + 34 * 4, inL + 34 * 4, (136 - 34) * 16) == 0;
-    // Both frusta (in the buffer's frame) inside the widened rows 28..33.
-    Vec3 vl[8], vr[8];
-    Verts(tL, vl), Verts(tR, vr);
-    double worst = 0;
-    for (int k = 0; k < 16; ++k) {
-      const Vec3 q = (k < 8 ? vl[k] : vr[k - 8]) - O;  // to the buffer's frame
-      for (int j = 0; j < 6; ++j) {
-        const float* p = outL + (28 + j) * 4;
-        const double l = Len(Vec3{p[0], p[1], p[2]});
-        worst = (std::min)(worst, (p[0] * q.x + p[1] * q.y + p[2] * q.z + p[3]) / l);
-      }
-    }
-    printf("     census pair: union exact %d, L rows matched 0x%x (changed %d, = R's row %d), R's buffer 0x%x, worst corner "
-           "%.2e m outside the widened rows\n", tu.exact ? 1 : 0, mL, changed, equalR, mR, worst);
-    Check(tub && tu.exact && cfb && mL != 0 && changed == 1 && equalR == 1 && rest && mR == 0 && worst > -2e-3,
-          "lr pairing cull: chain (CPU): the census L TerrainContext's inner side becomes R's own row, both frusta inside, "
-          "the other rows untouched; R's buffer is not matched (left alone)");
-  }
-  // The kernel on WARP: the CPU reference's bytes (float rounding), R's buffer unchanged, DCS's compute state back.
-  {
-    ID3D11Device* dev = nullptr;
-    ID3D11DeviceContext* ctx = nullptr;
-    D3D_FEATURE_LEVEL fl = D3D_FEATURE_LEVEL_11_0;
-    if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, &fl, 1, D3D11_SDK_VERSION, &dev, nullptr, &ctx))) {
-      QvSkip("lr pairing cull: chain kernel on WARP: no WARP device\n");
-    } else {
-      auto mk = [&](const float* data) {
-        D3D11_BUFFER_DESC d{2176, D3D11_USAGE_DEFAULT, D3D11_BIND_CONSTANT_BUFFER, 0, 0, 0};
-        D3D11_SUBRESOURCE_DATA s{data, 0, 0};
-        ID3D11Buffer* b = nullptr;
-        dev->CreateBuffer(&d, &s, &b);
-        return b;
-      };
-      auto read = [&](ID3D11Buffer* b, float* out) {
-        D3D11_BUFFER_DESC d{2176, D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ, 0, 0};
-        ID3D11Buffer* st = nullptr;
-        dev->CreateBuffer(&d, nullptr, &st);
-        ctx->CopyResource(st, b);
-        D3D11_MAPPED_SUBRESOURCE m{};
-        ctx->Map(st, 0, D3D11_MAP_READ, 0, &m);
-        memcpy(out, m.pData, 2176);
-        ctx->Unmap(st, 0);
-        st->Release();
-      };
-      ID3D11Buffer* bL = mk(inL);
-      ID3D11Buffer* bR = mk(inR);
-      // DCS's state stand-ins: a compute shader, t0, u0, b0 of its own.
-      ID3D11ComputeShader* dcsCs = nullptr;
-      std::vector<uint8_t> code;
-      std::string err;
-      chainfast::Compile("RWByteAddressBuffer o : register(u0); [numthreads(1,1,1)] void main() { o.Store(0, 7); }",
-                         "lrpc_stub", code, &err);
-      if (!code.empty()) dev->CreateComputeShader(code.data(), code.size(), nullptr, &dcsCs);
-      D3D11_BUFFER_DESC rd{256, D3D11_USAGE_DEFAULT, D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE, 0,
-                           D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS, 0};
-      ID3D11Buffer* raw = nullptr;
-      dev->CreateBuffer(&rd, nullptr, &raw);
-      D3D11_UNORDERED_ACCESS_VIEW_DESC uv{};
-      uv.Format = DXGI_FORMAT_R32_TYPELESS;
-      uv.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
-      uv.Buffer.NumElements = 64;
-      uv.Buffer.Flags = D3D11_BUFFER_UAV_FLAG_RAW;
-      ID3D11UnorderedAccessView* dcsUav = nullptr;
-      dev->CreateUnorderedAccessView(raw, &uv, &dcsUav);
-      ID3D11Buffer* dcsCb = mk(inR);
-      ctx->CSSetShader(dcsCs, nullptr, 0);
-      ctx->CSSetUnorderedAccessViews(0, 1, &dcsUav, nullptr);
-      ctx->CSSetConstantBuffers(0, 1, &dcsCb);
-      const uint64_t ok0 = chain::g_ok.load(), nm0 = chain::g_notMatched.load();
-      const bool aL = chain::Apply(ctx, bL, cf, &chainfast::Compile, nullptr, 1);
-      const bool aR = chain::Apply(ctx, bR, cf, &chainfast::Compile, nullptr, 1);
-      static float gL[544], gR[544];
-      read(bL, gL);
-      read(bR, gR);
-      double maxDiff = 0;
-      for (int i = 0; i < 544; ++i)
-        maxDiff = (std::max)(maxDiff, std::fabs(static_cast<double>(gL[i]) - outL[i]) / (1.0 + std::fabs(outL[i])));
-      ID3D11ComputeShader* cs = nullptr;
-      ID3D11ClassInstance* ci[1] = {};
-      UINT nci = 1;
-      ctx->CSGetShader(&cs, ci, &nci);
-      ID3D11UnorderedAccessView* u0 = nullptr;
-      ctx->CSGetUnorderedAccessViews(0, 1, &u0);
-      ID3D11Buffer* b0 = nullptr;
-      ctx->CSGetConstantBuffers(0, 1, &b0);
-      const bool state = cs == dcsCs && u0 == dcsUav && b0 == dcsCb;
-      if (cs) cs->Release();
-      if (u0) u0->Release();
-      if (b0) b0->Release();
-      printf("     WARP: kernel vs CPU reference max relative difference %.2e; diag ok %llu not matched %llu\n", maxDiff,
-             (unsigned long long)(chain::g_ok.load() - ok0), (unsigned long long)(chain::g_notMatched.load() - nm0));
-      Check(aL && aR && maxDiff < 2e-5 && memcmp(gR, inR, 2176) == 0 && chain::g_ok.load() == ok0 + 1 &&
-                chain::g_notMatched.load() == nm0 + 1 && state && dcsCs,
-            "lr pairing cull: chain kernel on WARP = the CPU reference; R's buffer byte for byte; DCS's compute state back");
-      chain::Release();
-      for (IUnknown* p : std::initializer_list<IUnknown*>{bL, bR, dcsCs, raw, dcsUav, dcsCb})
-        if (p) p->Release();
-      ctx->Release();
-      dev->Release();
-    }
-  }
-
-  // 5. The LOD check's helpers.
+  // 4. The LOD check's helpers.
   {
     const uint64_t kl[6] = {1, 2, 3, 5, 8, 9}, kr[5] = {2, 3, 4, 8, 9};
     const uint8_t ll[6] = {0, 1, 2, 0, 3, 1}, lr[5] = {1, 3, 0, 3, 1};

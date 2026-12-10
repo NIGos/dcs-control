@@ -2,7 +2,8 @@
 //
 //  - pure: pass identity (every pass name of the census tables, GBufferPass by shading model), draw classes, the
 //    recorder's coverage from its scope, the keys from an ini (defaults, hex / decimal, invalid values), the plan
-//    (key off, recorder, terrain gate, never groups, the coupling of shading models, S5's models), the per-frame roles
+//    (key off, never groups, the terrain (SM 0) per eye, the eye order, the right view's constants, the recorder, the
+//    coupling of shading models, S5's models: with today's facts no group pairs), the per-frame roles
 //    (pair draw in view 0, deliver in view 1 by occurrence, orphans, nesting, a command list inside a pair, the guard
 //    off after a paired collect, undelivered pairs) and the status lines;
 //  - WARP replay of a recorded pass: a DCS-like G-buffer pass (2 targets + R32G8X24 depth / stencil, reverse-Z
@@ -116,49 +117,42 @@ void PlanTest() {
   const Plan off = MakePlan(Keys{}, Env{});
   bool allKey = true;
   for (int g = 0; g < kGroupCount; ++g) allKey = allKey && off.why[g] == kWhyKeyOff;
-  Check(!off.any() && off.pairModels == 0 && !off.terrain && allKey, "lrpp plan: defaults pair nothing (key off)");
+  Check(!off.any() && off.pairModels == 0 && allKey, "lrpp plan: defaults pair nothing (key off)");
 
-  // The shipped recorder, every group asked, the transparent models, terrain asked.
+  // The shipped recorder, every group asked, every model, LrPairTerrain set: nothing pairs, each refusal named.
   Keys k;
-  k.on = true, k.passes = kAllGroups, k.models = 0x601, k.terrain = true;
+  k.on = true, k.passes = kAllGroups, k.models = 0xffffffffu, k.terrain = true;
   Env e;
   e.recorderOn = true, e.recorderScope = 0x10055, e.recorderCockpit = true;
   Plan p = MakePlan(k, e);
-  Check(p.why[kGbWorld] == kWhyRecorded && p.why[kGbCockpit] == kWhyRecorded && p.why[kGbDecal] == kWhyModels &&
-            p.why[kFlatShadow] == kWhyTerrain && p.why[kWater] == kWhyTerrain && p.why[kParticles] == kWhyNever &&
-            p.why[kGrass] == kWhyNever && p.why[kDepthX] == kWhyCoupling && p.why[kForward] == kWhyOk &&
-            p.why[kCkForward] == kWhyOk && p.groups == ((1u << kForward) | (1u << kCkForward)) &&
-            p.pairModels == 0x600 && !p.terrain,
-        "lrpp plan: shipped recorder -> G-buffer SM 0 / cockpit recorded, terrain groups wait for the zone-check "
-        "decision, depth extras uncoupled (SM 0 stock), the forward passes pair SM 9 / 10");
-  char line[1200];  // every group refused with its reason: ~930 characters
+  Check(p.groups == 0 && p.pairModels == 0 && p.why[kGbWorld] == kWhyTerrain && p.why[kFlatShadow] == kWhyTerrain &&
+            p.why[kWater] == kWhyTerrain && p.why[kDepthX] == kWhyTerrain && p.why[kGbDecal] == kWhyEyeOrder &&
+            p.why[kForward] == kWhyEyeOrder && p.why[kCkForward] == kWhyEyeOrder && p.why[kGbCockpit] == kWhyRecorded &&
+            p.why[kParticles] == kWhyNever && p.why[kGrass] == kWhyNever,
+        "lrpp plan: shipped recorder, every group and model asked -> none pairs: SM 0 groups keep the terrain per eye, "
+        "decal / forward / cockpit forward draw onto the eye's earlier passes, the cockpit G-buffer is recorded");
+  char line[1400];  // every group refused with its reason
   const int len = PlanLine(k, p, line, sizeof(line));
   printf("     %s\n", line);
-  Check(strstr(line, "LrPairTerrain refused") && strstr(line, "gb recorded on deferred contexts") &&
-            strstr(line, "fwd paired") && strstr(line, "S5 requires SM 0") && len < static_cast<int>(sizeof(line)),
-        "lrpp plan: the key-change line names every refusal and S5's SM 0 rule");
+  Check(strstr(line, "LrPairTerrain refused") && strstr(line, "gb draws the terrain's collection") &&
+            strstr(line, "fwd draws onto the eye's own earlier passes") && strstr(line, "paired groups none") &&
+            len < static_cast<int>(sizeof(line)),
+        "lrpp plan: the key-change line names every refusal (terrain per eye, eye order) and that nothing pairs");
 
-  // Recorder off: the G-buffer models could pair, but SM 0 carries the terrain object.
-  k.models = 0x619, k.passes = kPassGroups, k.terrain = false;
+  // Recorder off: the cockpit G-buffer (the view's first geometry pass) is refused only for the right view's
+  // constants, which DCS uploads after the left pass.
   e.recorderOn = false;
+  k.terrain = false;
   p = MakePlan(k, e);
-  Check(p.why[kGbWorld] == kWhyTerrain && p.why[kGbDecal] == kWhyOk && p.why[kGbCockpit] == kWhyOk &&
-            p.why[kForward] == kWhyOk && p.why[kDepthX] == kWhyCoupling && (p.pairModels & 1) == 0 &&
-            p.pairModels == (kSm3 | kSm4 | kSm9 | kSm10),
-        "lrpp plan: recorder off -> decal / cockpit / forward pair; SM 0 (terrain object) stays stock");
-
-  // Coupling: SM 9 / 10 drawn by both forward groups: one asked alone pairs neither.
-  k.passes = 1u << kForward, k.models = kSm9 | kSm10;
+  Check(p.groups == 0 && p.pairModels == 0 && p.why[kGbCockpit] == kWhyRightRows && p.why[kGbWorld] == kWhyTerrain &&
+            p.why[kGbDecal] == kWhyEyeOrder && !kRightRowsEarly,
+        "lrpp plan: recorder off -> the cockpit G-buffer waits for an early exact source of the right view's constants");
+  // LrPairModels with SM 0 never hands SM 0 to S5, whatever the groups.
+  k.passes = 1u << kGbCockpit, k.models = kSm0 | kSm4;
   p = MakePlan(k, e);
-  Check(p.groups == 0 && p.why[kForward] == kWhyCoupling && p.pairModels == 0,
-        "lrpp plan: a collection is paired in every group that draws it or in none (forward without cockpit forward)");
-  // A model no paired group draws is never handed to S5.
-  k.passes = (1u << kForward) | (1u << kCkForward), k.models = kSm9 | kSm10 | (1u << 5);
-  p = MakePlan(k, e);
-  Check(p.groups == ((1u << kForward) | (1u << kCkForward)) && p.pairModels == (kSm9 | kSm10),
-        "lrpp plan: LrPairModels bits no paired group draws stay DCS's (S5 nulls only paired collections)");
+  Check((p.pairModels & kSm0) == 0 && p.groups == 0, "lrpp plan: SM 0 (the terrain's collections) is never handed to S5");
   // Key off with every group bit: nothing.
-  k.on = false;
+  k.on = false, k.passes = kAllGroups;
   p = MakePlan(k, e);
   Check(p.groups == 0 && p.pairModels == 0, "lrpp plan: LrPair=0 pairs nothing whatever the masks");
   const double all = PlanCeilingMs(kAllGroups);
@@ -167,10 +161,13 @@ void PlanTest() {
         "models under 0.5 ms");
 }
 
+// The Tracker is the mechanism alone: a plan with the forward groups, built by hand (MakePlan pairs nothing today).
 Plan FwdPlan() {
-  Keys k;
-  k.on = true, k.passes = (1u << kForward) | (1u << kCkForward), k.models = kSm9 | kSm10;
-  return MakePlan(k, Env{});
+  Plan p;
+  p.groups = (1u << kForward) | (1u << kCkForward);
+  p.pairModels = kSm9 | kSm10;
+  for (int g = 0; g < kGroupCount; ++g) p.why[g] = (p.groups >> g & 1) ? kWhyOk : kWhyKeyOff;
+  return p;
 }
 
 void TrackerTest() {

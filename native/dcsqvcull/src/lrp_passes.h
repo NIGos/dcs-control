@@ -47,10 +47,28 @@
 //        for the left periphery's ~2.5 k items, about +1.3 ms, to save the right view's list replay (0.10 ms measured:
 //        replay+execute 0.62 -> 0.52 ms/frame with the right view's items culled, 7450 -> 5530 items/frame);
 //    so a group whose periphery executions the recorder covers is refused (kWhyRecorded) while the recorder is on.
-//  - kGbWorld also needs the union terrain parse: the terrain is one item of the SM 0 collection (TerrainParser::
-//    TerrainObject -> edtg41::TerrainRenderable::render), so S5's null volume on the right view's SM 0 collection
-//    would drop the right eye's terrain unless the left's terrain parse covers both eyes (S5 kTerrain: zone-check
-//    decision pending, kTerrainAllowed false). Refused (kWhyTerrain) until then.
+//  - The terrain stays per eye with DCS's own inputs (rule of 2026-12-10: the terrain visitor edterrainGraphics41
+//    +0x6eae0, its range +0x6e050..+0x72f7f, the decoder +0x61050 and the zone check +0x6ef35 are never patched,
+//    hooked, timed, cached, skipped or fed different inputs). The terrain is one item of the SM 0 collection
+//    (TerrainParser::TerrainObject -> edtg41::TerrainRenderable::render), so no group that draws an SM 0 collection
+//    pairs (kWhyTerrain: kGbWorld, kFlatShadow, kWater, kDepthX), and S5 refuses SM 0 in its models. There is no
+//    terrain mode: [Views] LrPairTerrain is read only to say it is refused.
+//  - Eye order (kWhyEyeOrder, 2026-12-10). DCS runs each view's whole pipeline before the next (R120b 1.1: periphery
+//    L, periphery R, focus L, focus R; per view: SkyPass, DSV clears, G-buffer cockpit, main, decal, depth resolve,
+//    water, shadows, lighting, TransparentDecalPass, transparents, ...). A pass that draws onto what the same eye's
+//    earlier passes of this frame wrote (blends into its G-buffer or lit target, tests against its depth / stencil)
+//    cannot draw the right eye's slice while the left pass runs: the right eye's earlier passes have not run yet, and
+//    their output of the previous frame is another image. G-buffer decals (after SM 0), water (after SM 0), the depth
+//    extras (after the G-buffer), the forward passes (after GBufferLightingPass, on its target and the G-buffer depth)
+//    and the cockpit forward pass are such passes. Only a view's first geometry pass (on targets DCS just cleared,
+//    which S2's ClearPair can mirror) is free of it: the cockpit G-buffer pass (SM 4).
+//  - Right rows (kWhyRightRows, 2026-12-10). A paired draw needs the RIGHT view's per-view constants of this frame
+//    (S1's b13 and S7's PS b13 are built from them; the stock draws of refused shaders need them too) while the LEFT
+//    pass runs. DCS uploads them inside the right view's own passes (cPerView b7 by ContextBase::updateBuffers with
+//    UpdateSubresource, cockpit_ipd.h; the TerrainContext b11 as the first event of the pass; b5 / b10 likewise),
+//    after the left pass. No exact earlier source is known: predicting them (head pose, IPD, DLSS jitter) is not byte
+//    exact, and the previous frame's are another pose. Until one is found and proven byte-equal to DCS's upload in a
+//    live capture (and the plan then verifies it every frame), kRightRowsEarly is false and every group is refused.
 //  - A collection paired (S5 g_pairModels bit m: the right view's collection of shading model m nulled) is paired in
 //    EVERY group that draws it, or not at all (kCoupling): a group left stock would draw the right eye's share of a
 //    nulled collection with nothing.
@@ -64,8 +82,10 @@
 // Per group (draw-weighted inside each module line; estimates, GroupInfo::ceilingMs): kGbWorld 0.72 (terrain 0.55 +
 // the recorded models' list replay 0.10 + 0.07 of the collect), kFlatShadow 0.16, kWater 0.04, kForward 0.33,
 // kGbDecal 0.10, kCkForward 0.03, kDepthX 0.03 (the last four = the NGModel line + 0.03 of the collect); sum 1.41.
-// Pairable now (no kTerrain, recorder on): the NGModel groups, about 0.49 ms; with kTerrain (and the recorder's
-// periphery executions given up or kept stock): + kGbWorld's terrain, kFlatShadow, kWater: about 1.25-1.4 ms.
+// Pairable under the rules above: none. The NGModel groups (about 0.49 ms of the ceiling) all draw onto the eye's own
+// earlier passes (kWhyEyeOrder) except the cockpit G-buffer, whose share of the ceiling is about 0 (mode 1 = 102 % of
+// mode 2) and which the shipped recorder records; and every group needs the right view's constants early
+// (kWhyRightRows).
 //
 // Roles in a frame (Tracker, render thread): DCS renders periphery L's passes, then periphery R's, then the focus
 // views. A pass of an enabled group in view 0 is kPairDraw (the pair is drawn into S2's arrays, slice 0 = L, slice 1
@@ -78,8 +98,9 @@
 // Config::lrPair (config.inc / config_load.inc), live. All off by default.
 //   [Views] LrPair=0|1            the pairing on (lrpguard::FrameIn::keyOn)
 //   [Views] LrPairPasses=<mask>   groups that draw paired (bits 0-7 above; 8, 9 accepted and refused: kWhyNever)
-//   [Views] LrPairModels=<mask>   shading models S5 may pair (lrpcull::g_pairModels; default 0x1, bits 0-31)
-//   [Views] LrPairTerrain=0|1     S5 kTerrain; refused while kTerrainAllowed is false (zone-check decision)
+//   [Views] LrPairModels=<mask>   shading models S5 may pair (lrpcull::g_pairModels; default 0x1, bits 0-31; SM 0
+//                                 is never handed to S5: the terrain's collections)
+//   [Views] LrPairTerrain=0|1     no mode: read only to log that it is refused (the terrain stays per eye)
 //
 // Header only, C++17, windows.h only: config.inc includes it. No hook, no device object, no NVAPI call.
 #pragma once
@@ -93,9 +114,9 @@
 
 namespace lrpp {
 
-// The zone-check decision (S5 kTerrain: the left view's terrain parse widened to the union). Until the main session
-// / pilot decide that feeding the left view's visit a wider frustum is allowed, nothing here turns it on.
-constexpr bool kTerrainAllowed = false;
+// The right view's per-view constants (b5, b7, b10, b11) of this frame exist before the left periphery's passes run
+// (see "Right rows" above). False: no exact early source is known; every group is refused (kWhyRightRows).
+constexpr bool kRightRowsEarly = false;
 
 enum Group : int {
   kGbWorld = 0,
@@ -130,7 +151,7 @@ enum Why : int {
   kWhyKeyOff,      // [Views] LrPair=0 or the group's bit not in LrPairPasses
   kWhyNever,       // not a per-eye world pass, or a draw class SPS cannot take (GS / HS / DS)
   kWhyRecorded,    // the G-buffer recorder covers this group's periphery executions (deferred contexts: stock)
-  kWhyTerrain,     // needs the union terrain parse (S5 kTerrain, zone-check decision)
+  kWhyTerrain,     // draws the SM 0 collection (the terrain object): the terrain stays per eye with DCS's inputs
   kWhyCoupling,    // a collection it draws is not paired in every group that draws it (or the other way round)
   kWhyModels,      // none of its collections' shading models is in LrPairModels
   kWhyIdentity,    // pass of the group with an unknown shading model / HMD view / view count
@@ -140,6 +161,8 @@ enum Why : int {
   kWhyList,        // a command list executed inside an open paired pass
   kWhyFailed,      // S9 ended the left pass's pair with a failure
   kWhyCollect,     // S5 did not pair this frame's collect (refused, or off): the right view keeps its own content
+  kWhyEyeOrder,    // draws onto the eye's own earlier passes of this frame: the right eye's have not run yet
+  kWhyRightRows,   // the right view's per-view constants are uploaded after the left pass (no exact early source)
   kWhyCount
 };
 inline const char* WhyText(int w) {
@@ -147,7 +170,7 @@ inline const char* WhyText(int w) {
                                            "key off",
                                            "never paired (not a per-eye world pass, or GS / HS / DS)",
                                            "recorded on deferred contexts (G-buffer recorder)",
-                                           "needs the union terrain parse (zone-check decision)",
+                                           "draws the terrain's collection (SM 0): the terrain stays per eye",
                                            "a collection it draws is not paired in every pass that draws it",
                                            "no shading model of it in LrPairModels",
                                            "identity unknown (shading model, view or view count)",
@@ -156,7 +179,9 @@ inline const char* WhyText(int w) {
                                            "right view's pass without a completed left partner",
                                            "command list inside the open pair",
                                            "the left pass's pair failed",
-                                           "the collect was not paired this frame (S5)"};
+                                           "the collect was not paired this frame (S5)",
+                                           "draws onto the eye's own earlier passes (the right eye's run after the left pass)",
+                                           "the right view's constants are uploaded after the left pass (no early source)"};
   return w >= 0 && w < kWhyCount ? k[w] : "?";
 }
 
@@ -165,7 +190,8 @@ inline const char* WhyText(int w) {
 // ---------------------------------------------------------------------------------------------------------------------
 struct GroupInfo {
   bool pairable;        // false: never (kWhyNever), whatever the keys
-  bool needsTerrain;    // draws the terrain object of a paired collection: needs S5 kTerrain
+  bool needsTerrain;    // draws the SM 0 collection (the terrain object's): refused, the terrain stays per eye
+  bool ownEarlier;      // draws onto the eye's own earlier passes of this frame (kWhyEyeOrder)
   uint32_t models;      // shading models of the collections it draws (bit m = SM m), [V] / [I] below
   // Census and ceiling estimates (see the header comment): draws per frame over 4 views (median of the 8 tables),
   // and the estimated share of the ceiling's -1.44 ms render-thread gain (ms) this group's pairing could reach.
@@ -180,18 +206,19 @@ struct GroupInfo {
 constexpr uint32_t kSm0 = 1u << 0, kSm3 = 1u << 3, kSm4 = 1u << 4, kSm9 = 1u << 9, kSm10 = 1u << 10;
 inline const GroupInfo& Info(int g) {
   static const GroupInfo k[kGroupCount] = {
-      {true, true, kSm0, 7600.0 * 0.80, 0.72},   // kGbWorld: terrain 0.55 + recorded models 0.10 + collect 0.07
-      {true, false, kSm3, 7600.0 * 0.10, 0.10},  // kGbDecal (share of the NGModel line, draw-weighted)
-      {true, false, kSm4, 7600.0 * 0.10, 0.00},  // kGbCockpit: mode 1 (world only) = 102 % of mode 2
-      {true, false, kSm9 | kSm10, 440.0, 0.33},  // kForward (TransparentPass ~185-1770 + TransparentDecalPass ~255)
-      {true, false, kSm9 | kSm10, 20.0, 0.03},   // kCkForward
-      {true, true, kSm0, 930.0, 0.16},           // kFlatShadow
-      {true, true, kSm0, 280.0, 0.04},           // kWater
-      {true, false, kSm0, 22.0, 0.03},           // kDepthX
-      {false, false, kSm9 | kSm10, 8.0, 0.00},   // kParticles: GS / HS / DS
-      {false, false, kSm0, 4.0, 0.00},           // kGrass: HS / DS + per-view GPU cull
+      {true, true, false, kSm0, 7600.0 * 0.80, 0.72},  // kGbWorld: terrain 0.55 + recorded models 0.10 + collect 0.07
+                                                       // (F1: after the cockpit pass's depth / stencil as well)
+      {true, false, true, kSm3, 7600.0 * 0.10, 0.10},  // kGbDecal (share of the NGModel line, draw-weighted): after SM 0
+      {true, false, false, kSm4, 7600.0 * 0.10, 0.00}, // kGbCockpit: the view's first geometry pass; mode 1 = 102 % of 2
+      {true, false, true, kSm9 | kSm10, 440.0, 0.33},  // kForward (TransparentPass ~185-1770 + TransparentDecalPass ~255)
+      {true, false, true, kSm9 | kSm10, 20.0, 0.03},   // kCkForward
+      {true, true, false, kSm0, 930.0, 0.16},          // kFlatShadow
+      {true, true, true, kSm0, 280.0, 0.04},           // kWater: into the G-buffer after SM 0
+      {true, true, true, kSm0, 22.0, 0.03},            // kDepthX: after the G-buffer
+      {false, false, true, kSm9 | kSm10, 8.0, 0.00},   // kParticles: GS / HS / DS
+      {false, false, false, kSm0, 4.0, 0.00},          // kGrass: HS / DS + per-view GPU cull
   };
-  static const GroupInfo none = {false, false, 0, 0, 0};
+  static const GroupInfo none = {false, false, false, 0, 0, 0};
   return g >= 0 && g < kGroupCount ? k[g] : none;
 }
 
@@ -246,8 +273,8 @@ inline uint32_t RecordedGroups(bool recorderOn, uint32_t scope, bool cockpit) {
 struct Keys {
   bool on = false;          // [Views] LrPair
   uint32_t passes = 0;      // [Views] LrPairPasses (bits 0-9)
-  uint32_t models = 1;      // [Views] LrPairModels (shading models 0-31)
-  bool terrain = false;     // [Views] LrPairTerrain
+  uint32_t models = 1;      // [Views] LrPairModels (shading models 0-31; SM 0 never paired)
+  bool terrain = false;     // [Views] LrPairTerrain: read only to log its refusal (no terrain mode)
   bool operator==(const Keys& o) const {
     return on == o.on && passes == o.passes && models == o.models && terrain == o.terrain;
   }
@@ -290,8 +317,7 @@ struct Env {
 
 struct Plan {
   uint32_t groups = 0;        // groups that draw paired (the Tracker's kPairDraw / kPairDeliver)
-  uint32_t pairModels = 0;    // S5's g_pairModels: the right view's collections of these models are nulled
-  bool terrain = false;       // S5's kTerrain
+  uint32_t pairModels = 0;    // S5's g_pairModels: the right view's collections of these models are nulled (never SM 0)
   bool any() const { return groups != 0; }
   int why[kGroupCount] = {};  // per group: kWhyOk when paired
 };
@@ -302,15 +328,16 @@ struct Plan {
 inline Plan MakePlan(const Keys& k, const Env& e) {
   Plan p;
   const uint32_t recorded = RecordedGroups(e.recorderOn, e.recorderScope, e.recorderCockpit);
-  p.terrain = k.on && k.terrain && kTerrainAllowed;
   uint32_t cand = 0;
   for (int g = 0; g < kGroupCount; ++g) {
     const GroupInfo& gi = Info(g);
     int w = kWhyOk;
     if (!k.on || !(k.passes >> g & 1)) w = kWhyKeyOff;
     else if (!gi.pairable) w = kWhyNever;
+    else if (gi.needsTerrain) w = kWhyTerrain;
+    else if (gi.ownEarlier) w = kWhyEyeOrder;
     else if (recorded >> g & 1) w = kWhyRecorded;
-    else if (gi.needsTerrain && !p.terrain) w = kWhyTerrain;
+    else if (!kRightRowsEarly) w = kWhyRightRows;
     else if (!(gi.models & k.models)) w = kWhyModels;
     p.why[g] = w;
     if (w == kWhyOk) cand |= 1u << g;
@@ -318,7 +345,7 @@ inline Plan MakePlan(const Keys& k, const Env& e) {
   // Coupling: models drawn by a group outside the candidates cannot be nulled; groups drawing such a model drop out.
   // Draw classes (particles, grass) are drawn inside their host pass, once per eye when it is paired: they take part
   // in no coupling.
-  uint32_t models = k.on ? k.models : 0;
+  uint32_t models = k.on ? k.models & ~kSm0 : 0;  // SM 0 holds the terrain object: never paired
   for (bool changed = true; changed;) {
     changed = false;
     for (int g = 0; g < kParticles; ++g) {
@@ -501,8 +528,8 @@ class Tracker {
     for (int g = 0; g < kGroupCount; ++g)
       if (plan_.groups >> g & 1) add("%s%s", first ? "" : ",", GroupKey(g)), first = false;
     if (first) add("none");
-    add(" (est %.2f ms of the ceiling), models 0x%x, terrain %d; frames %llu", PlanCeilingMs(plan_.groups),
-        plan_.pairModels, plan_.terrain ? 1 : 0, static_cast<unsigned long long>(c_.frames));
+    add(" (est %.2f ms of the ceiling), models 0x%x; frames %llu", PlanCeilingMs(plan_.groups), plan_.pairModels,
+      static_cast<unsigned long long>(c_.frames));
     for (int g = 0; g < kGroupCount; ++g)
       if (c_.pairDraw[g] || c_.delivered[g])
         add("; %s %llu/%llu", GroupKey(g), static_cast<unsigned long long>(c_.pairDraw[g]),
@@ -520,7 +547,7 @@ class Tracker {
   static const char* WhyKey(int w) {
     static const char* const k[kWhyCount] = {"ok",     "key",   "never",  "recorded", "terrain", "coupling", "models",
                                              "ident",  "guard", "nested", "order",    "list",    "failed",
-                                             "collect"};
+                                             "collect", "eyeorder", "rightrows"};
     return w >= 0 && w < kWhyCount ? k[w] : "?";
   }
   Decision& Stock(Decision& d, int why) {
@@ -556,10 +583,9 @@ inline int PlanLine(const Keys& k, const Plan& p, char* buf, size_t n) {
     if (!(k.passes >> g & 1)) continue;
     add(" %s %s;", GroupKey(g), p.why[g] == kWhyOk ? "paired" : WhyText(p.why[g]));
   }
-  if (k.terrain && !kTerrainAllowed) add(" LrPairTerrain refused (zone-check decision pending);");
-  if (p.groups && !(p.pairModels & 1))
-    add(" NOTE S5 requires SM 0 in g_pairModels (lrpcull kRModels): its collect refuses this plan;");
-  add(" S5 models 0x%x, est %.2f ms of the ceiling", p.pairModels, PlanCeilingMs(p.groups));
+  if (k.terrain) add(" LrPairTerrain refused (no terrain mode: the terrain stays per eye with DCS's inputs);");
+  add(" paired groups %s; S5 models 0x%x, est %.2f ms of the ceiling", p.groups ? "some" : "none", p.pairModels,
+      PlanCeilingMs(p.groups));
   return w;
 }
 
