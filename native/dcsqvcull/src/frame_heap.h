@@ -12,6 +12,11 @@
 // edCore [V]); those three imports are hooked to start a new slab generation.
 // Near the end of the heap (less than 1 MB left) slabs are not used, so the
 // original's behaviour when it runs out is unchanged.
+// Update-robust (wave 1, S5): what the slabs rely on is checked by content on
+// any build (resolve/manifest_gen.h kLeverFrameHeap): quick_get_memory's whole
+// position-free body (16-byte rounding, lock xadd on the cursor at +0x18, the
+// limit at +0x10, null past it), reset_memory by its masked hash, and no call
+// to reset_memory inside edCore itself (the hooked imports see every reset).
 // Included once from main.cpp inside its anonymous namespace.
 #pragma once
 
@@ -61,6 +66,29 @@ void __fastcall HookReset(void* heap) {
 
 std::atomic<int> g_state{0};
 
+// edCore image `ed` through Engine `e` (production: the payload's; tests: a private one). nullptr: verified.
+const char* EdCoreIn(resolve::Engine& e, const uint8_t* ed) {
+  namespace rg = resolve::gen;
+  static std::string why;
+  e.ResolveModule(rg::kedCore, ed);
+  const resolve::Engine::Decision d = e.Lever(rg::kLeverFrameHeap);
+  if (!d.ready) {
+    why = d.line;
+    return why.c_str();
+  }
+  const uint32_t get = e.Dep(rg::ED_quickGetMemory).rva, reset = e.Dep(rg::ED_resetMemory).rva;
+  if (!resolve::pe::InCode(ed, get, sizeof(rg::kQuickGetMemory)) ||
+      memcmp(ed + get, rg::kQuickGetMemory, sizeof(rg::kQuickGetMemory)) != 0)
+    return "quick_get_memory differs from the analysed code (cursor +0x18, limit +0x10, 16-byte rounding)";
+  for (const resolve::pe::Section& sec : resolve::pe::Sections(ed)) {
+    if (!(sec.chars & IMAGE_SCN_MEM_EXECUTE)) continue;
+    for (uint32_t r = sec.va; r + 5 <= sec.va + sec.size; ++r)
+      if ((ed[r] == 0xE8 || ed[r] == 0xE9) && resolve::pe::Rel32Target(ed, r) == reset)
+        return "edCore calls reset_memory itself (a reset the import hooks would not see)";
+  }
+  return nullptr;
+}
+
 // State: 0 not installed (also "not yet": a module still missing, retried by the Apply paths and the recorders'
 // once-a-second retry), 2 installing (guard against a concurrent install), 1 installed, -1 a real mismatch (an
 // export or an import slot missing in a loaded module), latched for the session.
@@ -76,6 +104,18 @@ bool Install() {
   for (int i = 0; i < 3; ++i) users[i] = GetModuleHandleW(resetUsers[i]);
   if (!ed || !users[0] || !users[1] || !users[2]) return false;
   if (!g_state.compare_exchange_strong(s, 2)) return s == 1;
+  {
+    const char* why = nullptr;
+    {
+      std::lock_guard<std::mutex> lock(resolve::payload::Mu());
+      why = EdCoreIn(resolve::payload::Get(), reinterpret_cast<const uint8_t*>(ed));
+    }
+    if (why) {
+      Log("frame heap: %s; not installed", why);
+      g_state = -1;
+      return false;
+    }
+  }
   auto get = reinterpret_cast<GetFn>(GetProcAddress(ed, kGet));
   auto reset = reinterpret_cast<ResetFn>(GetProcAddress(ed, kReset));
   void** resetSlots[3] = {};

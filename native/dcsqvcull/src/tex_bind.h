@@ -367,6 +367,7 @@ constexpr uint32_t kMax = 512;
 using Fn = bool(__fastcall*)(uint8_t* cb, const void* data, int size);
 Fn g_orig = nullptr;
 void** g_slot = nullptr;
+resolve::Grant g_grant;  // the slot, from the resolver
 std::atomic<bool> g_attached{false};
 std::atomic<uint64_t> g_calls{0}, g_same{0};
 
@@ -438,12 +439,18 @@ bool Install() {
   if (g_orig) return true;
   auto* base = reinterpret_cast<uint8_t*>(GetModuleHandleW(L"dx11backend.dll"));
   if (!base) return false;
-  auto** vtbl = reinterpret_cast<void**>(base + kVtableRva);
-  if (!allocslab::RttiIs(base, vtbl, ".?AVDX11ConstantBuffer@RenderAPI@@") ||
-      SlotOriginal(&vtbl[kSlot]) != base + 0xb970) {
-    Log("constant buffer upload: vtable does not match this dx11backend.dll build; skipped");
+  // Update-robust (wave 1, S5): the vtable by its RTTI name and update (slot 2) by its whole .pdata extent and
+  // masked hash (the +0x20 / +0x28 fields the hook reads are in it), on any build (kLeverConstantUpload); the RVAs
+  // above are the analysed build's.
+  namespace rg = resolve::gen;
+  const uint32_t vtRva = resolve::payload::Ready(rg::kLeverConstantUpload) ? resolve::payload::Rva(rg::DX_constantBufferVtbl) : 0;
+  if (!vtRva) {
+    Log("constant buffer upload: DX11ConstantBuffer::update does not match this dx11backend.dll; skipped");
     return false;
   }
+  auto** vtbl = reinterpret_cast<void**>(base + vtRva);
+  g_grant = resolve::payload::GrantFor(rg::DX_constantBufferVtbl, kSlot * 8, 8);
+  resolve::ledger::Register(g_grant);
   g_table = static_cast<Entry*>(calloc(kTable, sizeof(Entry)));
   if (!g_table) {  // checked: the hook and SetAttached(false) use it unconditionally
     Log("constant buffer upload: no memory for the table; skipped");
@@ -457,7 +464,7 @@ bool Install() {
 void SetAttached(bool on) {
   if (!g_orig || on == g_attached.load()) return;
   if (on) {
-    HookSlot(g_slot, reinterpret_cast<void*>(&Hook), nullptr);
+    resolve::ledger::HookSlot(g_grant, reinterpret_cast<void*>(&Hook), nullptr);
   } else {
     UnhookSlot(g_slot, reinterpret_cast<void*>(g_orig));
     // Forget the shadow copies: uploads made while detached are not seen.
