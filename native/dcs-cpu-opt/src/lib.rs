@@ -5,7 +5,7 @@ use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::PathBuf;
 use std::ptr;
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicU8, Ordering};
 use std::sync::Mutex;
 
 mod zlib_opt;
@@ -975,6 +975,155 @@ static TERRAIN_HITS: AtomicU64 = AtomicU64::new(0);
 static TERRAIN_REBUILDS: AtomicU64 = AtomicU64::new(0);
 static TERRAIN_INV_REBUILDS: AtomicU64 = AtomicU64::new(0);
 
+// TerrainLookupOpt=2 (measure only, for the A/B against mode 1): the hook runs DCS's original and times it in the same
+// TERRAIN_CALLS / TERRAIN_QPC counters as mode 1, so the interval line's terr_us / terr_calls compare the two directly.
+// Around the original it reads the size of DCS's target set (unordered_set<int> at this+0x220, size at +0x10: see the
+// lookup's notes above) and, after it, counts the chunks our scan would match, without inserting (the correctness check
+// of mode 1's hits=0: DCS can only grow the set by at most that count). The scan runs after the timed region, on every
+// call where the set grew and on one call in TERRAIN_SHADOW_SAMPLE otherwise (a full scan per call would add mode 1's
+// own cost to mode 2's frames and bias the fps comparison); terr_shadow_miss counts calls where the set grew by more than
+// our scan found, which covers every growing call.
+const TERRAIN_SET_SIZE_OFF: usize = 0x220 + 0x10;
+const TERRAIN_SHADOW_SAMPLE: u64 = 16;
+/// 1 = our flat-hash replacement, 2 = DCS's original, measured. Set once before the hook is installed.
+static TERRAIN_MODE: AtomicU8 = AtomicU8::new(1);
+static TERRAIN_MEASURE_SEQ: AtomicU64 = AtomicU64::new(0);
+static TERRAIN_SET_GROW: AtomicU64 = AtomicU64::new(0);
+static TERRAIN_GROW_CALLS: AtomicU64 = AtomicU64::new(0);
+static TERRAIN_SHADOW_CALLS: AtomicU64 = AtomicU64::new(0);
+static TERRAIN_SHADOW_MATCHES: AtomicU64 = AtomicU64::new(0);
+static TERRAIN_SHADOW_MISS: AtomicU64 = AtomicU64::new(0);
+static TERRAIN_SHADOW_FAIL: AtomicU64 = AtomicU64::new(0);
+
+/// TerrainLookupOpt's ini value: 1 and 2 as given, anything else off (0), as "1" alone was before.
+fn parse_terrain_mode(val: &str) -> u8 {
+    match val.trim() {
+        "1" => 1,
+        "2" => 2,
+        _ => 0,
+    }
+}
+
+/// The mode the hook runs in: the environment's DCSC_CPU_OPT_TERRAIN_MODE (1 or 2; the test rig sets it per DCS start
+/// in the launch environment) overrides the ini, but only when the ini already turns the hook on: it never installs it.
+/// Returns (mode, taken from the environment).
+fn terrain_mode_with_env(ini_mode: u8, env: Option<&str>) -> (u8, bool) {
+    if ini_mode == 0 {
+        return (0, false);
+    }
+    match env.map(parse_terrain_mode) {
+        Some(m) if m != 0 => (m, true),
+        _ => (ini_mode, false),
+    }
+}
+
+/// What one measured call saw (mode 2).
+#[derive(Debug, PartialEq)]
+struct TerrainMeasure {
+    qpc: u64,
+    set_grow: u64,
+    /// None = not scanned this call; Some(None) = the scan could not read the inputs; Some(Some(n)) = n matching chunks.
+    shadow: Option<Option<u64>>,
+}
+
+/// DCS's lookup inputs as the original reads them: (map object r14, chunk vector begin, chunk count).
+unsafe fn terrain_inputs(self_ptr: *mut u8) -> Option<(usize, usize, usize)> {
+    let provider = ptr::read(self_ptr.add(0x08) as *const *mut u8);
+    if provider.is_null() {
+        return None;
+    }
+    let vtbl = ptr::read(provider as *const *const usize);
+    let get_a: ProviderGetterFn = std::mem::transmute(ptr::read(vtbl.add(0x178 / 8)));
+    let r15 = get_a(provider);
+    let provider2 = ptr::read(self_ptr.add(0x08) as *const *mut u8);
+    let vtbl2 = ptr::read(provider2 as *const *const usize);
+    let get_b: ProviderGetterFn = std::mem::transmute(ptr::read(vtbl2.add(0xd0 / 8)));
+    let r14 = get_b(provider2);
+    if r15.is_null() || r14.is_null() {
+        return None;
+    }
+    let vec_begin = ptr::read(r15.add(0xd8) as *const usize);
+    let vec_end = ptr::read(r15.add(0xe0) as *const usize);
+    if vec_end < vec_begin || (vec_end - vec_begin) % 0x1b0 != 0 || vec_begin == 0 && vec_end != 0 {
+        return None;
+    }
+    Some((r14 as usize, vec_begin, (vec_end - vec_begin) / 0x1b0))
+}
+
+/// The chunks mode 1's scan would insert for this call, inserting nothing. None when the inputs cannot be read (mode 1
+/// would fall back to the original there).
+unsafe fn terrain_shadow_count(workspace: &mut TerrainWorkspace, self_ptr: *mut u8, target_val: u64) -> Option<u64> {
+    if target_val > u32::MAX as u64 {
+        return Some(0);
+    }
+    let (map_obj, vec_begin, count) = terrain_inputs(self_ptr)?;
+    if count == 0 {
+        return Some(0);
+    }
+    if !workspace.read_map(map_obj) || !workspace.find_matches(vec_begin, count, target_val as u32) {
+        return None;
+    }
+    Some(workspace.matches.len() as u64)
+}
+
+/// One mode-2 call: DCS's original timed, the set size around it, the shadow scan after it when `scan_anyway` or the
+/// set grew.
+unsafe fn terrain_measure_once(
+    orig: TerrainLookupFn,
+    self_ptr: *mut u8,
+    target_val: u64,
+    scan_anyway: bool,
+    workspace: Option<&mut TerrainWorkspace>,
+) -> TerrainMeasure {
+    let set_size = |p: *mut u8| ptr::read_volatile(p.add(TERRAIN_SET_SIZE_OFF) as *const usize);
+    let before = set_size(self_ptr);
+    let t0 = qpc_now();
+    orig(self_ptr, target_val);
+    let qpc = (qpc_now() - t0).max(0) as u64;
+    let set_grow = set_size(self_ptr).saturating_sub(before) as u64;
+    let shadow = if set_grow > 0 || scan_anyway {
+        Some(match workspace {
+            Some(ws) => terrain_shadow_count(ws, self_ptr, target_val),
+            None => None,
+        })
+    } else {
+        None
+    };
+    TerrainMeasure { qpc, set_grow, shadow }
+}
+
+fn measure_terrain_lookup(self_ptr: *mut u8, target_val: u64, tramp: u64) {
+    if tramp == 0 {
+        return;
+    }
+    let orig: TerrainLookupFn = unsafe { std::mem::transmute(tramp) };
+    let scan_anyway = TERRAIN_MEASURE_SEQ.fetch_add(1, Ordering::Relaxed) % TERRAIN_SHADOW_SAMPLE == 0;
+    let m = TERRAIN_WORKSPACE.with(|cell| match cell.try_borrow_mut() {
+        Ok(mut ws) => unsafe { terrain_measure_once(orig, self_ptr, target_val, scan_anyway, Some(&mut *ws)) },
+        Err(_) => unsafe { terrain_measure_once(orig, self_ptr, target_val, scan_anyway, None) },
+    });
+    TERRAIN_CALLS.fetch_add(1, Ordering::Relaxed);
+    TERRAIN_QPC.fetch_add(m.qpc, Ordering::Relaxed);
+    if m.set_grow > 0 {
+        TERRAIN_SET_GROW.fetch_add(m.set_grow, Ordering::Relaxed);
+        TERRAIN_GROW_CALLS.fetch_add(1, Ordering::Relaxed);
+    }
+    match m.shadow {
+        None => {}
+        Some(None) => {
+            TERRAIN_SHADOW_CALLS.fetch_add(1, Ordering::Relaxed);
+            TERRAIN_SHADOW_FAIL.fetch_add(1, Ordering::Relaxed);
+        }
+        Some(Some(n)) => {
+            TERRAIN_SHADOW_CALLS.fetch_add(1, Ordering::Relaxed);
+            TERRAIN_SHADOW_MATCHES.fetch_add(n, Ordering::Relaxed);
+            if m.set_grow > n {
+                TERRAIN_SHADOW_MISS.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+}
+
 extern "C" fn hook_terrain_lookup(self_ptr: *mut u8, target_val: u64) {
     let tramp = TERRAIN_TRAMP_PTR.load(Ordering::Acquire);
     let ins_ptr = TERRAIN_INSERT_PTR.load(Ordering::Acquire);
@@ -986,6 +1135,10 @@ extern "C" fn hook_terrain_lookup(self_ptr: *mut u8, target_val: u64) {
             let orig: TerrainLookupFn = unsafe { std::mem::transmute(tramp) };
             orig(self_ptr, target_val);
         }
+        return;
+    }
+    if TERRAIN_MODE.load(Ordering::Relaxed) == 2 {
+        measure_terrain_lookup(self_ptr, target_val, tramp);
         return;
     }
 
@@ -1730,7 +1883,9 @@ struct Config {
     log_interval_sec: i64,
     low_power_pacer: bool,
     pacer_timeout_cycles: u32,
-    terrain_lookup_opt: bool,
+    terrain_lookup_opt: u8,
+    /// The terrain mode came from DCSC_CPU_OPT_TERRAIN_MODE (logged in the init line).
+    terrain_mode_from_env: bool,
     transport_route_opt: bool,
     zlib_inflate_opt: bool,
     sound_cull: bool,
@@ -1965,7 +2120,7 @@ fn read_config() -> Config {
     let mut log_interval_sec: i64 = 30;
     let mut low_power_pacer = false;
     let mut pacer_timeout_cycles: u32 = 200_000;
-    let mut terrain_lookup_opt = false;
+    let mut terrain_lookup_opt: u8 = 0;
     let mut transport_route_opt = false;
     let mut zlib_inflate_opt = false;
 
@@ -2017,7 +2172,7 @@ fn read_config() -> Config {
                         }
                     }
                     "terrainlookupopt" => {
-                        terrain_lookup_opt = val == "1";
+                        terrain_lookup_opt = parse_terrain_mode(val);
                     }
                     "transportrouteopt" => {
                         transport_route_opt = val == "1";
@@ -2038,6 +2193,8 @@ fn read_config() -> Config {
         .next_power_of_two()
         .min(64);
     let cull_mask = (div - 1) as i32;
+    let env_mode = std::env::var("DCSC_CPU_OPT_TERRAIN_MODE").ok();
+    let (terrain_lookup_opt, terrain_mode_from_env) = terrain_mode_with_env(terrain_lookup_opt, env_mode.as_deref());
 
     Config {
         enabled,
@@ -2049,6 +2206,7 @@ fn read_config() -> Config {
         low_power_pacer,
         pacer_timeout_cycles,
         terrain_lookup_opt,
+        terrain_mode_from_env,
         transport_route_opt,
         zlib_inflate_opt,
         sound_cull,
@@ -2200,9 +2358,26 @@ fn flush_window(st: &mut HookState, now_qpc: i64, reason: &str) {
         } else {
             0.0
         };
+        // terr_mode / terr_us (2026-12-10, the A/B of mode 1 against DCS's original): the same counters in both modes,
+        // terr_us their exact total (terr_core is rounded to 0.01 %).
+        let terr_us = (terr_qpc as f64 * 1_000_000.0) / st.qpc_freq as f64;
+        let mode = TERRAIN_MODE.load(Ordering::Relaxed);
+        let measure = if mode == 2 {
+            format!(
+                " terr_set_grow={} terr_grow_calls={} terr_shadow_calls={} terr_shadow={} terr_shadow_miss={} terr_shadow_fail={}",
+                TERRAIN_SET_GROW.swap(0, Ordering::Relaxed),
+                TERRAIN_GROW_CALLS.swap(0, Ordering::Relaxed),
+                TERRAIN_SHADOW_CALLS.swap(0, Ordering::Relaxed),
+                TERRAIN_SHADOW_MATCHES.swap(0, Ordering::Relaxed),
+                TERRAIN_SHADOW_MISS.swap(0, Ordering::Relaxed),
+                TERRAIN_SHADOW_FAIL.swap(0, Ordering::Relaxed),
+            )
+        } else {
+            String::new()
+        };
         format!(
-            " terr_calls={} terr_core={:.2}% terr_hits={} terr_rebuilds={}/{}",
-            terr_calls, terr_core, terr_hits, terr_rebuilds, terr_inv_rebuilds
+            " terr_calls={} terr_core={:.2}% terr_hits={} terr_rebuilds={}/{} terr_mode={} terr_us={:.0}{}",
+            terr_calls, terr_core, terr_hits, terr_rebuilds, terr_inv_rebuilds, mode, terr_us, measure
         )
     } else {
         String::new()
@@ -2422,9 +2597,14 @@ fn try_install_terrain_opt() -> Option<(*mut u8, String)> {
         Ok(()) => {
             TERRAIN_INSERT_PTR.store(ins_addr as u64, Ordering::Release);
             TERRAIN_OPT_ACTIVE.store(true, Ordering::Release);
+            // Mode 1 keeps its status text; mode 2 (DCS's original, measured) names itself.
             Some((
                 tt,
-                format!("flat_hash@0x{:x}(ins=0x{:x},by={})", fn_addr - tbase, ins_addr - tbase, proof),
+                if TERRAIN_MODE.load(Ordering::Relaxed) == 2 {
+                    format!("measure_orig@0x{:x}(ins=0x{:x},by={})", fn_addr - tbase, ins_addr - tbase, proof)
+                } else {
+                    format!("flat_hash@0x{:x}(ins=0x{:x},by={})", fn_addr - tbase, ins_addr - tbase, proof)
+                },
             ))
         }
         Err(e) => Some((ptr::null_mut(), format!("err({})", e))),
@@ -2527,7 +2707,8 @@ fn install_hook() -> Result<String, String> {
         }
     };
 
-    let (terrain_target, terrain_opt_wanted, terrain_status) = if cfg.terrain_lookup_opt {
+    let (terrain_target, terrain_opt_wanted, terrain_status) = if cfg.terrain_lookup_opt != 0 {
+        TERRAIN_MODE.store(cfg.terrain_lookup_opt, Ordering::Relaxed);
         match try_install_terrain_opt() {
             Some((tt, msg)) => (tt, false, msg),
             None => (ptr::null_mut(), true, "deferred".to_string()),
@@ -2583,7 +2764,7 @@ fn install_hook() -> Result<String, String> {
     HOOK_ACTIVE.store(true, Ordering::Release);
 
     let msg = format!(
-        "event=init version={} sound={} mode={} max_hz={} cull_div={} safe_margin_m={:.0} log_interval_s={} pacer={} terrain={} route={} zlib={}",
+        "event=init version={} sound={} mode={} max_hz={} cull_div={} safe_margin_m={:.0} log_interval_s={} pacer={} terrain={} terrain_mode={}{} route={} zlib={}",
         env!("CARGO_PKG_VERSION"),
         sound_status,
         cfg.mode.as_str(),
@@ -2593,6 +2774,8 @@ fn install_hook() -> Result<String, String> {
         cfg.log_interval_sec,
         pacer_status,
         terrain_status,
+        cfg.terrain_lookup_opt,
+        if cfg.terrain_mode_from_env { "(env)" } else { "" },
         route_status,
         zlib_status,
     );
@@ -3617,6 +3800,104 @@ mod tests {
             assert!(workspace.find_matches(chunk.as_ptr() as usize, 1, 7));
             assert!(workspace.matches.is_empty());
             std::hint::black_box((node, keys, head));
+        }
+    }
+
+    #[test]
+    fn terrain_mode_parse_and_env_override() {
+        assert_eq!(parse_terrain_mode("1"), 1);
+        assert_eq!(parse_terrain_mode(" 2 "), 2);
+        for v in ["0", "", "3", "yes", "12"] {
+            assert_eq!(parse_terrain_mode(v), 0, "{v:?}");
+        }
+        assert_eq!(terrain_mode_with_env(1, None), (1, false));
+        assert_eq!(terrain_mode_with_env(2, None), (2, false));
+        assert_eq!(terrain_mode_with_env(1, Some("2")), (2, true));
+        assert_eq!(terrain_mode_with_env(2, Some("1")), (1, true));
+        assert_eq!(terrain_mode_with_env(1, Some("1")), (1, true));
+        // an unusable value leaves the ini's mode; the environment never turns an off hook on
+        assert_eq!(terrain_mode_with_env(1, Some("x")), (1, false));
+        assert_eq!(terrain_mode_with_env(1, Some("0")), (1, false));
+        assert_eq!(terrain_mode_with_env(0, Some("2")), (0, false));
+        assert_eq!(terrain_mode_with_env(0, Some("1")), (0, false));
+    }
+
+    // A fake ITerrainContext for the mode-2 path: this+8 = provider, provider's vtable slots 0x178 / 0xd0 return the
+    // chunk owner (r15) and the map (r14) kept in the provider's words 1 and 2; the set size at this+0x230.
+    extern "C" fn fake_get_r15(p: *mut u8) -> *mut u8 {
+        unsafe { ptr::read((p as *const usize).add(1)) as *mut u8 }
+    }
+    extern "C" fn fake_get_r14(p: *mut u8) -> *mut u8 {
+        unsafe { ptr::read((p as *const usize).add(2)) as *mut u8 }
+    }
+    // DCS's lookup as the fake sees it: target 4 matches the one chunk, which goes into the set once.
+    extern "C" fn fake_orig(this: *mut u8, target: u64) {
+        unsafe {
+            let size = this.add(TERRAIN_SET_SIZE_OFF) as *mut usize;
+            if target == 4 && ptr::read(this.add(0x238) as *const usize) == 0 {
+                *size += 1;
+                *(this.add(0x238) as *mut usize) = 1;
+            }
+        }
+    }
+    // An original that inserts two chunks our scan does not see: the miss case.
+    extern "C" fn fake_orig_grows_two(this: *mut u8, _target: u64) {
+        unsafe { *(this.add(TERRAIN_SET_SIZE_OFF) as *mut usize) += 2 }
+    }
+
+    #[test]
+    fn terrain_measure_mode_counts_set_growth_and_shadow_matches_without_inserting() {
+        let mut head = [0usize; 2];
+        let mut node = [head.as_mut_ptr() as usize, 0, (4usize << 32) | 9];
+        head[0] = node.as_mut_ptr() as usize;
+        let mut map = [0usize; 24];
+        map[0xb0 / 8] = head.as_ptr() as usize;
+        map[0xb8 / 8] = 1;
+        let mut keys = [0usize; 16];
+        keys[8] = 9;
+        let mut chunk = [0usize; 0x1b0 / 8];
+        chunk[0x110 / 8] = keys.as_mut_ptr() as usize;
+        chunk[0x118 / 8] = chunk[0x110 / 8] + 0x80;
+        let mut r15 = [0usize; 0xe8 / 8];
+        r15[0xd8 / 8] = chunk.as_ptr() as usize;
+        r15[0xe0 / 8] = chunk.as_ptr() as usize + 0x1b0;
+        let mut vtbl = [0usize; 0x180 / 8];
+        vtbl[0x178 / 8] = fake_get_r15 as *const () as usize;
+        vtbl[0xd0 / 8] = fake_get_r14 as *const () as usize;
+        let provider = [vtbl.as_ptr() as usize, r15.as_ptr() as usize, map.as_ptr() as usize];
+        let mut this = [0usize; 0x240 / 8];
+        this[1] = provider.as_ptr() as usize;
+        let tp = this.as_mut_ptr() as *mut u8;
+        let mut ws = TerrainWorkspace::default();
+        unsafe {
+            assert_eq!(terrain_shadow_count(&mut ws, tp, 4), Some(1));
+            assert_eq!(terrain_shadow_count(&mut ws, tp, 7), Some(0));
+            assert_eq!(terrain_shadow_count(&mut ws, tp, u32::MAX as u64 + 4), Some(0));
+            assert_eq!(ptr::read(tp.add(TERRAIN_SET_SIZE_OFF) as *const usize), 0, "the shadow scan inserts nothing");
+
+            // the set grows: always scanned, even when not sampled
+            let m = terrain_measure_once(fake_orig, tp, 4, false, Some(&mut ws));
+            assert_eq!((m.set_grow, m.shadow), (1, Some(Some(1))));
+            assert_eq!(ptr::read(tp.add(TERRAIN_SET_SIZE_OFF) as *const usize), 1);
+            // already in the set: no growth, our scan still finds the chunk (mode 1's insert would change nothing)
+            let m = terrain_measure_once(fake_orig, tp, 4, true, Some(&mut ws));
+            assert_eq!((m.set_grow, m.shadow), (0, Some(Some(1))));
+            // no growth and not sampled: not scanned
+            let m = terrain_measure_once(fake_orig, tp, 7, false, Some(&mut ws));
+            assert_eq!((m.set_grow, m.shadow), (0, None));
+            let m = terrain_measure_once(fake_orig, tp, 7, true, Some(&mut ws));
+            assert_eq!((m.set_grow, m.shadow), (0, Some(Some(0))));
+            // DCS inserts what our scan does not see: grow 2 > shadow 0 (counted as terr_shadow_miss by the hook)
+            let m = terrain_measure_once(fake_orig_grows_two, tp, 7, false, Some(&mut ws));
+            assert_eq!((m.set_grow, m.shadow), (2, Some(Some(0))));
+            // the workspace busy (re-entry): the growing call is still reported, its scan as failed
+            let m = terrain_measure_once(fake_orig_grows_two, tp, 7, false, None);
+            assert_eq!((m.set_grow, m.shadow), (2, Some(None)));
+            // unreadable inputs (no provider): the scan fails, the original still ran
+            ptr::write(tp.add(8) as *mut usize, 0);
+            let m = terrain_measure_once(fake_orig_grows_two, tp, 7, true, Some(&mut ws));
+            assert_eq!((m.set_grow, m.shadow), (2, Some(None)));
+            std::hint::black_box((node, keys, head, provider, r15, vtbl, chunk, map, this));
         }
     }
 
