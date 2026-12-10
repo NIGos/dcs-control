@@ -1,6 +1,10 @@
-# Experimental Quad Views focus adapter
+# Quad Views focus adapter
 
-The adapter is a documented local modification of CheekyFoveatedDLSS 0.5.4. Upstream still excludes Quad Views. The 0.2 preview adds a narrower DX11 route: process the focus pair, preserve peripheral processing, compose four views in the bundled provider, and send stereo to OFXR.
+The adapter is how DCS Control runs DLSS 5 on the Quad Views focus views. It is a documented local modification of
+CheekyFoveatedDLSS 0.5.4; upstream Cheeky still excludes Quad Views. The app turns it on by itself whenever Cheeky runs
+(DLSS 5) together with the bundled Quad Views (profile field `quadFocusAdapter`, set by profile validation). The route:
+process the focus pair, keep DCS's own processing for the periphery, compose four views in the bundled Quad Views, and
+send stereo to OFXR. It was introduced in the 0.2 preview and has been flown since October 2026.
 
 ## Contracts
 

@@ -1,29 +1,32 @@
 # Neural tuning and RenoDX settings
 
-The **DLSS 5** page exposes controls supported by Cheeky's DLSS-NR 310.8 evaluator. They are saved in the profile and written to its private Cheeky INI. Apply the reviewed profile and restart DCS to use them. The tool does not offer live in-game retuning.
+The **DLSS** page sets DLSS 5 through Cheeky's DLSS-NR evaluator. The runtime file is `nvngx_dlssnr.dll` version 310.8 or 310.9 (310.9 is faster; both keep the same exports and feature contract). The settings are saved in the profile and written to Cheeky's private INI. While DCS runs, Live mode writes a changed setting within a second and Cheeky reloads its INI, so most controls can be tuned in flight. Every key and its default is in [LEVERS.md](LEVERS.md#cheeky-dlss-5-and-foveated-sr).
 
-The user's `renodx-dlss5.addon64` contains the corresponding `[RenoDX.DLSS5]` configuration names. The interface no longer imports that file: the same values are set directly under **Advanced image controls** on the DLSS 5 page (folded by default), using the mapping below. **Reset to defaults** restores the defaults below without altering intensity, working scale, processing order or the selected pipeline.
+RenoDX's DLSS 5 addon uses the `[RenoDX.DLSS5]` names below. The app does not import that file: the same values are set on the DLSS page, in **DLSS 5 image** (Working scale, Intensity, Model style) and under **Advanced image controls** (folded by default; **Structure & appearance**, **Color & transfer**, and **Depth & motion guides**, which is shown only with Developer options). **Reset to defaults** restores the Advanced image controls' defaults below without changing Intensity, Working scale, processing order or the rest of the profile.
 
 | RenoDX key | Tool control / renderer key | Range | Default |
 | --- | --- | --- | --- |
-| NRIntensity | DLSS 5 intensity / NrIntensity | 0–100% | 100% |
+| NRIntensity | Intensity / NrIntensity | 0–1 | 1 |
+| (model style) | Model style / NrStyle | Standard/Natural/Cinematic | Standard |
 | NRLocalTone | Local tone / NrLocalToneStrength | 0–200% | 100% |
 | NRLocalStructure | Local structure / NrLocalStructureStrength | 0–200% | 100% |
 | NRSkinStructure | Skin structure / NrSkinStructureStrength | 0–200% | 100% |
 | NRAutoMask | Automatic mask / NrAutomaticMask | Off/on | Off |
 | NRUICorrection | UI correction / NrUiCorrection | Off/on | Off |
-| NRColorStrength | Colour strength / NrColorStrength | 0–200% | 100% |
+| NRColorStrength | Color strength / NrColorStrength | 0–200% | 100% |
 | NRTransferStrength | Transfer strength / NrHdrTransferStrength | 0–200% | 100% |
-| NRPaperWhiteScale | Paper white / NrPaperWhiteScale | 0.01–8× | 1× |
-| NRDepthMode | Depth / NrDepthConvention | Game/normal/reversed | Game |
-| NRMVecScaleX | Motion X / NrMotionScaleXMultiplier | −4–4× | 1× |
-| NRMVecScaleY | Motion Y / NrMotionScaleYMultiplier | −4–4× | 1× |
+| NRPaperWhiteScale | Paper white scale / NrPaperWhiteScale | 0.01–8× | 1× |
+| NRDepthMode | Depth convention / NrDepthConvention | Game/normal/reversed | Game |
+| NRMVecScaleX | Motion scale X / NrMotionScaleXMultiplier | −4–4× | 1× |
+| NRMVecScaleY | Motion scale Y / NrMotionScaleYMultiplier | −4–4× | 1× |
 
 Colour and transfer strength tune Cheeky's colour reconstruction, rather than claiming byte-identical RenoDX implementation. Mask and UI settings request model behavior; acceptance/readback does not prove improved HUD quality. Skin structure requires the model's automatic mask path. Leave depth and motion scales at their defaults until captured guides justify changing them.
 
-The pinned integration has no verified equivalent for global tone, diffuse-white nits, model preset/style selection, NR-native upscaling, multipass, screenshot keys or ReShade/Streamline hook toggles. These keys are reported as unmapped. The tool uses working-scale reconstruction to reduce neural cost; this is separate from enabling NR-native upscaling. The source comparison is with the user's actual add-on, whose identity strings identify the DLSS-NR 310.8 contract, and the pinned [Cheeky implementation](https://github.com/ClarkCheekyKent/CheekyFoveatedDLSS/tree/d6c18b23d31f7339735114c621bc3f9066e1a32d).
+The pinned integration has no verified equivalent for global tone, diffuse-white nits, model preset selection, NR-native upscaling, multipass, screenshot keys or ReShade/Streamline hook toggles. These keys are reported as unmapped. The tool uses working-scale reconstruction to reduce neural cost; this is separate from enabling NR-native upscaling. The source comparison is with the user's actual add-on, whose identity strings identify the DLSS-NR 310.8 contract, and the pinned [Cheeky implementation](https://github.com/ClarkCheekyKent/CheekyFoveatedDLSS/tree/d6c18b23d31f7339735114c621bc3f9066e1a32d).
 
 ## Hardware evidence
+
+Recorded in October 2026 with the 310.8 runtime.
 
 `scripts/test-combined-gpu.ps1 -NeuralRuntime <nvngx_dlssnr.dll>` validates signed NVIDIA runtime/core binaries and builds an offscreen fixture. Build OFXR's full source libraries first. No game or headset runtime starts.
 

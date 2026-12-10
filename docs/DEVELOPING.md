@@ -6,10 +6,21 @@ release is built from. Building and testing themselves are in the [README](../RE
 ## Branches
 
 - `main` is what is published. Every release is a commit on it, tagged `v<version>-preview`.
-- One branch holds the version in work: `release/<version>` (for example `release/0.6.8`). It is merged into `main`
-  by fast-forward when the release is published.
-- Work goes on short topic branches, `feat/...`, `fix/...` or `cleanup/...`, cut from the release branch, merged into
-  it and deleted.
+- Work runs in rounds, each on one integration branch: `integ/<round>` and now `r<N>/integ` (`r10/integ`, then
+  `r11/integ`). A round's integration branch starts from the previous one (or from `main` after a release), so it
+  holds everything not yet published.
+- Topic branches are cut from the current integration branch and merged back into it by a merge commit that names
+  the topic and its head (`Merge fix/dcs-2933-rest (9eda0252) into r10/integ: ...`). Prefixes say what a topic is:
+  `feat/`, `fix/`, `perf/`, `robust/`, `cons/` (consolidation), `diag/` (measurement only), `exp/` (an experiment),
+  `docs/`. A group of related topics can have its own integration branch (`robust/integ`) that is merged as one.
+- Trial builds come from the integration branch (`build-release.ps1 -LocalOnly`, labelled `trial-r<N>`) and are what
+  the round's flights fly. A lever that is not ready stays off by default, or stays on its topic branch.
+- A release candidate is consolidated on an `rc/<name>` branch (0.7.5: `rc/post-074`) from the integration work that
+  passed its flights, plus the closing audits' fixes. The published commit becomes `main` (fast-forward) and is
+  tagged; the next round's integration branch starts from it. `release/<version>` branches (up to `release/0.7.4`)
+  were the earlier form and are no longer cut.
+- A branch that holds unmerged lever work and is not being worked on is parked: it gets a row in
+  [PARKED.md](PARKED.md) (head, what it holds, last verdict, what it needs) until it is merged or deleted.
 - Never port commits by hand between two lines. Merge or cherry-pick, so git knows the commits are the same; a line
   that was copied by hand can no longer be fast-forwarded and its merge conflicts in every file both sides touched.
 
@@ -168,6 +179,15 @@ that dot-source `quiet-lock.ps1` find it with `DCSC_QUIET_LOCK_SCRIPT`.
   `%USERPROFILE%\.dcs-control\personal-data.txt` (or `DCSC_PERSONAL_PATTERNS`), as `pattern <name> <regex>` lines.
   Create it on every PC you commit from: without it the check fails. It also checks the staged file names, text in
   UTF-16, and (the `commit-msg` hook) the commit message; its tests: `pwsh -File scripts/test-check-personal-data.ps1`.
+
+## Keeping track of levers
+
+- Every new lever or ini key gets a row in [LEVERS.md](LEVERS.md) in the same commit: key, default, what it does.
+  `tools/check_levers_doc.py` fails when a key the code reads has no row.
+- Every live verdict gets a row in [MEASUREMENTS.md](MEASUREMENTS.md): lever, key, verdict, date, DCS version,
+  effect with its CI, scene and the readout it comes from. INVALID and NO DATA runs get a row too.
+- Every branch parked with unmerged work gets a row in [PARKED.md](PARKED.md): head, what it holds, last verdict,
+  what it needs. Remove the row when the branch is merged or deleted.
 
 ## Parked features
 

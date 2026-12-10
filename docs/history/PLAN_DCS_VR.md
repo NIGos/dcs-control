@@ -1,6 +1,6 @@
 # DCS VR on Pimax Super Micro OLED: feasibility and development plan
 
-> **Historical record.** The plan of October 2026 for the 0.2-0.4 previews, kept as it was written; it no longer describes the app. For the current features see the [user guide](docs/USER_GUIDE.md) and the [release notes](docs/RELEASE_NOTES.md).
+> **Historical record.** The plan of October 2026 for the 0.2-0.4 previews, kept as it was written; it no longer describes the app. For the current features see the [user guide](../USER_GUIDE.md) and the [release notes](../RELEASE_NOTES.md).
 
 Research date: 2 October 2026. The objective is to combine VR frame generation, DLSS 5, and foveated rendering in DCS, with selectable original Pimax and Sboys routes, an installer, a GUI, and diagnostics.
 
@@ -76,9 +76,9 @@ OpenXR runtime and explicit layer selection use child-process environment variab
 
 For the full combination, the chosen implementation preserves peripheral SR and adapts only the focus pair before software composition into stereo, followed by OFXR. Exact resources or observed copies establish focus routing; single-mip destination arrays are supported with proven subresource copies. The headless loader test verifies the full adapted layer chain loads and exposes four application-facing views. Real-layer WARP tests verify focus selection and invalid-layout rejection. These tests do not verify composition or generated pixels. Native Pimax composition still requires a different adaptation.
 
-The adapter keeps Cheeky's two-view ABI for the two focus slots and preserves original NGX feature ownership. Peripheral, missing or ambiguous outputs retain DCS native processing. Mapping loss releases transport and resets temporal state on transition. Quad Views owns gaze and coverage, while adapted Cheeky processes the full focus region. This avoids nested moving crops but may expose neural/non-neural appearance differences at the focus boundary. [Implementation contracts](docs/QUAD_FOCUS_ADAPTER.md).
+The adapter keeps Cheeky's two-view ABI for the two focus slots and preserves original NGX feature ownership. Peripheral, missing or ambiguous outputs retain DCS native processing. Mapping loss releases transport and resets temporal state on transition. Quad Views owns gaze and coverage, while adapted Cheeky processes the full focus region. This avoids nested moving crops but may expose neural/non-neural appearance differences at the focus boundary. [Implementation contracts](../QUAD_FOCUS_ADAPTER.md).
 
-Four-view NR, post-composition NR, alternative compositors, generic injectors, native DLSS FG and engine-specific VR bridges were compared. The selected path minimizes new data capture and compositor work; it is not a measured performance winner. [Approach comparison and reasons](docs/APPROACHES.md).
+Four-view NR, post-composition NR, alternative compositors, generic injectors, native DLSS FG and engine-specific VR bridges were compared. The selected path minimizes new data capture and compositor work; it is not a measured performance winner. [Approach comparison and reasons](../APPROACHES.md).
 
 ## Development gates
 
