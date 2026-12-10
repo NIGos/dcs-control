@@ -369,6 +369,16 @@ enum class BridgeFlightOperation : std::uint32_t {
     //      (bits 0-31, signed 32-bit), the samples in the window (32-47), the
     //      late frames in the late window (48-63). Its frames' cadences are in
     //      result=6 of adaptive_throughput, as adaptive cadence's.
+    //      DCS Control (0219): a=7 the planner's second (once a second while
+    //      it plans frames; timed: dur_us= the second's span): b= the planned
+    //      frames of N 1, 2 and 3 (bits 0-15, 16-31, 32-47) and the frames
+    //      the downward pull took N - 1 for (48-63); c= in tenths of a ms, the
+    //      need (the samples' quantile: the game's own time, bits 0-15), the
+    //      lead (16-31, signed 16-bit), the worst gap of a ready frame against
+    //      its deadline - the first synthetic after the frame before - on the
+    //      display timeline (32-47, signed 16-bit, negative: late, -32768:
+    //      none), the layer's time per frame over its cycle (48-63, 65535:
+    //      none).
     //   41 (DCS Control 0190) the frame contract's reader (`[ofxr]
     //      frame_contract`; xrfg/frame_contract_reader.hpp): a= 0 configured
     //      (at the session's start), 1 a window (once a second); b= the
@@ -400,6 +410,9 @@ enum class BridgeFlightOperation : std::uint32_t {
     //      before them (56-63); c= the controller's latency in us (bits 0-31,
     //      signed), the largest |content step error| of the pair's refreshes
     //      in us (32-63).
+    //      DCS Control (0219): c's latency is L above the pair's band bottom
+    //      (t_k - u_k: the latency the slots add to the real frame's own; 0
+    //      for a=2); L itself mixes the display and content timelines.
     // DCS Control (0047): for results 1-7, c's p90 is bits 0-31; bits 32-39
     // are the back-off level the switch left (3X holds 5 s doubled per
     // level, at most 40 s, before it may leave; see AdaptiveConfig::

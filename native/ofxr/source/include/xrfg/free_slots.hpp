@@ -107,6 +107,9 @@ public:
     void reset() noexcept { has_latency_ = false; }
     [[nodiscard]] bool started() const noexcept { return has_latency_; }
     [[nodiscard]] Ns latency() const noexcept { return latency_; }
+    // DCS Control (0219): the last pair's band bottom (t_k - u_k): L above it is the latency the slots add to the
+    // real frame's own (record 42 logs L less it; L itself mixes the two timelines).
+    [[nodiscard]] Ns band_bottom() const noexcept { return band_bottom_; }
 
     // The pair (u0 shown at t0, u1 told for t0 + (count + skip) period): writes `count` slots (the slots after the
     // `skip` expected lost) to out[0..count) and returns how many are synthetics. count <= kMaxSlots (more are not
@@ -117,6 +120,7 @@ public:
         const std::uint32_t n = count + skip;
         const Ns t1 = t0 + static_cast<Ns>(n) * period;
         const Ns lo = t1 - u1;
+        band_bottom_ = lo; // DCS Control (0219)
         Ns hi = t0 + period - u0;
         if (config_.cap >= 0) {
             hi = std::min(hi, lo + config_.cap);
@@ -185,6 +189,7 @@ public:
 private:
     Config config_;
     Ns latency_{};
+    Ns band_bottom_{}; // DCS Control (0219)
     bool has_latency_{};
 };
 

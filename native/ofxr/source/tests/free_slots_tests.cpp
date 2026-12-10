@@ -61,6 +61,8 @@ void pair_tests() {
     require(!plain.started(), "pair: not started");
     require(plain.pair(0, 50 * kMs, 25 * kMs, 2, 0, kP, out) == 2, "pair: two synthetics");
     require(plain.started() && plain.latency() == 52'500'000, "pair: L at the band's middle");
+    const Ns plain_bottom = plain.band_bottom(); // DCS Control (0219)
+    const Ns plain_latency = plain.latency();
     require(out[0].display == 60 * kMs && out[0].content == 7'500'000 && out[0].kind == fs::Kind::synthetic &&
                 near(out[0].fraction, 0.3),
             "pair: first slot");
@@ -122,6 +124,9 @@ void pair_tests() {
     fs::Controller capped(config);
     static_cast<void>(capped.pair(0, 50 * kMs, 25 * kMs, 2, 0, kP, out));
     require(capped.latency() == 45 * kMs && out[1].content == 25 * kMs, "cap 0: L at the band's bottom");
+    // DCS Control (0219): the band bottom (t_k - u_k), for record 42: L above it.
+    require(capped.band_bottom() == 45 * kMs && plain_bottom == 45 * kMs && plain_latency - plain_bottom == 7'500'000,
+            "band bottom: t_k - u_k");
 }
 
 // Random pairs: every slot's content lies within the pair and rises, fractions match it, and OFXR's shape leaves a

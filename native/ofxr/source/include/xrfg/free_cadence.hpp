@@ -43,6 +43,33 @@
 // not its own, and counted they made it fall back a tenth of a second after it engaged, at every scene start
 // (DCS Control 0212; flight 2026-12-08 block 2: arm A engaged with 8 late, fell back 53 ms later).
 //
+// DCS Control (0219): the need is the application's own time. On DCS (flight 2026-12-10 10:40, arms a2slots_a2_b)
+// the layer held the game 15-20 ms of every frame inside xrEndFrame (the presenter's capacity before synthesis and
+// the downstream end frame): time the samples took as the frame's need. The held time scales with the cadence the
+// planner picked (a frame of 3 is held until its told time is three periods away), so N = 3 sustained itself: 30
+// frames a second where adaptive cadence's 2 gave 45. And DCS waits one frame ahead on a second thread (xrWaitFrame
+// for frame k+1 right after xrEndFrame of frame k-1), so a sample spans two frames' holds. With
+// Config::net_layer_time the caller gives, per ready frame, every layer call's time that delayed it (Held, from
+// LayerTime: the frame thread's xrWaitFrame, xrBeginFrame and xrEndFrame, and another thread's layer calls where the
+// frame thread waited for them between its xrEndFrame and its next xrBeginFrame - the one-ahead wait overlaps the
+// frame before's own work and costs nothing there), and the sample is the application's own time over the span,
+// plus `end_cost` for each xrEndFrame in it (the layer's own work there stays on the application's path at any
+// cadence). The planner's own hold is part of the layer's time where it delayed the frame, and only there.
+// Safer start: active only with `min_span` of samples in the window, none from the first `settle` after a start
+// or a reset (a load's stalls), none over `stall_ratio` times the window's median while warming up; the first
+// planned frame keeps adaptive cadence's level (`start_from_level`) and the lead moves from there by at most
+// `lead_up` / `lead_down` a decision. A downward pull (`pull_after`): held at one N of 2 or 3 for that many
+// decisions, a frame takes N - 1 where the application's own time per frame (its cycle, Held::cycle) fits N - 1
+// periods; a late frame within a second of a pull doubles the wait before the next (at most 8 times). The lead's
+// trim (`trim_up`): the margin and the deep pipeline's period are the planner's allowance for where the presenter
+// needs a frame; while no frame came late for `trim_quiet` the lead gives up to that allowance back, a late frame
+// takes `trim_back` of it again, past nothing down to `trim_floor` (a lead above the planner's own: the call chain's
+// deep pipeline needs its frames a few ms before its allowance says, and without it every N = 2 came late until the
+// fallback, 2026-12-10 exp4). Defaults
+// keep 0160's rule (the step-0 model's, tools/fgpace); the layer sets them (openxr_layer.cpp, 0219).
+// Once a second (take_second) the planner hands the caller its N mix, need, lead, the worst gap (a ready frame
+// against its deadline, told_{k-1} + period on the display timeline) and the layer time per frame: record 40 a=7.
+//
 // Header only, free of Windows, D3D and OpenXR; all times are nanoseconds. Two timelines: the steady one (now,
 // waited, ready, late: only their differences are taken) and the display one (display_now, the told times); the
 // caller maps one instant onto both at every decision.
@@ -51,6 +78,11 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <utility>
+
+// DCS Control (0219): Held, LayerTime, Second and the Config fields below (tools/fgpace/callreplay.cpp builds
+// against this header and the one before it).
+#define XRFG_FREE_CADENCE_0219 1
 
 namespace xrfg::latency::free_cadence {
 
@@ -86,6 +118,152 @@ struct Config {
     // slot may be a synthetic too, so a frame's N queues up to N synthetics: the guard counts N for its own frame,
     // and the caller says what the pair before really queued (queued()).
     bool slot_synthetic{false};
+    // DCS Control (0219), see the header. The defaults keep 0160's rule.
+    // ready(at, Held): samples net of every layer call's time that delayed the frame (the caller's LayerTime);
+    // ready(at, blocked) keeps 0160's (the larger of the planner's hold and `blocked`).
+    bool net_layer_time{false};
+    // Added back for each xrEndFrame inside a sample's span, and once to a cycle: the layer's own work there.
+    Ns end_cost{0};
+    // Active only once the samples in the window span this much time (newest - oldest).
+    Ns min_span{0};
+    // No sample from a frame ready within this of the first ready after a start or a reset.
+    Ns settle{0};
+    // While not active: no sample over this many times the window's median (0: none).
+    std::uint32_t stall_ratio{0};
+    // The first planned frame after activation keeps adaptive cadence's level; the lead starts where that puts it.
+    bool start_from_level{false};
+    // The most the lead moves a decision, up and down (0: at once).
+    Ns lead_up{0};
+    Ns lead_down{0};
+    // Downward pull: after this many decisions at one N of 2 or 3, a frame takes N - 1 where the quantile of the
+    // application's own time per frame plus `pull_margin` fits N - 1 periods (0: no pull).
+    std::uint32_t pull_after{0};
+    Ns pull_margin{1 * kMs};
+    // The lead's trim: the margin and the deep pipeline's period in the lead are the planner's own allowance for
+    // where the presenter needs a frame; where it needs it later, the allowance only holds the game. While no
+    // frame came late for `trim_quiet`, the lead is trimmed by `trim_up` a second, up to that allowance
+    // (margin + depth periods); each late frame gives back `trim_back` (0: no trim). `trim_floor`: how far below
+    // nothing the late frames take it - a lead above the planner's own, where the presenter needs frames earlier than
+    // its allowance says (0: never below the planner's lead).
+    Ns trim_up{0};
+    Ns trim_back{0};
+    Ns trim_quiet{2 * kS};
+    Ns trim_floor{0};
+};
+
+// DCS Control (0219): what the layer held the application over a ready frame's spans (LayerTime::held): from the
+// wait before its own (sample_from), from its own wait (own_from), and from the frame before's ready (cycle_from;
+// -1: not known, no cycle sample).
+struct Held {
+    Ns sample{};
+    Ns own{};
+    Ns cycle{-1};
+};
+
+// DCS Control (0219): the layer's calls on the application's threads, as intervals: the frame thread's own
+// (xrWaitFrame, xrBeginFrame, xrEndFrame where it calls them) count wherever they fall; another thread's (DCS's wait
+// thread) only where the frame thread waited for them, between its xrEndFrame's return and its next xrBeginFrame
+// (the stretch in which the frame waits to begin at all). The union, not the sum. Not thread-safe: the caller locks.
+class LayerTime {
+public:
+    static constexpr std::size_t kCapacity = 128;
+    enum class Call : std::uint8_t { wait = 0, begin = 1, end = 2 };
+
+    void add(std::uint32_t thread, Call call, Ns start, Ns end) noexcept {
+        if (end < start) {
+            return;
+        }
+        entries_[next_] = {start, end, thread, call};
+        next_ = (next_ + 1) % kCapacity;
+        filled_ = std::min(filled_ + 1, kCapacity);
+    }
+    void reset() noexcept {
+        next_ = 0;
+        filled_ = 0;
+    }
+
+    // The layer's time over (from, to] that delayed `frame_thread`.
+    [[nodiscard]] Ns held(Ns from, Ns to, std::uint32_t frame_thread) const noexcept {
+        if (to <= from || filled_ == 0) {
+            return 0;
+        }
+        std::array<std::pair<Ns, Ns>, kCapacity * 2> spans{};
+        std::size_t n = 0;
+        const auto clip = [&](Ns a, Ns b) {
+            a = std::max(a, from);
+            b = std::min(b, to);
+            if (b > a && n < spans.size()) {
+                spans[n++] = {a, b};
+            }
+        };
+        // The frame thread's own calls, and the gaps in which it waited to begin (its xrEndFrame's return to its next
+        // xrBeginFrame's entry, or `to` where none came yet).
+        std::array<std::pair<Ns, Ns>, kCapacity> gaps{};
+        std::size_t g = 0;
+        for (std::size_t i = 0; i < filled_; ++i) {
+            const Entry& e = entries_[i];
+            if (e.thread != frame_thread) {
+                continue;
+            }
+            clip(e.start, e.end);
+            if (e.call == Call::end && e.end < to) {
+                Ns begin = to;
+                for (std::size_t j = 0; j < filled_; ++j) {
+                    const Entry& b = entries_[j];
+                    if (b.thread == frame_thread && b.call == Call::begin && b.start >= e.end && b.start < begin) {
+                        begin = b.start;
+                    }
+                }
+                if (g < gaps.size()) {
+                    gaps[g++] = {e.end, begin};
+                }
+            }
+        }
+        for (std::size_t i = 0; i < filled_; ++i) {
+            const Entry& e = entries_[i];
+            if (e.thread == frame_thread) {
+                continue;
+            }
+            for (std::size_t k = 0; k < g; ++k) {
+                clip(std::max(e.start, gaps[k].first), std::min(e.end, gaps[k].second));
+            }
+        }
+        std::sort(spans.begin(), spans.begin() + static_cast<std::ptrdiff_t>(n));
+        Ns total = 0;
+        Ns at = from;
+        for (std::size_t i = 0; i < n; ++i) {
+            const Ns a = std::max(spans[i].first, at);
+            if (spans[i].second > a) {
+                total += spans[i].second - a;
+                at = spans[i].second;
+            }
+        }
+        return total;
+    }
+
+private:
+    struct Entry {
+        Ns start{};
+        Ns end{};
+        std::uint32_t thread{};
+        Call call{Call::wait};
+    };
+    std::array<Entry, kCapacity> entries_{};
+    std::size_t next_{};
+    std::size_t filled_{};
+};
+
+// DCS Control (0219): a second of the planner's decisions, for record 40 a=7 (take_second).
+struct Second {
+    std::array<std::uint32_t, 4> frames{};  // planned frames by N (index 1..3)
+    std::uint32_t pulls{};                  // frames the downward pull took N - 1 for
+    std::uint32_t late{};                   // late frames noted while active
+    Ns need{};                              // the last decision's need (the quantile of the samples)
+    Ns lead{};                              // its lead (after the rate limit)
+    Ns gap{};                               // the worst ready frame against its deadline (negative: late)
+    bool has_gap{};
+    Ns held{};                              // the layer's time per ready frame over its cycle (mean), -1 none
+    Ns span{};                              // the second's own span
 };
 
 enum class Event : std::uint32_t {
@@ -128,11 +306,22 @@ public:
     void reset() noexcept {
         sample_count_ = 0;
         sample_next_ = 0;
+        cycle_count_ = 0; // DCS Control (0219)
+        cycle_next_ = 0;
         late_count_ = 0; // DCS Control (0212)
         late_next_ = 0;
         has_previous_wait_ = false;
         active_ = false;
         capped_ = false;
+        settle_from_ = 0; // DCS Control (0219): the next ready starts the settling
+        has_lead_ = false;
+        run_frames_ = 0;
+        run_length_ = 0;
+        pull_scale_ = 1;
+        trim_ = 0;
+        trim_at_ = 0;
+        ready_count_ = 0;
+        ready_next_ = 0;
         pending_event_ = Event::reset;
     }
 
@@ -145,8 +334,10 @@ public:
             for (std::size_t i = 1; i < kWaits; ++i) waits_[i - 1] = waits_[i];
             --wait_count_;
         }
-        waits_[wait_count_++] = {at, hold, pending_ahead_};
+        waits_[wait_count_++] = {at, hold, pending_ahead_, pending_deadline_, pending_offset_};
         pending_ahead_ = 0;
+        pending_deadline_ = 0;
+        pending_offset_ = 0;
     }
 
     // The application entered xrEndFrame with a frame: it is ready at `at`. Pairs it with the oldest outstanding
@@ -158,23 +349,17 @@ public:
     // need than the planner's own hold is. Taken into it they raised the lead to the largest cadence and the
     // capacity bound then held the application to it (the call chain: 30 frames a second at any load).
     void ready(Ns at, Ns blocked = 0) noexcept {
-        if (wait_count_ == 0) {
-            return;
-        }
-        const Wait own = waits_[0];
-        for (std::size_t i = 1; i < wait_count_; ++i) waits_[i - 1] = waits_[i];
-        --wait_count_;
-        if (has_previous_wait_) {
-            const Ns sample = at - previous_wait_ - std::max(own.hold, blocked) - own.ahead;
-            if (sample > 0 && sample <= config_.stall) {
-                samples_[sample_next_] = {at, sample, std::max<Ns>(0, at - own.at - own.ahead)};
-                sample_next_ = (sample_next_ + 1) % kSamples;
-                sample_count_ = std::min(sample_count_ + 1, kSamples);
-            }
-        }
-        previous_wait_ = own.at;
-        has_previous_wait_ = true;
+        Held held{};
+        held.sample = blocked;
+        held.own = 0;
+        held.cycle = -1;
+        take_ready(at, held, false);
     }
+
+    // DCS Control (0219): the same with every layer call's time that delayed the frame (Config::net_layer_time;
+    // LayerTime::held over sample_from(), own_from() and cycle_from() to `at`). The planner's own hold is in it
+    // where it delayed the frame, and is not taken off again.
+    void ready(Ns at, const Held& held) noexcept { take_ready(at, held, config_.net_layer_time); }
 
     // DCS Control (0210): the synthetics the pair ending with the frame just ended really queued ahead of the next
     // frame's GPU work (free_slots: 0 to N; 0 where no pair was made). Replaces N - 1 at the next decide().
@@ -185,6 +370,10 @@ public:
 
     // Where the next ready's sample counts from (the wait before that frame's own), 0 when it takes none.
     [[nodiscard]] Ns sample_from() const noexcept { return has_previous_wait_ ? previous_wait_ : 0; }
+    // DCS Control (0219): where the next ready frame's own span starts (its own wait), 0 when none is outstanding;
+    // and its cycle's (the ready before it), 0 when none.
+    [[nodiscard]] Ns own_from() const noexcept { return wait_count_ != 0 ? waits_[0].at : 0; }
+    [[nodiscard]] Ns cycle_from() const noexcept { return ready_count_ != 0 ? last_ready_ : 0; }
 
     // A late real frame (the presenter lost `count` slots for it). DCS Control (0212): counted only while the
     // planner is active (its own frames); before it engages, while it warms up or is fallen back, not at all.
@@ -196,6 +385,15 @@ public:
             late_[late_next_] = at;
             late_next_ = (late_next_ + 1) % kLate;
             late_count_ = std::min(late_count_ + 1, kLate);
+        }
+        second_.late += count;
+        // DCS Control (0219): the trim gives back its step.
+        trim_ = std::max<Ns>(-config_.trim_floor, trim_ - static_cast<Ns>(count) * config_.trim_back);
+        last_late_at_ = at;
+        // DCS Control (0219): a late frame soon after a pull: the pull waits twice as long before the next.
+        if (last_pull_at_ != 0 && at - last_pull_at_ <= kS) {
+            pull_scale_ = std::min<std::uint32_t>(pull_scale_ * 2, 8);
+            last_pull_at_ = 0;
         }
     }
 
@@ -216,6 +414,13 @@ public:
             queued_set_ ? queued_ : (last_frames_ > 1 ? last_frames_ - 1 : 0));
         queued_set_ = false;
         pending_ahead_ = ahead;
+        // DCS Control (0219): this frame's deadline on the display timeline (the first synthetic after the frame
+        // before), and where `now` lies on it, for the gap at its ready.
+        pending_deadline_ = told_previous > 0 && period > 0 ? told_previous + period : 0;
+        pending_offset_ = display_now - now;
+        if (second_start_ == 0) {
+            second_start_ = now;
+        }
         last_frames_ = level < 2 ? 1U : level;
         if (period <= 0 || level < 2) {
             if (level == 1 && (sample_count_ != 0 || active_)) {
@@ -246,18 +451,24 @@ public:
         std::array<Ns, kSamples> window{};
         std::array<Ns, kSamples> own{};
         std::size_t n = 0;
+        Ns oldest = now;
+        Ns newest = 0;
         for (std::size_t i = 0; i < sample_count_; ++i) {
             const auto& s = samples_[i];
             if (s.at <= now && now - s.at <= config_.window) {
                 own[n] = s.own;
                 window[n++] = s.value;
+                oldest = std::min(oldest, s.at);
+                newest = std::max(newest, s.at);
             }
         }
         step.samples = static_cast<std::uint32_t>(n);
-        if (n < config_.min_samples) {
+        // DCS Control (0219): and `min_span` of them.
+        if (n < config_.min_samples || n == 0 || newest - oldest < config_.min_span) {
             active_ = false;
             return step;
         }
+        const bool engaging = !active_;
         if (!active_) {
             active_ = true;
             step.event = Event::active;
@@ -272,8 +483,42 @@ public:
         const Ns own_need = own[rank - 1] + ahead;
         const Ns margin = config_.margin + static_cast<Ns>(depth) * period;
         // The next frame's lead, net of the synthesis this frame's N queues ahead of it.
-        const Ns base = need + margin - period;
+        Ns base = need + margin - period;
         const Ns from = told_previous <= 0 ? display_now : told_previous;
+        // DCS Control (0219): the first planned frame keeps adaptive cadence's level (the lead that tells it level
+        // periods after the frame before), and the lead moves from there by at most lead_up / lead_down a decision.
+        // The GPU-queue guard's synthesis for that level is inside it, so the guard below keeps the level too.
+        const bool from_level = config_.start_from_level && engaging;
+        if (from_level) {
+            const Ns kept = std::clamp<Ns>(level, config_.min_frames, config_.max_frames);
+            lead_ = from + kept * period - display_now -
+                config_.synthesis * (kept - 1 + (config_.slot_synthetic ? 1 : 0));
+            has_lead_ = true;
+            base = lead_;
+        } else if (config_.lead_up > 0 || config_.lead_down > 0 || has_lead_) {
+            if (!has_lead_) {
+                lead_ = base;
+                has_lead_ = true;
+            } else if (base > lead_) {
+                lead_ = config_.lead_up > 0 ? std::min(base, lead_ + config_.lead_up) : base;
+            } else if (base < lead_) {
+                lead_ = config_.lead_down > 0 ? std::max(base, lead_ - config_.lead_down) : base;
+            }
+            base = lead_;
+        }
+        // DCS Control (0219): the trim, within the allowance (margin and the deep pipeline's periods).
+        if (config_.trim_up > 0) {
+            if (trim_at_ != 0 && now > trim_at_ && (last_late_at_ == 0 || now - last_late_at_ >= config_.trim_quiet)) {
+                trim_ += static_cast<Ns>(static_cast<double>(config_.trim_up) * static_cast<double>(now - trim_at_) /
+                                         static_cast<double>(kS));
+            }
+            trim_ = std::clamp<Ns>(trim_, -config_.trim_floor, margin);
+            trim_at_ = now;
+            if (!from_level) {
+                base -= trim_;
+            }
+        }
+        second_.need = need;
         // The smallest N whose told time leaves room for the (N - 1) synthetics it queues: N only grows, and stops
         // at max_frames (at most max_frames passes).
         Ns periods = ceil_div(display_now + base - from, period);
@@ -313,6 +558,25 @@ public:
             periods = config_.min_frames;
         }
         periods = std::min<Ns>(periods, config_.max_frames);
+        // DCS Control (0219): the downward pull. Held at one N of 2 or 3 for pull_after decisions (times the scale a
+        // late pulled frame doubled), a frame takes N - 1 where the application's own time per frame fits it.
+        if (config_.pull_after > 0 && periods >= 2 && periods == static_cast<Ns>(run_frames_) &&
+            run_length_ >= config_.pull_after * pull_scale_ && cycle_count_ >= config_.min_samples &&
+            periods - 1 >= static_cast<Ns>(config_.min_frames)) {
+            const Ns cycle = cycle_quantile(now);
+            if (cycle >= 0 && cycle + config_.pull_margin + queued(periods - 1) <= (periods - 1) * period) {
+                --periods;
+                run_length_ = 0;
+                last_pull_at_ = now;
+                ++second_.pulls;
+            }
+        }
+        if (periods == static_cast<Ns>(run_frames_)) {
+            ++run_length_;
+        } else {
+            run_frames_ = static_cast<std::uint32_t>(periods);
+            run_length_ = 1;
+        }
         step.frames = static_cast<std::uint32_t>(periods);
         step.told = told_previous + periods * period;
         step.active = true;
@@ -341,7 +605,120 @@ public:
         return display_now + std::max<Ns>(1, ceil_div(step.lead, period)) * period;
     }
 
+    // DCS Control (0219): the second of decisions since the last call, once it spans a second (and has a planned
+    // frame); false otherwise (nothing taken). The window then starts again at `now`.
+    [[nodiscard]] bool take_second(Ns now, Second& out) noexcept {
+        if (second_start_ == 0 || now - second_start_ < kS) {
+            return false;
+        }
+        const std::uint32_t planned = second_.frames[1] + second_.frames[2] + second_.frames[3];
+        const bool any = planned != 0;
+        if (any) {
+            out = second_;
+            out.span = now - second_start_;
+            out.held = second_held_count_ != 0 ? second_held_sum_ / static_cast<Ns>(second_held_count_) : -1;
+        }
+        second_ = {};
+        second_held_sum_ = 0;
+        second_held_count_ = 0;
+        second_start_ = now;
+        return any;
+    }
+
 private:
+    void take_ready(Ns at, const Held& held, bool net) noexcept {
+        if (wait_count_ == 0) {
+            return;
+        }
+        const Wait own = waits_[0];
+        for (std::size_t i = 1; i < wait_count_; ++i) waits_[i - 1] = waits_[i];
+        --wait_count_;
+        // DCS Control (0219): the end frames inside the span (sample_from() to `at`): the frames ready in it.
+        std::uint32_t ends = 0;
+        std::uint32_t own_ends = 0;
+        for (std::size_t i = 0; i < std::min<std::size_t>(ready_count_, kReady); ++i) {
+            ends += readies_[i] > previous_wait_ && readies_[i] < at ? 1U : 0U;
+            own_ends += readies_[i] > own.at && readies_[i] < at ? 1U : 0U;
+        }
+        if (settle_from_ == 0) {
+            settle_from_ = at;
+        }
+        const bool settling = config_.settle > 0 && at - settle_from_ < config_.settle;
+        if (has_previous_wait_ && !settling) {
+            const Ns sample = net
+                ? at - previous_wait_ - held.sample + static_cast<Ns>(ends) * config_.end_cost - own.ahead
+                : at - previous_wait_ - std::max(own.hold, held.sample) - own.ahead;
+            const Ns own_need = net
+                ? at - own.at - held.own + static_cast<Ns>(own_ends) * config_.end_cost - own.ahead
+                : at - own.at - own.ahead;
+            if (sample > 0 && sample <= config_.stall && !over_ratio(sample, at)) {
+                samples_[sample_next_] = {at, sample, std::max<Ns>(0, own_need)};
+                sample_next_ = (sample_next_ + 1) % kSamples;
+                sample_count_ = std::min(sample_count_ + 1, kSamples);
+            }
+        }
+        // DCS Control (0219): the application's own time per frame (its cycle), for the pull; and the gap.
+        if (held.cycle >= 0 && ready_count_ != 0 && !settling) {
+            const Ns cycle = at - last_ready_ - held.cycle + config_.end_cost;
+            if (cycle > 0 && cycle <= config_.stall) {
+                cycles_[cycle_next_] = {at, cycle};
+                cycle_next_ = (cycle_next_ + 1) % kSamples;
+                cycle_count_ = std::min(cycle_count_ + 1, kSamples);
+            }
+            second_held_sum_ += held.cycle;
+            ++second_held_count_;
+        }
+        if (own.deadline != 0 && active_) {
+            const Ns gap = own.deadline - (at + own.offset);
+            second_.gap = second_.has_gap ? std::min(second_.gap, gap) : gap;
+            second_.has_gap = true;
+        }
+        readies_[ready_next_] = at;
+        ready_next_ = (ready_next_ + 1) % kReady;
+        ++ready_count_;
+        last_ready_ = at;
+        previous_wait_ = own.at;
+        has_previous_wait_ = true;
+    }
+
+    // While not active, a sample over stall_ratio times the window's median is a stall (a load's): not taken.
+    [[nodiscard]] bool over_ratio(Ns sample, Ns at) const noexcept {
+        if (config_.stall_ratio == 0 || active_ || sample_count_ < 5) {
+            return false;
+        }
+        std::array<Ns, kSamples> values{};
+        std::size_t n = 0;
+        for (std::size_t i = 0; i < sample_count_; ++i) {
+            if (samples_[i].at <= at && at - samples_[i].at <= config_.window) {
+                values[n++] = samples_[i].value;
+            }
+        }
+        if (n < 5) {
+            return false;
+        }
+        std::nth_element(values.begin(), values.begin() + static_cast<std::ptrdiff_t>(n / 2),
+                         values.begin() + static_cast<std::ptrdiff_t>(n));
+        return sample > values[n / 2] * static_cast<Ns>(config_.stall_ratio);
+    }
+
+    // The quantile of the cycles in the window, -1 with fewer than min_samples.
+    [[nodiscard]] Ns cycle_quantile(Ns now) const noexcept {
+        std::array<Ns, kSamples> values{};
+        std::size_t n = 0;
+        for (std::size_t i = 0; i < cycle_count_; ++i) {
+            if (cycles_[i].at <= now && now - cycles_[i].at <= config_.window) {
+                values[n++] = cycles_[i].value;
+            }
+        }
+        if (n < config_.min_samples || n == 0) {
+            return -1;
+        }
+        std::sort(values.begin(), values.begin() + static_cast<std::ptrdiff_t>(n));
+        std::size_t rank = static_cast<std::size_t>(std::ceil(config_.quantile * static_cast<double>(n)));
+        rank = std::clamp<std::size_t>(rank, 1, n);
+        return values[rank - 1];
+    }
+
     // max_extra_latency: a planned frame told past adaptive cadence's own time for it (display_now + (level - 1)
     // periods + its own need and the margin, `own`) by more than the cap is handed back (not active, no hold):
     // adaptive cadence's level and hold. capped/uncapped on the change.
@@ -368,6 +745,10 @@ private:
             step.told = 0;
             step.hold = 0;
         }
+        if (step.active && step.frames >= 1 && step.frames <= 3) {
+            ++second_.frames[step.frames]; // DCS Control (0219)
+            second_.lead = step.lead;
+        }
         return step;
     }
 
@@ -376,11 +757,18 @@ private:
         Ns value{};
         Ns own{};  // ready - the frame's own wait (after its hold): what a hold of the frame itself has to leave
     };
+    struct Cycle {
+        Ns at{};
+        Ns value{};
+    };
     struct Wait {
         Ns at{};
         Ns hold{};
-        Ns ahead{};  // synthesis queued ahead of this frame on the GPU (Config::synthesis)
+        Ns ahead{};     // synthesis queued ahead of this frame on the GPU (Config::synthesis)
+        Ns deadline{};  // DCS Control (0219): told_{k-1} + period (display timeline), 0 none
+        Ns offset{};    // display_now - now at its decision
     };
+    static constexpr std::size_t kReady = 8;
     static Ns ceil_div(Ns value, Ns divisor) noexcept {
         if (value <= 0) {
             return -((-value) / divisor);
@@ -401,10 +789,18 @@ private:
     std::array<Sample, kSamples> samples_{};
     std::size_t sample_count_{};
     std::size_t sample_next_{};
+    std::array<Cycle, kSamples> cycles_{};  // DCS Control (0219)
+    std::size_t cycle_count_{};
+    std::size_t cycle_next_{};
     std::array<Wait, kWaits> waits_{};
     std::size_t wait_count_{};
     Ns previous_wait_{};
     bool has_previous_wait_{};
+    std::array<Ns, kReady> readies_{};       // DCS Control (0219): the last readies (end frames in a span)
+    std::size_t ready_next_{};
+    std::size_t ready_count_{};
+    Ns last_ready_{};
+    Ns settle_from_{};
     std::array<Ns, kLate> late_{};
     std::size_t late_count_{};
     std::size_t late_next_{};
@@ -414,8 +810,23 @@ private:
     Event pending_event_{Event::none};
     std::uint32_t last_frames_{};  // N of the last decide (the caller's level where the planner stood aside)
     Ns pending_ahead_{};           // synthesis ahead of the frame decided last, for its waited()
+    Ns pending_deadline_{};        // DCS Control (0219): its deadline and display offset, for its waited()
+    Ns pending_offset_{};
     std::uint32_t queued_{};       // DCS Control (0210): queued(), for the next decide
     bool queued_set_{};
+    Ns lead_{};                    // DCS Control (0219): the lead after the rate limit
+    bool has_lead_{};
+    std::uint32_t run_frames_{};   // the N of the current run of decisions, and its length
+    std::uint32_t run_length_{};
+    std::uint32_t pull_scale_{1};
+    Ns last_pull_at_{};
+    Ns trim_{};                    // the lead's trim, and when it last moved
+    Ns trim_at_{};
+    Ns last_late_at_{};
+    Second second_{};
+    Ns second_start_{};
+    Ns second_held_sum_{};
+    std::uint32_t second_held_count_{};
 };
 
 }  // namespace xrfg::latency::free_cadence

@@ -1743,23 +1743,55 @@ if(WIN32 AND XRFG_BUILD_LAYER)
         # readiness latency stays that of a frame (MAX_LATENCY_US): a free
         # frame's release is its xrWaitFrame's return (the on cases log no
         # readiness latency in this scenario).
-        foreach(free_case IN ITEMS off on on_deep_hold slots)
+        # DCS Control (0219): and `ahead`, the slots case with DCS's one-ahead
+        # wait (dcs-free-cadence-ahead): the next frame's wait joined only
+        # after this frame's xrEndFrame; the planner's second (40 a=7) once a
+        # second.
+        # DCS Control (0219, harness amendment 2026-12-10): the deep-pipeline
+        # cases (on_deep_hold as dcs-free-cadence-deep, slots, ahead) judged by
+        # the deep hold's arithmetic (the call chain's validation) and never
+        # fallen back (FORBID record 40 a=2); and `light`, the ahead case at
+        # 1.6 periods, where 2 fits and the planner has to take it (0160 held
+        # 3: the B arms' lock).
+        set(free_fell_back "-DFORBID=op=adaptive_switch result=40 dur_us=[0-9]+ a=2 ")
+        foreach(free_case IN ITEMS off on on_deep_hold slots ahead light)
             set(free_count "")
             set(free_latency "")
+            set(free_forbid "")
             if(free_case STREQUAL "on")
                 set(free_ini "ofxr_bridge_free_cadence.ini")
                 set(free_mode "dcs-free-cadence")
                 set(free_off "")
             elseif(free_case STREQUAL "on_deep_hold")
                 set(free_ini "ofxr_bridge_free_cadence_deep_hold.ini")
-                set(free_mode "dcs-free-cadence")
+                set(free_mode "dcs-free-cadence-deep")
                 set(free_off "")
+                set(free_forbid "${free_fell_back}")
             elseif(free_case STREQUAL "slots")
                 set(free_ini "ofxr_bridge_free_cadence_slots.ini")
                 set(free_mode "dcs-free-cadence-slots")
                 set(free_off "")
+                set(free_forbid "${free_fell_back}")
                 set(free_count
                     "-DREQUIRE_COUNT=op=adaptive_switch result=42 dur_us=0 a=0 =>1@@op=adaptive_switch result=42 dur_us=0 a=1 =>200@@op=adaptive_switch result=41 dur_us=[0-9]+ a=2 =>5"
+                    "-DSLOT_WINDOW_MAX_US=1500000")
+                set(free_latency "-DMAX_LATENCY_US=150000")
+            elseif(free_case STREQUAL "ahead")
+                set(free_ini "ofxr_bridge_free_cadence_slots.ini")
+                set(free_mode "dcs-free-cadence-ahead")
+                set(free_off "")
+                set(free_forbid "${free_fell_back}")
+                set(free_count
+                    "-DREQUIRE_COUNT=op=adaptive_switch result=42 dur_us=0 a=1 =>200@@op=adaptive_switch result=40 dur_us=[0-9]+ a=7 =>5"
+                    "-DSLOT_WINDOW_MAX_US=1500000")
+                set(free_latency "-DMAX_LATENCY_US=150000")
+            elseif(free_case STREQUAL "light")
+                set(free_ini "ofxr_bridge_free_cadence_slots.ini")
+                set(free_mode "dcs-free-cadence-light")
+                set(free_off "")
+                set(free_forbid "${free_fell_back}")
+                set(free_count
+                    "-DREQUIRE_COUNT=op=adaptive_switch result=42 dur_us=0 a=1 =>200@@op=adaptive_switch result=40 dur_us=[0-9]+ a=7 =>5"
                     "-DSLOT_WINDOW_MAX_US=1500000")
                 set(free_latency "-DMAX_LATENCY_US=150000")
             else()
@@ -1778,6 +1810,7 @@ if(WIN32 AND XRFG_BUILD_LAYER)
                     ${free_off}
                     ${free_count}
                     ${free_latency}
+                    ${free_forbid}
                     -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_free_cadence.cmake")
             set_tests_properties(xrfg_layer_adaptive_free_cadence_${free_case}
                 PROPERTIES TIMEOUT 120)
@@ -2454,6 +2487,10 @@ set(XRFG_DCS_PACING_TESTS
         xrfg_layer_adaptive_free_cadence_on_deep_hold
         # 0210: free cadence's slots, its pairs placed.
         xrfg_layer_adaptive_free_cadence_slots
+        # 0219: with DCS's one-ahead wait.
+        xrfg_layer_adaptive_free_cadence_ahead
+        # 0219: and at 1.6 periods, where 2 fits.
+        xrfg_layer_adaptive_free_cadence_light
         xrfg_layer_adaptive_cadence_stall_two
         xrfg_layer_adaptive_cadence_steady_two
         xrfg_layer_fixed_two_stall

@@ -1050,6 +1050,47 @@ thread_local std::int64_t t_frame_hold_pacing_ns = 0;
 std::mutex g_blocked_mutex;
 xrfg::latency::BlockedIntervalLog g_blocked_log;
 
+// DCS Control (0219): free cadence's own record of the layer's frame calls on
+// the application's threads (xrWaitFrame, xrBeginFrame, xrEndFrame, each as a
+// whole: the waits for the presenter's capacity before synthesis and the
+// downstream end frame included, which the blocked log above does not hold
+// for a free frame), from which the planner's samples take every layer call
+// that delayed the frame: the game's own time is its need. Kept only once a
+// session configured free cadence. Process-wide, as the blocked log is.
+std::atomic<bool> g_free_layer_time_on{false};
+std::mutex g_free_layer_time_mutex;
+xrfg::latency::free_cadence::LayerTime g_free_layer_time;
+// The layer's own work in an xrEndFrame that stays on the application's path
+// at any cadence (the copies, the synthesis's submission, the hand-over),
+// added back once per xrEndFrame in a sample's span: the floor of DCS's
+// xrEndFrame on the pilot's flights (2026-12-10 C arms: entry to the
+// downstream end frame ~1.1 ms p50; tools/fgpace/callreplay.py --calibrate).
+constexpr std::int64_t kFreeCadenceEndCostNs = 1'500'000;
+
+struct FreeLayerTimeScope {
+    xrfg::latency::free_cadence::LayerTime::Call call;
+    bool on{g_free_layer_time_on.load(std::memory_order_relaxed)};
+    std::chrono::steady_clock::time_point started{std::chrono::steady_clock::now()};
+    explicit FreeLayerTimeScope(xrfg::latency::free_cadence::LayerTime::Call which) noexcept : call(which) {}
+    FreeLayerTimeScope(const FreeLayerTimeScope&) = delete;
+    FreeLayerTimeScope& operator=(const FreeLayerTimeScope&) = delete;
+    ~FreeLayerTimeScope() {
+        if (!on) {
+            return;
+        }
+        const auto ended = std::chrono::steady_clock::now();
+        try {
+            std::scoped_lock lock(g_free_layer_time_mutex);
+            g_free_layer_time.add(
+                GetCurrentThreadId(),
+                call,
+                std::chrono::duration_cast<std::chrono::nanoseconds>(started.time_since_epoch()).count(),
+                std::chrono::duration_cast<std::chrono::nanoseconds>(ended.time_since_epoch()).count());
+        } catch (...) {
+        }
+    }
+};
+
 struct ApplicationBlockedScope {
     std::chrono::steady_clock::time_point started{std::chrono::steady_clock::now()};
     ApplicationBlockedScope() = default;
@@ -2371,6 +2412,37 @@ void log_free_cadence_event(
             (static_cast<std::uint64_t>(std::min<std::uint32_t>(late, 0xffffU)) << 48));
 }
 
+// DCS Control (0219): free cadence's second, adaptive_switch result 40 a=7
+// (see bridge_flight_logger.hpp), timed: dur_us= the second's span. b= the
+// planned frames of N 1, 2, 3 (bits 0-15, 16-31, 32-47) and the frames the
+// downward pull took N - 1 for (48-63); c= in tenths of a millisecond: the
+// need (the samples' quantile, bits 0-15), the lead (16-31, signed), the
+// worst gap of a ready frame against its deadline (32-47, signed, negative:
+// late; -32768: none), the layer's time per frame over its cycle (48-63;
+// 65535: none).
+void log_free_cadence_second(const xrfg::latency::free_cadence::Second& s) noexcept {
+    const auto signed_tenths = [](std::int64_t ns) {
+        return static_cast<std::uint64_t>(static_cast<std::uint16_t>(static_cast<std::int16_t>(
+            std::clamp<std::int64_t>(ns / 100'000, -32767, 32767))));
+    };
+    const auto count = [](std::uint32_t v) {
+        return static_cast<std::uint64_t>(std::min<std::uint32_t>(v, 0xffffU));
+    };
+    const std::uint64_t need =
+        static_cast<std::uint64_t>(std::clamp<std::int64_t>(s.need / 100'000, 0, 0xffff));
+    const std::uint64_t gap = s.has_gap ? signed_tenths(s.gap) : 0x8000ULL;
+    const std::uint64_t held = s.held < 0
+        ? 0xffffULL
+        : static_cast<std::uint64_t>(std::min<std::int64_t>(s.held / 100'000, 0xfffe));
+    xrfg::bridge_flight_logger().timed_event(
+        xrfg::BridgeFlightOperation::adaptive_switch,
+        40,
+        static_cast<std::uint64_t>(std::max<std::int64_t>(0, s.span / 1000)),
+        7,
+        count(s.frames[1]) | (count(s.frames[2]) << 16) | (count(s.frames[3]) << 32) | (count(s.pulls) << 48),
+        need | (signed_tenths(s.lead) << 16) | (gap << 32) | (held << 48));
+}
+
 // DCS Control (0190): the frame contract's reader (`[ofxr] frame_contract`,
 // read at each session's start; see xrfg/frame_contract_reader.hpp). Measure
 // only: it tags the application's frames with DCS's content time and logs the
@@ -2459,6 +2531,7 @@ struct FreeSlotsPlan {
     std::int64_t u0{};          // the two frames' content times (their releases)
     std::int64_t u1{};
     std::int64_t latency{};     // the controller's latency after the pair
+    std::int64_t band_bottom{}; // DCS Control (0219): its pair's band bottom (t_k - u_k)
     bool fallback{};            // a free frame of 1 with nothing to place it by: its synthetic at 1
     std::array<xrfg::latency::free_slots::Slot, 3> slots{};
 
@@ -2544,6 +2617,7 @@ struct FreeSlotsPlan {
         std::scoped_lock free_lock(state.free_cadence_mutex);
         plan.synthetics = state.free_slots_controller.pair(u0, t0, u1, frames, plan.skip, P, out);
         plan.latency = state.free_slots_controller.latency();
+        plan.band_bottom = state.free_slots_controller.band_bottom(); // DCS Control (0219)
         state.free_cadence_planner.queued(plan.synthetics);
     }
     for (std::uint32_t i = 0; i < frames; ++i) {
@@ -2628,8 +2702,11 @@ void note_free_slots(SessionState& state, const FreeSlotsPlan& plan, XrTime disp
         state.free_slots_frame_contract = tagged ? tag.content_ns : 0;
         state.free_slots_frame_scene = tagged ? tag.scene_generation : 0;
         state.free_slots_frame_source = tagged ? tag.content_source : 0;
+        // DCS Control (0219): L above its band's bottom (the latency the slots
+        // add to the real frame's own); L itself mixes the display and content
+        // timelines and was clamped to INT32_MIN on every pair (2026-12-10).
         const std::uint64_t latency_us = static_cast<std::uint32_t>(static_cast<std::int32_t>(
-            std::clamp<std::int64_t>(plan.latency / 1000, std::numeric_limits<std::int32_t>::min(),
+            std::clamp<std::int64_t>((plan.fallback ? 0 : plan.latency - plan.band_bottom) / 1000, std::numeric_limits<std::int32_t>::min(),
                 std::numeric_limits<std::int32_t>::max())));
         xrfg::bridge_flight_logger().event(
             xrfg::BridgeFlightOperation::adaptive_switch,
@@ -7699,6 +7776,37 @@ XrResult layer_create_session_impl(
         state->free_slots_configured =
             xrfg::implicit_layer::read_free_cadence_slots(current_layer_directory());
         free_config.slot_synthetic = state->free_slots_configured;
+        // DCS Control (0219): the need is the game's own time (every layer
+        // call's time that delayed the frame taken off: g_free_layer_time),
+        // the one-ahead wait counted only where the frame waited for it; a
+        // safer start (a second of samples, none from a load's first second
+        // or a stall over three times the median while warming up, the
+        // first frame at adaptive cadence's level, the lead moved by at most
+        // 2 ms up and 0.5 ms down a frame); the downward pull after 45
+        // frames at one cadence. See xrfg/free_cadence.hpp (0219) and
+        // tools/fgpace/callreplay.py (the replay of DCS's own call timings).
+        free_config.net_layer_time = true;
+        free_config.end_cost = kFreeCadenceEndCostNs;
+        free_config.min_samples = 45;
+        free_config.min_span = xrfg::latency::free_cadence::kS;
+        free_config.settle = xrfg::latency::free_cadence::kS;
+        free_config.stall_ratio = 3;
+        free_config.start_from_level = true;
+        free_config.lead_up = 2 * xrfg::latency::free_cadence::kMs;
+        free_config.lead_down = xrfg::latency::free_cadence::kMs / 2;
+        free_config.pull_after = 45;
+        // The lead trimmed by 0.5 ms a second while no frame came late for
+        // 2 s, at most its margin and the deep pipeline's period; 3 ms back
+        // per late frame (the replay: a held DCS frame is ready 6-14 ms
+        // before the presenter needs it).
+        free_config.trim_up = xrfg::latency::free_cadence::kMs / 2;
+        free_config.trim_back = 3 * xrfg::latency::free_cadence::kMs;
+        // And past nothing: late frames raise the lead by up to 10 ms over the
+        // planner's own (the call chain's deep pipeline needs its frames a
+        // few ms earlier than the allowance says: every N = 2 came late until
+        // the fallback without it, 2026-12-10).
+        free_config.trim_floor = 10 * xrfg::latency::free_cadence::kMs;
+        g_free_layer_time_on.store(true, std::memory_order_relaxed);
         state->free_cadence_planner = xrfg::latency::free_cadence::Planner(free_config);
         log_free_cadence_event(
             0, cap_ms, free_config.synthesis, free_config.max_frames, 0);
@@ -8566,12 +8674,33 @@ XrResult layer_wait_frame_impl(
                 const XrDuration shown_offset = display_time_correction +
                     static_cast<XrDuration>(state->cadence_resync.offset_for(
                         2U, static_cast<xrfg::latency::Nanoseconds>(cadence_period)));
+                // DCS Control (0219): without the resync offset. The told
+                // times are on the presenter's own timeline (the presenter
+                // takes frame k-1's slot, predicted display time T(k-1), as
+                // frame k is ready: T(k) - that slot = N periods, every N,
+                // on the call chain and on the 2026-12-10 B/C flights), so a
+                // frame ready now is on that timeline at the presenter's
+                // prediction plus the time since it. The resync offset (where
+                // real frames land against the prediction made at their
+                // xrWaitFrame: 3-8 periods on the B/C flights, 6 on the call
+                // chain's deep pipeline) is the game's own pipeline from its
+                // wait - which the need already carries - and taken in here
+                // twice it put every frame 50 ms (call chain: record 40 a=7's
+                // gap -46.7 ms with frames ready 6.7 ms before the presenter
+                // took them) to 60 ms (B: 6 periods plus the 5.6 ms
+                // correction, less a period) later than it was: 3 at any load
+                // past 2 periods. The correction stays (the runtime's own
+                // prediction against where frames are shown); the told
+                // times' base below still takes the whole offset off.
+                // tools/fgpace/callreplay.cpp's fit to the flights (S = 6 ms:
+                // display_now about the presenter's prediction plus 8 ms at
+                // the slot it takes) is this timeline.
                 const xrfg::latency::free_cadence::Ns display_now =
                     static_cast<xrfg::latency::free_cadence::Ns>(
                         state->presenter_frame_state.predictedDisplayTime) +
                     std::max<std::int64_t>(
                         0, now_ns - state->presenter_frame_state_steady_ns) +
-                    static_cast<xrfg::latency::free_cadence::Ns>(shown_offset);
+                    static_cast<xrfg::latency::free_cadence::Ns>(display_time_correction);
                 // The frame before's told time as it was told (base plus the
                 // correction and the resync offset): the time its real frame
                 // is shown at, on display_now's timeline. The base alone is
@@ -8583,6 +8712,9 @@ XrResult layer_wait_frame_impl(
                     : 0;
                 xrfg::latency::free_cadence::Step step{};
                 xrfg::latency::free_cadence::Ns told = 0;
+                // DCS Control (0219): the planner's second, once a second.
+                xrfg::latency::free_cadence::Second second{};
+                bool second_taken = false;
                 {
                     std::scoped_lock free_lock(state->free_cadence_mutex);
                     auto& planner = state->free_cadence_planner;
@@ -8603,6 +8735,7 @@ XrResult layer_wait_frame_impl(
                         slip,
                         display_now,
                         static_cast<xrfg::latency::free_cadence::Ns>(cadence_period));
+                    second_taken = planner.take_second(now_ns, second);
                 }
                 if (step.event != xrfg::latency::free_cadence::Event::none) {
                     log_free_cadence_event(
@@ -8611,6 +8744,9 @@ XrResult layer_wait_frame_impl(
                         step.lead,
                         step.samples,
                         step.late);
+                }
+                if (second_taken) {
+                    log_free_cadence_second(second);
                 }
                 if (step.active && told > 0) {
                     free_frame_planned = true;
@@ -21210,30 +21346,35 @@ XrResult layer_end_frame_impl(
         }
         state->scene_last_end_entry = entered;
         // DCS Control (0160): the frame is ready (free cadence's sample),
-        // less what the layer held the application over the sample's span
-        // (every thread's holds up to the frame's xrBeginFrame, as the
-        // throughput sample counts them).
+        // less what the layer held the application over the sample's span.
+        // DCS Control (0219): every layer call that delayed it - the frame
+        // thread's xrWaitFrame, xrBeginFrame and xrEndFrame wherever they
+        // fall, another thread's (DCS's one-ahead wait) only where this
+        // thread waited for it to begin (g_free_layer_time): the game's own
+        // time is the need, over the sample's span, the frame's own (from
+        // its wait) and its cycle (from the ready before).
         if (state->free_cadence_configured) {
             const std::int64_t at = steady_nanoseconds(entered);
             std::int64_t from = 0;
+            std::int64_t own_from = 0;
+            std::int64_t cycle_from = 0;
             {
                 std::scoped_lock free_lock(state->free_cadence_mutex);
                 from = state->free_cadence_planner.sample_from();
+                own_from = state->free_cadence_planner.own_from();
+                cycle_from = state->free_cadence_planner.cycle_from();
             }
-            std::int64_t blocked = 0;
-            if (from > 0 && from < at) {
-                const std::int64_t begin_at = state->application_begin_entered_ns.load();
-                const std::int64_t other_until =
-                    begin_at > from && begin_at <= at ? begin_at : from;
-                try {
-                    std::scoped_lock lock(g_blocked_mutex);
-                    blocked = g_blocked_log.blocked(
-                        from, at, GetCurrentThreadId(), other_until).total;
-                } catch (...) {
-                }
+            xrfg::latency::free_cadence::Held held{};
+            const DWORD thread = GetCurrentThreadId();
+            try {
+                std::scoped_lock lock(g_free_layer_time_mutex);
+                held.sample = from > 0 && from < at ? g_free_layer_time.held(from, at, thread) : 0;
+                held.own = own_from > 0 && own_from < at ? g_free_layer_time.held(own_from, at, thread) : 0;
+                held.cycle = cycle_from > 0 && cycle_from < at ? g_free_layer_time.held(cycle_from, at, thread) : -1;
+            } catch (...) {
             }
             std::scoped_lock free_lock(state->free_cadence_mutex);
-            state->free_cadence_planner.ready(at, blocked);
+            state->free_cadence_planner.ready(at, held);
         }
     }
     // DCS Control (0043): before any pass-through return below.
@@ -22921,6 +23062,8 @@ XRAPI_ATTR XrResult XRAPI_CALL layer_wait_frame(
         xrfg::BridgeFlightOperation::application_wait_frame,
         handle_value(session));
     ApplicationBlockedScope blocked; // DCS VR Control (0004)
+    FreeLayerTimeScope free_layer_time( // DCS Control (0219)
+        xrfg::latency::free_cadence::LayerTime::Call::wait);
     const XrResult result = guard_c_api_boundary([&] {
         return layer_wait_frame_impl(session, wait_info, frame_state);
     });
@@ -22945,6 +23088,8 @@ XRAPI_ATTR XrResult XRAPI_CALL layer_begin_frame(
         xrfg::BridgeFlightOperation::application_begin_frame,
         handle_value(session));
     ApplicationBlockedScope blocked; // DCS VR Control (0004)
+    FreeLayerTimeScope free_layer_time( // DCS Control (0219)
+        xrfg::latency::free_cadence::LayerTime::Call::begin);
     const XrResult result = guard_c_api_boundary([&] {
         return layer_begin_frame_impl(session, begin_info);
     });
@@ -23198,6 +23343,8 @@ XRAPI_ATTR XrResult XRAPI_CALL layer_end_frame(
         } catch (...) {
         }
     }
+    // DCS Control (0219): the whole call, for free cadence's samples.
+    FreeLayerTimeScope free_layer_time(xrfg::latency::free_cadence::LayerTime::Call::end);
     const XrResult result = guard_c_api_boundary([&] {
         return layer_end_frame_impl(session, end_info);
     });
