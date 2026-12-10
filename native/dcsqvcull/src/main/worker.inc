@@ -261,8 +261,6 @@ void OnPayloadThreadFault(const void* body) {
 
 DWORD WINAPI WorkerThread(void*) {
   qvexit::g_onFault.store(&OnPayloadThreadFault, std::memory_order_release);
-  reloc::g_log = [](const char* line) { Log("%s", line); };
-  reloc::g_slotRead = [](void** slot) { return SlotOriginal(slot); };
   resolve::g_log = [](const char* line) { Log("%s", line); };
   LARGE_INTEGER f;
   QueryPerformanceFrequency(&f);

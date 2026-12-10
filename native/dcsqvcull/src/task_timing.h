@@ -45,6 +45,7 @@ std::atomic<bool> g_recording{false};
 // group[0] -> info). Kept separate: __try cannot share a frame with objects
 // that need unwinding.
 void ReadGroup(void* self, uint32_t* tag, uint16_t* shading) {
+  if (!layout::Verified()) return;  // S6: CollectionInfo not verified in this Scene.dll (the key stays unknown)
   __try {
     auto group = *reinterpret_cast<uint8_t**>(static_cast<uint8_t*>(self) + 0x10);
     auto info = group ? *reinterpret_cast<uint8_t**>(group) : nullptr;

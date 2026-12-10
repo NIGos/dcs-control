@@ -127,7 +127,6 @@ DcsQvCull	General	Diagnostics
 DcsQvCull	General	LowPowerPacer
 DcsQvCull	General	LowPowerPacerTimeoutUs
 DcsQvCull	General	PerceptionOnly
-DcsQvCull	General	SigScan
 DcsQvCull	Governor	CpuBusyPct
 DcsQvCull	Governor	Enabled
 DcsQvCull	Governor	GpuBusyPct

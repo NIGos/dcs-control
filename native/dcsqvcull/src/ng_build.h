@@ -21,7 +21,7 @@
 // is a resolver lever of this module plus the checks the resolver has no vocabulary for (jump tables, tail jump).
 // The loaded NGModel.dll resolves once through the payload's engine (resolve/payload.h: cache, one summary line);
 // any other image (tests, a private mapping) through its own engine on each call. Header-only, included from
-// main/views.inc before the model hooks (model_timing.h first) and from reloc.h.
+// main/views.inc before the model hooks (model_timing.h first).
 #pragma once
 
 #include <windows.h>

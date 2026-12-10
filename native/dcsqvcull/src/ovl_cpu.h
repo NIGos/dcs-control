@@ -107,169 +107,156 @@
 namespace ocpu {
 
 // ---------------------------------------------------------------------------
-// DCS sites (R32 4.1); checked at install, byte for byte, one table per DCS build
+// DCS sites (R32 4.1), found and verified by content at install
 // ---------------------------------------------------------------------------
-// R147: DCS 2.9.31 rebuilt CockpitBase.dll (PE 0x6adbad09) and Visualizer.dll (0x6ad87745). The analysed code is
-// the same; only the layout moved: CockpitBase .text +0xeea90, .rdata +0xf1730, .data +0xf3000, the GraphicsVista
-// IAT +0xef000; Visualizer .text +0x2c790, .rdata +0x2e710. Ranges holding a RIP-relative displacement (the stack
-// cookie, the composite lambda's vtable, the IAT calls, the recorder's c8 / c9 globals) were proven identical by
-// rewriting each displacement back to its 2.9.30 target: the 2.9.30 hash then matches. GraphicsCore and
-// GraphicsVista ranges are at the same RVAs with the same bytes. The first build whose every code range and vtable
-// target matches is used; no match: not installed (the overlays stay at DCS's camera).
+// Update-robust S6 (replaces R147's per-build tables for 2.9.30 / 2.9.31 / 2.9.32): the resolver lever OverlayCpu
+// (tools/gen_resolve_manifest.py, build_s6) finds every site the way the other levers do, wherever a DCS build puts
+// it, and learns the offsets from the instructions that use them:
+//   CockpitBase  ccMTHandlerImpl's vtable by RTTI; vt[3] the replay (.pdata extent, masked hash; the handler's view
+//                ranges +0x98 / +0xa0, the extra filter +0x4b0, std::function's _Impl +0x38 learnt), the composite
+//                filter lambda's vtable by RTTI (the replay's lea of it must reach it) and its vt[2]; the range
+//                function the replay calls (records at handler+0x20, 0xd0 apart), the record loop it calls (the
+//                filter bytes +0xc8 / +0xc9, the RenderObject on its frame and its +0x60 / +0x68 / +0x78 fields from
+//                the frame offsets, its four GraphicsVista calls through the IAT, each slot the import of that
+//                name); the recorder by its hash.
+//   Visualizer   the overlay filter lambda's vtable by RTTI; vt[2] a leaf without .pdata: its exact bytes.
+//   GraphicsCore currentContext: the export, and the static its exported getter returns; updateBuffers' +0x1b4.
+//   GraphicsVista the four MVP builders by their hash (ctx + 0x1b4 learnt), the getter they all call, whose RIP
+//                operand is GraphicsCore's currentContext import.
+// The values this file is compiled for (below) must be the learnt ones; any dependency not verified or any value
+// different: not installed, the line names why (the overlays stay at DCS's camera).
 
 enum Mod : int { kModCockpit = 0, kModVis, kModGc, kModGv, kModCount };
 const wchar_t* const kModNames[kModCount] = {L"CockpitBase.dll", L"Visualizer.dll", L"GraphicsCore.dll",
                                              L"GraphicsVista.dll"};
-struct CodeSig {
-  int mod;
-  uint32_t begin, end;
-  uint64_t hash;  // FNV-1a 64 of the bytes (no relocation inside any range)
-};
-// DCS 2.9.30 (the build R32 was analysed and flown on).
-constexpr CodeSig kCode2930[] = {
-    {kModCockpit, 0x3c6570, 0x3c65e0, 0xab8a9abfaab9598aull},  // the replay: view -> range, composite filter, call
-    {kModCockpit, 0x3c5c50, 0x3c5c87, 0x6e64c89a3b51438bull},  // per record: _Impl+0x38, vt[+0x10](&c8, &c9)
-    {kModCockpit, 0x3c3de0, 0x3c3e1f, 0x92531274d9d9e4d5ull},  // composite filter: the inner filter first
-    {kModCockpit, 0x3c6051, 0x3c6077, 0x40ec9594c0f347dcull},  // per record: getCurrentContext, render (immediate)
-    {kModCockpit, 0x3c6667, 0x3c66b0, 0xf507ecc6487779c5ull},  // range: lo16 / hi16 records of handler+0x20
-    {kModCockpit, 0x3c678f, 0x3c679e, 0xf56241eb839403f5ull},  // {first record, count} handed to 0x3c5bd0
-    {kModCockpit, 0x3c5c21, 0x3c5c38, 0x683c382924a86118ull},  // 0x3c5bd0: rbx = first, end = first + n * 0xd0
-    {kModCockpit, 0x3c5c87, 0x3c5c94, 0x932b794bdb3beed1ull},  // a record with +8 and +0 null: a state record
-    {kModCockpit, 0x3c6077, 0x3c6087, 0x48f99d266883161eull},  // every record in order, 0xd0 apart
-    {kModCockpit, 0x3c6d70, 0x3c6d9e, 0xaaefba7b5a773c69ull},  // the recorder: +0 / +8 the element's object pointers
-    {kModVis, 0x160710, 0x16071e, 0x5120b1051f19c035ull},      // overlay lambda: bt mask, c9
-    {kModGc, 0x1d70, 0x1d78, 0x1866e6365dc61adbull},           // getCurrentContext: the static at 0x11d510
-    {kModGc, 0x18ce6, 0x18cf4, 0x0b499d763064535cull},         // updateBuffers: +0x1b4 -> cPerView gViewProj
-    {kModGv, 0x1f700, 0x1f70b, 0x531431716b974be7ull},         // Graphics::Context::getCurrentContext
-    {kModGv, 0x18906, 0x18953, 0xe8bae405aa31f6c1ull},         // indicator material: mul(world, ctx+0x1b4)
-    {kModGv, 0x13e92, 0x13e99, 0x0c04099b488b96adull},         // the other MVP builders: lea r8, [rax+0x1b4]
-    {kModGv, 0x18d6a, 0x18d71, 0x0c04099b488b96adull},
-    {kModGv, 0x1a85a, 0x1a861, 0x0c04099b488b96adull},
-    {kModCockpit, 0x3c5cef, 0x3c5cff, 0x9cf3b0309218fc41ull},  // per record: RenderObject at rsp+0x70 constructed
-    {kModCockpit, 0x3c6016, 0x3c6051, 0x40c037b526c9d93dull},  // RenderObject +0x78 = record+0x40, +0x60/+0x68 ptrs
-};
-// DCS 2.9.31 (R147): the same ranges in the same order, moved (see above).
-constexpr CodeSig kCode2931[] = {
-    {kModCockpit, 0x4b5000, 0x4b5070, 0x3529e375b10d4df1ull},  // the replay (cookie, composite vtable displaced)
-    {kModCockpit, 0x4b46e0, 0x4b4717, 0x6e64c89a3b51438bull},  // per record: _Impl+0x38, vt[+0x10](&c8, &c9)
-    {kModCockpit, 0x4b2870, 0x4b28af, 0x92531274d9d9e4d5ull},  // composite filter: the inner filter first
-    {kModCockpit, 0x4b4ae1, 0x4b4b07, 0xb654cb1d67029c92ull},  // per record: getCurrentContext, render (IAT displaced)
-    {kModCockpit, 0x4b50f7, 0x4b5140, 0xf507ecc6487779c5ull},  // range: lo16 / hi16 records of handler+0x20
-    {kModCockpit, 0x4b521f, 0x4b522e, 0xf56241eb839403f5ull},  // {first record, count} handed to 0x4b4660
-    {kModCockpit, 0x4b46b1, 0x4b46c8, 0x683c382924a86118ull},  // 0x4b4660: rbx = first, end = first + n * 0xd0
-    {kModCockpit, 0x4b4717, 0x4b4724, 0x932b794bdb3beed1ull},  // a record with +8 and +0 null: a state record
-    {kModCockpit, 0x4b4b07, 0x4b4b17, 0x48f99d266883161eull},  // every record in order, 0xd0 apart
-    {kModCockpit, 0x4b5800, 0x4b582e, 0xce07fc09d7207213ull},  // the recorder (c8 / c9 globals displaced)
-    {kModVis, 0x18cea0, 0x18ceae, 0x5120b1051f19c035ull},      // overlay lambda: bt mask, c9
-    {kModGc, 0x1d70, 0x1d78, 0x1866e6365dc61adbull},           // GraphicsCore, GraphicsVista: unchanged
-    {kModGc, 0x18ce6, 0x18cf4, 0x0b499d763064535cull},
-    {kModGv, 0x1f700, 0x1f70b, 0x531431716b974be7ull},
-    {kModGv, 0x18906, 0x18953, 0xe8bae405aa31f6c1ull},
-    {kModGv, 0x13e92, 0x13e99, 0x0c04099b488b96adull},
-    {kModGv, 0x18d6a, 0x18d71, 0x0c04099b488b96adull},
-    {kModGv, 0x1a85a, 0x1a861, 0x0c04099b488b96adull},
-    {kModCockpit, 0x4b477f, 0x4b478f, 0x8c05c1b4c9fee402ull},  // RenderObject at rsp+0x70 constructed (IAT displaced)
-    {kModCockpit, 0x4b4aa6, 0x4b4ae1, 0x40c037b526c9d93dull},  // RenderObject +0x78 = record+0x40, +0x60/+0x68 ptrs
-};
-// DCS 2.9.32.30490 (CockpitBase PE 0x6afec04f, Visualizer 0x6afec037): the same ranges in the same order, CockpitBase
-// .text +0x890 and Visualizer .text +0xd0 from 2.9.31; GraphicsCore and GraphicsVista unchanged. The ranges without a
-// displacement hash as in 2.9.31; the four with one were proven by rewriting each displacement back to its 2.9.31
-// target (cookie +0, composite vtable +0x1c8, recorder globals -0x10, the import slots +0: 0x537530 is still
-// RenderObject::render), the 2.9.31 hash then matches. Re-derived offline from the installed binaries.
-constexpr CodeSig kCode2932[] = {
-    {kModCockpit, 0x4b5890, 0x4b5900, 0xf9bd328328519e9full},  // the replay (cookie, composite vtable displaced)
-    {kModCockpit, 0x4b4f70, 0x4b4fa7, 0x6e64c89a3b51438bull},  // per record: _Impl+0x38, vt[+0x10](&c8, &c9)
-    {kModCockpit, 0x4b3100, 0x4b313f, 0x92531274d9d9e4d5ull},  // composite filter: the inner filter first
-    {kModCockpit, 0x4b5371, 0x4b5397, 0xd83c2aadfe2fe1f1ull},  // per record: getCurrentContext, render (IAT displaced)
-    {kModCockpit, 0x4b5987, 0x4b59d0, 0xf507ecc6487779c5ull},  // range: lo16 / hi16 records of handler+0x20
-    {kModCockpit, 0x4b5aaf, 0x4b5abe, 0xf56241eb839403f5ull},  // {first record, count} handed to 0x4b4ef0
-    {kModCockpit, 0x4b4f41, 0x4b4f58, 0x683c382924a86118ull},  // 0x4b4ef0: rbx = first, end = first + n * 0xd0
-    {kModCockpit, 0x4b4fa7, 0x4b4fb4, 0x932b794bdb3beed1ull},  // a record with +8 and +0 null: a state record
-    {kModCockpit, 0x4b5397, 0x4b53a7, 0x48f99d266883161eull},  // every record in order, 0xd0 apart
-    {kModCockpit, 0x4b6090, 0x4b60be, 0xd77f79ace5700cd3ull},  // the recorder (c8 / c9 globals displaced)
-    {kModVis, 0x18cf70, 0x18cf7e, 0x5120b1051f19c035ull},      // overlay lambda: bt mask, c9
-    {kModGc, 0x1d70, 0x1d78, 0x1866e6365dc61adbull},           // GraphicsCore, GraphicsVista: unchanged
-    {kModGc, 0x18ce6, 0x18cf4, 0x0b499d763064535cull},
-    {kModGv, 0x1f700, 0x1f70b, 0x531431716b974be7ull},
-    {kModGv, 0x18906, 0x18953, 0xe8bae405aa31f6c1ull},
-    {kModGv, 0x13e92, 0x13e99, 0x0c04099b488b96adull},
-    {kModGv, 0x18d6a, 0x18d71, 0x0c04099b488b96adull},
-    {kModGv, 0x1a85a, 0x1a861, 0x0c04099b488b96adull},
-    {kModCockpit, 0x4b500f, 0x4b501f, 0x4945060eeb6aa1caull},  // RenderObject at rsp+0x70 constructed (IAT displaced)
-    {kModCockpit, 0x4b5336, 0x4b5371, 0x40c037b526c9d93dull},  // RenderObject +0x78 = record+0x40, +0x60/+0x68 ptrs
-};
 // The render point (R32 r4): CockpitBase's only record-loop call of Graphics::RenderObject::render goes through its
-// import slot (0x3c6065, returning to 0x3c606b) with rcx = the record's RenderObject, which carries the record
-// (+0x78 = record + 0x40, +0x60 / +0x68 = the record's +8 / +0 object pointers). Every drawing record reaches it,
-// with or without a filter, so it is a per-record point for replays whose filter is empty (Visualizer 0x15d6ca:
-// mask -1 passes an empty std::function, the case of every HMD overlay replay in DCS 2.9.30 with
-// HUD_MFD_after_DLSS off). The MVP is built inside render (GraphicsVista indicator materials): the bytes at
-// +0x1b4 when it is called are the camera of that record. The slot and the return address are per build (Build).
+// import slot with rcx = the record's RenderObject, which carries the record (+0x78 = record + 0x40, +0x60 / +0x68 =
+// the record's +8 / +0 object pointers). Every drawing record reaches it, with or without a filter, so it is a
+// per-record point for replays whose filter is empty (Visualizer: mask -1 passes an empty std::function, the case of
+// every HMD overlay replay with HUD_MFD_after_DLSS off). The MVP is built inside render (GraphicsVista indicator
+// materials): the bytes at +0x1b4 when it is called are the camera of that record.
 const char kRenderImport[] = "?render@RenderObject@Graphics@@UEAAXW4Pass@2@@Z";
 constexpr uint32_t kRoObj8 = 0x60, kRoObj0 = 0x68, kRoRec = 0x78, kRecFromRo = 0x40;
-struct VtSig {
-  int mod;
-  uint32_t vt;
-  int slot;
-  uint32_t target;
-};
 enum : int { kVtReplay = 0, kVtComp, kVtVis, kVtCount };
-struct Build {
-  const char* name;
-  const CodeSig* code;
-  size_t codeCount;
-  VtSig vt[kVtCount];
-  uint32_t renderIat, renderRet;  // CockpitBase's import slot of RenderObject::render; the record loop's return
-};
-constexpr Build kBuilds[] = {
-    {"2.9.30",
-     kCode2930,
-     sizeof(kCode2930) / sizeof(kCode2930[0]),
-     {
-         {kModCockpit, 0x46d1d8, 3, 0x3c6570},  // ccMTHandlerImpl: replay a view's records
-         {kModCockpit, 0x46d260, 2, 0x3c3de0},  // the composite filter lambda's _Do_call
-         {kModVis, 0x215778, 2, 0x160710},      // Visualizer's overlay filter lambda's _Do_call
-     },
-     0x448530,
-     0x3c606b},
-    {"2.9.31",  // R147: same RTTI classes (ccMTHandlerImpl, the two _Func_impl_no_alloc lambdas), same slots
-     kCode2931,
-     sizeof(kCode2931) / sizeof(kCode2931[0]),
-     {
-         {kModCockpit, 0x55e908, 3, 0x4b5000},
-         {kModCockpit, 0x55e990, 2, 0x4b2870},
-         {kModVis, 0x243e88, 2, 0x18cea0},
-     },
-     0x537530,
-     0x4b4afb},
-    {"2.9.32",  // the same RTTI classes and slots; the import slot unchanged, the record loop's return +0x890
-     kCode2932,
-     sizeof(kCode2932) / sizeof(kCode2932[0]),
-     {
-         {kModCockpit, 0x55ead0, 3, 0x4b5890},
-         {kModCockpit, 0x55eb58, 2, 0x4b3100},
-         {kModVis, 0x243ee8, 2, 0x18cf70},
-     },
-     0x537530,
-     0x4b538b},
-};
-constexpr int kBuildCount = static_cast<int>(sizeof(kBuilds) / sizeof(kBuilds[0]));
-static_assert(sizeof(kCode2930) == sizeof(kCode2931) && sizeof(kCode2930) == sizeof(kCode2932),
-              "one range per site in every build");
-constexpr uint32_t kCurCtxRva = 0x11d510;  // GraphicsCore ContextBase::currentContext (exported)
+constexpr int kVtSlot[kVtCount] = {3, 2, 2};  // the manifest's FunctionBySlot indices (replay, composite, overlay)
+constexpr int kVtMod[kVtCount] = {kModCockpit, kModCockpit, kModVis};
 const char kCurCtxExport[] = "?currentContext@ContextBase@GraphicsCore@@1PEAV12@EA";
 constexpr uint32_t kCtxVP = 0x1b4, kCtxProj = 0x134;  // ContextBase: viewProj, proj (row vectors; see LoadCtxVp)
 constexpr uint32_t kFnImpl = 0x38;                    // MSVC std::function: the _Impl pointer
-// ccMTHandlerImpl (CockpitBase 0x3c6570 / 0x3c6640 / 0x3c5bd0, [V]): the record array, the per-view packed ranges
-// (int vector: lo16 the first record, hi16 the end), the extra filter that makes DCS wrap the passed one in its
-// composite lambda. A record: +0 / +8 object pointers (both 0: a state record), +0xc8 / +0xc9 the filter bytes.
+// ccMTHandlerImpl: the record array, the per-view packed ranges (int vector: lo16 the first record, hi16 the end),
+// the extra filter that makes DCS wrap the passed one in its composite lambda. A record: +0 / +8 object pointers
+// (both 0: a state record), +0xc8 / +0xc9 the filter bytes.
 constexpr uint32_t kHRecs = 0x20, kHViews = 0x98, kHViewsEnd = 0xa0, kHComposite = 0x4b0;
 constexpr uint32_t kRecSize = 0xd0, kRecC8 = 0xc8, kRecC9 = 0xc9;
+// The record loop's prologue (mov rax, rsp; five pushes; lea rbp, [rax + frameLea]; sub rsp, frameSize): the five
+// pushes are hashed bytes, frameLea and frameSize learnt; rbp - rsp = 0x28 + frameSize + frameLea.
+constexpr int64_t kLoopPushBytes = 0x28;
 
-inline uint64_t Fnv(const uint8_t* p, size_t n) { return qvfnv::Fnv64(p, n); }
-// Pure: the sites in module images (image[m]: the module by RVA, null when not loaded; valueBase[m]: what its
-// vtable pointers are relative to, the load address or, in an unrelocated image, the preferred base). slotValue
-// reads a vtable slot (the loader registry's original: another payload version may hold it). Null: all match.
+// The places one DCS build has them (RVAs in their modules).
+struct Sites {
+  uint32_t vt[kVtCount] = {}, target[kVtCount] = {};
+  uint32_t renderIat = 0, renderRet = 0, curCtx = 0;
+};
+
+// The sites through `e`, resolving the four modules (image[m]: the module by RVA). Pure on the engine: nullptr and
+// *out, or why not (the resolver's line, or the first identity / value that differs).
+inline const char* SitesIn(::resolve::Engine& e, uint8_t* const image[kModCount], Sites* out, std::string* line) {
+  namespace rg = ::resolve::gen;
+  static constexpr uint8_t kResolveMod[kModCount] = {rg::kCockpitBase, rg::kVisualizer, rg::kGraphicsCore,
+                                                     rg::kGraphicsVista};
+  for (int m = 0; m < kModCount; ++m)
+    if (!image[m]) return "a module is not loaded";
+  for (int m = 0; m < kModCount; ++m) e.ResolveModule(kResolveMod[m], image[m]);
+  const ::resolve::Engine::Decision d = e.Lever(rg::kLeverOverlayCpu);
+  if (!d.ready) {
+    *line = d.line;
+    return line->c_str();
+  }
+  if (const char* leaf = ::resolve::LeavesOk(e, image[kModVis], rg::kLeverOverlayCpu)) {
+    *line = std::string("resolve: ") + rg::kLevers[rg::kLeverOverlayCpu].name + " off: " + leaf +
+            ": its exact bytes differ";
+    return line->c_str();
+  }
+  auto rva = [&](uint16_t id) { return e.Dep(id).rva; };
+  auto val = [&](uint16_t id) { return e.Dep(id).value; };
+  // Same-place identities: a reference learnt from code against the place found by name or RTTI.
+  struct Same {
+    uint16_t a, b;
+    const char* what;
+  };
+  const Same same[] = {
+      {rg::CB_compVtblRef, rg::CB_compVtbl, "the replay's composite filter vtable is not the lambda's (RTTI)"},
+      {rg::CB_renderCall, rg::CB_imp_render, "the record loop's render call is not RenderObject::render's import"},
+      {rg::CB_roCtorCall, rg::CB_imp_roCtor, "the record loop's RenderObject constructor call is not its import"},
+      {rg::CB_getCtxCall, rg::CB_imp_getCtx, "the record loop's getCurrentContext call is not its import"},
+      {rg::CB_roDtorCall, rg::CB_imp_roDtor, "the record loop's RenderObject destructor call is not its import"},
+      {rg::GC_currentContext, rg::GC_currentContextExport,
+       "GraphicsCore's getCurrentContext does not return the exported currentContext"},
+      {rg::GV_ctxImportRef, rg::GV_ctxImport, "GraphicsVista's getCurrentContext does not read currentContext's import"},
+      {rg::GV_getCtx1, rg::GV_getCtx0, "GraphicsVista's MVP builders call different getters"},
+      {rg::GV_getCtx2, rg::GV_getCtx0, "GraphicsVista's MVP builders call different getters"},
+      {rg::GV_getCtx3, rg::GV_getCtx0, "GraphicsVista's MVP builders call different getters"},
+  };
+  for (const Same& x : same)
+    if (rva(x.a) != rva(x.b)) return *line = std::string("cockpit overlays: ") + x.what, line->c_str();
+  // The two getters' own bytes around their RIP operand (learnt by the Globals above): load, (deref,) return.
+  {
+    uint8_t g[8] = {}, v[11] = {};
+    static constexpr uint8_t kGcHead[] = {0x48, 0x8b, 0x05}, kGvTail[] = {0x48, 0x8b, 0x00, 0xc3};
+    if (!::resolve::ReadSafe(image[kModGc] + rva(rg::GC_getCurrentContext), g, sizeof(g)) ||
+        memcmp(g, kGcHead, 3) != 0 || g[7] != 0xc3 ||
+        !::resolve::ReadSafe(image[kModGv] + rva(rg::GV_getCtx0), v, sizeof(v)) || memcmp(v, kGcHead, 3) != 0 ||
+        memcmp(v + 7, kGvTail, 4) != 0)
+      return *line = "cockpit overlays: a getCurrentContext is not the analysed load-and-return", line->c_str();
+  }
+  // The offsets this file is compiled for, each against what the code gives.
+  const int64_t rbpOverRsp = kLoopPushBytes + val(rg::CB_frameSize) + val(rg::CB_frameLea);
+  const int64_t roFromRbp = rbpOverRsp - val(rg::CB_roAt);  // a RenderObject field at rbp + x is RO + x + this
+  struct Cmp {
+    const char* name;
+    int64_t learnt, compiled;
+  };
+  const Cmp cmp[] = {
+      {"handler view ranges", val(rg::CB_hViews), kHViews},
+      {"handler view ranges end", val(rg::CB_hViewsEnd), kHViewsEnd},
+      {"handler extra filter", val(rg::CB_hComposite), kHComposite},
+      {"handler records", val(rg::CB_hRecs), kHRecs},
+      {"std::function _Impl", val(rg::CB_fnImpl), kFnImpl},
+      {"record size", val(rg::CB_recSize), kRecSize},
+      {"record c8", val(rg::CB_recC8), kRecC8},
+      {"record c9", val(rg::CB_recC9), kRecC9},
+      {"RenderObject record + 0x40", val(rg::CB_recFromRo), kRecFromRo},
+      {"RenderObject record", val(rg::CB_roRec) + roFromRbp, kRoRec},
+      {"RenderObject obj8", val(rg::CB_roObj8) + roFromRbp, kRoObj8},
+      {"RenderObject obj0", val(rg::CB_roObj0) + roFromRbp, kRoObj0},
+      {"recorder element obj8", val(rg::CB_elemObj8), kRoObj8},
+      {"recorder element obj0", val(rg::CB_elemObj0), kRoObj0},
+      {"GraphicsCore context viewProj", val(rg::GC_ctxViewProj), kCtxVP},
+      {"GraphicsVista context viewProj", val(rg::GV_ctxViewProj), kCtxVP},
+  };
+  for (const Cmp& c : cmp) {
+    if (c.learnt != c.compiled) {
+      char b[200];
+      snprintf(b, sizeof(b), "cockpit overlays: %s is 0x%llx in this build's code, 0x%llx compiled", c.name,
+               static_cast<unsigned long long>(c.learnt), static_cast<unsigned long long>(c.compiled));
+      *line = b;
+      return line->c_str();
+    }
+  }
+  Sites s;
+  s.vt[kVtReplay] = rva(rg::CB_handlerVtbl), s.target[kVtReplay] = rva(rg::CB_replay);
+  s.vt[kVtComp] = rva(rg::CB_compVtbl), s.target[kVtComp] = rva(rg::CB_compFilter);
+  s.vt[kVtVis] = rva(rg::VIS_ovlFilterVtbl), s.target[kVtVis] = rva(rg::VIS_ovlFilter);
+  s.renderIat = rva(rg::CB_imp_render);
+  const ::resolve::Use& rc = rg::kUses[rg::kDeps[rg::CB_renderCall].useFirst];  // call [rip + slot]: ends after it
+  s.renderRet = rva(rg::CB_recordLoop) + rc.at + 4u + rc.tail;
+  s.curCtx = rva(rg::GC_currentContextExport);
+  if (out) *out = s;
+  return nullptr;
+}
+// The sites in the given images (valueBase[m]: what their vtable pointers are relative to, the load address or, in
+// an unrelocated image, the preferred base), through `e`; then every hooked vtable slot read through slotValue (the
+// loader registry's original: another payload version may hold it) must be the verified target. Null: all match.
 using SlotReadFn = void* (*)(void** slot);
 inline void* PlainSlot(void** slot) { return *slot; }
 // A slot's value through slotValue, only once the slot itself was read without a fault (SEH, no lock held):
@@ -281,41 +268,29 @@ inline bool ReadSlot(void** slot, SlotReadFn slotValue, void** out) {
   *out = slotValue(slot);
   return true;
 }
-// One build: every code range, then every vtable target. Null: it is this build.
-inline const char* VerifyBuild(const Build& b, uint8_t* const image[kModCount], const uintptr_t valueBase[kModCount],
-                               SlotReadFn slotValue) {
-  for (size_t i = 0; i < b.codeCount; ++i) {
-    const CodeSig& c = b.code[i];
-    uint8_t buf[256];
-    const size_t n = c.end - c.begin;
-    if (n > sizeof(buf) || !allocslab::ReadBytes(image[c.mod] + c.begin, buf, n) || Fnv(buf, n) != c.hash)
-      return "code does not match this build";
-  }
-  for (const VtSig& v : b.vt) {
+inline const char* VerifySitesIn(::resolve::Engine& e, uint8_t* const image[kModCount],
+                                 const uintptr_t valueBase[kModCount], SlotReadFn slotValue, Sites* out,
+                                 std::string* line) {
+  Sites s;
+  if (const char* why = SitesIn(e, image, &s, line)) return why;
+  for (int i = 0; i < kVtCount; ++i) {
     void* cur = nullptr;
-    void** slot = reinterpret_cast<void**>(image[v.mod] + v.vt) + v.slot;
+    void** slot = reinterpret_cast<void**>(image[kVtMod[i]] + s.vt[i]) + kVtSlot[i];
     if (!ReadSlot(slot, slotValue, &cur)) return "a vtable is not readable";
-    if (reinterpret_cast<uintptr_t>(cur) != valueBase[v.mod] + v.target) return "a vtable does not match this build";
+    if (reinterpret_cast<uintptr_t>(cur) != valueBase[kVtMod[i]] + s.target[i])
+      return "a vtable slot is not the verified function";
   }
+  if (out) *out = s;
   return nullptr;
 }
-// Every known build in turn (R147); *build: the index into kBuilds of the one that matched (-1: none). The reason
-// returned is the one of the build that got furthest (its code matched, a vtable did not), else the code's.
+// The same through the payload's resolver (loader images).
 const char* VerifySites(uint8_t* const image[kModCount], const uintptr_t valueBase[kModCount],
-                        SlotReadFn slotValue = &PlainSlot, int* build = nullptr) {
-  if (build) *build = -1;
+                        SlotReadFn slotValue = &PlainSlot, Sites* out = nullptr) {
+  static thread_local std::string line;
   for (int m = 0; m < kModCount; ++m)
     if (!image[m]) return "a module is not loaded";
-  const char* why = "code does not match this build";
-  for (int b = 0; b < kBuildCount; ++b) {
-    const char* w = VerifyBuild(kBuilds[b], image, valueBase, slotValue);
-    if (!w) {
-      if (build) *build = b;
-      return nullptr;
-    }
-    if (strcmp(w, "code does not match this build") != 0) why = w;
-  }
-  return why;
+  std::lock_guard<std::mutex> lock(::resolve::payload::Mu());
+  return VerifySitesIn(::resolve::payload::Get(), image, valueBase, slotValue, out, &line);
 }
 
 // ---------------------------------------------------------------------------
@@ -2080,11 +2055,35 @@ bool Install() {
       return false;
     }
   }
-  int bi = -1;
-  const char* why = VerifySites(img, vb, &SlotOriginal, &bi);
+  Sites sites;
+  const char* why = VerifySites(img, vb, &SlotOriginal, &sites);
   uint8_t** cc = reinterpret_cast<uint8_t**>(GetProcAddress(reinterpret_cast<HMODULE>(img[kModGc]), kCurCtxExport));
-  if (!why && cc != reinterpret_cast<uint8_t**>(img[kModGc] + kCurCtxRva)) why = "currentContext export moved";
-  if (!why && (bi < 0 || bi >= kBuildCount)) why = "no known build";
+  if (!why && cc != reinterpret_cast<uint8_t**>(img[kModGc] + sites.curCtx)) why = "currentContext export moved";
+  // The four slots written (vt[3], the two lambdas' vt[2], the render import), each as the grant of its verified
+  // dependency (the write ledger's set).
+  namespace rg = ::resolve::gen;
+  ::resolve::Grant grant[kVtCount + 1];
+  void** slot[kVtCount];
+  void** renderSlot = nullptr;
+  if (!why) {
+    const uint16_t vtDep[kVtCount] = {rg::CB_handlerVtbl, rg::CB_compVtbl, rg::VIS_ovlFilterVtbl};
+    for (int i = 0; i < kVtCount; ++i) {
+      slot[i] = reinterpret_cast<void**>(img[kVtMod[i]] + sites.vt[i]) + kVtSlot[i];
+      grant[i] = ::resolve::payload::GrantFor(vtDep[i], static_cast<uint32_t>(kVtSlot[i] * sizeof(void*)),
+                                              sizeof(void*));
+      if (reinterpret_cast<void**>(grant[i].data()) != slot[i]) why = "a vtable slot is outside its verified vtable";
+    }
+    renderSlot = reinterpret_cast<void**>(img[kModCockpit] + sites.renderIat);
+    grant[kVtCount] = ::resolve::payload::GrantFor(rg::CB_imp_render, 0, sizeof(void*));
+    if (reinterpret_cast<void**>(grant[kVtCount].data()) != renderSlot) why = "the render import slot is not granted";
+  }
+  // The render point: the slot must hold GraphicsVista's export (no other hook in it).
+  if (!why) {
+    void* exp = reinterpret_cast<void*>(GetProcAddress(reinterpret_cast<HMODULE>(img[kModGv]), kRenderImport));
+    void* cur = nullptr;
+    if (!exp || !ReadSlot(renderSlot, &SlotOriginal, &cur) || cur != exp)
+      why = "RenderObject::render's import slot does not hold GraphicsVista's export";
+  }
   if (why) {
     g_state = -1;
     g_os.sigFail++;
@@ -2093,37 +2092,18 @@ bool Install() {
         why);
     return false;
   }
-  // The render point: CockpitBase's import slot of RenderObject::render, holding GraphicsVista's export. Without it
-  // the replays without a filter point are decided by the whole-frame scan (as before R32 r4).
-  const Build& build = kBuilds[bi];
-  void** renderSlot = nullptr;
-  {
-    const uint32_t iat = sigscan::ImportSlotRva(img[kModCockpit], "GraphicsVista.dll", kRenderImport);
-    void* exp = reinterpret_cast<void*>(GetProcAddress(reinterpret_cast<HMODULE>(img[kModGv]), kRenderImport));
-    void** s = iat == build.renderIat ? reinterpret_cast<void**>(img[kModCockpit] + iat) : nullptr;
-    void* cur = nullptr;
-    if (s && exp && ReadSlot(s, &SlotOriginal, &cur) && cur == exp)
-      renderSlot = s;
-    else
-      Log("cockpit ipd overlays (cpu): RenderObject::render import not as expected (slot 0x%x); replays without a "
-          "filter point use the whole-frame scan",
-          iat);
-  }
-  void** slot[kVtCount];
-  for (int i = 0; i < kVtCount; ++i) {
-    const VtSig& v = build.vt[i];
-    slot[i] = reinterpret_cast<void**>(img[v.mod] + v.vt) + v.slot;
-  }
-  if (!InstallAt(slot[kVtReplay], slot[kVtVis], slot[kVtComp], cc, img[kModVis] + build.vt[kVtVis].vt, true,
-                 renderSlot, renderSlot ? img[kModCockpit] + build.renderRet : nullptr)) {
+  for (const ::resolve::Grant& g : grant) ::resolve::ledger::Register(g);
+  if (!InstallAt(slot[kVtReplay], slot[kVtVis], slot[kVtComp], cc, img[kModVis] + sites.vt[kVtVis], true,
+                 renderSlot, img[kModCockpit] + sites.renderRet)) {
     g_state = -1;
     Log("cockpit ipd overlays (cpu): a vtable slot could not be hooked (the others put back); overlays at DCS's "
         "camera");
     return false;
   }
-  Log("cockpit ipd overlays (cpu): hooked the record replay, the two record filters%s (DCS's MVP camera set per "
-      "record: HUD at DCS's camera, cockpit displays at the true eye once learned; DCS %s sites)",
-      renderSlot ? " and the record render point" : "", build.name);
+  Log("cockpit ipd overlays (cpu): hooked the record replay, the two record filters and the record render point "
+      "(DCS's MVP camera set per record: HUD at DCS's camera, cockpit displays at the true eye once learned; sites "
+      "found by content: replay CockpitBase+0x%x, render slot +0x%x)",
+      sites.target[kVtReplay], sites.renderIat);
   return true;
 }
 // TickCfg: Install wanted (not installed yet, or hooks kept in pass-through by an uninstall).

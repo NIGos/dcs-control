@@ -178,7 +178,7 @@ std::map<uint64_t, CensusEntry> g_census;
 void CensusRecord(uint32_t count, const uint8_t* infos, uint64_t us) {
   if (!g_censusOn.load(std::memory_order_relaxed)) return;
   uint32_t shadingMask = 0, aux = 0;
-  if (infos && count <= kMaxCollectInfos) {
+  if (infos && count <= kMaxCollectInfos && layout::Verified()) {
     for (uint32_t i = 0; i < count; ++i) {
       const uint8_t* ci = infos + i * kCollectionInfoStride;
       uint16_t sm = *reinterpret_cast<const uint16_t*>(ci + kCiShadingModel);
@@ -329,7 +329,8 @@ void __fastcall HookCollect(void* self, uint32_t count, uint8_t* infos, uint8_t*
   // After kClassifyFaultLatch faults in a row the classification is latched off for the session: DCS's call runs
   // with its own arguments (no SEH fault per call, no log line per frame). g_faulted keeps the FAULTED status.
   constexpr uint32_t kClassifyFaultLatch = 3;
-  if (count >= 4 && count <= kMaxCollectInfos && infos && havePatchBuf && !g_classifyFaulted.load(std::memory_order_relaxed)) {
+  if (count >= 4 && count <= kMaxCollectInfos && infos && havePatchBuf && layout::Verified() &&
+      !g_classifyFaulted.load(std::memory_order_relaxed)) {
     classified = SehPrepare(count, infos, patches, patchBuf.size(), &pairs, &patched, &views);
     if (!classified) {
       const uint64_t n = g_classifyFaults.fetch_add(1, std::memory_order_relaxed) + 1;
@@ -374,7 +375,7 @@ void __fastcall HookCollect(void* self, uint32_t count, uint8_t* infos, uint8_t*
   if (mainFrame) BenchOnWholeFrame(t1.QuadPart, us);  // every frame, quad views or not (the stereo fallback)
   CensusRecord(count, infos, us);
   if (g_entryDumpRequest.exchange(false)) DumpEntries(static_cast<uint8_t*>(self));
-  if (g_infoSnapRequest.load() && infos && count <= kMaxCollectInfos) {
+  if (g_infoSnapRequest.load() && infos && count <= kMaxCollectInfos && layout::Verified()) {
     std::lock_guard<std::mutex> lock(g_infoSnapMutex);
     g_infoSnap.assign(infos, infos + count * kCollectionInfoStride);
     g_infoSnapCount = count;
@@ -467,6 +468,15 @@ bool Install() {
     return false;
   }
   g_sceneLayout = CheckSceneLayout(scene, collect) ? 1 : -1;
+  // S6: CollectionInfo / ClippingVolume as scene_layout.h has them, learnt from Scene.dll's code; else the hook still
+  // goes in (the thread limit, the frame clock, the stats) but reads and writes neither structure.
+  if (const char* why = layout::VerifyScene(reinterpret_cast<const uint8_t*>(scene))) {
+    layout::g_verified = -1;
+    Log("scene: %s; view classification, culling and the collection readers off", why);
+  } else {
+    layout::g_verified = 1;
+    Log("scene: CollectionInfo and ClippingVolume layout verified from Scene.dll's code");
+  }
   void* orig = nullptr;
   if (!HookSlot(&vtable[kCollectSlot], reinterpret_cast<void*>(&HookCollect), &orig)) {
     Log("ERROR: VirtualProtect failed (%lu)", GetLastError());

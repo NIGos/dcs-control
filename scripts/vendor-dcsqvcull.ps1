@@ -11,7 +11,7 @@
 # refuses to copy when a file it would overwrite is newer here than at the peer (our last commit of it, or an
 # uncommitted edit, against the peer's last commit of it, else its file time), and when files exist only here (the
 # peer's files were not written against them) - a full copy would then be a downgrade. Two ways on:
-#   -Only <path or wildcard>...   copy only the named files (relative, e.g. src/reloc.h, test/*); the newer-here test
+#   -Only <path or wildcard>...   copy only the named files (relative, e.g. src/ovl_cpu.h, test/*); the newer-here test
 #                                 still applies to them;
 #   -OverwriteNewer               copy anyway, newer files included (the snapshot of step 1 is the way back).
 #   .\scripts\vendor-dcsqvcull.ps1 -Peer <peer repo>\DcsQvCull -Label r102 [-WhatIf] [-Only src/a.h,test/*] [-OverwriteNewer]
@@ -25,8 +25,8 @@ if ($Label -notmatch '^[A-Za-z0-9._-]+$') { throw "Label '$Label': letters, digi
 
 $sourceExtensions = '.h', '.hpp', '.c', '.cpp', '.inc', '.lua'
 $excludedNames = 'stress_main.cpp', 'cockpit_mask_bench.cpp'
-# hooks_manifest.json: src/hook_sigs.h is generated from it, so the two travel together (gen_hook_sigs.py refuses a
-# manifest older than the header).
+# hooks_manifest.json: the input of tools/dcs_patch_check.py and tools/symbols (src/hook_sigs.h, once generated from
+# it, was removed here in update-robust S6 with src/reloc.h: do not copy those two back from the peer tree).
 $extraTools = 'tools/vrfx_rig.h', 'tools/README_hook_sigs.md', 'tools/hooks_manifest.json'
 # Build products and caches anywhere under the scanned folders.
 $excludedFolder = '[\\/](build[^\\/]*|out|bin|obj|x64|Release|Debug|__pycache__|\.vs)[\\/]'

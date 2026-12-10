@@ -52,12 +52,12 @@
 #include "dev_path.h"  // R62: [Dev] IniPath read whole, an unusable one logged
 #include "shader_cache_dir.h"  // [Model] ShaderCacheDir / ShaderCompileWorkers / ShaderCachePrewarm (pure)
 #include "warmup_status.h"  // warmup.json for the app's Engine page (pure)
-#include "reloc.h"
 #include "resolve/manifest_gen.h"  // update-robust wave 0: the content-gated resolver's manifest (generated)
 #include "resolve/payload.h"       // ... the resolver, its cache, forbidden zones and write grants (payload instance)
 #include "vis_xr.h"               // ... reference port: DCS's OpenXR dispatch table found by content
 #include "status_word.h"
 #include "scene_layout.h"
+#include "scene_layout_check.h"  // S6: those offsets learnt from Scene.dll's code (lever SceneLayout)
 #include "scene_check.h"  // R63 U2: partition boost only on a Scene.dll whose collect code uses +0x40 as verified
 #include "gov.h"       // R30: frame sampler, CPU/GPU-bound detector, governor stages (pure)
 #include "trees_by_limit.h"  // N4 (fable audit 2026-12-07): distant trees by what limits the frame (pure)

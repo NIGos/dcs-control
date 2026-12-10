@@ -27,7 +27,7 @@
 // [Contract] (the frame contract, passive, contract_frame.h)
 // [Audio] (binaural audio has its own kill
 // switch, toggle_audio.flag), and [General] PerceptionOnly (latched
-// at start), Diagnostics (measurement hooks; R144: a live 0 -> 1 installs them), Beeps, SigScan, PatchMode. [DLSS]: the DLSS
+// at start), Diagnostics (measurement hooks; R144: a live 0 -> 1 installs them), Beeps, SigScan (retired in S6), PatchMode. [DLSS]: the DLSS
 // parts are not engine parts (worker.inc TickDlssParts: outside the kill switch since 0.7.4); a Live write of them
 // must not turn the engine back on. Unknown sections (not read by the payload) are not engine keys.
 #pragma once
