@@ -23,6 +23,7 @@ there; the census above them still counts against `r11/integ`.
 | `video/075` | 9283bd3e | 0.7.5 video stills (v075-*) and the two documentation views in `WebVerification.cs` |
 | `diag/rt-measure` (part) | 7c0c37df | re-applied by hand: `[Profile] Payload` (profiler.h, config, its tests) and the LightDiag ULP / size buckets and light steps (cascade_cache.h, its tests). Not applied: QuadtreeWalk v2 (zone-check rule) |
 | `exp/sharp-composition` | b50fc5cf | OFXR 0141 `[ofxr] sharp_composition` as 0141 (no clash: 0141 was free; the whole series 0001-0218 applies in order on the pinned fork), app field `frameGenSharpComposition`, written 0. Stays off until the pilot's blind headset test |
+| `r10/integ` (OFXR 0219) | b41177f7 | `patches/ofxr-djules75/0219-free-cadence-own-time.patch` (was held as WIP in `tools/fgpace/wip`) and the `tools/fgpace` replay's trim_floor; no new ini key. The series with 0141 and 0219 applies in order |
 
 ## Branches with unmerged work
 
@@ -40,12 +41,6 @@ there; the census above them still counts against `r11/integ`.
 | `exp/dlss-exposure` | 56950d1b | 2 | `[DLSS] HistoryFix` prototype; `dlss_history_harness` A1 exposure mode | Offline verdict: not worth shipping (`HISTORY-FIX-PROTOTYPE.md`) | Nothing | Keep as research, or delete (the verdict is written down) |
 | `archive/wip-chainfast2`, `archive/wip-threeviews`, `archive/wip-vbspread` | 2ca79987, f382859d, 2a811308 | 1 each | Uncommitted worktree state saved in the 12-05 cleanup (patch copies in `artifacts/repo-cleanup-2026-12-05/wip`). The levers are merged (ChainFast 2, spread) or closed (three views) | — | Nothing | Keep as archives (cheap) |
 | `archive/wip-ground`, `archive/wip-dlss-parts` | 842bb2b9, ebfe548a | 1 each | The same, for the ground-levers and DLSS parts-cost research instruments. Not in r11 | — | Nothing unless those instruments are needed | Keep as archives |
-
-### Tooling inside r11 held as work in progress
-
-| Where | Commit | What | State | Recommendation |
-|---|---|---|---|---|
-| `tools/fgpace/wip/0219-free-cadence-own-time.patch` | 1cf63fb4 | OFXR patch 0219: free cadence on the game's own time. `tools/fgpace` replays DCS's own frame-call timings through the free-cadence planner | Held as WIP; not in the patch series | Apply only after it passes the offline replay; it is the base of the free-cadence planner v2 (see MEASUREMENTS.md, Never measured) |
 
 ### Superseded branches (delete candidates)
 

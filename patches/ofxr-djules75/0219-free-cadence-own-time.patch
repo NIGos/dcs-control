@@ -31,7 +31,7 @@ the planner picks: N = 3 sustained itself.
 diff --git a/CMakeLists.txt b/CMakeLists.txt
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
-@@ -1743,7 +1743,11 @@ if(WIN32 AND XRFG_BUILD_LAYER)
+@@ -1743,25 +1743,57 @@ if(WIN32 AND XRFG_BUILD_LAYER)
          # readiness latency stays that of a frame (MAX_LATENCY_US): a free
          # frame's release is its xrWaitFrame's return (the on cases log no
          # readiness latency in this scenario).
@@ -40,11 +40,33 @@ diff --git a/CMakeLists.txt b/CMakeLists.txt
 +        # wait (dcs-free-cadence-ahead): the next frame's wait joined only
 +        # after this frame's xrEndFrame; the planner's second (40 a=7) once a
 +        # second.
-+        foreach(free_case IN ITEMS off on on_deep_hold slots ahead)
++        # DCS Control (0219, harness amendment 2026-12-10): the deep-pipeline
++        # cases (on_deep_hold as dcs-free-cadence-deep, slots, ahead) judged by
++        # the deep hold's arithmetic (the call chain's validation) and never
++        # fallen back (FORBID record 40 a=2); and `light`, the ahead case at
++        # 1.6 periods, where 2 fits and the planner has to take it (0160 held
++        # 3: the B arms' lock).
++        set(free_fell_back "-DFORBID=op=adaptive_switch result=40 dur_us=[0-9]+ a=2 ")
++        foreach(free_case IN ITEMS off on on_deep_hold slots ahead light)
              set(free_count "")
              set(free_latency "")
++            set(free_forbid "")
              if(free_case STREQUAL "on")
-@@ -1762,6 +1766,14 @@ if(WIN32 AND XRFG_BUILD_LAYER)
+                 set(free_ini "ofxr_bridge_free_cadence.ini")
+                 set(free_mode "dcs-free-cadence")
+                 set(free_off "")
+             elseif(free_case STREQUAL "on_deep_hold")
+                 set(free_ini "ofxr_bridge_free_cadence_deep_hold.ini")
+-                set(free_mode "dcs-free-cadence")
++                set(free_mode "dcs-free-cadence-deep")
+                 set(free_off "")
++                set(free_forbid "${free_fell_back}")
+             elseif(free_case STREQUAL "slots")
+                 set(free_ini "ofxr_bridge_free_cadence_slots.ini")
+                 set(free_mode "dcs-free-cadence-slots")
+                 set(free_off "")
++                set(free_forbid "${free_fell_back}")
+                 set(free_count
                      "-DREQUIRE_COUNT=op=adaptive_switch result=42 dur_us=0 a=0 =>1@@op=adaptive_switch result=42 dur_us=0 a=1 =>200@@op=adaptive_switch result=41 dur_us=[0-9]+ a=2 =>5"
                      "-DSLOT_WINDOW_MAX_US=1500000")
                  set(free_latency "-DMAX_LATENCY_US=150000")
@@ -52,6 +74,16 @@ diff --git a/CMakeLists.txt b/CMakeLists.txt
 +                set(free_ini "ofxr_bridge_free_cadence_slots.ini")
 +                set(free_mode "dcs-free-cadence-ahead")
 +                set(free_off "")
++                set(free_forbid "${free_fell_back}")
++                set(free_count
++                    "-DREQUIRE_COUNT=op=adaptive_switch result=42 dur_us=0 a=1 =>200@@op=adaptive_switch result=40 dur_us=[0-9]+ a=7 =>5"
++                    "-DSLOT_WINDOW_MAX_US=1500000")
++                set(free_latency "-DMAX_LATENCY_US=150000")
++            elseif(free_case STREQUAL "light")
++                set(free_ini "ofxr_bridge_free_cadence_slots.ini")
++                set(free_mode "dcs-free-cadence-light")
++                set(free_off "")
++                set(free_forbid "${free_fell_back}")
 +                set(free_count
 +                    "-DREQUIRE_COUNT=op=adaptive_switch result=42 dur_us=0 a=1 =>200@@op=adaptive_switch result=40 dur_us=[0-9]+ a=7 =>5"
 +                    "-DSLOT_WINDOW_MAX_US=1500000")
@@ -59,12 +91,22 @@ diff --git a/CMakeLists.txt b/CMakeLists.txt
              else()
                  set(free_ini "ofxr_bridge_adaptive_cadence.ini")
                  set(free_mode "dcs-cadence")
-@@ -2454,6 +2466,8 @@ set(XRFG_DCS_PACING_TESTS
+@@ -1778,6 +1810,7 @@ if(WIN32 AND XRFG_BUILD_LAYER)
+                     ${free_off}
+                     ${free_count}
+                     ${free_latency}
++                    ${free_forbid}
+                     -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_free_cadence.cmake")
+             set_tests_properties(xrfg_layer_adaptive_free_cadence_${free_case}
+                 PROPERTIES TIMEOUT 120)
+@@ -2454,6 +2487,10 @@ set(XRFG_DCS_PACING_TESTS
          xrfg_layer_adaptive_free_cadence_on_deep_hold
          # 0210: free cadence's slots, its pairs placed.
          xrfg_layer_adaptive_free_cadence_slots
 +        # 0219: with DCS's one-ahead wait.
 +        xrfg_layer_adaptive_free_cadence_ahead
++        # 0219: and at 1.6 periods, where 2 fits.
++        xrfg_layer_adaptive_free_cadence_light
          xrfg_layer_adaptive_cadence_stall_two
          xrfg_layer_adaptive_cadence_steady_two
          xrfg_layer_fixed_two_stall
@@ -101,7 +143,7 @@ diff --git a/include/xrfg/bridge_flight_logger.hpp b/include/xrfg/bridge_flight_
 diff --git a/include/xrfg/free_cadence.hpp b/include/xrfg/free_cadence.hpp
 --- a/include/xrfg/free_cadence.hpp
 +++ b/include/xrfg/free_cadence.hpp
-@@ -43,6 +43,31 @@
+@@ -43,6 +43,33 @@
  // not its own, and counted they made it fall back a tenth of a second after it engaged, at every scene start
  // (DCS Control 0212; flight 2026-12-08 block 2: arm A engaged with 8 late, fell back 53 ms later).
  //
@@ -125,7 +167,9 @@ diff --git a/include/xrfg/free_cadence.hpp b/include/xrfg/free_cadence.hpp
 +// periods; a late frame within a second of a pull doubles the wait before the next (at most 8 times). The lead's
 +// trim (`trim_up`): the margin and the deep pipeline's period are the planner's allowance for where the presenter
 +// needs a frame; while no frame came late for `trim_quiet` the lead gives up to that allowance back, a late frame
-+// takes `trim_back` of it again. Defaults
++// takes `trim_back` of it again, past nothing down to `trim_floor` (a lead above the planner's own: the call chain's
++// deep pipeline needs its frames a few ms before its allowance says, and without it every N = 2 came late until the
++// fallback, 2026-12-10 exp4). Defaults
 +// keep 0160's rule (the step-0 model's, tools/fgpace); the layer sets them (openxr_layer.cpp, 0219).
 +// Once a second (take_second) the planner hands the caller its N mix, need, lead, the worst gap (a ready frame
 +// against its deadline, told_{k-1} + period on the display timeline) and the layer time per frame: record 40 a=7.
@@ -133,7 +177,7 @@ diff --git a/include/xrfg/free_cadence.hpp b/include/xrfg/free_cadence.hpp
  // Header only, free of Windows, D3D and OpenXR; all times are nanoseconds. Two timelines: the steady one (now,
  // waited, ready, late: only their differences are taken) and the display one (display_now, the told times); the
  // caller maps one instant onto both at every decision.
-@@ -51,6 +76,11 @@
+@@ -51,6 +78,11 @@
  #include <cmath>
  #include <cstddef>
  #include <cstdint>
@@ -145,7 +189,7 @@ diff --git a/include/xrfg/free_cadence.hpp b/include/xrfg/free_cadence.hpp
  
  namespace xrfg::latency::free_cadence {
  
-@@ -86,6 +116,149 @@ struct Config {
+@@ -86,6 +118,152 @@ struct Config {
      // slot may be a synthetic too, so a frame's N queues up to N synthetics: the guard counts N for its own frame,
      // and the caller says what the pair before really queued (queued()).
      bool slot_synthetic{false};
@@ -173,10 +217,13 @@ diff --git a/include/xrfg/free_cadence.hpp b/include/xrfg/free_cadence.hpp
 +    // The lead's trim: the margin and the deep pipeline's period in the lead are the planner's own allowance for
 +    // where the presenter needs a frame; where it needs it later, the allowance only holds the game. While no
 +    // frame came late for `trim_quiet`, the lead is trimmed by `trim_up` a second, up to that allowance
-+    // (margin + depth periods); each late frame gives back `trim_back` (0: no trim).
++    // (margin + depth periods); each late frame gives back `trim_back` (0: no trim). `trim_floor`: how far below
++    // nothing the late frames take it - a lead above the planner's own, where the presenter needs frames earlier than
++    // its allowance says (0: never below the planner's lead).
 +    Ns trim_up{0};
 +    Ns trim_back{0};
 +    Ns trim_quiet{2 * kS};
++    Ns trim_floor{0};
 +};
 +
 +// DCS Control (0219): what the layer held the application over a ready frame's spans (LayerTime::held): from the
@@ -295,7 +342,7 @@ diff --git a/include/xrfg/free_cadence.hpp b/include/xrfg/free_cadence.hpp
  };
  
  enum class Event : std::uint32_t {
-@@ -128,11 +301,22 @@ public:
+@@ -128,11 +306,22 @@ public:
      void reset() noexcept {
          sample_count_ = 0;
          sample_next_ = 0;
@@ -318,7 +365,7 @@ diff --git a/include/xrfg/free_cadence.hpp b/include/xrfg/free_cadence.hpp
          pending_event_ = Event::reset;
      }
  
-@@ -145,8 +329,10 @@ public:
+@@ -145,8 +334,10 @@ public:
              for (std::size_t i = 1; i < kWaits; ++i) waits_[i - 1] = waits_[i];
              --wait_count_;
          }
@@ -330,7 +377,7 @@ diff --git a/include/xrfg/free_cadence.hpp b/include/xrfg/free_cadence.hpp
      }
  
      // The application entered xrEndFrame with a frame: it is ready at `at`. Pairs it with the oldest outstanding
-@@ -158,24 +344,18 @@ public:
+@@ -158,24 +349,18 @@ public:
      // need than the planner's own hold is. Taken into it they raised the lead to the largest cadence and the
      // capacity bound then held the application to it (the call chain: 30 frames a second at any load).
      void ready(Ns at, Ns blocked = 0) noexcept {
@@ -365,7 +412,7 @@ diff --git a/include/xrfg/free_cadence.hpp b/include/xrfg/free_cadence.hpp
      // DCS Control (0210): the synthetics the pair ending with the frame just ended really queued ahead of the next
      // frame's GPU work (free_slots: 0 to N; 0 where no pair was made). Replaces N - 1 at the next decide().
      void queued(std::uint32_t synthetics) noexcept {
-@@ -185,6 +365,10 @@ public:
+@@ -185,6 +370,10 @@ public:
  
      // Where the next ready's sample counts from (the wait before that frame's own), 0 when it takes none.
      [[nodiscard]] Ns sample_from() const noexcept { return has_previous_wait_ ? previous_wait_ : 0; }
@@ -376,13 +423,13 @@ diff --git a/include/xrfg/free_cadence.hpp b/include/xrfg/free_cadence.hpp
  
      // A late real frame (the presenter lost `count` slots for it). DCS Control (0212): counted only while the
      // planner is active (its own frames); before it engages, while it warms up or is fallen back, not at all.
-@@ -197,6 +381,15 @@ public:
+@@ -197,6 +386,15 @@ public:
              late_next_ = (late_next_ + 1) % kLate;
              late_count_ = std::min(late_count_ + 1, kLate);
          }
 +        second_.late += count;
 +        // DCS Control (0219): the trim gives back its step.
-+        trim_ = std::max<Ns>(0, trim_ - static_cast<Ns>(count) * config_.trim_back);
++        trim_ = std::max<Ns>(-config_.trim_floor, trim_ - static_cast<Ns>(count) * config_.trim_back);
 +        last_late_at_ = at;
 +        // DCS Control (0219): a late frame soon after a pull: the pull waits twice as long before the next.
 +        if (last_pull_at_ != 0 && at - last_pull_at_ <= kS) {
@@ -392,7 +439,7 @@ diff --git a/include/xrfg/free_cadence.hpp b/include/xrfg/free_cadence.hpp
      }
  
      // At the application's xrWaitFrame, at `now` (the steady timeline of waited, ready and late). `display_now`: the
-@@ -216,6 +409,13 @@ public:
+@@ -216,6 +414,13 @@ public:
              queued_set_ ? queued_ : (last_frames_ > 1 ? last_frames_ - 1 : 0));
          queued_set_ = false;
          pending_ahead_ = ahead;
@@ -406,7 +453,7 @@ diff --git a/include/xrfg/free_cadence.hpp b/include/xrfg/free_cadence.hpp
          last_frames_ = level < 2 ? 1U : level;
          if (period <= 0 || level < 2) {
              if (level == 1 && (sample_count_ != 0 || active_)) {
-@@ -246,18 +446,24 @@ public:
+@@ -246,18 +451,24 @@ public:
          std::array<Ns, kSamples> window{};
          std::array<Ns, kSamples> own{};
          std::size_t n = 0;
@@ -432,7 +479,7 @@ diff --git a/include/xrfg/free_cadence.hpp b/include/xrfg/free_cadence.hpp
          if (!active_) {
              active_ = true;
              step.event = Event::active;
-@@ -272,8 +478,42 @@ public:
+@@ -272,8 +483,42 @@ public:
          const Ns own_need = own[rank - 1] + ahead;
          const Ns margin = config_.margin + static_cast<Ns>(depth) * period;
          // The next frame's lead, net of the synthesis this frame's N queues ahead of it.
@@ -466,7 +513,7 @@ diff --git a/include/xrfg/free_cadence.hpp b/include/xrfg/free_cadence.hpp
 +                trim_ += static_cast<Ns>(static_cast<double>(config_.trim_up) * static_cast<double>(now - trim_at_) /
 +                                         static_cast<double>(kS));
 +            }
-+            trim_ = std::clamp<Ns>(trim_, 0, margin);
++            trim_ = std::clamp<Ns>(trim_, -config_.trim_floor, margin);
 +            trim_at_ = now;
 +            if (!from_level) {
 +                base -= trim_;
@@ -476,7 +523,7 @@ diff --git a/include/xrfg/free_cadence.hpp b/include/xrfg/free_cadence.hpp
          // The smallest N whose told time leaves room for the (N - 1) synthetics it queues: N only grows, and stops
          // at max_frames (at most max_frames passes).
          Ns periods = ceil_div(display_now + base - from, period);
-@@ -313,6 +553,25 @@ public:
+@@ -313,6 +558,25 @@ public:
              periods = config_.min_frames;
          }
          periods = std::min<Ns>(periods, config_.max_frames);
@@ -502,7 +549,7 @@ diff --git a/include/xrfg/free_cadence.hpp b/include/xrfg/free_cadence.hpp
          step.frames = static_cast<std::uint32_t>(periods);
          step.told = told_previous + periods * period;
          step.active = true;
-@@ -341,7 +600,120 @@ public:
+@@ -341,7 +605,120 @@ public:
          return display_now + std::max<Ns>(1, ceil_div(step.lead, period)) * period;
      }
  
@@ -623,7 +670,7 @@ diff --git a/include/xrfg/free_cadence.hpp b/include/xrfg/free_cadence.hpp
      // max_extra_latency: a planned frame told past adaptive cadence's own time for it (display_now + (level - 1)
      // periods + its own need and the margin, `own`) by more than the cap is handed back (not active, no hold):
      // adaptive cadence's level and hold. capped/uncapped on the change.
-@@ -368,6 +740,10 @@ private:
+@@ -368,6 +745,10 @@ private:
              step.told = 0;
              step.hold = 0;
          }
@@ -634,7 +681,7 @@ diff --git a/include/xrfg/free_cadence.hpp b/include/xrfg/free_cadence.hpp
          return step;
      }
  
-@@ -376,11 +752,18 @@ private:
+@@ -376,11 +757,18 @@ private:
          Ns value{};
          Ns own{};  // ready - the frame's own wait (after its hold): what a hold of the frame itself has to leave
      };
@@ -654,7 +701,7 @@ diff --git a/include/xrfg/free_cadence.hpp b/include/xrfg/free_cadence.hpp
      static Ns ceil_div(Ns value, Ns divisor) noexcept {
          if (value <= 0) {
              return -((-value) / divisor);
-@@ -401,10 +784,18 @@ private:
+@@ -401,10 +789,18 @@ private:
      std::array<Sample, kSamples> samples_{};
      std::size_t sample_count_{};
      std::size_t sample_next_{};
@@ -673,7 +720,7 @@ diff --git a/include/xrfg/free_cadence.hpp b/include/xrfg/free_cadence.hpp
      std::array<Ns, kLate> late_{};
      std::size_t late_count_{};
      std::size_t late_next_{};
-@@ -414,8 +805,23 @@ private:
+@@ -414,8 +810,23 @@ private:
      Event pending_event_{Event::none};
      std::uint32_t last_frames_{};  // N of the last decide (the caller's level where the planner stood aside)
      Ns pending_ahead_{};           // synthesis ahead of the frame decided last, for its waited()
@@ -844,7 +891,7 @@ diff --git a/src/layer/openxr_layer.cpp b/src/layer/openxr_layer.cpp
                  std::numeric_limits<std::int32_t>::max())));
          xrfg::bridge_flight_logger().event(
              xrfg::BridgeFlightOperation::adaptive_switch,
-@@ -7699,6 +7776,32 @@ XrResult layer_create_session_impl(
+@@ -7699,6 +7776,37 @@ XrResult layer_create_session_impl(
          state->free_slots_configured =
              xrfg::implicit_layer::read_free_cadence_slots(current_layer_directory());
          free_config.slot_synthetic = state->free_slots_configured;
@@ -873,11 +920,51 @@ diff --git a/src/layer/openxr_layer.cpp b/src/layer/openxr_layer.cpp
 +        // before the presenter needs it).
 +        free_config.trim_up = xrfg::latency::free_cadence::kMs / 2;
 +        free_config.trim_back = 3 * xrfg::latency::free_cadence::kMs;
++        // And past nothing: late frames raise the lead by up to 10 ms over the
++        // planner's own (the call chain's deep pipeline needs its frames a
++        // few ms earlier than the allowance says: every N = 2 came late until
++        // the fallback without it, 2026-12-10).
++        free_config.trim_floor = 10 * xrfg::latency::free_cadence::kMs;
 +        g_free_layer_time_on.store(true, std::memory_order_relaxed);
          state->free_cadence_planner = xrfg::latency::free_cadence::Planner(free_config);
          log_free_cadence_event(
              0, cap_ms, free_config.synthesis, free_config.max_frames, 0);
-@@ -8583,6 +8686,9 @@ XrResult layer_wait_frame_impl(
+@@ -8566,12 +8674,33 @@ XrResult layer_wait_frame_impl(
+                 const XrDuration shown_offset = display_time_correction +
+                     static_cast<XrDuration>(state->cadence_resync.offset_for(
+                         2U, static_cast<xrfg::latency::Nanoseconds>(cadence_period)));
++                // DCS Control (0219): without the resync offset. The told
++                // times are on the presenter's own timeline (the presenter
++                // takes frame k-1's slot, predicted display time T(k-1), as
++                // frame k is ready: T(k) - that slot = N periods, every N,
++                // on the call chain and on the 2026-12-10 B/C flights), so a
++                // frame ready now is on that timeline at the presenter's
++                // prediction plus the time since it. The resync offset (where
++                // real frames land against the prediction made at their
++                // xrWaitFrame: 3-8 periods on the B/C flights, 6 on the call
++                // chain's deep pipeline) is the game's own pipeline from its
++                // wait - which the need already carries - and taken in here
++                // twice it put every frame 50 ms (call chain: record 40 a=7's
++                // gap -46.7 ms with frames ready 6.7 ms before the presenter
++                // took them) to 60 ms (B: 6 periods plus the 5.6 ms
++                // correction, less a period) later than it was: 3 at any load
++                // past 2 periods. The correction stays (the runtime's own
++                // prediction against where frames are shown); the told
++                // times' base below still takes the whole offset off.
++                // tools/fgpace/callreplay.cpp's fit to the flights (S = 6 ms:
++                // display_now about the presenter's prediction plus 8 ms at
++                // the slot it takes) is this timeline.
+                 const xrfg::latency::free_cadence::Ns display_now =
+                     static_cast<xrfg::latency::free_cadence::Ns>(
+                         state->presenter_frame_state.predictedDisplayTime) +
+                     std::max<std::int64_t>(
+                         0, now_ns - state->presenter_frame_state_steady_ns) +
+-                    static_cast<xrfg::latency::free_cadence::Ns>(shown_offset);
++                    static_cast<xrfg::latency::free_cadence::Ns>(display_time_correction);
+                 // The frame before's told time as it was told (base plus the
+                 // correction and the resync offset): the time its real frame
+                 // is shown at, on display_now's timeline. The base alone is
+@@ -8583,6 +8712,9 @@ XrResult layer_wait_frame_impl(
                      : 0;
                  xrfg::latency::free_cadence::Step step{};
                  xrfg::latency::free_cadence::Ns told = 0;
@@ -887,7 +974,7 @@ diff --git a/src/layer/openxr_layer.cpp b/src/layer/openxr_layer.cpp
                  {
                      std::scoped_lock free_lock(state->free_cadence_mutex);
                      auto& planner = state->free_cadence_planner;
-@@ -8603,6 +8709,7 @@ XrResult layer_wait_frame_impl(
+@@ -8603,6 +8735,7 @@ XrResult layer_wait_frame_impl(
                          slip,
                          display_now,
                          static_cast<xrfg::latency::free_cadence::Ns>(cadence_period));
@@ -895,7 +982,7 @@ diff --git a/src/layer/openxr_layer.cpp b/src/layer/openxr_layer.cpp
                  }
                  if (step.event != xrfg::latency::free_cadence::Event::none) {
                      log_free_cadence_event(
-@@ -8612,6 +8719,9 @@ XrResult layer_wait_frame_impl(
+@@ -8612,6 +8745,9 @@ XrResult layer_wait_frame_impl(
                          step.samples,
                          step.late);
                  }
@@ -905,7 +992,7 @@ diff --git a/src/layer/openxr_layer.cpp b/src/layer/openxr_layer.cpp
                  if (step.active && told > 0) {
                      free_frame_planned = true;
                      cadence_frames = step.frames;
-@@ -21210,30 +21320,35 @@ XrResult layer_end_frame_impl(
+@@ -21210,30 +21346,35 @@ XrResult layer_end_frame_impl(
          }
          state->scene_last_end_entry = entered;
          // DCS Control (0160): the frame is ready (free cadence's sample),
@@ -956,7 +1043,7 @@ diff --git a/src/layer/openxr_layer.cpp b/src/layer/openxr_layer.cpp
          }
      }
      // DCS Control (0043): before any pass-through return below.
-@@ -22921,6 +23036,8 @@ XRAPI_ATTR XrResult XRAPI_CALL layer_wait_frame(
+@@ -22921,6 +23062,8 @@ XRAPI_ATTR XrResult XRAPI_CALL layer_wait_frame(
          xrfg::BridgeFlightOperation::application_wait_frame,
          handle_value(session));
      ApplicationBlockedScope blocked; // DCS VR Control (0004)
@@ -965,7 +1052,7 @@ diff --git a/src/layer/openxr_layer.cpp b/src/layer/openxr_layer.cpp
      const XrResult result = guard_c_api_boundary([&] {
          return layer_wait_frame_impl(session, wait_info, frame_state);
      });
-@@ -22945,6 +23062,8 @@ XRAPI_ATTR XrResult XRAPI_CALL layer_begin_frame(
+@@ -22945,6 +23088,8 @@ XRAPI_ATTR XrResult XRAPI_CALL layer_begin_frame(
          xrfg::BridgeFlightOperation::application_begin_frame,
          handle_value(session));
      ApplicationBlockedScope blocked; // DCS VR Control (0004)
@@ -974,7 +1061,7 @@ diff --git a/src/layer/openxr_layer.cpp b/src/layer/openxr_layer.cpp
      const XrResult result = guard_c_api_boundary([&] {
          return layer_begin_frame_impl(session, begin_info);
      });
-@@ -23198,6 +23317,8 @@ XRAPI_ATTR XrResult XRAPI_CALL layer_end_frame(
+@@ -23198,6 +23343,8 @@ XRAPI_ATTR XrResult XRAPI_CALL layer_end_frame(
          } catch (...) {
          }
      }
@@ -994,7 +1081,7 @@ diff --git a/tests/free_cadence_tests.cpp b/tests/free_cadence_tests.cpp
  #include <cstdint>
  #include <iostream>
  #include <stdexcept>
-@@ -499,6 +500,279 @@ void quantile_tests() {
+@@ -499,6 +500,290 @@ void quantile_tests() {
      require(step.lead == ms(69.0) + ms(2.0) - kPeriod, "quantile: the ceil(q n)-th smallest");
  }
  
@@ -1183,6 +1270,17 @@ diff --git a/tests/free_cadence_tests.cpp b/tests/free_cadence_tests.cpp
 +    planner.late(t + 3 * kS);
 +    require(planner.decide(t + 3 * kS + kS / 2, t + 3 * kS + kS / 2, 0, kPeriod, 2).lead == base,
 +            "trim: a late frame gives it back, and it waits trim_quiet");
++    // trim_floor: late frames take the lead above the planner's own, down to the floor.
++    Config floored = config;
++    floored.trim_floor = ms(4.0);
++    Planner below(floored);
++    const Ns u = warm_net(below, ms(1000.0), 10, 30.0, 30.0);
++    require(below.decide(u, u, 0, kPeriod, 2).lead == base, "trim floor: none at first");
++    below.late(u);
++    require(below.decide(u + kS / 4, u + kS / 4, 0, kPeriod, 2).lead == base + ms(3.0), "trim floor: a late frame adds");
++    below.late(u + kS / 2);
++    require(below.decide(u + kS / 2 + 1, u + kS / 2 + 1, 0, kPeriod, 2).lead == base + ms(4.0), "trim floor: at most the floor");
++    require(planner.decide(t + 4 * kS, t + 4 * kS, 0, kPeriod, 2).lead <= base, "trim: no floor, never above");
 +}
 +
 +// DCS's frame loop (flight 2026-12-10, C/B arms): xrWaitFrame for frame k+1 on a second thread right after
@@ -1274,7 +1372,7 @@ diff --git a/tests/free_cadence_tests.cpp b/tests/free_cadence_tests.cpp
  } // namespace
  
  int main() {
-@@ -517,6 +791,13 @@ int main() {
+@@ -517,6 +802,13 @@ int main() {
          cap_tests();
          guard_tests();
          quantile_tests();
@@ -1313,7 +1411,7 @@ diff --git a/tests/free_slots_tests.cpp b/tests/free_slots_tests.cpp
 diff --git a/tests/layer_call_chain.cpp b/tests/layer_call_chain.cpp
 --- a/tests/layer_call_chain.cpp
 +++ b/tests/layer_call_chain.cpp
-@@ -480,6 +480,16 @@ bool g_free_cadence_mode = false;
+@@ -480,6 +480,27 @@ bool g_free_cadence_mode = false;
  // frames shown alone are not asked for. layer_free_cadence.cmake counts the
  // pairs the slots placed (record 42 a=1) in the flight log.
  bool g_free_slots_mode = false;
@@ -1327,29 +1425,59 @@ diff --git a/tests/layer_call_chain.cpp b/tests/layer_call_chain.cpp
 +// 0219 the samples carried that time and the planner held 2.6 periods at 3
 +// (33 frames a second, under the check's 35).
 +bool g_free_ahead_mode = false;
++// DCS Control (0219, harness amendment 2026-12-10): which free cadence
++// scenarios run at the deep pipeline (pipelined_deep_hold: dcs-free-cadence-
++// deep, -slots, -ahead, -light; their checks at 2.6 periods follow the deep
++// hold's arithmetic, see the validation), and dcs-free-cadence-light: the
++// ahead scenario with a load of 1.6 periods, where 2 fits.
++bool g_free_deep_mode = false;
++bool g_free_light_mode = false;
++// DCS Control (0219): the time the render thread spent in the layer in the
++// dcs-free-cadence scenarios (xrBeginFrame, xrEndFrame, the join of the next
++// wait), for the steering (g_free_cadence_mode's steered frames).
++std::atomic<std::int64_t> g_free_layer_ns{0};
  // dcs-cadence-exit (DCS Control, 0059): dcs-cadence's shape under `[ofxr]
  // pipelined_deep_hold` as well (DCS's R110 run): light until 1X, two seconds
  // in it, then left on missed slots as R110's exits were - two primes held
-@@ -4077,7 +4087,7 @@ int call_chain_main(int argc, char** argv) {
+@@ -4077,7 +4098,8 @@ int call_chain_main(int argc, char** argv) {
              "dcs-cadence|dcs-deep-hold|dcs-async-arm|dcs-cadence-exit|"
              "dcs-cadence-jitter|dcs-cadence-stall|dcs-cadence-idle|"
              "dcs-cadence-reidle|dcs-cadence-pause|dcs-cadence-close|"
 -            "dcs-free-cadence|dcs-free-cadence-slots]\n";
-+            "dcs-free-cadence|dcs-free-cadence-slots|dcs-free-cadence-ahead]\n";
++            "dcs-free-cadence|dcs-free-cadence-deep|dcs-free-cadence-slots|"
++            "dcs-free-cadence-ahead|dcs-free-cadence-light]\n";
          return EXIT_FAILURE;
      }
      g_dcs_d3d11_mode = argc == 4 && std::strcmp(argv[3], "dcs-d3d11") == 0;
-@@ -4124,6 +4134,9 @@ int call_chain_main(int argc, char** argv) {
+@@ -4124,7 +4146,15 @@ int call_chain_main(int argc, char** argv) {
          g_free_cadence_mode = argc == 4 && std::strcmp(argv[3], "dcs-free-cadence") == 0;
          // DCS Control (0210): the same scenario under free cadence's slots.
          g_free_slots_mode = argc == 4 && std::strcmp(argv[3], "dcs-free-cadence-slots") == 0;
+-        g_free_cadence_mode = g_free_cadence_mode || g_free_slots_mode;
 +        // DCS Control (0219): and with DCS's one-ahead wait.
 +        g_free_ahead_mode = argc == 4 && std::strcmp(argv[3], "dcs-free-cadence-ahead") == 0;
++        // DCS Control (0219): the deep pipeline named, and the light load.
++        g_free_light_mode = argc == 4 && std::strcmp(argv[3], "dcs-free-cadence-light") == 0;
++        g_free_ahead_mode = g_free_ahead_mode || g_free_light_mode;
 +        g_free_slots_mode = g_free_slots_mode || g_free_ahead_mode;
-         g_free_cadence_mode = g_free_cadence_mode || g_free_slots_mode;
++        g_free_deep_mode = g_free_slots_mode ||
++            (argc == 4 && std::strcmp(argv[3], "dcs-free-cadence-deep") == 0);
++        g_free_cadence_mode = g_free_cadence_mode || g_free_slots_mode || g_free_deep_mode;
          // DCS Control (0059).
          g_cadence_exit_mode = argc == 4 && std::strcmp(argv[3], "dcs-cadence-exit") == 0;
-@@ -5926,7 +5939,8 @@ int call_chain_main(int argc, char** argv) {
+         g_cadence_jitter_mode =
+@@ -5257,6 +5287,10 @@ int call_chain_main(int argc, char** argv) {
+         const bool ended = XR_SUCCEEDED(end_frame(session, &frame_end_info));
+         g_last_end_returned_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+             std::chrono::steady_clock::now().time_since_epoch()).count(); // DCS Control (0060)
++        if (g_free_cadence_mode) { // DCS Control (0219)
++            g_free_layer_ns.fetch_add(g_last_end_returned_ns.load(std::memory_order_relaxed) -
++                g_last_end_entered_ns.load(std::memory_order_relaxed), std::memory_order_relaxed);
++        }
+         g_application_in_end_frame.store(false, std::memory_order_release);
+         // DCS Control (0050): dcs-async-arm's bound.
+         {
+@@ -5926,7 +5960,8 @@ int call_chain_main(int argc, char** argv) {
          // 2X missed slots that took it to 3X before its stall, idle as well
          // as beside CPU load (see also g_scenes_triple_light).
          g_persistent_wait_mode = g_throughput_mode || g_cadence_jitter_shape ||
@@ -1359,7 +1487,7 @@ diff --git a/tests/layer_call_chain.cpp b/tests/layer_call_chain.cpp
          if (g_persistent_wait_mode) {
              g_persistent_wait_thread = std::make_unique<PersistentWaitThread>();
          }
-@@ -6005,7 +6019,11 @@ int call_chain_main(int argc, char** argv) {
+@@ -6005,8 +6040,16 @@ int call_chain_main(int argc, char** argv) {
                  phases[1] = ms_since(mark);
                  ok = XR_SUCCEEDED(begin_frame(session, &frame_begin_info)) && ok;
                  phases[2] = ms_since(mark);
@@ -1370,9 +1498,14 @@ diff --git a/tests/layer_call_chain.cpp b/tests/layer_call_chain.cpp
 +                    wait_thread.join();
 +                }
                  phases[3] = ms_since(mark);
++                if (g_free_cadence_mode) { // DCS Control (0219)
++                    g_free_layer_ns.fetch_add(
++                        static_cast<std::int64_t>((phases[2] + phases[3]) * 1'000'000.0), std::memory_order_relaxed);
++                }
                  g_two_layer_join_us.fetch_add(static_cast<long long>(phases[3] * 1000.0), std::memory_order_relaxed);
                  g_two_layer_before_begin_us.fetch_add(static_cast<long long>((phases[1] + phases[2]) * 1000.0), std::memory_order_relaxed);
-@@ -6048,7 +6066,8 @@ int call_chain_main(int argc, char** argv) {
+                 const auto render_started = std::chrono::steady_clock::now();
+@@ -6048,7 +6091,8 @@ int call_chain_main(int argc, char** argv) {
                          XR_SUCCEEDED(release_image(swapchain, &release_info)) &&
                          submit_frame(pending.predictedDisplayTime);
                  } else {
@@ -1382,14 +1515,159 @@ diff --git a/tests/layer_call_chain.cpp b/tests/layer_call_chain.cpp
                          capture_fresh_application_image() &&
                          submit_frame(pending.predictedDisplayTime) &&
                          // Two layers: as the light application (0073). On the WARP
-@@ -6058,6 +6077,10 @@ int call_chain_main(int argc, char** argv) {
+@@ -6058,6 +6102,13 @@ int call_chain_main(int argc, char** argv) {
                          // 1X at all (xrEndFrame 20 ms against 12 ms with one).
                          (g_cadence_one_light || g_two_layer_mode || g_scenes_triple_light || // 0073, 0136
                           wait_for_queue_idle());
 +                    if (g_free_ahead_mode) {
++                        const auto join_started = std::chrono::steady_clock::now();
 +                        wait_thread.join();
++                        g_free_layer_ns.fetch_add(std::chrono::duration_cast<std::chrono::nanoseconds>(
++                            std::chrono::steady_clock::now() - join_started).count(), std::memory_order_relaxed);
 +                        ok = ok && XR_SUCCEEDED(next_wait_result);
 +                    }
                  }
              } else {
                  ok = XR_SUCCEEDED(begin_frame(session, &frame_begin_info)) &&
+@@ -6448,6 +6499,7 @@ int call_chain_main(int argc, char** argv) {
+         std::array<std::size_t, kFreeStretches + 1> free_marks{};
+         std::array<std::chrono::steady_clock::time_point, kFreeStretches + 1> free_started{};
+         std::array<int, kFreeStretches> free_frames{};
++        std::array<std::vector<std::int64_t>, kFreeStretches> free_own_us{}; // 0219
+         int free_settle_frames = 0;
+         if (g_free_cadence_mode) {
+             // The application's frame (its interval, every layer call in it)
+@@ -6457,16 +6509,42 @@ int call_chain_main(int argc, char** argv) {
+             // anywhere from 2 to 3.4. Targets at the fake's 10 ms period:
+             // 2.6 periods, and 1.5; the heavy stretch is the steady render
+             // time plus 12 ms, past 3 periods, not steered.
+-            constexpr int kSteadyTargetUs = 26'000;
++            // DCS Control (0219): the application's own time is steered, not
++            // its interval: the time it spent in the layer (xrBeginFrame,
++            // xrEndFrame, the join of its next wait: g_free_layer_ns) is not
++            // its frame. Steered on the interval, the hold was: at 3 the
++            // layer holds the frame 27 ms of its 30 in xrEndFrame, the
++            // steering took the render time to nothing (the application's own
++            // time 0.4 ms a frame), and a planner that plans on the game's
++            // own time (0219) went down, the steering grew the render time
++            // back to 30 ms a frame within a second, and the need's 4 s
++            // quantile held 3 for four seconds after it: 3 most of the time
++            // (34 frames a second) and slots lost at each rise (2026-12-10,
++            // record 40 a=7). A game's work does not shrink while the layer
++            // holds it: DCS's own time between xrBeginFrame and xrEndFrame
++            // was 12.4-12.7 ms (median) on the C arms, held 9.5-10 ms a
++            // frame in xrEndFrame, and 12.8-13.4 ms on the B arms, held
++            // 18-19 ms (flight 2026-12-10 10:40, C1/C2/B1/B2): +9 ms of hold,
++            // under +1 ms of work. Harness amendment, 2026-12-10.
++            // dcs-free-cadence-light: 1.6 periods of the application's own.
++            const int kSteadyTargetUs = g_free_light_mode ? 16'000 : 26'000;
+             constexpr int kQuickTargetUs = 15'000;
+             int render_us = 12'000;
++            // The application's own time per steered frame, per stretch (for
++            // the deep pipeline's arithmetic in the validation; -1: warm-up).
++            int own_stretch = -1;
+             const auto steered_frame = [&](int target_us) {
+                 const auto started = std::chrono::steady_clock::now();
++                const std::int64_t layer_before = g_free_layer_ns.load(std::memory_order_relaxed);
+                 g_simulated_render_us = render_us;
+                 sequence_succeeded = sequence_succeeded && run_frame(true);
+                 if (target_us > 0) {
+                     const auto took = std::chrono::duration_cast<std::chrono::microseconds>(
+-                        std::chrono::steady_clock::now() - started).count();
++                        std::chrono::steady_clock::now() - started).count() -
++                        (g_free_layer_ns.load(std::memory_order_relaxed) - layer_before) / 1000;
++                    if (own_stretch >= 0) {
++                        free_own_us[static_cast<std::size_t>(own_stretch)].push_back(took);
++                    }
+                     render_us = std::clamp<int>(
+                         render_us + static_cast<int>(target_us - took) / 8, 0, 60'000);
+                 }
+@@ -6489,12 +6567,14 @@ int call_chain_main(int argc, char** argv) {
+                 free_started[stretch] = std::chrono::steady_clock::now();
+                 if (stretch == 1) {
+                     steady_render_us = render_us;
+-                    render_us = steady_render_us + 12'000;
++                    // 0219: past 3 periods at the light load as well (16 + 16 ms).
++                    render_us = steady_render_us + (g_free_light_mode ? 16'000 : 12'000);
+                 } else if (stretch == 2) {
+                     render_us = steady_render_us;
+                 } else if (stretch == 3) {
+                     render_us = std::max(0, render_us - 11'000);
+                 }
++                own_stretch = static_cast<int>(stretch);
+                 for (int index = 0; sequence_succeeded && index < count[stretch]; ++index) {
+                     steered_frame(target[stretch]);
+                     ++free_frames[stretch];
+@@ -7571,15 +7651,57 @@ int call_chain_main(int argc, char** argv) {
+                     c.empty == 0;
+             };
+             const bool settled = settled_exact();
++            // DCS Control (0219, harness amendment 2026-12-10): the steady
++            // stretches' cadence. The application's own time per frame (its
++            // median over the stretch, the steering's measure).
++            const auto own_ms = [&](std::size_t stretch) {
++                std::vector<std::int64_t> own = free_own_us[stretch];
++                if (own.empty()) {
++                    return 0.0;
++                }
++                std::nth_element(own.begin(), own.begin() + static_cast<std::ptrdiff_t>(own.size() / 2), own.end());
++                return static_cast<double>(own[own.size() / 2]) / 1000.0;
++            };
++            const double period_ms = static_cast<double>(kFakeDisplayPeriod) / 1e6;
++            const double own0_ms = own_ms(0);
++            const double own2_ms = own_ms(2);
++            // 2.6 periods: cadences of 2 and 3, faster than 3 holds it (33.3
++            // a second) - without the deep pipeline, where the application
++            // runs ahead of the presenter.
++            const bool mixed = counts[0].by_synthetics[1] >= 20 && counts[0].by_synthetics[2] >= 20 &&
++                counts[0].rate > 35.0;
++            // At the deep pipeline (pipelined_deep_hold) the presenter
++            // releases the application's xrEndFrame of frame k as it takes
++            // the slot of frame k-1 (told T(k-1)), and frame k+1 has to be
++            // ready before it takes frame k's (T(k) = T(k-1) + N(k)
++            // periods): frame k+1 has N(k) periods for its own time, no
++            // more (exp5, 2026-12-10: at 3, frame k+1 ready 3.5-4.6 ms before
++            // the presenter took T(k), every frame; every frame of 2 at 26 ms
++            // came late, ten in two seconds, the fallback). So 2 fits only an
++            // application under 2 periods: at 2.6 the cadence is 3, at the
++            // rate 3 gives (no slower), and no fallback (the flight log:
++            // FORBID record 40 a=2) - late frames under its limit. At 1.6
++            // periods (dcs-free-cadence-light) 2 fits, and the planner has to
++            // take it: faster than 45 a second in the first steady stretch
++            // (2 gives 50; 3, the lock 0160 held on DCS's B arms, 33.3) - the
++            // first only, as `mixed`: after the heavy stretch the need's 4 s
++            // window holds its frames, and 3 is right until they leave it;
++            // the second no slower than 3.
++            const auto deep_steady = [&](std::size_t stretch, double own) {
++                return own >= 2.0 * period_ms ? counts[stretch].rate >= 32.5
++                                              : counts[stretch].rate > 45.0;
++            };
++            const bool steady_cadence = !g_free_deep_mode
++                ? mixed
++                : g_free_light_mode
++                    ? own0_ms < 2.0 * period_ms && deep_steady(0, own0_ms) &&
++                        counts[2].rate >= 32.5
++                    : deep_steady(0, own0_ms) && deep_steady(2, own2_ms);
+             valid = sequence_succeeded && teardown_succeeded && presenter_seen &&
+                 violations == 0 && unordered == 0 &&
+                 judged(counts[0]) && judged(counts[2]) && judged(counts[3]) &&
+                 counts[1].empty == 0 &&
+-                // 2.6 periods: cadences of 2 and 3, faster than 3 holds it.
+-                counts[0].by_synthetics[1] >= 20 && counts[0].by_synthetics[2] >= 20 &&
+-                // Steered to 2.6 periods: faster than adaptive cadence's 3
+-                // would hold it (33.3 a second).
+-                counts[0].rate > 35.0 &&
++                steady_cadence &&
+                 counts[1].early == 0 &&
+                 // 1.5 periods: frames of 1, shown alone (where the machine
+                 // let the application run under 1.8 periods a frame).
+@@ -7605,7 +7727,8 @@ int call_chain_main(int argc, char** argv) {
+                 }
+                 summary << ", " << std::fixed << std::setprecision(1) << c.rate << " fps} ";
+             }
+-            summary << "settled after " << free_settle_frames;
++            summary << "own " << std::fixed << std::setprecision(1) << own0_ms << "/" << own2_ms
++                    << " ms (steady stretches), settled after " << free_settle_frames;
+             if (!valid) {
+                 std::cerr << "DCS free cadence validation failed: sequence="
+                           << sequence_succeeded << " teardown=" << teardown_succeeded
