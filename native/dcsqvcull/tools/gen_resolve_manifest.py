@@ -651,6 +651,7 @@ def build(bin_dir):
     build_w2(ims, deps, dep, uses, levers, sigs, sig_of)  # wave 2: the levers left on reloc.h's stamp fast path
     build_wm(ims, deps, dep, uses, levers, sigs, sig_of)  # F9 water merge + logic wait (robust/water-merge)
     build_s6(ims, deps, dep, uses, levers, sigs, sig_of)  # S6: Scene's structure layout, the overlay camera sites
+    build_s7a(ims, deps, dep, uses, levers, sigs, sig_of)  # S7a: task timing, join tail, direct upload
     zone_guard(etg, deps, sigs, forbid)
     return ims, deps, uses, levers, sigs, forbid, n_all, slot
 
@@ -2244,6 +2245,185 @@ def build_s6(ims, deps_ref, dep, uses, levers, sigs, sig_of):
                     d_gget, d_gctx, d_gexp, d_gupd] + gv_deps + [d_gvimp] + ov_fields))
 
 
+# ---------------------------------------------------------------------------------------------------------------
+# Update-robust S7a: the developer counters and the direct-upload lever that still used fixed RVAs.
+#   TaskTiming       Scene.dll's culling task lambdas (_Func_impl_no_alloc<lambda_1 of collectSceneObjectsInFrustum2<N>>,
+#                    N = 0..6): each vtable by its RTTI name, its _Do_call (slot 2, timed: kWrite) by its masked hash;
+#                    the task's group pointer (self + 0x10) learnt from every _Do_call's [rbx + 0x10] loads.
+#   JoinTailCount    Scene.dll's culling chunk tasks (both _Func_impl vtables by RTTI, slot 2 = the `add rcx, 8; jmp`
+#                    thunk: exact first 5 bytes, its jmp reaches the chunk body, hashed), the launcher (the collect
+#                    export's call) and its inline chunk call (patched: kWrite); edCore's ed::ThreadPool (RTTI) and its
+#                    try-run-one (slot 8, hashed, timed); GraphicsCore's collectRenderablesAggregated (export, hashed)
+#                    and its wait loop's `call [rax + 8 * 8]; pause; pause` (its return address: the site + 3).
+#   DirectUploadCount / DirectUpload  NGModel's StructBufferManager slot 8 (the per-frame upload, hashed, hooked) with
+#                    the Page fields it reads (used, data, gpu buffer, stride) and the update slot it calls; dx11backend's
+#                    DX11StructuredBuffer Map (slot 3, hashed; usage, renderer, D3D buffer and the renderer's context
+#                    learnt), Unmap (slot 4, a leaf: exact bytes), update (slot 2, parallel upload's dependency); the
+#                    counters wrap DX11Renderer's draw entries through the renderer vtable (RTTI).
+# The installed build's places (2.9.33; Scene's are 2.9.30's too): starting points and test oracles only.
+# ---------------------------------------------------------------------------------------------------------------
+
+S7A_FACTS = []
+SC_TASK_VTS = [0x2AF68, 0x2B050, 0x2B118, 0x2B198, 0x2B2E8, 0x2B418, 0x2B488]  # collectSceneObjectsInFrustum2<0..6>
+SC_CHUNK_VTS, SC_CHUNK_THUNK, SC_CHUNK, SC_LAUNCHER, SC_INLINE = [0x2ACC0, 0x2B1D0], 0x1A4C0, 0x17400, 0x102E0, 0x10547
+ED_POOL_VT, ED_TRY_SLOT, ED_TRY = 0x19F3E8, 8, 0x4C190
+GC_AGG_EXPORT = ("?collectRenderablesAggregated@SceneAggregator@Graphics@@YAXIQEAUCollectionRequest@12@PEAVTaskQueue@ed@@_N"
+                 "PEAUCollectRenderablesResult@SceneStatistics@@@Z")
+GC_SPIN_SITE = 0xBDA38
+NG_SBM_VT, NG_UPLOAD_SLOT, NG_UPLOAD = 0x58650, 8, 0xBDB0
+DX_SB_MAP, DX_SB_UNMAP, DX_REND_VT = 0x321E0, 0x5270, 0xB2A60
+
+
+def build_s7a(ims, deps_ref, dep, uses, levers, sigs, sig_of):
+    sc, ed, gc, ng, dx = (ims[m] for m in ("Scene.dll", "edCore.dll", "GraphicsCore.dll", "NGModel.dll",
+                                            "dx11backend.dll"))
+    SCM, EDM, GCM, NGM, DXM = (MODULES.index(m) for m in ("Scene.dll", "edCore.dll", "GraphicsCore.dll", "NGModel.dll",
+                                                          "dx11backend.dll"))
+    by_enum = {d["enum"]: i for i, d in enumerate(deps_ref)}
+
+    def vtable(im, module, enum, id_, rva):
+        name, col = im.col(rva)
+        return dep(id=id_, enum=enum, kind="VtableByRtti", module=module, rtti=name, colOffset=col,
+                   vtLen=im.vtable_len(rva), flags="0", hint=rva)
+
+    def fields_of(module, spec):
+        """spec: [(enum, id, value, [Use])]: one FieldFrom each."""
+        out = []
+        for enum, id_, value, us in spec:
+            first = len(uses)
+            uses.extend(us)
+            out.append(dep(id=id_, enum=enum, kind="FieldFrom", module=module, useFirst=first, useCount=len(us),
+                           flags="0", hint=value & 0xFFFFFFFF))
+        return out
+
+    def hashed(im, module, enum, id_, kind, rva, lend, flags="0", **kw):
+        """A function dependency lending fields: lend = [(insn, value, part)] -> its Uses (the bytes masked)."""
+        D = len(deps_ref)
+        us = [field_use(im, D, rva, a, v, part) for a, v, part in lend]
+        sig_with_fields(im, sigs, enum, rva, [(u["at"], u["width"]) for u in us])
+        if kind == "FunctionByHash" and not unique_by_sig(im, sigs[enum]):
+            sys.exit("%s: its signature is not unique" % id_)
+        d = dep(id=id_, enum=enum, kind=kind, module=module, sig=enum, flags=flags, hint=rva, **kw)
+        assert d == D
+        return d, us
+
+    def rbx_uses(im, fn, value):
+        out = []
+        for a in find_uses(im, fn, value):
+            i = insn_at(im, a)
+            m = [op for op in i.operands if op.type == capstone.x86.X86_OP_MEM][0]
+            if m.mem.base == capstone.x86.X86_REG_RBX:
+                out.append(a)
+        if not out:
+            sys.exit("0x%x: no [rbx + 0x%x]" % (fn, value))
+        return out
+
+    # ---- TaskTiming --------------------------------------------------------------------------------------------
+    tt, group_uses = [], []
+    for n, vt in enumerate(SC_TASK_VTS):
+        name, _ = sc.col(vt)
+        if "collectSceneObjectsInFrustum2@$%s@" % ("0A" if n == 0 else "0%d" % (n - 1)) not in name:
+            sys.exit("task timing: vtable 0x%x is not collectSceneObjectsInFrustum2<%d>" % (vt, n))
+        d_vt = vtable(sc, SCM, "SC_cullTaskVtbl%d" % n, "scene.cullTask%d.vtable" % n, vt)
+        fn = sc.ptr_rva(vt + 16)
+        d_fn, us = hashed(sc, SCM, "SC_cullTaskCall%d" % n, "scene.cullTask%d.doCall" % n, "FunctionBySlot", fn,
+                          [(a, 0x10, "disp") for a in rbx_uses(sc, fn, 0x10)], "kWrite", parent=d_vt, at=2)
+        group_uses += us
+        tt += [d_vt, d_fn]
+    tt += fields_of(SCM, [("SC_cullTaskGroup", "scene.cullTask.group", 0x10, group_uses)])
+    levers.append(("TaskTiming", "task timing (culling tasks)", tt))
+
+    # ---- JoinTailCount -----------------------------------------------------------------------------------------
+    jt = []
+    for k, vt in enumerate(SC_CHUNK_VTS):
+        name, _ = sc.col(vt)
+        if "collectSceneObjectsRenderables" not in name or sc.ptr_rva(vt + 16) != SC_CHUNK_THUNK:
+            sys.exit("join tail: chunk task vtable 0x%x changed" % vt)
+        jt.append(vtable(sc, SCM, "SC_chunkTaskVtbl%d" % k, "scene.chunkTask%d.vtable" % k, vt))
+    if SC_CHUNK_THUNK in sc.fns or list(sc.img[SC_CHUNK_THUNK:SC_CHUNK_THUNK + 5]) != [0x48, 0x83, 0xC1, 0x08, 0xE9] \
+            or sc.rel32(SC_CHUNK_THUNK + 4) != SC_CHUNK:
+        sys.exit("join tail: the chunk thunk is not `add rcx, 8; jmp chunk`")
+    thunks = []
+    for k in range(2):
+        thunks.append(dep(id="scene.chunkTask%d.doCall" % k, enum="SC_chunkThunk%d" % k, kind="FunctionBySlot",
+                          module=SCM, parent=jt[k], at=2, sig=None, flags="0", hint=SC_CHUNK_THUNK))
+        fact_bytes("kLeaf_SC_chunkThunk%d" % k, [0x48, 0x83, 0xC1, 0x08, 0xE9])
+    jt += thunks
+    sig_of(sc, "SC_chunk", SC_CHUNK)
+    d_chunk = dep(id="scene.chunk", enum="SC_chunk", kind="FunctionByCall", module=SCM, parent=thunks[0], at=4,
+                  sig="SC_chunk", flags="kWrite", hint=SC_CHUNK)
+    collect = by_enum["SC_collectLayout"]
+    sig_of(sc, "SC_chunkLauncher", SC_LAUNCHER)
+    d_launch = dep(id="scene.chunkLauncher", enum="SC_chunkLauncher", kind="FunctionByCall", module=SCM,
+                   parent=collect, at=call_at(sc, deps_ref[collect]["hint"], SC_LAUNCHER), sig="SC_chunkLauncher",
+                   flags="0", hint=SC_LAUNCHER)
+    sitep = [0x48, 0x8D, 0x4D, None, 0xE8, None, None, None, None, 0x4C, 0x8D, 0x15]
+    if sc.count(sitep, SC_LAUNCHER, sc.fns[SC_LAUNCHER]) != [SC_INLINE - 4]:
+        sys.exit("join tail: the launcher's inline chunk call is not unique")
+    d_site = dep(id="scene.chunkLauncher.inlineCall", enum="SC_chunkInlineCall", kind="CallSiteIn", module=SCM,
+                 parent=d_launch, pattern=pat_text(sitep), patOffset=4, callee=d_chunk, calleeAt=4, flags="kWrite",
+                 minCount=1, hint=SC_INLINE)
+    jt += [d_chunk, d_launch, d_site]
+    d_pool = vtable(ed, EDM, "ED_threadPoolVtbl", "ed.threadPool.vtable", ED_POOL_VT)
+    if ed.ptr_rva(ED_POOL_VT + 8 * ED_TRY_SLOT) != ED_TRY:
+        sys.exit("join tail: ThreadPool slot 8 moved")
+    sig_of(ed, "ED_poolTryRun", ED_TRY)
+    d_try = dep(id="ed.threadPool.tryRunOne", enum="ED_poolTryRun", kind="FunctionBySlot", module=EDM, parent=d_pool,
+                at=ED_TRY_SLOT, sig="ED_poolTryRun", flags="kWrite", hint=ED_TRY)
+    agg = export_rva(gc, GC_AGG_EXPORT)
+    # the wait loop's slot displacement is learnt (masked from the hash, a Field of the call site)
+    sig_with_fields(gc, sigs, "GC_collectAggregated", agg, [(GC_SPIN_SITE + 16 - agg, 1)])
+    d_agg = dep(id="gc.collectRenderablesAggregated", enum="GC_collectAggregated", kind="FunctionByExport", module=GCM,
+                name=GC_AGG_EXPORT, sig="GC_collectAggregated", flags="0", hint=agg)
+    spinp = [0x49, 0x8B, 0x04, 0x24, 0x48, 0x8D, 0x15, None, None, None, None, 0x49, 0x8B, 0xCC, 0xFF, 0x50, None,
+             0xF3, 0x90, 0xF3, 0x90]
+    if gc.count(spinp, agg, gc.fns[agg]) != [GC_SPIN_SITE] or gc.img[GC_SPIN_SITE + 16] != 8 * ED_TRY_SLOT:
+        sys.exit("join tail: the collect wait loop's try-run call is not unique / not slot 8")
+    d_spin = dep(id="gc.collectRenderablesAggregated.tryRunCall", enum="GC_aggTryRunCall", kind="CallSiteIn",
+                 module=GCM, parent=d_agg, pattern=pat_text(spinp), patOffset=14, callee=-1, calleeAt=0, flags="0",
+                 minCount=1, hint=GC_SPIN_SITE + 14)  # the `call [rax + disp8]`: its return address is +3
+    spin_f = fields_of(GCM, [("GC_aggTryRunSlot", "gc.collectRenderablesAggregated.tryRunSlot", 8 * ED_TRY_SLOT,
+                              [dict(parent=d_spin, at=2, width=1, tail=0, addend=0, modrmAt=-1, mod=1)])])
+    jt += [d_pool, d_try, d_agg, d_spin] + spin_f
+    levers.append(("JoinTailCount", "join tail counter", jt))
+
+    # ---- DirectUploadCount / DirectUpload ----------------------------------------------------------------------
+    d_sbm = by_enum["NG_sbmVtbl"]
+    if ng.ptr_rva(NG_SBM_VT + 8 * NG_UPLOAD_SLOT) != NG_UPLOAD:
+        sys.exit("direct upload: StructBufferManager slot 8 moved")
+    d_up, up_uses = hashed(ng, NGM, "NG_sbmUpload", "ng.structBufferManager.upload", "FunctionBySlot", NG_UPLOAD,
+                           [(0xBEB5, 0x14, "disp"), (0xBDE0, 0x14, "disp"), (0xBEB9, 0x18, "disp"),
+                            (0xBDEA, 0x20, "disp"), (0xBEA9, 0x20, "disp"), (0xBEC2, 0x30, "imm"),
+                            (0xBEBF, 0x10, "disp")], "kWrite", parent=d_sbm, at=NG_UPLOAD_SLOT)
+    u = {k: [x for x, (a, v, p) in zip(up_uses, [(0xBEB5, 0x14, 0), (0xBDE0, 0x14, 0), (0xBEB9, 0x18, 0),
+                                                 (0xBDEA, 0x20, 0), (0xBEA9, 0x20, 0), (0xBEC2, 0x30, 0),
+                                                 (0xBEBF, 0x10, 0)]) if a in k]
+         for k in [(0xBEB5, 0xBDE0), (0xBEB9,), (0xBDEA, 0xBEA9), (0xBEC2,), (0xBEBF,)]}
+    up_f = fields_of(NGM, [("NG_uploadPageUsed", "ng.upload.page.used", 0x14, u[(0xBEB5, 0xBDE0)]),
+                           ("NG_uploadPageData", "ng.upload.page.data", 0x18, u[(0xBEB9,)]),
+                           ("NG_uploadPageGpuBuf", "ng.upload.page.gpuBuffer", 0x20, u[(0xBDEA, 0xBEA9)]),
+                           ("NG_uploadPageStride", "ng.upload.page.stride", 0x30, u[(0xBEC2,)]),
+                           ("NG_uploadUpdateSlot", "ng.upload.updateSlot", 0x10, u[(0xBEBF,)])])
+    d_sbvt = by_enum["DX_structuredBufferVtbl"]
+    if dx.ptr_rva(DX_SB_VT + 24) != DX_SB_MAP or dx.ptr_rva(DX_SB_VT + 32) != DX_SB_UNMAP:
+        sys.exit("direct upload: DX11StructuredBuffer Map / Unmap moved")
+    d_map, map_uses = hashed(dx, DXM, "DX_sbMap", "dx.structuredBuffer.map", "FunctionBySlot", DX_SB_MAP,
+                             [(0x321E4, 0x44, "disp"), (0x32226, 0x10, "disp"), (0x3222D, 0x20, "disp"),
+                              (0x32239, 0x30, "disp")], "0", parent=d_sbvt, at=3)
+    map_f = fields_of(DXM, [("DX_sbUsage", "dx.structuredBuffer.usage", 0x44, [map_uses[0]]),
+                            ("DX_sbRenderer", "dx.structuredBuffer.renderer", 0x10, [map_uses[1]]),
+                            ("DX_sbD3dBuffer", "dx.structuredBuffer.d3dBuffer", 0x20, [map_uses[2]]),
+                            ("DX_rendererContext", "dx.renderer.immediateContext", 0x30, [map_uses[3]])])
+    if DX_SB_UNMAP in dx.fns:
+        sys.exit("direct upload: Unmap has a .pdata extent now: hash it")
+    fact_bytes("kLeaf_DX_sbUnmap", leaf_bytes(dx, DX_SB_UNMAP))
+    d_unmap = dep(id="dx.structuredBuffer.unmap", enum="DX_sbUnmap", kind="FunctionBySlot", module=DXM, parent=d_sbvt,
+                  at=4, sig=None, flags="0", hint=DX_SB_UNMAP)
+    count = [d_sbm, d_up] + up_f + [d_sbvt, d_map] + map_f + [by_enum["DX_rendererVtbl"]]
+    levers.append(("DirectUploadCount", "direct upload counters", count))
+    levers.append(("DirectUpload", "direct upload", count + [d_unmap, by_enum["DX_structuredBufferUpdate"]]))
+
+
 def export_iat(im, dll, name):
     """The IAT slot RVA of an import by name."""
     for d in im.pe.DIRECTORY_ENTRY_IMPORT:
@@ -2379,6 +2559,8 @@ def emit(ims, deps, uses, levers, sigs, forbid, n_all, plod_slot):
     for line in W2_FACTS:
         w(line)
     for line in WM_FACTS:
+        w(line)
+    for line in S7A_FACTS:
         w(line)
     w("inline constexpr LeafBytes kLeaves[] = {")
     for enum in W2_LEAVES:

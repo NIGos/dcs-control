@@ -577,6 +577,103 @@ inline constexpr Mask kMasks_GV_mvpBuilder3[] = {
     {0x16, 4, 0, 0}, {0x51, 4, 0, 0}, {0x262, 4, 1, 0}, {0x28d, 4, 3, 0}, {0x2a6, 4, 1, 0}, {0x32a, 4, 1, 0},
 };
 inline constexpr FnSig kSig_GV_mvpBuilder3 = {0x33bu, 0x0fe5351ef6d713e1ull, kMasks_GV_mvpBuilder3, 6};
+inline constexpr Mask kMasks_SC_cullTaskCall0[] = {
+    {0x14, 4, 0, 0}, {0x82, 4, 1, 0}, {0xaa, 1, 3, 0}, {0xd0, 4, 1, 0}, {0xed, 4, 0, 0}, {0x105, 4, 1, 0},
+    {0x112, 4, 1, 0}, {0x11e, 1, 3, 0}, {0x13d, 4, 1, 0}, {0x173, 4, 0, 0}, {0x183, 4, 1, 0},
+};
+inline constexpr FnSig kSig_SC_cullTaskCall0 = {0x198u, 0x0a9fb1d04c3617efull, kMasks_SC_cullTaskCall0, 11};
+inline constexpr Mask kMasks_SC_cullTaskCall1[] = {
+    {0x14, 4, 0, 0}, {0x82, 4, 1, 0}, {0xaa, 1, 3, 0}, {0xd0, 4, 1, 0}, {0xed, 4, 0, 0}, {0x105, 4, 1, 0},
+    {0x112, 4, 1, 0}, {0x11e, 1, 3, 0}, {0x13d, 4, 1, 0}, {0x173, 4, 0, 0}, {0x183, 4, 1, 0},
+};
+inline constexpr FnSig kSig_SC_cullTaskCall1 = {0x198u, 0x5a075bfdd7b85283ull, kMasks_SC_cullTaskCall1, 11};
+inline constexpr Mask kMasks_SC_cullTaskCall2[] = {
+    {0x14, 4, 0, 0}, {0x82, 4, 1, 0}, {0xaa, 1, 3, 0}, {0xd0, 4, 1, 0}, {0xed, 4, 0, 0}, {0x105, 4, 1, 0},
+    {0x112, 4, 1, 0}, {0x11e, 1, 3, 0}, {0x13d, 4, 1, 0}, {0x173, 4, 0, 0}, {0x183, 4, 1, 0},
+};
+inline constexpr FnSig kSig_SC_cullTaskCall2 = {0x198u, 0x4ec58e99b207ece1ull, kMasks_SC_cullTaskCall2, 11};
+inline constexpr Mask kMasks_SC_cullTaskCall3[] = {
+    {0x14, 4, 0, 0}, {0x82, 4, 1, 0}, {0xaa, 1, 3, 0}, {0xd0, 4, 1, 0}, {0xed, 4, 0, 0}, {0x105, 4, 1, 0},
+    {0x112, 4, 1, 0}, {0x11e, 1, 3, 0}, {0x13d, 4, 1, 0}, {0x173, 4, 0, 0}, {0x183, 4, 1, 0},
+};
+inline constexpr FnSig kSig_SC_cullTaskCall3 = {0x198u, 0x42d988768bf8f647ull, kMasks_SC_cullTaskCall3, 11};
+inline constexpr Mask kMasks_SC_cullTaskCall4[] = {
+    {0x14, 4, 0, 0}, {0x82, 4, 1, 0}, {0xaa, 1, 3, 0}, {0xd0, 4, 1, 0}, {0xed, 4, 0, 0}, {0x105, 4, 1, 0},
+    {0x112, 4, 1, 0}, {0x11e, 1, 3, 0}, {0x13d, 4, 1, 0}, {0x173, 4, 0, 0}, {0x183, 4, 1, 0},
+};
+inline constexpr FnSig kSig_SC_cullTaskCall4 = {0x198u, 0xcfc406bc3d8f05e6ull, kMasks_SC_cullTaskCall4, 11};
+inline constexpr Mask kMasks_SC_cullTaskCall5[] = {
+    {0x14, 4, 0, 0}, {0x82, 4, 1, 0}, {0xaa, 1, 3, 0}, {0xd0, 4, 1, 0}, {0xed, 4, 0, 0}, {0x105, 4, 1, 0},
+    {0x112, 4, 1, 0}, {0x11e, 1, 3, 0}, {0x13d, 4, 1, 0}, {0x173, 4, 0, 0}, {0x183, 4, 1, 0},
+};
+inline constexpr FnSig kSig_SC_cullTaskCall5 = {0x198u, 0xe04a57873a0da754ull, kMasks_SC_cullTaskCall5, 11};
+inline constexpr Mask kMasks_SC_cullTaskCall6[] = {
+    {0x14, 4, 0, 0}, {0x82, 4, 1, 0}, {0xaa, 1, 3, 0}, {0xd0, 4, 1, 0}, {0xed, 4, 0, 0}, {0x105, 4, 1, 0},
+    {0x112, 4, 1, 0}, {0x11e, 1, 3, 0}, {0x147, 4, 1, 0}, {0x17d, 4, 0, 0}, {0x18d, 4, 1, 0},
+};
+inline constexpr FnSig kSig_SC_cullTaskCall6 = {0x1a2u, 0x7e5c3592b43baf24ull, kMasks_SC_cullTaskCall6, 11};
+inline constexpr Mask kMasks_SC_chunk[] = {
+    {0x7a, 4, 1, 0}, {0xb8, 4, 1, 0}, {0xc6, 4, 1, 0}, {0xd4, 4, 1, 0}, {0xf8, 4, 0, 0}, {0x11e, 4, 0, 0},
+    {0x156, 4, 1, 0},
+};
+inline constexpr FnSig kSig_SC_chunk = {0x185u, 0xb8b26eed06db8ebaull, kMasks_SC_chunk, 7};
+inline constexpr Mask kMasks_SC_chunkLauncher[] = {
+    {0x27, 4, 0, 0}, {0x6b, 4, 0, 0}, {0x7b, 4, 0, 1}, {0xa3, 4, 0, 1}, {0xb6, 4, 0, 1}, {0x13a, 4, 0, 1},
+    {0x173, 4, 0, 0}, {0x1b7, 4, 1, 0}, {0x221, 4, 1, 0}, {0x268, 4, 1, 0}, {0x26f, 4, 0, 0}, {0x295, 4, 1, 0},
+    {0x2c0, 4, 1, 0},
+};
+inline constexpr FnSig kSig_SC_chunkLauncher = {0x2c5u, 0x6a0c298f4762cbb1ull, kMasks_SC_chunkLauncher, 13};
+inline constexpr Mask kMasks_ED_poolTryRun[] = {
+    {0x36, 4, 1, 0}, {0x4d, 4, 1, 0}, {0x5b, 4, 1, 0}, {0x6a, 4, 1, 0}, {0x8f, 4, 1, 0}, {0x9f, 4, 1, 0},
+    {0xa9, 4, 0, 0}, {0xb5, 4, 0, 0}, {0xba, 4, 1, 0}, {0xcb, 4, 1, 0}, {0xd3, 4, 1, 0},
+};
+inline constexpr FnSig kSig_ED_poolTryRun = {0xd8u, 0x083de049cbc8bc79ull, kMasks_ED_poolTryRun, 11};
+inline constexpr Mask kMasks_GC_collectAggregated[] = {
+    {0x27, 4, 0, 0}, {0x112, 4, 0, 0}, {0x11d, 4, 0, 0}, {0x147, 4, 0, 0}, {0x187, 4, 0, 0}, {0x1ad, 4, 0, 0},
+    {0x1c8, 4, 0, 0}, {0x1fd, 4, 1, 0}, {0x218, 4, 1, 0}, {0x222, 4, 1, 0}, {0x235, 4, 0, 0}, {0x24f, 4, 0, 0},
+    {0x258, 4, 0, 0}, {0x25d, 4, 1, 0}, {0x263, 4, 0, 1}, {0x271, 4, 0, 0}, {0x278, 4, 0, 4}, {0x283, 4, 0, 0},
+    {0x288, 4, 1, 0}, {0x28f, 4, 0, 0}, {0x294, 4, 1, 0}, {0x29d, 4, 0, 0}, {0x2a6, 4, 0, 0}, {0x2ab, 4, 1, 0},
+    {0x2b1, 4, 0, 1}, {0x2bf, 4, 0, 0}, {0x2c6, 4, 0, 4}, {0x2d1, 4, 0, 0}, {0x2d6, 4, 1, 0}, {0x2dd, 4, 0, 0},
+    {0x2e2, 4, 1, 0}, {0x2eb, 4, 0, 0}, {0x2f4, 4, 0, 0}, {0x2f9, 4, 1, 0}, {0x2ff, 4, 0, 1}, {0x30d, 4, 0, 0},
+    {0x314, 4, 0, 4}, {0x31f, 4, 0, 0}, {0x324, 4, 1, 0}, {0x32b, 4, 0, 0}, {0x330, 4, 1, 0}, {0x337, 4, 0, 0},
+    {0x33e, 4, 0, 0}, {0x34a, 4, 0, 0}, {0x363, 4, 0, 0}, {0x37f, 4, 0, 0}, {0x391, 4, 0, 0}, {0x397, 4, 0, 0},
+    {0x39e, 4, 0, 0}, {0x3a5, 4, 0, 0}, {0x3b3, 4, 1, 0}, {0x3c1, 4, 0, 0}, {0x3c8, 4, 0, 0}, {0x3d3, 4, 0, 0},
+    {0x3de, 4, 0, 0}, {0x3e5, 4, 0, 0}, {0x3ec, 4, 0, 0}, {0x3f8, 4, 0, 0}, {0x3ff, 4, 0, 0}, {0x410, 4, 0, 0},
+    {0x42c, 4, 0, 0}, {0x43e, 4, 0, 0}, {0x444, 4, 0, 0}, {0x44b, 4, 0, 0}, {0x452, 4, 0, 0}, {0x460, 4, 1, 0},
+    {0x46e, 4, 0, 0}, {0x475, 4, 0, 0}, {0x480, 4, 0, 0}, {0x48b, 4, 0, 0}, {0x492, 4, 0, 0}, {0x4ac, 4, 0, 0},
+    {0x4b6, 4, 0, 0}, {0x524, 4, 1, 0}, {0x534, 4, 0, 0}, {0x53b, 4, 0, 0}, {0x546, 4, 0, 0}, {0x54d, 4, 0, 0},
+    {0x575, 4, 0, 0}, {0x57a, 4, 1, 0}, {0x586, 4, 0, 0}, {0x591, 4, 1, 0}, {0x598, 4, 0, 0}, {0x59f, 4, 0, 0},
+    {0x5d3, 4, 0, 0}, {0x63c, 4, 0, 0}, {0x68f, 4, 1, 0}, {0x74a, 4, 0, 0}, {0x79c, 4, 0, 0}, {0x7a3, 4, 0, 0},
+    {0x7b2, 4, 0, 1}, {0x7c2, 4, 0, 0}, {0x819, 4, 0, 0}, {0x82b, 4, 0, 0}, {0x831, 4, 0, 0}, {0x83c, 4, 0, 0},
+    {0x843, 4, 0, 0}, {0x85b, 4, 1, 0}, {0x862, 4, 0, 0}, {0x875, 4, 1, 0}, {0x87c, 4, 0, 0}, {0x887, 4, 0, 0},
+    {0x88e, 4, 0, 0}, {0x899, 4, 0, 0}, {0x8a4, 4, 0, 0}, {0x8c8, 4, 0, 0}, {0x8de, 4, 0, 0}, {0x8ec, 4, 0, 0},
+    {0x8fb, 4, 0, 1}, {0x90b, 4, 0, 0}, {0x962, 4, 0, 0}, {0x974, 4, 0, 0}, {0x97a, 4, 0, 0}, {0x985, 4, 0, 0},
+    {0x98c, 4, 0, 0}, {0x9a4, 4, 1, 0}, {0x9ab, 4, 0, 0}, {0x9be, 4, 1, 0}, {0x9c5, 4, 0, 0}, {0x9d0, 4, 0, 0},
+    {0x9db, 4, 0, 0}, {0x9f3, 4, 0, 0}, {0xa02, 4, 0, 1}, {0xa12, 4, 0, 0}, {0xa69, 4, 0, 0}, {0xa7b, 4, 0, 0},
+    {0xa81, 4, 0, 0}, {0xa8c, 4, 0, 0}, {0xa93, 4, 0, 0}, {0xaab, 4, 1, 0}, {0xab2, 4, 0, 0}, {0xac5, 4, 1, 0},
+    {0xacc, 4, 0, 0}, {0xad7, 4, 0, 0}, {0xae2, 4, 0, 0}, {0xaf6, 4, 0, 0}, {0xafd, 4, 0, 0}, {0xb41, 4, 0, 0},
+    {0xb4b, 4, 0, 0}, {0xb63, 4, 0, 0}, {0xb70, 4, 0, 0}, {0xb75, 4, 1, 0}, {0xb7b, 4, 0, 1}, {0xb8a, 4, 0, 0},
+    {0xb91, 4, 0, 0}, {0xb98, 4, 0, 0}, {0xb9f, 4, 0, 4}, {0xbbd, 4, 0, 0}, {0xbc2, 4, 1, 0}, {0xbc9, 4, 0, 4},
+    {0xbd4, 4, 0, 0}, {0xbd9, 4, 1, 0}, {0xbe1, 4, 0, 0}, {0xbe6, 4, 1, 0}, {0xbed, 4, 0, 0}, {0xbf4, 4, 0, 0},
+    {0xc02, 4, 0, 0}, {0xc13, 4, 0, 0}, {0xc20, 4, 0, 0}, {0xc30, 4, 0, 0}, {0xc44, 4, 1, 0}, {0xc4b, 4, 0, 0},
+    {0xc6a, 4, 1, 0}, {0xc71, 4, 0, 0}, {0xc78, 4, 0, 0}, {0xc83, 4, 0, 0}, {0xca5, 4, 0, 0}, {0xcb1, 4, 0, 0},
+    {0xcce, 4, 1, 0}, {0xcff, 4, 0, 0}, {0xd27, 4, 0, 1}, {0xd5f, 4, 0, 0}, {0xd6a, 4, 1, 0}, {0xd85, 4, 1, 0},
+    {0xdc0, 4, 1, 0}, {0xddb, 4, 0, 0}, {0xdef, 4, 0, 0}, {0xdf8, 1, 3, 0}, {0xe17, 4, 0, 0}, {0xe3d, 4, 1, 0},
+    {0xe4f, 4, 0, 0}, {0xe5b, 4, 1, 0}, {0xe6c, 4, 1, 0}, {0xe76, 4, 0, 0}, {0xe84, 4, 1, 0}, {0xe97, 4, 0, 0},
+    {0xed1, 4, 0, 0}, {0xf05, 4, 1, 0}, {0x10ab, 4, 0, 0}, {0x10b8, 4, 1, 0}, {0x10e5, 4, 1, 0}, {0x10eb, 4, 1, 0},
+    {0x10f1, 4, 1, 0},
+};
+inline constexpr FnSig kSig_GC_collectAggregated = {0x10f6u, 0x6ebf3f99af060278ull, kMasks_GC_collectAggregated, 193};
+inline constexpr Mask kMasks_NG_sbmUpload[] = {
+    {0x26, 4, 0, 0}, {0x32, 1, 3, 0}, {0x3d, 1, 3, 0}, {0x48, 4, 0, 0}, {0xfc, 1, 3, 0}, {0x108, 1, 3, 0},
+    {0x10c, 1, 3, 0}, {0x111, 1, 3, 0}, {0x115, 1, 3, 0},
+};
+inline constexpr FnSig kSig_NG_sbmUpload = {0x134u, 0xe636555632c9fef4ull, kMasks_NG_sbmUpload, 9};
+inline constexpr Mask kMasks_DX_sbMap[] = {
+    {0x6, 1, 3, 0}, {0x49, 1, 3, 0}, {0x50, 1, 3, 0}, {0x5c, 1, 3, 0}, {0x6a, 4, 0, 0}, {0x76, 4, 0, 0},
+    {0x7b, 4, 1, 0}, {0x82, 4, 0, 0}, {0x8e, 4, 0, 0}, {0x93, 4, 1, 0},
+};
+inline constexpr FnSig kSig_DX_sbMap = {0xa8u, 0x0eea71373f3cf347ull, kMasks_DX_sbMap, 10};
 
 enum DepId : uint16_t {
   VIS_getInstance = 0,
@@ -860,7 +957,46 @@ enum DepId : uint16_t {
   CB_elemObj8 = 278,
   GC_ctxViewProj = 279,
   GV_ctxViewProj = 280,
-  kDepCount = 281
+  SC_cullTaskVtbl0 = 281,
+  SC_cullTaskCall0 = 282,
+  SC_cullTaskVtbl1 = 283,
+  SC_cullTaskCall1 = 284,
+  SC_cullTaskVtbl2 = 285,
+  SC_cullTaskCall2 = 286,
+  SC_cullTaskVtbl3 = 287,
+  SC_cullTaskCall3 = 288,
+  SC_cullTaskVtbl4 = 289,
+  SC_cullTaskCall4 = 290,
+  SC_cullTaskVtbl5 = 291,
+  SC_cullTaskCall5 = 292,
+  SC_cullTaskVtbl6 = 293,
+  SC_cullTaskCall6 = 294,
+  SC_cullTaskGroup = 295,
+  SC_chunkTaskVtbl0 = 296,
+  SC_chunkTaskVtbl1 = 297,
+  SC_chunkThunk0 = 298,
+  SC_chunkThunk1 = 299,
+  SC_chunk = 300,
+  SC_chunkLauncher = 301,
+  SC_chunkInlineCall = 302,
+  ED_threadPoolVtbl = 303,
+  ED_poolTryRun = 304,
+  GC_collectAggregated = 305,
+  GC_aggTryRunCall = 306,
+  GC_aggTryRunSlot = 307,
+  NG_sbmUpload = 308,
+  NG_uploadPageUsed = 309,
+  NG_uploadPageData = 310,
+  NG_uploadPageGpuBuf = 311,
+  NG_uploadPageStride = 312,
+  NG_uploadUpdateSlot = 313,
+  DX_sbMap = 314,
+  DX_sbUsage = 315,
+  DX_sbRenderer = 316,
+  DX_sbD3dBuffer = 317,
+  DX_rendererContext = 318,
+  DX_sbUnmap = 319,
+  kDepCount = 320
 };
 inline constexpr Use kUses[] = {
     {VIS_instanceStaticGetter, 0x21, 4, 0, 8, 0, 0},
@@ -1100,6 +1236,32 @@ inline constexpr Use kUses[] = {
     {GV_mvpBuilder1, 0x5c5, 4, 0, 0, -1, 2},
     {GV_mvpBuilder2, 0xdd, 4, 0, 0, -1, 2},
     {GV_mvpBuilder3, 0x28d, 4, 0, 0, -1, 2},
+    {SC_cullTaskCall0, 0xaa, 1, 0, 0, -1, 1},
+    {SC_cullTaskCall0, 0x11e, 1, 0, 0, -1, 1},
+    {SC_cullTaskCall1, 0xaa, 1, 0, 0, -1, 1},
+    {SC_cullTaskCall1, 0x11e, 1, 0, 0, -1, 1},
+    {SC_cullTaskCall2, 0xaa, 1, 0, 0, -1, 1},
+    {SC_cullTaskCall2, 0x11e, 1, 0, 0, -1, 1},
+    {SC_cullTaskCall3, 0xaa, 1, 0, 0, -1, 1},
+    {SC_cullTaskCall3, 0x11e, 1, 0, 0, -1, 1},
+    {SC_cullTaskCall4, 0xaa, 1, 0, 0, -1, 1},
+    {SC_cullTaskCall4, 0x11e, 1, 0, 0, -1, 1},
+    {SC_cullTaskCall5, 0xaa, 1, 0, 0, -1, 1},
+    {SC_cullTaskCall5, 0x11e, 1, 0, 0, -1, 1},
+    {SC_cullTaskCall6, 0xaa, 1, 0, 0, -1, 1},
+    {SC_cullTaskCall6, 0x11e, 1, 0, 0, -1, 1},
+    {GC_aggTryRunCall, 0x2, 1, 0, 0, -1, 1},
+    {NG_sbmUpload, 0x108, 1, 0, 0, -1, 1},
+    {NG_sbmUpload, 0x32, 1, 0, 0, -1, 1},
+    {NG_sbmUpload, 0x10c, 1, 0, 0, -1, 1},
+    {NG_sbmUpload, 0x3d, 1, 0, 0, -1, 1},
+    {NG_sbmUpload, 0xfc, 1, 0, 0, -1, 1},
+    {NG_sbmUpload, 0x115, 1, 0, 0, -1, 3},
+    {NG_sbmUpload, 0x111, 1, 0, 0, -1, 1},
+    {DX_sbMap, 0x6, 1, 0, 0, -1, 1},
+    {DX_sbMap, 0x49, 1, 0, 0, -1, 1},
+    {DX_sbMap, 0x50, 1, 0, 0, -1, 1},
+    {DX_sbMap, 0x5c, 1, 0, 0, -1, 1},
 };
 inline constexpr uint32_t kAllowed_NG_texHandles[] = {0x240u, 0x248u};
 inline constexpr uint32_t kAllowed_NG_texCount[] = {0x2d8u, 0x2e0u};
@@ -1393,6 +1555,45 @@ inline constexpr Dep kDeps[] = {
     FieldFrom("cockpit.element.obj8", 9, 231, 1, nullptr, 0, 0, 0x60u),
     FieldFrom("graphics.context.viewProj", 1, 232, 1, nullptr, 0, 0, 0x1b4u),
     FieldFrom("gv.context.viewProj", 10, 233, 4, nullptr, 0, 0, 0x1b4u),
+    VtableByRtti("scene.cullTask0.vtable", 6, ".?AV?$_Func_impl_no_alloc@V<lambda_1>@?L@???$collectSceneObjectsInFrustum2@$0A@@?$forEachCollection@$06@?$SceneBase@UObjectCollections@DCSSceneCollections@@ULightCollections@2@@Graphics@@SAXAEBV34@QEBUCollectionInfo@render@@AEBU?$array@UUniqueClippingVolumeMapAligned@?$SceneBase@UObjectCollections@DCSSceneCollections@@ULightCollections@2@@Graphics@@$06@ed@@AEAUClippingVolume@6@QEAV?$vector@UCollectionData@?$SceneBase@UObjectCollections@DCSSceneCollections@@ULightCollections@2@@Graphics@@V?$allocator@UCollectionData@?$SceneBase@UObjectCollections@DCSSceneCollections@@ULightCollections@2@@Graphics@@@ed@@@8@PEAUCollectSceneObjectsContext@34@@Z@X$$V@std@@", 0x0, 6, 0, 0x2af68u),
+    FunctionBySlot("scene.cullTask0.doCall", 6, SC_cullTaskVtbl0, 2, kSig_SC_cullTaskCall0, kWrite, 0x1b4a0u),
+    VtableByRtti("scene.cullTask1.vtable", 6, ".?AV?$_Func_impl_no_alloc@V<lambda_1>@?L@???$collectSceneObjectsInFrustum2@$00@?$forEachCollection@$06@?$SceneBase@UObjectCollections@DCSSceneCollections@@ULightCollections@2@@Graphics@@SAXAEBV34@QEBUCollectionInfo@render@@AEBU?$array@UUniqueClippingVolumeMapAligned@?$SceneBase@UObjectCollections@DCSSceneCollections@@ULightCollections@2@@Graphics@@$06@ed@@AEAUClippingVolume@6@QEAV?$vector@UCollectionData@?$SceneBase@UObjectCollections@DCSSceneCollections@@ULightCollections@2@@Graphics@@V?$allocator@UCollectionData@?$SceneBase@UObjectCollections@DCSSceneCollections@@ULightCollections@2@@Graphics@@@ed@@@8@PEAUCollectSceneObjectsContext@34@@Z@X$$V@std@@", 0x0, 6, 0, 0x2b050u),
+    FunctionBySlot("scene.cullTask1.doCall", 6, SC_cullTaskVtbl1, 2, kSig_SC_cullTaskCall1, kWrite, 0x1a930u),
+    VtableByRtti("scene.cullTask2.vtable", 6, ".?AV?$_Func_impl_no_alloc@V<lambda_1>@?L@???$collectSceneObjectsInFrustum2@$01@?$forEachCollection@$06@?$SceneBase@UObjectCollections@DCSSceneCollections@@ULightCollections@2@@Graphics@@SAXAEBV34@QEBUCollectionInfo@render@@AEBU?$array@UUniqueClippingVolumeMapAligned@?$SceneBase@UObjectCollections@DCSSceneCollections@@ULightCollections@2@@Graphics@@$06@ed@@AEAUClippingVolume@6@QEAV?$vector@UCollectionData@?$SceneBase@UObjectCollections@DCSSceneCollections@@ULightCollections@2@@Graphics@@V?$allocator@UCollectionData@?$SceneBase@UObjectCollections@DCSSceneCollections@@ULightCollections@2@@Graphics@@@ed@@@8@PEAUCollectSceneObjectsContext@34@@Z@X$$V@std@@", 0x0, 6, 0, 0x2b118u),
+    FunctionBySlot("scene.cullTask2.doCall", 6, SC_cullTaskVtbl2, 2, kSig_SC_cullTaskCall2, kWrite, 0x1aad0u),
+    VtableByRtti("scene.cullTask3.vtable", 6, ".?AV?$_Func_impl_no_alloc@V<lambda_1>@?L@???$collectSceneObjectsInFrustum2@$02@?$forEachCollection@$06@?$SceneBase@UObjectCollections@DCSSceneCollections@@ULightCollections@2@@Graphics@@SAXAEBV34@QEBUCollectionInfo@render@@AEBU?$array@UUniqueClippingVolumeMapAligned@?$SceneBase@UObjectCollections@DCSSceneCollections@@ULightCollections@2@@Graphics@@$06@ed@@AEAUClippingVolume@6@QEAV?$vector@UCollectionData@?$SceneBase@UObjectCollections@DCSSceneCollections@@ULightCollections@2@@Graphics@@V?$allocator@UCollectionData@?$SceneBase@UObjectCollections@DCSSceneCollections@@ULightCollections@2@@Graphics@@@ed@@@8@PEAUCollectSceneObjectsContext@34@@Z@X$$V@std@@", 0x0, 6, 0, 0x2b198u),
+    FunctionBySlot("scene.cullTask3.doCall", 6, SC_cullTaskVtbl3, 2, kSig_SC_cullTaskCall3, kWrite, 0x1ac70u),
+    VtableByRtti("scene.cullTask4.vtable", 6, ".?AV?$_Func_impl_no_alloc@V<lambda_1>@?L@???$collectSceneObjectsInFrustum2@$03@?$forEachCollection@$06@?$SceneBase@UObjectCollections@DCSSceneCollections@@ULightCollections@2@@Graphics@@SAXAEBV34@QEBUCollectionInfo@render@@AEBU?$array@UUniqueClippingVolumeMapAligned@?$SceneBase@UObjectCollections@DCSSceneCollections@@ULightCollections@2@@Graphics@@$06@ed@@AEAUClippingVolume@6@QEAV?$vector@UCollectionData@?$SceneBase@UObjectCollections@DCSSceneCollections@@ULightCollections@2@@Graphics@@V?$allocator@UCollectionData@?$SceneBase@UObjectCollections@DCSSceneCollections@@ULightCollections@2@@Graphics@@@ed@@@8@PEAUCollectSceneObjectsContext@34@@Z@X$$V@std@@", 0x0, 6, 0, 0x2b2e8u),
+    FunctionBySlot("scene.cullTask4.doCall", 6, SC_cullTaskVtbl4, 2, kSig_SC_cullTaskCall4, kWrite, 0x1ae10u),
+    VtableByRtti("scene.cullTask5.vtable", 6, ".?AV?$_Func_impl_no_alloc@V<lambda_1>@?L@???$collectSceneObjectsInFrustum2@$04@?$forEachCollection@$06@?$SceneBase@UObjectCollections@DCSSceneCollections@@ULightCollections@2@@Graphics@@SAXAEBV34@QEBUCollectionInfo@render@@AEBU?$array@UUniqueClippingVolumeMapAligned@?$SceneBase@UObjectCollections@DCSSceneCollections@@ULightCollections@2@@Graphics@@$06@ed@@AEAUClippingVolume@6@QEAV?$vector@UCollectionData@?$SceneBase@UObjectCollections@DCSSceneCollections@@ULightCollections@2@@Graphics@@V?$allocator@UCollectionData@?$SceneBase@UObjectCollections@DCSSceneCollections@@ULightCollections@2@@Graphics@@@ed@@@8@PEAUCollectSceneObjectsContext@34@@Z@X$$V@std@@", 0x0, 6, 0, 0x2b418u),
+    FunctionBySlot("scene.cullTask5.doCall", 6, SC_cullTaskVtbl5, 2, kSig_SC_cullTaskCall5, kWrite, 0x1afb0u),
+    VtableByRtti("scene.cullTask6.vtable", 6, ".?AV?$_Func_impl_no_alloc@V<lambda_1>@?L@???$collectSceneObjectsInFrustum2@$05@?$forEachCollection@$06@?$SceneBase@UObjectCollections@DCSSceneCollections@@ULightCollections@2@@Graphics@@SAXAEBV34@QEBUCollectionInfo@render@@AEBU?$array@UUniqueClippingVolumeMapAligned@?$SceneBase@UObjectCollections@DCSSceneCollections@@ULightCollections@2@@Graphics@@$06@ed@@AEAUClippingVolume@6@QEAV?$vector@UCollectionData@?$SceneBase@UObjectCollections@DCSSceneCollections@@ULightCollections@2@@Graphics@@V?$allocator@UCollectionData@?$SceneBase@UObjectCollections@DCSSceneCollections@@ULightCollections@2@@Graphics@@@ed@@@8@PEAUCollectSceneObjectsContext@34@@Z@X$$V@std@@", 0x0, 6, 0, 0x2b488u),
+    FunctionBySlot("scene.cullTask6.doCall", 6, SC_cullTaskVtbl6, 2, kSig_SC_cullTaskCall6, kWrite, 0x1b150u),
+    FieldFrom("scene.cullTask.group", 6, 237, 14, nullptr, 0, 0, 0x10u),
+    VtableByRtti("scene.chunkTask0.vtable", 6, ".?AV?$_Func_impl_no_alloc@V<lambda_1>@?1???R<lambda_3>@?CJ@??collectSceneObjectsRenderables@?$SceneBase@UObjectCollections@DCSSceneCollections@@ULightCollections@2@@Graphics@@MEBAXIQEBUCollectionInfo@render@@QEAV?$vector@PEAUISceneRenderable@render@@V?$allocator@PEAUISceneRenderable@render@@@ed@@@ed@@PEAVTaskQueue@9@I@Z@QEBA@IIII@Z@X$$V@std@@", 0x0, 6, 0, 0x2acc0u),
+    VtableByRtti("scene.chunkTask1.vtable", 6, ".?AV?$_Func_impl_no_alloc@V?$_Fake_no_copy_callable_adapter@AEAV<lambda_1>@?1???R<lambda_3>@?CJ@??collectSceneObjectsRenderables@?$SceneBase@UObjectCollections@DCSSceneCollections@@ULightCollections@2@@Graphics@@MEBAXIQEBUCollectionInfo@render@@QEAV?$vector@PEAUISceneRenderable@render@@V?$allocator@PEAUISceneRenderable@render@@@ed@@@ed@@PEAVTaskQueue@9@I@Z@QEBA@IIII@Z@@std@@X$$V@std@@", 0x0, 6, 0, 0x2b1d0u),
+    FunctionBySlot("scene.chunkTask0.doCall", 6, SC_chunkTaskVtbl0, 2, FnSig{}, 0, 0x1a4c0u),
+    FunctionBySlot("scene.chunkTask1.doCall", 6, SC_chunkTaskVtbl1, 2, FnSig{}, 0, 0x1a4c0u),
+    FunctionByCall("scene.chunk", 6, SC_chunkThunk0, 0x4, kSig_SC_chunk, kWrite, 0x17400u),
+    FunctionByCall("scene.chunkLauncher", 6, SC_collectLayout, 0x903, kSig_SC_chunkLauncher, 0, 0x102e0u),
+    CallSiteIn("scene.chunkLauncher.inlineCall", 6, SC_chunkLauncher, "48 8D 4D ?? E8 ?? ?? ?? ?? 4C 8D 15", 4, SC_chunk, 4, kWrite, 1, 0x10547u),
+    VtableByRtti("ed.threadPool.vtable", 7, ".?AVThreadPool@ed@@", 0x0, 11, 0, 0x19f3e8u),
+    FunctionBySlot("ed.threadPool.tryRunOne", 7, ED_threadPoolVtbl, 8, kSig_ED_poolTryRun, kWrite, 0x4c190u),
+    FunctionByExport("gc.collectRenderablesAggregated", 1, "?collectRenderablesAggregated@SceneAggregator@Graphics@@YAXIQEAUCollectionRequest@12@PEAVTaskQueue@ed@@_NPEAUCollectRenderablesResult@SceneStatistics@@@Z", kSig_GC_collectAggregated, 0, 0xbcc50u),
+    CallSiteIn("gc.collectRenderablesAggregated.tryRunCall", 1, GC_collectAggregated, "49 8B 04 24 48 8D 15 ?? ?? ?? ?? 49 8B CC FF 50 ?? F3 90 F3 90", 14, kNoDep, 0, 0, 1, 0xbda46u),
+    FieldFrom("gc.collectRenderablesAggregated.tryRunSlot", 1, 251, 1, nullptr, 0, 0, 0x40u),
+    FunctionBySlot("ng.structBufferManager.upload", 4, NG_sbmVtbl, 8, kSig_NG_sbmUpload, kWrite, 0xbdb0u),
+    FieldFrom("ng.upload.page.used", 4, 252, 2, nullptr, 0, 0, 0x14u),
+    FieldFrom("ng.upload.page.data", 4, 254, 1, nullptr, 0, 0, 0x18u),
+    FieldFrom("ng.upload.page.gpuBuffer", 4, 255, 2, nullptr, 0, 0, 0x20u),
+    FieldFrom("ng.upload.page.stride", 4, 257, 1, nullptr, 0, 0, 0x30u),
+    FieldFrom("ng.upload.updateSlot", 4, 258, 1, nullptr, 0, 0, 0x10u),
+    FunctionBySlot("dx.structuredBuffer.map", 2, DX_structuredBufferVtbl, 3, kSig_DX_sbMap, 0, 0x321e0u),
+    FieldFrom("dx.structuredBuffer.usage", 2, 259, 1, nullptr, 0, 0, 0x44u),
+    FieldFrom("dx.structuredBuffer.renderer", 2, 260, 1, nullptr, 0, 0, 0x10u),
+    FieldFrom("dx.structuredBuffer.d3dBuffer", 2, 261, 1, nullptr, 0, 0, 0x20u),
+    FieldFrom("dx.renderer.immediateContext", 2, 262, 1, nullptr, 0, 0, 0x30u),
+    FunctionBySlot("dx.structuredBuffer.unmap", 2, DX_structuredBufferVtbl, 4, FnSig{}, 0, 0x5270u),
 };
 static_assert(sizeof(kDeps) / sizeof(kDeps[0]) == kDepCount, "one kDeps row per DepId");
 
@@ -1445,7 +1646,11 @@ enum LeverId : uint16_t {
   kLeverLogicWait = 45,
   kLeverSceneLayout = 46,
   kLeverOverlayCpu = 47,
-  kLeverCount = 48
+  kLeverTaskTiming = 48,
+  kLeverJoinTailCount = 49,
+  kLeverDirectUploadCount = 50,
+  kLeverDirectUpload = 51,
+  kLeverCount = 52
 };
 inline constexpr uint16_t kLeverDeps_CockpitMaskXr[] = {VIS_getInstance, VIS_instanceStaticGetter, VIS_instanceStatic, VIS_xr_all, VIS_dispatchField, VIS_xr_endFrame};
 inline constexpr uint16_t kLeverDeps_ContentTimeXr[] = {VIS_getInstance, VIS_instanceStaticGetter, VIS_instanceStatic, VIS_xr_all, VIS_dispatchField, VIS_xr_locateViews};
@@ -1495,6 +1700,10 @@ inline constexpr uint16_t kLeverDeps_WaterMerge[] = {VIS_wmParser, VIS_wmAdd, VI
 inline constexpr uint16_t kLeverDeps_LogicWait[] = {VIS_pacerWait, VIS_pacerWaitCaller, VIS_pacerWaitCall, VIS_pacerStatic};
 inline constexpr uint16_t kLeverDeps_SceneLayout[] = {SC_groupFrustum, SC_calcDistMax, SC_collectLayout, SC_ciCopy, SC_modifyDistMax, SC_volAssign, SC_exclAssign, SC_blockCopy, SC_volFromPlanes, SC_planeBuilder, SC_volCtor, SC_ciStride, SC_ciShadingModel, SC_ciViewportTag, SC_ciAuxCallback, SC_ciClipVolume, SC_volDistanceMax, SC_outVectorStride, SC_ciContextAt, SC_ciContextBytes, SC_ciAuxFunction, SC_fnImpl, SC_planeBlockSize, SC_exclPtr, SC_planeCount, SC_planeExtraCount, SC_planeStride, SC_planeExtraAt, SC_planeMax, SC_builderBase, SC_builderD, SC_builderMaskP, SC_builderMaskN, SC_exclSize, SC_exclCap, SC_exclInline, SC_exclInlineCap};
 inline constexpr uint16_t kLeverDeps_OverlayCpu[] = {CB_handlerVtbl, CB_replay, CB_compVtbl, CB_compVtblRef, CB_compFilter, CB_range, CB_recordLoop, CB_imp_render, CB_renderCall, CB_imp_roCtor, CB_roCtorCall, CB_imp_getCtx, CB_getCtxCall, CB_imp_roDtor, CB_roDtorCall, CB_recorder, VIS_ovlFilterVtbl, VIS_ovlFilter, GC_getCurrentContext, GC_currentContext, GC_currentContextExport, GC_updateBuffers, GV_mvpBuilder0, GV_getCtx0, GV_ctxImportRef, GV_mvpBuilder1, GV_getCtx1, GV_mvpBuilder2, GV_getCtx2, GV_mvpBuilder3, GV_getCtx3, GV_ctxImport, CB_hViews, CB_hViewsEnd, CB_hComposite, CB_fnImpl, CB_recSize, CB_hRecs, CB_recC8, CB_recC9, CB_recFromRo, CB_frameLea, CB_frameSize, CB_roAt, CB_roRec, CB_roObj8, CB_roObj0, CB_elemObj0, CB_elemObj8, GC_ctxViewProj, GV_ctxViewProj};
+inline constexpr uint16_t kLeverDeps_TaskTiming[] = {SC_cullTaskVtbl0, SC_cullTaskCall0, SC_cullTaskVtbl1, SC_cullTaskCall1, SC_cullTaskVtbl2, SC_cullTaskCall2, SC_cullTaskVtbl3, SC_cullTaskCall3, SC_cullTaskVtbl4, SC_cullTaskCall4, SC_cullTaskVtbl5, SC_cullTaskCall5, SC_cullTaskVtbl6, SC_cullTaskCall6, SC_cullTaskGroup};
+inline constexpr uint16_t kLeverDeps_JoinTailCount[] = {SC_chunkTaskVtbl0, SC_chunkTaskVtbl1, SC_chunkThunk0, SC_chunkThunk1, SC_chunk, SC_chunkLauncher, SC_chunkInlineCall, ED_threadPoolVtbl, ED_poolTryRun, GC_collectAggregated, GC_aggTryRunCall, GC_aggTryRunSlot};
+inline constexpr uint16_t kLeverDeps_DirectUploadCount[] = {NG_sbmVtbl, NG_sbmUpload, NG_uploadPageUsed, NG_uploadPageData, NG_uploadPageGpuBuf, NG_uploadPageStride, NG_uploadUpdateSlot, DX_structuredBufferVtbl, DX_sbMap, DX_sbUsage, DX_sbRenderer, DX_sbD3dBuffer, DX_rendererContext, DX_rendererVtbl};
+inline constexpr uint16_t kLeverDeps_DirectUpload[] = {NG_sbmVtbl, NG_sbmUpload, NG_uploadPageUsed, NG_uploadPageData, NG_uploadPageGpuBuf, NG_uploadPageStride, NG_uploadUpdateSlot, DX_structuredBufferVtbl, DX_sbMap, DX_sbUsage, DX_sbRenderer, DX_sbD3dBuffer, DX_rendererContext, DX_rendererVtbl, DX_sbUnmap, DX_structuredBufferUpdate};
 inline constexpr Lever kLevers[] = {
     {"cockpit mask xrEndFrame", kLeverDeps_CockpitMaskXr, 6},
     {"cockpit mask xrLocateViews", kLeverDeps_ContentTimeXr, 6},
@@ -1544,6 +1753,10 @@ inline constexpr Lever kLevers[] = {
     {"logic wait", kLeverDeps_LogicWait, 4},
     {"scene layout (CollectionInfo, ClippingVolume)", kLeverDeps_SceneLayout, 37},
     {"cockpit overlay camera (record replay)", kLeverDeps_OverlayCpu, 51},
+    {"task timing (culling tasks)", kLeverDeps_TaskTiming, 15},
+    {"join tail counter", kLeverDeps_JoinTailCount, 12},
+    {"direct upload counters", kLeverDeps_DirectUploadCount, 14},
+    {"direct upload", kLeverDeps_DirectUpload, 16},
 };
 
 // edterrainGraphics41's zone check: hard ranges of the analysed builds, and anchors found by content.
@@ -1584,6 +1797,9 @@ inline constexpr uint8_t kLeaf_DX_dummySlot4[] = {0x33, 0xc0, 0xc3};
 // DX11Shader's code shadow instancing re-implements: each range's offset in its function.
 inline constexpr uint32_t kShaderCtorFieldStores = 0x133;  // in DX_shaderCtor
 inline constexpr uint8_t kLeaf_VIS_ovlFilter[] = {0x8b, 0x41, 0x08, 0x41, 0x0f, 0xb6, 0x10, 0x0f, 0xa3, 0xd0, 0x0f, 0x92, 0xc0, 0xc3};
+inline constexpr uint8_t kLeaf_SC_chunkThunk0[] = {0x48, 0x83, 0xc1, 0x08, 0xe9};
+inline constexpr uint8_t kLeaf_SC_chunkThunk1[] = {0x48, 0x83, 0xc1, 0x08, 0xe9};
+inline constexpr uint8_t kLeaf_DX_sbUnmap[] = {0x48, 0x8b, 0x41, 0x10, 0x45, 0x33, 0xc0, 0x48, 0x8b, 0x51, 0x20, 0x48, 0x8b, 0x48, 0x30, 0x48, 0x8b, 0x01, 0x48, 0xff, 0x60, 0x78};
 // F9 water merge: TerrainParser add's switch table, relative to the function (ImageRelIs).
 inline constexpr uint64_t kImageRelHash_VIS_wmParser = 0x4731140c9022a020ull;
 // F9 water merge: the sample add's stock prologue (the bytes its detour relocates; masked in its hash).
@@ -1596,9 +1812,12 @@ inline constexpr LeafBytes kLeaves[] = {
     {DX_innerSlot4, kLeaf_DX_innerSlot4, static_cast<uint8_t>(sizeof(kLeaf_DX_innerSlot4))},
     {DX_dummySlot4, kLeaf_DX_dummySlot4, static_cast<uint8_t>(sizeof(kLeaf_DX_dummySlot4))},
     {VIS_ovlFilter, kLeaf_VIS_ovlFilter, static_cast<uint8_t>(sizeof(kLeaf_VIS_ovlFilter))},
+    {SC_chunkThunk0, kLeaf_SC_chunkThunk0, static_cast<uint8_t>(sizeof(kLeaf_SC_chunkThunk0))},
+    {SC_chunkThunk1, kLeaf_SC_chunkThunk1, static_cast<uint8_t>(sizeof(kLeaf_SC_chunkThunk1))},
+    {DX_sbUnmap, kLeaf_DX_sbUnmap, static_cast<uint8_t>(sizeof(kLeaf_DX_sbUnmap))},
     {kNoDep, nullptr, 0},
 };
-constexpr uint64_t kVersion = 0x4203011b1d678174ull;
+constexpr uint64_t kVersion = 0xb8a48f1d370b82d2ull;
 inline constexpr Manifest kManifest = {kModules, kModuleCount, kDeps, kDepCount, kUses,
                                        static_cast<uint16_t>(sizeof(kUses) / sizeof(kUses[0])), kLevers,
                                        kLeverCount, kForbids, 1, kVersion};

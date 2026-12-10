@@ -47,16 +47,12 @@
 namespace directupload {
 
 constexpr int kUploadSlot = 8;
-constexpr uint32_t kUploadRva = 0xbdb0;   // StructBufferManager slot 8 (per-frame upload)
-constexpr uint32_t kUploadCallRva = 0xbeb5;
-// mov r9d,[rbx+0x14] (used); mov r8,[rbx+0x18] (data); xor edx,edx; call [rax+0x10] (update) [V]
-const uint8_t kUploadCall[13] = {0x44, 0x8b, 0x4b, 0x14, 0x4c, 0x8b, 0x43, 0x18, 0x33, 0xd2, 0xff, 0x50, 0x10};
-const uint8_t kUploadPrologue[14] = {0x48, 0x89, 0x5c, 0x24, 0x10, 0x48, 0x89, 0x6c, 0x24, 0x18, 0x56, 0x57, 0x41, 0x56};
-constexpr uint32_t kMapRva = 0x321e0;     // DX11StructuredBuffer vt[3]: Map, mode 1 = WRITE_DISCARD [V]
-constexpr uint32_t kUnmapRva = 0x5270;    // vt[4]: Unmap on [[this+0x10]+0x30] [V]
-constexpr uint32_t kUpdateRva = 0x32290;  // vt[2]
-constexpr size_t kSbD3dBuffer = 0x20;     // ID3D11Buffer* [V dx11backend 0x3222d]
-constexpr size_t kSbUsage = 0x44;         // 3 = dynamic [V 0x322a8]
+// Update-robust S7a: StructBufferManager's upload (slot 8), DX11StructuredBuffer's update / Map / Unmap (slots 2-4)
+// and the layout values below are found and learnt by content (ducount::ResolveIn, lever DirectUpload): the upload's
+// Page reads (used, data, GPU buffer, stride) and its update call, Map's usage / renderer / D3D buffer / context.
+// The constants are the analysed build's: a build whose code learns other values refuses.
+constexpr size_t kSbD3dBuffer = ducount::kSbD3dBuffer;  // ID3D11Buffer* (learnt: ducount::ResolveIn)
+constexpr size_t kSbUsage = ducount::kSbUsage;          // 3 = dynamic (learnt: ducount::ResolveIn)
 constexpr int32_t kDynamic = 3;
 constexpr uint32_t kSentMapped = 0x7FA5A5A5;  // NaN patterns: never a matrix or position value
 constexpr uint32_t kSentHeap = 0x7FB4B4B4;
@@ -573,18 +569,19 @@ bool Install() {
     Log("direct upload: the model allocator's Page layout differs from the analysed one; skipped");
     return false;
   }
-  auto** mvt = reinterpret_cast<void**>(ng + allocslab::kVtableRva);
+  ducount::Resolved res;
+  if (const char* why = ducount::Resolve(ng, dx, true, &res)) {
+    g_state = -1;
+    Log("direct upload: %s; skipped", why);
+    return false;
+  }
+  auto** mvt = reinterpret_cast<void**>(ng + res.sbmVt);
   void** uslot = &mvt[kUploadSlot];
-  if (SlotOriginal(uslot) == ng + kUploadRva && *uslot != ng + kUploadRva) return false;  // counters phase: retried
+  if (SlotOriginal(uslot) == ng + res.upload && *uslot != ng + res.upload) return false;  // counters phase: retried
   g_state = -1;
-  uint8_t pro[14], call[13];
-  auto** sbvt = reinterpret_cast<void**>(dx + parupload::kVtableRva);
-  if (SlotOriginal(uslot) != ng + kUploadRva || !allocslab::ReadBytes(ng + kUploadRva, pro, 14) ||
-      memcmp(pro, kUploadPrologue, 14) != 0 || !allocslab::ReadBytes(ng + kUploadCallRva, call, 13) ||
-      memcmp(call, kUploadCall, 13) != 0 || !allocslab::RttiIs(dx, sbvt, ".?AVDX11StructuredBuffer@RenderAPI@@") ||
-      SlotOriginal(&sbvt[2]) != dx + kUpdateRva || SlotOriginal(&sbvt[3]) != dx + kMapRva ||
-      SlotOriginal(&sbvt[4]) != dx + kUnmapRva) {
-    Log("direct upload: NGModel.dll or dx11backend.dll does not match this build; skipped");
+  auto** sbvt = reinterpret_cast<void**>(dx + res.sbVt);
+  if (SlotOriginal(uslot) != ng + res.upload) {
+    Log("direct upload: StructBufferManager slot 8 is not the verified upload; skipped");
     return false;
   }
   if (!parupload::Install()) {
@@ -592,10 +589,11 @@ bool Install() {
     return false;
   }
   g_sbVtbl = sbvt;
-  g_origUpload = reinterpret_cast<UploadFn>(ng + kUploadRva);
+  g_origUpload = reinterpret_cast<UploadFn>(ng + res.upload);
   allocslab::g_duReset.store(&OnReset, std::memory_order_release);
   parupload::g_pre.store(&Bypass, std::memory_order_release);
-  if (!HookSlot(uslot, reinterpret_cast<void*>(&HookUpload), nullptr)) {
+  resolve::ledger::Register(res.uploadSlot);
+  if (!resolve::ledger::HookSlot(res.uploadSlot, reinterpret_cast<void*>(&HookUpload), nullptr)) {
     parupload::g_pre = nullptr;
     allocslab::g_duReset = nullptr;
     Log("direct upload: could not patch StructBufferManager slot 8");
