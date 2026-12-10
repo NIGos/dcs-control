@@ -513,7 +513,11 @@ public sealed partial class Updates
 /// <param name="SupportOff">The pilot chose never to see the Ko-fi note again.</param>
 /// <param name="SkippedVersion">The version the pilot went back from (<see cref="Rollback"/>): the check at start does not
 /// offer it again; newer ones are offered, and Check now shows it.</param>
-public sealed record AppSettings(bool CheckForUpdates = true, string? LastSeenVersion = null, DateTimeOffset? SupportDue = null, bool SupportOff = false, string? SkippedVersion = null);
+/// <param name="Notices">Show notices from the DCS Control project on Home (<see cref="DcsVr.Core.Notices"/>); on by default. Off,
+/// the feed is never asked for.</param>
+/// <param name="DismissedNotices">The ids of the notices the pilot closed: they do not show again.</param>
+public sealed record AppSettings(bool CheckForUpdates = true, string? LastSeenVersion = null, DateTimeOffset? SupportDue = null, bool SupportOff = false, string? SkippedVersion = null,
+    bool Notices = true, IReadOnlyList<string>? DismissedNotices = null);
 
 /// <summary>The app's own settings (state root\settings.json), apart from profiles. Read leniently: a missing or unreadable
 /// file, or keys a later version added, give the defaults for what is missing.</summary>
@@ -537,7 +541,10 @@ public sealed class AppSettingsStore(string stateRoot)
                 root.TryGetProperty("lastSeenVersion", out var seen) && seen.ValueKind == JsonValueKind.String ? seen.GetString() : null,
                 root.TryGetProperty("supportDue", out var due) && due.ValueKind == JsonValueKind.String && due.TryGetDateTimeOffset(out var when) ? when : null,
                 root.TryGetProperty("supportOff", out var off) && off.ValueKind == JsonValueKind.True,
-                root.TryGetProperty("skippedVersion", out var skipped) && skipped.ValueKind == JsonValueKind.String ? skipped.GetString() : null);
+                root.TryGetProperty("skippedVersion", out var skipped) && skipped.ValueKind == JsonValueKind.String ? skipped.GetString() : null,
+                !root.TryGetProperty("notices", out var notices) || notices.ValueKind != JsonValueKind.False,
+                root.TryGetProperty("dismissedNotices", out var dismissed) && dismissed.ValueKind == JsonValueKind.Array
+                    ? [.. dismissed.EnumerateArray().Where(d => d.ValueKind == JsonValueKind.String).Select(d => d.GetString()!)] : null);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException) { return null; }
     }

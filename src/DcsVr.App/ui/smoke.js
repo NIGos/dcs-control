@@ -272,7 +272,35 @@ window.runWebSmoke = async function() {
       check('Home\'s side column: What\'s new, the video, help and a tip; the support card only when its note is due, never with the banner; a hidden card stays hidden until Show hidden cards'+' ('+before+' / '+withSupport+')',before === 'news,video,help,tip' && withSupport === 'support,news,video,help,tip' && bannerHidden && support.includes('Patreon') && support.includes('Ko-fi') && support.includes("Don't show again") && hiddenNews === 'support,video,help,tip' && remembered && back === withSupport && ids() === before && !ui.supportPrompt
         && side.querySelector('.home-video img').getAttribute('src') === 'video-thumb.svg' && $('homeCard-news').textContent.includes('Fixture notes') && $('homeCard-help').textContent.includes('Report a problem') && $('homeCard-help').textContent.includes('User manual')
         && bullets.join('|') === 'One|Changed: Two|Fixed: Three|Fixed: Four'); }
-    edit('fpsLimit','MatchRefresh'); edit('headsetRefreshHz',90); edit('frameGen','Nvidia');
+    // The project's notices (a signed fixture feed; none in the documentation views) and the DCS build line on Home.
+    { await ui.loadNotices(); const box = $('homeNotices'), ids = () => [...box.querySelectorAll('.home-notice')].map(s => s.id.replace('notice-','')).join();
+      if (window.offlineFixture?.notices === false) check('Notices: none without a feed', ids() === '' && box.hidden && ui.notices?.enabled === true);
+      else {
+        const first = ids(), info = $('notice-fixture-info'), important = $('notice-fixture-important'), hostile = $('notice-fixture-hostile');
+        check('Notices: the signed feed shows the notices for this version, important first; old-version and ended ones stay out; markup stays text and a link outside the project is dropped ('+first+')',
+          first === 'fixture-important,fixture-info,fixture-hostile' && !important.querySelector('[data-notice-dismiss]') && info.querySelector('[data-notice-dismiss]') && info.querySelector('[data-notice-open]')
+          && info.querySelector('p').textContent === 'A short note.\nSecond line.' && !hostile.querySelector('img') && hostile.querySelectorAll('b').length === 1 && hostile.textContent.includes('<img') && hostile.textContent.includes('Markup <b>stays</b> text') && !hostile.querySelector('[data-notice-open]') && !window.noticeInjected);
+        info.querySelector('[data-notice-dismiss]').click(); await until(() => !$('notice-fixture-info'));
+        const closed = ids(); await ui.loadNotices(); const reloaded = ids();
+        let refused = false; try { await ui.request('noticesDismiss',{notice:'fixture-important'}); } catch { refused = true; }
+        $('noticesAuto').click(); await until(() => ui.notices && !ui.notices.enabled); const off = box.hidden && ids() === '' && !$('noticesAuto').checked;
+        $('noticesAuto').click(); await until(() => ui.notices?.enabled && ids() !== '');
+        check('Notices: a closed notice stays closed, an important one cannot be closed, and the setting hides them all ('+closed+')',
+          closed === 'fixture-important,fixture-hostile' && reloaded === closed && refused && off && ids() === closed && $('noticesAuto').checked);
+      }
+      const saved = ui.notices, parts = ['Sharp HUD is <b>off</b>.','Faster distant trees is off.','Faster asset decompression is off: not checked on this DCS version.'];
+      check('Home\'s DCS build line: none when the logs show nothing to say', $('compatBanner').hidden && !saved.compat);
+      ui.notices = {...saved, compat:{kind:'refused', build:'2.9.34.40000', short:'2.9.34', count:3, text:'DCS 2.9.34 detected. 3 engine optimizations could not find their code and are off; everything else works.', parts}};
+      const shown = !$('compatBanner').hidden && $('compatText').textContent.startsWith('DCS 2.9.34 detected. 3 engine') && $('compatText').title === 'DCS 2.9.34.40000' && $('compatParts').hidden;
+      $('compatDetails').click();
+      const details = !$('compatParts').hidden && $('compatParts').querySelectorAll('li').length === 4 && $('compatParts').textContent.includes('Sharp HUD is <b>off</b>.') && !$('compatParts').querySelector('b') && $('compatParts').querySelector('[data-open-page=engine]') && $('compatDetails').getAttribute('aria-expanded') === 'true';
+      $('compatDetails').click();
+      ui.notices = {...saved, compat:{kind:'unchecked', build:'2.9.34.40000', short:'2.9.34', count:0, text:'DCS 2.9.34 has not been checked with this version of DCS Control yet.', parts:[]}};
+      const unchecked = !$('compatBanner').hidden && $('compatDetails').hidden && !$('compatUpdates').hidden && $('compatBanner').classList.contains('unchecked');
+      $('compatHide').click(); const hid = $('compatBanner').hidden;
+      ui.notices = {...saved, compat:{kind:'unchecked', build:'2.9.35.1', short:'2.9.35', count:0, text:'DCS 2.9.35 has not been checked with this version of DCS Control yet.', parts:[]}}; const nextBuild = !$('compatBanner').hidden;
+      localStorage.removeItem('compatHidden'); ui.notices = saved;
+      check('Home\'s DCS build line: how many optimizations stayed off with what (as text), the line before a first flight on a new build, hidden with one click until the build changes', shown && details && unchecked && hid && nextBuild && $('compatBanner').hidden); }    edit('fpsLimit','MatchRefresh'); edit('headsetRefreshHz',90); edit('frameGen','Nvidia');
     check('OFXR matching mode with frames only when needed lets DCS render up to 90 FPS at 90 Hz',$('cadenceMetrics').textContent.includes('90 FPS'));
     edit('frameGenAdaptiveCadence',false);
     check('OFXR matching mode shows 45 rendered FPS for 90 Hz',$('cadenceMetrics').textContent.includes('45 FPS') && $('cadenceMetrics').textContent.includes('Up to 90 FPS'));

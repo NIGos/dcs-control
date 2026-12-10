@@ -343,6 +343,29 @@ internal static class WebVerification
         return (new Updates(stateRoot, handler, publicKeyPem: key.ExportSubjectPublicKeyInfoPem(), downloadRoot: Path.Combine(root, "update-downloads")), notesPath, next, handler);
     }
 
+    /// <summary>The project's notices as the app fetches them, served without network and signed with a throwaway key that
+    /// replaces the release key for this run only: an info notice with a link, an important one for this version, a
+    /// warning for an old version and an ended notice (neither may show), and one whose body is markup and whose link
+    /// leaves the project (shown as text, without the link). The documentation views get no notices (404).</summary>
+    private static (Notices Notices, UpdateFixtureHandler Handler) NoticesFixture(string stateRoot, bool serve)
+    {
+        using var key = System.Security.Cryptography.ECDsa.Create(System.Security.Cryptography.ECCurve.NamedCurves.nistP256);
+        var current = ReleaseVersion.Parse(ProductInfo.Version)!.Short;
+        var feed = System.Text.Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new
+        {
+            schema = 1,
+            notices = new object[] {
+                new { id = "fixture-info", severity = "info", title = "Fixture notice", body = "A short note.\nSecond line.", link = "https://github.com/NIGos/dcs-control/releases" },
+                new { id = "fixture-old-app", severity = "warning", title = "Only for old versions", body = "Must not show.", filters = new { app = new { max = "0.1.0" } } },
+                new { id = "fixture-ended", severity = "info", title = "Ended", body = "Must not show.", end = "2020-01-01T00:00:00Z" },
+                new { id = "fixture-important", severity = "important", title = "Fixture important notice", body = "Stays while it matches.", filters = new { app = new { min = current, max = current } } },
+                new { id = "fixture-hostile", severity = "info", title = "Markup <b>stays</b> text", body = "<img src=x onerror=\"window.noticeInjected=true\">", link = "https://example.invalid/" } },
+            verifiedDcsBuilds = new[] { new { app = new { min = current, max = current }, builds = new[] { "2.9.32.30490" } } }
+        }));
+        var signature = System.Text.Encoding.ASCII.GetBytes(Convert.ToBase64String(key.SignData(feed, System.Security.Cryptography.HashAlgorithmName.SHA256, System.Security.Cryptography.DSASignatureFormat.IeeeP1363FixedFieldConcatenation)));
+        var handler = new UpdateFixtureHandler(serve ? new Dictionary<string, byte[]> { [Notices.FeedUrl] = feed, [Notices.SignatureUrl] = signature } : new Dictionary<string, byte[]>(), "none");
+        return (new Notices(stateRoot, handler, publicKeyPem: key.ExportSubjectPublicKeyInfoPem()), handler);
+    }
     /// <summary>Close-ups for a UI text review at 1320 × 920, 100 %: for each entry of the JSON list
     /// ([{name, prepare, target}]) the script <c>prepare</c> runs on the profile (ui is window.dcsUi), then the page holding
     /// the element <c>target</c> is shown with every fold around it open and the element in the middle of the view.
@@ -435,6 +458,7 @@ internal static class WebVerification
         NvidiaSettings.DlssPresetForDcs = () => null;
         LaunchSafety.SteamRunning = () => true; // the fixture is the Steam edition; the build machine's Steam does not matter
         var update = UpdateFixture(Path.Combine(fixture, "updates"), service.StateRoot);
+        var noticeFixture = NoticesFixture(service.StateRoot, serve: demoRoot is null);
         // What a setup ended mid-way leaves in %TEMP%, in a folder of this fixture: the first update check removes it.
         var setupTemp = Path.Combine(fixture, "setup-temp"); var staleSetup = Path.Combine(setupTemp, "DcsControl-Setup-1-1");
         Directory.CreateDirectory(staleSetup); File.WriteAllText(Path.Combine(staleSetup, "package.zip"), "left by a setup that was ended");
@@ -450,7 +474,7 @@ internal static class WebVerification
             manual = "https://github.com/NIGos/dcs-control/blob/main/docs/USER_GUIDE.md", releases = "https://github.com/NIGos/dcs-control/releases",
             video = new { title = "From install to first flight", length = "5:12", url = "https://www.youtube.com/watch?v=example", thumbnail = "video-thumb.svg" },
             tips = new[] { "Ctrl+K finds any setting.", "Presets keep whole setups: one for day, one for night, one for a heavy mission." } }));
-        var bridge = new WebBridge(service,capture: (_,_) => inventory,offline:true,flightSources:(_,_) => flight with { DcsLog = Path.Combine(logs, "dcs.log") },updates:update.Updates,releaseNotesPath:update.NotesPath,setupTemp:setupTemp,hrtfConverter:new FixtureHrtfConverter(),linksPath:links);
+        var bridge = new WebBridge(service,capture: (_,_) => inventory,offline:true,flightSources:(_,_) => flight with { DcsLog = Path.Combine(logs, "dcs.log") },updates:update.Updates,releaseNotesPath:update.NotesPath,setupTemp:setupTemp,hrtfConverter:new FixtureHrtfConverter(),linksPath:links,notices:noticeFixture.Notices);
         using var source = new HwndSource(new HwndSourceParameters("DCS Control offline web verification") { Width = 1320, Height = 920, WindowStyle = unchecked((int)0x80000000), PositionX = -32000, PositionY = -32000 });
         var env = await CoreWebView2Environment.CreateAsync(null,Path.Combine(fixture,"browser"),new CoreWebView2EnvironmentOptions(WebHost.BrowserArguments + " --disable-background-networking --disable-component-update --no-first-run --disable-renderer-backgrounding --disable-background-timer-throttling --disable-features=CalculateNativeWinOcclusion"));
         Log("Environment ready");
@@ -466,7 +490,7 @@ internal static class WebVerification
             // A signed x64 DLL that is not NVIDIA's, named like the runtime: it must never become the saved copy.
             var invalidRuntime = Path.Combine(fixture,"not-nvidia/nvngx_dlssnr.dll"); Directory.CreateDirectory(Path.GetDirectoryName(invalidRuntime)!);
             File.Copy(Path.Combine(AppContext.BaseDirectory,"WebView2Loader.dll"),invalidRuntime,true);
-            await core.AddScriptToExecuteOnDocumentCreatedAsync("window.offlineFixture="+JsonSerializer.Serialize(new { neuralRuntimePath = neural, invalidRuntimePath = invalidRuntime, pimaxMode = fine ? "Fine" : "Quick", updateVersion = update.Version, sofaPath = Path.Combine(sofa, "My ears.sofa"), sofaRejected = Path.Combine(sofa, "broken.sofa") })+";");
+            await core.AddScriptToExecuteOnDocumentCreatedAsync("window.offlineFixture="+JsonSerializer.Serialize(new { neuralRuntimePath = neural, invalidRuntimePath = invalidRuntime, pimaxMode = fine ? "Fine" : "Quick", updateVersion = update.Version, notices = demoRoot is null, sofaPath = Path.Combine(sofa, "My ears.sofa"), sofaRejected = Path.Combine(sofa, "broken.sofa") })+";");
             Log("Controller ready");
             core.NavigationStarting += (_,e) => Log("Navigation: "+e.Uri+" cancelled="+e.Cancel);
             core.ProcessFailed += (_,e) => Log("Process failed: "+e.ProcessFailedKind+" "+e.Reason);
@@ -497,6 +521,9 @@ internal static class WebVerification
                 throw new IOException("The update download did not end with only the verified setup: " + string.Join(", ", downloads));
             if (update.Handler.Requests.Any(r => !r.StartsWith("https://api.github.com/", StringComparison.Ordinal) && !r.StartsWith("https://github.com/NIGos/dcs-control/releases/download/", StringComparison.Ordinal)))
                 throw new IOException("The update asked another address: " + string.Join(", ", update.Handler.Requests));
+            // The notices: the feed and its signature, nothing else, and only once (the next check is 6 hours later).
+            if (noticeFixture.Handler.Requests.Any(r => r != Notices.FeedUrl && r != Notices.SignatureUrl) || noticeFixture.Handler.Requests.Count(r => r == Notices.FeedUrl) != 1)
+                throw new IOException("The notices asked another address, or more than once: " + string.Join(", ", noticeFixture.Handler.Requests));
             if (new AppSettingsStore(service.StateRoot).Load().LastSeenVersion != ProductInfo.Version) throw new IOException("What's new was not recorded as seen.");
             // The neutral demo layout alone keeps the regular renders (release previews); DCSVR_SMOKE_DOC_VIEWS=1 makes the
             // documentation screenshots instead.

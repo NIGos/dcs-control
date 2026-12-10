@@ -1191,3 +1191,22 @@ nav::-webkit-scrollbar{width:0;height:0}
 .support-note{margin:8px 2px 0;font-size:11px;color:var(--faint)}
 .rail-support.open{background:var(--accent-dim);color:var(--accent-hi)}
 .rail-support.open svg{stroke:var(--accent);fill:var(--accent)}
+/* The DCS build line and the project's notices on Home (renderNotices). */
+.compat-banner{border-left-color:var(--accent)}
+.compat-banner .update-dot{background:var(--accent)}
+.compat-banner.unchecked{border-left-color:var(--line-strong)}
+.compat-banner.unchecked .update-dot{background:var(--muted)}
+.compat-banner #compatText{flex:1 1 auto;min-width:0}
+.compat-banner [hidden]{display:none}
+.compat-parts{flex:1 0 100%;margin:2px 0 0;padding:0 0 0 20px;font-size:12.5px;color:var(--soft)}
+.compat-parts li{margin:2px 0}
+.compat-parts .compat-open{list-style:none;margin-left:-14px;margin-top:6px}
+.compat-status{flex:1 0 100%;margin:0;padding-left:20px;font-size:12.5px;color:var(--muted)}
+.home-notices{display:grid;gap:8px;margin:0 0 12px}
+.home-notices[hidden]{display:none}
+.home-notice{position:relative;padding:10px 34px 11px 16px;border:1px solid var(--line);border-left:3px solid var(--cyan);border-radius:var(--radius);background:var(--s0);font-size:13px}
+.home-notice.warning{border-left-color:var(--warn,var(--accent))}
+.home-notice.important{border-left-color:var(--red)}
+.home-notice b{display:block;color:var(--text)}
+.home-notice p{margin:3px 0 0;white-space:pre-line;font-size:12.5px;line-height:1.45;color:var(--soft)}
+.home-notice .home-card-links{margin-top:6px}

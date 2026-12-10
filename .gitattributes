@@ -14,3 +14,6 @@ src/DcsVr.Core/KnownComponents.txt text eol=lf merge=union
 src/DcsVr.App/ui/** text eol=lf
 # Binaural HRTF data (native/binaural): binary, never converted.
 *.dcshrtf binary
+# The project's notices are signed byte for byte (scripts/sign-notices.ps1) and served from GitHub as committed: never converted.
+docs/notices/notices.json -text
+docs/notices/notices.json.sig -text

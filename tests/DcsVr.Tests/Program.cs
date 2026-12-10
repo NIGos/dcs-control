@@ -72,6 +72,8 @@ DcsVr.Tests.SettingsMatrixTests.Register(Test, Require, Skip, workspace, root);
 DcsVr.Tests.SharedHelperTests.Register(Test, Require, root);
 // The pre-flight video memory line on Home: thresholds, who is named, the restart note (VramCensusTests.cs).
 DcsVr.Tests.VramCensusTests.Register(Test, Require);
+// The project's signed notices and the DCS build line on Home (NoticesTests.cs).
+DcsVr.Tests.NoticesTests.Register(Test, Require, root, workspace);
 void Throws<T>(Action action) where T : Exception { try { action(); } catch (T) { return; } throw new Exception("Expected " + typeof(T).Name); }
 string DeferredOfxr = Path.Combine(workspace, "artifacts/native/ofxr-djules75/XR_APILAYER_XRFrameBridge_diagnostic.dll");
 string Make(string relative, string text) { var path = PathPolicy.UnderRoot(root, relative); AtomicFile.WriteText(path, text); return path; }
