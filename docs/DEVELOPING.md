@@ -189,6 +189,30 @@ that dot-source `quiet-lock.ps1` find it with `DCSC_QUIET_LOCK_SCRIPT`.
 - Every branch parked with unmerged work gets a row in [PARKED.md](PARKED.md): head, what it holds, last verdict,
   what it needs. Remove the row when the branch is merged or deleted.
 
+## Notices
+
+The app reads `docs/notices/notices.json` and its signature `notices.json.sig` from the `main` branch on
+raw.githubusercontent.com, at start and every 6 hours (30 minutes after a failure), with a plain GET: no user agent,
+version or cookie (`src/DcsVr.Core/Notices.cs`). A feed whose signature does not verify with the release key is
+dropped and logged once; the last verified copy stays in `%LOCALAPPDATA%\DcsControl\notices`. Hosting it on `main`
+rather than as a release asset means a notice needs no release, every change is in git history, and older versions
+read the same address (GitHub's `releases/latest` skips pre-releases, and every release is one).
+
+To publish a notice:
+
+1. Edit `docs/notices/notices.json` on `main` (UTF-8, no BOM). Each notice: `id` (lower case, never reused),
+   `severity` (`info`, `warning` or `important`; an important one cannot be closed while it matches), `title`, `body`
+   (plain text), optional `link` (only `https://github.com/NIGos/dcs-control/...`), optional `start` / `end` (ISO
+   dates, UTC) and `filters`: `app` and `dcs` as `{"min": ..., "max": ...}` (inclusive; a DCS bound with fewer parts
+   covers its builds, `"2.9.33"` takes in `2.9.33.31054`), `routes` (`pimax`, `steamvr`, `virtualdesktop`,
+   `desktop`) and `features` (`engine`, `cpuOpt`, `frameGeneration`, `dlss5`, `quadViews`, `depthBoost`,
+   `pupilShift`, `audio`, `cpuBoost`; any of them). `verifiedDcsBuilds` lists, per app version range, the DCS builds
+   checked with it: Home's "has not been checked yet" line stays away for them.
+2. `pwsh -File scripts/sign-notices.ps1` checks the file with the app's rules and writes `notices.json.sig` (the
+   release key, as `sign-release.ps1`); `-CheckOnly` checks without signing.
+3. Commit both files together and push `main`. `.gitattributes` keeps them byte for byte; a feed edited after signing
+   is dropped by every app until it is signed again. To withdraw a notice, remove it (or set `end`) and sign again.
+
 ## Parked features
 
 - **Three views** (DcsQvCull `[Views] ThreeViews=1`, `native/quadviews/dcsvr_threeviews.h`, Quad Views patch 0020):

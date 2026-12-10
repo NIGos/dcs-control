@@ -11,7 +11,7 @@
 - [New in 0.7.5](#new-in-075), [New in 0.7.4](#new-in-074), [New in 0.7.3](#new-in-073), [New in 0.7.2](#new-in-072), [New in 0.7.1](#new-in-071) and [New in 0.7](#new-in-07)
 - [What the app does](#what-the-app-does)
 - [Requirements](#requirements)
-- [Install](#install) and [Updates](#updates)
+- [Install](#install), [Updates](#updates) and [DCS versions and notices](#dcs-versions-and-notices)
 - [First run](#first-run): [Read settings from this PC](#read-settings-from-this-pc), [Guided setup](#guided-setup), [The window](#the-window), [Optimizations only](#optimizations-only-any-other-headset-or-no-vr), [Quest 3 through Virtual Desktop](#quest-3-through-virtual-desktop)
 - [The pages](#the-pages), in the order of the left rail:
   [Home](#home),
@@ -187,6 +187,13 @@ On the **Help & support** page, under **Updates**, **Check for updates when DCS 
 
 **What's new** after an update: the first start of a new version shows its release notes once. Click the version number at the bottom of the left rail (or **What's new in this version** on the Help & support page) to see them again.
 
+### DCS versions and notices
+
+DCS updates often change the code some engine optimizations patch. Each of them checks the DCS build first and turns itself off when it does not recognise it; DCS then runs as usual. After a flight, **Home** says what happened on your DCS version, from the logs only, for example: **DCS 2.9.34 detected. 3 engine optimizations could not find their code and are off; everything else works.** **Details** lists them, **Check for updates** asks GitHub for a newer DCS Control. When everything found its code there is no line.
+
+Before the first flight on a DCS version that is new on your PC, one line says **DCS *version* has not been checked with this version of DCS Control yet**, unless the project's notices list it as checked. × hides the line until something changes.
+
+**Notices** are short notes from the project, such as a DCS update that needs a new version. They appear on **Home** as cards; × closes one for good (an **important** notice stays while it applies). DCS Control reads them from GitHub at start and every 6 hours with a plain request: nothing about your PC is sent. They are signed with the release key, and a list that does not match the signature is ignored. Without internet the last list read is used. **Show notices on Home** on the Help & support page, under **Updates**, turns them off; it is on by default.
 ## First run
 
 Pick **how you fly** in the top bar: **Pimax** (Pimax Play), **Sboys** (SteamVR with the Sboys driver), **Quest 3 VD** (a Quest 3 through Virtual Desktop) or **Optimizations only** (a monitor, or any other headset with its own software). **Read settings from this PC** or **Guided setup** can choose it for you and fill in the rest. Not sure what to turn on? The **[Feature guide](#feature-guide)** page explains every feature in a few lines.
@@ -255,6 +262,7 @@ The pages in the order of the left rail. Each card shows its main settings; the 
 - **Last flight**: below, after DCS has run (see the next section).
 - **The side column** (under the rest in a narrow window): **What's new** in this version, a **video**, **Help** (Report a problem makes a diagnostic package; the user manual; Stock DCS) and a tip. Hide a card with its ×; **Show hidden cards** brings them back. About once a month a **Support** card appears there too (**Don't show again** keeps it away). While DCS runs the side column is folded away.
 - When an update is out, a line at the top offers **What's new** and **Update** (see [Updates](#updates)).
+- **Your DCS version**, one line at the top when there is something to say (see [DCS versions and notices](#dcs-versions-and-notices)).
 
 #### Last flight
 

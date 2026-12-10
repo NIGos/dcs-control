@@ -2211,7 +2211,7 @@ async function pollDcs() {
     $('statusDot').classList.remove('error'); statusByMode = true;
     if (state.inventory) state.inventory.dcsRunning = dcsRunning;
     if (state.readiness?.checks) state.readiness.checks = state.readiness.checks.filter(c => c.id !== 'closed');
-    sendChangedSoon(true); renderOriginals(); updateWorkflow(); renderDashboard(); renderInventory(); renderChecks(); loadFlight(dcsRunning ? 0 : 3000); } } catch { }
+    sendChangedSoon(true); renderOriginals(); updateWorkflow(); renderDashboard(); renderInventory(); renderChecks(); loadFlight(dcsRunning ? 0 : 3000); loadNotices(); } } catch { }
 }
 setInterval(pollDcs, 4000);
 // Back from the taskbar: what happened to DCS meanwhile is shown at once, not at the next turn of the timer. The Engine,
@@ -3007,7 +3007,51 @@ function toggleSupportMenu(open) {
   menu.hidden = !open; $('railSupport').setAttribute('aria-expanded', String(open)); $('railSupport').classList.toggle('open', open);
   if (open) menu.querySelector('[data-link]:not([hidden])')?.focus();
 }
-function initializeUpdates() {
+// ---- Notices from the project and the DCS build line on Home ---------------------------------------------------------
+// The app reads the signed feed (at most every 6 hours) and the logs of the last DCS start; the page only shows what it
+// answers. A notice's link is opened by the app from its own copy of the feed, never from an address on the page.
+let notices = null, compatPartsOpen = false;
+const compatKey = c => c ? [c.kind, c.build, c.count].join(':') : '';
+async function loadNotices() { try { notices = await request('notices'); } catch { } renderNotices(); }
+function renderNotices() {
+  const n = notices, c = n?.compat;
+  let hidden = null; try { hidden = localStorage.getItem('compatHidden'); } catch { }
+  $('compatBanner').hidden = !c || hidden === compatKey(c);
+  $('compatBanner').classList.toggle('unchecked', c?.kind === 'unchecked');
+  if (c) {
+    $('compatText').textContent = c.text; $('compatText').title = 'DCS ' + c.build;
+    const parts = c.parts ?? [], open = compatPartsOpen && parts.length > 0;
+    $('compatDetails').hidden = $('compatSep').hidden = !parts.length;
+    $('compatDetails').setAttribute('aria-expanded', String(open)); $('compatDetails').textContent = open ? 'Hide details' : 'Details';
+    $('compatParts').innerHTML = parts.map(p => `<li>${escape(p)}</li>`).join('') + '<li class="compat-open"><button type="button" class="link-button" data-open-page="engine">Engine Optimizations ›</button></li>';
+    $('compatParts').hidden = !open;
+  }
+  const list = n?.enabled ? n.notices ?? [] : [];
+  $('homeNotices').innerHTML = list.map(x => `<section class="home-notice ${escape(x.severity)}" id="notice-${escape(x.id)}" aria-label="${escape(x.title)}">${x.dismissible ? `<button type="button" class="icon-button home-card-close" data-notice-dismiss="${escape(x.id)}" aria-label="Close" title="Close">×</button>` : ''}<b>${escape(x.title)}</b>${x.body ? `<p>${escape(x.body)}</p>` : ''}${x.link ? `<div class="home-card-links"><button type="button" class="link-button" data-notice-open="${escape(x.id)}" title="Opens GitHub in your browser">Read more ›</button></div>` : ''}</section>`).join('');
+  $('homeNotices').hidden = !list.length;
+  $('noticesAuto').checked = n ? Boolean(n.enabled) : true;
+}
+function initializeNotices() {
+  $('compatDetails').addEventListener('click', () => { compatPartsOpen = !compatPartsOpen; renderNotices(); });
+  $('compatHide').addEventListener('click', () => { try { localStorage.setItem('compatHidden', compatKey(notices?.compat)); } catch { } renderNotices(); });
+  $('compatUpdates').addEventListener('click', async () => {
+    const status = $('compatStatus'); status.hidden = false; status.textContent = 'Checking GitHub…';
+    await checkUpdates(true);
+    status.textContent = updates?.update ? `DCS Control ${updates.update.short} is available.` : updates?.error || `You have the latest version (${shortVersion(updates?.current)}).`;
+  });
+  $('noticesAuto').addEventListener('change', async e => {
+    try { notices = await request('noticesSettings', {on: e.target.checked}); } catch (error) { showError(error); }
+    renderNotices();
+  });
+  document.addEventListener('click', e => {
+    const close = e.target.closest('[data-notice-dismiss]');
+    if (close) { request('noticesDismiss', {notice: close.dataset.noticeDismiss}).then(r => { notices = r; renderNotices(); }).catch(showError); return; }
+    const open = e.target.closest('[data-notice-open]');
+    if (open) request('noticesOpen', {notice: open.dataset.noticeOpen}).catch(showError);
+  });
+  // The app asks GitHub at most every 6 hours (30 minutes after a failure); the page only asks the app.
+  setInterval(loadNotices, 30 * 60 * 1000);
+}function initializeUpdates() {
   $('appVersionButton').addEventListener('click',() => showWhatsNew(false));
   $('whatsNewOpen').addEventListener('click',() => showWhatsNew(false));
   $('whatsNewClose').addEventListener('click',() => $('whatsNewDialog').close());
@@ -3074,9 +3118,9 @@ async function initialize() {
   $('searchOpen').addEventListener('click',openSearch); $('searchClose').addEventListener('click',() => $('searchDialog').close()); $('searchInput').addEventListener('input',renderSearch); $('searchInput').addEventListener('keydown',e => { if (e.key === 'Enter') { e.preventDefault(); revealSetting(searchResults[0]); } });
   $('refreshFlight').addEventListener('click',() => loadFlight(0));
   $('flightDetails').addEventListener('click',() => { const open = $('flightBody').hidden; $('flightBody').hidden = !open; $('flightDetails').setAttribute('aria-expanded',String(open)); $('flightDetails').textContent = open ? 'Hide details' : 'Details'; });
-  initializeUpdates(); initializeTour();
+  initializeUpdates(); initializeNotices(); initializeTour();
   document.addEventListener('keydown',e => { if (e.ctrlKey && (e.code === 'KeyK' || e.key.toLowerCase() === 'k')) { e.preventDefault(); if (!$('searchDialog').open) openSearch(); } if (!e.ctrlKey || e.altKey) return; const digit = /^Digit([0-9])$/.exec(e.code)?.[1] ?? (/^[0-9]$/.test(e.key) ? e.key : null); const key = e.shiftKey ? (e.code === 'KeyC' || e.key.toLowerCase() === 'c' ? 'C' : null) : digit; const target = key === null ? null : Object.keys(PAGE_KEYS).find(id => PAGE_KEYS[id].at(-1) === key && PAGE_KEYS[id].includes('Shift') === e.shiftKey); if (!target) return; e.preventDefault(); if (!$('nav-'+target).hidden) navigate(target); });
-  try { sync(await request('ready')); loadFlight(); loadHomeSide(); window.uiReady = true; showWhatsNew(true).then(shown => { if (shown) return; if (!window.offlineFixture && !tourSeen(false)) openTour(); else if (!window.offlineFixture) showSupport(); }); checkUpdates(false); }
+  try { sync(await request('ready')); loadFlight(); loadHomeSide(); loadNotices(); window.uiReady = true; showWhatsNew(true).then(shown => { if (shown) return; if (!window.offlineFixture && !tourSeen(false)) openTour(); else if (!window.offlineFixture) showSupport(); }); checkUpdates(false); }
   catch(e) { showError(e); }
 }
 initialize();
@@ -3087,7 +3131,7 @@ function adoptDraft(next) {
   showProfile(); change(); boostChanged();
 }
 // Test hooks exercise the same controls and command bridge; the fixture host never starts DCS or opens dialogs.
-window.dcsUi = {renderHomeSide,renderSupportMenu,tipText,homeOutput,engineFacts,loadEngineFacts,engineRuns,renderFeatures,renderFlight,set flight(v){flight = v;},newsBullets,get homeLinks(){return homeLinks;},set homeLinks(v){homeLinks = v;},set supportPrompt(v){supportPrompt = v; renderHomeSide();},get supportPrompt(){return supportPrompt;},request,run,pollDcs,renderDashboard,setBusy,askDxgiFirst,askDxgiFresh,checkUpdates,installUpdate,goBack,renderUpdates,set updates(v){updates = v;},setUpdateChecks,notesFragment,get updates(){return updates;},saveRuntime,forgetRuntime,adoptDraft,launchState,checkItems,loadFlight,resetToApplied,parseKey,keyLabel,get flight(){return flight;},get savedDraft(){return savedDraftJson;},set hrtfFixture(v){hrtfFixture = v;},importHrtf,removeHrtf,refreshAudio,get audioStatus(){return audioStatus;},refreshWorkflow:() => { renderOriginals(); updateWorkflow(); renderDashboard(); },applyLive,get liveStatus(){return liveStatus;},runsWith,navigate,draft,sync,showProfile,invalidate:change,fields,withFeatures,featureState,featureNotes,featureSummary,deriveIdentity,FEATURES,ENGINE_PARTS,HIDE_PARTS,DLSS_PARTS,rereadPimax,refreshBoostPlan,renderBoostPlan,matchesApplied,effectiveFovea,revealSetting,get boostRequests(){return boostSequence;},get statusTimers(){return [engineTimer && 'engine',pupilTimer && 'pupil',audioTimer && 'audio'].filter(Boolean);},engineShaderRows:(w,c) => { engineWarmup = w; engineCache = c; return shaderRows(); },get profile(){return profile;},get plan(){return plan;},get invalid(){return invalid;},get state(){return state;}};
+window.dcsUi = {loadNotices,renderNotices,get notices(){return notices;},set notices(v){notices = v; renderNotices();},renderHomeSide,renderSupportMenu,tipText,homeOutput,engineFacts,loadEngineFacts,engineRuns,renderFeatures,renderFlight,set flight(v){flight = v;},newsBullets,get homeLinks(){return homeLinks;},set homeLinks(v){homeLinks = v;},set supportPrompt(v){supportPrompt = v; renderHomeSide();},get supportPrompt(){return supportPrompt;},request,run,pollDcs,renderDashboard,setBusy,askDxgiFirst,askDxgiFresh,checkUpdates,installUpdate,goBack,renderUpdates,set updates(v){updates = v;},setUpdateChecks,notesFragment,get updates(){return updates;},saveRuntime,forgetRuntime,adoptDraft,launchState,checkItems,loadFlight,resetToApplied,parseKey,keyLabel,get flight(){return flight;},get savedDraft(){return savedDraftJson;},set hrtfFixture(v){hrtfFixture = v;},importHrtf,removeHrtf,refreshAudio,get audioStatus(){return audioStatus;},refreshWorkflow:() => { renderOriginals(); updateWorkflow(); renderDashboard(); },applyLive,get liveStatus(){return liveStatus;},runsWith,navigate,draft,sync,showProfile,invalidate:change,fields,withFeatures,featureState,featureNotes,featureSummary,deriveIdentity,FEATURES,ENGINE_PARTS,HIDE_PARTS,DLSS_PARTS,rereadPimax,refreshBoostPlan,renderBoostPlan,matchesApplied,effectiveFovea,revealSetting,get boostRequests(){return boostSequence;},get statusTimers(){return [engineTimer && 'engine',pupilTimer && 'pupil',audioTimer && 'audio'].filter(Boolean);},engineShaderRows:(w,c) => { engineWarmup = w; engineCache = c; return shaderRows(); },get profile(){return profile;},get plan(){return plan;},get invalid(){return invalid;},get state(){return state;}};
 // More / Less: shows or hides a setting's (or a card's) detail text; every page load starts with it folded.
 document.addEventListener('click', e => {
   const b = e.target.closest('.more-toggle'); if (!b) return; const detail = $(b.getAttribute('aria-controls')); if (!detail) return;
