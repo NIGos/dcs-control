@@ -189,7 +189,10 @@ def head_pattern(im, sig, minimum=24):
 # The manifest
 # ---------------------------------------------------------------------------------------------------------------
 
-MODULES = ["Visualizer.dll", "GraphicsCore.dll", "dx11backend.dll", "edterrainGraphics41.dll"]
+MODULES = ["Visualizer.dll", "GraphicsCore.dll", "dx11backend.dll", "edterrainGraphics41.dll", "NGModel.dll",
+           "metaShader.dll"]
+# Extra "constexpr" facts a stream emits after the shared ones (name, C++ type, value text).
+FACTS = []
 # OpenXR XrGeneratedDispatchTable indices the levers hook, with the trampoline each is reached through on the
 # analysed build (frame_start.h / frame_timeline.h / cockpit_mask.h / cockpit_time.h tables, now test oracles).
 XR_SLOTS = [("waitFrame", 33, 0x1E3FD0), ("beginFrame", 34, 0x1E2C1F), ("endFrame", 35, 0x1E324F),
@@ -207,7 +210,7 @@ ETG_ANCHORS = [("zoneDecoder", 0x61050), ("zoneWalk", 0x6E050), ("zoneVisitor", 
 
 def build(bin_dir):
     ims = {m: Image(os.path.join(bin_dir, m)) for m in MODULES}
-    vis, gc, dx, etg = (ims[m] for m in MODULES)
+    vis, gc, dx, etg = (ims[m] for m in MODULES[:4])
     deps, uses, levers, sigs = [], [], [], {}
 
     def dep(**kw):
@@ -335,7 +338,285 @@ def build(bin_dir):
     levers.append(("PeripheralLodScale", "peripheral LOD scale", [d_evt, d_plod]))
     forbid = dict(module=3, hard=ETG_HARD, anchors=[anchors[n] for n, _ in ETG_ANCHORS],
                   spanFrom=anchors["zoneWalk"], spanTo=anchors["zoneWalkLast"])
+    build_s1(ims, dep, deps, uses, levers, sigs, d_evt)  # update-robust S1: NGModel and its model-hook levers
     return ims, deps, uses, levers, sigs, forbid, n_all, slot
+
+# ---------------------------------------------------------------------------------------------------------------
+# Update-robust S1: NGModel.dll (ng_build.h's content-derived layout, the model hooks), the shadow caster counter's
+# DX11Shader slots, the metaShader binder counters, the instance-manager counter.
+# ---------------------------------------------------------------------------------------------------------------
+
+def sig_ext(im, fn, extract=()):
+    """im.sig with jump tables and extracted fields: a switch's `mov r32, [base + idx*4 + TABLE]` (TABLE an RVA inside
+    the function) masks TABLE and every 4-byte entry of the tables (image-relative case addresses: they move with the
+    code); the entries' offsets from the function's start are kept as a separate hash (rel) the payload checks.
+    extract: (offset, length) of the displacements a Field dependency reads (masked as kExtract)."""
+    if fn not in im.fns:
+        sys.exit("0x%x has no .pdata root" % fn)
+    end = im.fns[fn]
+    out, tables, code_end, last = [], [], end, fn
+    for ins in im.md.disasm(im.img[fn:end], fn):
+        if ins.address >= code_end:
+            break
+        last = ins.address + ins.size
+        for op in ins.operands:
+            if op.type != capstone.x86.X86_OP_MEM:
+                continue
+            m = op.mem
+            if m.base == capstone.x86.X86_REG_RIP and ins.disp_size == 4:
+                target = ins.address + ins.size + m.disp
+                if not fn <= target < end:
+                    out.append((ins.address + ins.disp_offset - fn, 4, K_RIP, ins.size - ins.disp_offset - 4))
+            elif m.base != 0 and m.index != 0 and m.scale == 4 and fn <= m.disp < end and ins.disp_size == 4:
+                out.append((ins.address + ins.disp_offset - fn, 4, K_JUMP, 0))
+                tables.append(m.disp)
+                code_end = min(code_end, m.disp)
+        if ins.group(capstone.CS_GRP_BRANCH_RELATIVE) and ins.imm_size == 4:
+            target = ins.operands[0].imm
+            if not fn <= target < end:
+                kind = K_CALL if ins.group(capstone.CS_GRP_CALL) else K_JUMP
+                out.append((ins.address + ins.imm_offset - fn, 4, kind, 0))
+    if last != code_end:
+        sys.exit("0x%x: decode stops at 0x%x, code ends 0x%x" % (fn, last, code_end))
+    rel = []
+    if tables:
+        t0 = min(tables)
+        if (end - t0) % 4:
+            sys.exit("0x%x: jump table 0x%x..0x%x is not whole entries" % (fn, t0, end))
+        h = FNV_BASIS
+        for at in range(t0, end, 4):
+            entry = struct.unpack_from("<I", im.img, at)[0]
+            if not fn <= entry < code_end:
+                sys.exit("0x%x: jump table entry at 0x%x -> 0x%x outside the code" % (fn, at, entry))
+            out.append((at - fn, 4, K_JUMP, 0))
+            for b in struct.pack("<I", entry - fn):
+                h = ((h ^ b) * FNV_PRIME) & 0xFFFFFFFFFFFFFFFF
+        rel = [(t0 - fn, (end - t0) // 4, h)]
+    for at, ln in extract:
+        if any(a < at + ln and at < a + l for a, l, _, _ in out):
+            sys.exit("0x%x: extracted field +0x%x overlaps a mask" % (fn, at))
+        out.append((at, ln, K_EXTRACT, 0))
+    out.sort()
+    buf = bytearray(im.img[fn:end])
+    for at, ln, _, _ in out:
+        buf[at:at + ln] = b"\0" * ln
+    return {"rva": fn, "len": end - fn, "hash": fnv(buf), "masks": out, "tables": rel}
+
+
+def insns(im, fn, end=None):
+    return list(im.md.disasm(im.img[fn:end or im.fns[fn]], fn))
+
+
+def rip_uses(im, fn, target):
+    """(offset, tail) of every RIP disp32 in fn's code that reaches target."""
+    out = []
+    for ins in insns(im, fn):
+        for op in ins.operands:
+            if op.type == capstone.x86.X86_OP_MEM and op.mem.base == capstone.x86.X86_REG_RIP and ins.disp_size == 4:
+                if ins.address + ins.size + op.mem.disp == target:
+                    out.append((ins.address + ins.disp_offset - fn, ins.size - ins.disp_offset - 4))
+    return out
+
+
+def call_at(im, fn, target):
+    """Offset of fn's (only) E8 / E9 rel32 to target."""
+    hits = [ins.address - fn for ins in insns(im, fn) if ins.bytes[0] in (0xE8, 0xE9) and ins.size == 5 and
+            im.rel32(ins.address) == target]
+    if len(hits) != 1:
+        sys.exit("0x%x: %d calls to 0x%x" % (fn, len(hits), target))
+    return hits[0]
+
+
+def leaf_bytes(im, rva):
+    """A leaf function without .pdata: its bytes through its first ret or indirect tail jump (no displacement to mask
+    in it)."""
+    for ins in insns(im, rva, rva + 0x40):
+        if ins.mnemonic == "ret" or (ins.mnemonic == "jmp" and ins.operands[0].type == capstone.x86.X86_OP_MEM):
+            return list(im.img[rva:ins.address + ins.size])
+        if any(op.type == capstone.x86.X86_OP_MEM and op.mem.base == capstone.x86.X86_REG_RIP for op in ins.operands) \
+                or ins.group(capstone.CS_GRP_BRANCH_RELATIVE):
+            sys.exit("leaf 0x%x has a relocatable operand" % rva)
+    sys.exit("leaf 0x%x: no ret" % rva)
+
+
+# Analysed RVAs (the installed 2.9.33 = 2.9.32 code; ng_build.h's 2.9.31 -> 2.9.32 map is the test oracle).
+NG_MAT_VT, NG_SR_VT, NG_SMR_VT, NG_LODS_VT, NG_GLASS_VT = 0x59300, 0x59820, 0x59838, 0x5A018, 0x590D8
+NG_ROUTE, NG_FLIR, NG_GLOBALS_EXPORT = 0x15E40, 0x57DF8, "?globals@model@@3PEAVGlobalsMT@1@EA"
+NG_IMPORTS = {"getTexture": "?getTexture@PropertiesSet@model@@QEBAAEBUTexture2dProperties@2@I@Z",
+              "valid": "?valid@Texture2dProperties@model@@QEBA_NXZ"}
+DX_SHADER_VT = 0xB43B8
+MS_VT = 0xD9CC8
+ETG_IM2_VT, ETG_IM2_SLOT, ETG_IM2_FN = 0x14F4F8, 19, 0x9FBF0
+
+
+def build_s1(ims, dep, built_deps, uses, levers, sigs, d_im2vt):
+    ng, dx, ms, etg = ims["NGModel.dll"], ims["dx11backend.dll"], ims["metaShader.dll"], ims["edterrainGraphics41.dll"]
+    M_NG, M_DX, M_MS = MODULES.index("NGModel.dll"), MODULES.index("dx11backend.dll"), MODULES.index("metaShader.dll")
+    M_ETG = MODULES.index("edterrainGraphics41.dll")
+
+    def vtable(im, module, enum, id_, rva):
+        name, col = im.col(rva)
+        return dep(id=id_, enum=enum, kind="VtableByRtti", module=module, rtti=name, colOffset=col,
+                   vtLen=im.vtable_len(rva), flags="0", hint=rva)
+
+    def slot_fn(im, module, enum, id_, d_vt, vt, slot, flags, extract=(), signed=True):
+        t = im.ptr_rva(vt + 8 * slot)
+        s = None
+        if signed:
+            sigs[enum] = sig_ext(im, t, extract)
+            s = enum
+        return dep(id=id_, enum=enum, kind="FunctionBySlot", module=module, parent=d_vt, at=slot, sig=s, flags=flags,
+                   hint=t), t
+
+    def field(module, enum, id_, use_list, allowed, hint):
+        first = len(uses)
+        uses.extend(use_list)
+        return dep(id=id_, enum=enum, kind="FieldFrom", module=module, useFirst=first, useCount=len(use_list),
+                   flags="0", hint=hint, allowed=allowed)
+
+    def glob(module, enum, id_, use_list, need, deny, hint):
+        first = len(uses)
+        uses.extend(use_list)
+        return dep(id=id_, enum=enum, kind="GlobalFrom", module=module, useFirst=first, useCount=len(use_list),
+                   secNeed=need, secNot=deny, size=8, flags="0", hint=hint)
+
+    def use(parent, at, width=4, tail=0):
+        return dict(parent=parent, at=at, width=width, tail=tail, addend=0, modrmAt=0, mod=0)
+
+    # ---- ModelMaterialMT: draw (vt[4]), drawShadow (vt[5]) with the texture fields it reads, submit, the
+    # structured-buffer slot helper drawShadow's copy re-implements.
+    d_mat = vtable(ng, M_NG, "NG_matVtbl", "ng.modelMaterialMT", NG_MAT_VT)
+    ds = ng.ptr_rva(NG_MAT_VT + 5 * 8)
+    tex, cnt = [], []
+    for ins in insns(ng, ds):
+        for op in ins.operands:
+            if op.type == capstone.x86.X86_OP_MEM and op.mem.base not in (0, capstone.x86.X86_REG_RIP):
+                if op.mem.disp in (0x240, 0x248) and op.mem.scale == 8:
+                    tex.append(ins.address + ins.disp_offset - ds)
+                elif op.mem.disp in (0x2D8, 0x2E0):
+                    cnt.append(ins.address + ins.disp_offset - ds)
+    if len(tex) != 1 or len(cnt) != 2:
+        sys.exit("drawShadow: texture fields %s / %s" % (tex, cnt))
+    d_ds, _ = slot_fn(ng, M_NG, "NG_drawShadow", "ng.drawShadow", d_mat, NG_MAT_VT, 5, "kWrite",
+                      extract=[(a, 4) for a in tex + cnt])
+    d_tex = field(M_NG, "NG_texHandles", "ng.material.textureHandles", [use(d_ds, a) for a in tex], [0x240, 0x248],
+                  struct.unpack_from("<I", ng.img, ds + tex[0])[0])
+    d_cnt = field(M_NG, "NG_texCount", "ng.material.textureCount", [use(d_ds, a) for a in cnt], [0x2D8, 0x2E0],
+                  struct.unpack_from("<I", ng.img, ds + cnt[0])[0])
+    last = insns(ng, ds)[-1]
+    if last.mnemonic != "jmp" or last.size != 5:
+        sys.exit("drawShadow does not end in its tail jump to the submit")
+    submit = ng.rel32(last.address)
+    sigs["NG_submit"] = sig_ext(ng, submit)
+    d_sub = dep(id="ng.submit", enum="NG_submit", kind="FunctionByCall", module=M_NG, parent=d_ds,
+                at=last.address - ds, sig="NG_submit", flags="0", hint=submit)
+    sb_call = [h for h in ng.count([0x48, 0x83, 0xC1, 0x78, 0xE8, None, None, None, None], ds, ng.fns[ds])]
+    if len(sb_call) != 1:
+        sys.exit("drawShadow: structured-buffer slot call %s" % sb_call)
+    leaf = ng.rel32(sb_call[0] + 4)
+    lb = leaf_bytes(ng, leaf)
+    if ng.count(lb) != [leaf]:
+        sys.exit("structured-buffer slot helper not unique")
+    d_leaf = dep(id="ng.sbSlotHelper", enum="NG_sbLeaf", kind="CallSiteIn", module=M_NG, parent=-1, pattern=pat_text(lb),
+                 patOffset=0, callee=-1, calleeAt=0, flags="0", minCount=1, hint=leaf)
+    d_sbc = dep(id="ng.drawShadow.sbSlotCall", enum="NG_sbCall", kind="CallSiteIn", module=M_NG, parent=d_ds,
+                pattern="48 83 C1 78 E8 ?? ?? ?? ??", patOffset=4, callee=d_leaf, calleeAt=4, flags="0", minCount=1,
+                hint=sb_call[0] + 4)
+    # Globals and the two ModelDesc imports drawShadow calls through: the RIP targets of its own instructions (and of
+    # draw's and SceneRenderable vt[1]'s for globals); every use must agree.
+    exp = {e.name.decode(): e.address for e in ng.pe.DIRECTORY_ENTRY_EXPORT.symbols if e.name}
+    g_rva = exp[NG_GLOBALS_EXPORT]
+    draw = ng.ptr_rva(NG_MAT_VT + 4 * 8)
+    sr = ng.ptr_rva(NG_SR_VT + 8)
+    imp = {}
+    for e in ng.pe.DIRECTORY_ENTRY_IMPORT:
+        for i in e.imports:
+            for k, n in NG_IMPORTS.items():
+                if i.name and i.name.decode() == n:
+                    imp[k] = i.address - ng.base
+    # ---- SceneRenderable vt[1] (the triangle counter add's LOCK prefix is ours to patch: extracted, F0 or 3E).
+    d_srvt = vtable(ng, M_NG, "NG_srVtbl", "ng.sceneRenderable", NG_SR_VT)
+    lock = [ins.address - sr for ins in insns(ng, sr) if ins.bytes[0] == 0xF0]
+    if len(lock) != 1:
+        sys.exit("SceneRenderable vt[1]: lock prefix %s" % lock)
+    d_sr, _ = slot_fn(ng, M_NG, "NG_srRender", "ng.sceneRenderable.render", d_srvt, NG_SR_VT, 1, "kWrite",
+                      extract=[(lock[0], 1)])
+    d_lock = field(M_NG, "NG_srLock", "ng.sceneRenderable.counterPrefix", [use(d_sr, lock[0], 1)],
+                   [0xFFFFFFF0, 0x3E], 0xFFFFFFF0)
+    sigs["NG_draw"] = sig_ext(ng, draw)
+    d_draw = dep(id="ng.draw", enum="NG_draw", kind="FunctionBySlot", module=M_NG, parent=d_mat, at=4, sig="NG_draw",
+                 flags="0", hint=draw)
+    sigs["NG_route"] = sig_ext(ng, NG_ROUTE)
+    d_route = dep(id="ng.drawRoute", enum="NG_route", kind="FunctionByCall", module=M_NG, parent=d_draw,
+                  at=call_at(ng, draw, NG_ROUTE), sig="NG_route", flags="0", hint=NG_ROUTE)
+    d_glob = glob(M_NG, "NG_globals", "ng.globals",
+                  [use(d_ds, a, 4, t) for a, t in rip_uses(ng, ds, g_rva)] +
+                  [use(d_draw, a, 4, t) for a, t in rip_uses(ng, draw, g_rva)] +
+                  [use(d_sr, a, 4, t) for a, t in rip_uses(ng, sr, g_rva)], "IMAGE_SCN_MEM_WRITE",
+                  "IMAGE_SCN_MEM_EXECUTE", g_rva)
+    d_igt = glob(M_NG, "NG_iatGetTexture", "ng.iat.getTexture",
+                 [use(d_ds, a, 4, t) for a, t in rip_uses(ng, ds, imp["getTexture"])], "IMAGE_SCN_MEM_READ",
+                 "IMAGE_SCN_MEM_EXECUTE", imp["getTexture"])
+    d_iva = glob(M_NG, "NG_iatValid", "ng.iat.valid",
+                 [use(d_ds, a, 4, t) for a, t in rip_uses(ng, ds, imp["valid"])], "IMAGE_SCN_MEM_READ",
+                 "IMAGE_SCN_MEM_EXECUTE", imp["valid"])
+    if struct.unpack_from("<f", ng.img, NG_FLIR)[0] != 1.0:
+        sys.exit("FLIR threshold is not 1.0")
+    d_flir = glob(M_NG, "NG_flirThreshold", "ng.flirThreshold",
+                  [use(d_draw, a, 4, t) for a, t in rip_uses(ng, draw, NG_FLIR)], "IMAGE_SCN_MEM_READ",
+                  "IMAGE_SCN_MEM_WRITE | IMAGE_SCN_MEM_EXECUTE", NG_FLIR)
+    for d in (d_glob, d_igt, d_iva, d_flir):
+        if not built_deps[d]["useCount"]:
+            sys.exit("%s: no use" % built_deps[d]["id"])
+    # ---- ShadowMapRenderable vt[1]: a leaf tail jump to the material's slot 5 (no .pdata: its exact bytes).
+    d_smrvt = vtable(ng, M_NG, "NG_smrVtbl", "ng.shadowMapRenderable", NG_SMR_VT)
+    d_smr, smr = slot_fn(ng, M_NG, "NG_smrRender", "ng.shadowMapRenderable.render", d_smrvt, NG_SMR_VT, 1, "0",
+                         signed=False)
+    sb = leaf_bytes(ng, smr)
+    if sb[-4:] != [0x48, 0xFF, 0x60, 0x28] or ng.count(sb) != [smr]:
+        sys.exit("ShadowMapRenderable vt[1] is not the unique tail jump to slot 5")
+    d_smrb = dep(id="ng.shadowMapRenderable.tailJump", enum="NG_smrBody", kind="CallSiteIn", module=M_NG, parent=-1,
+                 pattern=pat_text(sb), patOffset=0, callee=-1, calleeAt=0, flags="0", minCount=1, hint=smr)
+    # ---- NGModelLodsMT::ParseMT2 (vt[31]), GlassMaterialMT::drawShadow (vt[5]).
+    d_lods = vtable(ng, M_NG, "NG_lodsVtbl", "ng.ngModelLodsMT", NG_LODS_VT)
+    d_parse, _ = slot_fn(ng, M_NG, "NG_parseMT2", "ng.ngModelLodsMT.parseMT2", d_lods, NG_LODS_VT, 31, "kWrite")
+    d_glass = vtable(ng, M_NG, "NG_glassVtbl", "ng.glassMaterialMT", NG_GLASS_VT)
+    d_gds, _ = slot_fn(ng, M_NG, "NG_glassDrawShadow", "ng.glassMaterialMT.drawShadow", d_glass, NG_GLASS_VT, 5,
+                       "kWrite")
+    # ---- dx11backend DX11Shader: destructor (vt[0]) and setTexture (vt[26]), hooked by the shadow texture skip and
+    # the shadow caster counter.
+    d_shvt = vtable(dx, M_DX, "DX_shaderVtbl", "dx.dx11Shader", DX_SHADER_VT)
+    d_shd, _ = slot_fn(dx, M_DX, "DX_shaderDtor", "dx.dx11Shader.dtor", d_shvt, DX_SHADER_VT, 0, "kWrite")
+    d_sht, _ = slot_fn(dx, M_DX, "DX_shaderSetTexture", "dx.dx11Shader.setTexture", d_shvt, DX_SHADER_VT, 26, "kWrite")
+    # ---- metaShader MetaShaderImpl2 setupParams (vt[14]) / render (vt[15]); edterrainGraphics41 InstanceManager2
+    # vt[19] (timed: the zone check's forbidden zone applies).
+    d_msvt = vtable(ms, M_MS, "MS_vtbl", "ms.metaShaderImpl2", MS_VT)
+    d_mss, _ = slot_fn(ms, M_MS, "MS_setupParams", "ms.metaShaderImpl2.setupParams", d_msvt, MS_VT, 14, "kWrite")
+    d_msr, _ = slot_fn(ms, M_MS, "MS_render", "ms.metaShaderImpl2.render", d_msvt, MS_VT, 15, "kWrite")
+    if etg.ptr_rva(ETG_IM2_VT + 8 * ETG_IM2_SLOT) != ETG_IM2_FN:
+        sys.exit("InstanceManager2 vt[19] moved")
+    d_im2, _ = slot_fn(etg, M_ETG, "ETG_im2Marking", "etg.instanceManager2.visibilityMarking", d_im2vt, ETG_IM2_VT,
+                       ETG_IM2_SLOT, "kWrite")
+
+    levers.append(("NgTextureLayout", "NGModel material texture layout", [d_mat, d_ds, d_tex, d_cnt]))
+    levers.append(("ShadowTextureSkipNg", "shadow texture skip (NGModel)",
+                   [d_mat, d_ds, d_tex, d_cnt, d_sub, d_leaf, d_sbc, d_glob, d_igt, d_iva]))
+    levers.append(("ShadowTextureSkipDx", "shadow texture skip (DX11Shader)", [d_shvt, d_shd, d_sht]))
+    levers.append(("ShadowInstNg", "shadow inst (NGModel)", [d_mat]))
+    levers.append(("GbSelection", "gbuffer inst selection mirror",
+                   [d_mat, d_draw, d_route, d_srvt, d_sr, d_lock, d_flir]))
+    levers.append(("GbCount", "g-buffer counter", [d_srvt, d_sr, d_lock, d_mat]))
+    levers.append(("ModelTiming", "model timing", [d_lods, d_parse]))
+    levers.append(("ShadowCount", "shadow caster counter", [d_glass, d_gds, d_mat, d_ds, d_shvt, d_sht]))
+    levers.append(("ShadowBatchNg", "shadow batching (NGModel)", [d_smrvt, d_mat]))
+    levers.append(("ShadowBatchTailJump", "shadow batching leader copy", [d_smrvt, d_smr, d_smrb, d_mat]))
+    levers.append(("BinderCount", "binder counters", [d_msvt, d_mss, d_msr]))
+    levers.append(("ImCount", "instance-manager counter", [d_im2vt, d_im2]))
+    for name, s in (("Draw", sigs["NG_draw"]), ("Route", sigs["NG_route"])):
+        off, count, h = s["tables"][0]
+        FACTS.append(("kNg%sTableOff" % name, "uint32_t", "0x%xu" % off))
+        FACTS.append(("kNg%sTableCount" % name, "uint32_t", "%du" % count))
+        FACTS.append(("kNg%sTableRel" % name, "uint64_t", "0x%016xull" % h))
 
 
 def emit(ims, deps, uses, levers, sigs, forbid, n_all, plod_slot):
@@ -380,6 +661,9 @@ def emit(ims, deps, uses, levers, sigs, forbid, n_all, plod_slot):
         w("    {%s, 0x%x, %d, %d, %d, %d, %d}," % (deps[u["parent"]]["enum"], u["at"], u["width"], u["tail"],
                                                 u["addend"], u["modrmAt"], u["mod"]))
     w("};")
+    for d in deps:
+        if d.get("allowed"):
+            w("inline constexpr uint32_t kAllowed_%s[] = {%s};" % (d["enum"], ", ".join("0x%xu" % a for a in d["allowed"])))
     w("inline constexpr Dep kDeps[] = {")
     for d in deps:
         k = d["kind"]
@@ -391,8 +675,9 @@ def emit(ims, deps, uses, levers, sigs, forbid, n_all, plod_slot):
             w('    FunctionByCall("%s", %d, %s, 0x%x, kSig_%s, %s, 0x%xu),' % (
                 d["id"], d["module"], e(d["parent"]), d["at"], d["sig"], d["flags"], d["hint"]))
         elif k == "FunctionBySlot":
-            w('    FunctionBySlot("%s", %d, %s, %d, kSig_%s, %s, 0x%xu),' % (
-                d["id"], d["module"], e(d["parent"]), d["at"], d["sig"], d["flags"], d["hint"]))
+            w('    FunctionBySlot("%s", %d, %s, %d, %s, %s, 0x%xu),' % (
+                d["id"], d["module"], e(d["parent"]), d["at"], "kSig_" + d["sig"] if d["sig"] else "FnSig{}",
+                d["flags"], d["hint"]))
         elif k == "FunctionByHash":
             w('    FunctionByHash("%s", %d, kSig_%s, %s, 0x%xu),' % (d["id"], d["module"], d["sig"], d["flags"], d["hint"]))
         elif k == "VtableByRtti":
@@ -407,8 +692,10 @@ def emit(ims, deps, uses, levers, sigs, forbid, n_all, plod_slot):
                 d["id"], d["module"], d["useFirst"], d["useCount"], d["secNeed"], d["secNot"], d["size"], d["flags"],
                 d["hint"]))
         elif k == "FieldFrom":
-            w('    FieldFrom("%s", %d, %d, %d, nullptr, 0, %s, 0x%xu),' % (
-                d["id"], d["module"], d["useFirst"], d["useCount"], d["flags"], d["hint"]))
+            allowed = d.get("allowed")
+            w('    FieldFrom("%s", %d, %d, %d, %s, %d, %s, 0x%xu),' % (
+                d["id"], d["module"], d["useFirst"], d["useCount"], "kAllowed_" + d["enum"] if allowed else "nullptr",
+                len(allowed) if allowed else 0, d["flags"], d["hint"]))
     w("};")
     w("")
     w("enum LeverId : uint16_t {")
@@ -434,6 +721,8 @@ def emit(ims, deps, uses, levers, sigs, forbid, n_all, plod_slot):
     w("// Facts of the build the manifest was generated from (tests compare the resolution with them).")
     w("constexpr int kAllTrampolinesOnAnalysedBuild = %d;" % n_all)
     w("constexpr int kPeriphLodSlot = %d;" % plod_slot)
+    for name, ctype, value in FACTS:
+        w("constexpr %s %s = %s;" % (ctype, name, value))
     body = "\n".join(L)
     version = fnv(body.encode())
     w("constexpr uint64_t kVersion = 0x%016xull;" % version)

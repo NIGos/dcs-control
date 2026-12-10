@@ -4,6 +4,8 @@
 //   GraphicsCore.dll         0x6b127b49 0x12a000
 //   dx11backend.dll          0x6b127b27 0x199000
 //   edterrainGraphics41.dll  0x6b127b98 0x1ba000
+//   NGModel.dll              0x6b127c95 0x7b000
+//   metaShader.dll           0x6b127b26 0x138000
 // The zone-check anchors carry only their extent, mask offsets and masked hash (forbid.h).
 #pragma once
 
@@ -12,12 +14,14 @@
 namespace resolve {
 namespace gen {
 
-enum Module : uint8_t { kVisualizer, kGraphicsCore, kdx11backend, kedterrainGraphics41, kModuleCount };
+enum Module : uint8_t { kVisualizer, kGraphicsCore, kdx11backend, kedterrainGraphics41, kNGModel, kmetaShader, kModuleCount };
 inline constexpr ModuleDef kModules[] = {
     {L"Visualizer.dll", 0x6b127d20u, 0x340000u},
     {L"GraphicsCore.dll", 0x6b127b49u, 0x12a000u},
     {L"dx11backend.dll", 0x6b127b27u, 0x199000u},
     {L"edterrainGraphics41.dll", 0x6b127b98u, 0x1ba000u},
+    {L"NGModel.dll", 0x6b127c95u, 0x7b000u},
+    {L"metaShader.dll", 0x6b127b26u, 0x138000u},
 };
 
 inline constexpr Mask kMasks_VIS_getInstance[] = {
@@ -79,6 +83,64 @@ inline constexpr Mask kMasks_ETG_periphLod[] = {
     {0x61c, 4, 1, 0}, {0x622, 4, 1, 0},
 };
 inline constexpr FnSig kSig_ETG_periphLod = {0x627u, 0x36d645c6d56f90f7ull, kMasks_ETG_periphLod, 38};
+inline constexpr Mask kMasks_NG_drawShadow[] = {
+    {0x30, 4, 0, 0}, {0x39, 4, 1, 0}, {0x68, 4, 0, 0}, {0x71, 4, 0, 0}, {0x83, 4, 0, 0}, {0x8c, 4, 0, 0},
+    {0xc6, 4, 3, 0}, {0xd4, 4, 3, 0}, {0xfe, 4, 3, 0}, {0x13e, 4, 2, 0},
+};
+inline constexpr FnSig kSig_NG_drawShadow = {0x142u, 0x9e6e2457f46292ebull, kMasks_NG_drawShadow, 10};
+inline constexpr Mask kMasks_NG_submit[] = {
+    {0x60, 4, 0, 0}, {0xca, 4, 0, 0}, {0xeb, 4, 0, 0},
+};
+inline constexpr FnSig kSig_NG_submit = {0x135u, 0x248de0212850fd41ull, kMasks_NG_submit, 3};
+inline constexpr Mask kMasks_NG_srRender[] = {
+    {0x19, 4, 0, 0}, {0x21, 1, 3, 0},
+};
+inline constexpr FnSig kSig_NG_srRender = {0x8cu, 0xe4714409aa860f93ull, kMasks_NG_srRender, 2};
+inline constexpr Mask kMasks_NG_draw[] = {
+    {0x39, 4, 0, 0}, {0x42, 4, 1, 0}, {0x6f, 4, 1, 0}, {0x9b, 4, 1, 0}, {0xae, 4, 0, 0}, {0xb7, 4, 2, 0},
+    {0xe3, 4, 1, 0}, {0x101, 4, 1, 0}, {0x11f, 4, 1, 0}, {0x1b3, 4, 0, 0}, {0x1cc, 4, 1, 0}, {0x1ec, 4, 1, 0},
+    {0x207, 4, 1, 0}, {0x222, 4, 1, 0}, {0x247, 4, 1, 0}, {0x273, 4, 1, 0}, {0x290, 4, 2, 0}, {0x294, 4, 2, 0},
+    {0x298, 4, 2, 0}, {0x29c, 4, 2, 0}, {0x2a0, 4, 2, 0}, {0x2a4, 4, 2, 0}, {0x2a8, 4, 2, 0}, {0x2ac, 4, 2, 0},
+    {0x2b0, 4, 2, 0}, {0x2b4, 4, 2, 0}, {0x2b8, 4, 2, 0},
+};
+inline constexpr FnSig kSig_NG_draw = {0x2bcu, 0x618751b6d483a8f4ull, kMasks_NG_draw, 27};
+inline constexpr Mask kMasks_NG_route[] = {
+    {0xc7, 4, 0, 0}, {0x111, 4, 0, 0}, {0x133, 4, 0, 0}, {0x195, 4, 0, 0}, {0x293, 4, 2, 0}, {0x2a4, 4, 0, 0},
+    {0x2ab, 4, 2, 0}, {0x2f0, 4, 2, 0}, {0x2f4, 4, 2, 0}, {0x2f8, 4, 2, 0}, {0x2fc, 4, 2, 0}, {0x300, 4, 2, 0},
+    {0x304, 4, 2, 0}, {0x308, 4, 2, 0}, {0x30c, 4, 2, 0}, {0x310, 4, 2, 0},
+};
+inline constexpr FnSig kSig_NG_route = {0x314u, 0x29fe1820ba7b9087ull, kMasks_NG_route, 16};
+inline constexpr Mask kMasks_NG_parseMT2[] = {
+    {0x1b, 4, 1, 0}, {0x59, 4, 0, 0}, {0x260, 4, 0, 0}, {0x26e, 4, 0, 0}, {0x2ae, 4, 0, 0}, {0x2d4, 4, 1, 0},
+    {0x330, 4, 1, 0}, {0x3ba, 4, 1, 0}, {0x3de, 4, 1, 0}, {0x454, 4, 1, 0}, {0x4de, 4, 1, 0}, {0x59a, 4, 1, 0},
+    {0x5f2, 4, 1, 0}, {0x604, 4, 0, 0}, {0x635, 4, 1, 0}, {0x668, 4, 0, 0}, {0x677, 4, 1, 0},
+};
+inline constexpr FnSig kSig_NG_parseMT2 = {0x6b1u, 0x9066e6e5e1dd66b7ull, kMasks_NG_parseMT2, 17};
+inline constexpr Mask kMasks_NG_glassDrawShadow[] = {
+    {0x30, 4, 0, 0}, {0x39, 4, 1, 0}, {0x68, 4, 0, 0}, {0x71, 4, 0, 0}, {0x83, 4, 0, 0}, {0x8c, 4, 0, 0},
+    {0x13e, 4, 2, 0},
+};
+inline constexpr FnSig kSig_NG_glassDrawShadow = {0x142u, 0x9d416d7882a2d729ull, kMasks_NG_glassDrawShadow, 7};
+inline constexpr Mask kMasks_DX_shaderDtor[] = {
+    {0x10, 4, 1, 0}, {0x22, 4, 1, 0},
+};
+inline constexpr FnSig kSig_DX_shaderDtor = {0x34u, 0x7d4cccf2095c9e02ull, kMasks_DX_shaderDtor, 2};
+inline constexpr Mask kMasks_DX_shaderSetTexture[] = {
+    {0x52, 4, 1, 0}, {0x5d, 4, 1, 0}, {0xd4, 4, 1, 0},
+};
+inline constexpr FnSig kSig_DX_shaderSetTexture = {0xf6u, 0x5021597479683e77ull, kMasks_DX_shaderSetTexture, 3};
+inline constexpr Mask kMasks_MS_setupParams[] = {
+    {0xeb, 4, 0, 0},
+};
+inline constexpr FnSig kSig_MS_setupParams = {0x123u, 0x8c2f6923b04ddc50ull, kMasks_MS_setupParams, 1};
+inline constexpr Mask kMasks_MS_render[] = {
+    {0x10d, 4, 0, 0}, {0x12a, 4, 0, 0}, {0x148, 4, 0, 0},
+};
+inline constexpr FnSig kSig_MS_render = {0x1b2u, 0xfd097a773bba6cbeull, kMasks_MS_render, 3};
+inline constexpr Mask kMasks_ETG_im2Marking[] = {
+    {0x3a, 4, 0, 0}, {0xb8, 4, 1, 0}, {0x11e, 4, 1, 0}, {0x133, 4, 1, 0}, {0x3be, 4, 0, 0},
+};
+inline constexpr FnSig kSig_ETG_im2Marking = {0x3d8u, 0x8908cdfbbae47aafull, kMasks_ETG_im2Marking, 5};
 
 enum DepId : uint16_t {
   VIS_getInstance = 0,
@@ -104,7 +166,37 @@ enum DepId : uint16_t {
   ETG_zoneWalkLast = 20,
   ETG_periphLodVtbl = 21,
   ETG_periphLod = 22,
-  kDepCount = 23
+  NG_matVtbl = 23,
+  NG_drawShadow = 24,
+  NG_texHandles = 25,
+  NG_texCount = 26,
+  NG_submit = 27,
+  NG_sbLeaf = 28,
+  NG_sbCall = 29,
+  NG_srVtbl = 30,
+  NG_srRender = 31,
+  NG_srLock = 32,
+  NG_draw = 33,
+  NG_route = 34,
+  NG_globals = 35,
+  NG_iatGetTexture = 36,
+  NG_iatValid = 37,
+  NG_flirThreshold = 38,
+  NG_smrVtbl = 39,
+  NG_smrRender = 40,
+  NG_smrBody = 41,
+  NG_lodsVtbl = 42,
+  NG_parseMT2 = 43,
+  NG_glassVtbl = 44,
+  NG_glassDrawShadow = 45,
+  DX_shaderVtbl = 46,
+  DX_shaderDtor = 47,
+  DX_shaderSetTexture = 48,
+  MS_vtbl = 49,
+  MS_setupParams = 50,
+  MS_render = 51,
+  ETG_im2Marking = 52,
+  kDepCount = 53
 };
 inline constexpr Use kUses[] = {
     {VIS_instanceStaticGetter, 0x21, 4, 0, 8, 0, 0},
@@ -121,7 +213,22 @@ inline constexpr Use kUses[] = {
     {VIS_xr_acquireSwapchainImage, 0x3, 1, 0, 0, -1, 1},
     {VIS_xr_waitSwapchainImage, 0x3, 1, 0, 0, -1, 1},
     {VIS_xr_all, 0x11, 1, 0, 0, -1, 1},
+    {NG_drawShadow, 0xd4, 4, 0, 0, 0, 0},
+    {NG_drawShadow, 0xc6, 4, 0, 0, 0, 0},
+    {NG_drawShadow, 0xfe, 4, 0, 0, 0, 0},
+    {NG_srRender, 0x21, 1, 0, 0, 0, 0},
+    {NG_drawShadow, 0x30, 4, 0, 0, 0, 0},
+    {NG_draw, 0x39, 4, 0, 0, 0, 0},
+    {NG_srRender, 0x19, 4, 0, 0, 0, 0},
+    {NG_drawShadow, 0x68, 4, 0, 0, 0, 0},
+    {NG_drawShadow, 0x83, 4, 0, 0, 0, 0},
+    {NG_drawShadow, 0x71, 4, 0, 0, 0, 0},
+    {NG_drawShadow, 0x8c, 4, 0, 0, 0, 0},
+    {NG_draw, 0x1b3, 4, 0, 0, 0, 0},
 };
+inline constexpr uint32_t kAllowed_NG_texHandles[] = {0x240u, 0x248u};
+inline constexpr uint32_t kAllowed_NG_texCount[] = {0x2d8u, 0x2e0u};
+inline constexpr uint32_t kAllowed_NG_srLock[] = {0xfffffff0u, 0x3eu};
 inline constexpr Dep kDeps[] = {
     FunctionByPattern("vis.getInstance", 0, "48 89 5C 24 18 48 89 74 24 20 55 57 41 56 48 8D 6C 24 B9 48 81 EC C0 00", 0, kSig_VIS_getInstance, 0, 0x1f3a20u),
     FunctionByCall("vis.instanceStaticGetter", 0, VIS_getInstance, 0x2e, kSig_VIS_instanceStatic, 0, 0x1f3d50u),
@@ -146,6 +253,36 @@ inline constexpr Dep kDeps[] = {
     FunctionByHash("etg.zoneWalkLast", 3, kSig_ETG_zoneWalkLast, kAnchor, 0x726a0u),
     VtableByRtti("etg.periphLod.vtable", 3, ".?AVInstanceManager2@edtg41@@", 0x0, 47, 0, 0x14f4f8u),
     FunctionBySlot("etg.periphLod", 3, ETG_periphLodVtbl, 24, kSig_ETG_periphLod, kWrite, 0xa3700u),
+    VtableByRtti("ng.modelMaterialMT", 4, ".?AVModelMaterialMT@model@@", 0x0, 7, 0, 0x59300u),
+    FunctionBySlot("ng.drawShadow", 4, NG_matVtbl, 5, kSig_NG_drawShadow, kWrite, 0x177e0u),
+    FieldFrom("ng.material.textureHandles", 4, 14, 1, kAllowed_NG_texHandles, 2, 0, 0x248u),
+    FieldFrom("ng.material.textureCount", 4, 15, 2, kAllowed_NG_texCount, 2, 0, 0x2e0u),
+    FunctionByCall("ng.submit", 4, NG_drawShadow, 0x13d, kSig_NG_submit, 0, 0x131f0u),
+    CallSiteIn("ng.sbSlotHelper", 4, kNoDep, "8B C2 48 8D 14 40 48 8B 41 08 48 83 C0 20 48 C1 E2 04 48 03 C2 C3", 0, kNoDep, 0, 0, 1, 0xc310u),
+    CallSiteIn("ng.drawShadow.sbSlotCall", 4, NG_drawShadow, "48 83 C1 78 E8 ?? ?? ?? ??", 4, NG_sbLeaf, 4, 0, 1, 0x17818u),
+    VtableByRtti("ng.sceneRenderable", 4, ".?AVSceneRenderable@model@@", 0x0, 2, 0, 0x59820u),
+    FunctionBySlot("ng.sceneRenderable.render", 4, NG_srVtbl, 1, kSig_NG_srRender, kWrite, 0x44680u),
+    FieldFrom("ng.sceneRenderable.counterPrefix", 4, 17, 1, kAllowed_NG_srLock, 2, 0, 0xfffffff0u),
+    FunctionBySlot("ng.draw", 4, NG_matVtbl, 4, kSig_NG_draw, 0, 0x16160u),
+    FunctionByCall("ng.drawRoute", 4, NG_draw, 0x272, kSig_NG_route, 0, 0x15e40u),
+    GlobalFrom("ng.globals", 4, 18, 3, IMAGE_SCN_MEM_WRITE, IMAGE_SCN_MEM_EXECUTE, 8, 0, 0x72e50u),
+    GlobalFrom("ng.iat.getTexture", 4, 21, 2, IMAGE_SCN_MEM_READ, IMAGE_SCN_MEM_EXECUTE, 8, 0, 0x57238u),
+    GlobalFrom("ng.iat.valid", 4, 23, 2, IMAGE_SCN_MEM_READ, IMAGE_SCN_MEM_EXECUTE, 8, 0, 0x57230u),
+    GlobalFrom("ng.flirThreshold", 4, 25, 1, IMAGE_SCN_MEM_READ, IMAGE_SCN_MEM_WRITE | IMAGE_SCN_MEM_EXECUTE, 8, 0, 0x57df8u),
+    VtableByRtti("ng.shadowMapRenderable", 4, ".?AVShadowMapRenderable@model@@", 0x0, 2, 0, 0x59838u),
+    FunctionBySlot("ng.shadowMapRenderable.render", 4, NG_smrVtbl, 1, FnSig{}, 0, 0x44710u),
+    CallSiteIn("ng.shadowMapRenderable.tailJump", 4, kNoDep, "48 8B 51 10 48 8B 4A 10 4C 8B 82 C0 00 00 00 48 8B 01 48 FF 60 28", 0, kNoDep, 0, 0, 1, 0x44710u),
+    VtableByRtti("ng.ngModelLodsMT", 4, ".?AVNGModelLodsMT@model@@", 0x0, 33, 0, 0x5a018u),
+    FunctionBySlot("ng.ngModelLodsMT.parseMT2", 4, NG_lodsVtbl, 31, kSig_NG_parseMT2, kWrite, 0x3e360u),
+    VtableByRtti("ng.glassMaterialMT", 4, ".?AVGlassMaterialMT@model@@", 0x0, 7, 0, 0x590d8u),
+    FunctionBySlot("ng.glassMaterialMT.drawShadow", 4, NG_glassVtbl, 5, kSig_NG_glassDrawShadow, kWrite, 0x149a0u),
+    VtableByRtti("dx.dx11Shader", 2, ".?AVDX11Shader@RenderAPI@@", 0x0, 44, 0, 0xb43b8u),
+    FunctionBySlot("dx.dx11Shader.dtor", 2, DX_shaderVtbl, 0, kSig_DX_shaderDtor, kWrite, 0x1d3c0u),
+    FunctionBySlot("dx.dx11Shader.setTexture", 2, DX_shaderVtbl, 26, kSig_DX_shaderSetTexture, kWrite, 0x1fd70u),
+    VtableByRtti("ms.metaShaderImpl2", 5, ".?AVMetaShaderImpl2@render@@", 0x0, 19, 0, 0xd9cc8u),
+    FunctionBySlot("ms.metaShaderImpl2.setupParams", 5, MS_vtbl, 14, kSig_MS_setupParams, kWrite, 0x723a0u),
+    FunctionBySlot("ms.metaShaderImpl2.render", 5, MS_vtbl, 15, kSig_MS_render, kWrite, 0x71fa0u),
+    FunctionBySlot("etg.instanceManager2.visibilityMarking", 3, ETG_periphLodVtbl, 19, kSig_ETG_im2Marking, kWrite, 0x9fbf0u),
 };
 
 enum LeverId : uint16_t {
@@ -156,7 +293,19 @@ enum LeverId : uint16_t {
   kLeverCascadeCache = 4,
   kLeverParallelUpload = 5,
   kLeverPeripheralLodScale = 6,
-  kLeverCount = 7
+  kLeverNgTextureLayout = 7,
+  kLeverShadowTextureSkipNg = 8,
+  kLeverShadowTextureSkipDx = 9,
+  kLeverShadowInstNg = 10,
+  kLeverGbSelection = 11,
+  kLeverGbCount = 12,
+  kLeverModelTiming = 13,
+  kLeverShadowCount = 14,
+  kLeverShadowBatchNg = 15,
+  kLeverShadowBatchTailJump = 16,
+  kLeverBinderCount = 17,
+  kLeverImCount = 18,
+  kLeverCount = 19
 };
 inline constexpr uint16_t kLeverDeps_CockpitMaskXr[] = {VIS_getInstance, VIS_instanceStaticGetter, VIS_instanceStatic, VIS_xr_all, VIS_dispatchField, VIS_xr_endFrame};
 inline constexpr uint16_t kLeverDeps_ContentTimeXr[] = {VIS_getInstance, VIS_instanceStaticGetter, VIS_instanceStatic, VIS_xr_all, VIS_dispatchField, VIS_xr_locateViews};
@@ -165,6 +314,18 @@ inline constexpr uint16_t kLeverDeps_FrameTimelineXr[] = {VIS_getInstance, VIS_i
 inline constexpr uint16_t kLeverDeps_CascadeCache[] = {GC_shadowMapSceneRenderVtbl, GC_parseShadowMap};
 inline constexpr uint16_t kLeverDeps_ParallelUpload[] = {DX_structuredBufferVtbl, DX_structuredBufferUpdate};
 inline constexpr uint16_t kLeverDeps_PeripheralLodScale[] = {ETG_periphLodVtbl, ETG_periphLod};
+inline constexpr uint16_t kLeverDeps_NgTextureLayout[] = {NG_matVtbl, NG_drawShadow, NG_texHandles, NG_texCount};
+inline constexpr uint16_t kLeverDeps_ShadowTextureSkipNg[] = {NG_matVtbl, NG_drawShadow, NG_texHandles, NG_texCount, NG_submit, NG_sbLeaf, NG_sbCall, NG_globals, NG_iatGetTexture, NG_iatValid};
+inline constexpr uint16_t kLeverDeps_ShadowTextureSkipDx[] = {DX_shaderVtbl, DX_shaderDtor, DX_shaderSetTexture};
+inline constexpr uint16_t kLeverDeps_ShadowInstNg[] = {NG_matVtbl};
+inline constexpr uint16_t kLeverDeps_GbSelection[] = {NG_matVtbl, NG_draw, NG_route, NG_srVtbl, NG_srRender, NG_srLock, NG_flirThreshold};
+inline constexpr uint16_t kLeverDeps_GbCount[] = {NG_srVtbl, NG_srRender, NG_srLock, NG_matVtbl};
+inline constexpr uint16_t kLeverDeps_ModelTiming[] = {NG_lodsVtbl, NG_parseMT2};
+inline constexpr uint16_t kLeverDeps_ShadowCount[] = {NG_glassVtbl, NG_glassDrawShadow, NG_matVtbl, NG_drawShadow, DX_shaderVtbl, DX_shaderSetTexture};
+inline constexpr uint16_t kLeverDeps_ShadowBatchNg[] = {NG_smrVtbl, NG_matVtbl};
+inline constexpr uint16_t kLeverDeps_ShadowBatchTailJump[] = {NG_smrVtbl, NG_smrRender, NG_smrBody, NG_matVtbl};
+inline constexpr uint16_t kLeverDeps_BinderCount[] = {MS_vtbl, MS_setupParams, MS_render};
+inline constexpr uint16_t kLeverDeps_ImCount[] = {ETG_periphLodVtbl, ETG_im2Marking};
 inline constexpr Lever kLevers[] = {
     {"cockpit mask xrEndFrame", kLeverDeps_CockpitMaskXr, 6},
     {"cockpit mask xrLocateViews", kLeverDeps_ContentTimeXr, 6},
@@ -173,6 +334,18 @@ inline constexpr Lever kLevers[] = {
     {"cascade cache", kLeverDeps_CascadeCache, 2},
     {"parallel upload", kLeverDeps_ParallelUpload, 2},
     {"peripheral LOD scale", kLeverDeps_PeripheralLodScale, 2},
+    {"NGModel material texture layout", kLeverDeps_NgTextureLayout, 4},
+    {"shadow texture skip (NGModel)", kLeverDeps_ShadowTextureSkipNg, 10},
+    {"shadow texture skip (DX11Shader)", kLeverDeps_ShadowTextureSkipDx, 3},
+    {"shadow inst (NGModel)", kLeverDeps_ShadowInstNg, 1},
+    {"gbuffer inst selection mirror", kLeverDeps_GbSelection, 7},
+    {"g-buffer counter", kLeverDeps_GbCount, 4},
+    {"model timing", kLeverDeps_ModelTiming, 2},
+    {"shadow caster counter", kLeverDeps_ShadowCount, 6},
+    {"shadow batching (NGModel)", kLeverDeps_ShadowBatchNg, 2},
+    {"shadow batching leader copy", kLeverDeps_ShadowBatchTailJump, 4},
+    {"binder counters", kLeverDeps_BinderCount, 3},
+    {"instance-manager counter", kLeverDeps_ImCount, 2},
 };
 
 // edterrainGraphics41's zone check: hard ranges of the analysed builds, and anchors found by content.
@@ -185,7 +358,13 @@ inline constexpr ForbidDef kForbids[] = {
 // Facts of the build the manifest was generated from (tests compare the resolution with them).
 constexpr int kAllTrampolinesOnAnalysedBuild = 39;
 constexpr int kPeriphLodSlot = 24;
-constexpr uint64_t kVersion = 0xe68afe34aed15a19ull;
+constexpr uint32_t kNgDrawTableOff = 0x290u;
+constexpr uint32_t kNgDrawTableCount = 11u;
+constexpr uint64_t kNgDrawTableRel = 0x68430b2a0902a186ull;
+constexpr uint32_t kNgRouteTableOff = 0x2f0u;
+constexpr uint32_t kNgRouteTableCount = 9u;
+constexpr uint64_t kNgRouteTableRel = 0x134991205867e632ull;
+constexpr uint64_t kVersion = 0xa919f83c4aabaaf5ull;
 inline constexpr Manifest kManifest = {kModules, kModuleCount, kDeps, kDepCount, kUses,
                                        static_cast<uint16_t>(sizeof(kUses) / sizeof(kUses[0])), kLevers,
                                        kLeverCount, kForbids, 1, kVersion};

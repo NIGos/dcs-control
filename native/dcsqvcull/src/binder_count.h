@@ -67,15 +67,24 @@ bool Install() {
   if (g_origRender) return true;
   auto* base = reinterpret_cast<uint8_t*>(GetModuleHandleW(L"metaShader.dll"));
   if (!base) return false;
-  auto** vtbl = reinterpret_cast<void**>(base + kVtableRva);
-  if (!allocslab::RttiIs(base, vtbl, ".?AVMetaShaderImpl2@render@@")) {
-    Log("binder counters: vtable does not match this build; skipped");
+  // By content (update-robust S1 / F6, lever "binder counters"): MetaShaderImpl2's vtable by its RTTI class (unique),
+  // render (vt[15]) and setupParams (vt[14]) by their extents and masked hashes; it used to check the class name at a
+  // fixed RVA and no slot. The slots are written only through their grants.
+  namespace rg = resolve::gen;
+  std::string why;
+  if (!resolve::payload::Ready(rg::kLeverBinderCount, &why)) {
+    Log("binder counters: vtable does not match this build (%s); skipped", why.c_str());
     return false;
   }
+  auto** vtbl = reinterpret_cast<void**>(base + resolve::payload::Rva(rg::MS_vtbl));
+  const resolve::Grant render = resolve::payload::GrantFor(rg::MS_vtbl, 15 * sizeof(void*), sizeof(void*));
+  const resolve::Grant setup = resolve::payload::GrantFor(rg::MS_vtbl, 14 * sizeof(void*), sizeof(void*));
   g_origRender = reinterpret_cast<RenderFn>(SlotOriginal(&vtbl[15]));
   g_origSetup = reinterpret_cast<SetupFn>(SlotOriginal(&vtbl[14]));
-  return HookSlot(&vtbl[15], reinterpret_cast<void*>(&HookRender), nullptr) &&
-         HookSlot(&vtbl[14], reinterpret_cast<void*>(&HookSetup), nullptr);
+  resolve::ledger::Register(render);
+  resolve::ledger::Register(setup);
+  return resolve::ledger::HookSlot(render, reinterpret_cast<void*>(&HookRender), nullptr) &&
+         resolve::ledger::HookSlot(setup, reinterpret_cast<void*>(&HookSetup), nullptr);
 }
 
 void Measure(int ms, std::atomic<uint64_t>& frames) {
@@ -130,14 +139,20 @@ bool Install() {
   if (g_orig) return true;
   auto* base = reinterpret_cast<uint8_t*>(GetModuleHandleW(L"edterrainGraphics41.dll"));
   if (!base) return false;
-  auto** vtbl = reinterpret_cast<void**>(base + kVtableRva);
-  if (!allocslab::RttiIs(base, vtbl, ".?AVInstanceManager2@edtg41@@") ||
-      reinterpret_cast<uint8_t*>(SlotOriginal(&vtbl[19])) != base + 0x9fbf0) {
-    Log("instance-manager counter: vtable does not match this build; skipped");
+  // By content (update-robust S1, lever "instance-manager counter"): InstanceManager2's vtable by RTTI, vt[19] by its
+  // extent and masked hash, outside the zone check's forbidden zone (a timed hook: refused where the zone is not
+  // located). Written only through its grant.
+  namespace rg = resolve::gen;
+  std::string why;
+  if (!resolve::payload::Ready(rg::kLeverImCount, &why)) {
+    Log("instance-manager counter: vtable does not match this build (%s); skipped", why.c_str());
     return false;
   }
+  auto** vtbl = reinterpret_cast<void**>(base + resolve::payload::Rva(rg::ETG_periphLodVtbl));
+  const resolve::Grant slot = resolve::payload::GrantFor(rg::ETG_periphLodVtbl, 19 * sizeof(void*), sizeof(void*));
   g_orig = reinterpret_cast<Fn>(SlotOriginal(&vtbl[19]));
-  return HookSlot(&vtbl[19], reinterpret_cast<void*>(&Hook), nullptr);
+  resolve::ledger::Register(slot);
+  return resolve::ledger::HookSlot(slot, reinterpret_cast<void*>(&Hook), nullptr);
 }
 
 void Measure(int ms, std::atomic<uint64_t>& frames, double tscHz, DWORD renderThread) {
@@ -234,7 +249,15 @@ bool Install() {
   if (g_origGlass) return true;
   auto* base = reinterpret_cast<uint8_t*>(GetModuleHandleW(L"NGModel.dll"));
   if (!base) return false;
-  // NGModel 2.9.31 RVAs, mapped to this build (ng_build.h: 2.9.32 moved ModelMaterialMT and both slot targets).
+  // By content (update-robust S1, lever "shadow caster counter"): GlassMaterialMT's and ModelMaterialMT's vtables by
+  // RTTI and their slot 5 by extent and masked hash (ng_build.h maps the 2.9.31 RVAs to them), DX11Shader's vtable by
+  // RTTI and slot 26 by extent and masked hash (it used fixed dx11backend RVAs). Slots written only through grants.
+  namespace rg = resolve::gen;
+  std::string why;
+  if (!ngb::Ready(base, rg::kLeverShadowCount, &why)) {
+    Log("shadow caster counter: NGModel vtables do not match this build (%s); skipped", why.c_str());
+    return false;
+  }
   auto** glass = reinterpret_cast<void**>(base + ngb::At(base, 0x590d8));
   auto** model = reinterpret_cast<void**>(base + ngb::At(base, 0x592f0));
   if (!allocslab::RttiIs(base, glass, ".?AVGlassMaterialMT@model@@") ||
@@ -245,18 +268,29 @@ bool Install() {
     return false;
   }
   auto* dx = reinterpret_cast<uint8_t*>(GetModuleHandleW(L"dx11backend.dll"));
-  auto** shader = dx ? reinterpret_cast<void**>(dx + 0xb43b8) : nullptr;
-  if (!shader || !allocslab::RttiIs(dx, shader, ".?AVDX11Shader@RenderAPI@@") ||
-      reinterpret_cast<uint8_t*>(SlotOriginal(&shader[26])) != dx + 0x1fd70) {
+  const uint32_t shRva = resolve::payload::Rva(rg::DX_shaderVtbl), texRva = resolve::payload::Rva(rg::DX_shaderSetTexture);
+  auto** shader = dx && shRva ? reinterpret_cast<void**>(dx + shRva) : nullptr;
+  if (!shader || !texRva || !allocslab::RttiIs(dx, shader, ".?AVDX11Shader@RenderAPI@@") ||
+      reinterpret_cast<uint8_t*>(SlotOriginal(&shader[26])) != dx + texRva) {
     Log("shadow caster counter: DX11Shader vtable does not match this build; skipped");
     return false;
   }
+  const resolve::Grant texSlot = resolve::payload::GrantFor(rg::DX_shaderVtbl, 26 * sizeof(void*), sizeof(void*));
+  const resolve::Grant glassSlot = resolve::payload::GrantFor(rg::NG_glassVtbl, 5 * sizeof(void*), sizeof(void*));
+  const resolve::Grant modelSlot = resolve::payload::GrantFor(rg::NG_matVtbl, 5 * sizeof(void*), sizeof(void*));
+  if (reinterpret_cast<void**>(glassSlot.data()) != &glass[5] || reinterpret_cast<void**>(modelSlot.data()) != &model[5]) {
+    Log("shadow caster counter: NGModel vtables do not match this build; skipped");
+    return false;
+  }
+  resolve::ledger::Register(texSlot);
+  resolve::ledger::Register(glassSlot);
+  resolve::ledger::Register(modelSlot);
   g_origTex = reinterpret_cast<TexFn>(SlotOriginal(&shader[26]));
-  if (!HookSlot(&shader[26], reinterpret_cast<void*>(&HookTex), nullptr)) return false;
+  if (!resolve::ledger::HookSlot(texSlot, reinterpret_cast<void*>(&HookTex), nullptr)) return false;
   g_origGlass = reinterpret_cast<Fn>(SlotOriginal(&glass[5]));
   g_origModel = reinterpret_cast<Fn>(SlotOriginal(&model[5]));
-  return HookSlot(&glass[5], reinterpret_cast<void*>(&HookGlass), nullptr) &&
-         HookSlot(&model[5], reinterpret_cast<void*>(&HookModel), nullptr);
+  return resolve::ledger::HookSlot(glassSlot, reinterpret_cast<void*>(&HookGlass), nullptr) &&
+         resolve::ledger::HookSlot(modelSlot, reinterpret_cast<void*>(&HookModel), nullptr);
 }
 
 void Measure(int ms, std::atomic<uint64_t>& frames, double tscHz) {

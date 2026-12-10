@@ -925,10 +925,13 @@ bool g_psoDirect = false;
 constexpr uint8_t kSmrRenderBytes[] = {0x48, 0x8b, 0x51, 0x10, 0x48, 0x8b, 0x4a, 0x10, 0x4c, 0x8b, 0x82,
                                        0xc0, 0x00, 0x00, 0x00, 0x48, 0x8b, 0x01, 0x48, 0xff, 0x60, 0x28};
 
+// By content (update-robust S1, lever "shadow batching tail jump"): ShadowMapRenderable's vtable by RTTI, vt[1] the
+// module's only copy of these bytes (kSmrRenderBytes, a leaf without .pdata) and that copy is vt[1].
 bool SmrRenderIsTailJump() {
-  const uint32_t rva = reloc::Rva(hooksig::NG_ShadowMapRenderable_render, 0x443e0);
+  if (!g_ng || !ngb::Ready(g_ng, resolve::gen::kLeverShadowBatchTailJump)) return false;
+  const uint32_t rva = ngb::At(g_ng, 0x443e0);
   uint8_t b[sizeof(kSmrRenderBytes)];
-  return g_ng && rva && allocslab::ReadBytes(g_ng + rva, b, sizeof(b)) && memcmp(b, kSmrRenderBytes, sizeof(b)) == 0;
+  return rva && allocslab::ReadBytes(g_ng + rva, b, sizeof(b)) && memcmp(b, kSmrRenderBytes, sizeof(b)) == 0;
 }
 
 // Draws the whole group with one instanced draw. Returns false when it fell
@@ -1283,9 +1286,14 @@ bool Install() {
   }
   g_ng = reinterpret_cast<uint8_t*>(GetModuleHandleW(L"NGModel.dll"));
   if (!g_ng) return false;
-  const uint32_t smrRva = reloc::Rva(hooksig::NG_ShadowMapRenderable_vtbl, kSmrVtbl);
-  const uint32_t matRva = reloc::Rva(hooksig::NG_ModelMaterialMT_vtbl, kModelMatVtbl);
-  if (!smrRva || !matRva) return false;  // not found in this build: reloc.h logged it
+  // NGModel by content (ng_build.h, update-robust S1): both vtables by their RTTI classes, unique.
+  std::string why;
+  if (!ngb::Ready(g_ng, resolve::gen::kLeverShadowBatchNg, &why)) {
+    Log("shadow batching: NGModel vtables do not match this build (%s); skipped", why.c_str());
+    return false;
+  }
+  const uint32_t smrRva = ngb::At(g_ng, kSmrVtbl), matRva = ngb::At(g_ng, kModelMatVtbl);
+  if (!smrRva || !matRva) return false;
   g_smrVtbl = g_ng + smrRva;
   g_modelMatVtbl = g_ng + matRva;
   shadowinst::g_device->GetImmediateContext(&g_ctx);

@@ -1,8 +1,8 @@
 // Per-model timing of NGModelLodsMT::ParseMT2 (NGModel.dll), the per-object
 // work of the culling phase: LOD selection and renderable creation for every
 // view an object is visible in. Finds the long pole the render thread waits
-// for. The vtable is located by RVA for this NGModel.dll build and verified
-// against the exported function before patching.
+// for. The vtable and ParseMT2 are found by content (ng_build.h, update-robust S1)
+// and the slot is checked against the exported function before patching.
 // Included once from main.cpp after the globals it uses (Log, g_qpcToUs).
 #pragma once
 
@@ -173,13 +173,23 @@ bool Install() {
   if (g_orig) return true;
   HMODULE ng = GetModuleHandleW(L"NGModel.dll");
   if (!ng) return false;
-  auto vtbl = reinterpret_cast<void**>(reinterpret_cast<uint8_t*>(ng) + ngb::At(reinterpret_cast<uint8_t*>(ng), kVtableRva));
+  // By content (update-robust S1, lever "model timing"): NGModelLodsMT's vtable by RTTI, ParseMT2 (vt[31]) by its
+  // extent and masked hash, and the slot's function is the export of that name. Written only through the grant.
+  namespace rg = resolve::gen;
+  auto* base = reinterpret_cast<uint8_t*>(ng);
+  std::string why;
+  const uint32_t vtRva = ngb::Ready(base, rg::kLeverModelTiming, &why) ? ngb::At(base, kVtableRva) : 0;
+  auto vtbl = reinterpret_cast<void**>(base + vtRva);
   void* parse = reinterpret_cast<void*>(GetProcAddress(ng, kParseExport));
-  if (!parse || SlotOriginal(&vtbl[kParseSlot]) != parse) {
-    Log("model timing: NGModelLodsMT vtable does not match this NGModel.dll build; skipped");
+  const resolve::Grant slot = resolve::payload::GrantFor(rg::NG_lodsVtbl, kParseSlot * sizeof(void*), sizeof(void*));
+  if (!vtRva || !parse || SlotOriginal(&vtbl[kParseSlot]) != parse ||
+      reinterpret_cast<void**>(slot.data()) != &vtbl[kParseSlot]) {
+    Log("model timing: NGModelLodsMT vtable does not match this NGModel.dll build%s%s%s; skipped",
+        why.empty() ? "" : " (", why.c_str(), why.empty() ? "" : ")");
     return false;
   }
-  if (!HookSlot(&vtbl[kParseSlot], reinterpret_cast<void*>(&Hook), reinterpret_cast<void**>(&g_orig))) return false;
+  resolve::ledger::Register(slot);
+  if (!resolve::ledger::HookSlot(slot, reinterpret_cast<void*>(&Hook), reinterpret_cast<void**>(&g_orig))) return false;
   Log("model timing: hooked NGModelLodsMT::ParseMT2");
   return true;
 }
