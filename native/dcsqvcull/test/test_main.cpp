@@ -436,6 +436,7 @@ void Build(Scene& s, int count, const int64_t* handles, int props8, int transp, 
 #include "lrp_clone_test.h"  // lrp S1: the L/R vertex-shader clone at bind time (canonical b13, cache, per-frame b13; WARP)
 #include "lrp_cull_test.h"  // lr pairing S5: one collect for the pair (union L+R, null right view, chain widening on WARP)
 #include "lrp_guard_test.h"  // lr periphery pairing S8: fallbacks, kill switch, self-test (QV_LRPG_ONLY=1; QV_LRP_HW=1: the GPU)
+#include "lrp_ps_test.h"  // lrp S7: the pixel-shader side (VS right copies + PS view select; QV_LRPS_ONLY=1, QV_LRPS_HW=1 the GPU)
 #if DCSQV_DEV_RESEARCH
 #include "per_eye_live_test.h"  // per-eye pass stage 2: the live captures' pure parts (per_eye_live.h)
 #include "lr_periphery_test.h"  // [Views] LrPeriphery: the left+right periphery one-pass ceiling (strip culling, live key)
@@ -626,6 +627,11 @@ int main() {
   }
   if (getenv("QV_LRPC_ONLY")) {  // lrp S1 only (QV_PEP_ARCHIVE=<folder>: also the cache over that folder)
     lrpctest::Run();
+    PrintSummary();
+    return g_fail ? 1 : 0;
+  }
+  if (getenv("QV_LRPS_ONLY")) {  // lrp S7 only (QV_LRPS_HW=1: the GPU under single-pass stereo; QV_LRPS_CENSUS: the census)
+    lrpstest::Run(getenv("QV_LRPS_HW") != nullptr);
     PrintSummary();
     return g_fail ? 1 : 0;
   }
@@ -2411,6 +2417,7 @@ int main() {
   lrpgtest::Run(getenv("QV_LRP_HW") != nullptr);  // lr periphery pairing S8: the guard (pure, WARP; the GPU with QV_LRP_HW=1)
   peptest::Run();   // per-eye pass stage 0: exact focus rows, the vertex-shader clone against stock on WARP, the census
   lrpctest::Run();  // lrp S1: the L/R vertex-shader clone at bind time (canonical b13, cache, per-frame b13)
+  lrpstest::Run(getenv("QV_LRPS_HW") != nullptr);  // lrp S7: VS right copies + PS view select (WARP; the GPU with QV_LRPS_HW=1)
   lrpcultest::Run();  // lr pairing S5: one collect for the pair (union L+R, null right view, chain widening on WARP)
 #if DCSQV_DEV_RESEARCH
   pepltest::Run();  // per-eye pass stage 2: the live captures' pure parts (views from TerrainContexts, C2 / C4 / C5 / C7 verdicts)
