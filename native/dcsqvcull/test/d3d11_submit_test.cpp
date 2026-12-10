@@ -23,6 +23,8 @@
 //   kill      the kill switch in the middle of the scene: same bytes, every later call direct
 //   foreign   a second thread works on the same (protected) context during the scene and creates / releases its own
 //             objects: same bytes, its own result right
+//   wake      r10: the worker is woken (SetEvent) only when it sleeps: busy back-to-back drains take almost no wake, a
+//             drain on a sleeping worker wakes it
 //   mutation  the checks catch what they guard: a submit run whose Draw entry drops one call in 300 must differ, a
 //             shadow entry corrupted on purpose must be reported by the getter comparison
 #ifndef WIN32_LEAN_AND_MEAN
@@ -485,6 +487,13 @@ void TestSlots() {
   get([&] { ID3D11ShaderResourceView* v[4] = {}; c->PSGetShaderResources(0, 4, v); for (auto*& x : v) SafeRelease(x); }, "PSGetShaderResources");
   get([&] { ID3D11Buffer* v = nullptr; UINT a = 0, n = 0; c1->VSGetConstantBuffers1(0, 1, &v, &a, &n); SafeRelease(v); }, "VSGetConstantBuffers1");
   get([&] { ID3D11VertexShader* v = nullptr; c->VSGetShader(&v, nullptr, nullptr); SafeRelease(v); }, "VSGetShader");
+  // r10: an instance array with its capacity (the payload's state savers) no longer drains when no instances are bound
+  c->PSSetShader(s.ps, nullptr, 0); c->CSSetShader(s.cs, nullptr, 0);
+  get([&] { ID3D11PixelShader* v = nullptr; ID3D11ClassInstance* ci[8] = {}; UINT n = 8; c->PSGetShader(&v, ci, &n);
+            CHECK(n == 0 && v == s.ps, "slots: PSGetShader with an instance array: %u instances, shader %p", n, static_cast<void*>(v)); SafeRelease(v); },
+      "PSGetShader (instance array)");
+  get([&] { ID3D11ComputeShader* v = nullptr; ID3D11ClassInstance* ci[8] = {}; UINT n = 8; c->CSGetShader(&v, ci, &n); SafeRelease(v); },
+      "CSGetShader (instance array)");
   get([&] { ID3D11BlendState* v = nullptr; float f[4]; UINT m = 0; c->OMGetBlendState(&v, f, &m); SafeRelease(v); }, "OMGetBlendState");
   get([&] { UINT n = 16; D3D11_VIEWPORT v[16]; c->RSGetViewports(&n, v); }, "RSGetViewports");
   get([&] { ID3D11Predicate* p = nullptr; BOOL v = FALSE; c->GetPredication(&p, &v); SafeRelease(p); }, "GetPredication");
@@ -495,7 +504,9 @@ void TestSlots() {
   drn(d3dsub::sUpdateSub, [&] { c->UpdateSubresource(t0, 0, &tb, &texel, 4, 4); }, "UpdateSubresource (texture: drains)");
   t0->Release();
   drn(d3dsub::sFlush, [&] { c->Flush(); }, "Flush");
-  drn(d3dsub::sMap, [&] { D3D11_MAPPED_SUBRESOURCE m{}; c->Map(s.dynVb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m); }, "Map");
+  { const uint64_t k = d3dsub::g_stats.mapKind[d3dsub::mkDiscardBufSmall].load();
+    drn(d3dsub::sMap, [&] { D3D11_MAPPED_SUBRESOURCE m{}; c->Map(s.dynVb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m); }, "Map");
+    CHECK(d3dsub::g_stats.mapKind[d3dsub::mkDiscardBufSmall].load() == k + 1, "slots: Map WRITE_DISCARD of a small buffer not counted as such"); }
   drn(d3dsub::sUnmap, [&] { c->Unmap(s.dynVb, 0); }, "Unmap");
   drn(d3dsub::sGetData, [&] { BOOL v = FALSE; c->GetData(s.pred, &v, sizeof(v), D3D11_ASYNC_GETDATA_DONOTFLUSH); }, "GetData");
   drn(55, [&] { c->SetResourceMinLOD(s.rt[0], 0.0f); }, "SetResourceMinLOD (float argument through the drain thunk)");
@@ -588,6 +599,31 @@ void TestPauseProbe() {
   s.Free();
 }
 
+// r10: the worker is woken (SetEvent, a kernel call) only when it sleeps. Drains back to back on a busy worker take
+// (almost) no wake; a drain after the worker fell asleep wakes it (it completes, and the wake is counted).
+void TestWake() {
+  Scene s; if (!s.Make(D3D_DRIVER_TYPE_WARP, false)) { CHECK(false, "wake: no WARP device"); return; }
+  if (!Install(s.ctx, "wake")) { s.Free(); return; }
+  const float col[4] = {0, 0, 0, 0};
+  const uint64_t w0 = d3dsub::g_stats.wakes.load();
+  for (int i = 0; i < 2000; ++i) { s.ctx->ClearRenderTargetView(s.rtv[i & 1], col); d3dsub::Drain(d3dsub::wGetter); }
+  const uint64_t hot = d3dsub::g_stats.wakes.load() - w0;
+  CHECK(hot < 200, "wake: %llu wakes for 2000 drains on a busy worker (a SetEvent per drain is back)", static_cast<unsigned long long>(hot));
+  bool woke = false, slept = false;
+  for (int t = 0; t < 20 && !woke; ++t) {   // the worker wakes every 1 ms on its own: retried until a drain caught it asleep
+    for (int i = 0; i < 200 && !(slept = d3dsub::g_sleeping.load()); ++i) Sleep(1);
+    const uint64_t w1 = d3dsub::g_stats.wakes.load();
+    s.ctx->ClearRenderTargetView(s.rtv[0], col);
+    d3dsub::Drain(d3dsub::wGetter);   // returns only once the worker replayed the clear
+    woke = d3dsub::g_stats.wakes.load() > w1;
+  }
+  CHECK(slept, "wake: the idle worker never went to sleep");
+  CHECK(woke, "wake: no drain on a sleeping worker counted a wake in 20 tries");
+  auto px = s.Read(s.rt[0]); CHECK(px.size() == 128 * 128 * 4 && px[0] == 0, "wake: read-back after the drains");
+  d3dsub::End(); d3dsub::Uninstall();
+  s.Free();
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // getters: the shadow's answer (through the private table) vs d3d11's own (its in-object entry, after a drain)
 ID3D11DeviceContext* g_gc = nullptr;
@@ -633,12 +669,21 @@ void CompareAll(Cmp& m) {
   // every shadow answer first (each may resync its group), then one drain, then d3d11's answers
   static IUnknown *aSrv[kStages][kSrvN], *aSamp[kStages][kSampN], *aCb[kStages][kCbN], *aCb1[kStages][kCbN], *aSh[kStages];
   static UINT aFirst[kStages][kCbN], aNum[kStages][kCbN], aNci[kStages];
+  constexpr UINT kInstCap = 4;
+  ID3D11ClassInstance* const kInstSentinel = reinterpret_cast<ID3D11ClassInstance*>(static_cast<uintptr_t>(0x5e5e5e50));
+  static ID3D11ClassInstance *aInst[kStages][kInstCap], *bInst[kStages][kInstCap];
+  static IUnknown *aShI[kStages], *bShI[kStages];
+  static UINT aInstN[kStages], bInstN[kStages];
   for (int st = 0; st < kStages; ++st) {
     Sh(kSrv[st], 0u, static_cast<UINT>(kSrvN), aSrv[st]);
     Sh(kSamp[st], 0u, static_cast<UINT>(kSampN), aSamp[st]);
     Sh(kCb[st], 0u, static_cast<UINT>(kCbN), aCb[st]);
     Sh(kCb1[st], 0u, static_cast<UINT>(kCbN), aCb1[st], aFirst[st], aNum[st]);
     aNci[st] = 77; Sh(kSh[st], &aSh[st], static_cast<ID3D11ClassInstance**>(nullptr), &aNci[st]);
+    // r10: with an instance array and its capacity (the payload's state savers): answered from the shadow when the
+    // shader has no instances; the array is compared too (what d3d11 leaves in it)
+    for (auto& e : aInst[st]) e = kInstSentinel;
+    aInstN[st] = kInstCap; Sh(kSh[st], &aShI[st], aInst[st], &aInstN[st]);
   }
   IUnknown* aLay = nullptr; Sh(sIAGetLayout, &aLay);
   IUnknown* aVb[kVbN] = {}; UINT aStr[kVbN], aOff[kVbN]; Sh(sIAGetVB, 0u, static_cast<UINT>(kVbN), aVb, aStr, aOff);
@@ -678,6 +723,16 @@ void CompareAll(Cmp& m) {
     snprintf(what, sizeof what, "%sGetConstantBuffers1 num", kStageName[st]); m.U32(what, aNum[st], bNum[st], kCbN);
     snprintf(what, sizeof what, "%sGetShader", kStageName[st]); m.Ptrs(what, &aSh[st], &bSh[st], 1);
     snprintf(what, sizeof what, "%sGetShader instances", kStageName[st]); m.U32(what, &aNci[st], &bNci[st], 1);
+    for (auto& e : bInst[st]) e = kInstSentinel;
+    bInstN[st] = kInstCap; Re(kSh[st], &bShI[st], bInst[st], &bInstN[st]);
+    snprintf(what, sizeof what, "%sGetShader (instance array)", kStageName[st]); m.Ptrs(what, &aShI[st], &bShI[st], 1);
+    snprintf(what, sizeof what, "%sGetShader (instance array) count", kStageName[st]); m.U32(what, &aInstN[st], &bInstN[st], 1);
+    for (UINT k = 0; k < kInstCap; ++k)
+      if (aInst[st][k] != bInst[st][k]) { snprintf(what, sizeof what, "%sGetShader instance array", kStageName[st]); m.Fail(what, static_cast<int>(k), aInst[st][k], bInst[st][k]); }
+    for (UINT k = 0; k < kInstCap; ++k) {   // what either call handed out (none expected: no class linkage in the scene)
+      if (aInst[st][k] && aInst[st][k] != kInstSentinel) aInst[st][k]->Release();
+      if (bInst[st][k] && bInst[st][k] != kInstSentinel) bInst[st][k]->Release();
+    }
   }
   IUnknown* bLay = nullptr; Re(sIAGetLayout, &bLay); m.Ptrs("IAGetInputLayout", &aLay, &bLay, 1);
   IUnknown* bVb[kVbN] = {}; UINT bStr[kVbN], bOff[kVbN]; Re(sIAGetVB, 0u, static_cast<UINT>(kVbN), bVb, bStr, bOff);
@@ -1279,6 +1334,7 @@ int main(int argc, char** argv) {
   std::printf("slots\n"); TestSlots();
   std::printf("vptr\n"); TestVptr();
   std::printf("pause / probe\n"); TestPauseProbe();
+  std::printf("wake\n"); TestWake();
   std::printf("release / getters / scenes\n");
   TestRelease();
   TestGetters(D3D_DRIVER_TYPE_WARP, "WARP");

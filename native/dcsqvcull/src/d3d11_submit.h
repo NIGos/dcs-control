@@ -47,6 +47,7 @@
 #include <intrin.h>
 #include <atomic>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 
 namespace d3dsub {
@@ -91,6 +92,14 @@ inline const char* const kWaitName[kWaitReasons] = {
     "getter", "getter-pending", "drain-slot", "args", "openxr", "ngx", "present", "mt-enter", "swap-state",
     "ring-full", "release-queue-full", "end", "kill", "foreign"};
 
+// r10: what the render thread's Map calls were (the next step records WRITE_DISCARD of small buffers instead of
+// draining: these counters size it). Counted on the producer while recording only (the calls that drain).
+enum MapKind : int { mkDiscardBufSmall, mkDiscardBufBig, mkNoOverwriteBuf, mkDiscardTex, mkRead, mkOther, kMapKinds };
+inline const char* const kMapKindName[kMapKinds] = {
+    "discard buffer <= 64 KiB", "discard buffer > 64 KiB", "no-overwrite buffer", "discard texture", "read", "other"};
+constexpr unsigned kSmallMapBytes = 64 * 1024;
+constexpr int kGroupN = 38;   // shadow groups (GAll below; checked there)
+
 // ---------------------------------------------------------------------------------------------------------------
 // state
 // Counters: single writer (bumped with a plain load + store) unless noted.
@@ -104,6 +113,13 @@ struct Stats {
   std::atomic<uint64_t> workerFallback{0};   // the worker found a non-d3d11 entry in d3d11's table (kill)
   std::atomic<uint64_t> frames{0};           // xrEndFrame calls seen by the section wrapper
   std::atomic<uint64_t> kills{0};
+  // r10 handoff counters (log line "d3d submit: handoffs"): worker wakes (SetEvent: a kernel call; locked add, the
+  // producer and other threads), read-backs per shadow group (a group read back in one resync counts once), why an
+  // input bind (SRV / VB / IB) made its group unknown, and the kinds of the Map calls that drained.
+  std::atomic<uint64_t> wakes{0};
+  std::atomic<uint64_t> resyncGroup[kGroupN]{};
+  std::atomic<uint64_t> inBlind{0}, inTainted{0}, inOverlap{0};
+  std::atomic<uint64_t> mapKind[kMapKinds]{};
 };
 
 inline Stats g_stats;
@@ -176,15 +192,32 @@ inline void Publish() {
 
 inline void ProcessPending(uint64_t upTo);
 
+// r10: SetEvent only when the worker sleeps (WPR 20261209-1038: an unconditional SetEvent per drain was NtSetEvent,
+// 41.9 % of the render thread's kernel time, 1.0 -> 21.7 ms/s with the window open). The worker stores g_sleeping
+// (seq_cst) and reads g_head again (seq_cst) before it waits; a waiter stores g_head (seq_cst: Drain's store, a foreign
+// waiter's locked CAS) and then reads g_sleeping (seq_cst). One of the two sees the other's store, so the worker never
+// sleeps on work a waiter spins for. The spin loops call it again now and then: a head published by a plain release
+// store (Commit's Publish) has no such pairing, and the worker's 1 ms wait timeout is then the only other way out.
+inline void WakeIfSleeping() {
+  if (g_sleeping.load(std::memory_order_seq_cst)) {
+    g_stats.wakes.fetch_add(1, std::memory_order_relaxed);
+    SetEvent(g_wake);
+  }
+}
+constexpr uint32_t kRewakeSpins = 4096;   // pauses between two checks of a spinning waiter (tens of us)
+
 // Producer: wait until the worker replayed everything written so far, then run the queued releases.
 inline void Drain(int why, int slot = -1) {
   Bump(g_stats.waits[why]);
   if (slot >= 0) Bump(g_stats.perSlotDrained[slot]);
-  Publish();
+  g_head.store(g_wpos, std::memory_order_seq_cst);   // Publish(), paired with the worker's sleep check (above)
   if (g_tail.load(std::memory_order_acquire) != g_wpos) {
     const int64_t t0 = Qpc();
-    SetEvent(g_wake);
-    while (g_tail.load(std::memory_order_acquire) != g_wpos) _mm_pause();
+    WakeIfSleeping();
+    for (uint32_t spin = 1; g_tail.load(std::memory_order_acquire) != g_wpos; ++spin) {
+      _mm_pause();
+      if (spin % kRewakeSpins == 0) WakeIfSleeping();
+    }
     Bump(g_stats.waitTicks[why], static_cast<uint64_t>(Qpc() - t0));
   }
   g_tailSeen = g_wpos;
@@ -197,12 +230,15 @@ inline void ForeignWait() {
   if (t_mtDepth > 0) return;
   const uint64_t snap = g_wposPub.load(std::memory_order_acquire);
   uint64_t h = g_head.load(std::memory_order_relaxed);
-  while (h < snap && !g_head.compare_exchange_weak(h, snap, std::memory_order_release, std::memory_order_relaxed)) {}
+  while (h < snap && !g_head.compare_exchange_weak(h, snap, std::memory_order_seq_cst, std::memory_order_relaxed)) {}
   g_stats.waits[wForeign].fetch_add(1, std::memory_order_relaxed);
   if (g_tail.load(std::memory_order_acquire) >= snap) return;
   const int64_t t0 = Qpc();
-  SetEvent(g_wake);
-  while (g_tail.load(std::memory_order_acquire) < snap) _mm_pause();
+  WakeIfSleeping();
+  for (uint32_t spin = 1; g_tail.load(std::memory_order_acquire) < snap; ++spin) {
+    _mm_pause();
+    if (spin % kRewakeSpins == 0) WakeIfSleeping();
+  }
   g_stats.waitTicks[wForeign].fetch_add(static_cast<uint64_t>(Qpc() - t0), std::memory_order_relaxed);
 }
 
@@ -215,9 +251,13 @@ inline uint8_t* Reserve(uint32_t bytes) {   // bytes: multiple of 16, < kRingByt
     if (g_wpos + need - g_tailSeen > kRingBytes) {
       Bump(g_stats.waits[wRingFull]);
       const int64_t t0 = Qpc();
-      Publish();
-      SetEvent(g_wake);
-      while (g_wpos + need - g_tailSeen > kRingBytes) { _mm_pause(); g_tailSeen = g_tail.load(std::memory_order_acquire); }
+      g_head.store(g_wpos, std::memory_order_seq_cst);   // Publish(), paired with the worker's sleep check
+      WakeIfSleeping();
+      for (uint32_t spin = 1; g_wpos + need - g_tailSeen > kRingBytes; ++spin) {
+        _mm_pause();
+        g_tailSeen = g_tail.load(std::memory_order_acquire);
+        if (spin % kRewakeSpins == 0) WakeIfSleeping();
+      }
       Bump(g_stats.waitTicks[wRingFull], static_cast<uint64_t>(Qpc() - t0));
     }
   }
@@ -560,6 +600,20 @@ constexpr uint64_t GLayout = 1ull << 24, GVb = 1ull << 25, GIb = 1ull << 26, GTo
                    GOmUav = 1ull << 29, GBlend = 1ull << 30, GDepth = 1ull << 31, GRs = 1ull << 32, GVp = 1ull << 33,
                    GSc = 1ull << 34, GCsUav = 1ull << 35, GSo = 1ull << 36, GPred = 1ull << 37;
 constexpr uint64_t GAll = (1ull << 38) - 1;
+static_assert(GAll == (1ull << kGroupN) - 1, "Stats::resyncGroup has one counter per shadow group");
+// r10 log: a group's name (bit index)
+inline const char* GroupName(int bit, char* buf, size_t n) {
+  static const char* const kSt[kStages] = {"VS", "HS", "DS", "GS", "PS", "CS"};
+  static const char* const kMisc[] = {"input layout", "vertex buffers", "index buffer", "topology", "OM render targets",
+                                      "OM UAVs", "blend", "depth-stencil", "rasterizer", "viewports", "scissors",
+                                      "CS UAVs", "stream-out", "predication"};
+  if (bit < 24) {
+    static const char* const kKind[4] = {"SRVs", "samplers", "constant buffers", "shader"};
+    snprintf(buf, n, "%s %s", kSt[bit % 6], kKind[bit / 6]);
+    return buf;
+  }
+  return bit - 24 < static_cast<int>(sizeof(kMisc) / sizeof(kMisc[0])) ? kMisc[bit - 24] : "?";
+}
 constexpr uint64_t GAllSrv = 0x3f, GInputs = GAllSrv | GVb | GIb, GOutputs = GOmRt | GOmUav | GCsUav | GSo;
 
 inline Shadow* g_sh = nullptr;
@@ -669,6 +723,13 @@ inline int InputHazard(void* res, bool plain) {
       return plain && s.outs[i].plain && s.outs[i].where != oCSUAV && s.outs[i].where != oOMUAV ? 1 : 2;
   return 0;
 }
+// r10 counters: why an input bind just made its group unknown (the outputs were unknown, the resource is tainted, or
+// it is bound as an output in a way the shadow does not decide exactly). Statistics only.
+inline void NoteInputUnknown(const void* res) {
+  if (!OutsKnown()) Bump(g_stats.inBlind);
+  else if (Tainted(res)) Bump(g_stats.inTainted);
+  else Bump(g_stats.inOverlap);
+}
 // The same for a vertex / index buffer: exact only against a stream-out target (probed: d3d11 binds NULL and keeps the
 // stride / offset / format given); a buffer bound as a UAV or render target is not probed: unknown.
 inline int InputHazardBuf(void* res) {
@@ -774,7 +835,7 @@ inline void ShSrv(UINT start, UINT n, ID3D11ShaderResourceView* const* pp) {
       if ((e->flags & (kInCap | kOutCap)) == (kInCap | kOutCap)) {
         const int h = OutsKnown() ? InputHazard(e->res, e->flags & kPlain) : 2;
         if (h == 1) { v = nullptr; Bump(g_stats.hazardExact); }
-        else if (h == 2) { Unknown(GSrv(ST)); Bump(g_stats.hazardUnknown); }
+        else if (h == 2) { Unknown(GSrv(ST)); Bump(g_stats.hazardUnknown); NoteInputUnknown(e->res); }
         else { t.srvRes[k] = e->res; t.srvPlain[k] = static_cast<uint8_t>((e->flags & kPlain) != 0); t.srvHaz[k >> 6] |= 1ull << (k & 63); }
       }
     }
@@ -819,7 +880,7 @@ inline void ShVb(UINT start, UINT n, ID3D11Buffer* const* b, const UINT* str, co
       if ((e->flags & (kInCap | kOutCap)) == (kInCap | kOutCap)) {
         const int h = OutsKnown() ? InputHazardBuf(v) : 2;
         if (h == 1) { v = nullptr; Bump(g_stats.hazardExact); }
-        else if (h == 2) { Unknown(GVb); Bump(g_stats.hazardUnknown); }
+        else if (h == 2) { Unknown(GVb); Bump(g_stats.hazardUnknown); NoteInputUnknown(v); }
         else s.vbHaz[k] = 1;
       }
     }
@@ -835,7 +896,7 @@ inline void ShIb(ID3D11Buffer* b, DXGI_FORMAT f, UINT off) {
     if ((e->flags & (kInCap | kOutCap)) == (kInCap | kOutCap)) {
       const int h = OutsKnown() ? InputHazardBuf(v) : 2;
       if (h == 1) { v = nullptr; Bump(g_stats.hazardExact); }
-      else if (h == 2) { Unknown(GIb); Bump(g_stats.hazardUnknown); }
+      else if (h == 2) { Unknown(GIb); Bump(g_stats.hazardUnknown); NoteInputUnknown(v); }
       else s.ibHaz = 1;
     }
   }
@@ -1416,6 +1477,29 @@ inline void STDMETHODCALLTYPE R_SwapState(C* self, ID3DDeviceContextState* st, I
   if (prev) *prev = old; else if (old) old->Release();
 }
 
+// --- Map: drains in its slot exactly as the drain thunk did (PreCall), and counts what kind of Map it was (r10: the
+// share a recorded WRITE_DISCARD of a small buffer would take off the drains). Unmap stays a drain thunk.
+inline int ClassifyMap(ID3D11Resource* r, D3D11_MAP t) {
+  if (!r) return mkOther;
+  if (t == D3D11_MAP_READ || t == D3D11_MAP_READ_WRITE) return mkRead;
+  D3D11_RESOURCE_DIMENSION dim = D3D11_RESOURCE_DIMENSION_UNKNOWN;
+  r->GetType(&dim);
+  if (dim != D3D11_RESOURCE_DIMENSION_BUFFER) return t == D3D11_MAP_WRITE_DISCARD ? mkDiscardTex : mkOther;
+  if (t == D3D11_MAP_WRITE_NO_OVERWRITE) return mkNoOverwriteBuf;
+  if (t != D3D11_MAP_WRITE_DISCARD) return mkOther;
+  D3D11_BUFFER_DESC bd{};
+  static_cast<ID3D11Buffer*>(r)->GetDesc(&bd);
+  return bd.ByteWidth <= kSmallMapBytes ? mkDiscardBufSmall : mkDiscardBufBig;
+}
+inline HRESULT STDMETHODCALLTYPE R_Map(C* self, ID3D11Resource* r, UINT sub, D3D11_MAP t, UINT flags, D3D11_MAPPED_SUBRESOURCE* out) {
+  using F = HRESULT(STDMETHODCALLTYPE*)(C*, ID3D11Resource*, UINT, D3D11_MAP, UINT, D3D11_MAPPED_SUBRESOURCE*);
+  const int m = GetMode();
+  if (m == kRecord) { Bump(g_stats.mapKind[ClassifyMap(r, t)]); Drain(wSlot, sMap); }
+  else if (m == kBypass) Bump(g_stats.perSlotDrained[sMap]);
+  else if (m == kForeign) ForeignWait();
+  return Orig<F>(sMap)(self, r, sub, t, flags, out);
+}
+
 // --- shaders with class instances on CS etc. handled in RecShader; the remaining state-free calls drain (thunks)
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -1484,17 +1568,21 @@ void STDMETHODCALLTYPE GetCB1(C* self, UINT start, UINT n, ID3D11Buffer** out, U
 template <int S, int ST, class T>
 void STDMETHODCALLTYPE GetShader(C* self, T** s, ID3D11ClassInstance** ci, UINT* nci) {
   using F = void(STDMETHODCALLTYPE*)(C*, T**, ID3D11ClassInstance**, UINT*);
-  const int gm = GetMode();
-  if (ci || (nci && (gm == kRecord || gm == kBypass) && g_sh->st[ST].classInst)) {   // class instances: d3d11's answer
+  // r10: an instance array with its count is answered from the shadow too when the bound shader was set without class
+  // instances (the payload's state savers pass one on every save: 1508 drains per frame on PSGetShader in 20261209-1038).
+  // Only an array without a count (not a valid call) or a shader bound with instances still gets d3d11's answer.
+  if (ci && !nci) {
     const int m = GetMode();
     if (m == kRecord || m == kBypass) Drain(wArgs, S); else if (m == kForeign) ForeignWait();
     return Orig<F>(S)(self, s, ci, nci);
   }
   if (!GetterPre(GShader(ST))) return Orig<F>(S)(self, s, ci, nci);
-  if (g_sh->st[ST].classInst) {   // after a resync that found instances
+  if (g_sh->st[ST].classInst) {   // set with instances (or a resync found some): d3d11's answer
     Drain(wArgs, S);
     return Orig<F>(S)(self, s, ci, nci);
   }
+  // d3d11 reports no instances: the count is 0 and none of the caller's array is an answer (left as it was; the
+  // getter test compares the array with d3d11's own call)
   Out1(s, g_sh->st[ST].shader);
   if (nci) *nci = 0;
 }
@@ -1655,6 +1743,7 @@ inline void ResyncStage(int st, uint64_t groups) {
 inline void Resync(uint64_t groups) {
   Drain(wGetter);
   Bump(g_stats.resyncs);
+  for (uint64_t g = groups; g; g &= g - 1) Bump(g_stats.resyncGroup[_tzcnt_u64(g)]);   // r10: which groups were read back
   Shadow& s = *g_sh;
   C* c = g_ctx;
   for (int st = 0; st < kStages; ++st)
@@ -2012,6 +2101,7 @@ inline void* Recorder(int s) {
     case sCopyRegion: R_(R_CopyRegion);
     case sUpdateSub: R_(R_UpdateSub);
     case sUpdateSub1: R_(R_UpdateSub1);
+    case sMap: R_(R_Map);   // r10: drains like the thunk, counts the Map kinds
     case sClearRTV: R_(R_ClearRTV);
     case sClearUAVUint: R_(R_ClearUAVUint);
     case sClearUAVFloat: R_(R_ClearUAVFloat);
@@ -2424,6 +2514,7 @@ struct Snap {
   uint64_t recorded, replayed, waits[kWaitReasons], waitTicks[kWaitReasons], getterHits, resyncs, hazardExact,
       hazardUnknown, deferred, deferredDone, foreignDeferred, workerFallback, frames, kills;
   uint64_t producerCycles, workerCycles;
+  uint64_t wakes, resyncGroup[kGroupN], inBlind, inTainted, inOverlap, mapKind[kMapKinds];   // r10
 };
 inline DWORD g_producerTidForCycles = 0;
 inline HANDLE g_producerHandle = nullptr;
@@ -2435,6 +2526,10 @@ inline Snap TakeSnap() {
   s.hazardExact = g_stats.hazardExact.load(); s.hazardUnknown = g_stats.hazardUnknown.load();
   s.deferred = g_stats.deferred.load(); s.deferredDone = g_stats.deferredDone.load(); s.foreignDeferred = g_stats.foreignDeferred.load();
   s.workerFallback = g_stats.workerFallback.load(); s.frames = g_stats.frames.load(); s.kills = g_stats.kills.load();
+  s.wakes = g_stats.wakes.load();
+  for (int i = 0; i < kGroupN; ++i) s.resyncGroup[i] = g_stats.resyncGroup[i].load();
+  s.inBlind = g_stats.inBlind.load(); s.inTainted = g_stats.inTainted.load(); s.inOverlap = g_stats.inOverlap.load();
+  for (int i = 0; i < kMapKinds; ++i) s.mapKind[i] = g_stats.mapKind[i].load();
   const DWORD pt = g_producer.load();
   if (pt && pt != g_producerTidForCycles) {
     if (g_producerHandle) CloseHandle(g_producerHandle);
