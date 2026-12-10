@@ -78,7 +78,8 @@ const NotParts kNotParts[] = {
      "bigPageBytes billboardVbSpreadPasses asubGpuGridVerifySec passInfoCache"},
     {"N4 trees by limit (trees_by_limit.h): steps the distant-tree spread's key only, nothing of its own; off by default",
      "treesByLimit treesByLimitGpuMs treesByLimitRtMs treesByLimitMarginMs treesByLimitSec treesByLimitDwellSec "
-     "treesByLimitRenderPct"},
+     "treesByLimitRenderPct treesByLimitPinnedGpuMs treesByLimitPinnedRtMs "
+     "treesByLimitPinnedMarginMs"},
     {"f7 d3d11 submission thread (d3d11_submit_wire.h): its own latched kill path (the engine kill switch, the key at 0, "
      "a foreign table or dispatch entry, payload stop) in the submit worker's tick; prototype, off by default",
      "submitThread submitThreadLogSec submitThreadPause mtLockBench"},

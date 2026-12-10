@@ -1033,6 +1033,10 @@ std::atomic<bool> g_treesStock{false};
 treelim::State g_trees;
 uint32_t g_treesMissionSeen = 0;
 int g_treesModeWas = 0;
+// r10 vbpin gate: every billboard VB pinned at creation (vb_pin.h CoversNow, written by the worker's engine tick every
+// second; vb_pin.h is included after this file). Picks the pinned cost set (trees_by_limit.h PinnedCosts).
+std::atomic<bool> g_treesPinned{false};
+int g_treesPinnedWas = -1;  // the cost set last logged (-1 none yet)
 void TreesByLimitTick(const Sec& s) {
   treelim::Config c;
   c.mode = g_cfg.treesByLimit;
@@ -1042,6 +1046,24 @@ void TreesByLimitTick(const Sec& s) {
   c.needSec = g_cfg.treesByLimitSec;
   c.dwellSec = g_cfg.treesByLimitDwellSec;
   c.renderPct = g_cfg.treesByLimitRenderPct;
+  const bool pinned = g_treesPinned.load(std::memory_order_relaxed);
+  c = treelim::PinnedCosts(c, pinned, g_cfg.treesByLimitPinnedGpuMs, g_cfg.treesByLimitPinnedRtMs,
+                          g_cfg.treesByLimitPinnedMarginMs);
+  if (c.mode != treelim::kOff && (pinned ? 1 : 0) != g_treesPinnedWas) {
+    Log("trees by limit: cost set %s: GPU %.2f ms when stock, render thread %.2f ms when on (shift %.2f ms; stock at "
+        ">= %.2f ms above the GPU, back on at <= %.2f ms)",
+        pinned ? "pinned (every billboard VB pinned at creation: stock = the pinned VB without the spread's hook)"
+               : "unpinned (stock = DCS's own billboard VB)",
+        c.gpuCostMs, c.rtCostMs, treelim::Shift(c), treelim::Shift(c) + c.marginMs, c.marginMs / 2);
+    // Coverage lost while stock (a billboard VB without a fast address): the stock state now draws a slow VB, which the
+    // pinned costs do not describe. Back on at once; the rule judges again with the unpinned set.
+    if (!pinned && g_treesPinnedWas == 1 && g_trees.stock) {
+      if (c.mode == treelim::kOn) Log("trees by limit: distant trees back on (not every billboard VB is pinned any more)");
+      g_trees.Reset();
+      g_treesStock.store(false, std::memory_order_relaxed);
+    }
+    g_treesPinnedWas = pinned ? 1 : 0;
+  }
   const uint32_t ev = g_missionEvents.load(std::memory_order_acquire);
   const bool frozen = g_perceptionOnly.load() || g_engineOff.load() || g_benchRunningFlag.load() ||
                       g_cfg.billboardVbSpread == 0 || ev != g_treesMissionSeen;
@@ -1058,6 +1080,7 @@ void TreesByLimitTick(const Sec& s) {
     else
       Log("trees by limit: off ([D3D] TreesByLimit=0): the distant trees follow their own keys");
     g_treesModeWas = c.mode;
+    g_treesPinnedWas = -1;  // the cost set is logged again at the next second
     g_trees.Reset();
   }
   if (frozen || c.mode == treelim::kOff) {
