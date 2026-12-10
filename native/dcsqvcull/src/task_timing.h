@@ -1,26 +1,52 @@
 // Per-task timing of Scene.dll's culling tasks. collectSceneObjectsRenderables
 // runs one std::function task per (object collection, unique frustum group);
 // their lambdas are forEachCollection<6>::collectSceneObjectsInFrustum2<N>.
-// The std::function implementation vtables are not exported, so the slots are
-// located by RVA for this Scene.dll build and verified through RTTI before
-// patching. Each task's wall time is attributed to its collection and to the
-// viewport tag / shading model of the group's representative CollectionInfo.
+// The std::function implementation vtables are not exported. Update-robust
+// S7a: each one is found by its RTTI name and its _Do_call (slot 2) by its
+// masked hash (resolve/manifest_gen.h lever TaskTiming); the task's group
+// pointer (self + 0x10) is learnt from every _Do_call's loads of it. Each
+// slot is written only through its grant. Each task's wall time is attributed
+// to its collection and to the viewport tag / shading model of the group's
+// representative CollectionInfo.
 // Included once from main.cpp after the globals it uses (Log, g_qpcToUs).
 #pragma once
 
 namespace ttiming {
 
-struct TaskSite {
-  uint32_t vtableRva;  // _Func_impl_no_alloc vtable
-  uint32_t doCallRva;  // expected slot 2 (_Do_call)
-  int collection;
+constexpr int kSiteCount = 7;  // collectSceneObjectsInFrustum2<0..6>: the collection index
+constexpr uint32_t kGroupOff = 0x10;  // _Func_impl + 0x10: the task's group (learnt: scene.cullTask.group)
+// The analysed build's places (Scene.dll 2.9.30 .. 2.9.33): test oracles only.
+const uint32_t kHintVt[kSiteCount] = {0x2af68, 0x2b050, 0x2b118, 0x2b198, 0x2b2e8, 0x2b418, 0x2b488};
+
+struct Resolved {
+  uint32_t vt[kSiteCount] = {}, call[kSiteCount] = {};
+  resolve::Grant slot[kSiteCount];
 };
-// Scene.dll 2.9.30 (RTTI: _Func_impl_no_alloc<lambda_1 of collectSceneObjectsInFrustum2<N>>).
-const TaskSite kSites[] = {
-    {0x2af68, 0x1b4a0, 0}, {0x2b050, 0x1a930, 1}, {0x2b118, 0x1aad0, 2}, {0x2b198, 0x1ac70, 3},
-    {0x2b2e8, 0x1ae10, 4}, {0x2b418, 0x1afb0, 5}, {0x2b488, 0x1b150, 6},
-};
-constexpr int kSiteCount = sizeof(kSites) / sizeof(kSites[0]);
+// nullptr when every task type verified (r filled), else the refusal.
+inline const char* ResolveIn(resolve::Engine& e, const uint8_t* scene, Resolved* r) {
+  namespace rg = resolve::gen;
+  static thread_local std::string line;
+  static const uint16_t kVt[kSiteCount] = {rg::SC_cullTaskVtbl0, rg::SC_cullTaskVtbl1, rg::SC_cullTaskVtbl2,
+                                           rg::SC_cullTaskVtbl3, rg::SC_cullTaskVtbl4, rg::SC_cullTaskVtbl5,
+                                           rg::SC_cullTaskVtbl6};
+  static const uint16_t kCall[kSiteCount] = {rg::SC_cullTaskCall0, rg::SC_cullTaskCall1, rg::SC_cullTaskCall2,
+                                             rg::SC_cullTaskCall3, rg::SC_cullTaskCall4, rg::SC_cullTaskCall5,
+                                             rg::SC_cullTaskCall6};
+  e.ResolveModule(rg::kScene, scene);
+  const resolve::Engine::Decision d = e.Lever(rg::kLeverTaskTiming);
+  if (!d.ready) {
+    line = d.line;
+    return line.c_str();
+  }
+  if (e.Dep(rg::SC_cullTaskGroup).value != kGroupOff) return "task timing: the task's group pointer moved";
+  for (int i = 0; i < kSiteCount; ++i) {
+    r->vt[i] = e.Dep(kVt[i]).rva;
+    r->call[i] = e.Dep(kCall[i]).rva;
+    r->slot[i] = e.GrantFor(kVt[i], 2 * sizeof(void*), sizeof(void*));
+    if (!r->slot[i].ok()) return "task timing: no write grant";
+  }
+  return nullptr;
+}
 
 using DoCall = void(__fastcall*)(void*);
 DoCall g_orig[kSiteCount];
@@ -47,7 +73,7 @@ std::atomic<bool> g_recording{false};
 void ReadGroup(void* self, uint32_t* tag, uint16_t* shading) {
   if (!layout::Verified()) return;  // S6: CollectionInfo not verified in this Scene.dll (the key stays unknown)
   __try {
-    auto group = *reinterpret_cast<uint8_t**>(static_cast<uint8_t*>(self) + 0x10);
+    auto group = *reinterpret_cast<uint8_t**>(static_cast<uint8_t*>(self) + kGroupOff);
     auto info = group ? *reinterpret_cast<uint8_t**>(group) : nullptr;
     if (info) {
       *tag = *reinterpret_cast<uint32_t*>(info + layout::kCiViewportTag);
@@ -74,34 +100,30 @@ void __fastcall Hook(void* self) {
   QueryPerformanceCounter(&a);
   g_orig[I](self);
   QueryPerformanceCounter(&b);
-  Record(kSites[I].collection, self, (b.QuadPart - a.QuadPart) * g_qpcToUs);
+  Record(I, self, (b.QuadPart - a.QuadPart) * g_qpcToUs);
 }
 
 void* const kHooks[kSiteCount] = {&Hook<0>, &Hook<1>, &Hook<2>, &Hook<3>, &Hook<4>, &Hook<5>, &Hook<6>};
 
-// RTTI check: vtable[-1] is the complete object locator whose type descriptor
-// name must mention collectSceneObjectsInFrustum2.
-bool RttiMatches(uint8_t* base, void** vtbl) {
-  __try {
-    auto col = reinterpret_cast<uint8_t*>(vtbl[-1]);
-    if (*reinterpret_cast<uint32_t*>(col) != 1) return false;
-    auto td = base + *reinterpret_cast<uint32_t*>(col + 0xC);
-    return strstr(reinterpret_cast<const char*>(td + 0x10), "collectSceneObjectsInFrustum2") != nullptr;
-  } __except (EXCEPTION_EXECUTE_HANDLER) {
-    return false;
-  }
-}
-
 void Install(HMODULE scene) {
-  auto base = reinterpret_cast<uint8_t*>(scene);
+  if (!scene) return;
+  Resolved r;
+  const char* why = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(resolve::payload::Mu());
+    why = ResolveIn(resolve::payload::Get(), reinterpret_cast<const uint8_t*>(scene), &r);
+  }
+  if (why) {
+    Log("task timing: %s; not installed", why);
+    return;
+  }
   int ok = 0;
   for (int i = 0; i < kSiteCount; ++i) {
-    auto vtbl = reinterpret_cast<void**>(base + kSites[i].vtableRva);
-    if (!RttiMatches(base, vtbl) || SlotOriginal(&vtbl[2]) != base + kSites[i].doCallRva) {
-      Log("task timing: collection %d vtable does not match this Scene.dll build; skipped", kSites[i].collection);
+    resolve::ledger::Register(r.slot[i]);
+    if (!resolve::ledger::HookSlot(r.slot[i], kHooks[i], reinterpret_cast<void**>(&g_orig[i]))) {
+      Log("task timing: collection %d slot could not be written; skipped", i);
       continue;
     }
-    if (!HookSlot(&vtbl[2], kHooks[i], reinterpret_cast<void**>(&g_orig[i]))) continue;
     ++ok;
   }
   Log("task timing: %d/%d culling task types hooked", ok, kSiteCount);

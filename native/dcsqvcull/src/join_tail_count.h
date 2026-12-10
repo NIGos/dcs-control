@@ -20,29 +20,63 @@
 // render thread takes a chunk while pool threads are not running chunks,
 // and how late the render thread's last task ends after the collect returns.
 // Everything is restored afterwards.
+// Update-robust S7a: every location is found by content (resolve/manifest_gen.h
+// lever JoinTailCount): the two task vtables by RTTI, their slot 2 (the
+// thunk's exact `add rcx, 8; jmp`) reaching the hashed chunk body, the
+// launcher (the collect export's call) and its inline chunk call, edCore's
+// ed::ThreadPool by RTTI and its try-run-one (slot 8, hashed), GraphicsCore's
+// collectRenderablesAggregated (export, hashed) and its wait loop's
+// `call [rax + 8 * 8]`, whose return address the try hook compares. Slots and
+// the call site are written only through their grants.
 // Included once from main.cpp inside its anonymous namespace, after pacer.h
-// (AllocNear), pose_sweep.h (PatchAllSuspended) and shadow_tex.h (CodeIs).
+// (AllocNear) and pose_sweep.h (PatchAllSuspended).
 #pragma once
 
 #include <intrin.h>
 
 namespace jointail {
 
-// Scene.dll 2.9.30
-constexpr uint32_t kChunkFn = 0x17400;  // chunk lambda body
-constexpr uint32_t kChunkEnd = 0x17580;
-constexpr uint64_t kChunkHash = 0xe083aeecc69636bcull;
-constexpr uint32_t kThunk = 0x1a4c0;  // _Do_call: add rcx, 8; jmp kChunkFn
-const uint32_t kTaskVtbls[2] = {0x2acc0, 0x2b1d0};
-constexpr uint32_t kInlineSite = 0x10547;  // call kChunkFn in the launcher
-// edCore.dll ed::ThreadPool
-constexpr uint32_t kPoolVtbl = 0x19f3e8;
-constexpr int kTrySlot = 8, kThreadsSlot = 6;
-constexpr uint32_t kTryRun = 0x4c190, kTryRunEnd = 0x4c217;
-constexpr uint64_t kTryRunHash = 0x9d6d94e1871f957bull;
-// GraphicsCore.dll: return address of tq->vt[8] in the collect wait loop.
-constexpr uint32_t kSpinRet = 0xbda59;
-const uint8_t kSpinCall[5] = {0xFF, 0x50, 0x40, 0xF3, 0x90};  // call [rax+0x40]; pause
+constexpr int kTrySlot = 8, kThreadsSlot = 6;  // ed::ThreadPool: try-run-one (verified), thread count
+// The analysed build's places (Scene 2.9.30 .. 2.9.33, edCore / GraphicsCore 2.9.33): test oracles only.
+constexpr uint32_t kHintChunk = 0x17400, kHintInlineSite = 0x10547, kHintTryRun = 0x4c190, kHintSpinRet = 0xbda49;
+
+struct Resolved {
+  uint32_t chunk = 0, site = 0, tryRun = 0, spinRet = 0;  // RVAs in Scene, Scene, edCore, GraphicsCore
+  resolve::Grant taskSlot[2], trySlot, siteBytes;
+};
+// nullptr when everything verified (r filled), else the refusal.
+inline const char* ResolveIn(resolve::Engine& e, const uint8_t* scene, const uint8_t* ed, const uint8_t* gc,
+                             Resolved* r) {
+  namespace rg = resolve::gen;
+  static thread_local std::string line;
+  e.ResolveModule(rg::kScene, scene);
+  e.ResolveModule(rg::kedCore, ed);
+  e.ResolveModule(rg::kGraphicsCore, gc);
+  const resolve::Engine::Decision d = e.Lever(rg::kLeverJoinTailCount);
+  if (!d.ready) {
+    line = d.line;
+    return line.c_str();
+  }
+  if (const char* leaf = resolve::LeavesOk(e, scene, rg::kLeverJoinTailCount)) {
+    line = std::string("resolve: join tail counter off: ") + leaf + " changed: not `add rcx, 8; jmp`";
+    return line.c_str();
+  }
+  if (e.Dep(rg::SC_chunkThunk0).rva != e.Dep(rg::SC_chunkThunk1).rva)
+    return "join tail counter: the two chunk task vtables call different slot-2 functions";
+  if (e.Dep(rg::GC_aggTryRunSlot).value != kTrySlot * 8)
+    return "join tail counter: the collect wait loop does not call ThreadPool slot 8";
+  r->chunk = e.Dep(rg::SC_chunk).rva;
+  r->site = e.Dep(rg::SC_chunkInlineCall).rva;
+  r->tryRun = e.Dep(rg::ED_poolTryRun).rva;
+  r->spinRet = e.Dep(rg::GC_aggTryRunCall).rva + 3;  // after `call [rax + disp8]`
+  r->taskSlot[0] = e.GrantFor(rg::SC_chunkTaskVtbl0, 2 * sizeof(void*), sizeof(void*));
+  r->taskSlot[1] = e.GrantFor(rg::SC_chunkTaskVtbl1, 2 * sizeof(void*), sizeof(void*));
+  r->trySlot = e.GrantFor(rg::ED_threadPoolVtbl, kTrySlot * sizeof(void*), sizeof(void*));
+  r->siteBytes = e.GrantFor(rg::SC_chunkInlineCall, 0, 5);
+  if (!r->taskSlot[0].ok() || !r->taskSlot[1].ok() || !r->trySlot.ok() || !r->siteBytes.ok())
+    return "join tail counter: no write grant";
+  return nullptr;
+}
 
 using DoCallFn = uint64_t(__fastcall*)(void* self, void* a2);
 using ChunkFn = uint64_t(__fastcall*)(void* lambda);
@@ -55,6 +89,7 @@ void** g_trySlot = nullptr;
 uint8_t* g_spinRet = nullptr;
 uint8_t* g_stub = nullptr;
 uint8_t* g_scene = nullptr;
+resolve::Grant g_siteGrant;  // the inline chunk call's 5 bytes
 uint8_t g_savedSite[5] = {};
 std::atomic<bool> g_sitePatched{false};
 
@@ -165,46 +200,9 @@ bool __fastcall TryHook(void* tq, const char* name) {
 
 void* const kDoCallHooks[2] = {reinterpret_cast<void*>(&DoCallHook<0>), reinterpret_cast<void*>(&DoCallHook<1>)};
 
-const char* Check(uint8_t* scene, uint8_t* ed, uint8_t* gc) {
-  if (!shadowtex::CodeIs(scene, kChunkFn, kChunkEnd, kChunkHash))
-    return "join tail counter: Scene.dll culling chunk differs from the analysed build; skipped";
-  uint8_t th[9];
-  const uint8_t want[4] = {0x48, 0x83, 0xC1, 0x08};
-  int32_t rel;
-  if (!allocslab::ReadBytes(scene + kThunk, th, 9) || memcmp(th, want, 4) != 0 || th[4] != 0xE9)
-    return "join tail counter: Scene.dll task thunk differs; skipped";
-  memcpy(&rel, th + 5, 4);
-  if (scene + kThunk + 9 + rel != scene + kChunkFn) return "join tail counter: task thunk target differs; skipped";
-  for (uint32_t vt : kTaskVtbls) {
-    void** v = reinterpret_cast<void**>(scene + vt);
-    char name[512] = {};
-    void* col = nullptr;
-    uint32_t td = 0;
-    if (!allocslab::ReadBytes(v - 1, &col, 8) || !col || !allocslab::ReadBytes(static_cast<uint8_t*>(col) + 12, &td, 4) ||
-        !allocslab::ReadBytes(scene + td + 16, name, sizeof(name) - 1) || !strstr(name, "_Func_impl_no_alloc") ||
-        !strstr(name, "collectSceneObjectsRenderables") || !strstr(name, "@DCSSceneCollections@@"))
-      return "join tail counter: Scene.dll chunk task vtable RTTI differs; skipped";
-    if (reinterpret_cast<uint8_t*>(SlotOriginal(&v[2])) != scene + kThunk)
-      return "join tail counter: chunk task vtable slot 2 is not the thunk (or hooked); skipped";
-  }
-  uint8_t b[5];
-  if (!allocslab::ReadBytes(scene + kInlineSite, b, 5) || b[0] != 0xE8)
-    return "join tail counter: unexpected bytes at the inline chunk call; skipped";
-  memcpy(&rel, b + 1, 4);
-  if (scene + kInlineSite + 5 + rel != scene + kChunkFn) return "join tail counter: inline call target differs; skipped";
-  auto** pv = reinterpret_cast<void**>(ed + kPoolVtbl);
-  if (!allocslab::RttiIs(ed, pv, ".?AVThreadPool@ed@@") ||
-      reinterpret_cast<uint8_t*>(SlotOriginal(&pv[kTrySlot])) != ed + kTryRun ||
-      !shadowtex::CodeIs(ed, kTryRun, kTryRunEnd, kTryRunHash))
-    return "join tail counter: edCore ThreadPool differs from the analysed build (or slot 8 is hooked); skipped";
-  uint8_t sc[5];
-  if (!allocslab::ReadBytes(gc + kSpinRet - 3, sc, 5) || memcmp(sc, kSpinCall, 5) != 0)
-    return "join tail counter: GraphicsCore collect wait loop differs; skipped";
-  return nullptr;
-}
-
 bool PatchSite(bool on) {
-  uint8_t* site = g_scene + kInlineSite;
+  uint8_t* site = g_siteGrant.data();
+  if (!g_siteGrant.Covers(site, 5) || !resolve::ledger::Check(site, 5)) return false;
   uint8_t b[5];
   if (on) {
     memcpy(g_savedSite, site, 5);
@@ -251,8 +249,14 @@ void Measure(int ms, std::atomic<uint64_t>& frames, double qpcToUs) {
     Log("  join tail counter: Scene, edCore or GraphicsCore not loaded");
     return;
   }
-  if (const char* why = Check(scene, ed, gc)) {
-    Log("  %s", why);
+  Resolved res;
+  const char* why = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(resolve::payload::Mu());
+    why = ResolveIn(resolve::payload::Get(), scene, ed, gc, &res);
+  }
+  if (why) {
+    Log("  join tail counter: %s; skipped", why);
     return;
   }
   // All three or none: a partial failure used to leave g_chunks set, and the
@@ -273,8 +277,9 @@ void Measure(int ms, std::atomic<uint64_t>& frames, double qpcToUs) {
     }
   }
   g_scene = scene;
-  g_chunk = reinterpret_cast<ChunkFn>(scene + kChunkFn);
-  g_spinRet = gc + kSpinRet;
+  g_chunk = reinterpret_cast<ChunkFn>(scene + res.chunk);
+  g_spinRet = gc + res.spinRet;
+  g_siteGrant = res.siteBytes;
   if (!g_stub) {
     uint8_t* page = pacer::AllocNear(scene);
     if (!page) {
@@ -301,16 +306,20 @@ void Measure(int ms, std::atomic<uint64_t>& frames, double qpcToUs) {
   g_renderTid = 0;
   g_poolThreads = 0;
   bool ok = true;
+  resolve::ledger::Register(res.taskSlot[0]);
+  resolve::ledger::Register(res.taskSlot[1]);
+  resolve::ledger::Register(res.trySlot);
+  resolve::ledger::Register(res.siteBytes);
   for (int i = 0; i < 2 && ok; ++i) {
-    void** slot = &reinterpret_cast<void**>(scene + kTaskVtbls[i])[2];
-    if (HookSlot(slot, kDoCallHooks[i], reinterpret_cast<void**>(&g_doCall[i])))
+    void** slot = reinterpret_cast<void**>(res.taskSlot[i].data());
+    if (resolve::ledger::HookSlot(res.taskSlot[i], kDoCallHooks[i], reinterpret_cast<void**>(&g_doCall[i])))
       g_taskSlot[i] = slot;
     else
       ok = false;
   }
   if (ok) {
-    void** slot = &reinterpret_cast<void**>(ed + kPoolVtbl)[kTrySlot];
-    if (HookSlot(slot, reinterpret_cast<void*>(&TryHook), reinterpret_cast<void**>(&g_try)))
+    void** slot = reinterpret_cast<void**>(res.trySlot.data());
+    if (resolve::ledger::HookSlot(res.trySlot, reinterpret_cast<void*>(&TryHook), reinterpret_cast<void**>(&g_try)))
       g_trySlot = slot;
     else
       ok = false;
