@@ -652,6 +652,7 @@ def build(bin_dir):
     build_wm(ims, deps, dep, uses, levers, sigs, sig_of)  # F9 water merge + logic wait (robust/water-merge)
     build_s6(ims, deps, dep, uses, levers, sigs, sig_of)  # S6: Scene's structure layout, the overlay camera sites
     build_s7a(ims, deps, dep, uses, levers, sigs, sig_of)  # S7a: task timing, join tail, direct upload
+    build_s7b(ims, deps, dep, uses, levers, sigs, sig_of)  # S7b: FX pass Apply levers, forward pass counters
     zone_guard(etg, deps, sigs, forbid)
     return ims, deps, uses, levers, sigs, forbid, n_all, slot
 
@@ -2424,6 +2425,236 @@ def build_s7a(ims, deps_ref, dep, uses, levers, sigs, sig_of):
     levers.append(("DirectUpload", "direct upload", count + [d_unmap, by_enum["DX_structuredBufferUpdate"]]))
 
 
+# ---------------------------------------------------------------------------------------------------------------
+# Update-robust S7b: the FX pass Apply levers and the forward pass counters, off their fixed RVAs.
+#   FxApplyCount  [Suite] FxApplyCount (fx_apply_count.h): SPassBlock vt[13] Apply (hooked: its slot), the
+#                 ApplyPassBlock it calls, ApplyRenderStateBlock and ApplyShaderBlock. Every layout offset the
+#                 counter reads is an instruction byte of these functions: their masked hashes pin them.
+#   FxApplySkip   [D3D] FxApplySkip (fx_skip.h): the above plus the pass / state-block record evaluators, the
+#                 renderer getter, the CS UAV setter and the call-table -> type map (leaves without .pdata: their own
+#                 masked signatures, checked by the lever), setShaderResources and its two call sites, the split
+#                 filter's three state call sites, and DX11Renderer::drawIndirect (vt[37]) with its
+#                 `call [rax+0x68]` (the Apply it makes: the return address tags drawIndirect's Applies).
+#   ForwardPass   [Suite] ForwardRecCount / ForwardSplit (fwd_rec_count.h, fwd_split.h): the SimplePassData pass
+#                 vtable by RTTI, its slot-19 thunk (a call site: data / resource offsets learnt) and the execute
+#                 body by hash (node, node index, item vectors, the two toggle bytes learnt).
+#   ForwardRenderer  fwd_rec_count.h's renderer reads: DX11Renderer vt[54] / vt[40] (the frame-buffer and viewport
+#                 getters, leaves: exact bytes) and drawIndirect's reads of +0xd4 / +0x2120.
+# The installed build's places (2.9.33 = 2.9.32's code): starting points and test oracles only.
+# ---------------------------------------------------------------------------------------------------------------
+
+DX_FX_APPLY_SLOT, DX_FX_APPLY = 13, 0x65850
+DX_FX_PASS_RECS, DX_FX_RSB, DX_FX_STATE_RECS = 0x67E10, 0x68240, 0x67CC0
+DX_FX_GETTER, DX_FX_UAV, DX_FX_TYPE = 0x15DA0, 0x1A590, 0x5E210
+DX_DI_SLOT, DX_DI, DX_DI_CALL = 37, 0x14D30, 0x14F8C
+DX_FB_SLOT, DX_VP_SLOT = 54, 40
+GC_SP_VT, GC_SP_SLOT, GC_SP_THUNK, GC_SP_EXEC = 0xD9FC0, 19, 0xA9EC0, 0xA95B0
+S7B_FACTS = []
+
+
+def leaf_sig(im, sigs, name, rva, end):
+    """A leaf without .pdata: its bytes [rva, end) with every RIP displacement masked (the lever compares them: the
+    resolver only takes it as a call target)."""
+    if rva in im.fns:
+        sys.exit("0x%x has a .pdata extent now: hash it" % rva)
+    masks, last = [], rva
+    for ins in im.md.disasm(im.img[rva:end], rva):
+        last = ins.address + ins.size
+        rip = [op for op in ins.operands if op.type == capstone.x86.X86_OP_MEM and op.mem.base == capstone.x86.X86_REG_RIP]
+        if rip:
+            masks.append((ins.address + ins.disp_offset - rva, 4, K_RIP, ins.size - ins.disp_offset - 4))
+        elif ins.group(capstone.CS_GRP_BRANCH_RELATIVE) and not rva <= ins.operands[0].imm < end:
+            sys.exit("leaf 0x%x branches out" % rva)
+    if last != end:
+        sys.exit("leaf 0x%x: decode ends at 0x%x, not 0x%x" % (rva, last, end))
+    buf = bytearray(im.img[rva:end])
+    for at, ln, _, _ in masks:
+        buf[at:at + ln] = b"\0" * ln
+    sigs[name] = {"rva": rva, "len": end - rva, "hash": fnv(buf), "masks": masks}
+    return name
+
+
+def leaf_through(im, rva):
+    """A leaf without .pdata and without RIP operands: its exact bytes through the ret that ends it (the first ret no
+    branch of it jumps past)."""
+    far = rva
+    for ins in im.md.disasm(im.img[rva:rva + 0x100], rva):
+        if any(op.type == capstone.x86.X86_OP_MEM and op.mem.base == capstone.x86.X86_REG_RIP for op in ins.operands):
+            sys.exit("leaf 0x%x has a RIP operand" % rva)
+        if ins.group(capstone.CS_GRP_BRANCH_RELATIVE):
+            t = ins.operands[0].imm
+            if not rva <= t < rva + 0x100:
+                sys.exit("leaf 0x%x branches out" % rva)
+            far = max(far, t)
+        if ins.mnemonic == "ret" and ins.address >= far:
+            return list(im.img[rva:ins.address + ins.size])
+    sys.exit("leaf 0x%x: no final ret" % rva)
+
+
+def build_s7b(ims, deps_ref, dep, uses, levers, sigs, sig_of):
+    dx, gc = ims["dx11backend.dll"], ims["GraphicsCore.dll"]
+    DXM, GCM = MODULES.index("dx11backend.dll"), MODULES.index("GraphicsCore.dll")
+
+    def by_enum(enum):
+        hits = [i for i, d in enumerate(deps_ref) if d.get("enum") == enum]
+        if len(hits) != 1:
+            sys.exit("S7b: %s is %d dependencies" % (enum, len(hits)))
+        return hits[0]
+
+    def by_call(enum, id_, parent, sig, at, rva, flags="0"):
+        prva = deps_ref[parent]["hint"]
+        if dx.img[prva + at] != 0xE8 or dx.rel32(prva + at) != rva:
+            sys.exit("%s: 0x%x+0x%x does not call 0x%x" % (id_, prva, at, rva))
+        return dep(id=id_, enum=enum, kind="FunctionByCall", module=DXM, parent=parent, at=at, sig=sig, flags=flags,
+                   hint=rva)
+
+    def field(module, enum, id_, us, hint):
+        first = len(uses)
+        uses.extend(us)
+        return dep(id=id_, enum=enum, kind="FieldFrom", module=module, useFirst=first, useCount=len(us), flags="0",
+                   hint=hint & 0xFFFFFFFF)
+
+    # ---- dx11backend: SPassBlock::Apply and what it runs ---------------------------------------------------
+    d_pvt = by_enum("DX_passVtbl")
+    pvt = deps_ref[d_pvt]["hint"]
+    if dx.ptr_rva(pvt + 8 * DX_FX_APPLY_SLOT) != DX_FX_APPLY:
+        sys.exit("SPassBlock vt[13] is not Apply")
+    d_apply = dep(id="dx.fx.sPassBlock.apply", enum="DX_fxApply", kind="FunctionBySlot", module=DXM, parent=d_pvt,
+                  at=DX_FX_APPLY_SLOT, sig=sig_of(dx, "DX_fxApply", DX_FX_APPLY), flags="kWrite", hint=DX_FX_APPLY)
+    d_apb = by_enum("DX_applyPassBlock")
+    d_asb = by_enum("DX_applyShaderBlock")
+    apb, asb = deps_ref[d_apb]["hint"], deps_ref[d_asb]["hint"]
+    # Apply's only call reaches the verified ApplyPassBlock; ApplyPassBlock's calls reach the verified ApplyShaderBlock.
+    d_apply_apb = by_call("DX_fxApplyApb", "dx.fx.sPassBlock.apply.applyPassBlock", d_apply, "DX_applyPassBlock",
+                          call_at(dx, DX_FX_APPLY, apb), apb)
+    asb_calls = [ins.address - apb for ins in insns(dx, apb) if ins.bytes[0] == 0xE8 and dx.rel32(ins.address) == asb]
+    if len(asb_calls) != 8:
+        sys.exit("ApplyPassBlock: %d calls of ApplyShaderBlock (8 analysed)" % len(asb_calls))
+    d_apb_asb = by_call("DX_fxApbAsb", "dx.fx.applyPassBlock.applyShaderBlock", d_apb, "DX_applyShaderBlock",
+                        asb_calls[0], asb)
+    d_precs = by_call("DX_fxPassRecords", "dx.fx.passRecords", d_apb, sig_of(dx, "DX_fxPassRecords", DX_FX_PASS_RECS),
+                      call_at(dx, apb, DX_FX_PASS_RECS), DX_FX_PASS_RECS)
+    rsb_calls = [ins.address - apb for ins in insns(dx, apb) if ins.bytes[0] == 0xE8 and dx.rel32(ins.address) == DX_FX_RSB]
+    if len(rsb_calls) != 3:
+        sys.exit("ApplyPassBlock: %d calls of ApplyRenderStateBlock (3 analysed)" % len(rsb_calls))
+    d_rsb = by_call("DX_fxRenderStateBlock", "dx.fx.applyRenderStateBlock", d_apb, sig_of(dx, "DX_fxRenderStateBlock",
+                    DX_FX_RSB), rsb_calls[0], DX_FX_RSB)
+    d_srecs = by_call("DX_fxStateRecords", "dx.fx.stateBlockRecords", d_rsb, sig_of(dx, "DX_fxStateRecords",
+                      DX_FX_STATE_RECS), call_at(dx, DX_FX_RSB, DX_FX_STATE_RECS), DX_FX_STATE_RECS)
+    # The leaves: the renderer getter (both blocks call it), the CS UAV setter, the call table -> type map.
+    gl = leaf_sig(dx, sigs, "DX_fxRendererGet", DX_FX_GETTER, DX_FX_GETTER + 11)
+    d_get = by_call("DX_fxRendererGet", "dx.fx.rendererGetter", d_apb, None, call_at(dx, apb, DX_FX_GETTER),
+                    DX_FX_GETTER)
+    d_get2 = by_call("DX_fxRendererGet2", "dx.fx.applyShaderBlock.rendererGetter", d_asb, None,
+                     call_at(dx, asb, DX_FX_GETTER), DX_FX_GETTER)
+    uav_calls = [ins.address - asb for ins in insns(dx, asb) if ins.bytes[0] == 0xE8 and dx.rel32(ins.address) == DX_FX_UAV]
+    type_calls = [ins.address - asb for ins in insns(dx, asb) if ins.bytes[0] == 0xE8 and dx.rel32(ins.address) == DX_FX_TYPE]
+    if len(uav_calls) != 2 or len(type_calls) != 2:
+        sys.exit("ApplyShaderBlock: %d UAV setter / %d type map calls (2 / 2 analysed)" % (len(uav_calls), len(type_calls)))
+    leaf_sig(dx, sigs, "DX_fxUavSetter", DX_FX_UAV, DX_FX_UAV + 0x31)
+    d_uav = by_call("DX_fxUavSetter", "dx.fx.csUavSetter", d_asb, None, uav_calls[0], DX_FX_UAV)
+    leaf_sig(dx, sigs, "DX_fxTypeMap", DX_FX_TYPE, DX_FX_TYPE + 0x73)
+    d_type = by_call("DX_fxTypeMap", "dx.fx.callTableType", d_asb, None, type_calls[0], DX_FX_TYPE)
+    # drawIndirect (DX11Renderer vt[37]): its Apply call `call [rax+0x68]` (the return address tags the Applies it
+    # makes) and its reads of the renderer's +0xd4 (passed to Apply) and +0x2120 (fwd_rec_count.h reads both).
+    d_rvt = by_enum("DX_rendererVtbl")
+    if dx.ptr_rva(deps_ref[d_rvt]["hint"] + 8 * DX_DI_SLOT) != DX_DI:
+        sys.exit("DX11Renderer vt[37] is not drawIndirect")
+    D = len(deps_ref)
+    u_d4 = [field_use(dx, D, DX_DI, a, 0xD4) for a in find_uses(dx, DX_DI, 0xD4)]
+    u_2120 = [field_use(dx, D, DX_DI, a, 0x2120) for a in find_uses(dx, DX_DI, 0x2120)]
+    if len(u_d4) != 1 or len(u_2120) != 5:
+        sys.exit("drawIndirect: %d / %d uses of +0xd4 / +0x2120 (1 / 5 analysed)" % (len(u_d4), len(u_2120)))
+    s, rel = sig_switch(dx, DX_DI)  # its extent ends in a jump table (image-relative entries: K_IMAGE_REL)
+    buf = bytearray(dx.img[DX_DI:DX_DI + s["len"]])
+    for u in u_d4 + u_2120:
+        if any(a < u["at"] + u["width"] and u["at"] < a + l for a, l, _, _ in s["masks"]):
+            sys.exit("drawIndirect: field +0x%x overlaps a mask" % u["at"])
+        s["masks"].append((u["at"], u["width"], K_EXTRACT, 0))
+    s["masks"].sort()
+    for at, ln, _, _ in s["masks"]:
+        buf[at:at + ln] = b"\0" * ln
+    s["hash"] = fnv(buf)
+    sigs["DX_drawIndirect"] = s
+    s = "DX_drawIndirect"
+    S7B_FACTS.append("inline constexpr uint64_t kImageRelHash_DX_drawIndirect = 0x%016xull;  // its switch table, "
+                     "relative" % rel)
+    d_di = dep(id="dx.renderer.drawIndirect", enum="DX_drawIndirect", kind="FunctionBySlot", module=DXM, parent=d_rvt,
+               at=DX_DI_SLOT, sig=s, flags="0", hint=DX_DI)
+    assert d_di == D
+    cp = [0xFF, 0x50, 0x68]
+    if dx.count(cp, DX_DI, dx.fns[DX_DI]) != [DX_DI_CALL]:
+        sys.exit("drawIndirect: `call [rax+0x68]` not once")
+    d_dicall = dep(id="dx.renderer.drawIndirect.applyCall", enum="DX_drawIndirectApply", kind="CallSiteIn",
+                   module=DXM, parent=d_di, pattern=pat_text(cp), patOffset=0, callee=-1, calleeAt=0, flags="0",
+                   minCount=1, hint=DX_DI_CALL)
+    d_rflags = field(DXM, "DX_rendererFlags", "dx.renderer.flags", u_d4, 0xD4)
+    d_rdbg = field(DXM, "DX_rendererDbg", "dx.renderer.field2120", u_2120, 0x2120)
+    count_deps = [d_pvt, d_apply, d_apply_apb, d_apb, d_rsb, d_asb]
+    levers.append(("FxApplyCount", "FX pass Apply counter", count_deps))
+    levers.append(("FxApplySkip", "FX pass lean Apply",
+                   count_deps + [d_apb_asb, d_precs, d_srecs, d_get, d_get2, d_uav, d_type, by_enum("DX_setShaderResources"),
+                                 by_enum("DX_srvSites"), by_enum("DX_sf_blend"), by_enum("DX_sf_depth"),
+                                 by_enum("DX_sf_raster"), d_rvt, d_di, d_dicall]))
+    S7B_FACTS.append("// S7b: the leaves FxApplySkip's lever compares itself (no .pdata): kSig_DX_fxRendererGet, "
+                     "kSig_DX_fxUavSetter, kSig_DX_fxTypeMap.")
+
+    # ---- dx11backend: the renderer getters fwd_rec_count.h calls (vt[54] frame buffer, vt[40] viewport) ----
+    rvt = deps_ref[d_rvt]["hint"]
+    getters = []
+    for slot_, enum, id_ in ((DX_FB_SLOT, "DX_rendererFbGetter", "dx.renderer.frameBufferGetter"),
+                             (DX_VP_SLOT, "DX_rendererVpGetter", "dx.renderer.viewportGetter")):
+        t = dx.ptr_rva(rvt + 8 * slot_)
+        if t in dx.fns:
+            sys.exit("DX11Renderer vt[%d] has a .pdata extent now: hash it" % slot_)
+        fact_bytes("kLeaf_" + enum, leaf_through(dx, t))
+        getters.append(dep(id=id_, enum=enum, kind="FunctionBySlot", module=DXM, parent=d_rvt, at=slot_, sig=None,
+                           flags="0", hint=t))
+    levers.append(("ForwardRenderer", "forward counter renderer reads", [d_rvt] + getters + [d_di, d_rflags, d_rdbg]))
+
+    # ---- GraphicsCore: the SimplePassData pass (vtable, slot-19 thunk, execute body) -----------------------
+    name, col = gc.col(GC_SP_VT)
+    vlen = gc.vtable_len(GC_SP_VT)
+    if not name.startswith(".?AV?$TBaseRenderingPassWithData@USimplePassData@") or vlen <= GC_SP_SLOT or \
+            gc.ptr_rva(GC_SP_VT + 8 * GC_SP_SLOT) != GC_SP_THUNK:
+        sys.exit("SimplePassData pass: vtable / slot 19 is not the analysed thunk")
+    d_spvt = dep(id="gc.simplePass.vtable", enum="GC_simplePassVtbl", kind="VtableByRtti", module=GCM, rtti=name,
+                 colOffset=col, vtLen=vlen, flags="0", hint=GC_SP_VT)
+    E = len(deps_ref)
+    u_node = [field_use(gc, E, GC_SP_EXEC, 0xA960F, 0x20)]
+    u_idx = [field_use(gc, E, GC_SP_EXEC, 0xA9618, 0x38)]
+    u_vec = [field_use(gc, E, GC_SP_EXEC, a, 0x438) for a in find_uses(gc, GC_SP_EXEC, 0x438)]
+    u_t0 = [field_use(gc, E, GC_SP_EXEC, a, 0x5AC) for a in find_uses(gc, GC_SP_EXEC, 0x5AC)]
+    u_t1 = [field_use(gc, E, GC_SP_EXEC, a, 0x5AD) for a in find_uses(gc, GC_SP_EXEC, 0x5AD)]
+    if len(u_vec) != 1 or len(u_t0) != 2 or len(u_t1) != 2:
+        sys.exit("SimplePassData execute: %d / %d / %d uses of +0x438 / +0x5ac / +0x5ad (1 / 2 / 2 analysed)" %
+                 (len(u_vec), len(u_t0), len(u_t1)))
+    ex = sig_with_fields(gc, sigs, "GC_simplePassExec", GC_SP_EXEC,
+                         [(u["at"], u["width"]) for u in u_node + u_idx + u_vec + u_t0 + u_t1])
+    if not unique_by_sig(gc, sigs[ex]):
+        sys.exit("SimplePassData execute: its signature is not unique")
+    d_spexec = dep(id="gc.simplePass.execute", enum="GC_simplePassExec", kind="FunctionByHash", module=GCM, sig=ex,
+                   flags="0", hint=GC_SP_EXEC)
+    assert d_spexec == E
+    tp = [0x4C, 0x8B, 0xC2, 0x48, 0x8D, 0x51, None, 0x48, 0x83, 0xC1, None, 0xE9, None, None, None, None]
+    hits = [h for h in gc.count(tp) if gc.rel32(h + 11) == GC_SP_EXEC]
+    if hits != [GC_SP_THUNK]:
+        sys.exit("thunks reaching the SimplePassData execute body: %s" % [hex(h) for h in hits])
+    d_spthunk = dep(id="gc.simplePass.thunk", enum="GC_simplePassThunk", kind="CallSiteIn", module=GCM, parent=-1,
+                    pattern=pat_text(tp), patOffset=0, callee=d_spexec, calleeAt=11, flags="kMulti", minCount=1,
+                    hint=GC_SP_THUNK)
+    u_res = [field_use(gc, d_spthunk, GC_SP_THUNK, GC_SP_THUNK + 3, 0x48)]
+    u_data = [field_use(gc, d_spthunk, GC_SP_THUNK, GC_SP_THUNK + 7, 0x70, "imm")]
+    sp_fields = [field(GCM, "GC_spResOffset", "gc.simplePass.resOffset", u_res, 0x48),
+                 field(GCM, "GC_spDataOffset", "gc.simplePass.dataOffset", u_data, 0x70),
+                 field(GCM, "GC_spNodeOffset", "gc.simplePass.nodeOffset", u_node, 0x20),
+                 field(GCM, "GC_spNodeIndex", "gc.simplePass.nodeIndex", u_idx, 0x38),
+                 field(GCM, "GC_spVectors", "gc.simplePass.vectors", u_vec, 0x438),
+                 field(GCM, "GC_spWireframe", "gc.simplePass.wireframe", u_t0, 0x5AC),
+                 field(GCM, "GC_spFlipWinding", "gc.simplePass.flipWinding", u_t1, 0x5AD)]
+    levers.append(("ForwardPass", "SimplePassData pass (forward counters)", [d_spvt, d_spexec, d_spthunk] + sp_fields))
+
+
 def export_iat(im, dll, name):
     """The IAT slot RVA of an import by name."""
     for d in im.pe.DIRECTORY_ENTRY_IMPORT:
@@ -2561,6 +2792,8 @@ def emit(ims, deps, uses, levers, sigs, forbid, n_all, plod_slot):
     for line in WM_FACTS:
         w(line)
     for line in S7A_FACTS:
+        w(line)
+    for line in S7B_FACTS:
         w(line)
     w("inline constexpr LeafBytes kLeaves[] = {")
     for enum in W2_LEAVES:

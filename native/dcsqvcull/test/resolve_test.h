@@ -534,32 +534,29 @@ void F2() {
     Check(unknown && known, "F2: shadow batching treats textured materials as ineligible while NGModel's layout is unknown");
   }
 }
-// F5: FX Apply counter: the analysed code passes; one changed byte in a hashed range refuses.
+// F5: FX Apply counter (update-robust S7b: found by the resolver): the installed code passes; one changed hashed byte of
+// ApplyPassBlock (past CodeIs's old 512-byte limit) refuses, naming it.
 void F5() {
-  {
-    HMODULE dx = dcsinstall::LoadBinary(L"dx11backend.dll");
-    if (!dx) {
-      Check(false, "F5: dx11backend.dll loaded");
-      return;
-    }
-    auto* base = reinterpret_cast<uint8_t*>(dx);
-    const char* cleanWhy = fxapply::Check(base);
-    const std::string cleanText = cleanWhy ? cleanWhy : "";
-    const char* clean = cleanWhy ? cleanText.c_str() : nullptr;
-    uint8_t* at = base + fxapply::kCode[1].begin + 0x200;  // past CodeIs's old 512-byte limit
-    DWORD old = 0;
-    const bool prot = VirtualProtect(at, 1, PAGE_EXECUTE_READWRITE, &old);
-    const uint8_t keep = *at;
-    if (prot) *at ^= 0x01;
-    const char* changed = fxapply::Check(base);
-    if (prot) {
-      *at = keep;
-      VirtualProtect(at, 1, old, &old);
-    }
-    Check(clean == nullptr && prot && changed && strstr(changed, "does not match") != nullptr,
-          "F5: FX Apply counter installs on the analysed dx11backend code and refuses when a hashed range differs");
-    FreeLibrary(dx);
+  Image img;
+  if (!img.Load(L"dx11backend.dll")) {
+    Check(false, "F5: dx11backend.dll mapped");
+    return;
   }
+  resolve::Grant slot;
+  uint32_t apply = 0;
+  const char* clean;
+  {
+    resolve::Engine e(rg::kManifest);
+    clean = fxapply::CheckIn(e, img.p, &slot, &apply);
+  }
+  const bool cleanOk = clean == nullptr && apply == rg::kDeps[rg::DX_fxApply].hint;
+  img.p[rg::kDeps[rg::DX_applyPassBlock].hint + Unmasked(rg::kSig_DX_applyPassBlock, 0x200)] ^= 0x01;
+  resolve::Engine e(rg::kManifest);
+  const char* changed = fxapply::CheckIn(e, img.p, &slot, &apply);
+  Check(cleanOk && changed && strstr(changed, "applyPassBlock") != nullptr,
+        "F5: FX Apply counter resolves on the installed dx11backend and refuses when a hashed byte of ApplyPassBlock "
+        "differs (naming it)");
+  if (changed) printf("     %s\n", changed);
 }
 
 // F3: the colour pass's tone-map identity check, on WARP: the replica against itself (same) and against a changed
