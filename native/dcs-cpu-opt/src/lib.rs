@@ -1064,22 +1064,46 @@ extern "C" fn hook_terrain_lookup(self_ptr: *mut u8, target_val: u64) {
 }
 
 // ============================================================================
-// Transport.dll!FUN_1800a1600 closest-point-on-route optimization (v0.6.0)
+// Transport.dll route projection (RVA 0xa1600 on 2.9.31 / 2.9.32 / 2.9.33)
 // ============================================================================
 //
-// In DCS 2.9.31.29434, 2.9.32.30490 and 2.9.33.31054 (verify_transport_route checks the body), Transport.dll!FUN_1800a1600 (RVA 0xa1600, identical on
-// client and dedicated server) finds the closest point on a ground vehicle's
-// polyline route (std::vector<PathNode>, stride 0x38 = 56 bytes) starting from
-// std::upper_bound(start_s). Stock code linearly scans every remaining segment
-// with TWO sqrt() calls, TWO divisions, THREE global static memory writes, and
-// ZERO bounding-box pruning per segment â€” burning ~22% of the dedicated server
-// Main thread under heavy moving ground traffic.
+// The function finds the point of a ground vehicle's route (std::vector<PathNode>, stride 0x38) closest to a query
+// point, from std::upper_bound(start_s) on. DCS scans every remaining segment with two sqrt, two divisions and three
+// scratch-global stores each. The replacement computes the same thing bit for bit, NaN payloads and signs included:
+// it runs DCS's arithmetic, in DCS's order, on every segment that could win, and skips a segment only when it is
+// proven that DCS's own distance for it cannot be below the best one (see RouteBounds). verify_transport_route checks
+// the body.
 //
-// Our 100% behavior-identical replacement:
-//   - Uses zero inner-loop sqrt() calls (dot/len_sq projection + dist_sq compare)
-//   - Zero global static scratch writes (thread-safe & register-only)
-//   - Exact AABB axis fast-reject (skips >95% of distant route segments in 2 cmp)
-//   - Early exit on exact zero distance (d_sq == 0.0)
+// DCS's arithmetic (2.9.33.31054, offsets from the function start). x, z are the node coordinates, q the query point,
+// "a + b" is addsd with a as destination: when both operands are NaN, x86 keeps the destination's (quieted).
+//   - n = (end - begin) / 0x38 (signed). upper_bound (+0x70): advance while !(mid.s > start_s), so NaN advances.
+//   - n < 2 (+0xa4): out = {s -1, seg 0xffffffff, x +0, z +0, f4 DBL_MAX, f5 +0, f6 +0}, dist DBL_MAX; pad untouched.
+//   - upper_bound == end (+0xfa): out = the last node, dist = sqrt((last.x-qx)^2 + (last.z-qz)^2).
+//   - otherwise start = ub-1 (ub>0) or node 0, anchor = start+1; best_d = best_s = DBL_MAX, best (x, z) = (+0, +0),
+//     f4 = start_s, f5 = f6 = +0, seg source = *end* (+0x1ed: the node pointer starts at end). Per segment a -> b
+//     (+0x240), all scalars:
+//       dx = b.x-a.x, dz = b.z-a.z, wx = qx-a.x, wz = qz-a.z; len = sqrt(dz*dz + dx*dx)
+//       if len > 0: inv = 1.0/len; dx = dx*inv; dz = dz*inv           (NaN or 0 len: not normalised)
+//       proj = dz*wz + dx*wx
+//       if proj < 0:  p = a, ds = +0                                     (+0x2d5)
+//       else:         c = (dx*proj + a.x, dz*proj + a.z); r = proj/len; seg_ds = b.s-a.s; frac = seg_ds*r
+//                     if frac > seg_ds: p = b, ds = seg_ds               (+0x35c)
+//                     else:             p = c, ds = frac (NaN too)       (+0x38b)
+//       d = sqrt((qz-p.z)^2 + (qx-p.x)^2)                                (+0x3ab)
+//       if d < best_d:                                                   (+0x3ce)
+//         if start_s > 0 and a.seg > anchor.seg (unsigned): result = anchor with s = anchor.s + 1e-4; stop (+0x46f)
+//         best_d = d, best_s = a.s + ds, ratio = (best_s - a.s) / (b.s - a.s),
+//         f_k = (b.f_k - a.f_k)*ratio + a.f_k (k = 4, 5, 6), (x, z) = p, seg source = a
+//   - dist = sqrt((x-qx)^2 + (z-qz)^2) (+0x4ba; note the x term first here, the z term first in the loop), written
+//     before the node; seg = seg source's seg_idx: when no segment won, the u32 at end+8, past the vector.
+//   - Every sqrt is sqrtsd unless its argument is < 0 (+0x155, +0x286, +0x3be, +0x4ee), where DCS calls the CRT sqrt
+//     instead (-nan(ind) and errno EDOM). The argument is always a sum of two squares (>= +0, +inf or NaN; NaN takes
+//     sqrtsd), so that path is never taken; dcs_sqrt keeps it anyway.
+//   - The out pad (+0xc) gets a stack slot DCS never wrote (+0x176, +0x52b): no defined value; the replacement leaves
+//     the caller's bytes.
+// Degenerate routes therefore give, in DCS and here: a winning zero-length segment (len 0, proj 0) -> p = a, r = 0/0
+// = NaN, so s and f4..f6 are the default NaN; two nodes with the same s -> frac = 0 <= 0, so p is the projection on
+// the infinite line (past b too) and f4..f6 are NaN; s decreasing -> frac > seg_ds clamps to b early.
 
 const EXPECTED_TRANSPORT_ROUTE_PROLOGUE: [u8; 15] = [
     0x48, 0x89, 0x5c, 0x24, 0x18, // mov [rsp+0x18], rbx
@@ -1164,37 +1188,261 @@ unsafe fn find_transport_route_fn(base: usize, image_size: usize) -> Result<usiz
     hit.ok_or_else(|| "route_pattern_not_found".to_string())
 }
 
-#[inline]
-fn find_closest_point_fast(
-    nodes: &[PathNode],
-    qx: f64,
-    qz: f64,
-    start_s: f64,
-) -> (PathNode, f64) {
-    let n = nodes.len();
-    if n < 2 {
-        return (
-            PathNode {
-                s: -1.0,
-                seg_idx: u32::MAX,
-                _pad: 0,
-                x: 0.0,
-                z: 0.0,
-                f4: f64::MAX,
-                f5: 0.0,
-                f6: 0.0,
-            },
-            f64::MAX,
-        );
+// IEEE operations with the operand order pinned. LLVM may swap the operands of a commutative fadd / fmul (and the
+// NaN it returns is unspecified), while x86 returns the first operand's NaN when both are NaN: DCS's choice is kept
+// only with the instruction written out.
+#[inline(always)]
+fn sd_add(a: f64, b: f64) -> f64 {
+    let mut r = a;
+    unsafe { std::arch::asm!("addsd {r}, {b}", r = inout(xmm_reg) r, b = in(xmm_reg) b, options(pure, nomem, nostack, preserves_flags)) };
+    r
+}
+#[inline(always)]
+fn sd_sub(a: f64, b: f64) -> f64 {
+    let mut r = a;
+    unsafe { std::arch::asm!("subsd {r}, {b}", r = inout(xmm_reg) r, b = in(xmm_reg) b, options(pure, nomem, nostack, preserves_flags)) };
+    r
+}
+#[inline(always)]
+fn sd_mul(a: f64, b: f64) -> f64 {
+    let mut r = a;
+    unsafe { std::arch::asm!("mulsd {r}, {b}", r = inout(xmm_reg) r, b = in(xmm_reg) b, options(pure, nomem, nostack, preserves_flags)) };
+    r
+}
+#[inline(always)]
+fn sd_div(a: f64, b: f64) -> f64 {
+    let mut r = a;
+    unsafe { std::arch::asm!("divsd {r}, {b}", r = inout(xmm_reg) r, b = in(xmm_reg) b, options(pure, nomem, nostack, preserves_flags)) };
+    r
+}
+
+extern "C" {
+    #[link_name = "sqrt"]
+    fn crt_sqrt(x: f64) -> f64;
+}
+
+#[cold]
+#[inline(never)]
+fn crt_sqrt_negative(x: f64) -> f64 {
+    unsafe { crt_sqrt(x) }
+}
+
+/// DCS's sqrt: sqrtsd, or the CRT sqrt for an argument below zero (never a sum of squares; kept for the record).
+#[inline(always)]
+fn dcs_sqrt(x: f64) -> f64 {
+    if 0.0 > x {
+        return crt_sqrt_negative(x);
+    }
+    let mut r = x;
+    unsafe { std::arch::asm!("sqrtsd {r}, {r}", r = inout(xmm_reg) r, options(pure, nomem, nostack, preserves_flags)) };
+    r
+}
+
+/// sqrt(a*a + b*b) with the a term as the addition's destination.
+#[inline(always)]
+fn dcs_hypot(a: f64, b: f64) -> f64 {
+    dcs_sqrt(sd_add(sd_mul(a, a), sd_mul(b, b)))
+}
+
+/// What one segment gives in DCS: its distance d, its point p and the s offset ds.
+struct SegmentPoint {
+    d: f64,
+    px: f64,
+    pz: f64,
+    ds: f64,
+}
+
+#[inline(always)]
+fn dcs_segment(a: &PathNode, b: &PathNode, qx: f64, qz: f64) -> SegmentPoint {
+    let mut dx = sd_sub(b.x, a.x);
+    let mut dz = sd_sub(b.z, a.z);
+    let wx = sd_sub(qx, a.x);
+    let wz = sd_sub(qz, a.z);
+    let len = dcs_sqrt(sd_add(sd_mul(dz, dz), sd_mul(dx, dx)));
+    if len > 0.0 {
+        let inv = sd_div(1.0, len);
+        dx = sd_mul(dx, inv);
+        dz = sd_mul(dz, inv);
+    }
+    let proj = sd_add(sd_mul(dz, wz), sd_mul(dx, wx));
+    let (px, pz, ds, ex, ez) = if proj < 0.0 {
+        (a.x, a.z, 0.0, wx, wz)
+    } else {
+        let cx = sd_add(sd_mul(dx, proj), a.x);
+        let cz = sd_add(sd_mul(dz, proj), a.z);
+        let seg_ds = sd_sub(b.s, a.s);
+        let frac = sd_mul(seg_ds, sd_div(proj, len));
+        if frac > seg_ds {
+            (b.x, b.z, seg_ds, sd_sub(qx, b.x), sd_sub(qz, b.z))
+        } else {
+            (cx, cz, frac, sd_sub(qx, cx), sd_sub(qz, cz))
+        }
+    };
+    SegmentPoint { d: dcs_hypot(ez, ex), px, pz, ds }
+}
+
+// How the replacement stays exact without DCS's arithmetic on every segment.
+//
+// A regular segment is one whose b.s - a.s is a positive normal finite number. For it DCS's point p is a, b, NaN (a
+// NaN d, which never wins) or c with frac <= seg_ds, which bounds r = proj/len by 1 + 4 eps: c is the point of [a, b]
+// at r, moved by at most 10 eps |b - a| + eps |c| per axis (+ a subnormal step), and the a / b choices are the
+// clamps of the same r. So p lies within a few eps (|q| + |w| + |b - a|) (w = q - a) of the point of [a, b] closest
+// to q. For any segment, whatever its s step, p is a, b, NaN or a + dir * proj with proj >= 0: on each axis p is a,
+// or beyond a in b's direction, or b.
+//
+//   - Bands (RouteBounds::skips): both nodes lie, on one axis, beyond q +- (pad + slack), with pad >= best_d (1 +
+//     2^-30) for an upper bound best_d of the winner's exact distance. Heading away from q on that axis (b no nearer
+//     than a), p is beyond the bound too, for any s step. Heading towards q, the segment must be regular and a (the
+//     far node) inside a band of width w = 2^17 q1 (q1 = |qx| + |qz| + 1): then |b - a| < w and |c| < 2 sq + w keep
+//     p's error below 2^-31 sq, inside slack = 2^-30 sq (sq = q1 + pad; the bounds' own rounding, 2 eps sq, too).
+//     Either way |q - p| >= pad on that axis in exact arithmetic, and rounding is monotonic: DCS's e = fl(q - p) has
+//     |e| >= pad, fl(e*e) >= fl(pad*pad) >= S, the sum >= S, and d >= fl(sqrt(S)) = best_d, where S is the sum best_d
+//     came from (pad^2 > S). d < best_d is false. A NaN or overflowing scale turns the bands off.
+//   - Cheap distance (route_cheap): the old fast path's distance d' from q to [a, b] (t = dot/len_sq clamped to
+//     [0, 1]: a 1-Lipschitz clamp, so p' is within 5 eps (|w|1 + |ab|1) + eps |p'| of the closest point). With p's
+//     error and the roundings of both distances (each a few eps of |w| + |ab|, which bounds d), |d - d'| <= m =
+//     2^-40 (q1 + |w|1 + |ab|1): 2^-40 is 2^8 times the sum of those eps terms, and far above any subnormal effect.
+//     Only for regular segments with len_sq >= 2^-900 (DCS's len and r then carry relative errors) and |w|1 + |ab|1
+//     <= reach = q1 + 2^20, so m <= m_call = 2^-40 (q1 + reach) (and nothing overflows); otherwise, or for a NaN,
+//     DCS's arithmetic. Squared: |d^2 - d'^2| <= 2 m_call max(1, d'^2) + m_call^2.
+//     The winner so far is kept as [lo2, hi2] around its exact squared distance (exact: lo2 = hi2 up to fl(d*d)).
+//     A segment whose d'^2 minus that bound is >= hi2 loses for sure, one whose d'^2 plus it is < lo2 wins for sure;
+//     anything between runs DCS's arithmetic for it and, once, for the winner so far, and compares the exact values.
+//     The bound is taken twice for the roundings, and the thresholds carry a 2^-40 margin of their own.
+//   - A segment that does not win changes nothing (DCS's scratch globals are read by no one, gate-checked); the
+//     winner's outputs are computed at the end with DCS's arithmetic, so they are DCS's bits. Skipping a test is
+//     always exact (DCS's arithmetic decides then), so the bands are rebuilt lazily after a run of winners.
+/// The bands, as (x, z) pairs: a node is below on an axis when v < lo, above when v > hi; lo_far / hi_far limit the
+/// band width for segments heading towards q.
+#[derive(Clone, Copy)]
+struct RouteBounds {
+    lo: std::arch::x86_64::__m128d,
+    hi: std::arch::x86_64::__m128d,
+    lo_far: std::arch::x86_64::__m128d,
+    hi_far: std::arch::x86_64::__m128d,
+}
+
+const TWO_POW_M30: f64 = 1.0 / 1_073_741_824.0;
+const TWO_POW_M40: f64 = TWO_POW_M30 / 1024.0;
+
+/// b.s - a.s in [DBL_MIN, DBL_MAX] (negative, subnormal, NaN and inf fall outside).
+#[inline(always)]
+fn route_step_regular(a: &PathNode, b: &PathNode) -> bool {
+    let ds = b.s - a.s;
+    ds >= f64::MIN_POSITIVE && ds <= f64::MAX
+}
+
+impl RouteBounds {
+    #[inline(always)]
+    fn none() -> RouteBounds {
+        use std::arch::x86_64::_mm_set1_pd;
+        // SSE2 is baseline on x86_64.
+        unsafe {
+            let (n, p) = (_mm_set1_pd(f64::NEG_INFINITY), _mm_set1_pd(f64::INFINITY));
+            RouteBounds { lo: n, hi: p, lo_far: n, hi_far: p }
+        }
     }
 
-    // std::upper_bound on PathNode::s for start_s
+    /// The query's part of the bands, once per call: q -+ slack0 (slack0 = 2^-30 q1, q1 = |qx| + |qz| + 1) and the
+    /// band width w = 2^17 q1; None when that scale is NaN or overflows (no bands then).
+    #[inline(always)]
+    fn query(qx: f64, qz: f64, q1: f64) -> Option<[f64; 5]> {
+        let (slack0, w) = (q1 * TWO_POW_M30, q1 * 131_072.0);
+        if w < f64::INFINITY { Some([qx - slack0, qx + slack0, qz - slack0, qz + slack0, w]) } else { None }
+    }
+
+    /// Bands for a winner whose exact distance is at most `best_hi`: q -+ (pad + slack) with pad = best_hi (1 + 2^-30)
+    /// and slack = 2^-30 (q1 + pad), i.e. slack0 + best_hi (1 + 2^-30)^2, taken as best_hi (1 + 2^-29 + 2^-52).
+    #[inline(always)]
+    fn new(q: &Option<[f64; 5]>, best_hi: f64) -> RouteBounds {
+        use std::arch::x86_64::{_mm_add_pd, _mm_set1_pd, _mm_setr_pd, _mm_sub_pd};
+        let Some([x0, x1, z0, z1, w]) = *q else { return RouteBounds::none() };
+        unsafe {
+            let off = _mm_set1_pd(best_hi * (1.0 + 2.0 * TWO_POW_M30 + f64::EPSILON));
+            let w = _mm_set1_pd(w);
+            let lo = _mm_sub_pd(_mm_setr_pd(x0, z0), off);
+            let hi = _mm_add_pd(_mm_setr_pd(x1, z1), off);
+            RouteBounds { lo, hi, lo_far: _mm_sub_pd(lo, w), hi_far: _mm_add_pd(hi, w) }
+        }
+    }
+
+    /// True when the segment lies in a band and cannot win, both axes at once. Heading away from q on the band's axis
+    /// needs nothing more: DCS's point is a + dir * proj with proj >= 0 (a NaN anywhere gives a NaN d, never a win),
+    /// so on that axis it is a or further out, or b. Heading towards q needs a regular s step and the start inside the
+    /// band width (the error bound above).
+    #[inline(always)]
+    fn skips(&self, a: &PathNode, b: &PathNode) -> bool {
+        use std::arch::x86_64::*;
+        unsafe {
+            let va = _mm_loadu_pd(ptr::addr_of!(a.x));
+            let vb = _mm_loadu_pd(ptr::addr_of!(b.x));
+            // Away: a beyond the bound and b no nearer (so b is beyond it too).
+            let (a_lo, a_hi) = (_mm_cmplt_pd(va, self.lo), _mm_cmpgt_pd(va, self.hi));
+            let away = _mm_or_pd(_mm_and_pd(a_lo, _mm_cmple_pd(vb, va)), _mm_and_pd(a_hi, _mm_cmpge_pd(vb, va)));
+            if _mm_movemask_pd(away) != 0 {
+                return true;
+            }
+            // Towards q: both beyond the bound, the start a (the far node) inside the band width.
+            let below = _mm_and_pd(_mm_and_pd(a_lo, _mm_cmplt_pd(vb, self.lo)), _mm_cmpgt_pd(va, self.lo_far));
+            let above = _mm_and_pd(_mm_and_pd(a_hi, _mm_cmpgt_pd(vb, self.hi)), _mm_cmplt_pd(va, self.hi_far));
+            _mm_movemask_pd(_mm_or_pd(below, above)) != 0 && route_step_regular(a, b)
+        }
+    }
+}
+
+/// The cheap squared distance d'^2 from q to [a, b], or None where |d - d'| <= m_call is not proven (DCS's arithmetic
+/// decides there): a segment whose s step is not regular, len_sq < 2^-900, or max(d'^2, len_sq) above `reach2` =
+/// (reach / 5)^2. Since |w| <= d' + |ab| (1 + eps), that keeps |w|1 + |ab|1 <= sqrt(2) 3 reach / 5 < reach, so the
+/// segment's own m is at most m_call = 2^-40 (q1 + reach); reach < 2^460 keeps every square, product and dot finite
+/// (an overflow gives inf, which fails the test). A NaN d'^2 passes here and decides nothing below (both compares
+/// false): DCS's arithmetic then.
+#[inline(always)]
+fn route_cheap(a: &PathNode, b: &PathNode, qx: f64, qz: f64, reach2: f64) -> Option<f64> {
+    let (abx, abz, wx, wz) = (b.x - a.x, b.z - a.z, qx - a.x, qz - a.z);
+    let len_sq = abx * abx + abz * abz;
+    let dot = wx * abx + wz * abz;
+    let t = if dot <= 0.0 {
+        0.0
+    } else if dot >= len_sq {
+        1.0
+    } else {
+        dot / len_sq
+    };
+    let (ex, ez) = (qx - (a.x + t * abx), qz - (a.z + t * abz));
+    let d2 = ex * ex + ez * ez;
+    if !(len_sq >= 1.1830521861667747e-271 && d2.max(len_sq) <= reach2) || !route_step_regular(a, b) {
+        return None;
+    }
+    Some(d2)
+}
+
+/// Where the result's seg_idx comes from.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum RouteSeg {
+    /// In the returned node.
+    Node,
+    /// No segment won: DCS reads the u32 at end + 8, just past the vector.
+    PastEnd,
+}
+
+const ROUTE_TOO_SHORT: PathNode = PathNode { s: -1.0, seg_idx: u32::MAX, _pad: 0, x: 0.0, z: 0.0, f4: f64::MAX, f5: 0.0, f6: 0.0 };
+
+/// DCS's route projection on `nodes` (the vector [begin, end)), bit for bit; the pad of the returned node means
+/// nothing.
+#[inline]
+fn find_closest_point_fast(nodes: &[PathNode], qx: f64, qz: f64, start_s: f64) -> (PathNode, f64, RouteSeg) {
+    let n = nodes.len();
+    if n < 2 {
+        return (ROUTE_TOO_SHORT, f64::MAX, RouteSeg::Node);
+    }
+
+    // std::upper_bound(start_s): advance while !(start_s < s), so a NaN on either side advances.
     let mut lo = 0usize;
     let mut rem = n;
     while rem > 0 {
         let half = rem >> 1;
         let mid = lo + half;
-        if nodes[mid].s <= start_s {
+        if !(nodes[mid].s > start_s) {
             lo = mid + 1;
             rem -= half + 1;
         } else {
@@ -1204,111 +1452,148 @@ fn find_closest_point_fast(
 
     if lo == n {
         let last = nodes[n - 1];
-        let dx = last.x - qx;
-        let dz = last.z - qz;
-        return (last, (dx * dx + dz * dz).sqrt());
+        return (last, dcs_hypot(sd_sub(last.x, qx), sd_sub(last.z, qz)), RouteSeg::Node);
     }
 
     let (start_i, anchor_i) = if lo == 0 { (0, 1) } else { (lo - 1, lo) };
-    let anchor = nodes[anchor_i];
-    let anchor_seg_idx = anchor.seg_idx;
+    let anchor = &nodes[anchor_i];
+    let q1 = qx.abs() + qz.abs() + 1.0;
+    let bands = RouteBounds::query(qx, qz, q1);
+    // The cheap distance's bound for this call: segments with |w|1 + |ab|1 <= reach have |d - d'| <= m_call, so
+    // |d^2 - d'^2| <= 2 m_call max(1, d'^2) + m_call^2, taken twice for the roundings: e2(d'^2) <= c1 (1 + d'^2) + c2.
+    // A query too far out (m_call >= 1/16, or a NaN) turns the cheap test off: reach2 = -1.
+    let reach = q1 + 1_048_576.0;
+    let m_call = (q1 + reach) * TWO_POW_M40;
+    let (reach2, c1, c2) = if m_call < 0.0625 { ((reach / 5.0) * (reach / 5.0), 4.0 * m_call, 2.0 * m_call * m_call) } else { (-1.0, 0.0, 0.0) };
+    let e2 = |d2: f64| c1 * d2.max(1.0) + c2;
+    // d'^2 >= lose_at -> d'^2 - e2 >= best_hi2: loses for sure; d'^2 < win_below -> d'^2 + e2 < best_lo2: wins for
+    // sure (solved for d'^2 with e2 <= c1 (1 + d'^2) + c2, and a 2^-40 margin for the thresholds' own rounding).
+    // 1/(1 - c1) <= 1 + c1 + 2 c1^2 and 1/(1 + c1) >= 1 - c1 for c1 <= 1/4: no division per call.
+    let (k_lose, k_win) = ((1.0 + TWO_POW_M40) * (1.0 + c1 + 2.0 * c1 * c1), (1.0 - TWO_POW_M40) * (1.0 - c1));
+    let thresholds = |lo2: f64, hi2: f64| ((lo2 - c1 - c2) * k_win, (hi2 + c1 + c2) * k_lose);
 
-    let mut best_dist_sq = f64::MAX;
-    let mut qx_lo = f64::NEG_INFINITY;
-    let mut qx_hi = f64::INFINITY;
-    let mut qz_lo = f64::NEG_INFINITY;
-    let mut qz_hi = f64::INFINITY;
-
-    let mut best_s = f64::MAX;
-    let mut best_seg_idx = anchor_seg_idx;
-    let mut best_x = 0.0f64;
-    let mut best_z = 0.0f64;
-    let mut best_f4 = start_s;
-    let mut best_f5 = 0.0f64;
-    let mut best_f6 = 0.0f64;
-
-    // Read the current route on every call. The game may change a path in place.
-    for segment in nodes[start_i..].windows(2) {
-        let a = &segment[0];
-        let b = &segment[1];
-        let ax = a.x;
-        let bx = b.x;
-        if (ax < qx_lo && bx < qx_lo) || (ax > qx_hi && bx > qx_hi) {
+    // The winner so far: its segment start (none yet: DCS's DBL_MAX), [best_lo2, best_hi2] around the square of its
+    // exact distance (kept squared, so no sqrt sits between one decision and the next), and that distance once
+    // computed. None yet: lo2 = DBL_MAX <= DBL_MAX^2, hi2 = inf.
+    let mut best_i = usize::MAX;
+    let (mut win_below, mut lose_at) = thresholds(f64::MAX, f64::INFINITY);
+    let mut best_exact = Some(f64::MAX);
+    // The bands follow the winner lazily: after a win the next segment usually wins too, so it goes straight to the
+    // cheap test (skipping the band test is always exact) and the bands are rebuilt at the first segment that loses.
+    let mut bounds = RouteBounds::none();
+    let (mut best_hi2, mut bands_stale) = (f64::INFINITY, false);
+    macro_rules! lose {
+        () => {{
+            if bands_stale {
+                bounds = RouteBounds::new(&bands, best_hi2.sqrt());
+                bands_stale = false;
+            }
             continue;
-        }
-        let az = a.z;
-        let bz = b.z;
-        if (az < qz_lo && bz < qz_lo) || (az > qz_hi && bz > qz_hi) {
-            continue;
-        }
-
-        let abx = bx - ax;
-        let abz = bz - az;
-        let len_sq = abx * abx + abz * abz;
-        let (t, px, pz) = if len_sq > 0.0 {
-            let dot = (qx - ax) * abx + (qz - az) * abz;
-            if dot <= 0.0 {
-                (0.0, ax, az)
-            } else if dot >= len_sq {
-                (1.0, bx, bz)
-            } else {
-                let t = dot / len_sq;
-                (t, ax + t * abx, az + t * abz)
-            }
-        } else {
-            (1.0, bx, bz)
-        };
-
-        let dx = qx - px;
-        let dz = qz - pz;
-        let d_sq = dx * dx + dz * dz;
-        if d_sq < best_dist_sq {
-            if start_s > 0.0 && a.seg_idx > anchor_seg_idx {
-                best_s = anchor.s + 0.0001;
-                best_seg_idx = anchor.seg_idx;
-                best_x = anchor.x;
-                best_z = anchor.z;
-                best_f4 = anchor.f4;
-                best_f5 = anchor.f5;
-                best_f6 = anchor.f6;
-                break;
-            }
-            best_dist_sq = d_sq;
-            let pad = d_sq.sqrt() * 1.000000000001;
-            qx_lo = qx - pad;
-            qx_hi = qx + pad;
-            qz_lo = qz - pad;
-            qz_hi = qz + pad;
-
-            best_seg_idx = a.seg_idx;
-            best_s = a.s + (b.s - a.s) * t;
-            best_x = px;
-            best_z = pz;
-            best_f4 = a.f4 + (b.f4 - a.f4) * t;
-            best_f5 = a.f5 + (b.f5 - a.f5) * t;
-            best_f6 = a.f6 + (b.f6 - a.f6) * t;
-            if d_sq == 0.0 {
-                break;
-            }
-        }
+        }};
     }
 
-    let dx = best_x - qx;
-    let dz = best_z - qz;
-    let out_dist = (dx * dx + dz * dz).sqrt();
-    (
-        PathNode {
-            s: best_s,
-            seg_idx: best_seg_idx,
+    // Read the current route on every call. The game may change a path in place.
+    for (k, segment) in nodes[start_i..].windows(2).enumerate() {
+        let (a, b) = (&segment[0], &segment[1]);
+        if !bands_stale && bounds.skips(a, b) {
+            continue; // in a band: cannot win
+        }
+        let mut sure_win = None;
+        if let Some(d2) = route_cheap(a, b, qx, qz, reach2) {
+            if d2 >= lose_at {
+                lose!(); // loses for sure: d >= the winner's
+            }
+            if d2 < win_below {
+                sure_win = Some(d2); // wins for sure: d < the winner's
+            }
+        }
+        let exact = match sure_win {
+            Some(_) => None,
+            None => {
+                // Too close to call (or not a regular segment): DCS's arithmetic for both.
+                let best_d = *best_exact.get_or_insert_with(|| dcs_segment(&nodes[best_i], &nodes[best_i + 1], qx, qz).d);
+                let d = dcs_segment(a, b, qx, qz).d;
+                if !(d < best_d) {
+                    lose!();
+                }
+                Some(d)
+            }
+        };
+        // A win.
+        if start_s > 0.0 && a.seg_idx > anchor.seg_idx {
+            let best = PathNode { s: sd_add(anchor.s, 0.0001), ..*anchor };
+            return (best, dcs_hypot(sd_sub(best.x, qx), sd_sub(best.z, qz)), RouteSeg::Node);
+        }
+        best_i = start_i + k;
+        best_exact = exact;
+        let (lo2, hi2) = match (exact, sure_win) {
+            (Some(d), _) => {
+                if d == 0.0 {
+                    break; // d is never below +0: nothing after can win.
+                }
+                // fl(d*d) is within 2^-53 of d^2 (relative; a subnormal square is far below c2).
+                let d2 = d * d;
+                (d2 * (1.0 - 4.0 * f64::EPSILON), d2 * (1.0 + 4.0 * f64::EPSILON))
+            }
+            (None, Some(d2)) => (d2 - e2(d2), d2 + e2(d2)),
+            (None, None) => unreachable!(),
+        };
+        (win_below, lose_at) = thresholds(lo2, hi2);
+        (best_hi2, bands_stale) = (hi2, true);
+    }
+
+    let (best, seg) = if best_i == usize::MAX {
+        (PathNode { s: f64::MAX, seg_idx: 0, _pad: 0, x: 0.0, z: 0.0, f4: start_s, f5: 0.0, f6: 0.0 }, RouteSeg::PastEnd)
+    } else {
+        // The winner's outputs with DCS's arithmetic.
+        let (a, b) = (&nodes[best_i], &nodes[best_i + 1]);
+        let p = dcs_segment(a, b, qx, qz);
+        let s = sd_add(a.s, p.ds);
+        let ratio = sd_div(sd_sub(s, a.s), sd_sub(b.s, a.s));
+        let node = PathNode {
+            s,
+            seg_idx: a.seg_idx,
             _pad: 0,
-            x: best_x,
-            z: best_z,
-            f4: best_f4,
-            f5: best_f5,
-            f6: best_f6,
-        },
-        out_dist,
-    )
+            x: p.px,
+            z: p.pz,
+            f4: sd_add(sd_mul(sd_sub(b.f4, a.f4), ratio), a.f4),
+            f5: sd_add(sd_mul(sd_sub(b.f5, a.f5), ratio), a.f5),
+            f6: sd_add(sd_mul(sd_sub(b.f6, a.f6), ratio), a.f6),
+        };
+        (node, RouteSeg::Node)
+    };
+    let dist = dcs_hypot(sd_sub(best.x, qx), sd_sub(best.z, qz));
+    (best, dist, seg)
+}
+
+/// The replacement on DCS's arguments. False (nothing written) when the vector is not one DCS's code can be modelled
+/// on (end before begin, a length that is not whole nodes, a null begin with nodes): the caller runs DCS's function.
+unsafe fn transport_route_fast(this_ptr: *const u8, out_node: *mut PathNode, query_xz: *const [f64; 2], out_dist: *mut f64, start_s: f64) -> bool {
+    let begin = ptr::read((this_ptr.add(0x18)) as *const *const PathNode);
+    let end = ptr::read((this_ptr.add(0x20)) as *const *const PathNode);
+    let byte_len = (end as isize).wrapping_sub(begin as isize);
+    let stride = std::mem::size_of::<PathNode>() as isize;
+    if byte_len < 0 || byte_len % stride != 0 || (begin.is_null() && byte_len != 0) {
+        return false;
+    }
+    let nodes = if byte_len == 0 { &[][..] } else { std::slice::from_raw_parts(begin, (byte_len / stride) as usize) };
+    let q = *query_xz;
+    let (node, dist, seg) = find_closest_point_fast(nodes, q[0], q[1], start_s);
+    // DCS's order: the distance, then the node (whose seg_idx may come from end + 8). The pad is not written.
+    *out_dist = dist;
+    let seg_idx = match seg {
+        RouteSeg::Node => node.seg_idx,
+        RouteSeg::PastEnd => ptr::read_unaligned((end as *const u8).add(8) as *const u32),
+    };
+    let o = out_node;
+    ptr::addr_of_mut!((*o).s).write(node.s);
+    ptr::addr_of_mut!((*o).seg_idx).write(seg_idx);
+    ptr::addr_of_mut!((*o).x).write(node.x);
+    ptr::addr_of_mut!((*o).z).write(node.z);
+    ptr::addr_of_mut!((*o).f4).write(node.f4);
+    ptr::addr_of_mut!((*o).f5).write(node.f5);
+    ptr::addr_of_mut!((*o).f6).write(node.f6);
+    true
 }
 
 extern "C" fn hook_transport_route(
@@ -1319,38 +1604,23 @@ extern "C" fn hook_transport_route(
     start_s: f64,
 ) -> *mut PathNode {
     let tramp = ROUTE_TRAMP_PTR.load(Ordering::Acquire);
-    if !ROUTE_OPT_ACTIVE.load(Ordering::Acquire)
-        || this_ptr.is_null()
-        || out_node.is_null()
-        || query_xz.is_null()
-        || out_dist.is_null()
+    let t0 = qpc_now();
+    if ROUTE_OPT_ACTIVE.load(Ordering::Acquire)
+        && !this_ptr.is_null()
+        && !out_node.is_null()
+        && !query_xz.is_null()
+        && !out_dist.is_null()
+        && unsafe { transport_route_fast(this_ptr, out_node, query_xz, out_dist, start_s) }
     {
-        if tramp != 0 {
-            let orig: TransportRouteFn = unsafe { std::mem::transmute(tramp) };
-            return orig(this_ptr, out_node, query_xz, out_dist, start_s);
-        }
+        let dt = (qpc_now() - t0).max(0) as u64;
+        ROUTE_CALLS.fetch_add(1, Ordering::Relaxed);
+        ROUTE_QPC.fetch_add(dt, Ordering::Relaxed);
         return out_node;
     }
-
-    let t0 = qpc_now();
-    unsafe {
-        let begin = ptr::read((this_ptr.add(0x18)) as *const *const PathNode);
-        let end = ptr::read((this_ptr.add(0x20)) as *const *const PathNode);
-        let byte_len = (end as isize).wrapping_sub(begin as isize);
-        let stride = std::mem::size_of::<PathNode>() as isize;
-        let nodes = if !begin.is_null() && byte_len >= stride && (byte_len % stride) == 0 {
-            std::slice::from_raw_parts(begin, (byte_len / stride) as usize)
-        } else {
-            &[]
-        };
-        let q = *query_xz;
-        let (node, dist) = find_closest_point_fast(nodes, q[0], q[1], start_s);
-        *out_node = node;
-        *out_dist = dist;
+    if tramp != 0 {
+        let orig: TransportRouteFn = unsafe { std::mem::transmute(tramp) };
+        return orig(this_ptr, out_node, query_xz, out_dist, start_s);
     }
-    let dt = (qpc_now() - t0).max(0) as u64;
-    ROUTE_CALLS.fetch_add(1, Ordering::Relaxed);
-    ROUTE_QPC.fetch_add(dt, Ordering::Relaxed);
     out_node
 }
 
@@ -3020,104 +3290,283 @@ mod tests {
         }
     }
 
-    fn find_closest_point_reference(
-        nodes: &[PathNode],
-        qx: f64,
-        qz: f64,
-        start_s: f64,
-    ) -> (PathNode, f64) {
-        let n = nodes.len();
-        if n < 2 {
-            return (
-                PathNode {
-                    s: -1.0,
-                    seg_idx: u32::MAX,
-                    _pad: 0,
-                    x: 0.0,
-                    z: 0.0,
-                    f4: f64::MAX,
-                    f5: 0.0,
-                    f6: 0.0,
-                },
-                f64::MAX,
-            );
-        }
-        let ub = nodes.partition_point(|nd| nd.s <= start_s);
-        if ub == n {
-            let last = nodes[n - 1];
-            let d = ((last.x - qx).powi(2) + (last.z - qz).powi(2)).sqrt();
-            return (last, d);
-        }
-        let (start_i, anchor_i) = if ub == 0 { (0, 1) } else { (ub - 1, ub) };
-        let anchor = nodes[anchor_i];
-        let mut best_d = f64::MAX;
-        let mut best_s = f64::MAX;
-        let mut best_seg = anchor.seg_idx;
-        let mut best_x = 0.0;
-        let mut best_z = 0.0;
-        let mut best_f4 = start_s;
-        let mut best_f5 = 0.0;
-        let mut best_f6 = 0.0;
-        for i in start_i..n - 1 {
-            let a = nodes[i];
-            let b = nodes[i + 1];
-            let mut dx = b.x - a.x;
-            let mut dz = b.z - a.z;
-            let len = (dx * dx + dz * dz).sqrt();
-            if len > 0.0 {
-                dx /= len;
-                dz /= len;
-            }
-            let proj = (qx - a.x) * dx + (qz - a.z) * dz;
-            let (px, pz, ds) = if proj >= 0.0 {
-                let cand_x = a.x + dx * proj;
-                let cand_z = a.z + dz * proj;
-                let seg_ds = b.s - a.s;
-                let frac_ds = seg_ds * (proj / len);
-                if frac_ds <= seg_ds {
-                    (cand_x, cand_z, frac_ds)
-                } else {
-                    (b.x, b.z, seg_ds)
-                }
+    // The reference model: DCS's route function as its instructions run (2.9.33, offsets in the comments), on DCS's
+    // own arguments, without any skipping. Written apart from find_closest_point_fast on purpose.
+    unsafe fn route_reference(this: *const u8, out: *mut PathNode, q: *const [f64; 2], out_dist: *mut f64, start_s: f64) {
+        let begin = ptr::read(this.add(0x18) as *const *const u8);
+        let end = ptr::read(this.add(0x20) as *const *const u8);
+        let nd = |p: *const u8| ptr::read(p as *const PathNode);
+        let n = (end as isize - begin as isize) / 0x38;
+        // +0x70 upper_bound: `comisd mid.s, start_s; jbe advance`.
+        let (mut first, mut count) = (begin, n);
+        while count > 0 {
+            let half = count >> 1;
+            let mid = first.offset(half * 0x38);
+            if !(nd(mid).s > start_s) {
+                first = mid.add(0x38);
+                count -= half + 1;
             } else {
-                (a.x, a.z, 0.0)
-            };
-            let d = ((qx - px).powi(2) + (qz - pz).powi(2)).sqrt();
-            if d < best_d {
-                if start_s > 0.0 && a.seg_idx > anchor.seg_idx {
-                    best_s = anchor.s + 0.0001;
-                    best_seg = anchor.seg_idx;
-                    best_x = anchor.x;
-                    best_z = anchor.z;
-                    best_f4 = anchor.f4;
-                    best_f5 = anchor.f5;
-                    best_f6 = anchor.f6;
+                count = half;
+            }
+        }
+        let put = |out: *mut PathNode, s: f64, seg: u32, x: f64, z: f64, f4: f64, f5: f64, f6: f64| {
+            ptr::addr_of_mut!((*out).s).write(s);
+            ptr::addr_of_mut!((*out).seg_idx).write(seg);
+            ptr::addr_of_mut!((*out).x).write(x);
+            ptr::addr_of_mut!((*out).z).write(z);
+            ptr::addr_of_mut!((*out).f4).write(f4);
+            ptr::addr_of_mut!((*out).f5).write(f5);
+            ptr::addr_of_mut!((*out).f6).write(f6);
+        };
+        // +0xa4: `cmp r9, 2; jae` (unsigned).
+        if (n as usize) < 2 {
+            *out_dist = f64::MAX;
+            put(out, -1.0, u32::MAX, 0.0, 0.0, f64::MAX, 0.0, 0.0);
+            return;
+        }
+        let (qx, qz) = ((*q)[0], (*q)[1]);
+        // +0xfa: upper_bound at end -> the last node.
+        if first == end {
+            let l = nd(end.sub(0x38));
+            let (ex, ez) = (sd_sub(l.x, qx), sd_sub(l.z, qz));
+            *out_dist = dcs_sqrt(sd_add(sd_mul(ex, ex), sd_mul(ez, ez)));
+            put(out, l.s, l.seg_idx, l.x, l.z, l.f4, l.f5, l.f6);
+            return;
+        }
+        // +0x1c0: rdi = segment start, rbx = anchor.
+        let (mut ap, anchor) = if first == begin { (begin, begin.add(0x38)) } else { (first.sub(0x38), first) };
+        let anc = nd(anchor);
+        let (mut best_d, mut bs, mut bx, mut bz, mut f4, mut f5, mut f6) = (f64::MAX, f64::MAX, 0.0, 0.0, start_s, 0.0, 0.0);
+        let mut src = end; // +0x1ed: rsi = end
+        loop {
+            let (a, b) = (nd(ap), nd(ap.add(0x38)));
+            // +0x240
+            let mut dx = sd_sub(b.x, a.x);
+            let mut dz = sd_sub(b.z, a.z);
+            let wx = sd_sub(qx, a.x);
+            let wz = sd_sub(qz, a.z);
+            let len = dcs_sqrt(sd_add(sd_mul(dz, dz), sd_mul(dx, dx)));
+            if len > 0.0 {
+                let inv = sd_div(1.0, len); // +0x2a0
+                dx = sd_mul(dx, inv);
+                dz = sd_mul(dz, inv);
+            }
+            let proj = sd_add(sd_mul(dz, wz), sd_mul(dx, wx));
+            let (px, pz, ds, ex, ez);
+            if 0.0 > proj {
+                // +0x2d7
+                (px, pz, ds) = (a.x, a.z, 0.0);
+                (ex, ez) = (sd_sub(qx, a.x), sd_sub(qz, a.z));
+            } else {
+                // +0x30c
+                let cx = sd_add(sd_mul(dx, proj), a.x);
+                let cz = sd_add(sd_mul(dz, proj), a.z);
+                let r = sd_div(proj, len);
+                let seg_ds = sd_sub(b.s, a.s);
+                let frac = sd_mul(seg_ds, r);
+                if frac > seg_ds {
+                    // +0x35e
+                    (px, pz, ds) = (b.x, b.z, seg_ds);
+                    (ex, ez) = (sd_sub(qx, b.x), sd_sub(qz, b.z));
+                } else {
+                    // +0x38b
+                    (px, pz, ds) = (cx, cz, frac);
+                    (ex, ez) = (sd_sub(qx, cx), sd_sub(qz, cz));
+                }
+            }
+            let d = dcs_sqrt(sd_add(sd_mul(ez, ez), sd_mul(ex, ex))); // +0x3ab
+            if best_d > d {
+                if start_s > 0.0 && a.seg_idx > anc.seg_idx {
+                    // +0x46f
+                    bs = sd_add(anc.s, 0.0001);
+                    (bx, bz, f4, f5, f6) = (anc.x, anc.z, anc.f4, anc.f5, anc.f6);
+                    src = anchor;
                     break;
                 }
+                // +0x3e9
                 best_d = d;
-                best_seg = a.seg_idx;
-                best_s = a.s + ds;
-                let ratio = (best_s - a.s) / (b.s - a.s);
-                best_f4 = a.f4 + (b.f4 - a.f4) * ratio;
-                best_f5 = a.f5 + (b.f5 - a.f5) * ratio;
-                best_f6 = a.f6 + (b.f6 - a.f6) * ratio;
-                best_x = px;
-                best_z = pz;
+                bs = sd_add(a.s, ds);
+                let ratio = sd_div(sd_sub(bs, a.s), sd_sub(b.s, a.s));
+                f4 = sd_add(sd_mul(sd_sub(b.f4, a.f4), ratio), a.f4);
+                f5 = sd_add(sd_mul(sd_sub(b.f5, a.f5), ratio), a.f5);
+                f6 = sd_add(sd_mul(sd_sub(b.f6, a.f6), ratio), a.f6);
+                (bx, bz) = (px, pz);
+                src = ap;
+            }
+            ap = ap.add(0x38);
+            if ap.add(0x38) == ptr::read(this.add(0x20) as *const *const u8) {
+                break; // +0x463
             }
         }
-        let out_d = ((best_x - qx).powi(2) + (best_z - qz).powi(2)).sqrt();
-        (
-            PathNode {
-                s: best_s,
-                seg_idx: best_seg,
-                _pad: 0,
-                x: best_x,
-                z: best_z,
-                f4: best_f4,
-                f5: best_f5,
-                f6: best_f6,
-            },
-            out_d,
+        // +0x4ba
+        let (ex, ez) = (sd_sub(bx, qx), sd_sub(bz, qz));
+        *out_dist = dcs_sqrt(sd_add(sd_mul(ex, ex), sd_mul(ez, ez)));
+        let seg = ptr::read_unaligned(src.add(8) as *const u32); // +0x506
+        put(out, bs, seg, bx, bz, f4, f5, f6);
+    }
+
+    // One call of a route function on DCS's arguments: the vector [begin, begin + n nodes) inside `mem` (which keeps
+    // a node past the end: DCS reads end+8 when no segment wins), out and out_dist pre-filled with a pattern.
+    // Returns the out node's bytes without the pad (DCS leaves stack bytes there) and the distance's bits.
+    type RouteImpl<'a> = &'a dyn Fn(*const u8, *mut PathNode, *const [f64; 2], *mut f64, f64);
+    fn route_call(imp: RouteImpl, mem: &[PathNode], n: usize, q: [f64; 2], start_s: f64) -> ([u8; 52], u64) {
+        assert!(mem.len() > n);
+        let begin = if n == 0 && mem.len() == 1 && mem[0].seg_idx == 0 { 0 } else { mem.as_ptr() as usize };
+        let this = [0usize, 0, 0, begin, begin + n * 0x38];
+        let mut out = [0xa5u8; 0x38];
+        let mut dist = f64::from_bits(0x5a5a_5a5a_5a5a_5a5a);
+        imp(this.as_ptr() as *const u8, out.as_mut_ptr() as *mut PathNode, &q as *const [f64; 2], &mut dist as *mut f64, start_s);
+        let mut r = [0u8; 52];
+        r[..12].copy_from_slice(&out[..12]);
+        r[12..].copy_from_slice(&out[16..]);
+        (r, dist.to_bits())
+    }
+
+    fn route_fast_impl(this: *const u8, out: *mut PathNode, q: *const [f64; 2], d: *mut f64, s: f64) {
+        assert!(unsafe { transport_route_fast(this, out, q, d, s) }, "a vector shape the fast path refuses");
+    }
+    fn route_reference_impl(this: *const u8, out: *mut PathNode, q: *const [f64; 2], d: *mut f64, s: f64) {
+        unsafe { route_reference(this, out, q, d, s) }
+    }
+
+    // Route cases: random ground routes, then the degenerate ones (zero-length and equal-s segments, s going back, a
+    // single node, NaN / inf / signed-zero / subnormal / huge values in every field, ties around the query point).
+    struct RouteCase {
+        mem: Vec<PathNode>,
+        n: usize,
+        q: [f64; 2],
+        start_s: f64,
+    }
+
+    struct RouteGen(u64);
+    impl RouteGen {
+        fn u(&mut self) -> u64 {
+            self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            let mut z = self.0;
+            z = (z ^ (z >> 33)).wrapping_mul(0xff51_afd7_ed55_8ccd);
+            z ^ (z >> 29)
+        }
+        fn f(&mut self) -> f64 {
+            ((self.u() >> 11) as f64) / ((1u64 << 53) as f64)
+        }
+        fn pick(&mut self, k: usize) -> usize {
+            (self.u() % k as u64) as usize
+        }
+        fn special(&mut self) -> f64 {
+            const V: [u64; 22] = [
+                0x0000_0000_0000_0000, 0x8000_0000_0000_0000, 0x7ff0_0000_0000_0000, 0xfff0_0000_0000_0000,
+                0x7ff8_0000_0000_0000, 0xfff8_0000_0000_0000, 0x7ff8_0000_dead_beef, 0xfff8_1234_5678_9abc,
+                0x7ff0_0000_0000_0001, 0xfff4_0000_0000_0abc, 0x7fef_ffff_ffff_ffff, 0xffef_ffff_ffff_ffff,
+                0x0010_0000_0000_0000, 0x0000_0000_0000_0001, 0x8000_0000_0000_0003, 0x000f_ffff_ffff_ffff,
+                0x5fe0_0000_0000_0000, 0x1fe0_0000_0000_0000, 0x7e37_e43c_8800_759c, 0xfe37_e43c_8800_759c,
+                0x3ff0_0000_0000_0000, 0xbff0_0000_0000_0000,
+            ];
+            f64::from_bits(V[self.pick(V.len())])
+        }
+    }
+
+    fn route_case(g: &mut RouteGen, case: usize) -> RouteCase {
+        let kind = case % 8;
+        let n = match g.pick(10) {
+            0 => g.pick(4),
+            1..=6 => 2 + g.pick(30),
+            7 | 8 => 2 + g.pick(300),
+            _ => 2 + g.pick(1500),
+        };
+        // Scale: ordinary metres, tiny (squares underflow), huge (squares overflow).
+        let scale = match g.pick(12) {
+            0 => 1e-160,
+            1 => 1e150,
+            2 => 1e300,
+            3 => 1e-300,
+            _ => 1.0,
+        };
+        let step = scale * (1.0 + g.f() * 99.0);
+        let (mut x, mut z, mut s) = ((g.f() - 0.5) * 1e5 * scale.min(1.0), (g.f() - 0.5) * 1e5 * scale.min(1.0), 0.0f64);
+        let mut seg = g.pick(3) as u32;
+        let mut heading = g.f() * std::f64::consts::TAU;
+        let circle = kind == 7;
+        let (cx, cz) = (x, z);
+        let radius = step * 10.0;
+        let p_degen = if kind < 3 { 0.0 } else { [0.02, 0.1, 0.3][g.pick(3)] };
+        let mut mem: Vec<PathNode> = Vec::with_capacity(n + 1);
+        for i in 0..n {
+            if i > 0 {
+                if circle {
+                    let a = std::f64::consts::TAU * i as f64 / n as f64;
+                    x = cx + radius * a.cos();
+                    z = cz + radius * a.sin();
+                } else {
+                    heading += (g.f() - 0.5) * 2.0;
+                    x += heading.cos() * step;
+                    z += heading.sin() * step;
+                }
+                s += step * (0.5 + g.f());
+                match g.pick(4) {
+                    0 => seg += 1,
+                    1 if g.pick(8) == 0 => seg = seg.wrapping_sub(1),
+                    _ => {}
+                }
+            }
+            let mut nd = PathNode { s, seg_idx: seg, _pad: 0x1111_1111, x, z, f4: g.f() * 30.0, f5: g.f() * 3.0, f6: g.f() * 100.0 };
+            if i > 0 && g.f() < p_degen {
+                let prev = mem[i - 1];
+                match g.pick(9) {
+                    0 => (nd.x, nd.z) = (prev.x, prev.z),            // zero-length segment
+                    1 => nd.s = prev.s,                               // equal distances, different positions
+                    2 => (nd.x, nd.z, nd.s) = (prev.x, prev.z, prev.s), // both
+                    3 => nd.s = prev.s - step,                        // s going back
+                    4 => nd.x = g.special(),
+                    5 => nd.z = g.special(),
+                    6 => nd.s = g.special(),
+                    7 => {
+                        let v = g.special();
+                        match g.pick(3) {
+                            0 => nd.f4 = v,
+                            1 => nd.f5 = v,
+                            _ => nd.f6 = v,
+                        }
+                    }
+                    _ => (nd.x, nd.z) = (prev.x + g.special() * 1e-3, prev.z),
+                }
+            }
+            mem.push(nd);
+        }
+        // The node past the end: its seg_idx is what DCS returns when no segment wins.
+        mem.push(PathNode { s: 7.0, seg_idx: 0xc0de_0000 | case as u32 & 0xffff, _pad: 0, x: 1.0, z: 2.0, f4: 3.0, f5: 4.0, f6: 5.0 });
+        if n == 0 && g.pick(2) == 0 {
+            mem[0].seg_idx = 0; // route_call: a null begin
+        }
+        let near = if n > 0 { mem[g.pick(n)] } else { mem[0] };
+        let mut q = if circle {
+            [cx + (g.f() - 0.5) * step * 1e-9, cz]
+        } else {
+            [near.x + (g.f() - 0.5) * step * 3.0, near.z + (g.f() - 0.5) * step * 3.0]
+        };
+        if kind == 6 {
+            q[g.pick(2)] = g.special();
+        }
+        let start_s = match g.pick(10) {
+            0 => 0.0,
+            1 => -0.0,
+            2 => -10.0,
+            3 => g.special(),
+            4 if n > 0 => mem[g.pick(n)].s, // exactly a node's s
+            5 => s + step,
+            _ => g.f() * s,
+        };
+        RouteCase { mem, n, q, start_s }
+    }
+
+    fn route_mismatch(what: &str, case: usize, c: &RouteCase, a: ([u8; 52], u64), b: ([u8; 52], u64)) -> String {
+        let fields = |r: &[u8; 52]| {
+            let f = |o: usize| format!("{:016x}", u64::from_le_bytes(r[o..o + 8].try_into().unwrap()));
+            let seg = u32::from_le_bytes(r[8..12].try_into().unwrap());
+            format!("s {} seg {seg:08x} x {} z {} f4 {} f5 {} f6 {}", f(0), f(12), f(20), f(28), f(36), f(44))
+        };
+        format!(
+            "{what} case {case}: n {} q {:?} start_s {:?}\n  {}  dist {:016x}\n  {}  dist {:016x}",
+            c.n, c.q, c.start_s, fields(&a.0), a.1, fields(&b.0), b.1
         )
     }
 
@@ -3171,71 +3620,330 @@ mod tests {
         }
     }
 
+    // DCS's route function from the installed Transport.dll, mapped without running its DllMain or resolving its
+    // imports. The function needs neither: it reads its arguments, writes its own scratch globals and reaches the CRT
+    // sqrt import only for a negative argument, which a sum of squares never is. None (after a SKIP) when there is no
+    // DCS here or the installed function is not the analysed code. The module stays mapped for the process.
+    fn dcs_route_fn(test: &str) -> Option<TransportRouteFn> {
+        let path = test_dcs_file(test, "Transport.dll")?;
+        unsafe {
+            let hmod = LoadLibraryExW(path.as_ptr(), ptr::null_mut(), DONT_RESOLVE_DLL_REFERENCES);
+            assert!(!hmod.is_null(), "LoadLibraryExW failed for Transport.dll");
+            let base = hmod as usize;
+            let size = pe_image_size(base).unwrap();
+            let f = find_transport_route_fn(base, size).expect("route signature");
+            if let Err(e) = verify_transport_route(base, size, f) {
+                let stamp = ptr::read_unaligned((base + ptr::read_unaligned((base + 0x3c) as *const u32) as usize + 8) as *const u32);
+                FreeLibrary(hmod);
+                assert_ne!(stamp, 0x6b16b25b, "DCS 2.9.33.31054 Transport.dll refused: {e}");
+                test_skip(test, &format!("the installed Transport.dll is not the analysed code: {e}"));
+                return None;
+            }
+            Some(std::mem::transmute::<usize, TransportRouteFn>(f))
+        }
+    }
+
+    // The two degenerate routes where the fast path used to differ: fast path, model and (when installed) DCS.
+    #[test]
+    fn transport_route_degenerate_segments_match_dcs_arithmetic() {
+        let dcs = dcs_route_fn("transport_route_degenerate_segments_match_dcs_arithmetic");
+        let nd = |s: f64, x: f64, z: f64, f: f64| PathNode { s, seg_idx: 3, _pad: 0, x, z, f4: f, f5: f, f6: f };
+        let run = |mem: &[PathNode], n: usize, q: [f64; 2], start_s: f64| {
+            let fast = route_call(&route_fast_impl, mem, n, q, start_s);
+            assert_eq!(fast, route_call(&route_reference_impl, mem, n, q, start_s));
+            if let Some(f) = dcs {
+                let call = move |t: *const u8, o: *mut PathNode, q: *const [f64; 2], d: *mut f64, s: f64| {
+                    f(t, o, q, d, s);
+                };
+                assert_eq!(fast, route_call(&call, mem, n, q, start_s), "DCS");
+            }
+            let node: PathNode = unsafe { ptr::read_unaligned([&fast.0[..12], &[0u8; 4][..], &fast.0[12..]].concat().as_ptr() as *const PathNode) };
+            (node, f64::from_bits(fast.1))
+        };
+        // (a) A winning zero-length segment (nodes 1-2, first from start_s 10): p = a, r = 0/0, so s and f4..f6 are
+        // the default NaN 0xfff8... (the old fast path returned node 2's s and values).
+        let mem = [nd(0.0, 0.0, 0.0, 1.0), nd(10.0, 10.0, 0.0, 2.0), nd(20.0, 10.0, 0.0, 3.0), nd(30.0, 20.0, 0.0, 4.0), nd(0.0, 0.0, 0.0, 0.0)];
+        let (o, d) = run(&mem, 4, [10.0, 5.0], 10.0);
+        assert_eq!((o.x, o.z, d), (10.0, 0.0, 5.0));
+        for v in [o.s, o.f4, o.f5, o.f6] {
+            assert_eq!(v.to_bits(), 0xfff8_0000_0000_0000);
+        }
+        // (b) Two nodes with the same s: frac = 0 <= 0, so the point is the projection past b (the old fast path
+        // stopped at b), s = a.s, f4..f6 NaN.
+        let mem = [nd(0.0, 0.0, 0.0, 1.0), nd(10.0, 10.0, 0.0, 2.0), nd(10.0, 20.0, 0.0, 3.0), nd(0.0, 0.0, 0.0, 0.0)];
+        let (o, d) = run(&mem, 3, [35.0, 1.0], 0.0);
+        assert_eq!((o.s, o.x, o.z, d), (10.0, 35.0, 0.0, 1.0));
+        assert!(o.f4.is_nan() && o.f5.is_nan() && o.f6.is_nan());
+    }
+
+    // The fast path against the reference model, bit for bit, on random and degenerate routes (no DCS needed).
     #[test]
     fn transport_route_fast_matches_reference() {
         assert_eq!(std::mem::size_of::<PathNode>(), 0x38);
-        let mut seed: u64 = 0x1234_5678_9abc_def0;
-        let mut next_f64 = || -> f64 {
+        let mut g = RouteGen(0x1234_5678_9abc_def0);
+        for case in 0..60_000 {
+            let c = route_case(&mut g, case);
+            let f = route_call(&route_fast_impl, &c.mem, c.n, c.q, c.start_s);
+            let r = route_call(&route_reference_impl, &c.mem, c.n, c.q, c.start_s);
+            assert!(f == r, "{}", route_mismatch("fast vs reference", case, &c, f, r));
+        }
+        // Vectors the fast path cannot model (end before begin, a partial node) go to DCS's own function.
+        let mem = [PathNode { s: 0.0, seg_idx: 0, _pad: 0, x: 0.0, z: 0.0, f4: 0.0, f5: 0.0, f6: 0.0 }; 3];
+        let base = mem.as_ptr() as usize;
+        for (b, e) in [(base + 0x38, base), (base, base + 0x40)] {
+            let this = [0usize, 0, 0, b, e];
+            let (mut out, mut d) = (mem[0], 0.0);
+            assert!(!unsafe { transport_route_fast(this.as_ptr() as *const u8, &mut out, &[0.0, 0.0], &mut d, 0.0) });
+        }
+    }
+
+    // The differential test: DCS's own function (dcs_route_fn) against the fast path and the reference model, bit for
+    // bit, on the same random and degenerate routes.
+    #[test]
+    fn transport_route_fast_matches_dcs_bit_for_bit() {
+        let Some(dcs_fn) = dcs_route_fn("transport_route_fast_matches_dcs_bit_for_bit") else { return };
+        let dcs = move |this: *const u8, out: *mut PathNode, q: *const [f64; 2], d: *mut f64, s: f64| {
+            dcs_fn(this, out, q, d, s);
+        };
+        let mut g = RouteGen(0x0bad_cafe_f00d_d00d);
+        let (mut cases, mut no_win, mut nan_out) = (0usize, 0usize, 0usize);
+        for case in 0..120_000 {
+            let c = route_case(&mut g, case);
+            let want = route_call(&dcs, &c.mem, c.n, c.q, c.start_s);
+            let fast = route_call(&route_fast_impl, &c.mem, c.n, c.q, c.start_s);
+            assert!(fast == want, "{}", route_mismatch("fast vs DCS", case, &c, fast, want));
+            let model = route_call(&route_reference_impl, &c.mem, c.n, c.q, c.start_s);
+            assert!(model == want, "{}", route_mismatch("reference vs DCS", case, &c, model, want));
+            cases += 1;
+            no_win += (u32::from_le_bytes(want.0[8..12].try_into().unwrap()) >> 16 == 0xc0de) as usize;
+            nan_out += want.0.chunks(4).any(|w| w == [0, 0, 0xf8, 0xff]) as usize;
+        }
+        println!("route vs DCS: {cases} cases bit-exact ({no_win} with no winning segment, {nan_out} with a default NaN out)");
+    }
+
+    // The fast path as it was before the exact rewrite (fb4d194f), for the bench's before/after only: it differs
+    // from DCS on degenerate routes.
+    fn old_fast_for_bench(
+        nodes: &[PathNode],
+        qx: f64,
+        qz: f64,
+        start_s: f64,
+    ) -> (PathNode, f64) {
+        let n = nodes.len();
+        if n < 2 {
+            return (
+                PathNode {
+                    s: -1.0,
+                    seg_idx: u32::MAX,
+                    _pad: 0,
+                    x: 0.0,
+                    z: 0.0,
+                    f4: f64::MAX,
+                    f5: 0.0,
+                    f6: 0.0,
+                },
+                f64::MAX,
+            );
+        }
+
+        // std::upper_bound on PathNode::s for start_s
+        let mut lo = 0usize;
+        let mut rem = n;
+        while rem > 0 {
+            let half = rem >> 1;
+            let mid = lo + half;
+            if nodes[mid].s <= start_s {
+                lo = mid + 1;
+                rem -= half + 1;
+            } else {
+                rem = half;
+            }
+        }
+
+        if lo == n {
+            let last = nodes[n - 1];
+            let dx = last.x - qx;
+            let dz = last.z - qz;
+            return (last, (dx * dx + dz * dz).sqrt());
+        }
+
+        let (start_i, anchor_i) = if lo == 0 { (0, 1) } else { (lo - 1, lo) };
+        let anchor = nodes[anchor_i];
+        let anchor_seg_idx = anchor.seg_idx;
+
+        let mut best_dist_sq = f64::MAX;
+        let mut qx_lo = f64::NEG_INFINITY;
+        let mut qx_hi = f64::INFINITY;
+        let mut qz_lo = f64::NEG_INFINITY;
+        let mut qz_hi = f64::INFINITY;
+
+        let mut best_s = f64::MAX;
+        let mut best_seg_idx = anchor_seg_idx;
+        let mut best_x = 0.0f64;
+        let mut best_z = 0.0f64;
+        let mut best_f4 = start_s;
+        let mut best_f5 = 0.0f64;
+        let mut best_f6 = 0.0f64;
+
+        // Read the current route on every call. The game may change a path in place.
+        for segment in nodes[start_i..].windows(2) {
+            let a = &segment[0];
+            let b = &segment[1];
+            let ax = a.x;
+            let bx = b.x;
+            if (ax < qx_lo && bx < qx_lo) || (ax > qx_hi && bx > qx_hi) {
+                continue;
+            }
+            let az = a.z;
+            let bz = b.z;
+            if (az < qz_lo && bz < qz_lo) || (az > qz_hi && bz > qz_hi) {
+                continue;
+            }
+
+            let abx = bx - ax;
+            let abz = bz - az;
+            let len_sq = abx * abx + abz * abz;
+            let (t, px, pz) = if len_sq > 0.0 {
+                let dot = (qx - ax) * abx + (qz - az) * abz;
+                if dot <= 0.0 {
+                    (0.0, ax, az)
+                } else if dot >= len_sq {
+                    (1.0, bx, bz)
+                } else {
+                    let t = dot / len_sq;
+                    (t, ax + t * abx, az + t * abz)
+                }
+            } else {
+                (1.0, bx, bz)
+            };
+
+            let dx = qx - px;
+            let dz = qz - pz;
+            let d_sq = dx * dx + dz * dz;
+            if d_sq < best_dist_sq {
+                if start_s > 0.0 && a.seg_idx > anchor_seg_idx {
+                    best_s = anchor.s + 0.0001;
+                    best_seg_idx = anchor.seg_idx;
+                    best_x = anchor.x;
+                    best_z = anchor.z;
+                    best_f4 = anchor.f4;
+                    best_f5 = anchor.f5;
+                    best_f6 = anchor.f6;
+                    break;
+                }
+                best_dist_sq = d_sq;
+                let pad = d_sq.sqrt() * 1.000000000001;
+                qx_lo = qx - pad;
+                qx_hi = qx + pad;
+                qz_lo = qz - pad;
+                qz_hi = qz + pad;
+
+                best_seg_idx = a.seg_idx;
+                best_s = a.s + (b.s - a.s) * t;
+                best_x = px;
+                best_z = pz;
+                best_f4 = a.f4 + (b.f4 - a.f4) * t;
+                best_f5 = a.f5 + (b.f5 - a.f5) * t;
+                best_f6 = a.f6 + (b.f6 - a.f6) * t;
+                if d_sq == 0.0 {
+                    break;
+                }
+            }
+        }
+
+        let dx = best_x - qx;
+        let dz = best_z - qz;
+        let out_dist = (dx * dx + dz * dz).sqrt();
+        (
+            PathNode {
+                s: best_s,
+                seg_idx: best_seg_idx,
+                _pad: 0,
+                x: best_x,
+                z: best_z,
+                f4: best_f4,
+                f5: best_f5,
+                f6: best_f6,
+            },
+            out_dist,
+        )
+    }
+
+    // Route bench (not a check): ns per call of the fast path, of the fast path as it was before the exact rewrite and
+    // of DCS's own function, on the same random-walk ground routes (50 m steps; 16-node routes 200 m), queries within
+    // 30 m of a node. "at the vehicle": start_s just before the query's node (a vehicle on its route); "from the
+    // start": start_s 0, so the scan runs from the first node with a new winner at most segments on the way.
+    // cargo test --release --lib route_bench -- --ignored --nocapture (under the quiet lock).
+    fn bench_fast(nodes: &[PathNode], qx: f64, qz: f64, start_s: f64) -> f64 {
+        find_closest_point_fast(nodes, qx, qz, start_s).1
+    }
+
+    #[test]
+    #[ignore]
+    fn route_bench() {
+        let mut seed: u64 = 0x9e37_79b9_7f4a_7c15;
+        let mut rnd = move || {
             seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
             ((seed >> 11) as f64) / ((1u64 << 53) as f64)
         };
-
-        for case in 0..250 {
-            let n = if case < 3 {
-                case
-            } else if case >= 200 {
-                200 + (case - 200) * 25 // Long routes also exercise segment pruning.
-            } else {
-                2 + (case % 80)
-            };
-            let mut nodes = Vec::with_capacity(n);
-            let mut s = 0.0;
-            let mut x = 0.0;
-            let mut z = 0.0;
-            for i in 0..n {
-                let seg_len = if i > 0 && (case % 17 == 0 && i == n / 2) {
-                    0.0
-                } else {
-                    10.0 + next_f64() * 90.0
+        let dcs = dcs_route_fn("route_bench");
+        for &(n, step) in &[(2000usize, 50.0f64), (200, 50.0), (16, 200.0)] {
+            let routes: Vec<Vec<PathNode>> = (0..8)
+                .map(|r| {
+                    let (mut x, mut z, mut s, mut h) = (r as f64 * 1000.0 - 300_000.0, 600_000.0 - r as f64 * 700.0, 0.0, rnd() * 6.28);
+                    (0..n + 1)
+                        .map(|i| {
+                            if i > 0 {
+                                h += (rnd() - 0.5) * 0.6;
+                                x += h.cos() * step;
+                                z += h.sin() * step;
+                                s += step;
+                            }
+                            PathNode { s, seg_idx: (i / 4) as u32, _pad: 0, x, z, f4: rnd(), f5: rnd(), f6: rnd() }
+                        })
+                        .collect()
+                })
+                .collect();
+            for from_start in [false, true] {
+                let queries: Vec<(usize, f64, f64, f64)> = (0..4096)
+                    .map(|k| {
+                        let r = k % routes.len();
+                        let i = (rnd() * (n - 1) as f64) as usize;
+                        let nd = routes[r][i];
+                        let start_s = if from_start { 0.0 } else { routes[r][i.saturating_sub(2)].s + rnd() * step };
+                        (r, nd.x + (rnd() - 0.5) * 60.0, nd.z + (rnd() - 0.5) * 60.0, start_s)
+                    })
+                    .collect();
+                let reps = (2_000_000 / (n * queries.len() / 16 + 1)).max(1);
+                let mut acc = 0.0;
+                let mut time = |f: &mut dyn FnMut(usize, f64, f64, f64) -> f64| {
+                    let t = std::time::Instant::now();
+                    for _ in 0..reps {
+                        for &(r, qx, qz, st) in &queries {
+                            acc += f(r, qx, qz, st);
+                        }
+                    }
+                    t.elapsed().as_nanos() as f64 / (reps * queries.len()) as f64
                 };
-                if i > 0 {
-                    let ang = next_f64() * std::f64::consts::TAU;
-                    x += ang.cos() * seg_len;
-                    z += ang.sin() * seg_len;
-                    s += seg_len.max(0.01);
+                let fast_ns = time(&mut |r, qx, qz, st| bench_fast(&routes[r][..n], qx, qz, st));
+                let old_ns = time(&mut |r, qx, qz, st| old_fast_for_bench(&routes[r][..n], qx, qz, st).1);
+                let mut line = format!(
+                    "{n:>4} nodes, {}: fast {fast_ns:.1} ns/call (before {old_ns:.1})",
+                    if from_start { "from the start " } else { "at the vehicle " }
+                );
+                if let Some(f) = dcs {
+                    let mut out = PathNode { s: 0.0, seg_idx: 0, _pad: 0, x: 0.0, z: 0.0, f4: 0.0, f5: 0.0, f6: 0.0 };
+                    let dcs_ns = time(&mut |r, qx, qz, st| {
+                        let v = &routes[r];
+                        let this = [0usize, 0, 0, v.as_ptr() as usize, v.as_ptr() as usize + n * 0x38];
+                        let mut d = 0.0;
+                        f(this.as_ptr() as *const u8, &mut out, &[qx, qz], &mut d, st);
+                        d
+                    });
+                    line += &format!(", DCS {dcs_ns:.1}: {:.1}x faster than DCS (before {:.1}x)", dcs_ns / fast_ns, dcs_ns / old_ns);
                 }
-                nodes.push(PathNode {
-                    s,
-                    seg_idx: (i / 10) as u32,
-                    _pad: 0,
-                    x,
-                    z,
-                    f4: 15.0 + next_f64() * 10.0,
-                    f5: next_f64() * 3.14,
-                    f6: next_f64() * 100.0,
-                });
+                println!("{line} [{acc:e}]");
             }
-
-            let qx = (next_f64() - 0.5) * 400.0;
-            let qz = (next_f64() - 0.5) * 400.0;
-            let start_s = match case % 5 {
-                0 => 0.0,
-                1 => -10.0,
-                2 => s + 50.0,
-                _ => next_f64() * s,
-            };
-
-            let (r_node, r_dist) = find_closest_point_reference(&nodes, qx, qz, start_s);
-            let (f_node, f_dist) = find_closest_point_fast(&nodes, qx, qz, start_s);
-
-            assert_eq!(f_node.seg_idx, r_node.seg_idx, "case {} seg_idx", case);
-            assert!((f_dist - r_dist).abs() <= 1e-9 * r_dist.abs().max(1.0), "case {} dist: {} vs {}", case, f_dist, r_dist);
-            assert!((f_node.s - r_node.s).abs() <= 1e-9 * r_node.s.abs().max(1.0), "case {} s: {} vs {}", case, f_node.s, r_node.s);
-            assert!((f_node.x - r_node.x).abs() <= 1e-9 * r_node.x.abs().max(1.0), "case {} x", case);
-            assert!((f_node.z - r_node.z).abs() <= 1e-9 * r_node.z.abs().max(1.0), "case {} z", case);
-            assert!((f_node.f4 - r_node.f4).abs() <= 1e-9 * r_node.f4.abs().max(1.0), "case {} f4", case);
-            assert!((f_node.f5 - r_node.f5).abs() <= 1e-9 * r_node.f5.abs().max(1.0), "case {} f5", case);
-            assert!((f_node.f6 - r_node.f6).abs() <= 1e-9 * r_node.f6.abs().max(1.0), "case {} f6", case);
         }
     }
 }
