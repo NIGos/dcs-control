@@ -577,6 +577,75 @@ inline constexpr Mask kMasks_GV_mvpBuilder3[] = {
     {0x16, 4, 0, 0}, {0x51, 4, 0, 0}, {0x262, 4, 1, 0}, {0x28d, 4, 3, 0}, {0x2a6, 4, 1, 0}, {0x32a, 4, 1, 0},
 };
 inline constexpr FnSig kSig_GV_mvpBuilder3 = {0x33bu, 0x0fe5351ef6d713e1ull, kMasks_GV_mvpBuilder3, 6};
+inline constexpr Mask kMasks_ETG_terrRender[] = {
+    {0x1b, 4, 1, 0},
+};
+inline constexpr FnSig kSig_ETG_terrRender = {0x18bu, 0x445c5225477f6af3ull, kMasks_ETG_terrRender, 1};
+inline constexpr Mask kMasks_ETG_metaMaterialRender[] = {
+    {0x12, 4, 0, 0}, {0xae, 4, 1, 0}, {0x118, 4, 0, 0}, {0x17e, 4, 0, 0}, {0x1b4, 4, 0, 0}, {0x1f7, 4, 0, 0},
+    {0x217, 4, 0, 0}, {0x237, 4, 1, 0},
+};
+inline constexpr FnSig kSig_ETG_metaMaterialRender = {0x24au, 0x231bdfb9c4198a49ull, kMasks_ETG_metaMaterialRender, 8};
+inline constexpr Mask kMasks_ETG_instancerRender[] = {
+    {0x2c, 4, 1, 0}, {0x3e, 4, 1, 0}, {0xd3, 4, 0, 0}, {0xe0, 4, 0, 0}, {0x109, 4, 0, 0}, {0x11a, 4, 0, 0},
+    {0x128, 4, 0, 0}, {0x22a, 4, 0, 0}, {0x282, 4, 1, 0}, {0x292, 4, 0, 0}, {0x358, 4, 0, 0}, {0x36c, 4, 0, 0},
+};
+inline constexpr FnSig kSig_ETG_instancerRender = {0x3d2u, 0x187893b4aa291955ull, kMasks_ETG_instancerRender, 12};
+inline constexpr Mask kMasks_ETG_instancerGate[] = {
+    {0x1f, 4, 1, 0}, {0x42, 4, 1, 0},
+};
+inline constexpr FnSig kSig_ETG_instancerGate = {0xb0u, 0x8fe85ba8e55d8e55ull, kMasks_ETG_instancerGate, 2};
+inline constexpr Mask kMasks_DX_rendererIndirect[] = {
+    {0x71, 4, 0, 0}, {0x7d, 4, 0, 0}, {0x82, 4, 1, 0}, {0x92, 4, 0, 0}, {0x9e, 4, 0, 0}, {0xa3, 4, 1, 0},
+    {0xc1, 4, 0, 0}, {0xcd, 4, 0, 0}, {0xd2, 4, 1, 0}, {0x148, 4, 0, 0}, {0x154, 4, 0, 0}, {0x159, 4, 1, 0},
+    {0x170, 4, 1, 0}, {0x183, 4, 0, 0}, {0x18c, 4, 4, 0}, {0x227, 4, 0, 0}, {0x233, 4, 0, 0}, {0x238, 4, 1, 0},
+    {0x266, 4, 0, 0}, {0x272, 4, 0, 0}, {0x277, 4, 1, 0}, {0x324, 4, 4, 0}, {0x328, 4, 4, 0}, {0x32c, 4, 4, 0},
+    {0x330, 4, 4, 0}, {0x334, 4, 4, 0}, {0x338, 4, 4, 0}, {0x33c, 4, 4, 0}, {0x340, 4, 4, 0}, {0x344, 4, 4, 0},
+    {0x348, 4, 4, 0}, {0x34c, 4, 4, 0}, {0x350, 4, 4, 0}, {0x354, 4, 4, 0}, {0x358, 4, 4, 0}, {0x35c, 4, 4, 0},
+    {0x360, 4, 4, 0}, {0x364, 4, 4, 0}, {0x368, 4, 4, 0}, {0x36c, 4, 4, 0}, {0x370, 4, 4, 0}, {0x374, 4, 4, 0},
+    {0x378, 4, 4, 0},
+};
+inline constexpr FnSig kSig_DX_rendererIndirect = {0x37cu, 0x81547c9988d7d485ull, kMasks_DX_rendererIndirect, 43};
+inline constexpr Mask kMasks_ETG_terrainUpdate[] = {
+    {0x15, 4, 0, 0}, {0x2e, 4, 0, 0}, {0x33, 4, 1, 0}, {0x5a, 4, 0, 0}, {0x61, 4, 0, 0}, {0x79, 4, 0, 0},
+    {0x9d, 4, 0, 0}, {0xbd, 4, 0, 0}, {0xcd, 4, 0, 0}, {0xf6, 4, 1, 0}, {0x11f, 4, 0, 0}, {0x130, 4, 1, 0},
+};
+inline constexpr FnSig kSig_ETG_terrainUpdate = {0x149u, 0xd97f8f94cd4dc04aull, kMasks_ETG_terrainUpdate, 12};
+inline constexpr Mask kMasks_ETG_terrainUpdateBody[] = {
+    {0x1e, 4, 1, 0}, {0x4a, 4, 0, 0}, {0x73, 4, 1, 0}, {0x7f, 4, 1, 0}, {0x252, 4, 1, 0}, {0x293, 4, 1, 0},
+    {0x2c9, 4, 1, 0}, {0x2d5, 4, 1, 0}, {0x2f2, 4, 1, 0}, {0x30d, 4, 1, 0}, {0x314, 4, 0, 0}, {0x323, 4, 0, 0},
+    {0x332, 4, 0, 0}, {0x36b, 4, 1, 0}, {0x383, 4, 0, 0}, {0x395, 4, 1, 0}, {0x3a1, 4, 0, 0}, {0x3b9, 4, 0, 0},
+    {0x3cb, 4, 1, 0}, {0x3d7, 4, 0, 0}, {0x3f1, 4, 1, 0}, {0x408, 4, 1, 0}, {0x410, 4, 0, 0}, {0x4a1, 4, 0, 0},
+    {0x4c3, 4, 0, 0}, {0x515, 4, 1, 0}, {0x52b, 4, 0, 0}, {0x530, 4, 1, 0}, {0x591, 4, 0, 0}, {0x5ba, 4, 1, 0},
+    {0x5d4, 4, 1, 0}, {0x5f0, 4, 1, 0}, {0x5fb, 4, 1, 0}, {0x611, 4, 1, 0}, {0x627, 4, 1, 0}, {0x64a, 4, 1, 0},
+    {0x659, 4, 0, 0}, {0x680, 4, 1, 0}, {0x68b, 4, 1, 0}, {0x6ad, 4, 1, 0}, {0x6dd, 4, 1, 0}, {0x73a, 4, 1, 0},
+    {0x7e6, 4, 1, 0}, {0x7f1, 4, 1, 0}, {0x7f9, 4, 1, 0}, {0x807, 4, 1, 0}, {0x827, 4, 0, 0}, {0x859, 4, 1, 0},
+    {0x8bd, 4, 0, 0}, {0x90e, 4, 0, 0}, {0x922, 4, 1, 0}, {0x933, 4, 1, 0}, {0x944, 4, 0, 0}, {0x975, 4, 0, 0},
+    {0x9d7, 4, 0, 0}, {0xa27, 4, 0, 0}, {0xa3b, 4, 1, 0}, {0xa4c, 4, 1, 0}, {0xa6a, 4, 0, 0}, {0xa98, 4, 0, 0},
+    {0xab1, 4, 1, 0}, {0xac2, 4, 1, 0}, {0xade, 4, 0, 0}, {0xaea, 4, 0, 0}, {0xb33, 4, 1, 0}, {0xb42, 4, 0, 0},
+    {0xb55, 4, 0, 0}, {0xb89, 4, 1, 0}, {0xb98, 4, 0, 0}, {0xbd3, 4, 1, 0}, {0xbe2, 4, 1, 0},
+};
+inline constexpr FnSig kSig_ETG_terrainUpdateBody = {0xc15u, 0x0ca5d9ace484c4b4ull, kMasks_ETG_terrainUpdateBody, 71};
+inline constexpr Mask kMasks_ETG_terrainUpdateTail[] = {
+    {0x50, 4, 0, 0}, {0x73, 4, 1, 0}, {0xdf, 4, 0, 0}, {0xea, 4, 1, 0}, {0x106, 4, 1, 0}, {0x134, 4, 1, 0},
+    {0x150, 4, 0, 0}, {0x16d, 4, 0, 0}, {0x1a8, 4, 0, 0}, {0x1af, 4, 0, 0}, {0x1f8, 4, 1, 0}, {0x205, 4, 1, 0},
+    {0x216, 4, 0, 0}, {0x23a, 4, 0, 0}, {0x24d, 4, 0, 0}, {0x28e, 4, 0, 0}, {0x33c, 4, 1, 0}, {0x37c, 4, 1, 0},
+    {0x447, 4, 1, 0}, {0x44f, 4, 1, 0}, {0x472, 4, 0, 0}, {0x486, 4, 0, 0}, {0x48c, 4, 0, 0}, {0x49c, 4, 0, 0},
+    {0x4a6, 4, 0, 0}, {0x576, 4, 0, 0}, {0x580, 4, 0, 0}, {0x596, 4, 0, 0}, {0x59f, 4, 1, 0}, {0x5a7, 4, 1, 0},
+    {0x5b4, 4, 1, 0}, {0x5e1, 4, 0, 0}, {0x5ed, 4, 1, 0}, {0x606, 4, 1, 0}, {0x616, 4, 1, 0}, {0x68d, 4, 1, 0},
+    {0x693, 4, 0, 0}, {0x6de, 4, 0, 0}, {0x715, 4, 1, 0}, {0x724, 4, 0, 0}, {0x73d, 4, 1, 0}, {0x74e, 4, 1, 0},
+    {0x75c, 4, 0, 0}, {0x786, 4, 0, 0}, {0x843, 4, 0, 0}, {0x87e, 4, 0, 0}, {0x88a, 4, 0, 0}, {0x88f, 4, 1, 0},
+    {0x89b, 4, 1, 0},
+};
+inline constexpr FnSig kSig_ETG_terrainUpdateTail = {0x8e3u, 0x6dde8299b3eb6d02ull, kMasks_ETG_terrainUpdateTail, 49};
+inline constexpr Mask kMasks_ETG_spatialCall[] = {
+    {0xc, 4, 0, 0}, {0x20, 4, 1, 0}, {0x39, 4, 0, 0}, {0x58, 4, 0, 0}, {0x65, 4, 1, 0}, {0x8e, 4, 1, 0},
+};
+inline constexpr FnSig kSig_ETG_spatialCall = {0x9bu, 0x74a9bc009a090a59ull, kMasks_ETG_spatialCall, 6};
+inline constexpr Mask kMasks_DX_mipFinalizeCall[] = {
+    {0xe, 4, 1, 0},
+};
+inline constexpr FnSig kSig_DX_mipFinalizeCall = {0x2bu, 0x309160721a2fc979ull, kMasks_DX_mipFinalizeCall, 1};
 
 enum DepId : uint16_t {
   VIS_getInstance = 0,
@@ -860,7 +929,29 @@ enum DepId : uint16_t {
   CB_elemObj8 = 278,
   GC_ctxViewProj = 279,
   GV_ctxViewProj = 280,
-  kDepCount = 281
+  ETG_terrRenderableVtbl = 281,
+  ETG_terrRender = 282,
+  ETG_metaMaterialVtbl = 283,
+  ETG_metaMaterialRender = 284,
+  ETG_instancerVtbl = 285,
+  ETG_instancerRender = 286,
+  ETG_instancerGate = 287,
+  DX_rendererIndirect = 288,
+  ETG_im2HasInstances = 289,
+  ETG_im2ArgsEntry = 290,
+  ETG_terrainImplVtbl = 291,
+  ETG_terrainUpdate = 292,
+  ETG_terrainUpdateBody = 293,
+  ETG_terrainUpdateTail = 294,
+  ETG_spatialVtbl = 295,
+  ETG_spatialCall = 296,
+  DX_mipFinalizeVtbl = 297,
+  DX_mipFinalizeCall = 298,
+  VIS_taskDrainVtbl = 299,
+  VIS_taskDrainCall = 300,
+  VIS_taskDrainSlot = 301,
+  VIS_impRtTasks = 302,
+  kDepCount = 303
 };
 inline constexpr Use kUses[] = {
     {VIS_instanceStaticGetter, 0x21, 4, 0, 8, 0, 0},
@@ -1100,6 +1191,7 @@ inline constexpr Use kUses[] = {
     {GV_mvpBuilder1, 0x5c5, 4, 0, 0, -1, 2},
     {GV_mvpBuilder2, 0xdd, 4, 0, 0, -1, 2},
     {GV_mvpBuilder3, 0x28d, 4, 0, 0, -1, 2},
+    {VIS_taskDrainCall, 0xb, 4, 0, 0, -1, 0},
 };
 inline constexpr uint32_t kAllowed_NG_texHandles[] = {0x240u, 0x248u};
 inline constexpr uint32_t kAllowed_NG_texCount[] = {0x2d8u, 0x2e0u};
@@ -1393,6 +1485,28 @@ inline constexpr Dep kDeps[] = {
     FieldFrom("cockpit.element.obj8", 9, 231, 1, nullptr, 0, 0, 0x60u),
     FieldFrom("graphics.context.viewProj", 1, 232, 1, nullptr, 0, 0, 0x1b4u),
     FieldFrom("gv.context.viewProj", 10, 233, 4, nullptr, 0, 0, 0x1b4u),
+    VtableByRtti("etg.terrainRenderable.vtable", 3, ".?AVTerrainRenderable@edtg41@@", 0x0, 11, 0, 0x150ec0u),
+    FunctionBySlot("etg.terrainRenderable.render", 3, ETG_terrRenderableVtbl, 6, kSig_ETG_terrRender, kWrite, 0x12e3e0u),
+    VtableByRtti("etg.metaMaterial.vtable", 3, ".?AVMetaMaterial@edtg41@@", 0x0, 14, 0, 0x151850u),
+    FunctionBySlot("etg.metaMaterial.render", 3, ETG_metaMaterialVtbl, 8, kSig_ETG_metaMaterialRender, kWrite, 0xb99e0u),
+    VtableByRtti("etg.metaMaterialInstancer2.vtable", 3, ".?AVMetaMaterial_Instancer2@edtg41@@", 0x0, 14, 0, 0x1513f8u),
+    FunctionBySlot("etg.metaMaterialInstancer2.render", 3, ETG_instancerVtbl, 8, kSig_ETG_instancerRender, kWrite, 0xb4180u),
+    FunctionBySlot("etg.metaMaterialInstancer2.gate", 3, ETG_instancerVtbl, 6, kSig_ETG_instancerGate, 0, 0xb40d0u),
+    FunctionBySlot("dx.dx11Renderer.drawIndexedIndirect", 2, DX_rendererVtbl, 37, kSig_DX_rendererIndirect, kWrite, 0x14d30u),
+    FunctionBySlot("etg.instanceManager2.hasInstances", 3, ETG_periphLodVtbl, 30, FnSig{}, kWrite, 0xa1f30u),
+    FunctionBySlot("etg.instanceManager2.argsEntry", 3, ETG_periphLodVtbl, 33, FnSig{}, 0, 0xa0980u),
+    VtableByRtti("etg.terrainGraphicsImpl4.vtable", 3, ".?AVITerrainGraphicsImpl4@@", 0x0, 9, 0, 0x156b88u),
+    FunctionBySlot("etg.terrainGraphicsImpl4.update", 3, ETG_terrainImplVtbl, 2, kSig_ETG_terrainUpdate, kWrite, 0x10a380u),
+    FunctionByCall("etg.terrainGraphicsImpl4.updateBody", 3, ETG_terrainUpdate, 0xf5, kSig_ETG_terrainUpdateBody, 0, 0x10a4d0u),
+    FunctionByCall("etg.terrainGraphicsImpl4.updateTail", 3, ETG_terrainUpdateBody, 0xbd2, kSig_ETG_terrainUpdateTail, 0, 0x107ec0u),
+    VtableByRtti("etg.parseSample.buildSpatial.vtable", 3, ".?AV?$_Func_impl_no_alloc@V<lambda_1>@?DA@???$parseSample@VParseSampleDcs@SurfaceDetailSquare@edtg41@@@SurfaceDetailSquare@edtg41@@AEAAXAEAVParseSampleDcs@23@_NPEAVIDump@render@@1H@Z@X$$V@std@@", 0x0, 6, 0, 0x155290u),
+    FunctionBySlot("etg.parseSample.buildSpatial.call", 3, ETG_spatialVtbl, 2, kSig_ETG_spatialCall, kWrite, 0xe51b0u),
+    VtableByRtti("dx.decMipmapFinalize.vtable", 2, ".?AV?$_Func_impl_no_alloc@V<lambda_1>@?P@??load@DX11SubresDecMipmapTextureDriver@RenderAPI@@UEAA_NPEAVDX11Texture@4@PEBDAEBUTextureQuality@4@@Z@X$$V@std@@", 0x0, 6, 0, 0xc0638u),
+    FunctionBySlot("dx.decMipmapFinalize.call", 2, DX_mipFinalizeVtbl, 2, kSig_DX_mipFinalizeCall, kWrite, 0x69d60u),
+    VtableByRtti("vis.renderThreadTaskDrain.vtable", 0, ".?AV?$_Func_impl_no_alloc@V<lambda_1>@?1???R1?1??RenderThreadHandler@RenderThread@@YAXXZ@QEBA@XZ@X$$V@std@@", 0x0, 6, 0, 0x243e08u),
+    FunctionBySlot("vis.renderThreadTaskDrain.call", 0, VIS_taskDrainVtbl, 2, FnSig{}, kWrite, 0x18c9e0u),
+    GlobalFrom("vis.renderThreadTaskDrain.importSlot", 0, 237, 1, IMAGE_SCN_MEM_READ, IMAGE_SCN_MEM_EXECUTE, 8, 0, 0x22ffc0u),
+    ImportOf("vis.import.makeRenderThreadTasks", 0, "edCore.dll", "?make_render_thread_tasks@ed@@YA_NN@Z", 0),
 };
 static_assert(sizeof(kDeps) / sizeof(kDeps[0]) == kDepCount, "one kDeps row per DepId");
 
@@ -1445,7 +1559,17 @@ enum LeverId : uint16_t {
   kLeverLogicWait = 45,
   kLeverSceneLayout = 46,
   kLeverOverlayCpu = 47,
-  kLeverCount = 48
+  kLeverTerrainCount = 48,
+  kLeverTerrainItems = 49,
+  kLeverEmptyOracleItems = 50,
+  kLeverEmptySkipCaller = 51,
+  kLeverTerrainItemsIndirect = 52,
+  kLeverEmptySkip = 53,
+  kLeverTerrainPhases = 54,
+  kLeverMotionSpatial = 55,
+  kLeverMotionMip = 56,
+  kLeverMotionDrain = 57,
+  kLeverCount = 58
 };
 inline constexpr uint16_t kLeverDeps_CockpitMaskXr[] = {VIS_getInstance, VIS_instanceStaticGetter, VIS_instanceStatic, VIS_xr_all, VIS_dispatchField, VIS_xr_endFrame};
 inline constexpr uint16_t kLeverDeps_ContentTimeXr[] = {VIS_getInstance, VIS_instanceStaticGetter, VIS_instanceStatic, VIS_xr_all, VIS_dispatchField, VIS_xr_locateViews};
@@ -1495,6 +1619,16 @@ inline constexpr uint16_t kLeverDeps_WaterMerge[] = {VIS_wmParser, VIS_wmAdd, VI
 inline constexpr uint16_t kLeverDeps_LogicWait[] = {VIS_pacerWait, VIS_pacerWaitCaller, VIS_pacerWaitCall, VIS_pacerStatic};
 inline constexpr uint16_t kLeverDeps_SceneLayout[] = {SC_groupFrustum, SC_calcDistMax, SC_collectLayout, SC_ciCopy, SC_modifyDistMax, SC_volAssign, SC_exclAssign, SC_blockCopy, SC_volFromPlanes, SC_planeBuilder, SC_volCtor, SC_ciStride, SC_ciShadingModel, SC_ciViewportTag, SC_ciAuxCallback, SC_ciClipVolume, SC_volDistanceMax, SC_outVectorStride, SC_ciContextAt, SC_ciContextBytes, SC_ciAuxFunction, SC_fnImpl, SC_planeBlockSize, SC_exclPtr, SC_planeCount, SC_planeExtraCount, SC_planeStride, SC_planeExtraAt, SC_planeMax, SC_builderBase, SC_builderD, SC_builderMaskP, SC_builderMaskN, SC_exclSize, SC_exclCap, SC_exclInline, SC_exclInlineCap};
 inline constexpr uint16_t kLeverDeps_OverlayCpu[] = {CB_handlerVtbl, CB_replay, CB_compVtbl, CB_compVtblRef, CB_compFilter, CB_range, CB_recordLoop, CB_imp_render, CB_renderCall, CB_imp_roCtor, CB_roCtorCall, CB_imp_getCtx, CB_getCtxCall, CB_imp_roDtor, CB_roDtorCall, CB_recorder, VIS_ovlFilterVtbl, VIS_ovlFilter, GC_getCurrentContext, GC_currentContext, GC_currentContextExport, GC_updateBuffers, GV_mvpBuilder0, GV_getCtx0, GV_ctxImportRef, GV_mvpBuilder1, GV_getCtx1, GV_mvpBuilder2, GV_getCtx2, GV_mvpBuilder3, GV_getCtx3, GV_ctxImport, CB_hViews, CB_hViewsEnd, CB_hComposite, CB_fnImpl, CB_recSize, CB_hRecs, CB_recC8, CB_recC9, CB_recFromRo, CB_frameLea, CB_frameSize, CB_roAt, CB_roRec, CB_roObj8, CB_roObj0, CB_elemObj0, CB_elemObj8, GC_ctxViewProj, GV_ctxViewProj};
+inline constexpr uint16_t kLeverDeps_TerrainCount[] = {ETG_terrRenderableVtbl, ETG_terrRender};
+inline constexpr uint16_t kLeverDeps_TerrainItems[] = {ETG_terrRenderableVtbl, ETG_terrRender, ETG_metaMaterialVtbl, ETG_metaMaterialRender, ETG_instancerVtbl, ETG_instancerRender};
+inline constexpr uint16_t kLeverDeps_EmptyOracleItems[] = {ETG_instancerVtbl, ETG_instancerRender};
+inline constexpr uint16_t kLeverDeps_EmptySkipCaller[] = {ETG_instancerVtbl, ETG_instancerRender, ETG_instancerGate};
+inline constexpr uint16_t kLeverDeps_TerrainItemsIndirect[] = {DX_rendererVtbl, DX_rendererIndirect};
+inline constexpr uint16_t kLeverDeps_EmptySkip[] = {ETG_periphLodVtbl, ETG_im2HasInstances, ETG_im2ArgsEntry};
+inline constexpr uint16_t kLeverDeps_TerrainPhases[] = {ETG_terrainImplVtbl, ETG_terrainUpdate, ETG_terrainUpdateBody, ETG_terrainUpdateTail};
+inline constexpr uint16_t kLeverDeps_MotionSpatial[] = {ETG_spatialVtbl, ETG_spatialCall};
+inline constexpr uint16_t kLeverDeps_MotionMip[] = {DX_mipFinalizeVtbl, DX_mipFinalizeCall};
+inline constexpr uint16_t kLeverDeps_MotionDrain[] = {VIS_taskDrainVtbl, VIS_taskDrainCall, VIS_taskDrainSlot, VIS_impRtTasks};
 inline constexpr Lever kLevers[] = {
     {"cockpit mask xrEndFrame", kLeverDeps_CockpitMaskXr, 6},
     {"cockpit mask xrLocateViews", kLeverDeps_ContentTimeXr, 6},
@@ -1544,6 +1678,16 @@ inline constexpr Lever kLevers[] = {
     {"logic wait", kLeverDeps_LogicWait, 4},
     {"scene layout (CollectionInfo, ClippingVolume)", kLeverDeps_SceneLayout, 37},
     {"cockpit overlay camera (record replay)", kLeverDeps_OverlayCpu, 51},
+    {"terrain counter (TerrainRenderable render)", kLeverDeps_TerrainCount, 2},
+    {"terrain items (render, MetaMaterial, Instancer2)", kLeverDeps_TerrainItems, 6},
+    {"empty oracle per-item cost (Instancer2 render)", kLeverDeps_EmptyOracleItems, 2},
+    {"empty skip v2 caller ranges (Instancer2 vt[8] / vt[6])", kLeverDeps_EmptySkipCaller, 3},
+    {"terrain items empty count (DX11Renderer vt[37])", kLeverDeps_TerrainItemsIndirect, 2},
+    {"empty skip (InstanceManager2 hasInstances)", kLeverDeps_EmptySkip, 3},
+    {"terrain phases (ITerrainGraphicsImpl4 update)", kLeverDeps_TerrainPhases, 4},
+    {"motion probe terrain build spatial", kLeverDeps_MotionSpatial, 2},
+    {"motion probe texture mip finalize", kLeverDeps_MotionMip, 2},
+    {"motion probe frame-start task drain", kLeverDeps_MotionDrain, 4},
 };
 
 // edterrainGraphics41's zone check: hard ranges of the analysed builds, and anchors found by content.
@@ -1584,10 +1728,13 @@ inline constexpr uint8_t kLeaf_DX_dummySlot4[] = {0x33, 0xc0, 0xc3};
 // DX11Shader's code shadow instancing re-implements: each range's offset in its function.
 inline constexpr uint32_t kShaderCtorFieldStores = 0x133;  // in DX_shaderCtor
 inline constexpr uint8_t kLeaf_VIS_ovlFilter[] = {0x8b, 0x41, 0x08, 0x41, 0x0f, 0xb6, 0x10, 0x0f, 0xa3, 0xd0, 0x0f, 0x92, 0xc0, 0xc3};
+inline constexpr uint8_t kLeaf_ETG_im2HasInstances[] = {0x4c, 0x8b, 0xc9, 0x85, 0xd2, 0x79, 0x03, 0x32, 0xc0, 0xc3, 0x48, 0x63, 0xc2, 0x48, 0x8d, 0x0c, 0x40, 0x49, 0x63, 0xc0, 0x48, 0x03, 0xc8, 0x49, 0x8b, 0x81, 0xe0, 0x00, 0x00, 0x00, 0x48, 0x03, 0xc9, 0x48, 0x63, 0x0c, 0xc8, 0x49, 0x8b, 0x81, 0x10, 0x02, 0x00, 0x00, 0x4c, 0x8b, 0xc1, 0x49, 0xc1, 0xe8, 0x05, 0x48, 0x8b, 0x10, 0x0f, 0xb6, 0xc1, 0x24, 0x1f, 0x0f, 0xb6, 0xc8, 0x42, 0x8b, 0x04, 0x82, 0x0f, 0xa3, 0xc8, 0x0f, 0x92, 0xc0, 0xc3};
+inline constexpr uint8_t kLeaf_ETG_im2ArgsEntry[] = {0x41, 0xc7, 0x00, 0x00, 0x00, 0x00, 0x00, 0x4c, 0x8b, 0xd9, 0x85, 0xd2, 0x79, 0x08, 0x48, 0x8d, 0x81, 0x70, 0x03, 0x00, 0x00, 0xc3, 0x48, 0x63, 0xc2, 0x48, 0x8d, 0x0c, 0x40, 0x49, 0x63, 0xc1, 0x48, 0x03, 0xc8, 0x49, 0x8b, 0x83, 0xe0, 0x00, 0x00, 0x00, 0x48, 0x03, 0xc9, 0x8b, 0x4c, 0xc8, 0x0c, 0x49, 0x8d, 0x83, 0x70, 0x03, 0x00, 0x00, 0x41, 0x89, 0x08, 0xc3};
 // F9 water merge: TerrainParser add's switch table, relative to the function (ImageRelIs).
 inline constexpr uint64_t kImageRelHash_VIS_wmParser = 0x4731140c9022a020ull;
 // F9 water merge: the sample add's stock prologue (the bytes its detour relocates; masked in its hash).
 inline constexpr uint8_t kWmAddPrologue[] = {0x40, 0x55, 0x53, 0x56, 0x57, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57, 0x48, 0x8d, 0xac, 0x24, 0x78, 0xff, 0xff, 0xff};
+inline constexpr uint64_t kImageRelHash_DX_rendererIndirect = 0xa01eddc51887d415ull;  // its switch table, relative
 inline constexpr LeafBytes kLeaves[] = {
     {VIS_gsoWeight, kLeaf_VIS_gsoWeight, static_cast<uint8_t>(sizeof(kLeaf_VIS_gsoWeight))},
     {DX_texCompatible, kLeaf_DX_texCompatible, static_cast<uint8_t>(sizeof(kLeaf_DX_texCompatible))},
@@ -1596,9 +1743,11 @@ inline constexpr LeafBytes kLeaves[] = {
     {DX_innerSlot4, kLeaf_DX_innerSlot4, static_cast<uint8_t>(sizeof(kLeaf_DX_innerSlot4))},
     {DX_dummySlot4, kLeaf_DX_dummySlot4, static_cast<uint8_t>(sizeof(kLeaf_DX_dummySlot4))},
     {VIS_ovlFilter, kLeaf_VIS_ovlFilter, static_cast<uint8_t>(sizeof(kLeaf_VIS_ovlFilter))},
+    {ETG_im2HasInstances, kLeaf_ETG_im2HasInstances, static_cast<uint8_t>(sizeof(kLeaf_ETG_im2HasInstances))},
+    {ETG_im2ArgsEntry, kLeaf_ETG_im2ArgsEntry, static_cast<uint8_t>(sizeof(kLeaf_ETG_im2ArgsEntry))},
     {kNoDep, nullptr, 0},
 };
-constexpr uint64_t kVersion = 0x4203011b1d678174ull;
+constexpr uint64_t kVersion = 0xc8fa82c27058f3d0ull;
 inline constexpr Manifest kManifest = {kModules, kModuleCount, kDeps, kDepCount, kUses,
                                        static_cast<uint16_t>(sizeof(kUses) / sizeof(kUses[0])), kLevers,
                                        kLeverCount, kForbids, 1, kVersion};

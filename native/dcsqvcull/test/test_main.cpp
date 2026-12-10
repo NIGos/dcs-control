@@ -470,6 +470,7 @@ struct NgBuildPin {
 #include "robust_w2_test.h"  // update-robust wave 2: cascade pass, triangle counter, partition weights, dx levers
 #include "robust_wm_test.h"  // robust/water-merge: F9 water merge + logic wait found by content (Visualizer)
 #include "robust_s6_test.h"  // update-robust S6: Scene structure layout, the cockpit overlay camera sites by content
+#include "robust_s7c_test.h"  // update-robust S7c: terrain counters, empty skip, motion probes by content
 #include "fwd_rec_count_test.h"
 #include "fwd_split_test.h"
 #if DCSQV_DEV_SRVTRIM
@@ -676,6 +677,7 @@ int main() {
     rw2test::Run();
     rwmtest::Run();
     rs6test::Run();
+    rs7ctest::Run();
     PrintSummary();
     return g_fail ? 1 : 0;
   }

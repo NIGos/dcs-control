@@ -1,15 +1,18 @@
 // Terrain draw counters (measurement only). edterrainGraphics41's
-// TerrainRenderable vtable (RVA 0x150ec0) slot 6 = render(shadingModel,
-// context, flags). Counts calls and time per (renderable, shading model) per
-// frame, to see whether any terrain layer is drawn more often than the views
-// and passes require.
+// TerrainRenderable vtable slot 6 = render(shadingModel, context, flags).
+// Counts calls and time per (renderable, shading model) per frame, to see
+// whether any terrain layer is drawn more often than the views and passes
+// require. Update-robust S7c: the vtable by its RTTI name and render by its
+// masked hash (resolve/manifest_gen.h kLeverTerrainCount; the LOD list reads
+// below are hashed bytes of render), on any build; written only through the
+// resolver's grant (slot_resolve.h). render is a render-stage function: kWrite,
+// so the zone-check rule applies (forbid.h, the generator's zone_guard).
 // Included once from main.cpp inside its anonymous namespace.
 #pragma once
 
 namespace terrcount {
 
-constexpr uint32_t kVtableRva = 0x150ec0;
-constexpr int kSlot = 6;
+constexpr int kSlot = 6;  // the manifest's ETG_terrRender is this slot
 using Fn = void(__fastcall*)(void* self, int shading, void* ctx, uint32_t flags);
 Fn g_orig = nullptr;
 std::mutex g_mutex;
@@ -64,17 +67,34 @@ void __fastcall Hook(void* self, int shading, void* ctx, uint32_t flags) {
   }
 }
 
+// The slot in engine `e` (production: the payload's; tests: a private one). nullptr when found, else why not.
+const char* ResolveIn(resolve::Engine& e, const uint8_t* etg, slotres::Slot* out) {
+  static thread_local std::string line;
+  const uint8_t* bases[resolve::gen::kModuleCount] = {};
+  bases[resolve::gen::kedterrainGraphics41] = etg;
+  if (const char* why = slotres::Lever(e, resolve::gen::kLeverTerrainCount, bases, &line)) return why;
+  *out = slotres::At(e, etg, resolve::gen::ETG_terrRender);
+  return out->ok() ? nullptr : "terrain counters: TerrainRenderable vt[6] has no write grant";
+}
+
 bool Install() {
   if (g_orig) return true;
   auto* base = reinterpret_cast<uint8_t*>(GetModuleHandleW(L"edterrainGraphics41.dll"));
   if (!base) return false;
-  auto** vtbl = reinterpret_cast<void**>(base + kVtableRva);
-  if (!allocslab::RttiIs(base, vtbl, ".?AVTerrainRenderable@edtg41@@")) {
-    Log("terrain counters: vtable does not match this build; skipped");
+  slotres::Slot s;
+  const char* why = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(resolve::payload::Mu());
+    why = ResolveIn(resolve::payload::Get(), base, &s);
+  }
+  if (why) {
+    Log("terrain counters: %s; skipped", why);
     return false;
   }
-  g_orig = reinterpret_cast<Fn>(SlotOriginal(&vtbl[kSlot]));
-  return HookSlot(&vtbl[kSlot], reinterpret_cast<void*>(&Hook), nullptr);
+  g_orig = reinterpret_cast<Fn>(SlotOriginal(s.slot));
+  if (slotres::Hook(s, reinterpret_cast<void*>(&Hook), nullptr)) return true;
+  g_orig = nullptr;
+  return false;
 }
 
 void Measure(int ms, std::atomic<uint64_t>& frames, double tscHz) {

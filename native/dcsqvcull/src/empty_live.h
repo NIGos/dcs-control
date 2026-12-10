@@ -1017,15 +1017,11 @@ std::string FastLine(const char* const* passName) {
 // manager's setters, FX Apply, drawIndirect) for items whose every draw is empty, not draws x the gap between draws.
 // While the oracle is on, vt[8] goes through ItemHook: its own time (TSC, entry to exit), and inside a captured chain
 // which of the chain's counted draws it issued. The worker then counts an item as proven only when all of its draws are
-// proven empty (whole items only), and adds up those items' own time. Installed only on the build checked below.
+// proven empty (whole items only), and adds up those items' own time. Update-robust S7c: MetaMaterial_Instancer2's
+// vtable by its RTTI name and render (vt[8]) by its masked hash (resolve/manifest_gen.h kLeverEmptyOracleItems), any
+// build; the slot written through the resolver's grant. A render-stage function (kWrite: the zone-check rule applies).
 namespace itemt {
-constexpr uint32_t kInstVtbl = 0x1513f8, kInstRender = 0xb4180;
-constexpr int kSlot = 8;
-struct Range {
-  uint32_t begin, end;
-  uint64_t hash;
-};
-constexpr Range kCode[] = {{0xb4180, 0xb4380, 0x55cee3997b53b23eull}, {0xb4380, 0xb4552, 0xe861e1ca0e57eac3ull}};
+constexpr int kSlot = 8;  // the manifest's ETG_instancerRender
 using Fn = uint64_t(__fastcall*)(void* mat, void* item, void* ctx, void* x);
 void** g_slot = nullptr;
 Fn g_orig = nullptr;
@@ -1067,27 +1063,35 @@ uint64_t __fastcall ItemHook(void* mat, void* item, void* ctx, void* x) {
   }
   return r;
 }
-// TickOracle (oracle on): the hook in, once, on the checked build (a line in the log either way).
+// The slot in engine `e` (production: the payload's; tests: a private one). nullptr when found, else why not.
+const char* ItemsResolveIn(resolve::Engine& e, const uint8_t* etg, slotres::Slot* out) {
+  static thread_local std::string line;
+  const uint8_t* bases[resolve::gen::kModuleCount] = {};
+  bases[resolve::gen::kedterrainGraphics41] = etg;
+  if (const char* why = slotres::Lever(e, resolve::gen::kLeverEmptyOracleItems, bases, &line)) return why;
+  *out = slotres::At(e, etg, resolve::gen::ETG_instancerRender);
+  return out->ok() ? nullptr : "MetaMaterial_Instancer2 vt[8] has no write grant";
+}
+// TickOracle (oracle on): the hook in, once, where the resolver finds it (a line in the log either way).
 void ItemsInstall() {
   using namespace itemt;
   if (g_state.load() != 0) return;
   auto* etg = reinterpret_cast<uint8_t*>(GetModuleHandleW(L"edterrainGraphics41.dll"));
   const char* why = nullptr;
-  void** iv = etg ? reinterpret_cast<void**>(etg + kInstVtbl) : nullptr;
+  slotres::Slot sl;
   if (!etg) why = "edterrainGraphics41.dll not loaded";
-  else if (!allocslab::RttiIs(etg, iv, ".?AVMetaMaterial_Instancer2@edtg41@@")) why = "MetaMaterial_Instancer2 vtable not where this build has it";
-  else if (reinterpret_cast<uint8_t*>(SlotOriginal(&iv[kSlot])) != etg + kInstRender) why = "MetaMaterial_Instancer2::render moved";
-  else
-    for (const Range& c : kCode)
-      if (!shadowtex::CodeIs(etg, c.begin, c.end, c.hash)) why = "edterrainGraphics41 instancer code differs from this build";
-  if (!why && !HookSlot(&iv[kSlot], reinterpret_cast<void*>(&ItemHook), reinterpret_cast<void**>(&g_orig)))
+  else {
+    std::lock_guard<std::mutex> lock(resolve::payload::Mu());
+    why = ItemsResolveIn(resolve::payload::Get(), etg, &sl);
+  }
+  if (!why && !slotres::Hook(sl, reinterpret_cast<void*>(&ItemHook), reinterpret_cast<void**>(&g_orig)))
     why = "the vtable slot could not be written";
   if (why) {
     g_state = -1;
     Log("empty oracle items: not available (%s): per-item cost not measured", why);
     return;
   }
-  g_slot = &iv[kSlot];
+  g_slot = sl.slot;
   g_state = 1;
   Log("empty oracle items: MetaMaterial_Instancer2 vt[8] timed per item (measure only)");
 }

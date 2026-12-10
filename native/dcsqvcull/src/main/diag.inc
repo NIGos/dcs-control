@@ -203,7 +203,7 @@ void PhasesTick(bool want) {
   }
   if (!s.phases) {
     if (now < s.phasesRetry) return;
-    const std::string why = tphase::Install(g_tscHz);
+    const std::string why = tphase::Install();
     if (!why.empty()) {
       if (why != s.phasesWhy) Log("terrain phases: not installed: %s (retried every 10 s)", why.c_str());
       s.phasesWhy = why;
@@ -212,7 +212,7 @@ void PhasesTick(bool want) {
     }
     s.phases = true;
     s.phasesLast = now;
-    Log("terrain phases: on (every %d s; DCS's own ED_get_time phase fields, ITerrainGraphicsImpl4 slot 2 timed)",
+    Log("terrain phases: on (every %d s; DCS's own ED_get_time phase fields read after ITerrainGraphicsImpl4 slot 2, not timed by us)",
         g_cfg.diagTerrainPhasesSec);
     return;
   }

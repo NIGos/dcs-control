@@ -318,14 +318,13 @@ def summarize_phases(wins):
                 n += v[1]
         ph[name] = dict(ms=tot / n if n else 0.0, n=int(n))
     rest = [w['head'].get('rest', 0.0) for w in wins]
-    wall = sum(w['head'].get('wall_ms', 0.0) * w['head'].get('calls', 0) for w in wins)
     layers = {}
     for w in wins:
         for key, (ms, n) in w['layers'].items():
             l = layers.setdefault(key, [0.0, 0])
             l[0] += ms * n
             l[1] += n
-    return dict(windows=len(wins), calls=calls, wall_ms=wall / calls if calls else 0.0, phases=ph,
+    return dict(windows=len(wins), calls=calls, phases=ph,
                 rest_ms=statistics.mean(rest),
                 max={name: max((w['mx'].get(name, 0.0) for w in wins), default=0.0) for name in PHASES},
                 layers={'%d:%s' % k: dict(ms=v[0] / v[1] if v[1] else 0.0, n=v[1]) for k, v in sorted(layers.items())},
@@ -335,8 +334,8 @@ def summarize_phases(wins):
 def report_phases(s):
     if not s:
         return ['no terrain phases lines']
-    out = ['terrain update: %d calls over %d windows, %.3f ms per call (timed around the call)' % (
-        s['calls'], s['windows'], s['wall_ms'])]
+    out = ["terrain update: %d calls over %d windows (DCS's own phase timers, read only; B includes its zone check)" % (
+        s['calls'], s['windows'])]
     out.append('%-14s %8s %8s %8s' % ('phase', 'ms', 'calls', 'max ms'))
     for name in PHASES:
         out.append('%-14s %8.3f %8d %8.3f' % (name, s['phases'][name]['ms'], s['phases'][name]['n'], s['max'][name]))

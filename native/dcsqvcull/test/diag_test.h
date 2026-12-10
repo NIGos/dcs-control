@@ -594,8 +594,8 @@ void PhasesPure() {
   const bool r2 = ReadSampleRaw(t, &s2);
   Acc a;
   Sample none;
-  Fold(a, s1, none, false, 3.6);
-  Fold(a, s2, s1, true, 4.1);
+  Fold(a, s1, none, false);
+  Fold(a, s2, s1, true);
   Check(r1 && r2 && s1.layers == 3 && s1.layerVt[0] == g_fakeVt + 1 && std::fabs(s1.layer[1] - 0.0004) < 1e-12,
         "diag: terrain phases: fields, layer vector and the inline per-layer array read from a synthetic terrain object");
   Check(a.calls == 2 && a.n[0] == 2 && std::fabs(a.ms[0] - 7.5) < 1e-9 && a.n[1] == 1 && a.n[2] == 2 && a.n[7] == 1 &&
@@ -606,7 +606,7 @@ void PhasesPure() {
   Check(a.restN == 2 && std::fabs(a.restMs - (0.2 + 2.7)) < 1e-6, "diag: terrain phases: rest = total minus the phases "
                                                                     "that ran");
   const std::vector<std::string> l = FormatLines(a, 10.0, {"LayerA", "Layer B", ""});
-  Check(l.size() == 2 && l[0].rfind("terrain phases: sec=10.0 calls=2 per_sec=0.2 wall_ms=3.850 total=3.750(2) "
+  Check(l.size() == 2 && l[0].rfind("terrain phases: sec=10.0 calls=2 per_sec=0.2 total=3.750(2) "
                                      "A_setup=0.200(1) B_layers50=1.250(2) ",
                                      0) == 0 &&
             l[0].find(" rest=1.450 | max total=4.000 ") != std::string::npos &&
@@ -630,19 +630,24 @@ void PhasesPure() {
 // ---------------------------------------------------------------------------
 // The installed DCS: bytes, vtables, install / uninstall on the inspected image, forbidden ranges
 // ---------------------------------------------------------------------------
+// S7c: every slot B1 and G6 hook is found by the resolver; none lies in, or calls into, the terrain zone check (the
+// generator's zone_guard refused it otherwise; forbid.h refuses it at run time). Here: the resolved functions on the
+// installed build against the zone's code (the hard ranges of the analysed builds and the decoder-adjacent functions).
 void Forbidden() {
   struct R {
     uint32_t a, b;
   };
-  const R bad[] = {{0x6ed87, 0x6f294}, {0x61050, 0x613a2}, {0x61d50, 0x620e6}, {0x62586, 0x626a2}, {0x5f475, 0x5f4cd}};
-  std::vector<uint32_t> ours = {titem::kTerrVt, titem::kTerrRender, titem::kMatVt, titem::kMatRender, titem::kInstVt,
-                                titem::kInstRender, tphase::kVt, tphase::kUpdate};
-  for (const tphase::Site& s : tphase::kSites) ours.push_back(s.rva);
-  int hits = 0;
-  for (uint32_t x : ours)
-    for (const R& r : bad) hits += x >= r.a && x < r.b;
-  Check(hits == 0, "diag: no address B1 or G6 hooks, reads or checks lies in the terrain zone check (0x6ed87..0x6f294) or "
-                   "the decoder-adjacent functions");
+  const R bad[] = {{0x6e050, 0x72f80}, {0x61050, 0x613a3}, {0x61d50, 0x620e6}, {0x62586, 0x626a2}, {0x5f475, 0x5f4cd}};
+  namespace rg = resolve::gen;
+  int hits = 0, n = 0;
+  for (uint16_t d : {rg::ETG_terrRender, rg::ETG_metaMaterialRender, rg::ETG_instancerRender, rg::ETG_terrainUpdate,
+                     rg::ETG_terrainUpdateBody, rg::ETG_terrainUpdateTail}) {
+    const uint32_t b = rg::kDeps[d].hint, e = b + rg::kDeps[d].sig.len;
+    ++n;
+    for (const R& r : bad) hits += b < r.b && r.a < e;
+  }
+  Check(n == 6 && hits == 0, "diag: no function B1 or G6 hooks or hashes lies in the terrain zone check or the "
+                             "decoder-adjacent functions (their extents on the analysed build)");
 }
 
 void Installed() {
@@ -655,41 +660,43 @@ void Installed() {
     return;
   }
   auto* base = reinterpret_cast<uint8_t*>(etg);
-  const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(base + reinterpret_cast<IMAGE_DOS_HEADER*>(base)->e_lfanew);
-  if (nt->FileHeader.TimeDateStamp != titem::kEtgStamp) {
-    QvSkip("diag: terrain instruments: installed edterrainGraphics41 (ts 0x%08lx) is not the analysed 2.9.32 build\n",
-           static_cast<unsigned long>(nt->FileHeader.TimeDateStamp));
-    FreeLibrary(dx), FreeLibrary(etg);
-    return;
+  auto* dxb = reinterpret_cast<uint8_t*>(dx);
+  namespace rg = resolve::gen;
+  titem::Slots sl;
+  slotres::Slot ps;
+  std::string wr, pr;
+  {
+    resolve::Engine e(rg::kManifest);
+    wr = titem::ResolveIn(e, base, dxb, true, &sl);
+    pr = tphase::ResolveIn(e, base, &ps);
   }
-  Check(tphase::CheckSites(base).empty(), "diag: G6: every store site, layer-vector and prologue byte matches DCS 2.9.32");
-  const std::string v1 = titem::CheckVt(base, titem::kTerrVt, ".?AVTerrainRenderable@edtg41@@", titem::kTerrSlot,
-                                        titem::kTerrRender);
-  const std::string v2 = titem::CheckVt(base, titem::kMatVt, ".?AVMetaMaterial@edtg41@@", titem::kMatSlot, titem::kMatRender);
-  const std::string v3 = titem::CheckVt(base, titem::kInstVt, ".?AVMetaMaterial_Instancer2@edtg41@@", titem::kMatSlot,
-                                        titem::kInstRender);
-  const std::string v4 = titem::CheckVt(reinterpret_cast<uint8_t*>(dx), titem::kRendVt, ".?AVDX11Renderer@RenderAPI@@",
-                                        titem::kIndSlot, titem::kRendIndirect);
-  if (!v4.empty()) printf("  %s\n", v4.c_str());
-  Check(v1.empty() && v2.empty() && v3.empty() && v4.empty(),
-        "diag: B1: TerrainRenderable vt[6], MetaMaterial vt[8], MetaMaterial_Instancer2 vt[8], DX11Renderer vt[37] are "
-        "the analysed functions (RTTI and slot)");
-  // Install / uninstall on the inspected images (no loader registry in the test: the slots are written directly).
-  auto** tv = reinterpret_cast<void**>(base + titem::kTerrVt);
-  auto** pv = reinterpret_cast<void**>(base + tphase::kVt);
-  void* const tOrig = tv[titem::kTerrSlot];
-  void* const pOrig = pv[tphase::kSlot];
+  if (!wr.empty()) printf("  %s\n", wr.c_str());
+  if (!pr.empty()) printf("  %s\n", pr.c_str());
+  Check(wr.empty() && pr.empty() && sl.terr.fn == base + rg::kDeps[rg::ETG_terrRender].hint &&
+            sl.mat.fn == base + rg::kDeps[rg::ETG_metaMaterialRender].hint &&
+            sl.inst.fn == base + rg::kDeps[rg::ETG_instancerRender].hint &&
+            sl.ind.fn == dxb + rg::kDeps[rg::DX_rendererIndirect].hint &&
+            ps.fn == base + rg::kDeps[rg::ETG_terrainUpdate].hint,
+        "diag: B1 / G6 (S7c): TerrainRenderable vt[6], MetaMaterial vt[8], MetaMaterial_Instancer2 vt[8], DX11Renderer "
+        "vt[37] and ITerrainGraphicsImpl4 vt[2] found by RTTI and masked hash on the installed build");
+  // Install / uninstall on the inspected images (the payload's resolver, the loader registry's write path).
+  void* const tOrig = sl.terr.slot ? *sl.terr.slot : nullptr;
+  void* const pOrig = ps.slot ? *ps.slot : nullptr;
   titem::g_emptyEvery = 8;
   const std::string wi = titem::Install(3e9);
-  const bool hookedI = tv[titem::kTerrSlot] == reinterpret_cast<void*>(&titem::TerrHook);
-  const std::string again = titem::CheckVt(base, titem::kTerrVt, ".?AVTerrainRenderable@edtg41@@", titem::kTerrSlot,
-                                           titem::kTerrRender);
+  const bool hookedI = sl.terr.slot && *sl.terr.slot == reinterpret_cast<void*>(&titem::TerrHook);
+  titem::Slots again;
+  std::string refused;
+  {
+    resolve::Engine e(rg::kManifest);
+    refused = titem::ResolveIn(e, base, dxb, true, &again);
+  }
   titem::Uninstall();
-  const std::string wp = tphase::Install(3e9);
-  const bool hookedP = pv[tphase::kSlot] == reinterpret_cast<void*>(&tphase::Hook);
+  const std::string wp = tphase::Install();
+  const bool hookedP = ps.slot && *ps.slot == reinterpret_cast<void*>(&tphase::Hook);
   tphase::Uninstall();
-  Check(wi.empty() && hookedI && !again.empty() && tv[titem::kTerrSlot] == tOrig && !titem::g_indSlot && !titem::g_dev &&
-            wp.empty() && hookedP && pv[tphase::kSlot] == pOrig,
+  Check(wi.empty() && hookedI && !refused.empty() && sl.terr.slot && *sl.terr.slot == tOrig && !titem::g_indSlot &&
+            !titem::g_dev && wp.empty() && hookedP && *ps.slot == pOrig,
         "diag: B1 and G6 install on the inspected images, refuse a slot already hooked, uninstall to the original "
         "(hooks out, device reference dropped)");
   if (!wi.empty()) printf("  items: %s\n", wi.c_str());
