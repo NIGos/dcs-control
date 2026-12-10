@@ -553,7 +553,9 @@ int VisBuildOf(uint8_t* vis) {
       return b;
   // DCS 2.9.33.31054 (PE 0x6b127d20): 2.9.32's column. The getter's lea, the four OpenXR trampolines, the xrEndFrame /
   // xrLocateViews trampolines and the OpenXR vt[9] / vt[10] slots are 2.9.32's, byte for byte (checked offline
-  // 2026-12-10); the lea is still checked here and every caller checks its own trampoline bytes.
+  // 2026-12-10); the lea is still checked here, and every caller checks the trampoline bytes it relies on before it
+  // touches the dispatch table: kTramp (InstallXr below, frame_timeline.h, d3d11_submit_wire.h), the xrEndFrame
+  // trampoline (cockpit_mask.h), the xrLocateViews trampoline (cockpit_time.h).
   if (nt->FileHeader.TimeDateStamp == 0x6b127d20u &&
       gpt::CodeMatches(vis + kVisBuilds[2].instLeaRva, kVisBuilds[2].instLea, sizeof(kVisBuilds[2].instLea)))
     return 2;

@@ -327,8 +327,6 @@ void LoadConfig(bool initial) {
   c.rtmEmptyIndirect = GetPrivateProfileIntW(L"RtMeasure", L"EmptyIndirect", 0, ini.c_str()) != 0;
   c.rtmEmptyEvery = (std::max)(1, (std::min)(1000, static_cast<int>(GetPrivateProfileIntW(L"RtMeasure", L"EmptyIndirectEvery", 8, ini.c_str()))));
   c.rtmTerrainRt = GetPrivateProfileIntW(L"RtMeasure", L"TerrainRt", 0, ini.c_str()) != 0;
-  c.rtmQuadtreeWalk = GetPrivateProfileIntW(L"RtMeasure", L"QuadtreeWalk", 0, ini.c_str()) != 0;
-  c.rtmQuadtreeEvery = (std::max)(1, (std::min)(1000, static_cast<int>(GetPrivateProfileIntW(L"RtMeasure", L"QuadtreeWalkEvery", 30, ini.c_str()))));
   c.rtmLogSec = (std::max)(2, (std::min)(3600, static_cast<int>(GetPrivateProfileIntW(L"RtMeasure", L"LogSec", 10, ini.c_str()))));
   c.rtmBlock = static_cast<int>(GetPrivateProfileIntW(L"RtMeasure", L"Block", 0, ini.c_str()));
   // Small exact levers, second round: [D3D] PassInfoCache and [Color] CheckBoundCache (the app writes 1), their verify

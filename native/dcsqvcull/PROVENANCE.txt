@@ -85,7 +85,7 @@ tree; do not re-vendor over them (use -Only for other files):
 - one FNV-1a 64: src/fnv.h (new, namespace qvfnv) and test/fnv_test.h (new,
   known answers per call site). Call sites switched, same names and same
   results: src/reloc.h, ovl_cpu.h, chain_fast.h, audio_hooks.h,
-  rt_measure.h (qtwalk, short offset), focus_twin_math.h, shadow_inst.h,
+  focus_twin_math.h, shadow_inst.h,
   gb_count.h, empty_skip.h (short offset); test/test_main.cpp runs
   fnvtest::Run(). The FNV loops in vram_count.h (other argument order) and the
   other differing copies were left as they are.

@@ -561,7 +561,7 @@ DWORD WINAPI WorkerThread(void*) {
         rtm::Keys k;
         if (!po) {
           k.lightDiag = g_cfg.rtmLightDiag, k.emptyIndirect = g_cfg.rtmEmptyIndirect, k.terrainRt = g_cfg.rtmTerrainRt;
-          k.quadtreeWalk = g_cfg.rtmQuadtreeWalk, k.emptyEvery = g_cfg.rtmEmptyEvery, k.quadtreeEvery = g_cfg.rtmQuadtreeEvery;
+          k.emptyEvery = g_cfg.rtmEmptyEvery;
           k.logSec = g_cfg.rtmLogSec, k.block = g_cfg.rtmBlock;
           k.emptyOracle = g_cfg.rtmEmptyOracle, k.emptyOracleEvery = g_cfg.rtmEmptyOracleEvery;
           k.emptyOracleDump = g_cfg.rtmEmptyOracleDump;

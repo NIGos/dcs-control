@@ -176,8 +176,6 @@ struct Config {
   bool rtmEmptyIndirect = false;         // [RtMeasure] EmptyIndirect: DCS's indexed indirect draws per pass, how many had zero instances
   int rtmEmptyEvery = 8;                 // [RtMeasure] EmptyIndirectEvery: frames between the read-back of the instance counts
   bool rtmTerrainRt = false;             // [RtMeasure] TerrainRt: TerrainRenderable::render calls and ms per shading model and pass
-  bool rtmQuadtreeWalk = false;          // [RtMeasure] QuadtreeWalk: the collect's terrain quadtree walks per frame and the focus/periphery pairs
-  int rtmQuadtreeEvery = 30;             // [RtMeasure] QuadtreeWalkEvery: frames between kept walks
   int rtmLogSec = 10;                    // [RtMeasure] LogSec: seconds per line (2..3600)
   int rtmBlock = 0;                      // [RtMeasure] Block: the runner's block tag (a change starts a new window)
   // Small exact levers, second round (2026-12-03, small-exact\SMALL_EXACT2.md): each behind its own key (module default

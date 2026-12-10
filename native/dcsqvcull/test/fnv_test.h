@@ -1,7 +1,7 @@
 // Known answers for the FNV-1a 64 call sites that went through src/fnv.h (qvfnv::Fnv64). The expected values were
 // captured from the old per-file copies (git 71d9e2f2) on these inputs before any of them was switched: 256 bytes 0..255,
-// the 9 bytes "DcsQvCull", and no bytes. rt_measure.h's qtwalk and empty_skip.h's Sig keep the short offset they always
-// used (qvfnv::kOffsetShort), so their answers differ from the standard ones.
+// the 9 bytes "DcsQvCull", and no bytes. empty_skip.h's Sig keeps the short offset it always used
+// (qvfnv::kOffsetShort), so its answers differ from the standard ones.
 #pragma once
 
 #include <cstdint>
@@ -19,15 +19,14 @@ void Run() {
   constexpr uint64_t kShortS = 0x1fa40a30d8fcb1acull;
   // The shared function itself, standard and chained.
   Check(qvfnv::Fnv64(a, 256) == kA && qvfnv::Fnv64(s, 9) == kS && qvfnv::Fnv64(a, 0) == kEmpty && qvfnv::Fnv64(s, 9, seed) == kSeeded &&
-            qvfnv::Fnv64(a + 100, 156, qvfnv::Fnv64(a, 100)) == kA && qvfnv::Fnv64(a, 256, qvfnv::kOffsetShort) == kShortA,
+            qvfnv::Fnv64(a + 100, 156, qvfnv::Fnv64(a, 100)) == kA && qvfnv::Fnv64(a, 256, qvfnv::kOffsetShort) == kShortA &&
+            qvfnv::Fnv64(s, 9, qvfnv::kOffsetShort) == kShortS,
         "fnv.h: Fnv64 known answers, chained over two buffers = over their concatenation");
   // Each switched call site, on the same inputs as the old copy it replaced.
   Check(reloc::Fnv(a, 256) == kA && reloc::Fnv(s, 9) == kS && reloc::Fnv(a, 0) == kEmpty, "fnv known answers: reloc.h Fnv");
   Check(::fixdepth::ckipd::ocpu::Fnv(a, 256) == kA && ::fixdepth::ckipd::ocpu::Fnv(s, 9) == kS && ::fixdepth::ckipd::ocpu::Fnv(a, 0) == kEmpty, "fnv known answers: ovl_cpu.h Fnv");
   Check(chainfast::Fnv64(a, 256) == kA && chainfast::Fnv64(s, 9) == kS && chainfast::Fnv64(a, 0) == kEmpty, "fnv known answers: chain_fast.h Fnv64");
   Check(audhk::Fnv(a, 256) == kA && audhk::Fnv(s, 9) == kS && audhk::Fnv(a, 0) == kEmpty, "fnv known answers: audio_hooks.h Fnv");
-  Check(rtm::qtwalk::Fnv(a, 256) == kShortA && rtm::qtwalk::Fnv(s, 9) == kShortS && rtm::qtwalk::Fnv(a, 0) == kShortEmpty,
-        "fnv known answers: rt_measure.h rtm::qtwalk::Fnv (the short offset it always used)");
 #if DCSQV_DEV_RESEARCH  // focus_twin_math.h is compiled only in the research build (FocusTwin is shelved)
   Check(ftwin::Fnv1a(a, 256) == kA && ftwin::Fnv1a(s, 9, seed) == kSeeded && ftwin::Fnv1a(a, 0) == kEmpty && ftwin::Fnv1a(a + 100, 156, ftwin::Fnv1a(a, 100)) == kA,
         "fnv known answers: focus_twin_math.h Fnv1a (seeded and chained)");

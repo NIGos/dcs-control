@@ -61,6 +61,13 @@ bool InstallXr(const char** why) {
   if (!vis) { *why = "Visualizer.dll not loaded (no OpenXR sections)"; return false; }
   const int build = fstart::VisBuildOf(vis);
   if (build < 0) { *why = "Visualizer.dll is not an analysed build (no OpenXR sections)"; return false; }
+  // The four OpenXR trampolines of this build, byte for byte (as frame_start.h's InstallXr): they prove the dispatch
+  // table at instance+0x48 and its slot layout before any entry of it is written.
+  for (const fstart::Tramp& t : fstart::kTramp)
+    if (!gpt::CodeMatches(vis + t.rva[build], t.code, sizeof(t.code))) {
+      *why = "an OpenXR trampoline of Visualizer.dll differs (no OpenXR sections)";
+      return false;
+    }
   void** disp = fstart::DispatchGuarded(vis, build);
   if (!disp || !gpt::Readable(disp) || !gpt::Readable(&disp[40])) { *why = "OpenXR dispatch table not found"; return false; }
   for (int k = 0; k < kXrN; ++k) {

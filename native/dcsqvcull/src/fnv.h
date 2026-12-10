@@ -11,8 +11,7 @@ namespace qvfnv {
 constexpr uint64_t kOffset = 0xcbf29ce484222325ull;  // FNV-1a 64's offset basis
 constexpr uint64_t kPrime = 0x100000001b3ull;
 // 1469598103934665603: the offset basis with its last digit missing (the real one is 14695981039346656037). empty_skip.h
-// and rt_measure.h's qtwalk have always hashed with it, and what they hash is only compared with itself, so it stays;
-// they pass it as the seed.
+// has always hashed with it, and what it hashes is only compared with itself, so it stays; it passes it as the seed.
 constexpr uint64_t kOffsetShort = 1469598103934665603ull;
 
 inline uint64_t Fnv64(const void* p, size_t n, uint64_t seed = kOffset) {
