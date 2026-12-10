@@ -371,6 +371,17 @@ public sealed record VrProfile
     /// <summary>Cheeky NrBrightnessMatch=1: the DLSS 5 area keeps the brightness of the game's own image under it, so
     /// the focus does not show as a slightly darker disc. Off by default.</summary>
     public bool NeuralBrightnessMatch { get; init; }
+    /// <summary>Cheeky DcsTransportWorker=1 (A1, patches/cheeky/dcs_transport_worker.inc): the private D3D12 part of a DLSS 5
+    /// focus-view frame (the DLSS 5 / DLSS SR evaluation and its submit) runs on a Cheeky worker thread instead of DCS's
+    /// render thread; the same calls with the same values in the same order, ordered on the GPU by the same fences, so the
+    /// same image. Live GO 2026-12-09 (2.9.32, run 20261209-1528 a1live, heavy Germany F-4E, FG off: frame -0.352 ms
+    /// [-0.485, -0.218], render thread -0.67 ms, 9 pairs) and in the GO set of 2026-12-10 (2.9.33, run 20261210-1328
+    /// cum_ramp, pilot FG regime: render thread -0.43 ms, DCS GPU busy -0.51 ms per frame, 12/12 pairs). Written only with
+    /// DLSS 5 (<see cref="UsesTransportWorker"/>), the only route that uses Cheeky's transport. On by default; profile file
+    /// only (no control); off writes 0 (the module default). Written to the profile only when changed (0.7.4 rejects
+    /// unknown keys).</summary>
+    [WrittenWhenChanged] public bool NeuralTransportWorker { get; init; } = true;
+    [JsonIgnore] public bool UsesTransportWorker => NeuralTransportWorker && NeuralRendering;
     public NeuralDepthMode NeuralDepth { get; init; }
     public NeuralStyle NeuralStyle { get; init; }
     /// <summary>With the Quad Views focus adapter: DLSS 5 covers the central part of each focus view, in percent per axis
@@ -628,8 +639,12 @@ public sealed record VrProfile
     /// <summary>[D3D] BillboardVbSpread=256 (Faster distant trees): DCS's distant SpeedTree billboards are drawn from a
     /// copy of their 720-byte vertex buffer with the vertices 256 bytes apart, so their vertex reads spread over the
     /// GPU's memory instead of one slice; the same bytes, the same image (each copy read back and compared once). Live
-    /// A/B on the F-4E ramp: −0.83 ms of G-buffer GPU time per frame in the cockpit, −0.35 ms outside. On by default;
-    /// off writes 0. Re-read every second. Written to the profile only when changed (0.7.4 rejects unknown keys).</summary>
+    /// A/B on the F-4E ramp: −0.83 ms of G-buffer GPU time per frame in the cockpit, −0.35 ms outside. Also writes
+    /// [D3D] BillboardPrefilterCache=1: the spread's draw hook keeps the buffer sizes it has read in a larger 4-way table,
+    /// so fewer draws go through IAGet* + GetDesc (exact: a miss takes the old path). It acts only inside the spread's
+    /// hook. Live: non-inferior 2026-12-09 (2.9.32, run 20261209-1644, frame −0.082 ms [−0.206, +0.042], 12 pairs) and in
+    /// the GO set of 2026-12-10 (2.9.33, run 20261210-1328 cum_ramp). On by default;
+    /// off writes 0 for both. Re-read every second. Written to the profile only when changed (0.7.4 rejects unknown keys).</summary>
     [WrittenWhenChanged] public bool EngineBillboardSpread { get; init; } = true;
     [JsonIgnore] public bool UsesBillboardSpread => EngineBillboardSpread && EngineOptimizations;
     /// <summary>[D3D] BillboardPack=272 (Packed distant trees): on top of Faster distant trees, DCS's distant SpeedTree

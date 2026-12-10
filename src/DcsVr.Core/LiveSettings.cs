@@ -364,6 +364,9 @@ public static class LiveSettings
         // [D3D] BillboardVbSpread (Faster distant trees): applied by the worker within a second; off puts DCS's own vertex
         // buffers back at the next draw.
         "D3D.BillboardVbSpread",
+        // [D3D] BillboardPrefilterCache (written with Faster distant trees): the worker swaps the size cache's table
+        // within a second (vb_spread.h, R2).
+        "D3D.BillboardPrefilterCache",
         // [D3D] BillboardPack (Packed distant trees): the same worker tick; off puts DCS's own tree draws back at the next
         // draw; on reads DCS's shader cache off the render thread first if it was not read yet (a few hundred ms).
         "D3D.BillboardPack",

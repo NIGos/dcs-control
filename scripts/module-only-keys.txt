@@ -21,8 +21,7 @@ Color	Timing	measure only (colour pass GPU timing, dev ini)
 Color	ToneProbeHdr	measure only (R41 tone probe, dev ini)
 Color	ToneProbeViews	measure only (R41 tone probe, dev ini)
 Contract	*	measure only (frame contract, contract_frame.h): off by default since the audit 2026-12-08 (I4, 20-30 us/frame in flight); dev ini
-D3D	BillboardPinAtCreation	off by default until a live A/B against the spread (VB pinned at creation, fable audit 2026-12-07 REVIEW-2 1.2; dev ini)
-D3D	BillboardPrefilterCache	off by default until a live A/B (fable audit 2026-12-07 A5; dev ini)
+D3D	BillboardPinAtCreation	off by default: its live GO (run 20261209-1605, CPU-bound, FG off) is pinned with Packed distant trees off, which costs about 1 ms of GPU; it ships only through TreesByLimit once that has a verdict (VB pinned at creation; dev ini)
 D3D	BillboardVbSpreadBlock	measure only (Faster distant trees A/B block tag, dev ini)
 D3D	BillboardVbSpreadLogSec	tuning of BillboardVbSpread (summary line period; default 60)
 D3D	BillboardVbSpreadPasses	tuning of BillboardVbSpread (passes it acts in); default 5 = G-buffer + flat shadows (both measured live), the cascades bit stays off
@@ -44,7 +43,7 @@ D3D	SmallRt2Timing	measure only (small RT 2 levers' rdtsc scope timers and their
 D3D	SubmitThread	opt-in prototype (f7 d3d11 submission thread, D3D11-SUBMIT-DESIGN.md), default 0 = nothing installed until a rig A/B; no app option
 D3D	SubmitThreadLogSec	measure only (d3d11 submission thread summary line period; default 10)
 D3D	SubmitThreadPause	measure only (live, needs SubmitThread=1: 1 closes the d3d11 submission window at the next xrEndFrame return, 0 opens it; each switch logs "d3d submit: SWITCH ... qpc="; default 0, dev ini)
-D3D	TreesByLimit	off by default until a live A/B (N4 trees by what limits, fable audit 2026-12-07; dev ini)
+D3D	TreesByLimit	off by default: the gate never engaged live (run 20261210-0900 vbgate NOT RESOLVED); dev ini until a verdict says ship (N4 trees by what limits)
 D3D	TreesByLimitDwellSec	off by default until a live A/B (N4 trees by what limits, fable audit 2026-12-07; dev ini)
 D3D	TreesByLimitGpuMs	off by default until a live A/B (N4 trees by what limits, fable audit 2026-12-07; dev ini)
 D3D	TreesByLimitMarginMs	off by default until a live A/B (N4 trees by what limits, fable audit 2026-12-07; dev ini)
