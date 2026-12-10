@@ -514,6 +514,7 @@ void* __fastcall FakeGetSrv(void* tex, void*, const uint64_t*) {
 }
 
 void TexTableTests() {
+  NgBuildPin pin;  // fake materials laid out for 2.9.31 (no real-install build leaks in)
   World* w = new World;
   w->Init();
   FakeView fv[8];
@@ -1096,6 +1097,7 @@ bool IsCandShader(World& w, int i) {
 }
 
 void JobTests() {
+  NgBuildPin pin;  // fake materials laid out for 2.9.31 (no real-install build leaks in)
   World* w = new World;
   w->Init();
   Tables t;
@@ -1197,51 +1199,57 @@ void JobTests() {
     if (j->items[i].seg != kNoSeg) tris += *reinterpret_cast<uint64_t*>(w->rend[i] + 0x78);
   end = end && *reinterpret_cast<uint64_t*>(w->globalsObj + 0x1e8) == tris && !g_setRes.empty();
   Check(end, "gbuffer rec job: residual draws + restore leave the materials, FX variables and triangle count as stock");
-  // Exec checks: overrides may differ, a guarded dword may not; textures,
-  // versions and pages are compared.
-  const Seg& s0 = j->segs[0];
-  bool chk = CheckSegmentRaw(*j, s0) == kSExecuted;
-  uint8_t* m0 = j->mats[j->segMats[s0.matFirst]].mat;
-  m0[kCbOff + kMatrixCb] ^= 1;  // an override
-  chk = chk && CheckSegmentRaw(*j, s0) == kSExecuted;
-  m0[kCbOff + kMatrixCb] ^= 1;
-  m0[kCbOff + 0x10] ^= 1;  // a resident dword the key reads
-  chk = chk && CheckSegmentRaw(*j, s0) == kSGuard;
-  m0[kCbOff + 0x10] ^= 1;
-  const TexEntry* e0 = j->segEnts[s0.entFirst];
-  const_cast<TexEntry*>(e0)->version.fetch_add(1);
-  chk = chk && CheckSegmentRaw(*j, s0) == kSTexture;
-  const_cast<TexEntry*>(e0)->version.fetch_sub(1);
-  FakeView other;
-  void* vsave = *reinterpret_cast<void**>(w->texViews[(e0->tex - w->tex[0]) / 0x700] + 0x10);
-  w->SetView(static_cast<int>((e0->tex - w->tex[0]) / 0x700), &other);
-  chk = chk && CheckSegmentRaw(*j, s0) == kSTexture && e0->dirty.load() == 1;
-  w->SetView(static_cast<int>((e0->tex - w->tex[0]) / 0x700), vsave);
-  const_cast<TexEntry*>(e0)->dirty.store(0);
-  chk = chk && CheckSegmentRaw(*j, s0) == kSExecuted;
-  void* psave = *reinterpret_cast<void**>(w->gpuBuf[j->segPages[s0.pageFirst].page] + 0x30);
-  w->SetPageSrv(static_cast<int>(j->segPages[s0.pageFirst].page), &other);
-  chk = chk && CheckSegmentRaw(*j, s0) == kSPage;
-  w->SetPageSrv(static_cast<int>(j->segPages[s0.pageFirst].page), psave);
-  Check(chk, "gbuffer rec job: exec checks (overrides ignored; guard, texture, version and page changes caught)");
-  // Streaming replay: one request per (texture, size) of the segment's draws.
-  g_vt23.clear();
-  uint32_t replays = 0;
-  ReplayAndCheckGuarded(*j, s0, &replays);
-  std::set<std::pair<void*, uint64_t>> want;
-  for (uint32_t c = s0.candFirst; c < s0.candEnd; ++c) {
-    const Cand& cd = j->cands[c];
-    for (uint32_t q = 0; q < cd.setCount; ++q) want.insert({SetsOf(*j, cd)[q].tex, SetsOf(*j, cd)[q].size});
+  // segs[0] exists only when the job built a segment: a job that recorded nothing (the per-item check above
+  // failed) must fail here, not read a stale segment.
+  if (j->segCount == 0) {
+    Check(false, "gbuffer rec job: exec checks, streaming replay and stock fallback need a segment (none built)");
+  } else {
+    // Exec checks: overrides may differ, a guarded dword may not; textures,
+    // versions and pages are compared.
+    const Seg& s0 = j->segs[0];
+    bool chk = CheckSegmentRaw(*j, s0) == kSExecuted;
+    uint8_t* m0 = j->mats[j->segMats[s0.matFirst]].mat;
+    m0[kCbOff + kMatrixCb] ^= 1;  // an override
+    chk = chk && CheckSegmentRaw(*j, s0) == kSExecuted;
+    m0[kCbOff + kMatrixCb] ^= 1;
+    m0[kCbOff + 0x10] ^= 1;  // a resident dword the key reads
+    chk = chk && CheckSegmentRaw(*j, s0) == kSGuard;
+    m0[kCbOff + 0x10] ^= 1;
+    const TexEntry* e0 = j->segEnts[s0.entFirst];
+    const_cast<TexEntry*>(e0)->version.fetch_add(1);
+    chk = chk && CheckSegmentRaw(*j, s0) == kSTexture;
+    const_cast<TexEntry*>(e0)->version.fetch_sub(1);
+    FakeView other;
+    void* vsave = *reinterpret_cast<void**>(w->texViews[(e0->tex - w->tex[0]) / 0x700] + 0x10);
+    w->SetView(static_cast<int>((e0->tex - w->tex[0]) / 0x700), &other);
+    chk = chk && CheckSegmentRaw(*j, s0) == kSTexture && e0->dirty.load() == 1;
+    w->SetView(static_cast<int>((e0->tex - w->tex[0]) / 0x700), vsave);
+    const_cast<TexEntry*>(e0)->dirty.store(0);
+    chk = chk && CheckSegmentRaw(*j, s0) == kSExecuted;
+    void* psave = *reinterpret_cast<void**>(w->gpuBuf[j->segPages[s0.pageFirst].page] + 0x30);
+    w->SetPageSrv(static_cast<int>(j->segPages[s0.pageFirst].page), &other);
+    chk = chk && CheckSegmentRaw(*j, s0) == kSPage;
+    w->SetPageSrv(static_cast<int>(j->segPages[s0.pageFirst].page), psave);
+    Check(chk, "gbuffer rec job: exec checks (overrides ignored; guard, texture, version and page changes caught)");
+    // Streaming replay: one request per (texture, size) of the segment's draws.
+    g_vt23.clear();
+    uint32_t replays = 0;
+    ReplayAndCheckGuarded(*j, s0, &replays);
+    std::set<std::pair<void*, uint64_t>> want;
+    for (uint32_t c = s0.candFirst; c < s0.candEnd; ++c) {
+      const Cand& cd = j->cands[c];
+      for (uint32_t q = 0; q < cd.setCount; ++q) want.insert({SetsOf(*j, cd)[q].tex, SetsOf(*j, cd)[q].size});
+    }
+    bool rep = replays == want.size() && g_vt23.size() == want.size();
+    for (auto& kv : g_vt23) rep = rep && kv.second == 1 && want.count(kv.first);
+    Check(rep, "gbuffer rec job: the streaming replay makes one request per (texture, size), unread textures included");
+    // Stock fallback of a segment: DCS's vt[1] of its items, in order.
+    g_vt1Calls.clear();
+    DrawSegmentStock(*j, 0, nullptr);
+    bool order = g_vt1Calls.size() == s0.draws;
+    for (size_t k = 0; k < g_vt1Calls.size() && order; ++k) order = g_vt1Calls[k] == w->rend[s0.first + k];
+    Check(order, "gbuffer rec job: a segment drawn stock calls its items' vt[1] in vector order");
   }
-  bool rep = replays == want.size() && g_vt23.size() == want.size();
-  for (auto& kv : g_vt23) rep = rep && kv.second == 1 && want.count(kv.first);
-  Check(rep, "gbuffer rec job: the streaming replay makes one request per (texture, size), unread textures included");
-  // Stock fallback of a segment: DCS's vt[1] of its items, in order.
-  g_vt1Calls.clear();
-  DrawSegmentStock(*j, 0, nullptr);
-  bool order = g_vt1Calls.size() == s0.draws;
-  for (size_t k = 0; k < g_vt1Calls.size() && order; ++k) order = g_vt1Calls[k] == w->rend[s0.first + k];
-  Check(order, "gbuffer rec job: a segment drawn stock calls its items' vt[1] in vector order");
   // Missing pieces: reads, key, mesh, texture; blend scope; verify stride; island 1.
   {
     Tables t2;
@@ -2007,6 +2015,7 @@ LONG CALLBACK RaceResetVeh(EXCEPTION_POINTERS* ep) {
 }
 
 void DeviceTests(srtest::Compiler& comp) {
+  NgBuildPin pin;  // fake materials laid out for 2.9.31 (no real-install build leaks in)
   World* w = new World;
   w->Init();
   Dev d;
@@ -2816,6 +2825,7 @@ int R73StageA(Job* j, int helpers) {
 }
 
 void RestartF10Tests() {
+  NgBuildPin pin;  // fake materials laid out for 2.9.31 (no real-install build leaks in)
   World* w = new World;
   w->Init();
   Tables t;

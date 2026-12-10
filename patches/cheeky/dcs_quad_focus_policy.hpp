@@ -1,5 +1,6 @@
 #pragma once
 #include "cheeky_gaze_abi.h"
+#include "dcs_quad_focus_env.hpp"
 #include <array>
 #include <cstdint>
 #include <iterator>

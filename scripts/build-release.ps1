@@ -46,7 +46,8 @@ $env:DOTNET_CLI_TELEMETRY_OPTOUT='1'
 $env:DOTNET_SKIP_FIRST_TIME_EXPERIENCE='1'
 $env:DOTNET_GENERATE_ASPNET_CERTIFICATE='false'
 $env:NUGET_PACKAGES=Join-Path $workspaceRoot '.cache/nuget'
-# DcsQvCull and pupil shift are built and tested by every release, side by side, each in a PowerShell process of its own
+# DcsQvCull, dcs-cpu-opt, pupil shift and BinauralCore are built and tested by every release (the first two side by side,
+# the others after them, alone), each in a PowerShell process of its own
 # (they set and read environment variables, so not two threads of this one), while the app is published here. Their
 # outputs, build folders and checks are separate; each one's whole output goes to artifacts/native/<name>-release.log and
 # is printed below once both have ended, one after the other. Either failing fails the release.
@@ -122,8 +123,7 @@ New-Item -ItemType Directory -Path $payloadRoot -Force | Out-Null
 # its real-time test (A12) measures CPU time per block, which the builds and test suites beside it would inflate
 # (REVIEW_R2 #7: the p50 limit failed with DcsQvCull's tests running alongside).
 if ($env:DCSC_SKIP_TIMING_TESTS -eq '1') { throw 'DCSC_SKIP_TIMING_TESTS=1 is set: a release runs every test. Remove it and build again.' }
-$nativeBuilds = @((Start-NativeBuild 'dcsqvcull' 'build-dcsqvcull.ps1'), (Start-NativeBuild 'pupil-shift' 'build-pupil-shift.ps1'),
-    (Start-NativeBuild 'dcs-cpu-opt' 'build-dcs-cpu-opt.ps1'))
+$nativeBuilds = @((Start-NativeBuild 'dcsqvcull' 'build-dcsqvcull.ps1'), (Start-NativeBuild 'dcs-cpu-opt' 'build-dcs-cpu-opt.ps1'))
 # A release that stops before collecting them stops them too.
 trap { if ($nativeBuilds) { $nativeBuilds.Job | Where-Object State -eq 'Running' | Stop-Job -ErrorAction SilentlyContinue }; break }
 # The launcher at the top of the release folder (starts files\DcsControl.exe); the interface render below uses it too.
@@ -175,11 +175,25 @@ New-Item -ItemType Directory -Path (Join-Path $payloadRoot 'components/ofxr') -F
 $deferredOfxr = Join-Path $payloadRoot 'components/ofxr/XR_APILAYER_XRFrameBridge_diagnostic.dll'
 Copy-Item -LiteralPath (Join-Path $workspaceRoot 'artifacts/native/ofxr-djules75/XR_APILAYER_XRFrameBridge_diagnostic.dll') -Destination $deferredOfxr -Force
 Write-Sha256Sidecar $deferredOfxr
-# DcsQvCull, pupil shift and dcs-cpu-opt, started at the top; then BinauralCore alone (its timing test on a PC this
-# release no longer loads).
+# DcsQvCull and dcs-cpu-opt, started at the top; then pupil shift alone, then BinauralCore alone: their timing tests
+# (ctest label alone: the harness's head_pose_cost p99 < 20 us, A12 real time) on a PC this release no longer loads.
+Wait-NativeBuilds $nativeBuilds
+$nativeBuilds = @(Start-NativeBuild 'pupil-shift' 'build-pupil-shift.ps1')
 Wait-NativeBuilds $nativeBuilds
 $nativeBuilds = @(Start-NativeBuild 'binaural' 'build-binaural.ps1')
 Wait-NativeBuilds $nativeBuilds
+# Timing tests (ctest label alone) left out because the pilot used the PC: the build printed "TIMING TESTS NOT
+# VERIFIED" (Write-TimingTestsSkipped, scripts/quiet-lock.ps1) and recorded no test pass. A release to publish (-Sign)
+# stops; any other build warns, here and again at its end.
+$timingUnverified = @(foreach ($name in 'dcsqvcull', 'pupil-shift', 'binaural', 'dcs-cpu-opt') {
+    $log = Join-Path $workspaceRoot "artifacts/native/$name-release.log"
+    if ((Test-Path -LiteralPath $log) -and (Select-String -LiteralPath $log -SimpleMatch 'TIMING TESTS NOT VERIFIED' -Quiet)) { $name }
+})
+if ($timingUnverified.Count) {
+    $timingWhy = "the timing tests (ctest label alone) of $($timingUnverified -join ', ') did not run (pilot-busy.flag; artifacts/native/<name>-release.log): build again when the PC is free."
+    if ($Sign) { throw "TIMING TESTS NOT VERIFIED: $timingWhy" }
+    Write-Warning "TIMING TESTS NOT VERIFIED: $timingWhy"
+}
 # REVIEW_R3 #5: A12 SKIPPED on a busy PC in its run and in every serial re-run (build-binaural.ps1 prints "A12 NOT
 # VERIFIED") is no pass: a release to publish (-Sign) stops; any other build warns, here and again at its end.
 $binauralLog = Join-Path $workspaceRoot 'artifacts/native/binaural-release.log'
@@ -449,5 +463,6 @@ if ($LocalOnly) {
     setupSha256 = (Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash.ToLowerInvariant() } |
     ConvertTo-Json | Set-Content -LiteralPath (Join-Path $workspaceRoot "artifacts/release/DcsControl-$version-build.json") -Encoding utf8
 if ($a12Unverified) { Write-Warning "A12 NOT VERIFIED (see above): BinauralCore's real-time limits were not checked in this build." }
+if ($timingUnverified.Count) { Write-Warning "TIMING TESTS NOT VERIFIED (see above): $($timingUnverified -join ', ')." }
 Write-Output $setup
 Write-Output $releaseZip

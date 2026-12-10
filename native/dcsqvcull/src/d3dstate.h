@@ -790,7 +790,10 @@ void* ReferenceImpl() {
   if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, &fl, 1, D3D11_SDK_VERSION,
                                &dev, nullptr, &ctx)))
     return nullptr;
-  void* impl = (*reinterpret_cast<void***>(ctx))[DcsQv_ContextSlot("PSSetShaderResources")];
+  const int slot = DcsQv_ContextSlot("PSSetShaderResources");
+  void* impl = (*reinterpret_cast<void***>(ctx))[slot];
+  // f7 [D3D] SubmitThread: a context under the private table lists a stub; d3d11's own entry is in its in-object table
+  if (d3dsub::IsBase(impl) && d3dsub::g_obj) impl = d3dsub::g_obj[slot];
   ctx->Release();
   dev->Release();
   return impl;
@@ -801,7 +804,11 @@ bool LooksLikeContext(void* p, void* impl) {
     if (!p || reinterpret_cast<uintptr_t>(p) & 7) return false;
     void** vt = *reinterpret_cast<void***>(p);
     if (!vt || reinterpret_cast<uintptr_t>(vt) & 7) return false;
-    return vt[DcsQv_ContextSlot("PSSetShaderResources")] == impl;
+    const int slot = DcsQv_ContextSlot("PSSetShaderResources");
+    if (vt[slot] == impl) return true;
+    // f7 [D3D] SubmitThread: the private table's stub stands for d3d11's entry (d3d11_submit.h IsBase)
+    // (Install forces d3d11's multithread protection on, which swaps in the protected entry set: compared by module, not by address)
+    return d3dsub::IsBase(vt[slot]) && d3dsub::Installed() && d3dsub::g_obj && (d3dsub::g_obj[slot] == impl || d3dsub::InD3d11(d3dsub::g_obj[slot]));
   } __except (EXCEPTION_EXECUTE_HANDLER) {
     return false;
   }

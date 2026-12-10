@@ -28,7 +28,16 @@ $quadViewsDll = Join-Path $workspaceRoot 'external/quadviews/bin/x64/Release/XR_
 if (Test-Path -LiteralPath $quadViewsDll) { $testSources += $quadViewsDll }
 $testFingerprint = Get-NativeTestFingerprint $build $testSources
 if (-not (Test-NativeTestsCurrent $build $testFingerprint)) {
-    & $wrapper ctest --test-dir $build --output-on-failure
+    # Two runs: the functional tests beside other builds (a shared quiet-lock hold), then the timing ones (label alone:
+    # pupil_shift, head_pose, pupil_shift_harness) with the machine to themselves (msvc.cmd's gate takes the exclusive
+    # lock). While the pilot uses the PC the timing run is left out: the build passes unrecorded, as OFXR's pacing phase.
+    & $wrapper ctest --test-dir $build --output-on-failure -LE alone
     if ($LASTEXITCODE -ne 0) { throw 'Pupil shift tests failed.' }
-    Save-NativeTestsPassed $build $testFingerprint
+    $timingSkip = Get-TimingSkipReason
+    if ($timingSkip) { Write-TimingTestsSkipped 'Pupil shift' $timingSkip }
+    else {
+        & $wrapper ctest --test-dir $build --output-on-failure -L alone
+        if ($LASTEXITCODE -ne 0) { throw 'Pupil shift timing tests failed.' }
+        Save-NativeTestsPassed $build $testFingerprint
+    }
 }

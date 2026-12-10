@@ -618,10 +618,11 @@ void Run() {
   sf::g_tables = sf::kTables;
   sf::g_tableCount = static_cast<int>(sizeof(sf::kTables) / sizeof(sf::kTables[0]));
   sf::ResetCounters();
+  SettleGpu(dev, ic);   // unbind (the context holds what is bound, and each object holds the device) and let d3d11 free it
   Release(o);
   c->Release();
   ic->Release();
-  dev->Release();
+  { const ULONG left = dev->Release(); printf("     split filter: device references left after the test: %lu\n", static_cast<unsigned long>(left)); }
 }
 
 }  // namespace sftest

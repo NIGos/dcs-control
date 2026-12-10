@@ -450,6 +450,7 @@ void Perception() {
 }
 
 void Device() {
+  subvar::NoWrap noWrap;   // asserts that d3d11's own context table is what is accepted: its devices run direct in the submit variant
   // A real immediate context passes the check; a deferred one, a non-d3d11 object and null do not.
   ID3D11Device* dev = nullptr;
   ID3D11DeviceContext* imm = nullptr;

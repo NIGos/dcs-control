@@ -81,7 +81,7 @@ const NotParts kNotParts[] = {
      "treesByLimitRenderPct"},
     {"f7 d3d11 submission thread (d3d11_submit_wire.h): its own latched kill path (the engine kill switch, the key at 0, "
      "a foreign table or dispatch entry, payload stop) in the submit worker's tick; prototype, off by default",
-     "submitThread submitThreadLogSec"},
+     "submitThread submitThreadLogSec submitThreadPause mtLockBench"},
     {"R2 prefilter size cache (vb_spread.h): the prefilter's own table, exact (one-way); off by default",
      "billboardPrefilterCache"},
     {"extended IPD dormancy (cockpit_ipd.h LearnFrameH0): the learner's sampling rate only; off by default",

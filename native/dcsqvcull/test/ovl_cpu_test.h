@@ -2677,6 +2677,7 @@ void TestReplica() {
   for (int i = 0; i < 16; ++i) Rel(g_fx[i].cb), Rel(g_fxDyn[i].cb);
   Rel(g_so), Rel(g_soStage), Rel(g_rtv);
   Rel(H.rtTex), Rel(H.b7), Rel(H.vs), Rel(H.gs);
+  SettleGpu(H.dev, H.imm);
   Rel(g_c), Rel(H.imm);
   const ULONG last = H.dev->Release();
   Check(last == 0, "ovl cpu replica: no D3D reference leaked (device released to 0)");

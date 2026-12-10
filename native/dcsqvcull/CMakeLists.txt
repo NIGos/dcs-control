@@ -146,6 +146,12 @@ target_link_libraries(DcsQvCullAudioE2ETests PRIVATE DcsQvBinauralCore user32 ke
 set_target_properties(DcsQvCullAudioE2ETests PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/test)
 add_test(NAME DcsQvCullAudioE2ETests COMMAND DcsQvCullAudioE2ETests WORKING_DIRECTORY ${DCSQV_TEST_DIR})
 set_tests_properties(DcsQvCullAudioE2ETests PROPERTIES PASS_REGULAR_EXPRESSION "\n0 failure\\(s\\)" TIMEOUT 300)
+# Wall-clock verdicts: label alone, so msvc.cmd's ctest gate runs them under the exclusive quiet lock and
+# scripts/build-dcsqvcull.ps1 leaves them out while the pilot uses the PC. DcsQvCullTests (and its Submit variant)
+# holds about a dozen ungated time checks (ownship matcher < 5 ms, OVL idle end < 50 us, R90 log p99 < 50 us, frame A/B
+# ON < OFF per pair, prefetch spin 0.5-2 ms, log writer kick < 100 ms, shadow plan wait < 10 ms, R97 cost < full/4);
+# DcsQvCullAudioE2ETests: the module's wall-clock p99 <= 2.5 ms, the room's <= 0.5 ms, no budget back-off.
+set_tests_properties(DcsQvCullTests DcsQvCullTestsSubmit DcsQvCullAudioE2ETests PROPERTIES LABELS alone)
 # The payload's own copy of kernels_avx2.cpp (DcsQvBinauralCore, compiled here, not native/binaural's object): it must
 # define no function outside binaural::kernels, or the linker may keep an AVX2 COMDAT for SSE2 code (the same check as
 # native/binaural's ctest binaural_avx2_object).

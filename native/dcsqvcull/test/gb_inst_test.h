@@ -545,6 +545,7 @@ bool MakeVs(const Compiler& cc, ID3D11Device* dev) {
 }
 
 void RuntimePath(const Compiler& cc, const std::wstring& shaders, ID3D11Device* dev) {
+  NgBuildPin pin;  // fake materials laid out for 2.9.31 (no real-install build leaks in)
   if (!dev || !MakeVs(cc, dev)) {
     QvSkip("gbuffer inst: no D3D11 device for the runtime path\n");
     return;

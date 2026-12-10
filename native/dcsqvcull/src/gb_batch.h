@@ -143,8 +143,10 @@ void** ItemVector(void* pass, void* ctx) {
 
 bool IsGraphicsCore2932(const uint8_t* gc) {
   const auto* headers = sigscan::NtHeaders(gc);
-  return headers && headers->FileHeader.TimeDateStamp == 0x6ae7209b &&
-         headers->OptionalHeader.SizeOfImage == 0x12a000;
+  if (!headers || headers->OptionalHeader.SizeOfImage != 0x12a000) return false;
+  // 2.9.32.30490, and 2.9.33.31054 (PE 0x6b127b49): the same GraphicsCore code (parseShadowMap at 0x10 lower and
+  // the collection descriptor copy hash as 2.9.32; checked offline 2026-12-10).
+  return headers->FileHeader.TimeDateStamp == 0x6ae7209b || headers->FileHeader.TimeDateStamp == 0x6b127b49;
 }
 
 const char* VerifyBuild(uint8_t* gc) {

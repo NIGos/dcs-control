@@ -41,7 +41,9 @@ void verify_dcs_live_reload(CheekyRuntimeCommandFn command, CheekyRuntimeSnapsho
     const std::filesystem::path& directory) {
     const auto ini = directory / "CheekyFoveatedDLSS.ini";
     const auto log = directory / "CheekyFoveatedDLSS-Standalone.log";
-    const auto reloads = [&] { return dcs_count(dcs_read_text(log), "DCS Control live reload:"); };
+    // The runtime's trace ring is written first (audit 2026-12-08, item 4).
+    const auto log_text = [&] { dcs_flush_trace_log(); return dcs_read_text(log); };
+    const auto reloads = [&] { return dcs_count(log_text(), "DCS Control live reload:"); };
     // Start saved the INI in Cheeky's own format (every key, learned calibration included).
     require(dcs_wait([&] { return contains(dcs_read_text(ini), "EyeCalibrationLearnedMethod="); }), "Start saves the INI");
     require(contains(snapshot(get), "\"NrIntensity\":1,") && contains(snapshot(get), "\"NrWidth\":0.600000024"),
@@ -54,7 +56,7 @@ void verify_dcs_live_reload(CheekyRuntimeCommandFn command, CheekyRuntimeSnapsho
     require(dcs_wait([&] { return contains(snapshot(get), "\"NrIntensity\":0.5,"); }), "Live key applied within seconds");
     require(contains(snapshot(get), "\"NrWidth\":0.600000024"), "Start-only key keeps its running value");
     require(dcs_wait([&] { return reloads() == 1; }), "One log line per reload");
-    const auto text = dcs_read_text(log);
+    const auto text = log_text();
     require(contains(text, "DCS Control live reload: applied NrIntensity=0.5; next start: NrWidth=0.300000012"),
         "The log line names the applied and the staged keys");
     Sleep(2500);
@@ -76,14 +78,14 @@ void verify_dcs_live_reload(CheekyRuntimeCommandFn command, CheekyRuntimeSnapsho
     saved = dcs_read_text(ini);
     require(contains(saved, "NrIntensity=0.25\n") && contains(snapshot(get), "\"NrIntensity\":0.25,"),
         "A DCS Control write just before a Cheeky save is applied, not overwritten");
-    require(dcs_wait([&] { return reloads() == 2; }) && contains(dcs_read_text(log), "applied NrIntensity=0.25; next start: none"),
+    require(dcs_wait([&] { return reloads() == 2; }) && contains(log_text(), "applied NrIntensity=0.25; next start: none"),
         "Second reload logged once");
 
     // A start-only key set back to its running value is no longer staged; an invalid INI is rejected whole.
     dcs_write_atomic(ini, dcs_writer_ini("0.25", "0.6", "0.75") + "NrPaperWhiteScale=1.5\n");
     require(dcs_wait([&] { return reloads() == 3; }), "Unstaging reload logged");
     dcs_write_atomic(ini, dcs_writer_ini("0.125", "0.6", "nope"));
-    require(dcs_wait([&] { return contains(dcs_read_text(log), "Invalid setting: NrColorStrength; the INI is ignored"); }),
+    require(dcs_wait([&] { return contains(log_text(), "Invalid setting: NrColorStrength; the INI is ignored"); }),
         "Malformed INI reported");
     require(contains(snapshot(get), "\"NrIntensity\":0.25,"), "A malformed INI applies nothing");
     require(command(attachment, "1\n902\nset\nNrStyle=1"), "Overlay set after the unstaging");

@@ -104,7 +104,8 @@ changed).
 ## What a live run does
 
 1. It waits until no build or test runs (cl, link, ninja, cmake, ctest, MSBuild, xrfg*) and no `quiet.lock` exists.
-   Then it creates the lock (create-new, never another session's) and removes it at the end only if the text is its own.
+   Then it takes the exclusive lock with `Enter-QuietLock` (`scripts/quiet-lock.ps1`: it also waits for the shared holds
+   of builds and tests to end) and removes it at the end only if the first line is its own.
 2. It records the state: a copy of `%LOCALAPPDATA%\DcsControl` and the user state files, plus hashes of the installed
    app, the state, the ATMOSX-managed files, options.lua, `Saved Games\DCS\Config` and the Scripts tree (logs aside).
    It also records the ATMOSX hashes and a copy of options.lua.

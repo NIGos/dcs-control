@@ -155,7 +155,30 @@ void dcs_status_block_test() {
         const auto* view = static_cast<const DcsVrStatusV1*>(MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, sizeof(DcsVrStatusV1)));
         require(view != nullptr && dcs_status_load(*view, read) && read.publish_tick_ms == 77U &&
             read.nr_evaluations_per_second == 90U, "Status not readable through the mapping");
+        require(publisher.reader_attached(), "A reader holding the mapping is found");
         UnmapViewOfFile(view);
         CloseHandle(mapping);
+        // Audit 2026-12-08, item 6: the publisher alone is not a reader; a reader that opens the mapping is, until it
+        // closes it; sampling the GPU timestamps follows the diagnostic readers.
+        require(!publisher.reader_attached(), "The publisher alone is not a reader");
+        {
+            HANDLE reader = OpenFileMappingW(FILE_MAP_READ, FALSE, name.c_str());
+            require(reader != nullptr && publisher.reader_attached(), "An open reader mapping is found");
+            CloseHandle(reader);
+            require(!publisher.reader_attached(), "A closed reader mapping is gone");
+        }
+        DcsStatusPublisher closed;
+        require(closed.reader_attached(), "No mapping: not told, so published as before");
+    }
+    {
+        using namespace cheeky::foveated_dlss;
+        const auto timing = DiagnosticGpuTiming::native_dlss;
+        require(!diagnostic_reader_active() && !diagnostic_should_sample_gpu_time(timing),
+            "No reader: the GPU timestamps are not sampled");
+        static_cast<void>(diagnostic_snapshot(DiagnosticApi::d3d12, false));
+        require(!diagnostic_should_sample_gpu_time(timing), "The publisher's own snapshot is not a reader");
+        static_cast<void>(diagnostic_snapshot(DiagnosticApi::d3d12));
+        require(diagnostic_reader_active() && diagnostic_should_sample_gpu_time(timing),
+            "A snapshot's reader: the GPU timestamps are sampled");
     }
 }

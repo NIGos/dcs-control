@@ -1,0 +1,232 @@
+Production overhead audit 2026-12-08 (DCS Control, item 2): the submission trace's switch (0093) is looked at by the live ini
+watcher (0066), not by the application's thread. update_submission_trace_switch read ofxr_bridge.ini
+(GetPrivateProfileIntW) and checked the flag file ofxr_submission_trace.flag (std::filesystem::exists) on the
+application's xrEndFrame thread every 2 s, 50-200 us each time. The watcher now makes that look on its own thread, on
+every poll (250 ms), whether or not the ini changed (the flag file is not the ini), and publishes it as an atomic
+(xrfg::embedded::live_submission_trace: -1 none, 0 off, 1 on), as 0095/0145/0146 do for their keys. The application's
+thread takes the atomic (submission_trace_wanted). Only while no watcher has looked yet (none made, or its first read
+failed) it looks itself, as it always did.
+Exact: the same key and file, the same 2 s schedule on the application's thread, the same trace file, the same lines
+(slow_step result=40 on/off). Differences: a switch is seen up to one watcher poll (250 ms) later; the work moved off the
+frame thread. Private exports OFXR_LiveSubmissionTraceV1 and OFXR_SubmissionTraceWantedV1 (tests).
+Test (layer_manual_disarm_tests, live-ini): before any session (no watcher) the switch reads the file itself (bit 1) and
+follows the ini key and the flag file; with the session's watcher the switch reads off, on with dev_submission_trace=1,
+off again, on with the flag file next to the layer, off again, always from the watcher (bit 1 clear).
+
+diff --git a/include/xrfg/embedded_control.hpp b/include/xrfg/embedded_control.hpp
+index 0461811..ef899a6 100644
+--- a/include/xrfg/embedded_control.hpp
++++ b/include/xrfg/embedded_control.hpp
+@@ -86,6 +86,14 @@ LiveAdoption adopt_live(const LiveFlow& flow, bool first = false);
+ // an earlier swapchain of the frame paired.
+ [[nodiscard]] int live_busy_wait_us() noexcept;
+ 
++// DCS Control (0216): whether the submission trace (0093) is switched on, as
++// the live watcher last looked: `[ofxr] dev_submission_trace` non-zero (read as
++// GetPrivateProfileIntW reads it) or a file ofxr_submission_trace.flag next to
++// the layer, 1 on and 0 off; -1 before any read. The watcher looks on every
++// poll (250 ms, on its own thread), so trace_runtime_submission reads an atomic
++// instead of the ini and the file system on the application's thread.
++[[nodiscard]] int live_submission_trace() noexcept;
++
+ // DCS Control (0099): `[ofxr] foveated_single_layer` as the live watcher last
+ // read it (1 also when the key is missing, 0 when it is 0); -1 before any
+ // read. Each session's presenter follows it from its next fresh submission.
+diff --git a/src/common/embedded_control.cpp b/src/common/embedded_control.cpp
+index 5422a28..ffd082d 100644
+--- a/src/common/embedded_control.cpp
++++ b/src/common/embedded_control.cpp
+@@ -162,6 +162,7 @@ constexpr std::size_t kDiagVramIndex = diag_vram_index();
+ static_assert(kDiagVramIndex < implicit_layer::kOfxrStartOnlyKeys.size(), "diag_vram is in kOfxrStartOnlyKeys");
+ std::atomic<int> g_live_diag_vram{-1};
+ std::atomic<int> g_live_busy_wait_us{-1}; // DCS Control (0145)
++std::atomic<int> g_live_submission_trace{-1}; // DCS Control (0216)
+ // DCS Control (0099): foveated_single_layer, the last of kOfxrStartOnlyKeys.
+ constexpr std::size_t kFoveatedSingleLayerIndex = implicit_layer::kOfxrStartOnlyKeys.size() - 1;
+ static_assert(implicit_layer::kOfxrStartOnlyKeys[kFoveatedSingleLayerIndex][0] == L'f' &&
+@@ -173,6 +174,7 @@ std::atomic<int> g_live_foveated_single_layer{-1};
+ 
+ int live_diag_vram() noexcept { return g_live_diag_vram.load(std::memory_order_acquire); }
+ int live_busy_wait_us() noexcept { return g_live_busy_wait_us.load(std::memory_order_acquire); } // 0145
++int live_submission_trace() noexcept { return g_live_submission_trace.load(std::memory_order_acquire); } // 0216
+ int live_foveated_single_layer() noexcept { return g_live_foveated_single_layer.load(std::memory_order_acquire); }
+ 
+ // DCS Control (0149): the overlay's ini values as the newest watcher read them;
+@@ -301,7 +303,23 @@ struct LiveIniWatcher::Impl {
+         multiplier_published = true;
+     }
+ 
++    // DCS Control (0216): the submission trace's switch (the ini key or the
++    // flag file next to the layer), looked at on every poll, whether or not the
++    // ini changed (the flag file is not the ini), as the render thread looked
++    // at it every two seconds before.
++    void publish_submission_trace() noexcept {
++        try {
++            std::error_code error;
++            const bool wanted =
++                GetPrivateProfileIntW(L"ofxr", L"dev_submission_trace", 0, ini.c_str()) != 0 ||
++                std::filesystem::exists(directory / L"ofxr_submission_trace.flag", error);
++            g_live_submission_trace.store(wanted ? 1 : 0, std::memory_order_release);
++        } catch (...) {
++        }
++    }
++
+     void poll(bool first) noexcept {
++        publish_submission_trace(); // DCS Control (0216)
+         try {
+             WIN32_FILE_ATTRIBUTE_DATA data{};
+             if (!GetFileAttributesExW(ini.c_str(), GetFileExInfoStandard, &data)) {
+@@ -477,6 +495,12 @@ extern "C" __declspec(dllexport) int OFXR_LiveDiagVramV1() noexcept {
+     return xrfg::embedded::live_diag_vram();
+ }
+ 
++// DCS Control (0216): private, for the live-ini test: the submission trace's
++// switch as the live watcher last published it: -1 none, 0 off, 1 on.
++extern "C" __declspec(dllexport) int OFXR_LiveSubmissionTraceV1() noexcept {
++    return xrfg::embedded::live_submission_trace();
++}
++
+ // DCS Control (0157): private, for the live-ini test: the frame multiplier's
+ // reading as the live watcher last published it: -1 none, else found (bit 0),
+ // triple_frame_gen (bit 1), adaptive_frame_gen (bit 2).
+diff --git a/src/layer/openxr_layer.cpp b/src/layer/openxr_layer.cpp
+index 16ab717..83a2601 100644
+--- a/src/layer/openxr_layer.cpp
++++ b/src/layer/openxr_layer.cpp
+@@ -3219,7 +3219,8 @@ void log_runtime_end_frame_images(
+ // array slice, the rectangle, the FOV and the orientation.
+ // On with `[ofxr] dev_submission_trace=1` in ofxr_bridge.ini or a file
+ // ofxr_submission_trace.flag next to the layer; both are looked at every
+-// two seconds on the application's thread, so it can be switched during a
++// two seconds (0216: by the live ini watcher's thread, every 250 ms; the
++// application's thread takes its reading), so it can be switched during a
+ // flight, and every switch writes a line. The file, ofxr_submission_trace.txt
+ // next to the layer, is a ring: a header line, then kSubmissionTraceRecords
+ // lines of kSubmissionTraceLine bytes, line `seq % records` overwritten; the
+@@ -3265,7 +3266,31 @@ void write_submission_trace_header(SubmissionTrace& trace, const char* note) noe
+     std::fwrite(header, 1, sizeof(header), trace.file);
+ }
+ 
+-// The switch, read on the application's thread (`may_check`).
++// DCS Control (0216): the switch as the live watcher last looked (its own
++// thread, every 250 ms: embedded::live_submission_trace); no file IO on the
++// application's thread. Only while no watcher has looked yet (none made, its
++// first read failed) it looks itself, as it always did. `self_read` (optional)
++// tells which.
++[[nodiscard]] bool submission_trace_wanted(
++    const std::filesystem::path& directory, bool* self_read = nullptr) noexcept {
++    const int live = xrfg::embedded::live_submission_trace();
++    if (self_read != nullptr) {
++        *self_read = live < 0;
++    }
++    if (live >= 0) {
++        return live != 0;
++    }
++    try {
++        const auto ini = directory / L"ofxr_bridge.ini";
++        std::error_code error;
++        return GetPrivateProfileIntW(L"ofxr", L"dev_submission_trace", 0, ini.c_str()) != 0 ||
++            std::filesystem::exists(directory / L"ofxr_submission_trace.flag", error);
++    } catch (...) {
++        return false;
++    }
++}
++
++// The switch, taken on the application's thread (`may_check`).
+ void update_submission_trace_switch(SubmissionTrace& trace) noexcept {
+     try {
+         if (trace.directory.empty()) {
+@@ -3274,11 +3299,7 @@ void update_submission_trace_switch(SubmissionTrace& trace) noexcept {
+         if (trace.directory.empty()) {
+             return;
+         }
+-        const auto ini = trace.directory / L"ofxr_bridge.ini";
+-        std::error_code error;
+-        const bool wanted =
+-            GetPrivateProfileIntW(L"ofxr", L"dev_submission_trace", 0, ini.c_str()) != 0 ||
+-            std::filesystem::exists(trace.directory / L"ofxr_submission_trace.flag", error);
++        const bool wanted = submission_trace_wanted(trace.directory);
+         if (wanted && trace.file == nullptr) {
+             const auto path = trace.directory / L"ofxr_submission_trace.txt";
+             trace.file = _wfsopen(path.c_str(), L"wb", _SH_DENYNO); // readable during the flight
+@@ -23192,6 +23213,15 @@ XRAPI_ATTR XrResult XRAPI_CALL layer_end_frame(
+ 
+ }  // namespace
+ 
++// DCS Control (0216): private, for the live-ini test: the submission trace's
++// switch as trace_runtime_submission takes it: bit 0 on, bit 1 when it looked
++// at the ini and the flag file itself (no watcher reading yet).
++extern "C" __declspec(dllexport) int OFXR_SubmissionTraceWantedV1() noexcept {
++    bool self_read = false;
++    const bool wanted = submission_trace_wanted(current_layer_directory(), &self_read);
++    return (wanted ? 1 : 0) | (self_read ? 2 : 0);
++}
++
+ // DCS Control (0157): private, for the live-ini test: one read of the frame
+ // multiplier's poll (frame_multiplier_poll_values, as
+ // apply_live_frame_multiplier makes it): found (bit 0), triple_frame_gen
+diff --git a/tests/layer_manual_disarm_tests.cpp b/tests/layer_manual_disarm_tests.cpp
+index 4863f18..8bde040 100644
+--- a/tests/layer_manual_disarm_tests.cpp
++++ b/tests/layer_manual_disarm_tests.cpp
+@@ -124,6 +124,24 @@ int main(int argc, char** argv) {
+             require(poll() == (1 | 2 | 4 | 8), "multiplier poll: no watcher, the file's values (0157)");
+             { std::ofstream(root / L"ofxr_bridge.ini", std::ios::binary | std::ios::trunc) << start_ini; }
+             require(poll() == (1 | 8), "multiplier poll: no watcher, the start file (0157)");
++            // DCS Control (0216): the same before any watcher: the submission
++            // trace's switch is looked at in the file (bit 1), off here; on
++            // with the ini key, and on with the flag file.
++            using TraceWanted = int (*)();
++            const auto trace_wanted =
++                reinterpret_cast<TraceWanted>(GetProcAddress(module, "OFXR_SubmissionTraceWantedV1"));
++            require(trace_wanted != nullptr, "submission trace switch export (0216)");
++            require(trace_wanted() == 2, "trace switch: no watcher, the file says off (0216)");
++            {
++                std::ofstream(root / L"ofxr_bridge.ini", std::ios::binary | std::ios::trunc)
++                    << "[ofxr]\ndev_submission_trace=1\n";
++            }
++            require(trace_wanted() == 3, "trace switch: no watcher, the ini key says on (0216)");
++            { std::ofstream(root / L"ofxr_bridge.ini", std::ios::binary | std::ios::trunc) << start_ini; }
++            { std::ofstream(root / L"ofxr_submission_trace.flag", std::ios::binary | std::ios::trunc) << "x"; }
++            require(trace_wanted() == 3, "trace switch: no watcher, the flag file says on (0216)");
++            require(DeleteFileW((root / L"ofxr_submission_trace.flag").c_str()) != FALSE, "remove the trace flag");
++            require(trace_wanted() == 2, "trace switch: no watcher, flag removed (0216)");
+         }
+         const auto negotiate = reinterpret_cast<PFN_xrNegotiateLoaderApiLayerInterface>(
+             GetProcAddress(module, "xrNegotiateLoaderApiLayerInterface"));
+@@ -363,6 +381,35 @@ int main(int argc, char** argv) {
+                 replace(live_ini_written);
+                 require(reads(1), "live ini: the file back, the reading back (0157)");
+                 require(multiplier_poll() == 1, "live ini: the poll back on the watcher's reading (0157)");
++                // DCS Control (0216): the submission trace's switch is the
++                // watcher's too: off with this file, on with the ini key,
++                // back off, on with the flag file next to the layer, back
++                // off; the application's thread takes each from the
++                // watcher (bit 1 clear), not from the file system.
++                using LiveTrace = int (*)();
++                const auto live_trace =
++                    reinterpret_cast<LiveTrace>(GetProcAddress(module, "OFXR_LiveSubmissionTraceV1"));
++                const auto trace_wanted =
++                    reinterpret_cast<LiveTrace>(GetProcAddress(module, "OFXR_SubmissionTraceWantedV1"));
++                require(live_trace != nullptr && trace_wanted != nullptr, "trace switch exports (0216)");
++                const auto trace_reads = [&](int expected) {
++                    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(3);
++                    while (live_trace() != expected && std::chrono::steady_clock::now() < until) {
++                        Sleep(20);
++                    }
++                    return live_trace() == expected && trace_wanted() == expected;
++                };
++                require(trace_reads(0), "live ini: the trace switch reads off, from the watcher (0216)");
++                std::string with_trace = live_ini_written;
++                with_trace.insert(with_trace.find("[ofxr]\n") + 7, "dev_submission_trace=1\n");
++                replace(with_trace);
++                require(trace_reads(1), "live ini: dev_submission_trace=1 reads on (0216)");
++                replace(live_ini_written);
++                require(trace_reads(0), "live ini: the key gone, off again (0216)");
++                { std::ofstream(root / L"ofxr_submission_trace.flag", std::ios::binary | std::ios::trunc) << "x"; }
++                require(trace_reads(1), "live ini: the flag file reads on, ini unchanged (0216)");
++                require(DeleteFileW((root / L"ofxr_submission_trace.flag").c_str()) != FALSE, "remove the trace flag");
++                require(trace_reads(0), "live ini: the flag file gone, off again (0216)");
+             }
+             // DCS Control (0123): the live contract DCS Control looks for.
+             const auto* contract = reinterpret_cast<const char*>(GetProcAddress(module, "OFXR_LiveFgContract"));

@@ -162,6 +162,7 @@ void verify_dcs_transport_exposure(CheekyRuntimeCommandFn command, std::uint64_t
         unsigned count{};
         for (unsigned attempt = 0; attempt < 80U && count == 0U; ++attempt) {
             if (attempt) Sleep(25);
+            dcs_flush_trace_log(); // the runtime's ring first (audit 2026-12-08, item 4)
             std::ifstream log(log_path);
             for (std::string line; std::getline(log, line);) count += line.find(text) != std::string::npos ? 1U : 0U;
         }

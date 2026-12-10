@@ -46,8 +46,7 @@ double dcs_quad_age_ms(std::uint64_t now, std::uint64_t then, std::uint64_t freq
 bool dcs_quad_focus_processing_allowed(DlssViewId view_id, IUnknown* output,
     unsigned x, unsigned y, unsigned width, unsigned height, bool& reset_original) noexcept {
     reset_original = false;
-    wchar_t enabled[2]{};
-    if (GetEnvironmentVariableW(L"DCSVR_QUAD_FOCUS", enabled, 2) != 1 || enabled[0] != L'1') return true;
+    if (!cheeky::dcsvr::dcs_quad_focus_env()) return true; // read once per process (dcs_quad_focus_env.hpp)
     // Eye identity is only unnecessary when neither SR foveation nor an eye-dependent NR region runs. A fixed NR
     // region centred in each focus view (DLSS 5 area: no SR crop, no gaze or auto-aligned centre, no mirrored
     // offset) is identical for both eyes, exactly like whole-view NR.
