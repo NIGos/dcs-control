@@ -436,7 +436,12 @@ void Build(Scene& s, int count, const int64_t* handles, int props8, int transp, 
 #include "lrp_clone_test.h"  // lrp S1: the L/R vertex-shader clone at bind time (canonical b13, cache, per-frame b13; WARP)
 #include "lrp_cull_test.h"  // lr pairing S5: one collect for the pair (union L+R, null right view, chain widening on WARP)
 #include "lrp_guard_test.h"  // lr periphery pairing S8: fallbacks, kill switch, self-test (QV_LRPG_ONLY=1; QV_LRP_HW=1: the GPU)
+<<<<<<< HEAD
 #include "lrp_passes_test.h"  // lrp S6: pass coverage (identity, keys, plan, roles; WARP replay of a recorded pass; QV_LRPP_ONLY=1, QV_LRPP_HW=1 the GPU)
+||||||| 4bd3300a
+=======
+#include "lrp_ps_test.h"  // lrp S7: the pixel-shader side (VS right copies + PS view select; QV_LRPS_ONLY=1, QV_LRPS_HW=1 the GPU)
+>>>>>>> lrp/s7-ps
 #if DCSQV_DEV_RESEARCH
 #include "per_eye_live_test.h"  // per-eye pass stage 2: the live captures' pure parts (per_eye_live.h)
 #include "lr_periphery_test.h"  // [Views] LrPeriphery: the left+right periphery one-pass ceiling (strip culling, live key)
@@ -630,11 +635,20 @@ int main() {
     PrintSummary();
     return g_fail ? 1 : 0;
   }
+<<<<<<< HEAD
   if (getenv("QV_LRPP_ONLY")) {  // lrp S6 only: pass coverage (QV_LRPP_HW=1: the replay on the GPU too)
     lrpptest::Run();
     PrintSummary();
     return g_fail ? 1 : 0;
   }
+||||||| 4bd3300a
+=======
+  if (getenv("QV_LRPS_ONLY")) {  // lrp S7 only (QV_LRPS_HW=1: the GPU under single-pass stereo; QV_LRPS_CENSUS: the census)
+    lrpstest::Run(getenv("QV_LRPS_HW") != nullptr);
+    PrintSummary();
+    return g_fail ? 1 : 0;
+  }
+>>>>>>> lrp/s7-ps
   if (getenv("QV_LRPCULL_ONLY")) {  // only the lr pairing S5 culling tests (lrp_cull_test.h)
     lrpcultest::Run();
     PrintSummary();
@@ -2417,6 +2431,7 @@ int main() {
   lrpgtest::Run(getenv("QV_LRP_HW") != nullptr);  // lr periphery pairing S8: the guard (pure, WARP; the GPU with QV_LRP_HW=1)
   peptest::Run();   // per-eye pass stage 0: exact focus rows, the vertex-shader clone against stock on WARP, the census
   lrpctest::Run();  // lrp S1: the L/R vertex-shader clone at bind time (canonical b13, cache, per-frame b13)
+  lrpstest::Run(getenv("QV_LRPS_HW") != nullptr);  // lrp S7: VS right copies + PS view select (WARP; the GPU with QV_LRPS_HW=1)
   lrpcultest::Run();  // lr pairing S5: one collect for the pair (union L+R, null right view, chain widening on WARP)
   lrpptest::Run();  // lrp S6: pass coverage (identity, keys, plan, roles; WARP replay of a recorded pass)
 #if DCSQV_DEV_RESEARCH

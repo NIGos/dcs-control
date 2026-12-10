@@ -10,6 +10,8 @@
 //                        jitter step in pixels, periphery against focus. Pass: table hits >= 99 % and (1) = 100 %.
 //                        Also (5), for the pixel-shader clone's lists: which rows of the pixel stage's b7 / b10
 //                        (first 4096 B, as bound at the pass end) differ between the two views ("pep C5 ps rows:").
+//                        And (6), for the lr periphery lever (src/lrp_ps.h): the same for the LEFT against the RIGHT
+//                        periphery's main pass, plus the TerrainContext ("pep C5 lr rows:", b7 / b10 / b11).
 //   [Suite] PerEyeC4=N   N s. The item vector of every G-buffer pass execution (gb_batch.h's gbpass) is classed by
 //                        the items' vtables before the pass runs: terrain family (the merged families' carrier) or
 //                        not. Per focus main pass: pep::ClassifyOrder. Pass: first or last in >= 95 % of the passes.
@@ -384,6 +386,48 @@ inline std::string PsRowsLine(const PsRowsAcc& a, int slot) {
     }
   if (!a.pairs[slot]) return s + " not captured (no buffer at the slot, or no pair)";
   return n ? s + " (row:component mask)" : s + " none";
+}
+// The LEFT against the RIGHT periphery's main pass of one frame (lr periphery lever, stream S7: the row lists of the
+// pixel-shader clone, src/lrp_ps.h): the pixel stage's b7 / b10 as above and the TerrainContext (b11). One line per
+// buffer, "pep C5 lr rows: b<slot>, first <n> B, <pairs> left/right pairs (<m> of different sizes): per-view rows
+// <row>:<mask hex> ..." (readout_lrprow.py reads them).
+struct LrRowsAcc {
+  PsRowsAcc ps;
+  uint64_t tcPairs = 0;
+  uint8_t tcComps[pep::kTcBytes / 16] = {};
+};
+inline void LrTcAdd(LrRowsAcc& a, const uint8_t* l, const uint8_t* r) {
+  ++a.tcPairs;
+  for (int row = 0; row < pep::kTcBytes / 16; ++row)
+    for (int k = 0; k < 4; ++k)
+      if (memcmp(l + 16 * row + 4 * k, r + 16 * row + 4 * k, 4) != 0) a.tcComps[row] |= static_cast<uint8_t>(1u << k);
+}
+inline std::vector<std::string> LrRowsLines(const LrRowsAcc& a) {
+  std::vector<std::string> out;
+  char b[200];
+  for (int j = 0; j <= kCbSlots; ++j) {
+    const bool tc = j == kCbSlots;
+    const uint64_t pairs = tc ? a.tcPairs : a.ps.pairs[j];
+    snprintf(b, sizeof(b), "pep C5 lr rows: b%u, first %u B, %llu left/right pairs (%llu of different sizes): per-view rows",
+             tc ? 11u : kCbSlot[j], tc ? static_cast<unsigned>(pep::kTcBytes) : a.ps.bytes[j], static_cast<unsigned long long>(pairs),
+             static_cast<unsigned long long>(tc ? 0 : a.ps.sizeMismatch[j]));
+    std::string s = b;
+    int n = 0;
+    const int rows = tc ? pep::kTcBytes / 16 : kCbMax / 16;
+    for (int r = 0; r < rows; ++r) {
+      const uint8_t m = tc ? a.tcComps[r] : a.ps.comps[j][r];
+      if (!m) continue;
+      snprintf(b, sizeof(b), " %d:%x", r, m);
+      s += b;
+      ++n;
+    }
+    if (!pairs)
+      s += " not captured (no buffer at the slot, or no left/right pair)";
+    else
+      s += n ? " (row:component mask)" : " none";
+    out.push_back(s);
+  }
+  return out;
 }
 
 struct C4Acc {
@@ -1070,6 +1114,23 @@ void PsRowsOfFrame(PsRowsAcc& a, const FrameRec& f, const Resolved& r, const std
     }
   }
 }
+// The left and the right periphery main pass of a frame (LrRowsLines).
+void LrRowsOfFrame(LrRowsAcc& a, const FrameRec& f, const Resolved& r, const std::vector<CbSnap>& cbs) {
+  if (r.mainP[0] < 0 || r.mainP[1] < 0) return;
+  const GbRec& gl = f.gb[r.mainP[0]];
+  const GbRec& gr = f.gb[r.mainP[1]];
+  if (gl.tcOk && gr.tcOk) LrTcAdd(a, gl.tc, gr.tc);
+  for (int j = 0; j < kCbSlots; ++j) {
+    const CbSnap* p = nullptr;
+    const CbSnap* q = nullptr;
+    for (const CbSnap& c : cbs) {
+      if (c.frame != f.frame || c.slot != j) continue;
+      if (c.ord == gl.ord) p = &c;
+      if (c.ord == gr.ord) q = &c;
+    }
+    if (p && q) PsRowsAdd(a.ps, j, p->data, p->bytes, q->data, q->bytes);
+  }
+}
 bool Steady(std::atomic<uint64_t>& frames) {
   int run = 0;
   for (int t = 0; t < 30 && run < kSteadySec && !g_benchAbort; ++t) {
@@ -1147,6 +1208,7 @@ void CapturePhase(const Keys& k) {
   Diag dg;
   bool diagDone = false;
   PsRowsAcc pr;
+  LrRowsAcc lr;
   std::vector<CbSnap> cbs;
   g_psRows = k.c5 > 0;
   if (!StartCapture(k.c4 > 0)) {
@@ -1167,6 +1229,7 @@ void CapturePhase(const Keys& k) {
       DiagAdd(dg, f, r);
       if (k.c5 > 0) C5Add(a5, f, r);
       if (k.c5 > 0) PsRowsOfFrame(pr, f, r, cbs);
+      if (k.c5 > 0) LrRowsOfFrame(lr, f, r, cbs);
       if (k.c4 > 0) C4Add(a4, f, r);
     }
     if (!diagDone && GetTickCount64() - t0 >= 3000) {  // once: what the capture sees, and the cause when it sees nothing
@@ -1184,6 +1247,7 @@ void CapturePhase(const Keys& k) {
   if (k.c5 > 0) {
     for (const std::string& s : a5.samples) Log("pep C5 sample: %s", s.c_str());
     for (int j = 0; j < kCbSlots; ++j) Log("%s", PsRowsLine(pr, j).c_str());
+    for (const std::string& s : LrRowsLines(lr)) Log("%s", s.c_str());
   }
   if (k.c4 > 0 && g_haveWalk) {
     std::vector<int> order;
