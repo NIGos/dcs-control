@@ -600,6 +600,7 @@ void LoadConfig(bool initial) {
   c.profileSeconds = GetPrivateProfileIntW(L"Profile", L"Seconds", c.profileSeconds, ini.c_str());
   c.profileThreads = GetPrivateProfileIntW(L"Profile", L"Threads", c.profileThreads, ini.c_str());
   c.profilePeriodMs = GetPrivateProfileIntW(L"Profile", L"PeriodMs", c.profilePeriodMs, ini.c_str());
+  c.profilePayload = GetPrivateProfileIntW(L"Profile", L"Payload", 0, ini.c_str()) != 0;
   {
     auto clampInt = [&](const wchar_t* sec, const wchar_t* key, int def, int lo, int hi) {
       const int v = static_cast<int>(GetPrivateProfileIntW(sec, key, def, ini.c_str()));

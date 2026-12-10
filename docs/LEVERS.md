@@ -216,8 +216,8 @@ in-flight kill switch.
 | Frame contract | [Contract] Enable, LogSec, LuaCrossCheck | 0 | Frame contract taps and shared block (OFXR `frame_contract` reads it). | own resolver (World.dll export) + Lua | yes | - | diagnostic |
 | A/B benchmark and test suite | [Bench] Blocks, BlockSec, SettleSec, AutoStartSec, ThreadsB; [Suite] Quick, BenchEngine, BenchMicro, Label, SelfTest, Profile, MotionCounters, BenchCull, BenchTimer, BenchPartition, BenchIsolation, BenchThreads, BenchTimerRes, BenchFilter, BenchShadow, BenchAllocSlabs, BenchCostWeights, BenchCbUpload, BenchPacer, BenchFrameHeap, BenchShadowInst, BenchBigPages, BenchShadowTex, BenchTexTable, BenchGBufferInst, BenchParallelUpload, BenchShadowPlanAsync, BenchDirectUpload, BenchShadowRecorder, BenchGBufferRecorder, BenchPassFlush, BenchPassFlushMask, BenchSrvTailTrim, BenchSplitFilter, BenchTexDedupe, BenchCbSkip, BenchTriPlain, BenchPrefetch | 24 blocks of 5 s; quick 1, engine 1 | Ctrl+Alt+F11 or `run_suite.flag`: optimizations OFF against ON in blocks, `report_*.txt` and `bench_*.csv`. | per lever | yes | - | shipped (on demand) |
 | Frame-block A/B | [Bench] FrameAb, FrameAbLever, FrameAbMask, FrameAbFrames, FrameAbGuard, FrameAbPassMs, FrameAbLogSec, PassMs | 0 | Alternates one lever every N frames. | independent | yes | [A/A PASS x2 2026-12-07](MEASUREMENTS.md#frame-a-b-tool) | diagnostic |
-| Profiler | [Profile] Seconds, Threads, PeriodMs; [Suite] Profile | 20 s | In-process sampling profiler. | independent (.pdata) | yes | - | diagnostic |
-| Render-thread probes | [RtMeasure] LightDiag, EmptyOracle, EmptyOracleEvery, EmptyOracleDump, EmptyIndirect, EmptyIndirectEvery, TerrainRt, LogSec, Block | 0 | Read-only render-thread measurements. | EmptyOracle and TerrainRt fixed; the rest d3d11 | conditional | - | diagnostic |
+| Profiler | [Profile] Seconds, Threads, PeriodMs, Payload; [Suite] Profile | 20 s; Payload 0 | In-process sampling profiler. Payload=1 also lists every function of the engine module per profiled thread, exclusive and inclusive % (r12, from `diag/rt-measure`). | independent (.pdata) | yes | - | diagnostic |
+| Render-thread probes | [RtMeasure] LightDiag, EmptyOracle, EmptyOracleEvery, EmptyOracleDump, EmptyIndirect, EmptyIndirectEvery, TerrainRt, LogSec, Block | 0 | Read-only render-thread measurements. LightDiag also prints per-refusal ULP / size buckets ("cascade light hist") and frame-to-frame light steps with the seconds between them ("cascade light steps") (r12, from `diag/rt-measure`). | EmptyOracle and TerrainRt fixed; the rest d3d11 | conditional | - | diagnostic |
 | Suite counters on fixed addresses | [Suite] JoinTailCount, Terrain, ForwardRecCount, ForwardSplit, FxApplyCount, DirectUploadCount, DirectUploadVerify, MotionProfile | 0 | Measure-only counters at recorded RVAs (checked by RTTI or code hash). | fixed | conditional | [JoinTailCount NOT RESOLVED 2026-12-10; ForwardSplit did not start 2026-12-03](MEASUREMENTS.md#w-19-culling-join-tail-r15-f3) | diagnostic |
 | Suite counters on the manifest or D3D11 | [Suite] ShadowRecCount, GBufferRecCount, SrvSpanCount, GpuPassTiming, GpuPassStats, GapAttrib, GapAttribCalEvery, GapAttribDump, FrameStartGap, FrameStartGapSec, YawProfile, YawProfileStep, RotationProfile, RotationDegPerSec, RotationSeconds, VramCount, VramCountSec, VramCountCreates, GBufferTexCount, PeriphCensus, GeoOnlyProbe, PerEyePassCensus, PassTimelineSec | 0 | Measure-only counters and censuses. | manifest or d3d11 | yes | - | diagnostic |
 | Gap ablation | [GapDev] Enable | 0 | Draw-class ablation by `gap_plan.txt`. | d3d11 | yes | - | dev-only |
@@ -464,7 +464,7 @@ Removed features whose keys a reader still recognises and ignores. Nothing here 
 
 ## Not in the integration branch
 
-Levers that exist only on branches not merged into `r11/integ`. Details and what to do with each: [PARKED.md](PARKED.md).
+Levers that exist only on branches not merged into `r11/integ` / `r12/integ`. Details and what to do with each: [PARKED.md](PARKED.md).
 
 | Lever | Keys | Branch | State |
 |---|---|---|---|
@@ -475,6 +475,6 @@ Levers that exist only on branches not merged into `r11/integ`. Details and what
 | Sharp composition | [ofxr] sharp_composition; profile field frameGenSharpComposition | `exp/sharp-composition` | [Rig PASS twice; waits for the pilot's blind test.](MEASUREMENTS.md#sharper-fg-composition-catmull-rom-two-band) |
 | Terrain shadow recorder | [TerrainRec] Observe, Replay, Verify; [TerrainCensus] | `claude/perf-terrain-recorder-696cbf` | [Reopened (weak NO-GO); needs a 2.9.33 port.](MEASUREMENTS.md#w-3-terrain-shadow-recorder-trec) |
 | Left/right periphery pairing | [Views] LrPeriphery | `lrp/integ` | [Pairing NO-GO after S9; objects-only ceiling never flown.](MEASUREMENTS.md#left-right-periphery-in-one-pass-real-pairing) |
-| Render-thread measure v2 | [RtMeasure] QuadtreeWalk, LightDiag ULP buckets; [Profile] Payload | `diag/rt-measure` | QuadtreeWalk must never be merged (zone-check rule). |
+| Render-thread measure v2: quadtree walk | [RtMeasure] QuadtreeWalk v2 | `diag/rt-measure` | Never merged (zone-check rule: it times the terrain visitor). r11 removed v1 too. Profile Payload and the LightDiag buckets of the same commit are in r12/integ (rows above). |
 | Edge repair flat mode | [DLSS] EdgeRepairFlatMode | `dlss/day-artifact` | Discarded: no live gain, two textures per view. |
 | DLSS history fix | [DLSS] HistoryFix | `exp/dlss-exposure` | Offline verdict: not worth shipping. |

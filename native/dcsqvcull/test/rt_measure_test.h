@@ -236,12 +236,59 @@ void LightTests() {
   Check(line.rfind("cascade light diag 10.0 s block=4 CascadeShadowPass2: light-moved refusals=1 | rotation changed=1", 0) == 0,
         "light diag: the line's words (the parser reads them)");
 
+  // v2 histograms: ULP distance, buckets per refusal, the line's words
+  {
+    const float one = 1.0f, up = std::nextafter(1.0f, 2.0f), up3 = std::nextafter(std::nextafter(up, 2.0f), 2.0f);
+    Check(UlpDist(one, one) == 0 && UlpDist(one, up) == 1 && UlpDist(up, one) == 1 && UlpDist(one, up3) == 3 &&
+              UlpDist(0.0f, -0.0f) == 0 && UlpDist(-std::numeric_limits<float>::denorm_min(), std::numeric_limits<float>::denorm_min()) == 2,
+          "light hist: ULP distance (1, 3, signed zero, across zero)");
+    float W[16];
+    memcpy(W, V0, sizeof(W));
+    W[5] = up;  // 1 ULP on a rotation element (V0[5] = 1)
+    LightDiagStats h;
+    h.Add(CompareLight(V0, W, a0, a0));  // 1 ULP, ~1.19e-7
+    W[5] = 1.0f + 3.4e-4f;
+    h.Add(CompareLight(V0, W, a0, a0));  // a sun step
+    W[5] = 1.0f;
+    W[12] = 2.0f;
+    h.Add(CompareLight(V0, W, a0, a0));  // translation only, 2 m
+    Check(h.rotUlp[0] == 1 && h.rotUlp[1] == 1 && h.rotUlp[6] == 1 && h.rotAbs[0] == 1 && h.rotAbs[1] == 1 &&
+              h.rotAbs[5] == 1 && h.trAbs[0] == 2 && h.trAbs[7] == 1 && h.trUlp[7] == 1,
+          "light hist: buckets of a 1-ULP jitter, a 3.4e-4 step and a 2 m translation");
+    const std::string hl = LightHistLine(3, h, 10.0, 5);
+    Check(hl.rfind("cascade light hist 10.0 s block=5 CascadeShadowPass3: refusals=3 | rot_ulp 0:1 1:1 2:0", 0) == 0 &&
+              hl.find("| rot_abs 0:1 <=2e-7:1 ") != std::string::npos && hl.find("| trans_abs_m 0:2 ") != std::string::npos,
+          "light hist: the line's words (the parser reads them)");
+    // steps: 1-ULP jitter every frame at 45 fps, a 3.4e-4 step every 6.9 s, 30 s
+    LightSteps st;
+    const int64_t hz = 1000000;
+    float X[16];
+    memcpy(X, V0, sizeof(X));
+    int nSteps = 0;
+    for (int fr = 0; fr <= 45 * 30; ++fr) {
+      const int64_t q = int64_t(fr) * hz / 45;
+      X[0] = (fr & 1) ? std::nextafter(X[0], 2.0f) : std::nextafter(X[0], -2.0f);
+      if (fr && fr % int(6.9 * 45) == 0) X[5] += 3.4e-4f, ++nSteps;
+      st.Add(X, q, hz);
+    }
+    const std::string sl = LightStepLine(2, st, 30.0, 6);
+    Check(st.parses == 45 * 30 + 1 && st.changed == 45 * 30 && st.steps == static_cast<uint64_t>(nSteps) &&
+              st.ivN == st.steps - 1 && st.iv[4] == st.ivN && st.f2fUlp[1] + st.f2fUlp[2] >= 45 * 30 - nSteps &&
+              sl.rfind("cascade light steps 30.0 s block=6 CascadeShadowPass2: parses=1351 ", 0) == 0 &&
+              sl.find("| interval_s n=") != std::string::npos,
+          "light steps: jitter every frame, a step every 6.9 s: steps counted, intervals in 6-7 s, the line's words");
+    st.ClearWindow();
+    Check(st.parses == 0 && st.steps == 0 && st.havePrev && st.lastStepQpc != 0,
+          "light steps: a new window keeps the previous view and the last step's time");
+  }
+
   // through the fake parse (cascade_cache_test.h, no GPU): two frames; the second sees a capture with another V
   const auto parseSave = g_parseOrig;
   const auto expectSave = g_expectVtbl;
   const bool onSave = g_on.load();
   const uint32_t maskSave = g_mask.load();
   const int64_t gapSave = g_gapQpc;
+  uint64_t stepParses = 0;
   auto run = [&](bool diag, bool rotate, Plan out[2], uint64_t* n, uint64_t* rot, uint64_t* tracks) {
     cctest::SetupFakes();
     cctest::ResetState();
@@ -254,6 +301,7 @@ void LightTests() {
     {
       std::lock_guard<std::mutex> lock(g_diagLock);
       for (auto& x : g_diag) x = LightDiagStats{};
+      for (auto& x : g_steps) x = LightSteps{};
     }
     g_lightDiag = diag;
     cctest::g_anchor = 10.0f;
@@ -277,6 +325,7 @@ void LightTests() {
     *n = g_diag[2].n + g_diag[3].n;
     *rot = g_diag[2].rot + g_diag[3].rot;
     *tracks = g_diag[2].tracksPlus + g_diag[3].tracksPlus;
+    if (diag) stepParses = g_steps[2].parses + g_steps[3].parses;
   };
   Plan off[2], on[2], rotP[2];
   uint64_t nOff = 0, rOff = 0, tOff = 0, nOn = 0, rOn = 0, tOn = 0, nR = 0, rR = 0, tR = 0;
@@ -294,6 +343,7 @@ void LightTests() {
   Check(nOff == 0 && samePlans, "light diag: off: nothing counted; on: the same plans (mode, proj, view, generation) as off");
   Check(nOn == 2 && rOn == 0 && tOn == 2, "light diag: on: 2 refusals, translation only, tracking the camera anchor");
   Check(nR == 2 && rR == 2, "light diag: a rotated light view: 2 refusals with the rotation changed");
+  Check(stepParses == 4, "light steps: every parse of the two far cascades seen (2 frames x 2), not only refusals");
   g_lightDiag = false;
   g_on = onSave;
   g_mask = maskSave;
@@ -360,7 +410,43 @@ void TerrainTests() {
   terrcount::g_passTag = -1;
 }
 
+// ---------------------------------------------------------------------------
+// [Profile] Payload: the full listing of our module's functions (pure part) and the module found by address
+// ---------------------------------------------------------------------------
+void ProfileListTests() {
+  struct C {
+    uint64_t excl = 0, incl = 0;
+  };
+  std::unordered_map<uint64_t, C> m;
+  const uint64_t self = 3, other = 1;
+  m[(self << 32) | 0x1000] = {2, 50};   // 0.2 % exclusive
+  m[(self << 32) | 0x2000] = {30, 40};  // 3 %
+  m[(self << 32) | 0x3000] = {0, 900};  // inclusive only (a hook above DCS's code)
+  m[(self << 32) | 0x4000] = {1, 1};    // 0.1 %: below any top list, still printed
+  m[(other << 32) | 0x5000] = {500, 500};
+  m[~0ull] = {7, 7};
+  auto sym = [](uint64_t k) {
+    char b[32];
+    snprintf(b, sizeof(b), "active_7.dll+0x%llx", (unsigned long long)(k & 0xffffffffu));
+    return std::string(b);
+  };
+  const std::vector<std::string> l = prof::PayloadLines(m, 1000, static_cast<int>(self), 33, 920, sym);
+  Check(l.size() == 5 &&
+            l[0] == " payload functions (all 4; exclusive% inclusive%): module exclusive 3.30% inclusive 92.00%" &&
+            l[1] == "    3.00%    4.00%  active_7.dll+0x2000" && l[2] == "    0.20%    5.00%  active_7.dll+0x1000" &&
+            l[3] == "    0.10%    0.10%  active_7.dll+0x4000" && l[4] == "    0.00%   90.00%  active_7.dll+0x3000",
+        "profile payload listing: every function of our module, by exclusive then inclusive, other modules left out");
+  prof::SnapshotModules();
+  const int sm = prof::SelfModule();
+  HMODULE mine = nullptr;
+  GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                     reinterpret_cast<LPCWSTR>(&prof::SelfModule), &mine);
+  Check(sm >= 0 && prof::g_modules[sm].base == reinterpret_cast<uintptr_t>(mine),
+        "profile payload listing: our module found by an address inside it (the payload runs as a renamed copy)");
+}
+
 void Run() {
+  ProfileListTests();
   OffTests();
   EmptyTests();
   LightTests();

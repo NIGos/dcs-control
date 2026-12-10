@@ -275,6 +275,7 @@ DWORD WINAPI SuiteThread(void*) {
     char label[64];
     snprintf(label, sizeof(label), "suite, optimisation %s, keep %.2f", g_enabled.load() ? "ON" : "OFF",
              EffectiveKeep());
+    prof::g_payloadAll = g_cfg.profilePayload;
     prof::Run(std::max(2, g_cfg.profileSeconds), std::max(1, g_cfg.profileThreads),
               std::max(1, g_cfg.profilePeriodMs), label);
     Chime(1000, 60);

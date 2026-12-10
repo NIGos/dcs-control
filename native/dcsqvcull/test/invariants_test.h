@@ -93,7 +93,7 @@ const NotParts kNotParts[] = {
      "govCadenceRenderPct govCadenceReachPct"},
     {"measurement, test or log only: acts while a suite, benchmark, probe or dump runs (dev ini), or only logs",
      "statsIntervalSec dumpViews benchBlocks benchBlockSec benchSettleSec benchAutoStartSec benchThreadsB "
-     "profileSeconds profileThreads profilePeriodMs suiteProfile suiteSelfTest suiteBenchPartition suiteBenchIsolation "
+     "profileSeconds profileThreads profilePeriodMs profilePayload suiteProfile suiteSelfTest suiteBenchPartition suiteBenchIsolation "
      "suiteBenchTimerRes diagnostics suiteBenchShadow suiteBenchAllocSlabs suiteBenchTexDedupe suiteBenchEngine "
      "motionSeconds suiteQuick suiteBenchTriPlain suiteBenchCbSkip suiteBenchMicro suiteBenchCostWeights suiteTerrain "
      "suiteBenchCbUpload suiteBenchPacer motionSweep motionProfile motionTaxi suiteBenchShadowTex suiteBenchTexTable "

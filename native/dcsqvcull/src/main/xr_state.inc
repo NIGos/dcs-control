@@ -3,6 +3,7 @@ DWORD WINAPI ProfileThread(void*) {
   snprintf(label, sizeof(label), "optimisation %s, keep %.2f", g_enabled.load() ? "ON" : "OFF",
            EffectiveKeep());
   Chime(1000, 60);
+  prof::g_payloadAll = g_cfg.profilePayload;
   prof::Run(std::max(2, g_cfg.profileSeconds), std::max(1, g_cfg.profileThreads),
             std::max(1, g_cfg.profilePeriodMs), label);
   Chime(1000, 60);

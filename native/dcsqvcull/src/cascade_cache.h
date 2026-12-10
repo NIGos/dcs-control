@@ -248,9 +248,19 @@ Mode Decide(const Tag& t, const In& in, const Params& p, Reason* why) {
 // (compare the rotation only, carry the window by the translation's change) is possible only when the rotation never
 // changes. Pure (unit-tested); the counters below are the parse thread's.
 // ---------------------------------------------------------------------------
+// Distance in units in the last place between two floats (0 = bitwise equal; +0 and -0 are 0 apart).
+inline uint32_t UlpDist(float a, float b) {
+  int32_t ia, ib;
+  memcpy(&ia, &a, 4);
+  memcpy(&ib, &b, 4);
+  const int64_t oa = ia < 0 ? int64_t(INT32_MIN) - ia : ia, ob = ib < 0 ? int64_t(INT32_MIN) - ib : ib;
+  const int64_t d = oa > ob ? oa - ob : ob - oa;
+  return d > int64_t(UINT32_MAX) ? UINT32_MAX : static_cast<uint32_t>(d);
+}
 struct LightDelta {
   bool rot = false, trans = false, col3 = false;
   double maxRot = 0, maxTrans = 0;  // largest |change| of a rotation element, of a translation element (m)
+  uint32_t maxRotUlp = 0, maxTransUlp = 0;  // the same in units in the last place
   double dt[3] = {}, pred[3] = {};  // translation change, anchor change through the capture's rotation
   double transLen = 0, anchorLen = 0;
   double residPlus = 0, residMinus = 0;  // |dt - pred|, |dt + pred|
@@ -262,9 +272,10 @@ inline LightDelta CompareLight(const float* Vold, const float* Vnew, const float
       const int i = r * 4 + c;
       if (memcmp(&Vold[i], &Vnew[i], 4) == 0) continue;
       const double v = std::fabs(double(Vnew[i]) - double(Vold[i]));
+      const uint32_t u = UlpDist(Vold[i], Vnew[i]);
       if (c == 3) d.col3 = true;
-      else if (r < 3) d.rot = true, d.maxRot = (std::max)(d.maxRot, v);
-      else d.trans = true, d.maxTrans = (std::max)(d.maxTrans, v);
+      else if (r < 3) d.rot = true, d.maxRot = (std::max)(d.maxRot, v), d.maxRotUlp = (std::max)(d.maxRotUlp, u);
+      else d.trans = true, d.maxTrans = (std::max)(d.maxTrans, v), d.maxTransUlp = (std::max)(d.maxTransUlp, u);
     }
   double da[3], pp = 0, pm = 0;
   for (int a = 0; a < 3; ++a) da[a] = double(aNew[a]) - double(aOld[a]);
@@ -288,12 +299,35 @@ inline int TracksCamera(const LightDelta& d) {
   if (d.residMinus <= tol) return -1;
   return 0;
 }
+// Histogram buckets (v2 2026-12-06, NOGO_AUDIT section 4a: the first round printed only the window's maximum, which
+// could not tell a 1-ULP jitter in every frame from a sun step every few seconds). Per refusal: the largest change of
+// the rotation and of the translation, in ULP and in absolute size.
+constexpr int kUlpB = 8, kRotAbsB = 7, kTrAbsB = 8;
+const char* const kUlpName[kUlpB] = {"0", "1", "2", "3-4", "5-16", "17-256", "257-65536", ">65536"};
+const char* const kRotAbsName[kRotAbsB] = {"0", "<=2e-7", "<=1e-6", "<=1e-5", "<=1e-4", "<=1e-3", ">1e-3"};
+const char* const kTrAbsName[kTrAbsB] = {"0", "<=1e-6", "<=1e-5", "<=1e-4", "<=1e-3", "<=1e-2", "<=0.1", ">0.1"};
+inline int UlpBucket(uint32_t u) {
+  return u == 0 ? 0 : u == 1 ? 1 : u == 2 ? 2 : u <= 4 ? 3 : u <= 16 ? 4 : u <= 256 ? 5 : u <= 65536 ? 6 : 7;
+}
+inline int AbsBucket(double v, const double* edges, int nEdges) {  // 0 = exactly 0, then <= each edge, then above
+  if (v == 0) return 0;
+  for (int k = 0; k < nEdges; ++k)
+    if (v <= edges[k]) return k + 1;
+  return nEdges + 1;
+}
+constexpr double kRotAbsEdge[5] = {2e-7, 1e-6, 1e-5, 1e-4, 1e-3};
+constexpr double kTrAbsEdge[6] = {1e-6, 1e-5, 1e-4, 1e-3, 1e-2, 0.1};
 struct LightDiagStats {
   uint64_t n = 0, rot = 0, transOnly = 0, col3 = 0, none = 0, tracksPlus = 0, tracksMinus = 0, tracksNot = 0,
            anchorStill = 0;
   double maxRot = 0, maxTrans = 0, sumTrans = 0, maxResid = 0, sumAnchor = 0;
+  uint64_t rotUlp[kUlpB] = {}, rotAbs[kRotAbsB] = {}, trUlp[kUlpB] = {}, trAbs[kTrAbsB] = {};
   void Add(const LightDelta& d) {
     ++n;
+    rotUlp[UlpBucket(d.maxRotUlp)]++;
+    rotAbs[AbsBucket(d.maxRot, kRotAbsEdge, 5)]++;
+    trUlp[UlpBucket(d.maxTransUlp)]++;
+    trAbs[AbsBucket(d.maxTrans, kTrAbsEdge, 6)]++;
     if (d.rot) ++rot;
     else if (d.trans) ++transOnly;
     if (d.col3) ++col3;
@@ -310,9 +344,72 @@ struct LightDiagStats {
     }
   }
 };
+// Light steps (v2): the light view frame to frame, every parse of a cascade while the diagnostic is on (not only at
+// refusals). A step is a frame whose largest rotation change exceeds kStepRot; the time between consecutive steps
+// separates a periodic sun update (DCS: about every 7 s, R33) from float jitter (every frame, 1 ULP).
+constexpr double kStepRot = 1e-5;
+constexpr int kIvB = 9;
+const char* const kIvName[kIvB] = {"<0.5", "0.5-2", "2-5", "5-6", "6-7", "7-8", "8-10", "10-15", ">=15"};
+constexpr double kIvEdge[kIvB - 1] = {0.5, 2, 5, 6, 7, 8, 10, 15};
+inline int IvBucket(double s) {
+  for (int k = 0; k < kIvB - 1; ++k)
+    if (s < kIvEdge[k]) return k;
+  return kIvB - 1;
+}
+struct LightSteps {
+  // window counters
+  uint64_t parses = 0, changed = 0, steps = 0, iv[kIvB] = {}, ivN = 0, f2fUlp[kUlpB] = {};
+  double maxStep = 0, sumStep = 0, ivMin = 0, ivMax = 0, ivSum = 0;
+  // state across windows (reset when the diagnostic starts or the block changes)
+  bool havePrev = false;
+  float prevV[16] = {};
+  int64_t lastStepQpc = 0;
+  void ClearWindow() {
+    const bool h = havePrev;
+    float pv[16];
+    memcpy(pv, prevV, sizeof(pv));
+    const int64_t ls = lastStepQpc;
+    *this = LightSteps{};
+    havePrev = h, lastStepQpc = ls;
+    memcpy(prevV, pv, sizeof(pv));
+  }
+  // one parse's light view (pure apart from this; unit-tested)
+  void Add(const float* V, int64_t qpc, int64_t qpcHz) {
+    ++parses;
+    if (havePrev) {
+      double mx = 0;
+      uint32_t mu = 0;
+      for (int r = 0; r < 3; ++r)
+        for (int c = 0; c < 3; ++c) {
+          const int i = r * 4 + c;
+          mx = (std::max)(mx, std::fabs(double(V[i]) - double(prevV[i])));
+          mu = (std::max)(mu, UlpDist(prevV[i], V[i]));
+        }
+      f2fUlp[UlpBucket(mu)]++;
+      if (mu) ++changed;
+      if (mx > kStepRot) {
+        ++steps;
+        maxStep = (std::max)(maxStep, mx);
+        sumStep += mx;
+        if (lastStepQpc && qpcHz > 0) {
+          const double s = double(qpc - lastStepQpc) / double(qpcHz);
+          iv[IvBucket(s)]++;
+          ivMin = ivN ? (std::min)(ivMin, s) : s;
+          ivMax = ivN ? (std::max)(ivMax, s) : s;
+          ivSum += s;
+          ++ivN;
+        }
+        lastStepQpc = qpc;
+      }
+    }
+    memcpy(prevV, V, sizeof(prevV));
+    havePrev = true;
+  }
+};
 std::atomic<bool> g_lightDiag{false};
 std::mutex g_diagLock;
 LightDiagStats g_diag[4];  // per CascadeShadowPass number, under g_diagLock
+LightSteps g_steps[4];     // per CascadeShadowPass number, under g_diagLock
 
 // ---------------------------------------------------------------------------
 // State
@@ -568,10 +665,16 @@ const float* PlanCascade(void* self, int idx, const float* view, const float* pr
   }
   g_st.reason[i][why]++;
   (plan.mode == kReuse ? g_st.planReuse : g_st.planRefresh)[i]++;
-  if (diag && why == kRLight) {
-    const LightDelta d = CompareLight(diagV, r.V, diagA, r.anchor);
+  if (diag) {
+    static const int64_t qpcHz = [] {
+      LARGE_INTEGER f;
+      QueryPerformanceFrequency(&f);
+      return static_cast<int64_t>(f.QuadPart);
+    }();
+    const int64_t now = QpcNow();
     std::lock_guard<std::mutex> lock(g_diagLock);
-    g_diag[i].Add(d);
+    g_steps[i].Add(r.V, now, qpcHz);
+    if (why == kRLight) g_diag[i].Add(CompareLight(diagV, r.V, diagA, r.anchor));
   }
   float sm[16];
   ShadowMatrixOf(r.V, plan.P, sm);
@@ -1312,6 +1415,51 @@ std::string LightDiagLine(int k, const LightDiagStats& s, double sec, int block)
            (unsigned long long)s.anchorStill, s.maxResid);
   return b;
 }
+// The histogram line (v2) after each diag line: per refusal, largest rotation / translation change in ULP and size.
+std::string LightHistLine(int k, const LightDiagStats& s, double sec, int block) {
+  std::string o;
+  char b[96];
+  snprintf(b, sizeof(b), "cascade light hist %.1f s block=%d CascadeShadowPass%d: refusals=%llu", sec, block, k,
+           (unsigned long long)s.n);
+  o = b;
+  auto put = [&](const char* title, const uint64_t* h, const char* const* names, int n) {
+    o += " | ";
+    o += title;
+    for (int j = 0; j < n; ++j) {
+      snprintf(b, sizeof(b), " %s:%llu", names[j], (unsigned long long)h[j]);
+      o += b;
+    }
+  };
+  put("rot_ulp", s.rotUlp, kUlpName, kUlpB);
+  put("rot_abs", s.rotAbs, kRotAbsName, kRotAbsB);
+  put("trans_ulp", s.trUlp, kUlpName, kUlpB);
+  put("trans_abs_m", s.trAbs, kTrAbsName, kTrAbsB);
+  return o;
+}
+// The step line (v2): frame-to-frame changes of the light view's rotation over every parse, steps above kStepRot and
+// the seconds between consecutive steps.
+std::string LightStepLine(int k, const LightSteps& s, double sec, int block) {
+  std::string o;
+  char b[256];
+  snprintf(b, sizeof(b),
+           "cascade light steps %.1f s block=%d CascadeShadowPass%d: parses=%llu f2f rot changed=%llu steps=%llu "
+           "(> %.0e) max step=%.3g mean step=%.3g | f2f_rot_ulp",
+           sec, block, k, (unsigned long long)s.parses, (unsigned long long)s.changed, (unsigned long long)s.steps,
+           kStepRot, s.maxStep, s.steps ? s.sumStep / s.steps : 0.0);
+  o = b;
+  for (int j = 0; j < kUlpB; ++j) {
+    snprintf(b, sizeof(b), " %s:%llu", kUlpName[j], (unsigned long long)s.f2fUlp[j]);
+    o += b;
+  }
+  snprintf(b, sizeof(b), " | interval_s n=%llu min=%.2f mean=%.2f max=%.2f", (unsigned long long)s.ivN, s.ivMin,
+           s.ivN ? s.ivSum / s.ivN : 0.0, s.ivMax);
+  o += b;
+  for (int j = 0; j < kIvB; ++j) {
+    snprintf(b, sizeof(b), " %s:%llu", kIvName[j], (unsigned long long)s.iv[j]);
+    o += b;
+  }
+  return o;
+}
 void LightDiagTick(bool on, int logSec, int block) {
   static ULONGLONG t0 = 0;
   static int lastBlock = 0;
@@ -1320,21 +1468,33 @@ void LightDiagTick(bool on, int logSec, int block) {
   if (on && (!was || block != lastBlock)) {
     std::lock_guard<std::mutex> lock(g_diagLock);
     for (auto& s : g_diag) s = LightDiagStats{};
+    for (auto& s : g_steps) s = LightSteps{};
     t0 = now;
     lastBlock = block;
     return;
   }
   if (!on || now - t0 < static_cast<ULONGLONG>((std::max)(2, logSec)) * 1000) return;
   LightDiagStats copy[4];
+  LightSteps steps[4];
   {
     std::lock_guard<std::mutex> lock(g_diagLock);
-    for (int k = 0; k < 4; ++k) copy[k] = g_diag[k], g_diag[k] = LightDiagStats{};
+    for (int k = 0; k < 4; ++k) {
+      copy[k] = g_diag[k], g_diag[k] = LightDiagStats{};
+      steps[k] = g_steps[k];
+      g_steps[k].ClearWindow();
+    }
   }
   const double sec = (now - t0) / 1000.0;
   t0 = now;
   bool any = false;
-  for (int k = 0; k < 4; ++k)
-    if (copy[k].n) any = true, Log("%s", LightDiagLine(k, copy[k], sec, block).c_str());
+  for (int k = 0; k < 4; ++k) {
+    if (copy[k].n) {
+      any = true;
+      Log("%s", LightDiagLine(k, copy[k], sec, block).c_str());
+      Log("%s", LightHistLine(k, copy[k], sec, block).c_str());
+    }
+    if (steps[k].parses) Log("%s", LightStepLine(k, steps[k], sec, block).c_str());
+  }
   if (!any) Log("cascade light diag %.1f s block=%d: no light-moved refusal (cache %s)", sec, block,
                 g_on.load() ? "on" : "off");
 }

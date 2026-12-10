@@ -195,6 +195,41 @@ std::string Symbol(uint64_t key) {
 }
 
 std::atomic<bool> g_running{false};
+// [Profile] Payload (rt-audit v2, NOGO_AUDIT section 9): after each thread's top lists, every function of our own module
+// with at least one sample, exclusive and inclusive (the top lists stop at 30 / 40 entries: 7.4 % of the render thread
+// was ours and unnamed). Read by symbolize_profile.py / parse_measure.py ("payload functions (all"...).
+std::atomic<bool> g_payloadAll{false};
+
+// Our module's index in g_modules (the payload runs as a renamed copy: found by an address inside it); -1 if none.
+int SelfModule() { return FindModule(reinterpret_cast<uintptr_t>(&SelfModule)); }
+
+// One thread's payload listing (pure on the counts; unit-tested): every key of module `mod` with exclusive or inclusive
+// samples, by exclusive then inclusive, as "  excl%  incl%  symbol" lines, after a header with the module's totals.
+template <class Counts, class Sym>
+std::vector<std::string> PayloadLines(const std::unordered_map<uint64_t, Counts>& m, uint64_t samples, int mod,
+                                      uint64_t modExcl, uint64_t modIncl, const Sym& sym) {
+  std::vector<std::array<uint64_t, 3>> v;  // excl, incl, key
+  for (auto& kv : m)
+    if (kv.first != ~0ull && static_cast<int>(kv.first >> 32) == mod && (kv.second.excl || kv.second.incl))
+      v.push_back({kv.second.excl, kv.second.incl, kv.first});
+  std::sort(v.begin(), v.end(), [](const auto& a, const auto& b) {
+    if (a[0] != b[0]) return a[0] > b[0];
+    if (a[1] != b[1]) return a[1] > b[1];
+    return a[2] < b[2];
+  });
+  const double n = samples ? double(samples) : 1.0;
+  std::vector<std::string> out;
+  char b[200];
+  snprintf(b, sizeof(b),
+           " payload functions (all %zu; exclusive%% inclusive%%): module exclusive %.2f%% inclusive %.2f%%",
+           v.size(), 100.0 * modExcl / n, 100.0 * modIncl / n);
+  out.push_back(b);
+  for (auto& t : v) {
+    snprintf(b, sizeof(b), "  %6.2f%%  %6.2f%%  ", 100.0 * t[0] / n, 100.0 * t[1] / n);
+    out.push_back(b + sym(t[2]));
+  }
+  return out;
+}
 
 // Profiles the `maxThreads` busiest threads for `seconds`. Blocking.
 void RunBody(int seconds, int maxThreads, int periodMs, const char* label) {
@@ -296,6 +331,9 @@ void RunBody(int seconds, int maxThreads, int periodMs, const char* label) {
   constexpr int kPathDepth = 5;
   using Path = std::array<uint64_t, kPathDepth>;
   std::vector<std::map<Path, uint64_t>> perPath(threads.size());
+  const int selfMod = SelfModule();
+  const bool payloadAll = g_payloadAll.load() && selfMod >= 0;
+  std::vector<uint64_t> selfExcl(threads.size()), selfIncl(threads.size());
   for (size_t k = 0; k < ns; ++k) {
     const Sample& s = samples[k];
     threads[s.thread].samples++;
@@ -313,6 +351,14 @@ void RunBody(int seconds, int maxThreads, int periodMs, const char* label) {
       total[s.key[d]].incl++;
     }
     if (s.key[0] != ~0ull) perModule[s.thread][g_modules[s.key[0] >> 32].name]++;
+    if (payloadAll) {
+      if (s.key[0] != ~0ull && static_cast<int>(s.key[0] >> 32) == selfMod) selfExcl[s.thread]++;
+      for (int d = 0; d < s.depth; ++d)
+        if (s.key[d] != ~0ull && static_cast<int>(s.key[d] >> 32) == selfMod) {
+          selfIncl[s.thread]++;
+          break;
+        }
+    }
     Path path;
     path.fill(0);
     for (int d = 0; d < kPathDepth && d < s.depth; ++d) path[d] = s.key[d];
@@ -330,8 +376,9 @@ void RunBody(int seconds, int maxThreads, int periodMs, const char* label) {
     uint64_t tscStart = __rdtsc();
     Sleep(100);
     double tscHz = (__rdtsc() - tscStart) * 10.0;
-    fprintf(out, "DcsQvCull profile: %s, %.1f s, %zu threads, %zu samples, period %d ms\n\n", label,
+    fprintf(out, "DcsQvCull profile: %s, %.1f s, %zu threads, %zu samples, period %d ms\n", label,
             wall, threads.size(), ns, periodMs);
+    fprintf(out, "payload module: %s\n\n", selfMod >= 0 ? g_modules[selfMod].name.c_str() : "?");
     auto dumpTop = [&](const std::unordered_map<uint64_t, Counts>& m, uint64_t n, bool incl, int top) {
       std::vector<std::pair<uint64_t, uint64_t>> v;
       for (auto& kv : m) v.emplace_back(incl ? kv.second.incl : kv.second.excl, kv.first);
@@ -366,6 +413,9 @@ void RunBody(int seconds, int maxThreads, int periodMs, const char* label) {
           fprintf(out, "%s%s", d ? "\n             <- " : "", Symbol(paths[k].second[d]).c_str());
         fprintf(out, "\n");
       }
+      if (payloadAll)
+        for (const std::string& l : PayloadLines(perThread[i], th.samples, selfMod, selfExcl[i], selfIncl[i], Symbol))
+          fprintf(out, "%s\n", l.c_str());
       fprintf(out, "\n");
     }
     fprintf(out, "==== all sampled threads, top inclusive ====\n");

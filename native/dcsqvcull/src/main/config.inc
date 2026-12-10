@@ -33,6 +33,7 @@ struct Config {
   int profileSeconds = 20;
   int profileThreads = 24;
   int profilePeriodMs = 2;
+  bool profilePayload = false;   // [Profile] Payload: also list every function of our payload per thread (rt-audit v2)
   bool suiteProfile = false;
   bool suiteSelfTest = false;
   bool suiteBenchPartition = false;
