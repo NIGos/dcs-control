@@ -33,8 +33,9 @@
 // this build's place with this build's hash; Tex() / TexN() read the texture
 // handles and their count where this build has them. Use() picks the build
 // from the module's PE header (timestamp and size, as kVisBuilds does: 2.9.32, 2.9.33,
-// or the analysed 2.9.31) or from drawShadow's bytes at its 2.9.31 or 2.9.32 place (they hold the
-// texture field displacements); any other NGModel.dll is kUnknown (review L7):
+// or the analysed 2.9.31) or, for another stamp, from the code itself: drawShadow's bytes at its 2.9.31 or
+// 2.9.32 place (they hold the texture field displacements) AND every other range of that build's kCode2932
+// column, every moved vtable's RTTI class and slot targets (LayoutIs); any other NGModel.dll is kUnknown (review L7):
 // Tex() / TexN() then give no handles, so no part reads a material layout it
 // does not know, and the hooks' own checks refuse the rest. Header-only, included from
 // main/views.inc before the model hooks (model_timing.h first).
@@ -50,7 +51,7 @@ constexpr uint32_t kStamp2932 = 0x6ae72a12u, kSize2932 = 0x7b000u;
 constexpr uint32_t kStamp2931 = 0x6acb85e4u, kSize2931 = 0x7b000u;  // the analysed build (hook_sigs.h kModules)
 // DCS 2.9.33.31054 (NGModel PE 0x6b127c95, size 0x7b000): a rebuild of 2.9.32's NGModel code. Every kCode2932 range
 // hashes as 2.9.32 at its 2.9.32 place and every kMoved2932 target is where 2.9.32 had it (checked offline,
-// 2026-12-10), so it takes 2.9.32's layout. Any other build with 2.9.32's drawShadow bytes does too (below).
+// 2026-12-10), so it takes 2.9.32's layout. Any other build with 2.9.32's code and vtables does too (LayoutIs).
 constexpr uint32_t kStamp2933 = 0x6b127c95u, kSize2933 = 0x7b000u;
 
 struct Moved {
@@ -99,10 +100,93 @@ constexpr Code kCode2932[] = {
     {0x1647c, 0x164a4, 0x24760084557e75b3ull, 0x163f0, 0x1641c, 0xbe6f0539a62de174ull},
 };
 
+// The class vtables the hooks reach through the build's RVAs, with the slot each one reads and its target there.
+// A build recognised by its code (not its stamp) must have all of them, or drawShadow's bytes could match in a
+// build whose vtables moved (review of the 2.9.33 fix). Target 0: the ParseMT2 export (model_timing.h's check).
+struct Vt {
+  uint32_t vt;
+  const char* rtti;
+  int slot;
+  uint32_t target;
+};
+constexpr char kParseMT2[] =
+    "?ParseMT2@NGModelLodsMT@model@@UEAAXAEAVModelInstance@Graphics@@IPEAPEBUCollectionInfo@render@@"
+    "QEB_NPEAPEAV?$vector@PEAUISceneRenderable@render@@V?$allocator@PEAUISceneRenderable@render@@@ed@@@ed@@"
+    "AEAUILightProbeSampler@6@AEBV?$wPosition3@M@@@Z";
+constexpr Vt kVt2931[] = {
+    {0x592f0, ".?AVModelMaterialMT@model@@", 4, 0x16140},
+    {0x592f0, ".?AVModelMaterialMT@model@@", 5, 0x17750},
+    {0x59810, ".?AVSceneRenderable@model@@", 1, 0x44350},
+    {0x59828, ".?AVShadowMapRenderable@model@@", 1, 0x443e0},
+    {0x5a008, ".?AVNGModelLodsMT@model@@", 31, 0},
+    {0x590d8, ".?AVGlassMaterialMT@model@@", 5, 0x14980},
+};
+// 2.9.32 (and 2.9.33, checked read-only against the installed 2.9.33.31054 NGModel.dll on 2026-12-10).
+constexpr Vt kVt2932[] = {
+    {0x59300, ".?AVModelMaterialMT@model@@", 4, 0x16160},
+    {0x59300, ".?AVModelMaterialMT@model@@", 5, 0x177e0},
+    {0x59820, ".?AVSceneRenderable@model@@", 1, 0x44680},
+    {0x59838, ".?AVShadowMapRenderable@model@@", 1, 0x44710},
+    {0x5a018, ".?AVNGModelLodsMT@model@@", 31, 0},  // 0x3e360 in 2.9.32 / 2.9.33
+    {0x590d8, ".?AVGlassMaterialMT@model@@", 5, 0x149a0},
+};
+// The SceneRenderable triangle counter add (tricount patches its first byte: F0 lock or 3E plain), per build.
+constexpr uint32_t kTriAdd2931 = 0x44371, kTriAdd2932 = 0x446a1;
+// A vtable slot's target as DCS wrote it (main.cpp sets SlotOriginal: a slot one of our hooks replaced still reads
+// DCS's function, so a later Use() does not change its mind). nullptr: the slot as it is (tests, sigscan_test).
+inline void* (*g_slotOriginal)(void** slot) = nullptr;
+
 inline std::atomic<int> g_build{k2931};
+// The loaded NGModel.dll recognised by its code (LayoutIs), and its build.
+inline std::atomic<const uint8_t*> g_codeMatched{nullptr};
+inline std::atomic<int> g_codeMatchedBuild{kUnknown};
 // ModelMaterialMT: the texture handles (int64, -1 = none) and their count (uint32).
 
 inline bool RawIs(const uint8_t* ng, uint32_t begin, uint32_t end, uint64_t hash);
+// ng has build b's code and vtables at b's places (b = k2931 or k2932): every kCode2932 range of b's column hashes as
+// in b (the whole SceneRenderable vt[1] range is left to its two parts: its counter byte is ours to patch), the
+// counter add is F0 or 3E, and every kVt row names its class and points its slot at b's function.
+// why (optional): the first check that failed.
+inline bool LayoutIs(const uint8_t* ng, int b, const char** why = nullptr) {
+  const char* dummy = nullptr;
+  const char*& w = why ? *why : dummy;
+  w = "build";
+  if (b != k2931 && b != k2932) return false;
+  __try {
+    const auto* nt = sigscan::NtHeaders(ng);
+    w = "header";
+    if (!nt || nt->OptionalHeader.SizeOfImage < 0x5a018 + 8 * 32) return false;
+    const bool is31 = b == k2931;
+    // drawShadow first: the cheap refusal for any other build.
+    const Code& ds = kCode2932[0];
+    w = "drawShadow";
+    if (!(is31 ? RawIs(ng, ds.begin, ds.end, ds.hash) : RawIs(ng, ds.begin32, ds.end32, ds.hash32))) return false;
+    w = "code range";
+    for (const Code& c : kCode2932) {
+      if (c.begin == 0x44350 && c.end == 0x443dc) continue;  // the whole range: its parts below and above the add
+      if (!(is31 ? RawIs(ng, c.begin, c.end, c.hash) : RawIs(ng, c.begin32, c.end32, c.hash32))) return false;
+    }
+    const uint8_t add = ng[is31 ? kTriAdd2931 : kTriAdd2932];
+    w = "counter add";
+    if (add != 0xF0 && add != 0x3E) return false;
+    for (const Vt& v : is31 ? kVt2931 : kVt2932) {
+      auto** vt = reinterpret_cast<void**>(const_cast<uint8_t*>(ng) + v.vt);
+      const char* name = sigscan::RttiName(ng, vt);
+      w = v.rtti;
+      if (!name || strcmp(name, v.rtti) != 0) return false;
+      w = "slot target";
+      const uint32_t target = v.target ? v.target : sigscan::ExportRva(ng, kParseMT2);
+      if (!target) return false;
+      void* fn = g_slotOriginal ? g_slotOriginal(&vt[v.slot]) : vt[v.slot];
+      if (static_cast<const uint8_t*>(fn) != ng + target) return false;
+    }
+    w = nullptr;
+    return true;
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    w = "fault";
+    return false;
+  }
+}
 inline int BuildOf(const uint8_t* ng) {
   if (!ng) return k2931;
   __try {
@@ -111,10 +195,16 @@ inline int BuildOf(const uint8_t* ng) {
     if (nt->FileHeader.TimeDateStamp == kStamp2932 && nt->OptionalHeader.SizeOfImage == kSize2932) return k2932;
     if (nt->FileHeader.TimeDateStamp == kStamp2933 && nt->OptionalHeader.SizeOfImage == kSize2933) return k2932;
     if (nt->FileHeader.TimeDateStamp == kStamp2931 && nt->OptionalHeader.SizeOfImage == kSize2931) return k2931;
-    if (nt->OptionalHeader.SizeOfImage > 0x17892 && RawIs(ng, 0x17750, 0x17892, 0x49534eb2132118cfull)) return k2931;
-    // drawShadow's bytes hold the texture field displacements (+0x248 / +0x2e0): 2.9.32's code at 2.9.32's place.
-    if (nt->OptionalHeader.SizeOfImage > 0x17922 && RawIs(ng, 0x177e0, 0x17922, 0xb2b3d868d0193ae9ull)) return k2932;
-    return kUnknown;
+    // Another stamp: the build's whole known code and its vtables, not drawShadow's bytes alone (they hold the texture
+    // field displacements, +0x240 / +0x2d8 or +0x248 / +0x2e0, but say nothing about where the vtables are).
+    // DCS's NGModel.dll once recognised keeps its build: Use() runs at the first At(), before any hook of ours is in
+    // its vtables, and a later call must not change its mind on a slot one of them replaced (without the loader,
+    // SlotOriginal cannot see through it).
+    const bool loaded = ng == reinterpret_cast<const uint8_t*>(GetModuleHandleW(L"NGModel.dll"));
+    if (loaded && g_codeMatched.load() == ng) return g_codeMatchedBuild.load();
+    const int b = LayoutIs(ng, k2931) ? k2931 : LayoutIs(ng, k2932) ? k2932 : kUnknown;
+    if (loaded && b != kUnknown) g_codeMatchedBuild = b, g_codeMatched = ng;
+    return b;
   } __except (EXCEPTION_EXECUTE_HANDLER) {
     return kUnknown;
   }

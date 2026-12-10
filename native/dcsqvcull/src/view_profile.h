@@ -200,25 +200,52 @@ void UninstallTexCreate() {
 // wait for Main in S+0x118 (double, ms [I]); S = *(Visualizer+0x2c1538) on the
 // analysed build (PE timestamp 0x6ac12454, DCS 2.9.30) and *(Visualizer+0x2ef548)
 // on DCS 2.9.31 (0x6ad87745; R147: the static the render-side wait 0xba850 is
-// called with, which stores the wait at +0x118), only.
+// called with, which stores the wait at +0x118), only. DCS 2.9.33 (0x6b127d20)
+// is taken by its stamp AND by the load of that static before the wait call:
+// `mov rcx, [rip+disp]` at 0x185f8f resolving to 0x2ef508 (checked read-only on
+// the installed 2.9.33.31054 Visualizer.dll, 2026-12-10).
 // ---------------------------------------------------------------------------
 
 void* const* g_pacerObj = nullptr;
 struct PacerBuild {
   uint32_t stamp, objRva;
+  uint32_t loadRva;  // a `mov rcx, [rip+disp]` there must load objRva (0: the stamp alone)
 };
-constexpr PacerBuild kPacerBuilds[] = {{0x6ac12454u, 0x2c1538}, {0x6ad87745u, 0x2ef548}, {0x6afec037u, 0x2ef508}, {0x6b127d20u, 0x2ef508}};
+constexpr PacerBuild kPacerBuilds[] = {{0x6ac12454u, 0x2c1538, 0},
+                                       {0x6ad87745u, 0x2ef548, 0},
+                                       {0x6afec037u, 0x2ef508, 0},
+                                       {0x6b127d20u, 0x2ef508, 0x185f8f}};
+
+// The pacer static's RVA in this Visualizer image, or 0 (an unknown stamp, or the load not where its build has it).
+uint32_t PacerObjRva(const uint8_t* base) {
+  __try {
+    const auto* nt = sigscan::NtHeaders(base);
+    if (!nt) return 0;
+    for (const PacerBuild& b : kPacerBuilds) {
+      if (nt->FileHeader.TimeDateStamp != b.stamp) continue;
+      if (!b.loadRva) return b.objRva;
+      if (nt->OptionalHeader.SizeOfImage < b.loadRva + 7 || nt->OptionalHeader.SizeOfImage < b.objRva + 8) return 0;
+      const uint8_t* at = base + b.loadRva;
+      int32_t disp;
+      memcpy(&disp, at + 3, 4);
+      const bool load = at[0] == 0x48 && at[1] == 0x8B && at[2] == 0x0D &&
+                        static_cast<int64_t>(b.loadRva) + 7 + disp == static_cast<int64_t>(b.objRva);
+      return load ? b.objRva : 0;
+    }
+    return 0;
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    return 0;
+  }
+}
 
 void InitPacer() {
   if (g_pacerObj) return;
   auto* base = reinterpret_cast<uint8_t*>(GetModuleHandleW(L"Visualizer.dll"));
   if (!base) return;
-  auto* nt = reinterpret_cast<IMAGE_NT_HEADERS64*>(base + reinterpret_cast<IMAGE_DOS_HEADER*>(base)->e_lfanew);
-  for (const PacerBuild& b : kPacerBuilds)
-    if (nt->FileHeader.TimeDateStamp == b.stamp) {
-      g_pacerObj = reinterpret_cast<void* const*>(base + b.objRva);
-      return;
-    }
+  if (const uint32_t rva = PacerObjRva(base)) {
+    g_pacerObj = reinterpret_cast<void* const*>(base + rva);
+    return;
+  }
   Log("  view profile: Visualizer.dll is not an analysed build; pacer wait not read");
 }
 
