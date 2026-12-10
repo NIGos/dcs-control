@@ -11,7 +11,8 @@
 // switch, an OpenXR dispatch entry no longer ours, NGX's evaluate unhooked, or d3d11_submit.h's own doubts.
 // Log: one line per [D3D] SubmitThreadLogSec (default 10 s): render-thread and worker CPU ms per frame, recorded calls,
 // waits per frame by reason (drained slots by name), getters answered, read-backs, hazards, deferred releases; one
-// line per kill.
+// line per kill. r10: after each period line a "d3d submit: handoffs:" line (LogHandoffs: drains and worker wakes per
+// frame, the shadow groups read back most, why input binds went unknown, the kinds of Map that drained).
 // Live (hot-reloaded, both default 0, measure only; both need SubmitThread=1):
 //   [D3D] SubmitThreadPause=1: the window is closed at the render thread's next xrEndFrame return (ring drained, calls
 //     go straight to d3d11 through the private table, nothing killed); =0 opens it again at the next one. Log lines:
@@ -309,6 +310,42 @@ void LogProbe(uint64_t spanMs, double tscHz) {
       take, spanMs / 1000.0, coldMed, coldP90, worst, hotMed, base * 1e9 / tscHz);
 }
 
+// r10: the render thread's handoffs to the worker in the period, one line after the period line (only while the window
+// was open for some of it): drains per frame (every producer wait but ring-full; target under 100), worker wakes (each
+// a SetEvent, a kernel call), the four shadow groups read back most, why input binds went unknown, and the kinds of the
+// Map calls that drained.
+void LogHandoffs(const d3dsub::Snap& s, const d3dsub::Snap& p, double fr) {
+  if (fr < 1 || s.recorded == p.recorded) return;
+  uint64_t drains = 0;
+  for (int i = 0; i < d3dsub::kWaitReasons; ++i)
+    if (i != d3dsub::wForeign && i != d3dsub::wRingFull) drains += s.waits[i] - p.waits[i];
+  char groups[260]; size_t gn = 0;
+  bool used[d3dsub::kGroupN] = {};
+  for (int k = 0; k < 4; ++k) {
+    int best = -1; uint64_t bv = 0;
+    for (int i = 0; i < d3dsub::kGroupN; ++i)
+      if (!used[i] && s.resyncGroup[i] - p.resyncGroup[i] > bv) { bv = s.resyncGroup[i] - p.resyncGroup[i]; best = i; }
+    if (best < 0) break;
+    used[best] = true;
+    char nb[40];
+    gn += static_cast<size_t>(snprintf(groups + gn, sizeof(groups) - gn, "%s%s %.1f", gn ? ", " : "", d3dsub::GroupName(best, nb, sizeof nb), bv / fr));
+    if (gn >= sizeof(groups)) gn = sizeof(groups) - 1;
+  }
+  if (!gn) snprintf(groups, sizeof(groups), "none");
+  char maps[300]; size_t mn = 0;
+  for (int i = 0; i < d3dsub::kMapKinds; ++i) {
+    const uint64_t d = s.mapKind[i] - p.mapKind[i];
+    if (!d) continue;
+    mn += static_cast<size_t>(snprintf(maps + mn, sizeof(maps) - mn, "%s%s %.1f", mn ? ", " : "", d3dsub::kMapKindName[i], d / fr));
+    if (mn >= sizeof(maps)) mn = sizeof(maps) - 1;
+  }
+  if (!mn) snprintf(maps, sizeof(maps), "none");
+  Log("d3d submit: handoffs: drains %.1f/frame, worker wakes %.1f/frame; read back most: %s /frame; input binds made "
+      "unknown: outputs unknown %.1f, tainted %.1f, overlap %.1f /frame; Map kinds drained: %s /frame",
+      drains / fr, (s.wakes - p.wakes) / fr, groups, (s.inBlind - p.inBlind) / fr, (s.inTainted - p.inTainted) / fr,
+      (s.inOverlap - p.inOverlap) / fr, maps);
+}
+
 void Tick(bool key, bool engineOff, int logSec, double tscHz, bool pause = false, bool mtBench = false) {
   const int st = g_state.load();
   if (st == -1 && g_refusal) {
@@ -397,6 +434,7 @@ void Tick(bool key, bool engineOff, int logSec, double tscHz, bool pause = false
       (s.resyncs - p.resyncs) / fr, (s.hazardExact - p.hazardExact) / fr, (s.hazardUnknown - p.hazardUnknown) / fr,
       (s.deferred - p.deferred) / fr, (s.foreignDeferred - p.foreignDeferred) / fr, static_cast<unsigned long long>(s.kills),
       d3dsub::Active() ? "open" : "closed");
+  LogHandoffs(s, p, fr);
 }
 
 // Payload stop: killed and closed (the render thread's next call drains; bounded wait), the worker ended, the
