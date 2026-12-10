@@ -1,0 +1,401 @@
+{
+  "name": "trim2",
+  "status": "ready",
+  "measures": "H refly: one IDXGIDevice3::Trim on DCS's device at FLY +180 s ([Dev] TrimAfterFlySec=180), after DCS's own release at FLY +50..80 s; a control start without the trim, same mission and schedule (vram lines every 10 s). Pass: the +2 s line <= -100 MB and the +10 s drop minus the control's change over the matched window <= -100 MB, no hitch. Kill: a hitch, or neither the +2 s line nor the net drop below -50 MB.",
+  "cannotJudge": "Whether the memory stays freed past +10 s under load; other scenes.",
+  "mission": "E:\\Storage\\Code Projects\\DCSControl\\artifacts\\gpu-review\\live\\missions\\census_f4_germany_f2.miz",
+  "seconds": 285.0,
+  "minFps": 15,
+  "windowAtOrigin": false,
+  "simGaze": "mode=fixed;x=0;y=0",
+  "simHead": "mode=fixed;x=0;y=0",
+  "simHeadBase": "origin",
+  "skipVerdict": true,
+  "maxDiskMb": 3000,
+  "engineDevIni": "@@ENGINE_INI@@",
+  "engineIniPre": {
+    "General": {
+      "Beeps": "0"
+    },
+    "Log": {
+      "PerfIntervalSec": "2",
+      "VramIntervalSec": "10"
+    },
+    "Suite": {
+      "HoldPose": "1"
+    },
+    "D3D": {
+      "SmallExactLogSec": "2"
+    }
+  },
+  "profileOverrides": {
+    "developerOptions": true,
+    "engineDevMode": true,
+    "engineDevPayloadPath": "@@PAYLOAD@@",
+    "engineDevIniPath": "@@ENGINE_INI@@",
+    "freeVram": false,
+    "lowerMonitor": false
+  },
+  "ofxr": {},
+  "diagnostics": {},
+  "quadviews": {},
+  "tapEnv": {
+    "DCSC_RIG_EXT": "E:\\Storage\\Code Projects\\DCSControl\\artifacts\\validation-08\\orbit\\rig_orbit.lua"
+  },
+  "verdict": {
+    "crops": []
+  },
+  "sideEffects": [
+    "DCS kept in front from FLY on (keepDcsFront, pilot 2026-12-08), no other input; rig autostart; simulated head and gaze; HoldPose; F2 then F1",
+    "pilot profile copy (freeVram off, lowerMonitor off), frame generation foveated",
+    "the pilot profile re-applied after",
+    "2 DCS starts (control, then trim)"
+  ],
+  "fgMode": "foveated",
+  "schedule": [],
+  "arms": [
+    {
+      "name": "trim2_ctl",
+      "options": [
+        false
+      ],
+      "mission": "E:\\Storage\\Code Projects\\DCSControl\\artifacts\\gpu-review\\live\\missions\\census_f4_germany_f2.miz",
+      "seconds": 285,
+      "schedule": [
+        {
+          "do": "orbit",
+          "cmd": {
+            "view": "air",
+            "mode": "off"
+          },
+          "label": "F2",
+          "at": 15.01
+        },
+        {
+          "do": "wait",
+          "seconds": 15,
+          "at": 15.02
+        },
+        {
+          "do": "orbit",
+          "cmd": {
+            "view": "cockpit",
+            "mode": "off"
+          },
+          "label": "F1",
+          "at": 15.03
+        },
+        {
+          "do": "wait",
+          "seconds": 10,
+          "at": 15.04
+        },
+        {
+          "do": "mark",
+          "label": "win 1 trim2",
+          "at": 15.05
+        },
+        {
+          "do": "wait",
+          "seconds": 20,
+          "at": 15.06
+        },
+        {
+          "do": "mark",
+          "label": "win 2 trim2",
+          "at": 15.07
+        },
+        {
+          "do": "wait",
+          "seconds": 20,
+          "at": 15.08
+        },
+        {
+          "do": "mark",
+          "label": "win 3 trim2",
+          "at": 15.09
+        },
+        {
+          "do": "wait",
+          "seconds": 20,
+          "at": 15.1
+        },
+        {
+          "do": "mark",
+          "label": "win 4 trim2",
+          "at": 15.11
+        },
+        {
+          "do": "wait",
+          "seconds": 20,
+          "at": 15.12
+        },
+        {
+          "do": "mark",
+          "label": "win 5 trim2",
+          "at": 15.13
+        },
+        {
+          "do": "wait",
+          "seconds": 20,
+          "at": 15.14
+        },
+        {
+          "do": "mark",
+          "label": "win 6 trim2",
+          "at": 15.15
+        },
+        {
+          "do": "wait",
+          "seconds": 20,
+          "at": 15.16
+        },
+        {
+          "do": "mark",
+          "label": "win 7 trim2",
+          "at": 15.17
+        },
+        {
+          "do": "wait",
+          "seconds": 20,
+          "at": 15.18
+        },
+        {
+          "do": "mark",
+          "label": "win 8 trim2",
+          "at": 15.19
+        },
+        {
+          "do": "wait",
+          "seconds": 20,
+          "at": 15.2
+        },
+        {
+          "do": "mark",
+          "label": "win 9 trim2",
+          "at": 15.21
+        },
+        {
+          "do": "wait",
+          "seconds": 20,
+          "at": 15.22
+        },
+        {
+          "do": "mark",
+          "label": "win 10 trim2",
+          "at": 15.23
+        },
+        {
+          "do": "wait",
+          "seconds": 20,
+          "at": 15.24
+        },
+        {
+          "do": "mark",
+          "label": "win 11 trim2",
+          "at": 15.25
+        },
+        {
+          "do": "wait",
+          "seconds": 20,
+          "at": 15.26
+        },
+        {
+          "do": "mark",
+          "label": "win 12 trim2",
+          "at": 15.27
+        },
+        {
+          "do": "wait",
+          "seconds": 20,
+          "at": 15.28
+        },
+        {
+          "do": "mark",
+          "label": "end",
+          "at": 15.29
+        }
+      ],
+      "engineIniPre": {
+        "Dev": {
+          "TrimAfterFlySec": "0"
+        }
+      },
+      "estSeconds": 285
+    },
+    {
+      "name": "trim2_on",
+      "options": [
+        false
+      ],
+      "mission": "E:\\Storage\\Code Projects\\DCSControl\\artifacts\\gpu-review\\live\\missions\\census_f4_germany_f2.miz",
+      "seconds": 285,
+      "schedule": [
+        {
+          "do": "orbit",
+          "cmd": {
+            "view": "air",
+            "mode": "off"
+          },
+          "label": "F2",
+          "at": 15.01
+        },
+        {
+          "do": "wait",
+          "seconds": 15,
+          "at": 15.02
+        },
+        {
+          "do": "orbit",
+          "cmd": {
+            "view": "cockpit",
+            "mode": "off"
+          },
+          "label": "F1",
+          "at": 15.03
+        },
+        {
+          "do": "wait",
+          "seconds": 10,
+          "at": 15.04
+        },
+        {
+          "do": "mark",
+          "label": "win 1 trim2",
+          "at": 15.05
+        },
+        {
+          "do": "wait",
+          "seconds": 20,
+          "at": 15.06
+        },
+        {
+          "do": "mark",
+          "label": "win 2 trim2",
+          "at": 15.07
+        },
+        {
+          "do": "wait",
+          "seconds": 20,
+          "at": 15.08
+        },
+        {
+          "do": "mark",
+          "label": "win 3 trim2",
+          "at": 15.09
+        },
+        {
+          "do": "wait",
+          "seconds": 20,
+          "at": 15.1
+        },
+        {
+          "do": "mark",
+          "label": "win 4 trim2",
+          "at": 15.11
+        },
+        {
+          "do": "wait",
+          "seconds": 20,
+          "at": 15.12
+        },
+        {
+          "do": "mark",
+          "label": "win 5 trim2",
+          "at": 15.13
+        },
+        {
+          "do": "wait",
+          "seconds": 20,
+          "at": 15.14
+        },
+        {
+          "do": "mark",
+          "label": "win 6 trim2",
+          "at": 15.15
+        },
+        {
+          "do": "wait",
+          "seconds": 20,
+          "at": 15.16
+        },
+        {
+          "do": "mark",
+          "label": "win 7 trim2",
+          "at": 15.17
+        },
+        {
+          "do": "wait",
+          "seconds": 20,
+          "at": 15.18
+        },
+        {
+          "do": "mark",
+          "label": "win 8 trim2",
+          "at": 15.19
+        },
+        {
+          "do": "wait",
+          "seconds": 20,
+          "at": 15.2
+        },
+        {
+          "do": "mark",
+          "label": "win 9 trim2",
+          "at": 15.21
+        },
+        {
+          "do": "wait",
+          "seconds": 20,
+          "at": 15.22
+        },
+        {
+          "do": "mark",
+          "label": "win 10 trim2",
+          "at": 15.23
+        },
+        {
+          "do": "wait",
+          "seconds": 20,
+          "at": 15.24
+        },
+        {
+          "do": "mark",
+          "label": "win 11 trim2",
+          "at": 15.25
+        },
+        {
+          "do": "wait",
+          "seconds": 20,
+          "at": 15.26
+        },
+        {
+          "do": "mark",
+          "label": "win 12 trim2",
+          "at": 15.27
+        },
+        {
+          "do": "wait",
+          "seconds": 20,
+          "at": 15.28
+        },
+        {
+          "do": "mark",
+          "label": "end",
+          "at": 15.29
+        }
+      ],
+      "engineIniPre": {
+        "Dev": {
+          "TrimAfterFlySec": "180"
+        }
+      },
+      "estSeconds": 285
+    }
+  ],
+  "flyOrder": [
+    "trim2_ctl",
+    "trim2_on"
+  ],
+  "keepDcsFront": true
+}

@@ -1,0 +1,758 @@
+{
+  "name": "night1",
+  "status": "ready",
+  "measures": "G8a night run, flight 1: r2, 30.0 min each, A/A 10.0 min first and last. Verdict: nightrun.py report (frame_ab.py / ab_verdict.py, MDE).",
+  "cannotJudge": "Cost moved to other threads (frame-block levers read the render thread only); other scenes.",
+  "mission": "E:\\Storage\\Code Projects\\DCSControl\\artifacts\\gpu-review\\live\\missions\\census_f4_germany_f2.miz",
+  "seconds": 2445,
+  "minFps": 15,
+  "windowAtOrigin": false,
+  "simGaze": "mode=fixed;x=0;y=0",
+  "simHead": "mode=fixed;x=0;y=0",
+  "simHeadBase": "origin",
+  "skipVerdict": true,
+  "maxDiskMb": 3000,
+  "engineDevIni": "@@ENGINE_INI@@",
+  "engineIniPre": {
+    "General": {
+      "Beeps": "0"
+    },
+    "Log": {
+      "PerfIntervalSec": "2",
+      "VramIntervalSec": "10"
+    },
+    "Suite": {
+      "HoldPose": "1"
+    },
+    "D3D": {
+      "SmallExactLogSec": "2"
+    }
+  },
+  "profileOverrides": {
+    "freeVram": false,
+    "developerOptions": true,
+    "engineDevMode": true,
+    "engineDevPayloadPath": "@@PAYLOAD@@",
+    "engineDevIniPath": "@@ENGINE_INI@@",
+    "frameGen": "Off",
+    "neuralRendering": false
+  },
+  "ofxr": {},
+  "diagnostics": {},
+  "quadviews": {},
+  "tapEnv": {
+    "DCSC_RIG_EXT": "E:\\Storage\\Code Projects\\DCSControl\\artifacts\\validation-08\\orbit\\rig_orbit.lua"
+  },
+  "verdict": {
+    "crops": []
+  },
+  "sideEffects": [
+    "no input, no focus; rig autostart; simulated head and gaze; F2 then F1",
+    "frame generation, where on: foveated (fgMode foveated)",
+    "the pilot profile copy, freeVram off, lab profile: FG off, DLSS 5 off",
+    "the pilot profile re-applied after"
+  ],
+  "fgMode": "foveated",
+  "schedule": [],
+  "arms": [
+    {
+      "name": "night1",
+      "options": [
+        false
+      ],
+      "mission": "E:\\Storage\\Code Projects\\DCSControl\\artifacts\\gpu-review\\live\\missions\\census_f4_germany_f2.miz",
+      "seconds": 2445,
+      "schedule": [
+        {
+          "do": "orbit",
+          "cmd": {
+            "view": "air",
+            "mode": "off"
+          },
+          "label": "F2",
+          "at": 15.01
+        },
+        {
+          "do": "wait",
+          "seconds": 15,
+          "at": 15.02
+        },
+        {
+          "do": "orbit",
+          "cmd": {
+            "view": "cockpit",
+            "mode": "off"
+          },
+          "label": "F1",
+          "at": 15.03
+        },
+        {
+          "do": "wait",
+          "seconds": 10,
+          "at": 15.04
+        },
+        {
+          "do": "mark",
+          "label": "aa",
+          "at": 15.05
+        },
+        {
+          "do": "mark",
+          "label": "block 1 aa a",
+          "at": 15.06
+        },
+        {
+          "do": "wait",
+          "seconds": 60,
+          "at": 15.07
+        },
+        {
+          "do": "mark",
+          "label": "block 2 aa b",
+          "at": 15.08
+        },
+        {
+          "do": "wait",
+          "seconds": 60,
+          "at": 15.09
+        },
+        {
+          "do": "mark",
+          "label": "block 3 aa a",
+          "at": 15.1
+        },
+        {
+          "do": "wait",
+          "seconds": 60,
+          "at": 15.11
+        },
+        {
+          "do": "mark",
+          "label": "block 4 aa b",
+          "at": 15.12
+        },
+        {
+          "do": "wait",
+          "seconds": 60,
+          "at": 15.13
+        },
+        {
+          "do": "mark",
+          "label": "block 5 aa a",
+          "at": 15.14
+        },
+        {
+          "do": "wait",
+          "seconds": 60,
+          "at": 15.15
+        },
+        {
+          "do": "mark",
+          "label": "block 6 aa b",
+          "at": 15.16
+        },
+        {
+          "do": "wait",
+          "seconds": 60,
+          "at": 15.17
+        },
+        {
+          "do": "mark",
+          "label": "block 7 aa a",
+          "at": 15.18
+        },
+        {
+          "do": "wait",
+          "seconds": 60,
+          "at": 15.19
+        },
+        {
+          "do": "mark",
+          "label": "block 8 aa b",
+          "at": 15.2
+        },
+        {
+          "do": "wait",
+          "seconds": 60,
+          "at": 15.21
+        },
+        {
+          "do": "mark",
+          "label": "block 9 aa a",
+          "at": 15.22
+        },
+        {
+          "do": "wait",
+          "seconds": 60,
+          "at": 15.23
+        },
+        {
+          "do": "mark",
+          "label": "block 10 aa b",
+          "at": 15.24
+        },
+        {
+          "do": "wait",
+          "seconds": 60,
+          "at": 15.25
+        },
+        {
+          "do": "engineini",
+          "section": "D3D",
+          "set": {
+            "BillboardPrefilterCache": "0"
+          },
+          "at": 15.26
+        },
+        {
+          "do": "mark",
+          "label": "block 1 r2 off",
+          "at": 15.27
+        },
+        {
+          "do": "wait",
+          "seconds": 60,
+          "at": 15.28
+        },
+        {
+          "do": "engineini",
+          "section": "D3D",
+          "set": {
+            "BillboardPrefilterCache": "1"
+          },
+          "at": 15.29
+        },
+        {
+          "do": "mark",
+          "label": "block 2 r2 on",
+          "at": 15.3
+        },
+        {
+          "do": "wait",
+          "seconds": 60,
+          "at": 15.31
+        },
+        {
+          "do": "engineini",
+          "section": "D3D",
+          "set": {
+            "BillboardPrefilterCache": "1"
+          },
+          "at": 15.32
+        },
+        {
+          "do": "mark",
+          "label": "block 3 r2 on",
+          "at": 15.33
+        },
+        {
+          "do": "wait",
+          "seconds": 60,
+          "at": 15.34
+        },
+        {
+          "do": "engineini",
+          "section": "D3D",
+          "set": {
+            "BillboardPrefilterCache": "0"
+          },
+          "at": 15.35
+        },
+        {
+          "do": "mark",
+          "label": "block 4 r2 off",
+          "at": 15.36
+        },
+        {
+          "do": "wait",
+          "seconds": 60,
+          "at": 15.37
+        },
+        {
+          "do": "engineini",
+          "section": "D3D",
+          "set": {
+            "BillboardPrefilterCache": "0"
+          },
+          "at": 15.38
+        },
+        {
+          "do": "mark",
+          "label": "block 5 r2 off",
+          "at": 15.39
+        },
+        {
+          "do": "wait",
+          "seconds": 60,
+          "at": 15.4
+        },
+        {
+          "do": "engineini",
+          "section": "D3D",
+          "set": {
+            "BillboardPrefilterCache": "1"
+          },
+          "at": 15.41
+        },
+        {
+          "do": "mark",
+          "label": "block 6 r2 on",
+          "at": 15.42
+        },
+        {
+          "do": "wait",
+          "seconds": 60,
+          "at": 15.43
+        },
+        {
+          "do": "engineini",
+          "section": "D3D",
+          "set": {
+            "BillboardPrefilterCache": "1"
+          },
+          "at": 15.44
+        },
+        {
+          "do": "mark",
+          "label": "block 7 r2 on",
+          "at": 15.45
+        },
+        {
+          "do": "wait",
+          "seconds": 60,
+          "at": 15.46
+        },
+        {
+          "do": "engineini",
+          "section": "D3D",
+          "set": {
+            "BillboardPrefilterCache": "0"
+          },
+          "at": 15.47
+        },
+        {
+          "do": "mark",
+          "label": "block 8 r2 off",
+          "at": 15.48
+        },
+        {
+          "do": "wait",
+          "seconds": 60,
+          "at": 15.49
+        },
+        {
+          "do": "engineini",
+          "section": "D3D",
+          "set": {
+            "BillboardPrefilterCache": "0"
+          },
+          "at": 15.5
+        },
+        {
+          "do": "mark",
+          "label": "block 9 r2 off",
+          "at": 15.51
+        },
+        {
+          "do": "wait",
+          "seconds": 60,
+          "at": 15.52
+        },
+        {
+          "do": "engineini",
+          "section": "D3D",
+          "set": {
+            "BillboardPrefilterCache": "1"
+          },
+          "at": 15.53
+        },
+        {
+          "do": "mark",
+          "label": "block 10 r2 on",
+          "at": 15.54
+        },
+        {
+          "do": "wait",
+          "seconds": 60,
+          "at": 15.55
+        },
+        {
+          "do": "engineini",
+          "section": "D3D",
+          "set": {
+            "BillboardPrefilterCache": "1"
+          },
+          "at": 15.56
+        },
+        {
+          "do": "mark",
+          "label": "block 11 r2 on",
+          "at": 15.57
+        },
+        {
+          "do": "wait",
+          "seconds": 60,
+          "at": 15.58
+        },
+        {
+          "do": "engineini",
+          "section": "D3D",
+          "set": {
+            "BillboardPrefilterCache": "0"
+          },
+          "at": 15.59
+        },
+        {
+          "do": "mark",
+          "label": "block 12 r2 off",
+          "at": 15.6
+        },
+        {
+          "do": "wait",
+          "seconds": 60,
+          "at": 15.61
+        },
+        {
+          "do": "engineini",
+          "section": "D3D",
+          "set": {
+            "BillboardPrefilterCache": "0"
+          },
+          "at": 15.62
+        },
+        {
+          "do": "mark",
+          "label": "block 13 r2 off",
+          "at": 15.63
+        },
+        {
+          "do": "wait",
+          "seconds": 60,
+          "at": 15.64
+        },
+        {
+          "do": "engineini",
+          "section": "D3D",
+          "set": {
+            "BillboardPrefilterCache": "1"
+          },
+          "at": 15.65
+        },
+        {
+          "do": "mark",
+          "label": "block 14 r2 on",
+          "at": 15.66
+        },
+        {
+          "do": "wait",
+          "seconds": 60,
+          "at": 15.67
+        },
+        {
+          "do": "engineini",
+          "section": "D3D",
+          "set": {
+            "BillboardPrefilterCache": "1"
+          },
+          "at": 15.68
+        },
+        {
+          "do": "mark",
+          "label": "block 15 r2 on",
+          "at": 15.69
+        },
+        {
+          "do": "wait",
+          "seconds": 60,
+          "at": 15.7
+        },
+        {
+          "do": "engineini",
+          "section": "D3D",
+          "set": {
+            "BillboardPrefilterCache": "0"
+          },
+          "at": 15.71
+        },
+        {
+          "do": "mark",
+          "label": "block 16 r2 off",
+          "at": 15.72
+        },
+        {
+          "do": "wait",
+          "seconds": 60,
+          "at": 15.73
+        },
+        {
+          "do": "engineini",
+          "section": "D3D",
+          "set": {
+            "BillboardPrefilterCache": "0"
+          },
+          "at": 15.74
+        },
+        {
+          "do": "mark",
+          "label": "block 17 r2 off",
+          "at": 15.75
+        },
+        {
+          "do": "wait",
+          "seconds": 60,
+          "at": 15.76
+        },
+        {
+          "do": "engineini",
+          "section": "D3D",
+          "set": {
+            "BillboardPrefilterCache": "1"
+          },
+          "at": 15.77
+        },
+        {
+          "do": "mark",
+          "label": "block 18 r2 on",
+          "at": 15.78
+        },
+        {
+          "do": "wait",
+          "seconds": 60,
+          "at": 15.79
+        },
+        {
+          "do": "engineini",
+          "section": "D3D",
+          "set": {
+            "BillboardPrefilterCache": "1"
+          },
+          "at": 15.8
+        },
+        {
+          "do": "mark",
+          "label": "block 19 r2 on",
+          "at": 15.81
+        },
+        {
+          "do": "wait",
+          "seconds": 60,
+          "at": 15.82
+        },
+        {
+          "do": "engineini",
+          "section": "D3D",
+          "set": {
+            "BillboardPrefilterCache": "0"
+          },
+          "at": 15.83
+        },
+        {
+          "do": "mark",
+          "label": "block 20 r2 off",
+          "at": 15.84
+        },
+        {
+          "do": "wait",
+          "seconds": 60,
+          "at": 15.85
+        },
+        {
+          "do": "engineini",
+          "section": "D3D",
+          "set": {
+            "BillboardPrefilterCache": "0"
+          },
+          "at": 15.86
+        },
+        {
+          "do": "mark",
+          "label": "block 21 r2 off",
+          "at": 15.87
+        },
+        {
+          "do": "wait",
+          "seconds": 60,
+          "at": 15.88
+        },
+        {
+          "do": "engineini",
+          "section": "D3D",
+          "set": {
+            "BillboardPrefilterCache": "1"
+          },
+          "at": 15.89
+        },
+        {
+          "do": "mark",
+          "label": "block 22 r2 on",
+          "at": 15.9
+        },
+        {
+          "do": "wait",
+          "seconds": 60,
+          "at": 15.91
+        },
+        {
+          "do": "engineini",
+          "section": "D3D",
+          "set": {
+            "BillboardPrefilterCache": "1"
+          },
+          "at": 15.92
+        },
+        {
+          "do": "mark",
+          "label": "block 23 r2 on",
+          "at": 15.93
+        },
+        {
+          "do": "wait",
+          "seconds": 60,
+          "at": 15.94
+        },
+        {
+          "do": "engineini",
+          "section": "D3D",
+          "set": {
+            "BillboardPrefilterCache": "0"
+          },
+          "at": 15.95
+        },
+        {
+          "do": "mark",
+          "label": "block 24 r2 off",
+          "at": 15.96
+        },
+        {
+          "do": "wait",
+          "seconds": 60,
+          "at": 15.97
+        },
+        {
+          "do": "engineini",
+          "section": "D3D",
+          "set": {
+            "BillboardPrefilterCache": "0"
+          },
+          "at": 15.98
+        },
+        {
+          "do": "mark",
+          "label": "block 25 r2 off",
+          "at": 15.99
+        },
+        {
+          "do": "wait",
+          "seconds": 60,
+          "at": 16.0
+        },
+        {
+          "do": "engineini",
+          "section": "D3D",
+          "set": {
+            "BillboardPrefilterCache": "1"
+          },
+          "at": 16.01
+        },
+        {
+          "do": "mark",
+          "label": "block 26 r2 on",
+          "at": 16.02
+        },
+        {
+          "do": "wait",
+          "seconds": 60,
+          "at": 16.03
+        },
+        {
+          "do": "engineini",
+          "section": "D3D",
+          "set": {
+            "BillboardPrefilterCache": "1"
+          },
+          "at": 16.04
+        },
+        {
+          "do": "mark",
+          "label": "block 27 r2 on",
+          "at": 16.05
+        },
+        {
+          "do": "wait",
+          "seconds": 60,
+          "at": 16.06
+        },
+        {
+          "do": "engineini",
+          "section": "D3D",
+          "set": {
+            "BillboardPrefilterCache": "0"
+          },
+          "at": 16.07
+        },
+        {
+          "do": "mark",
+          "label": "block 28 r2 off",
+          "at": 16.08
+        },
+        {
+          "do": "wait",
+          "seconds": 60,
+          "at": 16.09
+        },
+        {
+          "do": "engineini",
+          "section": "D3D",
+          "set": {
+            "BillboardPrefilterCache": "0"
+          },
+          "at": 16.1
+        },
+        {
+          "do": "mark",
+          "label": "block 29 r2 off",
+          "at": 16.11
+        },
+        {
+          "do": "wait",
+          "seconds": 60,
+          "at": 16.12
+        },
+        {
+          "do": "engineini",
+          "section": "D3D",
+          "set": {
+            "BillboardPrefilterCache": "1"
+          },
+          "at": 16.13
+        },
+        {
+          "do": "mark",
+          "label": "block 30 r2 on",
+          "at": 16.14
+        },
+        {
+          "do": "wait",
+          "seconds": 60,
+          "at": 16.15
+        },
+        {
+          "do": "engineini",
+          "section": "D3D",
+          "set": {
+            "BillboardPrefilterCache": "0"
+          },
+          "at": 16.16
+        },
+        {
+          "do": "mark",
+          "label": "end",
+          "at": 16.17
+        }
+      ]
+    }
+  ],
+  "flyOrder": [
+    "night1"
+  ]
+}

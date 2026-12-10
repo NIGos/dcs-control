@@ -1,0 +1,279 @@
+{
+  "name": "lazyevict",
+  "status": "ready",
+  "measures": "C: lazy runtime swapchains Evicted after 3000 ms instead of destroyed ([ofxr] lazy_runtime_evict_ms), registry on to count them; the same schedule as vramreg (its baseline). Read: vram_registry.py (evicted / made resident / failures, lazy_runtime live bytes) against vramreg.",
+  "cannotJudge": "Allocations outside OFXR and the engine module (DCS, Cheeky, the runtime); scenes other than this one.",
+  "mission": "E:\\Storage\\Code Projects\\DCSControl\\artifacts\\gpu-review\\live\\missions\\census_f4_germany_f2.miz",
+  "seconds": 400,
+  "minFps": 15,
+  "windowAtOrigin": false,
+  "simGaze": "mode=fixed;x=0;y=0",
+  "simHead": "mode=fixed;x=0;y=0",
+  "simHeadBase": "origin",
+  "skipVerdict": true,
+  "maxDiskMb": 3000,
+  "engineDevIni": "@@ENGINE_INI@@",
+  "engineIniPre": {
+    "General": {
+      "Beeps": "0"
+    },
+    "Log": {
+      "PerfIntervalSec": "2",
+      "VramIntervalSec": "10"
+    },
+    "Suite": {
+      "HoldPose": "1"
+    }
+  },
+  "profileOverrides": {
+    "freeVram": false,
+    "developerOptions": true,
+    "engineDevMode": true,
+    "engineDevPayloadPath": "@@PAYLOAD@@",
+    "engineDevIniPath": "@@ENGINE_INI@@",
+    "frameGen": "Nvidia"
+  },
+  "ofxr": {
+    "lazy_runtime_evict_ms": "3000"
+  },
+  "diagnostics": {
+    "logging_enabled": "1",
+    "vram_registry": "1"
+  },
+  "quadviews": {},
+  "tapEnv": {
+    "DCSC_RIG_EXT": "E:\\Storage\\Code Projects\\DCSControl\\artifacts\\validation-08\\orbit\\rig_orbit.lua"
+  },
+  "verdict": {
+    "crops": []
+  },
+  "sideEffects": [
+    "no input, no focus; rig autostart; simulated head and gaze; F2 then F1",
+    "frame generation, where on: foveated (fgMode foveated)",
+    "the pilot profile copy, freeVram off, pilot profile as is",
+    "the pilot profile re-applied after",
+    "1 DCS start, 1 mission restart (+57..186 MB of DLSS features per load, R134)"
+  ],
+  "fgMode": "foveated",
+  "schedule": [],
+  "arms": [
+    {
+      "name": "lazyevict",
+      "options": [
+        false
+      ],
+      "mission": "E:\\Storage\\Code Projects\\DCSControl\\artifacts\\gpu-review\\live\\missions\\census_f4_germany_f2.miz",
+      "seconds": 400,
+      "schedule": [
+        {
+          "do": "orbit",
+          "cmd": {
+            "view": "air",
+            "mode": "off"
+          },
+          "label": "F2",
+          "at": 15.01
+        },
+        {
+          "do": "wait",
+          "seconds": 15,
+          "at": 15.02
+        },
+        {
+          "do": "orbit",
+          "cmd": {
+            "view": "cockpit",
+            "mode": "off"
+          },
+          "label": "F1",
+          "at": 15.03
+        },
+        {
+          "do": "wait",
+          "seconds": 10,
+          "at": 15.04
+        },
+        {
+          "do": "mark",
+          "label": "win 1 evict leg1",
+          "at": 15.05
+        },
+        {
+          "do": "wait",
+          "seconds": 20,
+          "at": 15.06
+        },
+        {
+          "do": "mark",
+          "label": "win 2 evict leg1",
+          "at": 15.07
+        },
+        {
+          "do": "wait",
+          "seconds": 20,
+          "at": 15.08
+        },
+        {
+          "do": "mark",
+          "label": "win 3 evict leg1",
+          "at": 15.09
+        },
+        {
+          "do": "wait",
+          "seconds": 20,
+          "at": 15.1
+        },
+        {
+          "do": "mark",
+          "label": "win 4 evict leg1",
+          "at": 15.11
+        },
+        {
+          "do": "wait",
+          "seconds": 20,
+          "at": 15.12
+        },
+        {
+          "do": "mark",
+          "label": "win 5 evict leg1",
+          "at": 15.13
+        },
+        {
+          "do": "wait",
+          "seconds": 20,
+          "at": 15.14
+        },
+        {
+          "do": "mark",
+          "label": "win 6 evict leg1",
+          "at": 15.15
+        },
+        {
+          "do": "wait",
+          "seconds": 20,
+          "at": 15.16
+        },
+        {
+          "do": "restart",
+          "label": "evict restart",
+          "timeoutSec": 120,
+          "awakeSec": 40,
+          "at": 15.17
+        },
+        {
+          "do": "orbit",
+          "cmd": {
+            "view": "air",
+            "mode": "off"
+          },
+          "label": "F2",
+          "leg": 2,
+          "at": 15.18
+        },
+        {
+          "do": "wait",
+          "seconds": 15,
+          "leg": 2,
+          "at": 15.19
+        },
+        {
+          "do": "orbit",
+          "cmd": {
+            "view": "cockpit",
+            "mode": "off"
+          },
+          "label": "F1",
+          "leg": 2,
+          "at": 15.2
+        },
+        {
+          "do": "wait",
+          "seconds": 10,
+          "leg": 2,
+          "at": 15.21
+        },
+        {
+          "do": "mark",
+          "label": "win 1 evict leg2",
+          "leg": 2,
+          "at": 15.22
+        },
+        {
+          "do": "wait",
+          "seconds": 20,
+          "leg": 2,
+          "at": 15.23
+        },
+        {
+          "do": "mark",
+          "label": "win 2 evict leg2",
+          "leg": 2,
+          "at": 15.24
+        },
+        {
+          "do": "wait",
+          "seconds": 20,
+          "leg": 2,
+          "at": 15.25
+        },
+        {
+          "do": "mark",
+          "label": "win 3 evict leg2",
+          "leg": 2,
+          "at": 15.26
+        },
+        {
+          "do": "wait",
+          "seconds": 20,
+          "leg": 2,
+          "at": 15.27
+        },
+        {
+          "do": "mark",
+          "label": "win 4 evict leg2",
+          "leg": 2,
+          "at": 15.28
+        },
+        {
+          "do": "wait",
+          "seconds": 20,
+          "leg": 2,
+          "at": 15.29
+        },
+        {
+          "do": "mark",
+          "label": "win 5 evict leg2",
+          "leg": 2,
+          "at": 15.3
+        },
+        {
+          "do": "wait",
+          "seconds": 20,
+          "leg": 2,
+          "at": 15.31
+        },
+        {
+          "do": "mark",
+          "label": "win 6 evict leg2",
+          "leg": 2,
+          "at": 15.32
+        },
+        {
+          "do": "wait",
+          "seconds": 20,
+          "leg": 2,
+          "at": 15.33
+        },
+        {
+          "do": "mark",
+          "label": "end",
+          "leg": 2,
+          "at": 15.34
+        }
+      ]
+    }
+  ],
+  "flyOrder": [
+    "lazyevict"
+  ]
+}

@@ -10,6 +10,17 @@ rebased copy counts as merged), then a search of the `r11/integ` tree and log fo
 The verdicts behind each row are in [MEASUREMENTS.md](MEASUREMENTS.md); the keys in [LEVERS.md](LEVERS.md). Paths
 under `artifacts/` are in the developer's local evidence folder, which git ignores.
 
+## Merged into r12/integ
+
+`r12/integ` starts at `r11/integ` (9e07e4ed). The rows below left the tables further down when their branch was merged
+there; the census above them still counts against `r11/integ`.
+
+| Branch | Head | Merged as |
+|---|---|---|
+| `docs/census` | b78ffac7 | this registry (LEVERS, MEASUREMENTS, ROBUSTNESS, PARKED, docs/README, `tools/check_levers_doc.py`) |
+| `fix/ui-text-census` | 5d2aa432 | UI text census, including the follow-up (hidden water without the EXPERIMENTAL tag) |
+| `tool/live-rig` | aaf2c1a7 | `tools/live` (history copy of the rig and verdict readers; the working copies stay in `artifacts\`) |
+
 ## Branches with unmerged work
 
 "Unique" counts the commits `git cherry` reports as not in `r11/integ`.
@@ -27,7 +38,6 @@ under `artifacts/` are in the developer's local evidence folder, which git ignor
 | `exp/dlss-exposure` | 56950d1b | 2 | `[DLSS] HistoryFix` prototype; `dlss_history_harness` A1 exposure mode | Offline verdict: not worth shipping (`HISTORY-FIX-PROTOTYPE.md`) | Nothing | Keep as research, or delete (the verdict is written down) |
 | `archive/wip-chainfast2`, `archive/wip-threeviews`, `archive/wip-vbspread` | 2ca79987, f382859d, 2a811308 | 1 each | Uncommitted worktree state saved in the 12-05 cleanup (patch copies in `artifacts/repo-cleanup-2026-12-05/wip`). The levers are merged (ChainFast 2, spread) or closed (three views) | — | Nothing | Keep as archives (cheap) |
 | `archive/wip-ground`, `archive/wip-dlss-parts` | 842bb2b9, ebfe548a | 1 each | The same, for the ground-levers and DLSS parts-cost research instruments. Not in r11 | — | Nothing unless those instruments are needed | Keep as archives |
-| `tool/live-rig` | aaf2c1a7 | 1 | `tools/live`: the live-test rig and verdict readers (63 files, about 22k lines). r11 has no `tools/live`; every flight in MEASUREMENTS.md since 12-08 was run and read by it | Tooling | A review pass, then a merge | **Merge**: the rig belongs under version control |
 | `video/075` | 9283bd3e | 2 | 0.7.5 video stills (v075-*) and two documentation views in the video views smoke (`WebVerification.cs`) | Tooling | Nothing | Merge or drop (small) |
 
 ### Tooling inside r11 held as work in progress

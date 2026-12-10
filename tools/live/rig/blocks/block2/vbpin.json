@@ -1,0 +1,711 @@
+{
+  "name": "vbpin",
+  "status": "ready",
+  "measures": "VB pin. S1 (pin observe=2): render-thread ABBA C (spread 256 + BillboardPack 272) / A (BillboardPack 0), then GPU blocks with vb spread pass timing; S2 (pin=1 from the start): ABBA B (BillboardPack 0, spread hook out) / CP (BillboardPack 272 over pinned sources), then GPU blocks. Preconditions from the log: CreateBuffer hook in with no mission before it, 0 fallbacks, spread per-draw hook out in B. Pass: B render thread < C by >= 0.3 ms, GPU per pass (G-buffer, flat shadows, cascades) within +0.03 ms.",
+  "cannotJudge": "Per-view GPU is the mean per timed pass execution (G-buffer passes of all views together); loads other than this mission.",
+  "mission": "@@HEAVY_MISSION@@",
+  "seconds": 585.0,
+  "minFps": 15,
+  "windowAtOrigin": false,
+  "simGaze": "mode=fixed;x=0;y=0",
+  "simHead": "mode=fixed;x=0;y=0",
+  "simHeadBase": "origin",
+  "skipVerdict": true,
+  "maxDiskMb": 3000,
+  "engineDevIni": "@@ENGINE_INI@@",
+  "engineIniPre": {
+    "General": {
+      "Beeps": "0"
+    },
+    "Log": {
+      "PerfIntervalSec": "2",
+      "VramIntervalSec": "10"
+    },
+    "Suite": {
+      "HoldPose": "1"
+    },
+    "D3D": {
+      "SmallExactLogSec": "2"
+    },
+    "RtMeasure": {
+      "EmptySkip2": "0"
+    }
+  },
+  "profileOverrides": {
+    "freeVram": false,
+    "developerOptions": true,
+    "engineDevMode": true,
+    "engineDevPayloadPath": "@@PAYLOAD@@",
+    "engineDevIniPath": "@@ENGINE_INI@@"
+  },
+  "ofxr": {},
+  "diagnostics": {},
+  "quadviews": {},
+  "tapEnv": {
+    "DCSC_RIG_EXT": "E:\\Storage\\Code Projects\\DCSControl\\artifacts\\validation-08\\orbit\\rig_orbit.lua"
+  },
+  "verdict": {
+    "crops": []
+  },
+  "sideEffects": [
+    "no input, no focus; rig autostart; simulated head and gaze; HoldPose; F2 then F1",
+    "pilot profile copy (freeVram off), frame generation foveated",
+    "the pilot profile re-applied after",
+    "2 DCS starts",
+    "[D3D] BillboardPinAtCreation 2 / 1 per start, BillboardPack switched live"
+  ],
+  "fgMode": "foveated",
+  "schedule": [],
+  "arms": [
+    {
+      "name": "vbpin_c",
+      "options": [
+        false
+      ],
+      "mission": "@@HEAVY_MISSION@@",
+      "seconds": 585,
+      "schedule": [
+        {
+          "do": "orbit",
+          "cmd": {
+            "view": "air",
+            "mode": "off"
+          },
+          "label": "F2",
+          "at": 15.01
+        },
+        {
+          "do": "wait",
+          "seconds": 15,
+          "at": 15.02
+        },
+        {
+          "do": "orbit",
+          "cmd": {
+            "view": "cockpit",
+            "mode": "off"
+          },
+          "label": "F1",
+          "at": 15.03
+        },
+        {
+          "do": "wait",
+          "seconds": 10,
+          "at": 15.04
+        },
+        {
+          "do": "engineini",
+          "section": "D3D",
+          "set": {
+            "BillboardPack": "272"
+          },
+          "at": 15.05
+        },
+        {
+          "do": "mark",
+          "label": "block 1 vbrt c",
+          "at": 15.06
+        },
+        {
+          "do": "wait",
+          "seconds": 45,
+          "at": 15.07
+        },
+        {
+          "do": "engineini",
+          "section": "D3D",
+          "set": {
+            "BillboardPack": "0"
+          },
+          "at": 15.08
+        },
+        {
+          "do": "mark",
+          "label": "block 2 vbrt a",
+          "at": 15.09
+        },
+        {
+          "do": "wait",
+          "seconds": 45,
+          "at": 15.1
+        },
+        {
+          "do": "engineini",
+          "section": "D3D",
+          "set": {
+            "BillboardPack": "0"
+          },
+          "at": 15.11
+        },
+        {
+          "do": "mark",
+          "label": "block 3 vbrt a",
+          "at": 15.12
+        },
+        {
+          "do": "wait",
+          "seconds": 45,
+          "at": 15.13
+        },
+        {
+          "do": "engineini",
+          "section": "D3D",
+          "set": {
+            "BillboardPack": "272"
+          },
+          "at": 15.14
+        },
+        {
+          "do": "mark",
+          "label": "block 4 vbrt c",
+          "at": 15.15
+        },
+        {
+          "do": "wait",
+          "seconds": 45,
+          "at": 15.16
+        },
+        {
+          "do": "engineini",
+          "section": "D3D",
+          "set": {
+            "BillboardPack": "272"
+          },
+          "at": 15.17
+        },
+        {
+          "do": "mark",
+          "label": "block 5 vbrt c",
+          "at": 15.18
+        },
+        {
+          "do": "wait",
+          "seconds": 45,
+          "at": 15.19
+        },
+        {
+          "do": "engineini",
+          "section": "D3D",
+          "set": {
+            "BillboardPack": "0"
+          },
+          "at": 15.2
+        },
+        {
+          "do": "mark",
+          "label": "block 6 vbrt a",
+          "at": 15.21
+        },
+        {
+          "do": "wait",
+          "seconds": 45,
+          "at": 15.22
+        },
+        {
+          "do": "engineini",
+          "section": "D3D",
+          "set": {
+            "BillboardPack": "0"
+          },
+          "at": 15.23
+        },
+        {
+          "do": "mark",
+          "label": "block 7 vbrt a",
+          "at": 15.24
+        },
+        {
+          "do": "wait",
+          "seconds": 45,
+          "at": 15.25
+        },
+        {
+          "do": "engineini",
+          "section": "D3D",
+          "set": {
+            "BillboardPack": "272"
+          },
+          "at": 15.26
+        },
+        {
+          "do": "mark",
+          "label": "block 8 vbrt c",
+          "at": 15.27
+        },
+        {
+          "do": "wait",
+          "seconds": 45,
+          "at": 15.28
+        },
+        {
+          "do": "engineini",
+          "section": "D3D",
+          "set": {
+            "BillboardVbSpreadTimePasses": "2",
+            "BillboardVbSpreadBlock": "9",
+            "BillboardPack": "272",
+            "BillboardVbSpreadTiming": "1"
+          },
+          "at": 15.29
+        },
+        {
+          "do": "mark",
+          "label": "block 9 vbgpu c",
+          "at": 15.3
+        },
+        {
+          "do": "wait",
+          "seconds": 30,
+          "at": 15.31
+        },
+        {
+          "do": "engineini",
+          "section": "D3D",
+          "set": {
+            "BillboardVbSpreadTimePasses": "2",
+            "BillboardVbSpreadBlock": "10",
+            "BillboardPack": "0",
+            "BillboardVbSpreadTiming": "1"
+          },
+          "at": 15.32
+        },
+        {
+          "do": "mark",
+          "label": "block 10 vbgpu a",
+          "at": 15.33
+        },
+        {
+          "do": "wait",
+          "seconds": 30,
+          "at": 15.34
+        },
+        {
+          "do": "engineini",
+          "section": "D3D",
+          "set": {
+            "BillboardVbSpreadTimePasses": "2",
+            "BillboardVbSpreadBlock": "11",
+            "BillboardPack": "0",
+            "BillboardVbSpreadTiming": "1"
+          },
+          "at": 15.35
+        },
+        {
+          "do": "mark",
+          "label": "block 11 vbgpu a",
+          "at": 15.36
+        },
+        {
+          "do": "wait",
+          "seconds": 30,
+          "at": 15.37
+        },
+        {
+          "do": "engineini",
+          "section": "D3D",
+          "set": {
+            "BillboardVbSpreadTimePasses": "2",
+            "BillboardVbSpreadBlock": "12",
+            "BillboardPack": "272",
+            "BillboardVbSpreadTiming": "1"
+          },
+          "at": 15.38
+        },
+        {
+          "do": "mark",
+          "label": "block 12 vbgpu c",
+          "at": 15.39
+        },
+        {
+          "do": "wait",
+          "seconds": 30,
+          "at": 15.4
+        },
+        {
+          "do": "engineini",
+          "section": "D3D",
+          "set": {
+            "BillboardVbSpreadTimePasses": "2",
+            "BillboardVbSpreadBlock": "13",
+            "BillboardPack": "272",
+            "BillboardVbSpreadTiming": "1"
+          },
+          "at": 15.41
+        },
+        {
+          "do": "mark",
+          "label": "block 13 vbgpu c",
+          "at": 15.42
+        },
+        {
+          "do": "wait",
+          "seconds": 30,
+          "at": 15.43
+        },
+        {
+          "do": "engineini",
+          "section": "D3D",
+          "set": {
+            "BillboardVbSpreadTimePasses": "2",
+            "BillboardVbSpreadBlock": "14",
+            "BillboardPack": "0",
+            "BillboardVbSpreadTiming": "1"
+          },
+          "at": 15.44
+        },
+        {
+          "do": "mark",
+          "label": "block 14 vbgpu a",
+          "at": 15.45
+        },
+        {
+          "do": "wait",
+          "seconds": 30,
+          "at": 15.46
+        },
+        {
+          "do": "mark",
+          "label": "end",
+          "at": 15.47
+        }
+      ],
+      "engineIniPre": {
+        "D3D": {
+          "BillboardPinAtCreation": "2",
+          "BillboardVbSpread": "256",
+          "BillboardPack": "272",
+          "BillboardVbSpreadTiming": "0",
+          "BillboardVbSpreadLogSec": "5"
+        }
+      },
+      "estSeconds": 585
+    },
+    {
+      "name": "vbpin_b",
+      "options": [
+        false
+      ],
+      "mission": "@@HEAVY_MISSION@@",
+      "seconds": 585,
+      "schedule": [
+        {
+          "do": "orbit",
+          "cmd": {
+            "view": "air",
+            "mode": "off"
+          },
+          "label": "F2",
+          "at": 15.01
+        },
+        {
+          "do": "wait",
+          "seconds": 15,
+          "at": 15.02
+        },
+        {
+          "do": "orbit",
+          "cmd": {
+            "view": "cockpit",
+            "mode": "off"
+          },
+          "label": "F1",
+          "at": 15.03
+        },
+        {
+          "do": "wait",
+          "seconds": 10,
+          "at": 15.04
+        },
+        {
+          "do": "engineini",
+          "section": "D3D",
+          "set": {
+            "BillboardPack": "0"
+          },
+          "at": 15.05
+        },
+        {
+          "do": "mark",
+          "label": "block 1 vbrt b",
+          "at": 15.06
+        },
+        {
+          "do": "wait",
+          "seconds": 45,
+          "at": 15.07
+        },
+        {
+          "do": "engineini",
+          "section": "D3D",
+          "set": {
+            "BillboardPack": "272"
+          },
+          "at": 15.08
+        },
+        {
+          "do": "mark",
+          "label": "block 2 vbrt cp",
+          "at": 15.09
+        },
+        {
+          "do": "wait",
+          "seconds": 45,
+          "at": 15.1
+        },
+        {
+          "do": "engineini",
+          "section": "D3D",
+          "set": {
+            "BillboardPack": "272"
+          },
+          "at": 15.11
+        },
+        {
+          "do": "mark",
+          "label": "block 3 vbrt cp",
+          "at": 15.12
+        },
+        {
+          "do": "wait",
+          "seconds": 45,
+          "at": 15.13
+        },
+        {
+          "do": "engineini",
+          "section": "D3D",
+          "set": {
+            "BillboardPack": "0"
+          },
+          "at": 15.14
+        },
+        {
+          "do": "mark",
+          "label": "block 4 vbrt b",
+          "at": 15.15
+        },
+        {
+          "do": "wait",
+          "seconds": 45,
+          "at": 15.16
+        },
+        {
+          "do": "engineini",
+          "section": "D3D",
+          "set": {
+            "BillboardPack": "0"
+          },
+          "at": 15.17
+        },
+        {
+          "do": "mark",
+          "label": "block 5 vbrt b",
+          "at": 15.18
+        },
+        {
+          "do": "wait",
+          "seconds": 45,
+          "at": 15.19
+        },
+        {
+          "do": "engineini",
+          "section": "D3D",
+          "set": {
+            "BillboardPack": "272"
+          },
+          "at": 15.2
+        },
+        {
+          "do": "mark",
+          "label": "block 6 vbrt cp",
+          "at": 15.21
+        },
+        {
+          "do": "wait",
+          "seconds": 45,
+          "at": 15.22
+        },
+        {
+          "do": "engineini",
+          "section": "D3D",
+          "set": {
+            "BillboardPack": "272"
+          },
+          "at": 15.23
+        },
+        {
+          "do": "mark",
+          "label": "block 7 vbrt cp",
+          "at": 15.24
+        },
+        {
+          "do": "wait",
+          "seconds": 45,
+          "at": 15.25
+        },
+        {
+          "do": "engineini",
+          "section": "D3D",
+          "set": {
+            "BillboardPack": "0"
+          },
+          "at": 15.26
+        },
+        {
+          "do": "mark",
+          "label": "block 8 vbrt b",
+          "at": 15.27
+        },
+        {
+          "do": "wait",
+          "seconds": 45,
+          "at": 15.28
+        },
+        {
+          "do": "engineini",
+          "section": "D3D",
+          "set": {
+            "BillboardVbSpreadTimePasses": "2",
+            "BillboardVbSpreadBlock": "9",
+            "BillboardPack": "0",
+            "BillboardVbSpreadTiming": "1"
+          },
+          "at": 15.29
+        },
+        {
+          "do": "mark",
+          "label": "block 9 vbgpu b",
+          "at": 15.3
+        },
+        {
+          "do": "wait",
+          "seconds": 30,
+          "at": 15.31
+        },
+        {
+          "do": "engineini",
+          "section": "D3D",
+          "set": {
+            "BillboardVbSpreadTimePasses": "2",
+            "BillboardVbSpreadBlock": "10",
+            "BillboardPack": "272",
+            "BillboardVbSpreadTiming": "1"
+          },
+          "at": 15.32
+        },
+        {
+          "do": "mark",
+          "label": "block 10 vbgpu cp",
+          "at": 15.33
+        },
+        {
+          "do": "wait",
+          "seconds": 30,
+          "at": 15.34
+        },
+        {
+          "do": "engineini",
+          "section": "D3D",
+          "set": {
+            "BillboardVbSpreadTimePasses": "2",
+            "BillboardVbSpreadBlock": "11",
+            "BillboardPack": "272",
+            "BillboardVbSpreadTiming": "1"
+          },
+          "at": 15.35
+        },
+        {
+          "do": "mark",
+          "label": "block 11 vbgpu cp",
+          "at": 15.36
+        },
+        {
+          "do": "wait",
+          "seconds": 30,
+          "at": 15.37
+        },
+        {
+          "do": "engineini",
+          "section": "D3D",
+          "set": {
+            "BillboardVbSpreadTimePasses": "2",
+            "BillboardVbSpreadBlock": "12",
+            "BillboardPack": "0",
+            "BillboardVbSpreadTiming": "1"
+          },
+          "at": 15.38
+        },
+        {
+          "do": "mark",
+          "label": "block 12 vbgpu b",
+          "at": 15.39
+        },
+        {
+          "do": "wait",
+          "seconds": 30,
+          "at": 15.4
+        },
+        {
+          "do": "engineini",
+          "section": "D3D",
+          "set": {
+            "BillboardVbSpreadTimePasses": "2",
+            "BillboardVbSpreadBlock": "13",
+            "BillboardPack": "0",
+            "BillboardVbSpreadTiming": "1"
+          },
+          "at": 15.41
+        },
+        {
+          "do": "mark",
+          "label": "block 13 vbgpu b",
+          "at": 15.42
+        },
+        {
+          "do": "wait",
+          "seconds": 30,
+          "at": 15.43
+        },
+        {
+          "do": "engineini",
+          "section": "D3D",
+          "set": {
+            "BillboardVbSpreadTimePasses": "2",
+            "BillboardVbSpreadBlock": "14",
+            "BillboardPack": "272",
+            "BillboardVbSpreadTiming": "1"
+          },
+          "at": 15.44
+        },
+        {
+          "do": "mark",
+          "label": "block 14 vbgpu cp",
+          "at": 15.45
+        },
+        {
+          "do": "wait",
+          "seconds": 30,
+          "at": 15.46
+        },
+        {
+          "do": "mark",
+          "label": "end",
+          "at": 15.47
+        }
+      ],
+      "engineIniPre": {
+        "D3D": {
+          "BillboardPinAtCreation": "1",
+          "BillboardVbSpread": "256",
+          "BillboardPack": "0",
+          "BillboardVbSpreadTiming": "0",
+          "BillboardVbSpreadLogSec": "5"
+        }
+      },
+      "estSeconds": 585
+    }
+  ],
+  "flyOrder": [
+    "vbpin_c",
+    "vbpin_b"
+  ]
+}

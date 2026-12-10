@@ -1,0 +1,22 @@
+{
+  "items": [
+    {
+      "scenario": "E:\\Storage\\Code Projects\\DCSControl\\artifacts\\fable-audit-2026-12-07\\live\\night\\aa5.json",
+      "arms": "aa5_1,aa5_2,aa5_3,aa5_4,aa5_5",
+      "label": "aa5"
+    },
+    {
+      "scenario": "E:\\Storage\\Code Projects\\DCSControl\\artifacts\\fable-audit-2026-12-07\\live\\night\\night1.json",
+      "arms": "night1",
+      "label": "night1"
+    },
+    {
+      "scenario": "E:\\Storage\\Code Projects\\DCSControl\\artifacts\\fable-audit-2026-12-07\\live\\night\\dfr.json",
+      "arms": "dfr_ramp_qv,dfr_ramp_fsr,dfr_ramp_dlss,dfr_low_qv,dfr_low_fsr,dfr_low_dlss",
+      "label": "dfr"
+    }
+  ],
+  "pauseSec": 60,
+  "readyMinSec": 15,
+  "keepGoing": true
+}

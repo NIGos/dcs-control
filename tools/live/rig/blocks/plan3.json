@@ -1,0 +1,243 @@
+{
+  "generated": "2026-12-08T14:04:50",
+  "generator": "gen-block3.ps1",
+  "rigplan": "E:\\Storage\\Code Projects\\DCSControl\\.claude\\worktrees\\f7-integ\\tools\\bench\\rigplan.py",
+  "placeholders": [
+    "@@PAYLOAD@@",
+    "@@ENGINE_INI@@",
+    "@@REPO@@",
+    "@@HEAVY_MISSION@@"
+  ],
+  "blocks": {
+    "block3": {
+      "items": [
+        {
+          "name": "vbpin",
+          "file": "block3\\vbpin.json",
+          "arms": [
+            {
+              "name": "vbpin_c",
+              "seconds": 945,
+              "flightSeconds": 945,
+              "fgMode": "foveated"
+            },
+            {
+              "name": "vbpin_b",
+              "seconds": 945,
+              "flightSeconds": 945,
+              "fgMode": "foveated"
+            }
+          ],
+          "starts": 2,
+          "minutes": 40.5,
+          "optional": false,
+          "requires": [],
+          "measures": "VB pin (refly of block 2, which lost 2 of 4 pairs to the user being active on the PC). S1 (pin observe=2): render-thread ABBA C (spread 256 + BillboardPack 272) / A (BillboardPack 0), 16 x 45 s, then GPU blocks; S2 (pin=1 from the start): ABBA B (BillboardPack 0) / CP (BillboardPack 272 over pinned sources), 16 x 45 s, then GPU blocks. Exact lever (the pilot's rule): kill only when B is slower than CP (CI above 0) or GPU per pass over +0.03 ms (CI above); faster with the CI below 0 passes."
+        },
+        {
+          "name": "a2slots",
+          "file": "block3\\a2slots.json",
+          "arms": [
+            {
+              "name": "a2_a1",
+              "seconds": 345,
+              "flightSeconds": 345,
+              "fgMode": "foveated"
+            },
+            {
+              "name": "a2_b1",
+              "seconds": 345,
+              "flightSeconds": 345,
+              "fgMode": "foveated"
+            },
+            {
+              "name": "a2_c1",
+              "seconds": 345,
+              "flightSeconds": 345,
+              "fgMode": "foveated"
+            },
+            {
+              "name": "a2_c2",
+              "seconds": 345,
+              "flightSeconds": 345,
+              "fgMode": "foveated"
+            },
+            {
+              "name": "a2_b2",
+              "seconds": 345,
+              "flightSeconds": 345,
+              "fgMode": "foveated"
+            },
+            {
+              "name": "a2_a2",
+              "seconds": 345,
+              "flightSeconds": 345,
+              "fgMode": "foveated"
+            }
+          ],
+          "starts": 6,
+          "minutes": 61.5,
+          "optional": false,
+          "requires": [
+            {
+              "commit": "48af4407",
+              "what": "OFXR 0211: free cadence slots place every free pair (no new string in the layer)"
+            }
+          ],
+          "measures": "A2 free cadence slots, 6 DCS starts A B C C B A (A free_cadence=1; B free_cadence=1 + free_cadence_slots=1; C free_cadence=0 = today's behaviour) on the F-16 low flight (between the 2X and 3X caps), Auto factor with adaptive cadence, [Contract] Enable=1 + [ofxr] frame_contract=1, 6 x 50 s windows each. Judged per matched pair (A1/B1, B2/A2; C1/C2 against both); a criterion passes or kills only when both pairs agree. Pass: B fps within 2 % of A, B late and repeats <= 1.1 x A (count floor 20), B render thread <= A + 0.5 ms. Kill: fps < A - 3 %, repeats > 1.25 x A, render thread > A + 0.5 ms (both pairs). NO DATA without record 41 a=3 in B. Step sd: judder.py on C1/C2 gives the reference for B (B <= 0.9 x C passes, >= C kills). PILOT CHECK separate."
+        },
+        {
+          "name": "a1worker",
+          "file": "block3\\a1worker.json",
+          "arms": [
+            {
+              "name": "a1_on3",
+              "seconds": 110,
+              "flightSeconds": 410,
+              "fgMode": "foveated"
+            },
+            {
+              "name": "a1_off3",
+              "seconds": 110,
+              "flightSeconds": 410,
+              "fgMode": "foveated"
+            }
+          ],
+          "starts": 2,
+          "minutes": 22.7,
+          "optional": false,
+          "requires": [],
+          "measures": "A1 Cheeky DcsTransportWorker across starts: 2 more starts ON then OFF (block 2 flew OFF ON ON OFF), 5 x 40 s windows, a mission restart, 2 x 40 s windows; pooled with block 2's arms (--block2-run). Window 1 of each start is dropped (warm-up). The launch-to-launch sd comes from the pooled starts (floor 1 ms while fewer than 5 starts per arm), not from G11's lab variance. FG-cadence guard: an arm > 3 % off the median submissions per app frame is left out. The in-start ABBA (a1live) decides; this is the cross-check."
+        },
+        {
+          "name": "a1live",
+          "file": "block3\\a1live.json",
+          "arms": [
+            {
+              "name": "a1live",
+              "seconds": 525,
+              "flightSeconds": 525,
+              "fgMode": "foveated"
+            }
+          ],
+          "starts": 1,
+          "minutes": 13.2,
+          "optional": false,
+          "requires": [
+            {
+              "commit": "01e798a5",
+              "what": "Cheeky exit fix (NGX hooks pass every register argument, 5ded3d24) + A1 watchdog wording",
+              "dll": "cheeky",
+              "string": "the worker finished its queued work"
+            }
+          ],
+          "measures": "A1 in one start: Cheeky DcsTransportWorker switched live (deployed Cheeky ini, Cheeky's live reload applies it per evaluation), ABBA 12 x 40 s off on on off ... Confirmed per switch by Cheeky's \"DCS Control live reload: applied ... DcsTransportWorker\" line and the \"engaged\" route line. Exact lever: kill when slower (CI above 0), GPU p90 over +0.2 ms, more hitches, a deferred done waiter gave up, or a watchdog \"wait ended after >= 100 ms (worker idle)\" (a defect); pass when faster with the CI below 0."
+        },
+        {
+          "name": "emptyskip2",
+          "file": "block3\\emptyskip2.json",
+          "arms": [
+            {
+              "name": "emptyskip2",
+              "seconds": 80,
+              "flightSeconds": 980,
+              "fgMode": "foveated"
+            }
+          ],
+          "starts": 1,
+          "minutes": 20.8,
+          "optional": true,
+          "requires": [
+            {
+              "commit": "677ace1a",
+              "what": "EmptySkip2 write watch reaches coverage under the split filter",
+              "dll": "dcsqvcull\\DcsQvCullPayload.dll",
+              "string": "no covered check for"
+            }
+          ],
+          "measures": "EmptySkip v2 refly after the watch fix ([RtMeasure] EmptySkip2, live): render-thread ABBA 12 x 45 s, GPU blocks 8 x 30 s, one shot + one headset capture per state (PILOT CHECK), a mission restart with the skip on. INVALID while the watch still shows covered=0 (the lever is inert). Exact lever: kill on a latch, slower render thread (CI above 0), GPU read-back over 0.05 ms or an image difference."
+        },
+        {
+          "name": "fardepth",
+          "file": "block3\\fardepth.json",
+          "arms": [
+            {
+              "name": "fardepth",
+              "seconds": 225,
+              "flightSeconds": 225,
+              "fgMode": "foveated"
+            }
+          ],
+          "starts": 1,
+          "minutes": 8.2,
+          "optional": false,
+          "requires": [],
+          "measures": "D: Far depth R8 overlay mask ([Perception] FarDepthOverlayMask=1, post read in place) on an F-16 HUD scene, 3 min in F1; three DCS window shots and three headset captures (capture layer) for the pilot. Read: the \"far depth:\" lines (no fallback, no off), vram lines; the pilot looks at the HUD in the shots and captures."
+        },
+        {
+          "name": "trim2",
+          "file": "block3\\trim2.json",
+          "arms": [
+            {
+              "name": "trim2_ctl",
+              "seconds": 285,
+              "flightSeconds": 285,
+              "fgMode": "foveated"
+            },
+            {
+              "name": "trim2_on",
+              "seconds": 285,
+              "flightSeconds": 285,
+              "fgMode": "foveated"
+            }
+          ],
+          "starts": 2,
+          "minutes": 18.5,
+          "optional": false,
+          "requires": [],
+          "measures": "H refly: one IDXGIDevice3::Trim on DCS's device at FLY +180 s ([Dev] TrimAfterFlySec=180), after DCS's own release at FLY +50..80 s; a control start without the trim, same mission and schedule (vram lines every 10 s). Pass: the +2 s line <= -100 MB and the +10 s drop minus the control's change over the matched window <= -100 MB, no hitch. Kill: a hitch, or neither the +2 s line nor the net drop below -50 MB."
+        },
+        {
+          "name": "exitcheck",
+          "file": "block3\\exitcheck.json",
+          "arms": [
+            {
+              "name": "exit_1",
+              "seconds": 125,
+              "flightSeconds": 125,
+              "fgMode": "foveated"
+            },
+            {
+              "name": "exit_2",
+              "seconds": 125,
+              "flightSeconds": 125,
+              "fgMode": "foveated"
+            },
+            {
+              "name": "exit_3",
+              "seconds": 125,
+              "flightSeconds": 125,
+              "fgMode": "foveated"
+            }
+          ],
+          "starts": 3,
+          "minutes": 19.8,
+          "optional": false,
+          "requires": [
+            {
+              "commit": "01e798a5",
+              "what": "Cheeky exit fix (NGX hooks pass every register argument, 5ded3d24) + A1 watchdog wording",
+              "dll": "cheeky",
+              "string": "the worker finished its queued work"
+            }
+          ],
+          "measures": "DCS exit check (Cheeky Shutdown1 fix): three starts on the F-4E ramp (exit_1..3), nothing switched, 80 s in F1 each, then the rig's normal exit (CloseMainWindow, 90 s). PASS: in every start dcs.log ends with \"=== Log closed.\", no dcs.*.crash / .dmp in Saved Games\\DCS\\Logs between the start and the end + 3 min, and the rig did not kill DCS. The dcs.log-*.zip is written on every exit (not evidence)."
+        }
+      ],
+      "starts": 17.0,
+      "minutes": 191.0,
+      "startsWithOptional": 18.0,
+      "minutesWithOptional": 213.0
+    }
+  }
+}

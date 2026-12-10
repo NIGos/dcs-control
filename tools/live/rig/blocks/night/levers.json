@@ -1,0 +1,11 @@
+[
+  {
+    "kind": "ini",
+    "a": "0",
+    "block": 60,
+    "name": "r2",
+    "key": "BillboardPrefilterCache",
+    "section": "D3D",
+    "b": "1"
+  }
+]
