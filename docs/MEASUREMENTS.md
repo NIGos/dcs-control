@@ -75,6 +75,8 @@ In the app: on by default, or offered as an option. Levers with a GO that the ap
 | <a id="all-engine-optimizations-vs-stock"></a>All engine optimizations vs stock | — | measured | 10-10 | 2.9.30 | fps 42.9→62.7 (+45.98 % ±1.07), p95 −33 % | F2, yaw 285 | same |
 | <a id="shadow-caster-instancing-r12"></a>Shadow caster instancing (R12) | `ShadowBatching` | shipped, exact | 10-08 | 2.9.30 | 0 of 6.0e9 texels differ; motion frame −3.7 %, p95 30.0→25.7 | F2 sweep | same |
 | <a id="shadow-texture-skip-r10-c2"></a>Shadow texture skip (R10 C2) | `ShadowTextureSkip` | shipped, exact | Oct | 2.9.30 | 97.5 % of shadow texture sets skipped | — | same |
+| <a id="prefilter-size-cache"></a>Prefilter size cache | `[D3D] BillboardPrefilterCache=1` (app 1 with Faster distant trees, r12) | PASS non-inferior (was NOT RESOLVED 12-07, −0.18, MDE 0.39) | 12-09 | 2.9.32 | FI −0.082 [−0.206, +0.042], 12/12 pairs; RT −0.09 | heavy Germany F-4E, FG off | `artifacts/motion-study/fg-diag/runs/20261209-1644/readout-refly-prefilter.md` |
+| <a id="a1-cheeky-transport-worker"></a>A1 Cheeky transport worker | `[CheekyFoveatedDLSS] DcsTransportWorker=1` (app 1 with DLSS 5, profile field `neuralTransportWorker`, r12) | GO + PILOT CHECK | 12-09 | 2.9.32 | FI −0.352 [−0.485, −0.218], 9/12 pairs; RT −0.67 [−0.83, −0.50]; GPU use +1.33 points | heavy, FG off | `artifacts/motion-study/fg-diag/runs/20261209-1528/readout-refly-a1live.md` |
 | <a id="shadow-planner-async"></a>Shadow planner async | `[Model] ShadowPlanAsync` | shipped, exact | Oct | 2.9.30 | planner was 2.4 % of RT | — | same |
 | <a id="edcore-frame-heap-slabs"></a>edCore frame-heap slabs | — | shipped | Oct | 2.9.30 | fps +1.53 %, culling −9.3 % | — | same |
 | <a id="partition-weight-getter-hook"></a>Partition weight getter hook | — | shipped (later superseded) | Oct | 2.9.30 | +2.75 % | — | same |
@@ -117,10 +119,8 @@ switch (or a default change) before they reach pilots.
 
 | Lever | ini key | Verdict | Date | DCS | Effect (CI) | Scene / aircraft | Evidence |
 |---|---|---|---|---|---|---|---|
-| <a id="prefilter-size-cache"></a>Prefilter size cache | `[D3D] BillboardPrefilterCache=1` | PASS non-inferior (was NOT RESOLVED 12-07, −0.18, MDE 0.39) | 12-09 | 2.9.32 | FI −0.082 [−0.206, +0.042], 12/12 pairs; RT −0.09 | heavy Germany F-4E, FG off | `artifacts/motion-study/fg-diag/runs/20261209-1644/readout-refly-prefilter.md` |
 | <a id="trees-by-limiter-k2-n4-governor"></a>Trees by limiter (K2 / N4 governor) | `[D3D] TreesByLimit` | GO | 12-09 | 2.9.32 | FI −0.089 [−0.142, −0.037], 10 pairs; the trees' RT cost +0.582 [+0.507, +0.656] | pilot FG regime, ramp | `artifacts/motion-study/fg-diag/runs/20261209-1038/readout-block5.r2.md` (the earlier "no loss" read was INVALID) |
 | <a id="vb-pin-at-creation"></a>VB pin at creation | `[D3D] BillboardPinAtCreation=1` | GO (bench 12-08, live 12-09) | 12-09 | 2.9.32 | FI −0.498 [−0.633, −0.363], 12/12; RT −0.49; DCS GPU use +7.25 points | heavy, FG off, CPU-bound | `artifacts/motion-study/fg-diag/runs/20261209-1605/readout-refly-vbpin.md` |
-| <a id="a1-cheeky-transport-worker"></a>A1 Cheeky transport worker | `[CheekyFoveatedDLSS] DcsTransportWorker=1` | GO + PILOT CHECK | 12-09 | 2.9.32 | FI −0.352 [−0.485, −0.218], 9/12 pairs; RT −0.67 [−0.83, −0.50]; GPU use +1.33 points | heavy, FG off | `artifacts/motion-study/fg-diag/runs/20261209-1528/readout-refly-a1live.md` |
 | <a id="cum-ramp-set-v2-pack-prefilter-worker"></a>cum_ramp (set v2: pack + prefilter + worker) | set: `BillboardPack` + `BillboardPrefilterCache` + `DcsTransportWorker` | GO (headroom under the FG cap) | 12-10 | 2.9.33 | RT −0.432 [−0.526, −0.339]; DCS GPU busy −0.507 [−0.551, −0.463] ms/frame; FI −0.028 (capped, 3X 100 %); 12/12 | F-4E ramp, pilot FG regime | `artifacts/motion-study/fg-diag/runs/20261210-1328/readout-block5.md` |
 
 ## NO-GO (strong evidence)
@@ -298,7 +298,9 @@ Where two sources disagreed, the code or the newer, narrower source decides.
 
 - **Shipped or not.** The audits list the prefilter size cache, trees by limiter, VB pin at creation and the Cheeky
   transport worker as GO levers of the set. **The code wins**: each defaults to 0 (`config_load.inc`; Cheeky's
-  `DcsTransportWorker`) and the app does not write them, so they are under [GO, not yet shipped](#go-not-yet-shipped).
+  `DcsTransportWorker`). Since r12 (`feat/ship-go-levers`, e4a4a41e) the app writes the prefilter size cache with Faster
+  distant trees and the transport worker with DLSS 5, so those two are under [Shipped GO](#shipped-go); trees by limiter
+  and VB pin at creation stay under [GO, not yet shipped](#go-not-yet-shipped).
   `[Prefetch] SpinCap` is the reverse: it defaults to 600 in the code, so it is shipped, not opt-in.
 
 - **Skip hidden water, mode 3: on or off by default.** `I_LEVERS.md` lists it "on (mode 3)"; `D_VERDICTS.md` §6

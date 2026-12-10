@@ -5,6 +5,7 @@ Cheeky	CheekyFoveatedDLSS	CenterMode
 Cheeky	CheekyFoveatedDLSS	CenterPreset
 Cheeky	CheekyFoveatedDLSS	D3D11D3D12Transport
 Cheeky	CheekyFoveatedDLSS	D3D12LowerHook
+Cheeky	CheekyFoveatedDLSS	DcsTransportWorker
 Cheeky	CheekyFoveatedDLSS	Enabled
 Cheeky	CheekyFoveatedDLSS	EyeCalibrationContinuous
 Cheeky	CheekyFoveatedDLSS	GazeHoldMs
@@ -97,6 +98,7 @@ DcsQvCull	Cull	SaccadeDeg
 DcsQvCull	Cull	SaccadeHoldFrames
 DcsQvCull	Cull	SafetyNdc
 DcsQvCull	D3D	BillboardPack
+DcsQvCull	D3D	BillboardPrefilterCache
 DcsQvCull	D3D	BillboardVbSpread
 DcsQvCull	D3D	ChainFast
 DcsQvCull	D3D	EarlyShaders

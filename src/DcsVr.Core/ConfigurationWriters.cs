@@ -50,6 +50,7 @@ public static class ConfigurationWriters
         Enabled={(p.UsesFoveatedDlss ? 1 : 0)}
         D3D11D3D12Transport={(p.NeuralRendering ? 1 : 0)}
         D3D12LowerHook=1
+        DcsTransportWorker={(p.UsesTransportWorker ? 1 : 0)}
         PeripheralDlaa={PeripheralDlaa(p)}
         PeripheralDlaaScale={Number(CheekyRange(p.UsesFoveatedDlss ? p.FoveatedDlssPeripheralScale : p.PeripheralScale))}{PeripheralPresetLine(p)}
         Width={Number(p.UsesQuadFocus ? 1 : CheekyRange(p.FoveaWidth))}
@@ -417,6 +418,7 @@ public static class ConfigurationWriters
         SplitFilter={(p.EngineStateFilter ? 1 : 0)}
         PassInfoCache=1
         BillboardVbSpread={(p.UsesBillboardSpread ? 256 : 0)}
+        BillboardPrefilterCache={(p.UsesBillboardSpread ? 1 : 0)}
         BillboardPack={(p.UsesBillboardPack ? BillboardPackOn : 0)}{(p.EngineFastShaderPaths ? "" : "\n; Faster terrain and shader paths off (Engine page).\nChainFast=0\nShaderFast=0")}{(p.UsesIdleEffectSkip ? "\nEarlyShaders=3" : "")}
 
         [ChainFast]
