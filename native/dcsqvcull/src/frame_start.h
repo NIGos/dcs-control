@@ -538,8 +538,8 @@ bool InstallXr() {
   bool permanent = true;
   const resolve::Grant table = visxr::Dispatch(vis, visxr::kFrameStart, &why, &permanent);
   if (!table.ok()) {
-    if (permanent) Log("  frame start: Visualizer.dll is not an analysed build (%s); OpenXR calls not timed", why.c_str());
-    else Log("  frame start: OpenXR dispatch table not found; OpenXR calls not timed");
+    // Refused: the resolver's one line (vis_xr.h, logged once) says which dependency and why.
+    if (!permanent) Log("  frame start: OpenXR dispatch table not found; OpenXR calls not timed");
     return false;
   }
   void** disp = reinterpret_cast<void**>(table.data());
@@ -695,7 +695,7 @@ bool Begin(std::atomic<uint64_t>& frameCounter) {
   }
   if (!gpt::g_sessDev || !gpt::g_xrSlot) {
     Log("  frame start: needs GPU pass timing and its xrEndFrame hook (device from [Model] ShadowInstancing=1 or [D3D] "
-        "SplitFilter=1, the analysed Visualizer.dll); not measured");
+        "SplitFilter=1, Visualizer's xrEndFrame wrapper verified by content); not measured");
     if (g_startedGpt) gpt::End();
     g_startedGpt = false;
     return false;

@@ -297,15 +297,14 @@ void OnBoundary(void* pass, bool begin, int depth) {
 // ---------------------------------------------------------------------------
 // xrBeginFrame wrapper: Visualizer OpenXR vt[9] (two register arguments,
 // this and the frame state; [V Visualizer.dll RVA 0x1244c0, offline]; R147:
-// DCS 2.9.31's Visualizer 0x6ad87745 has it at 0x150c50, the same prologue).
+// DCS 2.9.31's Visualizer 0x6ad87745 has it at 0x150c50; 2.9.32 / 2.9.33 at
+// 0x150fc0). Update-robust S2: found by content (lever "pass flush
+// xrBeginFrame"): the OpenXR vtable by RTTI, vt[9]'s target verified by its
+// .pdata extent and masked hash; the slot written only through the
+// resolver's grant. The PE stamp plays no part.
 // ---------------------------------------------------------------------------
 
 constexpr int kXrBeginSlot = 9;
-// Per analysed Visualizer build (PE timestamp): DCS 2.9.30, 2.9.31, 2.9.32 (frame_start.h's kVisBuilds).
-constexpr uint32_t kXrBeginStamps[] = {0x6ac12454u, 0x6ad87745u, 0x6afec037u, 0x6b127d20u};
-constexpr uint32_t kXrBeginRvas[] = {0x1244c0, 0x150c50, 0x150fc0, 0x150fc0};  // 2.9.32 and 2.9.33: vt[9] at .rdata 0x23f910, same prologue
-const uint8_t kXrBeginPrologue[] = {0x48, 0x89, 0x5c, 0x24, 0x08, 0x57, 0x48, 0x83,
-                                    0xec, 0x50, 0x48, 0x8b, 0xda, 0x48, 0x8b, 0xf9};
 using XrFn = uint64_t(__fastcall*)(void*, void*, void*, void*);
 XrFn g_xrOrig = nullptr;
 void** g_xrSlot = nullptr;
@@ -331,46 +330,36 @@ uint64_t __fastcall XrBeginHook(void* a, void* b, void* c, void* d) {
   return r;
 }
 
-bool CodeMatches(const uint8_t* p, const uint8_t* want, size_t n) {
-  __try {
-    return memcmp(p, want, n) == 0;
-  } __except (EXCEPTION_EXECUTE_HANDLER) {
-    return false;
-  }
+// The xrBeginFrame wrapper's slot on the Visualizer image at `vis` (empty when refused: *why is the resolver's line,
+// already logged once).
+visxr::SlotHook XrBeginSlot(const uint8_t* vis, std::string* why) {
+  return visxr::VtableSlot(vis, resolve::gen::kLeverPassFlushXr, resolve::gen::VIS_openXrVtbl,
+                           resolve::gen::VIS_openXr_beginFrame, kXrBeginSlot, why);
 }
 
 bool InstallXr() {
   if (g_xrSlot) return true;
-  HMODULE vis = GetModuleHandleW(L"Visualizer.dll");
+  const auto* vis = reinterpret_cast<const uint8_t*>(GetModuleHandleW(L"Visualizer.dll"));
   if (!vis) {
     Log("  pass flush: Visualizer.dll not loaded; xrBeginFrame not hooked");
     return false;
   }
-  int n = 0;
-  void** vt = sigscan::FindVtable(vis, ".?AVOpenXR@@", 0, false, &n);
-  if (!vt) {
-    Log("  pass flush: OpenXR vtable not found (%d candidates); xrBeginFrame not hooked", n);
+  std::string why;
+  const visxr::SlotHook h = XrBeginSlot(vis, &why);
+  if (!h.slot.ok()) return false;  // the resolver's one line said why
+  void** slot = reinterpret_cast<void**>(h.slot.data());
+  if (SlotOriginal(slot) != h.fn) {
+    Log("  pass flush: OpenXR vt[%d] no longer holds the verified xrBeginFrame wrapper; xrBeginFrame not hooked",
+        kXrBeginSlot);
     return false;
   }
-  auto* fn = static_cast<uint8_t*>(SlotOriginal(&vt[kXrBeginSlot]));
-  const uintptr_t rva = reinterpret_cast<uintptr_t>(fn) - reinterpret_cast<uintptr_t>(vis);
-  const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(reinterpret_cast<const uint8_t*>(vis) +
-                                                               reinterpret_cast<const IMAGE_DOS_HEADER*>(vis)->e_lfanew);
-  bool known = false;
-  for (size_t i = 0; i < sizeof(kXrBeginRvas) / sizeof(kXrBeginRvas[0]); ++i)
-    known |= nt->FileHeader.TimeDateStamp == kXrBeginStamps[i] && rva == kXrBeginRvas[i];
-  if (!known || !CodeMatches(fn, kXrBeginPrologue, sizeof(kXrBeginPrologue))) {
-    Log("  pass flush: OpenXR vt[%d] is Visualizer+0x%llx, not this build's analysed RVA (0x%x, 0x%x); xrBeginFrame "
-        "not hooked",
-        kXrBeginSlot, static_cast<unsigned long long>(rva), kXrBeginRvas[0], kXrBeginRvas[1]);
-    return false;
-  }
-  g_xrOrig = reinterpret_cast<XrFn>(fn);  // before the slot points at the hook
-  if (!HookSlot(&vt[kXrBeginSlot], reinterpret_cast<void*>(&XrBeginHook), nullptr)) {
+  g_xrOrig = reinterpret_cast<XrFn>(h.fn);  // before the slot points at the hook
+  resolve::ledger::Register(h.slot);
+  if (!resolve::ledger::HookSlot(h.slot, reinterpret_cast<void*>(&XrBeginHook), nullptr)) {
     Log("  pass flush: could not hook OpenXR vt[%d]", kXrBeginSlot);
     return false;
   }
-  g_xrSlot = &vt[kXrBeginSlot];
+  g_xrSlot = slot;
   return true;
 }
 

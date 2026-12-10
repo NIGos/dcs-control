@@ -32,6 +32,45 @@ inline constexpr Mask kMasks_VIS_instanceStatic[] = {
     {0x4b, 4, 0, 0}, {0x50, 4, 1, 0}, {0x57, 4, 0, 0}, {0x5c, 4, 1, 0},
 };
 inline constexpr FnSig kSig_VIS_instanceStatic = {0x62u, 0x32f1c7a69a0ca91dull, kMasks_VIS_instanceStatic, 10};
+inline constexpr Mask kMasks_VIS_openXr_beginFrame[] = {
+    {0x25, 4, 0, 0}, {0x53, 4, 0, 0}, {0x5f, 4, 1, 0}, {0x78, 4, 1, 0}, {0x88, 4, 0, 0}, {0x99, 4, 0, 0},
+    {0xa5, 4, 0, 0}, {0xaa, 4, 1, 0}, {0xc0, 4, 0, 0}, {0xdb, 4, 1, 0}, {0xeb, 4, 0, 0}, {0x106, 4, 1, 0},
+    {0x116, 4, 0, 0}, {0x132, 4, 1, 0}, {0x139, 4, 0, 0}, {0x159, 4, 2, 0},
+};
+inline constexpr FnSig kSig_VIS_openXr_beginFrame = {0x169u, 0x8b144ca7a587c949ull, kMasks_VIS_openXr_beginFrame, 16};
+inline constexpr Mask kMasks_VIS_openXr_endFrame[] = {
+    {0x15, 4, 0, 0}, {0x37, 4, 0, 0}, {0x5c, 4, 1, 0}, {0x6c, 4, 0, 0}, {0x87, 4, 1, 0}, {0x97, 4, 0, 0},
+    {0xad, 4, 1, 0}, {0xb4, 4, 0, 0}, {0xca, 4, 1, 0}, {0xd1, 4, 0, 0}, {0x14d, 4, 0, 0}, {0x2cb, 4, 0, 0},
+    {0x2ee, 4, 0, 0}, {0x2fa, 4, 0, 0}, {0x306, 4, 1, 0}, {0x311, 4, 1, 0}, {0x31b, 4, 0, 0}, {0x327, 4, 0, 0},
+    {0x32c, 4, 1, 0}, {0x353, 4, 0, 0}, {0x363, 4, 1, 0},
+};
+inline constexpr FnSig kSig_VIS_openXr_endFrame = {0x37fu, 0x94b5f6a9baec9130ull, kMasks_VIS_openXr_endFrame, 21};
+inline constexpr Mask kMasks_VIS_pacerWait[] = {
+    {0x26, 4, 3, 0}, {0x5b, 4, 1, 0}, {0x86, 6, 3, 0}, {0xa0, 4, 1, 0}, {0xcc, 4, 0, 0}, {0xe4, 4, 3, 0},
+    {0x126, 4, 3, 0}, {0x161, 4, 0, 0},
+};
+inline constexpr FnSig kSig_VIS_pacerWait = {0x178u, 0xd99205a78f6a1ef4ull, kMasks_VIS_pacerWait, 8};
+inline constexpr Mask kMasks_VIS_pacerWaitCaller[] = {
+    {0x22, 4, 0, 0}, {0x38, 4, 0, 0}, {0x43, 4, 0, 0}, {0x48, 4, 1, 0}, {0x55, 4, 1, 0}, {0x60, 4, 0, 0},
+    {0x67, 4, 0, 0}, {0x71, 4, 0, 0}, {0x90, 4, 0, 0}, {0x9d, 4, 0, 0}, {0xa5, 4, 0, 0}, {0xab, 4, 0, 4},
+    {0xb9, 4, 1, 0}, {0xc3, 4, 0, 0}, {0xca, 4, 0, 0}, {0xd7, 4, 0, 0}, {0xdf, 4, 0, 0}, {0xe5, 4, 0, 4},
+    {0xf3, 4, 1, 0}, {0xfd, 4, 0, 0}, {0x115, 4, 0, 0}, {0x11c, 4, 0, 0}, {0x123, 4, 0, 0}, {0x12b, 4, 0, 0},
+    {0x13b, 4, 1, 0}, {0x141, 4, 0, 0}, {0x14d, 4, 0, 0}, {0x158, 4, 0, 0}, {0x15e, 4, 0, 0}, {0x17d, 4, 0, 1},
+    {0x18d, 4, 0, 0}, {0x195, 4, 0, 0}, {0x19b, 4, 0, 4}, {0x1a9, 4, 1, 0}, {0x1b3, 4, 0, 0}, {0x1c2, 4, 0, 0},
+    {0x1c7, 4, 1, 0}, {0x1d0, 4, 1, 0}, {0x1d8, 4, 1, 0}, {0x1e0, 4, 1, 0}, {0x1ed, 4, 0, 0}, {0x1f3, 4, 0, 0},
+    {0x1fb, 4, 0, 0}, {0x206, 4, 0, 0}, {0x211, 4, 0, 0}, {0x235, 4, 0, 0}, {0x23d, 4, 1, 0}, {0x24a, 4, 0, 0},
+    {0x252, 4, 0, 0}, {0x258, 4, 0, 4}, {0x266, 4, 1, 0}, {0x270, 4, 0, 0}, {0x27d, 4, 0, 0}, {0x285, 4, 0, 0},
+    {0x28b, 4, 0, 4}, {0x299, 4, 1, 0}, {0x2a3, 4, 0, 0}, {0x2d2, 4, 0, 0}, {0x2d9, 4, 0, 0}, {0x2f2, 4, 0, 0},
+    {0x2fa, 4, 1, 0}, {0x300, 4, 0, 0}, {0x307, 4, 0, 0}, {0x313, 4, 0, 0}, {0x318, 4, 1, 0}, {0x321, 4, 1, 0},
+    {0x350, 4, 0, 0}, {0x360, 4, 1, 0}, {0x387, 4, 1, 0},
+};
+inline constexpr FnSig kSig_VIS_pacerWaitCaller = {0x38cu, 0x1931c602fd3398e3ull, kMasks_VIS_pacerWaitCaller, 69};
+inline constexpr Mask kMasks_VIS_pacerLoop[] = {
+    {0x25, 4, 1, 0}, {0x2d, 4, 0, 0}, {0x92, 4, 0, 0}, {0xc0, 4, 1, 0}, {0xcd, 4, 1, 0}, {0xd7, 4, 1, 0},
+    {0xe4, 4, 1, 0}, {0x11d, 4, 1, 0}, {0x14e, 8, 3, 0}, {0x15c, 4, 1, 0}, {0x18f, 4, 1, 0}, {0x1c0, 4, 0, 0},
+    {0x1dd, 4, 0, 0}, {0x21e, 4, 0, 0},
+};
+inline constexpr FnSig kSig_VIS_pacerLoop = {0x2c9u, 0x943412d28e484906ull, kMasks_VIS_pacerLoop, 14};
 inline constexpr Mask kMasks_GC_parseShadowMap[] = {
     {0x1e, 4, 1, 0}, {0x30, 4, 0, 0}, {0xa1, 4, 1, 0}, {0xc3, 4, 0, 0}, {0x14e, 4, 0, 0}, {0x165, 4, 1, 0},
     {0x1c5, 4, 1, 0}, {0x1d8, 4, 1, 0}, {0x238, 4, 1, 0}, {0x24b, 4, 1, 0}, {0x352, 4, 1, 0}, {0x430, 4, 1, 0},
@@ -94,17 +133,27 @@ enum DepId : uint16_t {
   VIS_xr_waitSwapchainImage = 10,
   VIS_xr_all = 11,
   VIS_dispatchField = 12,
-  GC_shadowMapSceneRenderVtbl = 13,
-  GC_parseShadowMap = 14,
-  DX_structuredBufferVtbl = 15,
-  DX_structuredBufferUpdate = 16,
-  ETG_zoneDecoder = 17,
-  ETG_zoneWalk = 18,
-  ETG_zoneVisitor = 19,
-  ETG_zoneWalkLast = 20,
-  ETG_periphLodVtbl = 21,
-  ETG_periphLod = 22,
-  kDepCount = 23
+  VIS_openXrVtbl = 13,
+  VIS_openXr_beginFrame = 14,
+  VIS_openXr_endFrame = 15,
+  VIS_pacerWait = 16,
+  VIS_pacerWaitCaller = 17,
+  VIS_pacerWaitCall = 18,
+  VIS_pacerStatic = 19,
+  VIS_pacerWaitField = 20,
+  VIS_pacerLoop = 21,
+  VIS_pacerLoopSite = 22,
+  GC_shadowMapSceneRenderVtbl = 23,
+  GC_parseShadowMap = 24,
+  DX_structuredBufferVtbl = 25,
+  DX_structuredBufferUpdate = 26,
+  ETG_zoneDecoder = 27,
+  ETG_zoneWalk = 28,
+  ETG_zoneVisitor = 29,
+  ETG_zoneWalkLast = 30,
+  ETG_periphLodVtbl = 31,
+  ETG_periphLod = 32,
+  kDepCount = 33
 };
 inline constexpr Use kUses[] = {
     {VIS_instanceStaticGetter, 0x21, 4, 0, 8, 0, 0},
@@ -121,6 +170,10 @@ inline constexpr Use kUses[] = {
     {VIS_xr_acquireSwapchainImage, 0x3, 1, 0, 0, -1, 1},
     {VIS_xr_waitSwapchainImage, 0x3, 1, 0, 0, -1, 1},
     {VIS_xr_all, 0x11, 1, 0, 0, -1, 1},
+    {VIS_pacerWaitCall, 0x3, 4, 0, 0, -1, 0},
+    {VIS_pacerWait, 0x26, 4, 0, 0, -1, 2},
+    {VIS_pacerWait, 0xe4, 4, 0, 0, -1, 2},
+    {VIS_pacerWait, 0x126, 4, 0, 0, -1, 2},
 };
 inline constexpr Dep kDeps[] = {
     FunctionByPattern("vis.getInstance", 0, "48 89 5C 24 18 48 89 74 24 20 55 57 41 56 48 8D 6C 24 B9 48 81 EC C0 00", 0, kSig_VIS_getInstance, 0, 0x1f3a20u),
@@ -136,6 +189,16 @@ inline constexpr Dep kDeps[] = {
     CallSiteIn("vis.xr.waitSwapchainImage", 0, kNoDep, "48 8D 4C 24 38 E8 ?? ?? ?? ?? 85 C0 78 18 48 8B 44 24 38 4C 8B 40 ?? 49 8B 80 E0 00 00 00", 19, VIS_getInstance, 5, 0, 1, 0x1e404fu),
     CallSiteIn("vis.xr.allTrampolines", 0, kNoDep, "E8 ?? ?? ?? ?? 85 C0 78 ?? 48 8B 44 24 ?? 4C 8B ?? ??", 0, VIS_getInstance, 0, kMulti, 8, 0x0u),
     FieldFrom("vis.instance.dispatchField", 0, 5, 9, nullptr, 0, 0, 0x48u),
+    VtableByRtti("vis.openXr.vtable", 0, ".?AVOpenXR@@", 0x0, 36, 0, 0x23f8c8u),
+    FunctionBySlot("vis.openXr.beginFrame", 0, VIS_openXrVtbl, 9, kSig_VIS_openXr_beginFrame, kWrite, 0x150fc0u),
+    FunctionBySlot("vis.openXr.endFrame", 0, VIS_openXrVtbl, 10, kSig_VIS_openXr_endFrame, kWrite, 0x151130u),
+    FunctionByPattern("vis.pacer.wait", 0, "40 53 55 48 83 EC 28 80 79 01 00 48 8B EA 48 8B D9 0F 85 58 01 00 00 48", 0, kSig_VIS_pacerWait, 0, 0xbabc0u),
+    FunctionByPattern("vis.pacer.waitCaller", 0, "48 8B C4 48 89 58 08 48 89 68 10 48 89 70 18 57 41 56 41 57 48 81 EC F0", 0, kSig_VIS_pacerWaitCaller, 0, 0x185dd0u),
+    CallSiteIn("vis.pacer.waitCall", 0, VIS_pacerWaitCaller, "48 8B 0D ?? ?? ?? ?? E8 ?? ?? ?? ??", 0, VIS_pacerWait, 7, 0, 1, 0x185f8fu),
+    GlobalFrom("vis.pacer.static", 0, 14, 1, IMAGE_SCN_MEM_WRITE, IMAGE_SCN_MEM_EXECUTE, 8, 0, 0x2ef508u),
+    FieldFrom("vis.pacer.waitField", 0, 15, 3, nullptr, 0, 0, 0x118u),
+    FunctionByPattern("vis.pacer.loop", 0, "48 8B C4 55 56 48 83 EC 58 48 89 58 18 48 8B F1 48 8B 99 98 00 00 00 48", 0, kSig_VIS_pacerLoop, kWrite, 0xba810u),
+    CallSiteIn("vis.pacer.loopSite", 0, VIS_pacerLoop, "0F B6 46 0C 90 84 C0 75 2A ?? ?? ?? ?? ?? ?? ?? ?? 48 8D 4C 24 70", 9, kNoDep, 0, kWrite, 1, 0xba95eu),
     VtableByRtti("gc.shadowMapModule.sceneRender", 1, ".?AVShadowMapModule@render@@", 0x0, 5, 0, 0xd98d0u),
     FunctionBySlot("gc.parseShadowMap", 1, GC_shadowMapSceneRenderVtbl, 1, kSig_GC_parseShadowMap, kWrite, 0xa8170u),
     VtableByRtti("dx.structuredBuffer", 2, ".?AVDX11StructuredBuffer@RenderAPI@@", 0x0, 14, 0, 0xb5980u),
@@ -153,15 +216,23 @@ enum LeverId : uint16_t {
   kLeverContentTimeXr = 1,
   kLeverFrameStartXr = 2,
   kLeverFrameTimelineXr = 3,
-  kLeverCascadeCache = 4,
-  kLeverParallelUpload = 5,
-  kLeverPeripheralLodScale = 6,
-  kLeverCount = 7
+  kLeverGpuPassTimingXr = 4,
+  kLeverPassFlushXr = 5,
+  kLeverViewProfilePacer = 6,
+  kLeverLowPowerPacer = 7,
+  kLeverCascadeCache = 8,
+  kLeverParallelUpload = 9,
+  kLeverPeripheralLodScale = 10,
+  kLeverCount = 11
 };
 inline constexpr uint16_t kLeverDeps_CockpitMaskXr[] = {VIS_getInstance, VIS_instanceStaticGetter, VIS_instanceStatic, VIS_xr_all, VIS_dispatchField, VIS_xr_endFrame};
 inline constexpr uint16_t kLeverDeps_ContentTimeXr[] = {VIS_getInstance, VIS_instanceStaticGetter, VIS_instanceStatic, VIS_xr_all, VIS_dispatchField, VIS_xr_locateViews};
 inline constexpr uint16_t kLeverDeps_FrameStartXr[] = {VIS_getInstance, VIS_instanceStaticGetter, VIS_instanceStatic, VIS_xr_all, VIS_dispatchField, VIS_xr_waitFrame, VIS_xr_beginFrame, VIS_xr_acquireSwapchainImage, VIS_xr_waitSwapchainImage};
 inline constexpr uint16_t kLeverDeps_FrameTimelineXr[] = {VIS_getInstance, VIS_instanceStaticGetter, VIS_instanceStatic, VIS_xr_all, VIS_dispatchField, VIS_xr_waitFrame, VIS_xr_beginFrame, VIS_xr_endFrame, VIS_xr_locateViews, VIS_xr_locateSpace, VIS_xr_createReferenceSpace};
+inline constexpr uint16_t kLeverDeps_GpuPassTimingXr[] = {VIS_openXrVtbl, VIS_openXr_endFrame};
+inline constexpr uint16_t kLeverDeps_PassFlushXr[] = {VIS_openXrVtbl, VIS_openXr_beginFrame};
+inline constexpr uint16_t kLeverDeps_ViewProfilePacer[] = {VIS_pacerWait, VIS_pacerWaitCaller, VIS_pacerWaitCall, VIS_pacerStatic, VIS_pacerWaitField};
+inline constexpr uint16_t kLeverDeps_LowPowerPacer[] = {VIS_pacerLoop, VIS_pacerLoopSite};
 inline constexpr uint16_t kLeverDeps_CascadeCache[] = {GC_shadowMapSceneRenderVtbl, GC_parseShadowMap};
 inline constexpr uint16_t kLeverDeps_ParallelUpload[] = {DX_structuredBufferVtbl, DX_structuredBufferUpdate};
 inline constexpr uint16_t kLeverDeps_PeripheralLodScale[] = {ETG_periphLodVtbl, ETG_periphLod};
@@ -170,6 +241,10 @@ inline constexpr Lever kLevers[] = {
     {"cockpit mask xrLocateViews", kLeverDeps_ContentTimeXr, 6},
     {"frame start OpenXR timing", kLeverDeps_FrameStartXr, 9},
     {"frame timeline OpenXR hooks", kLeverDeps_FrameTimelineXr, 11},
+    {"GPU pass timing xrEndFrame", kLeverDeps_GpuPassTimingXr, 2},
+    {"pass flush xrBeginFrame", kLeverDeps_PassFlushXr, 2},
+    {"view profile pacer wait", kLeverDeps_ViewProfilePacer, 5},
+    {"low-power pacer", kLeverDeps_LowPowerPacer, 2},
     {"cascade cache", kLeverDeps_CascadeCache, 2},
     {"parallel upload", kLeverDeps_ParallelUpload, 2},
     {"peripheral LOD scale", kLeverDeps_PeripheralLodScale, 2},
@@ -185,7 +260,7 @@ inline constexpr ForbidDef kForbids[] = {
 // Facts of the build the manifest was generated from (tests compare the resolution with them).
 constexpr int kAllTrampolinesOnAnalysedBuild = 39;
 constexpr int kPeriphLodSlot = 24;
-constexpr uint64_t kVersion = 0xe68afe34aed15a19ull;
+constexpr uint64_t kVersion = 0xd6f1e0f05f1da813ull;
 inline constexpr Manifest kManifest = {kModules, kModuleCount, kDeps, kDepCount, kUses,
                                        static_cast<uint16_t>(sizeof(kUses) / sizeof(kUses[0])), kLevers,
                                        kLeverCount, kForbids, 1, kVersion};
