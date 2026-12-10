@@ -193,6 +193,7 @@ namespace gbbatch {
 // Addresses
 // ---------------------------------------------------------------------------
 constexpr uint32_t kSrVtbl = 0x59810;        // NGModel SceneRenderable
+constexpr uint32_t kSrRender = 0x44350;      // ... its vt[1] (kNgCode's first two ranges)
 constexpr uint32_t kModelMatVtbl = 0x592f0;  // NGModel ModelMaterialMT
 constexpr uint32_t kModelDraw = 0x16140;     // ModelMaterialMT vt[4]
 constexpr uint32_t kGlobals = 0x72e50;       // model::globals (GlobalsMT*)
@@ -1096,6 +1097,11 @@ const char* VerifyBuild(uint8_t* ng, uint8_t* dx, uint8_t* md) {
   auto** matVt = reinterpret_cast<void**>(ng + ngb::At(ng, kModelMatVtbl));  // 2.9.31 RVAs mapped (ng_build.h)
   if (reinterpret_cast<uint8_t*>(SlotOriginal(&matVt[4])) != ng + ngb::At(ng, kModelDraw))
     return "g-buffer batching: ModelMaterialMT vt[4] does not match this build";
+  // The SceneRenderable vtable SetupEnv takes (g_srVtbl): its class and its vt[1] where this build has them.
+  auto** srVt = reinterpret_cast<void**>(ng + ngb::At(ng, kSrVtbl));
+  if (!allocslab::RttiIs(ng, srVt, ".?AVSceneRenderable@model@@") ||
+      reinterpret_cast<uint8_t*>(SlotOriginal(&srVt[1])) != ng + ngb::At(ng, kSrRender))
+    return "g-buffer batching: SceneRenderable vtable does not match this build";
   for (const gbpass::Code& c : kNgCode)
     if (!ngb::CodeIs(ng, c.begin, c.end, c.hash)) return "g-buffer batching: NGModel draw code does not match this build";
   uint8_t tri[8];

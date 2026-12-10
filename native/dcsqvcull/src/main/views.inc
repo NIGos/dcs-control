@@ -7,6 +7,8 @@
 #include "collect_timing.h"
 #include "task_timing.h"
 #include "ng_build.h"  // NGModel.dll builds beyond the analysed one (2.9.32: moved RVAs, material layout)
+// ng_build.h reads a vtable slot as DCS wrote it, also once one of our hooks replaced it (LayoutIs).
+static const bool g_ngbSlotOriginal = (ngb::g_slotOriginal = &SlotOriginal, true);
 #include "ownship_attachments.h"
 #include "model_timing.h"
 #include "shadow_pass.h"
