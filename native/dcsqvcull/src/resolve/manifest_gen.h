@@ -396,6 +396,47 @@ inline constexpr Mask kMasks_DX_shaderMacroBuilder[] = {
     {0x24, 4, 1, 0},
 };
 inline constexpr FnSig kSig_DX_shaderMacroBuilder = {0x85u, 0x761705a98500ca35ull, kMasks_DX_shaderMacroBuilder, 1};
+inline constexpr Mask kMasks_VIS_wmParser[] = {
+    {0x22, 4, 0, 0}, {0x51, 4, 1, 0}, {0x5f, 4, 0, 0}, {0x65, 4, 0, 0}, {0x77, 4, 1, 0}, {0x8c, 4, 1, 0},
+    {0x97, 4, 1, 0}, {0x15a, 4, 1, 0}, {0x189, 4, 0, 0}, {0x1a1, 4, 0, 0}, {0x1c1, 4, 0, 0}, {0x1f5, 4, 1, 0},
+    {0x200, 4, 0, 0}, {0x25b, 4, 1, 0}, {0x28b, 4, 0, 0}, {0x292, 4, 4, 0}, {0x364, 4, 1, 0}, {0x3c2, 4, 1, 0},
+    {0x3e8, 4, 1, 0}, {0x428, 4, 0, 0}, {0x439, 4, 0, 0}, {0x43f, 4, 0, 0}, {0x47d, 4, 0, 0}, {0x53f, 4, 0, 0},
+    {0x551, 4, 0, 0}, {0x557, 4, 0, 0}, {0x57a, 4, 1, 0}, {0x590, 4, 1, 0}, {0x59e, 4, 0, 0}, {0x60b, 4, 1, 0},
+    {0x61e, 4, 1, 0}, {0x646, 4, 1, 0}, {0x64c, 4, 4, 0}, {0x650, 4, 4, 0}, {0x654, 4, 4, 0}, {0x658, 4, 4, 0},
+    {0x65c, 4, 4, 0}, {0x660, 4, 4, 0}, {0x664, 4, 4, 0}, {0x668, 4, 4, 0}, {0x66c, 4, 4, 0}, {0x670, 4, 4, 0},
+    {0x674, 4, 4, 0}, {0x678, 4, 4, 0}, {0x67c, 4, 4, 0}, {0x680, 4, 4, 0}, {0x684, 4, 4, 0}, {0x688, 4, 4, 0},
+    {0x68c, 4, 4, 0}, {0x690, 4, 4, 0}, {0x694, 4, 4, 0}, {0x698, 4, 4, 0}, {0x69c, 4, 4, 0}, {0x6a0, 4, 4, 0},
+    {0x6a4, 4, 4, 0}, {0x6a8, 4, 4, 0}, {0x6ac, 4, 4, 0}, {0x6b0, 4, 4, 0}, {0x6b4, 4, 4, 0}, {0x6b8, 4, 4, 0},
+    {0x6bc, 4, 4, 0}, {0x6c0, 4, 4, 0}, {0x6c4, 4, 4, 0}, {0x6c8, 4, 4, 0}, {0x6cc, 4, 4, 0}, {0x6d0, 4, 4, 0},
+    {0x6d4, 4, 4, 0}, {0x6d8, 4, 4, 0}, {0x6dc, 4, 4, 0}, {0x6e0, 4, 4, 0}, {0x6e4, 4, 4, 0}, {0x6e8, 4, 4, 0},
+    {0x6ec, 4, 4, 0},
+};
+inline constexpr FnSig kSig_VIS_wmParser = {0x6f0u, 0xf1144d925e4cb468ull, kMasks_VIS_wmParser, 73};
+inline constexpr Mask kMasks_VIS_wmAdd[] = {
+    {0x0, 21, 3, 0}, {0x1f, 4, 0, 0}, {0x127, 4, 1, 0}, {0x13a, 4, 1, 0}, {0x145, 4, 1, 0}, {0x20c, 4, 1, 0},
+    {0x351, 4, 1, 0}, {0x4ce, 4, 1, 0}, {0x53a, 4, 1, 0},
+};
+inline constexpr FnSig kSig_VIS_wmAdd = {0x552u, 0x1c8207d0f364a17cull, kMasks_VIS_wmAdd, 9};
+inline constexpr Mask kMasks_VIS_wmCamBuild[] = {
+    {0x14, 4, 1, 0}, {0x37, 4, 0, 0}, {0x87, 4, 1, 0}, {0xa1, 4, 1, 0}, {0xb5, 4, 1, 0}, {0xc7, 4, 1, 0},
+    {0xdc, 4, 1, 0}, {0x114, 4, 1, 0}, {0x124, 4, 1, 0}, {0x12e, 4, 3, 0}, {0x158, 4, 1, 0}, {0x160, 4, 0, 0},
+    {0x170, 4, 3, 0}, {0x194, 4, 1, 0}, {0x19d, 4, 3, 0}, {0x200, 4, 3, 0}, {0x212, 4, 1, 0}, {0x221, 4, 3, 0},
+    {0x226, 4, 1, 0}, {0x22d, 4, 3, 0}, {0x23a, 4, 1, 0}, {0x24c, 4, 1, 0}, {0x25c, 4, 1, 0}, {0x263, 4, 3, 0},
+    {0x270, 4, 1, 0}, {0x283, 4, 1, 0},
+};
+inline constexpr FnSig kSig_VIS_wmCamBuild = {0x2aeu, 0x5a2826aa46331c1aull, kMasks_VIS_wmCamBuild, 26};
+inline constexpr Mask kMasks_VIS_wmCamSetup[] = {
+    {0x2b, 4, 0, 0}, {0x67, 4, 1, 0}, {0xc9, 4, 1, 0}, {0xdb, 4, 3, 0}, {0xee, 4, 3, 0}, {0x120, 4, 3, 0},
+    {0x177, 4, 3, 0}, {0x1d0, 4, 0, 0}, {0x1f3, 4, 3, 0}, {0x290, 1, 3, 0}, {0x297, 4, 1, 0}, {0x2a0, 1, 3, 0},
+    {0x2a7, 4, 1, 0}, {0x300, 4, 3, 0}, {0x380, 4, 3, 0}, {0x4dc, 4, 3, 0}, {0x519, 4, 3, 0}, {0x526, 4, 3, 0},
+    {0x550, 4, 3, 0}, {0x55d, 4, 3, 0}, {0x580, 4, 3, 0}, {0x58d, 4, 3, 0}, {0x5b7, 4, 3, 0}, {0x5c4, 4, 3, 0},
+    {0x5e7, 4, 3, 0}, {0x5f4, 4, 3, 0}, {0x626, 1, 3, 0}, {0x660, 4, 1, 0}, {0x66d, 4, 1, 0}, {0x679, 4, 1, 0},
+    {0x682, 4, 3, 0}, {0x695, 4, 3, 0}, {0x6ed, 4, 3, 0}, {0x6fe, 4, 1, 0}, {0x70c, 4, 3, 0}, {0x711, 4, 1, 0},
+    {0x720, 4, 1, 0}, {0x72e, 4, 1, 0}, {0x73a, 4, 1, 0}, {0x745, 4, 3, 0}, {0x74a, 4, 1, 0}, {0x751, 4, 3, 0},
+    {0x77e, 4, 0, 0}, {0x7cc, 4, 1, 0}, {0x7fb, 4, 0, 0}, {0x852, 4, 0, 0}, {0x898, 4, 1, 0}, {0x8c3, 4, 0, 0},
+    {0x90e, 4, 0, 0}, {0x94c, 4, 1, 0}, {0x97e, 4, 1, 0},
+};
+inline constexpr FnSig kSig_VIS_wmCamSetup = {0x9a7u, 0x6a224a37ec00b518ull, kMasks_VIS_wmCamSetup, 51};
 
 enum DepId : uint16_t {
   VIS_getInstance = 0,
@@ -579,7 +620,19 @@ enum DepId : uint16_t {
   DX_shaderCtor = 178,
   DX_shaderKeyBuilder = 179,
   DX_shaderMacroBuilder = 180,
-  kDepCount = 181
+  VIS_wmParser = 181,
+  VIS_wmAdd = 182,
+  VIS_wmAddCalls = 183,
+  VIS_wmCamBuild = 184,
+  VIS_wmCamSetup = 185,
+  VIS_wmCamBlock0 = 186,
+  VIS_wmCamBlock1 = 187,
+  VIS_wmCamBlock2 = 188,
+  VIS_wmCamKind = 189,
+  VIS_wmCamPos = 190,
+  VIS_wmCamWorld = 191,
+  VIS_wmPlaneCount = 192,
+  kDepCount = 193
 };
 inline constexpr Use kUses[] = {
     {VIS_instanceStaticGetter, 0x21, 4, 0, 8, 0, 0},
@@ -669,10 +722,51 @@ inline constexpr Use kUses[] = {
     {DX_fxSetConstantBuffer, 0x6d, 1, 0, 0, -1, 1},
     {GC_cspThunk, 0x6, 1, 0, 0, -1, 1},
     {GC_cspCasters, 0x1d, 4, 0, 0, -1, 2},
+    {VIS_wmCamSetup, 0xee, 4, 0, 0, -1, 2},
+    {VIS_wmCamSetup, 0x70c, 4, 0, 0, -1, 2},
+    {VIS_wmCamBuild, 0x12e, 4, 0, 0, -1, 2},
+    {VIS_wmCamSetup, 0x120, 4, 0, 0, -1, 2},
+    {VIS_wmCamBuild, 0x221, 4, 0, 0, -1, 2},
+    {VIS_wmCamBuild, 0x22d, 4, 0, 0, -1, 2},
+    {VIS_wmCamSetup, 0x177, 4, 0, 0, -1, 2},
+    {VIS_wmCamSetup, 0x745, 4, 0, 0, -1, 2},
+    {VIS_wmCamBuild, 0x263, 4, 0, 0, -1, 2},
+    {VIS_wmCamSetup, 0x1f3, 4, 0, 0, -1, 2},
+    {VIS_wmCamSetup, 0x751, 4, 0, 0, -1, 2},
+    {VIS_wmCamSetup, 0xdb, 4, 0, 0, -1, 2},
+    {VIS_wmCamSetup, 0x300, 4, 0, 0, -1, 2},
+    {VIS_wmCamSetup, 0x695, 4, 0, 0, -1, 2},
+    {VIS_wmCamBuild, 0x170, 4, 0, 0, -1, 2},
+    {VIS_wmCamSetup, 0x290, 1, 0, 0, -1, 1},
+    {VIS_wmCamSetup, 0x2a0, 1, 0, 0, -1, 1},
+    {VIS_wmCamSetup, 0x626, 1, 0, 0, -1, 1},
+    {VIS_wmCamSetup, 0x380, 4, 0, 0, -1, 2},
+    {VIS_wmCamSetup, 0x4dc, 4, 0, 0, -1, 2},
+    {VIS_wmCamSetup, 0x519, 4, 0, 0, -1, 2},
+    {VIS_wmCamSetup, 0x526, 4, 0, 0, -1, 2},
+    {VIS_wmCamSetup, 0x550, 4, 0, 0, -1, 2},
+    {VIS_wmCamSetup, 0x55d, 4, 0, 0, -1, 2},
+    {VIS_wmCamSetup, 0x580, 4, 0, 0, -1, 2},
+    {VIS_wmCamSetup, 0x58d, 4, 0, 0, -1, 2},
+    {VIS_wmCamSetup, 0x5b7, 4, 0, 0, -1, 2},
+    {VIS_wmCamSetup, 0x5c4, 4, 0, 0, -1, 2},
+    {VIS_wmCamSetup, 0x5e7, 4, 0, 0, -1, 2},
+    {VIS_wmCamSetup, 0x5f4, 4, 0, 0, -1, 2},
+    {VIS_wmCamSetup, 0x682, 4, 0, 0, -1, 2},
+    {VIS_wmCamSetup, 0x6ed, 4, 0, 0, -1, 2},
+    {VIS_wmCamBuild, 0x19d, 4, 0, 0, -1, 2},
+    {VIS_wmCamBuild, 0x200, 4, 0, 0, -1, 2},
 };
 inline constexpr uint32_t kAllowed_NG_texHandles[] = {0x240u, 0x248u};
 inline constexpr uint32_t kAllowed_NG_texCount[] = {0x2d8u, 0x2e0u};
 inline constexpr uint32_t kAllowed_NG_srLock[] = {0xfffffff0u, 0x3eu};
+inline constexpr uint32_t kAllowed_VIS_wmCamBlock0[] = {0x1c8u};
+inline constexpr uint32_t kAllowed_VIS_wmCamBlock1[] = {0x378u};
+inline constexpr uint32_t kAllowed_VIS_wmCamBlock2[] = {0x528u};
+inline constexpr uint32_t kAllowed_VIS_wmCamKind[] = {0x6d8u};
+inline constexpr uint32_t kAllowed_VIS_wmCamPos[] = {0x1b8u};
+inline constexpr uint32_t kAllowed_VIS_wmCamWorld[] = {0x38u};
+inline constexpr uint32_t kAllowed_VIS_wmPlaneCount[] = {0x1a8u};
 inline constexpr Dep kDeps[] = {
     FunctionByPattern("vis.getInstance", 0, "48 89 5C 24 18 48 89 74 24 20 55 57 41 56 48 8D 6C 24 B9 48 81 EC C0 00", 0, kSig_VIS_getInstance, 0, 0x1f3a20u),
     FunctionByCall("vis.instanceStaticGetter", 0, VIS_getInstance, 0x2e, kSig_VIS_instanceStatic, 0, 0x1f3d50u),
@@ -855,6 +949,18 @@ inline constexpr Dep kDeps[] = {
     FunctionByPattern("dx.dx11Shader.ctor", 2, "48 89 5C 24 10 48 89 6C 24 18 48 89 74 24 20 48 89 4C 24 08 57 41 54 41 55 41 56 41 57 48 83 EC 30 4D 8B F9 4D 8B E0 4C", 0, kSig_DX_shaderCtor, 0, 0x1c750u),
     FunctionByPattern("dx.dx11Shader.keyBuilder", 2, "48 89 4C 24 08 56 57 41 56 48 83 EC 40 48 C7 44 24 28 FE FF FF FF 48 89", 0, kSig_DX_shaderKeyBuilder, 0, 0xa1a60u),
     FunctionByPattern("dx.dx11Shader.macroBuilder", 2, "48 89 5C 24 08 48 89 74 24 18 57 48 83 EC 20 49 8B D8 48 8B FA 48 8B F1", 0, kSig_DX_shaderMacroBuilder, 0, 0xa19d0u),
+    FunctionByHash("vis.terrainParser.add", 0, kSig_VIS_wmParser, 0, 0x12cd80u),
+    FunctionByCall("vis.terrainParser.sampleAdd", 0, VIS_wmParser, 0x25a, kSig_VIS_wmAdd, kWrite, 0xcb6e0u),
+    CallSiteIn("vis.terrainParser.sampleAddCalls", 0, VIS_wmParser, "49 8B D4 E8 ?? ?? ?? ??", 3, VIS_wmAdd, 3, kMulti, 2, 0x12cfdau),
+    FunctionByCall("vis.terrainCamera.build", 0, VIS_wmParser, 0x8b, kSig_VIS_wmCamBuild, 0, 0x1315a0u),
+    FunctionByCall("vis.terrainCamera.setup", 0, VIS_wmCamBuild, 0x86, kSig_VIS_wmCamSetup, 0, 0xca640u),
+    FieldFrom("vis.terrainCamera.block0", 0, 87, 3, kAllowed_VIS_wmCamBlock0, 1, 0, 0x1c8u),
+    FieldFrom("vis.terrainCamera.block1", 0, 90, 3, kAllowed_VIS_wmCamBlock1, 1, 0, 0x378u),
+    FieldFrom("vis.terrainCamera.block2", 0, 93, 3, kAllowed_VIS_wmCamBlock2, 1, 0, 0x528u),
+    FieldFrom("vis.terrainCamera.kind", 0, 96, 2, kAllowed_VIS_wmCamKind, 1, 0, 0x6d8u),
+    FieldFrom("vis.terrainCamera.position", 0, 98, 4, kAllowed_VIS_wmCamPos, 1, 0, 0x1b8u),
+    FieldFrom("vis.terrainCamera.world", 0, 102, 3, kAllowed_VIS_wmCamWorld, 1, 0, 0x38u),
+    FieldFrom("vis.clippingVolume.planeCount", 0, 105, 16, kAllowed_VIS_wmPlaneCount, 1, 0, 0x1a8u),
 };
 static_assert(sizeof(kDeps) / sizeof(kDeps[0]) == kDepCount, "one kDeps row per DepId");
 
@@ -903,7 +1009,9 @@ enum LeverId : uint16_t {
   kLeverShadowBatchRenderer = 41,
   kLeverShadowTextureSkipTex = 42,
   kLeverShadowInstDx = 43,
-  kLeverCount = 44
+  kLeverWaterMerge = 44,
+  kLeverLogicWait = 45,
+  kLeverCount = 46
 };
 inline constexpr uint16_t kLeverDeps_CockpitMaskXr[] = {VIS_getInstance, VIS_instanceStaticGetter, VIS_instanceStatic, VIS_xr_all, VIS_dispatchField, VIS_xr_endFrame};
 inline constexpr uint16_t kLeverDeps_ContentTimeXr[] = {VIS_getInstance, VIS_instanceStaticGetter, VIS_instanceStatic, VIS_xr_all, VIS_dispatchField, VIS_xr_locateViews};
@@ -949,6 +1057,8 @@ inline constexpr uint16_t kLeverDeps_CostWeightsAnim[] = {AN_cigrVtbl, AN_cigrCo
 inline constexpr uint16_t kLeverDeps_ShadowBatchRenderer[] = {DX_rendererVtbl, DX_draw};
 inline constexpr uint16_t kLeverDeps_ShadowTextureSkipTex[] = {DX_shaderSetTexture, DX_texGetDesc, DX_texCompatible, DX_texGetSrv, DX_textureVtbl, DX_texSlot18, DX_texSlot11, DX_innerFileVtbl, DX_innerArrayVtbl, DX_innerDummyVtbl, DX_innerSlot4, DX_dummySlot4, DX_ret0, DX_techVtbl, DX_passVtbl};
 inline constexpr uint16_t kLeverDeps_ShadowInstDx[] = {DX_shaderVtbl, DX_effectVtbl, DX_effectGetDevice, DX_shaderVarVtbl, DX_getVertexShader, DX_techVtbl, DX_passVtbl, DX_shaderCtor, DX_shaderKeyBuilder, DX_shaderMacroBuilder};
+inline constexpr uint16_t kLeverDeps_WaterMerge[] = {VIS_wmParser, VIS_wmAdd, VIS_wmAddCalls, VIS_wmCamBuild, VIS_wmCamSetup, VIS_wmCamBlock0, VIS_wmCamBlock1, VIS_wmCamBlock2, VIS_wmCamKind, VIS_wmCamPos, VIS_wmCamWorld, VIS_wmPlaneCount};
+inline constexpr uint16_t kLeverDeps_LogicWait[] = {VIS_pacerWait, VIS_pacerWaitCaller, VIS_pacerWaitCall, VIS_pacerStatic};
 inline constexpr Lever kLevers[] = {
     {"cockpit mask xrEndFrame", kLeverDeps_CockpitMaskXr, 6},
     {"cockpit mask xrLocateViews", kLeverDeps_ContentTimeXr, 6},
@@ -994,6 +1104,8 @@ inline constexpr Lever kLevers[] = {
     {"shadow batching (DX11Renderer)", kLeverDeps_ShadowBatchRenderer, 2},
     {"shadow texture skip (DX11Texture)", kLeverDeps_ShadowTextureSkipTex, 15},
     {"shadow instancing (dx11backend)", kLeverDeps_ShadowInstDx, 10},
+    {"water merge", kLeverDeps_WaterMerge, 12},
+    {"logic wait", kLeverDeps_LogicWait, 4},
 };
 
 // edterrainGraphics41's zone check: hard ranges of the analysed builds, and anchors found by content.
@@ -1033,6 +1145,10 @@ inline constexpr uint8_t kLeaf_DX_innerSlot4[] = {0x8b, 0x41, 0x10, 0x90, 0xc3};
 inline constexpr uint8_t kLeaf_DX_dummySlot4[] = {0x33, 0xc0, 0xc3};
 // DX11Shader's code shadow instancing re-implements: each range's offset in its function.
 inline constexpr uint32_t kShaderCtorFieldStores = 0x133;  // in DX_shaderCtor
+// F9 water merge: TerrainParser add's switch table, relative to the function (ImageRelIs).
+inline constexpr uint64_t kImageRelHash_VIS_wmParser = 0x4731140c9022a020ull;
+// F9 water merge: the sample add's stock prologue (the bytes its detour relocates; masked in its hash).
+inline constexpr uint8_t kWmAddPrologue[] = {0x40, 0x55, 0x53, 0x56, 0x57, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57, 0x48, 0x8d, 0xac, 0x24, 0x78, 0xff, 0xff, 0xff};
 inline constexpr LeafBytes kLeaves[] = {
     {VIS_gsoWeight, kLeaf_VIS_gsoWeight, static_cast<uint8_t>(sizeof(kLeaf_VIS_gsoWeight))},
     {DX_texCompatible, kLeaf_DX_texCompatible, static_cast<uint8_t>(sizeof(kLeaf_DX_texCompatible))},
@@ -1042,7 +1158,7 @@ inline constexpr LeafBytes kLeaves[] = {
     {DX_dummySlot4, kLeaf_DX_dummySlot4, static_cast<uint8_t>(sizeof(kLeaf_DX_dummySlot4))},
     {kNoDep, nullptr, 0},
 };
-constexpr uint64_t kVersion = 0x25236f0ff863e45aull;
+constexpr uint64_t kVersion = 0x876ec920e87a5c60ull;
 inline constexpr Manifest kManifest = {kModules, kModuleCount, kDeps, kDepCount, kUses,
                                        static_cast<uint16_t>(sizeof(kUses) / sizeof(kUses[0])), kLevers,
                                        kLeverCount, kForbids, 1, kVersion};

@@ -109,3 +109,16 @@ Same rule: do not re-vendor over these (use -Only for other files). The f8 files
   config.inc, config_load.inc, worker.inc, fixation_depth.h, invariants_test.h and test_main.cpp are touched by
   overhead-native too (git merged them without a conflict).
 - perf/overhead-app 5a934030: no dcsqvcull file (app side only).
+
+
+Edited here on 2026-12-10 (branch robust/water-merge, from r11/integ 9e07e4ed + perf/f9-water-merge 258b8653)
+------------------------------------------------------------------------------------------------------------
+Same rule: do not re-vendor over these (use -Only for other files).
+- perf/f9-water-merge 258b8653 brought over ([Water] MergeWaterSample / FrustumLogEvery / MergeLogSec, [Log]
+  LogicWait; all default 0): src/water_merge.h (new), main/config.inc, config_load.inc, engine.inc, exports.inc,
+  features.inc, parts.inc, views.inc, wiring.inc, worker.inc, perf_mon.h, w1_water.h; test/water_merge_test.h
+  (new), invariants_test.h, test_main.cpp; scripts/module-only-keys.txt.
+- found by content instead of Visualizer 2.9.32.30490's PE stamp and byte ranges: tools/gen_resolve_manifest.py
+  (build_wm: levers WaterMerge and LogicWait), src/resolve/manifest_gen.h (regenerated), src/water_merge.h
+  (wmerge::ResolveIn, lwait::ResolveIn, Install through the write grant + ledger + TargetAllowed),
+  test/robust_wm_test.h (new), test/water_merge_test.h (Guard), test/test_main.cpp.

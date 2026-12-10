@@ -233,6 +233,7 @@ extern "C" __declspec(dllexport) void DcsQvPayload_Stop() {
   fixdepth::Shutdown(); // depth callback out and drained, worker joined, D3D objects and file mappings released
   cpass::Shutdown();    // R42: our shaders and buffers (the draw hooks are out with fixation depth)
   w1::Shutdown();       // W1: held-back water passes flushed by the render thread, the pass intercept out
+  wmerge::Shutdown();   // F9: the sample add back to pass-through, the frustum tap out (no-op unless used)
   ShutdownContract();   // frame contract: taps out, render side drained, block closed (no-op unless [Contract] Enable ran)
   ShutdownDiag();       // [Diag] instruments: boundary callback, terrain hooks, queries, ETW provider out (no-op unless used)
   gap::Stop();          // GPU map ([GapDev], development only): nothing ablated any more; its draw hooks leave with gpt's

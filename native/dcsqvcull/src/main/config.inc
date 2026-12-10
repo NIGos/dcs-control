@@ -268,6 +268,10 @@ struct Config {
   int waterProbe = 4;                      // [Water] NoSubmitProbe (modes 3 / 4): a dry view is probed one frame in N (1-16)
   int suiteWaterSkipTiming = 0;            // [Suite] WaterSkipTiming: OFF/ON pairs (1-60, 0 = off) of GPU frame period and render-thread time, ON = SkipHiddenWater (1 when 0)
   int suiteWaterSkipTimingFrames = 90;     // [Suite] WaterSkipTimingFrames: frames per block (20-1000)
+  int waterMerge = 0;                      // [Water] MergeWaterSample (water_merge.h, F9; live): 0 off, 1 a view's water sample merged into its main sample when the water frustum is inside the main one, 2 merged only while W1 mode 3 leaves the view out, 3 observe (decisions counted, DCS untouched); other values off
+  int waterMergeLogSec = 10;               // [Water] MergeLogSec: the "water merge:" window line every N s (1-600)
+  int waterFrustumLog = 0;                 // [Water] FrustumLogEvery (measure only): every N frames the water vs main frustum lines per HMD view (0 off)
+  bool logicWait = false;                  // [Log] LogicWait (measure only): DCS's render-waits-for-logic timer, a "logic wait:" line after every perf line
   int prefetchMode = 0;                    // [Prefetch] Mode: off (0) | observe (1) | skip (2), prefetch_fix.h
   uint32_t prefetchWindowMs = 5000;        // [Prefetch] WindowMs: repeat window (1-60000; R107: default as shipped)
   bool suiteBenchPrefetch = false;         // [Suite] BenchPrefetch (bench mode 33: observe vs skip)
@@ -601,6 +605,7 @@ void ApplyPassFlush();
 void ApplySrvTailTrim(bool on);
 void ApplyFxApplySkip(int mode, bool verify, int verifyEvery);
 void ApplyWaterSkip(bool engineOff);  // W1 (wiring.inc)
+void ApplyWaterMerge(bool engineOff);  // F9 (wiring.inc)
 void FxApplySkipBenchEnd();
 void ApplyPrefetch();
 void ApplyHoldYaw(int deg);
@@ -790,6 +795,7 @@ Config PerceptionOnlyConfig(const Config& c) {
   // (tplace::Tick, not guarded) only by the render thread staying unknown without the engine recorders.
   p.chainFast = p.shaderFast = 0;
   p.waterSkip = 0;  // W1
+  p.waterMerge = 0;  // F9 (an engine part)
   p.workerPlacement = 0;
   p.splitFilter = false;  // R49: its Config default is now on (the shipped setting)
   p.suiteBenchEngine = p.suiteQuick = false;  // R107: their Config defaults are now on (shipped); no suite here

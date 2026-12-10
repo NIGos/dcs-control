@@ -76,6 +76,7 @@ void SetEngineOff(bool off) {
   ApplySrvTailTrim(g_cfg.srvTailTrim && !off);
   ApplyFxApplySkip(off ? 0 : g_cfg.fxApplySkip, g_cfg.fxApplySkipVerify, g_cfg.fxApplySkipVerifyEvery);
   ApplyWaterSkip(off);  // W1 (nothing installed while the key stays 0)
+  ApplyWaterMerge(off);  // F9 water merge: DCS's own samples at once (pass-through; nothing installed while the key stays 0)
   if (off) eshd::g_mask = 0;  // 0.7 early shaders: at once (the worker's next tick keeps it 0; back on there)
   if (off) vbsp::g_stride = 0, vbsp::g_packK = 0;  // billboard VB spread / packing: at once (the worker's next Configure logs the change)
   if (off) vbpin::g_want = false, vbpin::g_mode = 0;  // VB pin: the CreateBuffer hook forwards at once (the worker's next Tick takes it out)
