@@ -59,13 +59,6 @@ struct Res {
   explicit Res(const uint8_t* p) { run = &e.ResolveModule(rg::kVisualizer, p, false); }
 };
 
-// Forget the payload engine's Visualizer resolution: it re-resolves only when the image address changes, and a freed
-// private image's address can come back for the next one. Called before and after every payload-engine use here.
-void ResetPayload() {
-  std::lock_guard<std::mutex> lock(resolve::payload::Mu());
-  resolve::payload::Get().ResolveModule(rg::kVisualizer, nullptr);
-}
-
 // Moves the function at `f` (signature `sig`) to a new code section: its out-of-function rel32 / RIP displacements
 // re-aimed, every E8 / E9 reaching it retargeted, its .pdata entries (and the chained entries inside their unwind
 // info) moved, the old body destroyed. The new RVA, 0 on failure. *callers: retargeted calls.
@@ -248,9 +241,7 @@ void Field() {
     Check(VpReady(r.e) && r.e.Dep(rg::VIS_pacerWaitField).value == 0x120 &&
               r.e.Dep(rg::VIS_pacerWaitField).how == resolve::How::Extracted,
           "s2 M3: the pacer wait's field moved to +0x120 in all three stores: learnt from the code, view profile ready");
-    ResetPayload();
     const vprof::PacerRead p = vprof::PacerOf(img.p);
-    ResetPayload();
     Check(p.staticRva == kStatic && p.field == 0x120, "s2 M3: the view profile reads the learnt field (+0x120)");
   }
   // M3b: in one store only.
@@ -401,7 +392,6 @@ void Product() {
     Image img;
     img.Load(L"Visualizer.dll");
     img.Nt()->FileHeader.TimeDateStamp += 7;  // restamped: no table of stamps left anywhere
-    ResetPayload();
     std::string why;
     const visxr::SlotHook end = gpt::XrEndSlot(img.p, &why);
     const visxr::SlotHook begin = pflush::XrBeginSlot(img.p, &why);
@@ -412,7 +402,6 @@ void Product() {
               p.field == static_cast<int32_t>(kField) && site.data() == img.p + kSite && site.size() == 8,
           "s2 product: on a restamped Visualizer, GPU pass timing gets vt[10] and the verified wrapper, pass flush "
           "vt[9], the view profile static 0x2ef508 and field +0x118, the low-power pacer its 8 site bytes");
-    ResetPayload();
   }
   {
     Image img;
@@ -421,7 +410,6 @@ void Product() {
     img.p[kLoop + rstest::Unmasked(rg::kSig_VIS_pacerLoop, 0x100)] ^= 0x01;
     img.p[kEnd + rstest::Unmasked(rg::kSig_VIS_openXr_endFrame, 0x40)] ^= 0x01;
     img.p[kBegin + rstest::Unmasked(rg::kSig_VIS_openXr_beginFrame, 0x40)] ^= 0x01;
-    ResetPayload();
     auto* savedLog = resolve::g_log;
     resolve::g_log = &CollectLine;
     g_lines.clear();
@@ -441,12 +429,10 @@ void Product() {
           "s2 product: each of the four levers refused on changed code says so in exactly one log line (asked twice)");
     for (const std::string& l : g_lines)
       if (Has(l, " off: ")) printf("     %s\n", l.c_str());
-    ResetPayload();
   }
   // The loader-mapped Visualizer.dll (relocated pointers, the payload's own case).
   if (HMODULE real = dcsinstall::LoadBinary(L"Visualizer.dll")) {
     auto* b = reinterpret_cast<const uint8_t*>(real);
-    ResetPayload();
     std::string why;
     const visxr::SlotHook end = gpt::XrEndSlot(b, &why);
     const visxr::SlotHook begin = pflush::XrBeginSlot(b, &why);
@@ -455,7 +441,6 @@ void Product() {
               begin.fn == b + kBegin && vprof::PacerObjRva(b) == kStatic && site.data() == b + kSite,
           "s2 product: on the loader-mapped Visualizer.dll the slots hold the verified wrappers, the pacer static "
           "and site resolve at the analysed places");
-    ResetPayload();
     FreeLibrary(real);
   } else {
     Check(false, "s2: Visualizer.dll loaded (product)");

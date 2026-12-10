@@ -90,4 +90,32 @@ inline bool TargetAllowed(const void* p, std::string* why) {
 }
 
 }  // namespace payload
+
+inline bool ReadSafe(const void* p, void* out, size_t n) {
+  __try {
+    memcpy(out, p, n);
+    return true;
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    return false;
+  }
+}
+
+// Every leaf of `lever` in module image `base` (as `e` resolved it) has its generated exact bytes (gen::kLeaves):
+// the content check of slot targets the resolver takes without a hash. nullptr, or the dependency that differs.
+inline const char* LeavesOk(const Engine& e, const uint8_t* base, uint16_t lever) {
+  const Lever& l = gen::kLevers[lever];
+  for (uint16_t k = 0; k < l.count; ++k) {
+    const uint16_t d = l.deps[k];
+    for (const LeafBytes* f = gen::kLeaves; f->dep != kNoDep; ++f) {
+      if (f->dep != static_cast<int16_t>(d)) continue;
+      uint8_t buf[256];
+      const Outcome& o = e.Dep(d);
+      if (o.state != State::Verified || f->len > sizeof(buf) || !ReadSafe(base + o.rva, buf, f->len) ||
+          memcmp(buf, f->bytes, f->len) != 0)
+        return gen::kDeps[d].id;
+    }
+  }
+  return nullptr;
+}
+
 }  // namespace resolve

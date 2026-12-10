@@ -869,20 +869,26 @@ bool ResolveAddrs(uint8_t* ng, Addrs& a, const char** reason = nullptr) {
   a.shader = dxReady ? resolve::payload::Rva(rg::DX_shaderVtbl) : 0;
   a.setTexture = dxReady ? resolve::payload::Rva(rg::DX_shaderSetTexture) : 0;
   a.shaderDtor = dxReady ? resolve::payload::Rva(rg::DX_shaderDtor) : 0;
-  a.getDesc = reloc::Rva(hooksig::DX_DX11Texture_getDesc, kGetDesc);
-  a.compat = reloc::Rva(hooksig::DX_DX11Texture_compatible, kCompat);
-  a.getSrv = reloc::Rva(hooksig::DX_DX11Texture_getSRV, kGetSrv);
-  a.tex = reloc::Rva(hooksig::DX_DX11Texture_vtbl, kTexVtbl);
-  a.texSlot18 = reloc::Rva(hooksig::DX_DX11Texture_slot18, 0x120a0);
-  a.texSlot11 = reloc::Rva(hooksig::DX_DX11Texture_slot11, 0x11190);
-  a.innerFile = reloc::Rva(hooksig::DX_DX11TextureFromFileInternalImpl_vtbl, kInnerFile);
-  a.innerArray = reloc::Rva(hooksig::DX_DX11TextureArrayFromFileInternalImpl_vtbl, kInnerArray);
-  a.innerDummy = reloc::Rva(hooksig::DX_DX11TextureInternalDummy_vtbl, kInnerDummy);
-  a.innerSlot4 = reloc::Rva(hooksig::DX_DX11TextureFromFileInternalImpl_slot4, 0x331f0);
-  a.dummySlot4 = reloc::Rva(hooksig::DX_DX11TextureInternalDummy_slot4, 0x5250);
-  a.ret0 = reloc::Rva(hooksig::DX_ret0_stub, 0x5010);
-  a.tech = reloc::Rva(hooksig::DX_STechnique_vtbl, kTechVtbl);
-  a.pass = reloc::Rva(hooksig::DX_SPassBlock_vtbl, kPassVtbl);
+  // DX11Texture and the effects classes by content too (update-robust wave 2: "shadow texture skip (DX11Texture)":
+  // setTexture's three callees by their masked hashes, DX11Texture vt[18] / vt[11] by their exact bytes, the inner
+  // texture classes, STechnique and SPassBlock by RTTI, the inner classes' vt[4] / vt[8]).
+  const bool texReady = dxReady && resolve::payload::Ready(rg::kLeverShadowTextureSkipTex, &why);
+  if (dxReady && !texReady && ngReady) g_resolveWhy = why;
+  auto rva = [&](uint16_t dep) { return texReady ? resolve::payload::Rva(dep) : 0u; };
+  a.getDesc = rva(rg::DX_texGetDesc);
+  a.compat = rva(rg::DX_texCompatible);
+  a.getSrv = rva(rg::DX_texGetSrv);
+  a.tex = rva(rg::DX_textureVtbl);
+  a.texSlot18 = rva(rg::DX_texSlot18);
+  a.texSlot11 = rva(rg::DX_texSlot11);
+  a.innerFile = rva(rg::DX_innerFileVtbl);
+  a.innerArray = rva(rg::DX_innerArrayVtbl);
+  a.innerDummy = rva(rg::DX_innerDummyVtbl);
+  a.innerSlot4 = rva(rg::DX_innerSlot4);
+  a.dummySlot4 = rva(rg::DX_dummySlot4);
+  a.ret0 = rva(rg::DX_ret0);
+  a.tech = rva(rg::DX_techVtbl);
+  a.pass = rva(rg::DX_passVtbl);
   const bool modelOk = a.model && a.slot5 && a.submit && a.globals && a.iatGetTexture && a.iatValid;
   const bool backendOk = a.shader && a.setTexture && a.getDesc && a.compat && a.getSrv && a.tex &&
                          a.innerFile && a.innerArray && a.innerDummy && a.tech && a.pass && a.shaderDtor &&
@@ -916,6 +922,15 @@ bool SetTextureCallsKnown(const uint8_t* dx, const Addrs& a) {
   return true;
 }
 
+// getDesc / compatible / getSRV are verified by their masked hashes in the lever (update-robust wave 2; they were
+// reloc::CodeIs on the analysed build); DX11Texture vt[18] / vt[11] (12-byte thunks, no .pdata) by their exact bytes.
+bool LeavesVerified(const uint8_t* dx) {
+  std::lock_guard<std::mutex> lock(resolve::payload::Mu());
+  const char* bad = resolve::LeavesOk(resolve::payload::Get(), dx, resolve::gen::kLeverShadowTextureSkipTex);
+  if (bad) g_resolveWhy = std::string(bad) + " differs from the analysed bytes";
+  return bad == nullptr;
+}
+
 // Returns nullptr when NGModel and dx11backend have the code this part relies on (by content), else the log line
 // saying what does not match. Sets g_at.
 const char* VerifyBuild(uint8_t* ng, uint8_t* dx) {
@@ -937,9 +952,7 @@ const char* VerifyBuild(uint8_t* ng, uint8_t* dx) {
       reinterpret_cast<uint8_t*>(SlotOriginal(&shaderVtbl[26])) != dx + a.setTexture ||
       reinterpret_cast<uint8_t*>(SlotOriginal(&shaderVtbl[0])) != dx + a.shaderDtor ||
       !SetTextureCallsKnown(dx, a) ||
-      !reloc::CodeIs(hooksig::DX_DX11Texture_getDesc, dx, kGetDesc, kGetDescEnd, kGetDescHash) ||
-      !reloc::CodeIs(hooksig::DX_DX11Texture_compatible, dx, kCompat, kCompatEnd, kCompatHash) ||
-      !reloc::CodeIs(hooksig::DX_DX11Texture_getSRV, dx, kGetSrv, kGetSrvEnd, kGetSrvHash) ||
+      !LeavesVerified(dx) ||
       !allocslab::RttiIs(dx, texVtbl, ".?AVDX11Texture@RenderAPI@@") ||
       reinterpret_cast<uint8_t*>(SlotOriginal(&texVtbl[18])) != dx + a.texSlot18 ||
       reinterpret_cast<uint8_t*>(SlotOriginal(&texVtbl[11])) != dx + a.texSlot11 ||

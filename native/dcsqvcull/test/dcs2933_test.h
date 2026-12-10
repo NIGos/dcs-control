@@ -1,7 +1,7 @@
-// DCS 2.9.33.31054: a rebuild of 2.9.32 with new PE timestamps. The modules whose levers recognise 2.9.32 by its
-// timestamp take 2.9.32's layout for 2.9.33's stamps (GraphicsCore 0x6b127b49, Visualizer 0x6b127d20); NGModel is
-// recognised by its code alone (update-robust S1); a build with another stamp and other bytes is still refused.
-// Synthetic images (no DCS needed), plus the installed NGModel's drawShadow bytes when DCS is installed.
+// DCS 2.9.33.31054: a rebuild of 2.9.32 with new PE timestamps. No lever decides by a PE stamp any more (update-robust
+// S1 NGModel, S2 Visualizer, S3 GraphicsCore): a stamp alone, 2.9.32's or 2.9.33's, gives nothing, and the installed
+// modules resolve by their own code. Synthetic headers (no DCS needed), plus the installed NGModel / GraphicsCore /
+// Visualizer when DCS is installed.
 #pragma once
 
 namespace d2933test {
@@ -30,13 +30,6 @@ struct FakeImage {
     nt->OptionalHeader.SizeOfImage = sizeOfImage;
   }
 };
-
-template <typename T, size_t N>
-int IndexOf(const T (&stamps)[N], uint32_t stamp) {
-  for (size_t i = 0; i < N; ++i)
-    if (stamps[i] == stamp) return static_cast<int>(i);
-  return -1;
-}
 
 // NGModel is found by content now (ng_build.h, update-robust S1; the mutation suite is test/robust_s1_test.h): a PE
 // stamp alone, 2.9.33's included, decides nothing; the installed NGModel.dll takes 2.9.32's layout by its own code.
@@ -99,6 +92,17 @@ void GraphicsCore() {
   Check(v2932 && v2933 && v2931,
         "dcs 2.9.33: a GraphicsCore header with 2.9.32's, 2.9.33's or 2.9.31's stamp but without the code is not "
         "2.9.32's collection layout (decided by content)");
+  // The installed GraphicsCore.dll (loader-mapped): its own code gives the collection layout, whatever its stamp.
+  if (HMODULE real = dcsinstall::Found() ? dcsinstall::LoadBinary(L"GraphicsCore.dll") : nullptr) {
+    const auto* rb = reinterpret_cast<const uint8_t*>(real);
+    const bool installed = gbpass::IsGraphicsCore2932(rb);
+    printf("     installed GraphicsCore.dll 0x%08x: collection layout %s\n",
+           sigscan::NtHeaders(rb)->FileHeader.TimeDateStamp, installed ? "found by content" : "refused");
+    FreeLibrary(real);
+    Check(installed, "dcs 2.9.33: the installed GraphicsCore.dll (loader-mapped) takes the collection layout from its code");
+  } else {
+    QvSkip("dcs 2.9.33: installed GraphicsCore layout: no DCS install\n");
+  }
 }
 
 void Visualizer() {
@@ -120,19 +124,12 @@ void Visualizer() {
   // test/robust_s2_test.h resolves them on copies of the installed Visualizer.dll (restamped, moved, changed).
   static const uint8_t kLoad[7] = {0x48, 0x8B, 0x0D, 0x72, 0x95, 0x16, 0x00};  // 0x185f96 + 0x169572 = 0x2ef508
   memcpy(vis.p + 0x185f8f, kLoad, sizeof(kLoad));
-  auto forget = [] {  // the payload engine re-resolves only on a new address; a freed image's address can come back
-    std::lock_guard<std::mutex> lock(resolve::payload::Mu());
-    resolve::payload::Get().ResolveModule(resolve::gen::kVisualizer, nullptr);
-  };
-  forget();
   std::string why;
   const bool stampAlone = vprof::PacerObjRva(vis.p) == 0 && !gpt::XrEndSlot(vis.p, &why).slot.ok() &&
                           !pflush::XrBeginSlot(vis.p, &why).slot.ok() && !pacer::SiteGrant(vis.p, &why).ok();
-  forget();
   bool pacerInstalled = true;
   if (HMODULE real = dcsinstall::Found() ? dcsinstall::LoadBinary(L"Visualizer.dll") : nullptr) {
     pacerInstalled = vprof::PacerObjRva(reinterpret_cast<const uint8_t*>(real)) == 0x2ef508;
-    forget();
     FreeLibrary(real);
   }
   Check(stampAlone && pacerInstalled,

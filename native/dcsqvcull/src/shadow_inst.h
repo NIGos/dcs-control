@@ -4682,27 +4682,42 @@ std::wstring FindShaderRoot(HMODULE ng) {
   return a == INVALID_FILE_ATTRIBUTES ? std::wstring() : s;
 }
 
-// Returns nullptr when the binaries are the analysed build (or another build
-// with the same code, see reloc.h). Sets g_at.
+// Returns nullptr when NGModel and dx11backend have the code this part relies on (by content, any build). Sets g_at.
 const char* VerifyBuild(uint8_t* ng, uint8_t* dx) {
   Addrs& a = g_at;
   // NGModel by content (ng_build.h, update-robust S1): ModelMaterialMT's vtable by its RTTI class, unique.
   std::string why;
   a.model = ngb::Ready(ng, resolve::gen::kLeverShadowInstNg, &why) ? ngb::DepRva(ng, resolve::gen::NG_matVtbl) : 0;
-  a.shader = reloc::Rva(hooksig::DX_DX11Shader_vtbl, kShaderVtbl);
-  a.effect = reloc::Rva(hooksig::DX_CEffect_vtbl, kEffectVtbl);
-  a.effectGetDevice = reloc::Rva(hooksig::DX_CEffect_GetDevice, kEffectGetDevice);
-  a.shaderVar = reloc::Rva(hooksig::DX_SShaderGlobalVariable_vtbl, kShaderVarVtbl);
-  a.getVertexShader = reloc::Rva(hooksig::DX_SShaderGlobalVariable_GetVertexShader, kGetVertexShader);
-  a.tech = reloc::Rva(hooksig::DX_STechnique_vtbl, kTechVtbl);
-  a.pass = reloc::Rva(hooksig::DX_SPassBlock_vtbl, kPassVtbl);
+  // dx11backend by content too (update-robust wave 2: "shadow instancing (dx11backend)"): the five classes by RTTI,
+  // GetDevice / GetVertexShader at their slots (masked hash, or exact bytes when they have no .pdata), DX11Shader's
+  // constructor and key / macro builders (the code re-implemented here) by their masked hashes.
+  namespace rg = resolve::gen;
+  std::string dxWhy;
+  const char* leafBad = nullptr;
+  const bool dxReady = resolve::payload::Ready(rg::kLeverShadowInstDx, &dxWhy);  // takes Mu() itself
+  if (dxReady) {
+    std::lock_guard<std::mutex> lock(resolve::payload::Mu());
+    leafBad = resolve::LeavesOk(resolve::payload::Get(), dx, rg::kLeverShadowInstDx);
+  }
+  auto rva = [&](uint16_t dep) { return dxReady && !leafBad ? resolve::payload::Rva(dep) : 0u; };
+  a.shader = rva(rg::DX_shaderVtbl);
+  a.effect = rva(rg::DX_effectVtbl);
+  a.effectGetDevice = rva(rg::DX_effectGetDevice);
+  a.shaderVar = rva(rg::DX_shaderVarVtbl);
+  a.getVertexShader = rva(rg::DX_getVertexShader);
+  a.tech = rva(rg::DX_techVtbl);
+  a.pass = rva(rg::DX_passVtbl);
   if (!a.model || !allocslab::RttiIs(ng, reinterpret_cast<void**>(ng + a.model), ".?AVModelMaterialMT@model@@")) {
     thread_local std::string line;
     line = "shadow inst: NGModel ModelMaterialMT does not match this build (" + why + "); skipped";
     return line.c_str();
   }
-  if (!a.shader || !a.effect || !a.effectGetDevice || !a.shaderVar || !a.getVertexShader || !a.tech || !a.pass)
-    return "shadow inst: dx11backend DX11Shader/effects code does not match this build; skipped";
+  if (!a.shader || !a.effect || !a.effectGetDevice || !a.shaderVar || !a.getVertexShader || !a.tech || !a.pass) {
+    thread_local std::string line;
+    line = "shadow inst: dx11backend DX11Shader/effects code does not match this build (" +
+           (leafBad ? std::string(leafBad) + " differs" : dxWhy) + "); skipped";
+    return line.c_str();
+  }
   auto** effectVt = reinterpret_cast<void**>(dx + a.effect);
   auto** varVt = reinterpret_cast<void**>(dx + a.shaderVar);
   if (!allocslab::RttiIs(dx, reinterpret_cast<void**>(dx + a.shader), ".?AVDX11Shader@RenderAPI@@") ||
@@ -4711,12 +4726,7 @@ const char* VerifyBuild(uint8_t* ng, uint8_t* dx) {
       !allocslab::RttiIs(dx, reinterpret_cast<void**>(dx + a.tech), ".?AUSTechnique@D3DX11Effects@@") ||
       !allocslab::RttiIs(dx, reinterpret_cast<void**>(dx + a.pass), ".?AUSPassBlock@D3DX11Effects@@") ||
       reinterpret_cast<uint8_t*>(effectVt[4]) != dx + a.effectGetDevice ||
-      reinterpret_cast<uint8_t*>(varVt[32]) != dx + a.getVertexShader ||
-      !reloc::CodeIs(hooksig::DX_CEffect_GetDevice, dx, kEffectGetDevice, kEffectGetDeviceEnd, kEffectGetDeviceHash) ||
-      !reloc::CodeIs(hooksig::DX_SShaderGlobalVariable_GetVertexShader, dx, kGetVertexShader, kGetVertexShaderEnd, kGetVertexShaderHash) ||
-      !reloc::CodeIs(hooksig::DX_DX11Shader_ctor_fieldStores, dx, kCtorFields, kCtorFieldsEnd, kCtorFieldsHash) ||
-      !reloc::CodeIs(hooksig::DX_DX11Shader_keyBuilder, dx, kKeyBuilder, kKeyBuilderEnd, kKeyBuilderHash) ||
-      !reloc::CodeIs(hooksig::DX_DX11Shader_macroBuilder, dx, kMacroBuilder, kMacroBuilderEnd, kMacroBuilderHash))
+      reinterpret_cast<uint8_t*>(varVt[32]) != dx + a.getVertexShader)
     return "shadow inst: dx11backend DX11Shader/effects code does not match this build; skipped";
   return nullptr;
 }

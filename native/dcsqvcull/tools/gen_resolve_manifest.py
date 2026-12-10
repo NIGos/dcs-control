@@ -190,7 +190,7 @@ def head_pattern(im, sig, minimum=24):
 # ---------------------------------------------------------------------------------------------------------------
 
 MODULES = ["Visualizer.dll", "GraphicsCore.dll", "dx11backend.dll", "edterrainGraphics41.dll", "NGModel.dll",
-           "metaShader.dll", "Scene.dll", "edCore.dll"]
+           "metaShader.dll", "Scene.dll", "edCore.dll", "animator.dll"]
 # Extra "constexpr" facts a stream emits after the shared ones (name, C++ type, value text).
 FACTS = []
 # OpenXR XrGeneratedDispatchTable indices the levers hook, with the trampoline each is reached through on the
@@ -644,6 +644,8 @@ def build(bin_dir):
                   spanFrom=anchors["zoneWalk"], spanTo=anchors["zoneWalkLast"])
     build_s1(ims, dep, deps, uses, levers, sigs, d_evt)  # update-robust S1: NGModel and its model-hook levers
     build_s45(ims, dep, uses, levers, sigs, sig_of)
+    build_w1b(ims, deps, dep, uses, levers, sigs, sig_of)  # wave 1 remainder: model allocator, task-queue clock, dx
+    build_w2(ims, deps, dep, uses, levers, sigs, sig_of)  # wave 2: the levers left on reloc.h's stamp fast path
     return ims, deps, uses, levers, sigs, forbid, n_all, slot
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -1212,6 +1214,478 @@ def build_s45(ims, dep, uses, levers, sigs, sig_of):
                      ", ".join("0x%02x" % b for b in body))
 
 
+# ---------------------------------------------------------------------------------------------------------------
+# Wave 1 remainder (integration round): the shipped levers S4/S5 left on reloc.h. NGModel's model allocator (the
+# allocator slabs and big model pages: the Page layout learnt from allocate / scan), edCore's task-queue clock
+# (SyncTaskQueue::proceed's four ED_get_time calls), dx11backend's texture streaming dedupe (DX11Texture vt[23]) and
+# FX constant buffer skip (SConstantBuffer vt[31], its flag / override fields learnt).
+# ---------------------------------------------------------------------------------------------------------------
+
+# The analysed build's places (oracles and the generator's starting points only).
+NG_SBM_VT, NG_SBM_RESET_SLOT = 0x58650, 7
+NG_SBM_ALLOC, NG_SBM_SCAN = 0xBF30, 0xC1B0
+NG_ALLOC_PATCH = 14   # allocslab's detour: the first 14 bytes of allocate (masked: an earlier payload's detour stays)
+NG_EDMUTEX = {"lock": "?lock@mutex@ed@@QEAAXXZ", "unlock": "?unlock@mutex@ed@@QEAAXXZ"}
+ED_GET_TIME_EXPORT, ED_PROCEED_EXPORT = "ED_get_time", "?proceed@SyncTaskQueue@ed@@QEAANN@Z"
+DX_TEX_VT, DX_TEX_SLOT = 0xB7140, 23
+DX_FXCB_VT, DX_FXCB_SLOT = 0xB9400, 31
+W1B_FACTS = []
+
+
+def find_uses(im, fn, value, part="disp", kinds=None):
+    """The instructions of fn whose memory displacement (part "disp": a base register, no index, no RIP) or last
+    immediate (part "imm") is `value`; kinds: the mnemonics allowed (None: any)."""
+    out = []
+    for ins in insns(im, fn):
+        if kinds and ins.mnemonic not in kinds:
+            continue
+        if part == "disp":
+            mem = [op for op in ins.operands if op.type == capstone.x86.X86_OP_MEM]
+            if mem and mem[0].mem.base not in (0, capstone.x86.X86_REG_RIP) and mem[0].mem.index == 0 and \
+                    mem[0].mem.disp == value and ins.disp_size in (1, 4):
+                out.append(ins.address)
+        else:
+            imm = [op for op in ins.operands if op.type == capstone.x86.X86_OP_IMM]
+            if imm and imm[-1].imm == value and ins.imm_size in (1, 4):
+                out.append(ins.address)
+    return out
+
+
+def leaf_local(im, rva):
+    """A leaf without .pdata whose branches stay inside it (short loops): its exact bytes through its last ret."""
+    end = None
+    for ins in insns(im, rva, rva + 0x80):
+        if any(op.type == capstone.x86.X86_OP_MEM and op.mem.base == capstone.x86.X86_REG_RIP for op in ins.operands):
+            sys.exit("leaf 0x%x has a RIP operand" % rva)
+        if ins.group(capstone.CS_GRP_BRANCH_RELATIVE) and not rva <= ins.operands[0].imm < rva + 0x80:
+            sys.exit("leaf 0x%x branches out" % rva)
+        if ins.mnemonic == "ret":
+            end = ins.address + ins.size
+            break
+    if end is None:
+        sys.exit("leaf 0x%x: no ret" % rva)
+    for ins in insns(im, rva, end):
+        if ins.group(capstone.CS_GRP_BRANCH_RELATIVE) and not rva <= ins.operands[0].imm < end:
+            sys.exit("leaf 0x%x branches past its ret" % rva)
+    return list(im.img[rva:end])
+
+
+def build_w1b(ims, deps_ref, dep, uses, levers, sigs, sig_of):
+    ng, ed, dx = ims["NGModel.dll"], ims["edCore.dll"], ims["dx11backend.dll"]
+    NGM, EDM, DXM = MODULES.index("NGModel.dll"), MODULES.index("edCore.dll"), MODULES.index("dx11backend.dll")
+
+    def fields(module, spec):
+        """spec: (id, enum, [uses], hint) -> FieldFrom dependencies (every use must agree; the value is learnt)."""
+        out = []
+        for id_, enum, us, hint in spec:
+            first = len(uses)
+            uses.extend(us)
+            out.append(dep(id=id_, enum=enum, kind="FieldFrom", module=module, useFirst=first, useCount=len(us),
+                           flags="0", hint=hint))
+        return out
+
+    def vtable(im, module, enum, id_, rva, rtti):
+        name, col = im.col(rva)
+        if name != rtti or col != 0:
+            sys.exit("%s: vtable 0x%x is %s at COL offset %d" % (id_, rva, name, col))
+        return dep(id=id_, enum=enum, kind="VtableByRtti", module=module, rtti=name, colOffset=col,
+                   vtLen=im.vtable_len(rva), flags="0", hint=rva)
+
+    def masks_of(us):
+        return [(u["at"], u["width"], K_EXTRACT, 0) for u in us]
+
+    # ---- NGModel StructBufferManager: allocate (its head detoured), scan (its page-size immediate patched by big
+    # model pages), reset (vt[7], hooked). The Page record's fields the slabs read and write, the page vector and the
+    # manager's mutex: learnt from the instructions of allocate and scan (every use agrees).
+    d_vt = vtable(ng, NGM, "NG_sbmVtbl", "ng.structBufferManager", NG_SBM_VT, ".?AVStructBufferManager@model@@")
+    reset = ng.ptr_rva(NG_SBM_VT + 8 * NG_SBM_RESET_SLOT)
+    # reset is a leaf (no .pdata): the slot's target must be the one place in the module with its exact bytes.
+    d_reset = dep(id="ng.structBufferManager.reset", enum="NG_sbmReset", kind="FunctionBySlot", module=NGM,
+                  parent=d_vt, at=NG_SBM_RESET_SLOT, sig=None, flags="kWrite", hint=reset)
+    lb = leaf_local(ng, reset)
+    if ng.count(lb) != [reset]:
+        sys.exit("StructBufferManager::reset: its bytes are not unique")
+    d_rbody = dep(id="ng.structBufferManager.resetBody", enum="NG_sbmResetBody", kind="CallSiteIn", module=NGM,
+                  parent=-1, pattern=pat_text(lb), patOffset=0, callee=-1, calleeAt=0, flags="0", minCount=1, hint=reset)
+    A = len(deps_ref)
+    a_mutex = [field_use(ng, A, NG_SBM_ALLOC, a, 0x20) for a in find_uses(ng, NG_SBM_ALLOC, 0x20, kinds=("lea",))]
+    a_used = [field_use(ng, A, NG_SBM_ALLOC, a, 0x14) for a in find_uses(ng, NG_SBM_ALLOC, 0x14)]
+    a_data = [field_use(ng, A, NG_SBM_ALLOC, a, 0x18) for a in find_uses(ng, NG_SBM_ALLOC, 0x18, kinds=("mov",))
+              if ng.img[a] == 0x49]  # mov rbx, [r9 + 0x18]: the page's data (not a stack slot)
+    if (len(a_mutex), len(a_used), len(a_data)) != (1, 2, 1):
+        sys.exit("allocate: mutex / used / data uses %d / %d / %d" % (len(a_mutex), len(a_used), len(a_data)))
+    calls = [i.address for i in insns(ng, NG_SBM_ALLOC) if i.bytes[0] == 0xE8 and ng.rel32(i.address) == NG_SBM_SCAN]
+    if len(calls) != 1:
+        sys.exit("allocate: calls to scan %s" % calls)
+    al = sig_of(ng, "NG_sbmAllocate", NG_SBM_ALLOC,
+                [(0, NG_ALLOC_PATCH, K_EXTRACT, 0)] + masks_of(a_mutex + a_used + a_data))
+    d_alloc = dep(id="ng.structBufferManager.allocate", enum="NG_sbmAllocate", kind="FunctionByPattern", module=NGM,
+                  pattern=pat_text(head_pattern(ng, sigs[al], 32)), patOffset=0, sig=al, flags="kWrite",
+                  hint=NG_SBM_ALLOC)
+    assert d_alloc == A
+    S = len(deps_ref)
+
+    X86 = capstone.x86
+    mgr_regs = (X86.X86_REG_RCX, X86.X86_REG_R15)  # the manager (r15 = rcx, kept across the calls)
+
+    def base_of(a):
+        ins = next(ng.md.disasm(ng.img[a:a + 16], a))
+        return next(op.mem.base for op in ins.operands if op.type == X86.X86_OP_MEM)
+
+    def scan_uses(value, part="disp", kinds=None, bases=None):
+        return [field_use(ng, S, NG_SBM_SCAN, a, value, part) for a in find_uses(ng, NG_SBM_SCAN, value, part, kinds)
+                if bases is None or base_of(a) in bases]
+    s_begin = scan_uses(0x8, kinds=("mov",), bases=mgr_regs)  # the page vector's begin
+    s_end = scan_uses(0x10, kinds=("mov", "add"), bases=mgr_regs)  # its end (read, and bumped by a new page)
+    s_elem = scan_uses(0x4, kinds=("cmp",))
+    s_cap = scan_uses(0xC, kinds=("mov",), bases=(X86.X86_REG_RAX,))
+    s_used = scan_uses(0x14, kinds=("sub",))
+    s_stride = scan_uses(0x30, "imm", kinds=("add", "sub"))
+    s_pbytes = scan_uses(0xFE00, "imm", kinds=("mov",))
+    counts = [len(x) for x in (s_begin, s_end, s_elem, s_cap, s_used, s_stride, s_pbytes)]
+    if counts != [1, 4, 1, 1, 1, 3, 1]:
+        sys.exit("scan: field uses %s" % counts)
+    if ng.img[NG_SBM_SCAN + s_pbytes[0]["at"] - 1] != 0xB8:
+        sys.exit("scan: the page size is not `mov eax, imm32`")
+    sc = sig_of(ng, "NG_sbmScan", NG_SBM_SCAN,
+                masks_of(s_begin + s_end + s_elem + s_cap + s_used + s_stride + s_pbytes))
+    d_scan = dep(id="ng.structBufferManager.scan", enum="NG_sbmScan", kind="FunctionByCall", module=NGM,
+                 parent=d_alloc, at=calls[0] - NG_SBM_ALLOC, sig=sc, flags="kWrite", hint=NG_SBM_SCAN)
+    assert d_scan == S
+    imp = {}
+    for e in ng.pe.DIRECTORY_ENTRY_IMPORT:
+        for i in e.imports:
+            for k, n in NG_EDMUTEX.items():
+                if i.name and i.name.decode() == n:
+                    imp[k] = i.address - ng.base
+    iat = {}
+    for k in ("lock", "unlock"):
+        us = [dict(parent=d_alloc, at=a, width=4, tail=t, addend=0, modrmAt=0, mod=0)
+              for a, t in rip_uses(ng, NG_SBM_ALLOC, imp[k])]
+        if len(us) != 1:
+            sys.exit("allocate: %d calls through ed::mutex::%s" % (len(us), k))
+        first = len(uses)
+        uses.extend(us)
+        iat[k] = dep(id="ng.iat.edMutex." + k, enum="NG_iatMutex_" + k, kind="GlobalFrom", module=NGM, useFirst=first,
+                     useCount=1, secNeed="IMAGE_SCN_MEM_READ", secNot="IMAGE_SCN_MEM_EXECUTE", size=8, flags="0",
+                     hint=imp[k])
+        iat[k + "Import"] = dep(id="ng.import.edMutex." + k, enum="NG_importMutex_" + k, kind="ImportOf", module=NGM,
+                                dll="edCore.dll", name=NG_EDMUTEX[k], flags="0")
+    f = fields(NGM, [
+        ("ng.sbm.mutex", "NG_sbmMutex", a_mutex, 0x20),
+        ("ng.sbm.pagesBegin", "NG_sbmPagesBegin", s_begin, 0x8),
+        ("ng.sbm.pagesEnd", "NG_sbmPagesEnd", s_end, 0x10),
+        ("ng.sbm.pageStride", "NG_sbmPageStride", s_stride, 0x30),
+        ("ng.sbm.page.elemSize", "NG_pageElemSize", s_elem, 0x4),
+        ("ng.sbm.page.capBytes", "NG_pageCapBytes", s_cap, 0xC),
+        ("ng.sbm.page.used", "NG_pageUsed", a_used + s_used, 0x14),
+        ("ng.sbm.page.data", "NG_pageData", a_data, 0x18),
+        ("ng.sbm.pageBytes", "NG_sbmPageBytes", s_pbytes, 0xFE00),
+    ])
+    layout = f[:8]
+    levers.append(("AllocSlabs", "model allocator slabs",
+                   [d_vt, d_reset, d_rbody, d_alloc, d_scan] + layout +
+                   [iat["lock"], iat["unlock"], iat["lockImport"], iat["unlockImport"]]))
+    levers.append(("BigModelPages", "big model pages", [d_vt, d_reset, d_rbody, d_alloc, d_scan] + layout + [f[8]]))
+
+    # ---- edCore: SyncTaskQueue::proceed's four ED_get_time calls (the budget it keeps in xmm7 and compares is in
+    # its hashed bytes; the calls' rel32 are masked: an earlier payload's redirection stays verified).
+    exp = {e.name.decode(): e.address for e in ed.pe.DIRECTORY_ENTRY_EXPORT.symbols if e.name}
+    gt, pr = exp[ED_GET_TIME_EXPORT], exp[ED_PROCEED_EXPORT]
+    g = sig_of(ed, "ED_getTime", gt)
+    d_gt = dep(id="edcore.ED_get_time", enum="ED_getTime", kind="FunctionByExport", module=EDM, name=ED_GET_TIME_EXPORT,
+               sig=g, flags="0", hint=gt)
+    p = sig_of(ed, "ED_proceed", pr)
+    d_pr = dep(id="edcore.syncTaskQueue.proceed", enum="ED_proceed", kind="FunctionByExport", module=EDM,
+               name=ED_PROCEED_EXPORT, sig=p, flags="kWrite", hint=pr)
+    sites = [i.address - pr for i in insns(ed, pr) if i.bytes[0] == 0xE8 and ed.rel32(i.address) == gt]
+    if len(sites) != 4:
+        sys.exit("proceed: %d calls to ED_get_time (4 analysed)" % len(sites))
+    W1B_FACTS.append("// SyncTaskQueue::proceed: its four `call ED_get_time` (offsets in the verified function).")
+    W1B_FACTS.append("inline constexpr uint16_t kProceedGetTimeCalls[] = {%s};" % ", ".join("0x%x" % s for s in sites))
+    levers.append(("TaskQueueClock", "task-queue clock", [d_gt, d_pr]))
+
+    # ---- dx11backend: DX11Texture vt[23] (texture streaming requests); FX SConstantBuffer vt[31] (its flag and
+    # override fields learnt) and the ReplaceCBReference it calls.
+    d_tvt = vtable(dx, DXM, "DX_textureVtbl", "dx.dx11Texture", DX_TEX_VT, ".?AVDX11Texture@RenderAPI@@")
+    rm = dx.ptr_rva(DX_TEX_VT + 8 * DX_TEX_SLOT)
+    r = sig_of(dx, "DX_textureRequestMip", rm)
+    d_rm = dep(id="dx.dx11Texture.requestMip", enum="DX_textureRequestMip", kind="FunctionBySlot", module=DXM,
+               parent=d_tvt, at=DX_TEX_SLOT, sig=r, flags="kWrite", hint=rm)
+    levers.append(("StreamDedupe", "texture streaming dedupe", [d_tvt, d_rm]))
+    d_cvt = vtable(dx, DXM, "DX_fxCbVtbl", "dx.fx.sConstantBuffer", DX_FXCB_VT, ".?AUSConstantBuffer@D3DX11Effects@@")
+    sc_fn = dx.ptr_rva(DX_FXCB_VT + 8 * DX_FXCB_SLOT)
+    C = len(deps_ref)
+    c_flags = [field_use(dx, C, sc_fn, a, 0x5C) for a in find_uses(dx, sc_fn, 0x5C)]
+    c_over = [field_use(dx, C, sc_fn, a, 0x10) for a in find_uses(dx, sc_fn, 0x10) if dx.img[a] == 0x48]
+    if (len(c_flags), len(c_over)) != (3, 3):
+        sys.exit("SetConstantBuffer: flag / override uses %d / %d" % (len(c_flags), len(c_over)))
+    cs = sig_of(dx, "DX_fxSetConstantBuffer", sc_fn, masks_of(c_flags + c_over))
+    d_scb = dep(id="dx.fx.sConstantBuffer.setConstantBuffer", enum="DX_fxSetConstantBuffer", kind="FunctionBySlot",
+                module=DXM, parent=d_cvt, at=DX_FXCB_SLOT, sig=cs, flags="kWrite", hint=sc_fn)
+    assert d_scb == C
+    rep = [i for i in insns(dx, sc_fn) if i.bytes[0] == 0xE8]
+    if len(rep) != 1:
+        sys.exit("SetConstantBuffer: %d direct calls (1 analysed: ReplaceCBReference)" % len(rep))
+    rc = dx.rel32(rep[0].address)
+    rr = sig_of(dx, "DX_fxReplaceCbReference", rc)
+    d_rep = dep(id="dx.fx.cEffect.replaceCbReference", enum="DX_fxReplaceCbReference", kind="FunctionByCall",
+                module=DXM, parent=d_scb, at=rep[0].address - sc_fn, sig=rr, flags="0", hint=rc)
+    cf = fields(DXM, [("dx.fx.sConstantBuffer.flags", "DX_fxCbFlags", c_flags, 0x5C),
+                      ("dx.fx.sConstantBuffer.override", "DX_fxCbOverride", c_over, 0x10)])
+    levers.append(("SkipSameConstantBuffer", "FX constant buffer skip", [d_cvt, d_scb, d_rep] + cf))
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Update-robust wave 2: the shipped levers left on reloc.h (its analysed-stamp fast path) found by content.
+#   CascadeShadowExec     GraphicsCore's cascade shadow pass vt[19] (hooked): the thunk to the pass body, the
+#                         resources offset (thunk) and the caster vectors (body) learnt.
+#   PlainTriangleCounter  NGModel SceneRenderable vt[1]'s counter add prefix (S1's NG_srRender + NG_srLock).
+#   CostWeightsVis/Anim   Visualizer GraphSceneObject and animator CharacterInstanceGraphicsReflection vt[1] / vt[2]
+#                         (hooked): the collect functions (an import thunk; a hashed function) and the weight getters.
+#   ShadowBatchRenderer   dx11backend DX11Renderer's vtable (92 entries: the copy's length) and draw at vt[35].
+#   ShadowTextureSkipTex  DX11Shader::setTexture's three callees (getDesc, compatible, getSRV), DX11Texture vt[18] /
+#                         vt[11], the three inner texture classes and their vt[4] / vt[8], STechnique, SPassBlock.
+#   ShadowInstDx          CEffect vt[4] GetDevice, SShaderGlobalVariable vt[32] GetVertexShader, DX11Shader's
+#                         constructor (its field stores), the key and macro builders.
+# The installed build's places (2.9.33 = 2.9.32's; the generator's starting points, checked by RTTI and shape):
+# ---------------------------------------------------------------------------------------------------------------
+GC_CSP_VT, GC_CSP_SLOT = 0xD9B68, 19
+DX_RENDERER_VT, DX_DRAW_SLOT, DX_RENDERER_LEN = 0xB2A60, 35, 92
+VIS_GSO_VT, AN_CIGR_VT = 0x23BF18, 0x93650
+VIS_GSO_COLLECT_IMPORT = ("graphicsvista.dll",
+                          "?collectRenderables@GraphSceneObject@Graphics@@UEAAXIPEAPEBUCollectionInfo@render@@QEB_NPEAPEAV"
+                          "?$vector@PEAUISceneRenderable@render@@V?$allocator@PEAUISceneRenderable@render@@@ed@@@ed@@"
+                          "AEAUILightProbeSampler@4@@Z")
+DX_INNER_FILE_VT, DX_INNER_ARRAY_VT, DX_INNER_DUMMY_VT = 0xB5B28, 0xB5A60, 0xB6DB0
+DX_TECH_VT, DX_PASS_VT, DX_CEFFECT_VT, DX_SGV_VT = 0xB9608, 0xB96B0, 0xBE700, 0xBD320
+# hook_sigs.h's patterns of the three DX11Shader code ranges shadow instancing re-implements (their functions are
+# the .pdata extents containing the match).
+DX_SHADER_CODE = [("DX_shaderCtor", "dx.dx11Shader.ctor", "4C 89 6E 48 4C 89 6E 50 48 8D 4E 58 49 8B D4 E8"),
+                  ("DX_shaderKeyBuilder", "dx.dx11Shader.keyBuilder",
+                   "48 89 4C 24 08 56 57 41 56 48 83 EC 40 48 C7 44 24 28 FE FF FF FF"),
+                  ("DX_shaderMacroBuilder", "dx.dx11Shader.macroBuilder",
+                   "48 89 5C 24 08 48 89 74 24 18 57 48 83 EC 20 49 8B D8")]
+W2_FACTS = []
+W2_LEAVES = []  # the dependency enums with a kLeaf_<enum> fact (gen::kLeaves)
+
+
+def parse_pat(text):
+    return [None if t == "??" else int(t, 16) for t in text.split()]
+
+
+def fn_containing(im, rva):
+    hits = [fb for fb, fe in im.fns.items() if fb <= rva < fe]
+    if len(hits) != 1:
+        sys.exit("0x%x: %d .pdata functions contain it" % (rva, len(hits)))
+    return hits[0]
+
+
+def fact_bytes(name, data):
+    if name.startswith("kLeaf_"):
+        W2_LEAVES.append(name[len("kLeaf_"):])
+    W2_FACTS.append("inline constexpr uint8_t %s[] = {%s};" % (name, ", ".join("0x%02x" % b for b in data)))
+
+
+def build_w2(ims, deps_ref, dep, uses, levers, sigs, sig_of):
+    gc, dx = ims["GraphicsCore.dll"], ims["dx11backend.dll"]
+    vis, an = ims["Visualizer.dll"], ims["animator.dll"]
+    GCM, DXM, VISM, ANM = (MODULES.index(m) for m in ("GraphicsCore.dll", "dx11backend.dll", "Visualizer.dll",
+                                                        "animator.dll"))
+
+    def by_enum(enum):
+        hits = [i for i, d in enumerate(deps_ref) if d.get("enum") == enum]
+        if len(hits) != 1:
+            sys.exit("wave 2: %s is %d dependencies" % (enum, len(hits)))
+        return hits[0]
+
+    def vtable(im, module, enum, id_, rva, rtti=None, prefix=False, length=None):
+        c = im.col(rva)
+        if c is None:
+            sys.exit("%s: no complete object locator before 0x%x" % (id_, rva))
+        name, col = c
+        if rtti and (not name.startswith(rtti) if prefix else name != rtti):
+            sys.exit("%s: vtable 0x%x is %s" % (id_, rva, name))
+        n = im.vtable_len(rva)
+        if length is not None and n != length:
+            sys.exit("%s: %d entries (%d analysed)" % (id_, n, length))
+        return dep(id=id_, enum=enum, kind="VtableByRtti", module=module, rtti=name, colOffset=col,
+                   vtLen=n, flags="0", hint=rva)
+
+    def slot(im, module, enum, id_, d_vt, vt, k, flags="0"):
+        """vt[k]: a hashed function when it has a .pdata extent; else sig-less, its exact bytes through its ret or
+        indirect tail jump a fact the lever compares (kLeaf_<enum>)."""
+        t = im.ptr_rva(vt + 8 * k)
+        if t is None:
+            sys.exit("%s: vt[%d] is not a pointer into the image" % (id_, k))
+        if t in im.fns:
+            s = sig_of(im, enum, t)
+        else:
+            s = None
+            fact_bytes("kLeaf_" + enum, leaf_bytes(im, t))
+        return dep(id=id_, enum=enum, kind="FunctionBySlot", module=module, parent=d_vt, at=k, sig=s, flags=flags,
+                   hint=t), t
+
+    def field(module, enum, id_, us, hint):
+        first = len(uses)
+        uses.extend(us)
+        return dep(id=id_, enum=enum, kind="FieldFrom", module=module, useFirst=first, useCount=len(us), flags="0",
+                   hint=hint)
+
+    # ---- GraphicsCore: the cascade shadow pass. vt[19] is a thunk (no .pdata) `mov r8, rdx; lea rdx, [rcx+RES];
+    # add rcx, DATA; jmp body`, found as the thunks reaching the body (verified by its hash); the hook reads
+    # [pass+RES+0x10] -> node, word [node+0x38], [[ctx]+VECTORS] (RES and VECTORS learnt).
+    d_cvt = vtable(gc, GCM, "GC_cspVtbl", "gc.cascadeShadowPass.vtable", GC_CSP_VT,
+                   ".?AV?$TBaseRenderingPassWithData@UCascadeShadowPassData@", prefix=True)
+    thunk = gc.ptr_rva(GC_CSP_VT + 8 * GC_CSP_SLOT)
+    tp = [0x4C, 0x8B, 0xC2, 0x48, 0x8D, 0x51, None, 0x48, 0x83, 0xC1, None, 0xE9, None, None, None, None]
+    if thunk is None or not all(b is None or gc.img[thunk + k] == b for k, b in enumerate(tp)):
+        sys.exit("the cascade shadow pass vt[19] is not the analysed thunk shape")
+    body = gc.rel32(thunk + 11)
+    s = sig_of(gc, "GC_cspExec", body)
+    if not unique_by_sig(gc, sigs[s]):
+        sys.exit("cascade pass body: its signature is not unique")
+    d_body = dep(id="gc.cascadeShadowPass.execute", enum="GC_cspExec", kind="FunctionByHash", module=GCM, sig=s,
+                 flags="kWrite", hint=body)
+    # The caster vectors are read in a callee of the body ([r8+0x438]): the one direct callee that uses +0x438, found
+    # by its call from the body and verified by its own hash with that field extracted.
+    readers = [ins.operands[0].imm for ins in insns(gc, body)
+               if ins.mnemonic == "call" and ins.operands[0].type == capstone.x86.X86_OP_IMM and
+               ins.operands[0].imm in gc.fns and find_uses(gc, ins.operands[0].imm, 0x438)]
+    if len(set(readers)) != 1:
+        sys.exit("cascade pass body: %d direct callees read +0x438" % len(set(readers)))
+    rd = readers[0]
+    E = len(deps_ref)
+    vec = [field_use(gc, E, rd, a, 0x438) for a in find_uses(gc, rd, 0x438)]
+    rs = sig_with_fields(gc, sigs, "GC_cspCasters", rd, [(u["at"], u["width"]) for u in vec])
+    d_rd = dep(id="gc.cascadeShadowPass.casters", enum="GC_cspCasters", kind="FunctionByCall", module=GCM,
+               parent=d_body, at=call_at(gc, body, rd), sig=rs, flags="0", hint=rd)
+    assert d_rd == E
+    hits = [h for h in gc.count(tp) if gc.rel32(h + 11) == body]
+    if thunk not in hits:
+        sys.exit("cascade pass thunk: not among the thunks reaching the body %s" % [hex(h) for h in hits])
+    d_thunk = dep(id="gc.cascadeShadowPass.thunk", enum="GC_cspThunk", kind="CallSiteIn", module=GCM, parent=-1,
+                  pattern=pat_text(tp), patOffset=0, callee=d_body, calleeAt=11, flags="kMulti", minCount=1,
+                  hint=thunk)
+    res = field_use(gc, d_thunk, thunk, thunk + 3, 0x48)
+    d_res = field(GCM, "GC_cspResources", "gc.cascadeShadowPass.resources", [res], 0x48)
+    d_vec = field(GCM, "GC_cspVectors", "gc.cascadeShadowPass.vectors", vec, 0x438)
+    levers.append(("CascadeShadowExec", "shadow cascade execute", [d_cvt, d_body, d_thunk, d_rd, d_res, d_vec]))
+
+    # ---- NGModel: the triangle counter add (S1's SceneRenderable vt[1] with its LOCK prefix extracted).
+    levers.append(("PlainTriangleCounter", "plain triangle counter",
+                   [by_enum("NG_srVtbl"), by_enum("NG_srRender"), by_enum("NG_srLock")]))
+
+    # ---- Partition weights' targets: vt[1] collectRenderables and vt[2] the weight getter of two classes.
+    d_gvt = vtable(vis, VISM, "VIS_gsoVtbl", "vis.graphSceneObject.vtable", VIS_GSO_VT,
+                   ".?AVGraphSceneObject@Graphics@@")
+    gcol = vis.ptr_rva(VIS_GSO_VT + 8)
+    imp = None
+    for e in vis.pe.DIRECTORY_ENTRY_IMPORT:
+        if e.dll.decode().lower() != VIS_GSO_COLLECT_IMPORT[0]:
+            continue
+        for i in e.imports:
+            if i.name and i.name.decode() == VIS_GSO_COLLECT_IMPORT[1]:
+                imp = i.address - vis.base
+    if imp is None or gcol is None or vis.img[gcol:gcol + 2] != b"\xFF\x25" or vis.rip(gcol + 2, 0) != imp:
+        sys.exit("GraphSceneObject vt[1] is not the import thunk to graphicsvista's collectRenderables")
+    d_gcol = dep(id="vis.graphSceneObject.collect", enum="VIS_gsoCollect", kind="FunctionBySlot", module=VISM,
+                 parent=d_gvt, at=1, sig=None, flags="kWrite", hint=gcol)
+    d_gimp = dep(id="vis.import.collectRenderables", enum="VIS_gsoCollectImport", kind="ImportOf", module=VISM,
+                 dll=VIS_GSO_COLLECT_IMPORT[0], name=VIS_GSO_COLLECT_IMPORT[1], flags="0")
+    d_gw, _ = slot(vis, VISM, "VIS_gsoWeight", "vis.graphSceneObject.weight", d_gvt, VIS_GSO_VT, 2, "kWrite")
+    d_avt = vtable(an, ANM, "AN_cigrVtbl", "anim.characterInstanceGraphicsReflection.vtable", AN_CIGR_VT,
+                   ".?AVCharacterInstanceGraphicsReflection@Animator@@")
+    d_acol, _ = slot(an, ANM, "AN_cigrCollect", "anim.characterInstanceGraphicsReflection.collect", d_avt,
+                     AN_CIGR_VT, 1, "kWrite")
+    aw = an.ptr_rva(AN_CIGR_VT + 16)
+    # The animator getter `movss xmm0, [rip+k]; ret` reads a constant (a RIP operand: not a leaf fact): its shape.
+    if aw is None or an.img[aw:aw + 4] != b"\xF3\x0F\x10\x05" or an.img[aw + 8] != 0xC3:
+        sys.exit("CharacterInstanceGraphicsReflection vt[2] is not `movss xmm0, [rip+k]; ret`")
+    d_aw = dep(id="anim.characterInstanceGraphicsReflection.weight", enum="AN_cigrWeight", kind="FunctionBySlot",
+               module=ANM, parent=d_avt, at=2, sig=None, flags="kWrite", hint=aw)
+    levers.append(("CostWeightsVis", "partition weights (GraphSceneObject)", [d_gvt, d_gcol, d_gimp, d_gw]))
+    levers.append(("CostWeightsAnim", "partition weights (CharacterInstanceGraphicsReflection)",
+                   [d_avt, d_acol, d_aw]))
+
+    # ---- dx11backend: the renderer vtable shadow batching copies (exactly 92 entries) and draw at vt[35].
+    d_rvt = vtable(dx, DXM, "DX_rendererVtbl", "dx.dx11Renderer.vtable", DX_RENDERER_VT,
+                   ".?AVDX11Renderer@RenderAPI@@", length=DX_RENDERER_LEN)
+    d_draw = by_enum("DX_draw")
+    if dx.ptr_rva(DX_RENDERER_VT + 8 * DX_DRAW_SLOT) != deps_ref[d_draw]["hint"]:
+        sys.exit("DX11Renderer vt[35] is not draw")
+    levers.append(("ShadowBatchRenderer", "shadow batching (DX11Renderer)", [d_rvt, d_draw]))
+
+    # ---- dx11backend: what the shadow texture skip's copy calls and compares.
+    d_st = by_enum("DX_shaderSetTexture")
+    st = deps_ref[d_st]["hint"]
+    calls = [m for m in sigs[deps_ref[d_st]["sig"]]["masks"] if m[2] == K_CALL]
+    if len(calls) != 3:
+        sys.exit("setTexture: %d calls (3 analysed: getDesc, compatible, getSRV)" % len(calls))
+    callees = []
+    for (at, _, _, _), (enum, id_) in zip(calls, (("DX_texGetDesc", "dx.dx11Texture.getDesc"),
+                                                  ("DX_texCompatible", "dx.dx11Texture.compatible"),
+                                                  ("DX_texGetSrv", "dx.dx11Texture.getSRV"))):
+        t = dx.rel32(st + at - 1)
+        if t in dx.fns:
+            cs = sig_of(dx, enum, t)
+        else:  # a leaf without .pdata (compatible: a switch with its jump tables after it): every byte up to the
+            cs = None  # next function, exact (its image-relative table offsets tie it to this place: moved = refused)
+            nxt = min(f for f in dx.fns if f > t)
+            if nxt - t > 255:
+                sys.exit("leaf 0x%x: %d bytes to the next function" % (t, nxt - t))
+            fact_bytes("kLeaf_" + enum, list(dx.img[t:nxt]))
+        callees.append(dep(id=id_, enum=enum, kind="FunctionByCall", module=DXM, parent=d_st, at=at - 1,
+                           sig=cs, flags="0", hint=t))
+    d_tvt = by_enum("DX_textureVtbl")
+    tvt = deps_ref[d_tvt]["hint"]
+    d_t18, _ = slot(dx, DXM, "DX_texSlot18", "dx.dx11Texture.slot18", d_tvt, tvt, 18)
+    d_t11, _ = slot(dx, DXM, "DX_texSlot11", "dx.dx11Texture.slot11", d_tvt, tvt, 11)
+    d_if = vtable(dx, DXM, "DX_innerFileVtbl", "dx.textureFromFileInternalImpl", DX_INNER_FILE_VT,
+                  ".?AVDX11TextureFromFileInternalImpl@RenderAPI@@")
+    d_ia = vtable(dx, DXM, "DX_innerArrayVtbl", "dx.textureArrayFromFileInternalImpl", DX_INNER_ARRAY_VT,
+                  ".?AVDX11TextureArrayFromFileInternalImpl@RenderAPI@@")
+    d_id = vtable(dx, DXM, "DX_innerDummyVtbl", "dx.textureInternalDummy", DX_INNER_DUMMY_VT,
+                  ".?AVDX11TextureInternalDummy@RenderAPI@@")
+    d_is4, is4 = slot(dx, DXM, "DX_innerSlot4", "dx.textureFromFileInternalImpl.slot4", d_if, DX_INNER_FILE_VT, 4)
+    d_ds4, _ = slot(dx, DXM, "DX_dummySlot4", "dx.textureInternalDummy.slot4", d_id, DX_INNER_DUMMY_VT, 4)
+    if dx.ptr_rva(DX_INNER_ARRAY_VT + 32) != is4:
+        sys.exit("the array texture class's vt[4] is not the file class's")
+    r0 = dx.ptr_rva(DX_INNER_FILE_VT + 64)
+    if r0 is None or dx.img[r0:r0 + 3] != b"\xC2\x00\x00" or \
+            any(dx.ptr_rva(v + 64) != r0 for v in (DX_INNER_ARRAY_VT, DX_INNER_DUMMY_VT)):
+        sys.exit("the inner texture classes' vt[8] is not one `ret 0`")
+    d_r0 = dep(id="dx.ret0Stub", enum="DX_ret0", kind="FunctionBySlot", module=DXM, parent=d_if, at=8, sig=None,
+               flags="0", hint=r0)
+    d_tech = vtable(dx, DXM, "DX_techVtbl", "dx.fx.sTechnique", DX_TECH_VT, ".?AUSTechnique@D3DX11Effects@@")
+    d_pass = vtable(dx, DXM, "DX_passVtbl", "dx.fx.sPassBlock", DX_PASS_VT, ".?AUSPassBlock@D3DX11Effects@@")
+    levers.append(("ShadowTextureSkipTex", "shadow texture skip (DX11Texture)",
+                   [d_st] + callees + [d_tvt, d_t18, d_t11, d_if, d_ia, d_id, d_is4, d_ds4, d_r0, d_tech, d_pass]))
+
+    # ---- dx11backend: what shadow instancing calls and re-implements.
+    d_shvt = by_enum("DX_shaderVtbl")
+    d_evt = vtable(dx, DXM, "DX_effectVtbl", "dx.fx.cEffect", DX_CEFFECT_VT, ".?AVCEffect@D3DX11Effects@@")
+    d_gd, _ = slot(dx, DXM, "DX_effectGetDevice", "dx.fx.cEffect.getDevice", d_evt, DX_CEFFECT_VT, 4)
+    d_svt = vtable(dx, DXM, "DX_shaderVarVtbl", "dx.fx.sShaderGlobalVariable", DX_SGV_VT,
+                   ".?AUSShaderGlobalVariable@D3DX11Effects@@")
+    d_gvs, _ = slot(dx, DXM, "DX_getVertexShader", "dx.fx.sShaderGlobalVariable.getVertexShader", d_svt, DX_SGV_VT,
+                    32)
+    code = []
+    for enum, id_, text in DX_SHADER_CODE:
+        m = dx.count(parse_pat(text))
+        if len(m) != 1:
+            sys.exit("%s: its hook_sigs.h pattern matches %d times" % (id_, len(m)))
+        f = fn_containing(dx, m[0])
+        s = sig_of(dx, enum, f)
+        code.append(dep(id=id_, enum=enum, kind="FunctionByPattern", module=DXM,
+                        pattern=pat_text(head_pattern(dx, sigs[s])), patOffset=0, sig=s, flags="0", hint=f))
+    W2_FACTS.append("// DX11Shader's code shadow instancing re-implements: each range's offset in its function.")
+    W2_FACTS.append("inline constexpr uint32_t kShaderCtorFieldStores = 0x%x;  // in DX_shaderCtor" %
+                    (dx.count(parse_pat(DX_SHADER_CODE[0][2]))[0] - deps_ref[code[0]]["hint"]))
+    levers.append(("ShadowInstDx", "shadow instancing (dx11backend)",
+                   [d_shvt, d_evt, d_gd, d_svt, d_gvs, d_tech, d_pass] + code))
+
+
 def emit(ims, deps, uses, levers, sigs, forbid, n_all, plod_slot):
     L = []
     w = L.append
@@ -1234,6 +1708,9 @@ def emit(ims, deps, uses, levers, sigs, forbid, n_all, plod_slot):
     w("};")
     w("")
     for name, s in sigs.items():
+        if not s["masks"]:  # a fully exact body: no mask array (C++ has no zero-size arrays)
+            w("inline constexpr FnSig kSig_%s = {0x%xu, 0x%016xull, nullptr, 0};" % (name, s["len"], s["hash"]))
+            continue
         w("inline constexpr Mask kMasks_%s[] = {" % name)
         row = []
         for at, ln, kind, tail in s["masks"]:
@@ -1265,8 +1742,8 @@ def emit(ims, deps, uses, levers, sigs, forbid, n_all, plod_slot):
             w('    FunctionByPattern("%s", %d, "%s", %d, kSig_%s, %s, 0x%xu),' % (
                 d["id"], d["module"], d["pattern"], d["patOffset"], d["sig"], d["flags"], d["hint"]))
         elif k == "FunctionByCall":
-            w('    FunctionByCall("%s", %d, %s, 0x%x, kSig_%s, %s, 0x%xu),' % (
-                d["id"], d["module"], e(d["parent"]), d["at"], d["sig"], d["flags"], d["hint"]))
+            w('    FunctionByCall("%s", %d, %s, 0x%x, %s, %s, 0x%xu),' % (
+                d["id"], d["module"], e(d["parent"]), d["at"], "kSig_" + d["sig"] if d["sig"] else "FnSig{}", d["flags"], d["hint"]))
         elif k == "FunctionBySlot":
             w('    FunctionBySlot("%s", %d, %s, %d, %s, %s, 0x%xu),' % (
                 d["id"], d["module"], e(d["parent"]), d["at"], "kSig_" + d["sig"] if d["sig"] else "FnSig{}",
@@ -1294,7 +1771,12 @@ def emit(ims, deps, uses, levers, sigs, forbid, n_all, plod_slot):
             w('    FieldFrom("%s", %d, %d, %d, %s, %d, %s, 0x%xu),' % (
                 d["id"], d["module"], d["useFirst"], d["useCount"], "kAllowed_" + d["enum"] if allowed else "nullptr",
                 len(allowed) if allowed else 0, d["flags"], d["hint"]))
+        elif k == "ImportOf":
+            w('    ImportOf("%s", %d, "%s", "%s", %s),' % (d["id"], d["module"], d["dll"], d["name"], d["flags"]))
+        else:  # a kind without a row would shift every later DepId off its row
+            raise SystemExit("gen_resolve_manifest: no emitter for dependency kind %r (%s)" % (k, d["id"]))
     w("};")
+    w("static_assert(sizeof(kDeps) / sizeof(kDeps[0]) == kDepCount, \"one kDeps row per DepId\");")
     w("")
     w("enum LeverId : uint16_t {")
     for i, (enum, _, _) in enumerate(levers):
@@ -1323,6 +1805,15 @@ def emit(ims, deps, uses, levers, sigs, forbid, n_all, plod_slot):
         w("constexpr %s %s = %s;" % (ctype, name, value))
     for line in S45_FACTS:
         w(line)
+    for line in W1B_FACTS:
+        w(line)
+    for line in W2_FACTS:
+        w(line)
+    w("inline constexpr LeafBytes kLeaves[] = {")
+    for enum in W2_LEAVES:
+        w("    {%s, kLeaf_%s, static_cast<uint8_t>(sizeof(kLeaf_%s))}," % (enum, enum, enum))
+    w("    {kNoDep, nullptr, 0},")
+    w("};")
     body = "\n".join(L)
     version = fnv(body.encode())
     w("constexpr uint64_t kVersion = 0x%016xull;" % version)

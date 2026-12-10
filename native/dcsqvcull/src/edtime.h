@@ -10,6 +10,12 @@
 // feature is on, it returns the timer cache's value (refreshed every 1 ms);
 // otherwise it jumps to the real ED_get_time, so queues with a finite budget
 // (the 0.5 ms terrain queue) keep exactly their scheduling.
+// Update-robust (wave 1): ED_get_time and SyncTaskQueue::proceed are found by
+// their exports and verified by their masked hashes on any build (resolve/
+// manifest_gen.h kLeverTaskQueueClock; the budget's xmm7 load and compare are
+// in proceed's hashed bytes); the four sites are proceed's calls to ED_get_time
+// at their offsets in the verified function, written only through the
+// resolver's grant. kGetTimeRva / kSites are the analysed build's.
 // Included once from main.cpp inside its anonymous namespace, after pacer.h
 // and pose_sweep.h.
 #pragma once
@@ -18,12 +24,34 @@ namespace edtime {
 
 constexpr uint32_t kGetTimeRva = 0xa3750;
 const uint32_t kSites[4] = {0x37b6d, 0x37baa, 0x37bca, 0x37c1c};
-const uint8_t kGetTimePrologue[8] = {0x48, 0x83, 0xEC, 0x28, 0xE8, 0x77, 0xFF, 0xFF};
 constexpr size_t kPage = 4096;
 constexpr uint32_t kMagic = 0x54515044;  // "DPQT"
 
 std::atomic<int> g_state{0};
 uint8_t* g_flag = nullptr;  // data page: 1 = return the cached time for unlimited budgets
+
+// edCore image `ed` through Engine `e`: nullptr when ED_get_time, proceed and its four calls verified (*getTime,
+// sites[] RVAs, grants[] their 5 bytes), else the refusal.
+const char* ResolveIn(resolve::Engine& e, const uint8_t* ed, uint32_t* getTime, uint32_t sites[4],
+                      resolve::Grant grants[4]) {
+  namespace rg = resolve::gen;
+  static thread_local std::string line;
+  static_assert(sizeof(rg::kProceedGetTimeCalls) / sizeof(rg::kProceedGetTimeCalls[0]) == 4, "four calls");
+  e.ResolveModule(rg::kedCore, ed);
+  const resolve::Engine::Decision d = e.Lever(rg::kLeverTaskQueueClock);
+  if (!d.ready) {
+    line = d.line;
+    return line.c_str();
+  }
+  *getTime = e.Dep(rg::ED_getTime).rva;
+  const uint32_t proceed = e.Dep(rg::ED_proceed).rva;
+  for (int i = 0; i < 4; ++i) {
+    sites[i] = proceed + rg::kProceedGetTimeCalls[i];
+    grants[i] = e.GrantFor(rg::ED_proceed, rg::kProceedGetTimeCalls[i], 5);
+    if (!grants[i].ok()) return "task-queue clock: no write grant for a call site";
+  }
+  return nullptr;
+}
 
 bool Install() {
   if (g_state.load() != 0) return g_state.load() > 0;
@@ -31,20 +59,19 @@ bool Install() {
   g_state = -1;
   auto* base = reinterpret_cast<uint8_t*>(GetModuleHandleW(L"edCore.dll"));
   if (!base) return false;
-  // Recorded RVAs, or where reloc.h re-found them in another build (0: not found).
-  // In another build the prologue's rel32 bytes are not compared.
-  const uint32_t getTimeRva = reloc::Rva(hooksig::ED_ED_get_time, kGetTimeRva);
-  const uint32_t sites[4] = {reloc::Rva(hooksig::ED_SyncTaskQueue_proceed_getTimeCall0, kSites[0]),
-                             reloc::Rva(hooksig::ED_SyncTaskQueue_proceed_getTimeCall1, kSites[1]),
-                             reloc::Rva(hooksig::ED_SyncTaskQueue_proceed_getTimeCall2, kSites[2]),
-                             reloc::Rva(hooksig::ED_SyncTaskQueue_proceed_getTimeCall3, kSites[3])};
-  uint8_t* getTime = base + getTimeRva;
-  uint8_t pro[8];
-  if (!getTimeRva || !allocslab::ReadBytes(getTime, pro, 8) ||
-      !reloc::BytesAre(hooksig::ED_ED_get_time, pro, kGetTimePrologue, 8)) {
-    Log("task-queue clock: edCore.dll does not match this build; skipped");
+  uint32_t getTimeRva = 0, sites[4] = {};
+  resolve::Grant grants[4];
+  const char* why = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(resolve::payload::Mu());
+    why = ResolveIn(resolve::payload::Get(), base, &getTimeRva, sites, grants);
+  }
+  if (why) {
+    Log("%s; skipped", why);
     return false;
   }
+  uint8_t* getTime = base + getTimeRva;
+  for (const resolve::Grant& g : grants) resolve::ledger::Register(g);
   // All four sites must call ED_get_time (fresh) or the same existing stub (reload).
   uint8_t* existing = nullptr;
   bool fresh = true;
@@ -117,12 +144,13 @@ bool Install() {
   DWORD old;
   VirtualProtect(page, kPage, PAGE_EXECUTE_READ, &old);
   FlushInstructionCache(GetCurrentProcess(), page, kPage);
-  for (uint32_t rva : sites) {
+  for (int i = 0; i < 4; ++i) {
+    const uint32_t rva = sites[i];
     uint8_t* site = base + rva;
     uint8_t b[5] = {0xE8};
     int32_t rr = rel32(site + 5, page);
     memcpy(b + 1, &rr, 4);
-    if (!posesweep::PatchAllSuspended(site, b, 5)) {
+    if (!grants[i].Covers(site, 5) || !resolve::ledger::Check(site, 5) || !posesweep::PatchAllSuspended(site, b, 5)) {
       Log("task-queue clock: could not patch edCore+0x%x safely", rva);
       return false;  // sites already patched keep working: the stub falls through to ED_get_time while off
     }

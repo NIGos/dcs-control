@@ -41,15 +41,9 @@ struct Res {
   explicit Res(const Image& img) { e.ResolveModule(rg::kGraphicsCore, img.p, false); }
 };
 
-// gbpass::IsGraphicsCore2932 through the payload's engine on `img`, resolved afresh (a new private mapping may reuse
-// an earlier one's address, which the engine would take as the same image).
-bool Is2932(const Image& img) {
-  {
-    std::lock_guard<std::mutex> lock(resolve::payload::Mu());
-    resolve::payload::Get().ResolveModule(rg::kGraphicsCore, img.p, false, true);
-  }
-  return gbpass::IsGraphicsCore2932(img.p);
-}
+// gbpass::IsGraphicsCore2932 through the payload's engine on `img` (another image at a reused address is resolved
+// again: the engine keys a resolution on the image, not on its address).
+bool Is2932(const Image& img) { return gbpass::IsGraphicsCore2932(img.p); }
 
 const char* GbFind(resolve::Engine& e, const Image& img, gbpass::Layout* l = nullptr, resolve::Grant* slot = nullptr) {
   static std::string line;

@@ -1203,6 +1203,30 @@ void WrapInner(void* pass, void* ctx, shadowpass::ExecFn orig) {
 // The renderer vtable copy with DrawN at slot 35, shared by shadow and
 // G-buffer batching (gb_batch.h). 1 = ready, -1 = this build does not match.
 int g_rendererState = 0;
+
+// dx11backend image `dx` through Engine `e` (update-robust wave 2: resolve/manifest_gen.h kLeverShadowBatchRenderer):
+// DX11Renderer's vtable by its RTTI class with exactly kVtblCopy entries (the copy's length; the resolver checks the
+// count), draw by its export and masked hash at vt[35]. nullptr and the two RVAs, or the refusal. Nothing in DCS's
+// image is written: the render API object's vtable pointer is swapped to our copy.
+const char* RendererIn(resolve::Engine& e, const uint8_t* dx, uint32_t* vtRva, uint32_t* drawRva) {
+  namespace rg = resolve::gen;
+  static thread_local std::string line;
+  static_assert(kVtblCopy == 92, "the manifest's DX11Renderer vtable length");
+  e.ResolveModule(rg::kdx11backend, dx);
+  const resolve::Engine::Decision d = e.Lever(rg::kLeverShadowBatchRenderer);
+  if (!d.ready) {
+    line = "batching: " + d.line;
+    return line.c_str();
+  }
+  *vtRva = e.Dep(rg::DX_rendererVtbl).rva;
+  *drawRva = e.Dep(rg::DX_draw).rva;
+  auto** vt = reinterpret_cast<void**>(const_cast<uint8_t*>(dx) + *vtRva);
+  void* t = resolve::g_slotRead ? resolve::g_slotRead(&vt[kDrawSlot]) : vt[kDrawSlot];
+  if (resolve::pe::PtrToRva(dx, reinterpret_cast<uint64_t>(t)) != *drawRva)
+    return "batching: DX11Renderer vt[35] is not the verified draw";
+  return nullptr;
+}
+
 bool InstallRenderer() {
   if (g_rendererState != 0) return g_rendererState > 0;
   auto* dx = reinterpret_cast<uint8_t*>(GetModuleHandleW(L"dx11backend.dll"));
@@ -1213,13 +1237,18 @@ bool InstallRenderer() {
   g_rendererState = -1;
   auto** obj = reinterpret_cast<void**>(*api);
   auto** vtbl = static_cast<void**>(*obj);
-  // Recorded RVAs, or where reloc.h re-found them in another build (0: not
-  // found; the vtable must then also have kVtblCopy entries).
-  const uint32_t vtRva = reloc::Rva(hooksig::DX_DX11Renderer_vtbl, kRendererVtbl);
-  const uint32_t drawRva = reloc::Rva(hooksig::DX_DX11Renderer_draw, kDrawRva);
-  if (!vtRva || !drawRva || reinterpret_cast<uint8_t*>(vtbl) != dx + vtRva ||
-      SlotOriginal(&vtbl[kDrawSlot]) != dx + drawRva) {
-    Log("batching: DX11Renderer does not match this build; skipped");
+  uint32_t vtRva = 0, drawRva = 0;
+  const char* why = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(resolve::payload::Mu());
+    why = RendererIn(resolve::payload::Get(), dx, &vtRva, &drawRva);
+  }
+  if (why) {
+    Log("%s; skipped", why);
+    return false;
+  }
+  if (reinterpret_cast<uint8_t*>(vtbl) != dx + vtRva || SlotOriginal(&vtbl[kDrawSlot]) != dx + drawRva) {
+    Log("batching: the render API object is not a DX11Renderer with draw at vt[35]; skipped");
     return false;
   }
   // The copy below has kVtblCopy entries: the entry after them must not be

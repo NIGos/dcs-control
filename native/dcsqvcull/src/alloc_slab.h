@@ -20,6 +20,15 @@
 // a persistent stub whose target pointer is registered with the loader, so
 // payload hot reloads switch hooks like any vtable slot.
 //
+// Update-robust (wave 1): allocate, scan and reset are found and verified by
+// content on any build (resolve/manifest_gen.h kLeverAllocSlabs: the vtable by
+// RTTI, allocate by its masked hash with its 14 detoured bytes masked, scan as
+// allocate's call target, reset as the one place with its exact bytes, the
+// ed::mutex calls through allocate's own import slots). The Page record's
+// fields, the page vector and the manager's mutex are learnt from allocate's
+// and scan's instructions (every use agrees); the RVAs and offsets below are
+// the analysed build's.
+//
 // Included once from main.cpp inside its anonymous namespace.
 #pragma once
 
@@ -29,14 +38,10 @@ bool PatchAllSuspended(uint8_t* addr, const uint8_t* bytes, size_t len);  // pos
 
 namespace allocslab {
 
-constexpr uint32_t kAllocRva = 0xbf30;
-constexpr uint32_t kScanRva = 0xc1b0;
-constexpr uint32_t kVtableRva = 0x58650;  // StructBufferManager (RTTI)
+constexpr uint32_t kVtableRva = 0x58650;  // StructBufferManager (RTTI); the research paths' analysed RVA
 constexpr int kResetSlot = 7;
-constexpr uint32_t kLockIat = 0x57720;    // edCore ?lock@mutex@ed@@
-constexpr uint32_t kUnlockIat = 0x57718;  // edCore ?unlock@mutex@ed@@
+// allocate's first 14 bytes, copied into the trampoline: compared exactly at install (masked in its hash).
 const uint8_t kPrologue[14] = {0x48, 0x89, 0x5c, 0x24, 0x10, 0x48, 0x89, 0x6c, 0x24, 0x18, 0x56, 0x57, 0x41, 0x56};
-const uint8_t kScanPrologue[8] = {0x48, 0x89, 0x5c, 0x24, 0x08, 0x48, 0x89, 0x6c};
 
 // Page record in the manager's vector (begin +8, end +0x10), stride 0x30.
 struct Page {
@@ -48,8 +53,24 @@ static_assert(sizeof(Page) == 0x28, "page layout");
 constexpr size_t kPageStride = 0x30;
 constexpr size_t kMgrMutex = 0x20;
 
+// The layout the slabs use, learnt from the verified code by Prepare (the analysed values until then). Page::idx is
+// read at +0 with no displacement (`mov edx, [rax]` inside allocate's hash): not a learnt field.
+struct Layout {
+  uint32_t mutex = kMgrMutex, begin = 8, end = 0x10, stride = kPageStride;
+  uint32_t elemSize = 4, capBytes = 0xc, used = 0x14, data = 0x18;
+};
+Layout g_layout;
+inline uint32_t& PageU32(uint8_t* page, uint32_t off) { return *reinterpret_cast<uint32_t*>(page + off); }
+inline uint8_t* PagesBegin(void* mgr) { return *reinterpret_cast<uint8_t**>(static_cast<uint8_t*>(mgr) + g_layout.begin); }
+inline uint8_t* PagesEnd(void* mgr) { return *reinterpret_cast<uint8_t**>(static_cast<uint8_t*>(mgr) + g_layout.end); }
+// The research paths that still read Page / kPageStride directly (direct_upload.h, du_count.h): only on that layout.
+inline bool LayoutIsAnalysed() {
+  const Layout a;
+  return memcmp(&a, &g_layout, sizeof(a)) == 0;
+}
+
 using AllocFn = uint8_t*(__fastcall*)(void* mgr, uint32_t size, uint32_t count, uint32_t* page, uint32_t* index);
-using ScanFn = Page*(__fastcall*)(void* mgr, uint32_t size, uint32_t count);
+using ScanFn = uint8_t*(__fastcall*)(void* mgr, uint32_t size, uint32_t count);  // a Page record (g_layout)
 using MutexFn = void(__fastcall*)(void* mutex);
 using ResetFn = void(__fastcall*)(void* mgr);
 
@@ -79,6 +100,7 @@ ScanFn g_scan = nullptr;
 MutexFn g_lock = nullptr, g_unlock = nullptr;
 ResetFn g_origReset = nullptr;
 void** g_resetSlot = nullptr;
+resolve::Grant g_resetGrant, g_headGrant;  // vt[7] and allocate's 14 bytes, from the resolver
 DetourPage* g_page = nullptr;
 std::atomic<int> g_state{0};  // 0 = not installed, 1 = patch pending (next collect), 2 = active, -1 = failed
 std::atomic<void*> g_mgr{nullptr};
@@ -152,17 +174,18 @@ uint8_t* AllocImpl(void* mgr, uint32_t size, uint32_t count, uint32_t* page, uin
   // Slow path: reserve a slab under the original lock, with the original
   // page search (which also creates pages exactly as DCS does).
   t.c->slow++;
-  uint8_t* mutex = static_cast<uint8_t*>(mgr) + kMgrMutex;
+  const Layout& L = g_layout;
+  uint8_t* mutex = static_cast<uint8_t*>(mgr) + L.mutex;
   g_lock(mutex);
-  Page* p = g_scan(mgr, size, count);
-  const uint32_t used = p->used;
-  const uint32_t room = p->capBytes - used;
+  uint8_t* p = g_scan(mgr, size, count);
+  const uint32_t used = PageU32(p, L.used);
+  const uint32_t room = PageU32(p, L.capBytes) - used;
   uint32_t want = std::max(need, (g_slabBytes.load(std::memory_order_relaxed) / size) * size);
   uint32_t take = std::min(room, want);
   if (take < need) take = need;  // the search guarantees room for `need`
-  p->used = used + take;
-  const uint32_t pageIdx = p->idx;
-  uint8_t* data = p->data;
+  PageU32(p, L.used) = used + take;
+  const uint32_t pageIdx = PageU32(p, 0);
+  uint8_t* data = *reinterpret_cast<uint8_t**>(p + L.data);
   g_unlock(mutex);
 
   Slab* s = nullptr;
@@ -193,18 +216,19 @@ struct ClassStat {
 };
 ClassStat g_classes[8];
 void NoteClasses(void* mgr) {
-  auto* b = *reinterpret_cast<uint8_t**>(static_cast<uint8_t*>(mgr) + 8);
-  auto* e = *reinterpret_cast<uint8_t**>(static_cast<uint8_t*>(mgr) + 0x10);
+  const Layout& L = g_layout;
+  uint8_t* b = PagesBegin(mgr);
+  uint8_t* e = PagesEnd(mgr);
   uint32_t bytes[8] = {}, pages[8] = {}, total[8] = {};
-  for (uint8_t* p = b; p && p < e; p += kPageStride) {
-    const auto* pg = reinterpret_cast<const Page*>(p);
+  for (uint8_t* p = b; p && p < e; p += L.stride) {
+    const uint32_t elemSize = PageU32(p, L.elemSize), used = PageU32(p, L.used);
     int c = 0;
-    while (c < 8 && g_classes[c].elemSize && g_classes[c].elemSize != pg->elemSize) ++c;
+    while (c < 8 && g_classes[c].elemSize && g_classes[c].elemSize != elemSize) ++c;
     if (c == 8) continue;
-    g_classes[c].elemSize = pg->elemSize;
+    g_classes[c].elemSize = elemSize;
     ++total[c];
-    if (pg->used) {
-      bytes[c] += pg->used;
+    if (used) {
+      bytes[c] += used;
       ++pages[c];
     }
   }
@@ -254,6 +278,47 @@ bool RttiIs(uint8_t* base, void** vtbl, const char* name) {
   return strcmp(buf, name) == 0;
 }
 
+// What the slabs rely on in NGModel image `ng`, resolved through Engine `e` (production: the payload's; tests: a
+// private one). nullptr when everything verified (r filled), else the refusal.
+struct Resolved {
+  uint32_t vt = 0, alloc = 0, scan = 0, lockIat = 0, unlockIat = 0;
+  Layout layout;
+  resolve::Grant resetSlot, head;
+};
+const char* ResolveIn(resolve::Engine& e, const uint8_t* ng, Resolved* r) {
+  namespace rg = resolve::gen;
+  static thread_local std::string line;
+  e.ResolveModule(rg::kNGModel, ng);
+  const resolve::Engine::Decision d = e.Lever(rg::kLeverAllocSlabs);
+  if (!d.ready) {
+    line = d.line;
+    return line.c_str();
+  }
+  if (e.Dep(rg::NG_sbmReset).rva != e.Dep(rg::NG_sbmResetBody).rva)
+    return "model allocator: StructBufferManager vt[7] is not the verified reset";
+  if (e.Dep(rg::NG_iatMutex_lock).rva != e.Dep(rg::NG_importMutex_lock).rva ||
+      e.Dep(rg::NG_iatMutex_unlock).rva != e.Dep(rg::NG_importMutex_unlock).rva)
+    return "model allocator: allocate does not lock through ed::mutex's import slots";
+  auto v = [&](uint16_t dep) { return static_cast<uint32_t>(e.Dep(dep).value); };
+  r->layout.mutex = v(rg::NG_sbmMutex), r->layout.begin = v(rg::NG_sbmPagesBegin), r->layout.end = v(rg::NG_sbmPagesEnd);
+  r->layout.stride = v(rg::NG_sbmPageStride), r->layout.elemSize = v(rg::NG_pageElemSize);
+  r->layout.capBytes = v(rg::NG_pageCapBytes), r->layout.used = v(rg::NG_pageUsed), r->layout.data = v(rg::NG_pageData);
+  const Layout& L = r->layout;
+  // Page::idx is at +0 (unlearnt): every learnt field must lie after it and inside one record.
+  for (uint32_t f : {L.elemSize, L.capBytes, L.used})
+    if (f < 4 || f + 4 > L.stride) return "model allocator: a learnt Page field leaves its record";
+  if (L.data < 4 || L.data + 8 > L.stride || L.begin == L.end) return "model allocator: learnt layout inconsistent";
+  r->vt = e.Dep(rg::NG_sbmVtbl).rva;
+  r->alloc = e.Dep(rg::NG_sbmAllocate).rva;
+  r->scan = e.Dep(rg::NG_sbmScan).rva;
+  r->lockIat = e.Dep(rg::NG_iatMutex_lock).rva;
+  r->unlockIat = e.Dep(rg::NG_iatMutex_unlock).rva;
+  r->resetSlot = e.GrantFor(rg::NG_sbmVtbl, kResetSlot * sizeof(void*), sizeof(void*));
+  r->head = e.GrantFor(rg::NG_sbmAllocate, 0, 14);
+  if (!r->resetSlot.ok() || !r->head.ok()) return "model allocator: no write grant";
+  return nullptr;
+}
+
 // Checks the build and prepares everything except the code patch, which is
 // written at a quiet moment (the next collect call, on the render thread,
 // before any culling task of that frame runs).
@@ -269,27 +334,28 @@ bool Prepare() {
     g_state = -1;
     return false;
   }
-  // Recorded RVAs, or where reloc.h re-found them in another build (0: not found).
-  const uint32_t vtRva = reloc::Rva(hooksig::NG_StructBufferManager_vtbl, kVtableRva);
-  const uint32_t allocRva = reloc::Rva(hooksig::NG_StructBufferManager_allocate, kAllocRva);
-  const uint32_t scanRva = reloc::Rva(hooksig::NG_StructBufferManager_scan, kScanRva);
-  const uint32_t lockIat = reloc::Rva(hooksig::NG_iat_ed_mutex_lock, kLockIat);
-  const uint32_t unlockIat = reloc::Rva(hooksig::NG_iat_ed_mutex_unlock, kUnlockIat);
-  auto** vtbl = reinterpret_cast<void**>(base + vtRva);
-  uint8_t scanBytes[8];
+  Resolved res;
+  const char* why = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(resolve::payload::Mu());
+    why = ResolveIn(resolve::payload::Get(), base, &res);
+  }
   uint8_t cur[14];
-  if (!vtRva || !allocRva || !scanRva || !lockIat || !unlockIat ||
-      !RttiIs(base, vtbl, ".?AVStructBufferManager@model@@") ||
-      !reloc::SlotIs(hooksig::NG_StructBufferManager_reset, base, SlotOriginal(&vtbl[kResetSlot])) ||
-      !ReadBytes(base + scanRva, scanBytes, 8) || memcmp(scanBytes, kScanPrologue, 8) != 0 ||
-      !ReadBytes(base + allocRva, cur, 14)) {
-    Log("model allocator: NGModel.dll does not match this build; not installed");
+  if (why || !ReadBytes(base + res.alloc, cur, 14)) {
+    Log("%s; not installed", why ? why : "model allocator: allocate unreadable");
     g_state = -1;
     return false;
   }
+  const uint32_t allocRva = res.alloc, scanRva = res.scan;
+  auto** vtbl = reinterpret_cast<void**>(base + res.vt);
+  g_resetGrant = res.resetSlot;
+  g_headGrant = res.head;
+  resolve::ledger::Register(g_resetGrant);
+  resolve::ledger::Register(g_headGrant);
+  g_layout = res.layout;
   g_scan = reinterpret_cast<ScanFn>(base + scanRva);
-  g_lock = *reinterpret_cast<MutexFn*>(base + lockIat);
-  g_unlock = *reinterpret_cast<MutexFn*>(base + unlockIat);
+  g_lock = *reinterpret_cast<MutexFn*>(base + res.lockIat);
+  g_unlock = *reinterpret_cast<MutexFn*>(base + res.unlockIat);
 
   // R144: the state (1 = patch pending, 2 = active) is published only after the reset and target hooks are
   // registered, so the render thread's OnCollect never writes the detour (and a failed registration below can never
@@ -345,7 +411,7 @@ bool Prepare() {
   g_tramp = reinterpret_cast<AllocFn>(static_cast<void*>(g_page->tramp));
   g_resetSlot = &vtbl[kResetSlot];
   g_origReset = reinterpret_cast<ResetFn>(SlotOriginal(g_resetSlot));
-  if (!HookSlot(g_resetSlot, reinterpret_cast<void*>(&HookReset), nullptr) ||
+  if (!resolve::ledger::HookSlot(g_resetGrant, reinterpret_cast<void*>(&HookReset), nullptr) ||
       !HookSlot(SlotOf(g_page), reinterpret_cast<void*>(&HookAlloc), nullptr)) {
     Log("model allocator: hook registration failed");
     g_state = -1;
@@ -380,6 +446,11 @@ void OnCollect() {
   uint8_t patch[14] = {0xFF, 0x25, 0, 0, 0, 0};
   DetourPage* pg = g_page;
   memcpy(patch + 6, &pg, 8);
+  if (!g_headGrant.Covers(target, 14) || !resolve::ledger::Check(target, 14)) {
+    Log("model allocator: allocate's 14 bytes are not granted by the resolver; not installed");
+    g_state = -1;
+    return;
+  }
   // With every other thread suspended and none inside the 14 bytes (as the
   // other code patches do): a plain memcpy could be executed half-written by
   // a thread entering allocate outside this collect's culling tasks.
@@ -413,24 +484,25 @@ Totals Snapshot() {
 void LogPages() {
   void* mgr = g_mgr.load();
   if (!mgr || !g_lock) return;
+  const Layout& L = g_layout;
   uint8_t* m = static_cast<uint8_t*>(mgr);
-  g_lock(m + kMgrMutex);
-  uint8_t* b = *reinterpret_cast<uint8_t**>(m + 8);
-  uint8_t* e = *reinterpret_cast<uint8_t**>(m + 0x10);
-  size_t n = (b && e > b) ? static_cast<size_t>(e - b) / kPageStride : 0;
-  uint64_t cap = 0, prev = 0;
+  g_lock(m + L.mutex);
+  uint8_t* b = PagesBegin(mgr);
+  uint8_t* e = PagesEnd(mgr);
+  size_t n = (b && e > b) ? static_cast<size_t>(e - b) / L.stride : 0;
+  uint64_t cap = 0, used = 0;
   std::map<uint32_t, int> bySize;
   for (size_t i = 0; i < n; ++i) {
-    const Page* p = reinterpret_cast<const Page*>(b + i * kPageStride);
-    cap += p->capBytes;
-    prev += p->prevUsed;
-    bySize[p->elemSize]++;
+    uint8_t* p = b + i * L.stride;
+    cap += PageU32(p, L.capBytes);
+    used += PageU32(p, L.used);
+    bySize[PageU32(p, L.elemSize)]++;
   }
-  g_unlock(m + kMgrMutex);
+  g_unlock(m + L.mutex);
   std::string sizes;
   for (auto& kv : bySize) sizes += " " + std::to_string(kv.first) + "B x" + std::to_string(kv.second);
-  Log("  pages %zu (%.1f MB capacity), last frame used %.2f MB; pages by element size:%s", n, cap / 1048576.0,
-      prev / 1048576.0, sizes.c_str());
+  Log("  pages %zu (%.1f MB capacity), used now %.2f MB; pages by element size:%s", n, cap / 1048576.0,
+      used / 1048576.0, sizes.c_str());
 }
 
 void Report(const Totals& a, const Totals& b, uint64_t frames, double tscHz) {
@@ -455,29 +527,62 @@ void Report(const Totals& a, const Totals& b, uint64_t frames, double tscHz) {
 // is atomic, so threads running the code see either form.
 namespace tricount {
 
+// Update-robust wave 2: the prefix is found by content on any build: SceneRenderable vt[1] by its masked hash with
+// this byte extracted (F0 or 3E: ours), the byte's offset from that use (resolve/manifest_gen.h
+// kLeverPlainTriangleCounter), written only through the resolver's grant. kRva is the analysed build's.
 constexpr uint32_t kRva = 0x44371;
 const uint8_t kLocked[8] = {0xF0, 0x48, 0x01, 0x82, 0xE8, 0x01, 0x00, 0x00};  // lock add [rdx+0x1e8], rax
 uint8_t* g_site = nullptr;
+resolve::Grant g_grant;  // the prefix byte, from the resolver
 std::atomic<bool> g_plain{false};
+
+// NGModel image `ng` through Engine `e`: nullptr and the prefix's RVA and grant, or the refusal.
+const char* ResolveIn(resolve::Engine& e, const uint8_t* ng, uint32_t* rva, resolve::Grant* grant) {
+  namespace rg = resolve::gen;
+  static thread_local std::string line;
+  e.ResolveModule(rg::kNGModel, ng);
+  const resolve::Engine::Decision d = e.Lever(rg::kLeverPlainTriangleCounter);
+  if (!d.ready) {
+    line = "triangle counter: " + d.line;
+    return line.c_str();
+  }
+  const uint32_t at = rg::kUses[rg::kDeps[rg::NG_srLock].useFirst].at;
+  *rva = e.Dep(rg::NG_srRender).rva + at;
+  *grant = e.GrantFor(rg::NG_srRender, at, 1);
+  if (!grant->ok()) return "triangle counter: no write grant for the prefix";
+  uint8_t cur[8];
+  if (!allocslab::ReadBytes(ng + *rva, cur, 8) || memcmp(cur + 1, kLocked + 1, 7) != 0 ||
+      (cur[0] != 0xF0 && cur[0] != 0x3E))
+    return "triangle counter: the verified function's counter add is not `lock add [rdx+0x1e8], rax`";
+  return nullptr;
+}
 
 bool Prepare() {
   if (g_site) return true;
   auto* base = reinterpret_cast<uint8_t*>(GetModuleHandleW(L"NGModel.dll"));
   if (!base) return false;
-  const uint32_t rva = reloc::Rva(hooksig::NG_SceneRenderable_render_triCounterAdd, kRva);
-  uint8_t cur[8];
-  if (!rva || !allocslab::ReadBytes(base + rva, cur, 8)) return false;  // not found: reloc.h logged it
-  if (memcmp(cur + 1, kLocked + 1, 7) != 0 || (cur[0] != 0xF0 && cur[0] != 0x3E)) {
-    Log("triangle counter: NGModel+0x%x does not match this build; skipped", rva);
+  uint32_t rva = 0;
+  resolve::Grant grant;
+  const char* why = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(resolve::payload::Mu());
+    why = ResolveIn(resolve::payload::Get(), base, &rva, &grant);
+  }
+  if (why) {
+    static std::atomic<bool> logged{false};
+    if (!logged.exchange(true)) Log("%s; skipped", why);
     return false;
   }
+  resolve::ledger::Register(grant);
+  g_grant = grant;
   g_site = base + rva;
-  g_plain = cur[0] == 0x3E;
+  g_plain = *g_site == 0x3E;
   return true;
 }
 
 void SetPlain(bool plain) {
   if (!g_site || g_plain.load() == plain) return;
+  if (!g_grant.Covers(g_site, 1) || !resolve::ledger::Check(g_site, 1)) return;
   DWORD old;
   if (!VirtualProtect(g_site, 1, PAGE_EXECUTE_READWRITE, &old)) return;
   *g_site = plain ? 0x3E : 0xF0;

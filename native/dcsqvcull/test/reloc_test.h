@@ -19,6 +19,7 @@
 #include <string>
 
 #include "../src/reloc.h"
+#include "../src/ng_build.h"  // the material layout checks (reloc.h no longer uses it)
 #include "sigscan_test.h"
 
 namespace reloc_test {
@@ -219,9 +220,10 @@ void ResetResolver(bool force) {
 }
 
 // DCS 2.9.32.30490: not the analysed build (hook_sigs.h stays at 2.9.31: tools/gen_hook_sigs.py refuses 2.9.32, whose
-// NGModel recompiled ModelMaterialMT::drawShadow and ::submit; the payload resolves 2.9.32 by scanning, reloc.h and
-// ng_build.h). Its modules by PE stamp, and where tools/dcs_patch_check.py (an independent resolver, in Python) finds
-// the locations that moved; every other location is at its recorded RVA.
+// NGModel recompiled ModelMaterialMT::drawShadow and ::submit). Its modules by PE stamp, and where
+// tools/dcs_patch_check.py (an independent resolver, in Python) finds the locations that moved; every other location
+// is at its recorded RVA. drawShadow's code differs, so reloc.h refuses it (0): no build gets a stamp-keyed exception
+// any more (update-robust); its users find it by content (resolve/, ng_build.h).
 struct BuildStamp {
   const wchar_t* module;
   uint32_t stamp;
@@ -238,7 +240,7 @@ struct Moved {
 constexpr Moved k2932Moved[] = {
     {hooksig::NG_SceneRenderable_render_triCounterAdd, 0x446a1}, {hooksig::NG_ShadowMapRenderable_vtbl, 0x59838},
     {hooksig::NG_ShadowMapRenderable_render, 0x44710},          {hooksig::NG_ModelMaterialMT_vtbl, 0x59300},
-    {hooksig::NG_ModelMaterialMT_drawShadow, 0x177e0},          {hooksig::NG_ModelMaterialMT_submit, 0x131f0},
+    {hooksig::NG_ModelMaterialMT_drawShadow, 0},                {hooksig::NG_ModelMaterialMT_submit, 0x131f0},
     {hooksig::GC_CascadeShadowPass_execute, 0xa6eb0},           {hooksig::VIS_GraphSceneObject_vtbl, 0x23bf18}};
 
 // True when the mapped modules are DCS 2.9.32's (or 2.9.33's, the same places) and its checks ran (false: another
@@ -268,26 +270,28 @@ bool TestScannedBuild() {
   for (size_t i = 0; i < t.count; ++i) {
     const char* why = nullptr;
     found[i] = Resolve(MappedBase(hooksig::kModules[t.locs[i].module].name), t, i, &why);
-    if (!found[i] || found[i] != expected(i)) {
+    if ((!found[i] && expected(i)) || found[i] != expected(i)) {
       printf("  %s: 0x%x (%s), expected 0x%x\n", t.locs[i].id, found[i], why ? why : "", expected(i));
       ++bad;
     }
   }
-  Check(bad == 0, "dcs 2.9.32/2.9.33: every hook_sigs.h location found by scanning, where dcs_patch_check.py finds it");
+  Check(bad == 0, "dcs 2.9.32/2.9.33: every hook_sigs.h location found by scanning, where dcs_patch_check.py finds it; "
+                  "the recompiled drawShadow refused (no stamp exception)");
   bad = 0;
   for (size_t k = 0; k < t.hashCount; ++k) {
     const hooksig::Hash& h = t.hashes[k];
     const hooksig::Loc& l = t.locs[h.loc];
     const uint32_t at = found[h.loc];
     // As the payload checks it: the range in recorded coordinates, the table's hash at the found RVA (masked where
-    // only addresses moved; drawShadow, which 2.9.32 recompiled, by ng_build.h inside HashIn).
+    // only addresses moved). A refused location (drawShadow) has nothing to check.
+    if (!at && !expected(h.loc)) continue;
     if (!at || !reloc::HashIn(MappedBase(hooksig::kModules[l.module].name), t, h.loc, at, l.rva + h.at,
                               l.rva + h.at + h.len, h.hash)) {
       printf("  %s +%d: FNV check fails at 0x%x\n", l.id, h.at, at);
       ++bad;
     }
   }
-  ngb::g_build.store(ngb::k2931);  // HashIn picked the 2.9.32 layout for drawShadow
+  ngb::g_build.store(ngb::k2931);  // the default layout for the checks below
   Check(bad == 0, "dcs 2.9.32/2.9.33: every FNV check holds at the found RVA (masked where only addresses moved)");
   {
     // Review L7: an NGModel.dll that is neither 2.9.32 (PE header) nor 2.9.31 (drawShadow's bytes) is unknown, and

@@ -703,7 +703,9 @@ void TexFlagTests() {
     void** const slot0 = texbind::g_slot;
     const bool att0 = texbind::g_attached.load();
     static void* fakeSlot[1];
+    const resolve::Grant grant0 = texbind::g_grant;  // the resolver's grant for the real slot; here the stand-in's
     texbind::g_slot = fakeSlot;
+    texbind::g_grant = resolve::GrantMaker::Make(reinterpret_cast<uint8_t*>(fakeSlot), sizeof(fakeSlot), "srt2 stand-in slot");
     texbind::g_attached = true;
     auto is = [&](void* f) { return fakeSlot[0] == f; };
     fakeSlot[0] = reinterpret_cast<void*>(&texbind::Hook);
@@ -728,6 +730,7 @@ void TexFlagTests() {
     texbind::ApplyVariant();
     const bool f = is(reinterpret_cast<void*>(&texbind::Hook));
     texbind::g_slot = slot0;
+    texbind::g_grant = grant0;
     texbind::g_attached = att0;
     Check(a && b && c && d && e && f,
           "small rt2 (4096): ApplyVariant puts HookOne (bit clear), Hook (bit set) or HookTimed (SmallRt2Timing) in "

@@ -8,6 +8,7 @@
 //   metaShader.dll           0x6b127b26 0x138000
 //   Scene.dll                0x6b127baf 0x4c000
 //   edCore.dll               0x6b127b0b 0xaad000
+//   animator.dll             0x6b127b57 0xda000
 // The zone-check anchors carry only their extent, mask offsets and masked hash (forbid.h).
 #pragma once
 
@@ -16,7 +17,7 @@
 namespace resolve {
 namespace gen {
 
-enum Module : uint8_t { kVisualizer, kGraphicsCore, kdx11backend, kedterrainGraphics41, kNGModel, kmetaShader, kScene, kedCore, kModuleCount };
+enum Module : uint8_t { kVisualizer, kGraphicsCore, kdx11backend, kedterrainGraphics41, kNGModel, kmetaShader, kScene, kedCore, kanimator, kModuleCount };
 inline constexpr ModuleDef kModules[] = {
     {L"Visualizer.dll", 0x6b127d20u, 0x340000u},
     {L"GraphicsCore.dll", 0x6b127b49u, 0x12a000u},
@@ -26,6 +27,7 @@ inline constexpr ModuleDef kModules[] = {
     {L"metaShader.dll", 0x6b127b26u, 0x138000u},
     {L"Scene.dll", 0x6b127bafu, 0x4c000u},
     {L"edCore.dll", 0x6b127b0bu, 0xaad000u},
+    {L"animator.dll", 0x6b127b57u, 0xda000u},
 };
 
 inline constexpr Mask kMasks_VIS_getInstance[] = {
@@ -320,6 +322,80 @@ inline constexpr Mask kMasks_DX_constantBufferUpdate[] = {
     {0xd4, 4, 1, 0}, {0x12e, 4, 1, 0},
 };
 inline constexpr FnSig kSig_DX_constantBufferUpdate = {0x159u, 0x7d5a368d2bbb30aaull, kMasks_DX_constantBufferUpdate, 8};
+inline constexpr Mask kMasks_NG_sbmAllocate[] = {
+    {0x0, 14, 3, 0}, {0x20, 1, 3, 0}, {0x2b, 4, 0, 0}, {0x39, 4, 1, 0}, {0x43, 1, 3, 0}, {0x4e, 1, 3, 0},
+    {0x64, 1, 3, 0}, {0x6d, 4, 0, 0},
+};
+inline constexpr FnSig kSig_NG_sbmAllocate = {0x88u, 0x2fc1901a901d6765ull, kMasks_NG_sbmAllocate, 8};
+inline constexpr Mask kMasks_NG_sbmScan[] = {
+    {0x2b, 1, 3, 0}, {0x32, 1, 3, 0}, {0x3a, 1, 3, 0}, {0x3f, 1, 3, 0}, {0x42, 1, 3, 0}, {0x4e, 1, 3, 0},
+    {0x57, 4, 3, 0}, {0xb1, 4, 1, 0}, {0xbd, 1, 3, 0}, {0xe6, 1, 3, 0}, {0xe7, 1, 3, 0}, {0xf4, 4, 1, 0},
+    {0x103, 4, 1, 0}, {0x138, 1, 3, 0}, {0x13c, 1, 3, 0},
+};
+inline constexpr FnSig kSig_NG_sbmScan = {0x15bu, 0x58f667e9eddf67c0ull, kMasks_NG_sbmScan, 15};
+inline constexpr Mask kMasks_ED_getTime[] = {
+    {0x5, 4, 1, 0}, {0x1d, 4, 0, 0}, {0x3c, 4, 0, 0},
+};
+inline constexpr FnSig kSig_ED_getTime = {0x45u, 0x53491ce83ad4c66bull, kMasks_ED_getTime, 3};
+inline constexpr Mask kMasks_ED_proceed[] = {
+    {0x2e, 4, 1, 0}, {0x6b, 4, 1, 0}, {0x7b, 4, 1, 0}, {0x83, 4, 1, 0}, {0x8b, 4, 1, 0}, {0xdd, 4, 1, 0},
+};
+inline constexpr FnSig kSig_ED_proceed = {0xffu, 0x589e5fa85c1accaaull, kMasks_ED_proceed, 6};
+inline constexpr Mask kMasks_DX_textureRequestMip[] = {
+    {0x100, 4, 0, 0}, {0x130, 4, 1, 0}, {0x180, 4, 0, 0}, {0x1a3, 4, 1, 0}, {0x1ba, 4, 0, 0}, {0x2e3, 4, 1, 0},
+};
+inline constexpr FnSig kSig_DX_textureRequestMip = {0x2f3u, 0x95252ac73294a482ull, kMasks_DX_textureRequestMip, 6};
+inline constexpr Mask kMasks_DX_fxSetConstantBuffer[] = {
+    {0xc, 1, 3, 0}, {0x31, 4, 1, 0}, {0x37, 1, 3, 0}, {0x59, 1, 3, 0}, {0x60, 1, 3, 0}, {0x65, 1, 3, 0},
+    {0x6d, 1, 3, 0},
+};
+inline constexpr FnSig kSig_DX_fxSetConstantBuffer = {0x7bu, 0x4445fd544bb7d1e4ull, kMasks_DX_fxSetConstantBuffer, 7};
+inline constexpr FnSig kSig_DX_fxReplaceCbReference = {0x7bu, 0x75b139a51ad78aa2ull, nullptr, 0};
+inline constexpr Mask kMasks_GC_cspExec[] = {
+    {0x3b, 4, 1, 0}, {0x48, 4, 1, 0}, {0x91, 4, 1, 0}, {0xaf, 4, 1, 0}, {0xea, 4, 0, 0}, {0x15e, 4, 0, 0},
+};
+inline constexpr FnSig kSig_GC_cspExec = {0x1aeu, 0x3adf5cbaef066c21ull, kMasks_GC_cspExec, 6};
+inline constexpr Mask kMasks_GC_cspCasters[] = {
+    {0x1d, 4, 3, 0}, {0x35, 4, 0, 0}, {0x50, 4, 0, 0}, {0x59, 4, 0, 0}, {0x65, 4, 0, 0}, {0x6a, 4, 1, 0},
+    {0x70, 4, 0, 1}, {0x7d, 4, 0, 4}, {0x88, 4, 0, 0}, {0x90, 4, 0, 0}, {0x95, 4, 1, 0}, {0x9c, 4, 0, 0},
+    {0xa1, 4, 1, 0}, {0xa8, 4, 0, 0},
+};
+inline constexpr FnSig kSig_GC_cspCasters = {0xb1u, 0x9a0ec0585e1e6d5cull, kMasks_GC_cspCasters, 14};
+inline constexpr Mask kMasks_AN_cigrCollect[] = {
+    {0xa1, 4, 1, 0}, {0x212, 4, 1, 0}, {0x225, 4, 1, 0}, {0x2ad, 4, 0, 0}, {0x2bf, 4, 0, 0}, {0x2c5, 4, 0, 0},
+    {0x2ec, 4, 1, 0}, {0x303, 4, 1, 0}, {0x311, 4, 0, 0}, {0x3d5, 4, 1, 0},
+};
+inline constexpr FnSig kSig_AN_cigrCollect = {0x3dau, 0xd6c58e1202f8f883ull, kMasks_AN_cigrCollect, 10};
+inline constexpr Mask kMasks_DX_texGetDesc[] = {
+    {0x8, 4, 0, 0}, {0x26, 4, 0, 0}, {0x41, 4, 0, 0}, {0x4e, 4, 0, 0}, {0x53, 4, 1, 0}, {0x59, 4, 0, 1},
+    {0x63, 4, 0, 0}, {0x68, 4, 1, 0}, {0x6f, 4, 0, 0}, {0x74, 4, 1, 0},
+};
+inline constexpr FnSig kSig_DX_texGetDesc = {0x7au, 0x62cbc803792a1d58ull, kMasks_DX_texGetDesc, 10};
+inline constexpr Mask kMasks_DX_texGetSrv[] = {
+    {0x8f, 4, 1, 0},
+};
+inline constexpr FnSig kSig_DX_texGetSrv = {0x119u, 0x65b82e2272b489e5ull, kMasks_DX_texGetSrv, 1};
+inline constexpr FnSig kSig_DX_effectGetDevice = {0x49u, 0x5b7086e6edd28963ull, nullptr, 0};
+inline constexpr Mask kMasks_DX_getVertexShader[] = {
+    {0x1e, 4, 1, 0}, {0x2b, 4, 1, 0},
+};
+inline constexpr FnSig kSig_DX_getVertexShader = {0x6au, 0xc701b9f46a175b1bull, kMasks_DX_getVertexShader, 2};
+inline constexpr Mask kMasks_DX_shaderCtor[] = {
+    {0x30, 4, 0, 0}, {0x55, 4, 0, 0}, {0x69, 4, 0, 0}, {0x6f, 4, 0, 0}, {0xbb, 4, 0, 0}, {0xcf, 4, 0, 0},
+    {0xd5, 4, 0, 0}, {0xec, 4, 0, 0}, {0x143, 4, 1, 0}, {0x150, 4, 1, 0}, {0x23b, 4, 0, 0}, {0x24f, 4, 0, 0},
+    {0x255, 4, 0, 0}, {0x2a1, 4, 0, 0}, {0x2b5, 4, 0, 0}, {0x2bb, 4, 0, 0}, {0x2d2, 4, 0, 0}, {0x31a, 4, 1, 0},
+};
+inline constexpr FnSig kSig_DX_shaderCtor = {0x33fu, 0xac7033b60b9210f1ull, kMasks_DX_shaderCtor, 18};
+inline constexpr Mask kMasks_DX_shaderKeyBuilder[] = {
+    {0x44, 4, 0, 0}, {0x58, 4, 0, 0}, {0x5e, 4, 0, 0}, {0xaa, 4, 1, 0}, {0xc5, 4, 0, 0}, {0xdf, 4, 0, 0},
+    {0xe7, 4, 1, 0}, {0x104, 4, 1, 0}, {0x112, 4, 1, 0}, {0x126, 4, 0, 0}, {0x12e, 4, 1, 0}, {0x137, 4, 1, 0},
+    {0x146, 4, 1, 0}, {0x153, 4, 0, 0}, {0x15b, 4, 1, 0},
+};
+inline constexpr FnSig kSig_DX_shaderKeyBuilder = {0x189u, 0xebb92b27c6e7dbebull, kMasks_DX_shaderKeyBuilder, 15};
+inline constexpr Mask kMasks_DX_shaderMacroBuilder[] = {
+    {0x24, 4, 1, 0},
+};
+inline constexpr FnSig kSig_DX_shaderMacroBuilder = {0x85u, 0x761705a98500ca35ull, kMasks_DX_shaderMacroBuilder, 1};
 
 enum DepId : uint16_t {
   VIS_getInstance = 0,
@@ -442,7 +518,68 @@ enum DepId : uint16_t {
   ED_resetMemory = 117,
   DX_constantBufferVtbl = 118,
   DX_constantBufferUpdate = 119,
-  kDepCount = 120
+  NG_sbmVtbl = 120,
+  NG_sbmReset = 121,
+  NG_sbmResetBody = 122,
+  NG_sbmAllocate = 123,
+  NG_sbmScan = 124,
+  NG_iatMutex_lock = 125,
+  NG_importMutex_lock = 126,
+  NG_iatMutex_unlock = 127,
+  NG_importMutex_unlock = 128,
+  NG_sbmMutex = 129,
+  NG_sbmPagesBegin = 130,
+  NG_sbmPagesEnd = 131,
+  NG_sbmPageStride = 132,
+  NG_pageElemSize = 133,
+  NG_pageCapBytes = 134,
+  NG_pageUsed = 135,
+  NG_pageData = 136,
+  NG_sbmPageBytes = 137,
+  ED_getTime = 138,
+  ED_proceed = 139,
+  DX_textureVtbl = 140,
+  DX_textureRequestMip = 141,
+  DX_fxCbVtbl = 142,
+  DX_fxSetConstantBuffer = 143,
+  DX_fxReplaceCbReference = 144,
+  DX_fxCbFlags = 145,
+  DX_fxCbOverride = 146,
+  GC_cspVtbl = 147,
+  GC_cspExec = 148,
+  GC_cspCasters = 149,
+  GC_cspThunk = 150,
+  GC_cspResources = 151,
+  GC_cspVectors = 152,
+  VIS_gsoVtbl = 153,
+  VIS_gsoCollect = 154,
+  VIS_gsoCollectImport = 155,
+  VIS_gsoWeight = 156,
+  AN_cigrVtbl = 157,
+  AN_cigrCollect = 158,
+  AN_cigrWeight = 159,
+  DX_rendererVtbl = 160,
+  DX_texGetDesc = 161,
+  DX_texCompatible = 162,
+  DX_texGetSrv = 163,
+  DX_texSlot18 = 164,
+  DX_texSlot11 = 165,
+  DX_innerFileVtbl = 166,
+  DX_innerArrayVtbl = 167,
+  DX_innerDummyVtbl = 168,
+  DX_innerSlot4 = 169,
+  DX_dummySlot4 = 170,
+  DX_ret0 = 171,
+  DX_techVtbl = 172,
+  DX_passVtbl = 173,
+  DX_effectVtbl = 174,
+  DX_effectGetDevice = 175,
+  DX_shaderVarVtbl = 176,
+  DX_getVertexShader = 177,
+  DX_shaderCtor = 178,
+  DX_shaderKeyBuilder = 179,
+  DX_shaderMacroBuilder = 180,
+  kDepCount = 181
 };
 inline constexpr Use kUses[] = {
     {VIS_instanceStaticGetter, 0x21, 4, 0, 8, 0, 0},
@@ -506,6 +643,32 @@ inline constexpr Use kUses[] = {
     {NG_draw, 0x1b3, 4, 0, 0, 0, 0},
     {DX_applyShaderBlock, 0x78, 4, 0, 24, 0, 0},
     {DX_applyShaderBlock, 0xb0, 4, 0, 24, 0, 0},
+    {NG_sbmAllocate, 0x2b, 4, 0, 0, 0, 0},
+    {NG_sbmAllocate, 0x6d, 4, 0, 0, 0, 0},
+    {NG_sbmAllocate, 0x20, 1, 0, 0, -1, 1},
+    {NG_sbmScan, 0x2b, 1, 0, 0, -1, 1},
+    {NG_sbmScan, 0x32, 1, 0, 0, -1, 1},
+    {NG_sbmScan, 0xbd, 1, 0, 0, -1, 1},
+    {NG_sbmScan, 0xe6, 1, 0, 0, -1, 1},
+    {NG_sbmScan, 0x138, 1, 0, 0, -1, 1},
+    {NG_sbmScan, 0x4e, 1, 0, 0, -1, 3},
+    {NG_sbmScan, 0xe7, 1, 0, 0, -2, 1},
+    {NG_sbmScan, 0x13c, 1, 0, 0, -1, 3},
+    {NG_sbmScan, 0x3a, 1, 0, 0, -1, 1},
+    {NG_sbmScan, 0x3f, 1, 0, 0, -1, 1},
+    {NG_sbmAllocate, 0x43, 1, 0, 0, -1, 1},
+    {NG_sbmAllocate, 0x4e, 1, 0, 0, -1, 1},
+    {NG_sbmScan, 0x42, 1, 0, 0, -1, 1},
+    {NG_sbmAllocate, 0x64, 1, 0, 0, -1, 1},
+    {NG_sbmScan, 0x57, 4, 0, 0, 0, 0},
+    {DX_fxSetConstantBuffer, 0xc, 1, 0, 0, -1, 1},
+    {DX_fxSetConstantBuffer, 0x37, 1, 0, 0, -1, 1},
+    {DX_fxSetConstantBuffer, 0x60, 1, 0, 0, -1, 1},
+    {DX_fxSetConstantBuffer, 0x59, 1, 0, 0, -1, 1},
+    {DX_fxSetConstantBuffer, 0x65, 1, 0, 0, -1, 1},
+    {DX_fxSetConstantBuffer, 0x6d, 1, 0, 0, -1, 1},
+    {GC_cspThunk, 0x6, 1, 0, 0, -1, 1},
+    {GC_cspCasters, 0x1d, 4, 0, 0, -1, 2},
 };
 inline constexpr uint32_t kAllowed_NG_texHandles[] = {0x240u, 0x248u};
 inline constexpr uint32_t kAllowed_NG_texCount[] = {0x2d8u, 0x2e0u};
@@ -631,7 +794,69 @@ inline constexpr Dep kDeps[] = {
     FunctionByExport("edcore.resetMemory", 7, "?reset_memory@?$TFrameMemoryHeap@$00@@QEAAXXZ", kSig_ED_resetMemory, 0, 0x20f10u),
     VtableByRtti("dx.constantBuffer", 2, ".?AVDX11ConstantBuffer@RenderAPI@@", 0x0, 7, 0, 0xb1358u),
     FunctionBySlot("dx.constantBuffer.update", 2, DX_constantBufferVtbl, 2, kSig_DX_constantBufferUpdate, kWrite, 0xb970u),
+    VtableByRtti("ng.structBufferManager", 4, ".?AVStructBufferManager@model@@", 0x0, 10, 0, 0x58650u),
+    FunctionBySlot("ng.structBufferManager.reset", 4, NG_sbmVtbl, 7, FnSig{}, kWrite, 0xbd80u),
+    CallSiteIn("ng.structBufferManager.resetBody", 4, kNoDep, "48 8B 41 08 48 8B 49 10 48 3B C1 74 16 45 33 C0 8B 50 14 89 50 10 44 89 40 14 48 83 C0 30 48 3B C1 75 ED C3", 0, kNoDep, 0, 0, 1, 0xbd80u),
+    FunctionByPattern("ng.structBufferManager.allocate", 4, "?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? 48 83 EC 20 49 8B F1 41 8B F8 8B EA 48 8B D9 4C 8D 71", 0, kSig_NG_sbmAllocate, kWrite, 0xbf30u),
+    FunctionByCall("ng.structBufferManager.scan", 4, NG_sbmAllocate, 0x38, kSig_NG_sbmScan, kWrite, 0xc1b0u),
+    GlobalFrom("ng.iat.edMutex.lock", 4, 61, 1, IMAGE_SCN_MEM_READ, IMAGE_SCN_MEM_EXECUTE, 8, 0, 0x57720u),
+    ImportOf("ng.import.edMutex.lock", 4, "edCore.dll", "?lock@mutex@ed@@QEAAXXZ", 0),
+    GlobalFrom("ng.iat.edMutex.unlock", 4, 62, 1, IMAGE_SCN_MEM_READ, IMAGE_SCN_MEM_EXECUTE, 8, 0, 0x57718u),
+    ImportOf("ng.import.edMutex.unlock", 4, "edCore.dll", "?unlock@mutex@ed@@QEAAXXZ", 0),
+    FieldFrom("ng.sbm.mutex", 4, 63, 1, nullptr, 0, 0, 0x20u),
+    FieldFrom("ng.sbm.pagesBegin", 4, 64, 1, nullptr, 0, 0, 0x8u),
+    FieldFrom("ng.sbm.pagesEnd", 4, 65, 4, nullptr, 0, 0, 0x10u),
+    FieldFrom("ng.sbm.pageStride", 4, 69, 3, nullptr, 0, 0, 0x30u),
+    FieldFrom("ng.sbm.page.elemSize", 4, 72, 1, nullptr, 0, 0, 0x4u),
+    FieldFrom("ng.sbm.page.capBytes", 4, 73, 1, nullptr, 0, 0, 0xcu),
+    FieldFrom("ng.sbm.page.used", 4, 74, 3, nullptr, 0, 0, 0x14u),
+    FieldFrom("ng.sbm.page.data", 4, 77, 1, nullptr, 0, 0, 0x18u),
+    FieldFrom("ng.sbm.pageBytes", 4, 78, 1, nullptr, 0, 0, 0xfe00u),
+    FunctionByExport("edcore.ED_get_time", 7, "ED_get_time", kSig_ED_getTime, 0, 0xa3750u),
+    FunctionByExport("edcore.syncTaskQueue.proceed", 7, "?proceed@SyncTaskQueue@ed@@QEAANN@Z", kSig_ED_proceed, kWrite, 0x37b40u),
+    VtableByRtti("dx.dx11Texture", 2, ".?AVDX11Texture@RenderAPI@@", 0x0, 25, 0, 0xb7140u),
+    FunctionBySlot("dx.dx11Texture.requestMip", 2, DX_textureVtbl, 23, kSig_DX_textureRequestMip, kWrite, 0x49e90u),
+    VtableByRtti("dx.fx.sConstantBuffer", 2, ".?AUSConstantBuffer@D3DX11Effects@@", 0x0, 37, 0, 0xb9400u),
+    FunctionBySlot("dx.fx.sConstantBuffer.setConstantBuffer", 2, DX_fxCbVtbl, 31, kSig_DX_fxSetConstantBuffer, kWrite, 0x67970u),
+    FunctionByCall("dx.fx.cEffect.replaceCbReference", 2, DX_fxSetConstantBuffer, 0x30, kSig_DX_fxReplaceCbReference, 0, 0x61020u),
+    FieldFrom("dx.fx.sConstantBuffer.flags", 2, 79, 3, nullptr, 0, 0, 0x5cu),
+    FieldFrom("dx.fx.sConstantBuffer.override", 2, 82, 3, nullptr, 0, 0, 0x10u),
+    VtableByRtti("gc.cascadeShadowPass.vtable", 1, ".?AV?$TBaseRenderingPassWithData@UCascadeShadowPassData@?1??parseShadowMap@ShadowMapModule@render@@EEAAXHAEBVMatrixf@osg@@0@Z@V<lambda_1>@?1??234@EEAAXH00@Z@V<lambda_2>@?1??234@EEAAXH00@Z@P6AXAEAUIRenderingPass@4@AEAU1?1??234@EEAAXH00@Z@AEAVRenderGraphPrePassResources@4@AEAVRenderGraph@4@@Z@render@@", 0x0, 21, 0, 0xd9b68u),
+    FunctionByHash("gc.cascadeShadowPass.execute", 1, kSig_GC_cspExec, kWrite, 0xa54f0u),
+    FunctionByCall("gc.cascadeShadowPass.casters", 1, GC_cspExec, 0x47, kSig_GC_cspCasters, 0, 0x8bbc0u),
+    CallSiteIn("gc.cascadeShadowPass.thunk", 1, kNoDep, "4C 8B C2 48 8D 51 ?? 48 83 C1 ?? E9 ?? ?? ?? ??", 0, GC_cspExec, 11, kMulti, 1, 0xa6eb0u),
+    FieldFrom("gc.cascadeShadowPass.resources", 1, 85, 1, nullptr, 0, 0, 0x48u),
+    FieldFrom("gc.cascadeShadowPass.vectors", 1, 86, 1, nullptr, 0, 0, 0x438u),
+    VtableByRtti("vis.graphSceneObject.vtable", 0, ".?AVGraphSceneObject@Graphics@@", 0x48, 4, 0, 0x23bf18u),
+    FunctionBySlot("vis.graphSceneObject.collect", 0, VIS_gsoVtbl, 1, FnSig{}, kWrite, 0x1d4eb3u),
+    ImportOf("vis.import.collectRenderables", 0, "graphicsvista.dll", "?collectRenderables@GraphSceneObject@Graphics@@UEAAXIPEAPEBUCollectionInfo@render@@QEB_NPEAPEAV?$vector@PEAUISceneRenderable@render@@V?$allocator@PEAUISceneRenderable@render@@@ed@@@ed@@AEAUILightProbeSampler@4@@Z", 0),
+    FunctionBySlot("vis.graphSceneObject.weight", 0, VIS_gsoVtbl, 2, FnSig{}, kWrite, 0x8f8a0u),
+    VtableByRtti("anim.characterInstanceGraphicsReflection.vtable", 8, ".?AVCharacterInstanceGraphicsReflection@Animator@@", 0x0, 4, 0, 0x93650u),
+    FunctionBySlot("anim.characterInstanceGraphicsReflection.collect", 8, AN_cigrVtbl, 1, kSig_AN_cigrCollect, kWrite, 0x5c760u),
+    FunctionBySlot("anim.characterInstanceGraphicsReflection.weight", 8, AN_cigrVtbl, 2, FnSig{}, kWrite, 0x5cb40u),
+    VtableByRtti("dx.dx11Renderer.vtable", 2, ".?AVDX11Renderer@RenderAPI@@", 0x0, 92, 0, 0xb2a60u),
+    FunctionByCall("dx.dx11Texture.getDesc", 2, DX_shaderSetTexture, 0x51, kSig_DX_texGetDesc, 0, 0x479a0u),
+    FunctionByCall("dx.dx11Texture.compatible", 2, DX_shaderSetTexture, 0x5c, FnSig{}, 0, 0x1df30u),
+    FunctionByCall("dx.dx11Texture.getSRV", 2, DX_shaderSetTexture, 0xd3, kSig_DX_texGetSrv, 0, 0x47c60u),
+    FunctionBySlot("dx.dx11Texture.slot18", 2, DX_textureVtbl, 18, FnSig{}, 0, 0x120a0u),
+    FunctionBySlot("dx.dx11Texture.slot11", 2, DX_textureVtbl, 11, FnSig{}, 0, 0x11190u),
+    VtableByRtti("dx.textureFromFileInternalImpl", 2, ".?AVDX11TextureFromFileInternalImpl@RenderAPI@@", 0x0, 18, 0, 0xb5b28u),
+    VtableByRtti("dx.textureArrayFromFileInternalImpl", 2, ".?AVDX11TextureArrayFromFileInternalImpl@RenderAPI@@", 0x0, 18, 0, 0xb5a60u),
+    VtableByRtti("dx.textureInternalDummy", 2, ".?AVDX11TextureInternalDummy@RenderAPI@@", 0x0, 18, 0, 0xb6db0u),
+    FunctionBySlot("dx.textureFromFileInternalImpl.slot4", 2, DX_innerFileVtbl, 4, FnSig{}, 0, 0x331f0u),
+    FunctionBySlot("dx.textureInternalDummy.slot4", 2, DX_innerDummyVtbl, 4, FnSig{}, 0, 0x5250u),
+    FunctionBySlot("dx.ret0Stub", 2, DX_innerFileVtbl, 8, FnSig{}, 0, 0x5010u),
+    VtableByRtti("dx.fx.sTechnique", 2, ".?AUSTechnique@D3DX11Effects@@", 0x0, 10, 0, 0xb9608u),
+    VtableByRtti("dx.fx.sPassBlock", 2, ".?AUSPassBlock@D3DX11Effects@@", 0x0, 15, 0, 0xb96b0u),
+    VtableByRtti("dx.fx.cEffect", 2, ".?AVCEffect@D3DX11Effects@@", 0x0, 20, 0, 0xbe700u),
+    FunctionBySlot("dx.fx.cEffect.getDevice", 2, DX_effectVtbl, 4, kSig_DX_effectGetDevice, 0, 0x66a40u),
+    VtableByRtti("dx.fx.sShaderGlobalVariable", 2, ".?AUSShaderGlobalVariable@D3DX11Effects@@", 0x0, 41, 0, 0xbd320u),
+    FunctionBySlot("dx.fx.sShaderGlobalVariable.getVertexShader", 2, DX_shaderVarVtbl, 32, kSig_DX_getVertexShader, 0, 0x5e790u),
+    FunctionByPattern("dx.dx11Shader.ctor", 2, "48 89 5C 24 10 48 89 6C 24 18 48 89 74 24 20 48 89 4C 24 08 57 41 54 41 55 41 56 41 57 48 83 EC 30 4D 8B F9 4D 8B E0 4C", 0, kSig_DX_shaderCtor, 0, 0x1c750u),
+    FunctionByPattern("dx.dx11Shader.keyBuilder", 2, "48 89 4C 24 08 56 57 41 56 48 83 EC 40 48 C7 44 24 28 FE FF FF FF 48 89", 0, kSig_DX_shaderKeyBuilder, 0, 0xa1a60u),
+    FunctionByPattern("dx.dx11Shader.macroBuilder", 2, "48 89 5C 24 08 48 89 74 24 18 57 48 83 EC 20 49 8B D8 48 8B FA 48 8B F1", 0, kSig_DX_shaderMacroBuilder, 0, 0xa19d0u),
 };
+static_assert(sizeof(kDeps) / sizeof(kDeps[0]) == kDepCount, "one kDeps row per DepId");
 
 enum LeverId : uint16_t {
   kLeverCockpitMaskXr = 0,
@@ -666,7 +891,19 @@ enum LeverId : uint16_t {
   kLeverCostWeights = 29,
   kLeverFrameHeap = 30,
   kLeverConstantUpload = 31,
-  kLeverCount = 32
+  kLeverAllocSlabs = 32,
+  kLeverBigModelPages = 33,
+  kLeverTaskQueueClock = 34,
+  kLeverStreamDedupe = 35,
+  kLeverSkipSameConstantBuffer = 36,
+  kLeverCascadeShadowExec = 37,
+  kLeverPlainTriangleCounter = 38,
+  kLeverCostWeightsVis = 39,
+  kLeverCostWeightsAnim = 40,
+  kLeverShadowBatchRenderer = 41,
+  kLeverShadowTextureSkipTex = 42,
+  kLeverShadowInstDx = 43,
+  kLeverCount = 44
 };
 inline constexpr uint16_t kLeverDeps_CockpitMaskXr[] = {VIS_getInstance, VIS_instanceStaticGetter, VIS_instanceStatic, VIS_xr_all, VIS_dispatchField, VIS_xr_endFrame};
 inline constexpr uint16_t kLeverDeps_ContentTimeXr[] = {VIS_getInstance, VIS_instanceStaticGetter, VIS_instanceStatic, VIS_xr_all, VIS_dispatchField, VIS_xr_locateViews};
@@ -700,6 +937,18 @@ inline constexpr uint16_t kLeverDeps_SrvSites[] = {DX_applyShaderBlock, DX_setSh
 inline constexpr uint16_t kLeverDeps_CostWeights[] = {SC_partitionFill0, SC_partitionFill1, SC_collectObjects};
 inline constexpr uint16_t kLeverDeps_FrameHeap[] = {ED_quickGetMemory, ED_resetMemory};
 inline constexpr uint16_t kLeverDeps_ConstantUpload[] = {DX_constantBufferVtbl, DX_constantBufferUpdate};
+inline constexpr uint16_t kLeverDeps_AllocSlabs[] = {NG_sbmVtbl, NG_sbmReset, NG_sbmResetBody, NG_sbmAllocate, NG_sbmScan, NG_sbmMutex, NG_sbmPagesBegin, NG_sbmPagesEnd, NG_sbmPageStride, NG_pageElemSize, NG_pageCapBytes, NG_pageUsed, NG_pageData, NG_iatMutex_lock, NG_iatMutex_unlock, NG_importMutex_lock, NG_importMutex_unlock};
+inline constexpr uint16_t kLeverDeps_BigModelPages[] = {NG_sbmVtbl, NG_sbmReset, NG_sbmResetBody, NG_sbmAllocate, NG_sbmScan, NG_sbmMutex, NG_sbmPagesBegin, NG_sbmPagesEnd, NG_sbmPageStride, NG_pageElemSize, NG_pageCapBytes, NG_pageUsed, NG_pageData, NG_sbmPageBytes};
+inline constexpr uint16_t kLeverDeps_TaskQueueClock[] = {ED_getTime, ED_proceed};
+inline constexpr uint16_t kLeverDeps_StreamDedupe[] = {DX_textureVtbl, DX_textureRequestMip};
+inline constexpr uint16_t kLeverDeps_SkipSameConstantBuffer[] = {DX_fxCbVtbl, DX_fxSetConstantBuffer, DX_fxReplaceCbReference, DX_fxCbFlags, DX_fxCbOverride};
+inline constexpr uint16_t kLeverDeps_CascadeShadowExec[] = {GC_cspVtbl, GC_cspExec, GC_cspThunk, GC_cspCasters, GC_cspResources, GC_cspVectors};
+inline constexpr uint16_t kLeverDeps_PlainTriangleCounter[] = {NG_srVtbl, NG_srRender, NG_srLock};
+inline constexpr uint16_t kLeverDeps_CostWeightsVis[] = {VIS_gsoVtbl, VIS_gsoCollect, VIS_gsoCollectImport, VIS_gsoWeight};
+inline constexpr uint16_t kLeverDeps_CostWeightsAnim[] = {AN_cigrVtbl, AN_cigrCollect, AN_cigrWeight};
+inline constexpr uint16_t kLeverDeps_ShadowBatchRenderer[] = {DX_rendererVtbl, DX_draw};
+inline constexpr uint16_t kLeverDeps_ShadowTextureSkipTex[] = {DX_shaderSetTexture, DX_texGetDesc, DX_texCompatible, DX_texGetSrv, DX_textureVtbl, DX_texSlot18, DX_texSlot11, DX_innerFileVtbl, DX_innerArrayVtbl, DX_innerDummyVtbl, DX_innerSlot4, DX_dummySlot4, DX_ret0, DX_techVtbl, DX_passVtbl};
+inline constexpr uint16_t kLeverDeps_ShadowInstDx[] = {DX_shaderVtbl, DX_effectVtbl, DX_effectGetDevice, DX_shaderVarVtbl, DX_getVertexShader, DX_techVtbl, DX_passVtbl, DX_shaderCtor, DX_shaderKeyBuilder, DX_shaderMacroBuilder};
 inline constexpr Lever kLevers[] = {
     {"cockpit mask xrEndFrame", kLeverDeps_CockpitMaskXr, 6},
     {"cockpit mask xrLocateViews", kLeverDeps_ContentTimeXr, 6},
@@ -733,6 +982,18 @@ inline constexpr Lever kLevers[] = {
     {"partition weights Scene partition code", kLeverDeps_CostWeights, 3},
     {"frame heap slabs", kLeverDeps_FrameHeap, 2},
     {"constant buffer upload", kLeverDeps_ConstantUpload, 2},
+    {"model allocator slabs", kLeverDeps_AllocSlabs, 17},
+    {"big model pages", kLeverDeps_BigModelPages, 14},
+    {"task-queue clock", kLeverDeps_TaskQueueClock, 2},
+    {"texture streaming dedupe", kLeverDeps_StreamDedupe, 2},
+    {"FX constant buffer skip", kLeverDeps_SkipSameConstantBuffer, 5},
+    {"shadow cascade execute", kLeverDeps_CascadeShadowExec, 6},
+    {"plain triangle counter", kLeverDeps_PlainTriangleCounter, 3},
+    {"partition weights (GraphSceneObject)", kLeverDeps_CostWeightsVis, 4},
+    {"partition weights (CharacterInstanceGraphicsReflection)", kLeverDeps_CostWeightsAnim, 3},
+    {"shadow batching (DX11Renderer)", kLeverDeps_ShadowBatchRenderer, 2},
+    {"shadow texture skip (DX11Texture)", kLeverDeps_ShadowTextureSkipTex, 15},
+    {"shadow instancing (dx11backend)", kLeverDeps_ShadowInstDx, 10},
 };
 
 // edterrainGraphics41's zone check: hard ranges of the analysed builds, and anchors found by content.
@@ -762,7 +1023,26 @@ inline constexpr uint16_t kSf_topology[] = {0x182, 0x1a3, 0x1c8, 0x1fa, 0x21f, 0
 inline constexpr uint16_t kSf_inputLayout[] = {0x51, 0x94};
 inline constexpr uint16_t kSrvSites[] = {0xd6, 0x448};
 inline constexpr uint8_t kQuickGetMemory[] = {0x48, 0x8d, 0x42, 0x0f, 0x48, 0x83, 0xe0, 0xf0, 0xf0, 0x48, 0x0f, 0xc1, 0x41, 0x18, 0x48, 0x8b, 0x51, 0x18, 0x45, 0x33, 0xc0, 0x90, 0x48, 0x3b, 0x51, 0x10, 0x49, 0x0f, 0x47, 0xc0, 0xc3};  // position-free, up to its ret
-constexpr uint64_t kVersion = 0x217e145a6373e4b7ull;
+// SyncTaskQueue::proceed: its four `call ED_get_time` (offsets in the verified function).
+inline constexpr uint16_t kProceedGetTimeCalls[] = {0x2d, 0x6a, 0x8a, 0xdc};
+inline constexpr uint8_t kLeaf_VIS_gsoWeight[] = {0xf3, 0x0f, 0x10, 0x41, 0x30, 0xc3};
+inline constexpr uint8_t kLeaf_DX_texCompatible[] = {0x83, 0xc1, 0xfb, 0x83, 0xf9, 0x27, 0x77, 0x47, 0x48, 0x63, 0xc1, 0x4c, 0x8d, 0x05, 0xbe, 0x20, 0xfe, 0xff, 0x41, 0x0f, 0xb6, 0x84, 0x00, 0xa0, 0xdf, 0x01, 0x00, 0x41, 0x8b, 0x8c, 0x80, 0x84, 0xdf, 0x01, 0x00, 0x49, 0x03, 0xc8, 0xff, 0xe1, 0x8d, 0x42, 0xff, 0xa9, 0xfd, 0xff, 0xff, 0xff, 0x0f, 0x94, 0xc0, 0xc3, 0x83, 0xfa, 0x04, 0x0f, 0x94, 0xc0, 0xc3, 0x83, 0xfa, 0x05, 0x0f, 0x94, 0xc0, 0xc3, 0x85, 0xd2, 0x0f, 0x94, 0xc0, 0xc3, 0x83, 0xfa, 0x02, 0x0f, 0x94, 0xc0, 0xc3, 0x32, 0xc0, 0xc3, 0x66, 0x90, 0x7f, 0xdf, 0x01, 0x00, 0x72, 0xdf, 0x01, 0x00, 0x58, 0xdf, 0x01, 0x00, 0x78, 0xdf, 0x01, 0x00, 0x64, 0xdf, 0x01, 0x00, 0x6b, 0xdf, 0x01, 0x00, 0x7f, 0xdf, 0x01, 0x00, 0x00, 0x01, 0x02, 0x03, 0x04, 0x06, 0x06, 0x06, 0x06, 0x06, 0x06, 0x06, 0x06, 0x06, 0x06, 0x06, 0x06, 0x06, 0x06, 0x06, 0x06, 0x06, 0x00, 0x00, 0x02, 0x06, 0x06, 0x02, 0x02, 0x05, 0x06, 0x06, 0x06, 0x06, 0x06, 0x01, 0x00, 0x02, 0x02, 0x03, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0x80, 0xb9, 0x00, 0x02, 0x00, 0x00, 0x00, 0x74, 0x1c, 0x33, 0xc0, 0x48, 0x89, 0x81, 0xa0, 0x01, 0x00, 0x00, 0x48, 0x89, 0x81, 0xb0, 0x01, 0x00, 0x00, 0x88, 0x81, 0x00, 0x02, 0x00, 0x00, 0x89, 0x81, 0x10, 0x01, 0x00, 0x00, 0xc3, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc};
+inline constexpr uint8_t kLeaf_DX_texSlot18[] = {0x48, 0x8b, 0x49, 0x10, 0x90, 0x48, 0x8b, 0x01, 0x48, 0xff, 0x60, 0x40};
+inline constexpr uint8_t kLeaf_DX_texSlot11[] = {0x48, 0x8b, 0x49, 0x10, 0x90, 0x48, 0x8b, 0x01, 0x48, 0xff, 0x60, 0x20};
+inline constexpr uint8_t kLeaf_DX_innerSlot4[] = {0x8b, 0x41, 0x10, 0x90, 0xc3};
+inline constexpr uint8_t kLeaf_DX_dummySlot4[] = {0x33, 0xc0, 0xc3};
+// DX11Shader's code shadow instancing re-implements: each range's offset in its function.
+inline constexpr uint32_t kShaderCtorFieldStores = 0x133;  // in DX_shaderCtor
+inline constexpr LeafBytes kLeaves[] = {
+    {VIS_gsoWeight, kLeaf_VIS_gsoWeight, static_cast<uint8_t>(sizeof(kLeaf_VIS_gsoWeight))},
+    {DX_texCompatible, kLeaf_DX_texCompatible, static_cast<uint8_t>(sizeof(kLeaf_DX_texCompatible))},
+    {DX_texSlot18, kLeaf_DX_texSlot18, static_cast<uint8_t>(sizeof(kLeaf_DX_texSlot18))},
+    {DX_texSlot11, kLeaf_DX_texSlot11, static_cast<uint8_t>(sizeof(kLeaf_DX_texSlot11))},
+    {DX_innerSlot4, kLeaf_DX_innerSlot4, static_cast<uint8_t>(sizeof(kLeaf_DX_innerSlot4))},
+    {DX_dummySlot4, kLeaf_DX_dummySlot4, static_cast<uint8_t>(sizeof(kLeaf_DX_dummySlot4))},
+    {kNoDep, nullptr, 0},
+};
+constexpr uint64_t kVersion = 0x25236f0ff863e45aull;
 inline constexpr Manifest kManifest = {kModules, kModuleCount, kDeps, kDepCount, kUses,
                                        static_cast<uint16_t>(sizeof(kUses) / sizeof(kUses[0])), kLevers,
                                        kLeverCount, kForbids, 1, kVersion};

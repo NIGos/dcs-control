@@ -616,6 +616,8 @@ void BigPagesReload() {
   const bool want0 = g_wanted.load(), applied0 = g_applied;
   const uint32_t big0 = g_bigBytes;
   g_insn = insn;
+  const resolve::Grant grant0 = g_grant;  // the resolver's grant for the real instruction; here the stand-in's
+  g_grant = resolve::GrantMaker::Make(insn, sizeof(insn), "long-session stand-in page-size instruction");
   g_bigBytes = 4u << 20;
   // The manager's page vector: small pages, one big page.
   constexpr uint32_t kPages = 40;
@@ -659,6 +661,7 @@ void BigPagesReload() {
             SharedList() && SharedList()->count == 0,
         "long session (big pages): pages retired by one payload are restored by the next one (was: lost on reload)");
   g_insn = insn0;
+  g_grant = grant0;
   g_wanted = want0;
   g_applied = applied0;
   g_bigBytes = big0;

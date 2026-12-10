@@ -18,6 +18,7 @@
 
 #include <windows.h>
 
+#include <atomic>
 #include <cstdarg>
 #include <cstdio>
 #include <mutex>
@@ -57,8 +58,74 @@ struct Outcome {
   std::string why;
 };
 
+// Module unloads seen by the loader (LdrRegisterDllNotification). A resolution belongs to one image, not to an
+// address: a freed image's address can come back for another image, so a loader-mapped module's resolution is
+// dropped once the loader reports its base unloaded. The callback runs under the loader lock and only stores into a
+// ring of atomics. Started by the first resolution; the payload calls Stop before it can be unloaded (the callback
+// lives in its module), and it is never registered again after that.
+namespace unload {
+
+constexpr uint32_t kRing = 256;
+struct NotifyData {
+  ULONG Flags;
+  const void* FullDllName;
+  const void* BaseDllName;
+  void* DllBase;
+  ULONG SizeOfImage;
+};
+inline std::atomic<uint64_t> g_epoch{0};  // unloads seen; entry e lives in slot e % kRing
+inline std::atomic<uintptr_t> g_base[kRing] = {};
+inline std::atomic<uint64_t> g_at[kRing] = {};
+inline std::atomic<void*> g_cookie{nullptr};
+inline std::atomic<bool> g_tried{false}, g_stopped{false};
+
+inline VOID CALLBACK OnNotify(ULONG reason, const NotifyData* d, PVOID) {
+  if (reason != 2 || !d) return;  // 2 = unloaded
+  const uint64_t e = g_epoch.fetch_add(1, std::memory_order_acq_rel) + 1;
+  g_base[e % kRing].store(reinterpret_cast<uintptr_t>(d->DllBase), std::memory_order_relaxed);
+  g_at[e % kRing].store(e, std::memory_order_release);
+}
+inline void Unregister(void* cookie) {
+  using UnregFn = LONG(NTAPI*)(PVOID);
+  if (const auto f = reinterpret_cast<UnregFn>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "LdrUnregisterDllNotification")))
+    f(cookie);
+}
+inline bool Active() { return g_cookie.load() != nullptr; }
+inline void Start() {
+  if (g_tried.exchange(true) || g_stopped.load()) return;
+  using RegFn = LONG(NTAPI*)(ULONG, VOID(CALLBACK*)(ULONG, const NotifyData*, PVOID), PVOID, PVOID*);
+  const auto reg = reinterpret_cast<RegFn>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "LdrRegisterDllNotification"));
+  void* cookie = nullptr;
+  if (!reg || reg(0, &OnNotify, nullptr, &cookie) != 0 || !cookie) return;
+  g_cookie.store(cookie);
+  if (g_stopped.load())  // a Stop that ran meanwhile found no cookie
+    if (void* c = g_cookie.exchange(nullptr)) Unregister(c);
+}
+inline void Stop() {
+  g_stopped.store(true);
+  if (void* c = g_cookie.exchange(nullptr)) Unregister(c);
+}
+inline uint64_t Epoch() { return g_epoch.load(std::memory_order_acquire); }
+// The loader unloaded an image at `base` after `since` (an Epoch()). More unloads than the ring holds: the entries
+// in between are lost, so the answer is yes (the resolution is redone, never trusted blindly).
+inline bool Since(const uint8_t* base, uint64_t since) {
+  const uint64_t now = Epoch();
+  if (now == since) return false;
+  if (now - since > kRing) return true;
+  for (uint64_t e = since + 1; e <= now; ++e)
+    if (g_at[e % kRing].load(std::memory_order_acquire) == e &&
+        g_base[e % kRing].load(std::memory_order_relaxed) == reinterpret_cast<uintptr_t>(base))
+      return true;
+  return false;
+}
+
+}  // namespace unload
+
 struct ModuleRun {
   const uint8_t* base = nullptr;
+  bool loaderMapped = false;  // the loader's image (identity by its unload notification); else a private mapping
+  uint64_t unloadEpoch = 0;   // unload::Epoch() when resolved
+  uint64_t headers = 0;       // FNV of the PE headers (stamp, size, section table)
   cache::Key key;
   pe::FnIndex idx;
   ForbidSet forbid;
@@ -91,15 +158,20 @@ class Engine {
   const ModuleRun& Run(uint8_t module) const { return runs_[module]; }
   std::vector<std::string> lines;  // every log line this engine wrote (tests read them)
 
-  // Resolves every dependency of `module` in the image at `base` (again when base changed or `force`).
+  // Resolves every dependency of `module` in the image at `base`: again when it is another image than the one
+  // resolved last (SameImage), or with `force`.
   const ModuleRun& ResolveModule(uint8_t module, const uint8_t* base, bool useCache = true, bool force = false) {
+    unload::Start();
     ModuleRun& run = runs_[module];
-    if (run.base == base && !force && base) return run;
+    if (!force && base && SameImage(run, base)) return run;
     run = ModuleRun{};
     run.base = base;
     for (uint16_t i = 0; i < m_.depCount; ++i)
       if (m_.deps[i].module == module) out_[i] = Outcome{};
     if (!base || !pe::Nt(base)) return run;
+    run.unloadEpoch = unload::Epoch();
+    run.loaderMapped = LoaderImage(base);
+    run.headers = HeaderDigest(base);
     run.idx.Build(base);
     run.key = {m_.modules[module].name, pe::Stamp(base), pe::SizeOfImage(base), pe::TextDigest(base)};
     cache::File file;
@@ -171,6 +243,31 @@ class Engine {
   }
 
  private:
+  static bool LoaderImage(const uint8_t* base) {
+    HMODULE m = nullptr;
+    return GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                              reinterpret_cast<LPCWSTR>(base), &m) &&
+           reinterpret_cast<const uint8_t*>(m) == base;
+  }
+  static uint64_t HeaderDigest(const uint8_t* base) {
+    const auto* nt = pe::Nt(base);
+    const uint32_t n = nt ? nt->OptionalHeader.SizeOfHeaders : 0;
+    return n ? pe::Fnv(base, n < 0x1000 ? n : 0x1000) : 0;
+  }
+  // The image at `base` is the one `run` resolved: same address, stamp, size and headers, and
+  //  - a loader image: the loader has not unloaded that base since (its notification; without it, headers only:
+  //    DCS does not unload its modules);
+  //  - a private mapping (tests): the same code-section digest (our own writes go to loader images only).
+  // Never keyed on the address alone: a freed image's address can come back for another image.
+  static bool SameImage(const ModuleRun& run, const uint8_t* base) {
+    if (run.base != base || !pe::Nt(base)) return false;
+    if (pe::Stamp(base) != run.key.stamp || pe::SizeOfImage(base) != run.key.size || HeaderDigest(base) != run.headers)
+      return false;
+    if (run.loaderMapped != LoaderImage(base)) return false;
+    if (run.loaderMapped) return !unload::Active() || !unload::Since(base, run.unloadEpoch);
+    return pe::TextDigest(base) == run.key.text;
+  }
+
   void Log(const char* fmt, ...) {
     char line[1024];
     va_list ap;

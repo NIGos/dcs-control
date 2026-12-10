@@ -88,6 +88,13 @@ struct Lever {
 struct Zone {
   uint32_t begin, end;
 };
+// A sig-less FunctionBySlot target without .pdata (a getter, a tail-jump thunk): its exact bytes, which the lever
+// using it compares (LeavesOk in payload.h). The generator's facts; {kNoDep, nullptr, 0} ends the table.
+struct LeafBytes {
+  int16_t dep;
+  const uint8_t* bytes;
+  uint8_t len;
+};
 struct ForbidDef {
   uint8_t module;
   const Zone* hard;

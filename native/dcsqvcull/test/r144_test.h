@@ -47,6 +47,9 @@ struct Fakes {
     fm->end += 0x30;
     return pg;
   }
+  static uint8_t* ScanRecord(void* m, uint32_t size, uint32_t count) {  // allocslab::ScanFn: the record's bytes
+    return reinterpret_cast<uint8_t*>(Scan(m, size, count));
+  }
   // DCS's allocate (what the trampoline runs): the same lock, the same search, used += size * count.
   static uint8_t* Alloc(void* m, uint32_t size, uint32_t count, uint32_t* page, uint32_t* index) {
     auto* fm = static_cast<FakeMgr*>(m);
@@ -182,7 +185,7 @@ void Slabs() {
   const uint32_t saveBytes = g_allocSlabBytes.load();
   allocslab::g_lock = &Fakes::Lock;
   allocslab::g_unlock = &Fakes::Unlock;
-  allocslab::g_scan = &Fakes::Scan;
+  allocslab::g_scan = &Fakes::ScanRecord;
   allocslab::g_tramp = &Fakes::Alloc;
   allocslab::g_origReset = &Fakes::Reset;
   g_allocSlabBytes = 4096;

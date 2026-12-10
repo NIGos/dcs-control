@@ -42,19 +42,57 @@ struct Target {
   Fn collect = nullptr;
   GetterFn getter = nullptr;
 };
+// vtRva: the analysed build's (2.9.31; oracle only). Update-robust wave 2: each class is found by content on any
+// build (TargetIn below: resolve/manifest_gen.h kLeverCostWeightsVis / kLeverCostWeightsAnim), its two slots written
+// only through the resolver's grant.
 Target g_targets[] = {
     {L"Visualizer.dll", 0x23bef8, ".?AVGraphSceneObject@Graphics@@"},
     {L"animator.dll", 0x93650, ".?AVCharacterInstanceGraphicsReflection@Animator@@"},
 };
 constexpr int kTargets = sizeof(g_targets) / sizeof(g_targets[0]);
-// reloc.h ids per target: the vtable, its slot 1 and slot 2 targets.
-const hooksig::Id kTargetIds[kTargets][3] = {
-    {hooksig::VIS_GraphSceneObject_vtbl, hooksig::VIS_GraphSceneObject_collectRenderables,
-     hooksig::VIS_GraphSceneObject_partitionWeight},
-    {hooksig::ANIM_CharacterInstanceGraphicsReflection_vtbl,
-     hooksig::ANIM_CharacterInstanceGraphicsReflection_collectRenderables,
-     hooksig::ANIM_CharacterInstanceGraphicsReflection_partitionWeight},
-};
+
+// Target i in its image `base` through Engine `e`: nullptr and its vtable RVA and the grants of vt[1] and vt[2], or
+// the refusal. GraphSceneObject: vt[1] the import thunk `jmp [iat]` to graphicsvista's collectRenderables (the verified
+// import), vt[2] the getter's exact bytes. CharacterInstanceGraphicsReflection: vt[1] by its masked hash, vt[2]
+// `movss xmm0, [rip+k]; ret`.
+const char* TargetIn(resolve::Engine& e, int i, const uint8_t* base, uint32_t* vtRva, resolve::Grant slots[2]) {
+  namespace rg = resolve::gen;
+  static thread_local std::string line;
+  const uint8_t module = i == 0 ? rg::kVisualizer : rg::kanimator;
+  const uint16_t lever = i == 0 ? rg::kLeverCostWeightsVis : rg::kLeverCostWeightsAnim;
+  e.ResolveModule(module, base);
+  const resolve::Engine::Decision d = e.Lever(lever);
+  if (!d.ready) {
+    line = "partition weights: " + d.line;
+    return line.c_str();
+  }
+  uint8_t b[16] = {};
+  if (i == 0) {
+    const uint32_t c = e.Dep(rg::VIS_gsoCollect).rva;
+    int32_t disp = 0;
+    if (!allocslab::ReadBytes(base + c, b, 6) || b[0] != 0xFF || b[1] != 0x25)
+      return "partition weights: GraphSceneObject vt[1] is not an import thunk";
+    memcpy(&disp, b + 2, 4);
+    if (static_cast<uint32_t>(static_cast<int64_t>(c) + 6 + disp) != e.Dep(rg::VIS_gsoCollectImport).rva)
+      return "partition weights: GraphSceneObject vt[1] does not jump through graphicsvista's collectRenderables";
+    if (const char* bad = resolve::LeavesOk(e, base, lever)) {
+      line = std::string("partition weights: ") + bad + " differs from the analysed bytes";
+      return line.c_str();
+    }
+    *vtRva = e.Dep(rg::VIS_gsoVtbl).rva;
+  } else {
+    const uint32_t w = e.Dep(rg::AN_cigrWeight).rva;
+    if (!allocslab::ReadBytes(base + w, b, 9) || b[0] != 0xF3 || b[1] != 0x0F || b[2] != 0x10 || b[3] != 0x05 ||
+        b[8] != 0xC3)
+      return "partition weights: CharacterInstanceGraphicsReflection vt[2] is not `movss xmm0, [rip+k]; ret`";
+    *vtRva = e.Dep(rg::AN_cigrVtbl).rva;
+  }
+  const uint16_t vt = i == 0 ? rg::VIS_gsoVtbl : rg::AN_cigrVtbl;
+  slots[0] = e.GrantFor(vt, 1 * sizeof(void*), sizeof(void*));
+  slots[1] = e.GrantFor(vt, 2 * sizeof(void*), sizeof(void*));
+  if (!slots[0].ok() || !slots[1].ok()) return "partition weights: no write grant for vt[1] / vt[2]";
+  return nullptr;
+}
 Fn g_orig = nullptr;  // non-null once installed
 void** g_slot = nullptr;
 std::atomic<bool>& g_on = g_costWeightsOn;
@@ -255,19 +293,25 @@ bool Install() {
     Target& t = g_targets[i];
     auto* base = reinterpret_cast<uint8_t*>(GetModuleHandleW(t.module));
     if (!base) continue;
-    // Recorded RVA, or where reloc.h re-found it in another build (0: not found);
-    // there the slot targets must also be the recorded functions.
-    const uint32_t vtRva = reloc::Rva(kTargetIds[i][0], t.vtRva);
-    auto** vtbl = reinterpret_cast<void**>(base + vtRva);
-    if (!vtRva || !allocslab::RttiIs(base, vtbl, t.rtti) ||
-        !reloc::SlotIs(kTargetIds[i][1], base, SlotOriginal(&vtbl[1])) ||
-        !reloc::SlotIs(kTargetIds[i][2], base, SlotOriginal(&vtbl[2]))) {
-      Log("partition weights: %s vtable does not match this build; skipped", t.rtti);
+    uint32_t vtRva = 0;
+    resolve::Grant slots[2];
+    const char* why = nullptr;
+    {
+      std::lock_guard<std::mutex> lock(resolve::payload::Mu());
+      why = TargetIn(resolve::payload::Get(), i, base, &vtRva, slots);
+    }
+    if (why) {
+      Log("%s; %s skipped", why, t.rtti);
       continue;
     }
+    resolve::ledger::Register(slots[0]);
+    resolve::ledger::Register(slots[1]);
+    auto** vtbl = reinterpret_cast<void**>(base + vtRva);
     t.collect = reinterpret_cast<Fn>(SlotOriginal(&vtbl[1]));
     t.getter = reinterpret_cast<GetterFn>(SlotOriginal(&vtbl[2]));
-    if (HookSlot(&vtbl[1], collects[i], nullptr) && HookSlot(&vtbl[2], getters[i], nullptr)) ++ok;
+    if (resolve::ledger::HookSlot(slots[0], collects[i], nullptr) &&
+        resolve::ledger::HookSlot(slots[1], getters[i], nullptr))
+      ++ok;
   }
   if (!ok) return false;
   g_orig = g_targets[0].collect ? g_targets[0].collect : g_targets[1].collect;
