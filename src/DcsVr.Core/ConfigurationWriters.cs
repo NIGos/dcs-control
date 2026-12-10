@@ -569,6 +569,8 @@ public static class ConfigurationWriters
         dcs_motion_focus={NvidiaOption(p, p.FrameGenFocusMotion)}
         ; A distant aircraft's motion spread over its edge (patch 0130, NVIDIA path only; off until flown).
         dcs_motion_cover={FineTune(p, p.FrameGenCover)}
+        ; Sharper generated frames with foveated frame generation (patch 0141): off until flown.
+        sharp_composition={(p.FrameGenSharpComposition && p.UsesFoveatedFrameGen ? 1 : 0)}
         diag_vram={(p.DiagnosticVram ? 1 : 0)}
         ; The late-first-frame lead at a fixed 2X with Auto off (patches 0131, 0133): off until a flight shows a gain.
         leader_lead_fixed={(p.FrameGenLeaderLeadFixed ? 1 : 0)}

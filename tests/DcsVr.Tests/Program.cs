@@ -1580,6 +1580,18 @@ Test("OFXR's lead at a fixed 2X (leader_lead_fixed, patch 0133) is written 0 by 
     Require(on.Contains("\nleader_lead_fixed=1\n") && on.IndexOf("leader_lead_fixed=1", StringComparison.Ordinal) < on.IndexOf("[diagnostics]", StringComparison.Ordinal), "in the [ofxr] section");
     Require(!JsonData.Serialize(new VrProfile()).Contains("leaderLeadFixed", StringComparison.OrdinalIgnoreCase), "not in a profile file unless set");
 });
+Test("OFXR's sharp composition (sharp_composition, patch 0141) is written 0 by default and 1 only with foveated frame generation, from the profile file", () =>
+{
+    var fov = new VrProfile { FrameGen = FrameGeneration.Nvidia, QuadViews = QuadProvider.QuadViewsFoveated, FrameGenFoveated = true };
+    Require(fov.UsesFoveatedFrameGen && !new VrProfile().FrameGenSharpComposition && JsonData.Deserialize<VrProfile>("{\"id\":\"legacy\"}").FrameGenSharpComposition == false);
+    Require(ConfigurationWriters.Ofxr(fov).Contains("\nsharp_composition=0\n") && ConfigurationWriters.Ofxr(new VrProfile()).Contains("\nsharp_composition=0\n"), "off by default");
+    var on = ConfigurationWriters.Ofxr(fov with { FrameGenSharpComposition = true });
+    Require(on.Contains("\nsharp_composition=1\n") && on.IndexOf("sharp_composition=1", StringComparison.Ordinal) < on.IndexOf("[diagnostics]", StringComparison.Ordinal), "in the [ofxr] section");
+    // A composed swapchain stays bilinear: not foveated, not NVIDIA, or frame generation off.
+    foreach (var composed in new[] { fov with { FrameGenFoveated = false }, fov with { FrameGen = FrameGeneration.FidelityFx }, fov with { FrameGen = FrameGeneration.Off }, fov with { QuadViews = QuadProvider.PimaxNative } })
+        Require(ConfigurationWriters.Ofxr(composed with { FrameGenSharpComposition = true }).Contains("\nsharp_composition=0\n"), "0 without foveated frame generation");
+    Require(!JsonData.Serialize(fov).Contains("sharpComposition", StringComparison.OrdinalIgnoreCase) && JsonData.Serialize(fov with { FrameGenSharpComposition = true }).Contains("frameGenSharpComposition", StringComparison.Ordinal), "in a profile file only when set");
+});
 Test("The OFXR VRAM counter is off by default and written as diag_vram", () =>
 {
     Require(!new VrProfile().DiagnosticVram && ConfigurationWriters.Ofxr(new VrProfile { FrameGen = FrameGeneration.Nvidia }).Contains("\ndiag_vram=0"));
