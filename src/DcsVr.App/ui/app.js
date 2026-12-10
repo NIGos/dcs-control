@@ -972,7 +972,7 @@ function buildFields() {
   toggles = toggleList(more);
   field(toggles,'freeVramReopen','Reopen after DCS exits','Restarts the programs closed at launch.','toggle',null,vram);
   field(toggles,'freeVramForce','Force close unresponsive programs',['Force-closes listed programs that ignore the close request; unsaved work is lost.', 'Programs get 5 seconds to close on their own first.'],'toggle',null,vram);
-  field(c,'pauseTobiiDesktop','Pause the desktop Tobii eye tracker',['Pauses a desktop Tobii Eye Tracker 5 or 4C while using a Pimax Crystal.', 'Requires administrator permission.'],'toggle',null,p => !p.desktop,'',p => p.desktop || vdRoute(p));
+  field(c,'pauseTobiiDesktop','Pause the desktop Tobii eye tracker',['Pauses a desktop Tobii Eye Tracker 5 or 4C while DCS runs, so it leaves the headset’s eye tracking alone.', 'Requires administrator permission.'],'toggle',null,p => !p.desktop,'',p => p.desktop || vdRoute(p));
   field(c,'smallDcsWindow','Smaller VR mirror window',['Sets the desktop DCS window to 1280×720 to reduce GPU and VRAM use.', 'Headset resolution is unchanged. Back to stock DCS restores the previous window settings.'],'toggle',null,p => !p.desktop,'',p => p.desktop);
   field(c,'lowerMonitor','Switch monitor mode during flight',['Uses the display mode below while DCS runs.', 'Windows restores the original mode on exit or restart. HDR is unchanged.'],'toggle',null,p => !p.desktop,'',p => p.desktop);
   field(c,'flightDisplayMode','Monitor mode in flight','Select a mode supported by the main monitor. 1920×1080 at 60 Hz is a good starting point.','select',[[displayModeKey(profileDefaults),displayModeLabel(profileDefaults)]],p => p.lowerMonitor && !p.desktop,'',p => p.desktop,
@@ -980,7 +980,7 @@ function buildFields() {
   // Engine Optimizations page: the DcsQvCull module, installed in Saved Games with the profile.
   const engine = p => p.engineOptimizations;
   c = card('engineControls','Engine Optimizations',['Reduce CPU overhead while preserving image quality.','In a CPU-limited VR test at a busy airfield, frame rates rose by about 50–60%.']);
-  field(c,'engineOptimizations','Enable Engine Optimizations',['Applies to every DCS launch, including Steam and desktop shortcuts.', 'The module runs from Saved Games. Back to stock DCS removes it. Tested in single player on DCS 2.9.32.30490 for Steam.'],'toggle');
+  field(c,'engineOptimizations','Enable Engine Optimizations',['Applies to every DCS launch, including Steam and desktop shortcuts.', 'The module runs from Saved Games. Back to stock DCS removes it. Each part finds the DCS code it needs and stays off if it can’t.'],'toggle');
   // [Model] RecordersEmulatedLists, automatic: on for AMD-only or Intel-only graphics, off elsewhere (untested on NVIDIA without lists) until the pilot turns it on.
   // Shown only where it can matter (EngineOptimizations.ShowsEmulatedListsOption): an AMD-only PC or a module log with DriverCommandLists=0.
   // With driver command lists the module ignores it. Read when DCS starts, so not live.
@@ -995,7 +995,7 @@ function buildFields() {
   field(more,'engineTaskQueueClock','Task queue clock cache','Caches the clock for the frame-start task queue. Requires Streaming timer cache.','toggle',null,p => engine(p) && p.engineShaderTimeCache);
   segmented(field(more,'boostPrefetch','Terrain prefetch fix','Skips repeated memory prefetch requests from terrain threads.','select',[['Off','Off'],['Observe','Observe · count only'],['Skip','Skip repeats · recommended']],engine),{Off:'Off',Observe:'Observe',Skip:'Skip'});
   field(more,'engineShadowRecorder','Multi-threaded shadows','Records shadows on worker threads. Testing showed 3–5% higher FPS, with slightly higher total CPU use.','toggle',null,engine);
-  field(more,'engineShadowInstancing','Shadow caster instancing','Draws matching shadow casters together. About 3% higher FPS in testing after a 2½-minute warm-up.','toggle',null,engine);
+  field(more,'engineShadowInstancing','Faster shadow drawing','Groups and batches shadow drawing and skips repeated shadow work. About 3% higher FPS in testing after a 2½-minute warm-up.','toggle',null,engine);
   field(more,'engineCostWeights','Balance culling by object cost','Distributes visibility checks based on estimated object cost. About 3% higher FPS in testing.','toggle',null,engine);
   field(more,'enginePartitionBoost','Culling partition boost','Splits visibility checks into more evenly sized batches. About 2% higher FPS in testing.','toggle',null,engine);
   field(more,'engineTextureDedupe','Skip duplicate texture requests','Skips repeated requests for the same texture. About 2% higher FPS in testing.','toggle',null,engine);
@@ -1029,12 +1029,12 @@ function buildFields() {
   // AsubGpuGrid=1, live). Packed distant trees rides on Faster distant trees (VrProfile.UsesBillboardPack).
   // The two that change the image (off by default) come first: they are the ones a pilot decides on. The exact ones follow,
   // each saying so in its visible line.
-  const gpuFold = toggleList(disclosure(c,'GPU savings','Less GPU time per frame. The first two change the image slightly and are off by default.',p => `${GPU_SAVINGS.filter(k => p[k]).length} of ${GPU_SAVINGS.length} on`));
+  const gpuFold = toggleList(disclosure(c,'GPU savings','Less GPU time per frame. Cache distant shadows saves only while the view is still. The first two change the image slightly and are off by default.',p => `${GPU_SAVINGS.filter(k => p[k]).length} of ${GPU_SAVINGS.length} on`));
   field(gpuFold,'engineShadowCache','Cache distant shadows',['Reuses distant shadows while the view is still, for example paused or in the F11 camera. In flight it saves nothing and costs a little GPU time.', 'Tree shadows from roughly 70 m to 1.5 km may move less smoothly.'],'toggle',null,engine);
   // 0.7: [Water] SkipHiddenWater=3 (no-submit, not exact for a few frames; off by default) and [D3D] EarlyShaders=3
   // (SSAO water skip + hot-air idle skip, both the stock picture; small, so one switch; on by default since the small
   // exact levers round). Live like the other engine parts.
-  field(gpuFold,'engineWaterSkip','<span class="tag">EXPERIMENTAL</span> Skip hidden water',['Skips rendering water when it is out of view.', 'Water may take a few frames to appear as it comes into view.'],'toggle',null,engine);
+  field(gpuFold,'engineWaterSkip','Skip hidden water',['Skips rendering water when it is out of view.', 'Water may take a few frames to appear as it comes into view.'],'toggle',null,engine);
   field(gpuFold,'engineFastShaderPaths','Faster terrain and shader paths','Speeds up DCS’s terrain and shader work, with the same image.','toggle',null,engine);
   // Faster distant trees covers the trees' flat shadows too ([D3D] BillboardVbSpread).
   field(gpuFold,'engineBillboardSpread','Faster distant trees','Draws distant trees and their shadows faster, with the same image.','toggle',null,engine);
