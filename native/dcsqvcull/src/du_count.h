@@ -231,7 +231,7 @@ void OnCollect() {
   g_renderTid = GetCurrentThreadId();
   g_winId.fetch_add(1);
   g_c.windows++;
-  if (void* mgr = allocslab::g_mgr.load())
+  if (void* mgr = allocslab::g_mgr.load(); mgr && allocslab::LayoutIsAnalysed())  // the fixed Page layout only
     ScanAtOpen(mgr);
   else
     g_c.noMgr++;

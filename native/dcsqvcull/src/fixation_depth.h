@@ -1862,6 +1862,9 @@ using DrawIdxInstFn = void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*, UINT, UINT,
 using DrawAutoFn = void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*);
 using DrawIndFn = void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*, ID3D11Buffer*, UINT);
 void* volatile g_dOrig[fdexport::kDkCount] = {};
+// Update-robust F3: the colour pass's identity draws call DCS's Draw past our hook (never through it).
+static const bool g_cpDrawOrigWired =
+    (cpass::g_drawOrig = []() { return reinterpret_cast<cpass::DrawFn>(g_dOrig[fdexport::kDkDraw]); }, true);
 int g_dSlot[fdexport::kDkCount] = {-1, -1, -1, -1, -1, -1, -1};
 bool g_drawArmed = false;  // the draw entries are ours in this arm
 void* DrawHookOf(int k);

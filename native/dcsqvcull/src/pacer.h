@@ -19,13 +19,12 @@
 
 namespace pacer {
 
-// The site per analysed Visualizer.dll build (DCS 2.9.30; 2.9.31: R147, the same loop bytes at .text +0x2c790; 2.9.32); the
-// first one whose surrounding bytes match is used.
-constexpr uint32_t kSiteRvas[] = {0x8de5e, 0xba5ee, 0xba95e};  // 2.9.32: the same loop bytes
+// The site (0x8de5e on DCS 2.9.30, 0xba5ee on 2.9.31, 0xba95e on 2.9.32 / 2.9.33) is found by content, never by the PE
+// stamp (update-robust S2, lever "low-power pacer", resolve/manifest_gen.h): the loop's function by its head and
+// masked hash (every byte of it but the 8 at the site, so an earlier payload's patch there still verifies), the site
+// by the exact bytes around it inside that function, unique. The 8 bytes are written only through the resolver's
+// grant over them, and only when they are the four PAUSEs (or this file's own earlier patch).
 const uint8_t kPauses[8] = {0xF3, 0x90, 0xF3, 0x90, 0xF3, 0x90, 0xF3, 0x90};
-// Bytes around the site that must match this Visualizer.dll build.
-const uint8_t kBefore[8] = {0x0F, 0xB6, 0x46, 0x0C, 0x90, 0x84, 0xC0, 0x75};  // at site - 9
-const uint8_t kAfter[5] = {0x48, 0x8D, 0x4C, 0x24, 0x70};                     // at site + 8
 
 struct CodePage {
   uint8_t pauseStub[16];
@@ -116,9 +115,17 @@ DWORD FindMainThread() {
   return found;
 }
 
+// The resolver's grant over the 8 site bytes on the Visualizer image at `base` (empty when refused: *why is the
+// resolver's one line, already logged once).
+resolve::Grant SiteGrant(const uint8_t* base, std::string* why) {
+  return visxr::LeverGrant(base, resolve::gen::kLeverLowPowerPacer, resolve::gen::VIS_pacerLoopSite, 0, 8, why);
+}
+
 // Writes `bytes` over the 8-byte site with the Main thread suspended and its
-// instruction pointer outside the site.
-bool PatchSite(uint8_t* site, const uint8_t* bytes) {
+// instruction pointer outside the site. Only inside the site's grant.
+bool PatchSite(const resolve::Grant& grant, const uint8_t* bytes) {
+  uint8_t* site = grant.data();
+  if (!grant.Covers(site, 8) || !resolve::ledger::Check(site, 8)) return false;
   DWORD tid = FindMainThread();
   if (!tid) return false;
   HANDLE h = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT, FALSE, tid);
@@ -159,21 +166,14 @@ bool Install(double tscHz, int timeoutUs) {
     Log("pacer: CPU has no MONITORX/MWAITX; skipped");
     return false;
   }
-  uint8_t* site = nullptr;
-  uint32_t siteRva = 0;
+  std::string why;
+  const resolve::Grant grant = SiteGrant(base, &why);
+  if (!grant.ok()) return false;  // the resolver's one line said why
+  uint8_t* site = grant.data();
+  const uint32_t siteRva = static_cast<uint32_t>(site - base);
   uint8_t cur[8];
-  for (uint32_t rva : kSiteRvas) {
-    uint8_t* s = base + rva;
-    uint8_t before[8], after[5];
-    if (allocslab::ReadBytes(s, cur, 8) && allocslab::ReadBytes(s - 9, before, 8) && allocslab::ReadBytes(s + 8, after, 5) &&
-        memcmp(before, kBefore, 8) == 0 && memcmp(after, kAfter, 5) == 0) {
-      site = s;
-      siteRva = rva;
-      break;
-    }
-  }
-  if (!site) {
-    Log("pacer: Visualizer.dll does not match this build; skipped");
+  if (!allocslab::ReadBytes(site, cur, 8)) {
+    Log("pacer: Visualizer+0x%x not readable; skipped", siteRva);
     return false;
   }
   g_timeoutTicks = static_cast<uint32_t>(std::min(1e9, tscHz * std::max(2, timeoutUs) / 1e6));
@@ -219,7 +219,8 @@ bool Install(double tscHz, int timeoutUs) {
     uint8_t patch[8] = {0xFF, 0x15, 0, 0, 0, 0, 0x66, 0x90};  // call [rip+rel]; nop
     int32_t rel = static_cast<int32_t>(reinterpret_cast<uint8_t*>(g_slot) - (site + 6));
     memcpy(patch + 2, &rel, 4);
-    if (!PatchSite(site, patch)) {
+    resolve::ledger::Register(grant);
+    if (!PatchSite(grant, patch)) {
       Log("pacer: could not patch the pacer loop safely; skipped");
       return false;
     }

@@ -4185,13 +4185,10 @@ inline bool SceneRenderableBytesMatch(uint8_t (&copy)[kSceneRenderableEnd - kSce
   prefix = 0xF0;
   return shadowtex::Fnv(copy, sizeof(copy)) == range.hash32;
 }
-inline bool SceneRenderableIs(uint8_t* ng) {
-  if (!ng) return false;
-  const auto range = SceneRenderableRange(ng);
-  uint8_t copy[kSceneRenderableEnd - kSceneRenderable];
-  return range.end32 - range.begin32 == sizeof(copy) &&
-         allocslab::ReadBytes(ng + range.begin32, copy, sizeof(copy)) && SceneRenderableBytesMatch(copy, range);
-}
+// SceneRenderable vt[1] by content (update-robust S1, ng_build.h): its vtable by RTTI, the function by its extent and
+// masked hash wherever this build has it, the counter add's prefix extracted (F0, or 3E once PlainTriangleCounter
+// applied). SceneRenderableBytesMatch above stays the byte-level statement of the same rule on the analysed image.
+inline bool SceneRenderableIs(uint8_t* ng) { return ng && ngb::Ready(ng, resolve::gen::kLeverGbCount); }
 constexpr uint32_t kModelDraw = 0x16140;  // ModelMaterialMT vt[4]
 constexpr uint32_t kSelCode = 0x15fd1, kSelCodeEnd = 0x16134;  // 0x15e20's selection + its jump table
 constexpr uint64_t kSelCodeHash = 0x1675bab468ed1984ull;
@@ -4680,22 +4677,42 @@ std::wstring FindShaderRoot(HMODULE ng) {
   return a == INVALID_FILE_ATTRIBUTES ? std::wstring() : s;
 }
 
-// Returns nullptr when the binaries are the analysed build (or another build
-// with the same code, see reloc.h). Sets g_at.
+// Returns nullptr when NGModel and dx11backend have the code this part relies on (by content, any build). Sets g_at.
 const char* VerifyBuild(uint8_t* ng, uint8_t* dx) {
   Addrs& a = g_at;
-  a.model = reloc::Rva(hooksig::NG_ModelMaterialMT_vtbl, kModelMatVtbl);
-  a.shader = reloc::Rva(hooksig::DX_DX11Shader_vtbl, kShaderVtbl);
-  a.effect = reloc::Rva(hooksig::DX_CEffect_vtbl, kEffectVtbl);
-  a.effectGetDevice = reloc::Rva(hooksig::DX_CEffect_GetDevice, kEffectGetDevice);
-  a.shaderVar = reloc::Rva(hooksig::DX_SShaderGlobalVariable_vtbl, kShaderVarVtbl);
-  a.getVertexShader = reloc::Rva(hooksig::DX_SShaderGlobalVariable_GetVertexShader, kGetVertexShader);
-  a.tech = reloc::Rva(hooksig::DX_STechnique_vtbl, kTechVtbl);
-  a.pass = reloc::Rva(hooksig::DX_SPassBlock_vtbl, kPassVtbl);
-  if (!a.model || !allocslab::RttiIs(ng, reinterpret_cast<void**>(ng + a.model), ".?AVModelMaterialMT@model@@"))
-    return "shadow inst: NGModel ModelMaterialMT does not match this build; skipped";
-  if (!a.shader || !a.effect || !a.effectGetDevice || !a.shaderVar || !a.getVertexShader || !a.tech || !a.pass)
-    return "shadow inst: dx11backend DX11Shader/effects code does not match this build; skipped";
+  // NGModel by content (ng_build.h, update-robust S1): ModelMaterialMT's vtable by its RTTI class, unique.
+  std::string why;
+  a.model = ngb::Ready(ng, resolve::gen::kLeverShadowInstNg, &why) ? ngb::DepRva(ng, resolve::gen::NG_matVtbl) : 0;
+  // dx11backend by content too (update-robust wave 2: "shadow instancing (dx11backend)"): the five classes by RTTI,
+  // GetDevice / GetVertexShader at their slots (masked hash, or exact bytes when they have no .pdata), DX11Shader's
+  // constructor and key / macro builders (the code re-implemented here) by their masked hashes.
+  namespace rg = resolve::gen;
+  std::string dxWhy;
+  const char* leafBad = nullptr;
+  const bool dxReady = resolve::payload::Ready(rg::kLeverShadowInstDx, &dxWhy);  // takes Mu() itself
+  if (dxReady) {
+    std::lock_guard<std::mutex> lock(resolve::payload::Mu());
+    leafBad = resolve::LeavesOk(resolve::payload::Get(), dx, rg::kLeverShadowInstDx);
+  }
+  auto rva = [&](uint16_t dep) { return dxReady && !leafBad ? resolve::payload::Rva(dep) : 0u; };
+  a.shader = rva(rg::DX_shaderVtbl);
+  a.effect = rva(rg::DX_effectVtbl);
+  a.effectGetDevice = rva(rg::DX_effectGetDevice);
+  a.shaderVar = rva(rg::DX_shaderVarVtbl);
+  a.getVertexShader = rva(rg::DX_getVertexShader);
+  a.tech = rva(rg::DX_techVtbl);
+  a.pass = rva(rg::DX_passVtbl);
+  if (!a.model || !allocslab::RttiIs(ng, reinterpret_cast<void**>(ng + a.model), ".?AVModelMaterialMT@model@@")) {
+    thread_local std::string line;
+    line = "shadow inst: NGModel ModelMaterialMT does not match this build (" + why + "); skipped";
+    return line.c_str();
+  }
+  if (!a.shader || !a.effect || !a.effectGetDevice || !a.shaderVar || !a.getVertexShader || !a.tech || !a.pass) {
+    thread_local std::string line;
+    line = "shadow inst: dx11backend DX11Shader/effects code does not match this build (" +
+           (leafBad ? std::string(leafBad) + " differs" : dxWhy) + "); skipped";
+    return line.c_str();
+  }
   auto** effectVt = reinterpret_cast<void**>(dx + a.effect);
   auto** varVt = reinterpret_cast<void**>(dx + a.shaderVar);
   if (!allocslab::RttiIs(dx, reinterpret_cast<void**>(dx + a.shader), ".?AVDX11Shader@RenderAPI@@") ||
@@ -4704,12 +4721,7 @@ const char* VerifyBuild(uint8_t* ng, uint8_t* dx) {
       !allocslab::RttiIs(dx, reinterpret_cast<void**>(dx + a.tech), ".?AUSTechnique@D3DX11Effects@@") ||
       !allocslab::RttiIs(dx, reinterpret_cast<void**>(dx + a.pass), ".?AUSPassBlock@D3DX11Effects@@") ||
       reinterpret_cast<uint8_t*>(effectVt[4]) != dx + a.effectGetDevice ||
-      reinterpret_cast<uint8_t*>(varVt[32]) != dx + a.getVertexShader ||
-      !reloc::CodeIs(hooksig::DX_CEffect_GetDevice, dx, kEffectGetDevice, kEffectGetDeviceEnd, kEffectGetDeviceHash) ||
-      !reloc::CodeIs(hooksig::DX_SShaderGlobalVariable_GetVertexShader, dx, kGetVertexShader, kGetVertexShaderEnd, kGetVertexShaderHash) ||
-      !reloc::CodeIs(hooksig::DX_DX11Shader_ctor_fieldStores, dx, kCtorFields, kCtorFieldsEnd, kCtorFieldsHash) ||
-      !reloc::CodeIs(hooksig::DX_DX11Shader_keyBuilder, dx, kKeyBuilder, kKeyBuilderEnd, kKeyBuilderHash) ||
-      !reloc::CodeIs(hooksig::DX_DX11Shader_macroBuilder, dx, kMacroBuilder, kMacroBuilderEnd, kMacroBuilderHash))
+      reinterpret_cast<uint8_t*>(varVt[32]) != dx + a.getVertexShader)
     return "shadow inst: dx11backend DX11Shader/effects code does not match this build; skipped";
   return nullptr;
 }
@@ -4732,6 +4744,9 @@ bool Install() {
     Log("%s", why);
     return false;
   }
+  // The material layout the texture readers below use (ReadTexCountDrawRaw: TexN / Tex), from this NGModel.dll's own
+  // drawShadow (update-robust F2: never the default of whichever part asked first).
+  ngb::Use(ng);
   g_root = FindShaderRoot(reinterpret_cast<HMODULE>(ng));
   if (g_root.empty()) {
     Log("shadow inst: Bazar\\shaders\\model\\common\\uniforms.hlsl not found next to bin\\; skipped");
@@ -4812,13 +4827,21 @@ bool Install() {
 
 // The selection mirror's checks that failed (bits), and their names for the log (regress-07: the line said only
 // "differs", not which part).
-enum : uint32_t { kSelSlot = 1, kSelSceneRenderable = 2, kSelCodeBits = 4, kSelDrawDispatch = 8, kSelDrawTable = 16 };
+enum : uint32_t {
+  kSelSlot = 1,
+  kSelSceneRenderable = 2,
+  kSelCodeBits = 4,
+  kSelDrawDispatch = 8,
+  kSelDrawTable = 16,
+  kSelFlir = 32
+};
 std::string SelFailText(uint32_t failed) {
-  static const char* const kNames[5] = {
+  static const char* const kNames[6] = {
       "ModelMaterialMT vtable slot 4 is not the analysed draw (another hook or another build)",
-      "SceneRenderable code hash", "selection code hash", "draw dispatch code hash", "draw table hash"};
+      "SceneRenderable code hash", "selection code hash", "draw dispatch code hash", "draw table hash",
+      "FLIR threshold (draw's RIP operand)"};
   std::string s;
-  for (int i = 0; i < 5; ++i)
+  for (int i = 0; i < 6; ++i)
     if (failed & (1u << i)) {
       if (!s.empty()) s += ", ";
       s += kNames[i];
@@ -4833,6 +4856,7 @@ inline uint32_t SelectionFailures(uint8_t* ng, void** matVt) {
   if (!ngb::CodeIs(ng, kSelCode, kSelCodeEnd, kSelCodeHash)) selFailed |= kSelCodeBits;
   if (!ngb::CodeIs(ng, kDrawDispatch, kDrawDispatchEnd, kDrawDispatchHash)) selFailed |= kSelDrawDispatch;
   if (!ngb::CodeIs(ng, kDrawTable, kDrawTableEnd, kDrawTableHash)) selFailed |= kSelDrawTable;
+  if (!ngb::At(ng, kFlirThreshold)) selFailed |= kSelFlir;  // the constant draw compares, by its verified operand
   return selFailed;
 }
 
@@ -4849,7 +4873,7 @@ bool InstallGb() {
   auto** matVt = reinterpret_cast<void**>(g_ng + g_at.model);
   const uint32_t selFailed = SelectionFailures(g_ng, matVt);
   g_selOk = selFailed == 0;
-  if (g_selOk) memcpy(&g_flirThreshold, g_ng + kFlirThreshold, 4);
+  if (g_selOk) memcpy(&g_flirThreshold, g_ng + ngb::At(g_ng, kFlirThreshold), 4);
   if (!g_selOk)
     Log("gbuffer inst: ModelMaterialMT::draw selection code differs from the analysed build (failed: %s); no "
         "selection log",

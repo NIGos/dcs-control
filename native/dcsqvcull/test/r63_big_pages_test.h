@@ -60,6 +60,9 @@ void Run() {
     return;
   }
   alignas(16) static uint8_t insn[5] = {0xB8, 0x00, 0xFE, 0x00, 0x00};
+  // The write grant the resolver gives the real instruction (big_pages.h InsnIn), here for the stand-in.
+  const resolve::Grant grant0 = g_grant;
+  g_grant = resolve::GrantMaker::Make(insn, sizeof(insn), "r63 stand-in page-size instruction");
 
   // Payload A: big pages on, small pages retired.
   {
@@ -145,6 +148,7 @@ void Run() {
 
   sh->count = 0;
   g_insn = insn0;
+  g_grant = grant0;
   g_wanted = want0;
   g_applied = applied0;
   g_undoDone = undo0;

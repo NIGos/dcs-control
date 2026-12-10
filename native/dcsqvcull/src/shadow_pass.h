@@ -6,6 +6,8 @@
 // ed::vector<ISceneRenderable*>. We measure time per cascade and how often
 // consecutive casters switch model (renderable vtable + [r+0x10]), versus the
 // minimum if they were grouped. Depth-only output does not depend on order.
+// Update-robust wave 2: found by content on any build (ResolveIn below; the RVAs above are the analysed build's),
+// vt[19] written only through the resolver's grant.
 // Included once from main.cpp after the globals it uses (Log, g_qpcToUs).
 #pragma once
 
@@ -26,16 +28,20 @@ struct Stat {
 std::mutex g_mutex;
 Stat g_stat;
 
+// The pass's resources (thunk `lea rdx, [rcx+RES]`) and the context's caster vectors (the body's [[ctx]+VECTORS]),
+// learnt from GraphicsCore's code at Install (update-robust wave 2); the analysed values until then.
+uint32_t g_resOff = 0x48, g_vectorsOff = 0x438;
+
 // Returns the caster vector {begin, end, cap} or nullptr. SEH guarded.
 void** CasterVector(void* pass, void* ctx) {
   __try {
-    auto res = static_cast<uint8_t*>(pass) + 0x48;
+    auto res = static_cast<uint8_t*>(pass) + g_resOff;
     auto node = *reinterpret_cast<uint8_t**>(res + 0x10);
     if (!node) return nullptr;
     int16_t idx = *reinterpret_cast<int16_t*>(node + 0x38);
     if (idx == -1) return nullptr;
     auto ctx0 = *reinterpret_cast<uint8_t**>(ctx);
-    auto base = *reinterpret_cast<uint8_t**>(ctx0 + 0x438);
+    auto base = *reinterpret_cast<uint8_t**>(ctx0 + g_vectorsOff);
     if (!base) return nullptr;
     return reinterpret_cast<void**>(base + idx * 24);
   } __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -120,20 +126,59 @@ void __fastcall Hook(void* pass, void* ctx) {
   g_stat.us += local.us;
 }
 
+struct Resolved {
+  uint32_t vt = 0, thunk = 0, res = 0, vectors = 0;
+  resolve::Grant slot;  // vt[19]
+};
+
+// GraphicsCore image `gc` through Engine `e` (update-robust wave 2: resolve/manifest_gen.h kLeverCascadeShadowExec):
+// the pass vtable by its RTTI class, the body by its masked hash, vt[19] one of the verified thunks reaching it, the
+// resources and caster-vector offsets learnt from their instructions. nullptr, or the refusal.
+const char* ResolveIn(resolve::Engine& e, const uint8_t* gc, Resolved* r) {
+  namespace rg = resolve::gen;
+  static thread_local std::string line;
+  e.ResolveModule(rg::kGraphicsCore, gc);
+  const resolve::Engine::Decision d = e.Lever(rg::kLeverCascadeShadowExec);
+  if (!d.ready) {
+    line = "shadow pass: " + d.line;
+    return line.c_str();
+  }
+  r->vt = e.Dep(rg::GC_cspVtbl).rva;
+  auto** vt = reinterpret_cast<void**>(const_cast<uint8_t*>(gc) + r->vt);
+  void* target = resolve::g_slotRead ? resolve::g_slotRead(&vt[kExecSlot]) : vt[kExecSlot];
+  const uint32_t t = resolve::pe::PtrToRva(gc, reinterpret_cast<uint64_t>(target));
+  bool atThunk = false;
+  for (uint32_t s : e.Dep(rg::GC_cspThunk).sites) atThunk = atThunk || (t && s == t);
+  if (!atThunk) return "shadow pass: the cascade pass vt[19] is not a verified thunk to its execute body";
+  const int64_t res = e.Dep(rg::GC_cspResources).value, vec = e.Dep(rg::GC_cspVectors).value;
+  if (res < 0 || res >= 0x1000 || vec < 0 || vec >= 0x10000) return "shadow pass: a learnt offset is out of range";
+  r->thunk = t;
+  r->res = static_cast<uint32_t>(res);
+  r->vectors = static_cast<uint32_t>(vec);
+  r->slot = e.GrantFor(rg::GC_cspVtbl, kExecSlot * sizeof(void*), sizeof(void*));
+  if (!r->slot.ok()) return "shadow pass: no write grant for vt[19]";
+  return nullptr;
+}
+
 void Install() {
   if (g_orig) return;
   HMODULE gc = GetModuleHandleW(L"GraphicsCore.dll");
   if (!gc) return;
   auto base = reinterpret_cast<uint8_t*>(gc);
-  // Recorded RVAs, or where reloc.h re-found them in another build (0: not found).
-  const uint32_t vtRva = reloc::Rva(hooksig::GC_CascadeShadowPass_vtbl, kVtableRva);
-  const uint32_t thunkRva = reloc::Rva(hooksig::GC_CascadeShadowPass_execute, kThunkRva);
-  auto vtbl = reinterpret_cast<void**>(base + vtRva);
-  if (!vtRva || !thunkRva || SlotOriginal(&vtbl[kExecSlot]) != base + thunkRva) {
-    Log("shadow pass: vtable does not match this GraphicsCore.dll build; skipped");
+  Resolved r;
+  const char* why = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(resolve::payload::Mu());
+    why = ResolveIn(resolve::payload::Get(), base, &r);
+  }
+  if (why) {
+    Log("%s; skipped", why);
     return;
   }
-  if (!HookSlot(&vtbl[kExecSlot], reinterpret_cast<void*>(&Hook), reinterpret_cast<void**>(&g_orig))) return;
+  g_resOff = r.res;
+  g_vectorsOff = r.vectors;
+  resolve::ledger::Register(r.slot);
+  if (!resolve::ledger::HookSlot(r.slot, reinterpret_cast<void*>(&Hook), reinterpret_cast<void**>(&g_orig))) return;
   Log("shadow pass: hooked cascade execute");
 }
 

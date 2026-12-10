@@ -1088,8 +1088,11 @@ void Measure(int ms, std::atomic<uint64_t>& frames, double tscHz) {
     return;
   }
   auto* ng = reinterpret_cast<uint8_t*>(GetModuleHandleW(L"NGModel.dll"));
-  const uint32_t smrRva = reloc::Rva(hooksig::NG_ShadowMapRenderable_vtbl, instcount::kVtableRva);
-  const uint32_t matRva = reloc::Rva(hooksig::NG_ModelMaterialMT_vtbl, 0x592f0);
+  // The two classes by content (update-robust wave 2: ShadowMapRenderable and ModelMaterialMT by RTTI, unique).
+  std::string why;
+  const bool ready = ng && ngb::Ready(ng, resolve::gen::kLeverShadowBatchNg, &why);
+  const uint32_t smrRva = ready ? ngb::DepRva(ng, resolve::gen::NG_smrVtbl) : 0;
+  const uint32_t matRva = ready ? ngb::DepRva(ng, resolve::gen::NG_matVtbl) : 0;
   if (!ng || !smrRva || !matRva) {
     Log("  shadow rec counter: NGModel.dll not loaded or its classes not found; skipped");
     return;

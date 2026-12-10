@@ -634,7 +634,24 @@ void main(uint3 id : SV_DispatchThreadID) {
 // ---------------------------------------------------------------------------
 // Compilation (any thread; d3dcompiler_47 from System32 as fixation_depth.h)
 // ---------------------------------------------------------------------------
+// Update-robust F3: the identity check's vertex shader (a full-screen triangle with the tone map's VSO layout).
+inline const char kIdVsHlsl[] = R"(
+struct VSO {
+  noperspective float4 pos : SV_POSITION0;
+  noperspective float4 projPos : TEXCOORD0;
+  noperspective float3 worldPos : TEXCOORD1;
+};
+VSO main(uint id : SV_VertexID) {
+  float2 t = float2((id << 1) & 2, id & 2);
+  VSO o;
+  o.pos = float4(t * float2(2, -2) + float2(-1, 1), 0, 1);
+  o.projPos = o.pos;
+  o.worldPos = 0;
+  return o;
+}
+)";
 struct Blobs {
+  std::vector<uint8_t> idVs;        // F3: the identity check's VS
   std::vector<uint8_t> psFx, prep;  // R51: the tone map with the VrFx block; the DoF prep CS
   std::vector<uint8_t> psFxStock;   // R57: psFx with vrfx::StockCb's values as constants (Mode 0 + effects)
   std::vector<uint8_t> ps, meterPeri, meterFocus, adapt;
@@ -703,6 +720,7 @@ inline bool CompileAll(Blobs& b, std::string& err, UINT halfAlloc = 0) {
     b.halfAlloc = halfAlloc;
   }
   return CompileOne(compile, kPsHlsl, "ps_5_0", nullptr, b.ps, err) &&
+         CompileOne(compile, kIdVsHlsl, "vs_5_0", nullptr, b.idVs, err) &&
          CompileOne(compile, kMeterHlsl, "cs_5_0", peri, b.meterPeri, err) &&
          CompileOne(compile, kMeterHlsl, "cs_5_0", foc, b.meterFocus, err) &&
          CompileOne(compile, kAdaptHlsl, "cs_5_0", nullptr, b.adapt, err) &&
@@ -761,6 +779,66 @@ struct QSet {
   bool open = false, issued = false;
 };
 struct Objects {
+  // Update-robust F3: the identity check (DCS's tone-map PS against our stock replica `ps` on a synthetic HDR image).
+  static constexpr UINT kIdSize = 64;
+  ID3D11VertexShader* idVs = nullptr;
+  ID3D11RasterizerState* idRs = nullptr;
+  ID3D11Texture2D* idTex = nullptr;
+  ID3D11ShaderResourceView* idSrv = nullptr;
+  ID3D11Texture2D* idRt[2] = {};
+  ID3D11RenderTargetView* idRtv[2] = {};
+  ID3D11Texture2D* idStage[2] = {};
+  bool idReady = false;
+  bool CreateIdentity(ID3D11Device* d, const Blobs& b) {
+    if (b.idVs.empty() || FAILED(d->CreateVertexShader(b.idVs.data(), b.idVs.size(), nullptr, &idVs))) return false;
+    D3D11_RASTERIZER_DESC rd{};
+    rd.FillMode = D3D11_FILL_SOLID, rd.CullMode = D3D11_CULL_NONE, rd.DepthClipEnable = TRUE;
+    if (FAILED(d->CreateRasterizerState(&rd, &idRs))) return false;
+    // The synthetic HDR image: luminance 1e-3 .. 1e3 (log) along x, hue and saturation along y, alpha 1.
+    std::vector<uint16_t> px(static_cast<size_t>(kIdSize) * kIdSize * 4);
+    auto half = [](float f) {
+      uint32_t u;
+      memcpy(&u, &f, 4);
+      const uint32_t sign = (u >> 16) & 0x8000u;
+      int e = static_cast<int>((u >> 23) & 0xff) - 127 + 15;
+      uint32_t m = u & 0x7fffffu;
+      if (e <= 0) return static_cast<uint16_t>(sign);
+      if (e >= 31) return static_cast<uint16_t>(sign | 0x7bffu);
+      return static_cast<uint16_t>(sign | (static_cast<uint32_t>(e) << 10) | (m >> 13));
+    };
+    for (UINT y = 0; y < kIdSize; ++y)
+      for (UINT x = 0; x < kIdSize; ++x) {
+        const float l = powf(10.0f, -3.0f + 6.0f * x / (kIdSize - 1));
+        const float t = static_cast<float>(y) / (kIdSize - 1);
+        const float rgb[3] = {l * (0.25f + 1.5f * t), l * (1.0f - 0.5f * t), l * (0.5f + 0.75f * (1.0f - t))};
+        uint16_t* pq = &px[(static_cast<size_t>(y) * kIdSize + x) * 4];
+        for (int k = 0; k < 3; ++k) pq[k] = half(rgb[k]);
+        pq[3] = half(1.0f);
+      }
+    D3D11_TEXTURE2D_DESC td{};
+    td.Width = td.Height = kIdSize, td.MipLevels = 1, td.ArraySize = 1, td.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+    td.SampleDesc.Count = 1, td.Usage = D3D11_USAGE_IMMUTABLE, td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    D3D11_SUBRESOURCE_DATA sd{px.data(), kIdSize * 8, 0};
+    if (FAILED(d->CreateTexture2D(&td, &sd, &idTex)) || FAILED(d->CreateShaderResourceView(idTex, nullptr, &idSrv)))
+      return false;
+    td.Format = DXGI_FORMAT_R32G32B32A32_FLOAT, td.Usage = D3D11_USAGE_DEFAULT, td.BindFlags = D3D11_BIND_RENDER_TARGET;
+    D3D11_TEXTURE2D_DESC sd2 = td;
+    sd2.Usage = D3D11_USAGE_STAGING, sd2.BindFlags = 0, sd2.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    for (int k = 0; k < 2; ++k)
+      if (FAILED(d->CreateTexture2D(&td, nullptr, &idRt[k])) || FAILED(d->CreateRenderTargetView(idRt[k], nullptr, &idRtv[k])) ||
+          FAILED(d->CreateTexture2D(&sd2, nullptr, &idStage[k])))
+        return false;
+    return true;
+  }
+  void ReleaseIdentity() {
+    auto rel = [](auto*& p) {
+      if (p) p->Release();
+      p = nullptr;
+    };
+    rel(idVs), rel(idRs), rel(idSrv), rel(idTex);
+    for (int k = 0; k < 2; ++k) rel(idRtv[k]), rel(idRt[k]), rel(idStage[k]);
+    idReady = false;
+  }
   ID3D11Device* dev = nullptr;
   ID3D11PixelShader* ps = nullptr;
   ID3D11ComputeShader* meter[2] = {};
@@ -898,6 +976,8 @@ struct Objects {
       return false;
     };
     if (FAILED(d->CreatePixelShader(b.ps.data(), b.ps.size(), nullptr, &ps))) return fail("pixel shader");
+    idReady = CreateIdentity(d, b);  // F3: without it Mode 0 never replaces DCS's tone map (the identity is unproven)
+    if (!idReady) ReleaseIdentity();
     if (FAILED(d->CreateComputeShader(b.meterPeri.data(), b.meterPeri.size(), nullptr, &meter[0])) ||
         FAILED(d->CreateComputeShader(b.meterFocus.data(), b.meterFocus.size(), nullptr, &meter[1])) ||
         FAILED(d->CreateComputeShader(b.adapt.data(), b.adapt.size(), nullptr, &adapt)))
@@ -1001,6 +1081,7 @@ struct Objects {
       if (p) p->Release();
       p = nullptr;
     };
+    ReleaseIdentity();
     rel(ps), rel(meter[0]), rel(meter[1]), rel(adapt), rel(cb), rel(stateSrv), rel(stateUav), rel(state);
     rel(stStage[0]), rel(stStage[1]), rel(rsStage[0]), rel(rsStage[1]);
     ReleaseFxTargets();
@@ -2061,6 +2142,233 @@ inline void FxNoteProj(ID3D11DeviceContext* c, int v, ID3D11Buffer* perView, UIN
   g_fxProjSeen[v] = true;
 }
 
+// ---------------------------------------------------------------------------
+// Update-robust F3: Mode 0 replaces DCS's tone-map pixel shader with our stock replica (ps / psFx / psFxStock / psSym,
+// all the same tone map with the effects or the HUD export added) only for a DCS shader object whose output was
+// proven equal to the replica's. At the first Mode 0 draw of each DCS shader object both are drawn on DCS's own
+// bound state (constants b0 / b8, t1 / t2, samplers) with t0 replaced by a synthetic HDR image (1e-3 .. 1e3, a hue
+// sweep) into two private 64 x 64 float targets, read back without waiting; until the verdict, and for ever after a
+// mismatch, DCS draws its own tone map (no effects, no HUD export in Mode 0). An ED change to the tone map can no
+// longer be replaced silently by a replica of the old one.
+// ---------------------------------------------------------------------------
+using DrawFn = void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*, UINT, UINT);
+inline DrawFn (*g_drawOrig)() = nullptr;  // the draw hook's original Draw (fixation_depth.h); null: c->Draw (tests)
+enum IdState : int { kIdNone = 0, kIdIssued, kIdSame, kIdDiffers };
+struct IdEntry {
+  ID3D11PixelShader* ps = nullptr;  // held: the pointer cannot be reused while its verdict stands
+  int state = kIdNone;
+  uint32_t frame = 0;
+};
+constexpr int kIdEntries = 8;
+inline IdEntry g_id[kIdEntries];
+inline std::atomic<uint64_t> g_idSame{0}, g_idDiffers{0}, g_idPendingDraws{0};
+inline float g_idMaxDiff = 0;  // the last mismatch's largest difference (tests, log)
+// Tests only: the rigs whose stand-in "DCS shader" is not a tone map (the colour tests' magenta) take the swap as
+// before; test/resolve_test.h runs the check itself with this false. Never set in the payload.
+inline bool g_idAssumeForTests = false;
+inline void IdReset() {  // render thread / tests (objects released)
+  for (IdEntry& e : g_id) {
+    if (e.ps) e.ps->Release();
+    e = IdEntry{};
+  }
+}
+// Both targets compared: every channel within 2e-3 + 2e-3 |a| and neither still holds its clear colour.
+inline bool IdCompare(const float* a, const float* b, size_t n, float* maxDiff) {
+  bool ok = true;
+  float worst = 0;
+  for (size_t i = 0; i < n; ++i) {
+    const float d = fabsf(a[i] - b[i]);
+    if (!(d <= 2e-3f + 2e-3f * fabsf(a[i]))) ok = false;  // NaN fails too
+    if (d > worst || d != d) worst = d != d ? 1e30f : d;
+  }
+  for (size_t p = 0; p + 4 <= n && ok; p += 4)
+    if ((a[p] == 1 && a[p + 1] == 0 && a[p + 2] == 1) || (b[p] == 0 && b[p + 1] == 1 && b[p + 2] == 1)) ok = false;
+  *maxDiff = worst;
+  return ok;
+}
+// The two draws (render thread, inside DCS's draw hook, DCS's tone-map state bound; v: the view's constants).
+inline void IdIssue(ID3D11DeviceContext* c, Objects* o, ID3D11PixelShader* dcsPs, ID3D11ClassInstance* const* inst,
+                    UINT instN, int v) {
+  // Save what the draws change.
+  ID3D11RenderTargetView* rtv[8] = {};
+  ID3D11DepthStencilView* dsv = nullptr;
+  c->OMGetRenderTargets(8, rtv, &dsv);
+  D3D11_VIEWPORT vp[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE];
+  UINT nvp = D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE;
+  c->RSGetViewports(&nvp, vp);
+  ID3D11RasterizerState* rs = nullptr;
+  c->RSGetState(&rs);
+  ID3D11BlendState* bs = nullptr;
+  float bf[4];
+  UINT sm = 0;
+  c->OMGetBlendState(&bs, bf, &sm);
+  ID3D11DepthStencilState* dss = nullptr;
+  UINT sref = 0;
+  c->OMGetDepthStencilState(&dss, &sref);
+  ID3D11VertexShader* vs = nullptr;
+  ID3D11ClassInstance* vsInst[8] = {};
+  UINT vsInstN = 8;
+  c->VSGetShader(&vs, vsInst, &vsInstN);
+  ID3D11GeometryShader* gs = nullptr;
+  c->GSGetShader(&gs, nullptr, nullptr);
+  ID3D11HullShader* hs = nullptr;
+  c->HSGetShader(&hs, nullptr, nullptr);
+  ID3D11DomainShader* ds = nullptr;
+  c->DSGetShader(&ds, nullptr, nullptr);
+  D3D11_PRIMITIVE_TOPOLOGY topo{};
+  c->IAGetPrimitiveTopology(&topo);
+  ID3D11InputLayout* il = nullptr;
+  c->IAGetInputLayout(&il);
+  ID3D11ShaderResourceView* t0 = nullptr;
+  c->PSGetShaderResources(0, 1, &t0);
+  ID3D11Buffer *b13 = nullptr, *b12 = nullptr;
+  c->PSGetConstantBuffers(kPsCbSlot, 1, &b13);
+  c->PSGetConstantBuffers(kPsViewSlot, 1, &b12);
+  ID3D11ShaderResourceView* t16 = nullptr;
+  c->PSGetShaderResources(kPsStateSlot, 1, &t16);
+  ID3D11ShaderResourceView* aux[kPsAuxN] = {};
+  c->PSGetShaderResources(kPsAuxSlot, kPsAuxN, aux);
+  ID3D11SamplerState* s15 = nullptr;
+  c->PSGetSamplers(kPsSamplerSlot, 1, &s15);
+  // The probe state.
+  const D3D11_VIEWPORT pvp{0, 0, static_cast<float>(Objects::kIdSize), static_cast<float>(Objects::kIdSize), 0, 1};
+  c->RSSetViewports(1, &pvp);
+  c->RSSetState(o->idRs);
+  c->OMSetBlendState(nullptr, nullptr, 0xffffffffu);
+  c->OMSetDepthStencilState(nullptr, 0);
+  c->VSSetShader(o->idVs, nullptr, 0);
+  c->GSSetShader(nullptr, nullptr, 0);
+  c->HSSetShader(nullptr, nullptr, 0);
+  c->DSSetShader(nullptr, nullptr, 0);
+  c->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+  c->IASetInputLayout(nullptr);
+  c->PSSetShaderResources(0, 1, &o->idSrv);
+  const DrawFn draw = g_drawOrig ? g_drawOrig() : nullptr;
+  auto drawIt = [&] {
+    if (draw) draw(c, 3, 0);
+    else c->Draw(3, 0);
+  };
+  const float clearA[4] = {1, 0, 1, 1}, clearB[4] = {0, 1, 1, 1};  // a draw that did not happen cannot pass
+  c->ClearRenderTargetView(o->idRtv[0], clearA);
+  c->ClearRenderTargetView(o->idRtv[1], clearB);
+  // A: DCS's shader on DCS's constants.
+  c->OMSetRenderTargets(1, &o->idRtv[0], nullptr);
+  c->PSSetShader(dcsPs, inst, instN);
+  drawIt();
+  // B: the replica with the stock constants (this frame's o->cb), bound as the swap binds it.
+  c->OMSetRenderTargets(1, &o->idRtv[1], nullptr);
+  c->PSSetShader(o->ps, nullptr, 0);
+  c->PSSetConstantBuffers(kPsCbSlot, 1, &o->cb);
+  c->PSSetShaderResources(kPsStateSlot, 1, &o->stateSrv);
+  c->PSSetConstantBuffers(kPsViewSlot, 1, &o->viewCb[v >= 0 && v <= 3 ? v : 4]);
+  {
+    const int e = v >= 0 && v <= 3 ? (v & 1) : 0;
+    ID3D11ShaderResourceView* a[kPsAuxN] = {o->texSrv[e][Objects::kTxG0], o->texSrv[e][Objects::kTxG1],
+                                            o->texSrv[e][Objects::kTxG2], o->texSrv[e][Objects::kTxStreak],
+                                            o->texSrv[e][Objects::kTxLow]};
+    c->PSSetShaderResources(kPsAuxSlot, kPsAuxN, a);
+    c->PSSetSamplers(kPsSamplerSlot, 1, &o->linClamp);
+  }
+  drawIt();
+  c->CopyResource(o->idStage[0], o->idRt[0]);
+  c->CopyResource(o->idStage[1], o->idRt[1]);
+  // Restore.
+  c->PSSetShader(dcsPs, inst, instN);
+  c->PSSetShaderResources(0, 1, &t0);
+  c->PSSetConstantBuffers(kPsCbSlot, 1, &b13);
+  c->PSSetConstantBuffers(kPsViewSlot, 1, &b12);
+  c->PSSetShaderResources(kPsStateSlot, 1, &t16);
+  c->PSSetShaderResources(kPsAuxSlot, kPsAuxN, aux);
+  c->PSSetSamplers(kPsSamplerSlot, 1, &s15);
+  c->IASetInputLayout(il);
+  c->IASetPrimitiveTopology(topo);
+  c->DSSetShader(ds, nullptr, 0);
+  c->HSSetShader(hs, nullptr, 0);
+  c->GSSetShader(gs, nullptr, 0);
+  c->VSSetShader(vs, vsInstN ? vsInst : nullptr, vsInstN);
+  c->OMSetDepthStencilState(dss, sref);
+  c->OMSetBlendState(bs, bf, sm);
+  c->RSSetState(rs);
+  c->RSSetViewports(nvp, vp);
+  c->OMSetRenderTargets(8, rtv, dsv);
+  auto rel = [](auto* p) {
+    if (p) p->Release();
+  };
+  for (auto* r : rtv) rel(r);
+  rel(dsv), rel(rs), rel(bs), rel(dss), rel(vs), rel(gs), rel(hs), rel(ds), rel(il), rel(t0), rel(b13), rel(b12);
+  rel(t16), rel(s15);
+  for (auto* a : aux) rel(a);
+  for (UINT k = 0; k < vsInstN; ++k) rel(vsInst[k]);
+}
+// The verdict for the bound DCS shader: kIdSame (the swap may run), kIdIssued (pending: DCS draws its own this time)
+// or kIdDiffers. Render thread, Mode 0 only.
+inline int IdVerdict(ID3D11DeviceContext* c, Objects* o, int v) {
+  if (g_idAssumeForTests) return kIdSame;
+  ID3D11PixelShader* ps = nullptr;
+  ID3D11ClassInstance* inst[8] = {};
+  UINT instN = 8;
+  c->PSGetShader(&ps, inst, &instN);
+  auto done = [&](int r) {
+    if (ps) ps->Release();
+    for (UINT k = 0; k < instN; ++k)
+      if (inst[k]) inst[k]->Release();
+    return r;
+  };
+  if (!ps || !o->idReady) return done(kIdDiffers);
+  IdEntry* e = nullptr;
+  for (IdEntry& x : g_id)
+    if (x.ps == ps) e = &x;
+  if (!e) {
+    for (IdEntry& x : g_id)
+      if (!x.ps) {
+        e = &x;
+        break;
+      }
+    if (!e) return done(kIdDiffers);  // more DCS tone-map shaders than entries: not proven
+    e->ps = ps;
+    ps->AddRef();
+    e->state = kIdIssued;
+    e->frame = g_rt.frame;
+    IdIssue(c, o, ps, inst, instN, v);
+    g_idPendingDraws++;
+    return done(kIdIssued);
+  }
+  if (e->state != kIdIssued) return done(e->state);
+  D3D11_MAPPED_SUBRESOURCE m[2]{};
+  if (FAILED(c->Map(o->idStage[0], 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &m[0]))) {
+    g_idPendingDraws++;
+    return done(kIdIssued);
+  }
+  if (FAILED(c->Map(o->idStage[1], 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &m[1]))) {
+    c->Unmap(o->idStage[0], 0);
+    g_idPendingDraws++;
+    return done(kIdIssued);
+  }
+  constexpr UINT n = Objects::kIdSize;
+  std::vector<float> a(n * n * 4), b(n * n * 4);
+  for (UINT y = 0; y < n; ++y) {
+    memcpy(&a[y * n * 4], static_cast<const uint8_t*>(m[0].pData) + y * m[0].RowPitch, n * 16);
+    memcpy(&b[y * n * 4], static_cast<const uint8_t*>(m[1].pData) + y * m[1].RowPitch, n * 16);
+  }
+  c->Unmap(o->idStage[1], 0);
+  c->Unmap(o->idStage[0], 0);
+  float diff = 0;
+  const bool same = IdCompare(a.data(), b.data(), a.size(), &diff);
+  e->state = same ? kIdSame : kIdDiffers;
+  if (same) {
+    g_idSame++;
+    if (g_log) g_log("colour: DCS's tone-map shader %p matches the stock replica (Mode 0 effects may replace it)", ps);
+  } else {
+    g_idDiffers++;
+    g_idMaxDiff = diff;
+    if (g_log)
+      g_log("colour: DCS's tone-map shader %p does not match the stock replica (largest difference %.4g); Mode 0 "
+            "effects and the HUD export stay off for it, DCS draws its own tone map",
+            ps, diff);
+  }
+  return done(e->state);
+}
+
 // Before DCS's tone-map draw of HMD view v (render thread, inside the draw hook). Returns 1: our shader is bound
 // (ToneDrawPost restores), 2: timing only, 0: nothing.
 inline int ToneDrawPre(ID3D11DeviceContext* c, int v) {
@@ -2230,6 +2538,11 @@ inline int ToneDrawPre(ID3D11DeviceContext* c, int v) {
       }
       if (glareRun) RunGlare(c, o, v, b.rtd.Width, b.rtd.Height, b.srv[0], b.srv[1], b.b0);
     });
+  }
+  // Update-robust F3: Mode 0 replaces DCS's tone map only with a replica proven equal to it (above).
+  if (mode == 0 && IdVerdict(c, o, v) != kIdSame) {
+    b.Release();
+    return timing ? 2 : 0;
   }
   // The swap: DCS's pixel shader, our b13 / t16 slots saved first.
   Rt& r = g_rt;
@@ -2576,6 +2889,7 @@ inline void Shutdown() {
   g_symPsReady = 0;  // R95
   g_obj.store(nullptr);
   for (int v = 0; v < 4; ++v) g_fxProjSeen[v] = false, g_fxView[v] = FxViewIn{};  // R51
+  IdReset();  // F3: the verdicts' references on DCS's shaders (the render-thread hooks are out)
   g_objStore.Release();
   g_objDev = nullptr;
   if (ID3D11Device* d = g_devSeen.exchange(nullptr)) d->Release();

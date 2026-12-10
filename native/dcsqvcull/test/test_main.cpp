@@ -459,7 +459,14 @@ struct NgBuildPin {
 #include "frame_start_test.h"
 #include "vram_count_test.h"
 #include "pass_flush_test.h"
-#include "dcs2933_test.h"  // DCS 2.9.33.31054: its stamps take the 2.9.32 layouts; unknown builds still refused
+#include "resolve_test.h"  // update-robust wave 0: the resolver's mutation suite, F2 / F3 / F5
+#include "robust_s1_test.h"  // update-robust S1: NGModel by content
+#include "robust_s2_test.h"  // update-robust S2: GPU pass timing, pass flush, view profile pacer, low-power pacer
+#include "robust_s45_test.h"  // update-robust wave 1 S4/S5: Scene sort sites, split filter, srv calls by content
+#include "dcs2933_test.h"  // DCS 2.9.33.31054: a stamp alone gives nothing; the installed modules resolve by content
+#include "robust_s3_test.h"  // update-robust S3: GraphicsCore by content (cascade cache, g-buffer pass, collections)
+#include "robust_w1b_test.h"  // update-robust wave 1 remainder: allocator, big pages, task-queue clock, dx levers
+#include "robust_w2_test.h"  // update-robust wave 2: cascade pass, triangle counter, partition weights, dx levers
 #include "fwd_rec_count_test.h"
 #include "fwd_split_test.h"
 #if DCSQV_DEV_SRVTRIM
@@ -653,6 +660,20 @@ int main() {
   g_mute = true;
   UseTempOutputDir();
   g_testGazeReader = 1;  // FixationDepth's cone runs as if the pupil shift layer published a gaze
+  cpass::g_idAssumeForTests = true;  // update-robust F3: the colour rigs' stand-in DCS shader is not a tone map
+  resolve::cache::g_disabled = true;  // update-robust: no resolver cache in the user's folder from the tests
+  if (getenv("QV_RESOLVE_ONLY")) {  // only the resolver's mutation suites (wave 0, streams S1-S5) and the safety fixes
+    d2933test::Run();
+    rstest::Run();
+    rs1test::Run();
+    rs2test::Run();
+    s3test::Run();
+    rs45test::Run();
+    rw1btest::Run();
+    rw2test::Run();
+    PrintSummary();
+    return g_fail ? 1 : 0;
+  }
   r90::NoteRingAtLoad();  // R115 (L2): the async log ring before any test (checked in r90::AsyncLog)
   StartTestLoad();
   subvar::Start();  // DCSQV_TEST_SUBMIT=1: the suite's [D3D] SubmitThread way
@@ -1413,7 +1434,9 @@ int main() {
     };
     allocslab::g_lock = &Fakes::Lock;
     allocslab::g_unlock = &Fakes::Unlock;
-    allocslab::g_scan = &Fakes::Scan;
+    allocslab::g_scan = [](void* m, uint32_t size, uint32_t count) {  // allocslab::ScanFn: the record's bytes
+      return reinterpret_cast<uint8_t*>(Fakes::Scan(m, size, count));
+    };
     allocslab::g_tramp = &Fakes::Alloc;
     allocslab::g_origReset = &Fakes::Reset;
     g_allocSlabBytes = 4096;
@@ -2406,8 +2429,15 @@ int main() {
   vptest::Run();
   // Frame-start bubble attribution and runnable threads (R22 E1, E3): classes, segments, snapshots, gate, live probes.
   fsttest::Run();
-  // DCS 2.9.33: the 2.9.32 layouts by stamp (NGModel also by drawShadow's bytes); unknown builds refused.
+  // DCS 2.9.33: a PE stamp alone gives no layout; the installed NGModel / GraphicsCore / Visualizer resolve by content.
   d2933test::Run();
+  rstest::Run();  // update-robust wave 0
+  rs1test::Run();  // update-robust S1: NGModel by content
+  rs2test::Run();  // update-robust S2 (Visualizer)
+  s3test::Run();  // update-robust S3: GraphicsCore mutation tests
+  rs45test::Run();  // update-robust wave 1 S4/S5 (Scene + dx11backend levers by content)
+  rw1btest::Run();  // update-robust wave 1 remainder (integration round)
+  rw2test::Run();  // update-robust wave 2 (the levers left on reloc.h)
   // VRAM census: format sizes, pinned-view rules, summary, device create hooks and refcounts.
   vctest::Run();
   // Pass flush: Flush decisions per mask bit, paired A/B statistics, Flush through the execute hook on a device.

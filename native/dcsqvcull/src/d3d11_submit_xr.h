@@ -143,7 +143,9 @@ inline void* TrueNext(void** slot, void* next) {
 // Hooks a dispatch entry: behind the wrapper when it owns the entry (*viaWrap = true), else in the slot through the
 // loader registry. orig: what the hook calls (from OriginalFor, checked by the caller); with the wrapper in place it
 // is taken again here, under the lock (the wrapper may have arrived since).
-inline bool HookXr(void** slot, void* hook, void** orig, bool* viaWrap, const char* who) {
+// write: the slot write when the wrapper does not own the entry (null: the loader registry's HookSlot).
+inline bool HookXr(void** slot, void* hook, void** orig, bool* viaWrap, const char* who,
+                   bool (*write)(void**, void*, void**) = nullptr) {
   bool chained = false;
   {
     XrLockGuard l;
@@ -151,7 +153,7 @@ inline bool HookXr(void** slot, void* hook, void** orig, bool* viaWrap, const ch
     if (ChainBehind(slot, hook, &o)) {
       *orig = o;
       chained = true;
-    } else if (!HookSlot(slot, hook, nullptr)) {
+    } else if (!(write ? write(slot, hook, nullptr) : HookSlot(slot, hook, nullptr))) {
       return false;
     }
     if (viaWrap) *viaWrap = chained;
@@ -164,6 +166,17 @@ inline bool HookXr(void** slot, void* hook, void** orig, bool* viaWrap, const ch
         who, i, XrEntryName(i), who);
   }
   return true;
+}
+// r11 (update-robust merge): HookXr through the slot's grant (resolve/ledger.h). Refused, nothing written, when the grant
+// does not cover the slot or the ledger finds it outside every registered grant; otherwise chained behind the wrapper,
+// or the slot written through the ledger's write path (resolve::ledger::g_hookSlot: the loader's HookSlot, a test's
+// recorder), as resolve::ledger::HookSlot does.
+inline bool HookXrGranted(const resolve::Grant& slotGrant, void* hook, void** orig, bool* viaWrap, const char* who) {
+  void** slot = reinterpret_cast<void**>(slotGrant.data());
+  if (!slotGrant.Covers(slot, sizeof(void*)) || !resolve::ledger::Check(slot, sizeof(void*)) ||
+      !resolve::ledger::g_hookSlot)
+    return false;
+  return HookXr(slot, hook, orig, viaWrap, who, resolve::ledger::g_hookSlot);
 }
 // Takes a hook out: from the slot (the loader's restore, or a raw write when it was chained and the wrapper has since
 // written it back), or from behind the wrapper. Anything else in front of it: left alone (as before r10).

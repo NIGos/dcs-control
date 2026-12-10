@@ -183,16 +183,24 @@ bool Install() {
   if (g_orig) return true;
   auto* base = reinterpret_cast<uint8_t*>(GetModuleHandleW(L"NGModel.dll"));
   if (!base) return false;
-  // Recorded RVAs, or where reloc.h re-found them in another build (0: not found).
-  const uint32_t vtRva = reloc::Rva(hooksig::NG_ShadowMapRenderable_vtbl, kVtableRva);
-  const uint32_t fnRva = reloc::Rva(hooksig::NG_ShadowMapRenderable_render, 0x443e0);
-  const uint32_t matRva = reloc::Rva(hooksig::NG_ModelMaterialMT_vtbl, 0x592f0);
+  // By content (update-robust S1, ng_build.h): ShadowMapRenderable's and ModelMaterialMT's vtables by RTTI, vt[1]
+  // the module's only copy of its tail-jump bytes. The slot is written only through its grant.
+  namespace rg = resolve::gen;
+  std::string why;
+  const bool ready = ngb::Ready(base, rg::kLeverShadowBatchTailJump, &why);
+  const uint32_t vtRva = ready ? ngb::At(base, kVtableRva) : 0;
+  const uint32_t fnRva = ready ? ngb::At(base, 0x443e0) : 0;
+  const uint32_t matRva = ready ? ngb::At(base, 0x592f0) : 0;
   auto** vtbl = reinterpret_cast<void**>(base + vtRva);
+  const resolve::Grant slot = resolve::payload::GrantFor(rg::NG_smrVtbl, sizeof(void*), sizeof(void*));
   if (!vtRva || !fnRva || !matRva || !allocslab::RttiIs(base, vtbl, ".?AVShadowMapRenderable@model@@") ||
-      reinterpret_cast<uint8_t*>(SlotOriginal(&vtbl[1])) != base + fnRva) {
-    Log("shadow batching counter: vtable does not match this build; skipped");
+      reinterpret_cast<uint8_t*>(SlotOriginal(&vtbl[1])) != base + fnRva ||
+      reinterpret_cast<void**>(slot.data()) != &vtbl[1]) {
+    Log("shadow batching counter: vtable does not match this build%s%s%s; skipped", why.empty() ? "" : " (",
+        why.c_str(), why.empty() ? "" : ")");
     return false;
   }
+  ngb::Use(base);  // the texture key's layout (TexN / Tex), this module's own
   g_modelMatVtbl = base + matRva;
   if (HMODULE md = GetModuleHandleW(L"ModelDesc.dll")) {
     g_getTex = reinterpret_cast<GetTexFn>(
@@ -200,7 +208,8 @@ bool Install() {
     g_valid = reinterpret_cast<ValidFn>(GetProcAddress(md, "?valid@Texture2dProperties@model@@QEBA_NXZ"));
   }
   g_orig = reinterpret_cast<Fn>(SlotOriginal(&vtbl[1]));
-  return HookSlot(&vtbl[1], reinterpret_cast<void*>(&Hook), nullptr);
+  resolve::ledger::Register(slot);
+  return resolve::ledger::HookSlot(slot, reinterpret_cast<void*>(&Hook), nullptr);
 }
 
 void Measure(int ms, std::atomic<uint64_t>& frames) {

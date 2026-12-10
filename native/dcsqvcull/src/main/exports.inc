@@ -213,6 +213,7 @@ extern "C" __declspec(dllexport) void DcsQvPayload_Stop() {
   // in-flight calls drained (the module is pinned: copies stay callable).
   pffix::Uninstall(2000);
   d3dproxy::ModNotifyStop();  // the module scan's load notification out (its callback is in this module), not again
+  resolve::unload::Stop();    // the resolver's unload notification out (its callback is in this module), not again
   threadtune::Restore();
   allocslab::Invalidate();
   posesweep::Release();  // hold and sweep off, xrLocateViews back to pass-through

@@ -19,7 +19,7 @@
 
 namespace gbcount {
 
-constexpr uint32_t kVtableRva = 0x59810;  // 2.9.31; SrVtblRva: this build's
+constexpr uint32_t kVtableRva = 0x59810;  // 2.9.31; SrVtblRva: this build's, found by content (ng_build.h), 0 if not
 inline uint32_t SrVtblRva(const uint8_t* ng) { return ngb::At(ng, kVtableRva); }
 using Fn = uint64_t(__fastcall*)(void* self, void* ctx);
 Fn g_orig = nullptr;
@@ -172,15 +172,26 @@ bool Install() {
   if (g_orig) return true;
   auto* base = reinterpret_cast<uint8_t*>(GetModuleHandleW(L"NGModel.dll"));
   if (!base) return false;
+  // By content (update-robust S1, lever "g-buffer counter"): SceneRenderable's vtable by RTTI, vt[1] by its extent and
+  // masked hash (the counter add's prefix extracted: F0 or 3E), ModelMaterialMT's vtable by RTTI. The slot is
+  // written only through its grant.
+  namespace rg = resolve::gen;
+  std::string why;
+  if (!ngb::Ready(base, rg::kLeverGbCount, &why)) {
+    Log("g-buffer counter: SceneRenderable vtable does not match this build (%s); skipped", why.c_str());
+    return false;
+  }
   auto** vtbl = reinterpret_cast<void**>(base + SrVtblRva(base));
-  if (!allocslab::RttiIs(base, vtbl, ".?AVSceneRenderable@model@@") ||
+  const resolve::Grant slot = resolve::payload::GrantFor(rg::NG_srVtbl, sizeof(void*), sizeof(void*));
+  if (reinterpret_cast<void**>(slot.data()) != &vtbl[1] ||
       reinterpret_cast<uint8_t*>(SlotOriginal(&vtbl[1])) != base + ngb::At(base, 0x44350)) {
     Log("g-buffer counter: SceneRenderable vtable does not match this build; skipped");
     return false;
   }
   g_modelMatVtbl = base + ngb::At(base, 0x592f0);
   g_orig = reinterpret_cast<Fn>(SlotOriginal(&vtbl[1]));
-  return HookSlot(&vtbl[1], reinterpret_cast<void*>(&Hook), nullptr);
+  resolve::ledger::Register(slot);
+  return resolve::ledger::HookSlot(slot, reinterpret_cast<void*>(&Hook), nullptr);
 }
 
 void Measure(int ms, std::atomic<uint64_t>& frames) {

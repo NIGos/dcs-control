@@ -4241,9 +4241,8 @@ void OnEndFrame() {
 
 using XrEndFn = int32_t(__stdcall*)(void*, const void*);
 constexpr int kXeSlot = 35;  // XrGeneratedDispatchTable: ... xrWaitFrame 33, xrBeginFrame 34, xrEndFrame 35
-// Visualizer: mov r8, [rax+48h]; mov rax, [r8+118h], per fstart::kVisBuilds build (2.9.30, 2.9.31: R147, .text +0x2c790)
-constexpr uint32_t kXeTrampRva[fstart::kVisBuildCount] = {0x1b6abf, 0x1e324f, 0x1e324f};  // 2.9.32: as 2.9.31
-const uint8_t kXeTramp[] = {0x4c, 0x8b, 0x40, 0x48, 0x49, 0x8b, 0x80, 0x18, 0x01, 0x00, 0x00};
+// Reached through Visualizer's xrEndFrame trampoline (mov r8, [rax+DISP]; mov rax, [r8+118h]), found and verified by
+// content with the instance static (vis_xr.h, lever "cockpit mask xrEndFrame").
 XrEndFn g_xeOrig = nullptr;  // kept after the unhook (a call in flight still forwards through it)
 void** g_xeSlot = nullptr;
 // r10: the hook sits behind the d3d11 submission thread's section wrapper (it owned the entry first; d3d11_submit_xr.h):
@@ -4333,8 +4332,8 @@ int32_t __stdcall H_EndFrame(void* session, const void* info) {
   return orig(session, info);
 }
 
-// Config thread (install): DCS's OpenXR dispatch table through Visualizer's verified instance (frame_start.h's
-// stamp, lea and trampoline checks, plus the xrEndFrame trampoline).
+// Config thread (install): DCS's OpenXR dispatch table through Visualizer's verified instance (vis_xr.h: the getter,
+// the instance static and the xrEndFrame trampoline verified by content; the slot written only through its grant).
 bool InstallXr() {
   if (g_xeSlot) return true;
   auto* vis = reinterpret_cast<uint8_t*>(GetModuleHandleW(L"Visualizer.dll"));
@@ -4342,13 +4341,16 @@ bool InstallXr() {
     Log("cockpit mask: Visualizer.dll not loaded; frames committed late (no displayTime pairing)");
     return false;
   }
-  const int build = fstart::VisBuildOf(vis);
-  if (build < 0 || !gpt::CodeMatches(vis + kXeTrampRva[build], kXeTramp, sizeof(kXeTramp))) {
-    Log("cockpit mask: Visualizer.dll is not an analysed build; frames committed late (no displayTime pairing)");
+  std::string why;
+  bool permanent = true;
+  const resolve::Grant table = visxr::Dispatch(vis, visxr::kCockpitMask, &why, &permanent);
+  if (!table.ok() && permanent) {
+    Log("cockpit mask: Visualizer.dll is not an analysed build (%s); frames committed late (no displayTime pairing)",
+        why.c_str());
     return false;
   }
-  void** disp = fstart::DispatchGuarded(vis, build);
-  if (!disp || !gpt::Readable(disp) || !gpt::Readable(&disp[kXeSlot])) {
+  void** disp = reinterpret_cast<void**>(table.data());
+  if (!table.ok() || !gpt::Readable(disp) || !gpt::Readable(&disp[kXeSlot])) {
     Log("cockpit mask: OpenXR dispatch table not found (no session yet?); retried");
     return false;
   }
@@ -4360,8 +4362,11 @@ bool InstallXr() {
     return false;
   }
   g_xeOrig = reinterpret_cast<XrEndFn>(orig);
-  if (!::d3dsubw::HookXr(&disp[kXeSlot], reinterpret_cast<void*>(&H_EndFrame), &orig, &g_xeViaWrap,
-                         "cockpit mask xrEndFrame")) {
+  const resolve::Grant slotGrant = visxr::Slot(table, kXeSlot);
+  resolve::ledger::Register(slotGrant);
+  // r11: written only through the slot's grant (update-robust), chained behind the section wrapper where it owns it (r10)
+  if (!::d3dsubw::HookXrGranted(slotGrant, reinterpret_cast<void*>(&H_EndFrame), &orig, &g_xeViaWrap,
+                                "cockpit mask xrEndFrame")) {
     Log("cockpit mask: could not hook xrEndFrame");
     return false;
   }
@@ -4371,7 +4376,7 @@ bool InstallXr() {
   g_xrHooked = true;
   Log("cockpit mask: xrEndFrame hooked (-> %s%s): masks committed with DCS's displayTime", where,
       g_xeViaWrap ? ", behind the d3d11 submission thread's section wrapper" : "");
-  ctime::Install(vis, disp);  // R74a: xrLocateViews, the same verified table (failure: no slotTime, logged)
+  ctime::Install(vis, disp);  // R74a: xrLocateViews, the same table, its own trampoline verified (failure: no slotTime, logged)
   return true;
 }
 

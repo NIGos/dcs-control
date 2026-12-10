@@ -11,6 +11,10 @@
 // and the loader poll runs again on the first bind of the next tick. Callers
 // ignore the return value [V: dx11backend 0x1fdba, 0x1ff4a, 0x1f996]. The
 // size is passed by value. Without dedupe the hook only counts.
+// Update-robust (wave 1): the vtable by its RTTI name and slot 23 by its whole
+// .pdata extent and masked hash on any build (resolve/manifest_gen.h
+// kLeverStreamDedupe), hooked only through the resolver's grant; kVtableRva and
+// 0x49e90 are the analysed build's.
 // Included once from main.cpp inside its anonymous namespace, after g_quadFrame.
 #pragma once
 #include "cost_timing.h"  // [Log] CostTiming
@@ -23,6 +27,7 @@ using Fn = uint64_t(__fastcall*)(void* tex, uint64_t packedSize);
 Fn g_orig = nullptr;
 std::atomic<bool>& g_dedupe = g_texDedupeOn;
 void** g_slot = nullptr;
+resolve::Grant g_grant;  // the slot, from the resolver
 double g_tscPerMs = 0;
 std::atomic<bool> g_attached{false};
 
@@ -211,7 +216,7 @@ uint64_t __fastcall HookV1(void* tex, uint64_t packedSize) {
 // Bench mode 20: true = 16-byte table (shipped), false = previous table.
 void UseCompactTable(bool on) {
   if (!g_orig || !g_attached.load()) return;
-  HookSlot(g_slot, reinterpret_cast<void*>(on ? &Hook : &HookV1), nullptr);
+  resolve::ledger::HookSlot(g_grant, reinterpret_cast<void*>(on ? &Hook : &HookV1), nullptr);
 }
 #else
 // The shipped build has only the 16-byte table ([Suite] BenchTexTable: "not in this build", main/suite.inc).
@@ -222,18 +227,19 @@ bool Install(double tscHz) {
   if (g_orig) return true;
   auto* base = reinterpret_cast<uint8_t*>(GetModuleHandleW(L"dx11backend.dll"));
   if (!base) return false;
-  const uint32_t vtRva = reloc::Rva(hooksig::DX_DX11Texture_vtbl, kVtableRva);  // 0: not in this build
-  auto** vtbl = reinterpret_cast<void**>(base + vtRva);
-  const uint32_t fnRva = reloc::Rva(hooksig::DX_DX11Texture_requestMip, 0x49e90);
-  if (!vtRva || !fnRva || !allocslab::RttiIs(base, vtbl, ".?AVDX11Texture@RenderAPI@@") ||
-      SlotOriginal(&vtbl[kSlot]) != base + fnRva) {
-    Log("texture binds: DX11Texture vtable does not match this dx11backend.dll build; skipped");
+  namespace rg = resolve::gen;
+  std::string why;
+  if (!resolve::payload::Ready(rg::kLeverStreamDedupe, &why)) {
+    Log("texture binds: DX11Texture::requestMip does not match this dx11backend.dll; skipped");
     return false;
   }
+  auto** vtbl = reinterpret_cast<void**>(base + resolve::payload::Rva(rg::DX_textureVtbl));
+  g_grant = resolve::payload::GrantFor(rg::DX_textureVtbl, kSlot * sizeof(void*), sizeof(void*));
+  resolve::ledger::Register(g_grant);
   g_tscPerMs = tscHz / 1000.0;
   g_slot = &vtbl[kSlot];
   g_orig = reinterpret_cast<Fn>(SlotOriginal(g_slot));
-  if (!HookSlot(g_slot, Variant(), nullptr)) {
+  if (!resolve::ledger::HookSlot(g_grant, Variant(), nullptr)) {
     g_orig = nullptr;
     return false;
   }
@@ -246,7 +252,7 @@ bool Install(double tscHz) {
 void SetAttached(bool on) {
   if (!g_orig || on == g_attached.load()) return;
   if (on) {
-    HookSlot(g_slot, Variant(), nullptr);
+    resolve::ledger::HookSlot(g_grant, Variant(), nullptr);
   } else {
     UnhookSlot(g_slot, reinterpret_cast<void*>(g_orig));
   }
@@ -263,7 +269,7 @@ void ApplyVariant() {
   if (cur == want) return;
   if (cur == reinterpret_cast<void*>(&Hook) || cur == reinterpret_cast<void*>(&HookOne) ||
       cur == reinterpret_cast<void*>(&HookTimed))
-    HookSlot(g_slot, want, nullptr);
+    resolve::ledger::HookSlot(g_grant, want, nullptr);
 }
 
 struct Totals {
@@ -305,6 +311,11 @@ void Report(const Totals& a, const Totals& b, uint64_t frames, double tscHz) {
 // When the buffer is already overridden (flag 4 at +0x5C) and the override
 // (+0x10) is the same buffer, the original would replace that buffer with
 // itself and return S_OK; the skip returns S_OK directly. [V 0x67970-0x679ea]
+// Update-robust (wave 1): the vtable by RTTI, slot 31 by its masked hash with
+// the flag byte (+0x5C) and the override (+0x10) learnt from its instructions
+// (every use agrees), and ReplaceCBReference by its masked hash as its call
+// target (resolve/manifest_gen.h kLeverSkipSameConstantBuffer); the hook reads
+// the learnt offsets. kVtableRva and 0x67970 are the analysed build's.
 namespace cbskip {
 
 constexpr uint32_t kVtableRva = 0xb9400;  // .?AUSConstantBuffer@D3DX11Effects@@
@@ -312,11 +323,14 @@ constexpr int kSlot = 31;
 using Fn = long(__fastcall*)(uint8_t* cb, void* buffer);
 Fn g_orig = nullptr;
 void** g_slot = nullptr;
+resolve::Grant g_grant;  // the slot, from the resolver
+uint32_t g_flagsOff = 0x5c, g_overrideOff = 0x10;  // learnt at Install
 std::atomic<bool> g_attached{false};
 std::atomic<uint64_t> g_calls{0}, g_hits{0};
 
 long __fastcall Hook(uint8_t* cb, void* buffer) {
-  const bool same = (cb[0x5c] & 4) != 0 && *reinterpret_cast<void**>(cb + 0x10) == buffer && (cb[0x5c] & 2) == 0;
+  const uint8_t flags = cb[g_flagsOff];
+  const bool same = (flags & 4) != 0 && *reinterpret_cast<void**>(cb + g_overrideOff) == buffer && (flags & 2) == 0;
   if (g_hookMeasure.load(std::memory_order_relaxed)) {
     g_calls.fetch_add(1, std::memory_order_relaxed);
     if (same) g_hits.fetch_add(1, std::memory_order_relaxed);
@@ -329,14 +343,25 @@ bool Install() {
   if (g_orig) return true;
   auto* base = reinterpret_cast<uint8_t*>(GetModuleHandleW(L"dx11backend.dll"));
   if (!base) return false;
-  const uint32_t vtRva = reloc::Rva(hooksig::DX_SConstantBuffer_vtbl, kVtableRva);  // 0: not in this build
-  auto** vtbl = reinterpret_cast<void**>(base + vtRva);
-  const uint32_t fnRva = reloc::Rva(hooksig::DX_SConstantBuffer_SetConstantBuffer, 0x67970);
-  if (!vtRva || !fnRva || !allocslab::RttiIs(base, vtbl, ".?AUSConstantBuffer@D3DX11Effects@@") ||
-      SlotOriginal(&vtbl[kSlot]) != base + fnRva) {
-    Log("constant buffer skip: FX vtable does not match this dx11backend.dll build; skipped");
+  namespace rg = resolve::gen;
+  std::string why;
+  if (!resolve::payload::Ready(rg::kLeverSkipSameConstantBuffer, &why)) {
+    Log("constant buffer skip: FX SetConstantBuffer does not match this dx11backend.dll; skipped");
     return false;
   }
+  {
+    std::lock_guard<std::mutex> lock(resolve::payload::Mu());
+    const resolve::Engine& e = resolve::payload::Get();
+    g_flagsOff = static_cast<uint32_t>(e.Dep(rg::DX_fxCbFlags).value);
+    g_overrideOff = static_cast<uint32_t>(e.Dep(rg::DX_fxCbOverride).value);
+  }
+  if (g_flagsOff >= 0x1000 || g_overrideOff >= 0x1000) {
+    Log("constant buffer skip: learnt offsets out of range; skipped");
+    return false;
+  }
+  auto** vtbl = reinterpret_cast<void**>(base + resolve::payload::Rva(rg::DX_fxCbVtbl));
+  g_grant = resolve::payload::GrantFor(rg::DX_fxCbVtbl, kSlot * sizeof(void*), sizeof(void*));
+  resolve::ledger::Register(g_grant);
   g_slot = &vtbl[kSlot];
   g_orig = reinterpret_cast<Fn>(SlotOriginal(g_slot));
   return true;
@@ -345,7 +370,7 @@ bool Install() {
 void SetAttached(bool on) {
   if (!g_orig || on == g_attached.load()) return;
   if (on) {
-    HookSlot(g_slot, reinterpret_cast<void*>(&Hook), nullptr);
+    resolve::ledger::HookSlot(g_grant, reinterpret_cast<void*>(&Hook), nullptr);
   } else {
     UnhookSlot(g_slot, reinterpret_cast<void*>(g_orig));
   }
@@ -369,6 +394,7 @@ constexpr uint32_t kMax = 512;
 using Fn = bool(__fastcall*)(uint8_t* cb, const void* data, int size);
 Fn g_orig = nullptr;
 void** g_slot = nullptr;
+resolve::Grant g_grant;  // the slot, from the resolver
 std::atomic<bool> g_attached{false};
 std::atomic<uint64_t> g_calls{0}, g_same{0};
 
@@ -440,12 +466,18 @@ bool Install() {
   if (g_orig) return true;
   auto* base = reinterpret_cast<uint8_t*>(GetModuleHandleW(L"dx11backend.dll"));
   if (!base) return false;
-  auto** vtbl = reinterpret_cast<void**>(base + kVtableRva);
-  if (!allocslab::RttiIs(base, vtbl, ".?AVDX11ConstantBuffer@RenderAPI@@") ||
-      SlotOriginal(&vtbl[kSlot]) != base + 0xb970) {
-    Log("constant buffer upload: vtable does not match this dx11backend.dll build; skipped");
+  // Update-robust (wave 1, S5): the vtable by its RTTI name and update (slot 2) by its whole .pdata extent and
+  // masked hash (the +0x20 / +0x28 fields the hook reads are in it), on any build (kLeverConstantUpload); the RVAs
+  // above are the analysed build's.
+  namespace rg = resolve::gen;
+  const uint32_t vtRva = resolve::payload::Ready(rg::kLeverConstantUpload) ? resolve::payload::Rva(rg::DX_constantBufferVtbl) : 0;
+  if (!vtRva) {
+    Log("constant buffer upload: DX11ConstantBuffer::update does not match this dx11backend.dll; skipped");
     return false;
   }
+  auto** vtbl = reinterpret_cast<void**>(base + vtRva);
+  g_grant = resolve::payload::GrantFor(rg::DX_constantBufferVtbl, kSlot * 8, 8);
+  resolve::ledger::Register(g_grant);
   g_table = static_cast<Entry*>(calloc(kTable, sizeof(Entry)));
   if (!g_table) {  // checked: the hook and SetAttached(false) use it unconditionally
     Log("constant buffer upload: no memory for the table; skipped");
@@ -459,7 +491,7 @@ bool Install() {
 void SetAttached(bool on) {
   if (!g_orig || on == g_attached.load()) return;
   if (on) {
-    HookSlot(g_slot, reinterpret_cast<void*>(&Hook), nullptr);
+    resolve::ledger::HookSlot(g_grant, reinterpret_cast<void*>(&Hook), nullptr);
   } else {
     UnhookSlot(g_slot, reinterpret_cast<void*>(g_orig));
     // Forget the shadow copies: uploads made while detached are not seen.

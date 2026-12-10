@@ -1013,40 +1013,22 @@ int BrokenBy() {
   return 0;
 }
 
-// The analysed Visualizer.dll's dispatch table, its trampolines checked (per build: fstart::kVisBuilds; R147 2.9.31
-// re-derived offline, the same bytes at .text +0x2c790; 2.9.32 at 2.9.31's RVAs, the same bytes).
-struct Tramp {
-  uint32_t rva[fstart::kVisBuildCount];
-  uint8_t code[11];
-};
-const Tramp kTramp[] = {
-    {{0x1b7840, 0x1e3fd0, 0x1e3fd0}, {0x4c, 0x8b, 0x48, 0x48, 0x49, 0x8b, 0x81, 0x08, 0x01, 0x00, 0x00}},  // xrWaitFrame
-    {{0x1b648f, 0x1e2c1f, 0x1e2c1f}, {0x4c, 0x8b, 0x40, 0x48, 0x49, 0x8b, 0x80, 0x10, 0x01, 0x00, 0x00}},  // xrBeginFrame
-    {{0x1b6abf, 0x1e324f, 0x1e324f}, {0x4c, 0x8b, 0x40, 0x48, 0x49, 0x8b, 0x80, 0x18, 0x01, 0x00, 0x00}},  // xrEndFrame
-    {{0x1b7409, 0x1e3b99, 0x1e3b99}, {0x4c, 0x8b, 0x50, 0x48, 0x49, 0x8b, 0x82, 0x20, 0x01, 0x00, 0x00}},  // xrLocateViews
-    {{0x1b7365, 0x1e3af5, 0x1e3af5}, {0x4c, 0x8b, 0x50, 0x48, 0x49, 0x8b, 0x82, 0x90, 0x00, 0x00, 0x00}},  // xrLocateSpace
-    {{0x1b6710, 0x1e2ea0, 0x1e2ea0}, {0x4c, 0x8b, 0x48, 0x48, 0x49, 0x8b, 0x41, 0x78, 0x4c, 0x8b, 0xc6}},  // xrCreateReferenceSpace
-};
-
+// DCS's OpenXR dispatch table, each hooked index's trampoline verified by content (vis_xr.h, lever "frame timeline
+// OpenXR hooks"; the per-build trampoline RVAs it replaced are test oracles now).
 void** FindDispatch(std::string* why) {
   auto* vis = reinterpret_cast<uint8_t*>(GetModuleHandleW(L"Visualizer.dll"));
   if (!vis) {
     *why = "Visualizer.dll not loaded";
     return nullptr;
   }
-  const int build = fstart::VisBuildOf(vis);
-  if (build < 0) {
-    *why = "Visualizer.dll is not an analysed build";
+  std::string rwhy;
+  bool permanent = true;
+  const resolve::Grant table = visxr::Dispatch(vis, visxr::kFrameTimeline, &rwhy, &permanent);
+  if (!table.ok() && permanent) {
+    *why = "Visualizer.dll is not an analysed build (" + rwhy + ")";
     return nullptr;
   }
-  for (const Tramp& t : kTramp)
-    if (!gpt::CodeMatches(vis + t.rva[build], t.code, sizeof(t.code))) {
-      char b[96];
-      snprintf(b, sizeof(b), "OpenXR trampoline at Visualizer+0x%x differs", t.rva[build]);
-      *why = b;
-      return nullptr;
-    }
-  void** disp = fstart::DispatchGuarded(vis, build);
+  void** disp = reinterpret_cast<void**>(table.data());
   if (!disp || !gpt::Readable(disp) || !gpt::Readable(&disp[40])) {
     *why = "OpenXR dispatch table not found (no VR session yet)";
     return nullptr;

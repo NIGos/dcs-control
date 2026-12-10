@@ -75,7 +75,15 @@
 // vtable slot: byte-identical stock.
 // Fail-safe: any byte, hash, export or thunk mismatch, or the D3D meter
 // already hooking the context ([D3D] Meter=1), turns it off with a log line.
-// Not covered by reloc.h (fixed RVAs, exact FNV): a DCS update turns it off.
+// Update-robust (wave 1, S5): found and verified by content on any build
+// (resolve/manifest_gen.h kLeverSplitFilter): ApplyPassBlock and
+// ApplyShaderBlock by pattern, draw and setVertexBuffers by export, each by
+// its whole .pdata extent and masked hash (draw's switch table checked
+// relative to the function); the 14 sites as `FF 90 <slot*8>` inside those
+// verified functions, at the offsets the analysis found; the two FX call
+// tables as the RIP targets of ApplyShaderBlock's SRV-entry reads. Every site
+// and table entry is written only through its grant. The RVAs below are the
+// analysed build's (oracles for the tests), never used to patch.
 // Included once from main.cpp inside its anonymous namespace, after
 // d3dstate.h (d3ds::WriteTablePointer, d3ds::g_vtblCount), pacer.h
 // (AllocNear) and alloc_slab.h (ReadBytes).
@@ -245,25 +253,7 @@ const TableEntry kTables[] = {
 };
 constexpr int kMaxSites = 24, kMaxTables = 8;
 
-struct CodeRange {
-  uint32_t begin, end;
-  uint64_t hash;  // FNV-1a 64 of the file bytes (no base relocations inside)
-};
-const CodeRange kCode[] = {
-    {0x67f90, 0x68234, 0xc787fe71c10919ffull},  // ApplyPassBlock (= fxapply::kCode[1])
-    {0x68470, 0x68546, 0x449ee222221bf71bull},  // ApplyShaderBlock, without srvspan's two call sites
-    {0x6854b, 0x688b8, 0xe2f5dc3ea951e52cull},
-    {0x688bd, 0x68918, 0x181344a50069723dull},
-    {0x14870, 0x14cd4, 0xe65642f938456babull},  // DX11Renderer::draw
-    {0x14cd4, 0x14d2c, 0xa4376be1c02fd1c2ull},  // its PRIMTYPE jump table (22 RVAs)
-    {0x1ad10, 0x1ae42, 0x8c739dbcd7a1104dull},  // DX11Renderer::setVertexBuffers
-};
-const char kDrawExport[] = "?draw@DX11Renderer@RenderAPI@@UEAAXHPEAUIShader@2@W4PRIMTYPE_ENUM@render@@HHHPEBD@Z";
-const char kSvbExport[] =
-    "?setVertexBuffers@DX11Renderer@RenderAPI@@IEAAXPEAVDX11Shader@2@AEAVDX11ShaderTechnique@2@H@Z";
-constexpr uint32_t kDrawRva = 0x14870, kSvbRva = 0x1ad10;
-
-// What is patched where (production: dx11backend; tests: a fake module).
+// What is patched where (production: dx11backend, resolved by content; tests: a fake module).
 uint8_t* g_base = nullptr;
 const Site* g_sites = kSites;
 int g_siteCount = static_cast<int>(sizeof(kSites) / sizeof(kSites[0]));
@@ -796,22 +786,6 @@ void UnhookTable() {
 // Checks and patching
 // ---------------------------------------------------------------------------
 
-// FNV-1a 64 over any length (shadowtex::CodeIs reads at most 512 bytes).
-bool CodeIs(const uint8_t* base, uint32_t begin, uint32_t end, uint64_t hash) {
-  uint64_t h = 0xcbf29ce484222325ull;
-  uint8_t buf[256];
-  for (uint32_t at = begin; at < end;) {
-    const uint32_t n = end - at < sizeof(buf) ? end - at : static_cast<uint32_t>(sizeof(buf));
-    if (!allocslab::ReadBytes(base + at, buf, n)) return false;
-    for (uint32_t i = 0; i < n; ++i) {
-      h ^= buf[i];
-      h *= 0x100000001b3ull;
-    }
-    at += n;
-  }
-  return h == hash;
-}
-
 int MethodOffset(int op) { return DcsQv_ContextSlot(kSlotNames[op]) * 8; }
 
 // A vcall thunk for context method `op`: mov rax,[rcx]; jmp [rax+disp8/32].
@@ -848,13 +822,103 @@ const char* CheckSites(uint8_t* base) {
   return nullptr;
 }
 
+// ---------------------------------------------------------------------------
+// Resolution by content (update-robust wave 1, S5)
+// ---------------------------------------------------------------------------
+
+// The sites and call-table entries of DCS's dx11backend, each with the grant it is written through.
+struct Resolved {
+  Site sites[kMaxSites];
+  resolve::Grant siteGrant[kMaxSites];
+  int siteCount = 0;
+  TableEntry tables[kMaxTables];
+  resolve::Grant tableGrant[kMaxTables];
+  int tableCount = 0;
+};
+Resolved g_res;
+bool g_granted = false;  // production: every site and table write goes through g_res's grants
+std::string g_resolveWhy;
+
+// The image-relative values of a verified function (its switch's jump table and the table's own RVA operand, mask
+// kind 4 in the generated signature), relative to the function's start: their FNV must be the analysed one.
+inline bool ImageRelIs(const uint8_t* base, uint32_t fn, const resolve::FnSig& sig, uint64_t want) {
+  uint64_t h = resolve::pe::kFnvBasis;
+  for (uint16_t i = 0; i < sig.maskCount; ++i) {
+    if (sig.masks[i].kind != 4 || sig.masks[i].len != 4) continue;
+    const int32_t v = static_cast<int32_t>(static_cast<uint32_t>(resolve::pe::ReadI32(base, fn + sig.masks[i].at)) - fn);
+    h = resolve::pe::Fnv(reinterpret_cast<const uint8_t*>(&v), 4, h);
+  }
+  return h == want;
+}
+
+// Every site and table of the lever in `dx` (Engine `e` resolved it: production passes the payload's engine, the
+// tests a private one). nullptr: `out` filled; else why not (the resolver's line, or the check that failed).
+const char* ResolveIn(resolve::Engine& e, const uint8_t* dx, Resolved* out) {
+  namespace rg = resolve::gen;
+  e.ResolveModule(rg::kdx11backend, dx);
+  const resolve::Engine::Decision d = e.Lever(rg::kLeverSplitFilter);
+  if (!d.ready) {
+    g_resolveWhy = d.line;
+    return g_resolveWhy.c_str();
+  }
+  struct OpSites {
+    uint16_t dep, parent;
+    uint8_t op;
+    const uint16_t* offs;
+    size_t n;
+  };
+  const OpSites ops[] = {
+      {rg::DX_sf_blend, rg::DX_applyPassBlock, kBlend, rg::kSf_blend, sizeof(rg::kSf_blend) / 2},
+      {rg::DX_sf_depth, rg::DX_applyPassBlock, kDepth, rg::kSf_depth, sizeof(rg::kSf_depth) / 2},
+      {rg::DX_sf_raster, rg::DX_applyPassBlock, kRS, rg::kSf_raster, sizeof(rg::kSf_raster) / 2},
+      {rg::DX_sf_topology, rg::DX_draw, kTopo, rg::kSf_topology, sizeof(rg::kSf_topology) / 2},
+      {rg::DX_sf_inputLayout, rg::DX_setVertexBuffers, kIL, rg::kSf_inputLayout, sizeof(rg::kSf_inputLayout) / 2},
+  };
+  Resolved r;
+  for (const OpSites& o : ops) {
+    const resolve::Outcome& site = e.Dep(o.dep);
+    const uint32_t parent = e.Dep(o.parent).rva;
+    const std::vector<uint32_t> at = site.sites.empty() ? std::vector<uint32_t>{site.rva} : site.sites;
+    // The parent's bytes are verified, so its instructions are where the analysis found them: a match anywhere
+    // else (inside a masked displacement) is not a call site.
+    if (at.size() != o.n) return "split filter: a verified function has another number of call sites; skipped";
+    for (size_t k = 0; k < o.n; ++k) {
+      if (at[k] - parent != o.offs[k] || r.siteCount >= kMaxSites)
+        return "split filter: a call site is not where its verified function has it; skipped";
+      r.sites[r.siteCount] = {at[k], o.op};
+      r.siteGrant[r.siteCount++] = e.GrantFor(o.parent, at[k] - parent, 6);
+    }
+  }
+  if (!ImageRelIs(dx, e.Dep(rg::DX_draw).rva, rg::kSig_DX_draw, rg::kImageRelHash_DX_draw))
+    return "split filter: DX11Renderer::draw's PRIMTYPE switch differs from the analysed build; skipped";
+  const uint16_t tab[2] = {rg::DX_fxVsTable, rg::DX_fxPsTable};
+  const uint8_t tabOps[2][3] = {{kVS, kVSCB, kVSSamp}, {kPS, kPSCB, kPSSamp}};
+  for (int t = 0; t < 2; ++t)
+    for (int k = 0; k < 3; ++k) {  // +0 SetShader, +8 SetConstantBuffers, +0x10 SetSamplers
+      r.tables[r.tableCount] = {e.Dep(tab[t]).rva + 8u * k, tabOps[t][k]};
+      r.tableGrant[r.tableCount++] = e.GrantFor(tab[t], 8u * k, 8);
+    }
+  for (int i = 0; i < r.siteCount; ++i)
+    if (!r.siteGrant[i].ok()) return "split filter: no grant for a call site; skipped";
+  for (int i = 0; i < r.tableCount; ++i)
+    if (!r.tableGrant[i].ok()) return "split filter: no grant for an FX call-table entry; skipped";
+  *out = r;
+  return nullptr;
+}
+
+// Production: the payload's engine; the resolved places become the patched ones.
 const char* CheckDcs(uint8_t* dx) {
-  const HMODULE m = reinterpret_cast<HMODULE>(dx);
-  if (reinterpret_cast<uint8_t*>(GetProcAddress(m, kDrawExport)) != dx + kDrawRva ||
-      reinterpret_cast<uint8_t*>(GetProcAddress(m, kSvbExport)) != dx + kSvbRva)
-    return "split filter: DX11Renderer exports are not where the analysed build has them; skipped";
-  for (const CodeRange& r : kCode)
-    if (!CodeIs(dx, r.begin, r.end, r.hash)) return "split filter: dx11backend code differs from the analysed build; skipped";
+  {
+    std::lock_guard<std::mutex> lock(resolve::payload::Mu());
+    if (const char* why = ResolveIn(resolve::payload::Get(), dx, &g_res)) return why;
+  }
+  for (int i = 0; i < g_res.siteCount; ++i) resolve::ledger::Register(g_res.siteGrant[i]);
+  for (int i = 0; i < g_res.tableCount; ++i) resolve::ledger::Register(g_res.tableGrant[i]);
+  g_sites = g_res.sites;
+  g_siteCount = g_res.siteCount;
+  g_tables = g_res.tables;
+  g_tableCount = g_res.tableCount;
+  g_granted = true;
   return nullptr;
 }
 
@@ -880,7 +944,11 @@ bool WriteSitesSuspended(bool on) {
   }
   // R90: qvpatch::WriteSuspended (patch_threads.h; [General] PatchMode).
   qvpatch::Site s[kMaxSites];
-  for (int i = 0; i < g_siteCount; ++i) s[i] = {g_base + g_sites[i].rva, want[i], 6};
+  for (int i = 0; i < g_siteCount; ++i) {
+    s[i] = {g_base + g_sites[i].rva, want[i], 6};
+    // Update-robust: DCS's sites are written only through their grants (inside a verified function).
+    if (g_granted && (!g_res.siteGrant[i].Covers(s[i].addr, 6) || !resolve::ledger::Check(s[i].addr, 6))) return false;
+  }
   return qvpatch::WriteSuspended(s, g_siteCount, 50);
 }
 
@@ -898,7 +966,9 @@ bool PatchSites(bool on) {
     for (int i = 0; i < g_tableCount; ++i) {
       if (!On(g_tables[i].op)) continue;
       void** slot = reinterpret_cast<void**>(g_base + g_tables[i].rva);
-      if (!HookSlot(slot, kFilters[g_tables[i].op], &g_tableOrig[i])) {
+      const bool hooked = g_granted ? resolve::ledger::HookSlot(g_res.tableGrant[i], kFilters[g_tables[i].op], &g_tableOrig[i])
+                                    : HookSlot(slot, kFilters[g_tables[i].op], &g_tableOrig[i]);
+      if (!hooked) {
         UnhookTables();
         return false;
       }

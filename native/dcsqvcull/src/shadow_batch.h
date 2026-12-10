@@ -312,6 +312,9 @@ Slot* PeekSlot(Plan& p, void* r) {
   return nullptr;
 }
 
+// Textured materials left out because the NGModel material layout is unknown (F2; tests and the stats line).
+std::atomic<uint64_t> g_texturedUnknownLayout{0};
+
 // Technique handle the shadow submit will use, and our VS for it.
 uint64_t TechOf(uint8_t* mat) {
   auto* props = *reinterpret_cast<uint8_t**>(mat + 0x28);
@@ -422,6 +425,14 @@ int BuildCore(Plan& p, void* const* c, size_t n, bool renderThread, int texMode)
                          ? 1
                          : 0;
       ml->textured = ml->eligible ? (instcount::IsTextured(mat) ? 1 : 0) : 0;
+      // Safety (update-robust F2): on an NGModel.dll whose material layout is not known, TexN is 0 and every textured
+      // caster's texture key would be the same constant: casters with different per-item textures could be grouped
+      // and drawn with the leader's. An unknown layout makes textured materials ineligible, never "no textures".
+      if (ml->textured && !ngb::LayoutKnown()) {
+        ml->eligible = 0;
+        ml->textured = 0;
+        g_texturedUnknownLayout.fetch_add(1, std::memory_order_relaxed);
+      }
       ml->mask = nullptr;
       if (ml->textured && (texMode & 1)) {
         bool defer = false;
@@ -914,10 +925,13 @@ bool g_psoDirect = false;
 constexpr uint8_t kSmrRenderBytes[] = {0x48, 0x8b, 0x51, 0x10, 0x48, 0x8b, 0x4a, 0x10, 0x4c, 0x8b, 0x82,
                                        0xc0, 0x00, 0x00, 0x00, 0x48, 0x8b, 0x01, 0x48, 0xff, 0x60, 0x28};
 
+// By content (update-robust S1, lever "shadow batching tail jump"): ShadowMapRenderable's vtable by RTTI, vt[1] the
+// module's only copy of these bytes (kSmrRenderBytes, a leaf without .pdata) and that copy is vt[1].
 bool SmrRenderIsTailJump() {
-  const uint32_t rva = reloc::Rva(hooksig::NG_ShadowMapRenderable_render, 0x443e0);
+  if (!g_ng || !ngb::Ready(g_ng, resolve::gen::kLeverShadowBatchTailJump)) return false;
+  const uint32_t rva = ngb::At(g_ng, 0x443e0);
   uint8_t b[sizeof(kSmrRenderBytes)];
-  return g_ng && rva && allocslab::ReadBytes(g_ng + rva, b, sizeof(b)) && memcmp(b, kSmrRenderBytes, sizeof(b)) == 0;
+  return rva && allocslab::ReadBytes(g_ng + rva, b, sizeof(b)) && memcmp(b, kSmrRenderBytes, sizeof(b)) == 0;
 }
 
 // Draws the whole group with one instanced draw. Returns false when it fell
@@ -1189,6 +1203,30 @@ void WrapInner(void* pass, void* ctx, shadowpass::ExecFn orig) {
 // The renderer vtable copy with DrawN at slot 35, shared by shadow and
 // G-buffer batching (gb_batch.h). 1 = ready, -1 = this build does not match.
 int g_rendererState = 0;
+
+// dx11backend image `dx` through Engine `e` (update-robust wave 2: resolve/manifest_gen.h kLeverShadowBatchRenderer):
+// DX11Renderer's vtable by its RTTI class with exactly kVtblCopy entries (the copy's length; the resolver checks the
+// count), draw by its export and masked hash at vt[35]. nullptr and the two RVAs, or the refusal. Nothing in DCS's
+// image is written: the render API object's vtable pointer is swapped to our copy.
+const char* RendererIn(resolve::Engine& e, const uint8_t* dx, uint32_t* vtRva, uint32_t* drawRva) {
+  namespace rg = resolve::gen;
+  static thread_local std::string line;
+  static_assert(kVtblCopy == 92, "the manifest's DX11Renderer vtable length");
+  e.ResolveModule(rg::kdx11backend, dx);
+  const resolve::Engine::Decision d = e.Lever(rg::kLeverShadowBatchRenderer);
+  if (!d.ready) {
+    line = "batching: " + d.line;
+    return line.c_str();
+  }
+  *vtRva = e.Dep(rg::DX_rendererVtbl).rva;
+  *drawRva = e.Dep(rg::DX_draw).rva;
+  auto** vt = reinterpret_cast<void**>(const_cast<uint8_t*>(dx) + *vtRva);
+  void* t = resolve::g_slotRead ? resolve::g_slotRead(&vt[kDrawSlot]) : vt[kDrawSlot];
+  if (resolve::pe::PtrToRva(dx, reinterpret_cast<uint64_t>(t)) != *drawRva)
+    return "batching: DX11Renderer vt[35] is not the verified draw";
+  return nullptr;
+}
+
 bool InstallRenderer() {
   if (g_rendererState != 0) return g_rendererState > 0;
   auto* dx = reinterpret_cast<uint8_t*>(GetModuleHandleW(L"dx11backend.dll"));
@@ -1199,13 +1237,18 @@ bool InstallRenderer() {
   g_rendererState = -1;
   auto** obj = reinterpret_cast<void**>(*api);
   auto** vtbl = static_cast<void**>(*obj);
-  // Recorded RVAs, or where reloc.h re-found them in another build (0: not
-  // found; the vtable must then also have kVtblCopy entries).
-  const uint32_t vtRva = reloc::Rva(hooksig::DX_DX11Renderer_vtbl, kRendererVtbl);
-  const uint32_t drawRva = reloc::Rva(hooksig::DX_DX11Renderer_draw, kDrawRva);
-  if (!vtRva || !drawRva || reinterpret_cast<uint8_t*>(vtbl) != dx + vtRva ||
-      SlotOriginal(&vtbl[kDrawSlot]) != dx + drawRva) {
-    Log("batching: DX11Renderer does not match this build; skipped");
+  uint32_t vtRva = 0, drawRva = 0;
+  const char* why = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(resolve::payload::Mu());
+    why = RendererIn(resolve::payload::Get(), dx, &vtRva, &drawRva);
+  }
+  if (why) {
+    Log("%s; skipped", why);
+    return false;
+  }
+  if (reinterpret_cast<uint8_t*>(vtbl) != dx + vtRva || SlotOriginal(&vtbl[kDrawSlot]) != dx + drawRva) {
+    Log("batching: the render API object is not a DX11Renderer with draw at vt[35]; skipped");
     return false;
   }
   // The copy below has kVtblCopy entries: the entry after them must not be
@@ -1272,9 +1315,14 @@ bool Install() {
   }
   g_ng = reinterpret_cast<uint8_t*>(GetModuleHandleW(L"NGModel.dll"));
   if (!g_ng) return false;
-  const uint32_t smrRva = reloc::Rva(hooksig::NG_ShadowMapRenderable_vtbl, kSmrVtbl);
-  const uint32_t matRva = reloc::Rva(hooksig::NG_ModelMaterialMT_vtbl, kModelMatVtbl);
-  if (!smrRva || !matRva) return false;  // not found in this build: reloc.h logged it
+  // NGModel by content (ng_build.h, update-robust S1): both vtables by their RTTI classes, unique.
+  std::string why;
+  if (!ngb::Ready(g_ng, resolve::gen::kLeverShadowBatchNg, &why)) {
+    Log("shadow batching: NGModel vtables do not match this build (%s); skipped", why.c_str());
+    return false;
+  }
+  const uint32_t smrRva = ngb::At(g_ng, kSmrVtbl), matRva = ngb::At(g_ng, kModelMatVtbl);
+  if (!smrRva || !matRva) return false;
   g_smrVtbl = g_ng + smrRva;
   g_modelMatVtbl = g_ng + matRva;
   shadowinst::g_device->GetImmediateContext(&g_ctx);
@@ -1291,6 +1339,10 @@ bool Install() {
   g_state = 1;
   Log("shadow batching: ready (cascade execute and caster hooks, DX11Renderer instanced draw; group base %s)",
       g_psoDirect ? "passed to slot 5's copy, [item+0xd4] untouched" : "swapped into [item+0xd4] for the leader's call");
+  // F2: the layout this NGModel.dll really has (not the k2931 default some reader may have left).
+  if (const auto* ng = reinterpret_cast<const uint8_t*>(GetModuleHandleW(L"NGModel.dll"))) ngb::Use(ng);
+  if (!ngb::LayoutKnown())
+    Log("shadow batching: NGModel.dll material layout not recognised: textured casters are drawn one by one");
   // Planner threads (async plans): optional, the inline planner stays.
   if (InstallRenderHook() && StartWorkers())
     Log("shadow plan: hooked RenderGraph::render (imports:%s%s); %d planner threads", g_renderSlot ? " Visualizer" : "",

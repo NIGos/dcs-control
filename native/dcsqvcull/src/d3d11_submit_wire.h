@@ -88,16 +88,21 @@ void InstallXrOn(void** disp) {
 bool InstallXr(const char** why) {
   auto* vis = reinterpret_cast<uint8_t*>(GetModuleHandleW(L"Visualizer.dll"));
   if (!vis) { *why = "Visualizer.dll not loaded (no OpenXR sections)"; return false; }
-  const int build = fstart::VisBuildOf(vis);
-  if (build < 0) { *why = "Visualizer.dll is not an analysed build (no OpenXR sections)"; return false; }
-  // The four OpenXR trampolines of this build, byte for byte (as frame_start.h's InstallXr): they prove the dispatch
-  // table at instance+0x48 and its slot layout before any entry of it is written.
-  for (const fstart::Tramp& t : fstart::kTramp)
-    if (!gpt::CodeMatches(vis + t.rva[build], t.code, sizeof(t.code))) {
-      *why = "an OpenXR trampoline of Visualizer.dll differs (no OpenXR sections)";
-      return false;
-    }
-  void** disp = fstart::DispatchGuarded(vis, build);
+  // r11 (update-robust merge): the dispatch table through the content-gated resolver with frame start's proof (vis_xr.h
+  // lever kFrameStart: the instance getter and static verified by content; the four OpenXR trampolines frame_start.h
+  // hooks through - xrWaitFrame, xrBeginFrame, xrAcquire/WaitSwapchainImage - found and checked to reach the getter;
+  // the dispatch field learnt from every trampoline). Before: fstart::VisBuildOf's PE-stamp column and kTramp's bytes,
+  // the same four trampolines. The table and its layout are proven before any entry of it is written.
+  std::string rwhy;
+  bool permanent = true;
+  const resolve::Grant table = visxr::Dispatch(vis, visxr::kFrameStart, &rwhy, &permanent);
+  if (!table.ok()) {
+    *why = permanent ? "Visualizer.dll is not an analysed build (no OpenXR sections; the resolver's line says why)"
+                     : "OpenXR dispatch table not found";
+    return false;
+  }
+  resolve::ledger::Register(table);  // the wrapper's entries (kXrIdx) lie inside it (visxr::kTableSlots)
+  void** disp = reinterpret_cast<void**>(table.data());
   if (!disp || !gpt::Readable(disp) || !gpt::Readable(&disp[40])) { *why = "OpenXR dispatch table not found"; return false; }
   for (int k = 0; k < kXrN; ++k) {
     const int i = kXrIdx[k];

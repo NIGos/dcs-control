@@ -566,6 +566,13 @@ bool Install() {
     return false;
   }
   if (allocslab::g_state.load() != 2 || !allocslab::g_lock) return false;  // retried
+  // Dev lever on the analysed Page layout (allocslab::Page, kPageStride, kMgrMutex): off when the allocator learnt
+  // another one (update-robust: never a fixed layout on a build that differs).
+  if (!allocslab::LayoutIsAnalysed()) {
+    g_state = -1;
+    Log("direct upload: the model allocator's Page layout differs from the analysed one; skipped");
+    return false;
+  }
   auto** mvt = reinterpret_cast<void**>(ng + allocslab::kVtableRva);
   void** uslot = &mvt[kUploadSlot];
   if (SlotOriginal(uslot) == ng + kUploadRva && *uslot != ng + kUploadRva) return false;  // counters phase: retried

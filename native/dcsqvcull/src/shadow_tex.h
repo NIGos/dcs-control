@@ -398,6 +398,7 @@ std::atomic<bool>& g_on = g_shadowTexSkipOn;
 Slot5Fn g_orig = nullptr;
 DtorFn g_origDtor = nullptr;
 void** g_slot = nullptr;
+resolve::Grant g_slotGrant;  // ModelMaterialMT vt[5] (g_slot) as a grant of the verified vtable
 std::atomic<bool> g_attached{false};
 std::atomic<int> g_state{0};  // 0 = not tried, 1 = installed, -1 = failed
 uint8_t* g_ng = nullptr;
@@ -843,35 +844,51 @@ void* __fastcall HookDtor(void* self, uint32_t flags) {
 // Install / attach
 // ---------------------------------------------------------------------------
 
-// False when a location is not found in this build (reloc.h logged which).
+// The resolver's refusal line for the last ResolveAddrs that failed on NGModel / DCS's DX11Shader (log text).
+std::string g_resolveWhy;
+
+// False when a location is not found in this build. NGModel by content (ng_build.h, update-robust S1: the lever
+// "shadow texture skip (NGModel)": ModelMaterialMT by RTTI, drawShadow by its extent and masked hash with the texture
+// fields it reads, its tail-jump submit, the structured-buffer slot helper it calls (exact bytes), the globals and
+// the two ModelDesc imports it reads through its own RIP operands); DX11Shader's destructor and slot 26 by content
+// too ("shadow texture skip (DX11Shader)"); the other dx11backend locations through reloc.h (pattern + masked hash).
 bool ResolveAddrs(uint8_t* ng, Addrs& a, const char** reason = nullptr) {
-  const bool knownLayout = ngb::Use(ng) == ngb::k2932;
-  auto modelRva = [&](hooksig::Id id, uint32_t rva) {
-    return knownLayout ? ngb::At(ng, rva) : reloc::Rva(id, rva);
-  };
-  a.model = modelRva(hooksig::NG_ModelMaterialMT_vtbl, kModelVtbl);
-  a.slot5 = modelRva(hooksig::NG_ModelMaterialMT_drawShadow, kSlot5);
-  a.submit = modelRva(hooksig::NG_ModelMaterialMT_submit, kSubmit);
-  a.globals = modelRva(hooksig::NG_model_globals, kGlobals);
-  a.iatGetTexture = modelRva(hooksig::NG_iat_PropertiesSet_getTexture, kIatGetTexture);
-  a.iatValid = modelRva(hooksig::NG_iat_Texture2dProperties_valid, kIatValid);
-  a.shader = reloc::Rva(hooksig::DX_DX11Shader_vtbl, kShaderVtbl);
-  a.setTexture = reloc::Rva(hooksig::DX_DX11Shader_setTexture, kSetTexture);
-  a.shaderDtor = reloc::Rva(hooksig::DX_DX11Shader_dtor, 0x1d3c0);
-  a.getDesc = reloc::Rva(hooksig::DX_DX11Texture_getDesc, kGetDesc);
-  a.compat = reloc::Rva(hooksig::DX_DX11Texture_compatible, kCompat);
-  a.getSrv = reloc::Rva(hooksig::DX_DX11Texture_getSRV, kGetSrv);
-  a.tex = reloc::Rva(hooksig::DX_DX11Texture_vtbl, kTexVtbl);
-  a.texSlot18 = reloc::Rva(hooksig::DX_DX11Texture_slot18, 0x120a0);
-  a.texSlot11 = reloc::Rva(hooksig::DX_DX11Texture_slot11, 0x11190);
-  a.innerFile = reloc::Rva(hooksig::DX_DX11TextureFromFileInternalImpl_vtbl, kInnerFile);
-  a.innerArray = reloc::Rva(hooksig::DX_DX11TextureArrayFromFileInternalImpl_vtbl, kInnerArray);
-  a.innerDummy = reloc::Rva(hooksig::DX_DX11TextureInternalDummy_vtbl, kInnerDummy);
-  a.innerSlot4 = reloc::Rva(hooksig::DX_DX11TextureFromFileInternalImpl_slot4, 0x331f0);
-  a.dummySlot4 = reloc::Rva(hooksig::DX_DX11TextureInternalDummy_slot4, 0x5250);
-  a.ret0 = reloc::Rva(hooksig::DX_ret0_stub, 0x5010);
-  a.tech = reloc::Rva(hooksig::DX_STechnique_vtbl, kTechVtbl);
-  a.pass = reloc::Rva(hooksig::DX_SPassBlock_vtbl, kPassVtbl);
+  namespace rg = resolve::gen;
+  ngb::Use(ng);
+  std::string why;
+  const bool ngReady = ngb::Ready(ng, rg::kLeverShadowTextureSkipNg, &why);
+  if (!ngReady) g_resolveWhy = why;
+  a.model = ngReady ? ngb::DepRva(ng, rg::NG_matVtbl) : 0;
+  a.slot5 = ngReady ? ngb::DepRva(ng, rg::NG_drawShadow) : 0;
+  a.submit = ngReady ? ngb::DepRva(ng, rg::NG_submit) : 0;
+  a.globals = ngReady ? ngb::DepRva(ng, rg::NG_globals) : 0;
+  a.iatGetTexture = ngReady ? ngb::DepRva(ng, rg::NG_iatGetTexture) : 0;
+  a.iatValid = ngReady ? ngb::DepRva(ng, rg::NG_iatValid) : 0;
+  const bool dxReady = resolve::payload::Ready(rg::kLeverShadowTextureSkipDx, &why);
+  if (!dxReady && ngReady) g_resolveWhy = why;
+  a.shader = dxReady ? resolve::payload::Rva(rg::DX_shaderVtbl) : 0;
+  a.setTexture = dxReady ? resolve::payload::Rva(rg::DX_shaderSetTexture) : 0;
+  a.shaderDtor = dxReady ? resolve::payload::Rva(rg::DX_shaderDtor) : 0;
+  // DX11Texture and the effects classes by content too (update-robust wave 2: "shadow texture skip (DX11Texture)":
+  // setTexture's three callees by their masked hashes, DX11Texture vt[18] / vt[11] by their exact bytes, the inner
+  // texture classes, STechnique and SPassBlock by RTTI, the inner classes' vt[4] / vt[8]).
+  const bool texReady = dxReady && resolve::payload::Ready(rg::kLeverShadowTextureSkipTex, &why);
+  if (dxReady && !texReady && ngReady) g_resolveWhy = why;
+  auto rva = [&](uint16_t dep) { return texReady ? resolve::payload::Rva(dep) : 0u; };
+  a.getDesc = rva(rg::DX_texGetDesc);
+  a.compat = rva(rg::DX_texCompatible);
+  a.getSrv = rva(rg::DX_texGetSrv);
+  a.tex = rva(rg::DX_textureVtbl);
+  a.texSlot18 = rva(rg::DX_texSlot18);
+  a.texSlot11 = rva(rg::DX_texSlot11);
+  a.innerFile = rva(rg::DX_innerFileVtbl);
+  a.innerArray = rva(rg::DX_innerArrayVtbl);
+  a.innerDummy = rva(rg::DX_innerDummyVtbl);
+  a.innerSlot4 = rva(rg::DX_innerSlot4);
+  a.dummySlot4 = rva(rg::DX_dummySlot4);
+  a.ret0 = rva(rg::DX_ret0);
+  a.tech = rva(rg::DX_techVtbl);
+  a.pass = rva(rg::DX_passVtbl);
   const bool modelOk = a.model && a.slot5 && a.submit && a.globals && a.iatGetTexture && a.iatValid;
   const bool backendOk = a.shader && a.setTexture && a.getDesc && a.compat && a.getSrv && a.tex &&
                          a.innerFile && a.innerArray && a.innerDummy && a.tech && a.pass && a.shaderDtor &&
@@ -885,21 +902,45 @@ bool ResolveAddrs(uint8_t* ng, Addrs& a, const char** reason = nullptr) {
   return modelOk && backendOk;
 }
 
-bool ModelCodeMatches(uint8_t* ng) {
-  if (ngb::BuildOf(ng) == ngb::k2932)
-    return ngb::CodeIs(ng, kSlot5, kSlot5End, kSlot5Hash) &&
-           ngb::CodeIs(ng, kSubmit, kSubmitEnd, kSubmitHash);
-  return reloc::CodeIs(hooksig::NG_ModelMaterialMT_drawShadow, ng, kSlot5, kSlot5End, kSlot5Hash) &&
-         reloc::CodeIs(hooksig::NG_ModelMaterialMT_submit, ng, kSubmit, kSubmitEnd, kSubmitHash);
+// NGModel's code the copy below re-implements, by content: drawShadow (the copy's source, texture fields extracted),
+// the submit it tail-jumps to and the slot helper it calls (E-reimpl: the function and its callees unchanged up to
+// relocations). Read only.
+bool ModelCodeMatches(uint8_t* ng) { return ngb::Ready(ng, resolve::gen::kLeverShadowTextureSkipNg); }
+
+// DX11Shader::setTexture's three calls (its masked hash leaves their targets free) reach the getDesc, compatible and
+// getSRV the copy relies on (each checked by its own hash below): the old exact hash of slot 26 said the same.
+static_assert(resolve::gen::kSig_DX_shaderSetTexture.maskCount == 3, "setTexture's calls changed: re-derive");
+bool SetTextureCallsKnown(const uint8_t* dx, const Addrs& a) {
+  const uint32_t want[3] = {a.getDesc, a.compat, a.getSrv};
+  for (int i = 0; i < 3; ++i) {
+    const resolve::Mask& m = resolve::gen::kSig_DX_shaderSetTexture.masks[i];
+    int32_t d = 0;
+    if (m.kind != resolve::kCall || !allocslab::ReadBytes(dx + a.setTexture + m.at, &d, 4) ||
+        static_cast<uint32_t>(static_cast<int64_t>(a.setTexture) + m.at + 4 + d) != want[i])
+      return false;
+  }
+  return true;
 }
 
-// Returns nullptr when NGModel and dx11backend are the analysed build (or
-// another build with the same code, see reloc.h), else the log line saying
-// what does not match. Sets g_at.
+// getDesc / compatible / getSRV are verified by their masked hashes in the lever (update-robust wave 2; they were
+// reloc::CodeIs on the analysed build); DX11Texture vt[18] / vt[11] (12-byte thunks, no .pdata) by their exact bytes.
+bool LeavesVerified(const uint8_t* dx) {
+  std::lock_guard<std::mutex> lock(resolve::payload::Mu());
+  const char* bad = resolve::LeavesOk(resolve::payload::Get(), dx, resolve::gen::kLeverShadowTextureSkipTex);
+  if (bad) g_resolveWhy = std::string(bad) + " differs from the analysed bytes";
+  return bad == nullptr;
+}
+
+// Returns nullptr when NGModel and dx11backend have the code this part relies on (by content), else the log line
+// saying what does not match. Sets g_at.
 const char* VerifyBuild(uint8_t* ng, uint8_t* dx) {
   Addrs& a = g_at;
   const char* reason = nullptr;
-  if (!ResolveAddrs(ng, a, &reason)) return reason;
+  thread_local std::string line;
+  if (!ResolveAddrs(ng, a, &reason)) {
+    line = std::string(reason) + (g_resolveWhy.empty() ? "" : " (" + g_resolveWhy + ")");
+    return line.c_str();
+  }
   auto** model = reinterpret_cast<void**>(ng + a.model);
   auto** shaderVtbl = reinterpret_cast<void**>(dx + a.shader);
   auto** texVtbl = reinterpret_cast<void**>(dx + a.tex);
@@ -910,10 +951,8 @@ const char* VerifyBuild(uint8_t* ng, uint8_t* dx) {
   if (!allocslab::RttiIs(dx, shaderVtbl, ".?AVDX11Shader@RenderAPI@@") ||
       reinterpret_cast<uint8_t*>(SlotOriginal(&shaderVtbl[26])) != dx + a.setTexture ||
       reinterpret_cast<uint8_t*>(SlotOriginal(&shaderVtbl[0])) != dx + a.shaderDtor ||
-      !reloc::CodeIs(hooksig::DX_DX11Shader_setTexture, dx, kSetTexture, kSetTextureEnd, kSetTextureHash) ||
-      !reloc::CodeIs(hooksig::DX_DX11Texture_getDesc, dx, kGetDesc, kGetDescEnd, kGetDescHash) ||
-      !reloc::CodeIs(hooksig::DX_DX11Texture_compatible, dx, kCompat, kCompatEnd, kCompatHash) ||
-      !reloc::CodeIs(hooksig::DX_DX11Texture_getSRV, dx, kGetSrv, kGetSrvEnd, kGetSrvHash) ||
+      !SetTextureCallsKnown(dx, a) ||
+      !LeavesVerified(dx) ||
       !allocslab::RttiIs(dx, texVtbl, ".?AVDX11Texture@RenderAPI@@") ||
       reinterpret_cast<uint8_t*>(SlotOriginal(&texVtbl[18])) != dx + a.texSlot18 ||
       reinterpret_cast<uint8_t*>(SlotOriginal(&texVtbl[11])) != dx + a.texSlot11 ||
@@ -975,8 +1014,17 @@ bool Install() {
   g_orig = reinterpret_cast<Slot5Fn>(SlotOriginal(&model[5]));
   g_origDtor = reinterpret_cast<DtorFn>(SlotOriginal(&shaderVtbl[0]));
   g_slot = &model[5];
+  // The two slots this part writes, as grants of their verified vtables (ledger.h): DX11Shader vt[0] now,
+  // ModelMaterialMT vt[5] when attached.
+  namespace rg = resolve::gen;
+  g_slotGrant = resolve::payload::GrantFor(rg::NG_matVtbl, 5 * sizeof(void*), sizeof(void*));
+  const resolve::Grant dtorGrant = resolve::payload::GrantFor(rg::DX_shaderVtbl, 0, sizeof(void*));
+  resolve::ledger::Register(g_slotGrant);
+  resolve::ledger::Register(dtorGrant);
   // Destructor first: no cached shader may outlive its entry.
-  if (!HookSlot(&shaderVtbl[0], reinterpret_cast<void*>(&HookDtor), nullptr)) {
+  if (reinterpret_cast<void**>(g_slotGrant.data()) != g_slot ||
+      reinterpret_cast<void**>(dtorGrant.data()) != &shaderVtbl[0] ||
+      !resolve::ledger::HookSlot(dtorGrant, reinterpret_cast<void*>(&HookDtor), nullptr)) {
     Log("shadow texture skip: could not patch the DX11Shader destructor; not installed");
     g_state = -1;
     return false;
@@ -995,7 +1043,7 @@ void SetAttached(bool on) {
   if (on == g_attached.load()) return;
   if (!shadowcount::g_origModel) {
     if (on)
-      HookSlot(g_slot, reinterpret_cast<void*>(&Hook), nullptr);
+      resolve::ledger::HookSlot(g_slotGrant, reinterpret_cast<void*>(&Hook), nullptr);
     else
       UnhookSlot(g_slot, reinterpret_cast<void*>(g_orig));
   }

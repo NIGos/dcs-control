@@ -47,8 +47,7 @@
 
 namespace plod {
 
-constexpr uint32_t kSlotRva = 0x14f5b8;
-constexpr uint32_t kFnRva = 0xa3700;
+// InstanceManager2 vtable slot 24 (ETG+0x14f5b8 -> 0xa3700 on 2.9.30-2.9.33): found by content (resolve, F6).
 constexpr size_t kOptBytes = 0x60;
 constexpr uint32_t kBufOff[3] = {0x290, 0x2a0, 0x2c0};
 
@@ -654,16 +653,23 @@ bool Install() {
   if (g_slot) return true;
   HMODULE m = GetModuleHandleW(L"edterrainGraphics41.dll");
   if (!m) return false;
-  auto** slot = reinterpret_cast<void**>(reinterpret_cast<uint8_t*>(m) + kSlotRva);
-  void* cur = SlotOriginal(slot);
-  if (cur != reinterpret_cast<uint8_t*>(m) + kFnRva) {
+  // Update-robust F6: InstanceManager2's vtable by RTTI, slot 24's function by its .pdata extent and masked hash, and
+  // the terrain zone check's forbidden zone located first (not located: refused); the slot written only through its
+  // grant. It used to compare one pointer at fixed RVAs.
+  namespace rg = resolve::gen;
+  std::string why;
+  if (!resolve::payload::Ready(rg::kLeverPeripheralLodScale, &why)) {
     static bool logged = false;
-    if (!logged) Log("periph lod: ETG+0x%x holds %p, not ETG+0x%x (other DCS build); not installed", kSlotRva, cur, kFnRva);
+    if (!logged) Log("periph lod: edterrainGraphics41.dll does not match this build (%s); not installed", why.c_str());
     logged = true;
     return false;
   }
-  g_orig = reinterpret_cast<Fn>(cur);
-  if (!HookSlot(slot, reinterpret_cast<void*>(&Hook), nullptr)) return false;
+  const uint32_t vt = resolve::payload::Rva(rg::ETG_periphLodVtbl);
+  auto** slot = reinterpret_cast<void**>(reinterpret_cast<uint8_t*>(m) + vt) + rg::kPeriphLodSlot;
+  const resolve::Grant slotGrant = resolve::payload::GrantFor(rg::ETG_periphLodVtbl, rg::kPeriphLodSlot * 8, 8);
+  g_orig = reinterpret_cast<Fn>(SlotOriginal(slot));
+  resolve::ledger::Register(slotGrant);
+  if (!resolve::ledger::HookSlot(slotGrant, reinterpret_cast<void*>(&Hook), nullptr)) return false;
   g_slot = slot;
   return true;
 #endif  // DCSQV_DEV_RESEARCH

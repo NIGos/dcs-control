@@ -1,3 +1,5 @@
+// Update-robust wave 0: the resolver's write path is the loader registry's HookSlot; slots read through SlotOriginal.
+static const bool g_resolveWired = (resolve::ledger::g_hookSlot = &HookSlot, resolve::g_slotRead = &SlotOriginal, true);
 #include "d3d_proxy.h"  // R146: DCS's D3D11 objects behind a device proxy (ReShade): detection, one log line
 #include "shadow_tight.h"
 #include "alloc_slab.h"
