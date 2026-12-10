@@ -25,12 +25,13 @@ static void TestModelLayout() {
   memcpy(material + 0x2d8, &legacyCount, sizeof(legacyCount));
   memcpy(material + 0x2e0, &currentCount, sizeof(currentCount));
   const auto saved = ngb::g_build.load();
-  header.nt.FileHeader.TimeDateStamp = 0x6acb85e4u;
-  ngb::Use(image);
+  // The layout comes from drawShadow's code (ng_build.h, update-robust S1), not the stamp: a header alone is unknown.
+  header.nt.FileHeader.TimeDateStamp = ngb::kStamp2932;
+  sigscan_test::Check(ngb::BuildOf(image) == ngb::kUnknown, "model layout: a 2.9.32 stamp without the code is unknown");
+  ngb::g_build.store(ngb::k2931);
   sigscan_test::Check(ngb::Tex(material)[0] == 17 && ngb::TexN(material) == 3,
                       "model layout: 2.9.31 reads the original first texture and count");
-  header.nt.FileHeader.TimeDateStamp = ngb::kStamp2932;
-  ngb::Use(image);
+  ngb::g_build.store(ngb::k2932);
   sigscan_test::Check(ngb::Tex(material)[0] == 31 && ngb::Tex(material)[1] == -1 && ngb::TexN(material) == 2,
                       "model layout: 2.9.32 skips the water-mask handle and reads the new count");
   header.nt.Signature = 0;
