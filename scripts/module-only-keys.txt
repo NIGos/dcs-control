@@ -81,6 +81,7 @@ Governor	CadenceReachPct	tuning of the governor under a frame-generation cadence
 Governor	CadenceRenderPct	tuning of the governor under a frame-generation cadence (the render thread's ms per DCS frame at or above this share of the next cadence's frame time: no step down, back up; 0 = not judged); default 85 ships
 Log	Async	lossless infrastructure (R90 async log), default 1 ships; 0 only for an A/B in a dev ini
 Log	CostTiming	measure only (the render thread's cost timers and counters, overhead audit 2026-12-08); default 0 ships, Diagnostics=1 turns it on
+Log	LogicWait	measure only (F9: DCS's render-waits-for-logic timer, a line after each perf line, dev ini), default 0 ships
 Model	FocusTwin	opt-in research part (R123, shelved R151), default 0 = nothing installed; no app option
 Model	FocusTwinInstancer	tuning of FocusTwin
 Model	PeripheralLodScale	opt-in LOSSY prototype, default 0 = nothing installed; no app option
@@ -181,4 +182,7 @@ Suite	WaterSkipTimingFrames	measure only (suite, dev ini)
 Threads	CensusSec	measure only (thread census period)
 Threads	PlaceRecheckMode	lossless infrastructure (R90), default 1 ships; 0 only for an A/B in a dev ini
 Views	*	ThreeViews research part (0.7 three_views.h), default 0 = nothing installed; no app option
+Water	FrustumLogEvery	measure only (F9 water vs main frustum lines, dev ini), default 0 ships
+Water	MergeLogSec	tuning of MergeWaterSample (window line period; default 10)
+Water	MergeWaterSample	F9 research part (water_merge.h, live key for an ABBA in one start), default 0 = nothing installed; no app option
 Water	NoSubmitProbe	tuning of SkipHiddenWater, default 4 ships

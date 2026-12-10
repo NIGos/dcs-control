@@ -26,6 +26,7 @@ there; the census above them still counts against `r11/integ`.
 | `r10/integ` (OFXR 0219) | b41177f7 | `patches/ofxr-djules75/0219-free-cadence-own-time.patch` (was held as WIP in `tools/fgpace/wip`) and the `tools/fgpace` replay's trim_floor; no new ini key. The series with 0141 and 0219 applies in order |
 | `feat/ship-go-levers` | e4a4a41e | ships `[D3D] BillboardPrefilterCache` with Faster distant trees and Cheeky `DcsTransportWorker` with DLSS 5 (profile field `neuralTransportWorker`); VB pin at creation and trees by limit stay dev-only |
 | `robust/cpuopt-sound` | ffe45931 | dcs-cpu-opt sound cull resolved by content (no ed_sound build allowlist); UI texts for sound, terrain lookup and ground routes |
+| `robust/water-merge` (supersedes `perf/f9-water-merge` 258b8653) | dbd82a79 | `[Water] MergeWaterSample` (with MergeLogSec, FrustumLogEvery, `[Log] LogicWait`) found by content on 2.9.33; default 0 until its live A/B (`artifacts/audit-2026-12-08/live-ready/RUNNER_PLAN.md` §8) |
 
 ## Branches with unmerged work
 
@@ -33,7 +34,6 @@ there; the census above them still counts against `r11/integ`.
 
 | Branch | Head | Unique | What | Last verdict | What it needs | Recommendation |
 |---|---|---|---|---|---|---|
-| `perf/f9-water-merge` | 258b8653 | 1 | `[Water] MergeWaterSample` 1/2/3: merges each view's 50 km water sample into its main terrain sample through DCS's own merge path (Visualizer +0xcb6e0). Adds the measure-only `[Water] FrustumLogEvery` and `[Log] LogicWait`. Default off | None. The terrain-visits study rates it the best upstream lever; never flown. Allowed under the zone-check rule (it reduces visits upstream and never touches the visitor) | Port to DCS 2.9.33 (it is locked to 2.9.32.30490, so it never engages now), then the flight in `artifacts/audit-2026-12-08/live-ready/RUNNER_PLAN.md` §8: exactness first, then 16 × 45 s ABBA, FG regime | Keep. Port and fly it |
 | `perf/f9-vram-keys` | ad06e48b | 1 | `[Dev] VramCensus*`, `TexturesGcAtFlySec`, `TexturesGcNow`: calls DCS's resource list, render-graph dump and texture GC. Measure only, default off, locked to 2.9.32. Not the app's `VramCensus.cs`, which is in r11 | None (VRAM X2 / X3 "re-read offline", outside the ranking) | A 2.9.33 port when the VRAM question returns (weak W-24) | Keep parked |
 | `perf/f9-fg-keys` | 44ea34dc | 1 (WIP) | OFXR 0220 (free cadence live switch) and 0221 (frame contract rev 2, raw model time), plus the DcsQvCull side | None. The commit says WIP and unverified; the live-switch test fails intermittently | Fix the live-switch test, then decide together with the free-cadence planner v2 (A2 as built is harmful) | Keep parked; finish or drop explicitly, with the planner v2 |
 | `claude/perf-terrain-recorder-696cbf` | b46b76f2 | 25 | `[TerrainRec]` Observe / Replay / Verify and `[TerrainCensus]`: the terrain shadow recorder (about 7k lines, 4 tests) | NO-GO on a modelled floor at FG off; reopened as weak W-3 (maybe −0.5..−1 ms under FG) | Trim, port to 2.9.33, measure the per-item stock cost on accepted items, one FG-on read | Keep parked (reopen candidate) |

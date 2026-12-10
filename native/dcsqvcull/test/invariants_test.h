@@ -75,7 +75,7 @@ const NotParts kNotParts[] = {
      "gbufferRecorderWaitUs gbufferRecorderIsland gbufferRecorderMaxSegments gbufferRecorderHelpers "
      "gbufferRecorderCockpit gbufferRecorderByOrdinal fxApplySkipVerify fxApplySkipVerifyEvery fxApplySkipLogSec "
      "waterProbe prefetchWindowMs prefetchTableBits prefetchSpinCap placeRecheckSec placeRecheckMode shadowPlanWaitUs "
-     "bigPageBytes billboardVbSpreadPasses asubGpuGridVerifySec passInfoCache"},
+     "bigPageBytes billboardVbSpreadPasses asubGpuGridVerifySec passInfoCache waterMergeLogSec"},
     {"N4 trees by limit (trees_by_limit.h): steps the distant-tree spread's key only, nothing of its own; off by default",
      "treesByLimit treesByLimitGpuMs treesByLimitRtMs treesByLimitMarginMs treesByLimitSec treesByLimitDwellSec "
      "treesByLimitRenderPct treesByLimitPinnedGpuMs treesByLimitPinnedRtMs "
@@ -125,7 +125,7 @@ const NotParts kNotParts[] = {
      "suiteCheckBoundCacheVerify rtmLightDiag rtmEmptyIndirect rtmEmptyEvery rtmEmptyOracle rtmEmptyOracleEvery rtmEmptyOracleDump rtmTerrainRt "
      "rtmLogSec rtmBlock "
      "suiteBenchFilter suiteBenchCull suiteBenchThreads suiteBenchTimer d3dMeter recorderDetail logCensus costTiming perfIntervalSec "
-     "reloadFrameTimes vramIntervalSec devTrimAfterFlySec shadowDebugInvert"},
+     "reloadFrameTimes vramIntervalSec devTrimAfterFlySec shadowDebugInvert waterFrustumLog logicWait"},
     {"perception / visual feature (Depth boost, far depth, Framegen exports, night tone): not an engine "
      "optimization, outside the kill switch by design",
      "fixationDepth altitudeExport sceneCutReset depthGrid fixationDepthVerify fixationDepthDump fixationTestGaze farDepthExport "
@@ -505,7 +505,7 @@ const KeyVal kModuleOnlyOn[] = {
     {L"Views", L"ThreeViews", L"1"},       {L"Cull", L"Enabled", L"1"},
     {L"Scene", L"CollectThreadsMax", L"8"}, {L"Scene", L"FineTimerResolution", L"1"}, {L"Shadow", L"TightCasters", L"1"},
     {L"D3D", L"Filter", L"1"},            {L"General", L"Diagnostics", L"0"},
-    {L"D3D", L"BillboardPinAtCreation", L"1"},
+    {L"D3D", L"BillboardPinAtCreation", L"1"}, {L"Water", L"MergeWaterSample", L"1"},  // F9 (module only, default 0)
     {L"RtMeasure", L"EmptySkip", L"1"}, {L"Dev", L"EmptySkipResearch", L"1"}, {L"RtMeasure", L"EmptySkip2", L"1"},  // audit I3
 };
 // "On" by hand where the off path is a plain assignment, so the kill switch must clear it (offline nothing installs).
@@ -524,6 +524,7 @@ void PresetRequested() {
   plod::g_pct = 50;
   plod::g_swapOn = true;
   w1::g_mode = 3;
+  wmerge::g_mode = 1;  // F9 (offline the hook never installs: the kill switch's Apply must still clear the mode)
   fxskip::g_mode = 2;
   ftwin::g_active = true;
   eskiplive::g_on = eskiplive::g_hookLive = eskiplive::g_v2 = true;  // audit I3 (SetEngineOff leaves g_v2UninstallReq set: cleared after)
@@ -676,6 +677,9 @@ const KeyRow kKeys[] = {
     {L"Texture", L"StreamDedupe", kNum, L"0", IV(g_cfg.texDedupe)},
     {L"Effects", L"SkipSameConstantBuffer", kNum, L"0", IV(g_cfg.cbSkip)},
     {L"Water", L"SkipHiddenWater", kNum, L"0", IV(g_cfg.waterSkip)},
+    {L"Water", L"MergeWaterSample", kNum, L"0", IV(g_cfg.waterMerge)},  // F9 (module only)
+    {L"Water", L"FrustumLogEvery", kNum, L"0", IV(g_cfg.waterFrustumLog)},  // F9 instrument (measure only)
+    {L"Log", L"LogicWait", kNum, L"0", IV(g_cfg.logicWait ? 1 : 0)},  // F9 logic wait read (measure only)
     {L"Prefetch", L"Mode", kPrefetch, L"off", IV(g_cfg.prefetchMode)},
     {L"Threads", L"WorkerPlacement", kNum, L"2", IV(g_cfg.workerPlacement)},
     {L"Governor", L"Enabled", kNum, L"1", IV(g_cfg.govEnabled)},

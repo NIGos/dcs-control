@@ -148,6 +148,7 @@ in-flight kill switch.
 | Lever (UI name) | Keys | Default | What it does | Finds DCS | 2.9.33 | Verdict | Status |
 |---|---|---|---|---|---|---|---|
 | Skip hidden water | [Water] SkipHiddenWater, NoSubmitProbe; [Suite] WaterSkipTiming, WaterSkipTimingFrames | 0 (app 3 when on) | Water mask, refraction and water passes skipped in views with no water (3 = no-submit). | d3d11 (pass names, GPU predicate) | yes | [correctness PASS 2026-12-06 (2.9.32); usefulness not measured with a real head](MEASUREMENTS.md#skip-hidden-water-mode-3-spatial-guard) | shipped (option, off) |
+| Water sample merge | [Water] MergeWaterSample, MergeLogSec, FrustumLogEvery; [Log] LogicWait | 0 (no app option) | Merges each view's 50 km water sample into its main terrain sample through DCS's own merge path (1 merge if contained, 2 dry views, 3 observe); live key. FrustumLogEvery and LogicWait are measure only (r12, `robust/water-merge` dbd82a79). Upstream of the zone check: never touches the visitor. | manifest (content-resolved for 2.9.33) | yes | [Best terrain-visit lever by the study; no live verdict yet](MEASUREMENTS.md#f9-water-sample-merge) | dev-only (off until its live A/B) |
 | Peripheral LOD scale | [Model] PeripheralLodScale; [Suite] PeriphLodTiming, PeriphLodImage, BenchPeripheralLod | 0 | Lossy: periphery instancer LOD factors times a percent. | manifest | yes | [peer: no-go 2026-10-11 (2.9.30): PSNR 27-30](MEASUREMENTS.md#gpu-gap-starvation-gpu-dedup-content-id-uav-over) | dev-only |
 
 ### Colour and visual realism
@@ -469,7 +470,6 @@ Levers that exist only on branches not merged into `r11/integ` / `r12/integ`. De
 
 | Lever | Keys | Branch | State |
 |---|---|---|---|
-| Water sample merge | [Water] MergeWaterSample, FrustumLogEvery; [Log] LogicWait | `perf/f9-water-merge` | [Best terrain-visit lever by the study; no live verdict; locked to 2.9.32. Upstream of the zone check (allowed).](MEASUREMENTS.md#f9-water-sample-merge) |
 | VRAM census and texture GC | [Dev] VramCensus, TexturesGcAtFlySec, TexturesGcNow | `perf/f9-vram-keys` | Measure only; locked to 2.9.32. |
 | Free cadence live switch; frame contract rev 2 | OFXR 0220, 0221 | `perf/f9-fg-keys` | WIP, unverified. |
 | Terrain shadow recorder | [TerrainRec] Observe, Replay, Verify; [TerrainCensus] | `claude/perf-terrain-recorder-696cbf` | [Reopened (weak NO-GO); needs a 2.9.33 port.](MEASUREMENTS.md#w-3-terrain-shadow-recorder-trec) |

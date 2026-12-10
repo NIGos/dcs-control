@@ -452,6 +452,7 @@ struct NgBuildPin {
 #include "shadow_rec_test.h"
 #include "gpu_pass_timing_test.h"
 #include "w1_water_test.h"  // W1: [Water] SkipHiddenWater (decision logic, recorded-frame replay, the device path)
+#include "water_merge_test.h"  // F9: [Water] MergeWaterSample / FrustumLogEvery, [Log] LogicWait (containment, decisions, guard, lines)
 #include "gb_rec_count_test.h"
 #include "gb_rec_test.h"
 #include "gb_rec_cockpit_test.h"
@@ -467,6 +468,7 @@ struct NgBuildPin {
 #include "robust_s3_test.h"  // update-robust S3: GraphicsCore by content (cascade cache, g-buffer pass, collections)
 #include "robust_w1b_test.h"  // update-robust wave 1 remainder: allocator, big pages, task-queue clock, dx levers
 #include "robust_w2_test.h"  // update-robust wave 2: cascade pass, triangle counter, partition weights, dx levers
+#include "robust_wm_test.h"  // robust/water-merge: F9 water merge + logic wait found by content (Visualizer)
 #include "fwd_rec_count_test.h"
 #include "fwd_split_test.h"
 #if DCSQV_DEV_SRVTRIM
@@ -671,6 +673,7 @@ int main() {
     rs45test::Run();
     rw1btest::Run();
     rw2test::Run();
+    rwmtest::Run();
     PrintSummary();
     return g_fail ? 1 : 0;
   }
@@ -1080,6 +1083,13 @@ int main() {
   // QV_INVARIANTS_ONLY=1: only the engine-part invariants (invariants_test.h).
   if (getenv("QV_INVARIANTS_ONLY")) {
     invtest::Run();
+    PrintSummary();
+    return g_fail ? 1 : 0;
+  }
+  // QV_WMERGE_ONLY=1: only the F9 water merge tests (water_merge.h).
+  if (getenv("QV_WMERGE_ONLY")) {
+    wmtest::Run();
+    rwmtest::Run();
     PrintSummary();
     return g_fail ? 1 : 0;
   }
@@ -2420,6 +2430,8 @@ int main() {
   gpttest::Run();
   // W1 water skip: the gate, recorded live frames through it, the predicated block on a device with fake passes.
   w1test::Run();
+  // F9 water sample merge: containment geometry, merge decisions, version guard, logic wait, log lines.
+  wmtest::Run();
   // G-buffer recorder S0 counters (R18): segments, gates, item walk, guard masks, setup probe and Execute(TRUE).
   grctest::Run();
   // G-buffer recorder (R18 S1-S3): texture table, keys, jobs, restores, device segments vs stock.
@@ -2438,6 +2450,7 @@ int main() {
   rs45test::Run();  // update-robust wave 1 S4/S5 (Scene + dx11backend levers by content)
   rw1btest::Run();  // update-robust wave 1 remainder (integration round)
   rw2test::Run();  // update-robust wave 2 (the levers left on reloc.h)
+  rwmtest::Run();  // robust/water-merge (F9 water merge, logic wait)
   // VRAM census: format sizes, pinned-view rules, summary, device create hooks and refcounts.
   vctest::Run();
   // Pass flush: Flush decisions per mask bit, paired A/B statistics, Flush through the execute hook on a device.

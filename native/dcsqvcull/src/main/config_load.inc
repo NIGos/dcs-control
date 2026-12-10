@@ -467,6 +467,12 @@ void LoadConfig(bool initial) {
   c.waterProbe = (std::max)(1, (std::min)(16, static_cast<int>(GetPrivateProfileIntW(L"Water", L"NoSubmitProbe", 4, ini.c_str()))));
   c.suiteWaterSkipTiming = (std::max)(0, (std::min)(60, static_cast<int>(GetPrivateProfileIntW(L"Suite", L"WaterSkipTiming", 0, ini.c_str()))));
   c.suiteWaterSkipTimingFrames = (std::max)(20, (std::min)(1000, static_cast<int>(GetPrivateProfileIntW(L"Suite", L"WaterSkipTimingFrames", 90, ini.c_str()))));
+  // F9 (water_merge.h): [Water] MergeWaterSample 0 off, 1 merge if contained, 2 dry views (W1 mode 3), 3 observe.
+  c.waterMerge = static_cast<int>(GetPrivateProfileIntW(L"Water", L"MergeWaterSample", 0, ini.c_str()));
+  if (c.waterMerge < 1 || c.waterMerge > 3) c.waterMerge = 0;
+  c.waterMergeLogSec = (std::max)(1, (std::min)(600, static_cast<int>(GetPrivateProfileIntW(L"Water", L"MergeLogSec", 10, ini.c_str()))));
+  c.waterFrustumLog = (std::max)(0, (std::min)(100000, static_cast<int>(GetPrivateProfileIntW(L"Water", L"FrustumLogEvery", 0, ini.c_str()))));
+  c.logicWait = GetPrivateProfileIntW(L"Log", L"LogicWait", 0, ini.c_str()) != 0;
   {
     wchar_t mode[32] = {};
     GetPrivateProfileStringW(L"Prefetch", L"Mode", L"off", mode, 32, ini.c_str());
@@ -933,6 +939,7 @@ void ApplyLoadedConfig(const Config& c) {
   ApplySrvTailTrim(c.srvTailTrim && !g_engineOff.load());
   ApplyFxApplySkip(g_engineOff.load() ? 0 : c.fxApplySkip, c.fxApplySkipVerify, c.fxApplySkipVerifyEvery);
   ApplyWaterSkip(g_engineOff.load());  // W1 (hot reload; nothing installed while the key stays 0)
+  ApplyWaterMerge(g_engineOff.load());  // F9 (live; nothing installed while the keys stay 0)
   ApplyPrefetch();
   ApplyHoldYaw(c.holdYawDeg);
   ApplyPoseTest(c.holdPitchDeg, c.poseRotateDps, c.holdPose, c.poseWallClock);

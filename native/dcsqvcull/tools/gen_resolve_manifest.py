@@ -646,6 +646,7 @@ def build(bin_dir):
     build_s45(ims, dep, uses, levers, sigs, sig_of)
     build_w1b(ims, deps, dep, uses, levers, sigs, sig_of)  # wave 1 remainder: model allocator, task-queue clock, dx
     build_w2(ims, deps, dep, uses, levers, sigs, sig_of)  # wave 2: the levers left on reloc.h's stamp fast path
+    build_wm(ims, deps, dep, uses, levers, sigs, sig_of)  # F9 water merge + logic wait (robust/water-merge)
     return ims, deps, uses, levers, sigs, forbid, n_all, slot
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -1686,6 +1687,167 @@ def build_w2(ims, deps_ref, dep, uses, levers, sigs, sig_of):
                    [d_shvt, d_evt, d_gd, d_svt, d_gvs, d_tech, d_pass] + code))
 
 
+# ---------------------------------------------------------------------------------------------------------------
+# F9 water sample merge and DCS's logic-wait read (robust/water-merge, 2026-12-10): water_merge.h's two levers, found by
+# content (until now locked to Visualizer 2.9.32.30490's PE stamp and FNV byte ranges).
+#   WaterMerge  TerrainParser's add (its switch table checked relative: kImageRelHash_VIS_wmParser), the sample add it
+#               calls exactly twice (detoured: its 21-byte prologue masked so an earlier payload's detour stays verified,
+#               the stock bytes a fact; the rest of its body exact, so DCS's merge rule the hook replicates and the sample /
+#               parameter / collection layout it compares are the analysed ones), both calls (callee checked; each passes
+#               the CollectionInfo in rsi as the 6th argument), and the terrain camera layout the hook reads (three plane
+#               blocks, kind, position, world matrix, plane count) learnt from the camera's builder (called by the parser)
+#               and its setup (called by the builder), the analysed value the only one allowed.
+#   LogicWait   the render-thread barrier and its sync static (ViewProfilePacer's dependencies, read only); the counters the
+#               read takes (+0x46c calls, +0x474 waits, +0x47c last, +0x488 mean) are hashed bytes of the barrier.
+# Every dependency is Visualizer's: nothing in edterrainGraphics41 (the zone check), and the generator refuses a dependency
+# overlapping a function of Visualizer's protection-decoder copies (VIS_PROTECT: read, never touched).
+# The installed build's places (2.9.33 = 2.9.32's; the generator's starting points, checked by shape):
+# ---------------------------------------------------------------------------------------------------------------
+VIS_WM_PARSER, VIS_WM_ADD, VIS_WM_PROLOGUE = 0x12CD80, 0xCB6E0, 21
+VIS_WM_CALLS = [0x12CFDA, 0x12D0E3]
+VIS_WM_CAM_BUILD, VIS_WM_CAM_BUILD_CALL = 0x1315A0, 0x12CE0B
+VIS_WM_CAM_SETUP, VIS_WM_CAM_SETUP_CALL = 0xCA640, 0x131626
+VIS_PROTECT = [0x973F0, 0x199EF0, 0x1A3740, 0x1A3F50, 0x1A4920, 0x1A77C0]
+VIS_PROTECT_RANGES = [(0x199EF0, 0x19ABD1)]
+# The layout the hook reads (water_merge.h kCamBlocks / kCamKind / kCamPos / kCamWorld, scene_layout.h kPlaneCount):
+# (id, enum, value, [(function, base registers (None: any but the stack), expected uses)]).
+X86R = capstone.x86
+VIS_WM_LAYOUT = [
+    ("vis.terrainCamera.block0", "VIS_wmCamBlock0", 0x1C8, [("setup", (X86R.X86_REG_R14,), 2), ("build", (X86R.X86_REG_RSI,), 1)]),
+    ("vis.terrainCamera.block1", "VIS_wmCamBlock1", 0x378, [("setup", (X86R.X86_REG_R14,), 1), ("build", (X86R.X86_REG_RSI,), 2)]),
+    ("vis.terrainCamera.block2", "VIS_wmCamBlock2", 0x528, [("setup", (X86R.X86_REG_R14,), 2), ("build", (X86R.X86_REG_RSI,), 1)]),
+    ("vis.terrainCamera.kind", "VIS_wmCamKind", 0x6D8, [("setup", (X86R.X86_REG_R14,), 2)]),
+    ("vis.terrainCamera.position", "VIS_wmCamPos", 0x1B8, [("setup", (X86R.X86_REG_R14,), 3), ("build", (X86R.X86_REG_RSI,), 1)]),
+    ("vis.terrainCamera.world", "VIS_wmCamWorld", 0x38, [("setup", (X86R.X86_REG_R14,), 3)]),
+    ("vis.clippingVolume.planeCount", "VIS_wmPlaneCount", 0x1A8, [("setup", None, 14), ("build", None, 2)]),
+]
+VIS_WM_COUNTERS = {0x46C: 2, 0x474: 2, 0x47C: 2, 0x488: 2}  # in the barrier (VIS_pacerWait): offset -> uses
+WM_FACTS = []
+
+
+def build_wm(ims, deps_ref, dep, uses, levers, sigs, sig_of):
+    vis = ims["Visualizer.dll"]
+    VISM = MODULES.index("Visualizer.dll")
+
+    def by_enum(enum):
+        hits = [i for i, d in enumerate(deps_ref) if d.get("enum") == enum]
+        if len(hits) != 1:
+            sys.exit("water merge: %s is %d dependencies" % (enum, len(hits)))
+        return hits[0]
+
+    def base_reg(a):
+        ins = next(vis.md.disasm(vis.img[a:a + 16], a))
+        return next(op.mem.base for op in ins.operands if op.type == X86R.X86_OP_MEM)
+
+    def layout_uses(fn, value, bases):
+        stack = (X86R.X86_REG_RSP, X86R.X86_REG_RBP)
+        return [a for a in find_uses(vis, fn, value)
+                if (base_reg(a) in bases if bases else base_reg(a) not in stack)]
+
+    # ---- TerrainParser's add: its .pdata extent ends in its switch's jump table (sig_switch); unique by its signature.
+    ps, prel = sig_switch(vis, VIS_WM_PARSER)
+    if not unique_by_sig(vis, ps):
+        sys.exit("TerrainParser add: its signature is not unique")
+    sigs["VIS_wmParser"] = ps
+    d_parser = dep(id="vis.terrainParser.add", enum="VIS_wmParser", kind="FunctionByHash", module=VISM, sig="VIS_wmParser",
+                   flags="0", hint=VIS_WM_PARSER)
+    WM_FACTS.append("// F9 water merge: TerrainParser add's switch table, relative to the function (ImageRelIs).")
+    WM_FACTS.append("inline constexpr uint64_t kImageRelHash_VIS_wmParser = 0x%016xull;" % prel)
+
+    # ---- the sample add: called exactly twice, from the parser, each passing the CollectionInfo (rsi) as the 6th argument.
+    pend = vis.fns[VIS_WM_PARSER]
+    callp = parse_pat("49 8B D4 E8 ?? ?? ?? ??")
+    hits = [h + 3 for h in vis.count(callp, VIS_WM_PARSER, pend) if vis.rel32(h + 3) == VIS_WM_ADD]
+    if hits != VIS_WM_CALLS:
+        sys.exit("TerrainParser add: calls of the sample add %s (analysed %s)" % ([hex(h) for h in hits],
+                                                                                 [hex(h) for h in VIS_WM_CALLS]))
+    everywhere = [a for cb, ce in vis.code for a in range(cb, ce - 4) if vis.img[a] in (0xE8, 0xE9) and vis.rel32(a) == VIS_WM_ADD]
+    if everywhere != VIS_WM_CALLS:
+        sys.exit("the sample add has other direct callers: %s" % [hex(a) for a in everywhere])
+    for c in VIS_WM_CALLS:
+        if vis.img.find(bytes.fromhex("4889742428"), c - 0x20, c) < 0:
+            sys.exit("TerrainParser add: the call at 0x%x does not store rsi as the 6th argument" % c)
+    if vis.fns.get(VIS_WM_ADD) is None:
+        sys.exit("the sample add has no .pdata root")
+    a = sig_of(vis, "VIS_wmAdd", VIS_WM_ADD, [(0, VIS_WM_PROLOGUE, K_EXTRACT, 0)])
+    if [m for m in vis.sig(VIS_WM_ADD)["masks"] if m[0] < VIS_WM_PROLOGUE]:
+        sys.exit("the sample add's prologue holds a relocation (not relocatable by the detour)")
+    d_add = dep(id="vis.terrainParser.sampleAdd", enum="VIS_wmAdd", kind="FunctionByCall", module=VISM, parent=d_parser,
+                at=VIS_WM_CALLS[0] - VIS_WM_PARSER, sig=a, flags="kWrite", hint=VIS_WM_ADD)
+    WM_FACTS.append("// F9 water merge: the sample add's stock prologue (the bytes its detour relocates; masked in its hash).")
+    WM_FACTS.append("inline constexpr uint8_t kWmAddPrologue[] = {%s};" %
+                    ", ".join("0x%02x" % b for b in vis.img[VIS_WM_ADD:VIS_WM_ADD + VIS_WM_PROLOGUE]))
+    d_calls = dep(id="vis.terrainParser.sampleAddCalls", enum="VIS_wmAddCalls", kind="CallSiteIn", module=VISM,
+                  parent=d_parser, pattern=pat_text(callp), patOffset=3, callee=d_add, calleeAt=3, flags="kMulti",
+                  minCount=len(VIS_WM_CALLS), hint=VIS_WM_CALLS[0])
+
+    # ---- the terrain camera's layout: its builder (the parser's call at +0x8b) and the setup the builder calls.
+    if vis.rel32(VIS_WM_CAM_BUILD_CALL) != VIS_WM_CAM_BUILD or vis.rel32(VIS_WM_CAM_SETUP_CALL) != VIS_WM_CAM_SETUP:
+        sys.exit("terrain camera: the parser -> builder -> setup calls moved")
+    fns = {"build": VIS_WM_CAM_BUILD, "setup": VIS_WM_CAM_SETUP}
+    found = {}
+    for id_, enum, value, spec in VIS_WM_LAYOUT:
+        for which, bases, want in spec:
+            at = layout_uses(fns[which], value, bases)
+            if len(at) != want:
+                sys.exit("%s: %d uses of +0x%x in the camera %s (analysed %d)" % (id_, len(at), value, which, want))
+            found[(enum, which)] = at
+    B = len(deps_ref)
+    b_uses = {e: [field_use(vis, B, VIS_WM_CAM_BUILD, x, v) for x in found.get((e, "build"), [])]
+              for _, e, v, _ in VIS_WM_LAYOUT}
+    bs = sig_with_fields(vis, sigs, "VIS_wmCamBuild", VIS_WM_CAM_BUILD,
+                         [(u["at"], u["width"]) for us in b_uses.values() for u in us])
+    d_build = dep(id="vis.terrainCamera.build", enum="VIS_wmCamBuild", kind="FunctionByCall", module=VISM, parent=d_parser,
+                  at=VIS_WM_CAM_BUILD_CALL - VIS_WM_PARSER, sig=bs, flags="0", hint=VIS_WM_CAM_BUILD)
+    assert d_build == B
+    S = len(deps_ref)
+    s_uses = {e: [field_use(vis, S, VIS_WM_CAM_SETUP, x, v) for x in found.get((e, "setup"), [])]
+              for _, e, v, _ in VIS_WM_LAYOUT}
+    ss = sig_with_fields(vis, sigs, "VIS_wmCamSetup", VIS_WM_CAM_SETUP,
+                         [(u["at"], u["width"]) for us in s_uses.values() for u in us])
+    d_setup = dep(id="vis.terrainCamera.setup", enum="VIS_wmCamSetup", kind="FunctionByCall", module=VISM, parent=d_build,
+                  at=VIS_WM_CAM_SETUP_CALL - VIS_WM_CAM_BUILD, sig=ss, flags="0", hint=VIS_WM_CAM_SETUP)
+    assert d_setup == S
+    layout = []
+    for id_, enum, value, _ in VIS_WM_LAYOUT:
+        us = s_uses[enum] + b_uses[enum]
+        first = len(uses)
+        uses.extend(us)
+        layout.append(dep(id=id_, enum=enum, kind="FieldFrom", module=VISM, useFirst=first, useCount=len(us), flags="0",
+                          hint=value, allowed=[value]))
+    wm = [d_parser, d_add, d_calls, d_build, d_setup] + layout
+    levers.append(("WaterMerge", "water merge", wm))
+
+    # ---- the logic wait: the barrier's counters are hashed bytes of it (not masked), the static is the pacer's.
+    lw = [by_enum("VIS_pacerWait"), by_enum("VIS_pacerWaitCaller"), by_enum("VIS_pacerWaitCall"), by_enum("VIS_pacerStatic")]
+    wait = deps_ref[lw[0]]["hint"]
+    wmasks = sigs[deps_ref[lw[0]]["sig"]]["masks"]
+    for off, want in VIS_WM_COUNTERS.items():
+        at = find_uses(vis, wait, off)
+        if len(at) != want:
+            sys.exit("logic wait: %d uses of +0x%x in the barrier (analysed %d)" % (len(at), off, want))
+        for x in at:
+            o = next(vis.md.disasm(vis.img[x:x + 16], x))
+            d = x + o.disp_offset - wait
+            if any(m[0] < d + 4 and d < m[0] + m[1] for m in wmasks):
+                sys.exit("logic wait: the barrier's +0x%x at 0x%x is masked (not pinned by its hash)" % (off, x))
+    levers.append(("LogicWait", "logic wait", lw))
+
+    # ---- nothing of either lever in (or overlapping) a function of Visualizer's protection-decoder copies.
+    zones = list(VIS_PROTECT_RANGES)
+    for p in VIS_PROTECT:
+        f = [(b, e) for b, e in vis.fns.items() if b <= p < e]
+        zones.extend(f or [(p, p + 1)])
+    for i in wm + lw:
+        d = deps_ref[i]
+        if d["kind"] in ("FieldFrom", "GlobalFrom"):
+            continue
+        b = d["hint"]
+        e = b + (sigs[d["sig"]]["len"] if d.get("sig") else 8)
+        if any(b < ze and zb < e for zb, ze in zones):
+            sys.exit("%s [0x%x, 0x%x) overlaps Visualizer's protection-decoder range" % (d["id"], b, e))
+
+
 def emit(ims, deps, uses, levers, sigs, forbid, n_all, plod_slot):
     L = []
     w = L.append
@@ -1808,6 +1970,8 @@ def emit(ims, deps, uses, levers, sigs, forbid, n_all, plod_slot):
     for line in W1B_FACTS:
         w(line)
     for line in W2_FACTS:
+        w(line)
+    for line in WM_FACTS:
         w(line)
     w("inline constexpr LeafBytes kLeaves[] = {")
     for enum in W2_LEAVES:
