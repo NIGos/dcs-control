@@ -28,6 +28,7 @@ there.
 | `fix/review-2026-12-11-b` | 3b51125a | external review 04/13/14 (light Live plans, BelowNormal, ms + bytes on the `Live:` line), 07 (End DCS bound to the DCS it judged), 10 (Back to stock counters), 12 (Last Flight cache cap), D4 (Pimax offset label); merged 2026-12-11, smoke checks run in cand-r12d |
 | `fix/gaze-ring-race` | 3f9af7d1 | pupil shift's gaze ring race-free (sequence counter per slot, `gaze_ring.hpp`, ctest `gaze_ring`, TSan clean), external review 01; merged 2026-12-11, first layer build in cand-r12d |
 | `research/sfilt-gpu-regime` | 9dde1ec6 | Q43 split filter in the GPU-limited regime and by op family: protocol, arms, `readout_sfiltgpu.py` (docs only); merged 2026-12-11, flights in the Backlog |
+| `research/backlog-prep` | 917b8872 | Backlog readiness: specs Q9 / Q14, GPU map reader (Q44), Q35 reader and rig scripts in the live folder, calendar windows (docs and tools only); merged 2026-12-12 |
 | `fix/ofxr-0219-lock` | cdabc2ab | OFXR 0222 "free cadence own wait" (the 0219 3X lock), with its callreplay fixture test; merged 2026-12-11, engage NOT RESOLVED 20:20 ([Q6](MEASUREMENTS.md#q6)) |
 | `fix/ofxr-free-cadence-trim` | 3052faf4 | OFXR 0223 "free cadence two periods" (a planned frame takes at least two periods: single 1X frames pinned the trim and alternated 2/3), with its replay test; merged 2026-12-11, not flown ([Q6](MEASUREMENTS.md#q6)) |
 | `fix/ui-text-census` | 5d2aa432 | UI text census, including the follow-up (hidden water without the EXPERIMENTAL tag) |

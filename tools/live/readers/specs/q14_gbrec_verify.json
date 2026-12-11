@@ -1,0 +1,45 @@
+{
+ "name": "q14_gbrec_verify",
+ "item": "Q14 part 1: the G-buffer recorder (multi-threaded since S7d, shipped GBufferRecorderHelpers 2) is exact on 2.9.33: [Suite] GBufferRecVerify, 0 unexplained differences; exactness only, no gain claim",
+ "written": "2026-12-12, before any flight of the item (the dual camera frame dump compare and the Sharp HUD E check of Q14 are read by other tools)",
+ "description": "One start (fly-r12-q14.ps1): heavy_germany_f4.miz, the pilot profile with FG off, HoldPose, F2 15 s then F1 10 s, the shipped [Model] G-buffer recorder keys (GBufferRecorderHelpers 2, GBufferRecorderCockpit 1), [Suite] GBufferRecVerify=1 (GBufferRecVerifySec 6, NoLatch 0) and every other suite item 0; one suite run in F2 and one in F1. PASS: compares stock vs recorded happened (> 0), every verify line says 0 of them differ (differences inside stock's own variation do not count: gb_rec.h R129 / R133), the immediate state after Execute never differs, and the recorder never latched itself off. Strings from native/dcsqvcull/src/gb_rec.h (the suite report's verify lines and Disable).",
+ "logs": {
+  "module": {"paths": ["DcsQvCull.log", "live-logs/DcsQvCull.log"], "pick": "first"},
+  "dcs": {"paths": ["dcs.log", "live-logs/dcs.log"], "pick": "first"}
+ },
+ "preconditions": [
+  {"id": "flying", "log": "dcs", "kind": "present", "regex": "DcsQvCull \\(Main\\): rig autostart: flying",
+   "why": "the start reached FLY (the rig's proof); a start that never flew is NO DATA, not FAIL"}
+ ],
+ "assertions": [
+  {"id": "verify_compared", "log": "module", "kind": "value",
+   "regex": "gbuffer recorder .+? verify: stock vs stock \\d+ \\(\\d+ differ\\), stock vs recorded (?P<v>\\d+) \\(",
+   "value": {"agg": "sum", "ge": 2},
+   "why": "the verifier ran stock vs recorded compares (at least 2 over the start: a suite run in F2 and one in F1)"},
+  {"id": "recorded_exact", "log": "module", "kind": "value",
+   "regex": "verify: stock vs stock \\d+ \\(\\d+ differ\\), stock vs recorded \\d+ \\((?P<v>\\d+) differ\\)",
+   "value": {"agg": "all", "eq": 0},
+   "why": "0 unexplained differences in every verify line (the line counts only differences outside stock's own variation)"},
+  {"id": "state_after_execute", "log": "module", "kind": "value",
+   "regex": "state after Execute differs (?P<v>\\d+) of \\d+",
+   "value": {"agg": "all", "eq": 0},
+   "why": "the immediate context state read around each ExecuteCommandList never differs (R18 T9)"},
+  {"id": "no_latch", "log": "module", "kind": "absent", "regex": "gbuffer recorder: disabled for this session",
+   "why": "the recorder never latched itself off (a fault, a verify mismatch or a worker fault latches it)"},
+  {"id": "stock_reproducible", "log": "module", "kind": "value", "report": true, "if_none": "NO DATA",
+   "regex": "verify: stock vs stock \\d+ \\((?P<v>\\d+) differ\\)",
+   "value": {"agg": "all", "eq": 0},
+   "why": "REPORT: the first compares, stock vs stock (reproducibility of the frame)"},
+  {"id": "verify_errors", "log": "module", "kind": "value", "report": true, "if_none": "NO DATA",
+   "regex": "\\d+ not compared, (?P<v>\\d+) errors;",
+   "value": {"agg": "all", "eq": 0},
+   "why": "REPORT: compares that could not run (capture errors)"},
+  {"id": "capture_failure", "log": "module", "kind": "present", "min": 0, "report": true,
+   "regex": "gbuffer recorder .+? verify: last capture failure: ",
+   "why": "REPORT: why a capture failed, if one did"},
+  {"id": "no_fault_module", "log": "module", "kind": "absent", "flags": "i", "regex": "EXCEPTION|access violation",
+   "why": "no exception in the engine log"},
+  {"id": "no_fault_dcs", "log": "dcs", "kind": "absent", "flags": "i", "regex": "EXCEPTION|access violation",
+   "why": "no exception in dcs.log"}
+ ]
+}
