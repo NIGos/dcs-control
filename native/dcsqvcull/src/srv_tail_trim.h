@@ -45,7 +45,9 @@
 // are counted for information.
 // [Suite] BenchSrvTailTrim: bench mode 31, OFF = call sites restored (stock),
 // ON = trim, no counting.
-// Off (key, kill switch, bench OFF, payload stop) restores both call sites.
+// Off (key, kill switch, bench OFF, payload stop) restores both call sites; a key switch to 0 logs "srv tail trim:
+// off" (the flight read-out's engagement evidence, with "srv tail trim: on"). Latched off, both entries forward to
+// the stock function until the sites are restored.
 // Fail-safe: export, function hash or call-site mismatch turns it off with a
 // log line; the sites are checked again before every patch. Found by content
 // on any build (srv_span_count.h ResolveIn).
@@ -143,10 +145,14 @@ void ResetCounters() {
 // Hot path
 // ---------------------------------------------------------------------------
 
+// Latched off (verify mismatch, or the payload's fault path, worker.inc, which leaves the sites patched until
+// DcsQvPayload_Stop): the stock function, so "latched" means stock from the next call on, not "trimming until the
+// sites are restored". One relaxed load per call.
 void __fastcall Trim(uint8_t* self, int stage, void* setter, uint32_t start, uint32_t count, void* const* views) {
   uint32_t* const countSlot = reinterpret_cast<uint32_t*>(self + kCountOff) + stage;
-  if (static_cast<uint32_t>(stage) >= static_cast<uint32_t>(kStages) || count > kMaxSlots || *countSlot > kMaxSlots)
-    return g_fn(self, stage, setter, start, count, views);  // outside the analysed shape: stock
+  if (g_disabled.load(std::memory_order_relaxed) || static_cast<uint32_t>(stage) >= static_cast<uint32_t>(kStages) ||
+      count > kMaxSlots || *countSlot > kMaxSlots)
+    return g_fn(self, stage, setter, start, count, views);  // latched, or outside the analysed shape: stock
   void** const cache = reinterpret_cast<void**>(self + kShadowOff + static_cast<size_t>(stage) * kStageStride);
   const Range r = Update(cache, countSlot, count, views);
   if (r.end > r.first)

@@ -16,6 +16,8 @@ The only change against the originals: in `rig\blocks\a6-repeat.ps1` the user te
 | `readout_block2.py` | Same for block 2 (A1 worker, A2 slots, EmptySkip2, VB pin); imports `readout_block1`. |
 | `readout_block3.py` | Same for block 3 (a1live, exit check, trim2, far depth...); imports blocks 1 and 2. |
 | `test_readout_block1..3.py` | Self-contained tests with synthetic runs in a temp folder: `py -3 -I test_readout_block3.py`. |
+| `readout_srvtrim.py` | W-18 `[Model] SrvTailTrim`: verify + ABBA rules pre-registered in its docstring (written here first, 2026-12-11; copy it next to `readout_refly.py` in the round's live folder, or pass `--engine-dir`). |
+| `test_readout_srvtrim.py` | Its own rules (verify, engagement, verdict) on synthetic lines; needs no engine: `py -3 -I test_readout_srvtrim.py`. |
 
 ## rig/ (from artifacts\motion-study\fg-diag and its tools\)
 
