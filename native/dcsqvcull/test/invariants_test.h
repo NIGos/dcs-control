@@ -75,7 +75,7 @@ const NotParts kNotParts[] = {
      "gbufferRecorderWaitUs gbufferRecorderIsland gbufferRecorderMaxSegments gbufferRecorderHelpers "
      "gbufferRecorderCockpit gbufferRecorderByOrdinal fxApplySkipVerify fxApplySkipVerifyEvery fxApplySkipLogSec "
      "waterProbe prefetchWindowMs prefetchTableBits prefetchSpinCap placeRecheckSec placeRecheckMode shadowPlanWaitUs "
-     "bigPageBytes billboardVbSpreadPasses asubGpuGridVerifySec passInfoCache waterMergeLogSec"},
+     "bigPageBytes billboardVbSpreadPasses billboardPackShippedOnly asubGpuGridVerifySec passInfoCache waterMergeLogSec"},
     {"N4 trees by limit (trees_by_limit.h): steps the distant-tree spread's key only, nothing of its own; off by default",
      "treesByLimit treesByLimitGpuMs treesByLimitRtMs treesByLimitMarginMs treesByLimitSec treesByLimitDwellSec "
      "treesByLimitRenderPct treesByLimitPinnedGpuMs treesByLimitPinnedRtMs "
@@ -657,6 +657,7 @@ const KeyRow kKeys[] = {
     {L"D3D", L"SmallExact2Off", kNum, L"0", IV(g_cfg.smallExact2Off)},  // small exact 2's A/B master (dev ini only)
     {L"D3D", L"BillboardVbSpread", kNum, L"0", IV(g_cfg.billboardVbSpread)},  // the app writes 256 (on) or 0
     {L"D3D", L"BillboardPack", kNum, L"0", IV(g_cfg.billboardPack)},  // the app writes 272 (K16 + flat shadows) or 0
+    {L"D3D", L"BillboardPrefilterCache", kNum, L"0", IV(g_cfg.billboardPrefilterCache)},  // the app writes 1 (on) or 0
     {L"ChainFast", L"AsubGpuGrid", kNum, L"0", IV(g_cfg.asubGpuGrid)},  // the app writes 1 (on) or 0
     {L"Shadows", L"CascadeCache", kNum, L"0", IV(g_cfg.cascadeCache)},
     {L"Model", L"AllocSlabs", kNum, L"0", IV(g_cfg.allocSlabs)},
