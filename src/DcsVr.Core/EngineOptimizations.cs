@@ -159,7 +159,7 @@ public static class EngineOptimizations
             var off = lines.Where(l => l.Contains(prefix, StringComparison.Ordinal) && !l.Contains("not recordable", StringComparison.Ordinal) && !l.Contains("; phase skipped", StringComparison.Ordinal) && !l.Contains("texture classes the table refused", StringComparison.Ordinal) && !l.Contains("the driver lacks command lists", StringComparison.Ordinal) && !l.Contains("the D3D11 device lacks what the recorder needs", StringComparison.Ordinal) && !l.Contains("quad-view filter", StringComparison.Ordinal) && !l.Contains("execution identity", StringComparison.Ordinal) && (BuildMismatch(l) || l.Contains("unknown patch", StringComparison.Ordinal) || l.Contains("could not", StringComparison.Ordinal) || l.Contains("FAILED", StringComparison.Ordinal) || l.Contains("disabled for this session", StringComparison.Ordinal) || l.Contains("off for this session", StringComparison.Ordinal) || l.Contains("NOT SAFE", StringComparison.Ordinal) || l.Contains("latched", StringComparison.Ordinal) || (l.Contains("exception", StringComparison.OrdinalIgnoreCase) && l.Contains("contained", StringComparison.Ordinal)) || l.Contains("DISABLED", StringComparison.Ordinal) || l.EndsWith("; unavailable", StringComparison.Ordinal) || l.Contains("; jobs start at RenderGraph::render entry", StringComparison.Ordinal) || l.EndsWith("; off", StringComparison.Ordinal) || l.EndsWith("; skipped", StringComparison.Ordinal) || l.Contains("not installed", StringComparison.Ordinal) && !l.Contains("counters not installed", StringComparison.Ordinal))).ToList();
             var title = $"{char.ToUpperInvariant(name[0])}{name[1..]}";
             if (off.Any(BuildMismatch)) Version($"{title} turned itself off: it does not recognise this DCS version. The other optimizations still run.");
-            else if (off.Count > 0) warnings.Add($"{title} turned itself off: one of its safety checks failed. The other optimizations still run.");
+            else if (off.Count > 0) warnings.Add($"{title} turned itself off: {OffReason(off, lines)}. The other optimizations still run.");
         }
         // The parts that find DCS's shaders by their output, and the water skip, write a status line when it changes
         // ("<part> status: on | partial (...) | off (unknown build: ...) | off (safety: ...)"): the last one counts, as a
@@ -170,7 +170,7 @@ public static class EngineOptimizations
             if (status is null) continue;
             var value = status[(status.IndexOf(prefix + " status: ", StringComparison.Ordinal) + prefix.Length + 9)..].Trim();
             if (value.StartsWith("off (unknown build", StringComparison.Ordinal)) Version($"{name} is off: it does not recognise this DCS version. DCS draws that part as usual.");
-            else if (value.StartsWith("off", StringComparison.Ordinal)) warnings.Add($"{name} turned itself off: one of its safety checks failed. DCS draws that part as usual.");
+            else if (value.StartsWith("off", StringComparison.Ordinal)) warnings.Add($"{name} turned itself off: {RefusalReason(value) ?? SafetyChecksFailed}. DCS draws that part as usual.");
         }
         // Depth boost's dual camera finds the pilot's own aircraft through a table in NGModel.dll; a DCS build that moved it
         // leaves that matching off (the dual camera itself keeps running).
@@ -269,6 +269,44 @@ public static class EngineOptimizations
         if (value.StartsWith("skip(", StringComparison.Ordinal) || value.StartsWith("err(", StringComparison.Ordinal) || value.StartsWith("bad_", StringComparison.Ordinal))
             return new(name, "off", "could not switch on. See DcsCpuOpt.log.");
         return new(name, "on", null);
+    }
+
+    /// <summary>The reason said when the module's line names none (GitHub #67: the fallback).</summary>
+    internal const string SafetyChecksFailed = "one of its safety checks failed";
+
+    /// <summary>Why a part turned itself off, in plain words, from its refusal lines in the module log (GitHub #67): the
+    /// last line that names a reason; else, when the module's relocation missed a location in a DLL that is not the
+    /// analysed build, that the build is not recognised; else <see cref="SafetyChecksFailed"/>.</summary>
+    internal static string OffReason(IReadOnlyList<string> off, IReadOnlyList<string> lines)
+    {
+        for (var i = off.Count - 1; i >= 0; i--)
+            if (RefusalReason(off[i]) is { } reason) return reason;
+        // "reloc: NGModel.dll is not the analysed build (...): 16 locations, 10 unchanged, 5 relocated, 1 not found": a
+        // location the parts need was not found in this build. Every location found (2.9.32: "0 not found") says nothing.
+        return lines.Any(l => l.Contains("reloc: ", StringComparison.Ordinal) && l.Contains("is not the analysed build", StringComparison.Ordinal)
+                              && System.Text.RegularExpressions.Regex.IsMatch(l, @"\b[1-9][0-9]* not found\b"))
+            ? BuildNotRecognised : SafetyChecksFailed;
+    }
+
+    private const string BuildNotRecognised = "this DCS build isn't recognised";
+
+    /// <summary>The reason a module refusal line gives, in plain words, or null when it names none the pilot can use. The
+    /// line's own outcome at its end ("; unavailable", "; off", "; skipped", "; not installed", ...) is not a reason.</summary>
+    internal static string? RefusalReason(string line)
+    {
+        var text = System.Text.RegularExpressions.Regex.Replace(line,
+            @";\s*(unavailable|off|skipped|not installed|off for this session|jobs start at .*|lists run one by one)\s*$", "");
+        bool Any(params string[] words) => words.Any(w => text.Contains(w, StringComparison.OrdinalIgnoreCase));
+        if (Any("unknown patch", "expected bytes changed")) return "another program had already changed DCS's code there";
+        if (Any("not as analysed", "not the analysed build", "not an analysed build", "does not match", "do not match", "unexpected bytes",
+                "build mismatch", "unknown build", "unverified", "another build", "not the proven one"))
+            return BuildNotRecognised;
+        if (Any("no memory", "out of memory", "could not allocate", "allocation failed")) return "there wasn't enough memory for it";
+        if (Any("access violation", "fault", "exception", "latched", "mismatch", "differs", "differed")) return "it caught a problem while running and stopped";
+        if (Any("could not", "not hooked", "hook unavailable", "not found", "not matched", "not safe", "checks incomplete", "not granted"))
+            return "a check on DCS's code failed";
+        if (Any("not installed")) return "a part it needs is off";
+        return null;
     }
 
     /// <summary>A module line that says the code a part patches does not look as on the DCS build it was analysed on (as
