@@ -74,8 +74,11 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
             var data = root.GetProperty("data");
             var draft = JsonData.Deserialize<VrProfile>(data.GetProperty("profile").GetRawText());
             string? preset;
+            // detach: Undo changes went back to the installed settings, which are no preset's edit; the active preset is
+            // left as it was and no longer active, before the draft is saved (code review 2026-12-11, 05).
+            var detach = data.TryGetProperty("detach", out var detachValue) && detachValue.ValueKind == JsonValueKind.True;
             // The active preset follows every edit, so a preset is never "unsaved".
-            lock (_draftLock) { if (_stateFrozen) return JsonData.Serialize(new { id, ok = false, error = "DCS Control is going back to the earlier version." }); Drafts.Save(draft, Empty(data.GetProperty("dcs").GetString()), Empty(data.GetProperty("options").GetString())); var presets = Presets; preset = presets.Active; if (preset is not null) service.SaveProfile(draft, presets.PathOf(preset)); }
+            lock (_draftLock) { if (_stateFrozen) return JsonData.Serialize(new { id, ok = false, error = "DCS Control is going back to the earlier version." }); var presets = Presets; if (detach) presets.SetActive(null); Drafts.Save(draft, Empty(data.GetProperty("dcs").GetString()), Empty(data.GetProperty("options").GetString())); preset = presets.Active; if (preset is not null) service.SaveProfile(draft, presets.PathOf(preset)); }
             return Reply(id, new { saved = true, preset });
         }
         catch (Exception e) when (e is JsonException or KeyNotFoundException or InvalidOperationException or IOException or UnauthorizedAccessException or NotSupportedException)

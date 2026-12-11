@@ -38,6 +38,11 @@ Draft for the next version; its heading becomes the version when it is released.
 - **Last flight** counts frame generation's 1X, 2X and 3X seconds from the frames actually shown, not from the multiplier frame generation aimed at (GitHub #60).
 - A **setup file without its package** (a broken download) says it is damaged and to download it again, instead of looking for an installation to remove.
 - When an engine optimization turns itself off, the status now says why (for example when the DCS build isn't recognised) (GitHub #67).
+- Closing DCS Control right after a change no longer loses it.
+- **Undo changes** no longer overwrites the preset you were using: the preset keeps its own settings and is no longer the active one.
+- Switching preset after a failed save stops and says so, instead of losing the change.
+- A Live change made while the app was busy is applied once it's free.
+- Pupil shift no longer uses one old eye-tracker sample when it restarts.
 
 ## Saved profiles
 

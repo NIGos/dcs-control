@@ -870,6 +870,19 @@ window.runWebSmoke = async function() {
       check(route+' Home says All set and what is on; the top bar keeps Ready to fly',$('statusTitle').textContent === 'Ready to fly' && $('dashStatus').classList.contains('ready') && $('dashStatus').querySelector('.dash-main b').textContent === 'All set' && / on\. Launch DCS starts DCS with them\.$|^DCS runs as it is\./.test($('dashStatus').querySelector('.dash-main p').textContent) && !$('dashStatus').querySelector('[data-reset-applied]') && !$('dashStatus').textContent.includes('Applied:'));
       edit('quadSharpening',.33); check(route+' an edited draft offers Undo changes, once',$('dashStatus').classList.contains('changes') && $('dashStatus').querySelector('.dash-main b').textContent === 'Ready to launch' && $('dashStatus').textContent.includes('Launch DCS applies them') && document.querySelectorAll('[data-reset-applied]').length === 1);
       $('dashStatus').querySelector('[data-reset-applied]').click(); check(route+' Undo changes brings back the applied profile',ui.matchesApplied() && !$('dashStatus').querySelector('[data-reset-applied]') && $('statusTitle').textContent === 'Ready to fly');
+      // Undo changes with an active preset that differs from the installed settings (code review 2026-12-11, 05): the
+      // preset keeps its own values and is no longer active; the installed settings are no preset's edit.
+      { const act = async fn => { fn(); await sleep(40); await waitIdle(); }, card = name => $('presetCards').querySelector(`[data-name="${name}"]`), undo = () => $('dashStatus').querySelector('[data-reset-applied]').click();
+        const settled = () => until(() => ui.state.presets.active === null && $('presetSaved').textContent === 'Saved', 250);
+        $('presetMenu').open = true; $('presetNew').click(); await act(() => { $('presetInput').value = 'Undo test'; $('presetForm').requestSubmit(); }); $('presetMenu').open = false;
+        const made = ui.state.presets.active === 'Undo test';
+        edit('quadSharpening',.37); await sleep(900); const savedIn = await until(() => $('presetSaved').textContent === 'Saved', 250);
+        undo(); const said = $('status').textContent, detached = await settled(); await sleep(900);
+        const back = ui.matchesApplied() && $('presetName').textContent === 'None';
+        await act(() => card('Undo test').querySelector('[data-act=use]').click());
+        const kept = ui.state.presets.active === 'Undo test' && ui.profile.quadSharpening === .37;
+        undo(); await settled(); card('Undo test').querySelector('[data-act=delete]').click(); await act(() => card('Undo test').querySelector('[data-act=delete]').click()); ui.navigate('overview');
+        check(route+' Undo changes leaves the active preset as it was and no longer active'+(said.includes('Preset Undo test is unchanged') ? '' : ' ['+said+']'),made && savedIn && said === 'Back to the installed settings. Preset Undo test is unchanged.' && detached && back && kept && !ui.state.presets.items.length && ui.matchesApplied() && $('statusTitle').textContent === 'Ready to fly'); }
       { const appliedOptions = ui.state.appliedOptions, appliedDcs = ui.state.appliedDcs;
         check(route+' the applied DCS install and options.lua are known to the page',Boolean(appliedOptions && appliedDcs));
         edit('options',appliedOptions.toUpperCase().replace(/\\/g,'/')); check(route+' the same options.lua spelled differently is still Ready to fly',ui.matchesApplied());
@@ -918,6 +931,10 @@ window.runWebSmoke = async function() {
       check('Live: a live setting edited while DCS runs is applied live at once',ui.liveStatus === 'Applied live: '+title('engineBeeps')+'.' && $('status').textContent === ui.liveStatus && $('statusTitle').textContent === 'DCS is running');
       edit('quadSharpening',sharpening === .5 ? .4 : .5); await ui.applyLive();
       check('Live: Quad Views sharpening is applied live',ui.liveStatus === 'Applied live: '+title('quadSharpening')+'.');
+      // An edit made while a command runs is held, then applied once the app is free (code review 2026-12-11, 06).
+      { ui.setBusy(true); edit('quadSharpening',.3); await sleep(500); const held = ui.liveStatus === 'Applying live…'; ui.setBusy(false);
+        const applied = await until(() => ui.liveStatus === 'Applied live: '+title('quadSharpening')+'.');
+        check('Live: an edit made while the app is busy is applied once it is free',held && applied && ui.profile.quadSharpening === .3); }
       edit('quadTurbo',!turbo); await ui.applyLive();
       check('Live: a setting read at launch waits for the next launch (the sharpening applied before is not listed again)',ui.liveStatus === 'Waits for the next launch: '+title('quadTurbo')+'.' && $('status').textContent === ui.liveStatus);
       const r = await ui.request('liveApply',ui.draft());
@@ -1097,6 +1114,18 @@ window.runWebSmoke = async function() {
       await act(() => press('Day flying','use')); const day = ui.profile.quadSharpening, dayActive = ui.state.presets.active;
       ui.navigate('overview'); $('presetMenu').open = true; await act(() => $('presetList').querySelector('[data-preset="Night"]').click());
       check('Every edit is saved into the active preset, and Use brings back each preset with its own values',savedDay && savedNight && day === .21 && dayActive === 'Day flying' && ui.profile.quadSharpening === .44 && ui.state.presets.active === 'Night' && $('input-quadSharpening').value === '0.44' && !$('presetMenu').open);
+      // A save that fails stops a preset switch (code review 2026-12-11, 03): Night and Day flying stay as they were, the
+      // edit stays on screen, marked Not saved, and the menu says why. The next edit saves again.
+      { ui.draftTest.failNext = true; edit('quadSharpening',.55); $('presetMenu').open = true; await act(() => $('presetList').querySelector('[data-preset="Day flying"]').click());
+        const stopped = ui.state.presets.active === 'Night' && ui.profile.quadSharpening === .55 && $('presetSaved').textContent === 'Not saved' && !$('presetError').hidden && $('presetError').textContent.startsWith('Your last change could not be saved');
+        $('presetMenu').open = false; edit('quadSharpening',.44); const resaved = await saved();
+        check('A failed save stops a preset switch and says so; the edit stays and the next one is saved',stopped && resaved && ui.state.presets.active === 'Night' && ui.profile.quadSharpening === .44); }
+      // Close right after an edit (code review 2026-12-11, 02): the edit is saved before the window is asked to close (the
+      // verification host has no window, so the close itself does nothing here).
+      { ui.draftTest.sent = []; edit('quadSharpening',.46); document.querySelector('[data-window="close"]').click();
+        const order = await until(() => ui.draftTest.sent.length >= 2) && ui.draftTest.sent.join(',') === 'saveDraft,window', savedFirst = await until(() => $('presetSaved').textContent === 'Saved');
+        ui.draftTest.sent = null; edit('quadSharpening',.44); const back = await saved();
+        check('Closing right after an edit saves it first, then closes',order && savedFirst && back); }
       ui.navigate('presets'); press('Night','rename'); const prefilled = card('Night').querySelector('form input').value === 'Night'; await typeIn('Night','day flying');
       check('A name already in use is refused on the preset\'s own card, and nothing changes',prefilled && card('Night').querySelector('.preset-error').textContent.includes('already exists') && names() === 'Day flying|Night' && card('Night').querySelector('form'));
       await typeIn('Night','Night ops');

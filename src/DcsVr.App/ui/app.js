@@ -116,16 +116,37 @@ function saveDraftSoon() {
   clearTimeout(draftTimer);
   draftTimer = setTimeout(() => {
     if (!profile || invalid.size) return;
-    const d = draft(), json = JSON.stringify(d); if (json === savedDraftJson) return;
-    savedDraftJson = json; presetSavedMark('Saving…'); request('saveDraft',d).then(() => presetSavedMark('Saved')).catch(() => { savedDraftJson = null; presetSavedMark('Not saved'); });
+    const d = draft(), json = JSON.stringify(d); if (json === savedDraftJson && !draftDetach) return;
+    sendDraft(d, json).catch(() => {});
   }, 700);
 }
-/** Saves a pending edit now (before a preset is switched, renamed or created: the edit belongs to the preset it was made in). */
-async function flushDraft() {
-  clearTimeout(draftTimer); if (!profile || invalid.size) return;
-  const d = draft(), json = JSON.stringify(d); if (json === savedDraftJson) return;
-  savedDraftJson = json; try { await request('saveDraft',d); presetSavedMark('Saved'); } catch { savedDraftJson = null; }
+// draftSaving: the last save on its way (the backend answers them in order), so a flush waits for it. draftDetach: Undo
+// changes went back to the installed settings, which are no preset's edit: the next save leaves the active preset first.
+// draftTest: the web smoke's hooks (failNext: the next save is refused; sent: the order of saves and window requests).
+let draftSaving = null, draftDetach = false;
+const draftTest = {failNext:false, sent:null};
+function sendDraft(d, json) {
+  savedDraftJson = json; presetSavedMark('Saving…'); draftTest.sent?.push('saveDraft');
+  const detach = draftDetach;
+  const sent = (draftTest.failNext ? (draftTest.failNext = false, Promise.reject(new Error('The save was refused (test).'))) : request('saveDraft', detach ? {...d, detach:true} : d)).then(() => {
+    if (detach) { draftDetach = false; if (state?.presets) { state.presets.active = null; renderPresets(); } }
+    presetSavedMark('Saved');
+  // '' (not null, which sync() takes for "the first reply, already on disk"): the next sync or flush saves it again.
+  }, error => { if (savedDraftJson === json) savedDraftJson = ''; presetSavedMark('Not saved'); throw error; });
+  draftSaving = sent; sent.catch(() => {}).finally(() => { if (draftSaving === sent) draftSaving = null; });
+  return sent;
 }
+/** Saves a pending edit now (before a preset is switched, renamed or created: the edit belongs to the preset it was made in),
+ *  and waits for a save already on its way. Throws when the edit could not be saved: the caller stops. */
+async function flushDraft() {
+  clearTimeout(draftTimer);
+  if (profile && !invalid.size) { const d = draft(), json = JSON.stringify(d); if (json !== savedDraftJson || draftDetach) sendDraft(d, json).catch(() => {}); }
+  if (!draftSaving) return;
+  try { await draftSaving; }
+  catch (error) { throw new Error('Your last change could not be saved, so this was stopped. '+error.message); }
+}
+/** Closes the window once the last edit is saved (a save that fails does not keep the window open). */
+function closeAfterFlush() { return flushDraft().catch(() => {}).then(() => { draftTest.sent?.push('window'); return request('window',{op:'close'}); }); }
 function showError(error) { $('status').textContent = error.message; $('statusTitle').textContent = 'Needs attention'; $('statusDot').classList.add('error'); $('toast').textContent = error.message; $('toast').hidden = false; clearTimeout(toastTimer); toastTimer = setTimeout(() => $('toast').hidden = true,9000); }
 function setBusy(value) {
   busy = value; document.body.classList.toggle('busy',value);
@@ -136,6 +157,8 @@ function setBusy(value) {
   // Controls whose state changed during the command (a reply, an update check) must not get the old one back.
   if (!value && state) { $('openSboys').disabled = !state.sboysReady; renderOriginals(); renderUpdates(); }
   updateWorkflow();
+  // A Live edit that came while a command ran goes now (unless the settings were replaced or Live went off meanwhile).
+  if (!value && livePending) liveResume();
 }
 /** The short state of the draft, in the top bar and on Home. */
 const STATE_WORDS = {running:'DCS is running', ready:'Ready to fly', changes:'Changes apply at launch', invalid:'Check numeric values'};
@@ -431,8 +454,11 @@ function resetToApplied() {
   // The DCS install and options.lua the applied profile was written to.
   if (state.appliedDcs) dcs = state.appliedDcs; if (state.appliedOptions) options = state.appliedOptions;
   fields.forEach(f => { if (f.path === 'dcs') setFieldValue(f, dcs); else if (f.path === 'options') setFieldValue(f, options); });
-  showProfile(); change(); boostChanged();
-  $('status').textContent = 'Back to the applied settings.';
+  // The installed settings are no preset's edit: the active preset is left as it was and is no longer active (saved now,
+  // with detach, so the preset menu follows at once).
+  const preset = state.presets?.active; if (preset) draftDetach = true;
+  showProfile(); change(); boostChanged(); flushDraft().catch(() => {});
+  $('status').textContent = 'Back to the installed settings.'+(preset ? ` Preset ${preset} is unchanged.` : '');
 }
 function change() {
   // The draft's Engine facts belong to the draft as it was: none until the reply to this edit (applyChanged).
@@ -2153,14 +2179,24 @@ function liveLabel(prop) {
   return f ? plainTitle(f.title) : prop;
 }
 const liveNames = props => [...new Set(props.map(liveLabel))].join(', ');
+// livePending: the settings as they were when a Live edit found the app busy (applyLive); sent once it is free.
+let livePending = null;
+function liveResume() {
+  const held = livePending; livePending = null;
+  // Settings replaced by the command (a preset loaded, an import): that edit is not live any more.
+  if (!held || changedProps(held, profile).length) { if (liveStatus === 'Applying live…') liveStatus = ''; return; }
+  liveSoon();
+}
 function liveSoon() {
-  if (!liveMode()) return;
+  if (!liveMode()) { livePending = null; return; }
   liveStatus = 'Applying live…'; if (!busy && !$('statusDot').classList.contains('error')) $('status').textContent = liveStatus;
   clearTimeout(liveTimer); liveTimer = setTimeout(() => { liveTimer = null; applyLive(); }, 400);
 }
 /** Sends the draft to the live path now (a pending debounce is flushed); one request at a time, the last edit wins. */
 async function applyLive() {
   if (liveTimer) { clearTimeout(liveTimer); liveTimer = null; }
+  // Busy (a command runs): the edit is held and sent when it ends (setBusy), not dropped.
+  if (busy && liveMode() && !invalid.size) { livePending = clone(profile); return; }
   if (!liveMode() || invalid.size || busy) { if (liveStatus === 'Applying live…') liveStatus = ''; return; }
   if (liveBusy) { liveAgain = true; return liveBusy; }
   const sent = clone(profile), edited = changedProps(liveBase || state.appliedDraft, sent);
@@ -2195,6 +2231,7 @@ async function applyLive() {
 document.addEventListener('change', e => {
   if (e.target.id !== 'liveToggle') return;
   liveOn = e.target.checked; liveStatus = '';
+  if (!liveOn) livePending = null;
   if (liveOn) liveSoon(); updateWorkflow();
 });
 // DCS can start or close outside the app: Launch and Restore lock while it runs.
@@ -3284,4 +3321,7 @@ $('presetCards').addEventListener('submit',async e => {
 document.addEventListener('click', e => { const menu = $('launchMore'); if (menu.open && (!menu.contains(e.target) || e.target.closest('.workflow-links button'))) menu.open = false; });
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && $('launchMore').open) { $('launchMore').open = false; $('launchMore').querySelector('summary').focus(); } });
 // Title-bar buttons: the window has no Windows frame, so the page provides them.
-document.querySelectorAll('[data-window]').forEach(button => button.addEventListener('click',() => request('window',{op:button.dataset.window}).then(r => { const max = document.querySelector('[data-window="maximize"]'); max.setAttribute('aria-label',r.maximized ? 'Restore' : 'Maximize'); max.title = r.maximized ? 'Restore' : 'Maximize'; }).catch(showError)));
+// Close saves the last edit first (its 700 ms save may still be waiting).
+document.querySelectorAll('[data-window]').forEach(button => button.addEventListener('click',() => (button.dataset.window === 'close' ? closeAfterFlush() : request('window',{op:button.dataset.window})).then(r => { const max = document.querySelector('[data-window="maximize"]'); max.setAttribute('aria-label',r.maximized ? 'Restore' : 'Maximize'); max.title = r.maximized ? 'Restore' : 'Maximize'; }).catch(showError)));
+// The window's Closing handler (WebWindow) calls closeAfterFlush; draftTest is the web smoke's.
+Object.assign(window.dcsUi, {closeAfterFlush, draftTest});
