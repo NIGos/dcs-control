@@ -51,6 +51,9 @@ instead leaves `external\` patched for the other line, and the next build starts
 - Before removing a worktree or deleting a folder recursively, list its links
   (`Get-ChildItem -Recurse -Force -Attributes ReparsePoint`) and remove each with `cmd /c rmdir <link>` (the link
   only), then check none is left.
+- **Retest queue numbers are given at merge.** A branch adds its queue row as `Q?` (anchor `q-new-<branch>`); whoever
+  merges it into the integration branch gives it the next free number and fixes the links. Two agents working in
+  parallel otherwise take the same number.
 - Nothing a test run or a tool writes belongs in the tree: rig output goes to `artifacts\rig`, runtime-probe output
   to `artifacts\runtime-probe`. `artifacts\` and `external\` are ignored by git.
 
@@ -130,6 +133,11 @@ that dot-source `quiet-lock.ps1` find it with `DCSC_QUIET_LOCK_SCRIPT`.
 
 ## Releases
 
+- **Freeze.** Once the integration branch has what a release will carry, it is frozen: the freeze commit is named in
+  `docs/MEASUREMENTS.md` (Retest queue, "Release" part) and the final package is built from it. After the freeze only
+  fixes for something a release-blocking check found go in; every other change, however ready, waits for the next
+  release, because any change to the package voids the final-package reads (verify, stock vs all). Lifting the freeze
+  is the pilot's call.
 - A release to publish is built with `scripts/build-release.ps1 -Sign` from a clean tree, at the commit that is then
   tagged. The script refuses a tree with uncommitted or untracked files (`-AllowDirty` overrides it, for a build that
   is not published) and writes the commit into `release-manifest.json`.
