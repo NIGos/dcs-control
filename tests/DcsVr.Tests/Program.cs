@@ -4110,7 +4110,7 @@ Test("Free unused DLSS memory is gone (0.7): an older profile with it loads, and
         Require(!Module(p).Contains("ReleaseIdleSets"), "no ReleaseIdleSets: the module's default (0) applies");
     Require(!Module(engine).Contains("[DLSS]") && Module(qv with { PeripheryDlssPreset = PeripheryDlssPreset.E }).Split('\n').Count(l => l.Trim() == "[DLSS]") == 1, "[DLSS] only with the periphery preset, once");
 });
-Test("Developer options: without developerOptions the developer-only settings load at their safe values; with it they are kept", () =>
+Test("Developer options: without developerOptions the developer-only settings load at their safe values (Turbo is not one); with it they are kept", () =>
 {
     var dev = new VrProfile { QuadViews = QuadProvider.QuadViewsFoveated, EngineOptimizations = true, QuadTurbo = true, QuadViewsLayerDirectory = "C:/qv", NeuralDepth = NeuralDepthMode.Reversed,
         NeuralMotionScaleX = 2, NeuralMotionScaleY = -1, BoostPrefetch = PrefetchFix.Observe, EngineDevMode = true, EngineDiagnosticHooks = true, EngineTimerRefreshUs = 500,
@@ -4119,12 +4119,13 @@ Test("Developer options: without developerOptions the developer-only settings lo
     var json = JsonData.Serialize(dev);
     Require(!json.Contains("developerOptions", StringComparison.OrdinalIgnoreCase), "developerOptions is not written while off");
     var pilot = JsonData.Deserialize<VrProfile>(json)!;
-    Require(!pilot.QuadTurbo && pilot.QuadViewsLayerDirectory is null && pilot.UsesBundledQuadViews && pilot.NeuralDepth == NeuralDepthMode.Game
+    Require(pilot.QuadTurbo && pilot.UsesQuadTurbo, "Turbo is a pilot setting (GitHub #66): kept without developerOptions, written with frame generation off");
+    Require(pilot.QuadViewsLayerDirectory is null && pilot.UsesBundledQuadViews && pilot.NeuralDepth == NeuralDepthMode.Game
         && pilot.NeuralMotionScaleX == 1 && pilot.NeuralMotionScaleY == 1 && pilot.BoostPrefetch == PrefetchFix.Off && !pilot.EngineDevMode
         && !pilot.EngineDiagnosticHooks && pilot.EngineTimerRefreshUs == 1000, "every developer-only setting at its safe value");
     Require(pilot.EngineDevPayloadPath == dev.EngineDevPayloadPath && pilot.EngineDevIniPath == dev.EngineDevIniPath, "the developer paths are kept (inert without Developer mode)");
     var ini = ConfigurationWriters.DcsQvCull(pilot).ReplaceLineEndings("\n");
-    Require(ConfigurationWriters.QuadViews(pilot).Contains("turbo_mode=0") && ini.Contains("\nMode=off\n") && !ini.Contains("PayloadPath=C:") && ini.Contains("\nDiagnostics=0\n"), "and so written: turbo off, prefetch off, no developer paths, no hooks");
+    Require(ConfigurationWriters.QuadViews(pilot).Contains("turbo_mode=1") && ConfigurationWriters.QuadViews(pilot with { FrameGen = FrameGeneration.Nvidia }).Contains("turbo_mode=0") && ini.Contains("\nMode=off\n") && !ini.Contains("PayloadPath=C:") && ini.Contains("\nDiagnostics=0\n"), "and so written: turbo as chosen (0 with frame generation), prefetch off, no developer paths, no hooks");
     Require(JsonData.Deserialize<VrProfile>(json.Replace("\"boostPrefetch\": \"Observe\"", "\"boostPrefetch\": \"Skip\""))!.BoostPrefetch == PrefetchFix.Skip, "Skip stays Skip");
     // With developerOptions (set by hand) everything is kept, and the key is written.
     var withDev = dev with { DeveloperOptions = true };

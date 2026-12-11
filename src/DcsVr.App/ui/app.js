@@ -776,7 +776,8 @@ function buildFields() {
   field(toggles,'quadSaccadeTail','Anticipate the end of a glance',['Keeps the focus area ahead of the eye until it settles.', 'The focus area returns to its normal size as soon as your gaze settles.'],'toggle',null,p => tracked(p) && p.quadSaccadeLead,'',vdRoute);
   field(toggles,'quadGazeStabilize','Stabilize focus at rest',['Filters eye-tracker movement under half a degree.', 'This reduces shimmer along the focus edge while you look at a fixed point.'],'toggle',null,tracked,'',vdRoute);
   field(toggles,'quadLostGazeEase','Smooth return to center',['Returns the focus area to center over 150 ms when tracking is lost.', 'The focus area follows your gaze as soon as tracking resumes.'],'toggle',null,p => tracked(p),'',vdRoute);
-  field(c,'quadTurbo','Turbo mode',['Starts rendering the next frame while the headset displays the previous one.', 'Can help when the CPU limits frame rate. Available with frame generation off.'],'toggle',null,p => quad(p) && p.frameGen === 'Off','',devHidden);
+  // Turbo (GitHub #66): for every pilot, greyed out while frame generation is on (VrProfile.UsesQuadTurbo writes it only then).
+  field(c,'quadTurbo','Turbo mode',['DCS starts the next frame while the headset still shows the last one.', 'Can help when the CPU limits your frame rate. Can show older frames when you turn your head.'],'toggle',null,p => quad(p) && p.frameGen === 'Off');
   more = disclosure(c,'Alternative provider','Use a different Quad Views build for testing.',p => p.quadViews !== 'QuadViewsFoveated' ? 'Not used' : p.quadViewsLayerDirectory ? p.quadViewsLayerDirectory.split(/[\\/]/).filter(Boolean).pop() : 'Bundled'); more.dataset.dev = '1';
   field(more,'quadViewsLayerDirectory','Alternative Quad Views provider','Select the folder of an alternate Quad Views build. An empty field uses the bundled provider, which DLSS 5 requires.','path',null,p => p.quadViews === 'QuadViewsFoveated');
   c = card('focusControls','Focus area','Set the size and resolution of the focus area.');
@@ -1235,7 +1236,7 @@ function buildFields() {
   // DLSS improvements' parts: greyed out while the switch is off (each needs only the switch, never another part).
   because(at(...DLSS_PARTS),'Turn on DLSS improvements to use this.');
   because(at('dlssEdgeRepairLight'),p => !usesDlssImprovements(p) ? 'Turn on DLSS improvements to use this.' : 'Turn on Canopy frame and aircraft trails to use this.');
-  because(at('quadTurbo'),p => !quad(p) ? qvWhy(p) : 'Unavailable while frame generation is on.');
+  because(at('quadTurbo'),p => !quad(p) ? qvWhy(p) : 'Turn off frame generation to use this.');
   because(at('quadSaccadeLead','quadGazeStabilize'),p => !quad(p) ? qvWhy(p) : 'Needs Focus movement: Eye tracked.');
   because(at('quadLostGazeEase'),p => !quad(p) ? qvWhy(p) : 'Needs Focus movement: Eye tracked.');
   for (const k of ['quadFocusFadeIn','quadBandMatch','quadBandMatchColor']) because(at(k),p => !quad(p) ? qvWhy(p) : !p.quadHideFocusEdge ? 'Turn on Hide the focus edge to use this.' : !usesFoveatedFg(p) ? 'Needs foveated frame generation.' : 'Set Match brightness at the edge above 0.');

@@ -23,6 +23,7 @@ Draft for the next version; its heading becomes the version when it is released.
 - **DLSS 5 transport worker** is on by default again with DLSS 5: its per-frame work runs on its own thread, and it now starts only once DLSS 5 is warm, so mission start-up no longer waits for it.
 - **Measure-only diagnostics** in the engine module (cost timers, counters, the thread census and the view dump) are off by default.
 - **Options without a measured benefit** show only with Developer options, or while a profile still has them on so you can turn them off: **Optical flow quality Slow** (the same flow as Medium for more GPU time), **Bidirectional flow** and **Low-power frame pacing (AMD)**. Your profile keeps its value.
+- Quad Views **Turbo mode** is back on the Quad Views page (no Developer options needed) while frame generation is off (GitHub #66).
 - **Faster terrain lookups** is now **Alternative terrain lookup** (Engine page, CPU optimizations), off by default: in testing it was slower than DCS's own lookup.
 - **Skip hidden water** (Engine page, GPU savings) is no longer marked experimental.
 - **Engine Optimizations** with every part off now count as off: nothing is installed, and the page says "On · no part on, nothing to run" (GitHub #34). Turning a part on installs the module at the next Apply or Launch.
