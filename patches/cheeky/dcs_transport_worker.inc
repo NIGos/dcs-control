@@ -47,7 +47,61 @@ std::atomic<std::uint64_t> dcs_worker_total_frames{};
 // Review H2: frames run inline although the worker could take them (the first frame of new textures, slot or private
 // SR feature, whose evaluation outcome is not known yet).
 std::atomic<std::uint64_t> dcs_worker_first_frames{}, dcs_worker_first_frames_total{};
+// Warm-start gate (dcs_transport_worker.hpp, DcsWorkerWarmGate): frames run inline while their view warms up.
+std::atomic<std::uint64_t> dcs_worker_warming{};
 ULONGLONG dcs_worker_window_start{};
+
+// DCSVR_TRANSPORT_WORKER_WARM_FRAMES / _WARM_MS / _WARM_GAP_MS (tests only; read once): the gate's numbers. The
+// fixtures set frames = ms = 0 (the earlier first-frame rule) except the gate's own fixture.
+cheeky::dcsvr::DcsWorkerWarmConfig dcs_worker_warm_config() noexcept {
+    const auto read = [](const wchar_t* name, const std::uint64_t fallback) noexcept -> std::uint64_t {
+        wchar_t value[24]{};
+        const auto length = GetEnvironmentVariableW(name, value, 24);
+        if (length == 0U || length >= 24U) return fallback;
+        std::uint64_t parsed{};
+        for (DWORD i = 0; i < length; ++i) {
+            if (value[i] < L'0' || value[i] > L'9') return fallback;
+            parsed = parsed * 10U + static_cast<std::uint64_t>(value[i] - L'0');
+        }
+        return parsed;
+    };
+    cheeky::dcsvr::DcsWorkerWarmConfig config{};
+    config.frames = static_cast<std::uint32_t>((std::min)(read(L"DCSVR_TRANSPORT_WORKER_WARM_FRAMES", config.frames),
+        static_cast<std::uint64_t>(UINT32_MAX)));
+    config.ms = read(L"DCSVR_TRANSPORT_WORKER_WARM_MS", config.ms);
+    config.gap_ms = read(L"DCSVR_TRANSPORT_WORKER_WARM_GAP_MS", config.gap_ms);
+    return config;
+}
+
+// Under transport_mutex (the render thread's evaluate).
+cheeky::dcsvr::DcsWorkerWarmGate<8>& dcs_worker_warm_gate() noexcept {
+    static auto gate = [] {
+        cheeky::dcsvr::DcsWorkerWarmGate<8> made{};
+        made.config = dcs_worker_warm_config();
+        trace_event("DCS transport worker: warm-start gate %u frames, %llu ms, gap %llu ms (a view's frames go to the "
+            "worker only after that many inline frames with its features made)", made.config.frames,
+            static_cast<unsigned long long>(made.config.ms), static_cast<unsigned long long>(made.config.gap_ms));
+        return made;
+    }();
+    return gate;
+}
+
+// One worker-route frame through the gate; logs a view becoming warm or going back to the render thread.
+cheeky::dcsvr::DcsWorkerWarmGate<8>::Step dcs_worker_warm_gate_step(const std::uint64_t view_id,
+    const cheeky::dcsvr::DcsWorkerWarmFrame& frame) noexcept {
+    const auto step = dcs_worker_warm_gate().step(view_id, frame);
+    static std::uint64_t warm_logs{}, cold_logs{};
+    if (step.became_warm && (++warm_logs <= 8U || (warm_logs & (warm_logs - 1U)) == 0U))
+        trace_event("DCS transport worker: view %llu warm after %u inline frames in %.1f s; its frames go to the worker (%llu)",
+            static_cast<unsigned long long>(view_id), step.streak, static_cast<double>(step.run_ms) / 1000.0,
+            static_cast<unsigned long long>(warm_logs));
+    if (step.went_cold && (++cold_logs <= 8U || (cold_logs & (cold_logs - 1U)) == 0U))
+        trace_event("DCS transport worker: view %llu back on the render thread: %s; warm again after %u inline frames "
+            "and %llu ms (%llu)", static_cast<unsigned long long>(view_id), cheeky::dcsvr::dcs_worker_warm_name(step.state),
+            dcs_worker_warm_gate().config.frames, static_cast<unsigned long long>(dcs_worker_warm_gate().config.ms),
+            static_cast<unsigned long long>(cold_logs));
+    return step;
+}
 
 void dcs_worker_note_drain(const std::uint64_t waited_us) noexcept {
     if (waited_us == 0U) return;
@@ -145,11 +199,12 @@ void dcs_worker_log_second() noexcept {
     const auto waited = dcs_worker_drain_us.exchange(0U, std::memory_order_relaxed);
     const auto longest = dcs_worker_drain_max_us.exchange(0U, std::memory_order_relaxed);
     trace_event("DCS transport worker: %llu focus evaluations off the render thread in %.2f s (inline %llu, first "
-        "frames of new features or textures inline %llu, render thread waited for the worker %llu times, %llu us in "
-        "all, longest %llu us; since start: failures %llu, frames %llu)",
+        "frames of new features or textures inline %llu, warm-up inline %llu, render thread waited for the worker %llu "
+        "times, %llu us in all, longest %llu us; since start: failures %llu, frames %llu)",
         static_cast<unsigned long long>(frames), static_cast<double>(elapsed) / 1000.0,
         static_cast<unsigned long long>(inline_frames),
         static_cast<unsigned long long>(dcs_worker_first_frames.exchange(0U, std::memory_order_relaxed)),
+        static_cast<unsigned long long>(dcs_worker_warming.exchange(0U, std::memory_order_relaxed)),
         static_cast<unsigned long long>(waits),
         static_cast<unsigned long long>(waited), static_cast<unsigned long long>(longest),
         static_cast<unsigned long long>(dcs_worker_failures.load(std::memory_order_relaxed)),
