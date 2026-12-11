@@ -1743,6 +1743,13 @@ if(WIN32 AND XRFG_BUILD_LAYER)
         # readiness latency stays that of a frame (MAX_LATENCY_US): a free
         # frame's release is its xrWaitFrame's return (the on cases log no
         # readiness latency in this scenario).
+        # DCS Control (0220): and live, dcs-free-cadence-live: the same
+        # load with free_cadence and free_cadence_slots rewritten while the
+        # session runs (free cadence on, its slots on, slots off, free cadence
+        # off): four record 43 in that order, each with the QPC of its switch,
+        # the watcher's four live_settings 147, the modes' own records (40 a=0
+        # three times, 42 a=0 once), free cadence active again after the
+        # switches (40 a=1 at least three times), no request ignored (44).
         # DCS Control (0219): and `ahead`, the slots case with DCS's one-ahead
         # wait (dcs-free-cadence-ahead): the next frame's wait joined only
         # after this frame's xrEndFrame; the planner's second (40 a=7) once a
@@ -1754,7 +1761,7 @@ if(WIN32 AND XRFG_BUILD_LAYER)
         # 1.6 periods, where 2 fits and the planner has to take it (0160 held
         # 3: the B arms' lock).
         set(free_fell_back "-DFORBID=op=adaptive_switch result=40 dur_us=[0-9]+ a=2 ")
-        foreach(free_case IN ITEMS off on on_deep_hold slots ahead light)
+        foreach(free_case IN ITEMS off on on_deep_hold slots ahead light live)
             set(free_count "")
             set(free_latency "")
             set(free_forbid "")
@@ -1794,6 +1801,15 @@ if(WIN32 AND XRFG_BUILD_LAYER)
                     "-DREQUIRE_COUNT=op=adaptive_switch result=42 dur_us=0 a=1 =>200@@op=adaptive_switch result=40 dur_us=[0-9]+ a=7 =>5"
                     "-DSLOT_WINDOW_MAX_US=1500000")
                 set(free_latency "-DMAX_LATENCY_US=150000")
+            elseif(free_case STREQUAL "live")
+                set(free_ini "ofxr_bridge_free_cadence_live.ini")
+                set(free_mode "dcs-free-cadence-live")
+                set(free_off "")
+                set(free_forbid "${free_fell_back}")
+                set(free_count
+                    "-DREQUIRE=op=adaptive_switch result=43 dur_us=0 a=1 b=0 c=[1-9][0-9]*.*op=adaptive_switch result=43 dur_us=0 a=3 b=1 c=[1-9][0-9]*.*op=adaptive_switch result=43 dur_us=0 a=1 b=3 c=[1-9][0-9]*.*op=adaptive_switch result=43 dur_us=0 a=0 b=1 c=[1-9][0-9]*@@op=live_settings result=147 dur_us=0 a=1 b=0 @@op=live_settings result=147 dur_us=0 a=3 b=1 @@op=live_settings result=147 dur_us=0 a=1 b=3 @@op=live_settings result=147 dur_us=0 a=0 b=1 "
+                    "-DREQUIRE_COUNT=op=adaptive_switch result=40 dur_us=0 a=0 =>3@@op=adaptive_switch result=40 dur_us=0 a=1 =>3@@op=adaptive_switch result=42 dur_us=0 a=0 =>1"
+                    "-DREQUIRE_EXACT=op=adaptive_switch result=43 =>4@@op=adaptive_switch result=44 =>0@@op=adaptive_switch result=42 dur_us=0 a=0 =>1@@op=live_settings result=147 =>4")
             else()
                 set(free_ini "ofxr_bridge_adaptive_cadence.ini")
                 set(free_mode "dcs-cadence")
@@ -2491,6 +2507,8 @@ set(XRFG_DCS_PACING_TESTS
         xrfg_layer_adaptive_free_cadence_ahead
         # 0219: and at 1.6 periods, where 2 fits.
         xrfg_layer_adaptive_free_cadence_light
+        # 0220: free cadence and its slots switched while the session runs.
+        xrfg_layer_adaptive_free_cadence_live
         xrfg_layer_adaptive_cadence_stall_two
         xrfg_layer_adaptive_cadence_steady_two
         xrfg_layer_fixed_two_stall

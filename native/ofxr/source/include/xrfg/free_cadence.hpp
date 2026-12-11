@@ -829,4 +829,43 @@ private:
     std::uint32_t second_held_count_{};
 };
 
+// DCS Control (0220): free cadence and its slots switched live (`[ofxr] free_cadence`, `free_cadence_slots`, read by
+// the live ini watcher; the layer takes a change at its next xrWaitFrame). The mode is two flags, slots only under
+// free cadence. `bits` are the watcher's reading (bit 0 free_cadence, bit 1 free_cadence_slots; negative: none).
+struct Mode {
+    bool free{};
+    bool slots{};
+    friend constexpr bool operator==(const Mode& a, const Mode& b) noexcept {
+        return a.free == b.free && a.slots == b.slots;
+    }
+};
+[[nodiscard]] constexpr Mode mode_of_bits(int bits) noexcept {
+    return Mode{(bits & 1) != 0, (bits & 1) != 0 && (bits & 2) != 0};
+}
+[[nodiscard]] constexpr std::uint32_t bits_of_mode(const Mode& mode) noexcept {
+    return (mode.free ? 1U : 0U) | (mode.slots ? 2U : 0U);
+}
+enum class LiveSwitchKind {
+    none,     // no reading, or the mode asked for is the one running
+    switched, // `to` is the new mode
+    ignored,  // asked for another mode but free cadence cannot run (adaptive cadence was off at the session's start)
+};
+struct LiveSwitch {
+    LiveSwitchKind kind{LiveSwitchKind::none};
+    Mode to{};
+};
+[[nodiscard]] constexpr LiveSwitch live_switch(int bits, const Mode& current, bool available) noexcept {
+    if (bits < 0) {
+        return {};
+    }
+    const Mode want = mode_of_bits(bits);
+    if (want == current) {
+        return {};
+    }
+    if (!available && (want.free || want.slots)) {
+        return {LiveSwitchKind::ignored, want};
+    }
+    return {LiveSwitchKind::switched, want};
+}
+
 }  // namespace xrfg::latency::free_cadence

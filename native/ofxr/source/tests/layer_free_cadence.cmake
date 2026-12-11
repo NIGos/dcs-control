@@ -101,6 +101,28 @@ if(DEFINED REQUIRE_COUNT)
         endif()
     endforeach()
 endif()
+# DCS Control (0220): REQUIRE_EXACT, as REQUIRE_COUNT but the flight log has
+# exactly that many lines matching (the live switches: one record per switch,
+# none ignored).
+if(DEFINED REQUIRE_EXACT)
+    string(REPLACE "@@" ";" exact_items "${REQUIRE_EXACT}")
+    foreach(item IN LISTS exact_items)
+        string(FIND "${item}" "=>" arrow REVERSE)
+        if(arrow EQUAL -1)
+            message(FATAL_ERROR "REQUIRE_EXACT item without =>: ${item}")
+        endif()
+        string(SUBSTRING "${item}" 0 ${arrow} pattern)
+        math(EXPR count_at "${arrow} + 2")
+        string(SUBSTRING "${item}" ${count_at} -1 exact)
+        string(REGEX MATCHALL "${pattern}[^\n]*" matches "${contents}")
+        list(LENGTH matches found_count)
+        message(STATUS "${found_count} flight log lines match ${pattern} (exactly ${exact})")
+        if(NOT found_count EQUAL exact)
+            message(FATAL_ERROR
+                "The flight log has ${found_count} lines matching ${pattern}, not ${exact}")
+        endif()
+    endforeach()
+endif()
 # DCS Control (0210): MAX_LATENCY_US, the readiness latency (adaptive_throughput
 # result=2 c, release to first synthetic, p90 of a second) stays under it in
 # every second that has one, and at least one second has one: a free frame's

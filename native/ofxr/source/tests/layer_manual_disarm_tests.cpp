@@ -381,6 +381,45 @@ int main(int argc, char** argv) {
                 replace(live_ini_written);
                 require(reads(1), "live ini: the file back, the reading back (0157)");
                 require(multiplier_poll() == 1, "live ini: the poll back on the watcher's reading (0157)");
+                // DCS Control (0220): free_cadence (bit 0) and free_cadence_slots
+                // (bit 1) as the watcher reads them: the keys missing read 0,
+                // each switch of the file is taken, a missing file keeps the
+                // last reading, and the file back as it was reads 0 again.
+                using LiveFree = int (*)();
+                const auto live_free =
+                    reinterpret_cast<LiveFree>(GetProcAddress(module, "OFXR_LiveFreeCadenceV1"));
+                require(live_free != nullptr, "live ini: the free cadence export (0220)");
+                const auto free_reads = [&](int expected) {
+                    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+                    while (live_free() != expected && std::chrono::steady_clock::now() < until) {
+                        Sleep(20);
+                    }
+                    return live_free() == expected;
+                };
+                const auto with_free = [&](const char* keys) {
+                    std::string text = live_ini_written;
+                    const std::string section = "[ofxr]\n";
+                    const auto at = text.find(section);
+                    require(at != std::string::npos, "live ini: the written ini has [ofxr] (0220)");
+                    text.insert(at + section.size(), keys);
+                    return text;
+                };
+                require(free_reads(0), "live ini: no free cadence keys read 0 (0220)");
+                replace(with_free("free_cadence=1\nfree_cadence_slots=1\n"));
+                require(free_reads(3), "live ini: free cadence with its slots (0220)");
+                replace(with_free("free_cadence=1\n"));
+                require(free_reads(1), "live ini: free cadence alone (0220)");
+                replace(with_free("free_cadence_slots=1\n"));
+                require(free_reads(2), "live ini: the slots bit as written, the layer takes it only under free cadence (0220)");
+                replace(with_free("free_cadence=0\nfree_cadence_slots=0\n"));
+                require(free_reads(0), "live ini: both written 0 read 0 (0220)");
+                replace(with_free("free_cadence=1\n"));
+                require(free_reads(1), "live ini: free cadence on again (0220)");
+                require(DeleteFileW((root / L"ofxr_bridge.ini").c_str()) != FALSE, "live ini: remove the ini (0220)");
+                Sleep(600);
+                require(live_free() == 1, "live ini: a missing file keeps the last reading (0220)");
+                replace(live_ini_written);
+                require(free_reads(0), "live ini: the file back as it was reads off (0220)");
                 // DCS Control (0216): the submission trace's switch is the
                 // watcher's too: off with this file, on with the ini key,
                 // back off, on with the flag file next to the layer, back

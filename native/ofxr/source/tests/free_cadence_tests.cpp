@@ -784,10 +784,46 @@ void dcs_loop_tests() {
                 std::to_string(fixed.fps) + " fps)");
 }
 
+// DCS Control (0220): the live switch's decision (mode_of_bits, live_switch).
+void live_switch_tests() {
+    // The bits: slots count only under free cadence.
+    require(mode_of_bits(0) == Mode{false, false}, "bits 0: off");
+    require(mode_of_bits(1) == Mode{true, false}, "bits 1: free cadence");
+    require(mode_of_bits(3) == Mode{true, true}, "bits 3: free cadence with slots");
+    require(mode_of_bits(2) == Mode{false, false}, "bits 2: slots without free cadence are nothing");
+    require(bits_of_mode(Mode{true, true}) == 3U && bits_of_mode(Mode{true, false}) == 1U &&
+                bits_of_mode(Mode{false, false}) == 0U,
+            "bits of a mode");
+    // No reading, or the mode already running: nothing.
+    require(live_switch(-1, Mode{}, true).kind == LiveSwitchKind::none, "no reading");
+    require(live_switch(0, Mode{}, true).kind == LiveSwitchKind::none, "off while off");
+    require(live_switch(2, Mode{}, true).kind == LiveSwitchKind::none, "slots alone while off is off");
+    require(live_switch(3, Mode{true, true}, true).kind == LiveSwitchKind::none, "on while on");
+    // Every move between the three modes, both ways.
+    const Mode modes[3] = {Mode{false, false}, Mode{true, false}, Mode{true, true}};
+    for (const Mode& from : modes) {
+        for (const Mode& to : modes) {
+            const LiveSwitch change = live_switch(static_cast<int>(bits_of_mode(to)), from, true);
+            if (from == to) {
+                require(change.kind == LiveSwitchKind::none, "same mode: no switch");
+            } else {
+                require(change.kind == LiveSwitchKind::switched && change.to == to, "a move between modes");
+            }
+        }
+    }
+    // Free cadence cannot run without adaptive cadence: asked for, ignored; off while off is still nothing.
+    LiveSwitch ignored = live_switch(1, Mode{}, false);
+    require(ignored.kind == LiveSwitchKind::ignored && ignored.to == Mode{true, false}, "no adaptive cadence: ignored");
+    ignored = live_switch(3, Mode{}, false);
+    require(ignored.kind == LiveSwitchKind::ignored && ignored.to == Mode{true, true}, "no adaptive cadence: slots too");
+    require(live_switch(0, Mode{}, false).kind == LiveSwitchKind::none, "no adaptive cadence: off is nothing");
+}
+
 } // namespace
 
 int main() {
     try {
+        live_switch_tests(); // DCS Control (0220)
         golden_tests();
         warm_up_tests();
         steady_rate_tests();

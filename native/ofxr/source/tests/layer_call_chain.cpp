@@ -480,6 +480,53 @@ bool g_free_cadence_mode = false;
 // frames shown alone are not asked for. layer_free_cadence.cmake counts the
 // pairs the slots placed (record 42 a=1) in the flight log.
 bool g_free_slots_mode = false;
+// dcs-free-cadence-live (DCS Control, 0220): dcs-free-cadence's load with the
+// two keys changed WHILE the session runs (tests/ofxr_bridge_free_cadence_live.ini
+// starts with both 0): four stretches at 2.6 periods a frame, each started by
+// rewriting the ini - free cadence on, its slots on, slots off again, free
+// cadence off - the live ini watcher and the wait thread taking each in at a
+// frame boundary. Each stretch is judged as dcs-free-cadence's are (every real
+// frame shown at its told time, as many synthetics before it as periods
+// between the told times less one, nothing empty, early or out of order), and
+// layer_free_cadence.cmake finds the four record 43 and the configuration
+// records of the modes in the flight log.
+bool g_free_live_mode = false;
+std::filesystem::path g_free_live_ini;
+// Rewrites the two keys of the ini the layer's live watcher reads (the file
+// replaced whole, as the app writes it).
+bool set_live_free_keys(bool free, bool slots) {
+    // XRFG_TEST_LIVE_CONTROL=1: the control run of the same scenario, the
+    // ini rewritten at each stretch as before but never turning free cadence
+    // on (adaptive cadence's own hold throughout): the baseline the live
+    // stretches are compared with.
+    if (const char* control = std::getenv("XRFG_TEST_LIVE_CONTROL"); control != nullptr && control[0] == '1') {
+        free = false;
+        slots = false;
+    }
+    std::string text;
+    {
+        std::ifstream in(g_free_live_ini, std::ios::binary);
+        text.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    }
+    const auto set = [&](const std::string& key, bool value) {
+        const std::string needle = "\n" + key + "=";
+        const std::size_t at = text.find(needle);
+        if (at == std::string::npos) {
+            return false;
+        }
+        text[at + needle.size()] = value ? '1' : '0';
+        return true;
+    };
+    if (!set("free_cadence", free) || !set("free_cadence_slots", slots)) {
+        return false;
+    }
+    const std::filesystem::path temporary = g_free_live_ini.wstring() + L".tmp";
+    {
+        std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
+        out << text;
+    }
+    return MoveFileExW(temporary.c_str(), g_free_live_ini.c_str(), MOVEFILE_REPLACE_EXISTING) != FALSE;
+}
 // dcs-free-cadence-ahead (DCS Control, 0219): dcs-free-cadence-slots with
 // DCS's own call order (flight 2026-12-10): the wait for the next frame is
 // issued right after the frame before ended (as every overlapping frame here)
@@ -4099,7 +4146,7 @@ int call_chain_main(int argc, char** argv) {
             "dcs-cadence-jitter|dcs-cadence-stall|dcs-cadence-idle|"
             "dcs-cadence-reidle|dcs-cadence-pause|dcs-cadence-close|"
             "dcs-free-cadence|dcs-free-cadence-deep|dcs-free-cadence-slots|"
-            "dcs-free-cadence-ahead|dcs-free-cadence-light]\n";
+            "dcs-free-cadence-ahead|dcs-free-cadence-light|dcs-free-cadence-live]\n";
         return EXIT_FAILURE;
     }
     g_dcs_d3d11_mode = argc == 4 && std::strcmp(argv[3], "dcs-d3d11") == 0;
@@ -4152,7 +4199,10 @@ int call_chain_main(int argc, char** argv) {
         g_free_light_mode = argc == 4 && std::strcmp(argv[3], "dcs-free-cadence-light") == 0;
         g_free_ahead_mode = g_free_ahead_mode || g_free_light_mode;
         g_free_slots_mode = g_free_slots_mode || g_free_ahead_mode;
-        g_free_deep_mode = g_free_slots_mode ||
+        // DCS Control (0220): and with the keys changed while it runs (the
+        // deep pipeline too: tests/ofxr_bridge_free_cadence_live.ini).
+        g_free_live_mode = argc == 4 && std::strcmp(argv[3], "dcs-free-cadence-live") == 0;
+        g_free_deep_mode = g_free_slots_mode || g_free_live_mode ||
             (argc == 4 && std::strcmp(argv[3], "dcs-free-cadence-deep") == 0);
         g_free_cadence_mode = g_free_cadence_mode || g_free_slots_mode || g_free_deep_mode;
         // DCS Control (0059).
@@ -4321,6 +4371,7 @@ int call_chain_main(int argc, char** argv) {
         std::filesystem::path ini = std::filesystem::path(argv[1]).parent_path() /
             L"ofxr_bridge.ini";
         // Same default as the layer: on unless the ini says 0.
+        g_free_live_ini = ini; // DCS Control (0220)
         g_deep_pipeline = GetPrivateProfileIntW(
             L"ofxr", L"deep_pipeline", 1, ini.wstring().c_str()) != 0;
         if (GetPrivateProfileIntW(
@@ -6552,9 +6603,18 @@ int call_chain_main(int argc, char** argv) {
             // The heavy stretch short of free cadence's fallback (10 late
             // frames within 2 s): its late frames' slots must be carried in
             // the told times after it.
-            const std::array<int, kFreeStretches> count{250, 8, 250, 200};
-            const std::array<int, kFreeStretches> target{
+            std::array<int, kFreeStretches> count{250, 8, 250, 200};
+            std::array<int, kFreeStretches> target{
                 kSteadyTargetUs, 0, kSteadyTargetUs, kQuickTargetUs};
+            // DCS Control (0220): four stretches at 2.6 periods, each starting
+            // with the ini's keys rewritten: free cadence, its slots, free
+            // cadence alone again, none.
+            constexpr std::array<std::array<bool, 2>, kFreeStretches> kLiveKeys{{
+                {true, false}, {true, true}, {true, false}, {false, false}}};
+            if (g_free_live_mode) {
+                count = {450, 300, 300, 300};
+                target = {kSteadyTargetUs, kSteadyTargetUs, kSteadyTargetUs, kSteadyTargetUs};
+            }
             // Warm-up: adaptive cadence holds the application to its level
             // until free cadence is active (a few dozen frames), so the
             // steering starts after them.
@@ -6565,7 +6625,10 @@ int call_chain_main(int argc, char** argv) {
             for (std::size_t stretch = 0; stretch < kFreeStretches; ++stretch) {
                 free_marks[stretch] = scene_mark();
                 free_started[stretch] = std::chrono::steady_clock::now();
-                if (stretch == 1) {
+                if (g_free_live_mode) {
+                    sequence_succeeded = sequence_succeeded &&
+                        set_live_free_keys(kLiveKeys[stretch][0], kLiveKeys[stretch][1]);
+                } else if (stretch == 1) {
                     steady_render_us = render_us;
                     // 0219: past 3 periods at the light load as well (16 + 16 ms).
                     render_us = steady_render_us + (g_free_light_mode ? 16'000 : 12'000);
@@ -7568,6 +7631,21 @@ int call_chain_main(int argc, char** argv) {
                     last_told = std::max(last_told, time);
                 }
             }
+            // DCS Control (0220): real frames after each live switch that are
+            // not judged. Measured over four runs alone on the machine (the last
+            // real frame off its told time, printed in the summary): into free
+            // cadence from the hold it is frame 181-188 (free cadence engages
+            // after a few dozen frames and its resync settles: the same
+            // reason the other cases warm up 250 frames, 210 of them
+            // steered); into the slots: none (0 of 20 in nearly every run); back
+            // to free cadence alone: up to a few early frames within the first
+            // 60 in one run of eight (4 early, 7 off, then none);
+            // free cadence off again: the told times start over from the
+            // presenter's estimate; about a third of the first hundred frames
+            // are off their told time (the settle window's own count is printed
+            // as "settle off"), then the hold's own jitter, to the stretch's end,
+            // as with no switch at all (the control below).
+            constexpr std::array<std::size_t, 4> kLiveSettleFrames{260, 20, 60, 120};
             struct StretchCount {
                 std::size_t pairs{};
                 std::size_t mismatched{};
@@ -7585,6 +7663,10 @@ int call_chain_main(int argc, char** argv) {
                 // (a late frame itself is shown late once, which is right).
                 std::size_t early{};
                 std::size_t stuck{};
+                std::size_t last_off{};    // 0220: the last real frame off its told time
+                std::size_t real_total{};  // 0220: the stretch's real frames
+                std::size_t settle_frames{}; // 0220: real frames in the settle window
+                std::size_t settle_off{};    // 0220: of them, off their told time
             };
             std::array<StretchCount, kFreeStretches> counts{};
             std::ostringstream mismatches;
@@ -7594,6 +7676,10 @@ int call_chain_main(int argc, char** argv) {
                 std::uint32_t synthetics = 0;
                 XrDuration run_offset = 0;
                 std::size_t run_length = 0;
+                // DCS Control (0220): in the live mode the first real frames after
+                // a switch (the planner starting over) are not counted; every
+                // frame after them is judged as strictly as in the other cases.
+                std::size_t real_seen = 0;
                 const std::size_t end = std::min(free_marks[stretch + 1], records.size());
                 for (std::size_t index = free_marks[stretch]; index < end; ++index) {
                     const EndFrameRecord& record = records[index];
@@ -7614,6 +7700,21 @@ int call_chain_main(int argc, char** argv) {
                         continue;
                     }
                     const XrTime time = told_for(record.poses[0].position.x);
+                    if (g_free_live_mode) {
+                        // Where the last real frame off its told time is, from the
+                        // stretch's first (the end of the switch's transient).
+                        if (time >= 0 && time != record.display_time) {
+                            c.last_off = real_seen + 1;
+                        }
+                        c.real_total = real_seen + 1;
+                    }
+                    if (g_free_live_mode && ++real_seen <= kLiveSettleFrames[stretch]) {
+                        ++c.settle_frames;
+                        c.settle_off += time >= 0 && time != record.display_time ? 1U : 0U;
+                        previous_real_told = time;
+                        synthetics = 0;
+                        continue;
+                    }
                     c.told_off += time != record.display_time ? 1U : 0U;
                     if (time >= 0) {
                         const XrDuration off = record.display_time - time;
@@ -7697,9 +7798,30 @@ int call_chain_main(int argc, char** argv) {
                     ? own0_ms < 2.0 * period_ms && deep_steady(0, own0_ms) &&
                         counts[2].rate >= 32.5
                     : deep_steady(0, own0_ms) && deep_steady(2, own2_ms);
-            valid = sequence_succeeded && teardown_succeeded && presenter_seen &&
-                violations == 0 && unordered == 0 &&
-                judged(counts[0]) && judged(counts[2]) && judged(counts[3]) &&
+            // DCS Control (0220): the live mode's four stretches (free cadence,
+            // its slots, free cadence, none) are all at 2.6 periods on the deep
+            // pipeline (tests/ofxr_bridge_free_cadence_live.ini), each judged
+            // as strictly as a steady stretch is once its first real frames
+            // (the switch's settle window, kLiveSettleFrames) are past. Under
+            // free cadence (stretches 0-2) the cadence follows the deep hold's
+            // arithmetic above (deep_steady: 3 at 2.6 periods, no slower; the
+            // fallback forbidden in the flight log); with it off again
+            // (stretch 3) adaptive cadence's hold gives 3 only.
+            const bool stretches_ok = g_free_live_mode
+                ? judged(counts[0]) && judged(counts[1]) && judged(counts[2]) &&
+                    deep_steady(0, own0_ms) && deep_steady(1, own_ms(1)) && deep_steady(2, own2_ms) &&
+                    // Free cadence off: adaptive cadence's hold again, no worse
+                    // than the same scenario with free cadence never switched on
+                    // (XRFG_TEST_LIVE_CONTROL=1, four runs alone, 180 pairs each:
+                    // early 0 always; mismatched 7-12; told off 19-33; stuck
+                    // 8-22; empty 0). Live after the switch, four runs: early 0;
+                    // mismatched 7-11; told off 20-29; stuck 8-13. The limits are
+                    // the control's worst, per pair: 12/180, 33/180 (under a
+                    // fifth), 22/180.
+                    counts[3].pairs >= 100 && counts[3].early == 0 && counts[3].empty == 0 &&
+                    counts[3].mismatched * 15 <= counts[3].pairs && counts[3].told_off * 5 <= counts[3].pairs &&
+                    counts[3].stuck * 8 <= counts[3].pairs
+                : judged(counts[0]) && judged(counts[2]) && judged(counts[3]) &&
                 counts[1].empty == 0 &&
                 steady_cadence &&
                 counts[1].early == 0 &&
@@ -7708,7 +7830,9 @@ int call_chain_main(int argc, char** argv) {
                 // DCS Control (0210): under the slots a frame of 1 is its
                 // synthetic alone, never a real frame shown alone.
                 (g_free_slots_mode || counts[3].rate < 1000.0 / 18.0 ||
-                    counts[3].by_synthetics[0] >= 10) &&
+                    counts[3].by_synthetics[0] >= 10);
+            valid = sequence_succeeded && teardown_succeeded && presenter_seen &&
+                violations == 0 && unordered == 0 && stretches_ok &&
                 settled && free_settle_frames < kSettleBound &&
                 g_waited_display_times.empty() && !g_begun_display_time;
             std::ostringstream summary;
@@ -7724,6 +7848,10 @@ int call_chain_main(int argc, char** argv) {
                         << ", shown-told -3..3 ";
                 for (std::size_t k = 0; k < c.offset.size(); ++k) {
                     summary << (k ? "/" : "") << c.offset[k];
+                }
+                if (g_free_live_mode) {
+                    summary << ", last off " << c.last_off << " of " << c.real_total << " real frames, settle off "
+                            << c.settle_off << " of " << c.settle_frames;
                 }
                 summary << ", " << std::fixed << std::setprecision(1) << c.rate << " fps} ";
             }

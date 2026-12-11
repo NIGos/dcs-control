@@ -176,6 +176,11 @@ int live_diag_vram() noexcept { return g_live_diag_vram.load(std::memory_order_a
 int live_busy_wait_us() noexcept { return g_live_busy_wait_us.load(std::memory_order_acquire); } // 0145
 int live_submission_trace() noexcept { return g_live_submission_trace.load(std::memory_order_acquire); } // 0216
 int live_foveated_single_layer() noexcept { return g_live_foveated_single_layer.load(std::memory_order_acquire); }
+// DCS Control (0220): see live_free_cadence.
+namespace {
+std::atomic<int> g_live_free_cadence{-1};
+}
+int live_free_cadence() noexcept { return g_live_free_cadence.load(std::memory_order_acquire); }
 
 // DCS Control (0149): the overlay's ini values as the newest watcher read them;
 // see live_overlay_ini. `watchers` counts the watchers alive: with none left
@@ -276,6 +281,7 @@ struct LiveIniWatcher::Impl {
                 overlay.watchers = 0;
                 overlay.known = false;
                 publish_live_multiplier(nullptr); // DCS Control (0157)
+                g_live_free_cadence.store(-1, std::memory_order_release); // DCS Control (0220)
             }
         } catch (...) {
         }
@@ -418,6 +424,21 @@ struct LiveIniWatcher::Impl {
                         static_cast<std::uint64_t>(prime_private_before), 0);
                 }
             }
+            // DCS Control (0220): free_cadence (bit 0) and free_cadence_slots
+            // (bit 1), each 1 unless it reads 0 or is missing, as the layer's
+            // session start reads them. live_settings result=147: a= the new
+            // bits, b= the old; none for the first read. The session applies
+            // them itself at a frame boundary (apply_live_free_cadence).
+            {
+                const int free_bits =
+                    (GetPrivateProfileIntW(L"ofxr", L"free_cadence", 0, ini.c_str()) != 0 ? 1 : 0) |
+                    (GetPrivateProfileIntW(L"ofxr", L"free_cadence_slots", 0, ini.c_str()) != 0 ? 2 : 0);
+                const int free_bits_before = g_live_free_cadence.exchange(free_bits, std::memory_order_acq_rel);
+                if (free_bits_before >= 0 && free_bits_before != free_bits) {
+                    bridge_flight_logger().event(BridgeFlightOperation::live_settings, 147,
+                        static_cast<std::uint64_t>(free_bits), static_cast<std::uint64_t>(free_bits_before), 0);
+                }
+            }
             if (!baseline_known) {
                 baseline = values.start_only;
                 baseline_known = true;
@@ -499,6 +520,13 @@ extern "C" __declspec(dllexport) int OFXR_LiveDiagVramV1() noexcept {
 // switch as the live watcher last published it: -1 none, 0 off, 1 on.
 extern "C" __declspec(dllexport) int OFXR_LiveSubmissionTraceV1() noexcept {
     return xrfg::embedded::live_submission_trace();
+}
+
+// DCS Control (0220): private, for the live-ini test: the free cadence bits as
+// the live watcher last read them (-1 none; bit 0 free_cadence, bit 1
+// free_cadence_slots).
+extern "C" __declspec(dllexport) int OFXR_LiveFreeCadenceV1() noexcept {
+    return xrfg::embedded::live_free_cadence();
 }
 
 // DCS Control (0157): private, for the live-ini test: the frame multiplier's

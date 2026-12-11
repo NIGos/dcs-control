@@ -107,6 +107,15 @@ LiveAdoption adopt_live(const LiveFlow& flow, bool first = false);
 [[nodiscard]] int live_reset_prime_private() noexcept;
 int exchange_live_reset_prime_private(int value) noexcept;
 
+// DCS Control (0220): `[ofxr] free_cadence` (bit 0) and `free_cadence_slots`
+// (bit 1) as the live watcher last read them (each 1 only when the key reads
+// non-zero, as the session's start read them; the slots bit as written, the
+// layer applies it only under free_cadence); -1 before any read. The watcher
+// keeps the last reading while the file is missing or has no [ofxr] section.
+// Each session's wait thread compares it with the mode it runs and switches at
+// its next xrWaitFrame (apply_live_free_cadence).
+[[nodiscard]] int live_free_cadence() noexcept;
+
 // DCS Control (0149): the FPS overlay's three ini values (xrfg::OverlayIniValues:
 // [overlay] position and panel_position, [ofxr] foveated_layers) as a live
 // watcher last read them, when it made the session and then every 250 ms only

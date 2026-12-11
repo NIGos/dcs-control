@@ -413,6 +413,19 @@ enum class BridgeFlightOperation : std::uint32_t {
     //      DCS Control (0219): c's latency is L above the pair's band bottom
     //      (t_k - u_k: the latency the slots add to the real frame's own; 0
     //      for a=2); L itself mixes the display and content timelines.
+    //   43 (DCS Control 0220) free cadence switched live (`[ofxr] free_cadence`
+    //      and `free_cadence_slots`, taken by the wait thread at an xrWaitFrame
+    //      from the live ini watcher's reading): a= the new mode (bit 0 free
+    //      cadence, bit 1 its slots), b= the old, c= the raw
+    //      QueryPerformanceCounter at the switch (the frame contract's
+    //      qpcFrequency clock). The planner and the slots' controller start
+    //      over; the 40 a=0 (and 42 a=0) of the new mode follow it. A frame
+    //      waited before the switch keeps its own mode through its xrEndFrame.
+    //   44 (DCS Control 0220) a request that cannot be taken (adaptive cadence
+    //      was off at the session's start), once per distinct request: a= the
+    //      mode asked for, b= the one running, c= QPC.
+    //      The watcher itself writes live_settings result=147 when it reads
+    //      the two keys changed: a= new bits, b= old.
     // DCS Control (0047): for results 1-7, c's p90 is bits 0-31; bits 32-39
     // are the back-off level the switch left (3X holds 5 s doubled per
     // level, at most 40 s, before it may leave; see AdaptiveConfig::
