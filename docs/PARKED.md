@@ -59,6 +59,8 @@ there.
 | `exp/dlss-exposure` | 56950d1b | 2 | `[DLSS] HistoryFix` prototype; `dlss_history_harness` A1 exposure mode | Offline verdict: not worth shipping (`HISTORY-FIX-PROTOTYPE.md`) | Nothing | Keep as research, or delete (the verdict is written down) |
 | `archive/wip-chainfast2`, `archive/wip-threeviews`, `archive/wip-vbspread` | 2ca79987, f382859d, 2a811308 | 1 each | Uncommitted worktree state saved in the 12-05 cleanup (patch copies in `artifacts/repo-cleanup-2026-12-05/wip`). The levers are merged (ChainFast 2, spread) or closed (three views). Keys only here: `[Views] ThreeViewsBlock, ThreeViewsForce, ThreeViewsKeyBlind, ThreeViewsMonitorSec, ThreeViewsVoteOnKey, ThreeViewsVoteOffKey`, `[Log] ArchiveSessions` (wip-threeviews); `[D3D] InstancedCensusSec, InstancedCensusRun` (wip-vbspread) | — | Nothing | Keep as archives (cheap) |
 | `archive/wip-ground`, `archive/wip-dlss-parts` | 842bb2b9, ebfe548a | 1 each | The same, for the ground-levers and DLSS parts-cost research instruments. Keys only here: `[Log] ThreadBusy` (wip-ground); `[DLSS] PartsCost, PartsCostBlock, PartsCostLogSec` (wip-dlss-parts, also on `exp/edgerepair-lists`) | — | Nothing unless those instruments are needed | Keep as archives |
+| `fix/gaze-ring-race` | 3f9af7d1 | 2 | TODO: describe | - | - | - |
+| `fix/review-2026-12-11-b` | 3b51125a | 1 | TODO: describe | - | - | - |
 
 ### Superseded branches (delete candidates)
 

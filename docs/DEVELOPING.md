@@ -194,8 +194,9 @@ that dot-source `quiet-lock.ps1` find it with `DCSC_QUIET_LOCK_SCRIPT`.
   `tools/check_levers_doc.py` fails when a key the code reads has no row.
 - Every live verdict gets a row in [MEASUREMENTS.md](MEASUREMENTS.md): lever, key, verdict, date, DCS version,
   effect with its CI, scene and the readout it comes from. INVALID and NO DATA runs get a row too.
-- Every branch parked with unmerged work gets a row in [PARKED.md](PARKED.md): head, what it holds, last verdict,
-  what it needs. Remove the row when the branch is merged or deleted.
+- PARKED's "Branches with unmerged work" rows come from git: `py -3 -I tools/check_levers_doc.py --write-branches`
+  rewrites Branch, Head and Unique, keeps the hand-written columns, removes merged or deleted branches (move them to
+  "Merged into" by hand) and adds new ones as `TODO: describe`, which E10 warns about until someone describes them.
 
 ## Notices
 

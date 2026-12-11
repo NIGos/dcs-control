@@ -67,7 +67,9 @@ Rules for keeping it current:
 - Every open row (NOT RESOLVED, INVALID, NO DATA, PILOT CHECK, never flown, weak, never measured) has a Retest queue
   entry or a "no retest: <reason>" note.
 - A queue entry leaves the queue only by linking the new verdict's anchor and its run folder.
-- A branch with commits the integration branch lacks is named in PARKED.md; a merge moves it to "Merged into".
+- A branch with commits the integration branch lacks has a PARKED.md row, written from git by
+  `tools/check_levers_doc.py --write-branches` (a new branch reads `TODO: describe` until described); a merge moves it
+  to "Merged into" by hand.
 - Release notes carry no hedged, pending or untested claim: a claim waiting on a flight is listed under
   [Needs update](#needs-update) instead.
 - State lines name the integration branch and the date.

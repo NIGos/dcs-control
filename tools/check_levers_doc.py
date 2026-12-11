@@ -1,5 +1,5 @@
 """Check the lever registry and the tracking docs. Usage: py -3 -I tools/check_levers_doc.py [--root DIR] [--list]
-[--integ BRANCH] [--only E2,E10] [--strict] [--local] [--verbose]
+[--integ BRANCH] [--only E2,E10] [--strict] [--local] [--verbose] [--write-branches]
 
 Two checks from the start, plus E1-E15 (the docs audit of 2026-12-11, registry-audit.md section 6). Every check has a
 name for --only: keys, links, E1 ... E15. Exit 0: no failure (warnings are printed); 1: the failures are listed.
@@ -39,8 +39,10 @@ E5  FG-on gain guard. A GO / PASS row whose Scene or Effect says FG on, FG regim
     reads FI fails: with frame generation on the frame interval is capped; label it REPORT / headroom.
 E9  Status vs verdict (LEVERS). Status `shipped` with a NO-GO or KILL verdict needs "kept: <reason>" or
     "(option, off; <reason>)" in the Status cell; `dev-only` with a GO or PASS needs "dev-only: <reason>".
-E10 Branch census. Every local branch that `git cherry <integ> <branch>` shows with "+" commits is named in PARKED.md.
-    Warning: a branch in PARKED's "Branches with unmerged work" table that has no "+" commit (or does not exist).
+E10 Branch census (warnings only). PARKED.md's "Branches with unmerged work" rows are written from git by
+    --write-branches: every local branch that `git cherry <integ> <branch>` shows with "+" commits, except the
+    hand-written "Superseded branches" table's. Warnings: a row with a TODO (a new branch to describe by hand); a stale
+    row (branch gone, no "+" commit, or a Head that is not git's tip); a branch with "+" commits in neither table.
     Branches already merged are skipped with one `git for-each-ref --no-merged`; cherry results are cached in the
     git common dir (check_levers_doc-cherry.json), keyed by both commit ids.
 E11 Not in the integration branch. The keys of LEVERS' "Not in the integration branch" table are not read or written
@@ -70,8 +72,9 @@ notice. Git is read through subprocess at below-normal priority. Standard librar
 How to keep the docs green. Change the docs in the same commit as the thing they describe: a new key gets a LEVERS
 row, a new flight gets its MEASUREMENTS row with Date, DCS and an "FI ... [lo, hi]" whose label follows the rule, and
 anything left open (NOT RESOLVED, INVALID, pending, a weak row) gets a Retest queue entry or a "no retest: <reason>".
-When a branch is made or merged, update PARKED.md; when the integration branch moves, rewrite the State lines (branch
-first, then the tip hash and the date). Run this script before each commit; read its warnings, and run it with
+When a branch is made or merged, run --write-branches (it rewrites PARKED's unmerged table from git and says what it
+removed: a merged branch goes to "Merged into" by hand) and describe any "TODO: describe" row; when the integration
+branch moves, rewrite the State lines (branch first, then the tip hash and the date). Run this script before each commit; read its warnings, and run it with
 --strict before a release.
 """
 import argparse
@@ -798,15 +801,42 @@ def named_in(text, branch):
     return re.search(r'(?<![\w/.-])' + re.escape(branch) + r'(?![\w/-])', text) is not None
 
 
+UNMERGED_HEADING = r'^branches with unmerged work'
+SUPERSEDED_HEADING = r'^superseded branches'
+TODO_DESC = 'TODO: describe'
+
+
+def row_branches(row):
+    return re.findall(r'`([^`]+)`', row.cells[0] if row.cells else '')
+
+
 def parked_unmerged(parked):
     out = []
-    for t in tables_under(parked, r'unmerged'):
+    for t in tables_under(parked, UNMERGED_HEADING):
         for r in t.rows:
-            out.extend(re.findall(r'`([^`]+)`', r.cells[0] if r.cells else ''))
+            out.extend(row_branches(r))
     return out
 
 
+def parked_superseded(parked):
+    out = []
+    for t in tables_under(parked, SUPERSEDED_HEADING):
+        for r in t.rows:
+            out.extend(row_branches(r))
+    return out
+
+
+def branch_census(ctx):
+    """(unmerged {branch: "+" count}, existing {branch: sha}) against the integration branch; None when it does not
+    resolve."""
+    if ctx.git.resolve(ctx.integ) is None:
+        return None, None
+    plus = {b: ctx.git.cherry_plus(ctx.integ, b) for b in ctx.git.unmerged(ctx.integ) if b != ctx.integ}
+    return plus, ctx.git.branches()
+
+
 def check_e10(ctx, res):
+    """Warnings only: the unmerged table is written from git by --write-branches; this says when to run it again."""
     if not ctx.integ:
         res.notes.append('skipped: HEAD is not on an rN/integ branch and --integ was not given')
         return
@@ -814,26 +844,100 @@ def check_e10(ctx, res):
     if parked is None:
         res.fails.append('PARKED.md is missing')
         return
-    if ctx.git.resolve(ctx.integ) is None:
+    plus, existing = branch_census(ctx)
+    if plus is None:
         res.fails.append('the integration branch %s does not resolve' % ctx.integ)
         return
-    unmerged = [b for b in ctx.git.unmerged(ctx.integ) if b != ctx.integ]
-    plus = {}
-    for b in unmerged:
-        plus[b] = ctx.git.cherry_plus(ctx.integ, b)
-        if plus[b] > 0 and not named_in(parked, b):
-            res.fails.append('%s: %d commit(s) not in %s, and PARKED.md does not name it' % (b, plus[b], ctx.integ))
-    existing = ctx.git.branches()
-    for b in parked_unmerged(parked):
-        if b not in existing:
-            res.warns.append('%s is in PARKED\'s unmerged table but is not a local branch' % b)
-            continue
-        if plus.get(b, 0) == 0:
-            res.warns.append('%s is in PARKED\'s unmerged table but has no commit %s lacks: move it to merged or '
-                             'superseded' % (b, ctx.integ))
-    res.notes.append('%d branches, %d not merged into %s' % (len(existing), len(unmerged), ctx.integ))
+    hint = ' (py -3 -I tools/check_levers_doc.py --write-branches)'
+    listed = set()
+    for t in tables_under(parked, UNMERGED_HEADING):
+        for r in t.rows:
+            names = row_branches(r)
+            listed.update(names)
+            if 'TODO' in r.line:
+                res.warns.append('PARKED line %d %s: TODO in the row: describe the branch by hand'
+                                 % (r.lineno, ', '.join(names) or r.name()))
+            heads = [h.strip() for h in r.col('head').split(',')]
+            for i, b in enumerate(names):
+                if b not in existing:
+                    res.warns.append('PARKED line %d: %s is not a local branch (stale row%s)' % (r.lineno, b, hint))
+                elif plus.get(b, 0) <= 0:
+                    res.warns.append('PARKED line %d: %s has no commit %s lacks (stale row: move it to merged by hand, '
+                                     'then%s)' % (r.lineno, b, ctx.integ, hint))
+                elif i < len(heads) and not existing[b].startswith(heads[i]):
+                    res.warns.append('PARKED line %d: %s head %s, git %s (stale row%s)'
+                                     % (r.lineno, b, heads[i] or '-', existing[b][:8], hint))
+    superseded = set(parked_superseded(parked))
+    for b in sorted(plus):
+        if plus[b] > 0 and b not in listed and b not in superseded:
+            res.warns.append('%s: %d commit(s) not in %s, not in PARKED\'s tables%s' % (b, plus[b], ctx.integ, hint))
+    res.notes.append('%d branches, %d not merged into %s' % (len(existing), len(plus), ctx.integ))
     if hasattr(ctx.git, 'save'):
         ctx.git.save()
+
+
+def unique_cell(old, counts):
+    """The Unique cell for counts (one per branch of the row), keeping a hand-written tail such as " (WIP)"."""
+    m = re.match(r'\s*\d+(?:\s*,\s*\d+)*(.*)$', old or '')
+    tail = m.group(1) if m else ''
+    if len(counts) > 1 and len(set(counts)) == 1:
+        return '%d%s' % (counts[0], tail if 'each' in tail else ' each')
+    if len(counts) > 1:
+        tail = tail.replace(' each', '')
+    return ', '.join(str(c) for c in counts) + tail
+
+
+def write_branches(ctx):
+    """PARKED.md with its "Branches with unmerged work" rows regenerated from git: every branch with commits the
+    integration branch lacks ("+" of git cherry), except those of the hand-written superseded table. A listed row keeps
+    its description and decision cells (Branch, Head and Unique are rewritten; a branch merged or deleted leaves its
+    row); a new branch gets a row with "TODO: describe". -> (new text, notes)."""
+    parked = ctx.doc('PARKED')
+    if parked is None:
+        raise ValueError('PARKED.md is missing')
+    plus, existing = branch_census(ctx)
+    if plus is None:
+        raise ValueError('the integration branch %s does not resolve' % ctx.integ)
+    found = tables_under(parked, UNMERGED_HEADING)
+    if not found:
+        raise ValueError('PARKED.md has no "Branches with unmerged work" table')
+    table = found[0]
+    header = table.header
+    idx = {name: next((i for i, h in enumerate(header) if h.startswith(name)), None) for name in ('branch', 'head', 'unique')}
+    if None in idx.values():
+        raise ValueError('the unmerged table needs Branch, Head and Unique columns (has %s)' % ', '.join(header))
+    want = {b for b, n in plus.items() if n > 0} - set(parked_superseded(parked))
+    notes, rows, kept = [], [], set()
+    for r in table.rows:
+        names = row_branches(r)
+        keep = [b for b in names if b in want]
+        for b in names:
+            if b not in want:
+                notes.append('removed %s from the unmerged table (%s): add it to "Merged into" or the delete candidates '
+                             'by hand' % (b, 'not a local branch' if b not in existing else 'no commit %s lacks' % ctx.integ))
+        if not keep:
+            continue
+        cells = list(r.cells) + [''] * (len(header) - len(r.cells))
+        cells[idx['branch']] = ', '.join('`%s`' % b for b in keep)
+        cells[idx['head']] = ', '.join(existing[b][:8] for b in keep)
+        cells[idx['unique']] = unique_cell(cells[idx['unique']], [plus[b] for b in keep])
+        rows.append(cells)
+        kept.update(keep)
+    for b in sorted(want - kept):
+        cells = ['-'] * len(header)
+        cells[idx['branch']] = '`%s`' % b
+        cells[idx['head']] = existing.get(b, '?')[:8]
+        cells[idx['unique']] = str(plus[b])
+        first_free = next(i for i in range(len(header)) if i not in idx.values())
+        cells[first_free] = TODO_DESC
+        rows.append(cells)
+        notes.append('added %s (%d commit(s)): its row says "%s"' % (b, plus[b], TODO_DESC))
+    lines = parked.split('\n')
+    first = table.start + 1                    # 0-based index of the first row (table.start: the header, 1-based)
+    last = table.rows[-1].lineno if table.rows else first
+    new_rows = ['| ' + ' | '.join(c.replace('\n', ' ') for c in cells) + ' |' for cells in rows]
+    lines[first:last] = new_rows
+    return '\n'.join(lines), notes
 
 
 # ---- E11 not in the integration branch, E12 patch range -------------------------------------------------------------
@@ -1313,10 +1417,35 @@ def main(argv=None):
     ap.add_argument('--local', action='store_true', help='also E15 (local run folders)')
     ap.add_argument('--runs', default=None, help='E15 runs folder (default: artifacts/motion-study/fg-diag/runs)')
     ap.add_argument('--verbose', action='store_true', help='print every warning')
+    ap.add_argument('--write-branches', action='store_true',
+                    help='rewrite PARKED.md\'s "Branches with unmerged work" rows from git, then exit')
     a = ap.parse_args(argv)
     if hasattr(sys.stdout, 'reconfigure') and not sys.stdout.isatty():
         sys.stdout.reconfigure(encoding='utf-8', errors='replace')
     doc = a.doc or os.path.join(a.root, 'docs', 'LEVERS.md')
+    if a.write_branches:
+        git = Git(a.root)
+        integ = integ_branch(git, a.integ)
+        if not integ:
+            print('--write-branches needs the integration branch: HEAD on rN/integ, or --integ')
+            return 2
+        ctx = Context(a.root, git=git, integ=integ, docs_dir=os.path.dirname(doc))
+        try:
+            text, notes = write_branches(ctx)
+        except ValueError as e:
+            print('PROBLEM: %s' % e)
+            return 1
+        path = os.path.join(ctx.docs_dir, DOCS['PARKED'])
+        if text != ctx.doc('PARKED'):
+            with open(path, 'rb') as f:
+                eol = '\r\n' if b'\r\n' in f.read() else '\n'
+            with open(path, 'w', encoding='utf-8', newline=eol) as f:
+                f.write(text)
+        git.save()
+        for n in notes:
+            print('  ' + n)
+        print('%s: unmerged table %s (against %s)' % (path, 'rewritten' if text != ctx.doc('PARKED') else 'unchanged', integ))
+        return 0
     if not os.path.exists(doc):
         print('PROBLEM: %s is missing' % doc)
         return 1

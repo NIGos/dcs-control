@@ -465,14 +465,62 @@ class E10Test(unittest.TestCase):
         + 'Also `perf/listed-elsewhere`.\n')
 
     def test_census(self):
-        git = FakeGit(plus={'perf/a': 2, 'perf/b': 1, 'perf/c': 0, 'perf/new': 3, 'perf/listed-elsewhere': 1,
-                            'r12/integ': 0})
-        res = Fixture(self, {'PARKED.md': self.PARKED}, git=git).run(cld.check_e10)
-        self.assertEqual(len(res.fails), 1)
-        self.assertIn('perf/new', res.fails[0])
-        self.assertEqual(len(res.warns), 2, res.warns)
+        # Warnings only: a new branch, a merged row, a deleted branch; a branch of the superseded table is not new.
+        git = FakeGit(plus={'perf/a': 2, 'perf/b': 1, 'perf/c': 0, 'perf/new': 3, 'perf/old': 1, 'r12/integ': 0})
+        parked = self.PARKED + table('Superseded branches', ['Branch', 'Head', 'Why'], [['`perf/old`', 'x', 'y']], '###')
+        res = Fixture(self, {'PARKED.md': parked}, git=git).run(cld.check_e10)
+        self.assertEqual(res.fails, [])
+        self.assertTrue(any('perf/new' in w and '--write-branches' in w for w in res.warns), res.warns)
         self.assertTrue(any('perf/c' in w and 'no commit' in w for w in res.warns))
         self.assertTrue(any('perf/gone' in w and 'not a local branch' in w for w in res.warns))
+        self.assertFalse(any('perf/old' in w for w in res.warns))
+
+    def test_todo_and_head_warnings(self):
+        parked = 'State: `r12/integ`.\n\n' + table('Branches with unmerged work', ['Branch', 'Head', 'Unique', 'What'], [
+            ['`perf/a`', 'ffffffff', '1', 'TODO: describe'], ['`perf/b`', '12345678', '1', 'b']])
+        git = FakeGit(plus={'perf/a': 1, 'perf/b': 1})
+        res = Fixture(self, {'PARKED.md': parked}, git=git).run(cld.check_e10)
+        self.assertEqual(res.fails, [])
+        self.assertEqual(len(res.warns), 2, res.warns)
+        self.assertTrue(any('perf/a' in w and 'TODO' in w for w in res.warns))
+        self.assertTrue(any('perf/b' in w and 'head 12345678' in w for w in res.warns))
+
+    def test_write_branches(self):
+        head = ['Branch', 'Head', 'Unique', 'What', 'Last verdict', 'Recommendation']
+        parked = ('# Parked\n\nState: `r12/integ`.\n\n'
+                  + table('Branches with unmerged work', head, [
+                      ['`perf/a`', 'old1', '1 (WIP)', 'a work', 'v', 'Keep'],
+                      ['`arch/x`, `arch/y`, `arch/z`', 'o, o, o', '1 each', 'archives', '-', 'Keep'],
+                      ['`perf/merged`', 'old2', '2', 'merged now', '-', 'Merge']])
+                  + table('Superseded branches', ['Branch', 'Head', 'Why'], [['`perf/sup`', 'x', 'y']], '###')
+                  + '## Planned\n\ntext\n')
+        git = FakeGit(plus={'perf/a': 3, 'arch/x': 1, 'arch/y': 1, 'arch/z': 0, 'perf/merged': 0, 'perf/sup': 2,
+                            'fix/new': 2},
+                      branches={'perf/a': 'a' * 40, 'arch/x': 'b' * 40, 'arch/y': 'c' * 40, 'fix/new': 'd' * 40})
+        f = Fixture(self, {'PARKED.md': parked}, git=git)
+        text, notes = cld.write_branches(f.ctx)
+        rows = {r.cells[0]: r.cells for t in cld.tables_under(text, cld.UNMERGED_HEADING) for r in t.rows}
+        self.assertEqual(list(rows), ['`perf/a`', '`arch/x`, `arch/y`', '`fix/new`'])
+        self.assertEqual(rows['`perf/a`'], ['`perf/a`', 'aaaaaaaa', '3 (WIP)', 'a work', 'v', 'Keep'])
+        self.assertEqual(rows['`arch/x`, `arch/y`'][1:3], ['bbbbbbbb, cccccccc', '1 each'])
+        self.assertEqual(rows['`fix/new`'], ['`fix/new`', 'dddddddd', '2', cld.TODO_DESC, '-', '-'])
+        self.assertTrue(any('arch/z' in n for n in notes) and any('perf/merged' in n for n in notes), notes)
+        self.assertTrue(any('fix/new' in n for n in notes))
+        self.assertIn('`perf/sup`', text)
+        self.assertTrue(text.endswith('## Planned\n\ntext\n'))
+        # Written again from its own output: nothing changes; E10 then warns only for the TODO row.
+        f2 = Fixture(self, {'PARKED.md': text}, git=git)
+        self.assertEqual(cld.write_branches(f2.ctx)[0], text)
+        res = f2.run(cld.check_e10)
+        self.assertEqual(res.fails, [])
+        self.assertEqual(len(res.warns), 1, res.warns)
+        self.assertIn('TODO', res.warns[0])
+
+    def test_unique_cell(self):
+        self.assertEqual(cld.unique_cell('1 (partly applied)', [2]), '2 (partly applied)')
+        self.assertEqual(cld.unique_cell('1 each', [1, 3]), '1, 3')
+        self.assertEqual(cld.unique_cell('', [4, 4]), '4 each')
+        self.assertEqual(cld.unique_cell('25', [26]), '26')
 
     def test_name_match_is_exact(self):
         self.assertTrue(cld.named_in('see `perf/a` here', 'perf/a'))
