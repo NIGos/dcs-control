@@ -6262,25 +6262,17 @@ void PoolShape(bool cockpitSlots, int* slots, int* threads) {
   while (*slots * *threads > defrec::Pool::kMaxWorkers && *threads > 1) --*threads;
 }
 
-// GraphicsCore's collection descriptors as R24 2 read them [V 2.9.30]; nullptr
-// or why not (then executions are taken by plain ordinal).
+// GraphicsCore's collection descriptors as R24 2 reads them, found and verified by content (update-robust S7d:
+// gbpass::Collections, resolve/manifest_gen.h kLeverGBufferCollections; this was a fixed 2.9.30 / 2.9.32 RVA + hash
+// check): the layout learnt from the code must be the one this recorder reads. nullptr or why not (then executions
+// are taken by plain ordinal).
 const char* CollBuildWhy(uint8_t* gc) {
-  static const struct {
-    uint32_t begin, end;
-    uint64_t hash, hash2932;
-  } kCode[] = {
-      {0x56a74, 0x56aee, 0x2a1c1d647e5002e5ull},  // node and descriptor pushed together, word +0x38 = index
-      // 2.9.32 still copies the shading model at +0 and the volume at +8, then copies 0x588 bytes at +0x10.
-      {0x40a30, 0x40a52, 0x87c79dd0df9dd11bull, 0x4771bc463a88f64bull},
-      {0x40aea, 0x40af6, 0x0b9b7cd978e36a57ull},  // descriptor +0x690: the viewport tag
-      {0x50fa4, 0x5101d, 0x3e6a336882e78f05ull},  // node k, descriptor k (0x6d8 bytes) and vector k read together
-  };
-  if (!gc) return "GraphicsCore.dll not loaded";
-  const bool build2932 = gbpass::IsGraphicsCore2932(gc);
-  for (const auto& c : kCode) {
-    const uint64_t hash = build2932 && c.hash2932 ? c.hash2932 : c.hash;
-    if (!shadowtex::CodeIs(gc, c.begin, c.end, hash)) return "GraphicsCore's collection descriptors differ from R24's";
-  }
+  gbpass::CollLayout c;
+  if (const char* why = gbpass::Collections(gc, &c)) return why;
+  const gbpass::CollLayout r24;
+  if (c.descriptors != r24.descriptors || c.stride != r24.stride || c.tag != r24.tag || c.nodeIndex != r24.nodeIndex ||
+      c.vectors != r24.vectors || c.contextBytes != r24.contextBytes)
+    return "GraphicsCore's collection descriptors differ from R24's";
   return nullptr;
 }
 
@@ -6325,9 +6317,7 @@ bool Install() {
   auto* md = reinterpret_cast<uint8_t*>(GetModuleHandleW(L"ModelDesc.dll"));
   if (!ng || !dx || !md) return false;
   if (const char* why = gbbatch::VerifyBuild(ng, dx, md)) return fail(why);
-  auto** rv = shadowbatch::g_rendererVtbl;
-  if (reinterpret_cast<uint8_t*>(SlotOriginal(&rv[54])) != dx + 0x15d60 ||
-      reinterpret_cast<uint8_t*>(SlotOriginal(&rv[40])) != dx + 0x17010)
+  if (gbbatch::RendererGettersWhy(dx, shadowbatch::g_rendererVtbl))
     return fail("DX11Renderer frame-buffer/viewport getters do not match this build");
   ID3D11Device* dev = shadowinst::g_device;
   if (shadowinst::g_deviceSingleThreaded) return fail("the D3D11 device is single-threaded");
@@ -6346,11 +6336,11 @@ bool Install() {
   g_env.shaderVt = dx + shadowtex::g_at.shader;
   g_env.globals = reinterpret_cast<uint8_t* const*>(ng + shadowtex::g_at.globals);
   for (int c = 0; c < gbbatch::kPropClasses; ++c) {
-    g_env.propVt[c] = md + gbbatch::kProps[c].vtbl;
+    g_env.propVt[c] = md + gbbatch::g_place.prop[c];
     g_env.propBytes[c] = gbbatch::kProps[c].bytes;
   }
-  g_env.setResource = dx + gbbatch::kSetResource;
-  g_env.evalAnim = reinterpret_cast<EvalAnimFn>(ng + gbbatch::kEvalAnim);
+  g_env.setResource = dx + gbbatch::g_place.setResource;
+  g_env.evalAnim = reinterpret_cast<EvalAnimFn>(ng + gbbatch::g_place.evalAnim);
   g_env.compiled = &Compiled;
   g_env.cbUsed = &CbUsed;
   g_env.blend = &BlendOf;

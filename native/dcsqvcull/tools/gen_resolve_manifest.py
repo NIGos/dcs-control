@@ -193,7 +193,8 @@ def head_pattern(im, sig, minimum=24):
 # ---------------------------------------------------------------------------------------------------------------
 
 MODULES = ["Visualizer.dll", "GraphicsCore.dll", "dx11backend.dll", "edterrainGraphics41.dll", "NGModel.dll",
-           "metaShader.dll", "Scene.dll", "edCore.dll", "animator.dll", "CockpitBase.dll", "GraphicsVista.dll"]
+           "metaShader.dll", "Scene.dll", "edCore.dll", "animator.dll", "CockpitBase.dll", "GraphicsVista.dll",
+           "ModelDesc.dll"]
 # Extra "constexpr" facts a stream emits after the shared ones (name, C++ type, value text).
 FACTS = []
 # OpenXR XrGeneratedDispatchTable indices the levers hook, with the trampoline each is reached through on the
@@ -654,6 +655,7 @@ def build(bin_dir):
     build_s7a(ims, deps, dep, uses, levers, sigs, sig_of)  # S7a: task timing, join tail, direct upload
     build_s7b(ims, deps, dep, uses, levers, sigs, sig_of)  # S7b: FX pass Apply levers, forward pass counters
     build_s7c(ims, deps, dep, uses, levers, sigs, sig_of)  # S7c: terrain counters, empty skip, motion probes
+    build_s7d(ims, deps, dep, uses, levers, sigs, sig_of)  # S7d: g-buffer batching build check, ModelDesc
     zone_guard(etg, deps, sigs, forbid)
     return ims, deps, uses, levers, sigs, forbid, n_all, slot
 
@@ -2813,6 +2815,147 @@ def build_s7c(ims, deps_ref, dep, uses, levers, sigs, sig_of):
     levers.append(("MotionDrain", "motion probe frame-start task drain", [d_vvt, d_vp, d_vslot, d_vimp]))
 
 
+# ---------------------------------------------------------------------------------------------------------------
+# Update-robust S7d: G-buffer batching's build check and the G-buffer recorders' fixed addresses.
+#   GBufferBatch  gb_batch.h VerifyBuild / SetupEnv (also gb_rec.h's environment): NGModel's draw (vt[4]) callees the
+#                 batch replicates or calls (the page -> buffer slot helper through its call site, the animated
+#                 uniforms and the texture loop by their masked hashes); dx11backend's DX11Shader vt[27] (a leaf: its
+#                 masked bytes, the renderer.dll pRenderApi import it reads by RIP), the shader resource variable's
+#                 SetResource (SShaderResourceGlobalVariable vt[31], a leaf) and the renderer's two getters
+#                 (ForwardRenderer's deps); ModelDesc's five animated property classes by RTTI, each vt[9] (a leaf
+#                 with its tail jump masked) and the keyframe evaluator it jumps to (leaves, or hashed with .pdata).
+# The installed build's places (2.9.33): starting points and test oracles only.
+# ---------------------------------------------------------------------------------------------------------------
+
+S7D_FACTS = []
+MD_PROPS = [(0x44138, 0xA800, 0xCD40, 0xCDF1), (0x441A0, 0xA840, 0xCE00, 0xCEF6), (0x44208, 0xA880, 0xCC20, 0xCD32),
+            (0x44270, 0xA8C0, 0xCF00, None), (0x440D0, 0xAFB0, None, None)]  # vtable, vt[9], evaluator, its end
+DX_SHADER_SB_SLOT, DX_SRV_SET_SLOT = 27, 31
+DX_API_IMPORT = ("renderer.dll", "?pRenderApi@RenderAPI@@3PEAUIRenderAPI@1@EA")
+
+
+def masked_leaf(im, sigs, name, rva, end, allow_tail=False):
+    """A leaf without .pdata: [rva, end) with RIP displacements masked and, with allow_tail, its one rel32 jump out
+    (a tail jump: masked, its target is a dependency of its own)."""
+    if rva in im.fns:
+        sys.exit("0x%x has a .pdata extent now: hash it" % rva)
+    masks, last, out = [], rva, []
+    for ins in im.md.disasm(im.img[rva:end], rva):
+        last = ins.address + ins.size
+        rip = [op for op in ins.operands if op.type == capstone.x86.X86_OP_MEM and op.mem.base == capstone.x86.X86_REG_RIP]
+        if rip:
+            masks.append((ins.address + ins.disp_offset - rva, 4, K_RIP, ins.size - ins.disp_offset - 4))
+        elif ins.group(capstone.CS_GRP_BRANCH_RELATIVE) and not rva <= ins.operands[0].imm < end:
+            if not allow_tail or ins.imm_size != 4 or ins.bytes[0] != 0xE9:
+                sys.exit("leaf 0x%x branches out at 0x%x" % (rva, ins.address))
+            masks.append((ins.address + ins.imm_offset - rva, 4, K_JUMP, 0))
+            out.append(ins.address - rva)
+    if last != end:
+        sys.exit("leaf 0x%x: decode ends at 0x%x, not 0x%x" % (rva, last, end))
+    buf = bytearray(im.img[rva:end])
+    for at, ln, _, _ in masks:
+        buf[at:at + ln] = b"\0" * ln
+    sigs[name] = {"rva": rva, "len": end - rva, "hash": fnv(buf), "masks": masks}
+    return name, out
+
+
+def build_s7d(ims, deps_ref, dep, uses, levers, sigs, sig_of):
+    ng, dx, md = ims["NGModel.dll"], ims["dx11backend.dll"], ims["ModelDesc.dll"]
+    NGM, DXM, MDM = (MODULES.index(m) for m in ("NGModel.dll", "dx11backend.dll", "ModelDesc.dll"))
+
+    def by_enum(enum):
+        hits = [i for i, d in enumerate(deps_ref) if d.get("enum") == enum]
+        if len(hits) != 1:
+            sys.exit("S7d: %s is %d dependencies" % (enum, len(hits)))
+        return hits[0]
+
+    # ---- NGModel: draw's callees ---------------------------------------------------------------------------
+    d_draw = by_enum("NG_draw")
+    draw = deps_ref[d_draw]["hint"]
+    leaf = deps_ref[by_enum("NG_sbLeaf")]["hint"]
+    at = call_at(ng, draw, leaf)
+    p = list(ng.img[draw + at - 4:draw + at + 1]) + [None] * 4  # the 4 bytes before the E8, the E8, its rel32
+    if ng.count(p, draw, ng.fns[draw]) != [draw + at - 4]:
+        sys.exit("draw: the slot helper call is not unique inside it")
+    d_sbcall = dep(id="ng.draw.sbSlotCall", enum="NG_gbbSbCall", kind="CallSiteIn", module=NGM, parent=d_draw,
+                   pattern=pat_text(p), patOffset=4, callee=by_enum("NG_sbLeaf"), calleeAt=4, flags="0", minCount=1,
+                   hint=draw + at)
+    ev = 0xEB60  # the animated uniforms (draw's step 3)
+    d_eval = dep(id="ng.draw.evalAnimated", enum="NG_gbbEvalAnim", kind="FunctionByCall", module=NGM, parent=d_draw,
+                 at=call_at(ng, draw, ev), sig=sig_of(ng, "NG_gbbEvalAnim", ev), flags="0", hint=ev)
+    d_tex = dep(id="ng.draw.textureLoop", enum="NG_gbbTexLoop", kind="FunctionByCall", module=NGM, parent=d_draw,
+                at=call_at(ng, draw, 0xCF80), sig=sig_of(ng, "NG_gbbTexLoop", 0xCF80), flags="0", hint=0xCF80)
+    ng_deps = [by_enum(e) for e in ("NG_matVtbl", "NG_draw", "NG_route", "NG_submit", "NG_srVtbl", "NG_srRender",
+                                    "NG_srLock", "NG_globals", "NG_sbLeaf")] + [d_sbcall, d_eval, d_tex]
+
+    # ---- dx11backend: DX11Shader vt[27], the pRenderApi import it reads, SetResource, the renderer getters ------
+    d_svt = by_enum("DX_shaderVtbl")
+    sb = dx.ptr_rva(deps_ref[d_svt]["hint"] + 8 * DX_SHADER_SB_SLOT)
+    end = sb
+    for ins in dx.md.disasm(dx.img[sb:sb + 0x60], sb):
+        end = ins.address + ins.size
+        if ins.mnemonic == "ret":
+            break
+    masked_leaf(dx, sigs, "DX_gbbShaderSb", sb, end)
+    d_sb = dep(id="dx.shader.structuredBufferSlot", enum="DX_gbbShaderSb", kind="FunctionBySlot", module=DXM,
+               parent=d_svt, at=DX_SHADER_SB_SLOT, sig=None, flags="0", hint=sb)
+    iat = export_iat(dx, *DX_API_IMPORT)
+    first = len(uses)
+    uses.append(rip_use(dx, d_sb, sb, sb, iat))
+    d_apiref = dep(id="dx.shader.structuredBufferSlot.renderApi", enum="DX_gbbApiRef", kind="GlobalFrom", module=DXM,
+                   useFirst=first, useCount=1, secNeed="IMAGE_SCN_MEM_READ", secNot="IMAGE_SCN_MEM_EXECUTE", size=8,
+                   flags="0", hint=iat)
+    d_apiimp = dep(id="dx.import.pRenderApi", enum="DX_gbbApiImport", kind="ImportOf", module=DXM,
+                   dll=DX_API_IMPORT[0], name=DX_API_IMPORT[1], flags="0")
+    srv_vt = 0xBCA20
+    name, col = dx.col(srv_vt)
+    if name != ".?AUSShaderResourceGlobalVariable@D3DX11Effects@@":
+        sys.exit("SShaderResourceGlobalVariable vtable moved")
+    d_srvt = dep(id="dx.fx.shaderResourceVariable", enum="DX_gbbSrvVarVtbl", kind="VtableByRtti", module=DXM,
+                 rtti=name, colOffset=col, vtLen=dx.vtable_len(srv_vt), flags="0", hint=srv_vt)
+    sr = dx.ptr_rva(srv_vt + 8 * DX_SRV_SET_SLOT)
+    masked_leaf(dx, sigs, "DX_gbbSetResource", sr, sr + 10)
+    d_sr = dep(id="dx.fx.shaderResourceVariable.setResource", enum="DX_gbbSetResource", kind="FunctionBySlot",
+               module=DXM, parent=d_srvt, at=DX_SRV_SET_SLOT, sig=None, flags="0", hint=sr)
+    dx_deps = [d_svt, d_sb, d_apiref, d_apiimp, d_srvt, d_sr] + [by_enum(e) for e in (
+        "DX_rendererVtbl", "DX_rendererFbGetter", "DX_rendererVpGetter", "DX_rendererFlags", "DX_rendererDbg",
+        "DX_drawIndirect")]
+
+    # ---- ModelDesc: the animated property classes ----------------------------------------------------------
+    md_deps = []
+    for k, (vt, s9, evl, evend) in enumerate(MD_PROPS):
+        name, col = md.col(vt)
+        d_vt = dep(id="md.prop%d.vtable" % k, enum="MD_prop%dVtbl" % k, kind="VtableByRtti", module=MDM, rtti=name,
+                   colOffset=col, vtLen=md.vtable_len(vt), flags="0", hint=vt)
+        if md.ptr_rva(vt + 8 * 9) != s9:
+            sys.exit("%s vt[9] moved" % name)
+        end = s9
+        for ins in md.md.disasm(md.img[s9:s9 + 0x40], s9):
+            end = ins.address + ins.size
+            if ins.mnemonic in ("ret", "jmp"):
+                break
+        _, out = masked_leaf(md, sigs, "MD_prop%dEval" % k, s9, end, allow_tail=True)
+        d_s9 = dep(id="md.prop%d.evaluate" % k, enum="MD_prop%dEval" % k, kind="FunctionBySlot", module=MDM,
+                   parent=d_vt, at=9, sig=None, flags="0", hint=s9)
+        md_deps += [d_vt, d_s9]
+        if evl is None:
+            if out:
+                sys.exit("%s vt[9] jumps out" % name)
+            continue
+        if out != [end - s9 - 5] or md.rel32(end - 5) != evl:
+            sys.exit("%s vt[9] does not end in a jump to 0x%x" % (name, evl))
+        if evend is None:
+            sig = sig_of(md, "MD_prop%dKeys" % k, evl)
+        else:
+            sig = None
+            masked_leaf(md, sigs, "MD_prop%dKeys" % k, evl, evend)
+        md_deps.append(dep(id="md.prop%d.keyframes" % k, enum="MD_prop%dKeys" % k, kind="FunctionByCall", module=MDM,
+                           parent=d_s9, at=end - s9 - 5, sig=sig, flags="0", hint=evl))
+    S7D_FACTS.append("// S7d: the leaves GBufferBatch compares itself (no .pdata): kSig_DX_gbbShaderSb, "
+                     "kSig_DX_gbbSetResource, kSig_MD_prop<k>Eval, kSig_MD_prop<0..2>Keys.")
+    levers.append(("GBufferBatch", "g-buffer batching", ng_deps + dx_deps + md_deps))
+
+
 def export_iat(im, dll, name):
     """The IAT slot RVA of an import by name."""
     for d in im.pe.DIRECTORY_ENTRY_IMPORT:
@@ -2954,6 +3097,8 @@ def emit(ims, deps, uses, levers, sigs, forbid, n_all, plod_slot):
     for line in S7B_FACTS:
         w(line)
     for line in S7C_FACTS:
+        w(line)
+    for line in S7D_FACTS:
         w(line)
     w("inline constexpr LeafBytes kLeaves[] = {")
     for enum in W2_LEAVES:

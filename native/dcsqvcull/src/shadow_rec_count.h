@@ -97,6 +97,7 @@ double g_tscHz = 0;
 void* g_smrVt = nullptr;
 void* g_modelMatVt = nullptr;
 uint8_t* g_md = nullptr;  // ModelDesc.dll
+const void* g_propVt[gbbatch::kPropClasses] = {};  // ModelDesc's property vtables by RTTI (gbbatch::PropVtbls)
 ID3D11DeviceContext* g_ctx = nullptr;
 bool g_texOk = false;
 gbbatch::TexEnv g_env;
@@ -319,8 +320,8 @@ bool AnimWrites(uint8_t* mat, uint32_t lo, uint32_t hi) {
     uint32_t bytes = 16;  // unknown class: widest write
     if (prop && g_md) {
       const void* pv = *reinterpret_cast<void**>(prop);
-      for (const gbbatch::PropClass& pc : gbbatch::kProps)
-        if (pv == g_md + pc.vtbl) bytes = pc.bytes;
+      for (int c = 0; c < gbbatch::kPropClasses; ++c)
+        if (g_propVt[c] && pv == g_propVt[c]) bytes = gbbatch::kProps[c].bytes;
     }
     const intptr_t off = dst - mat;
     if (off < static_cast<intptr_t>(hi) && off + static_cast<intptr_t>(bytes) > static_cast<intptr_t>(lo)) return true;
@@ -1100,6 +1101,7 @@ void Measure(int ms, std::atomic<uint64_t>& frames, double tscHz) {
   g_smrVt = ng + smrRva;
   g_modelMatVt = ng + matRva;
   g_md = reinterpret_cast<uint8_t*>(GetModuleHandleW(L"ModelDesc.dll"));
+  gbbatch::PropVtbls(g_md, g_propVt);
   // Pass-through hook on ShadowMapRenderable vt[1] (shadow batching's too).
   const bool smrTimed = instcount::Install();
   if (!smrTimed) Log("  shadow rec counter: ShadowMapRenderable hook unavailable: model casters counted, not timed");

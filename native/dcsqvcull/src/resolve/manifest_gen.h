@@ -11,6 +11,7 @@
 //   animator.dll             0x6b127b57 0xda000
 //   CockpitBase.dll          0x6b127d35 0x68e000
 //   GraphicsVista.dll        0x6b127b50 0x62000
+//   ModelDesc.dll            0x6b127c85 0x61000
 // The zone-check anchors carry only their extent, mask offsets and masked hash (forbid.h).
 #pragma once
 
@@ -19,7 +20,7 @@
 namespace resolve {
 namespace gen {
 
-enum Module : uint8_t { kVisualizer, kGraphicsCore, kdx11backend, kedterrainGraphics41, kNGModel, kmetaShader, kScene, kedCore, kanimator, kCockpitBase, kGraphicsVista, kModuleCount };
+enum Module : uint8_t { kVisualizer, kGraphicsCore, kdx11backend, kedterrainGraphics41, kNGModel, kmetaShader, kScene, kedCore, kanimator, kCockpitBase, kGraphicsVista, kModelDesc, kModuleCount };
 inline constexpr ModuleDef kModules[] = {
     {L"Visualizer.dll", 0x6b127d20u, 0x340000u},
     {L"GraphicsCore.dll", 0x6b127b49u, 0x12a000u},
@@ -32,6 +33,7 @@ inline constexpr ModuleDef kModules[] = {
     {L"animator.dll", 0x6b127b57u, 0xda000u},
     {L"CockpitBase.dll", 0x6b127d35u, 0x68e000u},
     {L"GraphicsVista.dll", 0x6b127b50u, 0x62000u},
+    {L"ModelDesc.dll", 0x6b127c85u, 0x61000u},
 };
 
 inline constexpr Mask kMasks_VIS_getInstance[] = {
@@ -790,6 +792,46 @@ inline constexpr Mask kMasks_DX_mipFinalizeCall[] = {
     {0xe, 4, 1, 0},
 };
 inline constexpr FnSig kSig_DX_mipFinalizeCall = {0x2bu, 0x309160721a2fc979ull, kMasks_DX_mipFinalizeCall, 1};
+inline constexpr FnSig kSig_NG_gbbEvalAnim = {0x53u, 0x913bcabc38ea3e7cull, nullptr, 0};
+inline constexpr FnSig kSig_NG_gbbTexLoop = {0x8fu, 0xd4bf672b29c07178ull, nullptr, 0};
+inline constexpr Mask kMasks_DX_gbbShaderSb[] = {
+    {0x3, 4, 0, 0},
+};
+inline constexpr FnSig kSig_DX_gbbShaderSb = {0x3bu, 0x1561cbd69ea924f4ull, kMasks_DX_gbbShaderSb, 1};
+inline constexpr FnSig kSig_DX_gbbSetResource = {0xau, 0x3d667e1b6a08c922ull, nullptr, 0};
+inline constexpr Mask kMasks_MD_prop0Eval[] = {
+    {0x12, 4, 2, 0},
+};
+inline constexpr FnSig kSig_MD_prop0Eval = {0x16u, 0xb8c53676163c7987ull, kMasks_MD_prop0Eval, 1};
+inline constexpr Mask kMasks_MD_prop0Keys[] = {
+    {0x93, 4, 0, 0},
+};
+inline constexpr FnSig kSig_MD_prop0Keys = {0xb1u, 0x6388b9b4e74716edull, kMasks_MD_prop0Keys, 1};
+inline constexpr Mask kMasks_MD_prop1Eval[] = {
+    {0x12, 4, 2, 0},
+};
+inline constexpr FnSig kSig_MD_prop1Eval = {0x16u, 0xb8c53676163c7987ull, kMasks_MD_prop1Eval, 1};
+inline constexpr Mask kMasks_MD_prop1Keys[] = {
+    {0xa9, 4, 0, 0},
+};
+inline constexpr FnSig kSig_MD_prop1Keys = {0xf6u, 0x3bb38539991f5e73ull, kMasks_MD_prop1Keys, 1};
+inline constexpr Mask kMasks_MD_prop2Eval[] = {
+    {0x12, 4, 2, 0},
+};
+inline constexpr FnSig kSig_MD_prop2Eval = {0x16u, 0xfb2ad2bb00a4200full, kMasks_MD_prop2Eval, 1};
+inline constexpr Mask kMasks_MD_prop2Keys[] = {
+    {0xb4, 4, 0, 0},
+};
+inline constexpr FnSig kSig_MD_prop2Keys = {0x112u, 0x9619e8f8d7703965ull, kMasks_MD_prop2Keys, 1};
+inline constexpr Mask kMasks_MD_prop3Eval[] = {
+    {0x12, 4, 2, 0},
+};
+inline constexpr FnSig kSig_MD_prop3Eval = {0x16u, 0xfb2ad2bb00a4200full, kMasks_MD_prop3Eval, 1};
+inline constexpr Mask kMasks_MD_prop3Keys[] = {
+    {0xec, 4, 0, 0},
+};
+inline constexpr FnSig kSig_MD_prop3Keys = {0x18au, 0x342ea4ac26794e26ull, kMasks_MD_prop3Keys, 1};
+inline constexpr FnSig kSig_MD_prop4Eval = {0xdu, 0x03dca208683a958eull, nullptr, 0};
 
 enum DepId : uint16_t {
   VIS_getInstance = 0,
@@ -1160,7 +1202,29 @@ enum DepId : uint16_t {
   VIS_taskDrainCall = 365,
   VIS_taskDrainSlot = 366,
   VIS_impRtTasks = 367,
-  kDepCount = 368
+  NG_gbbSbCall = 368,
+  NG_gbbEvalAnim = 369,
+  NG_gbbTexLoop = 370,
+  DX_gbbShaderSb = 371,
+  DX_gbbApiRef = 372,
+  DX_gbbApiImport = 373,
+  DX_gbbSrvVarVtbl = 374,
+  DX_gbbSetResource = 375,
+  MD_prop0Vtbl = 376,
+  MD_prop0Eval = 377,
+  MD_prop0Keys = 378,
+  MD_prop1Vtbl = 379,
+  MD_prop1Eval = 380,
+  MD_prop1Keys = 381,
+  MD_prop2Vtbl = 382,
+  MD_prop2Eval = 383,
+  MD_prop2Keys = 384,
+  MD_prop3Vtbl = 385,
+  MD_prop3Eval = 386,
+  MD_prop3Keys = 387,
+  MD_prop4Vtbl = 388,
+  MD_prop4Eval = 389,
+  kDepCount = 390
 };
 inline constexpr Use kUses[] = {
     {VIS_instanceStaticGetter, 0x21, 4, 0, 8, 0, 0},
@@ -1442,6 +1506,7 @@ inline constexpr Use kUses[] = {
     {GC_simplePassExec, 0x3bb, 4, 0, 0, -1, 2},
     {GC_simplePassExec, 0x3fa, 4, 0, 0, -1, 2},
     {VIS_taskDrainCall, 0xb, 4, 0, 0, -1, 0},
+    {DX_gbbShaderSb, 0x3, 4, 0, 0, -1, 0},
 };
 inline constexpr uint32_t kAllowed_NG_texHandles[] = {0x240u, 0x248u};
 inline constexpr uint32_t kAllowed_NG_texCount[] = {0x2d8u, 0x2e0u};
@@ -1822,6 +1887,28 @@ inline constexpr Dep kDeps[] = {
     FunctionBySlot("vis.renderThreadTaskDrain.call", 0, VIS_taskDrainVtbl, 2, FnSig{}, kWrite, 0x18c9e0u),
     GlobalFrom("vis.renderThreadTaskDrain.importSlot", 0, 278, 1, IMAGE_SCN_MEM_READ, IMAGE_SCN_MEM_EXECUTE, 8, 0, 0x22ffc0u),
     ImportOf("vis.import.makeRenderThreadTasks", 0, "edCore.dll", "?make_render_thread_tasks@ed@@YA_NN@Z", 0),
+    CallSiteIn("ng.draw.sbSlotCall", 4, NG_draw, "48 83 C1 78 E8 ?? ?? ?? ??", 4, NG_sbLeaf, 4, 0, 1, 0x161a1u),
+    FunctionByCall("ng.draw.evalAnimated", 4, NG_draw, 0x6e, kSig_NG_gbbEvalAnim, 0, 0xeb60u),
+    FunctionByCall("ng.draw.textureLoop", 4, NG_draw, 0x9a, kSig_NG_gbbTexLoop, 0, 0xcf80u),
+    FunctionBySlot("dx.shader.structuredBufferSlot", 2, DX_shaderVtbl, 27, FnSig{}, 0, 0x1fe70u),
+    GlobalFrom("dx.shader.structuredBufferSlot.renderApi", 2, 279, 1, IMAGE_SCN_MEM_READ, IMAGE_SCN_MEM_EXECUTE, 8, 0, 0xb0898u),
+    ImportOf("dx.import.pRenderApi", 2, "renderer.dll", "?pRenderApi@RenderAPI@@3PEAUIRenderAPI@1@EA", 0),
+    VtableByRtti("dx.fx.shaderResourceVariable", 2, ".?AUSShaderResourceGlobalVariable@D3DX11Effects@@", 0x0, 35, 0, 0xbca20u),
+    FunctionBySlot("dx.fx.shaderResourceVariable.setResource", 2, DX_gbbSrvVarVtbl, 31, FnSig{}, 0, 0x61ca0u),
+    VtableByRtti("md.prop0.vtable", 11, ".?AV?$AnimatedProperty@M@model@@", 0x0, 12, 0, 0x44138u),
+    FunctionBySlot("md.prop0.evaluate", 11, MD_prop0Vtbl, 9, FnSig{}, 0, 0xa800u),
+    FunctionByCall("md.prop0.keyframes", 11, MD_prop0Eval, 0x11, FnSig{}, 0, 0xcd40u),
+    VtableByRtti("md.prop1.vtable", 11, ".?AV?$AnimatedProperty@VVec2f@osg@@@model@@", 0x0, 12, 0, 0x441a0u),
+    FunctionBySlot("md.prop1.evaluate", 11, MD_prop1Vtbl, 9, FnSig{}, 0, 0xa840u),
+    FunctionByCall("md.prop1.keyframes", 11, MD_prop1Eval, 0x11, FnSig{}, 0, 0xce00u),
+    VtableByRtti("md.prop2.vtable", 11, ".?AV?$AnimatedProperty@VVec3f@osg@@@model@@", 0x0, 12, 0, 0x44208u),
+    FunctionBySlot("md.prop2.evaluate", 11, MD_prop2Vtbl, 9, FnSig{}, 0, 0xa880u),
+    FunctionByCall("md.prop2.keyframes", 11, MD_prop2Eval, 0x11, FnSig{}, 0, 0xcc20u),
+    VtableByRtti("md.prop3.vtable", 11, ".?AV?$AnimatedProperty@VVec4f@osg@@@model@@", 0x0, 12, 0, 0x44270u),
+    FunctionBySlot("md.prop3.evaluate", 11, MD_prop3Vtbl, 9, FnSig{}, 0, 0xa8c0u),
+    FunctionByCall("md.prop3.keyframes", 11, MD_prop3Eval, 0x11, kSig_MD_prop3Keys, 0, 0xcf00u),
+    VtableByRtti("md.prop4.vtable", 11, ".?AVArgumentProperty@model@@", 0x0, 12, 0, 0x440d0u),
+    FunctionBySlot("md.prop4.evaluate", 11, MD_prop4Vtbl, 9, FnSig{}, 0, 0xafb0u),
 };
 static_assert(sizeof(kDeps) / sizeof(kDeps[0]) == kDepCount, "one kDeps row per DepId");
 
@@ -1892,7 +1979,8 @@ enum LeverId : uint16_t {
   kLeverMotionSpatial = 63,
   kLeverMotionMip = 64,
   kLeverMotionDrain = 65,
-  kLeverCount = 66
+  kLeverGBufferBatch = 66,
+  kLeverCount = 67
 };
 inline constexpr uint16_t kLeverDeps_CockpitMaskXr[] = {VIS_getInstance, VIS_instanceStaticGetter, VIS_instanceStatic, VIS_xr_all, VIS_dispatchField, VIS_xr_endFrame};
 inline constexpr uint16_t kLeverDeps_ContentTimeXr[] = {VIS_getInstance, VIS_instanceStaticGetter, VIS_instanceStatic, VIS_xr_all, VIS_dispatchField, VIS_xr_locateViews};
@@ -1960,6 +2048,7 @@ inline constexpr uint16_t kLeverDeps_TerrainPhases[] = {ETG_terrainImplVtbl, ETG
 inline constexpr uint16_t kLeverDeps_MotionSpatial[] = {ETG_spatialVtbl, ETG_spatialCall};
 inline constexpr uint16_t kLeverDeps_MotionMip[] = {DX_mipFinalizeVtbl, DX_mipFinalizeCall};
 inline constexpr uint16_t kLeverDeps_MotionDrain[] = {VIS_taskDrainVtbl, VIS_taskDrainCall, VIS_taskDrainSlot, VIS_impRtTasks};
+inline constexpr uint16_t kLeverDeps_GBufferBatch[] = {NG_matVtbl, NG_draw, NG_route, NG_submit, NG_srVtbl, NG_srRender, NG_srLock, NG_globals, NG_sbLeaf, NG_gbbSbCall, NG_gbbEvalAnim, NG_gbbTexLoop, DX_shaderVtbl, DX_gbbShaderSb, DX_gbbApiRef, DX_gbbApiImport, DX_gbbSrvVarVtbl, DX_gbbSetResource, DX_rendererVtbl, DX_rendererFbGetter, DX_rendererVpGetter, DX_rendererFlags, DX_rendererDbg, DX_drawIndirect, MD_prop0Vtbl, MD_prop0Eval, MD_prop0Keys, MD_prop1Vtbl, MD_prop1Eval, MD_prop1Keys, MD_prop2Vtbl, MD_prop2Eval, MD_prop2Keys, MD_prop3Vtbl, MD_prop3Eval, MD_prop3Keys, MD_prop4Vtbl, MD_prop4Eval};
 inline constexpr Lever kLevers[] = {
     {"cockpit mask xrEndFrame", kLeverDeps_CockpitMaskXr, 6},
     {"cockpit mask xrLocateViews", kLeverDeps_ContentTimeXr, 6},
@@ -2027,6 +2116,7 @@ inline constexpr Lever kLevers[] = {
     {"motion probe terrain build spatial", kLeverDeps_MotionSpatial, 2},
     {"motion probe texture mip finalize", kLeverDeps_MotionMip, 2},
     {"motion probe frame-start task drain", kLeverDeps_MotionDrain, 4},
+    {"g-buffer batching", kLeverDeps_GBufferBatch, 38},
 };
 
 // edterrainGraphics41's zone check: hard ranges of the analysed builds, and anchors found by content.
@@ -2081,6 +2171,7 @@ inline constexpr uint8_t kWmAddPrologue[] = {0x40, 0x55, 0x53, 0x56, 0x57, 0x41,
 inline constexpr uint64_t kImageRelHash_DX_drawIndirect = 0xa01eddc51887d415ull;  // its switch table, relative
 // S7b: the leaves FxApplySkip's lever compares itself (no .pdata): kSig_DX_fxRendererGet, kSig_DX_fxUavSetter, kSig_DX_fxTypeMap.
 inline constexpr uint64_t kImageRelHash_DX_rendererIndirect = 0xa01eddc51887d415ull;  // its switch table, relative
+// S7d: the leaves GBufferBatch compares itself (no .pdata): kSig_DX_gbbShaderSb, kSig_DX_gbbSetResource, kSig_MD_prop<k>Eval, kSig_MD_prop<0..2>Keys.
 inline constexpr LeafBytes kLeaves[] = {
     {VIS_gsoWeight, kLeaf_VIS_gsoWeight, static_cast<uint8_t>(sizeof(kLeaf_VIS_gsoWeight))},
     {DX_texCompatible, kLeaf_DX_texCompatible, static_cast<uint8_t>(sizeof(kLeaf_DX_texCompatible))},
@@ -2098,7 +2189,7 @@ inline constexpr LeafBytes kLeaves[] = {
     {ETG_im2ArgsEntry, kLeaf_ETG_im2ArgsEntry, static_cast<uint8_t>(sizeof(kLeaf_ETG_im2ArgsEntry))},
     {kNoDep, nullptr, 0},
 };
-constexpr uint64_t kVersion = 0x501a5c1e26cd91ffull;
+constexpr uint64_t kVersion = 0xf5e41d26a7183191ull;
 inline constexpr Manifest kManifest = {kModules, kModuleCount, kDeps, kDepCount, kUses,
                                        static_cast<uint16_t>(sizeof(kUses) / sizeof(kUses[0])), kLevers,
                                        kLeverCount, kForbids, 1, kVersion};

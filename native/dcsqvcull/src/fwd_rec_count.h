@@ -1456,17 +1456,7 @@ bool HookPass() {
 // their exact bytes, +0xd4 / +0x2120 learnt from drawIndirect (kLeverForwardRenderer). nullptr when `rv` (the
 // renderer vtable shadow_batch matched) is that vtable and every value is the compiled one; else why not.
 const char* RendererIn(resolve::Engine& e, const uint8_t* dx, void* const* rv) {
-  namespace rg = resolve::gen;
-  static thread_local std::string line;
-  e.ResolveModule(rg::kdx11backend, dx);
-  const resolve::Engine::Decision d = e.Lever(rg::kLeverForwardRenderer);
-  if (!d.ready) return (line = d.line).c_str();
-  if (const char* leaf = resolve::LeavesOk(e, dx, rg::kLeverForwardRenderer)) return leaf;
-  if (rv && reinterpret_cast<const uint8_t*>(rv) != dx + e.Dep(rg::DX_rendererVtbl).rva)
-    return "the matched renderer vtable is not DX11Renderer's";
-  if (e.Dep(rg::DX_rendererFlags).value != 0xd4) return "the renderer's flags are not at 0xd4";
-  if (e.Dep(rg::DX_rendererDbg).value != 0x2120) return "the renderer's 0x2120 field moved";
-  return nullptr;
+  return gbbatch::RendererIn(e, dx, rv);  // shared with gb_rec_count.h (update-robust S7d)
 }
 
 void HookClasses() {
