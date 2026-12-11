@@ -233,7 +233,10 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException) { return null; }
     }
 
-    public ApplyPlan Preview(VrProfile profile, InventorySnapshot inventory, FoveaResolution? fovea = null)
+    /// <param name="live">Only for Live mode (<see cref="ApplyLive"/> and its signatures): the copied files are planned
+    /// without reading them (<see cref="DeploymentPlanner.Build"/>'s live). The profile, path and reparse-point checks
+    /// are the same; Launch, Apply and Preview keep the full verification.</param>
+    public ApplyPlan Preview(VrProfile profile, InventorySnapshot inventory, FoveaResolution? fovea = null, bool live = false)
     {
         // A focus area that follows Pimax Play is read now, so the plan holds exactly the values that will be written.
         // profile.json keeps the user's own draft; the converted values go to the provider configuration and pimax-fovea.json.
@@ -248,6 +251,8 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
         // Checked and deployed with the saved runtime copy when the draft has no runtime file of its own; profile.json
         // keeps the draft's own (empty) path.
         profile = ResolveNeuralRuntime(profile, out var savedNeuralSha);
+        // Live mode plans the saved copy with its recorded length and hash (SavedRuntime.Read checked the length).
+        var savedNeuralLength = live && savedNeuralSha is not null ? SavedRuntime.Read()?.Bytes : null;
         // 3D audio needs a set to render with (the generic one in this build's engine module, or the pilot's own): without
         // one nothing of it is deployed (no Stereo speaker layout, no head pose, no [Audio]). A release always has the generic
         // one; only a -LocalOnly build may lack it. profile.json keeps the pilot's choice.
@@ -283,13 +288,12 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
                     foreach (var filename in new[] { "dxgi.dll", "CheekyFoveatedDLSS/CheekyFoveatedDLSSHost.dll", "CheekyFoveatedDLSS/CheekyFoveatedDLSSRuntime.dll" })
                     {
                         var path = PathPolicy.UnderRoot(cheeky, filename);
-                        if (!File.Exists(path) || Hashing.FileSha256Cached(path) != File.ReadAllText(path + ".sha256").Trim())
+                        if (!File.Exists(path) || !Matches(path))
                             throw new InvalidDataException("The Cheeky components are modified or incomplete.");
                     }
                 }
                 layer = Path.Combine(DistributionRoot, "components/CheekyOpenXRLayer.dll");
-                var expected = File.ReadAllText(layer + ".sha256").Trim();
-                if (Hashing.FileSha256Cached(layer) != expected) throw new InvalidDataException("Cheeky layer is modified or incomplete.");
+                if (!Matches(layer)) throw new InvalidDataException("Cheeky layer is modified or incomplete.");
             }
             var quad = Path.Combine(DistributionRoot, "components/quadviews");
             if (profile.QuadViews == QuadProvider.QuadViewsFoveated && string.IsNullOrWhiteSpace(profile.QuadViewsLayerDirectory))
@@ -297,7 +301,7 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
                 foreach (var filename in new[] { "XR_APILAYER_MBUCCHIA_quad_views_foveated.dll", "openxr-api-layer.json", "settings.cfg" })
                 {
                     var path = Path.Combine(quad, filename);
-                    if (Hashing.FileSha256Cached(path) != File.ReadAllText(path + ".sha256").Trim()) throw new InvalidDataException("Quad Views provider is modified or incomplete.");
+                    if (!Matches(path)) throw new InvalidDataException("Quad Views provider is modified or incomplete.");
                 }
             }
             string? focus = null;
@@ -307,7 +311,7 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
                 foreach (var filename in new[] { "dxgi.dll", "CheekyFoveatedDLSS/CheekyFoveatedDLSSHost.dll", "CheekyFoveatedDLSS/CheekyFoveatedDLSSRuntime.dll" })
                 {
                     var path = PathPolicy.UnderRoot(focus, filename);
-                    if (Hashing.FileSha256Cached(path) != File.ReadAllText(path + ".sha256").Trim())
+                    if (!Matches(path))
                         throw new InvalidDataException("The focus adapter is modified or incomplete.");
                 }
             }
@@ -324,7 +328,7 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
                 {
                     ofxrLayer = null; ofxr = Import("ofxr");
                 }
-                else if (!File.Exists(ofxrLayer) || Hashing.FileSha256Cached(ofxrLayer) != File.ReadAllText(ofxrLayer + ".sha256").Trim())
+                else if (!File.Exists(ofxrLayer) || !Matches(ofxrLayer))
                     throw new InvalidDataException("The OFXR layer is modified or incomplete.");
             }
             string? engine = null;
@@ -336,7 +340,7 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
                 foreach (var filename in profile.UsesCpuOpt ? EngineFiles.Append(ConfigurationWriters.CpuOptDll) : EngineFiles)
                 {
                     var path = Path.Combine(engine, filename);
-                    if (!File.Exists(path) || !File.Exists(path + ".sha256") || Hashing.FileSha256Cached(path) != File.ReadAllText(path + ".sha256").Trim())
+                    if (!File.Exists(path) || !File.Exists(path + ".sha256") || !Matches(path))
                         throw new InvalidDataException("The DCS engine optimizations are modified or incomplete.");
                 }
             }
@@ -345,12 +349,18 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
             if (profile.ForLaunch().UsesPerceptionLayer && (profile.ForLaunch().PerceptionLayerRequired || File.Exists(Path.Combine(DistributionRoot, "components/pupilshift/XR_APILAYER_DCSVR_pupil_shift.dll"))))
             {
                 pupilShift = Path.Combine(DistributionRoot, "components/pupilshift/XR_APILAYER_DCSVR_pupil_shift.dll");
-                if (!File.Exists(pupilShift) || !File.Exists(pupilShift + ".sha256") || Hashing.FileSha256Cached(pupilShift) != File.ReadAllText(pupilShift + ".sha256").Trim())
+                if (!File.Exists(pupilShift) || !File.Exists(pupilShift + ".sha256") || !Matches(pupilShift))
                     throw new InvalidDataException("The pupil shift layer is modified or incomplete.");
             }
             return new DeploymentPlanner(new(ofxr, cheeky, layer, quad, focus, ofxrLayer, engine, pupilShift)).Build(profile, inventory, ManagedRoot, draft, appliedFovea, ownedSettings, savedNeuralSha, ChainedDxgi(profile, inventory), ShaderCacheDirectoryFor(inventory.OptionsPath),
-                profile.UsesBinauralAudio ? Hrtf.ForDeployment() : null);
+                profile.UsesBinauralAudio ? Hrtf.ForDeployment() : null, live, savedNeuralLength);
         }
+        // A component is the file its .sha256 names. Live mode writes no component: it takes the .sha256 as it is and
+        // reads the component only to plan it (no re-hash of the distribution); Launch and Apply hash it (cached by size
+        // and times) as before.
+        bool Matches(string path) => live
+            ? File.Exists(path) && File.Exists(path + ".sha256")
+            : Hashing.FileSha256Cached(path) == File.ReadAllText(path + ".sha256").Trim();
         string Import(string id)
         {
             var package = PackageCatalog.Get(id);
@@ -807,6 +817,8 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
     /// </summary>
     public LiveApplyResult ApplyLive(VrProfile draft, InventorySnapshot inventory)
     {
+        // Every plan below is a Live one (review 04): the copied files (the DLSS 5 runtime, the components) are planned
+        // by their recorded hashes without being read; the live files are checked against their record before a write.
         using var hashes = Hashing.Scope();
         var applied = ReadAppliedProfile();
         if (applied is null || applied.Journal.ProfileId != draft.Id || !SamePaths(inventory, applied))
@@ -834,7 +846,7 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
             && inventory.DcsSettings.TryGetValue("sound.main_layout", out var audioLayout) && Binaural.LayoutValue(audioLayout).Equals(Binaural.StereoLayout, StringComparison.OrdinalIgnoreCase);
         // DCS may run: the plan is built as for Launch, without the "close DCS" check (nothing outside the live files is written).
         var live = inventory with { DcsRunning = false };
-        var plan = Preview(draft, live);
+        var plan = Preview(draft, live, live: !FullLivePlans);
         var atStart = IniFile.Parse(ConfigurationWriters.DcsQvCull(applied.Profile.ForLaunch(), ShaderCacheDirectoryFor(inventory.OptionsPath),
             EngineOptimizations.EmulatedListsMatter(inventory.OptionsPath is null ? null : EngineOptimizations.ModuleDirectory(inventory.OptionsPath))));
         var blocked = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -1142,9 +1154,12 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
         .Where(c => c.Path.StartsWith("VR.custom_IPD", StringComparison.Ordinal)).Select(c => c.Path + "=" + IpdLiteral(c.InstalledRaw)).Distinct().Order(StringComparer.Ordinal));
     private static string? IpdLiteral(string raw) { try { return LuaOptions.NormalizeLiteral(raw); } catch (InvalidDataException) { return raw; } }
     private static bool SameSignature(Dictionary<string, string> a, Dictionary<string, string> b) => a.Count == b.Count && a.All(p => b.TryGetValue(p.Key, out var v) && v == p.Value);
+    /// <summary>Tests: Live mode plans as Launch does (every file read and verified), to compare its outcome with the
+    /// light plans.</summary>
+    internal bool FullLivePlans { get; set; }
     private Dictionary<string, string>? TryNonLiveSignature(VrProfile profile, InventorySnapshot inventory, IReadOnlySet<string> blocked, bool ignoreCap = false)
     {
-        try { return NonLiveSignature(Preview(profile, inventory), blocked, ignoreCap); }
+        try { return NonLiveSignature(Preview(profile, inventory, live: !FullLivePlans), blocked, ignoreCap); }
         catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException or System.Text.Json.JsonException) { return null; }
     }
 

@@ -8,14 +8,16 @@ using DcsVr.Core;
 sealed record E2eFixture(ControlService Service, string Base, string Exe, string Options, string Pimax, string SteamVr);
 
 /// <summary>One DCS.exe of a fake process list (<see cref="DcsProcess.Source"/>): <paramref name="Exited"/> for one that
-/// exited but is still listed (GitHub #49), <paramref name="Window"/> null for none; <paramref name="Refuse"/> denies ending it.</summary>
-sealed class FakeDcsEntry(int pid, int session, bool exited = false, DcsWindow? window = null, bool refuse = false, bool ends = true, string? commandLine = null) : IDcsProcessEntry
+/// exited but is still listed (GitHub #49), <paramref name="Window"/> null for none; <paramref name="Refuse"/> denies ending it;
+/// <paramref name="Started"/> its start time in ticks (0: unreadable).</summary>
+sealed class FakeDcsEntry(int pid, int session, bool exited = false, DcsWindow? window = null, bool refuse = false, bool ends = true, string? commandLine = null, long started = 0) : IDcsProcessEntry
 {
     public int Kills, Disposed, WindowReads;
     public int Pid => pid;
     public int SessionId => session;
     public bool Exited => exited;
     public string? ImagePath() => @"C:\DCS World\bin\DCS.exe";
+    public long StartTicks() => started;
     /// <summary>Null: not readable (another user's or a protected DCS).</summary>
     public string? CommandLine() => commandLine;
     public DcsWindow? MainWindow() { WindowReads++; return window; }

@@ -7,6 +7,32 @@ namespace DcsVr.Core;
 /// <param name="SessionId">Its Windows session; -1 when unknown (counted as this session's).</param>
 public sealed record RunningDcs(int Pid, string? ImagePath, int SessionId = -1);
 
+/// <summary>One DCS.exe as the stuck watch judged it: its process id and start time (UTC ticks, 0 when it cannot be read).
+/// End DCS ends only the DCS it warned about (review 07): a DCS started since, also under a reused id, is another one.</summary>
+public sealed record DcsInstance(int Pid, long StartTicks)
+{
+    /// <summary>The same process: the same id and, when both are known, the same start time.</summary>
+    public bool Same(DcsInstance other) => Pid == other.Pid && (StartTicks == 0 || other.StartTicks == 0 || StartTicks == other.StartTicks);
+    public static bool SameSet(IReadOnlyCollection<DcsInstance> a, IReadOnlyCollection<DcsInstance> b) =>
+        a.Count == b.Count && a.All(x => b.Any(x.Same)) && b.All(y => a.Any(y.Same));
+    /// <summary>"pid:ticks", for the elevated end-dcs command line.</summary>
+    public override string ToString() => FormattableString.Invariant($"{Pid}:{StartTicks}");
+    /// <summary>"4242:638900000000000000,4243:0" back to instances; null when empty or malformed.</summary>
+    public static IReadOnlyList<DcsInstance>? ParseList(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return null;
+        var list = new List<DcsInstance>();
+        foreach (var part in text.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            var pair = part.Split(':');
+            if (pair.Length != 2 || !int.TryParse(pair[0], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var pid)
+                || !long.TryParse(pair[1], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var ticks)) return null;
+            list.Add(new(pid, ticks));
+        }
+        return list.Count == 0 ? null : list;
+    }
+}
+
 /// <summary>A running DCS_updater.exe or DCS_server.exe (<see cref="DcsProcess.BinHelperNames"/>), or a DCS.exe started as a
 /// dedicated server (<see cref="DcsProcess.ServerName"/>, GitHub #62): Name without ".exe".</summary>
 /// <param name="SavedGames">The Saved Games folder name a dedicated server was started with (<c>-w DCS_Server</c>); null when
@@ -40,11 +66,19 @@ public sealed class DcsStuckTracker
     /// <summary>Readings further apart than this are not one stretch of the same state.</summary>
     public static readonly TimeSpan MaxGap = TimeSpan.FromSeconds(20);
     private DcsHealth _state = DcsHealth.NotRunning; private DateTimeOffset _since, _last;
+    private IReadOnlyList<DcsInstance> _instances = [];
+
+    /// <summary>The DCS processes of the current stretch, as last given to <see cref="Update"/>.</summary>
+    public IReadOnlyList<DcsInstance> Instances => _instances;
 
     /// <summary>Null while DCS is fine or not yet stuck for long enough; otherwise why it is offered.</summary>
-    public DcsHealth? Update(DcsHealth health, DateTimeOffset now)
+    /// <param name="instances">The DCS processes this reading judged; another set (an old DCS gone and a new one without
+    /// a window yet) starts the count again (review 07). Null: not known, not compared.</param>
+    public DcsHealth? Update(DcsHealth health, DateTimeOffset now, IReadOnlyList<DcsInstance>? instances = null)
     {
-        if (health != _state || now - _last > MaxGap) { _state = health; _since = now; }
+        var changed = instances is not null && !DcsInstance.SameSet(instances, _instances);
+        if (health != _state || now - _last > MaxGap || changed) { _state = health; _since = now; }
+        _instances = instances ?? [];
         _last = now;
         return health switch
         {
@@ -64,7 +98,7 @@ public sealed class DcsStuckWatch : IDisposable
     /// <summary>Well inside <see cref="DcsStuckTracker.MaxGap"/>, also when one reading waits for a DCS that does not answer.</summary>
     public static readonly TimeSpan Interval = TimeSpan.FromSeconds(8);
     private readonly DcsStuckTracker _tracker = new(); private readonly Func<DateTimeOffset> _now; private readonly Timer? _timer;
-    private DcsHealth? _last; private int _reading;
+    private DcsHealth? _last; private int _reading; private IReadOnlyList<DcsInstance> _judged = [];
 
     /// <param name="interval">Between the watch's own readings; <see cref="Timeout.InfiniteTimeSpan"/> for none (a test calls <see cref="Read"/> itself).</param>
     /// <param name="now">The clock, replaceable for tests.</param>
@@ -78,11 +112,22 @@ public sealed class DcsStuckWatch : IDisposable
     /// <summary>What the last reading said: null while DCS is fine, gone or not yet stuck for long enough.</summary>
     public DcsHealth? Last { get { lock (_tracker) return _last; } }
 
+    /// <summary>The DCS processes <see cref="Last"/> is about (empty while nothing is offered): the page sends them back
+    /// with End DCS, which ends only those (review 07).</summary>
+    public IReadOnlyList<DcsInstance> Judged { get { lock (_tracker) return _judged; } }
+
     /// <summary>Reads DCS now. <paramref name="running"/>: what the caller already knows, so the processes are not listed twice.</summary>
     public DcsHealth? Read(bool? running = null)
     {
         var health = running is { } known ? known ? DcsProcess.Health() : DcsHealth.NotRunning : DcsProcess.HealthIfRunning();
-        lock (_tracker) return _last = _tracker.Update(health, _now());
+        // Which DCS looks stuck: listed only then (a healthy DCS is answered from its held window, without a listing).
+        IReadOnlyList<DcsInstance> instances = health is DcsHealth.NoWindow or DcsHealth.NotResponding or DcsHealth.Crashed ? DcsProcess.Instances() : [];
+        lock (_tracker)
+        {
+            _last = _tracker.Update(health, _now(), instances);
+            _judged = _last is null ? [] : _tracker.Instances;
+            return _last;
+        }
     }
 
     private void Tick()
@@ -100,11 +145,12 @@ public sealed class DcsStuckWatch : IDisposable
 
 /// <summary>What ending DCS did (<see cref="DcsProcess.EndAll"/>): how many DCS.exe ended, how many Windows refused to end
 /// (access denied: a DCS with administrator rights, GitHub #21) and how many were told to end and were still there 5 s later.
-/// <paramref name="Exited"/>: DCS.exe entries that had already exited and were only still listed (GitHub #49).</summary>
-public sealed record DcsEndResult(int Ended, int Denied, int Lingering, int Exited = 0)
+/// <paramref name="Exited"/>: DCS.exe entries that had already exited and were only still listed (GitHub #49).
+/// <paramref name="Restarted"/>: a DCS other than the one End DCS warned about runs now, so nothing was ended (review 07).</summary>
+public sealed record DcsEndResult(int Ended, int Denied, int Lingering, int Exited = 0, bool Restarted = false)
 {
     /// <summary>Nothing was there to end: every DCS.exe Windows still listed had already exited.</summary>
-    public bool OnlyExited => Exited > 0 && Ended == 0 && Denied == 0 && Lingering == 0;
+    public bool OnlyExited => Exited > 0 && Ended == 0 && Denied == 0 && Lingering == 0 && !Restarted;
 }
 
 /// <summary>A DCS main window as <see cref="DcsProcess.Classify"/> reads it.</summary>
@@ -121,6 +167,8 @@ public interface IDcsProcessEntry : IDisposable
     /// <summary>It has ended and is only still listed. False when that cannot be told: then it counts as running.</summary>
     bool Exited { get; }
     string? ImagePath();
+    /// <summary>When it started, in UTC ticks; 0 when that cannot be read (then its id alone identifies it).</summary>
+    long StartTicks() => 0;
     /// <summary>Its command line; null when it cannot be read (then it counts as a game DCS, as before GitHub #62).</summary>
     string? CommandLine() => null;
     /// <summary>Null: it has no main window. Throws <see cref="System.ComponentModel.Win32Exception"/> or
@@ -278,7 +326,42 @@ public static class DcsProcess
 
     /// <summary>Ends DCS as <see cref="EndAll"/> does, unless it looks healthy now: it was offered because it looked stuck,
     /// and a DCS that only took long to load a mission may answer again before the pilot confirms. Null: left running.</summary>
-    public static DcsEndResult? EndStuck() => Health() == DcsHealth.Healthy ? null : EndAll();
+    /// <param name="judged">The DCS processes the warning was about (<see cref="DcsStuckWatch.Judged"/>): only those are
+    /// ended, and only while they still look stuck; a DCS started since means nothing is ended
+    /// (<see cref="DcsEndResult.Restarted"/>, review 07). Null: every DCS of this session, as before.</param>
+    public static DcsEndResult? EndStuck(IReadOnlyCollection<DcsInstance>? judged = null) =>
+        judged is null ? Health() == DcsHealth.Healthy ? null : EndAll() : EndJudged(judged);
+
+    /// <summary>What End DCS says when the DCS it warned about is no longer the one running.</summary>
+    public const string RestartedMessage = "DCS restarted meanwhile; nothing was ended.";
+
+    /// <summary>The DCS processes of this session that are judged and ended (not exited, not a dedicated server).</summary>
+    private static IDcsProcessEntry[] Judgeable(IEnumerable<IDcsProcessEntry> entries) => entries.Where(e => !e.Exited && InThisSession(e) && !IsServer(e)).ToArray();
+    private static DcsInstance InstanceOf(IDcsProcessEntry entry) => new(entry.Pid, entry.StartTicks());
+
+    /// <summary>The DCS processes this session's health reading judges, by id and start time. Replaceable for tests.</summary>
+    public static Func<IReadOnlyList<DcsInstance>> InstancesProvider { get; set; } = ReadInstances;
+    public static IReadOnlyList<DcsInstance> Instances() => InstancesProvider();
+    internal static IReadOnlyList<DcsInstance> ReadInstances() => WithEntries(entries => (IReadOnlyList<DcsInstance>)Judgeable(entries).Select(InstanceOf).ToArray());
+
+    /// <summary><see cref="EndStuck"/> for the DCS processes the warning was about, over <see cref="Source"/>.</summary>
+    internal static DcsEndResult? EndJudged(IReadOnlyCollection<DcsInstance> judged) => WithEntries(entries =>
+    {
+        var mine = Judgeable(entries);
+        // A DCS not among those judged started after the warning (or the old one's id was reused): the pilot confirmed
+        // ending another DCS, so nothing is ended.
+        if (mine.Any(e => !judged.Any(InstanceOf(e).Same))) return new DcsEndResult(0, 0, 0, Restarted: true);
+        // The judged ones that are gone had exited on their own.
+        var exited = judged.Count(j => !mine.Any(e => InstanceOf(e).Same(j)));
+        // One that answers again (a long mission load) keeps them all running, as one healthy DCS did before.
+        if (mine.Any(e => EntryHealth(e) == DcsHealth.Healthy)) return null;
+        int ended = 0, denied = 0, lingering = 0;
+        foreach (var entry in mine)
+            try { if (entry.Kill(TimeSpan.FromSeconds(5))) ended++; else lingering++; }
+            catch (System.ComponentModel.Win32Exception e) when (e.NativeErrorCode == ErrorAccessDenied) { denied++; }
+            catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException or NotSupportedException) { }
+        return new DcsEndResult(ended, denied, lingering, exited);
+    });
 
     /// <summary>What End DCS tells the pilot when it went well.</summary>
     public static string EndedMessage(DcsEndResult result) => result.OnlyExited || result is { Ended: 0, Denied: 0, Lingering: 0 }
@@ -287,24 +370,29 @@ public static class DcsProcess
 
     /// <summary>The CLI command <see cref="ElevatedEndStart"/> runs, and its exit codes.</summary>
     public const string EndCommand = "end-dcs";
-    public const int EndedCode = 0, NotEndedCode = 1, HealthyCode = 2;
+    /// <summary>The option of <see cref="EndCommand"/> naming the DCS processes to end (<see cref="DcsInstance.ParseList"/>).</summary>
+    public const string InstancesOption = "--instances";
+    public const int EndedCode = 0, NotEndedCode = 1, HealthyCode = 2, RestartedCode = 3;
 
     /// <summary>The elevated <c>DcsVr.Cli end-dcs</c> (one Windows prompt) for a DCS this app may not end itself
-    /// (<see cref="DcsEndResult.Denied"/>); null without the CLI. It ends DCS only if it still looks stuck from there.</summary>
-    public static ProcessStartInfo? ElevatedEndStart(string? cliDirectory = null)
+    /// (<see cref="DcsEndResult.Denied"/>); null without the CLI. It ends DCS only if it still looks stuck from there,
+    /// and with <paramref name="judged"/> only those processes.</summary>
+    public static ProcessStartInfo? ElevatedEndStart(string? cliDirectory = null, IReadOnlyCollection<DcsInstance>? judged = null)
     {
         var directory = cliDirectory ?? AppContext.BaseDirectory;
         var cli = new[] { "DcsVr.Cli.exe", "DcsVr.Cli" }.Select(name => Path.Combine(directory, name)).FirstOrDefault(File.Exists);
         if (cli is null) return null;
         var start = new ProcessStartInfo(cli) { WorkingDirectory = Path.GetDirectoryName(cli)!, UseShellExecute = true, Verb = "runas", WindowStyle = ProcessWindowStyle.Hidden };
         start.ArgumentList.Add(EndCommand);
+        if (judged is not null) { start.ArgumentList.Add(InstancesOption); start.ArgumentList.Add(string.Join(",", judged)); }
         return start;
     }
 
     /// <summary>The <see cref="EndCommand"/> command: ends a DCS that still looks stuck; the exit code says how it went.</summary>
-    public static int EndFromCommand(TextWriter output)
+    public static int EndFromCommand(TextWriter output, IReadOnlyCollection<DcsInstance>? judged = null)
     {
-        if (EndStuck() is not { } result) { output.WriteLine("DCS is responding, so it was not ended."); return HealthyCode; }
+        if (EndStuck(judged) is not { } result) { output.WriteLine("DCS is responding, so it was not ended."); return HealthyCode; }
+        if (result.Restarted) { output.WriteLine(RestartedMessage); return RestartedCode; }
         output.WriteLine($"DCS.exe ended: {result.Ended}, refused: {result.Denied}, still closing: {result.Lingering}, already exited: {result.Exited}.");
         return AnyRunningHere() ? NotEndedCode : EndedCode;
     }
@@ -316,6 +404,7 @@ public static class DcsProcess
     {
         const string manual = " End DCS.exe in Task Manager's Details tab.";
         if (elevatedExit == HealthyCode) return "DCS is responding again, so it was not ended.";
+        if (result.Restarted || elevatedExit == RestartedCode) return RestartedMessage;
         if (!stillRunning) return null;
         if (declined) return "DCS runs with administrator rights, so ending it needs your permission, and the Windows prompt was declined." + manual;
         if (elevatedExit is not null) return "Windows did not let DCS end, even with administrator rights. It may be hanging while it closes: wait a minute, or restart Windows if it stays." + manual;
@@ -347,14 +436,19 @@ public static class DcsProcess
         static int Rank(DcsHealth health) => health switch { DcsHealth.Crashed => 2, DcsHealth.NotResponding => 1, _ => 0 };
         foreach (var entry in mine)
         {
-            DcsHealth one;
-            try { one = entry.MainWindow() is { } window ? Classify(window.Class, window.Title, window.Responding) : DcsHealth.NoWindow; }
-            catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException or NotSupportedException) { one = DcsHealth.Healthy; }
+            var one = EntryHealth(entry);
             if (one == DcsHealth.Healthy) return DcsHealth.Healthy;
             if (Rank(one) > Rank(worst)) worst = one;
         }
         return worst;
     });
+
+    /// <summary>One DCS from its main window; one whose window cannot be read counts as healthy (never judged stuck).</summary>
+    private static DcsHealth EntryHealth(IDcsProcessEntry entry)
+    {
+        try { return entry.MainWindow() is { } window ? Classify(window.Class, window.Title, window.Responding) : DcsHealth.NoWindow; }
+        catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException or NotSupportedException) { return DcsHealth.Healthy; }
+    }
 
     /// <summary>What a DCS with a main window is, from that window. When DCS crashes the game window (class "DCS") goes
     /// and a standard dialog (class "#32770") titled "DCS Crash" takes its place, then "DCS failure" once the report is
@@ -551,6 +645,11 @@ public static class DcsProcess
         }
         public bool Exited => _exited ??= HasExited(process);
         public string? ImagePath() => SystemPaths.ProcessImagePath(process.Id);
+        public long StartTicks()
+        {
+            try { return process.StartTime.ToUniversalTime().Ticks; }
+            catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException or NotSupportedException) { return 0; }
+        }
         // Read once per listing: every reader of this entry asks.
         private string? _commandLine; private bool _commandLineRead;
         public string? CommandLine()

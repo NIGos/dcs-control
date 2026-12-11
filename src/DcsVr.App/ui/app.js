@@ -1409,7 +1409,9 @@ function renderPimax() {
     box.innerHTML = `<div class="pimax-head"><div><b>${head}</b><small title="${escape(pimax.path)}">Saved ${new Date(pimax.modified).toLocaleString('en-GB')}</small></div>${reread}</div><p class="${warn ? 'pimax-note warn' : mode === 'bundled' ? 'pimax-note' : 'fine'}">${note}</p>${size}`; return; }
   // Exactly what Pimax Play's Quad View page shows for the selected mode: its labels, its order, its rounding.
   const open = Boolean(box.querySelector('details.pimax-details')?.open);
-  const controls = `<dl class="pimax-controls" aria-label="Pimax Play Quad View settings">${pimax.controls.map(x => `<dt>${escape(x.label)}</dt><dd>${escape(x.value)}</dd>`).join('')}</dl>`;
+  // With bundled Quad Views, Pimax Play's Vertical Offset says it is not used (the profile's own offset is rendered).
+  const shown = mode === 'bundled' ? pimax.bundledControls ?? pimax.controls : pimax.controls;
+  const controls = `<dl class="pimax-controls" aria-label="Pimax Play Quad View settings">${shown.map(x => `<dt>${escape(x.label)}</dt><dd>${escape(x.value)}</dd>`).join('')}</dl>`;
   const warnings = [pimax.mismatch, mode === 'bundled' ? pimax.capNote : null].filter(Boolean).map(n => `<p class="pimax-note warn">${escape(n)}</p>`).join('');
   let how = `<p class="fine">Pimax native Quad Views applies these values itself. Nothing is written to Pimax.</p>`;
   if (mode === 'bundled') {
@@ -2237,12 +2239,14 @@ document.addEventListener('change', e => {
 // DCS can start or close outside the app: Launch and Restore lock while it runs.
 async function pollDcs() {
   if (!state || busy || document.hidden) return;
-  try { const {dcsRunning, dcsStuck, vramLine} = await request('dcsStatus');
+  try { const {dcsRunning, dcsStuck, dcsStuckIds, vramLine} = await request('dcsStatus');
     // The video memory census lands after the scan that started it: its line appears with the next poll.
     if (state && vramLine !== undefined && (vramLine || null) !== (state.vramLine || null)) { state.vramLine = vramLine || null; renderDashboard(); }
     // A DCS with no window, or one that stopped answering, is offered to be ended (GitHub #21): on Home and in
     // the top bar. The app counts how long on its own (DcsStuckWatch), so this only reads the answer.
     if (state && (dcsStuck || null) !== (state.dcsStuck || null)) { state.dcsStuck = dcsStuck || null; endDcsArmed = false; renderDashboard(); updateWorkflow(); }
+    // The DCS processes the warning is about: End DCS sends them back and ends only those (review 07).
+    if (state) state.dcsStuckIds = dcsStuck ? dcsStuckIds || [] : null;
     if (state && dcsRunning !== Boolean(state.dcsRunning)) {
     state.dcsRunning = dcsRunning; liveOn = true; liveBase = null; liveStatus = '';
     // DCS starting or closing makes an older error stale, and the scan's DCS row and "DCS is closed" check too.
@@ -2419,8 +2423,8 @@ const renderEndDcs = () => { renderDashboard(); updateWorkflow(); };
 document.addEventListener('click', async e => {
   if (!e.target.closest('[data-end-dcs]')) { if (endDcsArmed) { endDcsArmed = false; renderEndDcs(); } return; }
   if (!endDcsArmed) { endDcsArmed = true; renderEndDcs(); return; }
-  endDcsArmed = false; state.dcsStuck = null;
-  try { await run('endDcs'); } catch { }
+  endDcsArmed = false; const instances = state.dcsStuckIds || []; state.dcsStuck = null; state.dcsStuckIds = null;
+  try { await run('endDcs',{instances}); } catch { }
 });
 // ---- Last flight: read from the logs once DCS has exited --------------------------------------------------------------
 let flightTimer, flightSequence = 0;

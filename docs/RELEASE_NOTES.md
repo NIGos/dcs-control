@@ -32,6 +32,7 @@ Draft for the next version; its heading becomes the version when it is released.
 - **Frame generation:** less work on DCS's own frame thread (a stale GPU wait and the trace switch's file check moved to other threads).
 - **Canopy frame and aircraft trails** frees about 80 MB of video memory per focus view by day (both views were measured), while the fix waits for low light.
 - **Quad Views off:** when a layer of ours runs (frame generation, the headset panel, pupil shift, 3D audio's head pose), DCS's own quad views option is turned off too, so the Pimax runtime does not hand DCS Pimax's quad views. Back to stock DCS puts your value back.
+- **Live changes in flight** do less work: the first one after the app restarts no longer re-reads the DLSS 5 runtime.
 
 ## Fixed
 
@@ -46,6 +47,9 @@ Draft for the next version; its heading becomes the version when it is released.
 - Switching preset after a failed save stops and says so, instead of losing the change.
 - A Live change made while the app was busy is applied once it's free.
 - Pupil shift no longer uses one old eye-tracker sample when it restarts.
+- **End DCS** only ends the DCS it warned about.
+- **Back to stock DCS** says which files it restored and which it left in place.
+- The Pimax **Vertical Offset** says when the bundled Quad Views doesn't use it.
 
 ## Saved profiles
 
