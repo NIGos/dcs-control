@@ -2,7 +2,7 @@
 
 A free Windows app that makes DCS World run faster, on a monitor or in any headset, and runs **DLSS 5, frame generation and Quad Views foveated rendering together in VR**, set up and launched with one button.
 
-- **Every pilot** (monitor, Quest, Varjo, Reverb, Pimax…): **Engine Optimizations** take CPU work off DCS without changing the image: about **+50-60 % FPS** at a busy airfield when DCS is CPU-bound. Once applied they stay on every time DCS starts, also from Steam or a desktop shortcut.
+- **Every pilot** (monitor, Quest, Varjo, Reverb, Pimax…): **Engine Optimizations** take CPU work off DCS without changing the image: about **+35 % FPS** in a heavy mission when DCS is CPU-bound (DCS 2.9.33). Once applied they stay on every time DCS starts, also from Steam or a desktop shortcut.
 - **Pimax pilots** (Pimax Play, or SteamVR with Sboys) get the full VR pipeline: **Quad Views** (eye-tracked foveated rendering), **DLSS 5** (NVIDIA neural rendering on the area you look at) and **frame generation** (OFXR, only while DCS falls behind), working together, with an in-headset panel that shows what each one does.
 - **Quest 3 pilots** streaming with Virtual Desktop get Quad Views with a fixed focus area, frame generation and the engine optimizations.
 
@@ -25,7 +25,7 @@ Everything the app changes in DCS is backed up and comes back with one button, *
 
 ## What's new in 0.7
 
-**New in 0.7.5:** less work on DCS's render thread in the cockpit (about 2.5 ms per frame in the F-14B), cheaper tree shadows (up to about 0.4 ms of GPU time), faster distant trees and object culling, the canopy and trail fix in low light only by default, and clearer option texts. [Release notes](docs/RELEASE_NOTES.md#075-preview).
+**New in 0.7.5:** less work on DCS's render thread in the cockpit (about 2.5 ms per frame in the F-14B on DCS 2.9.32), cheaper tree shadows (up to about 0.4 ms of GPU time on DCS 2.9.32), lighter distant trees and object culling, the canopy and trail fix in low light only by default, and clearer option texts. [Release notes](docs/RELEASE_NOTES.md#075-preview).
 
 **New in 0.7.4:** DLSS improvements: Canopy frame and aircraft trails clears the trail of copies behind canopy frames and aircraft at dusk and at night, and lights and afterburners move with their aircraft (fixes for wing vapour and the cockpit glass, and DLSS auto exposure, can be turned on too); periphery preset M again; a renamed `nvngx_dlss.dll` is refused for DLSS 5 (#56), and fixes for Quad Views, frame generation and the engine module. [Release notes](docs/RELEASE_NOTES.md#074-preview).
 
@@ -37,12 +37,12 @@ Everything the app changes in DCS is backed up and comes back with one button, *
 
 **New in 0.7.0:** 0.6.7 was never released, so coming from 0.6.6 all of this is new. Full list: [release notes](docs/RELEASE_NOTES.md).
 
-- **Foveated frame generation** (experimental, off by default): the focus area and the rest of the view get their generated frames separately, for less than half the GPU time and less video memory.
+- **Foveated frame generation** (experimental, off by default): the focus area and the rest of the view get their generated frames separately, for about half the GPU time of generated frames and about 3 GB less video memory.
 - **Quest 3 VD**: a new route for a Meta Quest 3 through Virtual Desktop (VDXR), contributed by @Mav87th in GitHub PR #29.
 - **Hide the focus edge** (on by default): the short flash at the edge of the focus area when you look somewhere else is much smaller.
 - **Eye-tracking options** from @Heartbreak-1 (GitHub PR #26): **Soft focus edge**, **Stay ahead until your eyes land** and **Slide back when tracking is lost** (experimental).
 - **Go back** to the version you had before an update.
-- **Less CPU**: the terrain prefetch fix no longer lets DCS's terrain threads spin (about 45 % less DCS CPU in test flights).
+- **Less CPU**: the terrain prefetch fix no longer lets DCS's terrain threads spin.
 - **Smooth mouse cursor** now works in the cockpit.
 - **Pimax's Quad View presets** render as Pimax renders them, and a **Vertical offset** moves the focus area up or down.
 - **A stuck or crashed DCS** shows on every page, with **End DCS**, also for a DCS running as administrator.
@@ -55,7 +55,7 @@ Everything the app changes in DCS is backed up and comes back with one button, *
 
 **For every pilot, on a monitor or with any headset**
 
-- **Engine Optimizations:** a small module DCS loads by itself from Saved Games. It takes CPU work off DCS's render and model threads (multi-threaded G-buffer and shadows, faster culling, leaner memory and state handling) and leaves the image exactly the same. Measured at a busy airfield in VR (in 0.5): about **+50-60 % FPS** and **p95 frame time −34 %**. How much you gain depends on how CPU-bound you are. It also fixes a DCS terrain loop that wastes CPU time.
+- **Engine Optimizations:** a small module DCS loads by itself from Saved Games. It takes CPU work off DCS's render and model threads (multi-threaded G-buffer and shadows, faster culling, leaner memory and state handling) and leaves the image exactly the same. Measured in a heavy, CPU-bound mission on DCS 2.9.33: frame time 26.0 → 19.3 ms (about +35 % FPS). How much you gain depends on how CPU-bound you are. It also fixes a DCS terrain loop that wastes CPU time.
 - **GPU savings** on the same page: Faster terrain and shader paths, Faster distant trees, Packed distant trees, Faster object culling and Skip unused effects (on, same image), and Cache distant shadows and Skip hidden water (off by default).
 - **3D headphone audio** (experimental): directional sound in stereo headphones, with optional cockpit reflections and support for personal SOFA measurements.
 - **CPU Boost:** gives DCS priority and its fastest cores while it runs.
@@ -70,7 +70,7 @@ Not on a Pimax or a Quest 3? Choose **Optimizations only**: DCS runs exactly as 
 - **DLSS 5 (DLSS-NR neural rendering)** on the focus area only, optionally just its central part to save GPU time, with an in-flight key to compare. **DLSS presets** choose the DLSS model for the focus area, and optionally another for the periphery (E or F lighter, M fewer trails but heavier). **DLSS improvements** clear the trail of copies behind canopy frames and aircraft at dusk and at night.
 - **Frame generation (OFXR):** DCS renders at the headset's refresh rate and frames are generated only while it falls behind (2× or 3×, picked automatically), so there is no added latency while DCS keeps up. **Sharp HUD** (experimental) keeps HUD symbols from smearing in generated frames; **Foveated frame generation** (experimental) halves the GPU time of generated frames.
 - **Perception** (off by default): Pupil shift and Depth boost (both experimental), Far depth and Periphery stability, for more natural depth and steadier edges.
-- **Visual realism** (off by default): color fixes for DCS in VR, a correction for the Crystal Super's wide-gamut panels, night vision, light glare, eye-focus blur and G vision loss, each for 0.04-0.18 ms of GPU time.
+- **Visual realism** (off by default): color fixes for DCS in VR, a correction for the Crystal Super's wide-gamut panels, night vision, light glare, eye-focus blur and G vision loss.
 - **On the Quest 3** (Virtual Desktop, VDXR): Quad Views with a fixed focus (the Quest 3 has no eye tracking), frame generation and the engine optimizations. DLSS 5 and foveated frame generation are offered but have had less testing on this route.
 - **VR helpers:** a small DCS window on the monitor, a lower monitor mode while you fly, the in-headset panel (FPS, frame-generation mode, DLSS state, VRAM).
 
@@ -108,12 +108,12 @@ Engine Optimizations then stay on whenever DCS starts. The VR features and CPU B
 
 ## Good to know
 
-- **Multiplayer is at your own risk.** Only single player is tested. With DLSS 5 or Foveated Super Resolution the app places a `dxgi.dll` loader and Cheeky's files in DCS's `bin` folder; with Engine Optimizations, and with frame generation in VR, Depth boost, Far depth or the Visual realism effects, it adds a hook and a module in `Saved Games\DCS\Scripts`. Without DLSS 5 nothing in the DCS install changes. Integrity Check has not been tested; if a server refuses you, use Back to stock DCS before joining it.
+- **Multiplayer is at your own risk.** Only single player is tested. With DLSS 5 or Foveated Super Resolution the app places a `dxgi.dll` loader and Cheeky's files in DCS's `bin` folder; with Engine Optimizations, and with frame generation in VR, Depth boost, Far depth, the Visual realism effects, 3D headphone audio, DLSS improvements or the DLSS presets, it adds a hook and a module in `Saved Games\DCS\Scripts`. Without DLSS 5 or Foveated Super Resolution nothing in the DCS install changes. Integrity Check has not been tested; if a server refuses you, use Back to stock DCS before joining it.
 - **Frame generation adds latency while it generates frames**, more in 3× than in 2×. With *Only when needed* (the default) that happens only while DCS can't keep up; DCS Control sets DCS's frame limit to the refresh rate for it. The mouse cursor moves at DCS's own frame rate unless **Smooth mouse cursor** is on.
 - **Try new features one at a time.** Visual realism, Sharp HUD, the Perception features, foveated frame generation and the Engine page's Cache distant shadows and Skip hidden water are off by default. Turn them on one by one and tell us what you see.
 - **Pimax Play changed its scales in 2026-10.** DCS Control reads the new ones. If you came from 0.5.10, your bundled Quad Views focus may look smaller with the same Pimax Play sliders: raise Horizontal/Vertical FOV there.
 - **Start the app from the Start menu or Explorer**, not as administrator.
-- **Updates**: the app asks GitHub for a newer release at most every 6 hours (you can turn this off on the Help & support page). It installs only a setup signed with the release key built into the app.
+- **Updates**: when it starts, the app asks GitHub for a newer release, at most every 6 hours (30 minutes after a check that failed); **Check now** on the Help & support page asks at once, and the same page turns the automatic check off. It installs only a setup signed with the release key built into the app.
 - **Before updating or repairing DCS**, close it and use **Back to stock DCS**.
 - **Formerly DCS VR Control.** The app was renamed in 0.5.0. Installing it replaces the old install; your backups and profiles are kept.
 

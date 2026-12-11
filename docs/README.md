@@ -139,6 +139,8 @@ When a document falls behind the app, list it here with what to change. Open on 
 
 - **RELEASE_NOTES "# Unreleased", the −6.77 ms line**: measured on trial-r12 (bc02bccf), before S7 and the later r12
   merges. Re-verify on the final package before the release ([Q5](MEASUREMENTS.md#q5)); blocks the release.
+- **README, the Engine Optimizations gain** (+35 %, frame time 26.0 → 19.3 ms on 2.9.33): from the stock-vs-all REPORT on
+  trial-r12 (before S7); replace with the final package's number from [Q5](MEASUREMENTS.md#q5) before the release.
 - **RELEASE_NOTES, free cadence**: the claim stays out. OFXR 0219 flew locked at 3X; the fix (0222,
   `fix/ofxr-0219-lock`, merged into r12 2026-12-11) is not flown yet ([Q6](MEASUREMENTS.md#q6)).
 - **Release blockers still to fly** (see the [Retest queue](MEASUREMENTS.md#retest-queue)): RC soak (Q2), F10 smoke on
