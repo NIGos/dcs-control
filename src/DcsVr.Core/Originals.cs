@@ -288,7 +288,9 @@ public sealed class OriginalsStore(string directory, Func<IEnumerable<string>>? 
         baseline.LastInstalled = installed; baseline.LastInstalledSettings = installedSettings;
         baseline.State = "restoring"; baseline.Current = null; Save(baseline);
         var problems = new List<string>();
-        var count = 0;
+        // Counted apart for the summary (review 10): put back, left because the pilot or another program replaced the
+        // file since, and left because its folder is gone.
+        int restored = 0, keptNewer = 0, folderGone = 0;
         foreach (var original in baseline.Files.AsEnumerable().Reverse().ToArray())
         {
             // A DCS install or Saved Games folder removed since (another drive, DCS.openbeta): nothing is rebuilt there;
@@ -296,12 +298,13 @@ public sealed class OriginalsStore(string directory, Func<IEnumerable<string>>? 
             if (RootGone(original))
             {
                 Log($"{original.Root} no longer exists; {original.Path} is not put back (its backup stays as {original.BackupFile ?? "none"}).");
-                baseline.Files.Remove(original); Save(baseline); count++;
+                baseline.Files.Remove(original); Save(baseline); folderGone++;
                 continue;
             }
             try
             {
-                if (PilotsNewerFile(installed, original, own))
+                var newer = PilotsNewerFile(installed, original, own);
+                if (newer)
                 {
                     // Replaced after DCS Control installed its file (by the pilot or another program, a ReShade update for
                     // example): the newer file is left where it is, neither overwritten with the older original nor removed.
@@ -312,7 +315,8 @@ public sealed class OriginalsStore(string directory, Func<IEnumerable<string>>? 
                     RestoreEntry(original, SettingsAt(installedSettings, original.Path), out var note);
                     if (note is not null) Log(note);
                 }
-                baseline.Files.Remove(original); Save(baseline); DeleteBackup(original); count++;
+                baseline.Files.Remove(original); Save(baseline); DeleteBackup(original);
+                if (newer) keptNewer++; else restored++;
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException)
             {
@@ -322,11 +326,22 @@ public sealed class OriginalsStore(string directory, Func<IEnumerable<string>>? 
         }
         if (problems.Count == 0) { baseline.LastInstalled = null; baseline.LastInstalledSettings = null; }
         baseline.State = problems.Count == 0 ? "clean" : "restoring";
-        baseline.LastAction = problems.Count == 0 ? $"Restored {count} original files" : $"Restored {count} original files; {problems.Count} could not be restored";
+        baseline.LastAction = RestoreSummary(restored, keptNewer, folderGone, problems.Count);
         baseline.LastActionAt = DateTimeOffset.UtcNow;
         Save(baseline);
         Log(baseline.LastAction + ".");
-        return new(problems.Count == 0, problems);
+        return new(problems.Count == 0, problems, keptNewer + folderGone > 0 ? baseline.LastAction : null);
+    }
+
+    /// <summary>"Restored 12 original files; 2 left as you changed them; 1 in a folder that no longer exists": the parts
+    /// after the first only when not zero.</summary>
+    internal static string RestoreSummary(int restored, int keptNewer, int folderGone, int failed)
+    {
+        var parts = new List<string> { $"Restored {restored} original {(restored == 1 ? "file" : "files")}" };
+        if (keptNewer > 0) parts.Add($"{keptNewer} left as you changed {(keptNewer == 1 ? "it" : "them")}");
+        if (folderGone > 0) parts.Add($"{folderGone} in a folder that no longer exists");
+        if (failed > 0) parts.Add($"{failed} could not be restored");
+        return string.Join("; ", parts);
     }
 
     /// <summary>Overwrites files of the applied profile with new content and records the new bytes (Pimax Play's focus

@@ -145,7 +145,10 @@ public sealed record TransactionJournal
     public bool Consolidated { get; init; }
     public List<JournalEntry> Entries { get; init; } = [];
 }
-public sealed record RestoreResult(bool Complete, IReadOnlyList<string> Conflicts);
+/// <param name="LeftInPlace">Back to stock DCS left some files where they were (replaced since by the pilot or another
+/// program, or in a folder that no longer exists): its summary line, "Restored 12 original files; 2 left as you changed
+/// them". Null when every recorded file was put back.</param>
+public sealed record RestoreResult(bool Complete, IReadOnlyList<string> Conflicts, string? LeftInPlace = null);
 
 /// <summary>Journals every write, detects concurrent edits, and preserves user changes on restore. Used by the application
 /// installer; DCS files go through <see cref="OriginalsStore"/>, which also reads journals of earlier versions.</summary>

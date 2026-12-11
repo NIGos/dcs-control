@@ -878,15 +878,22 @@ public static partial class LastFlight
     private static double? Number(string text) => double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var value) && double.IsFinite(value) ? value : null;
 
     /// <summary>The parsed value for this file's size and timestamp; parsed again only when the file changes.</summary>
-    private static T? Cached<T>(string path, Func<T?> parse)
+    internal static T? Cached<T>(string path, Func<T?> parse)
     {
         var info = new FileInfo(path);
         if (!info.Exists) return default;
-        if (Cache.TryGetValue(path + "|" + typeof(T).Name, out var hit) && hit.Length == info.Length && hit.Written == info.LastWriteTimeUtc) return (T?)hit.Value;
+        var key = path + "|" + typeof(T).Name;
+        if (Cache.TryGetValue(key, out var hit) && hit.Length == info.Length && hit.Written == info.LastWriteTimeUtc) return (T?)hit.Value;
         var value = parse();
-        Cache[path + "|" + typeof(T).Name] = (info.Length, info.LastWriteTimeUtc, value);
+        // Each Pimax pvr_srv_log_<time>.txt is a new path: without a cap the cache would keep every old one. One summary
+        // uses about a dozen entries, so past the cap the cache starts over (the next summary parses its files again).
+        if (!Cache.ContainsKey(key) && Cache.Count >= CacheLimit) Cache.Clear();
+        Cache[key] = (info.Length, info.LastWriteTimeUtc, value);
         return value;
     }
+    internal const int CacheLimit = 48;
+    internal static int CacheCount => Cache.Count;
+    internal static void ClearCache() => Cache.Clear();
 
     /// <summary>Lines of the last <paramref name="maxBytes"/> of a file that pass <paramref name="keep"/>; the file may
     /// still be written by another process. With <paramref name="earlier"/>, the lines of the part before it that contain

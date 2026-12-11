@@ -47,6 +47,7 @@ NvidiaSettings.MfaaForDcs = () => new(false, false);
 NvidiaSettings.DlssPresetForDcs = () => null; // no forced DLSS preset, whatever the build machine's NVIDIA App sets
 LaunchSafety.CurrentJob = () => default; // never the job object the test runner itself may run in
 DcsProcess.Provider = () => []; // never a DCS running on the build machine; the refusal tests set a fake one
+DcsProcess.InstancesProvider = () => []; // nor the stuck watch's list of judged DCS processes (review 07 tests set the real reader over a fake list)
 DcsProcess.HelperProvider = () => []; // nor its DCS_updater or DCS_server (HardwareTests set fake ones)
 VectorXr.ConfigPathProvider = () => Path.Combine(root, "no-vectorxr/settings.json"); // never the build machine's VectorXR settings
 // The diagnostic package reads Windows events, running programs, OpenXR layers and XR_* variables: never the build machine's.
@@ -429,7 +430,8 @@ Test("Originals: the first write backs up, later applies overwrite anything with
     AtomicFile.WriteText(created, "edited again");
     Require(store.RestoreOriginals().Complete && File.ReadAllText(replaced) == "original\r\nexact" && !File.Exists(created), "Originals back; a created file goes whatever it held");
     Require(store.Status() is { Count: 0, State: "clean", Current: null } && Directory.GetFiles(store.Directory, "*.original").Length == 0, "Nothing left to restore");
-    Require(store.RestoreOriginals().Complete, "Restoring twice is harmless");
+    Require(store.Status().LastAction == "Restored 2 original files", store.Status().LastAction ?? "no last action");
+    Require(store.RestoreOriginals() is { Complete: true, LeftInPlace: null }, "Restoring twice is harmless");
 });
 Test("Originals: a re-apply leaves a file that already holds the planned bytes untouched, records it as written, and writes changed ones", () =>
 {
@@ -1093,6 +1095,23 @@ Test("Importing a profile in the interface drops Developer options and the devel
     Require(service.LoadProfile(localFile) is { DeveloperOptions: true, EngineDevMode: true, EngineDevPayloadPath: @"C:\dev\DcsQvCullPayload.dll" }, "CLI and rigs (--profile) keep a hand-set profile");
     Require(service.LoadProfile(localFile, keepDeveloper: true).DeveloperOptions, "Kept when the current profile already has them");
 });
+Test("Originals: Back to stock DCS counts restored files apart from files left as changed and files in a folder that is gone", () =>
+{
+    // Review 10: "Restored 2 original files; 1 left as you changed it; 1 in a folder that no longer exists".
+    var bin = Path.Combine(root, "originals/summary/bin"); var gone = Path.Combine(root, "originals/summary/other-drive");
+    var cfg = Make("originals/summary/bin/a.cfg", "original a"); var dxgi = Make("originals/summary/bin/dxgi.dll", "ReShade 6.0");
+    var created = Path.Combine(bin, "created.json"); var lost = Make("originals/summary/other-drive/Config/lost.cfg", "original lost");
+    var store = new OriginalsStore(Path.Combine(root, "originals/summary/state"));
+    store.Apply(Plan("mixed", Write(cfg, "installed a", bin), Write(dxgi, "cheeky loader", bin), Write(created, "{}", bin), Write(lost, "installed lost", gone)));
+    AtomicFile.WriteText(dxgi, "ReShade 6.2"); // replaced after DCS Control installed it
+    Directory.Delete(gone, true);              // the folder of one file is gone (another drive, a removed install)
+    var result = store.RestoreOriginals();
+    Require(result.Complete && File.ReadAllText(cfg) == "original a" && !File.Exists(created) && File.ReadAllText(dxgi) == "ReShade 6.2" && !Directory.Exists(gone), "Restored, removed, left as changed, not rebuilt");
+    var last = store.Status().LastAction;
+    Require(last == "Restored 2 original files; 1 left as you changed it; 1 in a folder that no longer exists" && result.LeftInPlace == last, last ?? "no last action");
+    Require(OriginalsStore.RestoreSummary(12, 2, 1, 0) == "Restored 12 original files; 2 left as you changed them; 1 in a folder that no longer exists"
+        && OriginalsStore.RestoreSummary(3, 0, 0, 2) == "Restored 3 original files; 2 could not be restored" && OriginalsStore.RestoreSummary(0, 0, 0, 0) == "Restored 0 original files", "Zero parts left out");
+});
 Test("Originals: another program's file updated after DCS Control replaced it is backed up again and never downgraded", () =>
 {
     var bin = Path.Combine(root, "originals/foreign-update/bin"); var dxgi = Make("originals/foreign-update/bin/dxgi.dll", "ReShade 6.0");
@@ -1102,12 +1121,16 @@ Test("Originals: another program's file updated after DCS Control replaced it is
     AtomicFile.WriteText(dxgi, "ReShade 6.1");
     var again = store.Apply(Plan("cheeky", Write(dxgi, "cheeky loader", bin)));
     Require(File.ReadAllText(dxgi) == "cheeky loader" && again.ReplacedForeign.SequenceEqual([dxgi]), "The newer file is backed up before it is replaced, and reported");
-    Require(store.RestoreOriginals().Complete && File.ReadAllText(dxgi) == "ReShade 6.1", "Back to stock DCS brings back the newer file, not the older original");
+    Require(store.RestoreOriginals() is { Complete: true, LeftInPlace: null } && File.ReadAllText(dxgi) == "ReShade 6.1", "Back to stock DCS brings back the newer file, not the older original");
+    Require(store.Status().LastAction == "Restored 1 original file", store.Status().LastAction ?? "no last action");
     // Updated again after the last apply, then Back to stock DCS: the newer file stays; nothing older is written over it.
     AtomicFile.WriteText(dxgi, "ReShade 6.0");
     store.Apply(Plan("cheeky", Write(dxgi, "cheeky loader", bin)));
     AtomicFile.WriteText(dxgi, "ReShade 6.2");
-    Require(store.RestoreOriginals().Complete && File.ReadAllText(dxgi) == "ReShade 6.2", "A newer file found at restore is left as it is");
+    var leftNewer = store.RestoreOriginals();
+    Require(leftNewer.Complete && File.ReadAllText(dxgi) == "ReShade 6.2", "A newer file found at restore is left as it is");
+    // Review 10: a file left in place is not counted as restored.
+    Require(store.Status().LastAction == "Restored 0 original files; 1 left as you changed it" && leftNewer.LeftInPlace == store.Status().LastAction, store.Status().LastAction ?? "no last action");
     Require(store.Status() is { Count: 0, State: "clean" }, "Nothing left to restore");
     // Another DCS Control copy (a dev build, another state folder) writes its own Cheeky loader there: never the pilot's.
     store.Apply(Plan("cheeky", Write(dxgi, "cheeky loader", bin)));
@@ -1757,6 +1780,77 @@ Test("End DCS: a DCS Windows refuses to end (administrator rights, GitHub #21) i
     }
     finally { DcsProcess.HealthProvider = health; DcsProcess.Ender = ender; DcsProcess.Provider = provider; }
 });
+Test("End DCS ends only the DCS it warned about: one started since, also under a reused id, is never ended (review 07)", () =>
+{
+    var (source, provider, health, ender, instances) = (DcsProcess.Source, DcsProcess.Provider, DcsProcess.HealthProvider, DcsProcess.Ender, DcsProcess.InstancesProvider);
+    try
+    {
+        // The real readers over a fake process list.
+        DcsProcess.Provider = DcsProcess.ReadRunning; DcsProcess.HealthProvider = DcsProcess.ReadHealth; DcsProcess.Ender = DcsProcess.EndProcesses; DcsProcess.InstancesProvider = DcsProcess.ReadInstances;
+        int session; using (var self = Process.GetCurrentProcess()) session = self.SessionId;
+        FakeDcsEntry[] list = []; DcsProcess.Source = () => list;
+        var now = DateTimeOffset.UnixEpoch;
+        using var watch = new DcsStuckWatch(Timeout.InfiniteTimeSpan, () => now);
+        // An old DCS with no window stays that way long enough to be offered: the offer names it.
+        var old = new FakeDcsEntry(4242, session, started: 100);
+        list = [old];
+        for (var elapsed = TimeSpan.Zero; elapsed <= DcsStuckTracker.NoWindowPatience; elapsed += DcsStuckWatch.Interval) { watch.Read(); now += DcsStuckWatch.Interval; }
+        Require(watch.Read() == DcsHealth.NoWindow && watch.Judged.SequenceEqual([new DcsInstance(4242, 100)]), "offered, for the DCS it judged");
+        var judged = watch.Judged;
+        // Between the offer and the confirm the old DCS exits and a new one starts, still without a window: nothing is ended.
+        var fresh = new FakeDcsEntry(4300, session, started: 200);
+        list = [fresh];
+        var restarted = DcsProcess.EndStuck(judged);
+        Require(restarted is { Restarted: true, Ended: 0, OnlyExited: false } && fresh.Kills == 0 && old.Kills == 0, "a DCS started since is not ended");
+        Require(DcsProcess.EndFailure(restarted!, stillRunning: true) == DcsProcess.RestartedMessage && DcsProcess.RestartedMessage == "DCS restarted meanwhile; nothing was ended.", "and the page says so");
+        // The watch does not count the old and the new DCS as one stuck stretch.
+        now += DcsStuckWatch.Interval;
+        Require(watch.Read() is null && watch.Judged.Count == 0, "the count starts again for the new DCS");
+        Require(new DcsStuckTracker().Update(DcsHealth.NoWindow, now, [new(1, 1)]) is null, "a tracker alone too");
+        {   // One DCS for 56 s, then another one: its own 60 s start at its first reading.
+            var t = new DcsStuckTracker(); var at = now;
+            for (var i = 0; i < 8; i++, at += DcsStuckWatch.Interval) Require(t.Update(DcsHealth.NoWindow, at, [new(1, 1)]) is null, "the first DCS is not offered yet");
+            var second = at;
+            for (; at - second < DcsStuckTracker.NoWindowPatience; at += DcsStuckWatch.Interval) Require(t.Update(DcsHealth.NoWindow, at, [new(2, 2)]) is null, "another set of DCS starts the patience again");
+            Require(t.Update(DcsHealth.NoWindow, at, [new(2, 2)]) == DcsHealth.NoWindow && t.Instances.SequenceEqual([new DcsInstance(2, 2)]), "offered after its own patience");
+        }
+        // The new DCS under the old one's id (Windows reuses ids): another start time, not the same DCS.
+        var reused = new FakeDcsEntry(4242, session, started: 300);
+        list = [reused];
+        Require(DcsProcess.EndStuck(judged) is { Restarted: true } && reused.Kills == 0, "a reused id is not the DCS it warned about");
+        // The original DCS, back and answering: left running. Still stuck: ended. Gone: it had exited.
+        var back = new FakeDcsEntry(4242, session, window: new("DCS", "Digital Combat Simulator", true), started: 100);
+        list = [back]; Require(DcsProcess.EndStuck(judged) is null && back.Kills == 0, "the original DCS answering again is left running");
+        list = [old]; Require(DcsProcess.EndStuck(judged) is { Ended: 1, Restarted: false } && old.Kills == 1, "the original DCS still stuck is ended");
+        list = []; Require(DcsProcess.EndStuck(judged) is { Exited: 1, OnlyExited: true } r && DcsProcess.EndedMessage(r).Contains("already exited", StringComparison.Ordinal), "the original DCS gone: it had exited");
+        // Several DCS: the ones judged are ended; a third one started since means none is.
+        var a = new FakeDcsEntry(5000, session, started: 1); var b = new FakeDcsEntry(5001, session, window: new("DCS", "Digital Combat Simulator", false), started: 2);
+        list = [a, b];
+        var both = DcsProcess.Instances();
+        Require(DcsProcess.Health() == DcsHealth.NotResponding && DcsInstance.SameSet(both, [new(5001, 2), new(5000, 1)]), "both judged");
+        var c = new FakeDcsEntry(5002, session, started: 3);
+        list = [a, b, c];
+        Require(DcsProcess.EndStuck(both) is { Restarted: true } && a.Kills + b.Kills + c.Kills == 0, "a third DCS started since: none is ended");
+        list = [b];
+        Require(DcsProcess.EndStuck(both) is { Ended: 1, Exited: 1 } && b.Kills == 1 && a.Kills == 0, "one judged DCS gone, the other still stuck: that one is ended");
+        // A dedicated server and another session's DCS are neither judged nor a restart, and never ended.
+        var d = new FakeDcsEntry(5003, session, started: 4); var server = new FakeDcsEntry(5100, session, commandLine: "DCS.exe --server --norender", started: 5); var other = new FakeDcsEntry(5101, session + 1, started: 6);
+        list = [d, server, other];
+        Require(DcsProcess.Instances().SequenceEqual([new DcsInstance(5003, 4)]) && DcsProcess.EndStuck([new(5003, 4)]) is { Ended: 1, Restarted: false } && d.Kills == 1 && server.Kills == 0 && other.Kills == 0, "only this session's game DCS");
+        // An unreadable start time (0) is matched by the id alone.
+        Require(new DcsInstance(1, 0).Same(new(1, 5)) && new DcsInstance(1, 5).Same(new(1, 0)) && !new DcsInstance(1, 4).Same(new(1, 5)) && !new DcsInstance(2, 5).Same(new(1, 5)), "start times");
+        // The elevated command gets the same instances and refuses the same way.
+        Require(DcsInstance.ParseList("4242:100, 4243:0") is [{ Pid: 4242, StartTicks: 100 }, { Pid: 4243, StartTicks: 0 }] && DcsInstance.ParseList("4242") is null && DcsInstance.ParseList("-1:2") is null && DcsInstance.ParseList(null) is null, "the command line's list");
+        var cli = Make("end-dcs-cli-judged/DcsVr.Cli.exe", "cli");
+        Require(DcsProcess.ElevatedEndStart(Path.GetDirectoryName(cli), [new(4242, 100), new(4243, 0)])!.ArgumentList.SequenceEqual([DcsProcess.EndCommand, DcsProcess.InstancesOption, "4242:100,4243:0"]), "elevated end-dcs names them");
+        Require(DcsProcess.ElevatedEndStart(Path.GetDirectoryName(cli))!.ArgumentList.SequenceEqual([DcsProcess.EndCommand]), "without them as before");
+        var output = new StringWriter(); var late = new FakeDcsEntry(4400, session, started: 7);
+        list = [late];
+        Require(DcsProcess.EndFromCommand(output, judged) == DcsProcess.RestartedCode && output.ToString().Contains(DcsProcess.RestartedMessage, StringComparison.Ordinal) && late.Kills == 0, "the elevated command ends nothing either");
+        Require(DcsProcess.EndFailure(new(0, 1, 0), true, DcsProcess.RestartedCode) == DcsProcess.RestartedMessage, "and the app says so");
+    }
+    finally { DcsProcess.Source = source; DcsProcess.Provider = provider; DcsProcess.HealthProvider = health; DcsProcess.Ender = ender; DcsProcess.InstancesProvider = instances; }
+});
 Test("A stuck DCS is counted on the app's own clock, not by how often the page asks (GitHub #21)", () =>
 {
     var running = DcsProcess.Provider; var health = DcsProcess.HealthProvider;
@@ -2020,6 +2114,24 @@ Test("A file that could not be changed is named once in the refusal", () =>
         catch (IOException e) { var text = FileProblem.Describe(path, e); Require(text == e.Message && text.Split(Path.GetFullPath(path)).Length == 2, text); }
     }
     Require(FileProblem.Describe(path, new InvalidDataException("Backup integrity failed: restore stopped.")) == path + ": Backup integrity failed: restore stopped.", "a message without the path gets it in front");
+});
+Test("Last flight: the parsed-file cache stays small when new Pimax logs keep appearing", () =>
+{
+    // Review 12: every pvr_srv_log_<time>.txt is a new path; the cache keeps at most CacheLimit entries.
+    var folder = Path.Combine(root, "lastflight-cache-cap"); Directory.CreateDirectory(folder);
+    LastFlight.ClearCache();
+    var parses = 0;
+    for (var i = 0; i < LastFlight.CacheLimit * 3; i++)
+    {
+        var path = Path.Combine(folder, $"pvr_srv_log_26-12-11-10-{i / 60:00}-{i % 60:00}.txt"); File.WriteAllText(path, "rendering fps: 90\n");
+        Require(LastFlight.Cached(path, () => { parses++; return new List<string> { "x" }; }) is [ "x" ], "value returned");
+        Require(LastFlight.CacheCount <= LastFlight.CacheLimit, "cache count " + LastFlight.CacheCount);
+    }
+    Require(parses == LastFlight.CacheLimit * 3, "each new file parsed once: " + parses);
+    // An unchanged file is still a hit, also right after the cache started over.
+    var last = Directory.GetFiles(folder).Max()!;
+    Require(LastFlight.Cached(last, () => { parses++; return new List<string>(); }) is [ "x" ] && parses == LastFlight.CacheLimit * 3, "unchanged file served from the cache");
+    LastFlight.ClearCache();
 });
 Test("Last flight: dcs.log session, Pimax frames, OFXR modes and frame time, DLSS 5, CPU Boost and the engine prefetch fix", () =>
 {
@@ -6941,6 +7053,14 @@ Test("Pimax Play's values are shown with Pimax Play's own conversion and roundin
     Require(Shows(quick) == "Center Resolution 113%, Peripheral Resolution 20%, Horizontal FOV 33%, Vertical FOV 33%, Vertical Offset 0, Transition Mode Alpha", Shows(quick));
     Require(quick.Play.Short == "Quick 33% × 33% · 113% · 20%" && quick.Mismatch is null && Math.Abs(quick.Converted.Width - .33) < 1e-6);
     Require(PimaxFovea.Read(Make("pimax-play-offset/global.json", Saved(0, Q33, Q33, Q33, Q33, Q33, offset: null)))!.Play.VerticalOffset == -10, "A missing offset shows Pimax Play's default");
+    // Review D4: bundled Quad Views renders the profile's own offset, so Pimax Play's Vertical Offset says it is not used.
+    var defaultOffset = PimaxFovea.Read(Make("pimax-play-offset/global.json", Saved(0, Q33, Q33, Q33, Q33, Q33, offset: null)))!;
+    string ShowsBundled(PimaxQuadViewsSettings s) => string.Join(", ", s.Play.ControlsFor(bundled: true).Select(c => c.Label + " " + c.Value));
+    Require(ShowsBundled(defaultOffset) == "Center Resolution 113%, Peripheral Resolution 20%, Horizontal FOV 33%, Vertical FOV 33%, Vertical Offset -10 (not used by bundled Quad Views), Transition Mode Alpha", ShowsBundled(defaultOffset));
+    Require(defaultOffset.Play.ControlsFor(bundled: false).Any(c => c.Label == "Vertical Offset" && c.Value == "-10"), "Pimax native Quad Views uses it: shown as Pimax Play shows it");
+    Require(PimaxFovea.Summary(defaultOffset).Contains("Vertical Offset -10,") && PimaxFovea.Summary(defaultOffset, bundled: true).Contains("Vertical Offset -10 (not used by bundled Quad Views),")
+        && PimaxFovea.Notes(defaultOffset)[0] == PimaxFovea.Summary(defaultOffset, bundled: true), PimaxFovea.Summary(defaultOffset, bundled: true));
+    Require(ShowsBundled(fine) == Shows(fine), "Fine mode has no Vertical Offset");
     // Fine mode selected while the runtime still holds the Quick values (or the reverse): both are shown, the runtime's are used.
     var stale = PimaxFovea.Read(Make("pimax-play-stale/global.json", Saved(1, Q33, Q33, Q33, Q33, Q33)))!;
     Require(stale.Mismatch is { } m && m.Contains("L-Eye Right → Center shows 10% but the runtime uses 16%") && m.Contains("runtime renders with its own values") && Math.Abs(stale.Converted.Width - .33) < 1e-6, stale.Mismatch ?? "no mismatch");
@@ -11260,6 +11380,64 @@ Test("Live: an edit reads none of the copied components; a launch deploys them b
     var deployed = swapPlan.Files.Single(p => p.Source.SourcePath == Path.GetFullPath(loader)).Path;
     Throws<IOException>(() => g.Service.Apply(swapPlan));
     Require(!File.Exists(deployed) || Hashing.FileSha256(deployed) != Hashing.FileSha256(loader), "the swapped loader is not deployed");
+});
+Test("Live: the first edit after a restart with DLSS 5 hashes under 1 MB, makes no private runtime copy and writes what Launch would (review 04)", () =>
+{
+    if (RealNeuralRuntime() is not { } real) { Skip("no signed nvngx_dlssnr.dll (set DCSVR_TEST_NEURAL_PATH)"); return; }
+    var f = E2e("live-cold"); var inventory = E2eInventory(f);
+    f.Service.RememberNeuralRuntime(real);
+    var draft = ProfileValidation.ResolveFeatures(LiveDraft() with { NeuralRendering = true, QuadFocusAdapter = true, NeuralRuntimePath = null, RefreshFromHeadset = true });
+    Require(f.Service.SyncApplied(draft, inventory).Kind == LaunchSyncKind.Applied, "applied with DLSS 5");
+    Require(f.Service.Originals.ReadCurrent()!.Entries.Any(e => e.Path.EndsWith("nvngx_dlssnr.dll", StringComparison.OrdinalIgnoreCase)), "the runtime is installed");
+    // The app restarted while DCS flies: no hash and no verified runtime is remembered.
+    Hashing.ForgetCached(); NativeBinary.ForgetVerified();
+    var edited = draft with { ColorFixSaturation = 1.2 };
+    var (hashed, copies, reads) = (Hashing.BytesHashed, NativeBinary.PrivateCopies, FileContent.Reads);
+    var result = WhileDcsRuns(f, () => f.Service.ApplyLive(edited, inventory));
+    hashed = Hashing.BytesHashed - hashed;
+    Require(hashed < 1 << 20, $"{hashed} bytes hashed for one live edit");
+    Require(NativeBinary.PrivateCopies == copies && FileContent.Reads == reads, "no private copy of the runtime (no dcsvr-* folder), no copied file read");
+    var engine = LiveEntry(f, LiveSettings.EngineFile).Path;
+    Require(result.Written.SequenceEqual([engine], StringComparer.OrdinalIgnoreCase) && result.Applied.SequenceEqual(["colorFixSaturation"]) && result.Waiting.Count == 0, result.Message);
+    // The bytes written are those Launch DCS plans for the edit, with every file read and verified.
+    var full = f.Service.Preview(edited, inventory);
+    Require(File.ReadAllBytes(engine).AsSpan().SequenceEqual(full.Files.Single(p => p.Path.Equals(engine, StringComparison.OrdinalIgnoreCase)).Source.Read()), "the DcsQvCull.ini of the full plan");
+    // A second edit is as light; a launch afterwards still verifies the runtime it deploys (none written: unchanged).
+    (hashed, copies) = (Hashing.BytesHashed, NativeBinary.PrivateCopies);
+    var second = WhileDcsRuns(f, () => f.Service.ApplyLive(edited with { DepthBoostNearM = 1.2 }, inventory));
+    Require(Hashing.BytesHashed - hashed < 1 << 20 && NativeBinary.PrivateCopies == copies && second.Applied.Contains("depthBoostNearM"), second.Message);
+    Hashing.ForgetCached(); NativeBinary.ForgetVerified(); copies = NativeBinary.PrivateCopies;
+    Require(f.Service.SyncApplied(edited with { DepthBoostNearM = 1.2 }, inventory).Kind == LaunchSyncKind.Applied && NativeBinary.PrivateCopies == copies + 1, "Launch verifies the runtime as before");
+});
+Test("Live: the light plans apply and defer exactly what the full plans do, also with a live file changed outside DCS Control (review 04)", () =>
+{
+    // Two identical installs; one plans its Live edits as Launch does (every file read), the other the light way.
+    var light = E2e("live-parity-light"); var full = E2e("live-parity-full"); full.Service.FullLivePlans = true;
+    var draft = LiveDraft();
+    foreach (var f in new[] { light, full }) Require(f.Service.SyncApplied(draft, E2eInventory(f)).Kind == LaunchSyncKind.Applied);
+    string Outcome(E2eFixture f, LiveApplyResult r) => string.Join(" | ", string.Join(",", r.Applied.Order()), string.Join(",", r.Waiting.Order()), string.Join(",", (r.Held ?? []).Order()),
+        string.Join(",", r.Written.Select(w => Path.GetRelativePath(f.Base, w)).Order()), r.Message);
+    // The live files as installed, with the install's own folders taken out (the two installs differ only there).
+    string Live(E2eFixture f) => string.Join(",", LiveSettings.Files.Select(n => f.Service.Originals.ReadCurrent()!.Entries.FirstOrDefault(e => Path.GetFileName(e.Path).Equals(n, StringComparison.OrdinalIgnoreCase)))
+        .OfType<JournalEntry>().Select(e => Path.GetFileName(e.Path) + "=" + Hashing.BytesSha256(Encoding.UTF8.GetBytes(IniFile.Decode(File.ReadAllBytes(e.Path)).Replace(f.Base, "<install>", StringComparison.OrdinalIgnoreCase)))));
+    void Step(string what, Func<VrProfile, VrProfile> change, Action<E2eFixture>? before = null)
+    {
+        var outcomes = new List<string>();
+        foreach (var f in new[] { light, full })
+        {
+            before?.Invoke(f);
+            Hashing.ForgetCached();
+            var r = WhileDcsRuns(f, () => f.Service.ApplyLive(change(draft), E2eInventory(f)));
+            outcomes.Add(Outcome(f, r) + " || " + Live(f));
+        }
+        Require(outcomes[0] == outcomes[1], what + ": light " + outcomes[0] + " / full " + outcomes[1]);
+    }
+    Step("live edits", d => d with { ColorFixSaturation = 1.2, DepthBoostNearM = 1.2, EngineShadowCache = !d.EngineShadowCache });
+    Step("a setting read at launch next to live ones", d => d with { QuadTurbo = !d.QuadTurbo, QuadSharpening = 0.6, ColorFixSaturation = 1.3 });
+    Step("a live setting that also changes options.lua", d => d with { EyeDistance = EyeDistanceSource.Manual, EyeDistanceMm = 66, ColorFixSaturation = 1.3 });
+    Step("PupilShift.ini changed outside DCS Control", d => d with { DepthBoostNearM = 1.4, ColorFixSaturation = 1.4 },
+        f => File.AppendAllText(LiveEntry(f, LiveSettings.PupilFile).Path, "\n; edited by hand\n"));
+    Step("the draft set back", d => d);
 });
 Test("While DCS runs, the CPU Boost page lists no processes and reads no GPU counters: it shows what was read before", () =>
 {

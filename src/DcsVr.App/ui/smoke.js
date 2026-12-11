@@ -191,6 +191,9 @@ window.runWebSmoke = async function() {
     const expectedControls = fineFixture
       ? 'Center Resolution 113%, Peripheral Resolution 20%, Top → Center 33%, Bottom → Center 33%, L-Eye Left → Center 33%, L-Eye Right → Center 10%, R-Eye Left → Center 10%, R-Eye Right → Center 33%, Transition Mode Alpha, Transition Range 5%, Alpha 50%'
       : 'Center Resolution 113%, Peripheral Resolution 20%, Horizontal FOV 33%, Vertical FOV 33%, Vertical Offset 0, Transition Mode Alpha';
+    // With bundled Quad Views the page says Pimax Play's Vertical Offset is not used (review D4); Fine mode has none.
+    const expectedBundledControls = fineFixture ? expectedControls : expectedControls.replace('Vertical Offset 0', 'Vertical Offset 0 (not used by bundled Quad Views)');
+    check('Bundled Quad Views marks Pimax Play\'s Vertical Offset as not used',(ui.state.pimax.bundledControls ?? []).map(x => x.label+' '+x.value).join(', ') === expectedBundledControls);
     const expectedShort = fineFixture ? 'Fine 33/10 · 33/33 · 113% · 20%' : 'Quick 33% × 33% · 113% · 20%', focusW = fineFixture ? .43 : .33, focusH = fineFixture ? .66 : .33;
     check('Pimax Play values are shown exactly as Pimax Play shows them ('+window.offlineFixture.pimaxMode+')',ui.state.pimax.found && ui.state.pimax.mode === window.offlineFixture.pimaxMode && pimaxShows() === expectedControls && ui.state.pimax.short === expectedShort && !ui.state.pimax.mismatch);
     check('Pimax Play '+expectedShort+' converts to the focus Pimax renders at 1.125x',Math.abs(ui.state.pimax.converted.width - focusW) < 1e-6 && Math.abs(ui.state.pimax.converted.height - focusH) < 1e-6 && ui.state.pimax.converted.focusScale === 1.125 && Math.abs(ui.state.pimax.converted.peripheralScale - .198062) < 1e-6);
@@ -731,7 +734,7 @@ window.runWebSmoke = async function() {
     check('DLSS 5 without its runtime file asks for it inline',ui.profile.neuralRuntimePath || $('featureNotes-dlss').textContent.includes('Select file'));
     edit('foveaSource','PimaxPlay'); ui.navigate('foveation'); await waitIdle();
     { const box = $('pimaxFovea'), shown = [...box.querySelectorAll('.pimax-controls dt')].map((dt,i) => dt.textContent+' '+box.querySelectorAll('.pimax-controls dd')[i].textContent).join(', ');
-      check('Pimax Play values replace the focus fields, read-only, in Pimax Play units',['pimaxHorizontalFov','pimaxVerticalFov','pimaxVerticalOffset','pimaxHorizontalOffset','quadFocusScale','pimaxPeripheral','foveaWidth','foveaHeight'].every(f => $('setting-'+f).hidden) && !box.hidden && box.textContent.includes(window.offlineFixture.pimaxMode+' mode') && shown === expectedControls && /focus \d+% × \d+% from Pimax Play$/.test($('featureSummary-quad').textContent));
+      check('Pimax Play values replace the focus fields, read-only, in Pimax Play units',['pimaxHorizontalFov','pimaxVerticalFov','pimaxVerticalOffset','pimaxHorizontalOffset','quadFocusScale','pimaxPeripheral','foveaWidth','foveaHeight'].every(f => $('setting-'+f).hidden) && !box.hidden && box.textContent.includes(window.offlineFixture.pimaxMode+' mode') && shown === expectedBundledControls && /focus \d+% × \d+% from Pimax Play$/.test($('featureSummary-quad').textContent));
       check('The conversion is folded away under its own heading',!box.textContent.includes('WRITES') && box.querySelector('details.pimax-details') && !box.querySelector('details.pimax-details').open && box.querySelector('details.pimax-details summary').textContent === 'How bundled Quad Views reproduces this' && box.querySelector('details.pimax-details').textContent.includes('percentage shown in Pimax Play') && box.querySelector('details.pimax-details').textContent.includes((fineFixture ? '2624 × 3976' : '2014 × 1988')+' px')); }
     // The real focus size is on the page wherever it comes from Pimax Play; a Pimax preset is rendered as measured, under its name.
     { const box = $('pimaxFovea'), pct = (w,h) => Math.round(w*100)+'% × '+Math.round(h*100)+'% of the view', more = ui.fields.find(x => x.path === 'foveaSource').detail;
@@ -1138,10 +1141,16 @@ window.runWebSmoke = async function() {
       check('Using a preset while the settings on screen are in none warns first',ui.matchesApplied() || (card('Day flying').querySelector('.preset-error').textContent.includes('will be replaced') && card('Day flying').querySelector('[data-act=use]').textContent === 'Use anyway' && ui.profile.quadSharpening === .44 && ui.state.presets.active === null));
       document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'})); edit('quadSharpening',before); await saved(); }
     // A DCS that looks stuck: Home says so and offers to end it, with a second click (GitHub #21).
-    { ui.navigate('overview'); const poll = async data => { const r = await ui.request('dcsStatus',data); ui.state.dcsRunning = r.dcsRunning; ui.state.dcsStuck = r.dcsStuck || null; ui.renderDashboard(); return r; };
+    { ui.navigate('overview'); const poll = async data => { const r = await ui.request('dcsStatus',data); ui.state.dcsRunning = r.dcsRunning; ui.state.dcsStuck = r.dcsStuck || null; ui.state.dcsStuckIds = r.dcsStuck ? r.dcsStuckIds || [] : null; ui.renderDashboard(); return r; };
       const fine = await poll({simulate:true}), noOffer = !$('dashStatus').querySelector('[data-end-dcs]');
       const stuck = await poll({simulate:true, stuck:'NoWindow'}), button = () => $('dashStatus').querySelector('[data-end-dcs]');
       const offered = fine.dcsStuck === null && noOffer && stuck.dcsStuck === 'NoWindow' && button()?.textContent === 'End DCS' && $('dashStatus').textContent.includes('has no window');
+      check('The offer names the DCS it is about (process id and start time)',fine.dcsStuckIds == null && Array.isArray(stuck.dcsStuckIds) && stuck.dcsStuckIds.length === 1 && stuck.dcsStuckIds[0].pid === 4242 && stuck.dcsStuckIds[0].startTicks === 1);
+      // Review 07: DCS restarted between the offer and the second click: nothing is ended and the page says so.
+      button().click(); await ui.request('dcsStatus',{restart:true}); button().click(); await sleep(60); await waitIdle();
+      const after = await ui.request('dcsStatus',{});
+      check('End DCS confirmed after DCS restarted ends nothing and says so',$('status').textContent === 'DCS restarted meanwhile; nothing was ended.' && after.dcsRunning && after.dcsStuckIds?.[0]?.pid === 4343);
+      await poll({stuck:'NoWindow'});
       button().click(); const asked = button()?.textContent === 'End DCS? Click again' && ui.state.dcsRunning;
       button().click(); await sleep(60); await waitIdle();
       check('A DCS with no window is offered to be ended; the second click ends it and the app is free again',offered && asked && !ui.state.dcsRunning && !button() && !(await ui.request('dcsStatus',{})).dcsRunning); }

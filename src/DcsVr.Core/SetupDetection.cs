@@ -207,7 +207,7 @@ public static class SetupDetection
             Set("foveaSource", "Focus area source", "Pimax Play (read again at every launch)", sources.PimaxPlaySettings);
             // A preset: its name and what it renders (the Custom page's saved sliders are not in use).
             if (quad.Measured is { } known) Set("pimax:preset", "Pimax Quad View preset", known.Name + " · focus " + PimaxFovea.FocusShort(c, profile.Gaze), sources.PimaxPlaySettings);
-            else foreach (var control in quad.Play.Controls)
+            else foreach (var control in quad.Play.ControlsFor(bundled: true))
                 Set("pimax:" + control.Label, control.Label, control.Value, source);
             Set("quadEdgeBlend", "Edge blending", Format(profile.QuadEdgeBlend), c.Transition ? "Pimax Transition Mode is " + quad.Play.TransitionMode + "; this profile's blending is kept" : "Pimax Transition Mode is Off");
             notes.AddRange(PimaxFovea.Notes(quad));

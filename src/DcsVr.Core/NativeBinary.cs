@@ -74,8 +74,14 @@ public static class NativeBinary
         return FileContent.Verified(path, verification.Sha256, bytes.LongLength);
     }
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<(string Sha256, bool AllowModified), BinaryInspection> VerifiedRuntimes = new();
+    /// <summary>Tests: the private copies made so far (each a dcsvr-* folder in %TEMP%), and forgetting what passed, as
+    /// after a restart of the app.</summary>
+    internal static long PrivateCopies => Interlocked.Read(ref _privateCopies);
+    private static long _privateCopies;
+    internal static void ForgetVerified() => VerifiedRuntimes.Clear();
     private static BinaryInspection VerifyNeuralRuntimeNow(byte[] bytes, string sha, bool allowModified)
     {
+        Interlocked.Increment(ref _privateCopies);
         var privateCopy = Path.Combine(Path.GetTempPath(), "dcsvr-" + Guid.NewGuid().ToString("N"), "nvngx_dlssnr.dll");
         BinaryInspection verification;
         try
