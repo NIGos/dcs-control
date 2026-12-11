@@ -1036,6 +1036,24 @@ enum class BridgeFlightOperation : std::uint32_t {
     // and, in bits 40-55, copies of that kind that went untimed (every
     // timestamp pair in flight). Nothing for a frame with no finished copy.
     copy_gpu,
+    // DCS Control (0224): the pose drift diagnostic (GitHub #64), with
+    // `[diagnostics] pose_drift=1` (a developer key; the app never writes
+    // it) and logging on (xrfg/pose_drift.hpp). For every image handed to
+    // the runtime, the angle between its submitted pose and the runtime's
+    // predicted pose at its display time, by its place in the pair; one
+    // record per place and one for the head speed per 10 s of display time,
+    // from the thread that submits:
+    //   result=0-3 (0 real, 1 first synthetic, 2 second synthetic, 3
+    //     repeat): dur_us= samples; a= mean | p90 << 32, b= max | expected
+    //     mean (head speed x |rendered - shown display time|) << 32, angles
+    //     in micro-degrees; c= the mean rendered - shown display time in us
+    //     (int32) | window number << 32. None for a place without samples.
+    //   result=8: dur_us= the window's span (display time, us); a= mean |
+    //     p90 << 32, b= max | samples << 32 (head speed, milli-degrees per
+    //     second); c= failed locates | window number << 32.
+    //   result=9, once per session at its first sample: a= the view
+    //     configuration, b= views located, c= the projection's views.
+    pose_drift,
 };
 
 struct BridgeFlightToken {

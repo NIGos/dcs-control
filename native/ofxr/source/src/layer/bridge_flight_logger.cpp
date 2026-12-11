@@ -1,5 +1,6 @@
 #include "xrfg/bridge_flight_logger.hpp"
 #include "xrfg/copy_gpu_timer.hpp" // DCS Control (0156)
+#include "xrfg/pose_drift.hpp" // DCS Control (0224)
 #include "xrfg/vram_registry.hpp" // DCS Control (0180)
 
 #include <windows.h>
@@ -140,6 +141,8 @@ constexpr std::uint64_t kMegabyte = 1024ull * 1024ull;
         return "synthesis_busy";
     case BridgeFlightOperation::copy_gpu: // DCS Control (0156)
         return "copy_gpu";
+    case BridgeFlightOperation::pose_drift: // DCS Control (0224)
+        return "pose_drift";
     case BridgeFlightOperation::synthesis_frame_start_wait:
         return "synthesis_frame_start_wait";
     case BridgeFlightOperation::embedded_configuration: return "embedded_configuration";
@@ -985,6 +988,7 @@ BridgeFlightLogger::~BridgeFlightLogger() {
         g_frame_hold_timing.store(false, std::memory_order_relaxed);
         g_copy_gpu_timing.store(false, std::memory_order_relaxed); // 0156
         vram::g_registry.store(false, std::memory_order_relaxed); // 0180
+        pose_drift::g_enabled.store(false, std::memory_order_relaxed); // 0224
         Impl& impl = *impl_;
         if (impl.thread == nullptr) {
             impl.active.store(false, std::memory_order_relaxed);
@@ -1131,6 +1135,15 @@ void BridgeFlightLogger::initialize(
                 0,
                 config_path.c_str()) != 0,
             std::memory_order_relaxed);
+        // DCS Control (0224): the pose drift diagnostic (GitHub #64), with
+        // logging only (xrfg/pose_drift.hpp), on its own developer key.
+        pose_drift::g_enabled.store(
+            GetPrivateProfileIntW(
+                kConfigurationSection,
+                L"pose_drift",
+                0,
+                config_path.c_str()) != 0,
+            std::memory_order_relaxed);
         event(
             BridgeFlightOperation::logger,
             XRFG_IMPLEMENTATION_VERSION,
@@ -1161,6 +1174,7 @@ void BridgeFlightLogger::shutdown() noexcept {
         g_frame_hold_timing.store(false, std::memory_order_relaxed);
         g_copy_gpu_timing.store(false, std::memory_order_relaxed); // 0156
         vram::g_registry.store(false, std::memory_order_relaxed); // 0180
+        pose_drift::g_enabled.store(false, std::memory_order_relaxed); // 0224
         Impl& impl = *impl_;
         impl.stop_writer();
         if (impl.thread != nullptr) {

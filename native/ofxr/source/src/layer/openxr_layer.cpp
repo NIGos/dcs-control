@@ -60,6 +60,7 @@
 #include <vector>
 
 #include "xrfg/vram_registry.hpp" // DCS Control (0180)
+#include "xrfg/pose_drift.hpp" // DCS Control (0224)
 
 namespace xrfg {
 void set_optiscaler_embedded_delegation(bool active) noexcept;
@@ -521,6 +522,10 @@ struct Dispatch {
     // and never consumes one; it records session state transitions so a
     // capture can say whether the runtime stopped asking for frames, and why.
     PFN_xrPollEvent poll_event{};
+    // DCS Control (0224): best effort, like destroy_space above; used only by
+    // the pose drift diagnostic (note_pose_drift), which counts every sample
+    // as failed without it.
+    PFN_xrLocateViews locate_views{};
     // DCS VR Control (0008): XR_KHR_visibility_mask, best effort. Added to
     // the instance by the layer (`visibility_mask_added`, when the runtime
     // lists it and the application did not ask for it; its change events
@@ -1358,6 +1363,13 @@ struct SessionState {
     std::mutex visibility_mask_mutex;
     XrViewConfigurationType view_configuration{XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO};
     std::array<std::vector<float>, 2> visibility_masks;
+    // DCS Control (0224): the pose drift diagnostic's window (note_pose_drift),
+    // the place in the pair of the next synthetic (synthetics since the last
+    // real frame) and whether the session's first sample was recorded.
+    std::mutex pose_drift_mutex;
+    xrfg::pose_drift::Window pose_drift;
+    std::uint32_t pose_drift_since_real{};
+    bool pose_drift_started{};
     std::uint32_t visibility_mask_fetched_version{};
     // DCS Control (0016): fetches at the current version that failed; the
     // version is latched only once both views came back, or after
@@ -3733,6 +3745,128 @@ void trace_runtime_submission(
             write_submission_trace_header(trace, "on");
             std::fflush(trace.file);
         }
+    } catch (...) {
+    }
+}
+
+// DCS Control (0224): the pose drift diagnostic (GitHub #64,
+// xrfg/pose_drift.hpp), with `[diagnostics] pose_drift=1` and logging on.
+// Called just before a runtime xrEndFrame with what goes down (`info`, whose
+// displayTime is the time it is shown at), the display time the application
+// located its views for (`rendered`; 0 takes the shown time) and the kind (R
+// real, S synthetic, P a repeat). It asks the runtime where the first
+// projection layer's first view will be at the shown time (xrLocateViews in
+// that layer's space, through the runtime entry gate) and adds the angle to
+// the submitted pose to the session's window, by place in the pair
+// (synthetics since the last real frame); a closed window writes its
+// pose_drift records. Changes nothing that is submitted. Off: one relaxed
+// load.
+void note_pose_drift(
+    SessionState& state,
+    const XrFrameEndInfo* info,
+    XrTime rendered,
+    char kind) noexcept {
+    if (!xrfg::pose_drift::enabled()) {
+        return;
+    }
+    try {
+        namespace pd = xrfg::pose_drift;
+        // The lock is never held across the runtime call: a thread inside the
+        // runtime entry gate may be waiting for it.
+        pd::Place place = pd::repeat;
+        {
+            std::scoped_lock lock(state.pose_drift_mutex);
+            if (kind == 'R') {
+                place = pd::real;
+                state.pose_drift_since_real = 0;
+            } else if (kind == 'S') {
+                state.pose_drift_since_real =
+                    (std::min)(state.pose_drift_since_real + 1U, 2U);
+                place = static_cast<pd::Place>(state.pose_drift_since_real);
+            }
+        }
+        if (info == nullptr || info->layers == nullptr || !state.dispatch) {
+            return;
+        }
+        const XrCompositionLayerProjection* projection = nullptr;
+        for (std::uint32_t l = 0; l < info->layerCount; ++l) {
+            const XrCompositionLayerBaseHeader* const layer = info->layers[l];
+            if (layer != nullptr && layer->type == XR_TYPE_COMPOSITION_LAYER_PROJECTION) {
+                projection = reinterpret_cast<const XrCompositionLayerProjection*>(layer);
+                break;
+            }
+        }
+        if (projection == nullptr || projection->viewCount == 0 ||
+            projection->views == nullptr) {
+            return;
+        }
+        if (rendered == 0) {
+            rendered = info->displayTime;
+        }
+        XrViewLocateInfo locate_info{XR_TYPE_VIEW_LOCATE_INFO};
+        locate_info.viewConfigurationType = state.view_configuration;
+        locate_info.displayTime = info->displayTime;
+        locate_info.space = projection->space;
+        XrViewState view_state{XR_TYPE_VIEW_STATE};
+        std::array<XrView, 8> views{};
+        for (XrView& view : views) {
+            view.type = XR_TYPE_VIEW;
+        }
+        std::uint32_t located = 0;
+        XrResult result = XR_ERROR_FUNCTION_UNSUPPORTED;
+        if (state.dispatch->locate_views != nullptr) {
+            result = with_runtime_entry(&state, [&] {
+                return state.dispatch->locate_views(
+                    state.handle, &locate_info, &view_state,
+                    static_cast<std::uint32_t>(views.size()), &located, views.data());
+            });
+        }
+        const bool valid = XR_SUCCEEDED(result) && located != 0 &&
+            (view_state.viewStateFlags & XR_VIEW_STATE_ORIENTATION_VALID_BIT) != 0;
+        const auto quat = [](const XrQuaternionf& q) {
+            return pd::Quat{q.x, q.y, q.z, q.w};
+        };
+        bool first = false;
+        bool closed = false;
+        pd::WindowRecord record{};
+        {
+            std::scoped_lock lock(state.pose_drift_mutex);
+            first = !state.pose_drift_started;
+            state.pose_drift_started = true;
+            if (!valid) {
+                state.pose_drift.note_failure();
+            } else {
+                closed = state.pose_drift.add(
+                    place,
+                    quat(projection->views[0].pose.orientation),
+                    quat(views[0].pose.orientation),
+                    info->displayTime,
+                    rendered,
+                    &record);
+            }
+        }
+        if (first) {
+            xrfg::bridge_flight_logger().event(
+                xrfg::BridgeFlightOperation::pose_drift,
+                pd::kStartResult,
+                static_cast<std::uint64_t>(state.view_configuration),
+                XR_SUCCEEDED(result) ? located : 0U,
+                projection->viewCount);
+        }
+        if (!closed) {
+            return;
+        }
+        auto write = [](const pd::Fields& fields) {
+            xrfg::bridge_flight_logger().timed_event(
+                xrfg::BridgeFlightOperation::pose_drift,
+                fields.result, fields.dur_us, fields.a, fields.b, fields.c);
+        };
+        for (std::size_t p = 0; p < pd::kPlaces; ++p) {
+            if (record.places[p].angle.count != 0) {
+                write(pd::pack_place(record, p));
+            }
+        }
+        write(pd::pack_speed(record));
     } catch (...) {
     }
 }
@@ -7415,6 +7549,13 @@ XrResult layer_create_api_layer_instance_impl(
              created_instance,
              "xrPollEvent",
              dispatch->poll_event)),
+         true) &&
+        // DCS Control (0224): best effort, for the pose drift diagnostic only.
+        (static_cast<void>(load_function(
+             next_get_instance_proc_addr,
+             created_instance,
+             "xrLocateViews",
+             dispatch->locate_views)),
          true) &&
         load_function(
             next_get_instance_proc_addr,
@@ -14522,6 +14663,10 @@ void continuous_presenter_main(
             trace_runtime_submission( // DCS Control (0092)
                 downstream, request == nullptr ? 'P' : (fresh_synthetic ? 'S' : 'R'), 1,
                 state->fps_overlay != nullptr);
+            note_pose_drift( // DCS Control (0224)
+                *state, downstream,
+                source != nullptr ? source->displayTime : submitted.displayTime,
+                request == nullptr ? 'P' : (fresh_synthetic ? 'S' : 'R'));
             end_result = with_runtime_entry(state, [&] {
                 return state->fps_overlay
                     // No request is the presenter repeating what it already
@@ -19090,6 +19235,8 @@ struct InternalCycleResult {
         : std::chrono::steady_clock::time_point{};
     trace_runtime_submission( // DCS Control (0092)
         downstream, synthetic ? 'S' : 'R', 2, state->fps_overlay != nullptr);
+    note_pose_drift( // DCS Control (0224)
+        *state, downstream, current_end_info.displayTime, synthetic ? 'S' : 'R');
     const XrResult end_result = with_runtime_entry(state, [&] {
         return state->fps_overlay
             ? state->fps_overlay->end_frame(downstream, synthetic)
@@ -21923,6 +22070,8 @@ XrResult layer_end_frame_impl(
             if (!use_continuous_presenter) {
                 trace_runtime_submission( // DCS Control (0092)
                     downstream, 'R', 3, state->fps_overlay != nullptr);
+                note_pose_drift( // DCS Control (0224)
+                    *state, downstream, end_info ? end_info->displayTime : 0, 'R');
             }
             const XrResult end_result = use_continuous_presenter
                 ? submit_borrowed_to_presenter()
@@ -22854,6 +23003,9 @@ XrResult layer_end_frame_impl(
             : std::chrono::steady_clock::time_point{};
         trace_runtime_submission( // DCS Control (0092)
             downstream, pair_ready ? 'S' : 'R', 4, state->fps_overlay != nullptr);
+        note_pose_drift( // DCS Control (0224)
+            *state, downstream, end_info != nullptr ? end_info->displayTime : 0,
+            pair_ready ? 'S' : 'R');
         result = with_runtime_entry(state, [&] {
             return state->fps_overlay
                 ? state->fps_overlay->end_frame(downstream, pair_ready)
