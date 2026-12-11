@@ -18,6 +18,11 @@
 // it does not plan keep the level). Net: 0 ready(at) - the layer before 0219 (its blocked log held none of a free
 // frame's xrEndFrame, flight 2026-12-10); 1 ready(at, Held) from a LayerTime of the replayed calls (0219).
 //
+// DCS Control (0222): `orphan` waits noted before frame 0 (frames DCS waited for and never ended), `own_wait` each
+// ready frame's own wait named to the planner (Planner::own_wait, the 0222 header). Open loop: lines
+// "call wcall wret bentry bexit eentry eexit" (ns, a flight's own calls, test_callreplay_own_wait.py) instead of the
+// frame lines: the planner is fed the calls as they were (its decisions change nothing) and prints, once a second,
+// "second <ms> <need ns> <samples>": the need it took from them (with net=1, the 0219 header).
 // Input (stdin): "cfg key=value ..." then one line per frame "W g bd dw wd e Tg" (integer ns); a line "reset" resets
 // the planner there (a scene change). Output: one line per frame
 //   k active N hold wcall wret bentry ready exit told shown lost event lead samples
@@ -40,6 +45,10 @@ namespace {
 struct Frame {
     fc::Ns W{}, g{}, bd{}, dw{}, wd{}, e{}, Tg{};
     bool reset_before{};
+};
+
+struct Call {
+    fc::Ns wcall{}, wret{}, bentry{}, bexit{}, eentry{}, eexit{};
 };
 
 struct Out {
@@ -65,8 +74,10 @@ int main() {
         {"slots", 1}, {"min_samples", 5}, {"window", 4'000'000'000LL}, {"fallback_late", 10},
         {"stall", 250'000'000}, {"hold_cap", 2}, {"end_cost", 0}, {"min_span", 0}, {"settle", 0},
         {"stall_ratio", 0}, {"from_level", 0}, {"lead_up", 0}, {"lead_down", 0}, {"pull_after", 0},
-        {"pull_margin", 1'000'000}, {"trim_up", 0}, {"trim_back", 0}, {"trim_quiet", 2'000'000'000}, {"trim_floor", 0}};
+        {"pull_margin", 1'000'000}, {"trim_up", 0}, {"trim_back", 0}, {"trim_quiet", 2'000'000'000}, {"trim_floor", 0},
+        {"orphan", 0}, {"own_wait", 0}, {"queued", -1}};
     std::vector<Frame> frames;
+    std::vector<Call> calls;
     bool pending_reset = false;
     while (std::getline(std::cin, line)) {
         std::istringstream in(line);
@@ -81,6 +92,12 @@ int main() {
         }
         if (head == "reset") {
             pending_reset = true;
+            continue;
+        }
+        if (head == "call") {
+            Call c{};
+            in >> c.wcall >> c.wret >> c.bentry >> c.bexit >> c.eentry >> c.eexit;
+            calls.push_back(c);
             continue;
         }
         Frame f{};
@@ -126,6 +143,78 @@ int main() {
     }
 #endif
     fc::Planner planner(config);
+    // DCS's waits at the session's start for frames it never ends (`orphan`; one on the 2026-12-10 and 2026-12-11
+    // flights: its first xrWaitFrame's frame is never submitted), noted before frame 0's: paired in call order, every
+    // ready then takes the wait before its own. `own_wait` (0222): each ready frame's own wait named to the planner.
+    for (long long i = 0; use_planner && i < cfg["orphan"]; ++i) planner.waited(1'000'000 + i);
+#ifndef XRFG_FREE_CADENCE_0222
+    if (cfg["own_wait"] != 0) {
+        std::cerr << "own_wait=1 needs the 0222 header\n";
+        return 2;
+    }
+#endif
+#ifdef XRFG_FREE_CADENCE_0219
+    if (!calls.empty()) {
+        // Open loop: every call at its own time, in time order (a frame's wait, its begin, its ready, its end's
+        // return); the layer's calls go into LayerTime as the layer records them (at their return).
+        enum Kind { kDecide = 0, kWaited = 1, kBegun = 2, kReady = 3, kEnded = 4 };
+        std::vector<std::pair<fc::Ns, std::pair<int, std::size_t>>> events;
+        for (std::size_t k = 0; k < calls.size(); ++k) {
+            const Call& c = calls[k];
+            events.push_back({c.wcall, {kDecide, k}});
+            events.push_back({c.wret, {kWaited, k}});
+            events.push_back({c.bexit, {kBegun, k}});
+            events.push_back({c.eentry, {kReady, k}});
+            events.push_back({c.eexit, {kEnded, k}});
+        }
+        std::stable_sort(events.begin(), events.end());
+        fc::LayerTime calls_time;
+        constexpr std::uint32_t kRenderThread = 1, kWaitThread = 2;
+        // (The `orphan` waits are noted above, before any call.)
+        std::ostringstream out;
+        for (const auto& [t, what] : events) {
+            const Call& c = calls[what.second];
+            switch (what.first) {
+            case kDecide: {
+                (void)planner.decide(t, t + S, 0, P, level, static_cast<std::uint32_t>(cfg["depth"]));
+                fc::Second second{};
+                if (planner.take_second(t, second)) {
+                    out << "second " << t / 1'000'000 << ' ' << second.need << ' '
+                        << second.frames[1] + second.frames[2] + second.frames[3] << '\n';
+                }
+                break;
+            }
+            case kWaited:
+                planner.waited(t, 0);
+                calls_time.add(kWaitThread, fc::LayerTime::Call::wait, c.wcall, c.wret);
+                break;
+            case kBegun:
+                calls_time.add(kRenderThread, fc::LayerTime::Call::begin, c.bentry, c.bexit);
+                break;
+            case kReady: {
+#ifdef XRFG_FREE_CADENCE_0222
+                if (cfg["own_wait"] != 0) planner.own_wait(c.wret);
+#endif
+                fc::Held held{};
+                const fc::Ns from = planner.sample_from(), own_from = planner.own_from(), cycle_from = planner.cycle_from();
+                held.sample = from > 0 && from < t ? calls_time.held(from, t, kRenderThread) : 0;
+                held.own = own_from > 0 && own_from < t ? calls_time.held(own_from, t, kRenderThread) : 0;
+                held.cycle = cycle_from > 0 && cycle_from < t ? calls_time.held(cycle_from, t, kRenderThread) : -1;
+                planner.ready(t, held);
+                // The synthetics the frame's pair queued, where the caller gives them (`queued`, -1: none).
+                if (cfg["queued"] >= 0) planner.queued(static_cast<std::uint32_t>(cfg["queued"]));
+                break;
+            }
+            default:
+                calls_time.add(kRenderThread, fc::LayerTime::Call::end, c.eentry, c.eexit);
+                break;
+            }
+        }
+        out << "end\n";
+        std::cout << out.str();
+        return 0;
+    }
+#endif
     const std::size_t n = frames.size();
     std::vector<Out> o(n);
     constexpr std::uint32_t kRender = 1, kWait = 2;
@@ -158,6 +247,9 @@ int main() {
             Out& f = o[kr];
             f.ready = t;
             if (use_planner) {
+#ifdef XRFG_FREE_CADENCE_0222
+                if (cfg["own_wait"] != 0) planner.own_wait(f.wret);
+#endif
 #ifdef XRFG_FREE_CADENCE_0219
                 if (config.net_layer_time) {
                     fc::Held held{};
