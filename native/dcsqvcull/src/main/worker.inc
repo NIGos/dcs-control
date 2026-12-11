@@ -109,6 +109,7 @@ void TickEngineParts() {
   // r10 vbpin gate: N4 judges with the pinned cost set while every billboard VB is pinned (perf_mon.h TreesByLimitTick).
   perfmon::g_treesPinned.store(vbpin::CoversNow(), std::memory_order_relaxed);
   const int vbNow = perfmon::g_treesStock.load(std::memory_order_relaxed) || pinBypass ? 0 : vbCfg;
+  bbpk::g_shippedOnly.store(g_cfg.billboardPackShippedOnly != 0, std::memory_order_relaxed);  // dev: read when a scan starts
   vbsp::g_sizeAssocWant.store(g_cfg.billboardPrefilterCache != 0 && !g_engineOff.load(), std::memory_order_relaxed);  // R2
   vbsp::Configure(g_engineOff.load() ? 0 : vbNow, g_cfg.billboardVbSpreadPasses,
                   g_engineOff.load() ? 0 : static_cast<int>(g_cfg.billboardVbSpreadTiming), g_cfg.billboardVbSpreadLogSec,
