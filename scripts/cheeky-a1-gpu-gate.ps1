@@ -30,7 +30,8 @@ $exe = Join-Path (Resolve-Path $Bin) 'CheekyRuntimeHostTests.exe'
 if (-not (Test-Path $exe)) { throw "Not built: $exe" }
 # Atomic take (DCSC_LOCK_OWNER wins over the script's name); $tookLock is false when the lock was already ours.
 try { $tookLock = Enter-QuietLock -What 'Cheeky A1 GPU gate (cheeky-a1-gpu-gate.ps1)' -Owner 'cheeky-a1-gate' -ExpectedMinutes 5 -TimeoutSec 0 -LockPath $lock }
-catch { "NOT RUN: quiet.lock held: $(Get-Content $lock -Raw)"; exit 2 }
+# Busy also when only shared holds (compiles, functional tests) are in: then there is no quiet.lock file to show.
+catch { "NOT RUN: lane busy: $(if (Test-Path $lock) { Get-Content $lock -Raw } else { $_.Exception.Message })"; exit 2 }
 $runs = @(
     @{ mode = ''; blocking = $true }, @{ mode = ''; blocking = $true }, @{ mode = ''; blocking = $true },
     @{ mode = ''; blocking = $false },
