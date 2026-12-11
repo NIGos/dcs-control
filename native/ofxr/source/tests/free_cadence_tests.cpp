@@ -708,7 +708,9 @@ struct DcsRun {
     double fps{};
 };
 
-DcsRun dcs_loop(bool net) {
+// DCS Control (0222): `orphan`, DCS's first wait for a frame it never ends (every flight since 2026-12-10), noted
+// before frame 0's; `own`, the layer naming each ready frame's own wait (Planner::own_wait).
+DcsRun dcs_loop(bool net, bool orphan = false, bool name_own = false, double work_ms = 14.0) {
     Config config = net ? net_config() : model_config(1, 3);
     config.margin = ms(2.0);
     if (net) {
@@ -722,7 +724,7 @@ DcsRun dcs_loop(bool net) {
     LayerTime time;
     constexpr std::uint32_t kRender = 1, kWait = 2;
     constexpr std::size_t kFrames = 2000;
-    const Ns work = ms(14.0), rel = ms(31.0), e = ms(1.4);
+    const Ns work = ms(work_ms), rel = ms(31.0), e = ms(1.4);
     std::vector<Ns> told(kFrames), exit(kFrames), ready(kFrames), wret(kFrames), begin(kFrames);
     DcsRun run{};
     // The wait for frame k, called at `call` (in time order: before frame k-1 is ready).
@@ -740,6 +742,9 @@ DcsRun dcs_loop(bool net) {
         planner.waited(wret[k], step.active ? step.hold : 0);
         time.add(kWait, LayerTime::Call::wait, call, wret[k]);
     };
+    if (orphan) {
+        planner.waited(ms(990.0));
+    }
     wait_for(0, ms(1000.0), 0);
     for (std::size_t k = 0; k < kFrames; ++k) {
         // Frame k begins once xrEndFrame of k-1 returned and its own wait did.
@@ -750,6 +755,9 @@ DcsRun dcs_loop(bool net) {
             wait_for(k + 1, (k >= 1 ? exit[k - 1] : begin[k]) + ms(0.2), begin[k] + ms(0.05));
         }
         ready[k] = begin[k] + ms(0.1) + work;
+        if (name_own) {
+            planner.own_wait(wret[k]);
+        }
         if (net) {
             Held held{};
             const Ns from = planner.sample_from(), own = planner.own_from(), cycle = planner.cycle_from();
@@ -782,6 +790,59 @@ void dcs_loop_tests() {
             "dcs loop: 0219 plans by the game's own time (" + std::to_string(fixed.frames[1]) + "/" +
                 std::to_string(fixed.frames[2]) + "/" + std::to_string(fixed.frames[3]) + ", " +
                 std::to_string(fixed.fps) + " fps)");
+}
+
+// DCS Control (0222): a ready pairs with its own wait (Planner::own_wait), whatever waits came before it that no frame
+// ended. Flight 2026-12-11 11:06 (a2engage): DCS's first wait is for a frame it never ends; paired in call order
+// every sample then spanned a frame more (the need 76 ms where its own was 60) and N = 3 held at 30 fps.
+void own_wait_tests() {
+    // The pairing (net_sample_tests' frames): 44 ms with its own wait, whatever wait came first.
+    for (const bool orphan : {false, true}) {
+        for (const bool own : {false, true}) {
+            Planner planner(net_config());
+            Ns t = ms(1000.0);
+            if (orphan) {
+                planner.waited(t - ms(500.0));
+            }
+            for (int i = 0; i < 10; ++i) {
+                planner.waited(t);
+                if (own) {
+                    planner.own_wait(t);
+                }
+                Held held{};
+                held.sample = ms(12.0);
+                planner.ready(t + ms(25.0), held);
+                t += ms(30.0);
+            }
+            const Step step = planner.decide(t, t, 0, kPeriod, 2);
+            const bool paired = !orphan || own;
+            require(step.active && (paired ? step.lead == ms(44.0) + ms(2.0) - kPeriod
+                                           : step.lead > ms(44.0) + ms(2.0) - kPeriod),
+                    std::string("own wait: ") + (orphan ? "orphan" : "none") + (own ? ", named" : ", call order"));
+        }
+    }
+    // Its own wait not outstanding (a ready the planner never saw the wait of): call order stands.
+    Planner planner(net_config());
+    planner.waited(ms(1000.0));
+    planner.own_wait(ms(999.0));
+    require(planner.own_from() == ms(1000.0), "own wait: unknown, nothing dropped");
+    planner.waited(ms(1010.0));
+    planner.own_wait(ms(1010.0));
+    require(planner.own_from() == ms(1010.0), "own wait: the earlier wait dropped");
+    // DCS's loop as the flights run it (the game 18 ms a frame, between one and two periods; tests/dcs_loop): with
+    // the start's orphan wait, in call order the need grows by a frame and the game is held near 3; named, as with no
+    // orphan at all.
+    const DcsRun clean = dcs_loop(true, false, false, 18.0);
+    const DcsRun orphaned = dcs_loop(true, true, false, 18.0);
+    const DcsRun named = dcs_loop(true, true, true, 18.0);
+    std::cout << "own wait: no orphan " << clean.frames[1] << "/" << clean.frames[2] << "/" << clean.frames[3] << " "
+              << clean.fps << " fps; orphan in call order " << orphaned.frames[1] << "/" << orphaned.frames[2] << "/"
+              << orphaned.frames[3] << " " << orphaned.fps << " fps; orphan named " << named.frames[1] << "/"
+              << named.frames[2] << "/" << named.frames[3] << " " << named.fps << " fps\n";
+    require(named.frames[1] == clean.frames[1] && named.frames[2] == clean.frames[2] &&
+                named.frames[3] == clean.frames[3],
+            "own wait: the orphan named changes nothing");
+    require(orphaned.fps < clean.fps - 5.0, "own wait: in call order the orphan holds the game");
 }
 
 // DCS Control (0220): the live switch's decision (mode_of_bits, live_switch).
@@ -845,6 +906,7 @@ int main() {
         pull_tests();
         trim_tests();
         dcs_loop_tests();
+        own_wait_tests(); // DCS Control (0222)
     } catch (const std::exception& error) {
         std::cerr << "free_cadence_tests failed: " << error.what() << '\n';
         return 1;

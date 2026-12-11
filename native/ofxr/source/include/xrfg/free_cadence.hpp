@@ -83,6 +83,8 @@
 // DCS Control (0219): Held, LayerTime, Second and the Config fields below (tools/fgpace/callreplay.cpp builds
 // against this header and the one before it).
 #define XRFG_FREE_CADENCE_0219 1
+// DCS Control (0222): Planner::own_wait.
+#define XRFG_FREE_CADENCE_0222 1
 
 namespace xrfg::latency::free_cadence {
 
@@ -360,6 +362,24 @@ public:
     // LayerTime::held over sample_from(), own_from() and cycle_from() to `at`). The planner's own hold is in it
     // where it delayed the frame, and is not taken off again.
     void ready(Ns at, const Held& held) noexcept { take_ready(at, held, config_.net_layer_time); }
+
+    // DCS Control (0222): the ready frame's own wait (its xrWaitFrame's return as waited() noted it), before its
+    // ready(): the waits noted before it are frames that never ended - DCS waits for a frame at the session's start
+    // and never submits it - and are dropped, so the ready pairs with its own wait. Paired in call order alone, that
+    // one wait put every sample one frame early for the whole session (reset() keeps the waits): each spanned a
+    // frame more, the need rose by the game's own time per frame (76 ms where its own two frames ahead took 60), and
+    // N = 3 held (flight 2026-12-11 11:06, a2engage). Nothing where its own wait is not outstanding.
+    void own_wait(Ns at) noexcept {
+        std::size_t own = 0;
+        while (own < wait_count_ && waits_[own].at != at) {
+            ++own;
+        }
+        if (own == 0 || own == wait_count_) {
+            return;
+        }
+        for (std::size_t i = own; i < wait_count_; ++i) waits_[i - own] = waits_[i];
+        wait_count_ -= own;
+    }
 
     // DCS Control (0210): the synthetics the pair ending with the frame just ended really queued ahead of the next
     // frame's GPU work (free_slots: 0 to N; 0 where no pair was made). Replaces N - 1 at the next decide().

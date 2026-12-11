@@ -21506,6 +21506,11 @@ XrResult layer_end_frame_impl(
         // next frame's wait for its own. A frame with no record is taken, as
         // before.
         std::optional<std::uint64_t> noted_generation;
+        // DCS Control (0222): and the return of the frame's own wait, which
+        // the planner pairs the ready with (Planner::own_wait): DCS waits for
+        // a frame at the session's start that it never ends, and in call
+        // order alone every ready took the wait before its own.
+        std::int64_t own_waited_ns = 0;
         if (state->free_cadence_configured && end_info != nullptr) {
             std::scoped_lock lock(state->mutex);
             const auto record = std::find_if(
@@ -21516,6 +21521,7 @@ XrResult layer_end_frame_impl(
                 });
             if (record != state->pending_frames.rend()) {
                 noted_generation = record->free_generation;
+                own_waited_ns = record->waited_ns; // DCS Control (0222)
             }
         }
         if (state->free_cadence_configured) {
@@ -21525,6 +21531,13 @@ XrResult layer_end_frame_impl(
             std::int64_t cycle_from = 0;
             {
                 std::scoped_lock free_lock(state->free_cadence_mutex);
+                // DCS Control (0222): the frame's own wait first (the waits
+                // noted before it are frames that never ended), so the spans
+                // below start where they should.
+                if (own_waited_ns > 0 &&
+                    (!noted_generation || *noted_generation == state->free_cadence_generation)) {
+                    state->free_cadence_planner.own_wait(own_waited_ns);
+                }
                 from = state->free_cadence_planner.sample_from();
                 own_from = state->free_cadence_planner.own_from();
                 cycle_from = state->free_cadence_planner.cycle_from();
