@@ -463,7 +463,7 @@ void RawModelTime() {
     const bool bad = r.source == rawmt::Source::none && std::string(why).find("no usable time") != std::string::npos;
     // Stored sample for builds with an RVA only: 2.9.32 (column 2); the others have none.
     const bool rvas = rawmt::kStoredRva[0] == 0 && rawmt::kStoredRva[1] == 0 && rawmt::kStoredRva[2] == 0x2e1738 &&
-                      fstart::kVisBuilds[2].stamp == 0x6afec037u;
+                      rawmt::kVisBuildCount == 3;  // S7: no PE-stamp table; Resolve reads the export
     Check(rawmt::Usable(0.0) && rawmt::Usable(12345.678) && !rawmt::Usable(std::numeric_limits<double>::infinity()) &&
               !rawmt::Usable(std::numeric_limits<double>::quiet_NaN()) && !rawmt::Usable(-1e12) && !rawmt::Usable(1e13) &&
               rawmt::Agree(10.0, 11.9) && !rawmt::Agree(10.0, 12.5),

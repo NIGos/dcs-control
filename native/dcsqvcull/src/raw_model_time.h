@@ -13,7 +13,7 @@
 //
 // Which source, in this order:
 //   Visualizer  the stored sample at Visualizer.dll + kStoredRva[build], only for a Visualizer build analysed for it
-//               (fstart::VisBuildOf: PE timestamp and the getter's lea byte for byte; today 2.9.32 only). Read with
+//               (was fstart::VisBuildOf by PE timestamp, 2.9.32 only; unused since S7 removed build stamps). Read with
 //               SEH, no call into DCS. Taken only when it agrees with one call of the export made now (within
 //               kAgreeSeconds), where the export exists.
 //   export      GetProcAddress(World.dll, kExport): a call per frame on the render thread, the thread DCS's own frame
@@ -29,8 +29,11 @@
 namespace rawmt {
 
 constexpr const char* kExport = "?GetModelTimeRaw@wTime@@SANXZ";
-// DAT_1802e1738 - 0x180000000, per fstart::kVisBuilds column (0 = not analysed: the export is used).
-constexpr uint32_t kStoredRva[fstart::kVisBuildCount] = {0, 0, 0x2e1738};
+// DAT_1802e1738 - 0x180000000, per Visualizer build analysed (2.9.30, 2.9.31, 2.9.32; 0 = not analysed: the export is
+// used). Kept for Choose's tests only: since S7 no lever identifies a DCS build by its PE stamp (fstart::VisBuildOf and its
+// columns are gone), so Resolve never takes this path and reads the export, which every DCS build since 2.9.30 has.
+constexpr int kVisBuildCount = 3;
+constexpr uint32_t kStoredRva[kVisBuildCount] = {0, 0, 0x2e1738};
 // The stored sample and the export's value, read together, are the same clock: at most this far apart (the sample is
 // the frame's, the call is later; a frame is tens of milliseconds, a pause none).
 constexpr double kAgreeSeconds = 2.0;
@@ -58,7 +61,7 @@ inline Resolved Choose(int build, const double* stored, bool storedReadable, dou
                        double exportNow, const char** why) {
   Resolved r;
   const char* w = "";
-  const bool storedKnown = build >= 0 && build < fstart::kVisBuildCount && kStoredRva[build] != 0 && stored != nullptr;
+  const bool storedKnown = build >= 0 && build < kVisBuildCount && kStoredRva[build] != 0 && stored != nullptr;
   if (storedKnown && storedReadable && Usable(storedNow) && (!haveExportNow || Agree(storedNow, exportNow))) {
     r.source = Source::visualizer;
     r.stored = stored;
@@ -119,7 +122,8 @@ inline bool CallOnce(RawFn fn, double& out) {
 // At the contract's start (worker thread): finds the pieces in the loaded modules and chooses. `why` as Choose's.
 inline Resolved Resolve(HMODULE visualizer, HMODULE world, const char** why) {
   uint8_t* vis = reinterpret_cast<uint8_t*>(visualizer);
-  const int build = vis ? fstart::VisBuildOf(vis) : -1;
+  const int build = -1;  // no build identification by PE stamp (S7): the export, found by name, is the source
+  (void)vis;
   const double* stored = build >= 0 && kStoredRva[build] ? reinterpret_cast<const double*>(vis + kStoredRva[build]) : nullptr;
   RawFn fn = world ? reinterpret_cast<RawFn>(GetProcAddress(world, kExport)) : nullptr;
   double storedNow = 0, exportNow = 0;
