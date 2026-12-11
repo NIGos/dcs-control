@@ -407,6 +407,10 @@ struct Config {
   // R2 (fable audit 2026-12-07, vb_spread.h): [D3D] BillboardPrefilterCache 1 = the prefilter's size cache 4-way,
   // 4096 slots (default 0: 512 direct-mapped slots). Exact (one-way); live.
   int billboardPrefilterCache = 0;
+  // W-11 (final audit 2026-12-06 N1, vb_spread.h): [D3D] BillboardPrefilterNotes 0 off (default), 1 = the prefilter
+  // learns notes from its reads and remembers a refusal until DCS's next IA set, 2 = verify (refusals read and checked
+  // against the stock path, stock decisions). Exact (one-way: only refusals, a wrong one draws stock); live.
+  int billboardPrefilterNotes = 0;
   // VB pinned at creation (fable audit 2026-12-07 REVIEW-2 §1.2, vb_pin.h): [D3D] BillboardPinAtCreation 0 off (default:
   // nothing installed), 1 = DCS's 720-byte IMMUTABLE VBs get a fast GPU address at CreateBuffer (exact: DCS's bytes,
   // another allocation; the spread's per-draw hook goes out once every billboard VB is pinned and BillboardPack is

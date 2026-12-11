@@ -176,6 +176,294 @@ void IdentifyTests() {
         "vbsp: FlatSpreadAllowed: IMMUTABLE only in every pass");
 }
 
+// W-11 ([D3D] BillboardPrefilterNotes, vb_spread.h): learned notes and the reject memory, offline. A simulated d3d11
+// IA state (the truth; pointers compared, never dereferenced) and DrawPreBody's decision step for step (the same calls in
+// the same order: PrefilterRejects, NoteSize unless verifying, Identify, VerifyRefusal or LearnNotes). Cases, then a
+// seeded fuzz with the properties the exactness argument claims, then two mutants the fuzz and verify must catch.
+namespace w11 {
+constexpr uintptr_t kIbBb = 0x7f0000010000, kIbBig = 0x7f0000010040, kVbBb = 0x7f0000020000, kVbSmall = 0x7f0000020040,
+                    kVbBig = 0x7f0000020080;
+struct Ia {
+  uintptr_t ib = kIbBb;
+  DXGI_FORMAT fmt = DXGI_FORMAT_R32_UINT;
+  UINT ibOff = 0;
+  uintptr_t vb = kVbBb;
+  UINT stride = 72, vbOff = 0;
+  D3D11_PRIMITIVE_TOPOLOGY topo = D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
+};
+inline ID3D11Buffer* P(uintptr_t v) { return reinterpret_cast<ID3D11Buffer*>(v); }
+inline UINT Bytes(uintptr_t v) {
+  return v == kIbBb ? 72u : v == kIbBig ? 14712u : v == kVbBb ? 720u : v == kVbSmall ? 576u : v == kVbBig ? 15360u : 0u;
+}
+inline DrawIa Read(const Ia& t) {
+  DrawIa d;
+  d.ib = t.ib != 0, d.ibFmt = t.fmt, d.ibOff = t.ibOff, d.ibBytes = Bytes(t.ib);
+  d.vb = t.vb != 0, d.vbStride = t.stride, d.vbOff = t.vbOff, d.vbBytes = Bytes(t.vb);
+  d.topo = t.topo;
+  return d;
+}
+struct Out {
+  bool refused = false, spread = false, wrong = false;  // wrong: refused (no read) although Identify accepts
+};
+bool g_mutTopo = false;  // mutant 2: a topology refusal remembered too
+inline Out Draw(const Ia& t) {
+  Out o;
+  const DrawIa ia = Read(t);
+  bool verify = false;
+  if (PrefilterRejects()) {
+    if (g_rt.w11 != 2) {
+      o.refused = true;
+      o.wrong = Identify(ia) == kMatch;
+      return o;
+    }
+    verify = true;
+  }
+  if (!verify) {
+    if (ia.ib) NoteSize(P(t.ib), ia.ibBytes, g_sizePass);
+    if (ia.vb) NoteSize(P(t.vb), ia.vbBytes, g_sizePass);
+  }
+  const Match m = Identify(ia);
+  if (verify)
+    VerifyRefusal(P(t.ib), P(t.vb), ia, m);
+  else if (g_rt.w11) {
+    LearnNotes(P(t.ib), P(t.vb), ia, m);
+    if (g_mutTopo && m == kTopology) g_rt.rejMemo = true;
+  }
+  o.spread = m == kMatch;
+  return o;
+}
+// PassBegin's resets and early_shaders.h's NoteIaHooked after the re-arm points.
+inline void Begin(int mode, bool hooked) {
+  g_rt.ibKnown = g_rt.vbKnown = false;
+  g_rt.w11 = 0, g_rt.rejMemo = false;
+  ++g_sizePass;
+  g_notesWant = mode;
+  NoteIaHooked(hooked);
+}
+bool g_mutKeep = false;  // mutant 1: a hooked set does not end the memory
+inline void SetIb(Ia& t, uintptr_t b, DXGI_FORMAT f, UINT o) {
+  t.ib = b, t.fmt = f, t.ibOff = o;
+  const bool m = g_rt.rejMemo;
+  NoteIb(P(b), f, o);
+  if (g_mutKeep) g_rt.rejMemo = m;
+}
+inline void SetVb(Ia& t, UINT slot, uintptr_t b, UINT st, UINT o) {
+  if (slot == 0) t.vb = b, t.stride = st, t.vbOff = o;
+  ID3D11Buffer* const bb[1] = {P(b)};
+  const UINT sv[1] = {st}, ov[1] = {o};
+  const bool m = g_rt.rejMemo;
+  NoteVb(slot, 1, bb, sv, ov);
+  if (g_mutKeep) g_rt.rejMemo = m;
+}
+struct Rng {
+  uint32_t x;
+  uint32_t operator()(uint32_t n) {
+    x ^= x << 13, x ^= x >> 17, x ^= x << 5;
+    return x % n;
+  }
+};
+struct FuzzResult {
+  uint64_t draws = 0, refused = 0, spread = 0, wrong = 0, wrongClean = 0, wrongTopoOnly = 0, acceptNotBb = 0,
+           stockDiffer = 0, miss = 0, memo = 0;
+};
+// One run of the seeded stream at one mode. Pass "clean" = no unhooked change since its begin; "topo only" = only
+// unhooked topology changes (the topology setter is never hooked); the rest may change buffers behind the hooks too.
+inline FuzzResult Fuzz(int mode, uint32_t seed) {
+  FuzzResult r;
+  Rng g{seed};
+  ClearSizes();
+  g_sizePass = 50000;
+  const uint64_t m0 = c_w11MissNote.load() + c_w11MissSize.load() + c_w11MissMemo.load(), memo0 = c_w11Memo.load();
+  Ia t;
+  for (int pass = 0; pass < 300; ++pass) {
+    Begin(mode, true);
+    bool bufDirty = false, topoDirty = false;
+    // the pass's regime: half clean (hooked sets only), a quarter topology changes only, a quarter anything
+    const uint32_t kind = g(4);
+    for (int ev = 0; ev < 48; ++ev) {
+      uint32_t e = g(100);
+      if (e >= 80 && kind < 2) e = 0;          // clean: an unhooked change becomes a draw
+      if (e >= 80 && e < 88 && kind == 2) e = 90;  // topology only: an unhooked buffer change becomes a topology change
+      if (e < 50) {
+        const Out o = Draw(t);
+        const bool bb = Identify(Read(t)) == kMatch;
+        ++r.draws;
+        r.refused += o.refused, r.spread += o.spread;
+        if (o.spread && !bb) ++r.acceptNotBb;
+        if (mode == 2 && o.spread != bb) ++r.stockDiffer;
+        if (o.wrong) {
+          ++r.wrong;
+          if (!bufDirty && !topoDirty) ++r.wrongClean;
+          if (!bufDirty && topoDirty) ++r.wrongTopoOnly;
+        }
+      } else if (e < 62) {
+        const uint32_t k = g(10);
+        SetIb(t, k < 6 ? kIbBb : k < 7 ? kIbBig : k < 8 ? 0 : kIbBb, k == 8 ? DXGI_FORMAT_R16_UINT : DXGI_FORMAT_R32_UINT, k == 9 ? 4u : 0u);
+      } else if (e < 74) {
+        const uint32_t k = g(10);
+        SetVb(t, 0, k < 6 ? kVbBb : k < 7 ? kVbSmall : k < 8 ? kVbBig : k < 9 ? 0 : kVbBb, k == 9 ? 60u : k == 7 ? 20u : 72u, 0);
+      } else if (e < 80) {
+        SetVb(t, 1 + g(3), kVbBig, 20, 0);  // other slots: Identify's inputs untouched
+      } else if (e < 84) {
+        t.ib = g(2) ? kIbBb : kIbBig;  // unhooked (ClearState / ExecuteCommandList / a foreign hook): no note
+        bufDirty = true;
+      } else if (e < 88) {
+        t.vb = g(2) ? kVbBb : kVbSmall, t.stride = 72;
+        bufDirty = true;
+      } else {
+        t.topo = g(4) ? D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST : D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP;  // never hooked
+        topoDirty = true;
+      }
+    }
+  }
+  r.miss = c_w11MissNote.load() + c_w11MissSize.load() + c_w11MissMemo.load() - m0;
+  r.memo = c_w11Memo.load() - memo0;
+  return r;
+}
+}  // namespace w11
+
+void W11Tests() {
+  using namespace w11;
+  const Rt saved = g_rt;
+  const uint64_t savedPass = g_sizePass;
+  const int savedWant = g_notesWant.load(), savedNoted = g_w11MissNoted;
+  const bool savedAssoc = g_sizeAssoc;
+  g_sizeAssoc = false;
+  g_w11MissNoted = kW11MissNotes;  // no mismatch notes queued by these tests
+  ClearSizes();
+  g_sizePass = 40000;
+  // the key: 0..2, anything else 0
+  SetNotesWant(5);
+  Check(g_notesWant.load() == 0, "w11: BillboardPrefilterNotes=5 refused (taken as 0)");
+  SetNotesWant(2);
+  Check(g_notesWant.load() == 2, "w11: BillboardPrefilterNotes=2 (verify) applied");
+  // mode latched per pass: 0 without both IA setters hooked, 0 with the key 0
+  Begin(1, false);
+  Check(g_rt.w11 == 0, "w11: key 1 but an IA setter not armed: off for the pass (a learned note would never be replaced)");
+  Begin(0, true);
+  Check(g_rt.w11 == 0, "w11: key 0: off");
+  {
+    Ia t;
+    t.stride = 60;  // bound before the pass: no note
+    const uint64_t l0 = c_w11Learn.load(), m0 = c_w11Memo.load();
+    const Out a = Draw(t), b = Draw(t);
+    Check(!a.refused && !b.refused && !g_rt.rejMemo && !g_rt.vbKnown && c_w11Learn.load() == l0 && c_w11Memo.load() == m0,
+          "w11: key 0: nothing learned, no memory: both draws read (today's prefilter exactly)");
+  }
+  // key 1: learned notes and the memory
+  {
+    Begin(1, true);
+    Check(g_rt.w11 == 1, "w11: key 1 with both IA setters hooked: on for the pass");
+    Ia t;
+    t.stride = 60;
+    const uint64_t l0 = c_w11Learn.load(), m0 = c_w11Memo.load();
+    const Out a = Draw(t);
+    Check(!a.refused && !a.spread && g_rt.rejMemo && g_rt.vbKnown && g_rt.vbStrideSet == 60 && c_w11Learn.load() == l0 + 1,
+          "w11: the first draw is read (no note), refused by Identify: notes learned, memory set");
+    const Out b = Draw(t);
+    Check(b.refused && g_rt.rejWhy == kWhyMemo && c_w11Memo.load() == m0 + 1, "w11: the next draw is refused by the memory, no read");
+    SetVb(t, 2, kVbBig, 20, 0);
+    Check(g_rt.rejMemo, "w11: a set of VB slot 2 keeps the memory (Identify reads slot 0 only)");
+    SetVb(t, 0, kVbBb, 72, 0);
+    Check(!g_rt.rejMemo, "w11: DCS's hooked set of slot 0 ends the memory");
+    const Out c = Draw(t);
+    Check(!c.refused && c.spread, "w11: the billboard after the set is read and accepted");
+    SetIb(t, kIbBig, DXGI_FORMAT_R32_UINT, 0);
+    const Out d = Draw(t);
+    Check(!d.refused && !d.spread && g_rt.rejMemo, "w11: a 14712 B IB (size unknown) is read once, refused, remembered");
+    SetIb(t, kIbBb, DXGI_FORMAT_R32_UINT, 0);
+    Check(!g_rt.rejMemo && Draw(t).spread, "w11: the hooked IB set ends the memory: the billboard is accepted again");
+    g_rt.rejMemo = true;
+    NoteVb(0, 1, nullptr, nullptr, nullptr);
+    Check(!g_rt.rejMemo && !g_rt.vbKnown, "w11: a slot-0 set with null arrays ends the memory and the VB note");
+    g_prefilterOff = true;
+    g_rt.rejMemo = true;
+    Check(!PrefilterRejects(), "w11: BillboardVbSpreadTiming bit 2 (old path) ignores the memory too");
+    g_prefilterOff = false;
+    g_rt.rejMemo = false;
+  }
+  // topology: never remembered (its setter is not hooked)
+  {
+    Begin(1, true);
+    Ia t;
+    t.topo = D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP;
+    const Out a = Draw(t);
+    Check(!a.spread && !g_rt.rejMemo, "w11: a topology refusal is not remembered");
+    t.topo = D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST;  // unhooked
+    const Out b = Draw(t);
+    Check(!b.refused && b.spread, "w11: after an unhooked topology change the billboard is read and accepted");
+  }
+  // verify (2): an unhooked set under a memory = a counted mismatch, decided by the stock path
+  {
+    Begin(2, true);
+    Ia t;
+    t.ib = kIbBig;
+    const uint64_t c0 = c_w11Checked.load(), mm0 = c_w11MissMemo.load(), tm0 = c_w11TopoMoved.load(), st0 = c_w11Stale.load();
+    Draw(t);  // read, refused (IB size), remembered
+    Check(g_rt.rejMemo, "w11 verify: the memory is set as with key 1");
+    t.topo = D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP;  // unhooked topology change, IB still too big
+    const Out a = Draw(t);
+    Check(!a.refused && !a.spread && c_w11Checked.load() == c0 + 1 && c_w11TopoMoved.load() == tm0 + 1 &&
+              c_w11MissMemo.load() == mm0,
+          "w11 verify: a memory refusal over another topology is counted (topology moved), not a mismatch");
+    t.ib = kIbBb, t.topo = D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST;  // unhooked: the billboard back without a hooked set
+    const Out b = Draw(t);
+    Check(!b.refused && b.spread && c_w11MissMemo.load() == mm0 + 1 && c_w11Checked.load() == c0 + 2 && c_w11Stale.load() > st0,
+          "w11 verify: a billboard behind a stale memory: mismatch (memory) counted, the stock path accepts it");
+    Check(g_rt.rejMemo && g_rt.ibSet == P(kIbBig),
+          "w11 verify: nothing learned from a verified draw (the memory and the notes stay as key 1 would keep them)");
+    Begin(1, true);
+    t.ib = kIbBig;
+    Draw(t);
+    t.ib = kIbBb;  // unhooked
+    const Out c = Draw(t);
+    Check(c.refused && c.wrong, "w11 key 1: the same stale memory refuses the billboard: it draws stock (one-way, exact)");
+  }
+  // the fuzz: properties of the exactness argument, and verify measuring exactly what key 1 loses
+  {
+    uint64_t draws = 0, wrong = 0, wrongClean = 0, wrongTopo = 0, acceptNotBb = 0, stockDiffer = 0, miss = 0, memo = 0, refused1 = 0,
+             refused0 = 0;
+    bool same = true;
+    for (uint32_t seed : {0x1234567u, 0x9e3779b9u, 0xdeadbeefu, 0x2468aceu}) {
+      const FuzzResult r0 = Fuzz(0, seed), r1 = Fuzz(1, seed), r2 = Fuzz(2, seed);
+      draws += r1.draws, wrong += r1.wrong, wrongClean += r1.wrongClean, wrongTopo += r1.wrongTopoOnly;
+      acceptNotBb += r0.acceptNotBb + r1.acceptNotBb + r2.acceptNotBb, stockDiffer += r2.stockDiffer, miss += r2.miss;
+      memo += r1.memo, refused1 += r1.refused, refused0 += r0.refused;
+      same = same && r2.miss == r1.wrong && r2.refused == 0;
+    }
+    printf("  w11 fuzz: %llu draws, key 0 refused %llu, key 1 refused %llu (memory %llu), key 1 wrong refusals %llu "
+           "(clean passes %llu, topology-only %llu), verify mismatches %llu\n",
+           static_cast<unsigned long long>(draws), static_cast<unsigned long long>(refused0),
+           static_cast<unsigned long long>(refused1), static_cast<unsigned long long>(memo),
+           static_cast<unsigned long long>(wrong), static_cast<unsigned long long>(wrongClean),
+           static_cast<unsigned long long>(wrongTopo), static_cast<unsigned long long>(miss));
+    Check(acceptNotBb == 0, "w11 fuzz: no mode ever accepts a draw Identify refuses on d3d11's state (accepts are read)");
+    Check(wrongClean == 0 && wrongTopo == 0,
+          "w11 fuzz: key 1 refuses no billboard in a pass without an unhooked buffer change (topology changes included)");
+    Check(refused1 > refused0 && memo > 0, "w11 fuzz: key 1 refuses more draws than key 0 (the lever does something)");
+    Check(wrong > 0, "w11 fuzz: unhooked buffer changes do make key 1 refuse billboards (the stream reaches the case)");
+    Check(stockDiffer == 0 && same,
+          "w11 fuzz: verify decides every draw as the stock path and counts exactly key 1's wrong refusals");
+    // mutants: a hooked set that keeps the memory; a remembered topology refusal. Both must show up as wrong
+    // refusals in clean passes (or topology-only passes) and as verify mismatches.
+    g_mutKeep = true;
+    const FuzzResult k1 = Fuzz(1, 0x1234567u), k2 = Fuzz(2, 0x1234567u);
+    g_mutKeep = false;
+    Check(k1.wrongClean > 0 && k2.miss > 0, "w11 mutant (memory kept over a hooked set): caught by the fuzz and by verify");
+    g_mutTopo = true;
+    const FuzzResult t1 = Fuzz(1, 0x9e3779b9u), t2 = Fuzz(2, 0x9e3779b9u);
+    g_mutTopo = false;
+    Check(t1.wrongTopoOnly + t1.wrongClean > 0 && t2.miss > 0,
+          "w11 mutant (topology refusal remembered): caught by the fuzz and by verify");
+  }
+  ClearSizes();
+  g_sizeAssoc = savedAssoc;
+  g_sizePass = savedPass;
+  g_notesWant = savedWant;
+  g_w11MissNoted = savedNoted;
+  g_rt = saved;
+}
+
 void KeyAndLayoutTests() {
   Check(StrideFromKey(0) == 0 && StrideFromKey(256) == 256 && StrideFromKey(1024) == 1024 && StrideFromKey(72) == 72 &&
             StrideFromKey(4096) == 4096,
@@ -740,6 +1028,67 @@ void WarpPathTests() {
     Check(out && !eshd::AnyArmed(), "vbsp: the pass end takes the re-arm points and the indirect arm out");
   }
 
+  // W-11 ([D3D] BillboardPrefilterNotes) through the real arm on WARP: a pass whose slot-0 VB is bound at stride 60
+  // before it began (no note); draw 1 is read and refused (stride), draw 2 follows with the same state, then slot 0 is
+  // set to the billboard either through DCS's hooked setter or behind the hooks (d3d11's own entry: the stale case),
+  // then draw 3. Every run's picture equals the stock one (nothing armed); the counters say who read what.
+  {
+    struct W11Run {
+      std::vector<uint8_t> img;
+      int w11 = -1;
+      uint64_t spread = 0, memo = 0, learn = 0, checked = 0, miss = 0;
+    };
+    const UINT s60 = 60, s72 = 72, o0 = 0;
+    auto run = [&](int stride, int mode, bool unhooked, uint64_t frame) {
+      W11Run x;
+      g_stride = stride, g_timing = 0;
+      g_notesWant = mode;
+      const uint64_t sp0 = c_drawsSpread.load(), m0 = c_w11Memo.load(), l0 = c_w11Learn.load(), c0 = c_w11Checked.load(),
+                     mi0 = c_w11MissNote.load() + c_w11MissSize.load() + c_w11MissMemo.load();
+      ptiming::g_execFrame = frame;
+      r.Bind(r.vb);
+      r.w.c->IASetVertexBuffers(0, 1, &r.vb, &s60, &o0);  // before the pass: nothing armed, no note
+      eshd::OnBoundaryBody(pass, true, 0);
+      x.w11 = g_rt.w11;
+      r.w.c->DrawIndexedInstancedIndirect(r.args, 0);
+      r.w.c->DrawIndexedInstancedIndirect(r.args, 0);
+      if (unhooked && eshd::g_rpArmed[eshd::kRpIaVb])
+        reinterpret_cast<eshd::IaVbFn>(eshd::g_rpOrig[eshd::kRpIaVb])(r.w.c, 0, 1, &r.vb, &s72, &o0);
+      else
+        r.w.c->IASetVertexBuffers(0, 1, &r.vb, &s72, &o0);
+      r.w.c->DrawIndexedInstancedIndirect(r.args, 0);
+      eshd::OnBoundaryBody(pass, false, 0);
+      x.img = r.Read();
+      x.spread = c_drawsSpread.load() - sp0, x.memo = c_w11Memo.load() - m0, x.learn = c_w11Learn.load() - l0;
+      x.checked = c_w11Checked.load() - c0;
+      x.miss = c_w11MissNote.load() + c_w11MissSize.load() + c_w11MissMemo.load() - mi0;
+      return x;
+    };
+    const int savedNoted = g_w11MissNoted;
+    g_w11MissNoted = kW11MissNotes;
+    const W11Run ref = run(0, 0, false, 9000);  // stock: nothing armed
+    const W11Run k0 = run(256, 0, false, 9001), k1 = run(256, 1, false, 9002), k1s = run(256, 1, true, 9003),
+                 k2 = run(256, 2, false, 9004), k2s = run(256, 2, true, 9005);
+    if (k1.w11 != 1) {
+      QvSkip("w11: the IA re-arm points were not both armed on this driver: W-11 stays off (checked offline only)\n");
+    } else {
+      Check(!ref.img.empty() && k0.img == ref.img && k1.img == ref.img && k1s.img == ref.img && k2.img == ref.img &&
+                k2s.img == ref.img,
+            "w11 WARP: key 0, 1 and 2, hooked or stale: every picture equals the stock one bit for bit");
+      Check(k0.w11 == 0 && k0.spread == 1 && k0.memo == 0 && k0.learn == 0, "w11 WARP: key 0: today's prefilter (draw 3 spread)");
+      Check(k1.spread == 1 && k1.memo == 1 && k1.learn == 1,
+            "w11 WARP: key 1: draw 1 read and learned, draw 2 refused by the memory, the hooked set ends it, draw 3 spread");
+      Check(k1s.spread == 0 && k1s.memo == 2,
+            "w11 WARP: key 1, slot 0 set behind the hooks: draw 3 refused by the stale memory and drawn stock (one-way)");
+      Check(k2.w11 == 2 && k2.spread == 1 && k2.checked == 1 && k2.miss == 0, "w11 WARP: verify, hooked set: 1 refusal checked, 0 mismatches");
+      Check(k2s.spread == 1 && k2s.checked == 2 && k2s.miss == 1,
+            "w11 WARP: verify, stale memory: the billboard is decided by the stock path (spread) and counted as 1 mismatch");
+    }
+    g_notesWant = 0;
+    g_w11MissNoted = savedNoted;
+    g_stride = 256;
+  }
+
   // the cache drops on request (mission event / stride change) at the next top-level pass
   g_resetReq = true;
   FrameStep(r.w.c, r.w.d, 8000);
@@ -803,6 +1152,7 @@ void StatusTests() {
 
 void Run() {
   IdentifyTests();
+  W11Tests();
   KeyAndLayoutTests();
   SumAndLineTests();
   StatusTests();

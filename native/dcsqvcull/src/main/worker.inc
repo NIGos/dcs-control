@@ -110,6 +110,7 @@ void TickEngineParts() {
   perfmon::g_treesPinned.store(vbpin::CoversNow(), std::memory_order_relaxed);
   const int vbNow = perfmon::g_treesStock.load(std::memory_order_relaxed) || pinBypass ? 0 : vbCfg;
   vbsp::g_sizeAssocWant.store(g_cfg.billboardPrefilterCache != 0 && !g_engineOff.load(), std::memory_order_relaxed);  // R2
+  vbsp::SetNotesWant(g_engineOff.load() ? 0 : g_cfg.billboardPrefilterNotes);  // W-11 (latched per pass)
   vbsp::Configure(g_engineOff.load() ? 0 : vbNow, g_cfg.billboardVbSpreadPasses,
                   g_engineOff.load() ? 0 : static_cast<int>(g_cfg.billboardVbSpreadTiming), g_cfg.billboardVbSpreadLogSec,
                   g_cfg.billboardVbSpreadBlock, g_engineOff.load() ? 0 : pkCfg, g_cfg.billboardVbSpreadTimePasses);

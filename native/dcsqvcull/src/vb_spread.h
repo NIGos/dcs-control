@@ -416,6 +416,41 @@ std::atomic<bool> g_prefilterOff{false};
 std::atomic<bool> g_sizeCacheOff{false};  // [D3D] BillboardVbSpreadTiming bit 4: the prefilter's size cache off (A/B)
 std::atomic<bool> g_sizeCacheLeanOff{false};  // [D3D] RtLeanOff bit 32768 (perception_tick.inc): the same, frame A/B-able
 std::atomic<bool> g_cpuCost{false};
+// W-11 (final audit 2026-12-06 I_LEVERS N1, MEASUREMENTS.md w-11-prefilter-from-notes-one-way-n1): [D3D]
+// BillboardPrefilterNotes 0 = off (default: today's prefilter, byte for byte the same decisions), 1 = on, 2 = verify.
+// With 1, in a pass whose IASetIndexBuffer and IASetVertexBuffers entries are both armed as re-arm points:
+//   learned notes  a draw the prefilter passed on, read through IAGet* as before, leaves what it read (IB pointer /
+//                  format / offset, slot-0 VB pointer / stride / offset) as the pass's notes, so the next draws decide
+//                  from the notes even when DCS bound them before the pass began (the "no note" draws of R2);
+//   reject memory  when that read draw was refused by Identify for an IB or VB reason (never for topology: the
+//                  topology setter is not hooked), the following draws are refused with no read until a hooked IA set
+//                  (NoteIb, NoteVb of slot 0) or the next pass.
+// EXACTNESS (one-way, the same argument as the notes and the size cache above): W-11 only adds rejects. Every draw that
+// is spread or packed is still accepted by IAGet* + GetDesc + IAGetPrimitiveTopology + Identify on d3d11's own state
+// at that draw, unchanged. A learned note or a memory is d3d11's state as read at an earlier draw of the same pass;
+// it goes stale only through a change the hooks do not see (ClearState, ExecuteCommandList, SwapDeviceContextState,
+// a setter slot taken by another hook, an unhooked IASetPrimitiveTopology). Stale, it can only refuse a real
+// billboard, which then draws with DCS's own binding: the stock draw, the same image (the copy is exact; packing
+// works per draw). It never sends a non-billboard draw into the spread: an accept is never decided from a note.
+// The memory skips topology rejects, so an unhooked topology change cannot make it refuse a billboard at all.
+// Verify (2): the same notes and memory are kept exactly as with 1 (nothing learned or cached from a verified draw),
+// but every draw the prefilter would refuse (W-11's and the shipped notes / size cache's) is read through the stock
+// path and decided by it (old-path behaviour); a mismatch = a refused draw that Identify accepts (a billboard the lever
+// would have left stock), counted by cause (note, size cache, memory) and the first ones noted; "topology moved" =
+// a memory refusal whose read topology differs from the one at the memory's draw (must stay 0 by design or say how
+// often the unhooked setter ran). Pre-registered verify rule (readout_w11notes.py): PASS = 0 mismatches over >= 3000
+// frames with >= 1 memory refusal per frame.
+std::atomic<int> g_notesWant{0};
+int g_notesLogged = -1;  // worker: the value last logged
+inline void SetNotesWant(int v) {  // worker (worker.inc, every tick): 0 under the kill switch
+  if (v < 0 || v > 2) v = 0;
+  g_notesWant.store(v, std::memory_order_relaxed);
+  if (v != g_notesLogged) {
+    g_notesLogged = v;
+    Log("vb spread prefilter notes (W-11): [D3D] BillboardPrefilterNotes=%d (%s)", v,
+        v == 2 ? "verify: refusals read and checked, stock decisions" : v == 1 ? "on: learned notes, reject memory" : "off");
+  }
+}
 inline bool Wanted() {
   return !g_disabled.load(std::memory_order_relaxed) &&
          (g_stride.load(std::memory_order_relaxed) > 0 || g_timing.load(std::memory_order_relaxed) != 0 ||
@@ -591,6 +626,12 @@ struct Rt {
   UINT ibOffSet = 0;
   ID3D11Buffer* vbSet = nullptr;  // pointer only, never dereferenced
   UINT vbStrideSet = 0, vbOffSet = 0;
+  // W-11 ([D3D] BillboardPrefilterNotes, above): the mode latched for this pass (0 unless both IA setters are armed),
+  // the reject memory, the topology read at the memory's draw, why the last prefilter refusal refused
+  int w11 = 0;
+  bool rejMemo = false;
+  D3D11_PRIMITIVE_TOPOLOGY memoTopo = D3D11_PRIMITIVE_TOPOLOGY_UNDEFINED;
+  int rejWhy = 0;  // kWhy* (vb_spread.h PrefilterRejects)
   // rt_measure.h ([RtMeasure] EmptyIndirect, measure only): the counted pass's index (-1: not counted) and whether the
   // pass is armed for the count alone (the spread does not select it: no spread, no timing, no spread counters)
   int countPass = -1;
@@ -854,6 +895,7 @@ bool PassBegin(void* pass, const char* label, Ctx* c, ID3D11Device* d) {
   strncpy_s(g_rt.label, label ? label : "?", _TRUNCATE);
   g_rt.passIndirect = 0;
   g_rt.ibKnown = g_rt.vbKnown = false;  // nothing noted yet in this pass: the first draws read d3d11's state
+  g_rt.w11 = 0, g_rt.rejMemo = false;  // W-11: set by NoteIaHooked once the re-arm points are armed
   ++g_sizePass;
   g_rt.stride = ps.stride;  // 0 in a pass selected for timing only
   g_rt.timing = timing;
@@ -989,14 +1031,26 @@ void LogIa(const DrawIa& ia, Match m) {
 // Before DCS's DrawIndexedInstancedIndirect inside a selected, armed pass (early_shaders.h Pre, render thread, under
 // its SEH frame). True when Post has work (a binding to put back or a draw timestamp to close).
 // The IA prefilter's notes (early_shaders.h re-arm setters, render thread, DCS's context, outside our own hooks).
+// A hooked set of Identify's inputs ends W-11's reject memory (a set of VB slots above 0 does not touch them).
 inline void NoteIb(ID3D11Buffer* b, DXGI_FORMAT f, UINT o) {
   g_rt.ibSet = b, g_rt.ibFmtSet = f, g_rt.ibOffSet = o, g_rt.ibKnown = true;
+  g_rt.rejMemo = false;
 }
 inline void NoteVb(UINT start, UINT n, ID3D11Buffer* const* b, const UINT* st, const UINT* o) {
   if (start > 0 || n == 0) return;  // slot 0 untouched
+  g_rt.rejMemo = false;
   if (!b || !st || !o) { g_rt.vbKnown = false; return; }
   g_rt.vbSet = b[0], g_rt.vbStrideSet = st[0], g_rt.vbOffSet = o[0], g_rt.vbKnown = true;
 }
+// W-11: after early_shaders.h armed the re-arm points of a spread pass (render thread). Learned notes and the memory
+// need both IA setters hooked for the whole pass: without them a learned note would never be replaced by DCS's sets.
+inline void NoteIaHooked(bool both) {
+  const int v = g_notesWant.load(std::memory_order_relaxed);
+  g_rt.w11 = both && v >= 1 && v <= 2 ? v : 0;
+  g_rt.rejMemo = false;
+}
+// Why the prefilter refused the last draw it refused (g_rt.rejWhy; verify counts by cause).
+enum : int { kWhyNone = 0, kWhyNote = 1, kWhySize = 2, kWhyMemo = 3 };
 // True when the noted state proves the draw is not a billboard (Identify would refuse it).
 std::atomic<uint64_t> c_prefiltered{0}, c_prefilteredSize{0};
 // R2 (fable audit 2026-12-07, measure only): why a draw the prefilter passed on reaches IAGet* + GetDesc: a note
@@ -1009,29 +1063,72 @@ inline bool PassedOn(bool sizeCache) {
   if (!sizeCache || !KnownSize(g_rt.ibSet, g_sizePass) || !KnownSize(g_rt.vbSet, g_sizePass)) return CountRt(c_passNoSize), false;
   return CountRt(c_passMatch), false;
 }
+// W-11 counters (render thread, CountRt; the worker takes them per window): notes learned from a read (a pass's first
+// read draw, or one after an unhooked note), memory refusals, and verify's checks.
+std::atomic<uint64_t> c_w11Learn{0}, c_w11Memo{0}, c_w11Checked{0}, c_w11MissNote{0}, c_w11MissSize{0}, c_w11MissMemo{0},
+    c_w11TopoMoved{0}, c_w11Stale{0};
 inline bool PrefilterRejects() {
   if (g_prefilterOff.load(std::memory_order_relaxed)) return false;
-  if (g_rt.ibKnown && (!g_rt.ibSet || g_rt.ibFmtSet != DXGI_FORMAT_R32_UINT || g_rt.ibOffSet != 0)) return true;
-  if (g_rt.vbKnown && (!g_rt.vbSet || g_rt.vbStrideSet != kVertexBytes || g_rt.vbOffSet != 0)) return true;
+  // W-11's reject memory (set only with BillboardPrefilterNotes 1 / 2 in a pass with both IA setters hooked)
+  if (g_rt.rejMemo) return g_rt.rejWhy = kWhyMemo, CountRt(c_w11Memo), true;
+  if (g_rt.ibKnown && (!g_rt.ibSet || g_rt.ibFmtSet != DXGI_FORMAT_R32_UINT || g_rt.ibOffSet != 0))
+    return g_rt.rejWhy = kWhyNote, true;
+  if (g_rt.vbKnown && (!g_rt.vbSet || g_rt.vbStrideSet != kVertexBytes || g_rt.vbOffSet != 0))
+    return g_rt.rejWhy = kWhyNote, true;
   // the size cache (one-way, above): a noted buffer whose last read size is not the billboard's
   const bool sizeCache = !g_sizeCacheOff.load(std::memory_order_relaxed) && !g_sizeCacheLeanOff.load(std::memory_order_relaxed);
   if (sizeCache) {
     if (g_rt.ibKnown) {
       const UINT n = KnownSize(g_rt.ibSet, g_sizePass);
-      if (n && n != kIndexBytes) return CountRt(c_prefilteredSize), true;
+      if (n && n != kIndexBytes) return g_rt.rejWhy = kWhySize, CountRt(c_prefilteredSize), true;
     }
     if (g_rt.vbKnown) {
       const UINT n = KnownSize(g_rt.vbSet, g_sizePass);
-      if (n && n != kSrcBytes) return CountRt(c_prefilteredSize), true;
+      if (n && n != kSrcBytes) return g_rt.rejWhy = kWhySize, CountRt(c_prefilteredSize), true;
     }
   }
   if (g_sizeAssoc) PassedOn(sizeCache);  // R2's reasons: key 1 only
   return false;
 }
+// W-11, a draw the prefilter passed on and the stock path read (g_rt.w11 1 or 2): what d3d11 had bound becomes the
+// pass's notes (pointers compared, never dereferenced), and an IB / VB refusal becomes the reject memory.
+inline void LearnNotes(ID3D11Buffer* ib, ID3D11Buffer* vb, const DrawIa& ia, Match m) {
+  if (!g_rt.ibKnown || !g_rt.vbKnown) CountRt(c_w11Learn);
+  g_rt.ibSet = ib, g_rt.ibFmtSet = ia.ibFmt, g_rt.ibOffSet = ia.ibOff, g_rt.ibKnown = true;
+  g_rt.vbSet = vb, g_rt.vbStrideSet = ia.vbStride, g_rt.vbOffSet = ia.vbOff, g_rt.vbKnown = true;
+  g_rt.rejMemo = m != kMatch && m != kTopology;
+  g_rt.memoTopo = ia.topo;
+}
+// W-11 verify (g_rt.w11 == 2), a draw the prefilter refused and the stock path read anyway: the read decides; a
+// refusal of a draw Identify accepts is a mismatch (by cause), a memory refusal over another topology is counted.
+int g_w11MissNoted = 0;  // render thread: mismatch notes written (the first kW11MissNotes of the session)
+constexpr int kW11MissNotes = 16;
+inline void VerifyRefusal(ID3D11Buffer* ib, ID3D11Buffer* vb, const DrawIa& ia, Match m) {
+  CountRt(c_w11Checked);
+  const int why = g_rt.rejWhy;
+  if (why == kWhyMemo && ia.topo != g_rt.memoTopo) CountRt(c_w11TopoMoved);
+  if ((g_rt.ibKnown && (g_rt.ibSet != ib || g_rt.ibFmtSet != ia.ibFmt || g_rt.ibOffSet != ia.ibOff)) ||
+      (g_rt.vbKnown && (g_rt.vbSet != vb || g_rt.vbStrideSet != ia.vbStride || g_rt.vbOffSet != ia.vbOff)))
+    CountRt(c_w11Stale);
+  if (m != kMatch) return;
+  CountRt(why == kWhyMemo ? c_w11MissMemo : why == kWhySize ? c_w11MissSize : c_w11MissNote);
+  if (g_w11MissNoted < kW11MissNotes) {
+    ++g_w11MissNoted;
+    Note("vb spread prefilter notes verify MISMATCH #%d frame %llu pass %s draw %d: refused by %s, Identify accepts "
+         "(noted ib %p fmt %d off %u, vb %p stride %u off %u; read ib %p vb %p topo %d, memory topo %d)",
+         g_w11MissNoted, static_cast<unsigned long long>(g_rt.frame), g_rt.label, g_rt.passIndirect,
+         why == kWhyMemo ? "the reject memory" : why == kWhySize ? "the size cache" : "a note",
+         static_cast<void*>(g_rt.ibSet), static_cast<int>(g_rt.ibFmtSet), g_rt.ibOffSet, static_cast<void*>(g_rt.vbSet),
+         g_rt.vbStrideSet, g_rt.vbOffSet, static_cast<void*>(ib), static_cast<void*>(vb), static_cast<int>(ia.topo),
+         static_cast<int>(g_rt.memoTopo));
+  }
+}
 std::atomic<uint64_t> c_preTicks{0}, c_preCalls{0};
 // The worker's bases of the render thread's per-draw counters (TakeRt; small RT 2).
 struct RtBases {
   uint64_t passNoNote = 0, passNoSize = 0, passMatch = 0;
+  uint64_t w11Learn = 0, w11Memo = 0, w11Checked = 0, w11MissNote = 0, w11MissSize = 0, w11MissMemo = 0, w11TopoMoved = 0,
+           w11Stale = 0;
   uint64_t prefiltered = 0, prefilteredSize = 0, preTicks = 0, preCalls = 0, drawsSeen = 0, drawsSpread = 0, drawsStock = 0, nearMiss = 0,
            flatSeen = 0, flatSpread = 0, flatStock = 0, flatIndirect = 0, indirect = 0;
 };
@@ -1039,6 +1136,9 @@ RtBases g_rtBase;
 // The prefilter line's counters dropped (a new window): their bases moved to their current values.
 inline void DropPrefilter() {
   TakeRt(c_passNoNote, g_rtBase.passNoNote), TakeRt(c_passNoSize, g_rtBase.passNoSize), TakeRt(c_passMatch, g_rtBase.passMatch);
+  TakeRt(c_w11Learn, g_rtBase.w11Learn), TakeRt(c_w11Memo, g_rtBase.w11Memo), TakeRt(c_w11Checked, g_rtBase.w11Checked);
+  TakeRt(c_w11MissNote, g_rtBase.w11MissNote), TakeRt(c_w11MissSize, g_rtBase.w11MissSize), TakeRt(c_w11MissMemo, g_rtBase.w11MissMemo);
+  TakeRt(c_w11TopoMoved, g_rtBase.w11TopoMoved), TakeRt(c_w11Stale, g_rtBase.w11Stale);
   TakeRt(c_prefiltered, g_rtBase.prefiltered), TakeRt(c_prefilteredSize, g_rtBase.prefilteredSize), TakeRt(c_preTicks, g_rtBase.preTicks), TakeRt(c_preCalls, g_rtBase.preCalls);
 }
 bool DrawPreBody(Ctx* c, ID3D11Device* d);
@@ -1062,6 +1162,19 @@ inline void LogPrefilter(uint64_t frames, int block) {
       "(size cache %s)",
       block, double(nn) / fr, double(ns) / fr, double(nm) / fr,
       g_sizeAssoc ? "4-way" : "direct-mapped; reasons not counted with BillboardPrefilterCache=0");
+  // W-11 (always taken so a window never carries another's counts; logged while the key is on)
+  const uint64_t wl = TakeRt(c_w11Learn, g_rtBase.w11Learn), wm = TakeRt(c_w11Memo, g_rtBase.w11Memo),
+                 wc = TakeRt(c_w11Checked, g_rtBase.w11Checked), mn = TakeRt(c_w11MissNote, g_rtBase.w11MissNote),
+                 ms = TakeRt(c_w11MissSize, g_rtBase.w11MissSize), mm = TakeRt(c_w11MissMemo, g_rtBase.w11MissMemo),
+                 tm = TakeRt(c_w11TopoMoved, g_rtBase.w11TopoMoved), st = TakeRt(c_w11Stale, g_rtBase.w11Stale);
+  const int mode = g_notesWant.load(std::memory_order_relaxed);
+  if (mode)
+    Log("vb spread prefilter notes: block=%d mode %d | learned %.1f/f, memory refusals %.1f/f | verify: frames %llu "
+        "checked %llu mismatches %llu (note %llu, size %llu, memory %llu) topology moved %llu stale notes %llu",
+        block, mode, double(wl) / fr, double(wm) / fr, static_cast<unsigned long long>(frames),
+        static_cast<unsigned long long>(wc), static_cast<unsigned long long>(mn + ms + mm),
+        static_cast<unsigned long long>(mn), static_cast<unsigned long long>(ms), static_cast<unsigned long long>(mm),
+        static_cast<unsigned long long>(tm), static_cast<unsigned long long>(st));
 }
 bool DrawPreTimed(Ctx* c, ID3D11Device* d);
 bool DrawPre(Ctx* c, ID3D11Device* d) {
@@ -1100,11 +1213,17 @@ bool DrawPreBody(Ctx* c, ID3D11Device* d) {
   // rt_measure.h (measure only): the draw counted, its InstanceCount copied on sampled frames; DCS's state untouched
   if (g_rt.countPass >= 0) rtm::indempty::OnDraw(c, d, g_rt.dcsArgs, g_rt.dcsArgsOff, g_rt.countPass);
   if (g_rt.countOnly) return false;
+  // W-11 verify (g_rt.w11 == 2): a refusal is read and decided by the stock path below; nothing it reads goes into the
+  // notes, the memory or the size cache, so they evolve exactly as with BillboardPrefilterNotes=1.
+  bool verifyRefusal = false;
   if (PrefilterRejects()) {
-    CountRt(g_rt.passKind == kPairFlat ? c_flatIndirect : c_indirect);
-    ++g_rt.passIndirect;
-    CountRt(c_prefiltered);
-    return false;
+    if (g_rt.w11 != 2) {
+      CountRt(g_rt.passKind == kPairFlat ? c_flatIndirect : c_indirect);
+      ++g_rt.passIndirect;
+      CountRt(c_prefiltered);
+      return false;
+    }
+    verifyRefusal = true;
   }
   DrawIa ia;
   ID3D11Buffer* ib = nullptr;
@@ -1114,7 +1233,7 @@ bool DrawPreBody(Ctx* c, ID3D11Device* d) {
     ib->GetDesc(&bd);
     ia.ib = true;
     ia.ibBytes = bd.ByteWidth;
-    NoteSize(ib, bd.ByteWidth, g_sizePass);
+    if (!verifyRefusal) NoteSize(ib, bd.ByteWidth, g_sizePass);
   }
   ID3D11Buffer* vb = nullptr;
   D3D11_USAGE vbUsage = D3D11_USAGE_DEFAULT;
@@ -1124,11 +1243,15 @@ bool DrawPreBody(Ctx* c, ID3D11Device* d) {
     vb->GetDesc(&bd);
     ia.vb = true;
     ia.vbBytes = bd.ByteWidth;
-    NoteSize(vb, bd.ByteWidth, g_sizePass);
+    if (!verifyRefusal) NoteSize(vb, bd.ByteWidth, g_sizePass);
     vbUsage = bd.Usage;
   }
   c->IAGetPrimitiveTopology(&ia.topo);
   const Match m = Identify(ia);
+  if (verifyRefusal)
+    VerifyRefusal(ib, vb, ia, m);
+  else if (g_rt.w11)
+    LearnNotes(ib, vb, ia, m);
   const bool flatPass = g_rt.passKind == kPairFlat;
   CountRt(flatPass ? c_flatIndirect : c_indirect);
   ++g_rt.passIndirect;

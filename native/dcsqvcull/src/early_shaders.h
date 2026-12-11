@@ -1688,13 +1688,19 @@ void OnBoundaryBody(void* pass, bool begin, int depth) {
           g_heatAllIdle = false;
           g_heatUnwatched.fetch_add(1, std::memory_order_relaxed);
         }
-        if (vbWanted && armed && g_armed[kDIdxInd]) vbsp::NoteRearmPoints(ArmRearmPoints());
+        if (vbWanted && armed && g_armed[kDIdxInd]) {
+          vbsp::NoteRearmPoints(ArmRearmPoints());
+          vbsp::NoteIaHooked(g_rpArmed[kRpIaVb] && g_rpArmed[kRpIaIb]);  // W-11 (vb_spread.h)
+        }
         vbsp::PassArmed(vbWanted, armed && g_armed[kDIdxInd]);
       } else if (vbWanted) {
         // Billboard VB spread alone: only the DrawIndexedInstancedIndirect entry, for this pass.
         const bool armed = Arm(kDIdxInd, kDIdxInd + 1, true);
         g_armDepth = armed ? 0 : -1;
-        if (armed && g_armed[kDIdxInd]) vbsp::NoteRearmPoints(ArmRearmPoints());
+        if (armed && g_armed[kDIdxInd]) {
+          vbsp::NoteRearmPoints(ArmRearmPoints());
+          vbsp::NoteIaHooked(g_rpArmed[kRpIaVb] && g_rpArmed[kRpIaIb]);  // W-11 (vb_spread.h)
+        }
         vbsp::PassArmed(true, armed && g_armed[kDIdxInd]);
       }
       return;

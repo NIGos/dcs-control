@@ -473,6 +473,7 @@ Levers that exist only on branches not merged into `r11/integ` / `r12/integ`. De
 |---|---|---|---|
 | VRAM census and texture GC | [Dev] VramCensus, TexturesGcAtFlySec, TexturesGcNow | `perf/f9-vram-keys` | Measure only; locked to 2.9.32. |
 | Free cadence live switch; frame contract rev 2 | OFXR 0220, 0221 | `perf/f9-fg-keys` | WIP, unverified. |
+| Prefilter from notes (W-11, N1) | [D3D] BillboardPrefilterNotes (0 off, 1 on, 2 verify) | `perf/w11-prefilter-notes` | Next release. Inside the spread's draw hook (d3d11, no DCS code): the prefilter learns IA notes from its reads and remembers an IB / VB refusal until DCS's next hooked IA set. One-way exact; never built. [Verify, then ABBA FG off.](MEASUREMENTS.md#w-11-prefilter-from-notes-one-way-n1) |
 | Terrain shadow recorder | [TerrainRec] Observe, Replay, Verify; [TerrainCensus] | `claude/perf-terrain-recorder-696cbf` | [Reopened (weak NO-GO); needs a 2.9.33 port.](MEASUREMENTS.md#w-3-terrain-shadow-recorder-trec) |
 | Left/right periphery pairing | [Views] LrPeriphery | `lrp/integ` | [Pairing NO-GO after S9; objects-only ceiling never flown.](MEASUREMENTS.md#left-right-periphery-in-one-pass-real-pairing) |
 | Render-thread measure v2: quadtree walk | [RtMeasure] QuadtreeWalk v2 | `diag/rt-measure` | Never merged (zone-check rule: it times the terrain visitor). r11 removed v1 too. Profile Payload and the LightDiag buckets of the same commit are in r12/integ (rows above). |
