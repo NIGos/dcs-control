@@ -2105,6 +2105,27 @@ Test("Last flight: dcs.log session, Pimax frames, OFXR modes and frame time, DLS
     Require(LastFlight.ParseOfxr(fixedFirst)!.Share is { Seconds2x: 5, Seconds3x: 12, Seconds1x: 0 }, "fixed 2X, then cadence: " + LastFlight.ParseOfxr(fixedFirst)!.Share);
     Require(FramegenShare.PassThroughLimitMs(90) == 8.9 && FramegenShare.PassThroughLimitMs(72) == 11.1 && FramegenShare.PassThroughLimitMs(0) == 0 && held.Share!.GpuAt1xMs > FramegenShare.PassThroughLimitMs(90), "1X needs CPU and GPU under 80% of a refresh period");
     Require(LastFlight.ParseOfxr(["seq=1 ms=1000 tid=1 phase=I op=latency_status result=2 dur_us=0 a=20000 b=0 c=0"])!.Share is { GpuAt1xMs: null, Cadence: false }, "No estimate without cadence");
+    // GitHub #68: DCS's CPU frame time while frames were generated (adaptive_throughput 1's a, us, right after its
+    // second's latency_status), beside the CPU limit for 1X (0.95 of a refresh with Balanced, 0075; Steady 0.80). A second
+    // at 1X (latency_status 11) does not count, nor a record 1 without its latency_status.
+    string[] cpuLog = ["seq=1 ms=0 tid=1 phase=I op=adaptive_switch result=13 dur_us=0 a=0 b=2 c=1",
+        "seq=2 ms=1000 tid=1 phase=I op=latency_status result=12 dur_us=0 a=15800 b=0 c=0", "seq=3 ms=1000 tid=1 phase=I op=adaptive_throughput result=1 dur_us=0 a=15600 b=9100 c=0",
+        "seq=4 ms=2000 tid=1 phase=I op=latency_status result=13 dur_us=0 a=16000 b=0 c=0", "seq=5 ms=2000 tid=1 phase=I op=adaptive_throughput result=1 dur_us=0 a=15900 b=9300 c=0",
+        "seq=6 ms=3000 tid=1 phase=I op=latency_status result=12 dur_us=0 a=15000 b=0 c=0", "seq=7 ms=3000 tid=1 phase=I op=adaptive_throughput result=1 dur_us=0 a=14800 b=9000 c=0",
+        "seq=8 ms=4000 tid=1 phase=I op=latency_status result=11 dur_us=0 a=9000 b=0 c=0", "seq=9 ms=4000 tid=1 phase=I op=adaptive_throughput result=1 dur_us=0 a=5000 b=8000 c=0",
+        "seq=10 ms=4500 tid=1 phase=I op=adaptive_throughput result=1 dur_us=0 a=99000 b=8000 c=0"];
+    var cpuShare = LastFlight.ParseOfxr(cpuLog)!.Share!;
+    Require(cpuShare is { CpuGeneratingMs: 15.6, Preference: PassThroughPreference.Balanced, CpuPassThroughShare: 0.95 } && FramegenShare.CpuPassThroughShareOf(PassThroughPreference.Steady) == 0.80
+        && FramegenShare.CpuPassThroughShareOf(PassThroughPreference.PreferRefresh) == 0.95, cpuShare.ToString());
+    Require(cpuShare.CpuNote(72) == "DCS's CPU frame time 15.6 ms (needs ≤ 13.2 ms for 1X)", cpuShare.CpuNote(72) ?? "null");
+    Require(cpuShare.CpuNote(60) == "DCS's CPU frame time 15.6 ms is within its 15.8 ms, so late frames kept it generating", cpuShare.CpuNote(60) ?? "null");
+    Require((cpuShare with { Preference = PassThroughPreference.Steady }).CpuNote(90) == "DCS's CPU frame time 15.6 ms (needs ≤ 8.9 ms for 1X)" && cpuShare.CpuNote(0) is null
+        && (cpuShare with { Cadence = false }).CpuNote(72) is null && (cpuShare with { CpuGeneratingMs = null }).CpuNote(72) is null, "no note without what it needs");
+    Require(LastFlight.ParseOfxr(cpuLog.Where(l => !l.Contains("result=1 ", StringComparison.Ordinal) || !l.Contains("adaptive_throughput", StringComparison.Ordinal)))!.Share is { CpuGeneratingMs: null }, "an older log: no CPU time");
+    // The flight's refresh rate: the headset's compositor rate (rounded), else the module's.
+    var cpuFlight = new FlightSummary(DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch.AddMinutes(5), true, 1, new HeadsetFrames(36, 72.0002, 0.5, 0, 0, 300), cpuShare, null, null, null, null);
+    Require(cpuFlight.FramegenCpuNote == "DCS's CPU frame time 15.6 ms (needs ≤ 13.2 ms for 1X)" && (cpuFlight with { Headset = null, Cap = new FrameCap(36, 72, 1, 1) }).FramegenCpuNote == cpuFlight.FramegenCpuNote
+        && (cpuFlight with { Headset = null }).FramegenCpuNote is null && JsonData.Serialize(cpuFlight).Contains("\"framegenCpuNote\"", StringComparison.Ordinal), "the summary's note");
     // Cheeky: the runtime came up, the hotkey toggled it twice; a failure is reported as such.
     var nr = LastFlight.ParseCheeky(["19:41:40.836 [T31660] DLSS-NR runtime search path=E:\\DCS\\bin\\CheekyFoveatedDLSS\\nvngx_dlssnr.dll error=0", "19:41:40.836 [T31660] DLSS-NR 310.8 feature-18 runtime initialized"],
         ["19:42:56.971 DLSS-NR hotkey toggled enabled=no", "19:43:00.551 DLSS-NR hotkey toggled enabled=yes"]);
@@ -11100,7 +11121,7 @@ Test("Live: the live table names real profile settings, each a field of the inte
     }
     Require(LiveSettings.Fields.Select(f => f.Name).Distinct().Count() == LiveSettings.Fields.Count, "listed twice");
     // Read only at start, or carried by Quad Views, OFXR, Cheeky or options.lua: never live.
-    foreach (var name in new[] { "engineOptimizations", "engineDevMode", "foveaWidth", "frameGenFactor", "frameGen", "farDepth", "frameGenHudSymbology", "fpsLimit", "eyeDistance",
+    foreach (var name in new[] { "engineOptimizations", "engineDevMode", "foveaWidth", "frameGenAdaptiveCadence", "frameGenPassThrough", "frameGen", "farDepth", "frameGenHudSymbology", "fpsLimit", "eyeDistance",
         "quadRoundFocus", "quadTurbo", "quadFocusScale", "peripheralScale", "neuralFocusArea", "neuralWorkingScale", "neuralBeforeUpscaling", "quadNeuralEdgeFade", "flowPreset",
         "smoothCursor", "diagnosticOverlayKey", "gaze", "headsetPanel" })
         Require(LiveSettings.Find(name) is null, "must wait for the next launch: " + name);
@@ -11575,14 +11596,15 @@ Test("Live phase 2: the key lists match the components, and the tags follow the 
     var ofxr = IniFile.Parse(ConfigurationWriters.Ofxr(new VrProfile { FrameGen = FrameGeneration.Nvidia }));
     // OFXR 0104/0123: the generated-frame quality keys, with NVIDIA frame generation and an OFXR that reads them.
     string[] fgQualityKeys = ["ofxr.dcs_motion_hud_guard", "ofxr.dcs_motion_mask_band", "ofxr.dcs_motion_sky_occlusion", "ofxr.nvidia_edge_choice"];
-    Require(ofxr.Keys.Where(k => LiveSettings.IsLiveKey(LiveSettings.FlowFile, k, "1", null)).Order().SequenceEqual(new[] { "ofxr.dcs_motion_hud_guard", "ofxr.dcs_motion_mask_band", "ofxr.dcs_motion_sky_occlusion",
-        "ofxr.diag_vram", "ofxr.nvidia_bidirectional", "ofxr.nvidia_edge_choice", "ofxr.nvidia_input_scale", "ofxr.nvidia_occlusion_aware", "overlay.panel_position", "overlay.position" }));
-    Require(ofxr.Keys.Where(k => LiveSettings.IsLiveKey(LiveSettings.FlowFile, k, "1", null, current07: false, fgQuality: false)).Order().SequenceEqual(new[] { "ofxr.nvidia_bidirectional", "ofxr.nvidia_input_scale", "ofxr.nvidia_occlusion_aware" }));
+    // OFXR 0140/0157 (GitHub #68): the generated-frame mode's two keys, with fgMode.
+    Require(ofxr.Keys.Where(k => LiveSettings.IsLiveKey(LiveSettings.FlowFile, k, "1", null)).Order().SequenceEqual(new[] { "ofxr.adaptive_frame_gen", "ofxr.dcs_motion_hud_guard", "ofxr.dcs_motion_mask_band", "ofxr.dcs_motion_sky_occlusion",
+        "ofxr.diag_vram", "ofxr.nvidia_bidirectional", "ofxr.nvidia_edge_choice", "ofxr.nvidia_input_scale", "ofxr.nvidia_occlusion_aware", "ofxr.triple_frame_gen", "overlay.panel_position", "overlay.position" }));
+    Require(ofxr.Keys.Where(k => LiveSettings.IsLiveKey(LiveSettings.FlowFile, k, "1", null, current07: false, fgQuality: false, fgMode: false)).Order().SequenceEqual(new[] { "ofxr.nvidia_bidirectional", "ofxr.nvidia_input_scale", "ofxr.nvidia_occlusion_aware" }));
     Require(fgQualityKeys.All(ofxr.ContainsKey) && fgQualityKeys.All(k => !LiveSettings.IsLiveKey(LiveSettings.FlowFile, k, "1", null, fgQuality: false) && !LiveSettings.IsLiveKey(LiveSettings.FlowFile, k, "1", null, nvidiaFlow: false)), "an older OFXR or no NVIDIA flow: they wait");
     Require(ofxr.Keys.Where(k => LiveSettings.IsLiveKey(LiveSettings.FlowFile, k, "1", null, nvidiaFlow: false)).Order().SequenceEqual(new[] { "ofxr.diag_vram", "overlay.panel_position", "overlay.position" }));
     Require(!LiveSettings.IsLiveKey(LiveSettings.FlowFile, "ofxr.smooth_cursor", "1", null) && !LiveSettings.IsLiveKey(LiveSettings.FlowFile, "ofxr.cursor_follow_mouse", "1", null), "the smooth cursor waits");
     Require(!LiveSettings.IsLiveKey(LiveSettings.FlowFile, "ofxr.nvidia_preset", "fast", null), "the preset waits");
-    Require(!LiveSettings.IsLiveKey(LiveSettings.FlowFile, "ofxr.backend", "nvidia", null) && !LiveSettings.IsLiveKey(LiveSettings.FlowFile, "ofxr.triple_frame_gen", "1", null) && !LiveSettings.IsLiveKey(LiveSettings.FlowFile, "ofxr.nvidia_preset", "fast", null, current: false));
+    Require(!LiveSettings.IsLiveKey(LiveSettings.FlowFile, "ofxr.backend", "nvidia", null) && !LiveSettings.IsLiveKey(LiveSettings.FlowFile, "ofxr.triple_frame_gen", "1", null, fgMode: false) && !LiveSettings.IsLiveKey(LiveSettings.FlowFile, "ofxr.nvidia_preset", "fast", null, current: false));
     // Cheeky: the sixteen keys of dcs_live_keys, each one Cheeky's writer emits; its start-only keys never.
     var cheeky = IniFile.Parse(ConfigurationWriters.Cheeky(new VrProfile { FoveatedDlss = true }));
     var hpp = File.ReadAllText(Path.Combine(workspace, "patches/cheeky/dcs_live_reload.hpp"));
@@ -11745,7 +11767,8 @@ Test("Live phase 2: OFXR's NVIDIA flow is written live only when DCS started wit
     // The preset on top of the live flow: only the preset waits; the live ones stay in effect.
     var slow = WhileDcsRuns(f, () => f.Service.ApplyLive(draft with { FlowPreset = NvidiaFlowPreset.Slow, NvidiaFlowScale = 75, BidirectionalFlow = true }, inventory));
     Require(slow.Written.Count == 0 && slow.Waiting.SequenceEqual(["flowPreset"]) && slow.Applied.Order().SequenceEqual(new[] { "bidirectionalFlow", "nvidiaFlowScale" }), slow.Message);
-    // Anything else in OFXR's file is read at start.
+    // Anything else in OFXR's file is read at start; Generated frames too with this fixture's OFXR, a stand-in without
+    // 0157 (the live switch: "Live: Generated frames switch between Auto, 2X and 3X").
     var factor = WhileDcsRuns(f, () => f.Service.ApplyLive(draft with { NvidiaFlowScale = 75, BidirectionalFlow = true, FrameGenFactor = draft.FrameGenFactor == 3 ? 2 : 3 }, inventory));
     Require(factor.Written.Count == 0 && factor.Waiting.SequenceEqual(["frameGenFactor"]) && IniFile.Parse(IniFile.Decode(File.ReadAllBytes(ofxr)))["ofxr.nvidia_preset"] == preset, factor.Message);
     // DCS started with FidelityFX: the flow keys wait (OFXR has no NVIDIA flow to rebuild).
@@ -11788,6 +11811,103 @@ Test("Live: the generated-frame quality options are written live with this OFXR,
     Require(off.Written.SequenceEqual([ofxr]) && off.Applied.Order().SequenceEqual(new[] { "frameGenEdgeChoice", "frameGenHudGuard", "frameGenSkyOcclusion" }) && off.Waiting.Count == 0, off.Message);
     var still = WhileDcsRuns(f, () => f.Service.ApplyLive(draft, inventory));
     Require(still.Written.Count == 0 && still.Applied.Count == 0 && still.Waiting.Count == 0, still.Message);
+});
+Test("Live: Generated frames switch between Auto, 2X and 3X with an OFXR that takes them live (GitHub #68)", () =>
+{
+    // The keys: triple_frame_gen and adaptive_frame_gen, with NVIDIA frame generation and fgMode only; never what OFXR
+    // reads at start (enabled, adaptive_cadence, cadence_preference, free_cadence is the watcher's but not the app's).
+    foreach (var key in new[] { "ofxr.triple_frame_gen", "ofxr.adaptive_frame_gen" })
+        Require(LiveSettings.IsLiveKey(LiveSettings.FlowFile, key, "1", null) && !LiveSettings.IsLiveKey(LiveSettings.FlowFile, key, "1", null, fgMode: false)
+            && !LiveSettings.IsLiveKey(LiveSettings.FlowFile, key, "1", null, nvidiaFlow: false) && !LiveSettings.IsLiveKey(LiveSettings.FlowFile, key, "1", null, current: false), key);
+    foreach (var key in new[] { "ofxr.enabled", "ofxr.adaptive_cadence", "ofxr.cadence_preference", "ofxr.d3d11_bridge", "ofxr.deep_pipeline" })
+        Require(!LiveSettings.IsLiveKey(LiveSettings.FlowFile, key, "1", null), key);
+    Require(LiveSettings.CadenceStartKeys.All(k => IniFile.Parse(ConfigurationWriters.Ofxr(new VrProfile { FrameGen = FrameGeneration.Nvidia })).ContainsKey(k)), "the held keys are the writer's");
+    // A session that can switch: NVIDIA in the headset, with Auto, 3X or the Smoothness buffer at start (OFXR reserves
+    // the two-slot ring 3X needs); a fixed 2X without the buffer holds its multiplier.
+    var nv = new VrProfile { FrameGen = FrameGeneration.Nvidia };
+    Require(LiveSettings.FgModeSwitchable(nv) && LiveSettings.FgModeSwitchable(nv with { FrameGenFactor = 3, FrameGenDeepPipeline = false })
+        && LiveSettings.FgModeSwitchable(nv with { FrameGenFactor = 2 }) && !LiveSettings.FgModeSwitchable(nv with { FrameGenFactor = 2, FrameGenDeepPipeline = false })
+        && !LiveSettings.FgModeSwitchable(nv with { FrameGen = FrameGeneration.FidelityFx }) && !LiveSettings.FgModeSwitchable(nv with { FrameGen = FrameGeneration.Off })
+        && !LiveSettings.FgModeSwitchable(nv with { Desktop = true }), "switchable sessions");
+    var f = E2e("live-fg-mode"); var draft = LiveCheekyDraft(); var inventory = E2eInventory(f);
+    Require(draft.FrameGen == FrameGeneration.Nvidia && draft.FrameGenFactor == VrProfile.FrameGenAuto && draft.UsesAdaptiveCadence && f.Service.SyncApplied(draft, inventory).Kind == LaunchSyncKind.Applied);
+    var applied = f.Service.ReadAppliedProfile()!;
+    var layer = applied.Journal.Entries.Single(e => Path.GetFileName(e.Path).Equals(LiveSettings.OfxrLayerFile, StringComparison.OrdinalIgnoreCase)).Path;
+    var ofxr = LiveEntry(f, LiveSettings.FlowFile).Path;
+    Dictionary<string, string> Ini() => IniFile.Parse(IniFile.Decode(File.ReadAllBytes(ofxr)));
+    // The fixture's layer has no 0157: no tag, and a change waits.
+    Require(!LiveSettings.FgModeInstalled(applied.Journal) && !LiveSettings.AvailableFields(applied.Profile, applied.Journal).Contains("frameGenFactor"), "an OFXR without 0157");
+    var waits = WhileDcsRuns(f, () => f.Service.ApplyLive(draft with { FrameGenFactor = 2 }, inventory));
+    Require(waits.Written.Count == 0 && waits.Waiting.SequenceEqual(["frameGenFactor"]) && Ini()["ofxr.adaptive_frame_gen"] == "1", waits.Message);
+    // An OFXR built with 0157 (its export's name in the DLL).
+    File.WriteAllBytes(layer, [.. "MZ"u8, .. "x OFXR_FrameMultiplierPollV1\0 y"u8]);
+    Require(LiveSettings.FgModeInstalled(applied.Journal) && LiveSettings.AvailableFields(applied.Profile, applied.Journal).Contains("frameGenFactor"), "tagged live");
+    Require(LiveSettings.FgModeInstalled(applied.Journal with { Entries = [.. applied.Journal.Entries.Where(e => e.Path != layer), new JournalEntry { Path = DeferredOfxr, InstalledSha256 = "0" }] }) || !File.Exists(DeferredOfxr),
+        "the built OFXR layer has 0157's export");
+    var started = Ini();
+    Require(started["ofxr.adaptive_cadence"] == "1" && started["ofxr.cadence_preference"] == "1", "Auto with Only when needed, Balanced");
+    // Auto -> 2X: the two mode keys change; Only when needed and Stop generating keep the values OFXR started with
+    // (adaptive cadence stops with adaptive control and starts again with Auto).
+    var two = WhileDcsRuns(f, () => f.Service.ApplyLive(draft with { FrameGenFactor = 2 }, inventory));
+    var at2 = Ini();
+    Require(two.Written.SequenceEqual([ofxr]) && two.Applied.SequenceEqual(["frameGenFactor"]) && two.Waiting.Count == 0, two.Message);
+    Require(at2["ofxr.triple_frame_gen"] == "0" && at2["ofxr.adaptive_frame_gen"] == "0" && at2["ofxr.adaptive_cadence"] == "1" && at2["ofxr.cadence_preference"] == "1"
+        && at2.Where(p => p.Key is not ("ofxr.triple_frame_gen" or "ofxr.adaptive_frame_gen")).All(p => started[p.Key] == p.Value), "only the mode keys changed");
+    // 2X -> 3X, then a flow change while at 3X (the held keys do not hold the file back), then back to Auto.
+    var three = WhileDcsRuns(f, () => f.Service.ApplyLive(draft with { FrameGenFactor = 3 }, inventory));
+    Require(three.Written.SequenceEqual([ofxr]) && three.Applied.SequenceEqual(["frameGenFactor"]) && Ini()["ofxr.triple_frame_gen"] == "1" && Ini()["ofxr.adaptive_frame_gen"] == "0", three.Message);
+    var flow = WhileDcsRuns(f, () => f.Service.ApplyLive(draft with { FrameGenFactor = 3, NvidiaFlowScale = 75 }, inventory));
+    Require(flow.Written.SequenceEqual([ofxr]) && flow.Applied.Order().SequenceEqual(new[] { "frameGenFactor", "nvidiaFlowScale" }) && flow.Waiting.Count == 0 && Ini()["ofxr.nvidia_input_scale"] == "75", flow.Message);
+    var auto = WhileDcsRuns(f, () => f.Service.ApplyLive(draft, inventory));
+    Require(auto.Written.SequenceEqual([ofxr]) && auto.Waiting.Count == 0 && Ini().All(p => started[p.Key] == p.Value) && Ini().Count == started.Count, auto.Message);
+    // Only when needed and Stop generating stay start-only: with a fixed mode chosen they wait, and the mode still goes.
+    var pass = WhileDcsRuns(f, () => f.Service.ApplyLive(draft with { FrameGenFactor = 2, FrameGenPassThrough = PassThroughPreference.Steady }, inventory));
+    Require(pass.Applied.SequenceEqual(["frameGenFactor"]) && pass.Waiting.SequenceEqual(["frameGenPassThrough"]) && Ini()["ofxr.cadence_preference"] == "1", pass.Message);
+    // Turning frame generation off stays start-only: nothing of OFXR's file is written.
+    var before = File.ReadAllBytes(ofxr);
+    var off = WhileDcsRuns(f, () => f.Service.ApplyLive(draft with { FrameGen = FrameGeneration.Off }, inventory));
+    Require(off.Waiting.Contains("frameGen") && !off.Written.Contains(ofxr) && File.ReadAllBytes(ofxr).AsSpan().SequenceEqual(before), off.Message);
+});
+Test("Live: a generated-frame mode goes live only while DCS's frame limit at start lets DCS render what it asks (GitHub #68)", () =>
+{
+    // Match the refresh rate (the frame limit follows the mode in options.lua, which DCS reads at start), 90 Hz.
+    (E2eFixture F, InventorySnapshot Inventory, string Ofxr) Start(string name, VrProfile profile)
+    {
+        var f = E2e(name); var inventory = E2eInventory(f);
+        Require(f.Service.SyncApplied(profile, inventory).Kind == LaunchSyncKind.Applied, "applied");
+        var journal = f.Service.ReadAppliedProfile()!.Journal;
+        File.WriteAllBytes(journal.Entries.Single(e => Path.GetFileName(e.Path).Equals(LiveSettings.OfxrLayerFile, StringComparison.OrdinalIgnoreCase)).Path, [.. "MZ"u8, .. "OFXR_FrameMultiplierPollV1\0"u8]);
+        return (f, E2eInventory(f), LiveEntry(f, LiveSettings.FlowFile).Path);
+    }
+    var match = LiveCheekyDraft() with { FpsLimit = FpsLimitMode.MatchRefresh, HeadsetRefreshHz = 90 };
+    // Started at Auto with Only when needed: DCS's limit is the refresh rate (90). 2X asks 45: live, though a full
+    // apply would write 45 into options.lua (that waits for the next launch, as DCS reads it there).
+    var a = Start("live-fg-cap-auto", match);
+    Require(FramePacing.RequestedCap(match) == 90 && FramePacing.RequestedCap(match with { FrameGenFactor = 2 }) == 45, "the limits");
+    var two = WhileDcsRuns(a.F, () => a.F.Service.ApplyLive(match with { FrameGenFactor = 2 }, a.Inventory));
+    Require(two.Written.SequenceEqual([a.Ofxr]) && two.Applied.SequenceEqual(["frameGenFactor"]) && two.Waiting.Count == 0, two.Message);
+    Require(new LuaOptions(File.ReadAllText(a.F.Options)).Get(["graphics", "maxFPS"]) == "90", "options.lua is not written live");
+    // Started at a fixed 3X: DCS's limit is 30. 2X asks 45: the mode waits, and OFXR's file is not touched.
+    var b = Start("live-fg-cap-3x", match with { FrameGenFactor = 3 });
+    var before = File.ReadAllBytes(b.Ofxr);
+    var held = WhileDcsRuns(b.F, () => b.F.Service.ApplyLive(match with { FrameGenFactor = 2 }, b.Inventory));
+    Require(held.Written.Count == 0 && held.Waiting.SequenceEqual(["frameGenFactor"]) && File.ReadAllBytes(b.Ofxr).AsSpan().SequenceEqual(before), held.Message);
+    // Auto (no Only when needed) asks half the refresh rate (45) of DCS too: waits from 3X as well.
+    var autoFrom3 = WhileDcsRuns(b.F, () => b.F.Service.ApplyLive(match with { FrameGenFactor = VrProfile.FrameGenAuto, FrameGenAdaptiveCadence = false }, b.Inventory));
+    Require(autoFrom3.Written.Count == 0 && autoFrom3.Waiting.Contains("frameGenFactor"), autoFrom3.Message);
+    // Started at 2X without Only when needed (limit 45): 3X asks 30, live. Auto with Only when needed asks the full refresh
+    // rate and adaptive cadence, which OFXR reads at start: it waits.
+    var c = Start("live-fg-cap-2x", match with { FrameGenFactor = 2 });
+    var three = WhileDcsRuns(c.F, () => c.F.Service.ApplyLive(match with { FrameGenFactor = 3 }, c.Inventory));
+    Require(three.Written.SequenceEqual([c.Ofxr]) && three.Applied.SequenceEqual(["frameGenFactor"]), three.Message);
+    var cadence = WhileDcsRuns(c.F, () => c.F.Service.ApplyLive(match, c.Inventory));
+    Require(cadence.Written.Count == 0 && cadence.Waiting.Contains("frameGenFactor") && IniFile.Parse(IniFile.Decode(File.ReadAllBytes(c.Ofxr)))["ofxr.triple_frame_gen"] == "1", cadence.Message);
+    // Started at a fixed 2X without the Smoothness buffer: OFXR holds the multiplier; no tag, and a change waits.
+    var d = Start("live-fg-cap-held", match with { FrameGenFactor = 2, FrameGenDeepPipeline = false });
+    var dApplied = d.F.Service.ReadAppliedProfile()!;
+    Require(!LiveSettings.AvailableFields(dApplied.Profile, dApplied.Journal).Contains("frameGenFactor"), "not switchable");
+    var none = WhileDcsRuns(d.F, () => d.F.Service.ApplyLive(match with { FrameGenFactor = 3, FrameGenDeepPipeline = false }, d.Inventory));
+    Require(none.Written.Count == 0 && none.Waiting.SequenceEqual(["frameGenFactor"]), none.Message);
 });
 Test("Live: a pilot draft has the developer-only frame generation Fine-tune options off, so turning on Canopy frame and aircraft trails holds nothing back", () =>
 {

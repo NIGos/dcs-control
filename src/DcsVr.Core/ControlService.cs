@@ -822,6 +822,14 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
         // unless options.lua already has Stereo (none is Auto: Launch DCS writes Stereo into DCS's sound settings, which
         // DCS reads at start). Otherwise Binaural=1 waits with them for the next launch.
         var launchDraft = draft.ForLaunch();
+        // Generated frames (Auto, 2X, 3X; GitHub #68): live only where the installed OFXR switches from its live watcher
+        // and the session started able to switch. DCS's frame limit (options.lua graphics.maxFPS) follows the mode, and
+        // DCS reads it at start: a new mode goes live only while the limit DCS runs with lets it render what the mode
+        // asks (FrameCapHolds; OFXR paces DCS below it). Then the limit alone does not hold the mode back (ignoreCap).
+        var modeChanges = launchDraft.FrameGenFactor != applied.Profile.ForLaunch().FrameGenFactor;
+        var fgMode = LiveSettings.FgModeInstalled(journal) && LiveSettings.FgModeSwitchable(applied.Profile.ForLaunch())
+            && (!modeChanges || FrameCapHolds(launchDraft, journal, inventory));
+        var ignoreCap = fgMode && modeChanges;
         var audioOnLive = !applied.Profile.ForLaunch().UsesCpuOptSoundCull && (launchDraft.Desktop || !launchDraft.BinauralLateHeadTracking)
             && inventory.DcsSettings.TryGetValue("sound.main_layout", out var audioLayout) && Binaural.LayoutValue(audioLayout).Equals(Binaural.StereoLayout, StringComparison.OrdinalIgnoreCase);
         // DCS may run: the plan is built as for Launch, without the "close DCS" check (nothing outside the live files is written).
@@ -871,8 +879,14 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
                 var installedValues = IniFile.Parse(IniFile.Decode(bytes));
                 foreach (var (key, _, get) in ConfigurationWriters.FineTuneKeys)
                     if (get(launchDraft) == get(effectLaunch) && installedValues.TryGetValue(key, out var held) && held != fineTune[key]
-                        && !LiveSettings.IsLiveKey(name, key, fineTune[key], null, current, current07, nvidiaFlow, audio, hrtfSets, audioOnLive, fgQuality))
+                        && !LiveSettings.IsLiveKey(name, key, fineTune[key], null, current, current07, nvidiaFlow, audio, hrtfSets, audioOnLive, fgQuality, fgMode))
                         fineTune[key] = held;
+                // A fixed 2X or 3X written live: Only when needed and Stop generating (read at start) keep their installed
+                // values. OFXR runs adaptive cadence only with adaptive control, which the fixed mode turns off, and starts
+                // it again when Auto comes back; so the keys do not hold back the file (GitHub #68).
+                if (fgMode && launchDraft.FrameGenFactor != VrProfile.FrameGenAuto)
+                    foreach (var key in LiveSettings.CadenceStartKeys)
+                        if (installedValues.TryGetValue(key, out var started)) fineTune[key] = started;
                 content = IniFile.Encode(IniFile.SetValues(IniFile.Decode(content), fineTune), content);
             }
             // [D3D] BillboardPack=272 (K16 also in the flat shadow pass) only to a payload that takes it: an earlier one
@@ -897,7 +911,7 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
             // Only comments differ: the values are the same, the text is Launch DCS's to rewrite.
             if (changed.Length == 0) continue;
             if (!LiveSettings.Reloads(name, applied.Profile, journal)
-                || changed.Any(k => !LiveSettings.IsLiveKey(name, k, after.GetValueOrDefault(k), name == LiveSettings.EngineFile ? atStart.GetValueOrDefault(k) : null, current, current07, nvidiaFlow, audio, hrtfSets, audioOnLive, fgQuality))) { blocked.Add(name); continue; }
+                || changed.Any(k => !LiveSettings.IsLiveKey(name, k, after.GetValueOrDefault(k), name == LiveSettings.EngineFile ? atStart.GetValueOrDefault(k) : null, current, current07, nvidiaFlow, audio, hrtfSets, audioOnLive, fgQuality, fgMode))) { blocked.Add(name); continue; }
             if (!selfWritten) { updates.Add(new(entry.Path, content, entry.InstalledSha256)); continue; }
             // Only the changed keys, in the file as it is now (Cheeky's learned calibration and formatting stay).
             var values = changed.Where(after.ContainsKey).ToDictionary(k => k, k => after[k], StringComparer.OrdinalIgnoreCase);
@@ -918,14 +932,14 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
         string[] dormant = FineTuneRuns() ? [] : ConfigurationWriters.FineTuneKeys.Select(k => k.Field).Where(fromApplied.Union(fromEffect).Contains).ToArray();
         var already = fromApplied.Where(p => !fromEffect.Contains(p) && !dormant.Contains(p)).ToList();
         var fresh = fromEffect.Where(p => available.Contains(p) && !dormant.Contains(p) && LiveSettings.Find(p)!.In.All(f => !blocked.Contains(f))).ToList();
-        var planned = NonLiveSignature(plan, blocked);
-        if (fresh.Count > 0 && !SameSignature(planned, InstalledSignature(journal, blocked)))
+        var planned = NonLiveSignature(plan, blocked, ignoreCap);
+        if (fresh.Count > 0 && !SameSignature(planned, InstalledSignature(journal, blocked, ignoreCap)))
         {
             var all = already.Concat(fresh).ToList();
-            var without = TryNonLiveSignature(Revert(draft, applied.Profile, all), live, blocked);
+            var without = TryNonLiveSignature(Revert(draft, applied.Profile, all), live, blocked, ignoreCap);
             if (without is null) fresh.Clear();
             else if (!SameSignature(without, planned))
-                fresh = [.. fresh.Where(p => TryNonLiveSignature(Revert(draft, applied.Profile, all.Where(o => o != p)), live, blocked) is { } one && SameSignature(one, without))];
+                fresh = [.. fresh.Where(p => TryNonLiveSignature(Revert(draft, applied.Profile, all.Where(o => o != p)), live, blocked, ignoreCap) is { } one && SameSignature(one, without))];
         }
         var inEffect = fromApplied.Union(fromEffect).Where(p => already.Contains(p) || fresh.Contains(p)).ToArray();
         var waiting = fromEffect.Where(p => !fresh.Contains(p)).Union(dormant).ToArray();
@@ -1090,18 +1104,33 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
     /// <summary>The planned files Live mode never writes, each with what decides it (the owned options.lua settings, a
     /// component's owned INI values, otherwise the bytes): profile.json and pimax-fovea.json are left out (Launch DCS
     /// writes them anyway), as are the live files.</summary>
-    private static Dictionary<string, string> NonLiveSignature(ApplyPlan plan, IReadOnlySet<string> blocked) => Signature(plan.Files.Select(f => (f.Path, f.LuaChanges, f.IniValues, f.Source.Sha256)), blocked);
-    private static Dictionary<string, string> InstalledSignature(TransactionJournal journal, IReadOnlySet<string> blocked) => Signature(journal.Entries.Select(e => (e.Path, e.LuaChanges, e.IniValues, e.InstalledSha256)), blocked);
+    /// <paramref name="ignoreCap"/>: DCS's frame limit (graphics.maxFPS) is left out (<see cref="FrameCapHolds"/>).
+    private static Dictionary<string, string> NonLiveSignature(ApplyPlan plan, IReadOnlySet<string> blocked, bool ignoreCap = false) => Signature(plan.Files.Select(f => (f.Path, f.LuaChanges, f.IniValues, f.Source.Sha256)), blocked, ignoreCap);
+    private static Dictionary<string, string> InstalledSignature(TransactionJournal journal, IReadOnlySet<string> blocked, bool ignoreCap = false) => Signature(journal.Entries.Select(e => (e.Path, e.LuaChanges, e.IniValues, e.InstalledSha256)), blocked, ignoreCap);
+    private const string FrameCapPath = "graphics.maxFPS";
+    /// <summary>DCS's frame limit as it started (what the applied profile wrote, else what options.lua has) lets DCS
+    /// render what <paramref name="launchDraft"/>'s generated-frame mode asks of it: the refresh rate divided by
+    /// <see cref="FramePacing.CapDivider"/>. No limit holds any mode. A lower limit (3X's third of the refresh rate, then
+    /// 2X) would hold DCS under the new mode until the next launch, so the mode waits.</summary>
+    internal static bool FrameCapHolds(VrProfile launchDraft, TransactionJournal journal, InventorySnapshot inventory)
+    {
+        var raw = journal.Entries.Where(e => e.LuaChanges is not null).SelectMany(e => e.LuaChanges!).LastOrDefault(c => c.Path == FrameCapPath)?.InstalledRaw
+            ?? inventory.DcsSettings.GetValueOrDefault(FrameCapPath);
+        if (raw is null) return true;
+        if (FramePacing.PositiveNumber(raw) is not { } cap) return false;
+        var needs = HeadsetRefresh.Resolve(launchDraft).HeadsetRefreshHz / FramePacing.CapDivider(launchDraft);
+        return cap + 0.01 >= needs;
+    }
     /// <summary>A live file that could not be written live (<paramref name="blocked"/>) counts like any other file: a
     /// setting that changes it waits (Quad Views' edge blend that also turns Cheeky's edge fade on, for example).</summary>
-    private static Dictionary<string, string> Signature(IEnumerable<(string Path, IReadOnlyList<LuaValueChange>? Lua, IReadOnlyDictionary<string, string>? Ini, string Sha)> files, IReadOnlySet<string> blocked)
+    private static Dictionary<string, string> Signature(IEnumerable<(string Path, IReadOnlyList<LuaValueChange>? Lua, IReadOnlyDictionary<string, string>? Ini, string Sha)> files, IReadOnlySet<string> blocked, bool ignoreCap = false)
     {
         var skip = new HashSet<string>(LiveSettings.Files.Where(f => !blocked.Contains(f)).Append("profile.json").Append(AppliedFovea.FileName), StringComparer.OrdinalIgnoreCase);
         var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (var (path, lua, ini, sha) in files)
         {
             if (skip.Contains(Path.GetFileName(path))) continue;
-            result[Path.GetFullPath(path)] = lua is not null ? string.Join("\n", lua.Select(c => c.Path + "=" + Literal(c.InstalledRaw)).Order(StringComparer.Ordinal))
+            result[Path.GetFullPath(path)] = lua is not null ? string.Join("\n", lua.Where(c => !ignoreCap || c.Path != FrameCapPath).Select(c => c.Path + "=" + Literal(c.InstalledRaw)).Order(StringComparer.Ordinal))
                 : ini is not null ? string.Join("\n", ini.Select(p => p.Key.ToLowerInvariant() + "=" + p.Value).Order(StringComparer.Ordinal)) : sha;
         }
         return result;
@@ -1113,9 +1142,9 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
         .Where(c => c.Path.StartsWith("VR.custom_IPD", StringComparison.Ordinal)).Select(c => c.Path + "=" + IpdLiteral(c.InstalledRaw)).Distinct().Order(StringComparer.Ordinal));
     private static string? IpdLiteral(string raw) { try { return LuaOptions.NormalizeLiteral(raw); } catch (InvalidDataException) { return raw; } }
     private static bool SameSignature(Dictionary<string, string> a, Dictionary<string, string> b) => a.Count == b.Count && a.All(p => b.TryGetValue(p.Key, out var v) && v == p.Value);
-    private Dictionary<string, string>? TryNonLiveSignature(VrProfile profile, InventorySnapshot inventory, IReadOnlySet<string> blocked)
+    private Dictionary<string, string>? TryNonLiveSignature(VrProfile profile, InventorySnapshot inventory, IReadOnlySet<string> blocked, bool ignoreCap = false)
     {
-        try { return NonLiveSignature(Preview(profile, inventory), blocked); }
+        try { return NonLiveSignature(Preview(profile, inventory), blocked, ignoreCap); }
         catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException or System.Text.Json.JsonException) { return null; }
     }
 

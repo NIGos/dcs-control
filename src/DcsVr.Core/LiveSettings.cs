@@ -5,7 +5,7 @@ namespace DcsVr.Core;
 /// (ControlService.ApplyLive). Phase 1: the engine module's DcsQvCull.ini (re-read every second) and the pupil shift
 /// layer's PupilShift.ini (about every 90 frames). Phase 2: Quad Views' settings.cfg (about every second), OFXR's
 /// ofxr_bridge.ini (every 250 ms: NVIDIA flow keys; from 0.7 the headset panel's; with OFXR 0104/0123 the generated-frame
-/// quality options) and Cheeky's CheekyFoveatedDLSS.ini
+/// quality options; with OFXR 0140/0157 the generated-frame mode, Auto or a fixed 2X or 3X) and Cheeky's CheekyFoveatedDLSS.ini
 /// (about every second, DLSS 5 tuning). Phase 2 files are written only for a profile applied by an app whose bundled components reload them
 /// (<see cref="Reloads"/>). Everything else (options.lua, layers, DLLs, other keys) waits for the next launch. One table
 /// for the backend's whitelist and the interface's "Live" tags: the interface gets <see cref="AvailableFields"/>.
@@ -40,8 +40,10 @@ public static class LiveSettings
     /// [Hotkeys]), live whenever the installed module has the audio part (<see cref="Binaural.PayloadHasAudio"/>), with or
     /// without Engine Optimizations, in VR or on a monitor. Dlss: the DLSS page's presets and DLSS improvements (the
     /// module's [DLSS] keys), live with Engine Optimizations, and without them once the installed payload ticks its DLSS
-    /// parts in its Perception-only mode too (<see cref="DlssOutsideEngineInstalled"/>, 0.7.4), in VR or on a monitor.</summary>
-    public enum Kind { Engine, Visual, Pupil, Quad, Flow, Neural, Panel, Audio, Dlss }
+    /// parts in its Perception-only mode too (<see cref="DlssOutsideEngineInstalled"/>, 0.7.4), in VR or on a monitor.
+    /// FgMode: OFXR's generated-frame mode (Auto, fixed 2X or 3X), with NVIDIA frame generation and an OFXR that takes it
+    /// from its live watcher (<see cref="FgModeInstalled"/>), when the session can switch (<see cref="FgModeSwitchable"/>).</summary>
+    public enum Kind { Engine, Visual, Pupil, Quad, Flow, Neural, Panel, Audio, Dlss, FgMode }
 
     /// <summary>A live setting: its profile property (camelCase, as in profile.json and the interface's field ids) and the
     /// component files it lives in. A setting in two files is live only while both components run.</summary>
@@ -103,6 +105,10 @@ public static class LiveSettings
         // OFXR 0104 and 0123: the generated-frame quality options (set on each frame generator without a rebuild, no
         // hitch), taken by the same watcher; only where the installed OFXR has that live contract (FgQualityInstalled).
         F("frameGenSkyOcclusion"), F("frameGenHudGuard"), F("frameGenEdgeChoice"), F("frameGenMaskBand"),
+        // GitHub #68 (OFXR 0140, 0157): Generated frames between Auto, 2X and 3X. OFXR's quarter-second poll takes
+        // triple_frame_gen and adaptive_frame_gen from the live watcher and switches (a manual switch, or adaptive control
+        // turned on or off). Frame generation on or off, Only when needed and Stop generating are read at start.
+        new("frameGenFactor", Kind.FgMode, FlowFile),
         N("neuralIntensity"), N("neuralLocalTone"), N("neuralLocalStructure"), N("neuralSkinStructure"), N("neuralStyle"), N("neuralAutomaticMask"),
         N("neuralUiCorrection"), N("neuralColorStrength"), N("neuralTransferStrength"), N("neuralPaperWhiteScale"), N("neuralBrightnessMatch"), N("neuralDepth"),
         N("neuralMotionScaleX"), N("neuralMotionScaleY"),
@@ -239,6 +245,36 @@ public static class LiveSettings
     public static bool FgQualityInstalled(TransactionJournal? journal) =>
         journal?.Entries.FirstOrDefault(e => Path.GetFileName(e.Path).Equals(OfxrLayerFile, StringComparison.OrdinalIgnoreCase)) is { } layer && OfxrReadsFgQuality(layer.Path);
     public const string OfxrLayerFile = "XR_APILAYER_XRFrameBridge_diagnostic.dll";
+    /// <summary>The export OFXR 0157 adds (src/common/embedded_control.cpp, private, for its tests), present in every
+    /// layer built with it: its name in the export table means the quarter-second frame-multiplier poll reads
+    /// triple_frame_gen and adaptive_frame_gen from the live watcher, and with 0140 below it a read that finds no
+    /// [ofxr] section is skipped instead of being taken as "2X, adaptive off".</summary>
+    public const string FgModeMarker = "OFXR_FrameMultiplierPollV1";
+    private static readonly byte[] FgModeBytes = System.Text.Encoding.ASCII.GetBytes(FgModeMarker);
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, (long Length, DateTime Written, bool Has)> FgModeCache = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>The OFXR layer the applied profile installed switches between Auto, 2X and 3X from a live write
+    /// (<see cref="FgModeMarker"/> in its bytes). Cached by size and time.</summary>
+    public static bool FgModeInstalled(TransactionJournal? journal)
+    {
+        if (journal?.Entries.FirstOrDefault(e => Path.GetFileName(e.Path).Equals(OfxrLayerFile, StringComparison.OrdinalIgnoreCase)) is not { } layer) return false;
+        try
+        {
+            var info = new FileInfo(layer.Path);
+            if (!info.Exists || info.Length > 256L * 1024 * 1024) return false;
+            if (FgModeCache.TryGetValue(info.FullName, out var cached) && cached.Length == info.Length && cached.Written == info.LastWriteTimeUtc) return cached.Has;
+            var has = File.ReadAllBytes(info.FullName).AsSpan().IndexOf(FgModeBytes) >= 0;
+            FgModeCache[info.FullName] = (info.Length, info.LastWriteTimeUtc, has);
+            return has;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; }
+    }
+    /// <summary>A session OFXR started from <paramref name="launch"/> can change its generated-frame mode: NVIDIA frame
+    /// generation in the headset, and a synthetic ring with the two slots 3X needs, which OFXR reserves at start with
+    /// Auto, at 3X or with the Smoothness buffer (openxr_layer.cpp: two_slot_synthetic_ring, triple_switchable). A
+    /// session started at a fixed 2X without the buffer holds its multiplier, and a change waits for the next start.</summary>
+    public static bool FgModeSwitchable(VrProfile launch) =>
+        launch.FrameGen == FrameGeneration.Nvidia && !launch.Desktop
+        && (launch.FrameGenFactor != 2 || launch.FrameGenDeepPipeline);
     /// <summary>The live contract marker an OFXR layer carries (fork patch 0123, src/common/embedded_control.cpp,
     /// <c>OFXR_LiveFgContract</c>): this text, then the contract's number in ASCII digits. 2 (0123): the quality keys are
     /// set on each frame generator without a rebuild and no unused swapchain is armed by the change. A layer without it
@@ -308,6 +344,7 @@ public static class LiveSettings
         var cockpitSpace = audio && CockpitSpaceInstalled(journal);
         var fgQuality = FgQualityInstalled(journal);
         var dlssFixes = DlssFixesInstalled(journal);
+        var fgMode = FgModeInstalled(journal) && FgModeSwitchable(launch);
         // The pupil shift layer reads OpenXrEyeGaze and QuadViewsFixedFocus only when DCS starts: while the launched
         // PupilShift.ini turns its gaze off, or turning a gaze user on would add the fixed-focus key, those settings wait.
         // OpenXrEyeGaze matters only without Quad Views' gaze export: with eye-tracked Quad Views the layer takes the
@@ -330,6 +367,9 @@ public static class LiveSettings
             // The quality options only with an OFXR that reads them.
             Kind.Flow => launch.FrameGen == FrameGeneration.Nvidia && (f.Name != "bidirectionalFlow" || !launch.UsesFoveatedFrameGen) && (fgQuality || !FgQualityFields.Contains(f.Name)),
             Kind.Panel => launch.UsesHeadsetPanel,
+            // Generated frames: only where OFXR switches live (FgModeSwitchable, FgModeInstalled). Whether a change goes
+            // live also depends on DCS's frame limit, read at start (ControlService.ApplyLive): a tag, not a promise.
+            Kind.FgMode => fgMode,
             // With Soft focus edge on, Hide the focus edge also switches dcsvr_edge_match, which Quad Views reads at start.
             Kind.Quad => f.Name != "quadHideFocusEdge" || !launch.QuadEdgeMatch,
             _ => true
@@ -422,6 +462,19 @@ public static class LiveSettings
     {
         "ofxr.dcs_motion_sky_occlusion", "ofxr.dcs_motion_hud_guard", "ofxr.nvidia_edge_choice", "ofxr.dcs_motion_mask_band",
     };
+    // ofxr_bridge.ini keys of the generated-frame mode (OFXR 0140, 0157: apply_live_frame_multiplier's quarter-second
+    // poll, fed by the live watcher). adaptive_frame_gen turns adaptive control on (its controller started at the current
+    // multiplier; adaptive cadence again if the session started with it) or off (a manual switch to triple_frame_gen's
+    // 2X or 3X, adaptive cadence stopped). Only with fgMode (FgModeInstalled and FgModeSwitchable). Not adaptive_cadence
+    // or cadence_preference: OFXR reads them at start (cadence_configured, cadence_preference).
+    private static readonly HashSet<string> FgModeKeys = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "ofxr.triple_frame_gen", "ofxr.adaptive_frame_gen",
+    };
+    /// <summary>The keys of Only when needed and Stop generating (section-qualified), which OFXR reads when the session
+    /// starts. While a fixed 2X or 3X is chosen live they mean nothing to OFXR (adaptive cadence runs only with adaptive
+    /// control), so a live write keeps their installed values (ControlService.ApplyLive).</summary>
+    public static IReadOnlyList<string> CadenceStartKeys { get; } = ["ofxr.adaptive_cadence", "ofxr.cadence_preference"];
     // CheekyFoveatedDLSS.ini keys Cheeky applies while it runs (patches/cheeky/dcs_live_reload.hpp, dcs_live_keys). The first
     // nine without a hitch; the rest recreate the DLSS-NR feature (a short hitch).
     private static readonly HashSet<string> NeuralKeys = new(StringComparer.OrdinalIgnoreCase)
@@ -444,9 +497,11 @@ public static class LiveSettings
     /// <paramref name="hrtfSets"/>: the personal HRTF sets installed next to the module (<see cref="InstalledHrtfSets"/>);
     /// [Audio] Hrtf naming another one waits, since its file comes only with the next launch. Null: not checked.
     /// <paramref name="fgQuality"/>: the installed OFXR reads the quality keys (<see cref="FgQualityInstalled"/>).
+    /// <paramref name="fgMode"/>: the installed OFXR switches the generated-frame mode live and the session can switch
+    /// (<see cref="FgModeInstalled"/>, <see cref="FgModeSwitchable"/>).
     /// [Audio] CockpitSpace* are written live to any audio payload: one without cockpit space ignores them, and its
     /// settings are then not available live (<see cref="AvailableFields"/>), so the page says they wait for the next launch.
-    public static bool IsLiveKey(string file, string key, string? value, string? atStart, bool current = true, bool current07 = true, bool nvidiaFlow = true, bool audio = true, IReadOnlySet<string>? hrtfSets = null, bool audioOnLive = true, bool fgQuality = true)
+    public static bool IsLiveKey(string file, string key, string? value, string? atStart, bool current = true, bool current07 = true, bool nvidiaFlow = true, bool audio = true, IReadOnlySet<string>? hrtfSets = null, bool audioOnLive = true, bool fgQuality = true, bool fgMode = true)
     {
         if (file.Equals(EngineFile, StringComparison.OrdinalIgnoreCase) && IsAudioKey(key))
             return audio && !(key.Equals("Audio.Hrtf", StringComparison.OrdinalIgnoreCase) && hrtfSets is not null && value is not null
@@ -459,7 +514,7 @@ public static class LiveSettings
             var name = key.Contains('.') ? key[(key.LastIndexOf('.') + 1)..] : key;
             return current && (QuadKeys.Contains(name) || current07 && Quad07Keys.Contains(name));
         }
-        if (file.Equals(FlowFile, StringComparison.OrdinalIgnoreCase)) return current && (nvidiaFlow && (FlowKeys.Contains(key) || fgQuality && FgQualityKeys.Contains(key)) || current07 && PanelKeys.Contains(key));
+        if (file.Equals(FlowFile, StringComparison.OrdinalIgnoreCase)) return current && (nvidiaFlow && (FlowKeys.Contains(key) || fgQuality && FgQualityKeys.Contains(key) || fgMode && FgModeKeys.Contains(key)) || current07 && PanelKeys.Contains(key));
         if (file.Equals(NeuralFile, StringComparison.OrdinalIgnoreCase)) return current && NeuralKeys.Contains(key);
         var engine = file.Equals(EngineFile, StringComparison.OrdinalIgnoreCase);
         var keys = engine ? EngineKeys : file.Equals(PupilFile, StringComparison.OrdinalIgnoreCase) ? PupilKeys : null;

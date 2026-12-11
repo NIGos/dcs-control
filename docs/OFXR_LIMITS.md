@@ -207,3 +207,33 @@ Catmull-Rom read of the frames in the compositions, followed live by OFXR; off u
 Related, and not reachable in DCS: with `warm_private_images=1` (written whenever foveated frame generation is on)
 the warm-up counts an image per view before the layer's other views are known usable. DCS uses array swapchains, so
 the second view finds its swapchain already handled.
+
+## 7. The generated-frame mode in flight (0140, 0157; GitHub #68)
+
+Which `[ofxr]` keys the layer takes while DCS runs, for the frame-generation mode, and what the app writes live
+(`LiveSettings.cs`, `ControlService.ApplyLive`). Read from `apply_live_frame_multiplier` and the session's start in
+`src/layer/openxr_layer.cpp` with the series applied.
+
+**Live.** `triple_frame_gen` and `adaptive_frame_gen`: the quarter-second poll of `apply_live_frame_multiplier` takes
+them from the live watcher's reading (0157; before 0157 from its own read of the file, with 0140 a read that finds no
+`[ofxr]` section changes nothing). `adaptive_frame_gen` 1 to 0 stops adaptive control and adaptive cadence (adaptive_switch
+result=5, then result=13 with b=0) and switches to `triple_frame_gen`'s 2X or 3X (a manual switch, result=4 when the
+multiplier changes); 0 to 1 starts the adaptive controller at the current multiplier, and adaptive cadence again only if
+the session started with it (`cadence_configured`). With adaptive control on and cadence configured, `triple_frame_gen`
+is only taken. The app writes both keys live with NVIDIA frame generation when the installed layer has 0157 (its
+`OFXR_FrameMultiplierPollV1` export) and the session can switch.
+
+**Not live.** The poll returns at once unless the session is `triple_switchable`: a D3D12 binding (the D3D11 bridge's
+included) with the two-slot synthetic ring, which the start reserves only with `adaptive_frame_gen=1`, at 3X or with
+`deep_pipeline=1` (the Smoothness buffer). A session started at a fixed 2X without the buffer holds its multiplier; so
+does one whose deep pipeline fell back (`deep_pipeline_fallback`). `enabled` (Method on or off), `adaptive_cadence`
+(Only when needed) and `cadence_preference` (Stop generating) are read at the session's start. `free_cadence` is the
+watcher's (0220) but has no control in the app. DCS's own frame limit (`graphics.maxFPS` in options.lua, which follows
+the mode) is read by DCS at start: the app writes a new mode live only while that limit lets DCS render what the mode
+asks (a 3X start's 30 FPS limit holds a switch to 2X or Auto back to the next launch).
+
+**Kept as started.** A fixed 2X or 3X written live leaves `adaptive_cadence` and `cadence_preference` at their installed
+values: they mean nothing to the layer while adaptive control is off, and adaptive cadence comes back with Auto only
+if the session started with it. A full apply writes them as the profile says; the next launch does that.
+
+Not flown from the app: Retest queue [Q40](MEASUREMENTS.md#q40).

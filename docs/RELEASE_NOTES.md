@@ -14,6 +14,7 @@ Draft for the next version; its heading becomes the version when it is released.
 - **Notices on Home:** short notes from the project, such as a DCS update that needs a new version, signed with the release key and read from GitHub at start and every 6 hours (nothing about your PC is sent). × closes one. **Show notices on Home** (Help & support, Updates) turns them off.
 - **DCS build line on Home:** after a flight on a DCS build where some engine optimizations could not find their code, one line says how many are off, with **Details** and **Check for updates**. Before the first flight on a DCS build that is new on your PC, one line says it has not been checked with this version of DCS Control yet.
 - **Foveated Super Resolution** (DLSS page) has its own **Periphery resolution** (0.2 to 1, default 0.75), **Focus preset** (Same as DCS, E, K, L or M) and **Periphery preset** (E, K, L or M) in its card, shown while it is on. The stereo Peripheral resolution field under "Focus area without Quad Views" is gone: Quad Views' value no longer sets Foveated Super Resolution's periphery.
+- **Frame generation mode in flight:** with Live mode on, switching between Auto, 2X and 3X applies while DCS runs (GitHub #68).
 
 ## Changed
 
@@ -24,6 +25,7 @@ Draft for the next version; its heading becomes the version when it is released.
 - **Measure-only diagnostics** in the engine module (cost timers, counters, the thread census and the view dump) are off by default.
 - **Options without a measured benefit** show only with Developer options, or while a profile still has them on so you can turn them off: **Optical flow quality Slow** (the same flow as Medium for more GPU time), **Bidirectional flow** and **Low-power frame pacing (AMD)**. Your profile keeps its value.
 - Quad Views **Turbo mode** is back on the Quad Views page (no Developer options needed) while frame generation is off (GitHub #66).
+- **Last flight:** when Only when needed kept generating frames although the GPU time was low enough, the summary now gives DCS's CPU frame time next to the limit it had to stay under, for example "DCS's CPU frame time 15.6 ms (needs ≤ 13.2 ms for 1X)".
 - **Faster terrain lookups** is now **Alternative terrain lookup** (Engine page, CPU optimizations), off by default: in testing it was slower than DCS's own lookup.
 - **Skip hidden water** (Engine page, GPU savings) is no longer marked experimental.
 - **Engine Optimizations** with every part off now count as off: nothing is installed, and the page says "On · no part on, nothing to run" (GitHub #34). Turning a part on installs the module at the next Apply or Launch.
