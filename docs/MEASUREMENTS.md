@@ -298,6 +298,23 @@ pre-registration is listed here so a later change is visible. Rules are never lo
 | Sharp HUD / night RC | `readout_rcextra.py` (8eb30954f6bd8e3f) | SMOKE PASS rows: sharphud = render point hooked, views present > 0, OFXR hud_symbology=1, no symbology fault; nightrc = repair parts running and applied > 0, worker; both + perf, no refusal, no fault, exit |
 | soak | `readout_soak.py` (22d19eea1ba86315) | SOAK PASS = flying, 2 restarts, no refusal / fault, worker every leg, exit, VRAM slope <= +20 MB/min and handle slope <= +30/min in every leg (first 180 s dropped) |
 
+## Thread census, cand-r12, 2026-12-11
+
+Per-thread CPU from the census start blocks (one every 10 s, about 13 min each, heavy mission, DCS 2.9.33.31054). Reader and
+tables: `artifacts/fable-audit-2026-12-07/live/census/` (not in git).
+
+| start | fps | render thread | Main (DCS.exe entry thread) | NVIDIA driver thread | process total |
+|---|---|---|---|---|---|
+| FG off | 59.3 | 94 % (15.9 ms/frame) | 92 % (15.5 ms/frame) | 58 % | 409 % of a core |
+| pilot profile, FG on | 29.9 | 61 % (20.4 ms/frame) | 95 % (31.9 ms/frame) | 33 % | 309 % of a core |
+
+Main's census figure includes Visualizer's frame-pacer spin (4 PAUSE + clock read until the frame deadline, Visualizer+0xba95e
+loop), which never leaves the CPU. In three earlier WPR traces with stacks (2.9.32) the spin was 39-66 % of Main's samples,
+39 % even when the render thread was the limit. Main's real work is then about 9 ms/frame with FG off. The render thread stays
+the CPU limit; logic-side levers would only lengthen Main's spin (consistent with LogicWait about 0.02 ms/frame). The
+low-power pacer (row "Low-power pacer") swaps that spin for a wait and does not change this census figure; its last reading
+was parked (2.9.30, fps -0.74 +-1.61). One WPR capture of this mission FG off would turn the spin share into a measurement.
+
 ## Never measured
 
 | Idea | Expected (estimate) | Why not measured | Evidence |
