@@ -270,6 +270,24 @@ No verdict yet, or the run did not count.
 | <a id="frame-contract-reader"></a>Frame contract reader | OFXR `frame_contract`, `[Contract] Enable` | diagnostic; its verdict was called weak | 12 | 2.9.32 | — | — | dev notes, R74 |
 | <a id="copy-gpu-timers"></a>Copy GPU timers | OFXR `[diagnostics] copy_timers` | diagnostic reading (not a lever) | 12-08 | 2.9.32 | copy 0.221 ms normal, 0.077 ms foveated | — | `artifacts/audit-2026-12-09/gonogo/VERDICTS.md` 1a |
 
+## Pre-registered rules, r12 night 2026-12-11
+
+Written before any r12 flight (trial-r12 = r12/integ bc02bccf, DCS 2.9.33.31054). The readers live in
+`artifacts/fable-audit-2026-12-07/live/` (not in git); their full rule is their docstring, and each one's sha256 prefix at
+pre-registration is listed here so a later change is visible. Rules are never loosened after data; amendments are labelled.
+
+| item | reader (sha256 prefix) | rule (short) |
+|---|---|---|
+| verify r12 | `readout_verify_r12.py` (98068dd8e0354285) | PASS = every required row in both arms (verify: resolver summary and per-lever lines, S6 scene layout and OverlayCpu by content, Prefilter cache ini, Cheeky DcsTransportWorker, OFXR sharp_composition=0 and free_cadence absent/0; vsound: CPU Opt `sound=on(by=content)`); Sharp HUD, FG HUD layer, far depth, colour, pupil shift, cockpit space, live reload, OFXR 0219 are REPORT rows |
+| rcsmoke | `readout_rcsmoke.py` (d229215a57310535) | SMOKE PASS = flying, 2 restarts awake, >= 10 perf lines per leg, worker evaluations > 0 in every leg with failures 0, no refusal, no fault, clean exit; closes A1 worker across starts |
+| vbpin (packed) | `readout_vbpinpack.py` (216a9647b43257e4) | pin ON - OFF frame interval per in-start ABBA pair (restart legs), >= 8 clean pairs: GO when the 95 % CI upper < 0, PASS when upper < +0.15 ms, KILL when lower > 0; INVALID on A/A > 0.50 ms, CPU share < 0.60, or a pin state not matching its leg |
+| sfilt + tails | `readout_reopen.py` (1116b6d27e36a6c2) | as flown on r10 (A1/A2 amendments in its docstring); W-18 SRV span and W-19 join tail from the tail suite |
+| OFXR 0219 engage | `readout_a2engage.py` (e8888b71af2f8e2b) | B alone 3 x 50 s: GO = 3X share < 0.50, fps >= 40, <= 1 fall-back in clean windows, record 41 a=3 present; LOCKED = 3X >= 0.90 and fps <= 36 (A/B not flown) |
+| OFXR 0219 A/B | `readout_block3.py` a2slots (7f5a31913a59751e) | a2c as on r10, plus amendment a2d (pre-registered here, only with DCSC_A2D=1): exercised also when B's real-frame change <= -2.5 % or its cadence mix differs from C by >= 10 points; fall-backs counted inside clean windows only |
+| stock vs all | `readout_stockall.py` (ca7aea30275caa5a) | REPORT: engine as shipped minus kill switch, 8 ABBA pairs, mean and 95 % t CI of frame interval, render thread, GPU busy, GPU use; INVALID on A/A > 0.50 ms, CPU share < 0.60, a block in the wrong engine state, < 6 clean pairs |
+| Sharp HUD / night RC | `readout_rcextra.py` (8eb30954f6bd8e3f) | SMOKE PASS rows: sharphud = render point hooked, views present > 0, OFXR hud_symbology=1, no symbology fault; nightrc = repair parts running and applied > 0, worker; both + perf, no refusal, no fault, exit |
+| soak | `readout_soak.py` (22d19eea1ba86315) | SOAK PASS = flying, 2 restarts, no refusal / fault, worker every leg, exit, VRAM slope <= +20 MB/min and handle slope <= +30/min in every leg (first 180 s dropped) |
+
 ## Never measured
 
 | Idea | Expected (estimate) | Why not measured | Evidence |
