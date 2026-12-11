@@ -37,6 +37,11 @@ Draft for the next version; its heading becomes the version when it is released.
 - **A crashed DCS** that still shows its crash window, or a DCS that is stuck, is now the headline on Home, with **End DCS** next to it, instead of "Flying now" (GitHub #21).
 - **Last flight** counts frame generation's 1X, 2X and 3X seconds from the frames actually shown, not from the multiplier frame generation aimed at (GitHub #60).
 - A **setup file without its package** (a broken download) says it is damaged and to download it again, instead of looking for an installation to remove.
+- Closing DCS Control right after a change no longer loses it.
+- **Undo changes** no longer overwrites the preset you were using: the preset keeps its own settings and is no longer the active one.
+- Switching preset after a failed save stops and says so, instead of losing the change.
+- A Live change made while the app was busy is applied once it's free.
+- Pupil shift no longer uses one old eye-tracker sample when it restarts.
 
 ## Saved profiles
 

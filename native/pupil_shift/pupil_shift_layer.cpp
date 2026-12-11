@@ -997,6 +997,11 @@ void poll_ensure(bool want, unsigned hz) {
         std::lock_guard sample_lock(sample_mutex);
         ring_tail = ring_head.load(std::memory_order_acquire);
     }
+    // The previous sampler (if any) has ended: joined by poll_stop_locked, or seen ended above. Its last answer is from
+    // before the stop; without this the first sample() after the restart would return that old gaze as this frame's.
+    AcquireSRWLockExclusive(&latest_lock);
+    latest = {}; latest_queried = false;
+    ReleaseSRWLockExclusive(&latest_lock);
     poll_run.store(true, std::memory_order_release);
     poll_thread = CreateThread(nullptr, 0, poll_main, nullptr, 0, nullptr);
     if (!poll_thread) { poll_run.store(false); log("predict: the gaze sampler thread could not start (%lu)\n", GetLastError()); return; }

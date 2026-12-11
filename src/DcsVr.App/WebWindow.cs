@@ -83,12 +83,42 @@ internal sealed class WebWindow : Window
         // button waits for a running command to finish, then closes).
         Closing += (_, e) =>
         {
-            if (_bridge?.Writing is not { } writing) return;
+            if (_bridge?.Writing is { } writing)
+            {
+                e.Cancel = true;
+                MessageBox.Show(this, (writing == "restore" ? "Back to stock DCS" : writing == "launch" ? "Launch DCS" : "DCS Control") + " is still changing files. Close DCS Control when it has finished.",
+                    "DCS Control", MessageBoxButton.OK, MessageBoxImage.Information);
+                return;
+            }
+            // The last edit is saved 700 ms after it is made: the first close asks the page to save it now and close
+            // again (code review 2026-12-11, 02). The page's own close, or the fallback below, then goes through.
+            if (_closeFlushing || _view.CoreWebView2 is not { } core) return;
             e.Cancel = true;
-            MessageBox.Show(this, (writing == "restore" ? "Back to stock DCS" : writing == "launch" ? "Launch DCS" : "DCS Control") + " is still changing files. Close DCS Control when it has finished.",
-                "DCS Control", MessageBoxButton.OK, MessageBoxImage.Information);
+            _closeFlushing = true;
+            _ = FlushThenClose(core);
         };
-        Closed += (_, _) => _view.Dispose();
+        Closed += (_, _) => { _closed = true; _view.Dispose(); };
+    }
+
+    private bool _closeFlushing, _closed;
+    /// <summary>Asks the page to save its pending edit and close (dcsUi.closeAfterFlush); a page that does not answer
+    /// (a hang, a script error) still lets the window close after 2.5 s.</summary>
+    private async Task FlushThenClose(CoreWebView2 core)
+    {
+        var asked = false;
+        try
+        {
+            // Minimised, the page is suspended (StateChanged) and would run nothing.
+            if (core.IsSuspended) core.Resume();
+            asked = await core.ExecuteScriptAsync("window.dcsUi && window.dcsUi.closeAfterFlush ? (window.dcsUi.closeAfterFlush(), 1) : 0") == "1";
+        }
+        catch (Exception e) when (e is InvalidOperationException or COMException) { /* Closing or recreating the browser. */ }
+        // A page that took the request closes the window itself once its save has answered.
+        if (asked) await Task.Delay(2500);
+        if (_closed) return;
+        // A launch started meanwhile: its own Closing refusal applies; a later close asks the page again.
+        if (_bridge?.Writing is not null) { _closeFlushing = false; return; }
+        Close();
     }
 
     private static IntPtr LimitMaximizedToWorkArea(IntPtr hwnd, int message, IntPtr wParam, IntPtr lParam, ref bool handled)
