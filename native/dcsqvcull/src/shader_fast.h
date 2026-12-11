@@ -39,7 +39,8 @@
 //
 // Live checks: [Suite] ShaderFastVerify=N (same-frame: the stock kernel re-run on copies of the pre-dispatch
 // outputs, compared on the CPU: grass count and set, clear every word), [Suite] ShaderFastTiming=1 (GPU pass
-// timing OFF/ON/OFF/ON/OFF). Needs chain_fast.h's CSSetShader hook (installed here when ChainFast is 0).
+// timing OFF/ON/OFF/ON/OFF). Needs chain_fast.h's CSSetShader hook (installed here when ChainFast is 0), which
+// split_filter.h's re-hook or its context table guard re-arms at once after d3d11 rewrites the table.
 // Included once from main.cpp after chain_fast.h.
 #pragma once
 
@@ -1098,10 +1099,13 @@ void Apply(uint32_t mask) {
   const bool ext = g_extLive.load() || g_obsLive.load();  // asub_grid.h / empty_live.h need the hook path with the mask at 0
   if (!mask && !ext) {
     g_live = false;
+    sfilt::GuardDrop(sfilt::kGuardShaderFast);
     Status("disabled");  // the key is 0 or the kill switch is on (review L9)
     return;
   }
   if (!chainfast::InstallSet()) return;  // DCS's device not known yet
+  // The Dispatch hook is re-armed from the CSSetShader hook, which the context table guard re-arms at once.
+  sfilt::GuardWant(sfilt::kGuardShaderFast);
   if (!g_vt) {
     g_slot = DcsQv_ContextSlot("Dispatch");
     if (g_slot < 0 || !chainfast::g_ctx) return;
@@ -1128,9 +1132,8 @@ void Apply(uint32_t mask) {
   const uint32_t found = g_found.load() & mask;
   char b[200];
   if (act == static_cast<int>(mask)) {
-    // Without the live split filter the hooks are re-armed only by the 1 s worker loop (chain_fast.h, R34).
-    Status(sfilt::Live() ? "on"
-                         : "partial (re-armed once per second only: [D3D] SplitFilter off or left stock by ProxyGuard)");
+    // Re-armed only by the 1 s worker loop the hooks are mostly gone (chain_fast.h, R34): chainfast::FullStatus.
+    Status(chainfast::FullStatus());
   } else if (g_identDone && !g_identOn.load()) {  // the identification window is over: what it found stays
     if (!found)
       snprintf(b, sizeof(b), "off (unknown build: DCS's grass and clear kernels were not identified; they run stock)");
@@ -1204,6 +1207,7 @@ void Shutdown() {
   if (g_vt) LogState("shutdown");
   void (*me)(ID3D11DeviceContext*, ID3D11ComputeShader*) = &OnSet;
   chainfast::g_onSet.compare_exchange_strong(me, nullptr);
+  sfilt::GuardDrop(sfilt::kGuardShaderFast);
   chainfast::TryDispFn meD = &TryDispatchViaChainProbe;
   chainfast::g_onDispatch.compare_exchange_strong(meD, nullptr);
   Withdraw();
