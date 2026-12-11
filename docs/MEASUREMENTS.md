@@ -80,6 +80,11 @@ verdict. State: 2026-12-11 evening, `r12/integ` 550dc3b3, DCS 2.9.33.31054.
 Entries whose "Blocks release" is yes: the next release is not built until each is closed (Q1 is closed and stays
 as the record). The freeze commit of [DEVELOPING.md](DEVELOPING.md#releases) is named here when the branch is frozen.
 
+**Frozen 2026-12-11 at `064cc3a9`** (r12/integ). What ships is that tree plus `src/DcsVr.Core/KnownComponents.txt`
+committed at the final build. Later commits may only touch docs and tools that are not in the package (readers, specs,
+the checker), or fix what a release-blocking check finds. Research branches (Q43, Q8 and the rest of the Backlog) go to
+the next release.
+
 | Q# | Item | Why open | What gives a verdict (reader, sha) | Build / package | Needs | Est. | Blocks release | Added | State |
 |---|---|---|---|---|---|---|---|---|---|
 | <a id="q1"></a>Q1 | cand-r12b start-up check: [r12 start-up stall](#r12-startup-stall), [transport worker](#a1-cheeky-transport-worker) | the worker is back on by default behind the warm-start gate (3639a84e, on in fff591cf); 1 of 12 starts flown (B_std01, `20261211-1635`: clean, waited 0, warm after 9 inline frames) | plain pilot profile starts, `readout_stall.py` (16a93fd3e1836c52) plus the worker's engage and wait lines; rule amended 19:33 by pilot decision, before the readout: the window's starts plus B_std01, each with 0 stalls, worker engaged, wait at DLSS 5 start 0 (FAIL: any stall or a wait ≥ 130 ms) | cand-r12b (r12/integ 6dd215f7) | PC free, headset | done | yes | 12-11 | done: [PASS 2026-12-11](#cand-r12b-start-check), 4 of 4 clean (`20261211-1635`, `-1918`) |
