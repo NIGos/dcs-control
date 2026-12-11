@@ -705,8 +705,8 @@ def check_e2(ctx, res):
                 if r.anchor:
                     entries.add(r.anchor)
     for t in tables(meas):
-        if queue is not None and t is queue:
-            continue
+        if queue is not None and re.fullmatch(r'retest queue', t.heading.strip(), re.I):
+            continue    # the queue's own State column is not a verdict (tables() builds new objects per call)
         for r in t.rows:
             why = open_reason(r)
             if not why:
