@@ -261,6 +261,65 @@ void block_round_trip() {
     SetEnvironmentVariableW(L"DCSVR_PERCEPTION_SHM_SUFFIX", nullptr);
 }
 
+// 0221: contract revision 2 adds Frame::rawModelTime (the old reserved bytes) under frame_flags::raw_model_time. The
+// reader reads both revisions and ignores the new field.
+void block_revisions() {
+    static_assert(sizeof(dfc::Frame) == 1472 && offsetof(dfc::Frame, rawModelTime) == 120 &&
+                      offsetof(dfc::Frame, view) == 128,
+                  "revision 2 keeps the frame layout");
+    require(dfc::contract_revision == 2 && dfc::frame_flags::raw_model_time == 1024u &&
+                dfc::header_flags::raw_model_time == 64u,
+            "revisions: revision 2, frame flag 1024, header flag 64");
+    LARGE_INTEGER f, q;
+    QueryPerformanceFrequency(&f);
+    QueryPerformanceCounter(&q);
+    for (int rev = 1; rev <= 2; ++rev) {
+        const std::wstring sfx = L"_ofxr0221test" + std::to_wstring(rev);
+        SetEnvironmentVariableW(L"DCSVR_PERCEPTION_SHM_SUFFIX", sfx.c_str());
+        const std::wstring name = std::wstring(dfc::block_name) + sfx;
+        HANDLE m = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, dfc::block_size, name.c_str());
+        require(m != nullptr, "revisions: block made");
+        auto* v = static_cast<dfc::Header*>(MapViewOfFile(m, FILE_MAP_ALL_ACCESS, 0, 0, dfc::block_size));
+        require(v != nullptr, "revisions: block mapped");
+        dfc::Header h{};
+        h.magic = dfc::block_magic;
+        h.version = dfc::block_version;
+        h.structSize = sizeof(dfc::Header);
+        h.flags = dfc::header_flags::active | dfc::header_flags::reader_heartbeat;
+        if (rev == 2) h.flags |= dfc::header_flags::raw_model_time;
+        h.revision = static_cast<std::uint32_t>(rev);
+        h.ownerPid = GetCurrentProcessId();
+        h.qpcFrequency = f.QuadPart;
+        h.frameCount = dfc::frame_count;
+        h.newestSeq = 1;
+        dfc::Frame& fr = h.frame[0];
+        fr.seq = 1;
+        fr.flags = dfc::frame_flags::complete | dfc::frame_flags::display_time | dfc::frame_flags::pose |
+                   dfc::frame_flags::sim;
+        if (rev == 2) {
+            fr.flags |= dfc::frame_flags::raw_model_time;
+            fr.rawModelTime = 61.25;
+        }
+        fr.displayTime = 5'000'000'000;
+        fr.contentQpc = q.QuadPart;
+        fr.contentSource = dfc::content_source::pose;
+        fr.sceneGeneration = 3;
+        fr.simTime = 12.5;
+        dfc::seqlock_write(v, h);
+        require(dfc::header_usable(h, GetCurrentProcessId()), "revisions: the header is usable");
+        Reader r;
+        Window w;
+        r.on_end_frame(5'000'000'000, w);
+        Tag t{};
+        require(r.attached() && r.tag(5'000'000'000, t) && t.sim && t.sim_time == 12.5 && t.scene_generation == 3,
+                "revisions: a revision " + std::to_string(rev) + " block is read and tagged as before");
+        r.close();
+        UnmapViewOfFile(v);
+        CloseHandle(m);
+        SetEnvironmentVariableW(L"DCSVR_PERCEPTION_SHM_SUFFIX", nullptr);
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -272,6 +331,7 @@ int main() {
         untagged_frame_breaks_run();
         content_sources_not_mixed();
         block_rejected();
+        block_revisions();
     } catch (const std::exception& e) {
         std::cerr << "FAIL " << e.what() << '\n';
         return 1;
