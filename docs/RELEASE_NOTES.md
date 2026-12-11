@@ -35,6 +35,7 @@ Draft for the next version; its heading becomes the version when it is released.
 
 ## Fixed
 
+- **Pupil shift** reads eye-tracker samples safely after a long pause.
 - **Packed distant trees** now work on a standard DCS install: they only found DCS's tree shaders when a shader mod made DCS recompile them.
 - **Your own Quad Views is kept** when a VR profile loads none of DCS Control's layers, for example Engine Optimizations and CPU Boost only. Before, a Quad-Views-Foveated you installed yourself was turned off and DCS rendered full stereo (GitHub #65). The Quad Views page says which case applies.
 - **A crashed DCS** that still shows its crash window, or a DCS that is stuck, is now the headline on Home, with **End DCS** next to it, instead of "Flying now" (GitHub #21).
