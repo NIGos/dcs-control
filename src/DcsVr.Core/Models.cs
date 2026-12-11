@@ -57,21 +57,21 @@ public enum PrefetchFix { Off, Observe, Skip }
 public sealed record VrProfile
 {
     public int SchemaVersion { get; init; } = 1;
-    /// <summary>Developer options (0.7): shows the settings that are for working on DCS Control, not for flying: Turbo mode,
+    /// <summary>Developer options (0.7): shows the settings that are for working on DCS Control, not for flying:
     /// the Alternative Quad Views provider, DLSS 5's Depth convention and Motion scale X/Y, the Observe choice of the terrain
     /// prefetch fix, the Engine page's Developer options and the frame generation Fine-tune options. Not in the interface: set "developerOptions": true in the
     /// profile by hand. Without it those settings load at their safe values (<see cref="ForPilots"/>), whatever a draft or
     /// preset says. Written only when on, so a profile without it is what earlier versions read.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public bool DeveloperOptions { get; init; }
     /// <summary>The profile with the developer-only settings at their safe values (<see cref="DeveloperOptions"/> off):
-    /// Turbo off, the bundled Quad Views, DLSS 5 depth and motion as the game gives them, the terrain prefetch fix Observe
+    /// the bundled Quad Views, DLSS 5 depth and motion as the game gives them, the terrain prefetch fix Observe
     /// read as Off, the Engine page's Developer options at their defaults (Developer mode off, measurement hooks off,
     /// timer refresh 1000 us), and the frame generation Fine-tune options off (0.7.4: none showed a visible gain in flight
     /// and DLSS improvements removes the trails they were for, so the page shows them to developers only). The developer
     /// paths are kept: they do nothing without Developer mode.</summary>
     public VrProfile ForPilots() => DeveloperOptions ? this : this with
     {
-        QuadTurbo = false, QuadViewsLayerDirectory = null, NeuralDepth = NeuralDepthMode.Game, NeuralMotionScaleX = 1, NeuralMotionScaleY = 1,
+        QuadViewsLayerDirectory = null, NeuralDepth = NeuralDepthMode.Game, NeuralMotionScaleX = 1, NeuralMotionScaleY = 1,
         BoostPrefetch = BoostPrefetch == PrefetchFix.Observe ? PrefetchFix.Off : BoostPrefetch,
         EngineDevMode = false, EngineDiagnosticHooks = false, EngineTimerRefreshUs = 1000,
         FrameGenSkyOcclusion = false, FrameGenCover = false, FrameGenHudGuard = false, FrameGenEdgeChoice = false, FrameGenMaskBand = false,
@@ -356,7 +356,8 @@ public sealed record VrProfile
     public bool QuadLostGazeEase { get; init; } = true;
     [JsonIgnore] public bool UsesQuadLostGazeEase => QuadLostGazeEase && Gaze == GazeMode.EyeTracked;
     /// <summary>Quad Views turbo: DCS starts the next frame while the runtime still holds the previous one. Quad Views itself
-    /// enables it on most runtimes and disables it on SteamVR; off by default until measured in the headset.</summary>
+    /// enables it on most runtimes and disables it on SteamVR. Off by default: measured, it shows old frames when the head turns
+    /// (MEASUREMENTS #turbo-mode); a switch for every pilot since GitHub #66 (smoother without frame generation for some).</summary>
     public bool QuadTurbo { get; init; }
     /// <summary>Turbo runs only without frame generation: Turbo starts DCS's next frame without waiting for the headset,
     /// and frame generation paces those same waits. Together, on the Pimax runtime, frames stalled for up to seconds

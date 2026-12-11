@@ -153,9 +153,16 @@ window.runWebSmoke = async function() {
     const folds = [...document.querySelectorAll('details.advanced')], foldDiff = listDiff(ADVANCED_FOLDS,folds.map(d => d.id || d.querySelector('.setting')?.id.replace('setting-','') || '(empty fold)'));
     check('Background preparation sits in the Framegen Advanced fold with the pacing settings, per-frame records in Diagnostics; the deep hold has no control',$('setting-frameGenAsyncArm').closest('details') && $('setting-frameGenAsyncArm').closest('details').querySelector('summary').textContent.startsWith('Advanced') && $('setting-frameGenAsyncArm').closest('details') === $('setting-frameGenDeepPipeline').closest('details') && $('setting-showOverlay').closest('details') === $('setting-diagnosticFrameRecords').closest('details') && !$('setting-frameGenPipelinedDeepHold') && ui.fields.find(f => f.path === 'frameGenAsyncArm').page === 'framegen' && ui.fields.find(f => f.path === 'diagnosticFrameRecords').page === 'framegen');
     check('Rarely changed settings start folded away'+foldDiff,!foldDiff && folds.every(d => !d.open) &&$('setting-quadViewsLayerDirectory').closest('details') && $('setting-runtimeManifestPath').closest('details') && $('setting-neuralLocalTone').closest('details') && $('setting-diagnosticRecorder').closest('details') && $('setting-engineTimerRefreshUs').closest('details') && $('setting-colorFixSaturation').closest('details') && $('setting-gazeDofSettleMs').closest('details') && !$('setting-colorMode').closest('details'));
-    // Developer options (VrProfile.DeveloperOptions, set by hand in the profile): without it Turbo, the Alternative provider,
+    // Turbo (GitHub #66) is for every pilot: shown without developerOptions, usable with frame generation off, greyed out
+    // with its reason while frame generation is on.
+    { const was = {qv:ui.profile.quadViews, dir:ui.profile.quadViewsLayerDirectory, fg:ui.profile.frameGen, dev:ui.profile.developerOptions}, state = () => [!$('setting-quadTurbo').hidden, !$('input-quadTurbo').disabled, $('why-quadTurbo').hidden ? '' : $('why-quadTurbo').textContent];
+      delete ui.profile.developerOptions; Object.assign(ui.profile,{quadViews:'QuadViewsFoveated',quadViewsLayerDirectory:null,frameGen:'Off'}); ui.invalidate(); const [offShown, offUsable] = state();
+      ui.profile.frameGen = 'Nvidia'; ui.invalidate(); const [onShown, onUsable, onWhy] = state();
+      Object.assign(ui.profile,{quadViews:was.qv,quadViewsLayerDirectory:was.dir,frameGen:was.fg}); if (was.dev !== undefined) ui.profile.developerOptions = was.dev; ui.invalidate();
+      check('Turbo mode shows without Developer options: usable with frame generation off, greyed out with its reason while it is on',offShown && offUsable && onShown && !onUsable && onWhy === 'Turn off frame generation to use this.'); }
+    // Developer options (VrProfile.DeveloperOptions, set by hand in the profile): without it the Alternative provider,
     // DLSS 5's depth and motion guides, the Engine page's Developer options and the prefetch fix's Observe are hidden.
-    { const shown = () => [!$('setting-quadTurbo').hidden, !$('setting-quadViewsLayerDirectory').closest('details').hidden, !$('setting-neuralDepth').closest('.card').hidden,
+    { const shown = () => [!$('setting-quadViewsLayerDirectory').closest('details').hidden, !$('setting-neuralDepth').closest('.card').hidden,
         !$('setting-engineDevMode').closest('details').hidden, !$('seg-boostPrefetch').querySelector('[data-value="Observe"]').hidden];
       const off = shown(); ui.profile.developerOptions = true; ui.invalidate(); const on = shown(); delete ui.profile.developerOptions; ui.invalidate(); const back = shown();
       check('Developer-only settings are hidden without developerOptions and shown with it',off.every(x => !x) && on.every(x => x) && back.every(x => !x)
@@ -897,7 +904,7 @@ window.runWebSmoke = async function() {
     // launch. The offline host has no DCS: the smoke says when one "runs" (dcsStatus simulate), so the 4 s poll agrees.
     { const route = ui.profile.runtime, features = ui.featureState(ui.profile), title = path => ui.fields.find(f => f.path === path).title.replace(/<[^>]+>/g,'').trim();
       const afterLabel = path => getComputedStyle($('setting-'+path).querySelector('.setting-label'),'::after').content;
-      // Turbo and Diagnostic hooks are developer options: without developerOptions they load at their safe values.
+      // Diagnostic hooks is a developer option: without developerOptions it loads at its safe value.
       select('Pimax',{engine:true,quad:true}); ui.profile.developerOptions = true; ui.invalidate(); $('launch').click(); await waitIdle();
       check('Live: the applied profile lists its live settings (engine parts, Quad Views sharpening, Diagnostic hooks on) but not settings read at launch',ui.state.launchReady && ui.state.liveFields.includes('engineBeeps') && ui.state.liveFields.includes('engineShadowCache') && ui.state.liveFields.includes('engineDiagnosticHooks')
         && ui.state.liveFields.includes('quadSharpening') && ui.state.liveFields.includes('quadEdgeBlend') && !ui.state.liveFields.includes('foveaWidth') && !ui.state.liveFields.includes('quadTurbo') && !ui.state.liveFields.includes('quadFocusScale'));
