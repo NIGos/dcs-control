@@ -20,12 +20,13 @@ there.
 | Branch | Head | Merged as |
 |---|---|---|
 | `docs/census` | b78ffac7 | this registry (LEVERS, MEASUREMENTS, ROBUSTNESS, PARKED, docs/README, `tools/check_levers_doc.py`) |
-| `fix/ofxr-0219-lock` | cdabc2ab | OFXR 0222 "free cadence own wait" (the 0219 3X lock), with its callreplay fixture test; merged 2026-12-11, not flown ([Q6](MEASUREMENTS.md#q6)) |
+| `fix/ofxr-0219-lock` | cdabc2ab | OFXR 0222 "free cadence own wait" (the 0219 3X lock), with its callreplay fixture test; merged 2026-12-11, engage NOT RESOLVED 20:20 ([Q6](MEASUREMENTS.md#q6)) |
+| `fix/ofxr-free-cadence-trim` | 3052faf4 | OFXR 0223 "free cadence two periods" (a planned frame takes at least two periods: single 1X frames pinned the trim and alternated 2/3), with its replay test; merged 2026-12-11, not flown ([Q6](MEASUREMENTS.md#q6)) |
 | `fix/ui-text-census` | 5d2aa432 | UI text census, including the follow-up (hidden water without the EXPERIMENTAL tag) |
 | `tool/live-rig` | aaf2c1a7 | `tools/live` (history copy of the rig and verdict readers; the working copies stay in `artifacts\`) |
 | `video/075` | 9283bd3e | 0.7.5 video stills (v075-*) and the two documentation views in `WebVerification.cs` |
 | `diag/rt-measure` (part) | 7c0c37df | re-applied by hand: `[Profile] Payload` (profiler.h, config, its tests) and the LightDiag ULP / size buckets and light steps (cascade_cache.h, its tests). Not applied: QuadtreeWalk v2 (zone-check rule) |
-| `exp/sharp-composition` | b50fc5cf | OFXR 0141 `[ofxr] sharp_composition` as 0141 (no clash: 0141 was free; the whole series 0001-0222 applies in order on the pinned fork), app field `frameGenSharpComposition`, written 0. Stays off until the pilot's blind headset test |
+| `exp/sharp-composition` | b50fc5cf | OFXR 0141 `[ofxr] sharp_composition` as 0141 (no clash: 0141 was free; the whole series 0001-0223 applies in order on the pinned fork), app field `frameGenSharpComposition`, written 0. Stays off until the pilot's blind headset test |
 | `r10/integ` (OFXR 0219) | b41177f7 | `patches/ofxr-djules75/0219-free-cadence-own-time.patch` (was held as WIP in `tools/fgpace/wip`) and the `tools/fgpace` replay's trim_floor; no new ini key. The series with 0141 and 0219 applies in order. Flown 2026-12-11: still locked at 3X (MEASUREMENTS, [OFXR 0219](MEASUREMENTS.md#r12-ofxr-0219-free-cadence)) |
 | `feat/ship-go-levers` | e4a4a41e | ships `[D3D] BillboardPrefilterCache` with Faster distant trees and Cheeky `DcsTransportWorker` with DLSS 5 (profile field `neuralTransportWorker`); VB pin at creation and trees by limit stay dev-only |
 | `robust/cpuopt-sound` | ffe45931 | dcs-cpu-opt sound cull resolved by content (no ed_sound build allowlist); UI texts for sound, terrain lookup and ground routes |

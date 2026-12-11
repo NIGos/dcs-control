@@ -265,7 +265,7 @@ part; the DSP is `native/binaural`. Written only while 3D audio is on; every key
 
 ## OFXR frame generation (ofxr_bridge.ini)
 
-Fork `patches/ofxr-djules75` (0001-0222) on upstream OFXR. Section `[ofxr]` unless shown. The layer finds no DCS code:
+Fork `patches/ofxr-djules75` (0001-0223) on upstream OFXR. Section `[ofxr]` unless shown. The layer finds no DCS code:
 everything is OpenXR and D3D11/D3D12; DCS-specific data comes from the engine module's exports (cockpit mask, depth,
 motion, symbology, frame contract). See [OFXR_LIMITS.md](OFXR_LIMITS.md) section 6 for keys never written.
 
