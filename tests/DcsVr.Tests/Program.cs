@@ -8593,23 +8593,23 @@ Test("GO levers shipped: Prefilter size cache with Faster distant trees, Cheeky 
     string Prefilter(VrProfile p) => Key(ConfigurationWriters.DcsQvCull(p), "D3D", "BillboardPrefilterCache");
     string Worker(VrProfile p) => Key(ConfigurationWriters.Cheeky(p), "CheekyFoveatedDLSS", "DcsTransportWorker");
     var fresh = new VrProfile();
-    Require(fresh.EngineBillboardSpread && fresh.NeuralTransportWorker, "both on by default");
+    Require(fresh.EngineBillboardSpread && !fresh.NeuralTransportWorker, "Faster distant trees on, transport worker off by default (start-up stall 2026-12-11)");
     Require(Prefilter(fresh with { EngineOptimizations = true }) == "1", "new profile with Engine Optimizations: BillboardPrefilterCache=1");
     Require(Prefilter(fresh with { EngineOptimizations = true, EngineBillboardSpread = false }) == "0", "Faster distant trees off: 0");
     Require(Prefilter(fresh) == "0" && Prefilter(fresh with { DepthBoost = true }) == "0", "Engine Optimizations off (Perception only or nothing): 0");
-    Require(Worker(fresh with { NeuralRendering = true }) == "1", "new profile with DLSS 5: DcsTransportWorker=1");
-    Require(Worker(fresh with { NeuralRendering = true, NeuralTransportWorker = false }) == "0", "worker off: 0");
+    Require(Worker(fresh with { NeuralRendering = true }) == "0", "new profile with DLSS 5: DcsTransportWorker=0");
+    Require(Worker(fresh with { NeuralRendering = true, NeuralTransportWorker = true }) == "1", "worker on by profile file: 1");
     Require(Worker(fresh with { QuadViews = QuadProvider.None, FoveatedDlss = true }) == "0", "Foveated Super Resolution without DLSS 5: 0");
     foreach (var preset in ProfilePresets.All)
     {
         Require(Prefilter(preset with { EngineOptimizations = true }) == "1", preset.Id + ": BillboardPrefilterCache=1 with Engine Optimizations");
-        if (preset.UsesCheeky) Require(Worker(preset) == (preset.NeuralRendering ? "1" : "0"), preset.Id + ": DcsTransportWorker follows DLSS 5");
+        if (preset.UsesCheeky) Require(Worker(preset) == "0" && Worker(preset with { NeuralTransportWorker = true }) == (preset.NeuralRendering ? "1" : "0"), preset.Id + ": DcsTransportWorker off by default, follows DLSS 5 when on");
     }
-    Require(ProfilePresets.All.Count(p => p.UsesCheeky && Worker(p) == "1") >= 4, "the DLSS 5 presets write the worker on");
-    // The profile keeps the switch only when it is off (0.7.4 rejects unknown keys), and reads it back.
-    var saved = JsonData.Serialize(fresh); var workerOff = fresh with { NeuralTransportWorker = false };
-    Require(!saved.Contains("neuralTransportWorker", StringComparison.Ordinal) && JsonData.Serialize(workerOff).Contains("\"neuralTransportWorker\": false", StringComparison.Ordinal)
-        && JsonData.Deserialize<VrProfile>(JsonData.Serialize(workerOff)) == workerOff, "neuralTransportWorker written only when off, and round-trips");
+    Require(ProfilePresets.All.Count(p => p.UsesCheeky && Worker(p with { NeuralTransportWorker = true }) == "1") >= 4, "the DLSS 5 presets write the worker when it is on");
+    // The profile keeps the switch only when it is on (0.7.4 rejects unknown keys), and reads it back.
+    var saved = JsonData.Serialize(fresh); var workerOn = fresh with { NeuralTransportWorker = true };
+    Require(!saved.Contains("neuralTransportWorker", StringComparison.Ordinal) && JsonData.Serialize(workerOn).Contains("\"neuralTransportWorker\": true", StringComparison.Ordinal)
+        && JsonData.Deserialize<VrProfile>(JsonData.Serialize(workerOn)) == workerOn, "neuralTransportWorker written only when on, and round-trips");
     // Live: the prefilter cache follows Faster distant trees in flight (the module's worker swaps its table within a second).
     Require(LiveSettings.IsLiveKey(LiveSettings.EngineFile, "D3D.BillboardPrefilterCache", "0", "1") && LiveSettings.IsLiveKey(LiveSettings.EngineFile, "D3D.BillboardPrefilterCache", "1", "0"),
         "BillboardPrefilterCache is live both ways");

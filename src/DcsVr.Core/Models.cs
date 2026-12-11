@@ -382,10 +382,12 @@ public sealed record VrProfile
     /// same image. Live GO 2026-12-09 (2.9.32, run 20261209-1528 a1live, heavy Germany F-4E, FG off: frame -0.352 ms
     /// [-0.485, -0.218], render thread -0.67 ms, 9 pairs) and in the GO set of 2026-12-10 (2.9.33, run 20261210-1328
     /// cum_ramp, pilot FG regime: render thread -0.43 ms, DCS GPU busy -0.51 ms per frame, 12/12 pairs). Written only with
-    /// DLSS 5 (<see cref="UsesTransportWorker"/>), the only route that uses Cheeky's transport. On by default; profile file
-    /// only (no control); off writes 0 (the module default). Written to the profile only when changed (0.7.4 rejects
-    /// unknown keys).</summary>
-    [WrittenWhenChanged] public bool NeuralTransportWorker { get; init; } = true;
+    /// DLSS 5 (<see cref="UsesTransportWorker"/>), the only route that uses Cheeky's transport. Off by default since
+    /// 2026-12-11: on from the first frame (r12) DCS stalled at start in 4 of 13 worker starts, and every worker start held
+    /// the render thread 130-690 ms when DLSS 5 started; it was flown only switched on mid-flight before. Profile file only
+    /// (no control); off writes 0 (the module default). Written to the profile only when changed (0.7.4 rejects unknown
+    /// keys).</summary>
+    [WrittenWhenChanged] public bool NeuralTransportWorker { get; init; }
     [JsonIgnore] public bool UsesTransportWorker => NeuralTransportWorker && NeuralRendering;
     public NeuralDepthMode NeuralDepth { get; init; }
     public NeuralStyle NeuralStyle { get; init; }
