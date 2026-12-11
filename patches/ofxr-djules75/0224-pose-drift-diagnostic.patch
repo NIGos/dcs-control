@@ -1,0 +1,870 @@
+Pose drift diagnostic for GitHub #64 (DCS Control, 2026-12-11): helmet symbols ghost with frame generation. Developer
+key `[diagnostics] pose_drift=1` (with logging_enabled=1); the app never writes it. Measurement only: nothing that is
+submitted changes.
+
+Hypothesis (offline, not measured): every image of a pair goes to the runtime with its real frame's render pose (the
+synthesizer requires same_camera; build_generated_frame_end_info keeps B's pose/FOV for the synthetic), and the
+compositor reprojects each image by (predicted head pose at its display time - submitted pose). Right for the world,
+but head-locked symbols move with the world for the N-1 synthetic refreshes and snap back at the real frame: a sawtooth
+at the simulation rate, amplitude about head speed x (N-1) / refresh (72 Hz: 13.9 ms at 2X, 27.8 ms at 3X).
+
+What is measured: at every runtime xrEndFrame the layer makes (sites 1-4 of the submission trace: presenter, internal
+cycle, the application's frame passed on, the application's frame replaced by a synthetic), just before the call,
+note_pose_drift asks the runtime where the first projection layer's first view will be at that submission's display
+time (xrLocateViews, the session's primary view configuration, in that layer's space, through the runtime entry gate;
+xrLocateViews is loaded best effort) and takes the angle between that orientation and the submitted one. Samples go by
+place in the pair (synthetics since the last real frame: 0 real, 1 first synthetic, 2 second synthetic, 3 repeat), with
+the head's angular speed from successive predicted poses and the expected angle (that speed x |rendered - shown display
+time|, rendered = the display time the application's frame was located for). Header-only xrfg/pose_drift.hpp (angle
+by atan2 of the relative rotation, exact at small angles; nearest-rank p90 of up to 4096 samples a place). Per 10 s of
+display time, from the submitting thread, op=pose_drift records:
+  result=0-3 (place): dur_us= samples; a= mean | p90 << 32, b= max | expected mean << 32 (micro-degrees);
+    c= mean rendered - shown display time (us, int32) | window number << 32; none for a place without samples;
+  result=8: dur_us= window span (us); a= mean | p90 << 32, b= max | samples << 32 (head speed, milli-degrees/s);
+    c= failed locates | window number << 32;
+  result=9 once per session: a= view configuration, b= views located, c= the projection's views.
+Parser: tools\rig\pose_drift.py (DCS Control repository).
+Expected if the hypothesis holds: real ~0 (plus the head's turn over any late show), first synthetic ~ speed x 1/refresh
+at 2X and speed x 2/refresh at 3X, second synthetic ~ speed x 1/refresh; measured / expected ~1.
+Off: one relaxed load per submission; no xrLocateViews, no lock, no allocation. On: one xrLocateViews per submission
+(counted in runtime_entry_section's statistics), two short locks.
+Test: xrfg_pose_drift_tests (angle: identity, q/-q, length, half turn, short way round, 1e-5 degree exact, relative to
+any base; speed and its gap; p90 and the sample cap; windows of a simulated 100 deg/s turn at 3X 72 Hz and 60 deg/s at
+2X 90 Hz with the hypothesis's poses: real 0, synthetics speed x k / refresh, expected = measured, a 5 ms late real
+frame 0.5 deg at -5 ms; gap and failures; record packing).
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 76abb4a..165d331 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -107,6 +107,14 @@ if(XRFG_BUILD_TESTS)
+         target_compile_definitions(xrfg_free_slots_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+     endif()
+     add_test(NAME xrfg_free_slots_tests COMMAND xrfg_free_slots_tests)
++    # DCS Control (0224): the pose drift diagnostic's math and window.
++    add_executable(xrfg_pose_drift_tests tests/pose_drift_tests.cpp)
++    target_link_libraries(xrfg_pose_drift_tests PRIVATE xrfg_core)
++    if(MSVC)
++        target_compile_options(xrfg_pose_drift_tests PRIVATE /W4 /permissive- /EHsc)
++        target_compile_definitions(xrfg_pose_drift_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
++    endif()
++    add_test(NAME xrfg_pose_drift_tests COMMAND xrfg_pose_drift_tests)
+     # DCS Control (0190): the frame contract's reader.
+     add_executable(xrfg_frame_contract_tests tests/frame_contract_tests.cpp)
+     target_link_libraries(xrfg_frame_contract_tests PRIVATE xrfg_core)
+diff --git a/include/xrfg/bridge_flight_logger.hpp b/include/xrfg/bridge_flight_logger.hpp
+index cceb652..6c7b10b 100644
+--- a/include/xrfg/bridge_flight_logger.hpp
++++ b/include/xrfg/bridge_flight_logger.hpp
+@@ -1036,6 +1036,24 @@ enum class BridgeFlightOperation : std::uint32_t {
+     // and, in bits 40-55, copies of that kind that went untimed (every
+     // timestamp pair in flight). Nothing for a frame with no finished copy.
+     copy_gpu,
++    // DCS Control (0224): the pose drift diagnostic (GitHub #64), with
++    // `[diagnostics] pose_drift=1` (a developer key; the app never writes
++    // it) and logging on (xrfg/pose_drift.hpp). For every image handed to
++    // the runtime, the angle between its submitted pose and the runtime's
++    // predicted pose at its display time, by its place in the pair; one
++    // record per place and one for the head speed per 10 s of display time,
++    // from the thread that submits:
++    //   result=0-3 (0 real, 1 first synthetic, 2 second synthetic, 3
++    //     repeat): dur_us= samples; a= mean | p90 << 32, b= max | expected
++    //     mean (head speed x |rendered - shown display time|) << 32, angles
++    //     in micro-degrees; c= the mean rendered - shown display time in us
++    //     (int32) | window number << 32. None for a place without samples.
++    //   result=8: dur_us= the window's span (display time, us); a= mean |
++    //     p90 << 32, b= max | samples << 32 (head speed, milli-degrees per
++    //     second); c= failed locates | window number << 32.
++    //   result=9, once per session at its first sample: a= the view
++    //     configuration, b= views located, c= the projection's views.
++    pose_drift,
+ };
+ 
+ struct BridgeFlightToken {
+diff --git a/include/xrfg/pose_drift.hpp b/include/xrfg/pose_drift.hpp
+new file mode 100644
+index 0000000..6608ab9
+--- /dev/null
++++ b/include/xrfg/pose_drift.hpp
+@@ -0,0 +1,278 @@
++#pragma once
++// DCS Control (0224): the pose drift diagnostic (`[diagnostics] pose_drift=1`, with logging on; a developer key, the
++// app never writes it). GitHub #64: helmet symbols ghost with frame generation.
++//
++// Every image of a pair goes to the runtime with its real frame's render pose (the synthetic is made in that frame's
++// camera), and the compositor reprojects each image by the head pose it predicts for the image's display time minus
++// the submitted pose. That is right for the world, but it moves head-locked symbols with the world: if the
++// hypothesis holds, a synthetic shown k refreshes before its real frame's display time carries a pose about
++// head speed x k / refresh away from the head at its own display time, and the real frame about none (a sawtooth at
++// the simulation rate).
++//
++// This measures it. For every image the layer hands to the runtime: the angle between the pose it submits (the first
++// projection layer's first view) and the pose the runtime predicts for that view at the image's display time
++// (xrLocateViews in the layer's space, just before xrEndFrame), by the image's place in its pair (0 the real frame,
++// 1 the first synthetic, 2 the second, 3 a repeat), with the head's angular speed from successive predicted poses and
++// the expected angle (that speed x |rendered - shown display time|). Per window of 10 s of display time it gives
++// per place the mean, p90 and max angle, the mean expected angle and the mean display-time offset, and the head
++// speed's mean, p90 and max (records: pack_place, pack_speed; parser tools\rig\pose_drift.py in DCS Control).
++//
++// Header only, free of Windows, D3D and OpenXR. Not thread safe: the layer holds a lock around a session's window.
++#include <algorithm>
++#include <array>
++#include <atomic>
++#include <cmath>
++#include <cstddef>
++#include <cstdint>
++#include <vector>
++
++namespace xrfg::pose_drift {
++
++// Set by the flight logger's initialize from `[diagnostics] pose_drift` (logging on), cleared at its shutdown.
++inline std::atomic<bool> g_enabled{false};
++
++[[nodiscard]] inline bool enabled() noexcept {
++    return g_enabled.load(std::memory_order_relaxed);
++}
++
++struct Quat {
++    double x{};
++    double y{};
++    double z{};
++    double w{1.0};
++};
++
++constexpr double kDegreesPerRadian = 57.295779513082320876798;
++
++// The angle, in degrees (0-180), of the rotation that takes `a` to `b`. q and -q are one rotation, and neither needs
++// unit length. atan2 of the relative rotation's vector and scalar parts keeps small angles exact (acos of a dot
++// product near 1 does not). A zero quaternion gives 0.
++[[nodiscard]] inline double angle_deg(const Quat& a, const Quat& b) noexcept {
++    // r = conj(a) * b
++    const double w = a.w * b.w + a.x * b.x + a.y * b.y + a.z * b.z;
++    const double x = a.w * b.x - a.x * b.w - a.y * b.z + a.z * b.y;
++    const double y = a.w * b.y + a.x * b.z - a.y * b.w - a.z * b.x;
++    const double z = a.w * b.z - a.x * b.y + a.y * b.x - a.z * b.w;
++    const double v = std::sqrt(x * x + y * y + z * z);
++    if (!(v > 0.0) && !(std::fabs(w) > 0.0)) {
++        return 0.0;
++    }
++    return 2.0 * std::atan2(v, std::fabs(w)) * kDegreesPerRadian;
++}
++
++// Degrees per second between two orientations `dt_ns` apart; 0 when dt is not in (0, max_dt_ns].
++[[nodiscard]] inline double angular_speed_deg_s(
++    const Quat& a, const Quat& b, std::int64_t dt_ns, std::int64_t max_dt_ns = 100'000'000) noexcept {
++    if (dt_ns <= 0 || dt_ns > max_dt_ns) {
++        return 0.0;
++    }
++    return angle_deg(a, b) * 1e9 / static_cast<double>(dt_ns);
++}
++
++enum Place : std::uint32_t {
++    real = 0,
++    first_synthetic = 1,
++    second_synthetic = 2,
++    repeat = 3,
++};
++constexpr std::size_t kPlaces = 4;
++constexpr std::int64_t kWindowNs = 10'000'000'000;
++constexpr std::int64_t kSpeedGapNs = 100'000'000;
++// Samples kept for a p90, per place and window (10 s at 90 Hz is 900 images in all); past it mean and max still
++// count every sample.
++constexpr std::size_t kSampleCap = 4096;
++// Record results: places 0-3 (pack_place), the window's head speed (pack_speed), a session's first sample (layer).
++constexpr std::int64_t kSpeedResult = 8;
++constexpr std::int64_t kStartResult = 9;
++
++struct Stats {
++    std::uint32_t count{};
++    double mean{};
++    double p90{};
++    double max{};
++};
++
++// Nearest-rank p90 of the kept samples (reorders them); mean and max of every sample added.
++class Series {
++public:
++    void add(double value) {
++        ++count_;
++        sum_ += value;
++        max_ = (std::max)(max_, value);
++        if (samples_.size() < kSampleCap) {
++            samples_.push_back(static_cast<float>(value));
++        }
++    }
++    [[nodiscard]] Stats take() {
++        Stats stats{};
++        stats.count = count_;
++        if (count_ != 0) {
++            stats.mean = sum_ / static_cast<double>(count_);
++            stats.max = max_;
++            const std::size_t n = samples_.size();
++            const std::size_t rank = (n * 9 + 9) / 10; // ceil(0.9 n), 1-based
++            const auto nth = samples_.begin() + static_cast<std::ptrdiff_t>(rank == 0 ? 0 : rank - 1);
++            std::nth_element(samples_.begin(), nth, samples_.end());
++            stats.p90 = *nth;
++        }
++        count_ = 0;
++        sum_ = 0.0;
++        max_ = 0.0;
++        samples_.clear();
++        return stats;
++    }
++    [[nodiscard]] std::uint32_t count() const noexcept { return count_; }
++
++private:
++    std::uint32_t count_{};
++    double sum_{};
++    double max_{};
++    std::vector<float> samples_;
++};
++
++struct PlaceRecord {
++    Stats angle;            // degrees, submitted vs predicted pose at the shown display time
++    double expected_mean{}; // degrees, head speed x |rendered - shown|
++    double offset_mean_ms{}; // rendered - shown display time, ms (positive: the pose is from a later time)
++};
++
++struct WindowRecord {
++    std::uint64_t number{}; // from 1, per session
++    std::int64_t span_ns{}; // display time from the window's first sample to its last
++    std::array<PlaceRecord, kPlaces> places{};
++    Stats speed;            // degrees per second
++    std::uint32_t locate_failures{};
++};
++
++class Window {
++public:
++    // One image: its place, the orientation it is submitted with, the runtime's predicted orientation for the same
++    // view at `shown_ns` (its display time), and `rendered_ns`, the display time its pose was located for (the
++    // application's frame). True, with `out` filled and a new window started, when this sample closed a window
++    // (it then counts in the new one).
++    bool add(Place place, const Quat& submitted, const Quat& predicted, std::int64_t shown_ns,
++             std::int64_t rendered_ns, WindowRecord* out) {
++        const bool closed = close_if_due(shown_ns, out);
++        // The head's speed between this image's predicted pose and the previous image's: only forward in display
++        // time and over at most kSpeedGapNs (a longer gap leaves no speed, so no expected angle).
++        if (has_last_ && shown_ns > last_shown_ns_) {
++            if (shown_ns - last_shown_ns_ <= kSpeedGapNs) {
++                last_speed_ = angular_speed_deg_s(last_predicted_, predicted, shown_ns - last_shown_ns_, kSpeedGapNs);
++                speed_.add(last_speed_);
++            } else {
++                last_speed_ = 0.0;
++            }
++        }
++        if (!has_last_ || shown_ns >= last_shown_ns_) {
++            last_predicted_ = predicted;
++            last_shown_ns_ = shown_ns;
++            has_last_ = true;
++        }
++        const std::size_t p = place < kPlaces ? place : repeat;
++        angles_[p].add(angle_deg(submitted, predicted));
++        const double offset_ns = static_cast<double>(rendered_ns - shown_ns);
++        expected_sum_[p] += last_speed_ * std::fabs(offset_ns) * 1e-9;
++        offset_sum_ns_[p] += offset_ns;
++        last_sample_ns_ = shown_ns;
++        return closed;
++    }
++    // A sample the runtime could not give (xrLocateViews failed or the orientation was not valid).
++    void note_failure() noexcept { ++failures_; }
++
++    [[nodiscard]] WindowRecord take() {
++        WindowRecord record{};
++        record.number = ++windows_;
++        record.span_ns = started_ ? last_sample_ns_ - start_ns_ : 0;
++        for (std::size_t p = 0; p < kPlaces; ++p) {
++            const std::uint32_t n = angles_[p].count();
++            record.places[p].angle = angles_[p].take();
++            record.places[p].expected_mean = n ? expected_sum_[p] / n : 0.0;
++            record.places[p].offset_mean_ms = n ? offset_sum_ns_[p] / n * 1e-6 : 0.0;
++            expected_sum_[p] = 0.0;
++            offset_sum_ns_[p] = 0.0;
++        }
++        record.speed = speed_.take();
++        record.locate_failures = failures_;
++        failures_ = 0;
++        started_ = false;
++        return record;
++    }
++
++private:
++    bool close_if_due(std::int64_t shown_ns, WindowRecord* out) {
++        if (!started_) {
++            started_ = true;
++            start_ns_ = shown_ns;
++            return false;
++        }
++        if (shown_ns - start_ns_ < kWindowNs) {
++            return false;
++        }
++        const WindowRecord record = take();
++        if (out != nullptr) {
++            *out = record;
++        }
++        started_ = true;
++        start_ns_ = shown_ns;
++        return true;
++    }
++
++    std::array<Series, kPlaces> angles_;
++    std::array<double, kPlaces> expected_sum_{};
++    std::array<double, kPlaces> offset_sum_ns_{};
++    Series speed_;
++    std::uint32_t failures_{};
++    std::uint64_t windows_{};
++    bool started_{};
++    std::int64_t start_ns_{};
++    std::int64_t last_sample_ns_{};
++    bool has_last_{};
++    Quat last_predicted_{};
++    std::int64_t last_shown_ns_{};
++    double last_speed_{};
++};
++
++// The record's columns (op=pose_drift): result, dur_us, a, b, c.
++struct Fields {
++    std::int64_t result{};
++    std::uint64_t dur_us{};
++    std::uint64_t a{};
++    std::uint64_t b{};
++    std::uint64_t c{};
++};
++
++[[nodiscard]] inline std::uint64_t to_u32(double value) noexcept {
++    if (!(value > 0.0)) {
++        return 0;
++    }
++    return value >= 4294967295.0 ? 0xFFFFFFFFULL : static_cast<std::uint64_t>(std::llround(value));
++}
++
++// Place p (result = p): dur_us = samples; a = mean | p90 << 32, b = max | expected mean << 32 (angles in
++// micro-degrees); c = the mean offset (rendered - shown, us, int32 two's complement) | window number << 32.
++[[nodiscard]] inline Fields pack_place(const WindowRecord& record, std::size_t place) noexcept {
++    const PlaceRecord& r = record.places[place < kPlaces ? place : repeat];
++    const double offset_us = std::clamp(r.offset_mean_ms * 1000.0, -2147483648.0, 2147483647.0);
++    const auto offset = static_cast<std::uint32_t>(static_cast<std::int32_t>(std::llround(offset_us)));
++    return Fields{
++        static_cast<std::int64_t>(place),
++        r.angle.count,
++        to_u32(r.angle.mean * 1e6) | (to_u32(r.angle.p90 * 1e6) << 32),
++        to_u32(r.angle.max * 1e6) | (to_u32(r.expected_mean * 1e6) << 32),
++        static_cast<std::uint64_t>(offset) | ((record.number & 0xFFFFFFFFULL) << 32),
++    };
++}
++
++// The window (result = kSpeedResult): dur_us = its span in us; a = mean | p90 << 32, b = max | samples << 32 (head
++// speed in milli-degrees per second); c = locate failures | window number << 32.
++[[nodiscard]] inline Fields pack_speed(const WindowRecord& record) noexcept {
++    return Fields{
++        kSpeedResult,
++        static_cast<std::uint64_t>((std::max<std::int64_t>)(0, record.span_ns) / 1000),
++        to_u32(record.speed.mean * 1e3) | (to_u32(record.speed.p90 * 1e3) << 32),
++        to_u32(record.speed.max * 1e3) | (static_cast<std::uint64_t>(record.speed.count) << 32),
++        static_cast<std::uint64_t>(record.locate_failures) | ((record.number & 0xFFFFFFFFULL) << 32),
++    };
++}
++
++} // namespace xrfg::pose_drift
+diff --git a/src/layer/bridge_flight_logger.cpp b/src/layer/bridge_flight_logger.cpp
+index a8170e4..ccbd68c 100644
+--- a/src/layer/bridge_flight_logger.cpp
++++ b/src/layer/bridge_flight_logger.cpp
+@@ -1,5 +1,6 @@
+ #include "xrfg/bridge_flight_logger.hpp"
+ #include "xrfg/copy_gpu_timer.hpp" // DCS Control (0156)
++#include "xrfg/pose_drift.hpp" // DCS Control (0224)
+ #include "xrfg/vram_registry.hpp" // DCS Control (0180)
+ 
+ #include <windows.h>
+@@ -140,6 +141,8 @@ constexpr std::uint64_t kMegabyte = 1024ull * 1024ull;
+         return "synthesis_busy";
+     case BridgeFlightOperation::copy_gpu: // DCS Control (0156)
+         return "copy_gpu";
++    case BridgeFlightOperation::pose_drift: // DCS Control (0224)
++        return "pose_drift";
+     case BridgeFlightOperation::synthesis_frame_start_wait:
+         return "synthesis_frame_start_wait";
+     case BridgeFlightOperation::embedded_configuration: return "embedded_configuration";
+@@ -985,6 +988,7 @@ BridgeFlightLogger::~BridgeFlightLogger() {
+         g_frame_hold_timing.store(false, std::memory_order_relaxed);
+         g_copy_gpu_timing.store(false, std::memory_order_relaxed); // 0156
+         vram::g_registry.store(false, std::memory_order_relaxed); // 0180
++        pose_drift::g_enabled.store(false, std::memory_order_relaxed); // 0224
+         Impl& impl = *impl_;
+         if (impl.thread == nullptr) {
+             impl.active.store(false, std::memory_order_relaxed);
+@@ -1131,6 +1135,15 @@ void BridgeFlightLogger::initialize(
+                 0,
+                 config_path.c_str()) != 0,
+             std::memory_order_relaxed);
++        // DCS Control (0224): the pose drift diagnostic (GitHub #64), with
++        // logging only (xrfg/pose_drift.hpp), on its own developer key.
++        pose_drift::g_enabled.store(
++            GetPrivateProfileIntW(
++                kConfigurationSection,
++                L"pose_drift",
++                0,
++                config_path.c_str()) != 0,
++            std::memory_order_relaxed);
+         event(
+             BridgeFlightOperation::logger,
+             XRFG_IMPLEMENTATION_VERSION,
+@@ -1161,6 +1174,7 @@ void BridgeFlightLogger::shutdown() noexcept {
+         g_frame_hold_timing.store(false, std::memory_order_relaxed);
+         g_copy_gpu_timing.store(false, std::memory_order_relaxed); // 0156
+         vram::g_registry.store(false, std::memory_order_relaxed); // 0180
++        pose_drift::g_enabled.store(false, std::memory_order_relaxed); // 0224
+         Impl& impl = *impl_;
+         impl.stop_writer();
+         if (impl.thread != nullptr) {
+diff --git a/src/layer/openxr_layer.cpp b/src/layer/openxr_layer.cpp
+index 7236986..3819043 100644
+--- a/src/layer/openxr_layer.cpp
++++ b/src/layer/openxr_layer.cpp
+@@ -60,6 +60,7 @@
+ #include <vector>
+ 
+ #include "xrfg/vram_registry.hpp" // DCS Control (0180)
++#include "xrfg/pose_drift.hpp" // DCS Control (0224)
+ 
+ namespace xrfg {
+ void set_optiscaler_embedded_delegation(bool active) noexcept;
+@@ -521,6 +522,10 @@ struct Dispatch {
+     // and never consumes one; it records session state transitions so a
+     // capture can say whether the runtime stopped asking for frames, and why.
+     PFN_xrPollEvent poll_event{};
++    // DCS Control (0224): best effort, like destroy_space above; used only by
++    // the pose drift diagnostic (note_pose_drift), which counts every sample
++    // as failed without it.
++    PFN_xrLocateViews locate_views{};
+     // DCS VR Control (0008): XR_KHR_visibility_mask, best effort. Added to
+     // the instance by the layer (`visibility_mask_added`, when the runtime
+     // lists it and the application did not ask for it; its change events
+@@ -1358,6 +1363,13 @@ struct SessionState {
+     std::mutex visibility_mask_mutex;
+     XrViewConfigurationType view_configuration{XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO};
+     std::array<std::vector<float>, 2> visibility_masks;
++    // DCS Control (0224): the pose drift diagnostic's window (note_pose_drift),
++    // the place in the pair of the next synthetic (synthetics since the last
++    // real frame) and whether the session's first sample was recorded.
++    std::mutex pose_drift_mutex;
++    xrfg::pose_drift::Window pose_drift;
++    std::uint32_t pose_drift_since_real{};
++    bool pose_drift_started{};
+     std::uint32_t visibility_mask_fetched_version{};
+     // DCS Control (0016): fetches at the current version that failed; the
+     // version is latched only once both views came back, or after
+@@ -3737,6 +3749,128 @@ void trace_runtime_submission(
+     }
+ }
+ 
++// DCS Control (0224): the pose drift diagnostic (GitHub #64,
++// xrfg/pose_drift.hpp), with `[diagnostics] pose_drift=1` and logging on.
++// Called just before a runtime xrEndFrame with what goes down (`info`, whose
++// displayTime is the time it is shown at), the display time the application
++// located its views for (`rendered`; 0 takes the shown time) and the kind (R
++// real, S synthetic, P a repeat). It asks the runtime where the first
++// projection layer's first view will be at the shown time (xrLocateViews in
++// that layer's space, through the runtime entry gate) and adds the angle to
++// the submitted pose to the session's window, by place in the pair
++// (synthetics since the last real frame); a closed window writes its
++// pose_drift records. Changes nothing that is submitted. Off: one relaxed
++// load.
++void note_pose_drift(
++    SessionState& state,
++    const XrFrameEndInfo* info,
++    XrTime rendered,
++    char kind) noexcept {
++    if (!xrfg::pose_drift::enabled()) {
++        return;
++    }
++    try {
++        namespace pd = xrfg::pose_drift;
++        // The lock is never held across the runtime call: a thread inside the
++        // runtime entry gate may be waiting for it.
++        pd::Place place = pd::repeat;
++        {
++            std::scoped_lock lock(state.pose_drift_mutex);
++            if (kind == 'R') {
++                place = pd::real;
++                state.pose_drift_since_real = 0;
++            } else if (kind == 'S') {
++                state.pose_drift_since_real =
++                    (std::min)(state.pose_drift_since_real + 1U, 2U);
++                place = static_cast<pd::Place>(state.pose_drift_since_real);
++            }
++        }
++        if (info == nullptr || info->layers == nullptr || !state.dispatch) {
++            return;
++        }
++        const XrCompositionLayerProjection* projection = nullptr;
++        for (std::uint32_t l = 0; l < info->layerCount; ++l) {
++            const XrCompositionLayerBaseHeader* const layer = info->layers[l];
++            if (layer != nullptr && layer->type == XR_TYPE_COMPOSITION_LAYER_PROJECTION) {
++                projection = reinterpret_cast<const XrCompositionLayerProjection*>(layer);
++                break;
++            }
++        }
++        if (projection == nullptr || projection->viewCount == 0 ||
++            projection->views == nullptr) {
++            return;
++        }
++        if (rendered == 0) {
++            rendered = info->displayTime;
++        }
++        XrViewLocateInfo locate_info{XR_TYPE_VIEW_LOCATE_INFO};
++        locate_info.viewConfigurationType = state.view_configuration;
++        locate_info.displayTime = info->displayTime;
++        locate_info.space = projection->space;
++        XrViewState view_state{XR_TYPE_VIEW_STATE};
++        std::array<XrView, 8> views{};
++        for (XrView& view : views) {
++            view.type = XR_TYPE_VIEW;
++        }
++        std::uint32_t located = 0;
++        XrResult result = XR_ERROR_FUNCTION_UNSUPPORTED;
++        if (state.dispatch->locate_views != nullptr) {
++            result = with_runtime_entry(&state, [&] {
++                return state.dispatch->locate_views(
++                    state.handle, &locate_info, &view_state,
++                    static_cast<std::uint32_t>(views.size()), &located, views.data());
++            });
++        }
++        const bool valid = XR_SUCCEEDED(result) && located != 0 &&
++            (view_state.viewStateFlags & XR_VIEW_STATE_ORIENTATION_VALID_BIT) != 0;
++        const auto quat = [](const XrQuaternionf& q) {
++            return pd::Quat{q.x, q.y, q.z, q.w};
++        };
++        bool first = false;
++        bool closed = false;
++        pd::WindowRecord record{};
++        {
++            std::scoped_lock lock(state.pose_drift_mutex);
++            first = !state.pose_drift_started;
++            state.pose_drift_started = true;
++            if (!valid) {
++                state.pose_drift.note_failure();
++            } else {
++                closed = state.pose_drift.add(
++                    place,
++                    quat(projection->views[0].pose.orientation),
++                    quat(views[0].pose.orientation),
++                    info->displayTime,
++                    rendered,
++                    &record);
++            }
++        }
++        if (first) {
++            xrfg::bridge_flight_logger().event(
++                xrfg::BridgeFlightOperation::pose_drift,
++                pd::kStartResult,
++                static_cast<std::uint64_t>(state.view_configuration),
++                XR_SUCCEEDED(result) ? located : 0U,
++                projection->viewCount);
++        }
++        if (!closed) {
++            return;
++        }
++        auto write = [](const pd::Fields& fields) {
++            xrfg::bridge_flight_logger().timed_event(
++                xrfg::BridgeFlightOperation::pose_drift,
++                fields.result, fields.dur_us, fields.a, fields.b, fields.c);
++        };
++        for (std::size_t p = 0; p < pd::kPlaces; ++p) {
++            if (record.places[p].angle.count != 0) {
++                write(pd::pack_place(record, p));
++            }
++        }
++        write(pd::pack_speed(record));
++    } catch (...) {
++    }
++}
++
+ // Each output alternates between private swapchains so the application can
+ // release frame N+1's output while the presenter still holds frame N's
+ // submission. A composition layer names a swapchain rather than an image
+@@ -7416,6 +7550,13 @@ XrResult layer_create_api_layer_instance_impl(
+              "xrPollEvent",
+              dispatch->poll_event)),
+          true) &&
++        // DCS Control (0224): best effort, for the pose drift diagnostic only.
++        (static_cast<void>(load_function(
++             next_get_instance_proc_addr,
++             created_instance,
++             "xrLocateViews",
++             dispatch->locate_views)),
++         true) &&
+         load_function(
+             next_get_instance_proc_addr,
+             created_instance,
+@@ -14522,6 +14663,10 @@ void continuous_presenter_main(
+             trace_runtime_submission( // DCS Control (0092)
+                 downstream, request == nullptr ? 'P' : (fresh_synthetic ? 'S' : 'R'), 1,
+                 state->fps_overlay != nullptr);
++            note_pose_drift( // DCS Control (0224)
++                *state, downstream,
++                source != nullptr ? source->displayTime : submitted.displayTime,
++                request == nullptr ? 'P' : (fresh_synthetic ? 'S' : 'R'));
+             end_result = with_runtime_entry(state, [&] {
+                 return state->fps_overlay
+                     // No request is the presenter repeating what it already
+@@ -19090,6 +19235,8 @@ struct InternalCycleResult {
+         : std::chrono::steady_clock::time_point{};
+     trace_runtime_submission( // DCS Control (0092)
+         downstream, synthetic ? 'S' : 'R', 2, state->fps_overlay != nullptr);
++    note_pose_drift( // DCS Control (0224)
++        *state, downstream, current_end_info.displayTime, synthetic ? 'S' : 'R');
+     const XrResult end_result = with_runtime_entry(state, [&] {
+         return state->fps_overlay
+             ? state->fps_overlay->end_frame(downstream, synthetic)
+@@ -21923,6 +22070,8 @@ XrResult layer_end_frame_impl(
+             if (!use_continuous_presenter) {
+                 trace_runtime_submission( // DCS Control (0092)
+                     downstream, 'R', 3, state->fps_overlay != nullptr);
++                note_pose_drift( // DCS Control (0224)
++                    *state, downstream, end_info ? end_info->displayTime : 0, 'R');
+             }
+             const XrResult end_result = use_continuous_presenter
+                 ? submit_borrowed_to_presenter()
+@@ -22854,6 +23003,9 @@ XrResult layer_end_frame_impl(
+             : std::chrono::steady_clock::time_point{};
+         trace_runtime_submission( // DCS Control (0092)
+             downstream, pair_ready ? 'S' : 'R', 4, state->fps_overlay != nullptr);
++        note_pose_drift( // DCS Control (0224)
++            *state, downstream, end_info != nullptr ? end_info->displayTime : 0,
++            pair_ready ? 'S' : 'R');
+         result = with_runtime_entry(state, [&] {
+             return state->fps_overlay
+                 ? state->fps_overlay->end_frame(downstream, pair_ready)
+diff --git a/tests/pose_drift_tests.cpp b/tests/pose_drift_tests.cpp
+new file mode 100644
+index 0000000..d6d07b2
+--- /dev/null
++++ b/tests/pose_drift_tests.cpp
+@@ -0,0 +1,226 @@
++// DCS Control (0224): the pose drift diagnostic's math and window (xrfg/pose_drift.hpp, GitHub #64).
++#include "xrfg/pose_drift.hpp"
++
++#include <cmath>
++#include <cstdint>
++#include <iostream>
++#include <stdexcept>
++#include <string>
++
++namespace {
++
++namespace pd = xrfg::pose_drift;
++
++void require(bool pass, const std::string& message) {
++    if (!pass) {
++        throw std::runtime_error(message);
++    }
++}
++
++bool near(double value, double expected, double tolerance) { return std::fabs(value - expected) <= tolerance; }
++
++constexpr double kPi = 3.14159265358979323846;
++
++// A rotation of `degrees` about the axis (x, y, z) (normalised here).
++pd::Quat axis_angle(double x, double y, double z, double degrees) {
++    const double length = std::sqrt(x * x + y * y + z * z);
++    const double half = degrees * kPi / 360.0;
++    const double s = std::sin(half) / length;
++    return pd::Quat{x * s, y * s, z * s, std::cos(half)};
++}
++
++pd::Quat yaw(double degrees) { return axis_angle(0.0, 1.0, 0.0, degrees); }
++
++pd::Quat multiply(const pd::Quat& p, const pd::Quat& q) {
++    return pd::Quat{
++        p.w * q.x + p.x * q.w + p.y * q.z - p.z * q.y,
++        p.w * q.y - p.x * q.z + p.y * q.w + p.z * q.x,
++        p.w * q.z + p.x * q.y - p.y * q.x + p.z * q.w,
++        p.w * q.w - p.x * q.x - p.y * q.y - p.z * q.z,
++    };
++}
++
++void angle_tests() {
++    const pd::Quat identity{};
++    require(pd::angle_deg(identity, identity) == 0.0, "angle: identity to itself is 0");
++    require(near(pd::angle_deg(identity, yaw(10.0)), 10.0, 1e-9), "angle: a 10 degree yaw");
++    require(near(pd::angle_deg(yaw(30.0), yaw(-15.0)), 45.0, 1e-9), "angle: between two yaws");
++    const pd::Quat q = axis_angle(1.0, 2.0, 3.0, 25.0);
++    const pd::Quat negated{-q.x, -q.y, -q.z, -q.w};
++    require(near(pd::angle_deg(q, negated), 0.0, 1e-9), "angle: q and -q are one rotation");
++    require(near(pd::angle_deg(identity, negated), 25.0, 1e-9), "angle: -q from identity is still 25");
++    const pd::Quat scaled{q.x * 3.0, q.y * 3.0, q.z * 3.0, q.w * 3.0};
++    require(near(pd::angle_deg(identity, scaled), 25.0, 1e-9), "angle: length does not matter");
++    require(near(pd::angle_deg(identity, yaw(180.0)), 180.0, 1e-9), "angle: half a turn");
++    require(near(pd::angle_deg(identity, yaw(270.0)), 90.0, 1e-9), "angle: the short way round");
++    // Small angles stay exact (an acos of a dot product would lose them in double).
++    require(near(pd::angle_deg(yaw(40.0), yaw(40.0 + 1e-5)), 1e-5, 1e-12), "angle: 1e-5 degree exact");
++    // A pitch after a head orientation: the relative angle is the pitch's, whatever the base.
++    const pd::Quat head = axis_angle(0.3, 1.0, -0.2, 70.0);
++    require(near(pd::angle_deg(head, multiply(head, axis_angle(1.0, 0.0, 0.0, 2.5))), 2.5, 1e-9),
++            "angle: relative to any base");
++    require(pd::angle_deg(pd::Quat{0, 0, 0, 0}, identity) == 0.0, "angle: zero quaternion gives 0");
++}
++
++void speed_tests() {
++    require(near(pd::angular_speed_deg_s(yaw(0.0), yaw(1.0), 10'000'000), 100.0, 1e-6), "speed: 1 degree in 10 ms");
++    require(pd::angular_speed_deg_s(yaw(0.0), yaw(1.0), 0) == 0.0, "speed: no time, no speed");
++    require(pd::angular_speed_deg_s(yaw(0.0), yaw(1.0), -5) == 0.0, "speed: backwards, no speed");
++    require(pd::angular_speed_deg_s(yaw(0.0), yaw(1.0), 200'000'000, 100'000'000) == 0.0,
++            "speed: past the gap, no speed");
++}
++
++void series_tests() {
++    pd::Series series;
++    for (int i = 10; i >= 1; --i) {
++        series.add(i);
++    }
++    const pd::Stats stats = series.take();
++    require(stats.count == 10 && near(stats.mean, 5.5, 1e-12) && stats.max == 10.0, "series: count, mean, max");
++    require(stats.p90 == 9.0, "series: nearest-rank p90 of 1..10 is 9");
++    require(series.take().count == 0, "series: take empties it");
++    series.add(4.0);
++    const pd::Stats one = series.take();
++    require(one.p90 == 4.0 && one.max == 4.0 && one.mean == 4.0, "series: one sample");
++    for (std::size_t i = 0; i < pd::kSampleCap + 100; ++i) {
++        series.add(i < pd::kSampleCap ? 1.0 : 50.0);
++    }
++    const pd::Stats capped = series.take();
++    require(capped.count == pd::kSampleCap + 100 && capped.max == 50.0, "series: past the cap, every sample counts");
++    require(capped.p90 == 1.0, "series: past the cap, p90 of the kept samples");
++}
++
++// A head turning at `speed` degrees per second about y; frames of N refreshes at `refresh` Hz. Each frame's images:
++// N-1 synthetics shown 1..N-1 refreshes before the real frame's display time, all with the real frame's pose (the
++// hypothesis), then the real frame at its own time. Returns the first closed window.
++pd::WindowRecord run_turn(double speed, double refresh, int multiplier, double seconds, std::int64_t real_late_ns = 0) {
++    const double period_ns = 1e9 / refresh;
++    pd::Window window;
++    pd::WindowRecord record{};
++    bool closed = false;
++    const auto head_at = [&](double t_ns) { return yaw(speed * t_ns * 1e-9); };
++    const int frames = static_cast<int>(seconds * refresh / multiplier);
++    for (int f = 1; f <= frames && !closed; ++f) {
++        const double rendered = 1e9 + f * multiplier * period_ns; // the real frame's display time
++        const pd::Quat render_pose = head_at(rendered);
++        for (int k = multiplier - 1; k >= 1 && !closed; --k) {
++            const double shown = rendered - k * period_ns;
++            const auto place = static_cast<pd::Place>(multiplier - k);
++            closed = window.add(place, render_pose, head_at(shown), std::llround(shown), std::llround(rendered),
++                                &record);
++        }
++        if (!closed) {
++            const double shown = rendered + static_cast<double>(real_late_ns);
++            closed = window.add(pd::real, render_pose, head_at(shown), std::llround(shown), std::llround(rendered),
++                                &record);
++        }
++    }
++    require(closed, "turn: a window closed");
++    return record;
++}
++
++void window_tests() {
++    // 3X at 72 Hz, 100 deg/s: the first synthetic 2 refreshes early (27.8 ms, 2.78 deg), the second 1 (1.39 deg).
++    {
++        const pd::WindowRecord r = run_turn(100.0, 72.0, 3, 11.0);
++        const double p = 1000.0 / 72.0;
++        require(r.number == 1, "3X: window 1");
++        require(near(r.span_ns * 1e-9, 10.0, 0.05), "3X: the window spans 10 s of display time");
++        require(near(r.places[pd::real].angle.mean, 0.0, 1e-6) && r.places[pd::real].angle.max < 1e-6,
++                "3X: the real frame carries its own pose");
++        require(near(r.places[1].angle.mean, 100.0 * 2 * p / 1000.0, 1e-4), "3X: first synthetic 2.78 deg");
++        require(near(r.places[1].angle.p90, 100.0 * 2 * p / 1000.0, 1e-4), "3X: first synthetic p90");
++        require(near(r.places[2].angle.mean, 100.0 * p / 1000.0, 1e-4), "3X: second synthetic 1.39 deg");
++        require(near(r.places[1].offset_mean_ms, 2 * p, 1e-3) && near(r.places[2].offset_mean_ms, p, 1e-3),
++                "3X: offsets two and one refresh");
++        // The window's first sample has no speed yet (1 of 240 first synthetics): within 0.02 deg.
++        require(near(r.places[1].expected_mean, r.places[1].angle.mean, 0.02) &&
++                    near(r.places[2].expected_mean, r.places[2].angle.mean, 1e-3),
++                "3X: expected (speed x offset) equals measured");
++        require(near(r.speed.mean, 100.0, 1e-3) && near(r.speed.max, 100.0, 1e-3), "3X: head speed 100 deg/s");
++        require(r.places[pd::repeat].angle.count == 0, "3X: no repeats");
++        require(r.places[1].angle.count == r.places[2].angle.count &&
++                    r.places[pd::real].angle.count == r.places[1].angle.count,
++                "3X: one of each per frame");
++    }
++    // 2X at 90 Hz, 60 deg/s: the synthetic one refresh early, 0.667 deg.
++    {
++        const pd::WindowRecord r = run_turn(60.0, 90.0, 2, 10.5);
++        require(near(r.places[1].angle.mean, 60.0 / 90.0, 1e-4), "2X: synthetic 0.667 deg");
++        require(r.places[2].angle.count == 0, "2X: no second synthetic");
++        require(near(r.places[pd::real].angle.mean, 0.0, 1e-6), "2X: real 0");
++    }
++    // A real frame shown 5 ms after its render time: its angle is the head's turn over those 5 ms, offset -5 ms.
++    {
++        const pd::WindowRecord r = run_turn(100.0, 90.0, 2, 10.5, 5'000'000);
++        require(near(r.places[pd::real].angle.mean, 0.5, 1e-4), "late real: 0.5 deg");
++        require(near(r.places[pd::real].offset_mean_ms, -5.0, 1e-6), "late real: offset -5 ms");
++    }
++    // Still head: every angle 0, speed 0.
++    {
++        const pd::WindowRecord r = run_turn(0.0, 90.0, 3, 10.5);
++        require(r.places[1].angle.max == 0.0 && r.speed.max == 0.0, "still: nothing moves");
++    }
++}
++
++void gap_and_failure_tests() {
++    pd::Window window;
++    pd::WindowRecord record{};
++    // Two samples 200 ms apart: no speed sample, so no expected angle.
++    require(!window.add(pd::first_synthetic, yaw(0.0), yaw(1.0), 1'000'000'000, 1'011'000'000, &record), "gap: first");
++    require(!window.add(pd::first_synthetic, yaw(0.0), yaw(30.0), 1'200'000'000, 1'211'000'000, &record),
++            "gap: second");
++    window.note_failure();
++    window.note_failure();
++    const pd::WindowRecord r = window.take();
++    require(r.speed.count == 0, "gap: no speed sample over 200 ms");
++    require(r.places[1].expected_mean == 0.0, "gap: no expected angle");
++    require(r.locate_failures == 2, "failures counted");
++    require(window.take().locate_failures == 0, "failures: take empties them");
++}
++
++void pack_tests() {
++    pd::WindowRecord record{};
++    record.number = 7;
++    record.span_ns = 10'005'000'000;
++    record.places[1].angle = pd::Stats{720, 2.5, 2.75, 4.0};
++    record.places[1].expected_mean = 2.4;
++    record.places[1].offset_mean_ms = 22.222;
++    record.places[0].angle = pd::Stats{720, 0.01, 0.02, 0.05};
++    record.places[0].offset_mean_ms = -3.5;
++    record.speed = pd::Stats{2160, 120.5, 180.25, 250.0};
++    record.locate_failures = 3;
++    const pd::Fields s = pd::pack_place(record, 1);
++    require(s.result == 1 && s.dur_us == 720, "pack: place and samples");
++    require((s.a & 0xFFFFFFFFULL) == 2'500'000 && (s.a >> 32) == 2'750'000, "pack: mean and p90 in micro-degrees");
++    require((s.b & 0xFFFFFFFFULL) == 4'000'000 && (s.b >> 32) == 2'400'000, "pack: max and expected");
++    require((s.c & 0xFFFFFFFFULL) == 22'222 && (s.c >> 32) == 7, "pack: offset us and window");
++    const pd::Fields r = pd::pack_place(record, 0);
++    require(static_cast<std::int32_t>(static_cast<std::uint32_t>(r.c & 0xFFFFFFFFULL)) == -3'500,
++            "pack: a negative offset as int32");
++    require((r.a & 0xFFFFFFFFULL) == 10'000, "pack: 0.01 deg is 10000 micro-degrees");
++    const pd::Fields v = pd::pack_speed(record);
++    require(v.result == pd::kSpeedResult && v.dur_us == 10'005'000, "pack speed: result and span");
++    require((v.a & 0xFFFFFFFFULL) == 120'500 && (v.a >> 32) == 180'250, "pack speed: mean and p90 mdeg/s");
++    require((v.b & 0xFFFFFFFFULL) == 250'000 && (v.b >> 32) == 2160, "pack speed: max and samples");
++    require((v.c & 0xFFFFFFFFULL) == 3 && (v.c >> 32) == 7, "pack speed: failures and window");
++    require(pd::to_u32(-1.0) == 0 && pd::to_u32(1e12) == 0xFFFFFFFFULL, "pack: clamped to 32 bits");
++}
++
++} // namespace
++
++int main() {
++    try {
++        angle_tests();
++        speed_tests();
++        series_tests();
++        window_tests();
++        gap_and_failure_tests();
++        pack_tests();
++    } catch (const std::exception& error) {
++        std::cerr << "FAIL: " << error.what() << '\n';
++        return 1;
++    }
++    std::cout << "pose drift tests passed\n";
++    return 0;
++}

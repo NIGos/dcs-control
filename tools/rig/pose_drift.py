@@ -1,0 +1,209 @@
+# pose_drift: how far each image OFXR hands to the runtime is from the head pose the runtime predicts for its display
+# time, by its place in the frame-generation pair, from an OFXR flight log written with `[diagnostics]
+# logging_enabled=1` and `pose_drift=1` (OFXR patch 0224; a developer key, the app never writes it). GitHub #64.
+#
+# Hypothesis under test (the "compositor sawtooth"): every image of a pair is submitted with its real frame's render
+# pose, so the compositor's reprojection (predicted head at display time minus submitted pose) drags head-locked
+# symbols with the world: a synthetic shown k refreshes before its real frame's display time is off by about
+# head speed x k / refresh, the real frame by about nothing. At 2X the synthetic is k = 1; at 3X the first synthetic
+# k = 2, the second k = 1.
+#
+# Records (op=pose_drift, one set per 10 s of display time, written by the submitting thread):
+#   result=0-3 the place (0 real, 1 first synthetic, 2 second synthetic, 3 repeat): dur_us= samples;
+#     a= mean | p90 << 32, b= max | expected mean << 32 (micro-degrees; expected = the head speed between successive
+#     predicted poses x |rendered - shown display time|); c= mean rendered - shown display time (us, int32) | window
+#     number << 32. A place without samples writes nothing.
+#   result=8 the window: dur_us= its span (display time, us); a= mean | p90 << 32, b= max | samples << 32 (head
+#     speed, milli-degrees per second); c= failed locates | window number << 32.
+#   result=9 once per session: a= the view configuration, b= views located, c= the projection's views.
+# The angle is the first projection layer's first view (left eye, or left periphery under foveated layers) against
+# the runtime's xrLocateViews for the same view at the image's display time.
+#
+# Pre-registered rule (written 2026-12-11, before any flight with the key; Retest queue Q40). A window qualifies when
+# its head speed mean is >= 10 deg/s, its first synthetic has >= 100 samples and its locate failures are <= 10 % of
+# its samples. Per qualifying window: ratio = first synthetic mean angle / its mean expected angle; real share = real
+# mean angle / first synthetic mean angle. Over the qualifying windows (medians):
+#   CONFIRMED     >= 3 windows, ratio in [0.7, 1.3], real share <= 0.3 and the first synthetic's mean offset >= half
+#                 a refresh (its pose is from a later display time than the one it is shown at);
+#   REJECTED      >= 3 windows and real share >= 0.67 (the synthetics drift no more than the real frames: no sawtooth
+#                 from the submitted pose);
+#   NOT RESOLVED  >= 3 windows, neither of the above;
+#   NO DATA       fewer than 3 qualifying windows (no pose_drift records, too little head motion, or too many failed
+#                 locates).
+# 2X and 3X windows are also reported apart: 3X = second synthetic samples >= half the first's, 2X = at most a tenth.
+#
+# Usage: py tools\rig\pose_drift.py <flight log> [--from <s>] [--to <s>] [--json]
+import argparse, json, re, statistics, sys
+
+PLACES = ['real', 'synthetic 1', 'synthetic 2', 'repeat']
+SPEED = 8
+START = 9
+LO32 = 0xFFFFFFFF
+RX = re.compile(r'seq=(\d+) ms=([\d.]+) tid=(\d+) phase=(\w) op=pose_drift result=(\d+) dur_us=(\d+) a=(\d+) b=(\d+) '
+                r'c=(\d+)')
+
+MIN_SPEED = 10.0
+MIN_SAMPLES = 100
+MAX_FAIL_SHARE = 0.10
+MIN_WINDOWS = 3
+RATIO_LO, RATIO_HI = 0.7, 1.3
+REAL_SHARE_CONFIRM = 0.3
+REAL_SHARE_REJECT = 0.67
+
+
+def int32(value):
+    value &= LO32
+    return value - (1 << 32) if value >= (1 << 31) else value
+
+
+def parse(lines, t0_ms=None, t1_ms=None):
+    """Windows (dicts keyed by window number) and session starts. A window holds its places (mean, p90, max,
+    expected in degrees, offset in ms, samples), its head speed (deg/s), span, failures and log time."""
+    windows, starts = {}, []
+    for line in lines:
+        if ' op=pose_drift ' not in line:
+            continue
+        m = RX.search(line)
+        if not m:
+            continue
+        ms = float(m.group(2))
+        if (t0_ms is not None and ms < t0_ms) or (t1_ms is not None and ms > t1_ms):
+            continue
+        result, dur, a, b, c = (int(m.group(i)) for i in range(5, 10))
+        if result == START:
+            starts.append(dict(ms=ms, view_configuration=a, located=b, views=c))
+            continue
+        number = c >> 32
+        # A new session restarts the numbering: key by (session index, number).
+        key = (len(starts), number)
+        w = windows.setdefault(key, dict(number=number, session=len(starts), ms=ms, places={}, speed=None))
+        if result == SPEED:
+            w['speed'] = dict(mean=(a & LO32) / 1e3, p90=(a >> 32) / 1e3, max=(b & LO32) / 1e3, samples=b >> 32)
+            w['span_s'] = dur / 1e6
+            w['failures'] = c & LO32
+        elif 0 <= result <= 3:
+            w['places'][result] = dict(samples=dur, mean=(a & LO32) / 1e6, p90=(a >> 32) / 1e6, max=(b & LO32) / 1e6,
+                                       expected=(b >> 32) / 1e6, offset_ms=int32(c) / 1e3)
+    return [windows[k] for k in sorted(windows)], starts
+
+
+def mode_of(w):
+    s1 = w['places'].get(1, {}).get('samples', 0)
+    s2 = w['places'].get(2, {}).get('samples', 0)
+    if s1 == 0:
+        return 'off'
+    if s2 >= 0.5 * s1:
+        return '3X'
+    if s2 <= 0.1 * s1:
+        return '2X'
+    return 'mixed'
+
+
+def refresh_hz(w):
+    """Refreshes per second from the window's images (every image is one refresh) and its span."""
+    n = sum(p['samples'] for p in w['places'].values())
+    span = w.get('span_s') or 0.0
+    return (n - 1) / span if n > 1 and span > 0 else 0.0
+
+
+def judge(w):
+    """Per-window figures for the rule, or None when the window does not qualify."""
+    sp, s1, r = w.get('speed'), w['places'].get(1), w['places'].get(0)
+    if sp is None or s1 is None or r is None:
+        return None
+    samples = sum(p['samples'] for p in w['places'].values())
+    if sp['mean'] < MIN_SPEED or s1['samples'] < MIN_SAMPLES:
+        return None
+    if samples + w.get('failures', 0) == 0 or w.get('failures', 0) > MAX_FAIL_SHARE * (samples + w.get('failures', 0)):
+        return None
+    if s1['expected'] <= 0 or s1['mean'] <= 0:
+        return None
+    hz = refresh_hz(w)
+    return dict(ratio=s1['mean'] / s1['expected'], real_share=r['mean'] / s1['mean'],
+                offset_periods=s1['offset_ms'] * hz / 1000.0 if hz else 0.0, mode=mode_of(w))
+
+
+def verdict(windows):
+    judged = [j for j in (judge(w) for w in windows) if j is not None]
+    out = dict(qualifying=len(judged))
+    if len(judged) < MIN_WINDOWS:
+        out['verdict'] = 'NO DATA'
+        return out
+    ratio = statistics.median(j['ratio'] for j in judged)
+    share = statistics.median(j['real_share'] for j in judged)
+    offset = statistics.median(j['offset_periods'] for j in judged)
+    out.update(ratio=ratio, real_share=share, offset_periods=offset)
+    if RATIO_LO <= ratio <= RATIO_HI and share <= REAL_SHARE_CONFIRM and offset >= 0.5:
+        out['verdict'] = 'CONFIRMED'
+    elif share >= REAL_SHARE_REJECT:
+        out['verdict'] = 'REJECTED'
+    else:
+        out['verdict'] = 'NOT RESOLVED'
+    for mode in ('2X', '3X'):
+        js = [j for j in judged if j['mode'] == mode]
+        if js:
+            out[mode] = dict(windows=len(js), ratio=statistics.median(j['ratio'] for j in js),
+                             real_share=statistics.median(j['real_share'] for j in js))
+    return out
+
+
+def summarize(windows, starts):
+    rows = []
+    for w in windows:
+        hz = refresh_hz(w)
+        row = dict(session=w['session'], window=w['number'], log_s=w['ms'] / 1000.0, mode=mode_of(w),
+                   refresh_hz=hz, span_s=w.get('span_s'), failures=w.get('failures'), speed=w.get('speed'), places={})
+        for p, v in sorted(w['places'].items()):
+            k = v['offset_ms'] * hz / 1000.0 if hz else 0.0
+            sp = (w.get('speed') or {}).get('mean', 0.0)
+            # The hypothesis's angle from the window's mean speed and the place's mean offset in refreshes.
+            row['places'][PLACES[p]] = dict(v, offset_refreshes=k, hypothesis=sp * abs(v['offset_ms']) / 1000.0)
+        rows.append(row)
+    return dict(starts=starts, windows=rows, verdict=verdict(windows))
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(
+        description="OFXR pose drift per image place (GitHub #64), from pose_drift records of a flight log.",
+        epilog="Hypothesis: synthetic k refreshes early ~ head speed x k / refresh, real ~ 0. The rule is in the "
+               "file's header (pre-registered).")
+    ap.add_argument('log')
+    ap.add_argument('--from', dest='t0', type=float, help='window start, s of the log')
+    ap.add_argument('--to', dest='t1', type=float, help='window end, s of the log')
+    ap.add_argument('--json', action='store_true')
+    a = ap.parse_args(argv)
+    with open(a.log, encoding='utf-8', errors='replace') as fh:
+        windows, starts = parse(fh, None if a.t0 is None else a.t0 * 1000, None if a.t1 is None else a.t1 * 1000)
+    s = summarize(windows, starts)
+    if a.json:
+        print(json.dumps(s, indent=1))
+        return 0
+    if not windows:
+        print('no pose_drift records (was [diagnostics] pose_drift=1 set, with logging on?)')
+        return 1
+    for st in starts:
+        print(f"session at {st['ms'] / 1000:.1f} s: view configuration {st['view_configuration']}, "
+              f"{st['located']} views located, {st['views']} submitted")
+    print(f"{'log s':>7} {'mode':5} {'Hz':>5} {'deg/s mean':>10} {'p90':>6} {'max':>6} {'fail':>4} | "
+          f"{'place':11} {'n':>5} {'mean':>6} {'p90':>6} {'max':>6} {'expect':>6} {'hypo':>6} {'off ms':>7} {'k':>5}")
+    for r in s['windows']:
+        sp = r['speed'] or dict(mean=0.0, p90=0.0, max=0.0)
+        head = (f"{r['log_s']:7.1f} {r['mode']:5} {r['refresh_hz']:5.1f} {sp['mean']:10.1f} {sp['p90']:6.1f} "
+                f"{sp['max']:6.1f} {r['failures'] or 0:4d}")
+        for i, (name, v) in enumerate(r['places'].items()):
+            print(f"{head if i == 0 else ' ' * len(head)} | {name:11} {v['samples']:5d} {v['mean']:6.3f} {v['p90']:6.3f} "
+                  f"{v['max']:6.3f} {v['expected']:6.3f} {v['hypothesis']:6.3f} {v['offset_ms']:7.2f} "
+                  f"{v['offset_refreshes']:5.2f}")
+    v = s['verdict']
+    print(f"verdict: {v['verdict']} ({v['qualifying']} qualifying windows" +
+          (f"; ratio {v['ratio']:.2f}, real share {v['real_share']:.2f}, offset {v['offset_periods']:.2f} refreshes)"
+           if 'ratio' in v else ')'))
+    for mode in ('2X', '3X'):
+        if mode in v:
+            print(f"  {mode}: {v[mode]['windows']} windows, ratio {v[mode]['ratio']:.2f}, "
+                  f"real share {v[mode]['real_share']:.2f}")
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
