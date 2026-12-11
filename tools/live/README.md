@@ -16,6 +16,9 @@ The only change against the originals: in `rig\blocks\a6-repeat.ps1` the user te
 | `readout_block2.py` | Same for block 2 (A1 worker, A2 slots, EmptySkip2, VB pin); imports `readout_block1`. |
 | `readout_block3.py` | Same for block 3 (a1live, exit check, trim2, far depth...); imports blocks 1 and 2. |
 | `test_readout_block1..3.py` | Self-contained tests with synthetic runs in a temp folder: `py -3 -I test_readout_block3.py`. |
+| `readout_logcheck.py` | Not a copy: written here (2026-12-11). Generic log-assertion reader for engagement and smoke checks that claim no gain; the rule of each check is a spec in `specs\` and its sha16 is what gets pre-registered (`--sha <spec>` prints it). Usage and spec format in its docstring. |
+| `specs\*.json` | The checks `readout_logcheck.py` reads (one per Retest queue entry, e.g. `q41_bbpack_shipped.json`). |
+| `test_readout_logcheck.py` | Its tests, synthetic arm folders and the shipped specs: `py -3 -I test_readout_logcheck.py`. |
 
 ## rig/ (from artifacts\motion-study\fg-diag and its tools\)
 
