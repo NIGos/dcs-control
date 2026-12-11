@@ -1,7 +1,7 @@
 # Measurement ledger
 
 Every live or bench verdict on a performance lever or idea, in one place: what shipped, what was closed and on what
-evidence, what can be reopened, and what was never measured. State: 2026-12-10 evening, integration branch `r11/integ`.
+evidence, what can be reopened, and what was never measured. State: 2026-12-11 morning, integration branch `r12/integ`.
 
 What each key does and its default are in [LEVERS.md](LEVERS.md). Branches that hold unmerged lever code are in
 [PARKED.md](PARKED.md). Known limits of the frame-generation layer are in [OFXR_LIMITS.md](OFXR_LIMITS.md).
@@ -333,8 +333,8 @@ Where two sources disagreed, the code or the newer, narrower source decides.
 - **Skip hidden water, mode 3: on or off by default.** `I_LEVERS.md` lists it "on (mode 3)"; `D_VERDICTS.md` §6
   says off by default. **Off wins**, from the code: the engine reads `[Water] SkipHiddenWater` with default 0
   (`native/dcsqvcull/src/main/config_load.inc`); the app's `EngineWaterSkip` defaults to false and writes `=3` only
-  when the pilot turns it on (`src/DcsVr.Core/Models.cs`, `ConfigurationWriters.cs`); the UI shows it as an
-  EXPERIMENTAL switch, off. `I_LEVERS.md` described the measurement build, whose test ini turns every engine key on
+  when the pilot turns it on (`src/DcsVr.Core/Models.cs`, `ConfigurationWriters.cs`); the UI shows it as a
+  switch, off (no EXPERIMENTAL tag since r12). `I_LEVERS.md` described the measurement build, whose test ini turns every engine key on
   (`native/dcsqvcull/test/app_ini/engine_all_on.ini`).
 - **Cascade empty-draw skip: 0.12, 0.105, 0.72 or 2.07 ms.** No contradiction: four scopes. 2.07 ms (12-05,
   `live-round-2026-12-05-RESULTS.md`) is the render-thread time of all empty indirect draws, G-buffer included, from

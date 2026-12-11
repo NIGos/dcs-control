@@ -56,7 +56,7 @@ Everything the app changes in DCS is backed up and comes back with one button, *
 **For every pilot, on a monitor or with any headset**
 
 - **Engine Optimizations:** a small module DCS loads by itself from Saved Games. It takes CPU work off DCS's render and model threads (multi-threaded G-buffer and shadows, faster culling, leaner memory and state handling) and leaves the image exactly the same. Measured at a busy airfield in VR (in 0.5): about **+50-60 % FPS** and **p95 frame time −34 %**. How much you gain depends on how CPU-bound you are. It also fixes a DCS terrain loop that wastes CPU time.
-- **GPU savings** on the same page: Faster terrain and shader paths (on), and Cache distant shadows, Skip hidden water and Skip unused effects (experimental, off by default).
+- **GPU savings** on the same page: Faster terrain and shader paths, Faster distant trees, Packed distant trees, Faster object culling and Skip unused effects (on, same image), and Cache distant shadows and Skip hidden water (off by default).
 - **3D headphone audio** (experimental): directional sound in stereo headphones, with optional cockpit reflections and support for personal SOFA measurements.
 - **CPU Boost:** gives DCS priority and its fastest cores while it runs.
 - **Free VRAM:** closes memory-hungry apps before the flight and reopens them after.
@@ -69,8 +69,8 @@ Not on a Pimax or a Quest 3? Choose **Optimizations only**: DCS runs exactly as 
 - **Quad Views (foveated rendering):** sharp where you look, lighter in the periphery, eye-tracked. It uses the focus area you set in Pimax Play, at the percentages Pimax Play shows (Horizontal FOV 25% = a sharp area 25% of the view wide). Keep Quad Views on in Pimax Play: the bundled Quad Views takes over from it for DCS. **Hide the focus edge** keeps the edge of the focus area quiet when your eyes move.
 - **DLSS 5 (DLSS-NR neural rendering)** on the focus area only, optionally just its central part to save GPU time, with an in-flight key to compare. **DLSS presets** choose the DLSS model for the focus area, and optionally another for the periphery (E or F lighter, M fewer trails but heavier). **DLSS improvements** clear the trail of copies behind canopy frames and aircraft at dusk and at night.
 - **Frame generation (OFXR):** DCS renders at the headset's refresh rate and frames are generated only while it falls behind (2× or 3×, picked automatically), so there is no added latency while DCS keeps up. **Sharp HUD** (experimental) keeps HUD symbols from smearing in generated frames; **Foveated frame generation** (experimental) halves the GPU time of generated frames.
-- **Perception** (experimental, off by default): Pupil shift, Depth boost, Far depth and Periphery stability, for more natural depth and steadier edges.
-- **Visual realism** (off by default): color fixes for DCS in VR, a correction for the Crystal Super's wide-gamut panels, night vision, light glare, eye-focus blur (experimental) and G vision loss, each for 0.04-0.18 ms of GPU time.
+- **Perception** (off by default): Pupil shift and Depth boost (both experimental), Far depth and Periphery stability, for more natural depth and steadier edges.
+- **Visual realism** (off by default): color fixes for DCS in VR, a correction for the Crystal Super's wide-gamut panels, night vision, light glare, eye-focus blur and G vision loss, each for 0.04-0.18 ms of GPU time.
 - **On the Quest 3** (Virtual Desktop, VDXR): Quad Views with a fixed focus (the Quest 3 has no eye tracking), frame generation and the engine optimizations. DLSS 5 and foveated frame generation are offered but have had less testing on this route.
 - **VR helpers:** a small DCS window on the monitor, a lower monitor mode while you fly, the in-headset panel (FPS, frame-generation mode, DLSS state, VRAM).
 
@@ -78,7 +78,7 @@ After each flight Home shows a **Last flight** summary.
 
 ## Requirements
 
-- **Windows 10 or 11, 64-bit** (tested on 11) and **DCS World 2.9**, Steam or standalone. The 0.7.1 compatibility update was tested on Steam with **2.9.32.30490**.
+- **Windows 10 or 11, 64-bit** (tested on 11) and **DCS World 2.9**, Steam or standalone. Tested on Steam with **2.9.32.30490** and **2.9.33.31054**.
 - **Engine Optimizations and CPU Boost** run with any graphics card. On AMD Radeon cards the driver lacks D3D11 command lists, so the multi-threaded shadows and G-buffer run on lists Windows emulates (on by default), with a smaller gain than on NVIDIA. Tested on a Radeon RX 7900 XTX.
 - **For the VR features:** an NVIDIA RTX graphics card, and either a Pimax headset with Pimax Play (or SteamVR with the Sboys driver), or a Meta Quest 3 with Virtual Desktop.
 - **For DLSS 5:** your own NVIDIA-signed `nvngx_dlssnr.dll`, version 310.8 (tested most) or 310.9. It is not included: NVIDIA does not offer it for download on its own, and DCS Control cannot provide it or point you to one.
@@ -110,7 +110,7 @@ Engine Optimizations then stay on whenever DCS starts. The VR features and CPU B
 
 - **Multiplayer is at your own risk.** Only single player is tested. With DLSS 5 or Foveated Super Resolution the app places a `dxgi.dll` loader and Cheeky's files in DCS's `bin` folder; with Engine Optimizations, and with frame generation in VR, Depth boost, Far depth or the Visual realism effects, it adds a hook and a module in `Saved Games\DCS\Scripts`. Without DLSS 5 nothing in the DCS install changes. Integrity Check has not been tested; if a server refuses you, use Back to stock DCS before joining it.
 - **Frame generation adds latency while it generates frames**, more in 3× than in 2×. With *Only when needed* (the default) that happens only while DCS can't keep up; DCS Control sets DCS's frame limit to the refresh rate for it. The mouse cursor moves at DCS's own frame rate unless **Smooth mouse cursor** is on.
-- **Try new features one at a time.** Visual realism, Sharp HUD, the Perception features, foveated frame generation and the Engine page's experimental GPU savings are off by default. Turn them on one by one and tell us what you see.
+- **Try new features one at a time.** Visual realism, Sharp HUD, the Perception features, foveated frame generation and the Engine page's Cache distant shadows and Skip hidden water are off by default. Turn them on one by one and tell us what you see.
 - **Pimax Play changed its scales in 2026-10.** DCS Control reads the new ones. If you came from 0.5.10, your bundled Quad Views focus may look smaller with the same Pimax Play sliders: raise Horizontal/Vertical FOV there.
 - **Start the app from the Start menu or Explorer**, not as administrator.
 - **Updates**: the app asks GitHub for a newer release at most every 6 hours (you can turn this off on the Help & support page). It installs only a setup signed with the release key built into the app.
