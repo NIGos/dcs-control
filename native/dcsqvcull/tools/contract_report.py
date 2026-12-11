@@ -17,6 +17,9 @@ prints each window and the run's frame-weighted figures, then the self-check ver
              clock (sim_step_sd).
   lua        ([Contract] LuaCrossCheck=1) the pairing's model time minus the Lua hook's newest DCS.getModelTime
              (onSimulationFrame, the official Export path), mean / sd in ms and the identical ones.
+  raw        (frame contract revision 2, [Contract] RawModelTime) DCS's raw model time per frame against the pose clock:
+             raw_n pairs, raw_back / raw_same (backwards / not moving), raw_step_mean / raw_step_sd of d(raw) - d(pose)
+             in ms (the raw clock tracks the pose clock when the sd is under ~0.3 ms). Absent in older logs.
   cost       self_us: the contract's render-thread us per frame (the ship-on threshold is 2 us, SHIP_ON_US).
 Verdict lines: PASS / FAIL per check with the thresholds below (live check thresholds of the round's LIVE_PLAN).
 """
@@ -111,6 +114,10 @@ def summarize(wins):
         # [Contract] LuaCrossCheck: pairing model time - the Lua hook's DCS.getModelTime (ms), sample-weighted
         'lua_n': tot('lua_n'), 'lua_same': tot('lua_same'),
         'lua_dsim': (sum(w.get('lua_dsim', 0) * w.get('lua_n', 0) for w in full) / tot('lua_n')) if tot('lua_n') else None,
+        # frame contract revision 2: DCS's raw model time against the pose clock (pooled by pair count)
+        'raw_n': tot('raw_n'), 'raw_back': tot('raw_back'), 'raw_same': tot('raw_same'),
+        'raw_step_mean': (sum(w.get('raw_step_mean', 0) * w.get('raw_n', 0) for w in full) / tot('raw_n')) if tot('raw_n') else None,
+        'raw_step_sd': (sum(w.get('raw_step_sd', 0) ** 2 * w.get('raw_n', 0) for w in full) / tot('raw_n')) ** 0.5 if tot('raw_n') else None,
     }
     s['fps'] = frames / s['sec'] if s['sec'] else 0
     return s
@@ -177,6 +184,9 @@ def main(argv):
         if s['lua_n']:
             print(f"     Lua cross-check: {s['lua_n']:.0f} samples, model time minus DCS.getModelTime "
                   f"{s['lua_dsim']:.3f} ms mean, {s['lua_same']:.0f} identical")
+        if s.get('raw_n'):
+            print(f"     raw model time: {s['raw_n']:.0f} pairs, step minus pose step mean {s['raw_step_mean']:.3f} ms, "
+                  f"sd {s['raw_step_sd']:.3f} ms, backwards {s['raw_back']:.0f}, not moving {s['raw_same']:.0f}")
         print(f"     judder sd {js} ms (n {s['judder_n']:.0f}, outliers {s['outliers']:.0f}), model time step sd "
               f"vs pose {ss} ms, sim_same {s['sim_same']:.0f}")
     for ok, t in v:

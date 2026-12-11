@@ -404,9 +404,181 @@ void Line() {
       "depth=learnt depth_views=3600 mismatch=0 | passes=40.0 unknown_passes=900 hud=4.00 | content pose=899 begin=1 "
       "back=0 sim_back=0 sim_same=0 | judder_sd=1.291 judder_p95=1.500 judder_n=4 outliers=0 sim_step_sd=0.000 "
       "sim_n=0 | xr_end=900 events=1 scene=7 reader=1 self_us=0.00 | lua_n=0 lua_dsim=0.000 lua_dsim_sd=0.000 "
-      "lua_same=0";
+      "lua_same=0 | raw_n=0 raw_back=0 raw_same=0 raw_step_mean=0.000 raw_step_sd=0.000";
   if (l != want) printf("  got:  %s\n  want: %s\n", l.c_str(), want.c_str());
   Check(l == want, "contract: the summary line (tools\\contract_report.py parses it)");
+}
+
+// Revision 2: DCS's raw model time (raw_model_time.h, Frame::rawModelTime, frame_flags::raw_model_time).
+double g_fakeRaw = 0;
+double __cdecl FakeRawCall() { return g_fakeRaw; }
+double __cdecl BadRawCall() { return std::numeric_limits<double>::quiet_NaN(); }
+void RawModelTime() {
+  // The layout: the field is the old reserved eight bytes, the frame keeps its size and offsets; the revision is 2.
+  Check(sizeof(dfc::Frame) == 1472 && offsetof(dfc::Frame, rawModelTime) == 120 && offsetof(dfc::Frame, view) == 128 &&
+            dfc::contract_revision == 2 && dfc::frame_flags::raw_model_time == 1024u &&
+            dfc::header_flags::raw_model_time == 64u,
+        "contract rev 2: Frame::rawModelTime takes the reserved eight bytes (size and offsets unchanged), revision 2, "
+        "frame flag 1024, header flag 64");
+  // Readers accept old and new: a revision 1 header (an old writer: no raw flag anywhere, the field 0) is usable and
+  // pairs frames as before; a revision 2 one too, and its raw time is read only under the frame flag.
+  {
+    static dfc::Header old;
+    memset(&old, 0, sizeof(old));
+    old.magic = dfc::block_magic, old.version = dfc::block_version, old.structSize = sizeof(dfc::Header);
+    old.flags = dfc::header_flags::active, old.revision = 1, old.ownerPid = 4242, old.frameCount = dfc::frame_count;
+    old.frame[1].seq = 5, old.frame[1].displayTime = 123456;
+    old.frame[1].flags = dfc::frame_flags::complete | dfc::frame_flags::display_time;
+    const bool oldOk = dfc::header_usable(old, 4242) && dfc::find_frame(old, 123456) == 1 &&
+                       (old.frame[1].flags & dfc::frame_flags::raw_model_time) == 0 && old.frame[1].rawModelTime == 0;
+    old.revision = 2;
+    old.flags |= dfc::header_flags::raw_model_time;
+    old.frame[1].rawModelTime = 61.25;
+    old.frame[1].flags |= dfc::frame_flags::raw_model_time;
+    const bool newOk = dfc::header_usable(old, 4242) && dfc::find_frame(old, 123456) == 1 &&
+                       (old.frame[1].flags & dfc::frame_flags::raw_model_time) && old.frame[1].rawModelTime == 61.25;
+    Check(oldOk && newOk, "contract rev 2: a revision 1 block and a revision 2 block are both usable (header_usable, "
+                          "find_frame; the raw time only under its flag)");
+  }
+  // The source choice (pure): Visualizer's stored sample on an analysed build when it agrees with the export, else
+  // the export, else none with a reason.
+  {
+    const char* why = nullptr;
+    const double stored = 100.0;
+    rawmt::Resolved r = rawmt::Choose(2, &stored, true, 100.0, &FakeRawCall, true, 100.5, &why);
+    const bool vis = r.source == rawmt::Source::visualizer && r.stored == &stored;
+    r = rawmt::Choose(2, &stored, true, 100.0, &FakeRawCall, true, 160.0, &why);  // a minute apart: not the same clock
+    const bool disagree = r.source == rawmt::Source::exported && r.fn == &FakeRawCall;
+    r = rawmt::Choose(2, &stored, true, 100.0, nullptr, false, 0, &why);  // no export: the stored sample alone
+    const bool storedOnly = r.source == rawmt::Source::visualizer;
+    r = rawmt::Choose(2, &stored, false, 0, &FakeRawCall, true, 100.0, &why);  // unreadable stored sample
+    const bool unreadable = r.source == rawmt::Source::exported;
+    r = rawmt::Choose(0, nullptr, false, 0, &FakeRawCall, true, 100.0, &why);  // 2.9.30: no RVA analysed
+    const bool oldBuild = r.source == rawmt::Source::exported && std::string(why).find("no stored sample") != std::string::npos;
+    r = rawmt::Choose(-1, nullptr, false, 0, &FakeRawCall, true, 100.0, &why);  // not an analysed Visualizer
+    const bool unknownBuild = r.source == rawmt::Source::exported && std::string(why).find("not an analysed build") != std::string::npos;
+    r = rawmt::Choose(-1, nullptr, false, 0, nullptr, false, 0, &why);  // nothing found
+    const bool none = r.source == rawmt::Source::none && std::string(why).find("does not export") != std::string::npos;
+    r = rawmt::Choose(-1, nullptr, false, 0, &BadRawCall, true, std::numeric_limits<double>::quiet_NaN(), &why);
+    const bool bad = r.source == rawmt::Source::none && std::string(why).find("no usable time") != std::string::npos;
+    // Stored sample for builds with an RVA only: 2.9.32 (column 2); the others have none.
+    const bool rvas = rawmt::kStoredRva[0] == 0 && rawmt::kStoredRva[1] == 0 && rawmt::kStoredRva[2] == 0x2e1738 &&
+                      fstart::kVisBuilds[2].stamp == 0x6afec037u;
+    Check(rawmt::Usable(0.0) && rawmt::Usable(12345.678) && !rawmt::Usable(std::numeric_limits<double>::infinity()) &&
+              !rawmt::Usable(std::numeric_limits<double>::quiet_NaN()) && !rawmt::Usable(-1e12) && !rawmt::Usable(1e13) &&
+              rawmt::Agree(10.0, 11.9) && !rawmt::Agree(10.0, 12.5),
+          "contract rev 2: a usable model time is finite and within range; two reads of one clock agree within 2 s");
+    Check(vis && disagree && storedOnly && unreadable && oldBuild && unknownBuild && none && bad && rvas,
+          "contract rev 2: raw model time source: Visualizer's stored sample (2.9.32) when it agrees with the export, "
+          "else the export, else none with a reason");
+  }
+  // A frame through OnFrame / Finish: the field and flag follow the source; none: 0 and clear.
+  {
+    Reset();
+    On(true);
+    Scene s;
+    const int straight[4] = {0, 1, 2, 3};
+    FakeEndInfo e;
+    double visSample = 321.5;
+    fct::g_raw = rawmt::Resolved{rawmt::Source::visualizer, &visSample, nullptr};
+    Collect(2);
+    RunFrame(s, 4, straight);
+    e.displayTime = 4000000000;
+    Locate(e.displayTime, 1.0, Qpc() - 100);
+    fct::OnXrEnd(&e);
+    dfc::Frame f1{};
+    const bool g1 = fct::Latest(f1);
+    g_fakeRaw = 322.0;
+    fct::g_raw = rawmt::Resolved{rawmt::Source::exported, nullptr, &FakeRawCall};
+    Collect(2);
+    RunFrame(s, 4, straight);
+    e.displayTime = 4011111111;
+    Locate(e.displayTime, 1.011, Qpc() - 100);
+    fct::OnXrEnd(&e);
+    dfc::Frame f2{};
+    const bool g2 = fct::Latest(f2);
+    fct::g_raw = rawmt::Resolved{rawmt::Source::exported, nullptr, &BadRawCall};  // a call that returns no time
+    Collect(2);
+    RunFrame(s, 4, straight);
+    e.displayTime = 4022222222;
+    Locate(e.displayTime, 1.022, Qpc() - 100);
+    fct::OnXrEnd(&e);
+    dfc::Frame f3{};
+    const bool g3 = fct::Latest(f3);
+    fct::g_raw = rawmt::Resolved{};
+    Collect(2);
+    RunFrame(s, 4, straight);
+    e.displayTime = 4033333333;
+    Locate(e.displayTime, 1.033, Qpc() - 100);
+    fct::OnXrEnd(&e);
+    dfc::Frame f4{};
+    const bool g4 = fct::Latest(f4);
+    On(false);
+    printf("  raw frames: got %d%d%d%d flags %x %x %x %x raw %.3f %.3f %.3f %.3f\n", g1, g2, g3, g4, f1.flags, f2.flags, f3.flags, f4.flags, f1.rawModelTime, f2.rawModelTime, f3.rawModelTime, f4.rawModelTime);
+    Check(g1 && g2 && g3 && g4 && (f1.flags & dfc::frame_flags::raw_model_time) && f1.rawModelTime == 321.5 &&
+              (f2.flags & dfc::frame_flags::raw_model_time) && f2.rawModelTime == 322.0 &&
+              !(f3.flags & dfc::frame_flags::raw_model_time) && f3.rawModelTime == 0 &&
+              !(f4.flags & dfc::frame_flags::raw_model_time) && f4.rawModelTime == 0,
+          "contract rev 2: a frame carries the raw model time of its source with the flag; a source that returns no "
+          "time or none leaves the field 0 and the flag clear; the other fields are unchanged");
+  }
+  // The window: the raw clock against the pose clock, backwards and standing still.
+  {
+    dfc::Frame a{}, b{}, c{};
+    fct::Window w{};
+    dfc::SelfCheck ck{};
+    const int64_t F = 10000000;
+    const uint32_t flags = dfc::frame_flags::pose | dfc::frame_flags::raw_model_time;
+    a.seq = 1, b.seq = 2, c.seq = 3;
+    a.flags = b.flags = c.flags = flags;
+    a.poseQpc = 1000000, b.poseQpc = 1000000 + 110000, c.poseQpc = b.poseQpc + 110000;  // +11 ms, +11 ms
+    a.rawModelTime = 50.0000, b.rawModelTime = 50.0112, c.rawModelTime = 50.0112;       // +11.2 ms, then standing still
+    fct::CompareFrames(a, b, false, F, w, ck);
+    fct::CompareFrames(b, c, false, F, w, ck);
+    fct::CompareFrames(c, a, false, F, w, ck);  // backwards
+    dfc::Frame n = b;
+    n.flags &= ~dfc::frame_flags::raw_model_time;  // a frame without the flag: not compared
+    fct::CompareFrames(a, n, false, F, w, ck);
+    fct::CompareFrames(a, b, true, F, w, ck);      // an event between: nothing compared
+    // the pairs' x = d(raw) - d(pose): +11.2 - 11 = +0.2 ms; 0 - 11 = -11.0 ms (standing still); -11.2 - (-22) = +10.8 ms
+    // (backwards, against the pose clock going back 22 ms in the test's arrangement): sum 0.
+    const bool metrics = w.rn == 3 && w.rawBack == 1 && w.rawSame == 1 && std::fabs(w.rs) < 1e-6;
+    Check(metrics && std::fabs(w.rss - (0.2 * 0.2 + 11.0 * 11.0 + 10.8 * 10.8)) < 1e-6,
+          "contract rev 2: consecutive frames: d(raw model time) - d(pose) summed; raw time backwards and standing "
+          "still counted; frames without the flag, and pairs across an event, not compared");
+  }
+  // The line: the raw fields, and a window with a tracking raw clock reads mean ~0, sd small.
+  {
+    static fct::Window w{};
+    memset(&w, 0, sizeof(w));
+    w.frames = 100;
+    const double xs[4] = {0.1, -0.1, 0.2, -0.2};
+    for (double x : xs) ++w.rn, w.rs += x, w.rss += x * x;
+    w.rawSame = 1, w.rawBack = 2;
+    const std::string l = fct::FormatLine(w, 10.0, 1, false, 3e9);
+    const std::string tail = "| raw_n=4 raw_back=2 raw_same=1 raw_step_mean=0.000 raw_step_sd=0.183";
+    if (l.find(tail) == std::string::npos) printf("  got:  %s\n  want tail: %s\n", l.c_str(), tail.c_str());
+    Check(l.find(tail) != std::string::npos && l.size() < 1000,
+          "contract rev 2: the summary line ends with raw_n / raw_back / raw_same / raw_step_mean / raw_step_sd");
+  }
+  // The keys and the tick: RawModelTime defaults to 1 (only inside Enable, itself off by default), the module is
+  // resolved at the contract's start and the header flag follows it.
+  {
+    const std::string cl = invtest::ReadText(invtest::SrcDir() + L"main\\config_load.inc");
+    const std::string ctk = invtest::ReadText(invtest::SrcDir() + L"main\\contract_tick.inc");
+    const std::string fin = invtest::ReadText(invtest::SrcDir() + L"main\\features.inc");
+    const std::string cfi = invtest::ReadText(invtest::SrcDir() + L"main\\config.inc");
+    Config c;
+    const size_t at = fin.find("raw_model_time.h"), cat = fin.find("contract_frame.h");
+    Check(cl.find("clampKey(L\"RawModelTime\", 1, 0, 1)") != std::string::npos && c.contractRawModelTime == 1 &&
+              kContractDefault == 0 && cfi.find("int contractRawModelTime = 1;") != std::string::npos &&
+              ctk.find("rawmt::Resolve(GetModuleHandleW(L\"Visualizer.dll\"), GetModuleHandleW(L\"World.dll\"), &why)") !=
+                  std::string::npos &&
+              ctk.find("f |= hf::raw_model_time") != std::string::npos && at != std::string::npos && cat != std::string::npos &&
+              at < cat,
+          "contract rev 2: [Contract] RawModelTime (default 1, inside Enable which is off) resolves the source at the "
+          "contract's start and sets the header flag; raw_model_time.h is included before contract_frame.h");
+  }
 }
 
 void Block() {
@@ -584,6 +756,7 @@ void Run() {
   Sequence();
   Compare();
   Line();
+  RawModelTime();
   Block();
   StopRace();
   if (getenv("QV_CONTRACT_PERF")) Perf();
