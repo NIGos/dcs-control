@@ -330,6 +330,7 @@ void* g_srVt = nullptr;
 void* g_modelMatVt = nullptr;
 void* g_shaderVt = nullptr;
 uint8_t* g_md = nullptr;
+const void* g_propVt[gbbatch::kPropClasses] = {};  // ModelDesc's property vtables by RTTI (gbbatch::PropVtbls)
 ID3D11DeviceContext* g_ctx = nullptr;
 ID3D11DeviceContext* g_dc = nullptr;  // our deferred context (Execute timing)
 bool g_texOk = false, g_ratioOk = false, g_census = false;
@@ -702,8 +703,8 @@ void AnimOverrides(uint8_t* mat, uint64_t m[2]) {
     uint32_t bytes = 16;  // unknown class: widest write
     if (prop && g_md) {
       const void* pv = *reinterpret_cast<void**>(prop);
-      for (const gbbatch::PropClass& pc : gbbatch::kProps)
-        if (pv == g_md + pc.vtbl) bytes = pc.bytes;
+      for (int c = 0; c < gbbatch::kPropClasses; ++c)
+        if (g_propVt[c] && pv == g_propVt[c]) bytes = gbbatch::kProps[c].bytes;
     }
     MarkCb(m, (dst - mat) - static_cast<int64_t>(kCbOff), bytes);
   }
@@ -1718,6 +1719,7 @@ void Measure(int ms, std::atomic<uint64_t>& frames, double tscHz, const std::ato
   auto* ng = reinterpret_cast<uint8_t*>(GetModuleHandleW(L"NGModel.dll"));
   auto* dx = reinterpret_cast<uint8_t*>(GetModuleHandleW(L"dx11backend.dll"));
   g_md = reinterpret_cast<uint8_t*>(GetModuleHandleW(L"ModelDesc.dll"));
+  gbbatch::PropVtbls(g_md, g_propVt);
   if (!ng || !dx || !tscHz) {
     Log("  gbuffer rec counter: NGModel/dx11backend not loaded or no TSC rate; skipped");
     return;
@@ -1753,12 +1755,14 @@ void Measure(int ms, std::atomic<uint64_t>& frames, double tscHz, const std::ato
   if (!shadowbatch::InstallRenderer()) {
     Log("  gbuffer rec counter: DX11Renderer not matched: +0xd4/+0x2120 and ratios not read");
   } else {
-    auto** rv = shadowbatch::g_rendererVtbl;
-    g_ratioOk = reinterpret_cast<uint8_t*>(SlotOriginal(&rv[54])) == dx + 0x15d60 &&
-                reinterpret_cast<uint8_t*>(SlotOriginal(&rv[40])) == dx + 0x17010 &&
-                shadowtex::CodeIs(dx, gbbatch::kDxCode[2].begin, gbbatch::kDxCode[2].end, gbbatch::kDxCode[2].hash) &&
-                shadowtex::CodeIs(dx, gbbatch::kDxCode[3].begin, gbbatch::kDxCode[3].end, gbbatch::kDxCode[3].hash);
-    if (!g_ratioOk) Log("  gbuffer rec counter: DX11Renderer frame-buffer/viewport getters not as analysed: ratios not read");
+    // By content (update-robust S7d, as fwd_rec_count.h): kLeverForwardRenderer.
+    const char* why;
+    {
+      std::lock_guard<std::mutex> lock(resolve::payload::Mu());
+      why = gbbatch::RendererIn(resolve::payload::Get(), dx, shadowbatch::g_rendererVtbl);
+    }
+    g_ratioOk = why == nullptr;
+    if (why) Log("  gbuffer rec counter: renderer getters: %s; ratios not read", why);
   }
   // Device: the immediate context for the setup probes, our deferred one for the Execute timing.
   ID3D11Device* dev = shadowinst::g_device;

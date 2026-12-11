@@ -1,10 +1,11 @@
 // Offline tests for update-robust S7: the last developer levers and counters that found DCS by a fixed address, a
 // code hash at a recorded RVA or a PE stamp, now resolved by content (resolve/manifest_gen.h, build_s7a/b/c in
-// tools/gen_resolve_manifest.py). Three parts, one namespace each, run together by rs7test::Run():
+// tools/gen_resolve_manifest.py). Four parts, one namespace each, run together by rs7test::Run():
 //   S7a  rs7atest  task timing, join tail counter, direct upload (Scene, edCore, GraphicsCore, NGModel, dx11backend)
 //   S7b  rs7btest  FX pass Apply levers, forward pass counters (dx11backend, GraphicsCore)
 //   S7c  rs7ctest  terrain counters and diagnostics, empty skip, oracle items, motion probes (edterrainGraphics41,
 //                  dx11backend, Visualizer), with the zone-check refusals
+//   S7d  rs7dtest  g-buffer batching's build check (NGModel, dx11backend, ModelDesc)
 // Included from test_main.cpp after robust_s6_test.h.
 #pragma once
 
@@ -1229,10 +1230,215 @@ void Run() {
 
 }  // namespace rs7ctest
 
+// ===================================================================================================
+// S7d
+// ===================================================================================================
+// Offline tests for update-robust S7d: G-buffer batching's build check (gb_batch.h VerifyBuild / SetupEnv, also the
+// G-buffer recorder's environment and the counters' ModelDesc classes) found by content, kLeverGBufferBatch:
+//   NGModel     draw's slot helper call site, animated uniforms and texture loop (by call, masked hashes)
+//   dx11backend DX11Shader vt[27] (masked leaf) and the pRenderApi import it reads, SShaderResourceGlobalVariable
+//               vt[31] SetResource (leaf), the renderer getters and fields (the forward renderer's)
+//   ModelDesc   the five property classes by RTTI, each vt[9] (leaf, tail jump masked), the keyframe evaluators
+// On private copies of the installed DLLs: identity (the analysed places), M0 restamp, M1 the animated uniforms
+// moved (found there), M2 a hashed / leaf byte changed (refused, naming it), M3 the renderer's +0xd4 read shifted and
+// vt[27]'s import operand retargeted (refused), W the lever grants nothing (S7d's dependencies are read-only).
+// Then the payload path on the loader-mapped modules.
+
+namespace rs7dtest {
+
+namespace rg = resolve::gen;
+using rstest::Image;
+using rstest::Unmasked;
+using rw1btest::Hint;
+using rw1btest::MoveAll;
+
+void Why(const char* why) {
+  if (why && *why) printf("     %s\n", why);
+}
+
+struct Imgs {
+  Image ng, dx, md;
+  bool ok = false;
+  Imgs() { ok = ng.Load(L"NGModel.dll") && dx.Load(L"dx11backend.dll") && md.Load(L"ModelDesc.dll"); }
+};
+
+std::string Resolve(Imgs& im, gbbatch::Places* p = nullptr) {
+  resolve::Engine e(rg::kManifest);
+  gbbatch::Places q;
+  const char* why = gbbatch::ResolveIn(e, im.ng.p, im.dx.p, im.md.p, p ? p : &q);
+  return why ? why : "";
+}
+
+bool Analysed(const gbbatch::Places& p) {
+  const uint32_t props[gbbatch::kPropClasses] = {0x44138, 0x441a0, 0x44208, 0x44270, 0x440d0};
+  bool ok = p.globals == Hint(rg::NG_globals) && p.evalAnim == 0xeb60 && p.setResource == 0x61ca0 &&
+            p.renderApi == 0xb0898 && p.shaderSb == 0x1fe70 && p.fbGetter == 0x15d60 && p.vpGetter == 0x17010 &&
+            p.rendererVtbl == Hint(rg::DX_rendererVtbl);
+  for (int c = 0; c < gbbatch::kPropClasses; ++c) ok = ok && p.prop[c] == props[c];
+  return ok;
+}
+
+void Identity() {
+  {
+    Imgs im;
+    gbbatch::Places p;
+    const std::string w = Resolve(im, &p);
+    Check(im.ok && w.empty() && Analysed(p),
+          "S7d identity: installed NGModel / dx11backend / ModelDesc: GBufferBatch Ready, every place the analysed one "
+          "(animated uniforms 0xeb60, SetResource 0x61ca0, pRenderApi 0xb0898, vt[27] 0x1fe70, getters 0x15d60 / "
+          "0x17010, the five ModelDesc vtables) = the former fixed RVAs");
+    Why(w.c_str());
+  }
+  {
+    Imgs im;
+    im.ng.Nt()->FileHeader.TimeDateStamp ^= 0x5a5a5au;
+    im.dx.Nt()->FileHeader.TimeDateStamp ^= 0x5a5a5au;
+    im.md.Nt()->FileHeader.TimeDateStamp ^= 0x5a5a5au;
+    gbbatch::Places p;
+    const std::string w = Resolve(im, &p);
+    Check(w.empty() && Analysed(p), "S7d M0: the three modules restamped: same places");
+    Why(w.c_str());
+  }
+  // Every kLeaves entry of the lever is a dx11backend one (ResolveIn compares them against the dx11backend image).
+  bool dxOnly = true;
+  const resolve::Lever& l = rg::kLevers[rg::kLeverGBufferBatch];
+  for (uint16_t k = 0; k < l.count; ++k)
+    for (const resolve::LeafBytes* f = rg::kLeaves; f->dep != resolve::kNoDep; ++f)
+      if (f->dep == static_cast<int16_t>(l.deps[k])) dxOnly = dxOnly && rg::kDeps[l.deps[k]].module == rg::kdx11backend;
+  Check(dxOnly, "S7d: the lever's exact leaves are all dx11backend's");
+}
+
+void Moves() {
+  Imgs im;
+  int callers = 0;
+  const uint32_t cave = MoveAll(im.ng, Hint(rg::NG_gbbEvalAnim), rg::kSig_NG_gbbEvalAnim, &callers);
+  gbbatch::Places p;
+  const std::string w = Resolve(im, &p);
+  Check(cave && callers >= 1 && w.empty() && p.evalAnim == cave,
+        "S7d M1: the animated uniforms moved (draw's call follows): found at the new place");
+  Why(w.c_str());
+}
+
+void Refused(const char* what, const char* needle, void (*mutate)(Imgs&)) {
+  Imgs im;
+  mutate(im);
+  const std::string w = Resolve(im);
+  Check(!w.empty() && w.find(needle) != std::string::npos, what);
+  Why(w.c_str());
+}
+
+void Mutations() {
+  Refused("S7d M2: a hashed byte of the animated uniforms changed: refused, the line names it", "ng.draw.evalAnimated",
+          [](Imgs& im) { im.ng.p[Hint(rg::NG_gbbEvalAnim) + Unmasked(rg::kSig_NG_gbbEvalAnim, 0x20)] ^= 0x01; });
+  Refused("S7d M2: a hashed byte of the texture loop changed: refused", "ng.draw.textureLoop",
+          [](Imgs& im) { im.ng.p[Hint(rg::NG_gbbTexLoop) + Unmasked(rg::kSig_NG_gbbTexLoop, 0x30)] ^= 0x01; });
+  Refused("S7d M2: SetResource's store changed: refused, the line names it",
+          "dx.fx.shaderResourceVariable.setResource", [](Imgs& im) { im.dx.p[0x61ca0 + 1] ^= 0x01; });
+  Refused("S7d M2: DX11Shader vt[27]'s +0x2120 flag test changed: refused", "dx.shader.structuredBufferSlot",
+          [](Imgs& im) { im.dx.p[0x1fe7a + 4] ^= 0x01; });
+  Refused("S7d M2: AnimatedProperty<Vec3f> vt[9] changed: refused", "md.prop2.evaluate",
+          [](Imgs& im) { im.md.p[0xa880 + 7] ^= 0x08; });
+  Refused("S7d M2: a ModelDesc keyframe leaf changed: refused", "md.prop0.keyframes",
+          [](Imgs& im) { im.md.p[0xcd40 + Unmasked(rg::kSig_MD_prop0Keys, 0x10)] ^= 0x01; });
+  Refused("S7d M2: the Vec4f keyframe evaluator (hashed) changed: refused", "md.prop3.keyframes",
+          [](Imgs& im) { im.md.p[0xcf00 + Unmasked(rg::kSig_MD_prop3Keys, 0x40)] ^= 0x01; });
+  Refused("S7d M2: a property class's RTTI gone: refused", "md.prop4.vtable", [](Imgs& im) {
+    // The class name inside its type descriptor (".?AVArgumentProperty@model@@").
+    const char kName[] = ".?AVArgumentProperty@model@@";
+    const auto* nt = im.md.Nt();
+    for (uint32_t o = 0x1000; o + sizeof(kName) < nt->OptionalHeader.SizeOfImage; ++o)
+      if (memcmp(im.md.p + o, kName, sizeof(kName)) == 0) im.md.p[o + 4] = 'X';
+  });
+  {
+    Imgs im;
+    resolve::Engine clean(rg::kManifest);
+    clean.ResolveModule(rg::kdx11backend, im.dx.p, false);
+    const int n = rw1btest::SetField(im.dx, clean, rg::DX_rendererFlags, 0xd8);
+    const std::string w = Resolve(im);
+    Check(n == 1 && w.find("+0xd4 / +0x2120 fields moved") != std::string::npos,
+          "S7d M3: drawIndirect's +0xd4 read shifted: learnt, refused");
+    Why(w.c_str());
+  }
+  {
+    Imgs im;
+    int32_t d = 0;
+    memcpy(&d, im.dx.p + 0x1fe70 + 3, 4);
+    d += 8;  // the next import slot
+    memcpy(im.dx.p + 0x1fe70 + 3, &d, 4);
+    const std::string w = Resolve(im);
+    Check(w.find("does not read renderer.dll's pRenderApi") != std::string::npos,
+          "S7d M3: DX11Shader vt[27] reads another import: refused");
+    Why(w.c_str());
+  }
+}
+
+void Ledger() {
+  bool readOnly = true;
+  for (uint16_t i = rg::NG_gbbSbCall; i <= rg::MD_prop4Eval; ++i) readOnly = readOnly && !(rg::kDeps[i].flags & resolve::kWrite);
+  Imgs im;
+  resolve::ledger::Reset();
+  resolve::ledger::g_on = true;
+  const bool outside = !resolve::ledger::Check(im.dx.p + 0x61ca0, 8);  // SetResource: no grant
+  const uint64_t violations = resolve::ledger::g_violations.load();
+  resolve::ledger::g_on = false;
+  resolve::ledger::Reset();
+  Check(readOnly && outside && violations == 1,
+        "S7d W: the S7d dependencies carry no write flag; a write to SetResource is a ledger violation");
+}
+
+// The payload path on the loader-mapped modules (relocated pointers): the payload's engine resolves the lever. (The
+// whole gbbatch::VerifyBuild also compares slots other suites of the full run hook in the shared NGModel; it runs in
+// gb_batch_test.h's BuildChecks before those.)
+void Payload() {
+  HMODULE ng = dcsinstall::LoadBinary(L"NGModel.dll");
+  HMODULE dx = dcsinstall::LoadBinary(L"dx11backend.dll");
+  HMODULE md = dcsinstall::LoadBinary(L"ModelDesc.dll");
+  if (ng && dx && md) {
+    auto* n = reinterpret_cast<uint8_t*>(ng);
+    auto* d = reinterpret_cast<uint8_t*>(dx);
+    auto* m = reinterpret_cast<uint8_t*>(md);
+    gbbatch::Places p;
+    const char* w;
+    {
+      std::lock_guard<std::mutex> lock(resolve::payload::Mu());
+      w = gbbatch::ResolveIn(resolve::payload::Get(), n, d, m, &p);
+    }
+    const std::string ws = w ? w : "";
+    const void* vt[gbbatch::kPropClasses];
+    gbbatch::PropVtbls(m, vt);
+    Check(!w && Analysed(p) && vt[0] == m + 0x44138 && vt[4] == m + 0x440d0,
+          "S7d: on the loader-mapped NGModel / dx11backend / ModelDesc the payload's engine readies GBufferBatch, the "
+          "places SetupEnv takes are the analysed ones; the counters' property vtables by RTTI");
+    Why(ws.c_str());
+  } else {
+    Check(false, "S7d: NGModel, dx11backend and ModelDesc loaded (payload)");
+  }
+  for (HMODULE h : {ng, dx, md})
+    if (h) FreeLibrary(h);
+}
+
+void Run() {
+  const bool saved = resolve::cache::g_disabled;
+  resolve::cache::g_disabled = true;  // never the user's folder from a test
+  if (!dcsinstall::Found()) {
+    dcsinstall::Skip("update-robust S7d (g-buffer batching build check)");
+  } else {
+    Identity();
+    Moves();
+    Mutations();
+    Ledger();
+    Payload();
+  }
+  resolve::cache::g_disabled = saved;
+}
+
+}  // namespace rs7dtest
+
 namespace rs7test {
 inline void Run() {
   rs7atest::Run();
   rs7btest::Run();
   rs7ctest::Run();
+  rs7dtest::Run();
 }
 }  // namespace rs7test
