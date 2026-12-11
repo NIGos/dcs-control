@@ -44,6 +44,7 @@
 #include "perception_shm.h"
 #include "dcsvr_drs_preset_filter.h"
 #include "dcsvr_pupil_fov.h"
+#include "gaze_ring.hpp"
 #include "head_pose_publisher.hpp"
 #include "pupil_math.hpp"
 #include "predictive_depth.hpp"
@@ -899,13 +900,12 @@ void restore() {
 // A small thread queries getEyeTrackingInfo at PredictPollHz (500 by default) while the predictive transition is
 // wanted and the runtime's session is known, under the same shared lock as the per-frame query (destroyHmd takes it
 // exclusively and forgets the handle first, so PVR is never called with a destroyed handle). Each new sample time goes
-// into a lock-free single-producer ring that xrLocateViews drains; while it runs it is the only caller of PVR (the
-// per-frame query reads its latest answer instead). Stopped when no longer wanted and at xrDestroyInstance (joined).
-struct RawSample { double time{}; float tan[2][2]{}; bool valid{}; };
-constexpr std::uint64_t kRing = 1024;
-RawSample ring[kRing];
-std::atomic<std::uint64_t> ring_head{};
-std::uint64_t ring_tail{};                 // the reader's, under sample_mutex
+// into a lock-free single-producer ring that xrLocateViews drains (gaze_ring.hpp: a sequence counter per slot, so a
+// reader that fell a whole ring behind drops what the writer reuses instead of reading it while it is written); while it
+// runs it is the only caller of PVR (the per-frame query reads its latest answer instead). Stopped when no longer
+// wanted and at xrDestroyInstance (joined).
+using RawSample = gaze_ring::Sample;
+gaze_ring::Ring<1024> ring;                // read under sample_mutex; written by the sampler only
 SRWLOCK latest_lock = SRWLOCK_INIT;
 pvr::EyeTrackingInfo latest{};
 bool latest_queried{};
@@ -935,11 +935,10 @@ DWORD WINAPI poll_main(LPVOID) {
         if (queried) {
             const bool valid = std::isfinite(info.TimeInSeconds) && info.TimeInSeconds > 0 && pvr::eye_usable(info, 0) && pvr::eye_usable(info, 1);
             if ((valid && info.TimeInSeconds != last_time) || (!valid && last_valid)) {
-                const std::uint64_t h = ring_head.load(std::memory_order_relaxed);
-                RawSample& r = ring[h % kRing];
+                RawSample r;
                 r.valid = valid; r.time = valid ? info.TimeInSeconds : 0.0;
                 for (int e = 0; e < 2; ++e) { r.tan[e][0] = info.GazeTan[e].x; r.tan[e][1] = info.GazeTan[e].y; }
-                ring_head.store(h + 1, std::memory_order_release);
+                ring.push(r);
                 if (valid) last_time = info.TimeInSeconds;
             }
             last_valid = valid;
@@ -995,7 +994,7 @@ void poll_ensure(bool want, unsigned hz) {
     if (!ready.load() || !(frame_hmd.load() || tracking_hmd.load())) return;
     {
         std::lock_guard sample_lock(sample_mutex);
-        ring_tail = ring_head.load(std::memory_order_acquire);
+        ring.skip_to_head();
     }
     // The previous sampler (if any) has ended: joined by poll_stop_locked, or seen ended above. Its last answer is from
     // before the stop; without this the first sample() after the restart would return that old gaze as this frame's.
@@ -1009,21 +1008,11 @@ void poll_ensure(bool want, unsigned hz) {
     log("predict: gaze sampler started at %u Hz\n", hz);
 }
 
-// The samples since the last call, oldest first (a reader that fell more than the ring behind loses the oldest).
+// The samples since the last call, oldest first (a reader that fell more than the ring behind loses the oldest; none
+// is ever half-written, gaze_ring.hpp).
 void drain(std::vector<RawSample>& out) {
-    out.clear();
     std::lock_guard lock(sample_mutex);
-    const std::uint64_t head = ring_head.load(std::memory_order_acquire);
-    if (head - ring_tail > kRing) ring_tail = head - kRing;
-    for (std::uint64_t i = ring_tail; i < head; ++i) out.push_back(ring[i % kRing]);
-    // Entries the writer may have overwritten while they were copied are dropped, including the slot it may be writing
-    // now (it writes entry `after` before publishing after + 1, and that slot aliases entry after - kRing).
-    const std::uint64_t after = ring_head.load(std::memory_order_acquire);
-    if (after + 1 - ring_tail > kRing) {
-        const std::uint64_t lost = std::min<std::uint64_t>(out.size(), after + 1 - ring_tail - kRing);
-        out.erase(out.begin(), out.begin() + static_cast<std::ptrdiff_t>(lost));
-    }
-    ring_tail = head;
+    ring.drain(out);
 }
 
 // The tracker's clock now (seconds; 0 without the client).
