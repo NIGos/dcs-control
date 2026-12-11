@@ -29,8 +29,14 @@
 namespace rawmt {
 
 constexpr const char* kExport = "?GetModelTimeRaw@wTime@@SANXZ";
-// DAT_1802e1738 - 0x180000000, per fstart::kVisBuilds column (0 = not analysed: the export is used).
-constexpr uint32_t kStoredRva[fstart::kVisBuildCount] = {0, 0, 0x2e1738};
+// DAT_1802e1738 - 0x180000000, per column of the former fstart::kVisBuilds PE-stamp table (2.9.30, 2.9.31, 2.9.32;
+// 0 = not analysed: the export is used).
+// r12 merge fix (perf/w18-srv-tail-trim, 2026-12-11): vis_xr.h replaced that table by content resolution, so no
+// Visualizer build is identified by its stamp any more and VisBuildOf answers -1: the export is the source on every
+// build (2.9.33's new stamps would have given -1 anyway). The stored-sample path stays for a content-found RVA later.
+constexpr int kVisBuildCount = 3;
+constexpr uint32_t kStoredRva[kVisBuildCount] = {0, 0, 0x2e1738};
+inline int VisBuildOf(const uint8_t*) { return -1; }
 // The stored sample and the export's value, read together, are the same clock: at most this far apart (the sample is
 // the frame's, the call is later; a frame is tens of milliseconds, a pause none).
 constexpr double kAgreeSeconds = 2.0;
@@ -58,7 +64,7 @@ inline Resolved Choose(int build, const double* stored, bool storedReadable, dou
                        double exportNow, const char** why) {
   Resolved r;
   const char* w = "";
-  const bool storedKnown = build >= 0 && build < fstart::kVisBuildCount && kStoredRva[build] != 0 && stored != nullptr;
+  const bool storedKnown = build >= 0 && build < kVisBuildCount && kStoredRva[build] != 0 && stored != nullptr;
   if (storedKnown && storedReadable && Usable(storedNow) && (!haveExportNow || Agree(storedNow, exportNow))) {
     r.source = Source::visualizer;
     r.stored = stored;
@@ -119,7 +125,7 @@ inline bool CallOnce(RawFn fn, double& out) {
 // At the contract's start (worker thread): finds the pieces in the loaded modules and chooses. `why` as Choose's.
 inline Resolved Resolve(HMODULE visualizer, HMODULE world, const char** why) {
   uint8_t* vis = reinterpret_cast<uint8_t*>(visualizer);
-  const int build = vis ? fstart::VisBuildOf(vis) : -1;
+  const int build = vis ? VisBuildOf(vis) : -1;
   const double* stored = build >= 0 && kStoredRva[build] ? reinterpret_cast<const double*>(vis + kStoredRva[build]) : nullptr;
   RawFn fn = world ? reinterpret_cast<RawFn>(GetProcAddress(world, kExport)) : nullptr;
   double storedNow = 0, exportNow = 0;
