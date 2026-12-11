@@ -18,6 +18,8 @@
 // it does not plan keep the level). Net: 0 ready(at) - the layer before 0219 (its blocked log held none of a free
 // frame's xrEndFrame, flight 2026-12-10); 1 ready(at, Held) from a LayerTime of the replayed calls (0219).
 //
+// DCS Control (0223): `min_frames`, the planner's Config::min_frames (1: the header's default; the layer sets 2 from
+// 0223).
 // DCS Control (0222): `orphan` waits noted before frame 0 (frames DCS waited for and never ended), `own_wait` each
 // ready frame's own wait named to the planner (Planner::own_wait, the 0222 header). Open loop: lines
 // "call wcall wret bentry bexit eentry eexit" (ns, a flight's own calls, test_callreplay_own_wait.py) instead of the
@@ -75,7 +77,7 @@ int main() {
         {"stall", 250'000'000}, {"hold_cap", 2}, {"end_cost", 0}, {"min_span", 0}, {"settle", 0},
         {"stall_ratio", 0}, {"from_level", 0}, {"lead_up", 0}, {"lead_down", 0}, {"pull_after", 0},
         {"pull_margin", 1'000'000}, {"trim_up", 0}, {"trim_back", 0}, {"trim_quiet", 2'000'000'000}, {"trim_floor", 0},
-        {"orphan", 0}, {"own_wait", 0}, {"queued", -1}};
+        {"orphan", 0}, {"own_wait", 0}, {"queued", -1}, {"min_frames", 1}};
     std::vector<Frame> frames;
     std::vector<Call> calls;
     bool pending_reset = false;
@@ -120,6 +122,9 @@ int main() {
     config.window = cfg["window"];
     config.fallback_late = static_cast<std::uint32_t>(cfg["fallback_late"]);
     config.stall = cfg["stall"];
+    // DCS Control (0223): the fewest periods a planned frame takes (the layer sets 2 from 0223: no 1X frame inside
+    // a 2X/3X stream; 1 before, the header's default).
+    config.min_frames = static_cast<std::uint32_t>(cfg["min_frames"]);
 #ifdef XRFG_FREE_CADENCE_0219
     config.net_layer_time = cfg["net"] != 0;
     config.end_cost = cfg["end_cost"];
