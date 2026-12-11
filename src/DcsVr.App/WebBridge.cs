@@ -459,6 +459,9 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
                 throw new InvalidDataException("The setup is not " + name + ". Nothing changed.");
             // Cancel is honoured up to here (a click while the kept setup was verified, or just after the download);
             // from here DCS's files and the settings change, and the button no longer says Cancel.
+            // The offline verification's kept setup is verified in a few milliseconds: it holds here briefly so its
+            // Cancel-right-after-Go-back check lands before this point on any machine (a fast one reached it first, 2026-12-11).
+            if (offline) try { await Task.Delay(TimeSpan.FromMilliseconds(500), cancel.Token); } catch (OperationCanceledException) { }
             lock (_updateLock)
             {
                 if (cancel.IsCancellationRequested) throw new InvalidOperationException("Going back was cancelled. Nothing changed.");

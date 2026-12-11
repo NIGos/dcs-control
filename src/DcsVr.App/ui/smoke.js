@@ -831,6 +831,8 @@ window.runWebSmoke = async function() {
     { await ui.request('dcsStatus',{simulate:true}); const inFlight = await ui.request('boostPlan',ui.draft()); await ui.request('dcsStatus',{simulate:false});
       ui.renderBoostPlan(inFlight); const note = $('boostPlanHeld')?.textContent || '';
       const afterFlight = await ui.request('boostPlan',ui.draft()); ui.renderBoostPlan(afterFlight);
+      // The 4 s DCS poll may have run while DCS "ran": read the status again so the checks below see no DCS.
+      { const r = await ui.request('dcsStatus'); ui.state.dcsRunning = r.dcsRunning; ui.state.dcsStuck = r.dcsStuck || null; ui.refreshWorkflow(); }
       check('While DCS runs, What happens at launch shows the figures from before it started, and says so',inFlight.dcsRunning && !!inFlight.readAt && Array.isArray(inFlight.plan.processes)
         && note.startsWith('DCS is running, so these figures are from before it started') && !afterFlight.dcsRunning && !afterFlight.readAt && !$('boostPlanHeld')); }
     $('featureCheck-boost').click(); check('Unchecking a feature renames the profile',!ui.profile.cpuBoost && ui.profile.name === 'Pimax · Quad Views + DLSS 5 + Frame generation');
@@ -843,7 +845,8 @@ window.runWebSmoke = async function() {
       edit('fpsLimit','Custom'); edit('renderedFpsCap',47.5); edit('disableDcsVSync',true);
       check(route+' custom quality retained',ui.profile.quadSharpening === .456789123456 && ui.profile.flowPreset === 'Slow');
       check(route+' the focus area says it comes from Pimax Play\'s settings',ui.profile.foveaSource === 'PimaxPlay' && $('featureSummary-quad').textContent.includes('from Pimax Play') && $('input-foveaSource').querySelector('[value=PimaxPlay]').textContent === 'From Pimax Play (recommended)');
-      check(route+' before the first launch the status says changes apply at launch',$('statusTitle').textContent === 'Changes apply at launch' && !$('launch').disabled && !$('apply').disabled && $('openRecovery').hidden && $('dashStatus').querySelector('.dash-main b').textContent === 'Not applied yet');
+      { const ok = $('statusTitle').textContent === 'Changes apply at launch' && !$('launch').disabled && !$('apply').disabled && $('openRecovery').hidden && $('dashStatus').querySelector('.dash-main b').textContent === 'Not applied yet';
+        check(route+' before the first launch the status says changes apply at launch'+(ok ? '' : ' ['+[$('statusTitle').textContent, $('status').textContent, $('launch').disabled, $('apply').disabled, $('openRecovery').hidden, $('dashStatus').querySelector('.dash-main b')?.textContent].join(' | ')+']'),ok); }
       await ui.run('preview'); check(route+' Review files lists every file read-only, with nothing to approve',ui.plan.files.length > 5 && !('token' in ui.plan) && !$('page-diagnostics').hidden && $('plannedFiles').children.length === ui.plan.files.length && !ui.state.launchReady && ui.state.originals.count === 0 && ui.state.status.includes('Launch DCS backs up the originals'));
       check(route+' Quad Views without DLSS 5 deploys no Cheeky file',!ui.plan.files.some(f => /CheekyFoveatedDLSS/i.test(f.path)));
       check(route+' review reads Pimax Play and reports it in Pimax Play units',ui.state.status.includes(ui.state.pimax.summary) && ui.state.pimax.summary.startsWith('Pimax Play · '+window.offlineFixture.pimaxMode+': Center Resolution 113%, Peripheral Resolution 20%') && ui.state.report.includes('Focus area from Pimax Play') && ui.plan.foveaStamp === ui.state.pimax.stamp);
