@@ -265,7 +265,7 @@ part; the DSP is `native/binaural`. Written only while 3D audio is on; every key
 
 ## OFXR frame generation (ofxr_bridge.ini)
 
-Fork `patches/ofxr-djules75` (0001-0223) on upstream OFXR. Section `[ofxr]` unless shown. The layer finds no DCS code:
+Fork `patches/ofxr-djules75` (0001-0224) on upstream OFXR. Section `[ofxr]` unless shown. The layer finds no DCS code:
 everything is OpenXR and D3D11/D3D12; DCS-specific data comes from the engine module's exports (cockpit mask, depth,
 motion, symbology, frame contract). See [OFXR_LIMITS.md](OFXR_LIMITS.md) section 6 for keys never written.
 
@@ -336,6 +336,7 @@ motion, symbology, frame contract). See [OFXR_LIMITS.md](OFXR_LIMITS.md) section
 | Join probe | [diagnostics] join_probe | 0 | Records 913/914/916 (0150). | independent | yes | - | diagnostic |
 | Copy GPU timers | [diagnostics] copy_timers | 0 | GPU timestamps around every OFXR copy (0156, 0214). | independent | yes | [0.221 ms normal, 0.077 foveated](MEASUREMENTS.md#copy-gpu-timers) | diagnostic |
 | VRAM registry | [diagnostics] vram_registry, vram_registry_interval_s | 0, 10 | Every runtime swapchain's bytes by category (0180, 0213). | independent | yes | - | diagnostic |
+| Pose drift (GitHub #64) | [diagnostics] pose_drift | 0 | Angle between each image's submitted pose and the runtime's predicted pose at its display time, by place in the pair (real, synthetic 1, 2, repeat), with head speed, per 10 s; parser `tools\rig\pose_drift.py` (0224); never flown ([Q42](MEASUREMENTS.md#q42)). | independent | yes | - | diagnostic |
 | Submission trace | [ofxr] dev_submission_trace; file `ofxr_submission_trace.flag` | 0 | One line per runtime xrEndFrame in a ring file (0093, 0216). | independent | yes | - | diagnostic |
 | FG diagnosis dump | env `XRFG_DEV_FG_DIAG`, `XRFG_DEV_FG_DIAG_DIR` | off | Dumps the composition's per-pixel decisions (0129). | independent | yes | - | diagnostic |
 | Upstream keys | [ofxr] vulkan_bridge, control_event, frame_generation | upstream | Upstream's own. | independent | yes | - | shipped (upstream) |
