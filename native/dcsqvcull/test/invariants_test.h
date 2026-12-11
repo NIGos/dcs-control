@@ -83,6 +83,9 @@ const NotParts kNotParts[] = {
     {"f7 d3d11 submission thread (d3d11_submit_wire.h): its own latched kill path (the engine kill switch, the key at 0, "
      "a foreign table or dispatch entry, payload stop) in the submit worker's tick; prototype, off by default",
      "submitThread submitThreadLogSec submitThreadPause mtLockBench"},
+    {"b.1 context-lock probe (ctx_lock_wire.h): measure only, read at start, off by default; the engine kill switch "
+     "and payload stop put d3d11's import slots back in its own worker tick (off for the session)",
+     "ctxLockWait"},
     {"R2 prefilter size cache (vb_spread.h): the prefilter's own table, exact (one-way); off by default",
      "billboardPrefilterCache"},
     {"extended IPD dormancy (cockpit_ipd.h LearnFrameH0): the learner's sampling rate only; off by default",

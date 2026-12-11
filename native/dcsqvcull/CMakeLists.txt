@@ -184,6 +184,16 @@ target_compile_definitions(D3d11SubmitTests PRIVATE ${DCSQV_DEFS})
 add_test(NAME D3d11SubmitTests COMMAND D3d11SubmitTests WORKING_DIRECTORY ${DCSQV_TEST_DIR})
 set_tests_properties(D3d11SubmitTests PROPERTIES PASS_REGULAR_EXPRESSION "PASS d3d11 submit" TIMEOUT 600)
 
+# b.1 context lock (src/ctx_lock_wait.h [D3D] CtxLockWait, src/biased_lock.h): the in-frame probe finds d3d11's lock,
+# elects the render thread, counts and times its acquisitions and gives waits to the holder; the biased lock's exclusion
+# and byte-identical scenes against d3d11's protection (WARP and hardware). "CtxLockTests --bench" is the PLAN 3.4 gate
+# (direct protected / unprotected / biased with another thread at 90-270 Hz): a CPU timing bench, not run by ctest.
+add_executable(CtxLockTests test/ctx_lock_test.cpp)
+target_compile_options(CtxLockTests PRIVATE ${DCSQV_OPTS})
+target_compile_definitions(CtxLockTests PRIVATE ${DCSQV_DEFS})
+add_test(NAME CtxLockTests COMMAND CtxLockTests WORKING_DIRECTORY ${DCSQV_TEST_DIR})
+set_tests_properties(CtxLockTests PROPERTIES PASS_REGULAR_EXPRESSION "PASS ctx lock" TIMEOUT 300)
+
 # Signature scanner and relocation of the hook sites after a DCS patch ([General] SigScan), checked offline.
 add_executable(DcsQvCullSigscanTests test/sigscan_test_main.cpp)
 target_compile_options(DcsQvCullSigscanTests PRIVATE /W4 /O2 /EHsc)

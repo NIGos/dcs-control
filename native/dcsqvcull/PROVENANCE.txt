@@ -114,3 +114,13 @@ Same rule: do not re-vendor over these (use -Only for other files).
   (build_wm: levers WaterMerge and LogicWait), src/resolve/manifest_gen.h (regenerated), src/water_merge.h
   (wmerge::ResolveIn, lwait::ResolveIn, Install through the write grant + ledger + TargetAllowed),
   test/robust_wm_test.h (new), test/water_merge_test.h (Guard), test/test_main.cpp.
+
+
+Edited here on 2026-12-11 (branch perf/ctx-lock-measure, from r12/integ 0dcbe0ee; WIP for the next release)
+------------------------------------------------------------------------------------------------------------
+Same rule: do not re-vendor over these (use -Only for other files).
+- b.1 step 1 ([D3D] CtxLockWait, default 0, measure only): src/ctx_lock_wait.h (new), src/ctx_lock_wire.h (new),
+  main/config.inc, config_load.inc, features.inc, worker.inc, exports.inc; test/ctx_lock_test.cpp (new),
+  invariants_test.h; tools/ctxlock_readout.py, tools/test_ctxlock_readout.py (new); CMakeLists.txt (CtxLockTests);
+  scripts/module-only-keys.txt.
+- b.1 step 2 (design and bench only, not wired): src/biased_lock.h (new).

@@ -129,6 +129,7 @@ in-flight kill switch.
 | FX apply skip | [D3D] FxApplySkip, FxApplySkipVerify, FxApplySkipVerifyEvery, FxApplySkipLogSec; [Suite] BenchFxApplySkip, FxApplyCount | 0 | Lean FX Apply on identical repeats. | manifest (SPassBlock vt[13], ApplyPassBlock and callees, split-filter and SRV sites, drawIndirect) | yes | [NO-GO 2026-11-11 (2.9.31): check 1.1-1.3 ms](MEASUREMENTS.md#fx-apply-skip-a3-overnight) | dev-only |
 | D3D filter and meter | [D3D] Filter, Meter; [Suite] BenchFilter | 0 | The old redundant-state filter and its counter. | d3d11 | yes | [peer: rejected (2.9.30): -3..-5 %](MEASUREMENTS.md#early-d3d11-redundant-state-filter-peer) | dev-only |
 | Submit thread | [D3D] SubmitThread, SubmitThreadLogSec, SubmitThreadPause, MtLockBench | 0 | D3D11 submission on its own thread (prototype); MtLockBench times the context lock. | manifest (Visualizer OpenXR deps) + d3d11 | yes | [NO-GO at FG off 2026-12-09 (2.9.32): FI +0.44 ms; mtlock NO CHANGE 2026-12-10 (2.9.33)](MEASUREMENTS.md#submit-thread-l2-fg-off) | dev-only |
+| Context-lock wait probe (b.1 step 1) | [D3D] CtxLockWait | 0 | Measures, inside the frame, how long the render thread waits on d3d11's context lock and who held it (our layers or DCS), plus the lock's own cost per call; read-out `native/dcsqvcull/tools/ctxlock_readout.py`. | d3d11 (d3d11.dll lock imports; lock found by ID3D11Multithread::Enter) | yes | [never flown](MEASUREMENTS.md#biased-context-lock-b-1) | diagnostic |
 
 ### Threads, timing and OS
 

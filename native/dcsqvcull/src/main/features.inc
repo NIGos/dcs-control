@@ -90,3 +90,5 @@ static const bool g_resolveWired = (resolve::ledger::g_hookSlot = &HookSlot, res
 #include "raw_model_time.h"  // frame contract revision 2: DCS's raw model time ([Contract] RawModelTime, Visualizer's stored sample or World.dll's export)
 #include "contract_frame.h"  // frame contract ([Contract] Enable, passive): views, passes, content time, HUD range, events
 #include "d3d11_submit_wire.h"  // f7 [D3D] SubmitThread (default 0, prototype): d3d11 submission thread wiring
+#include "ctx_lock_wait.h"  // b.1 step 1 [D3D] CtxLockWait (default 0, measure only): d3d11 context-lock waits in the frame
+#include "ctx_lock_wire.h"  // its worker side

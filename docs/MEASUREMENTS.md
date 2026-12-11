@@ -302,7 +302,7 @@ pre-registration is listed here so a later change is visible. Rules are never lo
 
 | Idea | Expected (estimate) | Why not measured | Evidence |
 |---|---|---|---|
-| <a id="biased-context-lock-b-1"></a>Biased context lock (b.1) | 1-3.6 ms with FG | no code; the ring-2 third-mode bench comes first | `artifacts/audit-2026-12-10/reopen/PLAN.md` §2 |
+| <a id="biased-context-lock-b-1"></a>Biased context lock (b.1) | 1-3.6 ms with FG | not flown; branch `perf/ctx-lock-measure` has the in-frame probe `[D3D] CtxLockWait` (read-out `native/dcsqvcull/tools/ctxlock_readout.py`), the bench `CtxLockTests --bench` (third mode: biased lock) and the lock (`biased_lock.h`, not wired); none built or run yet | `artifacts/audit-2026-12-10/reopen/PLAN.md` §2 |
 | <a id="gpu-time-of-1-300-4-000-empty-draws-per-frame-w2"></a>GPU time of ~1,300-4,000 empty draws per frame (W2) | 0.1-0.5 GPU | no GPU ablation run | `artifacts/final-audit-2026-12-06/U_MISSED_WINS.md` §2 |
 | <a id="chainfast-2-minor-kernels-lightsprepass-0-31-0-3"></a>ChainFast 2 minor kernels + LightsPrePass (0.31-0.35 ms compute, R5) | 0.2-0.3 GPU | never looked at alone | same R5 |
 | <a id="gbobserver-atomics-two-locked-ops-per-item-n6"></a>GbObserver atomics, two locked ops per item (N6) | 0.08-0.15 RT | proposed 12-06; not stated whether Small RT 2 included it | `artifacts/final-audit-2026-12-06/I_LEVERS.md` N6 |

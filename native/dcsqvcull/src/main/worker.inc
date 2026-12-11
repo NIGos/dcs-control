@@ -315,6 +315,8 @@ DWORD WINAPI WorkerThread(void*) {
   // context's table (the private table must be under every table hook); retried each tick while dx11backend is absent.
   const bool submitAtStart = g_cfg.submitThread != 0;  // read at start only (a live 1 -> 0 kills it for the session)
   if (submitAtStart) d3dsubw::Arm(po, g_cfg.d3dMeter);
+  // b.1 step 1 [D3D] CtxLockWait (measure only, read at start): installed by its tick once DCS's context is known
+  const bool ctxLockAtStart = g_cfg.ctxLockWait != 0 && !po;
   if (!Install()) {  // the collect hook (observer only in PerceptionOnly: HookCollect)
     if (g_stop.load()) return 0;
     if (po) {
@@ -362,6 +364,7 @@ DWORD WINAPI WorkerThread(void*) {
       d3dsubw::Tick(g_cfg.submitThread != 0, g_engineOff.load(), g_cfg.submitThreadLogSec, g_tscHz, g_cfg.submitThreadPause != 0,
                     g_cfg.mtLockBench != 0);
     }
+    if (ctxLockAtStart) ctxlockw::Tick(g_engineOff.load(), g_tscHz);  // [D3D] CtxLockWait: install retry, election, log
     // Small RT 2 (config.inc kSr2ClRelease): recorder lists still queued (a recorder turned off, its workers idle) are
     // released here at the latest; a pool worker's job end takes them first in flight. One relaxed load when empty.
     defrec::DrainRetired(defrec::kDrainTick);

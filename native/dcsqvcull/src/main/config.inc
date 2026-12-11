@@ -164,6 +164,7 @@ struct Config {
   int submitThreadLogSec = 10;           // [D3D] SubmitThreadLogSec: seconds per "d3d submit:" line (0 = none; 2..3600)
   int submitThreadPause = 0;             // [D3D] SubmitThreadPause (live, measure only; needs SubmitThread=1): 1 closes the submit window at the next xrEndFrame return (calls go straight to d3d11 through the private table), 0 opens it again; each switch logs "d3d submit: SWITCH ... qpc="
   int mtLockBench = 0;                   // [D3D] MtLockBench (live, measure only; needs SubmitThread=1 and the window closed): the render thread times d3d11 context Enter+Leave pairs at its frame boundary and the "d3d submit: mtlock probe:" line reports them
+  int ctxLockWait = 0;                   // [D3D] CtxLockWait (measure only, read at start, default 0 = nothing installed; ctx_lock_wait.h): the render thread's waits on d3d11's context lock inside the frame, by holder thread, and the lock's own cost per call; one "ctx lock:" line per 10 s
   bool smallRt2Timing = false;           // [D3D] SmallRt2Timing (measure only, live, default 0): the small RT 2 levers' rdtsc scope timers, one "small rt2:" line per SmallExactLogSec window
   int smallExactLogSec = 0;              // [D3D] SmallExactLogSec: seconds per "small exact:" window line (0 = no line, the default; else 2..3600)
   int smallExactBlock = 0;               // [D3D] SmallExactBlock: the A/B runner's block tag (a change starts a new window; measure only)
