@@ -13,6 +13,29 @@ using namespace gbbatch;
 // nullptr when DCS is not installed (dcs_install.h): the callers SKIP.
 uint8_t* LoadBin(const wchar_t* name) { return reinterpret_cast<uint8_t*>(dcsinstall::LoadBinary(name)); }
 
+// The animated uniforms (NG_gbbEvalAnim) and the five ModelDesc property vtables where the resolver finds them in
+// these images (update-robust S7d: they were fixed 2.9.31 RVAs).
+struct AnimAt {
+  EvalAnimFn eval = nullptr;
+  const void* vt[kPropClasses] = {};
+  bool ok() const {
+    for (const void* v : vt)
+      if (!v) return false;
+    return eval != nullptr;
+  }
+};
+AnimAt FindAnim(uint8_t* ng, uint8_t* md) {
+  AnimAt a;
+  if (!ng || !md) return a;
+  PropVtbls(md, a.vt);
+  std::lock_guard<std::mutex> lock(resolve::payload::Mu());
+  resolve::Engine& e = resolve::payload::Get();
+  e.ResolveModule(resolve::gen::kNGModel, ng);
+  const resolve::Outcome& o = e.Dep(resolve::gen::NG_gbbEvalAnim);
+  if (o.state == resolve::State::Verified) a.eval = reinterpret_cast<EvalAnimFn>(ng + o.rva);
+  return a;
+}
+
 // Called from main() before the shadow-tex test patches NGModel's image.
 void BuildChecks() {
   uint8_t* gc = LoadBin(L"GraphicsCore.dll");
@@ -27,7 +50,7 @@ void BuildChecks() {
   const char* b = gbbatch::VerifyBuild(ng, dx, md);
   Check(!a && !b,
         "gbuffer batch: build checks pass (G-buffer pass vtable, thunk, item vector and loop; slot 4, 0x15e20, 0xeb60, "
-        "0xcf80, submit; slot 26/getSRV; vt[27]; SetResource; renderer getters; ModelDesc property classes)");
+        "0xcf80, submit; slot 26/getSRV; vt[27]; SetResource; ModelDesc property classes; by content)");
   if (a) printf("     %s\n", a);
   if (b) printf("     %s\n", b);
 }
@@ -236,14 +259,14 @@ struct AnimFake {
   alignas(16) uint8_t vec[3 * 16] = {};
   float keys[4] = {0.0f, 10.0f, 1.0f, 20.0f};  // (t, v) pairs
   float args[4] = {};
-  void Init(uint8_t* md) {
+  void Init(const void* const* vt) {
     // 0: ArgumentProperty -> mat+0x100 = args[2]; 1: AnimatedProperty<float>
     // (2 keys) -> mat+0x104 = lerp(args[0]); 2: AnimatedProperty<float>
     // without keys -> mat+0x108 left as it was.
-    *reinterpret_cast<void**>(props[0]) = md + kProps[4].vtbl;
+    *reinterpret_cast<void**>(props[0]) = const_cast<void*>(vt[4]);
     *reinterpret_cast<uint32_t*>(props[0] + 0x18) = 2;
     for (int i = 1; i < 3; ++i) {
-      *reinterpret_cast<void**>(props[i]) = md + kProps[0].vtbl;
+      *reinterpret_cast<void**>(props[i]) = const_cast<void*>(vt[0]);
       *reinterpret_cast<uint32_t*>(props[i] + 0x18) = i == 1 ? 0 : 1;
       *reinterpret_cast<float**>(props[i] + 0x28) = keys;
       *reinterpret_cast<uint32_t*>(props[i] + 0x30) = i == 1 ? 2 : 0;
@@ -264,20 +287,21 @@ struct AnimFake {
 void Animated() {
   uint8_t* ng = LoadBin(L"NGModel.dll");
   uint8_t* md = LoadBin(L"ModelDesc.dll");
-  if (!ng || !md || !shadowtex::CodeIs(ng, 0xeb60, 0xebb3, 0x913bcabc38ea3e7cull)) {
+  const AnimAt at = FindAnim(ng, md);
+  if (!at.ok()) {
     QvSkip("gbuffer batch: NGModel / ModelDesc not available\n");
     return;
   }
   AnimEnv env;
   for (int c = 0; c < kPropClasses; ++c) {
-    env.vtbl[c] = md + kProps[c].vtbl;
+    env.vtbl[c] = at.vt[c];
     env.bytes[c] = kProps[c].bytes;
   }
-  auto eval = reinterpret_cast<EvalAnimFn>(ng + kEvalAnim);
+  auto eval = at.eval;
   auto* a = new AnimFake;
   auto* b = new AnimFake;
-  a->Init(md);
-  b->Init(md);
+  a->Init(at.vt);
+  b->Init(at.vt);
   const float va[3] = {0.25f, 7.0f, 3.5f};
   memcpy(a->args, va, sizeof(va));
   memcpy(b->args, va, sizeof(va));
@@ -358,6 +382,9 @@ struct World {
   alignas(16) uint8_t pages[0x20 + 4 * 0x30] = {};
   alignas(16) uint8_t bufs[4][0x40] = {};
   alignas(16) uint8_t api[0x3000] = {};
+  uint8_t* globalsSlot = globals;  // model::globals and pRenderApi (gbbatch::g_globals / g_renderApi point here)
+  uint8_t* apiSlot = api;
+  const void* propVt[kPropClasses] = {};
   alignas(16) uint8_t sh[kShaders][0x100] = {};
   alignas(16) uint8_t recs[kShaders][0x50 * 4] = {};
   alignas(16) uint8_t vars[kShaders][4][0x20] = {};
@@ -380,13 +407,14 @@ struct World {
     md = modelDesc;
     g_ng = ng.data();
     g_dx = dx.data();
-    *reinterpret_cast<uint8_t**>(g_ng + kGlobals) = globals;
+    PropVtbls(md, propVt);
+    g_globals = &globalsSlot;
     *reinterpret_cast<uint8_t**>(globals + 0x80) = pages;
     for (int i = 0; i < 4; ++i) {
       *reinterpret_cast<uint8_t**>(pages + 0x20 + i * 0x30) = bufs[i];
       *reinterpret_cast<uintptr_t*>(bufs[i] + 0x30) = 0x5b00 + i;
     }
-    *reinterpret_cast<uint8_t**>(g_dx + kApiGlobal) = api;
+    g_renderApi = &apiSlot;
     g_srVtbl = g_srVt;
     g_modelMatVtbl = g_matVt;
     g_shaderVtbl = g_shVt;
@@ -395,7 +423,7 @@ struct World {
     g_texVt[23] = reinterpret_cast<void*>(&FTex23);
     g_texEnv = FakeEnv();
     for (int c = 0; c < kPropClasses; ++c) {
-      g_animEnv.vtbl[c] = md + kProps[c].vtbl;
+      g_animEnv.vtbl[c] = propVt[c];
       g_animEnv.bytes[c] = kProps[c].bytes;
     }
     for (int s = 0; s < kShaders; ++s) {
@@ -425,7 +453,7 @@ struct World {
       // One ArgumentProperty: mat+0x100 = args[0].
       *reinterpret_cast<uint8_t**>(animVec[m]) = mat[m] + 0x100;
       *reinterpret_cast<uint8_t**>(animVec[m] + 8) = props[m] + 0x200;  // the property object lives in props
-      *reinterpret_cast<void**>(props[m] + 0x200) = md + kProps[4].vtbl;
+      *reinterpret_cast<void**>(props[m] + 0x200) = const_cast<void*>(propVt[4]);
       *reinterpret_cast<uint32_t*>(props[m] + 0x218) = 0;
       *reinterpret_cast<uint8_t**>(mat[m] + 8) = animVec[m];
       *reinterpret_cast<uint8_t**>(mat[m] + 0x10) = animVec[m] + 16;
@@ -511,13 +539,16 @@ void Planner() {
   NgBuildPin pin;  // fake materials laid out for 2.9.31 (no real-install build leaks in)
   uint8_t* md = LoadBin(L"ModelDesc.dll");
   uint8_t* ng = LoadBin(L"NGModel.dll");
-  if (!md || !ng) {
+  const AnimAt at = FindAnim(ng, md);
+  if (!at.ok()) {
     QvSkip("gbuffer batch: ModelDesc / NGModel not available\n");
     return;
   }
   // Saved globals (restored at the end).
   uint8_t* const ng0 = g_ng;
   uint8_t* const dx0 = g_dx;
+  uint8_t* const* const globals0 = g_globals;
+  uint8_t* const* const api0 = g_renderApi;
   shadowinst::MapEntry* const map0 = shadowinst::g_map;
   auto* w = new World;
   w->Init(md);
@@ -614,7 +645,7 @@ void Planner() {
   w->Add(0, 1, 0, 1, 1.0f);  // M
   w->Add(0, 2, 7, 1, 1.0f);  // M, last of m0 and of s0's variables
   w->Plan();
-  g_evalAnim = reinterpret_cast<EvalAnimFn>(ng + kEvalAnim);
+  g_evalAnim = at.eval;
   memset(w->mat[0] + 0x90, 0xcd, 0x130);  // the leader's leftovers
   for (auto& vd : w->varData)
     for (void*& p : vd) p = reinterpret_cast<void*>(0xdead);
@@ -687,6 +718,8 @@ void Planner() {
   shadowinst::g_map = map0;
   g_ng = ng0;
   g_dx = dx0;
+  g_globals = globals0;
+  g_renderApi = api0;
   ResetCounters();
   delete w;
 }

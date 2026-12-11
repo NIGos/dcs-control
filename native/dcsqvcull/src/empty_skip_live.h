@@ -26,7 +26,7 @@
 //     b10 / b11); the data generation (every observed write of t3 / t4 / t7 / t8 / sub-objects, every mirror or block
 //     change the worker finds, a mission reset, a new instance buffer) must be the proof's. An aux producer dispatched in
 //     the chain disarms it (OnAux; REVIEW-2 V4: aux records are outside the proof).
-//   - render thread, InstanceManager2 vt[30] hasInstances(v, sub) [V edterrainGraphics41 0xa1f30, vtable 0x14f4f8]:
+//   - render thread, InstanceManager2 vt[30] hasInstances(v, sub) [V edterrainGraphics41; found by content, S7c]:
 //     DCS's answer AND the proof's. The bucket of (manager, args offset) is learnt from the captured chains: the drawn
 //     sub's key (the last "yes" before the draw) and its args entry word 7; a key is used after kLearnMin agreeing
 //     captures, never after a disagreement.
@@ -148,11 +148,13 @@ inline void ForgetMap() {
 }
 
 // ---- the hook ----------------------------------------------------------------------------------------------------
-// InstanceManager2 (edterrainGraphics41): vtable RVA, hasInstances (slot 30) and its byte image with the two field
-// offsets it reads (0xe0: the (v, sub) table, 16-byte entries, +0 bit index; 0x210: the view's type set); the args
-// offset getter (slot 33) reads entry +0xc. Any other build: not installed (logged).
-constexpr uint32_t kVtableRva = 0x14f4f8, kHasRva = 0xa1f30, kArgsOffRva = 0xa0980;
-constexpr int kHasSlot = 30, kArgsOffSlot = 33;
+// InstanceManager2 (edterrainGraphics41): hasInstances (slot 30) and its byte image with the two field offsets it reads
+// (0xe0: the (v, sub) table, 16-byte entries, +0 bit index; 0x210: the view's type set); the args offset getter (slot
+// 33) reads entry +0xc. Update-robust S7c: the vtable by its RTTI name, both slots' targets (pdata-less leaves) by their
+// exact bytes (resolve/manifest_gen.h kLeverEmptySkip, gen::kLeaves), any build; slot 30 written only through the
+// resolver's grant. hasInstances is a leaf (no call): it cannot reach the zone check; kWrite all the same (forbid.h).
+// Any refusal: not installed (logged).
+constexpr int kHasSlot = 30, kArgsOffSlot = 33;  // the manifest's ETG_im2HasInstances, ETG_im2ArgsEntry
 constexpr uint32_t kTableOff = 0xe0, kEntryBytes = 16, kEntryArgsOff = 0xc;
 constexpr uint32_t kArgsHandleOff = 0x370;  // slot 33 returns im + 0x370: the args buffer's handle (8 bytes; v2's key)
 // hasInstances [V 2.9.x edterrainGraphics41 0xa1f30]: test edx / jns / xor al / ret / movsxd rax, edx / lea rcx,[rax+rax*2]
@@ -586,18 +588,23 @@ inline int ArmChainV2(const uint32_t* list, size_t n, int inputsWhy, const std::
 }
 
 // ---- setup (worker, Tick) ---------------------------------------------------------------------------------------
-// MetaMaterial_Instancer2's vtable by its RTTI name (any build), vt[8] and vt[6] as DCS has them (SlotOriginal: under
-// our own vt[8] hook too), their .pdata ranges.
+// MetaMaterial_Instancer2's vtable by its RTTI name, vt[8] and vt[6] by their masked hashes (resolve/manifest_gen.h
+// kLeverEmptySkipCaller, S7c; read through SlotOriginal: under our own vt[8] hook too), their .pdata ranges.
 inline bool SetupV2() {
   if (g_v2Setup.load() == 1) return true;
   if (g_v2Setup.load() == 2) return false;
   auto* base = reinterpret_cast<uint8_t*>(GetModuleHandleW(L"edterrainGraphics41.dll"));
   if (!base) return false;  // retried
-  void** iv = sigscan::FindVtable(base, ".?AVMetaMaterial_Instancer2@edtg41@@");
-  const char* why = nullptr;
-  if (!iv) why = "MetaMaterial_Instancer2 vtable not found (RTTI)";
-  else if (!g_caller.Set(base, SlotOriginal(&iv[8]), SlotOriginal(&iv[6])))
-    why = "MetaMaterial_Instancer2 vt[8] / vt[6] have no .pdata range of their own";
+  namespace rg = resolve::gen;
+  std::string line;
+  const char* why = slotres::PayloadLever(rg::kLeverEmptySkipCaller, &line);
+  const uint8_t* iv = nullptr;
+  if (!why) {
+    const slotres::Slot s8 = slotres::PayloadAt(rg::ETG_instancerRender), s6 = slotres::PayloadAt(rg::ETG_instancerGate);
+    iv = s8.slot ? reinterpret_cast<const uint8_t*>(s8.slot - 8) : nullptr;
+    if (!s8.ok() || !s6.ok() || !g_caller.Set(base, s8.fn, s6.fn))
+      why = "MetaMaterial_Instancer2 vt[8] / vt[6] have no .pdata range of their own";
+  }
   if (why) {
     Log("empty skip2: not available (%s)", why);
     g_v2Setup = 2;
@@ -610,7 +617,7 @@ inline bool SetupV2() {
   };
   Log("empty skip2: vt[8] +0x%x..+0x%x, vt[6] +0x%x..+0x%x (MetaMaterial_Instancer2 vtable +0x%llx)", g_caller.Vf8Begin(),
       g_caller.Vf8End(), g_caller.Vf6Begin(), g_caller.Vf6End(),
-      (unsigned long long)(reinterpret_cast<uint8_t*>(iv) - base));
+      (unsigned long long)(iv - base));
   g_v2Setup = 1;
   return true;
 }
@@ -640,28 +647,41 @@ inline bool CodeMatches(const uint8_t* hasCode, const uint8_t* argsCode) {
       return true;
   return false;
 }
-// v1's check (the recorded RVAs, then the bytes); kept for the tests' swapped-slot case.
-inline bool BuildMatches(const uint8_t* base, void* const* vtbl, void* hasTarget, void* argsTarget) {
-  (void)vtbl;
-  if (hasTarget != base + kHasRva || argsTarget != base + kArgsOffRva) return false;
-  return CodeMatches(static_cast<const uint8_t*>(hasTarget), static_cast<const uint8_t*>(argsTarget));
+// Slot 30 in engine `e` (production: the payload's; tests: a private one) for image `etg`: the lever Ready, both
+// leaves byte-exact, the layout the hook reads (CodeMatches). nullptr when found, else why not.
+const char* ResolveIn(resolve::Engine& e, const uint8_t* etg, slotres::Slot* has) {
+  namespace rg = resolve::gen;
+  static thread_local std::string line;
+  const uint8_t* bases[rg::kModuleCount] = {};
+  bases[rg::kedterrainGraphics41] = etg;
+  if (const char* why = slotres::Lever(e, rg::kLeverEmptySkip, bases, &line)) return why;
+  if (const char* leaf = resolve::LeavesOk(e, etg, rg::kLeverEmptySkip)) {
+    line = std::string("InstanceManager2 leaf differs: ") + leaf;
+    return line.c_str();
+  }
+  if (!CodeMatches(etg + e.Dep(rg::ETG_im2HasInstances).rva, etg + e.Dep(rg::ETG_im2ArgsEntry).rva))
+    return "InstanceManager2 vt[30] / vt[33] do not read the analysed layout";
+  *has = slotres::At(e, etg, rg::ETG_im2HasInstances);
+  return has->ok() ? nullptr : "InstanceManager2 vt[30] has no write grant";
 }
 bool Install() {
   if (g_install.load() == 1) return true;
   if (g_install.load() == 2) return false;
   auto* base = reinterpret_cast<uint8_t*>(GetModuleHandleW(L"edterrainGraphics41.dll"));
   if (!base) return false;  // retried
-  auto** vtbl = reinterpret_cast<void**>(base + kVtableRva);
-  if (!allocslab::RttiIs(base, vtbl, ".?AVInstanceManager2@edtg41@@"))  // another build: the vtable by its RTTI name
-    vtbl = sigscan::FindVtable(base, ".?AVInstanceManager2@edtg41@@");
-  if (!vtbl || !CodeMatches(static_cast<const uint8_t*>(SlotOriginal(&vtbl[kHasSlot])),
-                            static_cast<const uint8_t*>(SlotOriginal(&vtbl[kArgsOffSlot])))) {
-    Log("empty skip: InstanceManager2 does not match this DCS build; not installed");
+  slotres::Slot has;
+  const char* why = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(resolve::payload::Mu());
+    why = ResolveIn(resolve::payload::Get(), base, &has);
+  }
+  if (why) {
+    Log("empty skip: InstanceManager2 does not match this DCS build (%s); not installed", why);
     g_install = 2;
     return false;
   }
-  g_orig = reinterpret_cast<HasFn>(SlotOriginal(&vtbl[kHasSlot]));
-  if (!HookSlot(&vtbl[kHasSlot], reinterpret_cast<void*>(&H_Has), nullptr)) {
+  g_orig = reinterpret_cast<HasFn>(SlotOriginal(has.slot));
+  if (!slotres::Hook(has, reinterpret_cast<void*>(&H_Has), nullptr)) {
     Log("empty skip: hasInstances slot not hooked; not installed");
     g_install = 2;
     return false;

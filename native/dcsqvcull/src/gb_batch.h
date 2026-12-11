@@ -296,8 +296,6 @@ constexpr uint32_t kSrVtbl = 0x59810;        // NGModel SceneRenderable
 constexpr uint32_t kSrRender = 0x44350;      // ... its vt[1] (kNgCode's first two ranges)
 constexpr uint32_t kModelMatVtbl = 0x592f0;  // NGModel ModelMaterialMT
 constexpr uint32_t kModelDraw = 0x16140;     // ModelMaterialMT vt[4]
-constexpr uint32_t kGlobals = 0x72e50;       // model::globals (GlobalsMT*)
-constexpr uint32_t kEvalAnim = 0xeb60;
 constexpr uint32_t kTriSite = 0x44371;       // lock add (or tricount's plain add)
 constexpr gbpass::Code kNgCode[] = {
     {0x44350, 0x44371, 0x62507992c340cb98ull},  // SceneRenderable vt[1] up to the counter add
@@ -306,40 +304,39 @@ constexpr gbpass::Code kNgCode[] = {
     {0x16433, 0x1647c, 0xb6f40efc7d4a2849ull},  // slot 4: default case -> 0x15e20, epilogue
     {0x15e20, 0x15fd1, 0x151925c8ef3a0160ull},  // 0x15e20: CB writes, renderer getters
     {0x15fd1, 0x16134, 0x1675bab468ed1984ull},  // 0x15e20: technique / pass selection
-    {0x0eb60, 0x0ebb3, 0x913bcabc38ea3e7cull},  // animated uniforms
-    {0x0cf80, 0x0d00f, 0xd4bf672b29c07178ull},  // texture loop
-    {0x0c310, 0x0c326, 0x9eebbcdef6f4a55dull},  // page -> buffer slot
     {0x131e0, 0x13315, 0xfa5b29e55d76ca0cull},  // submit
 };
-// dx11backend
-constexpr uint32_t kApiGlobal = 0xb0898;  // read by DX11Shader vt[27]
-constexpr uint32_t kSetResource = 0x61ca0;
-constexpr gbpass::Code kDxCode[] = {
-    {0x1fe70, 0x1feab, 0x186c5cd4732ccec6ull},  // DX11Shader vt[27] (sbPositions)
-    {0x61ca0, 0x61cab, 0x5df236952cef1f6aull},  // FX SetResource: *[var+8] = srv
-    {0x15d60, 0x15d9c, 0x84a869acd4c71803ull},  // DX11Renderer vt[54] framebuffer getter
-    {0x17010, 0x1706c, 0xd0126d4a60420dbeull},  // DX11Renderer vt[40] viewport getter
-};
-// ModelDesc animated property classes: vtable, vt[9], bytes written.
+// The animated uniforms (0xeb60), the texture loop (0xcf80) and the page -> buffer slot helper (0xc310) the draw
+// calls; DX11Shader vt[27], FX SetResource, the renderer's frame-buffer / viewport getters; the ModelDesc classes
+// below with their vt[9] and keyframe evaluators: found and verified by content (update-robust S7d,
+// resolve/manifest_gen.h kLeverGBufferBatch; ResolveIn below). They were fixed 2.9.31 RVAs + hashes.
+// ModelDesc animated property classes: bytes written, RTTI name (resolve dependency MD_prop<k>Vtbl).
 struct PropClass {
-  uint32_t vtbl, slot9, bytes;
+  uint32_t bytes;
   const char* rtti;
 };
 constexpr PropClass kProps[] = {
-    {0x44138, 0xa800, 4, ".?AV?$AnimatedProperty@M@model@@"},
-    {0x441a0, 0xa840, 8, ".?AV?$AnimatedProperty@VVec2f@osg@@@model@@"},
-    {0x44208, 0xa880, 12, ".?AV?$AnimatedProperty@VVec3f@osg@@@model@@"},
-    {0x44270, 0xa8c0, 16, ".?AV?$AnimatedProperty@VVec4f@osg@@@model@@"},
-    {0x440d0, 0xafb0, 4, ".?AVArgumentProperty@model@@"},
+    {4, ".?AV?$AnimatedProperty@M@model@@"},
+    {8, ".?AV?$AnimatedProperty@VVec2f@osg@@@model@@"},
+    {12, ".?AV?$AnimatedProperty@VVec3f@osg@@@model@@"},
+    {16, ".?AV?$AnimatedProperty@VVec4f@osg@@@model@@"},
+    {4, ".?AVArgumentProperty@model@@"},
 };
 constexpr int kPropClasses = 5;
-constexpr gbpass::Code kMdCode[] = {
-    {0xa800, 0xa816, 0x377bf8b22caea856ull}, {0xa840, 0xa856, 0x3a25f48711d05fd6ull},
-    {0xa880, 0xa896, 0x8ede453bdbf4a884ull}, {0xa8c0, 0xa8d6, 0x9bec1972e8d231e3ull},
-    {0xafb0, 0xafbd, 0x03dca208683a958eull}, {0xcd40, 0xcdf1, 0x12f3d0ed0560a2adull},
-    {0xce00, 0xcef6, 0x8a744f23efb4a832ull}, {0xcc20, 0xcd32, 0x9f021b33612bf51full},
-    {0xcf00, 0xd08a, 0x4e5ad9ac30cdd410ull},
-};
+constexpr uint16_t kPropVtblDep[kPropClasses] = {resolve::gen::MD_prop0Vtbl, resolve::gen::MD_prop1Vtbl,
+                                                 resolve::gen::MD_prop2Vtbl, resolve::gen::MD_prop3Vtbl,
+                                                 resolve::gen::MD_prop4Vtbl};
+// The five classes' vtables in the ModelDesc image at md where the resolver found them by RTTI (nullptr: not
+// found). The counters size an override by them (an unknown class counts as the widest write).
+inline void PropVtbls(const uint8_t* md, const void* out[kPropClasses]) {
+  std::lock_guard<std::mutex> lock(resolve::payload::Mu());
+  resolve::Engine& e = resolve::payload::Get();
+  e.ResolveModule(resolve::gen::kModelDesc, md);
+  for (int c = 0; c < kPropClasses; ++c) {
+    const resolve::Outcome& o = e.Dep(kPropVtblDep[c]);
+    out[c] = md && o.state == resolve::State::Verified ? md + o.rva : nullptr;
+  }
+}
 
 constexpr uint32_t kMaxItems = 1 << 14;  // items per pass execution
 constexpr size_t kTable = 1 << 15;       // hash tables (power of two, >= 2 * kMaxItems)
@@ -522,6 +519,8 @@ void Disable(const char* why) {
 
 uint8_t* g_ng = nullptr;
 uint8_t* g_dx = nullptr;
+uint8_t* const* g_globals = nullptr;     // NGModel's model::globals (GlobalsMT*), resolve dependency NG_globals
+uint8_t* const* g_renderApi = nullptr;   // the renderer.dll pRenderApi import slot DX11Shader vt[27] reads
 void* g_srVtbl = nullptr;
 void* g_modelMatVtbl = nullptr;
 void* g_shaderVtbl = nullptr;
@@ -616,7 +615,7 @@ PtrSlot* Slot(PtrSlot* t, size_t size, const void* key, bool insert, bool* fresh
   return nullptr;
 }
 
-inline uint8_t* Globals() { return *reinterpret_cast<uint8_t**>(g_ng + kGlobals); }
+inline uint8_t* Globals() { return *g_globals; }
 // StructBufferManager page buffer object for page index (0xc310 + deref), or nullptr.
 inline uint8_t* PageBuffer(uint32_t page) {
   uint8_t* pages = *reinterpret_cast<uint8_t**>(Globals() + 0x78 + 8);
@@ -624,7 +623,7 @@ inline uint8_t* PageBuffer(uint32_t page) {
 }
 // DX11Shader vt[27] writes the variable only when this flag is clear.
 inline bool SbWritesEnabled() {
-  const uint8_t* api = *reinterpret_cast<uint8_t**>(g_dx + kApiGlobal);
+  const uint8_t* api = *g_renderApi;
   return (api[0x2120] & 0x20) == 0;
 }
 inline uint8_t* VarOf(uint8_t* shader, int64_t h) {
@@ -1192,8 +1191,98 @@ void Wrap(void* pass, void* ctx, gbpass::ExecFn orig) {
 }
 
 // ---- Install ----
+// The renderer reads the counters make (ReadRendererRaw, FbNow / VpNow): DX11Renderer's vtable by RTTI, vt[54] /
+// vt[40] by their exact bytes, +0xd4 / +0x2120 learnt from drawIndirect (kLeverForwardRenderer). nullptr when `rv`
+// (the renderer vtable shadow_batch matched) is that vtable and every value is the compiled one; else why not.
+inline const char* RendererIn(resolve::Engine& e, const uint8_t* dx, void* const* rv) {
+  namespace rg = resolve::gen;
+  static thread_local std::string line;
+  e.ResolveModule(rg::kdx11backend, dx);
+  const resolve::Engine::Decision d = e.Lever(rg::kLeverForwardRenderer);
+  if (!d.ready) return (line = d.line).c_str();
+  if (const char* leaf = resolve::LeavesOk(e, dx, rg::kLeverForwardRenderer)) return leaf;
+  if (rv && reinterpret_cast<const uint8_t*>(rv) != dx + e.Dep(rg::DX_rendererVtbl).rva)
+    return "the matched renderer vtable is not DX11Renderer's";
+  if (e.Dep(rg::DX_rendererFlags).value != 0xd4) return "the renderer's flags are not at 0xd4";
+  if (e.Dep(rg::DX_rendererDbg).value != 0x2120) return "the renderer's 0x2120 field moved";
+  return nullptr;
+}
+
+// Where VerifyBuild found what SetupEnv takes (RVAs in their own modules).
+struct Places {
+  uint32_t globals = 0, renderApi = 0, evalAnim = 0, setResource = 0, shaderSb = 0;
+  uint32_t rendererVtbl = 0, fbGetter = 0, vpGetter = 0;
+  uint32_t prop[kPropClasses] = {};
+};
+Places g_place;
+
+// A leaf without .pdata (the resolver takes it as a call / slot target only): its bytes against the generator's
+// masked signature.
+inline bool LeafIs(const uint8_t* base, uint32_t rva, const resolve::FnSig& sig) {
+  uint8_t buf[512];
+  return rva && sig.len <= sizeof(buf) && allocslab::ReadBytes(base + rva, buf, sig.len) &&
+         resolve::pe::MaskedFnv(buf, sig.len, sig.masks, sig.maskCount) == sig.hash;
+}
+
+// Everything the batch replicates or calls beyond shadow_tex's and ng_build's, found by content (update-robust S7d,
+// resolve/manifest_gen.h kLeverGBufferBatch): NGModel's draw (ModelMaterialMT vt[4]) reaching the slot helper
+// through its call site and the animated uniforms / texture loop by their calls and masked hashes; DX11Shader vt[27]
+// (its masked bytes, including the +0x2120 flag test) and the pRenderApi import it reads (same place as the import
+// found by name); SShaderResourceGlobalVariable vt[31] SetResource (its bytes); DX11Renderer's getters (the forward
+// renderer's leaves and fields); the five ModelDesc classes by RTTI, each vt[9] and its keyframe evaluator.
+// nullptr: *p filled; else the resolver's line or the check that failed.
+inline const char* ResolveIn(resolve::Engine& e, const uint8_t* ng, const uint8_t* dx, const uint8_t* md, Places* p) {
+  namespace rg = resolve::gen;
+  static thread_local std::string line;
+  e.ResolveModule(rg::kNGModel, ng);
+  e.ResolveModule(rg::kdx11backend, dx);
+  e.ResolveModule(rg::kModelDesc, md);
+  const resolve::Engine::Decision d = e.Lever(rg::kLeverGBufferBatch);
+  if (!d.ready) return (line = d.line).c_str();
+  auto rva = [&](uint16_t id) { return e.Dep(id).rva; };
+  struct Leaf {
+    uint16_t dep;
+    const uint8_t* base;
+    const resolve::FnSig& sig;
+  };
+  const Leaf leaves[] = {
+      {rg::DX_gbbShaderSb, dx, rg::kSig_DX_gbbShaderSb},   {rg::DX_gbbSetResource, dx, rg::kSig_DX_gbbSetResource},
+      {rg::MD_prop0Eval, md, rg::kSig_MD_prop0Eval},       {rg::MD_prop1Eval, md, rg::kSig_MD_prop1Eval},
+      {rg::MD_prop2Eval, md, rg::kSig_MD_prop2Eval},       {rg::MD_prop3Eval, md, rg::kSig_MD_prop3Eval},
+      {rg::MD_prop4Eval, md, rg::kSig_MD_prop4Eval},       {rg::MD_prop0Keys, md, rg::kSig_MD_prop0Keys},
+      {rg::MD_prop1Keys, md, rg::kSig_MD_prop1Keys},       {rg::MD_prop2Keys, md, rg::kSig_MD_prop2Keys},
+  };
+  for (const Leaf& l : leaves)
+    if (!LeafIs(l.base, rva(l.dep), l.sig))
+      return (line = std::string("g-buffer batching: ") + rg::kDeps[l.dep].id + " differs from the analysed bytes")
+          .c_str();
+  // The renderer getters' exact bytes (every kLeaves entry of this lever is a dx11backend one).
+  if (const char* leaf = resolve::LeavesOk(e, dx, rg::kLeverGBufferBatch))
+    return (line = std::string("g-buffer batching: ") + leaf + " differs from the analysed bytes").c_str();
+  if (rva(rg::DX_gbbApiRef) != rva(rg::DX_gbbApiImport))
+    return "g-buffer batching: DX11Shader vt[27] does not read renderer.dll's pRenderApi";
+  if (e.Dep(rg::DX_rendererFlags).value != 0xd4 || e.Dep(rg::DX_rendererDbg).value != 0x2120)
+    return "g-buffer batching: the renderer's +0xd4 / +0x2120 fields moved";
+  Places o;
+  o.globals = rva(rg::NG_globals);
+  o.renderApi = rva(rg::DX_gbbApiImport);
+  o.evalAnim = rva(rg::NG_gbbEvalAnim);
+  o.setResource = rva(rg::DX_gbbSetResource);
+  o.shaderSb = rva(rg::DX_gbbShaderSb);
+  o.rendererVtbl = rva(rg::DX_rendererVtbl);
+  o.fbGetter = rva(rg::DX_rendererFbGetter);
+  o.vpGetter = rva(rg::DX_rendererVpGetter);
+  for (int c = 0; c < kPropClasses; ++c) o.prop[c] = rva(kPropVtblDep[c]);
+  *p = o;
+  return nullptr;
+}
+
 const char* VerifyBuild(uint8_t* ng, uint8_t* dx, uint8_t* md) {
   if (const char* why = shadowtex::VerifyBuild(ng, dx)) return why;  // slot 26, getDesc, compat, getSRV, texture classes
+  {
+    std::lock_guard<std::mutex> lock(resolve::payload::Mu());
+    if (const char* why = ResolveIn(resolve::payload::Get(), ng, dx, md, &g_place)) return why;
+  }
   auto** matVt = reinterpret_cast<void**>(ng + ngb::At(ng, kModelMatVtbl));  // 2.9.31 RVAs mapped (ng_build.h)
   if (reinterpret_cast<uint8_t*>(SlotOriginal(&matVt[4])) != ng + ngb::At(ng, kModelDraw))
     return "g-buffer batching: ModelMaterialMT vt[4] does not match this build";
@@ -1208,37 +1297,41 @@ const char* VerifyBuild(uint8_t* ng, uint8_t* dx, uint8_t* md) {
   if (!allocslab::ReadBytes(ng + ngb::At(ng, kTriSite), tri, 8) || (tri[0] != 0xF0 && tri[0] != 0x3E) ||
       memcmp(tri + 1, tricount::kLocked + 1, 7) != 0)
     return "g-buffer batching: NGModel triangle counter does not match this build";
-  auto** shVt = reinterpret_cast<void**>(dx + shadowtex::kShaderVtbl);
-  if (reinterpret_cast<uint8_t*>(SlotOriginal(&shVt[27])) != dx + 0x1fe70)
+  // The slots as the process has them now (another hook would make SetupEnv's replicas wrong).
+  auto** shVt = reinterpret_cast<void**>(dx + shadowtex::g_at.shader);
+  if (reinterpret_cast<uint8_t*>(SlotOriginal(&shVt[27])) != dx + g_place.shaderSb)
     return "g-buffer batching: DX11Shader vt[27] does not match this build";
-  for (const gbpass::Code& c : kDxCode)
-    if (!shadowtex::CodeIs(dx, c.begin, c.end, c.hash)) return "g-buffer batching: dx11backend code does not match this build";
-  for (const PropClass& p : kProps) {
-    auto** vt = reinterpret_cast<void**>(md + p.vtbl);
-    if (!allocslab::RttiIs(md, vt, p.rtti) || reinterpret_cast<uint8_t*>(vt[9]) != md + p.slot9)
-      return "g-buffer batching: ModelDesc animated property classes do not match this build";
-  }
-  for (const gbpass::Code& c : kMdCode)
-    if (!shadowtex::CodeIs(md, c.begin, c.end, c.hash)) return "g-buffer batching: ModelDesc property code does not match this build";
+  return nullptr;
+}
+
+// The renderer vtable shadow batching matched is the one the resolver found, its vt[54] / vt[40] the getters.
+const char* RendererGettersWhy(uint8_t* dx, void** rv) {
+  if (!rv || reinterpret_cast<uint8_t*>(rv) != dx + g_place.rendererVtbl)
+    return "g-buffer batching: the matched renderer vtable is not DX11Renderer's";
+  if (reinterpret_cast<uint8_t*>(SlotOriginal(&rv[54])) != dx + g_place.fbGetter ||
+      reinterpret_cast<uint8_t*>(SlotOriginal(&rv[40])) != dx + g_place.vpGetter)
+    return "g-buffer batching: DX11Renderer getters do not match this build";
   return nullptr;
 }
 
 void SetupEnv(uint8_t* ng, uint8_t* dx, uint8_t* md) {
   g_ng = ng;
   g_dx = dx;
+  g_globals = reinterpret_cast<uint8_t* const*>(ng + g_place.globals);
+  g_renderApi = reinterpret_cast<uint8_t* const*>(dx + g_place.renderApi);
   g_srVtbl = ng + ngb::At(ng, kSrVtbl);
   g_modelMatVtbl = ng + ngb::At(ng, kModelMatVtbl);
-  g_shaderVtbl = dx + shadowtex::kShaderVtbl;
-  g_setResource = dx + kSetResource;
-  g_evalAnim = reinterpret_cast<EvalAnimFn>(ng + kEvalAnim);
-  g_texEnv.texVtbl = dx + shadowtex::kTexVtbl;
-  g_texEnv.inner[0] = dx + shadowtex::kInnerFile;
-  g_texEnv.inner[1] = dx + shadowtex::kInnerArray;
-  g_texEnv.inner[2] = dx + shadowtex::kInnerDummy;
-  g_texEnv.getDesc = reinterpret_cast<GetDescFn>(dx + shadowtex::kGetDesc);
-  g_texEnv.compat = reinterpret_cast<CompatFn>(dx + shadowtex::kCompat);
+  g_shaderVtbl = dx + shadowtex::g_at.shader;
+  g_setResource = dx + g_place.setResource;
+  g_evalAnim = reinterpret_cast<EvalAnimFn>(ng + g_place.evalAnim);
+  g_texEnv.texVtbl = dx + shadowtex::g_at.tex;
+  g_texEnv.inner[0] = dx + shadowtex::g_at.innerFile;
+  g_texEnv.inner[1] = dx + shadowtex::g_at.innerArray;
+  g_texEnv.inner[2] = dx + shadowtex::g_at.innerDummy;
+  g_texEnv.getDesc = reinterpret_cast<GetDescFn>(dx + shadowtex::g_at.getDesc);
+  g_texEnv.compat = reinterpret_cast<CompatFn>(dx + shadowtex::g_at.compat);
   for (int c = 0; c < kPropClasses; ++c) {
-    g_animEnv.vtbl[c] = md + kProps[c].vtbl;
+    g_animEnv.vtbl[c] = md + g_place.prop[c];
     g_animEnv.bytes[c] = kProps[c].bytes;
   }
 }
@@ -1260,10 +1353,8 @@ bool Install() {
     Log("%s; skipped", why);
     return false;
   }
-  auto** rv = shadowbatch::g_rendererVtbl;
-  if (reinterpret_cast<uint8_t*>(SlotOriginal(&rv[54])) != dx + 0x15d60 ||
-      reinterpret_cast<uint8_t*>(SlotOriginal(&rv[40])) != dx + 0x17010) {
-    Log("g-buffer batching: DX11Renderer getters do not match this build; skipped");
+  if (const char* why = RendererGettersWhy(dx, shadowbatch::g_rendererVtbl)) {
+    Log("%s; skipped", why);
     return false;
   }
   if (!gbpass::Install()) return false;

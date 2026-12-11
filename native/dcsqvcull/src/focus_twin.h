@@ -3728,7 +3728,16 @@ const char* CheckBuild(uint8_t* etg, uint8_t* vis, void*** matSlot, void*** terr
   *terrSlot = &tv[kTerrSlot];
   return nullptr;
 }
+// Update-robust S7: retired. Its edterrainGraphics41 / Visualizer places are fixed RVAs of 2.9.30-2.9.32 (CheckBuild,
+// CheckInstBuild), it never engaged live (R151) and porting them is not worth it for a shelved lever: it never
+// installs, in any build (docs/LEVERS.md, Removed). The code stays for the research archive and its offline tests.
+bool g_retired = true;  // not constexpr: no constant-condition / unreachable-code warning under /WX
 bool TryInstall() {
+  if (g_retired) {
+    Log("focus twin: retired (shelved R151; its DCS places were never ported to the resolver); not installed");
+    g_state = -1;
+    return false;
+  }
   auto* etg = reinterpret_cast<uint8_t*>(GetModuleHandleW(L"edterrainGraphics41.dll"));
   auto* vis = reinterpret_cast<uint8_t*>(GetModuleHandleW(L"Visualizer.dll"));
   if (!etg || !vis) return false;  // retried

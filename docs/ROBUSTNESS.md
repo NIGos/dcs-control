@@ -6,9 +6,8 @@ the builds it knows. This file explains each way the levers find DCS and lists e
 address or a stamp, with a plan for each. Every lever's method is in its row of [LEVERS.md](LEVERS.md) (column
 "Finds DCS").
 
-State: integration branch `r11/integ` (9e07e4ed), DCS 2.9.33.31054. 2.9.33 is a rebuild of 2.9.32: the code at every
-checked site is identical, only the PE stamps changed. That is why the fixed-address items below still run on it; the
-next real code change will turn them off.
+State: `robust/s7-dev` (S7 on top of `r12/integ` bc02bccf), DCS 2.9.33.31054. Since S7 no lever or counter finds DCS by a
+fixed address or a PE stamp; the open list below is empty.
 
 ## The rule that comes first: the terrain zone check
 
@@ -34,11 +33,19 @@ How the code enforces it:
 Any new lever, probe or counter in edterrainGraphics41 must be a manifest dependency with `kWrite`, so the forbidden
 zones apply to it.
 
+- `tools/gen_resolve_manifest.py` `zone_guard` (S7) applies the rule at generation too: no edterrainGraphics41
+  dependency other than the anchors may overlap the zone check's code (hard ranges, anchor extents and their callees),
+  and no `kWrite` dependency may be a function that reaches the check through direct calls (E8 / E9 chains): a hook or
+  timer there would bracket it. The generator stops with the dependency's name. `--zone-selftest` checks the guard
+  (a dependency on the visitor, the decoder, a hooked caller of the walk and a call site in the walk range are refused).
+- Virtual calls cannot be followed statically, so each terrain hook or timer site also carries a reasoned check (section
+  7, "Zone-check evidence"). A timer found to bracket the check is dropped or narrowed, never kept.
+
 ## How levers find DCS
 
 ### 1. The content-resolved manifest (engine module)
 
-`native/dcsqvcull/src/resolve/`, generated table `manifest_gen.h` (44 levers). Introduced by the update-robust waves;
+`native/dcsqvcull/src/resolve/`, generated table `manifest_gen.h` (67 levers, 390 dependencies). Introduced by the update-robust waves;
 since wave 2 no lever uses the analysed-stamp fast path.
 
 - **Dependencies** (`dep.h`): each lever declares what it relies on.
@@ -72,8 +79,8 @@ since wave 2 no lever uses the analysed-stamp fast path.
 Levers on the manifest: cost weights, G-buffer and shadow recorders, shadow instancing, batching and texture skip, big
 pages, allocator and frame-heap slabs, plain counter, FX constant buffer skip, constant upload skip, texture dedupe,
 task-queue clock, split filter, SRV sites, cascade cache, pass flush, parallel upload, peripheral LOD, low-power pacer,
-cockpit mask / content time / frame start / frame timeline / GPU pass timing OpenXR hooks, view profile pacer, and the
-manifest-based suite counters.
+cockpit mask / content time / frame start / frame timeline / GPU pass timing OpenXR hooks, view profile pacer, the
+manifest-based suite counters, and since S7 (r12) every developer lever and counter that used fixed addresses (section 7).
 
 ### 2. By name: exports, imports, RTTI
 
@@ -136,43 +143,71 @@ build resolves by pattern. Seven rows must resolve or 3D audio stays off and DCS
 - The dead signature-scan path is removed: `[General] SigScan` is a retired key, `hook_sigs.h`, `reloc.h` and
   `gen_hook_sigs.py` are deleted (`InCode` is `resolve::pe::InCode`), the app no longer writes `SigScan=1`.
 
-### 7. Fixed addresses and stamps
+### 7. The developer levers and counters moved off fixed addresses (r12, S7, `robust/s7-dev`)
 
-The items in the open list below. They check code bytes, a hash or RTTI at a recorded RVA before they act, so they never
-write into the wrong code; but on a build where the code moved they simply stay off.
+Until S7 these checked RTTI, code bytes or a code hash at a recorded RVA, or the edterrainGraphics41 PE stamp, so they
+could only run on the builds they knew. They now resolve like every other manifest lever (generator sections
+`build_s7a` .. `build_s7d`, tests `native/dcsqvcull/test/robust_s7_test.h`: identity, restamp, moved functions,
+hashed-byte changes, shifted fields, the zone refusal, the write ledger, the loader-mapped modules).
+
+| Item | Keys | How it finds DCS now (manifest lever) |
+|---|---|---|
+| Task timing | `[General] Diagnostics` (ttiming) | `TaskTiming`: Scene's seven `collectSceneObjectsInFrustum2<N>` task vtables by RTTI, each `_Do_call` (slot 2, timed) by masked hash; the group pointer (+0x10) learnt from 14 uses. |
+| Join tail counter | `[Suite] JoinTailCount` | `JoinTailCount`: both chunk task vtables by RTTI, the slot-2 thunk exact and its jump to the hashed chunk body, the launcher and inline call by call target and pattern; edCore ThreadPool by RTTI, slot 8 hashed; GraphicsCore's wait loop inside the exported `collectRenderablesAggregated`, its slot learnt, the return address from the site. On 2.9.33 the return address had moved (0xbda59 -> 0xbda49): the reason it did not resolve on 2026-12-10. |
+| Direct upload | `[Model] DirectUpload`, `[Suite] DirectUploadCount`, `DirectUploadVerify` | `DirectUploadCount` / `DirectUpload`: StructBufferManager slot 8 hashed, page fields (used, data, GPU buffer, stride) and the update slot learnt; DX11StructuredBuffer Map (slot 3) hashed with its buffer fields learnt, Unmap (slot 4) exact; the counter now also requires the learnt page layout. |
+| FX apply skip, FX apply counter | `[D3D] FxApplySkip`, `[Suite] FxApplyCount` | `FxApplyCount` / `FxApplySkip`: SPassBlock vtable by RTTI, Apply = vt[13] hashed; ApplyPassBlock, ApplyRenderStateBlock, ApplyShaderBlock and the record evaluators by call and hash; the three pdata-less leaves by their generated masked signatures; the split filter's state sites, the SRV site, DX11Renderer vt[37] drawIndirect (hash plus image-relative jump table) and its `call [rax+0x68]` site. Every offset read is an instruction byte of those hashed functions. |
+| Forward recorder counter, forward split | `[Suite] ForwardRecCount`, `ForwardSplit` | `ForwardPass`: SimplePassData vtable by RTTI, the execute body by hash, slot 19 must point at a thunk that jumps to it; seven offsets learnt and compared. `ForwardRenderer`: DX11Renderer vt[54] / vt[40] exact, +0xd4 / +0x2120 learnt from drawIndirect. Both had not started since the slot-19 thunk moved (2.9.30 0xa9ed0, 2.9.32+ 0xa9ec0). ModelDesc property classes by RTTI name. |
+| G-buffer batching, recorder collection check, G-buffer counter | `[Model] GBufferBatching`, `[Model] GBufferRecorder`, `[Suite] GBufferRecCount` | Found by the S7 sweep (not on the old list). `GBufferBatch`: NGModel draw callees by call and hash, the renderer's `pRenderApi` import slot, DX11Shader vt[27] and the FX SetResource leaf, ModelDesc's five property classes by RTTI with their evaluators; the recorder's collection check uses S3's `GBufferCollections`; the counters share `gbbatch::RendererIn`. |
+| Terrain counter | `[RtMeasure] TerrainRt`, `[Suite] Terrain` | `TerrainCount`: TerrainRenderable vtable by RTTI, vt[6] render hashed (kWrite). |
+| Terrain items | `[Diag] TerrainItems` | `TerrainItems` (+ `TerrainCount`): MetaMaterial and MetaMaterial_Instancer2 vt[8] hashed (kWrite); `TerrainItemsIndirect`: DX11Renderer vt[37]. The stamp gate is gone. |
+| Terrain phases | `[Diag] TerrainPhases` | `TerrainPhases`: ITerrainGraphicsImpl4 vt[2] (kWrite), its body and tail by call and hash (every phase store pinned). **Narrowed**: no timer of ours (below). |
+| Empty bucket skip, oracle | `[RtMeasure] EmptySkip`, `EmptySkip2`, `EmptyOracle` | `EmptySkip`: InstanceManager2 vt[30] hasInstances (kWrite) and vt[33] as exact leaves (no .pdata), the layout check kept as a second check; `EmptySkipCaller`, `EmptyOracleItems`: Instancer2 vt[8] / vt[6]. |
+| Motion probes | `[Suite] MotionProfile` | `MotionDrain`: Visualizer's frame-start drain (`movsd; jmp [rip]`, its slot = edCore's `make_render_thread_tasks` import); `MotionMip`: dx11backend's mip-finalize lambda hashed; `MotionSpatial`: the terrain build-spatial lambda hashed (kWrite). **Dropped**: "terrain build objects" (below). |
+
+#### Zone-check evidence (hook and timer sites in or around edterrainGraphics41)
+
+Every site lies outside the hard ranges and passed `zone_guard` (no overlap, no direct-call path into the check). Where
+virtual calls matter:
+
+- **Dropped: motion probe "terrain build objects"** (parseSample lambda, 0xe5030 on 2.9.33). It calls
+  `buildObjectsForRegularSquare2` (0xe5af0), whose lambda (0xe4fb0 -> 0xe40c0) runs the decoder (0x61050) per placed
+  object: timing it times the check.
+- **Narrowed: TerrainPhases.** ITerrainGraphicsImpl4 vt[2] runs the per-frame update; its phase B loop calls each layer's
+  vt+0x50, which for `surface5FileGraphics` is vf10 (0x726a0), the quadtree parse that runs the visitor and the check.
+  The `__rdtsc` around the original and the wall figure are removed; the hook only reads DCS's own phase fields after
+  the call. The log line and `diag_report.py` say B is DCS's own figure and includes its zone check.
+- **Kept: TerrainRenderable vt[6], MetaMaterial vt[8], Instancer2 vt[8]** (render stage). Their direct-call closures reach
+  none of the only entries into the check (surface5FileGraphics vt[2] / vt[10], Scene5fileGraphics vt[1], the
+  buildObjects lambda, the stream callbacks 0x763d0 / 0x763f0, all found from the call graph and the vtables); their
+  indirect calls are binder, FX and renderer slots.
+- **Kept: InstanceManager2 vt[30] / vt[33]**: leaves without calls.
+- **Kept: terrain build spatial** (0xe51b0): its closure (0xe5e80, 39 functions) holds no zone code; its pool task body
+  is a 7-instruction state setter.
+- **Kept: TerrainObject vt[1]** (Visualizer 0x1307f0, timed per class by ForwardRecCount / ForwardSplit, refused by
+  `TargetAllowed` in a forbidden zone): it calls `ITerrainGraphics` vt[5] (edterrainGraphics41 0x10b680), whose 116-function
+  direct closure reaches no zone code and which never reads the layer vector (+0xf60); its only vt+0x50 call is on the
+  dispatch object (+0xf58, `lTerraDispatchGraphics`, whose vt[10] is a two-instruction getter).
+
+#### Retired
+
+- **Focus twin** (`[Model] FocusTwin`, `FocusTwinInstancer`): shelved R151, compiled only in the research build, its
+  places fixed RVAs of 2.9.30-2.9.32. Not ported (no gain even if fixed); it never installs ("retired" line), row in
+  [LEVERS.md](LEVERS.md#removed).
 
 ## Open list: items that are not robust yet
 
-Each item: what it depends on, what breaks on a new DCS build, and the plan.
+Empty since S7. The S7 sweep of `native/dcsqvcull/src` found no remaining code check at a constant RVA or stamp gate
+outside resolver dependencies. What remains is not build detection:
 
-### [Diag] TerrainItems and TerrainPhases: stamp gate
+- `prefetch_fix.h` compares a patched module's stamp and size only to see that the module was not swapped (unload
+  safety), after finding its sites by content.
+- `audio_hooks.h`'s analysed-build fast path is verified the same way as any other build (section 4).
+- `shadow_rec.h` `CheckSortSites` is used only by a test fixture; production uses `ResolveSortIn`.
+- Offline research tools (`tools/hooks_curated.py`, `hooks_manifest.json`) still list old constants; nothing in the
+  payload reads them.
 
-`terrain_items.h` and `terrain_phases.h` act only when edterrainGraphics41's stamp is `0x6afebe5e` (2.9.32). Off on 2.9.33.
-
-- Breaks: nothing shipped; they are diagnostics. Both time code in edterrainGraphics41, next to the zone check.
-- Plan: each timed function becomes a manifest `Function` dependency with `kWrite` (timing counts as a write), so the
-  forbidden zones apply; a probe whose function overlaps a zone, or whose zone cannot be located, refuses. A timer whose
-  scope includes the zone check (for example a whole "build objects" call that contains the check site) is not ported:
-  it is retired, and its row moves to Removed in LEVERS.md.
-
-### Developer levers and suite counters on fixed address plus hash
-
-Each checks RTTI or an exact code hash at a recorded RVA and refuses otherwise. On 2.9.33 they still run (same code).
-
-| Item | Keys | Fixed data | Plan |
-|---|---|---|---|
-| Direct upload | `[Model] DirectUpload`, `[Suite] DirectUploadCount`, `DirectUploadVerify` | `direct_upload.h`, `du_count.h`: NGModel 0xbdb0 / 0xbeb5, dx11backend 0x321e0, 0x5270, 0x32290; buffer fields 0x20, 0x44 | Closed lever (exact, no gain). Retire to the research archive rather than port. |
-| FX apply skip | `[D3D] FxApplySkip`, `[Suite] FxApplyCount` | `fx_skip.h`, `fx_apply_count.h`: dx11backend 0x65850 and nine function ranges with hashes, SPassBlock vtable 0xb96b0 | Closed lever (NO-GO 2026-11-11). Retire; if FxApplyCount is needed again, port it on the split filter's manifest dependencies (same functions). |
-| Empty bucket skip, oracle | `[RtMeasure] EmptySkip`, `EmptySkip2`, `EmptyOracle` | `empty_skip_live.h`, `empty_live.h`: InstanceManager2 vtable 0x14f4f8, hasInstances 0xa1f30, 0xa0980; instancer vtable 0x1513f8, render 0xb4180 | Weak NO-GOs (W-4, W-6) may reopen. Port to `Vtable` by RTTI name plus slot (edterrainGraphics41: `kWrite`, zone rules) before any new flight. |
-| Terrain counter | `[RtMeasure] TerrainRt`, `[Suite] Terrain` | `terrain_count.h`: TerrainRenderable vtable 0x150ec0 slot 6 | Port to `Vtable` by RTTI name (`kWrite`, zone rules), or retire. |
-| Task timing | `[General] Diagnostics` (ttiming) | `task_timing.h`: Scene lambda vtables 0x2af68..0x2b488 with RTTI and slot checks | Port to `Vtable` by RTTI name; Diagnostics is used for support logs. |
-| Join tail counter | `[Suite] JoinTailCount` | `join_tail_count.h`: recorded RVAs with RTTI / code hash | Needed for W-19 (not resolved 2026-12-10): port to the manifest first. |
-| Forward split, forward recorder counter | `[Suite] ForwardSplit`, `ForwardRecCount` | `fwd_split.h`, `fwd_rec_count.h`: RVAs of 2.9.30; ForwardSplit did not start on 2026-12-03 | Needed for W-7 (glass / forward cockpit recorder): port to the manifest (their slots already pass `TargetAllowed`). |
-| Motion probes | `[Suite] MotionProfile` | `motion_probes.h`: recorded RVAs | Port with the next motion study, or retire. |
-| Focus twin | `[Model] FocusTwin`, `FocusTwinInstancer` | `focus_twin.h`: edterrainGraphics41 / Visualizer RVAs with `CodeIs` | Shelved (R151). Retire to the archive. |
-
-Rule for all of them until ported: a measurement that logged "refused" or never started is no evidence. A NO-GO cannot
-rest on it ("NO-GO needs evidence").
+Rule, unchanged: a measurement that logged "refused" or never started is no evidence. A NO-GO cannot rest on it
+("NO-GO needs evidence").
 
 ## After every DCS update
 
@@ -180,5 +215,5 @@ rest on it ("NO-GO needs evidence").
 2. Run the engine module's suite against the real install (`DCS_ROOT` set, not `none`): the resolver tests then show
    which dependencies moved.
 3. Read the module's `resolve:` summary lines in `DcsQvCull.log`: every lever that refused names its dependency.
-4. Check the fixed-address items above (the developer counters, the stamp-gated diagnostics) and
-   update [LEVERS.md](LEVERS.md)'s 2.9.x column.
+4. Update [LEVERS.md](LEVERS.md)'s 2.9.x column from those lines; regenerate the manifest
+   (`tools/gen_resolve_manifest.py`, its zone guard included) against the new build.

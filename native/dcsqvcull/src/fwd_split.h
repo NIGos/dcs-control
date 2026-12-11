@@ -500,7 +500,8 @@ int Install(double tscHz) {
   auto* ng = reinterpret_cast<uint8_t*>(GetModuleHandleW(L"NGModel.dll"));
   if (!gc || !ng || tscHz <= 0) return 0;
   if (fwdreccount::g_chained.load()) return 0;  // its suite phase holds slot 19
-  if (const char* why = fwdreccount::VerifyBuild(gc)) {
+  resolve::Grant slot19;
+  if (const char* why = fwdreccount::VerifyBuild(gc, &slot19)) {
     Log("fwd split: %s; off", why);
     return -1;
   }
@@ -514,9 +515,10 @@ int Install(double tscHz) {
   g_ownRenderHook = false;
   if (!shadowbatch::g_renderSlot && !shadowbatch::g_renderSlot2) g_ownRenderHook = shadowbatch::InstallRenderHook();
   g_viewsOk = shadowbatch::g_renderSlot || shadowbatch::g_renderSlot2;
-  g_slot19 = &reinterpret_cast<void**>(gc + fwdreccount::kVtableRva)[fwdreccount::kExecSlot];
+  resolve::ledger::Register(slot19);
+  g_slot19 = reinterpret_cast<void**>(slot19.data());
   g_orig = reinterpret_cast<ExecFn>(SlotOriginal(g_slot19));
-  if (!HookSlot(g_slot19, reinterpret_cast<void*>(&Hook), nullptr)) {
+  if (!resolve::ledger::HookSlot(slot19, reinterpret_cast<void*>(&Hook), nullptr)) {
     g_slot19 = nullptr;
     ReleaseRenderHook();
     Log("fwd split: SimplePassData execute slot not hooked; off");

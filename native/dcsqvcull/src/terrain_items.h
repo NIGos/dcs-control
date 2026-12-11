@@ -2,12 +2,16 @@
 // [Diag] TerrainItems=1 (default 0: nothing installed), TerrainItemsSec (summary period, default 10 s),
 // TerrainItemsEmptyEvery (default 8: every Nth frame counts which Instancer2 items drew nothing; 0 off).
 //
-// What is timed [V edterrainGraphics41 2.9.32, ts 0x6afebe5e; the same RVAs as focus_twin.h and the terrain recorder's
-// branch]: TerrainRenderable (vtable 0x150ec0) slot 6 = render(shadingModel, context, flags) at 0x12e3e0 runs one
-// view's items; per item it calls the material's vt[8]: MetaMaterial 0xb99e0 (terrain patches: binders, FX Apply,
-// draw) or MetaMaterial_Instancer2 0xb4180 (GPU-driven trees / buildings: setupParams, then up to two indirect draws
-// through DX11Renderer vt[37], dx11backend 0x14d30). Each item call is bracketed with __rdtsc (exclusive of nothing:
-// the item's whole work), each render call too (the view's loop, items plus the loop's own work).
+// What is timed [V edterrainGraphics41 2.9.32 / 2.9.33; found by content since update-robust S7c]: TerrainRenderable
+// slot 6 = render(shadingModel, context, flags) runs one view's items; per item it calls the material's vt[8]:
+// MetaMaterial (terrain patches: binders, FX Apply, draw) or MetaMaterial_Instancer2 (GPU-driven trees / buildings:
+// setupParams, then up to two indirect draws through DX11Renderer vt[37]). Each item call is bracketed with __rdtsc
+// (exclusive of nothing: the item's whole work), each render call too (the view's loop, items plus the loop's own
+// work). The three vtables by RTTI name, the slot functions by their masked hashes, DX11Renderer vt[37] by its masked
+// hash and its switch table (resolve/manifest_gen.h kLeverTerrainItems / kLeverTerrainItemsIndirect), any build; the
+// slots written through the resolver's grants (slot_resolve.h). All three are render-stage functions (the parse with
+// the terrain zone check runs earlier, in the terrain update): kWrite, so forbid.h and the generator's zone_guard
+// refuse them should one ever lie in or call into the zone check.
 // Grouping: the pass the render thread is in (diag_kit.h dpass: G-buffer, cascades, flat shadows, other) and, in the
 // G-buffer, the view: DCS's own per-view depth target bound at the render call (each HMD view has its own persistent
 // depth texture, bound only inside its passes [M memory note dcs-depth-targets]). Review 3: the view is that texture's
@@ -38,12 +42,7 @@
 
 namespace titem {
 
-constexpr uint32_t kEtgStamp = 0x6afebe5e;  // DCS 2.9.32 edterrainGraphics41
-constexpr uint32_t kTerrVt = 0x150ec0, kTerrRender = 0x12e3e0;
-constexpr uint32_t kMatVt = 0x151850, kMatRender = 0xb99e0;
-constexpr uint32_t kInstVt = 0x1513f8, kInstRender = 0xb4180;
-constexpr uint32_t kRendVt = 0xb2a60, kRendIndirect = 0x14d30;  // dx11backend DX11Renderer vt[37]
-constexpr int kTerrSlot = 6, kMatSlot = 8, kIndSlot = 37;
+constexpr int kTerrSlot = 6, kMatSlot = 8, kIndSlot = 37;  // the manifest's ETG_terrRender, ETG_*Render, DX_rendererIndirect
 
 constexpr int kGroups = 4;  // gbuffer, cascades, flat, other
 constexpr int kViews = 5;   // G-buffer HMD view 0..3 by depth texture identity, 4 = other; other groups use 0
@@ -357,15 +356,32 @@ uint64_t __fastcall IndHook(void* r, uint64_t a, uint64_t b, uint64_t c, uint64_
 // ---------------------------------------------------------------------------
 // Install (worker)
 // ---------------------------------------------------------------------------
-// "" when the vtable at mod+vt is `cls` and its slot holds mod+want; else why not.
-std::string CheckVt(uint8_t* mod, uint32_t vt, const char* cls, int slot, uint32_t want) {
-  char name[128] = {};
-  void** v = reinterpret_cast<void**>(mod + vt);
-  void* vtp = v;
-  ptiming::RttiRaw(&vtp, name, sizeof(name));
-  if (strcmp(name, cls) != 0) return std::string("vtable 0x") + std::to_string(vt) + " is not " + cls;
-  if (SlotOriginal(&v[slot]) != mod + want) return std::string(cls) + " slot " + std::to_string(slot) + " moved";
-  if (v[slot] != SlotOriginal(&v[slot])) return std::string(cls) + " slot " + std::to_string(slot) + " is hooked already";
+// The four slots in engine `e` (production: the payload's; tests: a private one) for the images etg / dx. empties:
+// DX11Renderer vt[37] too. "" when all are found, verified and not hooked already; else why not.
+struct Slots {
+  slotres::Slot terr, mat, inst, ind;
+};
+std::string ResolveIn(resolve::Engine& e, const uint8_t* etg, const uint8_t* dx, bool empties, Slots* out) {
+  namespace rg = resolve::gen;
+  std::string line;
+  const uint8_t* bases[rg::kModuleCount] = {};
+  bases[rg::kedterrainGraphics41] = etg, bases[rg::kdx11backend] = dx;
+  if (const char* why = slotres::Lever(e, rg::kLeverTerrainItems, bases, &line)) return why;
+  out->terr = slotres::At(e, etg, rg::ETG_terrRender);
+  out->mat = slotres::At(e, etg, rg::ETG_metaMaterialRender);
+  out->inst = slotres::At(e, etg, rg::ETG_instancerRender);
+  out->ind = slotres::Slot{};
+  if (empties) {
+    if (const char* why = slotres::Lever(e, rg::kLeverTerrainItemsIndirect, bases, &line)) return why;
+    if (!sfilt::ImageRelIs(dx, e.Dep(rg::DX_rendererIndirect).rva, rg::kSig_DX_rendererIndirect,
+                           rg::kImageRelHash_DX_rendererIndirect))
+      return "DX11Renderer vt[37]'s switch table differs from the analysed one";
+    out->ind = slotres::At(e, dx, rg::DX_rendererIndirect);
+    if (!out->ind.ok()) return "DX11Renderer vt[37] has no write grant";
+  }
+  if (!out->terr.ok() || !out->mat.ok() || !out->inst.ok()) return "a terrain item slot has no write grant";
+  for (const slotres::Slot* x : {&out->terr, &out->mat, &out->inst, &out->ind})
+    if (x->slot && *x->slot != SlotOriginal(x->slot)) return "a terrain item slot is hooked already";
   return "";
 }
 
@@ -417,13 +433,13 @@ std::string Install(double tscHz) {
   auto* etg = reinterpret_cast<uint8_t*>(GetModuleHandleW(L"edterrainGraphics41.dll"));
   auto* dx = reinterpret_cast<uint8_t*>(GetModuleHandleW(L"dx11backend.dll"));
   if (!etg || !dx) return "edterrainGraphics41.dll / dx11backend.dll not loaded";
-  const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(etg + reinterpret_cast<IMAGE_DOS_HEADER*>(etg)->e_lfanew);
-  if (nt->FileHeader.TimeDateStamp != kEtgStamp) return "edterrainGraphics41 is not the analysed build (DCS 2.9.32)";
-  std::string why = CheckVt(etg, kTerrVt, ".?AVTerrainRenderable@edtg41@@", kTerrSlot, kTerrRender);
-  if (why.empty()) why = CheckVt(etg, kMatVt, ".?AVMetaMaterial@edtg41@@", kMatSlot, kMatRender);
-  if (why.empty()) why = CheckVt(etg, kInstVt, ".?AVMetaMaterial_Instancer2@edtg41@@", kMatSlot, kInstRender);
   const bool empties = g_emptyEvery.load() > 0;
-  if (why.empty() && empties) why = CheckVt(dx, kRendVt, ".?AVDX11Renderer@RenderAPI@@", kIndSlot, kRendIndirect);
+  Slots sl;
+  std::string why;
+  {
+    std::lock_guard<std::mutex> lock(resolve::payload::Mu());
+    why = ResolveIn(resolve::payload::Get(), etg, dx, empties, &sl);
+  }
   if (!why.empty()) return why;
   g_tscHzLocal = tscHz;
   g_floorTicks = TimerFloorTicks();
@@ -436,19 +452,15 @@ std::string Install(double tscHz) {
     g_createOnRt = shadowinst::g_deviceSingleThreaded;
     if (empties && !g_createOnRt) MakeBuffers();
   }
-  auto** tv = reinterpret_cast<void**>(etg + kTerrVt);
-  auto** mv = reinterpret_cast<void**>(etg + kMatVt);
-  auto** iv = reinterpret_cast<void**>(etg + kInstVt);
-  g_terrOrig = reinterpret_cast<TerrFn>(tv[kTerrSlot]);
-  g_matOrig = reinterpret_cast<MatFn>(mv[kMatSlot]);
-  g_instOrig = reinterpret_cast<MatFn>(iv[kMatSlot]);
-  bool ok = HookSlot(&tv[kTerrSlot], reinterpret_cast<void*>(&TerrHook), nullptr) && (g_terrSlot = &tv[kTerrSlot]);
-  ok = ok && HookSlot(&mv[kMatSlot], reinterpret_cast<void*>(&MatHook), nullptr) && (g_matSlot = &mv[kMatSlot]);
-  ok = ok && HookSlot(&iv[kMatSlot], reinterpret_cast<void*>(&InstHook), nullptr) && (g_instSlot = &iv[kMatSlot]);
+  g_terrOrig = reinterpret_cast<TerrFn>(*sl.terr.slot);
+  g_matOrig = reinterpret_cast<MatFn>(*sl.mat.slot);
+  g_instOrig = reinterpret_cast<MatFn>(*sl.inst.slot);
+  bool ok = slotres::Hook(sl.terr, reinterpret_cast<void*>(&TerrHook), nullptr) && (g_terrSlot = sl.terr.slot);
+  ok = ok && slotres::Hook(sl.mat, reinterpret_cast<void*>(&MatHook), nullptr) && (g_matSlot = sl.mat.slot);
+  ok = ok && slotres::Hook(sl.inst, reinterpret_cast<void*>(&InstHook), nullptr) && (g_instSlot = sl.inst.slot);
   if (ok && empties && g_ctx) {
-    auto** rv = reinterpret_cast<void**>(dx + kRendVt);
-    g_indOrig = reinterpret_cast<DrawFn>(rv[kIndSlot]);
-    ok = HookSlot(&rv[kIndSlot], reinterpret_cast<void*>(&IndHook), nullptr) && (g_indSlot = &rv[kIndSlot]);
+    g_indOrig = reinterpret_cast<DrawFn>(*sl.ind.slot);
+    ok = slotres::Hook(sl.ind, reinterpret_cast<void*>(&IndHook), nullptr) && (g_indSlot = sl.ind.slot);
   }
   if (!ok) {
     Unhook();

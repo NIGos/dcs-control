@@ -68,8 +68,8 @@
 // (blend, depth, raster, shaders, CB / sampler / SRV slots). A mismatch
 // latches the lean path off for the session and logs a sample.
 // [Suite] BenchFxApplySkip: bench mode 36, OFF = hook out (stock), ON = mode 2.
-// Fail-safe: vtable, slot or code-hash mismatch (masked at the split filter's
-// and srv trim's call sites) -> off with a log line.
+// Fail-safe: any dependency of the resolver's FxApplySkip lever not verified (vtable by RTTI, functions by
+// masked hash, leaves, call sites; update-robust S7b) -> off with the resolver's one line.
 // Included once from main.cpp inside its anonymous namespace, after
 // srv_span_count.h (srvspan::Fn), split_filter.h and alloc_slab.h (ReadBytes, RttiIs).
 #pragma once
@@ -87,29 +87,8 @@ constexpr int kSlot = 13;
 constexpr uint32_t kApply = 0x65850, kRendererGet = 0x15da0, kDiRet = 0x14f8f;
 constexpr uint32_t kSiteBlend = 0x67ff1, kSiteDepth = 0x68022, kSiteRaster = 0x6804c, kSiteSrv = 0x688b8;
 
-struct CodeRange {
-  uint32_t begin, end;
-  uint64_t hash;  // FNV-1a 64 of the file bytes, kMasks zeroed
-};
-const CodeRange kCode[] = {
-    {0x65850, 0x65893, 0x82ae1bb9caeeadf9ull},  // SPassBlock::Apply
-    {0x67cc0, 0x67e0f, 0x9f4b397c523ed264ull},  // state block records
-    {0x67e10, 0x67f8a, 0x6283ccf029d1aeb9ull},  // pass records
-    {0x67f90, 0x68234, 0xbcf70d5bc593c0abull},  // ApplyPassBlock
-    {0x68240, 0x68463, 0x08d547beb0aed40bull},  // ApplyRenderStateBlock
-    {0x68470, 0x68918, 0x6182750f188947baull},  // ApplyShaderBlock
-    {0x15da0, 0x15dab, 0xb18d1e0de33e026dull},  // renderer getter
-    {0x1ac20, 0x1ad0b, 0xce5d23c1a21ed3d1ull},  // DX11Renderer::setShaderResources (srvspan::kFnHash)
-    {0x1a590, 0x1a5c1, 0xdbcb1676e2cdf257ull},  // CS UAV setter
-    {0x5e210, 0x5e283, 0x05f55acc9fafcfefull},  // call table -> type
-    {0x14f8c, 0x14f8f, 0xf87dc11be38b62f6ull},  // drawIndirect: call [rax+0x68]
-};
-struct Mask {
-  uint32_t at, n;
-};
-// Patched at run time by the split filter (6 bytes) and the srv trim / span counter (5 bytes).
-const Mask kMasks[] = {{kSiteBlend, 6}, {kSiteDepth, 6}, {kSiteRaster, 6}, {0x68546, 5}, {kSiteSrv, 5}};
-
+// The analysed build's places (2.9.33 = 2.9.32's code): test oracles only. Install finds every one by content
+// (ResolveIn below).
 // Pass.
 constexpr uint32_t kPAssignN = 0x10, kPAssign = 0x18, kPBlendObj = 0x20, kPFactor = 0x28, kPMask = 0x38,
                    kPDepthObj = 0x40, kPRef = 0x48, kPBlendBlk = 0x58, kPDepthBlk = 0x60, kPRasterBlk = 0x68,
@@ -737,6 +716,7 @@ Counters g_last{};
 ApplyFn g_orig = nullptr;
 RendererFn g_renderer = nullptr;
 void** g_slot = nullptr;
+resolve::Grant g_slotGrant;  // SPassBlock vt[13], from the resolver
 uint8_t* g_dx = nullptr;
 const void* g_diRet = nullptr;
 Sites g_sites{};
@@ -915,23 +895,56 @@ uint64_t __fastcall Hook(uint8_t* pass, uint64_t flags, void* ctx, uint64_t rsIn
 // Install / attach
 // ---------------------------------------------------------------------------
 
-// FNV-1a 64 of [begin, end) with the kMasks bytes counted as zero.
-bool MaskedCodeIs(const uint8_t* base, const CodeRange& cr) {
-  uint64_t h = 0xcbf29ce484222325ull;
-  uint8_t buf[256];
-  for (uint32_t at = cr.begin; at < cr.end;) {
-    const uint32_t n = cr.end - at < sizeof(buf) ? cr.end - at : static_cast<uint32_t>(sizeof(buf));
-    if (!allocslab::ReadBytes(base + at, buf, n)) return false;
-    for (uint32_t i = 0; i < n; ++i) {
-      uint8_t v = buf[i];
-      for (const Mask& m : kMasks)
-        if (at + i >= m.at && at + i < m.at + m.n) v = 0;
-      h ^= v;
-      h *= 0x100000001b3ull;
-    }
-    at += n;
+// A leaf without .pdata (the renderer getter, the CS UAV setter, the call-table type map): its generated signature
+// (length, RIP displacements masked) compared at `rva`.
+inline bool LeafIs(const uint8_t* base, uint32_t rva, const resolve::FnSig& sig) {
+  std::vector<uint8_t> buf(sig.len);
+  return rva && allocslab::ReadBytes(base + rva, buf.data(), buf.size()) &&
+         resolve::pe::MaskedFnv(buf.data(), buf.size(), sig.masks, sig.maskCount) == sig.hash;
+}
+
+// Everything the lean Apply relies on, found by content (update-robust S7b, resolve/manifest_gen.h kLeverFxApplySkip):
+// SPassBlock's vtable by RTTI, vt[13] Apply and every function it runs by their .pdata extent and masked hash (each
+// layout offset above is a hashed instruction byte of one of them), the leaves by their own masked signatures, the
+// split filter's three state call sites and the second setShaderResources call site of ApplyShaderBlock,
+// drawIndirect's Apply call. nullptr: *r filled; else why not (the resolver's line, or the check that failed).
+struct Resolved {
+  uint32_t vt = 0, apply = 0, getter = 0, diRet = 0;
+  uint32_t sites[4] = {};  // blend, depth, raster, SRV
+  resolve::Grant slot;
+};
+const char* ResolveIn(resolve::Engine& e, const uint8_t* dx, Resolved* r) {
+  namespace rg = resolve::gen;
+  static thread_local std::string line;
+  e.ResolveModule(rg::kdx11backend, dx);
+  const resolve::Engine::Decision d = e.Lever(rg::kLeverFxApplySkip);
+  if (!d.ready) {
+    line = "fx repeat: " + d.line + "; off";
+    return line.c_str();
   }
-  return h == cr.hash;
+  auto rva = [&](uint16_t dep) { return e.Dep(dep).rva; };
+  if (rva(rg::DX_fxApplyApb) != rva(rg::DX_applyPassBlock) || rva(rg::DX_fxApbAsb) != rva(rg::DX_applyShaderBlock) ||
+      rva(rg::DX_fxRendererGet) != rva(rg::DX_fxRendererGet2))
+    return "fx repeat: Apply / ApplyPassBlock do not call the verified ApplyPassBlock / ApplyShaderBlock / getter; off";
+  if (!LeafIs(dx, rva(rg::DX_fxRendererGet), rg::kSig_DX_fxRendererGet) ||
+      !LeafIs(dx, rva(rg::DX_fxUavSetter), rg::kSig_DX_fxUavSetter) ||
+      !LeafIs(dx, rva(rg::DX_fxTypeMap), rg::kSig_DX_fxTypeMap))
+    return "fx repeat: the renderer getter, the CS UAV setter or the call-table type map differs; off";
+  if (!sfilt::ImageRelIs(dx, rva(rg::DX_drawIndirect), rg::kSig_DX_drawIndirect, rg::kImageRelHash_DX_drawIndirect))
+    return "fx repeat: DX11Renderer::drawIndirect's switch differs from the analysed build; off";
+  const resolve::Outcome& srv = e.Dep(rg::DX_srvSites);
+  if (srv.sites.size() != 2) return "fx repeat: ApplyShaderBlock's setShaderResources call sites are not two; off";
+  Resolved o;
+  o.vt = rva(rg::DX_passVtbl);
+  o.apply = rva(rg::DX_fxApply);
+  o.getter = rva(rg::DX_fxRendererGet);
+  o.diRet = rva(rg::DX_drawIndirectApply) + 3;  // after `call [rax+0x68]`
+  o.sites[0] = rva(rg::DX_sf_blend), o.sites[1] = rva(rg::DX_sf_depth), o.sites[2] = rva(rg::DX_sf_raster);
+  o.sites[3] = srv.sites[1];  // the bind after the dependency loop (the first is the per-dependency one)
+  o.slot = e.GrantFor(rg::DX_passVtbl, kSlot * 8, 8);
+  if (!o.slot.ok()) return "fx repeat: no grant for SPassBlock's Apply slot; off";
+  *r = o;
+  return nullptr;
 }
 
 bool Install() {
@@ -939,24 +952,25 @@ bool Install() {
   if (st != 0) return st > 0;
   auto* dx = reinterpret_cast<uint8_t*>(GetModuleHandleW(L"dx11backend.dll"));
   if (!dx) return false;  // retried
-  auto** vtbl = reinterpret_cast<void**>(dx + kPassVtbl);
+  Resolved r;
   const char* why = nullptr;
-  if (!allocslab::RttiIs(dx, vtbl, ".?AUSPassBlock@D3DX11Effects@@") ||
-      reinterpret_cast<uint8_t*>(SlotOriginal(&vtbl[kSlot])) != dx + kApply)
-    why = "fx repeat: SPassBlock vtable does not match this dx11backend.dll build; off";
-  for (const CodeRange& cr : kCode)
-    if (!why && !MaskedCodeIs(dx, cr)) why = "fx repeat: dx11backend code differs from the analysed build; off";
+  {
+    std::lock_guard<std::mutex> lock(resolve::payload::Mu());
+    why = ResolveIn(resolve::payload::Get(), dx, &r);
+  }
   if (why) {
     Log("%s", why);
     g_state = -1;
     return false;
   }
   g_dx = dx;
-  g_slot = &vtbl[kSlot];
-  g_orig = reinterpret_cast<ApplyFn>(dx + kApply);
-  g_renderer = reinterpret_cast<RendererFn>(dx + kRendererGet);
-  g_diRet = dx + kDiRet;
-  g_sites = {dx + kSiteBlend, dx + kSiteDepth, dx + kSiteRaster, dx + kSiteSrv};
+  g_slotGrant = r.slot;
+  resolve::ledger::Register(g_slotGrant);
+  g_slot = reinterpret_cast<void**>(g_slotGrant.data());
+  g_orig = reinterpret_cast<ApplyFn>(dx + r.apply);
+  g_renderer = reinterpret_cast<RendererFn>(dx + r.getter);
+  g_diRet = dx + r.diRet;
+  g_sites = {dx + r.sites[0], dx + r.sites[1], dx + r.sites[2], dx + r.sites[3]};
   g_state = 1;
   return true;
 }
@@ -979,7 +993,7 @@ bool SetMode(int mode) {
       g_mode = 0;
       return false;
     }
-    if (!HookSlot(g_slot, reinterpret_cast<void*>(&Hook), nullptr)) {
+    if (!resolve::ledger::HookSlot(g_slotGrant, reinterpret_cast<void*>(&Hook), nullptr)) {
       Log("fx repeat: could not patch the SPassBlock Apply slot; off");
       g_mode = 0;
       return false;
