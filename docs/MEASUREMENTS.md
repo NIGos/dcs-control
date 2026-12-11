@@ -111,7 +111,8 @@ as the record). The freeze commit of [DEVELOPING.md](DEVELOPING.md#releases) is 
 **Frozen 2026-12-11 at `064cc3a9`** (r12/integ). What ships is that tree plus `src/DcsVr.Core/KnownComponents.txt`
 committed at the final build. Later commits may only touch docs and tools that are not in the package (readers, specs,
 the checker), or fix what a release-blocking check finds. Research branches (Q43, Q8 and the rest of the Backlog) go to
-the next release.
+the next release. Fixes since the freeze: `02534e79` (engine invariant tests and `module-only-keys.txt`; the native tests and
+`check-written-keys.ps1` of the release build would have failed on the bbpack merge).
 
 | Q# | Item | Why open | What gives a verdict (reader, sha) | Build / package | Needs | Est. | Blocks release | Added | State |
 |---|---|---|---|---|---|---|---|---|---|
