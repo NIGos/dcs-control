@@ -177,7 +177,7 @@ $Items = @(
   @{ Id = 'a1-gate'; Lock = 'self'; Min = 6; Name = 'Cheeky A1 GPU gate incl. -inline-late-ready (f7-integ Cheeky build)'
     Needs = @((Join-Path $Integ 'scripts\cheeky-a1-gpu-gate.ps1'), (Join-Path $Integ 'artifacts\native\cheeky\bin\Release\CheekyRuntimeHostTests.exe'))
     Cmd = "pwsh -File $Integ\scripts\cheeky-a1-gpu-gate.ps1 (takes the lock itself)"
-    Threshold = 'GATE PASS (all 16 runs incl. -inline-late-ready, no hang) is the precondition to fly DcsTransportWorker=1'
+    Threshold = 'GATE PASS (all 17 runs incl. -inline-late-ready and -warm-gate, no hang) is the precondition to fly DcsTransportWorker=1'
     Run = { param($dir) & pwsh -NoProfile -File (Join-Path $Integ 'scripts\cheeky-a1-gpu-gate.ps1') 2>&1 | ForEach-Object { "$_" }; "__EXIT__ $LASTEXITCODE" }
     Judge = { param($t, $code, $dir)
       $late = if ($t -match '-inline-late-ready[^\r\n]*exit=0') { 'late-ready ok' } elseif ($t -match '-inline-late-ready') { 'late-ready FAILED' } else { 'late-ready not seen' }
@@ -439,7 +439,7 @@ if ($SelfTest) {
     T 'cadence-pacing' "100% tests passed, 0 tests failed out of 24`n__EXIT__ 0" 'NO DATA' 'no told off line'
     T 'cadence-pacing' "steady {pairs 250, told off 2, early 0}`nheavy {pairs 7, told off 7, early 0}`nquick {pairs 198, told off 6, early 0}`n100% tests passed out of 23`n__EXIT__ 0" 'PASS' '23 tests, 0 failed'
     T 'cadence-pacing' "steady {pairs 40, told off 0, early 0}`n96% tests passed, 1 tests failed out of 24`n__EXIT__ 8" 'FAIL'
-    T 'a1-gate' "  -inline-late-ready blocking exit=0`nGATE PASS: 16 runs on the GPU with blocking maps`n__EXIT__ 0" 'PASS' 'late-ready ok'
+    T 'a1-gate' "  -inline-late-ready blocking exit=0`nGATE PASS: 17 runs on the GPU with blocking maps`n__EXIT__ 0" 'PASS' 'late-ready ok'
     T 'a1-gate' "NOT RUN: quiet.lock held: x`n__EXIT__ 2" 'NOT RUN'
     $bb = "1:   black box cost: 320 pass boundaries per frame: {0} ms per frame on (classifier + accounting), 0.0040 ms with only the classifier (frame marks / items); threshold 0.02 ms`n1: 0 failure(s)`n__EXIT__ 0"
     T 'bbox' ($bb -f '0.0123') 'REPORT' 'live self_us'; T 'bbox' ($bb -f '0.0310') 'NO-GO'
