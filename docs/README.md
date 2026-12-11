@@ -140,7 +140,7 @@ When a document falls behind the app, list it here with what to change. Open on 
 - **RELEASE_NOTES "# Unreleased", the −6.77 ms line**: measured on trial-r12 (bc02bccf), before S7 and the later r12
   merges. Re-verify on the final package before the release ([Q5](MEASUREMENTS.md#q5)); blocks the release.
 - **RELEASE_NOTES, free cadence**: the claim stays out. OFXR 0219 flew locked at 3X; the fix (0222,
-  `fix/ofxr-0219-lock`) is not merged or flown ([Q6](MEASUREMENTS.md#q6)).
+  `fix/ofxr-0219-lock`, merged into r12 2026-12-11) is not flown yet ([Q6](MEASUREMENTS.md#q6)).
 - **Release blockers still to fly** (see the [Retest queue](MEASUREMENTS.md#retest-queue)): RC soak (Q2), F10 smoke on
   cand-r12b with the labelled rcsmoke perf amendment (Q3), the OFXR 0220/0221 pacing suite (Q4), and a final package
   rebuilt after the last merge. The release matrix (Q16) is the pilot's call.

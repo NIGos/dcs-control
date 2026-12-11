@@ -1,0 +1,212 @@
+Free cadence pairs each ready frame with its own wait (DCS Control, 2026-12-11; flight 11:06, run 20261211-1025, arm
+a2engage_a2e_b: 0219 LOCKED at 3X, 30.2 fps, cadence 3X share 0.99, where adaptive cadence's 2X gave 43-45).
+
+Cause: the planner paired a frame's xrEndFrame with an xrWaitFrame in call order (Planner::waited / ready, FIFO since
+0160). DCS waits for a frame at the session's start that it never ends: on every flight log since 2026-12-10 (B and
+C arms of 1040, the a2engage start) the frame's own wait is the second outstanding at each xrEndFrame, from the
+first frame to the last, and reset() keeps the waits. Every ready then took the wait before its own, so each sample
+spanned a frame more of the game's time: the need 76 ms (record 40 a=7, median of the locked stretch) where the
+frames' own spans gave 57-60 ms. The lead (need + margin + the trim floor) put each told time about 95 ms past the
+wait, the release ties xrEndFrame to the told time less 31 ms, and with DCS's one-ahead wait two frames then take
+95 - 31 = 65 ms: 32.7 ms a frame, N = 3 every frame. The pull never fired (it needs 45 decisions in a row at one N
+with the cycle fitting N - 1, and the cycle of a held game does not fit).
+
+- free_cadence.hpp: Planner::own_wait(at), called before ready(): the waits noted before the frame's own (its
+  xrWaitFrame's return, as waited() noted it) are frames that never ended and are dropped. Nothing where its own wait
+  is not outstanding. XRFG_FREE_CADENCE_0222.
+- openxr_layer.cpp: xrEndFrame names the frame's own wait (PendingApplicationFrame::waited_ns, found by its display
+  time as 0220's generation check finds it) before it takes sample_from / own_from / cycle_from, for this planner's
+  frames only (0220's generation).
+- tests: own_wait_tests (the pairing with and without an orphan wait, an unknown wait, and DCS's loop at 18 ms a
+  frame: in call order the orphan holds the game at 36 fps, half its frames at 3; named, 2X at 45 fps as with no
+  orphan).
+Offline evidence: tools/fgpace/test_callreplay_own_wait.py feeds the flight's own calls (60 s of the locked stretch,
+fixture tools/fgpace/fixtures/a2engage-20261211-1106.calls) to this header open loop: in call order with the start's
+orphan wait it gives the flight's logged need (76.1 ms, median |diff| 0.07 ms over 52 seconds), the frames' own need
+is 56.6 ms, and with own_wait the planner takes exactly that (median |diff| 0.00 ms).
+
+diff --git a/include/xrfg/free_cadence.hpp b/include/xrfg/free_cadence.hpp
+--- a/include/xrfg/free_cadence.hpp
++++ b/include/xrfg/free_cadence.hpp
+@@ -83,6 +83,8 @@
+ // DCS Control (0219): Held, LayerTime, Second and the Config fields below (tools/fgpace/callreplay.cpp builds
+ // against this header and the one before it).
+ #define XRFG_FREE_CADENCE_0219 1
++// DCS Control (0222): Planner::own_wait.
++#define XRFG_FREE_CADENCE_0222 1
+ 
+ namespace xrfg::latency::free_cadence {
+ 
+@@ -361,6 +363,24 @@ public:
+     // where it delayed the frame, and is not taken off again.
+     void ready(Ns at, const Held& held) noexcept { take_ready(at, held, config_.net_layer_time); }
+ 
++    // DCS Control (0222): the ready frame's own wait (its xrWaitFrame's return as waited() noted it), before its
++    // ready(): the waits noted before it are frames that never ended - DCS waits for a frame at the session's start
++    // and never submits it - and are dropped, so the ready pairs with its own wait. Paired in call order alone, that
++    // one wait put every sample one frame early for the whole session (reset() keeps the waits): each spanned a
++    // frame more, the need rose by the game's own time per frame (76 ms where its own two frames ahead took 60), and
++    // N = 3 held (flight 2026-12-11 11:06, a2engage). Nothing where its own wait is not outstanding.
++    void own_wait(Ns at) noexcept {
++        std::size_t own = 0;
++        while (own < wait_count_ && waits_[own].at != at) {
++            ++own;
++        }
++        if (own == 0 || own == wait_count_) {
++            return;
++        }
++        for (std::size_t i = own; i < wait_count_; ++i) waits_[i - own] = waits_[i];
++        wait_count_ -= own;
++    }
++
+     // DCS Control (0210): the synthetics the pair ending with the frame just ended really queued ahead of the next
+     // frame's GPU work (free_slots: 0 to N; 0 where no pair was made). Replaces N - 1 at the next decide().
+     void queued(std::uint32_t synthetics) noexcept {
+diff --git a/src/layer/openxr_layer.cpp b/src/layer/openxr_layer.cpp
+--- a/src/layer/openxr_layer.cpp
++++ b/src/layer/openxr_layer.cpp
+@@ -21506,6 +21506,11 @@ XrResult layer_end_frame_impl(
+         // next frame's wait for its own. A frame with no record is taken, as
+         // before.
+         std::optional<std::uint64_t> noted_generation;
++        // DCS Control (0222): and the return of the frame's own wait, which
++        // the planner pairs the ready with (Planner::own_wait): DCS waits for
++        // a frame at the session's start that it never ends, and in call
++        // order alone every ready took the wait before its own.
++        std::int64_t own_waited_ns = 0;
+         if (state->free_cadence_configured && end_info != nullptr) {
+             std::scoped_lock lock(state->mutex);
+             const auto record = std::find_if(
+@@ -21516,6 +21521,7 @@ XrResult layer_end_frame_impl(
+                 });
+             if (record != state->pending_frames.rend()) {
+                 noted_generation = record->free_generation;
++                own_waited_ns = record->waited_ns; // DCS Control (0222)
+             }
+         }
+         if (state->free_cadence_configured) {
+@@ -21525,6 +21531,13 @@ XrResult layer_end_frame_impl(
+             std::int64_t cycle_from = 0;
+             {
+                 std::scoped_lock free_lock(state->free_cadence_mutex);
++                // DCS Control (0222): the frame's own wait first (the waits
++                // noted before it are frames that never ended), so the spans
++                // below start where they should.
++                if (own_waited_ns > 0 &&
++                    (!noted_generation || *noted_generation == state->free_cadence_generation)) {
++                    state->free_cadence_planner.own_wait(own_waited_ns);
++                }
+                 from = state->free_cadence_planner.sample_from();
+                 own_from = state->free_cadence_planner.own_from();
+                 cycle_from = state->free_cadence_planner.cycle_from();
+diff --git a/tests/free_cadence_tests.cpp b/tests/free_cadence_tests.cpp
+--- a/tests/free_cadence_tests.cpp
++++ b/tests/free_cadence_tests.cpp
+@@ -708,7 +708,9 @@ struct DcsRun {
+     double fps{};
+ };
+ 
+-DcsRun dcs_loop(bool net) {
++// DCS Control (0222): `orphan`, DCS's first wait for a frame it never ends (every flight since 2026-12-10), noted
++// before frame 0's; `own`, the layer naming each ready frame's own wait (Planner::own_wait).
++DcsRun dcs_loop(bool net, bool orphan = false, bool name_own = false, double work_ms = 14.0) {
+     Config config = net ? net_config() : model_config(1, 3);
+     config.margin = ms(2.0);
+     if (net) {
+@@ -722,7 +724,7 @@ DcsRun dcs_loop(bool net) {
+     LayerTime time;
+     constexpr std::uint32_t kRender = 1, kWait = 2;
+     constexpr std::size_t kFrames = 2000;
+-    const Ns work = ms(14.0), rel = ms(31.0), e = ms(1.4);
++    const Ns work = ms(work_ms), rel = ms(31.0), e = ms(1.4);
+     std::vector<Ns> told(kFrames), exit(kFrames), ready(kFrames), wret(kFrames), begin(kFrames);
+     DcsRun run{};
+     // The wait for frame k, called at `call` (in time order: before frame k-1 is ready).
+@@ -740,6 +742,9 @@ DcsRun dcs_loop(bool net) {
+         planner.waited(wret[k], step.active ? step.hold : 0);
+         time.add(kWait, LayerTime::Call::wait, call, wret[k]);
+     };
++    if (orphan) {
++        planner.waited(ms(990.0));
++    }
+     wait_for(0, ms(1000.0), 0);
+     for (std::size_t k = 0; k < kFrames; ++k) {
+         // Frame k begins once xrEndFrame of k-1 returned and its own wait did.
+@@ -750,6 +755,9 @@ DcsRun dcs_loop(bool net) {
+             wait_for(k + 1, (k >= 1 ? exit[k - 1] : begin[k]) + ms(0.2), begin[k] + ms(0.05));
+         }
+         ready[k] = begin[k] + ms(0.1) + work;
++        if (name_own) {
++            planner.own_wait(wret[k]);
++        }
+         if (net) {
+             Held held{};
+             const Ns from = planner.sample_from(), own = planner.own_from(), cycle = planner.cycle_from();
+@@ -784,6 +792,59 @@ void dcs_loop_tests() {
+                 std::to_string(fixed.fps) + " fps)");
+ }
+ 
++// DCS Control (0222): a ready pairs with its own wait (Planner::own_wait), whatever waits came before it that no frame
++// ended. Flight 2026-12-11 11:06 (a2engage): DCS's first wait is for a frame it never ends; paired in call order
++// every sample then spanned a frame more (the need 76 ms where its own was 60) and N = 3 held at 30 fps.
++void own_wait_tests() {
++    // The pairing (net_sample_tests' frames): 44 ms with its own wait, whatever wait came first.
++    for (const bool orphan : {false, true}) {
++        for (const bool own : {false, true}) {
++            Planner planner(net_config());
++            Ns t = ms(1000.0);
++            if (orphan) {
++                planner.waited(t - ms(500.0));
++            }
++            for (int i = 0; i < 10; ++i) {
++                planner.waited(t);
++                if (own) {
++                    planner.own_wait(t);
++                }
++                Held held{};
++                held.sample = ms(12.0);
++                planner.ready(t + ms(25.0), held);
++                t += ms(30.0);
++            }
++            const Step step = planner.decide(t, t, 0, kPeriod, 2);
++            const bool paired = !orphan || own;
++            require(step.active && (paired ? step.lead == ms(44.0) + ms(2.0) - kPeriod
++                                           : step.lead > ms(44.0) + ms(2.0) - kPeriod),
++                    std::string("own wait: ") + (orphan ? "orphan" : "none") + (own ? ", named" : ", call order"));
++        }
++    }
++    // Its own wait not outstanding (a ready the planner never saw the wait of): call order stands.
++    Planner planner(net_config());
++    planner.waited(ms(1000.0));
++    planner.own_wait(ms(999.0));
++    require(planner.own_from() == ms(1000.0), "own wait: unknown, nothing dropped");
++    planner.waited(ms(1010.0));
++    planner.own_wait(ms(1010.0));
++    require(planner.own_from() == ms(1010.0), "own wait: the earlier wait dropped");
++    // DCS's loop as the flights run it (the game 18 ms a frame, between one and two periods; tests/dcs_loop): with
++    // the start's orphan wait, in call order the need grows by a frame and the game is held near 3; named, as with no
++    // orphan at all.
++    const DcsRun clean = dcs_loop(true, false, false, 18.0);
++    const DcsRun orphaned = dcs_loop(true, true, false, 18.0);
++    const DcsRun named = dcs_loop(true, true, true, 18.0);
++    std::cout << "own wait: no orphan " << clean.frames[1] << "/" << clean.frames[2] << "/" << clean.frames[3] << " "
++              << clean.fps << " fps; orphan in call order " << orphaned.frames[1] << "/" << orphaned.frames[2] << "/"
++              << orphaned.frames[3] << " " << orphaned.fps << " fps; orphan named " << named.frames[1] << "/"
++              << named.frames[2] << "/" << named.frames[3] << " " << named.fps << " fps\n";
++    require(named.frames[1] == clean.frames[1] && named.frames[2] == clean.frames[2] &&
++                named.frames[3] == clean.frames[3],
++            "own wait: the orphan named changes nothing");
++    require(orphaned.fps < clean.fps - 5.0, "own wait: in call order the orphan holds the game");
++}
++
+ // DCS Control (0220): the live switch's decision (mode_of_bits, live_switch).
+ void live_switch_tests() {
+     // The bits: slots count only under free cadence.
+@@ -845,6 +906,7 @@ int main() {
+         pull_tests();
+         trim_tests();
+         dcs_loop_tests();
++        own_wait_tests(); // DCS Control (0222)
+     } catch (const std::exception& error) {
+         std::cerr << "free_cadence_tests failed: " << error.what() << '\n';
+         return 1;
