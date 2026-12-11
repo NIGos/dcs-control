@@ -6,8 +6,12 @@ the builds it knows. This file explains each way the levers find DCS and lists e
 address or a stamp, with a plan for each. Every lever's method is in its row of [LEVERS.md](LEVERS.md) (column
 "Finds DCS").
 
-State: `robust/s7-dev` (S7 on top of `r12/integ` bc02bccf), DCS 2.9.33.31054. Since S7 no lever or counter finds DCS by a
-fixed address or a PE stamp; the open list below is empty.
+State: `r12/integ` (550dc3b3), 2026-12-11, DCS 2.9.33.31054. S7 is merged (48387e98). Since S7 no engine-module lever or
+counter finds DCS by a fixed address or a PE stamp; the open list below is empty. Outside the engine module, dcs-cpu-opt
+still also accepts 2.9.32 builds by PE identity as a fast path (section 5); on any other build its content checks decide.
+On 2.9.33 the S7 resolution rests on the offline resolver tests: the only live resolve log on 2.9.33 (verify r12) was
+taken on trial-r12 bc02bccf, before S7; the re-read on the final package is queued
+([MEASUREMENTS.md, Q5](MEASUREMENTS.md#q5)).
 
 ## The rule that comes first: the terrain zone check
 
@@ -26,7 +30,8 @@ How the code enforces it:
 - `resolve/payload.h` `TargetAllowed`: code addresses learnt at run time (the developer counters' vtable slots) are
   refused when their function overlaps a zone, or when the zone cannot be located.
 - Upstream work is allowed: reducing terrain visits before they reach the visitor (for example merging each view's water
-  sample into its main sample through DCS's own merge path, `perf/f9-water-merge`) is fine, as long as the visitor and
+  sample into its main sample through DCS's own merge path, `[Water] MergeWaterSample`, `robust/water-merge`, merged in
+  r12 and NO-GO for exactness on 2.9.33) is fine, as long as the visitor and
   the check are never touched. `[RtMeasure] QuadtreeWalk` (branch `diag/rt-measure`) times the walk and must never be
   merged.
 
@@ -153,7 +158,7 @@ hashed-byte changes, shifted fields, the zone refusal, the write ledger, the loa
 | Item | Keys | How it finds DCS now (manifest lever) |
 |---|---|---|
 | Task timing | `[General] Diagnostics` (ttiming) | `TaskTiming`: Scene's seven `collectSceneObjectsInFrustum2<N>` task vtables by RTTI, each `_Do_call` (slot 2, timed) by masked hash; the group pointer (+0x10) learnt from 14 uses. |
-| Join tail counter | `[Suite] JoinTailCount` | `JoinTailCount`: both chunk task vtables by RTTI, the slot-2 thunk exact and its jump to the hashed chunk body, the launcher and inline call by call target and pattern; edCore ThreadPool by RTTI, slot 8 hashed; GraphicsCore's wait loop inside the exported `collectRenderablesAggregated`, its slot learnt, the return address from the site. On 2.9.33 the return address had moved (0xbda59 -> 0xbda49): the reason it did not resolve on 2026-12-10. |
+| Join tail counter | `[Suite] JoinTailCount` | `JoinTailCount`: both chunk task vtables by RTTI, the slot-2 thunk exact and its jump to the hashed chunk body, the launcher and inline call by call target and pattern; edCore ThreadPool by RTTI, slot 8 hashed; GraphicsCore's wait loop inside the exported `collectRenderablesAggregated`, its slot learnt, the return address from the site. On 2.9.33 the return address had moved (0xbda59 -> 0xbda49): the reason it did not resolve on 2026-12-10. The 2026-12-11 r12 flight skipped too ("collect wait loop differs"): it flew trial-r12 bc02bccf, before S7. The S7 form has not flown yet ([Q9](MEASUREMENTS.md#q9)). |
 | Direct upload | `[Model] DirectUpload`, `[Suite] DirectUploadCount`, `DirectUploadVerify` | `DirectUploadCount` / `DirectUpload`: StructBufferManager slot 8 hashed, page fields (used, data, GPU buffer, stride) and the update slot learnt; DX11StructuredBuffer Map (slot 3) hashed with its buffer fields learnt, Unmap (slot 4) exact; the counter now also requires the learnt page layout. |
 | FX apply skip, FX apply counter | `[D3D] FxApplySkip`, `[Suite] FxApplyCount` | `FxApplyCount` / `FxApplySkip`: SPassBlock vtable by RTTI, Apply = vt[13] hashed; ApplyPassBlock, ApplyRenderStateBlock, ApplyShaderBlock and the record evaluators by call and hash; the three pdata-less leaves by their generated masked signatures; the split filter's state sites, the SRV site, DX11Renderer vt[37] drawIndirect (hash plus image-relative jump table) and its `call [rax+0x68]` site. Every offset read is an instruction byte of those hashed functions. |
 | Forward recorder counter, forward split | `[Suite] ForwardRecCount`, `ForwardSplit` | `ForwardPass`: SimplePassData vtable by RTTI, the execute body by hash, slot 19 must point at a thunk that jumps to it; seven offsets learnt and compared. `ForwardRenderer`: DX11Renderer vt[54] / vt[40] exact, +0xd4 / +0x2120 learnt from drawIndirect. Both had not started since the slot-19 thunk moved (2.9.30 0xa9ed0, 2.9.32+ 0xa9ec0). ModelDesc property classes by RTTI name. |

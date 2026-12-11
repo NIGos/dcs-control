@@ -25,8 +25,8 @@ Draft for the next version; its heading becomes the version when it is released.
 - **Faster terrain lookups** is now **Alternative terrain lookup** (Engine page, CPU optimizations), off by default: in testing it was slower than DCS's own lookup.
 - **Skip hidden water** (Engine page, GPU savings) is no longer marked experimental.
 - **Engine Optimizations** with every part off now count as off: nothing is installed, and the page says "On · no part on, nothing to run" (GitHub #34). Turning a part on installs the module at the next Apply or Launch.
-- **Frame generation:** less work on DCS's own frame thread (a stale GPU wait and the trace switch's file check moved to other threads). With the optional free cadence (off by default), the planner uses DCS's own frame time, so it no longer stays at 3X where 2X fits.
-- **Canopy frame and aircraft trails** frees about 34 MB of video memory by day, while the fix waits for low light.
+- **Frame generation:** less work on DCS's own frame thread (a stale GPU wait and the trace switch's file check moved to other threads).
+- **Canopy frame and aircraft trails** frees about 80 MB of video memory per focus view by day (both views were measured), while the fix waits for low light.
 - **Quad Views off:** when a layer of ours runs (frame generation, the headset panel, pupil shift, 3D audio's head pose), DCS's own quad views option is turned off too, so the Pimax runtime does not hand DCS Pimax's quad views. Back to stock DCS puts your value back.
 
 ## Fixed

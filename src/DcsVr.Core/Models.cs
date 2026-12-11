@@ -605,7 +605,8 @@ public sealed record VrProfile
     /// backend makes on every texture bind to timestamp texture-streaming use, answered from a value refreshed every
     /// <see cref="EngineTimerRefreshUs"/>. Measured +5 to +6 % FPS.</summary>
     public bool EngineShaderTimeCache { get; init; } = true;
-    /// <summary>[Scene] PartitionBoost: culling's per-model work cut into 16 chunks instead of 12. Measured +2 % FPS.</summary>
+    /// <summary>[Scene] PartitionBoost: culling's per-model work cut into 16 chunks instead of 12. Measured +2 % FPS
+    /// on 2.9.30; the 2.9.32 re-read covered collect ms only (docs/MEASUREMENTS.md).</summary>
     public bool EnginePartitionBoost { get; init; } = true;
     /// <summary>[Scene] CostWeights: culling's work split by each object's measured culling cost instead of a fixed
     /// estimate, so the tasks finish together. Measured +2.75 % FPS, p95 −4 %.</summary>
@@ -686,7 +687,7 @@ public sealed record VrProfile
     /// after the headset test on 2026-11-21 (too many artefacts). Kept only so profiles saved with it still load; the app
     /// never writes the key (a developer can still set it by hand in DcsQvCull.ini).</summary>
     public bool EngineThreeViews { get; init; }
-    /// <summary>[Water] SkipHiddenWater=3 (0.7, experimental, no-submit): DCS's water passes are not submitted for a view
+    /// <summary>[Water] SkipHiddenWater=3 (since 0.7, no-submit; the UI's experimental tag was removed in r12): DCS's water passes are not submitted for a view
     /// that earlier frames found dry (probed one frame in four). Not exact for a few frames when water comes into view.
     /// Off by default.</summary>
     public bool EngineWaterSkip { get; init; }

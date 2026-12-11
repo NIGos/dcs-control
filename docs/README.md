@@ -45,6 +45,36 @@ Every document in the repository, grouped by who reads it. One line each. The pr
 
 ## Development
 
+### How tracking works
+
+One file per concern; each fact lives in one place and the others link to it.
+
+| Concern | File |
+|---|---|
+| Every lever and ini key, its default as shipped, its status and its latest verdict (one line) | [LEVERS.md](LEVERS.md) |
+| Every verdict with its numbers, date, DCS build and evidence; the pre-registered rules; open and invalid reads | [MEASUREMENTS.md](MEASUREMENTS.md) |
+| Everything still owed: flights, reads, pilot checks, with what gives the verdict and whether it blocks a release | [MEASUREMENTS.md, Retest queue](MEASUREMENTS.md#retest-queue) |
+| Work only on branches outside the integration branch, branches to delete, features planned and never built | [PARKED.md](PARKED.md) |
+| How each lever finds DCS's code (by content, not by address) and what is still tied to a build | [ROBUSTNESS.md](ROBUSTNESS.md) |
+| Frame generation layer limits and its ini keys | [OFXR_LIMITS.md](OFXR_LIMITS.md) |
+| What the next version tells users | [RELEASE_NOTES.md](RELEASE_NOTES.md) "# Unreleased" |
+
+Rules for keeping it current:
+
+- A new verdict gets a row in MEASUREMENTS (with an `<a id>` anchor, date, DCS build and evidence path) and its LEVERS
+  verdict cell links that anchor. Pre-registered rules are never loosened after the data; a row whose own numbers meet a
+  stated rule may be relabelled, marked "reclassified YYYY-MM-DD by rule (line N)".
+- Every open row (NOT RESOLVED, INVALID, NO DATA, PILOT CHECK, never flown, weak, never measured) has a Retest queue
+  entry or a "no retest: <reason>" note.
+- A queue entry leaves the queue only by linking the new verdict's anchor and its run folder.
+- A branch with commits the integration branch lacks is named in PARKED.md; a merge moves it to "Merged into".
+- Release notes carry no hedged, pending or untested claim: a claim waiting on a flight is listed under
+  [Needs update](#needs-update) instead.
+- State lines name the integration branch and the date.
+- Before a commit, run `py -3 -I tools/check_levers_doc.py` (from the repository root).
+
+### Documents
+
 - [DEVELOPING.md](DEVELOPING.md): branches, worktrees, the quiet lock, build speed, releases, parked features, keeping
   track of levers.
 - [PARKED.md](PARKED.md): work that lives only on branches outside the integration branch, and branches to delete.
@@ -105,7 +135,17 @@ Every document in the repository, grouped by who reads it. One line each. The pr
 
 ## Needs update
 
-Nothing open. When a document falls behind the app, list it here with what to change.
+When a document falls behind the app, list it here with what to change. Open on 2026-12-11 (`r12/integ` 550dc3b3):
+
+- **RELEASE_NOTES "# Unreleased", the −6.77 ms line**: measured on trial-r12 (bc02bccf), before S7 and the later r12
+  merges. Re-verify on the final package before the release ([Q5](MEASUREMENTS.md#q5)); blocks the release.
+- **RELEASE_NOTES, the transport worker**: the worker is on by default again behind the warm-start gate (fff591cf).
+  No release-notes line yet: add it only after the 12 cand-r12b starts are clean ([Q1](MEASUREMENTS.md#q1)).
+- **RELEASE_NOTES, free cadence**: the claim stays out. OFXR 0219 flew locked at 3X; the fix (0222,
+  `fix/ofxr-0219-lock`) is not merged or flown ([Q6](MEASUREMENTS.md#q6)).
+- **Release blockers still to fly** (see the [Retest queue](MEASUREMENTS.md#retest-queue)): RC soak (Q2), F10 smoke on
+  cand-r12b with the labelled rcsmoke perf amendment (Q3), the OFXR 0220/0221 pacing suite (Q4), and a final package
+  rebuilt after the last merge. The release matrix (Q16) is the pilot's call.
 
 Checked and still accurate: PUPIL_SHIFT.md's "(experimental)" title (the app still tags Pupil shift EXPERIMENTAL);
 VALIDATION.md, APPROACHES.md, history/PLAN_DCS_VR.md and tools/rig/RIG.md carry their historical-record notes.
