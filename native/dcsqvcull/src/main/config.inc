@@ -308,6 +308,10 @@ struct Config {
   // [Contract] LuaCrossCheck (0/1, default 0): DCS's model time from the Lua hook's onSimulationFrame (DCS.getModelTime,
   // the G-load call's official Export path) against the content pairing's model time, in the line's lua_* fields.
   int contractLuaCrossCheck = 0;
+  // [Contract] RawModelTime (0/1, default 1, only inside Enable=1): DCS's raw model time per frame (frame contract
+  // revision 2, Frame::rawModelTime; raw_model_time.h): one load (or one call into World.dll) per frame. 0: the field
+  // stays 0.
+  int contractRawModelTime = 1;
   int diagShaderCatalog = 0;          // [Diag] ShaderCatalog (shcat_capture.h, f7: every shader DCS creates written once; payload start only)
   std::wstring diagShaderCatalogDir;  // [Diag] ShaderCatalogDir (absolute folder; empty: <module dir>\shaders\)
   int suitePassTimelineSec = 0;            // [Suite] PassTimelineSec: per-frame per-pass CPU timeline + collect timeline

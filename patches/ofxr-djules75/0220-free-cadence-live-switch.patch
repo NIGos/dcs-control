@@ -1,0 +1,1129 @@
+F9 FG keys (DCS Control, free cadence switched live): `[ofxr] free_cadence` and `free_cadence_slots` are followed while
+the game runs, so one DCS start can run the arms of an A/B (a2slots: off / free cadence / free cadence with slots)
+back to back, with no launch-to-launch noise. Both keys stay off unless set to 1, and both are still read at the
+session's start (0160, 0210); nothing changes while the file is not edited.
+
+The live ini watcher (0066) reads the two keys with GetPrivateProfileIntW whenever the file's time or size changed,
+as it does diag_vram / busy_wait_us / reset_prime_private (0095, 0145, 0146): xrfg::embedded::live_free_cadence()
+(bit 0 free_cadence, bit 1 free_cadence_slots; -1 before any read; a missing file or a file without [ofxr] keeps the
+last reading; the last watcher going drops it). It writes live_settings result=147 (a= new bits, b= old) when it reads
+a change (the first read writes none). Private export OFXR_LiveFreeCadenceV1 (tests).
+
+The session takes the reading at the top of each xrWaitFrame under the presenter (apply_live_free_cadence), before the
+frame's cadence is decided, so a switch lands at a frame boundary: the wait thread is the only writer of the mode
+(SessionState::free_cadence_configured / free_slots_configured, now atomic) and a frame carries the mode it was
+planned under from its wait to its end (PendingApplicationFrame::free_running and the new free_slots; the end
+frame's free release and slot plan read the record, not the flags). configure_free_cadence (the session start's own
+block, moved into a function) makes the planner and the slots' controller for a mode, with the tuning keys read from
+the ini (max_extra_latency_ms, free_cadence_synthesis_us, free_cadence_slots_eps_us / _cap_us / _tail_us), flushes
+the slots' record-41 window and starts the planner over; a switch into or out of free cadence also restarts adaptive cadence's told chain and resets its resync, as when
+adaptive cadence stops (the resync levels of free cadence's frames differ from adaptive cadence's); a switch of the slots
+alone keeps the chain and the learnt offsets and opens the resync's exit window (CadenceTimeResync::left_one, 0074), as
+when 1X is left, so the first confirmed move of each level passes its 30 s reverse hold.
+Free cadence needs adaptive cadence, a start-only key: a request to turn it on without it is logged once (below) and
+left. Slots count only under free cadence (mode_of_bits, xrfg/free_cadence.hpp: live_switch decides, tested).
+
+Flight log (bridge_flight_logger.hpp), operation adaptive_switch:
+  43 a switch: a= the new mode (bit 0 free cadence, bit 1 slots), b= the old, c= the raw QueryPerformanceCounter at the
+     switch (the frame contract's qpcFrequency clock, DcsQvCull [Contract]); followed by the new mode's 40 a=0 (and 42
+     a=0 under the slots).
+  45 the told chain at a switch (before any restart): a bit 0 restarted (free cadence on or off), bit 1 the base was set,
+     b the resync offsets of levels 2 and 3 in ms (16 bits each), c the level-1 offset in ms and its moves (bits 32-47).
+  44 a request that cannot be taken (adaptive cadence off at the start), once per distinct request: a= the bits asked
+     for, b= the mode running, c= QPC.
+Exact: nothing in the planner, the slots or the end frame's planning changed; with the two keys never edited the
+session runs as 0160 / 0210 / 0212 / 0219 (the session start made the same objects, in the same order, with the same keys;
+configure_free_cadence carries 0219's planner settings).
+
+A switch makes a new planner, with no waits (SessionState::free_cadence_generation, bumped by configure_free_cadence;
+PendingApplicationFrame::free_generation, set where the planner notes a frame's wait): a frame waited before the switch
+and ended after it gives the new planner no ready. Taken there, its ready paired the next frame's wait with it and every
+sample from then on was one frame short: on the deep pipeline at 2.6 periods the need read 48 ms for 73, the planner
+took frames of 2 that cannot fit there, ten came late and free cadence fell back about 4 s after every switch
+(2026-12-11, three runs of three; likely also the WIP's intermittent failures after a switch, which hung on how many
+frames were in flight at it and on the planner before 0219).
+With it: need 73 ms after each switch, no fallback, the live test passed every run.
+
+Tests: tests/free_cadence_tests.cpp live_switch_tests (the decision: bits, every move between the three modes,
+no reading, ignored without adaptive cadence); tests/layer_manual_disarm_tests.cpp (the watcher's reading of the two
+keys through OFXR_LiveFreeCadenceV1: missing, each combination, a missing file, back); the call chain's
+dcs-free-cadence-live (tests/ofxr_bridge_free_cadence_live.ini, started with both keys 0; dcs-free-cadence's load at
+2.6 periods in four stretches, each started by rewriting the two keys: free cadence, its slots, free cadence alone,
+none; each stretch judged as the steady stretch of dcs-free-cadence once its settle window is past: every real frame at its
+told time, as many synthetics as periods between told times less one, nothing empty or early or out of order; free
+cadence off again against the same scenario with the keys never switched on) and its ctest
+xrfg_layer_adaptive_free_cadence_live (layer_free_cadence.cmake: REQUIRE the four 43 in order with a QPC, the four 147,
+REQUIRE_EXACT four 43, no 44, one 42 a=0; pacing-labelled like the other free cadence layer tests). On 0219 the live
+case is a deep-pipeline case (pipelined_deep_hold, as the ini has it): its free stretches are judged by the deep hold's
+arithmetic (harness amendment 2026-12-10: at 2.6 periods the cadence is 3, no slower than 32.5 frames a second), and
+the fallback (record 40 a=2) is forbidden in its flight log, as for on_deep_hold, slots and ahead.
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -1743,6 +1743,13 @@ if(WIN32 AND XRFG_BUILD_LAYER)
+         # readiness latency stays that of a frame (MAX_LATENCY_US): a free
+         # frame's release is its xrWaitFrame's return (the on cases log no
+         # readiness latency in this scenario).
++        # DCS Control (0220): and live, dcs-free-cadence-live: the same
++        # load with free_cadence and free_cadence_slots rewritten while the
++        # session runs (free cadence on, its slots on, slots off, free cadence
++        # off): four record 43 in that order, each with the QPC of its switch,
++        # the watcher's four live_settings 147, the modes' own records (40 a=0
++        # three times, 42 a=0 once), free cadence active again after the
++        # switches (40 a=1 at least three times), no request ignored (44).
+         # DCS Control (0219): and `ahead`, the slots case with DCS's one-ahead
+         # wait (dcs-free-cadence-ahead): the next frame's wait joined only
+         # after this frame's xrEndFrame; the planner's second (40 a=7) once a
+@@ -1754,7 +1761,7 @@ if(WIN32 AND XRFG_BUILD_LAYER)
+         # 1.6 periods, where 2 fits and the planner has to take it (0160 held
+         # 3: the B arms' lock).
+         set(free_fell_back "-DFORBID=op=adaptive_switch result=40 dur_us=[0-9]+ a=2 ")
+-        foreach(free_case IN ITEMS off on on_deep_hold slots ahead light)
++        foreach(free_case IN ITEMS off on on_deep_hold slots ahead light live)
+             set(free_count "")
+             set(free_latency "")
+             set(free_forbid "")
+@@ -1794,6 +1801,15 @@ if(WIN32 AND XRFG_BUILD_LAYER)
+                     "-DREQUIRE_COUNT=op=adaptive_switch result=42 dur_us=0 a=1 =>200@@op=adaptive_switch result=40 dur_us=[0-9]+ a=7 =>5"
+                     "-DSLOT_WINDOW_MAX_US=1500000")
+                 set(free_latency "-DMAX_LATENCY_US=150000")
++            elseif(free_case STREQUAL "live")
++                set(free_ini "ofxr_bridge_free_cadence_live.ini")
++                set(free_mode "dcs-free-cadence-live")
++                set(free_off "")
++                set(free_forbid "${free_fell_back}")
++                set(free_count
++                    "-DREQUIRE=op=adaptive_switch result=43 dur_us=0 a=1 b=0 c=[1-9][0-9]*.*op=adaptive_switch result=43 dur_us=0 a=3 b=1 c=[1-9][0-9]*.*op=adaptive_switch result=43 dur_us=0 a=1 b=3 c=[1-9][0-9]*.*op=adaptive_switch result=43 dur_us=0 a=0 b=1 c=[1-9][0-9]*@@op=live_settings result=147 dur_us=0 a=1 b=0 @@op=live_settings result=147 dur_us=0 a=3 b=1 @@op=live_settings result=147 dur_us=0 a=1 b=3 @@op=live_settings result=147 dur_us=0 a=0 b=1 "
++                    "-DREQUIRE_COUNT=op=adaptive_switch result=40 dur_us=0 a=0 =>3@@op=adaptive_switch result=40 dur_us=0 a=1 =>3@@op=adaptive_switch result=42 dur_us=0 a=0 =>1"
++                    "-DREQUIRE_EXACT=op=adaptive_switch result=43 =>4@@op=adaptive_switch result=44 =>0@@op=adaptive_switch result=42 dur_us=0 a=0 =>1@@op=live_settings result=147 =>4")
+             else()
+                 set(free_ini "ofxr_bridge_adaptive_cadence.ini")
+                 set(free_mode "dcs-cadence")
+@@ -2491,6 +2507,8 @@ set(XRFG_DCS_PACING_TESTS
+         xrfg_layer_adaptive_free_cadence_ahead
+         # 0219: and at 1.6 periods, where 2 fits.
+         xrfg_layer_adaptive_free_cadence_light
++        # 0220: free cadence and its slots switched while the session runs.
++        xrfg_layer_adaptive_free_cadence_live
+         xrfg_layer_adaptive_cadence_stall_two
+         xrfg_layer_adaptive_cadence_steady_two
+         xrfg_layer_fixed_two_stall
+diff --git a/include/xrfg/bridge_flight_logger.hpp b/include/xrfg/bridge_flight_logger.hpp
+--- a/include/xrfg/bridge_flight_logger.hpp
++++ b/include/xrfg/bridge_flight_logger.hpp
+@@ -413,6 +413,19 @@ enum class BridgeFlightOperation : std::uint32_t {
+     //      DCS Control (0219): c's latency is L above the pair's band bottom
+     //      (t_k - u_k: the latency the slots add to the real frame's own; 0
+     //      for a=2); L itself mixes the display and content timelines.
++    //   43 (DCS Control 0220) free cadence switched live (`[ofxr] free_cadence`
++    //      and `free_cadence_slots`, taken by the wait thread at an xrWaitFrame
++    //      from the live ini watcher's reading): a= the new mode (bit 0 free
++    //      cadence, bit 1 its slots), b= the old, c= the raw
++    //      QueryPerformanceCounter at the switch (the frame contract's
++    //      qpcFrequency clock). The planner and the slots' controller start
++    //      over; the 40 a=0 (and 42 a=0) of the new mode follow it. A frame
++    //      waited before the switch keeps its own mode through its xrEndFrame.
++    //   44 (DCS Control 0220) a request that cannot be taken (adaptive cadence
++    //      was off at the session's start), once per distinct request: a= the
++    //      mode asked for, b= the one running, c= QPC.
++    //      The watcher itself writes live_settings result=147 when it reads
++    //      the two keys changed: a= new bits, b= old.
+     // DCS Control (0047): for results 1-7, c's p90 is bits 0-31; bits 32-39
+     // are the back-off level the switch left (3X holds 5 s doubled per
+     // level, at most 40 s, before it may leave; see AdaptiveConfig::
+diff --git a/include/xrfg/embedded_control.hpp b/include/xrfg/embedded_control.hpp
+--- a/include/xrfg/embedded_control.hpp
++++ b/include/xrfg/embedded_control.hpp
+@@ -107,6 +107,15 @@ LiveAdoption adopt_live(const LiveFlow& flow, bool first = false);
+ [[nodiscard]] int live_reset_prime_private() noexcept;
+ int exchange_live_reset_prime_private(int value) noexcept;
+ 
++// DCS Control (0220): `[ofxr] free_cadence` (bit 0) and `free_cadence_slots`
++// (bit 1) as the live watcher last read them (each 1 only when the key reads
++// non-zero, as the session's start read them; the slots bit as written, the
++// layer applies it only under free_cadence); -1 before any read. The watcher
++// keeps the last reading while the file is missing or has no [ofxr] section.
++// Each session's wait thread compares it with the mode it runs and switches at
++// its next xrWaitFrame (apply_live_free_cadence).
++[[nodiscard]] int live_free_cadence() noexcept;
++
+ // DCS Control (0149): the FPS overlay's three ini values (xrfg::OverlayIniValues:
+ // [overlay] position and panel_position, [ofxr] foveated_layers) as a live
+ // watcher last read them, when it made the session and then every 250 ms only
+diff --git a/include/xrfg/free_cadence.hpp b/include/xrfg/free_cadence.hpp
+--- a/include/xrfg/free_cadence.hpp
++++ b/include/xrfg/free_cadence.hpp
+@@ -829,4 +829,43 @@ private:
+     std::uint32_t second_held_count_{};
+ };
+ 
++// DCS Control (0220): free cadence and its slots switched live (`[ofxr] free_cadence`, `free_cadence_slots`, read by
++// the live ini watcher; the layer takes a change at its next xrWaitFrame). The mode is two flags, slots only under
++// free cadence. `bits` are the watcher's reading (bit 0 free_cadence, bit 1 free_cadence_slots; negative: none).
++struct Mode {
++    bool free{};
++    bool slots{};
++    friend constexpr bool operator==(const Mode& a, const Mode& b) noexcept {
++        return a.free == b.free && a.slots == b.slots;
++    }
++};
++[[nodiscard]] constexpr Mode mode_of_bits(int bits) noexcept {
++    return Mode{(bits & 1) != 0, (bits & 1) != 0 && (bits & 2) != 0};
++}
++[[nodiscard]] constexpr std::uint32_t bits_of_mode(const Mode& mode) noexcept {
++    return (mode.free ? 1U : 0U) | (mode.slots ? 2U : 0U);
++}
++enum class LiveSwitchKind {
++    none,     // no reading, or the mode asked for is the one running
++    switched, // `to` is the new mode
++    ignored,  // asked for another mode but free cadence cannot run (adaptive cadence was off at the session's start)
++};
++struct LiveSwitch {
++    LiveSwitchKind kind{LiveSwitchKind::none};
++    Mode to{};
++};
++[[nodiscard]] constexpr LiveSwitch live_switch(int bits, const Mode& current, bool available) noexcept {
++    if (bits < 0) {
++        return {};
++    }
++    const Mode want = mode_of_bits(bits);
++    if (want == current) {
++        return {};
++    }
++    if (!available && (want.free || want.slots)) {
++        return {LiveSwitchKind::ignored, want};
++    }
++    return {LiveSwitchKind::switched, want};
++}
++
+ }  // namespace xrfg::latency::free_cadence
+diff --git a/layer/ofxr_bridge.ini b/layer/ofxr_bridge.ini
+--- a/layer/ofxr_bridge.ini
++++ b/layer/ofxr_bridge.ini
+@@ -73,7 +73,9 @@ adaptive_cadence=0
+ ; Under adaptive_cadence=1: the game is not held to its frames' cadence but
+ ; renders freely, and each frame gets the generated frames until its next
+ ; one can be ready. More real frames where the GPU has room. 0 off (default),
+-; 1 on. Read when the game starts its session.
++; 1 on. Read when the game starts its session, and again while it runs: a
++; change in this file is taken at the game's next frame (needs adaptive_cadence=1
++; from the start; the change is logged, record 43).
+ free_cadence=0
+ ; Under free_cadence=1: the most a frame may be shown later than adaptive
+ ; cadence would show it, in ms; a frame past it is held as adaptive cadence
+@@ -87,7 +89,7 @@ free_cadence_synthesis_us=1000
+ ; with generated frames placed between the game's frames by when the game
+ ; made them, instead of the world moving in uneven steps. The game's frame
+ ; is shown as it is where it falls on the line. 0 off (default), 1 on. Read
+-; when the game starts its session.
++; when the game starts its session, and again while it runs, as free_cadence.
+ free_cadence_slots=0
+ ; Under free_cadence_slots=1: how close, in microseconds, a refresh's place
+ ; on the line must be to the game's own frame to show that frame instead of
+diff --git a/src/common/embedded_control.cpp b/src/common/embedded_control.cpp
+--- a/src/common/embedded_control.cpp
++++ b/src/common/embedded_control.cpp
+@@ -176,6 +176,11 @@ int live_diag_vram() noexcept { return g_live_diag_vram.load(std::memory_order_a
+ int live_busy_wait_us() noexcept { return g_live_busy_wait_us.load(std::memory_order_acquire); } // 0145
+ int live_submission_trace() noexcept { return g_live_submission_trace.load(std::memory_order_acquire); } // 0216
+ int live_foveated_single_layer() noexcept { return g_live_foveated_single_layer.load(std::memory_order_acquire); }
++// DCS Control (0220): see live_free_cadence.
++namespace {
++std::atomic<int> g_live_free_cadence{-1};
++}
++int live_free_cadence() noexcept { return g_live_free_cadence.load(std::memory_order_acquire); }
+ 
+ // DCS Control (0149): the overlay's ini values as the newest watcher read them;
+ // see live_overlay_ini. `watchers` counts the watchers alive: with none left
+@@ -276,6 +281,7 @@ struct LiveIniWatcher::Impl {
+                 overlay.watchers = 0;
+                 overlay.known = false;
+                 publish_live_multiplier(nullptr); // DCS Control (0157)
++                g_live_free_cadence.store(-1, std::memory_order_release); // DCS Control (0220)
+             }
+         } catch (...) {
+         }
+@@ -418,6 +424,21 @@ struct LiveIniWatcher::Impl {
+                         static_cast<std::uint64_t>(prime_private_before), 0);
+                 }
+             }
++            // DCS Control (0220): free_cadence (bit 0) and free_cadence_slots
++            // (bit 1), each 1 unless it reads 0 or is missing, as the layer's
++            // session start reads them. live_settings result=147: a= the new
++            // bits, b= the old; none for the first read. The session applies
++            // them itself at a frame boundary (apply_live_free_cadence).
++            {
++                const int free_bits =
++                    (GetPrivateProfileIntW(L"ofxr", L"free_cadence", 0, ini.c_str()) != 0 ? 1 : 0) |
++                    (GetPrivateProfileIntW(L"ofxr", L"free_cadence_slots", 0, ini.c_str()) != 0 ? 2 : 0);
++                const int free_bits_before = g_live_free_cadence.exchange(free_bits, std::memory_order_acq_rel);
++                if (free_bits_before >= 0 && free_bits_before != free_bits) {
++                    bridge_flight_logger().event(BridgeFlightOperation::live_settings, 147,
++                        static_cast<std::uint64_t>(free_bits), static_cast<std::uint64_t>(free_bits_before), 0);
++                }
++            }
+             if (!baseline_known) {
+                 baseline = values.start_only;
+                 baseline_known = true;
+@@ -501,6 +522,13 @@ extern "C" __declspec(dllexport) int OFXR_LiveSubmissionTraceV1() noexcept {
+     return xrfg::embedded::live_submission_trace();
+ }
+ 
++// DCS Control (0220): private, for the live-ini test: the free cadence bits as
++// the live watcher last read them (-1 none; bit 0 free_cadence, bit 1
++// free_cadence_slots).
++extern "C" __declspec(dllexport) int OFXR_LiveFreeCadenceV1() noexcept {
++    return xrfg::embedded::live_free_cadence();
++}
++
+ // DCS Control (0157): private, for the live-ini test: the frame multiplier's
+ // reading as the live watcher last published it: -1 none, else found (bit 0),
+ // triple_frame_gen (bit 1), adaptive_frame_gen (bit 2).
+diff --git a/src/layer/openxr_layer.cpp b/src/layer/openxr_layer.cpp
+--- a/src/layer/openxr_layer.cpp
++++ b/src/layer/openxr_layer.cpp
+@@ -662,6 +662,13 @@ struct PendingApplicationFrame {
+     // returned, after the planner's hold (steady ns; 0 not known): the
+     // application's release for it where no xrEndFrame hold released it.
+     std::int64_t waited_ns{};
++    // DCS Control (0220): free cadence's slots were on when its xrWaitFrame
++    // planned it (a live switch can come between its wait and its end).
++    bool free_slots{};
++    // DCS Control (0220): the planner its xrWaitFrame was noted with
++    // (SessionState::free_cadence_generation; 0 not noted): its ready is
++    // the planner's only where that planner still runs.
++    std::uint64_t free_generation{};
+ };
+ 
+ enum class GenerationQuarantineReason : std::int64_t {
+@@ -2197,9 +2204,25 @@ struct SessionState {
+     // planner (under free_cadence_mutex) decides each frame's cadence at its
+     // xrWaitFrame from when the frames before were ready; such a frame is not
+     // held in xrEndFrame. Off: none of this runs.
+-    bool free_cadence_configured{};
++    // DCS Control (0220): atomic, switched live by the wait thread at an
++    // xrWaitFrame (apply_live_free_cadence), read by the end and presenter
++    // threads; a frame carries its own mode from its wait to its end
++    // (PendingApplicationFrame::free_slots, free_running).
++    std::atomic<bool> free_cadence_configured{};
++    // DCS Control (0220): the last request apply_live_free_cadence ignored
++    // (the watcher's bits), -1 none: one record per distinct request.
++    int free_live_ignored_bits{-1};
+     std::mutex free_cadence_mutex;
+     xrfg::latency::free_cadence::Planner free_cadence_planner;
++    // DCS Control (0220): which planner runs (under free_cadence_mutex):
++    // configure_free_cadence makes a new one, with no waits, at a live
++    // switch. A frame waited before the switch and ended after it was not
++    // noted by the new planner (PendingApplicationFrame::free_generation);
++    // its ready taken there paired the next frame's wait with it, every
++    // sample one frame short from then on (need 48 ms for 73 at 2.6
++    // periods on the deep pipeline: frames of 2 that cannot fit, ten late,
++    // the fallback 4 s after every switch, 2026-12-11).
++    std::uint64_t free_cadence_generation{};
+     // Whether the last wait under the presenter was at adaptive cadence (the
+     // wait thread's): the planner starts over when it stops.
+     bool free_cadence_was_cadence{};
+@@ -2222,7 +2245,7 @@ struct SessionState {
+     // it is not the real frame, a free frame of 1 its one synthetic. Off: none
+     // of this runs. The controller and the free_slots_* below are under
+     // free_cadence_mutex.
+-    bool free_slots_configured{};
++    std::atomic<bool> free_slots_configured{}; // DCS Control (0220): as free_cadence_configured
+     xrfg::latency::free_slots::Controller free_slots_controller;
+     // When the pair is expected queued, after its xrEndFrame's start (its
+     // synthesis on the CPU), ns: `[ofxr] free_cadence_slots_tail_us`.
+@@ -2520,6 +2543,192 @@ void free_cadence_reset(SessionState& state) noexcept {
+     }
+ }
+ 
++// DCS Control (0160, 0210, 0220): free cadence's mode: the planner and the
++// slots' controller for `free` and `slots` (slots only under free), with the
++// tuning keys read from the ini, as the session's start made them (0160 read
++// them there; 0220 makes the same at a live switch). Everything the planner
++// and the controller keep starts over; the flags go last, so a thread that
++// sees a mode finds its objects made. The flight log: record 40 a=0 (and 42
++// a=0 under the slots), as at the start.
++void configure_free_cadence(SessionState& state, bool free, bool slots) noexcept {
++    slots = free && slots;
++    std::scoped_lock free_lock(state.free_cadence_mutex);
++    xrfg::latency::free_cadence::Config free_config{};
++    std::uint32_t cap_ms = 0;
++    if (free) {
++        // `[ofxr] max_extra_latency_ms` (0: no cap), in the record's b.
++        cap_ms = xrfg::implicit_layer::read_max_extra_latency_ms(current_layer_directory());
++        free_config.max_extra_latency =
++            static_cast<xrfg::latency::free_cadence::Ns>(cap_ms) * xrfg::latency::free_cadence::kMs;
++        // `[ofxr] free_cadence_synthesis_us`: the GPU-queue guard (the
++        // synthesis a frame queues ahead of the next one's GPU work).
++        const std::uint32_t synthesis_us =
++            xrfg::implicit_layer::read_free_cadence_synthesis_us(current_layer_directory());
++        free_config.synthesis =
++            static_cast<xrfg::latency::free_cadence::Ns>(synthesis_us) * 1000;
++        // DCS Control (0210): `free_cadence_slots`, its synthetic in the
++        // real frame's slot counted by the planner (Config::slot_synthetic).
++        free_config.slot_synthetic = slots;
++        // DCS Control (0219): the need is the game's own time (every layer
++        // call's time that delayed the frame taken off: g_free_layer_time),
++        // the one-ahead wait counted only where the frame waited for it; a
++        // safer start (a second of samples, none from a load's first second
++        // or a stall over three times the median while warming up, the
++        // first frame at adaptive cadence's level, the lead moved by at most
++        // 2 ms up and 0.5 ms down a frame); the downward pull after 45
++        // frames at one cadence. See xrfg/free_cadence.hpp (0219) and
++        // tools/fgpace/callreplay.py (the replay of DCS's own call timings).
++        free_config.net_layer_time = true;
++        free_config.end_cost = kFreeCadenceEndCostNs;
++        free_config.min_samples = 45;
++        free_config.min_span = xrfg::latency::free_cadence::kS;
++        free_config.settle = xrfg::latency::free_cadence::kS;
++        free_config.stall_ratio = 3;
++        free_config.start_from_level = true;
++        free_config.lead_up = 2 * xrfg::latency::free_cadence::kMs;
++        free_config.lead_down = xrfg::latency::free_cadence::kMs / 2;
++        free_config.pull_after = 45;
++        // The lead trimmed by 0.5 ms a second while no frame came late for
++        // 2 s, at most its margin and the deep pipeline's period; 3 ms back
++        // per late frame (the replay: a held DCS frame is ready 6-14 ms
++        // before the presenter needs it).
++        free_config.trim_up = xrfg::latency::free_cadence::kMs / 2;
++        free_config.trim_back = 3 * xrfg::latency::free_cadence::kMs;
++        // And past nothing: late frames raise the lead by up to 10 ms over the
++        // planner's own (the call chain's deep pipeline needs its frames a
++        // few ms earlier than the allowance says: every N = 2 came late until
++        // the fallback without it, 2026-12-10).
++        free_config.trim_floor = 10 * xrfg::latency::free_cadence::kMs;
++        g_free_layer_time_on.store(true, std::memory_order_relaxed);
++    }
++    state.free_cadence_planner = xrfg::latency::free_cadence::Planner(free_config);
++    ++state.free_cadence_generation;
++    state.free_slots_controller.reset();
++    state.free_slots_last_display = 0;
++    state.free_slots_frame_contract = 0;
++    flush_free_slots_window_locked(state, state.free_slots_window_last);
++    std::int32_t eps_us = 0, cap_us = 0, tail_us = 0;
++    xrfg::latency::free_slots::Config slots_config{};
++    if (slots) {
++        // `free_cadence_slots_eps_us`, `_cap_us` (0: none) and `_tail_us`.
++        eps_us = xrfg::implicit_layer::read_free_cadence_slots_us(
++            current_layer_directory(), L"free_cadence_slots_eps_us",
++            static_cast<std::int32_t>(slots_config.eps / 1000), 0, 5000);
++        cap_us = xrfg::implicit_layer::read_free_cadence_slots_us(
++            current_layer_directory(), L"free_cadence_slots_cap_us",
++            slots_config.cap < 0 ? 0 : static_cast<std::int32_t>(slots_config.cap / 1000), 0, 50000);
++        tail_us = xrfg::implicit_layer::read_free_cadence_slots_us(
++            current_layer_directory(), L"free_cadence_slots_tail_us", 3000, 0, 20000);
++        slots_config.eps = static_cast<xrfg::latency::free_slots::Ns>(eps_us) * 1000;
++        slots_config.cap = cap_us == 0 ? -1 : static_cast<xrfg::latency::free_slots::Ns>(cap_us) * 1000;
++        state.free_slots_tail_ns = static_cast<std::int64_t>(tail_us) * 1000;
++        state.free_slots_controller = xrfg::latency::free_slots::Controller(slots_config);
++    }
++    state.free_slots_configured.store(slots, std::memory_order_release);
++    state.free_cadence_configured.store(free, std::memory_order_release);
++    if (free) {
++        log_free_cadence_event(
++            0, cap_ms, free_config.synthesis, free_config.max_frames, 0);
++    }
++    if (slots) {
++        // Record 42 a=0: b= eps us (bits 0-31), cap us (32-63, 0 none);
++        // c= tail us (0-23), rate us (24-43), margin us (44-63).
++        xrfg::bridge_flight_logger().event(
++            xrfg::BridgeFlightOperation::adaptive_switch,
++            42,
++            0,
++            static_cast<std::uint64_t>(eps_us) | (static_cast<std::uint64_t>(cap_us) << 32),
++            (static_cast<std::uint64_t>(tail_us) & 0xffffffU) |
++                ((static_cast<std::uint64_t>(slots_config.rate / 1000) & 0xfffffU) << 24) |
++                ((static_cast<std::uint64_t>(slots_config.margin / 1000) & 0xfffffU) << 44));
++    }
++}
++
++// DCS Control (0220): `[ofxr] free_cadence` and `free_cadence_slots` followed
++// live. Called by the wait thread at the top of each xrWaitFrame under the
++// presenter (before the frame's cadence is decided, with the locks that
++// serialize the waits held), so a switch lands between two frames: the frame
++// waited before keeps the mode it was planned in through its xrEndFrame
++// (PendingApplicationFrame::free_running, free_slots), the one waited now is
++// planned in the new. The watcher's reading comes from the file (free
++// cadence needs adaptive cadence, a start-only key: without it a request is
++// logged once and left). A switch starts free cadence over (the planner, the
++// slots' controller, adaptive cadence's told base and resync, as when
++// adaptive cadence stops) and writes record 43 once:
++//   adaptive_switch result=43: a= the new mode (bit 0 free cadence, bit 1
++//   slots), b= the old, c= the raw QueryPerformanceCounter at the switch
++//   (header.qpcFrequency of the frame contract, DcsQvCull [Contract], is the
++//   same clock), so a reader can put the change on its own timeline.
++//   result=44: a request that could not be taken (adaptive cadence off at the
++//   session's start): a= the bits asked for, b= the mode running, c= QPC.
++void apply_live_free_cadence(SessionState& state) noexcept {
++    try {
++        namespace fc = xrfg::latency::free_cadence;
++        const int bits = xrfg::embedded::live_free_cadence();
++        if (bits < 0) {
++            return;
++        }
++        const fc::Mode current{state.free_cadence_configured.load(), state.free_slots_configured.load()};
++        const fc::LiveSwitch change = fc::live_switch(bits, current, state.cadence_configured);
++        if (change.kind == fc::LiveSwitchKind::none) {
++            state.free_live_ignored_bits = -1;
++            return;
++        }
++        const std::int64_t qpc = frame_record_counter();
++        if (change.kind == fc::LiveSwitchKind::ignored) {
++            if (state.free_live_ignored_bits != bits) {
++                state.free_live_ignored_bits = bits;
++                xrfg::bridge_flight_logger().event(
++                    xrfg::BridgeFlightOperation::adaptive_switch, 44, fc::bits_of_mode(change.to),
++                    fc::bits_of_mode(current), static_cast<std::uint64_t>(qpc));
++            }
++            return;
++        }
++        state.free_live_ignored_bits = -1;
++        configure_free_cadence(state, change.to.free, change.to.slots);
++        // Into free cadence and out of it the told times start again from the
++        // presenter's estimate, as after adaptive cadence stops: the hold's
++        // per-level resync offsets are not the free ones (one start in eight
++        // kept the hold's offset, three periods late, with no restart).
++        // Between free cadence's two forms (the slots on or off) the told
++        // chain goes on and the learnt offsets stay, but the frames shown
++        // land a period or two off them, and the resync's hold refuses a
++        // move against its last one for 30 s (a stretch of 8 s then ran at
++        // two periods off): the exit window of 1X (CadenceTimeResync::
++        // left_one, 0074) lets the first confirmed move of each level
++        // through, whatever its direction. The caller holds the presenter's
++        // mutex, as the resync's other writers do.
++        // adaptive_switch result=45, the told chain at the switch (before any
++        // restart): a bit 0 the told chain restarted, bit 1 its base was set,
++        // b the resync's learnt offset at levels 2 and 3 in ms (signed 16 bits
++        // each, bits 0-15 and 16-31), c the level-1 offset in ms (bits 0-15)
++        // and the moves it has made (bits 32-47).
++        {
++            const auto offset_ms = [&](std::size_t level) {
++                return static_cast<std::uint64_t>(static_cast<std::uint16_t>(static_cast<std::int16_t>(
++                    std::clamp<std::int64_t>(state.cadence_resync.offset[level] / 1'000'000, -32768, 32767))));
++            };
++            const bool restart = current.free != change.to.free;
++            xrfg::bridge_flight_logger().event(
++                xrfg::BridgeFlightOperation::adaptive_switch, 45,
++                (restart ? 1U : 0U) | (state.cadence_told_base != 0 ? 2U : 0U),
++                offset_ms(1) | (offset_ms(2) << 16),
++                offset_ms(0) | (static_cast<std::uint64_t>(state.cadence_resync.moves & 0xffffU) << 32));
++        }
++        if (current.free != change.to.free) {
++            state.cadence_told_base = 0;
++            state.cadence_resync.reset();
++        } else {
++            state.cadence_resync.left_one(
++                static_cast<xrfg::latency::Nanoseconds>(state.last_virtual_display_time));
++        }
++        xrfg::bridge_flight_logger().event(
++            xrfg::BridgeFlightOperation::adaptive_switch, 43, fc::bits_of_mode(change.to),
++            fc::bits_of_mode(current), static_cast<std::uint64_t>(qpc));
++    } catch (...) {
++    }
++}
++
+ // DCS Control (0210): free cadence's slots for one pair (xrfg/free_slots.hpp),
+ // planned at the pair's xrEndFrame, before its synthesis.
+ struct FreeSlotsPlan {
+@@ -7754,88 +7963,14 @@ XrResult layer_create_session_impl(
+             xrfg::bridge_flight_logger().event(xrfg::BridgeFlightOperation::adaptive_switch, 41, 0, 0, 0);
+         }
+     }
+-    // DCS Control (0160): free cadence, only with adaptive cadence.
+-    state->free_cadence_configured = state->cadence_configured &&
+-        xrfg::implicit_layer::read_free_cadence(current_layer_directory());
+-    if (state->free_cadence_configured) {
+-        // `[ofxr] max_extra_latency_ms` (0: no cap), in the record's b.
+-        const std::uint32_t cap_ms =
+-            xrfg::implicit_layer::read_max_extra_latency_ms(current_layer_directory());
+-        xrfg::latency::free_cadence::Config free_config{};
+-        free_config.max_extra_latency =
+-            static_cast<xrfg::latency::free_cadence::Ns>(cap_ms) * xrfg::latency::free_cadence::kMs;
+-        // `[ofxr] free_cadence_synthesis_us`: the GPU-queue guard (the
+-        // synthesis a frame queues ahead of the next one's GPU work).
+-        const std::uint32_t synthesis_us =
+-            xrfg::implicit_layer::read_free_cadence_synthesis_us(current_layer_directory());
+-        free_config.synthesis =
+-            static_cast<xrfg::latency::free_cadence::Ns>(synthesis_us) * 1000;
+-        // DCS Control (0210): `[ofxr] free_cadence_slots`, its synthetic in
+-        // the real frame's slot counted by the planner (Config::slot_synthetic);
+-        // `free_cadence_slots_eps_us`, `_cap_us` (0: none) and `_tail_us`.
+-        state->free_slots_configured =
+-            xrfg::implicit_layer::read_free_cadence_slots(current_layer_directory());
+-        free_config.slot_synthetic = state->free_slots_configured;
+-        // DCS Control (0219): the need is the game's own time (every layer
+-        // call's time that delayed the frame taken off: g_free_layer_time),
+-        // the one-ahead wait counted only where the frame waited for it; a
+-        // safer start (a second of samples, none from a load's first second
+-        // or a stall over three times the median while warming up, the
+-        // first frame at adaptive cadence's level, the lead moved by at most
+-        // 2 ms up and 0.5 ms down a frame); the downward pull after 45
+-        // frames at one cadence. See xrfg/free_cadence.hpp (0219) and
+-        // tools/fgpace/callreplay.py (the replay of DCS's own call timings).
+-        free_config.net_layer_time = true;
+-        free_config.end_cost = kFreeCadenceEndCostNs;
+-        free_config.min_samples = 45;
+-        free_config.min_span = xrfg::latency::free_cadence::kS;
+-        free_config.settle = xrfg::latency::free_cadence::kS;
+-        free_config.stall_ratio = 3;
+-        free_config.start_from_level = true;
+-        free_config.lead_up = 2 * xrfg::latency::free_cadence::kMs;
+-        free_config.lead_down = xrfg::latency::free_cadence::kMs / 2;
+-        free_config.pull_after = 45;
+-        // The lead trimmed by 0.5 ms a second while no frame came late for
+-        // 2 s, at most its margin and the deep pipeline's period; 3 ms back
+-        // per late frame (the replay: a held DCS frame is ready 6-14 ms
+-        // before the presenter needs it).
+-        free_config.trim_up = xrfg::latency::free_cadence::kMs / 2;
+-        free_config.trim_back = 3 * xrfg::latency::free_cadence::kMs;
+-        // And past nothing: late frames raise the lead by up to 10 ms over the
+-        // planner's own (the call chain's deep pipeline needs its frames a
+-        // few ms earlier than the allowance says: every N = 2 came late until
+-        // the fallback without it, 2026-12-10).
+-        free_config.trim_floor = 10 * xrfg::latency::free_cadence::kMs;
+-        g_free_layer_time_on.store(true, std::memory_order_relaxed);
+-        state->free_cadence_planner = xrfg::latency::free_cadence::Planner(free_config);
+-        log_free_cadence_event(
+-            0, cap_ms, free_config.synthesis, free_config.max_frames, 0);
+-        if (state->free_slots_configured) {
+-            xrfg::latency::free_slots::Config slots_config{};
+-            const std::int32_t eps_us = xrfg::implicit_layer::read_free_cadence_slots_us(
+-                current_layer_directory(), L"free_cadence_slots_eps_us",
+-                static_cast<std::int32_t>(slots_config.eps / 1000), 0, 5000);
+-            const std::int32_t cap_us = xrfg::implicit_layer::read_free_cadence_slots_us(
+-                current_layer_directory(), L"free_cadence_slots_cap_us",
+-                slots_config.cap < 0 ? 0 : static_cast<std::int32_t>(slots_config.cap / 1000), 0, 50000);
+-            const std::int32_t tail_us = xrfg::implicit_layer::read_free_cadence_slots_us(
+-                current_layer_directory(), L"free_cadence_slots_tail_us", 3000, 0, 20000);
+-            slots_config.eps = static_cast<xrfg::latency::free_slots::Ns>(eps_us) * 1000;
+-            slots_config.cap = cap_us == 0 ? -1 : static_cast<xrfg::latency::free_slots::Ns>(cap_us) * 1000;
+-            state->free_slots_tail_ns = static_cast<std::int64_t>(tail_us) * 1000;
+-            state->free_slots_controller = xrfg::latency::free_slots::Controller(slots_config);
+-            // Record 42 a=0: b= eps us (bits 0-31), cap us (32-63, 0 none);
+-            // c= tail us (0-23), rate us (24-43), margin us (44-63).
+-            xrfg::bridge_flight_logger().event(
+-                xrfg::BridgeFlightOperation::adaptive_switch,
+-                42,
+-                0,
+-                static_cast<std::uint64_t>(eps_us) | (static_cast<std::uint64_t>(cap_us) << 32),
+-                (static_cast<std::uint64_t>(tail_us) & 0xffffffU) |
+-                    ((static_cast<std::uint64_t>(slots_config.rate / 1000) & 0xfffffU) << 24) |
+-                    ((static_cast<std::uint64_t>(slots_config.margin / 1000) & 0xfffffU) << 44));
+-        }
+-    }
++    // DCS Control (0160): free cadence, only with adaptive cadence; (0210)
++    // its slots, only with free cadence; (0220) both switchable live from
++    // here on (apply_live_free_cadence), the same function making the mode.
++    configure_free_cadence(
++        *state,
++        state->cadence_configured &&
++            xrfg::implicit_layer::read_free_cadence(current_layer_directory()),
++        xrfg::implicit_layer::read_free_cadence_slots(current_layer_directory()));
+     state->cadence_controller = xrfg::latency::CadenceController(
+         xrfg::latency::cadence_config_for(
+             xrfg::latency::cadence_preference_from(state->cadence_preference)));
+@@ -8535,6 +8670,9 @@ XrResult layer_wait_frame_impl(
+             state->presenter_stop_requested) {
+             return XR_ERROR_SESSION_NOT_RUNNING;
+         }
++        // DCS Control (0220): free cadence and its slots, as the live ini says,
++        // before this frame's cadence is decided: a switch lands between frames.
++        apply_live_free_cadence(*state);
+         const bool generation_off =
+             state->manual_control.stop_requested() || !state->menu_enabled;
+         // DCS Control (0032): adaptive cadence. The frame's own cadence is
+@@ -9004,6 +9142,8 @@ XrResult layer_wait_frame_impl(
+             cadence_frames != 0,
+             cadence_resync_periods, // DCS Control (0063)
+             free_frame_planned, // DCS Control (0160)
++            0, // waited_ns: set when the wait returns (0210)
++            free_frame_planned && state->free_slots_configured.load(), // DCS Control (0220)
+         });
+         constexpr std::size_t kMaximumPendingFrameRecords = 32;
+         while (state->pending_frames.size() > kMaximumPendingFrameRecords) {
+@@ -9034,6 +9174,12 @@ XrResult layer_wait_frame_impl(
+         // release of a frame no xrEndFrame hold released (one free cadence
+         // planned, or the first after one; see free_cadence_released_last):
+         // into its record, the newest with its display time.
++        // DCS Control (0220): and the planner that notes the wait.
++        std::uint64_t free_generation = 0;
++        {
++            std::scoped_lock free_lock(state->free_cadence_mutex);
++            free_generation = state->free_cadence_generation;
++        }
+         if (frame_state != nullptr) {
+             std::scoped_lock lock(state->mutex);
+             const auto record = std::find_if(
+@@ -9044,6 +9190,7 @@ XrResult layer_wait_frame_impl(
+                 });
+             if (record != state->pending_frames.rend()) {
+                 record->waited_ns = returned_ns;
++                record->free_generation = free_generation;
+             }
+         }
+         std::scoped_lock free_lock(state->free_cadence_mutex);
+@@ -21353,6 +21500,24 @@ XrResult layer_end_frame_impl(
+         // thread waited for it to begin (g_free_layer_time): the game's own
+         // time is the need, over the sample's span, the frame's own (from
+         // its wait) and its cycle (from the ready before).
++        // DCS Control (0220): only a frame whose wait the running planner
++        // noted (PendingApplicationFrame::free_generation): one waited before
++        // a live switch is not this planner's, and its ready would take the
++        // next frame's wait for its own. A frame with no record is taken, as
++        // before.
++        std::optional<std::uint64_t> noted_generation;
++        if (state->free_cadence_configured && end_info != nullptr) {
++            std::scoped_lock lock(state->mutex);
++            const auto record = std::find_if(
++                state->pending_frames.rbegin(),
++                state->pending_frames.rend(),
++                [end_info](const PendingApplicationFrame& candidate) {
++                    return candidate.display_time == end_info->displayTime;
++                });
++            if (record != state->pending_frames.rend()) {
++                noted_generation = record->free_generation;
++            }
++        }
+         if (state->free_cadence_configured) {
+             const std::int64_t at = steady_nanoseconds(entered);
+             std::int64_t from = 0;
+@@ -21374,7 +21539,9 @@ XrResult layer_end_frame_impl(
+             } catch (...) {
+             }
+             std::scoped_lock free_lock(state->free_cadence_mutex);
+-            state->free_cadence_planner.ready(at, held);
++            if (!noted_generation || *noted_generation == state->free_cadence_generation) {
++                state->free_cadence_planner.ready(at, held);
++            }
+         }
+     }
+     // DCS Control (0043): before any pass-through return below.
+@@ -21618,7 +21785,9 @@ XrResult layer_end_frame_impl(
+     // return (see free_cadence_released_last): that is its release, for this
+     // frame's snapshot, the readiness latency and the release offset guard.
+     // Adaptive cadence's held frames keep the hold's release (unchanged).
+-    if (state->free_cadence_configured) {
++    // DCS Control (0220): also for a frame planned (or released) under free
++    // cadence that a live switch off came after: its own mode.
++    if (state->free_cadence_configured || free_planned || state->free_cadence_released_last) {
+         const std::int64_t free_release = cadence_record &&
+                 (cadence_record->free_running || state->free_cadence_released_last)
+             ? cadence_record->waited_ns
+@@ -21636,7 +21805,8 @@ XrResult layer_end_frame_impl(
+     }
+     // DCS Control (0210): under free cadence's slots a free frame of 1 is a
+     // pair all the same: its one slot is its synthetic, presented alone.
+-    const bool slot_one = free_planned && cadence_one && state->free_slots_configured;
++    // DCS Control (0220): by the mode its xrWaitFrame planned it under.
++    const bool slot_one = free_planned && cadence_one && cadence_record->free_slots;
+     // Its hold; 0 (the multiplier's, as before) for a frame told without one.
+     const std::uint32_t cadence_hold_frames =
+         cadence_frame ? cadence_record->frames : 0U;
+@@ -22104,7 +22274,7 @@ XrResult layer_end_frame_impl(
+     // DCS Control (0210): free cadence's slots: the pair's slots, their
+     // fractions in place of the above (FreeSlotsPlan); none, as before.
+     const std::optional<FreeSlotsPlan> slots_plan =
+-        state->free_slots_configured && free_planned && metadata_pairable &&
++        free_planned && cadence_record->free_slots && metadata_pairable &&
+             use_continuous_presenter && !skip_led_frame && previous_snapshot
+         ? plan_free_slots(*state, *previous_snapshot, current_snapshot, cadence_record->frames)
+         : std::nullopt;
+diff --git a/tests/free_cadence_tests.cpp b/tests/free_cadence_tests.cpp
+--- a/tests/free_cadence_tests.cpp
++++ b/tests/free_cadence_tests.cpp
+@@ -784,10 +784,46 @@ void dcs_loop_tests() {
+                 std::to_string(fixed.fps) + " fps)");
+ }
+ 
++// DCS Control (0220): the live switch's decision (mode_of_bits, live_switch).
++void live_switch_tests() {
++    // The bits: slots count only under free cadence.
++    require(mode_of_bits(0) == Mode{false, false}, "bits 0: off");
++    require(mode_of_bits(1) == Mode{true, false}, "bits 1: free cadence");
++    require(mode_of_bits(3) == Mode{true, true}, "bits 3: free cadence with slots");
++    require(mode_of_bits(2) == Mode{false, false}, "bits 2: slots without free cadence are nothing");
++    require(bits_of_mode(Mode{true, true}) == 3U && bits_of_mode(Mode{true, false}) == 1U &&
++                bits_of_mode(Mode{false, false}) == 0U,
++            "bits of a mode");
++    // No reading, or the mode already running: nothing.
++    require(live_switch(-1, Mode{}, true).kind == LiveSwitchKind::none, "no reading");
++    require(live_switch(0, Mode{}, true).kind == LiveSwitchKind::none, "off while off");
++    require(live_switch(2, Mode{}, true).kind == LiveSwitchKind::none, "slots alone while off is off");
++    require(live_switch(3, Mode{true, true}, true).kind == LiveSwitchKind::none, "on while on");
++    // Every move between the three modes, both ways.
++    const Mode modes[3] = {Mode{false, false}, Mode{true, false}, Mode{true, true}};
++    for (const Mode& from : modes) {
++        for (const Mode& to : modes) {
++            const LiveSwitch change = live_switch(static_cast<int>(bits_of_mode(to)), from, true);
++            if (from == to) {
++                require(change.kind == LiveSwitchKind::none, "same mode: no switch");
++            } else {
++                require(change.kind == LiveSwitchKind::switched && change.to == to, "a move between modes");
++            }
++        }
++    }
++    // Free cadence cannot run without adaptive cadence: asked for, ignored; off while off is still nothing.
++    LiveSwitch ignored = live_switch(1, Mode{}, false);
++    require(ignored.kind == LiveSwitchKind::ignored && ignored.to == Mode{true, false}, "no adaptive cadence: ignored");
++    ignored = live_switch(3, Mode{}, false);
++    require(ignored.kind == LiveSwitchKind::ignored && ignored.to == Mode{true, true}, "no adaptive cadence: slots too");
++    require(live_switch(0, Mode{}, false).kind == LiveSwitchKind::none, "no adaptive cadence: off is nothing");
++}
++
+ } // namespace
+ 
+ int main() {
+     try {
++        live_switch_tests(); // DCS Control (0220)
+         golden_tests();
+         warm_up_tests();
+         steady_rate_tests();
+diff --git a/tests/layer_call_chain.cpp b/tests/layer_call_chain.cpp
+--- a/tests/layer_call_chain.cpp
++++ b/tests/layer_call_chain.cpp
+@@ -480,6 +480,53 @@ bool g_free_cadence_mode = false;
+ // frames shown alone are not asked for. layer_free_cadence.cmake counts the
+ // pairs the slots placed (record 42 a=1) in the flight log.
+ bool g_free_slots_mode = false;
++// dcs-free-cadence-live (DCS Control, 0220): dcs-free-cadence's load with the
++// two keys changed WHILE the session runs (tests/ofxr_bridge_free_cadence_live.ini
++// starts with both 0): four stretches at 2.6 periods a frame, each started by
++// rewriting the ini - free cadence on, its slots on, slots off again, free
++// cadence off - the live ini watcher and the wait thread taking each in at a
++// frame boundary. Each stretch is judged as dcs-free-cadence's are (every real
++// frame shown at its told time, as many synthetics before it as periods
++// between the told times less one, nothing empty, early or out of order), and
++// layer_free_cadence.cmake finds the four record 43 and the configuration
++// records of the modes in the flight log.
++bool g_free_live_mode = false;
++std::filesystem::path g_free_live_ini;
++// Rewrites the two keys of the ini the layer's live watcher reads (the file
++// replaced whole, as the app writes it).
++bool set_live_free_keys(bool free, bool slots) {
++    // XRFG_TEST_LIVE_CONTROL=1: the control run of the same scenario, the
++    // ini rewritten at each stretch as before but never turning free cadence
++    // on (adaptive cadence's own hold throughout): the baseline the live
++    // stretches are compared with.
++    if (const char* control = std::getenv("XRFG_TEST_LIVE_CONTROL"); control != nullptr && control[0] == '1') {
++        free = false;
++        slots = false;
++    }
++    std::string text;
++    {
++        std::ifstream in(g_free_live_ini, std::ios::binary);
++        text.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
++    }
++    const auto set = [&](const std::string& key, bool value) {
++        const std::string needle = "\n" + key + "=";
++        const std::size_t at = text.find(needle);
++        if (at == std::string::npos) {
++            return false;
++        }
++        text[at + needle.size()] = value ? '1' : '0';
++        return true;
++    };
++    if (!set("free_cadence", free) || !set("free_cadence_slots", slots)) {
++        return false;
++    }
++    const std::filesystem::path temporary = g_free_live_ini.wstring() + L".tmp";
++    {
++        std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
++        out << text;
++    }
++    return MoveFileExW(temporary.c_str(), g_free_live_ini.c_str(), MOVEFILE_REPLACE_EXISTING) != FALSE;
++}
+ // dcs-free-cadence-ahead (DCS Control, 0219): dcs-free-cadence-slots with
+ // DCS's own call order (flight 2026-12-10): the wait for the next frame is
+ // issued right after the frame before ended (as every overlapping frame here)
+@@ -4099,7 +4146,7 @@ int call_chain_main(int argc, char** argv) {
+             "dcs-cadence-jitter|dcs-cadence-stall|dcs-cadence-idle|"
+             "dcs-cadence-reidle|dcs-cadence-pause|dcs-cadence-close|"
+             "dcs-free-cadence|dcs-free-cadence-deep|dcs-free-cadence-slots|"
+-            "dcs-free-cadence-ahead|dcs-free-cadence-light]\n";
++            "dcs-free-cadence-ahead|dcs-free-cadence-light|dcs-free-cadence-live]\n";
+         return EXIT_FAILURE;
+     }
+     g_dcs_d3d11_mode = argc == 4 && std::strcmp(argv[3], "dcs-d3d11") == 0;
+@@ -4152,7 +4199,10 @@ int call_chain_main(int argc, char** argv) {
+         g_free_light_mode = argc == 4 && std::strcmp(argv[3], "dcs-free-cadence-light") == 0;
+         g_free_ahead_mode = g_free_ahead_mode || g_free_light_mode;
+         g_free_slots_mode = g_free_slots_mode || g_free_ahead_mode;
+-        g_free_deep_mode = g_free_slots_mode ||
++        // DCS Control (0220): and with the keys changed while it runs (the
++        // deep pipeline too: tests/ofxr_bridge_free_cadence_live.ini).
++        g_free_live_mode = argc == 4 && std::strcmp(argv[3], "dcs-free-cadence-live") == 0;
++        g_free_deep_mode = g_free_slots_mode || g_free_live_mode ||
+             (argc == 4 && std::strcmp(argv[3], "dcs-free-cadence-deep") == 0);
+         g_free_cadence_mode = g_free_cadence_mode || g_free_slots_mode || g_free_deep_mode;
+         // DCS Control (0059).
+@@ -4321,6 +4371,7 @@ int call_chain_main(int argc, char** argv) {
+         std::filesystem::path ini = std::filesystem::path(argv[1]).parent_path() /
+             L"ofxr_bridge.ini";
+         // Same default as the layer: on unless the ini says 0.
++        g_free_live_ini = ini; // DCS Control (0220)
+         g_deep_pipeline = GetPrivateProfileIntW(
+             L"ofxr", L"deep_pipeline", 1, ini.wstring().c_str()) != 0;
+         if (GetPrivateProfileIntW(
+@@ -6552,9 +6603,18 @@ int call_chain_main(int argc, char** argv) {
+             // The heavy stretch short of free cadence's fallback (10 late
+             // frames within 2 s): its late frames' slots must be carried in
+             // the told times after it.
+-            const std::array<int, kFreeStretches> count{250, 8, 250, 200};
+-            const std::array<int, kFreeStretches> target{
++            std::array<int, kFreeStretches> count{250, 8, 250, 200};
++            std::array<int, kFreeStretches> target{
+                 kSteadyTargetUs, 0, kSteadyTargetUs, kQuickTargetUs};
++            // DCS Control (0220): four stretches at 2.6 periods, each starting
++            // with the ini's keys rewritten: free cadence, its slots, free
++            // cadence alone again, none.
++            constexpr std::array<std::array<bool, 2>, kFreeStretches> kLiveKeys{{
++                {true, false}, {true, true}, {true, false}, {false, false}}};
++            if (g_free_live_mode) {
++                count = {450, 300, 300, 300};
++                target = {kSteadyTargetUs, kSteadyTargetUs, kSteadyTargetUs, kSteadyTargetUs};
++            }
+             // Warm-up: adaptive cadence holds the application to its level
+             // until free cadence is active (a few dozen frames), so the
+             // steering starts after them.
+@@ -6565,7 +6625,10 @@ int call_chain_main(int argc, char** argv) {
+             for (std::size_t stretch = 0; stretch < kFreeStretches; ++stretch) {
+                 free_marks[stretch] = scene_mark();
+                 free_started[stretch] = std::chrono::steady_clock::now();
+-                if (stretch == 1) {
++                if (g_free_live_mode) {
++                    sequence_succeeded = sequence_succeeded &&
++                        set_live_free_keys(kLiveKeys[stretch][0], kLiveKeys[stretch][1]);
++                } else if (stretch == 1) {
+                     steady_render_us = render_us;
+                     // 0219: past 3 periods at the light load as well (16 + 16 ms).
+                     render_us = steady_render_us + (g_free_light_mode ? 16'000 : 12'000);
+@@ -7568,6 +7631,21 @@ int call_chain_main(int argc, char** argv) {
+                     last_told = std::max(last_told, time);
+                 }
+             }
++            // DCS Control (0220): real frames after each live switch that are
++            // not judged. Measured over four runs alone on the machine (the last
++            // real frame off its told time, printed in the summary): into free
++            // cadence from the hold it is frame 181-188 (free cadence engages
++            // after a few dozen frames and its resync settles: the same
++            // reason the other cases warm up 250 frames, 210 of them
++            // steered); into the slots: none (0 of 20 in nearly every run); back
++            // to free cadence alone: up to a few early frames within the first
++            // 60 in one run of eight (4 early, 7 off, then none);
++            // free cadence off again: the told times start over from the
++            // presenter's estimate; about a third of the first hundred frames
++            // are off their told time (the settle window's own count is printed
++            // as "settle off"), then the hold's own jitter, to the stretch's end,
++            // as with no switch at all (the control below).
++            constexpr std::array<std::size_t, 4> kLiveSettleFrames{260, 20, 60, 120};
+             struct StretchCount {
+                 std::size_t pairs{};
+                 std::size_t mismatched{};
+@@ -7585,6 +7663,10 @@ int call_chain_main(int argc, char** argv) {
+                 // (a late frame itself is shown late once, which is right).
+                 std::size_t early{};
+                 std::size_t stuck{};
++                std::size_t last_off{};    // 0220: the last real frame off its told time
++                std::size_t real_total{};  // 0220: the stretch's real frames
++                std::size_t settle_frames{}; // 0220: real frames in the settle window
++                std::size_t settle_off{};    // 0220: of them, off their told time
+             };
+             std::array<StretchCount, kFreeStretches> counts{};
+             std::ostringstream mismatches;
+@@ -7594,6 +7676,10 @@ int call_chain_main(int argc, char** argv) {
+                 std::uint32_t synthetics = 0;
+                 XrDuration run_offset = 0;
+                 std::size_t run_length = 0;
++                // DCS Control (0220): in the live mode the first real frames after
++                // a switch (the planner starting over) are not counted; every
++                // frame after them is judged as strictly as in the other cases.
++                std::size_t real_seen = 0;
+                 const std::size_t end = std::min(free_marks[stretch + 1], records.size());
+                 for (std::size_t index = free_marks[stretch]; index < end; ++index) {
+                     const EndFrameRecord& record = records[index];
+@@ -7614,6 +7700,21 @@ int call_chain_main(int argc, char** argv) {
+                         continue;
+                     }
+                     const XrTime time = told_for(record.poses[0].position.x);
++                    if (g_free_live_mode) {
++                        // Where the last real frame off its told time is, from the
++                        // stretch's first (the end of the switch's transient).
++                        if (time >= 0 && time != record.display_time) {
++                            c.last_off = real_seen + 1;
++                        }
++                        c.real_total = real_seen + 1;
++                    }
++                    if (g_free_live_mode && ++real_seen <= kLiveSettleFrames[stretch]) {
++                        ++c.settle_frames;
++                        c.settle_off += time >= 0 && time != record.display_time ? 1U : 0U;
++                        previous_real_told = time;
++                        synthetics = 0;
++                        continue;
++                    }
+                     c.told_off += time != record.display_time ? 1U : 0U;
+                     if (time >= 0) {
+                         const XrDuration off = record.display_time - time;
+@@ -7697,9 +7798,30 @@ int call_chain_main(int argc, char** argv) {
+                     ? own0_ms < 2.0 * period_ms && deep_steady(0, own0_ms) &&
+                         counts[2].rate >= 32.5
+                     : deep_steady(0, own0_ms) && deep_steady(2, own2_ms);
+-            valid = sequence_succeeded && teardown_succeeded && presenter_seen &&
+-                violations == 0 && unordered == 0 &&
+-                judged(counts[0]) && judged(counts[2]) && judged(counts[3]) &&
++            // DCS Control (0220): the live mode's four stretches (free cadence,
++            // its slots, free cadence, none) are all at 2.6 periods on the deep
++            // pipeline (tests/ofxr_bridge_free_cadence_live.ini), each judged
++            // as strictly as a steady stretch is once its first real frames
++            // (the switch's settle window, kLiveSettleFrames) are past. Under
++            // free cadence (stretches 0-2) the cadence follows the deep hold's
++            // arithmetic above (deep_steady: 3 at 2.6 periods, no slower; the
++            // fallback forbidden in the flight log); with it off again
++            // (stretch 3) adaptive cadence's hold gives 3 only.
++            const bool stretches_ok = g_free_live_mode
++                ? judged(counts[0]) && judged(counts[1]) && judged(counts[2]) &&
++                    deep_steady(0, own0_ms) && deep_steady(1, own_ms(1)) && deep_steady(2, own2_ms) &&
++                    // Free cadence off: adaptive cadence's hold again, no worse
++                    // than the same scenario with free cadence never switched on
++                    // (XRFG_TEST_LIVE_CONTROL=1, four runs alone, 180 pairs each:
++                    // early 0 always; mismatched 7-12; told off 19-33; stuck
++                    // 8-22; empty 0). Live after the switch, four runs: early 0;
++                    // mismatched 7-11; told off 20-29; stuck 8-13. The limits are
++                    // the control's worst, per pair: 12/180, 33/180 (under a
++                    // fifth), 22/180.
++                    counts[3].pairs >= 100 && counts[3].early == 0 && counts[3].empty == 0 &&
++                    counts[3].mismatched * 15 <= counts[3].pairs && counts[3].told_off * 5 <= counts[3].pairs &&
++                    counts[3].stuck * 8 <= counts[3].pairs
++                : judged(counts[0]) && judged(counts[2]) && judged(counts[3]) &&
+                 counts[1].empty == 0 &&
+                 steady_cadence &&
+                 counts[1].early == 0 &&
+@@ -7708,7 +7830,9 @@ int call_chain_main(int argc, char** argv) {
+                 // DCS Control (0210): under the slots a frame of 1 is its
+                 // synthetic alone, never a real frame shown alone.
+                 (g_free_slots_mode || counts[3].rate < 1000.0 / 18.0 ||
+-                    counts[3].by_synthetics[0] >= 10) &&
++                    counts[3].by_synthetics[0] >= 10);
++            valid = sequence_succeeded && teardown_succeeded && presenter_seen &&
++                violations == 0 && unordered == 0 && stretches_ok &&
+                 settled && free_settle_frames < kSettleBound &&
+                 g_waited_display_times.empty() && !g_begun_display_time;
+             std::ostringstream summary;
+@@ -7725,6 +7849,10 @@ int call_chain_main(int argc, char** argv) {
+                 for (std::size_t k = 0; k < c.offset.size(); ++k) {
+                     summary << (k ? "/" : "") << c.offset[k];
+                 }
++                if (g_free_live_mode) {
++                    summary << ", last off " << c.last_off << " of " << c.real_total << " real frames, settle off "
++                            << c.settle_off << " of " << c.settle_frames;
++                }
+                 summary << ", " << std::fixed << std::setprecision(1) << c.rate << " fps} ";
+             }
+             summary << "own " << std::fixed << std::setprecision(1) << own0_ms << "/" << own2_ms
+diff --git a/tests/layer_free_cadence.cmake b/tests/layer_free_cadence.cmake
+--- a/tests/layer_free_cadence.cmake
++++ b/tests/layer_free_cadence.cmake
+@@ -101,6 +101,28 @@ if(DEFINED REQUIRE_COUNT)
+         endif()
+     endforeach()
+ endif()
++# DCS Control (0220): REQUIRE_EXACT, as REQUIRE_COUNT but the flight log has
++# exactly that many lines matching (the live switches: one record per switch,
++# none ignored).
++if(DEFINED REQUIRE_EXACT)
++    string(REPLACE "@@" ";" exact_items "${REQUIRE_EXACT}")
++    foreach(item IN LISTS exact_items)
++        string(FIND "${item}" "=>" arrow REVERSE)
++        if(arrow EQUAL -1)
++            message(FATAL_ERROR "REQUIRE_EXACT item without =>: ${item}")
++        endif()
++        string(SUBSTRING "${item}" 0 ${arrow} pattern)
++        math(EXPR count_at "${arrow} + 2")
++        string(SUBSTRING "${item}" ${count_at} -1 exact)
++        string(REGEX MATCHALL "${pattern}[^\n]*" matches "${contents}")
++        list(LENGTH matches found_count)
++        message(STATUS "${found_count} flight log lines match ${pattern} (exactly ${exact})")
++        if(NOT found_count EQUAL exact)
++            message(FATAL_ERROR
++                "The flight log has ${found_count} lines matching ${pattern}, not ${exact}")
++        endif()
++    endforeach()
++endif()
+ # DCS Control (0210): MAX_LATENCY_US, the readiness latency (adaptive_throughput
+ # result=2 c, release to first synthetic, p90 of a second) stays under it in
+ # every second that has one, and at least one second has one: a free frame's
+diff --git a/tests/layer_manual_disarm_tests.cpp b/tests/layer_manual_disarm_tests.cpp
+--- a/tests/layer_manual_disarm_tests.cpp
++++ b/tests/layer_manual_disarm_tests.cpp
+@@ -381,6 +381,45 @@ int main(int argc, char** argv) {
+                 replace(live_ini_written);
+                 require(reads(1), "live ini: the file back, the reading back (0157)");
+                 require(multiplier_poll() == 1, "live ini: the poll back on the watcher's reading (0157)");
++                // DCS Control (0220): free_cadence (bit 0) and free_cadence_slots
++                // (bit 1) as the watcher reads them: the keys missing read 0,
++                // each switch of the file is taken, a missing file keeps the
++                // last reading, and the file back as it was reads 0 again.
++                using LiveFree = int (*)();
++                const auto live_free =
++                    reinterpret_cast<LiveFree>(GetProcAddress(module, "OFXR_LiveFreeCadenceV1"));
++                require(live_free != nullptr, "live ini: the free cadence export (0220)");
++                const auto free_reads = [&](int expected) {
++                    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(3);
++                    while (live_free() != expected && std::chrono::steady_clock::now() < until) {
++                        Sleep(20);
++                    }
++                    return live_free() == expected;
++                };
++                const auto with_free = [&](const char* keys) {
++                    std::string text = live_ini_written;
++                    const std::string section = "[ofxr]\n";
++                    const auto at = text.find(section);
++                    require(at != std::string::npos, "live ini: the written ini has [ofxr] (0220)");
++                    text.insert(at + section.size(), keys);
++                    return text;
++                };
++                require(free_reads(0), "live ini: no free cadence keys read 0 (0220)");
++                replace(with_free("free_cadence=1\nfree_cadence_slots=1\n"));
++                require(free_reads(3), "live ini: free cadence with its slots (0220)");
++                replace(with_free("free_cadence=1\n"));
++                require(free_reads(1), "live ini: free cadence alone (0220)");
++                replace(with_free("free_cadence_slots=1\n"));
++                require(free_reads(2), "live ini: the slots bit as written, the layer takes it only under free cadence (0220)");
++                replace(with_free("free_cadence=0\nfree_cadence_slots=0\n"));
++                require(free_reads(0), "live ini: both written 0 read 0 (0220)");
++                replace(with_free("free_cadence=1\n"));
++                require(free_reads(1), "live ini: free cadence on again (0220)");
++                require(DeleteFileW((root / L"ofxr_bridge.ini").c_str()) != FALSE, "live ini: remove the ini (0220)");
++                Sleep(600);
++                require(live_free() == 1, "live ini: a missing file keeps the last reading (0220)");
++                replace(live_ini_written);
++                require(free_reads(0), "live ini: the file back as it was reads off (0220)");
+                 // DCS Control (0216): the submission trace's switch is the
+                 // watcher's too: off with this file, on with the ini key,
+                 // back off, on with the flag file next to the layer, back
+diff --git a/tests/ofxr_bridge_free_cadence_live.ini b/tests/ofxr_bridge_free_cadence_live.ini
+new file mode 100644
+--- /dev/null
++++ b/tests/ofxr_bridge_free_cadence_live.ini
+@@ -0,0 +1,21 @@
++[ofxr]
++enabled=1
++frame_generation=ofxr
++motion_vectors=off
++backend=fidelityfx
++nvidia_preset=medium
++nvidia_input_scale=50
++nvidia_bidirectional=0
++deep_pipeline=1
++triple_frame_gen=0
++adaptive_frame_gen=1
++adaptive_cadence=1
++free_cadence=0
++free_cadence_slots=0
++pipelined_deep_hold=1
++
++[diagnostics]
++logging_enabled=1
++
++[overlay]
++position=upper_right

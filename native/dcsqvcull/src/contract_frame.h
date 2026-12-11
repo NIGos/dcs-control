@@ -21,6 +21,9 @@
 //   content time        DCS's own xrLocateViews call for the frame (cockpit_time.h's ring, paired by the frame's
 //                       displayTime as ctime::PickLocate does; fcttap::g_wantLocate keeps the ring recording),
 //                       and DCS's model time (World.dll wTime::modelTime) at that call and at the frame's first pass.
+//   raw model time      (revision 2, [Contract] RawModelTime, default 1 inside Enable) DCS's own sample of the world
+//                       clock for the frame, the value its per-frame function takes first (wTime::GetModelTimeRaw):
+//                       Frame::rawModelTime at the frame's first pass, rawmt (raw_model_time.h) says from where.
 //                       Display time: DCS's XrFrameEndInfo::displayTime (fcttap::g_xrEnd from the cockpit mask's
 //                       xrEndFrame hook) = the predictedDisplayTime its xrWaitFrame returned. Without the cockpit mask
 //                       export (Framegen off) there is no xrEndFrame / xrLocateViews hook: frames end at the next
@@ -112,6 +115,10 @@ struct Window {
   // [Contract] LuaCrossCheck: the pairing's model time minus the Lua hook's newest DCS.getModelTime (ms)
   uint64_t ln = 0, lsame = 0;
   double ls = 0, lss = 0;
+  // Revision 2 (RawModelTime): d(raw model time) - d(pose) per consecutive pair (ms), the raw clock against the pose
+  // clock as sn / ss / sss do for the quantized one; the pairs where the raw time went backwards or stood still.
+  uint64_t rn = 0, rawBack = 0, rawSame = 0;
+  double rs = 0, rss = 0;
 };
 
 inline double Sd(uint64_t n, double s, double ss) {
@@ -128,20 +135,24 @@ inline double P95(const float* a, uint64_t n) {
 }
 
 // LuaCrossCheck fields: lua_n samples, lua_dsim the mean and lua_dsim_sd the sd of (pairing model time - the Lua
-// hook's newest model time) in ms, lua_same those exactly equal.
+// hook's newest model time) in ms, lua_same those exactly equal. raw_n / raw_back / raw_same / raw_step_mean /
+// raw_step_sd (revision 2, at the end of the line): the pairs of frames with a raw model time and a pose, the raw time
+// going backwards / not moving between two frames, and the mean and sd of d(raw) - d(pose) in ms (tracks the pose
+// clock when the mean is ~0 and the sd under ~0.3 ms).
 // One line: "frame contract: sec=.. frames=.. fps=.. | views hmd=.. shadow=.. sensor=.. unknown=.. count_bad=..
 // depth=learnt|no depth_views=.. mismatch=.. | passes=.. unknown_passes=.. hud=.. | content pose=.. begin=..
 // back=.. sim_back=.. sim_same=.. | judder_sd=.. judder_p95=.. judder_n=.. outliers=.. sim_step_sd=.. sim_n=.. |
 // xr_end=.. events=.. scene=.. reader=.. self_us=..". Per-frame means for views / passes; counts otherwise.
 inline std::string FormatLine(const Window& w, double sec, uint32_t scene, bool reader, double tscHz) {
   const double f = w.frames ? static_cast<double>(w.frames) : 1.0;
-  char b[900];
+  char b[1100];
   snprintf(b, sizeof(b),
            "frame contract: sec=%.1f frames=%llu fps=%.1f | views hmd=%.2f shadow=%.2f sensor=%.2f unknown=%llu "
            "count_bad=%llu depth=%s depth_views=%llu mismatch=%llu | passes=%.1f unknown_passes=%llu hud=%.2f | "
            "content pose=%llu begin=%llu back=%llu sim_back=%llu sim_same=%llu | judder_sd=%.3f judder_p95=%.3f "
            "judder_n=%llu outliers=%llu sim_step_sd=%.3f sim_n=%llu | xr_end=%llu events=%llu scene=%u reader=%d "
-           "self_us=%.2f | lua_n=%llu lua_dsim=%.3f lua_dsim_sd=%.3f lua_same=%llu",
+           "self_us=%.2f | lua_n=%llu lua_dsim=%.3f lua_dsim_sd=%.3f lua_same=%llu | raw_n=%llu raw_back=%llu "
+           "raw_same=%llu raw_step_mean=%.3f raw_step_sd=%.3f",
            sec, static_cast<unsigned long long>(w.frames), sec > 0 ? w.frames / sec : 0.0, w.hmdViews / f,
            w.shadowViews / f, w.sensorViews / f, static_cast<unsigned long long>(w.unknownViews),
            static_cast<unsigned long long>(w.viewCountBad), w.depthLearnt ? "learnt" : "no",
@@ -155,7 +166,9 @@ inline std::string FormatLine(const Window& w, double sec, uint32_t scene, bool 
            static_cast<unsigned long long>(w.sn), static_cast<unsigned long long>(w.xrEnd),
            static_cast<unsigned long long>(w.events), scene, reader ? 1 : 0,
            tscHz > 0 ? w.selfTicks / f * 1e6 / tscHz : 0.0, static_cast<unsigned long long>(w.ln),
-           w.ln ? w.ls / w.ln : 0.0, Sd(w.ln, w.ls, w.lss), static_cast<unsigned long long>(w.lsame));
+           w.ln ? w.ls / w.ln : 0.0, Sd(w.ln, w.ls, w.lss), static_cast<unsigned long long>(w.lsame),
+           static_cast<unsigned long long>(w.rn), static_cast<unsigned long long>(w.rawBack),
+           static_cast<unsigned long long>(w.rawSame), w.rn ? w.rs / w.rn : 0.0, Sd(w.rn, w.rs, w.rss));
   return b;
 }
 
@@ -177,6 +190,16 @@ inline void CompareFrames(const dfc::Frame& prev, const dfc::Frame& cur, bool ev
       const double dPose = (QpcNs(cur.poseQpc, qpcFreq) - QpcNs(prev.poseQpc, qpcFreq)) / 1e6;
       const double x = (cur.simTime - prev.simTime) * 1000.0 - dPose;
       ++w.sn, w.ss += x, w.sss += x * x;
+    }
+  }
+  // Revision 2: DCS's raw model time (Frame::rawModelTime) against the pose clock, and its own order.
+  if ((cur.flags & dfc::frame_flags::raw_model_time) && (prev.flags & dfc::frame_flags::raw_model_time)) {
+    if (cur.rawModelTime < prev.rawModelTime) ++w.rawBack;
+    if (cur.rawModelTime == prev.rawModelTime) ++w.rawSame;
+    if ((cur.flags & dfc::frame_flags::pose) && (prev.flags & dfc::frame_flags::pose)) {
+      const double dPose = (QpcNs(cur.poseQpc, qpcFreq) - QpcNs(prev.poseQpc, qpcFreq)) / 1e6;
+      const double x = (cur.rawModelTime - prev.rawModelTime) * 1000.0 - dPose;
+      ++w.rn, w.rs += x, w.rss += x * x;
     }
   }
   const uint32_t need = dfc::frame_flags::display_time;
@@ -203,6 +226,7 @@ std::atomic<uint32_t> g_scene{0};     // scene generation (render thread writes)
 std::atomic<uint32_t> g_missionCount[4] = {};
 std::atomic<int64_t> g_missionQpc{0};
 const double* g_modelTime = nullptr;  // World.dll wTime::modelTime (worker sets at install)
+rawmt::Resolved g_raw;                 // [Contract] RawModelTime: where the raw model time is read (worker sets at install)
 int64_t g_qpcFreq = 0;
 
 // Pass id cache (render thread), as dpass's.
@@ -609,6 +633,8 @@ void OnFrame(uint64_t t0, uint64_t fc) {
   f.sceneGeneration = g_scene.load(std::memory_order_relaxed);
   if (r.event) f.flags |= dfc::frame_flags::scene_event;
   if (ReadModelTime(f.simAtBegin)) f.flags |= dfc::frame_flags::sim_at_begin;
+  // revision 2: DCS's raw model time, where the worker found it (none: the field stays 0, the flag clear)
+  if (g_raw.source != rawmt::Source::none && rawmt::Read(g_raw, f.rawModelTime)) f.flags |= dfc::frame_flags::raw_model_time;
   // the collect's cameras of this frame (taken once)
   if (g_colFresh.exchange(false, std::memory_order_acq_rel)) {
     for (int i = 0; i < 4; ++i) {

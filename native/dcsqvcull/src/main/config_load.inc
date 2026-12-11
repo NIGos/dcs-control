@@ -524,6 +524,7 @@ void LoadConfig(bool initial) {
     c.contractEnable = clampKey(L"Enable", kContractDefault, 0, 1);
     c.contractLogSec = clampKey(L"LogSec", 10, 2, 600);
     c.contractLuaCrossCheck = clampKey(L"LuaCrossCheck", 0, 0, 1);
+    c.contractRawModelTime = clampKey(L"RawModelTime", 1, 0, 1);
   }
   c.suitePassTimelineSec = std::max(0, std::min(600, static_cast<int>(GetPrivateProfileIntW(L"Suite", L"PassTimelineSec", 0, ini.c_str()))));
   c.suiteChainCensusSec = std::max(0, std::min(600, static_cast<int>(GetPrivateProfileIntW(L"Suite", L"ChainCensusSec", 0, ini.c_str()))));

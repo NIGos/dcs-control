@@ -79,6 +79,7 @@ uint32_t Flags(bool reader) {
   if (fixdepth::cmask::ctime::g_hooked.load(std::memory_order_relaxed)) f |= hf::content_time;
   if (fixdepth::cmask::g_xrHooked.load(std::memory_order_relaxed)) f |= hf::xr_end;
   if (fct::g_map.learnt) f |= hf::depth_identity;
+  if (fct::g_raw.source != rawmt::Source::none) f |= hf::raw_model_time;
   return f;
 }
 
@@ -101,6 +102,16 @@ void Start() {
   fct::g_qpcFreq = f.QuadPart;
   if (HMODULE world = GetModuleHandleW(L"World.dll"))
     fct::g_modelTime = reinterpret_cast<const double*>(GetProcAddress(world, fixdepth::cmask::ctime::kModelTimeExport));
+  // Revision 2: DCS's raw model time, before the render side runs (the worker is the writer of g_raw).
+  fct::g_raw = rawmt::Resolved{};
+  if (g_cfg.contractRawModelTime != 0) {
+    const char* why = "";
+    fct::g_raw = rawmt::Resolve(GetModuleHandleW(L"Visualizer.dll"), GetModuleHandleW(L"World.dll"), &why);
+    if (fct::g_raw.source != rawmt::Source::none)
+      Log("frame contract: raw model time from %s", why);
+    else
+      Log("frame contract: raw model time not available (%s); Frame::rawModelTime stays 0", why);
+  }
   if (!diagw::g_s.hooked) diagw::Hook(true);
   if (!diagw::g_s.hooked) {
     Log("frame contract: pass_timing hook unavailable; not started");

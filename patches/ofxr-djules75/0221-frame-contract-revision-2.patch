@@ -1,0 +1,147 @@
+F9 FG keys (DCS Control, frame contract revision 2): the vendored dcsvr_frame_contract.h follows the engine module's
+contract_shm.h (native/dcsqvcull/src/contract_shm.h, scripts/contracts.json). Revision 2 turns Frame::reserved (eight
+bytes at offset 120, always 0 in revision 1) into Frame::rawModelTime, DCS's raw model time at the frame's first pass,
+valid only where frame_flags::raw_model_time (1024) is set; header_flags::raw_model_time (64) says the writer fills it.
+Nothing else moved: the frame is still 1472 bytes, view[] still at 128.
+
+The layer's reader (0190) accepts a header of any revision (it checks magic, version, structSize, active, frameCount and
+the owner pid) and does not read the new field, so a revision 1 module and a revision 2 module both tag frames as
+before. frame_contract_tests gets block_revisions: the layout, and one block per revision written through the seqlock
+and tagged by the reader.
+
+diff --git a/include/xrfg/dcsvr_frame_contract.h b/include/xrfg/dcsvr_frame_contract.h
+--- a/include/xrfg/dcsvr_frame_contract.h
++++ b/include/xrfg/dcsvr_frame_contract.h
+@@ -35,6 +35,13 @@
+ //
+ // Versions. version changes only on an incompatible layout change. revision grows with additive changes; a reader
+ // accepts any revision >= the one it was written for.
++//   revision 1  the block as first written.
++//   revision 2  Frame::rawModelTime (the eight bytes that were Frame::reserved, always 0 in revision 1), valid only
++//               where frame_flags::raw_model_time is set; header_flags::raw_model_time says the writer fills it. DCS's
++//               raw model time: the sample of the world clock its per-frame function takes first (World.dll
++//               wTime::GetModelTimeRaw), read from Visualizer's own stored sample or by calling the export
++//               (native/dcsqvcull/src/raw_model_time.h). No other field moved. A revision 1 reader ignores it; a
++//               revision 2 reader on a revision 1 block finds the flag clear and the field 0.
+ //
+ // Self-contained: <atomic>, <cstddef>, <cstdint>, <cstring>. #pragma pack(8), little-endian. The name takes the
+ // optional suffix of the environment variable DCSVR_PERCEPTION_SHM_SUFFIX (as the other blocks; tests use it).
+@@ -51,7 +58,7 @@ constexpr const wchar_t* block_name = L"Local\\DcsVrFrameContract_v1";
+ constexpr const char* name_suffix_variable = "DCSVR_PERCEPTION_SHM_SUFFIX";
+ constexpr std::uint32_t block_magic = 0x54434644u;  // "DFCT"
+ constexpr std::uint32_t block_version = 1;
+-constexpr std::uint32_t contract_revision = 1;
++constexpr std::uint32_t contract_revision = 2;
+ constexpr std::uint32_t block_size = 8192;
+ constexpr int frame_count = 4;     // ring of the newest frames
+ constexpr int max_views = 16;      // per frame
+@@ -120,6 +127,7 @@ constexpr std::uint32_t sim_at_begin = 64u;   // simAtBegin read at the frame's
+ constexpr std::uint32_t scene_event = 128u;   // an event (load, mission change, scene cut) since the previous frame
+ constexpr std::uint32_t view_count_bad = 256u;// HMD views != what the collect classified (self-check)
+ constexpr std::uint32_t depth_learnt = 512u;  // the depth target map was learnt (views carry view_source::depth)
++constexpr std::uint32_t raw_model_time = 1024u; // rawModelTime is DCS's raw model time at the frame's first pass (revision 2)
+ }  // namespace frame_flags
+ 
+ // contentQpc's source.
+@@ -199,7 +207,7 @@ struct Frame {                   // 1472 bytes
+     std::uint16_t collectPairs;  // periphery / focus pairs it found
+     std::uint32_t passCount;     // top-level passes
+     std::uint32_t unknownPasses; // top-level passes of pass_id::other
+-    std::uint64_t reserved;
++    double rawModelTime;         // DCS's raw model time (s) at the first pass (frame_flags::raw_model_time; revision 2; 0 before)
+     View view[max_views];
+     Pass pass[pass_ids];
+     Camera camera[max_cameras];
+@@ -254,6 +262,7 @@ struct Header {                  // 8192 bytes
+ static_assert(sizeof(View) == 24 && sizeof(Pass) == 16 && sizeof(Camera) == 160 && sizeof(Hud) == 16, "records");
+ static_assert(sizeof(Frame) == 1472 && offsetof(Frame, displayTime) == 40 && offsetof(Frame, contentQpc) == 48 &&
+                   offsetof(Frame, simTime) == 72 && offsetof(Frame, flags) == 88 && offsetof(Frame, viewCount) == 104 &&
++                  offsetof(Frame, rawModelTime) == 120 &&
+                   offsetof(Frame, view) == 128 && offsetof(Frame, pass) == 512 && offsetof(Frame, camera) == 768 &&
+                   offsetof(Frame, hud) == 1408,
+               "Frame layout");
+@@ -271,6 +280,7 @@ constexpr std::uint32_t idle = 4u;              // no fresh heartbeat: no new fr
+ constexpr std::uint32_t content_time = 8u;      // DCS's xrLocateViews is observed (pose records can pair)
+ constexpr std::uint32_t xr_end = 16u;           // DCS's xrEndFrame is observed (display times)
+ constexpr std::uint32_t depth_identity = 32u;   // depth targets are reported (Depth boost's G-buffer capture)
++constexpr std::uint32_t raw_model_time = 64u;   // the writer fills Frame::rawModelTime (revision 2; per frame: frame_flags::raw_model_time)
+ }  // namespace header_flags
+ 
+ // ---- Seqlock (the cockpit mask's protocol; copies bytes 8 .. 8183, never the reader's field) ------------------------
+diff --git a/tests/frame_contract_tests.cpp b/tests/frame_contract_tests.cpp
+--- a/tests/frame_contract_tests.cpp
++++ b/tests/frame_contract_tests.cpp
+@@ -261,6 +261,65 @@ void block_round_trip() {
+     SetEnvironmentVariableW(L"DCSVR_PERCEPTION_SHM_SUFFIX", nullptr);
+ }
+ 
++// 0221: contract revision 2 adds Frame::rawModelTime (the old reserved bytes) under frame_flags::raw_model_time. The
++// reader reads both revisions and ignores the new field.
++void block_revisions() {
++    static_assert(sizeof(dfc::Frame) == 1472 && offsetof(dfc::Frame, rawModelTime) == 120 &&
++                      offsetof(dfc::Frame, view) == 128,
++                  "revision 2 keeps the frame layout");
++    require(dfc::contract_revision == 2 && dfc::frame_flags::raw_model_time == 1024u &&
++                dfc::header_flags::raw_model_time == 64u,
++            "revisions: revision 2, frame flag 1024, header flag 64");
++    LARGE_INTEGER f, q;
++    QueryPerformanceFrequency(&f);
++    QueryPerformanceCounter(&q);
++    for (int rev = 1; rev <= 2; ++rev) {
++        const std::wstring sfx = L"_ofxr0221test" + std::to_wstring(rev);
++        SetEnvironmentVariableW(L"DCSVR_PERCEPTION_SHM_SUFFIX", sfx.c_str());
++        const std::wstring name = std::wstring(dfc::block_name) + sfx;
++        HANDLE m = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, dfc::block_size, name.c_str());
++        require(m != nullptr, "revisions: block made");
++        auto* v = static_cast<dfc::Header*>(MapViewOfFile(m, FILE_MAP_ALL_ACCESS, 0, 0, dfc::block_size));
++        require(v != nullptr, "revisions: block mapped");
++        dfc::Header h{};
++        h.magic = dfc::block_magic;
++        h.version = dfc::block_version;
++        h.structSize = sizeof(dfc::Header);
++        h.flags = dfc::header_flags::active | dfc::header_flags::reader_heartbeat;
++        if (rev == 2) h.flags |= dfc::header_flags::raw_model_time;
++        h.revision = static_cast<std::uint32_t>(rev);
++        h.ownerPid = GetCurrentProcessId();
++        h.qpcFrequency = f.QuadPart;
++        h.frameCount = dfc::frame_count;
++        h.newestSeq = 1;
++        dfc::Frame& fr = h.frame[0];
++        fr.seq = 1;
++        fr.flags = dfc::frame_flags::complete | dfc::frame_flags::display_time | dfc::frame_flags::pose |
++                   dfc::frame_flags::sim;
++        if (rev == 2) {
++            fr.flags |= dfc::frame_flags::raw_model_time;
++            fr.rawModelTime = 61.25;
++        }
++        fr.displayTime = 5'000'000'000;
++        fr.contentQpc = q.QuadPart;
++        fr.contentSource = dfc::content_source::pose;
++        fr.sceneGeneration = 3;
++        fr.simTime = 12.5;
++        dfc::seqlock_write(v, h);
++        require(dfc::header_usable(h, GetCurrentProcessId()), "revisions: the header is usable");
++        Reader r;
++        Window w;
++        r.on_end_frame(5'000'000'000, w);
++        Tag t{};
++        require(r.attached() && r.tag(5'000'000'000, t) && t.sim && t.sim_time == 12.5 && t.scene_generation == 3,
++                "revisions: a revision " + std::to_string(rev) + " block is read and tagged as before");
++        r.close();
++        UnmapViewOfFile(v);
++        CloseHandle(m);
++        SetEnvironmentVariableW(L"DCSVR_PERCEPTION_SHM_SUFFIX", nullptr);
++    }
++}
++
+ }  // namespace
+ 
+ int main() {
+@@ -272,6 +331,7 @@ int main() {
+         untagged_frame_breaks_run();
+         content_sources_not_mixed();
+         block_rejected();
++        block_revisions();
+     } catch (const std::exception& e) {
+         std::cerr << "FAIL " << e.what() << '\n';
+         return 1;

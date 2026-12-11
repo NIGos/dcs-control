@@ -83,5 +83,6 @@
 #include "diag_kit.h"        // Fable audit G3 / G8b ([Diag] BlackBox / FrameMarks, measure only): pass classifier, black box, frame marks
 #include "terrain_items.h"   // Fable audit B1 ([Diag] TerrainItems, measure only, default 0): terrain item cost per class and view, empty items
 #include "terrain_phases.h"  // Fable audit G6 ([Diag] TerrainPhases, measure only, default 0): DCS's own terrain update phase timers
+#include "raw_model_time.h"  // frame contract revision 2: DCS's raw model time ([Contract] RawModelTime, Visualizer's stored sample or World.dll's export)
 #include "contract_frame.h"  // frame contract ([Contract] Enable, passive): views, passes, content time, HUD range, events
 #include "d3d11_submit_wire.h"  // f7 [D3D] SubmitThread (default 0, prototype): d3d11 submission thread wiring
