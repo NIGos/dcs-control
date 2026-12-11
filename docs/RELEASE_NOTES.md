@@ -37,6 +37,7 @@ Draft for the next version; its heading becomes the version when it is released.
 - **A crashed DCS** that still shows its crash window, or a DCS that is stuck, is now the headline on Home, with **End DCS** next to it, instead of "Flying now" (GitHub #21).
 - **Last flight** counts frame generation's 1X, 2X and 3X seconds from the frames actually shown, not from the multiplier frame generation aimed at (GitHub #60).
 - A **setup file without its package** (a broken download) says it is damaged and to download it again, instead of looking for an installation to remove.
+- When an engine optimization turns itself off, the status now says why (for example when the DCS build isn't recognised) (GitHub #67).
 
 ## Saved profiles
 

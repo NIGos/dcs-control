@@ -6322,8 +6322,8 @@ Test("Checks say when the engine module's build-specific parts stayed off, also 
     // A safety check that latched in flight is not a DCS version problem: Engine page only, not the Checks line.
     File.AppendAllText(log, "21:09:00.000 shadow recorder: verify mismatch latched; off\n21:09:01.000 frame heap: exception 0xc0000005 contained; off\n");
     var latched = EngineOptimizations.Read(options, null, false);
-    Require(latched.VersionWarnings.Count == 1 && latched.Warnings.Any(w => w.StartsWith("Multi-threaded shadow recorder turned itself off: one of its safety checks failed", StringComparison.Ordinal))
-        && latched.Warnings.Any(w => w.StartsWith("Frame memory per thread turned itself off: one of its safety", StringComparison.Ordinal)), "latched: " + string.Join(" | ", latched.Warnings));
+    Require(latched.VersionWarnings.Count == 1 && latched.Warnings.Any(w => w.StartsWith("Multi-threaded shadow recorder turned itself off: it caught a problem while running and stopped.", StringComparison.Ordinal))
+        && latched.Warnings.Any(w => w.StartsWith("Frame memory per thread turned itself off: it caught a problem while running and stopped.", StringComparison.Ordinal)), "latched: " + string.Join(" | ", latched.Warnings));
     Require(Readiness.Check(frameGen, inventory, service).Checks.Single(c => c.Id == "engine-dcs-version") is var dv && !dv.Detail.Contains("shadow recorder") && !dv.Detail.Contains("Frame memory"), "Checks line without the latches");
     // A part whose code bytes do not match the analysed build is one.
     File.AppendAllText(log, "21:09:02.000 model allocator: Visualizer.dll code does not match the analysed build; off\n");
@@ -6332,6 +6332,58 @@ Test("Checks say when the engine module's build-specific parts stayed off, also 
     // HUD after DLSS: the autoexec.cfg of the selected Saved Games folder (an open beta here), not always Saved Games\DCS.
     var hud = Readiness.Check(new VrProfile { NeuralRendering = true }, inventory, service).Checks.Single(c => c.Id == "hud-after-dlss");
     Require(hud.Detail.Contains(Path.Combine("DCS.openbeta", "Config", "autoexec.cfg")) && !hud.Detail.Contains(@"Saved Games\DCS\Config"), hud.Detail);
+});
+Test("An engine part that turned itself off says why, in plain words, when the module's line gives a reason (GitHub #67)", () =>
+{
+    // Refusal lines as the module writes them (native/dcsqvcull/src), the reason the status names.
+    foreach (var (line, reason) in new (string, string?)[] {
+                 ("shadow recorder: shadow batching's leaders still swap [item+0xd4] (slot-5 copy or ShadowMapRenderable code not as analysed); unavailable", "this DCS build isn't recognised"),
+                 ("cascade cache: GraphicsCore.dll is not the analysed build (SceneRender slot 1 / parseShadowMap); unavailable", "this DCS build isn't recognised"),
+                 ("shadow batching: NGModel vtables do not match this build (ShadowMapRenderable); skipped", "this DCS build isn't recognised"),
+                 ("task-queue clock: unexpected bytes at edCore+0x1234; skipped", "this DCS build isn't recognised"),
+                 ("off (unknown build: DCS's terrain compute kernels were not identified; they run stock)", "this DCS build isn't recognised"),
+                 ("model allocator: unknown patch at NGModel+0x1234; not installed", "another program had already changed DCS's code there"),
+                 ("shadow recorder: no memory for the jobs; unavailable", "there wasn't enough memory for it"),
+                 ("shadow recorder: disabled for this session (access violation in a probed caster draw)", "it caught a problem while running and stopped"),
+                 ("split filter: off for this session (verify mismatch or fault)", "it caught a problem while running and stopped"),
+                 ("cascade cache: latched off: its cache textures released", "it caught a problem while running and stopped"),
+                 ("off (safety: an exactness check differed from DCS's own grid; DCS's own grid from now on)", "it caught a problem while running and stopped"),
+                 ("cascade cache: the SceneRender slot could not be hooked; unavailable", "a check on DCS's code failed"),
+                 ("split filter: could not patch the call sites; off", "a check on DCS's code failed"),
+                 ("frame heap: could not hook every reset_memory import (2/3); not installed", "a check on DCS's code failed"),
+                 ("shadow recorder: RenderGraph::render entry not hooked; unavailable", "a check on DCS's code failed"),
+                 ("task-queue clock: could not patch edCore+0x1234 safely", "a check on DCS's code failed"),
+                 ("off (safety: not installed, CreateComputeShader slot not found)", "a check on DCS's code failed"),
+                 ("shadow recorder: shadow texture skip not installed; unavailable", "a part it needs is off"),
+                 // No reason the pilot can use: the generic text.
+                 ("shadow batching: the D3D11 device is single-threaded; off for this session", null),
+                 ("off (safety: kinds 0x1 identified, no variant usable)", null) })
+        Require(EngineOptimizations.RefusalReason(line) == reason, line + " -> " + EngineOptimizations.RefusalReason(line));
+    // A line without a reason: a relocation that missed a location in this DCS build says the build; one that found every
+    // location (2.9.32, "0 not found") does not.
+    string[] single = ["shadow batching: the D3D11 device is single-threaded; off for this session"];
+    Require(EngineOptimizations.OffReason(single, single) == EngineOptimizations.SafetyChecksFailed, "no reason, no relocation line");
+    Require(EngineOptimizations.OffReason(single, ["reloc: NGModel.dll is not the analysed build (0x6b127c95, analysed 0x6acb85e4): 16 locations, 10 unchanged, 5 relocated, 1 not found", .. single]) == "this DCS build isn't recognised", "a location not found");
+    Require(EngineOptimizations.OffReason(single, ["reloc: NGModel.dll is not the analysed build (0x6ae72a12, analysed 0x6acb85e4): 16 locations, 10 unchanged, 6 relocated, 0 not found", .. single]) == EngineOptimizations.SafetyChecksFailed, "every location found");
+    // The last line with a reason counts.
+    Require(EngineOptimizations.OffReason(["shadow recorder: no memory for the jobs; unavailable", "shadow recorder: disabled for this session (worker fault (see the deferred rec line above))", "shadow batching: the D3D11 device is single-threaded; off for this session"], []) == "it caught a problem while running and stopped", "last reason");
+    // On the Engine page: the 2.9.33 shadow recorder line of issue #67, and a status line's safety reason; the generic text stays the fallback.
+    var options = Make("refusal-reason/sg/DCS/Config/options.lua", Lua);
+    var loader = Make("refusal-reason/sg/DCS/Scripts/DcsQvCull/DcsQvCull.dll", "loader"); Make("refusal-reason/sg/DCS/Scripts/Hooks/DcsQvCull.lua", "-- hook");
+    File.SetLastWriteTimeUtc(loader, DateTime.UtcNow.AddMinutes(-5));
+    var log = Make("refusal-reason/sg/DCS/Scripts/DcsQvCull/DcsQvCull.log", "21:40:32.000 loader: starting payload active_1.dll (generation 1)\n"
+        + "21:40:32.862 reloc: NGModel.dll is not the analysed build (0x6b127c95, analysed 0x6acb85e4): 16 locations, 10 unchanged, 5 relocated, 1 not found\n"
+        + "21:43:07.109 shadow recorder: shadow batching's leaders still swap [item+0xd4] (slot-5 copy or ShadowMapRenderable code not as analysed); unavailable\n"
+        + "21:43:08.000 asub grid status: off (safety: a fault in its hooks; DCS's own grid from now on)\n"
+        + "21:43:09.000 shader fast status: off (safety: kinds 0x1 identified, no variant usable)\n");
+    var status = EngineOptimizations.Read(options, null, false);
+    Require(status.Warnings.Contains("Multi-threaded shadow recorder turned itself off: this DCS build isn't recognised. The other optimizations still run.")
+        && status.Warnings.Contains("Faster object culling turned itself off: it caught a problem while running and stopped. DCS draws that part as usual.")
+        && status.Warnings.Contains("Faster terrain and shader paths (shaders) turned itself off: one of its safety checks failed. DCS draws that part as usual."), string.Join(" | ", status.Warnings));
+    // Still the Engine page only: not a Checks line.
+    Require(!status.VersionWarnings.Any(w => w.Contains("shadow recorder", StringComparison.Ordinal) || w.Contains("object culling", StringComparison.Ordinal)), string.Join(" | ", status.VersionWarnings));
+    File.WriteAllText(log, "21:40:32.000 loader: starting payload active_1.dll (generation 1)\n21:43:07.109 shadow batching: the D3D11 device is single-threaded; off for this session\n");
+    Require(EngineOptimizations.Read(options, null, false).Warnings.SequenceEqual(["Faster shadow drawing turned itself off: one of its safety checks failed. The other optimizations still run."]), "fallback");
 });
 Test("The Engine page shows each CPU optimization as DcsCpuOpt.log started it, and a DCS build it does not know in Checks", () =>
 {
