@@ -893,7 +893,7 @@ function buildFields() {
   // Frame generation page. Left: how many frames are generated. Right: the DCS frame limit, how generated frames look,
   // then one fold for troubleshooting.
   c = card('framegenControls','Frame generation','Generate intermediate frames to match the headset refresh rate.');
-  segmented(field(c,'frameGen','Method','Selects the frame generation method. NVIDIA requires an RTX card. FidelityFX supports other cards.','select',[['Off','Off'],['Nvidia','NVIDIA Optical Flow · RTX cards'],['FidelityFx','FidelityFX Optical Flow · other cards']]),{Off:'Off',Nvidia:'NVIDIA',FidelityFx:'FidelityFX'});
+  segmented(field(c,'frameGen','Method',['Selects the frame generation method. NVIDIA requires an RTX card. FidelityFX supports other cards.','Turning frame generation on or off applies at the next DCS start.'],'select',[['Off','Off'],['Nvidia','NVIDIA Optical Flow · RTX cards'],['FidelityFx','FidelityFX Optical Flow · other cards']]),{Off:'Off',Nvidia:'NVIDIA',FidelityFx:'FidelityFX'});
   segmented(field(c,'frameGenFactor','Generated frames',['Auto switches between 2× and 3×. Fixed 2× or 3× lets DCS render at half or a third of the refresh rate.', '3× can add latency and smear during sideways motion. To use the full refresh rate when DCS can keep up, enable Only when needed.'],'select',[[0,'Auto · default'],[2,'2× · one generated frame'],[3,'3× · two generated frames']],p => p.frameGen !== 'Off'),{0:'Auto',2:'2×',3:'3×'});
   field(c,'frameGenAdaptiveCadence','Only when needed',['Generates frames when DCS falls below the refresh rate.', 'Requires Auto. If Frame limit is set to Keep, DCS Control sets it to the headset refresh rate.'],'toggle',null,p => p.frameGen !== 'Off' && p.frameGenFactor === 0);
   // Right after Only when needed: it decides how much GPU the generated frames take. Greyed out until it can run, but
@@ -2423,6 +2423,8 @@ function renderFlight() {
     const passWord = {Steady:'Steady',Balanced:'Balanced',PreferRefresh:'Prefer refresh rate'}[g.preference] || 'Steady';
     const why = g.cadence && total && one / total < 0.5 && g.gpuAt1xMs && limitMs
       ? (g.gpuAt1xMs > limitMs ? ` · DCS's GPU time read ${fmt(g.gpuAt1xMs,1)} ms per frame; with Stop generating on ${passWord}, frames pass through under ${fmt(limitMs,1)} ms`
+        // GPU time within its limit: DCS's CPU frame time beside its own limit (FlightSummary.FramegenCpuNote), when OFXR logged it.
+        : f.framegenCpuNote ? ` · GPU time ${fmt(g.gpuAt1xMs,1)} ms per frame is under the ${fmt(limitMs,1)} ms of ${passWord}; ${f.framegenCpuNote}`
         : ` · GPU time ${fmt(g.gpuAt1xMs,1)} ms per frame is under the ${fmt(limitMs,1)} ms of ${passWord}, so CPU time or late frames kept it generating`) : '';
     rows.push(['Frame generation',parts.length > 1 ? parts.map(([k,v]) => `${k} ${share(v/total)}`).join(' · ') : parts.length ? `${parts[0][0]} all flight` : '—',mode+(g.switches ? ` · level changed ${g.switches} ${g.switches === 1 ? 'time' : 'times'}` : '')+why]);
   }

@@ -274,7 +274,7 @@ motion, symbology, frame contract). See [OFXR_LIMITS.md](OFXR_LIMITS.md) section
 | Lever (UI name) | Keys | Default | What it does | Finds DCS | 2.9.33 | Verdict | Status |
 |---|---|---|---|---|---|---|---|
 | Method | [ofxr] enabled, backend, d3d11_bridge, motion_vectors | app: on with FG, nvidia, 1, off | Frame generation on, NVIDIA Optical Flow or FidelityFX; the D3D11 bridge copies only submitted swapchains (0002). | independent | yes | - | shipped |
-| Generated frames (Auto 2X/3X) | [ofxr] adaptive_frame_gen, triple_frame_gen | app 1 (Auto), 0 | Switches between 2X and 3X by measured throughput; read live by the watcher (0140, 0157). | independent | yes | [R87 66-min soak PASS](MEASUREMENTS.md#generated-frames-auto-2x-3x) | shipped |
+| Generated frames (Auto 2X/3X) | [ofxr] adaptive_frame_gen, triple_frame_gen | app 1 (Auto), 0 | Switches between 2X and 3X by measured throughput; read live by the watcher (0140, 0157). Live mode writes Auto, 2X or 3X while DCS runs (GitHub #68) with NVIDIA, an OFXR with 0157, a session that can switch (started at Auto, 3X or with the Smoothness buffer) and a DCS frame limit at start that lets DCS render what the new mode asks; Method (on/off), Only when needed and Stop generating stay start-only ([OFXR_LIMITS.md](OFXR_LIMITS.md) section 7). | independent | yes | [R87 66-min soak PASS](MEASUREMENTS.md#generated-frames-auto-2x-3x); live switch never flown, queue [Q40](MEASUREMENTS.md#fg-mode-live-switch) | shipped; live switch on `feat/fg-live-mode` |
 | Latency control: told display time | [ofxr] display_time_correction | 1 | Tells DCS the display time its frame is really shown at (0003, 0004). | independent | yes | [frame to photon 3X ~88 ms, 2X ~55 ms (an older build); lead told to DCS 2026-12-02: 2X 67 ms, 3X 89 ms](MEASUREMENTS.md#latency-control-told-display-time) | shipped (kill switch) |
 | Probe of 2X from 3X | [ofxr] adaptive_probe | 1 | Probes whether 2X holds again from a stable 3X (0007). | independent | yes | - | shipped (kill switch) |
 | Own binding queue | [ofxr] own_binding_queue | 1 | Bridge copies on a queue of their own (0007). | independent | yes | - | shipped (kill switch) |
@@ -439,7 +439,7 @@ in `src/DcsVr.Core/Models.cs`.
 | Presets, import, export | preset store | "Pimax original configuration" | Named copies of the settings; import strips developer options and paths. | independent | yes | - | shipped |
 | Updates, rollback, Back to stock DCS | AppSettings.CheckForUpdates | on | Signed updates (ECDSA P-256), previous-version rollback, restore of every original file. | independent | yes | - | shipped |
 | Checks, diagnostic package, Configured vs ran | none | - | PC checks, anonymised log package, profile against the last start's logs. | independent | yes | - | shipped |
-| Live mode | none | on while DCS runs a launch-ready profile | Writes live settings to each component's file within a second. | independent | yes | [R143 PASS](MEASUREMENTS.md#live-mode-live-reload) | shipped |
+| Live mode | none | on while DCS runs a launch-ready profile | Writes live settings to each component's file within a second. OFXR: the flow keys, the panel keys, the generated-frame quality options and, from GitHub #68, the generated-frame mode (Auto, 2X, 3X: `triple_frame_gen`, `adaptive_frame_gen`); a fixed mode written live keeps `adaptive_cadence` and `cadence_preference` as OFXR started with them. | independent | yes | [R143 PASS](MEASUREMENTS.md#live-mode-live-reload); FG mode never flown, queue [Q40](MEASUREMENTS.md#fg-mode-live-switch) | shipped |
 
 ---
 
