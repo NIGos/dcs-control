@@ -2599,6 +2599,21 @@ void configure_free_cadence(SessionState& state, bool free, bool slots) noexcept
         // few ms earlier than the allowance says: every N = 2 came late until
         // the fallback without it, 2026-12-10).
         free_config.trim_floor = 10 * xrfg::latency::free_cadence::kMs;
+        // DCS Control (0223): no 1X frame inside the 2X/3X stream: a planned
+        // frame takes two periods at the least (1X stays adaptive cadence's
+        // level, where the planner stands aside). Flight 2026-12-11 20:20
+        // (a2engage, 0222): from the second engage on, each burst of 2 or
+        // more repeats while the planner ran (17 bursts, 2-7 slots) came
+        // within 300 ms after a frame it told one period after the one
+        // before (the deep pipeline re-presents for it, presenter_transition
+        // 406), and the five fall-backs came in such bursts. Each burst took
+        // the trim to its floor (3 ms a lost slot): the lead rose 10-20 ms
+        // and the game alternated 2 and 3 (36 fps) until the trim came back,
+        // where its own frames (13-14 ms) made 2X at 45 fps once the trim
+        // had given a few ms back. The planner picks N = 1 where its lead is
+        // short of the frame before's told time plus a period: after a frame
+        // of 3 that is a few ms off. tools/fgpace/test_callreplay_min_frames.py.
+        free_config.min_frames = 2;
         g_free_layer_time_on.store(true, std::memory_order_relaxed);
     }
     state.free_cadence_planner = xrfg::latency::free_cadence::Planner(free_config);
