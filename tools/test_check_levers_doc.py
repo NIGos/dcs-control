@@ -320,6 +320,52 @@ class E2Test(unittest.TestCase):
         res = self._run(meas)
         self.assertEqual(res.fails, ['MEASUREMENTS.md has no "## Retest queue" table'])
 
+    @staticmethod
+    def _parts(release, backlog, after=''):
+        """A queue in two parts; entries: (label, anchor, item, blocks, state)."""
+        def part(name, entries):
+            return table(name, QUEUE_HEAD, [['<a id="%s"></a>%s' % (a, q), item, 'why', 'reader', 'r12', 'PC free', '5 min',
+                                             blocks, '12-11', state] for q, a, item, blocks, state in entries], '###')
+        return '# Ledger\n\n## Retest queue\n\nIntro.\n\n' + part('Release', release) + part('Backlog', backlog) + after
+
+    def test_two_parts_cover(self):
+        rows = table('Not resolved', NR_HEAD, [row('split', 'Split', '-', 'NO DATA', '12-11', '2.9.33', '-', 'e'),
+                                               row('trim', 'Trim', '-', 'INVALID', '12-11', '2.9.33', '-', 'e')])
+        meas = self._parts([('Q1', 'q1', '[Split](#split)', 'yes', 'queued')],
+                           [('Q2', 'q2', '[Trim](#trim)', 'no', 'queued')], rows)
+        res = self._run(meas)
+        self.assertEqual((res.fails, res.warns), ([], []))
+        # The queue's own State cells are never read as open rows, in either part.
+        meas = self._parts([('Q1', 'q1', 'x', 'yes', 'NO DATA')], [('Q2', 'q2', 'y', 'no', 'INVALID')])
+        self.assertEqual(self._run(meas).fails, [])
+
+    def test_backlog_row_still_covers_and_a_later_section_does_not(self):
+        rows = table('Not resolved', NR_HEAD, [row('trim', 'Trim', '-', 'INVALID', '12-11', '2.9.33', '-', 'e')])
+        meas = self._parts([], [('Q2', 'q2', 'none', 'no', 'queued')], rows)
+        self.assertEqual(len(self._run(meas).fails), 1)
+
+    def test_branch_entry_warns(self):
+        rows = table('Not resolved', NR_HEAD, [row('trim', 'Trim', '-', 'INVALID; queue [Q?](#q-new-perf-x)', '12-11',
+                                                   '2.9.33', '-', 'e')])
+        meas = self._parts([], [('Q?', 'q-new-perf-x', 'trim', 'no', 'queued')], rows)
+        res = self._run(meas)
+        self.assertEqual(res.fails, [])
+        self.assertEqual(len(res.warns), 1)
+        self.assertIn('q-new-perf-x', res.warns[0])
+
+    def test_queue_id_failures_and_part_warnings(self):
+        meas = self._parts([('Q1', 'q1', 'a', 'yes', 'queued'), ('Q2', 'q2', 'b', 'no', 'queued')],
+                           [('Q1', 'q1x', 'c', 'no', 'queued'), ('Q2', 'q2', 'd', 'no', 'queued'),
+                            ('Q?', 'q7', 'e', 'no', 'queued'), ('Q3', 'q3', 'f', 'yes', 'queued')])
+        res = self._run(meas)
+        self.assertEqual(len(res.fails), 3, res.fails)
+        self.assertTrue(any('anchor q1x' in f for f in res.fails))
+        self.assertTrue(any('Q2: number already used' in f for f in res.fails))
+        self.assertTrue(any('q-new-<branch>' in f for f in res.fails))
+        self.assertEqual(len(res.warns), 2, res.warns)
+        self.assertTrue(any('Q2: in Release' in w for w in res.warns))
+        self.assertTrue(any('Q3: blocks the release' in w for w in res.warns))
+
 
 class E4E5Test(unittest.TestCase):
     def _run(self, fn, *rows, head=MEAS_HEAD, heading='Shipped GO'):

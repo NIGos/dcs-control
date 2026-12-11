@@ -28,9 +28,12 @@ E1  State headers. The "State:" sentence of LEVERS, MEASUREMENTS, PARKED and ROB
     ancestor of HEAD. Warning: its date is older than the newest Date cell of MEASUREMENTS.
 E2  Retest coverage. Every MEASUREMENTS row whose Verdict / State / Closed cell says NOT RESOLVED, INVALID, NO DATA,
     OPEN, PILOT CHECK, INCOMPLETE, never flown or pending ("was NOT RESOLVED" does not count), and every weak W-n row,
-    has its anchor in the "## Retest queue" table (Q#, item, why open, run/reader, build/package, needs, estimate,
-    blocks release, added, state; a queue row whose state starts with done / closed no longer covers) or a
-    "no retest:" note in the row. Every anchor the queue names must exist.
+    has its anchor in a table of the "## Retest queue" section (its "### Release" and "### Backlog" parts, or one
+    table; Q#, item, why open, run/reader, build/package, needs, estimate, blocks release, added, state; a queue row
+    whose state starts with done / closed no longer covers) or a "no retest:" note in the row. Every anchor the queue
+    names must exist. Q# is "Qn" with the anchor "qn", each number once; a branch's "Q?" with the anchor
+    "q-new-<branch>" is a warning (numbered at merge). Warning: a Release row that does not block the release, or a
+    Backlog row that does.
 E4  Interval rule. An "FI ... [lo, hi]" in a row (the label cell first, else Effect / Numbers) is recomputed with the
     rule of "Measurement rules": hi < 0 GO; hi < +0.15 PASS; lo > 0 KILL (NO-GO accepted); else NOT RESOLVED. The
     row's first verdict word must agree. Not judged: INVALID, NO DATA, INERT, REPORT rows, and a NOT RESOLVED row that
@@ -671,9 +674,60 @@ QUEUE_ANCHOR = re.compile(r'\]\((?:MEASUREMENTS\.md)?#([A-Za-z0-9][A-Za-z0-9_-]*
 ROW_LINK = re.compile(r'\]\((?:MEASUREMENTS\.md)?#([A-Za-z0-9][A-Za-z0-9_-]*)\)')
 
 
+def queue_section(meas):
+    """(first, last) 1-based lines of the "## Retest queue" section (to the next "# " or "## " heading), or None."""
+    lines = meas.splitlines()
+    start = next((i for i, l in enumerate(lines, 1) if re.fullmatch(r'##\s+retest queue\s*', l, re.I)), None)
+    if start is None:
+        return None
+    end = next((i - 1 for i, l in enumerate(lines, 1) if i > start and re.match(r'#{1,2}\s', l)), len(lines))
+    return start, end
+
+
+def queue_tables(meas):
+    """The Retest queue's tables: every table of its section (its "Release" and "Backlog" parts, or one table)."""
+    sec = queue_section(meas)
+    if sec is None:
+        return []
+    return [t for t in tables(meas) if sec[0] < t.start <= sec[1] and t.header and t.header[0].startswith('q')]
+
+
 def queue_table(meas):
-    found = [t for t in tables(meas) if re.fullmatch(r'retest queue', t.heading.strip(), re.I)]
+    """The first queue table (kept for callers that want one)."""
+    found = queue_tables(meas)
     return found[0] if found else None
+
+
+QUEUE_ID = re.compile(r'Q(\d+)')
+
+
+def check_queue_ids(queues, res):
+    """Q# cells: "Qn" with the anchor "qn", numbers unique; "Q?" with "q-new-<branch>" (a branch's entry, numbered at
+    merge) is a warning; a queue row in a part whose name disagrees with its Blocks release cell is a warning."""
+    seen = {}
+    for t in queues:
+        part = t.heading.strip().lower()
+        for r in t.rows:
+            label = ANCHOR_TAG.sub('', r.cells[0] if r.cells else '').strip()
+            m = QUEUE_ID.fullmatch(label)
+            if label == 'Q?':
+                if r.anchor and r.anchor.startswith('q-new-'):
+                    res.warns.append('line %d Q? (%s): give it the next free number at merge' % (r.lineno, r.anchor))
+                else:
+                    res.fails.append('line %d Q?: needs the anchor q-new-<branch> (has %s)' % (r.lineno, r.anchor or 'none'))
+            elif not m:
+                res.fails.append('line %d: queue entry "%s" is neither Qn nor Q?' % (r.lineno, label[:20]))
+            elif r.anchor != 'q' + m.group(1):
+                res.fails.append('line %d %s: anchor %s, want q%s' % (r.lineno, label, r.anchor or 'none', m.group(1)))
+            elif label in seen:
+                res.fails.append('line %d %s: number already used on line %d' % (r.lineno, label, seen[label]))
+            else:
+                seen[label] = r.lineno
+            blocks = r.col('blocks').strip().lower()
+            if part == 'release' and not blocks.startswith('yes'):
+                res.warns.append('line %d %s: in Release, but Blocks release is "%s"' % (r.lineno, label, blocks[:20]))
+            elif part == 'backlog' and blocks.startswith('yes'):
+                res.warns.append('line %d %s: blocks the release: move it to Release' % (r.lineno, label))
 
 
 def open_reason(row):
@@ -691,12 +745,13 @@ def check_e2(ctx, res):
     if meas is None:
         res.fails.append('MEASUREMENTS.md is missing')
         return
-    queue = queue_table(meas)
-    covered, entries = set(), set()     # row anchors the queue names; the queue's own entry anchors (#qN)
+    queues = queue_tables(meas)
+    covered, entries = set(), set()     # row anchors the queue names; the queue's own entry anchors (#qN, #q-new-*)
     have = measurement_anchors(meas)
-    if queue is None:
+    if not queues:
         res.fails.append('MEASUREMENTS.md has no "## Retest queue" table')
-    else:
+    check_queue_ids(queues, res)
+    for queue in queues:
         for r in queue.rows:
             item = r.col('item') or (r.cells[1] if len(r.cells) > 1 else '')
             anchors = [a or b for a, b in QUEUE_ANCHOR.findall(item)]
@@ -707,8 +762,9 @@ def check_e2(ctx, res):
                 covered.update(anchors)
                 if r.anchor:
                     entries.add(r.anchor)
+    queue_starts = {q.start for q in queues}
     for t in tables(meas):
-        if queue is not None and re.fullmatch(r'retest queue', t.heading.strip(), re.I):
+        if t.start in queue_starts:
             continue    # the queue's own State column is not a verdict (tables() builds new objects per call)
         for r in t.rows:
             why = open_reason(r)

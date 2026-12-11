@@ -53,7 +53,7 @@ One file per concern; each fact lives in one place and the others link to it.
 |---|---|
 | Every lever and ini key, its default as shipped, its status and its latest verdict (one line) | [LEVERS.md](LEVERS.md) |
 | Every verdict with its numbers, date, DCS build and evidence; the pre-registered rules; open and invalid reads | [MEASUREMENTS.md](MEASUREMENTS.md) |
-| Everything still owed: flights, reads, pilot checks, with what gives the verdict and whether it blocks a release | [MEASUREMENTS.md, Retest queue](MEASUREMENTS.md#retest-queue) |
+| Everything still owed: flights, reads, pilot checks, with what gives the verdict; in two parts, [Release](MEASUREMENTS.md#release) (blocks the next release) and [Backlog](MEASUREMENTS.md#backlog) | [MEASUREMENTS.md, Retest queue](MEASUREMENTS.md#retest-queue) |
 | Work only on branches outside the integration branch, branches to delete, features planned and never built | [PARKED.md](PARKED.md) |
 | How each lever finds DCS's code (by content, not by address) and what is still tied to a build | [ROBUSTNESS.md](ROBUSTNESS.md) |
 | Frame generation layer limits and its ini keys | [OFXR_LIMITS.md](OFXR_LIMITS.md) |
@@ -66,7 +66,11 @@ Rules for keeping it current:
   stated rule may be relabelled, marked "reclassified YYYY-MM-DD by rule (line N)".
 - Every open row (NOT RESOLVED, INVALID, NO DATA, PILOT CHECK, never flown, weak, never measured) has a Retest queue
   entry or a "no retest: <reason>" note.
-- A queue entry leaves the queue only by linking the new verdict's anchor and its run folder.
+- A queue entry leaves the queue only by linking the new verdict's anchor and its run folder. An entry that blocks the
+  release goes in the queue's Release part, any other in Backlog; a branch writes its entry as `Q?` (anchor
+  `q-new-<branch>`), numbered at merge (the checker warns until then).
+- Engagement and smoke checks that claim no gain are read by `tools/live/readers/readout_logcheck.py`; the check's rule
+  is its spec in `tools/live/readers/specs/`, and the spec's sha16 is what MEASUREMENTS registers.
 - A branch with commits the integration branch lacks has a PARKED.md row, written from git by
   `tools/check_levers_doc.py --write-branches` (a new branch reads `TODO: describe` until described); a merge moves it
   to "Merged into" by hand.
