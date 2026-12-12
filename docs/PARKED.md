@@ -21,6 +21,7 @@ there.
 |---|---|---|
 | `docs/census` | b78ffac7 | this registry (LEVERS, MEASUREMENTS, ROBUSTNESS, PARKED, docs/README, `tools/check_levers_doc.py`) |
 | `perf/w18-srv-tail-trim` | 370fd2f5 | merged 2026-12-12 (the raw_model_time.h build fix was already in r12; kept r12's). [Model] SrvTailTrim written with State filter, on by default (GO 2026-12-12) |
+| `research/ctx-table-guard` | ee7116a5 | merged 2026-12-12: the context table guard in split_filter.h (ChainFast, ShaderFast, the heat-pass watch and fixation depth run fully with SplitFilter 0); WARP-tested, never run in DCS ([Q45](MEASUREMENTS.md#q45)) |
 | `feat/turbo-visible` | 7ce12ce3 | Quad Views Turbo mode for every pilot while frame generation is off (GitHub #66); merged 2026-12-11 (interface smoke check runs in the release build) |
 | `feat/refusal-reason` | b6904caa | the engine status names why a part turned itself off (GitHub #67), with tests; merged 2026-12-11 |
 | `feat/fg-live-mode` | 6d8c4182 | frame generation Auto / 2X / 3X switchable in Live mode, flight summary names DCS's CPU frame time against the 1X limit (GitHub #68); merged 2026-12-11, flown 2026-12-12 on cand-r12d: PASS ([FG mode live switch](MEASUREMENTS.md#fg-mode-live-switch)) |

@@ -1,0 +1,412 @@
+// research/ctx-table-guard: split_filter.h's context table guard on a real WARP immediate context, with d3d11's own
+// table rewrites (a SwapDeviceContextState round trip, SetMultithreadProtected, the ClearState after them).
+//  - [D3D] SplitFilter off: chain_fast.h's CSSetShader hook is back before the rewriting call returns (no worker
+//    second), DCS's next bind reaches shader_fast.h's re-arm point, ExecuteCommandList goes through the split filter's
+//    hook (the hot-air watch's count, fixation depth's listener), the status says "on";
+//  - the filter on over the guard and off again with those levers on: its sites and setter hooks come and go, the
+//    guard's three slots stay (an A/B of the filter measures the filter alone);
+//  - a device proxy's wrapper (ProxyGuard 1 and 0): nothing hooked, the wrapper's table untouched; a wrapper's table
+//    keeps an entry across d3d11's rewrite of the real context's table (why ChainFast runs fully there);
+//  - the D3D meter: refused; no lever, or the kill switch: nothing written, d3d11's table byte for byte as it was.
+// Included from test_main.cpp after r146_test.h (its fake proxy class) and split_filter_test.h (the fake module).
+#pragma once
+
+#include <d3d11_4.h>  // ID3D11Multithread
+
+namespace ctxguardtest {
+
+namespace sf = sfilt;
+using Ctx = sf::Ctx;
+
+constexpr int kVtSlots = 149;  // ID3D11DeviceContext4: 0..148
+
+bool AnyFilterHook(void** vt) {
+  for (int i = 0; i < kVtSlots; ++i)
+    for (int h = 0; h < sf::kHookCount; ++h)
+      if (vt[i] == sf::kHooks[h]) return true;
+  return false;
+}
+bool GuardIn(void** vt) {
+  return vt[sf::g_slot[sf::kHClearState]] == sf::kHooks[sf::kHClearState] &&
+         vt[sf::g_slot[sf::kHExecuteCommandList]] == sf::kHooks[sf::kHExecuteCommandList] &&
+         vt[sf::g_slot[sf::kHSwap]] == sf::kHooks[sf::kHSwap];
+}
+
+// A fresh guard (no lever, nothing hooked, not refused).
+void ResetGuard() {
+  sf::UnhookAll();
+  sf::g_guardUsers = 0;
+  sf::g_guardState = 0;
+  sf::g_guardWhy.clear();
+  sf::g_guardWanted = false;
+  sf::g_guardTable = nullptr;
+  sf::g_guardRewrites = 0;
+  sf::g_guardTickRearms = 0;
+}
+
+int g_onSetCalls = 0;
+void STDMETHODCALLTYPE CountOnSet(ID3D11DeviceContext*, ID3D11ComputeShader*) { ++g_onSetCalls; }
+void CountOnSetPlain(ID3D11DeviceContext* c, ID3D11ComputeShader* s) { CountOnSet(c, s); }
+int g_afterEclCalls = 0;
+void CountEcl(void*) { ++g_afterEclCalls; }
+
+void Run() {
+  subvar::NoWrap noWrap;  // d3d11's own table: the submit variant's private table is never rewritten
+  ID3D11Device* dev = nullptr;
+  ID3D11DeviceContext* ic = nullptr;
+  D3D_FEATURE_LEVEL fl = D3D_FEATURE_LEVEL_11_0;
+  if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, &fl, 1, D3D11_SDK_VERSION, &dev, nullptr, &ic))) {
+    QvSkip("ctx guard: no WARP device\n");
+    return;
+  }
+  Ctx* c = nullptr;
+  ic->QueryInterface(__uuidof(ID3D11DeviceContext1), reinterpret_cast<void**>(&c));
+  ID3D11Multithread* mt = nullptr;
+  ic->QueryInterface(__uuidof(ID3D11Multithread), reinterpret_cast<void**>(&mt));
+  ID3DDeviceContextState* st = nullptr;
+  {
+    ID3D11Device1* d1 = nullptr;
+    if (SUCCEEDED(dev->QueryInterface(__uuidof(ID3D11Device1), reinterpret_cast<void**>(&d1)))) {
+      D3D_FEATURE_LEVEL f = dev->GetFeatureLevel();
+      d1->CreateDeviceContextState(0, &f, 1, D3D11_SDK_VERSION, __uuidof(ID3D11Device1), nullptr, &st);
+      d1->Release();
+    }
+  }
+  ID3D11DeviceContext* def = nullptr;
+  ID3D11CommandList* cl = nullptr;
+  dev->CreateDeferredContext(0, &def);
+  if (def) def->FinishCommandList(FALSE, &cl);
+  ID3D11RasterizerState* rs = nullptr;
+  {
+    D3D11_RASTERIZER_DESC rd{};
+    rd.FillMode = D3D11_FILL_SOLID;
+    rd.CullMode = D3D11_CULL_NONE;
+    rd.DepthClipEnable = TRUE;
+    dev->CreateRasterizerState(&rd, &rs);
+  }
+  if (!c || !mt || !st || !cl || !rs || static_cast<void*>(c) != static_cast<void*>(ic)) {
+    Check(false, "ctx guard: test device objects (ID3D11DeviceContext1 at the context's own address, a context "
+                 "state, a command list)");
+    return;
+  }
+
+  // Leave other tests' ChainFast / ShaderFast behind; this test's "DCS device" is the WARP one.
+  sfast::Shutdown();
+  chainfast::Shutdown();
+  ID3D11Device* const saveDev = shadowinst::g_device;
+  sf::Ctx* const saveSf = sf::g_ctx.load();
+  auto* const saveAfterEcl = sf::g_afterEcl.load();
+  const bool saveMeter = g_cfg.d3dMeter, saveGuard = g_cfg.proxyGuard;
+  shadowinst::g_device = dev;
+  sf::g_ctx = nullptr;
+  sf::g_disabled = false;
+  sf::g_state = 0;
+  ResetGuard();
+  for (int i = 0; i < sf::kHookCount; ++i) sf::g_slot[i] = DcsQv_ContextSlot(sf::kSlotNames[i]);
+
+  void** vt = *reinterpret_cast<void***>(c);
+  auto swapRound = [&] {
+    ID3DDeviceContextState* prev = nullptr;
+    c->SwapDeviceContextState(st, &prev);
+    c->SwapDeviceContextState(prev, nullptr);
+    if (prev) prev->Release();
+  };
+
+  // ---- no lever / the kill switch: nothing written ----
+  {
+    void* snap[kVtSlots];
+    memcpy(snap, vt, sizeof(snap));
+    sf::GuardTick(false, c);
+    const bool none = memcmp(snap, vt, sizeof(snap)) == 0 && !sf::g_anyHooked.load() && !sf::GuardActive();
+    sf::GuardWant(sf::kGuardChainFast);
+    sf::GuardTick(true, c);
+    const bool killed = memcmp(snap, vt, sizeof(snap)) == 0 && !sf::g_anyHooked.load();
+    Check(none && killed, "ctx guard: no lever wants it, or the kill switch: nothing written (d3d11's table byte for "
+                          "byte)");
+    sf::GuardTick(false, c);
+    const int rsSlot = sf::g_slot[sf::kRS];
+    Check(GuardIn(vt) && vt[rsSlot] == snap[rsSlot] && sf::GuardActive() && !sf::g_hooked.load() &&
+              !sf::g_sitesPatched.load(),
+          "ctx guard: a lever wants it: ClearState, ExecuteCommandList and SwapDeviceContextState hooked, no setter or "
+          "site of the filter");
+    sf::GuardDrop(sf::kGuardChainFast);
+    sf::GuardTick(false, c);
+    Check(memcmp(snap, vt, sizeof(snap)) == 0 && !sf::g_anyHooked.load() && !AnyFilterHook(vt),
+          "ctx guard: out when no lever wants it: d3d11's table byte for byte as before");
+  }
+
+  // ---- [D3D] SplitFilter off: d3d11's rewrites re-arm ChainFast at once ----
+  const bool installed = chainfast::InstallSet() && chainfast::g_setSlot &&
+                         *chainfast::g_setSlot == reinterpret_cast<void*>(&chainfast::H_CSSetShader) &&
+                         static_cast<void*>(chainfast::g_ctx) == static_cast<void*>(ic);
+  Check(installed, "ctx guard: ChainFast's CSSetShader hook on the WARP immediate context");
+  if (installed) {
+    void* const hCs = reinterpret_cast<void*>(&chainfast::H_CSSetShader);
+    void** const csSlot = chainfast::g_setSlot;
+    swapRound();
+    const bool lostAlone = *csSlot != hCs;
+    Check(lostAlone, "ctx guard premise: a SwapDeviceContextState round trip rewrites d3d11's table (without a re-hook "
+                     "ChainFast's CSSetShader hook is gone until the worker's second)");
+    chainfast::RearmSet();  // the worker's second
+
+    sf::GuardWant(sf::kGuardChainFast | sf::kGuardShaderFast);
+    sf::GuardTick(false, c);
+    const uint64_t r0 = chainfast::g_setRearms.load(), w0 = sf::g_guardRewrites.load();
+    swapRound();
+    Check(*csSlot == hCs && GuardIn(vt) && chainfast::g_setRearms.load() > r0 && sf::g_guardRewrites.load() > w0 &&
+              !sf::Live(),
+          "ctx guard: SplitFilter off, a SwapDeviceContextState round trip: ChainFast's hook and the guard's are back "
+          "when the call returns (no worker second)");
+    auto* const saveOnSet = chainfast::g_onSet.load();
+    chainfast::g_onSet = &CountOnSetPlain;
+    g_onSetCalls = 0;
+    ic->CSSetShader(nullptr, nullptr, 0);
+    chainfast::g_onSet = saveOnSet;
+    Check(g_onSetCalls == 1, "ctx guard: DCS's next CSSetShader reaches ShaderFast's re-arm point (its Dispatch hook "
+                             "goes back from there)");
+
+    // SetMultithreadProtected is no context table entry: the next swap finds its rewrite, or the worker's second.
+    mt->SetMultithreadProtected(TRUE);
+    const bool lostMt = *csSlot != hCs;
+    swapRound();
+    const bool backAtSwap = *csSlot == hCs && GuardIn(vt);
+    mt->SetMultithreadProtected(FALSE);
+    const bool lostMt2 = *csSlot != hCs || !GuardIn(vt);
+    const uint64_t t0 = sf::g_guardTickRearms.load();
+    sf::GuardTick(false, c);
+    const bool backAtTick = *csSlot == hCs && GuardIn(vt) && (!lostMt2 || sf::g_guardTickRearms.load() > t0);
+    printf("  ctx guard: SetMultithreadProtected(TRUE) %s the hook, (FALSE) %s it\n", lostMt ? "took" : "left",
+           lostMt2 ? "took" : "left");
+    Check(backAtSwap && backAtTick, "ctx guard: after SetMultithreadProtected (seen by no hook) the next "
+                                    "SwapDeviceContextState, or the worker's second, puts everything back");
+
+    // d3d11's stand-in table after a swap: the next call (a getter too) puts the real one in. The guard settles it in
+    // its swap hook, so DCS's first state call after a swap leaves ChainFast's hook in.
+    {
+      swapRound();
+      const bool atSwap = *csSlot == hCs && GuardIn(vt);
+      ic->RSSetState(rs);
+      ic->RSSetState(nullptr);
+      ic->Draw(0, 0);
+      Check(atSwap && *csSlot == hCs && GuardIn(vt), "ctx guard: after a swap, DCS's next state calls and draw leave "
+                                                     "ChainFast's hook and the guard's in (the table settled in the "
+                                                     "swap hook)");
+      // The premise, on d3d11 alone (our hooks out).
+      sf::GuardDrop(sf::kGuardChainFast | sf::kGuardShaderFast);
+      sf::GuardTick(false, c);
+      chainfast::Shutdown();
+      void* s0[kVtSlots];
+      auto changed = [&] {
+        int n = 0;
+        for (int i = 0; i < kVtSlots; ++i) n += s0[i] != vt[i];
+        memcpy(s0, vt, sizeof(s0));
+        return n;
+      };
+      memcpy(s0, vt, sizeof(s0));
+      swapRound();
+      const int nSwap = changed();
+      (void)c->GetType();
+      const int nType = changed();
+      D3D11_PRIMITIVE_TOPOLOGY t;
+      ic->IAGetPrimitiveTopology(&t);
+      const int nGet = changed();
+      ic->RSSetState(rs);
+      const int nSet = changed();
+      swapRound();
+      changed();
+      ic->RSSetState(nullptr);
+      const int nSet2 = changed();
+      printf("  ctx guard: slots d3d11 changed: swap round trip %d, then GetType %d, IAGetPrimitiveTopology %d, "
+             "RSSetState %d; another swap, then RSSetState %d\n",
+             nSwap, nType, nGet, nSet, nSet2);
+      Check(nSwap > 100 && nType == 0 && nGet > 100 && nSet == 0 && nSet2 > 100,
+            "ctx guard premise: a swap leaves a stand-in table that d3d11's next call replaces (a getter settles it, "
+            "GetType does not)");
+      const bool again = chainfast::InstallSet() && chainfast::g_setSlot == csSlot;
+      sf::GuardWant(sf::kGuardChainFast | sf::kGuardShaderFast);
+      sf::GuardTick(false, c);
+      Check(again && *csSlot == hCs && GuardIn(vt), "ctx guard: ChainFast and the guard back in");
+    }
+    // A ClearState after a swap (d3d11 would put its real table in there if the swap hook had not): ours stay in.
+    swapRound();
+    const uint64_t w1 = sf::g_guardRewrites.load();
+    ic->ClearState();
+    printf("  ctx guard: the ClearState after a swap %s the table\n", sf::g_guardRewrites.load() > w1 ? "rewrote" : "kept");
+    Check(*csSlot == hCs && GuardIn(vt), "ctx guard: after the ClearState that follows a swap, ChainFast's hook and "
+                                         "the guard's are in");
+
+    // ExecuteCommandList through the split filter's hook with the filter off: the hot-air watch's count and fixation
+    // depth's listener.
+    sf::g_afterEcl = &CountEcl;
+    g_afterEclCalls = 0;
+    const uint64_t e0 = sf::g_eclCount.load();
+    ic->ExecuteCommandList(cl, TRUE);
+    sf::g_afterEcl = saveAfterEcl;
+    Check(vt[DcsQv_ContextSlot("ExecuteCommandList")] == reinterpret_cast<void*>(&sf::H_ExecuteCommandList) &&
+              sf::g_eclCount.load() == e0 + 1 && g_afterEclCalls == 1,
+          "ctx guard: SplitFilter off, ExecuteCommandList goes through the split filter's hook (the hot-air watch "
+          "counts it, fixation depth's listener runs)");
+
+    Check(chainfast::RearmedAtOnce() && strcmp(chainfast::FullStatus(), "on") == 0,
+          "ctx guard: ChainFast / ShaderFast status 'on' with SplitFilter off and the guard in");
+
+    // ---- the filter on over the guard, then off, with the levers on ----
+    uint8_t* m = sftest::MakeFake();
+    uint8_t before[0x1000] = {};
+    if (m) memcpy(before, m, sizeof(before));
+    sf::g_sites = sftest::kSites;
+    sf::g_siteCount = 5;
+    sf::g_tables = sftest::kTables;
+    sf::g_tableCount = 6;
+    sf::g_opMask = sf::kDefaultOps;
+    const bool fin = m && sf::InstallAt(m, false) && !sf::Attach();
+    if (fin) reinterpret_cast<sftest::TopoFn>(m + sftest::kFn[3])(c, D3D11_PRIMITIVE_TOPOLOGY_POINTLIST);
+    const bool live = fin && sf::Attach() && sf::Live();
+    const int rsSlot = sf::g_slot[sf::kRS], cb1 = sf::g_slot[sf::kHVSSetCB1];
+    Check(live && vt[rsSlot] == sf::kHooks[sf::kRS] && vt[cb1] == sf::kHooks[sf::kHVSSetCB1] && GuardIn(vt) &&
+              sf::g_hooked.load(),
+          "ctx guard: the filter on over the guard: its setter hooks added, the guard's three kept");
+    if (live) {
+      sf::GuardTick(false, c);  // nothing to do while the filter holds the slots
+      swapRound();
+      const bool csAtOnce = *csSlot == hCs;
+      const bool rsWaits = vt[rsSlot] != sf::kHooks[sf::kRS];  // the filter's own: at its next site call
+      reinterpret_cast<sftest::RsFn>(m + sftest::kFn[2])(c, rs);
+      printf("  ctx guard: filter live, after a swap: ChainFast's hook %s, the filter's RSSetState hook %s; after its "
+             "site call: %s, guard slots %s\n",
+             csAtOnce ? "in" : "gone", rsWaits ? "gone" : "in", vt[rsSlot] == sf::kHooks[sf::kRS] ? "in" : "gone",
+             GuardIn(vt) ? "in" : "gone");
+      Check(csAtOnce && rsWaits && vt[rsSlot] == sf::kHooks[sf::kRS] && GuardIn(vt),
+            "ctx guard: the filter live, a swap: ChainFast re-armed when it returns, the filter's own hooks at its "
+            "next site call (the filtering thread)");
+      sf::Detach();
+      Check(m && memcmp(before, m, sizeof(before)) == 0 && vt[rsSlot] != sf::kHooks[sf::kRS] &&
+                vt[cb1] != sf::kHooks[sf::kHVSSetCB1] && GuardIn(vt) && !sf::g_hooked.load() && sf::GuardActive() &&
+                !sf::Live(),
+            "ctx guard: the filter off with the levers on: its sites and setter hooks gone, the guard's three stay "
+            "(an A/B of the filter measures the filter alone)");
+      swapRound();
+      Check(*csSlot == hCs && GuardIn(vt), "ctx guard: the filter off again: a swap re-arms ChainFast at once");
+      // Filter on and off again with no lever: nothing of the split filter left.
+      sf::GuardDrop(sf::kGuardChainFast | sf::kGuardShaderFast);
+      sf::GuardTick(false, c);
+      const bool guardOut = !sf::g_anyHooked.load() && !AnyFilterHook(vt);
+      const bool again = sf::Attach() && sf::Live();
+      sf::Detach();
+      Check(guardOut && again && !AnyFilterHook(vt) && memcmp(before, m, sizeof(before)) == 0,
+            "ctx guard: no lever, the filter on then off: no hook of the split filter left, every site byte restored");
+      sf::GuardWant(sf::kGuardChainFast);
+      sf::GuardTick(false, c);
+      Check(GuardIn(vt) && sf::GuardActive(), "ctx guard: a lever again, the filter off: the guard back in");
+      Check(!chainfast::IsWrapped(c), "ctx guard: d3d11's own context is not a wrapper");
+      sf::GuardDrop(sf::kGuardChainFast);
+      sf::GuardTick(false, c);
+      Check(!chainfast::RearmedAtOnce() &&
+                strstr(chainfast::FullStatus(), "partial (re-armed once per second only: the context table guard") ==
+                    chainfast::FullStatus(),
+            "ctx guard: neither the filter nor the guard: ChainFast / ShaderFast status partial, naming the guard");
+    }
+    sf::g_ctx = nullptr;
+    sf::g_state = 0;
+    sf::g_sites = sf::kSites;
+    sf::g_siteCount = static_cast<int>(sizeof(sf::kSites) / sizeof(sf::kSites[0]));
+    sf::g_tables = sf::kTables;
+    sf::g_tableCount = static_cast<int>(sizeof(sf::kTables) / sizeof(sf::kTables[0]));
+    sf::g_opMask = sf::kDefaultOps;
+    sf::ResetCounters();
+  }
+
+  // ---- a device proxy's wrapper: nothing to guard ----
+  {
+    const bool built = r146test::BuildProxyClass();
+    r146test::HeapClass hc;
+    const bool heap = r146test::BuildHeapClass(hc);
+    d3dproxy::g_testNoPayloadSkip = true;  // this image is the payload and the fake wrapper
+    r146test::FakeProxy px{r146test::g_pxVt, c};
+    r146test::FakeProxy hx{hc.vt, c};
+    for (int guard = 1; guard >= 0; --guard) {
+      ResetGuard();
+      d3dproxy::ResetForTest();
+      g_cfg.proxyGuard = guard != 0;
+      sf::GuardWant(sf::kGuardChainFast);
+      sf::GuardTick(false, &px);
+      sf::GuardTick(false, &hx);  // latched: the second wrapper is not looked at either
+      char what[200];
+      snprintf(what, sizeof(what),
+               "ctx guard under a device proxy (ProxyGuard=%d): nothing hooked, the wrapper's tables untouched, one "
+               "'d3d proxy:' line",
+               guard);
+      std::string line;
+      {
+        std::lock_guard<std::mutex> lock(d3dproxy::g_lineMutex);
+        line = d3dproxy::g_line;
+      }
+      Check(built && heap && !sf::g_anyHooked.load() && sf::g_guardState.load() == -1 &&
+                sf::g_guardWhy.find("wrapper") != std::string::npos && r146test::TableIsStock() &&
+                r146test::HeapTableIsStock(hc) && line.find("context table guard left out") != std::string::npos &&
+                line.find("not installed") == std::string::npos && line.find("could not") == std::string::npos,
+            what);
+    }
+    // Why: d3d11 rewrites the real context's table, never the wrapper's (a C++ class vtable in the proxy's image).
+    if (heap) {
+      const int cs = DcsQv_ContextSlot("CSSetShader");
+      void* const mark = reinterpret_cast<void*>(&CountOnSetPlain);  // never called
+      void* const was = hc.vt[cs];
+      d3ds::WriteTablePointer(&hc.vt[cs], mark);
+      ResetGuard();
+      auto* wrapped = reinterpret_cast<Ctx*>(&hx);
+      ID3DDeviceContextState* prev = nullptr;
+      wrapped->SwapDeviceContextState(st, &prev);
+      wrapped->SwapDeviceContextState(prev, nullptr);
+      if (prev) prev->Release();
+      mt->SetMultithreadProtected(TRUE);
+      mt->SetMultithreadProtected(FALSE);
+      Check(hc.vt[cs] == mark, "ctx guard: a wrapper's table keeps an entry across d3d11's rewrites of the real "
+                               "context's table (ChainFast's hook there needs no re-arm)");
+      d3ds::WriteTablePointer(&hc.vt[cs], was);
+    }
+    Check(chainfast::IsWrapped(&px), "ctx guard: the wrapper is classified as one (chainfast::IsWrapped)");
+    const bool wasWrapped = chainfast::g_wrapped.load();
+    chainfast::g_wrapped = true;
+    Check(chainfast::RearmedAtOnce() && strcmp(chainfast::FullStatus(), "on") == 0,
+          "ctx guard: under a wrapper, without the filter or the guard, ChainFast / ShaderFast status 'on'");
+    chainfast::g_wrapped = wasWrapped;
+    r146test::FreeHeapClass(hc);
+    d3dproxy::g_testNoPayloadSkip = false;
+    d3dproxy::ResetForTest();
+    g_cfg.proxyGuard = saveGuard;
+  }
+
+  // ---- the D3D meter hooks the same slots: refused ----
+  {
+    ResetGuard();
+    vt = *reinterpret_cast<void***>(c);
+    void* snap[kVtSlots];
+    memcpy(snap, vt, sizeof(snap));
+    g_cfg.d3dMeter = true;
+    sf::GuardWant(sf::kGuardHeat);
+    sf::GuardTick(false, c);
+    g_cfg.d3dMeter = saveMeter;
+    Check(!sf::g_anyHooked.load() && sf::g_guardState.load() == -1 && memcmp(snap, vt, sizeof(snap)) == 0 &&
+              sf::g_guardWhy.find("D3D meter") != std::string::npos,
+          "ctx guard: the D3D meter on: refused, nothing written");
+  }
+
+  // Leave everything as a fresh payload would find it.
+  ResetGuard();
+  chainfast::Shutdown();
+  sf::g_afterEcl = saveAfterEcl;
+  shadowinst::g_device = saveDev;
+  sf::g_ctx = saveSf;
+  rs->Release();
+  cl->Release();
+  def->Release();
+  st->Release();
+  mt->Release();
+  c->Release();
+  SettleGpu(dev, ic);
+  ic->Release();
+  dev->Release();
+}
+
+}  // namespace ctxguardtest

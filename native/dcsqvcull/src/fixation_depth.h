@@ -8191,6 +8191,9 @@ bool Install() {
   ptiming::g_depthBoundary = &OnBoundary;
   g_rearmOk = true;
   sfilt::g_afterEcl = &AfterEclEntry;
+  // Called from split_filter.h's ExecuteCommandList hook: its context table guard keeps that hook in with
+  // [D3D] SplitFilter off (an engine part: the worker's engine tick installs it, never in PerceptionOnly).
+  sfilt::GuardWant(sfilt::kGuardFixDepth);
   g_maskWith = cmask::Wanted();
   g_depthWith = cmask::DepthWanted();
   g_motionWith = cmask::MotionWanted();
@@ -8240,6 +8243,7 @@ void Uninstall(bool keepExports = true) {
   }
   if (!g_installed.exchange(false)) return;
   sfilt::g_afterEcl = nullptr;
+  sfilt::GuardDrop(sfilt::kGuardFixDepth);
   ckipd::g_on = false;  // the upload hooks forward DCS's bytes from now on
   ptiming::BoundaryFn me = &OnBoundary;
   ptiming::g_depthBoundary.compare_exchange_strong(me, nullptr);
