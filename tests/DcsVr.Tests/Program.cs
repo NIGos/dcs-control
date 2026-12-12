@@ -9011,12 +9011,12 @@ Test("Home's links come only from ui/links.json: https on the allowed sites, pla
     Require(shipped.Urls["kofi"] is not null && shipped.Urls["github"] is not null && shipped.Urls["manual"] is not null && shipped.Urls["releases"] is not null && shipped.Tips.Count >= 3, "links.json sets Ko-fi, GitHub, the manual and the release notes, with tips");
     using (var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(Path.Combine(ui, "links.json"))))
         if (doc.RootElement.GetProperty("video").GetProperty("thumbnail").GetString() is { } thumb) Require(File.Exists(Path.Combine(ui, thumb)), "the video thumbnail ships with the interface: " + thumb);
-    // Patreon, YouTube and the video stay empty until those pages exist (pilot, 2026-12-08): empty in the file, so the
-    // app hides them (the web smoke checks the page with the same set of keys).
+    // YouTube and the video stay empty until those pages exist (pilot, 2026-12-08): empty in the file, so the app hides
+    // them (the web smoke checks the page with the same set of keys). Patreon is set since 2026-12-12 (its page is up).
     using (var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(Path.Combine(ui, "links.json"))))
-        Require(doc.RootElement.GetProperty("patreon").GetString() == "" && doc.RootElement.GetProperty("youtube").GetString() == ""
-            && doc.RootElement.GetProperty("video").GetProperty("url").GetString() == "" && doc.RootElement.GetProperty("video").GetProperty("length").GetString() == "", "links.json: Patreon, YouTube and the video's url and length are left empty");
-    Require(shipped.Urls["patreon"] is null && shipped.Urls["youtube"] is null && shipped.Video is null, "the empty links are not sent to the page");
+        Require(doc.RootElement.GetProperty("youtube").GetString() == ""
+            && doc.RootElement.GetProperty("video").GetProperty("url").GetString() == "" && doc.RootElement.GetProperty("video").GetProperty("length").GetString() == "", "links.json: YouTube and the video's url and length are left empty");
+    Require(shipped.Urls["patreon"] == "https://www.patreon.com/NIG0sModding" && shipped.Urls["youtube"] is null && shipped.Video is null, "Patreon is set; the empty links are not sent to the page");
     var unset = SupportLinks.Keys.Where(k => SupportLinks.Url(shipped, k) is null).ToArray();
     if (unset.Length > 0) Console.WriteLine("    links.json: not set yet (hidden in the app): " + string.Join(", ", unset));
 });
