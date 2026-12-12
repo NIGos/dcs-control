@@ -233,6 +233,18 @@ watcher's (0220) but has no control in the app. DCS's own frame limit (`graphics
 the mode) is read by DCS at start: the app writes a new mode live only while that limit lets DCS render what the mode
 asks (a 3X start's 30 FPS limit holds a switch to 2X or Auto back to the next launch).
 
+**Lost at run time.** A session that gives up its two-slot ring while running (`fall_back_to_shallow_pipeline`: the
+runtime refused the images of the buffer or of 3X) clears `triple_switchable` and holds the fixed-multiplier event
+(`Local\OFXRBridgeFixedFrameMultiplier`, `FixedFrameMultiplierMarker`), as a session started without the ring does. The
+app asks for that event (`LiveSettings.FgMultiplierHeld`): while it exists the mode is not offered live and a change
+waits for the next launch. Not covered: a session left on the D3D11 interop (`d3d11_bridge=0` or the bridge refused; no
+D3D12 binding, so no event), which the app still writes to and which never switches.
+
+**While the stall latch is tripped.** The poll also returns while `generation_stalled` is set, and when the presenter
+does not drain within its bound; the next poll (250 ms) tries again. For Auto to a fixed mode, adaptive control and
+cadence are turned off before the drain (adaptive_switch result=5, 12, 13) and the multiplier changes after it
+(`presenter_transition 700`, result=4): in a log, result=5 can come well before result=4. Nothing is half-switched.
+
 **Kept as started.** A fixed 2X or 3X written live leaves `adaptive_cadence` and `cadence_preference` at their installed
 values: they mean nothing to the layer while adaptive control is off, and adaptive cadence comes back with Auto only
 if the session started with it. A full apply writes them as the profile says; the next launch does that.

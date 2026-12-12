@@ -2364,6 +2364,31 @@ Test("Last flight: dcs.log session, Pimax frames, OFXR modes and frame time, DLS
         "seq=2 ms=100 tid=1 phase=I op=adaptive_switch result=14 dur_us=0 a=2 b=3 c=0", "seq=3 ms=200 tid=1 phase=I op=adaptive_switch result=15 dur_us=0 a=3 b=2 c=0",
         "seq=4 ms=300 tid=1 phase=I op=adaptive_switch result=16 dur_us=0 a=2 b=1 c=0", "seq=5 ms=400 tid=1 phase=I op=adaptive_switch result=2 dur_us=0 a=2 b=3 c=0"])!;
     Require(moves.Share is { Switches: 1, Seconds1x: 0, Cadence: true }, "Offset and blocked moves are not counted as switches; they show cadence ran");
+    // Audit 2026-12-12: the pilot's own mode change in flight is not a switch of adaptive control. A flight on Auto with
+    // Only when needed, resting at 1X; the pilot picks 3X on the Frame generation page: OFXR turns adaptive control off
+    // (5), stops cadence (12: 1X left, nothing decided; then 13 off) and switches by hand (4, a=2 b=3). Back to Auto
+    // later (5 on, 13 on), then two switches adaptive control made itself (8 into 1X, 2 up to 3X).
+    var liveSwitch = LastFlight.ParseOfxr([
+        "seq=881204 ms=1184211.402 tid=31660 phase=I op=adaptive_switch result=13 dur_us=0 a=0 b=2 c=1",
+        "seq=881377 ms=1185012.118 tid=31660 phase=I op=latency_status result=12 dur_us=0 a=10742 b=30 c=13888",
+        "seq=883910 ms=1190233.871 tid=31660 phase=I op=adaptive_switch result=8 dur_us=0 a=2 b=1 c=7321",
+        "seq=884102 ms=1191012.530 tid=31660 phase=I op=latency_status result=11 dur_us=0 a=8217 b=30 c=13888",
+        "seq=902416 ms=1247519.006 tid=31660 phase=I op=adaptive_switch result=5 dur_us=0 a=2 b=0 c=0",
+        "seq=902417 ms=1247519.011 tid=31660 phase=I op=adaptive_switch result=12 dur_us=0 a=1 b=2 c=0",
+        "seq=902418 ms=1247519.014 tid=31660 phase=I op=adaptive_switch result=13 dur_us=0 a=2 b=0 c=0",
+        "seq=902533 ms=1247771.340 tid=31660 phase=I op=presenter_transition result=700 dur_us=0 a=3 b=0 c=2",
+        "seq=902534 ms=1247771.343 tid=31660 phase=I op=adaptive_switch result=4 dur_us=0 a=2 b=3 c=0",
+        "seq=902811 ms=1248013.224 tid=31660 phase=I op=latency_status result=3 dur_us=0 a=27409 b=30 c=13888",
+        "seq=1010377 ms=1489044.917 tid=31660 phase=I op=adaptive_switch result=5 dur_us=0 a=0 b=3 c=0",
+        "seq=1010378 ms=1489044.921 tid=31660 phase=I op=adaptive_switch result=13 dur_us=0 a=0 b=2 c=1",
+        "seq=1010702 ms=1490013.650 tid=31660 phase=I op=latency_status result=13 dur_us=0 a=26104 b=30 c=13888",
+        "seq=1023551 ms=1502870.233 tid=31660 phase=I op=adaptive_switch result=1 dur_us=0 a=3 b=2 c=4294974017"])!;
+    Require(liveSwitch.Share is { Switches: 2, Seconds1x: 1, Seconds2x: 1, Seconds3x: 2, Adaptive: true, Cadence: true },
+        "the pilot's live switch (4) and the cadence stop (12) are not adaptive switches: " + liveSwitch.Share);
+    // Without the pilot's records the same flight has the same count: only 8 and 1 were decisions.
+    Require(LastFlight.ParseOfxr(["seq=1 ms=0 tid=1 phase=I op=latency_status result=3 dur_us=0 a=27409 b=30 c=13888",
+        "seq=2 ms=250 tid=1 phase=I op=adaptive_switch result=4 dur_us=0 a=3 b=2 c=0", "seq=3 ms=1000 tid=1 phase=I op=latency_status result=2 dur_us=0 a=14012 b=30 c=13888"])!.Share
+        is { Switches: 0, Seconds2x: 1, Seconds3x: 1, Adaptive: false, Cadence: false }, "a fixed 3X switched to a fixed 2X by the pilot: no adaptive switch");
     Require(LastFlight.ParseOfxr(["seq=1 ms=0 tid=1 phase=I op=adaptive_switch result=13 dur_us=0 a=0 b=2 c=0", "seq=2 ms=1000 tid=1 phase=I op=latency_status result=12 dur_us=0 a=20000 b=0 c=0"])!.Share is { Seconds1x: 0, Cadence: true }, "Cadence on without 1X time");
     // Issue #17: why Only when needed kept generating. adaptive_throughput 6 carries the GPU time per frame at 1X (b's
     // high 32 bits, us) for each second; the seconds at 2 or 3 give the median, a second at 1X and other results do not count.
@@ -12272,6 +12297,27 @@ Test("Live: Generated frames switch between Auto, 2X and 3X with an OFXR that ta
         "the built OFXR layer has 0157's export");
     var started = Ini();
     Require(started["ofxr.adaptive_cadence"] == "1" && started["ofxr.cadence_preference"] == "1", "Auto with Only when needed, Balanced");
+    // Audit 2026-12-12: a session that lost its two-slot ring while running (the runtime refused the buffer's or 3X's
+    // images) holds its multiplier and says so with a named event. While it is held the mode is not live: nothing is
+    // written, the change waits for the next launch, and the page's Live tag goes. An event of the test's own name
+    // stands for OFXR's, so a session running on this PC does not decide the test.
+    var layerEvent = LiveSettings.FgMultiplierHeldEvent;
+    Require(layerEvent == @"Local\OFXRBridgeFixedFrameMultiplier", "the layer's event name (implicit_layer.cpp kFixedFrameMultiplierEvent)");
+    LiveSettings.FgMultiplierHeldEvent = @"Local\DcsControlTest-FixedFrameMultiplier-" + Guid.NewGuid().ToString("N");
+    try
+    {
+        Require(!LiveSettings.FgMultiplierHeld(), "no session holds its multiplier");
+        var modeBefore = File.ReadAllBytes(ofxr);
+        using (new EventWaitHandle(false, EventResetMode.ManualReset, LiveSettings.FgMultiplierHeldEvent))
+        {
+            Require(LiveSettings.FgMultiplierHeld() && !LiveSettings.AvailableFields(applied.Profile, applied.Journal).Contains("frameGenFactor"), "held: the mode is not offered live");
+            var heldMode = WhileDcsRuns(f, () => f.Service.ApplyLive(draft with { FrameGenFactor = 3 }, inventory));
+            Require(heldMode.Written.Count == 0 && heldMode.Applied.Count == 0 && heldMode.Waiting.SequenceEqual(["frameGenFactor"]) && File.ReadAllBytes(ofxr).AsSpan().SequenceEqual(modeBefore),
+                "held: the mode waits and is not reported applied: " + heldMode.Message);
+        }
+        Require(!LiveSettings.FgMultiplierHeld() && LiveSettings.AvailableFields(applied.Profile, applied.Journal).Contains("frameGenFactor"), "released (the session ended): live again");
+    }
+    finally { LiveSettings.FgMultiplierHeldEvent = layerEvent; }
     // Auto -> 2X: the two mode keys change; Only when needed and Stop generating keep the values OFXR started with
     // (adaptive cadence stops with adaptive control and starts again with Auto).
     var two = WhileDcsRuns(f, () => f.Service.ApplyLive(draft with { FrameGenFactor = 2 }, inventory));

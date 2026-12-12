@@ -1,0 +1,332 @@
+Frame generation audit fixes (DCS Control, 2026-12-12): GPU fence waits and free cadence's late count. Read from the
+code, checked by unit tests; nothing flown.
+
+1. Foveated composer: a stale event wake was taken for the fence value (d3d12_foveated_composer.cpp, wait_for). The
+   composer shares one auto-reset event between all its fence waits and did not read the fence again after a wake. A
+   wait that ran out (250 ms in compose, across a GPU stall: a load, the F10 map, a shader compile) left its
+   registration on the event; it fired when that older value completed, and a later wait for another slot returned at
+   once: allocator->Reset() on an allocator the GPU still executed (undefined in D3D12: device removal or a corrupted
+   foveated frame); wait_idle could return early at teardown. Now xrfg::wait_fence_event (pair_busy.hpp): the fence is
+   read after every wake and the wait armed again until the bound has passed in all; UINT64_MAX (device removed) is
+   reported, never "reached". The destructor keeps its objects alive when its 2 s wait fails (as the synthesizer does)
+   instead of destroying them with GPU work in flight.
+   Test: xrfg_pair_busy_tests (WARP fence signalled from the CPU): a wait that times out, its value completing later
+   (the event set and left set), then a wait for a pending value: timed out after its bound, not S_OK; a value reached
+   after one more stale wake; a removed device.
+
+2. Deferred current copy (the D3D11 bridge at the shallow depth): its fence value is signalled even when the copy is
+   dropped (d3d12_frame_synthesizer.cpp, flush_pending_copy). The value is handed out at the pair's submission: the
+   history records it as the retired source's last read, and on the bridge the application's next write of that image
+   queues ID3D12CommandQueue::Wait for it on the session's queue (d3d12_history retire_consumer -> the bridge's
+   before_write). Exits that only lose the presenter's flush (a dropped or failed synthetic, a switch to pass-through
+   or 1X) are covered: every successful xrWaitFrame flushes the session's pending copies, and so do the next
+   submission, the frame-start wait, submitted_reads_fence and wait_for_idle (the destructor). The one path that leaked:
+   synthesis switched off between the pair and its flush (retire_consumer failing right after the submission, a failed
+   fence wait, a failed signal): flush_pending_copy then dropped the copy without signalling, and the bridge's queue
+   stayed behind a Wait nothing ended (every later copy, the real frames in pass-through too). The dropped copy's value
+   is now signalled: nothing reads behind it, and it is still the newest value (every later signal follows a flush).
+   No test: the public interface has no way to switch synthesis off between a pair and its flush.
+
+3. Free cadence: a late frame is one late frame, however many slots it lost (free_cadence.hpp, Planner::late). The
+   layer gives the slots lost since the frame before, and each slot was counted as a late frame: one hitch of 10 slots
+   (111 ms at 90 Hz, no scene change) was fallback_late at once (30 s at adaptive cadence's own level), and one of 4
+   slots took the trim to its 10 ms floor (about 20 s of an extra period of lead: the 2/3 alternation of 0223).
+   fallback_late, trim_back and the second's late count are per late frame, as their texts say; a call with no slot
+   lost counts nothing. Not shipped (free_cadence=0). Test: xrfg_free_cadence_tests hitch_tests.
+
+4. Cockpit mask: the periphery views' tangents are checked finite, as the focus and motion views' are
+   (cockpit_mask.cpp).
+
+diff --git a/include/xrfg/free_cadence.hpp b/include/xrfg/free_cadence.hpp
+--- a/include/xrfg/free_cadence.hpp
++++ b/include/xrfg/free_cadence.hpp
+@@ -397,18 +397,20 @@
+ 
+     // A late real frame (the presenter lost `count` slots for it). DCS Control (0212): counted only while the
+     // planner is active (its own frames); before it engages, while it warms up or is fallen back, not at all.
++    // DCS Control (0225): one late frame a call, however many slots it lost. The slots were counted as frames: one
++    // hitch of 10 slots (111 ms at 90 Hz, no scene change) was `fallback_late` late frames at once, 30 s of adaptive
++    // cadence's own level, and one of 4 slots took the whole trim to its floor (about 20 s of an extra period of
++    // lead before it gave it back). `fallback_late` and `trim_back` are per late frame, as their texts say.
+     void late(Ns at, std::uint32_t count = 1) noexcept {
+-        if (!active_) {
++        if (!active_ || count == 0) {
+             return;
+         }
+-        for (std::uint32_t i = 0; i < count; ++i) {
+-            late_[late_next_] = at;
+-            late_next_ = (late_next_ + 1) % kLate;
+-            late_count_ = std::min(late_count_ + 1, kLate);
+-        }
+-        second_.late += count;
++        late_[late_next_] = at;
++        late_next_ = (late_next_ + 1) % kLate;
++        late_count_ = std::min(late_count_ + 1, kLate);
++        second_.late += 1;
+         // DCS Control (0219): the trim gives back its step.
+-        trim_ = std::max<Ns>(-config_.trim_floor, trim_ - static_cast<Ns>(count) * config_.trim_back);
++        trim_ = std::max<Ns>(-config_.trim_floor, trim_ - config_.trim_back);
+         last_late_at_ = at;
+         // DCS Control (0219): a late frame soon after a pull: the pull waits twice as long before the next.
+         if (last_pull_at_ != 0 && at - last_pull_at_ <= kS) {
+diff --git a/include/xrfg/pair_busy.hpp b/include/xrfg/pair_busy.hpp
+--- a/include/xrfg/pair_busy.hpp
++++ b/include/xrfg/pair_busy.hpp
+@@ -198,6 +198,48 @@
+     std::optional<std::chrono::steady_clock::time_point> deadline_;
+ };
+ 
++// DCS Control (0225): a bounded wait for `fence` to reach `value` on an auto-reset `event` the caller keeps for this
++// fence. A wake of the event proves nothing by itself: a bounded wait that ran out leaves its registration behind, and
++// the fence sets the event when that older value completes, perhaps during a later wait for another value. So the
++// fence is read again after every wake and the wait is armed again until `milliseconds` have passed in all (as the
++// synthesizer's and the bridge's waits do). S_OK: reached. HRESULT_FROM_WIN32(WAIT_TIMEOUT): not within the bound.
++// DXGI_ERROR_DEVICE_REMOVED: the fence reads UINT64_MAX (never taken for "reached"). Other failures: not waited.
++[[nodiscard]] inline HRESULT wait_fence_event(
++    ID3D12Fence* fence,
++    HANDLE event,
++    std::uint64_t value,
++    DWORD milliseconds) noexcept {
++    if (value == 0) {
++        return S_OK;
++    }
++    if (fence == nullptr || event == nullptr) {
++        return E_INVALIDARG;
++    }
++    const ULONGLONG deadline = GetTickCount64() + milliseconds;
++    for (;;) {
++        const std::uint64_t completed = fence->GetCompletedValue();
++        if (completed == std::numeric_limits<std::uint64_t>::max()) {
++            return DXGI_ERROR_DEVICE_REMOVED;
++        }
++        if (completed >= value) {
++            return S_OK;
++        }
++        const ULONGLONG now = GetTickCount64();
++        if (now >= deadline) {
++            return HRESULT_FROM_WIN32(WAIT_TIMEOUT);
++        }
++        const HRESULT armed = fence->SetEventOnCompletion(value, event);
++        if (FAILED(armed)) {
++            return armed;
++        }
++        const DWORD waited = WaitForSingleObject(event, static_cast<DWORD>(deadline - now));
++        if (waited != WAIT_OBJECT_0 && waited != WAIT_TIMEOUT) {
++            return E_FAIL;
++        }
++        // Woken (perhaps by a stale registration) or timed out: the fence itself decides, at the top.
++    }
++}
++
+ // Waits until `fence` reaches `value` or `budget` has passed, whichever is
+ // first, polling the fence on the session's high-resolution timer every
+ // 100 us (no event: one given to SetEventOnCompletion could not be closed
+diff --git a/src/d3d12/cockpit_mask.cpp b/src/d3d12/cockpit_mask.cpp
+--- a/src/d3d12/cockpit_mask.cpp
++++ b/src/d3d12/cockpit_mask.cpp
+@@ -2165,7 +2165,9 @@
+             const cm::MaskView& view = source.view[eye];
+             // DCS Control (0040): the rect in 64 bits (the depth's, on the
+             // same grid, is checked equal to this one).
+-            if (!(view.fovTan[1] > view.fovTan[0]) || !(view.fovTan[2] > view.fovTan[3]) ||
++            // DCS Control (0225): finite, as the focus and motion views are checked (an infinite tangent passed
++            // the order test and reached the relabel).
++            if (!finite4(view.fovTan) || !(view.fovTan[1] > view.fovTan[0]) || !(view.fovTan[2] > view.fovTan[3]) ||
+                 !cockpit_rect_inside(view.x, view.y, view.w, view.h, opened->atlas_width, opened->atlas_height)) {
+                 continue;
+             }
+diff --git a/src/d3d12/d3d12_foveated_composer.cpp b/src/d3d12/d3d12_foveated_composer.cpp
+--- a/src/d3d12/d3d12_foveated_composer.cpp
++++ b/src/d3d12/d3d12_foveated_composer.cpp
+@@ -2,6 +2,7 @@
+ // and foveated_compose.hlsl.
+ 
+ #include "xrfg/d3d12_foveated_composer.hpp"
++#include "xrfg/pair_busy.hpp"
+ 
+ #include "foveated_compose_pixel_shader.hpp"
+ #include "foveated_compose_vertex_shader.hpp"
+@@ -183,22 +184,22 @@
+         return state.Get();
+     }
+ 
++    // DCS Control (0225): the fence is read again after every wake (xrfg::wait_fence_event). The event is shared by
++    // every wait here; one that ran out (250 ms in compose, across a GPU stall) left a registration that set it
++    // later, and the next real wait then returned at once with its value not complete: the slot's allocator was
++    // reset under the GPU.
+     HRESULT wait_for(std::uint64_t value, DWORD milliseconds) noexcept {
+-        if (value == 0 || fence->GetCompletedValue() >= value) {
+-            return S_OK;
+-        }
+-        if (FAILED(fence->SetEventOnCompletion(value, event))) {
+-            return E_FAIL;
+-        }
+-        return WaitForSingleObject(event, milliseconds) == WAIT_OBJECT_0 ? S_OK : HRESULT_FROM_WIN32(WAIT_TIMEOUT);
++        return xrfg::wait_fence_event(fence.Get(), event, value, milliseconds);
+     }
+ };
+ 
+ D3D12FoveatedComposer::D3D12FoveatedComposer() = default;
+ 
+ D3D12FoveatedComposer::~D3D12FoveatedComposer() {
+-    if (impl_ && impl_->fence) {
+-        static_cast<void>(impl_->wait_for(impl_->fence_value, 2000));
++    if (impl_ && impl_->fence && FAILED(impl_->wait_for(impl_->fence_value, 2000))) {
++        // DCS Control (0225): the last composition cannot be proven complete: its allocators, lists and descriptors
++        // stay alive (as the synthesizer keeps its own) instead of being destroyed under the GPU.
++        static_cast<void>(impl_.release());
+     }
+ }
+ 
+diff --git a/src/d3d12/d3d12_frame_synthesizer.cpp b/src/d3d12/d3d12_frame_synthesizer.cpp
+--- a/src/d3d12/d3d12_frame_synthesizer.cpp
++++ b/src/d3d12/d3d12_frame_synthesizer.cpp
+@@ -11283,6 +11283,22 @@
+             if (copy_timer) {
+                 (void)copy_timer->drop_armed(fence.Get(), pending_copy_fence_value);
+             }
++            // DCS Control (0225): its value is signalled all the same. The
++            // value was handed out when the pair was submitted: the history
++            // has it as the retired source's last read (on the D3D11 bridge
++            // the application's next write of that image queues a Wait for
++            // it on the session's queue), the slot and the destination are
++            // tracked against it and wait_for_idle waits for it. Synthesis
++            // switched off between the pair and its flush (a failed retire,
++            // a failed wait) left it never signalled: every later copy of
++            // the bridge, the real frames in pass-through too, queued behind
++            // a Wait nothing ends. Nothing reads behind the value now (the
++            // copy is not run), and it is still the newest one: every later
++            // signal comes after a flush. A failed signal (device removed)
++            // changes nothing.
++            if (queue != nullptr && fence != nullptr && pending_copy_fence_value != 0) {
++                static_cast<void>(queue->Signal(fence.Get(), pending_copy_fence_value));
++            }
+             return E_FAIL;
+         }
+         WorkSlot& slot = work_slots[pending_copy_slot];
+diff --git a/tests/free_cadence_tests.cpp b/tests/free_cadence_tests.cpp
+--- a/tests/free_cadence_tests.cpp
++++ b/tests/free_cadence_tests.cpp
+@@ -882,8 +882,56 @@
+ 
+ } // namespace
+ 
++// DCS Control (0225): a late frame is one late frame, however many slots the presenter lost for it. The layer calls
++// late(now, slip) with the slots lost since the frame before (openxr_layer.cpp), then decide().
++void hitch_tests() {
++    // One hitch of 10 slots (111 ms at 90 Hz: a stutter, not a scene change): no fallback, the planner stays active.
++    Config config = model_config(1, 3);
++    config.fallback_late = 10;
++    config.late_window = 2 * kS;
++    config.fallback_hold = 30 * kS;
++    Planner planner(config);
++    const Run warm = simulate(planner, std::vector<double>(20, 26.0), 3.0, 3);
++    const Ns now = ms(1000.0) + warm.elapsed;
++    require(planner.active(), "hitch: active after the warm-up");
++    planner.late(now, 10);
++    Step step = planner.decide(now, now, 0, kPeriod, 2);
++    require(step.late == 1, "hitch: 10 lost slots are one late frame, got " + std::to_string(step.late));
++    require(step.event != Event::fell_back && !planner.fallen_back(now + kS),
++            "hitch: one hitch of 10 slots does not fall back for 30 s");
++    // A call without a lost slot is no late frame.
++    planner.late(now + ms(11.0), 0);
++    step = planner.decide(now + ms(11.0), now + ms(11.0), 0, kPeriod, 2);
++    require(step.late == 1, "hitch: no slot lost, no late frame");
++    // Nine more late frames of several slots each (ten frames in the window): a pathological run still falls back.
++    for (int i = 1; i <= 8; ++i) planner.late(now + ms(22.0 * i), 2);
++    step = planner.decide(now + ms(180.0), now + ms(180.0), 0, kPeriod, 2);
++    require(step.late == 9 && step.event != Event::fell_back, "hitch: nine late frames do not trip it");
++    planner.late(now + ms(200.0), 3);
++    step = planner.decide(now + ms(200.0), now + ms(200.0), 0, kPeriod, 2);
++    require(!step.active && step.event == Event::fell_back && step.late == 10,
++            "hitch: ten late frames within the window fall back as before");
++
++    // The trim, with the layer's values (3 ms back a late frame, 10 ms floor, 0.5 ms a second after 2 s quiet): one
++    // hitch of 10 slots takes one step, not the whole floor.
++    Config trimmed = net_config();
++    trimmed.trim_up = ms(0.5);
++    trimmed.trim_back = ms(3.0);
++    trimmed.trim_floor = ms(10.0);
++    Planner below(trimmed);
++    const Ns u = warm_net(below, ms(1000.0), 10, 30.0, 30.0);
++    const Ns base = ms(30.0) + ms(2.0) - kPeriod;
++    require(below.decide(u, u, 0, kPeriod, 2).lead == base, "hitch trim: none at first");
++    below.late(u, 10);
++    const Ns after = below.decide(u + kS / 4, u + kS / 4, 0, kPeriod, 2).lead;
++    require(after == base + ms(3.0), "hitch trim: 10 lost slots give one trim_back, got " +
++                                         std::to_string(after - base) + " ns over the base");
++    std::cout << "free cadence: a hitch of many slots is one late frame (0225)\n";
++}
++
+ int main() {
+     try {
++        hitch_tests(); // DCS Control (0225)
+         live_switch_tests(); // DCS Control (0220)
+         golden_tests();
+         warm_up_tests();
+diff --git a/tests/pair_busy_tests.cpp b/tests/pair_busy_tests.cpp
+--- a/tests/pair_busy_tests.cpp
++++ b/tests/pair_busy_tests.cpp
+@@ -285,6 +285,62 @@
+                 "the two events whose fence had not come yet when re-armed are left open, counted");
+         }
+     }
++
++    // DCS Control (0225): the bounded wait on an event (xrfg::wait_fence_event, the foveated composer's wait). A wait
++    // that ran out leaves its registration on the shared event; when that older value completes the event is set,
++    // and the next wait, for a value still pending, must not take that wake for its own.
++    {
++        constexpr std::uint64_t kBase = 0x0000'0001'0002'5F3AULL; // a long session's fence value, past 32 bits
++        ComPtr<ID3D12Fence> composed;
++        if (FAILED(device->CreateFence(kBase, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(composed.GetAddressOf())))) {
++            std::fprintf(stderr, "FAILED: CreateFence\n");
++            return 1;
++        }
++        const HANDLE event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
++        check(event != nullptr, "event wait: the event is made");
++        check(xrfg::wait_fence_event(composed.Get(), event, 0, 250) == S_OK, "event wait: no value, nothing to wait for");
++        check(xrfg::wait_fence_event(composed.Get(), event, kBase, 250) == S_OK, "event wait: a reached value");
++        check(xrfg::wait_fence_event(nullptr, event, kBase, 250) == E_INVALIDARG, "event wait: no fence");
++        // Slot k's composition does not complete within the bound (a GPU stall): timed out, its registration stays.
++        auto started = steady_clock::now();
++        check(xrfg::wait_fence_event(composed.Get(), event, kBase + 1, 40) == HRESULT_FROM_WIN32(WAIT_TIMEOUT),
++            "event wait: a pending value times out");
++        check(steady_clock::now() - started >= milliseconds(20), "event wait: the bound is waited");
++        // It completes later: the stale registration sets the event while nobody waits.
++        static_cast<void>(composed->Signal(kBase + 1));
++        check(WaitForSingleObject(event, 2000) == WAIT_OBJECT_0, "event wait: the stale registration sets the event");
++        SetEvent(event); // as it was left: set, not consumed
++        // The next real wait, two compositions later, on a value the GPU has not reached: the wake is not its own.
++        started = steady_clock::now();
++        check(xrfg::wait_fence_event(composed.Get(), event, kBase + 3, 60) == HRESULT_FROM_WIN32(WAIT_TIMEOUT),
++            "event wait: a stale wake is not taken for the value (the allocator would be reset under the GPU)");
++        check(steady_clock::now() - started >= milliseconds(40), "event wait: after a stale wake the bound is still waited");
++        // Reached within the bound, with one more stale wake on the way (the registration for kBase + 3 above fires
++        // at kBase + 3 while the wait is for kBase + 4).
++        {
++            std::thread signaller([&] {
++                std::this_thread::sleep_for(milliseconds(5));
++                static_cast<void>(composed->Signal(kBase + 3));
++                std::this_thread::sleep_for(milliseconds(30));
++                static_cast<void>(composed->Signal(kBase + 4));
++            });
++            started = steady_clock::now();
++            const HRESULT result = xrfg::wait_fence_event(composed.Get(), event, kBase + 4, 5000);
++            const auto waited = steady_clock::now() - started;
++            signaller.join();
++            check(result == S_OK && composed->GetCompletedValue() >= kBase + 4,
++                "event wait: returns only when the value itself is reached");
++            check(waited >= milliseconds(25) && waited < milliseconds(4000),
++                "event wait: ends with the value's signal, not with the stale wake nor the bound");
++        }
++        // A removed device's fence reads UINT64_MAX: never "reached".
++        static_cast<void>(composed->Signal(std::numeric_limits<std::uint64_t>::max()));
++        check(xrfg::wait_fence_event(composed.Get(), event, kBase + 9, 250) == DXGI_ERROR_DEVICE_REMOVED,
++            "event wait: a removed device is reported, not taken for complete");
++        if (event != nullptr) {
++            CloseHandle(event);
++        }
++    }
+     return 0;
+ }
+ 

@@ -275,6 +275,25 @@ public static class LiveSettings
     public static bool FgModeSwitchable(VrProfile launch) =>
         launch.FrameGen == FrameGeneration.Nvidia && !launch.Desktop
         && (launch.FrameGenFactor != 2 || launch.FrameGenDeepPipeline);
+    /// <summary>The named event a running OFXR session holds while it cannot change its multiplier
+    /// (src/common/implicit_layer.cpp, FixedFrameMultiplierMarker): a session started without the two-slot ring, and one
+    /// that gave the ring up while running (openxr_layer.cpp, fall_back_to_shallow_pipeline: the runtime refused the
+    /// images of the buffer or of 3X). The tests name an event of their own.</summary>
+    public static string FgMultiplierHeldEvent { get; set; } = @"Local\OFXRBridgeFixedFrameMultiplier";
+    /// <summary>A running session holds its multiplier (<see cref="FgMultiplierHeldEvent"/> exists): it takes no mode
+    /// written live, whatever it started with, so the mode waits for the next launch like any start-only setting. What
+    /// <see cref="FgModeSwitchable"/> cannot know from the profile: the ring lost at run time. False when no session
+    /// holds the event (DCS not running included) or it cannot be asked.</summary>
+    public static bool FgMultiplierHeld()
+    {
+        try
+        {
+            if (!EventWaitHandle.TryOpenExisting(FgMultiplierHeldEvent, out var held)) return false;
+            held.Dispose();
+            return true;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException) { return false; }
+    }
     /// <summary>The live contract marker an OFXR layer carries (fork patch 0123, src/common/embedded_control.cpp,
     /// <c>OFXR_LiveFgContract</c>): this text, then the contract's number in ASCII digits. 2 (0123): the quality keys are
     /// set on each frame generator without a rebuild and no unused swapchain is armed by the change. A layer without it
@@ -344,7 +363,7 @@ public static class LiveSettings
         var cockpitSpace = audio && CockpitSpaceInstalled(journal);
         var fgQuality = FgQualityInstalled(journal);
         var dlssFixes = DlssFixesInstalled(journal);
-        var fgMode = FgModeInstalled(journal) && FgModeSwitchable(launch);
+        var fgMode = FgModeInstalled(journal) && FgModeSwitchable(launch) && !FgMultiplierHeld();
         // The pupil shift layer reads OpenXrEyeGaze and QuadViewsFixedFocus only when DCS starts: while the launched
         // PupilShift.ini turns its gaze off, or turning a gaze user on would add the fixed-focus key, those settings wait.
         // OpenXrEyeGaze matters only without Quad Views' gaze export: with eye-tracked Quad Views the layer takes the
