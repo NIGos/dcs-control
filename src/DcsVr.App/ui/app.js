@@ -5,7 +5,7 @@ const pages = [
   ['presets','Presets','Save and switch between profiles.','Your saved setups','M6 3.5h12a1 1 0 0 1 1 1V21l-7-4.2L5 21V4.5a1 1 0 0 1 1-1Z'],
   ['guide','Feature guide','Features, requirements and performance impact.','What to expect','M5 4h10l4 4v12H5Z M15 4v4h4 M8 12h8 M8 15.5h8 M8 9h4'],
   ['engine','Engine Optimizations','Reduce CPU load in DCS on a monitor or in VR.','CPU work inside DCS','M12 8.8a3.2 3.2 0 1 0 0 6.4 3.2 3.2 0 0 0 0-6.4Z M12 3v2.6 M12 18.4V21 M3 12h2.6 M18.4 12H21 M5.6 5.6l1.9 1.9 M16.5 16.5l1.9 1.9 M5.6 18.4l1.9-1.9 M16.5 7.5l1.9-1.9','Engine'],
-  ['boost','CPU Boost','CPU priority, core assignment and video memory.','CPU, VRAM & monitor','M6 6h12v12H6Z M9 3v3M15 3v3M9 18v3M15 18v3M3 9h3M3 15h3M18 9h3M18 15h3 M12.8 8.5 10.2 12.3h3.6l-2.6 3.7'],
+  ['boost','CPU Boost','DCS priority, background apps and video memory.','CPU, VRAM & monitor','M6 6h12v12H6Z M9 3v3M15 3v3M9 18v3M15 18v3M3 9h3M3 15h3M18 9h3M18 15h3 M12.8 8.5 10.2 12.3h3.6l-2.6 3.7'],
   ['foveation','Quad Views','Render the focus area at higher resolution than the periphery.','Foveated rendering','M3 8V5a2 2 0 0 1 2-2h3 M16 3h3a2 2 0 0 1 2 2v3 M21 16v3a2 2 0 0 1-2 2h-3 M8 21H5a2 2 0 0 1-2-2v-3 M6 12c1.6-2.7 3.6-4 6-4s4.4 1.3 6 4c-1.6 2.7-3.6 4-6 4s-4.4-1.3-6-4Z M14 12a2 2 0 1 1-4 0 2 2 0 0 1 4 0Z'],
   ['dlss','DLSS','DLSS 5, upscaling presets and Foveated Super Resolution.','Neural rendering','M10 3c.6 3.8 2.2 5.4 6 6-3.8.6-5.4 2.2-6 6-.6-3.8-2.2-5.4-6-6 3.8-.6 5.4-2.2 6-6Z M18 14c.3 1.8 1.1 2.6 3 3-1.9.4-2.7 1.2-3 3-.3-1.8-1.1-2.6-3-3 1.9-.4 2.7-1.2 3-3Z'],
   ['framegen','Frame generation','Set frame generation and the DCS frame limit.','Generation & limit','M3 10h11v10H3Z M6.5 10V6.5h11v10H14 M10 6.5V3h11v10h-3.5'],
@@ -81,7 +81,7 @@ function request(action, data = {}) {
     if (!window.chrome?.webview) { reject(new Error('Open this interface in DCS Control to connect to its local services.')); return; }
     const id = String(++sequence);
     // A file dialog, a Windows prompt or a download waits for the pilot as long as it takes.
-    const timer = NO_TIMEOUT.has(action) ? null : setTimeout(() => { pending.delete(id); reject(new Error(action === 'checkReadiness' ? 'No answer after 2 minutes. It may still finish: check the status, then try again.' : 'No answer after 2 minutes. It may still finish: check the status or press Check this PC on the Checks page, then try again.')); },120000);
+    const timer = NO_TIMEOUT.has(action) ? null : setTimeout(() => { pending.delete(id); reject(new Error(action === 'checkReadiness' ? 'No answer after 2 minutes. Check the status before you try again.' : 'No answer after 2 minutes. Check the status, or press Check this PC on the Checks page, before you try again.')); },120000);
     pending.set(id,{resolve,reject,timer}); window.chrome.webview.postMessage({id,action,data});
   });
 }
@@ -126,14 +126,18 @@ function saveDraftSoon() {
 }
 // draftSaving: the last save on its way (the backend answers them in order), so a flush waits for it. draftDetach: Undo
 // changes went back to the installed settings, which are no preset's edit: the next save leaves the active preset first.
-// draftTest: the web smoke's hooks (failNext: the next save is refused; sent: the order of saves and window requests).
-let draftSaving = null, draftDetach = false;
-const draftTest = {failNext:false, sent:null};
+// It holds the name of the preset to leave and stays after a failed save, so the next save tries again; once that preset
+// is no longer the active one it is dropped, so a preset made active later keeps following its edits.
+// draftTest: the web smoke's hooks (failNext: the next save is refused; sent: the order of saves and window requests, a
+// save that leaves the active preset marked; detach: the preset a pending Undo still has to leave).
+let draftSaving = null, draftDetach = null;
+const draftTest = {failNext:false, sent:null, get detach() { return draftDetach; }};
 function sendDraft(d, json) {
-  savedDraftJson = json; presetSavedMark('Saving…'); draftTest.sent?.push('saveDraft');
-  const detach = draftDetach;
+  savedDraftJson = json; presetSavedMark('Saving…');
+  if (draftDetach && state?.presets?.active !== draftDetach) draftDetach = null;
+  const detach = draftDetach; draftTest.sent?.push(detach ? 'saveDraft detach' : 'saveDraft');
   const sent = (draftTest.failNext ? (draftTest.failNext = false, Promise.reject(new Error('The save was refused (test).'))) : request('saveDraft', detach ? {...d, detach:true} : d)).then(() => {
-    if (detach) { draftDetach = false; if (state?.presets) { state.presets.active = null; renderPresets(); } }
+    if (detach) { if (draftDetach === detach) draftDetach = null; if (state?.presets?.active === detach) { state.presets.active = null; renderPresets(); } }
     presetSavedMark('Saved');
   // '' (not null, which sync() takes for "the first reply, already on disk"): the next sync or flush saves it again.
   }, error => { if (savedDraftJson === json) savedDraftJson = ''; presetSavedMark('Not saved'); throw error; });
@@ -191,7 +195,7 @@ function askDxgiFirst(action) {
   const dxgi = state?.foreignDxgi; if (!dxgi || dxgiAcknowledged(dxgi)) return false;
   pendingDxgiAction = action;
   const name = dxgi.product || 'another program';
-  $('dxgiText').textContent = `DCS's bin folder has a dxgi.dll from ${name}, and DLSS 5 needs that file name. Keep it working: DCS Control backs it up and loads it together with DLSS 5, so ${name} still works in DCS. Set it aside: it is backed up and stays off in DCS while this profile is applied.`;
+  $('dxgiText').textContent = `${name[0].toUpperCase()+name.slice(1)} and DLSS 5 both use the file dxgi.dll in DCS's bin folder. Keep it working: both load, so ${name} still works in DCS. Set it aside: ${name} stays off in DCS while this profile is applied. Your file is backed up either way.`;
   $('dxgiDialog').showModal(); return true;
 }
 /** askDxgiFirst after the checks caught up with the last edit (DLSS 5 just turned on brings the dxgi.dll question). */
@@ -460,7 +464,7 @@ function resetToApplied() {
   fields.forEach(f => { if (f.path === 'dcs') setFieldValue(f, dcs); else if (f.path === 'options') setFieldValue(f, options); });
   // The installed settings are no preset's edit: the active preset is left as it was and is no longer active (saved now,
   // with detach, so the preset menu follows at once).
-  const preset = state.presets?.active; if (preset) draftDetach = true;
+  const preset = state.presets?.active; draftDetach = preset || null;
   showProfile(); change(); boostChanged(); flushDraft().catch(() => {});
   $('status').textContent = 'Back to the installed settings.'+(preset ? ` Preset ${preset} is unchanged.` : '');
 }
@@ -807,11 +811,11 @@ function buildFields() {
   field(toggles,'quadGazeStabilize','Stabilize focus at rest',['Filters eye-tracker movement under half a degree.', 'This reduces shimmer along the focus edge while you look at a fixed point.'],'toggle',null,tracked,'',vdRoute);
   field(toggles,'quadLostGazeEase','Smooth return to center',['Returns the focus area to center over 150 ms when tracking is lost.', 'The focus area follows your gaze as soon as tracking resumes.'],'toggle',null,p => tracked(p),'',vdRoute);
   // Turbo (GitHub #66): for every pilot, greyed out while frame generation is on (VrProfile.UsesQuadTurbo writes it only then).
-  field(c,'quadTurbo','Turbo mode',['DCS starts the next frame while the headset still shows the last one.', 'Can help when the CPU limits your frame rate. Can show older frames when you turn your head.'],'toggle',null,p => quad(p) && p.frameGen === 'Off');
+  field(c,'quadTurbo','Turbo mode',['DCS starts the next frame while the headset still shows the last one.', 'More FPS when the CPU limits your frame rate. Shows older frames when you turn your head.'],'toggle',null,p => quad(p) && p.frameGen === 'Off');
   more = disclosure(c,'Alternative provider','Use a different Quad Views build for testing.',p => p.quadViews !== 'QuadViewsFoveated' ? 'Not used' : p.quadViewsLayerDirectory ? p.quadViewsLayerDirectory.split(/[\\/]/).filter(Boolean).pop() : 'Bundled'); more.dataset.dev = '1';
   field(more,'quadViewsLayerDirectory','Alternative Quad Views provider','Select the folder of an alternate Quad Views build. An empty field uses the bundled provider, which DLSS 5 requires.','path',null,p => p.quadViews === 'QuadViewsFoveated');
   c = card('focusControls','Focus area','Set the size and resolution of the focus area.');
-  segmented(field(c,'foveaSource','Focus area source',['Use Pimax Play’s Quad View settings or enter your own values below.', 'Pimax Play values are read at launch. In Custom, 30 means 30% of the view. Presets use a smaller focus area with eye tracking than with fixed focus.'],'select',[['PimaxPlay','From Pimax Play (recommended)'],['Profile','Set here']],quad,'',vdRoute),{PimaxPlay:'From Pimax Play',Profile:'Set here'});
+  segmented(field(c,'foveaSource','Focus area source',['Use Pimax Play’s Quad View settings or enter your own values below.', 'Pimax Play values are read at launch. In Set here, 30 means 30% of the view. Presets use a smaller focus area with eye tracking than with fixed focus.'],'select',[['PimaxPlay','From Pimax Play (recommended)'],['Profile','Set here']],quad,'',vdRoute),{PimaxPlay:'From Pimax Play',Profile:'Set here'});
   const pimaxBox = document.createElement('div'); pimaxBox.id = 'pimaxFovea'; pimaxBox.className = 'pimax-fovea'; pimaxBox.hidden = true; c.append(pimaxBox);
   // This profile's own focus with bundled Quad Views, edited like Pimax Play's Quick sliders and converted exactly as Pimax converts them.
   const ownFocusHidden = p => p.quadViews !== 'QuadViewsFoveated' || pimaxSource(p);
@@ -842,7 +846,7 @@ function buildFields() {
   field(more,'quadRoundFocus','Round focus area',['Uses a circular focus area. When off, it uses a rounded rectangle with more corner coverage.', 'The central DLSS 5 area follows the same shape.'],'toggle',null,quad);
   c = card('sharpnessControls','Sharpness','Sharpen the focus area and periphery with minimal GPU cost.');
   field(c,'quadSharpening','Focus sharpening','Sharpens detail inside the focus area. 0 turns sharpening off.','number',[0,1,.01],quad,'ratio');
-  field(c,'quadPeripheryContrast','Periphery contrast',['Restores contrast outside the focus area. 0 turns it off.', 'High values may cause shimmer. Periphery stability can reduce it.'],'number',[0,1,.05],quad,'ratio');
+  field(c,'quadPeripheryContrast','Periphery contrast',['Restores contrast outside the focus area. 0 turns it off.', 'High values add shimmer. Periphery stability reduces it.'],'number',[0,1,.05],quad,'ratio');
   field(c,'quadSharpenTaper','Reduce sharpening near the edge','Gradually reduces sharpening toward the focus edge.','toggle',null,quad);
   // DLSS page: DLSS 5 (on/off, runtime file, the dxgi switch) and its image, then DCS's DLSS (presets, auto exposure, the
   // trail fixes), then Foveated Super
@@ -941,7 +945,7 @@ function buildFields() {
   // pair cost 0.09-0.29 ms more; the parallel-eyes-off profile update set saved trues to false. Shown whenever it is on
   // (REVIEW_R7 #8: a profile the update does not reach, e.g. a 0.7.4 profile imported with a newer date, can still turn
   // it off), hidden when off without Developer options.
-  field(more,'frameGenParallelEyes','Generate both eyes in parallel',['Uses one GPU queue per eye, which is slower in DCS.', 'Shown while it is on. Once off, it is only under Developer options.'],'toggle',null,p => p.frameGen !== 'Off','',p => devHidden(p) && !p.frameGenParallelEyes);
+  field(more,'frameGenParallelEyes','Generate both eyes in parallel',['Uses one GPU queue per eye. Slower in DCS: turn it off.', 'Once off, it is under Developer options.'],'toggle',null,p => p.frameGen !== 'Off','',p => devHidden(p) && !p.frameGenParallelEyes);
   // frameGenPipelinedDeepHold has no control: it follows the Smoothness buffer (on with it, off without it) and stays in
   // the profile file only (ConfigurationWriters.Ofxr writes pipelined_deep_hold only with frameGenDeepPipeline).
   // frameGenLeaderLeadFixed (OFXR leader_lead_fixed, patch 0133) has no control either: off until a flight shows a gain.
@@ -979,7 +983,7 @@ function buildFields() {
   field(more,'bidirectionalFlow','Bidirectional flow','Estimates motion in both directions. Uses more GPU.','toggle',null,flow,'',p => fidelity(p) || !p.developerOptions && !p.bidirectionalFlow);
   more = disclosure(c,'Diagnostics','Overlay and frame generation logs.',p => `${['showOverlay','diagnosticRecorder','diagnosticFrameRecords'].filter(k => p[k]).length} of 3 on`);
   toggles = toggleList(more);
-  field(toggles,'showOverlay','FPS counter',['Shows the always-visible frame generation FPS counter.', 'Use the headset panel for an in-flight toggle.'],'toggle',null,p => p.frameGen !== 'Off');
+  field(toggles,'showOverlay','FPS counter',['Keeps the frame generation FPS counter on screen all the time.', 'The headset panel can be shown and hidden in flight.'],'toggle',null,p => p.frameGen !== 'Off');
   field(toggles,'diagnosticRecorder','Frame generation log','Writes a frame generation log during flight.','toggle',null,p => p.frameGen !== 'Off');
   field(toggles,'diagnosticFrameRecords','Log every frame','Adds one log entry per frame. The log can grow to 1 GB.','toggle',null,p => p.frameGen !== 'Off' && p.diagnosticRecorder);
   // CPU Boost page: started with Launch DCS, undone when DCS exits.
@@ -1015,25 +1019,25 @@ function buildFields() {
   // [Model] RecordersEmulatedLists, automatic: on for AMD-only or Intel-only graphics, off elsewhere (untested on NVIDIA without lists) until the pilot turns it on.
   // Shown only where it can matter (EngineOptimizations.ShowsEmulatedListsOption): an AMD-only PC or a module log with DriverCommandLists=0.
   // With driver command lists the module ignores it. Read when DCS starts, so not live.
-  field(c,'engineRecordersEmulatedLists','Multi-threading without driver support',['Uses Windows-emulated command lists for multi-threaded G-buffer and shadows on unsupported drivers.', 'On by default with AMD or Intel graphics. Tested on the Radeon RX 7900 XTX. Applies at the next DCS start.'],'toggle',null,emulatedListsCan,'',emulatedListsHidden,{prop:'engineRecordersEmulatedLists',get:emulatedListsOn,set:(p,v) => p.engineRecordersEmulatedLists = v});
+  field(c,'engineRecordersEmulatedLists','Multi-threading without driver support',['Runs Multi-threaded G-buffer and Multi-threaded shadows on graphics drivers without support for them, with a smaller gain.', 'On by default with AMD or Intel graphics. Tested on the Radeon RX 7900 XTX. Applies at the next DCS start.'],'toggle',null,emulatedListsCan,'',emulatedListsHidden,{prop:'engineRecordersEmulatedLists',get:emulatedListsOn,set:(p,v) => p.engineRecordersEmulatedLists = v});
   // The parts, biggest measured gain first, folded: all on is the tested set.
   // The fold counts like the Engine row on the Overview: the terrain prefetch fix is one more part when it skips repeats.
   more = disclosure(c,'Individual optimizations','Toggle each optimization separately for troubleshooting.',p => `${ENGINE_PARTS.filter(k => p[k]).length + (p.boostPrefetch === 'Skip' ? 1 : 0)} of ${ENGINE_PARTS.length + 1} on`);
   more = toggleList(more);
-  field(more,'engineGBufferRecorder','Multi-threaded G-buffer','Moves G-buffer recording to worker threads. About 22% higher FPS in the test scene.','toggle',null,engine);
-  field(more,'engineModelAllocator','Model data allocator','Uses separate memory pools for model threads to reduce contention. About 6% higher FPS in testing.','toggle',null,engine);
-  field(more,'engineShaderTimeCache','Streaming timer cache','Reduces clock reads during texture streaming. About 5% higher FPS in testing.','toggle',null,engine);
-  field(more,'engineTaskQueueClock','Task queue clock cache','Caches the clock for the frame-start task queue. Requires Streaming timer cache.','toggle',null,p => engine(p) && p.engineShaderTimeCache);
+  field(more,'engineGBufferRecorder','Multi-threaded G-buffer','Moves G-buffer recording to worker threads. About 22% more FPS in our test.','toggle',null,engine);
+  field(more,'engineModelAllocator','Model data allocator','Gives model threads separate memory pools, so they wait less on each other. About 6% more FPS in our test.','toggle',null,engine);
+  field(more,'engineShaderTimeCache','Streaming timer cache','Reads the clock less often during texture streaming. About 5% more FPS in our test.','toggle',null,engine);
+  field(more,'engineTaskQueueClock','Task queue clock cache','Reads the clock less often at the start of each frame. Requires Streaming timer cache.','toggle',null,p => engine(p) && p.engineShaderTimeCache);
   segmented(field(more,'boostPrefetch','Terrain prefetch fix','Skips repeated memory prefetch requests from terrain threads.','select',[['Off','Off'],['Observe','Observe · count only'],['Skip','Skip repeats · recommended']],engine),{Off:'Off',Observe:'Observe',Skip:'Skip'});
-  field(more,'engineShadowRecorder','Multi-threaded shadows','Records shadows on worker threads. Testing showed 3–5% higher FPS, with slightly higher total CPU use.','toggle',null,engine);
-  field(more,'engineShadowInstancing','Faster shadow drawing','Groups and batches shadow drawing and skips repeated shadow work. About 3% higher FPS in testing after a 2½-minute warm-up.','toggle',null,engine);
-  field(more,'engineCostWeights','Balance culling by object cost','Distributes visibility checks based on estimated object cost. About 3% higher FPS in testing.','toggle',null,engine);
-  field(more,'enginePartitionBoost','Culling partition boost','Splits visibility checks into more evenly sized batches. About 2% higher FPS in testing.','toggle',null,engine);
-  field(more,'engineTextureDedupe','Skip duplicate texture requests','Skips repeated requests for the same texture. About 2% higher FPS in testing.','toggle',null,engine);
-  field(more,'engineEffectBufferSkip','Skip duplicate effect data','Skips constant-buffer updates when the values are unchanged.','toggle',null,engine);
+  field(more,'engineShadowRecorder','Multi-threaded shadows','Records shadows on worker threads. 3–5% more FPS in our test, with slightly higher total CPU use.','toggle',null,engine);
+  field(more,'engineShadowInstancing','Faster shadow drawing','Groups shadow drawing and skips repeated shadow work. About 3% more FPS in our test, after a 2½-minute warm-up.','toggle',null,engine);
+  field(more,'engineCostWeights','Balance culling by object cost','Distributes visibility checks based on estimated object cost. About 3% more FPS in our test.','toggle',null,engine);
+  field(more,'enginePartitionBoost','Culling partition boost','Splits visibility checks into more evenly sized batches. About 2% more FPS in our test.','toggle',null,engine);
+  field(more,'engineTextureDedupe','Skip duplicate texture requests','Skips repeated requests for the same texture. About 2% more FPS in our test.','toggle',null,engine);
+  field(more,'engineEffectBufferSkip','Skip duplicate effect data','Skips effect data updates when the values are unchanged.','toggle',null,engine);
   field(more,'enginePlainCounter','Lock-free statistics counter','Reduces waits between model threads.','toggle',null,engine);
-  field(more,'engineFrameHeap','Frame memory per thread','Gives each thread its own temporary frame memory. About 1.5% higher FPS in testing.','toggle',null,engine);
-  field(more,'engineStateFilter','Redundant state filter','Skips duplicate graphics state changes. May switch off after a DCS update.','toggle',null,engine);
+  field(more,'engineFrameHeap','Frame memory per thread','Gives each thread its own temporary frame memory. About 1.5% more FPS in our test.','toggle',null,engine);
+  field(more,'engineStateFilter','Redundant state filter','Skips duplicate graphics state changes. Turns itself off if a DCS update changes this code.','toggle',null,engine);
   field(more,'engineBeeps','In-flight toggle beeps','One beep when disabled, two when enabled.','toggle',null,engine);
   const cpuOpt = toggleList(disclosure(c,'CPU optimizations',
     'Optional settings for loading, simulation, frame pacing and audio. Off by default. Apply at the next DCS start.',
@@ -1042,9 +1046,9 @@ function buildFields() {
   // With or without Engine Optimizations (VrProfile.UsesCpuOpt): the module is installed for them alone too.
   field(cpuOpt,'engineCpuOptInflate','Faster asset decompression','Speeds up decompression for supported texture and model archives. The output is unchanged.',
     'toggle');
-  field(cpuOpt,'engineCpuOptTerrain','Alternative terrain lookup',["Uses its own terrain lookup instead of DCS's. Slower than DCS's own in testing.", 'Works on any DCS version where this part of DCS is unchanged.'],
+  field(cpuOpt,'engineCpuOptTerrain','Alternative terrain lookup',["Uses its own terrain lookup instead of DCS's. Slower than DCS's own in testing.", 'Turns itself off if a DCS update changes this code.'],
     'toggle');
-  field(cpuOpt,'engineCpuOptGroundRoutes','Faster ground vehicle routes',['Optimizes route searches for moving ground vehicles.', 'Works on any DCS version where this part of DCS is unchanged.'],
+  field(cpuOpt,'engineCpuOptGroundRoutes','Faster ground vehicle routes',['Optimizes route searches for moving ground vehicles.', 'Turns itself off if a DCS update changes this code.'],
     'toggle');
   // AMD CPUs only (MONITORX): greyed out on another CPU, where it does nothing (state.gpu.amdCpu false; null: unknown).
   // A profile that has it on there (made on an AMD PC) can still switch it off; once off it is greyed out.
@@ -1052,7 +1056,7 @@ function buildFields() {
   // be turned off (options review 2026-12-02); the profile keeps it either way.
   field(cpuOpt,'engineCpuOptLowPowerPacer','Low-power frame pacing (AMD)',['Lets supported AMD CPUs idle briefly while waiting for a frame.', 'Other CPUs use standard pacing.'],
     'toggle',null,lowPowerPacerEditable,'',p => !lowPowerPacerShown(p),null,'Needs an AMD CPU.');
-  field(cpuOpt,'engineCpuOptSoundCull','Reduce sound update frequency',['Caps sound updates at 60 Hz and checks distant silent sources less often.', 'Some sounds may update later. Works on any DCS version where this part of DCS is unchanged.'],
+  field(cpuOpt,'engineCpuOptSoundCull','Reduce sound update frequency',['Caps sound updates at 60 Hz and checks distant silent sources less often.', 'Some sounds update later. Turns itself off if a DCS update changes this code.'],
     'toggle',null,p => !p.binauralAudio,'',null,null,['3D headphone audio takes priority.','binauralAudio']);
   // GPU savings in their own fold after the CPU parts, with how many are on: the card itself is about the CPU, and the
   // rows at its top pushed the parts below the fold. Faster terrain and shader paths, Faster distant trees, Packed distant
@@ -1094,10 +1098,10 @@ function buildFields() {
   segmented(field(c,'eyeDistance','Eye distance',['Controls the eye separation used to render the scene. This affects scale and depth.', 'The headset setting is recommended. Back to stock DCS restores DCS’s original IPD setting.'],'select',[['Headset','The headset\'s own (recommended)'],['DcsCustom','DCS\'s custom IPD (as set in DCS)'],['Manual','Set here']],p => !p.desktop),{Headset:'Headset\'s own',DcsCustom:'DCS custom IPD',Manual:'Set here'});
   field(c,'eyeDistanceMm','Manual eye distance','Sets eye separation when Eye distance is set manually.','number',[50,80,.5],p => !p.desktop && p.eyeDistance === 'Manual','mm');
   { const ipd = document.createElement('p'); ipd.className = 'pimax-note card-note'; ipd.id = 'pupilIpd'; ipd.hidden = true; c.append(ipd); }
-  c = card('pupilControls','<span class="tag">EXPERIMENTAL</span> Pupil shift',['Adjusts the view as your pupils shift to reduce apparent cockpit movement.','Turn this off if the cockpit appears to shift as you look around.']);
+  c = card('pupilControls','<span class="tag">EXPERIMENTAL</span> Pupil shift',['Keeps the cockpit still when only your eyes move.','If the cockpit moves more with it on, turn it off.']);
   needsNote(c,'pupilNeeds');
   // Pupil shift and Depth boost follow the eyes: Quest 3 VD has no eye tracking (fixed focus), so they are greyed out there.
-  field(c,'pupilShift','Pupil shift','Uses eye tracking to keep the cockpit steady as your eyes move.','toggle',null,p => !vdRoute(p));
+  field(c,'pupilShift','Pupil shift','Requires eye tracking.','toggle',null,p => !vdRoute(p));
   more = disclosure(c,'Advanced','Eye geometry and headset focal distance.',() => `Radius ${shown('pupilShiftEyeRadiusMm')} · Image ${shown('pupilShiftVirtualImageM')}`);
   field(more,'pupilShiftEyeRadiusMm','Eye rotation radius','Distance from the eye’s center of rotation to the pupil. Typical range is 10–11 mm.','number',[5,15,.5],pupil,'mm');
   field(more,'pupilShiftVirtualImageM','Lens image distance','The headset’s virtual image distance. Typical range is 1–2 m.','number',[.5,5,.1],pupil,'m');
@@ -1105,14 +1109,14 @@ function buildFields() {
   const stability = p => p.peripheryStability;
   c = card('stabilityControls','Periphery stability',['Reduces edge shimmer in the periphery. Requires Bundled Quad Views.','Applies to lines such as canopy frames, power lines and the horizon outside the focus area.']);
   field(c,'peripheryStability','Periphery stability','Reduces flicker from frame to frame outside the focus area.','toggle');
-  field(c,'peripheryStabilityStrength','Strength','Higher values reduce shimmer and may leave faint trails behind moving objects. Try 0.5 to start.','number',[0,1,.05],stability,'ratio');
+  field(c,'peripheryStabilityStrength','Strength','Higher values reduce shimmer more and leave faint trails behind moving objects. Start at 0.5.','number',[0,1,.05],stability,'ratio');
   // Depth boost (same layer, its own switch): the render IPD rises while you look far and returns in the cockpit.
   const depth = p => p.depthBoost, realistic = p => p.depthBoost && p.depthBoostMode !== 'Enhanced', enhanced = p => p.depthBoost && p.depthBoostMode === 'Enhanced';
   // Only the selected mode's strength and distances are shown, so the card never shows two Strength sliders.
   const enhancedMode = p => p.depthBoostMode === 'Enhanced';
   c = card('depthControls','<span class="tag">EXPERIMENTAL</span> Depth boost','Increases perceived depth outside the cockpit. Requires eye tracking.');
   needsNote(c,'depthNeeds');
-  field(c,'depthBoost','Depth boost',['Adds depth to the view outside the cockpit. Requires eye tracking.', 'Cockpit displays, lighting and the HUD are unchanged. For landings, set Off near the ground under Advanced.'],'toggle',null,p => !vdRoute(p));
+  field(c,'depthBoost','Depth boost',['Cockpit displays, lighting and the HUD are unchanged.', 'For landings, set Off near the ground under Advanced.'],'toggle',null,p => !vdRoute(p));
   segmented(field(c,'depthBoostMode','Mode','Realistic adds depth beyond 150 m. Enhanced starts at 3 m and makes the outside world look smaller.','select',[['Realistic','Realistic (recommended)'],['Enhanced','Enhanced: more depth, not realistic']],depth),{Realistic:'Realistic',Enhanced:'Enhanced'});
   field(c,'depthBoostRealisticMax','Strength','Sets maximum depth boost at long distances.','number',[1,1.5,.05],realistic,'×',enhancedMode);
   field(c,'depthBoostMax','Strength','Sets maximum depth boost from 50 m.','number',[1,2,.05],enhanced,'×',p => !enhancedMode(p));
@@ -1126,7 +1130,7 @@ function buildFields() {
   // Far depth (docs/FAR_DEPTH.md): bundled Quad Views shifts each eye's image with the depth the engine module measures.
   c = card('farDepthControls','Far depth',['Increases perceived depth for distant aircraft, ships and terrain.','Applies from 50 m to 2 km, with or without Depth boost or eye tracking.']);
   needsNote(c,'farDepthNeeds');
-  field(c,'farDepth','Far depth',['Adds depth to distant objects while keeping cockpit depth unchanged. Costs under 0.1 ms per frame.', 'With Depth boost on, it grows with the boosted eye distance too.'],'toggle');
+  field(c,'farDepth','Far depth',['Cockpit depth is unchanged. Costs under 0.1 ms per frame.', 'With Depth boost on, it grows with the boosted eye distance too.'],'toggle');
   segmented(field(c,'farDepthPreset','Strength','Default is a good starting point.','select',[['Subtle','Subtle'],['Default','Default'],['Strong','Strong']],p => p.farDepth),{Subtle:'Subtle',Default:'Default',Strong:'Strong'});
   // Visual realism page: the engine module's color modes and [VrFx] effects (installed for them alone too, in its
   // Perception-only mode). Main controls in the cards, the rest in Advanced folds.
@@ -1166,7 +1170,7 @@ function buildFields() {
   field(more,'glareRadius','Halo size','Halo size in degrees.','number',[1,20,1],p => enhancedOn(p) && p.glare,'°');
   field(more,'glareStreak','Star streaks','Controls the strength of six-pointed streaks. 0 shows only a halo.','number',[0,1,.05],p => enhancedOn(p) && p.glare,'ratio');
   // G vision first: every VR pilot can use it; Eye-focus blur needs eye tracking.
-  c = card('gVisionControls','G vision','Simulates tunnel vision and blackout under high G, and redout under negative G.');
+  c = card('gVisionControls','G vision','Simulates tunnel vision and blackout under high G, and red-out under negative G.');
   field(c,'gVision','G-force vision effects',['Adds gray-out, tunnel vision and blackout under sustained G.', 'Works with DCS’s own G effect. Costs about 0.04 ms while active.'],'toggle',null,vrOnly);
   field(c,'gVisionStrength','Effect strength','Sets the strength of color loss, tunnel vision and darkening. At 1, full blackout is possible.','number',[0,1,.05],gVisionOn,'ratio');
   more = disclosure(c,'Advanced','G effect mode, tolerance and gaze tracking.',() => `${shown('gVisionMode')} · ${shown('gVisionTolerance')}`);
@@ -1175,7 +1179,7 @@ function buildFields() {
   // Red-out is drawn only when G vision does the full effect (vrfx EffectiveGvMode 2): Full, or Auto with DCS's G-EFFECT
   // read as None. Auto with the option not read is Complement in the engine (no red-out): greyed out too (REVIEW_R5 #11).
   // Greyed out otherwise, value kept (options review 2026-12-02).
-  field(more,'gVisionRedout','Red-out (negative G)',['Adds a red tint below about −2 G.', 'Only when G vision draws the full effect. Otherwise DCS draws its own red.'],'toggle',null,redoutRuns,'',null,null,
+  field(more,'gVisionRedout','Red-out (negative G)',['Adds a red tint below about −2 G.', 'Only when G-force vision effects draws the full effect. Otherwise DCS draws its own red.'],'toggle',null,redoutRuns,'',null,null,
     p => gVisionOn(p) ? [p.gVisionMode === 'Complement' ? 'Choose Mode Full to use this.' : p.gVisionMode === 'Auto' && dcsGEffect() === '' ? 'Choose Mode Full to use this. DCS’s G-EFFECT setting couldn’t be read.' : 'Choose Mode Full, or set G-EFFECT to None in DCS, to use this.','gVisionMode'] : null);
   field(more,'gVisionUseGaze','Follow eye tracking','Centers tunnel vision on your gaze. With eye tracking off, it stays centered.','toggle',null,gVisionOn,'',vdRoute);
   c = card('gazeDofControls','Eye-focus blur','Softens objects outside the distance you’re looking at. Requires eye tracking.');
@@ -1195,7 +1199,7 @@ function buildFields() {
   const audioOn = usesBinauralAudio;
   c = card('audioControls','<span class="tag">EXPERIMENTAL</span> 3D headphone audio',['Hear the direction of aircraft, engines and cockpit sounds through headphones.','Works in VR and on a monitor. DCS still handles radio and intercom audio.']);
   needsNote(c,'audioNeeds');
-  field(c,'binauralAudio','Enable 3D headphone audio',['Adds directional headphone audio while keeping DCS’s distance, Doppler and canopy effects.', 'Radio and intercom keep their original mix. Use the in-flight shortcut to compare.'],'toggle');
+  field(c,'binauralAudio','Enable 3D headphone audio',['Keeps DCS’s distance, Doppler and canopy effects.', 'Radio and intercom keep their original mix. Use the in-flight key to compare.'],'toggle');
   field(c,'headCircumferenceCm','Head circumference','Measure just above your eyebrows and ears. 57 cm is the default.','number',[48,66,.5],audioOn,'cm');
   { const row = document.createElement('div'); row.className = 'inline-actions head-presets'; row.id = 'headPresets';
     row.innerHTML = [['Small',54],['Medium',57],['Large',60]].map(([t,v]) => `<button type="button" class="button quiet" data-head="${v}" aria-label="Head size ${t}, ${v} cm">${t} · ${v} cm</button>`).join('');
@@ -1213,7 +1217,7 @@ function buildFields() {
     $('hrtfRemove').addEventListener('click',() => removeHrtf());
     form.addEventListener('submit',e => { e.preventDefault(); importHrtf($('hrtfNameInput').value.trim()); });
     $('hrtfNameCancel').addEventListener('click',() => { form.hidden = true; }); }
-  field(c,'binauralLateHeadTracking','Update head tracking between frames',['Keeps sounds in place during quick head turns in VR.', 'Reads head pose at the audio update rate through the Pupil shift layer.'],'toggle',null,p => audioOn(p) && !p.desktop && state?.headPoseLayer !== false);
+  field(c,'binauralLateHeadTracking','Update head tracking between frames',['Keeps sounds in place during quick head turns in VR.', 'Reads your head position at every sound update instead of every frame.'],'toggle',null,p => audioOn(p) && !p.desktop && state?.headPoseLayer !== false);
   // Cockpit space (docs/COCKPIT_SPACE.md): the cockpit's reflections and a short tail; Off is 3D sound as before.
   segmented(field(c,'cockpitSpace','<span class="tag">EXPERIMENTAL</span> Cockpit space',['Adds reflections from the canopy and cockpit panels so sounds feel less enclosed in the headphones.', 'The effect fades in external views and changes with the canopy position.'],
     'select',[['0','Off'],['1','Subtle · default'],['2','Normal'],['3','Strong']],audioOn,'',null,{prop:'cockpitSpace',get:p => String(p.cockpitSpace ?? 1),set:(p,v) => p.cockpitSpace = Number(v)}),{0:'Off',1:'Subtle',2:'Normal',3:'Strong'});
@@ -1229,7 +1233,7 @@ function buildFields() {
   // The in-headset panel (OFXR): with frame generation always; without it OFXR is loaded only to draw the panel.
   const panelOn = headsetPanelWanted;
   c = card('panelControls','Headset panel (OSD)',['Show or hide performance and feature status in the headset.','It shows FPS, DLSS 5, Engine Optimizations, Pupil shift, Depth boost and Far depth.']);
-  field(c,'headsetPanel','Headset panel','Shows the VR status panel when frame generation is off.','toggle',null,p => !p.desktop && p.frameGen === 'Off','',p => p.frameGen !== 'Off');
+  field(c,'headsetPanel','Headset panel','Shows the headset panel when frame generation is off.','toggle',null,p => !p.desktop && p.frameGen === 'Off','',p => p.frameGen !== 'Off');
   { const always = document.createElement('p'); always.className = 'fine'; always.id = 'headsetPanelAlways'; always.textContent = 'The headset panel is always on with Frame generation.'; $('setting-headsetPanel').after(always); }
   more = disclosure(c,'Panel options','Panel position, visibility and VRAM usage.',p => !panelOn(p) ? 'Off' : `${shown('headsetPanelPosition')} · ${p.diagnosticOverlayAtStart ? 'Shown at start' : 'Hidden at start'}${p.diagnosticVram ? ' · VRAM counter' : ''}`);
   field(more,'diagnosticOverlayAtStart','Visible at start','Shows the panel automatically at the start of each flight.','toggle',null,panelOn);
@@ -1315,8 +1319,8 @@ function buildFields() {
   because(f => f.path.startsWith('nightVision'),p => !enhancedOn(p) ? null : 'Turn on Night vision to change these.');
   because(f => f.path.startsWith('glare'),p => !enhancedOn(p) ? null : 'Turn on Light glare to change these.');
   because(f => f.condition === usesGazeDof,p => !layerGaze(p) ? null : 'Turn on Eye-focus blur to change these.');
-  because(f => f.condition === gVisionOn,'Turn on G vision to change these.');
-  because(at('binauralLateHeadTracking'),p => !audioOn(p) ? 'Turn on 3D headphone audio to change this.' : p.desktop ? 'In VR only. On a monitor, sounds follow DCS\'s own head position.' : 'Needs the pupil shift layer, which this DCS Control build does not have.');
+  because(f => f.condition === gVisionOn,'Turn on G-force vision effects to change these.');
+  because(at('binauralLateHeadTracking'),p => !audioOn(p) ? 'Turn on 3D headphone audio to change this.' : p.desktop ? 'In VR only. On a monitor, sounds follow DCS\'s own head position.' : 'Not available in this version of DCS Control.');
   because(f => f.condition === audioOn,'Turn on 3D headphone audio to change these.');
   because(f => f.condition === spaceOn,p => !audioOn(p) ? 'Turn on 3D headphone audio to change these.' : 'Turn on Cockpit space to change these.');
   because(at('headsetPanel'),'In VR only.');
@@ -1650,16 +1654,16 @@ async function refreshPupil() {
   if (page === 'pupil' && mine === pupilSequence && !document.hidden) pupilTimer = setTimeout(refreshPupil, 5000);
 }
 const PUPIL_STATE = {'not-installed':['Not installed',''], waiting:['Ready: starts with DCS',''], working:['Working','loaded'], 'no-gaze':['No gaze','failed'], off:['Switched off',''], 'not-restored':['Check the log','failed'], disabled:['Off','']};
-const DEPTH_STATE = {disabled:['Not running',''], waiting:['Ready: starts with DCS',''], working:['Working','loaded'], probing:['Waiting for both distances',''], 'no-depth':['No depth from the gaze','failed'], 'no-scene':['Normal depth: no depth from DCS yet',''], 'no-gaze':['No gaze','failed'], off:['Switched off',''], 'no-engine':['Waiting for the engine: ×1',''], 'engine-stopped':['Engine stopped it: ×1','']};
+const DEPTH_STATE = {disabled:['Not running',''], waiting:['Ready: starts with DCS',''], working:['Working','loaded'], probing:['Waiting for both distances',''], 'no-depth':['Cannot measure where you look','failed'], 'no-scene':['Normal depth: waiting for DCS',''], 'no-gaze':['No eye tracking','failed'], off:['Switched off',''], 'no-engine':['Normal depth: waiting for Engine Optimizations',''], 'engine-stopped':['Normal depth: stopped by Engine Optimizations','']};
 /** Depth boost's part of the layer's log: the current scale and what it did this flight. */
 function depthStatusHtml(d) {
   if (!d) return '';
   const [label, tone] = DEPTH_STATE[d.state] || [d.state,''];
   const l = d.last, distance = m => m < 0 ? '—' : m >= 999 ? (l && l.source === 'depth' ? 'far (999 m or more)' : 'far (no convergence)') : m.toFixed(m < 10 ? 2 : 0)+' m';
   const rows = d.seconds ? [
-    ['Scale now / highest this flight', l ? `×${l.scale.toFixed(2)} / ×${d.sessionMaxScale.toFixed(2)}` : '—'],
+    ['Depth now / highest this flight', l ? `×${l.scale.toFixed(2)} / ×${d.sessionMaxScale.toFixed(2)}` : '—'],
     ['Looking at', l ? `${l.fixation === 'near' ? 'the cockpit' : l.fixation === 'far' ? 'outside' : 'not known yet'} · ${distance(l.distanceM)}` : '—'],
-    ['Distance measured from', l ? ({depth:'the scene', vergence:'your eyes\' vergence'}[l.source] || 'nothing yet') + (l.mode ? ` · ${l.mode === 'enhanced' ? 'Enhanced' : 'Realistic'}` : '') : '—'],
+    ['Distance read from', l ? ({depth:'the scene', vergence:'your eyes'}[l.source] || 'nothing yet') + (l.mode ? ` · ${l.mode === 'enhanced' ? 'Enhanced' : 'Realistic'}` : '') : '—'],
     ['Seconds boosted', `${d.secondsBoosted.toFixed(0)} of ${d.seconds}`],
     ['Seconds looking at the cockpit / outside', `${d.secondsNear.toFixed(0)} / ${d.secondsFar.toFixed(0)}`],
     ['Eye distance: normal / now', l ? `${l.baseIpdMm.toFixed(1)} / ${l.renderIpdMm.toFixed(1)} mm` : '—'],
@@ -1682,10 +1686,10 @@ function renderPupil() {
   const all = s.seconds ? [
     ['Gaze range, left–right', degrees(s.sessionGazeX)], ['Gaze range, up–down', degrees(s.sessionGazeY)],
     ['Largest pupil shift', s.sessionMaxShiftMm ? s.sessionMaxShiftMm.toFixed(1)+' mm' : '—'],
-    ['Seconds with a gaze', `${s.secondsWithGaze} of ${s.seconds}`],
-    ['Image placed as without Pupil shift', s.restoredViews == null ? '—' : s.restoredViews > 0 ? 'Yes' : 'No'],
+    ['Seconds with eye tracking', `${s.secondsWithGaze} of ${s.seconds}`],
+    ['Self-check passed', s.restoredViews == null ? '—' : s.restoredViews > 0 ? 'Yes' : 'No'],
     ['In-flight switch', s.hotkey ? keyLabel(parseKey(s.hotkey)) : '—'],
-    ['Headset views turned outwards (cant)', s.last?.cantDeg != null ? s.last.cantDeg.toFixed(1)+'°, straight ahead taken between them' : '—'],
+    ['Headset views turned outwards', s.last?.cantDeg != null ? s.last.cantDeg.toFixed(1)+'°, straight ahead taken between them' : '—'],
     ['Eye distance: headset / DCS renders', s.last?.runtimeIpdMm != null ? `${s.last.runtimeIpdMm.toFixed(1)} / ${s.last.renderedIpdMm.toFixed(1)} mm` : '—']
   ] : [];
   // The cant, the restored views and the eye distances matter for a report, not for flying.
@@ -1767,7 +1771,7 @@ let hrtfFixture = null;
 function renderAudioNeeds() {
   if (!profile) return;
   const name = String(profile.binauralHrtf || 'default'), missing = name.toLowerCase() !== 'default' && !(state?.hrtfSets || []).some(s => s.name.toLowerCase() === name.toLowerCase());
-  showNeeds('audioNeeds', (!profile.binauralAudio ? null : missing ? [`Your HRTF "${name}" is missing, so the generic one is used. Import the SOFA file again, or choose Generic.`,['audioHrtfFix','binauralHrtf','Choose HRTF']] : null), false);
+  showNeeds('audioNeeds', (!profile.binauralAudio ? null : missing ? [`Your HRTF profile "${name}" is missing, so the generic one is used. Import the SOFA file again, or choose Generic.`,['audioHrtfFix','binauralHrtf','Choose HRTF']] : null), false);
 }
 let audioTimer, audioSequence = 0, audioStatus = null;
 /** The module's audio lines, read again every 5 s while the page is open. */
@@ -1793,9 +1797,9 @@ function renderAudio() {
   const key = parseKey(profile?.audioToggleKey ?? HOTKEYS.audioToggleKey.fallback), keyText = key && key[0] ? keyLabel(key) : null;
   const layout = state?.inventory?.dcsSettings?.['sound.main_layout'], layoutValue = String(layout ?? '').replace(/"/g,'').trim().toLowerCase();
   const rows = s && ['running','switched-off'].includes(s.state) ? [
-    ['Sounds in 3D', s.sounds != null ? String(s.sounds) : '—'], ['CPU per sound block (p99)', s.costMs != null ? s.costMs.toFixed(2)+' ms' : '—'],
-    ['Ears (HRTF)', s.hrtf ? (s.hrtf === 'default' ? 'Generic (KU100)' : s.hrtf === 'personal' ? 'Your own' : s.hrtf) : '—'], ['Follows the head between frames', s.headTracking == null ? '—' : s.headTracking ? 'Yes' : 'No'],
-    ['Fewer sounds to stay in budget', s.backoffs ? `${s.backoffs} time${s.backoffs === 1 ? '' : 's'}${s.maxObjectsNow ? ', down to '+s.maxObjectsNow : ''}` : 'No'],
+    ['Sounds in 3D', s.sounds != null ? String(s.sounds) : '—'], ['CPU per sound update, slowest 1%', s.costMs != null ? s.costMs.toFixed(2)+' ms' : '—'],
+    ['HRTF profile', s.hrtf ? (s.hrtf === 'default' ? 'Generic (KU100)' : s.hrtf === 'personal' ? 'Your own' : s.hrtf) : '—'], ['Head tracking updated between frames', s.headTracking == null ? '—' : s.headTracking ? 'Yes' : 'No'],
+    ['Sounds reduced to stay in the CPU budget', s.backoffs ? `${s.backoffs} time${s.backoffs === 1 ? '' : 's'}${s.maxObjectsNow ? ', down to '+s.maxObjectsNow : ''}` : 'No'],
     // Cockpit space, when the module said anything about it (CockpitSpaceStatus).
     ...(s.cockpitSpace?.level ? [['Cockpit space', [s.cockpitSpace.level === 'Test' ? 'Listening test' : s.cockpitSpace.level, s.cockpitSpace.level !== 'Off' && s.cockpitSpace.inside === false ? 'outside view' : null,
       s.cockpitSpace.earlyOffs ? `close reflections left out ${s.cockpitSpace.earlyOffs}× for CPU` : null].filter(Boolean).join(' · ')]] : []),
@@ -1805,7 +1809,7 @@ function renderAudio() {
   const open = [...box.querySelectorAll('details.report-details')].map(d => d.open);
   box.innerHTML = `<div class="engine-state ${tone}"><b>${escape(label)}</b><span>${escape(asSummary ? pendingText : s?.summary || 'Select DCS\'s options.lua first.')}</span></div>${pending}`
     + (profile?.binauralAudio && layout !== undefined && layoutValue !== 'stereo' ? `<p class="pimax-note">DCS's speaker layout is ${escape(LAYOUT_NAMES[layoutValue] ?? layoutValue)}. Launch DCS sets it to Stereo while 3D audio is on; Back to stock DCS puts yours back.</p>` : '')
-    + (s?.hrtfFallback ? `<p class="pimax-note">Your HRTF${s.hrtfFallback === 'personal' ? '' : ` "${escape(s.hrtfFallback)}"`} could not be used (${escape(s.hrtfFallbackReason || 'refused')}), so the generic one played. Import the SOFA file again.</p>` : '')
+    + (s?.hrtfFallback ? `<p class="pimax-note">Your HRTF profile${s.hrtfFallback === 'personal' ? '' : ` "${escape(s.hrtfFallback)}"`} could not be used (${escape(s.hrtfFallbackReason || 'refused')}), so the generic one played. Import the SOFA file again.</p>` : '')
     + statusRows(rows, []) + spaceLine + lines
     + `<p class="fine">To compare: ${keyText ? `press <kbd>${escape(keyText)}</kbd> in flight` : 'set a key on the Keys & headset panel page'}, or use the button below. Turn your head while a sound plays behind you.</p>`;
   box.querySelectorAll('details.report-details').forEach((d,i) => { d.open = Boolean(open[i]); });
@@ -1831,7 +1835,7 @@ async function refreshDlssFocus() {
     box.innerHTML = `<div class="engine-state ${tone}"><b>${escape(label)}</b><span>${escape(r.summary)}</span></div>`
       + (r.explanation ? `<p class="pimax-note${r.state === 'applied' ? '' : ' warn'}">${escape(r.explanation)}</p>` : '')
       + (rows.length ? `<dl class="pimax-values">${rows.map(([k,v]) => `<dt>${escape(k)}</dt><dd>${escape(v)}</dd>`).join('')}</dl>` : '')
-      + (r.evidence.length ? `<details class="advanced"><summary>Log lines<small>From CheekyFoveatedDLSS-Standalone.log</small></summary><pre class="log-lines">${escape(r.evidence.join('\n'))}</pre></details>` : '');
+      + (r.evidence.length ? `<details class="advanced"><summary>Log lines<small>From the DLSS 5 log</small></summary><pre class="log-lines">${escape(r.evidence.join('\n'))}</pre></details>` : '');
   } catch (error) { if (mine === dlssFocusSequence) box.innerHTML = `<p class="fine">${escape(error.message)}</p>`; }
 }
 let ranSequence = 0, ranText = '';
@@ -1879,12 +1883,12 @@ function renderBoostPlan({plan:b, dcsLog, dcsRunning, readAt}) {
   const apps = b.freeVram || [], running = apps.filter(a => a.processes);
   const vram = section('Free VRAM before flight',!apps.length ? 'The list is empty: nothing would be closed.' : unread ? (profile.freeVram ? 'On.' : 'Off.') + ' Shown again once DCS closes.' : (profile.freeVram ? 'Closes ' : 'Off. Now it would close ') + (running.length ? `${plural(running.length,'running program','running programs')}, about ${megabytes(b.freeVramBytes)} of video memory.` : 'nothing: none of the listed programs is running.'), apps.length
     ? `<table class="boost-table vram-table"><thead><tr><th>Program</th><th>Running</th><th>VRAM (approx.)</th></tr></thead><tbody>${apps.map(a => `<tr><td><b>${escape(a.name)}</b>${a.skipped ? '<small>Protected processes skipped</small>' : a.needsAdministrator ? '<small>Needs admin rights to close</small>' : ''}</td><td>${a.processes ? a.processes+(a.processes === 1 ? ' process' : ' processes') : 'No'}</td><td>${a.processes ? megabytes(a.dedicatedBytes) : '—'}</td></tr>`).join('')}</tbody><tfoot><tr><td><b>Total to free</b></td><td></td><td id="vramTotal"><b>${megabytes(b.freeVramBytes)}</b></td></tr></tfoot></table>`
-      + '<p class="fine">Per-process GPU counters; memory shared between programs can be counted twice, so the total is approximate.</p>'
+      + '<p class="fine">Approximate: memory shared between programs can be counted twice.</p>'
     : '<p class="fine">The list is empty: nothing would be closed.</p>','vramPlanTitle');
   const m = b.monitor, mode = x => `${x.width}×${x.height} at ${x.refresh} Hz`, vrOnly = 'Not with Optimizations only.';
   const monitor = section('Monitor while flying',profile.desktop ? vrOnly : !profile.lowerMonitor ? 'Off. The monitor keeps its mode.' : m ? `${escape(mode(m.current))} → ${escape(mode(m.flight))} while DCS runs.` : 'No display could be read.', m
     ? `<dl class="boost-cores" id="monitorPlan"><dt>Display</dt><dd>${escape(m.name)}</dd><dt>Mode</dt><dd>${escape(mode(m.current))} → ${escape(mode(m.flight))}</dd></dl><p class="fine">${escape(m.note)}</p>` : '');
-  const small = section('Small DCS window in VR',profile.desktop ? vrOnly : profile.smallDcsWindow ? 'The DCS window on the monitor becomes 1280×720, windowed.' : 'Off. The DCS window keeps your size.',
+  const small = section('Smaller VR mirror window',profile.desktop ? vrOnly : profile.smallDcsWindow ? 'The DCS window on the monitor becomes 1280×720, windowed.' : 'Off. The DCS window keeps your size.',
     `<p class="fine">Set in DCS's settings: ${escape(b.smallWindow || '')}. Back to stock DCS puts your values back.</p>`);
   const services = b.tobiiServices || [];
   const tobii = section('Desktop Tobii eye tracker',profile.desktop ? vrOnly : !services.length ? 'No desktop Tobii eye tracker on this PC: nothing to pause.' : profile.pauseTobiiDesktop ? `${plural(services.length,'Tobii service','Tobii services')} paused while DCS runs.` : 'Off. A desktop Tobii tracker keeps running.', services.length
@@ -2102,7 +2106,7 @@ function renderCadence() {
   ];
   $('cadenceMetrics').innerHTML = metrics.map(b => `<div class="budget"><span>${b[0]}</span><strong>${b[1]}</strong><p>${b[2]}</p></div>`).join('');
   const warnings = [];
-  if (cap !== null && cap + .01 < target && adaptive) warnings.push(`Frame generation only when needed works when DCS's frame limit is the refresh rate (${n(hz)} FPS). With ${n(cap)} FPS, frames are always generated. Choose Match refresh.`);
+  if (cap !== null && cap + .01 < target && adaptive) warnings.push(`Only when needed needs a frame limit equal to the refresh rate, ${n(hz)} FPS. At ${n(cap)} FPS frames are always generated. Set Frame limit to Match refresh.`);
   else if (cap !== null && cap + .01 < target) warnings.push(`The frame limit (${n(cap)} FPS) is below what DCS needs to render (${n(target)} FPS). Raise the limit or choose a lower headset refresh rate.`);
   if (state?.inventory?.autoexecPath && (state.inventory.autoexecMaxFps !== null || state.inventory.autoexecPacingUnknown)) warnings.push('DCS\'s autoexec.cfg sets its own frame limit'+(state.inventory.autoexecMaxFps ? ' (max_fps = '+state.inventory.autoexecMaxFps+')' : '')+'. DCS Control leaves it as it is; make sure it does not hold DCS back.');
   $('cadenceWarnings').innerHTML = warnings.map(w => `<div class="issue Warning">${escape(w)}</div>`).join('');
@@ -2427,6 +2431,8 @@ const renderEndDcs = () => { renderDashboard(); updateWorkflow(); };
 document.addEventListener('click', async e => {
   if (!e.target.closest('[data-end-dcs]')) { if (endDcsArmed) { endDcsArmed = false; renderEndDcs(); } return; }
   if (!endDcsArmed) { endDcsArmed = true; renderEndDcs(); return; }
+  // While another command runs nothing can be sent: the question stays, and the next click ends DCS.
+  if (busy) return;
   endDcsArmed = false; const instances = state.dcsStuckIds || []; state.dcsStuck = null; state.dcsStuckIds = null;
   try { await run('endDcs',{instances}); } catch { }
 });
@@ -2467,13 +2473,13 @@ function renderFlight() {
     const flightHz = Math.round(f.headset?.compositorFps || f.cap?.refreshHz || refreshHz(profile) || 0), passShare = g.passThroughShare || 0.8, limitMs = flightHz ? 1000 * passShare / flightHz : 0;
     const passWord = {Steady:'Steady',Balanced:'Balanced',PreferRefresh:'Prefer refresh rate'}[g.preference] || 'Steady';
     const why = g.cadence && total && one / total < 0.5 && g.gpuAt1xMs && limitMs
-      ? (g.gpuAt1xMs > limitMs ? ` · DCS's GPU time read ${fmt(g.gpuAt1xMs,1)} ms per frame; with Stop generating on ${passWord}, frames pass through under ${fmt(limitMs,1)} ms`
+      ? (g.gpuAt1xMs > limitMs ? ` · GPU needed ${fmt(g.gpuAt1xMs,1)} ms per frame; generation stops below ${fmt(limitMs,1)} ms (Stop generating: ${passWord})`
         // GPU time within its limit: DCS's CPU frame time beside its own limit (FlightSummary.FramegenCpuNote), when OFXR logged it.
         : f.framegenCpuNote ? ` · GPU time ${fmt(g.gpuAt1xMs,1)} ms per frame is under the ${fmt(limitMs,1)} ms of ${passWord}; ${f.framegenCpuNote}`
-        : ` · GPU time ${fmt(g.gpuAt1xMs,1)} ms per frame is under the ${fmt(limitMs,1)} ms of ${passWord}, so CPU time or late frames kept it generating`) : '';
-    rows.push(['Frame generation',parts.length > 1 ? parts.map(([k,v]) => `${k} ${share(v/total)}`).join(' · ') : parts.length ? `${parts[0][0]} all flight` : '—',mode+(g.switches ? ` · level changed ${g.switches} ${g.switches === 1 ? 'time' : 'times'}` : '')+why]);
+        : ` · GPU time ${fmt(g.gpuAt1xMs,1)} ms per frame is under the ${fmt(limitMs,1)} ms of ${passWord}; CPU time or late frames kept generation on`) : '';
+    rows.push(['Frame generation',parts.length > 1 ? parts.map(([k,v]) => `${k} ${share(v/total)}`).join(' · ') : parts.length ? `${parts[0][0]} all flight` : '—',mode+(g.switches ? ` · multiplier changed ${g.switches} ${g.switches === 1 ? 'time' : 'times'}` : '')+why]);
   }
-  if (f.frameTime) rows.push(['DCS frame time',`${fmt(f.frameTime.p50Ms,1)} ms`,`median · ${fmt(f.frameTime.p90Ms,1)} ms p90 · the slower of CPU and GPU`]);
+  if (f.frameTime) rows.push(['DCS frame time',`${fmt(f.frameTime.p50Ms,1)} ms`,`typical · ${fmt(f.frameTime.p90Ms,1)} ms in the slowest 10% · the slower of CPU and GPU`]);
   if (f.dlss5) rows.push(['DLSS 5',f.dlss5.state === 'ran' ? 'Ran' : f.dlss5.state === 'failed' ? 'Failed' : 'Not started',f.dlss5.state === 'failed' ? f.dlss5.error : [f.dlss5.version ? 'runtime '+f.dlss5.version : f.dlss5.state === 'ran' ? null : 'no 3D scene reached', f.dlss5.toggles ? `toggled ${f.dlss5.toggles}×, ${f.dlss5.onAtExit ? 'on' : 'off'} at exit` : null].filter(Boolean).join(' · '),f.dlss5.state === 'failed']);
   if (f.boost) rows.push(['CPU Boost',f.boost.state === 'restored' ? 'Restored' : f.boost.state === 'running' ? 'Running' : f.boost.state,`${f.boost.moved} apps moved, ${f.boost.restored} restored`+(f.boost.errors.length ? ` · ${f.boost.errors.length} need admin rights` : ''),f.boost.errors.length > 0]);
   if (f.prefetch) rows.push(['Terrain prefetch fix',f.prefetch.averageCallsPerSecond ? `${fmt(f.prefetch.skippedPercent,1)}% skipped` : 'No calls',f.prefetch.averageCallsPerSecond ? `${fmt(f.prefetch.averageCallsPerSecond/1000,0)}k calls/s average · ${fmt(f.prefetch.peakCallsPerSecond/1000,0)}k peak` : 'Loaded; DCS made no repeated prefetch calls']);
@@ -2486,7 +2492,7 @@ function renderFlight() {
     const notes = [
       mostlyOff ? `with ${key} for ${span(e.offSeconds)}${e.seconds ? ` of ${span(e.seconds)}` : ''} · otherwise ${count}` : e.offSeconds ? `off ${span(e.offSeconds)} with ${key}` : null,
       e.turnedOff.length ? `${e.turnedOff.length} turned off for safety (${e.turnedOff.join(', ')})` : null,
-      e.recordersUnavailable ? 'no multi-threaded G-buffer or shadows: this GPU driver has no command lists' : e.recordersEmulated ? 'multi-threaded G-buffer and shadows ran on emulated command lists' : null,
+      e.recordersUnavailable ? 'multi-threaded G-buffer and shadows did not run: no driver support' : e.recordersEmulated ? 'multi-threaded G-buffer and shadows ran without driver support' : null,
       e.notStarted.length ? `not started: ${e.notStarted.join(', ')}` : null,
       e.warmupSeconds != null ? `warm-up ${span(e.warmupSeconds)}${e.warmupUnfinished ? ', another still running at exit' : ''}` : e.warmupUnfinished ? 'warm-up not finished' : null].filter(Boolean);
     rows.push(['Engine Optimizations',mostlyOff ? 'Off in flight' : count,notes.join(' · ') || 'All flight',mostlyOff ? 'off' : e.turnedOff.length ? true : 'ok']);
@@ -2510,9 +2516,9 @@ function renderFlight() {
   // tracker, only a headset restart gives it back.
   if (f.eyeTracking && eyeTrackedVr(profile) && profile.quadViews === 'QuadViewsFoveated')
     rows.push(['Eye tracking',f.eyeTracking.supported ? 'Reached Quad Views' : 'Did not reach Quad Views',f.eyeTracking.supported ? 'The focus area followed your eyes.'
-      : 'The focus area stayed in the center. Restart the headset in Pimax Play (desktop Tobii software can hold its eye tracker), then start DCS again.',!f.eyeTracking.supported]);
+      : 'The focus area stayed in the center. Restart the headset in Pimax Play, then start DCS again. Desktop Tobii software can hold its eye tracker.',!f.eyeTracking.supported]);
   details.hidden = !rows.length;
-  body.innerHTML = rows.length ? `<dl class="flight-grid">${rows.map(([k,v,d,warn]) => `<div class="flight-item${warn === true ? ' warn' : warn ? ' '+warn : ''}"><dt>${k}</dt><dd><b>${escape(v)}</b><small title="${escape(d)}">${escape(d)}</small></dd></div>`).join('')}</dl>` : '<p class="fine">DCS ran, but none of the logs this card reads covers this session.</p>';
+  body.innerHTML = rows.length ? `<dl class="flight-grid">${rows.map(([k,v,d,warn]) => `<div class="flight-item${warn === true ? ' warn' : warn ? ' '+warn : ''}"><dt>${k}</dt><dd><b>${escape(v)}</b><small title="${escape(d)}">${escape(d)}</small></dd></div>`).join('')}</dl>` : '<p class="fine">DCS ran, but left no data for this flight.</p>';
 }
 /** The last flight in one strip: how long, the frame rate in the headset with the frame generation it mostly used, and
  *  how much of the time the headset got its frames on time. A value without a log is left out. */
@@ -2631,15 +2637,15 @@ const FEATURE_GUIDE = [
    gives:'DCS needs less CPU time for every frame. The image stays exactly the same.',
    expect:'The busier the scene, the bigger the gain: airfields, carriers and large missions run noticeably smoother. Little or no change when the graphics card is the limit.',
    cost:'Nothing visible. The first start prepares some data for a few minutes.',
-   needs:'On NVIDIA, MFAA off for DCS (Checks tells you). On AMD Radeon, the multi-threaded parts run on emulated lists, with a smaller gain.',
+   needs:'On NVIDIA, MFAA off for DCS (Checks tells you). On AMD Radeon, the multi-threaded parts run without driver support, with a smaller gain.',
    keyPath:'engineToggleKey', keyText:'off and on, to compare'},
   {section:'every', page:'boost', name:'CPU Boost', impact:'Steadier', on:p => p.cpuBoost,
    gives:'DCS gets priority and its best CPU cores; other programs step out of its way while you fly.',
    expect:'Steadier frame times when other programs compete for the CPU. On a quiet PC the difference is small.',
    cost:'None. Undone when DCS exits.'},
   {section:'every', page:'dlss', name:'DLSS improvements', impact:'Calmer image', on:p => usesAnyDlssImprovement(p),
-   gives:'Cleaner DLSS when you move: far fewer trails of copies behind canopy frames and aircraft, and lights and afterburners move with their aircraft.',
-   expect:'Cleaner edges, mostly at dusk and at night. Its parts (wing vapour, cockpit glass, auto exposure and others) are all on by default and can be turned off one by one in its fold. It works in flight; auto exposure applies at the next mission load.',
+   gives:'Cleaner DLSS when you move: far fewer trails behind canopy frames and aircraft, and lights and afterburners move with their aircraft.',
+   expect:'Cleaner edges, mostly at dusk and at night. Its parts (wing vapor, cockpit glass, auto exposure and others) are all on by default and can be turned off one by one in its fold. It works in flight; auto exposure applies at the next mission load.',
    cost:'About 0.3 ms per frame on an RTX 5090.',
    needs:'DCS\'s Upscaling set to DLSS. In VR or on a monitor.'},
   {section:'vr', page:'foveation', name:'Quad Views', impact:'More FPS', on:p => p.quadViews !== 'None',
@@ -2711,7 +2717,7 @@ const FEATURE_GUIDE = [
    cost:'Almost no GPU cost: it runs in the color mode\'s own pass.',
    needs:'The Fix or Enhanced color mode. Don\'t combine with Pimax\'s own color correction.'},
   {section:'visual', page:'visual', name:'Night vision and glare', impact:'Realism', on:p => !p.desktop && p.colorMode === 'Enhanced' && Boolean(p.nightVision || p.glare),
-   gives:'At night, dim areas turn blue-grey like moonlight vision. Very bright lights get a soft halo.',
+   gives:'At night, dim areas turn blue-gray like moonlight vision. Very bright lights get a soft halo.',
    expect:'Lights, lit instruments and the HUD keep their color. By day only the glare shows, around the sun and strong lights.',
    cost:'About 0.08 ms at night (night vision) and 0.1 ms (glare).',
    needs:'The Enhanced color mode.'},
@@ -2728,7 +2734,7 @@ const FEATURE_GUIDE = [
    gives:'Sounds come from where they are: in front, behind, above, close in the cockpit.',
    expect:'Wingmen, rotors, missiles and switches you can place without looking. Radio and intercom stay as they are.',
    cost:'A little CPU on DCS\'s sound thread; no GPU.',
-   needs:'Headphones. Works with the generic ears; your own SOFA file and head size make it more exact.',
+   needs:'Headphones. Works with the generic HRTF profile; your own SOFA file and head size make it more exact.',
    keyPath:'audioToggleKey', keyText:'off and on, to compare'},
   {section:'safety', page:'recovery', name:'Back to stock DCS', impact:'Undo all', on:() => false,
    gives:'Puts back every file and setting DCS Control changed, in one step.',
@@ -2933,7 +2939,7 @@ function renderRollback() {
   const committed = going && (Boolean(u?.handedOff) || u?.cancellable === false);
   button.disabled = !r?.available || busy || committed || (Boolean(u?.installing) && !going);
   button.textContent = committed ? 'Going back…' : going ? 'Cancel' : rollbackArmed ? `Go back to ${name}? Click again` : `Go back to ${name}`;
-  const sentence = `DCS goes back to stock and DCS Control restarts as ${r?.short || 'the version before'}, with ${r?.fresh ? 'its default settings' : 'the settings you had then'}. Changes made since stay with this version; your presets come back when you update again, unless you make one with the same name meanwhile.`;
+  const sentence = `DCS goes back to stock and DCS Control restarts as ${r?.short || 'the version before'} with ${r?.fresh ? 'its default settings' : 'the settings you had then'}. Settings and presets made since are kept and come back when you update again, unless a preset with the same name exists by then.`;
   text.textContent = rollbackError || (going && u.message) || rollbackDone || (!r ? '' : !r.available ? r.reason : rollbackArmed ? sentence : 'Trouble since the update? The version before it can be put back.');
   text.classList.toggle('error', Boolean(rollbackError));
 }

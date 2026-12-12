@@ -114,7 +114,7 @@ window.runWebSmoke = async function() {
         await replaced('previous'); const back = ui.updates.rollback;
         check('Go back names the version this installation replaced',back.available && !button.disabled && back.version !== ui.state.version && Boolean(back.short) && button.textContent === `Go back to ${back.short}` && text.textContent.includes('put back'));
         button.click();
-        check('Go back asks once, in place, and says in a sentence what happens to DCS and to the settings',button.textContent === `Go back to ${back.short}? Click again` && text.textContent.includes('DCS goes back to stock') && text.textContent.includes('Changes made since stay with this version'));
+        check('Go back asks once, in place, and says in a sentence what happens to DCS and to the settings',button.textContent === `Go back to ${back.short}? Click again` && text.textContent.includes('DCS goes back to stock') && text.textContent.includes('Settings and presets made since are kept and come back when you update again'));
         document.body.click();
         check('A click anywhere else takes the question back',button.textContent === `Go back to ${back.short}` && !text.textContent.includes('kept'));
         await ui.request('dcsStatus',{simulate:true}); button.click(); button.click();
@@ -336,7 +336,7 @@ window.runWebSmoke = async function() {
       check('Read from the headset: the refresh rate help says which value is used',$('help-headsetRefreshHz').textContent === (hz ? `Read from the headset: ${hz} Hz.` : 'Not read yet: this value is used until the headset software reports one.'));
       edit('refreshFromHeadset',false); check('Set by hand: the refresh rate help is the plain description',$('help-headsetRefreshHz').textContent === ui.fields.find(f => f.path === 'headsetRefreshHz').description); edit('refreshFromHeadset',refreshOn); }
     edit('fpsLimit','Custom'); edit('renderedFpsCap',30); edit('frameGen','Nvidia');
-    check('With frames only when needed, a low cap says it keeps frames always generated',$('cadenceWarnings').textContent.includes('only when needed') && $('cadenceWarnings').children.length === 1);
+    check('With frames only when needed, a low cap says it keeps frames always generated',$('cadenceWarnings').textContent.startsWith('Only when needed needs a frame limit equal to the refresh rate') && $('cadenceWarnings').textContent.includes('frames are always generated. Set Frame limit to Match refresh.') && $('cadenceWarnings').children.length === 1);
     edit('frameGenAdaptiveCadence',false); check('Low cap exposes output shortfall',$('cadenceWarnings').textContent.includes('below'));
     check('Only the real cadence problem is warned about',$('cadenceWarnings').children.length === 1);
     edit('frameGenAdaptiveCadence',true);
@@ -744,7 +744,7 @@ window.runWebSmoke = async function() {
     // The real focus size is on the page wherever it comes from Pimax Play; a Pimax preset is rendered as measured, under its name.
     { const box = $('pimaxFovea'), pct = (w,h) => Math.round(w*100)+'% × '+Math.round(h*100)+'% of the view', more = ui.fields.find(x => x.path === 'foveaSource').detail;
       check('With Custom the page and the Coverage preview state the focus size, the numbers Pimax Play shows',$('pimaxFocusSize').textContent === 'Focus area: '+pct(focusW,focusH)+', from the numbers Pimax Play shows.' && $('coverageDetail').textContent === 'Pimax Play '+expectedShort+' · focus '+pct(focusW,focusH));
-      check('Focus area source describes Custom percentages and preset sizes',more.includes('In Custom, 30 means 30% of the view.') && !more.includes('100 minus') && more.includes('Presets use a smaller focus area with eye tracking than with fixed focus.'));
+      check('Focus area source describes Set here percentages, under the option\'s own name, and preset sizes',more.includes('In Set here, 30 means 30% of the view.') && !more.includes('Custom') && !more.includes('100 minus') && more.includes('Presets use a smaller focus area with eye tracking than with fixed focus.'));
       check('Pimax native would render the rest of the view with the same Custom values',Math.abs(ui.state.pimax.converted.nativeWidth - (1 - focusW)) < 1e-6 && Math.abs(ui.state.pimax.converted.nativeHeight - (1 - focusH)) < 1e-6 && !ui.state.pimax.converted.preset);
       const saved = JSON.parse(JSON.stringify(ui.state.pimax)), show = () => { ui.invalidate(); ui.showProfile(); };
       Object.assign(ui.state.pimax,{preset:true,presetName:'Balanced',level:1,short:'preset Balanced',presetNote:'Balanced as measured.',mismatch:null,capNote:null,converted:Object.assign({},saved.converted,{width:.3123,height:.3216,focusScale:1.1,peripheralScale:.32,transition:true,clamped:false,asymmetric:false,nativeWidth:.3123,nativeHeight:.3216,preset:'Balanced',fixedWidth:.4573,fixedHeight:.4546})}); const gazeBefore = ui.profile.gaze; ui.profile.gaze = 'EyeTracked'; show();
@@ -892,6 +892,26 @@ window.runWebSmoke = async function() {
         const kept = ui.state.presets.active === 'Undo test' && ui.profile.quadSharpening === .37;
         undo(); await settled(); card('Undo test').querySelector('[data-act=delete]').click(); await act(() => card('Undo test').querySelector('[data-act=delete]').click()); ui.navigate('overview');
         check(route+' Undo changes leaves the active preset as it was and no longer active'+(said.includes('Preset Undo test is unchanged') ? '' : ' ['+said+']'),made && savedIn && said === 'Back to the installed settings. Preset Undo test is unchanged.' && detached && back && kept && !ui.state.presets.items.length && ui.matchesApplied() && $('statusTitle').textContent === 'Ready to fly'); }
+      // An Undo whose save fails (diff review 2026-12-12, F5): leaving the preset is tried again with the next save, and
+      // only for the preset Undo left. A preset that became the active one meanwhile keeps following its edits.
+      { const act = async fn => { fn(); await sleep(40); await waitIdle(); }, card = name => $('presetCards').querySelector(`[data-name="${name}"]`), undo = () => $('dashStatus').querySelector('[data-reset-applied]').click();
+        const mark = text => until(() => $('presetSaved').textContent === text, 250), evening = 'Sera più buia', day = 'Giorno – F-16';
+        const create = async name => { $('presetMenu').open = true; $('presetNew').click(); await act(() => { $('presetInput').value = name; $('presetForm').requestSubmit(); }); $('presetMenu').open = false; };
+        const remove = async name => { card(name).querySelector('[data-act=delete]').click(); await act(() => card(name).querySelector('[data-act=delete]').click()); };
+        await create(evening); edit('quadSharpening',.37); await sleep(900); const savedIn = ui.state.presets.active === evening && await mark('Saved');
+        ui.draftTest.failNext = true; undo(); const failed = await mark('Not saved');
+        const pending = failed && ui.draftTest.detach === evening && ui.state.presets.active === evening && ui.matchesApplied();
+        // The pilot's next step saves again: the preset is left first, then the new one is made from the settings on screen.
+        ui.draftTest.sent = []; await create(day); const retried = ui.draftTest.sent.join(',') === 'saveDraft detach' && ui.draftTest.detach === null && ui.state.presets.active === day;
+        ui.draftTest.sent = []; edit('quadSharpening',.41); await sleep(900); const follows = await mark('Saved') && ui.draftTest.sent.join(',') === 'saveDraft' && ui.state.presets.active === day && ui.draftTest.detach === null;
+        check(route+' an Undo that could not be saved leaves its preset with the next save, and a preset made after it follows its edits',savedIn && pending && retried && follows);
+        // The same with no save in between: a reply made another preset the active one before the next save went out.
+        ui.draftTest.failNext = true; undo(); const failedAgain = await mark('Not saved') && ui.draftTest.detach === day;
+        ui.draftTest.sent = []; ui.state.presets = {...ui.state.presets, active:evening}; edit('quadSharpening',.43); await sleep(900);
+        const kept = await mark('Saved') && ui.draftTest.sent.join(',') === 'saveDraft' && ui.state.presets.active === evening && ui.draftTest.detach === null;
+        ui.draftTest.sent = null; ui.state.presets = {...ui.state.presets, active:day}; undo(); const left = await until(() => ui.state.presets.active === null && $('presetSaved').textContent === 'Saved', 250);
+        await remove(evening); await remove(day); ui.navigate('overview');
+        check(route+' a failed Undo never takes a preset chosen later out of use',failedAgain && kept && left && ui.draftTest.detach === null && !ui.state.presets.items.length && ui.matchesApplied() && $('statusTitle').textContent === 'Ready to fly'); }
       { const appliedOptions = ui.state.appliedOptions, appliedDcs = ui.state.appliedDcs;
         check(route+' the applied DCS install and options.lua are known to the page',Boolean(appliedOptions && appliedDcs));
         edit('options',appliedOptions.toUpperCase().replace(/\\/g,'/')); check(route+' the same options.lua spelled differently is still Ready to fly',ui.matchesApplied());
@@ -1193,6 +1213,13 @@ window.runWebSmoke = async function() {
       // One question for both places: asked in the top bar, Home's button shows it too.
       end.click(); ui.navigate('overview'); const shared = $('dashStatus').querySelector('[data-end-dcs]')?.textContent === 'End DCS? Click again'; ui.navigate('support');
       check('End DCS in the top bar asks once, a click elsewhere takes the question back, and Home shows the same question',asked && takenBack && shared && end.textContent === 'End DCS? Click again');
+      // Diff review 2026-12-12, F6: the confirming click while another command runs sends nothing, so the offer and
+      // the DCS it names stay; the click after the command ends it. Home's button is the one a pilot can reach then
+      // (the top bar hides its own while a command runs; Home draws a fresh one whenever its status is rendered).
+      { ui.navigate('overview'); ui.setBusy(true); ui.renderDashboard(); const home = () => $('dashStatus').querySelector('[data-end-dcs]'); home().click(); await sleep(60);
+        const held = ui.state.dcsStuck === 'NoWindow' && ui.state.dcsStuckIds?.length === 1 && ui.state.dcsRunning && home()?.textContent === 'End DCS? Click again';
+        ui.setBusy(false); ui.navigate('support');
+        check('End DCS confirmed while another command runs keeps the offer and its question',held && shown(end) && end.textContent === 'End DCS? Click again' && bar().startsWith('DCS has no window|') && (await ui.request('dcsStatus',{})).dcsRunning); }
       end.click(); await sleep(60); await waitIdle();
       check('The second click in the top bar ends DCS and the top bar is free again',!ui.state.dcsRunning && end.hidden && !dot.classList.contains('stuck') && !bar().startsWith('DCS ') && !(await ui.request('dcsStatus',{})).dcsRunning);
       await poll({simulate:true, stuck:'NoWindow'}); const again = bar().startsWith('DCS has no window|') && shown(end);
@@ -1250,7 +1277,7 @@ window.runWebSmoke = async function() {
       check('A typed 57 cm marks Medium',$('headPresets').querySelector('[data-head="57"]').getAttribute('aria-pressed') === 'true' && $('headPresets').querySelector('[data-head="60"]').getAttribute('aria-pressed') === 'false');
       const late = f('binauralLateHeadTracking');
       check('Follow the head is greyed out with a reason when this build has no pupil shift layer, usable when it has',ui.profile.desktop ? late.input.disabled && why('binauralLateHeadTracking').startsWith('In VR only')
-        : ui.state.headPoseLayer ? !late.input.disabled : late.input.disabled && why('binauralLateHeadTracking').includes('pupil shift layer'));
+        : ui.state.headPoseLayer ? !late.input.disabled : late.input.disabled && why('binauralLateHeadTracking').startsWith('Not available in this version of DCS Control.'));
       if (!wasDesktop) { $('routeSwitch').querySelector('[data-route="Desktop"]').click(); await waitIdle(); }
       check('Optimizations only keeps the Audio page (3D audio works on a monitor) and greys Follow the head with its reason',!$('nav-audio').hidden && Boolean(ui.profile.desktop) && late.input.disabled && why('binauralLateHeadTracking').startsWith('In VR only'));
       if (!wasDesktop) { $('routeSwitch').querySelector(`[data-route="${route}"]`).click(); await waitIdle(); ui.navigate('audio'); }
