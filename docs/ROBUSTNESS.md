@@ -68,9 +68,11 @@ since wave 2 no lever uses the analysed-stamp fast path.
     permission.
 - **Resolver** (`resolver.h`): each dependency ends `Verified`, `Missing`, `Ambiguous` (more than one candidate:
   refused, never "the first one"), `Changed` (bytes, extent, call target or extracted values disagree) or `Forbidden`.
-  A lever is Ready only when every non-soft dependency is Verified. A refusal is one log line:
-  `resolve: <Lever> off: <dep> <state>: <why> (<module> 0x<stamp>)`. **The PE stamp decides nothing**; it is a cache key
-  part and a log label.
+  A lever is Ready only when every non-soft dependency is Verified. A refusal is one log line that names every
+  refusing dependency, the first one first:
+  `resolve: <Lever> off: <dep> <state>: <why> (<module> 0x<stamp>); <dep> <state>: <why> (<module> 0x<stamp>); +N
+  resting on them`. Dependencies refused only because one they rest on is refused are counted (`+N resting on them`),
+  not listed; the resolve report lists them. **The PE stamp decides nothing**; it is a cache key part and a log label.
 - **Grants and the write ledger** (`ledger.h`): a `Grant` names a Verified dependency's extent (or a runtime object
   reached through one, `Derive`). Only the resolver can make one, so a raw RVA cannot reach a write (compile time).
   Every write through `HookSlot` / `WriteBytes` is checked against its grant; with the ledger on (tests, debug runs)
@@ -208,8 +210,9 @@ outside resolver dependencies. What remains is not build detection:
   safety), after finding its sites by content.
 - `audio_hooks.h`'s analysed-build fast path is verified the same way as any other build (section 4).
 - `shadow_rec.h` `CheckSortSites` is used only by a test fixture; production uses `ResolveSortIn`.
-- Offline research tools (`tools/hooks_curated.py`, `hooks_manifest.json`) still list old constants; nothing in the
-  payload reads them.
+- Legacy offline tools (`tools/hooks_curated.py`, `hooks_manifest.json`, `extract_manifest.py`,
+  `dcs_patch_check.py`) still list 2.9.32 constants; nothing in the payload reads them, and `dcs_patch_check.py`'s
+  "unchanged" is not the payload's verdict (it says so when run). Use the resolve report below.
 
 Rule, unchanged: a measurement that logged "refused" or never started is no evidence. A NO-GO cannot rest on it
 ("NO-GO needs evidence").
@@ -217,8 +220,21 @@ Rule, unchanged: a measurement that logged "refused" or never started is no evid
 ## After every DCS update
 
 1. Check `dcs.log`'s version against the install's `bin` dates before trusting a live result.
-2. Run the engine module's suite against the real install (`DCS_ROOT` set, not `none`): the resolver tests then show
-   which dependencies moved.
-3. Read the module's `resolve:` summary lines in `DcsQvCull.log`: every lever that refused names its dependency.
-4. Update [LEVERS.md](LEVERS.md)'s 2.9.x column from those lines; regenerate the manifest
+2. Run the resolve report: offline, minutes, DCS not started (it reads the DLLs from disk; nothing is injected or
+   written):
+
+       set DCS_BIN=<DCS install>\bin
+       set QV_RESOLVE_REPORT=1          (or a file path: the report is also written there)
+       artifacts\native\dcsqvcull\test\test_main.exe
+
+   It prints DCS.exe's version, per DLL the dependencies verified / moved / refused, and per lever `OK` or `REFUSED`
+   with **every** refusing dependency and its reason. Exit code 0: every lever OK; 1: a lever refused; 2: no DCS
+   install or a DLL not readable. It covers the manifest's levers only: a lever's own install-time checks, the audio
+   sites (`tools/gen_audio_sigs.py --report`), dcs-cpu-opt and the shader-side layouts (cockpit per-view constants)
+   are outside it.
+3. Run the engine module's resolver suites against the real install (`QV_RESOLVE_ONLY=1 test_main.exe`, `DCS_ROOT`
+   set, not `none`): the mutation tests then show which oracles moved.
+4. After a flight, read the module's `resolve:` lines in `DcsQvCull.log`: every lever that refused names all of its
+   refusing dependencies in one line.
+5. Update [LEVERS.md](LEVERS.md)'s 2.9.x column from the report; regenerate the manifest
    (`tools/gen_resolve_manifest.py`, its zone guard included) against the new build.
