@@ -8,11 +8,41 @@
 # them and they cannot be published by mistake. It cannot be combined with -Sign.
 # -AllowDirty: with -Sign, build although the working tree has uncommitted changes or untracked files (see below).
 # -NoRestore: kept for old command lines; it does nothing (the ReadyToRun publish needs its own restore, see below).
-param([switch]$NoRestore, [switch]$Sign, [switch]$LocalOnly, [switch]$AllowDirty)
+# -Priority BelowNormal: the script lowers itself (compilers and tests inherit it), so no wrapper is needed to share the
+# PC; the timing tests still measure at Normal (Enter-TimingPriority, scripts/quiet-lock.ps1).
+# The result, on every path: the exit code (0 passed, 1 failed; run it with pwsh -File), the last line
+# "RELEASE BUILD: PASS" or "RELEASE BUILD: FAIL (<step>)", and artifacts/release/build-status.json
+# { result: RUNNING | PASS | FAIL, step, message, version, commit, signed, pid, started, ended }, written at the start
+# (so an earlier build's result is never read as this one's) and at the end. A wrapper that loses the exit code reads
+# the file.
+param([switch]$NoRestore, [switch]$Sign, [switch]$LocalOnly, [ValidateSet('', 'Normal', 'BelowNormal')][string]$Priority = '', [switch]$AllowDirty)
 $ErrorActionPreference = 'Stop'
+$workspaceRoot = Split-Path -Parent $PSScriptRoot
+$buildStatusFile = Join-Path $workspaceRoot 'artifacts/release/build-status.json'
+$buildStarted = Get-Date; $buildStep = 'first checks'
+function Write-BuildStatus([string]$Result, [string]$Message) {
+    try {
+        New-Item -ItemType Directory -Path (Split-Path -Parent $buildStatusFile) -Force | Out-Null
+        [ordered]@{ result = $Result; step = $script:buildStep; message = $Message; version = $script:version; commit = $script:sourceCommit
+            signed = [bool]$Sign; localOnly = [bool]$LocalOnly; pid = $PID; started = $script:buildStarted.ToString('o')
+            ended = $(if ($Result -eq 'RUNNING') { $null } else { (Get-Date).ToString('o') }) } |
+            ConvertTo-Json | Set-Content -LiteralPath $buildStatusFile -Encoding utf8
+    } catch { Write-Warning "The build status file could not be written ($buildStatusFile): $($_.Exception.Message)" }
+}
+# Every failure ends here: the native builds still running are stopped, the status file and the last line say what
+# failed, and the exit code is 1 whatever started the script.
+trap {
+    if ($nativeBuilds) { $nativeBuilds.Job | Where-Object State -eq 'Running' | Stop-Job -ErrorAction SilentlyContinue }
+    Write-BuildStatus 'FAIL' "$_"
+    Write-Host ($_ | Out-String).TrimEnd() -ForegroundColor Red
+    if ($_.ScriptStackTrace) { Write-Host $_.ScriptStackTrace -ForegroundColor Red }
+    Write-Host "RELEASE BUILD: FAIL ($buildStep)"
+    exit 1
+}
+Write-BuildStatus 'RUNNING' ''
+if ($Priority) { (Get-Process -Id $PID).PriorityClass = $Priority }
 if ($LocalOnly -and $Sign) { throw '-LocalOnly and -Sign cannot be used together: a local-only package is never signed or published.' }
 if ($NoRestore) { Write-Warning '-NoRestore does nothing: the ReadyToRun publish restores its own packs (from .cache/nuget).' }
-$workspaceRoot = Split-Path -Parent $PSScriptRoot
 # A release to publish is built from a clean tree, at the commit that is then tagged: the committed sources are the
 # sources of the binaries, and the sources ZIP can be made from them. With -Sign, uncommitted changes or untracked
 # files stop the build here, before anything is checked, built or deleted; -AllowDirty builds anyway. The commit goes
@@ -42,6 +72,16 @@ if ($hrtfMissing) {
     if (-not $LocalOnly) { throw "$hrtfWhy`: a release needs the generic HRTF set and its licence. -LocalOnly builds without 3D audio's set." }
     Write-Warning "$hrtfWhy`: this local package has no generic HRTF set; 3D audio is greyed out in it."
 }
+# The cheap checks, all of them, before anything long runs or the previous package is deleted
+# (scripts/release-preflight.ps1, stage Build, a few seconds): the version in every file that carries it (Cargo.toml and
+# Cargo.lock included), the prebuilt components' stamps, the pinned archives, every file the package copies, and for a
+# release to publish (-Sign) also the signing key, the pilot-busy flag, the docs of this version and DCS not running.
+# Each of these used to stop the build where it was first needed, up to 20 minutes in. A build without -Sign gets the
+# release-only ones as warnings. No network: GitHub and the tag are checked by the preflight run by hand.
+$buildStep = 'preflight'
+& (Join-Path $PSScriptRoot 'release-preflight.ps1') -Stage Build -Offline -Developer:(-not $Sign) -LocalOnly:$LocalOnly -AllowDirty:$AllowDirty
+if ($LASTEXITCODE -ne 0) { throw 'The release preflight found problems (the FAIL lines above): nothing was built or deleted. Fix them and build again.' }
+$buildStep = 'publish (launcher, app and CLI)'
 $env:DOTNET_CLI_TELEMETRY_OPTOUT='1'
 $env:DOTNET_SKIP_FIRST_TIME_EXPERIENCE='1'
 $env:DOTNET_GENERATE_ASPNET_CERTIFICATE='false'
@@ -69,16 +109,33 @@ function Start-NativeBuild([string]$Name, [string]$Script) {
     } finally { $env:DCSC_FORCE_TESTS = $previous }
     [pscustomobject]@{ Name = $Name; Job = $job; Log = $log }
 }
+# Waits for the builds and prints each one's log when it ends. The first one that fails stops the wait: the others are
+# stopped and the release fails at once (a build that failed in its first second used to surface only after the other
+# had run all its tests). While they run, a line every 30 s says which are still going and the last line of each log.
 function Wait-NativeBuilds([object[]]$Builds) {
-    $null = $Builds.Job | Wait-Job
-    $failed = @()
-    foreach ($build in $Builds) {
-        Write-Host "----- $($build.Name) ($($build.Log)) -----"
-        if (Test-Path -LiteralPath $build.Log) { Get-Content -LiteralPath $build.Log | ForEach-Object { Write-Host $_ } }
-        if ($build.Job.State -ne 'Completed') { $failed += $build.Name }
-        Remove-Job -Job $build.Job -Force
+    $script:buildStep = "native builds: $($Builds.Name -join ', ')"
+    $pending = [Collections.Generic.List[object]]::new(); foreach ($build in $Builds) { $pending.Add($build) }
+    $failed = $null; $waited = [Diagnostics.Stopwatch]::StartNew()
+    while ($pending.Count -and -not $failed) {
+        if (-not (Wait-Job -Job @($pending.Job) -Any -Timeout 30)) {
+            foreach ($build in $pending) {
+                $last = try { @(Get-Content -LiteralPath $build.Log -Tail 5 -ErrorAction Stop | Where-Object { "$_".Trim() })[-1] } catch { $null }
+                Write-Host ("[{0:hh\:mm\:ss}] {1} running: {2}" -f $waited.Elapsed, $build.Name, $(if ($last) { "$last".Trim() } else { '(no output yet)' }))
+            }
+            continue
+        }
+        foreach ($build in @($pending | Where-Object { $_.Job.State -notin 'Running', 'NotStarted' })) {
+            [void]$pending.Remove($build)
+            Write-Host "----- $($build.Name) ($($build.Log)) -----"
+            if (Test-Path -LiteralPath $build.Log) { Get-Content -LiteralPath $build.Log | ForEach-Object { Write-Host $_ } }
+            if ($build.Job.State -ne 'Completed' -and -not $failed) { $failed = $build.Name }
+            Remove-Job -Job $build.Job -Force
+        }
     }
-    if ($failed.Count) { throw "Native build failed: $($failed -join ', ') (full output in artifacts/native/<name>-release.log)." }
+    if ($failed) {
+        $stopped = @(foreach ($build in $pending) { Stop-Job -Job $build.Job -ErrorAction SilentlyContinue; Remove-Job -Job $build.Job -Force -ErrorAction SilentlyContinue; $build.Name })
+        throw "Native build failed: $failed (full output in artifacts/native/$failed-release.log)$(if ($stopped.Count) { "; stopped without waiting: $($stopped -join ', ')" })."
+    }
 }
 # A file's SHA-256 next to it as <file>.sha256 (lower case, one line): the components' own hashes, the ZIP's and the setup's.
 function Write-Sha256Sidecar([string]$Path) {
@@ -124,8 +181,7 @@ New-Item -ItemType Directory -Path $payloadRoot -Force | Out-Null
 # (REVIEW_R2 #7: the p50 limit failed with DcsQvCull's tests running alongside).
 if ($env:DCSC_SKIP_TIMING_TESTS -eq '1') { throw 'DCSC_SKIP_TIMING_TESTS=1 is set: a release runs every test. Remove it and build again.' }
 $nativeBuilds = @((Start-NativeBuild 'dcsqvcull' 'build-dcsqvcull.ps1'), (Start-NativeBuild 'dcs-cpu-opt' 'build-dcs-cpu-opt.ps1'))
-# A release that stops before collecting them stops them too.
-trap { if ($nativeBuilds) { $nativeBuilds.Job | Where-Object State -eq 'Running' | Stop-Job -ErrorAction SilentlyContinue }; break }
+# A release that stops before collecting them stops them too (the trap at the top of the script).
 # The launcher at the top of the release folder (starts files\DcsControl.exe); the interface render below uses it too.
 $launcher = & (Join-Path $PSScriptRoot 'build-launcher.ps1') | Select-Object -Last 1
 Copy-Item -LiteralPath $launcher -Destination (Join-Path $releaseRoot 'DcsControl.exe') -Force
@@ -182,6 +238,7 @@ $nativeBuilds = @(Start-NativeBuild 'pupil-shift' 'build-pupil-shift.ps1')
 Wait-NativeBuilds $nativeBuilds
 $nativeBuilds = @(Start-NativeBuild 'binaural' 'build-binaural.ps1')
 Wait-NativeBuilds $nativeBuilds
+$buildStep = 'timing tests verified'
 # Timing tests (ctest label alone) left out because the pilot used the PC: the build printed "TIMING TESTS NOT
 # VERIFIED" (Write-TimingTestsSkipped, scripts/quiet-lock.ps1) and recorded no test pass. A release to publish (-Sign)
 # stops; any other build warns, here and again at its end.
@@ -203,6 +260,7 @@ if ($a12Unverified) {
     if ($Sign) { throw $a12Why }
     Write-Warning "A12 NOT VERIFIED. $a12Why"
 }
+$buildStep = 'package (components, licences, interface render, installer check)'
 New-Item -ItemType Directory -Path (Join-Path $payloadRoot 'components/dcsqvcull') -Force | Out-Null
 foreach ($source in @('artifacts/native/dcsqvcull/DcsQvCull.dll','artifacts/native/dcsqvcull/DcsQvCullPayload.dll','native/dcsqvcull/lua/DcsQvCull.lua')) {
     $target = Join-Path $payloadRoot ('components/dcsqvcull/' + (Split-Path -Leaf $source))
@@ -413,6 +471,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Release integrity check failed.' }
 # lists). OFXR, Quad Views, pupil shift and CheekyOpenXRLayer.dll are installed only under DCS Control's own profile
 # folder, where nothing consults this list: recording them added lines on every branch for no effect (and on every
 # build, while their builds were not yet reproducible). Their earlier lines stay in the file (harmless).
+$buildStep = 'KnownComponents.txt'
 $recordedComponents = @('cheeky/', 'cheeky-focus/', 'dcsqvcull/')
 $knownList = Join-Path $workspaceRoot 'src/DcsVr.Core/KnownComponents.txt'
 $knownText = [IO.File]::ReadAllText($knownList)
@@ -438,6 +497,7 @@ if ($added) {
     }
     Write-Warning "$(@($added).Count) new component hash(es) added to src/DcsVr.Core/KnownComponents.txt: commit them before the signed build (build-release.ps1 -Sign refuses until they are committed)."
 }
+$buildStep = 'ZIP, setup and signatures'
 $releaseZip = $releaseRoot + '.zip'
 if (Test-Path -LiteralPath $releaseZip) { Remove-Item -LiteralPath $releaseZip }
 [IO.Compression.ZipFile]::CreateFromDirectory($releaseRoot, $releaseZip, [IO.Compression.CompressionLevel]::Optimal, $true)
@@ -466,3 +526,7 @@ if ($a12Unverified) { Write-Warning "A12 NOT VERIFIED (see above): BinauralCore'
 if ($timingUnverified.Count) { Write-Warning "TIMING TESTS NOT VERIFIED (see above): $($timingUnverified -join ', ')." }
 Write-Output $setup
 Write-Output $releaseZip
+$buildStep = 'done'
+Write-BuildStatus 'PASS' "$(if ($Sign) { 'signed release' } elseif ($LocalOnly) { 'local-only package, not signed' } else { 'developer build, not signed' })"
+Write-Host 'RELEASE BUILD: PASS'
+exit 0
