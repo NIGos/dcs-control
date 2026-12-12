@@ -145,9 +145,8 @@ When a document falls behind the app, list it here with what to change. Open on 
 
 - **RELEASE_NOTES, free cadence**: the claim stays out. OFXR 0219 flew locked at 3X; the fix (0222,
   `fix/ofxr-0219-lock`, merged into r12 2026-12-11) is not flown yet ([Q6](MEASUREMENTS.md#q6)).
-- **Release blocker still open**: the G-buffer recorder exactness on 2.9.33 ([Q14](MEASUREMENTS.md#q14): part 1 FAIL by rule on
-  cand-r12d, 5 of 612M texels in 2 compares; part 1b with the dump flies 2026-12-12). Q2, Q3, Q4 and Q5 passed on cand-r12d.
-  The release matrix (Q16) is the pilot's call.
+- **Release**: Q2, Q3, Q4 and Q5 passed on cand-r12d; Q14 (G-buffer recorder exactness on 2.9.33) is NOT RESOLVED and the
+  pilot chose to release as is (2026-12-12), Q14 stays queued. The release matrix (Q16) is the pilot's call.
 
 Checked and still accurate: PUPIL_SHIFT.md's "(experimental)" title (the app still tags Pupil shift EXPERIMENTAL);
 VALIDATION.md, APPROACHES.md, history/PLAN_DCS_VR.md and tools/rig/RIG.md carry their historical-record notes.
