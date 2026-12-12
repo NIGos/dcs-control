@@ -322,6 +322,11 @@ window.runWebSmoke = async function() {
         ui.profile.bidirectionalFlow = true; ui.invalidate(); const on = hidden(); ui.profile.bidirectionalFlow = false; ui.profile.developerOptions = true; ui.invalidate(); const dev = hidden();
         delete ui.profile.developerOptions; ui.profile.bidirectionalFlow = was; ui.invalidate();
         check('Bidirectional flow is shown with Developer options or while it is on (options review 2026-12-02)',off && !on && !dev); }
+      { const was = ui.profile.engineShadowCache, wasDev = ui.profile.developerOptions, hidden = () => $('setting-engineShadowCache').hidden;
+        ui.profile.engineShadowCache = false; delete ui.profile.developerOptions; ui.invalidate(); const off = hidden();
+        ui.profile.engineShadowCache = true; ui.invalidate(); const on = hidden(); ui.profile.engineShadowCache = false; ui.profile.developerOptions = true; ui.invalidate(); const dev = hidden();
+        if (wasDev === undefined) delete ui.profile.developerOptions; else ui.profile.developerOptions = wasDev; ui.profile.engineShadowCache = was; ui.invalidate();
+        check('Cache distant shadows is shown with Developer options or while it is on (0.7.6: no saving in flight)',off && !on && !dev); }
       edit('frameGen','FidelityFx'); check('With FidelityFX the NVIDIA-only optical flow settings are gone',!flowShown().some(Boolean)); edit('frameGen','Off');
       { const was = ui.profile.flowPreset, slow = () => !$('seg-flowPreset').querySelector('[data-value="Slow"]').hidden; ui.profile.flowPreset = 'Medium'; delete ui.profile.developerOptions; ui.invalidate(); const off = slow();
         ui.profile.flowPreset = 'Slow'; ui.invalidate(); const chosen = slow(); ui.profile.flowPreset = 'Medium'; ui.profile.developerOptions = true; ui.invalidate(); const dev = slow();
@@ -446,7 +451,7 @@ window.runWebSmoke = async function() {
           && $('neuralAdvanced').querySelector(':scope > summary > .fold-value').textContent === nv && engineFold.textContent === `${onParts} of ${ui.ENGINE_PARTS.length + 1} on`); }
       { const value = p => $('setting-'+p).closest('details').querySelector(':scope > summary > .fold-value').textContent, gpu = ['engineFastShaderPaths','engineBillboardSpread','engineBillboardPack','engineAsubGpuGrid','engineShadowCache','engineWaterSkip','engineIdleEffectSkip'].filter(k => ui.profile[k]).length;
         const tracked = ui.profile.quadViews === 'QuadViewsFoveated' && !ui.profile.quadViewsLayerDirectory && ui.profile.gaze === 'EyeTracked', gaze = ['quadSaccadeLead','quadSaccadeTail','quadGazeStabilize','quadLostGazeEase'].filter(k => ui.profile[k]).length;
-        check('The GPU savings fold counts its switches; the eye-tracking fold counts its own, or says it needs eye tracking',value('engineWaterSkip') === `${gpu} of 7 on` && $('setting-engineFastShaderPaths').closest('details') === $('setting-engineWaterSkip').closest('details') && value('quadSaccadeLead') === (tracked ? `${gaze} of 4 on` : 'Eye tracked only')); }
+        check('The GPU savings fold counts its switches; the eye-tracking fold counts its own, or says it needs eye tracking',value('engineWaterSkip') === `${gpu} of ${ui.profile.developerOptions || ui.profile.engineShadowCache ? 7 : 6} on` && $('setting-engineFastShaderPaths').closest('details') === $('setting-engineWaterSkip').closest('details') && value('quadSaccadeLead') === (tracked ? `${gaze} of 4 on` : 'Eye tracked only')); }
       { const keys = ['engineCpuOptInflate','engineCpuOptTerrain','engineCpuOptGroundRoutes','engineCpuOptLowPowerPacer','engineCpuOptSoundCull'];
         const fold = $('setting-engineCpuOptInflate').closest('details'), value = fold.querySelector('.fold-value');
         const before = {engine:ui.profile.engineOptimizations, audio:ui.profile.binauralAudio, inflate:ui.profile.engineCpuOptInflate, cull:ui.profile.engineCpuOptSoundCull};

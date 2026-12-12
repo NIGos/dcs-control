@@ -42,6 +42,10 @@ const ENGINE_PARTS = ['engineShaderTimeCache','enginePartitionBoost','engineCost
 // default), then Faster terrain and shader paths, Faster distant trees, Packed distant trees, Faster object culling and
 // Skip unused effects (on by default).
 const GPU_SAVINGS = ['engineShadowCache','engineWaterSkip','engineFastShaderPaths','engineBillboardSpread','engineBillboardPack','engineAsubGpuGrid','engineIdleEffectSkip'];
+// Cache distant shadows saves nothing in flight and costs 0.03 to 0.08 ms (MEASUREMENTS cascade-cache-exact): shown only
+// with Developer options, or while a profile still has it on so it can be turned off (options review, 0.7.6).
+const shadowCacheShown = p => !!(p.developerOptions || p.engineShadowCache);
+const gpuSavingsShown = p => GPU_SAVINGS.filter(k => k !== 'engineShadowCache' || shadowCacheShown(p));
 // </uses-rules>
 let state, profile, dcs = '', options = '', page = 'overview', busy = false, plan = null;
 let sequence = 0, toastTimer, searchResults = [], lastProvider = 'QuadViewsFoveated', lastFrameGen = 'Nvidia', savedDraftJson = null, draftTimer, flight = null;
@@ -1056,8 +1060,8 @@ function buildFields() {
   // AsubGpuGrid=1, live). Packed distant trees rides on Faster distant trees (VrProfile.UsesBillboardPack).
   // The two that change the image (off by default) come first: they are the ones a pilot decides on. The exact ones follow,
   // each saying so in its visible line.
-  const gpuFold = toggleList(disclosure(c,'GPU savings','Less GPU time per frame. Cache distant shadows saves only while the view is still. The first two change the image slightly and are off by default.',p => `${GPU_SAVINGS.filter(k => p[k]).length} of ${GPU_SAVINGS.length} on`));
-  field(gpuFold,'engineShadowCache','Cache distant shadows',['Reuses distant shadows while the view is still, for example paused or in the F11 camera. In flight it saves nothing and costs a little GPU time.', 'Tree shadows from roughly 70 m to 1.5 km may move less smoothly.'],'toggle',null,engine);
+  const gpuFold = toggleList(disclosure(c,'GPU savings','Less GPU time per frame. Skip hidden water changes the image slightly and is off by default.',p => `${GPU_SAVINGS.filter(k => p[k]).length} of ${gpuSavingsShown(p).length} on`));
+  field(gpuFold,'engineShadowCache','Cache distant shadows',['Reuses distant shadows while the view is still, for example paused or in the F11 camera. In flight it saves nothing and costs a little GPU time.', 'Tree shadows from roughly 70 m to 1.5 km may move less smoothly.'],'toggle',null,engine,'',p => !shadowCacheShown(p));
   // 0.7: [Water] SkipHiddenWater=3 (no-submit, not exact for a few frames; off by default) and [D3D] EarlyShaders=3
   // (SSAO water skip + hot-air idle skip, both the stock picture; small, so one switch; on by default since the small
   // exact levers round). Live like the other engine parts.

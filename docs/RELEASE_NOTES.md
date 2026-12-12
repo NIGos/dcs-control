@@ -32,7 +32,7 @@
 - With Quad Views off and one of DCS Control's layers running, DCS's own quad views option is turned off too, so DCS doesn't pick up Pimax's quad views. Back to stock DCS restores it.
 - Faster terrain lookups is renamed Alternative terrain lookup and is off by default: it was slower than DCS's own lookup in testing.
 - Skip hidden water is no longer experimental.
-- Optical flow quality Slow, Bidirectional flow and Low-power frame pacing (AMD) are now under Developer options, since they showed no benefit. Profiles that use them keep them and still show them.
+- Cache distant shadows, Optical flow quality Slow, Bidirectional flow and Low-power frame pacing (AMD) are now under Developer options, since they showed no benefit. Profiles that use them keep them and still show them.
 - Measurement-only engine diagnostics are off by default.
 
 ## Fixed
