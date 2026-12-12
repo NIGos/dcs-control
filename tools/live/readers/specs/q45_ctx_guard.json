@@ -1,0 +1,42 @@
+{
+ "name": "q45_ctx_guard",
+ "item": "Q45 context table guard (research/ctx-table-guard, merged into r12/integ 2026-12-12): ChainFast / ShaderFast fully on with [D3D] SplitFilter 0",
+ "written": "2026-12-12 evening, before any flight of the guard",
+ "description": "One rig start with [D3D] SplitFilter=0 and ChainFast / ShaderFast at the module defaults (7 / 3), heavy_germany_f4.miz, FG off. PASS: the guard is on for DCS's context, chain fast and shader fast report status on (never partial), chain fast substituted calcoffsets, no fault or session latch. Strings from native/dcsqvcull/src/split_filter.h (guard), chain_fast.h / shader_fast.h (FullStatus, LogCounters) and part_status.h. The re-arm counters are REPORT only: chain fast logs them on a state change, not per second, so a per-second rate cannot be read from this log.",
+ "logs": {
+  "module": {"paths": ["DcsQvCull.log", "live-logs/DcsQvCull.log"], "pick": "first"},
+  "dcs": {"paths": ["dcs.log", "live-logs/dcs.log"], "pick": "first"}
+ },
+ "preconditions": [
+  {"id": "flying", "log": "dcs", "kind": "present", "regex": "DcsQvCull \\(Main\\): rig autostart: flying",
+   "why": "the start reached FLY (the rig's proof); a start that never flew is NO DATA, not FAIL"}
+ ],
+ "assertions": [
+  {"id": "guard_on", "log": "module", "kind": "present",
+   "regex": "context table guard: on, DCS's context ",
+   "why": "the guard hooked DCS's context table with the split filter off"},
+  {"id": "guard_not_refused", "log": "module", "kind": "absent",
+   "regex": "context table guard: .*(?:left out|faulted)",
+   "why": "no guard refusal"},
+  {"id": "chain_fast_on", "log": "module", "kind": "present", "regex": "chain fast status: on\\b",
+   "why": "chain fast reached status on"},
+  {"id": "shader_fast_on", "log": "module", "kind": "present", "regex": "shader fast status: on\\b",
+   "why": "shader fast reached status on"},
+  {"id": "no_partial", "log": "module", "kind": "absent", "regex": "(?:chain|shader) fast status: (?:partial|off|inactive)\\b",
+   "why": "never partial (the state without the guard) or off"},
+  {"id": "calcoffsets_substituted", "log": "module", "kind": "value",
+   "regex": "chain fast \\([^)]*\\): .*substitutions calcoffsets (?P<v>\\d+)",
+   "value": {"agg": "max", "ge": 1},
+   "why": "engagement: calcoffsets substitutions counted"},
+  {"id": "no_refusal", "log": "module", "kind": "absent", "flags": "i",
+   "regex": "resolve: .+? off: |scene: .*; view classification, culling and the collection readers off|cockpit ipd overlays \\(cpu\\): .*; the cockpit symbology stays at DCS's camera|for this session",
+   "why": "no lever refusal or session latch in the engine log (readout_rcsmoke.py REFUSAL_RX)"},
+  {"id": "no_fault_module", "log": "module", "kind": "absent", "flags": "i", "regex": "EXCEPTION|access violation",
+   "why": "no exception in the engine log"},
+  {"id": "no_fault_dcs", "log": "dcs", "kind": "absent", "flags": "i", "regex": "EXCEPTION|access violation",
+   "why": "no exception in dcs.log"},
+  {"id": "rearm_counters", "log": "module", "kind": "present", "min": 0,
+   "regex": "CSSetShader hook re-armed \\d+ times|dispatch hook re-armed \\d+ ", "report": true,
+   "why": "REPORT: the re-arm counters as logged"}
+ ]
+}
