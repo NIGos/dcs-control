@@ -397,7 +397,7 @@ public static class DcsProcess
 
     /// <summary>What End DCS tells the pilot when it went well.</summary>
     public static string EndedMessage(DcsEndResult result) => result.OnlyExited || result is { Ended: 0, Denied: 0, Lingering: 0 }
-        ? "DCS had already exited, so there was nothing to end. DCS Control sees it as closed now."
+        ? "DCS had already closed."
         : "DCS ended.";
 
     /// <summary>The CLI command <see cref="ElevatedEndStart"/> runs, and its exit codes.</summary>

@@ -968,7 +968,7 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
                         : restored.LeftInPlace is { } leftInPlace ? "Back to stock DCS: " + leftInPlace + "."
                         : "Back to stock DCS: every file and setting DCS Control changed is back to its original. DCS runs as if the app had never been used.";
                     // A complete result can still say something (an OpenXR layer folder that could not be removed).
-                    _report = restored.Complete ? string.Join("\n", [restored.LeftInPlace is null ? "Every file DCS Control changed is back to its original; owned DCS settings in options.lua were set back, your other edits kept." : "The other files DCS Control changed are back to their originals; owned DCS settings in options.lua were set back, your other edits kept.", .. restored.Conflicts]) : string.Join("\n", restored.Conflicts); break;
+                    _report = restored.Complete ? string.Join("\n", [restored.LeftInPlace is null ? "Every file DCS Control changed is back to its original. In options.lua only DCS Control's settings were put back; your own changes stay." : "The other files DCS Control changed are back to their originals. In options.lua only DCS Control's settings were put back; your own changes stay.", .. restored.Conflicts]) : string.Join("\n", restored.Conflicts); break;
                 case "dlssFocus":
                     // Read-only: why DLSS 5 did or did not reach the focus area in the last session (Cheeky's log).
                     var focusFallback = _dcs ?? _inventory.DcsExecutable;
@@ -1043,7 +1043,7 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
                 case "resumeTobii":
                     // Desktop Tobii services an ended helper left stopped: started again by the CLI, with one Windows prompt.
                     EnsureInteractive();
-                    var tobii = BoostRuntime.TobiiResumeStart(service.StateRoot) ?? throw new InvalidOperationException("DcsVr.Cli was not found next to DCS Control. Restart the \"Tobii Service\" service in Services, or restart Windows.");
+                    var tobii = BoostRuntime.TobiiResumeStart(service.StateRoot) ?? throw new InvalidOperationException("A file of DCS Control is missing, so the eye tracker cannot be restarted from here. Restart the \"Tobii Service\" service in Services, or restart Windows.");
                     _status = await Task.Run(() =>
                     {
                         try { using var process = Process.Start(tobii); process?.WaitForExit(); }
@@ -1102,8 +1102,8 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
                 case "forgetRuntime":
                     var kept = service.ForgetNeuralRuntime(); Invalidate();
                     return Reply(id, new { savedRuntime = SavedRuntimeView(), retainedRuntime = RetainedRuntime(), message = kept
-                        ? "The saved runtime copy is no longer used for new drafts. The applied profile was installed from it, so the file stays until that profile is restored."
-                        : "The saved runtime copy was deleted. Select nvngx_dlssnr.dll again to use DLSS 5." });
+                        ? "The saved copy is no longer used. Its file stays while the applied settings use it."
+                        : "The saved copy was deleted. Select nvngx_dlssnr.dll again to use DLSS 5." });
                 case "endDcs":
                     // The pilot asked, twice, to end a DCS that has no window or does not answer: nothing else can be
                     // launched or put back while it stays.
@@ -1209,11 +1209,11 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
                         _sboysHashes = Directory.EnumerateFiles(folder, "*", SearchOption.AllDirectories).ToDictionary(p => p, Hashing.FileSha256, StringComparer.OrdinalIgnoreCase);
                         return Directory.EnumerateFiles(folder, "custom-headset-gui.exe", SearchOption.AllDirectories).Single();
                     });
-                    _report = "Verified Sboys configuration tool:\n" + _sboys; _status = "Official Sboys package verified. Open its tool → About → Install driver, then configure tracking and refresh checks."; break;
+                    _report = "Verified Sboys configuration tool:\n" + _sboys; _status = "Sboys 1.3.0 is ready. Open the Sboys tool, choose About → Install driver, set up tracking, then press Check this PC."; break;
                 case "openSboys":
-                    EnsureInteractive(); if (_sboys is null || !File.Exists(_sboys)) throw new InvalidOperationException("Prepare the Sboys package first.");
+                    EnsureInteractive(); if (_sboys is null || !File.Exists(_sboys)) throw new InvalidOperationException("Press Download / verify first.");
                     if (_sboysHashes is null || _sboysHashes.Any(f => !File.Exists(f.Key) || Hashing.FileSha256(f.Key) != f.Value))
-                        throw new InvalidDataException("Prepared Sboys files changed. Prepare the official package again before opening it.");
+                        throw new InvalidDataException("The Sboys files changed since they were verified. Press Download / verify again.");
                     using (var process = Process.Start(new ProcessStartInfo(_sboys) { UseShellExecute = true, WorkingDirectory = Path.GetDirectoryName(_sboys)! })) { } break;
                 case "hrtfImport":
                 {

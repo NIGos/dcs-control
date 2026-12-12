@@ -1860,7 +1860,7 @@ Test("End DCS ends only the DCS it warned about: one started since, also under a
         var back = new FakeDcsEntry(4242, session, window: new("DCS", "Digital Combat Simulator", true), started: 100);
         list = [back]; Require(DcsProcess.EndStuck(judged) is null && back.Kills == 0, "the original DCS answering again is left running");
         list = [old]; Require(DcsProcess.EndStuck(judged) is { Ended: 1, Restarted: false } && old.Kills == 1, "the original DCS still stuck is ended");
-        list = []; Require(DcsProcess.EndStuck(judged) is { Exited: 1, OnlyExited: true } r && DcsProcess.EndedMessage(r).Contains("already exited", StringComparison.Ordinal), "the original DCS gone: it had exited");
+        list = []; Require(DcsProcess.EndStuck(judged) is { Exited: 1, OnlyExited: true } r && DcsProcess.EndedMessage(r) == "DCS had already closed.", "the original DCS gone: it had exited");
         // Several DCS: the ones judged are ended; a third one started since means none is.
         var a = new FakeDcsEntry(5000, session, started: 1); var b = new FakeDcsEntry(5001, session, window: new("DCS", "Digital Combat Simulator", false), started: 2);
         list = [a, b];
@@ -1954,7 +1954,7 @@ Test("A DCS that has exited but is still listed (OpenKneeboard holds a handle to
         // End DCS on it (the page offered it just before DCS exited): nothing is killed, and it is said plainly.
         var result = DcsProcess.EndStuck();
         Require(result is { Ended: 0, Denied: 0, Lingering: 0, Exited: 1, OnlyExited: true } && zombie.Kills == 0, "End DCS does not try to end an exited DCS");
-        Require(DcsProcess.EndFailure(result!, DcsProcess.AnyRunningHere()) is null && DcsProcess.EndedMessage(result!).Contains("already exited", StringComparison.Ordinal), "and reports that DCS had already exited");
+        Require(DcsProcess.EndFailure(result!, DcsProcess.AnyRunningHere()) is null && DcsProcess.EndedMessage(result!) == "DCS had already closed.", "and reports that DCS had already exited");
         var output = new StringWriter();
         Require(DcsProcess.EndFromCommand(output) == DcsProcess.EndedCode && output.ToString().Contains("already exited: 1", StringComparison.Ordinal), "the elevated command says the same");
         Require(DcsProcess.EndedMessage(new(1, 0, 0)) == "DCS ended.", "a real end is said as before");
@@ -3303,7 +3303,7 @@ Test("Diagnostics explains DLSS 5 on the focus area from the last session of Che
     Require(Diagnostics.DiagnoseDlssFocus([start, init]).State == "no-dlss");
     // Focus images Cheeky's layout check refuses (mip-mapped, array, rectangle outside the swapchain) name the Quad Views setup.
     var invalid = Diagnostics.DiagnoseDlssFocus([start, init, "22:30:14.011 [T10000] DCS quad focus: reject handle=0x247330A4030 count=1 reason=no-proof matches=0 exact=0 copy=0 size_route=layout-invalid ngx=(0,0 1520x1480) resource=0x248068BB780"]);
-    Require(invalid.Reason == "no-proof/layout-invalid" && invalid.Explanation!.Contains("mip-mapped") && !invalid.Explanation.Contains("diagnostic package"), invalid.Explanation ?? "");
+    Require(invalid.Reason == "no-proof/layout-invalid" && invalid.Explanation == "Another OpenXR layer changed the focus images, so DLSS 5 could not use them. Keep Bundled Quad Views as the only Quad Views layer and turn off layers that change the image.", invalid.Explanation ?? "");
     Require(Diagnostics.DiagnoseDlssFocus(["x DCS quad focus: reject handle=0x1 count=1 reason=snapshot-unavailable layer_module=missing abi_compatible=0"]).Reason == "snapshot-unavailable");
     Require(Diagnostics.DiagnoseDlssFocus(Path.Combine(root, "no-dcs-bin")).State == "no-session");
 });
@@ -3316,23 +3316,23 @@ Test("Diagnostics and Last flight report DLSS 5 stopped by NVIDIA's runtime, wit
     const string stopped = "16:01:44.969 [T9576] DLSS-NR stopped for this session after 30 consecutive failed evaluations view=2182437446128 result=0xBAD00005 deviceRemovedReason=0x00000000; the game's DLSS image is used without DLSS 5";
     var report = Diagnostics.DiagnoseDlssFocus([start, init, accepted, failed, failed, stopped]);
     Require(report.State == "failed" && report.Summary == "DLSS 5 failed: NVIDIA's runtime rejected every frame." && !report.Summary.Contains("Applied"), report.Summary);
-    Require(report.Explanation!.Contains("0xBAD00005") && report.Explanation.Contains("probably not the DLSS-NR runtime") && report.Version is null && report.Evidence[0].Contains("stopped for this session"), report.Explanation);
+    Require(report.Explanation!.Contains("0xBAD00005") && report.Explanation.Contains("The selected file is not the DLSS 5 runtime. On the DLSS page select NVIDIA's nvngx_dlssnr.dll") && report.Version is null && report.Evidence[0].Contains("stopped for this session"), report.Explanation);
     // Another result: still failed, without the wrong-runtime hint.
     var other = Diagnostics.DiagnoseDlssFocus([start, init, accepted, stopped.Replace("0xBAD00005", "0xBAD00002")]);
-    Require(other.State == "failed" && other.Explanation!.Contains("0xBAD00002") && !other.Explanation.Contains("probably not"), other.Explanation ?? "");
+    Require(other.State == "failed" && other.Explanation!.Contains("0xBAD00002") && !other.Explanation.Contains("not the DLSS 5 runtime"), other.Explanation ?? "");
     Require(other.Summary == "DLSS 5 stopped: NVIDIA's runtime kept failing.", other.Summary);
     // A lost device, from the result or from the device-removed reason: the driver, not the runtime file.
     foreach (var lost in new[] { stopped.Replace("30 consecutive", "1 consecutive").Replace("0xBAD00005", "0x887A0005"),
                                  stopped.Replace("30 consecutive", "1 consecutive").Replace("0xBAD00005", "0xBAD00007").Replace("deviceRemovedReason=0x00000000", "deviceRemovedReason=0x887A0006") })
     {
         var gone = Diagnostics.DiagnoseDlssFocus([start, init, accepted, lost]);
-        Require(gone.State == "failed" && gone.Summary == "DLSS 5 stopped: the graphics driver stopped responding." && gone.Explanation!.Contains("0x887A000") && !gone.Explanation.Contains("probably not"), gone.Summary + " | " + gone.Explanation);
+        Require(gone.State == "failed" && gone.Summary == "DLSS 5 stopped: the graphics driver stopped responding." && gone.Explanation!.Contains("0x887A000") && !gone.Explanation.Contains("not the DLSS 5 runtime"), gone.Summary + " | " + gone.Explanation);
     }
     // A stop in an earlier session does not count for the last one.
     Require(Diagnostics.DiagnoseDlssFocus([start, stopped, start, init, accepted]).State == "applied");
     var flight = LastFlight.ParseCheeky([start, init, failed, stopped], []);
-    Require(flight is { State: "failed", Error: { } error } && error.StartsWith("DLSS-NR feature 18 evaluation failed") && error.Contains("probably not the DLSS-NR runtime"), flight.Error ?? "");
-    Require(LastFlight.ParseCheeky(["16:00:00.000 [T1] DLSS-NR feature creation failed error=-1160773628"], []).Error is { } plain && !plain.Contains("probably not"), "Other failures keep their own text");
+    Require(flight is { State: "failed", Error: { } error } && error.StartsWith("DLSS-NR feature 18 evaluation failed") && error.Contains("The selected file is not the DLSS 5 runtime."), flight.Error ?? "");
+    Require(LastFlight.ParseCheeky(["16:00:00.000 [T1] DLSS-NR feature creation failed error=-1160773628"], []).Error is { } plain && !plain.Contains("not the DLSS 5 runtime"), "Other failures keep their own text");
 });
 Test("The DLSS 5 runtime must be DLSS-NR, not another NVIDIA DLSS DLL renamed (GitHub #56)", () =>
 {
@@ -3756,8 +3756,8 @@ Test("The CLI's launch records its DCS launch line in app.log as the app does; t
     Require(Diagnostics.ReportText("{\"binauralHrtf\": \"Giulia\"} Giulia said").EndsWith("{\"binauralHrtf\": \"personal set\"} Giulia said", StringComparison.Ordinal), Diagnostics.ReportText("{\"binauralHrtf\": \"Giulia\"} Giulia said"));
     // The set deleted (audit 2026-12-08 I1): no set of the pilot's own left, yet the profile and the check's message name it.
     var deleted = Path.Combine(root, "cli-launch-record-deleted"); Directory.CreateDirectory(deleted);
-    var missingSet = Diagnostics.ReportText("{\"binauralHrtf\": \"Giulia\", \"issues\": [\"Your HRTF set \\\"Giulia\\\" is missing\"]}", deleted);
-    Require(!Diagnostics.HasPersonalSets(deleted, null) && !missingSet.Contains("Giulia") && missingSet.Contains("Your HRTF set \\\"personal set\\\" is missing"), missingSet);
+    var missingSet = Diagnostics.ReportText("{\"binauralHrtf\": \"Giulia\", \"issues\": [\"Your HRTF profile \\\"Giulia\\\" is missing\"]}", deleted);
+    Require(!Diagnostics.HasPersonalSets(deleted, null) && !missingSet.Contains("Giulia") && missingSet.Contains("Your HRTF profile \\\"personal set\\\" is missing"), missingSet);
 });
 Test("Configured vs ran after Launch in 2D: the VR layers were not expected to run, nothing else changes", () =>
 {
@@ -4853,12 +4853,12 @@ Test("The Pupil shift page reads Depth boost from the layer's log: working, prob
     const string dualPath = "10:00:01.000 depth: engine dual camera acknowledged: one world scale, changed at most 20 mm/s\n10:00:01.000 depth: path dual camera (the engine keeps the cockpit at the true eye distance)\n";
     File.WriteAllText(log, settingsLine + waitingPath + Depth("on", "vergence", "far", 1, 1, 0, 90, 0) + "\n");
     Require(PupilShiftStatus.Read(folder, true).Depth is { State: "no-engine", Path: "waiting" } waiting
-        && waiting.Summary == "Depth boost is waiting for the engine (DCS Control's engine module is not running the dual camera), so it stays at ×1.", "waiting for the engine");
+        && waiting.Summary == "Depth boost is waiting for Engine Optimizations' module to start. Until then depth is normal.", "waiting for the engine");
     File.WriteAllText(log, settingsLine + waitingPath + dualPath + Depth("on", "vergence", "far", 1.25, 1.25, 0, 90, 80) + "\n");
     Require(PupilShiftStatus.Read(folder, true).Depth is { State: "working", Path: "dual", EngineEvent: "acknowledged" }, "the dual camera: working");
     File.AppendAllText(log, "10:00:05.000 depth: engine dual camera stopped (pause key, health or option off): x1 at once, the engine draws the cockpit at the boosted eye\n"
         + waitingPath + Depth("on", "vergence", "far", 1, 1.25, 0, 90, 0) + "\n");
-    Require(PupilShiftStatus.Read(folder, true).Depth is { State: "engine-stopped", EngineEvent: "stopped" } stopped && stopped.Summary.Contains("pause key", StringComparison.Ordinal), "stopped by the engine");
+    Require(PupilShiftStatus.Read(folder, true).Depth is { State: "engine-stopped", EngineEvent: "stopped" } stopped && stopped.Summary == "Depth boost is paused, so depth is normal. Its in-flight key, a safety check or the setting turned it off.", "stopped by the engine");
     File.AppendAllText(log, dualPath + Depth("on", "vergence", "far", 1.2, 1.25, 0, 90, 80) + "\n");
     Require(PupilShiftStatus.Read(folder, true).Depth?.State == "working", "acknowledged again: working");
     File.WriteAllText(log, settingsLine + "10:00:00.200 depth: path legacy (Legacy=1: gaze-driven, the cockpit returns to x1 in saccades)\n" + Depth("on", "vergence", "far", 1.25, 1.25, 0, 90, 80) + "\n");
@@ -4919,7 +4919,7 @@ Test("The Pupil shift page reads the layer's log: working, no gaze, switched off
     Require(PupilShiftStatus.Read(folder, true).State == "off");
     // A runtime that already moves the eye with the gaze would get the correction twice.
     File.AppendAllText(log, "10:00:06.000 stats: frames=90 shifted=90 restored=360 gaze x[-1.0..1.0] y[0.0..0.0] deg, max shift 0.20 mm; runtime left eye vs head x[-33.00..-30.00] z[0.00..0.00] mm\n");
-    Require(PupilShiftStatus.Read(folder, false).Warnings.Any(w => w.Contains("twice")));
+    Require(PupilShiftStatus.Read(folder, false).Warnings.Any(w => w == "Your headset software already corrects for pupil movement. Turn Pupil shift off, and please send a diagnostic package."));
 });
 Test("DCS engine optimizations install in Saved Games Scripts with the profile's ini keys, and restore removes them and what they wrote", () =>
 {
@@ -5082,11 +5082,11 @@ Test("DCS engine optimizations install in Saved Games Scripts with the profile's
     foreach (var written in new[] { "DcsQvCull_water.csv", "water_timing_20261122_101500.csv", "early_census_4242.csv", "three_views_timing_20261122_101500.csv", "three_views.log" })
         Make("engine/sg/DCS/Scripts/DcsQvCull/" + written, "written by the module");
     File.AppendAllText(log, "\n21:07:30.000 cockpit ipd: ownship matching off (SceneRenderable vtable not in this NGModel build)");
-    Require(EngineOptimizations.Read(options, dcsLog, dcsRunning: true).Warnings.Any(w => w.Contains("recognise your own aircraft", StringComparison.Ordinal)), "Ownship matching off is reported");
+    Require(EngineOptimizations.Read(options, dcsLog, dcsRunning: true).Warnings.Any(w => w == "Own aircraft at true depth is off: it does not support this DCS version. Depth boost still runs."), "Ownship matching off is reported");
     // A DCS build the timing helpers were not analysed for (a future DCS): one plain line, once, whichever helpers said so.
     Require(!EngineOptimizations.Read(options, dcsLog, dcsRunning: true).Warnings.Any(w => w.Contains("not been checked", StringComparison.Ordinal)), "no unknown-build line before the module says so");
     File.AppendAllText(log, "\n21:07:40.000   frame start: Visualizer.dll is not an analysed build; OpenXR calls not timed\n21:07:41.000   view profile: Visualizer.dll is not an analysed build; pacer wait not read");
-    Require(EngineOptimizations.Read(options, dcsLog, dcsRunning: true).Warnings.Count(w => w.Contains("not been checked against this DCS version", StringComparison.Ordinal)) == 1, "an unknown DCS build is reported once");
+    Require(EngineOptimizations.Read(options, dcsLog, dcsRunning: true).Warnings.Count(w => w == "Some frame timing helpers are off: they do not support this DCS version. Everything else runs.") == 1, "an unknown DCS build is reported once");
     // A later payload that failed to start (a reload): the last loader outcome counts.
     File.AppendAllText(log, "\n21:08:00.000 loader: payload start reported an error (Start returned 0)\n");
     Require(EngineOptimizations.Read(options, dcsLog, dcsRunning: true) is { State: "failed" } startFailed && startFailed.Summary.Contains("payload start reported an error"));
@@ -5248,7 +5248,7 @@ Test("Recorders on emulated command lists: automatic (on with AMD-only graphics)
     Require(!ConfigurationWriters.DcsQvCull(on with { EngineShadowRecorder = false, EngineGBufferRecorder = false }, emulatedListsMatter: true).Contains("RecordersEmulatedLists", StringComparison.Ordinal), "both recorders off: nothing to write");
     Require(!ConfigurationWriters.DcsQvCull(on with { EngineOptimizations = false, DepthBoost = true }, emulatedListsMatter: true).Contains("RecordersEmulatedLists", StringComparison.Ordinal), "Perception only: not written");
     Require(LiveSettings.Find("engineRecordersEmulatedLists") is null && !LiveSettings.IsLiveKey(LiveSettings.EngineFile, "Model.RecordersEmulatedLists", "1", "0"), "read when a recorder installs: waits for the next launch");
-    Require(!ProfileValidation.Validate(on).Any(i => i.Message.Contains("emulated", StringComparison.OrdinalIgnoreCase) || i.Message.Contains("EXPERIMENTAL", StringComparison.Ordinal)), "no warning for it");
+    Require(!ProfileValidation.Validate(on).Any(i => i.Message.Contains("emulated", StringComparison.OrdinalIgnoreCase) || i.Message.Contains("Multi-threading without driver support", StringComparison.Ordinal) || i.Message.Contains("EXPERIMENTAL", StringComparison.Ordinal)), "no warning for it");
 
     GpuAdapter nvidia = new("NVIDIA GeForce RTX 5090", "NVIDIA", "32.0.16.2114"), radeon = new("AMD Radeon RX 7900 XTX", "AMD", "32.0.12011.1036"), apu = new("AMD Radeon(TM) Graphics", "AMD", "31.0"), intel = new("Intel(R) UHD Graphics", "Intel", "31.0");
     Require(!EngineOptimizations.ShowsEmulatedListsOption([nvidia], false) && !EngineOptimizations.ShowsEmulatedListsOption([apu, nvidia], false), "hidden on NVIDIA with command lists (also while on), also next to an AMD integrated GPU");
@@ -5280,19 +5280,19 @@ Test("Recorders on emulated command lists: automatic (on with AMD-only graphics)
     File.SetLastWriteTimeUtc(log, DateTime.UtcNow.AddMinutes(2));
     Require(!EngineOptimizations.Read(options, null, false).NoDriverCommandLists, "status: driver command lists");
     Require(!EngineOptimizations.EmulatedListsMatter(module) && !EngineOptimizations.EmulatedListsMatter((string?)null), "NVIDIA with lists, or no module folder: not written");
-    Require(!EngineOptimizations.Read(options, null, false).Warnings.Any(w => w.Contains("emulates", StringComparison.Ordinal)), "driver command lists: no emulated-lists note");
+    Require(!EngineOptimizations.Read(options, null, false).Warnings.Any(w => w.Contains("run without driver support, with a smaller gain", StringComparison.Ordinal)), "driver command lists: no emulated-lists note");
     // The recorders ran on emulated lists on a PC with an NVIDIA card (DCS on the iGPU here): the page says what gives the full gain.
     File.WriteAllText(log, "loader: starting payload\nenv: GPU Intel(R) UHD Graphics 770 (DCS's device, vendor 0x8086), driver 31.0; DriverCommandLists=0 (recorders on emulated lists)\n"
         + "gbuffer recorder: no driver command lists; RecordersEmulatedLists on (ini key or flag file): recording on the runtime's emulated lists\n");
     File.SetLastWriteTimeUtc(log, DateTime.UtcNow.AddMinutes(3));
     var emulatedStatus = EngineOptimizations.Read(options, null, false);
-    Require(emulatedStatus.NoDriverCommandLists && emulatedStatus.Warnings.Count(w => w.Contains("emulates", StringComparison.Ordinal)) == 1
+    Require(emulatedStatus.NoDriverCommandLists && emulatedStatus.Warnings.Count(w => w.Contains("run without driver support, with a smaller gain", StringComparison.Ordinal)) == 1
         && emulatedStatus.Warnings.Any(w => w.Contains("DCS runs on Intel(R) UHD Graphics 770, not on the NVIDIA card", StringComparison.Ordinal)), "NVIDIA PC on emulated lists: why, and the fix");
     var adapters = GpuInfo.Adapters;
     try
     {
         GpuInfo.Adapters = () => [radeon];
-        Require(!EngineOptimizations.Read(options, null, false).Warnings.Any(w => w.Contains("emulates", StringComparison.Ordinal)), "AMD only on emulated lists: nothing to fix, no note");
+        Require(!EngineOptimizations.Read(options, null, false).Warnings.Any(w => w.Contains("run without driver support, with a smaller gain", StringComparison.Ordinal)), "AMD only on emulated lists: nothing to fix, no note");
         Require(EngineOptimizations.EmulatedListsMatter(module) && EngineOptimizations.EmulatedListsMatter((string?)null) && EngineOptimizations.EmulatedListsAutoOn(), "AMD only: written, whatever the log says, and automatic is on");
         GpuInfo.Adapters = () => []; Require(EngineOptimizations.EmulatedListsMatter(module), "adapters unknown: written (inert with lists)");
     }
@@ -6550,8 +6550,8 @@ Test("Checks say when the engine module's build-specific parts stayed off, also 
     var service = new ControlService(root, Path.Combine(root, "ready-build/state"));
     var frameGen = new VrProfile { FrameGen = FrameGeneration.FidelityFx, EngineOptimizations = false, FrameGenHudSymbology = true };
     var line = Readiness.Check(frameGen, inventory, service).Checks.SingleOrDefault(c => c.Id == "engine-dcs-version");
-    Require(line is { State: CheckState.Warning } && line.Detail.Contains("not been checked against this DCS version") && line.Detail.Contains("Sharp HUD did not find")
-        && !line.Detail.Contains("command lists"), "frame generation, Engine Optimizations off: " + line?.Detail);
+    Require(line is { State: CheckState.Warning } && line.Detail.Contains("Some frame timing helpers are off: they do not support this DCS version.") && line.Detail.Contains("Sharp HUD is off: it does not support this DCS version.")
+        && !line.Detail.Contains("command lists") && !line.Detail.Contains("Multi-threaded G-buffer"), "frame generation, Engine Optimizations off: " + line?.Detail);
     // Nothing to say: a profile without the module, or a log without such lines.
     Require(!Readiness.Check(new VrProfile { FrameGen = FrameGeneration.Off }, inventory, service).Checks.Any(c => c.Id == "engine-dcs-version"), "no module, no line");
     File.WriteAllText(log, "21:07:00.000 loader: starting payload active_1.dll (generation 1)\n");
@@ -6562,13 +6562,13 @@ Test("Checks say when the engine module's build-specific parts stayed off, also 
     // A safety check that latched in flight is not a DCS version problem: Engine page only, not the Checks line.
     File.AppendAllText(log, "21:09:00.000 shadow recorder: verify mismatch latched; off\n21:09:01.000 frame heap: exception 0xc0000005 contained; off\n");
     var latched = EngineOptimizations.Read(options, null, false);
-    Require(latched.VersionWarnings.Count == 1 && latched.Warnings.Any(w => w.StartsWith("Multi-threaded shadow recorder turned itself off: it caught a problem while running and stopped.", StringComparison.Ordinal))
+    Require(latched.VersionWarnings.Count == 1 && latched.Warnings.Any(w => w.StartsWith("Multi-threaded shadows turned itself off: it caught a problem while running and stopped.", StringComparison.Ordinal))
         && latched.Warnings.Any(w => w.StartsWith("Frame memory per thread turned itself off: it caught a problem while running and stopped.", StringComparison.Ordinal)), "latched: " + string.Join(" | ", latched.Warnings));
     Require(Readiness.Check(frameGen, inventory, service).Checks.Single(c => c.Id == "engine-dcs-version") is var dv && !dv.Detail.Contains("shadow recorder") && !dv.Detail.Contains("Frame memory"), "Checks line without the latches");
     // A part whose code bytes do not match the analysed build is one.
     File.AppendAllText(log, "21:09:02.000 model allocator: Visualizer.dll code does not match the analysed build; off\n");
     var build = EngineOptimizations.Read(options, null, false);
-    Require(build.VersionWarnings.Count == 2 && build.VersionWarnings.Any(w => w.StartsWith("Model data allocator turned itself off: it does not recognise this DCS version", StringComparison.Ordinal)), "build mismatch: " + string.Join(" | ", build.VersionWarnings));
+    Require(build.VersionWarnings.Count == 2 && build.VersionWarnings.Any(w => w == "Model data allocator is off: it does not support this DCS version. The other optimizations still run."), "build mismatch: " + string.Join(" | ", build.VersionWarnings));
     // HUD after DLSS: the autoexec.cfg of the selected Saved Games folder (an open beta here), not always Saved Games\DCS.
     var hud = Readiness.Check(new VrProfile { NeuralRendering = true }, inventory, service).Checks.Single(c => c.Id == "hud-after-dlss");
     Require(hud.Detail.Contains(Path.Combine("DCS.openbeta", "Config", "autoexec.cfg")) && !hud.Detail.Contains(@"Saved Games\DCS\Config"), hud.Detail);
@@ -6627,7 +6627,7 @@ Test("An engine part that turned itself off says why, in plain words, when the m
         + "21:43:08.000 asub grid status: off (safety: a fault in its hooks; DCS's own grid from now on)\n"
         + "21:43:09.000 shader fast status: off (safety: kinds 0x1 identified, no variant usable)\n");
     var status = EngineOptimizations.Read(options, null, false);
-    Require(status.Warnings.Contains("Multi-threaded shadow recorder turned itself off: this DCS build isn't recognised. The other optimizations still run.")
+    Require(status.Warnings.Contains("Multi-threaded shadows turned itself off: this DCS build isn't recognised. The other optimizations still run.")
         && status.Warnings.Contains("Faster object culling turned itself off: it caught a problem while running and stopped. DCS draws that part as usual.")
         && status.Warnings.Contains("Faster terrain and shader paths (shaders) turned itself off: one of its safety checks failed. DCS draws that part as usual."), string.Join(" | ", status.Warnings));
     // Still the Engine page only: not a Checks line.
@@ -6695,8 +6695,8 @@ Test("The Engine page reads the cascade cache's build check and the status lines
         + "21:07:03.000 shader fast status: off (safety: kinds 0x1 identified, no variant usable)\n"
         + "21:07:04.000 water skip status: on\n21:07:05.000 early shaders status: partial (x)\n");
     var status = EngineOptimizations.Read(options, null, false);
-    Require(status.VersionWarnings.Any(w => w.StartsWith("Cache distant shadows turned itself off: it does not recognise this DCS version", StringComparison.Ordinal)), "cascade cache: " + string.Join(" | ", status.Warnings));
-    Require(status.VersionWarnings.Any(w => w.StartsWith("Faster terrain and shader paths (terrain) is off: it does not recognise", StringComparison.Ordinal))
+    Require(status.VersionWarnings.Any(w => w == "Cache distant shadows is off: it does not support this DCS version. The other optimizations still run."), "cascade cache: " + string.Join(" | ", status.Warnings));
+    Require(status.VersionWarnings.Any(w => w == "Faster terrain and shader paths (terrain) is off: it does not support this DCS version. DCS draws that part as usual.")
         && status.Warnings.Any(w => w.StartsWith("Faster terrain and shader paths (shaders) turned itself off: one of its safety checks", StringComparison.Ordinal))
         && !status.VersionWarnings.Any(w => w.Contains("shaders) ", StringComparison.Ordinal)), string.Join(" | ", status.Warnings));
     Require(!status.Warnings.Any(w => w.Contains("Skip hidden water", StringComparison.Ordinal) || w.Contains("Skip unused effects", StringComparison.Ordinal) || w.Contains("frame timing helpers", StringComparison.Ordinal)), "on, partial and the relocation lines say nothing");
@@ -6765,7 +6765,7 @@ Test("The Engine page reads a real DCS 2.9.32 module log and CPU optimization lo
         ("billboard pack status: waiting (no tree shaders in DCS's shader cache yet: read again at the next mission; trees draw as usual)", null, false),
         ("billboard pack status: partial (a packed copy differed from DCS's buffer and is not used; those trees draw as usual)", null, false),
         ("billboard pack status: off (safety: an argument check differed from DCS's draw; DCS draws the trees as usual)", "Packed distant trees turned itself off", false),
-        ("billboard pack status: off (unknown build: a tree pixel shader in DCS's shader cache reads the primitive id; DCS draws the trees as usual)", "Packed distant trees is off: it does not recognise this DCS version", true),
+        ("billboard pack status: off (unknown build: a tree pixel shader in DCS's shader cache reads the primitive id; DCS draws the trees as usual)", "Packed distant trees is off: it does not support this DCS version", true),
         // asub_grid.h StatusText: Faster object culling.
         ("asub grid status: on", null, false),
         ("asub grid status: disabled", null, false),
@@ -7620,7 +7620,7 @@ Test("Boost validation refuses patterns that match protected processes or every 
     foreach (var pattern in new[] { "msedge*", "platform_runtime_*_service", "Spot?fy", "ms-teams" })
         Require(!ProfileValidation.Validate(p with { BoostBackgroundApps = [pattern], FreeVram = true, FreeVramApps = [pattern] }).Any(i => i.Severity == IssueSeverity.Error && i.Code.StartsWith("boost")), pattern);
     var high = ProfileValidation.Validate(p with { BoostDcsPriority = BoostPriority.High });
-    Require(high.Any(i => i is { Code: "boost-high-priority", Severity: IssueSeverity.Warning } && i.Message.Contains("compositor")));
+    Require(high.Any(i => i is { Code: "boost-high-priority", Severity: IssueSeverity.Warning } && i.Message == "High priority can starve the headset, audio and input when DCS uses every core. Above normal is recommended."));
     Require(!high.Any(i => i.Code.StartsWith("boost") && i.Severity == IssueSeverity.Error));
     Require(!ProfileValidation.Validate(p).Any(i => i.Code == "boost-high-priority"));
 });
@@ -8504,8 +8504,8 @@ Test("NVIDIA MFAA On is named before the flight and in the engine status; Thread
             // Multi-threading without driver support turned on (on NVIDIA the pilot's choice): the recorders still run, on emulated lists.
             var mfaaOn = ProfileValidation.Validate(profile with { EngineRecordersEmulatedLists = true }).Single(i => i.Code == "nvidia-mfaa").Message;
             var mfaaOff = ProfileValidation.Validate(profile with { EngineRecordersEmulatedLists = false }).Single(i => i.Code == "nvidia-mfaa").Message;
-            Require(mfaaOn.Contains("run only on the lists Windows emulates", StringComparison.Ordinal) && !mfaaOn.Contains("cannot run", StringComparison.Ordinal)
-                && mfaaOff.Contains("cannot run", StringComparison.Ordinal), "MFAA warning: smaller gain with emulated lists on, cannot run with them off");
+            Require(mfaaOn.Contains("the two largest gains, run without driver support, with a smaller gain.", StringComparison.Ordinal) && !mfaaOn.Contains("are off", StringComparison.Ordinal)
+                && mfaaOff.Contains("the two largest gains, are off.", StringComparison.Ordinal), "MFAA warning: smaller gain with emulated lists on, cannot run with them off");
             Require(EngineOptimizations.EmulatedListsAdvice("gbuffer recorder: no driver command lists; RecordersEmulatedLists on")!.Contains("Antialiasing - MFAA is On", StringComparison.Ordinal), "emulated lists on NVIDIA: MFAA named");
             NvidiaSettings.MfaaForDcs = () => new(false, true);
             Require(!ProfileValidation.Validate(profile).Any(i => i.Code == "nvidia-mfaa"), "MFAA off: nothing");
@@ -8514,18 +8514,18 @@ Test("NVIDIA MFAA On is named before the flight and in the engine status; Thread
         // NVIDIA card, setting fine or unreadable: the other causes; no NVIDIA card: the driver itself.
         Require(EngineOptimizations.NoCommandListsAdvice().Contains("integrated graphics", StringComparison.Ordinal));
         var adapters = GpuInfo.Adapters;
-        try { GpuInfo.Adapters = () => [new("AMD Radeon RX 7900 XTX", "AMD", "31.0")]; Require(EngineOptimizations.NoCommandListsAdvice().Contains("common on AMD", StringComparison.Ordinal) && EngineOptimizations.NoCommandListsAdvice().Contains("without driver support", StringComparison.Ordinal), "AMD: names the opt-in"); }
+        try { GpuInfo.Adapters = () => [new("AMD Radeon RX 7900 XTX", "AMD", "31.0")]; Require(EngineOptimizations.NoCommandListsAdvice().Contains("This is normal on AMD cards.", StringComparison.Ordinal) && EngineOptimizations.NoCommandListsAdvice().Contains("without driver support", StringComparison.Ordinal), "AMD: names the opt-in"); }
         finally { GpuInfo.Adapters = adapters; }
         // Recorders on emulated lists: nothing to fix on AMD; on a PC with an NVIDIA card, what gives the full gain.
         const string igpu = "env: GPU Intel(R) UHD Graphics 770 (DCS's device, vendor 0x8086), driver 31.0; DriverCommandLists=0 (recorders on emulated lists); feature level b100";
-        Require(EngineOptimizations.EmulatedListsAdvice(igpu) is { } onIgpu && onIgpu.Contains("emulates", StringComparison.Ordinal) && onIgpu.Contains("DCS runs on Intel(R) UHD Graphics 770, not on the NVIDIA card", StringComparison.Ordinal), "NVIDIA PC, DCS on the iGPU: named from the GPU line");
-        Require(EngineOptimizations.EmulatedListsAdvice("shadow recorder: no driver command lists; RecordersEmulatedLists on")!.Contains("no other program wraps DCS's graphics", StringComparison.Ordinal), "NVIDIA PC, recorder line only: the general NVIDIA causes");
+        Require(EngineOptimizations.EmulatedListsAdvice(igpu) is { } onIgpu && onIgpu.StartsWith("Multi-threaded G-buffer and Multi-threaded shadows run without driver support, with a smaller gain. ", StringComparison.Ordinal) && onIgpu.Contains("DCS runs on Intel(R) UHD Graphics 770, not on the NVIDIA card", StringComparison.Ordinal), "NVIDIA PC, DCS on the iGPU: named from the GPU line");
+        Require(EngineOptimizations.EmulatedListsAdvice("shadow recorder: no driver command lists; RecordersEmulatedLists on")!.Contains("ReShade, Special K or an overlay is not attached to DCS", StringComparison.Ordinal), "NVIDIA PC, recorder line only: the general NVIDIA causes");
         try { GpuInfo.Adapters = () => [new("AMD Radeon RX 7900 XTX", "AMD", "31.0")]; Require(EngineOptimizations.EmulatedListsAdvice(igpu) is null, "AMD only: emulated lists are as good as it gets, no advice"); }
         finally { GpuInfo.Adapters = adapters; }
         // The module's own line (0.5.7) says which capability, the creation flags and DCS's adapter.
         const string line = "shadow recorder: the D3D11 device lacks what the recorder needs: DriverCommandLists=0 ConstantBufferOffsetting=1 ID3D11DeviceContext1=1 creation flags 0x0 on {0} (vendor {1}, LUID 0:1) -- hint; unavailable";
         Require(EngineOptimizations.NoCommandListsAdvice(string.Format(System.Globalization.CultureInfo.InvariantCulture, line, "AMD Radeon(TM) Graphics", "0x1002")).Contains("DCS runs on AMD Radeon(TM) Graphics, not on the NVIDIA card", StringComparison.Ordinal), "integrated graphics");
-        Require(EngineOptimizations.NoCommandListsAdvice(string.Format(System.Globalization.CultureInfo.InvariantCulture, line, "NVIDIA GeForce RTX 4090", "0x10de").Replace("flags 0x0", "flags 0x8 (PREVENT_INTERNAL_THREADING_OPTIMIZATIONS)", StringComparison.Ordinal)).Contains("hooked into DCS", StringComparison.Ordinal), "injector flag");
+        Require(EngineOptimizations.NoCommandListsAdvice(string.Format(System.Globalization.CultureInfo.InvariantCulture, line, "NVIDIA GeForce RTX 4090", "0x10de").Replace("flags 0x0", "flags 0x8 (PREVENT_INTERNAL_THREADING_OPTIMIZATIONS)", StringComparison.Ordinal)).Contains("A program attached to DCS turned driver support off", StringComparison.Ordinal), "injector flag");
         Require(EngineOptimizations.NoCommandListsAdvice("x: DriverCommandLists=1 ConstantBufferOffsetting=0 ID3D11DeviceContext1=1 on Y (vendor 0x10de)").Contains("ConstantBufferOffsetting missing", StringComparison.Ordinal), "another capability");
     }
     finally { NvidiaSettings.ThreadedOptimizationForDcs = previous; }
@@ -10984,7 +10984,7 @@ Test("3D audio: SOFA import converts once into the library; a taken name, a refu
     var cli = System.Reflection.Assembly.GetExecutingAssembly().GetCustomAttributes(typeof(System.Reflection.AssemblyMetadataAttribute), false)
         .Cast<System.Reflection.AssemblyMetadataAttribute>().FirstOrDefault(a => a.Key == "DcsVrCliPath")?.Value;
     var missing = Throws2<HrtfConversionException>(() => new CliHrtfConverter(Path.Combine(root, "no-cli")).Convert(sofa, Path.Combine(root, "x.dcshrtf"), "x"));
-    Require(missing.Message.Contains("not found"), missing.Message);
+    Require(missing.Message == "A file of DCS Control is missing, so the SOFA file cannot be imported. Reinstall DCS Control.", missing.Message);
     if (cli is null || !File.Exists(cli)) { Skip("the CLI built with the tests was not found"); return; }
     var real = Throws2<HrtfConversionException>(() => library.Import(sofa, "real", new CliHrtfConverter(Path.GetDirectoryName(cli))));
     Require(real.Message.StartsWith("The SOFA file was not converted: this is not a SOFA file", StringComparison.Ordinal) && library.List().Count == 0 && Directory.GetFiles(library.Folder).Length == 0, real.Message);
@@ -11061,10 +11061,10 @@ Test("3D audio: Launch DCS installs [Audio], the HRTF sets, the head pose and St
     // DCS brings the sets next to the module up to date each time.
     f.Service.Hrtf.Delete("Spare");
     var spareGone = f.Service.SyncApplied(profile, E2eInventory(f));
-    Require(spareGone.Kind == LaunchSyncKind.Applied && spareGone.Message.Contains("(your HRTF sets changed)") && !File.Exists(Path.Combine(module, "hrtf", "Spare.dcshrtf")), "a deleted set goes: " + spareGone.Message);
+    Require(spareGone.Kind == LaunchSyncKind.Applied && spareGone.Message.Contains("(your HRTF profiles changed)") && !File.Exists(Path.Combine(module, "hrtf", "Spare.dcshrtf")), "a deleted set goes: " + spareGone.Message);
     f.Service.Hrtf.Import(sofa, "Spare", new FixtureHrtfConverter());
     var spareBack = f.Service.SyncApplied(profile, E2eInventory(f));
-    Require(spareBack.Kind == LaunchSyncKind.Applied && spareBack.Message.Contains("(your HRTF sets changed)") && File.Exists(Path.Combine(module, "hrtf", "Spare.dcshrtf")), "an imported set comes: " + spareBack.Message);
+    Require(spareBack.Kind == LaunchSyncKind.Applied && spareBack.Message.Contains("(your HRTF profiles changed)") && File.Exists(Path.Combine(module, "hrtf", "Spare.dcshrtf")), "an imported set comes: " + spareBack.Message);
     Require(f.Service.SyncApplied(profile, E2eInventory(f)).Kind == LaunchSyncKind.Unchanged, "then nothing changes");
     // The set is gone from the library: the next launch installs the generic one, and the removed set goes from DCS too.
     f.Service.Hrtf.Delete("My ears");
@@ -11090,7 +11090,7 @@ Test("3D audio: without the pupil shift layer in the distribution, 3D audio stil
     var profile = ProfileValidation.ResolveFeatures(new VrProfile { Id = "e2e-audio2", Name = "Audio", QuadViews = QuadProvider.None, FoveaSource = FoveaSource.Profile, RefreshFromHeadset = false, BinauralAudio = true });
     var plan = f.Service.Preview(profile, E2eInventory(f));
     Require(plan.Files.Any(p => p.Path.EndsWith("DcsQvCull.ini", StringComparison.Ordinal)) && !plan.Files.Any(p => p.Path.Contains("pupilshift", StringComparison.OrdinalIgnoreCase)), "module without the layer");
-    Require(Readiness.Check(profile, E2eInventory(f), f.Service).Checks.Any(c => c.Id == "audio-head-pose" && c.State == CheckState.Manual), "Checks says Follow the head needs the layer");
+    Require(Readiness.Check(profile, E2eInventory(f), f.Service).Checks.Any(c => c.Id == "audio-head-pose" && c.State == CheckState.Manual && c.Detail.StartsWith("Update head tracking between frames is not available")), "Checks says Update head tracking between frames is not available");
     // Pupil shift still needs it: refused as before.
     Throws<InvalidDataException>(() => f.Service.Preview(profile with { PupilShift = true, QuadViews = QuadProvider.QuadViewsFoveated, Gaze = GazeMode.EyeTracked }, E2eInventory(f)));
 });
@@ -11182,6 +11182,9 @@ Test("3D audio: the diagnostic package lists the HRTF sets and the module's audi
         && text.Contains("HRTF personal set not usable") && text.Contains("audio: running, 7 sounds") && !text.Contains("perf:") && !text.Contains("Private folder") && !text.Contains(".sofa")
         && !text.Contains("ears", StringComparison.OrdinalIgnoreCase) && !text.Contains("Ann Lee") && !text.Contains("Jo", StringComparison.Ordinal), text);
     var redact = Diagnostics.HrtfNameRedactor(state, sg);
+    // The message's wording since "HRTF profile" (and "HRTF set" of earlier builds below): the name goes either way.
+    Require(redact("{\"x\": \"Your HRTF profile \\\"Ann-Sophie Müller\\\" is missing, so the generic one is used.\"}") == "{\"x\": \"Your HRTF profile \\\"personal set\\\" is missing, so the generic one is used.\"}"
+        && redact("At the last DCS start your HRTF profile \"Ann-Sophie Müller\" could not be used") == "At the last DCS start your HRTF profile \"personal set\" could not be used", redact("Your HRTF profile \"Ann-Sophie Müller\" is missing"));
     Require(redact("{\"binauralHrtf\": \"ears\", \"x\": \"Your HRTF set \\\"Ann Lee\\\" is missing\"}") == "{\"binauralHrtf\": \"personal set 1\", \"x\": \"Your HRTF set \\\"personal set\\\" is missing\"}"
         && redact("Hrtf=default\r\n") == "Hrtf=default\r\n" && redact("both years") == "both years", redact("{\"binauralHrtf\": \"ears\", \"x\": \"Your HRTF set \\\"Ann Lee\\\" is missing\"}"));
     var options = Make("audio-diag/Saved Games/DCS/Config/options.lua", "options = {}");

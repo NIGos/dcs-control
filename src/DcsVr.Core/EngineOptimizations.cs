@@ -135,7 +135,7 @@ public static class EngineOptimizations
         var version = new List<string>();
         void Version(string warning) { warnings.Add(warning); version.Add(warning); }
         if (Has("partition boost: unexpected scene layout"))
-            Version("This DCS version changed something Culling partition boost relies on, so it turned itself off. The other optimizations still run.");
+            Version("Culling partition boost is off: it does not support this DCS version. The other optimizations still run.");
         // A graphics driver without D3D11 command lists (common on AMD) cannot run the multi-threaded recorders: not an
         // error, DCS draws shadows and the G-buffer as usual.
         // The module's line names each capability, the device's creation flags and DCS's adapter (before 0.5.7: one
@@ -153,12 +153,12 @@ public static class EngineOptimizations
         // a build-match line (the code they patch does not look as on the analysed build) is a DCS version problem for
         // the Checks page; a safety check that latched, a contained exception or a failed allocation is said on the
         // Engine page only.
-        foreach (var (prefix, name) in new[] { ("model allocator:", "model data allocator"), ("triangle counter:", "statistics counter"),
-                     ("constant buffer skip:", "effect constant-buffer skip"), ("texture binds:", "texture streaming dedupe"), ("partition weights:", "culling partition by real cost"), ("frame heap:", "frame memory per thread"), ("task-queue clock:", "task queue clock cache"), ("shadow batching:", "faster shadow drawing"), ("shadow inst:", "faster shadow drawing"), ("big model pages:", "faster shadow drawing"), ("split filter", "redundant state filter"), ("shadow recorder", "multi-threaded shadow recorder"), ("gbuffer recorder", "multi-threaded G-buffer"), ("cascade cache:", "cache distant shadows") })
+        foreach (var (prefix, name) in new[] { ("model allocator:", "Model data allocator"), ("triangle counter:", "Lock-free statistics counter"),
+                     ("constant buffer skip:", "Skip duplicate effect data"), ("texture binds:", "Skip duplicate texture requests"), ("partition weights:", "Balance culling by object cost"), ("frame heap:", "Frame memory per thread"), ("task-queue clock:", "Task queue clock cache"), ("shadow batching:", "Faster shadow drawing"), ("shadow inst:", "Faster shadow drawing"), ("big model pages:", "Faster shadow drawing"), ("split filter", "Redundant state filter"), ("shadow recorder", "Multi-threaded shadows"), ("gbuffer recorder", "Multi-threaded G-buffer"), ("cascade cache:", "Cache distant shadows") })
         {
             var off = lines.Where(l => l.Contains(prefix, StringComparison.Ordinal) && !l.Contains("not recordable", StringComparison.Ordinal) && !l.Contains("; phase skipped", StringComparison.Ordinal) && !l.Contains("texture classes the table refused", StringComparison.Ordinal) && !l.Contains("the driver lacks command lists", StringComparison.Ordinal) && !l.Contains("the D3D11 device lacks what the recorder needs", StringComparison.Ordinal) && !l.Contains("quad-view filter", StringComparison.Ordinal) && !l.Contains("execution identity", StringComparison.Ordinal) && (BuildMismatch(l) || l.Contains("unknown patch", StringComparison.Ordinal) || l.Contains("could not", StringComparison.Ordinal) || l.Contains("FAILED", StringComparison.Ordinal) || l.Contains("disabled for this session", StringComparison.Ordinal) || l.Contains("off for this session", StringComparison.Ordinal) || l.Contains("NOT SAFE", StringComparison.Ordinal) || l.Contains("latched", StringComparison.Ordinal) || (l.Contains("exception", StringComparison.OrdinalIgnoreCase) && l.Contains("contained", StringComparison.Ordinal)) || l.Contains("DISABLED", StringComparison.Ordinal) || l.EndsWith("; unavailable", StringComparison.Ordinal) || l.Contains("; jobs start at RenderGraph::render entry", StringComparison.Ordinal) || l.EndsWith("; off", StringComparison.Ordinal) || l.EndsWith("; skipped", StringComparison.Ordinal) || l.Contains("not installed", StringComparison.Ordinal) && !l.Contains("counters not installed", StringComparison.Ordinal))).ToList();
             var title = $"{char.ToUpperInvariant(name[0])}{name[1..]}";
-            if (off.Any(BuildMismatch)) Version($"{title} turned itself off: it does not recognise this DCS version. The other optimizations still run.");
+            if (off.Any(BuildMismatch)) Version($"{title} is off: it does not support this DCS version. The other optimizations still run.");
             else if (off.Count > 0) warnings.Add($"{title} turned itself off: {OffReason(off, lines)}. The other optimizations still run.");
         }
         // The parts that find DCS's shaders by their output, and the water skip, write a status line when it changes
@@ -169,25 +169,25 @@ public static class EngineOptimizations
             var status = lines.LastOrDefault(l => l.Contains(prefix + " status: ", StringComparison.Ordinal));
             if (status is null) continue;
             var value = status[(status.IndexOf(prefix + " status: ", StringComparison.Ordinal) + prefix.Length + 9)..].Trim();
-            if (value.StartsWith("off (unknown build", StringComparison.Ordinal)) Version($"{name} is off: it does not recognise this DCS version. DCS draws that part as usual.");
+            if (value.StartsWith("off (unknown build", StringComparison.Ordinal)) Version($"{name} is off: it does not support this DCS version. DCS draws that part as usual.");
             else if (value.StartsWith("off", StringComparison.Ordinal)) warnings.Add($"{name} turned itself off: {RefusalReason(value) ?? SafetyChecksFailed}. DCS draws that part as usual.");
         }
         // Depth boost's dual camera finds the pilot's own aircraft through a table in NGModel.dll; a DCS build that moved it
         // leaves that matching off (the dual camera itself keeps running).
         if (Has("cockpit ipd: ownship matching off"))
-            Version("This DCS version changed something the dual camera uses to recognise your own aircraft, so that part is off. Depth boost still runs.");
+            Version("Own aircraft at true depth is off: it does not support this DCS version. Depth boost still runs.");
         // The frame-timing helpers (frame start, view profile, frame timeline, cockpit outline) know the DCS builds they were
         // analysed on; on another (a newer DCS) they stay off or fall back. One line, whichever said so.
         if (Has("is not an analysed build"))
-            Version("DCS Control has not been checked against this DCS version yet, so some frame timing helpers are off. Everything else runs.");
+            Version("Some frame timing helpers are off: they do not support this DCS version. Everything else runs.");
         // Depth boost's dual camera hooks a G-buffer pass of a known build (cockpit_ipd.h Start); Sharp HUD hooks DCS's HUD
         // record render point (symbology.h). On another build each stays off, and said so only in the module's log.
         if (Has("cockpit ipd: build mismatch"))
-            Version("This DCS version changed something Depth boost's dual camera needs, so Depth boost is off.");
+            Version("Depth boost is off: it does not support this DCS version.");
         if (lines.LastOrDefault(l => l.Contains("symbology: record render point ", StringComparison.Ordinal)) is { } hud && hud.Contains("NOT hooked", StringComparison.Ordinal))
-            Version("Sharp HUD did not find where this DCS version draws the HUD, so it is off. Frame generation still runs.");
+            Version("Sharp HUD is off: it does not support this DCS version. Frame generation still runs.");
         if (Has("ERROR: Scene.dll exports not found"))
-            Version("This DCS version is not supported by the culling hook, so Culling partition boost is off. The other optimizations still run.");
+            Version("Culling partition boost is off: it does not support this DCS version. The other optimizations still run.");
         // A suite is running from its start line until its report line (statistics keep arriving after both).
         var started = lines.FindLastIndex(l => l.Contains("==== DcsQvCull test suite", StringComparison.Ordinal));
         var written = lines.FindLastIndex(l => l.Contains("report written to report_", StringComparison.Ordinal) || l.Contains("==== suite aborted", StringComparison.Ordinal));
@@ -331,11 +331,11 @@ public static class EngineOptimizations
     /// <summary>Starts the in-game test suite: DcsQvCull checks for run_suite.flag next to its DLL every second.</summary>
     public static string StartSuite(string optionsPath, bool dcsRunning)
     {
-        if (!dcsRunning) throw new InvalidOperationException("Start DCS and get into a flight first: the test suite runs inside DCS (in VR, keep the headset on and awake).");
+        if (!dcsRunning) throw new InvalidOperationException("Start a flight in DCS first. In VR, keep the headset on and awake.");
         var module = ModuleDirectory(optionsPath);
         if (!File.Exists(Path.Combine(module, "DcsQvCull.dll"))) throw new InvalidOperationException("Engine Optimizations are not installed yet. Turn them on and start DCS with Launch DCS first.");
         File.WriteAllBytes(Path.Combine(module, SuiteFlag), []);
-        return "Test suite requested. It takes about 7 minutes; keep the headset on and still, in a busy scene. The report appears here when it is done.";
+        return "Test started. It takes about 7 minutes. Keep the headset on and still, in a busy scene. The report appears here when it is done.";
     }
 
     /// <summary>The module's log says DCS's device has no driver command lists: its GPU line or a recorder's line with
@@ -410,13 +410,13 @@ public static class EngineOptimizations
     /// Off did not remove them in a live test (RTX 5090, driver 32.0.16.2114, the module logged DriverCommandLists=1).</summary>
     public static string NoCommandListsAdvice(string? line = null)
     {
-        const string start = "Multi-threaded shadows and G-buffer cannot run: DCS's graphics device has no D3D11 command lists. DCS draws them as usual and the other optimizations still run. ";
+        const string start = "Multi-threaded G-buffer and Multi-threaded shadows are off: DCS got no support for them from the graphics driver. The other optimizations still run. ";
         if (line is not null && !line.Contains("DriverCommandLists=0", StringComparison.Ordinal) && line.Contains("DriverCommandLists=1", StringComparison.Ordinal))
-            return "Multi-threaded shadows and G-buffer cannot run: DCS's graphics device lacks a capability they need (" + Capabilities(line) + "). DCS draws them as usual and the other optimizations still run. Please report it with a diagnostic package.";
+            return "Multi-threaded G-buffer and Multi-threaded shadows are off: DCS's graphics device lacks something they need (" + Capabilities(line) + "). The other optimizations still run. Please send a diagnostic package.";
         // On NVIDIA it stays off unless the pilot turns it on (untested there, EmulatedListsAutoOn), as in 0.7.0.
         return start + (NvidiaCause(line) is { } cause
-            ? cause + " Or turn on Multi-threading without driver support, on this page, to run them anyway, with a smaller gain (not tested on NVIDIA yet)."
-            : "This graphics driver does not offer them (common on AMD cards). Turn on Multi-threading without driver support, on this page, to run them anyway, with a smaller gain.");
+            ? cause + " Or turn on Multi-threading without driver support, on this page, to run them with a smaller gain. It is not tested on NVIDIA cards."
+            : "This is normal on AMD cards. Turn on Multi-threading without driver support, on this page, to run them with a smaller gain.");
     }
 
     /// <summary>The recorders run on the command lists Windows emulates (Multi-threading without driver support) on a PC
@@ -425,7 +425,7 @@ public static class EngineOptimizations
     /// without an NVIDIA card (AMD: emulated lists are as good as it gets).</summary>
     public static string? EmulatedListsAdvice(string? line = null) =>
         GpuInfo.Adapters().Any(a => a.Vendor == "NVIDIA")
-            ? "Multi-threaded shadows and G-buffer run on command lists Windows emulates, so the gain is smaller than it can be: DCS's graphics device has no D3D11 command lists of its own. " + NvidiaCause(line)
+            ? "Multi-threaded G-buffer and Multi-threaded shadows run without driver support, with a smaller gain. " + NvidiaCause(line)
             : null;
 
     /// <summary>Why a PC with an NVIDIA card gives DCS no command lists, and what to do; null without an NVIDIA card (and
@@ -433,14 +433,14 @@ public static class EngineOptimizations
     private static string? NvidiaCause(string? line)
     {
         if (line?.Contains("PREVENT_INTERNAL_THREADING_OPTIMIZATIONS", StringComparison.Ordinal) == true)
-            return "The device was created with threading optimizations turned off, which a program hooked into DCS usually does (an overlay, ReShade-like tools, some OpenXR layers). Try once without them.";
+            return "A program attached to DCS turned driver support off: an overlay, ReShade or an OpenXR layer. Fly once without it.";
         // DCS on integrated graphics while the PC has an NVIDIA card: the line names DCS's adapter (vendor 0x1002 AMD, 0x8086 Intel).
         if (line is not null && (line.Contains("vendor 0x1002", StringComparison.OrdinalIgnoreCase) || line.Contains("vendor 0x8086", StringComparison.OrdinalIgnoreCase)) && GpuInfo.Adapters().Any(a => a.Vendor == "NVIDIA"))
-            return "DCS runs on " + Adapter(line) + ", not on the NVIDIA card. Make DCS use the NVIDIA card (Windows Settings → System → Display → Graphics → DCS: High performance), or disable the integrated graphics, then start DCS again.";
+            return "DCS runs on " + Adapter(line) + ", not on the NVIDIA card. Set DCS to High performance in Windows Settings → System → Display → Graphics, or disable the integrated graphics, then start DCS again.";
         if (NvidiaSettings.MfaaForDcs() is { On: true } mfaa)
-            return $"The cause: NVIDIA's Antialiasing - MFAA is On in {mfaa.Where}. {mfaa.Fix}, then start DCS again.";
+            return $"NVIDIA's Antialiasing - MFAA is On in {mfaa.Where}. {mfaa.Fix}, then start DCS again.";
         if (GpuInfo.Adapters().Any(a => a.Vendor == "NVIDIA"))
-            return "NVIDIA cards have them, so check in NVIDIA Control Panel (Global settings and the DCS World program) that Antialiasing - MFAA is Off, that DCS runs on the NVIDIA card and not on integrated graphics, and that no other program wraps DCS's graphics (ReShade, Special K, overlays).";
+            return "In NVIDIA Control Panel, under Global settings and under DCS World, check that Antialiasing - MFAA is Off. Check too that DCS runs on the NVIDIA card, not on integrated graphics, and that ReShade, Special K or an overlay is not attached to DCS.";
         return null;
     }
     private static string Capabilities(string line) =>

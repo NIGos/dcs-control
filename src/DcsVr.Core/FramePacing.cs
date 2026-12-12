@@ -66,24 +66,24 @@ public static class FramePacing
         // With frame generation only when needed, a lower limit still reaches the refresh rate (frames are then always
         // generated), so the check says what it costs instead of "too low".
         if (plan.DcsCap is { } capped && capped + .01 < plan.RequiredRenderedFps && profile.UsesAdaptiveCadence)
-            checks.Add(new("adaptive-cadence-cap", CheckState.Warning, "Frame limit below the refresh rate", string.Create(CultureInfo.InvariantCulture, $"Frame generation only when needed works when DCS's frame limit is the refresh rate ({profile.HeadsetRefreshHz:0.###} FPS). With {capped:0.###} FPS, frames are always generated. Choose Match refresh.")));
+            checks.Add(new("adaptive-cadence-cap", CheckState.Warning, "Frame limit below the refresh rate", string.Create(CultureInfo.InvariantCulture, $"Only when needed needs a frame limit equal to the refresh rate, {profile.HeadsetRefreshHz:0.###} FPS. At {capped:0.###} FPS frames are always generated. Set Frame limit to Match refresh.")));
         else if (plan.DcsCap is { } cap && cap + .01 < plan.RequiredRenderedFps)
             checks.Add(new("fps-under-target", CheckState.Warning, "Frame limit too low", string.Create(CultureInfo.InvariantCulture, $"A limit of {cap:0.###} FPS is below what DCS needs to render for {profile.HeadsetRefreshHz:0.###} Hz: at most {plan.ConfiguredOutputCeiling:0.###} frames per second reach the headset. Raise the limit or lower the refresh rate.")));
         if (inventory.AutoexecPath is not null)
             checks.Add(new("autoexec-pacing", inventory.AutoexecMaxFps is not null || inventory.AutoexecPacingUnknown ? CheckState.Warning : CheckState.Pass, "autoexec.cfg frame limit", inventory.AutoexecMaxFps is { } value
                 ? "DCS's autoexec.cfg sets max_fps = " + value + ", a second frame limit that can hold DCS back. DCS Control leaves this file as it is: check that line yourself."
-                : inventory.AutoexecPacingUnknown ? "DCS's autoexec.cfg has commands DCS Control cannot read, so their effect on the frame rate is unknown. DCS Control leaves this file as it is: check it yourself."
+                : inventory.AutoexecPacingUnknown ? "DCS's autoexec.cfg has commands DCS Control does not know. Check that none of them limits the frame rate."
                 : "DCS's autoexec.cfg sets no frame limit (max_fps). DCS Control leaves this file as it is."));
         var sync = inventory.DcsSettings.GetValueOrDefault("graphics.sync");
         checks.Add(new("dcs-vsync", !profile.DisableDcsVSync && sync == "true" ? CheckState.Warning : CheckState.Pass, "DCS desktop VSync",
             profile.DisableDcsVSync ? "Desktop VSync is turned off at launch; your original value is backed up. The headset keeps its own sync."
-            : "Left as it is: " + (sync == "true" ? "on" : sync == "false" ? "off" : "not found") + ". VSync of the DCS window on the monitor can hold back the frame rate; Desktop VSync off on the Frame generation page turns it off."));
+            : "Left as it is: " + (sync == "true" ? "on" : sync == "false" ? "off" : "not found") + ". VSync of the DCS window on the monitor can hold back the frame rate. Disable desktop VSync on the Frame generation page turns it off."));
         // Other limiters cannot be read or verified here, so they are always a check the user does (an old profile's
         // self-reported values are dropped when it loads). Runtime motion smoothing too, except Pimax Play's Smart
         // Smoothing on the Pimax route, which is read from its settings (GitHub #37: the reminder read like a finding).
         checks.Add(new("external-limiters", CheckState.Manual, "NVIDIA / RTSS / other FPS limits",
-            "Check Max Frame Rate in the NVIDIA settings (global and for DCS), Background Application Max Frame Rate and RTSS: a second frame limit can fight with the DCS frame limit and frame generation. DCS Control does not read or change them."
-            + (inventory.LimiterProcesses.Count == 0 ? " RTSS is not running, but other limits may still be on." : " Running: " + string.Join(", ", inventory.LimiterProcesses) + " (it may or may not limit the frame rate).")));
+            "A second frame limit holds frame generation back. Check Max Frame Rate and Background Application Max Frame Rate in the NVIDIA settings, globally and for DCS, and RTSS."
+            + (inventory.LimiterProcesses.Count == 0 ? " RTSS is not running." : " Running: " + string.Join(", ", inventory.LimiterProcesses) + ". Check its frame limit.")));
         if (plan.FrameGeneration)
         {
             const string why = ": two kinds of generated frames on top of each other add latency and stutter. DCS Control does not change this setting.";

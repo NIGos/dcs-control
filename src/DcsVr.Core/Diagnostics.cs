@@ -36,7 +36,7 @@ public static partial class Diagnostics
     /// <summary>NVIDIA's result when the loaded nvngx_dlssnr.dll created the feature but cannot evaluate it: in GitHub #56
     /// the file was nvngx_dlss.dll (Super Resolution) renamed.</summary>
     internal const string WrongRuntimeResult = "0xBAD00005";
-    internal const string WrongRuntimeHint = "The selected nvngx_dlssnr.dll is probably not the DLSS-NR runtime (for example nvngx_dlss.dll renamed). Select NVIDIA's DLSS-NR runtime, about 170-270 MB, on the DLSS page.";
+    internal const string WrongRuntimeHint = "The selected file is not the DLSS 5 runtime. On the DLSS page select NVIDIA's nvngx_dlssnr.dll, a file of 170–270 MB.";
 
     /// <summary>Reads the last session of CheekyFoveatedDLSS-Standalone.log in <paramref name="dcsBin"/>\CheekyFoveatedDLSS.</summary>
     public static DlssFocusReport DiagnoseDlssFocus(string? dcsBin)
@@ -103,7 +103,7 @@ public static partial class Diagnostics
             return new("applied", $"Applied: DCS's DLSS on the focus views was identified{(version is null ? "" : $" (DLSS 5 runtime {version})")}.", rejected > 0 ? "The rejections in the log are DCS's DLSS on the peripheral views, which DLSS 5 leaves alone. That is expected." : null,
                 null, accepted, rejected, dlssSize, focusSize, version, evidence);
         if (rejected == 0)
-            return new("no-dlss", "Not applied: DCS sent no DLSS frame in the last session.", "DLSS 5 works on DCS's own DLSS. In DCS, set Upscaling (or DLSS) to DLSS in the graphics or VR settings, and make sure the mission was loaded in VR (the main menu has no DLSS frames).",
+            return new("no-dlss", "Not applied: DCS sent no DLSS frame in the last session.", "DLSS 5 needs DCS's own DLSS. In DCS set Upscaling to DLSS, then load a mission in VR. Nothing shows in the main menu.",
                 null, 0, 0, null, focusSize, version, evidence);
         var reason = reasons.OrderByDescending(p => p.Value).First().Key;
         return new("not-applied", $"Not applied: the focus views were not identified ({reason}, {rejected} times).", Explain(reason, dlssSize, focusSize), reason, 0, rejected, dlssSize, focusSize, version, evidence);
@@ -112,17 +112,18 @@ public static partial class Diagnostics
     /// <summary>What a Cheeky focus rejection means for the pilot.</summary>
     public static string Explain(string reason, string? dlssSize, string? focusSize) => reason switch
     {
-        "snapshot-unavailable" => "Cheeky did not find the focus adapter's gaze layer. DLSS 5 on the focus area needs the bundled Quad Views with the focus adapter: check that the profile uses the bundled provider and that no other Quad Views layer (for example a separately installed Quad-Views-Foveated) is enabled.",
-        "snapshot-not-ready" => "Quad Views did not publish the focus views in time. It is normal for a moment after loading; if it lasts, check that eye tracking runs and the headset is awake.",
-        "ambiguous-match" => "More than one image matched the focus views, so neither was used. Send the diagnostic package.",
-        "no-proof/output-not-focus-size" => $"DCS ran its DLSS only on images that are not the size of the focus views{(dlssSize is null ? "" : $" (DLSS on {dlssSize.Replace('x', '×')}")}{(focusSize is null ? (dlssSize is null ? "" : ")") : $", focus views {focusSize.Replace('x', '×')})")}. DLSS 5 needs DCS's DLSS on the focus views themselves. This happens when DCS renders without Quad Views (only two views), or when another Quad Views layer or the headset's own Quad Views shapes the views instead of the bundled one. Check that Quad Views is on in the profile and that no other Quad Views layer is installed.",
-        "no-proof/handle-census" => "DCS used DLSS on more images than the four Quad Views views (for example also on a mirror or a second view), so the focus views could not be told apart. Turn off DLSS anywhere else DCS uses it, or send the diagnostic package.",
-        "no-proof/layout-unavailable" or "no-proof/layout-stale" or "no-proof/layout-session-mismatch" => "The bundled Quad Views did not share its view layout with DLSS 5. Check that the profile uses the bundled Quad Views with the focus adapter and that no other Quad Views layer is enabled.",
-        "no-proof/layout-invalid" => "Quad Views submitted focus images DLSS 5 cannot use (a mip-mapped or array image, an image rectangle outside its swapchain, or an ambiguous projection layer). Check that the bundled Quad Views is the only Quad Views layer and that no other OpenXR layer rewrites the projection.",
-        "no-proof/eye-identity-required" => "Foveated processing needs to know which eye each image is for, and DCS's images could not be matched to an eye. Send the diagnostic package.",
-        "no-proof/focus-pair-size-mismatch" or "no-proof/peripheral-pair-size-mismatch" or "no-proof/peripheral-equals-focus-size" => "The Quad Views layout is unusual: the two eyes' views differ in size, or the focus and peripheral views have the same size, so they cannot be told apart. Lower the peripheral resolution or raise the focus resolution.",
-        "no-proof/snapshot-layout-mismatch" => "The gaze snapshot and the Quad Views layout disagree. Send the diagnostic package.",
-        _ => "Send the diagnostic package so the log can be read in full.",
+        "snapshot-unavailable" => "DLSS 5 could not find the focus area. Set Quad Views provider to Bundled Quad Views and turn off any other Quad Views layer, such as a separately installed Quad-Views-Foveated.",
+        "snapshot-not-ready" => "Quad Views did not report the focus area in time. This is normal for a moment after loading. If it lasts, check that eye tracking runs and the headset is awake.",
+        "ambiguous-match" => "More than one image matched the focus area, so none was used. Please send a diagnostic package.",
+        "no-proof/output-not-focus-size" => "DCS did not run DLSS on the focus area, so DLSS 5 had nothing to work on. Set Quad Views provider to Bundled Quad Views and remove any other Quad Views layer."
+            + (dlssSize is null ? "" : $" DCS ran DLSS on {dlssSize.Replace('x', '×')} images.") + (focusSize is null ? "" : $" The focus area is {focusSize.Replace('x', '×')}."),
+        "no-proof/handle-census" => "DCS used DLSS on more images than the four of Quad Views, such as a mirror or a second view, so the focus area could not be told apart. Turn off DLSS anywhere else DCS uses it, or send a diagnostic package.",
+        "no-proof/layout-unavailable" or "no-proof/layout-stale" or "no-proof/layout-session-mismatch" => "Quad Views did not tell DLSS 5 where the focus area is. Set Quad Views provider to Bundled Quad Views and turn off any other Quad Views layer.",
+        "no-proof/layout-invalid" => "Another OpenXR layer changed the focus images, so DLSS 5 could not use them. Keep Bundled Quad Views as the only Quad Views layer and turn off layers that change the image.",
+        "no-proof/eye-identity-required" => "DCS's images could not be matched to the left and right eye. Please send a diagnostic package.",
+        "no-proof/focus-pair-size-mismatch" or "no-proof/peripheral-pair-size-mismatch" or "no-proof/peripheral-equals-focus-size" => "The focus area and the periphery could not be told apart: they have the same size, or the two eyes differ in size. Lower the periphery resolution or raise the focus resolution.",
+        "no-proof/snapshot-layout-mismatch" => "DLSS 5 and Quad Views disagreed about the focus area. Please send a diagnostic package.",
+        _ => "Please send a diagnostic package.",
     };
 
     // ---- Diagnostic package --------------------------------------------------------------------------------------
@@ -556,8 +557,8 @@ public static partial class Diagnostics
     [GeneratedRegex(@"(?m)(\bHrtf\s*=\s*)([^\r\n;=]*?)(?=\s+HeadCircumferenceCm=|\s*;|\s*\r?$)")] private static partial Regex HrtfIniNameRegex();
     // A profile's JSON: "binauralHrtf": "My ears".
     [GeneratedRegex(@"(""binauralHrtf""\s*:\s*"")((?:[^""\\]|\\.)*)""")] private static partial Regex HrtfJsonNameRegex();
-    // Checks and messages: HRTF set "My ears" (also JSON-escaped: HRTF set \"My ears\").
-    [GeneratedRegex(@"(\bHRTF (?:set )?(?:\\)?"")([^""\\]*)((?:\\)?"")")] private static partial Regex HrtfQuotedNameRegex();
+    // Checks and messages: HRTF profile "My ears" (HRTF set "My ears" in earlier builds; also JSON-escaped: HRTF profile \"My ears\").
+    [GeneratedRegex(@"(\bHRTF (?:set |profile )?(?:\\)?"")([^""\\]*)((?:\\)?"")")] private static partial Regex HrtfQuotedNameRegex();
     // app.log of earlier builds: "HRTF imported: My ears (2562 directions, 48000 Hz)".
     [GeneratedRegex(@"(\bHRTF imported: )([^\r\n(]+?)(?= \(\d+ directions)")] private static partial Regex HrtfImportedRegex();
     // A set's file, in the library or next to the module: hrtf\My ears.dcshrtf (also / and JSON's \\).
