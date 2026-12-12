@@ -272,7 +272,7 @@ SceneOut RunScene(D3D_DRIVER_TYPE type, SceneMode mode, uint32_t seed, int other
     });
   }
   go = true;
-  std::vector<uint32_t> small(8 * 8);
+  std::vector<uint32_t> tile(8 * 8);
   for (int i = 0; i < 3000; ++i) {
     const uint32_t h = Mix(static_cast<uint32_t>(i) ^ seed);
     const float col[4] = {(h & 255) / 255.f, ((h >> 8) & 255) / 255.f, ((h >> 16) & 255) / 255.f, 1.f};
@@ -281,10 +281,10 @@ SceneOut RunScene(D3D_DRIVER_TYPE type, SceneMode mode, uint32_t seed, int other
     box.right = box.left + 8; box.bottom = box.top + 8;
     call([&] { c->CopySubresourceRegion(T, 0, (h >> 14) % (W - 8), (h >> 20) % (W - 8), 0, R[(h >> 2) & 3], 0, &box); });
     if ((i % 7) == 0) {
-      for (size_t k = 0; k < small.size(); ++k) small[k] = Mix(h + static_cast<uint32_t>(k));
+      for (size_t k = 0; k < tile.size(); ++k) tile[k] = Mix(h + static_cast<uint32_t>(k));
       D3D11_BOX ub{(h >> 3) % (W - 8), (h >> 9) % (W - 8), 0, 0, 0, 1};
       ub.right = ub.left + 8; ub.bottom = ub.top + 8;
-      call([&] { c->UpdateSubresource(T, 0, &ub, small.data(), 8 * 4, 0); });
+      call([&] { c->UpdateSubresource(T, 0, &ub, tile.data(), 8 * 4, 0); });
     }
   }
   if (other.joinable()) other.join();
