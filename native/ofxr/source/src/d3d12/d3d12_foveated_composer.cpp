@@ -2,6 +2,7 @@
 // and foveated_compose.hlsl.
 
 #include "xrfg/d3d12_foveated_composer.hpp"
+#include "xrfg/pair_busy.hpp"
 
 #include "foveated_compose_pixel_shader.hpp"
 #include "foveated_compose_vertex_shader.hpp"
@@ -183,22 +184,22 @@ struct D3D12FoveatedComposer::Impl {
         return state.Get();
     }
 
+    // DCS Control (0225): the fence is read again after every wake (xrfg::wait_fence_event). The event is shared by
+    // every wait here; one that ran out (250 ms in compose, across a GPU stall) left a registration that set it
+    // later, and the next real wait then returned at once with its value not complete: the slot's allocator was
+    // reset under the GPU.
     HRESULT wait_for(std::uint64_t value, DWORD milliseconds) noexcept {
-        if (value == 0 || fence->GetCompletedValue() >= value) {
-            return S_OK;
-        }
-        if (FAILED(fence->SetEventOnCompletion(value, event))) {
-            return E_FAIL;
-        }
-        return WaitForSingleObject(event, milliseconds) == WAIT_OBJECT_0 ? S_OK : HRESULT_FROM_WIN32(WAIT_TIMEOUT);
+        return xrfg::wait_fence_event(fence.Get(), event, value, milliseconds);
     }
 };
 
 D3D12FoveatedComposer::D3D12FoveatedComposer() = default;
 
 D3D12FoveatedComposer::~D3D12FoveatedComposer() {
-    if (impl_ && impl_->fence) {
-        static_cast<void>(impl_->wait_for(impl_->fence_value, 2000));
+    if (impl_ && impl_->fence && FAILED(impl_->wait_for(impl_->fence_value, 2000))) {
+        // DCS Control (0225): the last composition cannot be proven complete: its allocators, lists and descriptors
+        // stay alive (as the synthesizer keeps its own) instead of being destroyed under the GPU.
+        static_cast<void>(impl_.release());
     }
 }
 

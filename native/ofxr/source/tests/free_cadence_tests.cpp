@@ -882,8 +882,56 @@ void live_switch_tests() {
 
 } // namespace
 
+// DCS Control (0225): a late frame is one late frame, however many slots the presenter lost for it. The layer calls
+// late(now, slip) with the slots lost since the frame before (openxr_layer.cpp), then decide().
+void hitch_tests() {
+    // One hitch of 10 slots (111 ms at 90 Hz: a stutter, not a scene change): no fallback, the planner stays active.
+    Config config = model_config(1, 3);
+    config.fallback_late = 10;
+    config.late_window = 2 * kS;
+    config.fallback_hold = 30 * kS;
+    Planner planner(config);
+    const Run warm = simulate(planner, std::vector<double>(20, 26.0), 3.0, 3);
+    const Ns now = ms(1000.0) + warm.elapsed;
+    require(planner.active(), "hitch: active after the warm-up");
+    planner.late(now, 10);
+    Step step = planner.decide(now, now, 0, kPeriod, 2);
+    require(step.late == 1, "hitch: 10 lost slots are one late frame, got " + std::to_string(step.late));
+    require(step.event != Event::fell_back && !planner.fallen_back(now + kS),
+            "hitch: one hitch of 10 slots does not fall back for 30 s");
+    // A call without a lost slot is no late frame.
+    planner.late(now + ms(11.0), 0);
+    step = planner.decide(now + ms(11.0), now + ms(11.0), 0, kPeriod, 2);
+    require(step.late == 1, "hitch: no slot lost, no late frame");
+    // Nine more late frames of several slots each (ten frames in the window): a pathological run still falls back.
+    for (int i = 1; i <= 8; ++i) planner.late(now + ms(22.0 * i), 2);
+    step = planner.decide(now + ms(180.0), now + ms(180.0), 0, kPeriod, 2);
+    require(step.late == 9 && step.event != Event::fell_back, "hitch: nine late frames do not trip it");
+    planner.late(now + ms(200.0), 3);
+    step = planner.decide(now + ms(200.0), now + ms(200.0), 0, kPeriod, 2);
+    require(!step.active && step.event == Event::fell_back && step.late == 10,
+            "hitch: ten late frames within the window fall back as before");
+
+    // The trim, with the layer's values (3 ms back a late frame, 10 ms floor, 0.5 ms a second after 2 s quiet): one
+    // hitch of 10 slots takes one step, not the whole floor.
+    Config trimmed = net_config();
+    trimmed.trim_up = ms(0.5);
+    trimmed.trim_back = ms(3.0);
+    trimmed.trim_floor = ms(10.0);
+    Planner below(trimmed);
+    const Ns u = warm_net(below, ms(1000.0), 10, 30.0, 30.0);
+    const Ns base = ms(30.0) + ms(2.0) - kPeriod;
+    require(below.decide(u, u, 0, kPeriod, 2).lead == base, "hitch trim: none at first");
+    below.late(u, 10);
+    const Ns after = below.decide(u + kS / 4, u + kS / 4, 0, kPeriod, 2).lead;
+    require(after == base + ms(3.0), "hitch trim: 10 lost slots give one trim_back, got " +
+                                         std::to_string(after - base) + " ns over the base");
+    std::cout << "free cadence: a hitch of many slots is one late frame (0225)\n";
+}
+
 int main() {
     try {
+        hitch_tests(); // DCS Control (0225)
         live_switch_tests(); // DCS Control (0220)
         golden_tests();
         warm_up_tests();

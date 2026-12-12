@@ -198,6 +198,48 @@ private:
     std::optional<std::chrono::steady_clock::time_point> deadline_;
 };
 
+// DCS Control (0225): a bounded wait for `fence` to reach `value` on an auto-reset `event` the caller keeps for this
+// fence. A wake of the event proves nothing by itself: a bounded wait that ran out leaves its registration behind, and
+// the fence sets the event when that older value completes, perhaps during a later wait for another value. So the
+// fence is read again after every wake and the wait is armed again until `milliseconds` have passed in all (as the
+// synthesizer's and the bridge's waits do). S_OK: reached. HRESULT_FROM_WIN32(WAIT_TIMEOUT): not within the bound.
+// DXGI_ERROR_DEVICE_REMOVED: the fence reads UINT64_MAX (never taken for "reached"). Other failures: not waited.
+[[nodiscard]] inline HRESULT wait_fence_event(
+    ID3D12Fence* fence,
+    HANDLE event,
+    std::uint64_t value,
+    DWORD milliseconds) noexcept {
+    if (value == 0) {
+        return S_OK;
+    }
+    if (fence == nullptr || event == nullptr) {
+        return E_INVALIDARG;
+    }
+    const ULONGLONG deadline = GetTickCount64() + milliseconds;
+    for (;;) {
+        const std::uint64_t completed = fence->GetCompletedValue();
+        if (completed == std::numeric_limits<std::uint64_t>::max()) {
+            return DXGI_ERROR_DEVICE_REMOVED;
+        }
+        if (completed >= value) {
+            return S_OK;
+        }
+        const ULONGLONG now = GetTickCount64();
+        if (now >= deadline) {
+            return HRESULT_FROM_WIN32(WAIT_TIMEOUT);
+        }
+        const HRESULT armed = fence->SetEventOnCompletion(value, event);
+        if (FAILED(armed)) {
+            return armed;
+        }
+        const DWORD waited = WaitForSingleObject(event, static_cast<DWORD>(deadline - now));
+        if (waited != WAIT_OBJECT_0 && waited != WAIT_TIMEOUT) {
+            return E_FAIL;
+        }
+        // Woken (perhaps by a stale registration) or timed out: the fence itself decides, at the top.
+    }
+}
+
 // Waits until `fence` reaches `value` or `budget` has passed, whichever is
 // first, polling the fence on the session's high-resolution timer every
 // 100 us (no event: one given to SetEventOnCompletion could not be closed

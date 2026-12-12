@@ -285,6 +285,62 @@ int fence_waits() {
                 "the two events whose fence had not come yet when re-armed are left open, counted");
         }
     }
+
+    // DCS Control (0225): the bounded wait on an event (xrfg::wait_fence_event, the foveated composer's wait). A wait
+    // that ran out leaves its registration on the shared event; when that older value completes the event is set,
+    // and the next wait, for a value still pending, must not take that wake for its own.
+    {
+        constexpr std::uint64_t kBase = 0x0000'0001'0002'5F3AULL; // a long session's fence value, past 32 bits
+        ComPtr<ID3D12Fence> composed;
+        if (FAILED(device->CreateFence(kBase, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(composed.GetAddressOf())))) {
+            std::fprintf(stderr, "FAILED: CreateFence\n");
+            return 1;
+        }
+        const HANDLE event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        check(event != nullptr, "event wait: the event is made");
+        check(xrfg::wait_fence_event(composed.Get(), event, 0, 250) == S_OK, "event wait: no value, nothing to wait for");
+        check(xrfg::wait_fence_event(composed.Get(), event, kBase, 250) == S_OK, "event wait: a reached value");
+        check(xrfg::wait_fence_event(nullptr, event, kBase, 250) == E_INVALIDARG, "event wait: no fence");
+        // Slot k's composition does not complete within the bound (a GPU stall): timed out, its registration stays.
+        auto started = steady_clock::now();
+        check(xrfg::wait_fence_event(composed.Get(), event, kBase + 1, 40) == HRESULT_FROM_WIN32(WAIT_TIMEOUT),
+            "event wait: a pending value times out");
+        check(steady_clock::now() - started >= milliseconds(20), "event wait: the bound is waited");
+        // It completes later: the stale registration sets the event while nobody waits.
+        static_cast<void>(composed->Signal(kBase + 1));
+        check(WaitForSingleObject(event, 2000) == WAIT_OBJECT_0, "event wait: the stale registration sets the event");
+        SetEvent(event); // as it was left: set, not consumed
+        // The next real wait, two compositions later, on a value the GPU has not reached: the wake is not its own.
+        started = steady_clock::now();
+        check(xrfg::wait_fence_event(composed.Get(), event, kBase + 3, 60) == HRESULT_FROM_WIN32(WAIT_TIMEOUT),
+            "event wait: a stale wake is not taken for the value (the allocator would be reset under the GPU)");
+        check(steady_clock::now() - started >= milliseconds(40), "event wait: after a stale wake the bound is still waited");
+        // Reached within the bound, with one more stale wake on the way (the registration for kBase + 3 above fires
+        // at kBase + 3 while the wait is for kBase + 4).
+        {
+            std::thread signaller([&] {
+                std::this_thread::sleep_for(milliseconds(5));
+                static_cast<void>(composed->Signal(kBase + 3));
+                std::this_thread::sleep_for(milliseconds(30));
+                static_cast<void>(composed->Signal(kBase + 4));
+            });
+            started = steady_clock::now();
+            const HRESULT result = xrfg::wait_fence_event(composed.Get(), event, kBase + 4, 5000);
+            const auto waited = steady_clock::now() - started;
+            signaller.join();
+            check(result == S_OK && composed->GetCompletedValue() >= kBase + 4,
+                "event wait: returns only when the value itself is reached");
+            check(waited >= milliseconds(25) && waited < milliseconds(4000),
+                "event wait: ends with the value's signal, not with the stale wake nor the bound");
+        }
+        // A removed device's fence reads UINT64_MAX: never "reached".
+        static_cast<void>(composed->Signal(std::numeric_limits<std::uint64_t>::max()));
+        check(xrfg::wait_fence_event(composed.Get(), event, kBase + 9, 250) == DXGI_ERROR_DEVICE_REMOVED,
+            "event wait: a removed device is reported, not taken for complete");
+        if (event != nullptr) {
+            CloseHandle(event);
+        }
+    }
     return 0;
 }
 

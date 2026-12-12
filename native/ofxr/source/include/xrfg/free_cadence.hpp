@@ -397,18 +397,20 @@ public:
 
     // A late real frame (the presenter lost `count` slots for it). DCS Control (0212): counted only while the
     // planner is active (its own frames); before it engages, while it warms up or is fallen back, not at all.
+    // DCS Control (0225): one late frame a call, however many slots it lost. The slots were counted as frames: one
+    // hitch of 10 slots (111 ms at 90 Hz, no scene change) was `fallback_late` late frames at once, 30 s of adaptive
+    // cadence's own level, and one of 4 slots took the whole trim to its floor (about 20 s of an extra period of
+    // lead before it gave it back). `fallback_late` and `trim_back` are per late frame, as their texts say.
     void late(Ns at, std::uint32_t count = 1) noexcept {
-        if (!active_) {
+        if (!active_ || count == 0) {
             return;
         }
-        for (std::uint32_t i = 0; i < count; ++i) {
-            late_[late_next_] = at;
-            late_next_ = (late_next_ + 1) % kLate;
-            late_count_ = std::min(late_count_ + 1, kLate);
-        }
-        second_.late += count;
+        late_[late_next_] = at;
+        late_next_ = (late_next_ + 1) % kLate;
+        late_count_ = std::min(late_count_ + 1, kLate);
+        second_.late += 1;
         // DCS Control (0219): the trim gives back its step.
-        trim_ = std::max<Ns>(-config_.trim_floor, trim_ - static_cast<Ns>(count) * config_.trim_back);
+        trim_ = std::max<Ns>(-config_.trim_floor, trim_ - config_.trim_back);
         last_late_at_ = at;
         // DCS Control (0219): a late frame soon after a pull: the pull waits twice as long before the next.
         if (last_pull_at_ != 0 && at - last_pull_at_ <= kS) {

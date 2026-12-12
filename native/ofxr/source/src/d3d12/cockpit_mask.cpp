@@ -2165,7 +2165,9 @@ struct CockpitMaskConsumer::Impl {
             const cm::MaskView& view = source.view[eye];
             // DCS Control (0040): the rect in 64 bits (the depth's, on the
             // same grid, is checked equal to this one).
-            if (!(view.fovTan[1] > view.fovTan[0]) || !(view.fovTan[2] > view.fovTan[3]) ||
+            // DCS Control (0225): finite, as the focus and motion views are checked (an infinite tangent passed
+            // the order test and reached the relabel).
+            if (!finite4(view.fovTan) || !(view.fovTan[1] > view.fovTan[0]) || !(view.fovTan[2] > view.fovTan[3]) ||
                 !cockpit_rect_inside(view.x, view.y, view.w, view.h, opened->atlas_width, opened->atlas_height)) {
                 continue;
             }

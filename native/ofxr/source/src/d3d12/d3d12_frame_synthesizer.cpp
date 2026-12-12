@@ -11283,6 +11283,22 @@ struct D3D12FrameSynthesizer::Impl {
             if (copy_timer) {
                 (void)copy_timer->drop_armed(fence.Get(), pending_copy_fence_value);
             }
+            // DCS Control (0225): its value is signalled all the same. The
+            // value was handed out when the pair was submitted: the history
+            // has it as the retired source's last read (on the D3D11 bridge
+            // the application's next write of that image queues a Wait for
+            // it on the session's queue), the slot and the destination are
+            // tracked against it and wait_for_idle waits for it. Synthesis
+            // switched off between the pair and its flush (a failed retire,
+            // a failed wait) left it never signalled: every later copy of
+            // the bridge, the real frames in pass-through too, queued behind
+            // a Wait nothing ends. Nothing reads behind the value now (the
+            // copy is not run), and it is still the newest one: every later
+            // signal comes after a flush. A failed signal (device removed)
+            // changes nothing.
+            if (queue != nullptr && fence != nullptr && pending_copy_fence_value != 0) {
+                static_cast<void>(queue->Signal(fence.Get(), pending_copy_fence_value));
+            }
             return E_FAIL;
         }
         WorkSlot& slot = work_slots[pending_copy_slot];
