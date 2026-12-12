@@ -1184,7 +1184,16 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
                     if (save.ShowDialog(owner) == true) { service.SaveProfile(_profile, save.FileName); _status = "Settings exported."; } break;
                 case "import":
                     EnsureInteractive(); var import = new OpenFileDialog { Filter = "DCS Control profile|*.json" };
-                    if (import.ShowDialog(owner) == true) { _profile = service.LoadProfile(import.FileName, keepDeveloper: _profile.DeveloperOptions, imported: true, log: AppLog.Info); lock (_draftLock) Presets.SetActive(null); Invalidate(); _status = "Settings imported. Save them as a preset to keep them by name."; } break;
+                    if (import.ShowDialog(owner) == true)
+                    {
+                        // Paths DCS loads code from are not taken from a file: the pilot selects them on this PC.
+                        var left = new List<string>();
+                        _profile = service.LoadProfile(import.FileName, keepDeveloper: _profile.DeveloperOptions, imported: true, log: AppLog.Info, current: _profile, left: left);
+                        lock (_draftLock) Presets.SetActive(null); Invalidate();
+                        _status = "Settings imported. Save them as a preset to keep them by name."
+                            + (left.Count > 0 ? " Not taken from the file: " + string.Join(", ", left) + ". Select " + (left.Count == 1 ? "it" : "them") + " again on this PC." : "");
+                    }
+                    break;
                 case "export":
                     EnsureInteractive(); var export = new SaveFileDialog { Filter = "Diagnostic report|*.json", FileName = "dcs-control-report.json" };
                     if (export.ShowDialog(owner) == true) { await Capture(hashFiles: true); _readiness = await Task.Run(() => Readiness.Check(_profile, CurrentInventory, service));

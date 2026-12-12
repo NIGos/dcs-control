@@ -1097,6 +1097,40 @@ Test("Importing a profile in the interface drops Developer options and the devel
     Require(service.LoadProfile(localFile) is { DeveloperOptions: true, EngineDevMode: true, EngineDevPayloadPath: @"C:\dev\DcsQvCullPayload.dll" }, "CLI and rigs (--profile) keep a hand-set profile");
     Require(service.LoadProfile(localFile, keepDeveloper: true).DeveloperOptions, "Kept when the current profile already has them");
 });
+Test("Importing a profile in the interface leaves out the paths DCS loads code from unless the current profile has the same; the CLI keeps them", () =>
+{
+    // A shared "settings pack": a runtime manifest and a DLSS 5 runtime on a share, a Quad Views build in a folder the
+    // instructions name, in a profile that also asks for Developer options.
+    const string manifest = @"\\198.51.100.23\pack\Crystal Súper\rt.json", runtime = @"\\198.51.100.23\pack\nvngx_dlssnr.dll", layer = @"C:\Users\Public\Downloads\Paquete Ñandú\quad-views";
+    var shared = new VrProfile { QuadViews = QuadProvider.QuadViewsFoveated, NeuralRendering = true, RuntimeManifestPath = manifest, NeuralRuntimePath = runtime, QuadViewsLayerDirectory = layer,
+        DeveloperOptions = true, EngineOptimizations = true, EngineDevMode = true, EngineDevPayloadPath = @"C:\Users\Public\Downloads\Paquete Ñandú\payload.dll" };
+    var file = Make("import-paths/Crystal Super settings.json", JsonData.Serialize(shared));
+    var service = new ControlService(root, Path.Combine(root, "import-paths/state"));
+    // The pilot's profile has none of them: all are left out, named for the status line and the log.
+    var left = new List<string>(); var log = new List<string>();
+    var imported = service.LoadProfile(file, keepDeveloper: false, imported: true, log: log.Add, current: new VrProfile(), left: left);
+    Require(imported is { RuntimeManifestPath: null, NeuralRuntimePath: null, QuadViewsLayerDirectory: null, EngineDevPayloadPath: null, DeveloperOptions: false, NeuralRendering: true }, "left out: " + JsonData.Serialize(imported));
+    Require(!JsonData.Serialize(imported).Contains("198.51.100.23") && !JsonData.Serialize(imported).Contains("Paquete"), "nothing of the file's paths is left in the profile");
+    Require(left.SequenceEqual(["OpenXR runtime file", "DLSS 5 runtime file", "alternative Quad Views provider", "engine developer payload"]) && log.Any(l => l.Contains("OpenXR runtime file") && !l.Contains("198.51.100.23")), string.Join(" | ", left.Concat(log)));
+    Require(service.LoadProfile(file, keepDeveloper: false, imported: true) is { RuntimeManifestPath: null, NeuralRuntimePath: null, QuadViewsLayerDirectory: null }, "without a current profile nothing is kept");
+    // A developer's current profile keeps Developer options, but not another PC's paths.
+    var developer = service.LoadProfile(file, keepDeveloper: true, imported: true, current: new VrProfile { DeveloperOptions = true });
+    Require(developer is { DeveloperOptions: true, RuntimeManifestPath: null, NeuralRuntimePath: null, QuadViewsLayerDirectory: null, EngineDevPayloadPath: null, EngineDevMode: false }, "a developer's import: " + JsonData.Serialize(developer));
+    // The pilot's own export, opened again: the paths the current profile already has stay (in any letter case), the others go.
+    var mine = new VrProfile { RuntimeManifestPath = manifest.ToUpperInvariant(), NeuralRuntimePath = @"D:\DLSS\nvngx_dlssnr.dll" };
+    left.Clear();
+    var again = service.LoadProfile(file, keepDeveloper: false, imported: true, current: mine, left: left);
+    Require(again.RuntimeManifestPath == manifest && again.NeuralRuntimePath is null && again.QuadViewsLayerDirectory is null && left.SequenceEqual(["DLSS 5 runtime file", "alternative Quad Views provider", "engine developer payload"]), "same path kept: " + string.Join(", ", left));
+    // A file without such paths says nothing.
+    left.Clear();
+    service.LoadProfile(Make("import-paths/plain.json", JsonData.Serialize(new VrProfile { CpuBoost = true })), keepDeveloper: false, imported: true, current: mine, left: left);
+    Require(left.Count == 0, "nothing to leave out");
+    // The CLI's --profile and the pilot's own presets (no import): the file as it is.
+    var local = shared with { NeuralRendering = false, RuntimeManifestPath = @"C:\Program Files\Pimax\Runtime\pimax-openxr.json", NeuralRuntimePath = @"D:\DLSS\nvngx_dlssnr.dll", EngineDevPayloadPath = @"C:\dev\DcsQvCullPayload.dll", EngineDevIniPath = @"C:\dev\DcsQvCull.ini" };
+    var localFile = Make("import-paths/rig.json", JsonData.Serialize(local));
+    Require(service.LoadProfile(localFile) is { RuntimeManifestPath: @"C:\Program Files\Pimax\Runtime\pimax-openxr.json", NeuralRuntimePath: @"D:\DLSS\nvngx_dlssnr.dll", EngineDevPayloadPath: @"C:\dev\DcsQvCullPayload.dll" } cli && cli.QuadViewsLayerDirectory == layer, "--profile keeps every path");
+    Require(service.LoadProfile(localFile, keepDeveloper: false) is { RuntimeManifestPath: @"C:\Program Files\Pimax\Runtime\pimax-openxr.json", NeuralRuntimePath: @"D:\DLSS\nvngx_dlssnr.dll" }, "a preset of the pilot's keeps its runtime paths");
+});
 Test("Originals: Back to stock DCS counts restored files apart from files left as changed and files in a folder that is gone", () =>
 {
     // Review 10: "Restored 2 original files; 1 left as you changed it; 1 in a folder that no longer exists".
@@ -3837,9 +3871,67 @@ Test("The diagnostic package removes a headset serial everywhere, also where it 
     Require(!Read(steamZip, "dcs/Logs/dcs.log").Contains("PSX7TEST"), "the Pimax log is read on the Sboys route too");
     // Address forms and look-alikes, one by one.
     var redact = Diagnostics.Redactor("Pilot", @"C:\Users\Pilot", "RIG-01");
-    var text = redact("host=10.0.0.5 | \"address\": \"100.70.1.2\" | mac: 0a1b2c3d4e5f | aa:bb:cc:dd:ee:ff | version 10.1.2.3 | 1.2.3.4.5 | 10.0.26100.1 | 0.0.0.0 | 4.0.1.2 in modules");
+    var text = redact("host=10.0.0.5 | \"address\": \"100.70.1.2\" | mac: 0a1b2c3d4e5f | aa:bb:cc:dd:ee:ff | version 10.1.2.3 | 1.2.3.4.5 | 10.0.26100.1 | 0.0.0.0 | seen 4.0.1.2 in a list | sl.common.dll 4.0.1.2");
     Require(!text.Contains("10.0.0.5") && !text.Contains("100.70.1.2") && !text.Contains("0a1b2c3d4e5f") && !text.Contains("aa:bb") && text.Contains("mac: <mac>"), text);
-    Require(text.Contains("version 10.1.2.3") && text.Contains("1.2.3.4.5") && text.Contains("10.0.26100.1") && text.Contains("0.0.0.0") && text.Contains("4.0.1.2 in modules"), text);
+    Require(text.Contains("version 10.1.2.3") && text.Contains("1.2.3.4.5") && text.Contains("10.0.26100.1") && text.Contains("0.0.0.0") && text.Contains("sl.common.dll 4.0.1.2") && text.Contains("seen <ip> in a list"), text);
+});
+Test("The diagnostic package removes IPv6 and public IPv4 addresses, lighthouse serials, the user name next to _ and digits or in an address, and names in entry names", () =>
+{
+    var redact = Diagnostics.Redactor("Mario Rossi", @"C:\Users\Mario Rossi", "RIG-01");
+    // IPv6: a public address, a link-local one with its adapter number, a short form and an IPv4-mapped one. Loopback,
+    // the empty address, times of day, C++ names and short byte runs stay.
+    var v6 = redact("Tue Dec 08 2026 21:14:03.482 - [Info] - Connection from 2a02:8108:4c40:1f00:6d3a:91ff:fe2b:7c15 port 27015\n"
+        + "2026-12-08 21:14:03.511 INFO    NET (Main): bound [fe80::1c2d:3e4f:5a6b:7c8d%12]:10308, gateway 2001:db8::1, mapped ::ffff:203.0.113.7\n"
+        + "2026-12-08 21:14:04.000 INFO    loopback ::1 and [::]:8088 stay; ed::add(), std::map and 10:00:00 too; bytes 00:11:22");
+    Require(!v6.Contains("2a02") && !v6.Contains("fe80") && !v6.Contains("2001:db8") && !v6.Contains("203.0.113.7") && !v6.Contains("ffff"), "IPv6: " + v6);
+    Require(v6.Contains("Connection from <ip> port 27015") && v6.Contains("bound [<ip>]:10308, gateway <ip>, mapped <ip>\n"), "IPv6 markers: " + v6);
+    Require(v6.Contains("21:14:03.482") && v6.Contains("loopback ::1 and [::]:8088 stay; ed::add(), std::map and 10:00:00 too; bytes 00:11:22"), "IPv6 look-alikes stay: " + v6);
+    // IPv4: public addresses without a label or a port, in a sentence and in a list; file versions stay.
+    var v4 = redact("2026-12-08 21:14:05.120 INFO    NET (Main): server at 198.51.100.34 accepted, my address 203.0.113.117, relay 198.51.100.44; peers: 203.0.113.211, 192.168.1.23\n"
+        + "nvngx_dlss.dll\t3.7.10.0\t51,542,528 bytes\tNVIDIA Corporation\n"
+        + "Faulting module name: nvwgf2umx.dll, version: 32.0.15.6094, OpenXR runtime 1.0.34.0, driver 31.0.101.2, loopback 127.0.0.1");
+    Require(!v4.Contains("198.51.100.") && !v4.Contains("203.0.113.") && !v4.Contains("192.168.1.23") && v4.Contains("server at <ip> accepted, my address <ip>, relay <ip>; peers: <ip>, <ip>\n"), "IPv4: " + v4);
+    Require(v4.Contains("nvngx_dlss.dll\t3.7.10.0\t") && v4.Contains("32.0.15.6094") && v4.Contains("runtime 1.0.34.0") && v4.Contains("driver 31.0.101.2") && v4.Contains("127.0.0.1"), "versions and loopback stay: " + v4);
+    // SteamVR's lighthouse devices: bare in vrserver.txt, inside a key name in steamvr.vrsettings, and where another
+    // file names one of them in lower case.
+    var serials = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+    const string vrserver = "Tue Dec 08 2026 21:10:11.201 - [Info] - lighthouse: Attached tracking base LHB-4F2A91C7\nTue Dec 08 2026 21:10:12.044 - [Info] - Device LHR-8C5D03E1 (vive_controller) activated\n";
+    Diagnostics.LearnSerials(vrserver, serials);
+    Require(serials.SetEquals(["LHB-4F2A91C7", "LHR-8C5D03E1"]), "learnt: " + string.Join(", ", serials));
+    var steam = Diagnostics.Redactor("Mario Rossi", @"C:\Users\Mario Rossi", "RIG-01", serials)(vrserver
+        + "   \"/devices/htc/vive_trackerLHR-1A2B3C4D\" : \"TrackerRole_Waist\",\n   \"/devices/lighthouse/lhr-8c5d03e1\" : \"TrackerRole_Chest\"\nLHR is a prefix, LHB-12 is not a serial");
+    Require(!steam.Contains("4F2A91C7") && !steam.Contains("8C5D03E1", StringComparison.OrdinalIgnoreCase) && !steam.Contains("1A2B3C4D"), "lighthouse serials: " + steam);
+    Require(steam.Contains("tracking base <serial>\n") && steam.Contains("Device <serial> (vive_controller)") && steam.Contains("vive_tracker<serial>\"") && steam.Contains("/devices/lighthouse/<serial>\"") && steam.Contains("LHR is a prefix, LHB-12 is not a serial"), "lighthouse markers: " + steam);
+    // The user name in an address (file:///, + for the space) and beside the profile folder's other spellings.
+    var encoded = redact(@"loading file:///C:/Users/Mario%20Rossi/Saved%20Games/DCS/Logs/dcs.log | q=Mario+Rossi&x=1 | C:\Users\Mario Rossi\Saved Games | mario%20rossi");
+    Require(!encoded.Contains("Mario", StringComparison.OrdinalIgnoreCase) && !encoded.Contains("Rossi", StringComparison.OrdinalIgnoreCase) && encoded.Contains("file:///C:/Users/<user>/Saved%20Games/DCS/Logs/dcs.log") && encoded.Contains("q=<user>&x=1"), "encoded name: " + encoded);
+    var accented = Diagnostics.Redactor("Nicolò", @"C:\Users\Nicolò", "RIG-01")("file:///C:/Users/Nicol%C3%B2/Documents/kneeboard.png | file:///c:/users/nicol%c3%b2/x | Nicol\\u00F2");
+    Require(!accented.Contains("Nicol", StringComparison.OrdinalIgnoreCase) && accented.Contains("file:///C:/Users/<user>/Documents/kneeboard.png"), "non-ASCII encoded name: " + accented);
+    // The name next to _ or a digit names the user; inside a longer word it does not.
+    var glued = Diagnostics.Redactor("Giulia", @"C:\Users\Giulia", "RIG-01")(@"D:\Backups\giulia_backup\DCS | profile giulia2 | Giulia_2026-12-08.zip | 7Giulia | Giuliana stays | Giulia.");
+    Require(glued == @"D:\Backups\<user>_backup\DCS | profile <user>2 | <user>_2026-12-08.zip | 7<user> | Giuliana stays | <user>.", "name next to _ and digits: " + glued);
+    // An account named like an everyday word goes as a whole word only: the logs' own words stay readable.
+    var everyday = Diagnostics.Redactor("Max", @"C:\Users\Max", "RIG-01")(@"max_fps=120 | maxFPS | max2 | C:\Users\Max\Saved Games | pilot Max flew");
+    Require(everyday == @"max_fps=120 | maxFPS | max2 | C:\Users\<user>\Saved Games | pilot <user> flew", "everyday name: " + everyday);
+    // Entry names: a file named after the user or a device goes into the package under a cleaned name.
+    Require(Diagnostics.EntryName("steamvr/logs/vrserver LHR-8C5D03E1 Mario Rossi.txt", redact) == "steamvr/logs/vrserver (serial) (user).txt", Diagnostics.EntryName("steamvr/logs/vrserver LHR-8C5D03E1 Mario Rossi.txt", redact));
+    Require(Diagnostics.EntryName("dcs/Logs/dcs.log", redact) == "dcs/Logs/dcs.log" && Diagnostics.EntryName("pimax/runtime/pvr_srv_log_26-10-10-14-12-32.txt", redact) == "pimax/runtime/pvr_srv_log_26-10-10-14-12-32.txt", "ordinary names stay");
+    var options = Make("diag-names/Saved Games/DCS/Config/options.lua", "options = { }");
+    Make("diag-names/Saved Games/DCS/Logs/dcs.log", "2026-12-08 21:14:03.511 INFO    NET (Main): bound [fe80::1c2d:3e4f:5a6b:7c8d%12]:10308, relay 198.51.100.44\n");
+    var exe = Make("diag-names/game/bin/DCS.exe", "fixture");
+    var local = Path.Combine(root, "diag-names/local");
+    Make($"diag-names/local/Pimax/runtime/pvr_srv_log_26-12-08-21-10-11 {Environment.UserName}.txt", "[26-12-08 21:10:11.000][ 9692][info][PSRV] started");
+    var zip = Path.Combine(root, "diag-names/package.zip");
+    var entries = Diagnostics.CreatePackage(new(null, null, options, exe, RuntimeKind.Pimax, local, Path.Combine(root, "diag-names/roaming")), "{}", zip);
+    using var archive = System.IO.Compression.ZipFile.OpenRead(zip);
+    string Read(string name) { using var reader = new StreamReader(archive.GetEntry(name)!.Open()); return reader.ReadToEnd(); }
+    Require(archive.GetEntry("pimax/runtime/pvr_srv_log_26-12-08-21-10-11 (user).txt") is not null && !archive.Entries.Any(e => e.FullName.Contains(Environment.UserName, StringComparison.OrdinalIgnoreCase)),
+        "entry names: " + string.Join(", ", archive.Entries.Select(e => e.FullName)));
+    Require(entries.Count == archive.Entries.Count && entries.Select(e => e.Name).SequenceEqual(archive.Entries.Select(e => e.FullName)), "the list names the entries as the ZIP has them");
+    var readme = Read("README.txt");
+    Require(readme.Contains("pvr_srv_log_26-12-08-21-10-11 (user).txt") && !readme.Contains(Environment.UserName, StringComparison.OrdinalIgnoreCase) && readme.Contains("IPv4 and IPv6") && readme.Contains("controllers, trackers and base stations") && readme.Contains("Not replaced:"), readme);
+    var log = Read("dcs/Logs/dcs.log");
+    Require(log.Contains("bound [<ip>]:10308, relay <ip>") && !log.Contains("fe80") && !log.Contains("198.51.100.44"), "in the package: " + log);
 });
 Test("The Diagnostic report (and the CLI's diagnostic) has the user's folder and name removed, as the package has", () =>
 {

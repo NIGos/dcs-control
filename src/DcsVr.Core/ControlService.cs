@@ -1509,7 +1509,11 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
     /// options: they and the developer paths are left out (<see cref="VrProfile.ForImport"/>). The CLI keeps them.</param>
     /// <param name="imported">The app's Import: a file an earlier version wrote gets the one-time profile updates
     /// (<see cref="ProfileMigrations.ForImport"/>), said in <paramref name="log"/>.</param>
-    public VrProfile LoadProfile(string path, bool keepDeveloper = true, bool imported = false, Action<string>? log = null)
+    /// <param name="current">With <paramref name="imported"/>: the pilot's profile on screen. The file's OpenXR runtime
+    /// file, DLSS 5 runtime file, alternative Quad Views provider and developer payload stay only where this profile has
+    /// the same path (<see cref="VrProfile.WithoutForeignPaths"/>); the names of the ones left out go to
+    /// <paramref name="left"/> and <paramref name="log"/>.</param>
+    public VrProfile LoadProfile(string path, bool keepDeveloper = true, bool imported = false, Action<string>? log = null, VrProfile? current = null, ICollection<string>? left = null)
     {
         // Settled exactly like the interface's feature checklist, so a combination it fixes by itself is not an error here.
         VrProfile loaded;
@@ -1518,6 +1522,13 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
         try { loaded = JsonData.Deserialize<VrProfile>(text); }
         // A report, another app's JSON or a profile from a newer version: say so instead of a serializer message.
         catch (System.Text.Json.JsonException e) { throw new InvalidDataException($"This is not a DCS Control profile, or it was saved by a newer version of DCS Control. ({e.Message})", e); }
+        if (imported)
+        {
+            var leftOut = new List<string>();
+            loaded = loaded.WithoutForeignPaths(current, leftOut);
+            foreach (var name in leftOut) left?.Add(name);
+            if (leftOut.Count > 0) log?.Invoke("Import: not taken from the file, to be selected on this PC: " + string.Join(", ", leftOut));
+        }
         var p = ProfileValidation.ResolveFeatures(loaded.ForImport(keepDeveloper));
         // A missing or wrong DLSS 5 runtime file is shown on the Checks list instead of blocking the load, so the profile
         // can be opened and the file chosen again on the DLSS page.
