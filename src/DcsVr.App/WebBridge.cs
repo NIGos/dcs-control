@@ -619,7 +619,7 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
         foreach (var item in list.EnumerateArray())
         {
             if (item.ValueKind != JsonValueKind.Object || !item.TryGetProperty("pid", out var pid) || !pid.TryGetInt32(out var id)) throw new InvalidDataException("End DCS: an unreadable process id.");
-            judged.Add(new(id, item.TryGetProperty("startTicks", out var ticks) && ticks.TryGetInt64(out var t) ? t : 0));
+            judged.Add(new(id, item.TryGetProperty("startTicks", out var ticks) ? ticks.ValueKind == JsonValueKind.String ? long.TryParse(ticks.GetString(), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var s) ? s : 0 : ticks.TryGetInt64(out var t) ? t : 0 : 0));
         }
         return judged;
     }

@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using System.Text.Json.Serialization;
 
 namespace DcsVr.Core;
 
@@ -9,7 +10,9 @@ public sealed record RunningDcs(int Pid, string? ImagePath, int SessionId = -1);
 
 /// <summary>One DCS.exe as the stuck watch judged it: its process id and start time (UTC ticks, 0 when it cannot be read).
 /// End DCS ends only the DCS it warned about (review 07): a DCS started since, also under a reused id, is another one.</summary>
-public sealed record DcsInstance(int Pid, long StartTicks)
+// StartTicks (about 6.4e17) goes to the page as a string: a JavaScript number keeps only 53 bits, so the ticks came back
+// rounded and End DCS took every stuck DCS for one started since (0.7.6 review, audit 02).
+public sealed record DcsInstance(int Pid, [property: JsonNumberHandling(JsonNumberHandling.WriteAsString | JsonNumberHandling.AllowReadingFromString)] long StartTicks)
 {
     /// <summary>The same process: the same id and, when both are known, the same start time.</summary>
     public bool Same(DcsInstance other) => Pid == other.Pid && (StartTicks == 0 || other.StartTicks == 0 || StartTicks == other.StartTicks);

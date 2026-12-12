@@ -1151,7 +1151,7 @@ window.runWebSmoke = async function() {
       const fine = await poll({simulate:true}), noOffer = !$('dashStatus').querySelector('[data-end-dcs]');
       const stuck = await poll({simulate:true, stuck:'NoWindow'}), button = () => $('dashStatus').querySelector('[data-end-dcs]');
       const offered = fine.dcsStuck === null && noOffer && stuck.dcsStuck === 'NoWindow' && button()?.textContent === 'End DCS' && $('dashStatus').textContent.includes('has no window');
-      check('The offer names the DCS it is about (process id and start time)',fine.dcsStuckIds == null && Array.isArray(stuck.dcsStuckIds) && stuck.dcsStuckIds.length === 1 && stuck.dcsStuckIds[0].pid === 4242 && stuck.dcsStuckIds[0].startTicks === 1);
+      check('The offer names the DCS it is about (process id and start time, as a string: ticks pass 53 bits)',fine.dcsStuckIds == null && Array.isArray(stuck.dcsStuckIds) && stuck.dcsStuckIds.length === 1 && stuck.dcsStuckIds[0].pid === 4242 && stuck.dcsStuckIds[0].startTicks === '1');
       // Review 07: DCS restarted between the offer and the second click: nothing is ended and the page says so.
       button().click(); await ui.request('dcsStatus',{restart:true}); button().click(); await sleep(60); await waitIdle();
       const after = await ui.request('dcsStatus',{});

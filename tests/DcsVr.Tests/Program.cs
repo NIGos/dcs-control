@@ -1839,6 +1839,13 @@ Test("End DCS ends only the DCS it warned about: one started since, also under a
         Require(DcsProcess.Instances().SequenceEqual([new DcsInstance(5003, 4)]) && DcsProcess.EndStuck([new(5003, 4)]) is { Ended: 1, Restarted: false } && d.Kills == 1 && server.Kills == 0 && other.Kills == 0, "only this session's game DCS");
         // An unreadable start time (0) is matched by the id alone.
         Require(new DcsInstance(1, 0).Same(new(1, 5)) && new DcsInstance(1, 5).Same(new(1, 0)) && !new DcsInstance(1, 4).Same(new(1, 5)) && !new DcsInstance(2, 5).Same(new(1, 5)), "start times");
+        // Real start ticks are about 6.4e17, past JavaScript's 53-bit integers: they go to the page as a string and come back exact.
+        {
+            const long real = 639012345678901234;
+            var json = JsonData.Serialize(new { ids = new[] { new DcsInstance(4242, real) } });
+            var parsed = System.Text.Json.JsonSerializer.Deserialize<DcsInstance>("{\"Pid\":4242,\"StartTicks\":\"639012345678901234\"}");
+            Require(json.Contains("\"639012345678901234\"") && parsed!.StartTicks == real, "start ticks travel as a string: " + json);
+        }
         // The elevated command gets the same instances and refuses the same way.
         Require(DcsInstance.ParseList("4242:100, 4243:0") is [{ Pid: 4242, StartTicks: 100 }, { Pid: 4243, StartTicks: 0 }] && DcsInstance.ParseList("4242") is null && DcsInstance.ParseList("-1:2") is null && DcsInstance.ParseList(null) is null, "the command line's list");
         var cli = Make("end-dcs-cli-judged/DcsVr.Cli.exe", "cli");
