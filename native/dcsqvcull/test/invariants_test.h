@@ -85,6 +85,8 @@ const NotParts kNotParts[] = {
      "submitThread submitThreadLogSec submitThreadPause mtLockBench"},
     {"R2 prefilter size cache (vb_spread.h): the prefilter's own table, exact (one-way); off by default",
      "billboardPrefilterCache"},
+    {"W-11 prefilter from notes (vb_spread.h): refusals remembered until the next hooked IA set, inside the spread's hook, one-way exact; off by default",
+     "billboardPrefilterNotes"},
     {"extended IPD dormancy (cockpit_ipd.h LearnFrameH0): the learner's sampling rate only; off by default",
      "cockpitIpdLearnSparse"},
     {"governor: steps the recorders' settings only, nothing of its own",
