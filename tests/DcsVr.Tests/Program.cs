@@ -4313,7 +4313,7 @@ Test("DcsQvCull.ini trim: the module reads the same values as from the old full 
     // a missing key (ConfigurationWriters.DcsQvCullConstantTable; each checked against its read). Retired keys are not
     // read at all; a missing one is the same as the old constant 0. Developer mode writes them all again.
     var dropped = ConfigurationWriters.DcsQvCullConstants.ToDictionary(c => (c.Section, c.Key), c => c.Value);
-    Require(dropped.Count == 197, "196 constant keys and SwapProbe: " + dropped.Count);
+    Require(dropped.Count == 196, "195 constant keys (SrvTailTrim is written since W-18) and SwapProbe: " + dropped.Count);
     // GetPrivateProfile* reads the first key of a name in the first section of a name; a repeat would be a bug in either.
     Dictionary<(string, string), string> Parse(string ini)
     {
@@ -4373,6 +4373,8 @@ Test("DcsQvCull.ini trim: the module reads the same values as from the old full 
                 var want = changedDefaults.TryGetValue((section, key), out var c0) && value == c0.Old ? c0.Now : value;  // developer mode writes the new default
                 // GitHub #64: a profile-driven change, not the trim's: the symbology layer runs for the helmet with frame generation.
                 if ((section, key) == ("Perception", "SymbologyExport") && profile.UsesHelmetSymbology) want = "1";
+                // W-18 (GO 2026-12-12): [Model] SrvTailTrim is written with State filter, so a profile with it on writes 1.
+                if ((section, key) == ("Model", "SrvTailTrim")) want = now[("D3D", "SplitFilter")];  // the same switch, written the same way
                 Require(kept == want, $"{name}: [{section}] {key}={kept}, was {value}"); continue;
             }
             Require(dropped.TryGetValue((section, key), out var dflt), $"{name}: [{section}] {key} dropped but not a default-equal key");

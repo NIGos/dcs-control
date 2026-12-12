@@ -1,17 +1,22 @@
 // Offline test for srv_tail_trim.h (R15 F2): the trimmed setShaderResources
 // against a C++ transcription of dx11backend 0x1ac20 (and, when DCS is
-// installed (dcs_install.h), against the real function bytes copied from dx11backend.dll):
+// installed (dcs_install.h), against the real function bytes of the installed dx11backend.dll, found by content
+// through the resolve manifest as the payload finds them):
 //  1. fake cache arrays and a fake device: named grow / shrink / prefix / tail
 //     cases with the exact bound ranges, then a seeded random sequence; after
 //     every call the renderer bytes (counts and caches of all stages) and the
 //     fake device slots must be identical to stock's, the trim never binds more;
+//     five mutants (shrink end, end one short, count not stored, last slot
+//     only, shrunk tail not nulled) must each be told from stock by the same
+//     harness; latched off, the patched entry binds exactly stock's ranges;
 //  2. a fake dx11backend (two call sites with ApplyShaderBlock's call shape, a
 //     function entry, vcall thunks) on a real D3D11 device (hardware, WARP
 //     fallback): stock run, then the sites patched to the trim; after every
 //     call the VS/PS SRV slots read back with Get* must equal stock's. Then the
 //     verify route (0 mismatches), a d3d11 hazard unbind that makes the trim
 //     differ (verify latches, the stock state is in place), the byte checks,
-//     and detach restoring both sites byte for byte.
+//     detach restoring both sites byte for byte, and the key's "on" / "off"
+//     log lines.
 #pragma once
 
 namespace strtest {
@@ -173,7 +178,113 @@ void Logic() {
          static_cast<unsigned long long>(tb), sb ? 100.0 * (sb - tb) / sb : 0.0);
 }
 
-// Optional: the transcription against the real bytes of the analysed build.
+// ---------------------------------------------------------------------------
+// 1b. Mutants: the harness above must tell every wrong trim from stock
+// ---------------------------------------------------------------------------
+// Each mutant is Trim with one plausible mistake in the range or the cache update. The random harness (Both) must
+// find a difference for every one of them, or its "identical to stock" verdict would not mean anything.
+enum Mut { kNoShrinkEnd, kEndAtLastDiff, kNoCountStore, kBindLastOnly, kNoShrinkNull, kMutants };
+const char* const kMutNames[kMutants] = {"shrink not bound through the old count", "end one short (last change left out)",
+                                         "count slot not stored", "only the last changed slot bound",
+                                         "shrunk tail not nulled in the cache"};
+
+template <int M>
+void __fastcall MutTrim(uint8_t* self, int stage, void* setter, uint32_t, uint32_t count, void* const* views) {
+  uint32_t* const countSlot = reinterpret_cast<uint32_t*>(self + srvspan::kCountOff) + stage;
+  void** const cache = reinterpret_cast<void**>(self + srvspan::kShadowOff + static_cast<size_t>(stage) * srvspan::kStageStride);
+  const uint32_t old = *countSlot;
+  uint32_t i = 0;
+  while (i < count && cache[i] == views[i]) ++i;
+  uint32_t first = i, end = first;
+  for (; i < count; ++i)
+    if (cache[i] != views[i]) {
+      cache[i] = views[i];
+      end = i + 1;
+      if constexpr (M == kBindLastOnly) first = i;
+    }
+  if constexpr (M == kEndAtLastDiff)
+    if (end > first) --end;
+  if (old > count) {
+    if constexpr (M != kNoShrinkNull) memset(cache + count, 0, (old - count) * sizeof(void*));
+    if constexpr (M != kNoShrinkEnd) end = old;
+  }
+  if constexpr (M != kNoCountStore) *countSlot = count;
+  if (end > first)
+    reinterpret_cast<Setter>(setter)(*reinterpret_cast<void**>(self + 0x30), first, end - first, cache + first);
+}
+
+template <int M>
+bool KillsMutant(int* step) {
+  static Side s, t;
+  s.Reset();
+  t.Reset();
+  void* views[6][128] = {};
+  for (int k = 0; k < 300000; ++k) {
+    const int stage = static_cast<int>(Rand() % 6);
+    void** v = views[stage];
+    const uint32_t count = Rand() % 16 == 0 ? Rand() % 129 : Rand() % 24;
+    for (uint32_t c = 0, n = Rand() % 4; c < n && count; ++c) v[Rand() % count] = V(static_cast<int>(Rand() % 7));
+    RefStock(s.self, stage, kFakeSetters[stage], 0, count, v);
+    MutTrim<M>(t.self, stage, kFakeSetters[stage], 0, count, v);
+    if (memcmp(s.self + 0x38, t.self + 0x38, kSelfBytes - 0x38) != 0 ||
+        memcmp(s.dev.slots, t.dev.slots, sizeof(s.dev.slots)) != 0) {
+      *step = k;
+      return true;
+    }
+  }
+  return false;
+}
+
+void Mutants() {
+  int steps[kMutants] = {};
+  const bool killed[kMutants] = {KillsMutant<kNoShrinkEnd>(&steps[0]), KillsMutant<kEndAtLastDiff>(&steps[1]),
+                                 KillsMutant<kNoCountStore>(&steps[2]), KillsMutant<kBindLastOnly>(&steps[3]),
+                                 KillsMutant<kNoShrinkNull>(&steps[4])};
+  for (int m = 0; m < kMutants; ++m) {
+    char what[160];
+    snprintf(what, sizeof(what), "srv trim mutant \"%s\": the stock comparison finds it (step %d)", kMutNames[m], steps[m]);
+    Check(killed[m], what);
+  }
+  // The real trim is not a mutant: the same harness finds nothing (the guard's fallback is the transcription).
+  tr::g_fn = &RefStock;
+  static Side s, t;
+  s.Reset();
+  t.Reset();
+  void* views[6][128] = {};
+  bool ok = true;
+  for (int k = 0; k < 300000 && ok; ++k) {
+    const int stage = static_cast<int>(Rand() % 6);
+    void** v = views[stage];
+    const uint32_t count = Rand() % 16 == 0 ? Rand() % 129 : Rand() % 24;
+    for (uint32_t c = 0, n = Rand() % 4; c < n && count; ++c) v[Rand() % count] = V(static_cast<int>(Rand() % 7));
+    ok = Both(s, t, &RefStock, stage, count, v);
+  }
+  Check(ok, "srv trim: the mutant harness finds no difference for the real trim (300k calls)");
+}
+
+// Latched off (verify mismatch or the payload's fault path, sites still patched): Trim is stock, call for call.
+void Latched() {
+  tr::g_fn = &RefStock;
+  tr::g_disabled = true;
+  static Side s, t;
+  s.Reset();
+  t.Reset();
+  void* views[6][128] = {};
+  bool ok = true;
+  for (int k = 0; k < 100000 && ok; ++k) {
+    const int stage = static_cast<int>(Rand() % 6);
+    void** v = views[stage];
+    const uint32_t count = Rand() % 24;
+    for (uint32_t c = 0, n = Rand() % 4; c < n && count; ++c) v[Rand() % count] = V(static_cast<int>(Rand() % 7));
+    ok = Both(s, t, &RefStock, stage, count, v) && s.dev.calls == t.dev.calls && s.dev.bound == t.dev.bound &&
+         s.dev.lastFirst == t.dev.lastFirst && s.dev.lastN == t.dev.lastN;
+  }
+  tr::g_disabled = false;
+  Check(ok, "srv trim: latched off, the patched entry binds exactly stock's ranges (100k calls, every bind call equal)");
+}
+
+// Optional: the transcription against the real bytes of the installed build, found by content (srvspan::ResolveIn:
+// setShaderResources by its export and masked hash, the same resolution the payload uses), never by a fixed RVA.
 void* __cdecl MemsetShim(void* d, int c, size_t n) { return memset(d, c, n); }
 
 void RealBytes() {
@@ -181,25 +292,32 @@ void RealBytes() {
     dcsinstall::Skip("srv trim (real setShaderResources bytes)");
     return;
   }
-  const std::wstring path = dcsinstall::Bin() + L"dx11backend.dll";
-  HMODULE m = LoadLibraryExW(path.c_str(), nullptr, LOAD_LIBRARY_AS_IMAGE_RESOURCE | LOAD_LIBRARY_AS_DATAFILE);
-  if (!m) {
-    QvSkip("srv trim: %ls not mapped\n", path.c_str());
+  rstest::Image img;
+  if (!img.Load(L"dx11backend.dll")) {
+    QvSkip("srv trim: dx11backend.dll not read from the install\n");
     return;
   }
-  const uint8_t* base = sigscan::ImageBase(m);
-  const uint32_t len = srvspan::kFnEnd - srvspan::kFn;
-  if (shadowtex::Fnv(base + srvspan::kFn, len) != srvspan::kFnHash) {
-    QvSkip("srv trim: dx11backend.dll is not the analysed build\n");
-    FreeLibrary(m);
+  const bool savedCache = resolve::cache::g_disabled;
+  resolve::cache::g_disabled = true;  // never the user's folder from a test
+  resolve::Engine e(resolve::gen::kManifest);
+  srvspan::Resolved res;
+  const char* why = srvspan::ResolveIn(e, img.p, &res);
+  resolve::cache::g_disabled = savedCache;
+  Check(!why, "srv trim: setShaderResources and its two ApplyShaderBlock calls found by content in the installed "
+              "dx11backend.dll");
+  if (why) {
+    printf("     %s\n", why);
     return;
   }
+  printf("     setShaderResources at +0x%x, calls at +0x%x / +0x%x (analysed build: +0x%x)\n", res.fn, res.sites[0],
+         res.sites[1], srvspan::kFn);
+  const resolve::FnSig& sig = resolve::gen::kSig_DX_setShaderResources;
+  const uint32_t len = sig.len;
   auto* page = static_cast<uint8_t*>(VirtualAlloc(nullptr, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
   memset(page, 0xCC, 4096);
-  memcpy(page, base + srvspan::kFn, len);
-  FreeLibrary(m);
-  // The one rel32 out of the function: call memset at 0x1acc3 -> a shim in the page.
-  const uint32_t call = 0x1acc3 - srvspan::kFn;
+  memcpy(page, img.p + res.fn, len);
+  // The one rel32 out of the function (call memset): the signature's only mask is its displacement.
+  const uint32_t call = sig.maskCount == 1 && sig.masks[0].at >= 1 ? sig.masks[0].at - 1 : 0;
   uint8_t* shim = page + 0x200;
   shim[0] = 0x48;
   shim[1] = 0xB8;
@@ -469,6 +587,27 @@ void Device() {
     tr::Detach();
     Check(tr::g_patched.load() == 0 && memcmp(m + kSites[0], orig[0], 5) == 0 && memcmp(m + kSites[1], orig[1], 5) == 0,
           "srv trim: detach restores both call sites byte for byte");
+    // The key's log lines, the flight read-out's engagement evidence: one "on" when the sites go to the trim, one
+    // "off" when the key takes them back to stock; a repeated call says nothing.
+    ResetState();
+    Check(tr::InstallAt(m, kSites, kFnRva, false), "srv trim: reinstall (key lines)");
+    StartReportCapture();
+    ApplySrvTailTrim(true);
+    const bool onPatched = tr::g_patched.load() == 1 && tr::SiteCalls(m + kSites[0], tr::g_stub);
+    ApplySrvTailTrim(true);
+    ApplySrvTailTrim(false);
+    ApplySrvTailTrim(false);
+    const std::string keyLog = StopReportCapture();
+    auto count = [&](const char* what) {
+      size_t n = 0;
+      for (size_t at = keyLog.find(what); at != std::string::npos; at = keyLog.find(what, at + 1)) ++n;
+      return n;
+    };
+    Check(onPatched && count("srv tail trim: on") == 1 && count("srv tail trim: off") == 1 &&
+              count("off for this session") == 0 && tr::g_patched.load() == 0 &&
+              memcmp(m + kSites[0], orig[0], 5) == 0 && memcmp(m + kSites[1], orig[1], 5) == 0,
+          "srv trim: [Model] SrvTailTrim 1 then 0: one \"srv tail trim: on\", one \"srv tail trim: off\", sites stock "
+          "again");
     // A site changed between install and attach is refused.
     ResetState();
     Check(tr::InstallAt(m, kSites, kFnRva, false), "srv trim: reinstall");
@@ -490,6 +629,8 @@ void Device() {
 
 void Run() {
   Logic();
+  Mutants();
+  Latched();
   RealBytes();
   Device();
 }

@@ -667,7 +667,9 @@ public sealed record VrProfile
     public bool EngineEffectBufferSkip { get; init; } = true;
     /// <summary>[D3D] SplitFilter: DCS's renderer sets D3D11 state (shaders, buffers, textures, samplers) it already has
     /// set; the repeat is skipped at DCS's own call sites. Verified exact live (362 frames, 0 mismatches); measured
-    /// about CPU −1.2 %, +0.5 to 1 % FPS. Turns itself off after a DCS update.</summary>
+    /// about CPU −1.2 %, +0.5 to 1 % FPS. Turns itself off after a DCS update. Also writes [Model] SrvTailTrim=1 (W-18): a
+    /// texture list whose tail DCS already has bound is set without that tail. Exact live (0 mismatches in 5256 frames) and
+    /// GO 2026-12-12 (2.9.33, run 20261212-0713, frame −0.107 ms [−0.214, −0.001], 12/12 pairs). Re-read every second.</summary>
     public bool EngineStateFilter { get; init; } = true;
     /// <summary>[D3D] ChainFast and ShaderFast (module defaults 7 and 3: faster terrain compute chains and wider shader
     /// grids, the same image). On writes nothing, so the module's defaults apply; off writes ChainFast=0 and

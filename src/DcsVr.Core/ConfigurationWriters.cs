@@ -317,7 +317,7 @@ public static class ConfigurationWriters
         Cull: Enabled=0 DebugHole=0 FocusKeepFraction=-1 SafetyNdc=0.05 NativeKeepFraction=0.35 SaccadeDeg=1.0 SaccadeHoldFrames=6 FocusRatio=0.80 ApexTolerance=0.02
         D3D: Meter=0 Filter=0 SplitFilterOps=0x4ff ChainFast=7 ShaderFast=3 PeriphInstFilter=0:retired FocusBroadcast=0:retired
         Shadow: TightCasters=0 DebugInvert=0
-        Model: SlabBytes=4096 BigPageBytes=4194304 GBufferBatching=0 ParallelUpload=0 DirectUpload=0 ShadowRecorderScope=0x30f ShadowRecorderWaitUs=200 ShadowRecorderPriority=0 ShadowRecorderSplit=0xf ShadowRecorderInstancing=1 GBufferRecorderScope=0x10055 GBufferRecorderMaxSegments=12 GBufferRecorderHelpers=2 GBufferRecorderWaitUs=300 GBufferRecorderIsland=30 GBufferRecorderRedo=1 GBufferRecorderSwapAhead=1 GBufferRecorderCockpit=1 GBufferRecorderByOrdinal=1 SrvTailTrim=0 PassFlush=0
+        Model: SlabBytes=4096 BigPageBytes=4194304 GBufferBatching=0 ParallelUpload=0 DirectUpload=0 ShadowRecorderScope=0x30f ShadowRecorderWaitUs=200 ShadowRecorderPriority=0 ShadowRecorderSplit=0xf ShadowRecorderInstancing=1 GBufferRecorderScope=0x10055 GBufferRecorderMaxSegments=12 GBufferRecorderHelpers=2 GBufferRecorderWaitUs=300 GBufferRecorderIsland=30 GBufferRecorderRedo=1 GBufferRecorderSwapAhead=1 GBufferRecorderCockpit=1 GBufferRecorderByOrdinal=1 PassFlush=0
         Effects: SkipSameConstantUpload=0
         Prefetch: WindowMs=5000 TableBits=20
         Threads: Census=0 WorkerPlacement=2 PlaceRecheckSec=60
@@ -441,6 +441,7 @@ public static class ConfigurationWriters
         ShadowRecorder={(p.EngineShadowRecorder ? 1 : 0)}
         ; Helper threads per shadow cascade: 1 on CPUs with 8 logical cores or fewer, so DCS keeps its own threads.
         ShadowRecorderHelpers={(Environment.ProcessorCount <= 8 ? 1 : 3)}
+        SrvTailTrim={(p.EngineStateFilter ? 1 : 0)}
         GBufferRecorder={(p.EngineGBufferRecorder ? 1 : 0)}{(p.UsesRecordersEmulatedLists && emulatedListsMatter ? "\n; Without driver command lists (AMD Radeon, for example): the recorders on the lists the D3D11 runtime emulates.\nRecordersEmulatedLists=1" : "")}{(shaderCache is null ? "" : "\n; The compiled shader variants, kept in DCS Control's own folder: Back to stock DCS does not delete them, so the\n; first minutes of a mission are not slower again after it. DcsVr.Cli clear-shader-cache deletes them.\nShaderCacheDir=" + shaderCache)}{(p.EngineOptimizations ? ShaderCacheKeys(p) : "")}
 
         [Texture]

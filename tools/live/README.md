@@ -19,6 +19,8 @@ The only change against the originals: in `rig\blocks\a6-repeat.ps1` the user te
 | `readout_logcheck.py` | Not a copy: written here (2026-12-11). Generic log-assertion reader for engagement and smoke checks that claim no gain; the rule of each check is a spec in `specs\` and its sha16 is what gets pre-registered (`--sha <spec>` prints it). Usage and spec format in its docstring. |
 | `specs\*.json` | The checks `readout_logcheck.py` reads (one per Retest queue entry, e.g. `q41_bbpack_shipped.json`). |
 | `test_readout_logcheck.py` | Its tests, synthetic arm folders and the shipped specs: `py -3 -I test_readout_logcheck.py`. |
+| `readout_srvtrim.py` | W-18 `[Model] SrvTailTrim`: verify + ABBA rules pre-registered in its docstring (written here first, 2026-12-11; copy it next to `readout_refly.py` in the round's live folder, or pass `--engine-dir`). |
+| `test_readout_srvtrim.py` | Its own rules (verify, engagement, verdict) on synthetic lines; needs no engine: `py -3 -I test_readout_srvtrim.py`. |
 
 ## rig/ (from artifacts\motion-study\fg-diag and its tools\)
 
