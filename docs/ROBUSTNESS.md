@@ -10,8 +10,8 @@ State: `r12/integ` (550dc3b3), 2026-12-11, DCS 2.9.33.31054. S7 is merged (48387
 counter finds DCS by a fixed address or a PE stamp; the open list below is empty. Outside the engine module, dcs-cpu-opt
 still also accepts 2.9.32 builds by PE identity as a fast path (section 5); on any other build its content checks decide.
 On 2.9.33 the S7 resolution rests on the offline resolver tests: the only live resolve log on 2.9.33 (verify r12) was
-taken on trial-r12 bc02bccf, before S7; the re-read on the final package is queued
-([MEASUREMENTS.md, Q5](MEASUREMENTS.md#q5)).
+taken on trial-r12 bc02bccf, before S7; the re-read on the final package (cand-r12d) passed on 2026-12-12
+([MEASUREMENTS.md, r12 verify](MEASUREMENTS.md#r12-verify-2-9-33)).
 
 ## The rule that comes first: the terrain zone check
 

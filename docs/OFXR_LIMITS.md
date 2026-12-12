@@ -7,7 +7,7 @@ their own dates. Each limit has its numbers and the file they come from.
 State: `r12/integ` (550dc3b3), 2026-12-11, series 0001-0221. Open on this date: OFXR 0219 (free cadence planner v2)
 flew LOCKED at 3X (fps 30.17, 3X share 0.99, 0 fall-backs) on the clean 11:06 start of 2026-12-11; the cause (the planner pairs each frame's end with the wait before its own)
 is fixed by patch 0222 on `fix/ofxr-0219-lock` (cdabc2ab), merged into r12 2026-12-11, not flown ([MEASUREMENTS.md, OFXR 0219](MEASUREMENTS.md#r12-ofxr-0219-free-cadence),
-[Q6](MEASUREMENTS.md#q6)). The 0220 / 0221 pacing suite (47 tests) has not run yet ([Q4](MEASUREMENTS.md#q4)).
+[Q6](MEASUREMENTS.md#q6)). The 0220 / 0221 pacing suite passed in the cand-r12d build on 2026-12-12 (OFXR 97 + 95 tests).
 
 The evidence files are flight notes and logs in the developer's `artifacts\` folder. That folder is not in the
 repository; the names are given so a number can be traced to its flight. Patch numbers are files in
@@ -237,4 +237,4 @@ asks (a 3X start's 30 FPS limit holds a switch to 2X or Auto back to the next la
 values: they mean nothing to the layer while adaptive control is off, and adaptive cadence comes back with Auto only
 if the session started with it. A full apply writes them as the profile says; the next launch does that.
 
-Not flown from the app: Retest queue [Q40](MEASUREMENTS.md#q40).
+Flown from the app on 2026-12-12 (cand-r12d): Auto → 2X → Auto, PASS ([MEASUREMENTS.md](MEASUREMENTS.md#fg-mode-live-switch)).

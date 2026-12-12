@@ -6,7 +6,7 @@ Draft for the next version; its heading becomes the version when it is released.
 
 - **DCS World 2.9.33.31054.** Every engine optimization, the CPU optimizations (terrain lookup, ground vehicle routes, Reduce sound update frequency), and the scene layout and cockpit overlay that Depth boost's dual camera and Sharp HUD use, now find DCS's code by what it contains (a unique pattern, the function's extent and a checksum of its bytes), not by DCS's build. No part needs DCS's build to be on a known list. A part whose code changed, or is found more than once or not at all, stays off and DCS runs that part as stock; `DcsQvCull.log` (or `DcsCpuOpt.log`) names the part and the reason.
 - 0.7.5 runs safely on 2.9.33 but turns off the engine optimizations that check DCS's build, among them the multi-threaded shadows and G-buffer. This version runs them all.
-- Measured on 2.9.33, a heavy mission, CPU-bound, frame generation off, every engine optimization on against stock DCS (8 clean ABBA pairs): the frame interval drops from about 26.0 to 19.3 ms (-6.77 ms, 95 % CI -7.01 to -6.52 ms, about 35 % more frames), and DCS's GPU busy time drops by 2.99 ms per frame.
+- Measured on 2.9.33, a heavy mission, CPU-bound, frame generation off, every engine optimization on against stock DCS (8 clean ABBA pairs): the frame interval drops from about 28.8 to 20.0 ms (-8.77 ms, 95 % CI -9.05 to -8.50 ms, about 44 % more frames), and DCS's GPU busy time drops by 4.10 ms per frame.
 
 ## Added
 
