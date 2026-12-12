@@ -839,7 +839,10 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
         // DCS reads it at start: a new mode goes live only while the limit DCS runs with lets it render what the mode
         // asks (FrameCapHolds; OFXR paces DCS below it). Then the limit alone does not hold the mode back (ignoreCap).
         var modeChanges = launchDraft.FrameGenFactor != applied.Profile.ForLaunch().FrameGenFactor;
+        // A session that gave up its two-slot ring while running holds its multiplier (LiveSettings.FgMultiplierHeld):
+        // the mode waits for the next launch instead of being written and reported as applied.
         var fgMode = LiveSettings.FgModeInstalled(journal) && LiveSettings.FgModeSwitchable(applied.Profile.ForLaunch())
+            && !LiveSettings.FgMultiplierHeld()
             && (!modeChanges || FrameCapHolds(launchDraft, journal, inventory));
         var ignoreCap = fgMode && modeChanges;
         var audioOnLive = !applied.Profile.ForLaunch().UsesCpuOptSoundCull && (launchDraft.Desktop || !launchDraft.BinauralLateHeadTracking)

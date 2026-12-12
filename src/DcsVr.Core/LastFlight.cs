@@ -482,8 +482,12 @@ public static partial class LastFlight
             // Reason 5 is adaptive control turned on or off; the others change the multiplier between 2 and 3. Adaptive
             // cadence: 8 enters 1X, 9-12 leave it; 13 turns cadence on (a=0) or off (b=0). 14 and up are told-time offset
             // moves and blocked moves (OFXR 0061), not switches; like 8-12, only cadence makes them.
+            // Switches are what adaptive control decided. Not counted: 12, 1X left because cadence or generation
+            // stopped (the pilot chose a fixed mode in flight, a stall, the session's end: nothing was decided), and 4,
+            // the multiplier the pilot chose in flight (the live mode switch writes it as a=old b=new).
             else if (result >= 14) cadence = true;
-            else if (result is >= 8 and <= 12) { switches++; cadence = true; }
+            else if (result == 12) cadence = true;
+            else if (result is >= 8 and <= 11) { switches++; cadence = true; }
             else if (result == 13 && a == 0 && b != 0)
             {
                 cadence = true;
@@ -491,7 +495,7 @@ public static partial class LastFlight
                 if (ulong.TryParse(m.Groups[5].Value, NumberStyles.None, CultureInfo.InvariantCulture, out var c) && c <= 2) preference = (PassThroughPreference)(int)c;
             }
             // 13 with a and b both 2 or 3 is cadence moving the session between 3X and 2X; with 0 it only turns cadence on or off.
-            else if (result != 5 && a != b && a is 2 or 3 && b is 2 or 3) switches++;
+            else if (result != 5 && result != 4 && a != b && a is 2 or 3 && b is 2 or 3) switches++;
         }
         if (shownSeconds > 0) { one = (int)Math.Round(shown1); two = (int)Math.Round(shown2); three = (int)Math.Round(shown3); }
         // The seconds at a fixed multiplier stay as latency_status says (a flight at 2X switched to Only when needed later).
