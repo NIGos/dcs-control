@@ -1569,6 +1569,30 @@ void FixtureTests(Dev& D, ID3D11ComputeShader* cs, Variant v, const char* root) 
 void Run() {
   // pure parts
   {
+    // A chain's block list whose copy failed (no staging buffer: x > 0, nothing copied) has no block to read again:
+    // the recheck's pick was `% min(x, 0)`, an integer divide fault on the payload worker.
+    Check(eolive::RecheckSpan(117, 0) == 0 && eolive::RecheckSpan(0, 468) == 0 && eolive::RecheckSpan(117, 468) == 117 &&
+              eolive::RecheckSpan(4096, 117) == 117,
+          "empty oracle: the recheck picks only among the listed blocks that were copied (none: no recheck)");
+    // The fast proof's block summary belongs to one fetch of the block: a block fetched again (possibly into the freed
+    // vector's address, same size and count) is summarized again; fetch ids never repeat, in any cache.
+    eolive::BlockCache bc;
+    const uint64_t f1 = eolive::NextFetchId(), f2 = eolive::NextFetchId();
+    bc.fetchId[0x2f41] = f1;
+    eolive::Sum s;
+    const bool fresh0 = eolive::SumCurrent(s, eolive::FetchIdOf(bc, 0x2f41), 1024, 128, 1);
+    s.fetch = f1, s.n = 1024, s.count = 128, s.v = 1;
+    const bool same = eolive::SumCurrent(s, eolive::FetchIdOf(bc, 0x2f41), 1024, 128, 1);
+    bc.fetchId[0x2f41] = f2;  // fetched again: the same size and count
+    const bool refetched = eolive::SumCurrent(s, eolive::FetchIdOf(bc, 0x2f41), 1024, 128, 1);
+    const bool unknown = eolive::SumCurrent(s, eolive::FetchIdOf(bc, 0x2f42), 1024, 128, 1);
+    Check(f1 != 0 && f2 > f1 && !fresh0 && same && !refetched && !unknown &&
+              !eolive::SumCurrent(s, f1, 1016, 128, 1) && !eolive::SumCurrent(s, f1, 1024, 127, 1) &&
+              !eolive::SumCurrent(s, f1, 1024, 128, 2),
+          "empty oracle: a block summary is reused only for the fetch it was built from (a refetch, another size, "
+          "count or kernel variant: built again)");
+  }
+  {
     uint32_t w[8] = {7, 0, 0, 0, 0x3f800000u, 0, 0x3f000000u, 1};  // type 7, Xaxis (1, 0), seed 0.5, option 1
     const Inst in = Decode(kSimple, w);
     Check(in.type == 7 && std::fabs(in.s - std::sqrt(1.25f)) < 1e-6f && std::fabs(in.zlen - 1.0f) < 1e-6f,
