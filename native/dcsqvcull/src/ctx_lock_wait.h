@@ -6,8 +6,16 @@
 // Why a new probe: [D3D] MtLockBench (d3d11_submit.h MtProbe) times Enter+Leave pairs at the frame boundary only, needs
 // the submit proxy (which refuses the split filter, ~0.3 ms of regime change) and cannot see a wait inside the frame.
 //
+// LIVE 2026-12-12 (rounds 20261212-1826 and -1941, FG on, OFXR generating: 67 k synthesis pairs): protection stayed
+// OFF on DCS's context for the whole flight (ID3D11Multithread::GetMultithreadProtected at every retry) and no
+// thread took the lock more than ~5 k/s, so no render thread was elected. Why: a D3D11 application runs through OFXR's
+// D3D11 bridge (external/ofxr-djules75 src/layer/openxr_layer.cpp: "d3d11_device stays null: no interop, no
+// runtime-entry gate"); SetMultithreadProtected(TRUE) is only in the D3D11-D3D12 interop, which DCS never uses. The
+// trace below assumed the interop. With protection off d3d11 takes no context lock around DCS's calls: b.1 has no
+// cost to remove in the shipped regime (closed, docs/PARKED.md). The probe still works where protection is on
+// (Cheeky eye calibration, this payload's submit proxy).
 // Where the render thread can wait on d3d11's lock (2026-12-11 trace; the lock exists only while multithread
-// protection is on, i.e. with OFXR's frame generation):
+// protection is on, which this trace took to be the case with OFXR's frame generation; see above: it is not):
 //   - OFXR turns protection on for the life of DCS's device (external/ofxr-djules75 src/d3d11/d3d11_d3d12_interop.cpp,
 //     D3D11 interop init: "Enable it for the life of the device"), because its presenter thread could submit through
 //     the application's context. For DCS the presenter is forbidden (src/layer/openxr_layer.cpp presenter_forbidden:
@@ -482,7 +490,7 @@ inline void Elect(uint64_t nowMs, uint64_t frames, DWORD hintTid, ID3D11DeviceCo
       g_lastNoRtMs = nowMs;
       snprintf(line, sizeof line,
                "ctx lock: no render thread yet: the busiest thread took d3d11's context lock %.0f times/s (needs %llu; "
-               "protection %s: with FG off DCS's calls do not take it); retried every %llu s",
+               "protection %s: DCS's calls do not take it; OFXR's D3D11 bridge never turns it on); retried every %llu s",
                best / sec, static_cast<unsigned long long>(kBootMinPerSec), Protection(ctx),
                static_cast<unsigned long long>(kBootRetryMs / 1000));
       emit(line);
