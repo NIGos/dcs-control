@@ -297,12 +297,15 @@ public static class EngineOptimizations
         var text = System.Text.RegularExpressions.Regex.Replace(line,
             @";\s*(unavailable|off|skipped|not installed|off for this session|jobs start at .*|lists run one by one)\s*$", "");
         bool Any(params string[] words) => words.Any(w => text.Contains(w, StringComparison.OrdinalIgnoreCase));
+        // Whole words: "fault" is not in "default", "exception" not in "exceptional".
+        bool Word(string words) => System.Text.RegularExpressions.Regex.IsMatch(text, @"(?<![A-Za-z])(?:" + words + @")(?![A-Za-z])",
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
         if (Any("unknown patch", "expected bytes changed")) return "another program had already changed DCS's code there";
         if (Any("not as analysed", "not the analysed build", "not an analysed build", "does not match", "do not match", "unexpected bytes",
                 "build mismatch", "unknown build", "unverified", "another build", "not the proven one"))
             return BuildNotRecognised;
         if (Any("no memory", "out of memory", "could not allocate", "allocation failed")) return "there wasn't enough memory for it";
-        if (Any("access violation", "fault", "exception", "latched", "mismatch", "differs", "differed")) return "it caught a problem while running and stopped";
+        if (Word("access violation|faults?|faulted|exceptions?|latched|mismatch|mismatched|mismatches|differs|differed")) return "it caught a problem while running and stopped";
         if (Any("could not", "not hooked", "hook unavailable", "not found", "not matched", "not safe", "checks incomplete", "not granted"))
             return "a check on DCS's code failed";
         if (Any("not installed")) return "a part it needs is off";

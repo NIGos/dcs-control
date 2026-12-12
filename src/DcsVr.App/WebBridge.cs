@@ -244,7 +244,7 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
                         break;
                     case "updateSettings":
                         var enabled = Flag("checkForUpdates");
-                        Settings.Save((Settings.Read() ?? throw new IOException("DCS Control's settings file could not be read just now. Try again.")) with { CheckForUpdates = enabled });
+                        Settings.Update(s => s with { CheckForUpdates = enabled });
                         // Turned off, no update is announced any more; turned on, the next check (or Check now) finds it again.
                         if (!enabled) lock (_updateLock) _lastCheck = null;
                         break;
@@ -283,7 +283,7 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
                         using (Process.Start(new ProcessStartInfo(url) { UseShellExecute = true })) { }
                         return Reply(id, new { });
                     case "supportOff":
-                        Settings.Save((Settings.Read() ?? throw new IOException("DCS Control's settings file could not be read just now. Try again.")) with { SupportOff = true });
+                        Settings.Update(s => s with { SupportOff = true });
                         return Reply(id, new { });
                 }
                 return Reply(id, UpdateView());
@@ -327,7 +327,7 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
                         break;
                     case "noticesSettings":
                         var on = data.ValueKind == JsonValueKind.Object && data.TryGetProperty("on", out var o) && o.ValueKind == JsonValueKind.True;
-                        Settings.Save((Settings.Read() ?? throw new IOException("DCS Control's settings file could not be read just now. Try again.")) with { Notices = on });
+                        Settings.Update(s => s with { Notices = on });
                         break;
                     case "noticesOpen":
                         if (Field("notice") is not { } open || !_shownNotices.TryGetValue(open, out var notice) || notice.Link is not { } link || !Notices.AllowedLink(link)) throw new InvalidOperationException("This notice has no link.");

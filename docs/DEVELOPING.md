@@ -217,8 +217,11 @@ To publish a notice:
    `desktop`) and `features` (`engine`, `cpuOpt`, `frameGeneration`, `dlss5`, `quadViews`, `depthBoost`,
    `pupilShift`, `audio`, `cpuBoost`; any of them). `verifiedDcsBuilds` lists, per app version range, the DCS builds
    checked with it: Home's "has not been checked yet" line stays away for them.
-2. `pwsh -File scripts/sign-notices.ps1` checks the file with the app's rules and writes `notices.json.sig` (the
-   release key, as `sign-release.ps1`); `-CheckOnly` checks without signing.
+2. `pwsh -File scripts/sign-notices.ps1` checks the file with the app's rules, writes the issue time into it
+   (`"issued"`, UTC, always later than the one it had) and writes `notices.json.sig` (the release key, as
+   `sign-release.ps1`); `-CheckOnly` checks without signing. Never type `issued` by hand: the app drops a feed older
+   than the newest one it has kept (and one without `issued` once it has kept one with it), so an earlier signed pair
+   from git history cannot be served again. The app shows its saved copy for 30 days after the last feed GitHub gave.
 3. Commit both files together and push `main`. `.gitattributes` keeps them byte for byte; a feed edited after signing
    is dropped by every app until it is signed again. To withdraw a notice, remove it (or set `end`) and sign again.
 
