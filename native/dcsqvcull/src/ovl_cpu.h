@@ -268,6 +268,13 @@ inline bool ReadSlot(void** slot, SlotReadFn slotValue, void** out) {
   *out = slotValue(slot);
   return true;
 }
+// The render point's import slot may be hooked: readable, and holding `exp` (GraphicsVista's export of
+// RenderObject::render; our own hook from another payload version is seen through slotValue as its original). False
+// with any other value in it: another tool's hook, which is never replaced or chained.
+inline bool RenderSlotClean(void** slot, void* exp, SlotReadFn slotValue) {
+  void* cur = nullptr;
+  return exp && ReadSlot(slot, slotValue, &cur) && cur == exp;
+}
 inline const char* VerifySitesIn(::resolve::Engine& e, uint8_t* const image[kModCount],
                                  const uintptr_t valueBase[kModCount], SlotReadFn slotValue, Sites* out,
                                  std::string* line) {
@@ -729,6 +736,8 @@ struct Stats {
   // The render point: replays decided per record through it; render calls in such a replay, of them matched to
   // DCS's record (the rest: recAlign); render calls passed through (another caller, no replay of ours).
   std::atomic<uint64_t> viaRender{0}, renderCalls{0}, renderRecs{0}, renderOther{0};
+  // Installs without the render point: its import slot held another tool's hook (left alone).
+  std::atomic<uint64_t> renderForeign{0};
   // Replays whose context VP was the view's camera only in cPerView's layout (not DCS 2.9.30's row-major).
   std::atomic<uint64_t> ctxColMajor{0};
   // The context bytes at the replay's return: put back, not ours any more (DCS wrote its camera: left); DCS re-set
@@ -2077,12 +2086,20 @@ bool Install() {
     grant[kVtCount] = ::resolve::payload::GrantFor(rg::CB_imp_render, 0, sizeof(void*));
     if (reinterpret_cast<void**>(grant[kVtCount].data()) != renderSlot) why = "the render import slot is not granted";
   }
-  // The render point: the slot must hold GraphicsVista's export (no other hook in it).
+  // The render point: hooked only while the slot holds GraphicsVista's export. Another tool's hook in it is left
+  // alone and the overlays install without the render point: the replays without a filter point are decided by the
+  // whole-frame scan (as before R32 r4, and as 0.7.5 did here), the symbology export stays off.
+  bool renderPoint = false;
   if (!why) {
     void* exp = reinterpret_cast<void*>(GetProcAddress(reinterpret_cast<HMODULE>(img[kModGv]), kRenderImport));
-    void* cur = nullptr;
-    if (!exp || !ReadSlot(renderSlot, &SlotOriginal, &cur) || cur != exp)
-      why = "RenderObject::render's import slot does not hold GraphicsVista's export";
+    renderPoint = RenderSlotClean(renderSlot, exp, &SlotOriginal);
+    if (!renderPoint) {
+      g_os.renderForeign++;
+      Log("cockpit ipd overlays (cpu): RenderObject::render's import slot (CockpitBase+0x%x) does not hold "
+          "GraphicsVista's export (another tool's hook): left as it is; replays without a filter point use the "
+          "whole-frame scan",
+          sites.renderIat);
+    }
   }
   if (why) {
     g_state = -1;
@@ -2092,18 +2109,19 @@ bool Install() {
         why);
     return false;
   }
-  for (const ::resolve::Grant& g : grant) ::resolve::ledger::Register(g);
+  // The write set: the three vtable slots, and the render import only when it is hooked.
+  for (int i = 0; i < kVtCount + (renderPoint ? 1 : 0); ++i) ::resolve::ledger::Register(grant[i]);
   if (!InstallAt(slot[kVtReplay], slot[kVtVis], slot[kVtComp], cc, img[kModVis] + sites.vt[kVtVis], true,
-                 renderSlot, img[kModCockpit] + sites.renderRet)) {
+                 renderPoint ? renderSlot : nullptr, renderPoint ? img[kModCockpit] + sites.renderRet : nullptr)) {
     g_state = -1;
     Log("cockpit ipd overlays (cpu): a vtable slot could not be hooked (the others put back); overlays at DCS's "
         "camera");
     return false;
   }
-  Log("cockpit ipd overlays (cpu): hooked the record replay, the two record filters and the record render point "
-      "(DCS's MVP camera set per record: HUD at DCS's camera, cockpit displays at the true eye once learned; sites "
-      "found by content: replay CockpitBase+0x%x, render slot +0x%x)",
-      sites.target[kVtReplay], sites.renderIat);
+  Log("cockpit ipd overlays (cpu): hooked the record replay, the two record filters%s (DCS's MVP camera set per "
+      "record: HUD at DCS's camera, cockpit displays at the true eye once learned; sites found by content: replay "
+      "CockpitBase+0x%x, render slot +0x%x)",
+      renderPoint ? " and the record render point" : "", sites.target[kVtReplay], sites.renderIat);
   return true;
 }
 // TickCfg: Install wanted (not installed yet, or hooks kept in pass-through by an uninstall).
@@ -2181,9 +2199,10 @@ void LogStats() {
       u(g_os.lResetMission), u(g_os.lResetCut), u(g_os.lResetInstall), u(g_os.sigFail), u(g_os.installRollback),
       u(g_os.busyAtStop), u(g_os.installBusy));
   Log("cockpit ipd overlays (cpu) render point %s: replays through it %llu, render calls %llu, records %llu, passed "
-      "through %llu; context VP in cPerView's layout %llu",
+      "through %llu; context VP in cPerView's layout %llu; installs without it (another tool's hook in its slot) "
+      "%llu",
       g_slotRender ? "hooked" : "not hooked", u(g_os.viaRender), u(g_os.renderCalls), u(g_os.renderRecs),
-      u(g_os.renderOther), u(g_os.ctxColMajor));
+      u(g_os.renderOther), u(g_os.ctxColMajor), u(g_os.renderForeign));
 }
 
 }  // namespace ocpu
