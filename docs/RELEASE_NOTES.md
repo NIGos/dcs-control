@@ -2,58 +2,60 @@
 
 ## Compatibility
 
-- **DCS World 2.9.33.31054.** Every engine optimization, the CPU optimizations (terrain lookup, ground vehicle routes, Reduce sound update frequency), and the scene layout and cockpit overlay that Depth boost's dual camera and Sharp HUD use, now find DCS's code by what it contains (a unique pattern, the function's extent and a checksum of its bytes), not by DCS's build. No part needs DCS's build to be on a known list. A part whose code changed, or is found more than once or not at all, stays off and DCS runs that part as stock; `DcsQvCull.log` (or `DcsCpuOpt.log`) names the part and the reason.
-- 0.7.5 runs safely on 2.9.33 but turns off the engine optimizations that check DCS's build, among them the multi-threaded shadows and G-buffer. This version runs them all.
-- Measured on 2.9.33, a heavy mission, CPU-bound, frame generation off, every engine optimization on against stock DCS (8 clean ABBA pairs): the frame interval drops from about 28.8 to 20.0 ms (-8.77 ms, 95 % CI -9.05 to -8.50 ms, about 44 % more frames), and DCS's GPU busy time drops by 4.10 ms per frame.
+- Verified with DCS World 2.9.33.31054.
+- Engine and CPU optimizations now find DCS's code by its contents instead of checking for a known DCS build. After a DCS update, only a part whose code actually changed turns off, and the log says which part and why.
+- On 2.9.33, all engine optimizations take a heavy CPU-bound mission from 28.8 to 20.0 ms per frame, about 44% more frames (frame generation off).
 
-## Added
+## New
 
-- **Home** (was Overview): a new layout. The status card at the top, then the image chain (Quad Views, DLSS 5, Frame generation) with a switch and one plain line each, the Performance and In the headset rows, and Last flight as a strip with Details. A side column holds What's new, Help and a tip; each card can be hidden. The rail's groups follow the same order, and **Support** in the rail opens a small menu of links.
-- **Notices on Home:** short notes from the project, such as a DCS update that needs a new version, signed with the release key and read from GitHub at start and every 6 hours (nothing about your PC is sent). × closes one. **Show notices on Home** (Help & support, Updates) turns them off.
-- **DCS build line on Home:** after a flight on a DCS build where some engine optimizations could not find their code, one line says how many are off, with **Details** and **Check for updates**. Before the first flight on a DCS build that is new on your PC, one line says it has not been checked with this version of DCS Control yet.
-- **Foveated Super Resolution** (DLSS page) has its own **Periphery resolution** (0.2 to 1, default 0.75), **Focus preset** (Same as DCS, E, K, L or M) and **Periphery preset** (E, K, L or M) in its card, shown while it is on. The stereo Peripheral resolution field under "Focus area without Quad Views" is gone: Quad Views' value no longer sets Foveated Super Resolution's periphery.
-- **Frame generation mode in flight:** with Live mode on, switching between Auto, 2X and 3X applies while DCS runs (GitHub #68).
+- Redesigned Home page (formerly Overview): status at the top, then Quad Views, DLSS 5 and frame generation with one switch each, performance, and your last flight. The side cards (What's new, Help, tips) can be hidden, and Support in the sidebar opens a links menu.
+- Notices on Home, for example when a DCS update needs a new DCS Control version. They are signed and fetched from GitHub; nothing about your PC is sent. Turn them off under Help & support.
+- Home tells you when some engine optimizations are off on your DCS build, and when your DCS build hasn't been checked with this version yet.
+- Foveated Super Resolution has its own Periphery resolution, Focus preset and Periphery preset, independent of Quad Views.
+- Frame generation mode (Auto, 2X, 3X) can be changed in flight with Live mode (#68).
+
+## Improved
+
+- Less app overhead while you fly: no process or GPU polling during flights, hidden pages stop refreshing, and DLSS 5 logging no longer runs on DCS's render thread.
+- Frame generation does less work on DCS's frame thread.
+- The DLSS 5 transport worker is on by default again and no longer slows mission loading.
+- Canopy frame and aircraft trails uses about 80 MB less video memory per focus view in daylight.
+- Faster distant trees does slightly less CPU work.
+- The first live change after restarting the app is faster.
+- The pre-flight video memory warning counts only programs you can close, and names WSL and virtual machines.
+- Last flight explains why frame generation stayed on, showing DCS's CPU frame time against the limit.
+- Quad Views Turbo mode is available again without Developer options while frame generation is off (#66).
 
 ## Changed
 
-- **Faster distant trees** also caches the size of the tree batches it prepares, so it does a little less work for the same image.
-- **Pre-flight video memory line** (Home): it now counts only what you can close (your own programs, and WSL or a virtual machine) toward its 1.5 GB threshold, and gives the total held outside DCS in brackets, for example "Video memory: msedge 0.9, Discord 0.5, Spotify 0.2 GB can be closed (3.0 GB held outside DCS)." WSL and virtual machines (Hyper-V) are named, with "wsl --shutdown closes WSL." while WSL runs.
-- **Lower app overhead while DCS runs:** DCS Control no longer reads process lists or GPU counters during a flight (CPU Boost uses the figures read before DCS started), lists the shader cache only when it changes, pauses the Engine, Perception and Audio page timers while its window is hidden, and DLSS 5's log lines are written off DCS's render thread.
-- **DLSS 5 transport worker** is on by default again with DLSS 5: its per-frame work runs on its own thread, and it now starts only once DLSS 5 is warm, so mission start-up no longer waits for it.
-- **Measure-only diagnostics** in the engine module (cost timers, counters, the thread census and the view dump) are off by default.
-- **Options without a measured benefit** show only with Developer options, or while a profile still has them on so you can turn them off: **Optical flow quality Slow** (the same flow as Medium for more GPU time), **Bidirectional flow** and **Low-power frame pacing (AMD)**. Your profile keeps its value.
-- Quad Views **Turbo mode** is back on the Quad Views page (no Developer options needed) while frame generation is off (GitHub #66).
-- **Last flight:** when Only when needed kept generating frames although the GPU time was low enough, the summary now gives DCS's CPU frame time next to the limit it had to stay under, for example "DCS's CPU frame time 15.6 ms (needs ≤ 13.2 ms for 1X)".
-- **Faster terrain lookups** is now **Alternative terrain lookup** (Engine page, CPU optimizations), off by default: in testing it was slower than DCS's own lookup.
-- **Skip hidden water** (Engine page, GPU savings) is no longer marked experimental.
-- **Engine Optimizations** with every part off now count as off: nothing is installed, and the page says "On · no part on, nothing to run" (GitHub #34). Turning a part on installs the module at the next Apply or Launch.
-- **Frame generation:** less work on DCS's own frame thread (a stale GPU wait and the trace switch's file check moved to other threads).
-- **Canopy frame and aircraft trails** frees about 80 MB of video memory per focus view by day (both views were measured), while the fix waits for low light.
-- **Quad Views off:** when a layer of ours runs (frame generation, the headset panel, pupil shift, 3D audio's head pose), DCS's own quad views option is turned off too, so the Pimax runtime does not hand DCS Pimax's quad views. Back to stock DCS puts your value back.
-- **Live changes in flight** do less work: the first one after the app restarts no longer re-reads the DLSS 5 runtime.
+- Engine Optimizations with every part off now count as off and install nothing (#34).
+- With Quad Views off and one of DCS Control's layers running, DCS's own quad views option is turned off too, so DCS doesn't pick up Pimax's quad views. Back to stock DCS restores it.
+- Faster terrain lookups is renamed Alternative terrain lookup and is off by default: it was slower than DCS's own lookup in testing.
+- Skip hidden water is no longer experimental.
+- Optical flow quality Slow, Bidirectional flow and Low-power frame pacing (AMD) are now under Developer options, since they showed no benefit. Profiles that use them keep them and still show them.
+- Measurement-only engine diagnostics are off by default.
 
 ## Fixed
 
-- **Pupil shift** reads eye-tracker samples safely after a long pause.
-- **Packed distant trees** now work on a standard DCS install: they only found DCS's tree shaders when a shader mod made DCS recompile them.
-- **Your own Quad Views is kept** when a VR profile loads none of DCS Control's layers, for example Engine Optimizations and CPU Boost only. Before, a Quad-Views-Foveated you installed yourself was turned off and DCS rendered full stereo (GitHub #65). The Quad Views page says which case applies.
-- **A crashed DCS** that still shows its crash window, or a DCS that is stuck, is now the headline on Home, with **End DCS** next to it, instead of "Flying now" (GitHub #21).
-- **Last flight** counts frame generation's 1X, 2X and 3X seconds from the frames actually shown, not from the multiplier frame generation aimed at (GitHub #60).
-- A **setup file without its package** (a broken download) says it is damaged and to download it again, instead of looking for an installation to remove.
-- When an engine optimization turns itself off, the status now says why (for example when the DCS build isn't recognised) (GitHub #67).
-- Closing DCS Control right after a change no longer loses it.
-- **Undo changes** no longer overwrites the preset you were using: the preset keeps its own settings and is no longer the active one.
-- Switching preset after a failed save stops and says so, instead of losing the change.
-- A Live change made while the app was busy is applied once it's free.
-- Pupil shift no longer uses one old eye-tracker sample when it restarts.
-- **End DCS** only ends the DCS it warned about.
-- **Back to stock DCS** says which files it restored and which it left in place.
-- The Pimax **Vertical Offset** says when the bundled Quad Views doesn't use it.
+- A crashed or frozen DCS shows as such on Home, with End DCS, instead of "Flying now" (#21).
+- A Quad Views you installed yourself is no longer turned off when a profile uses none of DCS Control's layers (#65).
+- When an engine optimization turns itself off, the status gives the reason (#67).
+- Last flight counts 1X, 2X and 3X time from the frames actually shown (#60).
+- Packed distant trees now work on a standard DCS install, not only with shader mods.
+- Pupil shift handles eye-tracker data correctly after a long pause or a restart.
+- Changes made just before closing the app are no longer lost.
+- Undo changes no longer overwrites the active preset.
+- A failed save now stops a preset switch instead of losing your change.
+- Live changes made while the app is busy are applied once it's free.
+- End DCS only ends the DCS it warned about.
+- Back to stock DCS lists which files it restored and which it left alone.
+- A damaged setup file now says to download it again.
+- The Pimax Vertical Offset setting says when bundled Quad Views doesn't use it.
 
 ## Saved profiles
 
-- At the first start, a profile or preset with Foveated Super Resolution on, Quad Views off and its own Peripheral resolution (not the 0.19 default) gets that value as Foveated Super Resolution's **Periphery resolution**, once, raised to 0.2 if it was lower. Every other profile starts at 0.75.
-- A profile or preset saved with one of the new Foveated Super Resolution settings changed does not open in 0.7.5 or earlier (Go back handles your own files).
+- On first start, profiles using Foveated Super Resolution without Quad Views keep their periphery resolution in the new setting (minimum 0.2). All other profiles start at 0.75.
+- Profiles saved with the new Foveated Super Resolution settings don't open in 0.7.5 or earlier. Go back handles this for you.
 
 # 0.7.5 preview
 
