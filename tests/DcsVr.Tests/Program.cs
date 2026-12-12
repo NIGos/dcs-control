@@ -75,6 +75,8 @@ DcsVr.Tests.SharedHelperTests.Register(Test, Require, root);
 DcsVr.Tests.VramCensusTests.Register(Test, Require);
 // The project's signed notices and the DCS build line on Home (NoticesTests.cs).
 DcsVr.Tests.NoticesTests.Register(Test, Require, root, workspace);
+// settings.json under concurrent writers, and which imported profiles get the one-time updates (CoreStateTests.cs).
+DcsVr.Tests.CoreStateTests.Register(Test, Require, root, workspace);
 void Throws<T>(Action action) where T : Exception { try { action(); } catch (T) { return; } throw new Exception("Expected " + typeof(T).Name); }
 string DeferredOfxr = Path.Combine(workspace, "artifacts/native/ofxr-djules75/XR_APILAYER_XRFrameBridge_diagnostic.dll");
 string Make(string relative, string text) { var path = PathPolicy.UnderRoot(root, relative); AtomicFile.WriteText(path, text); return path; }
@@ -5489,7 +5491,11 @@ Test("Profile migration (REVIEW_R5): presets an earlier version saved come back 
     Require(Updated(ProfileMigrations.ForImport(old, new DateTime(2026, 11, 20, 0, 0, 0, DateTimeKind.Utc))), "written before every change: every update");
     var between = JsonData.Deserialize<VrProfile>(ProfileMigrations.ForImport(old, new DateTime(2026, 12, 1, 0, 0, 0, DateTimeKind.Utc)));
     Require(between is { EngineRecordersEmulatedLists: false, EngineIdleEffectSkip: true }, "written by 0.7.4: only the 0.7.5 updates");
-    Require(ProfileMigrations.ForImport(old, new DateTime(2026, 12, 6, 0, 0, 0, DateTimeKind.Utc)) == old, "written after the changes: as it is");
+    // "After" is the release of the version with the change (0.7.5: 7 Dec 13:42:59 UTC), not its commit (5 Dec): 0.7.4 was
+    // the current version until then (audit 2026-12-12, 02 F2).
+    Require(JsonData.Deserialize<VrProfile>(ProfileMigrations.ForImport(old, new DateTime(2026, 12, 6, 0, 0, 0, DateTimeKind.Utc))) is { EngineRecordersEmulatedLists: false, EngineIdleEffectSkip: true },
+        "written by 0.7.4 on 6 Dec, after the commits: still the 0.7.5 updates");
+    Require(ProfileMigrations.ForImport(old, new DateTime(2026, 12, 7, 13, 43, 0, DateTimeKind.Utc)) == old, "written after the changes: as it is");
     var exported = Path.Combine(root, "migration-r5-export.json"); File.WriteAllText(exported, old);
     File.SetLastWriteTimeUtc(exported, new DateTime(2026, 12, 2, 18, 0, 0, DateTimeKind.Utc));
     var service = new ControlService(root, Path.Combine(root, "migration-r5-service"));
@@ -6495,6 +6501,16 @@ Test("An engine part that turned itself off says why, in plain words, when the m
                  ("task-queue clock: could not patch edCore+0x1234 safely", "a check on DCS's code failed"),
                  ("off (safety: not installed, CreateComputeShader slot not found)", "a check on DCS's code failed"),
                  ("shadow recorder: shadow texture skip not installed; unavailable", "a part it needs is off"),
+                 // Whole words only (audit 2026-12-12, 02 F7): "default" is not a fault, "exceptional" not an exception.
+                 ("texture dedupe: the device kept its default sampler heap; off", null),
+                 ("water skip: DefaultRenderTarget is the only target this frame; skipped", null),
+                 ("frame heap: the default allocator stays (exceptional sizes above 262144 bytes); off for this session", null),
+                 ("billboard spread: could not read the default vertex layout; off", "a check on DCS's code failed"),
+                 ("shadow recorder: disabled for this session (2 worker faults in 1843 frames)", "it caught a problem while running and stopped"),
+                 ("split filter: off for this session (worker faulted at Visualizer+0x1a2b3c)", "it caught a problem while running and stopped"),
+                 ("cascade cache: C++ exception 0xE06D7363 in parseShadowMap; unavailable", "it caught a problem while running and stopped"),
+                 ("off (safety: FAULT in its draw hook; DCS draws the trees as usual)", "it caught a problem while running and stopped"),
+                 ("state filter: 3 mismatches against DCS's own state in 600 frames; off", "it caught a problem while running and stopped"),
                  // No reason the pilot can use: the generic text.
                  ("shadow batching: the D3D11 device is single-threaded; off for this session", null),
                  ("off (safety: kinds 0x1 identified, no variant usable)", null) })

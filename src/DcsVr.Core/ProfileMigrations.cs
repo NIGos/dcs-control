@@ -63,12 +63,19 @@ public static class ProfileMigrations
     /// <param name="Log">What app.log says, the files after it.</param>
     /// <param name="Status">The editor's line when it changes what runs (<see cref="Effect"/>).</param>
     /// <param name="Effect">What the pilot gets from the setting: the status line names it only when this changes.</param>
-    /// <param name="Since">When the change was made (UTC): a profile file last written before it was written by an earlier
-    /// version (<see cref="ForImport"/>).</param>
+    /// <param name="Since">When the first version with the change was released (UTC, its tag): a profile file last written
+    /// before it was written by an earlier version (<see cref="ForImport"/>). Not the time of the commit: the earlier
+    /// version stayed the current one until the release, and what it wrote in between needs the change too.</param>
+    /// <param name="NewKeys">Profile keys only the version with the change, or a later one, writes: an imported file that
+    /// has one was written by it, whatever its date, and is left alone.</param>
     /// <param name="Set">Instead of From/To: the number <see cref="Key"/> gets in this profile (its JSON object), or null to
     /// leave it alone; the key is added, or replaced when present.</param>
     private sealed record Migration(string Id, string Key, JsonValueKind From, JsonValueKind? To, string? Requires, string Log, string Status, Func<VrProfile, bool> Effect, DateTime Since,
-        Func<JsonElement, double?>? Set = null);
+        Func<JsonElement, double?>? Set = null, string[]? NewKeys = null);
+
+    /// <summary>Release times (UTC, the tags v0.7.1-preview, v0.7.5-preview, v0.7.6-preview).</summary>
+    private static readonly DateTime Released071 = new(2026, 11, 27, 0, 21, 39, DateTimeKind.Utc), Released075 = new(2026, 12, 7, 13, 42, 59, DateTimeKind.Utc),
+        Released076 = new(2026, 12, 12, 10, 27, 25, DateTimeKind.Utc);
 
     /// <summary>In the order they run (and are applied to the applied profile).</summary>
     private static readonly Migration[] Migrations =
@@ -76,19 +83,21 @@ public static class ProfileMigrations
         new(EmulatedListsOn, "engineRecordersEmulatedLists", JsonValueKind.False, null, null,
             "Multi-threading without driver support is now automatic (on for AMD-only graphics)",
             "Multi-threading without driver support is now on for AMD graphics", p => p.RecordersEmulatedListsOn,
-            new DateTime(2026, 11, 25, 1, 17, 48, DateTimeKind.Utc)),
+            Released071),
         // dlss-auto-exposure-off (DlssAutoExposureOff) was here in the 0.7.5 trial: retired, see its id.
         new(IdleEffectSkipOn, "engineIdleEffectSkip", JsonValueKind.False, JsonValueKind.True, null,
             "Skip unused effects is now on (the new default)",
-            "Skip unused effects is now on", p => p.UsesIdleEffectSkip, new DateTime(2026, 12, 5, 15, 16, 7, DateTimeKind.Utc)),
+            "Skip unused effects is now on", p => p.UsesIdleEffectSkip, Released075),
         new(ParallelEyesOff, "frameGenParallelEyes", JsonValueKind.True, JsonValueKind.False, null,
             "Generate both eyes in parallel is now off (slower in DCS)",
             "Generate both eyes in parallel is now off", p => p.FrameGenParallelEyes && p.FrameGen != FrameGeneration.Off,
-            new DateTime(2026, 12, 5, 20, 38, 0, DateTimeKind.Utc)),
+            Released075),
         new(FoveatedSrPeriphery, "foveatedDlssPeripheralScale", JsonValueKind.Undefined, null, null,
             "Foveated Super Resolution keeps your periphery resolution",
             "Foveated Super Resolution keeps your periphery resolution", p => p.UsesFoveatedDlss && p.FoveatedDlssPeripheralScale != new VrProfile().FoveatedDlssPeripheralScale,
-            new DateTime(2026, 12, 7, 19, 25, 12, DateTimeKind.Utc), StereoPeriphery),
+            Released076, StereoPeriphery,
+            // New in 0.7.6 and written only when changed: 0.7.5 refuses them, so a file with one is 0.7.6's.
+            ["foveatedDlssPeripheralScale", "foveatedDlssCenterPreset", "foveatedDlssPeripheryPreset", "neuralTransportWorker", "frameGenSharpComposition"]),
     ];
 
     /// <summary><see cref="FoveatedSrPeriphery"/>: the pilot's own Peripheral resolution for a stereo Foveated Super
@@ -169,20 +178,37 @@ public static class ProfileMigrations
         }
     }
 
-    /// <summary>An imported profile file (Import): the migrations whose change came after the file was last written
-    /// (<paramref name="writtenUtc"/> before <see cref="Migration.Since"/>: an earlier version wrote it), as if it had
-    /// been a saved profile here. A file written later is left as it is: it may hold the pilot's own choice. A copy
-    /// that got a new date on the way (a download) is not recognised as old.</summary>
+    /// <summary>An imported profile file (Import): the migrations whose change was released after the file was last
+    /// written (<paramref name="writtenUtc"/> before <see cref="Migration.Since"/>: an earlier version wrote it), as if
+    /// it had been a saved profile here. A profile file does not say which version wrote it, so the date decides: a file
+    /// written after the release is left as it is (it may hold the pilot's own choice, saved by the new version), and so
+    /// is one with a key only the new version writes. A copy that got a new date on the way (a download) is not
+    /// recognised as old, nor is one the earlier version wrote after the release.</summary>
     public static string ForImport(string profileJson, DateTime writtenUtc, Action<string>? log = null)
     {
         var text = profileJson;
-        foreach (var migration in Migrations.Where(m => writtenUtc < m.Since))
+        var keys = Keys(profileJson);
+        foreach (var migration in Migrations.Where(m => writtenUtc.ToUniversalTime() < m.Since && !(m.NewKeys?.Any(keys.Contains) ?? false)))
             if (Transform(text, inDraft: false, migration) is { } bytes)
             {
                 text = System.Text.Encoding.UTF8.GetString(bytes);
                 log?.Invoke($"Profile update ({migration.Id}): {migration.Log} in the imported profile (written before the change).");
             }
         return text;
+    }
+
+    /// <summary>The keys of a profile file's root object, any casing; none when it is not one.</summary>
+    private static HashSet<string> Keys(string profileJson)
+    {
+        var keys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            using var document = JsonDocument.Parse(profileJson);
+            if (document.RootElement.ValueKind == JsonValueKind.Object)
+                foreach (var property in document.RootElement.EnumerateObject()) keys.Add(property.Name);
+        }
+        catch (JsonException) { }
+        return keys;
     }
 
     /// <summary>One migration on <paramref name="todo"/> (relative paths); the record after it, or null when the record
