@@ -1,5 +1,6 @@
 #include "xrfg/d3d11_d3d12_interop.hpp"
 #include "xrfg/bridge_flight_logger.hpp" // DCS Control (0048)
+#include "xrfg/pair_busy.hpp" // DCS Control (0226): wait_fence_event
 
 #include <windows.h>
 #include <dxgi1_2.h>
@@ -769,22 +770,17 @@ struct D3D11D3D12SwapchainInterop::Impl {
             return S_OK;
         }
         xrfg::FrameHoldFenceWait frame_hold_fence; // DCS Control (0048)
-        HRESULT result = d3d12_fence->SetEventOnCompletion(
-            last_fence_value,
-            fence_event);
+        // DCS Control (0226, audit F4): bounded like the other GPU waits (2 s, as the bridge's wait_for_idle and the
+        // synthesizer since 0029), and the fence is read again after each wake: fence_event is auto-reset, so an
+        // older registration could end the wait early. A wait that runs out disables the interop and reports the
+        // time-out; the destructor then keeps its resources instead of destroying them with GPU work in flight, and
+        // xrDestroySwapchain / xrDestroySession return instead of hanging DCS at exit or VR restart.
+        const HRESULT result = xrfg::wait_fence_event(
+            d3d12_fence.Get(), fence_event, last_fence_value, 2000);
         if (FAILED(result)) {
             enabled = false;
-            return result;
         }
-        if (WaitForSingleObject(fence_event, INFINITE) != WAIT_OBJECT_0) {
-            const DWORD error = GetLastError();
-            enabled = false;
-            return HRESULT_FROM_WIN32(
-                error == ERROR_SUCCESS ? ERROR_GEN_FAILURE : error);
-        }
-        return d3d12_fence->GetCompletedValue() >= last_fence_value
-            ? S_OK
-            : E_FAIL;
+        return result;
     }
 };
 

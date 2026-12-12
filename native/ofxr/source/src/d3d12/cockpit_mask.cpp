@@ -47,6 +47,7 @@
 #include "xrfg/dcsvr_pupil_fov.h" // DCS Control (0132)
 #include "xrfg/dcsvr_symbology.h" // DCS Control (0049)
 #include "xrfg/hud_symbology.hpp" // DCS Control (0054): the allocation record
+#include "xrfg/pair_busy.hpp" // DCS Control (0226): wait_fence_event
 
 #include <windows.h>
 
@@ -140,6 +141,16 @@ void store_motion_reader_heartbeat(void* block, std::int64_t qpc) noexcept {
 // DCS Control (0049): "symbology wanted", the symbology header's own.
 void store_hud_reader_heartbeat(void* block, std::int64_t qpc) noexcept {
     csy::reader_heartbeat(static_cast<csy::Header*>(block), qpc);
+}
+
+// DCS Control (0226, audit F10): "no longer wanted" clears the heartbeat only if it is still this reader's own last
+// stamp. A second reader of the same block (hb_reader.ps1, another session) may have stored a newer one since; storing
+// 0 over it made the producer idle until that reader's next store (a self-healing gap of masks, depth or vectors).
+template <typename Header, typename Accessor>
+void clear_own_heartbeat(void* block, std::int64_t own, Accessor accessor) noexcept {
+    auto expected = static_cast<std::uint64_t>(own);
+    accessor(static_cast<Header*>(block)).compare_exchange_strong(expected, 0, std::memory_order_release,
+        std::memory_order_relaxed);
 }
 
 [[nodiscard]] bool finite4(const float (&values)[4]) noexcept {
@@ -447,33 +458,40 @@ struct CockpitMaskConsumer::Impl {
         if (!done_fence || last_copy_value == 0 || completed_copies() >= last_copy_value) {
             return true;
         }
-        if (fence_event == nullptr ||
-            FAILED(done_fence->SetEventOnCompletion(last_copy_value, fence_event))) {
+        if (fence_event == nullptr) {
             return false;
         }
-        return WaitForSingleObject(fence_event, milliseconds) == WAIT_OBJECT_0;
+        // DCS Control (0226): the fence is read after every wake (wait_fence_event), as in the composer since 0225:
+        // fence_event is auto-reset and a wait that ran out earlier leaves its registration on it, so a stale wake
+        // took "drained" for copies still running. A removed device is not drained.
+        return xrfg::wait_fence_event(done_fence.Get(), fence_event, last_copy_value, milliseconds) == S_OK;
     }
 
     // "No masks wanted": the producer idles at once instead of after 2 s.
     void stop_heartbeat() noexcept {
+        // DCS Control (0226): each clear only takes back this reader's own stamp (clear_own_heartbeat).
         if (writable_block != nullptr && last_heartbeat_qpc != 0) {
-            store_reader_heartbeat(writable_block, 0);
+            clear_own_heartbeat<cm::Header>(writable_block, last_heartbeat_qpc,
+                [](cm::Header* h) -> auto& { return cm::reader_heartbeat_of(h); });
             ++stats.heartbeats_stopped;
         }
         last_heartbeat_qpc = 0;
         // DCS Control (0035): and "no depth wanted".
         if (depth_writable_block != nullptr && depth_last_heartbeat_qpc != 0) {
-            store_depth_reader_heartbeat(depth_writable_block, 0);
+            clear_own_heartbeat<cd::Header>(depth_writable_block, depth_last_heartbeat_qpc,
+                [](cd::Header* h) -> auto& { return cd::reader_heartbeat_of(h); });
         }
         depth_last_heartbeat_qpc = 0;
         // DCS Control (0036): and "no motion vectors wanted".
         if (motion_writable_block != nullptr && motion_last_heartbeat_qpc != 0) {
-            store_motion_reader_heartbeat(motion_writable_block, 0);
+            clear_own_heartbeat<cmv::Header>(motion_writable_block, motion_last_heartbeat_qpc,
+                [](cmv::Header* h) -> auto& { return cmv::reader_heartbeat_of(h); });
         }
         motion_last_heartbeat_qpc = 0;
         // DCS Control (0049): and "no symbology wanted".
         if (hud_writable_block != nullptr && hud_last_heartbeat_qpc != 0) {
-            store_hud_reader_heartbeat(hud_writable_block, 0);
+            clear_own_heartbeat<csy::Header>(hud_writable_block, hud_last_heartbeat_qpc,
+                [](csy::Header* h) -> auto& { return csy::reader_heartbeat_of(h); });
         }
         hud_last_heartbeat_qpc = 0;
         // DCS Control (0043): no lookup may follow (a stall, the end): the
@@ -1785,9 +1803,19 @@ struct CockpitMaskConsumer::Impl {
         // The seqlock (dcsvr_pupil_fov.h): a copy between two equal even
         // reads of seq.
         const auto& seq = *reinterpret_cast<const std::atomic<std::uint64_t>*>(&pupil_block->seq);
-        for (int attempt = 0; attempt < 3; ++attempt) {
+        // DCS Control (0226, audit F10): a read that meets the writer is retried after a CPU pause, up to 16 times
+        // (a few microseconds; the pupil layer rewrites the small block in one go), instead of giving up after three
+        // back-to-back tries: a collision then skipped the relabel for the frame, leaving the mask offset by the shift.
+        // 0 is a block never written: nothing to wait for.
+        for (int attempt = 0; attempt < 16; ++attempt) {
+            if (attempt != 0) {
+                YieldProcessor();
+            }
             const std::uint64_t before = seq.load(std::memory_order_acquire);
-            if (before == 0 || (before & 1U) != 0) {
+            if (before == 0) {
+                return nullptr;
+            }
+            if ((before & 1U) != 0) {
                 continue;
             }
             std::memcpy(&pupil_copy, pupil_block, sizeof(pupil_copy));

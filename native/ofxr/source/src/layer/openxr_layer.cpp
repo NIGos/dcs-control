@@ -8220,7 +8220,10 @@ XrResult layer_create_session_impl(
         xrfg::implicit_layer::read_lazy_synthetic_slot(current_layer_directory());
     state->triple_switchable =
         triple_binding && state->two_slot_synthetic_ring;
-    if (triple_binding && !state->triple_switchable) {
+    // DCS Control (0226, audit F6): a session left on the D3D11 interop cannot switch either (one synthetic): it
+    // holds the marker too, so the app does not write a live mode change to it and report it applied.
+    if ((triple_binding || state->graphics_binding == SessionGraphicsBinding::d3d11) &&
+        !state->triple_switchable) {
         state->fixed_frame_multiplier.hold();
     }
     if (adaptive_requested && state->triple_switchable) {
@@ -20559,7 +20562,8 @@ void restart_scene_controllers(
             now_ns, gap + 3 * xrfg::latency::kSecond);
         heavy_for_two = period > 0 && before.p90 > 0 &&
             static_cast<double>(before.p90) >
-                xrfg::latency::AdaptiveConfig{}.downshift_fraction * 2.0 *
+                // DCS Control (0226, audit F11): the session's threshold, not the default's.
+                state->adaptive_controller.config().downshift_fraction * 2.0 *
                     static_cast<double>(period);
     }
     if (heavy_for_two) {

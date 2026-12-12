@@ -644,6 +644,8 @@ struct AdaptiveDecision {
 class AdaptiveFrameGenController {
 public:
     explicit AdaptiveFrameGenController(AdaptiveConfig config = {}) noexcept;
+    // DCS Control (0226): the session's own configuration, for callers that judge with its thresholds.
+    [[nodiscard]] const AdaptiveConfig& config() const noexcept { return config_; }
 
     // Starts (or restarts) in `mode` at `now`; the dwell counts from here.
     void start(std::uint32_t mode, Nanoseconds now) noexcept;
