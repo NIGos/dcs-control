@@ -74,8 +74,11 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
             var data = root.GetProperty("data");
             var draft = JsonData.Deserialize<VrProfile>(data.GetProperty("profile").GetRawText());
             string? preset;
+            // detach: Undo changes went back to the installed settings, which are no preset's edit; the active preset is
+            // left as it was and no longer active, before the draft is saved (code review 2026-12-11, 05).
+            var detach = data.TryGetProperty("detach", out var detachValue) && detachValue.ValueKind == JsonValueKind.True;
             // The active preset follows every edit, so a preset is never "unsaved".
-            lock (_draftLock) { if (_stateFrozen) return JsonData.Serialize(new { id, ok = false, error = "DCS Control is going back to the earlier version." }); Drafts.Save(draft, Empty(data.GetProperty("dcs").GetString()), Empty(data.GetProperty("options").GetString())); var presets = Presets; preset = presets.Active; if (preset is not null) service.SaveProfile(draft, presets.PathOf(preset)); }
+            lock (_draftLock) { if (_stateFrozen) return JsonData.Serialize(new { id, ok = false, error = "DCS Control is going back to the earlier version." }); var presets = Presets; if (detach) presets.SetActive(null); Drafts.Save(draft, Empty(data.GetProperty("dcs").GetString()), Empty(data.GetProperty("options").GetString())); preset = presets.Active; if (preset is not null) service.SaveProfile(draft, presets.PathOf(preset)); }
             return Reply(id, new { saved = true, preset });
         }
         catch (Exception e) when (e is JsonException or KeyNotFoundException or InvalidOperationException or IOException or UnauthorizedAccessException or NotSupportedException)
@@ -241,7 +244,7 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
                         break;
                     case "updateSettings":
                         var enabled = Flag("checkForUpdates");
-                        Settings.Save((Settings.Read() ?? throw new IOException("DCS Control's settings file could not be read just now. Try again.")) with { CheckForUpdates = enabled });
+                        Settings.Update(s => s with { CheckForUpdates = enabled });
                         // Turned off, no update is announced any more; turned on, the next check (or Check now) finds it again.
                         if (!enabled) lock (_updateLock) _lastCheck = null;
                         break;
@@ -280,7 +283,7 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
                         using (Process.Start(new ProcessStartInfo(url) { UseShellExecute = true })) { }
                         return Reply(id, new { });
                     case "supportOff":
-                        Settings.Save((Settings.Read() ?? throw new IOException("DCS Control's settings file could not be read just now. Try again.")) with { SupportOff = true });
+                        Settings.Update(s => s with { SupportOff = true });
                         return Reply(id, new { });
                 }
                 return Reply(id, UpdateView());
@@ -324,7 +327,7 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
                         break;
                     case "noticesSettings":
                         var on = data.ValueKind == JsonValueKind.Object && data.TryGetProperty("on", out var o) && o.ValueKind == JsonValueKind.True;
-                        Settings.Save((Settings.Read() ?? throw new IOException("DCS Control's settings file could not be read just now. Try again.")) with { Notices = on });
+                        Settings.Update(s => s with { Notices = on });
                         break;
                     case "noticesOpen":
                         if (Field("notice") is not { } open || !_shownNotices.TryGetValue(open, out var notice) || notice.Link is not { } link || !Notices.AllowedLink(link)) throw new InvalidOperationException("This notice has no link.");
@@ -459,6 +462,9 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
                 throw new InvalidDataException("The setup is not " + name + ". Nothing changed.");
             // Cancel is honoured up to here (a click while the kept setup was verified, or just after the download);
             // from here DCS's files and the settings change, and the button no longer says Cancel.
+            // The offline verification's kept setup is verified in a few milliseconds: it holds here briefly so its
+            // Cancel-right-after-Go-back check lands before this point on any machine (a fast one reached it first, 2026-12-11).
+            if (offline) try { await Task.Delay(TimeSpan.FromMilliseconds(500), cancel.Token); } catch (OperationCanceledException) { }
             lock (_updateLock)
             {
                 if (cancel.IsCancellationRequested) throw new InvalidOperationException("Going back was cancelled. Nothing changed.");
@@ -600,6 +606,13 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
     /// <summary>The same as last read, without asking DCS again: every reply with the state carries it, so the top bar
     /// and Home still say it after a command.</summary>
     private string? DcsStuckLast(bool running) => !running ? null : _stuck is null ? _offlineStuck : _stuck.Last?.ToString();
+    /// <summary>The DCS processes the stuck state is about, sent with it: the page sends them back with End DCS, which ends
+    /// only those (review 07). The offline host has one made-up DCS, replaced when its smoke test says DCS restarted.</summary>
+    private IReadOnlyList<DcsInstance>? DcsStuckIds(string? stuck) => stuck is null ? null : _stuck is null ? _offlineInstances : _stuck.Judged;
+    private IReadOnlyList<DcsInstance> _offlineInstances = OfflineDcs;
+    // Real-size start ticks (about 6.4e17, past the 53 bits a JavaScript number keeps): this one and the restarted one
+    // are one and the same JavaScript number, so the smoke passes only while the ticks cross the page exactly.
+    private static readonly IReadOnlyList<DcsInstance> OfflineDcs = [new(4242, 639012345678901234)];
     /// <summary>A DCS the offline verification's smoke test says is running (never set outside that host).</summary>
     private volatile bool _offlineDcs;
     private readonly Lock _boostCacheLock = new();
@@ -724,8 +737,23 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
                 if (_writing is not null) throw new InvalidOperationException("Another operation is running. Try again when it is done.");
                 ReadDraft(data);
                 var draftNow = _profile; var inventory = CurrentInventory;
-                var result = await Task.Run(() => service.ApplyLive(draftNow, inventory));
-                if (result.Written.Count > 0) AppLog.Info("Live: " + string.Join(", ", result.Written) + " (" + string.Join(", ", result.Applied) + ")");
+                // DCS is flying: the Live work runs below normal priority (review 04). The managed priority, restored before
+                // the pool thread goes back; Windows' background mode would also drop the thread to idle CPU and memory
+                // priority while it holds the record's lock, which a command on the window's side may wait for.
+                var (result, elapsedMs, hashedBytes) = await Task.Run(() =>
+                {
+                    var thread = Thread.CurrentThread; var priority = thread.Priority;
+                    var started = Stopwatch.GetTimestamp(); var hashedBefore = Hashing.BytesHashed;
+                    try
+                    {
+                        thread.Priority = ThreadPriority.BelowNormal;
+                        var applied = service.ApplyLive(draftNow, inventory);
+                        return (applied, Stopwatch.GetElapsedTime(started).TotalMilliseconds, Hashing.BytesHashed - hashedBefore);
+                    }
+                    finally { thread.Priority = priority; }
+                });
+                if (result.Written.Count > 0) AppLog.Info("Live: " + string.Join(", ", result.Written) + " (" + string.Join(", ", result.Applied) + ")"
+                    + FormattableString.Invariant($" in {elapsedMs:0} ms, {hashedBytes} bytes hashed"));
                 // Cheeky saves its INI itself: read again in a moment, written once more if its save dropped a value.
                 if (result.Rechecks is { Count: > 0 } rechecks)
                     _ = Task.Run(async () =>
@@ -786,13 +814,17 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
                     // Its census before a flight: "demo" (the audit's idle PC) or none; the next scan shows it.
                     if (offline && doc.RootElement.TryGetProperty("data", out var vramData) && vramData.ValueKind == JsonValueKind.Object
                         && vramData.TryGetProperty("vram", out var vramNow)) _offlineVram = vramNow.ValueKind == JsonValueKind.String && vramNow.GetString() == "demo" ? OfflineVramDemo() : null;
+                    // Its DCS restarting between the offer and the confirm (review 07): the same process id, reused, started one
+                    // tick later (the hardest case: only the exact start time tells them apart).
+                    if (offline && doc.RootElement.TryGetProperty("data", out var restartData) && restartData.ValueKind == JsonValueKind.Object
+                        && restartData.TryGetProperty("restart", out var restart) && restart.ValueKind == JsonValueKind.True) _offlineInstances = [new(4242, 639012345678901235)];
                     var runningNow = DcsRunning();
                     NoteDcsRunning(runningNow);
                     // While DCS runs, the watch's own 8 s reading (one at a time: asking a DCS that does not answer waits
                     // up to 5 seconds), not a second one beside it; gone, the count starts again at once.
                     var stuckFor = runningNow ? DcsStuckLast(true) : DcsStuck(false);
                     // The census's line too, which lands after the scan that started it.
-                    return Reply(statusId, new { dcsRunning = runningNow, dcsStuck = stuckFor, vramLine = runningNow ? null : _vramLine });
+                    return Reply(statusId, new { dcsRunning = runningNow, dcsStuck = stuckFor, dcsStuckIds = DcsStuckIds(stuckFor), vramLine = runningNow ? null : _vramLine });
                 }
             }
             catch (Exception e) { return JsonData.Serialize(new { id = statusId, ok = false, error = e.Message }); }
@@ -901,7 +933,7 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
                     _status = $"Review · {_plan.Files.Count} files. " + (current is null ? "Launch DCS backs up the originals, then writes them."
                         : ControlService.SameDraft(_profile, current.Profile) ? "This is the applied profile: Launch DCS writes nothing new" + (FoveaChanged(current) is null ? "." : " except Pimax Play's new focus values.")
                         : $"Launch DCS writes them over {current.Profile?.Name ?? current.Journal.ProfileId}; the original files stay backed up.")
-                        + (fovea.Pimax is { } pimax ? " " + PimaxFovea.Summary(pimax) : fovea.Applies ? " " + fovea.Notes[0] : ""); break;
+                        + (fovea.Pimax is { } pimax ? " " + PimaxFovea.Summary(pimax, bundled: true) : fovea.Applies ? " " + fovea.Notes[0] : ""); break;
                 case "grantWriteAccess":
                     EnsureInteractive(); await Capture();
                     _status = await EnsureWritable(LaunchSafety.ProfileFolders(_profile, CurrentInventory), askedByPilot: true)
@@ -931,9 +963,19 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
                     }
                     // A damaged record: only DCS Control's own files went, and the page says what could not be put back.
                     if (damagedRecord) { _status = restored.Complete ? "Back to stock DCS: DCS Control's own files are removed. Check DCS's settings: the damaged record could not say what they were before." : "Back to stock DCS could not finish with the damaged record."; _report = string.Join("\n", restored.Conflicts); break; }
-                    _status = restored.Complete ? "Back to stock DCS: every file and setting DCS Control changed is back to its original. DCS runs as if the app had never been used." : "Some original files could not be restored; they are still listed on the Stock DCS page.";
+                    // Files left in place (changed since, or in a folder that is gone) are counted, not called restored (review 10).
+                    _status = !restored.Complete ? "Some original files could not be restored; they are still listed on the Stock DCS page."
+                        : restored.LeftInPlace is { } leftInPlace ? "Back to stock DCS: " + leftInPlace + "."
+                        : "Back to stock DCS: every file and setting DCS Control changed is back to its original. DCS runs as if the app had never been used.";
                     // A complete result can still say something (an OpenXR layer folder that could not be removed).
-                    _report = restored.Complete ? string.Join("\n", ["Every file DCS Control changed is back to its original; owned DCS settings in options.lua were set back, your other edits kept.", .. restored.Conflicts]) : string.Join("\n", restored.Conflicts); break;
+                    {
+                        // Audit 2026-12-12 (restore F3): an unreadable options.lua was put back whole, so "your own changes
+                        // stay" would be wrong; the line under the headline says what happened instead.
+                        var keptEdits = !restored.Conflicts.Any(c => c.Contains(OriginalsStore.WholeFileMarker, StringComparison.Ordinal));
+                        var lua = keptEdits ? " In options.lua only DCS Control's settings were put back; your own changes stay." : "";
+                        _report = restored.Complete ? string.Join("\n", [(restored.LeftInPlace is null ? "Every file DCS Control changed is back to its original." : "The other files DCS Control changed are back to their originals.") + lua, .. restored.Conflicts]) : string.Join("\n", restored.Conflicts);
+                    }
+                    break;
                 case "dlssFocus":
                     // Read-only: why DLSS 5 did or did not reach the focus area in the last session (Cheeky's log).
                     var focusFallback = _dcs ?? _inventory.DcsExecutable;
@@ -1008,7 +1050,7 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
                 case "resumeTobii":
                     // Desktop Tobii services an ended helper left stopped: started again by the CLI, with one Windows prompt.
                     EnsureInteractive();
-                    var tobii = BoostRuntime.TobiiResumeStart(service.StateRoot) ?? throw new InvalidOperationException("DcsVr.Cli was not found next to DCS Control. Restart the \"Tobii Service\" service in Services, or restart Windows.");
+                    var tobii = BoostRuntime.TobiiResumeStart(service.StateRoot) ?? throw new InvalidOperationException("A file of DCS Control is missing, so the eye tracker cannot be restarted from here. Restart the \"Tobii Service\" service in Services, or restart Windows.");
                     _status = await Task.Run(() =>
                     {
                         try { using var process = Process.Start(tobii); process?.WaitForExit(); }
@@ -1067,21 +1109,28 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
                 case "forgetRuntime":
                     var kept = service.ForgetNeuralRuntime(); Invalidate();
                     return Reply(id, new { savedRuntime = SavedRuntimeView(), retainedRuntime = RetainedRuntime(), message = kept
-                        ? "The saved runtime copy is no longer used for new drafts. The applied profile was installed from it, so the file stays until that profile is restored."
-                        : "The saved runtime copy was deleted. Select nvngx_dlssnr.dll again to use DLSS 5." });
+                        ? "The saved copy is no longer used. Its file stays while the applied settings use it."
+                        : "The saved copy was deleted. Select nvngx_dlssnr.dll again to use DLSS 5." });
                 case "endDcs":
                     // The pilot asked, twice, to end a DCS that has no window or does not answer: nothing else can be
                     // launched or put back while it stays.
                     var endedMessage = "DCS ended.";
-                    if (offline) { _offlineDcs = false; _offlineStuck = null; }
+                    // Only the DCS the page warned about (review 07): a DCS started since is never ended by this click.
+                    var judged = DcsInstance.FromPage(data);
+                    if (offline)
+                    {
+                        if (judged is not null && !DcsInstance.SameSet(judged, _offlineInstances)) { Invalidate(); _status = DcsProcess.RestartedMessage; throw new InvalidOperationException(DcsProcess.RestartedMessage); }
+                        _offlineDcs = false; _offlineStuck = null; _offlineInstances = OfflineDcs;
+                    }
                     else
                     {
                         // Between the offer and the second click DCS may have come back (a long mission load): then it stays.
                         // Off the window's thread: each DCS.exe gets up to 5 s to go.
-                        if (await Task.Run(DcsProcess.EndStuck) is not { } ended) throw new InvalidOperationException("DCS is responding again, so it was not ended.");
+                        if (await Task.Run(() => DcsProcess.EndStuck(judged)) is not { } ended) throw new InvalidOperationException("DCS is responding again, so it was not ended.");
+                        if (ended.Restarted) { Invalidate(); _status = DcsProcess.RestartedMessage; throw new InvalidOperationException(DcsProcess.RestartedMessage); }
                         int? elevatedExit = null; var declined = false;
                         // A DCS with administrator rights (GitHub #21): ended by the CLI with them, after one Windows prompt.
-                        if (ended.Denied > 0 && DcsProcess.AnyRunningHere() && DcsProcess.ElevatedEndStart() is { } elevated)
+                        if (ended.Denied > 0 && DcsProcess.AnyRunningHere() && DcsProcess.ElevatedEndStart(judged: judged) is { } elevated)
                         {
                             _status = "Asking Windows for permission to end DCS…";
                             (elevatedExit, declined) = await Task.Run(() =>
@@ -1133,7 +1182,16 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
                     if (save.ShowDialog(owner) == true) { service.SaveProfile(_profile, save.FileName); _status = "Settings exported."; } break;
                 case "import":
                     EnsureInteractive(); var import = new OpenFileDialog { Filter = "DCS Control profile|*.json" };
-                    if (import.ShowDialog(owner) == true) { _profile = service.LoadProfile(import.FileName, keepDeveloper: _profile.DeveloperOptions, imported: true, log: AppLog.Info); lock (_draftLock) Presets.SetActive(null); Invalidate(); _status = "Settings imported. Save them as a preset to keep them by name."; } break;
+                    if (import.ShowDialog(owner) == true)
+                    {
+                        // Paths DCS loads code from are not taken from a file: the pilot selects them on this PC.
+                        var left = new List<string>();
+                        _profile = service.LoadProfile(import.FileName, keepDeveloper: _profile.DeveloperOptions, imported: true, log: AppLog.Info, current: _profile, left: left);
+                        lock (_draftLock) Presets.SetActive(null); Invalidate();
+                        _status = "Settings imported. Save them as a preset to keep them by name."
+                            + (left.Count > 0 ? " Not taken from the file: " + string.Join(", ", left) + ". Select " + (left.Count == 1 ? "it" : "them") + " again on this PC." : "");
+                    }
+                    break;
                 case "export":
                     EnsureInteractive(); var export = new SaveFileDialog { Filter = "Diagnostic report|*.json", FileName = "dcs-control-report.json" };
                     if (export.ShowDialog(owner) == true) { await Capture(hashFiles: true); _readiness = await Task.Run(() => Readiness.Check(_profile, CurrentInventory, service));
@@ -1158,11 +1216,11 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
                         _sboysHashes = Directory.EnumerateFiles(folder, "*", SearchOption.AllDirectories).ToDictionary(p => p, Hashing.FileSha256, StringComparer.OrdinalIgnoreCase);
                         return Directory.EnumerateFiles(folder, "custom-headset-gui.exe", SearchOption.AllDirectories).Single();
                     });
-                    _report = "Verified Sboys configuration tool:\n" + _sboys; _status = "Official Sboys package verified. Open its tool → About → Install driver, then configure tracking and refresh checks."; break;
+                    _report = "Verified Sboys configuration tool:\n" + _sboys; _status = "Sboys 1.3.0 is ready. Open the Sboys tool, choose About → Install driver, set up tracking, then press Check this PC."; break;
                 case "openSboys":
-                    EnsureInteractive(); if (_sboys is null || !File.Exists(_sboys)) throw new InvalidOperationException("Prepare the Sboys package first.");
+                    EnsureInteractive(); if (_sboys is null || !File.Exists(_sboys)) throw new InvalidOperationException("Press Download / verify first.");
                     if (_sboysHashes is null || _sboysHashes.Any(f => !File.Exists(f.Key) || Hashing.FileSha256(f.Key) != f.Value))
-                        throw new InvalidDataException("Prepared Sboys files changed. Prepare the official package again before opening it.");
+                        throw new InvalidDataException("The Sboys files changed since they were verified. Press Download / verify again.");
                     using (var process = Process.Start(new ProcessStartInfo(_sboys) { UseShellExecute = true, WorkingDirectory = Path.GetDirectoryName(_sboys)! })) { } break;
                 case "hrtfImport":
                 {
@@ -1439,7 +1497,7 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
             originals = new { count = originals.Count + leftovers.Count, files = originals.Files.Concat(leftovers.Select(l => new OriginalItem(l.Path, l.RenameTo is null ? "remove" : "restore", false, l.Detail + "; not in the record of originals"))).ToArray(), state = originals.State, problem = originals.Problem, lastAction = originals.LastAction, lastActionAt = originals.LastActionAt, folder = originals.Folder },
             launchReady = applied is not null, appliedProfile = applied?.Journal.ProfileId, appliedName = applied?.Profile?.Name ?? applied?.Journal.ProfileId,
             // The applied profile.json content, so the page labels a draft "Applied" only when it matches it.
-            appliedDraft = applied?.Profile is { } appliedProfile ? JsonData.ProfileNode(appliedProfile) : null, appliedDcs = applied?.Executable, appliedOptions = applied?.OptionsPath, foveaChanged = FoveaChanged(applied), dcsRunning = dcsNow, dcsStuck = DcsStuckLast(dcsNow), vramLine = dcsNow ? null : _vramLine,
+            appliedDraft = applied?.Profile is { } appliedProfile ? JsonData.ProfileNode(appliedProfile) : null, appliedDcs = applied?.Executable, appliedOptions = applied?.OptionsPath, foveaChanged = FoveaChanged(applied), dcsRunning = dcsNow, dcsStuck = DcsStuckLast(dcsNow), dcsStuckIds = DcsStuckIds(DcsStuckLast(dcsNow)), vramLine = dcsNow ? null : _vramLine,
             // The settings Live mode writes while DCS runs (LiveSettings): the page tags them.
             liveFields = LiveSettings.AvailableFields(applied?.Profile, applied?.Journal),
             savedRuntime = SavedRuntimeView(), retainedRuntime = RetainedRuntime(), sboysReady = _sboys is not null, launcherBlocked, launcherUnknown = LaunchSafety.LauncherRestartUnknown, dcsDefaultKeys, readiness,
@@ -1468,7 +1526,7 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
         // The per-eye resolution the headset runtime recommended in DCS's last session, for the focus size in pixels.
         var eye = _eyeResolution;
         var c = s.Converted;
-        return new { found = true, path = s.Path, modified = s.Modified, mode = s.Play.Mode, controls = s.Play.Controls, @short = s.Short, mismatch = s.Mismatch,
+        return new { found = true, path = s.Path, modified = s.Modified, mode = s.Play.Mode, controls = s.Play.Controls, bundledControls = s.Play.ControlsFor(bundled: true), @short = s.Short, mismatch = s.Mismatch,
             preset = s.Preset, presetName = s.PresetName, level = s.Level, quadViewsOff = s.QuadViewsOff, nativeOffWarning = s.QuadViewsOff ? PimaxFovea.NativeOffWarning : null, presetNote = s.Preset ? PimaxFovea.PresetNote(s) : null,
             capNote = PimaxFovea.CapNote(s), leftEye = s.LeftEye, rightEye = s.RightEye, fromQuickSliders = s.FromQuickSliders, gazeScale = s.GazeResolutionScale,
             peripheryScale = s.PeripheryResolutionScale, transitionMode = s.Play.TransitionMode, converted = c, stamp = s.Stamp, summary = PimaxFovea.Summary(s),
@@ -1485,7 +1543,7 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
             var resolved = PimaxFovea.Resolve(profile);
             // Quad View Off in Pimax: a plain note (bundled Quad Views renders the profile's own focus either way).
             if (resolved.Pimax is { Preset: true } preset) return new("pimax-fovea", preset.QuadViewsOff || preset.Measured is not null ? IssueSeverity.Info : IssueSeverity.Warning, PimaxFovea.PresetNote(preset));
-            return resolved.Pimax is { } pimax ? new("pimax-fovea", pimax.Mismatch is null ? IssueSeverity.Info : IssueSeverity.Warning, PimaxFovea.Summary(pimax) + " Bundled Quad Views renders the same focus size."
+            return resolved.Pimax is { } pimax ? new("pimax-fovea", pimax.Mismatch is null ? IssueSeverity.Info : IssueSeverity.Warning, PimaxFovea.Summary(pimax, bundled: true) + " Bundled Quad Views renders the same focus size."
                     + (PimaxFovea.CapNote(pimax) is { } cap ? " " + cap : "") + (pimax.Mismatch is { } m ? " " + m : ""))
                 : new("pimax-fovea", IssueSeverity.Warning, resolved.Notes[0]);
         }

@@ -21,6 +21,31 @@ if($Publish){
         if(-not (Test-Path -LiteralPath (Join-Path $publishFolder "$signed.sig"))){throw "$signed.sig is missing: a release to publish is built with build-release.ps1 -Sign."}
     }
 }
+# Also checked before the long run (each of these used to fail only after the C# suite, or inside it as dozens of
+# failed tests): the app and DCS are closed, and the upgrade fixtures are here. scripts/release-preflight.ps1 -Stage Test
+# reports the same in a second.
+$appRunning=@(Get-Process -Name DcsControl,DcsVrControl -ErrorAction SilentlyContinue)
+if($appRunning.Count){throw "DCS Control is running (PID $($appRunning.Id -join ', ')): close it, then run test-release.ps1 again. The installer refuses to work while the app is open, so the install tests and fixtures would all fail."}
+$dcsRunning=@(Get-Process -Name DCS -ErrorAction SilentlyContinue)
+if($dcsRunning.Count){
+    if($Publish){throw "DCS.exe is running (PID $($dcsRunning.Id -join ', ')): close DCS, then run test-release.ps1 -Publish again. No test suite runs beside DCS."}
+    Write-Warning "DCS.exe is running (PID $($dcsRunning.Id -join ', ')): tests that measure time can fail beside it."
+}
+# The published packages the upgrades start from (scripts/release-fixtures.ps1: which ones, and the folders searched).
+. (Join-Path $PSScriptRoot 'release-fixtures.ps1')
+$fixtureRoots=Get-ReleaseFixtureRoots $workspaceRoot
+# Without the published 0.3.0 folder the upgrade would not be tested at all: that is a failure, not a quieter run.
+$publishedPrevious=Find-OldestUpgradeFixture $fixtureRoots
+if(-not $publishedPrevious){throw "The 0.3.0 upgrade fixture is missing. $(Get-ReleaseFixtureHelp $fixtureRoots)"}
+$latestPublished=$LatestPublishedRelease.Version; $latestPublishedZipSha256=$LatestPublishedRelease.ZipSha256  # GitHub's digest of the release asset
+$latestFixture=Find-LatestPublishedFixture $fixtureRoots
+if(-not $latestFixture){throw "The upgrade fixture of $latestPublished is missing. $(Get-ReleaseFixtureHelp $fixtureRoots)"}
+if($latestFixture.Zip){
+    $latestZip=$latestFixture.Zip
+    $zipHash=(Get-FileHash -LiteralPath $latestZip -Algorithm SHA256).Hash.ToLowerInvariant()
+    $sidecar=if(Test-Path -LiteralPath "$latestZip.sha256"){((Get-Content -LiteralPath "$latestZip.sha256" -Raw).Trim() -split '\s+')[0].ToLowerInvariant()}else{''}
+    if($zipHash -ne $sidecar -or $zipHash -ne $latestPublishedZipSha256){throw "$latestZip is not the published $latestPublished asset (SHA-256 $zipHash, .sha256 '$sidecar', published $latestPublishedZipSha256)."}
+}
 # One fixture folder, emptied at the start of each run (a new folder per run once filled the disk).
 $fixtureRoot=Join-Path $workspaceRoot 'artifacts/release-tests/latest'
 if(Test-Path -LiteralPath $fixtureRoot){Remove-Item -LiteralPath $fixtureRoot -Recurse -Force}
@@ -52,12 +77,10 @@ $cli=Join-Path $releaseRoot 'files/DcsVr.Cli.exe'
 if($LASTEXITCODE -ne 0){throw 'Payload verification failed.'}
 & "$env:SystemRoot/System32/WindowsPowerShell/v1.0/powershell.exe" -NoProfile -ExecutionPolicy Bypass -File (Join-Path $releaseRoot 'files/scripts/installer.ps1') -Action Verify -Destination $installRoot -NoShortcut
 if($LASTEXITCODE -ne 0){throw 'Windows PowerShell installer frontend failed.'}
-$publishedPrevious=Join-Path $workspaceRoot 'artifacts/release/DcsVrControl-0.3.0-preview-win-x64'
+# The update from 0.3.0 ($publishedPrevious, found before the suite: the published DcsVrControl-0.3.0-preview-win-x64).
 # Earlier releases shipped Cheeky's version.dll fallback, which Microsoft Defender blocks. The upgrade fixture is a
 # copy of 0.3.0 without that file and with a consistent manifest, so upgrading still removes obsolete owned files.
 $previousRelease=Join-Path $fixtureRoot 'previous-0.3.0'
-# Without the published 0.3.0 folder the upgrade would not be tested at all: that is a failure, not a quieter run.
-if(-not (Test-Path -LiteralPath (Join-Path $publishedPrevious 'release-manifest.json'))){throw "The upgrade fixture is missing: $publishedPrevious (unzip the published DcsVrControl-0.3.0-preview-win-x64.zip there)."}
 $blocked=@('components/cheeky-focus/version.dll','components\cheeky-focus\version.dll')
 $manifest=Get-Content -LiteralPath (Join-Path $publishedPrevious 'release-manifest.json') -Raw | ConvertFrom-Json
 $manifest.files=@($manifest.files | Where-Object { $blocked -notcontains $_.path })
@@ -75,27 +98,21 @@ foreach($attempt in 1..2){
     if($LASTEXITCODE -ne 0){throw 'Application install/update fixture failed.'}
 }
 if(Test-Path -LiteralPath (Join-Path $installRoot 'files/packages/CustomHeadset-1.3.0-Pimax-UI.zip')){throw 'Upgrade retained the obsolete bundled Sboys archive.'}
-# The upgrade from the latest published release, 0.7.4-preview, with the state it leaves: a profile applied by its own CLI
-# (its record of originals, its applied profile and managed files), its draft, its app settings and a saved preset (the
-# formats of src/DcsVr.Core DraftStore, AppSettingsStore and PresetStore at v0.7.4-preview (unchanged since v0.7.3-preview)). This package is installed
-# over it; the state must come through unchanged, still read as applied, and Back to stock must put the game back, right
-# after the update and after this version applied again. The package is the published asset itself:
-# artifacts/release/published-0.7.4-preview/DcsControl-0.7.4-preview-win-x64 (unpacked), or the ZIP next to it, unpacked
-# here after its .sha256 and the digest below are checked. The script never downloads it; get the official asset with
-#   gh release download v0.7.4-preview --pattern 'DcsControl-0.7.4-preview-win-x64.zip*' --dir <a new empty folder>
-# and move the ZIP and its .sha256 into artifacts/release/published-0.7.4-preview.
-$latestPublished='0.7.4-preview'
-$latestPublishedZipSha256='682f46f7b95ce85448eb46f973588b746085c7fe5d0516cc2c1745cbd2de25fd'  # GitHub's digest of the release asset
-$latestFolder=Join-Path $workspaceRoot "artifacts/release/published-$latestPublished"
-$latestRelease=Join-Path $latestFolder "DcsControl-$latestPublished-win-x64"
-$latestZip="$latestRelease.zip"
-if(-not (Test-Path -LiteralPath (Join-Path $latestRelease 'release-manifest.json'))){
-    if(-not (Test-Path -LiteralPath $latestZip)){throw "The upgrade fixture of $latestPublished is missing: $latestRelease or $latestZip (the published asset; see the comment above this check)."}
-    $zipHash=(Get-FileHash -LiteralPath $latestZip -Algorithm SHA256).Hash.ToLowerInvariant()
-    $sidecar=if(Test-Path -LiteralPath "$latestZip.sha256"){((Get-Content -LiteralPath "$latestZip.sha256" -Raw).Trim() -split '\s+')[0].ToLowerInvariant()}else{''}
-    if($zipHash -ne $sidecar -or $zipHash -ne $latestPublishedZipSha256){throw "$latestZip is not the published $latestPublished asset (SHA-256 $zipHash, .sha256 '$sidecar', published $latestPublishedZipSha256)."}
+# The upgrade from the latest published release ($latestPublished: the one line in scripts/release-fixtures.ps1, changed
+# after each release is published), with the state it leaves: a profile applied by its own CLI (its record of originals,
+# its applied profile and managed files), its draft, its app settings and a saved preset, all written by that version's
+# own programs (src/DcsVr.Core DraftStore, AppSettingsStore and PresetStore as they were at its tag). This package is
+# installed over it; the state must come through unchanged, still read as applied, and Back to stock must put the game
+# back, right after the update and after this version applied again. The package is the published asset itself:
+# published-<version>/DcsControl-<version>-win-x64 (unpacked) in one of the fixture folders, or the ZIP next to it, whose
+# .sha256 and GitHub digest were checked before the suite; it is unpacked into this run's folder (the fixture folders
+# are only read). The script never downloads it; scripts/release-fixtures.ps1 says how to get the official asset.
+$latestRelease=$latestFixture.Folder
+if(-not $latestRelease){
+    $latestFolder=Join-Path $fixtureRoot "published-$latestPublished"
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     [IO.Compression.ZipFile]::ExtractToDirectory($latestZip, $latestFolder)
+    $latestRelease=Join-Path $latestFolder "DcsControl-$latestPublished-win-x64"
     if(-not (Test-Path -LiteralPath (Join-Path $latestRelease 'release-manifest.json'))){throw "$latestZip did not unpack into $latestRelease."}
 }
 $latestManifest=Get-Content -LiteralPath (Join-Path $latestRelease 'release-manifest.json') -Raw | ConvertFrom-Json

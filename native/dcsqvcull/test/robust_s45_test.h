@@ -449,6 +449,32 @@ void SrvSites() {
     srvspan::Resolved r;
     Check(srvspan::ResolveIn(e, img.p, &r) != nullptr, "S5 setShaderResources M2: one byte changed: refused");
   }
+  // W-18 (SrvTailTrim): the call sites are what the trim patches; ApplyShaderBlock's hash masks their rel32, so a call
+  // that no longer reaches setShaderResources must be refused by the call-site count, not by the hash.
+  uint32_t sites[2] = {}, asb = 0;
+  {
+    Image img;
+    img.Load(L"dx11backend.dll");
+    resolve::Engine e(rg::kManifest);
+    srvspan::Resolved r;
+    if (!srvspan::ResolveIn(e, img.p, &r)) {
+      sites[0] = r.sites[0], sites[1] = r.sites[1];
+      asb = r.sites[0] - rg::kSrvSites[0];
+    }
+  }
+  for (int k = 0; k < 2 && asb; ++k) {
+    Image img;
+    img.Load(L"dx11backend.dll");
+    const int32_t d = static_cast<int32_t>(asb - (sites[k] + 5));  // the call now reaches ApplyShaderBlock itself
+    memcpy(img.p + sites[k] + 1, &d, 4);
+    resolve::Engine e(rg::kManifest);
+    srvspan::Resolved r;
+    Check(srvspan::ResolveIn(e, img.p, &r) != nullptr,
+          k ? "S5 setShaderResources M3b: the second ApplyShaderBlock call retargeted: refused (SrvTailTrim, span "
+              "counter)"
+            : "S5 setShaderResources M3a: the first ApplyShaderBlock call retargeted: refused (SrvTailTrim, span "
+              "counter)");
+  }
 }
 
 // SkipSameConstantUpload (dev): DX11ConstantBuffer::update.

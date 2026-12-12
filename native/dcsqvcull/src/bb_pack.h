@@ -15,8 +15,10 @@
 // the anomaly counter (read about once a second) latch packing off for the session on a FAIL / any anomaly (g_off:
 // DCS's own draw from then on, the spread unchanged); so does a fault in the build thread or in the draw hook (the
 // latter also latches the spread, vb_spread.h). A speedtree pixel shader in the cache that reads SV_PrimitiveID (the
-// packed primitive ids differ) refuses packing for the session. A cache without speedtree shaders (DCS fills it while
-// a mission runs) is read again at the next mission event.
+// packed primitive ids differ) refuses packing for the session. The caches are read from every folder DCS loads
+// shaders from (CacheDirs, (c) below); a read that found no speedtree shader is repeated at the next mission event,
+// which finds one only if DCS compiled one meanwhile (a shader mod): on a stock install the maps' shipped caches hold
+// them from the start.
 //
 // Finding (artifacts\geometry-2026-12-02\bench\K1P.md section 3, RESULTS 20261203-000653, measured on the 5090 with
 // DCS's own speedtree5.1 G-buffer VS / PS): after the VB spread (vb_spread.h) the SpeedTree billboard draws still pay a
@@ -38,8 +40,15 @@
 //      start index or base vertex other than 0) give an empty draw and count an anomaly (read back every window).
 //      The first kArgsChecks packed draws read both slots back and compare ours with PackArgs(DCS's) (OK / FAIL).
 //  (c) vertex shader: DCS's speedtree VS objects exist before this payload loads (R45: no bytecode in memory), so the
-//      candidates come from DCS's shader cache, Saved Games\DCS\metashaders2\*.meta2 (read-only; every VS blob of a
-//      speedtree*.fx file that is not a shadow file, duplicates by checksum dropped). Each candidate is patched exactly
+//      candidates come from DCS's shader caches (read-only; every VS blob of a speedtree*.fx file that is not a shadow
+//      file, duplicates by DXBC checksum dropped across all folders), *.meta2 in, in this order: Saved Games\DCS\
+//      metashaders2 (what DCS compiled itself), <install>\Mods\terrains\<map>\misc\metacache\base (the precompiled
+//      caches DCS ships with every map and loads its terrain shaders from, trees included: on a stock install DCS
+//      never writes those to Saved Games; before 2026-12-11 only Saved Games was read, so packing engaged only where
+//      a shader mod such as ATMOSX made DCS recompile them), and Saved Games\DCS\Mods\terrains\<map>\misc\metacache\
+//      base (third-party maps). [D3D] BillboardPackShippedOnly=1 (dev, default 0) skips the first folder: a stock
+//      install's view on a PC whose Saved Games cache is full. Every candidate, from any folder, is still only a
+//      candidate: it is used only once the byte compare below proves it on DCS's own draw. Each candidate is patched exactly
 //      as the bench does (PatchInstanceId: SV_VertexID declared (already in DCS's input signature at v0, unused), one
 //      temp r = imad(SV_InstanceID, K, udiv(SV_VertexID, 10)), every read of SV_InstanceID (v1) replaced by r, DXBC
 //      checksum recomputed) and created per K. A DCS VS object met at a billboard draw is IDENTIFIED BY OUTPUT on that
@@ -136,7 +145,8 @@ inline const char* StatusText(int wantK, bool disabled, int off, bool scanned, i
   if (off == kOffPrimId)
     return "off (unknown build: a tree pixel shader in DCS's shader cache reads the primitive id; DCS draws the trees as usual)";
   if (!scanned) return "starting (reading DCS's shader cache)";
-  if (cands <= 0) return "waiting (no tree shaders in DCS's shader cache yet: read again at the next mission; trees draw as usual)";
+  if (cands <= 0)
+    return "inactive (no tree shaders in DCS's shader caches, neither in Saved Games nor in the maps' own; trees draw as usual)";
   if (meshFail) return "partial (a packed copy differed from DCS's buffer and is not used; those trees draw as usual)";
   return "on";
 }
@@ -154,8 +164,8 @@ inline const char* FlatStatusText(bool vendorOk, bool primId, bool scanned, int 
     return "on (flat tree shadows not packed: a tree shadow pixel shader in DCS's shader cache reads the primitive id; their "
            "shadows draw as usual)";
   if (scanned && cands <= 0)
-    return "on (flat tree shadows not packed yet: no tree shadow shaders in DCS's shader cache; read again at the next "
-           "mission)";
+    return "on (flat tree shadows not packed: no tree shadow shaders in DCS's shader caches, neither in Saved Games nor in "
+           "the maps' own; their shadows draw as usual)";
   if (!identified && noMatch)
     return "on (flat tree shadows not packed: DCS's tree shadow shader is none of its shader cache's; their shadows draw as "
            "usual)";
@@ -533,11 +543,29 @@ inline int SpeedtreeKind(const std::string& key) {
   if (fx.find("speedtree") == std::string::npos) return 0;
   return fx.find("shadow") == std::string::npos ? 1 : 2;
 }
+// The head of a cache file read to find its key: 16 KB. The key starts at byte 42 in every one of the 2,130 meta2 files
+// checked on 2026-12-11 (Saved Games and all 14 maps' shipped caches, 2.9.33) and ends by byte 572; a file whose key
+// is not in the first kKeyHead bytes is read again with kKeyHeadMax (Meta2Key's own search limit), so no file is judged
+// otherwise than with the 64 KB read before.
+constexpr size_t kKeyHead = 16 * 1024;
+constexpr size_t kKeyHeadMax = size_t{1} << 16;
+// DCS's install folder (with a trailing backslash) from early_shaders.h's ShaderRoot ("<install>\Bazar\shaders\");
+// empty when that is empty or has another form. Pure.
+inline std::wstring InstallRootFromShaderRoot(const std::wstring& shaderRoot) {
+  static const wchar_t tail[] = L"Bazar\\shaders\\";
+  const size_t n = sizeof(tail) / sizeof(tail[0]) - 1;
+  if (shaderRoot.size() <= n || _wcsicmp(shaderRoot.c_str() + shaderRoot.size() - n, tail) != 0) return {};
+  return shaderRoot.substr(0, shaderRoot.size() - n);
+}
 inline bool SpeedtreeGBufferKey(const std::string& key) { return SpeedtreeKind(key) == 1; }
 inline bool SpeedtreeShadowKey(const std::string& key) { return SpeedtreeKind(key) == 2; }
 struct ScanStats {
   uint32_t files = 0, unreadable = 0, speedtree = 0, blobs = 0, vs = 0, duplicates = 0, patched = 0, refused = 0, ps = 0,
            psPrimId = 0;
+  uint32_t longHead = 0;  // files whose key was not in the first kKeyHead bytes (read again with kKeyHeadMax)
+  // per source (bb_pack.h CacheSrc: Saved Games metashaders2, maps' shipped caches, Saved Games map mods): folders read,
+  // cache files, speedtree files of the wanted kind, patchable vertex shaders first met there (new candidates)
+  uint32_t srcFolders[3] = {}, srcFiles[3] = {}, srcSpeedtree[3] = {}, srcCands[3] = {};
   std::map<std::string, uint32_t> why;  // refusal reasons
 };
 struct CandSrc {
@@ -631,7 +659,16 @@ ScanStats g_fscan;
 std::atomic<int> g_vendor{-1};
 std::vector<std::unique_ptr<Cand>>& Cands(bool flat) { return flat ? g_fcands : g_cands; }
 int NCands(bool flat) { return (flat ? g_nFCands : g_nCands).load(std::memory_order_acquire); }
-std::wstring g_metaDir;  // empty: g_dir + ..\..\metashaders2
+// The cache folders (CacheDirs). Tests: g_metaDir set = the Saved Games metashaders2 folder, and then the map caches are
+// read only under g_installRoot / g_savedRoot (each "<root>\Mods\terrains\<map>\misc\metacache\base"; empty: none), so a
+// test never reads this PC's DCS. Payload (g_metaDir empty): g_dir + ..\..\metashaders2, the install folder from
+// DCS.exe (eshd::ShaderRoot), Saved Games\DCS = g_dir + ..\..\.
+std::wstring g_metaDir;
+std::wstring g_installRoot;
+std::wstring g_savedRoot;
+// [D3D] BillboardPackShippedOnly (dev, default 0; the worker sets it every tick, the scan reads it when it starts):
+// skip Saved Games\DCS\metashaders2, read only the maps' caches (a stock install's view on the pilot's PC).
+std::atomic<bool> g_shippedOnly{false};
 
 // --- the argument ring (built with the first K, render thread uses it after g_ringReady) ---
 ID3D11Buffer* g_argsOut = nullptr;  // ours, kSlots x 20 bytes (UAV, DRAWINDIRECT_ARGS)
@@ -776,45 +813,149 @@ void BuildK(ID3D11Device* d, int K) {
   WLine("bb pack: K=%d built: %d of %d candidates have a patched vertex shader (%d failed), argument CS %s", K, made, n,
         failed, g_cs[ki].load() ? "ready" : "NOT compiled (no packed draw at this K)");
 }
+// --- the cache folders (CacheDirs) ---
+// The sources, in the order they are read (a VS met again in a later folder is a duplicate by checksum).
+enum CacheSrc : int { kSrcSaved = 0, kSrcShipped = 1, kSrcSavedMods = 2, kSrcCount = 3 };
+inline const char* CacheSrcName(int s) {
+  return s == kSrcSaved ? "Saved Games metashaders2" : s == kSrcShipped ? "maps' shipped caches" : "Saved Games map mods";
+}
+struct CacheDir {
+  std::wstring path;  // the folder (*.meta2 in it)
+  int src = kSrcSaved;
+  std::string tag;  // the map's folder name ("" for metashaders2): candidates' "where"
+};
+std::wstring FullPath(const std::wstring& p) {
+  wchar_t b[MAX_PATH * 2];
+  const DWORD n = GetFullPathNameW(p.c_str(), MAX_PATH * 2, b, nullptr);
+  return n && n < MAX_PATH * 2 ? std::wstring(b, n) : p;
+}
+std::string Utf8(const std::wstring& w) {
+  const int n = WideCharToMultiByte(CP_UTF8, 0, w.c_str(), static_cast<int>(w.size()), nullptr, 0, nullptr, nullptr);
+  std::string s(n > 0 ? n : 0, '\0');
+  if (n > 0) WideCharToMultiByte(CP_UTF8, 0, w.c_str(), static_cast<int>(w.size()), &s[0], n, nullptr, nullptr);
+  return s;
+}
+// Every "<root>Mods\terrains\<map>\misc\metacache\base" that exists, maps in the file system's order (root ends with a
+// backslash).
+void AddMapCaches(const std::wstring& root, int src, std::vector<CacheDir>& out) {
+  if (root.empty()) return;
+  const std::wstring terrains = root + L"Mods\\terrains\\";
+  WIN32_FIND_DATAW fd;
+  const HANDLE h = FindFirstFileW((terrains + L"*").c_str(), &fd);
+  if (h == INVALID_HANDLE_VALUE) return;
+  do {
+    if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || !wcscmp(fd.cFileName, L".") || !wcscmp(fd.cFileName, L".."))
+      continue;
+    const std::wstring dir = terrains + fd.cFileName + L"\\misc\\metacache\\base";
+    const DWORD a = GetFileAttributesW(dir.c_str());
+    if (a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY)) out.push_back({dir, src, Utf8(fd.cFileName)});
+  } while (FindNextFileW(h, &fd));
+  FindClose(h);
+}
+// The folders the scan reads, in order: Saved Games\DCS\metashaders2 (skipped with g_shippedOnly), the install's map
+// caches, Saved Games\DCS\Mods\terrains' map caches (see g_metaDir for the tests' roots).
+std::vector<CacheDir> CacheDirs(bool shippedOnly) {
+  const bool test = !g_metaDir.empty();
+  std::vector<CacheDir> v;
+  if (!shippedOnly) v.push_back({test ? g_metaDir : FullPath(g_dir + L"..\\..\\metashaders2"), kSrcSaved, ""});
+  std::wstring inst = test ? g_installRoot : InstallRootFromShaderRoot(eshd::ShaderRoot());
+  std::wstring saved = test ? g_savedRoot : FullPath(g_dir + L"..\\..\\");
+  for (std::wstring* r : {&inst, &saved})
+    if (!r->empty() && r->back() != L'\\') *r += L'\\';
+  AddMapCaches(inst, kSrcShipped, v);
+  AddMapCaches(saved, kSrcSavedMods, v);
+  return v;
+}
+// One folder's *.meta2 files of the wanted kind (flat: speedtree shadow files; else speedtree G-buffer files) into src.
+void ScanFolder(const CacheDir& cd, bool flat, std::vector<CandSrc>& src, std::set<std::array<uint8_t, 16>>& seen,
+                ScanStats& st) {
+  WIN32_FIND_DATAW fd;
+  const HANDLE h = FindFirstFileW((cd.path + L"\\*.meta2").c_str(), &fd);
+  if (h == INVALID_HANDLE_VALUE) return;
+  std::vector<uint8_t> bytes;
+  do {
+    if (g_abort.load()) break;
+    if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+    ++st.files;
+    ++st.srcFiles[cd.src];
+    const std::wstring path = cd.path + L"\\" + fd.cFileName;
+    // the key from the file's head first (most cache files are not speedtree: not read whole); kKeyHead, else the
+    // longer head Meta2Key searches
+    DWORD got = 0;
+    bool readOk = false;
+    const HANDLE f = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                                 OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (f != INVALID_HANDLE_VALUE) {
+      bytes.resize(kKeyHead);
+      readOk = ReadFile(f, bytes.data(), static_cast<DWORD>(bytes.size()), &got, nullptr) != 0;
+      if (readOk && got == kKeyHead && Meta2Key(bytes.data(), got).empty()) {
+        bytes.resize(kKeyHeadMax);
+        DWORD more = 0;
+        readOk = ReadFile(f, bytes.data() + got, static_cast<DWORD>(kKeyHeadMax - got), &more, nullptr) != 0;
+        got += more;
+        ++st.longHead;
+      }
+      CloseHandle(f);
+    }
+    if (!readOk) {
+      ++st.unreadable;
+      continue;
+    }
+    if (SpeedtreeKind(Meta2Key(bytes.data(), got)) != (flat ? 2 : 1)) continue;
+    if (!pep::ReadFileBytes(path, bytes, 64ull << 20)) {
+      ++st.unreadable;
+      continue;
+    }
+    ++st.speedtree;
+    ++st.srcSpeedtree[cd.src];
+    const std::string nm = (cd.tag.empty() ? "" : cd.tag + "\\") + Utf8(fd.cFileName);
+    const uint32_t before = st.patched;
+    ScanBytes(bytes.data(), bytes.size(), nm, src, seen, st);
+    st.srcCands[cd.src] += st.patched - before;
+  } while (FindNextFileW(h, &fd));
+  FindClose(h);
+}
 // The cache scan (build thread, once per set): the G-buffer set (speedtree files without "shadow"), or with flat the
-// flat set (k16flat: the speedtree shadow files).
+// flat set (k16flat: the speedtree shadow files), from every folder of CacheDirs.
 void Scan(ID3D11Device* d, bool flat = false) {
-  std::wstring dir = g_metaDir.empty() ? g_dir + L"..\\..\\metashaders2" : g_metaDir;
+  const bool shippedOnly = g_shippedOnly.load();
+  const std::vector<CacheDir> dirs = CacheDirs(shippedOnly);
   std::vector<CandSrc> src;
   std::set<std::array<uint8_t, 16>> seen;
   ScanStats st;
   const ULONGLONG t0 = GetTickCount64();
-  WIN32_FIND_DATAW fd;
-  HANDLE h = FindFirstFileW((dir + L"\\*.meta2").c_str(), &fd);
-  if (h != INVALID_HANDLE_VALUE) {
-    do {
-      if (g_abort.load()) break;
-      if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
-      ++st.files;
-      const std::wstring path = dir + L"\\" + fd.cFileName;
-      // the key from the file's head first (most cache files are not speedtree: not read whole)
-      std::vector<uint8_t> bytes(64 * 1024);
-      DWORD got = 0;
-      const HANDLE f = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
-                                   OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-      if (f == INVALID_HANDLE_VALUE || !ReadFile(f, bytes.data(), static_cast<DWORD>(bytes.size()), &got, nullptr)) {
-        if (f != INVALID_HANDLE_VALUE) CloseHandle(f);
-        ++st.unreadable;
-        continue;
-      }
-      CloseHandle(f);
-      if (SpeedtreeKind(Meta2Key(bytes.data(), got)) != (flat ? 2 : 1)) continue;
-      if (!pep::ReadFileBytes(path, bytes, 64ull << 20)) {
-        ++st.unreadable;
-        continue;
-      }
-      ++st.speedtree;
-      char nm[MAX_PATH];
-      WideCharToMultiByte(CP_UTF8, 0, fd.cFileName, -1, nm, sizeof(nm), nullptr, nullptr);
-      ScanBytes(bytes.data(), bytes.size(), nm, src, seen, st);
-    } while (FindNextFileW(h, &fd));
-    FindClose(h);
+  for (const CacheDir& cd : dirs) {
+    if (g_abort.load()) break;
+    ++st.srcFolders[cd.src];
+    ScanFolder(cd, flat, src, seen, st);
   }
+  // the folders and what each source gave (a VS already met in an earlier source counts as a duplicate there)
+  const char* const set = flat ? "bb pack flat" : "bb pack";
+  if (!flat) {  // the folders once (the flat set reads the same ones)
+    if (shippedOnly)
+      WLine("bb pack: [D3D] BillboardPackShippedOnly=1: Saved Games metashaders2 not read (a stock install's view)");
+    for (const CacheDir& cd : dirs)
+      if (cd.src == kSrcSaved) WLine("bb pack: cache folder %s", Utf8(cd.path).c_str());
+    for (int s = kSrcShipped; s < kSrcCount; ++s) {
+      std::string maps, root;
+      for (const CacheDir& cd : dirs)
+        if (cd.src == s) {
+          maps += (maps.empty() ? "" : ", ") + cd.tag;
+          if (root.empty()) {  // <root>\Mods\terrains
+            root = Utf8(cd.path.substr(0, cd.path.rfind(L"\\misc\\metacache\\base")));
+            if (const size_t m = root.rfind('\\'); m != std::string::npos) root.resize(m);
+          }
+        }
+      if (!maps.empty())
+        WLine("bb pack: %s: %u map folders in %s (%s)", CacheSrcName(s), st.srcFolders[s], root.c_str(), maps.c_str());
+    }
+  }
+  for (int s = 0; s < kSrcCount; ++s)
+    if (st.srcFolders[s])
+      WLine("%s: %s: %u cache files, %u speedtree %s files, %u new vertex shader candidates", set, CacheSrcName(s),
+            st.srcFiles[s], st.srcSpeedtree[s], flat ? "shadow" : "G-buffer", st.srcCands[s]);
+  if (!flat && !st.srcFolders[kSrcShipped])
+    WLine("bb pack: no map shader caches found in DCS's install folder (Mods\\terrains\\<map>\\misc\\metacache\\base)");
   int made = 0;
   std::map<std::string, int> soWhy;
   if (flat) {  // k16flat: the flat set; a shadow PS reading SV_PrimitiveID refuses it alone (G-buffer packing stays)
@@ -837,7 +978,7 @@ void Scan(ID3D11Device* d, bool flat = false) {
           st.duplicates, st.patched, st.refused, made);
     for (const auto& w : st.why) WLine("bb pack flat: vertex shaders not patchable, %s: %u", w.first.c_str(), w.second);
     for (const auto& w : soWhy) WLine("bb pack flat: candidates dropped, %s: %d", w.first.c_str(), w.second);
-    WLine("bb pack flat: speedtree shadow pixel shaders in the cache: %u, reading SV_PrimitiveID: %u%s", st.ps, st.psPrimId,
+    WLine("bb pack flat: speedtree shadow pixel shaders in the caches: %u, reading SV_PrimitiveID: %u%s", st.ps, st.psPrimId,
           st.psPrimId ? " (packed primitive ids differ: the flat shadow pass is not packed this session; G-buffer packing "
                         "unaffected)" : "");
     return;
@@ -863,13 +1004,15 @@ void Scan(ID3D11Device* d, bool flat = false) {
         st.duplicates, st.patched, st.refused, made);
   for (const auto& w : st.why) WLine("bb pack: vertex shaders not patchable, %s: %u", w.first.c_str(), w.second);
   for (const auto& w : soWhy) WLine("bb pack: candidates dropped, %s: %d", w.first.c_str(), w.second);
-  WLine("bb pack: speedtree pixel shaders in the cache: %u, reading SV_PrimitiveID: %u%s", st.ps, st.psPrimId,
+  WLine("bb pack: speedtree pixel shaders in the caches: %u, reading SV_PrimitiveID: %u%s", st.ps, st.psPrimId,
         st.psPrimId ? " (packed primitive ids differ: packing refused for this session, trees draw as usual)" : "");
+  if (st.longHead) WLine("bb pack: %u cache files had no key in their first %zu bytes (read again with %zu)", st.longHead,
+                         kKeyHead, kKeyHeadMax);
   if (!st.files)
-    WLine("bb pack: no shader cache files in %ls (DCS writes them while a mission runs): no candidate, read again at the "
-          "next mission event", dir.c_str());
+    WLine("bb pack: no shader cache files in any cache folder: no candidate, nothing packed (read again at the next "
+          "mission event)");
   else if (!g_nCands.load() && !st.psPrimId)
-    WLine("bb pack: no candidate in DCS's shader cache: nothing packed; read again at the next mission event");
+    WLine("bb pack: no candidate in DCS's shader caches: nothing packed (read again at the next mission event)");
 }
 DWORD WINAPI BuildThread(void*) {
   ID3D11Device* d = eshd::g_dev;
@@ -1909,13 +2052,13 @@ void OnConfigure(int K, bool flat = false) {
     g_rescan = false;
     g_scanned = false;
     for (int k = 0; k < kKs; ++k) g_kReady[k] = false;
-    Log("bb pack: reading DCS's shader cache again (the last read found no tree shader)");
+    Log("bb pack: reading DCS's shader caches again (the last read found no tree shader)");
   }
   if (flat && g_frescan.load()) {
     g_frescan = false;
     g_fscanned = false;
     for (int k = 0; k < kKs; ++k) g_fkReady[k] = false;
-    Log("bb pack flat: reading DCS's shader cache again (the last read found no speedtree shadow shader)");
+    Log("bb pack flat: reading DCS's shader caches again (the last read found no speedtree shadow shader)");
   }
   const bool flatNeeded = flat && !g_flatPrimId.load() && (!g_fscanned.load() || !g_fkReady[ki].load());
   if (g_kReady[ki].load() && !flatNeeded) return;
@@ -1932,7 +2075,7 @@ void OnConfigure(int K, bool flat = false) {
     Log("bb pack: build thread not started: nothing packed");
   } else {
     SetThreadPriority(g_thread, THREAD_PRIORITY_BELOW_NORMAL);
-    Log("bb pack: K=%d: building the candidates%s%s%s (DCS's shader cache, read-only) off the render thread", K,
+    Log("bb pack: K=%d: building the candidates%s%s%s (DCS's shader caches, read-only) off the render thread", K,
         flatNeeded ? " (and the flat shadow pass's, " : "", flatNeeded ? vbsp::kFlatContract : "", flatNeeded ? ")" : "");
   }
 }

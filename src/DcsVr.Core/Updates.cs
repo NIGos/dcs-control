@@ -520,16 +520,27 @@ public sealed record AppSettings(bool CheckForUpdates = true, string? LastSeenVe
     bool Notices = true, IReadOnlyList<string>? DismissedNotices = null);
 
 /// <summary>The app's own settings (state root\settings.json), apart from profiles. Read leniently: a missing or unreadable
-/// file, or keys a later version added, give the defaults for what is missing.</summary>
+/// file, or keys a later version added, give the defaults for what is missing. Every change goes through
+/// <see cref="Update"/> / <see cref="TryUpdate"/>: read, change and write happen under one lock per file (shared by every
+/// store of this process on that file: the update channel, the notices channel and the going back each make their own),
+/// so two changes at the same moment are both kept. The write is a temporary file renamed over the old one.</summary>
 public sealed class AppSettingsStore(string stateRoot)
 {
     public string Path { get; } = System.IO.Path.Combine(stateRoot, "settings.json");
+    public const string Unreadable = "DCS Control's settings file could not be read just now. Try again.";
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, Lock> Gates = new(StringComparer.OrdinalIgnoreCase);
+    private Lock Gate => Gates.GetOrAdd(System.IO.Path.GetFullPath(Path), _ => new Lock());
 
     public AppSettings Load() => Read() ?? new();
 
     /// <summary>The settings, or null when the file exists but cannot be read now (then nothing is saved over it, so a
     /// briefly locked or damaged file never loses the pilot's choices).</summary>
     public AppSettings? Read()
+    {
+        lock (Gate) return ReadNow();
+    }
+
+    private AppSettings? ReadNow()
     {
         try
         {
@@ -549,16 +560,45 @@ public sealed class AppSettingsStore(string stateRoot)
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException) { return null; }
     }
 
-    public void Save(AppSettings settings) => AtomicFile.WriteText(Path, JsonData.Serialize(settings));
+    /// <summary>Writes the whole record. Only for a record that does not come from an earlier <see cref="Read"/> (a new
+    /// file); a change to what is saved goes through <see cref="Update"/>, or another writer's change is lost.</summary>
+    public void Save(AppSettings settings)
+    {
+        lock (Gate) AtomicFile.WriteText(Path, JsonData.Serialize(settings));
+    }
+
+    /// <summary>Changes the saved settings in one step: <paramref name="change"/> gets what the file holds now and returns
+    /// what to save, or null to leave the file alone. False when the file cannot be read now (nothing is saved over
+    /// it).</summary>
+    public bool TryUpdate(Func<AppSettings, AppSettings?> change)
+    {
+        lock (Gate)
+        {
+            if (ReadNow() is not { } settings) return false;
+            if (change(settings) is { } changed) AtomicFile.WriteText(Path, JsonData.Serialize(changed));
+            return true;
+        }
+    }
+
+    /// <summary>As <see cref="TryUpdate"/>; a file that cannot be read now is an IOException the pilot can read.</summary>
+    public void Update(Func<AppSettings, AppSettings?> change)
+    {
+        if (!TryUpdate(change)) throw new IOException(Unreadable);
+    }
 
     /// <summary>Whether this start should show <paramref name="version"/>'s release notes, and records it as seen so they
     /// show once. A first start without a version on record shows them only when the app was used before
     /// (<paramref name="usedBefore"/>: an update from a version that did not record it), not on a new installation.</summary>
     public bool TakeWhatsNew(string version, bool usedBefore)
     {
-        if (Read() is not { } settings || settings.LastSeenVersion == version) return false;
-        Save(settings with { LastSeenVersion = version });
-        return settings.LastSeenVersion is not null || usedBefore;
+        var show = false;
+        TryUpdate(settings =>
+        {
+            if (settings.LastSeenVersion == version) return null;
+            show = settings.LastSeenVersion is not null || usedBefore;
+            return settings with { LastSeenVersion = version };
+        });
+        return show;
     }
 
     /// <summary>Days from the first start to the first Ko-fi note, and between two notes.</summary>
@@ -569,9 +609,13 @@ public sealed class AppSettingsStore(string stateRoot)
     /// the pilot turns it off.</summary>
     public bool TakeSupport(DateTimeOffset now)
     {
-        if (Read() is not { } settings || settings.SupportOff) return false;
-        var show = settings.SupportDue is { } due && now >= due;
-        if (settings.SupportDue is null || show) Save(settings with { SupportDue = now.AddDays(show ? SupportEveryDays : SupportFirstDays) });
+        var show = false;
+        TryUpdate(settings =>
+        {
+            if (settings.SupportOff) return null;
+            show = settings.SupportDue is { } due && now >= due;
+            return settings.SupportDue is null || show ? settings with { SupportDue = now.AddDays(show ? SupportEveryDays : SupportFirstDays) } : null;
+        });
         return show;
     }
 }

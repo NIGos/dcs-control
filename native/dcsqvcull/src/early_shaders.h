@@ -1099,7 +1099,7 @@ bool g_swapPass = false;  // render thread: this top-level pass is an SSAO pass 
 // Rule: the copy and compose passes of a frame are not executed (their execute is replaced by an empty one through
 // pass_timing.h's second intercept) only when every HotAirPass of that frame so far was watched completely (draw
 // entries armed for the whole pass and still ours at its end; ExecuteCommandList on the context goes through
-// split_filter.h's hook, which counts it) and drew nothing, and at least as many HotAirPasses as compose passes were
+// split_filter.h's hook, which counts it; with [D3D] SplitFilter off its context table guard holds that hook) and drew nothing, and at least as many HotAirPasses as compose passes were
 // seen. Anything else (a heat draw in any view, a command list executed inside the pass, an arm refused or lost, an
 // unknown order) runs DCS's passes: stock picture, no gain.
 bool g_heatPass = false;              // render thread: the current top-level pass is a watched HotAirPass
@@ -2011,10 +2011,14 @@ void Tick(uint32_t mask, int censusKey, const std::wstring& logDir) {
   // unless bit 0 is on.
   g_identWanted = (mask & 1u) || censusKey != 0;
   const bool wantCensus = censusKey != 0 && censusKey != g_cKey.load();
+  if (!(mask & 2u)) sfilt::GuardDrop(sfilt::kGuardHeat);
   if (!g_identWanted.load() && !wantCensus && !(mask & 2u) && !g_installed.load() && g_cState.load() == 0 &&
       !vbsp::Wanted())
     return;
   if (!Install()) return;
+  // The hot-air watch counts command lists through split_filter.h's ExecuteCommandList hook: its context table guard
+  // keeps that hook in with [D3D] SplitFilter off (else every heat pass is unwatched and runs stock).
+  if (mask & 2u) sfilt::GuardWant(sfilt::kGuardHeat);
   vbsp::g_armLostTotal = g_armLost.load();
   vbsp::g_rpRearmsTotal = g_rpRearms.load();
   vbsp::g_rpHeldTotal = g_rpHeld.load();
@@ -2179,6 +2183,7 @@ void AtStart(int censusKey) {
 void Shutdown() {
   g_stopping = true;
   g_mask = 0;  // the hot-air intercept passes everything through from now on
+  sfilt::GuardDrop(sfilt::kGuardHeat);
   {
     ptiming::InterceptFn me = &HeatIntercept;
     ptiming::g_intercept2.compare_exchange_strong(me, nullptr);

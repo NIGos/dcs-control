@@ -238,5 +238,97 @@ static class NoticesTests
             require(raw.RootElement.GetProperty("notices").EnumerateArray().All(n => !n.TryGetProperty("link", out var l) || Notices.AllowedLink(l.GetString()!)), "every link stays in the project");
             if (File.Exists(path + ".sig")) require(new Notices(Root("repo")).Verified(bytes, File.ReadAllBytes(path + ".sig")) is null, "the committed signature verifies with the release key");
         });
+
+        // ---- Replay and age (audit 2026-12-12, 02 F3 / 06 finding 4) ----
+        byte[] Issued(string? issued, params object[] notices) => Encoding.UTF8.GetBytes(issued is null
+            ? JsonSerializer.Serialize(new { schema = 1, notices, verifiedDcsBuilds = Array.Empty<object>() })
+            : JsonSerializer.Serialize(new { schema = 1, issued, notices, verifiedDcsBuilds = Array.Empty<object>() }));
+        object Important(string id, string title) => new { id, severity = "important", title, body = "Body." };
+
+        test("Notices replay: an earlier signed feed never replaces a newer one, from GitHub or put into the cache", () =>
+        {
+            var handler = new FeedHandler(); var logged = new List<string>();
+            var now = new DateTimeOffset(2026, 12, 12, 18, 30, 0, TimeSpan.Zero);
+            var notices = new Notices(Root("replay"), handler, () => now, pem, logged.Add);
+            void Serve(byte[] feed) { handler.Answers[Notices.FeedUrl] = feed; handler.Answers[Notices.SignatureUrl] = Sign(feed); }
+            NoticeFeed? Ask() => notices.Refresh(force: true).GetAwaiter().GetResult();
+            // Last month's pair (in git history for ever) and today's, which warns about a DCS build.
+            var november = Issued("2026-11-20T21:14:05Z", Info("welcome-075"));
+            var today = Issued("2026-12-12T17:02:41Z", Important("dcs-2934-engine", "Engine Optimizations and DCS 2.9.34"));
+            Serve(today);
+            var at = new DateTimeOffset(2026, 12, 12, 17, 2, 41, TimeSpan.Zero);
+            require(Ask() is { Issued: { } read, Notices: [{ Id: "dcs-2934-engine" }] } && read == at, "today's feed is kept with its issue time");
+            require(notices.LastCheck() is { Error: null, Issued: { } mark, FetchedAt: { } fetched } && mark == at && fetched == now, "the record holds the issue time and the fetch");
+            // GitHub (or whoever answers for it) serves last month's pair: it verifies, and it is dropped.
+            Serve(november);
+            require(Ask() is { Notices: [{ Id: "dcs-2934-engine" }] } && File.ReadAllBytes(notices.CachePath).SequenceEqual(today), "the older signed feed is dropped, the warning stays");
+            require(notices.LastCheck() is { Error: { } error, Issued: { } kept } && error.Contains("older than the copy already here", StringComparison.Ordinal) && kept == at, "the check says why: " + notices.LastCheck()?.Error);
+            require(logged.Count(l => l.Contains("older than the copy", StringComparison.Ordinal)) == 1, "said once in the log");
+            // A pair signed before the field existed is an earlier one too.
+            Serve(Issued(null, Info("old-format")));
+            require(Ask() is { Notices: [{ Id: "dcs-2934-engine" }] }, "a feed without an issue time does not replace one with it");
+            // The same feed again, and a newer one, are read as usual.
+            Serve(today);
+            require(Ask() is { Notices: [{ Id: "dcs-2934-engine" }] } && notices.LastCheck() is { Error: null }, "the same feed again is fine");
+            var later = Issued("2026-12-12T17:02:42Z", Info("dcs-2934-ok"));
+            Serve(later); now = now.AddHours(7);
+            require(Ask() is { Notices: [{ Id: "dcs-2934-ok" }] } && notices.LastCheck() is { Issued: { } newer, FetchedAt: { } then } && newer == at.AddSeconds(1) && then == now, "one second newer replaces it");
+            // The record is gone (deleted by hand): the saved copy's own issue time still holds the line.
+            File.Delete(notices.CheckPath); Serve(today);
+            require(Ask() is { Notices: [{ Id: "dcs-2934-ok" }] } && File.ReadAllBytes(notices.CachePath).SequenceEqual(later), "without the record, the saved copy decides");
+            // The older pair copied over the cache files: it verifies, and it is not shown.
+            Serve(later); Ask();
+            File.WriteAllBytes(notices.CachePath, november); File.WriteAllBytes(notices.CacheSignaturePath, Sign(november));
+            require(notices.Cached() is null && new Notices(Root("replay"), new FeedHandler(), () => now, pem).Cached() is null, "an older pair in the cache is not used");
+            // The next answer from GitHub puts the current feed back.
+            require(Ask() is { Notices: [{ Id: "dcs-2934-ok" }] }, "the next fetch restores the current feed");
+        });
+
+        test("Notices replay: feeds signed before the issue time existed keep working until one with it is read", () =>
+        {
+            var handler = new FeedHandler(); var now = new DateTimeOffset(2026, 12, 12, 18, 30, 0, TimeSpan.Zero);
+            var notices = new Notices(Root("replay-legacy"), handler, () => now, pem);
+            void Serve(byte[] feed) { handler.Answers[Notices.FeedUrl] = feed; handler.Answers[Notices.SignatureUrl] = Sign(feed); }
+            NoticeFeed? Ask() => notices.Refresh(force: true).GetAwaiter().GetResult();
+            Serve(Feed(Info("first")));
+            require(Ask() is { Issued: null, Notices: [{ Id: "first" }] } && notices.LastCheck() is { Error: null, Issued: null }, "no issue time: read as before");
+            Serve(Feed(Info("second")));
+            require(Ask() is { Notices: [{ Id: "second" }] }, "another one without it replaces it, as 0.7.6 does");
+            // A check.json written by 0.7.6 (two fields) is read, and the cache it describes is shown.
+            File.WriteAllText(notices.CheckPath, "{\"checkedAt\":\"2026-12-12T18:30:00+00:00\",\"error\":null}");
+            require(notices.LastCheck() is { FetchedAt: null, Issued: null } && notices.Cached() is { Notices: [{ Id: "second" }] }, "0.7.6's record");
+            Serve(Issued("2026-12-13T08:00:00+01:00", Info("third")));
+            require(Ask() is { Issued: { } at, Notices: [{ Id: "third" }] } && at.UtcDateTime == new DateTime(2026, 12, 13, 7, 0, 0, DateTimeKind.Utc), "the first feed with an issue time is taken (read as UTC)");
+            Serve(Feed(Info("second")));
+            require(Ask() is { Notices: [{ Id: "third" }] }, "from then on a feed without it is dropped");
+            // An issue time that is not a date: not a feed (the signer never writes one).
+            var threw = false; try { Notices.Parse(Encoding.UTF8.GetBytes("{\"schema\":1,\"issued\":\"last tuesday\",\"notices\":[]}")); } catch (JsonException) { threw = true; }
+            var number = false; try { Notices.Parse(Encoding.UTF8.GetBytes("{\"schema\":1,\"issued\":20261212,\"notices\":[]}")); } catch (JsonException) { number = true; }
+            require(threw && number && Notices.Parse(Encoding.UTF8.GetBytes("{\"schema\":1,\"notices\":[]}")).Issued is null, "an unreadable issue time is refused; none is fine");
+        });
+
+        test("Notices age: the saved copy is shown for 30 days after the last feed GitHub gave, then not until GitHub answers again", () =>
+        {
+            var handler = new FeedHandler(); var logged = new List<string>();
+            var start = new DateTimeOffset(2026, 12, 12, 18, 30, 0, TimeSpan.Zero); var now = start;
+            var notices = new Notices(Root("age"), handler, () => now, pem, logged.Add);
+            var feed = Issued("2026-12-12T17:02:41Z", Important("dcs-2934-engine", "Engine Optimizations and DCS 2.9.34"));
+            handler.Answers[Notices.FeedUrl] = feed; handler.Answers[Notices.SignatureUrl] = Sign(feed);
+            require(notices.Refresh().GetAwaiter().GetResult() is { Notices.Count: 1 }, "read");
+            // The address stops answering (blocked, the repository renamed): failed checks do not move the date.
+            handler.Answers[Notices.FeedUrl] = null;
+            now = start.AddDays(29).AddHours(23);
+            require(notices.Refresh().GetAwaiter().GetResult() is { Notices.Count: 1 } && notices.LastCheck() is { Error: not null, FetchedAt: { } fetched } && fetched == start, "29 days offline: still shown");
+            now = start.AddDays(30).AddMinutes(1);
+            require(notices.Refresh().GetAwaiter().GetResult() is null && notices.Cached() is null, "past 30 days: no notices rather than stale ones");
+            require(logged.Count(l => l.Contains("30 days", StringComparison.Ordinal)) == 1, "said once: " + string.Join(" | ", logged));
+            require(File.Exists(notices.CachePath), "the copy stays on disk (its issue time still guards against an older feed)");
+            // GitHub answers again with the same feed: shown again.
+            handler.Answers[Notices.FeedUrl] = feed; now = now.AddMinutes(31);
+            require(notices.Refresh().GetAwaiter().GetResult() is { Notices.Count: 1 } && notices.LastCheck() is { FetchedAt: { } again } && again == now, "a new answer shows it again");
+            // A PC whose clock went back: not expired.
+            now = start.AddYears(-1);
+            require(notices.Cached() is { Notices.Count: 1 }, "a clock set back does not hide the notices");
+        });
     }
 }

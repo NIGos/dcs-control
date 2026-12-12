@@ -9,9 +9,10 @@
 #        the release lead (told time less xrEndFrame's return, both arms), the layer's floor in xrEndFrame, and the
 #        bound on S (display_now - now) that no late frame leaves.
 #   py -I callreplay.py <out dir with the exes> <out.json> <C label=flight log> ... [--b=<label=flight log> ...]
-#        [--s=MS] [--rel=MS]: per C log, the replay of adaptive cadence (must give C's measured fps: validation),
-#        of the planner before 0219 (must lock at 3X as B did: validation) and of 0219's planner (the criteria), with
-#        the step-0 model's (fgmodel) prediction beside it. Prints the table; writes <out.json>.
+#        [--s=MS] [--rel=MS] [--orphan=N]: per C log, the replay of adaptive cadence (must give C's measured fps:
+#        validation), of the planner before 0219 (must lock at 3X as B did: validation), of 0219's planner (the
+#        criteria) and of 0222's (own wait: the fix exe built with the 0222 header), with the step-0 model's (fgmodel)
+#        prediction beside it. Prints the table; writes <out.json>. test_callreplay_own_wait.py: the open loop.
 # Reads only flight logs (cached as <log>.calls.pkl beside nothing: in the out dir).
 import json
 import math
@@ -38,6 +39,10 @@ FIXED = dict(CURRENT, net=1, end_cost=1_500_000, min_samples=45, min_span=1000 *
              stall_ratio=3, from_level=1, lead_up=2 * MS, lead_down=MS // 2, pull_after=45,
              trim_up=MS // 2, trim_back=3 * MS, trim_floor=10 * MS)
 ADAPTIVE = {'policy': 0}
+# DCS Control (0222): the planner naming each ready frame's own wait (Planner::own_wait; the fix exe built with the
+# 0222 header). --orphan=N: DCS's waits at the start for frames it never ends (1 on every flight since 2026-12-10;
+# default 0, the replays behind 0219's figures).
+OWN = dict(FIXED, own_wait=1)
 SKIP_S = 10.0          # seconds after a stretch's start left out of the figures (the replay's own start)
 
 
@@ -211,6 +216,9 @@ def main(argv):
             slate_ms = float(a[8:])
         elif a.startswith('--rel='):
             rel_ms = float(a[6:])
+        elif a.startswith('--orphan='):
+            for d in (CURRENT, FIXED, OWN):
+                d['orphan'] = int(a[9:])
         elif a.startswith('--b='):
             blogs.append(a[4:])
         else:
@@ -241,10 +249,11 @@ def main(argv):
         S_late = slate_ms if slate_ms is not None else S
         base = {'P': int(round(P * MS)), 'S': int(round(S * MS)), 'Slate': int(round(S_late * MS)), 'rel': int(round(rel * MS)),
                 'tail': int(round(fgmodel.TAIL_MS * MS)), 'synth': int(round(fgmodel.SYNTH_MS * MS)), 'level': 2}
-        per = {'adaptive': [], 'current': [], 'fixed': []}
+        per = {'adaptive': [], 'current': [], 'fixed': [], 'own': []}
         for a, b in stretches(fr, me):
             lines = frame_inputs(fr, a, b, tg, e_cap)
-            for name, exe, cfg in (('adaptive', fix, ADAPTIVE), ('current', cur, CURRENT), ('fixed', fix, FIXED)):
+            for name, exe, cfg in (('adaptive', fix, ADAPTIVE), ('current', cur, CURRENT), ('fixed', fix, FIXED),
+                                  ('own', fix, OWN)):
                 s = summarise(run(exe, dict(base, **cfg), lines), P)
                 if s:
                     per[name].append(s)
@@ -283,7 +292,7 @@ def main(argv):
         print(f"| {row['label']} | C flown (adaptive 2X) | {row['measured_fps']:.1f} | - | - | "
               f"{row['measured_end_ms']:.1f} | - | - | - | {row['told_wret']:.1f} |")
         for name, title in (('adaptive', 'replay: adaptive 2X'), ('current', 'replay: planner before 0219'),
-                            ('fixed', 'replay: planner 0219')):
+                            ('fixed', 'replay: planner 0219'), ('own', 'replay: planner 0222 (own wait)')):
             g = row[name]
             sh = g['share']
             print(f"| {row['label']} | {title} | {g['fps']:.1f} | {g['gain_pct']:+.1f} % | "

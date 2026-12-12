@@ -115,7 +115,7 @@ void CloseSymBlock(bool keep = false) {  // keep: R85 (CloseBlock)
     for (csy::EmissionSlot& s : g_shdr.slot) s = csy::EmissionSlot{};
     PublishSymHeader(true);
     g_sview = nullptr;
-    UnmapViewOfFile(v);
+    UnmapBlock(v, "symbology");
   }
   if (g_smap) CloseHandle(g_smap);
   g_smap = nullptr;

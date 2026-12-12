@@ -155,9 +155,10 @@ void PureTests() {
   Check(strcmp(StatusText(0, false, kOffNone, true, 79, 0), "disabled") == 0 &&
             strcmp(StatusText(16, false, kOffNone, true, 79, 0), "on") == 0 &&
             strncmp(StatusText(16, false, kOffNone, false, 0, 0), "starting", 8) == 0 &&
-            strncmp(StatusText(16, false, kOffNone, true, 0, 0), "waiting", 7) == 0 &&
+            strncmp(StatusText(16, false, kOffNone, true, 0, 0), "inactive (no tree shaders", 25) == 0 &&
+            strstr(StatusText(16, false, kOffNone, true, 0, 0), "next mission") == nullptr &&
             strncmp(StatusText(16, false, kOffNone, true, 79, 1), "partial (", 9) == 0,
-        "bbpk: status disabled / on / starting / waiting / partial");
+        "bbpk: status disabled / on / starting / inactive (no promise of a later read) / partial");
   Check(strncmp(StatusText(16, true, kOffNone, true, 79, 0), "off (safety:", 12) == 0 &&
             strncmp(StatusText(16, false, kOffArgs, true, 79, 0), "off (safety:", 12) == 0 &&
             strncmp(StatusText(16, false, kOffAnomaly, true, 79, 0), "off (safety:", 12) == 0 &&
@@ -914,6 +915,231 @@ void RescanTests() {
   eshd::g_dev = savedDev;
 }
 
+// The cache folders (2026-12-11): DCS loads its terrain shaders, trees included, from the caches each map ships
+// (<install>\Mods\terrains\<map>\misc\metacache\base) and writes to Saved Games\DCS\metashaders2 only what it compiles
+// itself, so the scan reads both, plus Saved Games\DCS\Mods\terrains' map caches. A temporary tree: shipped only
+// (BillboardPackShippedOnly), saved only, all three with the same VS in several folders (dropped by checksum), a key
+// past the 16 KB head (read again with 64 KB), the install root from early_shaders.h's ShaderRoot.
+void CacheFolderTests() {
+  Check(InstallRootFromShaderRoot(L"E:\\Games\\DCSWorld\\Bazar\\shaders\\") == L"E:\\Games\\DCSWorld\\" &&
+            InstallRootFromShaderRoot(L"E:\\Games\\DCSWorld\\bazar\\Shaders\\") == L"E:\\Games\\DCSWorld\\" &&
+            InstallRootFromShaderRoot(L"").empty() && InstallRootFromShaderRoot(L"Bazar\\shaders\\").empty() &&
+            InstallRootFromShaderRoot(L"E:\\Games\\DCSWorld\\Bazar\\").empty(),
+        "bbpk cache folders: the install folder is ShaderRoot without Bazar\\shaders\\ (else none)");
+  const std::vector<uint8_t> vsA = Compile(kVsFmt, "vs_5_0", "0x1234u"), vsB = Compile(kVsFmt, "vs_5_0", "0x2345u"),
+                             vsC = Compile(kVsFmt, "vs_5_0", "0x3456u");
+  estest::Warp w;
+  if (vsA.empty() || vsB.empty() || vsC.empty() || !w.Make()) {
+    QvSkip("bbpk: compiler or WARP not available: cache folder tests\n");
+    return;
+  }
+  wchar_t tmp[MAX_PATH];
+  GetTempPathW(MAX_PATH, tmp);
+  const std::wstring root = std::wstring(tmp) + L"qv_bbpk_dirs_" + std::to_wstring(GetCurrentProcessId());
+  const std::wstring saved = root + L"\\saved\\metashaders2", inst = root + L"\\install", savedRoot = root + L"\\saved";
+  auto mapDir = [](const std::wstring& r, const wchar_t* map) {
+    return r + L"\\Mods\\terrains\\" + map + L"\\misc\\metacache\\base";
+  };
+  std::vector<std::wstring> dirs = {root, savedRoot, saved, inst, inst + L"\\Mods", inst + L"\\Mods\\terrains"};
+  for (const wchar_t* m : {L"MapA", L"MapB", L"NoCache"}) {
+    const std::wstring t = inst + L"\\Mods\\terrains\\" + m;
+    dirs.push_back(t);
+    if (wcscmp(m, L"NoCache")) dirs.push_back(t + L"\\misc"), dirs.push_back(t + L"\\misc\\metacache"), dirs.push_back(mapDir(inst, m));
+  }
+  for (const wchar_t* d : {L"\\Mods", L"\\Mods\\terrains", L"\\Mods\\terrains\\ModMap", L"\\Mods\\terrains\\ModMap\\misc",
+                           L"\\Mods\\terrains\\ModMap\\misc\\metacache"})
+    dirs.push_back(savedRoot + d);
+  dirs.push_back(mapDir(savedRoot, L"ModMap"));
+  for (const std::wstring& d : dirs) CreateDirectoryW(d.c_str(), nullptr);
+  std::vector<std::wstring> files;
+  // a cache file: [pad zero bytes] key length, key, the blob (the key's offset is 42 in DCS's files; pad moves it)
+  auto writeFile = [&](const std::wstring& dir, const wchar_t* name, const std::vector<uint8_t>& blob, size_t pad = 0,
+                       const char* fx = "speedtree5.1.fx") {
+    const std::string key = std::string("metashaders/terrain/5.1/") + fx + "|transform|USE_3D_AO=1;";
+    std::vector<uint8_t> file(pad + 4, 0);
+    pep::Wr32(file.data() + pad, static_cast<uint32_t>(key.size()));
+    file.insert(file.end(), key.begin(), key.end());
+    file.insert(file.end(), blob.begin(), blob.end());
+    const std::wstring p = dir + L"\\" + name;
+    FILE* f = nullptr;
+    if (_wfopen_s(&f, p.c_str(), L"wb") == 0 && f) fwrite(file.data(), 1, file.size(), f), fclose(f);
+    files.push_back(p);
+  };
+  // Saved Games: A, and a non-tree file; MapA: A again (a duplicate), and B behind a 20000-byte head; MapB: C and a
+  // shadow file (not in the G-buffer set); the Saved Games map mod: C again (a duplicate)
+  writeFile(saved, L"s1.meta2", vsA);
+  writeFile(saved, L"other.meta2", vsB, 0, "terrain/surface.fx");
+  writeFile(mapDir(inst, L"MapA"), L"s1.meta2", vsA);
+  writeFile(mapDir(inst, L"MapA"), L"far.meta2", vsB, 20000);
+  writeFile(mapDir(inst, L"MapB"), L"c.meta2", vsC);
+  writeFile(mapDir(inst, L"MapB"), L"sh.meta2", vsC, 0, "speedtree5.1.shadows.fx");
+  writeFile(mapDir(savedRoot, L"ModMap"), L"c.meta2", vsC);
+  auto drain = [] {
+    std::vector<std::string> lines;
+    {
+      std::lock_guard<std::mutex> lock(g_logMu);
+      lines.swap(g_workerLines);
+    }
+    return lines;
+  };
+  auto has = [](const std::vector<std::string>& lines, const char* s) {
+    for (const std::string& l : lines)
+      if (l.find(s) != std::string::npos) return true;
+    return false;
+  };
+  auto blobs = [] {
+    std::vector<std::vector<uint8_t>> v;
+    for (int i = 0; i < g_nCands.load(); ++i) v.push_back(g_cands[i]->blob);
+    return v;
+  };
+  vbsp::ReleaseAll();
+  drain();
+  g_metaDir = saved;
+
+  // saved only (no install folder, as before 2026-12-11): A from Saved Games
+  Scan(w.d);
+  std::vector<std::string> lines = drain();
+  for (const std::string& l : lines) printf("  %s\n", l.c_str());
+  Check(g_nCands.load() == 1 && blobs()[0] == vsA && g_scan.srcFolders[kSrcSaved] == 1 && g_scan.srcFolders[kSrcShipped] == 0 &&
+            g_scan.srcFiles[kSrcSaved] == 2 && g_scan.srcSpeedtree[kSrcSaved] == 1 && g_scan.srcCands[kSrcSaved] == 1 &&
+            has(lines, "no map shader caches found in DCS's install folder") && has(lines, "Saved Games metashaders2: 2 cache files, 1 speedtree G-buffer files, 1 new"),
+        "bbpk cache folders: saved only: Saved Games' tree VS the one candidate; no map cache said");
+  vbsp::ReleaseAll();
+
+  // all three: Saved Games first, then the maps (MapA, MapB; NoCache has no cache folder), then the map mods; A and C
+  // met again are duplicates; B found past the 16 KB head
+  g_installRoot = inst, g_savedRoot = savedRoot;
+  Scan(w.d);
+  lines = drain();
+  for (const std::string& l : lines) printf("  %s\n", l.c_str());
+  std::vector<std::vector<uint8_t>> b = blobs();
+  Check(g_nCands.load() == 3 && b.size() == 3 && b[0] == vsA && b[1] == vsB && b[2] == vsC &&
+            g_cands[0]->where.rfind("s1.meta2", 0) == 0 && g_cands[1]->where.rfind("MapA\\far.meta2", 0) == 0 &&
+            g_cands[2]->where.rfind("MapB\\c.meta2", 0) == 0,
+        "bbpk cache folders: Saved Games, then the maps' caches, then the map mods: A, B, C once each, in that order");
+  Check(g_scan.srcFolders[kSrcSaved] == 1 && g_scan.srcFolders[kSrcShipped] == 2 && g_scan.srcFolders[kSrcSavedMods] == 1 &&
+            g_scan.srcFiles[kSrcShipped] == 4 && g_scan.srcSpeedtree[kSrcShipped] == 3 && g_scan.srcCands[kSrcSaved] == 1 &&
+            g_scan.srcCands[kSrcShipped] == 2 && g_scan.srcCands[kSrcSavedMods] == 0 && g_scan.srcSpeedtree[kSrcSavedMods] == 1 &&
+            g_scan.duplicates == 2 && g_scan.longHead == 1 && g_scan.files == 7,
+        "bbpk cache folders: per source counts; the same VS in two folders dropped by checksum (2 duplicates); one key "
+        "past 16 KB read again");
+  Check(has(lines, "cache folder ") && has(lines, "maps' shipped caches: 2 map folders in ") && has(lines, "(MapA, MapB)") &&
+            has(lines, "Saved Games map mods: 1 map folders in ") && has(lines, "(ModMap)") &&
+            has(lines, "maps' shipped caches: 4 cache files, 3 speedtree G-buffer files, 2 new vertex shader candidates") &&
+            !has(lines, "no map shader caches"),
+        "bbpk cache folders: the folders and each source's counts logged");
+  vbsp::ReleaseAll();
+  drain();
+
+  // shipped only ([D3D] BillboardPackShippedOnly=1): Saved Games not read; A comes from MapA now
+  g_shippedOnly = true;
+  Scan(w.d);
+  lines = drain();
+  for (const std::string& l : lines) printf("  %s\n", l.c_str());
+  b = blobs();
+  // (a folder's files in the file system's order: MapA's far.meta2 before s1.meta2)
+  Check(g_nCands.load() == 3 && b[0] == vsB && b[1] == vsA && b[2] == vsC && g_cands[1]->where.rfind("MapA\\s1.meta2", 0) == 0 &&
+            g_scan.srcFolders[kSrcSaved] == 0 && g_scan.srcFiles[kSrcSaved] == 0 && g_scan.srcCands[kSrcShipped] == 3 &&
+            g_scan.duplicates == 1 && has(lines, "BillboardPackShippedOnly=1: Saved Games metashaders2 not read") &&
+            !has(lines, "cache folder ") && !has(lines, "Saved Games metashaders2: "),
+        "bbpk cache folders: shipped only: Saved Games not read, the maps' caches give every tree VS");
+  // the flat set reads the same folders (the shadow file of MapB)
+  Scan(w.d, true);
+  lines = drain();
+  Check(g_nFCands.load() == 1 && g_fcands[0]->blob == vsC && g_fscan.srcSpeedtree[kSrcShipped] == 1 && !has(lines, "map folders in "),
+        "bbpk cache folders: the flat set reads the maps' caches too (folders logged once, by the G-buffer scan)");
+  g_shippedOnly = false;
+  vbsp::ReleaseAll();
+  drain();
+
+  // through the worker's path with the shipped files only (no Saved Games file): built and ready for K 16
+  ID3D11Device* const savedDev = eshd::g_dev;
+  eshd::g_dev = w.d;
+  DeleteFileW((saved + L"\\s1.meta2").c_str());
+  OnConfigure(16);
+  for (int i = 0; i < 500 && g_building.load(); ++i) Sleep(10);
+  WorkerLog();
+  Check(g_nCands.load() == 3 && g_kReady[KIndex(16)].load() && g_cands[0]->vs[KIndex(16)].load() &&
+            g_scan.srcCands[kSrcSaved] == 0 && g_scan.srcCands[kSrcShipped] == 3,
+        "bbpk cache folders: a Saved Games cache without tree shaders (a stock install): the maps' caches give the "
+        "candidates, built for K 16 off the render thread");
+  vbsp::ReleaseAll();
+  eshd::g_dev = savedDev;
+  g_metaDir.clear(), g_installRoot.clear(), g_savedRoot.clear();
+  for (const std::wstring& f : files) DeleteFileW(f.c_str());
+  for (auto it = dirs.rbegin(); it != dirs.rend(); ++it) RemoveDirectoryW(it->c_str());
+}
+
+// This PC's DCS install (DCS_BIN, read-only): the maps' shipped caches alone (a stock install's view, as with
+// BillboardPackShippedOnly=1) give tree candidates, every one patched for K 16; where this PC also has a Saved Games
+// cache, how many of its candidates are shipped ones is printed (2026-12-11: the pilot's 88 live tree VS are shipped).
+void RealShippedCacheTest() {
+  char bin[MAX_PATH * 2] = {};
+  const DWORD bn = GetEnvironmentVariableA("DCS_BIN", bin, sizeof(bin));
+  estest::Warp w;
+  if (!bn || bn >= sizeof(bin) || !w.Make()) {
+    QvSkip("bbpk: no DCS_BIN (or no WARP): real shipped cache test\n");
+    return;
+  }
+  wchar_t wbin[MAX_PATH * 2] = {};
+  MultiByteToWideChar(CP_UTF8, 0, bin, -1, wbin, MAX_PATH * 2);
+  std::wstring inst(wbin);
+  while (!inst.empty() && (inst.back() == L'\\' || inst.back() == L'/')) inst.pop_back();
+  inst.resize(inst.find_last_of(L"\\/") == std::wstring::npos ? 0 : inst.find_last_of(L"\\/") + 1);  // ...\bin -> install
+  wchar_t tmp[MAX_PATH];
+  GetTempPathW(MAX_PATH, tmp);
+  const std::wstring empty = std::wstring(tmp) + L"qv_bbpk_noSaved_" + std::to_wstring(GetCurrentProcessId());
+  CreateDirectoryW(empty.c_str(), nullptr);
+  vbsp::ReleaseAll();
+  {
+    std::lock_guard<std::mutex> lock(g_logMu);
+    g_workerLines.clear();
+  }
+  g_metaDir = empty, g_installRoot = inst;
+  g_shippedOnly = true;
+  Scan(w.d);
+  BuildK(w.d, 16);
+  std::vector<std::string> lines;
+  {
+    std::lock_guard<std::mutex> lock(g_logMu);
+    lines.swap(g_workerLines);
+  }
+  for (const std::string& l : lines) printf("  %s\n", l.c_str());
+  std::set<std::vector<uint8_t>> shipped;
+  int patched = 0;
+  for (int i = 0; i < g_nCands.load(); ++i) shipped.insert(g_cands[i]->blob), patched += g_cands[i]->vs[KIndex(16)].load() != nullptr;
+  const bool ok = g_scan.srcFolders[kSrcShipped] > 0 && g_nCands.load() > 0 && patched == g_nCands.load() && g_scan.psPrimId == 0;
+  g_shippedOnly = false;
+  vbsp::ReleaseAll();
+  if (!g_scan.srcFolders[kSrcShipped]) {
+    g_metaDir.clear(), g_installRoot.clear();
+    RemoveDirectoryW(empty.c_str());
+    QvSkip("bbpk: DCS_BIN's install has no Mods\\terrains\\*\\misc\\metacache\\base: real shipped cache test\n");
+    return;
+  }
+  Check(ok, "bbpk: this PC's DCS install, the maps' shipped caches alone: tree candidates found, every one patched for K 16, "
+            "no speedtree PS reads SV_PrimitiveID");
+  // the Saved Games cache's candidates (if any) are all shipped ones
+  wchar_t prof[MAX_PATH];
+  const DWORD n = GetEnvironmentVariableW(L"USERPROFILE", prof, MAX_PATH);
+  const std::wstring saved = std::wstring(n && n < MAX_PATH ? prof : L"") + L"\\Saved Games\\DCS\\metashaders2";
+  if (n && GetFileAttributesW(saved.c_str()) != INVALID_FILE_ATTRIBUTES) {
+    g_metaDir = saved, g_installRoot.clear();
+    Scan(w.d);
+    int inShipped = 0;
+    for (int i = 0; i < g_nCands.load(); ++i) inShipped += shipped.count(g_cands[i]->blob) ? 1 : 0;
+    // reported only: a shader mod's recompiled VS may differ from the shipped ones (identification on DCS's draw decides)
+    printf("  bbpk: Saved Games cache: %d candidates, %d of them byte-identical to a shipped one\n", g_nCands.load(), inShipped);
+    vbsp::ReleaseAll();
+  }
+  {
+    std::lock_guard<std::mutex> lock(g_logMu);
+    g_workerLines.clear();
+  }
+  g_metaDir.clear(), g_installRoot.clear();
+  RemoveDirectoryW(empty.c_str());
+}
+
 // --- k16flat: packing in the flat shadow pass (BillboardPack + 256) ---------------------------------------------------
 void FlatPureTests() {
   Check(vbsp::PackKFromKey(272) == 16 && vbsp::PackFlatFromKey(272) && vbsp::PackKFromKey(264) == 8 && vbsp::PackFlatFromKey(264) &&
@@ -951,7 +1177,7 @@ void FlatPureTests() {
   auto starts = [](const char* s, const char* p) { return s && strncmp(s, p, strlen(p)) == 0; };
   Check(starts(FlatStatusText(false, false, true, 2, 1, 0), "on (flat tree shadows not packed: proven on NVIDIA") &&
             starts(FlatStatusText(true, true, true, 0, 0, 0), "on (flat tree shadows not packed: a tree shadow pixel shader") &&
-            starts(FlatStatusText(true, false, true, 0, 0, 0), "on (flat tree shadows not packed yet: no tree shadow shaders") &&
+            starts(FlatStatusText(true, false, true, 0, 0, 0), "on (flat tree shadows not packed: no tree shadow shaders") &&
             starts(FlatStatusText(true, false, true, 2, 0, 1), "on (flat tree shadows not packed: DCS's tree shadow shader") &&
             !FlatStatusText(true, false, true, 2, 1, 0) && !FlatStatusText(true, false, false, 0, 0, 0) &&
             !FlatStatusText(true, false, true, 2, 1, 3) && !FlatStatusText(true, false, true, 2, 0, 0),
@@ -1244,7 +1470,9 @@ void Run() {
   ConfigureTests();
   WarpTests();
   RescanTests();
+  CacheFolderTests();
   RealCacheTest();
+  RealShippedCacheTest();
   FlatPureTests();
   FlatConfigureTests();
   FlatScanTests();

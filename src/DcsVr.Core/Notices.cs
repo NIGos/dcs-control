@@ -24,7 +24,9 @@ public sealed record Notice(string Id, string Severity, string Title, string Bod
 /// <summary>The DCS builds checked with the app versions in <paramref name="App"/>.</summary>
 public sealed record VerifiedBuilds(VersionRange App, IReadOnlyList<string> Builds);
 
-public sealed record NoticeFeed(IReadOnlyList<Notice> Notices, IReadOnlyList<VerifiedBuilds> Verified);
+/// <param name="Issued">When the feed was signed ("issued", written by scripts/sign-notices.ps1); null for a feed signed
+/// before the field existed.</param>
+public sealed record NoticeFeed(IReadOnlyList<Notice> Notices, IReadOnlyList<VerifiedBuilds> Verified, DateTimeOffset? Issued = null);
 
 /// <summary>What a notice is matched against.</summary>
 /// <param name="DcsBuild">The installed DCS build, or null when it is not known (then a notice with a DCS filter does not show).</param>
@@ -32,7 +34,10 @@ public sealed record NoticeFeed(IReadOnlyList<Notice> Notices, IReadOnlyList<Ver
 public sealed record NoticeContext(string AppVersion, string? DcsBuild, string? Route, IReadOnlyCollection<string> Features, DateTimeOffset Now);
 
 /// <summary>The last time the feed was asked for, and whether that worked (state root\notices\check.json).</summary>
-public sealed record NoticeCheck(DateTimeOffset CheckedAt, string? Error);
+/// <param name="FetchedAt">The last time GitHub gave a feed that was kept: the saved copy is shown for
+/// <see cref="Notices.CacheLifetime"/> from then.</param>
+/// <param name="Issued">The newest issue time of a feed kept here: an older feed, or an older saved copy, is not used.</param>
+public sealed record NoticeCheck(DateTimeOffset CheckedAt, string? Error, DateTimeOffset? FetchedAt = null, DateTimeOffset? Issued = null);
 
 /// <summary>
 /// Notices from the DCS Control project: docs/notices/notices.json on GitHub's main branch with its detached signature
@@ -41,6 +46,11 @@ public sealed record NoticeCheck(DateTimeOffset CheckedAt, string? Error);
 /// raw.githubusercontent.com only: no header that names the PC, the user or the version, no cookie, no redirect, nothing
 /// sent back. A feed whose signature does not verify is dropped and said once in the app log; the last verified copy
 /// stays in the cache (checked again whenever it is read), so offline means the cached notices, or none.
+/// A signature never ages, so every pair ever published would verify: the feed carries its issue time ("issued", inside
+/// the signed bytes), and a feed older than the newest one kept here is dropped, as is one without the field once a
+/// feed with it was kept. A feed without it is read as before while none with it has been seen (feeds signed before the
+/// field existed). The saved copy is shown for <see cref="CacheLifetime"/> after the last feed GitHub gave: past that,
+/// with the address not answering, there are no notices rather than stale ones.
 /// </summary>
 public sealed partial class Notices
 {
@@ -50,6 +60,8 @@ public sealed partial class Notices
     public const string LinkPrefix = "https://github.com/NIGos/dcs-control/";
     public static readonly TimeSpan Interval = TimeSpan.FromHours(6);
     public static readonly TimeSpan RetryInterval = TimeSpan.FromMinutes(30);
+    /// <summary>How long the saved copy is shown after the last feed GitHub gave.</summary>
+    public static readonly TimeSpan CacheLifetime = TimeSpan.FromDays(30);
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(10);
     private const string Host = "raw.githubusercontent.com";
     private const int MaxFeedBytes = 256 * 1024, MaxSignatureBytes = 4096, MaxTitle = 120, MaxBody = 1200, MaxDismissed = 200;
@@ -78,8 +90,33 @@ public sealed partial class Notices
     public string CacheSignaturePath => CachePath + ".sig";
     public string CheckPath => Path.Combine(_root, "check.json");
 
-    /// <summary>The cached feed when its signature still verifies; null when there is none or it does not.</summary>
+    /// <summary>The cached feed when its signature still verifies, it is not older than the newest feed kept here
+    /// (an earlier signed pair put in its place) and GitHub gave a feed within <see cref="CacheLifetime"/>; null when
+    /// there is none or it fails one of these.</summary>
     public NoticeFeed? Cached()
+    {
+        if (Saved() is not { } saved) return null;
+        var check = LastCheck();
+        if (check?.Issued is { } newest && (saved.Issued is not { } issued || issued < newest))
+        {
+            LogOnce("Notices: the saved copy was not used: it is older than the last feed read.");
+            return null;
+        }
+        // Without a record of the last feed (a check.json of 0.7.6, or none), the copy's own file time is that moment.
+        DateTimeOffset? fetched = check?.FetchedAt ?? (check is { Error: null } ? check.CheckedAt : null);
+        if (fetched is null)
+            try { fetched = new DateTimeOffset(File.GetLastWriteTimeUtc(CachePath), TimeSpan.Zero); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; }
+        if (_clock() - fetched.Value > CacheLifetime)
+        {
+            LogOnce($"Notices: the saved copy was not used: GitHub gave no feed for {CacheLifetime.Days} days.");
+            return null;
+        }
+        return saved;
+    }
+
+    /// <summary>The saved copy when its signature verifies and it reads as a feed, whatever its age.</summary>
+    private NoticeFeed? Saved()
     {
         byte[] feed, signature;
         try
@@ -116,19 +153,27 @@ public sealed partial class Notices
         if (force || last is null || last.CheckedAt > now || now - last.CheckedAt >= (last.Error is null ? Interval : RetryInterval))
         {
             string? error = null;
-            try { await Fetch(cancel); }
+            var fetched = last?.FetchedAt; var newest = last?.Issued;
+            try
+            {
+                var kept = await Fetch(newest, cancel);
+                fetched = now;
+                if (kept.Issued is { } issued && (newest is null || issued > newest)) newest = issued;
+            }
             catch (Exception e) when (e is not OutOfMemoryException)
             {
                 error = e is OperationCanceledException ? "GitHub did not answer within 10 s." : e.Message;
                 if (e is InvalidDataException) LogOnce("Notices: " + e.Message);
             }
-            try { AtomicFile.WriteText(CheckPath, JsonData.Serialize(new NoticeCheck(now, error))); }
+            try { AtomicFile.WriteText(CheckPath, JsonData.Serialize(new NoticeCheck(now, error, fetched, newest))); }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
         }
         return Cached();
     }
 
-    private async Task Fetch(CancellationToken cancel)
+    /// <summary>Reads the pair from GitHub and keeps it; returns the feed kept. <paramref name="newest"/>: the newest
+    /// issue time on record (check.json); the saved copy's own counts too, should the record be gone.</summary>
+    private async Task<NoticeFeed> Fetch(DateTimeOffset? newest, CancellationToken cancel)
     {
         using var client = _handler is null
             ? new HttpClient(new SocketsHttpHandler { AllowAutoRedirect = false, UseCookies = false, AutomaticDecompression = DecompressionMethods.All }, disposeHandler: true)
@@ -139,12 +184,19 @@ public sealed partial class Notices
         var feed = await Get(client, FeedUrl, MaxFeedBytes, whole.Token);
         var signature = await Get(client, SignatureUrl, MaxSignatureBytes, whole.Token);
         if (Verified(feed, signature) is { } refused) throw new InvalidDataException("the feed from GitHub was dropped: " + refused);
-        try { Parse(feed); }
+        NoticeFeed read;
+        try { read = Parse(feed); }
         catch (JsonException e) { throw new InvalidDataException("the feed from GitHub was dropped: " + e.Message); }
+        // An earlier signed pair still verifies: it never replaces a newer feed. Once a feed with an issue time was
+        // kept, one without it is an earlier one too.
+        if (Saved()?.Issued is { } saved && (newest is null || saved > newest)) newest = saved;
+        if (newest is { } floor && (read.Issued is not { } issued || issued < floor))
+            throw new InvalidDataException("the feed from GitHub was dropped: it is older than the copy already here.");
         Directory.CreateDirectory(_root);
         // The feed first, then its signature: a copy interrupted between the two fails its check and is not used.
         AtomicFile.Write(CachePath, feed);
         AtomicFile.Write(CacheSignaturePath, signature);
+        return read;
     }
 
     /// <summary>A plain GET: https, raw.githubusercontent.com, no redirect, at most <paramref name="limit"/> bytes.</summary>
@@ -187,7 +239,8 @@ public sealed partial class Notices
 
     /// <summary>Reads a feed. A notice that is not well formed (no id, an unknown severity, an unreadable date or version
     /// range) is left out on its own; fields this version does not know are ignored. A link outside this project's GitHub
-    /// pages is dropped (the notice stays). Throws JsonException when the file is not a feed at all.</summary>
+    /// pages is dropped (the notice stays). Throws JsonException when the file is not a feed at all, or its issue time
+    /// ("issued") is there and is not a date.</summary>
     public static NoticeFeed Parse(byte[] json)
     {
         // An editor may have saved it with a BOM: the signature covers the bytes as they are, the reader skips it.
@@ -195,6 +248,13 @@ public sealed partial class Notices
         using var document = JsonDocument.Parse(body, new JsonDocumentOptions { MaxDepth = 16 });
         var root = document.RootElement;
         if (root.ValueKind != JsonValueKind.Object) throw new JsonException("The notice feed is not a JSON object.");
+        DateTimeOffset? issued = null;
+        if (root.TryGetProperty("issued", out var stamp))
+        {
+            if (stamp.ValueKind != JsonValueKind.String || !DateTimeOffset.TryParse(stamp.GetString(), System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AssumeUniversal, out var at))
+                throw new JsonException("The notice feed's issue time is not a date.");
+            issued = at.ToUniversalTime();
+        }
         var notices = new List<Notice>(); var ids = new HashSet<string>(StringComparer.Ordinal);
         if (root.TryGetProperty("notices", out var list) && list.ValueKind == JsonValueKind.Array)
             foreach (var item in list.EnumerateArray())
@@ -207,7 +267,7 @@ public sealed partial class Notices
                 var names = b.EnumerateArray().Where(x => x.ValueKind == JsonValueKind.String).Select(x => x.GetString()!.Trim()).Where(x => DcsParts(x) is not null).ToList();
                 verified.Add(new(range, names));
             }
-        return new(notices, verified);
+        return new(notices, verified, issued);
     }
 
     private static Notice? ReadNotice(JsonElement e)
@@ -334,10 +394,12 @@ public sealed partial class Notices
     public static void Dismiss(AppSettingsStore store, string id)
     {
         if (!IdRegex().IsMatch(id)) throw new ArgumentException("Not a notice id.", nameof(id));
-        var settings = store.Read() ?? throw new IOException("DCS Control's settings file could not be read just now. Try again.");
-        var list = (settings.DismissedNotices ?? []).Where(x => x != id).Append(id).ToList();
-        if (list.Count > MaxDismissed) list = [.. list.Skip(list.Count - MaxDismissed)];
-        store.Save(settings with { DismissedNotices = list });
+        store.Update(settings =>
+        {
+            var list = (settings.DismissedNotices ?? []).Where(x => x != id).Append(id).ToList();
+            if (list.Count > MaxDismissed) list = [.. list.Skip(list.Count - MaxDismissed)];
+            return settings with { DismissedNotices = list };
+        });
     }
 
     private static string? Text(JsonElement e, string name) => e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;

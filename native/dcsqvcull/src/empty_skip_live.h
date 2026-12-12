@@ -96,6 +96,14 @@ struct SkipList {
 using SkipP = std::shared_ptr<SkipList>;
 SkipP g_chainList;          // render thread: the open chain's list (null: not armed)
 int g_armedCascade = -1;    // render thread
+bool g_lastValid = false;   // render thread: the last "yes" (v1; the draw that follows is its sub's)
+// A top-level pass begins (vb_spread.h PassBegin, render thread): its index, and no chain armed. A chain is armed by
+// the Parse dispatch inside its own pass and answers only there; left armed, a pass of the same cascade whose Parse
+// the dispatch hook does not see (the next frame's) would be answered with the previous frame's proof and camera.
+inline void OnPassBegin(int rtmPass) {
+  g_chainList = nullptr, g_armedCascade = -1, g_lastValid = false;
+  g_pass.store(rtmPass, std::memory_order_relaxed);
+}
 
 // ---- bucket map ------------------------------------------------------------------------------------------------
 struct Key {
@@ -172,7 +180,6 @@ std::atomic<DWORD> g_rtThread{0};
 // render thread: the last "yes" (the draw that follows is its sub's)
 const void* g_lastIm = nullptr;
 int32_t g_lastAoff = 0;
-bool g_lastValid = false;
 std::atomic<uint64_t> c_asked{0}, c_skipped{0}, c_unknownKey{0};
 
 // The (v, sub) entry's args offset, as DCS's slot 33 reads it (pure; the tests' reference).

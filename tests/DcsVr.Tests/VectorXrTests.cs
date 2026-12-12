@@ -124,7 +124,7 @@ static class VectorXrTests
                 var keep = bundled with { KeepVectorXrHeadRotation = true };
                 ReadinessCheck[] Run(VrProfile p, InventorySnapshot inv, string fixture) { VectorXr.ConfigPathProvider = () => fixture; return VectorXr.Checks(p, inv).ToArray(); }
                 var off = Run(bundled, installed, Fixture("stacked.json"));
-                Require(off.Single() is { Id: "vectorxr", State: CheckState.Pass } o && o.Detail.Contains("keeps it off") && o.Detail.Contains("Keep VectorXR head rotation"), "off: one pass line, as before, with the way to keep it");
+                Require(off.Single() is { Id: "vectorxr", State: CheckState.Pass } o && o.Detail.Contains("turns it off for DCS only") && o.Detail.Contains("Keep VectorXR head rotation"), "off: one pass line, as before, with the way to keep it");
                 Require(Run(bundled, new InventorySnapshot(), Fixture("stacked.json")).Length == 0, "off and not installed: nothing");
                 Require(Run(bundled with { Desktop = true, KeepVectorXrHeadRotation = true }, installed, Fixture("stacked.json")).Length == 0, "Optimizations only: nothing");
                 var missing = Run(keep, new InventorySnapshot { Layers = [Layer(VectorXr.LayerName) with { Enabled = false }] }, Fixture("pivot-only.json"));

@@ -5,7 +5,18 @@ namespace DcsVr.Core;
 
 public static class Hashing
 {
-    public static string BytesSha256(ReadOnlySpan<byte> bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));
+    public static string BytesSha256(ReadOnlySpan<byte> bytes)
+    {
+        Interlocked.Add(ref _bytesHashed, bytes.Length);
+        return Convert.ToHexStringLower(SHA256.HashData(bytes));
+    }
+
+    /// <summary>Every byte hashed through this class since the process started (files and content): the Live log line
+    /// and the tests read the difference around one operation.</summary>
+    public static long BytesHashed => Interlocked.Read(ref _bytesHashed);
+    private static long _bytesHashed;
+    /// <summary>Tests: forgets the hashes kept for the life of the process, as after a restart of the app.</summary>
+    internal static void ForgetCached() => Known.Clear();
 
     /// <summary>The file's SHA-256, read now. Inside a <see cref="Scope"/> a file whose size and times did not change since
     /// it was hashed in the same scope is not read again (one launch verifies, plans and applies the same files).</summary>
@@ -43,7 +54,9 @@ public static class Hashing
         }
         using var stream = File.OpenRead(path);
         var length = stream.Length;
-        return (Convert.ToHexStringLower(SHA256.HashData(stream)), length);
+        var sha = Convert.ToHexStringLower(SHA256.HashData(stream));
+        Interlocked.Add(ref _bytesHashed, stream.Position);
+        return (sha, length);
     }
 
     /// <summary>SHA-256 of planned content, computed once per array. Plan contents are never changed after they are made.</summary>
@@ -67,7 +80,9 @@ public static class Hashing
     private static string HashFile(string path)
     {
         using var stream = File.OpenRead(path);
-        return Convert.ToHexStringLower(SHA256.HashData(stream));
+        var hash = Convert.ToHexStringLower(SHA256.HashData(stream));
+        Interlocked.Add(ref _bytesHashed, stream.Position);
+        return hash;
     }
     private readonly record struct FileIdentity(string Path, long Length, DateTime Written, DateTime Created);
     // A file written in the last two seconds (or dated in the future) is never cached: two writes within one tick of the

@@ -154,7 +154,7 @@ public sealed class CliHrtfConverter(string? directory = null) : IHrtfConverter
     {
         var folder = directory ?? AppContext.BaseDirectory;
         var cli = new[] { "DcsVr.Cli.exe", "DcsVr.Cli" }.Select(n => Path.Combine(folder, n)).FirstOrDefault(File.Exists)
-            ?? throw new HrtfConversionException("The SOFA converter (DcsVr.Cli) was not found next to DCS Control. Reinstall DCS Control.");
+            ?? throw new HrtfConversionException("A file of DCS Control is missing, so the SOFA file cannot be imported. Reinstall DCS Control.");
         var start = new ProcessStartInfo(cli) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true, WorkingDirectory = Path.GetDirectoryName(cli)! };
         foreach (var a in new[] { "hrtf-convert", sofaPath, outputPath, "--name", name }) start.ArgumentList.Add(a);
         using var process = Process.Start(start) ?? throw new HrtfConversionException("The SOFA converter could not be started.");
@@ -307,7 +307,7 @@ public sealed class HrtfLibrary(string stateRoot)
         if (!Binaural.IsValidHrtfName(name) || name.Equals(Binaural.DefaultHrtf, StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException(NameRule);
         if (Exists(name)) throw new HrtfNameTakenException(name, FreeName(name));
-        if (List().Count >= MaxSets) throw new InvalidOperationException($"You have {MaxSets} HRTF sets. Remove one first.");
+        if (List().Count >= MaxSets) throw new InvalidOperationException($"You have {MaxSets} HRTF profiles. Remove one first.");
         var info = new FileInfo(sofaPath);
         if (!info.Exists) throw new FileNotFoundException("The SOFA file was not found.");
         if (!info.Extension.Equals(".sofa", StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException("Choose a .sofa file.");
@@ -342,7 +342,7 @@ public sealed class HrtfLibrary(string stateRoot)
 }
 
 /// <summary>The name is already a set in the library: <see cref="Suggested"/> is a free one.</summary>
-public sealed class HrtfNameTakenException(string name, string suggested) : Exception($"You already have an HRTF set named \"{name}\".")
+public sealed class HrtfNameTakenException(string name, string suggested) : Exception($"You already have an HRTF profile named \"{name}\".")
 {
     public string Name { get; } = name;
     public string Suggested { get; } = suggested;

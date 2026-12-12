@@ -1,0 +1,49 @@
+Free cadence: a planned frame takes two periods at the least (DCS Control, 2026-12-11; flight 20:20, run
+20261211-2020, arm a2engage_a2e_b, cand-r12c with 0222: NOT RESOLVED, 3X 0.41, 2X 0.59, 37.3 fps, where GO needs
+3X < 0.50 and 40 fps).
+
+Cause: 0222 removed the 3X lock, and the frames' own time made 2X: DCS's work was 13-14 ms a frame (p98 17-18 ms in
+the windows), every xrEndFrame was released at its told time less 30-31 ms, and wherever the lead was under the 2X edge
+the game ran 2X at 45.0 fps (adaptive 2X in the same start: 44.3 fps; the 12-10 C arm 44.8). What kept it at 2-3-2-3:
+the planner told a frame one period after the one before (N = 1) wherever its lead fell short of that frame's told
+time plus a period, a few ms off after a frame of 3 and reached once the trim gave ms back. At the deep pipeline the
+presenter re-presents for such a frame (presenter_transition 406): from the second engage on all 17 bursts of 2-7
+repeats while the planner ran came within 300 ms after one (53 such frames in the start), and the five fall-backs
+came in such bursts. Each burst took the trim to its floor (3 ms a lost slot, floor -10 ms): the lead went 10-20 ms
+over the 2X edge, the frames alternated 2 and 3 (36 fps) while the trim came back at 0.5 ms a second, until the next
+frame of 1. The trim floor is not the cause on its own: the lates that pinned it were the planner's own frames of 1;
+the other lates were 7 single repeats over the active stretches (a 19-21 ms frame of DCS on a frame of 2).
+
+- openxr_layer.cpp (configure_free_cadence): Config::min_frames = 2. N = 1 stays adaptive cadence's (level 1, where
+  the planner stands aside); a lead under two periods holds the wait as the header's hold does at min_frames; the pull
+  only takes 3 to 2.
+Offline evidence: tools/fgpace/test_callreplay_min_frames.py on the windows' frames of the start (fixture
+tools/fgpace/fixtures/a2engage-20261211-2020.frames, 223-361 s): callreplay's closed loop with the real planner header
+and 0222's settings gives 39.4 fps, 3X 0.32 at S = 12 ms (flight 37.5, 0.40); with min_frames = 2, 44.3 fps, 3X 0.03,
+late 2.8 a minute (13.4 as flown), no fall-back (S = 8 / 10: 44.7 / 44.8 fps).
+
+diff --git a/src/layer/openxr_layer.cpp b/src/layer/openxr_layer.cpp
+--- a/src/layer/openxr_layer.cpp
++++ b/src/layer/openxr_layer.cpp
+@@ -2599,6 +2599,21 @@
+         // few ms earlier than the allowance says: every N = 2 came late until
+         // the fallback without it, 2026-12-10).
+         free_config.trim_floor = 10 * xrfg::latency::free_cadence::kMs;
++        // DCS Control (0223): no 1X frame inside the 2X/3X stream: a planned
++        // frame takes two periods at the least (1X stays adaptive cadence's
++        // level, where the planner stands aside). Flight 2026-12-11 20:20
++        // (a2engage, 0222): from the second engage on, each burst of 2 or
++        // more repeats while the planner ran (17 bursts, 2-7 slots) came
++        // within 300 ms after a frame it told one period after the one
++        // before (the deep pipeline re-presents for it, presenter_transition
++        // 406), and the five fall-backs came in such bursts. Each burst took
++        // the trim to its floor (3 ms a lost slot): the lead rose 10-20 ms
++        // and the game alternated 2 and 3 (36 fps) until the trim came back,
++        // where its own frames (13-14 ms) made 2X at 45 fps once the trim
++        // had given a few ms back. The planner picks N = 1 where its lead is
++        // short of the frame before's told time plus a period: after a frame
++        // of 3 that is a few ms off. tools/fgpace/test_callreplay_min_frames.py.
++        free_config.min_frames = 2;
+         g_free_layer_time_on.store(true, std::memory_order_relaxed);
+     }
+     state.free_cadence_planner = xrfg::latency::free_cadence::Planner(free_config);

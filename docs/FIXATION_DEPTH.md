@@ -131,9 +131,11 @@ rest of the change follows the gradual rates, and the landing's cone confirms or
 While Depth boost is on, `PimaxPvrGaze=1` and predictive is selected, a small thread queries PVR's
 `getEyeTrackingInfo` at `PredictPollHz` (500; high-resolution waitable timer) under the same shared lock as the
 per-frame query, so it never calls PVR with a destroyed handle (destroyHmd takes the lock exclusively and forgets the
-handle first). New sample times go into a lock-free single-producer ring that each `xrLocateViews` drains; while the
-thread runs it is the only caller of PVR (the per-frame vergence path reads its latest answer). It stops when no longer
-wanted and is joined at `xrDestroyInstance`. Without PVR's per-eye gaze (no client, a copied table, `PimaxPvrGaze=0`, no
+handle first). New sample times go into a lock-free single-producer ring of 1024 entries that each `xrLocateViews`
+drains (`gaze_ring.hpp`). Each slot has its own sequence counter, so a reader that fell more than the ring behind (a
+stall of a few seconds) drops the oldest samples and any slot the thread rewrites during the copy, and never reads
+one half-written (`gaze_ring_tests`); while the thread runs it is the only caller of PVR (the per-frame vergence path
+reads its latest answer). It stops when no longer wanted and is joined at `xrDestroyInstance`. Without PVR's per-eye gaze (no client, a copied table, `PimaxPvrGaze=0`, no
 samples for 300 ms) predictive falls back to gradual and the log says why (`predict: transition predictive selected,
 gradual in effect: <reason>`).
 

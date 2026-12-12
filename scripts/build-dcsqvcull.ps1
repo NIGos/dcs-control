@@ -93,8 +93,11 @@ try {
         & $wrapper ctest --test-dir $build --output-on-failure -LE alone 2>&1 | Tee-Object -FilePath $testLog
         $testExit = $LASTEXITCODE
         if ($testExit -eq 0 -and -not $timingSkip) {
-            & $wrapper ctest --test-dir $build --output-on-failure -L alone 2>&1 | Tee-Object -FilePath $testLog -Append
-            $testExit = $LASTEXITCODE
+            $timingPriority = Enter-TimingPriority  # Normal priority for the timing run, also in a BelowNormal build
+            try {
+                & $wrapper ctest --test-dir $build --output-on-failure -L alone 2>&1 | Tee-Object -FilePath $testLog -Append
+                $testExit = $LASTEXITCODE
+            } finally { Exit-TimingPriority $timingPriority }
         }
         if ($testExit -ne 0) {
             Copy-Item -LiteralPath $testLog -Destination (Join-Path $build ('ctest-failed-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '.log')) -Force

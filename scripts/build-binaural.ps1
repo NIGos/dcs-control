@@ -73,7 +73,12 @@ if ($DumpDir -or -not (Test-NativeTestsCurrent $build $testFingerprint)) {
         # passes unrecorded, as OFXR's pacing phase.
         $lines = @(& $wrapper ctest --test-dir $build --output-on-failure -V -LE alone 2>&1 | ForEach-Object { $s = "$_"; Write-Host $s; $s })
         if ($LASTEXITCODE -ne 0) { throw 'BinauralCore tests failed.' }
-        if (-not $timingSkip) { $lines += @(& $wrapper ctest --test-dir $build --output-on-failure -V -L alone 2>&1 | ForEach-Object { $s = "$_"; Write-Host $s; $s }) }
+        if (-not $timingSkip) {
+            # Normal priority for the timing run (this script lowered itself to BelowNormal above).
+            $timingPriority = Enter-TimingPriority
+            try { $lines += @(& $wrapper ctest --test-dir $build --output-on-failure -V -L alone 2>&1 | ForEach-Object { $s = "$_"; Write-Host $s; $s }) }
+            finally { Exit-TimingPriority $timingPriority }
+        }
         $code = $LASTEXITCODE
         if ($code -ne 0) { throw 'BinauralCore tests failed.' }
     } finally { if ($DumpDir) { Remove-Item Env:BINAURAL_DUMP_DIR } }
@@ -101,7 +106,9 @@ if ($DumpDir -or -not (Test-NativeTestsCurrent $build $testFingerprint)) {
                 $load = Get-CpuLoad
                 for ($waited = 0; $waited -lt 60 -and $load -ge 10; $waited += 5) { Start-Sleep -Seconds 5; $load = Get-CpuLoad }
                 Write-Host ("A12 re-run {0} of {1} (PC load {2})" -f $attempt, $attempts, $(if ($load -ge 0) { "$load %" } else { 'unknown' }))
-                $again = @(& $exe.FullName --real-time 2>&1 | ForEach-Object { $s = "$_"; Write-Host $s; $s })
+                $timingPriority = Enter-TimingPriority
+                try { $again = @(& $exe.FullName --real-time 2>&1 | ForEach-Object { $s = "$_"; Write-Host $s; $s }) }
+                finally { Exit-TimingPriority $timingPriority }
                 $againCode = $LASTEXITCODE
                 if ($againCode -ne 0) { throw "BinauralCore A12 (real time) failed on re-run $attempt." }
                 $verified = -not ($again | Where-Object { $_.Contains($skipMark) })

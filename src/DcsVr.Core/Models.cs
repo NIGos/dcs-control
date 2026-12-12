@@ -57,21 +57,21 @@ public enum PrefetchFix { Off, Observe, Skip }
 public sealed record VrProfile
 {
     public int SchemaVersion { get; init; } = 1;
-    /// <summary>Developer options (0.7): shows the settings that are for working on DCS Control, not for flying: Turbo mode,
+    /// <summary>Developer options (0.7): shows the settings that are for working on DCS Control, not for flying:
     /// the Alternative Quad Views provider, DLSS 5's Depth convention and Motion scale X/Y, the Observe choice of the terrain
     /// prefetch fix, the Engine page's Developer options and the frame generation Fine-tune options. Not in the interface: set "developerOptions": true in the
     /// profile by hand. Without it those settings load at their safe values (<see cref="ForPilots"/>), whatever a draft or
     /// preset says. Written only when on, so a profile without it is what earlier versions read.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public bool DeveloperOptions { get; init; }
     /// <summary>The profile with the developer-only settings at their safe values (<see cref="DeveloperOptions"/> off):
-    /// Turbo off, the bundled Quad Views, DLSS 5 depth and motion as the game gives them, the terrain prefetch fix Observe
+    /// the bundled Quad Views, DLSS 5 depth and motion as the game gives them, the terrain prefetch fix Observe
     /// read as Off, the Engine page's Developer options at their defaults (Developer mode off, measurement hooks off,
     /// timer refresh 1000 us), and the frame generation Fine-tune options off (0.7.4: none showed a visible gain in flight
     /// and DLSS improvements removes the trails they were for, so the page shows them to developers only). The developer
     /// paths are kept: they do nothing without Developer mode.</summary>
     public VrProfile ForPilots() => DeveloperOptions ? this : this with
     {
-        QuadTurbo = false, QuadViewsLayerDirectory = null, NeuralDepth = NeuralDepthMode.Game, NeuralMotionScaleX = 1, NeuralMotionScaleY = 1,
+        QuadViewsLayerDirectory = null, NeuralDepth = NeuralDepthMode.Game, NeuralMotionScaleX = 1, NeuralMotionScaleY = 1,
         BoostPrefetch = BoostPrefetch == PrefetchFix.Observe ? PrefetchFix.Off : BoostPrefetch,
         EngineDevMode = false, EngineDiagnosticHooks = false, EngineTimerRefreshUs = 1000,
         FrameGenSkyOcclusion = false, FrameGenCover = false, FrameGenHudGuard = false, FrameGenEdgeChoice = false, FrameGenMaskBand = false,
@@ -86,6 +86,34 @@ public sealed record VrProfile
     /// library). The CLI's --profile keeps them: rigs and developers set the file by hand.</summary>
     public VrProfile ForImport(bool keepDeveloper) => keepDeveloper || !DeveloperOptions && EngineDevPayloadPath is null && EngineDevIniPath is null ? this
         : (this with { DeveloperOptions = false, EngineDevPayloadPath = null, EngineDevIniPath = null }).ForPilots();
+    /// <summary>A profile file opened with Import in the interface, without the paths DCS loads code from that the file
+    /// brought: the OpenXR runtime file (<see cref="RuntimeManifestPath"/>), the DLSS 5 runtime file
+    /// (<see cref="NeuralRuntimePath"/>), the alternative Quad Views provider (<see cref="QuadViewsLayerDirectory"/>) and
+    /// the engine's developer payload (<see cref="EngineDevPayloadPath"/>, which <see cref="ForImport"/> keeps for a
+    /// developer). A shared file could otherwise point DCS at a library on a network share or at a file that came with
+    /// it. A path stays only when the pilot's <paramref name="current"/> profile already has the same one; the others are
+    /// chosen again on this PC, and <paramref name="left"/> gets their names as the pages show them. The CLI's --profile
+    /// and the pilot's own presets keep every path.</summary>
+    public VrProfile WithoutForeignPaths(VrProfile? current, ICollection<string>? left = null)
+    {
+        string? Own(string? fromFile, string? mine, string shown)
+        {
+            if (string.IsNullOrWhiteSpace(fromFile)) return fromFile;
+            if (!string.IsNullOrWhiteSpace(mine) && string.Equals(fromFile.Trim(), mine.Trim(), StringComparison.OrdinalIgnoreCase)) return fromFile;
+            left?.Add(shown);
+            return null;
+        }
+        var manifest = Own(RuntimeManifestPath, current?.RuntimeManifestPath, "OpenXR runtime file");
+        var runtime = Own(NeuralRuntimePath, current?.NeuralRuntimePath, "DLSS 5 runtime file");
+        var layer = Own(QuadViewsLayerDirectory, current?.QuadViewsLayerDirectory, "alternative Quad Views provider");
+        var payload = Own(EngineDevPayloadPath, current?.EngineDevPayloadPath, "engine developer payload");
+        return this with
+        {
+            RuntimeManifestPath = manifest, NeuralRuntimePath = runtime, QuadViewsLayerDirectory = layer, EngineDevPayloadPath = payload,
+            // Developer mode needs its payload: without the file's one it is off until the developer selects theirs.
+            EngineDevMode = EngineDevMode && (payload is not null || EngineDevPayloadPath is null),
+        };
+    }
     public string Id { get; init; } = "pimax-baseline";
     public string Name { get; init; } = "Pimax · original configuration";
     public RuntimeKind Runtime { get; init; } = RuntimeKind.Pimax;
@@ -356,7 +384,8 @@ public sealed record VrProfile
     public bool QuadLostGazeEase { get; init; } = true;
     [JsonIgnore] public bool UsesQuadLostGazeEase => QuadLostGazeEase && Gaze == GazeMode.EyeTracked;
     /// <summary>Quad Views turbo: DCS starts the next frame while the runtime still holds the previous one. Quad Views itself
-    /// enables it on most runtimes and disables it on SteamVR; off by default until measured in the headset.</summary>
+    /// enables it on most runtimes and disables it on SteamVR. Off by default: measured, it shows old frames when the head turns
+    /// (MEASUREMENTS #turbo-mode); a switch for every pilot since GitHub #66 (smoother without frame generation for some).</summary>
     public bool QuadTurbo { get; init; }
     /// <summary>Turbo runs only without frame generation: Turbo starts DCS's next frame without waiting for the headset,
     /// and frame generation paces those same waits. Together, on the Pimax runtime, frames stalled for up to seconds
@@ -382,12 +411,12 @@ public sealed record VrProfile
     /// same image. Live GO 2026-12-09 (2.9.32, run 20261209-1528 a1live, heavy Germany F-4E, FG off: frame -0.352 ms
     /// [-0.485, -0.218], render thread -0.67 ms, 9 pairs) and in the GO set of 2026-12-10 (2.9.33, run 20261210-1328
     /// cum_ramp, pilot FG regime: render thread -0.43 ms, DCS GPU busy -0.51 ms per frame, 12/12 pairs). Written only with
-    /// DLSS 5 (<see cref="UsesTransportWorker"/>), the only route that uses Cheeky's transport. Off by default since
-    /// 2026-12-11: on from the first frame (r12) DCS stalled at start in 4 of 13 worker starts, and every worker start held
-    /// the render thread 130-690 ms when DLSS 5 started; it was flown only switched on mid-flight before. Profile file only
-    /// (no control); off writes 0 (the module default). Written to the profile only when changed (0.7.4 rejects unknown
-    /// keys).</summary>
-    [WrittenWhenChanged] public bool NeuralTransportWorker { get; init; }
+    /// DLSS 5 (<see cref="UsesTransportWorker"/>), the only route that uses Cheeky's transport. Since 2026-12-11 the worker takes
+    /// a view's frames only once the view is warm (120 inline frames over at least 5 s, DLSS 5 features created): from the
+    /// first frame it stalled DCS's start in 4 of 13 r12 starts. On by default; profile file
+    /// only (no control); off writes 0 (the module default). Written to the profile only when changed (0.7.4 rejects
+    /// unknown keys).</summary>
+    [WrittenWhenChanged] public bool NeuralTransportWorker { get; init; } = true;
     [JsonIgnore] public bool UsesTransportWorker => NeuralTransportWorker && NeuralRendering;
     public NeuralDepthMode NeuralDepth { get; init; }
     public NeuralStyle NeuralStyle { get; init; }
@@ -605,7 +634,8 @@ public sealed record VrProfile
     /// backend makes on every texture bind to timestamp texture-streaming use, answered from a value refreshed every
     /// <see cref="EngineTimerRefreshUs"/>. Measured +5 to +6 % FPS.</summary>
     public bool EngineShaderTimeCache { get; init; } = true;
-    /// <summary>[Scene] PartitionBoost: culling's per-model work cut into 16 chunks instead of 12. Measured +2 % FPS.</summary>
+    /// <summary>[Scene] PartitionBoost: culling's per-model work cut into 16 chunks instead of 12. Measured +2 % FPS
+    /// on 2.9.30; the 2.9.32 re-read covered collect ms only (docs/MEASUREMENTS.md).</summary>
     public bool EnginePartitionBoost { get; init; } = true;
     /// <summary>[Scene] CostWeights: culling's work split by each object's measured culling cost instead of a fixed
     /// estimate, so the tasks finish together. Measured +2.75 % FPS, p95 −4 %.</summary>
@@ -637,7 +667,9 @@ public sealed record VrProfile
     public bool EngineEffectBufferSkip { get; init; } = true;
     /// <summary>[D3D] SplitFilter: DCS's renderer sets D3D11 state (shaders, buffers, textures, samplers) it already has
     /// set; the repeat is skipped at DCS's own call sites. Verified exact live (362 frames, 0 mismatches); measured
-    /// about CPU −1.2 %, +0.5 to 1 % FPS. Turns itself off after a DCS update.</summary>
+    /// about CPU −1.2 %, +0.5 to 1 % FPS. Turns itself off after a DCS update. Also writes [Model] SrvTailTrim=1 (W-18): a
+    /// texture list whose tail DCS already has bound is set without that tail. Exact live (0 mismatches in 5256 frames) and
+    /// GO 2026-12-12 (2.9.33, run 20261212-0713, frame −0.107 ms [−0.214, −0.001], 12/12 pairs). Re-read every second.</summary>
     public bool EngineStateFilter { get; init; } = true;
     /// <summary>[D3D] ChainFast and ShaderFast (module defaults 7 and 3: faster terrain compute chains and wider shader
     /// grids, the same image). On writes nothing, so the module's defaults apply; off writes ChainFast=0 and
@@ -686,7 +718,7 @@ public sealed record VrProfile
     /// after the headset test on 2026-11-21 (too many artefacts). Kept only so profiles saved with it still load; the app
     /// never writes the key (a developer can still set it by hand in DcsQvCull.ini).</summary>
     public bool EngineThreeViews { get; init; }
-    /// <summary>[Water] SkipHiddenWater=3 (0.7, experimental, no-submit): DCS's water passes are not submitted for a view
+    /// <summary>[Water] SkipHiddenWater=3 (since 0.7, no-submit; the UI's experimental tag was removed in r12): DCS's water passes are not submitted for a view
     /// that earlier frames found dry (probed one frame in four). Not exact for a few frames when water comes into view.
     /// Off by default.</summary>
     public bool EngineWaterSkip { get; init; }
@@ -1206,6 +1238,37 @@ public sealed class WrittenWhenChangedAttribute : Attribute;
 
 public static class JsonData
 {
+    /// <summary>The first whole number in <paramref name="json"/> the page cannot hold exactly (past 2^53 - 1, where a
+    /// JavaScript number rounds), as "path = digits"; null when there is none. Such a value has to travel as a string
+    /// (<see cref="DcsInstance.StartTicks"/>). Numbers written with a fraction or an exponent are approximate by intent.</summary>
+    public static string? UnsafeInteger(string json)
+    {
+        using var document = JsonDocument.Parse(json);
+        return UnsafeInteger(document.RootElement, "$");
+    }
+
+    private static string? UnsafeInteger(JsonElement element, string path)
+    {
+        switch (element.ValueKind)
+        {
+            case JsonValueKind.Object:
+                foreach (var property in element.EnumerateObject())
+                    if (UnsafeInteger(property.Value, path + "." + property.Name) is { } inside) return inside;
+                return null;
+            case JsonValueKind.Array:
+                var index = 0;
+                foreach (var item in element.EnumerateArray())
+                    if (UnsafeInteger(item, path + "[" + (index++).ToString(System.Globalization.CultureInfo.InvariantCulture) + "]") is { } inside) return inside;
+                return null;
+            case JsonValueKind.Number:
+                var text = element.GetRawText();
+                if (text.AsSpan().IndexOfAny('.', 'e', 'E') >= 0) return null;
+                // Past 64 bits it is no long: unsafe all the same.
+                return System.Numerics.BigInteger.Abs(System.Numerics.BigInteger.Parse(text, System.Globalization.CultureInfo.InvariantCulture)) > DcsInstance.MaxPageInteger ? path + " = " + text : null;
+            default: return null;
+        }
+    }
+
     public static JsonSerializerOptions Options { get; } = Create(withProfileConverter: true);
 
     private static JsonSerializerOptions Create(bool withProfileConverter)

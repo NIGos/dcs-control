@@ -31,15 +31,18 @@ public static class LaunchSafety
         return null;
     }
 
+    /// <summary>What the pilot reads when DCS Control itself runs as administrator (DCS would inherit it).</summary>
+    public const string AppElevatedMessage = "DCS Control is running as administrator, so DCS would ignore the headset software and add-ons this profile sets up. Close it and open it normally.";
+
     /// <summary>Throws when DCS would start elevated and silently lose the profile environment.</summary>
     public static void EnsureNotElevated(string executable)
     {
         if (CurrentProcessElevated)
             throw new InvalidOperationException(UacDisabled()
-                ? "User Account Control is off on this PC, so every program, DCS too, runs as administrator, and the OpenXR loader then ignores the profile runtime and layers. Turn User Account Control on (Control Panel → User Accounts → Change User Account Control settings, any level above Never notify) and restart Windows."
-                : "DCS Control is running as administrator. The OpenXR loader ignores the profile runtime and layers in elevated processes. Reopen the app without administrator rights.");
+                ? "User Account Control is off, so DCS runs as administrator and ignores the headset software and add-ons this profile sets up. Turn it on in Control Panel → User Accounts → Change User Account Control settings, at any level above Never notify, then restart Windows."
+                : AppElevatedMessage);
         if (ForcedElevation(executable) is { } flag)
-            throw new InvalidOperationException($"DCS.exe is set to run as administrator ({flag}). Elevated DCS ignores the profile runtime and layers. Clear 'Run this program as an administrator' in DCS.exe Properties → Compatibility.");
+            throw new InvalidOperationException($"DCS.exe is set to run as administrator ({flag}), so it ignores the headset software and add-ons this profile sets up. In DCS.exe Properties → Compatibility, clear Run this program as an administrator.");
     }
 
     /// <summary>
@@ -68,7 +71,7 @@ public static class LaunchSafety
         public bool BlocksBreakaway => InJob && !Unknown && (LimitFlags & (BreakawayOk | SilentBreakawayOk)) == 0;
     }
 
-    public const string LauncherUnknownMessage = "DCS Control runs inside a Windows job whose limits could not be read, so it is unknown whether the DCS launcher can start the game here. If DCS does not open after the launcher, close DCS Control and open it from the Start menu or Explorer, or turn off Show the DCS launcher.";
+    public const string LauncherUnknownMessage = "Another program started DCS Control, and the DCS launcher could not be checked. If DCS does not open after the launcher, open DCS Control from the Start menu, or turn off Show the DCS launcher.";
 
     /// <summary>True when the app runs in a job whose breakaway limit could not be read (a warning, never a block).</summary>
     public static bool LauncherRestartUnknown
@@ -76,7 +79,7 @@ public static class LaunchSafety
         get { try { return CurrentJob() is { InJob: true, Unknown: true }; } catch (Exception e) when (e is System.ComponentModel.Win32Exception or EntryPointNotFoundException or DllNotFoundException) { return true; } }
     }
 
-    public const string LauncherBlockedMessage = "DCS Control was started inside a Windows job (by another program, such as a script runner or sandbox), so the DCS launcher cannot start the game: Windows refuses its restart with access denied (error 5). Close DCS Control and open it from the Start menu or Explorer, or turn off Show the DCS launcher.";
+    public const string LauncherBlockedMessage = "Another program started DCS Control in a way that keeps the DCS launcher from starting the game. Open DCS Control from the Start menu, or turn off Show the DCS launcher.";
 
     /// <summary>True when the DCS launcher's restart into the game would be refused (see <see cref="CurrentJob"/>).</summary>
     public static bool LauncherRestartBlocked
@@ -98,10 +101,10 @@ public static class LaunchSafety
     [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true)] private static extern bool QueryInformationJobObject(IntPtr job, int infoClass, byte[] info, int length, IntPtr returnLength);
 
     /// <summary>What the pilot reads when a game folder's permissions keep this account out (DCS under Program Files, typically).</summary>
-    public const string WriteAccessAdvice = "Windows does not let your account write there, which is usual when DCS is installed under Program Files (antivirus exclusions do not change it). Press Grant access to give your account Modify permission on it with one Windows prompt, or set it yourself: folder Properties → Security → Edit → your account → Modify. Do not run DCS Control as administrator instead: DCS would start elevated and ignore the profile's layers.";
+    public const string WriteAccessAdvice = "Windows does not let your account write to this folder, which is normal under Program Files. Press Grant access and confirm the Windows prompt, or set it yourself in folder Properties → Security → Edit → your account → Modify. Keep DCS Control running without administrator rights.";
 
     /// <summary>What the pilot reads when the permissions allow writing but something else refuses it.</summary>
-    public const string BlockedAdvice = "The folder's permissions allow it, so something else refuses the write: usually an antivirus or Windows Security's Controlled folder access (allow DCS Control there: Windows Security → Virus & threat protection → Ransomware protection → Allow an app through Controlled folder access), or a read-only or network drive.";
+    public const string BlockedAdvice = "Something other than folder permissions blocks the write, most often antivirus or Controlled folder access. Allow DCS Control in Windows Security → Virus & threat protection → Ransomware protection → Allow an app through Controlled folder access. A read-only or network drive does the same.";
 
     /// <summary>Windows Security's "Controlled folder access" is on: it blocks programs it does not know from writing to
     /// Documents and Saved Games even when the folder permissions allow it.</summary>
@@ -131,7 +134,7 @@ public static class LaunchSafety
     /// account out, otherwise what else blocks writes (antivirus, Controlled folder access, the drive).</summary>
     public static string WriteAdvice(string? folder = null) =>
         folder is not null && !PermissionsDenyWrite(folder) ? BlockedAdvice
-        : WriteAccessAdvice + (ControlledFolderAccessOn() ? " Windows Security's Controlled folder access is on: if the folder is already writable, allow DCS Control there (Ransomware protection → Allow an app through Controlled folder access)." : "");
+        : WriteAccessAdvice + (ControlledFolderAccessOn() ? " Controlled folder access is on. If the folder is already writable, allow DCS Control in Windows Security → Virus & threat protection → Ransomware protection → Allow an app through Controlled folder access." : "");
 
     /// <summary>Every game folder a profile writes to: Saved Games\DCS\Config (options.lua), Saved Games\DCS\Scripts
     /// (the engine optimizations' hook and module, prefetch fix included) and, only for the Cheeky loader (DLSS 5,

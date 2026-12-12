@@ -17,6 +17,7 @@
 // once when the worker thread is gone (killed by ExitProcess) or the process is exiting, and after an optional bound.
 #include <windows.h>
 #include <d3d12.h>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -333,6 +334,174 @@ template <class OnWait>
 [[nodiscard]] inline DcsForceDone dcs_force_fence_done(ID3D12CommandQueue* const queue, ID3D12Fence* const fence,
     const std::uint64_t ready, const std::uint64_t done, const DWORD bound_ms = 2000U) noexcept {
     return dcs_force_fence_done(queue, fence, ready, done, bound_ms, [] () noexcept {});
+}
+
+// Warm-start gate (start-up stall, 2026-12-11). With the key on from the first frame, 4 of 13 DCS starts hung 2-6
+// frames after the mission load: DCS's D3D11 queue stopped on the GPU inside the first three worker frames of each
+// focus view (calls 4-6, the first reuse of each slot after the three inline first frames), while every job had been
+// submitted and the worker was idle. A worker frame is the only place where DCS's queue gets its Wait(done) before the
+// private queue has the matching Signal(done) (the worker submits it after the evaluate returns: a wait before its
+// signal); the render thread's path always submits Signal(done) first. ~40 engagements switched on mid-flight (the
+// session warm: features made, VRAM settled) never hung. So the worker now takes a view's frames only in that regime:
+//   - the frame's private SR feature exists and its slot is not fresh (review H2, as before);
+//   - when DLSS 5 runs on the frame, its DLSS-NR feature exists for the view (its create, 130-690 ms at DLSS 5's start,
+//     runs on the render thread exactly as with the key off: no render-thread wait for the worker, no 0.7 s wait
+//     before signal on DCS's queue);
+//   - the view ran `frames` consecutive frames inline (key on, worker route), over at least `ms` milliseconds, with the
+//     same DLSS 5 state (running or not) and the same DLSS-NR feature;
+//   - every other transport view seen in the last `gap_ms` is warm too (all frames move to the worker together).
+// Any break sends the view back to the render thread and restarts its count: a fresh slot or textures, a new SR or
+// DLSS-NR feature, DLSS 5 starting or stopping, or no frame of the view for more than `gap_ms` (mission load, F10 map,
+// pause; a start-up frame longer than that). Defaults: 120 frames, 5000 ms, 1000 ms: at the 45-90 fps of a focus view,
+// 2-3 s of frames, and never before 5 s after the view's first frame or its last break, so not before DLSS 5 has
+// started (2 s after the focus proof) and run 5 s. frames = ms = 0 (fixtures only) is review H2's first-frame rule plus
+// the DLSS-NR feature rule: inline only for a fresh slot or a new SR or DLSS-NR feature; no new-view, DLSS 5 state, gap
+// or all-views rule.
+inline constexpr std::uint32_t dcs_worker_warm_frames = 120U;
+inline constexpr std::uint64_t dcs_worker_warm_ms = 5000U;
+inline constexpr std::uint64_t dcs_worker_warm_gap_ms = 1000U;
+struct DcsWorkerWarmConfig {
+    std::uint32_t frames{dcs_worker_warm_frames};
+    std::uint64_t ms{dcs_worker_warm_ms};
+    std::uint64_t gap_ms{dcs_worker_warm_gap_ms};
+    [[nodiscard]] constexpr bool legacy() const noexcept { return frames == 0U && ms == 0U; }
+};
+// One transport frame of a view whose route is the worker.
+struct DcsWorkerWarmFrame {
+    bool slot_fresh{};          // textures or slot (re)made by this frame
+    bool sr_feature_ready{};    // the private SR feature exists for this frame's key (no create)
+    bool nr_runs{};             // DLSS 5 runs on this frame (in place, before upscaling)
+    std::uintptr_t nr_feature{}; // the view's DLSS-NR feature (0: none: this frame would create it)
+    std::uint64_t now_ms{};
+};
+enum class DcsWorkerWarm : std::uint32_t {
+    warm, warming, new_view, gap, slot_fresh, sr_feature_new, nr_feature_new, nr_started, nr_stopped, nr_feature_changed
+};
+[[nodiscard]] constexpr const char* dcs_worker_warm_name(const DcsWorkerWarm state) noexcept {
+    switch (state) {
+    case DcsWorkerWarm::warm: return "warm";
+    case DcsWorkerWarm::warming: return "warming up";
+    case DcsWorkerWarm::new_view: return "new view";
+    case DcsWorkerWarm::gap: return "no frame of the view for over a second";
+    case DcsWorkerWarm::slot_fresh: return "new slot or textures";
+    case DcsWorkerWarm::sr_feature_new: return "new private SR feature";
+    case DcsWorkerWarm::nr_feature_new: return "new DLSS 5 feature";
+    case DcsWorkerWarm::nr_started: return "DLSS 5 started";
+    case DcsWorkerWarm::nr_stopped: return "DLSS 5 stopped";
+    case DcsWorkerWarm::nr_feature_changed: return "DLSS 5 feature changed";
+    }
+    return "?";
+}
+// True for the states that restart the count (the frame runs inline and is the first of a new run).
+[[nodiscard]] constexpr bool dcs_worker_warm_break(const DcsWorkerWarm state) noexcept {
+    return state != DcsWorkerWarm::warm && state != DcsWorkerWarm::warming;
+}
+struct DcsWorkerWarmView {
+    std::uint64_t view_id{};
+    bool seen{}, warm{}, nr_runs{};
+    std::uint32_t streak{};        // consecutive inline frames of this run (the break frame is the first)
+    std::uint64_t since_ms{}, last_ms{};
+    std::uintptr_t nr_feature{};
+};
+// One frame of one view: warm (the worker may take it) or why not. Updates the view's run.
+[[nodiscard]] inline DcsWorkerWarm dcs_worker_warm_step(DcsWorkerWarmView& view, const DcsWorkerWarmFrame& frame,
+    const DcsWorkerWarmConfig& config) noexcept {
+    // Legacy (fixtures): only the frame's own features and slot count, as review H2's first-frame rule did.
+    const bool legacy = config.legacy();
+    auto state = DcsWorkerWarm::warm;
+    if (!view.seen && !legacy) state = DcsWorkerWarm::new_view;
+    else if (view.seen && !legacy && frame.now_ms >= view.last_ms && frame.now_ms - view.last_ms > config.gap_ms)
+        state = DcsWorkerWarm::gap;
+    else if (frame.slot_fresh) state = DcsWorkerWarm::slot_fresh;
+    else if (!frame.sr_feature_ready) state = DcsWorkerWarm::sr_feature_new;
+    else if (frame.nr_runs && frame.nr_feature == 0U) state = DcsWorkerWarm::nr_feature_new;
+    else if (view.seen && !legacy && frame.nr_runs != view.nr_runs)
+        state = frame.nr_runs ? DcsWorkerWarm::nr_started : DcsWorkerWarm::nr_stopped;
+    else if (!legacy && frame.nr_runs && view.nr_feature != 0U && frame.nr_feature != view.nr_feature)
+        state = DcsWorkerWarm::nr_feature_changed;
+    view.seen = true;
+    view.last_ms = frame.now_ms;
+    view.nr_runs = frame.nr_runs;
+    view.nr_feature = frame.nr_runs ? frame.nr_feature : 0U;
+    if (state != DcsWorkerWarm::warm) {
+        view.warm = false;
+        view.streak = 1U;
+        view.since_ms = frame.now_ms;
+        return state;
+    }
+    if (view.warm) return DcsWorkerWarm::warm;
+    if (view.streak >= config.frames && frame.now_ms - view.since_ms >= config.ms) {
+        view.warm = true;
+        return DcsWorkerWarm::warm;
+    }
+    if (view.streak != UINT32_MAX) ++view.streak;
+    return DcsWorkerWarm::warming;
+}
+// The gate over the transport's views (the render thread, under transport_mutex). Views are found by id; a new id takes
+// an unused entry or the one seen longest ago (its run starts again if it comes back: never warm by mistake).
+template <std::size_t Count>
+struct DcsWorkerWarmGate {
+    struct Step {
+        DcsWorkerWarm state{DcsWorkerWarm::new_view};
+        bool worker{};          // this frame may go to the worker
+        bool became_warm{};     // this frame ended the view's warm-up
+        bool went_cold{};       // the view was warm and this frame sent it back to the render thread
+        std::uint32_t streak{}; // inline frames of the run that just ended (became_warm) or of this run
+        std::uint64_t run_ms{}; // its length in milliseconds
+        bool others_cold{};     // the view is warm but another recent view is not
+    };
+    DcsWorkerWarmConfig config{};
+    std::array<DcsWorkerWarmView, Count> views{};
+
+    Step step(const std::uint64_t view_id, const DcsWorkerWarmFrame& frame) noexcept {
+        DcsWorkerWarmView* entry{};
+        for (auto& view : views) if (view.seen && view.view_id == view_id) { entry = &view; break; }
+        if (entry == nullptr) {
+            for (auto& view : views) if (!view.seen) { entry = &view; break; }
+            if (entry == nullptr) {
+                entry = &views[0];
+                for (auto& view : views) if (view.last_ms < entry->last_ms) entry = &view;
+            }
+            *entry = DcsWorkerWarmView{};
+            entry->view_id = view_id;
+        }
+        const bool was_warm = entry->warm;
+        const auto streak = entry->streak;
+        const auto since = entry->since_ms;
+        Step result{};
+        result.state = dcs_worker_warm_step(*entry, frame, config);
+        result.became_warm = !was_warm && entry->warm;
+        result.went_cold = was_warm && !entry->warm;
+        result.streak = result.became_warm ? streak : entry->streak;
+        result.run_ms = frame.now_ms - (result.became_warm ? since : entry->since_ms);
+        bool others_warm = true;
+        if (!config.legacy())
+            for (const auto& other : views)
+                if (&other != entry && other.seen && !other.warm && frame.now_ms >= other.last_ms &&
+                    frame.now_ms - other.last_ms <= config.gap_ms) others_warm = false;
+        result.worker = result.state == DcsWorkerWarm::warm && others_warm;
+        result.others_cold = result.state == DcsWorkerWarm::warm && !others_warm;
+        return result;
+    }
+};
+
+// Review (start-up stall): every fence value comes from the device's counter, so the shared fence is always below it.
+// A fence at or past the next value (something signalled a value never handed out, or a counter that went back) would
+// let the private queue's Wait(ready) pass before DCS's inputs, and DCS's lower Signal(ready) would move the fence back
+// under a value a queue waits for: never queue a frame on the worker then. UINT64_MAX is a removed device (its own path).
+[[nodiscard]] constexpr bool dcs_fence_past_next(const std::uint64_t completed, const std::uint64_t next) noexcept {
+    return completed != UINT64_MAX && completed >= next;
+}
+// Whether this frame is queued on the worker. Everything else runs inline, where DCS's Wait(done) follows the private
+// queue's Signal(done) (no wait before its signal) and a failure is known before the composite.
+struct DcsWorkerQueueInput {
+    bool warm{};          // DcsWorkerWarmGate::Step::worker
+    bool fence_ordered{}; // !dcs_fence_past_next
+    bool worker_idle{};   // nothing queued or running (the one job storage is free)
+    bool thread_alive{};  // the worker thread was made and has not ended (or is not made yet)
+};
+[[nodiscard]] constexpr bool dcs_worker_may_queue(const DcsWorkerQueueInput& in) noexcept {
+    return in.warm && in.fence_ordered && in.worker_idle && in.thread_alive;
 }
 
 }  // namespace cheeky::dcsvr

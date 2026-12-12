@@ -36,7 +36,8 @@ if (-not (Test-NativeTestsCurrent $build $testFingerprint)) {
     $timingSkip = Get-TimingSkipReason
     if ($timingSkip) { Write-TimingTestsSkipped 'Pupil shift' $timingSkip }
     else {
-        & $wrapper ctest --test-dir $build --output-on-failure -L alone
+        $timingPriority = Enter-TimingPriority  # Normal priority for the timing run, also in a BelowNormal build
+        try { & $wrapper ctest --test-dir $build --output-on-failure -L alone } finally { Exit-TimingPriority $timingPriority }
         if ($LASTEXITCODE -ne 0) { throw 'Pupil shift timing tests failed.' }
         Save-NativeTestsPassed $build $testFingerprint
     }

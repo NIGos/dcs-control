@@ -116,7 +116,7 @@ public static class VectorXr
             if (stuck)
                 yield return new("vectorxr", CheckState.Manual, "VectorXR", "Installed, but this version can't be turned off for DCS alone, so it still loads in DCS on top of these settings. Update VectorXR, or turn it off in Windows while you fly.");
             else if (installed)
-                yield return new("vectorxr", CheckState.Pass, "VectorXR", "Installed. Launch DCS keeps it off in DCS so it doesn't stack with these settings. To use its head rotation, turn on Keep VectorXR head rotation. Started from Steam or a shortcut, DCS still loads it; other games keep it.");
+                yield return new("vectorxr", CheckState.Pass, "VectorXR", "Installed. Launch DCS turns it off for DCS only. To use its head rotation, turn on Keep VectorXR head rotation. DCS started from Steam or a shortcut still loads it.");
             yield break;
         }
         if (!installed)

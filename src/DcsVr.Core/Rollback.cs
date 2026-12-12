@@ -149,7 +149,7 @@ public sealed class Rollback
     public PendingRollback Prepare(string to, AppSettingsStore settings)
     {
         var target = (ReleaseVersion.Parse(to) ?? throw new InvalidDataException("The earlier version is not a version.")).ToString();
-        var saved = settings.Read() ?? throw new IOException("DCS Control's settings file could not be read just now. Try again.");
+        var saved = settings.Read() ?? throw new IOException(AppSettingsStore.Unreadable);
         var now = _clock();
         var aside = Snapshot(_state, Current, setAside: true, now);
         var pending = new PendingRollback(Current, target, now, saved.LastSeenVersion, aside is null ? null : Path.GetFileName(aside));
@@ -159,7 +159,7 @@ public sealed class Rollback
             var snapshot = Path.Combine(VersionsRoot, target);
             ClearProfile(_state);
             if (Info(snapshot) is not null) CopyProfile(snapshot, _state);
-            settings.Save(saved with { SkippedVersion = Current, LastSeenVersion = target });
+            settings.Update(s => s with { SkippedVersion = Current, LastSeenVersion = target });
             try { AtomicFile.WriteText(Path.Combine(_state, "updates.json"), JsonData.Serialize(new UpdateCheck(now, target, null, null))); }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
             return pending;
@@ -175,7 +175,7 @@ public sealed class Rollback
         {
             ClearProfile(_state); CopyProfile(folder, _state); Directory.Delete(folder, true);
         }
-        if (settings.Read() is { } now) settings.Save(now with { SkippedVersion = null, LastSeenVersion = pending.LastSeenVersion });
+        settings.TryUpdate(s => s with { SkippedVersion = null, LastSeenVersion = pending.LastSeenVersion });
         File.Delete(Path.Combine(_state, "updates.json"));
         File.Delete(PendingPath);
     }
@@ -204,7 +204,7 @@ public sealed class Rollback
                 if (Same(pending.From, Current) && !installedSince) { KeepSince(pending); Undo(pending, settings); return new(true, []); }
                 File.Delete(PendingPath);
             }
-            if (settings.Read() is { SkippedVersion: { } skipped } saved && !ReleaseVersion.IsNewer(skipped, Current)) settings.Save(saved with { SkippedVersion = null });
+            settings.TryUpdate(s => s.SkippedVersion is { } skipped && !ReleaseVersion.IsNewer(skipped, Current) ? s with { SkippedVersion = null } : null);
             var returned = new List<string>();
             var done = new Dictionary<string, IReadOnlyCollection<string>>(StringComparer.OrdinalIgnoreCase);
             if (ReleaseVersion.Parse(Current) is { } current)

@@ -1,7 +1,13 @@
-# OFXR layer: known limits (0.6.6 and the 0.6.7 builds)
+# OFXR layer: known limits
 
-What the frame-generation layer (the patched OFXR Bridge fork, `patches/ofxr-djules75`) is known not to do well, as
-measured in the bug-fix round of 2026-11-15/16. Each limit has its numbers and the file they come from.
+What the frame-generation layer (the patched OFXR Bridge fork, `patches/ofxr-djules75`) is known not to do well. The
+limits below were first measured in the bug-fix round of 2026-11-15/16 (0.6.6 and the 0.6.7 builds); later rows carry
+their own dates. Each limit has its numbers and the file they come from.
+
+State: `r12/integ` (550dc3b3), 2026-12-11, series 0001-0221. Open on this date: OFXR 0219 (free cadence planner v2)
+flew LOCKED at 3X (fps 30.17, 3X share 0.99, 0 fall-backs) on the clean 11:06 start of 2026-12-11; the cause (the planner pairs each frame's end with the wait before its own)
+is fixed by patch 0222 on `fix/ofxr-0219-lock` (cdabc2ab), merged into r12 2026-12-11, not flown ([MEASUREMENTS.md, OFXR 0219](MEASUREMENTS.md#r12-ofxr-0219-free-cadence),
+[Q6](MEASUREMENTS.md#q6)). The 0220 / 0221 pacing suite passed in the cand-r12d build on 2026-12-12 (OFXR 97 + 95 tests).
 
 The evidence files are flight notes and logs in the developer's `artifacts\` folder. That folder is not in the
 repository; the names are given so a number can be traced to its flight. Patch numbers are files in
@@ -118,6 +124,17 @@ finding 6: the application's completion samples keep filling while 0078's lead i
 **Finding 5: `release_rephase_anchor` stays set across a surplus hold.** After a re-phase the estimate of the time
 told to the application can be one period off until the count starts over at a presenter start. By the review's own
 account this restarts nothing by itself; it was not reproduced, and no rig observes that estimate.
+**Audit 2026-12-12 F9: the adaptive 2X/3X sample ring is shorter than its longest window.** `kWorkSamples` is 512
+(`latency_control.hpp`), about 17 s of application frames at 3X/90 Hz, while the back-off after flaps doubles the
+down-shift window to 24 and 48 s. `stats()` sees only the newest 512 samples; the time gate still holds the level for
+the whole window, so 17 clean seconds at its end are enough to go down. Kept: it only matters without adaptive cadence
+(Auto with Only when needed off), and a ring sized to 48 s at 1X (over 4000 samples) would be sorted for its p90 every
+decision.
+**Audit 2026-12-12 F5: the learned 3X exit can meet the entry threshold.** With `cadence_3x_exit` (balanced and rate
+only), load that grows during the settle after a move to 3 is learned as excess up to the 4 ms cap, and the exit
+limit can reach `up_fraction`. A fixed gap under `up_fraction` was tried and refused: it keeps the 16:50 replay of
+2026-11-23 at 3 for good (`cadence_3x_exit_tests` (b)), where the return to 2 is right. Left open until a replay
+shows the 2 <-> 3 cycle.
 
 ## 5. Two layers cost more than composed when the focus area is very large
 
@@ -154,7 +171,7 @@ line each, and the off arm is what the `*_off` tests run) unless marked otherwis
 | `leader_lead` | 0078 | 1 | kill switch |
 | `cadence_accountable` | 0079 | 1 | kill switch |
 | `release_offset_guard` | 0081 | 1 | kill switch |
-| `steady_2x_deadline` | 0138 | 1 | kill switch: a steady 2X slot with nothing queued 3/4 of a period after its wait re-presents the last real frame (412); not yet flown |
+| `steady_2x_deadline` | 0138 | 1 | kill switch: a steady 2X slot with nothing queued 3/4 of a period after its wait re-presents the last real frame (412). Flown: its 412 transition appears in every FG start, and in the 2026-12-11 start-up stall dumps as a victim of the lock, not its trigger ([MEASUREMENTS.md](MEASUREMENTS.md#r12-startup-stall)) |
 | `cadence_3x_exit` | 0098, 0102 | 1 | kill switch: adaptive cadence leaves 3X on the work it would cost at 2X (the learned 2X-to-3X excess is taken off before the 0.85-of-two-periods rule; 0.90 until measured). Balanced and Prefer refresh only. Made for the flight of 2026-11-23 (95 % of the mission at 3X). `0` keeps the older rule |
 | `foveated_single_layer` | 0099, 0101, 0103 | 1 | kill switch, live: with foveated frame generation the presenter composes the periphery and focus layers into one opaque image per eye before the runtime sees them (removes Pimax's red line at the focus border and the right-eye focus flicker of the 2026-11-22/23 flights). A refused composition sends that frame as two layers; only a failure that cannot be undone latches it off. Nothing without `foveated_layers=1` |
 | `foveated_single_layer_scale` | 0099 | 100 | the composed image's size in percent of the runtime's recommended view size (25-100; other values give 100), read at start |
@@ -168,10 +185,11 @@ line each, and the off arm is what the `*_off` tests run) unless marked otherwis
 | `[diagnostics] hud_capture` | 0053 | 0 | developer capture |
 | `[diagnostics] join_probe` | 0150 | 0 | developer diagnostic: the JoinProbe (records 913, 914, 916); also on with `frame_records=1` |
 | `[diagnostics] copy_timers` | 0156 | 0 | developer diagnostic: GPU timestamps around every OFXR copy (bridge, history, current, repeat, prime, HUD clean copy, backups and restore, cockpit mask copy queue), one `copy_gpu` record per application frame and kind (`result` kind, `dur_us` GPU us, `a` copies, `b` bytes, `c` frame + untimed copies << 40); parser `tools\rig\copy_gpu.py`. Off: one relaxed load per frame, no query heap |
+| `[diagnostics] pose_drift` | 0224 | 0 | developer diagnostic (GitHub #64): before every runtime xrEndFrame the layer makes, xrLocateViews for the first projection layer's first view at that image's display time, and the angle to the pose submitted with it, by place in the pair (0 real, 1 first synthetic, 2 second synthetic, 3 repeat), with the head's angular speed and the expected angle (speed x \|rendered - shown display time\|). Per 10 s of display time `pose_drift` records: result=0-3 per place (mean, p90, max, expected in micro-degrees, mean offset in us), result=8 head speed (mean, p90, max in milli-degrees/s, failed locates), result=9 once per session; parser `tools\rig\pose_drift.py` (with the pre-registered rule, Retest queue Q42; the file header says Q40, its number before the merge). Changes nothing submitted. Off: one relaxed load per submission, no xrLocateViews. On: one xrLocateViews per submission inside the runtime entry gate (counted in runtime_entry_section) |
 | `[diagnostics] vram_registry`, `vram_registry_interval_s` | 0180 | 0 / 10 | developer diagnostic: every runtime swapchain counted by category (composite, rings current/synthetic, lazy runtime, app) with its images' bytes and the process usage delta around the runtime's call; synthesizer, cockpit consumer, bridge textures and composer bracketed; a summary per category every interval (`vram_status` result=20-25; since 0213 also result=21 for each swapchain a destroyed session still had); parser `tools\rig\vram_registry.py`. Off: no wrapper, one relaxed load per creation |
 | `lazy_runtime_evict_ms` | 0180 | 0 | VRAM lever, off until a live A/B: an unused lazy runtime swapchain is Evicted after this many ms (100-600000) instead of given back, made resident again (EnqueueMakeResident + fence) before use; `d3d11_bridge` result=16/17/18; a failure turns it off for the session, and since 0213 is logged once and the runtime swapchain is given back and made again (before, every frame retried it with a 2 s wait) |
 | `residency_priority` | 0180 | 0 | VRAM protection, off: high residency priority on the composed swapchain and private ring images (`vram_status` result=25); frees nothing |
-| `free_cadence` | 0160 | 0 | pacing option, off until flown: under adaptive cadence the application is not held to its frame's cadence; each frame gets the refreshes until its successor can be ready (`xrfg/free_cadence.hpp`). Falls back to adaptive cadence's hold after 10 presenter slips within 2 s, for 30 s; since 0212 only slips while it is engaged count, and a restart forgets them (they used to make it fall back about 0.1 s after engaging). Nothing without `adaptive_cadence=1`; adaptive_switch result=40. Since 0220 live: the watcher reads the key while the game runs and the wait thread switches at its next xrWaitFrame (the planner starts over); adaptive_switch result=43 per switch (a new mode, b old, bit 0 free cadence / bit 1 slots, c the raw QPC), result=44 for a request that cannot be taken (`adaptive_cadence=0` at the start), live_settings result=147 when the watcher reads a change |
+| `free_cadence` | 0160 | 0 | pacing option, off until flown: under adaptive cadence the application is not held to its frame's cadence; each frame gets the refreshes until its successor can be ready (`xrfg/free_cadence.hpp`). Falls back to adaptive cadence's hold after 10 presenter slips within 2 s, for 30 s; since 0212 only slips while it is engaged count, and a restart forgets them (they used to make it fall back about 0.1 s after engaging). Nothing without `adaptive_cadence=1`; adaptive_switch result=40. Since 0220 live: the watcher reads the key while the game runs and the wait thread switches at its next xrWaitFrame (the planner starts over); adaptive_switch result=43 per switch (a new mode, b old, bit 0 free cadence / bit 1 slots, c the raw QPC), result=44 for a request that cannot be taken (`adaptive_cadence=0` at the start), live_settings result=147 when the watcher reads a change. Verdicts: as built (0160 + 0210) KILL 2026-12-10 by the lead limit (+24.8 ms p50 over +15); planner v2 (0219) LOCKED at 3X 2026-12-11, fix 0222 on `fix/ofxr-0219-lock` (merged into r12 2026-12-11; engage NOT RESOLVED 12-11 20:20, 37.3 fps, 2-3 alternation); 0223 on `fix/ofxr-free-cadence-trim`: a planned frame takes two periods at the least (`min_frames` 2: its frames of 1 made the repeat bursts that pinned the trim), not flown ([MEASUREMENTS.md](MEASUREMENTS.md#free-cadence-slots-a2-as-built)) |
 | `max_extra_latency_ms` | 0160 | 0 | free cadence's latency cap (0 none, at most 200): a frame told a display time more than this past what adaptive cadence would tell it gets adaptive cadence's level and hold |
 | `free_cadence_synthesis_us` | 0160 | 1000 | free cadence's GPU-queue guard: one synthetic's GPU time in us (0 none, at most 5000) |
 | `free_cadence_slots` | 0210 | 0 | pacing option, off until flown: under free cadence, each pair's slots placed on one smooth content line (`xrfg/free_slots.hpp`), the real frame's slot a synthetic where it is not the real frame; a free frame's release is its own xrWaitFrame return (0210, ex 0211). Records 41 a=2/a=3 (per window of at most a second, `dur_us` its span) and 42. Nothing without `free_cadence=1`. Live since 0220 together with `free_cadence` (the tuning keys below are read at each switch into the mode) |
@@ -201,3 +219,45 @@ Catmull-Rom read of the frames in the compositions, followed live by OFXR; off u
 Related, and not reachable in DCS: with `warm_private_images=1` (written whenever foveated frame generation is on)
 the warm-up counts an image per view before the layer's other views are known usable. DCS uses array swapchains, so
 the second view finds its swapchain already handled.
+
+## 7. The generated-frame mode in flight (0140, 0157; GitHub #68)
+
+Which `[ofxr]` keys the layer takes while DCS runs, for the frame-generation mode, and what the app writes live
+(`LiveSettings.cs`, `ControlService.ApplyLive`). Read from `apply_live_frame_multiplier` and the session's start in
+`src/layer/openxr_layer.cpp` with the series applied.
+
+**Live.** `triple_frame_gen` and `adaptive_frame_gen`: the quarter-second poll of `apply_live_frame_multiplier` takes
+them from the live watcher's reading (0157; before 0157 from its own read of the file, with 0140 a read that finds no
+`[ofxr]` section changes nothing). `adaptive_frame_gen` 1 to 0 stops adaptive control and adaptive cadence (adaptive_switch
+result=5, then result=13 with b=0) and switches to `triple_frame_gen`'s 2X or 3X (a manual switch, result=4 when the
+multiplier changes); 0 to 1 starts the adaptive controller at the current multiplier, and adaptive cadence again only if
+the session started with it (`cadence_configured`). With adaptive control on and cadence configured, `triple_frame_gen`
+is only taken. The app writes both keys live with NVIDIA frame generation when the installed layer has 0157 (its
+`OFXR_FrameMultiplierPollV1` export) and the session can switch.
+
+**Not live.** The poll returns at once unless the session is `triple_switchable`: a D3D12 binding (the D3D11 bridge's
+included) with the two-slot synthetic ring, which the start reserves only with `adaptive_frame_gen=1`, at 3X or with
+`deep_pipeline=1` (the Smoothness buffer). A session started at a fixed 2X without the buffer holds its multiplier; so
+does one whose deep pipeline fell back (`deep_pipeline_fallback`). `enabled` (Method on or off), `adaptive_cadence`
+(Only when needed) and `cadence_preference` (Stop generating) are read at the session's start. `free_cadence` is the
+watcher's (0220) but has no control in the app. DCS's own frame limit (`graphics.maxFPS` in options.lua, which follows
+the mode) is read by DCS at start: the app writes a new mode live only while that limit lets DCS render what the mode
+asks (a 3X start's 30 FPS limit holds a switch to 2X or Auto back to the next launch).
+
+**Lost at run time.** A session that gives up its two-slot ring while running (`fall_back_to_shallow_pipeline`: the
+runtime refused the images of the buffer or of 3X) clears `triple_switchable` and holds the fixed-multiplier event
+(`Local\OFXRBridgeFixedFrameMultiplier`, `FixedFrameMultiplierMarker`), as a session started without the ring does. The
+app asks for that event (`LiveSettings.FgMultiplierHeld`): while it exists the mode is not offered live and a change
+waits for the next launch. Since 0226 a session left on the D3D11 interop (`d3d11_bridge=0` or the bridge refused; no
+D3D12 binding, one synthetic) holds the same event from its start, so the app treats it the same way.
+
+**While the stall latch is tripped.** The poll also returns while `generation_stalled` is set, and when the presenter
+does not drain within its bound; the next poll (250 ms) tries again. For Auto to a fixed mode, adaptive control and
+cadence are turned off before the drain (adaptive_switch result=5, 12, 13) and the multiplier changes after it
+(`presenter_transition 700`, result=4): in a log, result=5 can come well before result=4. Nothing is half-switched.
+
+**Kept as started.** A fixed 2X or 3X written live leaves `adaptive_cadence` and `cadence_preference` at their installed
+values: they mean nothing to the layer while adaptive control is off, and adaptive cadence comes back with Auto only
+if the session started with it. A full apply writes them as the profile says; the next launch does that.
+
+Flown from the app on 2026-12-12 (cand-r12d): Auto → 2X → Auto, PASS ([MEASUREMENTS.md](MEASUREMENTS.md#fg-mode-live-switch)).
