@@ -2,7 +2,7 @@
 
 A free Windows app that makes DCS World run faster, on a monitor or in any headset, and runs **DLSS 5, frame generation and Quad Views foveated rendering together in VR**, set up and launched with one button.
 
-- **Every pilot** (monitor, Quest, Varjo, Reverb, Pimax…): **Engine Optimizations** take CPU work off DCS without changing the image: about **+35 % FPS** in a heavy mission when DCS is CPU-bound (DCS 2.9.33). Once applied they stay on every time DCS starts, also from Steam or a desktop shortcut.
+- **Every pilot** (monitor, Quest, Varjo, Reverb, Pimax…): **Engine Optimizations** take CPU work off DCS without changing the image: about **+44 % FPS** in a heavy mission when DCS is CPU-bound (DCS 2.9.33). Once applied they stay on every time DCS starts, also from Steam or a desktop shortcut.
 - **Pimax pilots** (Pimax Play, or SteamVR with Sboys) get the full VR pipeline: **Quad Views** (eye-tracked foveated rendering), **DLSS 5** (NVIDIA neural rendering on the area you look at) and **frame generation** (OFXR, only while DCS falls behind), working together, with an in-headset panel that shows what each one does.
 - **Quest 3 pilots** streaming with Virtual Desktop get Quad Views with a fixed focus area, frame generation and the engine optimizations.
 
@@ -55,7 +55,7 @@ Everything the app changes in DCS is backed up and comes back with one button, *
 
 **For every pilot, on a monitor or with any headset**
 
-- **Engine Optimizations:** a small module DCS loads by itself from Saved Games. It takes CPU work off DCS's render and model threads (multi-threaded G-buffer and shadows, faster culling, leaner memory and state handling) and leaves the image exactly the same. Measured in a heavy, CPU-bound mission on DCS 2.9.33: frame time 26.0 → 19.3 ms (about +35 % FPS). How much you gain depends on how CPU-bound you are. It also fixes a DCS terrain loop that wastes CPU time.
+- **Engine Optimizations:** a small module DCS loads by itself from Saved Games. It takes CPU work off DCS's render and model threads (multi-threaded G-buffer and shadows, faster culling, leaner memory and state handling) and leaves the image exactly the same. Measured in a heavy, CPU-bound mission on DCS 2.9.33: frame time 28.8 → 20.0 ms (about +44 % FPS). How much you gain depends on how CPU-bound you are. It also fixes a DCS terrain loop that wastes CPU time.
 - **GPU savings** on the same page: Faster terrain and shader paths, Faster distant trees, Packed distant trees, Faster object culling and Skip unused effects (on, same image), and Cache distant shadows and Skip hidden water (off by default).
 - **3D headphone audio** (experimental): directional sound in stereo headphones, with optional cockpit reflections and support for personal SOFA measurements.
 - **CPU Boost:** gives DCS priority and its fastest cores while it runs.

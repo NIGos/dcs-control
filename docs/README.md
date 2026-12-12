@@ -141,15 +141,13 @@ Rules for keeping it current:
 
 ## Needs update
 
-When a document falls behind the app, list it here with what to change. Open on 2026-12-11 (`r12/integ` 550dc3b3):
+When a document falls behind the app, list it here with what to change. Open on 2026-12-12 (`r12/integ`, cand-r12d):
 
-- **README, the Engine Optimizations gain** (+35 %, frame time 26.0 → 19.3 ms on 2.9.33): from the stock-vs-all REPORT on
-  trial-r12 (before S7). The final package (cand-r12d) measured 28.8 → 20.0 ms, about +44 % ([r12 stock vs all](MEASUREMENTS.md#r12-stock-vs-all)); the release notes have it, the README waits for the pilot's choice.
 - **RELEASE_NOTES, free cadence**: the claim stays out. OFXR 0219 flew locked at 3X; the fix (0222,
   `fix/ofxr-0219-lock`, merged into r12 2026-12-11) is not flown yet ([Q6](MEASUREMENTS.md#q6)).
-- **Release blockers still to fly** (see the [Retest queue](MEASUREMENTS.md#retest-queue)): RC soak (Q2), F10 smoke on
-  cand-r12b with the labelled rcsmoke perf amendment (Q3), the OFXR 0220/0221 pacing suite (Q4), and a final package
-  rebuilt after the last merge. The release matrix (Q16) is the pilot's call.
+- **Release blocker still open**: the G-buffer recorder exactness on 2.9.33 ([Q14](MEASUREMENTS.md#q14): part 1 FAIL by rule on
+  cand-r12d, 5 of 612M texels in 2 compares; part 1b with the dump flies 2026-12-12). Q2, Q3, Q4 and Q5 passed on cand-r12d.
+  The release matrix (Q16) is the pilot's call.
 
 Checked and still accurate: PUPIL_SHIFT.md's "(experimental)" title (the app still tags Pupil shift EXPERIMENTAL);
 VALIDATION.md, APPROACHES.md, history/PLAN_DCS_VR.md and tools/rig/RIG.md carry their historical-record notes.
