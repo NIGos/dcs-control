@@ -741,6 +741,45 @@ void Perf() {
   Check(on > 0, "contract: cost measured (QV_CONTRACT_PERF)");
 }
 
+// CollectionInfo +0x198 no longer a matrix (a DCS update moved it: NaN in it, or zeros): that camera is not exported
+// (left empty, as one without a frustum), the others are, and it is counted.
+void BadViewProj() {
+  Reset();
+  On(true);
+  const uint32_t count = 6;
+  std::vector<uint8_t> infos(static_cast<size_t>(count) * kCollectionInfoStride, 0);
+  // A quad-view periphery projection (106 x 96 deg, near 0.02 m, reversed depth) times a yawed camera.
+  const float vp[16] = {0.5403f, 0.0f,    -0.6428f, -0.7660f, 0.0f,  0.9004f, 0.0f,  0.0f,
+                        0.4534f, 0.0f,    0.0000f,  0.6428f,  0.0f,  0.0f,    0.02f, 0.0f};
+  for (uint32_t i = 0; i < count; ++i) memcpy(infos.data() + i * kCollectionInfoStride + kCiViewProj, vp, sizeof(vp));
+  const float nan = std::numeric_limits<float>::quiet_NaN();
+  memcpy(infos.data() + 1 * kCollectionInfoStride + kCiViewProj + 5 * 4, &nan, 4);    // the right periphery
+  memset(infos.data() + 2 * kCollectionInfoStride + kCiViewProj, 0, 64);                // the left focus: all zero
+  std::vector<ViewInfo> views;
+  for (int i = 0; i < 4; ++i) {
+    ViewInfo v{};
+    v.index = i;
+    v.fr.valid = true;
+    v.fr.apex = Vec3{-317842.5 + 0.032 * (i & 1), 5021.0, 635120.25};
+    v.fr.forward = Vec3{0, 0, 1};
+    v.role = i < 2 ? 1 : 2;
+    v.partner = i < 2 ? 2 + i : -1;
+    views.push_back(v);
+  }
+  const uint64_t bad0 = fct::g_colBadViewProj.load();
+  fct::OnCollect(count, infos.data(), views);
+  const dfc::Camera* c = fct::g_col.cam;
+  Check(fct::ViewProjPlausible(reinterpret_cast<const uint8_t*>(vp)) && fct::g_col.cams == 4 && fct::g_col.pairs == 2 &&
+            c[0].role == 1 && memcmp(c[0].viewProj, vp, sizeof(vp)) == 0 && c[0].apex[0] == -317842.5 &&
+            c[1].role == 0 && c[1].partner == -1 && c[1].viewProj[0] == 0.0f && c[1].apex[0] == 0.0 &&
+            c[2].role == 0 && c[3].role == 2 && memcmp(c[3].viewProj, vp, sizeof(vp)) == 0 &&
+            fct::g_colBadViewProj.load() == bad0 + 2,
+        "contract: a collection whose view-projection is not a finite matrix (NaN, all zero) gives an empty camera, "
+        "counted; the other cameras are exported unchanged");
+  On(false);
+  Reset();
+}
+
 void Run() {
   if (!g_tscHz) {
     LARGE_INTEGER f, q0, q1;
@@ -759,6 +798,7 @@ void Run() {
   RawModelTime();
   Block();
   StopRace();
+  BadViewProj();
   if (getenv("QV_CONTRACT_PERF")) Perf();
 }
 

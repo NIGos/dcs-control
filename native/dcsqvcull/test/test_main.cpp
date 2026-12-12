@@ -461,6 +461,7 @@ struct NgBuildPin {
 #include "vram_count_test.h"
 #include "pass_flush_test.h"
 #include "resolve_test.h"  // update-robust wave 0: the resolver's mutation suite, F2 / F3 / F5
+#include "resolve_report.h"  // the offline resolve report (QV_RESOLVE_REPORT); the refusal line names every dependency
 #include "robust_s1_test.h"  // update-robust S1: NGModel by content
 #include "robust_s2_test.h"  // update-robust S2: GPU pass timing, pass flush, view profile pacer, low-power pacer
 #include "robust_s45_test.h"  // update-robust wave 1 S4/S5: Scene sort sites, split filter, srv calls by content
@@ -660,6 +661,11 @@ int main() {
   qvcost::g_on = true;  // the tests of the cost lines, timers and counters run with [Log] CostTiming=1 (their default off is ohtest::Run)
 #endif
   if (getenv("QV_UNBUFFERED")) setvbuf(stdout, nullptr, _IONBF, 0);  // R97: the order of lines around a crash
+  // QV_RESOLVE_REPORT=1 (or a file path): the offline resolve report of the installed DCS (resolve_report.h); no test.
+  if (const char* out = getenv("QV_RESOLVE_REPORT")) {
+    resolve::cache::g_disabled = true;
+    return rreport::Main(out);  // before the working folder moves: a relative path is the caller's
+  }
   g_log = stdout;
   g_mute = true;
   UseTempOutputDir();
@@ -678,6 +684,7 @@ int main() {
     rwmtest::Run();
     rs6test::Run();
     rs7test::Run();
+    rreport::Run();
     PrintSummary();
     return g_fail ? 1 : 0;
   }
@@ -2455,6 +2462,7 @@ int main() {
   rwmtest::Run();  // robust/water-merge (F9 water merge, logic wait)
   rs6test::Run();  // update-robust S6 (scene layout, overlay camera sites)
   rs7test::Run();  // update-robust S7 (task timing, join tail, direct upload, FX Apply, forward, terrain, motion)
+  rreport::Run();  // the refusal line names every refusing dependency; the offline resolve report
   // VRAM census: format sizes, pinned-view rules, summary, device create hooks and refcounts.
   vctest::Run();
   // Pass flush: Flush decisions per mask bit, paired A/B statistics, Flush through the execute hook on a device.

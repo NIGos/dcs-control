@@ -559,7 +559,32 @@ uint32_t PatchStruct(uint8_t* s, const double dw[3], const double dp[3]) {
 }
 
 // Self-checks of DCS's struct (bits: failure reasons). kChkCam alone is not a failure.
-enum : uint32_t { kChkAxis = 1, kChkVp = 2, kChkFinite = 4, kChkCam = 8 };
+// kChkOrigin: gOrigin (+0x610, read for the previous-frame relation and the world trace) is three finite floats
+// within DCS's world. The layout is the shader's, so no DLL hash sees it move: a field that is no longer a position
+// leaves the struct as DCS's.
+enum : uint32_t { kChkAxis = 1, kChkVp = 2, kChkFinite = 4, kChkCam = 8, kChkOrigin = 16 };
+constexpr float kOriginMax = 1.0e8f;  // metres; DCS's maps lie within a few 1e6
+// The failing checks by name (the log's reason).
+inline std::string SelfCheckWhy(uint32_t bad) {
+  std::string w;
+  const auto add = [&](uint32_t bit, const char* name) {
+    if (bad & bit) w += std::string(w.empty() ? "" : ", ") + name;
+  };
+  add(kChkFinite, "a matrix is not finite");
+  add(kChkAxis, "gViewInv's axis is not a unit vector");
+  add(kChkVp, "gViewProj is not gView x gProj");
+  add(kChkOrigin, "gOrigin is not a position");
+  return w;
+}
+int g_selfFailLogs = 0;
+// A struct that failed the self-check is left as DCS's; the first three say why (render thread, rare).
+void NoteSelfFail(uint32_t chk, int view) {
+  if (g_selfFailLogs >= 3) return;
+  ++g_selfFailLogs;
+  Log("cockpit ipd: view %d left as DCS draws it: DCS's per-view constants are not laid out as expected (%s; check "
+      "0x%x, buffer 0x%x bytes)",
+      view, SelfCheckWhy(chk & ~kChkCam).c_str(), chk, kCbBytes);
+}
 uint32_t SelfCheck(const uint8_t* s) {
   uint32_t bad = 0;
   const uint32_t offs[] = {kOffView, kOffViewInv, kOffProj, kOffViewProj, kOffViewProjInv, kOffPrevXf, kOffPrevVP};
@@ -582,6 +607,10 @@ uint32_t SelfCheck(const uint8_t* s) {
       scale = std::max(scale, std::fabs(vp.a[r][c]));
     }
   if (!(err <= 1e-4 * scale)) bad |= kChkVp;
+  float og[3];
+  memcpy(og, s + kOffOrigin, sizeof(og));
+  for (float v : og)
+    if (!std::isfinite(v) || std::fabs(v) > kOriginMax) bad |= kChkOrigin;
   float cp[3];
   memcpy(cp, s + kOffCamPos, sizeof(cp));
   const double dx = cp[0] - vi.a[3][0], dy = cp[1] - vi.a[3][1], dz = cp[2] - vi.a[3][2];
@@ -1802,7 +1831,7 @@ void ResetRender() {
   g_useClock = 0;
   for (int t = 0; t < 4; ++t) g_store[t] = PrevStore{}, g_cur[t] = PrevStore{};
   g_relRefuted = false;
-  g_relGood = g_relLogs = g_gateLogs = 0;
+  g_relGood = g_relLogs = g_gateLogs = g_selfFailLogs = 0;
   g_prevTraced = false;
   t_capOnly = false;
   for (bool& b : g_loggedView) b = false;
@@ -2904,9 +2933,10 @@ const void* OnUploadImpl(ID3D11Resource* r, UINT sub, const D3D11_BOX* box, cons
     if (PathCpu()) return src;
     if (f.off || !vf.patched || vf.failed || !NonZero(vf.dw)) return src;  // a failure at the pass end
     ++g_ovlAttempts;
-    if (SelfCheck(s) & ~kChkCam) {
+    if (const uint32_t ovlChk = SelfCheck(s); ovlChk & ~kChkCam) {
       ++g_ovlFails;
       g_st.selfFail++;
+      NoteSelfFail(ovlChk, t);
       return src;
     }
     if (!f.observe && !NoteRestore(r, box ? box->left : 0, box ? box->right : len, box, base, us1, true)) {
@@ -2971,6 +3001,7 @@ const void* OnUploadImpl(ID3D11Resource* r, UINT sub, const D3D11_BOX* box, cons
   if (chk & ~kChkCam) {
     ++g_winFails;
     g_st.selfFail++;
+    NoteSelfFail(chk, t);
     vf.selfFailed = true;
     vf.failed = true;
     return src;
@@ -4676,7 +4707,10 @@ void GbBegin(void* pass, void* ctx) {
     g_loggedView[t] = true;
     Log("cockpit ipd: first cockpit G-buffer execution of HMD view %d (tag %u)", t, key.tag);
   }
-  g_itemBase = *reinterpret_cast<uint8_t**>(*static_cast<uint8_t**>(ctx) + 0x438);  // (forward passes' vectors)
+  // The context's item vectors (the forward passes' too), at the offset GraphicsCore's own code gave the G-buffer pass
+  // hook this runs in (gbpass::g_layout, the manifest's gc.gbufferPass.vectors; 0x438 on the analysed build): the one
+  // ItemVector read `vec` through above, so a build that moves the field moves this read with it.
+  g_itemBase = *reinterpret_cast<uint8_t**>(*static_cast<uint8_t**>(ctx) + gbpass::g_layout.vectors);
   g_itemRg = rg;
   if (g_logLeft.load(std::memory_order_relaxed) > 0 && g_itemDumps < 8) ItemSnap(vec, t);  // (DCS's own vector)
   t_helmetSrc.valid = false;

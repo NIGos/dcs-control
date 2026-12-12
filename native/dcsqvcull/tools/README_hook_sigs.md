@@ -9,6 +9,40 @@ still valid and find where they moved.
 
 The DLLs are only read: nothing in the DCS install is written.
 
+## Legacy tools: not the payload's verdict
+
+`extract_manifest.py`, `hooks_curated.py`, `hooks_manifest.json`, `dcs_patch_check.py` and `test_patch_check.py` are
+the tool chain from before the runtime resolver. They are kept for research only:
+
+- The payload reads none of them. What engages on a DCS build is decided by `src/resolve/` against
+  `src/resolve/manifest_gen.h`.
+- `hooks_manifest.json` was last generated from DCS 2.9.32 and lists constants the sources no longer hold
+  (`extract_manifest.py` stops in the current tree).
+- An "unchanged" from `dcs_patch_check.py` therefore says nothing about whether a lever turns on.
+
+After a DCS update use the resolve report (next section), then `gen_resolve_manifest.py --check`.
+
+## Resolve report (after a DCS update)
+
+The engine module's own resolver and manifest, run on the DCS DLLs read from disk. DCS is not started and nothing is
+injected or written; DCS may be open or closed.
+
+    set DCS_BIN=<DCS install>\bin
+    set QV_RESOLVE_REPORT=1
+    <build>\test\test_main.exe
+
+`<build>` is `artifacts\native\dcsqvcull` after `scripts\build-dcsqvcull.ps1` (or build only the target
+`DcsQvCullTests`). `QV_RESOLVE_REPORT=<file>` also writes the report to that file. Without `DCS_BIN` (or `DCS_ROOT`)
+the install is looked up as the tests do (Steam libraries, then the registry).
+
+The report lists, per DLL, the dependencies verified, moved and refused, and per lever `OK` or `REFUSED` with every
+refusing dependency, its state and its reason, including the ones that only rest on another refused dependency, and
+any exact-byte leaf that differs. Exit code: 0 every lever OK, 1 a lever refused, 2 no DCS install or a DLL not
+readable.
+
+It covers the manifest's levers. A lever's own install-time checks, the audio hook sites (`gen_audio_sigs.py
+--report`), dcs-cpu-opt's patches and the shader-side layouts are outside it (docs/ROBUSTNESS.md).
+
 ## Requirements
 
 - Python 3.10 or newer
@@ -45,11 +79,11 @@ The DLLs are only read: nothing in the DCS install is written.
    (`src/hook_sigs.h`, the old runtime relocation table, and `[General] SigScan`
    were removed in update-robust S6: nothing read them any more.)
 
-2. **After a DCS update:**
+2. **After a DCS update:** run the resolve report (above). The legacy check, for research only:
 
        python tools/dcs_patch_check.py
 
-   This lists every location that changed. For each one whose signature is
+   This lists every location of the old manifest that changed. For each one whose signature is
    found again, it gives the new address in `dcs_patch_suggestion.json`. Apply
    the suggestions in `src/`, then repeat step 1 against the new DCS.
 

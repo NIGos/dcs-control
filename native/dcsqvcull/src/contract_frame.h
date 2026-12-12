@@ -757,6 +757,19 @@ void OnXrEnd(const void* info) {
   g_win.selfTicks += __rdtsc() - a;  // after Finish: counted into the window that frame went to or the next
 }
 
+// 16 floats that can be a view-projection matrix: every one finite, not all zero (pure).
+inline bool ViewProjPlausible(const uint8_t* p) {
+  float m[16];
+  memcpy(m, p, sizeof(m));
+  bool any = false;
+  for (float v : m) {
+    if (!std::isfinite(v)) return false;
+    any = any || v != 0.0f;
+  }
+  return any;
+}
+std::atomic<uint64_t> g_colBadViewProj{0};  // cameras left empty by it
+
 // fcttap::g_collect: views.inc Prepare's classified views (the HMD pairs in collect order, w1cam's rule).
 void OnCollect(uint32_t count, const uint8_t* infos, const std::vector<ViewInfo>& views) {
   if (!g_on.load(std::memory_order_relaxed)) return;
@@ -777,6 +790,16 @@ void OnCollect(uint32_t count, const uint8_t* infos, const std::vector<ViewInfo>
     c = dfc::Camera{};
     c.partner = -1;
     if (k >= n || !hmd[k]->fr.valid || hmd[k]->index < 0 || static_cast<uint32_t>(hmd[k]->index) >= count) continue;
+    // CollectionInfo's view-projection (+0x198) has no reader in Scene.dll that names it (scene_layout_check.h learns
+    // only the block around it): 16 floats that are not a matrix (not finite, or all zero) are never exported; that
+    // camera stays empty, as one without a decoded frustum, and the first time says why.
+    if (!ViewProjPlausible(infos + static_cast<size_t>(hmd[k]->index) * kCollectionInfoStride + kCiViewProj)) {
+      if (!g_colBadViewProj.fetch_add(1, std::memory_order_relaxed))
+        Log("frame contract: camera %d not exported: DCS's view-projection matrix is not where it was (collection "
+            "+0x%x holds no finite matrix)",
+            k, static_cast<unsigned>(kCiViewProj));
+      continue;
+    }
     const Frustum& fr = hmd[k]->fr;
     c.apex[0] = fr.apex.x, c.apex[1] = fr.apex.y, c.apex[2] = fr.apex.z;
     c.forward[0] = static_cast<float>(fr.forward.x), c.forward[1] = static_cast<float>(fr.forward.y);

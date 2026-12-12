@@ -7,8 +7,9 @@
 //   Ambiguous{n}        more than one candidate: refused, never "the first one";
 //   Changed             found, but its bytes, extent, call target or extracted values disagree;
 //   Forbidden           a kWrite dependency inside (or a module that cannot locate) a forbidden zone (forbid.h).
-// A lever is Ready only when every non-soft dependency is Verified; otherwise it is refused with one log line,
-//   resolve: <Lever> off: <dep> <state>: <why> (<module> 0x<stamp>)
+// A lever is Ready only when every non-soft dependency is Verified; otherwise it is refused with one log line that
+// names every refusing dependency (Engine::Lever),
+//   resolve: <Lever> off: <dep> <state>: <why> (<module> 0x<stamp>); <dep> ...; +N resting on them
 // and each module gets a summary line. The PE stamp plays no part in any decision: it is part of the cache key
 // (with SizeOfImage and the code digest) and a log label. A cache hit only says where to look; every check runs
 // again there, and a failed one drops the entry and re-scans (cache.h).
@@ -206,30 +207,61 @@ class Engine {
 
   struct Decision {
     bool ready = false;
-    int dep = -1;  // the first refusing dependency
+    int dep = -1;                    // the first refusing dependency
+    std::vector<uint16_t> refusing;  // every refusing dependency, in the lever's order
     std::string line;
   };
-  // Every non-soft dependency Verified (their modules must have been resolved).
-  Decision Lever(uint16_t lever) {
+  // Every non-soft dependency Verified (their modules must have been resolved). A refusal names every dependency
+  // that refuses, in one line, so one log after a DCS update shows all that changed for the lever:
+  //   resolve: <Lever> off: <dep> <state>: <why> (<module> 0x<stamp>); <dep> <state>: <why> (<module> 0x<stamp>);
+  //   ...; +N resting on them
+  // The first entry is the first refusing dependency, then the other causes. A dependency refused only because one
+  // it rests on is refused ("needs <dep>", "no use") is counted at the end, not listed (the resolve report lists them all).
+  Decision Lever(uint16_t lever) const {
     Decision d;
     const resolve::Lever& l = m_.levers[lever];
+    int resting = 0, more = 0;
     for (uint16_t k = 0; k < l.count; ++k) {
       const uint16_t id = l.deps[k];
-      const resolve::Dep& dep = m_.deps[id];
-      const Outcome& o = out_[id];
-      if (o.state == State::Verified || (dep.flags & kSoft)) continue;
-      const ModuleRun& run = runs_[dep.module];
-      char b[512];
-      snprintf(b, sizeof(b), "resolve: %s off: %s %s%s%s (%ls 0x%08x)", l.name, dep.id,
-               run.base ? StateName(o.state) : "not loaded", o.why.empty() ? "" : ": ", o.why.c_str(),
-               m_.modules[dep.module].name, run.key.stamp);
-      d.dep = id;
-      d.line = b;
+      if (out_[id].state == State::Verified || (m_.deps[id].flags & kSoft)) continue;
+      const bool first = d.refusing.empty();
+      d.refusing.push_back(id);
+      if (first) {
+        d.dep = id;
+        d.line = std::string("resolve: ") + l.name + " off: ";
+      } else if (RestsOnRefused(out_[id])) {
+        ++resting;
+        continue;
+      } else if (d.line.size() > kLineRoom) {  // the payload's log line holds 2047 characters, prefixes included
+        ++more;
+        continue;
+      } else {
+        d.line += "; ";
+      }
+      d.line += Describe(id);
+    }
+    if (d.refusing.empty()) {
+      d.ready = true;
       return d;
     }
-    d.ready = true;
+    if (more) d.line += "; +" + std::to_string(more) + " more";
+    if (resting) d.line += "; +" + std::to_string(resting) + " resting on them";
     return d;
   }
+  static constexpr size_t kLineRoom = 1500;
+  // "<dep> <state>: <why> (<module> 0x<stamp>)" of a dependency that is not Verified.
+  std::string Describe(uint16_t id) const {
+    const resolve::Dep& dep = m_.deps[id];
+    const Outcome& o = out_[id];
+    const ModuleRun& run = runs_[dep.module];
+    char tail[160];
+    snprintf(tail, sizeof(tail), " (%ls 0x%08x)", m_.modules[dep.module].name, run.key.stamp);
+    return std::string(dep.id) + " " + (run.base ? StateName(o.state) : "not loaded") + (o.why.empty() ? "" : ": ") +
+           o.why + tail;
+  }
+  // Refused only because a dependency it rests on did not verify: by ParentOk ("needs <dep>"), or a Global / Field
+  // none of whose uses lies in a Verified dependency ("no use").
+  static bool RestsOnRefused(const Outcome& o) { return o.why.compare(0, 6, "needs ") == 0 || o.why == "no use"; }
 
   // The extent of a Verified dependency (or [off, off + len) of it) as a write grant; empty otherwise.
   Grant GrantFor(uint16_t id, uint32_t off = 0, uint32_t len = 0) const {
