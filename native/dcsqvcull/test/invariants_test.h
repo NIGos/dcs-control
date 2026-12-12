@@ -673,6 +673,7 @@ const KeyRow kKeys[] = {
     {L"Model", L"ShadowTextureSkip", kNum, L"1", IV(g_cfg.shadowTexSkip)},
     {L"Model", L"ShadowRecorder", kNum, L"0", IV(g_cfg.shadowRecorder)},
     {L"Model", L"ShadowRecorderHelpers", kNum, L"3", IV(g_cfg.shadowRecorderHelpers)},
+    {L"Model", L"SrvTailTrim", kNum, L"0", IV(g_cfg.srvTailTrim)},
     {L"Model", L"GBufferRecorder", kNum, L"0", IV(g_cfg.gbufferRecorder)},
     {L"Model", L"RecordersEmulatedLists", kNum, L"0", IV(g_cfg.recordersEmulatedLists)},
     {L"Model", L"ShaderCachePrewarm", kNum, L"1", IV(qvcachedir::ReadPrewarm(ini))},
