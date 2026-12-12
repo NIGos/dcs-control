@@ -44,8 +44,11 @@ public sealed record HeadsetFrames(double AverageFps, double CompositorFps, doub
 /// <param name="CpuGeneratingMs">Only when needed, while frames were generated: the median of OFXR's once-a-second p90
 /// of DCS's CPU time per frame (adaptive_throughput 1's a, written right after a latency_status above 11), in
 /// milliseconds; null when it never reported one.</param>
+/// <param name="LiveChanges">Times the pilot changed the frame generation mode in flight (Live mode): adaptive_switch
+/// result=4 (a fixed mode chosen while adaptive control ran), and presenter_transition 700 with c=2 that no adaptive_switch
+/// follows (a fixed 2X to 3X or back). Not in <see cref="Switches"/>, which counts what adaptive control decided.</param>
 public sealed record FramegenShare(int Seconds2x, int Seconds3x, int Switches, bool Adaptive, int Seconds1x = 0, bool Cadence = false, double? GpuAt1xMs = null,
-    PassThroughPreference Preference = PassThroughPreference.Steady, double? CpuGeneratingMs = null)
+    PassThroughPreference Preference = PassThroughPreference.Steady, double? CpuGeneratingMs = null, int LiveChanges = 0)
 {
     /// <summary>OFXR's 1X entry limit for DCS's CPU time per frame (CadenceConfig::one_enter_cpu_fraction, fork patch
     /// 0075): 0.95 of the refresh period with Balanced and Prefer refresh rate; Steady keeps one limit for both (0.80).</summary>
@@ -441,13 +444,18 @@ public static partial class LastFlight
         // adaptive_throughput 1 follows its second's latency_status: whether that second generated frames under adaptive control.
         var cpuGenerating = new List<double>(); var generatingSecond = false;
         double shown1 = 0, shown2 = 0, shown3 = 0; var shownSeconds = 0; int fixed2 = 0, fixed3 = 0;
+        // A live change of a fixed multiplier writes presenter_transition 700 c=2 alone; an adaptive decision follows its 700 with
+        // an adaptive_switch. A 700 c=2 waits for the next OFXR line to know which it was.
+        int live = 0; var transitionPending = false;
         foreach (var line in lines)
         {
             var m = OfxrLineRegex().Match(line);
             if (!m.Success) continue;
+            if (transitionPending) { transitionPending = false; if (m.Groups[1].Value != "adaptive_switch") live++; }
             if (!long.TryParse(m.Groups[2].Value, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var result)
                 || !ulong.TryParse(m.Groups[3].Value, NumberStyles.None, CultureInfo.InvariantCulture, out var a)
                 || !ulong.TryParse(m.Groups[4].Value, NumberStyles.None, CultureInfo.InvariantCulture, out var b)) continue;
+            if (m.Groups[1].Value == "presenter_transition") { transitionPending = result == 700 && m.Groups[5].Value == "2"; continue; }
             if (m.Groups[1].Value == "latency_status")
             {
                 adaptive |= result >= 10;
@@ -487,6 +495,7 @@ public static partial class LastFlight
             // the multiplier the pilot chose in flight (the live mode switch writes it as a=old b=new).
             else if (result >= 14) cadence = true;
             else if (result == 12) cadence = true;
+            else if (result == 4) { if (a != b) live++; }
             else if (result is >= 8 and <= 11) { switches++; cadence = true; }
             else if (result == 13 && a == 0 && b != 0)
             {
@@ -497,15 +506,16 @@ public static partial class LastFlight
             // 13 with a and b both 2 or 3 is cadence moving the session between 3X and 2X; with 0 it only turns cadence on or off.
             else if (result != 5 && result != 4 && a != b && a is 2 or 3 && b is 2 or 3) switches++;
         }
+        if (transitionPending) live++;
         if (shownSeconds > 0) { one = (int)Math.Round(shown1); two = (int)Math.Round(shown2); three = (int)Math.Round(shown3); }
         // The seconds at a fixed multiplier stay as latency_status says (a flight at 2X switched to Only when needed later).
         two += fixed2; three += fixed3;
         if (one + two + three == 0 && frames.Count == 0) return null;
         frames.Sort(); gpuAtOne.Sort(); cpuGenerating.Sort();
         return new(one + two + three == 0 ? null : new(two, three, switches, adaptive, one, cadence || one > 0, gpuAtOne.Count == 0 ? null : Percentile(gpuAtOne, .5), preference,
-            cpuGenerating.Count == 0 ? null : Percentile(cpuGenerating, .5)),frames.Count == 0 ? null : new(Percentile(frames, .5), Percentile(frames, .9), frames.Count));
+            cpuGenerating.Count == 0 ? null : Percentile(cpuGenerating, .5), live),frames.Count == 0 ? null : new(Percentile(frames, .5), Percentile(frames, .9), frames.Count));
     }
-    [GeneratedRegex(@"\bop=(latency_status|adaptive_switch|adaptive_throughput) result=(-?\d+) dur_us=\d+ a=(\d+) b=(\d+)(?: c=(\d+))?")] private static partial Regex OfxrLineRegex();
+    [GeneratedRegex(@"\bop=(latency_status|adaptive_switch|adaptive_throughput|presenter_transition) result=(-?\d+) dur_us=\d+ a=(\d+) b=(\d+)(?: c=(\d+))?")] private static partial Regex OfxrLineRegex();
     private static double Percentile(List<double> sorted, double q) => Math.Round(sorted[Math.Clamp((int)Math.Ceiling(q * sorted.Count) - 1, 0, sorted.Count - 1)], 1);
 
     // ---- Cheeky (DLSS 5) -------------------------------------------------------------------------------------------

@@ -2481,7 +2481,7 @@ function renderFlight() {
         // GPU time within its limit: DCS's CPU frame time beside its own limit (FlightSummary.FramegenCpuNote), when OFXR logged it.
         : f.framegenCpuNote ? ` · GPU time ${fmt(g.gpuAt1xMs,1)} ms per frame is under the ${fmt(limitMs,1)} ms of ${passWord}; ${f.framegenCpuNote}`
         : ` · GPU time ${fmt(g.gpuAt1xMs,1)} ms per frame is under the ${fmt(limitMs,1)} ms of ${passWord}; CPU time or late frames kept generation on`) : '';
-    rows.push(['Frame generation',parts.length > 1 ? parts.map(([k,v]) => `${k} ${share(v/total)}`).join(' · ') : parts.length ? `${parts[0][0]} all flight` : '—',mode+(g.switches ? ` · multiplier changed ${g.switches} ${g.switches === 1 ? 'time' : 'times'}` : '')+why]);
+    rows.push(['Frame generation',parts.length > 1 ? parts.map(([k,v]) => `${k} ${share(v/total)}`).join(' · ') : parts.length ? `${parts[0][0]} all flight` : '—',mode+(g.switches ? ` · multiplier changed ${g.switches} ${g.switches === 1 ? 'time' : 'times'}` : '')+(g.liveChanges ? ` · you changed the mode ${g.liveChanges} ${g.liveChanges === 1 ? 'time' : 'times'} in flight` : '')+why]);
   }
   if (f.frameTime) rows.push(['DCS frame time',`${fmt(f.frameTime.p50Ms,1)} ms`,`typical · ${fmt(f.frameTime.p90Ms,1)} ms in the slowest 10% · the slower of CPU and GPU`]);
   if (f.dlss5) rows.push(['DLSS 5',f.dlss5.state === 'ran' ? 'Ran' : f.dlss5.state === 'failed' ? 'Failed' : 'Not started',f.dlss5.state === 'failed' ? f.dlss5.error : [f.dlss5.version ? 'runtime '+f.dlss5.version : f.dlss5.state === 'ran' ? null : 'no 3D scene reached', f.dlss5.toggles ? `toggled ${f.dlss5.toggles}×, ${f.dlss5.onAtExit ? 'on' : 'off'} at exit` : null].filter(Boolean).join(' · '),f.dlss5.state === 'failed']);

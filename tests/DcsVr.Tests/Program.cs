@@ -2383,12 +2383,24 @@ Test("Last flight: dcs.log session, Pimax frames, OFXR modes and frame time, DLS
         "seq=1010378 ms=1489044.921 tid=31660 phase=I op=adaptive_switch result=13 dur_us=0 a=0 b=2 c=1",
         "seq=1010702 ms=1490013.650 tid=31660 phase=I op=latency_status result=13 dur_us=0 a=26104 b=30 c=13888",
         "seq=1023551 ms=1502870.233 tid=31660 phase=I op=adaptive_switch result=1 dur_us=0 a=3 b=2 c=4294974017"])!;
-    Require(liveSwitch.Share is { Switches: 2, Seconds1x: 1, Seconds2x: 1, Seconds3x: 2, Adaptive: true, Cadence: true },
+    Require(liveSwitch.Share is { Switches: 2, LiveChanges: 1, Seconds1x: 1, Seconds2x: 1, Seconds3x: 2, Adaptive: true, Cadence: true },
         "the pilot's live switch (4) and the cadence stop (12) are not adaptive switches: " + liveSwitch.Share);
     // Without the pilot's records the same flight has the same count: only 8 and 1 were decisions.
     Require(LastFlight.ParseOfxr(["seq=1 ms=0 tid=1 phase=I op=latency_status result=3 dur_us=0 a=27409 b=30 c=13888",
         "seq=2 ms=250 tid=1 phase=I op=adaptive_switch result=4 dur_us=0 a=3 b=2 c=0", "seq=3 ms=1000 tid=1 phase=I op=latency_status result=2 dur_us=0 a=14012 b=30 c=13888"])!.Share
-        is { Switches: 0, Seconds2x: 1, Seconds3x: 1, Adaptive: false, Cadence: false }, "a fixed 3X switched to a fixed 2X by the pilot: no adaptive switch");
+        is { Switches: 0, LiveChanges: 1, Seconds2x: 1, Seconds3x: 1, Adaptive: false, Cadence: false }, "a fixed 3X switched to a fixed 2X by the pilot: no adaptive switch");
+    // A fixed 2X switched to 3X writes the live transition alone (700 c=2, no adaptive_switch): one change in flight; the
+    // session's own 700 at its start (c=0) is none, and an adaptive decision's 700 is followed by its adaptive_switch.
+    Require(LastFlight.ParseOfxr(["seq=1 ms=0 tid=1 phase=I op=presenter_transition result=700 dur_us=0 a=2 b=0 c=0",
+        "seq=2 ms=1000 tid=1 phase=I op=latency_status result=2 dur_us=0 a=14012 b=30 c=13888",
+        "seq=3 ms=1500 tid=1 phase=I op=presenter_transition result=700 dur_us=0 a=3 b=1 c=2",
+        "seq=4 ms=2000 tid=1 phase=I op=latency_status result=3 dur_us=0 a=27409 b=30 c=13888",
+        "seq=5 ms=2500 tid=1 phase=I op=presenter_transition result=700 dur_us=0 a=2 b=0 c=2"])!.Share
+        is { Switches: 0, LiveChanges: 2, Seconds2x: 1, Seconds3x: 1 }, "fixed to fixed in flight: counted from the live transitions");
+    Require(LastFlight.ParseOfxr(["seq=1 ms=0 tid=1 phase=I op=latency_status result=12 dur_us=0 a=14012 b=30 c=13888",
+        "seq=2 ms=500 tid=1 phase=I op=presenter_transition result=700 dur_us=0 a=3 b=1 c=2",
+        "seq=3 ms=500 tid=1 phase=I op=adaptive_switch result=1 dur_us=0 a=2 b=3 c=17000"])!.Share
+        is { Switches: 1, LiveChanges: 0 }, "an adaptive decision's transition is not a change in flight");
     Require(LastFlight.ParseOfxr(["seq=1 ms=0 tid=1 phase=I op=adaptive_switch result=13 dur_us=0 a=0 b=2 c=0", "seq=2 ms=1000 tid=1 phase=I op=latency_status result=12 dur_us=0 a=20000 b=0 c=0"])!.Share is { Seconds1x: 0, Cadence: true }, "Cadence on without 1X time");
     // Issue #17: why Only when needed kept generating. adaptive_throughput 6 carries the GPU time per frame at 1X (b's
     // high 32 bits, us) for each second; the seconds at 2 or 3 give the median, a second at 1X and other results do not count.

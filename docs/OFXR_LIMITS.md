@@ -124,6 +124,17 @@ finding 6: the application's completion samples keep filling while 0078's lead i
 **Finding 5: `release_rephase_anchor` stays set across a surplus hold.** After a re-phase the estimate of the time
 told to the application can be one period off until the count starts over at a presenter start. By the review's own
 account this restarts nothing by itself; it was not reproduced, and no rig observes that estimate.
+**Audit 2026-12-12 F9: the adaptive 2X/3X sample ring is shorter than its longest window.** `kWorkSamples` is 512
+(`latency_control.hpp`), about 17 s of application frames at 3X/90 Hz, while the back-off after flaps doubles the
+down-shift window to 24 and 48 s. `stats()` sees only the newest 512 samples; the time gate still holds the level for
+the whole window, so 17 clean seconds at its end are enough to go down. Kept: it only matters without adaptive cadence
+(Auto with Only when needed off), and a ring sized to 48 s at 1X (over 4000 samples) would be sorted for its p90 every
+decision.
+**Audit 2026-12-12 F5: the learned 3X exit can meet the entry threshold.** With `cadence_3x_exit` (balanced and rate
+only), load that grows during the settle after a move to 3 is learned as excess up to the 4 ms cap, and the exit
+limit can reach `up_fraction`. A fixed gap under `up_fraction` was tried and refused: it keeps the 16:50 replay of
+2026-11-23 at 3 for good (`cadence_3x_exit_tests` (b)), where the return to 2 is right. Left open until a replay
+shows the 2 <-> 3 cycle.
 
 ## 5. Two layers cost more than composed when the focus area is very large
 
@@ -237,8 +248,8 @@ asks (a 3X start's 30 FPS limit holds a switch to 2X or Auto back to the next la
 runtime refused the images of the buffer or of 3X) clears `triple_switchable` and holds the fixed-multiplier event
 (`Local\OFXRBridgeFixedFrameMultiplier`, `FixedFrameMultiplierMarker`), as a session started without the ring does. The
 app asks for that event (`LiveSettings.FgMultiplierHeld`): while it exists the mode is not offered live and a change
-waits for the next launch. Not covered: a session left on the D3D11 interop (`d3d11_bridge=0` or the bridge refused; no
-D3D12 binding, so no event), which the app still writes to and which never switches.
+waits for the next launch. Since 0226 a session left on the D3D11 interop (`d3d11_bridge=0` or the bridge refused; no
+D3D12 binding, one synthetic) holds the same event from its start, so the app treats it the same way.
 
 **While the stall latch is tripped.** The poll also returns while `generation_stalled` is set, and when the presenter
 does not drain within its bound; the next poll (250 ms) tries again. For Auto to a fixed mode, adaptive control and

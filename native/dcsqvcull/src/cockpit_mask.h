@@ -922,6 +922,19 @@ void CloseBuried(bool all) {
   }
 }
 
+// Audit 2026-12-12 F10: calls inside H_EndFrame, which commits into the blocks below (declared here for UnmapBlock).
+std::atomic<int> g_xeBusy{0};
+// Unmaps a block view once no H_EndFrame call is inside (UninstallXr waits only 200 ms and reports nothing). A call
+// still inside after 2 s: the view stays mapped for the session (logged), as the frame contract's CloseBlock does,
+// instead of a write into an unmapped view that latched the export off.
+void UnmapBlock(void* v, const char* what) {
+  for (int i = 0; i < 2000 && g_xeBusy.load(std::memory_order_acquire) != 0; ++i) Sleep(1);
+  if (g_xeBusy.load(std::memory_order_acquire) != 0) {
+    Log("cockpit mask: an xrEndFrame commit did not finish in 2 s; the %s block stays mapped for the session", what);
+    return;
+  }
+  UnmapViewOfFile(v);
+}
 // The block (mapped at install; the render thread is its only writer while installed).
 HANDLE g_map = nullptr;
 std::atomic<cm::Header*> g_view{nullptr};
@@ -1001,7 +1014,7 @@ void CloseBlock(bool keep = false) {
     }
     PublishHeader(true);
     g_view = nullptr;
-    UnmapViewOfFile(v);
+    UnmapBlock(v, "mask");
   }
   if (g_map) CloseHandle(g_map);
   g_map = nullptr;
@@ -1134,7 +1147,7 @@ void CloseMotionBlock(bool keep = false) {  // keep: R85 (CloseBlock)
     for (cmv::SlotTime& t : g_mhdr.slotTime) t = cmv::SlotTime{};  // R74a
     PublishMotionHeader(true);
     g_mview = nullptr;
-    UnmapViewOfFile(v);
+    UnmapBlock(v, "motion");
   }
   if (g_mmap) CloseHandle(g_mmap);
   g_mmap = nullptr;
@@ -1154,7 +1167,7 @@ void CloseDepthBlock(bool keep = false) {  // keep: R85 (CloseBlock)
     for (cdp::SlotTime& t : g_dhdr.slotTime) t = cdp::SlotTime{};  // R74a
     PublishDepthHeader(true);
     g_dview = nullptr;
-    UnmapViewOfFile(v);
+    UnmapBlock(v, "depth");
   }
   if (g_dmap) CloseHandle(g_dmap);
   g_dmap = nullptr;
@@ -4252,7 +4265,6 @@ bool g_xeViaWrap = false;
 // hook forwards to it instead of g_xeOrig, and it calls g_xeOrig. The slot keeps one owner (this hook); the loader
 // registry's one-true-original rule is untouched. Cleared by its owner (frame_timeline.h) and by UninstallXr.
 std::atomic<XrEndFn> g_xeNext{nullptr};
-std::atomic<int> g_xeBusy{0};
 std::atomic<bool> g_xeOn{false};
 
 // XrFrameEndInfo: type (12) at 0, next at 8, displayTime at 16.
