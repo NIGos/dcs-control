@@ -126,14 +126,18 @@ function saveDraftSoon() {
 }
 // draftSaving: the last save on its way (the backend answers them in order), so a flush waits for it. draftDetach: Undo
 // changes went back to the installed settings, which are no preset's edit: the next save leaves the active preset first.
-// draftTest: the web smoke's hooks (failNext: the next save is refused; sent: the order of saves and window requests).
-let draftSaving = null, draftDetach = false;
-const draftTest = {failNext:false, sent:null};
+// It holds the name of the preset to leave and stays after a failed save, so the next save tries again; once that preset
+// is no longer the active one it is dropped, so a preset made active later keeps following its edits.
+// draftTest: the web smoke's hooks (failNext: the next save is refused; sent: the order of saves and window requests, a
+// save that leaves the active preset marked; detach: the preset a pending Undo still has to leave).
+let draftSaving = null, draftDetach = null;
+const draftTest = {failNext:false, sent:null, get detach() { return draftDetach; }};
 function sendDraft(d, json) {
-  savedDraftJson = json; presetSavedMark('Saving…'); draftTest.sent?.push('saveDraft');
-  const detach = draftDetach;
+  savedDraftJson = json; presetSavedMark('Saving…');
+  if (draftDetach && state?.presets?.active !== draftDetach) draftDetach = null;
+  const detach = draftDetach; draftTest.sent?.push(detach ? 'saveDraft detach' : 'saveDraft');
   const sent = (draftTest.failNext ? (draftTest.failNext = false, Promise.reject(new Error('The save was refused (test).'))) : request('saveDraft', detach ? {...d, detach:true} : d)).then(() => {
-    if (detach) { draftDetach = false; if (state?.presets) { state.presets.active = null; renderPresets(); } }
+    if (detach) { if (draftDetach === detach) draftDetach = null; if (state?.presets?.active === detach) { state.presets.active = null; renderPresets(); } }
     presetSavedMark('Saved');
   // '' (not null, which sync() takes for "the first reply, already on disk"): the next sync or flush saves it again.
   }, error => { if (savedDraftJson === json) savedDraftJson = ''; presetSavedMark('Not saved'); throw error; });
@@ -460,7 +464,7 @@ function resetToApplied() {
   fields.forEach(f => { if (f.path === 'dcs') setFieldValue(f, dcs); else if (f.path === 'options') setFieldValue(f, options); });
   // The installed settings are no preset's edit: the active preset is left as it was and is no longer active (saved now,
   // with detach, so the preset menu follows at once).
-  const preset = state.presets?.active; if (preset) draftDetach = true;
+  const preset = state.presets?.active; draftDetach = preset || null;
   showProfile(); change(); boostChanged(); flushDraft().catch(() => {});
   $('status').textContent = 'Back to the installed settings.'+(preset ? ` Preset ${preset} is unchanged.` : '');
 }
@@ -2427,6 +2431,8 @@ const renderEndDcs = () => { renderDashboard(); updateWorkflow(); };
 document.addEventListener('click', async e => {
   if (!e.target.closest('[data-end-dcs]')) { if (endDcsArmed) { endDcsArmed = false; renderEndDcs(); } return; }
   if (!endDcsArmed) { endDcsArmed = true; renderEndDcs(); return; }
+  // While another command runs nothing can be sent: the question stays, and the next click ends DCS.
+  if (busy) return;
   endDcsArmed = false; const instances = state.dcsStuckIds || []; state.dcsStuck = null; state.dcsStuckIds = null;
   try { await run('endDcs',{instances}); } catch { }
 });
