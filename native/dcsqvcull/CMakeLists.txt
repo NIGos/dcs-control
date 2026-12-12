@@ -151,7 +151,7 @@ set_tests_properties(DcsQvCullAudioE2ETests PROPERTIES PASS_REGULAR_EXPRESSION "
 # holds about a dozen ungated time checks (ownship matcher < 5 ms, OVL idle end < 50 us, R90 log p99 < 50 us, frame A/B
 # ON < OFF per pair, prefetch spin 0.5-2 ms, log writer kick < 100 ms, shadow plan wait < 10 ms, R97 cost < full/4);
 # DcsQvCullAudioE2ETests: the module's wall-clock p99 <= 2.5 ms, the room's <= 0.5 ms, no budget back-off.
-set_tests_properties(DcsQvCullTests DcsQvCullTestsSubmit DcsQvCullAudioE2ETests D3d11SubmitTests PROPERTIES LABELS alone)
+set_tests_properties(DcsQvCullTests DcsQvCullTestsSubmit DcsQvCullAudioE2ETests PROPERTIES LABELS alone)
 # The payload's own copy of kernels_avx2.cpp (DcsQvBinauralCore, compiled here, not native/binaural's object): it must
 # define no function outside binaural::kernels, or the linker may keep an AVX2 COMDAT for SSE2 code (the same check as
 # native/binaural's ctest binaural_avx2_object).
@@ -182,7 +182,8 @@ add_executable(D3d11SubmitTests test/d3d11_submit_test.cpp)
 target_compile_options(D3d11SubmitTests PRIVATE ${DCSQV_OPTS})
 target_compile_definitions(D3d11SubmitTests PRIVATE ${DCSQV_DEFS})
 add_test(NAME D3d11SubmitTests COMMAND D3d11SubmitTests WORKING_DIRECTORY ${DCSQV_TEST_DIR})
-set_tests_properties(D3d11SubmitTests PROPERTIES PASS_REGULAR_EXPRESSION "PASS d3d11 submit" TIMEOUT 600)
+set_tests_properties(D3d11SubmitTests PROPERTIES PASS_REGULAR_EXPRESSION "PASS d3d11 submit" TIMEOUT 600 LABELS alone)
+# alone: its hardware check read a wrong texture value once while another build drove the GPU (2026-12-12); under the quiet lock.
 
 # b.1 context lock (src/ctx_lock_wait.h [D3D] CtxLockWait, src/biased_lock.h): the in-frame probe finds d3d11's lock,
 # elects the render thread, counts and times its acquisitions and gives waits to the holder; the biased lock's exclusion
