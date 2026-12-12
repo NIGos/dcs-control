@@ -1,6 +1,4 @@
-# Unreleased
-
-Draft for the next version; its heading becomes the version when it is released.
+# 0.7.6 preview
 
 ## Compatibility
 

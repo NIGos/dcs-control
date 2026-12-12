@@ -57,7 +57,7 @@ One file per concern; each fact lives in one place and the others link to it.
 | Work only on branches outside the integration branch, branches to delete, features planned and never built | [PARKED.md](PARKED.md) |
 | How each lever finds DCS's code (by content, not by address) and what is still tied to a build | [ROBUSTNESS.md](ROBUSTNESS.md) |
 | Frame generation layer limits and its ini keys | [OFXR_LIMITS.md](OFXR_LIMITS.md) |
-| What the next version tells users | [RELEASE_NOTES.md](RELEASE_NOTES.md) "# Unreleased" |
+| What the next version tells users | [RELEASE_NOTES.md](RELEASE_NOTES.md) top section ("# Unreleased" between releases) |
 
 Rules for keeping it current:
 
