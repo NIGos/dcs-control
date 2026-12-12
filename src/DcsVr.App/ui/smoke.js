@@ -1,6 +1,7 @@
 window.runWebSmoke = async function() {
   const checks = [], ui = window.dcsUi, $ = id => document.getElementById(id);
-  function check(name,value) { if (!value) throw new Error(name); checks.push(name); }
+  // webSmokeProgress: what the host names when the whole run takes too long.
+  function check(name,value) { if (!value) throw new Error(name); checks.push(name); window.webSmokeProgress = {passed:checks.length,last:name}; }
   // Every editable profile control, by path (in page order). Adding or removing a control means adding or removing it
   // here; a failure names the paths that differ. frameGenPipelinedDeepHold is deliberately absent: it follows the
   // Smoothness buffer and stays in the profile file only, as does frameGenLeaderLeadFixed (off until a flight shows a gain), and frameGenHelmetSymbologyOff (#64's A/B).
@@ -44,6 +45,11 @@ window.runWebSmoke = async function() {
   // Waits (at most tries x 20 ms) until test() holds, and returns whether it does: the way to wait for a reply or a render, instead of a fixed sleep.
   const until = async (test, tries = 150) => { for (let i = 0; i < tries && !test(); i++) await sleep(20); return test(); };
   const waitIdle = async () => { for(let i=0;i<500 && document.body.classList.contains('busy');i++) await new Promise(r => setTimeout(r,20)); };
+  // The command a click or a submit starts, waited for by its own end (the page starts it inside the event, so it is
+  // counted before fn returns), not by a fixed sleep; one more turn lets the handler's own lines after it run.
+  // command: fn must start one (the smoke stops, saying so, when it does not). settle: it may start one or none.
+  const settle = async fn => { fn?.(); await ui.commandDone; await sleep(0); };
+  const command = async fn => { await ui.commandDone; const before = ui.commandsStarted; fn(); if (ui.commandsStarted === before) throw new Error('No command started: '+String(fn).replace(/\s+/g,' ').slice(0,160)); await ui.commandDone; await sleep(0); };
   // The right-panel checklist, used exactly as a user would: route switch, then one checkbox per feature.
   function select(route,features) {
     if (ui.profile.runtime !== route) document.querySelector(`#routeSwitch [data-route="${route}"]`).click();
@@ -114,7 +120,7 @@ window.runWebSmoke = async function() {
         await replaced('previous'); const back = ui.updates.rollback;
         check('Go back names the version this installation replaced',back.available && !button.disabled && back.version !== ui.state.version && Boolean(back.short) && button.textContent === `Go back to ${back.short}` && text.textContent.includes('put back'));
         button.click();
-        check('Go back asks once, in place, and says in a sentence what happens to DCS and to the settings',button.textContent === `Go back to ${back.short}? Click again` && text.textContent.includes('DCS goes back to stock') && text.textContent.includes('Changes made since stay with this version'));
+        check('Go back asks once, in place, and says in a sentence what happens to DCS and to the settings',button.textContent === `Go back to ${back.short}? Click again` && text.textContent.includes('DCS goes back to stock') && text.textContent.includes('Settings and presets made since are kept and come back when you update again'));
         document.body.click();
         check('A click anywhere else takes the question back',button.textContent === `Go back to ${back.short}` && !text.textContent.includes('kept'));
         await ui.request('dcsStatus',{simulate:true}); button.click(); button.click();
@@ -153,9 +159,16 @@ window.runWebSmoke = async function() {
     const folds = [...document.querySelectorAll('details.advanced')], foldDiff = listDiff(ADVANCED_FOLDS,folds.map(d => d.id || d.querySelector('.setting')?.id.replace('setting-','') || '(empty fold)'));
     check('Background preparation sits in the Framegen Advanced fold with the pacing settings, per-frame records in Diagnostics; the deep hold has no control',$('setting-frameGenAsyncArm').closest('details') && $('setting-frameGenAsyncArm').closest('details').querySelector('summary').textContent.startsWith('Advanced') && $('setting-frameGenAsyncArm').closest('details') === $('setting-frameGenDeepPipeline').closest('details') && $('setting-showOverlay').closest('details') === $('setting-diagnosticFrameRecords').closest('details') && !$('setting-frameGenPipelinedDeepHold') && ui.fields.find(f => f.path === 'frameGenAsyncArm').page === 'framegen' && ui.fields.find(f => f.path === 'diagnosticFrameRecords').page === 'framegen');
     check('Rarely changed settings start folded away'+foldDiff,!foldDiff && folds.every(d => !d.open) &&$('setting-quadViewsLayerDirectory').closest('details') && $('setting-runtimeManifestPath').closest('details') && $('setting-neuralLocalTone').closest('details') && $('setting-diagnosticRecorder').closest('details') && $('setting-engineTimerRefreshUs').closest('details') && $('setting-colorFixSaturation').closest('details') && $('setting-gazeDofSettleMs').closest('details') && !$('setting-colorMode').closest('details'));
-    // Developer options (VrProfile.DeveloperOptions, set by hand in the profile): without it Turbo, the Alternative provider,
+    // Turbo (GitHub #66) is for every pilot: shown without developerOptions, usable with frame generation off, greyed out
+    // with its reason while frame generation is on.
+    { const was = {qv:ui.profile.quadViews, dir:ui.profile.quadViewsLayerDirectory, fg:ui.profile.frameGen, dev:ui.profile.developerOptions}, state = () => [!$('setting-quadTurbo').hidden, !$('input-quadTurbo').disabled, $('why-quadTurbo').hidden ? '' : $('why-quadTurbo').textContent];
+      delete ui.profile.developerOptions; Object.assign(ui.profile,{quadViewsLayerDirectory:null,frameGen:'Off'}); edit('quadViews','QuadViewsFoveated'); const [offShown, offUsable] = state();
+      ui.profile.frameGen = 'Nvidia'; ui.invalidate(); const [onShown, onUsable, onWhy] = state();
+      Object.assign(ui.profile,{quadViewsLayerDirectory:was.dir,frameGen:was.fg}); if (was.dev !== undefined) ui.profile.developerOptions = was.dev; edit('quadViews',was.qv);
+      check('Turbo mode shows without Developer options: usable with frame generation off, greyed out with its reason while it is on',offShown && offUsable && onShown && !onUsable && onWhy === 'Turn off frame generation to use this.'); }
+    // Developer options (VrProfile.DeveloperOptions, set by hand in the profile): without it the Alternative provider,
     // DLSS 5's depth and motion guides, the Engine page's Developer options and the prefetch fix's Observe are hidden.
-    { const shown = () => [!$('setting-quadTurbo').hidden, !$('setting-quadViewsLayerDirectory').closest('details').hidden, !$('setting-neuralDepth').closest('.card').hidden,
+    { const shown = () => [!$('setting-quadViewsLayerDirectory').closest('details').hidden, !$('setting-neuralDepth').closest('.card').hidden,
         !$('setting-engineDevMode').closest('details').hidden, !$('seg-boostPrefetch').querySelector('[data-value="Observe"]').hidden];
       const off = shown(); ui.profile.developerOptions = true; ui.invalidate(); const on = shown(); delete ui.profile.developerOptions; ui.invalidate(); const back = shown();
       check('Developer-only settings are hidden without developerOptions and shown with it',off.every(x => !x) && on.every(x => x) && back.every(x => !x)
@@ -184,6 +197,9 @@ window.runWebSmoke = async function() {
     const expectedControls = fineFixture
       ? 'Center Resolution 113%, Peripheral Resolution 20%, Top → Center 33%, Bottom → Center 33%, L-Eye Left → Center 33%, L-Eye Right → Center 10%, R-Eye Left → Center 10%, R-Eye Right → Center 33%, Transition Mode Alpha, Transition Range 5%, Alpha 50%'
       : 'Center Resolution 113%, Peripheral Resolution 20%, Horizontal FOV 33%, Vertical FOV 33%, Vertical Offset 0, Transition Mode Alpha';
+    // With bundled Quad Views the page says Pimax Play's Vertical Offset is not used (review D4); Fine mode has none.
+    const expectedBundledControls = fineFixture ? expectedControls : expectedControls.replace('Vertical Offset 0', 'Vertical Offset 0 (not used by bundled Quad Views)');
+    check('Bundled Quad Views marks Pimax Play\'s Vertical Offset as not used',(ui.state.pimax.bundledControls ?? []).map(x => x.label+' '+x.value).join(', ') === expectedBundledControls);
     const expectedShort = fineFixture ? 'Fine 33/10 · 33/33 · 113% · 20%' : 'Quick 33% × 33% · 113% · 20%', focusW = fineFixture ? .43 : .33, focusH = fineFixture ? .66 : .33;
     check('Pimax Play values are shown exactly as Pimax Play shows them ('+window.offlineFixture.pimaxMode+')',ui.state.pimax.found && ui.state.pimax.mode === window.offlineFixture.pimaxMode && pimaxShows() === expectedControls && ui.state.pimax.short === expectedShort && !ui.state.pimax.mismatch);
     check('Pimax Play '+expectedShort+' converts to the focus Pimax renders at 1.125x',Math.abs(ui.state.pimax.converted.width - focusW) < 1e-6 && Math.abs(ui.state.pimax.converted.height - focusH) < 1e-6 && ui.state.pimax.converted.focusScale === 1.125 && Math.abs(ui.state.pimax.converted.peripheralScale - .198062) < 1e-6);
@@ -312,6 +328,11 @@ window.runWebSmoke = async function() {
         ui.profile.bidirectionalFlow = true; ui.invalidate(); const on = hidden(); ui.profile.bidirectionalFlow = false; ui.profile.developerOptions = true; ui.invalidate(); const dev = hidden();
         delete ui.profile.developerOptions; ui.profile.bidirectionalFlow = was; ui.invalidate();
         check('Bidirectional flow is shown with Developer options or while it is on (options review 2026-12-02)',off && !on && !dev); }
+      { const was = ui.profile.engineShadowCache, wasDev = ui.profile.developerOptions, hidden = () => $('setting-engineShadowCache').hidden;
+        ui.profile.engineShadowCache = false; delete ui.profile.developerOptions; ui.invalidate(); const off = hidden();
+        ui.profile.engineShadowCache = true; ui.invalidate(); const on = hidden(); ui.profile.engineShadowCache = false; ui.profile.developerOptions = true; ui.invalidate(); const dev = hidden();
+        if (wasDev === undefined) delete ui.profile.developerOptions; else ui.profile.developerOptions = wasDev; ui.profile.engineShadowCache = was; ui.invalidate();
+        check('Cache distant shadows is shown with Developer options or while it is on (0.7.6: no saving in flight)',off && !on && !dev); }
       edit('frameGen','FidelityFx'); check('With FidelityFX the NVIDIA-only optical flow settings are gone',!flowShown().some(Boolean)); edit('frameGen','Off');
       { const was = ui.profile.flowPreset, slow = () => !$('seg-flowPreset').querySelector('[data-value="Slow"]').hidden; ui.profile.flowPreset = 'Medium'; delete ui.profile.developerOptions; ui.invalidate(); const off = slow();
         ui.profile.flowPreset = 'Slow'; ui.invalidate(); const chosen = slow(); ui.profile.flowPreset = 'Medium'; ui.profile.developerOptions = true; ui.invalidate(); const dev = slow();
@@ -321,7 +342,7 @@ window.runWebSmoke = async function() {
       check('Read from the headset: the refresh rate help says which value is used',$('help-headsetRefreshHz').textContent === (hz ? `Read from the headset: ${hz} Hz.` : 'Not read yet: this value is used until the headset software reports one.'));
       edit('refreshFromHeadset',false); check('Set by hand: the refresh rate help is the plain description',$('help-headsetRefreshHz').textContent === ui.fields.find(f => f.path === 'headsetRefreshHz').description); edit('refreshFromHeadset',refreshOn); }
     edit('fpsLimit','Custom'); edit('renderedFpsCap',30); edit('frameGen','Nvidia');
-    check('With frames only when needed, a low cap says it keeps frames always generated',$('cadenceWarnings').textContent.includes('only when needed') && $('cadenceWarnings').children.length === 1);
+    check('With frames only when needed, a low cap says it keeps frames always generated',$('cadenceWarnings').textContent.startsWith('Only when needed needs a frame limit equal to the refresh rate') && $('cadenceWarnings').textContent.includes('frames are always generated. Set Frame limit to Match refresh.') && $('cadenceWarnings').children.length === 1);
     edit('frameGenAdaptiveCadence',false); check('Low cap exposes output shortfall',$('cadenceWarnings').textContent.includes('below'));
     check('Only the real cadence problem is warned about',$('cadenceWarnings').children.length === 1);
     edit('frameGenAdaptiveCadence',true);
@@ -436,7 +457,7 @@ window.runWebSmoke = async function() {
           && $('neuralAdvanced').querySelector(':scope > summary > .fold-value').textContent === nv && engineFold.textContent === `${onParts} of ${ui.ENGINE_PARTS.length + 1} on`); }
       { const value = p => $('setting-'+p).closest('details').querySelector(':scope > summary > .fold-value').textContent, gpu = ['engineFastShaderPaths','engineBillboardSpread','engineBillboardPack','engineAsubGpuGrid','engineShadowCache','engineWaterSkip','engineIdleEffectSkip'].filter(k => ui.profile[k]).length;
         const tracked = ui.profile.quadViews === 'QuadViewsFoveated' && !ui.profile.quadViewsLayerDirectory && ui.profile.gaze === 'EyeTracked', gaze = ['quadSaccadeLead','quadSaccadeTail','quadGazeStabilize','quadLostGazeEase'].filter(k => ui.profile[k]).length;
-        check('The GPU savings fold counts its switches; the eye-tracking fold counts its own, or says it needs eye tracking',value('engineWaterSkip') === `${gpu} of 7 on` && $('setting-engineFastShaderPaths').closest('details') === $('setting-engineWaterSkip').closest('details') && value('quadSaccadeLead') === (tracked ? `${gaze} of 4 on` : 'Eye tracked only')); }
+        check('The GPU savings fold counts its switches; the eye-tracking fold counts its own, or says it needs eye tracking',value('engineWaterSkip') === `${gpu} of ${ui.profile.developerOptions || ui.profile.engineShadowCache ? 7 : 6} on` && $('setting-engineFastShaderPaths').closest('details') === $('setting-engineWaterSkip').closest('details') && value('quadSaccadeLead') === (tracked ? `${gaze} of 4 on` : 'Eye tracked only')); }
       { const keys = ['engineCpuOptInflate','engineCpuOptTerrain','engineCpuOptGroundRoutes','engineCpuOptLowPowerPacer','engineCpuOptSoundCull'];
         const fold = $('setting-engineCpuOptInflate').closest('details'), value = fold.querySelector('.fold-value');
         const before = {engine:ui.profile.engineOptimizations, audio:ui.profile.binauralAudio, inflate:ui.profile.engineCpuOptInflate, cull:ui.profile.engineCpuOptSoundCull};
@@ -724,12 +745,12 @@ window.runWebSmoke = async function() {
     check('DLSS 5 without its runtime file asks for it inline',ui.profile.neuralRuntimePath || $('featureNotes-dlss').textContent.includes('Select file'));
     edit('foveaSource','PimaxPlay'); ui.navigate('foveation'); await waitIdle();
     { const box = $('pimaxFovea'), shown = [...box.querySelectorAll('.pimax-controls dt')].map((dt,i) => dt.textContent+' '+box.querySelectorAll('.pimax-controls dd')[i].textContent).join(', ');
-      check('Pimax Play values replace the focus fields, read-only, in Pimax Play units',['pimaxHorizontalFov','pimaxVerticalFov','pimaxVerticalOffset','pimaxHorizontalOffset','quadFocusScale','pimaxPeripheral','foveaWidth','foveaHeight'].every(f => $('setting-'+f).hidden) && !box.hidden && box.textContent.includes(window.offlineFixture.pimaxMode+' mode') && shown === expectedControls && /focus \d+% × \d+% from Pimax Play$/.test($('featureSummary-quad').textContent));
+      check('Pimax Play values replace the focus fields, read-only, in Pimax Play units',['pimaxHorizontalFov','pimaxVerticalFov','pimaxVerticalOffset','pimaxHorizontalOffset','quadFocusScale','pimaxPeripheral','foveaWidth','foveaHeight'].every(f => $('setting-'+f).hidden) && !box.hidden && box.textContent.includes(window.offlineFixture.pimaxMode+' mode') && shown === expectedBundledControls && /focus \d+% × \d+% from Pimax Play$/.test($('featureSummary-quad').textContent));
       check('The conversion is folded away under its own heading',!box.textContent.includes('WRITES') && box.querySelector('details.pimax-details') && !box.querySelector('details.pimax-details').open && box.querySelector('details.pimax-details summary').textContent === 'How bundled Quad Views reproduces this' && box.querySelector('details.pimax-details').textContent.includes('percentage shown in Pimax Play') && box.querySelector('details.pimax-details').textContent.includes((fineFixture ? '2624 × 3976' : '2014 × 1988')+' px')); }
     // The real focus size is on the page wherever it comes from Pimax Play; a Pimax preset is rendered as measured, under its name.
     { const box = $('pimaxFovea'), pct = (w,h) => Math.round(w*100)+'% × '+Math.round(h*100)+'% of the view', more = ui.fields.find(x => x.path === 'foveaSource').detail;
       check('With Custom the page and the Coverage preview state the focus size, the numbers Pimax Play shows',$('pimaxFocusSize').textContent === 'Focus area: '+pct(focusW,focusH)+', from the numbers Pimax Play shows.' && $('coverageDetail').textContent === 'Pimax Play '+expectedShort+' · focus '+pct(focusW,focusH));
-      check('Focus area source describes Custom percentages and preset sizes',more.includes('In Custom, 30 means 30% of the view.') && !more.includes('100 minus') && more.includes('Presets use a smaller focus area with eye tracking than with fixed focus.'));
+      check('Focus area source describes Set here percentages, under the option\'s own name, and preset sizes',more.includes('In Set here, 30 means 30% of the view.') && !more.includes('Custom') && !more.includes('100 minus') && more.includes('Presets use a smaller focus area with eye tracking than with fixed focus.'));
       check('Pimax native would render the rest of the view with the same Custom values',Math.abs(ui.state.pimax.converted.nativeWidth - (1 - focusW)) < 1e-6 && Math.abs(ui.state.pimax.converted.nativeHeight - (1 - focusH)) < 1e-6 && !ui.state.pimax.converted.preset);
       const saved = JSON.parse(JSON.stringify(ui.state.pimax)), show = () => { ui.invalidate(); ui.showProfile(); };
       Object.assign(ui.state.pimax,{preset:true,presetName:'Balanced',level:1,short:'preset Balanced',presetNote:'Balanced as measured.',mismatch:null,capNote:null,converted:Object.assign({},saved.converted,{width:.3123,height:.3216,focusScale:1.1,peripheralScale:.32,transition:true,clamped:false,asymmetric:false,nativeWidth:.3123,nativeHeight:.3216,preset:'Balanced',fixedWidth:.4573,fixedHeight:.4546})}); const gazeBefore = ui.profile.gaze; ui.profile.gaze = 'EyeTracked'; show();
@@ -831,6 +852,8 @@ window.runWebSmoke = async function() {
     { await ui.request('dcsStatus',{simulate:true}); const inFlight = await ui.request('boostPlan',ui.draft()); await ui.request('dcsStatus',{simulate:false});
       ui.renderBoostPlan(inFlight); const note = $('boostPlanHeld')?.textContent || '';
       const afterFlight = await ui.request('boostPlan',ui.draft()); ui.renderBoostPlan(afterFlight);
+      // The 4 s DCS poll may have run while DCS "ran": read the status again so the checks below see no DCS.
+      { const r = await ui.request('dcsStatus'); ui.state.dcsRunning = r.dcsRunning; ui.state.dcsStuck = r.dcsStuck || null; ui.refreshWorkflow(); }
       check('While DCS runs, What happens at launch shows the figures from before it started, and says so',inFlight.dcsRunning && !!inFlight.readAt && Array.isArray(inFlight.plan.processes)
         && note.startsWith('DCS is running, so these figures are from before it started') && !afterFlight.dcsRunning && !afterFlight.readAt && !$('boostPlanHeld')); }
     $('featureCheck-boost').click(); check('Unchecking a feature renames the profile',!ui.profile.cpuBoost && ui.profile.name === 'Pimax · Quad Views + DLSS 5 + Frame generation');
@@ -843,10 +866,12 @@ window.runWebSmoke = async function() {
       edit('fpsLimit','Custom'); edit('renderedFpsCap',47.5); edit('disableDcsVSync',true);
       check(route+' custom quality retained',ui.profile.quadSharpening === .456789123456 && ui.profile.flowPreset === 'Slow');
       check(route+' the focus area says it comes from Pimax Play\'s settings',ui.profile.foveaSource === 'PimaxPlay' && $('featureSummary-quad').textContent.includes('from Pimax Play') && $('input-foveaSource').querySelector('[value=PimaxPlay]').textContent === 'From Pimax Play (recommended)');
-      check(route+' before the first launch the status says changes apply at launch',$('statusTitle').textContent === 'Changes apply at launch' && !$('launch').disabled && !$('apply').disabled && $('openRecovery').hidden && $('dashStatus').querySelector('.dash-main b').textContent === 'Not applied yet');
+      { const ok = $('statusTitle').textContent === 'Changes apply at launch' && !$('launch').disabled && !$('apply').disabled && $('openRecovery').hidden && $('dashStatus').querySelector('.dash-main b').textContent === 'Not applied yet';
+        check(route+' before the first launch the status says changes apply at launch'+(ok ? '' : ' ['+[$('statusTitle').textContent, $('status').textContent, $('launch').disabled, $('apply').disabled, $('openRecovery').hidden, $('dashStatus').querySelector('.dash-main b')?.textContent].join(' | ')+']'),ok); }
       await ui.run('preview'); check(route+' Review files lists every file read-only, with nothing to approve',ui.plan.files.length > 5 && !('token' in ui.plan) && !$('page-diagnostics').hidden && $('plannedFiles').children.length === ui.plan.files.length && !ui.state.launchReady && ui.state.originals.count === 0 && ui.state.status.includes('Launch DCS backs up the originals'));
       check(route+' Quad Views without DLSS 5 deploys no Cheeky file',!ui.plan.files.some(f => /CheekyFoveatedDLSS/i.test(f.path)));
-      check(route+' review reads Pimax Play and reports it in Pimax Play units',ui.state.status.includes(ui.state.pimax.summary) && ui.state.pimax.summary.startsWith('Pimax Play · '+window.offlineFixture.pimaxMode+': Center Resolution 113%, Peripheral Resolution 20%') && ui.state.report.includes('Focus area from Pimax Play') && ui.plan.foveaStamp === ui.state.pimax.stamp);
+      // Bundled Quad Views here: the status marks Pimax Play's Vertical Offset as not used (review D4).
+      check(route+' review reads Pimax Play and reports it in Pimax Play units',ui.state.status.includes(ui.state.pimax.summary.replace(/Vertical Offset (-?\d+)/,'Vertical Offset $1 (not used by bundled Quad Views)')) && ui.state.pimax.summary.startsWith('Pimax Play · '+window.offlineFixture.pimaxMode+': Center Resolution 113%, Peripheral Resolution 20%') && ui.state.report.includes('Focus area from Pimax Play') && ui.plan.foveaStamp === ui.state.pimax.stamp);
       check(route+' exact FPS and VSync values reach native deployment',ui.plan.files.some(f => f.luaChanges?.some(c => c.path === 'graphics.maxFPS' && c.installedRaw === '47.5') && f.luaChanges.some(c => c.path === 'graphics.sync' && c.installedRaw === 'false')) && ui.state.cadence.dcsCap === 47.5);
       edit('renderedFpsCap',48); check(route+' an edit drops the reviewed file list',!ui.plan && $('fileCount').textContent === 'NOT REVIEWED'); edit('renderedFpsCap',47.5);
       // Launch DCS: one click applies with a backup and checks the launch contract; the offline host never starts DCS.
@@ -860,6 +885,39 @@ window.runWebSmoke = async function() {
       check(route+' Home says All set and what is on; the top bar keeps Ready to fly',$('statusTitle').textContent === 'Ready to fly' && $('dashStatus').classList.contains('ready') && $('dashStatus').querySelector('.dash-main b').textContent === 'All set' && / on\. Launch DCS starts DCS with them\.$|^DCS runs as it is\./.test($('dashStatus').querySelector('.dash-main p').textContent) && !$('dashStatus').querySelector('[data-reset-applied]') && !$('dashStatus').textContent.includes('Applied:'));
       edit('quadSharpening',.33); check(route+' an edited draft offers Undo changes, once',$('dashStatus').classList.contains('changes') && $('dashStatus').querySelector('.dash-main b').textContent === 'Ready to launch' && $('dashStatus').textContent.includes('Launch DCS applies them') && document.querySelectorAll('[data-reset-applied]').length === 1);
       $('dashStatus').querySelector('[data-reset-applied]').click(); check(route+' Undo changes brings back the applied profile',ui.matchesApplied() && !$('dashStatus').querySelector('[data-reset-applied]') && $('statusTitle').textContent === 'Ready to fly');
+      // Undo changes with an active preset that differs from the installed settings (code review 2026-12-11, 05): the
+      // preset keeps its own values and is no longer active; the installed settings are no preset's edit.
+      { const act = settle, card = name => $('presetCards').querySelector(`[data-name="${name}"]`), undo = () => $('dashStatus').querySelector('[data-reset-applied]').click();
+        const settled = () => until(() => ui.state.presets.active === null && $('presetSaved').textContent === 'Saved', 250);
+        $('presetMenu').open = true; $('presetNew').click(); await act(() => { $('presetInput').value = 'Undo test'; $('presetForm').requestSubmit(); }); $('presetMenu').open = false;
+        const made = ui.state.presets.active === 'Undo test';
+        edit('quadSharpening',.37); await sleep(900); const savedIn = await until(() => $('presetSaved').textContent === 'Saved', 250);
+        undo(); const said = $('status').textContent, detached = await settled(); await sleep(900);
+        const back = ui.matchesApplied() && $('presetName').textContent === 'None';
+        await act(() => card('Undo test').querySelector('[data-act=use]').click());
+        const kept = ui.state.presets.active === 'Undo test' && ui.profile.quadSharpening === .37;
+        undo(); await settled(); card('Undo test').querySelector('[data-act=delete]').click(); await act(() => card('Undo test').querySelector('[data-act=delete]').click()); ui.navigate('overview');
+        check(route+' Undo changes leaves the active preset as it was and no longer active'+(said.includes('Preset Undo test is unchanged') ? '' : ' ['+said+']'),made && savedIn && said === 'Back to the installed settings. Preset Undo test is unchanged.' && detached && back && kept && !ui.state.presets.items.length && ui.matchesApplied() && $('statusTitle').textContent === 'Ready to fly'); }
+      // An Undo whose save fails (diff review 2026-12-12, F5): leaving the preset is tried again with the next save, and
+      // only for the preset Undo left. A preset that became the active one meanwhile keeps following its edits.
+      { const act = async fn => { fn(); await sleep(40); await waitIdle(); }, card = name => $('presetCards').querySelector(`[data-name="${name}"]`), undo = () => $('dashStatus').querySelector('[data-reset-applied]').click();
+        const mark = text => until(() => $('presetSaved').textContent === text, 250), evening = 'Sera più buia', day = 'Giorno – F-16';
+        const create = async name => { $('presetMenu').open = true; $('presetNew').click(); await act(() => { $('presetInput').value = name; $('presetForm').requestSubmit(); }); $('presetMenu').open = false; };
+        const remove = async name => { card(name).querySelector('[data-act=delete]').click(); await act(() => card(name).querySelector('[data-act=delete]').click()); };
+        await create(evening); edit('quadSharpening',.37); await sleep(900); const savedIn = ui.state.presets.active === evening && await mark('Saved');
+        ui.draftTest.failNext = true; undo(); const failed = await mark('Not saved');
+        const pending = failed && ui.draftTest.detach === evening && ui.state.presets.active === evening && ui.matchesApplied();
+        // The pilot's next step saves again: the preset is left first, then the new one is made from the settings on screen.
+        ui.draftTest.sent = []; await create(day); const retried = ui.draftTest.sent.join(',') === 'saveDraft detach' && ui.draftTest.detach === null && ui.state.presets.active === day;
+        ui.draftTest.sent = []; edit('quadSharpening',.41); await sleep(900); const follows = await mark('Saved') && ui.draftTest.sent.join(',') === 'saveDraft' && ui.state.presets.active === day && ui.draftTest.detach === null;
+        check(route+' an Undo that could not be saved leaves its preset with the next save, and a preset made after it follows its edits',savedIn && pending && retried && follows);
+        // The same with no save in between: a reply made another preset the active one before the next save went out.
+        ui.draftTest.failNext = true; undo(); const failedAgain = await mark('Not saved') && ui.draftTest.detach === day;
+        ui.draftTest.sent = []; ui.state.presets = {...ui.state.presets, active:evening}; edit('quadSharpening',.43); await sleep(900);
+        const kept = await mark('Saved') && ui.draftTest.sent.join(',') === 'saveDraft' && ui.state.presets.active === evening && ui.draftTest.detach === null;
+        ui.draftTest.sent = null; ui.state.presets = {...ui.state.presets, active:day}; undo(); const left = await until(() => ui.state.presets.active === null && $('presetSaved').textContent === 'Saved', 250);
+        await remove(evening); await remove(day); ui.navigate('overview');
+        check(route+' a failed Undo never takes a preset chosen later out of use',failedAgain && kept && left && ui.draftTest.detach === null && !ui.state.presets.items.length && ui.matchesApplied() && $('statusTitle').textContent === 'Ready to fly'); }
       { const appliedOptions = ui.state.appliedOptions, appliedDcs = ui.state.appliedDcs;
         check(route+' the applied DCS install and options.lua are known to the page',Boolean(appliedOptions && appliedDcs));
         edit('options',appliedOptions.toUpperCase().replace(/\\/g,'/')); check(route+' the same options.lua spelled differently is still Ready to fly',ui.matchesApplied());
@@ -894,7 +952,7 @@ window.runWebSmoke = async function() {
     // launch. The offline host has no DCS: the smoke says when one "runs" (dcsStatus simulate), so the 4 s poll agrees.
     { const route = ui.profile.runtime, features = ui.featureState(ui.profile), title = path => ui.fields.find(f => f.path === path).title.replace(/<[^>]+>/g,'').trim();
       const afterLabel = path => getComputedStyle($('setting-'+path).querySelector('.setting-label'),'::after').content;
-      // Turbo and Diagnostic hooks are developer options: without developerOptions they load at their safe values.
+      // Diagnostic hooks is a developer option: without developerOptions it loads at its safe value.
       select('Pimax',{engine:true,quad:true}); ui.profile.developerOptions = true; ui.invalidate(); $('launch').click(); await waitIdle();
       check('Live: the applied profile lists its live settings (engine parts, Quad Views sharpening, Diagnostic hooks on) but not settings read at launch',ui.state.launchReady && ui.state.liveFields.includes('engineBeeps') && ui.state.liveFields.includes('engineShadowCache') && ui.state.liveFields.includes('engineDiagnosticHooks')
         && ui.state.liveFields.includes('quadSharpening') && ui.state.liveFields.includes('quadEdgeBlend') && !ui.state.liveFields.includes('foveaWidth') && !ui.state.liveFields.includes('quadTurbo') && !ui.state.liveFields.includes('quadFocusScale'));
@@ -908,6 +966,10 @@ window.runWebSmoke = async function() {
       check('Live: a live setting edited while DCS runs is applied live at once',ui.liveStatus === 'Applied live: '+title('engineBeeps')+'.' && $('status').textContent === ui.liveStatus && $('statusTitle').textContent === 'DCS is running');
       edit('quadSharpening',sharpening === .5 ? .4 : .5); await ui.applyLive();
       check('Live: Quad Views sharpening is applied live',ui.liveStatus === 'Applied live: '+title('quadSharpening')+'.');
+      // An edit made while a command runs is held, then applied once the app is free (code review 2026-12-11, 06).
+      { ui.setBusy(true); edit('quadSharpening',.3); await sleep(500); const held = ui.liveStatus === 'Applying live…'; ui.setBusy(false);
+        const applied = await until(() => ui.liveStatus === 'Applied live: '+title('quadSharpening')+'.');
+        check('Live: an edit made while the app is busy is applied once it is free',held && applied && ui.profile.quadSharpening === .3); }
       edit('quadTurbo',!turbo); await ui.applyLive();
       check('Live: a setting read at launch waits for the next launch (the sharpening applied before is not listed again)',ui.liveStatus === 'Waits for the next launch: '+title('quadTurbo')+'.' && $('status').textContent === ui.liveStatus);
       const r = await ui.request('liveApply',ui.draft());
@@ -931,7 +993,7 @@ window.runWebSmoke = async function() {
     check('Launch DCS with a missing neural DLL stops before writing anything and says why',ui.state.originals.count === 0 && !ui.state.launchReady && $('statusTitle').textContent === 'Needs attention' && /nvngx_dlssnr/.test($('status').textContent));
     $('statusDot').classList.remove('error'); $('toast').hidden = true;
     // Only a file that passes the deployment checks is kept as the app's runtime copy.
-    let copyRefused = false; try { await ui.saveRuntime(window.offlineFixture.invalidRuntimePath); } catch(e) { copyRefused = /NVIDIA signature|310\.8|not NVIDIA's DLSS-NR runtime/.test(e.message); }
+    let copyRefused = false; try { await ui.saveRuntime(window.offlineFixture.invalidRuntimePath); } catch(e) { copyRefused = /NVIDIA signature|310\.8|not NVIDIA's DLSS 5 runtime/.test(e.message); }
     check('A runtime file without a valid NVIDIA signature is not saved',copyRefused && !ui.state.savedRuntime && $('savedRuntime').hidden && $('featureNotes-dlss').textContent.includes('Select file'));
     await ui.run('resetNeural'); check('Advanced reset preserves intensity and pipeline',ui.profile.neuralLocalTone === 1 && ui.profile.neuralIntensity === .42 && ui.profile.neuralRendering);
     if (window.offlineFixture.neuralRuntimePath) {
@@ -1073,7 +1135,7 @@ window.runWebSmoke = async function() {
     // Presets: named copies kept by the app; every edit goes into the active one. The button next to Home's title switches and saves
     // a new one; the Presets page manages them.
     { ui.navigate('overview'); const until = async test => { for (let i = 0; i < 250 && !test(); i++) await sleep(20); return test(); };
-      const act = async fn => { fn(); await sleep(40); await waitIdle(); }, saved = async () => { await sleep(900); return until(() => $('presetSaved').textContent === 'Saved'); };
+      const act = settle, saved = async () => { await sleep(900); return until(() => $('presetSaved').textContent === 'Saved'); };
       const names = () => ui.state.presets.items.join('|'), before = ui.profile.quadSharpening, card = name => $('presetCards').querySelector(`[data-name="${name}"]`), press = (name,what) => card(name).querySelector(`[data-act=${what}]`).click();
       const typeIn = (name,value) => act(() => { const form = card(name).querySelector('form'); form.querySelector('input').value = value; form.requestSubmit(); });
       check('Presets start empty: the button next to Home\'s title says None, and the Presets page explains what a preset is',$('presetName').textContent === 'None' && $('presetButton').closest('.page-heading') && !$('headingPreset').hidden && $('presetList').textContent.includes('No presets yet') && $('presetCards').textContent.includes('No presets yet') && $('navState-presets').hidden);
@@ -1087,6 +1149,18 @@ window.runWebSmoke = async function() {
       await act(() => press('Day flying','use')); const day = ui.profile.quadSharpening, dayActive = ui.state.presets.active;
       ui.navigate('overview'); $('presetMenu').open = true; await act(() => $('presetList').querySelector('[data-preset="Night"]').click());
       check('Every edit is saved into the active preset, and Use brings back each preset with its own values',savedDay && savedNight && day === .21 && dayActive === 'Day flying' && ui.profile.quadSharpening === .44 && ui.state.presets.active === 'Night' && $('input-quadSharpening').value === '0.44' && !$('presetMenu').open);
+      // A save that fails stops a preset switch (code review 2026-12-11, 03): Night and Day flying stay as they were, the
+      // edit stays on screen, marked Not saved, and the menu says why. The next edit saves again.
+      { ui.draftTest.failNext = true; edit('quadSharpening',.55); $('presetMenu').open = true; await act(() => $('presetList').querySelector('[data-preset="Day flying"]').click());
+        const stopped = ui.state.presets.active === 'Night' && ui.profile.quadSharpening === .55 && $('presetSaved').textContent === 'Not saved' && !$('presetError').hidden && $('presetError').textContent.startsWith('Your last change could not be saved');
+        $('presetMenu').open = false; edit('quadSharpening',.44); const resaved = await saved();
+        check('A failed save stops a preset switch and says so; the edit stays and the next one is saved',stopped && resaved && ui.state.presets.active === 'Night' && ui.profile.quadSharpening === .44); }
+      // Close right after an edit (code review 2026-12-11, 02): the edit is saved before the window is asked to close (the
+      // verification host has no window, so the close itself does nothing here).
+      { ui.draftTest.sent = []; edit('quadSharpening',.46); document.querySelector('[data-window="close"]').click();
+        const order = await until(() => ui.draftTest.sent.length >= 2) && ui.draftTest.sent.join(',') === 'saveDraft,window', savedFirst = await until(() => $('presetSaved').textContent === 'Saved');
+        ui.draftTest.sent = null; edit('quadSharpening',.44); const back = await saved();
+        check('Closing right after an edit saves it first, then closes',order && savedFirst && back); }
       ui.navigate('presets'); press('Night','rename'); const prefilled = card('Night').querySelector('form input').value === 'Night'; await typeIn('Night','day flying');
       check('A name already in use is refused on the preset\'s own card, and nothing changes',prefilled && card('Night').querySelector('.preset-error').textContent.includes('already exists') && names() === 'Day flying|Night' && card('Night').querySelector('form'));
       await typeIn('Night','Night ops');
@@ -1095,16 +1169,24 @@ window.runWebSmoke = async function() {
       check('Duplicate makes a copy under a new name and leaves the active preset alone',suggested && names() === 'Day flying|Heavy mission|Night ops' && ui.state.presets.active === 'Night ops' && ui.profile.quadSharpening === .44);
       press('Night ops','delete'); const asked = card('Night ops').querySelector('[data-act=delete]').textContent.includes('Click again') && names().includes('Night ops'); await act(() => press('Night ops','delete'));
       check('Delete asks once in place; the settings on screen stay and no preset is active',asked && names() === 'Day flying|Heavy mission' && ui.state.presets.active === null && $('presetCurrentTitle').textContent === 'Not in a preset' && ui.profile.quadSharpening === .44);
-      press('Day flying','use'); await sleep(60);
+      await settle(() => press('Day flying','use'));
       check('Using a preset while the settings on screen are in none warns first',ui.matchesApplied() || (card('Day flying').querySelector('.preset-error').textContent.includes('will be replaced') && card('Day flying').querySelector('[data-act=use]').textContent === 'Use anyway' && ui.profile.quadSharpening === .44 && ui.state.presets.active === null));
       document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'})); edit('quadSharpening',before); await saved(); }
     // A DCS that looks stuck: Home says so and offers to end it, with a second click (GitHub #21).
-    { ui.navigate('overview'); const poll = async data => { const r = await ui.request('dcsStatus',data); ui.state.dcsRunning = r.dcsRunning; ui.state.dcsStuck = r.dcsStuck || null; ui.renderDashboard(); return r; };
+    { ui.navigate('overview'); const poll = async data => { const r = await ui.request('dcsStatus',data); ui.state.dcsRunning = r.dcsRunning; ui.state.dcsStuck = r.dcsStuck || null; ui.state.dcsStuckIds = r.dcsStuck ? r.dcsStuckIds || [] : null; ui.renderDashboard(); return r; };
       const fine = await poll({simulate:true}), noOffer = !$('dashStatus').querySelector('[data-end-dcs]');
       const stuck = await poll({simulate:true, stuck:'NoWindow'}), button = () => $('dashStatus').querySelector('[data-end-dcs]');
       const offered = fine.dcsStuck === null && noOffer && stuck.dcsStuck === 'NoWindow' && button()?.textContent === 'End DCS' && $('dashStatus').textContent.includes('has no window');
+      check('The offer names the DCS it is about (process id and start time, as a string: ticks pass 53 bits)',fine.dcsStuckIds == null && Array.isArray(stuck.dcsStuckIds) && stuck.dcsStuckIds.length === 1 && stuck.dcsStuckIds[0].pid === 4242 && stuck.dcsStuckIds[0].startTicks === '639012345678901234');
+      // Review 07: DCS restarted between the offer and the second click: nothing is ended and the page says so. The
+      // restarted DCS has the same process id and a start time one tick later: both are the same JavaScript number
+      // (…248), so this holds only while the page sends the ticks back exactly as it got them.
+      button().click(); await ui.request('dcsStatus',{restart:true}); await command(() => button().click());
+      const after = await ui.request('dcsStatus',{});
+      check('End DCS confirmed after DCS restarted ends nothing and says so',$('status').textContent === 'DCS restarted meanwhile; nothing was ended.' && after.dcsRunning && after.dcsStuckIds?.[0]?.pid === 4242 && after.dcsStuckIds[0].startTicks === '639012345678901235');
+      await poll({stuck:'NoWindow'});
       button().click(); const asked = button()?.textContent === 'End DCS? Click again' && ui.state.dcsRunning;
-      button().click(); await sleep(60); await waitIdle();
+      await command(() => button().click());
       check('A DCS with no window is offered to be ended; the second click ends it and the app is free again',offered && asked && !ui.state.dcsRunning && !button() && !(await ui.request('dcsStatus',{})).dcsRunning); }
     // Before a flight: one line when programs that can be closed hold 1.5 GB or more of video memory, naming them; no
     // buttons, and nothing while DCS runs (VRAM audit 2026-12-07, item B; the host's census is the audit's idle PC).
@@ -1139,13 +1221,20 @@ window.runWebSmoke = async function() {
       // One question for both places: asked in the top bar, Home's button shows it too.
       end.click(); ui.navigate('overview'); const shared = $('dashStatus').querySelector('[data-end-dcs]')?.textContent === 'End DCS? Click again'; ui.navigate('support');
       check('End DCS in the top bar asks once, a click elsewhere takes the question back, and Home shows the same question',asked && takenBack && shared && end.textContent === 'End DCS? Click again');
-      end.click(); await sleep(60); await waitIdle();
+      // Diff review 2026-12-12, F6: the confirming click while another command runs sends nothing, so the offer and
+      // the DCS it names stay; the click after the command ends it. Home's button is the one a pilot can reach then
+      // (the top bar hides its own while a command runs; Home draws a fresh one whenever its status is rendered).
+      { ui.navigate('overview'); ui.setBusy(true); ui.renderDashboard(); const home = () => $('dashStatus').querySelector('[data-end-dcs]'); home().click(); await sleep(60);
+        const held = ui.state.dcsStuck === 'NoWindow' && ui.state.dcsStuckIds?.length === 1 && ui.state.dcsRunning && home()?.textContent === 'End DCS? Click again';
+        ui.setBusy(false); ui.navigate('support');
+        check('End DCS confirmed while another command runs keeps the offer and its question',held && shown(end) && end.textContent === 'End DCS? Click again' && bar().startsWith('DCS has no window|') && (await ui.request('dcsStatus',{})).dcsRunning); }
+      await command(() => end.click());
       check('The second click in the top bar ends DCS and the top bar is free again',!ui.state.dcsRunning && end.hidden && !dot.classList.contains('stuck') && !bar().startsWith('DCS ') && !(await ui.request('dcsStatus',{})).dcsRunning);
       await poll({simulate:true, stuck:'NoWindow'}); const again = bar().startsWith('DCS has no window|') && shown(end);
       await poll({stuck:null}); const healthy = bar() === 'DCS is running|Close DCS to apply changes or go back to stock DCS.' && end.hidden && dot.className === 'status-dot';
       await poll({stuck:'NoWindow'}); await poll({simulate:false}); await ui.request('dcsStatus',{stuck:null});
       check('The top bar goes back as soon as DCS answers again or is gone',again && healthy && end.hidden && !dot.classList.contains('stuck') && !bar().startsWith('DCS ') && !ui.state.dcsRunning && !ui.state.dcsStuck);
-      await sleep(60); await waitIdle(); }
+      await settle(); }
     // The Engine, Pupil and Audio pages re-read their status every 5 s only while the window is shown: hidden (minimised),
     // the timer stops; shown again, the page reads its status at once and the timer starts again.
     { const setHidden = hidden => { Object.defineProperty(document,'hidden',{configurable:true,get:() => hidden}); document.dispatchEvent(new Event('visibilitychange')); };
@@ -1196,7 +1285,7 @@ window.runWebSmoke = async function() {
       check('A typed 57 cm marks Medium',$('headPresets').querySelector('[data-head="57"]').getAttribute('aria-pressed') === 'true' && $('headPresets').querySelector('[data-head="60"]').getAttribute('aria-pressed') === 'false');
       const late = f('binauralLateHeadTracking');
       check('Follow the head is greyed out with a reason when this build has no pupil shift layer, usable when it has',ui.profile.desktop ? late.input.disabled && why('binauralLateHeadTracking').startsWith('In VR only')
-        : ui.state.headPoseLayer ? !late.input.disabled : late.input.disabled && why('binauralLateHeadTracking').includes('pupil shift layer'));
+        : ui.state.headPoseLayer ? !late.input.disabled : late.input.disabled && why('binauralLateHeadTracking').startsWith('Not available in this version of DCS Control.'));
       if (!wasDesktop) { $('routeSwitch').querySelector('[data-route="Desktop"]').click(); await waitIdle(); }
       check('Optimizations only keeps the Audio page (3D audio works on a monitor) and greys Follow the head with its reason',!$('nav-audio').hidden && Boolean(ui.profile.desktop) && late.input.disabled && why('binauralLateHeadTracking').startsWith('In VR only'));
       if (!wasDesktop) { $('routeSwitch').querySelector(`[data-route="${route}"]`).click(); await waitIdle(); ui.navigate('audio'); }
@@ -1207,9 +1296,9 @@ window.runWebSmoke = async function() {
       await ui.importHrtf(); await waitIdle();
       check('Importing under a name already taken asks for another one, with a free name proposed',!$('hrtfNameForm').hidden && $('hrtfNameInput').value === 'My ears 2' && $('hrtfNameLabel').textContent.includes('My ears') && ui.profile.binauralHrtf === 'My ears');
       // A name the library refuses asks again with the rule, and keeps the file picked.
-      $('hrtfNameInput').value = 'default'; $('hrtfNameForm').requestSubmit(); await sleep(50); await waitIdle();
+      $('hrtfNameInput').value = 'default'; await command(() => $('hrtfNameForm').requestSubmit());
       check('A name that cannot be used asks again with the reason, keeping the file',!$('hrtfNameForm').hidden && $('hrtfNameLabel').textContent.startsWith('Use a name of') && ui.state.hrtfSets.length === 1);
-      $('hrtfNameInput').value = 'Second set'; $('hrtfNameForm').requestSubmit(); await sleep(50); await waitIdle();
+      $('hrtfNameInput').value = 'Second set'; await command(() => $('hrtfNameForm').requestSubmit());
       check('The new name imports it',$('hrtfNameForm').hidden && ui.profile.binauralHrtf === 'Second set' && ui.state.hrtfSets.length === 2);
       ui.hrtfFixture = window.offlineFixture.sofaRejected; await ui.importHrtf(); await waitIdle();
       check('A file the converter refuses is not imported, says why and changes nothing',ui.profile.binauralHrtf === 'Second set' && ui.state.hrtfSets.length === 2 && !$('hrtfReport').hidden

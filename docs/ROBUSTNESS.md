@@ -6,8 +6,12 @@ the builds it knows. This file explains each way the levers find DCS and lists e
 address or a stamp, with a plan for each. Every lever's method is in its row of [LEVERS.md](LEVERS.md) (column
 "Finds DCS").
 
-State: `robust/s7-dev` (S7 on top of `r12/integ` bc02bccf), DCS 2.9.33.31054. Since S7 no lever or counter finds DCS by a
-fixed address or a PE stamp; the open list below is empty.
+State: `r12/integ` (550dc3b3), 2026-12-11, DCS 2.9.33.31054. S7 is merged (48387e98). Since S7 no engine-module lever or
+counter finds DCS by a fixed address or a PE stamp; the open list below is empty. Outside the engine module, dcs-cpu-opt
+still also accepts 2.9.32 builds by PE identity as a fast path (section 5); on any other build its content checks decide.
+On 2.9.33 the S7 resolution rests on the offline resolver tests: the only live resolve log on 2.9.33 (verify r12) was
+taken on trial-r12 bc02bccf, before S7; the re-read on the final package (cand-r12d) passed on 2026-12-12
+([MEASUREMENTS.md, r12 verify](MEASUREMENTS.md#r12-verify-2-9-33)).
 
 ## The rule that comes first: the terrain zone check
 
@@ -26,7 +30,8 @@ How the code enforces it:
 - `resolve/payload.h` `TargetAllowed`: code addresses learnt at run time (the developer counters' vtable slots) are
   refused when their function overlaps a zone, or when the zone cannot be located.
 - Upstream work is allowed: reducing terrain visits before they reach the visitor (for example merging each view's water
-  sample into its main sample through DCS's own merge path, `perf/f9-water-merge`) is fine, as long as the visitor and
+  sample into its main sample through DCS's own merge path, `[Water] MergeWaterSample`, `robust/water-merge`, merged in
+  r12 and NO-GO for exactness on 2.9.33) is fine, as long as the visitor and
   the check are never touched. `[RtMeasure] QuadtreeWalk` (branch `diag/rt-measure`) times the walk and must never be
   merged.
 
@@ -63,9 +68,11 @@ since wave 2 no lever uses the analysed-stamp fast path.
     permission.
 - **Resolver** (`resolver.h`): each dependency ends `Verified`, `Missing`, `Ambiguous` (more than one candidate:
   refused, never "the first one"), `Changed` (bytes, extent, call target or extracted values disagree) or `Forbidden`.
-  A lever is Ready only when every non-soft dependency is Verified. A refusal is one log line:
-  `resolve: <Lever> off: <dep> <state>: <why> (<module> 0x<stamp>)`. **The PE stamp decides nothing**; it is a cache key
-  part and a log label.
+  A lever is Ready only when every non-soft dependency is Verified. A refusal is one log line that names every
+  refusing dependency, the first one first:
+  `resolve: <Lever> off: <dep> <state>: <why> (<module> 0x<stamp>); <dep> <state>: <why> (<module> 0x<stamp>); +N
+  resting on them`. Dependencies refused only because one they rest on is refused are counted (`+N resting on them`),
+  not listed; the resolve report lists them. **The PE stamp decides nothing**; it is a cache key part and a log label.
 - **Grants and the write ledger** (`ledger.h`): a `Grant` names a Verified dependency's extent (or a runtime object
   reached through one, `Derive`). Only the resolver can make one, so a raw RVA cannot reach a write (compile time).
   Every write through `HookSlot` / `WriteBytes` is checked against its grant; with the ledger on (tests, debug runs)
@@ -153,7 +160,7 @@ hashed-byte changes, shifted fields, the zone refusal, the write ledger, the loa
 | Item | Keys | How it finds DCS now (manifest lever) |
 |---|---|---|
 | Task timing | `[General] Diagnostics` (ttiming) | `TaskTiming`: Scene's seven `collectSceneObjectsInFrustum2<N>` task vtables by RTTI, each `_Do_call` (slot 2, timed) by masked hash; the group pointer (+0x10) learnt from 14 uses. |
-| Join tail counter | `[Suite] JoinTailCount` | `JoinTailCount`: both chunk task vtables by RTTI, the slot-2 thunk exact and its jump to the hashed chunk body, the launcher and inline call by call target and pattern; edCore ThreadPool by RTTI, slot 8 hashed; GraphicsCore's wait loop inside the exported `collectRenderablesAggregated`, its slot learnt, the return address from the site. On 2.9.33 the return address had moved (0xbda59 -> 0xbda49): the reason it did not resolve on 2026-12-10. |
+| Join tail counter | `[Suite] JoinTailCount` | `JoinTailCount`: both chunk task vtables by RTTI, the slot-2 thunk exact and its jump to the hashed chunk body, the launcher and inline call by call target and pattern; edCore ThreadPool by RTTI, slot 8 hashed; GraphicsCore's wait loop inside the exported `collectRenderablesAggregated`, its slot learnt, the return address from the site. On 2.9.33 the return address had moved (0xbda59 -> 0xbda49): the reason it did not resolve on 2026-12-10. The 2026-12-11 r12 flight skipped too ("collect wait loop differs"): it flew trial-r12 bc02bccf, before S7. The S7 form has not flown yet ([Q9](MEASUREMENTS.md#q9)). |
 | Direct upload | `[Model] DirectUpload`, `[Suite] DirectUploadCount`, `DirectUploadVerify` | `DirectUploadCount` / `DirectUpload`: StructBufferManager slot 8 hashed, page fields (used, data, GPU buffer, stride) and the update slot learnt; DX11StructuredBuffer Map (slot 3) hashed with its buffer fields learnt, Unmap (slot 4) exact; the counter now also requires the learnt page layout. |
 | FX apply skip, FX apply counter | `[D3D] FxApplySkip`, `[Suite] FxApplyCount` | `FxApplyCount` / `FxApplySkip`: SPassBlock vtable by RTTI, Apply = vt[13] hashed; ApplyPassBlock, ApplyRenderStateBlock, ApplyShaderBlock and the record evaluators by call and hash; the three pdata-less leaves by their generated masked signatures; the split filter's state sites, the SRV site, DX11Renderer vt[37] drawIndirect (hash plus image-relative jump table) and its `call [rax+0x68]` site. Every offset read is an instruction byte of those hashed functions. |
 | Forward recorder counter, forward split | `[Suite] ForwardRecCount`, `ForwardSplit` | `ForwardPass`: SimplePassData vtable by RTTI, the execute body by hash, slot 19 must point at a thunk that jumps to it; seven offsets learnt and compared. `ForwardRenderer`: DX11Renderer vt[54] / vt[40] exact, +0xd4 / +0x2120 learnt from drawIndirect. Both had not started since the slot-19 thunk moved (2.9.30 0xa9ed0, 2.9.32+ 0xa9ec0). ModelDesc property classes by RTTI name. |
@@ -203,8 +210,9 @@ outside resolver dependencies. What remains is not build detection:
   safety), after finding its sites by content.
 - `audio_hooks.h`'s analysed-build fast path is verified the same way as any other build (section 4).
 - `shadow_rec.h` `CheckSortSites` is used only by a test fixture; production uses `ResolveSortIn`.
-- Offline research tools (`tools/hooks_curated.py`, `hooks_manifest.json`) still list old constants; nothing in the
-  payload reads them.
+- Legacy offline tools (`tools/hooks_curated.py`, `hooks_manifest.json`, `extract_manifest.py`,
+  `dcs_patch_check.py`) still list 2.9.32 constants; nothing in the payload reads them, and `dcs_patch_check.py`'s
+  "unchanged" is not the payload's verdict (it says so when run). Use the resolve report below.
 
 Rule, unchanged: a measurement that logged "refused" or never started is no evidence. A NO-GO cannot rest on it
 ("NO-GO needs evidence").
@@ -212,8 +220,21 @@ Rule, unchanged: a measurement that logged "refused" or never started is no evid
 ## After every DCS update
 
 1. Check `dcs.log`'s version against the install's `bin` dates before trusting a live result.
-2. Run the engine module's suite against the real install (`DCS_ROOT` set, not `none`): the resolver tests then show
-   which dependencies moved.
-3. Read the module's `resolve:` summary lines in `DcsQvCull.log`: every lever that refused names its dependency.
-4. Update [LEVERS.md](LEVERS.md)'s 2.9.x column from those lines; regenerate the manifest
+2. Run the resolve report: offline, minutes, DCS not started (it reads the DLLs from disk; nothing is injected or
+   written):
+
+       set DCS_BIN=<DCS install>\bin
+       set QV_RESOLVE_REPORT=1          (or a file path: the report is also written there)
+       artifacts\native\dcsqvcull\test\test_main.exe
+
+   It prints DCS.exe's version, per DLL the dependencies verified / moved / refused, and per lever `OK` or `REFUSED`
+   with **every** refusing dependency and its reason. Exit code 0: every lever OK; 1: a lever refused; 2: no DCS
+   install or a DLL not readable. It covers the manifest's levers only: a lever's own install-time checks, the audio
+   sites (`tools/gen_audio_sigs.py --report`), dcs-cpu-opt and the shader-side layouts (cockpit per-view constants)
+   are outside it.
+3. Run the engine module's resolver suites against the real install (`QV_RESOLVE_ONLY=1 test_main.exe`, `DCS_ROOT`
+   set, not `none`): the mutation tests then show which oracles moved.
+4. After a flight, read the module's `resolve:` lines in `DcsQvCull.log`: every lever that refused names all of its
+   refusing dependencies in one line.
+5. Update [LEVERS.md](LEVERS.md)'s 2.9.x column from the report; regenerate the manifest
    (`tools/gen_resolve_manifest.py`, its zone guard included) against the new build.

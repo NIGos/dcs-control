@@ -54,6 +54,28 @@
 // replaces both together); if not, the shadow is forgotten, the hooks are put
 // back at once by that same thread and the call is forwarded.
 //
+// Context table guard (research/ctx-table-guard): the table watch above is also what keeps other levers' hooks on
+// the same table (chain_fast.h's CSSetShader, through which shader_fast.h re-arms its Dispatch; the ExecuteCommandList
+// hook that early_shaders.h's hot-air watch counts and fixation_depth.h listens to). Without the filter those ran on
+// the worker's once-a-second re-arm only. So the three invalidator hooks (ClearState, ExecuteCommandList,
+// SwapDeviceContextState) are hooked on their own whenever such a lever asks for them (GuardWant), the filter on or
+// off, and the filter's setter hooks and sites stay governed by [D3D] SplitFilter / SplitFilterOps alone.
+// Rewrites are found where they happen: SwapDeviceContextState's slot (131) is never rewritten, so its hook sees every
+// swap (Quad Views Foveated swaps DCS's context in xrEndFrame every frame; gpu_pass_timing.h) and, after d3d11's
+// call returns, finds the table rewritten by ClearState's slot no longer holding ours. A swap leaves a stand-in table
+// that d3d11's next call on the context replaces (a getter too; WARP, ctx_guard_test.h), so the swap hook settles it
+// first with IAGetPrimitiveTopology (no state, no GPU work) and only then puts the hooks back; the ClearState hook
+// sees any other rewrite inside a ClearState. SetMultithreadProtected (not a context table entry) is found at the
+// next swap, or by the worker's second (GuardTick; it may land on a stand-in that DCS's next call replaces, then the
+// next swap or second puts it back). Without the filter the guard re-hooks at
+// once on that thread (no shadow, so no thread may skip against a stale one); with the filter live it only tells the
+// other levers (g_afterRewrite) and leaves its own hooks to the filtering thread as before (Hooked). The hot path
+// (sites, setters, draws) gains nothing: the three hooked calls are a few per frame.
+// Under a device proxy's wrapper the guard installs nothing: the wrapper's table is the proxy's class vtable, which
+// d3d11 never rewrites (d3d_proxy.h; GitHub #61's log: CSSetShader hook re-armed 0 times while 24 k calcoffsets
+// substitutions ran), so the other levers' hooks there stay without it, and the wrapper's table gets no new entry.
+// The D3D meter ([D3D] Meter=1) hooks the same slots: the guard refuses it, as the filter does.
+//
 // Only DCS's immediate context is filtered (renderer+0x30, taken from the
 // first topology or input-layout site call; GetType must say immediate).
 // Other contexts, deferred ones included, are forwarded through their table.
@@ -70,9 +92,12 @@
 // [Suite] SplitFilterVerify: before each skip the binding is read back with
 // the Get* call and compared; a mismatch forwards that call, latches the
 // filter off for the session and logs a sample. [Suite] BenchSplitFilter:
-// bench mode 27, OFF = stock (no patch, no hook), ON = filter.
+// bench mode 27, OFF = no patch and no filter hook (the guard's three hooks
+// stay while ChainFast / ShaderFast / EarlyShaders / FixationDepth want them,
+// in both arms: the A/B measures the filter alone), ON = filter.
 // Off (key, kill switch, bench OFF) restores every site, table entry and
-// vtable slot: byte-identical stock.
+// vtable slot: byte-identical stock; only the guard's three slots stay while
+// another lever wants them (below), and they go too when none does.
 // Fail-safe: any byte, hash, export or thunk mismatch, or the D3D meter
 // already hooking the context ([D3D] Meter=1), turns it off with a log line.
 // Update-robust (wave 1, S5): found and verified by content on any build
@@ -199,6 +224,10 @@ std::atomic<void (*)()> g_afterRewrite{nullptr};
 void** g_table = nullptr;            // its vtable (inside the context object)
 int g_slot[kHookCount] = {};
 void* volatile g_orig[kHookCount] = {};  // d3d11's entries, refreshed with every re-hook
+// The slots our hooks hold now (bit = Hook): the filter's set while it is hooked, else the guard's three while a lever
+// wants them, else none. Written under g_patchLock.
+std::atomic<uint32_t> g_hookMask{0};
+std::atomic<bool> g_anyHooked{false};  // g_hookMask != 0 (the filter's or the guard's hooks are in g_table)
 std::atomic<bool> g_verify{false};
 std::atomic<bool> g_count{false};
 std::atomic<bool> g_disabled{false};  // latched off for the session (verify mismatch)
@@ -271,8 +300,17 @@ constexpr uint32_t kAllOps = (1u << kOpCount) - 1;
 constexpr uint32_t kDefaultOps = kAllOps & ~((1u << kBlend) | (1u << kDepth));
 std::atomic<uint32_t> g_opMask{kDefaultOps};
 uint32_t g_active = 0;  // the mask the current patches and hooks were made with
-inline bool On(int h) { return h >= kOpCount || ((g_active >> h) & 1); }
+// An op whose sites and FX call-table entries are patched (the filter's ops).
+inline bool OpOn(int op) { return (g_active >> op) & 1; }
+// A table slot our hooks hold (the filter's: its ops' setters and every invalidator; the guard's: kGuardSlots).
+inline bool On(int h) { return (g_hookMask.load(std::memory_order_relaxed) >> h) & 1; }
+// The guard's slots: the invalidators that see d3d11's table rewrites, and the command-list count.
+constexpr uint32_t kGuardSlots = (1u << kHClearState) | (1u << kHExecuteCommandList) | (1u << kHSwap);
+inline uint32_t FilterSlots() {
+  return (g_active & kAllOps) | kGuardSlots | (1u << kHVSSetCB1) | (1u << kHPSSetCB1);
+}
 std::atomic<int> g_state{0};  // 0 not installed, 1 checked and ready to attach, -1 failed
+// g_hooked: the FILTER's table hooks are in (its setters and invalidators); the guard's alone do not set it.
 std::atomic<bool> g_sitesPatched{false}, g_hooked{false}, g_attached{false};
 
 // ---------------------------------------------------------------------------
@@ -366,12 +404,25 @@ inline void Reset(Ctx* c) {
   g_sh.ForgetAll();
   if (g_count.load(std::memory_order_relaxed)) g_c.resets++;
 }
+
+// Context table guard: a rewrite found right after a ClearState / SwapDeviceContextState returned (see the header).
+std::atomic<uint64_t> g_guardRewrites{0};  // rewrites found after one of those calls
+void RewriteSeen();
+void STDMETHODCALLTYPE H_ClearState(Ctx* c);
+// d3d11 rewrites slots 7..147 together, ClearState's among them: our hook gone from it = the table was rewritten.
+inline void AfterTableCall(Ctx* c) {
+  void** vt = *reinterpret_cast<void***>(c);
+  if (vt != g_table || vt[g_slot[kHClearState]] == reinterpret_cast<void*>(&H_ClearState)) return;
+  RewriteSeen();
+}
+
 // The shadow is forgotten before and after: d3d11 may rewrite the table
 // inside the call, and the state after it is not tracked.
 void STDMETHODCALLTYPE H_ClearState(Ctx* c) {
   Reset(c);
   Orig<decltype(&H_ClearState)>(kHClearState)(c);
   if (Mine(c)) g_sh.ForgetAll();
+  AfterTableCall(c);
 }
 // Command lists executed on DCS's immediate context through this hook (early_shaders.h hot-air skip: a heat pass
 // that executed one is not known to be empty).
@@ -390,10 +441,21 @@ void STDMETHODCALLTYPE H_ExecuteCommandList(Ctx* c, ID3D11CommandList* l, BOOL r
   if (Mine(c)) g_sh.ForgetAll();
   NotifyEcl(c);
 }
+// SwapDeviceContextState leaves a stand-in table: its first other call (a getter too) puts d3d11's real one in and drops
+// whatever was hooked in between (WARP, ctx_guard_test.h: 127 slots at the swap, 127 again at the next call, 0 after;
+// GetType does not, a getter like IAGetPrimitiveTopology does). So the table is settled here, on the swapping thread,
+// with a getter that changes no state, before anything goes back in; otherwise the first state call after the swap
+// would take the hooks out again until the next swap.
 void STDMETHODCALLTYPE H_SwapDeviceContextState(Ctx* c, ID3DDeviceContextState* s, ID3DDeviceContextState** p) {
   Reset(c);
   Orig<decltype(&H_SwapDeviceContextState)>(kHSwap)(c, s, p);
   if (Mine(c)) g_sh.ForgetAll();
+  void** vt = *reinterpret_cast<void***>(c);
+  if (vt == g_table && vt[g_slot[kHClearState]] != reinterpret_cast<void*>(&H_ClearState)) {
+    D3D11_PRIMITIVE_TOPOLOGY t;
+    c->IAGetPrimitiveTopology(&t);
+  }
+  AfterTableCall(c);
 }
 // Constant buffers with offsets: the pointer alone no longer says what is bound.
 void STDMETHODCALLTYPE H_VSSetConstantBuffers1(Ctx* c, UINT s, UINT n, ID3D11Buffer* const* b, const UINT* f,
@@ -728,58 +790,186 @@ bool RepatchLocked() {
   return true;
 }
 
-void WithdrawLocked() {
+// d3d11's entries back in the given slots where ours is (another hook on top keeps ours in its chain).
+void WithdrawLocked(uint32_t mask) {
   void** vt = g_table;
   for (int i = 0; i < kHookCount; ++i)
-    if (On(i) && vt[g_slot[i]] == kHooks[i]) d3ds::WriteTablePointer(&vt[g_slot[i]], g_orig[i]);
+    if (((mask >> i) & 1) && vt[g_slot[i]] == kHooks[i]) d3ds::WriteTablePointer(&vt[g_slot[i]], g_orig[i]);
 }
 
-bool SafeRepatch(bool want) {
+// The table hooks become exactly `want` on `table`: slots left out are given back, new ones take the slot's entry as
+// d3d11's (an older payload's registry entry dropped first) and go in through RepatchLocked (R48: never over another
+// hook of ours). Another table than the hooked one: the old one is given back first. Caller holds g_patchLock.
+void SetHooksLocked(void** table, uint32_t want) {
+  uint32_t have = g_hookMask.load();
+  if (have && g_table && table != g_table) {
+    WithdrawLocked(have);
+    have = 0;
+  }
+  if (const uint32_t drop = have & ~want) WithdrawLocked(drop);
+  g_hookMask = have & want;
+  g_anyHooked = (have & want) != 0;
+  if (!want) return;
+  g_table = table;
+  const uint32_t add = want & ~have;
+  for (int i = 0; i < kHookCount; ++i) {
+    if (!((add >> i) & 1)) continue;
+    void** slot = &table[g_slot[i]];
+    if (g_api) g_api->restore(slot);  // drop stale registry entries an older payload made here
+    if (*slot != kHooks[i]) g_orig[i] = *slot;
+  }
+  g_hookMask = want;
+  g_anyHooked = true;
+  RepatchLocked();
+}
+
+bool SafeSetHooks(void** table, uint32_t want) {
   __try {
-    if (want)
-      RepatchLocked();
-    else
-      WithdrawLocked();
+    SetHooksLocked(table, want);
     return true;
   } __except (EXCEPTION_EXECUTE_HANDLER) {
     return false;
   }
 }
 
-// Filter thread: re-hook at once unless another thread is doing it.
+bool SafeRepatch() {
+  __try {
+    RepatchLocked();
+    return true;
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    return false;
+  }
+}
+
+// Filter thread (or, guard alone, whoever found the rewrite): re-hook at once unless another thread is doing it.
 bool TryRepatchInline() {
-  if (!g_hooked.load(std::memory_order_relaxed) || !TryAcquireSRWLockExclusive(&g_patchLock)) return false;
-  const bool ok = g_hooked.load() && SafeRepatch(true);
+  if (!g_anyHooked.load(std::memory_order_relaxed) || !TryAcquireSRWLockExclusive(&g_patchLock)) return false;
+  const bool ok = g_anyHooked.load() && SafeRepatch();
   ReleaseSRWLockExclusive(&g_patchLock);
   return ok;
 }
+
+// ---------------------------------------------------------------------------
+// Context table guard: users, install, the worker's second (see the header)
+// ---------------------------------------------------------------------------
+
+enum GuardUser : uint32_t { kGuardChainFast = 1, kGuardShaderFast = 2, kGuardHeat = 4, kGuardFixDepth = 8 };
+std::atomic<uint32_t> g_guardUsers{0};      // the levers that want the guard now
+void** g_guardTable = nullptr;              // the table GuardTick last asked to hold (worker; compared, never read)
+std::atomic<int> g_guardState{0};           // 0 may install, -1 refused for the session (meter, wrapper, fault)
+std::atomic<uint64_t> g_guardTickRearms{0}; // rewrites only the worker's second found (no swap since)
+std::string g_guardWhy;                     // why refused (tests, the status)
+
+// A lever wants the guard / no longer does. Any thread. DCS's context comes with the worker's GuardTick (from a lever
+// that holds a reference on it), never from here: a pointer kept here could outlive its device.
+inline void GuardWant(uint32_t user) { g_guardUsers.fetch_or(user); }
+inline void GuardDrop(uint32_t user) { g_guardUsers.fetch_and(~user); }
+
+// The guard's slots are in (its own, or the filter's set, which holds them too).
+inline bool GuardActive() {
+  return g_anyHooked.load(std::memory_order_acquire) &&
+         (g_hookMask.load(std::memory_order_relaxed) & kGuardSlots) == kGuardSlots;
+}
+
+// The guard's slots stay when the filter's go: a lever wants them, the engine is on and the guard is not refused.
+std::atomic<bool> g_guardWanted{false};  // set by GuardTick
 
 bool HookTable() {
   if (g_hooked.load()) return true;
   Ctx* c = g_ctx.load();
   if (!c) return false;
-  g_table = *reinterpret_cast<void***>(c);
   AcquireSRWLockExclusive(&g_patchLock);
-  for (int i = 0; i < kHookCount; ++i) {
-    if (!On(i)) continue;
-    void** slot = &g_table[g_slot[i]];
-    if (g_api) g_api->restore(slot);  // drop stale registry entries an older payload made here
-    g_orig[i] = *slot;
-  }
-  g_hooked = true;
-  const bool ok = SafeRepatch(true);
+  const bool ok = SafeSetHooks(*reinterpret_cast<void***>(c), FilterSlots());
+  if (ok) g_hooked = true;
   ReleaseSRWLockExclusive(&g_patchLock);
-  if (!ok) {
-    g_hooked = false;
-    return false;
-  }
-  return true;
+  return ok;
 }
 
+// The filter's hooks out; the guard's three stay when a lever still wants them on this table.
 void UnhookTable() {
   AcquireSRWLockExclusive(&g_patchLock);
-  if (g_hooked.exchange(false)) SafeRepatch(false);
+  if (g_hooked.exchange(false)) {
+    const bool keep = g_guardWanted.load() && g_guardTable == g_table;
+    SafeSetHooks(g_table, keep ? kGuardSlots : 0);
+  }
   ReleaseSRWLockExclusive(&g_patchLock);
+}
+
+// Every hook of ours out of the table (payload stop, tests).
+void UnhookAll() {
+  AcquireSRWLockExclusive(&g_patchLock);
+  g_hooked = false;
+  if (g_hookMask.load()) SafeSetHooks(g_table, 0);
+  ReleaseSRWLockExclusive(&g_patchLock);
+}
+
+// A rewrite found right after a ClearState / SwapDeviceContextState. The filter live: the other levers' hooks now
+// (g_afterRewrite), the filter's own at its next site call on the filtering thread (Hooked; a re-hook from another
+// thread raced with it, 2026-10-09). Otherwise (the guard alone, or a latched filter): no shadow is used, so this
+// thread puts everything back at once (RepatchLocked calls g_afterRewrite).
+bool Live();
+void RewriteSeen() {
+  g_guardRewrites.fetch_add(1, std::memory_order_relaxed);
+  if (Live()) {
+    if (auto f = g_afterRewrite.load(std::memory_order_acquire)) f();
+    return;
+  }
+  TryRepatchInline();
+}
+
+void GuardRefuse(const char* why) {
+  g_guardWhy = why;
+  g_guardState = -1;
+  Log("context table guard: %s; ChainFast / ShaderFast re-armed once per second only", why);
+}
+
+// Worker, every second (main/worker.inc TickEngineParts; never in PerceptionOnly). engineOff: the kill switch. ctx: DCS's
+// immediate context from a lever that holds a reference on it (null: none known yet).
+void GuardTick(bool engineOff, void* ctx) {
+  const bool want = !engineOff && g_guardUsers.load() != 0 && g_guardState.load() >= 0;
+  if (want && ctx) g_guardTable = *static_cast<void***>(ctx);  // the filter's detach keeps the three on this table
+  g_guardWanted = want;
+  if (g_hooked.load()) return;  // the filter's hooks hold the guard's slots; its sites and these hooks catch rewrites
+  if (!want) {
+    if (g_anyHooked.load()) {
+      AcquireSRWLockExclusive(&g_patchLock);
+      if (!g_hooked.load()) SafeSetHooks(g_table, 0);
+      ReleaseSRWLockExclusive(&g_patchLock);
+      Log("context table guard: off (no lever needs it)");
+    }
+    return;
+  }
+  if (!ctx) return;  // no lever knows DCS's context yet
+  if (g_anyHooked.load() && g_guardTable == g_table) {
+    // A rewrite no hook of ours saw (SetMultithreadProtected with no swap since): back now.
+    if (static_cast<void**>(g_table)[g_slot[kHClearState]] != kHooks[kHClearState] && TryRepatchInline())
+      g_guardTickRearms.fetch_add(1, std::memory_order_relaxed);
+    return;
+  }
+  if (g_cfg.d3dMeter || d3ds::g_rendererDrawSlot || d3ds::g_vtblCount.load() > 0)
+    return GuardRefuse("the D3D meter ([D3D] Meter=1) hooks the same context slots, left out");
+  const d3dproxy::Verdict v = d3dproxy::Classify(ctx);
+  if (v.kind == d3dproxy::kProxy) {
+    d3dproxy::Report(v, ctx, "context", "the context table guard",
+                     "context table guard left out (d3d11 never rewrites the wrapper's table: hooks there stay)");
+    g_guardWhy = "DCS's context is a device proxy's wrapper";
+    g_guardState = -1;
+    Log("context table guard: DCS's context %p is a device proxy's wrapper; nothing to guard (its table is not "
+        "rewritten by d3d11), nothing hooked",
+        ctx);
+    return;
+  }
+  for (int i = 0; i < kHookCount; ++i) {
+    g_slot[i] = DcsQv_ContextSlot(kSlotNames[i]);
+    if (g_slot[i] < 0) return GuardRefuse("a context slot is unknown, left out");
+  }
+  AcquireSRWLockExclusive(&g_patchLock);
+  const bool ok = g_hooked.load() || SafeSetHooks(*static_cast<void***>(ctx), kGuardSlots);
+  ReleaseSRWLockExclusive(&g_patchLock);
+  if (!ok) return GuardRefuse("hooking the context table faulted, left out");
+  Log("context table guard: on, DCS's context %p, table %p (ClearState, ExecuteCommandList, SwapDeviceContextState "
+      "hooked for levers 0x%x; [D3D] SplitFilter off)",
+      ctx, static_cast<void*>(g_table), g_guardUsers.load());
 }
 
 // ---------------------------------------------------------------------------
@@ -928,7 +1118,7 @@ bool WriteSitesSuspended(bool on) {
   uint8_t want[kMaxSites][6];
   for (int i = 0; i < g_siteCount; ++i) {
     uint8_t* site = g_base + g_sites[i].rva;
-    if (on && !On(g_sites[i].op)) {
+    if (on && !OpOn(g_sites[i].op)) {
       memcpy(g_savedSite[i], site, 6);  // op not filtered: left as is
       memcpy(want[i], site, 6);
     } else if (on) {
@@ -964,7 +1154,7 @@ bool PatchSites(bool on) {
   if (g_sitesPatched.load() == on) return true;
   if (on) {
     for (int i = 0; i < g_tableCount; ++i) {
-      if (!On(g_tables[i].op)) continue;
+      if (!OpOn(g_tables[i].op)) continue;
       void** slot = reinterpret_cast<void**>(g_base + g_tables[i].rva);
       const bool hooked = g_granted ? resolve::ledger::HookSlot(g_res.tableGrant[i], kFilters[g_tables[i].op], &g_tableOrig[i])
                                     : HookSlot(slot, kFilters[g_tables[i].op], &g_tableOrig[i]);
@@ -1089,9 +1279,12 @@ void Detach() {
 
 bool Live() { return g_live.load() != nullptr; }
 
-// Payload stop / hot reload: everything back to stock.
+// Payload stop / hot reload: everything back to stock (the guard's hooks too).
 void Shutdown() {
+  g_guardUsers = 0;
+  g_guardWanted = false;
   if (g_state.load() > 0) Detach();
+  UnhookAll();
 }
 
 // ---------------------------------------------------------------------------
@@ -1134,8 +1327,8 @@ void LogCounters(const char* label, double frames) {
     Log("%s", line);
   }
   Log("    estimate at the offline ns per redundant call: %.3f ms/frame saved by the skips (filter overhead not "
-      "included)",
-      estMs);
+      "included); table rewrites found right after a ClearState / SwapDeviceContextState %llu",
+      estMs, static_cast<unsigned long long>(g_guardRewrites.load()));
   std::lock_guard<std::mutex> lock(g_sampleMutex);
   for (auto& l : g_samples) Log("    %s", l.c_str());
   g_samples.clear();

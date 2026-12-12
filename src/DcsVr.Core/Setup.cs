@@ -36,7 +36,7 @@ public static class Readiness
         try
         {
             if (inventory.DcsExecutable is { } exe && File.Exists(exe)) LaunchSafety.EnsureNotElevated(exe);
-            else if (LaunchSafety.CurrentProcessElevated) throw new InvalidOperationException("DCS Control is running as administrator. Reopen it without administrator rights.");
+            else if (LaunchSafety.CurrentProcessElevated) throw new InvalidOperationException(LaunchSafety.AppElevatedMessage);
             Add("elevation", CheckState.Pass, "Runs without admin rights", "DCS starts without administrator rights, so it loads the headset software and add-ons this profile sets up.");
         }
         catch (InvalidOperationException e) { Add("elevation", CheckState.Error, "Runs without admin rights", e.Message); }
@@ -53,7 +53,7 @@ public static class Readiness
         checks.AddRange(DxgiChecks(profile, service.ForeignDxgi(profile, inventory), service.GraphicsAddon(inventory)));
         var running = profile.Desktop ? new ActiveRouteState(null, "", default) : ActiveRouteProvider();
         if (running.Route is { } activeRoute && activeRoute != profile.Runtime)
-            Add("route-mismatch", CheckState.Error, "Headset route", running.Summary + " This profile uses " + HeadsetRoute.Describe(profile.Runtime) + ". Change How you fly in the right panel, or close the other headset software, before launching.");
+            Add("route-mismatch", CheckState.Error, "Headset route", running.Summary + " This profile uses " + HeadsetRoute.Describe(profile.Runtime) + ". Change How you fly in the top bar, or close the other headset software.");
         else if (running.Route is not null) Add("route-mismatch", CheckState.Pass, "Headset route", running.Summary);
         else if (profile.Runtime == RuntimeKind.VirtualDesktop && !profile.Desktop)
             Add("virtual-desktop", CheckState.Warning, "Virtual Desktop", "Virtual Desktop is not streaming through VDXR. Connect the Quest, and set OpenXR Runtime to VDXR in the Streamer app.", "virtualdesktop");
@@ -80,9 +80,9 @@ public static class Readiness
         if (profile.UsesBinauralAudio)
         {
             if (!profile.BinauralHrtf.Equals(Binaural.DefaultHrtf, StringComparison.OrdinalIgnoreCase) && Binaural.IsValidHrtfName(profile.BinauralHrtf) && !service.Hrtf.Contains(profile.BinauralHrtf))
-                Add("audio-hrtf-missing", CheckState.Warning, "3D headphone audio", $"Your HRTF set \"{profile.BinauralHrtf}\" is missing, so the generic one is used. Import the SOFA file again on the Audio page, or choose Generic.");
+                Add("audio-hrtf-missing", CheckState.Warning, "3D headphone audio", $"Your HRTF profile \"{profile.BinauralHrtf}\" is missing, so the generic one is used. Import the SOFA file again on the Audio page, or choose Generic.");
             if (profile.UsesHeadPosePublish && !File.Exists(Path.Combine(service.DistributionRoot, "components/pupilshift/XR_APILAYER_DCSVR_pupil_shift.dll")))
-                Add("audio-head-pose", CheckState.Manual, "3D headphone audio", "Follow the head between frames needs the pupil shift layer, which this DCS Control build does not have. Sounds follow DCS's own head position.");
+                Add("audio-head-pose", CheckState.Manual, "3D headphone audio", "Update head tracking between frames is not available in this version of DCS Control. Sounds follow DCS's own head position.");
             // Only about a DCS start that had it on (the applied profile's), never one from before it was turned on.
             if (inventory.OptionsPath is { } audioOptions && File.Exists(audioOptions) && service.ReadAppliedProfile()?.Profile.ForLaunch().UsesBinauralAudio == true
                 && Binaural.ReadStatus(audioOptions, inventory.DcsRunning) is { } audio)
@@ -90,9 +90,9 @@ public static class Readiness
                 if (audio.State == "off" && audio.Reason is { } reason)
                     Add("audio-status", CheckState.Warning, "3D headphone audio", $"At the last DCS start it stayed off: {reason}. DCS's own sound played.");
                 if (audio.HrtfFallback is { } refused)
-                    Add("audio-hrtf-refused", CheckState.Warning, "3D headphone audio", $"At the last DCS start your HRTF set{(refused == Binaural.ModulePersonalSet ? "" : $" \"{refused}\"")} could not be used ({audio.HrtfFallbackReason}), so the generic one played. Import the SOFA file again on the Audio page.");
+                    Add("audio-hrtf-refused", CheckState.Warning, "3D headphone audio", $"At the last DCS start your HRTF profile{(refused == Binaural.ModulePersonalSet ? "" : $" \"{refused}\"")} could not be used ({audio.HrtfFallbackReason}), so the generic one played. Import the SOFA file again on the Audio page.");
                 else if (audio.Backoffs > 0)
-                    Add("audio-backoff", CheckState.Manual, "3D headphone audio", $"At the last DCS start it rendered fewer sounds in 3D to stay within its CPU budget{(audio.MaxObjectsNow is { } n ? $" (down to {n})" : "")}. Raise CPU budget on the Audio page if your CPU has room, or lower Most 3D sounds.");
+                    Add("audio-backoff", CheckState.Manual, "3D headphone audio", $"At the last DCS start it rendered fewer sounds in 3D to stay within its CPU budget{(audio.MaxObjectsNow is { } n ? $" (down to {n})" : "")}. Raise CPU budget on the Audio page if your CPU has room, or lower Maximum 3D sounds.");
                 // Cockpit space's first CPU step: its early reflections went off (the tail stayed).
                 if (audio.CockpitSpace is { EarlyOffs: > 0 } space)
                     Add("audio-space-early", CheckState.Manual, "Cockpit space", $"At the last DCS start Cockpit space left out its close reflections {(space.EarlyOffs == 1 ? "once" : space.EarlyOffs + " times")} to stay within the CPU budget. Raise CPU budget on the Audio page if your CPU has room, or choose Subtle.");
@@ -140,10 +140,10 @@ public static class Readiness
         {
             var driver = inventory.Drivers.FirstOrDefault(d => d.Name.Contains("customheadset", StringComparison.OrdinalIgnoreCase));
             Add("sboys-registration", driver is { LibraryExists: true, Blocked: false } ? CheckState.Pass : CheckState.Error,
-                "Sboys SteamVR driver", driver is null ? "Prepare Sboys, open its tool, and install the driver from About. Refresh checks afterward." : driver.Blocked ? "SteamVR has disabled or blocked this driver. Enable it in SteamVR Manage Add-ons." : driver.LibraryExists ? driver.Directory : "The registered driver DLL is missing or is not x64.", "sboys");
+                "Sboys SteamVR driver", driver is null ? "The Sboys driver is not installed. On DCS & headset press Download / verify, then Open Sboys tool and choose About → Install driver. Then press Check this PC." : driver.Blocked ? "SteamVR has disabled or blocked this driver. Enable it in SteamVR Manage Add-ons." : driver.LibraryExists ? driver.Directory : "The registered driver DLL is missing or is not x64.", "sboys");
             if (driver is not null)
                 Add("sboys-version", GazeBridge.RuntimeProvidesGaze(inventory) ? CheckState.Pass : driver.Version is null ? CheckState.Warning : CheckState.Error,
-                    "Sboys driver version", "Detected " + (driver.Version ?? "unversioned driver") + ". The managed official package is 1.3.0. Install/reinstall it from the prepared Sboys tool's About page before this test.", "sboys");
+                    "Sboys driver version", "Found " + (driver.Version is { } found ? "driver " + found : "a driver without a version") + ". DCS Control works with 1.3.0. To install it, open the Sboys tool and choose About → Install driver.", "sboys");
             if (profile.Gaze == GazeMode.EyeTracked && (profile.QuadViews != QuadProvider.None || profile.UsesCheeky))
             {
                 var gaze = GazeBridge.Find(inventory);
@@ -152,11 +152,11 @@ public static class Readiness
                 catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
                 if (gaze is null && GazeBridge.RuntimeProvidesGaze(inventory))
                     Add("gaze-bridge", CheckState.Manual, "SteamVR OpenXR eye gaze",
-                        "Sboys " + driver?.Version + " provides eye tracking to SteamVR, which exposes XR_EXT_eye_gaze_interaction to Quad Views. No separate bridge is needed. Calibrate eye tracking and verify in the headset that the focus region follows your gaze.", "gaze");
+                        "Sboys " + driver?.Version + " gives Quad Views eye tracking through SteamVR. Calibrate eye tracking, then check in the headset that the focus area follows your eyes.", "gaze");
                 else
                 Add("gaze-bridge", gaze is not null && orderable is not null && NativeBinary.IsX64(gaze.LibraryPath!) ? CheckState.Pass : CheckState.Error, "SteamVR OpenXR gaze bridge",
-                    gaze is not null && orderable is null ? "The bridge manifest has no disable_environment, so it cannot be loaded below Quad Views. Update OpenXR-Eye-Trackers or choose Fixed focus." :
-                    gaze is null ? "Dynamic OpenXR gaze needs a bridge such as OpenXR-Eye-Trackers. Its archived Crystal guide does not establish Crystal Super compatibility. Validate its gaze test app; choose Fixed focus explicitly if unavailable." : "Enabled bridge detected. The profile loads it explicitly below Quad Views. Valid eye data and Crystal Super support still need a headset test.", "gaze");
+                    gaze is not null && orderable is null ? "This version of OpenXR-Eye-Trackers is too old to work with Quad Views. Update it, or set Focus movement to Fixed." :
+                    gaze is null ? "No eye-tracking bridge for SteamVR was found. Install OpenXR-Eye-Trackers and try its gaze test app, or set Focus movement to Fixed. It is not confirmed on the Crystal Super." : "Eye-tracking bridge found. In the headset, check that the focus area follows your eyes.", "gaze");
             }
         }
         if (profile.Desktop)
@@ -203,7 +203,7 @@ public static class Readiness
         {
             var name = same && addon!.IsReShade ? GraphicsAddons.ReShade : dxgi.Name;
             var detail = profile.KeepOtherDxgi
-                ? $"DCS's bin folder has a dxgi.dll from {name} ({dxgi.Path}). DLSS 5 needs that file name, so Launch DCS backs it up and loads it together with DLSS 5: {name} keeps working. If DCS misbehaves with both, turn off Keep another program's dxgi.dll working on the DLSS page."
+                ? $"DCS's bin folder has a dxgi.dll from {name} ({dxgi.Path}). DLSS 5 needs that file name, so Launch DCS backs it up and loads it together with DLSS 5: {name} keeps working. If DCS misbehaves with both, turn off Keep existing dxgi.dll on the DLSS page."
                 : $"DCS's bin folder has a dxgi.dll from {name} ({dxgi.Path}). DLSS 5 needs that file name, so Launch DCS backs it up and sets it aside while this profile is applied: {name} is off in DCS until Back to stock DCS puts it back.";
             // Kept working, its effects may still cover only part of the image: the add-on's note, said once here.
             if (same && profile.KeepOtherDxgi) detail += " " + GraphicsAddons.EffectsNote;

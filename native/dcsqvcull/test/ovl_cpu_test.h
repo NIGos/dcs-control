@@ -2485,6 +2485,31 @@ void TestReplica() {
     Check(back0 && !r && back && oc::g_os.installRollback.load() == rb0 + 1,
           "ovl cpu render point: uninstall puts the import slot back; the replay slot failing to hook rolls back the "
           "filter slots and the render slot");
+    // Another tool's hook in the import slot (0.7.6 refused the whole feature; 0.7.5 fell back): the slot is not
+    // ours to hook, the overlays install without the render point and the foreign hook stays in its slot.
+    static int foreignCalls = 0;
+    foreignCalls = 0;
+    auto foreign = +[](void* ro, uint32_t pass) {
+      ++foreignCalls;
+      RenderImpl(ro, pass);
+    };
+    void* const exp = reinterpret_cast<void*>(&RenderImpl);
+    const bool cleanOwn = oc::RenderSlotClean(g_renderIat, exp, &oc::PlainSlot);
+    g_renderIat[0] = reinterpret_cast<void*>(foreign);
+    const bool cleanForeign = oc::RenderSlotClean(g_renderIat, exp, &oc::PlainSlot);
+    const bool cleanNull = oc::RenderSlotClean(nullptr, exp, &oc::PlainSlot) ||
+                           oc::RenderSlotClean(g_renderIat, nullptr, &oc::PlainSlot);
+    const bool inst = oc::InstallAt(&g_handlerVt[3], &g_visVt[2], &g_compVt[2], &g_curCtx, g_visVt, false,
+                                    cleanForeign ? g_renderIat : nullptr, nullptr);
+    const bool kept = g_renderIat[0] == reinterpret_cast<void*>(foreign) && oc::g_slotRender == nullptr &&
+                      g_handlerVt[3] == reinterpret_cast<void*>(&oc::ReplayHook);
+    oc::Uninstall();
+    const bool keptAfter = g_renderIat[0] == reinterpret_cast<void*>(foreign) &&
+                           g_handlerVt[3] == reinterpret_cast<void*>(&ReplayImpl);
+    g_renderIat[0] = reinterpret_cast<void*>(&RenderImpl);
+    Check(cleanOwn && !cleanForeign && !cleanNull && inst && kept && keptAfter,
+          "ovl cpu render point: another tool's hook in the import slot is left in place (install and uninstall), "
+          "and the overlays install without the render point (whole-frame scan) instead of refusing");
     oc::InstallAt(&g_handlerVt[3], &g_visVt[2], &g_compVt[2], &g_curCtx, g_visVt, false);
     ClearFailHistory();
     waitBlock();

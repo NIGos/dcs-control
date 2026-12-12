@@ -254,19 +254,19 @@ public sealed partial record PupilShiftStatus(string State, string Summary, bool
             var warnings = new List<string>();
             var span = gazeX is { } sx ? sx.Max - sx.Min : 0;
             if (withGaze >= 30 && span < 5)
-                warnings.Add("The gaze barely moved during the flight (less than 5 degrees). The focus area may not follow your eyes: check eye tracking in Pimax Play.");
+                warnings.Add("Your gaze moved less than 5 degrees during the flight, so the focus area did not follow your eyes. Check eye tracking in Pimax Play.");
             var runtimeEyeMoves = last is { } l && l.RuntimeEyeX.Max - l.RuntimeEyeX.Min > 0.5;
             if (runtimeEyeMoves)
-                warnings.Add("The runtime moves the eye position itself with the gaze; the correction would be applied twice. Turn Pupil shift off and report it.");
+                warnings.Add("Your headset software already corrects for pupil movement. Turn Pupil shift off, and please send a diagnostic package.");
             var (state, summary) = last switch
             {
-                _ when !pupilEnabled => ("disabled", "Pupil shift is off in this profile; the layer runs for Depth boost."),
+                _ when !pupilEnabled => ("disabled", "Pupil shift is off. Depth boost still runs."),
                 null => ("waiting", "Loaded by DCS; no statistics yet."),
                 // After the flight, the whole flight counts: its last second (leaving VR, the switch pressed) says little.
                 _ when !live && withGaze > 0 && restored != 0 => ("working", string.Create(CultureInfo.InvariantCulture, $"Worked: each eye followed its pupil for {withGaze} of {seconds} seconds, up to {maxShift:0.0} mm.")),
                 { CorrectionOff: true } => ("off", "Loaded, switched off in flight."),
                 { Shifted: 0 } => ("no-gaze", "Loaded, but no gaze arrives: the profile needs eye-tracked Quad Views, and the headset's eye tracking must be on."),
-                _ when restored == 0 => ("not-restored", "Shifting, but no projection view was handed back to the runtime unchanged: report it."),
+                _ when restored == 0 => ("not-restored", "Pupil shift is running, but a self-check failed. Please send a diagnostic package."),
                 _ => ("working", string.Create(CultureInfo.InvariantCulture, $"Working: each eye follows its pupil, up to {maxShift:0.0} mm this flight.")),
             };
             var depth = depthEnabled || depthLast is not null ? ReadDepth(depthEnabled, depthLast, live, depthProven, sceneSeen, depthMax, boostedSeconds, nearSeconds, farSeconds, depthSeconds, depthKey, depthPath, engineEvent) with
@@ -286,18 +286,18 @@ public sealed partial record PupilShiftStatus(string State, string Summary, bool
         var sceneLess = last is { Source: not "depth" } && !sceneSeen;
         var (state, summary) = last switch
         {
-            _ when !enabled => ("disabled", "Not on in the running layer. Launch DCS installs it with a profile that uses it."),
+            _ when !enabled => ("disabled", "Not running in this flight. It starts at the next Launch DCS."),
             null => ("waiting", "Loaded; no statistics yet."),
             // After the flight, the whole flight counts.
             _ when !live && proven && max > 1.0005 => ("working", string.Create(CultureInfo.InvariantCulture, $"Worked: up to ×{max:0.00}, boosted for {boosted:0} of {seconds} seconds.")),
             { On: false } => ("off", "Loaded, switched off in flight."),
             // The path the layer named last: without the engine's dual camera it holds ×1 (not with Legacy=1).
             _ when path != "dual" && path != "legacy" && engineEvent == "stopped" => ("engine-stopped",
-                "Depth boost is at ×1: the engine's dual camera was stopped (its pause key, a safety check, or the option turned off)."),
+                "Depth boost is paused, so depth is normal. Its in-flight key, a safety check or the setting turned it off."),
             _ when path == "waiting" => ("no-engine",
-                "Depth boost is waiting for the engine (DCS Control's engine module is not running the dual camera), so it stays at ×1."),
+                "Depth boost is waiting for Engine Optimizations' module to start. Until then depth is normal."),
             { Frames: > 0 } l when l.NoGaze == l.Frames => ("no-gaze", "No gaze arrives: the headset's eye tracking must be on. The scale stays normal."),
-            { Mode: "realistic" } when sceneLess => ("no-scene", "Realistic needs the distance you look at from the scene, which DCS Control's engine module measures, and none arrived. Check the Engine Optimizations page (the module must be loaded); until then it keeps normal depth."),
+            { Mode: "realistic" } when sceneLess => ("no-scene", "Realistic mode got no distance from the scene, so depth is normal. Open the Engine Optimizations page and check that the module is loaded."),
             { Source: "constant" or "none" } l when l.VergenceState == "constant" => ("no-depth", "Both eyes' focus areas follow one shared gaze and no scene depth arrives, so the distance you look at cannot be measured. The scale stays normal."),
             { Source: "probing" or "none" } => ("probing", "Waiting to see you look at the cockpit and outside once; until then the scale stays normal."),
             { Source: "depth" } => ("working", string.Create(CultureInfo.InvariantCulture, $"Working from the scene depth: ×{last.Scale:0.00} now ({last.Fixation}), up to ×{max:0.00} this flight.")),

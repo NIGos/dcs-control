@@ -233,7 +233,10 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException) { return null; }
     }
 
-    public ApplyPlan Preview(VrProfile profile, InventorySnapshot inventory, FoveaResolution? fovea = null)
+    /// <param name="live">Only for Live mode (<see cref="ApplyLive"/> and its signatures): the copied files are planned
+    /// without reading them (<see cref="DeploymentPlanner.Build"/>'s live). The profile, path and reparse-point checks
+    /// are the same; Launch, Apply and Preview keep the full verification.</param>
+    public ApplyPlan Preview(VrProfile profile, InventorySnapshot inventory, FoveaResolution? fovea = null, bool live = false)
     {
         // A focus area that follows Pimax Play is read now, so the plan holds exactly the values that will be written.
         // profile.json keeps the user's own draft; the converted values go to the provider configuration and pimax-fovea.json.
@@ -248,6 +251,8 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
         // Checked and deployed with the saved runtime copy when the draft has no runtime file of its own; profile.json
         // keeps the draft's own (empty) path.
         profile = ResolveNeuralRuntime(profile, out var savedNeuralSha);
+        // Live mode plans the saved copy with its recorded length and hash (SavedRuntime.Read checked the length).
+        var savedNeuralLength = live && savedNeuralSha is not null ? SavedRuntime.Read()?.Bytes : null;
         // 3D audio needs a set to render with (the generic one in this build's engine module, or the pilot's own): without
         // one nothing of it is deployed (no Stereo speaker layout, no head pose, no [Audio]). A release always has the generic
         // one; only a -LocalOnly build may lack it. profile.json keeps the pilot's choice.
@@ -283,13 +288,12 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
                     foreach (var filename in new[] { "dxgi.dll", "CheekyFoveatedDLSS/CheekyFoveatedDLSSHost.dll", "CheekyFoveatedDLSS/CheekyFoveatedDLSSRuntime.dll" })
                     {
                         var path = PathPolicy.UnderRoot(cheeky, filename);
-                        if (!File.Exists(path) || Hashing.FileSha256Cached(path) != File.ReadAllText(path + ".sha256").Trim())
+                        if (!File.Exists(path) || !Matches(path))
                             throw new InvalidDataException("The Cheeky components are modified or incomplete.");
                     }
                 }
                 layer = Path.Combine(DistributionRoot, "components/CheekyOpenXRLayer.dll");
-                var expected = File.ReadAllText(layer + ".sha256").Trim();
-                if (Hashing.FileSha256Cached(layer) != expected) throw new InvalidDataException("Cheeky layer is modified or incomplete.");
+                if (!Matches(layer)) throw new InvalidDataException("Cheeky layer is modified or incomplete.");
             }
             var quad = Path.Combine(DistributionRoot, "components/quadviews");
             if (profile.QuadViews == QuadProvider.QuadViewsFoveated && string.IsNullOrWhiteSpace(profile.QuadViewsLayerDirectory))
@@ -297,7 +301,7 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
                 foreach (var filename in new[] { "XR_APILAYER_MBUCCHIA_quad_views_foveated.dll", "openxr-api-layer.json", "settings.cfg" })
                 {
                     var path = Path.Combine(quad, filename);
-                    if (Hashing.FileSha256Cached(path) != File.ReadAllText(path + ".sha256").Trim()) throw new InvalidDataException("Quad Views provider is modified or incomplete.");
+                    if (!Matches(path)) throw new InvalidDataException("Quad Views provider is modified or incomplete.");
                 }
             }
             string? focus = null;
@@ -307,7 +311,7 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
                 foreach (var filename in new[] { "dxgi.dll", "CheekyFoveatedDLSS/CheekyFoveatedDLSSHost.dll", "CheekyFoveatedDLSS/CheekyFoveatedDLSSRuntime.dll" })
                 {
                     var path = PathPolicy.UnderRoot(focus, filename);
-                    if (Hashing.FileSha256Cached(path) != File.ReadAllText(path + ".sha256").Trim())
+                    if (!Matches(path))
                         throw new InvalidDataException("The focus adapter is modified or incomplete.");
                 }
             }
@@ -324,7 +328,7 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
                 {
                     ofxrLayer = null; ofxr = Import("ofxr");
                 }
-                else if (!File.Exists(ofxrLayer) || Hashing.FileSha256Cached(ofxrLayer) != File.ReadAllText(ofxrLayer + ".sha256").Trim())
+                else if (!File.Exists(ofxrLayer) || !Matches(ofxrLayer))
                     throw new InvalidDataException("The OFXR layer is modified or incomplete.");
             }
             string? engine = null;
@@ -336,7 +340,7 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
                 foreach (var filename in profile.UsesCpuOpt ? EngineFiles.Append(ConfigurationWriters.CpuOptDll) : EngineFiles)
                 {
                     var path = Path.Combine(engine, filename);
-                    if (!File.Exists(path) || !File.Exists(path + ".sha256") || Hashing.FileSha256Cached(path) != File.ReadAllText(path + ".sha256").Trim())
+                    if (!File.Exists(path) || !File.Exists(path + ".sha256") || !Matches(path))
                         throw new InvalidDataException("The DCS engine optimizations are modified or incomplete.");
                 }
             }
@@ -345,12 +349,18 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
             if (profile.ForLaunch().UsesPerceptionLayer && (profile.ForLaunch().PerceptionLayerRequired || File.Exists(Path.Combine(DistributionRoot, "components/pupilshift/XR_APILAYER_DCSVR_pupil_shift.dll"))))
             {
                 pupilShift = Path.Combine(DistributionRoot, "components/pupilshift/XR_APILAYER_DCSVR_pupil_shift.dll");
-                if (!File.Exists(pupilShift) || !File.Exists(pupilShift + ".sha256") || Hashing.FileSha256Cached(pupilShift) != File.ReadAllText(pupilShift + ".sha256").Trim())
+                if (!File.Exists(pupilShift) || !File.Exists(pupilShift + ".sha256") || !Matches(pupilShift))
                     throw new InvalidDataException("The pupil shift layer is modified or incomplete.");
             }
             return new DeploymentPlanner(new(ofxr, cheeky, layer, quad, focus, ofxrLayer, engine, pupilShift)).Build(profile, inventory, ManagedRoot, draft, appliedFovea, ownedSettings, savedNeuralSha, ChainedDxgi(profile, inventory), ShaderCacheDirectoryFor(inventory.OptionsPath),
-                profile.UsesBinauralAudio ? Hrtf.ForDeployment() : null);
+                profile.UsesBinauralAudio ? Hrtf.ForDeployment() : null, live, savedNeuralLength);
         }
+        // A component is the file its .sha256 names. Live mode writes no component: it takes the .sha256 as it is and
+        // reads the component only to plan it (no re-hash of the distribution); Launch and Apply hash it (cached by size
+        // and times) as before.
+        bool Matches(string path) => live
+            ? File.Exists(path) && File.Exists(path + ".sha256")
+            : Hashing.FileSha256Cached(path) == File.ReadAllText(path + ".sha256").Trim();
         string Import(string id)
         {
             var package = PackageCatalog.Get(id);
@@ -427,12 +437,16 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
         // Everything recorded and every leftover goes back or away: all of it is written.
         EnsureDcsClosed(recorded.Concat(leftoverPaths).Append(ManagedRoot), ManagedRoot, writes: () => recorded.Concat(leftoverPaths));
         if (damaged is not null) return RestoreWithDamagedRecord(originals, damaged, dcsExecutable, optionsPath);
-        var result = originals.RestoreOriginals();
+        // The folders in use now: a recorded path whose own folder was renamed or moved since is looked for there.
+        var config = string.IsNullOrWhiteSpace(optionsPath) ? null : Path.GetDirectoryName(Path.GetFullPath(optionsPath));
+        var savedGames = config is null ? null : Path.GetDirectoryName(config);
+        var result = originals.RestoreOriginals(new[] { string.IsNullOrWhiteSpace(dcsExecutable) ? null : Path.GetDirectoryName(Path.GetFullPath(dcsExecutable)), config, savedGames is null ? null : Path.Combine(savedGames, "Scripts") }.OfType<string>());
         if (result.Complete && LeftoverFiles(dcsExecutable, optionsPath) is { Count: > 0 } leftovers)
         {
+            RemoveInterruptedWrites(leftovers);
             var problems = Leftovers.Remove(leftovers, originals.AppendLog);
             originals.AppendLog($"Removed {leftovers.Count - problems.Count} of {leftovers.Count} DCS Control files the record did not list.");
-            if (problems.Count > 0) result = new(false, [.. result.Conflicts, .. problems]);
+            if (problems.Count > 0) result = result with { Complete = false, Conflicts = [.. result.Conflicts, .. problems] };
         }
         // A saved runtime copy forgotten while this profile was applied is deleted once nothing installed uses it.
         if (result.Complete && !AppliedUsesSavedRuntime())
@@ -457,6 +471,12 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
         if (kept is not null) originals.AppendLog(kept);
         return kept;
     }
+    /// <summary>Temporary files of interrupted writes go from the folders of DCS Control's files that are about to be
+    /// removed, so the folders it created end up empty.</summary>
+    private static void RemoveInterruptedWrites(IEnumerable<LeftoverFile> leftovers)
+    {
+        foreach (var folder in leftovers.Select(f => Path.GetDirectoryName(f.Path)).OfType<string>().Distinct(StringComparer.OrdinalIgnoreCase)) OriginalsStore.RemoveInterruptedWrites(folder);
+    }
     /// <summary>Back to stock DCS when the record of originals cannot be read: nothing is guessed from it. DCS Control's own
     /// files (known by their bytes) are removed from the DCS shown and its Saved Games folder, then the damaged record is
     /// set aside and a new one starts. DCS settings in options.lua and other programs' files it had replaced cannot be put
@@ -466,13 +486,14 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
         originals.AppendLog("Back to stock DCS with an unreadable record of originals: " + damaged.Detail);
         if (damaged.Newer) return new(false, [damaged.Message]);
         var leftovers = LeftoverFiles(dcsExecutable, optionsPath);
+        RemoveInterruptedWrites(leftovers);
         var problems = Leftovers.Remove(leftovers, originals.AppendLog);
         originals.AppendLog($"Removed {leftovers.Count - problems.Count} of {leftovers.Count} DCS Control files found by their contents.");
         if (problems.Count > 0) return new(false, ["The record of original files is damaged. Some of DCS Control's files could not be removed:", .. problems]);
         var kept = originals.SetAsideDamaged();
         var keptLayers = RemoveUnusedLayerFolder(originals);
         return new(true, [$"The record of original files was damaged, so only DCS Control's own files were removed ({(leftovers.Count == 0 ? "none were found in DCS" : leftovers.Count == 1 ? "1 file" : leftovers.Count + " files")}). DCS settings it changed in options.lua and other programs' files it replaced were not put back: check them in DCS.",
-            kept is null ? "The record reads again." : "The damaged record is kept as " + kept + "; a new record starts.", .. keptLayers is null ? Array.Empty<string>() : [keptLayers]]);
+            kept is null ? "The record reads again." : "The damaged record and the saved originals are kept in " + Path.GetDirectoryName(kept) + " (" + Path.GetFileName(kept) + "); a new record starts.", .. keptLayers is null ? Array.Empty<string>() : [keptLayers]]);
     }
     /// <summary>Refuses while a running DCS could use the files involved: anything in that DCS's install, in the
     /// Saved Games DCS folders (the known folder, which may be redirected, and the default location), or in the
@@ -807,6 +828,8 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
     /// </summary>
     public LiveApplyResult ApplyLive(VrProfile draft, InventorySnapshot inventory)
     {
+        // Every plan below is a Live one (review 04): the copied files (the DLSS 5 runtime, the components) are planned
+        // by their recorded hashes without being read; the live files are checked against their record before a write.
         using var hashes = Hashing.Scope();
         var applied = ReadAppliedProfile();
         if (applied is null || applied.Journal.ProfileId != draft.Id || !SamePaths(inventory, applied))
@@ -822,11 +845,22 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
         // unless options.lua already has Stereo (none is Auto: Launch DCS writes Stereo into DCS's sound settings, which
         // DCS reads at start). Otherwise Binaural=1 waits with them for the next launch.
         var launchDraft = draft.ForLaunch();
+        // Generated frames (Auto, 2X, 3X; GitHub #68): live only where the installed OFXR switches from its live watcher
+        // and the session started able to switch. DCS's frame limit (options.lua graphics.maxFPS) follows the mode, and
+        // DCS reads it at start: a new mode goes live only while the limit DCS runs with lets it render what the mode
+        // asks (FrameCapHolds; OFXR paces DCS below it). Then the limit alone does not hold the mode back (ignoreCap).
+        var modeChanges = launchDraft.FrameGenFactor != applied.Profile.ForLaunch().FrameGenFactor;
+        // A session that gave up its two-slot ring while running holds its multiplier (LiveSettings.FgMultiplierHeld):
+        // the mode waits for the next launch instead of being written and reported as applied.
+        var fgMode = LiveSettings.FgModeInstalled(journal) && LiveSettings.FgModeSwitchable(applied.Profile.ForLaunch())
+            && !LiveSettings.FgMultiplierHeld()
+            && (!modeChanges || FrameCapHolds(launchDraft, journal, inventory));
+        var ignoreCap = fgMode && modeChanges;
         var audioOnLive = !applied.Profile.ForLaunch().UsesCpuOptSoundCull && (launchDraft.Desktop || !launchDraft.BinauralLateHeadTracking)
             && inventory.DcsSettings.TryGetValue("sound.main_layout", out var audioLayout) && Binaural.LayoutValue(audioLayout).Equals(Binaural.StereoLayout, StringComparison.OrdinalIgnoreCase);
         // DCS may run: the plan is built as for Launch, without the "close DCS" check (nothing outside the live files is written).
         var live = inventory with { DcsRunning = false };
-        var plan = Preview(draft, live);
+        var plan = Preview(draft, live, live: !FullLivePlans);
         var atStart = IniFile.Parse(ConfigurationWriters.DcsQvCull(applied.Profile.ForLaunch(), ShaderCacheDirectoryFor(inventory.OptionsPath),
             EngineOptimizations.EmulatedListsMatter(inventory.OptionsPath is null ? null : EngineOptimizations.ModuleDirectory(inventory.OptionsPath))));
         var blocked = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -871,8 +905,14 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
                 var installedValues = IniFile.Parse(IniFile.Decode(bytes));
                 foreach (var (key, _, get) in ConfigurationWriters.FineTuneKeys)
                     if (get(launchDraft) == get(effectLaunch) && installedValues.TryGetValue(key, out var held) && held != fineTune[key]
-                        && !LiveSettings.IsLiveKey(name, key, fineTune[key], null, current, current07, nvidiaFlow, audio, hrtfSets, audioOnLive, fgQuality))
+                        && !LiveSettings.IsLiveKey(name, key, fineTune[key], null, current, current07, nvidiaFlow, audio, hrtfSets, audioOnLive, fgQuality, fgMode))
                         fineTune[key] = held;
+                // A fixed 2X or 3X written live: Only when needed and Stop generating (read at start) keep their installed
+                // values. OFXR runs adaptive cadence only with adaptive control, which the fixed mode turns off, and starts
+                // it again when Auto comes back; so the keys do not hold back the file (GitHub #68).
+                if (fgMode && launchDraft.FrameGenFactor != VrProfile.FrameGenAuto)
+                    foreach (var key in LiveSettings.CadenceStartKeys)
+                        if (installedValues.TryGetValue(key, out var started)) fineTune[key] = started;
                 content = IniFile.Encode(IniFile.SetValues(IniFile.Decode(content), fineTune), content);
             }
             // [D3D] BillboardPack=272 (K16 also in the flat shadow pass) only to a payload that takes it: an earlier one
@@ -897,7 +937,7 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
             // Only comments differ: the values are the same, the text is Launch DCS's to rewrite.
             if (changed.Length == 0) continue;
             if (!LiveSettings.Reloads(name, applied.Profile, journal)
-                || changed.Any(k => !LiveSettings.IsLiveKey(name, k, after.GetValueOrDefault(k), name == LiveSettings.EngineFile ? atStart.GetValueOrDefault(k) : null, current, current07, nvidiaFlow, audio, hrtfSets, audioOnLive, fgQuality))) { blocked.Add(name); continue; }
+                || changed.Any(k => !LiveSettings.IsLiveKey(name, k, after.GetValueOrDefault(k), name == LiveSettings.EngineFile ? atStart.GetValueOrDefault(k) : null, current, current07, nvidiaFlow, audio, hrtfSets, audioOnLive, fgQuality, fgMode))) { blocked.Add(name); continue; }
             if (!selfWritten) { updates.Add(new(entry.Path, content, entry.InstalledSha256)); continue; }
             // Only the changed keys, in the file as it is now (Cheeky's learned calibration and formatting stay).
             var values = changed.Where(after.ContainsKey).ToDictionary(k => k, k => after[k], StringComparer.OrdinalIgnoreCase);
@@ -918,14 +958,14 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
         string[] dormant = FineTuneRuns() ? [] : ConfigurationWriters.FineTuneKeys.Select(k => k.Field).Where(fromApplied.Union(fromEffect).Contains).ToArray();
         var already = fromApplied.Where(p => !fromEffect.Contains(p) && !dormant.Contains(p)).ToList();
         var fresh = fromEffect.Where(p => available.Contains(p) && !dormant.Contains(p) && LiveSettings.Find(p)!.In.All(f => !blocked.Contains(f))).ToList();
-        var planned = NonLiveSignature(plan, blocked);
-        if (fresh.Count > 0 && !SameSignature(planned, InstalledSignature(journal, blocked)))
+        var planned = NonLiveSignature(plan, blocked, ignoreCap);
+        if (fresh.Count > 0 && !SameSignature(planned, InstalledSignature(journal, blocked, ignoreCap)))
         {
             var all = already.Concat(fresh).ToList();
-            var without = TryNonLiveSignature(Revert(draft, applied.Profile, all), live, blocked);
+            var without = TryNonLiveSignature(Revert(draft, applied.Profile, all), live, blocked, ignoreCap);
             if (without is null) fresh.Clear();
             else if (!SameSignature(without, planned))
-                fresh = [.. fresh.Where(p => TryNonLiveSignature(Revert(draft, applied.Profile, all.Where(o => o != p)), live, blocked) is { } one && SameSignature(one, without))];
+                fresh = [.. fresh.Where(p => TryNonLiveSignature(Revert(draft, applied.Profile, all.Where(o => o != p)), live, blocked, ignoreCap) is { } one && SameSignature(one, without))];
         }
         var inEffect = fromApplied.Union(fromEffect).Where(p => already.Contains(p) || fresh.Contains(p)).ToArray();
         var waiting = fromEffect.Where(p => !fresh.Contains(p)).Union(dormant).ToArray();
@@ -1090,18 +1130,33 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
     /// <summary>The planned files Live mode never writes, each with what decides it (the owned options.lua settings, a
     /// component's owned INI values, otherwise the bytes): profile.json and pimax-fovea.json are left out (Launch DCS
     /// writes them anyway), as are the live files.</summary>
-    private static Dictionary<string, string> NonLiveSignature(ApplyPlan plan, IReadOnlySet<string> blocked) => Signature(plan.Files.Select(f => (f.Path, f.LuaChanges, f.IniValues, f.Source.Sha256)), blocked);
-    private static Dictionary<string, string> InstalledSignature(TransactionJournal journal, IReadOnlySet<string> blocked) => Signature(journal.Entries.Select(e => (e.Path, e.LuaChanges, e.IniValues, e.InstalledSha256)), blocked);
+    /// <paramref name="ignoreCap"/>: DCS's frame limit (graphics.maxFPS) is left out (<see cref="FrameCapHolds"/>).
+    private static Dictionary<string, string> NonLiveSignature(ApplyPlan plan, IReadOnlySet<string> blocked, bool ignoreCap = false) => Signature(plan.Files.Select(f => (f.Path, f.LuaChanges, f.IniValues, f.Source.Sha256)), blocked, ignoreCap);
+    private static Dictionary<string, string> InstalledSignature(TransactionJournal journal, IReadOnlySet<string> blocked, bool ignoreCap = false) => Signature(journal.Entries.Select(e => (e.Path, e.LuaChanges, e.IniValues, e.InstalledSha256)), blocked, ignoreCap);
+    private const string FrameCapPath = "graphics.maxFPS";
+    /// <summary>DCS's frame limit as it started (what the applied profile wrote, else what options.lua has) lets DCS
+    /// render what <paramref name="launchDraft"/>'s generated-frame mode asks of it: the refresh rate divided by
+    /// <see cref="FramePacing.CapDivider"/>. No limit holds any mode. A lower limit (3X's third of the refresh rate, then
+    /// 2X) would hold DCS under the new mode until the next launch, so the mode waits.</summary>
+    internal static bool FrameCapHolds(VrProfile launchDraft, TransactionJournal journal, InventorySnapshot inventory)
+    {
+        var raw = journal.Entries.Where(e => e.LuaChanges is not null).SelectMany(e => e.LuaChanges!).LastOrDefault(c => c.Path == FrameCapPath)?.InstalledRaw
+            ?? inventory.DcsSettings.GetValueOrDefault(FrameCapPath);
+        if (raw is null) return true;
+        if (FramePacing.PositiveNumber(raw) is not { } cap) return false;
+        var needs = HeadsetRefresh.Resolve(launchDraft).HeadsetRefreshHz / FramePacing.CapDivider(launchDraft);
+        return cap + 0.01 >= needs;
+    }
     /// <summary>A live file that could not be written live (<paramref name="blocked"/>) counts like any other file: a
     /// setting that changes it waits (Quad Views' edge blend that also turns Cheeky's edge fade on, for example).</summary>
-    private static Dictionary<string, string> Signature(IEnumerable<(string Path, IReadOnlyList<LuaValueChange>? Lua, IReadOnlyDictionary<string, string>? Ini, string Sha)> files, IReadOnlySet<string> blocked)
+    private static Dictionary<string, string> Signature(IEnumerable<(string Path, IReadOnlyList<LuaValueChange>? Lua, IReadOnlyDictionary<string, string>? Ini, string Sha)> files, IReadOnlySet<string> blocked, bool ignoreCap = false)
     {
         var skip = new HashSet<string>(LiveSettings.Files.Where(f => !blocked.Contains(f)).Append("profile.json").Append(AppliedFovea.FileName), StringComparer.OrdinalIgnoreCase);
         var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (var (path, lua, ini, sha) in files)
         {
             if (skip.Contains(Path.GetFileName(path))) continue;
-            result[Path.GetFullPath(path)] = lua is not null ? string.Join("\n", lua.Select(c => c.Path + "=" + Literal(c.InstalledRaw)).Order(StringComparer.Ordinal))
+            result[Path.GetFullPath(path)] = lua is not null ? string.Join("\n", lua.Where(c => !ignoreCap || c.Path != FrameCapPath).Select(c => c.Path + "=" + Literal(c.InstalledRaw)).Order(StringComparer.Ordinal))
                 : ini is not null ? string.Join("\n", ini.Select(p => p.Key.ToLowerInvariant() + "=" + p.Value).Order(StringComparer.Ordinal)) : sha;
         }
         return result;
@@ -1113,9 +1168,12 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
         .Where(c => c.Path.StartsWith("VR.custom_IPD", StringComparison.Ordinal)).Select(c => c.Path + "=" + IpdLiteral(c.InstalledRaw)).Distinct().Order(StringComparer.Ordinal));
     private static string? IpdLiteral(string raw) { try { return LuaOptions.NormalizeLiteral(raw); } catch (InvalidDataException) { return raw; } }
     private static bool SameSignature(Dictionary<string, string> a, Dictionary<string, string> b) => a.Count == b.Count && a.All(p => b.TryGetValue(p.Key, out var v) && v == p.Value);
-    private Dictionary<string, string>? TryNonLiveSignature(VrProfile profile, InventorySnapshot inventory, IReadOnlySet<string> blocked)
+    /// <summary>Tests: Live mode plans as Launch does (every file read and verified), to compare its outcome with the
+    /// light plans.</summary>
+    internal bool FullLivePlans { get; set; }
+    private Dictionary<string, string>? TryNonLiveSignature(VrProfile profile, InventorySnapshot inventory, IReadOnlySet<string> blocked, bool ignoreCap = false)
     {
-        try { return NonLiveSignature(Preview(profile, inventory), blocked); }
+        try { return NonLiveSignature(Preview(profile, inventory, live: !FullLivePlans), blocked, ignoreCap); }
         catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException or System.Text.Json.JsonException) { return null; }
     }
 
@@ -1190,7 +1248,7 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
         if (wantedSets.Any(w => journal.Entries.FirstOrDefault(e => !e.Deleted && Path.GetFullPath(e.Path).Equals(Path.GetFullPath(w.Path), StringComparison.OrdinalIgnoreCase)) is not { } set || set.InstalledSha256 != w.Source.Sha256)
             || journal.Entries.Any(e => !e.Deleted && IsHrtf(e.Path) && !wantedSets.Any(w => Path.GetFullPath(w.Path).Equals(Path.GetFullPath(e.Path), StringComparison.OrdinalIgnoreCase))))
         {
-            plan = next; reason = "your HRTF sets changed";
+            plan = next; reason = "your HRTF profiles changed";
             return true;
         }
         return false;
@@ -1465,7 +1523,11 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
     /// options: they and the developer paths are left out (<see cref="VrProfile.ForImport"/>). The CLI keeps them.</param>
     /// <param name="imported">The app's Import: a file an earlier version wrote gets the one-time profile updates
     /// (<see cref="ProfileMigrations.ForImport"/>), said in <paramref name="log"/>.</param>
-    public VrProfile LoadProfile(string path, bool keepDeveloper = true, bool imported = false, Action<string>? log = null)
+    /// <param name="current">With <paramref name="imported"/>: the pilot's profile on screen. The file's OpenXR runtime
+    /// file, DLSS 5 runtime file, alternative Quad Views provider and developer payload stay only where this profile has
+    /// the same path (<see cref="VrProfile.WithoutForeignPaths"/>); the names of the ones left out go to
+    /// <paramref name="left"/> and <paramref name="log"/>.</param>
+    public VrProfile LoadProfile(string path, bool keepDeveloper = true, bool imported = false, Action<string>? log = null, VrProfile? current = null, ICollection<string>? left = null)
     {
         // Settled exactly like the interface's feature checklist, so a combination it fixes by itself is not an error here.
         VrProfile loaded;
@@ -1474,6 +1536,13 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
         try { loaded = JsonData.Deserialize<VrProfile>(text); }
         // A report, another app's JSON or a profile from a newer version: say so instead of a serializer message.
         catch (System.Text.Json.JsonException e) { throw new InvalidDataException($"This is not a DCS Control profile, or it was saved by a newer version of DCS Control. ({e.Message})", e); }
+        if (imported)
+        {
+            var leftOut = new List<string>();
+            loaded = loaded.WithoutForeignPaths(current, leftOut);
+            foreach (var name in leftOut) left?.Add(name);
+            if (leftOut.Count > 0) log?.Invoke("Import: not taken from the file, to be selected on this PC: " + string.Join(", ", leftOut));
+        }
         var p = ProfileValidation.ResolveFeatures(loaded.ForImport(keepDeveloper));
         // A missing or wrong DLSS 5 runtime file is shown on the Checks list instead of blocking the load, so the profile
         // can be opened and the file chosen again on the DLSS page.

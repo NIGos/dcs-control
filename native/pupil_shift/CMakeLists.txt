@@ -40,6 +40,9 @@ add_test(NAME pupil_shift COMMAND pupil_shift_tests)
 # The head pose feed for binaural audio: the layer's writer and the audio module's reader (head_pose_tests.cpp).
 add_executable(head_pose_tests head_pose_tests.cpp)
 add_test(NAME head_pose COMMAND head_pose_tests)
+# The high-rate gaze sampler's ring (gaze_ring.hpp): a writer at varying rates, a reader stalled more than a ring.
+add_executable(gaze_ring_tests gaze_ring_tests.cpp)
+add_test(NAME gaze_ring COMMAND gaze_ring_tests)
 add_test(NAME pupil_shift_harness COMMAND pupil_shift_harness $<TARGET_FILE:pupil_shift> ${CMAKE_CURRENT_BINARY_DIR}/harness_out
     $<TARGET_FILE:fake_quadviews> $<TARGET_FILE:fake_pvr>)
 # Wall-clock verdicts, so they run with the machine to themselves (label alone: msvc.cmd's ctest gate takes the

@@ -8,7 +8,8 @@
 # the transport-worker fixtures on the GPU (DCSC_TEST_HARDWARE=1) with blocking maps (DCSC_TEST_BLOCKING_MAP=1): the
 # byte-exactness and 600-frame stress run three times, the no-Flush queue-failure runs (H1) and the inline one with DCS's ready 2.5 s late (review 3), the first-frame SR failure
 # (H2), the DLSS 5 failures (L1/L2, also at a colour subrect offset: GPU arithmetic), the NGX shutdowns (M1) and the
-# device removals. Any failure or any run that does not end within its bound (a hang) fails the gate.
+# device removals, and the warm-start gate's own fixture (start-up stall 2026-12-11). Any failure or any run that does
+# not end within its bound (a hang) fails the gate.
 #
 # It uses the GPU: it refuses to start while DCS runs, while artifacts\.lane\pilot-busy.flag exists, or while another
 # agent holds artifacts\.lane\quiet.lock; it takes the quiet lock itself and always releases it. Low priority.
@@ -29,7 +30,8 @@ $exe = Join-Path (Resolve-Path $Bin) 'CheekyRuntimeHostTests.exe'
 if (-not (Test-Path $exe)) { throw "Not built: $exe" }
 # Atomic take (DCSC_LOCK_OWNER wins over the script's name); $tookLock is false when the lock was already ours.
 try { $tookLock = Enter-QuietLock -What 'Cheeky A1 GPU gate (cheeky-a1-gpu-gate.ps1)' -Owner 'cheeky-a1-gate' -ExpectedMinutes 5 -TimeoutSec 0 -LockPath $lock }
-catch { "NOT RUN: quiet.lock held: $(Get-Content $lock -Raw)"; exit 2 }
+# Busy also when only shared holds (compiles, functional tests) are in: then there is no quiet.lock file to show.
+catch { "NOT RUN: lane busy: $(if (Test-Path $lock) { Get-Content $lock -Raw } else { $_.Exception.Message })"; exit 2 }
 $runs = @(
     @{ mode = ''; blocking = $true }, @{ mode = ''; blocking = $true }, @{ mode = ''; blocking = $true },
     @{ mode = ''; blocking = $false },
@@ -39,7 +41,7 @@ $runs = @(
     @{ mode = '-nr-fail'; blocking = $true }, @{ mode = '-nr-fail-subrect'; blocking = $true },
     @{ mode = '-shutdown'; blocking = $true }, @{ mode = '-shutdown1'; blocking = $true },
     @{ mode = '-device-removed'; blocking = $true }, @{ mode = '-device-removed-nr'; blocking = $true },
-    @{ mode = '-inline'; blocking = $true })
+    @{ mode = '-inline'; blocking = $true }, @{ mode = '-warm-gate'; blocking = $true })
 $failed = 0
 $out = Join-Path ([IO.Path]::GetTempPath()) "cheeky-a1-gate-$PID"
 New-Item -ItemType Directory -Force $out | Out-Null

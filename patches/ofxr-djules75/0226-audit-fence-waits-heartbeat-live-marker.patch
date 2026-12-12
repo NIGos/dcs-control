@@ -1,0 +1,199 @@
+Frame generation audit, second round (DCS Control, 2026-12-12): the remaining fence waits bounded and re-read, the
+mask heartbeat cleared only when it is this reader's, the pupil FOV read retried with a pause, a D3D11-interop session
+marked as unable to switch live, and the stall's 3X look-ahead judged with the session's own threshold. Read from the
+code and built; the waits and the heartbeat are covered by existing tests, nothing flown.
+
+1. F4: D3D11 interop wait_for_idle (d3d11_d3d12_interop.cpp) waited INFINITE on an auto-reset event shared with
+   other waits. Now xrfg::wait_fence_event with 2 s, the fence read after every wake; a time-out disables the interop
+   and is returned, so xrDestroySwapchain / xrDestroySession return and the destructor keeps its resources.
+2. cockpit_mask.cpp drain(): the same single wait on the shared event as the composer's before 0225 (a stale wake
+   taken for "drained"); now wait_fence_event.
+3. F10: stop_heartbeat stores 0 only over this reader's own last stamp (compare-exchange), for the mask, depth,
+   motion and symbology blocks: a second reader's newer heartbeat is no longer wiped.
+4. F10: the pupil FOV seqlock read is retried up to 16 times with a CPU pause instead of three back-to-back tries;
+   a block never written (seq 0) returns at once.
+5. F6: a session left on the D3D11 interop (no D3D12 binding, one synthetic) holds FixedFrameMultiplierMarker like a
+   session the swapchain limit pushed back, so DCS Control treats a live mode change as waiting for the next launch.
+6. F11: the lazy second slot's "heavy for two" check uses the session's AdaptiveConfig (new config() accessor), not a
+   default-constructed one. Same value today.
+
+diff --git a/include/xrfg/latency_control.hpp b/include/xrfg/latency_control.hpp
+index b21a1b6..39a396e 100644
+--- a/include/xrfg/latency_control.hpp
++++ b/include/xrfg/latency_control.hpp
+@@ -644,6 +644,8 @@ struct AdaptiveDecision {
+ class AdaptiveFrameGenController {
+ public:
+     explicit AdaptiveFrameGenController(AdaptiveConfig config = {}) noexcept;
++    // DCS Control (0226): the session's own configuration, for callers that judge with its thresholds.
++    [[nodiscard]] const AdaptiveConfig& config() const noexcept { return config_; }
+ 
+     // Starts (or restarts) in `mode` at `now`; the dwell counts from here.
+     void start(std::uint32_t mode, Nanoseconds now) noexcept;
+diff --git a/src/d3d11/d3d11_d3d12_interop.cpp b/src/d3d11/d3d11_d3d12_interop.cpp
+index e871a8f..959fbcd 100644
+--- a/src/d3d11/d3d11_d3d12_interop.cpp
++++ b/src/d3d11/d3d11_d3d12_interop.cpp
+@@ -1,5 +1,6 @@
+ #include "xrfg/d3d11_d3d12_interop.hpp"
+ #include "xrfg/bridge_flight_logger.hpp" // DCS Control (0048)
++#include "xrfg/pair_busy.hpp" // DCS Control (0226): wait_fence_event
+ 
+ #include <windows.h>
+ #include <dxgi1_2.h>
+@@ -769,22 +770,17 @@ struct D3D11D3D12SwapchainInterop::Impl {
+             return S_OK;
+         }
+         xrfg::FrameHoldFenceWait frame_hold_fence; // DCS Control (0048)
+-        HRESULT result = d3d12_fence->SetEventOnCompletion(
+-            last_fence_value,
+-            fence_event);
++        // DCS Control (0226, audit F4): bounded like the other GPU waits (2 s, as the bridge's wait_for_idle and the
++        // synthesizer since 0029), and the fence is read again after each wake: fence_event is auto-reset, so an
++        // older registration could end the wait early. A wait that runs out disables the interop and reports the
++        // time-out; the destructor then keeps its resources instead of destroying them with GPU work in flight, and
++        // xrDestroySwapchain / xrDestroySession return instead of hanging DCS at exit or VR restart.
++        const HRESULT result = xrfg::wait_fence_event(
++            d3d12_fence.Get(), fence_event, last_fence_value, 2000);
+         if (FAILED(result)) {
+             enabled = false;
+-            return result;
+-        }
+-        if (WaitForSingleObject(fence_event, INFINITE) != WAIT_OBJECT_0) {
+-            const DWORD error = GetLastError();
+-            enabled = false;
+-            return HRESULT_FROM_WIN32(
+-                error == ERROR_SUCCESS ? ERROR_GEN_FAILURE : error);
+         }
+-        return d3d12_fence->GetCompletedValue() >= last_fence_value
+-            ? S_OK
+-            : E_FAIL;
++        return result;
+     }
+ };
+ 
+diff --git a/src/d3d12/cockpit_mask.cpp b/src/d3d12/cockpit_mask.cpp
+index cb4ceee..93cbfd8 100644
+--- a/src/d3d12/cockpit_mask.cpp
++++ b/src/d3d12/cockpit_mask.cpp
+@@ -47,6 +47,7 @@
+ #include "xrfg/dcsvr_pupil_fov.h" // DCS Control (0132)
+ #include "xrfg/dcsvr_symbology.h" // DCS Control (0049)
+ #include "xrfg/hud_symbology.hpp" // DCS Control (0054): the allocation record
++#include "xrfg/pair_busy.hpp" // DCS Control (0226): wait_fence_event
+ 
+ #include <windows.h>
+ 
+@@ -142,6 +143,16 @@ void store_hud_reader_heartbeat(void* block, std::int64_t qpc) noexcept {
+     csy::reader_heartbeat(static_cast<csy::Header*>(block), qpc);
+ }
+ 
++// DCS Control (0226, audit F10): "no longer wanted" clears the heartbeat only if it is still this reader's own last
++// stamp. A second reader of the same block (hb_reader.ps1, another session) may have stored a newer one since; storing
++// 0 over it made the producer idle until that reader's next store (a self-healing gap of masks, depth or vectors).
++template <typename Header, typename Accessor>
++void clear_own_heartbeat(void* block, std::int64_t own, Accessor accessor) noexcept {
++    auto expected = static_cast<std::uint64_t>(own);
++    accessor(static_cast<Header*>(block)).compare_exchange_strong(expected, 0, std::memory_order_release,
++        std::memory_order_relaxed);
++}
++
+ [[nodiscard]] bool finite4(const float (&values)[4]) noexcept {
+     return std::isfinite(values[0]) && std::isfinite(values[1]) && std::isfinite(values[2]) &&
+         std::isfinite(values[3]);
+@@ -447,33 +458,40 @@ struct CockpitMaskConsumer::Impl {
+         if (!done_fence || last_copy_value == 0 || completed_copies() >= last_copy_value) {
+             return true;
+         }
+-        if (fence_event == nullptr ||
+-            FAILED(done_fence->SetEventOnCompletion(last_copy_value, fence_event))) {
++        if (fence_event == nullptr) {
+             return false;
+         }
+-        return WaitForSingleObject(fence_event, milliseconds) == WAIT_OBJECT_0;
++        // DCS Control (0226): the fence is read after every wake (wait_fence_event), as in the composer since 0225:
++        // fence_event is auto-reset and a wait that ran out earlier leaves its registration on it, so a stale wake
++        // took "drained" for copies still running. A removed device is not drained.
++        return xrfg::wait_fence_event(done_fence.Get(), fence_event, last_copy_value, milliseconds) == S_OK;
+     }
+ 
+     // "No masks wanted": the producer idles at once instead of after 2 s.
+     void stop_heartbeat() noexcept {
++        // DCS Control (0226): each clear only takes back this reader's own stamp (clear_own_heartbeat).
+         if (writable_block != nullptr && last_heartbeat_qpc != 0) {
+-            store_reader_heartbeat(writable_block, 0);
++            clear_own_heartbeat<cm::Header>(writable_block, last_heartbeat_qpc,
++                [](cm::Header* h) -> auto& { return cm::reader_heartbeat_of(h); });
+             ++stats.heartbeats_stopped;
+         }
+         last_heartbeat_qpc = 0;
+         // DCS Control (0035): and "no depth wanted".
+         if (depth_writable_block != nullptr && depth_last_heartbeat_qpc != 0) {
+-            store_depth_reader_heartbeat(depth_writable_block, 0);
++            clear_own_heartbeat<cd::Header>(depth_writable_block, depth_last_heartbeat_qpc,
++                [](cd::Header* h) -> auto& { return cd::reader_heartbeat_of(h); });
+         }
+         depth_last_heartbeat_qpc = 0;
+         // DCS Control (0036): and "no motion vectors wanted".
+         if (motion_writable_block != nullptr && motion_last_heartbeat_qpc != 0) {
+-            store_motion_reader_heartbeat(motion_writable_block, 0);
++            clear_own_heartbeat<cmv::Header>(motion_writable_block, motion_last_heartbeat_qpc,
++                [](cmv::Header* h) -> auto& { return cmv::reader_heartbeat_of(h); });
+         }
+         motion_last_heartbeat_qpc = 0;
+         // DCS Control (0049): and "no symbology wanted".
+         if (hud_writable_block != nullptr && hud_last_heartbeat_qpc != 0) {
+-            store_hud_reader_heartbeat(hud_writable_block, 0);
++            clear_own_heartbeat<csy::Header>(hud_writable_block, hud_last_heartbeat_qpc,
++                [](csy::Header* h) -> auto& { return csy::reader_heartbeat_of(h); });
+         }
+         hud_last_heartbeat_qpc = 0;
+         // DCS Control (0043): no lookup may follow (a stall, the end): the
+@@ -1785,9 +1803,19 @@ struct CockpitMaskConsumer::Impl {
+         // The seqlock (dcsvr_pupil_fov.h): a copy between two equal even
+         // reads of seq.
+         const auto& seq = *reinterpret_cast<const std::atomic<std::uint64_t>*>(&pupil_block->seq);
+-        for (int attempt = 0; attempt < 3; ++attempt) {
++        // DCS Control (0226, audit F10): a read that meets the writer is retried after a CPU pause, up to 16 times
++        // (a few microseconds; the pupil layer rewrites the small block in one go), instead of giving up after three
++        // back-to-back tries: a collision then skipped the relabel for the frame, leaving the mask offset by the shift.
++        // 0 is a block never written: nothing to wait for.
++        for (int attempt = 0; attempt < 16; ++attempt) {
++            if (attempt != 0) {
++                YieldProcessor();
++            }
+             const std::uint64_t before = seq.load(std::memory_order_acquire);
+-            if (before == 0 || (before & 1U) != 0) {
++            if (before == 0) {
++                return nullptr;
++            }
++            if ((before & 1U) != 0) {
+                 continue;
+             }
+             std::memcpy(&pupil_copy, pupil_block, sizeof(pupil_copy));
+diff --git a/src/layer/openxr_layer.cpp b/src/layer/openxr_layer.cpp
+index 3819043..761b00c 100644
+--- a/src/layer/openxr_layer.cpp
++++ b/src/layer/openxr_layer.cpp
+@@ -8220,7 +8220,10 @@ XrResult layer_create_session_impl(
+         xrfg::implicit_layer::read_lazy_synthetic_slot(current_layer_directory());
+     state->triple_switchable =
+         triple_binding && state->two_slot_synthetic_ring;
+-    if (triple_binding && !state->triple_switchable) {
++    // DCS Control (0226, audit F6): a session left on the D3D11 interop cannot switch either (one synthetic): it
++    // holds the marker too, so the app does not write a live mode change to it and report it applied.
++    if ((triple_binding || state->graphics_binding == SessionGraphicsBinding::d3d11) &&
++        !state->triple_switchable) {
+         state->fixed_frame_multiplier.hold();
+     }
+     if (adaptive_requested && state->triple_switchable) {
+@@ -20559,7 +20562,8 @@ void restart_scene_controllers(
+             now_ns, gap + 3 * xrfg::latency::kSecond);
+         heavy_for_two = period > 0 && before.p90 > 0 &&
+             static_cast<double>(before.p90) >
+-                xrfg::latency::AdaptiveConfig{}.downshift_fraction * 2.0 *
++                // DCS Control (0226, audit F11): the session's threshold, not the default's.
++                state->adaptive_controller.config().downshift_fraction * 2.0 *
+                     static_cast<double>(period);
+     }
+     if (heavy_for_two) {

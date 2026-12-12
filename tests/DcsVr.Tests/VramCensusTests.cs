@@ -125,9 +125,9 @@ static class VramCensusTests
             var calls = 0; using var release = new ManualResetEventSlim(false);
             var census = Census(new() { [10] = 2 * GiB }, resident: 4 * GiB);
             var cache = new VramCensusCache(() => { Interlocked.Increment(ref calls); release.Wait(10000); return census; }, () => clock);
-            var watch = System.Diagnostics.Stopwatch.StartNew();
+            // Not blocked: Refresh came back while the census is still held at its gate (no clock needed to tell).
             var first = cache.Refresh();
-            require(watch.ElapsedMilliseconds < 1000 && !first.IsCompleted && cache.Census is null, "the scan goes on while the census is read");
+            require(!first.IsCompleted && cache.Census is null, "the scan goes on while the census is read");
             require(ReferenceEquals(cache.Refresh(), first), "a second scan waits for the same census, not a second one");
             release.Set(); require(first.Wait(10000) && first.Result == census && cache.Census == census, "it lands");
             clock += TimeSpan.FromSeconds(29);
@@ -149,7 +149,9 @@ static class VramCensusTests
             var calls = 0; using var first = new ManualResetEventSlim(false); using var second = new ManualResetEventSlim(false);
             var census = Census(new() { [10] = 2 * GiB }, resident: 4 * GiB);
             var cache = new VramCensusCache(() => { var n = Interlocked.Increment(ref calls); (n == 1 ? first : second).Wait(10000); return census; }, () => clock);
-            var dropped = cache.Refresh(); cache.Clear();
+            var dropped = cache.Refresh();
+            // The provider picks its gate by call order: the dropped census must be call 1 before the new one starts.
+            require(SpinWait.SpinUntil(() => Volatile.Read(ref calls) == 1, 10000), "the first census started"); cache.Clear();
             var current = cache.Refresh();
             require(SpinWait.SpinUntil(() => Volatile.Read(ref calls) == 2, 10000), "the new census started");
             // The dropped one lands while the new one still runs: the new one stays the one in flight.

@@ -1,6 +1,6 @@
 {
-  "about": "Links of the Home side column and the Support menu. Change them with a release. A value that is not an https address on patreon.com, ko-fi.com, youtube.com, youtu.be or github.com is not shown: the empty values below (Patreon, YouTube, the video) are filled when the pages exist; until then the app hides those links and the video card. In tips, {engineToggleKey} and {diagnosticOverlayKey} become the profile's keys.",
-  "patreon": "",
+  "about": "Links of the Home side column and the Support menu. Change them with a release. A value that is not an https address on patreon.com, ko-fi.com, youtube.com, youtu.be or github.com is not shown: the empty values below (YouTube, the video) are filled when the pages exist; until then the app hides those links and the video card. In tips, {engineToggleKey} and {diagnosticOverlayKey} become the profile's keys.",
+  "patreon": "https://www.patreon.com/NIG0sModding",
   "kofi": "https://ko-fi.com/nigos",
   "youtube": "",
   "github": "https://github.com/NIGos/dcs-control",

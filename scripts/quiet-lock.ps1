@@ -628,6 +628,24 @@ function Get-TimingSkipReason {
     if ($env:DCSC_SKIP_TIMING_TESTS -eq '1') { return 'DCSC_SKIP_TIMING_TESTS=1' }
     return $null
 }
+# A timing run (ctest label alone, A12's re-runs) measures at Normal priority, also in a build started at BelowNormal to
+# share the PC (docs/DEVELOPING.md, "Build speed"): the code under test runs inside DCS at Normal or above, and one
+# preemption burst at BelowNormal moves a p99 by hundreds of microseconds. Windows hands Idle and BelowNormal down to
+# child processes and starts the children of a Normal process at Normal, so raising this pwsh for the length of the run
+# is enough for msvc.cmd, ctest and the test programs. The compiles and the other tests keep the caller's priority.
+#   $was = Enter-TimingPriority; try { <the timing run> } finally { Exit-TimingPriority $was }
+function Enter-TimingPriority {
+    try {
+        $me = Get-Process -Id $PID; $was = "$($me.PriorityClass)"
+        if ($was -in 'Idle', 'BelowNormal') {
+            $me.PriorityClass = 'Normal'
+            Write-Host "Timing run at Normal priority (this build runs at $was; put back after the run)."
+            return $was
+        }
+    } catch { Write-Host "Timing run: the priority could not be raised ($($_.Exception.Message)); measuring as started." }
+    return $null
+}
+function Exit-TimingPriority([string]$Was) { if ($Was) { try { (Get-Process -Id $PID).PriorityClass = $Was } catch { } } }
 # The line every build prints for skipped timing tests; build-release.ps1 refuses a release to publish (-Sign) on it.
 function Write-TimingTestsSkipped([string]$Component, [string]$Reason) {
     Write-Host "$Component timing tests (ctest label alone) SKIPPED ($Reason): TIMING TESTS NOT VERIFIED. The other tests ran; no test pass is recorded, so the next build runs them all."

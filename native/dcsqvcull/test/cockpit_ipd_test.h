@@ -1305,6 +1305,32 @@ void TestUploadFilter() {
   const uint64_t sf = ck::g_st.selfFail.load();
   const bool selfOk = ck::OnUpload(rA, 0, nullptr, badS, false) == badS && ck::g_st.selfFail.load() == sf + 1 &&
                       ck::g_f.v[0].failed;
+  // gOrigin (+0x610): a position in DCS's world passes; a field that is no position (not finite, or 3.2e12 as a
+  // pointer's low half read as a float gives) fails the self-check by name, and the upload stays DCS's.
+  setup(h);
+  bool originOk = false;
+  {
+    uint8_t os[ck::kCbBytes];
+    memcpy(os, s, sizeof(os));
+    const float caucasus[3] = {-317842.5f, 5021.0f, 635120.25f};
+    memcpy(os + ck::kOffOrigin, caucasus, sizeof(caucasus));
+    const bool good = (ck::SelfCheck(os) & ~ck::kChkCam) == 0;
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    memcpy(os + ck::kOffOrigin + 4, &nan, 4);
+    const bool notFinite = (ck::SelfCheck(os) & ~ck::kChkCam) == ck::kChkOrigin;
+    const float beyond = 3.2e12f;
+    memcpy(os + ck::kOffOrigin + 4, &beyond, 4);
+    const uint32_t chk = ck::SelfCheck(os);
+    const uint64_t sf2 = ck::g_st.selfFail.load();
+    const int logs = ck::g_selfFailLogs;
+    originOk = good && notFinite && (chk & ~ck::kChkCam) == ck::kChkOrigin &&
+               ck::SelfCheckWhy(chk) == "gOrigin is not a position" &&
+               ck::SelfCheckWhy(ck::kChkVp | ck::kChkOrigin) == "gViewProj is not gView x gProj, gOrigin is not a position" &&
+               ck::OnUpload(rA, 0, nullptr, os, false) == os && ck::g_st.selfFail.load() == sf2 + 1 &&
+               ck::g_f.v[0].failed && ck::g_selfFailLogs == logs + 1;
+  }
+  Check(originOk, "cockpit ipd T2: gOrigin a world position passes; not finite or 3.2e12: the self-check fails by name "
+                  "(gOrigin is not a position), the upload stays DCS's, the reason logged");
   setup(h);
   ck::g_cfgMode = 2;
   ck::g_f.observe = true;  // the frame latched in observe mode

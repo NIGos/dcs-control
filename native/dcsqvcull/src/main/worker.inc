@@ -109,6 +109,7 @@ void TickEngineParts() {
   // r10 vbpin gate: N4 judges with the pinned cost set while every billboard VB is pinned (perf_mon.h TreesByLimitTick).
   perfmon::g_treesPinned.store(vbpin::CoversNow(), std::memory_order_relaxed);
   const int vbNow = perfmon::g_treesStock.load(std::memory_order_relaxed) || pinBypass ? 0 : vbCfg;
+  bbpk::g_shippedOnly.store(g_cfg.billboardPackShippedOnly != 0, std::memory_order_relaxed);  // dev: read when a scan starts
   vbsp::g_sizeAssocWant.store(g_cfg.billboardPrefilterCache != 0 && !g_engineOff.load(), std::memory_order_relaxed);  // R2
   vbsp::Configure(g_engineOff.load() ? 0 : vbNow, g_cfg.billboardVbSpreadPasses,
                   g_engineOff.load() ? 0 : static_cast<int>(g_cfg.billboardVbSpreadTiming), g_cfg.billboardVbSpreadLogSec,
@@ -118,6 +119,21 @@ void TickEngineParts() {
     if (!g_benchRunningFlag.load()) esCfg = g_cfg.earlyShaders;
     const uint32_t esMask = EarlyShadersMask(g_engineOff.load() || g_cfg.smallExactOff, esCfg);
     eshd::Tick(esMask, g_benchRunningFlag.load() ? 0 : g_cfg.suiteEarlyShaderCensus, g_dir);
+  }
+  // Context table guard (split_filter.h): the ClearState / ExecuteCommandList / SwapDeviceContextState hooks that
+  // re-arm ChainFast / ShaderFast at once and carry the hot-air watch and fixation depth's command-list listener,
+  // whatever [D3D] SplitFilter says; in only while one of them wants it, out with the kill switch.
+  {
+    // DCS's immediate context from a lever that holds a reference on it (chain fast, early shaders), else from shadow
+    // instancing's device (fixation depth alone) or the context the split filter captured.
+    ID3D11DeviceContext* gctx = chainfast::g_ctx ? chainfast::g_ctx : eshd::g_ctx;
+    ID3D11DeviceContext* tmp = nullptr;
+    if (!gctx && sfilt::g_guardUsers.load() && shadowinst::g_device) {
+      shadowinst::g_device->GetImmediateContext(&tmp);
+      gctx = tmp;
+    }
+    sfilt::GuardTick(g_engineOff.load(), gctx ? static_cast<void*>(gctx) : static_cast<void*>(sfilt::g_ctx.load()));
+    if (tmp) tmp->Release();
   }
   // (The DLSS parts are not engine parts: TickDlssParts below, outside this tick and the engine kill switch.)
   // R123 focus twin (opt-in, default 0: nothing installed). The kill switch / a benchmark / key 0 take it out.

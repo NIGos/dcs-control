@@ -599,7 +599,10 @@ void ApplySrvTailTrim(bool on) {
   if (!on) {
     if (srvtrim::g_patched.load()) {
       srvtrim::Detach();
-      if (srvtrim::g_disabled.load()) Log("srv tail trim: off for this session (verify mismatch)");
+      if (srvtrim::g_disabled.load())
+        Log("srv tail trim: off for this session (verify mismatch)");
+      else if (!srvtrim::g_patched.load())
+        Log("srv tail trim: off");
     }
     return;
   }

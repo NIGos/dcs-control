@@ -1,5 +1,19 @@
     // DCS Control (A1): the render thread's half of a frame whose private D3D12 work runs on the transport worker
     // (dcs_transport_worker.inc). Included inside evaluate_d3d11_via_d3d12 (scripts/patch-cheeky.py).
+    // Start-up stall review: the shared fence is always below the next value handed out (every value comes from this
+    // counter). If it is not, never queue on the worker (its Wait(done) on DCS's queue could wait for a value the fence
+    // has to move back to): the worker stops for the session, the counter moves past the fence, the frame runs inline.
+    bool dcs_fence_ordered = true;
+    if (device->fence12 != nullptr) {
+        const auto completed = device->fence12->GetCompletedValue();
+        if (cheeky::dcsvr::dcs_fence_past_next(completed, device->next_fence_value)) {
+            dcs_fence_ordered = false;
+            dcs_worker_latch("the shared fence is already at or past the next value", completed);
+            trace_event("DCS transport worker: shared fence at %llu, next value %llu; values continue after the fence",
+                static_cast<unsigned long long>(completed), static_cast<unsigned long long>(device->next_fence_value));
+            device->next_fence_value = completed + 1U;
+        }
+    }
     const auto ready_value = device->next_fence_value++;
     if (FAILED(context4->Signal(device->fence11, ready_value))) {
         release(context4);
@@ -14,8 +28,22 @@
     // The worker reports a skipped DLSS 5 and breaks the input history itself when it fails.
     nr_attempt.attempted = true;
     input_completion.complete = true;
-    // One job at a time (the worker was drained when this call began): reused, no allocation per frame.
-    auto& job_storage = dcs_transport_job();
+    // Warm-start gate (dcs_transport_worker.hpp): the worker takes this view's frames only once its private SR and DLSS 5
+    // features exist and it ran its warm-up inline (review H2's first frames are part of it). Every other frame runs
+    // inline below, where the private queue's Signal(done) is submitted before DCS's Wait(done).
+    const bool dcs_sr_feature_ready = dcs_d3d12_feature_ready(contract, reconstruction, device->ngx_parameters);
+    const bool dcs_nr_runs = nr_before && !settings.dcs_nr_suppressed;
+    const auto dcs_nr_feature = dcs_nr_runs ? dcs_dlss_nr_feature_identity(contract.view_id) : std::uintptr_t{};
+    const auto warm = dcs_worker_warm_gate_step(static_cast<std::uint64_t>(contract.view_id),
+        {dcs_slot_fresh, dcs_sr_feature_ready, dcs_nr_runs, dcs_nr_feature, GetTickCount64()});
+    const bool first_frame = dcs_slot_fresh || !dcs_sr_feature_ready || (dcs_nr_runs && dcs_nr_feature == 0U);
+    // Only a frame that may be queued uses the one shared job storage, and only while the worker is idle (nothing of an
+    // earlier frame still in it); an inline frame keeps its job on this stack (start-up stall review: a queued job's
+    // storage is never refilled before the worker has run it, whatever thread calls).
+    const bool may_queue = cheeky::dcsvr::dcs_worker_may_queue({warm.worker, dcs_fence_ordered,
+        dcs_transport_worker().idle(), !dcs_transport_worker().thread_gone()});
+    DcsTransportJob inline_job_storage{};
+    auto& job_storage = may_queue ? dcs_transport_job() : inline_job_storage;
     job_storage = DcsTransportJob{};
     auto* const job = &job_storage;
     job->device = device;
@@ -47,18 +75,21 @@
     job->render_thread = GetCurrentThreadId();
     // Review H2: the first frame of new textures or slot, or of a private SR feature that this evaluation would create
     // (new view, mission switch, changed size, quality or preset), runs here, where its outcome is known before the
-    // composite: a failure then gives DCS's own DLSS, exactly as with the key off, never a stale or empty output.
-    const bool first_frame = dcs_slot_fresh || !dcs_d3d12_feature_ready(contract, reconstruction, device->ngx_parameters);
+    // composite: a failure then gives DCS's own DLSS, exactly as with the key off, never a stale or empty output. The
+    // same for the first frame of a DLSS 5 feature (its create runs here, as with the key off: start-up stall review).
     if (first_frame) {
         dcs_worker_first_frames.fetch_add(1U, std::memory_order_relaxed);
         const auto count = dcs_worker_first_frames_total.fetch_add(1U, std::memory_order_relaxed) + 1U;
         if (count <= 8U || (count & (count - 1U)) == 0U)
             trace_event("DCS transport worker: first frame of a new %s on the render thread (%llu)",
-                dcs_slot_fresh ? "slot or textures" : "private SR feature", static_cast<unsigned long long>(count));
+                dcs_slot_fresh ? "slot or textures" : !dcs_sr_feature_ready ? "private SR feature" : "DLSS 5 feature",
+                static_cast<unsigned long long>(count));
+    } else if (!warm.worker) {
+        dcs_worker_warming.fetch_add(1U, std::memory_order_relaxed);
     }
     job->on_worker = true;
     // The worker takes the transport lock, so it starts once this call has returned.
-    const bool queued = !first_frame && dcs_transport_worker().push([job]() noexcept { dcs_run_transport_job(*job, true); });
+    const bool queued = may_queue && dcs_transport_worker().push([job]() noexcept { dcs_run_transport_job(*job, true); });
     dcs_worker_total_frames.fetch_add(1U, std::memory_order_relaxed);
     if (queued) {
         dcs_worker_frames.fetch_add(1U, std::memory_order_relaxed);
@@ -67,9 +98,10 @@
         // reads the code).
         result = 1U;
     } else {
-        // No worker thread, or a first frame: the same work here, with the outcome known now, exactly as before.
+        // No worker thread, a first frame or a view still warming up: the same work here, with the outcome known now,
+        // exactly as before (and as with the key off: the private queue's Signal(done) is in before DCS's Wait(done)).
         job->on_worker = false;
-        if (!first_frame) dcs_worker_inline.fetch_add(1U, std::memory_order_relaxed);
+        if (!first_frame && warm.worker) dcs_worker_inline.fetch_add(1U, std::memory_order_relaxed);
         dcs_run_transport_job(*job, false);
         result = job->result;
         if (!job->submitted) { // the job signalled the fence itself; rejected and logged by it

@@ -28,6 +28,11 @@
 //     deferred to a waiter (held 300 ms more by DCSVR_TRANSPORT_WORKER_TEST_DEFERRED_DELAY_MS); DCS's queue must wait
 //     for that done before the next frame's ready, so the waiter never finds the fence past done (which would mean
 //     the fence moved back: the H1 hang), every frame completes, the output is byte-identical afterwards.
+// Start-up stall (2026-12-11):
+//   15 the warm-start gate (dcs_transport_worker.hpp, DcsWorkerWarmGate) with 12 frames: the key switched on, DLSS 5
+//     stopped, DLSS 5 started and a mission switch each keep the view on the render thread for twelve frames, then it
+//     goes to the worker; byte-identical output throughout. Every other scenario runs the gate's first-frame rule
+//     (DCSVR_TRANSPORT_WORKER_WARM_FRAMES=0, _WARM_MS=0).
 int dcs_worker_scenario{-1};
 
 // Exact half-precision bits of k/256 (k < 256), for the patterned colour of scenario 13.
@@ -576,6 +581,45 @@ void verify_dcs_transport_worker(CheekyRuntimeCommandFn command, CheekyRuntimeSn
         require(logged_worker_frames() == 0U && log_count("focus evaluations off the render thread in") >= 1U &&
             log_count("(inline 0,") == 0U, "The per-second line counts the frames run inline, none off the render thread");
         require(log_count("DCS transport worker stopped for this session") == 0U, "No failure inline");
+    } else if (scenario == 15) {
+        // Warm-start gate (start-up stall 2026-12-11; DCSVR_TRANSPORT_WORKER_WARM_FRAMES=12, no time bound, no gap): a
+        // view's frames go to the worker only after twelve inline frames, and again after each break.
+        const auto warm_logs = [&] { return log_count("inline frames in"); };
+        const auto cold_logs = [&] { return log_count("back on the render thread: "); };
+        set("set", "DcsTransportWorker=true");
+        // The key switched on: the view's first twelve frames run inline, the thirteenth goes to the worker.
+        for (unsigned c = 0; c < 12U; ++c) check(c % 8U, "Warming up: byte-identical output");
+        require(warm_logs() == 0U, "Twelve frames: still on the render thread");
+        check(4U, "The first frame on the worker: byte-identical output");
+        require(log_count("warm after 12 inline frames") == 1U, "Warm after twelve inline frames, logged once");
+        require(log_count("warm-start gate 12 frames, 0 ms, gap 600000 ms") == 1U, "The gate's numbers are logged once");
+        for (unsigned c = 0; c < 8U; ++c) check(c, "Warm: byte-identical output");
+        // DLSS 5 stopped: back on the render thread for twelve frames.
+        set("set_session", "NrEnabled=0"); nr_on = false;
+        for (unsigned c = 0; c < 11U; ++c) check(c % 8U, "DLSS 5 off, warming up again: byte-identical output");
+        require(cold_logs() == 1U && log_count("back on the render thread: DLSS 5 stopped") == 1U && warm_logs() == 1U,
+            "DLSS 5 stopped: the view is back on the render thread and not warm after eleven frames");
+        check(2U, "DLSS 5 off, twelfth inline frame: byte-identical output");
+        check(3U, "DLSS 5 off, on the worker again: byte-identical output");
+        require(warm_logs() == 2U, "Warm again after twelve inline frames");
+        // DLSS 5 started again: the same (its feature, if made again, on the render thread).
+        set("set_session", "NrEnabled=1"); nr_on = true;
+        for (unsigned i = 0; i < 50 && !nr_active(); ++i) frame(0U);
+        for (unsigned c = 0; c < 16U; ++c) check(c % 8U, "DLSS 5 on again: byte-identical output");
+        require(cold_logs() == 2U && warm_logs() == 3U, "DLSS 5 started: one break, warm again after it");
+        // Mission switch: the new view warms up from its first frame (new slots, SR and DLSS 5 features inline).
+        require(ngx_succeeded(release(focus)), "Release the focus view (mission end)");
+        focus = nullptr;
+        new_feature();
+        for (unsigned i = 0; i < 100 && !(nr_active() && on_transport()); ++i) frame(0U);
+        for (unsigned c = 0; c < 24U; ++c) check(c % 8U, "New view: byte-identical output");
+        require(warm_logs() == 4U, "The new view warm once, after its own warm-up");
+        const auto tail = GetTickCount64();
+        unsigned c = 0;
+        while (GetTickCount64() - tail < 1200U) check(c++ % 8U, "Tail: byte-identical output");
+        require(logged_worker_frames() > 0U, "Warm frames ran off the render thread");
+        require(log_count(", warm-up inline ") >= 1U, "The per-second line counts the warm-up frames");
+        require(log_count("DCS transport worker stopped for this session") == 0U, "No failure");
     } else if (scenario == 3) {
         const auto timed = [&](bool key_on, unsigned frames, std::vector<double>& out) {
             set("set", key_on ? "DcsTransportWorker=true" : "DcsTransportWorker=false");

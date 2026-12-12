@@ -2759,6 +2759,25 @@ replace('src/backend.hpp', '''void release_d3d12_view(DlssViewId view_id) noexce
 [[nodiscard]] bool dcs_d3d12_feature_ready(const DlssFrameContract& contract, const CropGeometry& crop,
     const NgxParameters* parameters) noexcept;
 ''')
+# Start-up stall (2026-12-11): the transport worker's warm-start gate (dcs_transport_worker.hpp, DcsWorkerWarmGate)
+# keeps a view on the render thread until its DLSS-NR feature exists, so DLSS 5's feature create (130-690 ms at its
+# start) runs there, as with the key off, never on the worker behind a wait of DCS's queue.
+replace('src/dlss_nr.cpp', '''void reset_dlss_nr() noexcept {''', '''// DCS Control (start-up stall, transport worker warm-start gate): the view's DLSS-NR feature as an identity, 0 when it
+// has none (or its create failed): then its next evaluate_dlss_nr creates it. Under nr_mutex (the caller holds
+// transport_mutex with the worker drained, the order the worker's own evaluate_dlss_nr takes them in).
+std::uintptr_t dcs_dlss_nr_feature_identity(const DlssViewId view_id) noexcept {
+    std::lock_guard lock(nr_mutex);
+    for (const auto& view : views)
+        if (view.view_id == view_id && !view.retired)
+            return view.handle != nullptr && view.has_key && !view.feature_failed
+                ? reinterpret_cast<std::uintptr_t>(view.handle) : std::uintptr_t{};
+    return std::uintptr_t{};
+}
+void reset_dlss_nr() noexcept {''')
+replace('src/dlss_nr.hpp', '''bool dcs_prewarm_dlss_nr_runtime(ID3D12Device* device) noexcept; // DCS Control (Q_LOAD3D_BURST #1)''',
+    '''bool dcs_prewarm_dlss_nr_runtime(ID3D12Device* device) noexcept; // DCS Control (Q_LOAD3D_BURST #1)
+// DCS Control (start-up stall): the view's DLSS-NR feature (0: none yet; its next evaluation creates it).
+[[nodiscard]] std::uintptr_t dcs_dlss_nr_feature_identity(DlssViewId view_id) noexcept;''')
 replace(transport, '''bool release_d3d11_transport_view(const NgxHandle* const game_handle, const std::uint32_t wait_ms) noexcept {
     D3D12NgxInterceptionScope private_dx12_scope;''', '''bool release_d3d11_transport_view(const NgxHandle* const game_handle, const std::uint32_t wait_ms) noexcept {
     dcs_transport_worker_drain(); // DCS Control (A1)
@@ -3156,7 +3175,12 @@ replace('tests/runtime_host_tests.cpp', '''            else if (arg == "--transp
                     : mode == "-device-removed" ? 4 : mode == "-device-removed-key-off" ? 5 : mode == "-inline" ? 6 : mode == "-device-removed-nr" ? 7
                     : mode == "-no-flush" ? 8 : mode == "-inline-no-flush" ? 9 : mode == "-sr-fail-new" ? 10 : mode == "-shutdown" ? 11
                     : mode == "-shutdown1" ? 12 : mode == "-nr-fail-subrect" ? 13
-                    : mode == "-inline-late-ready" ? 14 : -1;
+                    : mode == "-inline-late-ready" ? 14 : mode == "-warm-gate" ? 15 : -1;
+                // Start-up stall: the warm-start gate (dcs_transport_worker.hpp). Every fixture but its own runs the
+                // first-frame rule (0 frames, 0 ms); the gate's fixture runs 12 frames and no time bound, no gap.
+                SetEnvironmentVariableW(L"DCSVR_TRANSPORT_WORKER_WARM_FRAMES", dcs_worker_scenario == 15 ? L"12" : L"0");
+                SetEnvironmentVariableW(L"DCSVR_TRANSPORT_WORKER_WARM_MS", L"0");
+                SetEnvironmentVariableW(L"DCSVR_TRANSPORT_WORKER_WARM_GAP_MS", L"600000");
                 if (dcs_worker_scenario == 6 || dcs_worker_scenario == 9 || dcs_worker_scenario == 14) SetEnvironmentVariableW(L"DCSVR_TRANSPORT_WORKER_INLINE", L"1");
                 // Review H1: the ninth job (after eight checked frames) finds its private queue unusable.
                 if (dcs_worker_scenario == 8 || dcs_worker_scenario == 9 || dcs_worker_scenario == 14) SetEnvironmentVariableW(L"DCSVR_TRANSPORT_WORKER_TEST_QUEUE_FAIL_AT", L"8");
@@ -3179,6 +3203,7 @@ replace('tests/runtime_host_tests.cpp', '''        if (dcs_exposure_mode) { // D
                 : dcs_worker_scenario == 11 || dcs_worker_scenario == 12 ? "PASS: DCS transport worker: NGX D3D11 shutdown waits for the worker's evaluation"
                 : dcs_worker_scenario == 13 ? "PASS: DCS transport worker: DLSS 5 failing with a colour subrect offset gives the key-off image"
                 : dcs_worker_scenario == 14 ? "PASS: DCS transport worker inline: queue unusable, ready 2.5 s late, no Flush: DCS waits for the deferred done, fence never moves back"
+                : dcs_worker_scenario == 15 ? "PASS: DCS transport worker warm-start gate: twelve inline frames before the worker, again after DLSS 5 or the view changes, byte-identical"
                 : dcs_worker_scenario == 4 ? "PASS: DCS transport worker: private device removed on the worker, DCS's frames never wait forever"
                 : dcs_worker_scenario == 7 ? "PASS: DCS transport worker: private device removed inside DLSS 5 on the worker, DCS's frames never wait forever"
                 : dcs_worker_scenario == 5 ? "PASS: DCS transport, key off: private device removed, DCS's frames never wait forever (baseline)"
@@ -3209,6 +3234,7 @@ replace('cmake/Standalone.cmake', '''    add_test(NAME CheekyRuntimeStandalone-T
     add_test(NAME CheekyRuntimeStandalone-TransportDcsWorkerShutdown1 COMMAND CheekyRuntimeHostTests --transport-dcs-worker-shutdown1)
     add_test(NAME CheekyRuntimeStandalone-TransportDcsWorkerNrFailSubrect COMMAND CheekyRuntimeHostTests --transport-dcs-worker-nr-fail-subrect)
     add_test(NAME CheekyRuntimeStandalone-TransportDcsWorkerInlineLateReady COMMAND CheekyRuntimeHostTests --transport-dcs-worker-inline-late-ready)
+    add_test(NAME CheekyRuntimeStandalone-TransportDcsWorkerWarmGate COMMAND CheekyRuntimeHostTests --transport-dcs-worker-warm-gate)
 ''')
 replace('tests/openxr_calibration_tests.cpp', '#include "dcs_efficiency_tests.inc"\n',
     '#include "dcs_efficiency_tests.inc"\n#include "../src/dcs_transport_worker.hpp"\n#include "dcs_transport_worker_unit_tests.inc"\n')
@@ -3582,6 +3608,9 @@ replace('tests/runtime_host_tests.cpp', '''            else if (arg.starts_with(
                     : mode == "-worker" ? 4 : mode == "-off" ? 5 : mode == "-exit" ? 6 : mode == "-exit-worker" ? 7
                     : mode == "-exit-off" ? 8 : mode == "-exit-off-worker" ? 9 : -1;
                 SetEnvironmentVariableW(L"DCSVR_REUSE_UNCLAIMED_MS", L"1500");
+                // Start-up stall: the worker scenarios keep the transport worker's first-frame rule (no warm-up).
+                SetEnvironmentVariableW(L"DCSVR_TRANSPORT_WORKER_WARM_FRAMES", L"0");
+                SetEnvironmentVariableW(L"DCSVR_TRANSPORT_WORKER_WARM_MS", L"0");
                 require(dcs_reuse_scenario >= 0, "Known feature reuse fixture");
             }
             else if (arg.starts_with("--transport-dcs-worker")) { // DCS Control (A1): dcs_transport_worker_tests.inc

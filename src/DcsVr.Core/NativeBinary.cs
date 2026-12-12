@@ -74,8 +74,14 @@ public static class NativeBinary
         return FileContent.Verified(path, verification.Sha256, bytes.LongLength);
     }
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<(string Sha256, bool AllowModified), BinaryInspection> VerifiedRuntimes = new();
+    /// <summary>Tests: the private copies made so far (each a dcsvr-* folder in %TEMP%), and forgetting what passed, as
+    /// after a restart of the app.</summary>
+    internal static long PrivateCopies => Interlocked.Read(ref _privateCopies);
+    private static long _privateCopies;
+    internal static void ForgetVerified() => VerifiedRuntimes.Clear();
     private static BinaryInspection VerifyNeuralRuntimeNow(byte[] bytes, string sha, bool allowModified)
     {
+        Interlocked.Increment(ref _privateCopies);
         var privateCopy = Path.Combine(Path.GetTempPath(), "dcsvr-" + Guid.NewGuid().ToString("N"), "nvngx_dlssnr.dll");
         BinaryInspection verification;
         try
@@ -129,7 +135,7 @@ public static class NativeBinary
 
     // ---- DLSS-NR identity ------------------------------------------------------------------------------------------
 
-    private const string NeuralNeeds = "DLSS 5 needs NVIDIA's DLSS-NR runtime, nvngx_dlssnr.dll (about 170-270 MB).";
+    private const string NeuralNeeds = "DLSS 5 needs NVIDIA's DLSS 5 runtime file, nvngx_dlssnr.dll (about 170-270 MB).";
     /// <summary>Strings only NVIDIA's DLSS-NR runtime carries (its input names); the other DLSS DLLs have neither.</summary>
     private static ReadOnlySpan<byte> ColorMarker => "DLSSNR.Color"u8;
     private static ReadOnlySpan<byte> MotionMarker => "DLSSNR.MVec"u8;
@@ -146,7 +152,7 @@ public static class NativeBinary
             "DLSS" => "This is nvngx_dlss.dll (DLSS Super Resolution) renamed. " + NeuralNeeds,
             "DLSSD" => "This is nvngx_dlssd.dll (DLSS Ray Reconstruction) renamed. " + NeuralNeeds,
             "DLSSG" => "This is nvngx_dlssg.dll (DLSS Frame Generation) renamed. " + NeuralNeeds,
-            _ => "This is not NVIDIA's DLSS-NR runtime. " + NeuralNeeds,
+            _ => "This is not NVIDIA's DLSS 5 runtime. " + NeuralNeeds,
         };
     }
 

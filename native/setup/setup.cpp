@@ -266,6 +266,35 @@ void DeleteTree(const std::wstring& folder) {
     for (int attempt = 0; attempt < 10 && !RemoveDirectoryW(folder.c_str()) && Exists(folder); ++attempt) Sleep(200);
 }
 
+// True while the state folder's "originals" still holds something of the pilot's that Back to stock did not put back:
+// a backup of a DCS file (NNNN.original: its folder was renamed or moved, or it could not be restored), a damaged
+// record set aside (baseline.json.damaged-*), or a copy of an options.lua that was replaced whole (*.replaced).
+// After a clean Back to stock none of these is left.
+bool HoldsOriginals(const std::wstring& originals) {
+    for (const wchar_t* pattern : {L"\\*.original", L"\\baseline.json.damaged-*", L"\\*.replaced"}) {
+        WIN32_FIND_DATAW item{};
+        const HANDLE find = FindFirstFileW((originals + pattern).c_str(), &item);
+        if (find != INVALID_HANDLE_VALUE) { FindClose(find); return true; }
+    }
+    return false;
+}
+
+// Deletes everything in the state folder except its "originals" folder (links are never followed).
+void DeleteStateKeepingOriginals(const std::wstring& folder) {
+    WIN32_FIND_DATAW item{};
+    const HANDLE find = FindFirstFileW((folder + L"\\*").c_str(), &item);
+    if (find == INVALID_HANDLE_VALUE) return;
+    do {
+        const std::wstring name = item.cFileName;
+        if (name == L"." || name == L".." || _wcsicmp(name.c_str(), L"originals") == 0) continue;
+        const std::wstring path = folder + L"\\" + name;
+        if ((item.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && !(item.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) DeleteTree(path);
+        else if (item.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) RemoveDirectoryW(path.c_str());  // a link, never followed
+        else { SetFileAttributesW(path.c_str(), FILE_ATTRIBUTE_NORMAL); DeleteFileW(path.c_str()); }
+    } while (FindNextFileW(find, &item));
+    FindClose(find);
+}
+
 // Removes the empty folders under <folder> and <folder> itself when it ends up empty; files are never touched.
 void RemoveEmptyFolders(const std::wstring& folder) {
     WIN32_FIND_DATAW item{};
@@ -634,11 +663,22 @@ void Uninstall(const Options& options, Progress& progress, bool restoreDcs, bool
     for (int attempt = 0; attempt < 20 && Exists(uninstaller) && !DeleteFileW(uninstaller.c_str()); ++attempt) Sleep(250);
     if (!Installed(root) && IsFolder(root + L"\\.installer")) DeleteTree(root + L"\\.installer");
     RemoveEmptyFolders(root);
+    std::wstring keptOriginals;
     if (deleteState) {
         progress.Stage(L"Deleting your profiles and settings...");
-        for (const std::wstring& folder : StateFolders()) DeleteTree(folder);
+        for (const std::wstring& folder : StateFolders()) {
+            // Back to stock can end with something not put back (a renamed or moved DCS folder, a damaged record): the
+            // saved originals are then the only copies of the pilot's DCS files and settings, and they stay.
+            const std::wstring originals = folder + L"\\originals";
+            if (!HoldsOriginals(originals)) { DeleteTree(folder); continue; }
+            DeleteStateKeepingOriginals(folder);
+            Log(L"Back to stock did not put everything back; the saved originals stay in " + originals + L".");
+            keptOriginals = originals;
+        }
     }
     if (Exists(root)) progress.note = L"Files you added yourself are still in " + root + L".";
+    if (!keptOriginals.empty())
+        progress.note += (progress.note.empty() ? L"" : L"\n") + std::wstring(L"Some DCS files or settings could not be put back to stock, so their saved originals were kept: ") + keptOriginals + L". Your profiles, settings and logs were deleted.";
     // Back to stock leaves the layer folder when it could not remove it (the CLI's result in the log says why).
     if (const std::wstring layers = LayerFolder(); deleteState && !layers.empty() && IsFolder(layers)) {
         Log(L"The OpenXR layer folder is still there: " + layers + L".");

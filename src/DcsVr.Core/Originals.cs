@@ -124,6 +124,9 @@ public sealed class OriginalsStore(string directory, Func<IEnumerable<string>>? 
             f.Settings is not null ? "settings" : f.BackupFile is not null ? "restore" : "remove", f.Foreign,
             f.Settings is { Count: > 0 } settings ? string.Join(", ", settings.Keys) : f.Settings is not null ? "no settings changed now"
             : f.Foreign ? "another program's file, backed up" : f.Leftover ? "left by DCS Control earlier" : null)).ToArray();
+        // An entry kept for a folder that is missing (renamed or moved) says so.
+        for (var i = 0; i < items.Length; i++)
+            if (baseline.Files[items.Length - 1 - i] is var kept && Parkable(kept) && RootGone(kept)) items[i] = items[i] with { Detail = "its folder is missing; the original is kept" };
         return new(items.Length, items, baseline.Current?.ProfileId, baseline.State, baseline.LastActionAt, baseline.LastAction, Directory, baseline.Current);
     }
 
@@ -132,7 +135,13 @@ public sealed class OriginalsStore(string directory, Func<IEnumerable<string>>? 
     {
         // Matched like Apply matches (also under another spelling of the same file: a junction, subst drive, 8.3 name or
         // redirected Saved Games), so the planner sees the owned settings Apply will merge into.
-        return Find(Read(), System.IO.Path.GetFullPath(optionsPath))?.Settings;
+        // An options.lua whose folder was renamed or moved since (DCS.openbeta to DCS) is followed first, so its recorded
+        // originals stay the originals and DCS Control's own values are never read as the pilot's.
+        using var exclusive = Lock();
+        var baseline = LoadCore();
+        var full = System.IO.Path.GetFullPath(optionsPath);
+        Rehome(baseline, [System.IO.Path.GetDirectoryName(full)!], ownHashes?.Invoke() ?? new HashSet<string>());
+        return Find(baseline, full)?.Settings;
     }
 
     /// <summary>
@@ -153,6 +162,11 @@ public sealed class OriginalsStore(string directory, Func<IEnumerable<string>>? 
         var replaced = new List<string>();
         var originals = new List<OriginalFile>();
         var superseded = new List<OriginalFile>();
+        // 0. A recorded path whose folder was renamed or moved since (DCS.openbeta to DCS, a moved install) is followed to
+        // where the plan writes now, when the file there still holds what DCS Control installed: it keeps its recorded
+        // original instead of being captured as a first write with DCS Control's own values as "originals".
+        Rehome(baseline, plan.Files.Select(f => f.Root).OfType<string>(), own, path => plan.Files
+            .FirstOrDefault(f => System.IO.Path.GetFullPath(f.Path).Equals(path, StringComparison.OrdinalIgnoreCase))?.LuaChanges?.ToDictionary(c => c.Path, c => c.InstalledRaw, StringComparer.Ordinal));
         // 1. The original of every path is recorded before anything is written.
         foreach (var file in plan.Files)
         {
@@ -185,13 +199,14 @@ public sealed class OriginalsStore(string directory, Func<IEnumerable<string>>? 
             originals.Add(original);
         }
         // What the last apply installed, read before the record is cleared: a stale file replaced since is the pilot's.
-        var installedBefore = InstalledHashes(baseline) ?? Recorded(baseline.LastInstalled);
-        var settingsBefore = InstalledSettings(baseline) ?? Recorded(baseline.LastInstalledSettings);
+        var installedBefore = AllInstalledHashes(baseline);
+        var settingsBefore = AllInstalledSettings(baseline);
         baseline.LastInstalled = installedBefore; baseline.LastInstalledSettings = settingsBefore;
         baseline.State = "applying"; baseline.Current = null; Save(baseline);
         // The backups of originals a newer file took over from are no longer referenced once the record is saved.
         foreach (var old in superseded) DeleteBackup(old);
         var putBack = new List<string>();
+        var parked = new List<OriginalFile>();
         var index = -1;
         try
         {
@@ -202,7 +217,10 @@ public sealed class OriginalsStore(string directory, Func<IEnumerable<string>>? 
             {
                 if (RootGone(stale))
                 {
-                    Log($"{stale.Root} no longer exists; {stale.Path} is not put back (its backup stays as {stale.BackupFile ?? "none"}).");
+                    // Something of the pilot's to give back (a backup, original settings): the entry stays until its folder
+                    // is found again; Back to stock DCS names it. A file DCS Control created there has nothing to put back.
+                    if (Parkable(stale)) { parked.Add(stale); continue; }
+                    Log($"{stale.Root} no longer exists; {stale.Path} is not put back (DCS Control created it).");
                     baseline.Files.Remove(stale); Save(baseline);
                     continue;
                 }
@@ -212,7 +230,7 @@ public sealed class OriginalsStore(string directory, Func<IEnumerable<string>>? 
                         // Updated by its program after DCS Control installed its file (a ReShade update): the newer file
                         // stays, never the older original over it.
                         Log($"{stale.Path} was replaced after DCS Control installed it; the newer file is left as it is.");
-                    else RestoreEntry(stale, SettingsAt(settingsBefore, stale.Path), out _);
+                    else RestoreEntry(stale, SettingsAt(settingsBefore, stale.Path), out _, out _);
                 }
                 catch (Exception error) when (error is InvalidDataException or FileNotFoundException or DirectoryNotFoundException or IOException or UnauthorizedAccessException)
                 {
@@ -249,7 +267,8 @@ public sealed class OriginalsStore(string directory, Func<IEnumerable<string>>? 
                 entries.Add(new() { Path = full, InstalledSha256 = installed, PreviousSha256 = original.OriginalSha256, LuaChanges = file.LuaChanges, IniValues = file.IniValues, RuntimeLogs = file.RuntimeLogs, Root = file.Root is null ? null : System.IO.Path.GetFullPath(file.Root), Applied = true });
             }
             baseline.Current = new() { Id = Guid.NewGuid().ToString("N"), ProfileId = plan.ProfileId, AppVersion = ProductInfo.Version, Status = "applied", Entries = entries };
-            baseline.LastInstalled = null; baseline.LastInstalledSettings = null;
+            // What was installed at a path kept for a missing folder stays known: it is the proof that finds the file again.
+            baseline.LastInstalled = Only(installedBefore, parked); baseline.LastInstalledSettings = Only(settingsBefore, parked);
             baseline.State = "applied"; baseline.LastAction = "Applied " + plan.Description; baseline.LastActionAt = DateTimeOffset.UtcNow;
             Save(baseline);
             Log($"Applied {plan.ProfileId}: {entries.Count} files written, {putBack.Count} put back, {replaced.Count} other programs' files replaced.");
@@ -277,31 +296,48 @@ public sealed class OriginalsStore(string directory, Func<IEnumerable<string>>? 
     /// no longer be read gets the whole original back). Each path is forgotten once restored, so an interrupted
     /// restore resumes. Paths that could not be restored (a damaged backup, a locked file) stay listed.
     /// </summary>
-    public RestoreResult RestoreOriginals()
+    /// <param name="folders">Folders in use now (the bin folder of the DCS shown, the Config and Scripts folders of its
+    /// Saved Games): where a recorded path is looked for when its own folder was renamed or moved.</param>
+    public RestoreResult RestoreOriginals(IEnumerable<string>? folders = null)
     {
         using var exclusive = Lock();
         var baseline = LoadCore();
-        // What the applied profile installed, read before the record is cleared: a file replaced since is the pilot's.
-        var installed = InstalledHashes(baseline) ?? Recorded(baseline.LastInstalled);
-        var installedSettings = InstalledSettings(baseline) ?? Recorded(baseline.LastInstalledSettings);
         var own = ownHashes?.Invoke() ?? new HashSet<string>();
+        // A recorded path whose folder was renamed or moved is followed to the file that still holds what was installed.
+        Rehome(baseline, folders, own);
+        // What the applied profile installed, read before the record is cleared: a file replaced since is the pilot's.
+        var installed = AllInstalledHashes(baseline);
+        var installedSettings = AllInstalledSettings(baseline);
         baseline.LastInstalled = installed; baseline.LastInstalledSettings = installedSettings;
         baseline.State = "restoring"; baseline.Current = null; Save(baseline);
         var problems = new List<string>();
-        var count = 0;
+        var told = new List<string>();
+        var parked = new List<OriginalFile>();
+        // Counted apart for the summary (review 10): put back, left because the pilot or another program replaced the
+        // file since, and left because its folder is gone.
+        int restored = 0, keptNewer = 0, folderGone = 0;
         foreach (var original in baseline.Files.AsEnumerable().Reverse().ToArray())
         {
-            // A DCS install or Saved Games folder removed since (another drive, DCS.openbeta): nothing is rebuilt there;
-            // the entry goes, its backup stays in the originals folder.
+            // A DCS install or Saved Games folder that is no longer there (removed, renamed, moved) and was not found
+            // again: nothing is rebuilt there. An entry with something of the pilot's to give back (a backup, original
+            // settings) stays in the record with its backup, and the result names the folder; a file DCS Control created
+            // there has nothing to put back and is forgotten.
             if (RootGone(original))
             {
-                Log($"{original.Root} no longer exists; {original.Path} is not put back (its backup stays as {original.BackupFile ?? "none"}).");
-                baseline.Files.Remove(original); Save(baseline); count++;
+                if (Parkable(original))
+                {
+                    Log($"{original.Root} is missing; {original.Path} is not put back and stays recorded (its backup stays as {original.BackupFile ?? "none"}).");
+                    parked.Add(original);
+                    continue;
+                }
+                Log($"{original.Root} no longer exists; {original.Path} is not put back (DCS Control created it).");
+                baseline.Files.Remove(original); Save(baseline); folderGone++;
                 continue;
             }
             try
             {
-                if (PilotsNewerFile(installed, original, own))
+                var newer = PilotsNewerFile(installed, original, own);
+                if (newer)
                 {
                     // Replaced after DCS Control installed its file (by the pilot or another program, a ReShade update for
                     // example): the newer file is left where it is, neither overwritten with the older original nor removed.
@@ -309,10 +345,12 @@ public sealed class OriginalsStore(string directory, Func<IEnumerable<string>>? 
                 }
                 else
                 {
-                    RestoreEntry(original, SettingsAt(installedSettings, original.Path), out var note);
+                    RestoreEntry(original, SettingsAt(installedSettings, original.Path), out var note, out var wholeFile);
                     if (note is not null) Log(note);
+                    if (wholeFile is not null) told.Add(wholeFile);
                 }
-                baseline.Files.Remove(original); Save(baseline); DeleteBackup(original); count++;
+                baseline.Files.Remove(original); Save(baseline); DeleteBackup(original);
+                if (newer) keptNewer++; else restored++;
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException)
             {
@@ -320,13 +358,33 @@ public sealed class OriginalsStore(string directory, Func<IEnumerable<string>>? 
                 Log("Could not restore " + original.Path + ": " + error.Message);
             }
         }
-        if (problems.Count == 0) { baseline.LastInstalled = null; baseline.LastInstalledSettings = null; }
+        // What was installed at a path kept for a missing folder stays known: it is the proof that finds the file again.
+        if (problems.Count == 0) { baseline.LastInstalled = Only(installed, parked); baseline.LastInstalledSettings = Only(installedSettings, parked); }
         baseline.State = problems.Count == 0 ? "clean" : "restoring";
-        baseline.LastAction = problems.Count == 0 ? $"Restored {count} original files" : $"Restored {count} original files; {problems.Count} could not be restored";
+        baseline.LastAction = RestoreSummary(restored, keptNewer, folderGone, problems.Count, parked.Count);
         baseline.LastActionAt = DateTimeOffset.UtcNow;
         Save(baseline);
         Log(baseline.LastAction + ".");
-        return new(problems.Count == 0, problems);
+        // Said on the page also when the rest is back: what stays changed, in which folder, and what to do.
+        foreach (var group in parked.GroupBy(p => p.Root!, StringComparer.OrdinalIgnoreCase))
+        {
+            var settings = group.Any(p => p.Settings is not null); var files = group.Count(p => p.Settings is null);
+            var what = (settings ? "the DCS settings DCS Control changed" : "") + (settings && files > 0 ? " and " : "") + (files == 0 ? "" : files == 1 ? "1 file it replaced" : files + " files it replaced");
+            told.Add($"Not put back: {what} in {group.Key}. This folder is missing. If you renamed or moved it, select the new DCS folder in DCS Control and press Back to stock DCS again. The originals stay saved in {Directory}.");
+        }
+        return new(problems.Count == 0, [.. problems, .. told], keptNewer + folderGone + parked.Count > 0 ? baseline.LastAction : null);
+    }
+
+    /// <summary>"Restored 12 original files; 2 left as you changed them; 1 in a folder that no longer exists": the parts
+    /// after the first only when not zero.</summary>
+    internal static string RestoreSummary(int restored, int keptNewer, int folderGone, int failed, int parked = 0)
+    {
+        var parts = new List<string> { $"Restored {restored} original {(restored == 1 ? "file" : "files")}" };
+        if (keptNewer > 0) parts.Add($"{keptNewer} left as you changed {(keptNewer == 1 ? "it" : "them")}");
+        if (folderGone > 0) parts.Add($"{folderGone} in a folder that no longer exists");
+        if (parked > 0) parts.Add($"{parked} kept for a folder that is missing");
+        if (failed > 0) parts.Add($"{failed} could not be restored");
+        return string.Join("; ", parts);
     }
 
     /// <summary>Overwrites files of the applied profile with new content and records the new bytes (Pimax Play's focus
@@ -609,16 +667,23 @@ public sealed class OriginalsStore(string directory, Func<IEnumerable<string>>? 
     private static IReadOnlyDictionary<string, string>? SettingsAt(Dictionary<string, Dictionary<string, string>>? settings, string path) =>
         settings is not null && settings.TryGetValue(SystemPaths.Canonical(path), out var values) ? values : null;
 
+    /// <summary>The words of the whole-file line (RestoreEntry's wholeFile) the Back to stock headline looks for.</summary>
+    public const string WholeFileMarker = "the whole file from before DCS Control's first change was put back";
+
     /// <summary>Puts one path back to its original. <paramref name="note"/> says when options.lua could not be read and the
     /// whole original file was written back, or which settings the pilot changed since were left as they are.</summary>
-    private void RestoreEntry(OriginalFile original, IReadOnlyDictionary<string, string>? installedSettings, out string? note)
+    /// <param name="wholeFile">For the pilot: options.lua could not be read, so the whole file from the first apply was
+    /// written back (settings changed since are only in the kept copy).</param>
+    private void RestoreEntry(OriginalFile original, IReadOnlyDictionary<string, string>? installedSettings, out string? note, out string? wholeFile)
     {
-        note = null;
+        note = null; wholeFile = null;
         // Its folder is missing but not removed (RootGone said no: a drive or top folder that is not there now, an unmounted
         // volume): nothing is rebuilt there and the entry stays listed until the folder is back.
         if (original.Root is { } root && !System.IO.Directory.Exists(root))
             throw new IOException("Its folder " + root + " is not available now (an offline or unmounted drive); it stays listed for Back to stock DCS.");
         PathPolicy.RejectReparsePoints(original.Path, original.Root);
+        // Temporary files a crash or power loss left in this folder go first, so a folder DCS Control created ends up empty.
+        RemoveInterruptedWrites(System.IO.Path.GetDirectoryName(original.Path));
         byte[] Backup()
         {
             var bytes = File.ReadAllBytes(PathPolicy.UnderRoot(Directory, original.BackupFile!));
@@ -651,6 +716,8 @@ public sealed class OriginalsStore(string directory, Func<IEnumerable<string>>? 
                 AtomicFile.Write(original.Path, Backup());
                 note = $"{original.Path} could not be read ({error.Message}); the whole original file was put back"
                     + (kept is null ? "." : $"; the file as it was is kept as {kept}.");
+                wholeFile = $"{System.IO.Path.GetFileName(original.Path)} could not be read, so {WholeFileMarker}. Settings you changed in DCS since then are not in it"
+                    + (kept is null ? "." : $"; the file as it was is saved as {kept}.");
             }
             return;
         }
@@ -944,7 +1011,7 @@ public sealed class OriginalsStore(string directory, Func<IEnumerable<string>>? 
         // written again.
         if (!(original.Foreign || original.BackupFile is null && IsLibrary(full)) || original.Settings is not null || file.LuaChanges is not null || file.IniValues is not null || file.OwnedLocation || !File.Exists(full)) return null;
         // After an interrupted apply the record is cleared; what that apply's predecessor installed is kept for this.
-        if ((InstalledHashes(baseline) ?? Recorded(baseline.LastInstalled)) is not { } installed) return null;
+        if (AllInstalledHashes(baseline) is not { } installed) return null;
         var now = Hashing.FileSha256(full);
         if (now == file.Source.Sha256 || file.OwnHashes?.Contains(now) == true) return null;
         return ReplacedAfterInstall(installed, full, now, original.OriginalSha256, own) ? now : null;
@@ -998,6 +1065,154 @@ public sealed class OriginalsStore(string directory, Func<IEnumerable<string>>? 
         if (installed is null || original.Settings is not null || !File.Exists(original.Path)) return false;
         if (!original.Foreign && !(original.BackupFile is null && IsLibrary(original.Path))) return false;
         return ReplacedAfterInstall(installed, original.Path, Hashing.FileSha256(original.Path), original.OriginalSha256, own);
+    }
+
+    /// <summary>The entry holds something of the pilot's to give back: original settings of options.lua, or the backup of
+    /// a whole file. A file DCS Control created (nothing was there) does not.</summary>
+    private static bool Parkable(OriginalFile original) => original.Settings is { Count: > 0 } || original.Settings is null && original.BackupFile is not null;
+
+    /// <summary>What the applied profile installed whole, with what is still recorded from before (an interrupted run, or
+    /// paths kept for a missing folder).</summary>
+    private static Dictionary<string, HashSet<string>>? AllInstalledHashes(OriginalsBaseline baseline)
+    {
+        var recorded = Recorded(baseline.LastInstalled);
+        if (InstalledHashes(baseline) is not { } current) return recorded;
+        if (recorded is not null) foreach (var (path, hashes) in recorded) current.TryAdd(path, hashes);
+        return current;
+    }
+
+    /// <summary>As <see cref="AllInstalledHashes"/>, for the options.lua values.</summary>
+    private static Dictionary<string, Dictionary<string, string>>? AllInstalledSettings(OriginalsBaseline baseline)
+    {
+        var recorded = Recorded(baseline.LastInstalledSettings);
+        if (InstalledSettings(baseline) is not { } current) return recorded;
+        if (recorded is not null) foreach (var (path, values) in recorded) current.TryAdd(path, values);
+        return current;
+    }
+
+    /// <summary>The part of <paramref name="installed"/> that belongs to <paramref name="entries"/> (null when none).</summary>
+    private static Dictionary<string, T>? Only<T>(Dictionary<string, T>? installed, IReadOnlyCollection<OriginalFile> entries)
+    {
+        if (installed is null || entries.Count == 0) return null;
+        var kept = new Dictionary<string, T>(StringComparer.OrdinalIgnoreCase);
+        foreach (var entry in entries)
+            if (installed.TryGetValue(SystemPaths.Canonical(entry.Path), out var value)) kept[SystemPaths.Canonical(entry.Path)] = value;
+        return kept.Count == 0 ? null : kept;
+    }
+
+    /// <summary>
+    /// Follows recorded paths whose folder was renamed or moved (DCS.openbeta to DCS in Saved Games, Saved Games moved to
+    /// another drive, a renamed DCS install). The same file is looked for under the folders next to the missing one and
+    /// under <paramref name="folders"/> (the ones in use now, same folder name); it is taken only with proof that it is
+    /// the file DCS Control wrote: a whole file holds the bytes DCS Control installed, options.lua still holds a value DCS
+    /// Control set (as recorded, or as <paramref name="planned"/> is about to set it) that differs from the original.
+    /// The entry, the applied profile and the installed values then name the new place. Without proof nothing moves.
+    /// </summary>
+    private void Rehome(OriginalsBaseline baseline, IEnumerable<string>? folders, IReadOnlySet<string> own, Func<string, IReadOnlyDictionary<string, string>?>? planned = null)
+    {
+        var hints = (folders ?? []).ToArray();
+        var hashes = AllInstalledHashes(baseline); var settings = AllInstalledSettings(baseline);
+        var changed = false;
+        for (var at = 0; at < baseline.Files.Count; at++)
+        {
+            var entry = baseline.Files[at];
+            if (entry.Root is not { } oldRoot || !RootGone(entry)) continue;
+            var relative = System.IO.Path.GetRelativePath(oldRoot, entry.Path);
+            if (System.IO.Path.IsPathRooted(relative) || relative.StartsWith("..", StringComparison.Ordinal)) continue;
+            foreach (var root in CandidateRoots(oldRoot, hints))
+            {
+                var path = System.IO.Path.GetFullPath(System.IO.Path.Combine(root, relative));
+                try
+                {
+                    if (!File.Exists(path) || Find(baseline, path) is not null) continue;
+                    PathPolicy.RejectReparsePoints(path, root);
+                    if (!HoldsInstalled(entry, path, hashes, settings, own, planned?.Invoke(path))) continue;
+                }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException or DecoderFallbackException or ArgumentException) { continue; }
+                var prefix = System.IO.Path.TrimEndingDirectorySeparator(oldRoot) + System.IO.Path.DirectorySeparatorChar;
+                string Moved(string p) => p.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) ? System.IO.Path.Combine(root, p[prefix.Length..]) : p;
+                baseline.Files[at] = entry with { Path = path, Root = root, RuntimeLogs = entry.RuntimeLogs?.Select(Moved).ToList() };
+                if (baseline.Current is { } current)
+                    for (var i = 0; i < current.Entries.Count; i++)
+                        if (current.Entries[i].Path.Equals(entry.Path, StringComparison.OrdinalIgnoreCase))
+                            current.Entries[i] = current.Entries[i] with { Path = path, Root = root, RuntimeLogs = current.Entries[i].RuntimeLogs?.Select(Moved).ToList() };
+                string from = SystemPaths.Canonical(entry.Path), to = SystemPaths.Canonical(path);
+                if (hashes is not null && hashes.Remove(from, out var movedHashes)) hashes[to] = movedHashes;
+                if (settings is not null && settings.Remove(from, out var movedSettings)) settings[to] = movedSettings;
+                if (Recorded(baseline.LastInstalled) is { } lastHashes && lastHashes.Remove(from, out var h)) { lastHashes[to] = h; baseline.LastInstalled = lastHashes; }
+                if (Recorded(baseline.LastInstalledSettings) is { } lastSettings && lastSettings.Remove(from, out var s)) { lastSettings[to] = s; baseline.LastInstalledSettings = lastSettings; }
+                Log($"{oldRoot} is missing; {entry.Path} was found again as {path} (it holds what DCS Control installed) and keeps its recorded original.");
+                changed = true;
+                break;
+            }
+        }
+        if (changed) Save(baseline);
+    }
+
+    /// <summary>The folders that may be <paramref name="oldRoot"/> under a new name or place: those in use now with the
+    /// same folder name (bin, Config, Scripts), then the same path below each folder next to the missing one.</summary>
+    private static string[] CandidateRoots(string oldRoot, IReadOnlyList<string> hints)
+    {
+        var full = System.IO.Path.TrimEndingDirectorySeparator(System.IO.Path.GetFullPath(oldRoot));
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { full };
+        var candidates = new List<string>();
+        foreach (var hint in hints)
+        {
+            var folder = System.IO.Path.TrimEndingDirectorySeparator(System.IO.Path.GetFullPath(hint));
+            if (System.IO.Path.GetFileName(folder).Equals(System.IO.Path.GetFileName(full), StringComparison.OrdinalIgnoreCase)) candidates.Add(folder);
+        }
+        try
+        {
+            string missing = full, below = "";
+            var parent = System.IO.Path.GetDirectoryName(missing);
+            while (parent is not null && !System.IO.Directory.Exists(parent))
+            {
+                below = System.IO.Path.Combine(System.IO.Path.GetFileName(missing), below);
+                missing = parent; parent = System.IO.Path.GetDirectoryName(missing);
+            }
+            if (parent is not null)
+                candidates.AddRange(System.IO.Directory.EnumerateDirectories(parent).Take(256).Select(d => System.IO.Path.TrimEndingDirectorySeparator(System.IO.Path.Combine(d, below))));
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        return candidates.Where(c => seen.Add(c) && System.IO.Directory.Exists(c)).ToArray();
+    }
+
+    /// <summary>The file at <paramref name="path"/> is the one DCS Control wrote for <paramref name="entry"/>.</summary>
+    private static bool HoldsInstalled(OriginalFile entry, string path, Dictionary<string, HashSet<string>>? hashes, Dictionary<string, Dictionary<string, string>>? settings,
+        IReadOnlySet<string> own, IReadOnlyDictionary<string, string>? planned)
+    {
+        if (entry.Settings is { } owned)
+        {
+            var lua = new LuaOptions(StrictUtf8.Encoding.GetString(File.ReadAllBytes(path)));
+            var recorded = SettingsAt(settings, entry.Path);
+            foreach (var (key, original) in owned)
+            {
+                var now = lua.Get(key.Split('.'));
+                foreach (var mine in new[] { recorded is not null && recorded.TryGetValue(key, out var r) ? r : null, planned is not null && planned.TryGetValue(key, out var p) ? p : null })
+                    if (mine is not null && SameLiteral(now, mine) && !SameLiteral(mine, original)) return true;
+            }
+            return false;
+        }
+        var hash = Hashing.FileSha256Cached(path);
+        return own.Contains(hash) || hashes is not null && hashes.TryGetValue(SystemPaths.Canonical(entry.Path), out var installed) && installed.Contains(hash);
+    }
+
+    /// <summary>Removes the temporary files of writes that a crash or power loss interrupted (".dcs-vr-&lt;32 hex&gt;.tmp",
+    /// AtomicFile's own name) from <paramref name="directory"/>. One written in the last seconds may be a write still
+    /// going on (the CPU Boost helper's status) and stays.</summary>
+    internal static void RemoveInterruptedWrites(string? directory)
+    {
+        try
+        {
+            if (directory is null || !System.IO.Directory.Exists(directory)) return;
+            foreach (var file in new DirectoryInfo(directory).EnumerateFiles(".dcs-vr-*.tmp"))
+            {
+                if (file.Name.Length != ".dcs-vr-".Length + 32 + ".tmp".Length || !file.Name.StartsWith(".dcs-vr-", StringComparison.Ordinal) || !file.Name.EndsWith(".tmp", StringComparison.Ordinal)
+                    || !file.Name.AsSpan(".dcs-vr-".Length, 32).ToString().All(Uri.IsHexDigit) || DateTime.UtcNow - file.LastWriteTimeUtc < TimeSpan.FromSeconds(10)) continue;
+                try { file.Attributes = FileAttributes.Normal; file.Delete(); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+            }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
     }
 
     /// <summary>The folder the entry was authorized under no longer exists (that DCS install or variant was removed). A

@@ -178,7 +178,10 @@ try
         // Started elevated by the app (Start Tobii) when an ended helper left the desktop Tobii services stopped.
         case "tobii-resume": return BoostRuntime.ResumeLeftoverTobii(service.StateRoot, Console.Out, Console.Error);
         // Started elevated by the app (End DCS) for a DCS with administrator rights it may not end itself (GitHub #21).
-        case DcsProcess.EndCommand: return DcsProcess.EndFromCommand(Console.Out);
+        // --instances pid:ticks,…: only the DCS the app warned about (review 07); without it every stuck DCS, as before.
+        case DcsProcess.EndCommand:
+            if (Option(DcsProcess.InstancesOption) is { } instances && DcsInstance.ParseList(instances) is null) { Console.Error.WriteLine("Unreadable " + DcsProcess.InstancesOption + ": " + instances); return DcsProcess.NotEndedCode; }
+            return DcsProcess.EndFromCommand(Console.Out, DcsInstance.ParseList(Option(DcsProcess.InstancesOption)));
         default:
             // An unknown command is an error (a typo must not look like success to a script); "help" is not.
             if (command != "help") Console.Error.WriteLine("Unknown command: " + command);

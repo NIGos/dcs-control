@@ -36,7 +36,7 @@ public static partial class Diagnostics
     /// <summary>NVIDIA's result when the loaded nvngx_dlssnr.dll created the feature but cannot evaluate it: in GitHub #56
     /// the file was nvngx_dlss.dll (Super Resolution) renamed.</summary>
     internal const string WrongRuntimeResult = "0xBAD00005";
-    internal const string WrongRuntimeHint = "The selected nvngx_dlssnr.dll is probably not the DLSS-NR runtime (for example nvngx_dlss.dll renamed). Select NVIDIA's DLSS-NR runtime, about 170-270 MB, on the DLSS page.";
+    internal const string WrongRuntimeHint = "The selected file is not the DLSS 5 runtime. On the DLSS page select NVIDIA's nvngx_dlssnr.dll, a file of 170–270 MB.";
 
     /// <summary>Reads the last session of CheekyFoveatedDLSS-Standalone.log in <paramref name="dcsBin"/>\CheekyFoveatedDLSS.</summary>
     public static DlssFocusReport DiagnoseDlssFocus(string? dcsBin)
@@ -103,7 +103,7 @@ public static partial class Diagnostics
             return new("applied", $"Applied: DCS's DLSS on the focus views was identified{(version is null ? "" : $" (DLSS 5 runtime {version})")}.", rejected > 0 ? "The rejections in the log are DCS's DLSS on the peripheral views, which DLSS 5 leaves alone. That is expected." : null,
                 null, accepted, rejected, dlssSize, focusSize, version, evidence);
         if (rejected == 0)
-            return new("no-dlss", "Not applied: DCS sent no DLSS frame in the last session.", "DLSS 5 works on DCS's own DLSS. In DCS, set Upscaling (or DLSS) to DLSS in the graphics or VR settings, and make sure the mission was loaded in VR (the main menu has no DLSS frames).",
+            return new("no-dlss", "Not applied: DCS sent no DLSS frame in the last session.", "DLSS 5 needs DCS's own DLSS. In DCS set Upscaling to DLSS, then load a mission in VR. Nothing shows in the main menu.",
                 null, 0, 0, null, focusSize, version, evidence);
         var reason = reasons.OrderByDescending(p => p.Value).First().Key;
         return new("not-applied", $"Not applied: the focus views were not identified ({reason}, {rejected} times).", Explain(reason, dlssSize, focusSize), reason, 0, rejected, dlssSize, focusSize, version, evidence);
@@ -112,17 +112,18 @@ public static partial class Diagnostics
     /// <summary>What a Cheeky focus rejection means for the pilot.</summary>
     public static string Explain(string reason, string? dlssSize, string? focusSize) => reason switch
     {
-        "snapshot-unavailable" => "Cheeky did not find the focus adapter's gaze layer. DLSS 5 on the focus area needs the bundled Quad Views with the focus adapter: check that the profile uses the bundled provider and that no other Quad Views layer (for example a separately installed Quad-Views-Foveated) is enabled.",
-        "snapshot-not-ready" => "Quad Views did not publish the focus views in time. It is normal for a moment after loading; if it lasts, check that eye tracking runs and the headset is awake.",
-        "ambiguous-match" => "More than one image matched the focus views, so neither was used. Send the diagnostic package.",
-        "no-proof/output-not-focus-size" => $"DCS ran its DLSS only on images that are not the size of the focus views{(dlssSize is null ? "" : $" (DLSS on {dlssSize.Replace('x', '×')}")}{(focusSize is null ? (dlssSize is null ? "" : ")") : $", focus views {focusSize.Replace('x', '×')})")}. DLSS 5 needs DCS's DLSS on the focus views themselves. This happens when DCS renders without Quad Views (only two views), or when another Quad Views layer or the headset's own Quad Views shapes the views instead of the bundled one. Check that Quad Views is on in the profile and that no other Quad Views layer is installed.",
-        "no-proof/handle-census" => "DCS used DLSS on more images than the four Quad Views views (for example also on a mirror or a second view), so the focus views could not be told apart. Turn off DLSS anywhere else DCS uses it, or send the diagnostic package.",
-        "no-proof/layout-unavailable" or "no-proof/layout-stale" or "no-proof/layout-session-mismatch" => "The bundled Quad Views did not share its view layout with DLSS 5. Check that the profile uses the bundled Quad Views with the focus adapter and that no other Quad Views layer is enabled.",
-        "no-proof/layout-invalid" => "Quad Views submitted focus images DLSS 5 cannot use (a mip-mapped or array image, an image rectangle outside its swapchain, or an ambiguous projection layer). Check that the bundled Quad Views is the only Quad Views layer and that no other OpenXR layer rewrites the projection.",
-        "no-proof/eye-identity-required" => "Foveated processing needs to know which eye each image is for, and DCS's images could not be matched to an eye. Send the diagnostic package.",
-        "no-proof/focus-pair-size-mismatch" or "no-proof/peripheral-pair-size-mismatch" or "no-proof/peripheral-equals-focus-size" => "The Quad Views layout is unusual: the two eyes' views differ in size, or the focus and peripheral views have the same size, so they cannot be told apart. Lower the peripheral resolution or raise the focus resolution.",
-        "no-proof/snapshot-layout-mismatch" => "The gaze snapshot and the Quad Views layout disagree. Send the diagnostic package.",
-        _ => "Send the diagnostic package so the log can be read in full.",
+        "snapshot-unavailable" => "DLSS 5 could not find the focus area. Set Quad Views provider to Bundled Quad Views and turn off any other Quad Views layer, such as a separately installed Quad-Views-Foveated.",
+        "snapshot-not-ready" => "Quad Views did not report the focus area in time. This is normal for a moment after loading. If it lasts, check that eye tracking runs and the headset is awake.",
+        "ambiguous-match" => "More than one image matched the focus area, so none was used. Please send a diagnostic package.",
+        "no-proof/output-not-focus-size" => "DCS did not run DLSS on the focus area, so DLSS 5 had nothing to work on. Set Quad Views provider to Bundled Quad Views and remove any other Quad Views layer."
+            + (dlssSize is null ? "" : $" DCS ran DLSS on {dlssSize.Replace('x', '×')} images.") + (focusSize is null ? "" : $" The focus area is {focusSize.Replace('x', '×')}."),
+        "no-proof/handle-census" => "DCS used DLSS on more images than the four of Quad Views, such as a mirror or a second view, so the focus area could not be told apart. Turn off DLSS anywhere else DCS uses it, or send a diagnostic package.",
+        "no-proof/layout-unavailable" or "no-proof/layout-stale" or "no-proof/layout-session-mismatch" => "Quad Views did not tell DLSS 5 where the focus area is. Set Quad Views provider to Bundled Quad Views and turn off any other Quad Views layer.",
+        "no-proof/layout-invalid" => "Another OpenXR layer changed the focus images, so DLSS 5 could not use them. Keep Bundled Quad Views as the only Quad Views layer and turn off layers that change the image.",
+        "no-proof/eye-identity-required" => "DCS's images could not be matched to the left and right eye. Please send a diagnostic package.",
+        "no-proof/focus-pair-size-mismatch" or "no-proof/peripheral-pair-size-mismatch" or "no-proof/peripheral-equals-focus-size" => "The focus area and the periphery could not be told apart: they have the same size, or the two eyes differ in size. Lower the periphery resolution or raise the focus resolution.",
+        "no-proof/snapshot-layout-mismatch" => "DLSS 5 and Quad Views disagreed about the focus area. Please send a diagnostic package.",
+        _ => "Please send a diagnostic package.",
     };
 
     // ---- Diagnostic package --------------------------------------------------------------------------------------
@@ -197,6 +198,8 @@ public static partial class Diagnostics
             {
                 if (learning) { LearnSerials(content, serials); if (personalSets) LearnHrtfNames(content, learnedNames); return; }
                 var bytes = Encoding.UTF8.GetBytes(redactor(content));
+                // A file's own name can carry the user name or a serial (a log named after its device, a sub-folder).
+                name = EntryName(name, redactor);
                 var entry = zip!.CreateEntry(name, CompressionLevel.Optimal);
                 using (var output = entry.Open()) output.Write(bytes);
                 entries.Add(new(name, redactor(source), bytes.Length, truncated));
@@ -208,10 +211,10 @@ public static partial class Diagnostics
             void File_(string name, string? path, long head = HeadLimit, long tail = TextLimit, string kind = "other")
             {
                 if (path is null || !File.Exists(path)) return;
-                if (learning ? !scanned.Add(name) : entries.Any(e => e.Name == name)) return;
+                if (learning ? !scanned.Add(name) : EntryName(name, redactor) is var written && entries.Any(e => e.Name == written)) return;
                 // The package stays small enough to attach: once 150 MB of text is in, the remaining (older) files are listed only.
-                if (!learning && entries.Sum(e => e.Bytes) > PackageLimit) { entries.Add(new(name + " (left out: package size limit)", redactor(path), 0, true)); return; }
-                if (!learning && KindBudgets.TryGetValue(kind, out var budget) && used.GetValueOrDefault(kind) > budget) { entries.Add(new(name + $" (left out: {kind} share of the package is full)", redactor(path), 0, true)); return; }
+                if (!learning && entries.Sum(e => e.Bytes) > PackageLimit) { entries.Add(new(EntryName(name, redactor) + " (left out: package size limit)", redactor(path), 0, true)); return; }
+                if (!learning && KindBudgets.TryGetValue(kind, out var budget) && used.GetValueOrDefault(kind) > budget) { entries.Add(new(EntryName(name, redactor) + $" (left out: {kind} share of the package is full)", redactor(path), 0, true)); return; }
                 try
                 {
                     var length = new FileInfo(path).Length;
@@ -376,6 +379,10 @@ public static partial class Diagnostics
         }
         return entries;
     }
+
+    /// <summary>A package entry's name with the same names removed as in its text; the markers' angle brackets, which no
+    /// Windows file name can hold, become round ones ("logs/(user)-notes.txt").</summary>
+    internal static string EntryName(string name, Func<string, string> redactor) => redactor(name).Replace('<', '(').Replace('>', ')');
 
     [GeneratedRegex(@"^(?<time>\d\d:\d\d:\d\d\.\d{3}) (?<what>(?:hotkey|toggle): (?!switch took).*?)\s*$")] private static partial Regex ToggleRegex();
 
@@ -550,8 +557,8 @@ public static partial class Diagnostics
     [GeneratedRegex(@"(?m)(\bHrtf\s*=\s*)([^\r\n;=]*?)(?=\s+HeadCircumferenceCm=|\s*;|\s*\r?$)")] private static partial Regex HrtfIniNameRegex();
     // A profile's JSON: "binauralHrtf": "My ears".
     [GeneratedRegex(@"(""binauralHrtf""\s*:\s*"")((?:[^""\\]|\\.)*)""")] private static partial Regex HrtfJsonNameRegex();
-    // Checks and messages: HRTF set "My ears" (also JSON-escaped: HRTF set \"My ears\").
-    [GeneratedRegex(@"(\bHRTF (?:set )?(?:\\)?"")([^""\\]*)((?:\\)?"")")] private static partial Regex HrtfQuotedNameRegex();
+    // Checks and messages: HRTF profile "My ears" (HRTF set "My ears" in earlier builds; also JSON-escaped: HRTF profile \"My ears\").
+    [GeneratedRegex(@"(\bHRTF (?:set |profile )?(?:\\)?"")([^""\\]*)((?:\\)?"")")] private static partial Regex HrtfQuotedNameRegex();
     // app.log of earlier builds: "HRTF imported: My ears (2562 directions, 48000 Hz)".
     [GeneratedRegex(@"(\bHRTF imported: )([^\r\n(]+?)(?= \(\d+ directions)")] private static partial Regex HrtfImportedRegex();
     // A set's file, in the library or next to the module: hrtf\My ears.dcshrtf (also / and JSON's \\).
@@ -559,7 +566,8 @@ public static partial class Diagnostics
 
     private static string Readme(IReadOnlyList<DiagnosticEntry> entries) =>
         $"DCS Control {ProductInfo.VersionAndCommit} diagnostic package, {DateTimeOffset.Now:yyyy-MM-dd HH:mm zzz}.\n"
-        + "Logs and settings of DCS, DCS Control's components and the headset software, DCS's crash reports, Windows Error Reporting's reports of DCS.exe and the graphics driver's Windows events. The Windows user name, PC name and e-mail addresses are replaced by <user>, <pc> and <e-mail>; account tokens, account ids, Steam IDs and the headset's serial number by <token>, <id>, <steam id> and <serial>; network and MAC addresses by <ip> and <mac>; Windows account SIDs by <sid>; the names of your own HRTF sets by \"personal set 1\" and so on.\n"
+        + "Logs and settings of DCS, DCS Control's components and the headset software, DCS's crash reports, Windows Error Reporting's reports of DCS.exe and the graphics driver's Windows events. The Windows user name, PC name and e-mail addresses are replaced by <user>, <pc> and <e-mail>; account tokens, account ids and Steam IDs by <token>, <id> and <steam id>; the serial numbers of the headset and of SteamVR controllers, trackers and base stations by <serial>; network addresses (IPv4 and IPv6) and MAC addresses by <ip> and <mac>; Windows account SIDs by <sid>; the names of your own HRTF sets by \"personal set 1\" and so on.\n"
+        + "Not replaced: a name that differs from your Windows user name (your full name, a company name in a OneDrive folder), other players' names in a multiplayer log, and passwords or keys another program wrote into its own log. Look the files over before you post the package.\n"
         + "Start with summary.txt: the headset software, what the profile asks for against what ran, and the in-flight switches of these logs.\n"
         + "Large logs are cut to their last 8 MB (marked below). The key logs go in first; each other kind of file has its own share of the package, and files past it are listed only.\n\n"
         + string.Join("\n", entries.Select(e => string.Create(CultureInfo.InvariantCulture, $"{e.Name}  ({e.Bytes:N0} bytes{(e.Truncated ? ", last part" : "")})  from {e.Source}")));
@@ -594,8 +602,14 @@ public static partial class Diagnostics
     internal static Func<string, string> Redactor(string user, string profile, string machine, HashSet<string>? knownSerials = null)
     {
         var folder = Path.GetFileName(profile.TrimEnd('\\', '/'));
+        // Each name as written, as JSON writes it (Nicol\u00F2) and as an address writes it (file:///C:/Users/Mario%20Rossi/,
+        // Mario+Rossi). A name stands where no letter touches it: "marco_backup", "marco2" and "/marco/" name the user,
+        // "marcolino" does not. An account name that is also an everyday word ("user", "admin", "max") is removed as a whole
+        // word only, or "user_id" and "max_fps" would go from every log.
         var names = new[] { user, folder }.Where(n => n.Length >= 3).Distinct(StringComparer.OrdinalIgnoreCase)
-            .SelectMany(n => new[] { n, System.Text.Json.JsonEncodedText.Encode(n).ToString() }).Distinct(StringComparer.Ordinal).ToArray();
+            .SelectMany(n => new[] { n, System.Text.Json.JsonEncodedText.Encode(n).ToString(), Uri.EscapeDataString(n), n.Replace(' ', '+') }.Distinct(StringComparer.Ordinal)
+                .Select(spelling => (Spelling: spelling, Edge: EverydayAccountNames.Contains(n) ? @"\w" : @"\p{L}\p{M}")))
+            .DistinctBy(n => n.Spelling, StringComparer.Ordinal).OrderByDescending(n => n.Spelling.Length).ToArray();
         var serials = knownSerials ?? new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var paths = profile.Length > 3 ?new[] { (profile, @"C:\Users\<user>"), (profile.Replace("\\", "\\\\"), @"C:\\Users\\<user>"), (profile.Replace('\\', '/'), "C:/Users/<user>") } : [];
         return text =>
@@ -609,7 +623,7 @@ public static partial class Diagnostics
             if (machine.Length >= 3) text = Regex.Replace(text, @"(?<![\w-])" + Regex.Escape(machine) + @"(?![\w-])", "<pc>", RegexOptions.IgnoreCase);
             // Short names are removed where they are a profile folder, anywhere else only from three letters up.
             if (folder.Length is > 0 and < 3) text = Regex.Replace(text, @"(?<=Users[\\/]{1,2})" + Regex.Escape(folder) + @"(?=[\\/""]|$)", "<user>", RegexOptions.IgnoreCase);
-            foreach (var name in names) text = Regex.Replace(text, @"(?<![\w])" + Regex.Escape(name) + @"(?![\w])", "<user>", RegexOptions.IgnoreCase);
+            foreach (var (name, edge) in names) text = Regex.Replace(text, "(?<![" + edge + "])" + Regex.Escape(name) + "(?![" + edge + "])", "<user>", RegexOptions.IgnoreCase);
             // An 8.3 short name of the profile folder ("C:\Users\GIUSEP~1") starts with the name too.
             text = ShortProfileRegex().Replace(text, "<user>");
             text = TokenRegex().Replace(text, "${key}${sep}<token>");
@@ -621,6 +635,9 @@ public static partial class Diagnostics
             LearnSerials(text, serials);
             text = SerialRegex().Replace(text, m => DateLike(m.Groups["serial"].Value) ? m.Value : m.Groups["key"].Value + m.Groups["sep"].Value + "<serial>");
             text = SteamVrSerialRegex().Replace(text, m => m.Value[..(m.Groups["serial"].Index - m.Index)] + "<serial>");
+            // SteamVR's lighthouse devices (controllers, trackers, base stations), bare in vrserver.txt and inside the key
+            // names of steamvr.vrsettings ("/devices/htc/vive_trackerLHR-1A2B3C4D").
+            text = LighthouseSerialRegex().Replace(text, "<serial>");
             foreach (var serial in serials.OrderByDescending(s => s.Length))
                 text = Regex.Replace(text, SerialEdge(serial[0], before: true) + Regex.Escape(serial) + SerialEdge(serial[^1], before: false), "<serial>", RegexOptions.IgnoreCase);
             // Steam IDs: what Steam's API prints into DCS's output ("Caching Steam ID: 7656119…"), in both spellings.
@@ -629,6 +646,8 @@ public static partial class Diagnostics
             // Network addresses: MAC addresses, and IPv4 addresses where they are one (never a version such as 2.9.31.12345).
             text = MacRegex().Replace(text, "<mac>");
             text = MacLabelledRegex().Replace(text, "${key}${sep}<mac>");
+            // IPv6 first: an address that ends in dotted form (::ffff:203.0.113.7) goes as one.
+            text = Ipv6Regex().Replace(text, m => IsIpv6Address(m.Value) ? "<ip>" : m.Value);
             text = Ipv4Regex().Replace(text, m => IsAddress(text, m) ? "<ip>" : m.Value);
             return EmailRegex().Replace(text, "<e-mail>");
         };
@@ -646,7 +665,13 @@ public static partial class Diagnostics
         if (string.IsNullOrEmpty(text)) return;
         foreach (Match m in SerialRegex().Matches(text)) if (LooksLikeSerial(m.Groups["serial"].Value)) serials.Add(m.Groups["serial"].Value);
         foreach (Match m in SteamVrSerialRegex().Matches(text)) if (LooksLikeSerial(m.Groups["serial"].Value)) serials.Add(m.Groups["serial"].Value);
+        foreach (Match m in LighthouseSerialRegex().Matches(text)) serials.Add(m.Value);
     }
+    /// <summary>Account names that are everyday words in logs: removed as whole words only.</summary>
+    private static readonly HashSet<string> EverydayAccountNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "user", "users", "admin", "administrator", "owner", "pilot", "gamer", "guest", "default", "public", "home", "test", "max", "dcs", "pimax", "steam", "windows", "game", "games", "main", "local", "system",
+    };
     private static string SerialEdge(char edge, bool before) =>
         !char.IsAsciiDigit(edge) ? "" : before ? "(?<![0-9])" : "(?![0-9])";
     private static bool LooksLikeSerial(string value) =>
@@ -655,10 +680,12 @@ public static partial class Diagnostics
     private static bool DateLike(string value) => DateLikeRegex().IsMatch(value);
     [GeneratedRegex(@"^(?:\d{4}-\d{1,2}-\d{1,2}|\d{1,2}-\d{1,2}-\d{2,4})(?:-\d{1,2}){0,3}$")] private static partial Regex DateLikeRegex();
 
-    /// <summary>Whether a dotted quad is a network address rather than a file or DCS version ("3.7.10.0" in
-    /// modules.txt, "2.9.31.12345"): one with a port, one after an address word ("ip", "host", "connect to"…), or one in
-    /// a home or local network range (10.x, 172.16-31.x, 192.168.x, 169.254.x, 100.64-127.x) not after "version".
-    /// Loopback and 0.0.0.0 stay: they are no one's address.</summary>
+    /// <summary>Whether a dotted quad is a network address rather than a file version ("nvngx_dlss.dll 3.7.10.0" in
+    /// modules.txt, "version 10.1.2.3"; DCS's own "2.9.31.12345" is no dotted quad). Every one is, home network or
+    /// public, unless it stands where a version does: right after a version word ("version", "build", "driver",
+    /// "nvngx"…) or on a line that names a program file (.dll, .exe, .sys) shortly before it. One with a port or after
+    /// an address word ("ip", "host", "connect to", "from"…) is an address even there. Loopback, 0.0.0.0 and
+    /// 255.x stay: they are no one's address.</summary>
     private static bool IsAddress(string text, Match m)
     {
         var o = m.Groups["o"].Captures.Select(c => int.Parse(c.Value, CultureInfo.InvariantCulture)).ToArray();
@@ -667,9 +694,25 @@ public static partial class Diagnostics
         if (after + 1 < text.Length && text[after] == ':' && char.IsAsciiDigit(text[after + 1])) return true;
         var before = text[Math.Max(0, m.Index - 24)..m.Index];
         if (AddressWordRegex().IsMatch(before)) return true;
-        var local = o[0] == 10 || (o[0] == 172 && o[1] is >= 16 and <= 31) || (o[0] == 192 && o[1] == 168) || (o[0] == 169 && o[1] == 254) || (o[0] == 100 && o[1] is >= 64 and <= 127);
-        return local && !VersionWordRegex().IsMatch(before);
+        if (VersionWordRegex().IsMatch(before)) return false;
+        var line = text[Math.Max(0, m.Index - 48)..m.Index];
+        return !ProgramFileRegex().IsMatch(line[(line.LastIndexOf('\n') + 1)..]);
     }
+    /// <summary>Whether a run of hexadecimal groups and colons is an IPv6 address: it parses as one and is written as
+    /// one, with "::" or all eight groups, and with a digit ("fe80::1c2d:3e4f", never a time of day "10:00:00", a MAC
+    /// address or C++'s "ed::add"). Loopback (::1) and the empty address (::) stay.</summary>
+    private static bool IsIpv6Address(string value)
+    {
+        var zone = value.IndexOf('%');
+        var address = zone < 0 ? value : value[..zone];
+        if (!address.Contains("::", StringComparison.Ordinal) && address.Count(c => c == ':') != 7) return false;
+        if (!address.Any(char.IsAsciiDigit)) return false;
+        if (!System.Net.IPAddress.TryParse(address, out var parsed) || parsed.AddressFamily != System.Net.Sockets.AddressFamily.InterNetworkV6) return false;
+        return !System.Net.IPAddress.IsLoopback(parsed) && !parsed.Equals(System.Net.IPAddress.IPv6Any);
+    }
+    [GeneratedRegex(@"(?<![\w:.%])(?:[0-9A-F]{0,4}:){2,7}(?:(?:\d{1,3}\.){3}\d{1,3}|[0-9A-F]{1,4})?(?:%\w+)?(?![\w:])", RegexOptions.IgnoreCase)] private static partial Regex Ipv6Regex();
+    [GeneratedRegex(@"LH[RB]-[0-9A-F]{8}(?![0-9A-Z])", RegexOptions.IgnoreCase)] private static partial Regex LighthouseSerialRegex();
+    [GeneratedRegex(@"\.(?:dll|exe|sys)\b", RegexOptions.IgnoreCase)] private static partial Regex ProgramFileRegex();
     [GeneratedRegex(@"(?<!\d)7656119\d{10}(?!\d)")] private static partial Regex SteamId64Regex();
     [GeneratedRegex(@"\[U:1:\d+\]")] private static partial Regex SteamId3Regex();
     [GeneratedRegex(@"[\w.+-]+@[\w-]+(\.[\w-]+)+")] private static partial Regex EmailRegex();
@@ -679,8 +722,8 @@ public static partial class Diagnostics
     [GeneratedRegex(@"(?<key>\b(?:serial(?:[ _]?number)?|hmd_?sn|device_?sn|sn)\b)(?<sep>[""']?[ \t]*[:=][ \t]*[""']?)(?<serial>(?=[A-Z0-9-]*\d)[A-Z0-9][A-Z0-9-]{5,})", RegexOptions.IgnoreCase)] private static partial Regex SerialRegex();
     [GeneratedRegex(@"(?:\bActive HMD set to [\w-]+\.|\bProp_SerialNumber_String[ \t""':=]{1,40})(?<serial>(?=[\w-]*\d)[A-Za-z0-9][\w-]{5,})", RegexOptions.IgnoreCase)] private static partial Regex SteamVrSerialRegex();
     [GeneratedRegex(@"(?<![\w.])(?:(?<o>25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?<o>25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?!\w|\.\d)")] private static partial Regex Ipv4Regex();
-    [GeneratedRegex(@"(?:\b(?:ip|ipv4|addr|address|host|hostname|server|client|peer|remote|gateway|dns|connect(?:ed|ing)?\s+to)|@)\W{0,4}$", RegexOptions.IgnoreCase)] private static partial Regex AddressWordRegex();
-    [GeneratedRegex(@"\b(?:version|ver|build)\W{0,3}$", RegexOptions.IgnoreCase)] private static partial Regex VersionWordRegex();
+    [GeneratedRegex(@"(?:\b(?:ip|ipv4|addr|address|host|hostname|server|client|peer|remote|gateway|dns|connect(?:ed|ing)?\s+to|from|to|at|via)|@)\W{0,4}$", RegexOptions.IgnoreCase)] private static partial Regex AddressWordRegex();
+    [GeneratedRegex(@"\b(?:version|ver|build|release|driver|firmware|runtime|sdk|nvngx\w*|dlss\w*|openxr|v)\W{0,3}$", RegexOptions.IgnoreCase)] private static partial Regex VersionWordRegex();
     [GeneratedRegex(@"(?<![\w:-])[0-9A-F]{2}(?<s>[:-])(?:[0-9A-F]{2}\k<s>){4}[0-9A-F]{2}(?![\w:-])", RegexOptions.IgnoreCase)] private static partial Regex MacRegex();
     [GeneratedRegex(@"(?<key>\bmac(?:[ _]?addr(?:ess)?)?\b)(?<sep>[""']?\s*[:=]\s*[""']?)[0-9A-F]{12}\b", RegexOptions.IgnoreCase)] private static partial Regex MacLabelledRegex();
 

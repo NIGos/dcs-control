@@ -177,6 +177,10 @@ struct BlockCache {  // t7 blocks fetched on demand, keyed by the t7 buffer
   std::shared_ptr<eskip2::BlockSeq> seq;
   std::unordered_map<uint32_t, uint32_t> issued;
   std::unordered_map<uint32_t, uint64_t> sig;
+  // The fetch each cached block's words came from (NextFetchId: never repeated, in any cache). The fast proof's
+  // summaries are keyed by it: a block fetched again can get the freed vector's address and size back, and a new
+  // cache the freed cache's address (worker writes under fastp::g_dataLock, the fast thread reads under it).
+  std::unordered_map<uint32_t, uint64_t> fetchId;
   // v2: the block's cached bytes are DCS's current ones (worker / fast thread under g_dataLock, render thread shared)
   bool FreshSig(uint32_t b, uint64_t& s) const {
     auto i = issued.find(b);
@@ -187,6 +191,8 @@ struct BlockCache {  // t7 blocks fetched on demand, keyed by the t7 buffer
   }
 };
 using BcP = std::shared_ptr<BlockCache>;
+inline std::atomic<uint64_t> g_fetchIds{0};
+inline uint64_t NextFetchId() { return g_fetchIds.fetch_add(1, std::memory_order_relaxed) + 1; }
 BcP g_bc;  // render thread: the current t7 buffer's cache
 uint64_t g_bcFrame = 0;
 constexpr size_t kBcMaxWords = 64ull << 20;  // 256 MB of instance words, then the cache restarts
@@ -809,12 +815,20 @@ void FastAtDraw(int pass) {
 
 // The thread: the proof from the job's CPU inputs and per-(block, type) summaries of the cached instances.
 struct Sum {
-  const void* data = nullptr;
+  uint64_t fetch = 0;  // BlockCache::fetchId of the words the records were built from (0: none yet)
   size_t n = 0;
   uint32_t count = 0;
   int v = -1;
   std::vector<eoracle::Rec> recs;
 };
+inline uint64_t FetchIdOf(const BlockCache& bc, uint32_t b) {
+  auto f = bc.fetchId.find(b);
+  return f == bc.fetchId.end() ? 0 : f->second;
+}
+// A summary is reused only for the very fetch it was built from (a block without a fetch id is always rebuilt).
+inline bool SumCurrent(const Sum& s, uint64_t fetch, size_t n, uint32_t count, int v) {
+  return fetch && s.fetch == fetch && s.n == n && s.count == count && s.v == v;
+}
 void FastRun(FastJob& j, std::unordered_map<uint32_t, Sum>& sums, const BlockCache*& sumsOf,
              std::unordered_map<uint32_t, uint64_t>& asked) {
   using namespace fastp;
@@ -872,8 +886,9 @@ void FastRun(FastJob& j, std::unordered_map<uint32_t, Sum>& sums, const BlockCac
       continue;
     }
     Sum& s = sums[b];
-    if (s.data != bi->second.data() || s.n != bi->second.size() || s.count != blk.count || s.v != v) {
-      s.data = bi->second.data(), s.n = bi->second.size(), s.count = blk.count, s.v = v;
+    const uint64_t fetch = FetchIdOf(*j.bc, b);
+    if (!SumCurrent(s, fetch, bi->second.size(), blk.count, v)) {
+      s.fetch = fetch, s.n = bi->second.size(), s.count = blk.count, s.v = v;
       eoracle::BuildBlockW(static_cast<eoracle::Variant>(v), bi->second.data(), blk, s.recs);
     }
     for (const eoracle::Rec& r : s.recs) eoracle::EvalRec(tabs, cam, blk, r, j.res);
@@ -1465,6 +1480,11 @@ void MissionReset() {
   g_mirs.clear();
   for (auto& kv : g_kind) Rel(kv.first);
   g_kind.clear();
+  // The layouts learnt per Parse object go with the references that kept those objects' addresses theirs (a new
+  // object at a freed address would be read with the old one's layout); the oracle learns them again.
+  AcquireSRWLockExclusive(&fastp::g_varLock);
+  fastp::g_varOf.clear();
+  ReleaseSRWLockExclusive(&fastp::g_varLock);
   g_last = LastDisp{};
   fastp::g_subMir = nullptr;
   fastp::g_chainJob = nullptr;
@@ -1736,6 +1756,10 @@ inline bool Cached(const BcP& bc, uint32_t b, const eoracle::Block& blk) {
 }
 constexpr uint32_t kRecheck = 16;  // cached listed blocks fetched again per job and compared (blocksRechecked)
 uint32_t g_recheckPos = 0;          // worker
+// The listed blocks a recheck may pick from: the list's count, never more than the words copied (0: no recheck).
+inline uint32_t RecheckSpan(uint32_t x, size_t listed) {
+  return static_cast<uint32_t>((std::min<size_t>)(x, listed));
+}
 
 bool Ready(Job& j, bool& missingTable, Agg& a) {
   missingTable = false;
@@ -1777,10 +1801,13 @@ bool Ready(Job& j, bool& missingTable, Agg& a) {
       if (q.bc->blocks.count(b)) ++a.blocksStale;  // cached with a smaller count than t8's now: fetched again
       if (q.bc->asked.insert(b).second) want.push_back(Req{q.bc, b, blocks[b].count, blocks[b]});
     }
-    if (all && !j.rechecked && q.x) {  // every listed block cached: a few of them read again and compared
+    // every listed block cached: a few of them read again and compared. A list whose copy failed (no staging
+    // buffer: t9 empty with x > 0) has nothing to read again; Evaluate refuses it.
+    const uint32_t span = RecheckSpan(q.x, q.t9.size());
+    if (all && !j.rechecked && span) {
       j.rechecked = true;
-      for (uint32_t k = 0; k < kRecheck && k < q.x; ++k) {
-        const uint32_t b = q.t9[(g_recheckPos++) % (std::min)(q.x, static_cast<uint32_t>(q.t9.size()))];
+      for (uint32_t k = 0; k < kRecheck && k < span; ++k) {
+        const uint32_t b = q.t9[(g_recheckPos++) % span];
         if (b < n8 && blocks[b].count && q.bc->asked.insert(b).second) want.push_back(Req{q.bc, b, blocks[b].count, blocks[b]});
       }
     }
@@ -1798,7 +1825,7 @@ void TakeFetch(Agg& a) {
   BcP bc = g_fetch.bc;
   AcquireSRWLockExclusive(&fastp::g_dataLock);  // the fast proof's thread reads the cache
   if (bc) {
-    if (bc->words > kBcMaxWords) bc->blocks.clear(), bc->sig.clear(), bc->issued.clear(), bc->words = 0;
+    if (bc->words > kBcMaxWords) bc->blocks.clear(), bc->sig.clear(), bc->issued.clear(), bc->fetchId.clear(), bc->words = 0;
     for (size_t i = 0; i < g_fetch.reqs.size(); ++i) {
       const Req& r = g_fetch.reqs[i];
       const size_t n = (std::min)(r.count, 128u);
@@ -1820,6 +1847,7 @@ void TakeFetch(Agg& a) {
       bc->sig[r.block] = eskip2::BlockSig(&r.ent, w.data(), w.size());
       bc->issued[r.block] = g_fetch.issued;
       bc->blocks[r.block] = std::move(w);
+      bc->fetchId[r.block] = NextFetchId();
       bc->ent[r.block] = r.ent;
       bc->asked.erase(r.block);
     }

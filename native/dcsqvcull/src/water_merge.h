@@ -503,6 +503,10 @@ inline Decision Decide(const Call& c, int mode, bool dryView, bool viewKnown) {
   d.why = !decoded ? kDecode : d.inside ? kMerge : kOutside;
   return d;
 }
+// A decided sample index is one of the list's `count` samples.
+inline bool IndexInList(int64_t index, size_t count) {
+  return index >= 0 && static_cast<uint64_t>(index) < count;
+}
 // DCS's merge, as +0xcbb93 does it: the flags into the sample, its index returned.
 inline int ApplyMerge(const Call& c, int64_t index) {
   uint8_t* s = Sample(c.ctx, static_cast<size_t>(index));
@@ -516,7 +520,19 @@ inline int ApplyMerge(const Call& c, int64_t index) {
 // ---------------------------------------------------------------------------------------------------------------------
 using AddFn = int(__fastcall*)(uint8_t* ctx, uint8_t* cam, uint64_t flags, uint8_t* params, const uint8_t* p5, uint8_t* ci);
 std::atomic<int> g_mode{0};             // 0 off (pass-through), 1 merge if contained, 2 dry views (W1), 3 observe
-std::atomic<int> g_wanted{0};           // the key (kill switch applied)
+// Counts the mode's changes. The per-parse state is only valid for the epoch its parse started in: with the mode at
+// 0 the hook sees no add, so a parse that started meanwhile never restarted the state, and a switch back on in the
+// middle of it (the in-flight engine key, an ini reload) would find the entries of an older parse under the same
+// context and volume, with a sample index of that older list.
+std::atomic<uint64_t> g_modeEpoch{0};
+// The mode's only writer (worker / config thread; tests). The epoch moves first: a hook that reads the new mode
+// reads the new epoch too.
+inline int SetMode(int mode) {
+  if (g_mode.load() != mode) g_modeEpoch.fetch_add(1);
+  return g_mode.exchange(mode);
+}
+std::atomic<uint64_t> g_cIndexOut{0};   // merges refused: the decided sample index is not in the list (DCS as is)
+std::atomic<int> g_wanted{0};          // the key (kill switch applied)
 std::atomic<int> g_logEvery{0};         // [Water] FrustumLogEvery
 std::atomic<int> g_logSec{10};          // [Water] MergeLogSec
 std::atomic<bool> g_installed{false};
@@ -534,6 +550,7 @@ std::atomic<int64_t> g_clrMinMicroDeg{INT64_MAX};  // window min of the merge te
 struct ParseState {
   const uint8_t* ctx = nullptr;
   uint64_t parse = 0;
+  uint64_t epoch = 0;  // g_modeEpoch when the parse started
   struct E {
     const uint8_t* vol;
     Decision d;
@@ -629,6 +646,7 @@ int __fastcall Hook(uint8_t* ctx, uint8_t* cam, uint64_t flags, uint8_t* params,
   const AddFn orig = Orig();
   const int mode = g_mode.load(std::memory_order_relaxed);
   if (!mode || !ci || !ctx) return orig(ctx, cam, flags, params, p5, ci);
+  const uint64_t epoch = g_modeEpoch.load(std::memory_order_acquire);  // after the mode (SetMode)
   size_t count = 0;
   if (!GuardedCount(ctx, &count)) return orig(ctx, cam, flags, params, p5, ci);
   // A parse starts with an empty sample list: the per-parse state restarts.
@@ -644,6 +662,7 @@ int __fastcall Hook(uint8_t* ctx, uint8_t* cam, uint64_t flags, uint8_t* params,
       for (ParseState& p : g_ps)
         if (!slot || p.parse < slot->parse) slot = &p;
     slot->ctx = ctx, slot->n = 0, slot->parse = g_cParses.load(std::memory_order_relaxed);
+    slot->epoch = epoch;
   }
   if (!IsWater(shading)) return orig(ctx, cam, flags, params, p5, ci);
   g_cWater.fetch_add(1, std::memory_order_relaxed);
@@ -656,9 +675,11 @@ int __fastcall Hook(uint8_t* ctx, uint8_t* cam, uint64_t flags, uint8_t* params,
   bool cached = false, seenMerged = false;
   uint64_t parse = 0;
   {
+    // Only this parse's own state: one started in another mode epoch belongs to a parse whose adds were not all seen
+    // (decided afresh, nothing kept, until the next parse restarts it).
     std::lock_guard<std::mutex> lock(g_parseMu);
     for (ParseState& p : g_ps) {
-      if (p.ctx != ctx) continue;
+      if (p.ctx != ctx || p.epoch != epoch) continue;
       parse = p.parse;
       for (int i = 0; i < p.n; ++i)
         if (p.e[i].vol == vol) d = p.e[i].d, cached = true, seenMerged = p.e[i].merged;
@@ -687,11 +708,16 @@ int __fastcall Hook(uint8_t* ctx, uint8_t* cam, uint64_t flags, uint8_t* params,
   }
   const int every = g_logEvery.load(std::memory_order_relaxed);
   if (every > 0 && !cached && (parse % static_cast<uint64_t>(every)) == 0) GuardedLogSample(parse, c, d);
-  const bool doMerge = d.why == kMerge && mode != 3;
+  bool doMerge = d.why == kMerge && mode != 3;
+  // The sample written must be one of the list's (count: read at this call's start, the list is this thread's).
+  if (doMerge && !IndexInList(d.index, count)) {
+    doMerge = false;
+    g_cIndexOut.fetch_add(1, std::memory_order_relaxed);
+  }
   if (!cached) {
     std::lock_guard<std::mutex> lock(g_parseMu);
     for (ParseState& p : g_ps)
-      if (p.ctx == ctx && p.n < 16) p.e[p.n++] = {vol, d, doMerge};
+      if (p.ctx == ctx && p.epoch == epoch && p.n < 16) p.e[p.n++] = {vol, d, doMerge};
   }
   if (!doMerge) return orig(ctx, cam, flags, params, p5, ci);
   g_cMerged.fetch_add(1, std::memory_order_relaxed);
@@ -757,7 +783,7 @@ void Apply(int mode, int logEvery, int logSec) {
   g_logSec = (std::max)(1, logSec);
   g_wanted = mode;
   if (mode && !Install()) mode = 0;  // not loaded yet (tried again next tick) or refused (logged once)
-  const int was = g_mode.exchange(mode);
+  const int was = SetMode(mode);
   if (mode == was) return;
   Log("water merge: [Water] MergeWaterSample=%d (%s)", mode, ModeText(mode));
   if (mode == 2 && w1::g_mode.load() != 3)
@@ -824,7 +850,7 @@ void WorkerTick() {
   last = s;
 }
 void Shutdown() {
-  g_mode = 0;
+  SetMode(0);
   g_waterTap.store(nullptr, std::memory_order_release);
   dlssv::Release(&g_detour);  // pass-through; the patch and pages stay for the next payload
 }

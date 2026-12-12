@@ -132,6 +132,15 @@ public sealed record PimaxPlayView(string Mode, int CenterResolution, int Periph
         }
     }
 
+    /// <summary>What bundled Quad Views says next to Pimax Play's Vertical Offset: it renders the profile's own offset.</summary>
+    public const string OffsetNotUsed = "not used by bundled Quad Views";
+
+    /// <summary><see cref="Controls"/>, with Vertical Offset marked as not used when bundled Quad Views renders them
+    /// (<see cref="PimaxFovea.Resolve"/> keeps the profile's own offset; review D4).</summary>
+    public IReadOnlyList<PimaxControl> ControlsFor(bool bundled) => bundled
+        ? [.. Controls.Select(c => c.Label == "Vertical Offset" ? c with { Value = c.Value + " (" + OffsetNotUsed + ")" } : c)]
+        : Controls;
+
     /// <summary>"Quick 33% × 33% · 125% · 20%" or "Fine 33/10 · 33/33 · 125% · 20%" (L-eye left/right · top/bottom).</summary>
     public string Short => Fine
         ? FormattableString.Invariant($"Fine {LeftEyeLeft}/{LeftEyeRight}{(RightEyeLeft == LeftEyeRight && RightEyeRight == LeftEyeLeft ? "" : $" (R {RightEyeLeft}/{RightEyeRight})")} · {Top}/{Bottom} · {CenterResolution}% · {PeripheralResolution}%")
@@ -423,8 +432,8 @@ public static class PimaxFovea
     /// <summary>Plain facts about the Pimax values, for the interface, Preview and readiness.</summary>
     public static IReadOnlyList<string> Notes(PimaxQuadViewsSettings pimax)
     {
-        if (pimax.Preset) return [Summary(pimax), PresetNote(pimax)];  // also Quad View Off: a plain note
-        var c = pimax.Converted; var p = pimax.Play; var notes = new List<string> { Summary(pimax) };
+        if (pimax.Preset) return [Summary(pimax, bundled: true), PresetNote(pimax)];  // also Quad View Off: a plain note
+        var c = pimax.Converted; var p = pimax.Play; var notes = new List<string> { Summary(pimax, bundled: true) };
         if (pimax.Mismatch is { } mismatch) notes.Add(mismatch);
         var share = PixelShare(c.Width, c.Height, c.FocusScale, c.PeripheralScale);
         if (share >= HeavyPixelShare)
@@ -446,13 +455,14 @@ public static class PimaxFovea
     }
 
     /// <summary>Pimax Play's page in its own words, e.g. "Pimax Play · Quick: Center Resolution 125%, Peripheral Resolution 20%, …".</summary>
-    public static string Summary(PimaxQuadViewsSettings pimax) => pimax.QuadViewsOff
+    /// <param name="bundled">Bundled Quad Views renders these values: Vertical Offset says it is not used.</param>
+    public static string Summary(PimaxQuadViewsSettings pimax, bool bundled = false) => pimax.QuadViewsOff
         ? "Pimax · Quad View is Off."
         : pimax.Preset
         ? pimax.Measured is { } known
             ? FormattableString.Invariant($"Pimax · Quad View preset {known.Name}: focus {FocusShort(pimax.Converted)} with eye tracking, {FocusShort(pimax.Converted, GazeMode.Fixed)} fixed, center {known.FocusDensity}×, periphery {known.PeripheralDensity}×.")
             : $"Pimax · Quad View {pimax.PresetName} (no values to read)."
-        : $"Pimax Play · {pimax.Play.Mode}: {string.Join(", ", pimax.Play.Controls.Select(x => x.Label + " " + x.Value))}.";
+        : $"Pimax Play · {pimax.Play.Mode}: {string.Join(", ", pimax.Play.ControlsFor(bundled).Select(x => x.Label + " " + x.Value))}.";
 
     /// <summary>Message when Pimax Play's values now differ from those written at Apply; null when unchanged or not used.</summary>
     /// <param name="applied">The applied profile.json: the user's own draft (or, for profiles applied by earlier

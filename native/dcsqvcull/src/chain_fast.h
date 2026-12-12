@@ -47,9 +47,12 @@
 // Limits: DCS usually creates the terrain compute effects before the payload
 // loads, so the stock kernels are mostly identified at bind time by their
 // output (see "Identification at bind time" below); this also covers a hot
-// reload. The swap is re-armed by split_filter.h's re-hook every frame; with
-// [D3D] SplitFilter=0 only the once-per-second loop re-arms it and the swap is
-// mostly inactive. A DCS update that changes the kernels leaves them stock.
+// reload. The swap is re-armed by split_filter.h's re-hook every frame: the split
+// filter's, or with [D3D] SplitFilter=0 its context table guard (asked for here,
+// sfilt::GuardWant); only when neither is in place (the D3D meter on) does the
+// once-per-second loop alone re-arm it. Under a device proxy's wrapper the table
+// is the proxy's, which d3d11 never rewrites: the hook stays without a re-arm.
+// A DCS update that changes the kernels leaves them stock.
 // [Suite] GpuDedup also hooks CSSetShader and re-arms after every call it
 // forwards; ours is never put back over another hook of this payload (R48: the
 // two took each other as the original, a call cycle), so while the census runs
@@ -947,13 +950,17 @@ void TestPending() {
 // SetMultithreadProtected, SwapDeviceContextState and the first ClearState after them (split_filter.h):
 // live R34 (2026-10-16) the hook bound the variants for only ~3 of every 560 dispatches per second while
 // only the worker's 1 s loop put it back. So it goes back in at once, on the thread that finds the rewrite
-// (split_filter.h's re-hook, every frame), with the entry d3d11 wrote as the original; the 1 s loop stays as
-// the fallback (SplitFilter off, or another hook on top: GpuDedup's census).
+// (split_filter.h's re-hook or its context table guard, the filter on or off), with the entry d3d11 wrote as
+// the original; the 1 s loop stays as the fallback (the guard refused, or another hook on top: GpuDedup's census).
 std::atomic<uint64_t> g_setRearms{0};
 // R48: re-arms refused because another hook of this payload held the slot (gpu_dedup.h's census: it re-arms after
 // each call it forwards and had taken ours as its original; ours on top of it, taking it as ours, closed a cycle
 // and the next CSSetShader overflowed the stack). Its hook stays; DCS's binds go through it.
 std::atomic<uint64_t> g_setRefused{0};
+// DCS's context is a device proxy's wrapper (d3d_proxy.h): its table is the proxy's class vtable, which d3d11 never
+// rewrites, so the hook stays in without any re-arm (GitHub #61's log: re-armed 0 times, 24 k substitutions).
+std::atomic<bool> g_wrapped{false};
+inline bool IsWrapped(const void* ctx) { return d3dproxy::Classify(ctx).kind == d3dproxy::kProxy; }
 void RearmSet() {
   void** slot = g_setSlot;
   if (!slot) return;
@@ -1009,8 +1016,19 @@ bool InstallSet() {
   g_setSlot = &vt[slot];
   g_ctx = ctx;
   g_dcsDev = dev;
+  g_wrapped = IsWrapped(ctx);
   sfilt::g_afterRewrite = &RearmSet;
   return true;
+}
+
+// The swap runs fully: d3d11's rewrites of DCS's table are caught as they happen (the split filter live, or its
+// context table guard), or the table is a wrapper's, which d3d11 never rewrites. Else only the 1 s loop re-arms it.
+inline bool RearmedAtOnce() { return sfilt::Live() || sfilt::GuardActive() || g_wrapped.load(); }
+// The status for "every kind usable" (shader_fast.h says the same of its own).
+inline const char* FullStatus() {
+  return RearmedAtOnce() ? "on"
+                         : "partial (re-armed once per second only: the context table guard is not in place, see the "
+                           "log)";
 }
 
 uint32_t UsableMask() {
@@ -1590,6 +1608,7 @@ void Apply(uint32_t mask) {
   mask &= (1u << kKinds) - 1;
   if (!mask) {
     g_mask = 0;
+    sfilt::GuardDrop(sfilt::kGuardChainFast);
     Status("disabled");  // the key is 0 or the kill switch is on (review L9)
     // R77: off (ini ChainFast=0, the kill switch) while the bind-time probe is in: withdraw it (the render thread, at
     // its next CSSetShader), or it held DCS's Dispatch slot for the session and ShaderFast never got it. The probe
@@ -1614,6 +1633,7 @@ void Apply(uint32_t mask) {
   }
   TestPending();
   if (!InstallSet()) return;  // DCS's device not known yet
+  sfilt::GuardWant(sfilt::kGuardChainFast);  // d3d11's table rewrites re-arm the hook at once, filter or not
   IdentTick(mask);
   TestPending();  // a pair identified at bind time this second
   g_mask = mask;
@@ -1627,11 +1647,9 @@ void Apply(uint32_t mask) {
     const uint32_t found = KindsWithPair() & mask;
     char b[200];
     if (active == static_cast<int>(mask)) {
-      // Without the live split filter the CSSetShader hook is re-armed only by the 1 s worker loop: the swap is
-      // almost never active (R34: about 3 of 560 dispatches per second), so "on" would mislead.
-      Status(sfilt::Live() ? "on"
-                           : "partial (re-armed once per second only: [D3D] SplitFilter off or left stock by "
-                             "ProxyGuard)");
+      // Re-armed only by the 1 s worker loop the swap is almost never active (R34: about 3 of 560 dispatches per
+      // second), so "on" would mislead there.
+      Status(FullStatus());
     } else if (g_identDone && !g_identOn.load()) {  // the bind-time identification is over: what it found stays
       if (!found)
         snprintf(b, sizeof(b), "off (unknown build: DCS's terrain compute kernels were not identified; they run stock)");
@@ -1990,6 +2008,8 @@ void Shutdown() {
   g_identReopen = false;
   void (*me)() = &RearmSet;
   sfilt::g_afterRewrite.compare_exchange_strong(me, nullptr);
+  sfilt::GuardDrop(sfilt::kGuardChainFast);
+  g_wrapped = false;
   g_mask = 0;
   g_verify = false;
   g_fpLive = false;

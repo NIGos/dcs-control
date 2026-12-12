@@ -357,6 +357,31 @@ void WarpTests() {
   Tick(0, 0, false);
   for (ID3D11Buffer*& b : keep) Rel(b);
   Rel(b1);
+  {
+    // A loader thread still inside Pin when the worker uninstalls: its slow loser is not parked after the park was
+    // emptied (nobody released it before the process ended); the caller frees it at once. Open again at the install.
+    if (g_installed.load()) {
+      Uninstall();
+    } else {  // already taken out by the tick above: Uninstall's own path once more, with no table entry to write
+      void** const slot0 = g_slot;
+      g_slot = nullptr, g_installed = true;
+      Uninstall();
+      g_slot = slot0;
+    }
+    ID3D11Buffer* const loser = reinterpret_cast<ID3D11Buffer*>(uintptr_t{0x000001f4a2c60d80});  // never touched
+    const int64_t fl0 = g_inFlight.load();
+    const bool refused = !OpPark(nullptr, loser) && ParkedNow() == 0 && g_inFlight.load() == fl0 &&
+                         !g_parkFullLogged.load();
+    OpenPark();
+    const bool taken = OpPark(nullptr, loser) && ParkedNow() == 1;
+    AcquireSRWLockExclusive(&g_parkLock);  // (a fake pointer: taken out, not released)
+    g_parked[0] = nullptr, g_parkedN = 0;
+    ReleaseSRWLockExclusive(&g_parkLock);
+    g_inFlight.store(fl0);
+    Check(refused && taken,
+          "vbpin: after the uninstall emptied the park no slow loser is parked any more (freed by its creator); the "
+          "park opens again with the install");
+  }
 
   // Audit 2026-12-08 M3: off and on again under a foreign hook (outside this payload) whose original is ours. Never
   // called here: the chain is read from the table and g_orig (old code: our entry over the foreign one, its original the
