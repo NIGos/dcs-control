@@ -86,6 +86,34 @@ public sealed record VrProfile
     /// library). The CLI's --profile keeps them: rigs and developers set the file by hand.</summary>
     public VrProfile ForImport(bool keepDeveloper) => keepDeveloper || !DeveloperOptions && EngineDevPayloadPath is null && EngineDevIniPath is null ? this
         : (this with { DeveloperOptions = false, EngineDevPayloadPath = null, EngineDevIniPath = null }).ForPilots();
+    /// <summary>A profile file opened with Import in the interface, without the paths DCS loads code from that the file
+    /// brought: the OpenXR runtime file (<see cref="RuntimeManifestPath"/>), the DLSS 5 runtime file
+    /// (<see cref="NeuralRuntimePath"/>), the alternative Quad Views provider (<see cref="QuadViewsLayerDirectory"/>) and
+    /// the engine's developer payload (<see cref="EngineDevPayloadPath"/>, which <see cref="ForImport"/> keeps for a
+    /// developer). A shared file could otherwise point DCS at a library on a network share or at a file that came with
+    /// it. A path stays only when the pilot's <paramref name="current"/> profile already has the same one; the others are
+    /// chosen again on this PC, and <paramref name="left"/> gets their names as the pages show them. The CLI's --profile
+    /// and the pilot's own presets keep every path.</summary>
+    public VrProfile WithoutForeignPaths(VrProfile? current, ICollection<string>? left = null)
+    {
+        string? Own(string? fromFile, string? mine, string shown)
+        {
+            if (string.IsNullOrWhiteSpace(fromFile)) return fromFile;
+            if (!string.IsNullOrWhiteSpace(mine) && string.Equals(fromFile.Trim(), mine.Trim(), StringComparison.OrdinalIgnoreCase)) return fromFile;
+            left?.Add(shown);
+            return null;
+        }
+        var manifest = Own(RuntimeManifestPath, current?.RuntimeManifestPath, "OpenXR runtime file");
+        var runtime = Own(NeuralRuntimePath, current?.NeuralRuntimePath, "DLSS 5 runtime file");
+        var layer = Own(QuadViewsLayerDirectory, current?.QuadViewsLayerDirectory, "alternative Quad Views provider");
+        var payload = Own(EngineDevPayloadPath, current?.EngineDevPayloadPath, "engine developer payload");
+        return this with
+        {
+            RuntimeManifestPath = manifest, NeuralRuntimePath = runtime, QuadViewsLayerDirectory = layer, EngineDevPayloadPath = payload,
+            // Developer mode needs its payload: without the file's one it is off until the developer selects theirs.
+            EngineDevMode = EngineDevMode && (payload is not null || EngineDevPayloadPath is null),
+        };
+    }
     public string Id { get; init; } = "pimax-baseline";
     public string Name { get; init; } = "Pimax · original configuration";
     public RuntimeKind Runtime { get; init; } = RuntimeKind.Pimax;
