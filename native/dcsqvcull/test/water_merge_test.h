@@ -259,6 +259,42 @@ void Decisions() {
     const Run3 x = Parse(r, 1);
     Check(x.samples == 2, "water merge: one of the three camera blocks not contained: kept");
   }
+  {  // The mode goes to 0 and back in the middle of a parse (the in-flight engine key): the per-parse state of the
+     // last parse seen (same context, same water volume, the main sample at index 1 then) is not this parse's.
+    Rig r(m, w);
+    std::vector<uint8_t> camX(r.camM, r.camM + sizeof(r.camM)), ciX(r.ciM, r.ciM + sizeof(r.ciM));
+    std::vector<uint8_t> volX(r.volM, r.volM + sizeof(r.volM));
+    reinterpret_cast<float*>(camX.data() + kCamPos)[0] = -184320.75f;  // another camera (a mirror's)
+    uint8_t* vx = volX.data();
+    memcpy(ciX.data() + kCiVol, &vx, 8);
+    SetMode(1);
+    r.Reset();
+    const int a0 = Hook(r.ctx, camX.data(), 0x4, r.prM, r.p5, ciX.data());
+    const int a1 = Hook(r.ctx, r.camM, 0x1, r.prM, r.p5, r.ciM);
+    const int a2 = Hook(r.ctx, r.camW, 0x80, r.prW, r.p5, r.ciW1);  // merged into the main sample, index 1
+    const bool before = a0 == 0 && a1 == 1 && a2 == 1 && SampleCount(r.ctx) == 2;
+    SetMode(0);  // engine off: the next parse starts unseen
+    r.Reset();
+    const int b0 = Hook(r.ctx, r.camM, 0x1, r.prM, r.p5, r.ciM);
+    const uint64_t marker = 0x5a5a5a5a00000000ull;  // the old list's sample 1: past the end of this parse's list
+    memcpy(Sample(r.ctx, 1) + kSmFlags, &marker, 8);
+    const uint64_t e0 = g_modeEpoch.load(), io0 = g_cIndexOut.load();
+    SetMode(1);  // back on, one sample into the parse
+    const int b1 = Hook(r.ctx, r.camW, 0x80, r.prW, r.p5, r.ciW1);
+    const int b2 = Hook(r.ctx, r.camW, 0x8000, r.prW, r.p5, r.ciW2);
+    Check(before && b0 == 0 && b1 == 0 && b2 == 0 && SampleCount(r.ctx) == 1 &&
+              At<uint64_t>(Sample(r.ctx, 0), kSmFlags) == (0x1 | 0x80 | 0x8000) &&
+              At<uint64_t>(Sample(r.ctx, 1), kSmFlags) == marker && g_modeEpoch.load() == e0 + 1 &&
+              g_cIndexOut.load() == io0,
+          "water merge: off and on again in the middle of a parse: the water is decided against this parse's list "
+          "(merged into sample 0), never written at the older parse's index past the list's end");
+    const Run3 next = Parse(r, 1);
+    Check(next.samples == 1 && next.rW1 == 0 && next.rW2 == 0 && next.flags0 == (0x1 | 0x80 | 0x8000),
+          "water merge: the parse after the switch runs as any other (one sample, both water collections merged)");
+    Check(IndexInList(0, 1) && !IndexInList(1, 1) && !IndexInList(-1, 4) && !IndexInList(0, 0) &&
+              IndexInList(63, 64) && !IndexInList(int64_t{1} << 40, 64),
+          "water merge: a merge writes only a sample index inside the list");
+  }
   g_mode = mode0;
   g_detour.tramp = tramp0;
   // DCS's semantic list rule.
