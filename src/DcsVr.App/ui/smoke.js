@@ -114,7 +114,7 @@ window.runWebSmoke = async function() {
         await replaced('previous'); const back = ui.updates.rollback;
         check('Go back names the version this installation replaced',back.available && !button.disabled && back.version !== ui.state.version && Boolean(back.short) && button.textContent === `Go back to ${back.short}` && text.textContent.includes('put back'));
         button.click();
-        check('Go back asks once, in place, and says in a sentence what happens to DCS and to the settings',button.textContent === `Go back to ${back.short}? Click again` && text.textContent.includes('DCS goes back to stock') && text.textContent.includes('Changes made since stay with this version'));
+        check('Go back asks once, in place, and says in a sentence what happens to DCS and to the settings',button.textContent === `Go back to ${back.short}? Click again` && text.textContent.includes('DCS goes back to stock') && text.textContent.includes('Settings and presets made since are kept and come back when you update again'));
         document.body.click();
         check('A click anywhere else takes the question back',button.textContent === `Go back to ${back.short}` && !text.textContent.includes('kept'));
         await ui.request('dcsStatus',{simulate:true}); button.click(); button.click();
@@ -336,7 +336,7 @@ window.runWebSmoke = async function() {
       check('Read from the headset: the refresh rate help says which value is used',$('help-headsetRefreshHz').textContent === (hz ? `Read from the headset: ${hz} Hz.` : 'Not read yet: this value is used until the headset software reports one.'));
       edit('refreshFromHeadset',false); check('Set by hand: the refresh rate help is the plain description',$('help-headsetRefreshHz').textContent === ui.fields.find(f => f.path === 'headsetRefreshHz').description); edit('refreshFromHeadset',refreshOn); }
     edit('fpsLimit','Custom'); edit('renderedFpsCap',30); edit('frameGen','Nvidia');
-    check('With frames only when needed, a low cap says it keeps frames always generated',$('cadenceWarnings').textContent.includes('only when needed') && $('cadenceWarnings').children.length === 1);
+    check('With frames only when needed, a low cap says it keeps frames always generated',$('cadenceWarnings').textContent.startsWith('Only when needed needs a frame limit equal to the refresh rate') && $('cadenceWarnings').textContent.includes('frames are always generated. Set Frame limit to Match refresh.') && $('cadenceWarnings').children.length === 1);
     edit('frameGenAdaptiveCadence',false); check('Low cap exposes output shortfall',$('cadenceWarnings').textContent.includes('below'));
     check('Only the real cadence problem is warned about',$('cadenceWarnings').children.length === 1);
     edit('frameGenAdaptiveCadence',true);
@@ -744,7 +744,7 @@ window.runWebSmoke = async function() {
     // The real focus size is on the page wherever it comes from Pimax Play; a Pimax preset is rendered as measured, under its name.
     { const box = $('pimaxFovea'), pct = (w,h) => Math.round(w*100)+'% × '+Math.round(h*100)+'% of the view', more = ui.fields.find(x => x.path === 'foveaSource').detail;
       check('With Custom the page and the Coverage preview state the focus size, the numbers Pimax Play shows',$('pimaxFocusSize').textContent === 'Focus area: '+pct(focusW,focusH)+', from the numbers Pimax Play shows.' && $('coverageDetail').textContent === 'Pimax Play '+expectedShort+' · focus '+pct(focusW,focusH));
-      check('Focus area source describes Custom percentages and preset sizes',more.includes('In Custom, 30 means 30% of the view.') && !more.includes('100 minus') && more.includes('Presets use a smaller focus area with eye tracking than with fixed focus.'));
+      check('Focus area source describes Set here percentages, under the option\'s own name, and preset sizes',more.includes('In Set here, 30 means 30% of the view.') && !more.includes('Custom') && !more.includes('100 minus') && more.includes('Presets use a smaller focus area with eye tracking than with fixed focus.'));
       check('Pimax native would render the rest of the view with the same Custom values',Math.abs(ui.state.pimax.converted.nativeWidth - (1 - focusW)) < 1e-6 && Math.abs(ui.state.pimax.converted.nativeHeight - (1 - focusH)) < 1e-6 && !ui.state.pimax.converted.preset);
       const saved = JSON.parse(JSON.stringify(ui.state.pimax)), show = () => { ui.invalidate(); ui.showProfile(); };
       Object.assign(ui.state.pimax,{preset:true,presetName:'Balanced',level:1,short:'preset Balanced',presetNote:'Balanced as measured.',mismatch:null,capNote:null,converted:Object.assign({},saved.converted,{width:.3123,height:.3216,focusScale:1.1,peripheralScale:.32,transition:true,clamped:false,asymmetric:false,nativeWidth:.3123,nativeHeight:.3216,preset:'Balanced',fixedWidth:.4573,fixedHeight:.4546})}); const gazeBefore = ui.profile.gaze; ui.profile.gaze = 'EyeTracked'; show();
@@ -1277,7 +1277,7 @@ window.runWebSmoke = async function() {
       check('A typed 57 cm marks Medium',$('headPresets').querySelector('[data-head="57"]').getAttribute('aria-pressed') === 'true' && $('headPresets').querySelector('[data-head="60"]').getAttribute('aria-pressed') === 'false');
       const late = f('binauralLateHeadTracking');
       check('Follow the head is greyed out with a reason when this build has no pupil shift layer, usable when it has',ui.profile.desktop ? late.input.disabled && why('binauralLateHeadTracking').startsWith('In VR only')
-        : ui.state.headPoseLayer ? !late.input.disabled : late.input.disabled && why('binauralLateHeadTracking').includes('pupil shift layer'));
+        : ui.state.headPoseLayer ? !late.input.disabled : late.input.disabled && why('binauralLateHeadTracking').startsWith('Not available in this version of DCS Control.'));
       if (!wasDesktop) { $('routeSwitch').querySelector('[data-route="Desktop"]').click(); await waitIdle(); }
       check('Optimizations only keeps the Audio page (3D audio works on a monitor) and greys Follow the head with its reason',!$('nav-audio').hidden && Boolean(ui.profile.desktop) && late.input.disabled && why('binauralLateHeadTracking').startsWith('In VR only'));
       if (!wasDesktop) { $('routeSwitch').querySelector(`[data-route="${route}"]`).click(); await waitIdle(); ui.navigate('audio'); }
