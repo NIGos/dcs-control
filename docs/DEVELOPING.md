@@ -106,7 +106,9 @@ that dot-source `quiet-lock.ps1` find it with `DCSC_QUIET_LOCK_SCRIPT`.
   several shared holds run, that number is divided by them, at least 4. `DCSC_BUILD_JOBS=<n>` sets the number. Start
   builds that share the PC with someone at BelowNormal priority (lower your shell first:
   `(Get-Process -Id $PID).PriorityClass = 'BelowNormal'`): compilers and tests inherit it and yield to the user's
-  programs however many jobs there are. The job count never changes what is built.
+  programs however many jobs there are. The timing tests (label `alone`) are the exception: each build script raises
+  itself to Normal for that run and goes back after it (`Enter-TimingPriority`, `scripts/quiet-lock.ps1`), because a
+  microsecond limit measured at BelowNormal fails on any busy moment. The job count never changes what is built.
 - Quad Views is reset and patched again only when its patches or its own sources (`native/quadviews`) changed, or the
   checkout is no longer exactly as the last apply left it (a record in its `.git` folder). It is built again only
   when those inputs, the folder, the compiler or the MSBuild options changed, or its outputs are not the ones the last
@@ -138,6 +140,33 @@ that dot-source `quiet-lock.ps1` find it with `DCSC_QUIET_LOCK_SCRIPT`.
   fixes for something a release-blocking check found go in; every other change, however ready, waits for the next
   release, because any change to the package voids the final-package reads (verify, stock vs all). Lifting the freeze
   is the pilot's call.
+- **Preflight.** `pwsh -NoProfile -File scripts/release-preflight.ps1` checks in a few seconds everything a release
+  needs that does not take a build, and reads only: the version in every file that carries it, a clean tree, the
+  signing key, the prebuilt components and the files the package copies, the upgrade fixtures, DCS and DCS Control
+  closed, the pilot-busy flag, the tag, the GitHub release, and whether `KnownComponents.txt` will gain lines. One
+  line per check (`PASS` / `WARN` / `FAIL`, with what to do); exit 1 on any `FAIL`. `-Stage Build|Test|Upload` runs
+  one phase's checks, `-Offline` leaves GitHub out. `build-release.ps1` runs the Build stage itself before anything
+  long starts or is deleted (a build without `-Sign` gets the release-only checks as warnings).
+- **Runbook.** One release, in this order; each step ends before the next starts:
+  1. Set the version (see below), write the release notes and the "New in" texts, and after the previous release was
+     published change the one line in `scripts/release-fixtures.ps1` (its version and ZIP digest) and put its
+     published ZIP in `artifacts/release/published-<version>`. Commit. Close DCS and DCS Control.
+  2. `scripts/release-preflight.ps1`: fix every `FAIL`, commit, run it again.
+  3. `scripts/build-release.ps1 -Sign` (add `-Priority BelowNormal` while the PC is in use; the timing tests still
+     measure at Normal). When it stops with new `KnownComponents.txt` lines: commit the file, build again.
+  4. `py -3 scripts/package-sources.py`.
+  5. `scripts/release-preflight.ps1 -Stage Test`, then `scripts/test-release.ps1 -Publish`.
+  6. Tag the tested commit `v<version>` and push it; create the GitHub release as a draft.
+  7. `scripts/release-preflight.ps1 -Stage Upload`, then `scripts/upload-release.ps1 -Tag v<version>`.
+  8. Check the draft, publish it on GitHub, submit the setup and the ZIP to Microsoft (below), merge to `main`.
+- `build-release.ps1` says how it ended in three ways, so a wrapper cannot lose it: the exit code (0 or 1, run it with
+  `pwsh -File`), the last line (`RELEASE BUILD: PASS` or `RELEASE BUILD: FAIL (<step>)`), and
+  `artifacts/release/build-status.json` (`result` is `RUNNING`, `PASS` or `FAIL`, with the step and the message). The
+  first native build that fails stops the others at once; while they run, a line every 30 s shows where each one is.
+- The release test updates from 0.3.0 and from the latest published release. Both packages are fixtures, never
+  downloaded by a script: `scripts/release-fixtures.ps1` names them and looks in `DCSC_RELEASE_FIXTURES`, in this
+  checkout's `artifacts/release`, then in the main checkout's, so a worktree needs no copy of its own.
+  `test-release.ps1` checks them, and that DCS Control is closed, before the C# suite.
 - A release to publish is built with `scripts/build-release.ps1 -Sign` from a clean tree, at the commit that is then
   tagged. The script refuses a tree with uncommitted or untracked files (`-AllowDirty` overrides it, for a build that
   is not published) and writes the commit into `release-manifest.json`.
@@ -154,8 +183,10 @@ that dot-source `quiet-lock.ps1` find it with `DCSC_QUIET_LOCK_SCRIPT`.
   that is older than its inputs (`scripts/build-stamp.ps1` lists the inputs of each). An edit to one of those files,
   a comment included, means a rebuild of that component and its tests.
 - A new version is set in `Directory.Build.props` (`VersionPrefix`), in `native/dcs-cpu-opt/Cargo.toml` and
-  `Cargo.lock` (the same number: `scripts/build-dcs-cpu-opt.ps1` refuses a different one) and in the first heading of
-  `docs/RELEASE_NOTES.md` ("# 0.7.2 preview").
+  `Cargo.lock` (the same number: `scripts/build-dcs-cpu-opt.ps1` refuses a different one), in the first heading of
+  `docs/RELEASE_NOTES.md` ("# 0.7.2 preview"), and in the pilots' texts: the version line, a "New in" section with
+  its contents link and the two download names in `docs/USER_GUIDE.md`, the first "New in" paragraph and the two
+  download names in `README.md`. The preflight checks every one of them.
 - A build without `-Sign` (or with `-LocalOnly`) is never signed, also when the signing key is here; it writes
   `DcsControl-<version>-build.json` next to the files, and `upload-release.ps1` uploads only the files of a `-Sign`
   build.
