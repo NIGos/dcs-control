@@ -147,7 +147,8 @@ internal static class WebHost
     public const string Address = "https://dcs-vr.example/index.html";
     /// <summary>The browser's command line (see WebWindow): no GPU compositing.</summary>
     public const string BrowserArguments = "--disable-gpu-compositing";
-    public static async Task ConfigureAsync(CoreWebView2 core, WebBridge bridge)
+    /// <param name="sent">Gets every reply just before it goes to the page (the offline verification checks them).</param>
+    public static async Task ConfigureAsync(CoreWebView2 core, WebBridge bridge, Action<string>? sent = null)
     {
         // The tables the page builds controls from before its first state arrives (PageCatalog: DLSS improvements' parts).
         await core.AddScriptToExecuteOnDocumentCreatedAsync(PageCatalog.Script);
@@ -178,6 +179,7 @@ internal static class WebHost
                 AppLog.Error("Interface message", error);
                 response = JsonData.Serialize(new { id = json is null ? null : WebBridge.RequestId(json), ok = false, error = "Unexpected error: " + error.Message });
             }
+            sent?.Invoke(response);
             try { core.PostWebMessageAsJson(response); }
             catch (Exception exception) when (exception is InvalidOperationException or System.Runtime.InteropServices.COMException or ObjectDisposedException) { /* Window closed while a command finished. */ }
         };

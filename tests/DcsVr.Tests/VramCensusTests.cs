@@ -125,9 +125,9 @@ static class VramCensusTests
             var calls = 0; using var release = new ManualResetEventSlim(false);
             var census = Census(new() { [10] = 2 * GiB }, resident: 4 * GiB);
             var cache = new VramCensusCache(() => { Interlocked.Increment(ref calls); release.Wait(10000); return census; }, () => clock);
-            var watch = System.Diagnostics.Stopwatch.StartNew();
+            // Not blocked: Refresh came back while the census is still held at its gate (no clock needed to tell).
             var first = cache.Refresh();
-            require(watch.ElapsedMilliseconds < 1000 && !first.IsCompleted && cache.Census is null, "the scan goes on while the census is read");
+            require(!first.IsCompleted && cache.Census is null, "the scan goes on while the census is read");
             require(ReferenceEquals(cache.Refresh(), first), "a second scan waits for the same census, not a second one");
             release.Set(); require(first.Wait(10000) && first.Result == census && cache.Census == census, "it lands");
             clock += TimeSpan.FromSeconds(29);

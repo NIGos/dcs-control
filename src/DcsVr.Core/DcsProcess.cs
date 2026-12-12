@@ -34,6 +34,35 @@ public sealed record DcsInstance(int Pid, [property: JsonNumberHandling(JsonNumb
         }
         return list.Count == 0 ? null : list;
     }
+
+    /// <summary>The largest whole number a JavaScript number holds exactly (2^53 - 1): the page's JSON numbers past it are rounded.</summary>
+    public const long MaxPageInteger = 9007199254740991;
+
+    /// <summary>The instances the page sent back with End DCS (<c>{"instances":[{"pid":18764,"startTicks":"639012345678901234"}]}</c>);
+    /// null when it sent none. The start time is read exactly or refused: digits in a string, as it was sent, or a number
+    /// small enough to have crossed the page unrounded (0 = unknown). A missing, malformed or rounded one is never
+    /// taken for "unknown", which would match by the id alone.</summary>
+    /// <exception cref="InvalidDataException">A process id or start time that cannot be read exactly.</exception>
+    public static IReadOnlyList<DcsInstance>? FromPage(System.Text.Json.JsonElement data)
+    {
+        if (data.ValueKind != System.Text.Json.JsonValueKind.Object || !data.TryGetProperty("instances", out var list) || list.ValueKind != System.Text.Json.JsonValueKind.Array) return null;
+        var judged = new List<DcsInstance>();
+        foreach (var item in list.EnumerateArray())
+        {
+            if (item.ValueKind != System.Text.Json.JsonValueKind.Object || !item.TryGetProperty("pid", out var pid) || pid.ValueKind != System.Text.Json.JsonValueKind.Number || !pid.TryGetInt32(out var id) || id < 0)
+                throw new InvalidDataException("End DCS: an unreadable process id.");
+            long started = 0;
+            var read = item.TryGetProperty("startTicks", out var ticks) && ticks.ValueKind switch
+            {
+                System.Text.Json.JsonValueKind.String => long.TryParse(ticks.GetString(), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out started),
+                System.Text.Json.JsonValueKind.Number => ticks.TryGetInt64(out started) && started is >= 0 and <= MaxPageInteger,
+                _ => false,
+            };
+            if (!read) throw new InvalidDataException("End DCS: an unreadable start time.");
+            judged.Add(new(id, started));
+        }
+        return judged;
+    }
 }
 
 /// <summary>A running DCS_updater.exe or DCS_server.exe (<see cref="DcsProcess.BinHelperNames"/>), or a DCS.exe started as a
@@ -627,10 +656,12 @@ public static class DcsProcess
         return found;
     }
 
-    private static IReadOnlyList<IDcsProcessEntry> ListSystem()
-    {
-        return ProcessList.ByName("DCS").Select(p => (IDcsProcessEntry)new SystemEntry(p)).ToArray();
-    }
+    private static IReadOnlyList<IDcsProcessEntry> ListSystem() => ListSystem("DCS");
+
+    /// <summary>The running processes of one image name, as the app reads DCS.exe. Any name but "DCS" is a test's own
+    /// stand-in program: its real-process tests set <see cref="Source"/> to it and never see a DCS.</summary>
+    internal static IReadOnlyList<IDcsProcessEntry> ListSystem(string name) =>
+        ProcessList.ByName(name).Select(p => (IDcsProcessEntry)new SystemEntry(p)).ToArray();
 
     /// <param name="owned">False for the held DCS: Dispose leaves the process open, and its window is read afresh
     /// (a <see cref="Process"/> keeps the main window it read first).</param>

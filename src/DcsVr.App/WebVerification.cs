@@ -512,7 +512,16 @@ internal static class WebVerification
             controller.ShouldDetectMonitorScaleChanges = false;
             controller.RasterizationScale = 1;
             controller.Bounds = new System.Drawing.Rectangle(0,0,1320,920); controller.IsVisible = true;
-            var core = controller.CoreWebView2; await WebHost.ConfigureAsync(core,bridge);
+            var core = controller.CoreWebView2;
+            // Every reply to the page is walked: a whole number past 2^53 arrives rounded in JavaScript (End DCS's start
+            // ticks did, 0.7.6), so it must travel as a string. The first one found fails the verification, by name.
+            var rounded = new TaskCompletionSource<JsonElement>();
+            await WebHost.ConfigureAsync(core,bridge,reply =>
+            {
+                string? found;
+                try { found = JsonData.UnsafeInteger(reply); } catch (JsonException e) { found = "not JSON (" + e.Message + ")"; }
+                if (found is not null) rounded.TrySetException(new IOException("A reply to the page carries a whole number past 2^53, which JavaScript rounds; send it as a string: " + found + " in " + reply[..Math.Min(400,reply.Length)]));
+            });
             var neural = Environment.GetEnvironmentVariable("DCSVR_TEST_NEURAL_PATH");
             // A signed x64 DLL that is not NVIDIA's, named like the runtime: it must never become the saved copy.
             var invalidRuntime = Path.Combine(fixture,"not-nvidia/nvngx_dlssnr.dll"); Directory.CreateDirectory(Path.GetDirectoryName(invalidRuntime)!);
@@ -536,7 +545,18 @@ internal static class WebVerification
             core.WebMessageReceived += (_,e) => { using var doc = JsonDocument.Parse(e.WebMessageAsJson); if (doc.RootElement.TryGetProperty("smokeResult",out var result)) completed.TrySetResult(result.Clone()); };
             Log("Smoke injection: "+await core.ExecuteScriptAsync(File.ReadAllText(Path.Combine(AppContext.BaseDirectory,"ui/smoke.js"))));
             Log("Smoke run: "+await core.ExecuteScriptAsync("window.runWebSmoke()"));
-            var checks = await completed.Task.WaitAsync(TimeSpan.FromSeconds(100));
+            Task<JsonElement> finished;
+            try { finished = await Task.WhenAny(completed.Task,rounded.Task).WaitAsync(TimeSpan.FromSeconds(100)); }
+            catch (TimeoutException)
+            {
+                // Which check it stopped after: the page counts them as they pass (smoke.js, check).
+                string reached;
+                try { reached = await core.ExecuteScriptAsync("window.webSmokeProgress || null").WaitAsync(TimeSpan.FromSeconds(5)); }
+                catch (Exception e) when (e is TimeoutException or InvalidOperationException or System.Runtime.InteropServices.COMException) { reached = "unknown, the page did not answer"; }
+                throw new IOException("The web interface verification did not finish in 100 s. Checks passed and the last one reached: " + reached);
+            }
+            var checks = await finished;
+            if (rounded.Task.IsFaulted) await rounded.Task;
             File.WriteAllText(output+"-checks.json",checks.GetRawText());
             if (!checks.GetProperty("passed").GetBoolean()) throw new IOException("Web interface verification failed: "+checks.GetRawText());
             if (new DraftStore(service.StateRoot).Load() is null) throw new IOException("The draft was not kept for the next start.");

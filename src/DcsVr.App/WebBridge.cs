@@ -610,19 +610,9 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
     /// only those (review 07). The offline host has one made-up DCS, replaced when its smoke test says DCS restarted.</summary>
     private IReadOnlyList<DcsInstance>? DcsStuckIds(string? stuck) => stuck is null ? null : _stuck is null ? _offlineInstances : _stuck.Judged;
     private IReadOnlyList<DcsInstance> _offlineInstances = OfflineDcs;
-    private static readonly IReadOnlyList<DcsInstance> OfflineDcs = [new(4242, 1)];
-    /// <summary>The instances the page sent with End DCS; null when it sent none.</summary>
-    private static IReadOnlyList<DcsInstance>? JudgedFrom(JsonElement data)
-    {
-        if (data.ValueKind != JsonValueKind.Object || !data.TryGetProperty("instances", out var list) || list.ValueKind != JsonValueKind.Array) return null;
-        var judged = new List<DcsInstance>();
-        foreach (var item in list.EnumerateArray())
-        {
-            if (item.ValueKind != JsonValueKind.Object || !item.TryGetProperty("pid", out var pid) || !pid.TryGetInt32(out var id)) throw new InvalidDataException("End DCS: an unreadable process id.");
-            judged.Add(new(id, item.TryGetProperty("startTicks", out var ticks) ? ticks.ValueKind == JsonValueKind.String ? long.TryParse(ticks.GetString(), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var s) ? s : 0 : ticks.TryGetInt64(out var t) ? t : 0 : 0));
-        }
-        return judged;
-    }
+    // Real-size start ticks (about 6.4e17, past the 53 bits a JavaScript number keeps): this one and the restarted one
+    // are one and the same JavaScript number, so the smoke passes only while the ticks cross the page exactly.
+    private static readonly IReadOnlyList<DcsInstance> OfflineDcs = [new(4242, 639012345678901234)];
     /// <summary>A DCS the offline verification's smoke test says is running (never set outside that host).</summary>
     private volatile bool _offlineDcs;
     private readonly Lock _boostCacheLock = new();
@@ -824,9 +814,10 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
                     // Its census before a flight: "demo" (the audit's idle PC) or none; the next scan shows it.
                     if (offline && doc.RootElement.TryGetProperty("data", out var vramData) && vramData.ValueKind == JsonValueKind.Object
                         && vramData.TryGetProperty("vram", out var vramNow)) _offlineVram = vramNow.ValueKind == JsonValueKind.String && vramNow.GetString() == "demo" ? OfflineVramDemo() : null;
-                    // Its DCS restarting between the offer and the confirm (review 07): another process id from now on.
+                    // Its DCS restarting between the offer and the confirm (review 07): the same process id, reused, started one
+                    // tick later (the hardest case: only the exact start time tells them apart).
                     if (offline && doc.RootElement.TryGetProperty("data", out var restartData) && restartData.ValueKind == JsonValueKind.Object
-                        && restartData.TryGetProperty("restart", out var restart) && restart.ValueKind == JsonValueKind.True) _offlineInstances = [new(4343, 2)];
+                        && restartData.TryGetProperty("restart", out var restart) && restart.ValueKind == JsonValueKind.True) _offlineInstances = [new(4242, 639012345678901235)];
                     var runningNow = DcsRunning();
                     NoteDcsRunning(runningNow);
                     // While DCS runs, the watch's own 8 s reading (one at a time: asking a DCS that does not answer waits
@@ -1118,7 +1109,7 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
                     // launched or put back while it stays.
                     var endedMessage = "DCS ended.";
                     // Only the DCS the page warned about (review 07): a DCS started since is never ended by this click.
-                    var judged = JudgedFrom(data);
+                    var judged = DcsInstance.FromPage(data);
                     if (offline)
                     {
                         if (judged is not null && !DcsInstance.SameSet(judged, _offlineInstances)) { Invalidate(); _status = DcsProcess.RestartedMessage; throw new InvalidOperationException(DcsProcess.RestartedMessage); }
