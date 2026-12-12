@@ -341,12 +341,23 @@ public sealed class ApplicationInstaller(string destination)
             throw new InvalidDataException("Select a dedicated application folder.");
         PathPolicy.RejectReparsePoints(root); return root;
     }
+    /// <summary>Set by the test suite (and so in the installers it starts): only a DCS Control started from the folder
+    /// being installed counts as running. The suite installs into its own folders, and the pilot's app open on the same PC
+    /// stopped every installer test (32 of them) for nothing. Unset, as for every real install: any DCS Control counts.</summary>
+    internal const string TestRootOnlyVariable = "DCSC_TESTS_INSTALL_ROOT_ONLY";
+
     private void EnsureAppClosed()
     {
+        var rootOnly = Environment.GetEnvironmentVariable(TestRootOnlyVariable) == "1";
         // The app as it is named now and as it was named before (DCS VR Control).
         var processes = Process.GetProcessesByName("DcsControl").Concat(Process.GetProcessesByName("DcsVrControl")).ToArray();
         // One that exited but is still listed (another program holds a handle to it, as with DCS in GitHub #49) is closed.
-        try { if (processes.Any(p => !DcsProcess.HasExited(p))) throw new InvalidOperationException("Close DCS Control before installing or uninstalling it."); }
+        try
+        {
+            if (processes.Any(p => !DcsProcess.HasExited(p) && (!rootOnly || SystemPaths.ProcessImagePath(p.Id) is not { } image
+                || Path.GetFullPath(image).StartsWith(Root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))))
+                throw new InvalidOperationException("Close DCS Control before installing or uninstalling it.");
+        }
         finally { foreach (var p in processes) p.Dispose(); }
         // The CPU Boost helper (DcsVr.Cli from this installation) runs until DCS exits and holds its files open. The
         // installer itself is a DcsVr.Cli too, possibly from this folder: it never counts.

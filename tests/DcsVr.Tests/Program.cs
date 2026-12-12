@@ -14,6 +14,9 @@ var resultIndex = Array.IndexOf(args, "--result"); var resultPath = resultIndex 
 var onlyIndex = Array.IndexOf(args, "--only"); var only = onlyIndex >= 0 && onlyIndex + 1 < args.Length ? args[onlyIndex + 1] : null;
 var workspace = Path.GetFullPath(args.Where((a, i) => !a.StartsWith("--", StringComparison.Ordinal) && (resultIndex < 0 || i != resultIndex + 1) && (onlyIndex < 0 || i != onlyIndex + 1)).FirstOrDefault() ?? ".");
 if (!File.Exists(Path.Combine(workspace, "Directory.Build.props"))) { Console.Error.WriteLine("Run from the repository root, or pass it as the first argument: " + workspace); return 2; }
+// The installer tests install into the suite's own folders: a DCS Control the pilot has open elsewhere does not stop them
+// (inherited by the installers the tests start). A DCS Control started from a test folder still does.
+Environment.SetEnvironmentVariable(ApplicationInstaller.TestRootOnlyVariable, "1");
 // Each run gets its own folder (runs may overlap); a failed run's is kept to inspect, but only the newest few: every run
 // used to leave one behind (80 GB of them). A run holds run.lock in its folder open, unshared, while it lives: a folder
 // whose lock cannot be opened belongs to a run still going and is never pruned, nor is one touched in the last hour.
@@ -12571,6 +12574,16 @@ Test("Live phase 2: Cheeky's DLSS 5 tuning is written live into its own INI, its
     Require(f.Service.RestoreOriginals().Complete && f.Service.Originals.Status() is { Count: 0, State: "clean" });
 });
 if (only is not null) { tests.RemoveAll(t => !t.Name.Contains(only, StringComparison.OrdinalIgnoreCase)); Console.WriteLine($"--only \"{only}\": {tests.Count} test(s)"); }
+// --rerun-failed: only the tests the last run in this workspace failed (artifacts/tests/last-failed.txt, one name a line),
+// so a run stopped by something outside the code (DCS Control open, a busy GPU) is finished without the whole suite again.
+// Counted as a partial run, like --only.
+var lastFailedPath = Path.Combine(testsRoot, "last-failed.txt");
+if (args.Contains("--rerun-failed"))
+{
+    var names = File.Exists(lastFailedPath) ? File.ReadAllLines(lastFailedPath).Where(l => l.Length > 0).ToHashSet(StringComparer.Ordinal) : [];
+    tests.RemoveAll(t => !names.Contains(t.Name)); only ??= "(rerun-failed)";
+    Console.WriteLine($"--rerun-failed: {tests.Count} of the {names.Count} test(s) the last run failed");
+}
 // --shard i/n: every n-th test from i (0-based), so n processes run the suite side by side (each has its own fixture folder).
 var shardIndex = Array.IndexOf(args, "--shard");
 if (shardIndex >= 0 && shardIndex + 1 < args.Length && args[shardIndex + 1].Split('/') is [var si, var sn] && int.TryParse(si, out var shardI) && int.TryParse(sn, out var shardN) && shardN > 0)
@@ -12595,6 +12608,15 @@ if (requireAll) failed.AddRange(skippedTests);
 var report = new { total = tests.Count, only, passed = tests.Count - failed.Count - (requireAll ? 0 : skippedTests.Count), failed, requireAll, durationSeconds = timer.Elapsed.TotalSeconds, fixtureDirectory = root, skipped = skipped.Select(s => new { test = s.Test, reason = s.Reason }).ToArray() };
 Console.WriteLine(JsonData.Serialize(report));
 if (resultPath is not null) AtomicFile.WriteText(resultPath, JsonData.Serialize(report));
+// The failed names for --rerun-failed: a whole run writes its own; a partial run drops the ones it ran and adds its failures.
+try
+{
+    Directory.CreateDirectory(testsRoot);
+    var ran = tests.Select(t => t.Name).ToHashSet(StringComparer.Ordinal);
+    var kept = only is null || !File.Exists(lastFailedPath) ? [] : File.ReadAllLines(lastFailedPath).Where(l => l.Length > 0 && !ran.Contains(l)).ToArray();
+    AtomicFile.WriteText(lastFailedPath, string.Join("\n", kept.Concat(failed).Distinct()) + "\n");
+}
+catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
 // A fully passing run leaves nothing behind (each run used to add a fixture folder); a failing one keeps it to look at.
 if (failed.Count == 0) try { Directory.Delete(root, true); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
 else AtomicFile.WriteText(Path.Combine(root, "result.json"), JsonData.Serialize(report));
