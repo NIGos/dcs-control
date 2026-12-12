@@ -676,6 +676,12 @@ Test("Setup: deleting the settings needs Back to stock first; DCS's updater and 
     Require(setup.Contains("const bool restore = Checked(kRestore) || (remove && !IsWindowVisible(Item(kRestore)));") && setup.Contains("if (g_ui.options.uninstall) CheckChoices();\n    const bool remove = Checked(kDelete);"),
         "the window's choices are brought in step, and deleting with nothing to restore still runs Back to stock");
     Require(setup.Contains("DCS Control's OpenXR layer folder could not be removed: ") && setup.Contains("L\"\\\\DcsControl-\" + name"), "a layer folder Back to stock could not remove is named in the result");
+    // Audit 2026-12-12: Back to stock can be complete with originals not put back (a renamed DCS folder, a damaged record,
+    // an options.lua replaced whole). Their saved copies are never deleted with the settings, and the result page says so.
+    Require(setup.Contains("for (const wchar_t* pattern : {L\"\\\\*.original\", L\"\\\\baseline.json.damaged-*\", L\"\\\\*.replaced\"})")
+        && setup.Contains("if (!HoldsOriginals(originals)) { DeleteTree(folder); continue; }\n            DeleteStateKeepingOriginals(folder);")
+        && setup.Contains("_wcsicmp(name.c_str(), L\"originals\") == 0) continue;") && !setup.Contains("for (const std::wstring& folder : StateFolders()) DeleteTree(folder);")
+        && setup.Contains("so their saved originals were kept: \") + keptOriginals"), "saved originals that were not put back survive the deletion of the settings");
     // Review 2026-11-29 #7: the setup cannot tell another install's updater or server from this DCS's.
     Require(setup.Contains("std::wstring DcsBusy(const std::wstring& then, bool binHelpers) {") && setup.Contains("if (!binHelpers) return std::wstring();")
         && setup.Contains("DcsBusy(L\"run the setup again\", false)") && setup.Contains("DcsBusy(L\"uninstall again\", restoreDcs)") && setup.Contains("DcsBusy(L\"continue\", restoring)"), "only an uninstall that restores DCS waits for them");
@@ -1098,7 +1104,7 @@ Test("Importing a profile in the interface drops Developer options and the devel
 Test("Originals: Back to stock DCS counts restored files apart from files left as changed and files in a folder that is gone", () =>
 {
     // Review 10: "Restored 2 original files; 1 left as you changed it; 1 in a folder that no longer exists".
-    var bin = Path.Combine(root, "originals/summary/bin"); var gone = Path.Combine(root, "originals/summary/other-drive");
+    var bin = Path.Combine(root, "originals/summary/bin"); var gone = Path.GetFullPath(Path.Combine(root, "originals/summary/other-drive"));
     var cfg = Make("originals/summary/bin/a.cfg", "original a"); var dxgi = Make("originals/summary/bin/dxgi.dll", "ReShade 6.0");
     var created = Path.Combine(bin, "created.json"); var lost = Make("originals/summary/other-drive/Config/lost.cfg", "original lost");
     var store = new OriginalsStore(Path.Combine(root, "originals/summary/state"));
@@ -1108,9 +1114,122 @@ Test("Originals: Back to stock DCS counts restored files apart from files left a
     var result = store.RestoreOriginals();
     Require(result.Complete && File.ReadAllText(cfg) == "original a" && !File.Exists(created) && File.ReadAllText(dxgi) == "ReShade 6.2" && !Directory.Exists(gone), "Restored, removed, left as changed, not rebuilt");
     var last = store.Status().LastAction;
-    Require(last == "Restored 2 original files; 1 left as you changed it; 1 in a folder that no longer exists" && result.LeftInPlace == last, last ?? "no last action");
+    // The pilot's file in the missing folder had a backup: it stays recorded with it, and the result names the folder.
+    Require(last == "Restored 2 original files; 1 left as you changed it; 1 kept for a folder that is missing" && result.LeftInPlace == last, last ?? "no last action");
+    Require(result.Conflicts.Single().StartsWith("Not put back: 1 file it replaced in " + gone + ". This folder is missing.") && store.Status() is { Count: 1, State: "clean" } status
+        && status.Files[0].Detail == "its folder is missing; the original is kept" && Directory.EnumerateFiles(store.Directory, "*.original").Count() == 1, string.Join("; ", result.Conflicts));
     Require(OriginalsStore.RestoreSummary(12, 2, 1, 0) == "Restored 12 original files; 2 left as you changed them; 1 in a folder that no longer exists"
         && OriginalsStore.RestoreSummary(3, 0, 0, 2) == "Restored 3 original files; 2 could not be restored" && OriginalsStore.RestoreSummary(0, 0, 0, 0) == "Restored 0 original files", "Zero parts left out");
+});
+Test("Originals: a renamed Saved Games variant and DCS install are followed, Back to stock DCS puts the originals back there", () =>
+{
+    // ED's advice after the branch merge: Saved Games\DCS.openbeta becomes DCS. The install folder is renamed too.
+    var top = Path.Combine(root, "originals/renamed-Jürgen");
+    var config = Path.Combine(top, "Saved Games/DCS.openbeta/Config"); var path = Make("originals/renamed-Jürgen/Saved Games/DCS.openbeta/Config/options.lua", Lua);
+    var bin = Path.Combine(top, "DCS World OpenBeta/bin"); var dxgi = Make("originals/renamed-Jürgen/DCS World OpenBeta/bin/dxgi.dll", "MZ ReShade 6.0");
+    var created = Path.Combine(bin, "CheekyFoveatedDLSS/created.json");
+    var store = new OriginalsStore(Path.Combine(top, "state"));
+    var changes = new[] { new LuaValueChange("graphics.maxFPS", "89", "60"), new LuaValueChange("VR.enable", "false", "true"), new LuaValueChange("VR.openxr_eyeGaze", null, "true") };
+    store.Apply(Plan("a", new FileMutation(path, Hashing.FileSha256(path), Encoding.UTF8.GetBytes(Lua), "options", changes, Root: config), Write(dxgi, "MZ cheeky loader", bin), Write(created, "{}", bin)));
+    Directory.Move(Path.Combine(top, "Saved Games/DCS.openbeta"), Path.Combine(top, "Saved Games/DCS"));
+    Directory.Move(Path.Combine(top, "DCS World OpenBeta"), Path.Combine(top, "DCS World"));
+    var moved = Path.GetFullPath(Path.Combine(top, "Saved Games/DCS/Config/options.lua")); var movedDxgi = Path.Combine(top, "DCS World/bin/dxgi.dll");
+    // DCS rewrote Max FPS meanwhile: that one is the pilot's, the others still hold what DCS Control set.
+    AtomicFile.WriteText(moved, new LuaOptions(File.ReadAllText(moved)).SetLiteral(["graphics", "maxFPS"], "120"));
+    var result = store.RestoreOriginals();
+    var lua = new LuaOptions(File.ReadAllText(moved));
+    Require(result.Complete && result.Conflicts.Count == 0 && result.LeftInPlace is null, string.Join("; ", result.Conflicts));
+    Require(lua.Get("VR", "enable") == "false" && lua.Get("VR", "openxr_eyeGaze") is null && lua.Get("graphics", "maxFPS") == "120", "The owned settings are back in the renamed folder; the pilot's later value stays");
+    Require(File.ReadAllText(movedDxgi) == "MZ ReShade 6.0" && !File.Exists(Path.Combine(top, "DCS World/bin/CheekyFoveatedDLSS/created.json")) && !Directory.Exists(config) && !Directory.Exists(bin), "The other program's file is back, DCS Control's file is gone, nothing rebuilt in the old place");
+    Require(store.Status() is { Count: 0, State: "clean" } && !Directory.EnumerateFiles(store.Directory, "*.original").Any() && File.ReadAllText(store.LogPath).Contains("was found again as " + moved), "Nothing left recorded");
+});
+Test("Originals: a Launch after the Saved Games folder was renamed never records DCS Control's own values as originals", () =>
+{
+    var top = Path.Combine(root, "originals/renamed-launch-Łukasz");
+    var config = Path.Combine(top, "Saved Games/DCS.openbeta/Config"); var path = Make("originals/renamed-launch-Łukasz/Saved Games/DCS.openbeta/Config/options.lua", Lua);
+    var store = new OriginalsStore(Path.Combine(top, "state"));
+    FileMutation Settings(string file, params (string Key, string? Before, string After)[] values) =>
+        new(file, Hashing.FileSha256(file), File.ReadAllBytes(file), "options", values.Select(c => new LuaValueChange(c.Key, c.Before, c.After)).ToArray(), Root: Path.GetDirectoryName(file));
+    store.Apply(Plan("a", Settings(path, ("graphics.maxFPS", "89", "60"), ("VR.enable", "false", "true"))));
+    Directory.Move(Path.Combine(top, "Saved Games/DCS.openbeta"), Path.Combine(top, "Saved Games/DCS"));
+    var moved = Path.GetFullPath(Path.Combine(top, "Saved Games/DCS/Config/options.lua"));
+    // What the planner asks before a Launch: the recorded originals, now for the new place.
+    var owned = store.OwnedSettings(moved);
+    Require(owned is { Count: 2 } && owned["graphics.maxFPS"] == "89" && owned["VR.enable"] == "false", "The originals follow the folder");
+    // The worst case: a plan made from the file as it is now, with DCS Control's own values as the values "before".
+    store.Apply(Plan("b", Settings(moved, ("graphics.maxFPS", "60", "72"), ("VR.enable", "true", "true"))));
+    Require(store.Status() is { Count: 1 } one && one.Files[0].Path == moved, "One entry, at the new place");
+    Require(store.RestoreOriginals().Complete && File.ReadAllText(moved) == Lua && store.Status().Count == 0, "Back to stock DCS puts the pilot's values back, exactly");
+    // Without the planner's question (an older caller): Apply itself follows the folder, by the values it is about to set.
+    store.Apply(Plan("c", Settings(moved, ("graphics.maxFPS", "89", "60"), ("VR.enable", "false", "true"))));
+    Directory.Move(Path.Combine(top, "Saved Games/DCS"), Path.Combine(top, "Saved Games/DCS.release"));
+    var again = Path.Combine(top, "Saved Games/DCS.release/Config/options.lua");
+    store.Apply(Plan("d", Settings(again, ("graphics.maxFPS", "60", "60"), ("VR.enable", "true", "true"))));
+    Require(store.RestoreOriginals().Complete && File.ReadAllText(again) == Lua && store.Status().Count == 0, "Followed inside Apply too");
+});
+Test("Originals: a folder moved where it cannot be found keeps its originals recorded, says which folder is missing, and is put back once shown", () =>
+{
+    var top = Path.Combine(root, "originals/moved-away-Zoë");
+    var config = Path.GetFullPath(Path.Combine(top, "Saved Games/DCS.openbeta/Config")); var path = Make("originals/moved-away-Zoë/Saved Games/DCS.openbeta/Config/options.lua", Lua);
+    var other = Make("originals/moved-away-Zoë/bin/a.cfg", "original a"); var bin = Path.GetDirectoryName(other)!;
+    var store = new OriginalsStore(Path.Combine(top, "state"));
+    var changes = new[] { new LuaValueChange("graphics.maxFPS", "89", "60"), new LuaValueChange("VR.enable", "false", "true") };
+    store.Apply(Plan("a", new FileMutation(path, Hashing.FileSha256(path), Encoding.UTF8.GetBytes(Lua), "options", changes, Root: config), Write(other, "installed a", bin)));
+    // Saved Games moved with Properties > Location: another drive in real life, another parent folder here.
+    Directory.CreateDirectory(Path.Combine(top, "D-drive/Giochi salvati"));
+    Directory.Move(Path.Combine(top, "Saved Games/DCS.openbeta"), Path.Combine(top, "D-drive/Giochi salvati/DCS"));
+    var movedConfig = Path.Combine(top, "D-drive/Giochi salvati/DCS/Config"); var moved = Path.Combine(movedConfig, "options.lua");
+    var result = store.RestoreOriginals();
+    Require(result.Complete && File.ReadAllText(other) == "original a" && new LuaOptions(File.ReadAllText(moved)).Get("graphics", "maxFPS") == "60", "The rest is back; the moved file is not touched");
+    Require(result.Conflicts.Single() == $"Not put back: the DCS settings DCS Control changed in {config}. This folder is missing. If you renamed or moved it, select the new DCS folder in DCS Control and press Back to stock DCS again. The originals stay saved in {store.Directory}.", string.Join("; ", result.Conflicts));
+    Require(result.LeftInPlace == "Restored 1 original file; 1 kept for a folder that is missing", result.LeftInPlace ?? "none");
+    // What the uninstaller looks at before it deletes the settings: the backup is still there, so the folder stays.
+    Require(store.Status() is { Count: 1, State: "clean" } && Directory.EnumerateFiles(store.Directory, "*.original").Count() == 1, "The entry and its backup stay");
+    // A Launch on something else meanwhile keeps the entry, and what was installed there stays known.
+    store.Apply(Plan("b", Write(other, "installed a again", bin)));
+    Require(store.Status().Count == 2 && !Directory.Exists(config), "Still recorded, nothing rebuilt");
+    // The pilot shows DCS Control the folder in use now: the same Back to stock DCS finds the file by the values it set.
+    var shown = store.RestoreOriginals([movedConfig]);
+    Require(shown.Complete && shown.Conflicts.Count == 0 && File.ReadAllText(moved) == Lua && File.ReadAllText(other) == "original a", string.Join("; ", shown.Conflicts));
+    Require(store.Status().Count == 0 && !Directory.EnumerateFiles(store.Directory, "*.original").Any(), "Nothing left");
+    // A fresh options.lua there (none of DCS Control's values in it) is not taken for the recorded one.
+    var fresh = new OriginalsStore(Path.Combine(top, "state-fresh")); AtomicFile.WriteText(moved, Lua);
+    fresh.Apply(Plan("a", new FileMutation(moved, Hashing.FileSha256(moved), Encoding.UTF8.GetBytes(Lua), "options", changes, Root: movedConfig)));
+    Directory.Move(Path.Combine(top, "D-drive/Giochi salvati/DCS"), Path.Combine(top, "D-drive/Giochi salvati/DCS.old"));
+    Directory.CreateDirectory(Path.Combine(top, "D-drive/Giochi salvati/DCS.new/Config")); var pilots = Path.Combine(top, "D-drive/Giochi salvati/DCS.new/Config/options.lua");
+    AtomicFile.WriteText(Path.Combine(top, "D-drive/Giochi salvati/DCS.old/Config/options.lua"), Lua); AtomicFile.WriteText(pilots, Lua);
+    Require(fresh.RestoreOriginals().Conflicts.Single().StartsWith("Not put back: ") && File.ReadAllText(pilots) == Lua && fresh.Status().Count == 1, "No proof, nothing moves");
+});
+Test("Originals: Back to stock DCS says when options.lua could not be read and the whole first file was put back", () =>
+{
+    var config = Path.Combine(root, "originals/unreadable-lua/Config"); var path = Make("originals/unreadable-lua/Config/options.lua", Lua);
+    var store = new OriginalsStore(Path.Combine(root, "originals/unreadable-lua/state"));
+    store.Apply(Plan("a", new FileMutation(path, Hashing.FileSha256(path), Encoding.UTF8.GetBytes(Lua), "options", [new LuaValueChange("graphics.maxFPS", "89", "60")], Root: config)));
+    // Edited by hand into something the strict reader refuses (an expression), with a setting changed since.
+    var edited = File.ReadAllText(path).Replace("Upscaling = \"DLSS\"", "Upscaling = \"DLAA\", aspect = 16 / 9");
+    AtomicFile.WriteText(path, edited);
+    var result = store.RestoreOriginals();
+    Require(result.Complete && File.ReadAllText(path) == Lua, "The first file is back");
+    var line = result.Conflicts.Single(); var kept = Directory.EnumerateFiles(store.Directory, "*.replaced").Single();
+    Require(line == $"options.lua could not be read, so the whole file from before DCS Control's first change was put back. Settings you changed in DCS since then are not in it; the file as it was is saved as {kept}." && File.ReadAllText(kept) == edited, line);
+    // A file that reads keeps the usual result: nothing to say.
+    store.Apply(Plan("b", new FileMutation(path, Hashing.FileSha256(path), Encoding.UTF8.GetBytes(Lua), "options", [new LuaValueChange("graphics.maxFPS", "89", "60")], Root: config)));
+    Require(store.RestoreOriginals() is { Complete: true, Conflicts.Count: 0 } && File.ReadAllText(path) == Lua);
+});
+Test("Originals: Back to stock DCS removes the temporary files of interrupted writes, and only those", () =>
+{
+    var bin = Path.Combine(root, "originals/interrupted/bin"); var cfg = Make("originals/interrupted/bin/a.cfg", "original a");
+    var runtime = Path.Combine(bin, "CheekyFoveatedDLSS/nvngx_dlssnr.dll");
+    var store = new OriginalsStore(Path.Combine(root, "originals/interrupted/state"));
+    store.Apply(Plan("a", Write(cfg, "installed a", bin), Write(runtime, "MZ runtime", bin)));
+    // A power loss while the runtime was copied: AtomicFile's temporary file stays beside it.
+    string Temp(string folder, string id, int ageSeconds) { var file = Make(Path.GetRelativePath(root, Path.Combine(folder, ".dcs-vr-" + id + ".tmp")), "partial"); File.SetLastWriteTimeUtc(file, DateTime.UtcNow.AddSeconds(-ageSeconds)); return file; }
+    var partial = Temp(Path.GetDirectoryName(runtime)!, "3f2a9c41d0b84e6f9a7715c2e08b6d54", 90); var readOnly = Temp(bin, "0a1b2c3d4e5f60718293a4b5c6d7e8f9", 7200);
+    File.SetAttributes(readOnly, FileAttributes.ReadOnly);
+    var current = Temp(bin, "ffeeddccbbaa99887766554433221100", 0); var notOurs = Temp(bin, "report", 30); var pilots = Make("originals/interrupted/bin/.dcs-vr-notes.tmp.txt", "mine");
+    Require(store.RestoreOriginals().Complete && File.ReadAllText(cfg) == "original a");
+    Require(!File.Exists(partial) && !File.Exists(readOnly) && !Directory.Exists(Path.GetDirectoryName(runtime)), "The interrupted writes are gone, and the folder DCS Control created with them");
+    Require(File.Exists(current) && File.Exists(notOurs) && File.Exists(pilots), "A write still going on and files with other names stay");
 });
 Test("Originals: another program's file updated after DCS Control replaced it is backed up again and never downgraded", () =>
 {

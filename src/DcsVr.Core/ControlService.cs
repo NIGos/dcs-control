@@ -437,12 +437,16 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
         // Everything recorded and every leftover goes back or away: all of it is written.
         EnsureDcsClosed(recorded.Concat(leftoverPaths).Append(ManagedRoot), ManagedRoot, writes: () => recorded.Concat(leftoverPaths));
         if (damaged is not null) return RestoreWithDamagedRecord(originals, damaged, dcsExecutable, optionsPath);
-        var result = originals.RestoreOriginals();
+        // The folders in use now: a recorded path whose own folder was renamed or moved since is looked for there.
+        var config = string.IsNullOrWhiteSpace(optionsPath) ? null : Path.GetDirectoryName(Path.GetFullPath(optionsPath));
+        var savedGames = config is null ? null : Path.GetDirectoryName(config);
+        var result = originals.RestoreOriginals(new[] { string.IsNullOrWhiteSpace(dcsExecutable) ? null : Path.GetDirectoryName(Path.GetFullPath(dcsExecutable)), config, savedGames is null ? null : Path.Combine(savedGames, "Scripts") }.OfType<string>());
         if (result.Complete && LeftoverFiles(dcsExecutable, optionsPath) is { Count: > 0 } leftovers)
         {
+            RemoveInterruptedWrites(leftovers);
             var problems = Leftovers.Remove(leftovers, originals.AppendLog);
             originals.AppendLog($"Removed {leftovers.Count - problems.Count} of {leftovers.Count} DCS Control files the record did not list.");
-            if (problems.Count > 0) result = new(false, [.. result.Conflicts, .. problems]);
+            if (problems.Count > 0) result = result with { Complete = false, Conflicts = [.. result.Conflicts, .. problems] };
         }
         // A saved runtime copy forgotten while this profile was applied is deleted once nothing installed uses it.
         if (result.Complete && !AppliedUsesSavedRuntime())
@@ -467,6 +471,12 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
         if (kept is not null) originals.AppendLog(kept);
         return kept;
     }
+    /// <summary>Temporary files of interrupted writes go from the folders of DCS Control's files that are about to be
+    /// removed, so the folders it created end up empty.</summary>
+    private static void RemoveInterruptedWrites(IEnumerable<LeftoverFile> leftovers)
+    {
+        foreach (var folder in leftovers.Select(f => Path.GetDirectoryName(f.Path)).OfType<string>().Distinct(StringComparer.OrdinalIgnoreCase)) OriginalsStore.RemoveInterruptedWrites(folder);
+    }
     /// <summary>Back to stock DCS when the record of originals cannot be read: nothing is guessed from it. DCS Control's own
     /// files (known by their bytes) are removed from the DCS shown and its Saved Games folder, then the damaged record is
     /// set aside and a new one starts. DCS settings in options.lua and other programs' files it had replaced cannot be put
@@ -476,13 +486,14 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
         originals.AppendLog("Back to stock DCS with an unreadable record of originals: " + damaged.Detail);
         if (damaged.Newer) return new(false, [damaged.Message]);
         var leftovers = LeftoverFiles(dcsExecutable, optionsPath);
+        RemoveInterruptedWrites(leftovers);
         var problems = Leftovers.Remove(leftovers, originals.AppendLog);
         originals.AppendLog($"Removed {leftovers.Count - problems.Count} of {leftovers.Count} DCS Control files found by their contents.");
         if (problems.Count > 0) return new(false, ["The record of original files is damaged. Some of DCS Control's files could not be removed:", .. problems]);
         var kept = originals.SetAsideDamaged();
         var keptLayers = RemoveUnusedLayerFolder(originals);
         return new(true, [$"The record of original files was damaged, so only DCS Control's own files were removed ({(leftovers.Count == 0 ? "none were found in DCS" : leftovers.Count == 1 ? "1 file" : leftovers.Count + " files")}). DCS settings it changed in options.lua and other programs' files it replaced were not put back: check them in DCS.",
-            kept is null ? "The record reads again." : "The damaged record is kept as " + kept + "; a new record starts.", .. keptLayers is null ? Array.Empty<string>() : [keptLayers]]);
+            kept is null ? "The record reads again." : "The damaged record and the saved originals are kept in " + Path.GetDirectoryName(kept) + " (" + Path.GetFileName(kept) + "); a new record starts.", .. keptLayers is null ? Array.Empty<string>() : [keptLayers]]);
     }
     /// <summary>Refuses while a running DCS could use the files involved: anything in that DCS's install, in the
     /// Saved Games DCS folders (the known folder, which may be redirected, and the default location), or in the
