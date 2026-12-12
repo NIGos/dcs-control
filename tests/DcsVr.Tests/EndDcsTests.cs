@@ -151,7 +151,7 @@ static class EndDcsTests
                 require(DcsProcess.ReadInstances().Count == 0 && DcsProcess.EndedMessage(result!) == "DCS ended.", "none left");
                 // Confirmed again after they went: nothing to end, said as such.
                 var again = DcsProcess.EndStuck(Echo(both)!);
-                require(again is { Ended: 0, Restarted: false } && DcsProcess.EndedMessage(again!).StartsWith("DCS had already exited", StringComparison.Ordinal), "already gone: " + again);
+                require(again is { Ended: 0, Restarted: false } && DcsProcess.EndedMessage(again!) == "DCS had already closed.", "already gone: " + again);
             }
             finally
             {

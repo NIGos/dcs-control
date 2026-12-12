@@ -1018,7 +1018,7 @@ function buildFields() {
     {prop:'flightDisplayMode',get:p => displayModeKey(p),set:(p,v) => { const [w,h,hz] = v.split(/[x@]/).map(Number); p.flightDisplayWidth = w; p.flightDisplayHeight = h; p.flightDisplayRefresh = hz; }});
   // Engine Optimizations page: the DcsQvCull module, installed in Saved Games with the profile.
   const engine = p => p.engineOptimizations;
-  c = card('engineControls','Engine Optimizations',['Reduce CPU overhead while preserving image quality.','In a CPU-limited VR test at a busy airfield, frame rates rose by about 50–60%.']);
+  c = card('engineControls','Engine Optimizations',['Reduce CPU overhead while preserving image quality.','In a heavy CPU-bound mission they cut the frame time from 28.8 to 20.0 ms, about 44% more frames.']);
   field(c,'engineOptimizations','Enable Engine Optimizations',['Applies to every DCS launch, including Steam and desktop shortcuts.', 'The module runs from Saved Games. Back to stock DCS removes it. Each part finds the DCS code it needs and stays off if it can’t.'],'toggle');
   // [Model] RecordersEmulatedLists, automatic: on for AMD-only or Intel-only graphics, off elsewhere (untested on NVIDIA without lists) until the pilot turns it on.
   // Shown only where it can matter (EngineOptimizations.ShowsEmulatedListsOption): an AMD-only PC or a module log with DriverCommandLists=0.
@@ -1227,7 +1227,7 @@ function buildFields() {
     'select',[['0','Off'],['1','Subtle · default'],['2','Normal'],['3','Strong']],audioOn,'',null,{prop:'cockpitSpace',get:p => String(p.cockpitSpace ?? 1),set:(p,v) => p.cockpitSpace = Number(v)}),{0:'Off',1:'Subtle',2:'Normal',3:'Strong'});
   more = disclosure(c,'Advanced','Sound limit, audio level and CPU budget.',p => `${shown('binauralMaxObjects')} sounds · Level ${shown('binauralLevelTrimDb')} · CPU ${shown('binauralCpuBudgetPercent')}${spaceOn(p) && p.cockpitSpaceFamily && p.cockpitSpaceFamily !== 'auto' ? ' · '+shown('cockpitSpaceFamily') : ''}`);
   field(more,'binauralNearField','Per-ear positioning for close sounds','Positions nearby switches and voices separately for each ear.','toggle',null,audioOn);
-  field(more,'cockpitSpaceFamily','Cockpit type','Auto selects a cockpit based on your aircraft.','select',[['auto','Automatic · default'],['bubble','Bubble canopy'],['framed','Framed canopy'],['helicopter','Helicopter cabin'],['warbird','Warbird'],['transport','Transport flight deck'],['generic','Generic']],spaceOn);
+  field(more,'cockpitSpaceFamily','Cockpit type','Auto selects a cockpit based on your aircraft.','select',[['auto','Auto · default'],['bubble','Bubble canopy'],['framed','Framed canopy'],['helicopter','Helicopter cabin'],['warbird','Warbird'],['transport','Transport flight deck'],['generic','Generic']],spaceOn);
   field(more,'cockpitSpaceCanopy','Adjust reflections with canopy position','Reduces cockpit reflections when the canopy opens.','toggle',null,spaceOn);
   field(more,'binauralMaxObjects','Maximum 3D sounds','Applies 3D positioning to the loudest sounds up to this limit. Other sounds use DCS panning.','number',[8,64,1],audioOn,'');
   field(more,'binauralLevelTrimDb','3D sound level','Adjusts the level of 3D sounds relative to the DCS mix. 0 dB keeps the original level.','number',[-12,6,.5],audioOn,'dB');
