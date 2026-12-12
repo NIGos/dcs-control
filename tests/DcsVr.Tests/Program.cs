@@ -12265,6 +12265,13 @@ Test("Live phase 2: Cheeky's DLSS 5 tuning is written live into its own INI, its
     Require(f.Service.RestoreOriginals().Complete && f.Service.Originals.Status() is { Count: 0, State: "clean" });
 });
 if (only is not null) { tests.RemoveAll(t => !t.Name.Contains(only, StringComparison.OrdinalIgnoreCase)); Console.WriteLine($"--only \"{only}\": {tests.Count} test(s)"); }
+// --shard i/n: every n-th test from i (0-based), so n processes run the suite side by side (each has its own fixture folder).
+var shardIndex = Array.IndexOf(args, "--shard");
+if (shardIndex >= 0 && shardIndex + 1 < args.Length && args[shardIndex + 1].Split('/') is [var si, var sn] && int.TryParse(si, out var shardI) && int.TryParse(sn, out var shardN) && shardN > 0)
+{
+    var kept = tests.Where((_, k) => k % shardN == shardI).ToList(); tests.Clear(); tests.AddRange(kept);
+    Console.WriteLine($"--shard {shardI}/{shardN}: {tests.Count} test(s)");
+}
 foreach (var (name, action) in tests)
 {
     currentTest = name; var skips = skipped.Count;
