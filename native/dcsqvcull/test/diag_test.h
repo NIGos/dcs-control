@@ -284,7 +284,10 @@ void BoxToggle() {
   const uint64_t tog0 = bbox::g_gpuToggled.load(), left0 = bbox::g_gpuToggleLeft.load();
   int toggledByGetData = 0, repaired = 0, flushAfter = 0, clearAfterRepair = 0;
   UINT64 ts = 0;
-  for (int round = 0; round < 6; ++round) {
+  // Up to 24 rounds for 6 toggles: on WARP a round whose recorded work already finished does not toggle (timing; the
+  // Submit variant hit 5 of 6 once, 2026-12-12), so the check counts toggles, not rounds.
+  int rounds = 0;
+  for (; rounds < 24 && toggledByGetData < 6; ++rounds) {
     ctx->ClearRenderTargetView(rtv, c);  // the table normal, work recorded
     for (int k = 0; k < 20; ++k) ctx->ClearRenderTargetView(rtv, c);
     ctx->End(q);
@@ -302,8 +305,8 @@ void BoxToggle() {
     ctx->ClearRenderTargetView(rtv, c);
     clearAfterRepair += bbox::TableChanged(vt, norm, n) ? 1 : 0;
   }
-  printf("     (GetData DONOTFLUSH toggled the table in %d of 6 rounds; repaired %d; a Flush after the repair toggled %d)\n",
-         toggledByGetData, repaired, flushAfter);
+  printf("     (GetData DONOTFLUSH toggled the table in %d of %d rounds; repaired %d; a Flush after the repair toggled %d)\n",
+         toggledByGetData, rounds, repaired, flushAfter);
   Check(toggledByGetData == 6, "diag: black box (review 3 finding): GetData DONOTFLUSH after recorded work toggles "
                                "d3d11's context table on WARP");
   Check(repaired == toggledByGetData && clearAfterRepair == 0 && bbox::g_gpuToggled.load() - tog0 == 6 &&
