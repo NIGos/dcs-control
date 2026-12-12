@@ -156,9 +156,9 @@ window.runWebSmoke = async function() {
     // Turbo (GitHub #66) is for every pilot: shown without developerOptions, usable with frame generation off, greyed out
     // with its reason while frame generation is on.
     { const was = {qv:ui.profile.quadViews, dir:ui.profile.quadViewsLayerDirectory, fg:ui.profile.frameGen, dev:ui.profile.developerOptions}, state = () => [!$('setting-quadTurbo').hidden, !$('input-quadTurbo').disabled, $('why-quadTurbo').hidden ? '' : $('why-quadTurbo').textContent];
-      delete ui.profile.developerOptions; Object.assign(ui.profile,{quadViews:'QuadViewsFoveated',quadViewsLayerDirectory:null,frameGen:'Off'}); ui.invalidate(); const [offShown, offUsable] = state();
+      delete ui.profile.developerOptions; Object.assign(ui.profile,{quadViewsLayerDirectory:null,frameGen:'Off'}); edit('quadViews','QuadViewsFoveated'); const [offShown, offUsable] = state();
       ui.profile.frameGen = 'Nvidia'; ui.invalidate(); const [onShown, onUsable, onWhy] = state();
-      Object.assign(ui.profile,{quadViews:was.qv,quadViewsLayerDirectory:was.dir,frameGen:was.fg}); if (was.dev !== undefined) ui.profile.developerOptions = was.dev; ui.invalidate();
+      Object.assign(ui.profile,{quadViewsLayerDirectory:was.dir,frameGen:was.fg}); if (was.dev !== undefined) ui.profile.developerOptions = was.dev; edit('quadViews',was.qv);
       check('Turbo mode shows without Developer options: usable with frame generation off, greyed out with its reason while it is on',offShown && offUsable && onShown && !onUsable && onWhy === 'Turn off frame generation to use this.'); }
     // Developer options (VrProfile.DeveloperOptions, set by hand in the profile): without it the Alternative provider,
     // DLSS 5's depth and motion guides, the Engine page's Developer options and the prefetch fix's Observe are hidden.
@@ -859,7 +859,8 @@ window.runWebSmoke = async function() {
         check(route+' before the first launch the status says changes apply at launch'+(ok ? '' : ' ['+[$('statusTitle').textContent, $('status').textContent, $('launch').disabled, $('apply').disabled, $('openRecovery').hidden, $('dashStatus').querySelector('.dash-main b')?.textContent].join(' | ')+']'),ok); }
       await ui.run('preview'); check(route+' Review files lists every file read-only, with nothing to approve',ui.plan.files.length > 5 && !('token' in ui.plan) && !$('page-diagnostics').hidden && $('plannedFiles').children.length === ui.plan.files.length && !ui.state.launchReady && ui.state.originals.count === 0 && ui.state.status.includes('Launch DCS backs up the originals'));
       check(route+' Quad Views without DLSS 5 deploys no Cheeky file',!ui.plan.files.some(f => /CheekyFoveatedDLSS/i.test(f.path)));
-      check(route+' review reads Pimax Play and reports it in Pimax Play units',ui.state.status.includes(ui.state.pimax.summary) && ui.state.pimax.summary.startsWith('Pimax Play · '+window.offlineFixture.pimaxMode+': Center Resolution 113%, Peripheral Resolution 20%') && ui.state.report.includes('Focus area from Pimax Play') && ui.plan.foveaStamp === ui.state.pimax.stamp);
+      // Bundled Quad Views here: the status marks Pimax Play's Vertical Offset as not used (review D4).
+      check(route+' review reads Pimax Play and reports it in Pimax Play units',ui.state.status.includes(ui.state.pimax.summary.replace(/Vertical Offset (-?\d+)/,'Vertical Offset $1 (not used by bundled Quad Views)')) && ui.state.pimax.summary.startsWith('Pimax Play · '+window.offlineFixture.pimaxMode+': Center Resolution 113%, Peripheral Resolution 20%') && ui.state.report.includes('Focus area from Pimax Play') && ui.plan.foveaStamp === ui.state.pimax.stamp);
       check(route+' exact FPS and VSync values reach native deployment',ui.plan.files.some(f => f.luaChanges?.some(c => c.path === 'graphics.maxFPS' && c.installedRaw === '47.5') && f.luaChanges.some(c => c.path === 'graphics.sync' && c.installedRaw === 'false')) && ui.state.cadence.dcsCap === 47.5);
       edit('renderedFpsCap',48); check(route+' an edit drops the reviewed file list',!ui.plan && $('fileCount').textContent === 'NOT REVIEWED'); edit('renderedFpsCap',47.5);
       // Launch DCS: one click applies with a backup and checks the launch contract; the offline host never starts DCS.
