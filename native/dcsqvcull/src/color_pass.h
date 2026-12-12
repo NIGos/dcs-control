@@ -52,6 +52,7 @@ static_assert(vrfx::kPsFxCbSlot != kPsViewSlot && vrfx::kPsFxCbSlot != kPsCbSlot
                   vrfx::kPsFxSrvSlot >= kPsAuxSlot + kPsAuxN,
               "R50 / R51 PS slots");
 constexpr UINT kGlareAlloc = 640;  // level 0 allocation (periphery up to 4 x 640 px)
+constexpr ULONGLONG kGlareUpsizeRetryMs = 5000;  // a failed switch from the half allocation: tried again after this
 // f7 vram-engine-2: [Color] GlareHalfAlloc=1 (default 0) makes the glare / low-pass textures at half this (level 0
 // 320 x 320: a periphery up to 1280 px; 21.5 -> 5.4 MB, -16.1 MB) with the shaders compiled for it (QV_GLARE_ALLOC).
 // Every coordinate the shaders compute from the allocation is a power-of-two multiple of the full one (uv x W / 2560
@@ -868,6 +869,12 @@ struct Objects {
   std::atomic<UINT> glareAlloc{kGlareAlloc};
   UINT LevelAlloc(int level) const { return glareAlloc.load(std::memory_order_relaxed) >> level; }
   static UINT FullLevelAlloc(int level) { return kGlareAlloc >> level; }
+  // A failed switch to the full allocation (no VRAM) is tried again only after kGlareUpsizeRetryMs: every tone-map
+  // draw of every eye made and released the full set of textures before (render thread).
+  ULONGLONG upsizeRetryAt = 0;
+  // True when the switch may be tried now (render thread); a failure is noted with UpsizeFailed.
+  bool UpsizeDue(ULONGLONG nowMs) const { return nowMs >= upsizeRetryAt; }
+  void UpsizeFailed(ULONGLONG nowMs) { upsizeRetryAt = nowMs + kGlareUpsizeRetryMs; }
   // With the half allocation: the full allocation's shaders, swapped in by UpsizeGlare.
   ID3D11PixelShader* psFull = nullptr;
   ID3D11PixelShader* psFxFull = nullptr;
@@ -1823,8 +1830,15 @@ inline void RunGlare(ID3D11DeviceContext* c, Objects* o, int e, UINT W, UINT H, 
                      ID3D11ShaderResourceView* lum, ID3D11Buffer* dcsB0) {
   const UINT w0 = (W + 3) / 4, h0 = (H + 3) / 4;
   if ((w0 > o->LevelAlloc(0) || h0 > o->LevelAlloc(0)) && o->LevelAlloc(0) < kGlareAlloc && w0 <= kGlareAlloc &&
-      h0 <= kGlareAlloc && !o->UpsizeGlare())
-    g_glareUpsizeFailed++;  // f7: the half allocation kept; this frame has no glare (as a periphery > 2560 px)
+      h0 <= kGlareAlloc) {
+    // f7: on a failure the half allocation is kept and this frame has no glare (as a periphery > 2560 px); the
+    // switch is tried again after kGlareUpsizeRetryMs, not at every draw.
+    const ULONGLONG now = GetTickCount64();
+    if (o->UpsizeDue(now) && !o->UpsizeGlare()) {
+      g_glareUpsizeFailed++;
+      o->UpsizeFailed(now);
+    }
+  }
   if (w0 > o->LevelAlloc(0) || h0 > o->LevelAlloc(0)) {
     g_glareTooBig++;
     return;

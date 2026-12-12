@@ -2195,12 +2195,18 @@ inline BOOL STDMETHODCALLTYPE MtGetProt(void* self) {
 
 // ---------------------------------------------------------------------------------------------------------------
 // public API
+inline void ReleaseSavedStates();
 inline void CloseForKill() {   // producer
   if (!g_active.load(std::memory_order_acquire)) return;
   Drain(wKill);
   g_active.store(false, std::memory_order_release);
   g_killed.store(true);
   Bump(g_stats.kills);
+  // As End: a release another thread queued while the window was closing runs now (no later drain would run it:
+  // the window never opens again), and the swapped-out context states' references go (Begin never runs again to
+  // let them go).
+  ProcessPending(~0ull);
+  ReleaseSavedStates();
 }
 // Kill switch: the producer's next call drains, runs the queued releases and closes the window for the session.
 inline void Kill(const char* why) {

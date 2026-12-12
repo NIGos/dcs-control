@@ -593,7 +593,34 @@ void TestPauseProbe() {
   CHECK(d3dsub::PopSwitch(&rec) && rec.open == 1 && rec.seq == seq0 + 2, "pause: no open record");
   auto px = s.Read(s.rt[0]); CHECK(px.size() == 128 * 128 * 4, "pause: read-back after reopening");
   d3dsub::SetPause(true); d3dsub::TrySwitch(true, 7);
-  d3dsub::SetPause(false); d3dsub::Kill("test");
+  d3dsub::SetPause(false);
+  // The kill path lets go of the swapped-out context states it holds (as End does): after a kill the window never
+  // opens again, so nothing else would release them before the process ends.
+  CHECK(d3dsub::TrySwitch(true, 9) && d3dsub::Active(), "kill: the window is open before the kill");
+  int savedBefore = 0, savedAfter = 0;
+  bool swapped = false;
+  ULONG stRefs = 0;
+  ID3DDeviceContextState* st = nullptr;
+  ID3D11Device1* d1 = nullptr; s.dev->QueryInterface(__uuidof(ID3D11Device1), reinterpret_cast<void**>(&d1));
+  if (d1 && s.c1) {
+    D3D_FEATURE_LEVEL f = D3D_FEATURE_LEVEL_11_1, got; ID3DDeviceContextState* prev = nullptr;
+    if (SUCCEEDED(d1->CreateDeviceContextState(0, &f, 1, D3D11_SDK_VERSION, __uuidof(ID3D11Device), &got, &st))) {
+      s.c1->SwapDeviceContextState(st, &prev);
+      s.c1->SwapDeviceContextState(prev, nullptr);   // st is swapped out: its shadow saved, st held
+      SafeRelease(prev);
+      swapped = true;
+    }
+  }
+  SafeRelease(d1);
+  for (const d3dsub::SavedShadow& x : d3dsub::g_saved) savedBefore += x.state != nullptr;
+  d3dsub::Kill("test");
+  s.ctx->Flush();   // the producer's next call closes the window
+  for (const d3dsub::SavedShadow& x : d3dsub::g_saved) savedAfter += x.state != nullptr;
+  if (st) { st->AddRef(); stRefs = st->Release(); }   // ours only
+  CHECK(!d3dsub::Active() && savedAfter == 0 && (!swapped || (savedBefore > 0 && stRefs == 1)),
+        "kill: swapped-out context states still held after the window closed (%d before, %d after, refs %lu)",
+        savedBefore, savedAfter, stRefs);
+  SafeRelease(st);
   CHECK(!d3dsub::TrySwitch(true, 8), "pause: a switch after a kill request");
   d3dsub::End(); d3dsub::Uninstall();
   s.Free();

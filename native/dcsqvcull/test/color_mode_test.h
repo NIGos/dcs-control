@@ -1771,6 +1771,17 @@ inline void GlareHalfRig() {
           "(same bytes, once)");
   }
   full.Release(), half.Release(), narrow.Release();
+  {
+    // A switch that fails (no VRAM for the full textures) is tried again after 5 s, not at every tone-map draw of
+    // every eye (about 21 MB of textures made and released per frame before).
+    cpass::Objects o;
+    const ULONGLONG t = 86'400'000ull * 3 + 517;  // a tick count three days into the session
+    const bool first = o.UpsizeDue(t);
+    o.UpsizeFailed(t);
+    Check(first && !o.UpsizeDue(t) && !o.UpsizeDue(t + 11) && !o.UpsizeDue(t + cpass::kGlareUpsizeRetryMs - 1) &&
+              o.UpsizeDue(t + cpass::kGlareUpsizeRetryMs) && cpass::kGlareUpsizeRetryMs == 5000,
+          "f7 GlareHalfAlloc: a failed switch to the full allocation is tried again after 5 s, not at every draw");
+  }
 }
 
 // The sampling arithmetic itself at the pilot's sizes: the tone map's periphery mapping (uv x W / (4 A), its clamps)

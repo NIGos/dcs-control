@@ -271,6 +271,14 @@ SRWLOCK g_parkLock = SRWLOCK_INIT;
 ID3D11Buffer* g_parked[kParkCap] = {};
 int g_parkedN = 0;
 std::atomic<bool> g_parkFullLogged{false};
+// Under g_parkLock: Uninstall closed the park. A loader thread still inside Pin frees its slow losers at once from
+// then on (parked after Uninstall's release, a buffer stayed until the process ended); InstallOn opens it again.
+bool g_parkClosed = false;
+inline void OpenPark() {
+  AcquireSRWLockExclusive(&g_parkLock);
+  g_parkClosed = false;
+  ReleaseSRWLockExclusive(&g_parkLock);
+}
 inline int ParkedNow() {
   AcquireSRWLockShared(&g_parkLock);
   const int n = g_parkedN;
@@ -278,8 +286,10 @@ inline int ParkedNow() {
   return n;
 }
 // Releases every parked buffer (Uninstall, Shutdown, tests). Returns how many still had a reference elsewhere.
-inline int ReleaseParked() {
+// close: nothing is parked any more until OpenPark.
+inline int ReleaseParked(bool close = false) {
   AcquireSRWLockExclusive(&g_parkLock);
+  if (close) g_parkClosed = true;
   int live = 0;
   for (int i = 0; i < g_parkedN; ++i) {
     if (g_parked[i] && g_parked[i]->Release() != 0) ++live;
@@ -360,11 +370,12 @@ int64_t OpNow(void*) { return defrec::Qpc(); }
 bool OpPark(void*, ID3D11Buffer* b) {
   if (!g_parkOn.load(std::memory_order_relaxed)) return false;
   AcquireSRWLockExclusive(&g_parkLock);
-  const bool ok = g_parkedN < kParkCap;
+  const bool closed = g_parkClosed;
+  const bool ok = !closed && g_parkedN < kParkCap;
   if (ok) g_parked[g_parkedN++] = b;
   ReleaseSRWLockExclusive(&g_parkLock);
   if (ok) g_inFlight.fetch_sub(1);
-  else g_parkFullLogged.store(true, std::memory_order_relaxed);  // (the worker logs it once)
+  else if (!closed) g_parkFullLogged.store(true, std::memory_order_relaxed);  // (the worker logs it once)
   return ok;
 }
 
@@ -447,6 +458,7 @@ ID3D11Device* TableDevice(bool mayCreate) {
 bool InstallOn(ID3D11Device* dev) {
   if (g_installed.load()) return true;
   if (!dev) return false;
+  OpenPark();
   void** vt = *reinterpret_cast<void***>(dev);
   void** slot = &vt[kSlotCreateBuffer];
   g_refused = 0;
@@ -493,7 +505,8 @@ void Uninstall() {
   }
   g_installed = false;
   g_gap = true;  // from now on a billboard VB can be created unseen
-  ReleaseParked();  // the parked slow losers: nothing to keep their slots taken for any more
+  // the parked slow losers: nothing to keep their slots taken for any more (and none parked from here on)
+  ReleaseParked(true);
 }
 
 inline Totals ReadTotals() {
@@ -645,6 +658,7 @@ void Shutdown() {
 void ResetForTests() {
   Uninstall();
   ReleaseParked();
+  OpenPark();
   g_parkOn = true, g_parkFullLogged = false;
   g_gap = false, g_disabled = false, g_loadSeen = false, g_want = false, g_bound = 0;
   g_slot = nullptr;
