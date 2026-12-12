@@ -1208,6 +1208,37 @@ public sealed class WrittenWhenChangedAttribute : Attribute;
 
 public static class JsonData
 {
+    /// <summary>The first whole number in <paramref name="json"/> the page cannot hold exactly (past 2^53 - 1, where a
+    /// JavaScript number rounds), as "path = digits"; null when there is none. Such a value has to travel as a string
+    /// (<see cref="DcsInstance.StartTicks"/>). Numbers written with a fraction or an exponent are approximate by intent.</summary>
+    public static string? UnsafeInteger(string json)
+    {
+        using var document = JsonDocument.Parse(json);
+        return UnsafeInteger(document.RootElement, "$");
+    }
+
+    private static string? UnsafeInteger(JsonElement element, string path)
+    {
+        switch (element.ValueKind)
+        {
+            case JsonValueKind.Object:
+                foreach (var property in element.EnumerateObject())
+                    if (UnsafeInteger(property.Value, path + "." + property.Name) is { } inside) return inside;
+                return null;
+            case JsonValueKind.Array:
+                var index = 0;
+                foreach (var item in element.EnumerateArray())
+                    if (UnsafeInteger(item, path + "[" + (index++).ToString(System.Globalization.CultureInfo.InvariantCulture) + "]") is { } inside) return inside;
+                return null;
+            case JsonValueKind.Number:
+                var text = element.GetRawText();
+                if (text.AsSpan().IndexOfAny('.', 'e', 'E') >= 0) return null;
+                // Past 64 bits it is no long: unsafe all the same.
+                return System.Numerics.BigInteger.Abs(System.Numerics.BigInteger.Parse(text, System.Globalization.CultureInfo.InvariantCulture)) > DcsInstance.MaxPageInteger ? path + " = " + text : null;
+            default: return null;
+        }
+    }
+
     public static JsonSerializerOptions Options { get; } = Create(withProfileConverter: true);
 
     private static JsonSerializerOptions Create(bool withProfileConverter)

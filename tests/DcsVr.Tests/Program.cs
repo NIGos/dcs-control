@@ -73,6 +73,8 @@ DcsVr.Tests.SettingsMatrixTests.Register(Test, Require, Skip, workspace, root);
 DcsVr.Tests.SharedHelperTests.Register(Test, Require, root);
 // The pre-flight video memory line on Home: thresholds, who is named, the restart note (VramCensusTests.cs).
 DcsVr.Tests.VramCensusTests.Register(Test, Require);
+// End DCS across the page: the echo read exactly, no rounded numbers in replies, real stand-in processes (EndDcsTests.cs).
+DcsVr.Tests.EndDcsTests.Register(Test, Require, Skip, root);
 // The project's signed notices and the DCS build line on Home (NoticesTests.cs).
 DcsVr.Tests.NoticesTests.Register(Test, Require, root, workspace);
 void Throws<T>(Action action) where T : Exception { try { action(); } catch (T) { return; } throw new Exception("Expected " + typeof(T).Name); }

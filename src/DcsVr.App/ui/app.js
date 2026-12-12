@@ -152,7 +152,11 @@ async function flushDraft() {
 /** Closes the window once the last edit is saved (a save that fails does not keep the window open). */
 function closeAfterFlush() { return flushDraft().catch(() => {}).then(() => { draftTest.sent?.push('window'); return request('window',{op:'close'}); }); }
 function showError(error) { $('status').textContent = error.message; $('statusTitle').textContent = 'Needs attention'; $('statusDot').classList.add('error'); $('toast').textContent = error.message; $('toast').hidden = false; clearTimeout(toastTimer); toastTimer = setTimeout(() => $('toast').hidden = true,9000); }
+// The command in progress, for the web smoke: commandsStarted counts them, commandDone resolves when the last one ended.
+let commandsStarted = 0, commandDone = Promise.resolve(), commandEnded = null;
 function setBusy(value) {
+  if (value && !busy) { commandsStarted++; commandDone = new Promise(resolve => commandEnded = resolve); }
+  else if (!value && commandEnded) { const ended = commandEnded; commandEnded = null; ended(); }
   busy = value; document.body.classList.toggle('busy',value);
   // The right-hand panel (route, features, setup) is outside #pages but must lock too: a feature switched during a
   // request would be silently replaced by the reply.
@@ -3335,3 +3339,4 @@ document.addEventListener('keydown', e => { if (e.key === 'Escape' && $('launchM
 document.querySelectorAll('[data-window]').forEach(button => button.addEventListener('click',() => (button.dataset.window === 'close' ? closeAfterFlush() : request('window',{op:button.dataset.window})).then(r => { const max = document.querySelector('[data-window="maximize"]'); max.setAttribute('aria-label',r.maximized ? 'Restore' : 'Maximize'); max.title = r.maximized ? 'Restore' : 'Maximize'; }).catch(showError)));
 // The window's Closing handler (WebWindow) calls closeAfterFlush; draftTest is the web smoke's.
 Object.assign(window.dcsUi, {closeAfterFlush, draftTest});
+Object.defineProperties(window.dcsUi, {commandsStarted:{get:() => commandsStarted}, commandDone:{get:() => commandDone}});

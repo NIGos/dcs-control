@@ -1,6 +1,7 @@
 window.runWebSmoke = async function() {
   const checks = [], ui = window.dcsUi, $ = id => document.getElementById(id);
-  function check(name,value) { if (!value) throw new Error(name); checks.push(name); }
+  // webSmokeProgress: what the host names when the whole run takes too long.
+  function check(name,value) { if (!value) throw new Error(name); checks.push(name); window.webSmokeProgress = {passed:checks.length,last:name}; }
   // Every editable profile control, by path (in page order). Adding or removing a control means adding or removing it
   // here; a failure names the paths that differ. frameGenPipelinedDeepHold is deliberately absent: it follows the
   // Smoothness buffer and stays in the profile file only, as does frameGenLeaderLeadFixed (off until a flight shows a gain), and frameGenHelmetSymbologyOff (#64's A/B).
@@ -44,6 +45,11 @@ window.runWebSmoke = async function() {
   // Waits (at most tries x 20 ms) until test() holds, and returns whether it does: the way to wait for a reply or a render, instead of a fixed sleep.
   const until = async (test, tries = 150) => { for (let i = 0; i < tries && !test(); i++) await sleep(20); return test(); };
   const waitIdle = async () => { for(let i=0;i<500 && document.body.classList.contains('busy');i++) await new Promise(r => setTimeout(r,20)); };
+  // The command a click or a submit starts, waited for by its own end (the page starts it inside the event, so it is
+  // counted before fn returns), not by a fixed sleep; one more turn lets the handler's own lines after it run.
+  // command: fn must start one (the smoke stops, saying so, when it does not). settle: it may start one or none.
+  const settle = async fn => { fn?.(); await ui.commandDone; await sleep(0); };
+  const command = async fn => { await ui.commandDone; const before = ui.commandsStarted; fn(); if (ui.commandsStarted === before) throw new Error('No command started: '+String(fn).replace(/\s+/g,' ').slice(0,160)); await ui.commandDone; await sleep(0); };
   // The right-panel checklist, used exactly as a user would: route switch, then one checkbox per feature.
   function select(route,features) {
     if (ui.profile.runtime !== route) document.querySelector(`#routeSwitch [data-route="${route}"]`).click();
@@ -881,7 +887,7 @@ window.runWebSmoke = async function() {
       $('dashStatus').querySelector('[data-reset-applied]').click(); check(route+' Undo changes brings back the applied profile',ui.matchesApplied() && !$('dashStatus').querySelector('[data-reset-applied]') && $('statusTitle').textContent === 'Ready to fly');
       // Undo changes with an active preset that differs from the installed settings (code review 2026-12-11, 05): the
       // preset keeps its own values and is no longer active; the installed settings are no preset's edit.
-      { const act = async fn => { fn(); await sleep(40); await waitIdle(); }, card = name => $('presetCards').querySelector(`[data-name="${name}"]`), undo = () => $('dashStatus').querySelector('[data-reset-applied]').click();
+      { const act = settle, card = name => $('presetCards').querySelector(`[data-name="${name}"]`), undo = () => $('dashStatus').querySelector('[data-reset-applied]').click();
         const settled = () => until(() => ui.state.presets.active === null && $('presetSaved').textContent === 'Saved', 250);
         $('presetMenu').open = true; $('presetNew').click(); await act(() => { $('presetInput').value = 'Undo test'; $('presetForm').requestSubmit(); }); $('presetMenu').open = false;
         const made = ui.state.presets.active === 'Undo test';
@@ -1109,7 +1115,7 @@ window.runWebSmoke = async function() {
     // Presets: named copies kept by the app; every edit goes into the active one. The button next to Home's title switches and saves
     // a new one; the Presets page manages them.
     { ui.navigate('overview'); const until = async test => { for (let i = 0; i < 250 && !test(); i++) await sleep(20); return test(); };
-      const act = async fn => { fn(); await sleep(40); await waitIdle(); }, saved = async () => { await sleep(900); return until(() => $('presetSaved').textContent === 'Saved'); };
+      const act = settle, saved = async () => { await sleep(900); return until(() => $('presetSaved').textContent === 'Saved'); };
       const names = () => ui.state.presets.items.join('|'), before = ui.profile.quadSharpening, card = name => $('presetCards').querySelector(`[data-name="${name}"]`), press = (name,what) => card(name).querySelector(`[data-act=${what}]`).click();
       const typeIn = (name,value) => act(() => { const form = card(name).querySelector('form'); form.querySelector('input').value = value; form.requestSubmit(); });
       check('Presets start empty: the button next to Home\'s title says None, and the Presets page explains what a preset is',$('presetName').textContent === 'None' && $('presetButton').closest('.page-heading') && !$('headingPreset').hidden && $('presetList').textContent.includes('No presets yet') && $('presetCards').textContent.includes('No presets yet') && $('navState-presets').hidden);
@@ -1143,7 +1149,7 @@ window.runWebSmoke = async function() {
       check('Duplicate makes a copy under a new name and leaves the active preset alone',suggested && names() === 'Day flying|Heavy mission|Night ops' && ui.state.presets.active === 'Night ops' && ui.profile.quadSharpening === .44);
       press('Night ops','delete'); const asked = card('Night ops').querySelector('[data-act=delete]').textContent.includes('Click again') && names().includes('Night ops'); await act(() => press('Night ops','delete'));
       check('Delete asks once in place; the settings on screen stay and no preset is active',asked && names() === 'Day flying|Heavy mission' && ui.state.presets.active === null && $('presetCurrentTitle').textContent === 'Not in a preset' && ui.profile.quadSharpening === .44);
-      press('Day flying','use'); await sleep(60);
+      await settle(() => press('Day flying','use'));
       check('Using a preset while the settings on screen are in none warns first',ui.matchesApplied() || (card('Day flying').querySelector('.preset-error').textContent.includes('will be replaced') && card('Day flying').querySelector('[data-act=use]').textContent === 'Use anyway' && ui.profile.quadSharpening === .44 && ui.state.presets.active === null));
       document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'})); edit('quadSharpening',before); await saved(); }
     // A DCS that looks stuck: Home says so and offers to end it, with a second click (GitHub #21).
@@ -1151,14 +1157,16 @@ window.runWebSmoke = async function() {
       const fine = await poll({simulate:true}), noOffer = !$('dashStatus').querySelector('[data-end-dcs]');
       const stuck = await poll({simulate:true, stuck:'NoWindow'}), button = () => $('dashStatus').querySelector('[data-end-dcs]');
       const offered = fine.dcsStuck === null && noOffer && stuck.dcsStuck === 'NoWindow' && button()?.textContent === 'End DCS' && $('dashStatus').textContent.includes('has no window');
-      check('The offer names the DCS it is about (process id and start time, as a string: ticks pass 53 bits)',fine.dcsStuckIds == null && Array.isArray(stuck.dcsStuckIds) && stuck.dcsStuckIds.length === 1 && stuck.dcsStuckIds[0].pid === 4242 && stuck.dcsStuckIds[0].startTicks === '1');
-      // Review 07: DCS restarted between the offer and the second click: nothing is ended and the page says so.
-      button().click(); await ui.request('dcsStatus',{restart:true}); button().click(); await sleep(60); await waitIdle();
+      check('The offer names the DCS it is about (process id and start time, as a string: ticks pass 53 bits)',fine.dcsStuckIds == null && Array.isArray(stuck.dcsStuckIds) && stuck.dcsStuckIds.length === 1 && stuck.dcsStuckIds[0].pid === 4242 && stuck.dcsStuckIds[0].startTicks === '639012345678901234');
+      // Review 07: DCS restarted between the offer and the second click: nothing is ended and the page says so. The
+      // restarted DCS has the same process id and a start time one tick later: both are the same JavaScript number
+      // (…248), so this holds only while the page sends the ticks back exactly as it got them.
+      button().click(); await ui.request('dcsStatus',{restart:true}); await command(() => button().click());
       const after = await ui.request('dcsStatus',{});
-      check('End DCS confirmed after DCS restarted ends nothing and says so',$('status').textContent === 'DCS restarted meanwhile; nothing was ended.' && after.dcsRunning && after.dcsStuckIds?.[0]?.pid === 4343);
+      check('End DCS confirmed after DCS restarted ends nothing and says so',$('status').textContent === 'DCS restarted meanwhile; nothing was ended.' && after.dcsRunning && after.dcsStuckIds?.[0]?.pid === 4242 && after.dcsStuckIds[0].startTicks === '639012345678901235');
       await poll({stuck:'NoWindow'});
       button().click(); const asked = button()?.textContent === 'End DCS? Click again' && ui.state.dcsRunning;
-      button().click(); await sleep(60); await waitIdle();
+      await command(() => button().click());
       check('A DCS with no window is offered to be ended; the second click ends it and the app is free again',offered && asked && !ui.state.dcsRunning && !button() && !(await ui.request('dcsStatus',{})).dcsRunning); }
     // Before a flight: one line when programs that can be closed hold 1.5 GB or more of video memory, naming them; no
     // buttons, and nothing while DCS runs (VRAM audit 2026-12-07, item B; the host's census is the audit's idle PC).
@@ -1193,13 +1201,13 @@ window.runWebSmoke = async function() {
       // One question for both places: asked in the top bar, Home's button shows it too.
       end.click(); ui.navigate('overview'); const shared = $('dashStatus').querySelector('[data-end-dcs]')?.textContent === 'End DCS? Click again'; ui.navigate('support');
       check('End DCS in the top bar asks once, a click elsewhere takes the question back, and Home shows the same question',asked && takenBack && shared && end.textContent === 'End DCS? Click again');
-      end.click(); await sleep(60); await waitIdle();
+      await command(() => end.click());
       check('The second click in the top bar ends DCS and the top bar is free again',!ui.state.dcsRunning && end.hidden && !dot.classList.contains('stuck') && !bar().startsWith('DCS ') && !(await ui.request('dcsStatus',{})).dcsRunning);
       await poll({simulate:true, stuck:'NoWindow'}); const again = bar().startsWith('DCS has no window|') && shown(end);
       await poll({stuck:null}); const healthy = bar() === 'DCS is running|Close DCS to apply changes or go back to stock DCS.' && end.hidden && dot.className === 'status-dot';
       await poll({stuck:'NoWindow'}); await poll({simulate:false}); await ui.request('dcsStatus',{stuck:null});
       check('The top bar goes back as soon as DCS answers again or is gone',again && healthy && end.hidden && !dot.classList.contains('stuck') && !bar().startsWith('DCS ') && !ui.state.dcsRunning && !ui.state.dcsStuck);
-      await sleep(60); await waitIdle(); }
+      await settle(); }
     // The Engine, Pupil and Audio pages re-read their status every 5 s only while the window is shown: hidden (minimised),
     // the timer stops; shown again, the page reads its status at once and the timer starts again.
     { const setHidden = hidden => { Object.defineProperty(document,'hidden',{configurable:true,get:() => hidden}); document.dispatchEvent(new Event('visibilitychange')); };
@@ -1261,9 +1269,9 @@ window.runWebSmoke = async function() {
       await ui.importHrtf(); await waitIdle();
       check('Importing under a name already taken asks for another one, with a free name proposed',!$('hrtfNameForm').hidden && $('hrtfNameInput').value === 'My ears 2' && $('hrtfNameLabel').textContent.includes('My ears') && ui.profile.binauralHrtf === 'My ears');
       // A name the library refuses asks again with the rule, and keeps the file picked.
-      $('hrtfNameInput').value = 'default'; $('hrtfNameForm').requestSubmit(); await sleep(50); await waitIdle();
+      $('hrtfNameInput').value = 'default'; await command(() => $('hrtfNameForm').requestSubmit());
       check('A name that cannot be used asks again with the reason, keeping the file',!$('hrtfNameForm').hidden && $('hrtfNameLabel').textContent.startsWith('Use a name of') && ui.state.hrtfSets.length === 1);
-      $('hrtfNameInput').value = 'Second set'; $('hrtfNameForm').requestSubmit(); await sleep(50); await waitIdle();
+      $('hrtfNameInput').value = 'Second set'; await command(() => $('hrtfNameForm').requestSubmit());
       check('The new name imports it',$('hrtfNameForm').hidden && ui.profile.binauralHrtf === 'Second set' && ui.state.hrtfSets.length === 2);
       ui.hrtfFixture = window.offlineFixture.sofaRejected; await ui.importHrtf(); await waitIdle();
       check('A file the converter refuses is not imported, says why and changes nothing',ui.profile.binauralHrtf === 'Second set' && ui.state.hrtfSets.length === 2 && !$('hrtfReport').hidden
