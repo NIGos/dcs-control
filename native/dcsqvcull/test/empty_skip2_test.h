@@ -365,6 +365,18 @@ inline void RunAnswer() {
   g_rbFill = -1;
   Check(Answer2(true, im, 0, 0, retVf8) && c2_noRoom.load() == 1, "empty skip2 answer: no read-back room: DCS's 'yes' (no unverified skip)");
   g_rbFill = 0;
+  {
+    // The same cascade's pass begins again (the next frame) and its Parse is not seen by the dispatch hook: the chain
+    // armed in the previous frame answers nothing (its proof and camera were that frame's).
+    const uint64_t sk0 = c2_skipped.load();
+    const size_t want0 = g_itemWant.size();
+    OnPassBegin(1);
+    Check(Answer2(true, im, 0, 0, retVf8) && c2_skipped.load() == sk0 && g_itemWant.size() == want0 &&
+              g_armedCascade == -1 && !g_chainList && g_pass.load() == 1,
+          "empty skip2 answer: a top-level pass begin disarms the chain: the next frame's pass of the same cascade "
+          "without a Parse of its own gets DCS's 'yes'");
+    g_armedCascade = 0, g_chainList = std::make_shared<SkipList>(), g_chainList->cascade = 0;
+  }
   g_pass = 2;
   Check(Answer2(true, im, 0, 0, retVf8), "empty skip2 answer: another cascade's pass than the armed chain's: DCS's 'yes'");
   g_pass = 1;
