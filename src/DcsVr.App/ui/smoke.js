@@ -993,7 +993,7 @@ window.runWebSmoke = async function() {
     check('Launch DCS with a missing neural DLL stops before writing anything and says why',ui.state.originals.count === 0 && !ui.state.launchReady && $('statusTitle').textContent === 'Needs attention' && /nvngx_dlssnr/.test($('status').textContent));
     $('statusDot').classList.remove('error'); $('toast').hidden = true;
     // Only a file that passes the deployment checks is kept as the app's runtime copy.
-    let copyRefused = false; try { await ui.saveRuntime(window.offlineFixture.invalidRuntimePath); } catch(e) { copyRefused = /NVIDIA signature|310\.8|not NVIDIA's DLSS-NR runtime/.test(e.message); }
+    let copyRefused = false; try { await ui.saveRuntime(window.offlineFixture.invalidRuntimePath); } catch(e) { copyRefused = /NVIDIA signature|310\.8|not NVIDIA's DLSS 5 runtime/.test(e.message); }
     check('A runtime file without a valid NVIDIA signature is not saved',copyRefused && !ui.state.savedRuntime && $('savedRuntime').hidden && $('featureNotes-dlss').textContent.includes('Select file'));
     await ui.run('resetNeural'); check('Advanced reset preserves intensity and pipeline',ui.profile.neuralLocalTone === 1 && ui.profile.neuralIntensity === .42 && ui.profile.neuralRendering);
     if (window.offlineFixture.neuralRuntimePath) {

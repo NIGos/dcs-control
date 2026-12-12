@@ -667,6 +667,9 @@ public sealed class OriginalsStore(string directory, Func<IEnumerable<string>>? 
     private static IReadOnlyDictionary<string, string>? SettingsAt(Dictionary<string, Dictionary<string, string>>? settings, string path) =>
         settings is not null && settings.TryGetValue(SystemPaths.Canonical(path), out var values) ? values : null;
 
+    /// <summary>The words of the whole-file line (RestoreEntry's wholeFile) the Back to stock headline looks for.</summary>
+    public const string WholeFileMarker = "the whole file from before DCS Control's first change was put back";
+
     /// <summary>Puts one path back to its original. <paramref name="note"/> says when options.lua could not be read and the
     /// whole original file was written back, or which settings the pilot changed since were left as they are.</summary>
     /// <param name="wholeFile">For the pilot: options.lua could not be read, so the whole file from the first apply was
@@ -713,7 +716,7 @@ public sealed class OriginalsStore(string directory, Func<IEnumerable<string>>? 
                 AtomicFile.Write(original.Path, Backup());
                 note = $"{original.Path} could not be read ({error.Message}); the whole original file was put back"
                     + (kept is null ? "." : $"; the file as it was is kept as {kept}.");
-                wholeFile = $"{System.IO.Path.GetFileName(original.Path)} could not be read, so the whole file from before DCS Control's first change was put back. Settings you changed in DCS since then are not in it"
+                wholeFile = $"{System.IO.Path.GetFileName(original.Path)} could not be read, so {WholeFileMarker}. Settings you changed in DCS since then are not in it"
                     + (kept is null ? "." : $"; the file as it was is saved as {kept}.");
             }
             return;

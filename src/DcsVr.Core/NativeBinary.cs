@@ -135,7 +135,7 @@ public static class NativeBinary
 
     // ---- DLSS-NR identity ------------------------------------------------------------------------------------------
 
-    private const string NeuralNeeds = "DLSS 5 needs NVIDIA's DLSS-NR runtime, nvngx_dlssnr.dll (about 170-270 MB).";
+    private const string NeuralNeeds = "DLSS 5 needs NVIDIA's DLSS 5 runtime file, nvngx_dlssnr.dll (about 170-270 MB).";
     /// <summary>Strings only NVIDIA's DLSS-NR runtime carries (its input names); the other DLSS DLLs have neither.</summary>
     private static ReadOnlySpan<byte> ColorMarker => "DLSSNR.Color"u8;
     private static ReadOnlySpan<byte> MotionMarker => "DLSSNR.MVec"u8;
@@ -152,7 +152,7 @@ public static class NativeBinary
             "DLSS" => "This is nvngx_dlss.dll (DLSS Super Resolution) renamed. " + NeuralNeeds,
             "DLSSD" => "This is nvngx_dlssd.dll (DLSS Ray Reconstruction) renamed. " + NeuralNeeds,
             "DLSSG" => "This is nvngx_dlssg.dll (DLSS Frame Generation) renamed. " + NeuralNeeds,
-            _ => "This is not NVIDIA's DLSS-NR runtime. " + NeuralNeeds,
+            _ => "This is not NVIDIA's DLSS 5 runtime. " + NeuralNeeds,
         };
     }
 

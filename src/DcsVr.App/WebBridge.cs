@@ -968,7 +968,14 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
                         : restored.LeftInPlace is { } leftInPlace ? "Back to stock DCS: " + leftInPlace + "."
                         : "Back to stock DCS: every file and setting DCS Control changed is back to its original. DCS runs as if the app had never been used.";
                     // A complete result can still say something (an OpenXR layer folder that could not be removed).
-                    _report = restored.Complete ? string.Join("\n", [restored.LeftInPlace is null ? "Every file DCS Control changed is back to its original. In options.lua only DCS Control's settings were put back; your own changes stay." : "The other files DCS Control changed are back to their originals. In options.lua only DCS Control's settings were put back; your own changes stay.", .. restored.Conflicts]) : string.Join("\n", restored.Conflicts); break;
+                    {
+                        // Audit 2026-12-12 (restore F3): an unreadable options.lua was put back whole, so "your own changes
+                        // stay" would be wrong; the line under the headline says what happened instead.
+                        var keptEdits = !restored.Conflicts.Any(c => c.Contains(OriginalsStore.WholeFileMarker, StringComparison.Ordinal));
+                        var lua = keptEdits ? " In options.lua only DCS Control's settings were put back; your own changes stay." : "";
+                        _report = restored.Complete ? string.Join("\n", [(restored.LeftInPlace is null ? "Every file DCS Control changed is back to its original." : "The other files DCS Control changed are back to their originals.") + lua, .. restored.Conflicts]) : string.Join("\n", restored.Conflicts);
+                    }
+                    break;
                 case "dlssFocus":
                     // Read-only: why DLSS 5 did or did not reach the focus area in the last session (Cheeky's log).
                     var focusFallback = _dcs ?? _inventory.DcsExecutable;

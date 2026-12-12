@@ -3505,9 +3505,9 @@ Test("The DLSS 5 runtime must be DLSS-NR, not another NVIDIA DLSS DLL renamed (G
     var scanned = 0;
     Require(NativeBinary.NeuralIdentityProblem("DLSSNR", () => { scanned++; return false; }) is null && scanned == 0, "DLSSNR passes without a scan");
     var sr = NativeBinary.NeuralIdentityProblem("DLSS", () => { scanned++; return false; });
-    Require(sr == "This is nvngx_dlss.dll (DLSS Super Resolution) renamed. DLSS 5 needs NVIDIA's DLSS-NR runtime, nvngx_dlssnr.dll (about 170-270 MB)." && scanned == 1, sr ?? "");
+    Require(sr == "This is nvngx_dlss.dll (DLSS Super Resolution) renamed. DLSS 5 needs NVIDIA's DLSS 5 runtime file, nvngx_dlssnr.dll (about 170-270 MB)." && scanned == 1, sr ?? "");
     Require(NativeBinary.NeuralIdentityProblem("DLSSD", () => false)!.Contains("Ray Reconstruction") && NativeBinary.NeuralIdentityProblem("DLSSG", () => false)!.Contains("Frame Generation"));
-    Require(NativeBinary.NeuralIdentityProblem(null, () => false)!.StartsWith("This is not NVIDIA's DLSS-NR runtime."));
+    Require(NativeBinary.NeuralIdentityProblem(null, () => false)!.StartsWith("This is not NVIDIA's DLSS 5 runtime."));
     // A patched copy whose version resource changed still carries DLSS-NR's own strings.
     Require(NativeBinary.NeuralIdentityProblem("DLSS", () => true) is null, "Marker strings accept a patched copy");
     // Marker scan: both strings needed; in a stream also across block boundaries.
@@ -3523,11 +3523,11 @@ Test("The DLSS 5 runtime must be DLSS-NR, not another NVIDIA DLSS DLL renamed (G
     Require(NativeBinary.NeuralIdentityProblem(good) is null);
     Require(NativeBinary.NeuralIdentityProblem(bad) is { } refused && refused.Contains("nvngx_dlssnr.dll (about 170-270 MB)"));
     var system = Path.Combine(Environment.SystemDirectory, "kernel32.dll");
-    if (File.Exists(system)) Require(NativeBinary.NeuralIdentityProblem(system) is { } k && k.StartsWith("This is not NVIDIA's DLSS-NR runtime."), "kernel32.dll");
+    if (File.Exists(system)) Require(NativeBinary.NeuralIdentityProblem(system) is { } k && k.StartsWith("This is not NVIDIA's DLSS 5 runtime."), "kernel32.dll");
     Require(NativeBinary.NeuralIdentityProblem(Path.Combine(root, "neural-identity/missing/nvngx_dlssnr.dll")) is null, "A missing file is left to the other checks");
     // Readiness reports a selected or saved wrong file instead of it failing in flight.
     var issues = ProfileValidation.Validate(new VrProfile { NeuralRendering = true, NeuralRuntimePath = bad });
-    Require(issues.Any(i => i.Code == "neural-runtime-identity" && i.Severity == IssueSeverity.Error && i.Message.Contains("DLSS-NR")), string.Join("; ", issues.Select(i => i.Code)));
+    Require(issues.Any(i => i.Code == "neural-runtime-identity" && i.Severity == IssueSeverity.Error && i.Message.Contains("DLSS 5 runtime")), string.Join("; ", issues.Select(i => i.Code)));
     Require(!ProfileValidation.Validate(new VrProfile { NeuralRendering = true, NeuralRuntimePath = good }).Any(i => i.Code == "neural-runtime-identity"));
     Require(!ProfileValidation.Validate(new VrProfile { NeuralRendering = false, NeuralRuntimePath = bad }).Any(i => i.Code == "neural-runtime-identity"));
     // Preset load and import skip the file read; a remote path is never opened.
