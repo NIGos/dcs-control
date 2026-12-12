@@ -169,7 +169,7 @@ public static class ProfileValidation
         {
             if (!Enum.IsDefined(profile.BoostDcsPriority)) Error("boost-choice", "Select a recognized DCS priority.");
             if (profile.BoostDcsPriority == BoostPriority.High)
-                issues.Add(new("boost-high-priority", IssueSeverity.Warning, "High priority puts DCS ahead of the headset compositor, audio and input. When DCS uses every core this can cause stutter, tracking or input lag, or audio dropouts. Above normal is recommended."));
+                issues.Add(new("boost-high-priority", IssueSeverity.Warning, "High priority can starve the headset, audio and input when DCS uses every core. Above normal is recommended."));
         }
         if (profile.PupilShift && profile.PupilShiftEyeRadiusMm is < VrProfile.PupilShiftEyeRadiusMin or > VrProfile.PupilShiftEyeRadiusMax)
             Error("pupil-radius", $"Eye rotation radius must be {VrProfile.PupilShiftEyeRadiusMin}–{VrProfile.PupilShiftEyeRadiusMax} mm.");
@@ -178,13 +178,13 @@ public static class ProfileValidation
         if (profile.PupilShift && !profile.Desktop && !profile.UsesPupilShift)
             issues.Add(new("pupil-gaze", IssueSeverity.Warning, "Pupil shift needs your gaze: Quad Views with an eye-tracked focus area, or the headset's eye tracking on the Pimax or Sboys route. With these settings it does not run."));
         if (profile.PeripheryStability && !profile.Desktop && !profile.UsesPeripheryStability)
-            issues.Add(new("periphery-stability-provider", IssueSeverity.Warning, "Periphery stability runs in the bundled Quad Views only. With Pimax native Quad Views or with Quad Views off, it does not run."));
+            issues.Add(new("periphery-stability-provider", IssueSeverity.Warning, "Periphery stability needs Bundled Quad Views. With these settings it does not run."));
         if (profile.FarDepth && !profile.Desktop && !profile.UsesFarDepth)
-            issues.Add(new("far-depth-needs", IssueSeverity.Warning, "Far depth needs the bundled Quad Views. With these settings it does not run."));
+            issues.Add(new("far-depth-needs", IssueSeverity.Warning, "Far depth needs Bundled Quad Views. With these settings it does not run."));
         if (profile.FarDepth && !Enum.IsDefined(profile.FarDepthPreset)) Error("far-depth-preset", "Select Subtle, Default or Strong for Far depth.");
         if (!Enum.IsDefined(profile.PeripheryDlssPreset)) Error("periphery-preset", "Select Off, E, F, K or M for the periphery DLSS preset.");
         else if (profile.PeripheryDlssPreset != PeripheryDlssPreset.Off && !profile.Desktop && !profile.UsesPeripheryDlssPreset)
-            issues.Add(new("periphery-preset-needs", IssueSeverity.Warning, "Periphery DLSS preset needs the bundled Quad Views (not Pimax native). Until then it does not run."));
+            issues.Add(new("periphery-preset-needs", IssueSeverity.Warning, "Periphery DLSS preset needs Bundled Quad Views. With these settings it does not run."));
         // DLSS improvements need nothing but DCS's DLSS upscaling (the inventory check below, "dlss-improvements-dlss"): no
         // Engine Optimizations, no VR (since 0.7.4).
         if (profile.DepthBoost && !Enum.IsDefined(profile.DepthBoostMode)) Error("depth-mode", "Select Realistic or Enhanced for Depth boost.");
@@ -203,7 +203,7 @@ public static class ProfileValidation
         if (profile.DepthBoost && !profile.Desktop && !profile.UsesDepthBoost)
             issues.Add(new("depth-gaze", IssueSeverity.Warning, "Depth boost needs Quad Views with an eye-tracked focus area. With these settings it does not run."));
         if (profile.FrameGenFoveated && profile.FrameGen != FrameGeneration.Off && !profile.Desktop && !profile.UsesFoveatedFrameGen)
-            issues.Add(new("foveated-fg-needs", IssueSeverity.Warning, "Foveated frame generation needs NVIDIA frame generation and the bundled Quad Views. Until then it does not run."));
+            issues.Add(new("foveated-fg-needs", IssueSeverity.Warning, "Foveated frame generation needs NVIDIA frame generation and Bundled Quad Views. With these settings it does not run."));
         // Visual realism: the module clamps out-of-range values itself; the profile refuses them, like the other settings.
         // Codes are "visual-" + the profile property (camelCase), so the Checks page can open the field.
         void Visual(string property, double value, double min, double max, string unit = "")
@@ -273,9 +273,9 @@ public static class ProfileValidation
             DevPath(profile.EngineDevIniPath, ".ini", "developer settings file");
         }
         if (profile.UsesLowerMonitor && (profile.FlightDisplayWidth is < 640 or > 15360 || profile.FlightDisplayHeight is < 480 or > 8640 || profile.FlightDisplayRefresh is < 24 or > 1000))
-            Error("monitor-mode", "Select a monitor mode from the list for Lower the monitor while flying.");
+            Error("monitor-mode", "Select a monitor mode from the list for Switch monitor mode during flight.");
         if (profile.QuadViews == QuadProvider.QuadViewsFoveated && string.IsNullOrWhiteSpace(profile.QuadViewsLayerDirectory) && (profile.FoveaWidth > .9 || profile.FoveaHeight > .9))
-            issues.Add(new("quad-coverage-cap", IssueSeverity.Warning, "Bundled Quad Views renders a focus area of at most 90% of the view in each direction, which is Horizontal and Vertical FOV 10% in Pimax Play's Quick units. Lower values stay in the profile but are rendered as 10%."));
+            issues.Add(new("quad-coverage-cap", IssueSeverity.Warning, "Bundled Quad Views renders a focus area of at most 90% of the view. Horizontal FOV and Vertical FOV below 10 are rendered as 10."));
         // The focus area is fully sharp up to 1 - 2 x edge blending of its half-height (Quad Views' composition), and the
         // offset is in the same units as that half-height: beyond it the point looked at is in the fading edge or outside.
         if (profile.UsesBundledQuadViews && !PimaxFovea.UsesPimaxPlay(profile) && double.IsFinite(profile.QuadVerticalOffset)
@@ -376,7 +376,7 @@ public static class ProfileValidation
         {
             var inv = System.Globalization.CultureInfo.InvariantCulture;
             if (!Binaural.IsValidHrtfName(profile.BinauralHrtf))
-                Error("audio-hrtf", "Choose an HRTF set for 3D headphone audio on the Audio page.");
+                Error("audio-hrtf", "Choose an HRTF profile for 3D headphone audio on the Audio page.");
             if (!(profile.HeadCircumferenceCm is >= Binaural.HeadCircumferenceMin and <= Binaural.HeadCircumferenceMax))
                 Error("audio-head-size", string.Format(inv, "Head size must be between {0} and {1} cm.", Binaural.HeadCircumferenceMin, Binaural.HeadCircumferenceMax));
             if (profile.BinauralMaxObjects is < Binaural.MaxObjectsMin or > Binaural.MaxObjectsMax)
@@ -389,9 +389,9 @@ public static class ProfileValidation
                 Error("audio-cockpit-space", "Cockpit space must be Off, Subtle, Normal or Strong (0 to 3).");
             // An unknown cockpit type (a newer or a hand-edited profile) does not block Launch: Automatic is written.
             if (!Binaural.IsCockpitFamily(profile.CockpitSpaceFamily))
-                issues.Add(new("audio-cockpit-type", IssueSeverity.Warning, $"Cockpit type \"{profile.CockpitSpaceFamily}\" is not one DCS Control knows; Automatic is used. Choose one on the Audio page."));
+                issues.Add(new("audio-cockpit-type", IssueSeverity.Warning, $"Cockpit type \"{profile.CockpitSpaceFamily}\" is unknown, so Auto is used. Choose one on the Audio page."));
             if (!Binaural.TryParseExcludeContexts(profile.BinauralExcludeContexts, out _))
-                Error("audio-contexts", "binauralExcludeContexts takes sound context numbers 0 to 7, separated by commas.");
+                Error("audio-contexts", "Excluded sounds: enter numbers from 0 to 7, separated by commas.");
             Key(profile.AudioToggleKey, NeuralHotkeys.AudioDefault, profile.UsesAudioToggleKey, "audio-hotkey", "3D audio switch");
             if (profile.UsesAudioToggleKey && NeuralHotkeys.TryParse(profile.AudioToggleKey ?? NeuralHotkeys.AudioDefault, out var audioKey))
             {
@@ -413,7 +413,7 @@ public static class ProfileValidation
                 if (inventory.DcsSettings.TryGetValue("sound.main_layout", out var layout) && !Binaural.LayoutValue(layout).Equals(Binaural.StereoLayout, StringComparison.OrdinalIgnoreCase))
                     issues.Add(new("audio-layout", IssueSeverity.Info, $"DCS's speaker layout is {Binaural.LayoutName(layout)}. Launch DCS sets it to Stereo while 3D headphone audio is on; Back to stock DCS puts {Binaural.LayoutName(layout)} back."));
                 if (inventory.DcsSettings.TryGetValue("sound.driver_name", out var driver) && Binaural.SpatialDriver(driver))
-                    issues.Add(new("audio-spatial", IssueSeverity.Warning, "DCS uses Windows spatial sound (sound.driver_name = \"spatial\" in options.lua). 3D headphone audio stays off with it: use one or the other."));
+                    issues.Add(new("audio-spatial", IssueSeverity.Warning, "DCS is set to Windows spatial sound, so 3D headphone audio stays off. Use one or the other."));
             }
         }
         // NVIDIA-only processing on a PC without an NVIDIA RTX card would install files that cannot run.
@@ -429,8 +429,8 @@ public static class ProfileValidation
         // MFAA On makes the driver give DCS no D3D11 command lists (found by a pilot, GitHub issue #1).
         if (profile.EngineOptimizations && (profile.EngineShadowRecorder || profile.EngineGBufferRecorder)
             && NvidiaSettings.MfaaForDcs() is { On: true } mfaa)
-            issues.Add(new("nvidia-mfaa", IssueSeverity.Warning, $"NVIDIA's Antialiasing - MFAA is On in {mfaa.Where}. With it on the driver gives DCS no D3D11 command lists, so Multi-threaded shadows and G-buffer (the biggest engine gains) "
-                + (profile.RecordersEmulatedListsOn ? "run only on the lists Windows emulates, with a smaller gain" : "cannot run; everything else still does") + $". {mfaa.Fix}, then launch DCS again."));
+            issues.Add(new("nvidia-mfaa", IssueSeverity.Warning, $"NVIDIA's Antialiasing - MFAA is On in {mfaa.Where}. With it, Multi-threaded G-buffer and Multi-threaded shadows, the two largest gains, "
+                + (profile.RecordersEmulatedListsOn ? "run without driver support, with a smaller gain" : "are off") + $". {mfaa.Fix}, then launch DCS again."));
         if (!profile.Desktop && profile.EyeDistance == EyeDistanceSource.Manual && !(profile.EyeDistanceMm is >= VrProfile.EyeDistanceMin and <= VrProfile.EyeDistanceMax))
             Error("eye-distance", $"Eye distance must be between {VrProfile.EyeDistanceMin:0} and {VrProfile.EyeDistanceMax:0} mm.");
         if (profile.NeuralRendering && string.IsNullOrWhiteSpace(profile.NeuralRuntimePath))
@@ -461,7 +461,7 @@ public static class ProfileValidation
             // The Saved Games folder (Scripts, Logs, the engine optimizations) is found from options.lua's place: one
             // picked elsewhere would put them in a folder DCS never reads.
             else if (!IsSavedGamesOptions(inventory.OptionsPath))
-                issues.Add(new("options-location", IssueSeverity.Warning, @"The selected options.lua is not in a DCS Saved Games folder (Saved Games\DCS\Config\options.lua). DCS reads only that one, and the engine optimizations and logs are found next to it: select the options.lua DCS uses."));
+                issues.Add(new("options-location", IssueSeverity.Warning, @"The selected options.lua is not the one DCS reads. Select options.lua in Saved Games\DCS\Config."));
             if (profile.Runtime == RuntimeKind.SboysSteamVr && !profile.Desktop && inventory.SteamVrRuntime is null && profile.RuntimeManifestPath is null)
                 Error("steamvr-not-found", "SteamVR was not found on this PC, and the Sboys route needs it. Install SteamVR and start it once.");
             if (profile.Runtime == RuntimeKind.VirtualDesktop && !profile.Desktop && inventory.VirtualDesktopRuntime is null && profile.RuntimeManifestPath is null)
