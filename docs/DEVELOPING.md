@@ -58,6 +58,11 @@ instead leaves `external\` patched for the other line, and the next build starts
   parallel otherwise take the same number.
 - Nothing a test run or a tool writes belongs in the tree: rig output goes to `artifacts\rig`, runtime-probe output
   to `artifacts\runtime-probe`. `artifacts\` and `external\` are ignored by git.
+- The rig and its readers are worked on in `artifacts\` (the flight scripts, `readout_*.py`, the fg-diag runner), so
+  they have no history there. After a new reader or flight script, or an amendment written before a flight, run
+  `tools\live\sync-from-artifacts.ps1` and commit `tools\live` (it checks the copies for personal data): the commit
+  dates the rule. Closed work becomes an archive tag (`archive/<date>/<branch>`), not a parked branch;
+  `scripts/prune-worktrees.ps1` removes what the integration branch holds.
 
 ## The quiet lock
 
