@@ -1,6 +1,6 @@
 # DCS Control — User Guide
 
-**Version 0.7.6-preview (early beta).** This guide is for pilots. It explains what the app does, how to set it up and how to get help. Developer documentation lives in the [README](../README.md#for-developers) and the other files in `docs/`. A printable book with a Quick Start and numbered screenshots, made for 0.7.5: **[User Manual (PDF)](https://github.com/NIGos/dcs-control/releases/download/v0.7.5-preview/DcsControl-0.7.5-User-Manual.pdf)**.
+**Version 0.7.7-preview (early beta).** This guide is for pilots. It explains what the app does, how to set it up and how to get help. Developer documentation lives in the [README](../README.md#for-developers) and the other files in `docs/`. A printable book with a Quick Start and numbered screenshots, made for 0.7.5: **[User Manual (PDF)](https://github.com/NIGos/dcs-control/releases/download/v0.7.5-preview/DcsControl-0.7.5-User-Manual.pdf)**.
 
 > **Early beta.** DCS Control has been flown mostly on one PC (Pimax Crystal Super, RTX 5090, DCS 2.9 Steam edition). Expect rough edges. Every file it changes is backed up and can be put back with one click (**Back to stock DCS**), so trying it is safe. Please read [Requirements](#requirements) and [Launch DCS](#launch-dcs) before your first flight.
 
@@ -8,7 +8,7 @@
 
 ## Contents
 
-- [New in 0.7.6](#new-in-076), [New in 0.7.5](#new-in-075), [New in 0.7.4](#new-in-074), [New in 0.7.3](#new-in-073), [New in 0.7.2](#new-in-072), [New in 0.7.1](#new-in-071) and [New in 0.7](#new-in-07)
+- [New in 0.7.7](#new-in-077), [New in 0.7.6](#new-in-076), [New in 0.7.5](#new-in-075), [New in 0.7.4](#new-in-074), [New in 0.7.3](#new-in-073), [New in 0.7.2](#new-in-072), [New in 0.7.1](#new-in-071) and [New in 0.7](#new-in-07)
 - [What the app does](#what-the-app-does)
 - [Requirements](#requirements)
 - [Install](#install), [Updates](#updates) and [DCS versions and notices](#dcs-versions-and-notices)
@@ -34,6 +34,15 @@
 - [Troubleshooting and FAQ](#troubleshooting-and-faq)
 - [Reporting a problem](#reporting-a-problem)
 - [Support](#support)
+
+## New in 0.7.7
+
+- **Frame generation key.** One key or joystick button switches between Native (DCS's own frames only), Auto and 2× in flight, and the headset panel shows the new mode for a moment (GitHub #68). Set it under In-flight keys.
+- **Joystick buttons for the headset panel**, not only keyboard keys (GitHub #71).
+- **The headset panel names an optimization that turned itself off**, for 10 seconds under the Engine line (GitHub #73).
+- **Helmet display symbols** (such as the AH-64 IHADSS) no longer double during head turns with frame generation (GitHub #64).
+- **Your own Quad Views** keeps running next to DCS Control's layers when Quad Views is off here (GitHub #65).
+- **Fixes:** shadows that could flicker for a frame while textures loaded, Sharp HUD staying off after a colour change in flight, frame generation recovering cleanly after a stall, CPU Boost on Ryzen X3D, and the DLSS 5 file picker (GitHub #70). The full list is in the [release notes](RELEASE_NOTES.md).
 
 ## New in 0.7.6
 
@@ -153,7 +162,7 @@ What it does **not** do: it does not change Windows settings, your GPU driver se
 
 ## Install
 
-**With the setup (recommended):** download `DcsControl-0.7.6-preview-Setup.exe` from the [Releases page](https://github.com/NIGos/dcs-control/releases) and double-click it. Its first page lets you choose:
+**With the setup (recommended):** download `DcsControl-0.7.7-preview-Setup.exe` from the [Releases page](https://github.com/NIGos/dcs-control/releases) and double-click it. Its first page lets you choose:
 
 - the **install folder**: `%LOCALAPPDATA%\Programs\DcsControl` unless you pick another one with **Browse...** (it shows the space needed and free). Any folder your Windows user can write to works, for example `D:\Games\DcsControl`; `Program Files` needs administrator rights, so it is refused. A folder that already holds other files gets a `DcsControl` folder inside it;
 - whether DCS Control goes in the **Start menu** and on the **desktop**.
@@ -162,7 +171,7 @@ What it does **not** do: it does not change Windows settings, your GPU driver se
 
 It waits until DCS and DCS Control are closed (the page says which one is still open). Running it again over an installed copy updates it in place; if anything goes wrong the installation is rolled back to the version you had. Its log is `%TEMP%\DcsControl-Setup.log`.
 
-**Portable, from the ZIP:** download `DcsControl-0.7.6-preview-win-x64.zip` and extract it to a folder of your choice. Then either:
+**Portable, from the ZIP:** download `DcsControl-0.7.7-preview-win-x64.zip` and extract it to a folder of your choice. Then either:
 
 - **Run it directly:** double-click `DcsControl.exe` in the extracted folder (.NET is included), or
 - **Install it:** double-click `Install DCS Control.cmd`. It does what the setup does, in a console window, with the Start menu entry but no desktop shortcut.

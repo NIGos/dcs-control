@@ -1,7 +1,8 @@
-# Unreleased
+# 0.7.7 preview
 
-Changes on the integration branch since 0.7.6. A line moves into the next version's section once the release flights
-confirm it (docs/MEASUREMENTS.md, Release).
+## Compatibility
+
+- Verified with DCS World 2.9.33.31054.
 
 ## New
 
@@ -32,6 +33,12 @@ confirm it (docs/MEASUREMENTS.md, Release).
 
 ## Fixed
 
+- Shadows of some objects could flicker for a frame while textures streamed in after a mission loaded or a slot change.
+- Sharp HUD could stay off until DCS restarted after switching the colour mode to Off in flight.
+- A rare crash when another tool hooks the same DCS graphics functions as the engine optimizations.
+- The Engine page said a CPU optimization was On after you switched it off; it now says it turns off at the next DCS
+  start (#76).
+- Last flight counts fixed 2× to 3× changes made in flight.
 - With Quad Views off, your own Quad Views (Quad-Views-Foveated) now keeps running when a feature adds DCS Control's
   layers, such as Visual realism's eye-focus blur, G vision following your eyes or frame generation: it is loaded in
   its right place among them, with your own settings. DLSS 5 and Foveated Super Resolution in stereo still turn it off
