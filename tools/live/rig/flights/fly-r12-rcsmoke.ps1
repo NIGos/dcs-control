@@ -30,7 +30,9 @@ $st += @(Slow) + @(Mark 'leg 3' 90) + @(Fast) + @(Step 'wait' @{ seconds = 20 })
 $st += Step 'orbit' @{ cmd = [ordered]@{ view = 'air'; mode = 'off' }; label = 'F2 end' }; $st += Step 'wait' @{ seconds = 10 }
 $st += Step 'orbit' @{ cmd = [ordered]@{ view = 'cockpit'; mode = 'off' }; label = 'F1 end' }; $st += Step 'wait' @{ seconds = 10 }
 $st += Step 'mark' @{ label = 'end' }
-$arm = New-Arm 'rcs' $Mission $st @{} 180     # + 2 mission loads
+# 2026-12-13 (before the cand-r12e re-fly): the pilot's live profile no longer has DLSS 5, so the copy flies with
+# neuralRendering on: the scenario as registered (DLSS 5 -> Cheeky transport worker). The pilot's own profile is untouched.
+$arm = New-Arm 'rcs' $Mission $st @{ neuralRendering = $true } 180     # + 2 mission loads
 $pre = [ordered]@{ General = [ordered]@{ Beeps = '0' }; Log = [ordered]@{ PerfIntervalSec = '2'; VramIntervalSec = '10' } }
 $s = New-Scenario $Item 'rcsmoke (r12 RC robustness): pilot profile (FG on, DLSS 5 + transport worker, 3D audio), F-16 AP map mission, 2 mission restarts, the mission''s F10 map visit in every leg, F2/F1, clean exit. readout_rcsmoke.py: flying, legs, perf, worker in every leg, no refusal, no fault, exit.' `
   'Performance numbers; image quality.' @($arm) $pre @('1 DCS start, 2 mission restarts (VRAM grows per load, at most 3 per flight)', 'pilot profile copy (freeVram off, lowerMonitor off)', 'DCS kept in front; the pilot profile re-applied after')

@@ -791,6 +791,7 @@ function Test-DcsFrozen {
   $now = Get-Date; $t = $now.Date + [datetime]::ParseExact($mm[$mm.Count - 1].Groups[1].Value, 'HH:mm:ss.fff', [Globalization.CultureInfo]::InvariantCulture).TimeOfDay
   if ($t -gt $now.AddMinutes(5)) { $t = $t.AddDays(-1) }     # written before midnight, read after it
   $lim = 3 * [double]$(if ($Script:PerfSec) { $Script:PerfSec } else { 10 }); $age = ($now - $t).TotalSeconds
+  if ($Script:PerfSecOldUntil -and $now -lt $Script:PerfSecOldUntil) { $lim = [Math]::Max($lim, 3 * [double]$Script:PerfSecOld) }
   if ($age -gt $lim) { return "newest perf line $([int]$age) s old (more than 3 x PerfIntervalSec = $lim s)" }
   $null
 }
@@ -1199,7 +1200,7 @@ function Do-Action([string]$RunDir, $Rec, $A) {
       # rig audit 2026-12-08 M1: a switch that cannot be written fails the arm (before: skipped, and the A/B blocks read as if switched)
       if (-not $Script:EngineDevIni) { throw "engineini [$($A.section)] $(($A.set | ConvertTo-Json -Compress)): no developer ini (the scenario has no engineDevIni)" }
       Edit-IniFile $Script:EngineDevIni ([string]$A.section) $A.set
-      if ([string]$A.section -ieq 'Log' -and $null -ne $A.set.PerfIntervalSec) { $Script:PerfSec = [double]$A.set.PerfIntervalSec }   # I3: the frozen rule follows a live change
+      if ([string]$A.section -ieq 'Log' -and $null -ne $A.set.PerfIntervalSec) { $new = [double]$A.set.PerfIntervalSec; if ($Script:PerfSec -and $new -lt $Script:PerfSec) { $Script:PerfSecOld = $Script:PerfSec; $Script:PerfSecOldUntil = (Get-Date).AddSeconds(3 * $Script:PerfSec) }; $Script:PerfSec = $new }   # I3: the frozen rule follows a live change; 2026-12-13: after a decrease the old interval holds for 3 x old (rcsmoke 20261213-1409 false freeze: 20 -> 2 s, newest line 11 s old)
       Note "$($Rec.run) developer ini [$($A.section)] $(($A.set | ConvertTo-Json -Compress)) written"
     }
     'enginedump' {   # fg-diag: [Perception] CockpitMotionDump=<dump> in the developer ini (a new value starts a dump)
