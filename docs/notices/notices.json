@@ -1,5 +1,28 @@
 {
+  "issued": "2026-12-13T17:48:53Z",
   "schema": 1,
-  "notices": [],
-  "verifiedDcsBuilds": []
+  "notices": [
+    {
+      "id": "launch-after-update-076",
+      "severity": "info",
+      "title": "After an update, start DCS once with Launch DCS",
+      "body": "An update installs DCS Control's new engine and headset layers at the next Launch DCS or Apply. If you start DCS from its own shortcut right after updating, it still runs the previous version's files. Starting it once with Launch DCS sorts that out.",
+      "filters": {
+        "app": {
+          "max": "0.7.6"
+        }
+      }
+    }
+  ],
+  "verifiedDcsBuilds": [
+    {
+      "app": {
+        "min": "0.7.6",
+        "max": "0.7.6"
+      },
+      "builds": [
+        "2.9.33.31054"
+      ]
+    }
+  ]
 }
