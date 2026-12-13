@@ -10,8 +10,9 @@ namespace DcsVr.Core;
 /// DcsQvCull.ini:
 /// <list type="bullet">
 /// <item>Back to stock DCS keeps it: nothing of it is in the game or in Saved Games, and it only holds derived data the
-/// module checks before use (cache format, module version, compiler, the hash of every shader source), so entries a DCS
-/// or app update made stale are rejected and recompiled.</item>
+/// module checks before use (cache format, the cache edit version kCacheEditVersion in shadow_inst.h, which is bumped by
+/// hand when the variant code changes, the compiler, the hash of every shader source), so entries a DCS update or a
+/// bumped edit version made stale are rejected and recompiled. There is no check of the module's own version.</item>
 /// <item>DCS stable and Open Beta each have their own folder: entry names come from the variant's identity only (the
 /// sources are checked on load), so a shared folder would make each recompile and overwrite the other's entries.</item>
 /// <item>Like the rest of the state folder (the record of original files, the profiles) it stays when DCS Control is

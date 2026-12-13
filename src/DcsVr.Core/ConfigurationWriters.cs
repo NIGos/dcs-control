@@ -539,7 +539,7 @@ public static class ConfigurationWriters
         adaptive_cadence={(p.CadenceConfigured ? 1 : 0)}
         ; When it stops generating (patch 0070): 0 only with room to spare (under 80% of a refresh), 1 when the estimate is within reach and frames arrive on time, 2 whenever it may hold.
         cadence_preference={(p.CadenceConfigured && Enum.IsDefined(p.FrameGenPassThrough) ? (int)p.FrameGenPassThrough : 0)}
-        ; Both eyes synthesized on their own queues, about 1 ms sooner with identical output (patch 0038): off unless chosen, not flown yet.
+        ; Both eyes synthesized on their own queues, identical output (patch 0038): off unless chosen. Flown 2026-12-05: in DCS the eyes never overlap (one optical-flow engine) and a pair costs 0.09-0.29 ms more.
         parallel_eye_synthesis={(p.FrameGenParallelEyes && p.FrameGen != FrameGeneration.Off ? 1 : 0)}
         ; Foveated frame generation (experimental, patch 0080): one generator per Quad Views layer; the periphery's flow at full scale. After a fast eye move the newly covered strip is filled from the new frame: 2 moves it with the periphery's flow (not with bidirectional flow), 1 leaves it in place.
         foveated_layers={(p.UsesFoveatedFrameGen ? 1 : 0)}
