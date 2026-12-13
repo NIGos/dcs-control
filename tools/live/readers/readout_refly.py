@@ -58,6 +58,23 @@ PRE-REGISTERED (written 2026-12-09 before any of these starts flew; not to be ch
   latch named; a device-lost latch -> KILL for a1live (also when the rig aborted a1fg, under the keep rule). main(): a
   device-lost KILL stands through the rig's errors only when the latch came before the error time (rb2.nr_keep_through);
   never over a VRAM gate / guard error (NO DATA (VRAM) stands, the latch named).
+  q13 (AMENDMENT 2026-12-13, labelled, written before any Q13 flight; NO rule, threshold, window, gate or pattern changed):
+  queue Q13 re-flies a1live on DCS 2.9.33 with an r12 package (pre-flight on cand-r12e 99d8c97d, flight on the next
+  candidate) through fly-r12-q13.ps1 (fly-r12-lib.ps1): refly\a1live.json's a1v arm as flown on 12-09 (A/A 2 x 45 s, 24 x
+  40 s ABBA, post 0 / post 1), heavy_germany_f4.miz, FG off, DLSS 5 on (neuralRendering true: the worker exists only with
+  DLSS 5), freeVram / lowerMonitor false, cheekyIni DcsTransportWorker 0 at the start; a1fg (REPORT) only with -WithA1fg
+  (a1fg absent: its section is simply not printed, as before). Checked against the r12/integ 99d8c97d sources
+  (patches\cheeky\dcs_transport_worker.inc, dcs_live_reload.hpp) and the cand-r12e Cheeky log of round 20261213-1432:
+  CK_WORKER_RX, WAIT_RX, the "live reload: applied" confirmation (DcsTransportWorker is a live key), cheeky_lines'
+  WORKER_FAIL_RX / NR_LATCH_RX and the mission name all still match; nothing forced a change. Facts of the r12 regime, read
+  as such (no rule): (1) the r12 app writes DcsTransportWorker=1 whenever DLSS 5 is on; the rig's cheekyIni edits the
+  deployed Cheeky ini after the apply, so the start and the A/A are OFF as on 12-09. (2) The warm-start gate (3639a84e;
+  120 inline frames and >= 5000 ms, gap 1000 ms) counts only worker-route frames, so after every OFF block (> 1 s with no
+  such frame) a view runs inline again for >= 5 s after the switch to ON; SETTLE_S (8 s) covers it when the live reload
+  lands within ~3 s of the mark; frames still warming after the settle run inline inside an ON window and pull ON - OFF
+  toward 0 (both directions), never past a threshold by themselves; the per-window worker lines (engagement) are read as
+  before. File history: the prefix registered for this rule, c172cf1908c09f6a, became d87c77d5efcd222b on 2026-12-13
+  10:42 by the --repo default path only (r12 commit 7d268840, no rule change); this note is the only other change.
   fardepth: rb3.r_fardepth unchanged (PILOT CHECK when the HUD was in a focus view in >= 2 of 3 complete captures). Post-hoc
   "fdpair" (2026-12-09 night, CHANGED AFTER SEEING DATA; rev14 2026-12-10): with --fdref <a mask-off fardepth start of the same
   plan> it may only VETO (NO-GO) or add notes, never make a GO (readout_block3.fd_pair); run-refly.ps1 passes --fdref when the

@@ -81,8 +81,10 @@ for name in ('cum_ramp', 'cum_move'):
     s = json.load(open(os.path.join(HERE, 'block5', f'{name}.json'), encoding='utf-8-sig'))
     a = s['arms'][0]
     vals = ''.join(x['set']['DcsTransportWorker'] for x in a['schedule'] if x.get('do') == 'cheekyini')
-    check((a.get('cheekyIni') or {}).get('DcsTransportWorker') == '0' and len(vals) == 14 and set(vals) == {'0', '1'},
-          f'block5 {name}: cheekyIni DcsTransportWorker=0 and 14 live cheekyini steps switching 0/1 ({vals})')
+    # 2026-12-13: cum v2 (gen-block5 2026-12-10, 24 blocks) writes 20 worker steps; the count of v1 (14) is not the point:
+    # the starting value 0 and live steps that switch it both ways are.
+    check((a.get('cheekyIni') or {}).get('DcsTransportWorker') == '0' and len(vals) >= 2 and set(vals) == {'0', '1'},
+          f'block5 {name}: cheekyIni DcsTransportWorker=0 and {len(vals)} live cheekyini steps switching 0/1 ({vals})')
 
 print(f'\n{passes} passed, {fails} failed')
 sys.exit(1 if fails else 0)

@@ -35,7 +35,9 @@ for ($r = 0; $r -lt 3; $r++) {
 }
 if ($prev -ne 'off') { $st += Keys 'off' }
 $st += Step 'mark' @{ label = 'end' }
-$armObj = New-Arm $Arm $Heavy $st @{} 60
+# 2026-12-13 (before the cand-r12f flights): the pilot's live profile no longer has DLSS 5; the copy flies neuralRendering on,
+# as the scenario was registered (DLSS 5 + Cheeky transport worker). The pilot's own profile is untouched.
+$armObj = New-Arm $Arm $Heavy $st @{ neuralRendering = $true } 60
 $cum = Get-Content -LiteralPath (Join-Path $Live 'block5\cum_heavy.json') -Raw | ConvertFrom-Json
 $d3d = [ordered]@{}; foreach ($p in $cum.engineIniPre.D3D.PSObject.Properties) { $d3d[$p.Name] = [string]$p.Value }
 $pre = [ordered]@{ General = [ordered]@{ Beeps = '0' }

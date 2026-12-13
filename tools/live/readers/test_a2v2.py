@@ -174,12 +174,13 @@ def main():
     with tempfile.TemporaryDirectory() as td:
         log = os.path.join(td, 'a2c.log')
         h0 = {n: sha(os.path.join(B3, n)) for n in os.listdir(B3)}
+        a2c0 = {d for d in os.listdir(os.path.join(HERE, '..', '..', 'motion-study', 'fg-diag', 'runs', '20261210-1003')) if d.startswith('a2c-')}   # 2026-12-13: the real 12-10 a2c run left its own folder there
         r = pwsh([os.path.join(HERE, 'fly-r10-a2c.ps1'), '-ListOnly', '-Log', log])
         h1 = {n: sha(os.path.join(B3, n)) for n in os.listdir(B3)}
         txt = open(log, encoding='utf-8-sig').read() if os.path.exists(log) else ''
         check(r.returncode == 0, 'fly-r10-a2c -ListOnly: exit 0', r.stdout + r.stderr + txt)
         check(h0 == h1, 'fly-r10-a2c -ListOnly: block3 unchanged')
-        check(not any(d.startswith('a2c-') for d in os.listdir(os.path.join(HERE, '..', '..', 'motion-study', 'fg-diag', 'runs', '20261210-1003'))),
+        check({d for d in os.listdir(os.path.join(HERE, '..', '..', 'motion-study', 'fg-diag', 'runs', '20261210-1003')) if d.startswith('a2c-')} == a2c0,
               'fly-r10-a2c -ListOnly: no gate folder written into the scout round')
         check('readout_block3.py --run ' in txt and '20261210-1003' in txt and '\\a2c-' in txt and 'A2C gate listed only' in txt,
               'fly-r10-a2c -ListOnly: logs the gate re-read of 1003 into a new a2c-<stamp> folder', txt)

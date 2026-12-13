@@ -111,6 +111,9 @@ $s.measures = 'r12 VERIFY (fly-r12-verify.ps1; + vsound arm: CPU Opt sound=on(by
 $s.cannotJudge = 'Any performance number; pass flush''s OpenXR hook (pilot PassFlush=0, not exercised); the cockpit / HUD image.'
 $po = $s.profileOverrides
 foreach ($n in 'frameGen', 'neuralRendering') { $po.PSObject.Properties.Remove($n) }      # the pilot's own FG / DLSS
+# 2026-12-13 (before the cand-r12f flights): the pilot's live profile no longer has DLSS 5; the copy flies neuralRendering on,
+# as the scenario was registered (DLSS 5 + Cheeky transport worker). The pilot's own profile is untouched.
+$po | Add-Member -NotePropertyName neuralRendering -NotePropertyValue $true -Force
 foreach ($kv in ([ordered]@{ freeVram = $false; lowerMonitor = $false }).GetEnumerator()) { $po | Add-Member -NotePropertyName $kv.Key -NotePropertyValue $kv.Value -Force }
 $s.engineIniPre = [pscustomobject][ordered]@{
   General = [ordered]@{ Beeps = '0' }; Log = [ordered]@{ PerfIntervalSec = '2'; VramIntervalSec = '10' }
@@ -212,8 +215,8 @@ $left = @(Select-String -LiteralPath $fp -Pattern '@@[A-Z_]+@@' -AllMatches | Fo
 Row 'placeholders filled' $(if ($left.Count) { 'FAIL' } else { 'OK' }) $(if ($left.Count) { "left: $($left -join ', ')" } else { $fp })
 $f = Get-Content -LiteralPath $fp -Raw | ConvertFrom-Json
 $fpo = $f.profileOverrides
-$okFlags = $fpo.freeVram -eq $false -and $fpo.lowerMonitor -eq $false -and $f.keepDcsFront -eq $true -and $null -eq $fpo.frameGen -and $null -eq $fpo.neuralRendering -and $f.fgMode -eq 'pilot'
-Row 'test flags' $(if ($okFlags) { 'OK' } else { 'FAIL' }) 'freeVram=false, lowerMonitor=false, keepDcsFront=true; FG / DLSS / foveated: the pilot''s'
+$okFlags = $fpo.freeVram -eq $false -and $fpo.lowerMonitor -eq $false -and $f.keepDcsFront -eq $true -and $null -eq $fpo.frameGen -and $fpo.neuralRendering -eq $true -and $f.fgMode -eq 'pilot'
+Row 'test flags' $(if ($okFlags) { 'OK' } else { 'FAIL' }) 'freeVram=false, lowerMonitor=false, keepDcsFront=true; FG / foveated: the pilot''s; DLSS 5 on (12-13)'
 Row 'developer payload / ini' $(if ([string]$fpo.engineDevPayloadPath -eq $payDst -and [string]$fpo.engineDevIniPath -eq $engIni -and [string]$f.engineDevIni -eq $engIni -and $fpo.engineDevMode -eq $true) { 'OK' } else { 'FAIL' }) "$($fpo.engineDevPayloadPath); $($f.engineDevIni)"
 $ei = $f.engineIniPre
 $a2 = @($f.arms | Where-Object name -eq 'vsound')[0]

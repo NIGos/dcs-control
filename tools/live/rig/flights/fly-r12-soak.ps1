@@ -31,7 +31,9 @@ $st += Leg15 'leg 2'
 $st += Step 'restart' @{ label = 'r2'; timeoutSec = 150; view = 'cockpit'; awakeSec = 40 }
 $st += Leg15 'leg 3'
 $st += Step 'mark' @{ label = 'end' }
-$arm = New-Arm 'soak' $Mission $st @{} 180
+# 2026-12-13 (before the cand-r12f flights): the pilot's live profile no longer has DLSS 5; the copy flies neuralRendering on,
+# as the scenario was registered (DLSS 5 + Cheeky transport worker). The pilot's own profile is untouched.
+$arm = New-Arm 'soak' $Mission $st @{ neuralRendering = $true } 180
 # 2026-12-12: the rig's "seconds" is the LAST leg's length (run-scenario-fgdiag.ps1 'restart', rig-next); New-Arm gave the whole
 # schedule, so cand-r12d's soak flew ~32 min past "end" in leg 3. Now: leg 3's waits + 60 s margin (estSeconds unchanged).
 $leg3Sec = (@(Leg15 'leg 3') | Where-Object { $_.do -eq 'wait' } | Measure-Object -Property seconds -Sum).Sum

@@ -56,6 +56,25 @@ Measurement audit 2026-12-08 (I1-I6, M1-M12; the coordinator's foreground rules)
                 the clean seconds) differs from its paired C by >= A2D_MIX_PTS (10 points) in any share, in at least one
                 pair; (2) fall-backs (40 a=2) are counted only inside the clean windows, per 5 minutes of clean window
                 time (1040's fell at warm-up and after the last window, outside every window).
+                a2h (AMENDMENT 2026-12-13, PRE-REGISTERED before any start of it flew; labelled; queue Q6, OFXR 0223): the
+                next a2slots A/B flies on the HEAVY scene, heavy_germany_f4.miz (fly-r12-q6heavy.ps1: block3\a2slots_v2.json
+                with only the mission changed and the in-flight watchdog after each start's 4th "win" mark; same four
+                starts C B B C, same OFXR / profile keys, 6 x 50 s windows, simulated head sweep, 3 captures), read with
+                DCSC_A2D=1 (a2c + a2d) on that round alone. EVERY THRESHOLD IS UNCHANGED: step sd pass <= 0.9 / kill >= 1.0,
+                latency pass p50 <= +5 and p95 <= +10 ms / kill p95 > +15 ms, sharpness >= 0.97 / < 0.93, fall-backs, repeats
+                and render-thread guards, engagement (|B - C| real frames >= 2.5 % or a mix change >= 10 points in a pair,
+                else NOT RESOLVED). Why: the 12-12 A/B (round 20261212-0519) was NOT RESOLVED because C held 45.0 fps = 90/2 on
+                the low scene: no headroom. Evidence for the heavy scene, offline (all FG-on adaptive starts of rounds
+                20261209..20261213, perf fps after FLY + 60 s, OFXR result=6 cadence seconds): C sits at 3X, under the 2X
+                ceiling: 20261212-0241 q40 29.7 fps 3X 1.00; -0742 sgx 29.6 fps 3X 1.00; -1826 / -1941 ctxlock 30.1 / 30.0
+                fps 3X 1.00; 20261211-1025 cand_K_cpilot08 29.9 fps 3X 0.95 (FG off the same mission runs 45-51 fps, a DCS
+                frame of 20-22 ms, between two and three 11.1 ms periods). step0 grid g3 on those starts' WHOLE flight logs
+                (not cut to windows; a report, not a gate): real frames +28.2 / +27.1 / +23.3 % central, +20.4 / +20.2 /
+                +15.7 % p90. Scope (a2c): this is the 3X-base regime's own start set; the 2X-base verdict of 12-12 stands for
+                its scene. Expected differences, not rule changes: the latency model figures printed (+3.4 / +7.5 ms) are the
+                2X-base model's; with no heavy a2scout start the model check line reads "no a2scout start found" unless
+                --scout-run is given (report only). The engage check is not repeated (0223 engage GO 12-12, round
+                20261212-0254); fly-r12-q6heavy.ps1 -WithEngage flies it on the registered low scene, rule unchanged.
     a1worker    render thread ON - OFF, start means pooled over starts of one build (M12); guards: hitches (I6).
     a1live      render thread ON - OFF (ABBA, one start); guards GPU p90, hitches (>= 3 more merged events in ON and an
                 exposure-weighted Poisson test at 95 %, I6), watchdog defects.
