@@ -65,24 +65,6 @@ there.
 | `archive/wip-chainfast2`, `archive/wip-threeviews`, `archive/wip-vbspread` | 2ca79987, f382859d, 2a811308 | 1 each | Uncommitted worktree state saved in the 12-05 cleanup (patch copies in `artifacts/repo-cleanup-2026-12-05/wip`). The levers are merged (ChainFast 2, spread) or closed (three views). Keys only here: `[Views] ThreeViewsBlock, ThreeViewsForce, ThreeViewsKeyBlind, ThreeViewsMonitorSec, ThreeViewsVoteOnKey, ThreeViewsVoteOffKey`, `[Log] ArchiveSessions` (wip-threeviews); `[D3D] InstancedCensusSec, InstancedCensusRun` (wip-vbspread) | — | Nothing | Keep as archives (cheap) |
 | `archive/wip-ground`, `archive/wip-dlss-parts` | 842bb2b9, ebfe548a | 1 each | The same, for the ground-levers and DLSS parts-cost research instruments. Keys only here: `[Log] ThreadBusy` (wip-ground); `[DLSS] PartsCost, PartsCostBlock, PartsCostLogSec` (wip-dlss-parts, also on `exp/edgerepair-lists`) | — | Nothing unless those instruments are needed | Keep as archives |
 
-### Superseded branches (delete candidates)
-
-Their unique commits are in r12 under another form, or were replaced.
-
-| Branch | Head | Why |
-|---|---|---|
-| `perf/f9-fg-keys` | 44ea34dc | in r12 as `robust/ofxr-fg-keys` (4d62c566, merge 54f36056), ported onto 0219 with the live-switch fix; `git cherry` still shows 1 commit only because the port is not patch-identical |
-| `perf/f9-water-merge` | 258b8653 | in r12 as `robust/water-merge` (dbd82a79); the lever itself is NO-GO (not exact, 12-11) |
-| `lrp/s1-clone`, `lrp/s2-targets`, `lrp/s3-capture`, `lrp/s4-exact`, `lrp/s5-cull`, `lrp/s6-passes`, `lrp/s7-ps`, `lrp/s8-guard`, `lrp/wave1` | 8341ca79, d9cc00d9, cd9470e6, 223eb7af, a8e82434, 2a7ea174, 1e70e41e, e379e1a2, 4bd3300a | all in `lrp/integ` |
-| `perf/f9-lr-periphery`, `r10-lrp-pairing` | 9460ba51 | in `lrp/integ` |
-| `dlss/day-aclf-live`, `archive/wip-dlss-aclf` | cf1a7783, 2f20a0ae | subset of `dlss/day-artifact`, discarded |
-| `exp/edgerepair-lists` | 694290dc | tile lists are in r12 (DREP_TILE_LIST, rebased); the other commit is WIP instrumentation (`[DLSS] PartsCost*`, also on `archive/wip-dlss-parts`) |
-| `perf/f7-a2-best` | 13533458 | r12 has a newer OFXR 0210 plus 0212-0221 |
-| `perf/f9-submit-chain` | 6d0ff1f6 | replaced in r12 by the chain behind the submit wrapper (604223dd) |
-| `feat/ofxr-submit-offthread` | 635f9a42 | in r12 as 35339b27 |
-| `feat/migrations-075` | 00bb1adb | equivalent or superseded in r12 (33657527, c75244d3, b1b20fef) |
-| `foveated-fg` | 6dce9d59 | its last two commits are in r12 (7052d46c, bb9ba58c); it is the main checkout's current branch, so switch that checkout first |
-
 ### In work elsewhere: not to touch
 
 - `codex/building-packets`: Codex's experiment, in Codex's own worktree outside the repository folder, branched from
@@ -93,66 +75,34 @@ Their unique commits are in r12 under another form, or were replaced.
   its owner commits it to a branch of its own; then `foveated-fg` can be switched and deleted.
 - `hermes/workspace`: its own checkout (`DcsControl-hermes`), merged; left to its owner.
 
-### Removing worktrees and branches
+### Cleanup 2026-12-13
 
-`scripts/prune-worktrees.ps1` lists (dry run) or removes (`-Apply`) the worktrees under `.claude/worktrees` whose branch
-`r12/integ` holds (`git cherry`) or that are named superseded, and deletes merged branches (`git branch -d`). It skips
-a worktree with uncommitted files or a link to outside itself, removes inner links one by one before the remove, and
-never touches `main`, the integration branch, checkouts outside `.claude/worktrees`, `codex/*` or `hermes/*`.
-Dry run 2026-12-13, with the superseded list below: 79 worktrees (about 71 GB, mostly `artifacts/native` builds and
-old release folders) and 105 branches would go; 10 worktrees stay (unmerged work, uncommitted files). The few evidence
-folders inside them (audits, a rig folder, patch reproductions) were copied first to
-`artifacts/worktree-salvage-2026-12-13`. Waiting for the pilot's OK.
+Done with the pilot's OK, by `scripts/prune-worktrees.ps1` (dry run first, then `-Apply`):
+- 79 worktrees removed (about 71 GB: `artifacts/native` builds, old release folders, test leftovers), with their inner
+  links removed one by one first; the main checkout's `.cache` and `.tools` were counted before and after (unchanged).
+  The few evidence folders inside them had been copied to `artifacts/worktree-salvage-2026-12-13`.
+- 166 local branches deleted: every branch `r12/integ` already holds (`git branch --merged` or `git cherry` empty) and
+  the superseded ones (`perf/f9-fg-keys`, `perf/f9-water-merge`, `lrp/s1-clone` to `lrp/s8-guard`, `lrp/wave1`,
+  `perf/f9-lr-periphery`, `dlss/day-aclf-live`, `archive/wip-dlss-aclf`, `exp/edgerepair-lists`, `perf/f7-a2-best`,
+  `perf/f9-submit-chain`, `feat/ofxr-submit-offthread`, `feat/migrations-075`): their work is in `r12/integ` in another
+  form or in `lrp/integ`. Every head before the cleanup is listed in
+  `artifacts/worktree-salvage-2026-12-13/branches-before-prune.txt` (`git branch <name> <sha>` restores one while git
+  still holds the commit). `release/0.7.4` survives as its tag.
+- Folders in `.claude/worktrees` git did not know (`cockpitrec`, `dlss-day`, `fix64`, `stereo-fsr-base`: empty but for
+  test links) and 13 old build logs there removed; the two full dumps of the 12-11 start-up stall (90 GB) deleted, their
+  cdb analyses and minidumps kept.
+
+Left: `main`, `r12/integ`, the unmerged branches of the table above, the `archive/wip-*` records, `foveated-fg` (the
+main checkout), `codex/building-packets`, `hermes/workspace`.
 
 ### Worktrees to check before removing
 
-Most worktrees of merged or superseded branches hold nothing else. These hold uncommitted files; compare them before the
-worktree goes:
+These hold uncommitted files; compare them before the worktree goes:
 
 - `r10-lrp-pairing`: `lrp_cull.h` and `lrp_cull_test.h` (staged) differ by hash from both `lrp/s5-cull` and `lrp/integ`,
   and `test_main.cpp` is modified. Probably an early draft; compare it with `lrp/integ` first.
 - `f9-integ`: an uncommitted `KnownComponents.txt`, `tools/etw/etwcap.ps1` and an untracked `test_readout_block1.py`.
 - `r10-integ`: an uncommitted `KnownComponents.txt` only.
-- Folders in `.claude/worktrees` that git does not know as worktrees (`cockpitrec`, `dlss-day`, `fix64`,
-  `stereo-fsr-base`) and the leftover build logs there: look before deleting.
-
-## Fully merged branches (delete candidates)
-
-These have no commit that `r12/integ` lacks (`git cherry` reports none). Nothing is deleted now. Several still have a
-worktree: remove the worktree first, after listing its links (see [DEVELOPING.md](DEVELOPING.md#working-in-parallel-people-agents-scripts)).
-`main`, `r12/integ` and the branches in work are not candidates.
-
-- Fixes: `fix/app-issues-2026-12-03`, `fix/cheeky-exposure`, `fix/day-gate`, `fix/dcs-2933`, `fix/dcs-2933-f9`,
-  `fix/dcs-2933-rest`, `fix/dlss-repair-test-flake`, `fix/f7-a2slots-rt`, `fix/f7-audit-app`,
-  `fix/f7-audit-components`, `fix/f7-audit-native`, `fix/f7-cheeky-exit-crash`, `fix/f7-emptyskip2-watch`,
-  `fix/f7-fardepth-d`, `fix/f7-misc`, `fix/f7-review3`, `fix/f7-round7-app`, `fix/f7-round7-cheeky`,
-  `fix/feature-health`, `fix/issue-64`, `fix/issue65-own-quadviews`, `fix/native-issues-2026-12-03`, `fix/ofxr-drops`,
-  `fix/review-r1`, `fix/review-r3`, `fix/review-r4`, `fix/review-r5`, `fix/review-r7`, `fix/ui-text-census`,
-  `fix/water-mode3-margin`, `fix/transport-worker-start`.
-- Features: `feat/billboard-vb-spread`, `feat/cockpit-recorder`, `feat/f7-frame-contract`, `feat/fardepth-r8`,
-  `feat/ground-exact`, `feat/home-b`, `feat/small-exact`, `feat/small-exact-2`, `feat/stereo-fsr-presets`,
-  `feat/vectorxr-compat`, `feat/vram-fixes`, `feat/vram-preflight-line`, `ux/075-options`.
-- Performance: `perf/app-hygiene`, `perf/billboard-vb-spread`, `perf/chainfast2-asub`, `perf/efficiency-build`,
-  `perf/efficiency-gpu`, `perf/efficiency-rt`, `perf/f7-a2-judder`, `perf/f7-cadence`, `perf/f7-cheeky-a1`,
-  `perf/f7-cheeky-reuse`, `perf/f7-d3d11-submit`, `perf/f7-empty`, `perf/f7-emptyskip-v2`, `perf/f7-ofxr`,
-  `perf/f7-payload-levers`, `perf/f7-shaders`, `perf/f7-vbpin`, `perf/f7-vram-engine`, `perf/f7-vram-engine-2`,
-  `perf/f7-vram-ofxr`, `perf/f9-live-keys`, `perf/flat-spread`, `perf/k16-flat`, `perf/mask-replay`, `perf/ofxr-eff`,
-  `perf/ofxr-hygiene`, `perf/overhead-app`, `perf/overhead-layers`, `perf/overhead-native`, `perf/payload-hygiene`,
-  `perf/prefilter-size-cache`, `perf/recorder-probe`, `perf/small-rt`, `perf/small-rt2`, `perf/three-views-retest`,
-  `r10-submit-batch`, `r10-vbpin-gate`, `claude/perf-empty-indirect-8d88ed`.
-- Research and diagnostics: `diag/f7-instruments`, `diag/f7-instruments-g1`, `dlss/flat0`, `exp/dlss-parts-cost`,
-  `exp/edgerepair-cost`, `exp/ground-levers`.
-- Robustness: `robust/cpuopt-sound`, `robust/integ`, `robust/s1-ngmodel`, `robust/s2-visualizer`, `robust/s3-gcore`,
-  `robust/s45-scene-dx11`, `robust/s6-layout`, `robust/wave0`, `robust/s7-dev`, `robust/s7a`, `robust/s7b`,
-  `robust/s7c`, `robust/s7d`, `robust/ofxr-fg-keys`, `robust/water-merge`.
-- Integration, release and consolidation: `integ/f7-offline`, `integ/f9-offline`, `integ/frameab-test`,
-  `integ/perf-2026-12-03`, `r10/integ`, `r11/integ`, `rc/post-074`, `release/0.7.4` (tagged),
-  `review/overnight-2026-12-01`, `cons/f7-native`, `cons/f8-techdebt`, `docs/0.7.5`, `docs/census`,
-  `feat/ship-go-levers`, `feat/notices-banner`, `exp/sharp-composition`, `tool/live-rig`, `video/075`.
-- Tooling: `tool/f7-live-prep`, `tool/f7-symbols`, `tool/f7-tooling`, `tool/f7-vram-tools`, `tool/frame-ab`.
-- Agent and scratch branches: `hermes/workspace`, `worktree-agent-a39384851f150ea35`,
-  `worktree-agent-a7b20930832060f3d`, `worktree-agent-ab0080b4de5369928`, `worktree-agent-acc9b0d683b199b3e`,
-  `worktree-agent-afacc8fc4dd296b56`.
 
 ## Planned, not built
 

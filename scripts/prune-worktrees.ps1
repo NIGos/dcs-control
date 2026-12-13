@@ -7,7 +7,8 @@
 #   else stops that worktree: on 2026-12-05 a remove followed such links and emptied the main .cache and .tools.
 # - Before git worktree remove, each link is removed alone (cmd /c rmdir: the link, never its target) and the
 #   worktree is scanned again; any link left stops it.
-# - Branches: a merged branch goes with git branch -d (git refuses an unmerged one); a branch in -Superseded with -D.
+# - Branches: git branch -D, because -d judges against the checkout's own HEAD, not the integration branch; the
+#   selection above already proved each one merged into it (git cherry, or --merged), or it is named in -Superseded.
 #   Never: main, the integration branch, the branch of a checkout outside .claude/worktrees (the main checkout,
 #   other tools' worktrees), codex/* and hermes/*, and -Keep.
 # - Lists, never deletes: folders in .claude/worktrees that git does not know as worktrees, and loose files there.
@@ -67,10 +68,13 @@ foreach ($g in $go) {
     $left = Get-Links $g.path
     if ($left.Count) { "  STOPPED $($g.name): $($left.Count) link(s) still there"; continue }
     git -C $top worktree remove --force $g.path
-    if ($LASTEXITCODE) { "  FAILED  worktree remove $($g.name)"; continue }
-    git -C $top branch $(if ($g.force) { '-D' } else { '-d' }) $g.branch | Out-Null
+    if ((Test-Path -LiteralPath $g.path) -and $g.path.Length -gt $wtRoot.Length) {   # git stops at paths over 260 characters
+        Remove-Item -LiteralPath ('\\?\' + $g.path) -Recurse -Force -ErrorAction SilentlyContinue; git -C $top worktree prune
+    }
+    if (Test-Path -LiteralPath $g.path) { "  FAILED  worktree remove $($g.name)"; continue }
+    git -C $top branch -D $g.branch | Out-Null
     "  removed $($g.name) [$($g.branch)]"
 }
-foreach ($b in $merged) { git -C $top branch -d $b | Out-Null; if (-not $LASTEXITCODE) { "  deleted $b" } }
+foreach ($b in $merged) { git -C $top branch -D $b | Out-Null; if (-not $LASTEXITCODE) { "  deleted $b" } }
 foreach ($b in $superOnly) { git -C $top branch -D $b | Out-Null; if (-not $LASTEXITCODE) { "  deleted $b (superseded)" } }
 git -C $top worktree prune
