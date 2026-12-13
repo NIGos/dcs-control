@@ -1,0 +1,54 @@
+{
+  "generated": "2026-12-09T08:04:18",
+  "generator": "gen-smoke.ps1",
+  "placeholders": [
+    "@@PAYLOAD@@",
+    "@@ENGINE_INI@@",
+    "@@REPO@@",
+    "@@HEAVY_MISSION@@",
+    "@@LIVE@@"
+  ],
+  "blocks": {
+    "smoke": {
+      "items": [
+        {
+          "name": "smoke",
+          "file": "smoke\\smoke.json",
+          "arms": [
+            {
+              "name": "smoke",
+              "seconds": 236,
+              "flightSeconds": 256,
+              "fgMode": "normal"
+            }
+          ],
+          "starts": 1,
+          "minutes": 8.8,
+          "requires": [
+            {
+              "commit": "4b177d7c",
+              "what": "live key [D3D] SubmitThreadPause + MtLockBench (perf/f9-live-keys)",
+              "dll": "dcsqvcull\\DcsQvCullPayload.dll",
+              "string": "SubmitThreadPause"
+            },
+            {
+              "commit": "16130ba3",
+              "what": "d3d11 submission thread ([D3D] SubmitThread)",
+              "dll": "dcsqvcull\\DcsQvCullPayload.dll",
+              "string": "SubmitThread"
+            },
+            {
+              "commit": "58cb459e",
+              "what": "Cheeky live key DcsTransportWorker",
+              "dll": "cheeky",
+              "string": "DcsTransportWorker"
+            }
+          ],
+          "measures": "SMOKE start of the r9 package (r9c): every live key of the READY items of parts A, B, C switched once on and off; readout_smoke.py checks each engagement proof from the logs (ini reloaded lines, d3d submit ENGAGED / SWITCH / mtlock probe, vb spread with packed draws, Cheeky live reload + FEATURE_VRAM, the 3X cadence, the GPU pass table, the OpenXR capture), FLY reached, fps and cadence sane, logs written. Any FAIL stops the session."
+        }
+      ],
+      "starts": 1,
+      "minutes": 13.0
+    }
+  }
+}

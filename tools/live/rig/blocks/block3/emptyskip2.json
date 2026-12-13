@@ -30,8 +30,8 @@
       "BillboardVbSpreadTiming": "0"
     },
     "RtMeasure": {
-      "LogSec": "5",
-      "EmptySkip2": "0"
+      "EmptySkip2": "0",
+      "LogSec": "5"
     }
   },
   "profileOverrides": {
@@ -71,11 +71,11 @@
       "schedule": [
         {
           "do": "orbit",
+          "label": "F2",
           "cmd": {
             "view": "air",
             "mode": "off"
           },
-          "label": "F2",
           "at": 15.01
         },
         {
@@ -85,11 +85,11 @@
         },
         {
           "do": "orbit",
+          "label": "F1",
           "cmd": {
             "view": "cockpit",
             "mode": "off"
           },
-          "label": "F1",
           "at": 15.03
         },
         {
@@ -317,8 +317,8 @@
           "do": "engineini",
           "section": "D3D",
           "set": {
-            "BillboardVbSpreadBlock": "13",
             "BillboardVbSpreadTimePasses": "2",
+            "BillboardVbSpreadBlock": "13",
             "BillboardVbSpreadTiming": "1"
           },
           "at": 15.41
@@ -345,8 +345,8 @@
           "do": "engineini",
           "section": "D3D",
           "set": {
-            "BillboardVbSpreadBlock": "14",
             "BillboardVbSpreadTimePasses": "2",
+            "BillboardVbSpreadBlock": "14",
             "BillboardVbSpreadTiming": "1"
           },
           "at": 15.45
@@ -373,8 +373,8 @@
           "do": "engineini",
           "section": "D3D",
           "set": {
-            "BillboardVbSpreadBlock": "15",
             "BillboardVbSpreadTimePasses": "2",
+            "BillboardVbSpreadBlock": "15",
             "BillboardVbSpreadTiming": "1"
           },
           "at": 15.49
@@ -401,8 +401,8 @@
           "do": "engineini",
           "section": "D3D",
           "set": {
-            "BillboardVbSpreadBlock": "16",
             "BillboardVbSpreadTimePasses": "2",
+            "BillboardVbSpreadBlock": "16",
             "BillboardVbSpreadTiming": "1"
           },
           "at": 15.53
@@ -429,8 +429,8 @@
           "do": "engineini",
           "section": "D3D",
           "set": {
-            "BillboardVbSpreadBlock": "17",
             "BillboardVbSpreadTimePasses": "2",
+            "BillboardVbSpreadBlock": "17",
             "BillboardVbSpreadTiming": "1"
           },
           "at": 15.57
@@ -457,8 +457,8 @@
           "do": "engineini",
           "section": "D3D",
           "set": {
-            "BillboardVbSpreadBlock": "18",
             "BillboardVbSpreadTimePasses": "2",
+            "BillboardVbSpreadBlock": "18",
             "BillboardVbSpreadTiming": "1"
           },
           "at": 15.61
@@ -485,8 +485,8 @@
           "do": "engineini",
           "section": "D3D",
           "set": {
-            "BillboardVbSpreadBlock": "19",
             "BillboardVbSpreadTimePasses": "2",
+            "BillboardVbSpreadBlock": "19",
             "BillboardVbSpreadTiming": "1"
           },
           "at": 15.65
@@ -513,8 +513,8 @@
           "do": "engineini",
           "section": "D3D",
           "set": {
-            "BillboardVbSpreadBlock": "20",
             "BillboardVbSpreadTimePasses": "2",
+            "BillboardVbSpreadBlock": "20",
             "BillboardVbSpreadTiming": "1"
           },
           "at": 15.69
@@ -562,9 +562,9 @@
         },
         {
           "do": "capture",
-          "tag": "pilot_es2_on",
-          "frames": 2,
           "budget_mb": 400,
+          "frames": 2,
+          "tag": "pilot_es2_on",
           "at": 15.77
         },
         {
@@ -587,9 +587,9 @@
         },
         {
           "do": "capture",
-          "tag": "pilot_es2_off",
-          "frames": 2,
           "budget_mb": 400,
+          "frames": 2,
+          "tag": "pilot_es2_off",
           "at": 15.81
         },
         {
@@ -620,8 +620,8 @@
         },
         {
           "do": "restart",
-          "label": "es2 on",
           "timeoutSec": 120,
+          "label": "es2 on",
           "at": 15.86
         },
         {

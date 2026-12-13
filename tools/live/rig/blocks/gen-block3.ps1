@@ -5,8 +5,8 @@
 # Output (next to this script):
 #   block3\<item>.json      the scenarios (placeholders kept)
 #   block3\playlist.json    every item in the flown order (run-block3.ps1 flies a subset with -Only)
-#   plan3.json              items, arms, starts, estimated minutes; "optional" items are left out by run-block3.ps1
-#                           unless asked for (-WithEmptySkip2)
+#   plan3.json              items, arms, starts, estimated minutes; "optional" items (a1worker since 2026-12-09) are left out by
+#                           run-block3.ps1 unless asked for (-WithA1Worker)
 # Placeholders as blocks 1-2: @@PAYLOAD@@, @@ENGINE_INI@@, @@REPO@@, @@HEAVY_MISSION@@ (the heavy Germany mission).
 # Missions: vbpin, emptyskip2, a1worker, a1live fly the heavy mission (as block 2). a2slots flies the F-16 low
 #   flight (census_germany_low.miz): the only scene seen between the 2X and 3X caps (block 1 fardepth: 2X 91 %, 3X 9 %,
@@ -16,10 +16,10 @@
 #   vbpin       2 starts, as block 2 but 8 ABBA pairs (16 x 45 s) of render thread per start (review (f)).
 #   a2slots     6 starts A B C C B A (a2_a1, a2_b1, a2_c1, a2_c2, a2_b2, a2_a2): matched pairs against the clock-time
 #               drift, today's behaviour C (free_cadence 0) inside the design (claims audit 2026-12-08; a2c removed).
-#   a1worker    2 starts ON then OFF (a1_on3, a1_off3): with block 2's OFF ON ON OFF the pooled order is balanced.
+#   a1worker    OPTIONAL since 2026-12-09 (-WithA1Worker; cannot reach its criterion, MDE ~2.3 ms): 2 starts ON then OFF (a1_on3, a1_off3): with block 2's OFF ON ON OFF the pooled order is balanced.
 #   a1live      1 start, DcsTransportWorker switched LIVE (Cheeky's live INI reload: dcs_live_reload.hpp lists it as a
 #               live key, "read per evaluation"): 12 x 40 s ABBA in one start, through the rig's new 'cheekyini' step.
-#   emptyskip2  OPTIONAL (only after the watch fix is in the trial): as block 2.
+#   emptyskip2  flies since 2026-12-09 (was optional; the watch fix 677ace1a is in trial r9): as block 2.
 #   fardepth    rigplan.py's plan_fardepth (f7-integ: a window shot AND an OpenXR capture after each of 3 shots).
 #   trim2       2 starts: control (no trim) then trim at FLY +180 s (DCS frees ~2.4-2.8 GB itself at FLY +50..80 s).
 #   exitcheck   3 starts (exit_1..3), the ramp, nothing switched, then the rig's normal exit (CloseMainWindow).
@@ -93,7 +93,7 @@ function New-Scenario([string]$Name, [string]$Measures, [string]$CannotJudge, [h
 $b3 = Join-Path $Live 'block3'
 if (Test-Path -LiteralPath $b3) { Get-ChildItem -LiteralPath $b3 -Filter *.json | Remove-Item -Force }
 New-Item -ItemType Directory -Force $b3 | Out-Null
-$sc = [ordered]@{}; $optional = @('emptyskip2')   # claims audit 2026-12-08: a2c is gone (C is inside a2slots)
+$sc = [ordered]@{}; $optional = @('a1worker', 'vbpin', 'a1live', 'emptyskip2', 'exitcheck')   # method audit 2026-12-09: the first four are inside the factorial start (gen-factorial.ps1), exitcheck is folded into reading every start's exit state; they stay as FALLBACK items (run-block3.ps1 -WithFallback). Older: decided 2026-12-09: a1worker is left out (it cannot reach its criterion); emptyskip2 flies (was optional); a2c is gone (C is inside a2slots)
 
 # ---- 1 vbpin: 2 DCS starts, 8 ABBA pairs each (review (f): exact lever, only "slower" kills) ------------------------------
 function VbArm([string]$Name, [int]$Pin, [string]$Pack0, [string[]]$RtWords, [string[]]$GpuWords, [hashtable]$PackOf) {
@@ -116,9 +116,14 @@ $sc['vbpin'] = New-Scenario 'vbpin' `
   @{ RtMeasure = @{ EmptySkip2 = '0' } } @($s1, $s2) @('2 DCS starts', '[D3D] BillboardPinAtCreation 2 / 1 per start, BillboardPack switched live')
 
 # ---- 2 a2slots: 6 DCS starts A B C C B A on the low flight ---------------------------------------------------------------
+# fable strategy audit 2026-12-09 (fg.md c1 problem 2, sharpness): after the windows, 3 OpenXR captures of A2_CAP_FRAMES consecutive
+# submissions (real and generated, as the eye gets them) 10 s apart on the held pose (HoldPose), the same FLY offsets in every
+# start, tag "a2_<b|c>_<k>": the reader's fine-detail-retained check (B against C).
+$A2CapFrames = 8
+function A2Caps([string]$Word) { foreach ($k in 1..3) { Step 'mark' @{ label = "img $k" }; Step 'capture' @{ frames = $A2CapFrames; budget_mb = 800; tag = "a2_$($Word)_$k" }; Step 'wait' @{ seconds = 10 } } }
 function A2Arm([string]$Name, [string]$Fc, [string]$Slots, [string]$Word) {
   $a = New-Arm $Name @{ ofxr = [pscustomobject]@{ free_cadence = $Fc; free_cadence_slots = $Slots } }
-  Set-Schedule $a (@(Lead) + @(Win 6 "a2 $Word" 50) + @(Step 'mark' @{ label = 'end' })); $a
+  Set-Schedule $a (@(Lead) + @(Win 6 "a2 $Word" 50) + @(A2Caps $Word) + @(Step 'mark' @{ label = 'end' })); $a
 }
 function Set-A2Keys($s) {
   $s.ofxr = [pscustomobject]@{ adaptive_frame_gen = '1'; adaptive_cadence = '1'; frame_contract = '1' }
@@ -130,12 +135,23 @@ function Set-A2Keys($s) {
 # claims audit (2026-12-08): today's behaviour C (free_cadence=0) inside the balanced design, A B C C B A, 6 starts; the
 # optional a2c item is gone (run-block3.ps1 -WithA2C is a no-op). Mark labels: "win <k> a2 a" / "win <k> a2 b" /
 # "win <k> a2 c" (k = 1..6 per start), then "end".
-$a2 = @((A2Arm 'a2_a1' '1' '0' 'a'), (A2Arm 'a2_b1' '1' '1' 'b'), (A2Arm 'a2_c1' '0' '0' 'c'), (A2Arm 'a2_c2' '0' '0' 'c'), (A2Arm 'a2_b2' '1' '1' 'b'), (A2Arm 'a2_a2' '1' '0' 'a'))
+# method audit 2026-12-09 (c) item 5: C B B C, four starts (arm A dropped: the pilot chose "only the best implementation", PLAN.md:350)
+$a2 = @((A2Arm 'a2_c1' '0' '0' 'c'), (A2Arm 'a2_b1' '1' '1' 'b'), (A2Arm 'a2_b2' '1' '1' 'b'), (A2Arm 'a2_c2' '0' '0' 'c'))
 $sc['a2slots'] = New-Scenario 'a2slots' `
-  'A2 free cadence slots, 6 DCS starts A B C C B A (A free_cadence=1; B free_cadence=1 + free_cadence_slots=1; C free_cadence=0 = today''s behaviour) on the F-16 low flight (between the 2X and 3X caps), Auto factor with adaptive cadence, [Contract] Enable=1 + [ofxr] frame_contract=1, 6 x 50 s windows each. Judged per matched pair (A1/B1, B2/A2; C1/C2 against both); a criterion passes or kills only when both pairs agree. Pass: B fps within 2 % of A, B late and repeats <= 1.1 x A (count floor 20), B render thread <= A + 0.5 ms. Kill: fps < A - 3 %, repeats > 1.25 x A, render thread > A + 0.5 ms (both pairs). NO DATA without record 41 a=3 in B. Step sd: judder.py on C1/C2 gives the reference for B (B <= 0.9 x C passes, >= C kills). PILOT CHECK separate.' `
+  'A2 free cadence slots, 4 DCS starts C B B C (B free_cadence=1 + free_cadence_slots=1; C free_cadence=0 = today''s behaviour; arm A dropped 2026-12-09) on the F-16 low flight (between the 2X and 3X caps), Auto factor with adaptive cadence, [Contract] Enable=1 + [ofxr] frame_contract=1, 6 x 50 s windows each. Judged per adjacent pair (C1/B1, B2/C2; the guards use C as the reference too); a criterion passes or kills only when both pairs agree. Pass: B fps within 2 % of A, B late and repeats <= 1.1 x A (count floor 20), B render thread <= A + 0.5 ms. Kill: fps < A - 3 %, repeats > 1.25 x A, render thread > A + 0.5 ms (both pairs). NO DATA without record 41 a=3 in B. Step sd: judder.py on C1/C2 gives the reference for B (B <= 0.9 x C passes, >= C kills). PILOT CHECK separate.' `
   'Judder the pilot sees (separate PILOT CHECK); scenes at a cadence cap.' `
-  @{ Contract = @{ Enable = '1' } } $a2 @('6 DCS starts A B C C B A', 'OFXR keys per start in the flown copy') $Low
+  @{ Contract = @{ Enable = '1' } } $a2 @('4 DCS starts C B B C', 'OFXR keys per start in the flown copy') $Low
 Set-A2Keys $sc['a2slots']
+# a2scout (fg.md c1 problem 4): 3 minutes of arm C alone, same mission, pose and keys, flown BEFORE the four starts.
+# run-block3.ps1 reads it and flies a2slots only when 2X and 3X each hold 15-85 % of the clean seconds (else the scene
+# sits at a cadence cap: re-pick the scene, the 41 minutes would show nothing).
+$scoutArm = New-Arm 'a2_scout' @{ ofxr = [pscustomobject]@{ free_cadence = '0'; free_cadence_slots = '0' } }
+Set-Schedule $scoutArm (@(Lead) + @(Win 3 'a2 scout' 60) + @(Step 'mark' @{ label = 'end' }))
+$sc['a2scout'] = New-Scenario 'a2scout' `
+  'A2 scout: arm C (free_cadence=0, today''s adaptive cadence) alone for 3 x 60 s on the a2slots mission and pose. GO (fly a2slots) when 2X and 3X each hold 15-85 % of the clean seconds (OFXR cadence records); else STOP: the scene is pinned at a cadence, re-pick the scene.' `
+  'Anything but the cadence mix.' `
+  @{ Contract = @{ Enable = '1' } } @($scoutArm) @('1 DCS start (C keys)') $Low
+Set-A2Keys $sc['a2scout']
 
 # ---- 3 a1worker: 2 more cross-start arms (ON then OFF); a1live: ABBA inside one start --------------------------------------
 $a1 = @()
@@ -152,7 +168,7 @@ $sc['a1worker'] = New-Scenario 'a1worker' `
   @{} $a1 @('2 DCS starts, 1 mission restart each', 'Cheeky DcsTransportWorker in the deployed Cheeky ini per start (written back after each flight)')
 $al = New-Arm 'a1live' @{ cheekyIni = [pscustomobject]@{ DcsTransportWorker = '0' } }
 $st = @(Lead); $k = 0
-foreach ($w in 'off', 'on', 'on', 'off', 'off', 'on', 'on', 'off', 'off', 'on', 'on', 'off') {
+foreach ($w in 'off', 'on', 'on', 'off', 'off', 'on', 'on', 'off', 'off', 'on', 'on', 'off', 'off', 'on', 'on', 'off') {   # review I6: 8 pairs (was 6)
   $k++; $st += Step 'cheekyini' @{ set = [ordered]@{ DcsTransportWorker = $(if ($w -eq 'on') { '1' } else { '0' }) } }
   $st += Step 'mark' @{ label = "block $k a1live $w" }; $st += Step 'wait' @{ seconds = 40 }
 }
@@ -163,7 +179,17 @@ $sc['a1live'] = New-Scenario 'a1live' `
   'The DLSS 5 toggle; a visible difference in the focus view (PILOT CHECK); a switch Cheeky does not apply live in this build (then NO DATA).' `
   @{} @($al) @('1 DCS start', 'the deployed Cheeky ini rewritten during the flight (rig step cheekyini), written back after it')
 
-# ---- 4 emptyskip2: as block 2 (OPTIONAL: only after the watch fix is in the trial) -----------------------------------------
+# live-ready review I6 (2026-12-08): vbpin and a1live are exact levers read as non-inferiority (+0.3 ms, one-sided 95 % t,
+# margin stated before the flight). With FG on (pair sd 0.52 ms, block 2) 8 pairs pass a true 0 only ~40 % of the time;
+# with FG off (pair sd ~0.17 ms, G11 lab) ~99 %. Neither lever needs FG (vbpin: billboard VBs on the render thread;
+# a1live: Cheeky's focus DLSS transport, run per rendered frame), so both fly with frame generation off.
+foreach ($n in 'vbpin', 'a1live') {
+  $sc[$n].profileOverrides | Add-Member -NotePropertyName frameGen -NotePropertyValue 'Off' -Force
+  $sc[$n].fgMode = 'normal'
+  $sc[$n].sideEffects = @($sc[$n].sideEffects | ForEach-Object { $_ -replace 'frame generation foveated', 'frame generation OFF (review I6: the lab noise)' })
+}
+
+# ---- 4 emptyskip2: as block 2 (flies since 2026-12-09; the watch fix 677ace1a is in trial r9) -----------------------------------------
 $es = New-Arm 'emptyskip2' @{}
 $st = @(Lead); $k = 0
 foreach ($w in 'off', 'on', 'on', 'off', 'off', 'on', 'on', 'off', 'off', 'on', 'on', 'off') {
@@ -224,7 +250,7 @@ $sc['exitcheck'] = New-Scenario 'exitcheck' `
   @{} $exArms @('3 DCS starts') $Ramp
 
 # ---- write, playlist, plan3.json --------------------------------------------------------------------------------------
-$order = @('vbpin', 'a2slots', 'a1worker', 'a1live', 'emptyskip2', 'fardepth', 'trim2', 'exitcheck')
+$order = @('a2scout', 'a2slots', 'fardepth', 'trim2', 'vbpin', 'a1worker', 'a1live', 'emptyskip2', 'exitcheck')   # default items first; the fallbacks last
 # rig audit 2026-12-08 I1: the commits each verdict depends on. run-block1.ps1 FAILs a real run (WARN for -DryRun)
 # unless each commit is an ancestor of the trial's manifest commit (git merge-base --is-ancestor, -Repo), and checks
 # "string" in the deployed DLL ("dll": a path under files\components, or "cheeky" = the Cheeky variant the profile deploys).
@@ -233,7 +259,8 @@ $cheekyFix = [ordered]@{ commit = '01e798a5'; what = 'Cheeky exit fix (NGX hooks
 $requires = @{
   exitcheck  = @($cheekyFix)
   a1live     = @($cheekyFix)
-  a2slots    = @([ordered]@{ commit = '48af4407'; what = 'OFXR 0211: free cadence slots place every free pair (no new string in the layer)' })
+  a2scout    = @()
+  a2slots    = @([ordered]@{ commit = '48af4407'; what = 'OFXR free cadence slots place every free pair (48af4407 lineage; 0211 is folded into 0210 in integ/f9-offline; no new string in the layer)' })
   emptyskip2 = @([ordered]@{ commit = '677ace1a'; what = 'EmptySkip2 write watch reaches coverage under the split filter'; dll = 'dcsqvcull\DcsQvCullPayload.dll'; string = 'no covered check for' })
 }
 $items = @(); $pi = @(); $total = 0.0; $totalAll = 0.0; $nDef = 0

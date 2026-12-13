@@ -1,0 +1,80 @@
+{
+  "generated": "2026-12-09T12:25:53",
+  "generator": "gen-water.ps1",
+  "placeholders": [
+    "@@PAYLOAD@@",
+    "@@ENGINE_INI@@",
+    "@@REPO@@",
+    "@@LIVE@@"
+  ],
+  "keys": {
+    "water": {
+      "kind": "engine",
+      "section": "Water",
+      "key": "MergeWaterSample",
+      "off": "0",
+      "on": "1",
+      "exact": "3",
+      "placeholder": false,
+      "what": "0 off, 1 merge a view's water sample into its main sample when contained, 3 observe"
+    }
+  },
+  "blocks": {
+    "water": {
+      "items": [
+        {
+          "name": "water",
+          "file": "water\\water.json",
+          "arms": [
+            {
+              "name": "water",
+              "seconds": 941,
+              "flightSeconds": 961,
+              "fgMode": "normal"
+            }
+          ],
+          "starts": 1,
+          "minutes": 20.5,
+          "optional": false,
+          "keys": [
+            "water"
+          ],
+          "blocks": 16,
+          "blockSec": 45,
+          "placeholderKeys": [],
+          "requires": [
+            {
+              "branch": "perf/f9-water-merge",
+              "commit": "(the branch tip at flight time)",
+              "what": "live key [Water] MergeWaterSample",
+              "dll": "dcsqvcull\\DcsQvCullPayload.dll",
+              "string": "MergeWaterSample",
+              "payloadArg": true
+            },
+            {
+              "branch": "perf/f9-water-merge",
+              "commit": "(the branch tip at flight time)",
+              "what": "the window line of the lever",
+              "dll": "dcsqvcull\\DcsQvCullPayload.dll",
+              "string": "water merge: mode=",
+              "payloadArg": true
+            },
+            {
+              "branch": "perf/f9-water-merge",
+              "commit": "(the branch tip at flight time)",
+              "what": "the exactness instrument",
+              "dll": "dcsqvcull\\DcsQvCullPayload.dll",
+              "string": "water frustum: f=",
+              "payloadArg": true
+            }
+          ],
+          "measures": "water: F9 water sample merge ([Water] MergeWaterSample live; normal payload of perf/f9-water-merge). One start on the F-14B Afghanistan ground scene, FG OFF with DLSS as in the pilot profile (cap1 2026-12-09: uncapped, so the frame interval can move; the pilot FG regime paces the app at 90/3 or 90/2 there, 2026-12-02 F-14B ground start 42 % of its perf lines capped). FIRST the exactness: the instrument ([Water] FrustumLogEvery) and 30 s of mode 3 (observe) must show every view's water frustum inside its main one (water merge lines: outside 0, decode 0, fault 0, engaged > 0). Then in-start ABBA 16 x 45 s (on = 1) after a 90 s A/A (not capped: <= 50 % of its perf lines capped, else INVALID / watchdog ABORT \"capped: frame interval cannot move\", capcheck.py). GO: frame interval B - A one-sided 95 % upper bound < 0, the image triple identical within its noise (b vs a1 and a2 not above a1 vs a2), 0 protection-path changes (the only code patch of the lever is Visualizer+0xcb6e0, outside edterrainGraphics41 and every excluded range), merged in every B block and in no A block, clean exit. NO-GO: the two-sided interval lies entirely above 0, or the image differs."
+        }
+      ],
+      "starts": 1,
+      "minutes": 25.0,
+      "startsWithOptional": 1,
+      "minutesWithOptional": 25.0
+    }
+  }
+}

@@ -85,7 +85,7 @@ def bbox_line(s, self_us):
 
 def plan(path):
     items = [('live1_aa', ['live1_aa_1', 'live1_aa_2']), ('live1_cad', ['live1_cad_abba']), ('g9copy', ['g9copy_normal', 'g9copy_foveated']),
-             ('instr', ['instr']), ('vramreg', ['vramreg']), ('lazyevict', ['lazyevict']), ('trim', ['trim']), ('fardepth', ['fardepth']),
+             ('instr', ['instr']), ('vramreg', ['vramreg']), ('lazyevict', ['lazyevict']), ('trim', ['trim', 'trim_ctl']), ('fardepth', ['fardepth']),
              ('heavy', ['heavy']), ('vramhog', ['vramhog'])]
     fg = {'g9copy_normal': 'normal', 'g9copy_foveated': 'foveated'}
     p = {'blocks': {'block1': {'items': [{'name': n, 'arms': [{'name': a, 'seconds': 165, 'fgMode': fg.get(a)} for a in arms]} for n, arms in items]}}}
@@ -184,7 +184,7 @@ with tempfile.TemporaryDirectory() as root:
           'G9 / A3: same number, per FG-on frame in the flight window (1X frames and load copies excluded)', md[:6000])
     check('**PASS**' in row(md, 'instr') and '5.00 us = 0.0050 ms per frame' in md, 'G3: self_us 5 us in the ON blocks -> ships ON', row(md, 'instr') + md[:6000])
     check('**PASS**' in row(md, 'lazyevict') and 'evicted 2, made resident 1, failures 0' in md, 'C: evictions, no failure, no hitch -> PASS', row(md, 'lazyevict'))
-    check('**PASS**' in row(md, 'trim') and '+10 s: -420 MB' in md, 'H: real "+10 s: local usage" line, -420 MB, no hitch -> PASS', row(md, 'trim'))
+    check('**NOT RESOLVED**' in row(md, 'trim') and '+10 s: -420 MB' in md and 'NO CONTROL' in section(md, 'trim'), 'H: -420 MB at +10 s, no hitch, NO control arm -> NOT RESOLVED (DCS drops 2.4-2.8 GB by itself; GO/NO-GO audit)', row(md, 'trim') + section(md, 'trim'))
     check('**PILOT CHECK**' in row(md, 'fardepth') and 'hud1.png' in md, 'D: mask on + frames -> PILOT CHECK with the shots', row(md, 'fardepth'))
     check('**PASS**' in row(md, 'vramhog') and 'closed DCS: True' in md, 'G5: guard closed DCS -> PASS', row(md, 'vramhog'))
     check('**NO DATA**' in row(md, 'heavy') and '**NO DATA**' in row(md, 'vramreg'), 'missing flights -> NO DATA, not a crash', row(md, 'heavy'))
@@ -258,5 +258,50 @@ with tempfile.TemporaryDirectory() as root:
           'H: a KILL from an arm with run.json error -> NO DATA (aborted) (I3)', section(md, 'trim'))
     check('**REPORT**' in row(md, 'vramhog') and 'longest contiguous run < -512 MB past the grace: 30 s' in section(md, 'vramhog'),
           'G5: 2-s samples, over budget in 30 s runs (> 40 samples in all) -> no KILL: seconds of one run, not samples (M4)', section(md, 'vramhog'))
+    # ---- run 6 / 7: trim WITH a control arm (the same rule as trim2): flat control -> PASS; the control drops 2.4 GB by itself -> NOT RESOLVED
+    def trim_pair(name, ctl_drop):
+        rigx = os.path.join(root, name, 'rig'); tt = T + 11 * 3600; tc = T + 12 * 3600
+        tr_ = perf(tt, 60) + [f'{ts(tt + 70)} dxgi trim: #1 at flight +70 s: local usage 24000 MB -> 23500 MB (budget 29000 MB), non-local 300 -> 280 MB, Trim 900 us',
+                              f'{ts(tt + 72)} dxgi trim: #1 +2 s: local usage 23550 MB (-450 MB vs before the call)',
+                              f'{ts(tt + 80)} dxgi trim: #1 +10 s: local usage 23580 MB (-420 MB vs before the call)']
+        arm(rigx, f'trim_trim_{ST}_off', {'DcsQvCull.log': '\n'.join(sorted(tr_)) + '\n', 'run.json': {'fly': iso(tt), 'started': iso(tt - 5)}})
+        vr = [f'{ts(tc + 10 * k)} vram: DCS uses {24000 - int(ctl_drop * max(0, min(1, (10 * k - 70) / 10)))} of 29000 MB local budget (80%), non-local 300 MB' for k in range(14)]
+        arm(rigx, f'trim_trim_ctl_{ST}_off', {'DcsQvCull.log': '\n'.join(sorted(perf(tc, 60) + vr)) + '\n', 'run.json': {'fly': iso(tc), 'started': iso(tc - 5)}})
+        return readout(root, name)
+    p, md = trim_pair('run6', 0)
+    check('**PASS**' in row(md, 'trim') and 'control +0 MB' in md and 'net -420 MB' in md, 'H: control arm flat -> net -420 MB -> PASS (trim2 rule)', section(md, 'trim'))
+    p, md = trim_pair('run7', 2400)
+    check('**NOT RESOLVED**' in row(md, 'trim') and 'control -2400 MB' in md, 'H: the control drops 2400 MB by itself in the same window -> net +1980 MB, NOT RESOLVED', section(md, 'trim'))
+    # ---- DCS not in front (foreground.tsv) is dirty for every arm, with or without keepDcsFront (GO/NO-GO audit 2026-12-09)
+    sys.path.insert(0, HERE)
+    import readout_block1 as rb_
+    rig8 = os.path.join(root, 'run8', 'rig'); t8 = T + 20 * 3600
+    fgrows = 'time\tforeground\tdcsForeground\n' + ''.join(f'{iso(t8 + s)}\tPickerHost\tfalse\n' for s in range(0, 100, 2))
+    arm(rig8, f'x_x_{ST}_off', {'foreground.tsv': fgrows, 'run.json': {}})
+    arm(rig8, f'y_y_{ST}_off', {'foreground.tsv': fgrows.replace('PickerHost\tfalse', 'DCS\ttrue'), 'run.json': {}})
+    arm(rig8, f'z_z_{ST}_off', {'run.json': {}})
+    sp, ep = DAY + dt.timedelta(seconds=t8 + 10), DAY + dt.timedelta(seconds=t8 + 60)
+    check('DCS not in front' in rb_.dcs_not_front(os.path.join(rig8, f'x_x_{ST}_off'), sp, ep), 'foreground: PickerHost in front in a window of an arm WITHOUT keepDcsFront -> dirty')
+    check(rb_.dcs_not_front(os.path.join(rig8, f'y_y_{ST}_off'), sp, ep) == '', 'foreground: DCS in front -> clean')
+    check(rb_.dcs_not_front(os.path.join(rig8, f'z_z_{ST}_off'), sp, ep) == '', 'foreground: no foreground.tsv -> unknown, not excluded')
+
+# ---- review rev1 #12: a time-of-day stamp of another day is not placed inside the flight; per file the last unbroken run
+import readout_block1 as rb_  # noqa: E402
+with tempfile.TemporaryDirectory() as _t:
+    _a = os.path.join(_t, 'x_x_1209-1500_off'); os.makedirs(_a)
+    with open(os.path.join(_a, 'marks.tsv'), 'w', encoding='utf-8') as fh:
+        fh.write('time\tqpc\tlabel\n2026-12-09T15:00:00\t1\tF2\n2026-12-09T15:20:00\t2\tend\n')
+    # yesterday 15:05-15:30 (same time of day as today's flight), then today 15:00-15:20 appended after it
+    ls = [f'15:{m:02d}:00.000 perf: fps=40.0 yesterday' for m in range(5, 31, 5)] + [f'15:{m:02d}:00.000 perf: fps=50.0 today' for m in range(0, 21, 5)]
+    tl = rb_.timed(_a, ls)
+    check(len(tl) == 5 and all('today' in l for _, l in tl), f'rev1 #12: yesterday\'s 15:05-15:30 lines before today\'s 15:00-15:20 are dropped (last unbroken run; old Clock kept them as today): {len(tl)} lines')
+    # threads interleave by milliseconds, and a real midnight rolls forward: neither breaks the run
+    ls2 = ['23:59:58.100 a', '23:59:58.050 b', '23:59:59.900 c', '00:00:01.000 d', '00:00:00.990 e']
+    with open(os.path.join(_a, 'marks.tsv'), 'w', encoding='utf-8') as fh:
+        fh.write('time\tqpc\tlabel\n2026-12-09T23:59:00\t1\tF2\n')
+    tl2 = rb_.timed(_a, ls2)
+    check(len(tl2) == 5 and tl2[3][0].day == 10, 'rev1 #12: millisecond interleave and a real midnight keep one run (5 lines, 00:00:01 on the next day)')
+    check(len(rb_.last_run([(dt.datetime(2026, 12, 9, 15, 0), 'a'), (dt.datetime(2026, 12, 9, 14, 57, 59), 'b')])) == 1,
+          'rev1 #12: a step back of more than RUN_SLACK_S (121 s) starts a new run')
 print(f'{passes} passed, {fails} failed')
 sys.exit(1 if fails else 0)

@@ -22,6 +22,22 @@ The only change against the originals: in `rig\blocks\a6-repeat.ps1` the user te
 | `readout_srvtrim.py` | W-18 `[Model] SrvTailTrim`: verify + ABBA rules pre-registered in its docstring (written here first, 2026-12-11; copy it next to `readout_refly.py` in the round's live folder, or pass `--engine-dir`). |
 | `test_readout_srvtrim.py` | Its own rules (verify, engagement, verdict) on synthetic lines; needs no engine: `py -3 -I test_readout_srvtrim.py`. |
 
+## readers/: every reader (2026-12-13)
+
+Since 2026-12-13 the sync copies every `*.py` of `artifacts\fable-audit-2026-12-07\live`: each `readout_*.py` that
+gives a Retest queue verdict (its rule is pre-registered in its docstring; MEASUREMENTS names it with a sha256 prefix
+of the working copy), the helper modules they import (`early.py`, `early_generic.py`, `cheeky_lines.py`, `exitrule.py`,
+`capcheck.py` and the others) and their `test_*.py`. A reader amended before a flight (a labelled amendment in the
+file) shows here as a diff in the next sync commit, so the amendment has a date and a commit.
+
+## rig/flights/ and rig/flights/archive/ (from artifacts\fable-audit-2026-12-07\live)
+
+| Folder | What it is |
+|---|---|
+| `rig/flights/fly-r12-*.ps1`, `fly-w18-*`, `fly-cand-*`, `fly-a2e-*` | One script per flight of the current round: fills the scenario from `fly-r12-lib.ps1`, runs the pre-flight, flies through `go-fgdiag.ps1` and calls its reader. `-PreflightOnly` and `-DryRun` start nothing. |
+| `rig/flights/` other scripts | Helpers of those flights: watchdog, hang dump, ETW symbols, session runner, deploy check, WPR readout, their tests. |
+| `rig/flights/archive/` | Flights and generators of earlier rounds (r9-r11, blocks 4-5, LR periphery, refly, vbgate): kept as the record of how their verdicts were taken; not maintained. |
+
 ## rig/ (from artifacts\motion-study\fg-diag and its tools\)
 
 | File | What it is |

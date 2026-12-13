@@ -76,7 +76,7 @@ param([Parameter(Mandatory)][string]$Scenario, [string]$Arm, [switch]$Both, [swi
   [string]$PimaxClient = $env:DCSC_PIMAX_CLIENT, [string]$PimaxReboot = $env:DCSC_PIMAX_REBOOT, [string]$QuietLock = $env:DCSC_QUIET_LOCK, [string]$IdleDeadline,
   # rig audit 2026-12-08 I5: the pilot's "I use the PC" flag, checked before each arm (default <repo>\artifacts\.lane\pilot-busy.flag)
   [string]$PilotBusyFlag = $env:DCSC_PILOT_BUSY_FLAG,
-  [Parameter(Mandatory)][string]$Cli, [string]$RigTools = 'E:\Storage\Code Projects\DCSControl\.claude\worktrees\consolidate-07\tools\rig')
+  [Parameter(Mandatory)][string]$Cli, [string]$RigTools = $(if ($env:DCSC_RIG_TOOLS) { $env:DCSC_RIG_TOOLS } else { 'E:\Storage\Code Projects\DCSControl\tools\rig' }))
 $ErrorActionPreference = 'Stop'
 if ($FlyArms) { $FlyArms = @($FlyArms | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ }) }      # pwsh -File hands a list over as one string
 $Rig     = [IO.Path]::GetFullPath($RigTools)   # validation-08: -RigTools
@@ -568,7 +568,7 @@ function New-RigCopy([string]$RunDir, $Sc, [string]$SwapDll, $Rec) {
     Copy-Item -LiteralPath $f.FullName -Destination $to -Force; $n++
   }
   $from = [regex]::Escape($src.Replace('\', '\\'))
-  foreach ($j in @(Get-ChildItem -LiteralPath (Join-Path $dst 'layers') -Filter '*.json' -File) + (Get-Item -LiteralPath (Join-Path $dst 'launch.json'))) {
+  foreach ($j in @(Get-ChildItem -LiteralPath (Join-Path $dst 'layers') -Filter '*.json' -File -ErrorAction SilentlyContinue) + (Get-Item -LiteralPath (Join-Path $dst 'launch.json'))) {
     $t = [IO.File]::ReadAllText($j.FullName)
     Write-Utf8 $j.FullName ([regex]::Replace($t, $from + '(?=\\\\|")', { $dst.Replace('\', '\\') }, 'IgnoreCase'))
   }
@@ -582,7 +582,9 @@ function New-RigCopy([string]$RunDir, $Sc, [string]$SwapDll, $Rec) {
   }
   $flownSha = $(if ($hasOfxr) { Sha $layerDll } else { 'none' })
   if ($QvDll) {
-    $qvIn = Join-Path $dst 'quadviews\XR_APILAYER_MBUCCHIA_quad_views_foveated.dll'; $qvWas = Sha $qvIn
+    $qvIn = Join-Path $dst 'quadviews\XR_APILAYER_MBUCCHIA_quad_views_foveated.dll'
+    if (-not (Test-Path -LiteralPath $qvIn)) { throw "-QvDll given but the applied profile has no Quad Views layer ($qvIn missing: Quad Views off in the profile)" }   # noqv3
+    $qvWas = Sha $qvIn
     if (-not (Test-Path -LiteralPath $QvDll -PathType Leaf)) { throw "Quad Views DLL to fly not found: $QvDll" }
     Copy-Item -LiteralPath $QvDll -Destination $qvIn -Force; if ((Sha $qvIn) -ne (Sha $QvDll)) { throw 'the Quad Views DLL in the copy is not the one given' }
     Note "Quad Views layer DLL: installed (applied profile) sha256 $qvWas; flown (the copy) sha256 $(Sha $qvIn) = $QvDll"
@@ -592,7 +594,9 @@ function New-RigCopy([string]$RunDir, $Sc, [string]$SwapDll, $Rec) {
   if ($Rec) { $Rec.ofxrInstalledSha256 = $installedSha; $Rec.ofxrFlownSha256 = $flownSha; $Rec.ofxrFlownFrom = $(if ($SwapDll) { $SwapDll } else { 'installed' }) }
   if ($hasOfxr) { Edit-IniFile (Join-Path $dst 'ofxr\ofxr_bridge.ini') 'ofxr' $Sc.ofxr
   Edit-IniFile (Join-Path $dst 'ofxr\ofxr_bridge.ini') 'diagnostics' $Sc.diagnostics }
-  Edit-IniFile (Join-Path $dst 'quadviews\settings.cfg') 'exe:DCS' $Sc.quadviews
+  $hasQv = Test-Path -LiteralPath (Join-Path $dst 'quadviews\settings.cfg')   # 2026-12-09: stereo items fly with Quad Views off (no quadviews folder)
+  if ($hasQv) { Edit-IniFile (Join-Path $dst 'quadviews\settings.cfg') 'exe:DCS' $Sc.quadviews }
+  elseif ($Sc.quadviews -and @($Sc.quadviews.PSObject.Properties).Count) { throw 'the scenario edits Quad Views but the applied profile has no Quad Views (quadviews\settings.cfg missing)' }
   # the capture layer: LAST in the list = closest to the runtime, below the frame-generation layer
   $lp = Join-Path $dst 'launch.json'; $launch = [IO.File]::ReadAllText($lp) | ConvertFrom-Json
   $names = @(([string]$launch.environment.XR_ENABLE_API_LAYERS -split ';') | Where-Object { $_ -and $_ -ne $TapName })
@@ -649,7 +653,7 @@ function New-RigCopy([string]$RunDir, $Sc, [string]$SwapDll, $Rec) {
   Write-Utf8 $lp ($launch | ConvertTo-Json -Depth 8)
   # checks: nothing points into the source; every layer library exists; the settings file is the copy's
   foreach ($p in $launch.environment.PSObject.Properties) { foreach ($part in ([string]$p.Value -split ';')) { if ($part -and $part.StartsWith($src + '\', [StringComparison]::OrdinalIgnoreCase)) { throw "launch.json $($p.Name) still points into the source: $part" } } }
-  foreach ($m in Get-ChildItem -LiteralPath (Join-Path $dst 'layers') -Filter '*.json' -File) {
+  foreach ($m in Get-ChildItem -LiteralPath (Join-Path $dst 'layers') -Filter '*.json' -File -ErrorAction SilentlyContinue) {
     $lib = [string]([IO.File]::ReadAllText($m.FullName) | ConvertFrom-Json).api_layer.library_path
     # 2026-12-03: a third-party layer the app loads explicitly from its install folder (VectorXR, Ultraleap) is allowed
     # outside the copy, as long as it is not inside the applied (source) folder
@@ -658,9 +662,9 @@ function New-RigCopy([string]$RunDir, $Sc, [string]$SwapDll, $Rec) {
     if ($extOk -and -not $lib.StartsWith($dst + '\', [StringComparison]::OrdinalIgnoreCase)) { Note "external layer kept at its install path: $($m.Name) -> $lib" }
     if (-not (Test-Path -LiteralPath $lib)) { throw "$($m.Name): library missing: $lib" }
   }
-  if (-not ([string]$launch.environment.DCSVR_QUAD_SETTINGS).StartsWith($dst + '\', [StringComparison]::OrdinalIgnoreCase)) { throw "DCSVR_QUAD_SETTINGS is not in the copy: $($launch.environment.DCSVR_QUAD_SETTINGS)" }
+  if ($hasQv -and -not ([string]$launch.environment.DCSVR_QUAD_SETTINGS).StartsWith($dst + '\', [StringComparison]::OrdinalIgnoreCase)) { throw "DCSVR_QUAD_SETTINGS is not in the copy: $($launch.environment.DCSVR_QUAD_SETTINGS)" }
   $ini = $(if (-not $hasOfxr) { 'none (frame generation off)' } else { ([IO.File]::ReadAllText((Join-Path $dst 'ofxr\ofxr_bridge.ini')) -split "`r?`n" | Where-Object { $_ -match '^(foveated_\w+|deep_pipeline|pipelined_deep_hold|adaptive_frame_gen|adaptive_cadence|triple_frame_gen|smooth_cursor|hud_symbology|hud_capture|logging_enabled|frame_records)=' }) -join ' ' })
-  $qv = ([IO.File]::ReadAllText((Join-Path $dst 'quadviews\settings.cfg')) -split "`r?`n" | Where-Object { $_ -match '^(dcsvr_two_layers|debug_\w+|force_no_eye_tracking)=' }) -join ' '
+  $qv = if (-not $hasQv) { 'off (no quadviews folder)' } else { ([IO.File]::ReadAllText((Join-Path $dst 'quadviews\settings.cfg')) -split "`r?`n" | Where-Object { $_ -match '^(dcsvr_two_layers|debug_\w+|force_no_eye_tracking)=' }) -join ' ' }
   Note "copy of $($a.Id) ($n files) -> $dst; layers: $($launch.environment.XR_ENABLE_API_LAYERS); ofxr: $ini; quad views: $qv"
   $dst
 }
@@ -732,6 +736,14 @@ function Get-FlyLine([datetime]$After = [datetime]::MinValue, [string]$LogPath =
     $at = (& $utc $h.Groups[1].Value).AddSeconds(-[double]$h.Groups[3].Value)
     if ($at -gt $After) { return [pscustomobject]@{ At = $at; Aircraft = "(model time $($h.Groups[2].Value) s)"; By = 'model time (rig autostart)' } }
   }
+  # 2026-12-09 (review 1, item 21): without WWT and without the module, DCS's own first model-time line marks the start.
+  # Only the FIRST ANTIFREEZE after a "loadMission Done" counts (review 2, item 11: DCS logs it again on every pause / unpause).
+  $loads = @([regex]::Matches($log, '(?m)^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d{3}) \S+\s+Dispatcher \(Main\): loadMission Done') | ForEach-Object { & $utc $_.Groups[1].Value })
+  $afs = @([regex]::Matches($log, '(?m)^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d{3}) \S+\s+WORLD \(Main\): ModelTimeQuantizer: ANTIFREEZE ENABLED') | ForEach-Object { & $utc $_.Groups[1].Value })
+  foreach ($ld in $loads) {
+    $at = $afs | Where-Object { $_ -gt $ld } | Select-Object -First 1
+    if ($at -and $at -gt $After) { return [pscustomobject]@{ At = $at; Aircraft = '(model time started)'; By = 'ANTIFREEZE line' } }
+  }
   $null
 }
 # validation-08 round 4: the headset awake and the session FOCUSED (round 3: display asleep, session VISIBLE, DCS at
@@ -756,12 +768,22 @@ function ConvertTo-LogTimes([string[]]$Stamps, [datetime]$Anchor) {
 # The perf age is read at most every 2 s (the log's last 1 MB); no perf line yet = not judged here (the awake check owns it).
 function Test-DcsFrozen {
   $p = Get-Process DCS -ErrorAction SilentlyContinue | Select-Object -First 1
+  if ($p) { try { $null = $p.Handle } catch {} }   # 2026-12-09: open the handle before the exit, else ExitCode is empty
   if (-not $p) { return $null }
   if ($p.Responding) { $Script:NotRespSince = $null }
   elseif (-not $Script:NotRespSince) { $Script:NotRespSince = Get-Date }
   elseif (((Get-Date) - $Script:NotRespSince).TotalSeconds -ge 10) { return "DCS not responding for $([int]((Get-Date) - $Script:NotRespSince).TotalSeconds) s" }
   if ($Script:FrozenCheckAt -and ((Get-Date) - $Script:FrozenCheckAt).TotalSeconds -lt 2) { return $null }
   $Script:FrozenCheckAt = Get-Date
+  if ($Script:DcsStartAt -and -not (Test-ModuleLog $Script:DcsStartAt)) {
+    # noqv3b: no module in this flight: its log holds an OLDER flight's perf lines (a false "frozen"). The capture layer's
+    # per-second simulated-head line is the heartbeat instead (when the scenario has simHead).
+    $tf = @(Get-TapFps $Script:TapLog $Script:DcsStartAt $Script:DcsStartAt)
+    if (-not $tf.Count) { return $null }
+    $age = ((Get-Date) - $tf[-1].t).TotalSeconds
+    if ($age -gt 15) { return "no module; newest capture-layer views-located line $([int]$age) s old (> 15 s)" }
+    return $null
+  }
   $tail = ''
   try { $fs = [IO.File]::Open($QvLog, 'Open', 'Read', 'ReadWrite,Delete'); try { $n = [Math]::Min($fs.Length, 1MB); $fs.Seek(-$n, 'End') | Out-Null; $buf = New-Object byte[] $n; [void]$fs.Read($buf, 0, $n); $tail = [Text.Encoding]::UTF8.GetString($buf) } finally { $fs.Dispose() } } catch { return $null }
   $mm = [regex]::Matches($tail, '(?m)^(\d\d:\d\d:\d\d\.\d{3}) perf: fps=')
@@ -776,7 +798,34 @@ function Assert-NotFrozen($Rec) {
   $why = Test-DcsFrozen
   if ($why) { $Rec.awakeAbort = 'frozen'; $Rec.frozenWhy = $why; throw "DCS frozen ($why): arm aborted" }
 }
-function Get-AwakeState([datetime]$DcsStart, [datetime]$Since, [int]$PerfLines = 1) {
+# noqv3b (2026-12-09, issue34 r5 "no module" arm): a flight without the DcsQvCull module writes no "perf:" / "xr: session"
+# line. Test-ModuleLog: the module log was written since this DCS start. Without it the awake check reads the session state
+# from dcs.log (OpenXR XrEventDataSessionStateChanged, DCS's own bracket time) and the fps from the capture layer: its
+# per-second "SIMULATED HEAD ACTIVE ... views located N" lines (one xrLocateViews per app frame; checked on
+# runs\20261209-1307 lrp_lrpfg: 29.4-30.4 views/s against perf fps 29.3-30.1; needs the scenario's simHead).
+function Test-ModuleLog([datetime]$DcsStart) { (Test-Path -LiteralPath $QvLog) -and (Get-Item -LiteralPath $QvLog).LastWriteTime -ge $DcsStart }
+function Get-TapFps([string]$TapLog, [datetime]$Anchor, [datetime]$Since) {
+  if (-not $TapLog -or -not (Test-Path -LiteralPath $TapLog)) { return @() }
+  $hits = [regex]::Matches((Read-Shared $TapLog), '(?m)^(\d\d:\d\d:\d\d\.\d{3}) SIMULATED HEAD ACTIVE:[^\r\n]*?views located (\d+),')
+  if ($hits.Count -lt 2) { return @() }
+  $times = @(ConvertTo-LogTimes @($hits | ForEach-Object { $_.Groups[1].Value }) $Anchor)
+  $out = @()
+  for ($i = 1; $i -lt $hits.Count; $i++) {
+    $dt = ($times[$i] - $times[$i - 1]).TotalSeconds; if ($dt -le 0.2 -or $times[$i] -lt $Since) { continue }
+    $dv = [long]$hits[$i].Groups[2].Value - [long]$hits[$i - 1].Groups[2].Value; if ($dv -lt 0) { continue }   # a new session restarts the counter
+    $out += [pscustomobject]@{ t = $times[$i]; fps = [Math]::Round($dv / $dt, 1) }
+  }
+  $out
+}
+function Get-DcsLogFocus([datetime]$DcsStart) {
+  # $true / $false from the last OpenXR session state change in dcs.log since the DCS start; $null when there is none
+  $st = [regex]::Matches((Read-Shared $DcsLog), '\[(\d\d:\d\d:\d\d\.\d{3})\]\[\w+\s*\] OpenXR: XrEventDataSessionStateChanged: state (\w+)->(\w+)')
+  if (-not $st.Count) { return $null }
+  $times = @(ConvertTo-LogTimes @($st | ForEach-Object { $_.Groups[1].Value }) $DcsStart)
+  $foc = $null; for ($i = 0; $i -lt $st.Count; $i++) { if ($times[$i] -ge $DcsStart.AddSeconds(-5)) { $foc = $st[$i].Groups[3].Value -eq 'XR_SESSION_STATE_FOCUSED' } }
+  $foc
+}
+function Get-AwakeState([datetime]$DcsStart, [datetime]$Since, [int]$PerfLines = 1, [string]$TapLog = $Script:TapLog) {
   $lf = Get-ChildItem (Join-Path $env:LOCALAPPDATA 'Pimax\runtime\pvr_srv_log_*.txt') -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
   # the Pimax log can be tens of MB: only its last 4 MB are read; with no screen line there the last known state stands
   $scr = $Script:LastScreen
@@ -787,17 +836,27 @@ function Get-AwakeState([datetime]$DcsStart, [datetime]$Since, [int]$PerfLines =
   # DCS start (ConvertTo-LogTimes: in file order, a step back of more than an hour is the next day), so a flight across
   # midnight compares correctly with $DcsStart and $Since.
   $foc = $true; $fps = @()
-  $hits = @(foreach ($line in ((Read-Shared $QvLog) -split "`n")) { $m = [regex]::Match($line, '^(\d\d:\d\d:\d\d\.\d{3}) (?:xr: session (FOCUSED|left FOCUSED)|perf: fps=([\d.]+))'); if ($m.Success) { $m } })
-  $times = @(ConvertTo-LogTimes @($hits | ForEach-Object { $_.Groups[1].Value }) $DcsStart)
-  for ($i = 0; $i -lt $hits.Count; $i++) {
-    $m = $hits[$i]; $t = $times[$i]; if ($t -lt $DcsStart) { continue }
-    if ($m.Groups[2].Success) { $foc = $m.Groups[2].Value -eq 'FOCUSED' } elseif ($t -ge $Since) { $fps += [double]$m.Groups[3].Value }
+  $module = Test-ModuleLog $DcsStart
+  if ($module) {
+    $source = 'module perf lines'
+    $hits = @(foreach ($line in ((Read-Shared $QvLog) -split "`n")) { $m = [regex]::Match($line, '^(\d\d:\d\d:\d\d\.\d{3}) (?:xr: session (FOCUSED|left FOCUSED)|perf: fps=([\d.]+))'); if ($m.Success) { $m } })
+    $times = @(ConvertTo-LogTimes @($hits | ForEach-Object { $_.Groups[1].Value }) $DcsStart)
+    for ($i = 0; $i -lt $hits.Count; $i++) {
+      $m = $hits[$i]; $t = $times[$i]; if ($t -lt $DcsStart) { continue }
+      if ($m.Groups[2].Success) { $foc = $m.Groups[2].Value -eq 'FOCUSED' } elseif ($t -ge $Since) { $fps += [double]$m.Groups[3].Value }
+    }
+  } else {   # noqv3b: no module in this flight
+    $source = 'no module: dcs.log session state + capture layer views located/s'
+    $f = Get-DcsLogFocus $DcsStart; $foc = [bool]$f
+    $fps = @(Get-TapFps $TapLog $DcsStart $Since | ForEach-Object { $_.fps })
   }
   $last = @($fps | Select-Object -Last $PerfLines)
   $minFps = $(if ($Script:MinFps) { $Script:MinFps } else { 20 })   # scenario key minFps (2026-11-30: dark room, single-frame traces)
   $fpsOk = $last.Count -ge 1 -and @($last | Where-Object { $_ -ge $minFps }).Count -ge 1      # at least one of the last N lines >= minFps
-  $why = @(); if ($scr -ne 1) { $why += "display m_screen_state $scr" }; if (-not $foc) { $why += 'session left FOCUSED' }; if (-not $fpsOk) { $why += "fps $(if ($last.Count) { $last -join '/' } else { 'no perf line yet' })" }
-  [pscustomobject]@{ ok = ($scr -eq 1 -and $foc -and $fpsOk); screen = $scr; focused = $foc; fps = $(if ($fps.Count) { $fps[-1] }); perfLines = $fps.Count; why = ($why -join ', ') }
+  $why = @(); if ($scr -ne 1) { $why += "display m_screen_state $scr" }
+  if (-not $foc) { $why += $(if ($module) { 'session left FOCUSED' } elseif ($null -eq $f) { 'no OpenXR session state line in dcs.log' } else { 'session not FOCUSED (dcs.log)' }) }
+  if (-not $fpsOk) { $why += "fps $(if ($last.Count) { $last -join '/' } elseif ($module) { 'no perf line yet' } else { 'no capture-layer views-located count yet (simHead off?)' })" }
+  [pscustomobject]@{ ok = ($scr -eq 1 -and $foc -and $fpsOk); screen = $scr; focused = $foc; fps = $(if ($fps.Count) { $fps[-1] }); perfLines = $fps.Count; why = ($why -join ', '); source = $source }
 }
 function Stop-FgSampler { if ($Script:FgJob) { Set-Content -LiteralPath $Script:FgStop -Value 'stop'; $Script:FgJob | Wait-Job -Timeout 5 | Out-Null; $Script:FgJob | Remove-Job -Force -ErrorAction SilentlyContinue; $Script:FgJob = $null } }
 # FLY without a click: the engine hook presses the briefing's FLY in DCS's GUI state (rig autostart, DcsQvCull.lua), so
@@ -850,7 +909,7 @@ function Click-Fly([string]$RunDir, $Rec, [bool]$AtOrigin) {
   }
   $Rec.window = "$($c.W)x$($c.Ht)"; Note "$($Rec.run) DCS client window $($Rec.window) at $($c.X),$($c.Y)"
   Shot-Dcs (Join-Path $RunDir 'briefing.png') | Out-Null
-  $flyPattern = 'WWT \(Main\): (?!Wwt export|Export )\S'; $ok = $false; $flyAt = $null
+  $flyPattern = 'WWT \(Main\): (?!Wwt export|Export )\S|WORLD \(Main\): ModelTimeQuantizer: ANTIFREEZE ENABLED'; $ok = $false; $flyAt = $null   # 2026-12-09: the WWT line comes from a third-party export (absent at 17:46: FLY happened, the rig paused it); ANTIFREEZE is DCS's own first model-time line; $flyAt = $null
   # Which pose: the briefing's FLY button is seen in DCS's window only with the eye in the cockpit (flown 18:25 and
   # 18:29, untracked headset: at 929,700); with the tracked headset on its stand the panel is out of the picture.
   # The click that starts the mission is the SAME in both poses: 892,895 of 1076x1060. The mouse drives DCS's own
@@ -1093,7 +1152,9 @@ function Do-Action([string]$RunDir, $Rec, $A) {
       $sw = [Diagnostics.Stopwatch]::StartNew(); $o = & $Cli live-apply --profile $lf --dcs $d.dcs --options $d.options 2>&1 | Out-String; $c = $LASTEXITCODE
       $copyDir = Join-Path $RunDir 'live'; $moved = @()
       foreach ($r in @($srcFiles.Keys)) {
-        $sp = Join-Path $ap.Folder $r; if ((Sha $sp) -eq $srcFiles[$r]) { continue }
+        $sp = Join-Path $ap.Folder $r
+        if (-not (Test-Path -LiteralPath $sp)) { Note "$($Rec.run) live-apply removed $r from the applied profile: the flown copy keeps its own (DCS reads the copy)"; continue }   # noqv3: e.g. Quad Views switched off live
+        if ((Sha $sp) -eq $srcFiles[$r]) { continue }
         $dp = Join-Path $copyDir $r; Copy-Item -LiteralPath $sp -Destination $dp -Force
         if ($r -eq 'ofxr\ofxr_bridge.ini') { Edit-IniFile $dp 'ofxr' $Rec.scOfxr; Edit-IniFile $dp 'diagnostics' $Rec.scDiag }
         if ($r -eq 'quadviews\settings.cfg') { Edit-IniFile $dp 'exe:DCS' $Rec.scQuad }
@@ -1130,7 +1191,7 @@ function Do-Action([string]$RunDir, $Rec, $A) {
       # Cheeky's live reload (dcs_live_reload.hpp) applies its live keys (e.g. DcsTransportWorker) within ~1 s and logs
       # "DCS Control live reload: applied ..."; other keys are staged for the next start. Needs the arm's "cheekyIni" (the
       # apply's bytes are kept and written back after the flight).
-      if (-not $Script:CheekyIniRestore) { Note "$($Rec.run) cheekyini skipped: the arm has no cheekyIni (nothing kept to write back)"; return }
+      if (-not $Script:CheekyIniRestore) { throw "cheekyini $(($A.set | ConvertTo-Json -Compress)): the arm has no cheekyIni (nothing kept to write back)" }   # review 9: never skip silently
       Edit-IniFile ([string]$Script:CheekyIniRestore[0]) 'CheekyFoveatedDLSS' $A.set
       Note "$($Rec.run) deployed Cheeky ini [CheekyFoveatedDLSS] $(($A.set | ConvertTo-Json -Compress)) written (live reload)"
     }
@@ -1306,7 +1367,7 @@ function Do-Action([string]$RunDir, $Rec, $A) {
       while (((Get-Date) - $tg).TotalSeconds -lt $awLimit) { $aw = Get-AwakeState ([datetime]$Rec.started) $fl.At; if ($aw.ok) { break }; Start-Sleep 2 }
       $leg = $done + 2
       $Rec['legs'] = @(@($Rec['legs']).Where({ $_ })) + @([ordered]@{ leg = $leg; label = [string]$A.label; sent = $sent.ToString('o'); fly = $fl.At.ToString('o'); by = $fl.By; gapSec = [Math]::Round(($fl.At - $sent).TotalSeconds, 1); awake = $aw.ok; awakeWhy = $aw.why; via = $(if ($hasKey) { 'restart=1' } else { 'once=iCommandMissionRestart' }) })
-      if (-not $aw.ok) { throw "restart: not awake / FOCUSED $awLimit s after the new FLY ($($aw.why))" }
+      if (-not $aw.ok) { throw "restart: not awake / FOCUSED $awLimit s after the new FLY ($($aw.why); source: $($aw.source))" }
       $Script:LegFly = $fl.At; $Script:Leg = $leg
       $f = Join-Path $RunDir 'marks.tsv'; if (-not (Test-Path -LiteralPath $f)) { [IO.File]::WriteAllText($f, "time`tqpc`tlabel`n") }
       $qpcFly = [Diagnostics.Stopwatch]::GetTimestamp() - [long](((Get-Date) - $fl.At).TotalSeconds * [Diagnostics.Stopwatch]::Frequency)
@@ -1334,6 +1395,50 @@ function Do-Action([string]$RunDir, $Rec, $A) {
       $f = Join-Path $RunDir 'marks.tsv'; if (-not (Test-Path -LiteralPath $f)) { [IO.File]::WriteAllText($f, "time`tqpc`tlabel`n") }
       [IO.File]::AppendAllText($f, ("{0}`t{1}`t{2}`n" -f (Get-Date).ToString('o'), [Diagnostics.Stopwatch]::GetTimestamp(), [string]$A.label))
       Note "$($Rec.run) mark: $($A.label)"
+    }
+    'watchdog' {   # r9c (pilot 2026-12-09: no long flight that ends with no result): the item's reader in --early mode on a
+      # snapshot of the start so far: { reader: <readout_*.py>, item: <name>, minFps: <n>, plan: <path>, exportEtw: <etwcap.ps1> }.
+      # <run>\early = the live DcsQvCull.log / dcs.log / OFXR flight logs / Cheeky logs / Quad Views logs + the run folder's
+      # small files + a mark "early-now" (closes the running block). Reader exit 3 = ABORT: the arm stops here (the cleanup
+      # closes DCS), run.json error "watchdog ABORT (INVALID): <reason>", the read-out says INVALID (watchdog: ...). Any other
+      # exit (0 OK, 4 a reader error, a missing python) lets the start go on, with a note. Measurement-only: nothing switched.
+      $ed = Join-Path $RunDir 'early'
+      if (Test-Path -LiteralPath $ed) { Remove-Item -LiteralPath $ed -Recurse -Force -ErrorAction SilentlyContinue }
+      New-Item -ItemType Directory -Force $ed | Out-Null
+      $cpS = { param($src, $dst) try { $fs = [IO.File]::Open($src, 'Open', 'Read', 'ReadWrite,Delete'); try { $o = [IO.File]::Create($dst); try { $fs.CopyTo($o) } finally { $o.Dispose() } } finally { $fs.Dispose() } } catch { } }
+      if ($A.exportEtw) {   # issue34: the ETW captures of this start, exported now (both are taken; the start's measurements are over)
+        foreach ($d in @(Get-ChildItem -LiteralPath $RunDir -Directory -Filter 'etw-*' -ErrorAction SilentlyContinue)) {
+          if (-not (Test-Path -LiteralPath (Join-Path $d.FullName 'dump.txt'))) { & pwsh -NoProfile -File ([string]$A.exportEtw) -ExportOnly $d.FullName *>&1 | Out-Null; Note "$($Rec.run) watchdog: exported $($d.Name) (exit $LASTEXITCODE)" }
+        }
+      }
+      Get-ChildItem -LiteralPath $RunDir -File -ErrorAction SilentlyContinue | Where-Object { $_.Length -lt 64MB } | ForEach-Object { & $cpS $_.FullName (Join-Path $ed $_.Name) }
+      $t0 = [datetime]$Rec.started
+      if ((Test-Path -LiteralPath $QvLog) -and (Get-Item -LiteralPath $QvLog).LastWriteTime -gt $t0) { & $cpS $QvLog (Join-Path $ed 'DcsQvCull.log') }   # 2026-12-09 (review 1, item 22): an older flight's module log is not this start's
+      & $cpS $DcsLog (Join-Path $ed 'dcs.log')
+      foreach ($x in @(Get-ChildItem -LiteralPath (Join-Path $copy 'ofxr') -Filter 'ofxr-bridge-flight-*.log' -File -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -gt $t0 })) { & $cpS $x.FullName (Join-Path $ed $x.Name) }
+      $ck = @()
+      $cl = [regex]::Match((Read-Shared $DcsLog), 'Command line: "([^"]+)\\DCS\.exe"')
+      if ($cl.Success) { $bin = $cl.Groups[1].Value; $ck += @(Get-ChildItem -LiteralPath (Join-Path $bin 'CheekyFoveatedDLSS') -Filter 'CheekyFoveatedDLSS*.log' -File -ErrorAction SilentlyContinue) }
+      $ck += @(Get-ChildItem -LiteralPath $env:TEMP -Filter 'CheekyOpenXR-*.log' -File -ErrorAction SilentlyContinue)
+      $ck = @($ck | Where-Object { $_ -and ($_.LastWriteTime -gt $t0 -or $_.Name -like 'CheekyFoveatedDLSS-*') })   # 2026-12-09: an appended, still-open log keeps an old LastWriteTime; readers cut Cheeky lines to the start by time
+      if ($ck.Count) { New-Item -ItemType Directory -Force (Join-Path $ed 'cheeky') | Out-Null; foreach ($x in $ck) { & $cpS $x.FullName (Join-Path $ed "cheeky\$($x.Name)") } }
+      foreach ($q in @(Get-ChildItem $env:LOCALAPPDATA -Filter '*quad*views*' -Directory -ErrorAction SilentlyContinue)) { Get-ChildItem $q.FullName -Filter *.log -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -gt $t0 } | ForEach-Object { & $cpS $_.FullName (Join-Path $ed ('qv_' + $_.Name)) } }
+      $mf = Join-Path $ed 'marks.tsv'; if (-not (Test-Path -LiteralPath $mf)) { [IO.File]::WriteAllText($mf, "time`tqpc`tlabel`n") }
+      [IO.File]::AppendAllText($mf, ("{0}`t{1}`t{2}`n" -f (Get-Date).ToString('o'), [Diagnostics.Stopwatch]::GetTimestamp(), 'early-now'))
+      $pa = @('-3', '-I', [string]$A.reader, '--early', '--arm', $ed, '--item', [string]$A.item, '--arm-name', [string]$Rec.arm)
+      if ($A.minFps) { $pa += @('--min-fps', [string]$A.minFps) }
+      if ($A.plan) { $pa += @('--plan', [string]$A.plan) }
+      # below normal (DCS keeps the CPU); the watchdog step sits in the settle of the window it follows (dropped by every reader)
+      $of = Join-Path $ed 'early-out.txt'; $oe = Join-Path $ed 'early-err.txt'
+      $pp = Start-Process py -ArgumentList ($pa | ForEach-Object { if ($_ -match '\s') { '"' + $_ + '"' } else { $_ } }) -NoNewWindow -PassThru -RedirectStandardOutput $of -RedirectStandardError $oe
+      $null = $pp.Handle; try { $pp.PriorityClass = 'BelowNormal' } catch { }
+      if (-not $pp.WaitForExit(120000)) { try { $pp.Kill() } catch { }; Note "$($Rec.run) watchdog: the reader did not finish in 120 s (no abort)" }
+      $code = $(try { $pp.ExitCode } catch { -1 }); if ($null -eq $code) { $code = -1 }
+      $o = ((Get-Content -LiteralPath $of -Raw -ErrorAction SilentlyContinue) + (Get-Content -LiteralPath $oe -Raw -ErrorAction SilentlyContinue)).Trim()
+      Write-Utf8 (Join-Path $ed 'early.txt') "exit $code`n$o`n"
+      $Rec['watchdog'] = [ordered]@{ at = (Get-Date).ToString('o'); exit = $code; out = $o.Substring(0, [Math]::Min(600, $o.Length)) }
+      Note "$($Rec.run) watchdog ($($A.item)): exit $code $o"
+      if ($code -eq 3) { $why = ($o -replace '(?s)^.*?EARLY ABORT:\s*', '') -split "`n" | Select-Object -First 1; throw "watchdog ABORT (INVALID): $why" }
     }
     'devini' {   # short3: one key of the developer ini (outside Saved Games; the module hot-reloads it): { path, section, key, value }
       Edit-IniFile ([string]$A.path) ([string]$A.section) ([pscustomobject]@{ ([string]$A.key) = [string]$A.value })
@@ -1374,11 +1479,36 @@ function Do-Action([string]$RunDir, $Rec, $A) {
     default { Note "$($Rec.run) unknown action '$($A.do)' skipped" }
   }
 }
+# 2026-12-10 (cpu-opt): CPU Opt writes DcsCpuOpt.log next to dcs_cpu_opt.dll (cpu-opt\) at its init and every 30 s. The app
+# lists it as a runtime log of that file, so the restore after the arm deletes it: copied (read only) into the arm folder,
+# with DcsCpuOpt.copy.json (the fields readout_verify2933.py reads). Absent = CPU Opt never started in this DCS.
+# cpuopt2 (2026-12-10, terrproof 0956 / 1013 aborts): called by Stop-RigFlight AND by every arm's cleanup (an aborted arm
+# skips Stop-RigFlight; the cleanup calls it only when this arm has no DcsCpuOpt.copy.json yet), so every arm end keeps it.
+function Save-CpuOptLog([string]$RunDir, $Rec, [string]$By) {
+  $t0 = [datetime]$Rec.started
+  $cpuLog = Join-Path (Split-Path $QvLog -Parent) 'cpu-opt\DcsCpuOpt.log'
+  $cpuMeta = [ordered]@{ source = $cpuLog; started = $t0.ToString('s'); by = $By }
+  if (Test-Path -LiteralPath $cpuLog) {
+    $ci = Get-Item -LiteralPath $cpuLog
+    $dst = Join-Path $RunDir 'DcsCpuOpt.log'
+    try { Copy-Item -LiteralPath $cpuLog -Destination $dst -Force -ErrorAction Stop } catch { try { Write-Utf8 $dst (Read-Shared $cpuLog) } catch { $cpuMeta.why = "copy failed: $($_.Exception.Message)" } }   # still open: a shared read
+    $cpuMeta.lastWrite = $ci.LastWriteTime.ToString('s'); $cpuMeta.sizeAfter = $ci.Length; $cpuMeta.writtenThisStart = $ci.LastWriteTime -gt $t0
+    $initN = @(Select-String -LiteralPath $cpuLog -Pattern '^event=init ' -ErrorAction SilentlyContinue).Count
+    Note "$($Rec.run) CPU Opt log kept ($By): DcsCpuOpt.log $($ci.Length) bytes, last write $($cpuMeta.lastWrite) (written this start: $($cpuMeta.writtenThisStart); init lines $initN)"
+  } else {
+    $cpuMeta.why = "$cpuLog absent at the arm end ($By): CPU Opt did not start in this DCS (not deployed, or never loaded)"; $cpuMeta.writtenThisStart = $false
+    Note "$($Rec.run) CPU Opt log ABSENT at the arm end ($By): $cpuLog (cpu-opt\ holds: $(@(Get-ChildItem -LiteralPath (Split-Path $cpuLog -Parent) -File -ErrorAction SilentlyContinue | ForEach-Object Name) -join ', '))"
+  }
+  $Rec['cpuOptLog'] = [pscustomobject]$cpuMeta
+  [IO.File]::WriteAllText((Join-Path $RunDir 'DcsCpuOpt.copy.json'), ([pscustomobject]$cpuMeta | ConvertTo-Json), (New-Object Text.UTF8Encoding($false)))
+}
 function Stop-RigFlight([string]$RunDir, $Rec, [string]$CopyDir) {
   Stop-FgSampler; Stop-SafetySampler
   if ($Rec.autostartFlag) { Remove-Item -LiteralPath $Rec.autostartFlag -Force -ErrorAction SilentlyContinue }
   $t0 = [datetime]$Rec.started
   $p = Get-Process DCS -ErrorAction SilentlyContinue | Select-Object -First 1
+  if ($p) { try { $null = $p.Handle } catch {} }   # 2026-12-09: open the handle before the exit, else ExitCode is empty
+  if ($p) { $Rec['closeStarted'] = (Get-Date).ToString('o'); Note "$($Rec.run) closing DCS (rig close starts)" }   # 2026-12-09 (review 1, item 3): exitrule measures the hang from here, not from the last mark
   if ($p) { $p.CloseMainWindow() | Out-Null; if (-not $p.WaitForExit(90000)) { Note "$($Rec.run) DCS did not close in 90 s: killed"; $Rec['exitKilled'] = $true; $p | Stop-Process -Force -Confirm:$false; try { $p.WaitForExit(15000) | Out-Null } catch { } } else { $Rec['exitKilled'] = $false; Note "$($Rec.run) DCS closed normally" }
     # block 3 (2026-12-08): the exit code and the "killed" flag in run.json (exitcheck reads them)
     try { $Rec['exitCode'] = $p.ExitCode; Note "$($Rec.run) DCS exit code $($p.ExitCode)$(if ($Rec['exitKilled']) { ' (killed by the rig)' })" } catch { $Rec['exitCode'] = $null; Note "$($Rec.run) DCS exit code not readable ($($_.Exception.Message))" }
@@ -1388,6 +1518,7 @@ function Stop-RigFlight([string]$RunDir, $Rec, [string]$CopyDir) {
   $modDir = Split-Path $QvLog -Parent; $md = Join-Path $RunDir 'module'; New-Item -ItemType Directory -Force $md | Out-Null   # final-flights: reports and side files before the restore removes them
   Get-ChildItem -LiteralPath $modDir -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^(report_.*|profile_.*|.*\.csv|.*\.prev\.log|DcsQvCullPrefetch\.log|three_views.*|water_.*|early_.*)$' -and $_.LastWriteTime -gt $t0 } | Copy-Item -Destination $md -Force
   Get-ChildItem -LiteralPath $md -File | ForEach-Object { Note "$($Rec.run) module file kept: $($_.Name) $($_.Length) bytes" }
+  Save-CpuOptLog $RunDir $Rec 'rig before the restore'
   # fg-diag: the module's motion dumps of this flight (written by the module for this test) moved into the run folder
   foreach ($cm in @(Get-ChildItem -LiteralPath $modDir -Directory -Recurse -Filter 'cockpit_motion' -ErrorAction SilentlyContinue)) {
     $files = @(Get-ChildItem -LiteralPath $cm.FullName -File -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -gt $t0 })
@@ -1417,14 +1548,15 @@ function Stop-RigFlight([string]$RunDir, $Rec, [string]$CopyDir) {
     } else { Note "$($Rec.run) Cheeky logs: no DCS command line in dcs.log, bin logs not looked for" }
     $ck += @(Get-ChildItem -LiteralPath $env:TEMP -Filter 'CheekyOpenXR-*.log' -File -ErrorAction SilentlyContinue)
     $ck += @(Get-ChildItem -LiteralPath $env:TEMP -Filter 'CheekyFoveatedDLSS_crash*.log' -File -ErrorAction SilentlyContinue)
-    $ck = @($ck | Where-Object { $_ -and $_.LastWriteTime -gt $t0 })
+    $ck = @($ck | Where-Object { $_ -and ($_.LastWriteTime -gt $t0 -or $_.Name -like 'CheekyFoveatedDLSS-*') })   # 2026-12-09: an appended, still-open log keeps an old LastWriteTime; readers cut Cheeky lines to the start by time
     if ($ck.Count) {
       $cd = Join-Path $RunDir 'cheeky'; New-Item -ItemType Directory -Force $cd | Out-Null
       foreach ($x in $ck) { Copy-Item -LiteralPath $x.FullName -Destination (Join-Path $cd $x.Name) -Force }
       Note "$($Rec.run) Cheeky logs copied to cheeky\: $(($ck | ForEach-Object { "$($_.Name) $($_.Length)" }) -join ', ')"
     } else { Note "$($Rec.run) Cheeky logs: none written during this flight" }
   } catch { Note "$($Rec.run) Cheeky logs: copy failed ($($_.Exception.Message))" }
-  foreach ($q in @(Get-ChildItem $env:LOCALAPPDATA -Filter '*quad*views*' -Directory -ErrorAction SilentlyContinue)) { Get-ChildItem $q.FullName -Filter *.log | ForEach-Object { Copy-Item $_.FullName (Join-Path $RunDir ('qv_' + $_.Name)) -Force } }
+  # noqv3 (2026-12-09): only Quad Views logs written during this flight (Quad Views off: an older flight's log is not this arm's)
+  foreach ($q in @(Get-ChildItem $env:LOCALAPPDATA -Filter '*quad*views*' -Directory -ErrorAction SilentlyContinue)) { Get-ChildItem $q.FullName -Filter *.log -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -gt $t0 } | ForEach-Object { Copy-Item $_.FullName (Join-Path $RunDir ('qv_' + $_.Name)) -Force } }
   Get-ChildItem (Join-Path $env:LOCALAPPDATA 'Pimax\runtime\pvr_srv_log_*.txt') -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1 | ForEach-Object { Copy-Item $_.FullName (Join-Path $RunDir 'pvr_srv_log.txt') -Force }
   $ofxr = Join-Path $CopyDir 'ofxr'
   foreach ($x in @(Get-ChildItem -LiteralPath $ofxr -Filter 'ofxr-bridge-flight-*.log' -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -gt $t0 })) { Move-Item -LiteralPath $x.FullName -Destination (Join-Path $RunDir $x.Name) -Force; Note "$($Rec.run) flight log $($x.Name) $($x.Length) bytes moved to the run folder" }
@@ -1520,6 +1652,9 @@ function Flight([string]$RunName, $ScBase, $ArmDef, [bool]$Option) {
     # (DCS bin\CheekyFoveatedDLSS\CheekyFoveatedDLSS.ini; Cheeky reads it there, once at its init: e.g. DcsTransportWorker,
     # a key the app never writes). The bytes before the edit are written back in this arm's cleanup; a copy of the flown
     # ini is kept in the arm folder. No deployed ini (Cheeky off in the profile) stops the arm.
+    # 2026-12-09 review 9: a live cheekyini step needs the arm's cheekyIni (the kept bytes it writes into); without it every
+    # step was skipped and the lever never switched (cum_ramp / cum_move). Refuse before DCS starts, as engineini does.
+    if (@($Sc.schedule | Where-Object { $_.do -eq 'cheekyini' }).Count -and -not ($Sc.cheekyIni -and @($Sc.cheekyIni.PSObject.Properties).Count)) { throw 'the schedule has cheekyini steps but the arm has no cheekyIni: the Cheeky key could not be switched' }
     if ($Sc.cheekyIni -and @($Sc.cheekyIni.PSObject.Properties).Count) {
       $ce = @(((Read-Shared (Join-Path $State 'originals\baseline.json')) | ConvertFrom-Json).current.entries | Where-Object { (Split-Path ([string]$_.path) -Leaf) -ieq 'CheekyFoveatedDLSS.ini' }) | Select-Object -First 1
       if (-not $ce -or -not (Test-Path -LiteralPath ([string]$ce.path))) { throw 'cheekyIni: the applied profile deployed no CheekyFoveatedDLSS.ini (Cheeky off?)' }
@@ -1529,8 +1664,12 @@ function Flight([string]$RunName, $ScBase, $ArmDef, [bool]$Option) {
       $rec.cheekyIni = $Sc.cheekyIni
       Note "$RunName deployed Cheeky ini $($ce.path): [CheekyFoveatedDLSS] $(($Sc.cheekyIni.PSObject.Properties | ForEach-Object { "$($_.Name)=$($_.Value)" }) -join ', ') (written back after the flight)"
     }
-    $two = ((Get-Content (Join-Path $copy 'quadviews\settings.cfg')) | Select-String '^dcsvr_two_layers=(\d)' | Select-Object -Last 1)
-    if ($fov -and [string]$prof.frameGen -eq 'Nvidia' -and (-not $two -or $two.Matches[0].Groups[1].Value -eq '0')) { throw 'the option is on in the profile but the applied settings.cfg has no dcsvr_two_layers: the installed app did not write the mode (wrong version?)' }
+    $qvc = Join-Path $copy 'quadviews\settings.cfg'; $hasQvCopy = Test-Path -LiteralPath $qvc; $two = $(if ($hasQvCopy) { ((Get-Content $qvc) | Select-String '^dcsvr_two_layers=(\d)' | Select-Object -Last 1) })   # 2026-12-09: no Quad Views folder in stereo items
+    # noqv3 (2026-12-09): foveated frame generation is drawn by Quad Views' two layers; with Quad Views off in the profile
+    # (stereo items: no quadviews folder) the pilot draft's frameGenFoveated cannot apply: noted, not a stop (the stop is
+    # kept for an applied Quad Views that did not write the mode)
+    if ($fov -and [string]$prof.frameGen -eq 'Nvidia' -and -not $hasQvCopy) { $rec['foveatedWithoutQv'] = $true; Note "$RunName frame generation foveated in the profile, but the applied profile has no Quad Views (quadviews folder absent): no two layers, the frame-generation layer runs without foveation" }
+    elseif ($fov -and [string]$prof.frameGen -eq 'Nvidia' -and (-not $two -or $two.Matches[0].Groups[1].Value -eq '0')) { throw 'the option is on in the profile but the applied settings.cfg has no dcsvr_two_layers: the installed app did not write the mode (wrong version?)' }
     if (-not [IO.Path]::IsPathRooted([string]$Sc.mission) -and -not $MissionDir) { throw "mission '$($Sc.mission)': no mission folder (-MissionDir or DCSC_RIG_MISSIONS)" }
     $mission = if ([IO.Path]::IsPathRooted([string]$Sc.mission)) { [string]$Sc.mission } else { Join-Path $MissionDir ([string]$Sc.mission) }
     if (-not (Test-Path -LiteralPath $mission)) { throw "mission not found: $mission" }
@@ -1542,6 +1681,7 @@ function Flight([string]$RunName, $ScBase, $ArmDef, [bool]$Option) {
     # rig audit C1: every ini write from the DCS start to the stop -> live-writes.tsv
     $Script:LiveWrites = Join-Path $run 'live-writes.tsv'; [IO.File]::WriteAllText($Script:LiveWrites, "time`tfile`tsetting`n")
     $Script:NotRespSince = $null; $Script:FrozenCheckAt = $null
+    $Script:TapLog = Join-Path $run 'tap\rigtap.log'; $Script:DcsStartAt = $null   # noqv3b: the awake / frozen checks of a flight without the module
     Start-RigFlight $run (Join-Path $copy 'launch.json') $mission $rec; & $save
     if ([string]$Sc.simHeadBase -eq 'origin') {      # validation-08 round 3: a capture layer without the origin mode would put the eye where the headset is
       $tl = Read-Shared (Join-Path $run 'tap\rigtap.log')
@@ -1558,11 +1698,11 @@ function Flight([string]$RunName, $ScBase, $ArmDef, [bool]$Option) {
     # after FLY); else the arm is aborted. During the schedule: a focus loss, a sleeping display or the last two perf
     # lines under 20 fps abort it too (run.json awake / awakeAbort).
     $Script:MinFps = $(if ($Sc.minFps) { [double]$Sc.minFps } else { 20 })
-    $dcsStart = [datetime]$rec.started; $tg = Get-Date; $aw = $null
+    $dcsStart = [datetime]$rec.started; $tg = Get-Date; $aw = $null; $Script:DcsStartAt = $dcsStart
     while (((Get-Date) - $tg).TotalSeconds -lt 30) { $aw = Get-AwakeState $dcsStart $flyAt; if ($aw.ok) { break }; Start-Sleep 2 }
-    $rec.awake = [ordered]@{ ok = $aw.ok; screen = $aw.screen; focused = $aw.focused; fps = $aw.fps; why = $aw.why; afterSec = [Math]::Round(((Get-Date) - $flyAt).TotalSeconds, 1) }; & $save
-    if (-not $aw.ok) { throw "headset not awake / session not FOCUSED $([Math]::Round(((Get-Date) - $flyAt).TotalSeconds)) s after FLY ($($aw.why)): arm aborted before its measurements" }
-    Note "$RunName awake: display on, session FOCUSED, $($aw.fps) fps (FLY+$($rec.awake.afterSec) s)"
+    $rec.awake = [ordered]@{ ok = $aw.ok; screen = $aw.screen; focused = $aw.focused; fps = $aw.fps; why = $aw.why; source = $aw.source; afterSec = [Math]::Round(((Get-Date) - $flyAt).TotalSeconds, 1) }; & $save
+    if (-not $aw.ok) { throw "headset not awake / session not FOCUSED $([Math]::Round(((Get-Date) - $flyAt).TotalSeconds)) s after FLY ($($aw.why); source: $($aw.source)): arm aborted before its measurements" }
+    Note "$RunName awake: display on, session FOCUSED, $($aw.fps) fps (FLY+$($rec.awake.afterSec) s; source: $($aw.source))"
     # rig-next (final audit H 1.4b): the schedule in order of leg (default 1), then "at"; "at" counts from the FLY of
     # the action's leg ($Script:LegFly, moved by each 'restart'). Without restarts this is the old order and timing.
     foreach ($act in @($Sc.schedule | Sort-Object { [int]$(if ($_.leg) { $_.leg } else { 1 }) }, { [double]$_.at })) {
@@ -1571,7 +1711,7 @@ function Flight([string]$RunName, $ScBase, $ArmDef, [bool]$Option) {
       $wait = [double]$act.at - ((Get-Date) - $Script:LegFly).TotalSeconds; if ($wait -gt 0) { Start-Sleep -Milliseconds ([int]($wait * 1000)) }
       if (-not (Get-Process DCS -ErrorAction SilentlyContinue)) { throw 'DCS is gone during the schedule' }
       $aw = Get-AwakeState $dcsStart $Script:LegFly 2
-      if (-not $aw.ok) { $rec.awakeAbort = $aw.why; throw "headset fell asleep / session left FOCUSED at leg $($Script:Leg) FLY+$([Math]::Round(((Get-Date) - $Script:LegFly).TotalSeconds)) s ($($aw.why)): arm aborted" }
+      if (-not $aw.ok) { $rec.awakeAbort = $aw.why; throw "headset fell asleep / session left FOCUSED at leg $($Script:Leg) FLY+$([Math]::Round(((Get-Date) - $Script:LegFly).TotalSeconds)) s ($($aw.why); source: $($aw.source)): arm aborted" }
       $Script:FrozenCheckAt = $null; Assert-NotFrozen $rec   # I3: a frozen DCS writes no perf line, so the fps rule above never fires
       Keep-DcsFront
       Note "$RunName $(if ($Script:Leg -gt 1) { "leg $($Script:Leg) " })FLY+$([Math]::Round(((Get-Date) - $Script:LegFly).TotalSeconds, 1)) s: $($act.do) $(($act | ConvertTo-Json -Compress))"
@@ -1585,6 +1725,7 @@ function Flight([string]$RunName, $ScBase, $ArmDef, [bool]$Option) {
     }
     Note ("$RunName perf lines: " + ((((Read-Shared $QvLog) -split "`n" | Select-String ' perf: fps' | Select-Object -Last 8 | ForEach-Object { ($_.Line -replace ' ft .*verdict=', ' ' -replace ' \(.*', '') }) -join ' | ')))
     if ($Script:EngineDevIni) { Copy-Item -LiteralPath $Script:EngineDevIni -Destination (Join-Path $run 'engine-ini-end.ini') -Force -ErrorAction SilentlyContinue }   # C1: as the flight left it
+    if ($Script:CheekyIniRestore) { Copy-Item -LiteralPath ([string]$Script:CheekyIniRestore[0]) -Destination (Join-Path $run 'cheeky-ini-end.ini') -Force -ErrorAction SilentlyContinue }   # 2026-12-09 review 3: the Cheeky ini as the flight left it (live cheekyini writes), before it is written back
     $Script:LiveWrites = $null
     Stop-RigFlight $run $rec $copy
     if ($rec['crash']) { throw "DCS crashed during the flight ($($rec['crash']))" }   # validation-08: a crash = stop
@@ -1607,11 +1748,13 @@ function Flight([string]$RunName, $ScBase, $ArmDef, [bool]$Option) {
       & $save; $o = & py @cv 2>&1 | Out-String; Write-Host $o
     }
     Note "$RunName rigtap.log tail: $(((Read-Shared (Join-Path $run 'tap\rigtap.log')) -split "`n" | Where-Object { $_ } | Select-Object -Last 3) -join ' | ')"
-  } catch { Note "$RunName FAILED: $_"; $rec['error'] = "$_"; $Script:Failed.Add("${RunName}: $_") }
+  } catch { $rec['failedAt'] = (Get-Date).ToString('o'); Note "$RunName FAILED: $_"; $rec['error'] = "$_"; $Script:Failed.Add("${RunName}: $_") }   # rev11 (2026-12-10): failedAt, sub-second (the FAILED line has whole seconds)
   finally {
     $Script:LiveWrites = $null
+    if ($Script:CheekyIniRestore -and -not (Test-Path -LiteralPath (Join-Path $run 'cheeky-ini-end.ini'))) { Copy-Item -LiteralPath ([string]$Script:CheekyIniRestore[0]) -Destination (Join-Path $run 'cheeky-ini-end.ini') -Force -ErrorAction SilentlyContinue }
     if ($Script:EngineDevIni -and -not (Test-Path -LiteralPath (Join-Path $run 'engine-ini-end.ini'))) { Copy-Item -LiteralPath $Script:EngineDevIni -Destination (Join-Path $run 'engine-ini-end.ini') -Force -ErrorAction SilentlyContinue }
     $p = Get-Process DCS -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($p -and -not $rec['closeStarted']) { $rec['closeStarted'] = (Get-Date).ToString('o') }   # rev11 (2026-12-10): the cleanup close start too (readers: rig_close_start), unless Stop-RigFlight stamped it
     if ($p) { $p.CloseMainWindow() | Out-Null; if (-not $p.WaitForExit(90000)) { $p | Stop-Process -Force -Confirm:$false; $rec['cleanupKilled'] = $true }; Start-Sleep 8; Note "$RunName DCS closed in the cleanup" }
     # rig audit M2: the safety sampler's VRAM guard closed DCS (live-logs\vram-guard.txt): an error field in run.json
     $vg = Join-Path $run 'live-logs\vram-guard.txt'
@@ -1632,7 +1775,30 @@ function Flight([string]$RunName, $ScBase, $ArmDef, [bool]$Option) {
           Note "$RunName aborted arm: $($pair[1]) kept in the run folder"
         }
       }
+      # noqv3b (2026-12-09): Cheeky's logs of an aborted arm too (as Stop-RigFlight: bin CheekyFoveatedDLSS-Loader.log and
+      # CheekyFoveatedDLSS\CheekyFoveatedDLSS*.log, %TEMP%\CheekyOpenXR-*.log, %TEMP%\CheekyFoveatedDLSS_crash*.log), only those
+      # written since this arm's DCS start; before the restore removes the bin ones
+      if ($rec.started -and -not (Test-Path -LiteralPath (Join-Path $run 'cheeky'))) {
+        $t0 = [datetime]$rec.started; $ck = @()
+        $dl = $(if (Test-Path -LiteralPath (Join-Path $run 'dcs.log')) { Join-Path $run 'dcs.log' } else { $DcsLog })
+        $cl = [regex]::Match((Read-Shared $dl), 'Command line: "([^"]+)\\DCS\.exe"')
+        if ($cl.Success) {
+          $bin = $cl.Groups[1].Value
+          $ck += @(Get-Item -LiteralPath (Join-Path $bin 'CheekyFoveatedDLSS-Loader.log') -ErrorAction SilentlyContinue)
+          $ck += @(Get-ChildItem -LiteralPath (Join-Path $bin 'CheekyFoveatedDLSS') -Filter 'CheekyFoveatedDLSS*.log' -File -ErrorAction SilentlyContinue)
+        }
+        $ck += @(Get-ChildItem -LiteralPath $env:TEMP -Filter 'CheekyOpenXR-*.log' -File -ErrorAction SilentlyContinue)
+        $ck += @(Get-ChildItem -LiteralPath $env:TEMP -Filter 'CheekyFoveatedDLSS_crash*.log' -File -ErrorAction SilentlyContinue)
+        $ck = @($ck | Where-Object { $_ -and ($_.LastWriteTime -gt $t0 -or $_.Name -like 'CheekyFoveatedDLSS-*') })   # 2026-12-09: an appended, still-open log keeps an old LastWriteTime; readers cut Cheeky lines to the start by time
+        if ($ck.Count) {
+          $cd = Join-Path $run 'cheeky'; New-Item -ItemType Directory -Force $cd | Out-Null
+          foreach ($x in $ck) { try { Copy-Item -LiteralPath $x.FullName -Destination (Join-Path $cd $x.Name) -Force -ErrorAction Stop } catch { Write-Utf8 (Join-Path $cd $x.Name) (Read-Shared $x.FullName) } }
+          Note "$RunName aborted arm: Cheeky logs kept in cheeky\: $(($ck | ForEach-Object { "$($_.Name) $($_.Length)" }) -join ', ')"
+        }
+      }
     } catch { Note "$RunName aborted arm: logs not kept: $_" }
+    # cpuopt2 (2026-12-10): CPU Opt's log on every arm end, aborts included (Stop-RigFlight did not run when the json is missing)
+    try { if ($rec.started -and -not (Test-Path -LiteralPath (Join-Path $run 'DcsCpuOpt.copy.json'))) { Save-CpuOptLog $run $rec 'rig cleanup (arm ended without Stop-RigFlight)' } } catch { Note "$RunName CPU Opt log not kept in the cleanup: $_" }
     if ($Script:CheekyIniRestore) {   # block 2: the deployed Cheeky ini as the apply wrote it
       try { [IO.File]::WriteAllBytes($Script:CheekyIniRestore[0], [byte[]]$Script:CheekyIniRestore[1]); Note "$RunName deployed Cheeky ini written back" } catch { Note "$RunName WARNING: deployed Cheeky ini not written back: $_ (the next apply rewrites it)" }
       $Script:CheekyIniRestore = $null
@@ -1761,6 +1927,7 @@ Set-Content -LiteralPath $Lock -Value "rig scenario $($sc.name) (live flight, ru
 } catch { Note "run FAILED: $_"; $Script:Failed.Add("run: $_") }
 finally {
   $p = Get-Process DCS -ErrorAction SilentlyContinue | Select-Object -First 1
+  if ($p) { try { $null = $p.Handle } catch {} }   # 2026-12-09: open the handle before the exit, else ExitCode is empty
   if ($p) { $p.CloseMainWindow() | Out-Null; if (-not $p.WaitForExit(90000)) { $p | Stop-Process -Force -Confirm:$false }; Start-Sleep 8; Note 'DCS closed in the final cleanup' }
   [Rig.W]::ClipCursor([IntPtr]::Zero) | Out-Null
   $t0 = Get-Date; while ((Get-Process DcsVr.Cli -ErrorAction SilentlyContinue) -and ((Get-Date) - $t0).TotalSeconds -lt 90) { Start-Sleep 2 }
@@ -1778,7 +1945,8 @@ finally {
   if ($KeepPimax -or $pimaxWasOpen) { Note "PimaxClient left as it is ($(if ($pimaxWasOpen) { 'it was open before the run' } else { '-KeepPimax' }))" }
   else { for ($i = 0; $i -lt 3; $i++) { Get-Process PimaxClient -ErrorAction SilentlyContinue | Stop-Process -Force -Confirm:$false; Start-Sleep 3 }; Note "PimaxClient closed (left: $(@(Get-Process PimaxClient -ErrorAction SilentlyContinue).Count))" }
   if (Test-Path -LiteralPath $snapshot) { State-Check $snapshot }
-  Note "installed: $((Get-Content (Join-Path $env:LOCALAPPDATA 'Programs\DcsControl\installation.json') -Raw | ConvertFrom-Json).version); baseline: $((Applied).State); processes: $((Get-Process DCS, PimaxClient, DcsVr.Cli -ErrorAction SilentlyContinue | ForEach-Object Name) -join ' ')"
+  try { $instVer = (Get-Content (Join-Path $env:LOCALAPPDATA 'Programs\DcsControl\installation.json') -Raw | ConvertFrom-Json).version } catch { $instVer = "unreadable ($_)" }
+  Note "installed: $instVer; baseline: $((Applied).State); processes: $((Get-Process DCS, PimaxClient, DcsVr.Cli -ErrorAction SilentlyContinue | ForEach-Object Name) -join ' ')"
   if ($lockMine -and (Test-Path -LiteralPath $Lock)) { Remove-Item -LiteralPath $Lock -Force -Confirm:$false; Note 'quiet lock removed' }
 }
 # A failed flight or run is not swallowed: everything above was still cleaned up, and the caller gets the result.

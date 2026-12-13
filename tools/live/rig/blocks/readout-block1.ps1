@@ -10,10 +10,14 @@
 # -Substitute: a dry run of the read-outs, every arm read from that one old arm folder.
 # Output: <Run>\readout-<block>.md (or -Out) and <folder of the md>\readout\<item>-<tool>.txt.
 # -Block block2 (2026-12-08): readout_block2.py with plan2.json; -Block1Run: block 1's round (G11 launch-to-launch MDE).
-# -Block block3 (2026-12-08): readout_block3.py with plan3.json; -Block2Run: block 2's round (A1's pooled starts).
-param([Parameter(Mandatory)][string]$Run, [ValidateSet('block1', 'night', 'block2', 'block3')][string]$Block = 'block1',
+# -Block block3 (2026-12-08): readout_block3.py with plan3.json; -Block2Run: block 2's round (A1's pooled starts); -ScoutRun
+#   (rev15): the round of the a2scout start (run-block3.ps1 flies it in its own round), passed as --scout-run for a2slots' model check.
+# -Block block5 (method audit 2026-12-09): readout_block5.py with plan5.json (in-start ABBA items); the symbolised WPR captures are read by wpr-readout.ps1.
+# -Block block4 (live-ready 2026-12-08): readout_block4.py with plan4.json (-WithOptional accepted: the reader judges the
+#   arms that exist; an optional arm not flown is said, not a failure).
+param([Parameter(Mandatory)][string]$Run, [ValidateSet('block1', 'night', 'block2', 'block3', 'block4', 'block5', 'factorial', 'smoke')][string]$Block = 'block1',
   [string]$Repo = 'E:\Storage\Code Projects\DCSControl\.claude\worktrees\f7-integ', [switch]$Export, [string]$Substitute, [string]$Out,
-  [string]$HeavyMission, [string]$Block1Run, [string]$Block2Run)   # -HeavyMission: the heavy item is NO DATA when dcs.log shows another mission flown
+  [string]$HeavyMission, [string]$Block1Run, [string]$Block2Run, [switch]$WithOptional, [string]$ScoutRun)   # -HeavyMission: the heavy item is NO DATA when dcs.log shows another mission flown
 $ErrorActionPreference = 'Stop'
 try { (Get-Process -Id $PID).PriorityClass = 'BelowNormal' } catch { }
 $Live = $PSScriptRoot
@@ -39,9 +43,23 @@ if ($Export) {
 $a = @('-3', '-I', (Join-Path $Live 'readout_block1.py'), '--run', $Run, '--block', $Block, '--repo', $Repo, '--plan', (Join-Path $Live 'plan.json'))
 if ($Block -eq 'block2') { $a = @('-3', '-I', (Join-Path $Live 'readout_block2.py'), '--run', $Run, '--repo', $Repo, '--plan', (Join-Path $Live 'plan2.json')); if ($Block1Run) { $a += @('--block1-run', $Block1Run) } }
 if ($Block -eq 'block3') { $a = @('-3', '-I', (Join-Path $Live 'readout_block3.py'), '--run', $Run, '--repo', $Repo, '--plan', (Join-Path $Live 'plan3.json'))
-  if ($Block1Run) { $a += @('--block1-run', $Block1Run) }; if ($Block2Run) { $a += @('--block2-run', $Block2Run) } }
+  if ($Block1Run) { $a += @('--block1-run', $Block1Run) }; if ($Block2Run) { $a += @('--block2-run', $Block2Run) }
+  if ($ScoutRun) { $a += @('--scout-run', $ScoutRun) } }
+if ($Block -eq 'block4') { $a = @('-3', '-I', (Join-Path $Live 'readout_block4.py'), '--run', $Run, '--repo', $Repo, '--plan', (Join-Path $Live 'plan4.json')) }
+if ($Block -eq 'block5') { $a = @('-3', '-I', (Join-Path $Live 'readout_block5.py'), '--run', $Run, '--repo', $Repo, '--plan', (Join-Path $Live 'plan5.json')) }
+if ($Block -eq 'factorial') {   # method audit 2026-12-09: one start, read by readout_factorial.py (arm folder factorial_factorial_*)
+  $fa = @(Get-ChildItem -LiteralPath $Run -Recurse -Directory -Filter 'factorial_factorial_*' | Sort-Object LastWriteTime -Descending | Select-Object -First 1)
+  if (-not $fa.Count) { throw "no factorial_factorial_* arm folder in $Run" }
+  $of = if ($Out) { $Out } else { Join-Path $Run 'readout-factorial.md' }
+  $a = @('-3', '-I', (Join-Path $Live 'readout_factorial.py'), '--arm', $fa[0].FullName, '--plan', (Join-Path $Live 'factorial\factorial.json'), '--out', $of); $Out = ''
+}
+if ($Block -eq 'smoke') {   # r9c: the smoke start, read by readout_smoke.py (SMOKE PASS exit 0 / SMOKE FAIL exit 2)
+  $of = if ($Out) { $Out } else { Join-Path $Run 'readout-smoke.md' }
+  & py -3 -I (Join-Path $Live 'readout_smoke.py') --run $Run --out $of
+  exit $LASTEXITCODE
+}
 if ($Substitute) { $a += @('--substitute', $Substitute) }
 if ($Out) { $a += @('--out', $Out) }
-if ($HeavyMission) { $a += @('--heavy-mission', $HeavyMission) }
+if ($HeavyMission -and $Block -ne 'factorial') { $a += @('--heavy-mission', $HeavyMission) }
 & py @a
 exit $LASTEXITCODE

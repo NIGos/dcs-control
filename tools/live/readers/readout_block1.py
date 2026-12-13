@@ -58,7 +58,7 @@ class Ctx:
             self.cmds.append(f'{item}: {name} MISSING ({TOOLS[name]} in {self.a.repo})')
             return None, ''
         cmd = [sys.executable, '-I', t] + [str(x) for x in args]
-        p = subprocess.run(cmd, capture_output=True, text=True, encoding='utf-8', errors='replace')
+        p = subprocess.run(cmd, capture_output=True, stdin=subprocess.DEVNULL, text=True, encoding='utf-8', errors='replace')
         out = (p.stdout or '') + (p.stderr or '')
         f = os.path.join(self.out, f'{item}-{name}{tag}.txt')
         with open(f, 'w', encoding='utf-8') as fh:
@@ -127,13 +127,59 @@ def lines(path):
         return fh.read().splitlines()
 
 
+def decode_bom(b):
+    """rev16: the ONE BOM-aware decode of a copied log / ini (exitrule.ini_text, rb2.cheeky_cut): a UTF-16 BOM (LE or BE) ->
+    UTF-16 (the rig's engine-ini-*.ini copies, Cheeky's CheekyFoveatedDLSS-Loader.log are UTF-16 LE); else UTF-8, a UTF-8 BOM
+    dropped. Undecodable bytes are replaced."""
+    return b.decode('utf-16', 'replace') if b[:2] in (b'\xff\xfe', b'\xfe\xff') else b.decode('utf-8-sig', 'replace')
+
+
+def lines_bom(path):
+    """rev16: lines() decoded with decode_bom; [] when the file is missing or cannot be read."""
+    if not path or not os.path.exists(path):
+        return []
+    try:
+        with open(path, 'rb') as fh:
+            return decode_bom(fh.read()).splitlines()
+    except OSError:
+        return []
+
+
 def naive(iso):
+    """An ISO stamp -> naive LOCAL wall time. In the DST fall-back hour two instants share one wall time, so order instants
+    across sources with utc() (rev6, exitrule REVIEW 5), not with naive()."""
     t = dt.datetime.fromisoformat(iso.strip())
     return t.astimezone().replace(tzinfo=None) if t.tzinfo else t
 
 
+def utc(iso):
+    """rev6 (exitrule REVIEW 5): an ISO stamp -> timezone-aware UTC (a stamp without an offset is local wall time)."""
+    t = dt.datetime.fromisoformat(iso.strip())
+    return (t if t.tzinfo else t.astimezone()).astimezone(dt.timezone.utc)
+
+
+RUN_SLACK_S = 120.0     # review rev1 #12: a backward step larger than this between stamped lines of one file = another day / start
+
+
+def last_run(stamped, slack_s=RUN_SLACK_S):
+    """Review rev1 #12: Clock places a time-of-day stamp within 12 h of its reference, so a line written on another day at the
+    same time of day lands inside the flight. A log file is written in time order: a step back of more than slack_s (threads
+    interleave by milliseconds; Clock already rolls a real midnight forward) starts a new unbroken run (an older day or start
+    appended before this one). Keep only the LAST unbroken run of the file. stamped: [(datetime, ...)] in file order."""
+    start, hi = 0, None
+    lim = dt.timedelta(seconds=slack_s)
+    for i, x in enumerate(stamped):
+        t = x[0]
+        if hi is not None and t < hi - lim:
+            start, hi = i, t
+        elif hi is None or t > hi:
+            hi = t
+    return stamped[start:]
+
+
 class Clock:
-    """HH:MM:SS.fff of the module's log -> a datetime on the flight's day (a flight across midnight rolls over)."""
+    """HH:MM:SS.fff of the module's log -> a datetime on the flight's day (a flight across midnight rolls over). A stamp is
+    placed within 12 h of the reference: per file, keep only last_run (review rev1 #12)."""
     def __init__(self, ref):
         self.ref = ref
 
@@ -188,14 +234,15 @@ def ref_time(arm, ls):
 
 
 def timed(arm, ls):
-    """[(datetime, line)] of the log lines with a time stamp, midnight-safe."""
+    """[(datetime, line)] of the log lines (of ONE file) with a time stamp, midnight-safe; only the last unbroken run
+    (last_run: a day or start appended before this one is dropped, review rev1 #12)."""
     clock = Clock(ref_time(arm, ls))
     out = []
     for l in ls:
         m = TS.match(l)
         if m:
             out.append((clock.at(m.group(1), m.group(2), m.group(3)), l))
-    return out
+    return last_run(out)
 
 
 def vline(text):
@@ -423,10 +470,10 @@ DCS_FRONT_MAX_OFF = 10.0   # % of a window's samples: with keepDcsFront, DCS not
 
 
 def dcs_not_front(arm, s, e):
-    """'' or the dirty reason of a window of an arm flown with run.json keepDcsFront true (block 3 on): DCS not in front
-    for more than DCS_FRONT_MAX_OFF % of the window's foreground samples. Arms without the flag: '' (fg_confound rules)."""
-    if not run_json(arm).get('keepDcsFront'):
-        return ''
+    """'' or the dirty reason of a window: DCS not in front for more than DCS_FRONT_MAX_OFF % of the window's foreground
+    samples. Since 2026-12-09 (GO/NO-GO audit) this holds for EVERY arm that has a foreground.tsv, not only the arms the rig
+    kept in front (block 1 ran with PickerHost in front in ~99 % of the samples and its windows were read as clean). An arm
+    with no foreground.tsv is unknown, never a reason to exclude."""
     f = foreground(arm, [(s, e)])
     if f and f['n'] and 100.0 - f['dcs'] > DCS_FRONT_MAX_OFF:
         return f'DCS not in front ({100.0 - f["dcs"]:.0f} % of {f["n"]} samples, top {f["top"]})'
@@ -531,6 +578,39 @@ def block_windows(mk, rx, settle):
     return out
 
 
+# audit1 (2026-12-09, AUDIT F5): the generator writes the NEXT block's key a few hundred ms before that block's mark, and
+# the engine can apply it (log a switch / state line) before the mark: block 21 / 23 of the 1038 submit flight did, 76 / 49 ms
+# early. A state / engagement check of a block therefore looks only at its measured window: after the settle, up to
+# STATE_END_MARGIN_S before the next mark (the factorial's CONFIRM_BEFORE_S / ENG_END_MARGIN_S) and, when the rig's
+# live-writes.tsv is there, up to WRITE_GUARD_S before the first key write inside the window. A wrong state inside that
+# window still fails.
+STATE_END_MARGIN_S = 2.0
+WRITE_GUARD_S = 0.25
+
+
+def live_writes(arm):
+    """Sorted write times (naive local) of the rig's key writes (live-writes.tsv: time, file, setting); [] when absent."""
+    out = []
+    for l in lines(os.path.join(arm, 'live-writes.tsv')):
+        p = l.split('\t')
+        if p and p[0][:4].isdigit():
+            try:
+                out.append(naive(p[0]))
+            except ValueError:
+                pass
+    return sorted(out)
+
+
+def state_end(s, e, writes=()):
+    """End of the state-check window [s, end] of a block whose window is [s, e] (s = mark + settle, e = next mark):
+    e - STATE_END_MARGIN_S, and no later than WRITE_GUARD_S before the first key write after s; never before s."""
+    end = e - dt.timedelta(seconds=STATE_END_MARGIN_S)
+    w = [t for t in writes if s < t <= e]
+    if w:
+        end = min(end, w[0] - dt.timedelta(seconds=WRITE_GUARD_S))
+    return max(s, end)
+
+
 # ---------------------------------------------------------------------------------------------------- per item
 def r_aa(c, it, n_needed, extra=()):
     arms = [a for x in it['arms'] for a in c.newest(it['name'], x['name'])] + list(extra)
@@ -559,6 +639,9 @@ def r_aa(c, it, n_needed, extra=()):
         notes.append('launches: ' + ', '.join(os.path.basename(a) for a in arms) + ' (instr: its 6 A/A windows before the first toggle)')
     fgs = [(os.path.basename(a), foreground(a)) for a in arms]
     notes += [f'{n}: {fg_text(f)}' for n, f in fgs]
+    back = [n for n, f in fgs if f and f['n'] and f['dcs'] is not None and 100.0 - f['dcs'] > DCS_FRONT_MAX_OFF]
+    if back:
+        return 'NOT RESOLVED', notes + [f'DCS was not in front (> {DCS_FRONT_MAX_OFF:.0f} % of the samples) in {', '.join(back)}: the launch variance of a background DCS is not the instrument check (GO/NO-GO audit 2026-12-09)'] + det, arms
     conf = [f'{fgs[0][0]} vs {n}: {w}' for n, f in fgs[1:] for w in [fg_confound(fgs[0][1], f)] if w]
     if conf:
         return 'NOT RESOLVED', notes + ['launches not comparable (foreground differs): ' + '; '.join(conf)] + det, arms
@@ -860,12 +943,21 @@ def r_vramreg(c, it, lazy):
 TRIM10 = re.compile(r'dxgi trim: #\d+ \+10 s: local usage [\d.]+ MB \(([+-]?[\d.]+) MB vs before')
 
 
+TRIM_PASS, TRIM_KILL = -100.0, -50.0   # MB, as trim2 (readout_block3)
+
+
 def r_trim(c, it):
     """H: dxgi_trim.h:105/123: '#k at flight +N s: local usage ...' then '#k +2 s / +10 s: local usage F MB (G MB vs before
-    the call)'. A hitch (perf p95 within -10..+12 s of the call) is checked first: KILL; no +10 s line -> NO DATA."""
+    the call)'. A hitch (perf p95 within -10..+12 s of the call) is checked first: KILL; no +10 s line -> NO DATA.
+    2026-12-09 (GO/NO-GO audit finding 1): DCS itself drops 2.4-2.8 GB around FLY +50..80 s, so a drop after the trim is
+    not the trim's. Without a control arm (an item arm named *_ctl / *_control, no trim, same FLY offset) the verdict is
+    never PASS: NOT RESOLVED (no control); with one the rule is trim2's (+2 s and net <= -100 MB PASS, both > -50 MB KILL).
+    A KILL for "nothing freed" or a hitch stands without a control (nothing dropped even with DCS's own drop)."""
     arms = c.newest(it['name'], it['arms'][0]['name'])
     if not arms:
         return 'NO DATA', ['no arm folder'], []
+    cname = next((x['name'] for x in it['arms'] if x['name'].endswith(('_ctl', '_control'))), None)
+    ctl = c.newest(it['name'], cname) if cname else []
     tl = timed(arms[0], lines(qvlog(arms[0])))
     tr = [(t, l) for t, l in tl if 'dxgi trim:' in l]
     if not tr:
@@ -873,25 +965,52 @@ def r_trim(c, it):
     notes = [l.strip() for _, l in tr[:6]]
     fire = next(((t, l) for t, l in tr if ' at flight +' in l), None)
     d10 = next((float(m.group(1)) for _, l in tr for m in [TRIM10.search(l)] if m), None)
+    d2 = next((float(m.group(1)) for _, l in tr for m in [re.search(r'dxgi trim: #\d+ \+2 s: local usage [\d.]+ MB \(([+-]?[\d.]+) MB vs before', l)] if m), None)
     pf = perf_p95(tl)
     hitch = False
     if fire and pf:
         hitch, mx, base = hitch_at(pf, fire[0], leg_starts(arms[0]))
         notes.append(f'frame-time p95 within -{HITCH_BEFORE}..+{HITCH_AFTER} s of the trim: max {mx if mx is not None else 0:.1f} ms '
-                     f'vs flight median {base:.1f}')
+                     f'vs flight median {base if base is not None else 0:.1f}')
     elif fire:
         notes.append('no perf lines: hitch not checked')
+    used = arms + ctl
     if hitch:
-        return 'KILL', notes + ['a perf p95 spike at the trim (kill: a hitch)'] + ([f'+10 s: {d10:+.0f} MB'] if d10 is not None else []), arms
+        return 'KILL', notes + ['a perf p95 spike at the trim (kill: a hitch)'] + ([f'+10 s: {d10:+.0f} MB'] if d10 is not None else []), used
     if not fire:
-        return 'NO DATA', notes + ['no "at flight +" line: the call itself is not logged'], arms
+        return 'NO DATA', notes + ['no "at flight +" line: the call itself is not logged'], used
     if d10 is None:
-        return 'NO DATA', notes + ['no "+10 s: local usage" line (DCS closed within 10 s of the call?)'], arms
+        return 'NO DATA', notes + ['no "+10 s: local usage" line (DCS closed within 10 s of the call?)'], used
     if not pf:
-        return 'NO DATA', notes + [f'+10 s: {d10:+.0f} MB, but no perf line: the hitch rule cannot be checked'], arms
-    if d10 > -50:
-        return 'KILL', notes + [f'+10 s: {d10:+.0f} MB (kill: > -50 MB)'], arms
-    return ('PASS' if d10 <= -100 else 'REPORT'), notes + [f'+10 s: {d10:+.0f} MB (pass <= -100 MB, no hitch)'], arms
+        return 'NO DATA', notes + [f'+10 s: {d10:+.0f} MB, but no perf line: the hitch rule cannot be checked'], used
+    if d10 > TRIM_KILL and (d2 is None or d2 > TRIM_KILL):
+        return 'KILL', notes + [f'+10 s: {d10:+.0f} MB (kill: > {TRIM_KILL:.0f} MB; nothing freed even with DCS\'s own drop)'], used
+    if not ctl:
+        return 'NOT RESOLVED', notes + [f'+10 s: {d10:+.0f} MB, but NO CONTROL arm: DCS frees 2.4-2.8 GB by itself around FLY +50..80 s, so the drop may not be the trim\'s '
+                                        f'(trim2 has the control; GO/NO-GO audit 2026-12-09)'], used
+    # the control: the same FLY offset in the no-trim start (vram lines interpolated)
+    cl = timed(ctl[0], lines(qvlog(ctl[0])))
+    cf = leg_starts(ctl[0]); n = int(re.search(r'at flight \+(\d+) s', fire[1]).group(1)) if re.search(r'at flight \+(\d+) s', fire[1]) else None
+    vr = sorted((s, int(m.group(1))) for s, l in cl for m in [re.search(r' vram: DCS uses (\d+) of', l)] if m)
+
+    def at(t):
+        for (s0, v0), (s1, v1) in zip(vr, vr[1:]):
+            if s0 <= t <= s1:
+                return v0 + (t - s0).total_seconds() / max(1e-9, (s1 - s0).total_seconds()) * (v1 - v0)
+        return None
+    dctl = None
+    if cf and n is not None:
+        a, b = at(cf[0] + dt.timedelta(seconds=n + 10)), at(cf[0] + dt.timedelta(seconds=n))
+        dctl = round(a - b) if a is not None and b is not None else None
+    if dctl is None:
+        return 'NOT RESOLVED', notes + [f'+10 s: {d10:+.0f} MB; control {cname} flown but no vram lines or FLY time around FLY +{n} s: no matched control window'], used
+    net = d10 - dctl
+    notes.append(f'+2 s {f"{d2:+.0f}" if d2 is not None else "-"} MB; +10 s {d10:+.0f} MB; control {dctl:+d} MB; net {net:+.0f} MB (pass: +2 s and net <= {TRIM_PASS:.0f} MB)')
+    if d2 is not None and d2 <= TRIM_PASS and net <= TRIM_PASS:
+        return 'PASS', notes, used
+    if (d2 is None or d2 > TRIM_KILL) and net > TRIM_KILL:
+        return 'KILL', notes + ['the trim frees nothing beyond what DCS does itself'], used
+    return 'NOT RESOLVED', notes + [f'between PASS (<= {TRIM_PASS:.0f} MB) and KILL (> {TRIM_KILL:.0f} MB)'], used
 
 
 def r_fardepth(c, it):
@@ -1128,6 +1247,9 @@ def arm_info(arm):
     return f'{os.path.basename(arm)}: {txt}' + ('; ' + ', '.join(extra) if extra else '')
 
 
+WATCHDOG_TAG = 'watchdog ABORT (INVALID)'    # the rig's run.json error of a start stopped by the in-flight watchdog (r9c)
+
+
 def aborted_status(st, errs, notes, judges_exit=False):
     """Audit I3: any arm aborted by the rig (run.json error) -> NO DATA (aborted), whatever the reader said (a KILL or a
     REPORT from a half flight is not a verdict either); the VRAM gate -> NO DATA (VRAM). judges_exit (exitcheck): the
@@ -1136,6 +1258,11 @@ def aborted_status(st, errs, notes, judges_exit=False):
         return st
     if any('VRAM gate' in e for _, e in errs):
         return 'NO DATA (VRAM)'
+    wd = [e for _, e in errs if WATCHDOG_TAG in e]
+    if wd:      # r9c: the in-flight watchdog stopped the start on an INVALID-class cause (early.py)
+        why = wd[0].split(WATCHDOG_TAG, 1)[1].strip(' :')[:160]
+        notes.insert(0, f'the in-flight watchdog stopped the start: {why}' + (f' (the reader alone would have said {st})' if st else ''))
+        return f'INVALID (watchdog: {why[:80]})'
     if st != 'NO DATA (aborted)':
         notes.insert(0, f'the reader alone would have said {st}: not a verdict from an aborted arm')
     return 'NO DATA (aborted)'

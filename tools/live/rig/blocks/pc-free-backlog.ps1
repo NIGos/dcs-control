@@ -35,6 +35,10 @@ $Lane = Join-Path $Main 'artifacts\.lane'
 $Lock = if ($env:DCSC_QUIET_LOCK) { $env:DCSC_QUIET_LOCK } else { Join-Path $Lane 'quiet.lock' }
 $Flag = if ($env:DCSC_PILOT_BUSY) { $env:DCSC_PILOT_BUSY } else { Join-Path (Split-Path -Parent $Lock) 'pilot-busy.flag' }
 $Owner = 'pc-free-backlog'
+# quiet lock two levels (2026-12-09): the exclusive lock is taken with Enter-QuietLock (scripts\quiet-lock.ps1: it waits
+# for the shared holds of builds and tests to end and adds the holder line pid + token). DCSC_QUIET_LOCK_SCRIPT: another copy.
+$QuietLockPs1 = @($env:DCSC_QUIET_LOCK_SCRIPT, 'E:\Storage\Code Projects\DCSControl\scripts\quiet-lock.ps1', 'E:\Storage\Code Projects\DCSControl\.claude\worktrees\f9-integ\scripts\quiet-lock.ps1') | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1
+if ($QuietLockPs1) { . $QuietLockPs1 }
 $Msvc = Join-Path $Integ 'scripts\msvc.cmd'
 $BusyRe = '^(cl|link|lib|msbuild|ninja|ctest|cmake|rustc|cargo|fxc|dxc|csc|vbcscompiler|testhost|vstest\.console|nsys|xrfg_.*|.*_tests?|.*bench.*|test_main|dcsqvcull.*test.*|cheeky.*test.*|guard_bench|b1item|d3d11ring|copybench|evictshare|vramhog)$'
 if (-not $DryRun -and -not $SelfTest) { (Get-Process -Id $PID).PriorityClass = 'BelowNormal' }
@@ -96,15 +100,13 @@ function Wait-Free([string]$What) {
     Start-Sleep -Seconds 20
   }
 }
+# The exclusive lock (Enter-QuietLock): waits up to -WaitMin for shared holds (builds, tests) still running; $false when
+# someone else holds it or it did not come free in time. Released with Exit-QuietLock (this run's token only).
 function Lock-Take([string]$What, [int]$Minutes) {
-  New-Item -ItemType Directory -Force (Split-Path -Parent $Lock) | Out-Null
-  try {
-    $fs = [IO.File]::Open($Lock, 'CreateNew', 'Write'); $w = [IO.StreamWriter]::new($fs)
-    $w.WriteLine(('{0}, {1}, started {2}, expected {3} min' -f $Owner, $What, (Get-Date -Format 'HH:mm'), $Minutes)); $w.Close()
-    return $true
-  } catch { return $false }
+  if (-not $QuietLockPs1) { throw 'scripts\quiet-lock.ps1 not found (DCSC_QUIET_LOCK_SCRIPT)' }
+  try { return [bool](Enter-QuietLock -What $What -Owner $Owner -ExpectedMinutes $Minutes -TimeoutSec ([Math]::Max(60, $WaitMin * 60)) -PollSec 20 -LockPath $Lock) } catch { Write-Host $_.Exception.Message; return $false }
 }
-function Lock-Release { if ((Get-LockLine) -like "$Owner,*") { Remove-Item -LiteralPath $Lock -Force -ErrorAction SilentlyContinue } }
+function Lock-Release { if ($QuietLockPs1) { [void](Exit-QuietLock -Owner $Owner -LockPath $Lock) } }
 function Num([string]$Text, [string]$Re) { $m = [regex]::Match($Text, $Re); if ($m.Success) { [double]::Parse($m.Groups[1].Value, [Globalization.CultureInfo]::InvariantCulture) } else { $null } }
 function Nums([string]$Text, [string]$Re) { @([regex]::Matches($Text, $Re) | ForEach-Object { [double]::Parse($_.Groups[1].Value, [Globalization.CultureInfo]::InvariantCulture) }) }
 function Median([double[]]$x) { if (-not $x.Count) { return $null }; $s = @($x | Sort-Object); if ($s.Count % 2) { $s[[int][Math]::Floor($s.Count / 2)] } else { ($s[$s.Count / 2 - 1] + $s[$s.Count / 2]) / 2 } }
@@ -177,7 +179,7 @@ $Items = @(
   @{ Id = 'a1-gate'; Lock = 'self'; Min = 6; Name = 'Cheeky A1 GPU gate incl. -inline-late-ready (f7-integ Cheeky build)'
     Needs = @((Join-Path $Integ 'scripts\cheeky-a1-gpu-gate.ps1'), (Join-Path $Integ 'artifacts\native\cheeky\bin\Release\CheekyRuntimeHostTests.exe'))
     Cmd = "pwsh -File $Integ\scripts\cheeky-a1-gpu-gate.ps1 (takes the lock itself)"
-    Threshold = 'GATE PASS (all 17 runs incl. -inline-late-ready and -warm-gate, no hang) is the precondition to fly DcsTransportWorker=1'
+    Threshold = 'GATE PASS (all 16 runs incl. -inline-late-ready, no hang) is the precondition to fly DcsTransportWorker=1'
     Run = { param($dir) & pwsh -NoProfile -File (Join-Path $Integ 'scripts\cheeky-a1-gpu-gate.ps1') 2>&1 | ForEach-Object { "$_" }; "__EXIT__ $LASTEXITCODE" }
     Judge = { param($t, $code, $dir)
       $late = if ($t -match '-inline-late-ready[^\r\n]*exit=0') { 'late-ready ok' } elseif ($t -match '-inline-late-ready') { 'late-ready FAILED' } else { 'late-ready not seen' }
@@ -439,7 +441,7 @@ if ($SelfTest) {
     T 'cadence-pacing' "100% tests passed, 0 tests failed out of 24`n__EXIT__ 0" 'NO DATA' 'no told off line'
     T 'cadence-pacing' "steady {pairs 250, told off 2, early 0}`nheavy {pairs 7, told off 7, early 0}`nquick {pairs 198, told off 6, early 0}`n100% tests passed out of 23`n__EXIT__ 0" 'PASS' '23 tests, 0 failed'
     T 'cadence-pacing' "steady {pairs 40, told off 0, early 0}`n96% tests passed, 1 tests failed out of 24`n__EXIT__ 8" 'FAIL'
-    T 'a1-gate' "  -inline-late-ready blocking exit=0`nGATE PASS: 17 runs on the GPU with blocking maps`n__EXIT__ 0" 'PASS' 'late-ready ok'
+    T 'a1-gate' "  -inline-late-ready blocking exit=0`nGATE PASS: 16 runs on the GPU with blocking maps`n__EXIT__ 0" 'PASS' 'late-ready ok'
     T 'a1-gate' "NOT RUN: quiet.lock held: x`n__EXIT__ 2" 'NOT RUN'
     $bb = "1:   black box cost: 320 pass boundaries per frame: {0} ms per frame on (classifier + accounting), 0.0040 ms with only the classifier (frame marks / items); threshold 0.02 ms`n1: 0 failure(s)`n__EXIT__ 0"
     T 'bbox' ($bb -f '0.0123') 'REPORT' 'live self_us'; T 'bbox' ($bb -f '0.0310') 'NO-GO'

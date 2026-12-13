@@ -1,10 +1,10 @@
 {
   "name": "a2slots",
   "status": "ready",
-  "measures": "A2 free cadence slots, 6 DCS starts A B C C B A (A free_cadence=1; B free_cadence=1 + free_cadence_slots=1; C free_cadence=0 = today's behaviour) on the F-16 low flight (between the 2X and 3X caps), Auto factor with adaptive cadence, [Contract] Enable=1 + [ofxr] frame_contract=1, 6 x 50 s windows each. Judged per matched pair (A1/B1, B2/A2; C1/C2 against both); a criterion passes or kills only when both pairs agree. Pass: B fps within 2 % of A, B late and repeats <= 1.1 x A (count floor 20), B render thread <= A + 0.5 ms. Kill: fps < A - 3 %, repeats > 1.25 x A, render thread > A + 0.5 ms (both pairs). NO DATA without record 41 a=3 in B. Step sd: judder.py on C1/C2 gives the reference for B (B <= 0.9 x C passes, >= C kills). PILOT CHECK separate.",
+  "measures": "A2 free cadence slots, 4 DCS starts C B B C (B free_cadence=1 + free_cadence_slots=1; C free_cadence=0 = today's behaviour; arm A dropped 2026-12-09) on the F-16 low flight (between the 2X and 3X caps), Auto factor with adaptive cadence, [Contract] Enable=1 + [ofxr] frame_contract=1, 6 x 50 s windows each. Judged per adjacent pair (C1/B1, B2/C2; the guards use C as the reference too); a criterion passes or kills only when both pairs agree. Pass: B fps within 2 % of A, B late and repeats <= 1.1 x A (count floor 20), B render thread <= A + 0.5 ms. Kill: fps < A - 3 %, repeats > 1.25 x A, render thread > A + 0.5 ms (both pairs). NO DATA without record 41 a=3 in B. Step sd: judder.py on C1/C2 gives the reference for B (B <= 0.9 x C passes, >= C kills). PILOT CHECK separate.",
   "cannotJudge": "Judder the pilot sees (separate PILOT CHECK); scenes at a cadence cap.",
   "mission": "E:\\Storage\\Code Projects\\DCSControl\\artifacts\\gpu-review\\live\\missions\\census_germany_low.miz",
-  "seconds": 345.0,
+  "seconds": 375.0,
   "minFps": 15,
   "windowAtOrigin": false,
   "simGaze": "mode=fixed;x=0;y=0",
@@ -60,27 +60,27 @@
     "DCS kept in front from FLY on (keepDcsFront, pilot 2026-12-08), no other input; rig autostart; simulated head and gaze; HoldPose; F2 then F1",
     "pilot profile copy (freeVram off, lowerMonitor off), frame generation foveated",
     "the pilot profile re-applied after",
-    "6 DCS starts A B C C B A",
+    "4 DCS starts C B B C",
     "OFXR keys per start in the flown copy"
   ],
   "fgMode": "foveated",
   "schedule": [],
   "arms": [
     {
-      "name": "a2_a1",
+      "name": "a2_c1",
       "options": [
         false
       ],
       "mission": "E:\\Storage\\Code Projects\\DCSControl\\artifacts\\gpu-review\\live\\missions\\census_germany_low.miz",
-      "seconds": 345,
+      "seconds": 375,
       "schedule": [
         {
           "do": "orbit",
+          "label": "F2",
           "cmd": {
             "view": "air",
             "mode": "off"
           },
-          "label": "F2",
           "at": 15.01
         },
         {
@@ -90,11 +90,11 @@
         },
         {
           "do": "orbit",
+          "label": "F1",
           "cmd": {
             "view": "cockpit",
             "mode": "off"
           },
-          "label": "F1",
           "at": 15.03
         },
         {
@@ -104,7 +104,7 @@
         },
         {
           "do": "mark",
-          "label": "win 1 a2 a",
+          "label": "win 1 a2 c",
           "at": 15.05
         },
         {
@@ -114,7 +114,7 @@
         },
         {
           "do": "mark",
-          "label": "win 2 a2 a",
+          "label": "win 2 a2 c",
           "at": 15.07
         },
         {
@@ -124,7 +124,7 @@
         },
         {
           "do": "mark",
-          "label": "win 3 a2 a",
+          "label": "win 3 a2 c",
           "at": 15.09
         },
         {
@@ -134,7 +134,7 @@
         },
         {
           "do": "mark",
-          "label": "win 4 a2 a",
+          "label": "win 4 a2 c",
           "at": 15.11
         },
         {
@@ -144,7 +144,7 @@
         },
         {
           "do": "mark",
-          "label": "win 5 a2 a",
+          "label": "win 5 a2 c",
           "at": 15.13
         },
         {
@@ -154,7 +154,7 @@
         },
         {
           "do": "mark",
-          "label": "win 6 a2 a",
+          "label": "win 6 a2 c",
           "at": 15.15
         },
         {
@@ -164,15 +164,66 @@
         },
         {
           "do": "mark",
-          "label": "end",
+          "label": "img 1",
           "at": 15.17
+        },
+        {
+          "do": "capture",
+          "budget_mb": 800,
+          "frames": 8,
+          "tag": "a2_c_1",
+          "at": 15.18
+        },
+        {
+          "do": "wait",
+          "seconds": 10,
+          "at": 15.19
+        },
+        {
+          "do": "mark",
+          "label": "img 2",
+          "at": 15.2
+        },
+        {
+          "do": "capture",
+          "budget_mb": 800,
+          "frames": 8,
+          "tag": "a2_c_2",
+          "at": 15.21
+        },
+        {
+          "do": "wait",
+          "seconds": 10,
+          "at": 15.22
+        },
+        {
+          "do": "mark",
+          "label": "img 3",
+          "at": 15.23
+        },
+        {
+          "do": "capture",
+          "budget_mb": 800,
+          "frames": 8,
+          "tag": "a2_c_3",
+          "at": 15.24
+        },
+        {
+          "do": "wait",
+          "seconds": 10,
+          "at": 15.25
+        },
+        {
+          "do": "mark",
+          "label": "end",
+          "at": 15.26
         }
       ],
       "ofxr": {
-        "free_cadence": "1",
+        "free_cadence": "0",
         "free_cadence_slots": "0"
       },
-      "estSeconds": 345
+      "estSeconds": 375
     },
     {
       "name": "a2_b1",
@@ -180,15 +231,15 @@
         false
       ],
       "mission": "E:\\Storage\\Code Projects\\DCSControl\\artifacts\\gpu-review\\live\\missions\\census_germany_low.miz",
-      "seconds": 345,
+      "seconds": 375,
       "schedule": [
         {
           "do": "orbit",
+          "label": "F2",
           "cmd": {
             "view": "air",
             "mode": "off"
           },
-          "label": "F2",
           "at": 15.01
         },
         {
@@ -198,11 +249,11 @@
         },
         {
           "do": "orbit",
+          "label": "F1",
           "cmd": {
             "view": "cockpit",
             "mode": "off"
           },
-          "label": "F1",
           "at": 15.03
         },
         {
@@ -272,231 +323,66 @@
         },
         {
           "do": "mark",
-          "label": "end",
+          "label": "img 1",
           "at": 15.17
+        },
+        {
+          "do": "capture",
+          "budget_mb": 800,
+          "frames": 8,
+          "tag": "a2_b_1",
+          "at": 15.18
+        },
+        {
+          "do": "wait",
+          "seconds": 10,
+          "at": 15.19
+        },
+        {
+          "do": "mark",
+          "label": "img 2",
+          "at": 15.2
+        },
+        {
+          "do": "capture",
+          "budget_mb": 800,
+          "frames": 8,
+          "tag": "a2_b_2",
+          "at": 15.21
+        },
+        {
+          "do": "wait",
+          "seconds": 10,
+          "at": 15.22
+        },
+        {
+          "do": "mark",
+          "label": "img 3",
+          "at": 15.23
+        },
+        {
+          "do": "capture",
+          "budget_mb": 800,
+          "frames": 8,
+          "tag": "a2_b_3",
+          "at": 15.24
+        },
+        {
+          "do": "wait",
+          "seconds": 10,
+          "at": 15.25
+        },
+        {
+          "do": "mark",
+          "label": "end",
+          "at": 15.26
         }
       ],
       "ofxr": {
         "free_cadence": "1",
         "free_cadence_slots": "1"
       },
-      "estSeconds": 345
-    },
-    {
-      "name": "a2_c1",
-      "options": [
-        false
-      ],
-      "mission": "E:\\Storage\\Code Projects\\DCSControl\\artifacts\\gpu-review\\live\\missions\\census_germany_low.miz",
-      "seconds": 345,
-      "schedule": [
-        {
-          "do": "orbit",
-          "cmd": {
-            "view": "air",
-            "mode": "off"
-          },
-          "label": "F2",
-          "at": 15.01
-        },
-        {
-          "do": "wait",
-          "seconds": 15,
-          "at": 15.02
-        },
-        {
-          "do": "orbit",
-          "cmd": {
-            "view": "cockpit",
-            "mode": "off"
-          },
-          "label": "F1",
-          "at": 15.03
-        },
-        {
-          "do": "wait",
-          "seconds": 10,
-          "at": 15.04
-        },
-        {
-          "do": "mark",
-          "label": "win 1 a2 c",
-          "at": 15.05
-        },
-        {
-          "do": "wait",
-          "seconds": 50,
-          "at": 15.06
-        },
-        {
-          "do": "mark",
-          "label": "win 2 a2 c",
-          "at": 15.07
-        },
-        {
-          "do": "wait",
-          "seconds": 50,
-          "at": 15.08
-        },
-        {
-          "do": "mark",
-          "label": "win 3 a2 c",
-          "at": 15.09
-        },
-        {
-          "do": "wait",
-          "seconds": 50,
-          "at": 15.1
-        },
-        {
-          "do": "mark",
-          "label": "win 4 a2 c",
-          "at": 15.11
-        },
-        {
-          "do": "wait",
-          "seconds": 50,
-          "at": 15.12
-        },
-        {
-          "do": "mark",
-          "label": "win 5 a2 c",
-          "at": 15.13
-        },
-        {
-          "do": "wait",
-          "seconds": 50,
-          "at": 15.14
-        },
-        {
-          "do": "mark",
-          "label": "win 6 a2 c",
-          "at": 15.15
-        },
-        {
-          "do": "wait",
-          "seconds": 50,
-          "at": 15.16
-        },
-        {
-          "do": "mark",
-          "label": "end",
-          "at": 15.17
-        }
-      ],
-      "ofxr": {
-        "free_cadence": "0",
-        "free_cadence_slots": "0"
-      },
-      "estSeconds": 345
-    },
-    {
-      "name": "a2_c2",
-      "options": [
-        false
-      ],
-      "mission": "E:\\Storage\\Code Projects\\DCSControl\\artifacts\\gpu-review\\live\\missions\\census_germany_low.miz",
-      "seconds": 345,
-      "schedule": [
-        {
-          "do": "orbit",
-          "cmd": {
-            "view": "air",
-            "mode": "off"
-          },
-          "label": "F2",
-          "at": 15.01
-        },
-        {
-          "do": "wait",
-          "seconds": 15,
-          "at": 15.02
-        },
-        {
-          "do": "orbit",
-          "cmd": {
-            "view": "cockpit",
-            "mode": "off"
-          },
-          "label": "F1",
-          "at": 15.03
-        },
-        {
-          "do": "wait",
-          "seconds": 10,
-          "at": 15.04
-        },
-        {
-          "do": "mark",
-          "label": "win 1 a2 c",
-          "at": 15.05
-        },
-        {
-          "do": "wait",
-          "seconds": 50,
-          "at": 15.06
-        },
-        {
-          "do": "mark",
-          "label": "win 2 a2 c",
-          "at": 15.07
-        },
-        {
-          "do": "wait",
-          "seconds": 50,
-          "at": 15.08
-        },
-        {
-          "do": "mark",
-          "label": "win 3 a2 c",
-          "at": 15.09
-        },
-        {
-          "do": "wait",
-          "seconds": 50,
-          "at": 15.1
-        },
-        {
-          "do": "mark",
-          "label": "win 4 a2 c",
-          "at": 15.11
-        },
-        {
-          "do": "wait",
-          "seconds": 50,
-          "at": 15.12
-        },
-        {
-          "do": "mark",
-          "label": "win 5 a2 c",
-          "at": 15.13
-        },
-        {
-          "do": "wait",
-          "seconds": 50,
-          "at": 15.14
-        },
-        {
-          "do": "mark",
-          "label": "win 6 a2 c",
-          "at": 15.15
-        },
-        {
-          "do": "wait",
-          "seconds": 50,
-          "at": 15.16
-        },
-        {
-          "do": "mark",
-          "label": "end",
-          "at": 15.17
-        }
-      ],
-      "ofxr": {
-        "free_cadence": "0",
-        "free_cadence_slots": "0"
-      },
-      "estSeconds": 345
+      "estSeconds": 375
     },
     {
       "name": "a2_b2",
@@ -504,15 +390,15 @@
         false
       ],
       "mission": "E:\\Storage\\Code Projects\\DCSControl\\artifacts\\gpu-review\\live\\missions\\census_germany_low.miz",
-      "seconds": 345,
+      "seconds": 375,
       "schedule": [
         {
           "do": "orbit",
+          "label": "F2",
           "cmd": {
             "view": "air",
             "mode": "off"
           },
-          "label": "F2",
           "at": 15.01
         },
         {
@@ -522,11 +408,11 @@
         },
         {
           "do": "orbit",
+          "label": "F1",
           "cmd": {
             "view": "cockpit",
             "mode": "off"
           },
-          "label": "F1",
           "at": 15.03
         },
         {
@@ -596,31 +482,82 @@
         },
         {
           "do": "mark",
-          "label": "end",
+          "label": "img 1",
           "at": 15.17
+        },
+        {
+          "do": "capture",
+          "budget_mb": 800,
+          "frames": 8,
+          "tag": "a2_b_1",
+          "at": 15.18
+        },
+        {
+          "do": "wait",
+          "seconds": 10,
+          "at": 15.19
+        },
+        {
+          "do": "mark",
+          "label": "img 2",
+          "at": 15.2
+        },
+        {
+          "do": "capture",
+          "budget_mb": 800,
+          "frames": 8,
+          "tag": "a2_b_2",
+          "at": 15.21
+        },
+        {
+          "do": "wait",
+          "seconds": 10,
+          "at": 15.22
+        },
+        {
+          "do": "mark",
+          "label": "img 3",
+          "at": 15.23
+        },
+        {
+          "do": "capture",
+          "budget_mb": 800,
+          "frames": 8,
+          "tag": "a2_b_3",
+          "at": 15.24
+        },
+        {
+          "do": "wait",
+          "seconds": 10,
+          "at": 15.25
+        },
+        {
+          "do": "mark",
+          "label": "end",
+          "at": 15.26
         }
       ],
       "ofxr": {
         "free_cadence": "1",
         "free_cadence_slots": "1"
       },
-      "estSeconds": 345
+      "estSeconds": 375
     },
     {
-      "name": "a2_a2",
+      "name": "a2_c2",
       "options": [
         false
       ],
       "mission": "E:\\Storage\\Code Projects\\DCSControl\\artifacts\\gpu-review\\live\\missions\\census_germany_low.miz",
-      "seconds": 345,
+      "seconds": 375,
       "schedule": [
         {
           "do": "orbit",
+          "label": "F2",
           "cmd": {
             "view": "air",
             "mode": "off"
           },
-          "label": "F2",
           "at": 15.01
         },
         {
@@ -630,11 +567,11 @@
         },
         {
           "do": "orbit",
+          "label": "F1",
           "cmd": {
             "view": "cockpit",
             "mode": "off"
           },
-          "label": "F1",
           "at": 15.03
         },
         {
@@ -644,7 +581,7 @@
         },
         {
           "do": "mark",
-          "label": "win 1 a2 a",
+          "label": "win 1 a2 c",
           "at": 15.05
         },
         {
@@ -654,7 +591,7 @@
         },
         {
           "do": "mark",
-          "label": "win 2 a2 a",
+          "label": "win 2 a2 c",
           "at": 15.07
         },
         {
@@ -664,7 +601,7 @@
         },
         {
           "do": "mark",
-          "label": "win 3 a2 a",
+          "label": "win 3 a2 c",
           "at": 15.09
         },
         {
@@ -674,7 +611,7 @@
         },
         {
           "do": "mark",
-          "label": "win 4 a2 a",
+          "label": "win 4 a2 c",
           "at": 15.11
         },
         {
@@ -684,7 +621,7 @@
         },
         {
           "do": "mark",
-          "label": "win 5 a2 a",
+          "label": "win 5 a2 c",
           "at": 15.13
         },
         {
@@ -694,7 +631,7 @@
         },
         {
           "do": "mark",
-          "label": "win 6 a2 a",
+          "label": "win 6 a2 c",
           "at": 15.15
         },
         {
@@ -704,24 +641,73 @@
         },
         {
           "do": "mark",
-          "label": "end",
+          "label": "img 1",
           "at": 15.17
+        },
+        {
+          "do": "capture",
+          "budget_mb": 800,
+          "frames": 8,
+          "tag": "a2_c_1",
+          "at": 15.18
+        },
+        {
+          "do": "wait",
+          "seconds": 10,
+          "at": 15.19
+        },
+        {
+          "do": "mark",
+          "label": "img 2",
+          "at": 15.2
+        },
+        {
+          "do": "capture",
+          "budget_mb": 800,
+          "frames": 8,
+          "tag": "a2_c_2",
+          "at": 15.21
+        },
+        {
+          "do": "wait",
+          "seconds": 10,
+          "at": 15.22
+        },
+        {
+          "do": "mark",
+          "label": "img 3",
+          "at": 15.23
+        },
+        {
+          "do": "capture",
+          "budget_mb": 800,
+          "frames": 8,
+          "tag": "a2_c_3",
+          "at": 15.24
+        },
+        {
+          "do": "wait",
+          "seconds": 10,
+          "at": 15.25
+        },
+        {
+          "do": "mark",
+          "label": "end",
+          "at": 15.26
         }
       ],
       "ofxr": {
-        "free_cadence": "1",
+        "free_cadence": "0",
         "free_cadence_slots": "0"
       },
-      "estSeconds": 345
+      "estSeconds": 375
     }
   ],
   "flyOrder": [
-    "a2_a1",
-    "a2_b1",
     "a2_c1",
-    "a2_c2",
+    "a2_b1",
     "a2_b2",
-    "a2_a2"
+    "a2_c2"
   ],
   "keepDcsFront": true
 }

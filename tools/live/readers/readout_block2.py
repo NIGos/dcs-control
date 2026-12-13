@@ -32,14 +32,42 @@ Measurement audit 2026-12-08 (fixes I1-I6, M1-M12):
   foreground: every arm's foreground share is printed; arms (or ON / OFF blocks) with a different top process or a
     DCS-in-front share > 20 points apart are not compared (NOT RESOLVED). Unknown (no foreground.tsv): said, not excluded.
   an aborted arm (run.json error): NO DATA (aborted) whatever the reader said (I3).
+rev16 (2026-12-10, the user's decisions on review 14): ONE device-lost DLSS 5 latch rule for block5 cum_*, block3 a1live /
+  a1worker and refly a1live (a1v and a1fg), here: the block spans (block_spans / open_block_stop, moved from readout_block5:
+  an open last block of a cut start ends at the watchdog / rig stop) are what nr_latch_in reads; a device-lost KILL survives
+  the rig's / watchdog's errors only when the latch came before the error (nr_keep_through: the earliest of the rig's
+  FAILED line, run.json watchdog "at" of an abort, the snapshot's "early-now" of an abort, a crash file, the rig's "closing
+  DCS" note; none -> run.json closeStarted); a VRAM gate / guard error is never overridden (the latch is named in a note).
+  cheeky_cut decodes BOM-aware (rb.lines_bom: CheekyFoveatedDLSS-Loader.log is UTF-16 LE). a1_arm's nr_kept leaves out
+  window 1 (the warm-up readout_block3 drops).
+rev17 (2026-12-10, the user's decisions on review 16): the rig's FAILED line has whole-second precision (the 4 real aborts of
+  2026-12-09: FAILED in the mark's second, early-now 120-250 ms after the mark), so open_block_stop / arm_error_time take the
+  sub-second sources first (early-now, watchdog "at"; arm_error_time also a crash file) and the FAILED line only when none
+  exists, then as the END of its second (+0.999 s); nr_keep_through judges each device-lost latch on its own arm (the KILL
+  stands when any latch's arm has no error or the latch came before its arm's error time; a VRAM gate / guard error of any arm
+  still vetoes) and its note names the latch judged; steps_lines falls back as exitrule.steps_lines (arm-local steps.log,
+  then the rig's steps.log, then the run folder's runner-*.txt); run.json "crash" (a bare file name: the rig's
+  <SavedGamesDcs>\\Logs\\dcs.*.crash) is resolved in the DCS Logs folder (exitrule.DCS_LOGS, the rig's default).
+rev18 (2026-12-10, the user's decisions on review 17): arm_error_time's close candidate is run.json closeStarted (sub-second);
+  the rig's "closing DCS (rig close starts)" note (read through steps_lines(arm), as FAILED) only when closeStarted is missing,
+  then as the END of its second (+0.999 s); open_block_stop takes early-now and watchdog "at" only when run.json watchdog exit
+  is 3 (an abort); nr_kill_through passes the reader's --dcs-logs to nr_keep_through (readout_block2 has --dcs-logs too).
+rev19 (2026-12-10, the user's decisions): the rig (rev11) stamps run.json failedAt (sub-second) in the per-arm catch before
+  its FAILED note, and closeStarted also in the finally's cleanup close (when Stop-RigFlight did not): open_block_stop /
+  arm_error_time take run.json failedAt where they took the FAILED line (rig_failed_at), the FAILED line (+0.999 s) only
+  for old runs without failedAt; rig_close_start reads closeStarted as before (now also the cleanup's). arm_error_time takes
+  early-now only when run.json watchdog exit is 3 (as open_block_stop). cheeky_cut ends at max(last mark + CK_TAIL_S,
+  open_block_stop) (an open last block whose stop lies past the tail keeps its lines).
 """
 import argparse, datetime as dt, glob, json, math, os, re, statistics, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import readout_block1 as rb  # noqa: E402
+import cheeky_lines as cl  # noqa: E402     rev13: the shared worker-failure / DLSS 5 latch patterns
 
 rb.TOOLS['judder'] = 'tools/fgpace/judder.py'
+rb.TOOLS['step0'] = 'tools/fgpace/step0.py'      # fable 2026-12-09: the a2 scout's free-cadence model (readout_block3.r_a2scout)
 JUDDER_ALT = r'E:\Storage\Code Projects\DCSControl\.claude\worktrees\f7-a2-best\tools\fgpace\judder.py'
 
 # PLAN thresholds (block 2 brief, 2026-12-08)
@@ -58,7 +86,19 @@ A1_CAD_TOL = 0.03         # retired as an exclusion (2026-12-08): a start is nev
 SETTLE = 6.0
 Z = 1.960 + 0.842
 
-T975 = {1: 12.706, 2: 4.303, 3: 3.182, 4: 2.776, 5: 2.571, 6: 2.447, 7: 2.365, 8: 2.306, 9: 2.262, 10: 2.228}
+# two-sided 95 % Student t, exact to 30 df (review rev1 #18: the table stopped at 10 df and its users fell back to 1.96 / 2.042;
+# the values are readout_factorial.T975's)
+T975 = {1: 12.706, 2: 4.303, 3: 3.182, 4: 2.776, 5: 2.571, 6: 2.447, 7: 2.365, 8: 2.306, 9: 2.262, 10: 2.228, 11: 2.201, 12: 2.179,
+        13: 2.160, 14: 2.145, 15: 2.131, 16: 2.120, 17: 2.110, 18: 2.101, 19: 2.093, 20: 2.086, 21: 2.080, 22: 2.074, 23: 2.069,
+        24: 2.064, 25: 2.060, 26: 2.056, 27: 2.052, 28: 2.048, 29: 2.045, 30: 2.042}
+
+
+def t975(df):
+    """Two-sided 95 % t quantile (readout_factorial.tq): exact to 30 df, then linear in 1/df to z = 1.95996."""
+    df = max(1, int(df))
+    if df <= 30:
+        return T975[df]
+    return 1.95996 + (T975[30] - 1.95996) * 30.0 / df
 T80 = {1: 1.376, 2: 1.061, 3: 0.978, 4: 0.941, 5: 0.920, 6: 0.906, 7: 0.896, 8: 0.889, 9: 0.883, 10: 0.879}
 
 
@@ -69,13 +109,20 @@ def paired(d):
     if n < 2:
         return None
     sd = statistics.stdev(d)
-    t1, t2 = T975.get(n - 1, 1.96), T80.get(n - 1, 0.842)
+    t1, t2 = t975(n - 1), T80.get(n - 1, 0.842)
     return dict(mean=statistics.fmean(d), sd=sd, n=n, half=t1 * sd / math.sqrt(n), mde=(t1 + t2) * sd / math.sqrt(n))
 
 
 class Ctx2(rb.Ctx):
     def tool(self, name):
         """judder.py: --judder first, then the repo's tools\\fgpace, then the a2 worktree (not merged everywhere)."""
+        if name == 'step0':     # fable 2026-12-09: --step0 first, then next to --judder, the repo, the a2 worktree
+            jd = os.path.dirname(getattr(self.a, 'judder', '') or '')
+            for q in (getattr(self.a, 'step0', ''), os.path.join(jd, 'step0.py') if jd else '', super().tool(name),
+                      os.path.join(os.path.dirname(JUDDER_ALT), 'step0.py')):
+                if q and os.path.exists(q):
+                    return q
+            return None
         if name != 'judder':
             return super().tool(name)
         for q in (self.a.judder, super().tool(name), JUDDER_ALT):
@@ -323,9 +370,14 @@ def gpu_pairs(blocks, a, b, kinds, per='view'):
     return out
 
 
-def r_vbpin(c, it, exact=False):
+ONE_SIDED = 0.84   # one-sided 95 % half-width from a two-sided 95 % one: t95/t975 is 0.74-0.84 for df >= 3; 0.84 is the widest
+
+
+def r_vbpin(c, it, exact=False, ni_margin=None):
     """exact (block 3, the pilot's rule for exact levers): no "gain surely below 0.3 ms" kill; only slower (the CI above 0)
-    or GPU worse kills; faster with the CI below 0 passes whatever the size; otherwise NOT RESOLVED."""
+    or GPU worse kills; faster with the CI below 0 passes whatever the size; otherwise NOT RESOLVED.
+    ni_margin (live-ready review I6, stated before the flight): non-inferiority instead. PASS when the one-sided 95 % upper
+    bound of B - CP is below +ni_margin ms; KILL when the one-sided 95 % lower bound is above 0 (slower for sure)."""
     s1 = c.newest(it['name'], 'vbpin_c'); s2 = c.newest(it['name'], 'vbpin_b')
     used = s1 + s2; notes = []
     if not s2:
@@ -389,6 +441,11 @@ def r_vbpin(c, it, exact=False):
     if exact:
         rt_ok = hi < 0
         rt_kill = lo > 0
+        if ni_margin is not None:
+            h1 = ONE_SIDED * (hi - lo) / 2.0; up, dn = diff + h1, diff - h1
+            rt_ok = up < ni_margin; rt_kill = dn > 0
+            notes.append(f'non-inferiority (margin +{ni_margin} ms, stated before the flight): B - CP {diff:+.3f} ms, one-sided 95 % '
+                         f'{dn:+.3f}..{up:+.3f} ms')
     # GPU per pass (per view), S2 GPU blocks, B - CP
     gb = vb_blocks(tl, windows(arm, r'^block \d+ vbgpu (?P<w>b|cp)$'))
     gp = gpu_pairs(gb, 'cp', 'b', ('gbuffer', 'flat', 'cascade'))
@@ -428,9 +485,15 @@ def r_vbpin(c, it, exact=False):
         return 'KILL', notes + ['kill: ' + '; '.join(why)], used
     if g_missing:
         return 'NO DATA', notes + ['GPU per pass not measured for: ' + ', '.join(g_missing) + ' (no full vb spread line in a GPU block)'], used
+    if rt_ok and not g_over and exact and ni_margin is not None:
+        return 'PASS', notes + [f'non-inferior: the one-sided 95 % upper bound is under +{ni_margin} ms ({"faster" if hi < 0 else "faster not shown"}; '
+                                f'the gain itself is judged in the cumulative A/B)'], used
     if rt_ok and not g_over:
         return 'PASS', notes + ([f'exact lever: faster by {-diff:.3f} ms (CI below 0); ' + ('at or above' if diff <= -VB_RT_GAIN else 'below')
                                  + f' the {VB_RT_GAIN} ms of the PLAN, ships by the pilot\'s rule'] if exact else []), used
+    if exact and ni_margin is not None:
+        return 'NOT RESOLVED', notes + [f'non-inferiority not shown: the one-sided 95 % upper bound is not under +{ni_margin} ms and the lower is not above 0; '
+                                        f'GPU over +{VB_GPU_MAX} ms (point): {", ".join(g_over) or "none"}'], used
     if exact:
         return 'NOT RESOLVED', notes + [f'exact lever: render thread CI {lo:+.3f}..{hi:+.3f} ms contains 0 (neither faster nor slower shown, MDE {mde:.3f}); '
                                         f'GPU over +{VB_GPU_MAX} ms (point): {", ".join(g_over) or "none"}'], used
@@ -658,29 +721,73 @@ CK_EVAL = re.compile(r'DCS transport worker: (\d+) focus evaluations off the ren
 
 
 CK_T = re.compile(r'^(\d\d):(\d\d):(\d\d)(?:\.(\d+))?')
-CK_LEAD_S, CK_TAIL_S = 240, 180
+CK_LEAD_S, CK_TAIL_S = 240, 180     # CK_LEAD_S: no longer a cut (review rev1 #10), kept for old importers
+CK_OPEN_RX = r'^(?:block|win) \d+ '      # rev19: the block / window marks of every latch reader (block5, a1live, a1 windows, refly; block4 snr/fsr only through aborted_status)
+CK_INIT_RX = re.compile(r'Cheeky \S+ Standalone initializing')
+CK_NO_START = ('run.json has no "started": this start\'s Cheeky lines cannot be told from an earlier start\'s '
+               '(the Cheeky logs are appended across starts)')
+
+
+def arm_started(arm):
+    """run.json "started" (the rig's DCS start) as a naive local datetime, or None."""
+    st = rb.run_json(arm).get('started')
+    try:
+        return rb.naive(st) if st else None
+    except (ValueError, TypeError, AttributeError):
+        return None
+
+
+def cheeky_cut(arm):
+    """-> ([(datetime, line)], problem or None): THE cut of the arm's Cheeky lines to this DCS start (review rev1 #10; every
+    reader uses it). Cheeky's logs are appended across DCS starts and the rig copies them even with an old LastWriteTime, so
+    a copied log holds earlier starts' lines (a1fg 20261209-1528 holds a1v's lines from 15:31 to 15:52). Per file:
+      the last unbroken run (rb.last_run: no line of another day at the same time of day, review rev1 #12);
+      lines at / after run.json "started" only (no time lead; a back-to-back start is closer than any lead);
+      from the FIRST "Cheeky <v> Standalone initializing" line at / after "started" when the file has one: that is this
+        process's Cheeky coming up. NOT the last one: Cheeky logs that line again in a burst from other threads / modules
+        ~100 s later (a1fg 15:53:10 then 15:54:50-15:54:51), and this process's "interception armed" line (15:53:29) lies
+        between: the last would drop it;
+      up to CK_TAIL_S after the last mark (the exit lines); rev19: or up to open_block_stop when that is later (an open last
+        block read up to the rig's / watchdog's stop keeps its lines).
+    Lines with no time stamp follow the last stamped line (its time); those before the file's first stamp are dropped.
+    No "started" -> ([], CK_NO_START): the readers make that INVALID / a problem, never a read of mixed starts."""
+    st = arm_started(arm)
+    if st is None:
+        return [], CK_NO_START
+    mk = rb.marks(arm)
+    hi = mk[-1][0] + dt.timedelta(seconds=CK_TAIL_S) if mk else None
+    if mk:      # rev19: never before the open last block's stop (open_block_stop of any reader's block / window marks)
+        stop = open_block_stop(arm, mk, CK_OPEN_RX)[0]
+        if stop is not None and stop > hi:
+            hi = stop
+    clock = rb.Clock(st)
+    out = []
+    for p in sorted(glob.glob(os.path.join(arm, 'cheeky', 'CheekyFoveatedDLSS*.log'))):
+        blocks = []
+        for l in rb.lines_bom(p):      # rev16: BOM-aware (CheekyFoveatedDLSS-Loader.log is UTF-16 LE; the others UTF-8)
+            m = CK_T.match(l)
+            if m:
+                blocks.append((clock.at(m.group(1), m.group(2), f'{m.group(3)}.{m.group(4) or 0}'), [l]))
+            elif blocks:
+                blocks[-1][1].append(l)
+        blocks = [b for b in rb.last_run(blocks) if b[0] >= st]
+        init = next((i for i, b in enumerate(blocks) if CK_INIT_RX.search(b[1][0])), None)
+        if init:
+            blocks = blocks[init:]
+        for t, ls in blocks:
+            if hi is None or t <= hi:
+                out += [(t, l) for l in ls]
+    return out, None
 
 
 def cheeky_lines(arm):
-    """Cheeky's logs are appended across DCS starts (one file for the whole round, copied into every arm), so keep only
-    the lines of this arm's start: from CK_LEAD_S before its first mark (DCS start, Cheeky's engaged line) to CK_TAIL_S
-    after its last. Lines with no time stamp follow the last stamped line."""
-    mk = rb.marks(arm)
-    lo = hi = None
-    if mk:
-        lo = mk[0][0] - dt.timedelta(seconds=CK_LEAD_S); hi = mk[-1][0] + dt.timedelta(seconds=CK_TAIL_S)
-    out = []
-    clock = rb.Clock(mk[0][0]) if mk else None      # midnight-safe (audit M3)
-    for p in sorted(glob.glob(os.path.join(arm, 'cheeky', 'CheekyFoveatedDLSS*.log'))):
-        keep = lo is None
-        for l in rb.lines(p):
-            m = CK_T.match(l)
-            if m and lo is not None:
-                t = clock.at(m.group(1), m.group(2), f'{m.group(3)}.{m.group(4) or 0}')
-                keep = lo <= t <= hi
-            if keep:
-                out.append(l)
-    return out
+    """The lines of cheeky_cut (this DCS start only); [] without run.json "started" (cheeky_problem says why)."""
+    return [l for _, l in cheeky_cut(arm)[0]]
+
+
+def cheeky_problem(arm):
+    """CK_NO_START when the arm's Cheeky lines cannot be cut to this start (no run.json "started"), else None."""
+    return CK_NO_START if arm_started(arm) is None else None
 
 
 def cadence_in(arm, clean):
@@ -688,10 +795,298 @@ def cadence_in(arm, clean):
     return rb.subs_per_app(rb.present_events(arm), clean)
 
 
+BLOCK_ONOFF_RX = r'^block \d+ (?P<w>on|off)$'      # readout_block5's block marks (the default of block_spans / open_block_stop)
+STEPS_FAILED_RX = re.compile(r'^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) (\S+) FAILED: ')
+CK_PREFIX_RX = re.compile(r'^\d\d:\d\d:\d\d(?:\.\d+)? \[T\d+\] ')     # Cheeky's "HH:MM:SS.mmm [Tn] " line prefix
+VRAM_ERR_RX = re.compile(r'VRAM (?:gate|guard)', re.I)
+
+
+FAILED_END_OF_SECOND = dt.timedelta(seconds=0.999)     # rev17: the FAILED line's whole second, read as its end
+
+
+def steps_lines(arm):
+    """The rig's notes for one arm: the arm-local steps.log when it has lines, else exitrule.steps_lines of the rig folder (its
+    steps.log; when that is missing or empty, the run folder's runner-*.txt). rev17: was steps.log only (no runner fallback)."""
+    ls = rb.lines(os.path.join(arm, 'steps.log'))
+    if ls:
+        return ls
+    import exitrule as er
+    return er.steps_lines(os.path.dirname(os.path.normpath(arm)))
+
+
+def rig_failed_times(arm):
+    """[datetime] of the rig's "<arm> FAILED: ..." lines naming this arm (steps_lines). rev17: the line has whole-second
+    precision, so each is the END of its second (+0.999 s): an event of that second is never placed after it."""
+    name = os.path.basename(os.path.normpath(arm))
+    return [dt.datetime.strptime(m.group(1), '%Y-%m-%d %H:%M:%S') + FAILED_END_OF_SECOND for l in steps_lines(arm)
+            for m in [STEPS_FAILED_RX.match(l)] if m and m.group(2) == name]
+
+
+FAILED_LINE_SRC = 'the rig\'s FAILED line (steps.log, end of its second)'
+
+
+def rig_failed_at(arm, rj=None):
+    """rev19 -> [(time, source)] of the rig's failure of one arm: run.json failedAt (the rig's sub-second stamp, rev11 of
+    run-scenario-fgdiag.ps1, taken in the per-arm catch just before its FAILED note; rb.naive); only when it is missing or
+    unreadable (runs before 2026-12-10), the FAILED lines as the end of their second (rig_failed_times)."""
+    rj = rb.run_json(arm) if rj is None else rj
+    try:
+        if rj.get('failedAt'):
+            return [(rb.naive(str(rj['failedAt'])), 'run.json failedAt')]
+    except (ValueError, TypeError, AttributeError):
+        pass
+    return [(t, FAILED_LINE_SRC) for t in rig_failed_times(arm)]
+
+
+def _watchdog_at(rj):
+    """[(time, source)] of run.json watchdog "at" of an abort (exit 3)."""
+    wd = rj.get('watchdog')
+    if isinstance(wd, dict) and wd.get('at') and str(wd.get('exit')) == '3':
+        try:
+            return [(rb.naive(str(wd['at'])), 'run.json watchdog "at" (abort)')]
+        except (ValueError, TypeError):
+            pass
+    return []
+
+
+def _early_now(arm):
+    return [(t, 'the watchdog snapshot\'s "early-now" (early\\marks.tsv)') for t, lab in rb.marks(os.path.join(arm, 'early'))
+            if lab == 'early-now']
+
+
+def open_block_stop(arm, mk=None, rx=BLOCK_ONOFF_RX):
+    """rev13 (readout_block5, review 12 #1; rev16: shared here, every latch reader) -> (time, source) where an OPEN last block
+    ends (its mark, matching rx, is the arm's last mark: the start was cut inside it, e.g. by a watchdog abort), or (None, '').
+    The earliest after the block's mark of the sub-second sources: the watchdog snapshot's "early-now"
+    (<arm>\\early\\marks.tsv), run.json "watchdog" "at" of an abort (exit 3); rev18: both only when run.json watchdog exit is 3
+    (a watchdog that did not abort stopped nothing). rev17: only when neither lies after the mark, the
+    rig's "<arm> FAILED: ..." line (steps_lines), as the end of its whole second (rig_failed_times); rev19: run.json failedAt
+    (sub-second) in its place when the rig stamped it (rig_failed_at). None found -> (None, ''): open (the Cheeky cut ends
+    at the last mark + CK_TAIL_S)."""
+    mk = rb.marks(arm) if mk is None else mk
+    if not mk or not re.match(rx, mk[-1][1]):
+        return None, ''
+    s = mk[-1][0]
+    rj = rb.run_json(arm)
+    wd = rj.get('watchdog')
+    aborted = isinstance(wd, dict) and str(wd.get('exit')) == '3'      # rev18: early-now / "at" only of an abort (exit 3)
+    cand = sorted(x for x in (_early_now(arm) + _watchdog_at(rj) if aborted else []) if x[0] > s)
+    if not cand:
+        cand = sorted(x for x in rig_failed_at(arm, rj) if x[0] > s)     # rev19: failedAt, else the FAILED line
+    return cand[0] if cand else (None, '')
+
+
+def block_spans(mk, stop=None, rx=BLOCK_ONOFF_RX):
+    """rev12 (readout_block5; rev16: shared here): [(label, start mark, end or None)] of the marks matching rx: end = the next
+    mark of any label ("post off", "end", ...); for the last mark: `stop` (open_block_stop, the watchdog / rig stop time), else
+    None (open to the end of the log)."""
+    out = []
+    for i, (t, lab) in enumerate(mk):
+        if re.match(rx, lab):
+            out.append((lab, t, mk[i + 1][0] if i + 1 < len(mk) else stop))
+    return out
+
+
+def arm_block_spans(arm, rx, mk=None):
+    """rev16: block_spans of the arm's marks matching rx, an open last block ended at open_block_stop -> (spans, stop, source)."""
+    mk = rb.marks(arm) if mk is None else mk
+    stop, src = open_block_stop(arm, mk, rx)
+    return block_spans(mk, stop, rx), stop, src
+
+
+def nr_latch_in(ck, spans):
+    """rev15 (readout_block5's DLSS 5 latch rule, cum_nr_latch / _read_item, for a1live, a1worker and refly a1live): the first
+    DLSS 5 (DLSS-NR) latch line (cheeky_lines.nr_latch) inside the measured blocks. ck = [(datetime, line)] of this start's
+    Cheeky lines (cheeky_cut); spans = [(label, mark, end)] of the blocks / windows (inside = from the first mark to the last
+    end). -> None, or dict(t, line, text, where, cut, device_lost, codes): where = the block it fell in (else 'between the
+    blocks'); cut = that block's mark (between the blocks: the line's time); text = the line without Cheeky's time / thread
+    prefix. Only the blocks whose mark lies before cut are judged (A and B from the latch's block on run without DLSS 5); a
+    device-lost code -> KILL whatever the blocks before show (block5 rev14).
+    rev16: spans come from block_spans (every reader): the last block of a cut start (its mark the arm's last mark) ends at
+    open_block_stop, or is open (end None: to the end of this start's Cheeky lines); block_windows dropped it, so a latch
+    inside the block the start was cut in was never seen."""
+    sp = sorted((x for x in spans if x[1] is not None), key=lambda x: x[1])
+    if not sp:
+        return None
+    hi = sp[-1][2]
+    for t, l in ck:
+        if t < sp[0][1] or (hi is not None and t >= hi):
+            continue
+        info = cl.nr_latch(l)
+        if not info:
+            continue
+        cur = next((x for x in sp if x[1] <= t and (x[2] is None or t < x[2])), None)
+        return dict(t=t, line=l.strip()[:220], text=CK_PREFIX_RX.sub('', l.strip())[:220], where=cur[0] if cur else 'between the blocks',
+                    cut=cur[1] if cur else t, **info)
+    return None
+
+
+def rig_crash_file(arm, dcs_logs=None):
+    """rev17 -> the path of run.json "crash" or None. The rig (run-scenario-fgdiag.ps1) stores the bare NAME of the first
+    <SavedGamesDcs>\\Logs\\dcs.*.crash written after the flight's start (SavedGamesDcs: DCSC_SAVED_GAMES_DCS, default
+    %USERPROFILE%\\Saved Games\\DCS; not recorded in run.json), so it is resolved in dcs_logs (default exitrule.DCS_LOGS, the
+    rig's default and the readers' --dcs-logs default); an absolute path is taken as is. Kept only when the file exists and was
+    written at / after run.json "started" (when known): a later DCS run does not reuse an older crash file's time."""
+    import exitrule as er
+    rj = rb.run_json(arm)
+    c = rj.get('crash')
+    if not c:
+        return None
+    p = str(c) if os.path.isabs(str(c)) else os.path.join(dcs_logs or er.DCS_LOGS, os.path.basename(str(c)))
+    if not os.path.isfile(p):
+        return None
+    st = arm_started(arm)
+    try:
+        if st is not None and dt.datetime.fromtimestamp(os.path.getmtime(p)) < st:
+            return None
+    except OSError:
+        return None
+    return p
+
+
+def arm_error_time(arm, dcs_logs=None):
+    """rev16 (the user's rule) -> (time, source) of the rig's / watchdog's error of one arm, or (None, ''): the EARLIEST of
+    run.json watchdog "at" of an abort (exit 3), the watchdog snapshot's "early-now" (early\\marks.tsv, only when the watchdog
+    aborted the start: rev19, run.json watchdog exit 3 only, as open_block_stop; was also a watchdog tag in run.json error), a crash file (its time: dcs*.crash / *.dmp in the arm folder; rev17: run.json "crash" resolved in the
+    DCS Logs folder, rig_crash_file), the rig's close start (rev18: run.json closeStarted, sub-second; the "closing DCS (rig
+    close starts)" note only when closeStarted is missing, read through steps_lines(arm) and taken as the end of its second,
+    rig_close_start); rev17: the rig's "<arm> FAILED: ..." line (whole seconds) only when none of the sub-second sources
+    (watchdog "at", early-now, crash file) exists, and then as the end of its second (rig_failed_times); rev19: in that place
+    run.json failedAt (sub-second) when the rig stamped it, the FAILED line only for old runs (rig_failed_at)."""
+    rj = rb.run_json(arm)
+    wd = rj.get('watchdog')
+    aborted = isinstance(wd, dict) and str(wd.get('exit')) == '3'
+    cand = list(_watchdog_at(rj))
+    if aborted:         # rev19: early-now only of an abort (exit 3), as open_block_stop
+        cand += _early_now(arm)
+    crash = glob.glob(os.path.join(arm, '**', 'dcs*.crash'), recursive=True) + glob.glob(os.path.join(arm, '**', '*.dmp'), recursive=True)
+    rc = rig_crash_file(arm, dcs_logs)
+    if rc:
+        crash.append(rc)
+    for p in crash:
+        try:
+            cand.append((dt.datetime.fromtimestamp(os.path.getmtime(p)), f'the crash file {os.path.basename(p)}'))
+        except OSError:
+            pass
+    if not cand:        # rev17: no sub-second source: the FAILED line, at the end of its second (rev19: run.json failedAt first)
+        cand = rig_failed_at(arm, rj)
+    cand += rig_close_start(arm, rj)
+    if cand:
+        return min(cand, key=lambda x: x[0])
+    return None, ''
+
+
+def rig_close_start(arm, rj=None):
+    """rev18 -> [(time, source)] of the rig's close start of one arm: run.json closeStarted (the rig's sub-second stamp, rb.naive);
+    only when it is missing or unreadable, the rig's "closing DCS (rig close starts)" note (exitrule.rig_close_facts on
+    steps_lines(arm), the same notes as the FAILED line) as the END of its whole second (+0.999 s); none -> []. rev19: the rig
+    (rev11) also stamps closeStarted when its finally's cleanup closes DCS (an aborted arm: Stop-RigFlight never ran)."""
+    rj = rb.run_json(arm) if rj is None else rj
+    try:
+        if rj.get('closeStarted'):
+            return [(rb.naive(str(rj['closeStarted'])), 'run.json closeStarted')]
+    except (ValueError, TypeError):
+        pass
+    import exitrule as er
+    try:
+        cs = er.rig_close_facts(os.path.normpath(arm), steps_lines(arm))['start']
+    except Exception:       # the rig's notes are optional evidence here
+        cs = None
+    return [(cs + FAILED_END_OF_SECOND, 'the rig\'s "closing DCS" note (steps.log, end of its second)')] if cs else []
+
+
+def _hms(t):
+    return f'{t:%H:%M:%S}.{t.microsecond // 1000:03d}'
+
+
+def nr_keep_through(errs, lost, dcs_logs=None):
+    """rev16 (the user's rule, ONE for block5 cum_*, block3 a1live / a1worker, refly a1live): does a device-lost DLSS 5 latch
+    KILL stand through the rig's / watchdog's errors? errs = [(arm, error)] (rb.arm_errors); lost = [(arm, nr)] (nr_latch_in
+    results with a device-lost code that made the KILL). -> (keep, notes).
+      a VRAM gate / guard error of ANY arm: never overridden (the reader's NO DATA (VRAM) / aborted stands; the earliest latch
+        is named);
+      rev17: each latch is judged on its OWN arm (earliest latch first): the KILL stands when any latch's arm has no error, or
+        the latch came before its arm's error time (arm_error_time); a latch whose arm has an error with no time at all, or
+        whose latch is not before it, does not keep the KILL by itself; another arm's error never undoes a latch read from
+        its own start. The note names the latch judged (the one that keeps the KILL, else every one that failed)."""
+    if not lost:
+        return False, []
+    if not errs:
+        return True, []
+    nm = lambda a: os.path.basename(os.path.normpath(a))
+    key = lambda a: os.path.normcase(os.path.abspath(a))
+    lat = lambda a, n: (f'the device-lost DLSS 5 (DLSS-NR) latch at {_hms(n["t"])} in {n["where"]} of {nm(a)} '
+                        f'({", ".join(n.get("codes") or [])}: {n.get("text") or n.get("line")})')
+    order = sorted(lost, key=lambda x: x[1]['t'])
+    vr = [(a, e) for a, e in errs if VRAM_ERR_RX.search(e or '')]
+    if vr:
+        return False, [f'{lat(*order[0])}: not read over the rig\'s VRAM error of {nm(vr[0][0])} ("{vr[0][1][:160]}"): a VRAM gate / guard '
+                       'error stands (rev16), the KILL is not given']
+    by_arm = {}
+    for a, e in errs:
+        by_arm.setdefault(key(a), []).append(e)
+    lost_keys = {key(a) for a, _ in lost}
+    other = [f'{nm(a)} (another start, not a latch\'s): "{e[:120]}"' for a, e in errs if key(a) not in lost_keys]
+    oth = f'; the rig also reports {"; ".join(other)}' if other else ''
+    why = []
+    for a, nr in order:
+        mine = by_arm.get(key(a), [])
+        es = '; '.join(f'"{e[:160]}"' for e in mine)
+        if not mine:
+            return True, [f'{lat(a, nr)}: its own start ({nm(a)}) has no rig / watchdog error{oth}: the KILL stands (rev15/rev16/rev17: '
+                          'each latch is judged on its own arm; a device loss read from the logs is not hidden as NO DATA / INVALID)']
+        te, src = arm_error_time(a, dcs_logs)
+        if te is None:
+            why.append(f'{lat(a, nr)}: the rig\'s error of {nm(a)} ({es}) has no time (no watchdog "at", early-now, crash file, FAILED '
+                       'line, "closing DCS" note or closeStarted): the latch is not shown before it')
+            continue
+        if nr['t'] < te:
+            return True, [f'the rig reports {nm(a)}: {es} at {_hms(te)} ({src}){oth}; {lat(a, nr)} came before it: the KILL stands '
+                          '(rev15/rev16: a device loss read from the logs before the error is not hidden as NO DATA / INVALID (watchdog); '
+                          'rev17: judged on its own arm)']
+        why.append(f'{lat(a, nr)}: not before the rig\'s error of {nm(a)} at {_hms(te)} ({src}: {es})')
+    return False, [f'{w}: the error stands, the KILL is not given (rev16/rev17)' for w in why]
+
+
+def nr_kill_through(st, errs, notes, lost, dcs_logs=None):
+    """rev16: a reader's main(): True when st is a device-lost latch KILL that stands through errs (nr_keep_through; its note
+    first in notes); False otherwise (any note of the latch first in notes; the caller's rb.aborted_status follows). rev18:
+    dcs_logs = the reader's --dcs-logs (run.json "crash" is resolved there, rig_crash_file)."""
+    if not lost or not errs or not str(st).startswith('KILL'):
+        return False
+    keep, kn = nr_keep_through(errs, lost, dcs_logs)
+    notes[0:0] = kn
+    return keep
+
+
+def nr_kill_note(nr):
+    """rev15: the KILL note of a device-lost DLSS 5 latch inside the blocks (block5 rev14 wording)."""
+    return (f'DLSS 5 (DLSS-NR) latch inside the blocks at {nr["t"]:%H:%M:%S} in {nr["where"]} (device lost: {", ".join(nr["codes"])}): KILL, '
+            f'the latch says the device was lost while the lever was measured; a KILL whatever the blocks before it show (block5 rev14 rule): {nr["line"]}')
+
+
+def nr_cut_note(nr, kept):
+    """rev15: the note of a DLSS 5 latch (no device-lost code) inside the blocks: only the blocks before its block are judged."""
+    return (f'DLSS 5 (DLSS-NR) latch inside the blocks at {nr["t"]:%H:%M:%S} in {nr["where"]}: the blocks from its block on run without '
+            f'DLSS 5, A and B alike; only the {kept} block(s) fully before it are judged (block5 rule): {nr["line"]}')
+
+
+def ck_timed(arm):
+    """[(datetime, line)] of the arm's Cheeky lines with an HH:MM:SS stamp, cut to this DCS start (cheeky_cut)."""
+    return [(t, l) for t, l in cheeky_cut(arm)[0] if CK_T.match(l)]
+
+
 def a1_arm(arm, word):
     tl = rb.timed(arm, rb.lines(rb.qvlog(arm)))
     recs = records(arm)
-    wins = [(s, e) for w, s, e in windows(arm, rf'^win \d+ a1 (?P<w>{word})$')]
+    # rev15: block5's DLSS 5 latch rule: the windows from the latch's window on are not read (a device loss: the reader KILLs)
+    wrx = rf'^win \d+ a1 (?P<w>{word})$'
+    bw = rb.block_windows(rb.marks(arm), wrx, SETTLE)
+    # rev16: the shared spans (an open last window of a cut start included, rb2.block_spans / open_block_stop)
+    nr = nr_latch_in(ck_timed(arm), arm_block_spans(arm, wrx)[0]) if not cheeky_problem(arm) else None
+    wins = [(s, e) for lab, w, s, e, m in bw if not nr or m < nr['cut']]
+    # rev16: the windows kept before the latch that readout_block3 reads: window 1 (the warm-up) is never read there
+    nr_kept = sum(1 for lab, w, s, e, m in bw if (not nr or m < nr['cut']) and not re.match(r'^win 1 ', lab))
     dirt = [(s, e, dirty(tl, s, e, arm)) for s, e in wins]
     clean = [(s, e) for s, e, d in dirt if not d]
     rt_w = rt_f = 0.0
@@ -706,13 +1101,18 @@ def a1_arm(arm, word):
     mins = sum((e - s).total_seconds() for s, e in clean) / 60.0
     util = [x['dcs'] for s, e in clean for x in perf_in(tl, s, e) if x['dcs'] is not None]
     ck = cheeky_lines(arm)
-    ini = '\n'.join(rb.lines(os.path.join(arm, 'cheeky-ini-flown.ini')))
+    import exitrule as er
+    ini = er.ini_text(os.path.join(arm, 'cheeky-ini-flown.ini')) or ''     # rev15: BOM-aware (a UTF-16 copy read as UTF-8 had no key)
     key = re.search(r'(?mi)^\s*DcsTransportWorker\s*=\s*(\S+)', ini)
     ev = [(int(m.group(1)), int(m.group(3))) for l in ck for m in [CK_EVAL.search(l)] if m]
     return dict(rt=rt_w / rt_f if rt_f else None, gpu=statistics.fmean(gpu) if gpu else None, fps=statistics.fmean(f for _, f, _ in inw) if inw else None,
                 hitch=len(hev) / mins if mins else None, hev=hev, mins=mins, util=statistics.fmean(util) if util else None, windows=len(wins), clean=len(clean),
                 engaged=[l.strip()[:160] for l in ck if 'DCS transport worker engaged' in l], notused=[l.strip()[:160] for l in ck if 'DCS transport worker not used' in l],
-                stopped=[l.strip()[:160] for l in ck if 'stopped for this session' in l], gaveup=[l.strip()[:160] for l in ck if 'deferred done waiter gave up' in l],
+                # rev13: the worker's own failure lines only (cheeky_lines; was 'stopped for this session' anywhere, which also
+                # matched Cheeky's DLSS 5 latch "DLSS-NR stopped for this session ..."): stopped = the failures other than a give-up
+                stopped=[l.strip()[:160] for l in ck if cl.worker_failure(l) and cl.gaveup_after_s(l) is None],
+                gaveup=[l.strip()[:160] for l in ck if cl.gaveup_after_s(l) is not None],
+                nrlatch=[l.strip()[:160] for l in ck if cl.nr_latch(l)], nr=nr, nr_kept=nr_kept, arm=arm,
                 watchdog=sum(1 for l in ck if 'transport worker watchdog: the render thread has waited' in l), ck=len(ck),
                 key=key.group(1).strip().lower() if key else None, off=sum(o for o, _ in ev), inline=sum(i for _, i in ev),
                 leg2=any(lab.startswith('leg 2 FLY') for _, lab in rb.marks(arm)), cad=cadence_in(arm, clean),
@@ -745,6 +1145,7 @@ def main(argv=None):
     ap.add_argument('--judder', default='')
     ap.add_argument('--substitute', default='')
     ap.add_argument('--heavy-mission', default='')
+    ap.add_argument('--dcs-logs', default='')     # rev18: the DCS Logs folder for run.json "crash" (default exitrule.DCS_LOGS)
     ap.add_argument('--out', default='')
     a = ap.parse_args(argv)
     a.out = a.out or os.path.join(a.run, 'readout-block2.md')
@@ -754,6 +1155,7 @@ def main(argv=None):
     rows, body = [], []
     for it in plan['blocks']['block2']['items']:
         c.older = []
+        c.nr_lost = []          # rev16: [(arm, latch)] of a device-lost DLSS 5 latch KILL (a1worker via readout_block3.r_a1)
         try:
             st, notes, arms = fn[it['name']](c, it)
         except Exception as e:      # a read-out that breaks on odd data must not hide the others
@@ -762,7 +1164,8 @@ def main(argv=None):
         errs = rb.arm_errors(sorted(set(arms) | set(own)))
         for arm, e in errs:
             notes.insert(0, f'arm {os.path.basename(arm)} aborted by the rig: {e[:200]}')
-        st = rb.aborted_status(st, errs, notes)
+        if not nr_kill_through(st, errs, notes, c.nr_lost, a.dcs_logs or None):     # rev16: the shared device-lost latch rule (rev18: --dcs-logs)
+            st = rb.aborted_status(st, errs, notes)
         notes += [rb.arm_info(x) + ' (whole arm)' for x in sorted(set(arms))]
         if a.heavy_mission:
             for arm in sorted(set(arms)):

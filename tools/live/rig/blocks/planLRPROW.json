@@ -1,0 +1,42 @@
+{
+  "generated": "2026-12-10T00:21:31",
+  "generator": "gen-lrprow.ps1",
+  "placeholders": [
+    "@@PAYLOAD@@",
+    "@@ENGINE_INI@@",
+    "@@REPO@@",
+    "@@LIVE@@"
+  ],
+  "blocks": {
+    "lrprow": {
+      "items": [
+        {
+          "name": "lrprow",
+          "file": "lrprow\\lrprow.json",
+          "arms": [
+            {
+              "name": "lrprow",
+              "seconds": 225,
+              "flightSeconds": 245,
+              "fgMode": "normal"
+            }
+          ],
+          "starts": 1,
+          "minutes": 8.6,
+          "requires": [
+            {
+              "branch": "lrp/s7-ps",
+              "what": "the L/R row lines of the C5 capture (research payload, -Payload)",
+              "dll": "dcsqvcull\\DcsQvCullPayload.dll",
+              "string": "pep C5 lr rows",
+              "payloadArg": true
+            }
+          ],
+          "measures": "lrp S7: the constant-buffer rows that differ between the LEFT and the RIGHT periphery's main G-buffer pass (pixel stage b7 / b10, first 4096 B; TerrainContext b11), [Suite] PerEyeC5=30 (research payload) in two suite runs (F1 cockpit, F2 external), F-4E Germany ramp, FG off. Result: the row:component lists for lrp_ps.h (b7 = kPvRowsLrPs, b11 = pep::kTcViewRowsLr, b10 = new). Measure only, picture stock."
+        }
+      ],
+      "starts": 1,
+      "minutes": 13.0
+    }
+  }
+}

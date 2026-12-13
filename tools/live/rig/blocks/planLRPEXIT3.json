@@ -1,0 +1,85 @@
+{
+  "generated": "2026-12-09T17:46:59",
+  "generator": "gen-lrpexit3.ps1",
+  "placeholders": [
+    "@@PAYLOAD@@",
+    "@@ENGINE_INI@@",
+    "@@REPO@@",
+    "@@LIVE@@",
+    "@@HEAVY_MISSION@@"
+  ],
+  "keys": {
+    "lrp": {
+      "kind": "engine",
+      "section": "Views",
+      "key": "LrPeriphery",
+      "off": "0",
+      "on": "2",
+      "placeholder": false,
+      "what": "0 off, 2 world and cockpit of the right periphery culled to its outer strip"
+    }
+  },
+  "blocks": {
+    "lrpexit3": {
+      "items": [
+        {
+          "name": "lrpexit3",
+          "file": "lrpexit3\\lrpexit3.json",
+          "arms": [
+            {
+              "name": "n0",
+              "seconds": 65,
+              "flightSeconds": 75,
+              "fgMode": "normal",
+              "regime": "FG off: research payload, key 0 the whole start (control, never engaged)"
+            },
+            {
+              "name": "x2",
+              "seconds": 65,
+              "flightSeconds": 75,
+              "fgMode": "normal",
+              "regime": "FG off: key 2 at the close"
+            },
+            {
+              "name": "n0b",
+              "seconds": 65,
+              "flightSeconds": 75,
+              "fgMode": "normal",
+              "regime": "FG off: research payload, key 0 the whole start (control, never engaged)"
+            }
+          ],
+          "starts": 3,
+          "minutes": 17.2,
+          "optional": false,
+          "keys": [
+            "lrp"
+          ],
+          "placeholderKeys": [],
+          "requires": [
+            {
+              "branch": "perf/f9-lr-periphery",
+              "commit": "4fe7723b",
+              "what": "live key [Views] LrPeriphery (research payload, -Payload)",
+              "dll": "dcsqvcull\\DcsQvCullPayload.dll",
+              "string": "LrPeriphery",
+              "payloadArg": true
+            },
+            {
+              "branch": "perf/f9-lr-periphery",
+              "commit": "4fe7723b",
+              "what": "the engagement line of the lever",
+              "dll": "dcsqvcull\\DcsQvCullPayload.dll",
+              "string": "lr periphery: ENGAGED",
+              "payloadArg": true
+            }
+          ],
+          "measures": "lrpexit3 (lx3, 2026-12-09): EXIT CHECK v3 of [Views] LrPeriphery (research payload). Three DCS starts, same mission, FG off, the research payload loaded in each: n0 and n0b (the real controls) keep LrPeriphery 0 the whole start (never engaged), x2 (flown between them) closes DCS with LrPeriphery 2 ENGAGED (key 2 from \"engaged\" to the close), all with the short shape of the 1729 arms. Read by readout_lrp.py --exit-check3: KILL = exit evidence (crash file / dump, WER / Application Error event for DCS.exe, killed, exit hang > 60 s) in x2; PASS = x2 closed with no evidence, or x2 open with no evidence while n0 and n0b leave theirs open too with no evidence (the open log is the shape / mission baseline, report only); NOT RESOLVED (investigate, no KILL without evidence) = x2 open while n0 and n0b close cleanly, or the controls split / have evidence; INVALID when an arm did not hold the key as designed or the research payload was not loaded."
+        }
+      ],
+      "starts": 3,
+      "minutes": 21.0,
+      "startsWithOptional": 3,
+      "minutesWithOptional": 21.0
+    }
+  }
+}

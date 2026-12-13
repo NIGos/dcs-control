@@ -1,0 +1,229 @@
+{
+  "generated": "2026-12-09T14:44:29",
+  "generator": "gen-refly.ps1",
+  "placeholders": [
+    "@@PAYLOAD@@",
+    "@@ENGINE_INI@@",
+    "@@REPO@@",
+    "@@LIVE@@",
+    "@@HEAVY_MISSION@@"
+  ],
+  "blockSec": 40,
+  "aaSec": 45,
+  "order": [
+    "a1live",
+    "vbpin",
+    "prefilter",
+    "fardepth",
+    "a2scout",
+    "a2slots"
+  ],
+  "blocks": {
+    "refly": {
+      "items": [
+        {
+          "name": "a1live",
+          "file": "refly\\a1live.json",
+          "arms": [
+            {
+              "name": "a1v",
+              "seconds": 1139,
+              "flightSeconds": 1159,
+              "regime": "FG off, DLSS 5 on, heavy (verdict, 12 pairs)"
+            },
+            {
+              "name": "a1fg",
+              "seconds": 475,
+              "flightSeconds": 495,
+              "regime": "pilot FG, ramp (headroom REPORT, 4 pairs)"
+            }
+          ],
+          "starts": 2,
+          "minutes": 41.6,
+          "key": {
+            "kind": "cheeky",
+            "section": null,
+            "key": "DcsTransportWorker",
+            "off": "0",
+            "on": "1"
+          },
+          "requires": [
+            {
+              "dll": "cheeky",
+              "what": "Cheeky live key DcsTransportWorker",
+              "string": "DcsTransportWorker"
+            },
+            {
+              "dll": "cheeky",
+              "what": "the worker's engagement line",
+              "string": "focus evaluations off the render thread"
+            }
+          ],
+          "maxStartMinutes": 23.8
+        },
+        {
+          "name": "vbpin",
+          "file": "refly\\vbpin.json",
+          "arms": [
+            {
+              "name": "vbpin_p",
+              "seconds": 1115,
+              "flightSeconds": 1135,
+              "regime": "FG off, DLSS 5 off, heavy, pinned: S3 vs S2 (verdict, 12 pairs)"
+            },
+            {
+              "name": "vbpin_u",
+              "seconds": 795,
+              "flightSeconds": 815,
+              "regime": "FG off, DLSS 5 off, heavy, not pinned: spread-only vs S1 (REPORT, 8 pairs)"
+            }
+          ],
+          "starts": 2,
+          "minutes": 46.5,
+          "key": {
+            "kind": "engine",
+            "section": "D3D",
+            "key": "BillboardPack",
+            "off": "272",
+            "on": "0"
+          },
+          "requires": [
+            {
+              "dll": "dcsqvcull\\DcsQvCullPayload.dll",
+              "what": "pin at creation key",
+              "string": "BillboardPinAtCreation"
+            },
+            {
+              "dll": "dcsqvcull\\DcsQvCullPayload.dll",
+              "what": "the hook state line",
+              "string": "vb pin: spread per-draw hook"
+            }
+          ],
+          "maxStartMinutes": 23.4
+        },
+        {
+          "name": "prefilter",
+          "file": "refly\\prefilter.json",
+          "arms": [
+            {
+              "name": "prefilter",
+              "seconds": 1115,
+              "flightSeconds": 1135,
+              "regime": "FG off, DLSS 5 off, heavy, pack 272 (verdict, 12 pairs)"
+            }
+          ],
+          "starts": 1,
+          "minutes": 27.4,
+          "key": {
+            "kind": "engine",
+            "section": "D3D",
+            "key": "BillboardPrefilterCache",
+            "off": "0",
+            "on": "1"
+          },
+          "requires": [
+            {
+              "dll": "dcsqvcull\\DcsQvCullPayload.dll",
+              "what": "prefilter cache key",
+              "string": "BillboardPrefilterCache"
+            },
+            {
+              "dll": "dcsqvcull\\DcsQvCullPayload.dll",
+              "what": "the prefilter line",
+              "string": "vb spread prefilter"
+            }
+          ],
+          "maxStartMinutes": 23.4
+        },
+        {
+          "name": "fardepth",
+          "file": "refly\\fardepth.json",
+          "arms": [
+            {
+              "name": "fardepth",
+              "seconds": 248,
+              "flightSeconds": 268,
+              "regime": "pilot FG foveated, DLSS as pilot, F-16 low flight"
+            }
+          ],
+          "starts": 1,
+          "minutes": 13.0,
+          "key": null,
+          "requires": [
+            {
+              "dll": "dcsqvcull\\DcsQvCullPayload.dll",
+              "what": "Far depth overlay mask key",
+              "string": "FarDepthOverlayMask"
+            }
+          ],
+          "maxStartMinutes": 9.0
+        },
+        {
+          "name": "a2scout",
+          "file": "refly\\a2scout.json",
+          "arms": [
+            {
+              "name": "a2_scout",
+              "seconds": 225,
+              "flightSeconds": 245,
+              "regime": "pilot FG adaptive, ramp, head alternating"
+            }
+          ],
+          "starts": 1,
+          "minutes": 12.6,
+          "key": null,
+          "requires": [
+            {
+              "dll": "ofxr\\XR_APILAYER_XRFrameBridge_diagnostic.dll",
+              "what": "OFXR free cadence keys",
+              "string": "free_cadence"
+            }
+          ],
+          "maxStartMinutes": 8.6
+        },
+        {
+          "name": "a2slots",
+          "file": "refly\\a2slots.json",
+          "arms": [
+            {
+              "name": "a2_c1",
+              "seconds": 380,
+              "flightSeconds": 400,
+              "regime": "pilot FG adaptive, ramp, head alternating"
+            },
+            {
+              "name": "a2_b1",
+              "seconds": 380,
+              "flightSeconds": 400,
+              "regime": "pilot FG adaptive, ramp, head alternating"
+            },
+            {
+              "name": "a2_b2",
+              "seconds": 380,
+              "flightSeconds": 400,
+              "regime": "pilot FG adaptive, ramp, head alternating"
+            },
+            {
+              "name": "a2_c2",
+              "seconds": 380,
+              "flightSeconds": 400,
+              "regime": "pilot FG adaptive, ramp, head alternating"
+            }
+          ],
+          "starts": 4,
+          "minutes": 51.7,
+          "key": null,
+          "requires": [
+            {
+              "dll": "ofxr\\XR_APILAYER_XRFrameBridge_diagnostic.dll",
+              "what": "OFXR free cadence slots key",
+              "string": "free_cadence_slots"
+            }
+          ],
+          "maxStartMinutes": 11.2
+        }
+      ],
+      "minutes": 193.0
+    }
+  }
+}

@@ -19,7 +19,13 @@ $val = Join-Path $Artifacts 'validation-08\tools'
 
 # [source folder, name patterns (-like), destination folder under tools\live]. Names with ".bak" are always skipped.
 $set = @(
-    @($audit, @('readout_block*.py', 'test_readout_block*.py'), 'readers'),
+    @($audit, @('*.py'), 'readers'),   # every reader, its helpers (early, b4-style modules) and tests (2026-12-13: was the block readers only)
+    @($audit, @('fly-r12-*.ps1', 'fly-w18-*.ps1', 'fly-cand-*.ps1', 'fly-a2e-*.ps1', 'add-watchdog.ps1', 'check-i34-nomodule.ps1',
+                'etwcap-sym.ps1', 'hangdump.ps1', 'run-session.ps1', 'verify-deployed.ps1', 'wpr-readout.ps1',
+                'test-clickfly-passthrough.ps1', 'test-watchdog-action.ps1'), 'rig\flights'),
+    @($audit, @('fly-r9-*.ps1', 'fly-r10-*.ps1', 'fly-r11-*.ps1', 'gen-a2v2.ps1', 'gen-factorial.ps1', 'gen-lrp*.ps1', 'gen-refly.ps1',
+                'gen-smoke.ps1', 'gen-vbgate.ps1', 'gen-water.ps1', 'gen-block4.ps1', 'gen-block5.ps1', 'run-lrp*.ps1', 'run-refly.ps1',
+                'run-vbgate*.ps1', 'run-block4.ps1', 'run-block5.ps1', 'preflight-cum2.ps1', 'test_preflight_cum2.ps1'), 'rig\flights\archive'),
     @($audit, @('gen-block*.ps1', 'run-block*.ps1', 'readout-block*.ps1', 'pc-free-backlog.ps1', 'a6-repeat.ps1', 'plan*.json', 'template.json'), 'rig\blocks'),
     @((Join-Path $audit 'block1'), @('*.json'), 'rig\blocks\block1'),
     @((Join-Path $audit 'block2'), @('*.json'), 'rig\blocks\block2'),

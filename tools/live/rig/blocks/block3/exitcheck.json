@@ -64,11 +64,11 @@
       "schedule": [
         {
           "do": "orbit",
+          "label": "F2",
           "cmd": {
             "view": "air",
             "mode": "off"
           },
-          "label": "F2",
           "at": 15.01
         },
         {
@@ -78,11 +78,11 @@
         },
         {
           "do": "orbit",
+          "label": "F1",
           "cmd": {
             "view": "cockpit",
             "mode": "off"
           },
-          "label": "F1",
           "at": 15.03
         },
         {
@@ -148,11 +148,11 @@
       "schedule": [
         {
           "do": "orbit",
+          "label": "F2",
           "cmd": {
             "view": "air",
             "mode": "off"
           },
-          "label": "F2",
           "at": 15.01
         },
         {
@@ -162,11 +162,11 @@
         },
         {
           "do": "orbit",
+          "label": "F1",
           "cmd": {
             "view": "cockpit",
             "mode": "off"
           },
-          "label": "F1",
           "at": 15.03
         },
         {
@@ -232,11 +232,11 @@
       "schedule": [
         {
           "do": "orbit",
+          "label": "F2",
           "cmd": {
             "view": "air",
             "mode": "off"
           },
-          "label": "F2",
           "at": 15.01
         },
         {
@@ -246,11 +246,11 @@
         },
         {
           "do": "orbit",
+          "label": "F1",
           "cmd": {
             "view": "cockpit",
             "mode": "off"
           },
-          "label": "F1",
           "at": 15.03
         },
         {

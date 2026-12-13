@@ -212,12 +212,19 @@ def a2(rig, b_sd3=2.5, b_fps=46.0, b_rep=2, slots_rec=True, vram_b=False, user=F
             steps_user(rig, os.path.basename(d), [t0 + 40 + 50 * k for k in range(6)])
 
 
-def a1(rig, gain=1.0, gaveup=False, engaged=True, odd=None, fg=None):
+NR_LATCH_L = ('DLSS-NR stopped for this session after 30 consecutive failed evaluations view=2477491448272 result=0xBAD00005 '
+              'deviceRemovedReason=0x00000000; the game\'s DLSS image is used without DLSS 5')    # rev13: dlss_nr.cpp's format
+STOP_L = 'DCS transport worker stopped for this session: private D3D12 device removed (0x887A0005); DLSS evaluation is back on the render thread'
+
+
+def a1(rig, gain=1.0, gaveup=False, engaged=True, odd=None, fg=None, extra_on=()):
     """odd: an arm flown at another FG cadence (submissions per app frame 1.36 instead of 1.50) whose render thread
-    looks 2 ms faster for that reason alone (block 2's a1_on1); then every other arm has no gain."""
+    looks 2 ms faster for that reason alone (block 2's a1_on1); then every other arm has no gain. extra_on (rev13): Cheeky
+    lines written in the ON starts at t0 + 200."""
     allck = []
     for i, (n, on) in enumerate((('a1_off1', False), ('a1_on1', True), ('a1_on2', True), ('a1_off2', False))):
         d = arm_dir(rig, 'a1worker', n); t0 = T + 8000 + 1000 * i; w = 'on' if on else 'off'
+        write(d, 'run.json', {'run': os.path.basename(d), 'started': iso(t0 - 35)})    # rev1 #10: the Cheeky cut starts at "started"
         if odd:
             gain = 2.0 if n == odd else 0.0
         m = [(t0 + 5, 'F2'), (t0 + 20, 'F1')] + [(t0 + 30 + 40 * k, f'win {k + 1} a1 {w}') for k in range(5)] + [(t0 + 230, f'reload a1 {w}'),
@@ -240,6 +247,8 @@ def a1(rig, gain=1.0, gaveup=False, engaged=True, odd=None, fg=None):
                    f'{ts(t0 + 60)} [T2] DCS transport worker: 2700 focus evaluations off the render thread in 30.00 s (inline 0, first 1)']
         if on and gaveup:
             ck += [f'{ts(t0 + 180)} [T3] DCS transport worker: a deferred done waiter gave up after 5 s: DCS\'s ready value never came (123)']
+        if on:
+            ck += [f'{ts(t0 + 200)} [T3] {x}' for x in extra_on]
         allck += ck  # as live: one Cheeky log for the whole round, copied into every arm (earlier starts' lines included)
         write(d, os.path.join('cheeky', 'CheekyFoveatedDLSS.log'), '\n'.join(allck) + '\n')
 
@@ -339,13 +348,418 @@ with tempfile.TemporaryDirectory() as root:
     lo = sec.split('left out (outside cause)')[1] if 'left out (outside cause)' in sec else ''
     check('PASS' not in row(md, 'a1worker') and 'a1_on1' in lo and 'DCRealistic' in lo.split('\n')[0],
           'A1: block 2\'s a1_on1 left out for its foreground (DCRealistic), not its cadence; its fake -2 ms gives no PASS', sec)
-    check('outcome, FG cadence' in sec and 'ON - OFF' in sec.split('outcome, FG cadence')[1].split('\n')[0],
-          'A1: every start\'s FG cadence and the ON - OFF cadence shift reported as an outcome', sec)
-    check('left out, for information: b2:a1_on1' in sec, 'A1: the left-out start\'s own ON - OFF on its own line (M10)', sec)
+    check('DCS not in front' in sec and 'a1_on1' in sec, 'A1: a start flown with another process in front: every window rejected (DCS not in front, method audit 2026-12-09)', sec)
     sec = section(md, 'emptyskip2')
     check('**INVALID**' in row(md, 'emptyskip2') and 'not judged' in sec and 'covered=0' in sec,
           'EmptySkip2: inert lever (0 skips, covered=0) with a slower render thread -> INVALID, not KILL (I1)', sec)
     sec = section(md, 'a2slots')
     check('**NO DATA**' in row(md, 'a2slots') and 'user active at' in sec, 'A2: the user active in every window (steps.log) -> all dirty, NO DATA (I2)', sec)
+    # ---- rev13: Cheeky's DLSS 5 latch ("DLSS-NR stopped for this session") is not a worker failure; the worker's own stop line is
+    rig = os.path.join(root, 'run6', 'rig')
+    a1(rig, extra_on=[NR_LATCH_L, 'DLSS-NR hotkey ignored: DLSS 5 stopped for this session after repeated failures'])
+    p, md = readout(root, 'run6', ['--block1-run', b1])
+    check('**NOT RESOLVED**' in row(md, 'a1worker') and 'KILL' not in row(md, 'a1worker') and '- kill:' not in section(md, 'a1worker'),
+          'rev13: a1worker, the DLSS 5 latch line in both ON starts -> not a worker KILL (was KILL: "stopped for this session" anywhere)', section(md, 'a1worker'))
+    rig = os.path.join(root, 'run7', 'rig')
+    a1(rig, extra_on=[STOP_L])
+    p, md = readout(root, 'run7', ['--block1-run', b1])
+    check('**KILL**' in row(md, 'a1worker') and '- kill: ' in section(md, 'a1worker') and 'DCS transport worker stopped for this session' in section(md, 'a1worker'),
+          'rev13: a1worker, the worker\'s own "stopped for this session" line -> KILL', section(md, 'a1worker'))
+# ---- review rev1 #10 / #12: THE shared Cheeky cut (rb2.cheeky_cut)
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import readout_block2 as rb2_  # noqa: E402
+with tempfile.TemporaryDirectory() as _t:
+    _a = os.path.join(_t, 'a1live_a1fg_1209-1530_off')
+    def _ck(started, lines):
+        write(_a, 'run.json', json.dumps({'run': 'x', **({'started': started} if started else {})}))
+        write(_a, 'marks.tsv', 'time\tqpc\tlabel\n2026-12-09T15:55:30\t1\tF2\n2026-12-09T16:03:13\t2\tend\n')
+        write(_a, os.path.join('cheeky', 'CheekyFoveatedDLSS-Standalone.log'), '\n'.join(lines) + '\n')
+        return rb2_.cheeky_cut(_a)
+    # as 20261209-1528 a1fg: the copied log holds a1v's start (15:31-15:52), then a1fg's (started 15:53:06): init 15:53:10, armed
+    # 15:53:29, a second init burst 15:54:50 from other threads, the flight's lines
+    real = ['15:31:03.122 [T1] Cheeky 0.5.3 Standalone initializing; runtime remains resident until game exit',
+            '15:51:30.000 [T2] DCS transport worker: deferred done waiter gave up after 100 ms',
+            '15:52:29.788 [T2] HOOKDBG DLL UNLOAD seq=267 name=steam_api64.dll',
+            '15:53:10.148 [T5] Cheeky 0.5.3 Standalone initializing; runtime remains resident until game exit',
+            '15:53:29.854 [T6] [3] NGX D3D11/D3D12 interception armed.',
+            '15:54:50.243 [T7] Cheeky 0.5.3 Standalone initializing; runtime remains resident until game exit',
+            '15:56:00.000 [T6] DCS transport worker: 95 focus evaluations off the render thread in 1.00 s',
+            '  (an unstamped continuation line)',
+            '16:20:00.000 [T6] HOOKDBG DLL UNLOAD late, after the last mark + 180 s']
+    got, prob = _ck('2026-12-09T15:53:06.202', real)
+    ls = [l for _, l in got]
+    check(prob is None and not any('waiter gave up' in l for l in ls) and not any('15:31' in l or '15:52' in l for l in ls),
+          'rev1 #10: a1v\'s lines (15:31-15:52, incl. its "waiter gave up" at 15:51:30) are not in a1fg\'s cut (old 240 s lead kept 15:51:30)', '\n'.join(ls))
+    check(any('interception armed' in l for l in ls) and ls[0].startswith('15:53:10.148'),
+          'rev1 #10: the cut starts at this process\'s FIRST "Standalone initializing" after started (15:53:10), the armed line (15:53:29) kept', '\n'.join(ls))
+    check('  (an unstamped continuation line)' in ls and not any('16:20' in l for l in ls),
+          'rev1 #10: an unstamped line follows its stamped line; lines past the last mark + 180 s are cut', '\n'.join(ls))
+    check(rb2_.cheeky_lines(_a) == ls, 'rev1 #10: cheeky_lines = the lines of cheeky_cut')
+    got, prob = _ck(None, real)
+    check(got == [] and prob and 'no "started"' in prob and rb2_.cheeky_problem(_a) == prob,
+          'rev1 #11: no run.json started -> no lines and a problem (never a read of mixed starts)')
+    # rev1 #12: a log appended across days: yesterday's 15:55-15:58 (same time of day) before today's start
+    yday = ['15:55:00.000 [T1] DCS transport worker: deferred done waiter gave up after 100 ms (yesterday)', '15:58:00.000 [T1] yesterday end']
+    got, prob = _ck('2026-12-09T15:53:06', yday + real[3:])
+    check(not any('yesterday' in l for _, l in got) and any('interception armed' in l for _, l in got),
+          'rev1 #12: yesterday\'s 15:55-15:58 lines (inside today\'s flight by time of day) are dropped: the last unbroken run only')
+# ---- rev15 (2026-12-10) item 1: the flown Cheeky ini is read BOM-aware (exitrule.ini_text): a UTF-16 LE copy (as the rig's
+# engine ini copies are) gave no DcsTransportWorker key with the UTF-8-only read
+with tempfile.TemporaryDirectory() as _r15:
+    for enc, bom in (('utf-16-le', b'\xff\xfe'), ('utf-8', b'')):
+        _d = os.path.join(_r15, enc); os.makedirs(_d)
+        with open(os.path.join(_d, 'cheeky-ini-flown.ini'), 'wb') as fh:
+            fh.write(bom + '[CheekyFoveatedDLSS]\r\nDcsTransportWorker=1\r\n'.encode(enc))
+        _x = rb2_.a1_arm(_d, 'on')
+        check(_x['key'] == '1', f'rev15 #1: a1_arm reads DcsTransportWorker=1 from a {enc} cheeky-ini-flown.ini', str(_x['key']))
+# ---- rev16 (review 14 #10): a1_arm's latch read is meaningful only on a start whose Cheeky lines can be cut (run.json
+# "started", marks, a stamped Cheeky log): no latch -> nr None; a latch inside window 2 -> read, nr_kept 0 (window 1 = warm-up)
+_NRLOST_L = ('DLSS-NR stopped for this session after 1 consecutive failed evaluations view=1 result=0xBAD00005 '
+             'deviceRemovedReason=0x887A0005; the game\'s DLSS image is used without DLSS 5')
+with tempfile.TemporaryDirectory() as _r16:
+    def _a1start(name, ck_extra=(), cut_after=None):
+        d = os.path.join(_r16, name); t0 = T + 8000
+        write(d, 'run.json', {'run': name, 'started': iso(t0 - 35)})
+        m = [(t0 + 5, 'F2'), (t0 + 20, 'F1')] + [(t0 + 30 + 40 * k, f'win {k + 1} a1 on') for k in range(5)] + [(t0 + 230, 'end')]
+        if cut_after is not None:      # a start cut inside a window (the watchdog): its marks end at that window's mark
+            m = [x for x in m if x[0] <= cut_after]
+        mk(d, m)
+        qv(d, [se(t0 + 30 + 2 * k, 9000) for k in range(100)] + [perf(t0 + 30 + 2 * k) for k in range(100)])
+        write(d, 'cheeky-ini-flown.ini', '[CheekyFoveatedDLSS]\nDcsTransportWorker=1\n')
+        ck = [(t0 - 30, '[T1] Cheeky 0.5.3 Standalone initializing'), (t0 - 29, '[T1] DCS transport worker engaged: focus DLSS')] + list(ck_extra)
+        write(d, os.path.join('cheeky', 'CheekyFoveatedDLSS-Standalone.log'), ''.join(f'{ts(s)} {x}\n' for s, x in sorted(ck)))
+        return d, t0
+    d0, t0 = _a1start('none')
+    _x = rb2_.a1_arm(d0, 'on')
+    check(rb2_.cheeky_problem(d0) is None and _x['nr'] is None and _x['nr_kept'] == 4 and _x['ck'] > 0,
+          'rev16 #10: a1_arm on a start with run.json "started" and Cheeky lines, no latch -> nr None, 4 of 5 windows kept (window 1 not counted)', str(_x.get('nr_kept')))
+    d1, t1 = _a1start('lost', [(T + 8000 + 30 + 40 + 10, '[T1] ' + _NRLOST_L)])
+    _x = rb2_.a1_arm(d1, 'on')
+    check(_x['nr'] is not None and _x['nr']['device_lost'] and _x['nr']['where'] == 'win 2 a1 on' and _x['nr_kept'] == 0 and _x['arm'] == d1,
+          'rev16 #10 / #7: a device-lost latch inside window 2 -> read (nr), nr_kept 0 (window 1, the warm-up, not counted; was 1)', str(_x.get('nr')) + ' ' + str(_x.get('nr_kept')))
+    # rev16 #1: the window a cut start ended in (its mark the arm's last mark) is read up to the rig's FAILED line
+    d2, t2 = _a1start('cut', [(T + 8000 + 30 + 40 * 2 + 12, '[T1] ' + _NRLOST_L)], cut_after=T + 8000 + 30 + 40 * 2)
+    with open(os.path.join(_r16, 'steps.log'), 'a', encoding='utf-8') as fh:
+        fh.write(f'{(DAY + dt.timedelta(seconds=T + 8000 + 30 + 40 * 2 + 20)):%Y-%m-%d %H:%M:%S} cut FAILED: watchdog ABORT (INVALID): x\n')
+    _x = rb2_.a1_arm(d2, 'on')
+    sp_, stop_, src_ = rb2_.arm_block_spans(d2, r'^win \d+ a1 (?P<w>on)$')
+    check(_x['nr'] is not None and _x['nr']['where'] == 'win 3 a1 on' and stop_ is not None and 'FAILED' in src_,
+          'rev16 #1: a latch inside the window a cut start ended in (open, ends at the rig\'s FAILED line) is read (block_windows dropped it)', str(_x.get('nr')) + f' {stop_} {src_}')
+    # rev16 #9 / rev17 #6: Cheeky's CheekyFoveatedDLSS-Loader.log is UTF-16 LE with a BOM, CRLF, and (all 52 real copies of
+    # 2026-12-09) ONE unstamped line; a decode test only: lines_bom gives that line (no NUL padding), cheeky_cut decodes the file
+    # and drops it (no stamp before it: a line before the file's first stamp is dropped), nothing NUL-padded reaches the cut
+    _ldr = os.path.join(d0, 'cheeky', 'CheekyFoveatedDLSS-Loader.log')
+    with open(_ldr, 'wb') as fh:
+        fh.write(b'\xff\xfe' + 'Cheeky: dxgi2.dll absent; forwarding to System32 DXGI (Win32=0)\r\n'.encode('utf-16-le'))
+    _ls = [l for _, l in rb2_.cheeky_cut(d0)[0]]
+    check(rb2_.rb.lines_bom(_ldr) == ['Cheeky: dxgi2.dll absent; forwarding to System32 DXGI (Win32=0)']
+          and not any('\x00' in l or 'dxgi2' in l for l in _ls) and any('transport worker engaged' in l for l in _ls),
+          'rev16 #9 / rev17 #6: the real UTF-16 LE Loader log (one unstamped line) decodes BOM-aware; cheeky_cut drops the unstamped '
+          'line, the Standalone lines stay', repr(rb2_.rb.lines_bom(_ldr)) + ' ' + repr(_ls[-3:]))
+    check(rb2_.rb.decode_bom(b'\xef\xbb\xbfa=1') == 'a=1' and rb2_.rb.decode_bom(b'\xff\xfe' + 'a=1'.encode('utf-16-le')) == 'a=1',
+          'rev16 #9: rb.decode_bom drops a UTF-8 BOM and decodes UTF-16 LE (the one shared helper; exitrule.ini_text uses it)')
+
+# ---- rev17 (2026-12-10, the user's decisions on review 16)
+# #1: the 4 real watchdog aborts of 2026-12-09 (their real geometry: the last mark, early-now, watchdog "at", the rig's FAILED
+# line with whole seconds, run.json error): open_block_stop / arm_error_time take early-now, never the FAILED second (it lay
+# before the mark in 3 of 4); a device-lost latch inside the open block before early-now -> the KILL is kept
+REAL_ABORTS = [   # (arm, previous marks, last mark, early-now, watchdog at, FAILED second, block rx, error)
+    ('lrp_lrp_1209-1200_off', [('12:04:46.6775539', 'block 1 off'), ('12:05:32.4443857', 'block 2 on')], ('12:06:18.0115167', 'block 3 on'),
+     '12:06:18.2643678', '12:06:18.7335979', '12:06:18', r'^block \d+ (?P<w>on|off)$',
+     'watchdog ABORT (INVALID): the A/A windows differ (-0.022 / -0.491 ms, limits 0.5 / 0.3): the start drifted, the final read is INVALID'),
+    ('fsr_fsr_075_1209-1432_off', [('14:36:31.3522079', 'win 1 fsr 075'), ('14:37:02.5930921', 'win 2 fsr 075')], ('14:37:33.9262117', 'win 3 fsr 075'),
+     '14:37:34.0774422', '14:37:34.2714397', '14:37:34', r'^win \d+ fsr \S+$', 'watchdog ABORT (INVALID): Cheeky created no feature: Foveated SR did not run'),
+    ('fsr_fsr_020_1209-1514_off', [('15:25:55.8279190', 'win 1 fsr 020'), ('15:26:27.0265550', 'win 2 fsr 020')], ('15:26:58.3370739', 'win 3 fsr 020'),
+     '15:26:58.4542347', '15:26:58.6275003', '15:26:58', r'^win \d+ fsr \S+$', 'watchdog ABORT (INVALID): no Cheeky line of this start: Foveated SR not shown to run'),
+    ('stereonr_snr_new_1209-1508_off', [('15:12:14.0479650', 'win 1 snr new'), ('15:12:45.2272908', 'win 2 snr new')], ('15:13:16.5076355', 'win 3 snr new'),
+     '15:13:16.6537530', '15:13:16.8984157', '15:13:16', r'^win \d+ snr \S+$', 'watchdog ABORT (INVALID): no Cheeky FEATURE_VRAM / VRAM_STAGE line: the positive control cannot be read'),
+]
+D9 = dt.datetime(2026, 12, 9)
+
+
+def _t9(hms):
+    return dt.datetime.combine(D9.date(), dt.time.fromisoformat(hms[:15]))
+
+
+def _z9(hms):
+    """rev19 #4: the stamp with this machine's own UTC offset (.astimezone().isoformat(); was a fixed UTC+1 offset, wrong
+    in another zone or in summer time)."""
+    return _t9(hms).astimezone().isoformat()
+
+
+def _abort_arm(rig, name, prev, last, now, at, failed, err, early=True, wd_at=True, latch_dt=None):
+    d = os.path.join(rig, name)
+    st = _t9(prev[0][0]) - dt.timedelta(seconds=240)
+    rj = {'run': name, 'started': st.isoformat(), 'error': err}
+    if wd_at:
+        rj['watchdog'] = {'at': _z9(at), 'exit': 3, 'out': 'EARLY ABORT: ' + err.split(': ', 1)[1]}
+    write(d, 'run.json', rj)
+    write(d, 'marks.tsv', 'time\tqpc\tlabel\n' + ''.join(f'{_z9(h)}\t{k}\t{lab}\n' for k, (h, lab) in enumerate(prev + [last])))
+    if early:
+        write(d, os.path.join('early', 'marks.tsv'), f'time\tqpc\tlabel\n{_z9(last[0])}\t1\t{last[1]}\n{_z9(now)}\t2\tearly-now\n')
+    with open(os.path.join(rig, 'steps.log'), 'a', encoding='utf-8') as fh:
+        fh.write(f'2026-12-09 {failed} {name} FAILED: {err}\n')
+    ck = [(st + dt.timedelta(seconds=5), '[T1] Cheeky 0.5.3 Standalone initializing')]
+    if latch_dt is not None:
+        ck.append((_t9(last[0]) + dt.timedelta(seconds=latch_dt), '[T1] ' + _NRLOST_L))
+    write(d, os.path.join('cheeky', 'CheekyFoveatedDLSS-Standalone.log'),
+          ''.join(f'{t:%H:%M:%S}.{t.microsecond // 1000:03d} {x}\n' for t, x in ck))
+    return d
+
+
+with tempfile.TemporaryDirectory() as _r17:
+    for name, prev, last, now, at, failed, rx, err in REAL_ABORTS:
+        rig = os.path.join(_r17, 'full', name, 'rig')
+        d = _abort_arm(rig, name, prev, last, now, at, failed, err, latch_dt=0.1)
+        tm, tn = _t9(last[0]), _t9(now)
+        stop, src = rb2_.open_block_stop(d, None, rx)
+        te, tsrc = rb2_.arm_error_time(d)
+        check(stop == tn and 'early-now' in src and te == tn and 'early-now' in tsrc and dt.datetime.strptime(f'2026-12-09 {failed}', '%Y-%m-%d %H:%M:%S') <= tm + dt.timedelta(seconds=1),
+              f'rev17 #1 {name}: the open block and the error time end at early-now ({now}), not the FAILED second ({failed})', f'{stop} {src} | {te} {tsrc}')
+        nr = rb2_.nr_latch_in(rb2_.ck_timed(d), rb2_.arm_block_spans(d, rx)[0])
+        keep, kn = rb2_.nr_keep_through([(d, err)], [(d, nr)]) if nr else (None, [])
+        check(nr is not None and nr['device_lost'] and nr['where'] == last[1] and keep is True and 'early-now' in kn[0] and 'the KILL stands' in kn[0],
+              f'rev17 #1 {name}: a device-lost latch 0.1 s after the last mark (inside the open block, before early-now) -> read and the KILL kept',
+              f'{nr} {keep} {kn}')
+        # rev18 #3: a device-lost latch BETWEEN early-now and the watchdog "at", built directly (the open block ends at early-now,
+        # so nr_latch_in would not read it; rev17's check accepted "not read" and could not fail) -> judged against early-now: not kept
+        ta = _t9(at)
+        nr2 = dict(t=tn + (ta - tn) / 2, where=last[1], codes=['0x887A0005'], text='latch mid', line='latch mid', device_lost=True)
+        k2 = rb2_.nr_keep_through([(d, err)], [(d, nr2)])
+        check(tn < nr2['t'] < ta and k2[0] is False and len(k2[1]) == 1 and 'latch mid' in k2[1][0] and 'not before the rig\'s error' in k2[1][0]
+              and 'early-now' in k2[1][0] and rb2_._hms(tn) in k2[1][0],
+              f'rev18 #3 {name}: a latch between early-now ({now}) and the watchdog "at" ({at}) -> not kept, judged against early-now', f'{nr2} {k2}')
+        # no sub-second source (no early\marks.tsv, no watchdog "at"): the FAILED line as the END of its second
+        rig3 = os.path.join(_r17, 'failedonly', name, 'rig')
+        d3 = _abort_arm(rig3, name, prev, last, now, at, failed, err, early=False, wd_at=False, latch_dt=0.1)
+        fe = dt.datetime.strptime(f'2026-12-09 {failed}', '%Y-%m-%d %H:%M:%S') + dt.timedelta(seconds=0.999)
+        s3, ss3 = rb2_.open_block_stop(d3, None, rx)
+        t3, ts3 = rb2_.arm_error_time(d3)
+        nr3 = rb2_.nr_latch_in(rb2_.ck_timed(d3), rb2_.arm_block_spans(d3, rx)[0])
+        k3 = rb2_.nr_keep_through([(d3, err)], [(d3, nr3)]) if nr3 else (None, [])
+        check(s3 == fe and 'FAILED' in ss3 and t3 == fe and 'FAILED' in ts3 and k3[0] is True,
+              f'rev17 #1 {name}: only the FAILED line ({failed}) -> stop and error time {failed}.999 (end of its second), the latch at mark + 0.1 s kept',
+              f'{s3} {ss3} | {t3} {ts3} | {k3}')
+
+    # #2: each latch judged on its own arm. A latched AFTER A's error (watchdog "at"), B latched with no error on B -> KILL kept,
+    # the note names B's latch; the VRAM veto stays global
+    rig = os.path.join(_r17, 'two', 'rig')
+    TA = dt.datetime(2026, 12, 9, 15, 26, 0)
+    dA = os.path.join(rig, 'a1worker_a1_on3_1209-1500_off'); dB = os.path.join(rig, 'a1worker_a1_on1_1209-1400_off')
+    write(dA, 'run.json', {'run': 'A', 'error': 'watchdog ABORT (INVALID): x', 'watchdog': {'at': (TA + dt.timedelta(seconds=10)).isoformat(), 'exit': 3}})
+    write(dB, 'run.json', {'run': 'B'})
+    nrA = dict(t=TA + dt.timedelta(seconds=20), where='win 3 a1 on', codes=['0x887A0005'], text='latch A', line='latch A', device_lost=True)
+    nrB = dict(t=TA + dt.timedelta(seconds=30), where='win 2 a1 on', codes=['0x887A0005'], text='latch B', line='latch B', device_lost=True)
+    eA = [(dA, 'watchdog ABORT (INVALID): x')]
+    k, n = rb2_.nr_keep_through(eA, [(dA, nrA), (dB, nrB)])
+    check(k is True and len(n) == 1 and 'latch B' in n[0] and os.path.basename(dB) in n[0] and 'latch A' not in n[0] and 'has no rig / watchdog error' in n[0],
+          'rev17 #2: A latched after A\'s error + B latched with no error on B -> KILL kept, the note names B\'s latch', str(n))
+    k, n = rb2_.nr_keep_through(eA, [(dA, nrA)])
+    check(k is False and 'latch A' in n[0] and 'not before the rig\'s error' in n[0] and '15:26:10.000' in n[0],
+          'rev17 #2: A alone, latched after A\'s error -> not kept, the note names A\'s latch and A\'s error time', str(n))
+    nrA0 = dict(nrA, t=TA + dt.timedelta(seconds=5))
+    k, n = rb2_.nr_keep_through(eA, [(dA, nrA0), (dB, nrB)])
+    check(k is True and 'latch A' in n[0] and 'came before it' in n[0],
+          'rev17 #2: A latched before A\'s error -> kept, judged on A (the earliest latch)', str(n))
+    k, n = rb2_.nr_keep_through(eA + [(dB, 'DCS vram guard closed (the flight did not end with DCS running)')], [(dA, nrA0), (dB, nrB)])
+    check(k is False and "not read over the rig's VRAM error" in n[0] and os.path.basename(dB) in n[0],
+          'rev17 #2: a VRAM guard error of any arm vetoes the KILL (NO DATA (VRAM)), the latch named', str(n))
+
+    # #3: steps_lines: the arm-local steps.log first; else the rig's steps.log; else the run folder's runner-*.txt
+    run_ = os.path.join(_r17, 'runner'); rig = os.path.join(run_, 'rig'); dR = os.path.join(rig, 'x_y_1209-1000_off'); os.makedirs(dR)
+    write(run_, 'runner-1.txt', f'2026-12-09 10:05:07 x_y_1209-1000_off FAILED: watchdog ABORT (INVALID): r\n')
+    check(rb2_.rig_failed_times(dR) == [dt.datetime(2026, 12, 9, 10, 5, 7, 999000)],
+          'rev17 #3: no steps.log (arm or rig) -> the run folder\'s runner-*.txt (exitrule.steps_lines), FAILED at the end of its second',
+          str(rb2_.rig_failed_times(dR)))
+    write(rig, 'steps.log', f'2026-12-09 10:05:09 x_y_1209-1000_off FAILED: rig\n')
+    check(rb2_.rig_failed_times(dR) == [dt.datetime(2026, 12, 9, 10, 5, 9, 999000)], 'rev17 #3: the rig\'s steps.log before runner-*.txt')
+    write(dR, 'steps.log', f'2026-12-09 10:05:11 x_y_1209-1000_off FAILED: arm\n')
+    check(rb2_.rig_failed_times(dR) == [dt.datetime(2026, 12, 9, 10, 5, 11, 999000)], 'rev17 #3: the arm-local steps.log first')
+
+    # #4: run.json "crash" is the rig's bare file NAME in <SavedGamesDcs>\Logs: resolved in the DCS Logs folder (dcs_logs)
+    logs = os.path.join(_r17, 'Logs'); os.makedirs(logs)
+    dC = os.path.join(_r17, 'crash', 'rig', 'c_c_1209-1100_off')
+    write(dC, 'run.json', {'run': 'c', 'started': '2026-12-09T11:00:00', 'error': 'DCS crashed during the flight (dcs.20261209-111502.crash)',
+                           'crash': 'dcs.20261209-111502.crash'})
+    with open(os.path.join(os.path.dirname(dC), 'steps.log'), 'w', encoding='utf-8') as fh:
+        fh.write('2026-12-09 11:15:09 c_c_1209-1100_off FAILED: DCS crashed during the flight (dcs.20261209-111502.crash)\n')
+    tc, sc = rb2_.arm_error_time(dC, logs)
+    check(tc == dt.datetime(2026, 12, 9, 11, 15, 9, 999000) and 'FAILED' in sc,
+          'rev17 #4: run.json "crash" whose file is not in the DCS Logs folder -> not a source (FAILED end of second)', f'{tc} {sc}')
+    cp = os.path.join(logs, 'dcs.20261209-111502.crash'); write(logs, 'dcs.20261209-111502.crash', 'x')
+    ct = dt.datetime(2026, 12, 9, 11, 15, 2, 345000); os.utime(cp, (ct.timestamp(), ct.timestamp()))
+    tc, sc = rb2_.arm_error_time(dC, logs)
+    check(tc == ct and 'dcs.20261209-111502.crash' in sc and rb2_.rig_crash_file(dC, logs) == cp,
+          'rev17 #4: run.json "crash" (bare name) resolved in the DCS Logs folder -> its mtime (sub-second) is the error time, the FAILED line unused',
+          f'{tc} {sc}')
+    old = dt.datetime(2026, 12, 9, 10, 0, 0); os.utime(cp, (old.timestamp(), old.timestamp()))
+    check(rb2_.rig_crash_file(dC, logs) is None, 'rev17 #4: a crash file of that name older than run.json "started" -> not this start\'s')
+
+# ---- rev18 (2026-12-10, the user's decisions on review 17)
+# #1: arm_error_time's close candidate is run.json closeStarted (sub-second); the "closing DCS" note (whole seconds) only when
+# closeStarted is missing, then as the END of its second. #2: open_block_stop takes early-now / watchdog "at" only of an abort
+# (watchdog exit 3)
+D18 = dt.datetime(2026, 12, 9, 15, 0, 0)
+RX18 = r'^block \d+ (?P<w>on|off)$'
+
+
+def _arm18(rig, name, rj, marks, steps, latch=None, early=None):
+    d = os.path.join(rig, name)
+    write(d, 'run.json', dict({'run': name, 'started': D18.isoformat()}, **rj))
+    write(d, 'marks.tsv', 'time\tqpc\tlabel\n' + ''.join(f'{(D18 + dt.timedelta(seconds=s)).isoformat()}\t{k}\t{lab}\n' for k, (s, lab) in enumerate(marks)))
+    if early is not None:
+        write(d, os.path.join('early', 'marks.tsv'), f'time\tqpc\tlabel\n{(D18 + dt.timedelta(seconds=early)).isoformat()}\t9\tearly-now\n')
+    with open(os.path.join(rig, 'steps.log'), 'a', encoding='utf-8') as fh:
+        fh.write(''.join(f'{(D18 + dt.timedelta(seconds=s)):%Y-%m-%d %H:%M:%S} {name} {txt}\n' for s, txt in steps))
+    ck = [(D18 + dt.timedelta(seconds=5), '[T1] Cheeky 0.5.3 Standalone initializing')]
+    if latch is not None:
+        ck.append((D18 + dt.timedelta(seconds=latch), '[T1] ' + _NRLOST_L))
+    write(d, os.path.join('cheeky', 'CheekyFoveatedDLSS-Standalone.log'), ''.join(f'{t:%H:%M:%S}.{t.microsecond // 1000:03d} {x}\n' for t, x in ck))
+    return d
+
+
+_M18 = [(40, 'block 1 on'), (70, 'block 2 off'), (100, 'block 3 on'), (140, 'end')]
+_E18 = 'capture verdict failed'
+with tempfile.TemporaryDirectory() as _r18:
+    # #1 closeStarted: the close note at 15:02:10 (whole second), closeStarted 15:02:10.7, the latch at 15:02:10.3 -> error time
+    # 10.700 (closeStarted), the latch before it: KILL kept (rev17: the note at 10.000 -> not kept)
+    d = _arm18(os.path.join(_r18, 'cs', 'rig'), 'cs_x_1209-1500_off', {'error': _E18, 'closeStarted': (D18 + dt.timedelta(seconds=130.7)).astimezone().isoformat()},
+               _M18, [(130.3, 'closing DCS (rig close starts)'), (170, 'FAILED: ' + _E18)], latch=130.3)
+    te, src = rb2_.arm_error_time(d)
+    nr = rb2_.nr_latch_in(rb2_.ck_timed(d), rb2_.arm_block_spans(d, RX18)[0])
+    k = rb2_.nr_keep_through([(d, _E18)], [(d, nr)]) if nr else (None, [])
+    check(te == D18 + dt.timedelta(seconds=130.7) and src == 'run.json closeStarted' and nr is not None and nr['t'] == D18 + dt.timedelta(seconds=130.3)
+          and k[0] is True and 'came before it' in k[1][0] and '15:02:10.700' in k[1][0] and 'run.json closeStarted' in k[1][0],
+          'rev18 #1: latch 0.3 s into the close note\'s second, closeStarted 0.7 s into it -> error time 15:02:10.700 (closeStarted), KILL kept',
+          f'{te} {src} | {nr} | {k}')
+    # no closeStarted: the note (read through steps_lines(arm)) as the END of its second: 10.999 -> the latch at 10.3 kept
+    d = _arm18(os.path.join(_r18, 'note', 'rig'), 'nt_x_1209-1500_off', {'error': _E18}, _M18,
+               [(130.3, 'closing DCS (rig close starts)'), (170, 'FAILED: ' + _E18)], latch=130.3)
+    te, src = rb2_.arm_error_time(d)
+    nr = rb2_.nr_latch_in(rb2_.ck_timed(d), rb2_.arm_block_spans(d, RX18)[0])
+    k = rb2_.nr_keep_through([(d, _E18)], [(d, nr)]) if nr else (None, [])
+    check(te == D18 + dt.timedelta(seconds=130.999) and 'closing DCS' in src and 'end of its second' in src and k[0] is True and '15:02:10.999' in k[1][0],
+          'rev18 #1: no closeStarted -> the "closing DCS" note at the end of its second (15:02:10.999), the latch at 10.3 kept', f'{te} {src} | {k}')
+    # ... and a latch in the next second (11.2) is after it: not kept
+    nr_ = dict(nr, t=D18 + dt.timedelta(seconds=131.2))
+    k = rb2_.nr_keep_through([(d, _E18)], [(d, nr_)])
+    check(k[0] is False and 'not before the rig\'s error' in k[1][0] and '15:02:10.999' in k[1][0],
+          'rev18 #1: no closeStarted, the latch at 15:02:11.2 (after the note\'s second) -> not kept', str(k))
+    # an arm-local steps.log is read for the close note too (steps_lines(arm), as FAILED): the arm's own note wins over the rig's
+    write(d, 'steps.log', f'{(D18 + dt.timedelta(seconds=128)):%Y-%m-%d %H:%M:%S} nt_x_1209-1500_off closing DCS (rig close starts)\n')
+    te, src = rb2_.arm_error_time(d)
+    check(te == D18 + dt.timedelta(seconds=128.999) and 'closing DCS' in src,
+          'rev18 #6: the close note is read through steps_lines(arm): the arm-local steps.log first (15:02:08.999)', f'{te} {src}')
+
+    # #2: a watchdog that did NOT abort (exit 0, "at" and early-now 0.2 s after the last mark), the device-lost latch 15 s
+    # after the mark, the rig's FAILED line 25 s after it -> the open block ends at the FAILED second's end, the latch is read and
+    # the KILL kept (rev17: the open block ended at early-now, the latch was never read)
+    d = _arm18(os.path.join(_r18, 'wd0', 'rig'), 'w0_x_1209-1500_off',
+               {'error': 'DCS frozen: no frame for 10 s', 'watchdog': {'at': (D18 + dt.timedelta(seconds=100.2)).astimezone().isoformat(), 'exit': 0}},
+               _M18[:3], [(125, 'FAILED: DCS frozen: no frame for 10 s')], latch=115, early=100.2)
+    stop, ssrc = rb2_.open_block_stop(d, None, RX18)
+    te, src = rb2_.arm_error_time(d)
+    nr = rb2_.nr_latch_in(rb2_.ck_timed(d), rb2_.arm_block_spans(d, RX18)[0])
+    k = rb2_.nr_keep_through([(d, 'DCS frozen: no frame for 10 s')], [(d, nr)]) if nr else (None, [])
+    check(stop == D18 + dt.timedelta(seconds=125.999) and 'FAILED' in ssrc and te == stop and 'FAILED' in src
+          and nr is not None and nr['where'] == 'block 3 on' and k[0] is True and '15:02:05.999' in k[1][0],
+          'rev18 #2: watchdog exit 0 at mark + 0.2 s, latch at + 15 s, FAILED at + 25 s -> the block ends at 15:02:05.999 (FAILED), latch read, KILL kept',
+          f'{stop} {ssrc} | {te} {src} | {nr} | {k}')
+    # the same with exit 3 (an abort): the block ends at early-now (mark + 0.2 s) as before
+    d = _arm18(os.path.join(_r18, 'wd3', 'rig'), 'w3_x_1209-1500_off',
+               {'error': 'watchdog ABORT (INVALID): x', 'watchdog': {'at': (D18 + dt.timedelta(seconds=100.4)).astimezone().isoformat(), 'exit': 3}},
+               _M18[:3], [(125, 'FAILED: watchdog ABORT (INVALID): x')], latch=115, early=100.2)
+    stop, ssrc = rb2_.open_block_stop(d, None, RX18)
+    check(stop == D18 + dt.timedelta(seconds=100.2) and 'early-now' in ssrc, 'rev18 #2: watchdog exit 3 -> the open block ends at early-now (15:01:40.200)', f'{stop} {ssrc}')
+
+# ---- rev19 (2026-12-10, the user's decisions)
+# #2: the rig's run.json failedAt (sub-second, rev11 of the rig) is taken where the FAILED line was; the FAILED line (+0.999 s)
+# only for old runs without failedAt. Both ways: failedAt 0.3 s into the FAILED line's second
+with tempfile.TemporaryDirectory() as _r19:
+    _E19 = 'DCS frozen: no frame for 10 s'
+    for nm_, fa in (('fa', D18 + dt.timedelta(seconds=125.3)), ('nofa', None)):
+        rj_ = {'error': _E19}
+        if fa is not None:
+            rj_['failedAt'] = fa.astimezone().isoformat()
+        d = _arm18(os.path.join(_r19, nm_, 'rig'), f'{nm_}_x_1209-1500_off', rj_, _M18[:3], [(125, 'FAILED: ' + _E19)], latch=125.5)
+        stop, ssrc = rb2_.open_block_stop(d, None, RX18)
+        te, src = rb2_.arm_error_time(d)
+        nr = rb2_.nr_latch_in(rb2_.ck_timed(d), rb2_.arm_block_spans(d, RX18)[0])
+        if fa is not None:
+            # the open block ends at failedAt (05.300): the latch at 05.5 is past it (not inside the blocks); judged directly too
+            nrd = dict(t=D18 + dt.timedelta(seconds=125.2), where='block 3 on', codes=['0x887A0005'], text='latch d', line='latch d', device_lost=True)
+            k = rb2_.nr_keep_through([(d, _E19)], [(d, nrd)])
+            k2 = rb2_.nr_keep_through([(d, _E19)], [(d, dict(nrd, t=D18 + dt.timedelta(seconds=125.5)))])
+            check(stop == fa and ssrc == 'run.json failedAt' and te == fa and src == 'run.json failedAt' and nr is None
+                  and k[0] is True and '15:02:05.300' in k[1][0] and k2[0] is False and 'run.json failedAt' in k2[1][0],
+                  'rev19 #2: run.json failedAt (15:02:05.300) -> the open block and the error time end there, not at the FAILED second\'s end; '
+                  'a latch at 05.2 kept, at 05.5 not', f'{stop} {ssrc} | {te} {src} | {nr} | {k} | {k2}')
+        else:
+            fe = D18 + dt.timedelta(seconds=125.999)
+            k = rb2_.nr_keep_through([(d, _E19)], [(d, nr)]) if nr else (None, [])
+            check(stop == fe and 'FAILED' in ssrc and te == fe and 'FAILED' in src and nr is not None and k[0] is True,
+                  'rev19 #2: no failedAt (an old run) -> the FAILED line at the end of its second (15:02:05.999), the latch at 05.5 kept',
+                  f'{stop} {ssrc} | {te} {src} | {nr} | {k}')
+    # an unreadable failedAt falls back to the FAILED line
+    d = _arm18(os.path.join(_r19, 'bad', 'rig'), 'bad_x_1209-1500_off', {'error': _E19, 'failedAt': 'not a time'}, _M18[:3], [(125, 'FAILED: ' + _E19)])
+    check(rb2_.rig_failed_at(d) == [(D18 + dt.timedelta(seconds=125.999), rb2_.FAILED_LINE_SRC)], 'rev19 #2: an unreadable failedAt -> the FAILED line',
+          str(rb2_.rig_failed_at(d)))
+    # the rig's cleanup closeStarted (rev11: also an aborted arm's) is the close candidate as before
+    d = _arm18(os.path.join(_r19, 'cs', 'rig'), 'cs_x_1209-1500_off', {'error': _E19, 'closeStarted': (D18 + dt.timedelta(seconds=126.4)).astimezone().isoformat()},
+               _M18, [])
+    check(rb2_.rig_close_start(d) == [(D18 + dt.timedelta(seconds=126.4), 'run.json closeStarted')] and rb2_.arm_error_time(d)[0] == D18 + dt.timedelta(seconds=126.4),
+          'rev19 #2: closeStarted (the cleanup\'s) is the error time of an arm with no other source', str(rb2_.arm_error_time(d)))
+
+    # #5: early-now is an error time only of an abort (watchdog exit 3): a watchdog-tagged error with exit 0 -> early-now not taken
+    _EW = 'watchdog ABORT (INVALID): x'
+    d = _arm18(os.path.join(_r19, 'w0', 'rig'), 'w0_x_1209-1500_off', {'error': _EW, 'watchdog': {'at': (D18 + dt.timedelta(seconds=100.4)).astimezone().isoformat(), 'exit': 0}},
+               _M18[:3], [(125, 'FAILED: ' + _EW)], early=100.2)
+    te, src = rb2_.arm_error_time(d)
+    check(te == D18 + dt.timedelta(seconds=125.999) and 'FAILED' in src,
+          'rev19 #5: watchdog exit 0 + early-now + a watchdog-tagged error -> early-now not taken (the FAILED line, end of its second)', f'{te} {src}')
+    d = _arm18(os.path.join(_r19, 'w3', 'rig'), 'w3_x_1209-1500_off', {'error': _EW, 'watchdog': {'at': (D18 + dt.timedelta(seconds=100.4)).astimezone().isoformat(), 'exit': 3}},
+               _M18[:3], [(125, 'FAILED: ' + _EW)], early=100.2)
+    te, src = rb2_.arm_error_time(d)
+    check(te == D18 + dt.timedelta(seconds=100.2) and 'early-now' in src, 'rev19 #5: watchdog exit 3 -> early-now (15:01:40.200)', f'{te} {src}')
+
+    # #3: cheeky_cut ends at max(last mark + CK_TAIL_S, open_block_stop): an open last block whose stop (failedAt) lies 300 s
+    # after its mark keeps a line 250 s after the mark (was cut at mark + 180 s); a line past the stop is cut; a closed start
+    # (last mark "end") keeps only the 180 s tail
+    for nm_, marks_, want in (('open', _M18[:3], True), ('closed', _M18, False)):
+        d = _arm18(os.path.join(_r19, 'ck' + nm_, 'rig'), f'ck{nm_}_x_1209-1500_off', {'error': _E19, 'failedAt': (D18 + dt.timedelta(seconds=400)).astimezone().isoformat()},
+                   marks_, [(400, 'FAILED: ' + _E19)])
+        last_ = marks_[-1][0]
+        with open(os.path.join(d, 'cheeky', 'CheekyFoveatedDLSS-Standalone.log'), 'a', encoding='utf-8') as fh:
+            for s_, tag in ((last_ + 170, 'tail170'), (100 + 250, 'late250'), (420, 'past')):
+                t_ = D18 + dt.timedelta(seconds=s_); fh.write(f'{t_:%H:%M:%S}.{t_.microsecond // 1000:03d} [T1] {tag}\n')
+        ls = ' '.join(l for _, l in rb2_.cheeky_cut(d)[0])
+        ok_ = ('late250' in ls) == want and 'past' not in ls and 'tail170' in ls
+        check(ok_, f'rev19 #3: cheeky_cut, {nm_} last block (failedAt {400 - last_} s after the last mark) -> the line 250 s after block 3 '
+                   f'{"kept" if want else "cut (closed start: mark + 180 s)"}, the line past the stop cut', ls)
+
+# #1: block 2's a1worker (readout_block3.r_a1): an ON start with the device-lost latch and the worker's own "device removed"
+# stop, the rig's error after the latch (failedAt) -> KILL kept; before the latch -> NO DATA (aborted), not a KILL
+_NRL19 = ('DLSS-NR stopped for this session after 1 consecutive failed evaluations view=1 result=0xBAD00005 '
+          'deviceRemovedReason=0x887A0005; the game\'s DLSS image is used without DLSS 5')
+with tempfile.TemporaryDirectory() as root:
+    plan(os.path.join(root, 'plan2.json')); write(root, 'judder_stub.py', JUDDER_STUB)
+    b1 = os.path.join(root, 'block1round'); write(b1, os.path.join('readout', 'live1_aa-launchvar.txt'), G11)
+    t1 = T + 9000      # a1_on1's t0 (a1(): index 1)
+    for rn, fa_s, want_, what in (('k_after', t1 + 300, '**KILL**', 'the rig error (failedAt) after the latch -> KILL kept'),
+                                  ('k_before', t1 + 60, 'NO DATA', 'the rig error (failedAt) before the latch -> not kept')):
+        rig = os.path.join(root, rn, 'rig')
+        a1(rig)
+        d_ = os.path.join(rig, f'a1worker_a1_on1_{ST}_off')
+        with open(os.path.join(d_, 'cheeky', 'CheekyFoveatedDLSS.log'), 'a', encoding='utf-8') as fh:
+            fh.write(f'{ts(t1 + 80)} [T1] {_NRL19}\n{ts(t1 + 81)} [T5] {STOP_L}\n')
+        j = json.load(open(os.path.join(d_, 'run.json'), encoding='utf-8'))
+        j.update(error='capture verdict failed', failedAt=(DAY + dt.timedelta(seconds=fa_s)).astimezone().isoformat()); write(d_, 'run.json', j)
+        p, md = readout(root, rn, ['--block1-run', b1])
+        sec_ = section(md, 'a1worker')
+        ok_ = want_ in row(md, 'a1worker') and '- kill: b2:a1_on1: ' in sec_ and 'DCS transport worker stopped for this session: private D3D12 device removed' in sec_ and 'run.json failedAt' in sec_
+        ok_ = ok_ and (('the KILL stands' in sec_ and 'device lost: 0x887A0005' in sec_) if want_ == '**KILL**'
+                       else ('KILL' not in row(md, 'a1worker') and "not before the rig's error" in sec_))
+        check(ok_, f'rev19 #1 a1worker (block 2): device-lost latch + the worker\'s "device removed" stop, {what}', row(md, 'a1worker') + '\n' + sec_ + p.stderr[-1500:])
+
 print(f'\n{passes} passed, {fails} failed')
 sys.exit(1 if fails else 0)

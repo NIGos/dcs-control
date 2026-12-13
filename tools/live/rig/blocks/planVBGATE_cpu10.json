@@ -1,0 +1,62 @@
+{
+ "generated": "2026-12-10T00:50:27",
+ "generator": "gen-vbgate.ps1",
+ "placeholders": [
+  "@@PAYLOAD@@",
+  "@@ENGINE_INI@@",
+  "@@REPO@@",
+  "@@LIVE@@",
+  "@@HEAVY_MISSION@@"
+ ],
+ "blockSec": 60,
+ "aaSec": 55,
+ "order": [
+  "vbgate"
+ ],
+ "blocks": {
+  "vbgate": {
+   "items": [
+    {
+     "name": "vbgate",
+     "file": "vbgate\\vbgate_cpu10.json",
+     "arms": [
+      {
+       "name": "vg_cpu",
+       "seconds": 1375,
+       "flightSeconds": 1395,
+       "regime": "heavy, FG off, DLSS 5 off: ABBA TreesByLimit 0/1 (verdict a, 10 pairs)"
+      }
+     ],
+     "starts": 1,
+     "minutes": 31.8,
+     "key": {
+      "kind": "engine",
+      "section": "D3D",
+      "key": "TreesByLimit",
+      "off": "0",
+      "on": "1"
+     },
+     "requires": [
+      {
+       "string": "TreesByLimitPinnedMarginMs",
+       "dll": "dcsqvcull\\DcsQvCullPayload.dll",
+       "what": "the pinned cost set (r10 build)"
+      },
+      {
+       "string": "trees by limit: cost set",
+       "dll": "dcsqvcull\\DcsQvCullPayload.dll",
+       "what": "the cost-set line"
+      },
+      {
+       "string": "BillboardPinAtCreation",
+       "dll": "dcsqvcull\\DcsQvCullPayload.dll",
+       "what": "pin at creation key"
+      }
+     ],
+     "maxStartMinutes": 27.8
+    }
+   ],
+   "minutes": 31.8
+  }
+ }
+}

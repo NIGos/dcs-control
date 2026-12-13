@@ -99,7 +99,7 @@ function Read-SnapFocus([string]$Path, [string]$Name = 'DCS.exe') {
       $best = $null
       foreach ($a in @($j.adapters)) { foreach ($p in @($a.procs)) { if ($p.name -eq $Name -and $p.local -and (-not $best -or $p.local.usage -gt $best.local.usage)) { $best = $p } } }
       if (-not $best) { return $null }
-      return @{ budgetMb = [double]$best.local.budget / 1MB; usageMb = [double]$best.local.usage / 1MB; time = [datetime]::Parse($j.t) }
+      return @{ budgetMb = [double]$best.local.budget / 1MB; usageMb = [double]$best.local.usage / 1MB; time = [datetime]::Parse($j.t, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind) }
     }
   } catch { }
   $null

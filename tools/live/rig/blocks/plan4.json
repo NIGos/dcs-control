@@ -1,0 +1,189 @@
+{
+  "generated": "2026-12-09T23:39:32",
+  "generator": "gen-block4.ps1",
+  "placeholders": [
+    "@@PAYLOAD@@",
+    "@@ENGINE_INI@@",
+    "@@REPO@@",
+    "@@HEAVY_MISSION@@"
+  ],
+  "blocks": {
+    "block4": {
+      "items": [
+        {
+          "name": "stereonr",
+          "file": "block4\\stereonr.json",
+          "arms": [
+            {
+              "name": "snr_new",
+              "seconds": 355,
+              "flightSeconds": 355,
+              "fgMode": "normal",
+              "optional": false,
+              "conditional": false
+            },
+            {
+              "name": "snr_old",
+              "seconds": 215,
+              "flightSeconds": 215,
+              "fgMode": "normal",
+              "optional": false,
+              "conditional": false
+            }
+          ],
+          "starts": 2,
+          "startsWithOptional": 2,
+          "conditionalArms": [],
+          "minutes": 18.5,
+          "minutesWithOptional": 18.5,
+          "optional": false,
+          "clickFly": false,
+          "requires": [
+            {
+              "commit": "dee9d3ad",
+              "what": "PeripheralDlaa=1 only with Foveated SR or NR after upscaling (the m2 change itself)"
+            },
+            {
+              "commit": "57095819",
+              "what": "EdgeRepair parking ([DLSS] EdgeRepairParkAfter)",
+              "dll": "dcsqvcull\\DcsQvCullPayload.dll",
+              "string": "EdgeRepairParkAfter"
+            }
+          ],
+          "measures": "integ-review m2 + EdgeRepair parking. Stereo DLSS 5 (QV off, Foveated SR off, NR before upscaling on, FG off) on the F-4E ramp, 2 starts: snr_new (Cheeky PeripheralDlaa=0 as the app writes it: nr_in_place) and snr_old (PeripheralDlaa=1: the old hidden DLAA). 3 shots + 3 OpenXR captures per start at the same FLY offsets: GO when snr_new's image equals snr_old's within the within-start noise (luma MAD and 8x8 tiles), DLSS 5 ran in both (DLSS-NR feature created), stereo (perf views=2), no Cheeky transport failure; NO-GO on a transport failure / fallback in snr_new only or an image difference above the noise (structural tile). Cost and VRAM: report. snr_new then switches [DLSS] EdgeRepairLowLightLevel 1000 -> 100000 -> 1000 twice: edgepark GO when every open unparks (no \"could not be made again\"), every close re-parks, and no hitch at the unpark."
+        },
+        {
+          "name": "fsr",
+          "file": "block4\\fsr.json",
+          "arms": [
+            {
+              "name": "fsr_075",
+              "seconds": 395,
+              "flightSeconds": 395,
+              "fgMode": "normal",
+              "optional": false,
+              "conditional": false
+            },
+            {
+              "name": "fsr_020",
+              "seconds": 270,
+              "flightSeconds": 270,
+              "fgMode": "normal",
+              "optional": false,
+              "conditional": false
+            },
+            {
+              "name": "fsr_mk",
+              "seconds": 270,
+              "flightSeconds": 270,
+              "fgMode": "normal",
+              "optional": true,
+              "conditional": false
+            },
+            {
+              "name": "fsr_050",
+              "seconds": 270,
+              "flightSeconds": 270,
+              "fgMode": "normal",
+              "optional": true,
+              "conditional": true
+            }
+          ],
+          "starts": 2,
+          "startsWithOptional": 3,
+          "conditionalArms": [
+            {
+              "name": "fsr_050",
+              "minutes": 9.0
+            }
+          ],
+          "minutes": 20.1,
+          "minutesWithOptional": 29.1,
+          "optional": false,
+          "clickFly": false,
+          "requires": [
+            {
+              "commit": "c662d89f",
+              "what": "stereo Foveated SR presets and its own periphery scale"
+            }
+          ],
+          "measures": "Foveated SR presets + Periphery 0.75 (stereo, eye-tracked with the gaze held at the centre, FG off, DLSS 5 off) on the F-16 low flight (GPU-bound), 2 starts: fsr_075 (0.75, centre DCS's preset, periphery E) and fsr_020 (0.2 = the old effective value); optional fsr_mk (0.75, centre M, periphery K). 3 shots + 3 OpenXR captures per start (the pilot's look), 6 x 30 s windows. GO (function) when cheeky-ini-flown.ini holds the arm's PeripheralDlaa=1 / scale / periphery preset, Cheeky created its features, stereo (views=2), no transport failure or fallback to DCS's own feature; NO-GO on a failure or fallback. Cost 0.75 - 0.2 (frame time, GPU util, VRAM): REPORT with the cross-launch MDE. The look: PILOT CHECK (captures side by side)."
+        },
+        {
+          "name": "issue34",
+          "file": "block4\\issue34.json",
+          "arms": [
+            {
+              "name": "i34_ni85_1",
+              "seconds": 90,
+              "flightSeconds": 120,
+              "fgMode": "normal",
+              "optional": false,
+              "conditional": false
+            },
+            {
+              "name": "i34_ni300_1",
+              "seconds": 90,
+              "flightSeconds": 120,
+              "fgMode": "normal",
+              "optional": false,
+              "conditional": false
+            },
+            {
+              "name": "i34_ni300_2",
+              "seconds": 90,
+              "flightSeconds": 120,
+              "fgMode": "normal",
+              "optional": false,
+              "conditional": false
+            },
+            {
+              "name": "i34_ni85_2",
+              "seconds": 90,
+              "flightSeconds": 120,
+              "fgMode": "normal",
+              "optional": false,
+              "conditional": false
+            },
+            {
+              "name": "i34_ao85_1",
+              "seconds": 90,
+              "flightSeconds": 120,
+              "fgMode": "normal",
+              "optional": true,
+              "conditional": false
+            },
+            {
+              "name": "i34_ao85_2",
+              "seconds": 90,
+              "flightSeconds": 120,
+              "fgMode": "normal",
+              "optional": true,
+              "conditional": false
+            }
+          ],
+          "starts": 4,
+          "startsWithOptional": 6,
+          "conditionalArms": [],
+          "minutes": 26.0,
+          "minutesWithOptional": 39.0,
+          "optional": false,
+          "clickFly": true,
+          "requires": [],
+          "measures": "GitHub #34 (90 Hz, LIGHT scene, cap first): does DCS maxFPS 85 below a 90 Hz refresh cost doubled frames (the user's ON had 85, his OFF 300), and is the engine module merely loaded (every part off) a frame-time cost? 4 starts ni85 ni300 ni300 ni85 (the cap alone, no module), then the optional ao85 ao85 (the module at the binding cap, only if the cap alone does not reproduce) (i34_<module><cap>_<n>): ao = installed as the user has it (Engine Optimizations on, every part off, Developer mode off, the trial's payload; trial without fix A 21cee710), ni = not installed. Headset at its own 90 Hz, stereo (Quad Views off), FG off, DLSS 5 off, no module feature. Frame times: DxgKrnl present packets of DCS.exe, 2 x 15 s ETW captures per start; doubled = interval > 1.5 x the 90 Hz period (16.67 ms). Module effect = ao - ni inside each cap, cap effect = 85 - 300 inside each module state, reported separately. Reader: readout_block4.py issue34.",
+          "refreshHz": 90,
+          "requiresNot": [
+            {
+              "commit": "21cee710",
+              "what": "#34 fix A: \"0 of 0 on\" deploys nothing, so i34_ao (Developer mode off) would fly without the module"
+            }
+          ]
+        }
+      ],
+      "starts": 8.0,
+      "minutes": 70.0,
+      "startsWithOptional": 11.0,
+      "minutesWithOptional": 92.0
+    }
+  }
+}

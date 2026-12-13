@@ -1,0 +1,74 @@
+{
+  "generated": "2026-12-10T00:50:27",
+  "generator": "gen-vbgate.ps1",
+  "placeholders": [
+    "@@PAYLOAD@@",
+    "@@ENGINE_INI@@",
+    "@@REPO@@",
+    "@@LIVE@@",
+    "@@HEAVY_MISSION@@"
+  ],
+  "blockSec": 60,
+  "aaSec": 55,
+  "order": [
+    "vbgate"
+  ],
+  "blocks": {
+    "vbgate": {
+      "items": [
+        {
+          "name": "vbgate",
+          "file": "vbgate\\vbgate.json",
+          "arms": [
+            {
+              "name": "vg_cpu",
+              "seconds": 1135,
+              "flightSeconds": 1155,
+              "regime": "heavy, FG off, DLSS 5 off: ABBA TreesByLimit 0/1 (verdict a, 8 pairs)"
+            },
+            {
+              "name": "vg_dlss",
+              "seconds": 1135,
+              "flightSeconds": 1155,
+              "regime": "heavy, FG off, DLSS 5 on: ABBA TreesByLimit 0/1 (verdict b, 8 pairs)"
+            },
+            {
+              "name": "vg_fg",
+              "seconds": 425,
+              "flightSeconds": 445,
+              "regime": "ramp, pilot FG + DLSS 5: TreesByLimit 1 fixed (gate check b')"
+            }
+          ],
+          "starts": 3,
+          "minutes": 65.4,
+          "key": {
+            "kind": "engine",
+            "section": "D3D",
+            "key": "TreesByLimit",
+            "off": "0",
+            "on": "1"
+          },
+          "requires": [
+            {
+              "string": "TreesByLimitPinnedMarginMs",
+              "dll": "dcsqvcull\\DcsQvCullPayload.dll",
+              "what": "the pinned cost set (r10 build)"
+            },
+            {
+              "string": "trees by limit: cost set",
+              "dll": "dcsqvcull\\DcsQvCullPayload.dll",
+              "what": "the cost-set line"
+            },
+            {
+              "string": "BillboardPinAtCreation",
+              "dll": "dcsqvcull\\DcsQvCullPayload.dll",
+              "what": "pin at creation key"
+            }
+          ],
+          "maxStartMinutes": 23.8
+        }
+      ],
+      "minutes": 65.0
+    }
+  }
+}

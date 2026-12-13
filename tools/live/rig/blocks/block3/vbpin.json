@@ -37,7 +37,8 @@
     "engineDevPayloadPath": "@@PAYLOAD@@",
     "engineDevIniPath": "@@ENGINE_INI@@",
     "freeVram": false,
-    "lowerMonitor": false
+    "lowerMonitor": false,
+    "frameGen": "Off"
   },
   "ofxr": {},
   "diagnostics": {},
@@ -50,12 +51,12 @@
   },
   "sideEffects": [
     "DCS kept in front from FLY on (keepDcsFront, pilot 2026-12-08), no other input; rig autostart; simulated head and gaze; HoldPose; F2 then F1",
-    "pilot profile copy (freeVram off, lowerMonitor off), frame generation foveated",
+    "pilot profile copy (freeVram off, lowerMonitor off), frame generation OFF (review I6: the lab noise)",
     "the pilot profile re-applied after",
     "2 DCS starts",
     "[D3D] BillboardPinAtCreation 2 / 1 per start, BillboardPack switched live"
   ],
-  "fgMode": "foveated",
+  "fgMode": "normal",
   "schedule": [],
   "arms": [
     {
@@ -68,11 +69,11 @@
       "schedule": [
         {
           "do": "orbit",
+          "label": "F2",
           "cmd": {
             "view": "air",
             "mode": "off"
           },
-          "label": "F2",
           "at": 15.01
         },
         {
@@ -82,11 +83,11 @@
         },
         {
           "do": "orbit",
+          "label": "F1",
           "cmd": {
             "view": "cockpit",
             "mode": "off"
           },
-          "label": "F1",
           "at": 15.03
         },
         {
@@ -386,10 +387,10 @@
           "do": "engineini",
           "section": "D3D",
           "set": {
-            "BillboardVbSpreadBlock": "17",
             "BillboardVbSpreadTimePasses": "2",
             "BillboardPack": "272",
-            "BillboardVbSpreadTiming": "1"
+            "BillboardVbSpreadTiming": "1",
+            "BillboardVbSpreadBlock": "17"
           },
           "at": 15.53
         },
@@ -407,10 +408,10 @@
           "do": "engineini",
           "section": "D3D",
           "set": {
-            "BillboardVbSpreadBlock": "18",
             "BillboardVbSpreadTimePasses": "2",
             "BillboardPack": "0",
-            "BillboardVbSpreadTiming": "1"
+            "BillboardVbSpreadTiming": "1",
+            "BillboardVbSpreadBlock": "18"
           },
           "at": 15.56
         },
@@ -428,10 +429,10 @@
           "do": "engineini",
           "section": "D3D",
           "set": {
-            "BillboardVbSpreadBlock": "19",
             "BillboardVbSpreadTimePasses": "2",
             "BillboardPack": "0",
-            "BillboardVbSpreadTiming": "1"
+            "BillboardVbSpreadTiming": "1",
+            "BillboardVbSpreadBlock": "19"
           },
           "at": 15.59
         },
@@ -449,10 +450,10 @@
           "do": "engineini",
           "section": "D3D",
           "set": {
-            "BillboardVbSpreadBlock": "20",
             "BillboardVbSpreadTimePasses": "2",
             "BillboardPack": "272",
-            "BillboardVbSpreadTiming": "1"
+            "BillboardVbSpreadTiming": "1",
+            "BillboardVbSpreadBlock": "20"
           },
           "at": 15.62
         },
@@ -470,10 +471,10 @@
           "do": "engineini",
           "section": "D3D",
           "set": {
-            "BillboardVbSpreadBlock": "21",
             "BillboardVbSpreadTimePasses": "2",
             "BillboardPack": "272",
-            "BillboardVbSpreadTiming": "1"
+            "BillboardVbSpreadTiming": "1",
+            "BillboardVbSpreadBlock": "21"
           },
           "at": 15.65
         },
@@ -491,10 +492,10 @@
           "do": "engineini",
           "section": "D3D",
           "set": {
-            "BillboardVbSpreadBlock": "22",
             "BillboardVbSpreadTimePasses": "2",
             "BillboardPack": "0",
-            "BillboardVbSpreadTiming": "1"
+            "BillboardVbSpreadTiming": "1",
+            "BillboardVbSpreadBlock": "22"
           },
           "at": 15.68
         },
@@ -535,11 +536,11 @@
       "schedule": [
         {
           "do": "orbit",
+          "label": "F2",
           "cmd": {
             "view": "air",
             "mode": "off"
           },
-          "label": "F2",
           "at": 15.01
         },
         {
@@ -549,11 +550,11 @@
         },
         {
           "do": "orbit",
+          "label": "F1",
           "cmd": {
             "view": "cockpit",
             "mode": "off"
           },
-          "label": "F1",
           "at": 15.03
         },
         {
@@ -853,10 +854,10 @@
           "do": "engineini",
           "section": "D3D",
           "set": {
-            "BillboardVbSpreadBlock": "17",
             "BillboardVbSpreadTimePasses": "2",
             "BillboardPack": "0",
-            "BillboardVbSpreadTiming": "1"
+            "BillboardVbSpreadTiming": "1",
+            "BillboardVbSpreadBlock": "17"
           },
           "at": 15.53
         },
@@ -874,10 +875,10 @@
           "do": "engineini",
           "section": "D3D",
           "set": {
-            "BillboardVbSpreadBlock": "18",
             "BillboardVbSpreadTimePasses": "2",
             "BillboardPack": "272",
-            "BillboardVbSpreadTiming": "1"
+            "BillboardVbSpreadTiming": "1",
+            "BillboardVbSpreadBlock": "18"
           },
           "at": 15.56
         },
@@ -895,10 +896,10 @@
           "do": "engineini",
           "section": "D3D",
           "set": {
-            "BillboardVbSpreadBlock": "19",
             "BillboardVbSpreadTimePasses": "2",
             "BillboardPack": "272",
-            "BillboardVbSpreadTiming": "1"
+            "BillboardVbSpreadTiming": "1",
+            "BillboardVbSpreadBlock": "19"
           },
           "at": 15.59
         },
@@ -916,10 +917,10 @@
           "do": "engineini",
           "section": "D3D",
           "set": {
-            "BillboardVbSpreadBlock": "20",
             "BillboardVbSpreadTimePasses": "2",
             "BillboardPack": "0",
-            "BillboardVbSpreadTiming": "1"
+            "BillboardVbSpreadTiming": "1",
+            "BillboardVbSpreadBlock": "20"
           },
           "at": 15.62
         },
@@ -937,10 +938,10 @@
           "do": "engineini",
           "section": "D3D",
           "set": {
-            "BillboardVbSpreadBlock": "21",
             "BillboardVbSpreadTimePasses": "2",
             "BillboardPack": "0",
-            "BillboardVbSpreadTiming": "1"
+            "BillboardVbSpreadTiming": "1",
+            "BillboardVbSpreadBlock": "21"
           },
           "at": 15.65
         },
@@ -958,10 +959,10 @@
           "do": "engineini",
           "section": "D3D",
           "set": {
-            "BillboardVbSpreadBlock": "22",
             "BillboardVbSpreadTimePasses": "2",
             "BillboardPack": "272",
-            "BillboardVbSpreadTiming": "1"
+            "BillboardVbSpreadTiming": "1",
+            "BillboardVbSpreadBlock": "22"
           },
           "at": 15.68
         },

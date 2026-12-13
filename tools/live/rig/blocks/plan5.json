@@ -1,0 +1,378 @@
+{
+  "generated": "2026-12-10T14:22:05",
+  "generator": "gen-block5.ps1",
+  "placeholders": [
+    "@@PAYLOAD@@",
+    "@@ENGINE_INI@@",
+    "@@REPO@@",
+    "@@HEAVY_MISSION@@",
+    "@@LIVE@@"
+  ],
+  "keys": {
+    "submit_pause": {
+      "kind": "engine",
+      "section": "D3D",
+      "key": "SubmitThreadPause",
+      "off": "1",
+      "on": "0",
+      "placeholder": false,
+      "commit": "4b177d7c",
+      "what": "live pause of the d3d11 submission window, forwarded 2026-12-09 from perf/f9-live-keys 4b177d7c. INVERTED: 0 = engaged (lever ON), 1 = paused / direct calls (lever OFF)"
+    },
+    "tspread": {
+      "kind": "engine",
+      "section": "D3D",
+      "key": "BillboardVbSpread",
+      "off": "0",
+      "on": "256",
+      "placeholder": false,
+      "what": "Faster distant trees: the billboard VB spread (live via the worker tick, vb_spread.h Configure)"
+    },
+    "tpack": {
+      "kind": "engine",
+      "section": "D3D",
+      "key": "BillboardPack",
+      "off": "0",
+      "on": "272",
+      "placeholder": false,
+      "what": "Faster distant trees: billboard packing K16 + flat shadows (applied only with the spread on)"
+    },
+    "srvspan": {
+      "kind": "engine",
+      "section": "Suite",
+      "key": "SrvSpanCount",
+      "off": "0",
+      "on": "1",
+      "placeholder": true,
+      "what": "SRV span count (the value of the lever is to be confirmed: dev agent)"
+    },
+    "esk": {
+      "kind": "engine",
+      "section": "RtMeasure",
+      "key": "EmptySkip2",
+      "off": "0",
+      "on": "1",
+      "placeholder": false,
+      "what": "EmptySkip2 live"
+    },
+    "bpack": {
+      "kind": "engine",
+      "section": "D3D",
+      "key": "BillboardPack",
+      "off": "0",
+      "on": "272",
+      "placeholder": false,
+      "what": "BillboardPack (pin=1 from the start)"
+    },
+    "prefilter": {
+      "kind": "engine",
+      "section": "D3D",
+      "key": "BillboardPrefilterCache",
+      "off": "0",
+      "on": "1",
+      "placeholder": false,
+      "what": "billboard prefilter cache"
+    },
+    "worker": {
+      "kind": "cheeky",
+      "key": "DcsTransportWorker",
+      "off": "0",
+      "on": "1",
+      "placeholder": false,
+      "what": "Cheeky DCS transport worker (live reload)"
+    },
+    "tfg": {
+      "kind": "ofxr",
+      "key": "triple_frame_gen",
+      "off": "0",
+      "on": "1",
+      "placeholder": false,
+      "what": "OFXR triple_frame_gen (live since 0157)"
+    }
+  },
+  "blocks": {
+    "block5": {
+      "items": [
+        {
+          "name": "cum_heavy",
+          "file": "block5\\cum_heavy.json",
+          "arms": [
+            {
+              "name": "cum_heavy",
+              "seconds": 1311,
+              "flightSeconds": 1331,
+              "fgMode": "normal"
+            }
+          ],
+          "starts": 1,
+          "minutes": 26.7,
+          "optional": false,
+          "keys": [
+            "bpack",
+            "prefilter"
+          ],
+          "blocks": 24,
+          "blockSec": 45,
+          "placeholderKeys": [],
+          "requires": [
+            {
+              "commit": "58cb459e",
+              "what": "live key [D3D] BillboardPack: BillboardPack (pin=1 from the start)",
+              "dll": "dcsqvcull\\DcsQvCullPayload.dll",
+              "string": "BillboardPack"
+            },
+            {
+              "commit": "58cb459e",
+              "what": "live key [D3D] BillboardPrefilterCache: billboard prefilter cache",
+              "dll": "dcsqvcull\\DcsQvCullPayload.dll",
+              "string": "BillboardPrefilterCache"
+            },
+            {
+              "commit": "60d8227a",
+              "what": "DCS 2.9.33 takes the 2.9.32 layouts (Visualizer 0x6b127d20; the submit wire needs it)"
+            }
+          ],
+          "measures": "L5 cum heavy (pre-registered 2026-12-10): the GAIN verdict of the cum set in the CPU-bound scene of vbgate vg_cpu (heavy_germany_f4, FG OFF, DLSS 5 OFF, vg_cpu's keys, pose and camera). Set: BillboardPack 272 + BillboardPrefilterCache 1 (B) vs both 0 (A); SubmitThread=0, EmptySkip2=0 at start; the Cheeky worker not in the set (Cheeky not loaded with DLSS 5 off). 90 s A/A with the set ON as shipped (the state that keeps the scene CPU-bound), then 24 x 45 s ABBA (12 pairs). Primary: frame interval B - A: GO one-sided 95 % upper bound < 0, KILL lower bound > 0, else NOT RESOLVED. INVALID: A/A frame interval differs by more than 0.50 ms, the A/A capped, CPU share of the A/A perf verdict seconds under 0.60, a lever not acting in the A/A, a switch not confirmed (B acting, A not, per block). A bad exit is a KILL. REPORT: render-thread ms, DCS GPU use and busy ms, CPU share per state."
+        },
+        {
+          "name": "submit",
+          "file": "block5\\submit.json",
+          "arms": [
+            {
+              "name": "submit",
+              "seconds": 1199,
+              "flightSeconds": 1219,
+              "fgMode": "normal"
+            }
+          ],
+          "starts": 1,
+          "minutes": 24.8,
+          "optional": false,
+          "keys": [
+            "submit_pause"
+          ],
+          "blocks": 24,
+          "blockSec": 40,
+          "placeholderKeys": [],
+          "requires": [
+            {
+              "commit": "4b177d7c",
+              "what": "live key [D3D] SubmitThreadPause: live pause of the d3d11 submission window, forwarded 2026-12-09 from perf/f9-live-keys 4b177d7c. INVERTED: 0 = engaged (lever ON), 1 = paused / direct calls (lever OFF)",
+              "dll": "dcsqvcull\\DcsQvCullPayload.dll",
+              "string": "SubmitThreadPause"
+            },
+            {
+              "commit": "16130ba3",
+              "what": "d3d11 submission thread ([D3D] SubmitThread)",
+              "dll": "dcsqvcull\\DcsQvCullPayload.dll",
+              "string": "SubmitThread"
+            },
+            {
+              "commit": "cac9e778",
+              "what": "d3d11 submit handoff counters (r10)",
+              "dll": "dcsqvcull\\DcsQvCullPayload.dll",
+              "string": "d3d submit: handoffs"
+            },
+            {
+              "commit": "60d8227a",
+              "what": "DCS 2.9.33 takes the 2.9.32 layouts (Visualizer 0x6b127d20; the submit wire needs it)"
+            }
+          ],
+          "measures": "L2 d3d11 submission thread, in-start ABBA 24 x 40 s on the heavy mission, lab profile (FG off, DLSS 5 off), SubmitThread=1 and MtLockBench=1 (measure only) at start; B = SubmitThreadPause 0 (engaged), A = 1 (paused: direct calls; INVERTED key), after a 90 s A/A. Every switch must show its d3d submit SWITCH line (state=ENGAGED or PAUSED) (else INVALID). Endpoint: the frame interval (render-thread CPU falls by construction, reported only). GO: one-sided 95 % upper bound of B - A interval below 0 AND mean <= -0.5 ms, fps not lower, engaged in every B block and paused in every A block by the SWITCH lines (no KILLED / not installed line), 0 image bytes differing (3 shots + 3 captures per state, A against A is the control), 0 crash. NO-GO: two-sided 95 % interval entirely above -0.2 ms, or a KILLED event, or an image difference. Else NOT RESOLVED. Bound: holds when the render thread bounds the frame (render-thread busy >= 90 % of the interval); under a logic or GPU bound the item says so and stays NOT RESOLVED."
+        },
+        {
+          "name": "k2trees",
+          "file": "block5\\k2trees.json",
+          "arms": [
+            {
+              "name": "k2trees",
+              "seconds": 1031,
+              "flightSeconds": 1051,
+              "fgMode": "normal"
+            }
+          ],
+          "starts": 1,
+          "minutes": 22.0,
+          "optional": false,
+          "keys": [
+            "tspread",
+            "tpack"
+          ],
+          "blocks": 20,
+          "blockSec": 40,
+          "placeholderKeys": [],
+          "requires": [
+            {
+              "commit": "58cb459e",
+              "what": "live key [D3D] BillboardVbSpread: Faster distant trees: the billboard VB spread (live via the worker tick, vb_spread.h Configure)",
+              "dll": "dcsqvcull\\DcsQvCullPayload.dll",
+              "string": "BillboardVbSpread"
+            },
+            {
+              "commit": "58cb459e",
+              "what": "live key [D3D] BillboardPack: Faster distant trees: billboard packing K16 + flat shadows (applied only with the spread on)",
+              "dll": "dcsqvcull\\DcsQvCullPayload.dll",
+              "string": "BillboardPack"
+            }
+          ],
+          "measures": "L3 K2 (cpu.md L3): the render-thread cost of \"Faster distant trees\" (BillboardVbSpread 256 + BillboardPack 272 on (B) / both 0 (A), hot-switched), pilot regime (FG on, DLSS 5 on), F-4E Germany ramp F1, in-start ABBA 20 x 40 s (10 pairs; 8 or more clean needed) after a 90 s A/A. Engagement from the log: every clean B block has a \"vb spread:\" window line with stride > 0, spread draws > 0 and packed > 0; no A block has one with stride > 0; no \"OFF for this session\" / \"refused\" / \"not applied\" line: else INVALID (the lever was inert). GO (TreesByLimit default on): B - A render thread mean >= +0.5 ms with the one-sided 95 % lower bound above 0. NO-GO (close N4): the one-sided upper bound <= +0.2 ms. Else NOT RESOLVED. Frame interval, fps and GPU p95 printed."
+        },
+        {
+          "name": "srvspan",
+          "file": "block5\\srvspan.json",
+          "arms": [
+            {
+              "name": "srvspan",
+              "seconds": 871,
+              "flightSeconds": 891,
+              "fgMode": "normal"
+            }
+          ],
+          "starts": 1,
+          "minutes": 19.4,
+          "optional": true,
+          "keys": [
+            "srvspan"
+          ],
+          "blocks": 16,
+          "blockSec": 40,
+          "placeholderKeys": [
+            "SrvSpanCount"
+          ],
+          "requires": [
+            {
+              "commit": "58cb459e",
+              "what": "live key [Suite] SrvSpanCount: SRV span count (the value of the lever is to be confirmed: dev agent) (PLACEHOLDER NAME: confirm in block5-keys.json)",
+              "dll": "dcsqvcull\\DcsQvCullPayload.dll",
+              "string": "SrvSpanCount"
+            }
+          ],
+          "measures": "L4 SRV span ([Suite] SrvSpanCount off / on): in-start ABBA 16 x 40 s, lab profile. REPORT: B - A frame interval, render-thread ms and GPU share; valid when the A/A agrees and >= 6 clean pairs. The lever value is a placeholder until the dev agent forwards it."
+        },
+        {
+          "name": "cum_ramp",
+          "file": "block5\\cum_ramp.json",
+          "arms": [
+            {
+              "name": "cum_ramp",
+              "seconds": 1311,
+              "flightSeconds": 1331,
+              "fgMode": "normal"
+            }
+          ],
+          "starts": 1,
+          "minutes": 26.7,
+          "optional": false,
+          "keys": [
+            "bpack",
+            "prefilter",
+            "worker"
+          ],
+          "blocks": 24,
+          "blockSec": 45,
+          "placeholderKeys": [],
+          "requires": [
+            {
+              "commit": "58cb459e",
+              "what": "live key [D3D] BillboardPack: BillboardPack (pin=1 from the start)",
+              "dll": "dcsqvcull\\DcsQvCullPayload.dll",
+              "string": "BillboardPack"
+            },
+            {
+              "commit": "58cb459e",
+              "what": "live key [D3D] BillboardPrefilterCache: billboard prefilter cache",
+              "dll": "dcsqvcull\\DcsQvCullPayload.dll",
+              "string": "BillboardPrefilterCache"
+            },
+            {
+              "commit": "58cb459e",
+              "what": "live key DcsTransportWorker: Cheeky DCS transport worker (live reload)",
+              "dll": "cheeky",
+              "string": "DcsTransportWorker"
+            },
+            {
+              "commit": "60d8227a",
+              "what": "DCS 2.9.33 takes the 2.9.32 layouts (Visualizer 0x6b127d20; the submit wire needs it)"
+            }
+          ],
+          "measures": "L5 cum v2 (pre-registered 2026-12-10): cumulative A/B in the pilot regime (FG on, the pilot profile) on the F-4E ramp: BillboardPack 272 + BillboardPrefilterCache 1 + DcsTransportWorker 1 (B) against all 0 (A), SubmitThread=0 and EmptySkip2=0 held at start (submit NO-GO 2026-12-09 and KILLED before FLY in 0810; EmptySkip2 never engaged), in-start ABBA 24 x 45 s (12 pairs) after a 90 s A/A. Expected UNCAPPED on 2.9.33 (0810: 26 % of the A/A capped): read on the frame interval. GO for the SET: B - A frame interval AND render-thread ms below 0 (one-sided 95 % upper bound) and the FG cadence not lower (subs per app frame B >= A - 3 %). KILL: lower bound of the interval above 0 (slower). NOT RESOLVED: otherwise, the levers stay \"exact, not slower\". The reader prints the sum, its CI and the FG cadence shift; the A/A must agree (else INVALID). cap1 (2026-12-09): with the A/A capped (> 50 % of its perf lines, capcheck.py) the set is read on the HEADROOM: GO (headroom under the FG cap) = render-thread cycles upper bound < 0, DCS GPU busy per app frame upper bound < +0.25 ms, 3X share not higher (+3 points), FG cadence not lower, interval not slower; KILL = interval or render-thread lower bound > 0; A/A on the render thread (0.30 ms). Engagement (cumv2): required for the set's levers only (BillboardPack: packed draws in every clean B block, none in A; BillboardPrefilterCache: size cache 4-way with size-cache hits in B, not in A; DcsTransportWorker: the rev10-rev13 checks), else INVALID; a submission thread seen (SubmitThread=0) is a note."
+        },
+        {
+          "name": "cum_move",
+          "file": "block5\\cum_move.json",
+          "arms": [
+            {
+              "name": "cum_move",
+              "seconds": 1311,
+              "flightSeconds": 1331,
+              "fgMode": "normal"
+            }
+          ],
+          "starts": 1,
+          "minutes": 26.7,
+          "optional": false,
+          "keys": [
+            "bpack",
+            "prefilter",
+            "worker"
+          ],
+          "blocks": 24,
+          "blockSec": 45,
+          "placeholderKeys": [],
+          "requires": [
+            {
+              "commit": "58cb459e",
+              "what": "live key [D3D] BillboardPack: BillboardPack (pin=1 from the start)",
+              "dll": "dcsqvcull\\DcsQvCullPayload.dll",
+              "string": "BillboardPack"
+            },
+            {
+              "commit": "58cb459e",
+              "what": "live key [D3D] BillboardPrefilterCache: billboard prefilter cache",
+              "dll": "dcsqvcull\\DcsQvCullPayload.dll",
+              "string": "BillboardPrefilterCache"
+            },
+            {
+              "commit": "58cb459e",
+              "what": "live key DcsTransportWorker: Cheeky DCS transport worker (live reload)",
+              "dll": "cheeky",
+              "string": "DcsTransportWorker"
+            },
+            {
+              "commit": "60d8227a",
+              "what": "DCS 2.9.33 takes the 2.9.32 layouts (Visualizer 0x6b127d20; the submit wire needs it)"
+            }
+          ],
+          "measures": "L5 cum v2 (pre-registered 2026-12-10), second scene: the low flight (moving, GPU-bound first), the set and schedule of cum_ramp. Expected CAPPED on 2.9.33 (0810: 95 % of the A/A at 90/2): the cap1 headroom rule; ft p95 (application frame time) is printed. GO for the SET: B - A frame interval AND render-thread ms below 0 (one-sided 95 % upper bound) and the FG cadence not lower (subs per app frame B >= A - 3 %). KILL: lower bound of the interval above 0 (slower). NOT RESOLVED: otherwise, the levers stay \"exact, not slower\". The reader prints the sum, its CI and the FG cadence shift; the A/A must agree (else INVALID). cap1 (2026-12-09): with the A/A capped (> 50 % of its perf lines, capcheck.py) the set is read on the HEADROOM: GO (headroom under the FG cap) = render-thread cycles upper bound < 0, DCS GPU busy per app frame upper bound < +0.25 ms, 3X share not higher (+3 points), FG cadence not lower, interval not slower; KILL = interval or render-thread lower bound > 0; A/A on the render thread (0.30 ms). Engagement (cumv2): required for the set's levers only (BillboardPack: packed draws in every clean B block, none in A; BillboardPrefilterCache: size cache 4-way with size-cache hits in B, not in A; DcsTransportWorker: the rev10-rev13 checks), else INVALID; a submission thread seen (SubmitThread=0) is a note."
+        },
+        {
+          "name": "g13b",
+          "file": "block5\\g13b.json",
+          "arms": [
+            {
+              "name": "g13b",
+              "seconds": 591,
+              "flightSeconds": 611,
+              "fgMode": "normal"
+            }
+          ],
+          "starts": 1,
+          "minutes": 14.7,
+          "optional": false,
+          "keys": [
+            "tfg"
+          ],
+          "blocks": 4,
+          "blockSec": 90,
+          "placeholderKeys": [],
+          "requires": [],
+          "measures": "L6 G13 redo with DCS in front: FG 2X base, [ofxr] triple_frame_gen 0 1 1 0 live, 4 x 90 s after a 90 s A/A. REPORT: per block frame interval, render-thread ms and the cadence-3 share (confirms the live switch); every 2 -> 3 pair must agree in sign. The pass table per block comes from the suite phase (GpuPassTiming) read by the existing pass-table tool."
+        }
+      ],
+      "starts": 6,
+      "minutes": 148.0,
+      "startsWithOptional": 7,
+      "minutesWithOptional": 168.0
+    }
+  }
+}

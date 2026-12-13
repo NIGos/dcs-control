@@ -35,6 +35,11 @@ $Runner = $(if ($RunnerPath) { $RunnerPath } else { Join-Path $Me 'tools\run-sce
 # cursor_verdict.py; its ..\.. holds artifacts\rig and tools\runtime-probe\bin\pimax_ctl.exe). DCSC_RIG_TOOLS: another one.
 $RigTools = $(if ($env:DCSC_RIG_TOOLS) { $env:DCSC_RIG_TOOLS } else { 'E:\Storage\Code Projects\DCSControl\tools\rig' })
 $Lock = 'E:\Storage\Code Projects\DCSControl\artifacts\.lane\quiet.lock'
+# quiet lock two levels (2026-12-09): the round takes the EXCLUSIVE lock with Enter-QuietLock (scripts\quiet-lock.ps1: it waits
+# for the shared holds of builds and tests to end, and adds the holder line pid + token). DCSC_QUIET_LOCK_SCRIPT: another copy.
+$QuietLockPs1 = @($env:DCSC_QUIET_LOCK_SCRIPT, 'E:\Storage\Code Projects\DCSControl\scripts\quiet-lock.ps1', 'E:\Storage\Code Projects\DCSControl\.claude\worktrees\f9-integ\scripts\quiet-lock.ps1') | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1
+# The lock's first line rewritten, its other lines (the holder line) kept.
+function Set-LockText([string]$First) { $rest = @(Get-Content -LiteralPath $Lock | Select-Object -Skip 1); Set-Content -LiteralPath $Lock -Value (@($First) + $rest) }
 $Busy = Join-Path (Split-Path $Lock) 'pilot-busy.flag'; if ((Test-Path -LiteralPath $Busy) -and -not $DryRun) { throw "pilot busy ($Busy): no flight now" }   # a dry run starts nothing (live-prep)
 $SavedLogs = Join-Path $env:USERPROFILE 'Saved Games\DCS\Logs'
 
@@ -47,6 +52,7 @@ if ($Playlist) {
     $items += [pscustomobject]@{ scenario = [string]$it.scenario; arms = [string]$(if ($it.arms) { $it.arms } else { 'fgdiag' }); ofxrDll = [string]$(if ($it.ofxrDll) { $it.ofxrDll } else { $OfxrDll })
       tapDir = [string]$(if ($it.tapDir) { $it.tapDir } else { $TapDir }); allowInput = [bool]$(if ($null -ne $it.allowInput) { $it.allowInput } else { $AllowInput }); label = [string]$it.label
       keepDcsFront = [bool]$(if ($null -ne $it.keepDcsFront) { $it.keepDcsFront } elseif ($null -ne $pl.keepDcsFront) { $pl.keepDcsFront } else { $KeepDcsFront })
+      clickFly = [bool]$(if ($null -ne $it.clickFly) { $it.clickFly } else { $false })   # live-ready review B1: per-item clickFly reaches Runner-Args
       minutes = [double]$(if ($null -ne $it.minutes) { $it.minutes } else { 0 }) }   # rig audit I2: the plan's own minutes for the item (run-block1.ps1)
   }
   if ($null -ne $pl.pauseSec) { $plPause = [int]$pl.pauseSec }; if ($null -ne $pl.readyMinSec) { $plReadyMin = [int]$pl.readyMinSec }; $plKeep = [bool]$pl.keepGoing
@@ -63,7 +69,15 @@ $Pause = $(if ($PauseSec -ge 0) { $PauseSec } elseif ($null -ne $plPause) { $plP
 $Keep = [bool]$KeepGoing -or $plKeep
 
 $stamp = Get-Date -Format 'yyyyMMdd-HHmm'
-$Root = Join-Path $Me "runs\$stamp$(if ($DryRun) { '-dry' })"; New-Item -ItemType Directory -Force $Root | Out-Null
+# smoke 2026-12-09: two rounds started in the same minute shared runs\<stamp> (the second appended to the first's
+# steps-agent.log and overwrote its state files; run-block1.ps1 then saw no new folder). The folder is now claimed
+# atomically: New-Item without -Force fails on an existing one, and the next free <stamp>-2, -3 ... is taken.
+$Root = $null
+for ($k = 1; $k -le 50 -and -not $Root; $k++) {
+  $cand = Join-Path $Me ("runs\$stamp$(if ($k -gt 1) { "-$k" })$(if ($DryRun) { '-dry' })")
+  try { New-Item -ItemType Directory -Path $cand -ErrorAction Stop | Out-Null; $Root = $cand } catch { if (-not (Test-Path -LiteralPath $cand)) { throw } }
+}
+if (-not $Root) { throw "no free round folder runs\$stamp[-2..-50]" }
 $Script:Log = Join-Path $Root 'steps-agent.log'
 function N($s) { $l = "{0:HH:mm:ss} {1}" -f (Get-Date), $s; Add-Content $Script:Log $l; $l }
 function Ensure-Steam([string]$Root) {
@@ -82,7 +96,7 @@ function Ensure-Steam([string]$Root) {
 function Runner-Args($it, [string]$RunsDir, [string]$StateBk) {
   $a = @('-NoProfile', '-File', $Runner, '-Scenario', $it.scenario, '-FlyArms', $it.arms, '-StateBackup', $StateBk, '-RunsDir', $RunsDir, '-TapDir', $it.tapDir, '-Cli', $Cli, '-RigTools', $RigTools, '-KeepPimax', '-QuietLock', (Join-Path $Root 'runner.lock'))
   if ($it.ofxrDll) { $a += @('-OfxrDll', $it.ofxrDll) }; if ($it.allowInput) { $a += '-AllowInput' }   # vram-fixes 2026-12-03: schedule 'key' actions (off unless asked); fg-ghosting: an OFXR build flown in the profile copy only
-  if ($it.keepDcsFront) { $a += '-KeepDcsFront' }; $a += @('-PilotBusyFlag', $Busy)
+  if ($it.keepDcsFront) { $a += '-KeepDcsFront' }; if ($it.clickFly) { $a += '-ClickFly' }; $a += @('-PilotBusyFlag', $Busy)   # live-ready 2026-12-08: per-item clickFly (issue34 arms without the engine hook have no rig autostart)
   $a
 }
 function Scenario-Minutes($it) {
@@ -110,7 +124,7 @@ function Lock-Text([int]$From, [string]$Started) {
 # J 5 #7: a round that ended without FINISH DONE (a bugcheck) left the profile / saver key / lock as the flight had them.
 # Checked once no other round holds the lock (a round still running has no FINISH DONE yet either).
 function Test-Unfinished {
-  $prev = Get-ChildItem (Join-Path $Me 'runs') -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^\d{8}-\d{4}$' -and $_.FullName -ne $Root } | Sort-Object Name -Descending | Select-Object -First 1
+  $prev = Get-ChildItem (Join-Path $Me 'runs') -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^\d{8}-\d{4}(-\d+)?$' -and $_.FullName -ne $Root } | Sort-Object CreationTime -Descending | Select-Object -First 1
   if ($prev -and (Test-Path (Join-Path $prev.FullName 'as-found.json')) -and -not (Select-String -LiteralPath (Join-Path $prev.FullName 'steps-agent.log') -Pattern 'FINISH DONE' -SimpleMatch -Quiet -ErrorAction SilentlyContinue)) {
     N "WARNING: the last round $($prev.Name) has no FINISH DONE (interrupted?): run validation-08\tools\finish.ps1 -RunRoot $($prev.FullName) before flying (not done automatically)" | Write-Host
     return $true
@@ -118,6 +132,7 @@ function Test-Unfinished {
   $false
 }
 N "==== fg-diag round (single session, $($items.Count) item(s)), build $(& $Cli help 2>&1 | Select-Object -First 1) ($Cli)$(if ($DryRun) { ' DRY RUN' })"
+N "round folder: $Root$(if ($Playlist) { " (playlist $Playlist)" })"   # run-block1.ps1 / run-lrp.ps1 find their round by this line
 for ($i = 0; $i -lt $items.Count; $i++) { N ("  item {0}: {1} arms {2}{3}{4}" -f ($i + 1), $items[$i].scenario, $items[$i].arms, $(if ($items[$i].ofxrDll) { " ofxr $($items[$i].ofxrDll)" }), $(if ($items[$i].label) { " ($($items[$i].label))" })) }
 if ((Get-Process -Id $PID).PriorityClass -ne 'Normal') { N "NOTE: this shell runs at $((Get-Process -Id $PID).PriorityClass) priority: DCS would inherit it" }
 if (Get-Process DCS -ErrorAction SilentlyContinue) { N 'DCS is running: not flying'; if (-not $DryRun) { exit 3 } }
@@ -141,14 +156,17 @@ if ($DryRun) {
 $names = 'cl', 'link', 'ninja', 'cmake', 'ctest', 'MSBuild'
 $t0 = Get-Date
 while ($true) {
-  $busy = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -in $names -or $_.ProcessName -like 'xrfg*' } | ForEach-Object ProcessName | Sort-Object -Unique)
-  if (-not $busy -and -not (Test-Path $Lock)) { break }
-  if (((Get-Date) - $t0).TotalMinutes -gt 90) { N "still busy after 90 min ($($busy -join ' ') $(if (Test-Path $Lock) { 'lock: ' + (Get-Content $Lock -TotalCount 1) })): not flying"; exit 3 }
+  $busyProcs = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -in $names -or $_.ProcessName -like 'xrfg*' } | ForEach-Object ProcessName | Sort-Object -Unique)
+  if (-not $busyProcs -and -not (Test-Path $Lock)) { break }
+  if (((Get-Date) - $t0).TotalMinutes -gt 90) { N "still busy after 90 min ($($busyProcs -join ' ') $(if (Test-Path $Lock) { 'lock: ' + (Get-Content $Lock -TotalCount 1) })): not flying"; exit 3 }
   Start-Sleep 20
 }
 if ((Test-Unfinished) -and -not $IgnoreUnfinished) { exit 3 }
 $roundStart = Get-Date -Format HH:mm
-Set-Content -LiteralPath $Lock -Value (Lock-Text 0 $roundStart)
+if (-not $QuietLockPs1) { N 'scripts\quiet-lock.ps1 not found (DCSC_QUIET_LOCK_SCRIPT): not flying'; exit 3 }
+. $QuietLockPs1
+try { [void](Enter-QuietLock -What 'fg-diag round' -Owner 'fg-diag' -ExpectedMinutes 90 -TimeoutSec 1800 -PollSec 20 -LockPath $Lock) } catch { N "quiet lock not taken: $($_.Exception.Message)"; exit 3 }
+Set-LockText (Lock-Text 0 $roundStart)
 $lockText = Get-Content -LiteralPath $Lock -Raw
 N "quiet: no build or test (waited $([int]((Get-Date) - $t0).TotalSeconds) s); quiet.lock taken for the round: $($lockText.Trim())"
 $free = (Get-PSDrive -Name 'E').Free / 1GB
@@ -186,7 +204,7 @@ try {
     # rig audit I5: the pilot's flag before each item (the runner checks it again before each arm)
     if (Test-Path -LiteralPath $Busy) { N "stopped: pilot busy ($Busy) before $tag"; $stoppedBusy = $true; break }
     # rig audit I2: the lock's time refreshed, its minutes = what is left of the round
-    if ((Test-Path -LiteralPath $Lock) -and (Get-Content -LiteralPath $Lock -Raw) -eq $lockText) { Set-Content -LiteralPath $Lock -Value (Lock-Text $i $roundStart); $lockText = Get-Content -LiteralPath $Lock -Raw }
+    if ((Test-Path -LiteralPath $Lock) -and (Get-Content -LiteralPath $Lock -Raw) -eq $lockText) { Set-LockText (Lock-Text $i $roundStart); $lockText = Get-Content -LiteralPath $Lock -Raw }
     $since = Get-Date
     & pwsh -NoProfile -File (Join-Path $T 'prep.ps1') -RunRoot $Root @trackArgs; $pc = $LASTEXITCODE; N "$tag prep exit $pc"
     if ($pc -eq 1) { throw 'the Pimax runtime did not come up' }
@@ -201,7 +219,7 @@ try {
     if ($crash.Count) { throw "$tag`: DCS crashed: the round stops" }
     if ($rc -ne 0 -and -not $Keep) { throw "$tag failed (runner exit $rc): the round stops (-KeepGoing to go on)" }
   }
-} catch { N "round FAILED: $_" }
+} catch { N "round FAILED: $_"; N "at: $($_.ScriptStackTrace -replace "`r?`n", " | ")"; $Script:RoundFailed = $true }
 finally {
   if ($results.Count) { [IO.File]::WriteAllText((Join-Path $Root 'items.json'), ($results | ConvertTo-Json), (New-Object Text.UTF8Encoding($false))) }
   # rig audit I6: finish.ps1 stops (exit 1) while DCS runs, so a DCS left by an interrupted item is closed first:
@@ -217,7 +235,8 @@ finally {
   N "items: $(($results | ForEach-Object { "$($_.item) exit $($_.exit)" }) -join ', '); not flown: $($items.Count - $results.Count)$(if ($stoppedBusy) { ' (stopped: pilot busy)' })"
   if ($fc -ne 0) {
     # the machine is NOT as found: the lock stays (other agents keep off), with the line that says what to do
-    if (Test-Path -LiteralPath $Lock) { Add-Content -LiteralPath $Lock -Value "round interrupted: run finish.ps1 (validation-08\tools\finish.ps1 -RunRoot $Root)" }
+    # (without the holder line: a lock written by hand is never stale, so it outlives this process as before)
+    if (Test-Path -LiteralPath $Lock) { Set-Content -LiteralPath $Lock -Value @(([string](Get-Content -LiteralPath $Lock -TotalCount 1)), "round interrupted: run finish.ps1 (validation-08\tools\finish.ps1 -RunRoot $Root)") }
     else { Set-Content -LiteralPath $Lock -Value "fg-diag round $Root round interrupted: run finish.ps1 (validation-08\tools\finish.ps1 -RunRoot $Root)" }
     $Script:FinishFailed = $true
     N "finish.ps1 exit ${fc}: NOT restored (the pilot's profile, saver key, Pimax may be as the flight left them); quiet.lock kept: run validation-08\tools\finish.ps1 -RunRoot $Root"
@@ -227,3 +246,4 @@ finally {
   }
 }
 if ($Script:FinishFailed) { exit 4 }   # rig audit I6: the machine was not put back (the lock stays)
+if ($Script:RoundFailed) { exit 5 }   # 2026-12-09: a failed round (nothing or not everything flown) is not exit 0

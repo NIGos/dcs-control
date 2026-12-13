@@ -4,7 +4,7 @@
   "measures": "A1 in one start: Cheeky DcsTransportWorker switched live (deployed Cheeky ini, Cheeky's live reload applies it per evaluation), ABBA 12 x 40 s off on on off ... Confirmed per switch by Cheeky's \"DCS Control live reload: applied ... DcsTransportWorker\" line and the \"engaged\" route line. Exact lever: kill when slower (CI above 0), GPU p90 over +0.2 ms, more hitches, a deferred done waiter gave up, or a watchdog \"wait ended after >= 100 ms (worker idle)\" (a defect); pass when faster with the CI below 0.",
   "cannotJudge": "The DLSS 5 toggle; a visible difference in the focus view (PILOT CHECK); a switch Cheeky does not apply live in this build (then NO DATA).",
   "mission": "@@HEAVY_MISSION@@",
-  "seconds": 525.0,
+  "seconds": 685.0,
   "minFps": 15,
   "windowAtOrigin": false,
   "simGaze": "mode=fixed;x=0;y=0",
@@ -34,7 +34,8 @@
     "engineDevPayloadPath": "@@PAYLOAD@@",
     "engineDevIniPath": "@@ENGINE_INI@@",
     "freeVram": false,
-    "lowerMonitor": false
+    "lowerMonitor": false,
+    "frameGen": "Off"
   },
   "ofxr": {},
   "diagnostics": {},
@@ -47,12 +48,12 @@
   },
   "sideEffects": [
     "DCS kept in front from FLY on (keepDcsFront, pilot 2026-12-08), no other input; rig autostart; simulated head and gaze; HoldPose; F2 then F1",
-    "pilot profile copy (freeVram off, lowerMonitor off), frame generation foveated",
+    "pilot profile copy (freeVram off, lowerMonitor off), frame generation OFF (review I6: the lab noise)",
     "the pilot profile re-applied after",
     "1 DCS start",
     "the deployed Cheeky ini rewritten during the flight (rig step cheekyini), written back after it"
   ],
-  "fgMode": "foveated",
+  "fgMode": "normal",
   "schedule": [],
   "arms": [
     {
@@ -61,15 +62,15 @@
         false
       ],
       "mission": "@@HEAVY_MISSION@@",
-      "seconds": 525,
+      "seconds": 685,
       "schedule": [
         {
           "do": "orbit",
+          "label": "F2",
           "cmd": {
             "view": "air",
             "mode": "off"
           },
-          "label": "F2",
           "at": 15.01
         },
         {
@@ -79,11 +80,11 @@
         },
         {
           "do": "orbit",
+          "label": "F1",
           "cmd": {
             "view": "cockpit",
             "mode": "off"
           },
-          "label": "F1",
           "at": 15.03
         },
         {
@@ -296,15 +297,83 @@
           "at": 15.4
         },
         {
+          "do": "cheekyini",
+          "set": {
+            "DcsTransportWorker": "0"
+          },
+          "at": 15.41
+        },
+        {
+          "do": "mark",
+          "label": "block 13 a1live off",
+          "at": 15.42
+        },
+        {
+          "do": "wait",
+          "seconds": 40,
+          "at": 15.43
+        },
+        {
+          "do": "cheekyini",
+          "set": {
+            "DcsTransportWorker": "1"
+          },
+          "at": 15.44
+        },
+        {
+          "do": "mark",
+          "label": "block 14 a1live on",
+          "at": 15.45
+        },
+        {
+          "do": "wait",
+          "seconds": 40,
+          "at": 15.46
+        },
+        {
+          "do": "cheekyini",
+          "set": {
+            "DcsTransportWorker": "1"
+          },
+          "at": 15.47
+        },
+        {
+          "do": "mark",
+          "label": "block 15 a1live on",
+          "at": 15.48
+        },
+        {
+          "do": "wait",
+          "seconds": 40,
+          "at": 15.49
+        },
+        {
+          "do": "cheekyini",
+          "set": {
+            "DcsTransportWorker": "0"
+          },
+          "at": 15.5
+        },
+        {
+          "do": "mark",
+          "label": "block 16 a1live off",
+          "at": 15.51
+        },
+        {
+          "do": "wait",
+          "seconds": 40,
+          "at": 15.52
+        },
+        {
           "do": "mark",
           "label": "end",
-          "at": 15.41
+          "at": 15.53
         }
       ],
       "cheekyIni": {
         "DcsTransportWorker": "0"
       },
-      "estSeconds": 525
+      "estSeconds": 685
     }
   ],
   "flyOrder": [
