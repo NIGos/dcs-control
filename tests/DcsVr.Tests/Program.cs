@@ -2475,6 +2475,12 @@ Test("Last flight: dcs.log session, Pimax frames, OFXR modes and frame time, DLS
         "seq=2 ms=10 tid=1 phase=I op=presenter_transition result=700 dur_us=0 a=2 b=1 c=2",
         "seq=3 ms=1000 tid=1 phase=I op=latency_status result=3 dur_us=0 a=14012 b=30 c=13888"])!.Share
         is { LiveChanges: 1 }, "a key press and the transition it causes count once");
+    // Audit 2026-12-13: the log reader keeps the fixed 2X <-> 3X transition (it was filtered out before ParseOfxr saw it);
+    // the frame contract's result 41 (dev key) is not adaptive cadence; a .next log (failed rename at rotation) is found.
+    Require(LastFlight.OfxrKeep("seq=9 ms=1 tid=1 phase=I op=presenter_transition result=700 dur_us=0 a=2 b=3 c=2") && !LastFlight.OfxrKeep("seq=9 ms=1 tid=1 phase=I op=presenter_transition result=701 dur_us=0 a=2 b=3 c=2"),
+        "700 transitions reach the parser");
+    Require(LastFlight.ParseOfxr(["seq=1 ms=0 tid=1 phase=I op=adaptive_switch result=41 dur_us=0 a=0 b=0 c=0",
+        "seq=2 ms=1000 tid=1 phase=I op=latency_status result=3 dur_us=0 a=14012 b=30 c=13888"])?.Share is not { Cadence: true }, "result 41 is not adaptive cadence");
     Require(LastFlight.ParseOfxr(["seq=1 ms=0 tid=1 phase=I op=adaptive_switch result=13 dur_us=0 a=0 b=2 c=0", "seq=2 ms=1000 tid=1 phase=I op=latency_status result=12 dur_us=0 a=20000 b=0 c=0"])!.Share is { Seconds1x: 0, Cadence: true }, "Cadence on without 1X time");
     // Issue #17: why Only when needed kept generating. adaptive_throughput 6 carries the GPU time per frame at 1X (b's
     // high 32 bits, us) for each second; the seconds at 2 or 3 give the median, a second at 1X and other results do not count.

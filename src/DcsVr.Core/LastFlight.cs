@@ -326,7 +326,8 @@ public static partial class LastFlight
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return (null, null); }
     }
-    [GeneratedRegex(@"^ofxr-bridge-flight-(\d{8}-\d{6})-pid(\d+)\.log$", RegexOptions.IgnoreCase)] private static partial Regex OfxrFileRegex();
+    // ".next": the live log when OFXR's last rename at rotation failed (bridge_flight_logger rotate), audit 2026-12-13.
+    [GeneratedRegex(@"^ofxr-bridge-flight-(\d{8}-\d{6})-pid(\d+)(?:\.next)?\.log$", RegexOptions.IgnoreCase)] private static partial Regex OfxrFileRegex();
 
     /// <summary>Deletes all but the newest <paramref name="keep"/> OFXR flight logs (with their .prev segments) across
     /// the profiles: every DCS start writes one, up to twice its size cap, and only the last flight is read. A log in
@@ -378,13 +379,18 @@ public static partial class LastFlight
     }
     [GeneratedRegex(@"^cursor-capture-(\d+)-\d+-(?:previous\.bmp|current\.bmp|overview\.bmp|info\.txt)$", RegexOptions.IgnoreCase)] private static partial Regex CursorCaptureRegex();
 
+    /// <summary>The flight log records the summary reads (the rest of a log is skipped while reading).</summary>
+    internal static bool OfxrKeep(string l) => l.Contains("op=latency_status ", StringComparison.Ordinal) || l.Contains("op=adaptive_switch ", StringComparison.Ordinal) || l.Contains("op=adaptive_throughput result=6 ", StringComparison.Ordinal)
+            || l.Contains("op=adaptive_throughput result=1 ", StringComparison.Ordinal) || l.Contains("op=logger ", StringComparison.Ordinal)
+            // A fixed 2X <-> 3X change in flight is logged only as this transition (audit 2026-12-13: it was dropped here).
+            || l.Contains("op=presenter_transition result=700 ", StringComparison.Ordinal);
+
     /// <summary>The flight log's summary lines, after those of its .prev segment when that belongs to the same session:
     /// at its size cap OFXR renames the log to &lt;name&gt;.prev.log and starts it again (fork patch 0046), so a long
     /// flight is in both. The segment counts only when its header record names the same process.</summary>
     private static List<string>? OfxrLines(string path, int? pid)
     {
-        static bool Keep(string l) => l.Contains("op=latency_status ", StringComparison.Ordinal) || l.Contains("op=adaptive_switch ", StringComparison.Ordinal) || l.Contains("op=adaptive_throughput result=6 ", StringComparison.Ordinal)
-            || l.Contains("op=adaptive_throughput result=1 ", StringComparison.Ordinal) || l.Contains("op=logger ", StringComparison.Ordinal);
+        static bool Keep(string l) => OfxrKeep(l);
         var current = Cached(path, () => ReadLines(path, MaxTail, Keep, CadenceRecord));
         var previous = OfxrPreviousSegment(path);
         // The earlier segment is optional: unreadable or another process's, the summary covers the current one.
@@ -508,7 +514,8 @@ public static partial class LastFlight
             // the multiplier the pilot chose in flight (the live mode switch writes it as a=old b=new).
             // 228: the frame generation key (OFXR 0228, #68): a = new mode, b = old. The pilot's own change, not cadence's.
             else if (result == 228) { if (a != b) { live++; keyWindow = 2; } }
-            else if (result >= 14) cadence = true;
+            // 14-39 are adaptive cadence's; 40-45 are free cadence / frame contract records (dev keys), not a cadence switch.
+            else if (result is >= 14 and < 40) cadence = true;
             else if (result == 12) cadence = true;
             else if (result == 4) { if (a != b && keyWindow == 0) live++; }
             else if (result is >= 8 and <= 11) { switches++; cadence = true; }
