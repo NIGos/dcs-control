@@ -141,6 +141,8 @@ std::string format_generation_line(const DiagnosticInputs& in, DiagnosticColor& 
     const auto& g = in.generation;
     if (!g.known) { color = DiagnosticColor::grey; return "Framegen: unknown"; }
     if (g.restart_needed) { color = DiagnosticColor::amber; return "Framegen: restart the game to turn on"; } // 0042
+    // DCS Control (0228): paused on purpose (the key, or Native in the app).
+    if (g.native) { color = DiagnosticColor::green; return "Framegen: native 1x"; }
     if (!g.enabled) { color = DiagnosticColor::grey; return "Framegen: off"; }
     if (g.budget_exhausted) { color = DiagnosticColor::red; return "Framegen: fallback (swapchain limit)"; }
     std::string text = std::string("Framegen: OFXR ") + (g.nvidia && !g.nvidia_unavailable ? "NVIDIA" : "FidelityFX") +

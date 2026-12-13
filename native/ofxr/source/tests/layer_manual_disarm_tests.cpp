@@ -420,6 +420,42 @@ int main(int argc, char** argv) {
                 require(live_free() == 1, "live ini: a missing file keeps the last reading (0220)");
                 replace(live_ini_written);
                 require(free_reads(0), "live ini: the file back as it was reads off (0220)");
+                // DCS Control (0228, GitHub #68): `[ofxr] native_frame_gen` and
+                // the frame generation key (OFXR_FgModeV1: bit 0 Native, bits
+                // 8-15 the key's override). The key's choice holds until the
+                // app writes one of the three mode keys again.
+                {
+                    using FgModeRead = int (*)();
+                    using FgModeKey = int (*)(int);
+                    const auto fg_mode = reinterpret_cast<FgModeRead>(GetProcAddress(module, "OFXR_FgModeV1"));
+                    const auto fg_key = reinterpret_cast<FgModeKey>(GetProcAddress(module, "OFXR_FgModeKeyV1"));
+                    require(fg_mode != nullptr && fg_key != nullptr, "live ini: the frame generation mode exports (0228)");
+                    const auto fg_reads = [&](int expected) {
+                        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+                        while (fg_mode() != expected && std::chrono::steady_clock::now() < until) {
+                            Sleep(20);
+                        }
+                        return fg_mode() == expected;
+                    };
+                    require(fg_reads(0), "live ini: no native_frame_gen, no key: generating (0228)");
+                    replace(with_free("native_frame_gen=1\n"));
+                    require(fg_reads(1), "live ini: native_frame_gen=1 pauses generation (0228)");
+                    require(fg_key(2) == 1 && fg_mode() == (2 << 8), "live ini: the key's Auto resumes, overriding the multiplier keys (0228)");
+                    require(fg_key(3) == 1 && fg_mode() == (3 << 8), "live ini: the key's 2x (0228)");
+                    require(fg_key(1) == 1 && fg_mode() == (1 | (3 << 8)), "live ini: the key's Native keeps the 2x for its resume (0228)");
+                    require(fg_key(0) == 0 && fg_key(5) == 0, "live ini: no mode outside 1-4 (0228)");
+                    Sleep(600);
+                    require(fg_mode() == (1 | (3 << 8)), "live ini: an unchanged file keeps the key's choice (0228)");
+                    replace(with_free("native_frame_gen=0\n"));
+                    require(fg_reads(0), "live ini: the app's write wins: generating, the override dropped (0228)");
+                    require(fg_key(1) == 1 && fg_mode() == 1, "live ini: the key's Native from the app's mode (0228)");
+                    replace(live_ini_written);
+                    require(fg_reads(1), "live ini: a file whose mode keys did not change keeps the key's Native (0228)");
+                    replace(with_free("adaptive_frame_gen=1\n"));
+                    require(fg_reads(0), "live ini: a multiplier key written resumes from Native (0228)");
+                    replace(live_ini_written);
+                    require(fg_reads(0), "live ini: back as it was (0228)");
+                }
                 // DCS Control (0216): the submission trace's switch is the
                 // watcher's too: off with this file, on with the ini key,
                 // back off, on with the flag file next to the layer, back

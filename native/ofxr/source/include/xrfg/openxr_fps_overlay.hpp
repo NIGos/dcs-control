@@ -11,6 +11,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <string>
 
 namespace xrfg {
 
@@ -45,6 +46,15 @@ public:
     // DCS VR Control (0007): `[ofxr] diag_vram` - the panel's VRAM line, as
     // last sampled off the render path. `show` false leaves the line out.
     void set_vram_status(const VramStatus& status, bool show) noexcept;
+    // DCS Control (0228, GitHub #68): the frame generation key
+    // (DCSVR_FG_HOTKEY, a keyboard key or a joystick button): called on the
+    // application's end-frame thread, under the overlay's lock (the handler
+    // must not call back into the overlay), when the key is pressed with the
+    // game in front; the line it returns is shown on the panel for 2.5 s (the
+    // panel's first line alone while the panel is hidden). None set: the key
+    // is not read.
+    using FgModeKeyHandler = std::function<std::string()>;
+    void set_fg_mode_key_handler(FgModeKeyHandler handler) noexcept;
     // Whether the diagnostic panel is currently toggled on (session only).
     [[nodiscard]] bool diagnostic_visible() const noexcept;
     // Called on the application's end-frame thread, not the presenter thread.

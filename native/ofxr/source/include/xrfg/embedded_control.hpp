@@ -3,6 +3,7 @@
 #include <filesystem>
 #include <memory>
 #include "xrfg/overlay_ini_values.hpp" // DCS Control (0149)
+#include "xrfg/fg_mode_key.hpp" // DCS Control (0228)
 
 namespace xrfg::embedded {
 // CPU-only interface: no NGX/FFX structures cross the host/backend ABI boundary.
@@ -29,6 +30,12 @@ struct Snapshot {
     // DCS Control (0104): the [ofxr] quality keys' bits (implicit_layer::kFgQualityKeys)
     // as last taken in live; -1 while nothing has been (each session keeps its own).
     std::int64_t fg_quality{-1};
+    // DCS Control (0228, GitHub #68): Native, generation paused while the
+    // game runs (`[ofxr] native_frame_gen` or the frame generation key). Not
+    // in Settings for the same reason as occlusion_aware; every session's
+    // apply_embedded_control runs as disabled while it is set, and resumes
+    // (a revision) when it is cleared. desired.enabled is left as it is.
+    bool native{};
 };
 Snapshot snapshot();
 bool request(Settings settings); // persists only owned keys; false means INI write failed
@@ -139,6 +146,25 @@ struct LiveFrameMultiplierIni {
     bool adaptive_frame_gen{};
 };
 [[nodiscard]] bool live_frame_multiplier_ini(LiveFrameMultiplierIni& values) noexcept;
+
+// DCS Control (0228, GitHub #68): the frame generation mode in flight.
+// Snapshot::native as an atomic (the frame thread's quarter-second poll).
+[[nodiscard]] bool native_requested() noexcept;
+// The frame generation key pressed: Native pauses generation (a revision);
+// Auto or 2x (or 3x) resume it (a revision when it was paused) and override
+// triple_frame_gen / adaptive_frame_gen for the multiplier poll
+// (key_multiplier_override) until DCS Control writes one of the three keys
+// (native_frame_gen, triple_frame_gen, adaptive_frame_gen) again: the app's
+// later choice wins, and the key's lasts until then or the next session.
+void request_fg_mode_from_key(FgMode mode);
+// The key's Auto, 2x or 3x for the multiplier poll; FgMode::none while the
+// ini's keys hold (none pressed, or the app wrote them since).
+[[nodiscard]] FgMode key_multiplier_override() noexcept;
+// The watcher's: `[ofxr] native_frame_gen` read with the multiplier's keys.
+// `changed_mode` true when one of the three differs from its last reading
+// (or `first`, a session's first read): native follows the ini and the key's
+// override is dropped. Returns whether native changed (a revision).
+bool adopt_live_fg_mode(bool native, bool changed_mode);
 
 // DCS Control (0066): one per session. It reads ofxr_bridge.ini once when made
 // (on the xrCreateSession thread), then every 250 ms on a thread of its own:

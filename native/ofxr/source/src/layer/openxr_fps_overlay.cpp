@@ -117,6 +117,19 @@ struct OpenXrFpsOverlay::Impl {
     // winmm not loaded); hotkey's slot there, -1 for a keyboard key.
     std::unique_ptr<JoystickButtons> joysticks;
     int hotkey_joystick{-1};
+    // DCS Control (0228, GitHub #68): the frame generation key
+    // (DCSVR_FG_HOTKEY), its joystick slot, its last state (the press is an
+    // edge), the layer's handler (none: the key is not read), and the line
+    // shown for a moment after it, until flash_until (0 none).
+    DiagnosticHotkey fg_hotkey;
+    int fg_joystick{-1};
+    bool fg_was_down{};
+    FgModeKeyHandler fg_handler;
+    std::string flash_text;
+    std::int64_t flash_until{};
+    [[nodiscard]] bool flashing(std::int64_t now) const noexcept { return flash_until != 0 && now < flash_until; }
+    // The panel is drawn: toggled on, or the key's line for a moment.
+    [[nodiscard]] bool panel_shown(std::int64_t now) const noexcept { return toggle.visible() || flashing(now); }
     // Held now: the key with exactly its modifiers, or the bound button.
     [[nodiscard]] bool key_down(const DiagnosticHotkey& key, int joystick_slot) const noexcept {
         if (key.joystick()) return joysticks && joysticks->down(joystick_slot);
@@ -556,6 +569,25 @@ struct OpenXrFpsOverlay::Impl {
         // DCS Control (0227): or its joystick button.
         if (hotkey.set() && toggle.poll(key_down(hotkey, hotkey_joystick), game_in_foreground()))
             next_refresh = now;
+        // DCS Control (0228): the frame generation key, on its press.
+        if (fg_handler && fg_hotkey.set()) {
+            const bool down = key_down(fg_hotkey, fg_joystick);
+            const bool pressed = down && !fg_was_down;
+            fg_was_down = down;
+            if (pressed && game_in_foreground()) {
+                try {
+                    flash_text = fg_handler();
+                    flash_until = now + 2'500'000'000LL;
+                    next_refresh = now;
+                } catch (...) {}
+            }
+        }
+        // Its line gone: drawn again (or taken away) at once.
+        if (flash_until != 0 && now >= flash_until) {
+            flash_until = 0;
+            flash_text.clear();
+            next_refresh = now;
+        }
         if (now < next_refresh) return false;
         next_refresh = now + 250'000'000;
         return true;
@@ -571,6 +603,10 @@ struct OpenXrFpsOverlay::Impl {
     // What the locked middle step hands the unlocked drawing step.
     struct RefreshDraw {
         bool counter{}, panel{}, bgra{};
+        // DCS Control (0228): the key's line, first on the panel; flash_only:
+        // the panel is hidden, so that line alone, in a strip of the panel.
+        std::string flash;
+        bool flash_only{};
         std::uint32_t number_width{}, number_height{}, panel_width{}, panel_height{};
         FpsSnapshot snapshot{};
         DiagnosticInputs inputs;
@@ -691,7 +727,7 @@ struct OpenXrFpsOverlay::Impl {
         position = read.position;
         panel_position = read.panel_position;
         const bool counter_on = position != FpsOverlayPosition::off;
-        const bool panel_on = toggle.visible();
+        const bool panel_on = panel_shown(now); // DCS Control (0228): or the key's line
         if ((!counter_on && !panel_on) || disabled || !read.eye_width) return false;
         const float left = read.left, right = read.right, down = read.down, up = read.up;
         if (counter_on) {
@@ -719,6 +755,10 @@ struct OpenXrFpsOverlay::Impl {
         draw.number_width = number.width;
         draw.number_height = number.height;
         draw.panel = panel_on && create_surface(panel, kDiagnosticPanelWidth, kDiagnosticPanelHeight);
+        if (draw.panel && flashing(now)) { // DCS Control (0228)
+            draw.flash = flash_text;
+            draw.flash_only = !toggle.visible();
+        }
         if (draw.panel) {
             draw.panel_width = panel.width;
             draw.panel_height = panel.height;
@@ -745,8 +785,18 @@ struct OpenXrFpsOverlay::Impl {
             upload(number, number_pixels);
         }
         if (draw.panel && panel.ready) {
-            panel.quad.pose.position = {panel_placement.x, panel_placement.y, panel_placement.z};
-            panel.quad.size = {panel_placement.width, panel_placement.height};
+            // DCS Control (0228): the key's line alone shows the image's first
+            // strip, the edge nearest the counter where the whole panel has it.
+            const float full_height = panel_placement.height;
+            const std::uint32_t rows = draw.flash_only
+                ? std::min<std::uint32_t>(kDiagnosticPanelFlashHeight, panel.height) : panel.height;
+            const float height = panel.height ? full_height * static_cast<float>(rows) / static_cast<float>(panel.height) : full_height;
+            const FpsOverlayPosition corner = panel_position != FpsOverlayPosition::off ? panel_position : position;
+            const bool on_top = corner != FpsOverlayPosition::lower_left && corner != FpsOverlayPosition::lower_right;
+            const float shift = (full_height - height) * 0.5f;
+            panel.quad.pose.position = {panel_placement.x, panel_placement.y + (on_top ? shift : -shift), panel_placement.z};
+            panel.quad.size = {panel_placement.width, height};
+            panel.quad.subImage.imageRect.extent.height = static_cast<std::int32_t>(rows);
             upload(panel, panel_pixels);
         }
     }
@@ -781,11 +831,15 @@ OpenXrFpsOverlay::OpenXrFpsOverlay(XrInstance instance, XrSession session, XrSys
     if (!parse_diagnostic_hotkey(environment("DCSVR_DEPTH_HOTKEY"), impl_->depth_hotkey)) impl_->depth_hotkey = {};
     if (!parse_diagnostic_hotkey(environment("DCSVR_FARDEPTH_HOTKEY"), impl_->far_depth_hotkey)) impl_->far_depth_hotkey = {};
     impl_->toggle = DiagnosticToggle(environment("DCSVR_DIAG_OVERLAY") == "1");
+    // DCS Control (0228): the frame generation key (read once a handler is set).
+    if (!parse_diagnostic_hotkey(environment("DCSVR_FG_HOTKEY"), impl_->fg_hotkey)) impl_->fg_hotkey = {};
     // DCS Control (0227): a joystick button for the panel's key.
     try {
         auto joysticks = std::make_unique<JoystickButtons>();
         if (impl_->hotkey.joystick())
             impl_->hotkey_joystick = joysticks->watch(impl_->hotkey.joy_vendor, impl_->hotkey.joy_product, impl_->hotkey.joy_button);
+        if (impl_->fg_hotkey.joystick()) // DCS Control (0228)
+            impl_->fg_joystick = joysticks->watch(impl_->fg_hotkey.joy_vendor, impl_->fg_hotkey.joy_product, impl_->fg_hotkey.joy_button);
         if (joysticks->start()) impl_->joysticks = std::move(joysticks);
     } catch (...) {}
 }
@@ -811,7 +865,7 @@ void OpenXrFpsOverlay::application_frame(const XrFrameEndInfo* info) noexcept {
         {
             std::scoped_lock lock(impl.mutex);
             if (!impl.application_frame_begin(info, now)) return;
-            panel_on = impl.toggle.visible();
+            panel_on = impl.panel_shown(now); // DCS Control (0228)
             stopped = impl.disabled;
         }
         const auto read = impl.read_refresh_inputs(info, panel_on, stopped);
@@ -832,8 +886,11 @@ void OpenXrFpsOverlay::application_frame(const XrFrameEndInfo* info) noexcept {
             impl.read_pupil(draw.inputs);
             impl.read_periphery(draw.inputs);
             impl.read_far_depth(draw.inputs);
-            panel_pixels = rasterize_diagnostic_panel(draw.panel_width, draw.panel_height,
-                format_diagnostic_lines(draw.inputs), draw.bgra);
+            // DCS Control (0228): the key's line first, or alone.
+            std::vector<DiagnosticLine> lines;
+            if (!draw.flash_only) lines = format_diagnostic_lines(draw.inputs);
+            if (!draw.flash.empty()) lines.insert(lines.begin(), {draw.flash, DiagnosticColor::white});
+            panel_pixels = rasterize_diagnostic_panel(draw.panel_width, draw.panel_height, lines, draw.bgra);
         }
         std::scoped_lock lock(impl.mutex);
         impl.refresh_upload(draw, number_pixels, panel_pixels);
@@ -847,6 +904,11 @@ void OpenXrFpsOverlay::set_vram_status(const VramStatus& status, bool show) noex
     std::scoped_lock lock(impl_->mutex);
     impl_->vram = status;
     impl_->show_vram = show;
+}
+// DCS Control (0228).
+void OpenXrFpsOverlay::set_fg_mode_key_handler(FgModeKeyHandler handler) noexcept {
+    try { std::scoped_lock lock(impl_->mutex); impl_->fg_handler = std::move(handler); }
+    catch (...) {}
 }
 bool OpenXrFpsOverlay::diagnostic_visible() const noexcept {
     std::scoped_lock lock(impl_->mutex);
@@ -904,7 +966,7 @@ XrResult OpenXrFpsOverlay::end_frame(
     const bool add_number = usable && impl.number.image_valid && !impl.number.failed &&
         impl.position != FpsOverlayPosition::off;
     const bool add_panel = usable && impl.panel.ready && impl.panel.image_valid && !impl.panel.failed &&
-        impl.toggle.visible();
+        impl.panel_shown(now_ns()); // DCS Control (0228)
     std::uint32_t room = usable && info->layerCount < impl.max_layers ? impl.max_layers - info->layerCount : 0;
     if (room && (add_number || add_panel)) {
         std::copy_n(info->layers, info->layerCount, layers.begin());

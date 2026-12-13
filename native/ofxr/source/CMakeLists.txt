@@ -90,6 +90,14 @@ if(XRFG_BUILD_TESTS)
         target_compile_definitions(xrfg_joystick_binding_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
     endif()
     add_test(NAME xrfg_joystick_binding_tests COMMAND xrfg_joystick_binding_tests)
+    # DCS Control (0228, GitHub #68): the frame generation key's modes.
+    add_executable(xrfg_fg_mode_key_tests tests/fg_mode_key_tests.cpp)
+    target_link_libraries(xrfg_fg_mode_key_tests PRIVATE xrfg_core)
+    if(MSVC)
+        target_compile_options(xrfg_fg_mode_key_tests PRIVATE /W4 /permissive- /EHsc)
+        target_compile_definitions(xrfg_fg_mode_key_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+    endif()
+    add_test(NAME xrfg_fg_mode_key_tests COMMAND xrfg_fg_mode_key_tests)
     # DCS VR Control latency controls: 3X release delay, told display time,
     # adaptive 2X/3X.
     add_executable(xrfg_latency_control_tests tests/latency_control_tests.cpp)

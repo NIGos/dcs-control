@@ -1993,6 +1993,10 @@ struct SessionState {
     std::atomic<std::uint32_t> adaptive_missed_slots{0};
     // The ini's triple_frame_gen as last read, so a change of it is seen.
     bool adaptive_ini_triple{};
+    // DCS Control (0228, GitHub #68): Native (generation paused) was in force
+    // at the last multiplier poll; the controllers start over when it ends.
+    // The application's xrEndFrame thread only.
+    bool native_held{};
     // When the once-per-pair hold last released the application; the start
     // of its work. The application's xrEndFrame thread only.
     // DCS Control (0210): under free cadence also a frame's xrWaitFrame
@@ -7747,6 +7751,30 @@ XrResult layer_destroy_instance_impl(XrInstance instance) {
     return result;
 }
 
+// DCS Control (0228, GitHub #68): the frame generation key (DCSVR_FG_HOTKEY)
+// pressed with the game in front. The overlay calls it on the application's
+// xrEndFrame thread, under its own lock (nothing here takes it): the next mode
+// (xrfg::next_fg_mode) goes to the control, which pauses or resumes generation
+// on the next xrEndFrame (apply_embedded_control) and hands Auto or 2x to the
+// multiplier poll (apply_live_frame_multiplier). adaptive_switch result=228:
+// a= the new mode, b= the one before (xrfg::FgMode: 1 Native, 2 Auto, 3 2x,
+// 4 3x), c= 1 when the session can change its multiplier. Returns the line the
+// panel shows for a moment.
+std::string fg_mode_key_pressed(SessionState& state) {
+    const bool native = xrfg::embedded::native_requested();
+    const bool adaptive = state.adaptive_active.load();
+    const std::uint32_t multiplier = state.frames_per_application_frame.load();
+    const xrfg::FgMode current = xrfg::current_fg_mode(native, adaptive, multiplier);
+    const bool switchable = state.triple_switchable;
+    const xrfg::FgMode next = xrfg::next_fg_mode(
+        current, switchable, xrfg::current_fg_mode(false, adaptive, multiplier));
+    xrfg::embedded::request_fg_mode_from_key(next);
+    xrfg::bridge_flight_logger().event(
+        xrfg::BridgeFlightOperation::adaptive_switch, 228,
+        static_cast<std::uint64_t>(next), static_cast<std::uint64_t>(current), switchable ? 1U : 0U);
+    return xrfg::fg_mode_label(next);
+}
+
 XrResult layer_create_session_impl(
     XrInstance instance,
     const XrSessionCreateInfo* create_info,
@@ -7911,6 +7939,12 @@ XrResult layer_create_session_impl(
     state->menu_enabled = initial_control.desired.enabled;
     state->dlss_motion_vectors = initial_control.desired.motion_vectors == 1;
     state->control_revision = initial_control.revision;
+    // DCS Control (0228): a session started in Native makes its devices as
+    // for generation on (so the key or the app can resume it) and pauses on
+    // its first xrEndFrame, through apply_embedded_control.
+    if (initial_control.native && initial_control.desired.enabled) {
+        state->control_revision = 0;
+    }
     xrfg::embedded::applied(state->control_id, state->control_revision, state->menu_enabled, 0);
     XrStructureType binding_structure_type = XR_TYPE_UNKNOWN;
     if (create_info != nullptr) {
@@ -8348,6 +8382,7 @@ XrResult layer_create_session_impl(
         // DCS Control (0042): its swapchain calls go through the session's
         // runtime-entry gate, as every other runtime call of the layer does.
         SessionState* const gated_session = state.get();
+        SessionState* const keyed_session = state.get(); // DCS Control (0228)
         state->fps_overlay->set_runtime_gate(
             [gated_session](const std::function<void()>& call) {
                 return try_with_runtime_entry(gated_session, call);
@@ -8356,6 +8391,12 @@ XrResult layer_create_session_impl(
         // watcher (made at the start of this call), not from the file on the
         // application's frame thread every 250 ms.
         state->fps_overlay->set_ini_source(&xrfg::embedded::live_overlay_ini);
+        // DCS Control (0228): the frame generation key, with frame generation
+        // on at the start (a session without it has nothing to switch).
+        if (initial_control.desired.enabled) {
+            state->fps_overlay->set_fg_mode_key_handler(
+                [keyed_session](void) { return fg_mode_key_pressed(*keyed_session); });
+        }
     } catch (...) {}
     // DCS Control (0019): with generation off ([ofxr] enabled=0, read once at
     // instance creation) nothing would ever use this D3D12 device and its
@@ -19485,7 +19526,10 @@ void apply_embedded_control(const std::shared_ptr<SessionState>& state) {
     const bool quality_changed = options.fg_quality != state->nvidia_options.fg_quality;
     // DCS Control (0123): a change of those alone, generation on before and
     // after: an arming thread's work is kept (its take-in applies them).
-    const bool settings_only = !changed && was_enabled && control.desired.enabled;
+    // DCS Control (0228): Native runs the revision as disabled; desired.enabled
+    // (the ini's `enabled`, start-only for DCS Control) is left as it is.
+    const bool wanted_enabled = control.desired.enabled && !control.native;
+    const bool settings_only = !changed && was_enabled && wanted_enabled;
     // Enumeration is excluded by frame_call_mutex, so newly created contexts
     // also see this tuple. A partial failure remains bypass, never mixed flow.
     state->optical_flow_backend = backend;
@@ -19495,7 +19539,7 @@ void apply_embedded_control(const std::shared_ptr<SessionState>& state) {
     // D3D12 device (0019), and making one under a running game is too risky:
     // an enable is refused (the panel and log say a restart is needed)
     // rather than reported applied while nothing generates.
-    const bool restart_needed = control.desired.enabled && !state->d3d12_device;
+    const bool restart_needed = wanted_enabled && !state->d3d12_device;
     state->generation_restart_needed = restart_needed;
     if (restart_needed) {
         result = E_ILLEGAL_STATE_CHANGE;
@@ -19579,7 +19623,7 @@ void apply_embedded_control(const std::shared_ptr<SessionState>& state) {
     }
     state->control_revision = control.revision;
     state->control_reconfigure_required = FAILED(result);
-    state->menu_enabled = SUCCEEDED(result) && control.desired.enabled;
+    state->menu_enabled = SUCCEEDED(result) && wanted_enabled;
     if (state->fps_overlay) state->fps_overlay->reset_metrics();
     xrfg::embedded::applied(state->control_id, control.revision, state->menu_enabled, result);
     xrfg::bridge_flight_logger().event(xrfg::BridgeFlightOperation::embedded_configuration,
@@ -20742,6 +20786,14 @@ void apply_scene_change(const std::shared_ptr<SessionState>& state) noexcept {
     if (file_read != nullptr) {
         *file_read = !from_watcher;
     }
+    // DCS Control (0228): the frame generation key's Auto or 2x, until the
+    // app writes the mode keys again (the watcher then drops it).
+    const xrfg::FgMode key = xrfg::embedded::key_multiplier_override();
+    if (key != xrfg::FgMode::none) {
+        values.found = true;
+        values.adaptive_frame_gen = key == xrfg::FgMode::automatic;
+        if (key != xrfg::FgMode::automatic) values.triple_frame_gen = key == xrfg::FgMode::fixed3;
+    }
     return values;
 }
 
@@ -20751,6 +20803,37 @@ void apply_live_frame_multiplier(
     try {
         if (!state->triple_switchable) {
             return;
+        }
+        // DCS Control (0228, GitHub #68): nothing is generated while Native
+        // pauses generation (apply_embedded_control runs it as disabled), so
+        // nothing is decided: the controllers would judge frames that were
+        // never generated. The ini's mode is taken when it ends, by the poll
+        // below; adaptive control and adaptive cadence start over from the
+        // multiplier the session holds, as at a scene change.
+        if (xrfg::embedded::native_requested()) {
+            state->native_held = true;
+            return;
+        }
+        if (state->native_held) {
+            state->native_held = false;
+            const auto resumed_ns = steady_nanoseconds(std::chrono::steady_clock::now());
+            const std::uint32_t held = state->frames_per_application_frame;
+            {
+                std::scoped_lock adaptive_lock(state->adaptive_mutex);
+                if (state->adaptive_active.load()) {
+                    state->adaptive_controller.start(held, resumed_ns);
+                }
+                if (state->cadence_running.load()) {
+                    state->cadence_controller.start(resumed_ns);
+                }
+            }
+            if (state->cadence_running.load()) {
+                state->cadence_hold = 2;
+            }
+            state->adaptive_missed_slots = 0;
+            state->adaptive_late_leaders = 0;
+            // At once: the key's or the app's mode is read on this call.
+            state->triple_poll_at = std::chrono::steady_clock::time_point{};
         }
         // DCS Control (0029): nothing is generated while the stall latch is
         // tripped, and a switch would wait for a presenter that may not
@@ -21882,6 +21965,8 @@ XrResult layer_end_frame_impl(
             ? cadence_shown : state->frames_per_application_frame.load();
         generation.adaptive = state->adaptive_active.load() || state->cadence_running.load();
         generation.restart_needed = state->generation_restart_needed.load();
+        // DCS Control (0228): paused on purpose, not off.
+        generation.native = !generation.enabled && xrfg::embedded::native_requested();
         // DCS VR Control (0007): `[ofxr] diag_vram`.
         std::optional<xrfg::VramStatus> vram;
         if (state->diag_vram && state->gpu_stats) {

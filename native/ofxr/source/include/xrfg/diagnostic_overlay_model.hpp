@@ -111,6 +111,10 @@ struct GenerationStatus {
     bool budget_exhausted{};   // runtime refused private swapchains: pass-through
     std::uint32_t multiplier{2};
     bool adaptive{};           // [ofxr] adaptive_frame_gen: the multiplier is chosen live
+    // DCS Control (0228, GitHub #68): Native, generation paused on purpose
+    // (`[ofxr] native_frame_gen` or the frame generation key): the game's
+    // frames go to the headset as they are (1x).
+    bool native{};
     // DCS Control (0042): turned on while the game ran, in a session that
     // started with it off (panel only): refused until the game restarts.
     bool restart_needed{};
@@ -319,7 +323,10 @@ struct DiagnosticInputs {
 [[nodiscard]] std::vector<DiagnosticLine> format_diagnostic_lines(const DiagnosticInputs& inputs);
 
 inline constexpr std::uint32_t kDiagnosticPanelWidth = 768;
-inline constexpr std::uint32_t kDiagnosticPanelHeight = 216; // DCS Control (0018, 0023): two more lines (0026: the dual camera shares Depth boost's)
+inline constexpr std::uint32_t kDiagnosticPanelHeight = 216;
+// DCS Control (0228): the strip of the panel's image (its first line) shown
+// alone for a moment after the frame generation key, the panel being hidden.
+inline constexpr std::uint32_t kDiagnosticPanelFlashHeight = 32; // DCS Control (0018, 0023): two more lines (0026: the dual camera shares Depth boost's)
 // Characters per line at the panel's fixed glyph scale; longer lines are cut.
 [[nodiscard]] std::size_t diagnostic_panel_columns(std::uint32_t width) noexcept;
 // Premultiplied RGBA (or BGRA) with a translucent dark background.

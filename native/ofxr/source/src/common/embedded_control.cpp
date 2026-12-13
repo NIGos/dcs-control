@@ -32,6 +32,8 @@ struct Control {
     std::uint64_t revision{1}, next_id{1};
     std::int32_t occlusion_aware{-1}; // DCS Control (0066): Snapshot::occlusion_aware
     std::int64_t fg_quality{-1}; // DCS Control (0104): Snapshot::fg_quality
+    bool native{}; // DCS Control (0228): Snapshot::native
+    FgMode key_override{FgMode::none}; // DCS Control (0228): key_multiplier_override
     std::map<std::uint64_t, Receipt> sessions;
     Control() {
         const auto options = implicit_layer::read_nvidia_options(directory());
@@ -43,9 +45,17 @@ struct Control {
         wchar_t motion[16]{};
         GetPrivateProfileStringW(L"ofxr", L"motion_vectors", L"off", motion, 16, ini().c_str());
         settings.motion_vectors = _wcsicmp(motion, L"dlss") == 0 ? 1 : 0;
+        native = GetPrivateProfileIntW(L"ofxr", L"native_frame_gen", 0, ini().c_str()) != 0; // DCS Control (0228)
     }
 };
 Control& control() { static Control state; return state; }
+// DCS Control (0228): Control::native and key_override for the frame thread.
+std::atomic<bool> g_native{false};
+std::atomic<std::uint32_t> g_key_override{0};
+void publish_fg_mode(const Control& c) noexcept {
+    g_native.store(c.native, std::memory_order_release);
+    g_key_override.store(static_cast<std::uint32_t>(c.key_override), std::memory_order_release);
+}
 bool write(const wchar_t* section, const wchar_t* key, const wchar_t* value) {
     return WritePrivateProfileStringW(section, key, value, ini().c_str()) != FALSE;
 }
@@ -56,6 +66,7 @@ Snapshot snapshot() {
     Snapshot s; s.desired = c.settings; s.revision = c.revision;
     s.occlusion_aware = c.occlusion_aware; // DCS Control (0066)
     s.fg_quality = c.fg_quality; // DCS Control (0104)
+    s.native = c.native; // DCS Control (0228)
     s.sessions = static_cast<unsigned>(c.sessions.size());
     for (auto& [id, r] : c.sessions) {
         if (r.revision != c.revision) ++s.pending;
@@ -86,6 +97,34 @@ bool request(Settings s) {
     if (old != s) { c.settings = s; ++c.revision; }
     return ok;
 }
+// DCS Control (0228).
+bool native_requested() noexcept {
+    // Before any session read the ini (no Control yet), the ini's value is read once.
+    static const bool ready = (publish_fg_mode(control()), true);
+    static_cast<void>(ready);
+    return g_native.load(std::memory_order_acquire);
+}
+FgMode key_multiplier_override() noexcept {
+    return static_cast<FgMode>(g_key_override.load(std::memory_order_acquire));
+}
+void request_fg_mode_from_key(FgMode mode) {
+    if (mode == FgMode::none) return;
+    auto& c = control(); std::scoped_lock lock(c.mutex);
+    const bool native = mode == FgMode::native;
+    if (!native) c.key_override = mode;
+    if (c.native != native) { c.native = native; ++c.revision; }
+    publish_fg_mode(c);
+}
+bool adopt_live_fg_mode(bool native, bool changed_mode) {
+    if (!changed_mode) return false;
+    auto& c = control(); std::scoped_lock lock(c.mutex);
+    c.key_override = FgMode::none;
+    const bool revised = c.native != native;
+    if (revised) { c.native = native; ++c.revision; }
+    publish_fg_mode(c);
+    return revised;
+}
+
 std::uint64_t attach() { auto& c = control(); std::scoped_lock lock(c.mutex); auto id = c.next_id++; c.sessions.emplace(id, Receipt{}); return id; }
 void detach(std::uint64_t id) { auto& c = control(); std::scoped_lock lock(c.mutex); c.sessions.erase(id); }
 void applied(std::uint64_t id, std::uint64_t revision, bool enabled, long error) {
@@ -265,6 +304,7 @@ struct LiveIniWatcher::Impl {
     std::uint32_t start_only_logged{};
     bool overlay_published{}; // DCS Control (0149)
     bool multiplier_published{}; // DCS Control (0157)
+    int fg_mode_bits{-1}; // DCS Control (0228): the three mode keys at the last read
 
     // DCS Control (0149): one more watcher alive; the last one gone drops the
     // overlay's reading.
@@ -377,6 +417,24 @@ struct LiveIniWatcher::Impl {
                 bridge_flight_logger().event(BridgeFlightOperation::live_settings, 1,
                     live_flow_code(adoption.after), live_flow_code(adoption.before),
                     static_cast<std::uint64_t>(adoption.keys) | (adoption.revision << 32));
+            }
+            // DCS Control (0228): the frame generation mode. native_frame_gen
+            // with the multiplier's two keys: when one of the three changed
+            // (or a session's first read), native follows the ini and the
+            // key's override is dropped (the app's choice wins). live_settings
+            // result=228: a= the new bits (1 triple_frame_gen, 2
+            // adaptive_frame_gen, 4 native_frame_gen), b= the old, c= 1 when
+            // Native changed (a revision); none for the first read.
+            {
+                const bool native_ini = GetPrivateProfileIntW(L"ofxr", L"native_frame_gen", 0, ini.c_str()) != 0;
+                const int bits = (values.triple_frame_gen ? 1 : 0) | (values.adaptive_frame_gen ? 2 : 0) | (native_ini ? 4 : 0);
+                const bool changed_mode = first || fg_mode_bits < 0 || bits != fg_mode_bits;
+                const bool revised = adopt_live_fg_mode(native_ini, changed_mode);
+                if (!first && fg_mode_bits >= 0 && bits != fg_mode_bits) {
+                    bridge_flight_logger().event(BridgeFlightOperation::live_settings, 228,
+                        static_cast<std::uint64_t>(bits), static_cast<std::uint64_t>(fg_mode_bits), revised ? 1U : 0U);
+                }
+                fg_mode_bits = bits;
             }
             // DCS Control (0095): diag_vram, read as GetPrivateProfileIntW reads
             // it (a missing key: 0). live_settings result=3: a= the new value,
@@ -527,6 +585,23 @@ extern "C" __declspec(dllexport) int OFXR_LiveSubmissionTraceV1() noexcept {
 // free_cadence_slots).
 extern "C" __declspec(dllexport) int OFXR_LiveFreeCadenceV1() noexcept {
     return xrfg::embedded::live_free_cadence();
+}
+
+// DCS Control (0228): private, for the tests and the app: bit 0 Native (paused),
+// bits 8-15 the key's override (xrfg::FgMode, 0 none). Its name in the export
+// table is what DCS Control looks for (LiveSettings.FgNativeMarker): the layer
+// takes `[ofxr] native_frame_gen` live and has the frame generation key.
+extern "C" __declspec(dllexport) int OFXR_FgModeV1() noexcept {
+    return (xrfg::embedded::native_requested() ? 1 : 0) |
+        static_cast<int>(static_cast<std::uint32_t>(xrfg::embedded::key_multiplier_override()) << 8);
+}
+
+// DCS Control (0228): private, for the live-ini test: the frame generation key
+// pressed with this mode (xrfg::FgMode 1-4). 1 taken, 0 refused.
+extern "C" __declspec(dllexport) int OFXR_FgModeKeyV1(int mode) noexcept {
+    if (mode < 1 || mode > 4) return 0;
+    try { xrfg::embedded::request_fg_mode_from_key(static_cast<xrfg::FgMode>(mode)); return 1; }
+    catch (...) { return 0; }
 }
 
 // DCS Control (0157): private, for the live-ini test: the frame multiplier's
