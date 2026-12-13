@@ -85,7 +85,7 @@ and it never replaces a CPU-bound read. Q10's rule is unchanged.
 ## Retest queue
 
 The one list of everything owed: every run, read or check that still has to happen before a row below can carry a
-verdict. State: 2026-12-12 05:30, `r12/integ` c435f353 (cand-r12d), DCS 2.9.33.31054.
+verdict. State: 2026-12-13, `r12/integ` (cand-r12e 99d8c97d), DCS 2.9.33.31054.
 
 - Every row below that is NOT RESOLVED, INVALID, NO DATA, OPEN, PILOT CHECK, INCOMPLETE, never flown, weak (W-n) or
   never measured, and every shipped lever whose verdict predates 2.9.33 on a code path changed since (r12 S6 / S7),
@@ -108,17 +108,25 @@ verdict. State: 2026-12-12 05:30, `r12/integ` c435f353 (cand-r12d), DCS 2.9.33.3
 Entries whose "Blocks release" is yes: the next release is not built until each is closed (Q1 is closed and stays
 as the record). The freeze commit of [DEVELOPING.md](DEVELOPING.md#releases) is named here when the branch is frozen.
 
-**Frozen 2026-12-11 at `064cc3a9`** (r12/integ). What ships is that tree plus `src/DcsVr.Core/KnownComponents.txt`
-committed at the final build. Later commits may only touch docs and tools that are not in the package (readers, specs,
-the checker), or fix what a release-blocking check finds. Research branches (Q43, Q8 and the rest of the Backlog) go to
-the next release. Fixes since the freeze: `02534e79` (engine invariant tests and `module-only-keys.txt`; the native tests and
-`check-written-keys.ps1` of the release build would have failed on the bbpack merge). `bc3aec60` (interface smoke: the Turbo and Pimax review checks followed the review commits; the release build's interface render failed on them, the app was right) and `c435f353` (KnownComponents of the cand-r12d builds).
+**0.7.6 published 2026-12-12** (`main` / tag 4c7af9b9, built from cand-r12d bc3aec60; its flights: Q3 SMOKE PASS, Q2 SOAK
+PASS, Q5 verify PASS and stock vs all REPORT −8.77 ms, Q40 PASS, Q41 identification PASS, Q6 0223 engage GO; Q1 below stays
+as the record).
 
-**cand-r12d** (bc3aec60, unsigned dev build, `artifacts/fable-audit-2026-12-07/cand-r12d`, SHA256SUMS there): OFXR 97 + 95 tests (the pacing suite of Q4 included), the native suites, the interface smoke (696 checks) and the .NET suite (571, 1 skip: the real options.lua) pass. Flown 12-12: Q3 SMOKE PASS, Q2 SOAK PASS, Q5 verify PASS and stock vs all REPORT (−8.77 ms), Q40 PASS, Q41 identification PASS (gain read moved to the Backlog), Q6 0223 engage GO. Q2, Q3, Q4, Q5 and Q40 are closed in their rows.
+**0.7.7 round (not frozen).** `r12/integ` holds 0.7.6 plus the 12-12 fix round (ten fix branches), W-18 SRV tail trim on
+by default, the context table guard (Q45) and the #72 warning. **cand-r12e** (r12/integ 99d8c97d, unsigned dev build,
+`artifacts/fable-audit-2026-12-07/cand-r12e`, version string still 0.7.6-preview; its payload hash committed after in
+d1df1b38, the package is unchanged): release build PASS 2026-12-13 10:04 (native suites, OFXR, interface smoke, .NET
+suite). Pre-flights of Q47-Q49, Q41, Q35 on it: FAIL 0 (12-13). Release notes: draft in the developer's
+`artifacts/fable-audit-2026-12-07/live/NOTES-0.7.7-draft.md`; a line goes into [RELEASE_NOTES.md](RELEASE_NOTES.md)
+under "Unreleased" as code, and into the version's section only once its flight confirms it. A code change after these
+flights voids them: the freeze is named here when the pilot calls it.
 
 | Q# | Item | Why open | What gives a verdict (reader, sha) | Build / package | Needs | Est. | Blocks release | Added | State |
 |---|---|---|---|---|---|---|---|---|---|
 | <a id="q1"></a>Q1 | cand-r12b start-up check: [r12 start-up stall](#r12-startup-stall), [transport worker](#a1-cheeky-transport-worker) | the worker is back on by default behind the warm-start gate (3639a84e, on in fff591cf); 1 of 12 starts flown (B_std01, `20261211-1635`: clean, waited 0, warm after 9 inline frames) | plain pilot profile starts, `readout_stall.py` (16a93fd3e1836c52) plus the worker's engage and wait lines; rule amended 19:33 by pilot decision, before the readout: the window's starts plus B_std01, each with 0 stalls, worker engaged, wait at DLSS 5 start 0 (FAIL: any stall or a wait ≥ 130 ms) | cand-r12b (r12/integ 6dd215f7) | PC free, headset | done | yes | 12-11 | done: [PASS 2026-12-11](#cand-r12b-start-check), 4 of 4 clean (`20261211-1635`, `-1918`) |
+| <a id="q47"></a>Q47 | 0.7.7 F10 / restart smoke on cand-r12e | new package: the 12-12 fix round touched OFXR (0225/0226), the payload (leaks, overlays, empty draws) and the app | `fly-r12-rcsmoke.ps1 -Commit 99d8c97d`, `readout_rcsmoke.py` (rule of Q3, unchanged) | cand-r12e | PC free, headset | ~15 min | yes | 12-13 | ready (pre-flight FAIL 0) |
+| <a id="q48"></a>Q48 | 0.7.7 verify r12 + stock vs all on cand-r12e | the gain figure of the notes and the resolve / overlay / worker checks on the package that ships | `fly-r12-verify.ps1` + `fly-r12-stock.ps1` (`-Commit 99d8c97d`), `readout_verify_r12.py` (literals of 7ded86b5 / b2f4f9c1 updated 12-13, before any flight; log regexes unchanged), `readout_stockall.py` | cand-r12e | PC free, headset | ~46 min | yes | 12-13 | ready (pre-flight FAIL 0) |
+| <a id="q49"></a>Q49 | 0.7.7 soak on cand-r12e | leaks fixed in 42eaf9df and the fence fixes of OFXR 0225/0226 under frame generation for 45 min | `fly-r12-soak.ps1 -Commit 99d8c97d -LegWaitSec 240`, `readout_soak.py` (rule of Q2) | cand-r12e | PC free, headset, one window ≥ 60 min | ~55 min | yes | 12-13 | ready (pre-flight FAIL 0); after Q47 PASS |
 
 ### Backlog
 

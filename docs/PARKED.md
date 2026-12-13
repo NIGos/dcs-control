@@ -1,8 +1,8 @@
 # Parked work
 
-Work that exists only outside the integration branch: local branches with commits that `r12/integ` (550dc3b3) does
-not hold, the tooling that lives on them, and features that were planned but never built. State: `r12/integ`,
-2026-12-11.
+Work that exists only outside the integration branch: local branches with commits that `r12/integ` does not hold, the
+tooling that lives on them, and features that were planned but never built. State: `r12/integ` 93e9b705, 2026-12-13
+(branch rows of 2026-12-11, updated where a flight closed them).
 
 How it was checked: `git rev-list r12/integ..<branch>` plus `git cherry r12/integ <branch>` (a patch-equivalent or
 rebased copy counts as merged), then a search of the `r12/integ` tree and log for each lever's keys. `main`,
@@ -54,8 +54,8 @@ there.
 
 | Branch | Head | Unique | What | Last verdict | What it needs | Recommendation |
 |---|---|---|---|---|---|---|
-| `perf/w11-prefilter-notes` | 9e9d2e2e | 1 (built 12-12, suites pass; flown 12-12 round 20261212-1855: closed, nothing to remove: no-note draws 0.0/f, unknown-size reads 0.5/f, 0 learned / 0 memory refusals) | W-11 N1: `[D3D] BillboardPrefilterNotes` (0 off, 1 on, 2 verify), billboard prefilter refusals remembered until DCS's next IA set, one-way exact, d3d11 only. Not built | [weak W-11](MEASUREMENTS.md#w-11-prefilter-from-notes-one-way-n1) | Build, W11Tests and WARP block, verify, ABBA FG off ([Q21](MEASUREMENTS.md#q21)) | Keep (next release) |
-| `perf/ctx-lock-measure` | 50de37a4 | 2 (built 12-12, suites pass; flown 12-12: closed, protection stays off with FG on (OFXR D3D11 bridge, no interop), no lock to bias; see Q20) | b.1 step 1: `[D3D] CtxLockWait` in-frame context-lock probe, `tools/ctxlock_readout.py` (rules pre-registered), `biased_lock.h` (design, not wired), `CtxLockTests --bench`. Not built | [never flown (W-2)](MEASUREMENTS.md#w-2-biased-d3d11-context-lock-b-1-l1-lock-cost-u) | Build, bench gate, probe flight (NO-GO if p90 L < 0.3 ms/frame) ([Q20](MEASUREMENTS.md#q20)) | Keep (next release) |
+| `perf/w11-prefilter-notes` | 9e9d2e2e | 1 (built 12-12, suites pass; flown 12-12 round 20261212-1855: closed, nothing to remove: no-note draws 0.0/f, unknown-size reads 0.5/f, 0 learned / 0 memory refusals) | W-11 N1: `[D3D] BillboardPrefilterNotes` (0 off, 1 on, 2 verify), billboard prefilter refusals remembered until DCS's next IA set, one-way exact, d3d11 only. Not built | [weak W-11](MEASUREMENTS.md#w-11-prefilter-from-notes-one-way-n1) | Build, W11Tests and WARP block, verify, ABBA FG off ([Q21](MEASUREMENTS.md#q21)) | Delete with the pilot's OK: the flight closed it (verdict in MEASUREMENTS) |
+| `perf/ctx-lock-measure` | 1c4623c1 | 2 (built 12-12, suites pass; flown 12-12: closed, protection stays off with FG on (OFXR D3D11 bridge, no interop), no lock to bias; see Q20) | b.1 step 1: `[D3D] CtxLockWait` in-frame context-lock probe, `tools/ctxlock_readout.py` (rules pre-registered), `biased_lock.h` (design, not wired), `CtxLockTests --bench`. Not built | [never flown (W-2)](MEASUREMENTS.md#w-2-biased-d3d11-context-lock-b-1-l1-lock-cost-u) | Build, bench gate, probe flight (NO-GO if p90 L < 0.3 ms/frame) ([Q20](MEASUREMENTS.md#q20)) | Delete with the pilot's OK: the flight closed it (verdict in MEASUREMENTS) |
 | `perf/f9-vram-keys` | ad06e48b | 1 | `[Dev] VramCensus, VramCensusEverySec, VramCensusAtFlySec, VramCensusNow, TexturesGcAtFlySec, TexturesGcNow`: calls DCS's resource list, render-graph dump and texture GC. Measure only, default off, locked to 2.9.32. Not the app's `VramCensus.cs`, which is in r12 | None (VRAM X2 / X3 "re-read offline", outside the ranking) | A 2.9.33 port when the VRAM question returns (weak W-24, [Q34](MEASUREMENTS.md#q34)) | Keep parked |
 | `claude/perf-terrain-recorder-696cbf` | b46b76f2 | 25 | `[TerrainRec] Observe, Replay, Verify, VerifySec, Alternate, Block, LogSec` and `[TerrainCensus] On, Every, Block, Sec`: the terrain shadow recorder (about 7k lines, 4 tests) | NO-GO on a modelled floor at FG off; reopened as weak W-3 (maybe −0.5..−1 ms under FG) | Trim, port to 2.9.33, measure the per-item stock cost on accepted items, one FG-on read ([Q23](MEASUREMENTS.md#q23)) | Keep parked (reopen candidate) |
 | `lrp/integ` | dc0eb30d | 12 | `[Views] LrPeriphery, LrPair, LrPairPasses, LrPairModels, LrPairTerrain`: the ceiling plus the S1-S8 left/right periphery pairing (VS clone, RT slices, capture, GPU exactness, cull, passes, PS, guard, terrain per eye). Superset of every `lrp/*` branch | Pairing NO-GO after the S9 verify (eye order blocks decal, forward and water; ~0-0.07 ms net). Ceiling GO-TO-BUILD (−1.44 ms) is not reachable exactly. The objects-only variant (LRP-O, −0.65..−0.75 predicted) was never flown | Nothing, unless LRP-O is wanted ([Q37](MEASUREMENTS.md#q37)) | Keep as the one lrp archive |
@@ -82,6 +82,27 @@ Their unique commits are in r12 under another form, or were replaced.
 | `feat/ofxr-submit-offthread` | 635f9a42 | in r12 as 35339b27 |
 | `feat/migrations-075` | 00bb1adb | equivalent or superseded in r12 (33657527, c75244d3, b1b20fef) |
 | `foveated-fg` | 6dce9d59 | its last two commits are in r12 (7052d46c, bb9ba58c); it is the main checkout's current branch, so switch that checkout first |
+
+### In work elsewhere: not to touch
+
+- `codex/building-packets`: Codex's experiment, in Codex's own worktree outside the repository folder, branched from
+  `r12/integ` 93e9b705 on 2026-12-13. Its result comes back as a branch to review; nothing here changes it.
+- The main checkout (`foveated-fg`) holds another agent's untracked research of 2026-12-12 / 13 (`docs/DCS_*_2026-12-1*.md`,
+  `patches/` zips and patches, `scripts/*offline*`, `scripts/terrain-stream` and the rest of its `git status`):
+  shadow order / retry, building, terrain and tree probes, water and SSAO. None reached a GO. It stays as it is until
+  its owner commits it to a branch of its own; then `foveated-fg` can be switched and deleted.
+- `hermes/workspace`: its own checkout (`DcsControl-hermes`), merged; left to its owner.
+
+### Removing worktrees and branches
+
+`scripts/prune-worktrees.ps1` lists (dry run) or removes (`-Apply`) the worktrees under `.claude/worktrees` whose branch
+`r12/integ` holds (`git cherry`) or that are named superseded, and deletes merged branches (`git branch -d`). It skips
+a worktree with uncommitted files or a link to outside itself, removes inner links one by one before the remove, and
+never touches `main`, the integration branch, checkouts outside `.claude/worktrees`, `codex/*` or `hermes/*`.
+Dry run 2026-12-13, with the superseded list below: 79 worktrees (about 71 GB, mostly `artifacts/native` builds and
+old release folders) and 105 branches would go; 10 worktrees stay (unmerged work, uncommitted files). The few evidence
+folders inside them (audits, a rig folder, patch reproductions) were copied first to
+`artifacts/worktree-salvage-2026-12-13`. Waiting for the pilot's OK.
 
 ### Worktrees to check before removing
 

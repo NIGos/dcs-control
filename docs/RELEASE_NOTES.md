@@ -1,3 +1,35 @@
+# Unreleased
+
+Changes on the integration branch since 0.7.6. A line moves into the next version's section once the release flights
+confirm it (docs/MEASUREMENTS.md, Release).
+
+## Improved
+
+- Engine Optimizations: fewer repeated texture bindings in the G-buffer, about 0.1 ms less per frame on the render
+  thread (on with State filter).
+- Frame generation recovers cleanly after a stall: no wait that could hang, and no reset of work the GPU still runs.
+- Small memory leaks fixed in the glare, distant tree buffer and submit thread paths.
+
+## Changed
+
+- Importing a profile no longer brings paths that DCS loads code from (OpenXR runtime, DLSS 5 runtime, alternative
+  Quad Views provider, engine developer payload). The status line says what to select again.
+- The diagnostic package removes more personal details: IP addresses, SteamVR lighthouse serials and more forms of your
+  user name.
+- Support links point to the Patreon page.
+
+## Fixed
+
+- After an update, a DCS started another way than Launch still ran the old engine files: Home now says so and the
+  diagnostic summary names it (#72).
+- Back to stock DCS follows a renamed or moved DCS or Saved Games folder instead of recording DCS Control's own values
+  as originals.
+- Cockpit overlays install again when another tool already hooks the same DCS function.
+- A failed Undo save no longer detaches a later preset; clicking End DCS while the app is busy keeps the offer.
+- Live mode no longer reports a frame generation mode as applied when the running session cannot take it; the change
+  waits for the next launch.
+- Last flight no longer counts your own in-flight mode changes as adaptive switches.
+
 # 0.7.6 preview
 
 ## Compatibility
