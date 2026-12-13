@@ -1,0 +1,821 @@
+Frame generation key and Native (DCS Control, GitHub #68). An in-flight key (DCSVR_FG_HOTKEY, a keyboard combination
+or a joystick button as 0227 reads them) cycles frame generation between Native (1X: generation paused, the game's
+frames go to the headset as they are), Auto (adaptive control, with adaptive cadence if the session started with it)
+and a fixed 2X; the panel shows the new mode for 2.5 s. `[ofxr] native_frame_gen` (live) is the same Native from the
+app. No key bound and native_frame_gen=0: nothing changes.
+
+1. xrfg/fg_mode_key.hpp: FgMode, current_fg_mode, next_fg_mode (Native -> Auto -> 2x -> Native; 3x -> Native; a
+   session that holds its multiplier only pauses and resumes it) and fg_mode_label.
+2. embedded control: Control::native (the ini's native_frame_gen at start) and key_override (Auto or 2x from the key),
+   mirrored in atomics for the frame thread (native_requested, key_multiplier_override). request_fg_mode_from_key
+   sets them, a revision when Native changes. The live watcher reads native_frame_gen with triple_frame_gen and
+   adaptive_frame_gen: when one of the three changes in the file (or on a session's first read) Native follows the
+   ini and the key's override is dropped, so the app's write wins; an unchanged file keeps the key's choice.
+   live_settings result=228 (a new bits 1 triple / 2 adaptive / 4 native, b old, c 1 when Native changed).
+   OFXR_FgModeV1 (bit 0 Native, bits 8-15 the override) is the marker DCS Control looks for; OFXR_FgModeKeyV1 is
+   for the live-ini test.
+3. Layer: apply_embedded_control runs a revision with Native as disabled (desired.enabled untouched): the existing
+   pause path, synthesizers kept, xrWaitFrame paces at the display's period while generation is off. A session that
+   starts in Native makes its devices as for generation on and pauses on its first xrEndFrame (control_revision 0).
+   The multiplier poll takes the key's override (Auto: adaptive on; 2x: adaptive off, 2X) until the app writes the
+   mode keys. apply_live_frame_multiplier decides nothing while Native holds, and on leaving it starts adaptive
+   control and adaptive cadence over from the multiplier the session holds (as at a scene change) and polls at once.
+   The key's handler (fg_mode_key_pressed) logs adaptive_switch result=228 (a new mode, b old, c 1 when switchable;
+   FgMode 1 Native 2 Auto 3 2x 4 3x). The panel's Framegen line reads "Framegen: native 1x" (green) in Native.
+4. Overlay: set_fg_mode_key_handler; the key is read on its press edge with the game in front, like the panel's key.
+   The handler's line is drawn first on the panel; while the panel is hidden it is drawn alone, in a 32-pixel strip
+   of the panel's image (kDiagnosticPanelFlashHeight) whose quad keeps the edge nearest the counter.
+5. Tests: xrfg_fg_mode_key_tests (cycle, labels, Framegen line, strip); the live-ini test drives native_frame_gen and
+   the key through the exports. layer/ofxr_bridge.ini documents native_frame_gen.
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 980b452..a7b7a3c 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -90,6 +90,14 @@ if(XRFG_BUILD_TESTS)
+         target_compile_definitions(xrfg_joystick_binding_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+     endif()
+     add_test(NAME xrfg_joystick_binding_tests COMMAND xrfg_joystick_binding_tests)
++    # DCS Control (0228, GitHub #68): the frame generation key's modes.
++    add_executable(xrfg_fg_mode_key_tests tests/fg_mode_key_tests.cpp)
++    target_link_libraries(xrfg_fg_mode_key_tests PRIVATE xrfg_core)
++    if(MSVC)
++        target_compile_options(xrfg_fg_mode_key_tests PRIVATE /W4 /permissive- /EHsc)
++        target_compile_definitions(xrfg_fg_mode_key_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
++    endif()
++    add_test(NAME xrfg_fg_mode_key_tests COMMAND xrfg_fg_mode_key_tests)
+     # DCS VR Control latency controls: 3X release delay, told display time,
+     # adaptive 2X/3X.
+     add_executable(xrfg_latency_control_tests tests/latency_control_tests.cpp)
+diff --git a/include/xrfg/diagnostic_overlay_model.hpp b/include/xrfg/diagnostic_overlay_model.hpp
+index f651dc6..3bf25ef 100644
+--- a/include/xrfg/diagnostic_overlay_model.hpp
++++ b/include/xrfg/diagnostic_overlay_model.hpp
+@@ -111,6 +111,10 @@ struct GenerationStatus {
+     bool budget_exhausted{};   // runtime refused private swapchains: pass-through
+     std::uint32_t multiplier{2};
+     bool adaptive{};           // [ofxr] adaptive_frame_gen: the multiplier is chosen live
++    // DCS Control (0228, GitHub #68): Native, generation paused on purpose
++    // (`[ofxr] native_frame_gen` or the frame generation key): the game's
++    // frames go to the headset as they are (1x).
++    bool native{};
+     // DCS Control (0042): turned on while the game ran, in a session that
+     // started with it off (panel only): refused until the game restarts.
+     bool restart_needed{};
+@@ -319,7 +323,10 @@ struct DiagnosticInputs {
+ [[nodiscard]] std::vector<DiagnosticLine> format_diagnostic_lines(const DiagnosticInputs& inputs);
+ 
+ inline constexpr std::uint32_t kDiagnosticPanelWidth = 768;
+-inline constexpr std::uint32_t kDiagnosticPanelHeight = 216; // DCS Control (0018, 0023): two more lines (0026: the dual camera shares Depth boost's)
++inline constexpr std::uint32_t kDiagnosticPanelHeight = 216;
++// DCS Control (0228): the strip of the panel's image (its first line) shown
++// alone for a moment after the frame generation key, the panel being hidden.
++inline constexpr std::uint32_t kDiagnosticPanelFlashHeight = 32; // DCS Control (0018, 0023): two more lines (0026: the dual camera shares Depth boost's)
+ // Characters per line at the panel's fixed glyph scale; longer lines are cut.
+ [[nodiscard]] std::size_t diagnostic_panel_columns(std::uint32_t width) noexcept;
+ // Premultiplied RGBA (or BGRA) with a translucent dark background.
+diff --git a/include/xrfg/embedded_control.hpp b/include/xrfg/embedded_control.hpp
+index f41fe51..d6924ef 100644
+--- a/include/xrfg/embedded_control.hpp
++++ b/include/xrfg/embedded_control.hpp
+@@ -3,6 +3,7 @@
+ #include <filesystem>
+ #include <memory>
+ #include "xrfg/overlay_ini_values.hpp" // DCS Control (0149)
++#include "xrfg/fg_mode_key.hpp" // DCS Control (0228)
+ 
+ namespace xrfg::embedded {
+ // CPU-only interface: no NGX/FFX structures cross the host/backend ABI boundary.
+@@ -29,6 +30,12 @@ struct Snapshot {
+     // DCS Control (0104): the [ofxr] quality keys' bits (implicit_layer::kFgQualityKeys)
+     // as last taken in live; -1 while nothing has been (each session keeps its own).
+     std::int64_t fg_quality{-1};
++    // DCS Control (0228, GitHub #68): Native, generation paused while the
++    // game runs (`[ofxr] native_frame_gen` or the frame generation key). Not
++    // in Settings for the same reason as occlusion_aware; every session's
++    // apply_embedded_control runs as disabled while it is set, and resumes
++    // (a revision) when it is cleared. desired.enabled is left as it is.
++    bool native{};
+ };
+ Snapshot snapshot();
+ bool request(Settings settings); // persists only owned keys; false means INI write failed
+@@ -140,6 +147,25 @@ struct LiveFrameMultiplierIni {
+ };
+ [[nodiscard]] bool live_frame_multiplier_ini(LiveFrameMultiplierIni& values) noexcept;
+ 
++// DCS Control (0228, GitHub #68): the frame generation mode in flight.
++// Snapshot::native as an atomic (the frame thread's quarter-second poll).
++[[nodiscard]] bool native_requested() noexcept;
++// The frame generation key pressed: Native pauses generation (a revision);
++// Auto or 2x (or 3x) resume it (a revision when it was paused) and override
++// triple_frame_gen / adaptive_frame_gen for the multiplier poll
++// (key_multiplier_override) until DCS Control writes one of the three keys
++// (native_frame_gen, triple_frame_gen, adaptive_frame_gen) again: the app's
++// later choice wins, and the key's lasts until then or the next session.
++void request_fg_mode_from_key(FgMode mode);
++// The key's Auto, 2x or 3x for the multiplier poll; FgMode::none while the
++// ini's keys hold (none pressed, or the app wrote them since).
++[[nodiscard]] FgMode key_multiplier_override() noexcept;
++// The watcher's: `[ofxr] native_frame_gen` read with the multiplier's keys.
++// `changed_mode` true when one of the three differs from its last reading
++// (or `first`, a session's first read): native follows the ini and the key's
++// override is dropped. Returns whether native changed (a revision).
++bool adopt_live_fg_mode(bool native, bool changed_mode);
++
+ // DCS Control (0066): one per session. It reads ofxr_bridge.ini once when made
+ // (on the xrCreateSession thread), then every 250 ms on a thread of its own:
+ // only when the file's time or size changed, and then the [ofxr] section in
+diff --git a/include/xrfg/fg_mode_key.hpp b/include/xrfg/fg_mode_key.hpp
+new file mode 100644
+index 0000000..c1dd9fd
+--- /dev/null
++++ b/include/xrfg/fg_mode_key.hpp
+@@ -0,0 +1,47 @@
++#pragma once
++// DCS Control (0228, GitHub #68): the frame generation modes a pilot switches
++// between in flight, with the key (DCSVR_FG_HOTKEY) or from DCS Control
++// (`[ofxr] native_frame_gen`, triple_frame_gen, adaptive_frame_gen). Pure:
++// no Windows or OpenXR calls, unit tested on its own.
++//
++// Native: generation paused, the game's frames go to the headset as they are
++// (1x) and the game is told the display's own period. Auto: adaptive control
++// (2x / 3x, and 1x too under adaptive cadence). 2x and 3x: fixed.
++
++#include <cstdint>
++#include <string>
++
++namespace xrfg {
++
++enum class FgMode : std::uint32_t { none = 0, native = 1, automatic = 2, fixed2 = 3, fixed3 = 4 };
++
++// The mode a session runs: paused, else adaptive, else its multiplier.
++[[nodiscard]] constexpr FgMode current_fg_mode(bool native, bool adaptive, std::uint32_t multiplier) noexcept {
++    return native ? FgMode::native : adaptive ? FgMode::automatic : multiplier >= 3 ? FgMode::fixed3 : FgMode::fixed2;
++}
++
++// The key's next mode: Native, then Auto, then 2x, then Native again; from a
++// fixed 3x (chosen in the app) to Native. A session that cannot change its
++// multiplier (no two-slot ring) only pauses and resumes: Native, then
++// `running` (what it runs when not paused), then Native.
++[[nodiscard]] constexpr FgMode next_fg_mode(FgMode current, bool switchable, FgMode running) noexcept {
++    if (!switchable) return current == FgMode::native ? (running == FgMode::native || running == FgMode::none ? FgMode::fixed2 : running) : FgMode::native;
++    switch (current) {
++    case FgMode::native: return FgMode::automatic;
++    case FgMode::automatic: return FgMode::fixed2;
++    default: return FgMode::native;
++    }
++}
++
++// The panel's line for a mode, shown for a moment after the key.
++[[nodiscard]] inline std::string fg_mode_label(FgMode mode) {
++    switch (mode) {
++    case FgMode::native: return "Frame generation: Native (1x)";
++    case FgMode::automatic: return "Frame generation: Auto";
++    case FgMode::fixed2: return "Frame generation: 2x";
++    case FgMode::fixed3: return "Frame generation: 3x";
++    default: return "Frame generation: unchanged";
++    }
++}
++
++} // namespace xrfg
+diff --git a/include/xrfg/openxr_fps_overlay.hpp b/include/xrfg/openxr_fps_overlay.hpp
+index 063f635..313bc5d 100644
+--- a/include/xrfg/openxr_fps_overlay.hpp
++++ b/include/xrfg/openxr_fps_overlay.hpp
+@@ -11,6 +11,7 @@
+ #include <functional>
+ #include <memory>
+ #include <optional>
++#include <string>
+ 
+ namespace xrfg {
+ 
+@@ -45,6 +46,15 @@ public:
+     // DCS VR Control (0007): `[ofxr] diag_vram` - the panel's VRAM line, as
+     // last sampled off the render path. `show` false leaves the line out.
+     void set_vram_status(const VramStatus& status, bool show) noexcept;
++    // DCS Control (0228, GitHub #68): the frame generation key
++    // (DCSVR_FG_HOTKEY, a keyboard key or a joystick button): called on the
++    // application's end-frame thread, under the overlay's lock (the handler
++    // must not call back into the overlay), when the key is pressed with the
++    // game in front; the line it returns is shown on the panel for 2.5 s (the
++    // panel's first line alone while the panel is hidden). None set: the key
++    // is not read.
++    using FgModeKeyHandler = std::function<std::string()>;
++    void set_fg_mode_key_handler(FgModeKeyHandler handler) noexcept;
+     // Whether the diagnostic panel is currently toggled on (session only).
+     [[nodiscard]] bool diagnostic_visible() const noexcept;
+     // Called on the application's end-frame thread, not the presenter thread.
+diff --git a/layer/ofxr_bridge.ini b/layer/ofxr_bridge.ini
+index 243ac88..33b3616 100644
+--- a/layer/ofxr_bridge.ini
++++ b/layer/ofxr_bridge.ini
+@@ -60,6 +60,11 @@ triple_frame_gen=0
+ ; Switch between 2X and 3X by itself, on how the game keeps up. 0 off
+ ; (default), 1 on.
+ adaptive_frame_gen=0
++; Native: no generated frames, the game's frames go to the headset as they are
++; (1X), as long as it is 1. Followed live: back to 0 resumes with the two keys
++; above. The frame generation key (DCSVR_FG_HOTKEY) switches Native, Auto and
++; 2X in flight too. 0 off (default), 1 on.
++native_frame_gen=0
+ ; Under adaptive_frame_gen=1: a steady 3X tries 2X every 20 s (backing off to
+ ; 2 min after a failed try) and keeps it when it holds. 1 on (default), 0 off.
+ ; A stall of a second or more (a mission load) starts it over.
+diff --git a/src/common/embedded_control.cpp b/src/common/embedded_control.cpp
+index 463eeb0..53d6a7c 100644
+--- a/src/common/embedded_control.cpp
++++ b/src/common/embedded_control.cpp
+@@ -32,6 +32,8 @@ struct Control {
+     std::uint64_t revision{1}, next_id{1};
+     std::int32_t occlusion_aware{-1}; // DCS Control (0066): Snapshot::occlusion_aware
+     std::int64_t fg_quality{-1}; // DCS Control (0104): Snapshot::fg_quality
++    bool native{}; // DCS Control (0228): Snapshot::native
++    FgMode key_override{FgMode::none}; // DCS Control (0228): key_multiplier_override
+     std::map<std::uint64_t, Receipt> sessions;
+     Control() {
+         const auto options = implicit_layer::read_nvidia_options(directory());
+@@ -43,9 +45,17 @@ struct Control {
+         wchar_t motion[16]{};
+         GetPrivateProfileStringW(L"ofxr", L"motion_vectors", L"off", motion, 16, ini().c_str());
+         settings.motion_vectors = _wcsicmp(motion, L"dlss") == 0 ? 1 : 0;
++        native = GetPrivateProfileIntW(L"ofxr", L"native_frame_gen", 0, ini().c_str()) != 0; // DCS Control (0228)
+     }
+ };
+ Control& control() { static Control state; return state; }
++// DCS Control (0228): Control::native and key_override for the frame thread.
++std::atomic<bool> g_native{false};
++std::atomic<std::uint32_t> g_key_override{0};
++void publish_fg_mode(const Control& c) noexcept {
++    g_native.store(c.native, std::memory_order_release);
++    g_key_override.store(static_cast<std::uint32_t>(c.key_override), std::memory_order_release);
++}
+ bool write(const wchar_t* section, const wchar_t* key, const wchar_t* value) {
+     return WritePrivateProfileStringW(section, key, value, ini().c_str()) != FALSE;
+ }
+@@ -56,6 +66,7 @@ Snapshot snapshot() {
+     Snapshot s; s.desired = c.settings; s.revision = c.revision;
+     s.occlusion_aware = c.occlusion_aware; // DCS Control (0066)
+     s.fg_quality = c.fg_quality; // DCS Control (0104)
++    s.native = c.native; // DCS Control (0228)
+     s.sessions = static_cast<unsigned>(c.sessions.size());
+     for (auto& [id, r] : c.sessions) {
+         if (r.revision != c.revision) ++s.pending;
+@@ -86,6 +97,34 @@ bool request(Settings s) {
+     if (old != s) { c.settings = s; ++c.revision; }
+     return ok;
+ }
++// DCS Control (0228).
++bool native_requested() noexcept {
++    // Before any session read the ini (no Control yet), the ini's value is read once.
++    static const bool ready = (publish_fg_mode(control()), true);
++    static_cast<void>(ready);
++    return g_native.load(std::memory_order_acquire);
++}
++FgMode key_multiplier_override() noexcept {
++    return static_cast<FgMode>(g_key_override.load(std::memory_order_acquire));
++}
++void request_fg_mode_from_key(FgMode mode) {
++    if (mode == FgMode::none) return;
++    auto& c = control(); std::scoped_lock lock(c.mutex);
++    const bool native = mode == FgMode::native;
++    if (!native) c.key_override = mode;
++    if (c.native != native) { c.native = native; ++c.revision; }
++    publish_fg_mode(c);
++}
++bool adopt_live_fg_mode(bool native, bool changed_mode) {
++    if (!changed_mode) return false;
++    auto& c = control(); std::scoped_lock lock(c.mutex);
++    c.key_override = FgMode::none;
++    const bool revised = c.native != native;
++    if (revised) { c.native = native; ++c.revision; }
++    publish_fg_mode(c);
++    return revised;
++}
++
+ std::uint64_t attach() { auto& c = control(); std::scoped_lock lock(c.mutex); auto id = c.next_id++; c.sessions.emplace(id, Receipt{}); return id; }
+ void detach(std::uint64_t id) { auto& c = control(); std::scoped_lock lock(c.mutex); c.sessions.erase(id); }
+ void applied(std::uint64_t id, std::uint64_t revision, bool enabled, long error) {
+@@ -265,6 +304,7 @@ struct LiveIniWatcher::Impl {
+     std::uint32_t start_only_logged{};
+     bool overlay_published{}; // DCS Control (0149)
+     bool multiplier_published{}; // DCS Control (0157)
++    int fg_mode_bits{-1}; // DCS Control (0228): the three mode keys at the last read
+ 
+     // DCS Control (0149): one more watcher alive; the last one gone drops the
+     // overlay's reading.
+@@ -378,6 +418,24 @@ struct LiveIniWatcher::Impl {
+                     live_flow_code(adoption.after), live_flow_code(adoption.before),
+                     static_cast<std::uint64_t>(adoption.keys) | (adoption.revision << 32));
+             }
++            // DCS Control (0228): the frame generation mode. native_frame_gen
++            // with the multiplier's two keys: when one of the three changed
++            // (or a session's first read), native follows the ini and the
++            // key's override is dropped (the app's choice wins). live_settings
++            // result=228: a= the new bits (1 triple_frame_gen, 2
++            // adaptive_frame_gen, 4 native_frame_gen), b= the old, c= 1 when
++            // Native changed (a revision); none for the first read.
++            {
++                const bool native_ini = GetPrivateProfileIntW(L"ofxr", L"native_frame_gen", 0, ini.c_str()) != 0;
++                const int bits = (values.triple_frame_gen ? 1 : 0) | (values.adaptive_frame_gen ? 2 : 0) | (native_ini ? 4 : 0);
++                const bool changed_mode = first || fg_mode_bits < 0 || bits != fg_mode_bits;
++                const bool revised = adopt_live_fg_mode(native_ini, changed_mode);
++                if (!first && fg_mode_bits >= 0 && bits != fg_mode_bits) {
++                    bridge_flight_logger().event(BridgeFlightOperation::live_settings, 228,
++                        static_cast<std::uint64_t>(bits), static_cast<std::uint64_t>(fg_mode_bits), revised ? 1U : 0U);
++                }
++                fg_mode_bits = bits;
++            }
+             // DCS Control (0095): diag_vram, read as GetPrivateProfileIntW reads
+             // it (a missing key: 0). live_settings result=3: a= the new value,
+             // b= the one before (bridge_flight_logger.hpp); none for the first read.
+@@ -529,6 +587,23 @@ extern "C" __declspec(dllexport) int OFXR_LiveFreeCadenceV1() noexcept {
+     return xrfg::embedded::live_free_cadence();
+ }
+ 
++// DCS Control (0228): private, for the tests and the app: bit 0 Native (paused),
++// bits 8-15 the key's override (xrfg::FgMode, 0 none). Its name in the export
++// table is what DCS Control looks for (LiveSettings.FgNativeMarker): the layer
++// takes `[ofxr] native_frame_gen` live and has the frame generation key.
++extern "C" __declspec(dllexport) int OFXR_FgModeV1() noexcept {
++    return (xrfg::embedded::native_requested() ? 1 : 0) |
++        static_cast<int>(static_cast<std::uint32_t>(xrfg::embedded::key_multiplier_override()) << 8);
++}
++
++// DCS Control (0228): private, for the live-ini test: the frame generation key
++// pressed with this mode (xrfg::FgMode 1-4). 1 taken, 0 refused.
++extern "C" __declspec(dllexport) int OFXR_FgModeKeyV1(int mode) noexcept {
++    if (mode < 1 || mode > 4) return 0;
++    try { xrfg::embedded::request_fg_mode_from_key(static_cast<xrfg::FgMode>(mode)); return 1; }
++    catch (...) { return 0; }
++}
++
+ // DCS Control (0157): private, for the live-ini test: the frame multiplier's
+ // reading as the live watcher last published it: -1 none, else found (bit 0),
+ // triple_frame_gen (bit 1), adaptive_frame_gen (bit 2).
+diff --git a/src/core/diagnostic_overlay_model.cpp b/src/core/diagnostic_overlay_model.cpp
+index 9fa7d3a..16a2cdc 100644
+--- a/src/core/diagnostic_overlay_model.cpp
++++ b/src/core/diagnostic_overlay_model.cpp
+@@ -141,6 +141,8 @@ std::string format_generation_line(const DiagnosticInputs& in, DiagnosticColor&
+     const auto& g = in.generation;
+     if (!g.known) { color = DiagnosticColor::grey; return "Framegen: unknown"; }
+     if (g.restart_needed) { color = DiagnosticColor::amber; return "Framegen: restart the game to turn on"; } // 0042
++    // DCS Control (0228): paused on purpose (the key, or Native in the app).
++    if (g.native) { color = DiagnosticColor::green; return "Framegen: native 1x"; }
+     if (!g.enabled) { color = DiagnosticColor::grey; return "Framegen: off"; }
+     if (g.budget_exhausted) { color = DiagnosticColor::red; return "Framegen: fallback (swapchain limit)"; }
+     std::string text = std::string("Framegen: OFXR ") + (g.nvidia && !g.nvidia_unavailable ? "NVIDIA" : "FidelityFX") +
+diff --git a/src/layer/openxr_fps_overlay.cpp b/src/layer/openxr_fps_overlay.cpp
+index b18f682..b75e243 100644
+--- a/src/layer/openxr_fps_overlay.cpp
++++ b/src/layer/openxr_fps_overlay.cpp
+@@ -117,6 +117,19 @@ struct OpenXrFpsOverlay::Impl {
+     // winmm not loaded); hotkey's slot there, -1 for a keyboard key.
+     std::unique_ptr<JoystickButtons> joysticks;
+     int hotkey_joystick{-1};
++    // DCS Control (0228, GitHub #68): the frame generation key
++    // (DCSVR_FG_HOTKEY), its joystick slot, its last state (the press is an
++    // edge), the layer's handler (none: the key is not read), and the line
++    // shown for a moment after it, until flash_until (0 none).
++    DiagnosticHotkey fg_hotkey;
++    int fg_joystick{-1};
++    bool fg_was_down{};
++    FgModeKeyHandler fg_handler;
++    std::string flash_text;
++    std::int64_t flash_until{};
++    [[nodiscard]] bool flashing(std::int64_t now) const noexcept { return flash_until != 0 && now < flash_until; }
++    // The panel is drawn: toggled on, or the key's line for a moment.
++    [[nodiscard]] bool panel_shown(std::int64_t now) const noexcept { return toggle.visible() || flashing(now); }
+     // Held now: the key with exactly its modifiers, or the bound button.
+     [[nodiscard]] bool key_down(const DiagnosticHotkey& key, int joystick_slot) const noexcept {
+         if (key.joystick()) return joysticks && joysticks->down(joystick_slot);
+@@ -556,6 +569,25 @@ struct OpenXrFpsOverlay::Impl {
+         // DCS Control (0227): or its joystick button.
+         if (hotkey.set() && toggle.poll(key_down(hotkey, hotkey_joystick), game_in_foreground()))
+             next_refresh = now;
++        // DCS Control (0228): the frame generation key, on its press.
++        if (fg_handler && fg_hotkey.set()) {
++            const bool down = key_down(fg_hotkey, fg_joystick);
++            const bool pressed = down && !fg_was_down;
++            fg_was_down = down;
++            if (pressed && game_in_foreground()) {
++                try {
++                    flash_text = fg_handler();
++                    flash_until = now + 2'500'000'000LL;
++                    next_refresh = now;
++                } catch (...) {}
++            }
++        }
++        // Its line gone: drawn again (or taken away) at once.
++        if (flash_until != 0 && now >= flash_until) {
++            flash_until = 0;
++            flash_text.clear();
++            next_refresh = now;
++        }
+         if (now < next_refresh) return false;
+         next_refresh = now + 250'000'000;
+         return true;
+@@ -571,6 +603,10 @@ struct OpenXrFpsOverlay::Impl {
+     // What the locked middle step hands the unlocked drawing step.
+     struct RefreshDraw {
+         bool counter{}, panel{}, bgra{};
++        // DCS Control (0228): the key's line, first on the panel; flash_only:
++        // the panel is hidden, so that line alone, in a strip of the panel.
++        std::string flash;
++        bool flash_only{};
+         std::uint32_t number_width{}, number_height{}, panel_width{}, panel_height{};
+         FpsSnapshot snapshot{};
+         DiagnosticInputs inputs;
+@@ -691,7 +727,7 @@ struct OpenXrFpsOverlay::Impl {
+         position = read.position;
+         panel_position = read.panel_position;
+         const bool counter_on = position != FpsOverlayPosition::off;
+-        const bool panel_on = toggle.visible();
++        const bool panel_on = panel_shown(now); // DCS Control (0228): or the key's line
+         if ((!counter_on && !panel_on) || disabled || !read.eye_width) return false;
+         const float left = read.left, right = read.right, down = read.down, up = read.up;
+         if (counter_on) {
+@@ -719,6 +755,10 @@ struct OpenXrFpsOverlay::Impl {
+         draw.number_width = number.width;
+         draw.number_height = number.height;
+         draw.panel = panel_on && create_surface(panel, kDiagnosticPanelWidth, kDiagnosticPanelHeight);
++        if (draw.panel && flashing(now)) { // DCS Control (0228)
++            draw.flash = flash_text;
++            draw.flash_only = !toggle.visible();
++        }
+         if (draw.panel) {
+             draw.panel_width = panel.width;
+             draw.panel_height = panel.height;
+@@ -745,8 +785,18 @@ struct OpenXrFpsOverlay::Impl {
+             upload(number, number_pixels);
+         }
+         if (draw.panel && panel.ready) {
+-            panel.quad.pose.position = {panel_placement.x, panel_placement.y, panel_placement.z};
+-            panel.quad.size = {panel_placement.width, panel_placement.height};
++            // DCS Control (0228): the key's line alone shows the image's first
++            // strip, the edge nearest the counter where the whole panel has it.
++            const float full_height = panel_placement.height;
++            const std::uint32_t rows = draw.flash_only
++                ? std::min<std::uint32_t>(kDiagnosticPanelFlashHeight, panel.height) : panel.height;
++            const float height = panel.height ? full_height * static_cast<float>(rows) / static_cast<float>(panel.height) : full_height;
++            const FpsOverlayPosition corner = panel_position != FpsOverlayPosition::off ? panel_position : position;
++            const bool on_top = corner != FpsOverlayPosition::lower_left && corner != FpsOverlayPosition::lower_right;
++            const float shift = (full_height - height) * 0.5f;
++            panel.quad.pose.position = {panel_placement.x, panel_placement.y + (on_top ? shift : -shift), panel_placement.z};
++            panel.quad.size = {panel_placement.width, height};
++            panel.quad.subImage.imageRect.extent.height = static_cast<std::int32_t>(rows);
+             upload(panel, panel_pixels);
+         }
+     }
+@@ -781,11 +831,15 @@ OpenXrFpsOverlay::OpenXrFpsOverlay(XrInstance instance, XrSession session, XrSys
+     if (!parse_diagnostic_hotkey(environment("DCSVR_DEPTH_HOTKEY"), impl_->depth_hotkey)) impl_->depth_hotkey = {};
+     if (!parse_diagnostic_hotkey(environment("DCSVR_FARDEPTH_HOTKEY"), impl_->far_depth_hotkey)) impl_->far_depth_hotkey = {};
+     impl_->toggle = DiagnosticToggle(environment("DCSVR_DIAG_OVERLAY") == "1");
++    // DCS Control (0228): the frame generation key (read once a handler is set).
++    if (!parse_diagnostic_hotkey(environment("DCSVR_FG_HOTKEY"), impl_->fg_hotkey)) impl_->fg_hotkey = {};
+     // DCS Control (0227): a joystick button for the panel's key.
+     try {
+         auto joysticks = std::make_unique<JoystickButtons>();
+         if (impl_->hotkey.joystick())
+             impl_->hotkey_joystick = joysticks->watch(impl_->hotkey.joy_vendor, impl_->hotkey.joy_product, impl_->hotkey.joy_button);
++        if (impl_->fg_hotkey.joystick()) // DCS Control (0228)
++            impl_->fg_joystick = joysticks->watch(impl_->fg_hotkey.joy_vendor, impl_->fg_hotkey.joy_product, impl_->fg_hotkey.joy_button);
+         if (joysticks->start()) impl_->joysticks = std::move(joysticks);
+     } catch (...) {}
+ }
+@@ -811,7 +865,7 @@ void OpenXrFpsOverlay::application_frame(const XrFrameEndInfo* info) noexcept {
+         {
+             std::scoped_lock lock(impl.mutex);
+             if (!impl.application_frame_begin(info, now)) return;
+-            panel_on = impl.toggle.visible();
++            panel_on = impl.panel_shown(now); // DCS Control (0228)
+             stopped = impl.disabled;
+         }
+         const auto read = impl.read_refresh_inputs(info, panel_on, stopped);
+@@ -832,8 +886,11 @@ void OpenXrFpsOverlay::application_frame(const XrFrameEndInfo* info) noexcept {
+             impl.read_pupil(draw.inputs);
+             impl.read_periphery(draw.inputs);
+             impl.read_far_depth(draw.inputs);
+-            panel_pixels = rasterize_diagnostic_panel(draw.panel_width, draw.panel_height,
+-                format_diagnostic_lines(draw.inputs), draw.bgra);
++            // DCS Control (0228): the key's line first, or alone.
++            std::vector<DiagnosticLine> lines;
++            if (!draw.flash_only) lines = format_diagnostic_lines(draw.inputs);
++            if (!draw.flash.empty()) lines.insert(lines.begin(), {draw.flash, DiagnosticColor::white});
++            panel_pixels = rasterize_diagnostic_panel(draw.panel_width, draw.panel_height, lines, draw.bgra);
+         }
+         std::scoped_lock lock(impl.mutex);
+         impl.refresh_upload(draw, number_pixels, panel_pixels);
+@@ -848,6 +905,11 @@ void OpenXrFpsOverlay::set_vram_status(const VramStatus& status, bool show) noex
+     impl_->vram = status;
+     impl_->show_vram = show;
+ }
++// DCS Control (0228).
++void OpenXrFpsOverlay::set_fg_mode_key_handler(FgModeKeyHandler handler) noexcept {
++    try { std::scoped_lock lock(impl_->mutex); impl_->fg_handler = std::move(handler); }
++    catch (...) {}
++}
+ bool OpenXrFpsOverlay::diagnostic_visible() const noexcept {
+     std::scoped_lock lock(impl_->mutex);
+     return impl_->toggle.visible();
+@@ -904,7 +966,7 @@ XrResult OpenXrFpsOverlay::end_frame(
+     const bool add_number = usable && impl.number.image_valid && !impl.number.failed &&
+         impl.position != FpsOverlayPosition::off;
+     const bool add_panel = usable && impl.panel.ready && impl.panel.image_valid && !impl.panel.failed &&
+-        impl.toggle.visible();
++        impl.panel_shown(now_ns()); // DCS Control (0228)
+     std::uint32_t room = usable && info->layerCount < impl.max_layers ? impl.max_layers - info->layerCount : 0;
+     if (room && (add_number || add_panel)) {
+         std::copy_n(info->layers, info->layerCount, layers.begin());
+diff --git a/src/layer/openxr_layer.cpp b/src/layer/openxr_layer.cpp
+index 761b00c..d19814f 100644
+--- a/src/layer/openxr_layer.cpp
++++ b/src/layer/openxr_layer.cpp
+@@ -1993,6 +1993,10 @@ struct SessionState {
+     std::atomic<std::uint32_t> adaptive_missed_slots{0};
+     // The ini's triple_frame_gen as last read, so a change of it is seen.
+     bool adaptive_ini_triple{};
++    // DCS Control (0228, GitHub #68): Native (generation paused) was in force
++    // at the last multiplier poll; the controllers start over when it ends.
++    // The application's xrEndFrame thread only.
++    bool native_held{};
+     // When the once-per-pair hold last released the application; the start
+     // of its work. The application's xrEndFrame thread only.
+     // DCS Control (0210): under free cadence also a frame's xrWaitFrame
+@@ -7747,6 +7751,30 @@ XrResult layer_destroy_instance_impl(XrInstance instance) {
+     return result;
+ }
+ 
++// DCS Control (0228, GitHub #68): the frame generation key (DCSVR_FG_HOTKEY)
++// pressed with the game in front. The overlay calls it on the application's
++// xrEndFrame thread, under its own lock (nothing here takes it): the next mode
++// (xrfg::next_fg_mode) goes to the control, which pauses or resumes generation
++// on the next xrEndFrame (apply_embedded_control) and hands Auto or 2x to the
++// multiplier poll (apply_live_frame_multiplier). adaptive_switch result=228:
++// a= the new mode, b= the one before (xrfg::FgMode: 1 Native, 2 Auto, 3 2x,
++// 4 3x), c= 1 when the session can change its multiplier. Returns the line the
++// panel shows for a moment.
++std::string fg_mode_key_pressed(SessionState& state) {
++    const bool native = xrfg::embedded::native_requested();
++    const bool adaptive = state.adaptive_active.load();
++    const std::uint32_t multiplier = state.frames_per_application_frame.load();
++    const xrfg::FgMode current = xrfg::current_fg_mode(native, adaptive, multiplier);
++    const bool switchable = state.triple_switchable;
++    const xrfg::FgMode next = xrfg::next_fg_mode(
++        current, switchable, xrfg::current_fg_mode(false, adaptive, multiplier));
++    xrfg::embedded::request_fg_mode_from_key(next);
++    xrfg::bridge_flight_logger().event(
++        xrfg::BridgeFlightOperation::adaptive_switch, 228,
++        static_cast<std::uint64_t>(next), static_cast<std::uint64_t>(current), switchable ? 1U : 0U);
++    return xrfg::fg_mode_label(next);
++}
++
+ XrResult layer_create_session_impl(
+     XrInstance instance,
+     const XrSessionCreateInfo* create_info,
+@@ -7911,6 +7939,12 @@ XrResult layer_create_session_impl(
+     state->menu_enabled = initial_control.desired.enabled;
+     state->dlss_motion_vectors = initial_control.desired.motion_vectors == 1;
+     state->control_revision = initial_control.revision;
++    // DCS Control (0228): a session started in Native makes its devices as
++    // for generation on (so the key or the app can resume it) and pauses on
++    // its first xrEndFrame, through apply_embedded_control.
++    if (initial_control.native && initial_control.desired.enabled) {
++        state->control_revision = 0;
++    }
+     xrfg::embedded::applied(state->control_id, state->control_revision, state->menu_enabled, 0);
+     XrStructureType binding_structure_type = XR_TYPE_UNKNOWN;
+     if (create_info != nullptr) {
+@@ -8348,6 +8382,7 @@ XrResult layer_create_session_impl(
+         // DCS Control (0042): its swapchain calls go through the session's
+         // runtime-entry gate, as every other runtime call of the layer does.
+         SessionState* const gated_session = state.get();
++        SessionState* const keyed_session = state.get(); // DCS Control (0228)
+         state->fps_overlay->set_runtime_gate(
+             [gated_session](const std::function<void()>& call) {
+                 return try_with_runtime_entry(gated_session, call);
+@@ -8356,6 +8391,12 @@ XrResult layer_create_session_impl(
+         // watcher (made at the start of this call), not from the file on the
+         // application's frame thread every 250 ms.
+         state->fps_overlay->set_ini_source(&xrfg::embedded::live_overlay_ini);
++        // DCS Control (0228): the frame generation key, with frame generation
++        // on at the start (a session without it has nothing to switch).
++        if (initial_control.desired.enabled) {
++            state->fps_overlay->set_fg_mode_key_handler(
++                [keyed_session](void) { return fg_mode_key_pressed(*keyed_session); });
++        }
+     } catch (...) {}
+     // DCS Control (0019): with generation off ([ofxr] enabled=0, read once at
+     // instance creation) nothing would ever use this D3D12 device and its
+@@ -19485,7 +19526,10 @@ void apply_embedded_control(const std::shared_ptr<SessionState>& state) {
+     const bool quality_changed = options.fg_quality != state->nvidia_options.fg_quality;
+     // DCS Control (0123): a change of those alone, generation on before and
+     // after: an arming thread's work is kept (its take-in applies them).
+-    const bool settings_only = !changed && was_enabled && control.desired.enabled;
++    // DCS Control (0228): Native runs the revision as disabled; desired.enabled
++    // (the ini's `enabled`, start-only for DCS Control) is left as it is.
++    const bool wanted_enabled = control.desired.enabled && !control.native;
++    const bool settings_only = !changed && was_enabled && wanted_enabled;
+     // Enumeration is excluded by frame_call_mutex, so newly created contexts
+     // also see this tuple. A partial failure remains bypass, never mixed flow.
+     state->optical_flow_backend = backend;
+@@ -19495,7 +19539,7 @@ void apply_embedded_control(const std::shared_ptr<SessionState>& state) {
+     // D3D12 device (0019), and making one under a running game is too risky:
+     // an enable is refused (the panel and log say a restart is needed)
+     // rather than reported applied while nothing generates.
+-    const bool restart_needed = control.desired.enabled && !state->d3d12_device;
++    const bool restart_needed = wanted_enabled && !state->d3d12_device;
+     state->generation_restart_needed = restart_needed;
+     if (restart_needed) {
+         result = E_ILLEGAL_STATE_CHANGE;
+@@ -19579,7 +19623,7 @@ void apply_embedded_control(const std::shared_ptr<SessionState>& state) {
+     }
+     state->control_revision = control.revision;
+     state->control_reconfigure_required = FAILED(result);
+-    state->menu_enabled = SUCCEEDED(result) && control.desired.enabled;
++    state->menu_enabled = SUCCEEDED(result) && wanted_enabled;
+     if (state->fps_overlay) state->fps_overlay->reset_metrics();
+     xrfg::embedded::applied(state->control_id, control.revision, state->menu_enabled, result);
+     xrfg::bridge_flight_logger().event(xrfg::BridgeFlightOperation::embedded_configuration,
+@@ -20742,6 +20786,14 @@ void apply_scene_change(const std::shared_ptr<SessionState>& state) noexcept {
+     if (file_read != nullptr) {
+         *file_read = !from_watcher;
+     }
++    // DCS Control (0228): the frame generation key's Auto or 2x, until the
++    // app writes the mode keys again (the watcher then drops it).
++    const xrfg::FgMode key = xrfg::embedded::key_multiplier_override();
++    if (key != xrfg::FgMode::none) {
++        values.found = true;
++        values.adaptive_frame_gen = key == xrfg::FgMode::automatic;
++        if (key != xrfg::FgMode::automatic) values.triple_frame_gen = key == xrfg::FgMode::fixed3;
++    }
+     return values;
+ }
+ 
+@@ -20752,6 +20804,37 @@ void apply_live_frame_multiplier(
+         if (!state->triple_switchable) {
+             return;
+         }
++        // DCS Control (0228, GitHub #68): nothing is generated while Native
++        // pauses generation (apply_embedded_control runs it as disabled), so
++        // nothing is decided: the controllers would judge frames that were
++        // never generated. The ini's mode is taken when it ends, by the poll
++        // below; adaptive control and adaptive cadence start over from the
++        // multiplier the session holds, as at a scene change.
++        if (xrfg::embedded::native_requested()) {
++            state->native_held = true;
++            return;
++        }
++        if (state->native_held) {
++            state->native_held = false;
++            const auto resumed_ns = steady_nanoseconds(std::chrono::steady_clock::now());
++            const std::uint32_t held = state->frames_per_application_frame;
++            {
++                std::scoped_lock adaptive_lock(state->adaptive_mutex);
++                if (state->adaptive_active.load()) {
++                    state->adaptive_controller.start(held, resumed_ns);
++                }
++                if (state->cadence_running.load()) {
++                    state->cadence_controller.start(resumed_ns);
++                }
++            }
++            if (state->cadence_running.load()) {
++                state->cadence_hold = 2;
++            }
++            state->adaptive_missed_slots = 0;
++            state->adaptive_late_leaders = 0;
++            // At once: the key's or the app's mode is read on this call.
++            state->triple_poll_at = std::chrono::steady_clock::time_point{};
++        }
+         // DCS Control (0029): nothing is generated while the stall latch is
+         // tripped, and a switch would wait for a presenter that may not
+         // drain. Decided again once it is re-armed.
+@@ -21882,6 +21965,8 @@ XrResult layer_end_frame_impl(
+             ? cadence_shown : state->frames_per_application_frame.load();
+         generation.adaptive = state->adaptive_active.load() || state->cadence_running.load();
+         generation.restart_needed = state->generation_restart_needed.load();
++        // DCS Control (0228): paused on purpose, not off.
++        generation.native = !generation.enabled && xrfg::embedded::native_requested();
+         // DCS VR Control (0007): `[ofxr] diag_vram`.
+         std::optional<xrfg::VramStatus> vram;
+         if (state->diag_vram && state->gpu_stats) {
+diff --git a/tests/fg_mode_key_tests.cpp b/tests/fg_mode_key_tests.cpp
+new file mode 100644
+index 0000000..af8bcdd
+--- /dev/null
++++ b/tests/fg_mode_key_tests.cpp
+@@ -0,0 +1,66 @@
++// DCS Control (0228, GitHub #68): the frame generation key's modes and the
++// panel's lines for them.
++#include "xrfg/diagnostic_overlay_model.hpp"
++#include "xrfg/fg_mode_key.hpp"
++#include <iostream>
++#include <stdexcept>
++#include <string>
++
++namespace {
++void require(bool pass, const std::string& message) { if (!pass) throw std::runtime_error(message); }
++}
++
++int main() {
++    try {
++        using namespace xrfg;
++        // What a session runs.
++        static_assert(current_fg_mode(true, true, 3) == FgMode::native);
++        static_assert(current_fg_mode(false, true, 2) == FgMode::automatic);
++        static_assert(current_fg_mode(false, false, 2) == FgMode::fixed2);
++        static_assert(current_fg_mode(false, false, 3) == FgMode::fixed3);
++        // The cycle: Native, Auto, 2x, Native; a fixed 3x goes to Native.
++        static_assert(next_fg_mode(FgMode::native, true, FgMode::automatic) == FgMode::automatic);
++        static_assert(next_fg_mode(FgMode::automatic, true, FgMode::automatic) == FgMode::fixed2);
++        static_assert(next_fg_mode(FgMode::fixed2, true, FgMode::fixed2) == FgMode::native);
++        static_assert(next_fg_mode(FgMode::fixed3, true, FgMode::fixed3) == FgMode::native);
++        // Three presses from any mode come back to it (3x leaves the cycle).
++        for (const auto start : {FgMode::native, FgMode::automatic, FgMode::fixed2}) {
++            FgMode mode = start;
++            for (int i = 0; i < 3; ++i) mode = next_fg_mode(mode, true, FgMode::automatic);
++            require(mode == start, "the cycle has three steps");
++        }
++        // A session that holds its multiplier only pauses and resumes.
++        static_assert(next_fg_mode(FgMode::fixed2, false, FgMode::fixed2) == FgMode::native);
++        static_assert(next_fg_mode(FgMode::native, false, FgMode::fixed2) == FgMode::fixed2);
++        static_assert(next_fg_mode(FgMode::native, false, FgMode::fixed3) == FgMode::fixed3);
++        static_assert(next_fg_mode(FgMode::native, false, FgMode::native) == FgMode::fixed2);
++        // The panel's line after the key.
++        require(fg_mode_label(FgMode::native) == "Frame generation: Native (1x)", "native label");
++        require(fg_mode_label(FgMode::automatic) == "Frame generation: Auto", "auto label");
++        require(fg_mode_label(FgMode::fixed2) == "Frame generation: 2x", "2x label");
++        require(fg_mode_label(FgMode::fixed3) == "Frame generation: 3x", "3x label");
++        require(fg_mode_label(FgMode::native).size() <= diagnostic_panel_columns(kDiagnosticPanelWidth), "the line fits");
++        // The Framegen line while Native pauses generation.
++        DiagnosticInputs in{};
++        in.generation = {true, false, true, false, false, 2};
++        DiagnosticColor color{};
++        require(format_generation_line(in, color) == "Framegen: off" && color == DiagnosticColor::grey, "off stays off");
++        in.generation.native = true;
++        require(format_generation_line(in, color) == "Framegen: native 1x" && color == DiagnosticColor::green, "native line");
++        // The strip shown alone holds the first line and fits the rasteriser's margins.
++        require(kDiagnosticPanelFlashHeight >= 30 && kDiagnosticPanelFlashHeight < kDiagnosticPanelHeight, "flash strip");
++        const auto pixels = rasterize_diagnostic_panel(kDiagnosticPanelWidth, kDiagnosticPanelHeight,
++            {{fg_mode_label(FgMode::native), DiagnosticColor::white}}, false);
++        bool ink_in_strip = false, ink_below = false;
++        for (std::uint32_t y = 0; y < kDiagnosticPanelHeight; ++y)
++            for (std::uint32_t x = 0; x < kDiagnosticPanelWidth; ++x)
++                if (pixels[static_cast<std::size_t>(y) * kDiagnosticPanelWidth + x] != 0x99000000u)
++                    (y < kDiagnosticPanelFlashHeight ? ink_in_strip : ink_below) = true;
++        require(ink_in_strip && !ink_below, "the key's line is drawn inside the strip");
++        std::cout << "Frame generation key modes, labels and panel strip passed\n";
++        return 0;
++    } catch (const std::exception& error) {
++        std::cerr << error.what() << '\n';
++        return 1;
++    }
++}
+diff --git a/tests/layer_manual_disarm_tests.cpp b/tests/layer_manual_disarm_tests.cpp
+index d966081..35dc3c6 100644
+--- a/tests/layer_manual_disarm_tests.cpp
++++ b/tests/layer_manual_disarm_tests.cpp
+@@ -420,6 +420,42 @@ int main(int argc, char** argv) {
+                 require(live_free() == 1, "live ini: a missing file keeps the last reading (0220)");
+                 replace(live_ini_written);
+                 require(free_reads(0), "live ini: the file back as it was reads off (0220)");
++                // DCS Control (0228, GitHub #68): `[ofxr] native_frame_gen` and
++                // the frame generation key (OFXR_FgModeV1: bit 0 Native, bits
++                // 8-15 the key's override). The key's choice holds until the
++                // app writes one of the three mode keys again.
++                {
++                    using FgModeRead = int (*)();
++                    using FgModeKey = int (*)(int);
++                    const auto fg_mode = reinterpret_cast<FgModeRead>(GetProcAddress(module, "OFXR_FgModeV1"));
++                    const auto fg_key = reinterpret_cast<FgModeKey>(GetProcAddress(module, "OFXR_FgModeKeyV1"));
++                    require(fg_mode != nullptr && fg_key != nullptr, "live ini: the frame generation mode exports (0228)");
++                    const auto fg_reads = [&](int expected) {
++                        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(3);
++                        while (fg_mode() != expected && std::chrono::steady_clock::now() < until) {
++                            Sleep(20);
++                        }
++                        return fg_mode() == expected;
++                    };
++                    require(fg_reads(0), "live ini: no native_frame_gen, no key: generating (0228)");
++                    replace(with_free("native_frame_gen=1\n"));
++                    require(fg_reads(1), "live ini: native_frame_gen=1 pauses generation (0228)");
++                    require(fg_key(2) == 1 && fg_mode() == (2 << 8), "live ini: the key's Auto resumes, overriding the multiplier keys (0228)");
++                    require(fg_key(3) == 1 && fg_mode() == (3 << 8), "live ini: the key's 2x (0228)");
++                    require(fg_key(1) == 1 && fg_mode() == (1 | (3 << 8)), "live ini: the key's Native keeps the 2x for its resume (0228)");
++                    require(fg_key(0) == 0 && fg_key(5) == 0, "live ini: no mode outside 1-4 (0228)");
++                    Sleep(600);
++                    require(fg_mode() == (1 | (3 << 8)), "live ini: an unchanged file keeps the key's choice (0228)");
++                    replace(with_free("native_frame_gen=0\n"));
++                    require(fg_reads(0), "live ini: the app's write wins: generating, the override dropped (0228)");
++                    require(fg_key(1) == 1 && fg_mode() == 1, "live ini: the key's Native from the app's mode (0228)");
++                    replace(live_ini_written);
++                    require(fg_reads(1), "live ini: a file whose mode keys did not change keeps the key's Native (0228)");
++                    replace(with_free("adaptive_frame_gen=1\n"));
++                    require(fg_reads(0), "live ini: a multiplier key written resumes from Native (0228)");
++                    replace(live_ini_written);
++                    require(fg_reads(0), "live ini: back as it was (0228)");
++                }
+                 // DCS Control (0216): the submission trace's switch is the
+                 // watcher's too: off with this file, on with the ini key,
+                 // back off, on with the flag file next to the layer, back

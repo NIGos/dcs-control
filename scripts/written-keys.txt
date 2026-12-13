@@ -386,6 +386,7 @@ Ofxr	ofxr	hud_symbology
 Ofxr	ofxr	lazy_runtime_reclaim_ms
 Ofxr	ofxr	leader_lead_fixed
 Ofxr	ofxr	motion_vectors
+Ofxr	ofxr	native_frame_gen
 Ofxr	ofxr	nvidia_bidirectional
 Ofxr	ofxr	nvidia_edge_choice
 Ofxr	ofxr	nvidia_input_scale

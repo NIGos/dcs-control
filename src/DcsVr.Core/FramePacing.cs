@@ -14,7 +14,7 @@ public static class FramePacing
         FpsLimitMode.Preserve => null,
         FpsLimitMode.RuntimeHeadroom => 300,
         // Never below DCS's own minimum (30): 3× at 72 or 75 Hz would ask for 24-25 FPS.
-        FpsLimitMode.MatchRefresh => Math.Max(30, profile.HeadsetRefreshHz / CapDivider(profile)),
+        FpsLimitMode.MatchRefresh => Math.Max(30, profile.HeadsetRefreshHz / WrittenCapDivider(profile)),
         FpsLimitMode.Custom => profile.RenderedFpsCap,
         _ => throw new InvalidDataException("Unknown FPS limit mode.")
     };
@@ -22,7 +22,7 @@ public static class FramePacing
     /// <summary>The frame limit that is written. Frame generation only when needed works only when DCS may render the
     /// full refresh rate, so with it Keep becomes Match refresh; an explicit Custom or 300 FPS limit stays as chosen.</summary>
     public static FpsLimitMode EffectiveLimit(VrProfile profile) =>
-        profile.FpsLimit == FpsLimitMode.Preserve && profile.UsesAdaptiveCadence ? FpsLimitMode.MatchRefresh : profile.FpsLimit;
+        profile.FpsLimit == FpsLimitMode.Preserve && (profile.UsesAdaptiveCadence || profile.StartsNative) ? FpsLimitMode.MatchRefresh : profile.FpsLimit;
 
     public static CadencePlan Describe(VrProfile profile, InventorySnapshot? inventory = null)
     {
@@ -34,7 +34,9 @@ public static class FramePacing
         {
             FpsLimitMode.Preserve => cap is null ? "Keeps DCS's own limit (none set)" : "Keeps DCS's own limit",
             FpsLimitMode.RuntimeHeadroom => "Very high (300 FPS); the headset still sets the pace",
-            FpsLimitMode.MatchRefresh => profile.UsesAdaptiveCadence ? (profile.FpsLimit == FpsLimitMode.Preserve ? "Set to the refresh rate for Only when needed (instead of keeping DCS's own limit)" : "The full refresh rate; generated frames only while DCS falls behind") : fg ? (profile.FrameGenFactor == VrProfile.FrameGenAuto ? "Half the refresh rate; a second generated frame while DCS falls behind" : Multiplier(profile) == 3 ? "A third of the refresh rate, for two generated frames" : "Half the refresh rate, for one generated frame") : "The full refresh rate; frame generation is off",
+            FpsLimitMode.MatchRefresh => profile.StartsNative ? (profile.FpsLimit == FpsLimitMode.Preserve ? "Set to the refresh rate for Native (instead of keeping DCS's own limit)" : "The full refresh rate; no generated frames until you switch")
+                : WrittenCapDivider(profile) == 1 && fg && !profile.UsesAdaptiveCadence ? "The full refresh rate, so the frame generation key can switch to Native; the headset still sets the pace"
+                : profile.UsesAdaptiveCadence ? (profile.FpsLimit == FpsLimitMode.Preserve ? "Set to the refresh rate for Only when needed (instead of keeping DCS's own limit)" : "The full refresh rate; generated frames only while DCS falls behind") : fg ? (profile.FrameGenFactor == VrProfile.FrameGenAuto ? "Half the refresh rate; a second generated frame while DCS falls behind" : Multiplier(profile) == 3 ? "A third of the refresh rate, for two generated frames" : "Half the refresh rate, for one generated frame") : "The full refresh rate; frame generation is off",
             _ => "Custom limit"
         };
         // The output ceiling stays cap × Multiplier: with frame generation only when needed, a lower cap still gets
@@ -46,12 +48,18 @@ public static class FramePacing
 
     /// <summary>Displayed frames per rendered frame for the profile's frame generation. Auto targets 2 (half the
     /// refresh rate); OFXR drops to 3 only while DCS cannot hold that.</summary>
-    public static int Multiplier(VrProfile profile) => profile.FrameGen == FrameGeneration.Off ? 1 : profile.FrameGenFactor == 3 ? 3 : 2;
+    public static int Multiplier(VrProfile profile) => profile.FrameGen == FrameGeneration.Off || profile.StartsNative ? 1 : profile.FrameGenFactor == 3 ? 3 : 2;
 
     /// <summary>The refresh rate divided by this is the frame rate DCS should render: 1 with frame generation only when
     /// needed (<see cref="VrProfile.UsesAdaptiveCadence"/>: DCS renders at the full refresh rate), otherwise
     /// <see cref="Multiplier"/>.</summary>
-    public static int CapDivider(VrProfile profile) => profile.UsesAdaptiveCadence ? 1 : Multiplier(profile);
+    /// Native (<see cref="VrProfile.StartsNative"/>) renders at the full refresh rate too.
+    public static int CapDivider(VrProfile profile) => profile.UsesAdaptiveCadence || profile.StartsNative ? 1 : Multiplier(profile);
+
+    /// <summary>The divider Match refresh writes: <see cref="CapDivider"/>, or 1 while the frame generation key is bound
+    /// (GitHub #68), so Native from the key is not held at half the refresh rate (DCS reads its limit only at start). OFXR
+    /// still paces DCS at half or a third of the refresh rate while it generates.</summary>
+    public static int WrittenCapDivider(VrProfile profile) => profile.UsesFrameGenModeKey ? 1 : CapDivider(profile);
 
     public static double? PositiveNumber(string? raw) => double.TryParse(raw, NumberStyles.Float, CultureInfo.InvariantCulture, out var n) && double.IsFinite(n) && n > 0 ? n : null;
 
@@ -61,10 +69,12 @@ public static class FramePacing
         var checks = new List<ReadinessCheck>
         {
             new("fps-cap", plan.DcsCap is null ? CheckState.Manual : CheckState.Pass, "DCS frame limit", plan.CapDescription + (plan.DcsCap is null ? "." : string.Create(CultureInfo.InvariantCulture, $": {plan.DcsCap:0.###} FPS.")) + " Your original value is backed up and comes back with Back to stock DCS."),
-            new("refresh-rate", HeadsetRefresh.ReadFor(profile) is null ? CheckState.Manual : CheckState.Pass, "Refresh rate", (HeadsetRefresh.ReadFor(profile) is { } read ? string.Create(CultureInfo.InvariantCulture, $"{read.Source}: {profile.HeadsetRefreshHz:0.###} Hz.") : string.Create(CultureInfo.InvariantCulture, $"Make sure the headset runs at {profile.HeadsetRefreshHz:0.###} Hz ") + RefreshSoftware(profile.Runtime) + ".") + string.Create(CultureInfo.InvariantCulture, $" DCS needs to render {plan.RequiredRenderedFps:0.###} FPS") + (plan.FrameGeneration ? (profile.UsesAdaptiveCadence ? "; frames are generated only while it falls behind (2×, 3× when needed)." : profile.FrameGenFactor == VrProfile.FrameGenAuto ? ", plus one generated frame per rendered frame (two while DCS falls behind)." : Multiplier(profile) == 3 ? ", plus two generated frames per rendered frame (3×)." : ", plus one generated frame per rendered frame (2×).") : "; frame generation is off.") + " " + plan.Note)
+            new("refresh-rate", HeadsetRefresh.ReadFor(profile) is null ? CheckState.Manual : CheckState.Pass, "Refresh rate", (HeadsetRefresh.ReadFor(profile) is { } read ? string.Create(CultureInfo.InvariantCulture, $"{read.Source}: {profile.HeadsetRefreshHz:0.###} Hz.") : string.Create(CultureInfo.InvariantCulture, $"Make sure the headset runs at {profile.HeadsetRefreshHz:0.###} Hz ") + RefreshSoftware(profile.Runtime) + ".") + string.Create(CultureInfo.InvariantCulture, $" DCS needs to render {plan.RequiredRenderedFps:0.###} FPS") + (plan.FrameGeneration ? (profile.StartsNative ? "; Native generates no frames until you switch to Auto or 2×." : profile.UsesAdaptiveCadence ? "; frames are generated only while it falls behind (2×, 3× when needed)." : profile.FrameGenFactor == VrProfile.FrameGenAuto ? ", plus one generated frame per rendered frame (two while DCS falls behind)." : Multiplier(profile) == 3 ? ", plus two generated frames per rendered frame (3×)." : ", plus one generated frame per rendered frame (2×).") : "; frame generation is off.") + " " + plan.Note)
         };
         // With frame generation only when needed, a lower limit still reaches the refresh rate (frames are then always
         // generated), so the check says what it costs instead of "too low".
+        if (plan.DcsCap is { } keyCap && keyCap + .01 < profile.HeadsetRefreshHz && profile.UsesFrameGenModeKey && !profile.UsesAdaptiveCadence && !profile.StartsNative)
+            checks.Add(new("fg-key-cap", CheckState.Warning, "Frame limit below the refresh rate", string.Create(CultureInfo.InvariantCulture, $"Native from the frame generation key runs at most at {keyCap:0.###} FPS, DCS's frame limit. For Native at {profile.HeadsetRefreshHz:0.###} Hz, set Frame limit to Match refresh.")));
         if (plan.DcsCap is { } capped && capped + .01 < plan.RequiredRenderedFps && profile.UsesAdaptiveCadence)
             checks.Add(new("adaptive-cadence-cap", CheckState.Warning, "Frame limit below the refresh rate", string.Create(CultureInfo.InvariantCulture, $"Only when needed needs a frame limit equal to the refresh rate, {profile.HeadsetRefreshHz:0.###} FPS. At {capped:0.###} FPS frames are always generated. Set Frame limit to Match refresh.")));
         else if (plan.DcsCap is { } cap && cap + .01 < plan.RequiredRenderedFps)

@@ -412,7 +412,7 @@ function featureSummary(key, p) {
   }
   if (key === 'framegen') {
     if (p.frameGen === 'Off') return 'Rendered frames only';
-    const adaptive = usesAdaptiveCadence(p), factor = adaptive ? 'Only when needed' : p.frameGenFactor === 0 ? '2× or 3×' : `Always ${p.frameGenFactor}×`;
+    const adaptive = usesAdaptiveCadence(p), factor = startsNative(p) ? 'Native' : adaptive ? 'Only when needed' : p.frameGenFactor === 0 ? '2× or 3×' : `Always ${p.frameGenFactor}×`;
     return `${factor} · ${p.frameGen === 'Nvidia' ? 'NVIDIA' : 'FidelityFX'}${usesFoveatedFg(p) ? ' · foveated' : ''} · DCS renders ${adaptive ? 'up to ' : ''}${Number((refreshHz(p)/capDivider(p)).toFixed(1))} FPS`;
   }
   // The flight helpers on the same page run with or without CPU Boost.
@@ -666,11 +666,24 @@ function parseKey(value) {
   const m = /^(\d{1,3}):([0-7])$/.exec(String(value).trim()); if (!m) return null;
   const vk = Number(m[1]), mods = Number(m[2]); return vk <= 254 && (vk || !mods) ? [vk,mods] : null;
 }
+/** A joystick button, "joy:VVVV:PPPP:B" (NeuralHotkeys.TryParseJoystick): [vendor, product, button], else null. */
+function parseJoy(value) {
+  const m = /^joy:([0-9a-f]{4}):([0-9a-f]{4}):(\d{1,2})$/i.exec(String(value ?? '').trim()); if (!m) return null;
+  const button = Number(m[3]); return button >= 1 && button <= 32 ? [parseInt(m[1],16), parseInt(m[2],16), button] : null;
+}
+/** A key or a joystick button is set (NeuralHotkeys.Bound). */
+const keyBound = (value, fallback) => Boolean(parseJoy(value ?? fallback) || parseKey(value ?? fallback)?.[0]);
 // </uses-rules>
 const keyName = vk => vk >= 0x70 && vk <= 0x87 ? 'F'+(vk-0x6F) : (vk >= 48 && vk <= 57) || (vk >= 65 && vk <= 90) ? String.fromCharCode(vk) : vk >= 96 && vk <= 105 ? 'Num '+(vk-96) : KEY_NAMES[vk] || 'Key '+vk;
 const modifierNames = mods => [mods & 1 ? 'Ctrl' : null, mods & 2 ? 'Alt' : null, mods & 4 ? 'Shift' : null].filter(Boolean);
 const keyLabel = k => !k || !k[0] ? 'Off' : [...modifierNames(k[1]), keyName(k[0])].join('+');
 const keyCode = k => k[0]+':'+k[1];
+/** The label of a stored key or joystick button ("Joystick button 5"), with the field's default when it is unset. */
+const hex4 = n => n.toString(16).toUpperCase().padStart(4,'0');
+const joyCode = j => `joy:${hex4(j[0])}:${hex4(j[1])}:${j[2]}`;
+const hotkeyText = (value, fallback) => (j => j ? 'Joystick button '+j[2] : keyLabel(parseKey(value ?? fallback) ?? parseKey(fallback)))(parseJoy(value ?? fallback));
+/** The same key or button (NeuralHotkeys.Same). */
+const sameKey = (a, b) => { const ja = parseJoy(a), jb = parseJoy(b); if (ja || jb) return Boolean(ja && jb && joyCode(ja) === joyCode(jb)); const ka = parseKey(a), kb = parseKey(b); return Boolean(ka && kb && ka[0] && keyCode(ka) === keyCode(kb)); };
 const worksAlone = vk => (vk >= 0x70 && vk <= 0x87) || [19,145,45,36,35,33,34].includes(vk);
 /** Why a key cannot be used, as NeuralHotkeys.Problem says it; null when it can. */
 function keyProblem([vk,mods]) {
@@ -689,28 +702,57 @@ const HOTKEYS = {
   depthBoostToggleKey:{others:['neuralToggleKey','diagnosticOverlayKey','engineToggleKey','pupilShiftToggleKey','farDepthToggleKey','colorModeKey'],used:p => usesDepthBoost(p),name:'Depth boost',fallback:'121:6'},
   farDepthToggleKey:{others:['neuralToggleKey','diagnosticOverlayKey','engineToggleKey','pupilShiftToggleKey','depthBoostToggleKey','colorModeKey'],used:p => usesFarDepth(p),name:'Far depth',fallback:'119:6'},
   colorModeKey:{others:['neuralToggleKey','diagnosticOverlayKey','engineToggleKey','pupilShiftToggleKey','depthBoostToggleKey','farDepthToggleKey'],used:p => !p.desktop,name:'Color mode',fallback:'Off'},
+  // GitHub #68 and #71: cycles Native, Auto and 2× in flight; this key and the headset panel's also take a joystick button.
+  frameGenModeKey:{others:['neuralToggleKey','diagnosticOverlayKey','engineToggleKey','pupilShiftToggleKey','depthBoostToggleKey','farDepthToggleKey','colorModeKey'],used:p => !p.desktop && p.frameGen !== 'Off',name:'frame generation',fallback:'Off',joystick:true},
   audioToggleKey:{others:['neuralToggleKey','diagnosticOverlayKey','engineToggleKey','pupilShiftToggleKey','depthBoostToggleKey','farDepthToggleKey','colorModeKey'],used:p => Boolean(p.binauralAudio),name:'3D audio',fallback:'117:6'}
 };
-// 3D audio's key is a key of its own for every other in-flight key too.
+// 3D audio's key is a key of its own for every other in-flight key too, and so is the frame generation key.
 Object.keys(HOTKEYS).filter(k => k !== 'audioToggleKey').forEach(k => HOTKEYS[k].others.push('audioToggleKey'));
+Object.keys(HOTKEYS).filter(k => k !== 'frameGenModeKey').forEach(k => HOTKEYS[k].others.push('frameGenModeKey'));
+HOTKEYS.diagnosticOverlayKey.joystick = true;
 /** Ctrl+Alt+F8 to F12 and Ctrl+Alt+Page Up/Down, with or without Shift, belong to the engine optimizations module itself. */
 const engineReserved = ([vk,mods]) => (mods & 3) === 3 && ((vk >= 0x77 && vk <= 0x7B) || vk === 33 || vk === 34);
 const isDcsDefault = k => Boolean(k && k[0] && state?.dcsDefaultKeys?.includes(keyCode(k)));
 /** The recorded key, and a note when DCS binds it by default (it still works; DCS reacts too). */
 function showHotkey(f, message, kind) {
-  if (!f.input.classList.contains('capturing')) f.input.innerHTML = `<kbd>${escape(keyLabel(parseKey(f.input.value) ?? parseKey(HOTKEYS[f.path].fallback)))}</kbd>`;
-  const k = parseKey(f.input.value), note = $('keynote-'+f.path), fallback = parseKey(HOTKEYS[f.path].fallback), reset = $('default-'+f.path);
+  if (!f.input.classList.contains('capturing')) f.input.innerHTML = `<kbd>${escape(hotkeyText(f.input.value || null, HOTKEYS[f.path].fallback))}</kbd>`;
+  const joy = parseJoy(f.input.value), k = parseKey(f.input.value), note = $('keynote-'+f.path), fallback = parseKey(HOTKEYS[f.path].fallback), reset = $('default-'+f.path);
   // Default shows only while the key differs from its default (an earlier version's spelling of the same key does not).
-  if (reset) { reset.hidden = !k || keyCode(k) === keyCode(fallback) || f.input.classList.contains('capturing'); reset.disabled = f.input.disabled; reset.title = 'Back to '+keyLabel(fallback); }
+  if (reset) { reset.hidden = (!k && !joy) || (k && keyCode(k) === keyCode(fallback)) || f.input.classList.contains('capturing'); reset.disabled = f.input.disabled; reset.title = 'Back to '+keyLabel(fallback); }
   if (!message && isDcsDefault(k)) { message = `DCS also uses ${keyLabel(k)} by default.`; kind = 'warn'; }
+  if (!message && joy) message = `Device ${hex4(joy[0])}:${hex4(joy[1])}. Works while DCS is in front.`;
   note.textContent = message || ''; note.className = 'hotkey-note' + (kind ? ' '+kind : '');
 }
 /** Click, then press the combination: Esc cancels, Backspace clears (Off). Keys used by Windows, keys without a
  *  modifier (other than F-keys and the like) and the other in-flight key are refused; a DCS default is accepted with a note. */
 function captureHotkey(f) {
   const button = f.input, info = HOTKEYS[f.path];
-  const stop = message => { button.classList.remove('capturing'); button.removeAttribute('aria-pressed'); window.removeEventListener('keydown',onKey,true); window.removeEventListener('keyup',onUp,true); showHotkey(f,message,message ? 'error' : null); };
-  const prompt = mods => { button.innerHTML = `<kbd>${escape(mods ? modifierNames(mods).join('+')+'+…' : 'Press keys…')}</kbd>`; };
+  let joyTimer = null, joyHeld = null;
+  const stop = message => { button.classList.remove('capturing'); button.removeAttribute('aria-pressed'); window.removeEventListener('keydown',onKey,true); window.removeEventListener('keyup',onUp,true); clearTimeout(joyTimer); joyTimer = null; showHotkey(f,message,message ? 'error' : null); };
+  const prompt = mods => { button.innerHTML = `<kbd>${escape(mods ? modifierNames(mods).join('+')+'+…' : info.joystick ? 'Press keys or a button…' : 'Press keys…')}</kbd>`; };
+  /** A joystick button pressed since capture began (GitHub #71): the buttons held at the start are ignored until released. */
+  function pollJoysticks() {
+    request('joystickButtons').then(devices => {
+      if (!button.classList.contains('capturing')) return;
+      const held = new Map((devices || []).map(d => [hex4(d.vendor)+':'+hex4(d.product), d.buttons >>> 0]));
+      if (joyHeld === null) joyHeld = held;
+      else for (const d of devices || []) {
+        const id = hex4(d.vendor)+':'+hex4(d.product), before = joyHeld.get(id) ?? 0, pressed = (d.buttons >>> 0) & ~before;
+        joyHeld.set(id, before & (d.buttons >>> 0));
+        if (pressed) {
+          const next = joyCode([d.vendor, d.product, 31 - Math.clz32(pressed & -pressed) + 1]);
+          const taken = info.others.find(o => HOTKEYS[o].used(profile) && sameKey(profile[o] ?? HOTKEYS[o].fallback, next));
+          if (taken) { showHotkey(f,`Joystick button ${parseJoy(next)[2]} is already the ${HOTKEYS[taken].name} key.`,'error'); prompt(0); break; }
+          const changed = !sameKey(button.value, next);
+          stop();
+          if (changed) { button.value = next; button.dispatchEvent(new Event('change',{bubbles:true})); }
+          showHotkey(f);
+          return;
+        }
+      }
+      joyTimer = setTimeout(pollJoysticks, 100);
+    }).catch(() => { if (button.classList.contains('capturing')) joyTimer = setTimeout(pollJoysticks, 1000); });
+  }
   function onUp(e) { e.preventDefault(); e.stopPropagation(); prompt((e.ctrlKey ? 1 : 0) | (e.altKey ? 2 : 0) | (e.shiftKey ? 4 : 0)); }
   function onKey(e) {
     e.preventDefault(); e.stopPropagation();
@@ -747,6 +789,7 @@ function captureHotkey(f) {
     button.classList.add('capturing'); button.setAttribute('aria-pressed','true'); prompt(0); $('default-'+f.path).hidden = true;
     $('keynote-'+f.path).textContent = 'Esc cancels · Backspace clears'; $('keynote-'+f.path).className = 'hotkey-note';
     window.addEventListener('keydown',onKey,true); window.addEventListener('keyup',onUp,true);
+    if (info.joystick) { joyHeld = null; pollJoysticks(); }
   });
   button.addEventListener('blur',() => { if (button.classList.contains('capturing')) stop(); });
 }
@@ -755,14 +798,20 @@ function captureHotkey(f) {
 const nr = p => p.neuralRendering, flow = p => p.frameGen === 'Nvidia', quad = p => p.quadViews === 'QuadViewsFoveated' && !String(p.quadViewsLayerDirectory ?? '').trim();
 /** Frame generation only when needed (VrProfile.UsesAdaptiveCadence): Auto only; a pinned 2× or 3× always generates. */
 const usesAdaptiveCadence = p => Boolean(p.frameGen !== 'Off' && !p.desktop && p.frameGenAdaptiveCadence && p.frameGenFactor === 0);
+/** Generated frames Native (VrProfile.StartsNative): set up but paused until switched in flight. */
+const startsNative = p => Boolean(p.frameGen !== 'Off' && !p.desktop && p.frameGenFactor === 1);
 /** The refresh rate divided by this is what DCS should render (FramePacing.CapDivider). */
-const capDivider = p => usesAdaptiveCadence(p) ? 1 : p.frameGen === 'Off' ? 1 : p.frameGenFactor === 3 ? 3 : 2;
+const capDivider = p => usesAdaptiveCadence(p) || startsNative(p) ? 1 : p.frameGen === 'Off' ? 1 : p.frameGenFactor === 3 ? 3 : 2;
+/** The frame generation key works in this flight (VrProfile.UsesFrameGenModeKey); Match refresh then writes the full
+ *  refresh rate (FramePacing.WrittenCapDivider). */
+const usesFgModeKey = p => Boolean(p.frameGen !== 'Off' && !p.desktop && keyBound(p.frameGenModeKey, 'Off'));
+const writtenCapDivider = p => usesFgModeKey(p) ? 1 : capDivider(p);
 /** The headset panel is asked for: always with frame generation, else by its own switch. Its settings and its key can
  *  be edited then (no C# twin: it only decides which controls are greyed out). */
 const headsetPanelWanted = p => Boolean(!p.desktop && (p.frameGen !== 'Off' || p.headsetPanel));
 /** The headset panel can be shown in this flight (VrProfile.UsesHeadsetPanel): without frame generation OFXR is loaded
  *  for it only when its key is set or it is visible at start. */
-const usesHeadsetPanel = p => Boolean(!p.desktop && (p.frameGen !== 'Off' || (p.headsetPanel && (p.diagnosticOverlayAtStart || parseKey(p.diagnosticOverlayKey ?? 'Alt+Shift+F12')?.[0]))));
+const usesHeadsetPanel = p => Boolean(!p.desktop && (p.frameGen !== 'Off' || (p.headsetPanel && (p.diagnosticOverlayAtStart || keyBound(p.diagnosticOverlayKey, 'Alt+Shift+F12')))));
 /** Periphery stability runs (VrProfile.UsesPeripheryStability) and Far depth runs (VrProfile.UsesFarDepth). */
 const usesPeripheryStability = p => Boolean(p.peripheryStability && !p.desktop && quad(p));
 /** Hide the focus edge's parts in its Fine-tune fold: [is on, can work in this profile] (as each row's enabled test; the
@@ -932,14 +981,14 @@ function buildFields() {
   // then one fold for troubleshooting.
   c = card('framegenControls','Frame generation','Generate intermediate frames to match the headset refresh rate.');
   segmented(field(c,'frameGen','Method',['Selects the frame generation method. NVIDIA requires an RTX card. FidelityFX supports other cards.','Turning frame generation on or off applies at the next DCS start.'],'select',[['Off','Off'],['Nvidia','NVIDIA Optical Flow · RTX cards'],['FidelityFx','FidelityFX Optical Flow · other cards']]),{Off:'Off',Nvidia:'NVIDIA',FidelityFx:'FidelityFX'});
-  segmented(field(c,'frameGenFactor','Generated frames',['Auto switches between 2× and 3×. Fixed 2× or 3× lets DCS render at half or a third of the refresh rate.', '3× can add latency and smear during sideways motion. To use the full refresh rate when DCS can keep up, enable Only when needed.'],'select',[[0,'Auto · default'],[2,'2× · one generated frame'],[3,'3× · two generated frames']],p => p.frameGen !== 'Off'),{0:'Auto',2:'2×',3:'3×'});
-  field(c,'frameGenAdaptiveCadence','Only when needed',['Generates frames when DCS falls below the refresh rate.', 'Requires Auto. If Frame limit is set to Keep, DCS Control sets it to the headset refresh rate.'],'toggle',null,p => p.frameGen !== 'Off' && p.frameGenFactor === 0);
+  segmented(field(c,'frameGenFactor','Generated frames',['Auto switches between 2× and 3×. Fixed 2× or 3× lets DCS render at half or a third of the refresh rate. Native shows only DCS\'s own frames until you switch to Auto or 2× with the frame generation key or Live mode.', '3× can add latency and smear during sideways motion. To use the full refresh rate when DCS can keep up, enable Only when needed. Native needs DCS\'s frame limit at the refresh rate, so in flight it can only follow a start with Match refresh or no lower limit.'],'select',[[0,'Auto · default'],[2,'2× · one generated frame'],[3,'3× · two generated frames'],[1,'Native · no generated frames']],p => p.frameGen !== 'Off'),{0:'Auto',2:'2×',3:'3×',1:'Native'});
+  field(c,'frameGenAdaptiveCadence','Only when needed',['Generates frames when DCS falls below the refresh rate.', 'Requires Auto (or Native, for Auto after you switch). If Frame limit is set to Keep, DCS Control sets it to the headset refresh rate.'],'toggle',null,p => p.frameGen !== 'Off' && (p.frameGenFactor === 0 || p.frameGenFactor === 1));
   // Right after Only when needed: it decides how much GPU the generated frames take. Greyed out until it can run, but
   // never while it is on (ProfileValidation's foveated-fg-needs says why), so it can be turned off.
   field(c,'frameGenFoveated','<span class="tag">EXPERIMENTAL</span> Foveated frame generation',['Generates frames separately inside and outside the focus area. A small focus area can halve GPU time for generated frames and reduce VRAM use.', 'Requires bundled Quad Views and NVIDIA frame generation. A large focus area can cost more. Expect a brief pause on the loading screen.'],'toggle',null,p => p.frameGen !== 'Off' && (foveatedFgCan(p) || p.frameGenFoveated));
   // When to stop generating and how frames are buffered: the defaults suit most pilots.
   more = disclosure(c,'Advanced','Frame buffering and when to skip generation.',p => p.frameGen === 'Off' ? 'Off' : [p.frameGenPassThrough !== 'Balanced' && 'Stop generating: '+shown('frameGenPassThrough'), !p.frameGenDeepPipeline && 'No smoothness buffer', p.frameGenAsyncArm && 'Prepare in the background', p.frameGenParallelEyes && 'Generate both eyes in parallel'].filter(Boolean).join(' · ') || 'Defaults');
-  segmented(field(more,'frameGenPassThrough','Stop generating',['Sets how readily native DCS frames pass through at full refresh. Applies at the next DCS start.', 'Steady waits for spare capacity. Balanced tries when DCS can sustain the refresh rate. Prefer refresh rate tries sooner and resumes generation when frames arrive late.'],'select',[['Steady','Steady'],['Balanced','Balanced · default'],['PreferRefresh','Prefer refresh rate']],p => usesAdaptiveCadence(p)),{Steady:'Steady',Balanced:'Balanced',PreferRefresh:'Prefer refresh rate'});
+  segmented(field(more,'frameGenPassThrough','Stop generating',['Sets how readily native DCS frames pass through at full refresh. Applies at the next DCS start.', 'Steady waits for spare capacity. Balanced tries when DCS can sustain the refresh rate. Prefer refresh rate tries sooner and resumes generation when frames arrive late.'],'select',[['Steady','Steady'],['Balanced','Balanced · default'],['PreferRefresh','Prefer refresh rate']],p => usesAdaptiveCadence(p) || (startsNative(p) && p.frameGenAdaptiveCadence)),{Steady:'Steady',Balanced:'Balanced',PreferRefresh:'Prefer refresh rate'});
   field(more,'frameGenDeepPipeline','Smoothness buffer',['Buffers one extra frame to smooth uneven frame times.', 'Adds about 11 ms at 90 Hz while generating frames. In 3×, buffering engages when frames keep arriving late.'],'toggle',null,p => p.frameGen !== 'Off');
   // A pacing feature with a measured win (R92: leaving the F10 map 40.5 instead of 52.3 ms), so with the pacing settings, not
   // in Diagnostics (options review 2026-12-02). Off by default until a flight decides the default. After the Smoothness
@@ -1247,7 +1296,8 @@ function buildFields() {
   // profile. With Optimizations only, the VR keys are hidden: only the Engine Optimizations key works on a monitor.
   const vrKey = p => p.desktop;
   c = card('keysControls','In-flight keys','Click a shortcut and press the new keys. Press Esc to cancel.');
-  field(c,'diagnosticOverlayKey','Headset panel','Shows or hides the headset panel.','hotkey',null,HOTKEYS.diagnosticOverlayKey.used,'',vrKey);
+  field(c,'diagnosticOverlayKey','Headset panel','Shows or hides the headset panel. A joystick button works too.','hotkey',null,HOTKEYS.diagnosticOverlayKey.used,'',vrKey);
+  field(c,'frameGenModeKey','Frame generation',['Switches between Native, Auto and 2×. The headset panel shows the new mode for a moment. A joystick button works too.','Applies at the next DCS start. Bound, Match refresh sets DCS\'s frame limit to the full refresh rate so Native is not held at half.'],'hotkey',null,HOTKEYS.frameGenModeKey.used,'',vrKey);
   field(c,'engineToggleKey','Engine Optimizations','Toggles Engine Optimizations. One beep means off, two mean on.','hotkey',null,HOTKEYS.engineToggleKey.used);
   field(c,'neuralToggleKey','DLSS 5','Toggles DLSS 5 during flight.','hotkey',null,HOTKEYS.neuralToggleKey.used,'',vrKey);
   field(c,'pupilShiftToggleKey','Pupil shift','Toggles Pupil shift. A low beep means off, a high beep means on.','hotkey',null,HOTKEYS.pupilShiftToggleKey.used,'',vrKey);
@@ -1295,7 +1345,7 @@ function buildFields() {
   const stereoWhy = 'Turn on DLSS 5 or Foveated Super Resolution to change these.';
   because(f => f.condition === coverageOwned,stereoWhy);
   because(at('frameGenAdaptiveCadence'),p => fgOff(p) ? fgWhy : 'Set Generated frames to Auto to use this.');
-  because(at('frameGenPassThrough'),p => fgOff(p) ? fgWhy : p.frameGenFactor !== 0 ? 'Set Generated frames to Auto to use this.' : 'Turn on Only when needed to use this.');
+  because(at('frameGenPassThrough'),p => fgOff(p) ? fgWhy : p.frameGenFactor !== 0 && p.frameGenFactor !== 1 ? 'Set Generated frames to Auto to use this.' : 'Turn on Only when needed to use this.');
   because(at('frameGenHudSymbology'),fgWhy);
   because(at('diagnosticFrameRecords'),p => fgOff(p) ? fgWhy : 'Turn on Frame generation log to use this.');
   because(f => f.condition === flow,p => fgOff(p) ? fgWhy : 'NVIDIA Optical Flow only.');
@@ -1329,7 +1379,7 @@ function buildFields() {
   because(f => f.condition === spaceOn,p => !audioOn(p) ? 'Turn on 3D headphone audio to change these.' : 'Turn on Cockpit space to change these.');
   because(at('headsetPanel'),'In VR only.');
   because(f => f.condition === panelOn,p => p.desktop ? 'In VR only.' : 'Turn on the headset panel, or Frame generation, to change these.');
-  const keyFeature = {diagnosticOverlayKey:'the headset panel',engineToggleKey:'Engine Optimizations',neuralToggleKey:'DLSS 5',pupilShiftToggleKey:'Pupil shift',farDepthToggleKey:'Far depth',depthBoostToggleKey:'Depth boost',audioToggleKey:'3D headphone audio'};
+  const keyFeature = {frameGenModeKey:'frame generation',diagnosticOverlayKey:'the headset panel',engineToggleKey:'Engine Optimizations',neuralToggleKey:'DLSS 5',pupilShiftToggleKey:'Pupil shift',farDepthToggleKey:'Far depth',depthBoostToggleKey:'Depth boost',audioToggleKey:'3D headphone audio'};
   fields.filter(f => f.type === 'hotkey' && !f.why).forEach(f => f.why = keyFeature[f.path] ? `Used when ${keyFeature[f.path]} is on.` : 'Used in VR only.');
 }
 /** Home: Quad Views, DLSS 5 and frame generation as the three steps of the image (Image), Engine Optimizations and CPU
@@ -1360,12 +1410,12 @@ function homeOutput(p, st) {
   if (!p || p.desktop) return null;
   // The headset's refresh rate when the profile follows it and one was read; the profile's own when it does not follow it.
   const hz = p.refreshFromHeadset ? st?.headsetRefresh?.hz : p.headsetRefreshHz;
-  const limit = p.fpsLimit === 'Preserve' && usesAdaptiveCadence(p) ? 'MatchRefresh' : p.fpsLimit, detected = Number(st?.inventory?.dcsSettings?.['graphics.maxFPS']);
+  const limit = p.fpsLimit === 'Preserve' && (usesAdaptiveCadence(p) || startsNative(p)) ? 'MatchRefresh' : p.fpsLimit, detected = Number(st?.inventory?.dcsSettings?.['graphics.maxFPS']);
   // Preserve keeps DCS's own maxFPS: unknown until it was read.
   if (!(hz > 0) || (limit === 'Preserve' && !(detected > 0))
     || Boolean(st?.inventory?.autoexecPath && (st.inventory.autoexecMaxFps !== null || st.inventory.autoexecPacingUnknown))) return null;
-  const multiplier = p.frameGen !== 'Off' ? (p.frameGenFactor === 3 ? 3 : 2) : 1, target = hz / capDivider(p);
-  const cap = limit === 'Preserve' ? detected : limit === 'RuntimeHeadroom' ? null : limit === 'MatchRefresh' ? Math.max(30, target) : p.renderedFpsCap;
+  const multiplier = p.frameGen !== 'Off' && !startsNative(p) ? (p.frameGenFactor === 3 ? 3 : 2) : 1, target = hz / capDivider(p);
+  const cap = limit === 'Preserve' ? detected : limit === 'RuntimeHeadroom' ? null : limit === 'MatchRefresh' ? Math.max(30, hz / writtenCapDivider(p)) : p.renderedFpsCap;
   const n = v => Number(v.toFixed(1)).toLocaleString('en-US');
   return {fps: n(cap === null ? hz : Math.min(hz, cap * multiplier)), hz: n(hz)};
 }
@@ -2079,7 +2129,7 @@ function renderAlsoOn() {
  *  are several features each, so the row says which are on. */
 function renderHeadsetRows() {
   const desktop = Boolean(profile.desktop), named = test => FEATURE_GUIDE.filter(g => test(g) && g.on(profile)).map(g => g.name === 'Color modes' ? 'Color ' + profile.colorMode : g.name);
-  const key = keyLabel(parseKey(profile.diagnosticOverlayKey ?? HOTKEYS.diagnosticOverlayKey.fallback)), fg = profile.frameGen !== 'Off', panel = fields.find(f => f.path === 'headsetPanel');
+  const key = hotkeyText(profile.diagnosticOverlayKey, HOTKEYS.diagnosticOverlayKey.fallback), fg = profile.frameGen !== 'Off', panel = fields.find(f => f.path === 'headsetPanel');
   const perception = named(g => g.section === 'perception'), visual = named(g => g.section === 'visual'), audio = Boolean(profile.binauralAudio);
   const rows = [
     !desktop && {page:'pupil', name:'Perception', on:perception.length > 0, detail:perception.length ? perception.join(' · ') : 'Depth boost, Far depth, Pupil shift'},
@@ -2097,15 +2147,15 @@ function renderHeadsetRows() {
 function renderCadence() {
   // multiplier: the most displayed frames per rendered frame; target: what DCS should render (FramePacing.CapDivider),
   // the full refresh rate with frame generation only when needed.
-  const fg = profile.frameGen !== 'Off', adaptive = usesAdaptiveCadence(profile), multiplier = fg ? (profile.frameGenFactor === 3 ? 3 : 2) : 1, hz = refreshHz(profile), target = hz / capDivider(profile);
+  const fg = profile.frameGen !== 'Off', adaptive = usesAdaptiveCadence(profile), native = startsNative(profile), multiplier = fg && !native ? (profile.frameGenFactor === 3 ? 3 : 2) : 1, hz = refreshHz(profile), target = hz / capDivider(profile);
   const detected = Number(state?.inventory?.dcsSettings?.['graphics.maxFPS']);
   // With frame generation only when needed, Keep is written as Match refresh (FramePacing.EffectiveLimit).
-  const limit = profile.fpsLimit === 'Preserve' && adaptive ? 'MatchRefresh' : profile.fpsLimit;
-  const cap = limit === 'Preserve' ? (Number.isFinite(detected) && detected > 0 ? detected : null) : limit === 'RuntimeHeadroom' ? 300 : limit === 'MatchRefresh' ? Math.max(30, target) : profile.renderedFpsCap;
+  const limit = profile.fpsLimit === 'Preserve' && (adaptive || native) ? 'MatchRefresh' : profile.fpsLimit;
+  const cap = limit === 'Preserve' ? (Number.isFinite(detected) && detected > 0 ? detected : null) : limit === 'RuntimeHeadroom' ? 300 : limit === 'MatchRefresh' ? Math.max(30, hz / writtenCapDivider(profile)) : profile.renderedFpsCap;
   const n = value => Number(value.toFixed(3)).toLocaleString('en-US');
   const metrics = [
-    ['DCS NEEDS TO RENDER',n(target)+' FPS',adaptive ? 'The full refresh rate; generated frames only while DCS falls behind.' : fg ? (profile.frameGenFactor === 0 ? 'Half the refresh rate; a third while DCS falls behind.' : multiplier === 3 ? 'A third of the refresh rate.' : 'Half the refresh rate.') : 'The full refresh rate; frame generation is off.'],
-    ['DCS FRAME LIMIT',cap === null ? 'Not set' : n(cap)+' FPS',limit === 'Preserve' ? (cap === null ? 'DCS has no limit set; left as it is.' : 'DCS\'s own limit, left as it is.') : profile.fpsLimit === 'Preserve' ? 'Set to the refresh rate for Only when needed.' : 'Set in DCS at launch.'],
+    ['DCS NEEDS TO RENDER',n(target)+' FPS',native ? 'The full refresh rate; no generated frames until you switch.' : adaptive ? 'The full refresh rate; generated frames only while DCS falls behind.' : fg ? (profile.frameGenFactor === 0 ? 'Half the refresh rate; a third while DCS falls behind.' : multiplier === 3 ? 'A third of the refresh rate.' : 'Half the refresh rate.') : 'The full refresh rate; frame generation is off.'],
+    ['DCS FRAME LIMIT',cap === null ? 'Not set' : n(cap)+' FPS',limit === 'Preserve' ? (cap === null ? 'DCS has no limit set; left as it is.' : 'DCS\'s own limit, left as it is.') : profile.fpsLimit === 'Preserve' ? (native ? 'Set to the refresh rate for Native.' : 'Set to the refresh rate for Only when needed.') : 'Set in DCS at launch.'],
     ['HEADSET',n(hz)+' Hz' + (profile.refreshFromHeadset && state?.headsetRefresh ? ' · '+escape(state.headsetRefresh.source) : ''),fg ? `Up to ${n(cap === null ? hz : Math.min(hz,cap*multiplier))} FPS with generated frames.` : 'Set this refresh rate in ' + routeOf(profile).software + '.']
   ];
   $('cadenceMetrics').innerHTML = metrics.map(b => `<div class="budget"><span>${b[0]}</span><strong>${b[1]}</strong><p>${b[2]}</p></div>`).join('');
@@ -2326,7 +2376,8 @@ const CHECK_INFO = {
   'depth-gaze':['Depth boost',{page:'pupil',label:'Open'}], 'depth-max':['Depth boost',{reveal:'depthBoostMax',label:'Open'}], 'depth-near':['Depth boost',{reveal:'depthBoostNearM',label:'Open'}],
   'depth-mode':['Depth boost',{reveal:'depthBoostMode',label:'Open'}], 'depth-realistic-max':['Depth boost',{reveal:'depthBoostRealisticMax',label:'Open'}], 'depth-far':['Depth boost',{reveal:'depthBoostFarStartM',label:'Open'}],
   'depth-hotkey':['Depth boost switch',{reveal:'depthBoostToggleKey',label:'Open'}], 'depth-hotkey-dcs':['Depth boost switch',{reveal:'depthBoostToggleKey',label:'Open'}],
-  'color-hotkey':['Color mode key',{reveal:'colorModeKey',label:'Change'}], 'color-hotkey-dcs':['Color mode key',{reveal:'colorModeKey',label:'Change'}], 'visual-gaze':['Eye-focus blur',{page:'foveation',label:'Open'}],
+  'color-hotkey':['Color mode key',{reveal:'colorModeKey',label:'Change'}], 'color-hotkey-dcs':['Color mode key',{reveal:'colorModeKey',label:'Change'}],
+  'fg-mode-hotkey':['Frame generation key',{reveal:'frameGenModeKey',label:'Change'}], 'fg-mode-hotkey-dcs':['Frame generation key',{reveal:'frameGenModeKey',label:'Change'}], 'fg-key-cap':['DCS frame limit',{reveal:'fpsLimit',label:'Open'}], 'visual-gaze':['Eye-focus blur',{page:'foveation',label:'Open'}],
   'foveated-fg-needs':['Foveated frame generation',{reveal:'frameGenFoveated',label:'Open'}],
 
   'focus-preset':['Focus DLSS preset',{reveal:'focusDlssPreset',label:'Open'}],
@@ -2339,7 +2390,7 @@ const CHECK_INFO = {
 };
 /** A key conflict opens the key its message names first (ProfileValidation's wording). */
 function conflictInfo(text) {
-  const key = [['3D audio switch','audioToggleKey'],['Far depth','farDepthToggleKey'],['color mode key','colorModeKey'],['Depth boost switch','depthBoostToggleKey'],['Pupil shift switch','pupilShiftToggleKey'],
+  const key = [['frame generation key','frameGenModeKey'],['3D audio switch','audioToggleKey'],['Far depth','farDepthToggleKey'],['color mode key','colorModeKey'],['Depth boost switch','depthBoostToggleKey'],['Pupil shift switch','pupilShiftToggleKey'],
     ['Engine Optimizations switch','engineToggleKey'],['DLSS 5 toggle','neuralToggleKey']].find(([name]) => String(text).startsWith('The '+name))?.[1] || 'diagnosticOverlayKey';
   return ['In-flight keys',{reveal:key,label:'Change'}];
 }
@@ -3023,7 +3074,7 @@ function tipText(tip, p) {
   if (!p) return tip.includes('{') ? null : tip;
   if (tip.includes('{diagnosticOverlayKey}') && p.desktop) return null;
   let off = false;
-  const out = tip.replace(/\{(engineToggleKey|diagnosticOverlayKey)\}/g, (_, k) => { const key = parseKey(p[k]); if (!key || !key[0]) off = true; return keyLabel(key); });
+  const out = tip.replace(/\{(engineToggleKey|diagnosticOverlayKey)\}/g, (_, k) => { if (!keyBound(p[k], 'Off')) off = true; return hotkeyText(p[k], 'Off'); });
   return off || /[{}]/.test(out) ? null : out;
 }
 const ICON = {report:'M4 4h16v12H8l-4 4Z', manual:'M6 3h9l4 4v14H6Z M14 3v5h5', stock:'M4.5 12a7.5 7.5 0 1 0 2.2-5.3L4.5 9 M4.5 4.5V9H9 M12 8.5v3.5l2.5 1.8'};

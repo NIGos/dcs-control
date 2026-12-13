@@ -2,6 +2,15 @@ using System.Globalization;
 
 namespace DcsVr.Core;
 
+/// <summary>A joystick or HOTAS button (GitHub #71): the device's USB vendor and product ids, as winmm reports them
+/// (JOYCAPS wMid and wPid), and the button, 1-32 (winmm's limit). "joy:VVVV:PPPP:B" in profiles and for OFXR, which
+/// polls it with joyGetPosEx (fork patch 0227). Only the headset panel and frame generation keys take one.</summary>
+public readonly record struct JoystickButton(int VendorId, int ProductId, int Button)
+{
+    public string Code => string.Create(CultureInfo.InvariantCulture, $"joy:{VendorId:X4}:{ProductId:X4}:{Button}");
+    public override string ToString() => NeuralHotkeys.JoystickLabel(this);
+}
+
 /// <summary>A key plus exactly these modifiers (Ctrl 1, Alt 2, Shift 4; either side). (0, 0) is off.</summary>
 public readonly record struct Hotkey(int VirtualKey, int Modifiers)
 {
@@ -31,6 +40,9 @@ public static class NeuralHotkeys
     public const string DepthBoostDefault = "121:6";
     /// <summary>Far depth's in-flight switch: Alt+Shift+F8.</summary>
     public const string FarDepthDefault = "119:6";
+    /// <summary>The frame generation key (GitHub #68, OFXR DCSVR_FG_HOTKEY, fork patch 0228): cycles Native, Auto and
+    /// 2X in flight. Off unless chosen.</summary>
+    public const string FrameGenModeDefault = "Off";
     /// <summary>The color mode hotkey of the engine module ([Color] ModeKey): off unless chosen.</summary>
     public const string ColorModeDefault = "Off";
     /// <summary>3D headphone audio's in-flight switch ([Hotkeys] AudioToggle): Alt+Shift+F6, free in DCS's default
@@ -72,6 +84,33 @@ public static class NeuralHotkeys
     /// <summary>The environment value for the native side; "0:0" (off) for anything that does not parse.</summary>
     public static string Environment(string? name, string fallback = Default) => TryParse(name ?? fallback, out var key) ? key.Code : "0:0";
 
+    /// <summary>Reads "joy:VVVV:PPPP:B" (hex ids, button 1-32), as OFXR's parse_diagnostic_hotkey does. False for
+    /// anything else, keyboard keys included.</summary>
+    public static bool TryParseJoystick(string? value, out JoystickButton button)
+    {
+        button = default;
+        if (string.IsNullOrWhiteSpace(value)) return false;
+        var text = value.Trim();
+        if (text.Length is < 15 or > 16 || !text.StartsWith("joy:", StringComparison.OrdinalIgnoreCase) || text[8] != ':' || text[13] != ':') return false;
+        if (!int.TryParse(text.AsSpan(4, 4), NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out var vendor)
+            || !int.TryParse(text.AsSpan(9, 4), NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out var product)
+            || !int.TryParse(text.AsSpan(14), NumberStyles.None, CultureInfo.InvariantCulture, out var number) || number is < 1 or > 32) return false;
+        button = new(vendor, product, number);
+        return true;
+    }
+
+    /// <summary>The environment value of a key that may also be a joystick button (the headset panel and frame
+    /// generation keys, OFXR 0227/0228): the button's code, else <see cref="Environment(string?, string)"/>.</summary>
+    public static string EnvironmentWithJoystick(string? name, string fallback) =>
+        TryParseJoystick(name ?? fallback, out var button) ? button.Code : Environment(name, fallback);
+
+    /// <summary>A key or a joystick button is bound (not Off, and readable).</summary>
+    public static bool Bound(string? value, string fallback) =>
+        TryParseJoystick(value ?? fallback, out _) || (TryParse(value ?? fallback, out var key) && !key.IsOff);
+
+    /// <summary>"Joystick button 5".</summary>
+    public static string JoystickLabel(JoystickButton button) => "Joystick button " + button.Button.ToString(CultureInfo.InvariantCulture);
+
     /// <summary>The key as it reads on a keyboard: "Ctrl+Shift+F12", "Alt+Num 5", "Off".</summary>
     public static string Label(Hotkey key)
     {
@@ -84,7 +123,7 @@ public static class NeuralHotkeys
         return string.Join("+", parts);
     }
 
-    public static string Label(string? value) => TryParse(value, out var key) ? Label(key) : value ?? "";
+    public static string Label(string? value) => TryParseJoystick(value, out var button) ? JoystickLabel(button) : TryParse(value, out var key) ? Label(key) : value ?? "";
 
     public static string KeyName(int vk) => vk switch
     {
@@ -199,5 +238,6 @@ public static class NeuralHotkeys
     public static bool IsDcsDefault(Hotkey key, IReadOnlySet<string>? defaults = null) => !key.IsOff && (defaults ?? DcsDefaultsForCurrentLayout()).Contains(key.Code);
 
     /// <summary>Same key and modifiers, whatever the spelling (legacy label or code).</summary>
-    public static bool Same(string? a, string? b) => TryParse(a, out var x) && TryParse(b, out var y) && x == y;
+    public static bool Same(string? a, string? b) => (TryParse(a, out var x) && TryParse(b, out var y) && x == y)
+        || (TryParseJoystick(a, out var p) && TryParseJoystick(b, out var q) && p == q);
 }

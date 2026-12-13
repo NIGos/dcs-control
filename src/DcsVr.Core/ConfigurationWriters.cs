@@ -532,11 +532,13 @@ public static class ConfigurationWriters
         pipelined_deep_hold={(p.FrameGenDeepPipeline && p.FrameGenPipelinedDeepHold ? 1 : 0)}
         async_arm={(p.FrameGenAsyncArm ? 1 : 0)}
         triple_frame_gen={(p.FrameGenFactor == 3 ? 1 : 0)}
-        adaptive_frame_gen={(p.FrameGenFactor == VrProfile.FrameGenAuto ? 1 : 0)}
+        adaptive_frame_gen={(p.StartsAdaptive ? 1 : 0)}
+        ; Native (patch 0228, GitHub #68): no generated frames while 1; it starts as Auto underneath, so the frame generation key or Live mode can resume.
+        native_frame_gen={(p.StartsNative ? 1 : 0)}
         ; Frame generation only when needed (patches 0032, 0059, 0060): a full-rate 1X while DCS holds the refresh rate, 2X/3X Auto when it falls behind.
-        adaptive_cadence={(p.UsesAdaptiveCadence ? 1 : 0)}
+        adaptive_cadence={(p.CadenceConfigured ? 1 : 0)}
         ; When it stops generating (patch 0070): 0 only with room to spare (under 80% of a refresh), 1 when the estimate is within reach and frames arrive on time, 2 whenever it may hold.
-        cadence_preference={(p.UsesAdaptiveCadence && Enum.IsDefined(p.FrameGenPassThrough) ? (int)p.FrameGenPassThrough : 0)}
+        cadence_preference={(p.CadenceConfigured && Enum.IsDefined(p.FrameGenPassThrough) ? (int)p.FrameGenPassThrough : 0)}
         ; Both eyes synthesized on their own queues, about 1 ms sooner with identical output (patch 0038): off unless chosen, not flown yet.
         parallel_eye_synthesis={(p.FrameGenParallelEyes && p.FrameGen != FrameGeneration.Off ? 1 : 0)}
         ; Foveated frame generation (experimental, patch 0080): one generator per Quad Views layer; the periphery's flow at full scale. After a fast eye move the newly covered strip is filled from the new frame: 2 moves it with the periphery's flow (not with bidirectional flow), 1 leaves it in place.
