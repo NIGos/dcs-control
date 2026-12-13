@@ -392,6 +392,56 @@ void Run() {
           "ctx guard: the D3D meter on: refused, nothing written");
   }
 
+  // ---- ChainFast's Shutdown racing a re-arm from RewriteSeen (the filter live, DCS's render thread) ----
+  // The re-arm runs under the patch lock and Shutdown clears the callback and gives the slot back under it, so the
+  // re-arm cannot read the slot before Shutdown and write our hook back after it: the slot ends at d3d11's entry.
+  // The interleaving is forced by holding the lock here: the re-arm must wait for it (before the fix it wrote at
+  // once), Shutdown too; released, they run in either order.
+  {
+    ResetGuard();
+    const bool in = chainfast::InstallSet() && chainfast::g_setSlot &&
+                    *chainfast::g_setSlot == reinterpret_cast<void*>(&chainfast::H_CSSetShader) &&
+                    sf::g_afterRewrite.load() == &chainfast::RearmSet;
+    Check(in, "ctx guard race: ChainFast's CSSetShader hook in, its re-arm callback set");
+    if (in) {
+      void** const slot = chainfast::g_setSlot;
+      void* const d3dEntry = reinterpret_cast<void*>(chainfast::g_setOrig);
+      Ctx* const saveLive = sf::g_live.load();
+      sf::g_live = c;  // RewriteSeen's filter-live branch (the callback only)
+      d3ds::WriteTablePointer(slot, d3dEntry);  // d3d11 rewrote the table
+      AcquireSRWLockExclusive(&sf::g_patchLock);
+      std::atomic<int> rearmStarted{0}, stopStarted{0}, stopDone{0};
+      std::thread rearm([&] {
+        rearmStarted = 1;
+        sf::RewriteSeen();
+      });
+      while (!rearmStarted.load()) Sleep(1);
+      Sleep(100);
+      const bool rearmWaited = *slot == d3dEntry;
+      std::thread stop([&] {
+        stopStarted = 1;
+        chainfast::Shutdown();
+        stopDone = 1;
+      });
+      while (!stopStarted.load()) Sleep(1);
+      Sleep(100);
+      const bool stopWaited = !stopDone.load() && chainfast::g_setSlot == slot && *slot == d3dEntry;
+      ReleaseSRWLockExclusive(&sf::g_patchLock);
+      rearm.join();
+      stop.join();
+      sf::g_live = saveLive;
+      Check(rearmWaited, "ctx guard race: RewriteSeen's re-arm (filter live) waits for the patch lock");
+      Check(stopWaited, "ctx guard race: ChainFast's Shutdown waits for the patch lock before giving the slot back");
+      Check(*slot == d3dEntry && !chainfast::g_setSlot && sf::g_afterRewrite.load() == nullptr,
+            "ctx guard race: Shutdown racing a re-arm leaves the CSSetShader slot at d3d11's entry, the callback out");
+      // After Shutdown a rewrite seen with the filter live writes nothing.
+      sf::g_live = c;
+      sf::RewriteSeen();
+      sf::g_live = saveLive;
+      Check(*slot == d3dEntry, "ctx guard race: a rewrite seen after Shutdown leaves the slot at d3d11's entry");
+    }
+  }
+
   // Leave everything as a fresh payload would find it.
   ResetGuard();
   chainfast::Shutdown();

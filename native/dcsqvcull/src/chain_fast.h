@@ -2006,20 +2006,26 @@ void NoteMissionEvent() {
 
 void Shutdown() {
   g_identReopen = false;
-  void (*me)() = &RearmSet;
-  sfilt::g_afterRewrite.compare_exchange_strong(me, nullptr);
   sfilt::GuardDrop(sfilt::kGuardChainFast);
   g_wrapped = false;
   g_mask = 0;
   g_verify = false;
   g_fpLive = false;
   WithdrawId();
+  // The re-arm callback out and the CSSetShader entry back under the split filter's patch lock: the callback runs
+  // under it (RepatchLocked, RewriteSeen on DCS's render thread), so a re-arm that read the slot before this cannot
+  // write our hook back after it (it stayed in the table and the next payload's InstallSet took it as d3d11's entry).
+  // Nothing below waits on another thread while holding it.
+  AcquireSRWLockExclusive(&sfilt::g_patchLock);
+  void (*me)() = &RearmSet;
+  sfilt::g_afterRewrite.compare_exchange_strong(me, nullptr);
   if (g_setSlot) {
     // R48: d3d11's latest entry (RearmSet keeps it); another hook on top keeps ours in its chain (a pass-through).
     if (*g_setSlot == reinterpret_cast<void*>(&H_CSSetShader))
       d3ds::WriteTablePointer(g_setSlot, reinterpret_cast<void*>(g_setOrig));
     g_setSlot = nullptr;
   }
+  ReleaseSRWLockExclusive(&sfilt::g_patchLock);
   if (g_createSlot) {
     UnhookSlot(g_createSlot, reinterpret_cast<void*>(g_createOrig));
     g_createSlot = nullptr;

@@ -259,6 +259,7 @@ inline uint32_t DcFramesPerSecond(uint64_t w) { return static_cast<uint32_t>(w >
 //   bits 25-63  0
 // Switched off by the pilot (ini, in-flight key) is never "off by itself": those bits stay clear.
 // DcsQvCull_OffPartName(bit) gives the name the app's Engine page shows for the bit (several bits share one).
+// The bit layout is append-only: OFXR 0229 reads the names once from the loader, which outlives payload hot reloads.
 constexpr unsigned kOffFeatureCount = 18;
 constexpr unsigned kOffPartCount = 25;
 inline const char* OffPartName(unsigned bit) {

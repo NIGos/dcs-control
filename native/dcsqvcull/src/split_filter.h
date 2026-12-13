@@ -220,6 +220,7 @@ inline void NotifyEcl(void* ctx) {
 }
 // Called after d3d11 rewrote the context table (slots 7..147: CSSetShader too) and our hooks went back in, on the
 // thread that found it (the filtering thread). Set by chain_fast.h (its CSSetShader hook goes back in as well).
+// Always called with g_patchLock held (RepatchLocked, RewriteSeen); cleared under it too (chainfast::Shutdown).
 std::atomic<void (*)()> g_afterRewrite{nullptr};
 void** g_table = nullptr;            // its vtable (inside the context object)
 int g_slot[kHookCount] = {};
@@ -907,11 +908,20 @@ void UnhookAll() {
 // (g_afterRewrite), the filter's own at its next site call on the filtering thread (Hooked; a re-hook from another
 // thread raced with it, 2026-10-09). Otherwise (the guard alone, or a latched filter): no shadow is used, so this
 // thread puts everything back at once (RepatchLocked calls g_afterRewrite).
+// g_afterRewrite runs under g_patchLock here as in RepatchLocked: chainfast::Shutdown clears it and gives its slot
+// back under the same lock, so a re-arm can no longer read the slot before that and write its hook back after it (the
+// old payload's hook left in the table, the next payload's InstallSet taking it as d3d11's entry). Lock order: nothing
+// holding g_patchLock calls into a context method, so DCS's render thread (here, after ClearState / the swap) never
+// waits on itself; the lock is taken only while a callback is set (no cost when ChainFast is off).
 bool Live();
 void RewriteSeen() {
   g_guardRewrites.fetch_add(1, std::memory_order_relaxed);
   if (Live()) {
-    if (auto f = g_afterRewrite.load(std::memory_order_acquire)) f();
+    if (g_afterRewrite.load(std::memory_order_acquire)) {
+      AcquireSRWLockExclusive(&g_patchLock);
+      if (auto f = g_afterRewrite.load(std::memory_order_acquire)) f();
+      ReleaseSRWLockExclusive(&g_patchLock);
+    }
     return;
   }
   TryRepatchInline();
