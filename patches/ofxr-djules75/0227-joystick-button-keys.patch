@@ -1,0 +1,442 @@
+Joystick and HOTAS buttons for the in-flight keys (DCS Control, GitHub #71). The headset panel's key
+(DCSVR_DIAG_HOTKEY) may now be a joystick button as well as a keyboard combination: "joy:VVVV:PPPP:B", the device's
+USB vendor and product ids in four hex digits and the button 1-32, next to the keyboard's "virtual-key:modifiers"
+(which parses as before). Nothing changes for a key bound to the keyboard or for no key.
+
+1. parse_diagnostic_hotkey takes the joystick form; DiagnosticHotkey gains joy_vendor / joy_product / joy_button,
+   joystick() and set(). diagnostic_hotkey_label prints "Joy button 5"; the panel's hide hint follows any set key.
+   diagnostic_hotkey_down (keyboard) never fires for a joystick binding.
+2. xrfg::JoystickButtons (src/layer/joystick_buttons.cpp): winmm joyGetPosEx (no DirectInput), on a thread of its
+   own every 20 ms and only for the bound devices, so no frame thread waits on a driver; the frame thread reads one
+   atomic per binding. A device is found by vendor and product id (JOYCAPS wMid / wPid), not by its winmm number,
+   and looked for again every 2 s while missing or after it was unplugged. winmm.dll is loaded (System32 only) when
+   the first binding starts: a session with no joystick binding loads nothing and starts no thread.
+3. The overlay polls the panel's key through it (key_down): the same edge, the same foreground rule as the keyboard.
+4. Tests: xrfg_joystick_binding_tests (parse, refusals, label, hide hint, the button bits).
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 165d331..980b452 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -82,6 +82,14 @@ if(XRFG_BUILD_TESTS)
+         target_compile_definitions(xrfg_diagnostic_overlay_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+     endif()
+     add_test(NAME xrfg_diagnostic_overlay_tests COMMAND xrfg_diagnostic_overlay_tests)
++    # DCS Control (0227, GitHub #71): joystick buttons for the in-flight keys.
++    add_executable(xrfg_joystick_binding_tests tests/joystick_binding_tests.cpp)
++    target_link_libraries(xrfg_joystick_binding_tests PRIVATE xrfg_core)
++    if(MSVC)
++        target_compile_options(xrfg_joystick_binding_tests PRIVATE /W4 /permissive- /EHsc)
++        target_compile_definitions(xrfg_joystick_binding_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
++    endif()
++    add_test(NAME xrfg_joystick_binding_tests COMMAND xrfg_joystick_binding_tests)
+     # DCS VR Control latency controls: 3X release delay, told display time,
+     # adaptive 2X/3X.
+     add_executable(xrfg_latency_control_tests tests/latency_control_tests.cpp)
+@@ -760,6 +768,7 @@ if(WIN32 AND XRFG_BUILD_LAYER)
+ 
+     add_library(xrfg_fps_overlay STATIC
+         src/layer/openxr_fps_overlay.cpp
++        src/layer/joystick_buttons.cpp
+         src/layer/steamvr_delivery.cpp)
+     target_include_directories(xrfg_fps_overlay PUBLIC include "${XRFG_OPENXR_SDK_ROOT}/include")
+     target_include_directories(xrfg_fps_overlay PRIVATE "${XRFG_OPENVR_INCLUDE_DIR}")
+diff --git a/include/xrfg/diagnostic_overlay_model.hpp b/include/xrfg/diagnostic_overlay_model.hpp
+index 9db31b6..f651dc6 100644
+--- a/include/xrfg/diagnostic_overlay_model.hpp
++++ b/include/xrfg/diagnostic_overlay_model.hpp
+@@ -60,7 +60,16 @@ static_assert(offsetof(DcsVrStatusV1, nr_gpu_ms) == 64U && offsetof(DcsVrStatusV
+ inline constexpr std::uint64_t kDcsVrStatusStaleMs = 2000U;
+ 
+ // "virtual-key:modifiers" in decimal (Ctrl 1, Alt 2, Shift 4), as DCSVR_NR_HOTKEY.
+-struct DiagnosticHotkey { unsigned virtual_key{}, modifiers{}; };
++// DCS Control (0227, GitHub #71): or a joystick button, "joy:VVVV:PPPP:B": the
++// device's USB vendor and product ids in four hex digits each (as winmm
++// reports them, JOYCAPS wMid and wPid) and the button, 1-32. virtual_key is
++// then 0; the layer polls the button itself (xrfg::JoystickButtons).
++struct DiagnosticHotkey {
++    unsigned virtual_key{}, modifiers{};
++    unsigned joy_vendor{}, joy_product{}, joy_button{};
++    [[nodiscard]] bool joystick() const noexcept { return joy_button != 0; }
++    [[nodiscard]] bool set() const noexcept { return virtual_key != 0 || joy_button != 0; }
++};
+ [[nodiscard]] bool parse_diagnostic_hotkey(std::string_view text, DiagnosticHotkey& hotkey) noexcept;
+ [[nodiscard]] std::string diagnostic_hotkey_label(const DiagnosticHotkey& hotkey);
+ // The key plus exactly the chosen modifiers, so Alt+Shift+F12 does not fire on
+diff --git a/include/xrfg/joystick_buttons.hpp b/include/xrfg/joystick_buttons.hpp
+new file mode 100644
+index 0000000..049890f
+--- /dev/null
++++ b/include/xrfg/joystick_buttons.hpp
+@@ -0,0 +1,62 @@
++#pragma once
++// DCS Control (0227, GitHub #71): joystick and HOTAS buttons for the in-flight
++// keys, read with winmm's joyGetPosEx (no DirectInput). A thread of its own
++// polls only the devices a key is bound to, every 20 ms, so no frame thread
++// waits on the driver; the frame threads read one atomic per binding.
++//
++// A device is found by its USB vendor and product ids (winmm's JOYCAPS wMid
++// and wPid), not by its winmm number, which changes when devices are plugged
++// in another order; it is looked for again every 2 s while it is missing (not
++// plugged in, or unplugged in flight). winmm reports buttons 1 to 32 only.
++// winmm.dll is loaded when the first binding starts, never for a session
++// without one.
++
++#include <atomic>
++#include <condition_variable>
++#include <cstdint>
++#include <memory>
++#include <mutex>
++#include <thread>
++#include <vector>
++
++namespace xrfg {
++
++class JoystickButtons final {
++public:
++    JoystickButtons() = default;
++    ~JoystickButtons();
++    JoystickButtons(const JoystickButtons&) = delete;
++    JoystickButtons& operator=(const JoystickButtons&) = delete;
++
++    // A button to watch (before start()): its slot for down(), or -1 for a
++    // button outside 1-32 or after start().
++    int watch(unsigned vendor, unsigned product, unsigned button);
++    // Starts the polling thread when something is watched. False when
++    // nothing is, or winmm or its functions could not be loaded.
++    bool start() noexcept;
++    // The button held at the last poll. False for an unknown slot, a device
++    // not found, or before the first poll.
++    [[nodiscard]] bool down(int slot) const noexcept;
++
++    // The buttons held (bit 0 button 1) from one JOYINFOEX dwButtons, and
++    // whether a binding's button is in them: shared with the tests.
++    [[nodiscard]] static bool held(std::uint32_t buttons, unsigned button) noexcept {
++        return button >= 1 && button <= 32 && ((buttons >> (button - 1)) & 1U) != 0;
++    }
++
++private:
++    struct Binding {
++        unsigned vendor{}, product{}, button{};
++    };
++    void run() noexcept;
++
++    std::vector<Binding> bindings_;
++    std::unique_ptr<std::atomic<bool>[]> down_;
++    std::mutex mutex_;
++    std::condition_variable wake_;
++    bool stop_{};
++    bool started_{};
++    std::thread thread_;
++};
++
++} // namespace xrfg
+diff --git a/src/core/diagnostic_overlay_model.cpp b/src/core/diagnostic_overlay_model.cpp
+index 09c608b..9fa7d3a 100644
+--- a/src/core/diagnostic_overlay_model.cpp
++++ b/src/core/diagnostic_overlay_model.cpp
+@@ -24,6 +24,35 @@ bool load_dcsvr_status(const DcsVrStatusV1& shared, DcsVrStatusV1& out) noexcept
+ }
+ 
+ bool parse_diagnostic_hotkey(std::string_view text, DiagnosticHotkey& hotkey) noexcept {
++    // DCS Control (0227): "joy:VVVV:PPPP:B", a joystick button.
++    if (text.size() >= 4 && (text[0] == 'j' || text[0] == 'J') && (text[1] == 'o' || text[1] == 'O') &&
++        (text[2] == 'y' || text[2] == 'Y') && text[3] == ':') {
++        const auto rest = text.substr(4);
++        if (rest.size() < 11 || rest.size() > 12 || rest[4] != ':' || rest[9] != ':') return false;
++        const auto hex = [](std::string_view digits, unsigned& value) noexcept {
++            value = 0;
++            for (const char c : digits) {
++                const unsigned d = c >= '0' && c <= '9' ? static_cast<unsigned>(c - '0')
++                    : c >= 'a' && c <= 'f' ? static_cast<unsigned>(c - 'a' + 10)
++                    : c >= 'A' && c <= 'F' ? static_cast<unsigned>(c - 'A' + 10) : 16U;
++                if (d > 15U) return false;
++                value = value * 16U + d;
++            }
++            return true;
++        };
++        unsigned vendor = 0, product = 0, button = 0;
++        if (!hex(rest.substr(0, 4), vendor) || !hex(rest.substr(5, 4), product)) return false;
++        for (const char c : rest.substr(10)) {
++            if (c < '0' || c > '9') return false;
++            button = button * 10U + static_cast<unsigned>(c - '0');
++        }
++        if (button == 0 || button > 32) return false;
++        hotkey = {};
++        hotkey.joy_vendor = vendor;
++        hotkey.joy_product = product;
++        hotkey.joy_button = button;
++        return true;
++    }
+     const auto colon = text.find(':');
+     if (colon == std::string_view::npos || colon == 0 || colon + 1 >= text.size()) return false;
+     unsigned values[2]{};
+@@ -41,6 +70,7 @@ bool parse_diagnostic_hotkey(std::string_view text, DiagnosticHotkey& hotkey) no
+ }
+ 
+ std::string diagnostic_hotkey_label(const DiagnosticHotkey& hotkey) {
++    if (hotkey.joystick()) return "Joy button " + std::to_string(hotkey.joy_button); // 0227
+     if (!hotkey.virtual_key) return {};
+     std::string label;
+     if (hotkey.modifiers & 1U) label += "Ctrl+";
+@@ -340,7 +370,7 @@ std::vector<DiagnosticLine> format_diagnostic_lines(const DiagnosticInputs& in)
+         vram.text = format_vram_line(in.vram, vram.color);
+         lines.push_back(std::move(vram));
+     }
+-    if (in.hotkey.virtual_key)
++    if (in.hotkey.set())
+         lines.push_back({diagnostic_hotkey_label(in.hotkey) + ": hide", DiagnosticColor::grey});
+     return lines;
+ }
+diff --git a/src/layer/joystick_buttons.cpp b/src/layer/joystick_buttons.cpp
+new file mode 100644
+index 0000000..fca4646
+--- /dev/null
++++ b/src/layer/joystick_buttons.cpp
+@@ -0,0 +1,129 @@
++// DCS Control (0227, GitHub #71): see xrfg/joystick_buttons.hpp.
++#include "xrfg/joystick_buttons.hpp"
++#include <windows.h>
++#include <mmsystem.h>
++#include <chrono>
++
++namespace xrfg {
++namespace {
++using JoyGetNumDevsFn = UINT(WINAPI*)();
++using JoyGetDevCapsFn = MMRESULT(WINAPI*)(UINT_PTR, LPJOYCAPSW, UINT);
++using JoyGetPosExFn = MMRESULT(WINAPI*)(UINT, LPJOYINFOEX);
++struct Winmm {
++    JoyGetNumDevsFn num_devs{};
++    JoyGetDevCapsFn dev_caps{};
++    JoyGetPosExFn pos_ex{};
++};
++// Loaded once per process, the first time a binding starts; kept loaded (the
++// layer may be unloaded and loaded again, winmm stays with the process).
++const Winmm* winmm() noexcept {
++    static const Winmm loaded = [] {
++        Winmm functions{};
++        if (const HMODULE module = LoadLibraryExW(L"winmm.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32)) {
++            functions.num_devs = reinterpret_cast<JoyGetNumDevsFn>(GetProcAddress(module, "joyGetNumDevs"));
++            functions.dev_caps = reinterpret_cast<JoyGetDevCapsFn>(GetProcAddress(module, "joyGetDevCapsW"));
++            functions.pos_ex = reinterpret_cast<JoyGetPosExFn>(GetProcAddress(module, "joyGetPosEx"));
++        }
++        return functions;
++    }();
++    return loaded.num_devs && loaded.dev_caps && loaded.pos_ex ? &loaded : nullptr;
++}
++} // namespace
++
++JoystickButtons::~JoystickButtons() {
++    {
++        std::scoped_lock lock(mutex_);
++        stop_ = true;
++    }
++    wake_.notify_all();
++    if (thread_.joinable()) thread_.join();
++}
++
++int JoystickButtons::watch(unsigned vendor, unsigned product, unsigned button) {
++    if (started_ || button < 1 || button > 32 || vendor > 0xFFFFU || product > 0xFFFFU) return -1;
++    bindings_.push_back({vendor, product, button});
++    return static_cast<int>(bindings_.size()) - 1;
++}
++
++bool JoystickButtons::start() noexcept {
++    if (started_ || bindings_.empty()) return false;
++    try {
++        if (!winmm()) return false;
++        down_ = std::make_unique<std::atomic<bool>[]>(bindings_.size());
++        for (std::size_t i = 0; i < bindings_.size(); ++i) down_[i].store(false);
++        started_ = true;
++        thread_ = std::thread([this] { run(); });
++        return true;
++    } catch (...) {
++        started_ = false;
++        return false;
++    }
++}
++
++bool JoystickButtons::down(int slot) const noexcept {
++    if (!started_ || slot < 0 || static_cast<std::size_t>(slot) >= bindings_.size()) return false;
++    return down_[static_cast<std::size_t>(slot)].load(std::memory_order_relaxed);
++}
++
++void JoystickButtons::run() noexcept {
++    const Winmm* functions = winmm();
++    if (!functions) return;
++    // One entry per bound device: its winmm number once found (-1 missing)
++    // and when to look for it again.
++    struct Device {
++        unsigned vendor{}, product{};
++        int id{-1};
++        std::chrono::steady_clock::time_point next_lookup{};
++    };
++    std::vector<Device> devices;
++    std::vector<std::size_t> device_of(bindings_.size());
++    for (std::size_t i = 0; i < bindings_.size(); ++i) {
++        std::size_t d = 0;
++        while (d < devices.size() && !(devices[d].vendor == bindings_[i].vendor && devices[d].product == bindings_[i].product)) ++d;
++        if (d == devices.size()) devices.push_back({bindings_[i].vendor, bindings_[i].product});
++        device_of[i] = d;
++    }
++    std::vector<std::uint32_t> buttons(devices.size());
++    std::vector<bool> valid(devices.size());
++    std::unique_lock lock(mutex_);
++    while (!stop_) {
++        lock.unlock();
++        const auto now = std::chrono::steady_clock::now();
++        for (std::size_t d = 0; d < devices.size(); ++d) {
++            auto& device = devices[d];
++            valid[d] = false;
++            if (device.id < 0 && now >= device.next_lookup) {
++                device.next_lookup = now + std::chrono::seconds(2);
++                const UINT count = functions->num_devs();
++                for (UINT id = 0; id < count && id < 64; ++id) {
++                    JOYCAPSW caps{};
++                    if (functions->dev_caps(id, &caps, sizeof(caps)) == JOYERR_NOERROR &&
++                        caps.wMid == device.vendor && caps.wPid == device.product) {
++                        device.id = static_cast<int>(id);
++                        break;
++                    }
++                }
++            }
++            if (device.id < 0) continue;
++            JOYINFOEX info{};
++            info.dwSize = sizeof(info);
++            info.dwFlags = JOY_RETURNBUTTONS;
++            if (functions->pos_ex(static_cast<UINT>(device.id), &info) != JOYERR_NOERROR) {
++                // Unplugged, or the numbers moved: looked for again in 2 s.
++                device.id = -1;
++                device.next_lookup = now + std::chrono::seconds(2);
++                continue;
++            }
++            buttons[d] = static_cast<std::uint32_t>(info.dwButtons);
++            valid[d] = true;
++        }
++        for (std::size_t i = 0; i < bindings_.size(); ++i) {
++            const std::size_t d = device_of[i];
++            down_[i].store(valid[d] && held(buttons[d], bindings_[i].button), std::memory_order_relaxed);
++        }
++        lock.lock();
++        wake_.wait_for(lock, std::chrono::milliseconds(20), [this] { return stop_; });
++    }
++}
++
++} // namespace xrfg
+diff --git a/src/layer/openxr_fps_overlay.cpp b/src/layer/openxr_fps_overlay.cpp
+index 099378b..b18f682 100644
+--- a/src/layer/openxr_fps_overlay.cpp
++++ b/src/layer/openxr_fps_overlay.cpp
+@@ -1,5 +1,6 @@
+ #include "xrfg/openxr_fps_overlay.hpp"
+ #include "xrfg/steamvr_delivery.hpp"
++#include "xrfg/joystick_buttons.hpp" // DCS Control (0227)
+ #include <openxr/openxr_platform.h>
+ #include <windows.h>
+ #include <wrl/client.h>
+@@ -111,6 +112,17 @@ struct OpenXrFpsOverlay::Impl {
+     Surface panel;
+     DiagnosticToggle toggle;
+     DiagnosticHotkey hotkey;
++    // DCS Control (0227, GitHub #71): the joystick buttons bound to the
++    // in-flight keys, polled on a thread of their own (none bound: no thread,
++    // winmm not loaded); hotkey's slot there, -1 for a keyboard key.
++    std::unique_ptr<JoystickButtons> joysticks;
++    int hotkey_joystick{-1};
++    // Held now: the key with exactly its modifiers, or the bound button.
++    [[nodiscard]] bool key_down(const DiagnosticHotkey& key, int joystick_slot) const noexcept {
++        if (key.joystick()) return joysticks && joysticks->down(joystick_slot);
++        return key.virtual_key && diagnostic_hotkey_down(key,
++            [](unsigned vk) { return (GetAsyncKeyState(static_cast<int>(vk)) & 0x8000) != 0; });
++    }
+     GenerationStatus generation;
+     // DCS VR Control (0007).
+     VramStatus vram;
+@@ -541,9 +553,8 @@ struct OpenXrFpsOverlay::Impl {
+         if (!info || info->type != XR_TYPE_FRAME_END_INFO) return false;
+         application_counter.submitted(now, false);
+         // Every frame, so a short press is not missed between refreshes.
+-        if (hotkey.virtual_key && toggle.poll(diagnostic_hotkey_down(hotkey,
+-                [](unsigned key) { return (GetAsyncKeyState(static_cast<int>(key)) & 0x8000) != 0; }),
+-                game_in_foreground()))
++        // DCS Control (0227): or its joystick button.
++        if (hotkey.set() && toggle.poll(key_down(hotkey, hotkey_joystick), game_in_foreground()))
+             next_refresh = now;
+         if (now < next_refresh) return false;
+         next_refresh = now + 250'000'000;
+@@ -770,6 +781,13 @@ OpenXrFpsOverlay::OpenXrFpsOverlay(XrInstance instance, XrSession session, XrSys
+     if (!parse_diagnostic_hotkey(environment("DCSVR_DEPTH_HOTKEY"), impl_->depth_hotkey)) impl_->depth_hotkey = {};
+     if (!parse_diagnostic_hotkey(environment("DCSVR_FARDEPTH_HOTKEY"), impl_->far_depth_hotkey)) impl_->far_depth_hotkey = {};
+     impl_->toggle = DiagnosticToggle(environment("DCSVR_DIAG_OVERLAY") == "1");
++    // DCS Control (0227): a joystick button for the panel's key.
++    try {
++        auto joysticks = std::make_unique<JoystickButtons>();
++        if (impl_->hotkey.joystick())
++            impl_->hotkey_joystick = joysticks->watch(impl_->hotkey.joy_vendor, impl_->hotkey.joy_product, impl_->hotkey.joy_button);
++        if (joysticks->start()) impl_->joysticks = std::move(joysticks);
++    } catch (...) {}
+ }
+ OpenXrFpsOverlay::~OpenXrFpsOverlay() = default;
+ 
+diff --git a/tests/joystick_binding_tests.cpp b/tests/joystick_binding_tests.cpp
+new file mode 100644
+index 0000000..cfcb266
+--- /dev/null
++++ b/tests/joystick_binding_tests.cpp
+@@ -0,0 +1,56 @@
++// DCS Control (0227, GitHub #71): a joystick button as an in-flight key:
++// "joy:VVVV:PPPP:B" next to the keyboard's "virtual-key:modifiers".
++#include "xrfg/diagnostic_overlay_model.hpp"
++#include "xrfg/joystick_buttons.hpp"
++#include <iostream>
++#include <stdexcept>
++#include <string>
++
++namespace {
++void require(bool pass, const std::string& message) { if (!pass) throw std::runtime_error(message); }
++}
++
++int main() {
++    try {
++        using namespace xrfg;
++        DiagnosticHotkey key{};
++        require(parse_diagnostic_hotkey("joy:044F:0402:5", key) && key.joystick() && key.set() &&
++            key.joy_vendor == 0x044F && key.joy_product == 0x0402 && key.joy_button == 5 && key.virtual_key == 0,
++            "joystick button not parsed");
++        require(parse_diagnostic_hotkey("JOY:231d:0200:32", key) && key.joy_vendor == 0x231D &&
++            key.joy_product == 0x0200 && key.joy_button == 32, "upper case prefix, lower case hex, button 32");
++        // A keyboard key after a joystick button leaves no joystick part behind.
++        require(parse_diagnostic_hotkey("123:6", key) && !key.joystick() && key.set() && key.virtual_key == 123 &&
++            key.modifiers == 6 && key.joy_button == 0, "keyboard key after a joystick button");
++        for (const char* bad : {"joy:", "joy:044F:0402:0", "joy:044F:0402:33", "joy:44F:0402:5", "joy:044F:402:5",
++                 "joy:044G:0402:5", "joy:044F:0402:", "joy:044F:0402:5x", "joy:044F-0402:5", "joy:044F:0402:123",
++                 "joy:044F:0402:-1", "joystick:1", "j:1:2:3"}) {
++            DiagnosticHotkey untouched{};
++            require(!parse_diagnostic_hotkey(bad, untouched) && !untouched.set(), std::string("accepted: ") + bad);
++        }
++        require(!DiagnosticHotkey{}.set(), "an empty key is not set");
++        // The label the panel prints in its hide hint and its lines.
++        DiagnosticHotkey button{};
++        button.joy_vendor = 0x044F; button.joy_product = 0x0402; button.joy_button = 7;
++        require(diagnostic_hotkey_label(button) == "Joy button 7", "joystick label");
++        require(diagnostic_hotkey_label({0x7B, 6}) == "Alt+Shift+F12", "keyboard label unchanged");
++        // A joystick binding never reads as a keyboard combination.
++        require(!diagnostic_hotkey_down(button, [](unsigned) { return true; }), "joystick binding fired as a key");
++        // The hide hint follows any set key.
++        DiagnosticInputs in{};
++        in.generation = {true, true, true, false, false, 2};
++        in.hotkey = button;
++        bool hint = false;
++        for (const auto& line : format_diagnostic_lines(in)) hint = hint || line.text == "Joy button 7: hide";
++        require(hint, "no hide hint for a joystick button");
++        // JOYINFOEX dwButtons: bit 0 is button 1.
++        require(JoystickButtons::held(1U, 1) && !JoystickButtons::held(1U, 2), "button 1");
++        require(JoystickButtons::held(0x80000000U, 32) && !JoystickButtons::held(0x80000000U, 31), "button 32");
++        require(!JoystickButtons::held(0xFFFFFFFFU, 0) && !JoystickButtons::held(0xFFFFFFFFU, 33), "out of range");
++        std::cout << "Joystick binding parse, label and button bits passed\n";
++        return 0;
++    } catch (const std::exception& error) {
++        std::cerr << error.what() << '\n';
++        return 1;
++    }
++}
