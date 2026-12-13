@@ -1549,7 +1549,11 @@ function renderEngine() {
   const report = s.lastReport ? `<dt>Last test report</dt><dd>${escape(new Date(s.lastReportAt).toLocaleString('en-GB'))}</dd>` : '';
   // The CPU optimizations at the last DCS start (DcsCpuOpt.log, EngineOptimizations.ReadCpuOpt).
   const CPU_STATE = {on: 'On', off: 'Off', waiting: 'Waiting'};
-  const cpuOpt = (s.cpuOpt || []).map(p => `<dt>${escape(p.name)}</dt><dd class="cpu-opt-${escape(p.state)}">${escape(CPU_STATE[p.state] || p.state)}${p.reason ? ': ' + escape(p.reason) : ''}</dd>`).join('');
+  // A part the running DCS still has on although it is now off here (issue 76): the status is from the last DCS start.
+  const CPU_KEY = {'Faster asset decompression': 'engineCpuOptInflate', 'Alternative terrain lookup': 'engineCpuOptTerrain', 'Faster ground vehicle routes': 'engineCpuOptGroundRoutes',
+    'Low-power frame pacing (AMD)': 'engineCpuOptLowPowerPacer', 'Reduce sound update frequency': 'engineCpuOptSoundCull'};
+  const cpuLater = p => p.state !== 'off' && profile && CPU_KEY[p.name] && profile[CPU_KEY[p.name]] === false ? ' · off from the next DCS start' : '';
+  const cpuOpt = (s.cpuOpt || []).map(p => `<dt>${escape(p.name)}</dt><dd class="cpu-opt-${escape(p.state)}">${escape(CPU_STATE[p.state] || p.state)}${p.reason ? ': ' + escape(p.reason) : ''}${cpuLater(p)}</dd>`).join('');
   // Depth boost, Visual realism, Far depth, frame generation or 3D headphone audio alone installs the module too, with none of the
   // optimizations (its Perception-only mode; VrProfile.UsesEngineModule, EngineModuleRequired).
   const moduleUsed = engineFacts(profile) ? engineFacts(profile).moduleUsed : Boolean(profile && (engineRuns(profile) || usesDepthBoost(profile) || usesVisualRealism(profile) || usesFarDepth(profile) || (profile.frameGen !== 'Off' && !profile.desktop) || usesBinauralAudio(profile)
