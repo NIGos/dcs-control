@@ -184,7 +184,96 @@ void WarmProgress() {
   RemoveDirectoryW(dir.c_str());
 }
 
+// GitHub #73: the parts-off word (DcsQvCull_OffParts) and its names (DcsQvCull_OffPartName).
+void OffParts() {
+  bool named = true;
+  for (unsigned b = 0; b < kOffPartCount; ++b) named = named && OffPartName(b) && *OffPartName(b);
+  Check(named && !OffPartName(kOffPartCount) && kOffPartCount <= 64,
+        "parts off: every bit has a name, none past the last");
+  Check(strcmp(OffPartName(14), "Multi-threaded shadows") == 0 && strcmp(OffPartName(17), "Terrain prefetch fix") == 0 &&
+            strcmp(OffPartName(23), "Packed distant trees") == 0,
+        "parts off: names follow ComputeStatus's order, then the status-line parts");
+  // Every part with a status line has its bit, in the order of the names.
+  const PartStatus* parts[] = {&chainfast::g_status, &sfast::g_status, &eshd::g_status, &w1::g_status,
+                               &vbsp::g_status,      &bbpk::g_status,  &asubg::g_status};
+  bool mapped = true;
+  for (unsigned i = 0; i < sizeof(parts) / sizeof(parts[0]); ++i)
+    mapped = mapped && OffPartBitOf(parts[i]->part) == static_cast<int>(kOffFeatureCount + i);
+  Check(mapped && OffPartBitOf("chain fastX") == -1 && OffPartBitOf("chain") == -1 && OffPartBitOf(nullptr) == -1,
+        "parts off: each status-line part maps to its bit, other names to none");
+  const Feature f[] = {{true, false, true}, {false, true, true}, {false, false, true}, {false, false, false}};
+  Check(OffFeatureBits(f, 4, false) == 2ull, "parts off: a latched feature sets its bit, active and idle do not");
+  Check(OffFeatureBits(f, 4, true) == 7ull, "parts off: engine latched off, every configured feature counts");
+  // A status line sets the bit on "off (...)" only; any other value clears it (the Engine page's rule).
+  {
+    const uint64_t saved = g_partOffBits.load();
+    g_partOffBits = 0;
+    PartStatus p{"water skip"};
+    const uint64_t m = 1ull << OffPartBitOf("water skip");
+    p.Set("on");
+    const bool onClear = g_partOffBits.load() == 0;
+    p.Set("off (safety: test)");
+    const bool offSet = g_partOffBits.load() == m;
+    p.Set("partial (test)");
+    const bool partialClear = g_partOffBits.load() == 0;
+    p.Set("off (unknown build: test)");
+    p.Set("disabled");
+    const bool disabledClear = g_partOffBits.load() == 0;
+    PartStatus q{"not a listed part"};
+    q.Set("off (safety: test)");
+    const bool unlisted = g_partOffBits.load() == 0;
+    g_partOffBits = saved;
+    Check(onClear && offSet && partialClear && disabledClear && unlisted,
+          "parts off: a part's status line sets its bit on off, clears it on on / partial / disabled");
+  }
+  // OffPartsNow: the latched features of the last ComputeStatus plus the parts' bits; nothing in PerceptionOnly.
+  {
+    qvstatus::Feature saved[sizeof(g_featLast) / sizeof(g_featLast[0])];
+    memcpy(saved, g_featLast, sizeof(saved));
+    const uint64_t savedParts = g_partOffBits.load();
+    const bool po0 = g_perceptionOnly.load(), cm0 = g_collectMissing.load();
+    const uint32_t test0 = g_cfg.devOffPartsTest;
+    g_cfg.devOffPartsTest = 0;
+    memset(g_featLast, 0, sizeof(g_featLast));
+    g_featLast[14] = {false, true, true};  // shadow recorder latched
+    g_featLast[15] = {true, false, true};  // G-buffer recorder active
+    g_partOffBits = 1ull << 22;            // billboard spread off
+    g_collectMissing = false;
+    g_perceptionOnly = false;
+    const bool both = OffPartsNow() == ((1ull << 14) | (1ull << 22));
+    g_collectMissing = true;
+    const bool engineLatched = OffPartsNow() == ((1ull << 14) | (1ull << 15) | (1ull << 22));
+    g_perceptionOnly = true;
+    const bool po = OffPartsNow() == 0;
+    g_cfg.devOffPartsTest = 1u << 5;  // [Dev] OffPartsTest: reported in every mode, added to the real bits
+    const bool testPo = OffPartsNow() == (1ull << 5);
+    g_perceptionOnly = false;
+    const bool testAdded = OffPartsNow() == ((1ull << 5) | (1ull << 14) | (1ull << 15) | (1ull << 22));
+    g_cfg.devOffPartsTest = test0;
+    g_perceptionOnly = po0;
+    g_collectMissing = cm0;
+    g_partOffBits = savedParts;
+    memcpy(g_featLast, saved, sizeof(saved));
+    Check(testPo && testAdded, "parts off: [Dev] OffPartsTest bits are added to the word, also in PerceptionOnly");
+    Check(both && engineLatched && po,
+          "parts off: OffPartsNow = latched features | status-line parts; every configured one when the engine latched; "
+          "0 in PerceptionOnly");
+  }
+  // The loader-owned word: published while attached, 0 after Detach, never written again.
+  {
+    std::atomic<uint64_t> word{0};
+    g_offPartsSink.Attach(&word);
+    g_offPartsSink.Publish(1ull << 3);
+    const bool published = word.load() == (1ull << 3);
+    g_offPartsSink.Detach();
+    const bool cleared = word.load() == 0;
+    g_offPartsSink.Publish(5);
+    Check(published && cleared && word.load() == 0, "parts off: the word is 0 after Detach and never written again");
+  }
+}
+
 void Run() {
+  OffParts();
   WarmProgress();
   Layout();
   Counting();

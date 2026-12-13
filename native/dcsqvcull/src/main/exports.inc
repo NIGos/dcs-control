@@ -101,6 +101,7 @@ bool QuiesceForExit(DWORD timeoutMs) {
   audio::Quiesce(timeoutMs);  // its thread stops; ed_sound's call sites stay on our wrappers (they only read our memory)
   g_statusSink.Detach();  // stores 0: "not running" for the app's panel
   g_dualStatusSink.Detach();
+  g_offPartsSink.Detach();
   Log("payload: quiesced for exit (%s)", idle ? "worker stopped" : "worker still busy");
   StopAsyncLog();  // R90: every queued line out now; the rest of the exit is synchronous
   return idle;
@@ -137,6 +138,11 @@ extern "C" __declspec(dllexport) void DcsQvPayload_SetStatusWord(std::atomic<uin
 // camera status word (DcsQvCull_DualCameraStatus, loader_api.h).
 extern "C" __declspec(dllexport) void DcsQvPayload_SetDualCameraStatusWord(std::atomic<uint64_t>* word) {
   g_dualStatusSink.Attach(word);
+}
+// Optional export, called by the loader before DcsQvPayload_Start: the parts-off word (DcsQvCull_OffParts,
+// status_word.h; GitHub #73).
+extern "C" __declspec(dllexport) void DcsQvPayload_SetOffPartsWord(std::atomic<uint64_t>* word) {
+  g_offPartsSink.Attach(word);
 }
 
 // Optional exports for the loader's Lua callbacks (loader_api.h).
@@ -201,6 +207,7 @@ extern "C" __declspec(dllexport) void DcsQvPayload_Stop() {
   Log("payload: stopping");
   g_statusSink.Detach();  // stores 0; this payload never writes the word again
   g_dualStatusSink.Detach();
+  g_offPartsSink.Detach();
   // Worker and suite out first: neither may install a hook after the
   // Shutdown calls below (bounded wait, see StopWorkerThreads).
   const bool workerIdle = StopWorkerThreads(15000);

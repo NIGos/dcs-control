@@ -13,6 +13,8 @@ confirm it (docs/MEASUREMENTS.md, Release).
 
 ## Improved
 
+- The headset panel names an engine optimization that turned itself off, for 10 seconds under the Engine line, and
+  the Engine line keeps the count while it stays off (#73).
 - Engine Optimizations: fewer repeated texture bindings in the G-buffer, about 0.1 ms less per frame on the render
   thread (on with State filter).
 - Frame generation recovers cleanly after a stall: no wait that could hang, and no reset of work the GPU still runs.

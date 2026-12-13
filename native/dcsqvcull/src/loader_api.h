@@ -38,6 +38,9 @@ using DcsQvPayloadSetStatusWordFn = void (*)(std::atomic<uint64_t>* word);
 // word (DcsQvPayload_SetDualCameraStatusWord); detached again by Stop. Payloads
 // without it leave the word 0.
 using DcsQvPayloadSetDualCameraStatusWordFn = void (*)(std::atomic<uint64_t>* word);
+// Optional export, called before Start: the loader-owned parts-off word (DcsQvPayload_SetOffPartsWord,
+// status_word.h, GitHub #73); detached again by Stop. Payloads without it leave the word 0.
+using DcsQvPayloadSetOffPartsWordFn = void (*)(std::atomic<uint64_t>* word);
 // Optional export: DCS is shutting down (the Lua hook's exit finalizer). The
 // payload's threads stop touching DCS; hooks stay. Waits up to timeoutMs;
 // nonzero when its worker stopped. Idempotent.
@@ -75,6 +78,9 @@ using DcsQvPayloadAglWantedFn = int (*)();
 //
 // Loader exports (loader.cpp), lock-free, callable from any thread:
 //   unsigned long long DcsQvCull_Status()      status word (status_word.h)
+//   uint64_t DcsQvCull_OffParts()              GitHub #73: optimizations off by themselves, one bit each
+//     (status_word.h "Parts off"); const char* DcsQvCull_OffPartName(unsigned bit) names a bit as the app's
+//     Engine page does (nullptr past the last bit)
 //   uint64_t DcsQvCull_DualCameraStatus()      R31 option 3, [Perception]
 //     CockpitTrueIpd ("dual camera": cockpit at the true eye distance under
 //     Depth boost). 0 = not configured, no payload, payload swap or stopped.

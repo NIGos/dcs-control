@@ -13,8 +13,19 @@ F Host(const char* name) {
 }
 }  // namespace
 
+// GitHub #73: the loader-owned parts-off word; Start publishes what the host's QvTestOffParts says (bits 3 and 20 by
+// default), as the worker would.
+namespace {
+std::atomic<uint64_t>* g_offWord = nullptr;
+}
+extern "C" __declspec(dllexport) void DcsQvPayload_SetOffPartsWord(std::atomic<uint64_t>* word) { g_offWord = word; }
+
 extern "C" __declspec(dllexport) int DcsQvPayload_Start(const DcsQvLoaderApi*) {
   if (auto f = Host<void (*)()>("QvTestStarted")) f();
+  if (g_offWord) {
+    auto v = Host<uint64_t (*)()>("QvTestOffParts");
+    g_offWord->store(v ? v() : ((1ull << 3) | (1ull << 20)));
+  }
   if (auto r = Host<int (*)()>("QvTestStartResult")) return r();  // R62: a Start that fails
   return 0;
 }

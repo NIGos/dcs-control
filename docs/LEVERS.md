@@ -207,6 +207,7 @@ in-flight kill switch.
 | Log cadence | [Log] StatsIntervalSec, DumpViews, RecorderDetail, PerfIntervalSec, VramIntervalSec, ReloadFrameTimes | 10, 0, 0, 10, 60, 0 | The module's log lines. | independent | yes | [recorder probe repeats closed 2026-12-06](MEASUREMENTS.md#shadow-recorder-probe-repeats) | shipped |
 | Live reload | none | always | The ini is re-read every second; an engine key change resets the kill switch. | independent | yes | [R143 joint test PASS](MEASUREMENTS.md#live-mode-live-reload) | shipped |
 | Developer mode; payload; settings file | [Dev] PayloadPath, IniPath | empty | A hot-reloaded test payload and a replacement ini. | independent | yes | - | dev-only |
+| Turned-off message test | [Dev] OffPartsTest | 0 | These `DcsQvCull_OffParts` bits read as turned off in the in-headset panel; nothing is switched off (GitHub #73 live check). | independent | yes | - | dev-only |
 | DXGI trim | [Dev] TrimAfterFlySec | 0 | One IDXGIDevice3::Trim after N seconds of flight. | d3d11 | yes | [KILL 2026-12-09 (2.9.32): 0 MB freed](MEASUREMENTS.md#vram-trim-at-fly-180-s) | dev-only |
 | Frame timeline | [Perf] FrameTimeline, TimelineSec, PoseProbe, EventLog | 0 | Per-frame timeline, pose probe and events. | manifest | yes | - | diagnostic |
 | Black box | [Diag] BlackBox, BlackBoxSec, BlackBoxGpuEvery | 0 | Per-pass render-thread and GPU ms, cadence. | own resolver / d3d11 | yes | [ship-on KILL 2026-12-08 (2.9.32): 72.7 us/frame](MEASUREMENTS.md#black-box-shipped-on-g3) | diagnostic |
@@ -225,7 +226,7 @@ in-flight kill switch.
 | Test pose rig | [Suite] HoldYawDeg, HoldPitchDeg, HoldPose, PoseWallClock, PoseRotateDps, YawScan, MotionSweep, MotionTaxi, MotionSeconds | off (HoldYawDeg -1) | Synthetic head pose through Quad Views' xrLocateViews. | independent (Quad Views layer) | yes | - | diagnostic |
 | VRS probe | [Suite] VrsProbe, VrsProbeArms, VrsProbeImage, VrsProbeImageArms, VrsProbeImageWaitSec, VrsProbeInnerDeg, VrsProbePasses, VrsProbeRate, VrsProbeRepeats, VrsProbeRingDeg, VrsProbeSettleMs, VrsProbeStartDelay, VrsProbeViews | 0 | Variable-rate shading study, research builds only. | d3d11 | yes | [closed 2026-10-25 (2.9.30): lossy, PSNR ~28](MEASUREMENTS.md#vrs-r138-r141) | dev-only |
 | Per-eye single pass | [Suite] PerEyeC2, PerEyeC4, PerEyeC5, PerEyeC7, PerEyeLogSec | 0 | Per-eye single-pass prototype parts. | d3d11 | yes | [parked 2026-11-19: frame +0.09 ms](MEASUREMENTS.md#per-eye-single-pass-prototype-all-families) | dev-only |
-| Status word, part status, exit guard, module pin, disk prune | none | always | `DcsQvCull_Status`, the "status:" lines, shutdown fault guard, payload pin, output pruning. | independent | yes | - | shipped |
+| Status word, part status, exit guard, module pin, disk prune | none | always | `DcsQvCull_Status`, `DcsQvCull_OffParts` (what turned itself off, named in the headset panel), the "status:" lines, shutdown fault guard, payload pin, output pruning. | independent | yes | - | shipped |
 | Cockpit space listening test | [AudioTest] Active, Seed, Trials, Level | absent | Written by `DcsVr.Cli audio-test` while the pilot's listening test runs; removed after. | independent | yes | - | diagnostic |
 
 ---
@@ -265,7 +266,7 @@ part; the DSP is `native/binaural`. Written only while 3D audio is on; every key
 
 ## OFXR frame generation (ofxr_bridge.ini)
 
-Fork `patches/ofxr-djules75` (0001-0228) on upstream OFXR. Section `[ofxr]` unless shown. The layer finds no DCS code:
+Fork `patches/ofxr-djules75` (0001-0229) on upstream OFXR. Section `[ofxr]` unless shown. The layer finds no DCS code:
 everything is OpenXR and D3D11/D3D12; DCS-specific data comes from the engine module's exports (cockpit mask, depth,
 motion, symbology, frame contract). See [OFXR_LIMITS.md](OFXR_LIMITS.md) section 6 for keys never written.
 
@@ -330,7 +331,7 @@ motion, symbology, frame contract). See [OFXR_LIMITS.md](OFXR_LIMITS.md) section
 
 | Lever (UI name) | Keys | Default | What it does | Finds DCS | 2.9.33 | Verdict | Status |
 |---|---|---|---|---|---|---|---|
-| Headset panel; FPS counter; position | [overlay] position, panel_position; env `DCSVR_DIAG_HOTKEY`, `DCSVR_DIAG_OVERLAY` | app off (upper_right with FPS counter), upper_right | Panel with DLSS 5, engine, perception, cadence and warm-up lines. Its key may be a joystick button, `joy:VVVV:PPPP:B` (0227, GitHub #71: winmm joyGetPosEx on a 20 ms thread, only for bound devices; buttons 1-32). | independent (status exports) | yes | - | shipped |
+| Headset panel; FPS counter; position | [overlay] position, panel_position; env `DCSVR_DIAG_HOTKEY`, `DCSVR_DIAG_OVERLAY` | app off (upper_right with FPS counter), upper_right | Panel with DLSS 5, engine, perception, cadence and warm-up lines. Its key may be a joystick button, `joy:VVVV:PPPP:B` (0227, GitHub #71: winmm joyGetPosEx on a 20 ms thread, only for bound devices; buttons 1-32); it names an optimization that turned itself off, for 10 s (0229, #73). | independent (status exports) | yes | - | shipped |
 | VRAM counter | [ofxr] diag_vram | app 0 | VRAM in the panel and log. | independent | yes | - | shipped (option, off) |
 | Frame generation log; Log every frame | [diagnostics] logging_enabled, max_file_mb, flush_each_event, frame_records | app 1, 256 (1024 with frame records), 0, off | Async flight log with rotation; per-frame records. | independent | yes | - | shipped |
 | HUD capture | [diagnostics] hud_capture | 0 | Developer HUD capture (0053). | independent | yes | - | diagnostic |

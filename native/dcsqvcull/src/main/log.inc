@@ -11,6 +11,7 @@ const DcsQvLoaderApi* g_api = nullptr;   // set when running under the loader
 std::atomic<bool> g_stop{false};         // payload is being replaced
 qvstatus::Sink g_statusSink;             // loader-owned status word (status_word.h)
 qvstatus::Sink g_dualStatusSink;         // loader-owned dual camera status word (DcsQvCull_DualCameraStatus)
+qvstatus::Sink g_offPartsSink;           // loader-owned parts-off word (DcsQvCull_OffParts, GitHub #73)
 bool g_reportCapture = false;  // guarded by g_logMutex
 DWORD g_reportThread = 0;      // only lines logged by the suite thread go to the report
 std::string g_reportBuf;

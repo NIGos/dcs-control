@@ -246,6 +246,54 @@ inline bool DcNoCockpit(uint64_t w) { return (w & kDcNoCockpit) != 0; }
 inline uint32_t DcScaleX100(uint64_t w) { return static_cast<uint32_t>(w >> kDcScaleShift) & 0xff; }
 inline uint32_t DcFramesPerSecond(uint64_t w) { return static_cast<uint32_t>(w >> kDcFramesShift) & 0xffff; }
 
+// ---- Parts off (DcsQvCull_OffParts, GitHub #73) ----
+// A third loader-owned word for the in-headset panel's "Turned off" message: which optimizations are off by
+// themselves right now, one bit each. Handed to the payload through DcsQvPayload_SetOffPartsWord and published by
+// the worker about once per second through its own Sink (0: nothing off, no payload, payload swap, after stop).
+//   bits 0-17   the status word's production features that latched off this session (ComputeStatus's order,
+//               kFeatName in perf_mon.h); with the engine latched off (collect hook missing, worker died) every
+//               configured one
+//   bits 18-24  the parts with a status line (part_status.h) whose last value is "off (...)": chain fast, shader
+//               fast, early shaders, water skip, billboard spread, billboard pack, asub grid (a later mission load
+//               can clear the bit again)
+//   bits 25-63  0
+// Switched off by the pilot (ini, in-flight key) is never "off by itself": those bits stay clear.
+// DcsQvCull_OffPartName(bit) gives the name the app's Engine page shows for the bit (several bits share one).
+constexpr unsigned kOffFeatureCount = 18;
+constexpr unsigned kOffPartCount = 25;
+inline const char* OffPartName(unsigned bit) {
+  static const char* const kNames[kOffPartCount] = {
+      "Model data allocator", "Faster shadow drawing", "Frame memory per thread", "Lock-free statistics counter",
+      "Task queue clock cache", "Streaming timer cache", "Skip duplicate texture requests",
+      "Skip duplicate effect data", "Balance culling by object cost", "Culling partition boost",
+      "Faster shadow drawing", "Faster shadow drawing", "Faster shadow drawing", "Faster shadow drawing",
+      "Multi-threaded shadows", "Multi-threaded G-buffer", "Redundant state filter", "Terrain prefetch fix",
+      // the part_status.h parts, in OffPartBitOf's order
+      "Faster terrain and shader paths", "Faster terrain and shader paths", "Skip unused effects",
+      "Skip hidden water", "Faster distant trees", "Packed distant trees", "Faster object culling"};
+  return bit < kOffPartCount ? kNames[bit] : nullptr;
+}
+// The bit of a part_status.h part (its PartStatus::part), -1 for a name not listed.
+inline int OffPartBitOf(const char* part) {
+  static const char* const kStatusParts[kOffPartCount - kOffFeatureCount] = {
+      "chain fast", "shader fast", "early shaders", "water skip", "billboard spread", "billboard pack", "asub grid"};
+  if (!part) return -1;
+  for (unsigned i = 0; i < kOffPartCount - kOffFeatureCount; ++i) {
+    const char *a = part, *b = kStatusParts[i];
+    while (*a && *a == *b) ++a, ++b;
+    if (!*a && !*b) return static_cast<int>(kOffFeatureCount + i);
+  }
+  return -1;
+}
+// Bits 0-17 from the features ComputeStatus composed; allLatched: the engine latched off, every configured feature
+// counts.
+inline uint64_t OffFeatureBits(const Feature* f, size_t n, bool allLatched) {
+  uint64_t w = 0;
+  for (size_t i = 0; i < n && i < kOffFeatureCount; ++i)
+    if (f[i].latched || (allLatched && f[i].configured)) w |= 1ull << i;
+  return w;
+}
+
 // Payload side: the word it may write to. Publish and Detach are serialized,
 // so once Detach returns no further write reaches the (loader-owned) word.
 // Detach waits at most 2 s for the lock: a publisher that faulted inside

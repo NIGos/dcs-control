@@ -238,6 +238,7 @@ void OnPayloadThreadFault(const void* body) {
   if (body != reinterpret_cast<const void*>(&WorkerThread)) return;
   g_statusSink.Detach();
   g_dualStatusSink.Detach();
+  g_offPartsSink.Detach();
   g_collectMissing = true;
   g_engineOff = true;
   OnEngineSwitch();  // recorder jobs in flight go stale (atomic stores only)
@@ -552,6 +553,7 @@ DWORD WINAPI WorkerThread(void*) {
       if (!po) pffix::Tick();  // new modules (terrain DLLs per mission), slot verify, 10 s statistics line
       g_statusSink.Publish(StatusWordNow());  // last second's states (the retries below show next time)
       g_dualStatusSink.Publish(fixdepth::ckipd::DualCameraStatusNow());  // [Perception] CockpitTrueIpd
+      g_offPartsSink.Publish(OffPartsNow());  // GitHub #73: the in-headset panel's "Turned off" message
       if (po || g_collectMissing.load()) {  // PerceptionOnly / engine latched off: the perception prerequisites retried
         pdev::Install();
         PerceptionGlobalsTick();
