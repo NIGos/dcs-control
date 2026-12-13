@@ -15,11 +15,14 @@
 #   publish needs (clean tree, signing key, docs of this version, quiet PC) warns instead of failing.
 # -LocalOnly / -AllowDirty: as build-release.ps1's.
 # -Checkout: another checkout to check (default: the one this script is in), for example the worktree that will sign.
+# -AcceptOfxrRetries "<why>": as build-release.ps1's (OFXR pacing retries in its stamp warn instead of failing).
+# -AcceptOpenBlockers "Q48, Q49": as upload-release.ps1's (those open Retest queue blockers warn instead of failing).
 # build-release.ps1 runs the Build stage itself as its first step; the others are run by hand (docs/DEVELOPING.md,
 # "Releases").
 param(
     [ValidateSet('Build', 'Test', 'Upload', 'All')][string]$Stage = 'All',
     [string]$Tag, [switch]$Offline, [string]$FixtureRoot, [switch]$Developer, [switch]$LocalOnly, [switch]$AllowDirty, [string]$Checkout,
+    [string]$AcceptOfxrRetries, [string]$AcceptOpenBlockers,
     [string]$KeyFile = (Join-Path $env:USERPROFILE '.dcs-control-signing\release-signing-key.pem')  # as scripts/sign-release.ps1
 )
 $ErrorActionPreference = 'Stop'
@@ -90,6 +93,34 @@ Check 'docs' {
     if (-not $bad) { Pass "User Guide and README name $version (version line, New in $prefix, downloads, one manual link)" }
 }
 
+# The tracking docs (2026-12-13, COVERAGE gap 3): tools/check_levers_doc.py exits 1 on a hard failure (a lever key
+# missing from LEVERS.md, an open row without a Retest queue entry, a stale patch range, ...). Its warnings stay
+# warnings here; its FAIL lines are printed.
+Check 'leversdoc' {
+    $checker = Join-Path $root 'tools/check_levers_doc.py'
+    if (-not (Test-Path -LiteralPath $checker)) { FailRelease 'tools/check_levers_doc.py is missing'; return }
+    if (-not (Test-Tool 'py')) { FailRelease 'the Python launcher (py) is missing: tools/check_levers_doc.py cannot run'; return }
+    $output = @(& py -3 -I $checker --root $root 2>&1 | ForEach-Object { "$_" })
+    $code = $LASTEXITCODE
+    $fails = @($output | Where-Object { $_ -match '^\s*FAIL\b' } | ForEach-Object { $_.Trim() })
+    if ($code -eq 0) { Pass "tools/check_levers_doc.py passed$(if (@($output | Where-Object { $_ -match '\bWARN\b' }).Count) { ' (with warnings: run it to read them)' })" }
+    else { FailRelease "tools/check_levers_doc.py failed (exit $code)$(if ($fails.Count) { ": $(($fails | Select-Object -First 4) -join ' | ')$(if ($fails.Count -gt 4) { " | ... ($($fails.Count) FAIL lines)" })" }): fix the docs, run py -3 -I tools/check_levers_doc.py" }
+}
+# The Retest queue (docs/MEASUREMENTS.md): rows with "Blocks release" yes that are not closed. upload-release.ps1 refuses
+# them unless -AcceptOpenBlockers names them; here they fail the Upload stage and warn in the others (a candidate is
+# built before its flights close them).
+Check 'queue' {
+    . (Join-Path $checkoutScripts 'release-gates.ps1')
+    $open = @(Get-OpenReleaseBlockers (Join-Path $root 'docs/MEASUREMENTS.md'))
+    $accepted = @(ConvertTo-QueueIds $AcceptOpenBlockers)
+    $refused = @($open | Where-Object { $accepted -notcontains $_.Id })
+    $list = { param($rows) ($rows | ForEach-Object { "$($_.Id) ($($_.State))" }) -join '; ' }
+    if (-not $open.Count) { Pass 'the Retest queue has no open release blocker' }
+    elseif (-not $refused.Count) { Warn "open release blockers accepted by -AcceptOpenBlockers: $(& $list $open)" }
+    elseif ($Stage -eq 'Upload') { FailRelease "the Retest queue has open release blockers: $(& $list $refused). Close them (docs/MEASUREMENTS.md) or upload with -AcceptOpenBlockers `"$(($refused | ForEach-Object Id) -join ', ')`"" }
+    else { Warn "the Retest queue has open release blockers (the upload refuses them): $(& $list $refused)" }
+}
+
 # ---- Tree and signing key ---------------------------------------------------------------------------------------------
 $head = ''
 Check 'tree' {
@@ -139,14 +170,23 @@ if ($forBuild) {
         . (Join-Path $checkoutScripts 'build-stamp.ps1')
         $stale = 0
         foreach ($name in 'quadviews', 'ofxr', 'cheeky') {
-            try { Assert-BuildStampCurrent $name -AllowLocalOnly:$LocalOnly 3>$null } catch { $stale++; Fail $_.Exception.Message }
+            try { Assert-BuildStampCurrent $name -AllowLocalOnly:$LocalOnly 3>$null } catch { $stale++; Fail $_.Exception.Message; continue }
+            # The DLL's SHA-256 in the stamp (2026-12-13): a stamp without it is "rebuild needed" for a release to publish.
+            $recorded = Get-BuildStamp $name
+            $unvouched = @($BuildStampOutputs[$name] | Where-Object { -not $recorded.Outputs.Contains($_) })
+            if ($unvouched.Count) { $stale++; FailRelease "the $name build stamp has no SHA-256 of $($unvouched -join ', '): rebuild needed ($($BuildStampScripts[$name]))" }
+            if ($name -eq 'ofxr' -and $recorded.Retries -ne 'none') {
+                $retries = if ($recorded.Retries) { $recorded.Retries } else { 'not recorded (stamp written before retries were)' }
+                if ($AcceptOfxrRetries) { Warn "OFXR pacing retries in the stamp ($retries), accepted by -AcceptOfxrRetries '$AcceptOfxrRetries' (recorded in the build record)" }
+                else { $stale++; FailRelease "the OFXR build stamp records pacing retries: $retries. Rebuild with DCSC_FORCE_TESTS=1 on a quiet PC, or build with -AcceptOfxrRetries `"<why>`"" }
+            }
         }
         # The sources ZIP needs the OFXR fork to carry exactly the patches checked out here (scripts/assert-components-current.ps1).
         $fork = Join-Path $root 'external/ofxr-djules75'
         $marker = try { Get-OfxrPatchMarkerPath $fork 2>$null } catch { $null }
         $recorded = if ($marker -and (Test-Path -LiteralPath $marker)) { (Get-Content -LiteralPath $marker -Raw).Trim() } else { $null }
         if ($recorded -ne (Get-OfxrPatchSetHash)) { $stale++; FailRelease 'external/ofxr-djules75 does not carry the patches checked out here: run scripts/build-ofxr-djules75.ps1' }
-        if (-not $stale) { Pass 'Quad Views, OFXR and Cheeky were built from the sources and patches here' }
+        if (-not $stale) { Pass 'Quad Views, OFXR and Cheeky were built from the sources and patches here; their stamps name the DLLs there now; OFXR pacing retries: none, or accepted above' }
     }
     Check 'pins' {
         $archive = Join-Path $root '.cache/packages/CheekyFoveatedDLSS-0.5.4-Standalone-release.zip'; $loader = Join-Path $root '.cache/packages/cheeky/dxgi.dll'

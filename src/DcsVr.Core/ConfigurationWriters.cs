@@ -376,7 +376,13 @@ public static class ConfigurationWriters
         for (var i = 0; i < lines.Count; i++)
         {
             var line = lines[i].Trim();
-            if (line.Length < 3 || line[0] != '[' || line[^1] != ']' || !bySection.TryGetValue(line[1..^1], out var keys) || !placed.Add(line[1..^1])) continue;
+            if (line.Length < 3 || line[0] != '[' || line[^1] != ']' || !bySection.TryGetValue(line[1..^1], out var all) || !placed.Add(line[1..^1])) continue;
+            // A key the profile already writes in this section wins: the module reads only the first one (audit
+            // 2026-12-13: Faster terrain and shader paths off wrote ChainFast/ShaderFast twice, the constant first).
+            var present = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            for (var j = i + 1; j < lines.Count && !lines[j].TrimStart().StartsWith('['); j++)
+                if (lines[j].Trim() is { Length: > 0 } entry && entry[0] != ';' && entry.IndexOf('=') is > 0 and var eq) present.Add(entry[..eq].Trim());
+            var keys = all.Where(k => !present.Contains(k[..k.IndexOf('=')])).ToArray();
             lines.InsertRange(i + 1, keys);
             i += keys.Length;
         }

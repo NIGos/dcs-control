@@ -16,7 +16,13 @@
 #     DcsVr.Core.dll (its coreSha256) and engine payload (payloadSha256, installed by the package). -MatrixResults
 #     names the results.json, or a folder of runs; without it the runs under
 #     artifacts/release-matrix/runs are used. -MatrixWaiver "<why>" uploads without a passing one: every matrix problem
-#     is then a warning that names the reason;
+#     is then a warning that names the reason, and the upload writes the waiver (reason, the problems it lifted, who,
+#     when) into DcsControl-<version>-build.json ("waivers") before anything goes to GitHub;
+#   - the Retest queue (docs/MEASUREMENTS.md, or -RetestQueue <file>) has no row with "Blocks release" yes that is not
+#     closed (State done / closed / PASS). -AcceptOpenBlockers "Q48, Q49" uploads with exactly those open (recorded the
+#     same way); an open blocker it does not name still stops the upload. Checked with -Tag (an upload always has one);
+#     -CheckOnly without -Tag only lists them. With -GitHubFixture the queue is the fixture's "retestQueue" file, and
+#     unchecked (said) when the fixture names none;
 #   - the version is one the updater reads, and newer than every published GitHub release other than -Tag (gh release
 #     list, read only), by the updater's rules (scripts/release-version.ps1);
 #   - the release -Tag has no assets yet. -Replace replaces them (gh --clobber) and deletes its assets that are not
@@ -33,9 +39,11 @@
 #   read from git as always; a tag missing from "remoteTags" is missing on origin.
 param([string]$Tag, [string]$ReleaseFolder, [switch]$RecordTested, [switch]$CheckOnly, [switch]$Replace, [switch]$ReplacePublished,
     [string]$Commit, [string]$SuiteResult, [string]$ManifestCommit, [string]$ReleaseNotes, [string]$MatrixResults,
-    [string]$MatrixWaiver, [string]$GitHubFixture)
+    [string]$MatrixWaiver, [string]$GitHubFixture, [string]$AcceptOpenBlockers, [string]$RetestQueue)
 $ErrorActionPreference = 'Stop'
 $workspaceRoot = Split-Path -Parent $PSScriptRoot
+. (Join-Path $PSScriptRoot 'release-gates.ps1')  # Get-OpenReleaseBlockers, New-ReleaseWaiver, Add-ReleaseWaiver
+$uploadWaivers = [Collections.Generic.List[object]]::new()
 $version = & (Join-Path $PSScriptRoot 'version.ps1')
 if (-not $ReleaseFolder) { $ReleaseFolder = Join-Path $workspaceRoot 'artifacts/release' }
 $stamp = Join-Path $ReleaseFolder "DcsControl-$version-release-test.json"
@@ -179,14 +187,37 @@ function Test-Matrix {
 }
 if ($MatrixWaiver) {
     Write-Warning "Release flight matrix waived: $MatrixWaiver"
-    try { Test-Matrix } catch { Write-Warning "Waived ($MatrixWaiver): $($_.Exception.Message)" }
+    $lifted = try { Test-Matrix | Out-Null; 'nothing (the matrix passed)' } catch { Write-Warning "Waived ($MatrixWaiver): $($_.Exception.Message)"; $_.Exception.Message }
+    $uploadWaivers.Add((New-ReleaseWaiver 'matrix' $MatrixWaiver 'upload' $lifted))
 }
 else { Test-Matrix }
 
+# The Retest queue's open release blockers (docs/MEASUREMENTS.md, "### Release": "the next release is not built until
+# each is closed"). Read before the GitHub checks; refused only with -Tag (below), listed here in any case.
+$fixture = if ($GitHubFixture) { Get-Content -LiteralPath $GitHubFixture -Raw | ConvertFrom-Json -AsHashtable } else { $null }
+$queueFile = if ($RetestQueue) { $RetestQueue } elseif ($fixture) { if ($fixture.Contains('retestQueue')) { [string]$fixture.retestQueue } else { $null } } else { Join-Path $workspaceRoot 'docs/MEASUREMENTS.md' }
+$acceptedBlockers = @(ConvertTo-QueueIds $AcceptOpenBlockers)
+$openBlockers = @(); $refusedBlockers = @()
+if ($queueFile) {
+    $openBlockers = @(Get-OpenReleaseBlockers $queueFile)
+    $refusedBlockers = @($openBlockers | Where-Object { $acceptedBlockers -notcontains $_.Id })
+    $describeBlockers = { param($rows) ($rows | ForEach-Object { "$($_.Id) $($_.Item) [$($_.State)]" }) -join '; ' }
+    if (-not $openBlockers.Count) { Write-Output "Retest queue: no open release blocker ($queueFile)." }
+    elseif (-not $refusedBlockers.Count) {
+        Write-Warning "Retest queue: open release blockers accepted by -AcceptOpenBlockers: $(& $describeBlockers $openBlockers)"
+        $uploadWaivers.Add((New-ReleaseWaiver 'open-blockers' $AcceptOpenBlockers 'upload' (& $describeBlockers $openBlockers)))
+    }
+    elseif ($CheckOnly -and -not $Tag) { Write-Warning "Retest queue: the upload refuses these open release blockers: $(& $describeBlockers $refusedBlockers) (close them, or -AcceptOpenBlockers `"$(($refusedBlockers | ForEach-Object Id) -join ', ')`")." }
+    $unknownAccepted = @($acceptedBlockers | Where-Object { $_ -notin @($openBlockers | ForEach-Object Id) })
+    if ($unknownAccepted.Count) { Write-Warning "-AcceptOpenBlockers names $($unknownAccepted -join ', '), which are not open release blockers of the Retest queue." }
+} else { Write-Warning 'Retest queue not checked: the GitHub fixture names no "retestQueue" file (tests only).' }
+
 if ($CheckOnly -and -not $Tag) { return }
+if ($refusedBlockers.Count) {
+    throw "The Retest queue has open release blockers: $(($refusedBlockers | ForEach-Object { "$($_.Id) [$($_.State)]" }) -join '; ') (docs/MEASUREMENTS.md, Retest queue, Release). Close them, or upload with -AcceptOpenBlockers `"$(($refusedBlockers | ForEach-Object Id) -join ', ')`" (recorded in the build record)."
+}
 if (-not $Tag) { throw "Name the GitHub release: -Tag v$version." }
 if ($Tag -ne "v$version") { throw "The tag $Tag is not this version's: v$version (scripts/version.ps1)." }
-$fixture = if ($GitHubFixture) { Get-Content -LiteralPath $GitHubFixture -Raw | ConvertFrom-Json -AsHashtable } else { $null }
 # The tag here and on origin (read only). An annotated tag is followed to its commit (ls-remote's ^{} line).
 function Get-LocalTagCommit {
     if ($fixture -and $fixture.Contains('localTags')) { return [string]$fixture.localTags[$Tag] }
@@ -235,7 +266,20 @@ if ($assets.Count -and -not $isDraft -and -not $ReplacePublished) {
 }
 if (-not $isDraft) { Write-Warning "The release $Tag is already published: its files appear one by one while they upload. Upload into a draft and publish it last." }
 Write-Output "GitHub: $Tag is newer than every published release ($(if ($isDraft) { 'draft' } else { 'published' }))$(if ($assets.Count) { "; its $($assets.Count) file(s) will be replaced (-Replace)$(if ($stale.Count) { ", $($stale.Count) not published here deleted: $($stale -join ', ')" })" } else { ' and has no files yet' })."
-if ($CheckOnly) { return }
+# Every gate lifted for this release, the build's and this upload's: the upload's are written into the build record
+# first (a waiver is never silent), then all are printed for the release text.
+$buildWaivers = @($built['waivers'] | Where-Object { $_ })
+if ($CheckOnly) {
+    foreach ($w in $buildWaivers) { Write-Warning "WAIVED at build: $(Format-ReleaseWaiver $w)" }
+    foreach ($w in $uploadWaivers) { Write-Warning "WAIVED (the upload records it): $(Format-ReleaseWaiver $w)" }
+    return
+}
+foreach ($w in $uploadWaivers) { Add-ReleaseWaiver $buildRecord $w }
+$allWaivers = @($buildWaivers) + @($uploadWaivers)
+if ($allWaivers.Count) {
+    Write-Warning "This release lifts $($allWaivers.Count) gate(s), recorded in $buildRecord; say so in the release text:"
+    foreach ($w in $allWaivers) { Write-Warning "  WAIVED: $(Format-ReleaseWaiver $w)" }
+}
 # The commands that change GitHub. With the fixture they are only printed (tests).
 function Invoke-GitHub([string[]]$arguments) {
     if ($fixture) { Write-Output "gh (fixture, not run): $($arguments -join ' ')"; return }

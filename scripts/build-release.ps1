@@ -15,8 +15,19 @@
 # { result: RUNNING | PASS | FAIL, step, message, version, commit, signed, pid, started, ended }, written at the start
 # (so an earlier build's result is never read as this one's) and at the end. A wrapper that loses the exit code reads
 # the file.
-param([switch]$NoRestore, [switch]$Sign, [switch]$LocalOnly, [ValidateSet('', 'Normal', 'BelowNormal')][string]$Priority = '', [switch]$AllowDirty)
+# The gates of 2026-12-13 (scripts/release-gates.ps1; docs/DEVELOPING.md, "Releases"), each hard with -Sign and a
+# warning in any other build, each with an override that takes a reason and is written into the build record
+# (DcsControl-<version>-build.json, "waivers") and printed at the end:
+#   - the DCS-dependent native checks must have run: "NO DCS INSTALL FOUND", a stock kernel missing from fxo.edcz, or a
+#     DCS-dependent SKIP of DcsQvCull or dcs-cpu-opt stops the build unless scripts/release-skip-allow.txt lists it;
+#     -AcceptDcsSkips "<why>" builds anyway;
+#   - the OFXR stamp says no pacing test needed a retry ("retries none"); -AcceptOfxrRetries "<why>" builds anyway;
+#   - every component stamp (Quad Views, OFXR, Cheeky, DcsQvCull) carries the SHA-256 of its DLL, and the packaged copy
+#     must have it (no override: a stamp without one means rebuild the component).
+param([switch]$NoRestore, [switch]$Sign, [switch]$LocalOnly, [ValidateSet('', 'Normal', 'BelowNormal')][string]$Priority = '',
+    [string]$AcceptDcsSkips, [string]$AcceptOfxrRetries, [switch]$AllowDirty)
 $ErrorActionPreference = 'Stop'
+$releaseWaivers = [Collections.Generic.List[object]]::new()
 $workspaceRoot = Split-Path -Parent $PSScriptRoot
 $buildStatusFile = Join-Path $workspaceRoot 'artifacts/release/build-status.json'
 $buildStarted = Get-Date; $buildStep = 'first checks'
@@ -79,7 +90,7 @@ if ($hrtfMissing) {
 # Each of these used to stop the build where it was first needed, up to 20 minutes in. A build without -Sign gets the
 # release-only ones as warnings. No network: GitHub and the tag are checked by the preflight run by hand.
 $buildStep = 'preflight'
-& (Join-Path $PSScriptRoot 'release-preflight.ps1') -Stage Build -Offline -Developer:(-not $Sign) -LocalOnly:$LocalOnly -AllowDirty:$AllowDirty
+& (Join-Path $PSScriptRoot 'release-preflight.ps1') -Stage Build -Offline -Developer:(-not $Sign) -LocalOnly:$LocalOnly -AllowDirty:$AllowDirty -AcceptOfxrRetries $AcceptOfxrRetries
 if ($LASTEXITCODE -ne 0) { throw 'The release preflight found problems (the FAIL lines above): nothing was built or deleted. Fix them and build again.' }
 $buildStep = 'publish (launcher, app and CLI)'
 $env:DOTNET_CLI_TELEMETRY_OPTOUT='1'
@@ -199,11 +210,28 @@ foreach ($dir in @('packages','components/quadviews','components/cheeky-focus/Ch
 # Quad Views, OFXR and Cheeky are copied as built: each must have been built from the sources and patches here now
 # (the source package carries those, so they must match what ships).
 . (Join-Path $PSScriptRoot 'build-stamp.ps1')
-foreach ($component in @('quadviews','ofxr','cheeky')) { Assert-BuildStampCurrent $component -AllowLocalOnly:$LocalOnly }
+. (Join-Path $PSScriptRoot 'release-gates.ps1')
+# -RequireOutputHashes: a release to publish refuses a stamp without its DLL's SHA-256 (rebuild the component).
+foreach ($component in @('quadviews','ofxr','cheeky')) { Assert-BuildStampCurrent $component -AllowLocalOnly:$LocalOnly -RequireOutputHashes:$Sign }
+# OFXR pacing tests that passed only on a retry (the stamp's "retries" line; COVERAGE gap 6): a flaky regression passes
+# a retry often, so a release to publish stops unless -AcceptOfxrRetries says why they are accepted.
+$ofxrRetries = (Get-BuildStamp 'ofxr').Retries
+if ($ofxrRetries -ne 'none') {
+    $retryWhy = "the OFXR build stamp records pacing retries: $(if ($ofxrRetries) { $ofxrRetries } else { 'not recorded (stamp written before retries were)' }) (artifacts/native/ofxr-djules75-retries.log). Run scripts/build-ofxr-djules75.ps1 with DCSC_FORCE_TESTS=1 on a quiet PC until no retry is needed"
+    if ($AcceptOfxrRetries) { $releaseWaivers.Add((New-ReleaseWaiver 'ofxr-retries' $AcceptOfxrRetries 'build' "retries $ofxrRetries")); Write-Warning "OFXR pacing retries accepted (-AcceptOfxrRetries '$AcceptOfxrRetries'): $ofxrRetries" }
+    elseif ($Sign) { throw "$retryWhy, or build with -AcceptOfxrRetries `"<why>`" (recorded in the build record)." }
+    else { Write-Warning "$retryWhy. A -Sign build refuses this without -AcceptOfxrRetries." }
+}
+# The packaged copy of a stamped DLL must be the one its stamp vouches for.
+# -WarnOnly: a mismatch only warns (DcsQvCull in a build without -Sign, which also accepts its timing tests skipped).
+function Copy-StampedOutput([string]$Component, [string]$Output, [string]$Target, [switch]$WarnOnly) {
+    Copy-Item -LiteralPath (Join-Path $workspaceRoot $Output) -Destination $Target -Force
+    [void](Assert-StampedOutput $Component $Output $Target -AllowLocalOnly:($LocalOnly -or $WarnOnly))
+}
 foreach ($filename in @('dxgi.dll','CheekyFoveatedDLSS/CheekyFoveatedDLSSHost.dll','CheekyFoveatedDLSS/CheekyFoveatedDLSSRuntime.dll')) {
     $target = Join-Path $payloadRoot "components/cheeky-focus/$filename"
-    $source = if ($filename -eq 'dxgi.dll') { Join-Path $workspaceRoot ".cache/packages/cheeky/$filename" } else { Join-Path $workspaceRoot "artifacts/native/cheeky/bin/Release/$filename" }
-    Copy-Item -LiteralPath $source -Destination $target -Force
+    if ($filename -eq 'dxgi.dll') { Copy-Item -LiteralPath (Join-Path $workspaceRoot ".cache/packages/cheeky/$filename") -Destination $target -Force }
+    else { Copy-StampedOutput 'cheeky' "artifacts/native/cheeky/bin/Release/$filename" $target }
     # The loader is the pinned Cheeky archive's own dxgi.dll (checked below against the archive's digest).
     if ($filename -eq 'dxgi.dll' -and (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash -ne 'D9401877C6609106BD0D121EED5C29ECC5261E2C99378B1321EE16AD19AD3B0C') { throw 'Cheeky dxgi.dll is not the pinned one.' }
     Write-Sha256Sidecar $target
@@ -229,7 +257,7 @@ try {
 # OFXR layer built from the djules75 fork 0.2.9.1 (scripts/build-ofxr-djules75.ps1): the DCS-compatible build, used for every framegen profile.
 New-Item -ItemType Directory -Path (Join-Path $payloadRoot 'components/ofxr') -Force | Out-Null
 $deferredOfxr = Join-Path $payloadRoot 'components/ofxr/XR_APILAYER_XRFrameBridge_diagnostic.dll'
-Copy-Item -LiteralPath (Join-Path $workspaceRoot 'artifacts/native/ofxr-djules75/XR_APILAYER_XRFrameBridge_diagnostic.dll') -Destination $deferredOfxr -Force
+Copy-StampedOutput 'ofxr' 'artifacts/native/ofxr-djules75/XR_APILAYER_XRFrameBridge_diagnostic.dll' $deferredOfxr
 Write-Sha256Sidecar $deferredOfxr
 # DcsQvCull and dcs-cpu-opt, started at the top; then pupil shift alone, then BinauralCore alone: their timing tests
 # (ctest label alone: the harness's head_pose_cost p99 < 20 us, A12 real time) on a PC this release no longer loads.
@@ -260,11 +288,29 @@ if ($a12Unverified) {
     if ($Sign) { throw $a12Why }
     Write-Warning "A12 NOT VERIFIED. $a12Why"
 }
+# COVERAGE gap 1 (2026-12-13): the checks against DCS's own binaries and shaders SKIP without them (no DCS install, no
+# stock DXBC from fxo.edcz) and a skip never fails a suite. A release to publish stops on any such SKIP that
+# scripts/release-skip-allow.txt does not list; -AcceptDcsSkips "<why>" builds anyway (recorded).
+$buildStep = 'DCS-dependent checks ran'
+$skipGate = Get-NativeSkipProblems (Join-Path $workspaceRoot 'artifacts/native')
+foreach ($line in $skipGate.Allowed) { Write-Host "DCS-dependent SKIP allowed by scripts/release-skip-allow.txt: $line" }
+$skipGateProblems = @($skipGate.Problems) + @($skipGate.Missing | ForEach-Object { "$_ was not written (the DcsQvCull tests did not run in this build)" })
+if ($skipGateProblems.Count) {
+    $skipWhy = "$($skipGateProblems.Count) DCS-dependent native check(s) did not run:`n  $($skipGateProblems -join "`n  ")`nInstall DCS (or set DCS_ROOT) and make fxo.edcz readable (py with zstandard), or list a check in scripts/release-skip-allow.txt with its reason"
+    if ($AcceptDcsSkips) { $releaseWaivers.Add((New-ReleaseWaiver 'dcs-skips' $AcceptDcsSkips 'build' ($skipGateProblems -join '; '))); Write-Warning "DCS-dependent SKIPs accepted (-AcceptDcsSkips '$AcceptDcsSkips'):`n  $($skipGateProblems -join "`n  ")" }
+    elseif ($Sign) { throw "$skipWhy, or build with -AcceptDcsSkips `"<why>`" (recorded in the build record)." }
+    else { Write-Warning "$skipWhy. A -Sign build refuses this without -AcceptDcsSkips." }
+} else { Write-Host 'DCS-dependent native checks: none skipped outside scripts/release-skip-allow.txt.' }
+# The engine DLLs are the ones whose tests passed with the timing run (the dcsqvcull stamp, written by
+# build-dcsqvcull.ps1 then): a release to publish refuses anything else; any other build warns.
+try { Assert-BuildStampCurrent 'dcsqvcull' -RequireOutputHashes }
+catch { if ($Sign) { throw } else { Write-Warning "DcsQvCull: $($_.Exception.Message)" } }
 $buildStep = 'package (components, licences, interface render, installer check)'
 New-Item -ItemType Directory -Path (Join-Path $payloadRoot 'components/dcsqvcull') -Force | Out-Null
 foreach ($source in @('artifacts/native/dcsqvcull/DcsQvCull.dll','artifacts/native/dcsqvcull/DcsQvCullPayload.dll','native/dcsqvcull/lua/DcsQvCull.lua')) {
     $target = Join-Path $payloadRoot ('components/dcsqvcull/' + (Split-Path -Leaf $source))
-    Copy-Item -LiteralPath (Join-Path $workspaceRoot $source) -Destination $target -Force
+    if ($source -like '*.dll') { Copy-StampedOutput 'dcsqvcull' $source $target -WarnOnly:(-not $Sign) }
+    else { Copy-Item -LiteralPath (Join-Path $workspaceRoot $source) -Destination $target -Force }
     Write-Sha256Sidecar $target
 }
 $cpuOpt = Join-Path $workspaceRoot 'artifacts/native/dcs-cpu-opt/x86_64-pc-windows-msvc/release/dcs_cpu_opt.dll'
@@ -354,11 +400,12 @@ $pupilShift = Join-Path $payloadRoot 'components/pupilshift/XR_APILAYER_DCSVR_pu
 Copy-Item -LiteralPath (Join-Path $workspaceRoot 'artifacts/native/pupil-shift/XR_APILAYER_DCSVR_pupil_shift.dll') -Destination $pupilShift -Force
 Write-Sha256Sidecar $pupilShift
 $cheekyDll = Join-Path $payloadRoot 'components/CheekyOpenXRLayer.dll'
-Copy-Item -LiteralPath (Join-Path $workspaceRoot 'artifacts/native/cheeky/bin/Release/CheekyOpenXRLayer.dll') -Destination $cheekyDll -Force
+Copy-StampedOutput 'cheeky' 'artifacts/native/cheeky/bin/Release/CheekyOpenXRLayer.dll' $cheekyDll
 Write-Sha256Sidecar $cheekyDll
 foreach ($filename in @('XR_APILAYER_MBUCCHIA_quad_views_foveated.dll','openxr-api-layer.json','settings.cfg')) {
     $target = Join-Path $payloadRoot "components/quadviews/$filename"
-    Copy-Item -LiteralPath (Join-Path $workspaceRoot "external/quadviews/bin/x64/Release/$filename") -Destination $target -Force
+    if ($filename -like '*.dll') { Copy-StampedOutput 'quadviews' "external/quadviews/bin/x64/Release/$filename" $target }
+    else { Copy-Item -LiteralPath (Join-Path $workspaceRoot "external/quadviews/bin/x64/Release/$filename") -Destination $target -Force }
     Write-Sha256Sidecar $target
 }
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'installer.ps1') -Destination (Join-Path $payloadRoot 'scripts/installer.ps1') -Force
@@ -524,12 +571,16 @@ if ($LocalOnly) {
 }
 # What this build was, for scripts/upload-release.ps1: it uploads only a -Sign build of exactly these files (a developer
 # build signed by hand afterwards is refused). Next to the files, never in the ZIP or the setup.
+# "waivers": every gate this build lifted (-AcceptDcsSkips, -AcceptOfxrRetries), with its reason, who and when;
+# upload-release.ps1 adds its own (-MatrixWaiver, -AcceptOpenBlockers) and prints them all.
 [ordered]@{ version = $version; signedRelease = [bool]$Sign; localOnly = [bool]$LocalOnly; commit = $sourceCommit
     zipSha256 = (Get-FileHash -LiteralPath $releaseZip -Algorithm SHA256).Hash.ToLowerInvariant()
-    setupSha256 = (Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash.ToLowerInvariant() } |
-    ConvertTo-Json | Set-Content -LiteralPath (Join-Path $workspaceRoot "artifacts/release/DcsControl-$version-build.json") -Encoding utf8
+    setupSha256 = (Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash.ToLowerInvariant()
+    waivers = @($releaseWaivers) } |
+    ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $workspaceRoot "artifacts/release/DcsControl-$version-build.json") -Encoding utf8
 if ($a12Unverified) { Write-Warning "A12 NOT VERIFIED (see above): BinauralCore's real-time limits were not checked in this build." }
 if ($timingUnverified.Count) { Write-Warning "TIMING TESTS NOT VERIFIED (see above): $($timingUnverified -join ', ')." }
+foreach ($waiver in $releaseWaivers) { Write-Warning "WAIVED (in DcsControl-$version-build.json): $(Format-ReleaseWaiver $waiver)" }
 Write-Output $setup
 Write-Output $releaseZip
 $buildStep = 'done'

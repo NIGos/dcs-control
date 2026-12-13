@@ -66,6 +66,7 @@ DcsVr.Tests.HrtfTests.Register(Test, Require, workspace);
 DcsVr.Tests.SofaTests.Register(Test, Require, Skip, workspace, root);
 // Hardware and compatibility: video memory, other OpenXR layers, -w, hybrid CPUs, eye lead, Tobii, DCS helpers (HardwareTests.cs).
 DcsVr.Tests.HardwareTests.Register(Test, Require, root, workspace);
+DcsVr.Tests.EngineKeysTests.Register(Test, Require, workspace); // every Engine page option against its exact ini keys (EngineKeysTests.cs)
 // Keep VectorXR head rotation: launch environment, VectorXR's settings for DCS, Checks, XRNeckSafer (VectorXrTests.cs).
 DcsVr.Tests.VectorXrTests.Register(Test, Require, root, workspace);
 // The ASCII folder for DCS's OpenXR layers when the Windows user folder has other letters (LayerLocationTests.cs).

@@ -9,7 +9,21 @@ $BuildStampInputs = @{
     ofxr      = @('scripts/build-ofxr-djules75.ps1', 'patches/ofxr-djules75')
     cheeky    = @('scripts/build-upstream.ps1', 'scripts/patch-cheeky.py', 'patches/cheeky')
 }
-$BuildStampScripts = @{ quadviews = 'scripts/build-quadviews.ps1'; ofxr = 'scripts/build-ofxr-djules75.ps1'; cheeky = 'scripts/build-upstream.ps1 -Component cheeky' }
+$BuildStampInputs['dcsqvcull'] = @('scripts/build-dcsqvcull.ps1', 'native/dcsqvcull', 'native/binaural/src', 'native/binaural/include')
+$BuildStampScripts = @{ quadviews = 'scripts/build-quadviews.ps1'; ofxr = 'scripts/build-ofxr-djules75.ps1'; cheeky = 'scripts/build-upstream.ps1 -Component cheeky'; dcsqvcull = 'scripts/build-dcsqvcull.ps1' }
+# The DLLs each stamp vouches for (2026-12-13, COVERAGE gap 7): Save-BuildStamp records their SHA-256 ("output <path>
+# <sha256>" lines), Assert-BuildStampCurrent compares them with the files there now and build-release.ps1 with the copies
+# it packages (Assert-StampedOutput). A stale stamp can then no longer vouch for another DLL (a failed or untested
+# rebuild, a cache hit over other bytes). DcsQvCull is rebuilt by every release; its stamp is written when its tests pass
+# with the timing run, so the release packages the bytes the tests ran.
+$BuildStampOutputs = @{
+    quadviews = @('external/quadviews/bin/x64/Release/XR_APILAYER_MBUCCHIA_quad_views_foveated.dll')
+    ofxr      = @('artifacts/native/ofxr-djules75/XR_APILAYER_XRFrameBridge_diagnostic.dll')
+    cheeky    = @('artifacts/native/cheeky/bin/Release/CheekyOpenXRLayer.dll', 'artifacts/native/cheeky/bin/Release/CheekyFoveatedDLSS/CheekyFoveatedDLSSHost.dll',
+        'artifacts/native/cheeky/bin/Release/CheekyFoveatedDLSS/CheekyFoveatedDLSSRuntime.dll')
+    dcsqvcull = @('artifacts/native/dcsqvcull/DcsQvCull.dll', 'artifacts/native/dcsqvcull/DcsQvCullPayload.dll')
+}
+function Get-StampFileSha256([string]$Path) { (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant() }
 function Get-BuildInputsFingerprint([string]$Name) {
     $root = Split-Path -Parent $PSScriptRoot
     $sha = [Security.Cryptography.SHA256]::Create()
@@ -44,11 +58,21 @@ function Get-BuildToolset {
     $sdk = if ($sdk -and $sdk -notmatch '%') { $sdk.Trim().TrimEnd('\') } else { 'unknown' }
     return "MSVC $vc, cl $cl, Windows SDK $sdk"
 }
-function Save-BuildStamp([string]$Name, [string]$LocalOnly) {
+# "output <path> <sha256>": one line per DLL of $BuildStampOutputs (a missing one is left out, so the stamp cannot vouch
+# for it). "retries <text>" (OFXR, -Retries): which pacing tests needed a retry to pass, "none" when none did
+# (scripts/build-ofxr-djules75.ps1); build-release.ps1 -Sign refuses any other value unless -AcceptOfxrRetries.
+function Save-BuildStamp([string]$Name, [string]$LocalOnly, [string]$Retries) {
     $stamp = Get-BuildStampPath $Name
     New-Item -ItemType Directory -Path (Split-Path -Parent $stamp) -Force | Out-Null
     $lines = @(Get-BuildInputsFingerprint $Name)
     $lines += 'toolset ' + (Get-BuildToolset)
+    $root = Split-Path -Parent $PSScriptRoot
+    foreach ($output in @($BuildStampOutputs[$Name])) {
+        $path = Join-Path $root $output
+        if (Test-Path -LiteralPath $path -PathType Leaf) { $lines += "output $output $(Get-StampFileSha256 $path)" }
+        else { Write-Warning "Build stamp for ${Name}: $output is missing, so the stamp does not vouch for it." }
+    }
+    if ($Retries) { $lines += 'retries ' + (($Retries -replace '\s+', ' ').Trim()) }
     if ($LocalOnly) {
         $why = ($LocalOnly -replace '\s+', ' ').Trim()
         $lines += 'local-only {0} {1}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm'), $why
@@ -65,14 +89,23 @@ function Get-BuildStamp([string]$Name) {
     $rest = @($lines | Select-Object -Skip 1)
     $local = @($rest | Where-Object { $_ -like 'local-only*' }) | Select-Object -First 1
     $toolset = @($rest | Where-Object { $_ -like 'toolset *' }) | Select-Object -First 1
-    $unknown = @($rest | Where-Object { $_ -notlike 'local-only*' -and $_ -notlike 'toolset *' })
+    $retries = @($rest | Where-Object { $_ -like 'retries *' }) | Select-Object -First 1
+    $outputs = [ordered]@{}
+    foreach ($line in @($rest | Where-Object { $_ -like 'output *' })) { if ($line -match '^output (.+) ([0-9a-f]{64})$') { $outputs[$Matches[1]] = $Matches[2] } }
+    $unknown = @($rest | Where-Object { $_ -notlike 'local-only*' -and $_ -notlike 'toolset *' -and $_ -notlike 'retries *' -and $_ -notmatch '^output .+ [0-9a-f]{64}$' })
     [pscustomobject]@{
         Fingerprint = if ($lines.Count) { $lines[0] } else { $null }
         LocalOnly   = if ($local) { ($local -replace '^local-only\s*', '') } elseif ($unknown.Count) { 'unreadable line in the stamp' } else { $null }
         Toolset     = if ($toolset) { ($toolset -replace '^toolset\s*', '') } else { $null }
+        Retries     = if ($retries) { ($retries -replace '^retries\s*', '') } else { $null }
+        Outputs     = $outputs
     }
 }
-function Assert-BuildStampCurrent([string]$Name, [switch]$AllowLocalOnly) {
+# -RequireOutputHashes (build-release.ps1 -Sign, the preflight of a release to publish): a stamp written before output
+# hashes existed is refused ("rebuild needed": run the component's build script, which re-stamps from a test pass of
+# the same programs without running anything else when nothing changed). Without it such a stamp only warns. A recorded
+# hash that differs from the DLL there now is refused in every build except -AllowLocalOnly, where it warns.
+function Assert-BuildStampCurrent([string]$Name, [switch]$AllowLocalOnly, [switch]$RequireOutputHashes) {
     $recorded = Get-BuildStamp $Name
     if ($recorded.Fingerprint -ne (Get-BuildInputsFingerprint $Name)) {
         throw "The prebuilt $Name component is older than its sources or patches (or was built before build stamps existed). Run $($BuildStampScripts[$Name]), then build the release again."
@@ -83,6 +116,35 @@ function Assert-BuildStampCurrent([string]$Name, [switch]$AllowLocalOnly) {
         }
         Write-Warning "The prebuilt $Name component has a LOCAL-ONLY build stamp ($($recorded.LocalOnly)): this package is not for publishing."
     }
+    $root = Split-Path -Parent $PSScriptRoot
+    $unvouched = @($BuildStampOutputs[$Name] | Where-Object { -not $recorded.Outputs.Contains($_) })
+    if ($unvouched.Count) {
+        $why = "The $Name build stamp has no SHA-256 of $($unvouched -join ', ') (written before stamps recorded their DLLs, or the DLL was missing when it was written): rebuild needed. Run $($BuildStampScripts[$Name]), then build the release again."
+        if ($RequireOutputHashes) { throw $why }
+        Write-Warning $why
+    }
+    foreach ($output in @($recorded.Outputs.Keys)) {
+        $path = Join-Path $root $output
+        $now = if (Test-Path -LiteralPath $path -PathType Leaf) { Get-StampFileSha256 $path } else { 'missing' }
+        if ($now -ne $recorded.Outputs[$output]) {
+            $why = "$output is not the DLL the $Name build stamp vouches for (stamp $($recorded.Outputs[$output].Substring(0, 12)), file $(if ($now -eq 'missing') { 'missing' } else { $now.Substring(0, 12) })): it was rebuilt or replaced after the stamp. Run $($BuildStampScripts[$Name]), then build the release again."
+            if ($AllowLocalOnly) { Write-Warning $why } else { throw $why }
+        }
+    }
+}
+# The copy a release packages, against the stamp: $Output is the stamp's path (one of $BuildStampOutputs), $Packaged the
+# copy. Throws when the stamp records another hash; returns $false when the stamp records none (Assert-BuildStampCurrent
+# already refused or warned about that), $true when they match.
+function Assert-StampedOutput([string]$Name, [string]$Output, [string]$Packaged, [switch]$AllowLocalOnly) {
+    $recorded = (Get-BuildStamp $Name).Outputs
+    if (-not $recorded.Contains($Output)) { return $false }
+    $packagedHash = Get-StampFileSha256 $Packaged
+    if ($packagedHash -ne $recorded[$Output]) {
+        $why = "The packaged $(Split-Path -Leaf $Packaged) is not the DLL the $Name build stamp vouches for ($Output; stamp $($recorded[$Output].Substring(0, 12)), packaged $($packagedHash.Substring(0, 12)))."
+        if ($AllowLocalOnly) { Write-Warning $why; return $false }
+        throw $why
+    }
+    return $true
 }
 # The OFXR fork's patch set as one hash: every patch in patches/ofxr-djules75 by name, with LF line endings (a checkout
 # with core.autocrlf gives the same hash). scripts/build-ofxr-djules75.ps1 records it in the fork's .git folder when it

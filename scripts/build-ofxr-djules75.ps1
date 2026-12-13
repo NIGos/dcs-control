@@ -218,12 +218,17 @@ $outcomeRecord = Join-Path $forkBuild 'tests-outcome.txt'
 $recordedOutcome = if (Test-Path -LiteralPath $outcomeRecord) { @(Get-Content -LiteralPath $outcomeRecord) } else { @() }
 function Save-OfxrTestOutcome([string]$Outcome) { Set-Content -LiteralPath $outcomeRecord -Value @($testFingerprint, $Outcome) -Encoding ascii }
 Remove-Item -LiteralPath $outcomeRecord -Force -ErrorAction SilentlyContinue
+# A pass is recorded as "passed; retries: <list>" (2026-12-13): the pacing tests that needed a retry to pass, "none"
+# when none did. The stamp carries the same list (its "retries" line): build-release.ps1 -Sign refuses a stamp with any
+# retry unless -AcceptOfxrRetries "<why>". A pass recorded before that ("passed" alone) re-stamps "retries unknown",
+# which -Sign refuses the same way: DCSC_FORCE_TESTS=1 runs the tests again and records the list.
 if ($env:DCSC_FORCE_TESTS -ne '1' -and $env:DCSC_SKIP_TIMING_TESTS -ne '1' -and $recordedOutcome.Count -eq 2 -and $recordedOutcome[0] -eq $testFingerprint) {
     . (Join-Path $PSScriptRoot 'build-stamp.ps1')
-    if ($recordedOutcome[1] -eq 'passed') {
-        Write-Host "OFXR fork tests unchanged since they all passed; skipped (DCSC_FORCE_TESTS=1 runs them)."
-        Save-OfxrTestOutcome 'passed'
-        Save-BuildStamp 'ofxr'
+    if ($recordedOutcome[1] -eq 'passed' -or $recordedOutcome[1] -like 'passed; retries: *') {
+        $recordedRetries = if ($recordedOutcome[1] -like 'passed; retries: *') { $recordedOutcome[1].Substring('passed; retries: '.Length) } else { 'unknown (passed before retries were recorded; DCSC_FORCE_TESTS=1 runs the tests)' }
+        Write-Host "OFXR fork tests unchanged since they all passed (pacing retries: $recordedRetries); skipped (DCSC_FORCE_TESTS=1 runs them)."
+        Save-OfxrTestOutcome $recordedOutcome[1]
+        Save-BuildStamp 'ofxr' -Retries $recordedRetries
         return
     }
     if ($LocalOnly -and $recordedOutcome[1] -like 'failed: *') {
@@ -329,6 +334,14 @@ function Invoke-PacingRetries([string[]]$FailedTests, [string[]]$FirstOutput, [s
         [pscustomobject]@{ Name = $failedTest; Retryable = $true; PassedAt = $passedAt; Attempts = $attempt }
     }
 }
+# What the stamp says about retries: "none", or "<test>=<retries it needed>" for each pacing test that passed only
+# at attempt 2 or 3 (Format-PacingRetries; the retry log has every attempt).
+function Format-PacingRetries([object[]]$Retried) {
+    $passedLate = @($Retried | Where-Object { $_.PassedAt -gt 1 })
+    if (-not $passedLate.Count) { return 'none' }
+    ($passedLate | ForEach-Object { '{0}={1}' -f $_.Name, ($_.PassedAt - 1) }) -join ', '
+}
+$pacingRetries = 'none'
 $firstOutput = @(& $wrapper ctest --test-dir $forkBuild --output-on-failure --parallel 1 --timeout 300 -LE bench -L "`"^alone$`"" | ForEach-Object { Write-Host $_; $_ })
 if ($LASTEXITCODE -ne 0) {
     $failedList = Join-Path $forkBuild 'Testing/Temporary/LastTestsFailed.log'
@@ -362,9 +375,12 @@ if ($LASTEXITCODE -ne 0) {
         Save-OfxrTestOutcome "failed: $brokenNames"
         return
     }
+    $pacingRetries = Format-PacingRetries $retried
+    Write-Host "OFXR fork pacing retries recorded in the build stamp: $pacingRetries (build-release.ps1 -Sign refuses them unless -AcceptOfxrRetries `"<why>`")."
 } else {
     Write-Host 'OFXR fork pacing tests, second phase: all passed at the first attempt, nothing retried.'
 }
-# Built and tested: build-release.ps1 ships this DLL only while its sources and patches match this stamp.
-Save-BuildStamp 'ofxr'
-Save-OfxrTestOutcome 'passed'
+# Built and tested: build-release.ps1 ships this DLL only while its sources and patches match this stamp, and the
+# DLL's SHA-256 is the stamp's.
+Save-BuildStamp 'ofxr' -Retries $pacingRetries
+Save-OfxrTestOutcome "passed; retries: $pacingRetries"

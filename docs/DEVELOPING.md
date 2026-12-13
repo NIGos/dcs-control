@@ -151,7 +151,9 @@ that dot-source `quiet-lock.ps1` find it with `DCSC_QUIET_LOCK_SCRIPT`.
 - **Preflight.** `pwsh -NoProfile -File scripts/release-preflight.ps1` checks in a few seconds everything a release
   needs that does not take a build, and reads only: the version in every file that carries it, a clean tree, the
   signing key, the prebuilt components and the files the package copies, the upgrade fixtures, DCS and DCS Control
-  closed, the pilot-busy flag, the tag, the GitHub release, and whether `KnownComponents.txt` will gain lines. One
+  closed, the pilot-busy flag, the tag, the GitHub release, `tools/check_levers_doc.py` (its failure fails a release
+  to publish), the Retest queue's open release blockers (fail at `-Stage Upload`, warn before), and whether
+  `KnownComponents.txt` will gain lines. One
   line per check (`PASS` / `WARN` / `FAIL`, with what to do); exit 1 on any `FAIL`. `-Stage Build|Test|Upload` runs
   one phase's checks, `-Offline` leaves GitHub out. `build-release.ps1` runs the Build stage itself before anything
   long starts or is deleted (a build without `-Sign` gets the release-only checks as warnings).
@@ -190,6 +192,30 @@ that dot-source `quiet-lock.ps1` find it with `DCSC_QUIET_LOCK_SCRIPT`.
 - The components (Quad Views, OFXR, Cheeky) are not rebuilt by a release: it takes them as built and refuses one
   that is older than its inputs (`scripts/build-stamp.ps1` lists the inputs of each). An edit to one of those files,
   a comment included, means a rebuild of that component and its tests.
+- **Release gates (2026-12-13).** Hard with `-Sign`, warnings in any other build. Every override takes a reason, is
+  written into `DcsControl-<version>-build.json` (`waivers`: kind, reason, what it lifted, who, when) and is printed
+  again by the upload, to be said in the release text:
+  - Every component stamp (Quad Views, OFXR, Cheeky, and DcsQvCull, written when its tests pass with the timing run)
+    records its DLL's SHA-256. The release compares the copy it packages with the stamp and refuses a mismatch. A stamp
+    from before 2026-12-13 has no hash, so it means "rebuild needed": run the component's build script. It re-stamps
+    without running anything else when nothing changed since its last test pass.
+  - The OFXR stamp lists the pacing tests that passed only on a retry (`retries none` or `<test>=<retries>`). Any retry,
+    or a pass from before the list existed (`retries unknown`), stops the build. The fix is to run
+    `scripts/build-ofxr-djules75.ps1` with `DCSC_FORCE_TESTS=1` on a quiet PC. `-AcceptOfxrRetries "<why>"` builds
+    anyway.
+  - The checks against DCS's own files must have run. These stop the build:
+    - `NO DCS INSTALL FOUND`;
+    - a stock kernel missing from `fxo.edcz`;
+    - a DCS-dependent `SKIP` of DcsQvCull (both ctest runs, `artifacts/native/dcsqvcull/test-skips.txt`) or of
+      dcs-cpu-opt.
+
+    A skip listed in `scripts/release-skip-allow.txt` (one regex per line, with its reason) is allowed.
+    `-AcceptDcsSkips "<why>"` builds anyway.
+  - `upload-release.ps1 -Tag` refuses while a Retest queue row has "Blocks release" yes and its State is not done,
+    closed or PASS. `-AcceptOpenBlockers "Q48, Q49"` accepts exactly those rows; any other open row still stops it.
+    `-MatrixWaiver "<why>"` is recorded the same way, with the matrix failure it lifted.
+  - The script tests are in `pwsh -File scripts/test-release-gates.ps1`, which is part of `scripts/test-scripts.ps1`.
+    It builds and uploads nothing.
 - A new version is set in `Directory.Build.props` (`VersionPrefix`), in `native/dcs-cpu-opt/Cargo.toml` and
   `Cargo.lock` (the same number: `scripts/build-dcs-cpu-opt.ps1` refuses a different one), in the first heading of
   `docs/RELEASE_NOTES.md` ("# 0.7.2 preview"), and in the pilots' texts: the version line, a "New in" section with
@@ -212,7 +238,8 @@ that dot-source `quiet-lock.ps1` find it with `DCSC_QUIET_LOCK_SCRIPT`.
   replaces them and deletes the ones not published here; on a release already published it also needs
   `-ReplacePublished`), and a version whose newest complete release flight matrix run did not pass, flew another
   build's `DcsVr.Core.dll` or another engine payload than the package's, or was flown without `-Baseline`
-  (`-MatrixResults` names a run or a folder of runs; `-MatrixWaiver "<why>"` uploads anyway and says so). Versions
+  (`-MatrixResults` names a run or a folder of runs; `-MatrixWaiver "<why>"` uploads anyway and records it), and open
+  release blockers of the Retest queue (`-AcceptOpenBlockers "<Q ids>"`, recorded). Versions
   follow the updater's rules (`ReleaseVersion`). `-CheckOnly` runs only the checks.
 - Create the GitHub release as a draft, upload into it, check it, then publish it on GitHub: the script never publishes.
 - After the upload, submit the setup and the ZIP to Microsoft's false-positive portal

@@ -92,26 +92,51 @@ try {
         # themselves (msvc.cmd's gate takes the exclusive lock). While the pilot uses the PC the timing run is left
         # out: the build passes unrecorded, as OFXR's pacing phase.
         $timingSkip = Get-TimingSkipReason
+        # The checks that could not run here (no DCS, no GPU, ...) are read from ctest's LastTest.log (every test's full
+        # output, also the passing ones'). ctest rewrites that file on each run, so it is read after each of the two
+        # runs (2026-12-13: read once after the second, it lost the first run's SKIPs, the sigscan "SKIP dcs:" lines
+        # among them). The list goes to test-skips.txt next to the build: build-release.ps1 -Sign refuses DCS-dependent
+        # SKIPs in it (scripts/release-gates.ps1).
+        $lastTest = Join-Path $build 'Testing/Temporary/LastTest.log'
+        $skipList = Join-Path $build 'test-skips.txt'
+        Remove-Item -LiteralPath $skipList -Force -ErrorAction SilentlyContinue
+        $skips = [Collections.Generic.List[string]]::new()
+        $readSkips = { foreach ($line in @(Get-Content -LiteralPath $lastTest -ErrorAction SilentlyContinue | Where-Object { $_ -match '^\s*SKIP ' })) { $skips.Add($line.Trim()) } }
+        Remove-Item -LiteralPath $lastTest -Force -ErrorAction SilentlyContinue
         & $wrapper ctest --test-dir $build --output-on-failure -LE alone 2>&1 | Tee-Object -FilePath $testLog
         $testExit = $LASTEXITCODE
+        & $readSkips
         if ($testExit -eq 0 -and -not $timingSkip) {
             $timingPriority = Enter-TimingPriority  # Normal priority for the timing run, also in a BelowNormal build
             try {
+                Remove-Item -LiteralPath $lastTest -Force -ErrorAction SilentlyContinue
                 & $wrapper ctest --test-dir $build --output-on-failure -L alone 2>&1 | Tee-Object -FilePath $testLog -Append
                 $testExit = $LASTEXITCODE
             } finally { Exit-TimingPriority $timingPriority }
+            & $readSkips
         }
         if ($testExit -ne 0) {
             Copy-Item -LiteralPath $testLog -Destination (Join-Path $build ('ctest-failed-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '.log')) -Force
             throw "DcsQvCull tests failed (full output: $testLog)."
         }
-        if ($timingSkip) { Write-TimingTestsSkipped 'DcsQvCull' $timingSkip }
-        else { Save-NativeTestsPassed $build $testFingerprint }
-        # The checks that could not run here (no DCS, no GPU, ...): counted and listed, never counted as passes.
-        $lastTest = Join-Path $build 'Testing/Temporary/LastTest.log'  # every test's full output, also the passing ones'
-        $skips = @(Get-Content -LiteralPath $lastTest -ErrorAction SilentlyContinue | Where-Object { $_ -match '^\s*SKIP ' } | ForEach-Object { $_.Trim() } | Select-Object -Unique)
+        . (Join-Path $PSScriptRoot 'build-stamp.ps1')
+        if ($timingSkip) {
+            Write-TimingTestsSkipped 'DcsQvCull' $timingSkip
+            if (-not $dev) { Remove-Item -LiteralPath (Get-BuildStampPath 'dcsqvcull') -Force -ErrorAction SilentlyContinue }
+        } else {
+            Save-NativeTestsPassed $build $testFingerprint
+            # The DLLs these tests ran (their SHA-256): build-release.ps1 packages only these bytes.
+            if (-not $dev) { Save-BuildStamp 'dcsqvcull' }
+        }
+        $skips = @($skips | Select-Object -Unique)
+        Set-Content -LiteralPath $skipList -Value $skips -Encoding utf8
         if ($skips.Count) { Write-Warning "DcsQvCull tests: $($skips.Count) check(s) SKIPPED (not run, not passed):`n  $($skips -join "`n  ")" }
         else { Write-Host 'DcsQvCull tests: nothing skipped.' }
+    } elseif (-not $dev) {
+        # Unchanged since a full pass of these programs: the stamp names the DLLs that pass ran (a stamp of another
+        # checkout state, or none, is replaced).
+        . (Join-Path $PSScriptRoot 'build-stamp.ps1')
+        Save-BuildStamp 'dcsqvcull'
     }
 } finally {
     foreach ($name in @($testEnvironment.Keys)) { [Environment]::SetEnvironmentVariable($name, $callerEnvironment[$name]) }

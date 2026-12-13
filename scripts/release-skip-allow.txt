@@ -1,0 +1,7 @@
+# DCS-dependent native checks a signed release accepts as SKIPPED (scripts/release-gates.ps1, Get-NativeSkipProblems;
+# build-release.ps1 -Sign refuses every other one). One entry per line: "<regular expression> # <reason>", matched
+# against "dcsqvcull: SKIP <text>", "dcs-cpu-opt: SKIP <text>" or "<name> log: <warning>". Keep it small: an entry
+# here is a check against DCS's own files that no release runs. Add one only with the reason it cannot run on the
+# release PC; a check that skips because DCS or its shaders are missing is fixed by installing them, not listed here.
+# Empty when the gate was added (2026-12-13). A signed build that stops here lists the SKIP lines it refused.
+# Example: dcsqvcull: SKIP some check: some reason # why no release PC can run it
