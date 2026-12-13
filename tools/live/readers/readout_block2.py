@@ -68,7 +68,7 @@ import cheeky_lines as cl  # noqa: E402     rev13: the shared worker-failure / D
 
 rb.TOOLS['judder'] = 'tools/fgpace/judder.py'
 rb.TOOLS['step0'] = 'tools/fgpace/step0.py'      # fable 2026-12-09: the a2 scout's free-cadence model (readout_block3.r_a2scout)
-JUDDER_ALT = r'E:\Storage\Code Projects\DCSControl\.claude\worktrees\f7-a2-best\tools\fgpace\judder.py'
+JUDDER_ALT = r'E:\Storage\Code Projects\DCSControl\.claude\worktrees\r12-integ\tools\fgpace\judder.py'
 
 # PLAN thresholds (block 2 brief, 2026-12-08)
 VB_RT_GAIN = 0.3          # VB pin: B render thread below C by >= 0.3 ms
@@ -1139,7 +1139,7 @@ LABEL = {'vbpin': 'VB pin at creation (2 starts)', 'emptyskip2': 'EmptySkip v2 (
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     ap.add_argument('--run', required=True)
-    ap.add_argument('--repo', default=r'E:\Storage\Code Projects\DCSControl\.claude\worktrees\f7-integ')
+    ap.add_argument('--repo', default=r'E:\Storage\Code Projects\DCSControl\.claude\worktrees\r12-integ')
     ap.add_argument('--plan', default=os.path.join(HERE, 'plan2.json'))
     ap.add_argument('--block1-run', default='')
     ap.add_argument('--judder', default='')

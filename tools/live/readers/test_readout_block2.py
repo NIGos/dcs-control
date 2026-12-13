@@ -7,7 +7,7 @@ needs a real flight log).
 import datetime as dt, json, os, subprocess, sys, tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-REPO = sys.argv[sys.argv.index('--repo') + 1] if '--repo' in sys.argv else r'E:\Storage\Code Projects\DCSControl\.claude\worktrees\f7-integ'
+REPO = sys.argv[sys.argv.index('--repo') + 1] if '--repo' in sys.argv else r'E:\Storage\Code Projects\DCSControl\.claude\worktrees\r12-integ'
 DAY = dt.datetime(2026, 12, 8)
 T = 21 * 3600
 ST = '1208-2100'

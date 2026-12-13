@@ -1666,7 +1666,7 @@ def main(argv=None):
         return early.guarded(early_check, argv)
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     ap.add_argument('--run', required=True)
-    ap.add_argument('--repo', default=r'E:\Storage\Code Projects\DCSControl\.claude\worktrees\f7-integ')
+    ap.add_argument('--repo', default=r'E:\Storage\Code Projects\DCSControl\.claude\worktrees\r12-integ')
     ap.add_argument('--plan', default=os.path.join(HERE, 'plan3.json'))
     ap.add_argument('--block1-run', default='')
     ap.add_argument('--block2-run', default='')

@@ -61,7 +61,7 @@ sys.path.insert(0, HERE)
 import readout_block1 as rb     # noqa: E402
 
 ITEM = 'terrab'
-REPO_DEFAULT = r'E:\Storage\Code Projects\DCSControl\.claude\worktrees\r10-integ'
+REPO_DEFAULT = r'E:\Storage\Code Projects\DCSControl\.claude\worktrees\r12-integ'
 ARMS = (('t2a', 2), ('t1a', 1), ('t2b', 2), ('t1b', 1), ('t2c', 2), ('t1c', 1))
 PAIRS = (('t2a', 't1a'), ('t2b', 't1b'), ('t2c', 't1c'))
 MODE_OF = dict(ARMS)

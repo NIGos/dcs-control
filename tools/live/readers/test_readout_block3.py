@@ -7,7 +7,7 @@ import datetime as dt, json, os, subprocess, sys, tempfile
 os.environ['DCSC_EXIT_SYSTEM'] = '0'      # exit1: no machine-wide CrashDumps / WER reads in the synthetic tests (inherited by the reader)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-REPO = sys.argv[sys.argv.index('--repo') + 1] if '--repo' in sys.argv else r'E:\Storage\Code Projects\DCSControl\.claude\worktrees\f7-integ'
+REPO = sys.argv[sys.argv.index('--repo') + 1] if '--repo' in sys.argv else r'E:\Storage\Code Projects\DCSControl\.claude\worktrees\r12-integ'
 DAY = dt.datetime(2026, 12, 8)
 T = 13 * 3600
 ST = '1208-1300'

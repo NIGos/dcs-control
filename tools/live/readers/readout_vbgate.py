@@ -302,7 +302,7 @@ def main(argv=None):
         return early.guarded(early_check, argv)
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     ap.add_argument('--run', required=True)
-    ap.add_argument('--repo', default=r'E:\Storage\Code Projects\DCSControl\.claude\worktrees\r10-integ')     # 2026-12-10: r10/integ (was r10-vbpin-gate)
+    ap.add_argument('--repo', default=r'E:\Storage\Code Projects\DCSControl\.claude\worktrees\r12-integ')     # 2026-12-10: r10/integ (was r10-vbpin-gate)
     ap.add_argument('--heavy-mission', default='')
     ap.add_argument('--judder', default='')
     ap.add_argument('--substitute', default='')

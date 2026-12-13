@@ -559,7 +559,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     ap.add_argument('--run', required=True)
     ap.add_argument('--item', required=True, choices=ITEMS)
-    ap.add_argument('--repo', default=r'E:\Storage\Code Projects\DCSControl\.claude\worktrees\f9-integ')
+    ap.add_argument('--repo', default=r'E:\Storage\Code Projects\DCSControl\.claude\worktrees\r12-integ')
     ap.add_argument('--plan', default=os.path.join(HERE, 'planREFLY.json'))
     ap.add_argument('--heavy-mission', default='')
     ap.add_argument('--judder', default='')

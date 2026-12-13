@@ -33,8 +33,8 @@ RT_LOG_RX = [(re.compile(r'd3d submit: ENGAGED on the render thread \(tid (\d+)\
              (re.compile(r'\(render thread (\d+) on 0x[0-9a-f]+'), 'the worker placement line "(render thread N on 0x...)"')]
 MIN_RT_SAMPLES = 200
 MIN_BARRIER = 50
-DEFAULT_STACKS = [r'E:\Storage\Code Projects\DCSControl\.claude\worktrees\f7-integ\tools\etw\stacks.py',
-                  r'E:\Storage\Code Projects\DCSControl\.claude\worktrees\f9-integ\tools\etw\stacks.py',
+DEFAULT_STACKS = [r'E:\Storage\Code Projects\DCSControl\.claude\worktrees\r12-integ\tools\etw\stacks.py',
+                  r'E:\Storage\Code Projects\DCSControl\.claude\worktrees\r12-integ\tools\etw\stacks.py',
                   r'E:\Storage\Code Projects\DCSControl\tools\etw\stacks.py']
 
 

@@ -71,10 +71,12 @@ the commits stay, `git switch -c <name> <tag>` brings a branch back. Tags are na
 
 - `codex/building-packets`: Codex's experiment, in Codex's own worktree outside the repository folder, branched from
   `r12/integ` 93e9b705 on 2026-12-13. Its result comes back as a branch to review; nothing here changes it.
-- The main checkout (`foveated-fg`) holds another agent's untracked research of 2026-12-12 / 13 (`docs/DCS_*_2026-12-1*.md`,
-  `patches/` zips and patches, `scripts/*offline*`, `scripts/terrain-stream` and the rest of its `git status`):
-  shadow order / retry, building, terrain and tree probes, water and SSAO. None reached a GO. It stays as it is until
-  its owner commits it to a branch of its own; then `foveated-fg` can be switched and deleted.
+- `research/fable-2026-12-13` (c98d5dec, from `r12/integ`): another agent's research of 2026-12-12 / 13, committed
+  as found in the main checkout during the cleanup: shadow order / retry, building, terrain and tree probes, water and
+  SSAO, passive budgets (`docs/DCS_*_2026-12-1*.md`, its scripts and patches), and the 2026-12-11 code review. None
+  reached a GO. Read it there; nothing of it is in `r12/integ`. The main checkout is back on `main`; `foveated-fg` is
+  the tag `archive/2026-12-13/foveated-fg`. The pilot's Patreon drafts (`docs/patreon/`) stay untracked in the main
+  checkout.
 - `hermes/workspace`: its own checkout (`DcsControl-hermes`), merged; left to its owner.
 
 ### Cleanup 2026-12-13
@@ -101,7 +103,7 @@ closed by flights or verdicts (W-11, W-2 probe, LR periphery, terrain recorder, 
 `archive/wip-*` records) became archive tags, and every superseded branch deleted in the first pass that had commits of
 its own got a tag too (`archive/2026-12-13/*`), so git keeps all of them.
 
-Left: `main`, `r12/integ`, `perf/f9-vram-keys`, `diag/rt-measure`, `foveated-fg` (the main checkout),
+Left: `main` (the main checkout), `r12/integ`, `perf/f9-vram-keys`, `diag/rt-measure`, `research/fable-2026-12-13`,
 `codex/building-packets`, `hermes/workspace`.
 
 ## Planned, not built

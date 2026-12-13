@@ -37,7 +37,7 @@ $RigTools = $(if ($env:DCSC_RIG_TOOLS) { $env:DCSC_RIG_TOOLS } else { 'E:\Storag
 $Lock = 'E:\Storage\Code Projects\DCSControl\artifacts\.lane\quiet.lock'
 # quiet lock two levels (2026-12-09): the round takes the EXCLUSIVE lock with Enter-QuietLock (scripts\quiet-lock.ps1: it waits
 # for the shared holds of builds and tests to end, and adds the holder line pid + token). DCSC_QUIET_LOCK_SCRIPT: another copy.
-$QuietLockPs1 = @($env:DCSC_QUIET_LOCK_SCRIPT, 'E:\Storage\Code Projects\DCSControl\scripts\quiet-lock.ps1', 'E:\Storage\Code Projects\DCSControl\.claude\worktrees\f9-integ\scripts\quiet-lock.ps1') | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1
+$QuietLockPs1 = @($env:DCSC_QUIET_LOCK_SCRIPT, 'E:\Storage\Code Projects\DCSControl\scripts\quiet-lock.ps1', 'E:\Storage\Code Projects\DCSControl\.claude\worktrees\r12-integ\scripts\quiet-lock.ps1') | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1
 # The lock's first line rewritten, its other lines (the holder line) kept.
 function Set-LockText([string]$First) { $rest = @(Get-Content -LiteralPath $Lock | Select-Object -Skip 1); Set-Content -LiteralPath $Lock -Value (@($First) + $rest) }
 $Busy = Join-Path (Split-Path $Lock) 'pilot-busy.flag'; if ((Test-Path -LiteralPath $Busy) -and -not $DryRun) { throw "pilot busy ($Busy): no flight now" }   # a dry run starts nothing (live-prep)

@@ -29,7 +29,7 @@ import readout_block1 as rb     # noqa: E402
 ITEM = 'fdref'
 SCENARIO = 'fardepth'
 MASK_RUN = r'E:\Storage\Code Projects\DCSControl\artifacts\motion-study\fg-diag\runs\20261209-1708'
-REPO_DEFAULT = r'E:\Storage\Code Projects\DCSControl\.claude\worktrees\r10-integ'
+REPO_DEFAULT = r'E:\Storage\Code Projects\DCSControl\.claude\worktrees\r12-integ'
 MASK_LINE = 'far depth: overlay mask on (FarDepthOverlayMask=1)'
 
 
