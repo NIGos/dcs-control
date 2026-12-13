@@ -9,7 +9,7 @@ public static class Joysticks
 {
     /// <summary>One device: its USB vendor and product ids (JOYCAPS wMid, wPid) and the buttons held now (bit 0 is
     /// button 1; winmm reports 32).</summary>
-    public readonly record struct State(int VendorId, int ProductId, uint Buttons);
+    public readonly record struct State(int VendorId, int ProductId, uint Buttons, int Id = -1);
 
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     private struct JoyCaps
@@ -45,7 +45,7 @@ public static class Joysticks
                 if (joyGetPosEx(id, ref info) != 0) continue;
                 var caps = new JoyCaps();
                 if (joyGetDevCaps((nint)id, ref caps, (uint)Marshal.SizeOf<JoyCaps>()) != 0) continue;
-                result.Add(new(caps.Mid, caps.Pid, info.Buttons));
+                result.Add(new(caps.Mid, caps.Pid, info.Buttons, (int)id));
             }
         }
         catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException or MarshalDirectiveException) { }

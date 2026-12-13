@@ -332,6 +332,9 @@ public sealed class DeploymentPlanner(ComponentLocations components)
             AddText(PathPolicy.UnderRoot(layersRoot, "quad-views.json"), explicitManifest, ownQuadViews is not null ? "Your own Quad Views, in its place among the profile's layers" : "Profile Quad Views manifest");
             layerNames.Add("XR_APILAYER_MBUCCHIA_quad_views_foveated");
             environment["DISABLE_XR_APILAYER_MBUCCHIA_quad_views_foveated"] = "1";
+            // The pilot's registered copy is turned off by the variable its own manifest names (OwnQuadViewsInstall only
+            // asks for one): an install naming another would otherwise load on top as well (review 2026-12-13).
+            if (ownQuadViews is not null && GazeBridge.DisableVariable(File.ReadAllText(manifest)) is { } ownDisable) environment[ownDisable] = "1";
         }
         // The pilot's own Quad Views for any other profile: turned off below when a layer of ours loads without it
         // (OwnQuadViewsOff), else left as installed.
@@ -524,6 +527,9 @@ public sealed class DeploymentPlanner(ComponentLocations components)
         }
         if ((profile.QuadViews == QuadProvider.QuadViewsFoveated || own) && HandTrackingLayer.Plan(inventory).Load is { Name: { } hands }) names.Add(hands);
         if (profile.KeepsVectorXr && HandTrackingLayer.PlanFor(inventory, VectorXr.LayerName).Load is { Name: { } vector }) names.Add(vector);
+        // The pilot's own Quad-Views-Foveated moved into the chain: turning it on or off in Windows is named as such
+        // (review 2026-12-13). The bundled copy, under the same name, is no registered layer.
+        if (own) names.Add(QuadViewsLayerName);
         return names;
     }
 
@@ -531,7 +537,8 @@ public sealed class DeploymentPlanner(ComponentLocations components)
     public static string? RegisteredLayerTitle(string layerName) =>
         layerName.Equals(HandTrackingLayer.LayerName, StringComparison.OrdinalIgnoreCase) ? "Ultraleap hand tracking"
         : layerName.Equals(VectorXr.LayerName, StringComparison.OrdinalIgnoreCase) ? "VectorXR"
-        : GazeBridge.IsGazeLayerName(layerName) ? "the eye-tracker bridge (" + layerName + ")" : null;
+        : GazeBridge.IsGazeLayerName(layerName) ? "the eye-tracker bridge (" + layerName + ")"
+        : layerName.Equals(QuadViewsLayerName, StringComparison.OrdinalIgnoreCase) ? "your own Quad Views (Quad-Views-Foveated)" : null;
 
     /// <summary>Quad-Views-Foveated's layer name: the bundled copy and the pilot's own registered install.</summary>
     public const string QuadViewsLayerName = "XR_APILAYER_MBUCCHIA_quad_views_foveated";

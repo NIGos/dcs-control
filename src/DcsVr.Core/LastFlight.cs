@@ -445,17 +445,27 @@ public static partial class LastFlight
         var cpuGenerating = new List<double>(); var generatingSecond = false;
         double shown1 = 0, shown2 = 0, shown3 = 0; var shownSeconds = 0; int fixed2 = 0, fixed3 = 0;
         // A live change of a fixed multiplier writes presenter_transition 700 c=2 alone; an adaptive decision follows its 700 with
-        // an adaptive_switch. A 700 c=2 waits for the next OFXR line to know which it was.
-        int live = 0; var transitionPending = false;
+        // an adaptive_switch. A 700 c=2 waits for the next OFXR line to know which it was; the once-a-second records
+        // (latency_status, adaptive_throughput) come from another thread and may fall between the two, so up to 3 of them
+        // are passed over (review 2026-12-13).
+        int live = 0, passedOver = 0; var transitionPending = false;
         foreach (var line in lines)
         {
             var m = OfxrLineRegex().Match(line);
             if (!m.Success) continue;
-            if (transitionPending) { transitionPending = false; if (m.Groups[1].Value != "adaptive_switch") live++; }
+            if (transitionPending)
+            {
+                var op = m.Groups[1].Value;
+                if (op is "latency_status" or "adaptive_throughput" && passedOver < 3) passedOver++;
+                else { transitionPending = false; if (op != "adaptive_switch") live++; }
+            }
             if (!long.TryParse(m.Groups[2].Value, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var result)
                 || !ulong.TryParse(m.Groups[3].Value, NumberStyles.None, CultureInfo.InvariantCulture, out var a)
                 || !ulong.TryParse(m.Groups[4].Value, NumberStyles.None, CultureInfo.InvariantCulture, out var b)) continue;
-            if (m.Groups[1].Value == "presenter_transition") { transitionPending = result == 700 && m.Groups[5].Value == "2"; continue; }
+            if (m.Groups[1].Value == "presenter_transition")
+            {
+                transitionPending = result == 700 && m.Groups[5].Value == "2"; passedOver = 0; continue;
+            }
             if (m.Groups[1].Value == "latency_status")
             {
                 adaptive |= result >= 10;

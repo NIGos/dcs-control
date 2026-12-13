@@ -251,7 +251,7 @@ inline uint32_t DcFramesPerSecond(uint64_t w) { return static_cast<uint32_t>(w >
 // themselves right now, one bit each. Handed to the payload through DcsQvPayload_SetOffPartsWord and published by
 // the worker about once per second through its own Sink (0: nothing off, no payload, payload swap, after stop).
 //   bits 0-17   the status word's production features that latched off this session (ComputeStatus's order,
-//               kFeatName in perf_mon.h); with the engine latched off (collect hook missing, worker died) every
+//               kFeatName in perf_mon.h); with the engine latched off (collect hook missing; a worker fault detaches the sink instead, and the word reads 0) every
 //               configured one
 //   bits 18-24  the parts with a status line (part_status.h) whose last value is "off (...)": chain fast, shader
 //               fast, early shaders, water skip, billboard spread, billboard pack, asub grid (a later mission load

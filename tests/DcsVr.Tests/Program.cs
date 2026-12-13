@@ -2456,6 +2456,10 @@ Test("Last flight: dcs.log session, Pimax frames, OFXR modes and frame time, DLS
         "seq=2 ms=500 tid=1 phase=I op=presenter_transition result=700 dur_us=0 a=3 b=1 c=2",
         "seq=3 ms=500 tid=1 phase=I op=adaptive_switch result=1 dur_us=0 a=2 b=3 c=17000"])!.Share
         is { Switches: 1, LiveChanges: 0 }, "an adaptive decision's transition is not a change in flight");
+    Require(LastFlight.ParseOfxr(["seq=1 ms=0 tid=1 phase=I op=presenter_transition result=700 dur_us=0 a=3 b=1 c=2",
+        "seq=2 ms=0 tid=2 phase=I op=latency_status result=12 dur_us=0 a=14012 b=30 c=13888",
+        "seq=3 ms=1 tid=1 phase=I op=adaptive_switch result=1 dur_us=0 a=2 b=3 c=17000"])!.Share
+        is { Switches: 1, LiveChanges: 0 }, "a once-a-second record from another thread between the 700 and its adaptive_switch");
     Require(LastFlight.ParseOfxr(["seq=1 ms=0 tid=1 phase=I op=adaptive_switch result=13 dur_us=0 a=0 b=2 c=0", "seq=2 ms=1000 tid=1 phase=I op=latency_status result=12 dur_us=0 a=20000 b=0 c=0"])!.Share is { Seconds1x: 0, Cadence: true }, "Cadence on without 1X time");
     // Issue #17: why Only when needed kept generating. adaptive_throughput 6 carries the GPU time per frame at 1X (b's
     // high 32 bits, us) for each second; the seconds at 2 or 3 give the median, a second at 1X and other results do not count.
@@ -3347,6 +3351,9 @@ Test("GitHub #65: with Quad Views off, the pilot's own registered Quad Views is 
         var flag = DeploymentPlanner.OwnQuadViewsOff(profile, inv, true);
         Require(flag == DeploymentPlanner.OwnQuadViewsOff(profile, layers) && !flag && DeploymentPlanner.LoadsOwnLayers(profile.ForLaunch(), inv, true) == (layers.Length > 0)
             && (DeploymentPlanner.OwnQuadViewsInChain(profile, inv, true) is not null) == layers.Contains(DeploymentPlanner.QuadViewsLayerName), $"{name}: page flag {flag}, chain '{Chain(built)}'");
+        // Review 2026-12-13: the cheap check names the pilot's own Quad Views exactly when Build moves it into the chain.
+        Require(DeploymentPlanner.RegisteredLayersLoaded(profile.ForLaunch(), inv, true).Contains(DeploymentPlanner.QuadViewsLayerName) == layers.Contains(DeploymentPlanner.QuadViewsLayerName)
+            && DeploymentPlanner.RegisteredLayerTitle(DeploymentPlanner.QuadViewsLayerName) == "your own Quad Views (Quad-Views-Foveated)", $"{name}: registered layers");
     }
     var service = new ControlService(Path.Combine(root, "own-qv-chain/distribution"), Path.Combine(root, "own-qv-chain/state"));
     Require(service.OwnQuadViews(pilot with { FrameGen = FrameGeneration.Nvidia }, inventory) == (false, true), "the page: your own Quad Views stays on");
@@ -4223,9 +4230,10 @@ Test("The diagnostic package removes IPv6 and public IPv4 addresses, lighthouse 
     // IPv4: public addresses without a label or a port, in a sentence and in a list; file versions stay.
     var v4 = redact("2026-12-08 21:14:05.120 INFO    NET (Main): server at 198.51.100.34 accepted, my address 203.0.113.117, relay 198.51.100.44; peers: 203.0.113.211, 192.168.1.23\n"
         + "nvngx_dlss.dll\t3.7.10.0\t51,542,528 bytes\tNVIDIA Corporation\n"
-        + "Faulting module name: nvwgf2umx.dll, version: 32.0.15.6094, OpenXR runtime 1.0.34.0, driver 31.0.101.2, loopback 127.0.0.1");
+        + "Faulting module name: nvwgf2umx.dll, version: 32.0.15.6094, OpenXR runtime 1.0.34.0, driver 31.0.101.2, loopback 127.0.0.1\n"
+        + "Quad-Views-Foveated 1.1.6.0 loaded; connect to 198.51.100.0");
     Require(!v4.Contains("198.51.100.") && !v4.Contains("203.0.113.") && !v4.Contains("192.168.1.23") && v4.Contains("server at <ip> accepted, my address <ip>, relay <ip>; peers: <ip>, <ip>\n"), "IPv4: " + v4);
-    Require(v4.Contains("nvngx_dlss.dll\t3.7.10.0\t") && v4.Contains("32.0.15.6094") && v4.Contains("runtime 1.0.34.0") && v4.Contains("driver 31.0.101.2") && v4.Contains("127.0.0.1"), "versions and loopback stay: " + v4);
+    Require(v4.Contains("nvngx_dlss.dll\t3.7.10.0\t") && v4.Contains("32.0.15.6094") && v4.Contains("runtime 1.0.34.0") && v4.Contains("driver 31.0.101.2") && v4.Contains("127.0.0.1") && v4.Contains("Quad-Views-Foveated 1.1.6.0 loaded; connect to <ip>"), "versions and loopback stay: " + v4);
     // SteamVR's lighthouse devices: bare in vrserver.txt, inside a key name in steamvr.vrsettings, and where another
     // file names one of them in lower case.
     var serials = new HashSet<string>(StringComparer.OrdinalIgnoreCase);

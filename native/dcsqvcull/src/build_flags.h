@@ -14,5 +14,5 @@
 #define DCSQV_DEV_RESEARCH 0
 #endif
 #ifndef DCSQV_DEV_SRVTRIM
-#define DCSQV_DEV_SRVTRIM 0
+#define DCSQV_DEV_SRVTRIM 1   // shipped since 2026-12-13 (W-18 on by default with State filter)
 #endif

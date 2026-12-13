@@ -307,7 +307,7 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
             id = doc.RootElement.GetProperty("id").GetString();
         }
         catch (Exception e) when (e is JsonException or KeyNotFoundException or InvalidOperationException) { return null; }
-        return Reply(id, Joysticks.Read().Select(j => new { vendor = j.VendorId, product = j.ProductId, buttons = j.Buttons }).ToArray());
+        return Reply(id, Joysticks.Read().Select(j => new { vendor = j.VendorId, product = j.ProductId, buttons = j.Buttons, id = j.Id }).ToArray());
     }
     // ---- Notices and the DCS build line on Home: answered outside the command lock (the feed waits up to 10 s) ----
     private readonly Notices _notices = notices ?? new Notices(service.StateRoot, log: AppLog.Info);
@@ -1587,7 +1587,10 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
         var pupil = applied is null ? null : PupilShiftStatus.Read(applied.PupilShiftFolder, running);
         var quad = Diagnostics.ReadQuadViewsLog(sources.QuadViewsLog);
         var launch = Diagnostics.ReadLaunchEvidence(service.StateRoot, flight?.Start);
-        return Diagnostics.ConfiguredVsRan(applied?.Profile, flight, engine, pupil, quad, launch, applied?.Journal.AppVersion);
+        // Named only when this version would install other files (as Home's warning): an update with identical bundled files
+        // is not a mismatch (review 2026-12-13 of 4c7af9b9..7e02de74).
+        var olderInstall = service.UpdateNotInstalled(applied, CurrentInventory) ? applied?.Journal.AppVersion : null;
+        return Diagnostics.ConfiguredVsRan(applied?.Profile, flight, engine, pupil, quad, launch, olderInstall);
     }
     /// <summary>Saved Games\DCS\Logs\dcs.log next to the selected options.lua (Saved Games\DCS\Config\options.lua).</summary>
     private static string DcsLogPath(string? options) =>

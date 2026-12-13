@@ -342,6 +342,11 @@ if (Test-Path -LiteralPath (Join-Path $hrtfData 'sadie2_ku100.dcshrtf')) {
     if ($null -eq $embeddedHrtf) { throw 'DcsQvCullPayload.dll has no HRTF_DEFAULT resource: rebuild the engine module (scripts/build-dcsqvcull.ps1) now that native/binaural/data has the generic set.' }
     if (-not [System.Linq.Enumerable]::SequenceEqual([byte[]]$embeddedHrtf, $expectedHrtf)) { throw "DcsQvCullPayload.dll embeds another HRTF set ($($embeddedHrtf.Length) bytes) than native/binaural/data/sadie2_ku100.dcshrtf: rebuild the engine module." }
     Write-Output "DcsQvCullPayload.dll embeds the generic HRTF set ($($expectedHrtf.Length) bytes, as native/binaural/data)."
+    # 2026-12-13: a lever the app turns on by default must be in the payload, not its stand-in (the SRV tail trim shipped as
+    # the stand-in: review of 4c7af9b9..7e02de74). The stand-ins log "not in this build" with the lever's name.
+    $payloadText = [Text.Encoding]::ASCII.GetString($payloadImage)
+    if ($payloadText.Contains('srv tail trim: not in this build')) { throw 'DcsQvCullPayload.dll has the SRV tail trim stand-in, but the app turns SrvTailTrim on with State filter: build it with DCSQV_DEV_SRVTRIM=ON (scripts/build-dcsqvcull.ps1).' }
+    Write-Output 'DcsQvCullPayload.dll has the SRV tail trim (not its stand-in).'
 }
 New-Item -ItemType Directory -Path (Join-Path $payloadRoot 'components/pupilshift') -Force | Out-Null
 $pupilShift = Join-Path $payloadRoot 'components/pupilshift/XR_APILAYER_DCSVR_pupil_shift.dll'

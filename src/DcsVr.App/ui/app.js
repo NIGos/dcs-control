@@ -734,10 +734,12 @@ function captureHotkey(f) {
   function pollJoysticks() {
     request('joystickButtons').then(devices => {
       if (!button.classList.contains('capturing')) return;
-      const held = new Map((devices || []).map(d => [hex4(d.vendor)+':'+hex4(d.product), d.buttons >>> 0]));
+      // Keyed by the device (winmm id): two identical sticks share vendor and product (review 2026-12-13).
+      const dev = d => (d.id ?? -1) >= 0 ? 'id'+d.id : hex4(d.vendor)+':'+hex4(d.product);
+      const held = new Map((devices || []).map(d => [dev(d), d.buttons >>> 0]));
       if (joyHeld === null) joyHeld = held;
       else for (const d of devices || []) {
-        const id = hex4(d.vendor)+':'+hex4(d.product), before = joyHeld.get(id) ?? 0, pressed = (d.buttons >>> 0) & ~before;
+        const id = dev(d), before = joyHeld.get(id) ?? 0, pressed = (d.buttons >>> 0) & ~before;
         joyHeld.set(id, before & (d.buttons >>> 0));
         if (pressed) {
           const next = joyCode([d.vendor, d.product, 31 - Math.clz32(pressed & -pressed) + 1]);
@@ -1297,7 +1299,7 @@ function buildFields() {
   const vrKey = p => p.desktop;
   c = card('keysControls','In-flight keys','Click a shortcut and press the new keys. Press Esc to cancel.');
   field(c,'diagnosticOverlayKey','Headset panel','Shows or hides the headset panel. A joystick button works too.','hotkey',null,HOTKEYS.diagnosticOverlayKey.used,'',vrKey);
-  field(c,'frameGenModeKey','Frame generation',['Switches between Native, Auto and 2×. The headset panel shows the new mode for a moment. A joystick button works too.','Applies at the next DCS start. Bound, Match refresh sets DCS\'s frame limit to the full refresh rate so Native is not held at half.'],'hotkey',null,HOTKEYS.frameGenModeKey.used,'',vrKey);
+  field(c,'frameGenModeKey','Frame generation',['Each press goes to the next mode: Native, Auto, 2×, as far as the flight allows (started at fixed 2× without Smoothness buffer: Native and 2× only). The headset panel shows the new mode for a moment. A joystick button works too (of two identical sticks, the first one).','Applies at the next DCS start. Bound, Match refresh sets DCS\'s frame limit to the full refresh rate so Native is not held at half.'],'hotkey',null,HOTKEYS.frameGenModeKey.used,'',vrKey);
   field(c,'engineToggleKey','Engine Optimizations','Toggles Engine Optimizations. One beep means off, two mean on.','hotkey',null,HOTKEYS.engineToggleKey.used);
   field(c,'neuralToggleKey','DLSS 5','Toggles DLSS 5 during flight.','hotkey',null,HOTKEYS.neuralToggleKey.used,'',vrKey);
   field(c,'pupilShiftToggleKey','Pupil shift','Toggles Pupil shift. A low beep means off, a high beep means on.','hotkey',null,HOTKEYS.pupilShiftToggleKey.used,'',vrKey);

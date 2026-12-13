@@ -1,8 +1,10 @@
 #Requires -Version 7
 # Builds the DCS engine optimizations (native/dcsqvcull: loader and payload DLLs) and runs their offline tests.
-# -Research / -SrvTrim: a developer build with the shelved research code (native/dcsqvcull/src/build_flags.h:
-# DCSQV_DEV_RESEARCH, DCSQV_DEV_SRVTRIM) and its tests, in artifacts/native/dcsqvcull-dev. Never packaged: the release
-# takes artifacts/native/dcsqvcull, which this script without either switch always builds with both flags off.
+# -Research: a developer build with the shelved research code (native/dcsqvcull/src/build_flags.h: DCSQV_DEV_RESEARCH)
+# and its tests, in artifacts/native/dcsqvcull-dev. Never packaged: the release takes artifacts/native/dcsqvcull, which
+# this script without -Research always builds with the research flag off. The SRV tail trim (DCSQV_DEV_SRVTRIM, W-18)
+# is in every build since 2026-12-13: it shipped on by default with State filter (97c5d53f) but the release payload
+# still had the stand-in (review of 4c7af9b9..7e02de74). -SrvTrim is kept as a no-op for old command lines.
 param([switch]$Research, [switch]$SrvTrim)
 $ErrorActionPreference = 'Stop'
 $workspaceRoot = Split-Path -Parent $PSScriptRoot
@@ -17,10 +19,10 @@ if ($LASTEXITCODE -ne 0) { throw 'A [Perception] key is dead with Engine Optimiz
 # Every key the app writes for this component must be read by it (scripts/written-keys.txt).
 & (Join-Path $PSScriptRoot 'check-written-keys.ps1')
 if ($LASTEXITCODE -ne 0) { throw 'The app writes a key this component never reads (check-written-keys.ps1).' }
-$dev = $Research -or $SrvTrim
+$dev = [bool]$Research
 $build = Join-Path $workspaceRoot ($dev ? 'artifacts/native/dcsqvcull-dev' : 'artifacts/native/dcsqvcull')
 # Both flags passed every time: CMake keeps an option's last value in the cache.
-$flags = @("-DDCSQV_DEV_RESEARCH=$($Research ? 'ON' : 'OFF')", "-DDCSQV_DEV_SRVTRIM=$($SrvTrim ? 'ON' : 'OFF')")
+$flags = @("-DDCSQV_DEV_RESEARCH=$($Research ? 'ON' : 'OFF')", '-DDCSQV_DEV_SRVTRIM=ON')
 if ($dev) { Write-Host "DcsQvCull developer build ($($flags -join ' ')) in $build" }
 # Binaural audio: the payload compiles BinauralCore from native/binaural/src (its own harness: scripts/build-binaural.ps1).
 & $wrapper cmake -S (Join-Path $workspaceRoot 'native/dcsqvcull') -B $build -G Ninja -DCMAKE_BUILD_TYPE=Release @flags

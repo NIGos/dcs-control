@@ -15,7 +15,7 @@ set(DCSQV_DEFS WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
 # Shelved research code (src/build_flags.h): off in the shipped build; a developer build turns it back on
 # (scripts/build-dcsqvcull.ps1 -Research / -SrvTrim) and the parts' own tests build and run with it.
 option(DCSQV_DEV_RESEARCH "Build the shelved research parts (focus twin, per-eye live captures, VRS probe, three views, periphery LOD capture)" OFF)
-option(DCSQV_DEV_SRVTRIM "Build the shelved setShaderResources tail trim ([Model] SrvTailTrim)" OFF)
+option(DCSQV_DEV_SRVTRIM "Build the setShaderResources tail trim ([Model] SrvTailTrim; shipped since 2026-12-13)" ON)
 set(DCSQV_FLAG_DEFS DCSQV_DEV_RESEARCH=$<BOOL:${DCSQV_DEV_RESEARCH}> DCSQV_DEV_SRVTRIM=$<BOOL:${DCSQV_DEV_SRVTRIM}>)
 
 # Stable loader, loaded once by the Lua hook; hot-reloads the payload.

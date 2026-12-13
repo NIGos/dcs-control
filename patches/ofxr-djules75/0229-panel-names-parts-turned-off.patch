@@ -1,6 +1,6 @@
 --- a/include/xrfg/diagnostic_overlay_model.hpp
 +++ b/include/xrfg/diagnostic_overlay_model.hpp
-@@ -236,6 +236,36 @@
+@@ -249,6 +249,36 @@ inline constexpr std::uint64_t kFarDepthOn = 1ULL << 0;
  inline constexpr std::uint64_t kFarDepthValid = 1ULL << 2;
  inline constexpr std::uint64_t kFarDepthHeld = 1ULL << 3;
  
@@ -37,7 +37,7 @@
  struct DiagnosticInputs {
      float output_fps{};        // what the overlay's counter shows
      float app_fps{};           // distinct application frames
-@@ -262,6 +292,7 @@
+@@ -275,6 +305,7 @@ struct DiagnosticInputs {
      FarDepthStatus far_depth; // 0023
      DiagnosticHotkey far_depth_hotkey; // 0024: DCSVR_FARDEPTH_HOTKEY
      DualCameraStatus dual_camera; // 0025
@@ -45,7 +45,7 @@
  };
  
  [[nodiscard]] std::string format_dlss_line(const DiagnosticInputs& inputs, DiagnosticColor& color);
-@@ -273,7 +304,14 @@
+@@ -286,7 +317,14 @@ struct DiagnosticInputs {
  // turned off" amber. Always "Engine Opt.: OFF (Alt+Shift+F11)" grey when switched
  // off in flight, "Engine Opt.: starting" grey. Empty when the module is not loaded
  // (the line is then left out).
@@ -62,7 +62,7 @@
  // 0017: with Depth boost on the same line, "Pupil shift: ON, 3.2 mm; Depth
 --- a/src/core/diagnostic_overlay_model.cpp
 +++ b/src/core/diagnostic_overlay_model.cpp
-@@ -149,6 +149,52 @@
+@@ -181,6 +181,52 @@ std::string format_vram_line(const VramStatus& vram, DiagnosticColor& color) {
      return text;
  }
  
@@ -115,7 +115,7 @@
  std::string format_engine_line(const DiagnosticInputs& in, DiagnosticColor& color) {
      const auto& e = in.engine;
      if (!e.known || (e.bits & kEnginePerceptionOnly)) return {};
-@@ -167,7 +213,9 @@
+@@ -199,7 +245,9 @@ std::string format_engine_line(const DiagnosticInputs& in, DiagnosticColor& colo
          return "Engine Opt.: warming up";
      }
      const auto active = static_cast<unsigned>((e.bits >> 8) & 0xFFU);
@@ -126,7 +126,7 @@
      // 0014: optimizations switched on in the ini; 0 from a module that does
      // not report it, which keeps the 0013 wording.
      const auto configured = static_cast<unsigned>((e.bits >> 24) & 0xFFU);
-@@ -176,9 +224,11 @@
+@@ -208,9 +256,11 @@ std::string format_engine_line(const DiagnosticInputs& in, DiagnosticColor& colo
          if (active == 0) { color = DiagnosticColor::red; return "Engine Opt.: none on" + off; }
          if (active >= configured && !latched) { color = DiagnosticColor::green; return "Engine Opt.: all " + std::to_string(configured) + " on"; }
          color = DiagnosticColor::amber;
@@ -139,7 +139,7 @@
          color = DiagnosticColor::amber;
          return "Engine Opt.: ON, " + std::to_string(latched ? latched : 1U) + " turned off";
      }
-@@ -324,6 +374,9 @@
+@@ -356,6 +406,9 @@ std::vector<DiagnosticLine> format_diagnostic_lines(const DiagnosticInputs& in)
      DiagnosticLine engine; // 0013
      engine.text = format_engine_line(in, engine.color);
      if (!engine.text.empty()) lines.push_back(std::move(engine));
@@ -151,7 +151,7 @@
      if (!pupil.text.empty()) lines.push_back(std::move(pupil));
 --- a/src/layer/openxr_fps_overlay.cpp
 +++ b/src/layer/openxr_fps_overlay.cpp
-@@ -127,6 +127,15 @@
+@@ -152,6 +152,15 @@ struct OpenXrFpsOverlay::Impl {
      HMODULE engine_module{};
      std::uint64_t next_engine_lookup_ms{};
      DiagnosticHotkey engine_hotkey;
@@ -167,7 +167,7 @@
      // DCS Control (0025): the dual camera's status export in the same module.
      EngineStatusFn dual_camera_status{};
      HMODULE dual_camera_module{};
-@@ -183,6 +192,7 @@
+@@ -208,6 +217,7 @@ struct OpenXrFpsOverlay::Impl {
          if (status_view) UnmapViewOfFile(status_view);
          if (status_mapping) CloseHandle(status_mapping);
          if (engine_module) FreeLibrary(engine_module);
@@ -175,7 +175,7 @@
          if (dual_camera_module) FreeLibrary(dual_camera_module);
          if (pupil_module) FreeLibrary(pupil_module);
          if (pupil_ipd_module) FreeLibrary(pupil_ipd_module);
-@@ -528,6 +538,37 @@
+@@ -553,6 +563,37 @@ struct OpenXrFpsOverlay::Impl {
          inputs.engine = {true, engine_status()};
      }
  
@@ -213,30 +213,32 @@
      // DCS Control (0140): the refresh in three steps, so the presenter's
      // end_frame (which takes this lock for every generated and repeated frame)
      // never waits for file reads, status exports or rasterisation. The lock is
-@@ -543,8 +584,11 @@
+@@ -567,8 +608,11 @@ struct OpenXrFpsOverlay::Impl {
+         application_counter.submitted(now, false);
          // Every frame, so a short press is not missed between refreshes.
-         if (hotkey.virtual_key && toggle.poll(diagnostic_hotkey_down(hotkey,
-                 [](unsigned key) { return (GetAsyncKeyState(static_cast<int>(key)) & 0x8000) != 0; }),
--                game_in_foreground()))
-+                game_in_foreground())) {
+         // DCS Control (0227): or its joystick button.
+-        if (hotkey.set() && toggle.poll(key_down(hotkey, hotkey_joystick), game_in_foreground()))
++        if (hotkey.set() && toggle.poll(key_down(hotkey, hotkey_joystick), game_in_foreground())) {
              next_refresh = now;
 +            engine_off_tracker.panel_toggled(); // 0229: shown or hidden, the message starts over
 +            next_engine_off_read_ms = 0;        // and the parts are read at the next refresh
 +        }
-         if (now < next_refresh) return false;
-         next_refresh = now + 250'000'000;
-         return true;
-@@ -810,6 +854,7 @@
+         // DCS Control (0228): the frame generation key, on its press.
+         if (fg_handler && fg_hotkey.set()) {
+             const bool down = key_down(fg_hotkey, fg_joystick);
+@@ -882,6 +926,9 @@ void OpenXrFpsOverlay::application_frame(const XrFrameEndInfo* info) noexcept {
              // The status exports: their lookups are this thread's own (see above).
              impl.read_status(draw.inputs);
              impl.read_engine(draw.inputs);
-+            impl.read_engine_off(draw.inputs); // 0229
++            // 0229: not while only the frame generation key's line shows (0228): a part announced
++            // there would start its 10 s unseen and never be named.
++            if (!draw.flash_only) impl.read_engine_off(draw.inputs);
              impl.read_dual_camera(draw.inputs);
              impl.read_pupil(draw.inputs);
              impl.read_periphery(draw.inputs);
 --- a/tests/diagnostic_overlay_tests.cpp
 +++ b/tests/diagnostic_overlay_tests.cpp
-@@ -104,6 +104,81 @@
+@@ -104,6 +104,81 @@ int main() {
              require(with(true) == with(false) + 1, "the engine line is added only with the module");
          }
  

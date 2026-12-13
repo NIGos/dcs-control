@@ -335,7 +335,7 @@ public static partial class Diagnostics
                 include: f => !IsOfxrFlightLog(f.Name) || ofxrKept.Contains(f.FullName));
             if (!learning && sources.ManagedProfile is { } managedProfile)
                 foreach (var left in OlderOfxrLogs(managedProfile, ofxrKept))
-                    entries.Add(new("dcs-control/applied-profile/" + Path.GetRelativePath(managedProfile, left).Replace('\\', '/') + " (left out: only the newest 2 OFXR flight logs go in)", redactor(left), 0, true));
+                    entries.Add(new(EntryName("dcs-control/applied-profile/" + Path.GetRelativePath(managedProfile, left).Replace('\\', '/'), redactor) + " (left out: only the newest 2 OFXR flight logs go in)", redactor(left), 0, true));
 
             // 3D headphone audio: the HRTF sets in the library (names and facts; never a SOFA file or where it was) and the
             // module's audio lines of the last DCS start. The deployed .dcshrtf files are binary and stay out. Not written when
@@ -684,8 +684,8 @@ public static partial class Diagnostics
     /// modules.txt, "version 10.1.2.3"; DCS's own "2.9.31.12345" is no dotted quad). Every one is, home network or
     /// public, unless it stands where a version does: right after a version word ("version", "build", "driver",
     /// "nvngx"…) or on a line that names a program file (.dll, .exe, .sys) shortly before it. One with a port or after
-    /// an address word ("ip", "host", "connect to", "from"…) is an address even there. Loopback, 0.0.0.0 and
-    /// 255.x stay: they are no one's address.</summary>
+    /// an address word ("ip", "host", "connect to", "from"…) is an address even there. Loopback, 0.0.0.0, 255.x and
+    /// a.b.c.0 (a network number) stay: they are no one's address.</summary>
     private static bool IsAddress(string text, Match m)
     {
         var o = m.Groups["o"].Captures.Select(c => int.Parse(c.Value, CultureInfo.InvariantCulture)).ToArray();
@@ -695,6 +695,9 @@ public static partial class Diagnostics
         var before = text[Math.Max(0, m.Index - 24)..m.Index];
         if (AddressWordRegex().IsMatch(before)) return true;
         if (VersionWordRegex().IsMatch(before)) return false;
+        // One ending in .0 with no address word or port before it is a version ("Quad-Views-Foveated 1.1.6.0"): .0 is a
+        // network number, never a host's own address (review 2026-12-13).
+        if (o[3] == 0) return false;
         var line = text[Math.Max(0, m.Index - 48)..m.Index];
         return !ProgramFileRegex().IsMatch(line[(line.LastIndexOf('\n') + 1)..]);
     }
