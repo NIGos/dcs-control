@@ -4,7 +4,7 @@ What the frame-generation layer (the patched OFXR Bridge fork, `patches/ofxr-dju
 limits below were first measured in the bug-fix round of 2026-11-15/16 (0.6.6 and the 0.6.7 builds); later rows carry
 their own dates. Each limit has its numbers and the file they come from.
 
-State: `r12/integ` (550dc3b3), 2026-12-11, series 0001-0233. Open on this date: OFXR 0219 (free cadence planner v2)
+State: `r12/integ` (550dc3b3), 2026-12-11, series 0001-0234. Open on this date: OFXR 0219 (free cadence planner v2)
 flew LOCKED at 3X (fps 30.17, 3X share 0.99, 0 fall-backs) on the clean 11:06 start of 2026-12-11; the cause (the planner pairs each frame's end with the wait before its own)
 is fixed by patch 0222 on `fix/ofxr-0219-lock` (cdabc2ab), merged into r12 2026-12-11, not flown ([MEASUREMENTS.md, OFXR 0219](MEASUREMENTS.md#r12-ofxr-0219-free-cadence),
 [Q6](MEASUREMENTS.md#q6)). The 0220 / 0221 pacing suite passed in the cand-r12d build on 2026-12-12 (OFXR 97 + 95 tests).

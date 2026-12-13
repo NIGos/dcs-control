@@ -1,0 +1,327 @@
+GPU teardown and pairing fixes from the audit of older parts (DCS Control, 2026-12-13).
+
+1. D3D11 bridge destroyed with its copies still queued. xrDestroySwapchain drains the swapchain's GPU work with a 2 s
+   bound and then resets the bridge whatever the drain answered; the bridge's destructor freed its copy lists and
+   allocators, fences, shared textures and its references to the runtime's images even when its own idle wait had
+   given up. The bridge now does what the synthesizer, history and interop do: its destructor keeps its objects
+   (impl_.release() under its mutex) when it cannot show that the layer's queue has finished with them. After an idle
+   wait that already gave up it only reads the fence once, so a stalled teardown does not wait another 2 s per
+   swapchain.
+2. D3D12FrameSynthesizer::wait_for_previous_submission: an event that woke the wait just past the deadline answered
+   ERROR_BUSY without reading the fence; most often that event is the submission completing as the time ran out.
+   The fence is now read once more and the gate passes when it has completed.
+3. display_interpolation_fraction took the display period from minimum_runtime_display_period, which is kept only
+   while the continuous presenter is off: under the presenter it was 0 (a session that started with it) or a period
+   from before it started, so a late frame's synthetic kept the fixed position instead of the measured one. It now
+   uses the presenter's display period while the presenter runs (helmet_head_lock::planning_period, as the helmet
+   plan does), else the runtime's.
+4. A recentre (XR_TYPE_EVENT_DATA_REFERENCE_SPACE_CHANGE_PENDING) records its changeTime; the first application frame
+   displayed at or after it clears the generation continuity (primes, no quarantine), so no synthetic is
+   interpolated between a frame posed before the recentre and one after it.
+
+Tests: xrfg_d3d11_bridge_tests (a bridge destroyed with a copy held behind a blocked queue keeps its objects, without
+a second 2 s wait; a finished bridge frees them), xrfg_latency_control_tests (the presenter's period measures a late
+frame that the runtime's 0 left fixed, and wins over a stale runtime period).
+
+--- a/src/d3d11/d3d11_bridge.cpp
++++ b/src/d3d11/d3d11_bridge.cpp
+@@ -148,6 +148,11 @@ struct D3D11BridgeSwapchain::Impl {
+     // The fence value of the last copy into a runtime image.
+     std::uint64_t last_copy_signalled{};
+     std::uint32_t test_copy_failures{}; // DCS Control (0042): tests only
++    // DCS Control (0234): the last wait_for_idle gave up (its 2 s ran out, or
++    // the fence could not be armed) with copies still on the layer's queue.
++    // The destructor then looks at the fence once instead of waiting another
++    // 2 s: xrDestroySwapchain's drain has already waited that long.
++    bool idle_wait_failed{};
+     // DCS Control (0045): virtual mode, the shared texture copy_pending_to
+     // copied last, while the application has not written it again (cleared
+     // at its before_write and its release); copy_last_to copies it again.
+@@ -1060,9 +1065,23 @@ struct D3D11BridgeSwapchain::Impl {
+         return result;
+     }
+ 
++    // DCS Control (0234): the layer's queue has finished everything this
++    // swapchain gave it, by the fence alone and without waiting (a removed
++    // device counts as finished, as in wait_for_idle's own first check).
++    [[nodiscard]] bool idle_now() const noexcept {
++        return !d3d12_fence || last_signalled == 0 ||
++            d3d12_fence->GetCompletedValue() >= last_signalled;
++    }
++
++    // DCS Control (0234): remembers whether it gave up (idle_wait_failed).
+     [[nodiscard]] HRESULT wait_for_idle() noexcept {
+-        if (!d3d12_fence || last_signalled == 0 ||
+-            d3d12_fence->GetCompletedValue() >= last_signalled) {
++        const HRESULT result = wait_for_idle_bounded();
++        idle_wait_failed = FAILED(result);
++        return result;
++    }
++
++    [[nodiscard]] HRESULT wait_for_idle_bounded() noexcept {
++        if (idle_now()) {
+             return S_OK;
+         }
+         // DCS Control (0042): fence_event is auto-reset and shared with
+@@ -1095,7 +1114,32 @@ struct D3D11BridgeSwapchain::Impl {
+ };
+ 
+ D3D11BridgeSwapchain::D3D11BridgeSwapchain() : impl_(std::make_unique<Impl>()) {}
+-D3D11BridgeSwapchain::~D3D11BridgeSwapchain() = default;
++// DCS Control (0234): as the synthesizer, history and interop do, the bridge
++// keeps every object it owns (copy lists and allocators, fences, shared
++// textures, the runtime's images) alive when it cannot show that the layer's
++// queue has finished with them. xrDestroySwapchain drains the swapchain's GPU
++// work first, but that drain is bounded (2 s) and the swapchain is destroyed
++// whatever it answers, so a bridge whose copies were still queued went with
++// them: allocators, fences and textures released under work the GPU had not
++// run. Leaking one swapchain's objects after a stall that long is the lesser
++// harm.
++D3D11BridgeSwapchain::~D3D11BridgeSwapchain() {
++    try {
++        if (impl_ == nullptr) {
++            return;
++        }
++        std::scoped_lock lock(impl_->mutex);
++        const bool idle = impl_->idle_wait_failed
++            ? impl_->idle_now()
++            : SUCCEEDED(impl_->wait_for_idle());
++        if (!idle) {
++            // The mutex is kept with the rest, so the lock can still release it.
++            static_cast<void>(impl_.release());
++        }
++    } catch (...) {
++        // Destruction must not let synchronization failures escape.
++    }
++}
+ 
+ HRESULT D3D11BridgeSwapchain::initialize(
+     ID3D11Device* d3d11_device,
+--- a/src/d3d12/d3d12_frame_synthesizer.cpp
++++ b/src/d3d12/d3d12_frame_synthesizer.cpp
+@@ -9293,9 +9293,17 @@ struct D3D12FrameSynthesizer::Impl {
+                 // May be a stale registration left by an earlier bounded
+                 // wait. The loop checks the actual fence and re-arms while
+                 // preserving the original deadline.
++                // DCS Control (0234): past the deadline the fence is read
++                // once more before answering busy: the event that woke the
++                // wait is most often the submission completing, just as the
++                // time ran out, and the frame-start gate then refused a
++                // frame whose previous submission had in fact finished.
+                 result = S_FALSE;
+                 if (GetTickCount64() >= deadline) {
+-                    result = HRESULT_FROM_WIN32(ERROR_BUSY);
++                    result = fence_status(fence.Get(), last_submitted_fence_value);
++                    if (result == S_FALSE) {
++                        result = HRESULT_FROM_WIN32(ERROR_BUSY);
++                    }
+                 }
+             }
+         }
+--- a/src/layer/openxr_layer.cpp
++++ b/src/layer/openxr_layer.cpp
+@@ -2342,6 +2342,13 @@ struct SessionState {
+     std::atomic<std::uint32_t> application_end_frames_inside{0};
+     std::atomic<std::int64_t> application_end_activity_ns{0};
+     std::atomic<bool> application_session_ending{false};
++    // DCS Control (0234): a recentre the runtime announced
++    // (XR_TYPE_EVENT_DATA_REFERENCE_SPACE_CHANGE_PENDING, xrPollEvent's
++    // thread): its changeTime, at least 1; 0 for none pending. The first
++    // application frame displayed at or after it primes (xrEndFrame clears
++    // the generation continuity) instead of pairing with a frame posed before
++    // the recentre.
++    std::atomic<std::int64_t> recentre_pending_time{0};
+     bool cadence_one_idle_logged{};
+     // DCS Control (0061): the cadence level the presenter saw last, so the
+     // 408 record re-arms on every entry to 1X (presenter_mutex).
+@@ -18582,11 +18589,26 @@ void fetch_output_fence(
+     if (!state || !previous_snapshot) {
+         return kFixedMidpoint;
+     }
+-    XrDuration period = 0;
++    // DCS Control (0234): the presenter's display period while it runs, as
++    // plan_helmet_display_poses takes it (helmet_head_lock::planning_period):
++    // minimum_runtime_display_period is kept only while the presenter is off,
++    // so under the presenter it was 0 (a session that started with it, which
++    // left every frame on the fixed answer) or a period from before it
++    // started. Each under its own lock, one after the other, as there.
++    XrDuration presenter_period = 0;
++    {
++        std::scoped_lock lock(state->presenter_mutex);
++        if (state->presenter_active && !state->presenter_stop_requested) {
++            presenter_period = state->presenter_display_period;
++        }
++    }
++    XrDuration runtime_period = 0;
+     {
+         std::scoped_lock lock(state->mutex);
+-        period = state->minimum_runtime_display_period;
++        runtime_period = state->minimum_runtime_display_period;
+     }
++    const XrDuration period = static_cast<XrDuration>(
++        xrfg::helmet_head_lock::planning_period(presenter_period, runtime_period));
+     if (const auto measured = xrfg::latency::measured_interpolation_fraction(
+             previous_snapshot->released_at_ns,
+             current_snapshot.released_at_ns,
+@@ -22659,6 +22681,20 @@ XrResult layer_end_frame_impl(
+             current_snapshot.display_time,
+             consume_in_submission_order);
+     const bool latest_application_frame = application_display_period.has_value();
++    // DCS Control (0234): the first frame displayed at or after an announced
++    // recentre primes: its previous frame was posed in the space as it was
++    // before, and a pair across the two would interpolate the jump. The same
++    // clear as a projection change below (no quarantine).
++    if (const std::int64_t recentre_time =
++            state->recentre_pending_time.load(std::memory_order_acquire);
++        recentre_time != 0 &&
++        static_cast<std::int64_t>(current_snapshot.display_time) >= recentre_time) {
++        std::int64_t expected = recentre_time;
++        if (state->recentre_pending_time.compare_exchange_strong(
++                expected, 0, std::memory_order_acq_rel)) {
++            clear_generation_continuity(state);
++        }
++    }
+     std::optional<ProjectionSnapshot> previous_snapshot;
+     {
+         std::scoped_lock lock(state->mutex);
+@@ -23937,6 +23973,11 @@ XRAPI_ATTR XrResult XRAPI_CALL layer_poll_event(
+                 reinterpret_cast<const XrEventDataReferenceSpaceChangePending*>(event_data);
+             if (const auto session_state = find_session(changed->session)) {
+                 reset_helmet_shown(*session_state);
++                // DCS Control (0234): and the generation pairs no frame
++                // across it (SessionState::recentre_pending_time).
++                session_state->recentre_pending_time.store(
++                    std::max<std::int64_t>(static_cast<std::int64_t>(changed->changeTime), 1),
++                    std::memory_order_release);
+             }
+         }
+         // XR_EVENT_UNAVAILABLE is the common answer and carries no buffer, so
+--- a/tests/d3d11_bridge_tests.cpp
++++ b/tests/d3d11_bridge_tests.cpp
+@@ -942,6 +942,83 @@ void test_gpu_timing(const Devices& devices) {
+     }
+ }
+ 
++// DCS Control (0234): a bridge destroyed while its copy is still on the
++// layer's queue (the queue held by a wait on a fence nobody has signalled
++// yet, as a GPU stall holds it) keeps its objects: the runtime images it
++// references stay referenced after it is gone. Its idle wait gives up after
++// 2 s, and the destructor does not wait another 2 s on top. Once the queue
++// is released, a bridge whose copies have completed frees them as before.
++// Last: it leaves the queue's earlier work finished but one bridge leaked.
++void test_destroyed_busy_keeps_objects(const Devices& devices) {
++    const auto references = [](ID3D12Resource* image) {
++        image->AddRef();
++        return image->Release();
++    };
++    ComPtr<ID3D12Fence> blocker;
++    expect(SUCCEEDED(devices.d3d12->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(blocker.GetAddressOf()))),
++        "busy destroy: blocking fence");
++    if (!blocker) {
++        return;
++    }
++    const auto make_bridge = [&](std::array<ComPtr<ID3D12Resource>, 2>& runtime) {
++        for (auto& image : runtime) {
++            image = create_runtime_image(devices.d3d12.Get(), DXGI_FORMAT_R8G8B8A8_UNORM, false, 2);
++        }
++        std::vector<ID3D12Resource*> images{runtime[0].Get(), runtime[1].Get()};
++        auto bridge = std::make_unique<xrfg::D3D11BridgeSwapchain>();
++        xrfg::D3D11BridgeSwapchainDescription requested{};
++        requested.requested_format = DXGI_FORMAT_R8G8B8A8_UNORM;
++        requested.requested_sample_count = 1;
++        std::uint32_t stage = 0;
++        if (!runtime[0] || !runtime[1] ||
++            FAILED(bridge->initialize(
++                devices.d3d11.Get(), devices.context.Get(), devices.d3d12.Get(),
++                devices.queue.Get(), images, requested, &stage))) {
++            bridge.reset();
++        }
++        return bridge;
++    };
++    {
++        std::array<ComPtr<ID3D12Resource>, 2> runtime;
++        auto bridge = make_bridge(runtime);
++        expect(bridge != nullptr, "busy destroy: bridge initialised");
++        if (!bridge) {
++            return;
++        }
++        expect(SUCCEEDED(devices.queue->Wait(blocker.Get(), 1)), "busy destroy: queue held");
++        expect(SUCCEEDED(bridge->before_write(1)), "busy destroy: before_write");
++        expect(SUCCEEDED(bridge->release(1)), "busy destroy: release");
++        expect(SUCCEEDED(bridge->mark_read(1)), "busy destroy: mark_read");
++        expect(!bridge->copies_complete(), "busy destroy: the copy waits behind the held queue");
++        expect(FAILED(bridge->wait_for_idle()), "busy destroy: the idle wait gives up");
++        const ULONG alive = references(runtime[1].Get());
++        const auto destroy_started = std::chrono::steady_clock::now();
++        bridge.reset();
++        const auto destroy_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
++            std::chrono::steady_clock::now() - destroy_started).count();
++        expect(destroy_ms < 1000, "busy destroy: no second 2 s wait in the destructor");
++        expect(references(runtime[1].Get()) == alive,
++            "busy destroy: the runtime image stays referenced by the kept bridge");
++        expect(SUCCEEDED(blocker->Signal(1)), "busy destroy: queue released");
++    }
++    {
++        // The queue free again: a bridge whose copies completed releases everything.
++        std::array<ComPtr<ID3D12Resource>, 2> runtime;
++        auto bridge = make_bridge(runtime);
++        expect(bridge != nullptr, "busy destroy: second bridge initialised");
++        if (!bridge) {
++            return;
++        }
++        expect(SUCCEEDED(bridge->before_write(1)), "busy destroy: second before_write");
++        expect(SUCCEEDED(bridge->release(1)), "busy destroy: second release");
++        expect(SUCCEEDED(bridge->mark_read(1)), "busy destroy: second mark_read");
++        const ULONG alive = references(runtime[1].Get());
++        bridge.reset(); // the destructor's own wait sees the copy finish
++        expect(references(runtime[1].Get()) < alive,
++            "busy destroy: a finished bridge releases the runtime image");
++    }
++}
++
+ int main() {
+     Devices devices;
+     if (!create_devices(&devices)) {
+@@ -959,6 +1036,7 @@ int main() {
+     test_failed_copy_retried(devices); // DCS Control (0042)
+     test_virtual(devices); // DCS VR Control (0008)
+     test_gpu_timing(devices);
++    test_destroyed_busy_keeps_objects(devices); // DCS Control (0234)
+     if (g_failures != 0) {
+         std::cerr << g_failures << " D3D11 bridge check(s) failed\n";
+         return 1;
+--- a/tests/latency_control_tests.cpp
++++ b/tests/latency_control_tests.cpp
+@@ -1,6 +1,7 @@
+ // DCS VR Control latency controls: the 3X release delay, the display time the
+ // application is told, and adaptive 2X/3X.
+ #include "xrfg/latency_control.hpp"
++#include "xrfg/helmet_head_lock.hpp" // DCS Control (0234)
+ 
+ #include <algorithm>
+ #include <array>
+@@ -2447,6 +2448,24 @@ void measured_interpolation_tests() {
+     require(near(measured_interpolation_fraction(at(0), at(4), kPeriod, 3, 0, 3), 0.5) &&
+             !measured_interpolation_fraction(at(0), at(3), kPeriod, 3, 0, 3),
+         "an unchanged cadence: as before");
++    // DCS Control (0234): the period the layer gives it is the presenter's
++    // while the presenter runs (helmet_head_lock::planning_period, as the
++    // helmet plan): the runtime's smallest is kept only while the presenter
++    // is off, so a session that started with the presenter had 0 here and
++    // every late frame kept the fixed answer.
++    {
++        namespace hl = xrfg::helmet_head_lock;
++        const Nanoseconds presenter_on = hl::planning_period(kPeriod, 0);
++        require(!measured_interpolation_fraction(at(0), at(4), hl::planning_period(0, 0), 3, 0) &&
++                near(measured_interpolation_fraction(at(0), at(4), presenter_on, 3, 0), 0.5) &&
++                near(measured_interpolation_fraction(at(0), at(4), presenter_on, 3, 1), 0.75),
++            "0234: the presenter's period measures a late frame the runtime's 0 left fixed");
++        // A stale runtime period from before the presenter (twice the
++        // presenter's: a throttled one, say) does not decide it.
++        require(near(measured_interpolation_fraction(
++                         at(0), at(4), hl::planning_period(kPeriod, kPeriod * 2), 3, 0), 0.5),
++            "0234: the presenter's period over a stale runtime one");
++    }
+ }
+ 
+ // ---------------------------------------------------------------------------
