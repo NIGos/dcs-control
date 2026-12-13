@@ -42,7 +42,7 @@ public sealed class NeuralRuntimeStore(string directory)
     /// The same file already saved is left as it is (a forgotten copy is used again).</summary>
     public SavedNeuralRuntime Save(string source)
     {
-        var original = System.IO.Path.GetFullPath(source);
+        var original = Locate(source);
         if (!System.IO.Path.GetFileName(original).Equals(FileName, StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException("The DLSS 5 runtime must be named nvngx_dlssnr.dll.");
         var bytes = File.ReadAllBytes(original);
@@ -63,6 +63,28 @@ public sealed class NeuralRuntimeStore(string directory)
         AtomicFile.Write(DllPath, bytes);
         AtomicFile.WriteText(InfoPath, JsonData.Serialize(saved));
         return saved;
+    }
+
+    /// <summary>The nvngx_dlssnr.dll the pilot pointed at (GitHub #70): the file itself; nvngx_dlssnr.dll next to another
+    /// file picked in the same folder (nvngx_dlss.dll, the file games ship, sits next to it in a DLSS folder); or the one
+    /// in a folder. When there is none, a short sentence says which file DLSS 5 looks for and why this one is not it; the
+    /// checks of the file itself (version, NVIDIA's file) follow in <see cref="Save"/>.</summary>
+    public static string Locate(string picked)
+    {
+        var path = System.IO.Path.GetFullPath(picked.Trim().Trim('"'));
+        var folder = System.IO.Directory.Exists(path) ? path : System.IO.Path.GetDirectoryName(path) ?? path;
+        if (!System.IO.Directory.Exists(path) && System.IO.Path.GetFileName(path).Equals(FileName, StringComparison.OrdinalIgnoreCase))
+            return File.Exists(path) ? path : throw new InvalidDataException("nvngx_dlssnr.dll is not there any more: " + path);
+        var inFolder = System.IO.Path.Combine(folder, FileName);
+        if (File.Exists(inFolder)) return inFolder;
+        const string Needs = "DLSS 5 needs NVIDIA's DLSS 5 file, nvngx_dlssnr.dll";
+        var name = System.IO.Directory.Exists(path) ? null : System.IO.Path.GetFileName(path);
+        if (name is not null && name.Equals("nvngx_dlss.dll", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("nvngx_dlss.dll is the regular DLSS file that games ship. " + Needs + ", and this folder has none.");
+        if (name is not null) throw new InvalidDataException(name + " is not the DLSS 5 file. " + Needs + ", and this folder has none.");
+        if (File.Exists(System.IO.Path.Combine(folder, "nvngx_dlss.dll")))
+            throw new InvalidDataException("This folder has only nvngx_dlss.dll, the regular DLSS file that games ship. " + Needs + ".");
+        throw new InvalidDataException("No nvngx_dlssnr.dll in this folder. " + Needs + ".");
     }
 
     /// <summary>Deletes the saved copy, or with <paramref name="keepFile"/> only stops new drafts from using it.</summary>

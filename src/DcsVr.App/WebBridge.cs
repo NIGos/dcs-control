@@ -1098,7 +1098,9 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
                         var folder = new OpenFolderDialog { Title = "Select provider folder" };
                         return Reply(id, new { path = folder.ShowDialog(owner) == true ? folder.FolderName : null });
                     }
-                    var file = new OpenFileDialog { Title = "Select component", Filter = target switch { "dcs" => "DCS executable|DCS.exe", "options" => "DCS settings|options.lua", "neuralRuntimePath" => "NVIDIA neural runtime|nvngx_dlssnr.dll", "engineDevPayloadPath" => "DcsQvCull payload|*.dll", "engineDevIniPath" => "DcsQvCull settings|*.ini", _ => "OpenXR manifest|*.json" } };
+                    // DLSS 5: NVIDIA's DLSS files are listed, not only nvngx_dlssnr.dll, so a folder holding only nvngx_dlss.dll
+                    // does not look empty; picking another file says what is missing (NeuralRuntimeStore.Locate, GitHub #70).
+                    var file = new OpenFileDialog { Title = target is "neuralRuntimePath" ? "Select nvngx_dlssnr.dll, NVIDIA's DLSS 5 file" : "Select component", Filter = target switch { "dcs" => "DCS executable|DCS.exe", "options" => "DCS settings|options.lua", "neuralRuntimePath" => "NVIDIA DLSS files|nvngx_dlss*.dll|All DLL files|*.dll","engineDevPayloadPath" => "DcsQvCull payload|*.dll", "engineDevIniPath" => "DcsQvCull settings|*.ini", _ => "OpenXR manifest|*.json" } };
                     return Reply(id, new { path = file.ShowDialog(owner) == true ? file.FileName : null });
                 case "rememberRuntime":
                     // The file picked with Browse (DLSS 5 page or guided setup): verified exactly like deployment and kept

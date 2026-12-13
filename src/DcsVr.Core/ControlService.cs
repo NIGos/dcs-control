@@ -1352,7 +1352,7 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
     {
         if (ReadAppliedProfile() is not { } applied || InstalledEnvironment(applied.Journal) is not { } installed) return null;
         var recorded = LayerList(installed).Where(n => DeploymentPlanner.RegisteredLayerTitle(n) is not null).ToArray();
-        var wanted = DeploymentPlanner.RegisteredLayersLoaded(applied.Profile.ForLaunch(), inventory);
+        var wanted = DeploymentPlanner.RegisteredLayersLoaded(applied.Profile.ForLaunch(), inventory, File.Exists(Path.Combine(DistributionRoot, "components/pupilshift/XR_APILAYER_DCSVR_pupil_shift.dll")));
         var change = DescribeRegisteredChange(wanted.Except(recorded, StringComparer.OrdinalIgnoreCase), recorded.Except(wanted, StringComparer.OrdinalIgnoreCase));
         if (change is null) return null;
         change = char.ToUpperInvariant(change[0]) + change[1..];

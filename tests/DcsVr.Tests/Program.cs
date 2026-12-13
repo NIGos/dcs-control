@@ -3192,6 +3192,113 @@ Test("GitHub #65: a VR profile with Quad Views off and none of our OpenXR layers
         && service.OwnQuadViews(issue, inventory with { Layers = [Qv(false)] }) == (false, false) && service.OwnQuadViews(issue with { FrameGen = FrameGeneration.Nvidia }, inventory with { Layers = [Qv(true)] }) == (true, true),
         "registered and on; none; turned off in Windows; frame generation turns it off");
 });
+Test("GitHub #65: with Quad Views off, the pilot's own registered Quad Views is loaded in its place in our chain when a layer of ours loads (its own folder and settings); engine-only Visual realism adds no layer", () =>
+{
+    const string OwnQv = "DISABLE_XR_APILAYER_MBUCCHIA_quad_views_foveated";
+    var exe = Make("own-qv-chain/bin/DCS.exe", "fixture");
+    var options = Make("own-qv-chain/sg/DCS/Config/options.lua", "options = {\n\t[\"VR\"] = {\n\t\t[\"enable\"] = true,\n\t\t[\"openxr_quadView\"] = true,\n\t},\n\t[\"graphics\"] = {\n\t\t[\"maxFPS\"] = 90,\n\t\t[\"sync\"] = true,\n\t},\n}\n");
+    var runtime = Make("own-qv-chain/runtime.json", "{\"runtime\":{\"library_path\":\"runtime.dll\"}}"); Make("own-qv-chain/runtime.dll", "fixture");
+    var engine = Path.GetDirectoryName(Make("own-qv-chain/components/dcsqvcull/DcsQvCull.dll", "loader"))!;
+    Make("own-qv-chain/components/dcsqvcull/DcsQvCullPayload.dll", "payload"); Make("own-qv-chain/components/dcsqvcull/DcsQvCull.lua", "-- hook");
+    var ofxrDll = Make("own-qv-chain/components/ofxr/XR_APILAYER_XRFrameBridge_diagnostic.dll", "fixture ofxr");
+    var pupilDll = Make("own-qv-chain/components/pupilshift/XR_APILAYER_DCSVR_pupil_shift.dll", "fixture pupil shift");
+    // The pilot's own install as mbucchia's installer leaves it: DLL, manifest (implicit, with its disable_environment) and
+    // the pilot's own settings.cfg, all in one folder outside the app.
+    var qvDll = Make("own-qv-chain/Program Files/OpenXR-Quad-Views-Foveated/XR_APILAYER_MBUCCHIA_quad_views_foveated.dll", "the pilot's own build");
+    var qvFolder = Path.GetDirectoryName(qvDll)!;
+    string QvManifest(bool canDisable) => "{\"file_format_version\":\"1.0.0\",\"api_layer\":{\"name\":\"XR_APILAYER_MBUCCHIA_quad_views_foveated\",\"library_path\":\".\\\\XR_APILAYER_MBUCCHIA_quad_views_foveated.dll\",\"api_version\":\"1.0\",\"implementation_version\":\"1\",\"description\":\"fixture\""
+        + (canDisable ? ",\"disable_environment\":\"DISABLE_XR_APILAYER_MBUCCHIA_quad_views_foveated\"" : "") + "}}";
+    var qvManifest = Make("own-qv-chain/Program Files/OpenXR-Quad-Views-Foveated/openxr-api-layer.json", QvManifest(true));
+    var settings = Make("own-qv-chain/Program Files/OpenXR-Quad-Views-Foveated/settings.cfg", "peripheral_multiplier=0.4\n");
+    var settingsBefore = File.ReadAllText(settings);
+    LayerFact Registered(string manifest, bool enabled = true) => new("HKLM", manifest, enabled, DeploymentPlanner.QuadViewsLayerName, qvDll, true);
+    var inventory = new InventorySnapshot { DcsExecutable = exe, OptionsPath = options, PimaxRuntime = runtime, Layers = [Registered(qvManifest)] };
+    var planner = new DeploymentPlanner(new(null, null, null, OfxrLayerDll: ofxrDll, EngineDirectory: engine, PupilShiftDll: pupilDll));
+    var n = 0;
+    ApplyPlan Build(VrProfile p, InventorySnapshot? inv = null) => planner.Build(p, inv ?? inventory, Path.Combine(root, "own-qv-chain/managed" + n++));
+    static string Chain(ApplyPlan plan) => plan.LaunchEnvironment.GetValueOrDefault("XR_ENABLE_API_LAYERS") ?? "(unset)";
+    LuaValueChange? QuadOption(ApplyPlan p) => p.Files.Where(f => f.Path == options).SelectMany(f => f.LuaChanges ?? []).FirstOrDefault(c => c.Path == "VR.openxr_quadView");
+    var pilot = ProfileValidation.ResolveFeatures(new VrProfile { Runtime = RuntimeKind.Pimax, QuadViews = QuadProvider.None, FrameGen = FrameGeneration.Off,
+        NeuralRendering = false, FoveatedDlss = false, PupilShift = false, DepthBoost = false, EngineOptimizations = false });
+
+    // Engine-only Visual realism (the color modes, G vision without the gaze): no layer of ours, nothing turned off.
+    var color = pilot with { ColorMode = ColorMode.Enhanced, GVision = true, GVisionUseGaze = false };
+    Require(color.UsesVisualRealism && !color.UsesPerceptionLayer, "engine-only fixture");
+    var colorPlan = Build(color);
+    Require(Chain(colorPlan) == "" && !colorPlan.LaunchEnvironment.ContainsKey(OwnQv) && QuadOption(colorPlan) is null, "color modes and G vision: " + Chain(colorPlan));
+    Require(colorPlan.Files.Any(f => f.Path.EndsWith("DcsQvCull.ini", StringComparison.OrdinalIgnoreCase)), "the engine module runs them");
+
+    // G vision following the eyes on the Pimax route publishes the gaze from the pupil shift layer: the pilot's own Quad
+    // Views goes right below it, from its own folder, and the registered copy is off so it does not load twice.
+    var gaze = pilot with { GVision = true, GVisionUseGaze = true };
+    Require(gaze.UsesGazePublish, "gaze fixture");
+    var gazePlan = Build(gaze);
+    Require(Chain(gazePlan) == "XR_APILAYER_DCSVR_pupil_shift;XR_APILAYER_MBUCCHIA_quad_views_foveated", "G vision with the gaze: " + Chain(gazePlan));
+    Require(gazePlan.LaunchEnvironment[OwnQv] == "1", "the registered copy is off for this DCS (the same DLL runs in the chain)");
+    var written = gazePlan.Files.Single(f => f.Path.EndsWith("quad-views.json", StringComparison.OrdinalIgnoreCase));
+    using (var doc = System.Text.Json.JsonDocument.Parse(written.Content))
+    {
+        var layer = doc.RootElement.GetProperty("api_layer");
+        Require(string.Equals(layer.GetProperty("library_path").GetString(), Path.GetFullPath(qvDll), StringComparison.OrdinalIgnoreCase) && !layer.TryGetProperty("disable_environment", out _),
+            "explicit manifest pointing at the pilot's own DLL: " + Encoding.UTF8.GetString(written.Content));
+    }
+    // Nothing of the pilot's install is copied or written: it reads its own settings.cfg.
+    Require(gazePlan.Files.All(f => !f.Path.StartsWith(qvFolder, StringComparison.OrdinalIgnoreCase) && !f.Path.EndsWith("settings.cfg", StringComparison.OrdinalIgnoreCase))
+        && !gazePlan.LaunchEnvironment.ContainsKey("DCSVR_QUAD_SETTINGS") && File.ReadAllText(settings) == settingsBefore, "the pilot's settings untouched");
+    Require(QuadOption(gazePlan) is null, "DCS's quad view option is left as the pilot has it");
+    var launchJson = Encoding.UTF8.GetString(gazePlan.Files.Single(f => f.Path.EndsWith("launch.json", StringComparison.OrdinalIgnoreCase)).Content);
+    Require(launchJson.Contains("openxr-api-layer.json") && launchJson.Contains("XR_APILAYER_MBUCCHIA_quad_views_foveated.dll"), "its manifest and DLL are launch dependencies");
+    Require(JsonData.Deserialize<VrProfile>(Encoding.UTF8.GetString(gazePlan.Files.Single(f => f.Path.EndsWith("profile.json", StringComparison.OrdinalIgnoreCase)).Content)).QuadViews == QuadProvider.None,
+        "the saved profile keeps Quad Views off");
+
+    // Frame generation: where the bundled Quad Views would be, above OFXR.
+    var fg = Build(pilot with { FrameGen = FrameGeneration.Nvidia });
+    Require(Chain(fg) == "XR_APILAYER_MBUCCHIA_quad_views_foveated;XR_APILAYER_XRFrameBridge_diagnostic" && QuadOption(fg) is null, "frame generation: " + Chain(fg));
+    // Eye-focus blur and frame generation together.
+    var dof = Build(pilot with { GazeDof = true, FrameGen = FrameGeneration.Nvidia });
+    Require(Chain(dof) == "XR_APILAYER_DCSVR_pupil_shift;XR_APILAYER_MBUCCHIA_quad_views_foveated;XR_APILAYER_XRFrameBridge_diagnostic", "eye-focus blur with frame generation: " + Chain(dof));
+
+    // Ultraleap and the eye-tracker bridge go below it, as below the bundled Quad Views.
+    var handsDll = Make("own-qv-chain/ultraleap/UltraleapHandTracking.dll", "fixture");
+    var handsManifest = Make("own-qv-chain/ultraleap/UltraleapHandTracking.json", "{\"file_format_version\":\"1.0.0\",\"api_layer\":{\"name\":\"XR_APILAYER_ULTRALEAP_hand_tracking\",\"library_path\":\"UltraleapHandTracking.dll\",\"api_version\":\"1.0\",\"implementation_version\":\"1\",\"description\":\"fixture\",\"disable_environment\":\"DISABLE_XR_APILAYER_ULTRALEAP_hand_tracking\"}}");
+    var bridgeDll = Make("own-qv-chain/eyetrackers/XR_APILAYER_mbucchia_eye_trackers.dll", "fixture");
+    var bridgeManifest = Make("own-qv-chain/eyetrackers/XR_APILAYER_mbucchia_eye_trackers.json", "{\"file_format_version\":\"1.0.0\",\"api_layer\":{\"name\":\"XR_APILAYER_MBUCCHIA_eye_trackers\",\"library_path\":\"XR_APILAYER_mbucchia_eye_trackers.dll\",\"api_version\":\"1.0\",\"implementation_version\":\"1\",\"description\":\"fixture\",\"disable_environment\":\"DISABLE_XR_APILAYER_MBUCCHIA_eye_trackers\"}}");
+    var crowded = inventory with { Layers = [Registered(qvManifest), new("HKLM", handsManifest, true, HandTrackingLayer.LayerName, handsDll, true), new("HKLM", bridgeManifest, true, "XR_APILAYER_MBUCCHIA_eye_trackers", bridgeDll, true)] };
+    var crowdedPlan = Build(gaze with { FrameGen = FrameGeneration.Nvidia }, crowded);
+    Require(Chain(crowdedPlan) == "XR_APILAYER_DCSVR_pupil_shift;XR_APILAYER_MBUCCHIA_quad_views_foveated;XR_APILAYER_ULTRALEAP_hand_tracking;XR_APILAYER_XRFrameBridge_diagnostic;XR_APILAYER_MBUCCHIA_eye_trackers",
+        "Ultraleap and the bridge below it: " + Chain(crowdedPlan));
+    Require(crowdedPlan.LaunchEnvironment["DISABLE_XR_APILAYER_ULTRALEAP_hand_tracking"] == "1" && crowdedPlan.LaunchEnvironment["DISABLE_XR_APILAYER_MBUCCHIA_eye_trackers"] == "1", "their registered copies off");
+    var loaded = DeploymentPlanner.RegisteredLayersLoaded(gaze with { FrameGen = FrameGeneration.Nvidia }, crowded);
+    Require(loaded.Contains(HandTrackingLayer.LayerName) && loaded.Contains("XR_APILAYER_MBUCCHIA_eye_trackers") && DeploymentPlanner.RegisteredLayersLoaded(color, crowded).Count == 0,
+        "the cheap check decides as Build: " + string.Join(",", loaded));
+
+    // Stereo DLSS 5 / Foveated Super Resolution (Cheeky) needs stereo: the old rule, the pilot's own Quad Views is off.
+    var stereo = pilot with { FoveatedDlss = true };
+    Require(DeploymentPlanner.OwnQuadViewsInChain(stereo, inventory, true) is null && DeploymentPlanner.OwnQuadViewsOff(stereo, inventory, true), "Cheeky in stereo");
+    // A registration that cannot be turned off for one process, one turned off in Windows, or none: as before.
+    var stuck = Make("own-qv-chain/stuck/openxr-api-layer.json", QvManifest(false));
+    foreach (var (name, inv) in new[] { ("no disable_environment", inventory with { Layers = [Registered(stuck)] }), ("off in Windows", inventory with { Layers = [Registered(qvManifest, false)] }), ("none", inventory with { Layers = [] }) })
+    {
+        var built = Build(pilot with { FrameGen = FrameGeneration.Nvidia }, inv);
+        Require(Chain(built) == "XR_APILAYER_XRFrameBridge_diagnostic" && built.LaunchEnvironment[OwnQv] == "1" && QuadOption(built)?.InstalledRaw == "false", $"{name}: " + Chain(built));
+    }
+    // A Quad Views picked in the profile and Optimizations only are unchanged.
+    Require(DeploymentPlanner.OwnQuadViewsInChain(pilot with { QuadViews = QuadProvider.PimaxNative, FrameGen = FrameGeneration.Nvidia }, inventory, true) is null
+        && DeploymentPlanner.OwnQuadViewsInChain(pilot with { Desktop = true, FrameGen = FrameGeneration.Nvidia }, inventory, true) is null, "provider picked; Optimizations only");
+
+    // The page's flag (no plan built) agrees with every Build: off only where the variable turns the pilot's own Quad Views
+    // off without a copy in the chain; the chain is empty exactly when LoadsOwnLayers says so.
+    foreach (var (name, built, profile, inv) in new[] { ("color", colorPlan, color, inventory), ("gaze", gazePlan, gaze, inventory), ("frame generation", fg, pilot with { FrameGen = FrameGeneration.Nvidia }, inventory),
+        ("crowded", crowdedPlan, gaze with { FrameGen = FrameGeneration.Nvidia }, crowded) })
+    {
+        var layers = Chain(built).Split(';', StringSplitOptions.RemoveEmptyEntries);
+        var flag = DeploymentPlanner.OwnQuadViewsOff(profile, inv, true);
+        Require(flag == DeploymentPlanner.OwnQuadViewsOff(profile, layers) && !flag && DeploymentPlanner.LoadsOwnLayers(profile.ForLaunch(), inv, true) == (layers.Length > 0)
+            && (DeploymentPlanner.OwnQuadViewsInChain(profile, inv, true) is not null) == layers.Contains(DeploymentPlanner.QuadViewsLayerName), $"{name}: page flag {flag}, chain '{Chain(built)}'");
+    }
+    var service = new ControlService(Path.Combine(root, "own-qv-chain/distribution"), Path.Combine(root, "own-qv-chain/state"));
+    Require(service.OwnQuadViews(pilot with { FrameGen = FrameGeneration.Nvidia }, inventory) == (false, true), "the page: your own Quad Views stays on");
+});
 Test("Quad Views off: the page's summary says what the planner does (normal stereo, the pilot's own, Pimax's own) (Node)", () =>
 {
     // app.js's rule (quadOffSummary, in a <uses-rules> region, used by featureSummary's Quad Views off case), run with the backend's ownQuadViews facts.
@@ -8330,6 +8437,25 @@ Test("Saved runtime: an invalid or wrongly named file is refused and nothing is 
     Require(service.ResolveNeuralRuntime(stereoNeural).NeuralRuntimePath is null, "Without a saved copy the path stays empty");
     Require(ProfileValidation.Validate(service.ResolveNeuralRuntime(stereoNeural)).Any(i => i.Code == "neural-runtime" && i.Severity == IssueSeverity.Error), "The file is still asked for");
     Require(!service.ForgetNeuralRuntime(), "Forget without a copy is harmless");
+});
+Test("GitHub #70: the DLSS 5 picker says which file it looks for when the folder has no nvngx_dlssnr.dll, and takes the one next to another file picked", () =>
+{
+    void Refused(Action action, Func<InvalidDataException, bool> says) { try { action(); } catch (InvalidDataException e) { Require(says(e), e.Message); return; } throw new Exception("Expected InvalidDataException"); }
+    // A DLSS Swapper style folder: only nvngx_dlss.dll.
+    var dlss = Make("picker-70/swapper/nvngx_dlss.dll", "MZ super resolution");
+    var folder = Path.GetDirectoryName(dlss)!;
+    Refused(() => NeuralRuntimeStore.Locate(dlss), e => e.Message.StartsWith("nvngx_dlss.dll is the regular DLSS file", StringComparison.Ordinal) && e.Message.Contains("nvngx_dlssnr.dll") && e.Message.Contains("this folder has none"));
+    Refused(() => NeuralRuntimeStore.Locate(folder), e => e.Message.StartsWith("This folder has only nvngx_dlss.dll", StringComparison.Ordinal) && e.Message.Contains("nvngx_dlssnr.dll"));
+    var other = Make("picker-70/other/readme.dll", "MZ");
+    Refused(() => NeuralRuntimeStore.Locate(other), e => e.Message.StartsWith("readme.dll is not the DLSS 5 file", StringComparison.Ordinal));
+    Directory.CreateDirectory(PathPolicy.UnderRoot(root, "picker-70/empty"));
+    Refused(() => NeuralRuntimeStore.Locate(PathPolicy.UnderRoot(root, "picker-70/empty")), e => e.Message.StartsWith("No nvngx_dlssnr.dll in this folder", StringComparison.Ordinal));
+    // nvngx_dlssnr.dll next to it, or the folder picked: that file, then checked as before (here a fixture, so refused by the checks).
+    var nr = Make("picker-70/swapper/nvngx_dlssnr.dll", "MZ not a real runtime");
+    Require(NeuralRuntimeStore.Locate(dlss) == nr && NeuralRuntimeStore.Locate(folder) == nr && NeuralRuntimeStore.Locate(nr) == nr, "the DLSS 5 file of that folder");
+    var service = new ControlService(root, Path.Combine(root, "picker-70/state"));
+    Refused(() => service.RememberNeuralRuntime(dlss), e => !e.Message.Contains("regular DLSS file"));
+    Require(service.SavedRuntime.Read() is null, "nothing saved");
 });
 Test("Saved runtime: a selected signed runtime is saved once and used by drafts without their own file", () =>
 {
