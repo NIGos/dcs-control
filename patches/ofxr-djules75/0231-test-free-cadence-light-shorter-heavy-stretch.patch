@@ -1,0 +1,15 @@
+--- a/tests/layer_call_chain.cpp
++++ b/tests/layer_call_chain.cpp
+@@ -6603,7 +6603,11 @@ int call_chain_main(int argc, char** argv) {
+             // The heavy stretch short of free cadence's fallback (10 late
+             // frames within 2 s): its late frames' slots must be carried in
+             // the told times after it.
+-            std::array<int, kFreeStretches> count{250, 8, 250, 200};
++            // DCS Control (0231): light mode (1.6 periods, +16 ms) makes every heavy
++            // frame late, and 8 of them left room for only two more late frames
++            // at the edges before the fallback: it fell back in about half the
++            // runs on any build (0226: 12 of 20 passed). 5 leaves room for five.
++            std::array<int, kFreeStretches> count{250, g_free_light_mode ? 5 : 8, 250, 200};
+             std::array<int, kFreeStretches> target{
+                 kSteadyTargetUs, 0, kSteadyTargetUs, kQuickTargetUs};
+             // DCS Control (0220): four stretches at 2.6 periods, each starting

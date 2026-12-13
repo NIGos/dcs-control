@@ -36,6 +36,8 @@ confirm it (docs/MEASUREMENTS.md, Release).
   (#65).
 - The DLSS 5 file picker lists NVIDIA's DLSS files and says which file it needs when the folder has no
   nvngx_dlssnr.dll, or why a file was refused (#70).
+- Helmet display symbols (AH-64 IHADSS, F/A-18 and F-16 JHMCS) no longer double during head turns with frame
+  generation: generated frames place them for where your head is when the frame is shown (#64).
 - After an update, a DCS started another way than Launch still ran the old engine files: Home now says so and the
   diagnostic summary names it (#72).
 - Back to stock DCS follows a renamed or moved DCS or Saved Games folder instead of recording DCS Control's own values

@@ -266,7 +266,7 @@ part; the DSP is `native/binaural`. Written only while 3D audio is on; every key
 
 ## OFXR frame generation (ofxr_bridge.ini)
 
-Fork `patches/ofxr-djules75` (0001-0229) on upstream OFXR. Section `[ofxr]` unless shown. The layer finds no DCS code:
+Fork `patches/ofxr-djules75` (0001-0231) on upstream OFXR. Section `[ofxr]` unless shown. The layer finds no DCS code:
 everything is OpenXR and D3D11/D3D12; DCS-specific data comes from the engine module's exports (cockpit mask, depth,
 motion, symbology, frame contract). See [OFXR_LIMITS.md](OFXR_LIMITS.md) section 6 for keys never written.
 
@@ -324,6 +324,7 @@ motion, symbology, frame contract). See [OFXR_LIMITS.md](OFXR_LIMITS.md) section
 | Cockpit depth | [ofxr] cockpit_depth | app 1 | Cockpit reprojected exactly with head motion (0035). | independent (engine module export) | yes | [R69](MEASUREMENTS.md#depth-and-motion-exports-to-ofxr) | shipped |
 | DCS motion vectors | [ofxr] dcs_motion | app 1 with NVIDIA | DCS's own vectors, checked against the colours (0036). | independent (engine module export) | yes | [R70; R100 no smear](MEASUREMENTS.md#depth-and-motion-exports-to-ofxr) | shipped |
 | HUD and helmet symbology layer; Sharp HUD | [ofxr] hud_symbology | app 1 with FG in VR | Symbols out before synthesis and back on generated frames (0049-0064). | independent (engine module export) | yes | [R96 exact live](MEASUREMENTS.md#sharp-hud-helmet-symbology-layer-r95-r96) | shipped |
+| Helmet symbols head-locked in generated frames (GitHub #64) | [ofxr] hud_helmet_head_lock | 1 (with hud_symbology=1) | A generated frame redraws the helmet symbols turned by the head motion up to its display time, so the compositor's correction leaves them in place (0230); bench +3-3.6 us per eye. | needs hud_symbology | yes | [Q53](MEASUREMENTS.md#q53) | merged, not flown |
 | Visibility mask | [ofxr] visibility_mask | app 1 with FG | Uses the runtime's visibility mask (0008). | independent | yes | - | shipped |
 | Frame contract reader | [ofxr] frame_contract | 0 | Tags frames with DCS content time; measure only (0190, 0215). | independent (engine module `[Contract]`) | yes | [verdict called weak](MEASUREMENTS.md#frame-contract-reader) | diagnostic |
 
