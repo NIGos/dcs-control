@@ -254,7 +254,7 @@ public static partial class Diagnostics
             depthWanted == true && pupil?.Depth is null or { State: "off" or "no-gaze" or "no-engine" or "engine-stopped" });
 
         // Frame generation (OFXR flight log of the session).
-        var fgWanted = p is null ? noProfile : p.FrameGen == FrameGeneration.Off ? "off" : p.FrameGen + (p.FrameGenFactor == VrProfile.FrameGenAuto ? ", Auto" : $", {p.FrameGenFactor}x");
+        var fgWanted = p is null ? noProfile : p.FrameGen == FrameGeneration.Off ? "off" : p.FrameGen + (p.FrameGenFactor == VrProfile.FrameGenAuto ? ", Auto" : p.FrameGenFactor == VrProfile.FrameGenNative ? ", Native" : $", {p.FrameGenFactor}x");
         var fgRan = flight?.Framegen is { } fg ? $"1x {fg.Seconds1x} s, 2x {fg.Seconds2x} s, 3x {fg.Seconds3x} s, {fg.Switches} switches" + (fg.Cadence ? ", only when needed" : "") : "no OFXR flight log for this session";
         AddVr("Frame generation (OFXR)", fgWanted, fgRan, p is not null && p.FrameGen != FrameGeneration.Off && flight is not null && flight.Framegen is null);
 

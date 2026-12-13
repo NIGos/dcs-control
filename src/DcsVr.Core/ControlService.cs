@@ -852,8 +852,11 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
         var modeChanges = launchDraft.FrameGenFactor != applied.Profile.ForLaunch().FrameGenFactor;
         // A session that gave up its two-slot ring while running holds its multiplier (LiveSettings.FgMultiplierHeld):
         // the mode waits for the next launch instead of being written and reported as applied.
+        // Native (GitHub #68) to or from: only with an OFXR that pauses for it live (LiveSettings.FgNativeInstalled).
+        var nativeChanges = modeChanges && (launchDraft.StartsNative || applied.Profile.ForLaunch().StartsNative);
         var fgMode = LiveSettings.FgModeInstalled(journal) && LiveSettings.FgModeSwitchable(applied.Profile.ForLaunch())
             && !LiveSettings.FgMultiplierHeld()
+            && (!nativeChanges || LiveSettings.FgNativeInstalled(journal))
             && (!modeChanges || FrameCapHolds(launchDraft, journal, inventory));
         var ignoreCap = fgMode && modeChanges;
         var audioOnLive = !applied.Profile.ForLaunch().UsesCpuOptSoundCull && (launchDraft.Desktop || !launchDraft.BinauralLateHeadTracking)

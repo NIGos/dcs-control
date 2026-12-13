@@ -285,19 +285,46 @@ public static class ProfileValidation
         if (profile.UsesBundledQuadViews && !PimaxFovea.UsesPimaxPlay(profile) && profile.Gaze == GazeMode.Fixed && double.IsFinite(profile.QuadHorizontalOffset)
             && Math.Abs(profile.QuadHorizontalOffset) is > 0 and <= .5 && Math.Abs(profile.QuadHorizontalOffset) >= VrProfile.QuadSharpHalfWidth(profile) - 1e-9)
             issues.Add(new("quad-offset-side", IssueSeverity.Warning, FormattableString.Invariant($"Horizontal offset {PimaxPlayUnits.JsRound(PimaxPlayUnits.OffsetFromStored(profile.QuadHorizontalOffset))} moves the focus area so far that the middle of the view is no longer in full detail. With this Horizontal FOV and Focus edge blending, stay within ±{Math.Max(0, Math.Ceiling(PimaxPlayUnits.OffsetFromStored(VrProfile.QuadSharpHalfWidth(profile)) - 1e-6) - 1)}.")));
-        if (profile.FrameGenFactor is not (VrProfile.FrameGenAuto or 2 or 3))
-            Error("framegen-factor", "Select Auto, 2× or 3× for Generated frames.");
+        if (profile.FrameGenFactor is not (VrProfile.FrameGenAuto or VrProfile.FrameGenNative or 2 or 3))
+            Error("framegen-factor", "Select Native, Auto, 2× or 3× for Generated frames.");
         // In-flight keys: any key with Ctrl/Alt/Shift (or an F-key, Pause, Scroll Lock … alone). A key DCS binds by
         // default still works, so it is a warning; the two keys must differ when both are in use.
         void Key(string? value, string fallback, bool used, string code, string what)
         {
+            if (NeuralHotkeys.TryParseJoystick(value, out _)) return; // checked above
             if (!NeuralHotkeys.TryParse(value ?? fallback, out var key)) { Error(code, $"The {what} key is not a recognized key. Record it again."); return; }
             if (NeuralHotkeys.Problem(key) is { } problem) { Error(code, $"{char.ToUpperInvariant(what[0])}{what[1..]} key: {problem}"); return; }
             if (used && NeuralHotkeys.IsDcsDefault(key))
                 issues.Add(new(code + "-dcs", IssueSeverity.Warning, $"{NeuralHotkeys.Label(key)} ({what}) is a DCS default key binding: DCS reacts to it too. Choose another combination unless you have unbound it in DCS."));
         }
+        // A joystick button (GitHub #71) only where OFXR reads it: the headset panel and frame generation keys. The
+        // other keys are read by modules that take keyboard keys only.
+        foreach (var (value, code, what) in new[] { (profile.NeuralToggleKey, "neural-hotkey", "DLSS 5 toggle"), (profile.EngineToggleKey, "engine-hotkey", "Engine Optimizations switch"),
+            (profile.PupilShiftToggleKey, "pupil-hotkey", "Pupil shift switch"), (profile.DepthBoostToggleKey, "depth-hotkey", "Depth boost switch"),
+            (profile.FarDepthToggleKey, "far-depth-hotkey", "Far depth switch"), (profile.ColorModeKey, "color-hotkey", "color mode"), (profile.AudioToggleKey, "audio-hotkey", "3D audio switch") })
+            if (NeuralHotkeys.TryParseJoystick(value, out _)) Error(code, $"The {what} takes a keyboard key only. Joystick buttons work for the headset panel and frame generation keys.");
+        bool Joystick(string? value) => NeuralHotkeys.TryParseJoystick(value, out _);
         Key(profile.NeuralToggleKey, NeuralHotkeys.Default, profile.NeuralRendering, "neural-hotkey", "DLSS 5 toggle");
-        Key(profile.DiagnosticOverlayKey, NeuralHotkeys.DiagnosticDefault, profile.UsesHeadsetPanel, "diagnostic-hotkey", "headset panel");
+        if (!Joystick(profile.DiagnosticOverlayKey))
+            Key(profile.DiagnosticOverlayKey, NeuralHotkeys.DiagnosticDefault, profile.UsesHeadsetPanel, "diagnostic-hotkey", "headset panel");
+        // The frame generation key (GitHub #68): a key or button of its own, off by default.
+        if (!Joystick(profile.FrameGenModeKey))
+            Key(profile.FrameGenModeKey, NeuralHotkeys.FrameGenModeDefault, profile.UsesFrameGenModeKey, "fg-mode-hotkey", "frame generation");
+        if (profile.UsesFrameGenModeKey)
+        {
+            var fgKey = profile.FrameGenModeKey;
+            if (profile.EngineOptimizations && NeuralHotkeys.TryParse(fgKey, out var fgSuite) && NeuralHotkeys.EngineModuleKey(fgSuite))
+                Error("fg-mode-hotkey", $"{NeuralHotkeys.Label(fgSuite)} is reserved by Engine Optimizations (Ctrl+Alt+F8 to F12, Page Up and Page Down). Choose another key.");
+            if ((profile.NeuralRendering && NeuralHotkeys.Same(fgKey, profile.NeuralToggleKey ?? NeuralHotkeys.Default))
+                || (profile.UsesHeadsetPanel && NeuralHotkeys.Same(fgKey, profile.DiagnosticOverlayKey ?? NeuralHotkeys.DiagnosticDefault))
+                || (profile.EngineOptimizations && NeuralHotkeys.Same(fgKey, profile.EngineToggleKey ?? NeuralHotkeys.EngineDefault))
+                || (profile.UsesPupilShift && NeuralHotkeys.Same(fgKey, profile.PupilShiftToggleKey ?? NeuralHotkeys.PupilDefault))
+                || (profile.UsesDepthBoost && NeuralHotkeys.Same(fgKey, profile.DepthBoostToggleKey ?? NeuralHotkeys.DepthBoostDefault))
+                || (profile.UsesFarDepth && NeuralHotkeys.Same(fgKey, profile.FarDepthToggleKey ?? NeuralHotkeys.FarDepthDefault))
+                || (profile.UsesColorModeKey && NeuralHotkeys.Same(fgKey, profile.ColorModeKey))
+                || (profile.UsesAudioToggleKey && NeuralHotkeys.Same(fgKey, profile.AudioToggleKey ?? NeuralHotkeys.AudioDefault)))
+                Error("hotkey-conflict", "The frame generation key needs a key of its own: another in-flight switch uses it.");
+        }
         if (profile.NeuralRendering && profile.UsesHeadsetPanel && NeuralHotkeys.TryParse(profile.NeuralToggleKey ?? NeuralHotkeys.Default, out var nrKey) && !nrKey.IsOff
             && NeuralHotkeys.Same(profile.NeuralToggleKey ?? NeuralHotkeys.Default, profile.DiagnosticOverlayKey ?? NeuralHotkeys.DiagnosticDefault))
             Error("hotkey-conflict", "The DLSS 5 toggle and the headset panel need different keys.");

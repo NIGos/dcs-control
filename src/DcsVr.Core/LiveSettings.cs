@@ -254,16 +254,24 @@ public static class LiveSettings
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, (long Length, DateTime Written, bool Has)> FgModeCache = new(StringComparer.OrdinalIgnoreCase);
     /// <summary>The OFXR layer the applied profile installed switches between Auto, 2X and 3X from a live write
     /// (<see cref="FgModeMarker"/> in its bytes). Cached by size and time.</summary>
-    public static bool FgModeInstalled(TransactionJournal? journal)
+    public static bool FgModeInstalled(TransactionJournal? journal) => OfxrHas(journal, FgModeBytes, FgModeCache);
+    /// <summary>The export OFXR 0228 adds (src/common/embedded_control.cpp, GitHub #68): the layer takes `[ofxr]
+    /// native_frame_gen` live (Native: generation paused) and reads the frame generation key.</summary>
+    public const string FgNativeMarker = "OFXR_FgModeV1";
+    private static readonly byte[] FgNativeBytes = System.Text.Encoding.ASCII.GetBytes(FgNativeMarker);
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, (long Length, DateTime Written, bool Has)> FgNativeCache = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>The installed OFXR layer pauses and resumes for Native live (<see cref="FgNativeMarker"/>).</summary>
+    public static bool FgNativeInstalled(TransactionJournal? journal) => OfxrHas(journal, FgNativeBytes, FgNativeCache);
+    private static bool OfxrHas(TransactionJournal? journal, byte[] marker, System.Collections.Concurrent.ConcurrentDictionary<string, (long Length, DateTime Written, bool Has)> cache)
     {
         if (journal?.Entries.FirstOrDefault(e => Path.GetFileName(e.Path).Equals(OfxrLayerFile, StringComparison.OrdinalIgnoreCase)) is not { } layer) return false;
         try
         {
             var info = new FileInfo(layer.Path);
             if (!info.Exists || info.Length > 256L * 1024 * 1024) return false;
-            if (FgModeCache.TryGetValue(info.FullName, out var cached) && cached.Length == info.Length && cached.Written == info.LastWriteTimeUtc) return cached.Has;
-            var has = File.ReadAllBytes(info.FullName).AsSpan().IndexOf(FgModeBytes) >= 0;
-            FgModeCache[info.FullName] = (info.Length, info.LastWriteTimeUtc, has);
+            if (cache.TryGetValue(info.FullName, out var cached) && cached.Length == info.Length && cached.Written == info.LastWriteTimeUtc) return cached.Has;
+            var has = File.ReadAllBytes(info.FullName).AsSpan().IndexOf(marker) >= 0;
+            cache[info.FullName] = (info.Length, info.LastWriteTimeUtc, has);
             return has;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; }
@@ -489,6 +497,9 @@ public static class LiveSettings
     private static readonly HashSet<string> FgModeKeys = new(StringComparer.OrdinalIgnoreCase)
     {
         "ofxr.triple_frame_gen", "ofxr.adaptive_frame_gen",
+        // Native (0228): generation paused while 1. A change to or from Native goes live only with an OFXR that has it
+        // (FgNativeInstalled, ControlService.ApplyLive).
+        "ofxr.native_frame_gen",
     };
     /// <summary>The keys of Only when needed and Stop generating (section-qualified), which OFXR reads when the session
     /// starts. While a fixed 2X or 3X is chosen live they mean nothing to OFXR (adaptive cadence runs only with adaptive

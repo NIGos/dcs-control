@@ -3,6 +3,14 @@
 Changes on the integration branch since 0.7.6. A line moves into the next version's section once the release flights
 confirm it (docs/MEASUREMENTS.md, Release).
 
+## New
+
+- Frame generation key: one key or joystick button switches between Native (no generated frames), Auto and 2× in
+  flight, and the headset panel shows the new mode for a moment (#68). Off until you set it under In-flight keys.
+- Generated frames has a Native choice: DCS's own frames only, at the full refresh rate, until you switch to Auto or
+  2× with the key or in Live mode (#68).
+- The headset panel key can be a joystick or HOTAS button (#71).
+
 ## Improved
 
 - Engine Optimizations: fewer repeated texture bindings in the G-buffer, about 0.1 ms less per frame on the render

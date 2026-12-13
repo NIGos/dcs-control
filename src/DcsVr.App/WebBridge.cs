@@ -295,6 +295,20 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
             }
         }
     }
+    // ---- Joystick buttons for the key capture field (GitHub #71): read-only, polled while it waits for a button ----
+    private static string? JoystickRequest(string json)
+    {
+        if (json.Length > 256 || !json.Contains("\"joystickButtons\"", StringComparison.Ordinal)) return null;
+        string? id;
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            if (doc.RootElement.GetProperty("action").GetString() != "joystickButtons") return null;
+            id = doc.RootElement.GetProperty("id").GetString();
+        }
+        catch (Exception e) when (e is JsonException or KeyNotFoundException or InvalidOperationException) { return null; }
+        return Reply(id, Joysticks.Read().Select(j => new { vendor = j.VendorId, product = j.ProductId, buttons = j.Buttons }).ToArray());
+    }
     // ---- Notices and the DCS build line on Home: answered outside the command lock (the feed waits up to 10 s) ----
     private readonly Notices _notices = notices ?? new Notices(service.StateRoot, log: AppLog.Info);
     /// <summary>The notices last shown, by id: Open link opens only a link of one of them, never an address from the page.</summary>
@@ -792,6 +806,7 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
             if (LastFlightRequest(json) is { } lastFlight) return await lastFlight;
             if (UpdateRequest(json) is { } update) return await update;
             if (NoticesRequest(json) is { } noticesReply) return await noticesReply;
+            if (JoystickRequest(json) is { } joystick) return joystick;
             if (StatusRequest(json) is { } status) return await status;
             if (LiveApplyRequest(json) is { } live) return await live;
         }

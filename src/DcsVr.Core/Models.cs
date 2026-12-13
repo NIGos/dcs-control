@@ -130,6 +130,22 @@ public sealed record VrProfile
     /// <see cref="FrameGenAuto"/> (OFXR picks 2 while DCS can hold half the refresh rate, 3 otherwise).</summary>
     public int FrameGenFactor { get; init; } = FrameGenAuto;
     public const int FrameGenAuto = 0;
+    /// <summary>Native (GitHub #68): frame generation set up but paused, DCS's frames go to the headset as they are (1×) at
+    /// the full refresh rate, until the frame generation key or Live mode switches to Auto or 2× (OFXR native_frame_gen,
+    /// fork patch 0228). OFXR starts it as Auto (adaptive_frame_gen=1, with Only when needed as chosen), so it can resume.</summary>
+    public const int FrameGenNative = 1;
+    /// <summary>Generated frames is Native in a VR flight with frame generation (<see cref="FrameGenNative"/>).</summary>
+    [JsonIgnore] public bool StartsNative => FrameGen != FrameGeneration.Off && !Desktop && FrameGenFactor == FrameGenNative;
+    /// <summary>OFXR runs adaptive control from the start: Auto, or Native (which resumes as Auto).</summary>
+    [JsonIgnore] public bool StartsAdaptive => FrameGenFactor is FrameGenAuto or FrameGenNative;
+    /// <summary>OFXR's adaptive cadence as it starts (adaptive_cadence, read at start): Only when needed with Auto, and with
+    /// Native, so Auto after the key or a live switch is the one chosen.</summary>
+    [JsonIgnore] public bool CadenceConfigured => UsesAdaptiveCadence || (StartsNative && FrameGenAdaptiveCadence);
+    /// <summary>The in-flight frame generation key (GitHub #68): "Off" (default), a keyboard key as the other keys, or a
+    /// joystick button (<see cref="JoystickButton"/>). OFXR cycles Native, Auto and 2× with it (DCSVR_FG_HOTKEY, read at launch).</summary>
+    public string FrameGenModeKey { get; init; } = NeuralHotkeys.FrameGenModeDefault;
+    /// <summary>The frame generation key works in this flight: frame generation in the headset and a key or button bound.</summary>
+    [JsonIgnore] public bool UsesFrameGenModeKey => FrameGen != FrameGeneration.Off && !Desktop && NeuralHotkeys.Bound(FrameGenModeKey, NeuralHotkeys.FrameGenModeDefault);
     /// <summary>OFXR deep_pipeline ("Prefer FPS over latency" in its tray): one more frame in flight ahead of the headset,
     /// which absorbs DCS frame-time spikes at the cost of about one refresh period of latency (11 ms at 90 Hz). Applies
     /// to 2×, 3× and Auto (fork patch 0007); in 3× the extra slot is taken only under sustained lateness.</summary>
@@ -531,7 +547,7 @@ public sealed record VrProfile
     public bool HeadsetPanel { get; init; }
     /// <summary>The in-headset panel can be shown in this flight (its key works).</summary>
     /// Without frame generation OFXR is loaded for the panel only when it can be shown: its key is set, or it is visible at start.
-    public bool UsesHeadsetPanel => !Desktop && (FrameGen != FrameGeneration.Off || (HeadsetPanel && (DiagnosticOverlayAtStart || (NeuralHotkeys.TryParse(DiagnosticOverlayKey ?? NeuralHotkeys.DiagnosticDefault, out var key) && !key.IsOff))));
+    public bool UsesHeadsetPanel => !Desktop && (FrameGen != FrameGeneration.Off || (HeadsetPanel && (DiagnosticOverlayAtStart || NeuralHotkeys.Bound(DiagnosticOverlayKey, NeuralHotkeys.DiagnosticDefault))));
     /// <summary>OFXR's in-headset VRAM counter (diag_vram in its ini); off by default.</summary>
     public bool DiagnosticVram { get; init; }
     public double NeuralMotionScaleX { get; init; } = 1;

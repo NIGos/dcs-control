@@ -74,7 +74,10 @@ public sealed class DeploymentPlanner(ComponentLocations components)
         environment["DCSVR_NR_HOTKEY"] = profile.NeuralRendering ? NeuralHotkeys.Environment(profile.NeuralToggleKey) : "0:0";
         // The diagnostic panel is drawn by OFXR: with frame generation, or loaded for the panel alone (HeadsetPanel).
         var framegen = profile.UsesHeadsetPanel;
-        environment["DCSVR_DIAG_HOTKEY"] = framegen ? NeuralHotkeys.Environment(profile.DiagnosticOverlayKey, NeuralHotkeys.DiagnosticDefault) : "0:0";
+        // OFXR alone reads it, so it may also be a joystick button (fork patch 0227, GitHub #71).
+        environment["DCSVR_DIAG_HOTKEY"] = framegen ? NeuralHotkeys.EnvironmentWithJoystick(profile.DiagnosticOverlayKey, NeuralHotkeys.DiagnosticDefault) : "0:0";
+        // The in-flight frame generation key (fork patch 0228, GitHub #68), a key or a joystick button; read at launch.
+        environment["DCSVR_FG_HOTKEY"] = profile.UsesFrameGenModeKey ? NeuralHotkeys.EnvironmentWithJoystick(profile.FrameGenModeKey, NeuralHotkeys.FrameGenModeDefault) : "0:0";
         environment["DCSVR_DIAG_OVERLAY"] = framegen && profile.DiagnosticOverlayAtStart ? "1" : "0";
         // The panel's Engine line names the in-flight switch of the engine optimizations (OFXR fork patch 0013).
         environment["DCSVR_ENGINE_HOTKEY"] = framegen && profile.EngineOptimizations ? NeuralHotkeys.Environment(profile.EngineToggleKey, NeuralHotkeys.EngineDefault) : "0:0";

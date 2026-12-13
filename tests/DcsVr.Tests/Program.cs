@@ -1731,6 +1731,58 @@ Test("The diagnostic overlay key reaches OFXR only with framegen and never clash
     Require(ProfileValidation.Validate(new VrProfile { DiagnosticOverlayKey = "Scroll" }).Any(i => i.Code == "diagnostic-hotkey"));
     Require(ProfileValidation.Validate(new VrProfile()).All(i => i.Code is not ("hotkey-conflict" or "diagnostic-hotkey")));
 });
+Test("Joystick buttons (GitHub #71): joy:VVVV:PPPP:B for the headset panel and frame generation keys only", () =>
+{
+    Require(NeuralHotkeys.TryParseJoystick("joy:044F:0402:5", out var b) && b == new JoystickButton(0x44F, 0x402, 5) && b.Code == "joy:044F:0402:5");
+    Require(NeuralHotkeys.TryParseJoystick(" JOY:044f:b10a:32 ", out var b32) && b32.Code == "joy:044F:B10A:32" && NeuralHotkeys.Label("joy:044F:0402:5") == "Joystick button 5");
+    foreach (var bad in new[] { "joy:44F:0402:5", "joy:044F:0402:0", "joy:044F:0402:33", "joy:044F-0402:5", "joy:044F:0402:", "joy:044F:0402:5x", "123:6", "Off", "" })
+        Require(!NeuralHotkeys.TryParseJoystick(bad, out _), bad);
+    // Keyboard values parse as before; a joystick value is not a keyboard key, so the keyboard-only parsers pass "0:0".
+    Require(!NeuralHotkeys.TryParse("joy:044F:0402:5", out _) && NeuralHotkeys.Environment("joy:044F:0402:5") == "0:0");
+    Require(NeuralHotkeys.EnvironmentWithJoystick("joy:044f:0402:5", "Off") == "joy:044F:0402:5" && NeuralHotkeys.EnvironmentWithJoystick("123:6", "Off") == "123:6" && NeuralHotkeys.EnvironmentWithJoystick(null, NeuralHotkeys.DiagnosticDefault) == "123:6");
+    Require(NeuralHotkeys.Same("joy:044F:0402:5", "JOY:044f:0402:5") && !NeuralHotkeys.Same("joy:044F:0402:5", "joy:044F:0402:6") && !NeuralHotkeys.Same("joy:044F:0402:5", "123:6"));
+    Require(NeuralHotkeys.Bound("joy:044F:0402:5", "Off") && !NeuralHotkeys.Bound("Off", "Off") && !NeuralHotkeys.Bound(null, "Off") && NeuralHotkeys.Bound(null, NeuralHotkeys.DiagnosticDefault));
+    var fg = new VrProfile { FrameGen = FrameGeneration.Nvidia };
+    Require(ProfileValidation.Validate(fg with { DiagnosticOverlayKey = "joy:044F:0402:5" }).All(i => !i.Code.Contains("hotkey")), "the panel key takes a button");
+    Require(ProfileValidation.Validate(fg with { FrameGenModeKey = "joy:044F:0402:6" }).All(i => !i.Code.Contains("hotkey")), "the frame generation key takes a button");
+    Require(ProfileValidation.Validate(fg with { DiagnosticOverlayKey = "joy:044F:0402:5", FrameGenModeKey = "joy:044f:0402:5" }).Any(i => i.Code == "hotkey-conflict"), "one button, two keys");
+    Require(ProfileValidation.Validate(fg with { FrameGenModeKey = "123:6" }).Any(i => i.Code == "hotkey-conflict"), "the panel's default key");
+    Require(ProfileValidation.Validate(new VrProfile { NeuralRendering = true, NeuralToggleKey = "joy:044F:0402:5" }).Count(i => i.Code == "neural-hotkey") == 1, "DLSS 5's key stays keyboard only");
+    Require(ProfileValidation.Validate(new VrProfile { EngineOptimizations = true, EngineToggleKey = "joy:044F:0402:5" }).Any(i => i.Code == "engine-hotkey"));
+    // A panel shown without frame generation counts a button as a key.
+    Require(new VrProfile { HeadsetPanel = true, DiagnosticOverlayKey = "joy:044F:0402:5" }.UsesHeadsetPanel);
+});
+Test("Frame generation key and Native (GitHub #68): profile, OFXR keys, environment and DCS's frame limit", () =>
+{
+    var p = new VrProfile { FrameGen = FrameGeneration.Nvidia, HeadsetRefreshHz = 90, FpsLimit = FpsLimitMode.MatchRefresh };
+    Require(p.FrameGenModeKey == "Off" && !p.UsesFrameGenModeKey && !p.StartsNative, "off by default");
+    var ini = ConfigurationWriters.Ofxr(p).ReplaceLineEndings("\n");
+    Require(ini.Contains("native_frame_gen=0\n") && ini.Contains("adaptive_frame_gen=1\n"));
+    // Native: generation set up as Auto (so it can resume), paused; DCS renders the full refresh rate.
+    var native = p with { FrameGenFactor = VrProfile.FrameGenNative };
+    ini = ConfigurationWriters.Ofxr(native).ReplaceLineEndings("\n");
+    Require(ini.Contains("native_frame_gen=1\n") && ini.Contains("adaptive_frame_gen=1\n") && ini.Contains("triple_frame_gen=0\n") && ini.Contains("adaptive_cadence=1\n"), "Native's keys");
+    Require(ConfigurationWriters.Ofxr(native with { FrameGenAdaptiveCadence = false }).Contains("adaptive_cadence=0"), "Only when needed as chosen");
+    Require(ProfileValidation.Validate(native).All(i => i.Code != "framegen-factor"));
+    Require(native.StartsNative && !native.UsesAdaptiveCadence && FramePacing.CapDivider(native) == 1 && FramePacing.Multiplier(native) == 1 && FramePacing.RequestedCap(native) == 90);
+    Require(FramePacing.EffectiveLimit(native with { FpsLimit = FpsLimitMode.Preserve }) == FpsLimitMode.MatchRefresh, "Keep becomes Match refresh for Native");
+    Require(!(native with { Desktop = true }).StartsNative && !(native with { FrameGen = FrameGeneration.Off }).StartsNative);
+    // The key: read at launch through DCSVR_FG_HOTKEY; Match refresh then writes the full refresh rate, the mode's needs unchanged.
+    var keyed = p with { FrameGenFactor = 2, FrameGenModeKey = "120:6" };
+    Require(keyed.UsesFrameGenModeKey && FramePacing.CapDivider(keyed) == 2 && FramePacing.WrittenCapDivider(keyed) == 1 && FramePacing.RequestedCap(keyed) == 90 && FramePacing.RequestedCap(keyed with { FrameGenModeKey = "Off" }) == 45);
+    Require(FramePacing.Describe(keyed).RequiredRenderedFps == 45, "what DCS must render still follows the mode");
+    Require(!(keyed with { FrameGen = FrameGeneration.Off }).UsesFrameGenModeKey && !(keyed with { Desktop = true }).UsesFrameGenModeKey);
+    // A custom limit below the refresh rate holds Native from the key: a warning says so.
+    Require(FramePacing.Checks(keyed with { FpsLimit = FpsLimitMode.Custom, RenderedFpsCap = 45 }, new()).Any(c => c.Id == "fg-key-cap"));
+    Require(FramePacing.Checks(keyed, new()).All(c => c.Id != "fg-key-cap"));
+    Require(ProfileValidation.Validate(keyed with { EngineOptimizations = true, FrameGenModeKey = "120:3" }).Any(i => i.Code == "fg-mode-hotkey"), "the engine module's keys stay reserved");
+    Require(ProfileValidation.Validate(keyed with { FrameGenModeKey = "75:0" }).Any(i => i.Code == "fg-mode-hotkey" && i.Severity == IssueSeverity.Error));
+    Require(ProfileValidation.Validate(keyed with { FrameGen = FrameGeneration.Off, FrameGenModeKey = "123:6", HeadsetPanel = true }).All(i => i.Code != "hotkey-conflict"), "unused: no clash");
+    Require(JsonData.Deserialize<VrProfile>(JsonData.Serialize(keyed with { FrameGenModeKey = "joy:044F:0402:3" })).FrameGenModeKey == "joy:044F:0402:3");
+    // Live: native_frame_gen is a mode key; Native in or out only with an OFXR that has it.
+    Require(LiveSettings.IsLiveKey(LiveSettings.FlowFile, "ofxr.native_frame_gen", "1", null) && !LiveSettings.IsLiveKey(LiveSettings.FlowFile, "ofxr.native_frame_gen", "1", null, fgMode: false));
+    Require(LiveSettings.FgNativeMarker == "OFXR_FgModeV1" && !LiveSettings.FgNativeInstalled(null) && LiveSettings.FgModeSwitchable(native));
+});
 Test("Recorded hotkeys: any key with modifiers as virtual-key:modifiers, legacy labels still work", () =>
 {
     Require(NeuralHotkeys.TryParse("123:5", out var k) && k == new Hotkey(0x7B, 5) && NeuralHotkeys.Label(k) == "Ctrl+Shift+F12" && NeuralHotkeys.Environment("123:5") == "123:5");
@@ -10378,6 +10430,12 @@ Test("UI rules match C#: app.js's <uses-rules> give VrProfile.Uses* and ResolveF
         new() { HeadsetPanel = true }, new() { HeadsetPanel = true, DiagnosticOverlayKey = "Off" }, new() { HeadsetPanel = true, DiagnosticOverlayKey = "0:0" }, new() { HeadsetPanel = true, DiagnosticOverlayKey = "0:0", DiagnosticOverlayAtStart = true },
         new() { HeadsetPanel = true, DiagnosticOverlayKey = "junk" }, new() { HeadsetPanel = true, DiagnosticOverlayKey = "120:6" }, new() { DiagnosticOverlayAtStart = true }, new() { HeadsetPanel = true, Desktop = true },
         new() { FrameGen = FrameGeneration.FidelityFx, DiagnosticOverlayKey = "Off" }, new() { FrameGen = FrameGeneration.Nvidia, Desktop = true, HeadsetPanel = true },
+        // GitHub #68/#71: a joystick button as the panel's key; Native, with and without Only when needed, on a monitor, without frame generation.
+        new() { HeadsetPanel = true, DiagnosticOverlayKey = "joy:044F:0402:5" }, new() { HeadsetPanel = true, DiagnosticOverlayKey = "joy:044F:0402:33" },
+        new() { FrameGen = FrameGeneration.Nvidia, FrameGenFactor = VrProfile.FrameGenNative }, new() { FrameGen = FrameGeneration.Nvidia, FrameGenFactor = VrProfile.FrameGenNative, FrameGenAdaptiveCadence = false },
+        new() { FrameGen = FrameGeneration.Nvidia, FrameGenFactor = VrProfile.FrameGenNative, Desktop = true }, new() { FrameGenFactor = VrProfile.FrameGenNative },
+        new() { FrameGen = FrameGeneration.Nvidia, FrameGenModeKey = "120:6" }, new() { FrameGen = FrameGeneration.Nvidia, FrameGenModeKey = "joy:044F:0402:2" }, new() { FrameGen = FrameGeneration.Nvidia, FrameGenModeKey = "0:0" },
+        new() { FrameGenModeKey = "120:6" }, new() { FrameGen = FrameGeneration.Nvidia, FrameGenModeKey = "joy:44F:0402:2" },
         // Periphery stability and Far depth: the bundled Quad Views in VR, with or without Engine Optimizations.
         eye with { PeripheryStability = true, FarDepth = true, EngineOptimizations = true }, eye with { PeripheryStability = true, FarDepth = true }, eye with { PeripheryStability = false, FarDepth = false, EngineOptimizations = true },
         eye with { PeripheryStability = true, FarDepth = true, EngineOptimizations = true, QuadViewsLayerDirectory = @"C:\qv" }, eye with { PeripheryStability = true, FarDepth = true, EngineOptimizations = true, Desktop = true },
@@ -10432,7 +10490,7 @@ Test("UI rules match C#: app.js's <uses-rules> give VrProfile.Uses* and ResolveF
             usesGazePublish:Boolean(usesGazePublish(p)), usesPeripheryDlssPreset:usesPeripheryDlssPreset(p), foveatedSr:foveatedSr(p), dlss:featureState(p).dlss, stereoCheeky:stereoCheeky(p), quad:Boolean(quad(p)),
             nativeAllowed:Boolean(nativeAllowed(p)), depthMax:depthMax(p), usesAdaptiveCadence:usesAdaptiveCadence(p), capDivider:capDivider(p), resolvedFoveatedDlss:Boolean(r.foveatedDlss), resolvedQuadViews:r.quadViews, resolvedQuadFocusAdapter:r.quadFocusAdapter,
             usesFoveatedFg:usesFoveatedFg(p), usesHudSymbology:usesHudSymbology(p), usesHeadsetPanel:usesHeadsetPanel(p), usesPeripheryStability:usesPeripheryStability(p), usesFarDepth:usesFarDepth(p), usesRecordersEmulatedLists:usesRecordersEmulatedLists(p),
-            usesBinauralAudio:usesBinauralAudio(p), usesHeadPosePublish:usesHeadPosePublish(p),
+            usesBinauralAudio:usesBinauralAudio(p), usesHeadPosePublish:usesHeadPosePublish(p), usesFgModeKey:usesFgModeKey(p), startsNative:startsNative(p),
             usesDlssImprovements:usesDlssImprovements(p), usesAnyDlssImprovement:usesAnyDlssImprovement(p), usesFrameGenFineTune:usesFrameGenFineTune(p), dlssParts:Object.fromEntries(DLSS_PARTS.map(k => [k, usesDlssPart(p, k)])),
             usesQuadFocus:usesQuadFocus(p), usesFocusDlssPreset:usesFocusDlssPreset(p), usesDlssViewPresets:Boolean(usesDlssViewPresets(p)), usesCpuOpt:usesCpuOpt(p)};
         })`, {profiles, window});
@@ -10490,6 +10548,7 @@ Test("UI rules match C#: app.js's <uses-rules> give VrProfile.Uses* and ResolveF
             ["depthMax"] = p.DepthBoostActiveMax, ["usesAdaptiveCadence"] = p.UsesAdaptiveCadence, ["capDivider"] = (double)FramePacing.CapDivider(p), ["resolvedFoveatedDlss"] = resolved.FoveatedDlss, ["resolvedQuadViews"] = resolved.QuadViews.ToString(), ["resolvedQuadFocusAdapter"] = resolved.QuadFocusAdapter,
             ["usesFoveatedFg"] = p.UsesFoveatedFrameGen, ["usesHudSymbology"] = p.UsesHudSymbology, ["usesHeadsetPanel"] = p.UsesHeadsetPanel, ["usesPeripheryStability"] = p.UsesPeripheryStability, ["usesFarDepth"] = p.UsesFarDepth,
             ["usesRecordersEmulatedLists"] = p.UsesRecordersEmulatedLists, ["usesBinauralAudio"] = p.UsesBinauralAudio, ["usesHeadPosePublish"] = p.UsesHeadPosePublish,
+            ["usesFgModeKey"] = p.UsesFrameGenModeKey, ["startsNative"] = p.StartsNative,
             ["usesDlssImprovements"] = p.UsesDlssImprovements, ["usesAnyDlssImprovement"] = p.UsesAnyDlssImprovement, ["usesFrameGenFineTune"] = p.UsesFrameGenFineTune,
             ["usesQuadFocus"] = p.UsesQuadFocus, ["usesFocusDlssPreset"] = p.UsesFocusDlssPreset, ["usesDlssViewPresets"] = p.UsesDlssViewPresets, ["usesCpuOpt"] = p.UsesCpuOpt,
         };
