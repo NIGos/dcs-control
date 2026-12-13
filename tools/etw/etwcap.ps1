@@ -240,6 +240,9 @@ finally {
   Remove-Item -LiteralPath (Join-Path $env:TEMP 'dcsctl-etwcap.owner') -ErrorAction SilentlyContinue
   $left = (X @('-loggers') '').text
   $ours = @($Sessions | Where-Object { $left -match "Logger Name\s*:\s*$_\b" })
+  # 2026-12-09: back-to-back captures reuse the session names; a session still listed here may be the NEXT capture's
+  # (it started after our stop). Only a session that still writes into this capture's folder is ours.
+  $ours = @($ours | Where-Object { $q = (& logman query $_ -ets 2>$null | Out-String); -not ($q -match '(?m)^[ \t]*Output Location:[ \t]*(\S[^\r\n]*?)[ \t]*\r?$') -or $Matches[1].StartsWith($Out.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase) })
   if ($ours) { $status.why += " (sessions still running after stop: $($ours -join ', '))"; $status.ok = $false }
   Write-Status $Out $status
 }
