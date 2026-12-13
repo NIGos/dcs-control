@@ -6516,10 +6516,17 @@ int call_chain_main(int argc, char** argv) {
                     cadence_frame(stretch % 2 == 0 ? kHeavyUs : kLightUs);
                 }
             }
-            // 1X: light for its five clean seconds (twelve at most), two
+            // 1X: light for its five clean seconds (twenty at most), two
             // seconds in it, then heavy until it leaves.
+            // DCS Control (0233): twenty, not twelve. A missed slot starts the
+            // five clean seconds again (CadenceController::add_late); on WARP
+            // a slot is missed now and then even in a light stretch where the
+            // machine is busy (2026-12-13, two_layers_deep_hold_composed_auto
+            // in a full build: one at +2.7 s and a 50-65 ms stall at +7.9 s
+            // into the light stretch, 1X never entered in twelve). Alone, 1X
+            // comes 4.5 s in; twenty leave room for three such restarts.
             const auto one_until =
-                std::chrono::steady_clock::now() + std::chrono::seconds(12);
+                std::chrono::steady_clock::now() + std::chrono::seconds(20);
             while (sequence_succeeded &&
                    pending.predictedDisplayPeriod != kFakeDisplayPeriod &&
                    std::chrono::steady_clock::now() < one_until) {
