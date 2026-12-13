@@ -62,7 +62,8 @@ instead leaves `external\` patched for the other line, and the next build starts
   they have no history there. After a new reader or flight script, or an amendment written before a flight, run
   `tools\live\sync-from-artifacts.ps1` and commit `tools\live` (it checks the copies for personal data): the commit
   dates the rule. Closed work becomes an archive tag (`archive/<date>/<branch>`), not a parked branch;
-  `scripts/prune-worktrees.ps1` removes what the integration branch holds.
+  `scripts/prune-worktrees.ps1` removes what the integration branch holds. `artifacts\INDEX.md` (local) lists which
+  artifact folders the docs cite as evidence; regenerate it when a cleanup touches them.
 
 ## The quiet lock
 
