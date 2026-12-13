@@ -53,6 +53,10 @@ public sealed class DeploymentPlanner(ComponentLocations components)
         var environment = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var layerNames = new List<string>();
         var dependencies = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        // The pilot's own Quad-Views-Foveated install, loaded in its place in this profile's chain (GitHub #65): Quad Views
+        // off and a layer of ours, which would otherwise load below it. Null otherwise (OwnQuadViewsInChain).
+        var perceptionPresent = components.PupilShiftDll is { } shiftDll && File.Exists(shiftDll);
+        var ownQuadViews = OwnQuadViewsInChain(profile, inventory, perceptionPresent);
         // Optimizations only: DCS uses whatever runtime the PC has (another headset) or none (a monitor); the app sets
         // no OpenXR variable at all, so none is required or pinned.
         if (!profile.Desktop)
@@ -123,11 +127,12 @@ public sealed class DeploymentPlanner(ComponentLocations components)
         // Optimizations only leaves DCS's VR setting as the user has it (another headset, or the monitor).
         if (!profile.Desktop) Require("VR.enable", true);
         // DCS asks for quad views only with this option on. Stereo Cheeky needs it off, and so does any VR profile with Quad
-        // Views off that loads a layer of ours (OwnQuadViewsOff): the page promises normal stereo there, and with the option
-        // on the Pimax runtime would still give DCS its own quad views. With none of our layers it is left alone, so the
-        // pilot's own Quad Views (Quad-Views-Foveated, or Pimax's) runs as on any other day (GitHub #65).
+        // Views off that loads a layer of ours without the pilot's own Quad Views (OwnQuadViewsOff): the page promises normal
+        // stereo there, and with the option on the Pimax runtime would still give DCS its own quad views. With none of our
+        // layers, or with the pilot's own Quad Views moved into our chain, it is left alone, so the pilot's own Quad Views
+        // (Quad-Views-Foveated, or Pimax's) runs as on any other day (GitHub #65).
         if (profile.QuadViews != QuadProvider.None) Require("VR.openxr_quadView", true);
-        else if ((profile.UsesCheeky || OwnQuadViewsOff(profile, inventory, components.PupilShiftDll is { } shift && File.Exists(shift)))
+        else if ((profile.UsesCheeky || OwnQuadViewsOff(profile, inventory, perceptionPresent))
                  && current.Get("VR", "openxr_quadView") is not null) Require("VR.openxr_quadView", false);
         // Cheeky and DLSS 5 work on DCS's DLSS Super Resolution.
         if (profile.UsesCheeky) Require("graphics.Upscaling", "DLSS");
@@ -292,11 +297,14 @@ public sealed class DeploymentPlanner(ComponentLocations components)
             Add(Path.Combine(scripts, "Hooks", "DcsQvCull.lua"), Comp(Path.Combine(engine, "DcsQvCull.lua")), "DCS engine optimizations hook");
         }
 
-        if (profile.QuadViews == QuadProvider.QuadViewsFoveated)
+        // The pilot's own registered install (ownQuadViews) goes the way of another provider folder: its own manifest made
+        // explicit, its own DLL in its own folder, so it reads its own settings.cfg; nothing of it is copied or written. The
+        // registered copy is turned off for this DCS, so it does not load a second time above the chain.
+        if (profile.QuadViews == QuadProvider.QuadViewsFoveated || ownQuadViews is not null)
         {
-            var useBundledProvider = string.IsNullOrWhiteSpace(profile.QuadViewsLayerDirectory);
-            var provider = RequireDirectory(useBundledProvider ? components.QuadViewsDirectory : profile.QuadViewsLayerDirectory, "Quad Views provider unavailable.");
-            var manifest = Directory.EnumerateFiles(provider, "*.json").FirstOrDefault(p => IsLayer(p, "XR_APILAYER_MBUCCHIA_quad_views_foveated"))
+            var useBundledProvider = ownQuadViews is null && string.IsNullOrWhiteSpace(profile.QuadViewsLayerDirectory);
+            var provider = RequireDirectory(ownQuadViews is not null ? Path.GetDirectoryName(ownQuadViews) : useBundledProvider ? components.QuadViewsDirectory : profile.QuadViewsLayerDirectory, "Quad Views provider unavailable.");
+            var manifest = ownQuadViews ?? Directory.EnumerateFiles(provider, "*.json").FirstOrDefault(p => IsLayer(p, "XR_APILAYER_MBUCCHIA_quad_views_foveated"))
                 ?? throw new InvalidDataException("Quad-Views-Foveated manifest not found.");
             var explicitManifest = ConfigurationWriters.ExplicitManifest(File.ReadAllText(manifest), manifest);
             if (!useBundledProvider)
@@ -318,12 +326,12 @@ public sealed class DeploymentPlanner(ComponentLocations components)
                 AddText(settings, File.ReadAllText(PathPolicy.UnderRoot(provider, "settings.cfg")) + "\n" + ConfigurationWriters.QuadViews(profile), "Profile Quad Views settings");
                 environment["DCSVR_QUAD_SETTINGS"] = settings;
             }
-            AddText(PathPolicy.UnderRoot(layersRoot, "quad-views.json"), explicitManifest, "Profile Quad Views manifest");
+            AddText(PathPolicy.UnderRoot(layersRoot, "quad-views.json"), explicitManifest, ownQuadViews is not null ? "Your own Quad Views, in its place among the profile's layers" : "Profile Quad Views manifest");
             layerNames.Add("XR_APILAYER_MBUCCHIA_quad_views_foveated");
             environment["DISABLE_XR_APILAYER_MBUCCHIA_quad_views_foveated"] = "1";
         }
-        // The pilot's own Quad Views (a registered Quad-Views-Foveated install) for any other profile: decided below, once
-        // every layer of this profile is known (OwnQuadViewsOff).
+        // The pilot's own Quad Views for any other profile: turned off below when a layer of ours loads without it
+        // (OwnQuadViewsOff), else left as installed.
 
         if (LoadsOfxr(profile))
         {
@@ -344,7 +352,10 @@ public sealed class DeploymentPlanner(ComponentLocations components)
         // The loader places implicit layers above every explicit one. An implicit gaze bridge would therefore sit
         // above Quad Views and Cheeky, and their eye-gaze calls would never reach it. Disable the implicit
         // registration for this process and load the same library explicitly, last, next to the runtime.
-        if (GazeBridge.Required(profile) && GazeBridge.Find(inventory) is { } gaze)
+        // The pilot's own Quad Views in the chain takes its gaze from the same bridge, so it goes below it too, on any route;
+        // a bridge that cannot be turned off for one process then stays where Windows loads it.
+        if ((GazeBridge.Required(profile) || ownQuadViews is not null) && GazeBridge.Find(inventory) is { } gaze
+            && (GazeBridge.Required(profile) || GazeBridge.DisableVariable(File.ReadAllText(gaze.ManifestPath)) is not null))
         {
             var gazeText = File.ReadAllText(gaze.ManifestPath);
             var disable = GazeBridge.DisableVariable(gazeText)
@@ -368,8 +379,9 @@ public sealed class DeploymentPlanner(ComponentLocations components)
         // so it stays above OFXR and every layer the bundle adds below Quad Views. Other games keep it as it is.
         // Every registration of it is turned off for this DCS, also one turned off in Windows: turned on again there while
         // this profile stays applied, it would otherwise load above Quad Views (#20) next to, or instead of, the copy below.
-        // Launch DCS sees that change and applies the profile again (ControlService.RegisteredLayerChange).
-        if (profile.QuadViews == QuadProvider.QuadViewsFoveated)
+        // Launch DCS sees that change and applies the profile again (ControlService.RegisteredLayerChange). The same below the
+        // pilot's own Quad Views moved into the chain.
+        if (layerNames.Contains(QuadViewsLayerName, StringComparer.OrdinalIgnoreCase))
         {
             var handsPlan = HandTrackingLayer.Plan(inventory);
             foreach (var off in handsPlan.DisableVariables) environment[off] = "1";
@@ -495,16 +507,19 @@ public sealed class DeploymentPlanner(ComponentLocations components)
     }
 
     /// <summary>The registered (implicit) layers <see cref="Build"/> loads again in its own place for this profile, by name:
-    /// the eye-tracker bridge, Ultraleap hand tracking and VectorXR (Keep VectorXR head rotation). Read from the inventory alone, as Build decides it.</summary>
-    public static IReadOnlyList<string> RegisteredLayersLoaded(VrProfile profile, InventorySnapshot inventory)
+    /// the eye-tracker bridge, Ultraleap hand tracking and VectorXR (Keep VectorXR head rotation). Read from the inventory alone, as Build decides it.
+    /// <paramref name="perceptionLayerPresent"/>: as for <see cref="LoadsOwnLayers"/> (it decides whether the pilot's own
+    /// Quad Views is moved into the chain, which brings the bridge and Ultraleap below it).</summary>
+    public static IReadOnlyList<string> RegisteredLayersLoaded(VrProfile profile, InventorySnapshot inventory, bool perceptionLayerPresent = true)
     {
         var names = new List<string>();
-        if (GazeBridge.Required(profile) && GazeBridge.Find(inventory) is { Name: { } gaze } bridge)
+        var own = OwnQuadViewsInChain(profile, inventory, perceptionLayerPresent) is not null;
+        if ((GazeBridge.Required(profile) || own) && GazeBridge.Find(inventory) is { Name: { } gaze } bridge)
         {
             try { if (GazeBridge.DisableVariable(File.ReadAllText(bridge.ManifestPath)) is not null) names.Add(gaze); }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException) { }
         }
-        if (profile.QuadViews == QuadProvider.QuadViewsFoveated && HandTrackingLayer.Plan(inventory).Load is { Name: { } hands }) names.Add(hands);
+        if ((profile.QuadViews == QuadProvider.QuadViewsFoveated || own) && HandTrackingLayer.Plan(inventory).Load is { Name: { } hands }) names.Add(hands);
         if (profile.KeepsVectorXr && HandTrackingLayer.PlanFor(inventory, VectorXr.LayerName).Load is { Name: { } vector }) names.Add(vector);
         return names;
     }
@@ -521,20 +536,53 @@ public sealed class DeploymentPlanner(ComponentLocations components)
     /// <summary>Whether DCS started with this profile gets DISABLE_XR_APILAYER_MBUCCHIA_quad_views_foveated, which turns off
     /// the pilot's own Quad Views (Quad-Views-Foveated registered in Windows) for DCS only. <paramref name="layerNames"/> is
     /// the chain <see cref="Build"/> enables. Off when the profile picks a Quad Views provider (bundled, another folder,
-    /// Pimax's own): that one runs alone. Off when any layer of ours loads: a registered layer loads above every enabled
-    /// one, so it would sit between DCS and Pupil shift, Cheeky or OFXR. Left as installed for Optimizations only, and for a
-    /// VR profile with Quad Views off and none of our layers (Engine Optimizations, CPU optimizations): nothing of ours is in
-    /// the chain, so DCS keeps the pilot's own Quad Views as on any other day (GitHub #65).</summary>
+    /// Pimax's own): that one runs alone. Off when a layer of ours loads and the pilot's own Quad Views is not moved into
+    /// the chain (<see cref="OwnQuadViewsInChain"/>: DLSS 5 or Foveated Super Resolution in stereo, or no usable registered
+    /// install): a registered layer loads above every enabled one, so it would sit between DCS and Pupil shift, Cheeky or
+    /// OFXR. Left on for Optimizations only; for a VR profile with Quad Views off and none of our layers (Engine
+    /// Optimizations, CPU optimizations, the color modes): nothing of ours is in the chain, so DCS keeps the pilot's own Quad
+    /// Views as on any other day; and when it is in the chain (its name among the layers with Quad Views off), where the
+    /// variable only keeps the registered copy from loading a second time (GitHub #65).</summary>
     public static bool OwnQuadViewsOff(VrProfile profile, IReadOnlyCollection<string> layerNames) =>
-        !profile.Desktop && (profile.QuadViews != QuadProvider.None || layerNames.Count > 0);
+        !profile.Desktop && (profile.QuadViews != QuadProvider.None || layerNames.Count > 0 && !layerNames.Contains(QuadViewsLayerName, StringComparer.OrdinalIgnoreCase));
 
     /// <summary><see cref="OwnQuadViewsOff(VrProfile, IReadOnlyCollection{string})"/> without building a plan, for the
-    /// page: the same rule on <see cref="LoadsOwnLayers"/>. <paramref name="perceptionLayerPresent"/>: the distribution has
-    /// the pupil shift layer (3D audio's head pose alone loads it only then).</summary>
+    /// page: the same rule on <see cref="LoadsOwnLayers"/> and <see cref="OwnQuadViewsInChain"/>.
+    /// <paramref name="perceptionLayerPresent"/>: the distribution has the pupil shift layer (3D audio's head pose alone
+    /// loads it only then).</summary>
     public static bool OwnQuadViewsOff(VrProfile profile, InventorySnapshot inventory, bool perceptionLayerPresent)
     {
         profile = profile.ForLaunch();
-        return !profile.Desktop && (profile.QuadViews != QuadProvider.None || LoadsOwnLayers(profile, inventory, perceptionLayerPresent));
+        return !profile.Desktop && (profile.QuadViews != QuadProvider.None
+            || LoadsOwnLayers(profile, inventory, perceptionLayerPresent) && OwnQuadViewsInChain(profile, inventory, perceptionLayerPresent) is null);
+    }
+
+    /// <summary>The manifest of the pilot's own Quad-Views-Foveated install that <see cref="Build"/> loads in its place in
+    /// this profile's chain (GitHub #65); null when none is. A VR profile with Quad Views off whose features add a layer of
+    /// ours (frame generation, the headset panel, Pupil shift, eye-focus blur or G vision following the eyes, the per-view
+    /// DLSS presets, 3D audio's head tracking, VectorXR head rotation) would otherwise turn it off. In the chain it runs
+    /// where the bundled Quad Views would (below Pupil shift, above OFXR, Ultraleap and the eye-tracker bridge), from its
+    /// own folder with its own settings.cfg. Not with DLSS 5 or Foveated Super Resolution in stereo (Cheeky needs stereo),
+    /// and only for an install registered and on in Windows whose manifest names its disable_environment (so the registered
+    /// copy can be turned off for this DCS).</summary>
+    public static string? OwnQuadViewsInChain(VrProfile profile, InventorySnapshot inventory, bool perceptionLayerPresent)
+    {
+        profile = profile.ForLaunch();
+        return !profile.Desktop && profile.QuadViews == QuadProvider.None && !profile.UsesCheeky && LoadsOwnLayers(profile, inventory, perceptionLayerPresent)
+            ? OwnQuadViewsInstall(inventory) : null;
+    }
+
+    /// <summary>The manifest of a Quad-Views-Foveated install registered and on in Windows that can be turned off for one
+    /// process (its manifest names a disable_environment); null when there is none.</summary>
+    public static string? OwnQuadViewsInstall(InventorySnapshot inventory)
+    {
+        foreach (var layer in inventory.Layers)
+        {
+            if (!layer.Enabled || !layer.LibraryExists || !string.Equals(layer.Name, QuadViewsLayerName, StringComparison.OrdinalIgnoreCase)) continue;
+            try { if (File.Exists(layer.ManifestPath) && GazeBridge.DisableVariable(File.ReadAllText(layer.ManifestPath)) is not null) return Path.GetFullPath(layer.ManifestPath); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException) { }
+        }
+        return null;
     }
 
     /// <summary>Build enables at least one OpenXR layer for this launch profile: the conditions of its layer blocks, in their

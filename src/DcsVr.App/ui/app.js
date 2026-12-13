@@ -857,7 +857,7 @@ function buildFields() {
   // Resolution (stereo only) with the focus area it uses without Quad Views.
   c = card('dlssControls','DLSS 5','Requires the NVIDIA DLSS 5 runtime.');
   field(c,'neuralRendering','Use DLSS 5','Enables NVIDIA neural rendering. With Quad Views, it applies to the focus area.','toggle');
-  field(c,'neuralRuntimePath','Runtime file',['Select nvngx_dlssnr.dll version 310.8 or 310.9.', '310.9 is faster. 310.8 has had more testing. Patched runtimes can support RTX 20, 30 and 40 cards. Leave the field empty to use the saved, verified copy.'],'path',null,nr);
+  field(c,'neuralRuntimePath','Runtime file',['Select nvngx_dlssnr.dll, NVIDIA’s DLSS 5 file, version 310.8 or 310.9.', 'It is not nvngx_dlss.dll, the DLSS file games ship. 310.9 is faster. 310.8 has had more testing. Patched runtimes can support RTX 20, 30 and 40 cards. Leave the field empty to use the saved, verified copy.'],'path',null,nr);
   const savedBox = document.createElement('div'); savedBox.id = 'savedRuntime'; savedBox.className = 'saved-runtime'; savedBox.hidden = true; $('setting-neuralRuntimePath').append(savedBox);
   field(c,'keepOtherDxgi','Keep existing dxgi.dll',['Keeps ReShade or another dxgi.dll-based overlay active with DLSS 5.', 'With this off, DCS Control temporarily sets the existing DLL aside. Back to stock DCS restores it.'],'toggle',null,p => Boolean(p.neuralRendering || p.foveatedDlss));
   // Area first (the biggest GPU cost), then resolution, then the look.

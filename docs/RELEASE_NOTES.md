@@ -20,6 +20,12 @@ confirm it (docs/MEASUREMENTS.md, Release).
 
 ## Fixed
 
+- With Quad Views off, your own Quad Views (Quad-Views-Foveated) now keeps running when a feature adds DCS Control's
+  layers, such as Visual realism's eye-focus blur, G vision following your eyes or frame generation: it is loaded in
+  its right place among them, with your own settings. DLSS 5 and Foveated Super Resolution in stereo still turn it off
+  (#65).
+- The DLSS 5 file picker lists NVIDIA's DLSS files and says which file it needs when the folder has no
+  nvngx_dlssnr.dll, or why a file was refused (#70).
 - After an update, a DCS started another way than Launch still ran the old engine files: Home now says so and the
   diagnostic summary names it (#72).
 - Back to stock DCS follows a renamed or moved DCS or Saved Games folder instead of recording DCS Control's own values
