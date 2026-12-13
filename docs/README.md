@@ -141,12 +141,12 @@ Rules for keeping it current:
 
 ## Needs update
 
-When a document falls behind the app, list it here with what to change. Open on 2026-12-12 (`r12/integ`, cand-r12d):
+When a document falls behind the app, list it here with what to change. Open on 2026-12-13 (`r12/integ`, cand-r12e):
 
-- **RELEASE_NOTES, free cadence**: the claim stays out. OFXR 0219 flew locked at 3X; the fix (0222,
-  `fix/ofxr-0219-lock`, merged into r12 2026-12-11) is not flown yet ([Q6](MEASUREMENTS.md#q6)).
-- **Release**: Q2, Q3, Q4 and Q5 passed on cand-r12d; Q14 (G-buffer recorder exactness on 2.9.33) is NOT RESOLVED and the
-  pilot chose to release as is (2026-12-12), Q14 stays queued. The release matrix (Q16) is the pilot's call.
+- **RELEASE_NOTES, free cadence**: the claim stays out. OFXR 0223 engages (12-12, the 3X lock is gone), but the A/B
+  against adaptive 2X is NOT RESOLVED: the scene had no headroom to gain ([Q6](MEASUREMENTS.md#q6)).
+- **Release 0.7.7**: the "# Unreleased" section of RELEASE_NOTES is the draft; Q47-Q49 on cand-r12e are queued
+  ([Release](MEASUREMENTS.md#release)). Q14 (G-buffer recorder exactness on 2.9.33) stays NOT RESOLVED.
 
 Checked and still accurate: PUPIL_SHIFT.md's "(experimental)" title (the app still tags Pupil shift EXPERIMENTAL);
 VALIDATION.md, APPROACHES.md, history/PLAN_DCS_VR.md and tools/rig/RIG.md carry their historical-record notes.

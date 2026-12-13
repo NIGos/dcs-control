@@ -96,7 +96,8 @@ import readout_block1 as rb     # noqa: E402
 
 ITEM = 'verify2933'
 ARM = 'verify'
-REPO_DEFAULT = r'E:\Storage\Code Projects\DCSControl\.claude\worktrees\r12-integ'
+# 2.9.33 verify of round r10 (superseded by readout_verify_r12.py); its literals are r10's, so the default stays r10-integ (removed 12-13: --check-source skips)
+REPO_DEFAULT = r'E:\Storage\Code Projects\DCSControl\.claude\worktrees\r10-integ'
 MISSION = 'census_f4_germany_f2.miz'
 PROOF_MISSION = 'census_f4_germany_f2_terrproof.miz'
 SCENERY_ACTIONS = ('a_scenery_destruction_zone(', 'a_remove_scene_objects(')

@@ -6,8 +6,8 @@ release is built from. Building and testing themselves are in the [README](../RE
 ## Branches
 
 - `main` is what is published. Every release is a commit on it, tagged `v<version>-preview`.
-- Work runs in rounds, each on one integration branch: `integ/<round>` and now `r<N>/integ` (`r10/integ`, then
-  `r11/integ`). A round's integration branch starts from the previous one (or from `main` after a release), so it
+- Work runs in rounds, each on one integration branch: `integ/<round>` and now `r<N>/integ` (`r10/integ` to
+  `r12/integ`; a closed round's branch is deleted once merged, see PARKED). A round's integration branch starts from the previous one (or from `main` after a release), so it
   holds everything not yet published.
 - Topic branches are cut from the current integration branch and merged back into it by a merge commit that names
   the topic and its head (`Merge fix/dcs-2933-rest (9eda0252) into r10/integ: ...`). Prefixes say what a topic is:
