@@ -20,7 +20,7 @@ $val = Join-Path $Artifacts 'validation-08\tools'
 # [source folder, name patterns (-like), destination folder under tools\live]. Names with ".bak" are always skipped.
 $set = @(
     @($audit, @('*.py'), 'readers'),   # every reader, its helpers (early, b4-style modules) and tests (2026-12-13: was the block readers only)
-    @($audit, @('fly-r12-*.ps1', 'fly-w18-*.ps1', 'fly-cand-*.ps1', 'fly-a2e-*.ps1', 'add-watchdog.ps1', 'check-i34-nomodule.ps1',
+    @($audit, @('fly-r12-*.ps1', 'fly-r12f-*.ps1', 'fly-w18-*.ps1', 'fly-cand-*.ps1', 'fly-a2e-*.ps1', 'add-watchdog.ps1', 'check-i34-nomodule.ps1',
                 'etwcap-sym.ps1', 'hangdump.ps1', 'run-session.ps1', 'verify-deployed.ps1', 'wpr-readout.ps1',
                 'test-clickfly-passthrough.ps1', 'test-watchdog-action.ps1'), 'rig\flights'),
     @($audit, @('fly-r9-*.ps1', 'fly-r10-*.ps1', 'fly-r11-*.ps1', 'gen-a2v2.ps1', 'gen-factorial.ps1', 'gen-lrp*.ps1', 'gen-refly.ps1',
