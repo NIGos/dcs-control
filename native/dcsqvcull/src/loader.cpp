@@ -19,6 +19,7 @@
 #include "loader_api.h"
 #include "log_utf8.h"
 #include "module_pin.h"
+#include "status_word.h"  // qvstatus::OffPartName for DcsQvCull_OffPartName (GitHub #73)
 
 namespace {
 
@@ -220,6 +221,8 @@ std::atomic<uint64_t> g_status{0};
 // Dual camera status word (bits in loader_api.h): the same plumbing, read by
 // DcsQvCull_DualCameraStatus.
 std::atomic<uint64_t> g_dualStatus{0};
+// Parts-off word (status_word.h, GitHub #73): the same plumbing, read by DcsQvCull_OffParts.
+std::atomic<uint64_t> g_offParts{0};
 
 // LoadPayload results. A copy or LoadLibrary failure is usually transient
 // (the file still being written, or held by a scanner without read sharing):
@@ -253,6 +256,7 @@ LoadResult LoadPayload(const std::wstring& src) {
   auto setStatus = reinterpret_cast<DcsQvPayloadSetStatusWordFn>(GetProcAddress(m, "DcsQvPayload_SetStatusWord"));
   auto setDual = reinterpret_cast<DcsQvPayloadSetDualCameraStatusWordFn>(
       GetProcAddress(m, "DcsQvPayload_SetDualCameraStatusWord"));
+  auto setOff = reinterpret_cast<DcsQvPayloadSetOffPartsWordFn>(GetProcAddress(m, "DcsQvPayload_SetOffPartsWord"));
   auto quiesce = reinterpret_cast<DcsQvPayloadQuiesceFn>(GetProcAddress(m, "DcsQvPayload_Quiesce"));
   auto mission = reinterpret_cast<DcsQvPayloadMissionEventFn>(GetProcAddress(m, "DcsQvPayload_MissionEvent"));
   auto gload = reinterpret_cast<DcsQvPayloadGLoadFn>(GetProcAddress(m, "DcsQvPayload_GLoad"));  // R51
@@ -279,6 +283,7 @@ LoadResult LoadPayload(const std::wstring& src) {
   g_aglWantedActive.store(nullptr);
   g_status.store(0, std::memory_order_release);  // not ready during the swap
   g_dualStatus.store(0, std::memory_order_release);
+  g_offParts.store(0, std::memory_order_release);
   DcsQvPayloadStopFn previous = g_stopActive;
   if (previous) {
     Logf("loader: stopping previous payload");
@@ -286,6 +291,7 @@ LoadResult LoadPayload(const std::wstring& src) {
     // Its Stop detached it from the status word: it never writes again.
     g_status.store(0, std::memory_order_release);
     g_dualStatus.store(0, std::memory_order_release);
+    g_offParts.store(0, std::memory_order_release);
   }
   // DCS may have started exiting while the previous payload stopped (its
   // Stop can take seconds): DcsQvCull_Shutdown then gave up on the lock
@@ -303,6 +309,7 @@ LoadResult LoadPayload(const std::wstring& src) {
   }
   if (setStatus) setStatus(&g_status);
   if (setDual) setDual(&g_dualStatus);
+  if (setOff) setOff(&g_offParts);
   // R62: "starting payload" (what the app reads as "loaded") only once Start succeeded. A failed Start (loader API
   // version mismatch, no worker thread) is not registered as the active payload; the previous one is already
   // stopped, so its slots go back to DCS's functions now (nothing will claim them).
@@ -312,6 +319,7 @@ LoadResult LoadPayload(const std::wstring& src) {
     g_stopActive = nullptr;
     g_status.store(0, std::memory_order_release);
     g_dualStatus.store(0, std::memory_order_release);
+    g_offParts.store(0, std::memory_order_release);
     RestoreStale();
     return kLoadFailed;
   }
@@ -436,6 +444,7 @@ extern "C" __declspec(dllexport) int DcsQvCull_Shutdown(void* /*lua_State*/) {
     if (!q(3000)) Logf("loader: payload worker still busy after 3 s; left running");
   }
   g_status.store(0, std::memory_order_release);
+  g_offParts.store(0, std::memory_order_release);
   Logf("loader: quiesced for exit");
   return 0;
 }
@@ -574,6 +583,17 @@ extern "C" __declspec(dllexport) unsigned long long DcsQvCull_Status() {
 // not running (no payload, payload swap, after stop).
 extern "C" __declspec(dllexport) uint64_t DcsQvCull_DualCameraStatus() {
   return g_dualStatus.load(std::memory_order_acquire);
+}
+
+// GitHub #73: which optimizations are off by themselves right now, one bit each (status_word.h "Parts off"), for the
+// in-headset panel's "Turned off" message; lock-free, callable from any thread. 0 = none, or not running.
+extern "C" __declspec(dllexport) uint64_t DcsQvCull_OffParts() {
+  return g_offParts.load(std::memory_order_acquire);
+}
+
+// The name the app's Engine page shows for a DcsQvCull_OffParts bit (static text), nullptr past the last bit.
+extern "C" __declspec(dllexport) const char* DcsQvCull_OffPartName(unsigned bit) {
+  return qvstatus::OffPartName(bit);
 }
 
 BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID) {

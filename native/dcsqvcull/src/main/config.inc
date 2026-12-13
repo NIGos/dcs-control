@@ -433,6 +433,7 @@ struct Config {
   bool farDepthPostOverlay = true; // [Perception] FarDepthPostOverlay: also each focus view's colour after the overlays (at (w, 0))
   bool farDepthOverlayMask = false; // [Perception] FarDepthOverlayMask: push an R8 overlay mask instead of the HDR pair (far_depth.h 5f)
   int devTrimAfterFlySec = 0;       // [Dev] TrimAfterFlySec: one IDXGIDevice3::Trim after N s of steady flight (dxgi_trim.h; 0 off)
+  uint32_t devOffPartsTest = 0;     // [Dev] OffPartsTest: bits reported as turned off to the panel only (status_word.h; 0 off)
   bool farDepthMaskPostInPlace = true; // [Perception] FarDepthMaskPostInPlace: with the mask, read the post colour in place (far_depth.h 5g)
   int farDepthOverlayTrace = 0;   // [Perception] FarDepthOverlayTrace: log the focus views' tone-map..overlay draws for N frames
   // R65 cockpit mask export (cockpit_mask.h, contract dcsvr_cockpit_mask.h): per HMD view, where DCS drew cockpit
@@ -840,6 +841,7 @@ Config PerceptionOnlyConfig(const Config& c) {
   p.farDepthOverlayMask = c.farDepthOverlayMask;
   p.farDepthMaskPostInPlace = c.farDepthMaskPostInPlace;
   p.devTrimAfterFlySec = c.devTrimAfterFlySec;
+  p.devOffPartsTest = c.devOffPartsTest;  // GitHub #73 live check: the panel test bits in PerceptionOnly too
   p.farDepthOverlayTrace = c.farDepthOverlayTrace;
   p.cockpitMaskExport = c.cockpitMaskExport;  // R65
   p.cockpitMaskDivisor = c.cockpitMaskDivisor;

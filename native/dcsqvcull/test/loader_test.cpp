@@ -259,6 +259,25 @@ int main() {
     Check(first && !again && other && cleared && back, "R62 dev path: an unusable path is logged once per value");
   }
 
+  // GitHub #73: the parts-off word reaches DcsQvCull_OffParts once a payload starts, is 0 when its Start fails, and
+  // DcsQvCull_OffPartName names each bit as the Engine page does.
+  {
+    Sleep(50);
+    const bool started = LoadPayload(fake) == kLoadOk;
+    const bool published = DcsQvCull_OffParts() == ((1ull << 3) | (1ull << 20));
+    Sleep(50);
+    g_startResult = 1;
+    const bool failed = LoadPayload(fake) == kLoadFailed;
+    g_startResult = 0;
+    const bool zero = DcsQvCull_OffParts() == 0;
+    Check(started && published && failed && zero,
+          "GitHub #73 loader: the payload's parts-off word is read through DcsQvCull_OffParts, 0 after a failed start");
+    Check(DcsQvCull_OffPartName(3) && strcmp(DcsQvCull_OffPartName(3), "Lock-free statistics counter") == 0 &&
+              DcsQvCull_OffPartName(20) && strcmp(DcsQvCull_OffPartName(20), "Skip unused effects") == 0 &&
+              DcsQvCull_OffPartName(qvstatus::kOffPartCount) == nullptr,
+          "GitHub #73 loader: DcsQvCull_OffPartName gives the Engine page's names, nullptr past the last bit");
+  }
+
   printf("%d failure(s)\n", g_fail);
   g_log = nullptr;
   return g_fail;

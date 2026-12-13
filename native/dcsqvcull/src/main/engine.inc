@@ -176,6 +176,30 @@ uint64_t StatusWordNow() {
          fixdepth::cmask::StatusBits() | audr::g_status.load(std::memory_order_acquire);
 }
 
+// GitHub #73: DcsQvCull_OffParts's word (status_word.h): the features the last ComputeStatus found latched (every
+// configured one with the engine latched off) and the parts whose last status line says off. 0 in PerceptionOnly (no
+// engine part is installed there). [Dev] OffPartsTest adds its bits (the panel's live check; nothing is turned off).
+// The worker calls it right after StatusWordNow; a change is logged once ("parts off: ...").
+uint64_t OffPartsNow() {
+  uint64_t w = g_cfg.devOffPartsTest;
+  if (!g_perceptionOnly.load())
+    w |= qvstatus::OffFeatureBits(g_featLast, sizeof(g_featLast) / sizeof(g_featLast[0]), g_collectMissing.load()) |
+         g_partOffBits.load(std::memory_order_relaxed);
+  static uint64_t logged = 0;
+  if (w != logged) {
+    logged = w;
+    std::string names;
+    for (unsigned b = 0; b < qvstatus::kOffPartCount; ++b)
+      if (w & (1ull << b)) {
+        const std::string n = qvstatus::OffPartName(b);
+        if (names.find(n) == std::string::npos) names += (names.empty() ? "" : ", ") + n;
+      }
+    Log("parts off: 0x%llx (%s)%s", static_cast<unsigned long long>(w), names.empty() ? "none" : names.c_str(),
+        g_cfg.devOffPartsTest ? " [Dev] OffPartsTest set" : "");
+  }
+  return w;
+}
+
 // R42 colour modes: the ini's configuration (or the ModeKey's mode) and the sun to the pass; compile / create / log.
 void ColorTick() {
   cpass::g_log = &Log;
