@@ -1,0 +1,480 @@
+Frame generation key during a GPU stall, and the panel's lines (DCS Control, review findings 0226 x 0228, 0228/0229).
+
+1. A control change (the frame generation key's Native / Auto / 2x, 0228; a live setting) waits for the GPU with a 2 s
+   bound (0029, 0225, 0226). A plain time-out (the GPU still busy: a mission load, the F10 map, a shader compile) used
+   to turn things off: the D3D11 interop disabled itself for the session (only initialize turned it back on), the
+   synthesizer and history turned synthesis and capture off, and control_reconfigure_required made the next change
+   rebuild every synthesizer (0.6-1.6 s, 0123). Now a plain time-out (ERROR_TIMEOUT / WAIT_TIMEOUT,
+   xrfg::is_plain_wait_timeout) disables nothing: the D3D11 interop's wait_for_idle keeps it on, and
+   apply_embedded_control uses D3D12FrameSynthesizer / D3D12SwapchainHistory::wait_for_idle_for_retry, which keep
+   synthesis and capture on. The revision stays pending with generation bypassed, the session's flow configuration
+   goes back to what it was (so the next try sees the same change and rebuilds only if it had to), and a later frame
+   tries again (xrfg::ControlRetry: 0.5, 1, 2, then every 4 s). Removed device, failed arm and other errors keep the
+   old handling. The 2 s bound stays. Logged once per burst: embedded_configuration with the time-out as result,
+   a= the revision, c=2; the try that completes logs the usual record.
+2. The panel image holds 10 lines. The key's line (0228) was inserted first while the panel was visible, pushing the
+   full panel's last line (VRAM or the hide hint) off and shifting the others for 2.5 s. It is now drawn only while
+   the panel is hidden (alone in the strip, as before); the visible panel's Framegen line already names the mode
+   (xrfg::diagnostic_panel_lines). The panel's size is unchanged; the stale "(0018, 0023)" comment goes back to
+   kDiagnosticPanelHeight.
+
+Tests: xrfg_fg_mode_key_tests (panel lines visible / hidden, plain time-out classification, ControlRetry delays and
+burst logging).
+
+--- /dev/null
++++ b/include/xrfg/control_retry.hpp
+@@ -0,0 +1,61 @@
++#pragma once
++// DCS Control (0232): a control change (the frame generation key's Native,
++// Auto or 2x, 0228; a live setting) whose GPU wait ran out. Every wait it
++// makes is bounded at 2 s (0029, 0225, 0226) so nothing hangs; a plain
++// time-out (the GPU still busy: a mission load, the F10 map, a shader compile)
++// no longer turns anything off for the session. The change stays pending,
++// generation stays bypassed, and a later frame tries it again: first after
++// 0.5 s, then 1, 2 and 4 s apart, until a try completes (or fails otherwise).
++// Pure: no Windows or OpenXR calls, unit tested on its own.
++
++#include <algorithm>
++#include <cstdint>
++
++namespace xrfg {
++
++// A wait that ran out with the GPU still busy, and nothing else:
++// HRESULT_FROM_WIN32(ERROR_TIMEOUT) (the synthesizer's and the history's
++// bound) or HRESULT_FROM_WIN32(WAIT_TIMEOUT) (wait_fence_event, the D3D11
++// interop's). A removed device, a failed arm or any other error is not one.
++[[nodiscard]] constexpr bool is_plain_wait_timeout(std::int32_t result) noexcept {
++    return static_cast<std::uint32_t>(result) == 0x800705B4u ||  // ERROR_TIMEOUT (1460)
++           static_cast<std::uint32_t>(result) == 0x80070102u;    // WAIT_TIMEOUT (258)
++}
++
++class ControlRetry {
++public:
++    static constexpr std::int64_t kFirstDelayNs = 500'000'000;  // 0.5 s
++    static constexpr std::int64_t kMaxDelayNs = 4'000'000'000;  // 4 s
++
++    // Whether a change may be tried now: always, unless a try timed out and
++    // its delay has not passed.
++    [[nodiscard]] bool may_attempt(std::int64_t now_ns) const noexcept {
++        return attempts_ == 0 || now_ns >= next_attempt_ns_;
++    }
++    // A try timed out at `now_ns`: the next waits for the delay. Returns true
++    // for the first time-out of a burst (the one to log).
++    bool timed_out(std::int64_t now_ns) noexcept {
++        const bool first = attempts_ == 0;
++        const std::uint32_t doublings = std::min<std::uint32_t>(attempts_, 3U);
++        attempts_ = attempts_ < 0xFFFF'FFFFu ? attempts_ + 1 : attempts_;
++        next_attempt_ns_ = now_ns + std::min(kFirstDelayNs << doublings, kMaxDelayNs);
++        return first;
++    }
++    // A try completed (or failed for another reason): the burst is over.
++    // Returns how many tries of it had timed out (0 when none).
++    std::uint32_t settled() noexcept {
++        const std::uint32_t timed_out_tries = attempts_;
++        attempts_ = 0;
++        next_attempt_ns_ = 0;
++        return timed_out_tries;
++    }
++    [[nodiscard]] bool pending() const noexcept { return attempts_ != 0; }
++    [[nodiscard]] std::uint32_t attempts() const noexcept { return attempts_; }
++    [[nodiscard]] std::int64_t next_attempt_ns() const noexcept { return next_attempt_ns_; }
++
++private:
++    std::uint32_t attempts_{};
++    std::int64_t next_attempt_ns_{};
++};
++
++} // namespace xrfg
+--- a/include/xrfg/d3d12_frame_synthesizer.hpp
++++ b/include/xrfg/d3d12_frame_synthesizer.hpp
+@@ -972,6 +972,12 @@ public:
+         std::uint32_t timeout_milliseconds) noexcept;
+ 
+     [[nodiscard]] HRESULT wait_for_idle() noexcept;
++    // DCS Control (0232): as wait_for_idle, except that a plain time-out
++    // (HRESULT_FROM_WIN32(ERROR_TIMEOUT): the GPU still busy past the 2 s
++    // bound) leaves synthesis and the history's capture on, so a control
++    // change that tries again later needs no rebuild. Any other failure turns
++    // them off, as wait_for_idle does.
++    [[nodiscard]] HRESULT wait_for_idle_for_retry() noexcept;
+ 
+     // DCS VR Control (0008): the runtime's visibility mask
+     // (XR_KHR_visibility_mask, VISIBLE_TRIANGLE_MESH) for view `view` (0, 1):
+--- a/include/xrfg/d3d12_history.hpp
++++ b/include/xrfg/d3d12_history.hpp
+@@ -114,6 +114,10 @@ public:
+     void cancel_consumer(const D3D12HistoryConsumerLease& lease) noexcept;
+ 
+     [[nodiscard]] HRESULT wait_for_idle() noexcept;
++    // DCS Control (0232): as wait_for_idle, except that a plain time-out
++    // (HRESULT_FROM_WIN32(ERROR_TIMEOUT)) leaves capture on (a control change
++    // tries again later); any other failure turns it off.
++    [[nodiscard]] HRESULT wait_for_idle_for_retry() noexcept;
+ 
+     [[nodiscard]] HRESULT invalidate() noexcept;
+ 
+--- a/include/xrfg/diagnostic_overlay_model.hpp
++++ b/include/xrfg/diagnostic_overlay_model.hpp
+@@ -359,12 +359,19 @@ struct DiagnosticInputs {
+ // moving this process's memory out to system RAM there.
+ [[nodiscard]] std::string format_vram_line(const VramStatus& vram, DiagnosticColor& color);
+ [[nodiscard]] std::vector<DiagnosticLine> format_diagnostic_lines(const DiagnosticInputs& inputs);
++// DCS Control (0232): what the panel draws. Visible: format_diagnostic_lines
++// alone - the Framegen line already names the mode the frame generation key
++// chose (0228), and its line inserted first pushed the full panel's last line
++// (VRAM or the hide hint) off and shifted every other for 2.5 s. Hidden: the
++// key's line `flash` alone (empty when there is none), drawn in the strip.
++[[nodiscard]] std::vector<DiagnosticLine> diagnostic_panel_lines(
++    const DiagnosticInputs& inputs, const std::string& flash, bool panel_visible);
+ 
+ inline constexpr std::uint32_t kDiagnosticPanelWidth = 768;
+-inline constexpr std::uint32_t kDiagnosticPanelHeight = 216;
++inline constexpr std::uint32_t kDiagnosticPanelHeight = 216; // DCS Control (0018, 0023): two more lines (0026: the dual camera shares Depth boost's)
+ // DCS Control (0228): the strip of the panel's image (its first line) shown
+ // alone for a moment after the frame generation key, the panel being hidden.
+-inline constexpr std::uint32_t kDiagnosticPanelFlashHeight = 32; // DCS Control (0018, 0023): two more lines (0026: the dual camera shares Depth boost's)
++inline constexpr std::uint32_t kDiagnosticPanelFlashHeight = 32;
+ // Characters per line at the panel's fixed glyph scale; longer lines are cut.
+ [[nodiscard]] std::size_t diagnostic_panel_columns(std::uint32_t width) noexcept;
+ // Premultiplied RGBA (or BGRA) with a translucent dark background.
+--- a/src/core/diagnostic_overlay_model.cpp
++++ b/src/core/diagnostic_overlay_model.cpp
+@@ -430,6 +430,15 @@ std::vector<DiagnosticLine> format_diagnostic_lines(const DiagnosticInputs& in)
+     return lines;
+ }
+ 
++// DCS Control (0232).
++std::vector<DiagnosticLine> diagnostic_panel_lines(
++    const DiagnosticInputs& inputs, const std::string& flash, bool panel_visible) {
++    if (panel_visible) return format_diagnostic_lines(inputs);
++    std::vector<DiagnosticLine> lines;
++    if (!flash.empty()) lines.push_back({flash, DiagnosticColor::white});
++    return lines;
++}
++
+ namespace {
+ // Original 5x7 bitmap glyphs, rows top to bottom, bit 4 leftmost. Lowercase
+ // letters are drawn as capitals; anything unknown as '?'.
+--- a/src/d3d11/d3d11_d3d12_interop.cpp
++++ b/src/d3d11/d3d11_d3d12_interop.cpp
+@@ -772,12 +772,16 @@ struct D3D11D3D12SwapchainInterop::Impl {
+         xrfg::FrameHoldFenceWait frame_hold_fence; // DCS Control (0048)
+         // DCS Control (0226, audit F4): bounded like the other GPU waits (2 s, as the bridge's wait_for_idle and the
+         // synthesizer since 0029), and the fence is read again after each wake: fence_event is auto-reset, so an
+-        // older registration could end the wait early. A wait that runs out disables the interop and reports the
+-        // time-out; the destructor then keeps its resources instead of destroying them with GPU work in flight, and
++        // older registration could end the wait early. A wait that runs out reports the time-out; the destructor
++        // then keeps its resources instead of destroying them with GPU work in flight, and
+         // xrDestroySwapchain / xrDestroySession return instead of hanging DCS at exit or VR restart.
++        // DCS Control (0232): a plain time-out (the GPU still busy past 2 s) no longer disables the interop: its
++        // resources are intact and the caller decides (a control change tries again on a later frame). Before, a
++        // frame generation key press during a long GPU stall lost generation for the session, since only initialize
++        // turns the interop back on. A removed device or a failed arm still disables it.
+         const HRESULT result = xrfg::wait_fence_event(
+             d3d12_fence.Get(), fence_event, last_fence_value, 2000);
+-        if (FAILED(result)) {
++        if (FAILED(result) && result != HRESULT_FROM_WIN32(WAIT_TIMEOUT)) {
+             enabled = false;
+         }
+         return result;
+--- a/src/d3d12/d3d12_frame_synthesizer.cpp
++++ b/src/d3d12/d3d12_frame_synthesizer.cpp
+@@ -12183,7 +12183,13 @@ struct D3D12FrameSynthesizer::Impl {
+         return S_OK;
+     }
+ 
+-    [[nodiscard]] HRESULT wait_for_idle() noexcept {
++    // DCS Control (0232): keep_on_timeout (wait_for_idle_for_retry): a plain
++    // time-out (ERROR_TIMEOUT, the GPU still busy past kFenceWaitBoundMs)
++    // leaves synthesis on; any other failure turns it off, as always.
++    [[nodiscard]] HRESULT wait_for_idle(bool keep_on_timeout = false) noexcept {
++        const auto disable = [&](HRESULT failure) noexcept {
++            if (!keep_on_timeout || failure != HRESULT_FROM_WIN32(ERROR_TIMEOUT)) synthesis_enabled = false;
++        };
+         // DCS Control (0056): the restores counted since the last summary
+         // (result=24) logged now, not lost with the synthesizer.
+         log_hud_restore_summary(true);
+@@ -12196,7 +12202,7 @@ struct D3D12FrameSynthesizer::Impl {
+         }
+         result = wait_for_fence(fence.Get(), last_submitted_fence_value);
+         if (FAILED(result)) {
+-            synthesis_enabled = false;
++            disable(result);
+             return result;
+         }
+         if (backend == D3D12OpticalFlowBackend::nvidia) {
+@@ -12204,13 +12210,13 @@ struct D3D12FrameSynthesizer::Impl {
+                 nvidia_fence.Get(),
+                 last_nvidia_fence_value);
+             if (FAILED(result)) {
+-                synthesis_enabled = false;
++                disable(result);
+                 return result;
+             }
+         }
+-        result = history->wait_for_idle();
++        result = keep_on_timeout ? history->wait_for_idle_for_retry() : history->wait_for_idle();
+         if (FAILED(result)) {
+-            synthesis_enabled = false;
++            disable(result);
+         }
+         // DCS Control (0035): everything has completed: every slot's depth
+         // counters can be read, in the order they were recorded.
+@@ -12685,6 +12691,15 @@ HRESULT D3D12FrameSynthesizer::wait_for_idle() noexcept {
+     }
+ }
+ 
++HRESULT D3D12FrameSynthesizer::wait_for_idle_for_retry() noexcept {
++    try {
++        std::scoped_lock lock(mutex_);
++        return impl_ == nullptr ? S_OK : impl_->wait_for_idle(true);
++    } catch (...) {
++        return E_FAIL;
++    }
++}
++
+ HRESULT D3D12FrameSynthesizer::wait_for_previous_submission(
+     std::uint32_t timeout_milliseconds) noexcept {
+     try {
+--- a/src/d3d12/d3d12_history.cpp
++++ b/src/d3d12/d3d12_history.cpp
+@@ -734,7 +734,9 @@ struct D3D12SwapchainHistory::Impl {
+         }
+     }
+ 
+-    [[nodiscard]] HRESULT wait_for_idle() noexcept {
++    // DCS Control (0232): keep_on_timeout (wait_for_idle_for_retry): a plain
++    // time-out leaves capture on; any other failure turns it off, as always.
++    [[nodiscard]] HRESULT wait_for_idle(bool keep_on_timeout = false) noexcept {
+         if (completion_unknown) {
+             capture_enabled = false;
+             return HRESULT_FROM_WIN32(ERROR_IO_INCOMPLETE);
+@@ -745,15 +747,18 @@ struct D3D12SwapchainHistory::Impl {
+             }
+         }
+ 
++        const auto disable = [&](HRESULT failure) noexcept {
++            if (!keep_on_timeout || failure != HRESULT_FROM_WIN32(ERROR_TIMEOUT)) capture_enabled = false;
++        };
+         HRESULT result = wait_for_fence(producer_fence.Get(), last_submitted_fence_value);
+         if (FAILED(result)) {
+-            capture_enabled = false;
++            disable(result);
+             return result;
+         }
+         for (const HistorySlot& slot : slots) {
+             result = wait_for_fence(slot.consumer_fence.Get(), slot.consumer_fence_value);
+             if (FAILED(result)) {
+-                capture_enabled = false;
++                disable(result);
+                 return result;
+             }
+         }
+@@ -994,6 +999,15 @@ HRESULT D3D12SwapchainHistory::wait_for_idle() noexcept {
+     }
+ }
+ 
++HRESULT D3D12SwapchainHistory::wait_for_idle_for_retry() noexcept {
++    try {
++        std::scoped_lock lock(mutex_);
++        return impl_ == nullptr ? S_OK : impl_->wait_for_idle(true);
++    } catch (...) {
++        return E_FAIL;
++    }
++}
++
+ HRESULT D3D12SwapchainHistory::invalidate() noexcept {
+     try {
+         std::scoped_lock lock(mutex_);
+--- a/src/layer/openxr_fps_overlay.cpp
++++ b/src/layer/openxr_fps_overlay.cpp
+@@ -647,8 +647,8 @@ struct OpenXrFpsOverlay::Impl {
+     // What the locked middle step hands the unlocked drawing step.
+     struct RefreshDraw {
+         bool counter{}, panel{}, bgra{};
+-        // DCS Control (0228): the key's line, first on the panel; flash_only:
+-        // the panel is hidden, so that line alone, in a strip of the panel.
++        // DCS Control (0228): the key's line; flash_only: the panel is hidden,
++        // so that line alone, in a strip of the panel (0232: drawn only then).
+         std::string flash;
+         bool flash_only{};
+         std::uint32_t number_width{}, number_height{}, panel_width{}, panel_height{};
+@@ -933,10 +933,9 @@ void OpenXrFpsOverlay::application_frame(const XrFrameEndInfo* info) noexcept {
+             impl.read_pupil(draw.inputs);
+             impl.read_periphery(draw.inputs);
+             impl.read_far_depth(draw.inputs);
+-            // DCS Control (0228): the key's line first, or alone.
+-            std::vector<DiagnosticLine> lines;
+-            if (!draw.flash_only) lines = format_diagnostic_lines(draw.inputs);
+-            if (!draw.flash.empty()) lines.insert(lines.begin(), {draw.flash, DiagnosticColor::white});
++            // DCS Control (0228): the key's line alone while the panel is hidden;
++            // 0232: never inserted into the visible panel (its Framegen line names the mode).
++            const std::vector<DiagnosticLine> lines = diagnostic_panel_lines(draw.inputs, draw.flash, !draw.flash_only);
+             panel_pixels = rasterize_diagnostic_panel(draw.panel_width, draw.panel_height, lines, draw.bgra);
+         }
+         std::scoped_lock lock(impl.mutex);
+--- a/src/layer/openxr_layer.cpp
++++ b/src/layer/openxr_layer.cpp
+@@ -17,6 +17,7 @@
+ #include "xrfg/free_slots.hpp" // DCS Control (0210)
+ #include "xrfg/frame_contract_reader.hpp" // DCS Control (0190)
+ #include "xrfg/embedded_control.hpp"
++#include "xrfg/control_retry.hpp" // DCS Control (0232)
+ #include "xrfg/provider_api.hpp"
+ #include <atomic>
+ #include "xrfg/openxr_fps_overlay.hpp"
+@@ -1291,6 +1292,9 @@ struct SessionState {
+     std::unique_ptr<xrfg::embedded::LiveIniWatcher> live_ini;
+     std::uint64_t control_revision{}; // frame_call_mutex
+     bool control_reconfigure_required{};
++    // DCS Control (0232): a control change whose GPU wait ran out, tried again
++    // on a later frame (frame_call_mutex).
++    xrfg::ControlRetry control_retry;
+     std::atomic<bool> menu_enabled{true};
+     std::atomic<bool> generation_steady_state_established{false};
+     bool manual_stop_applied{}; // frame_call_mutex; terminal for this XrSession.
+@@ -19667,6 +19671,14 @@ void consume_application_frame(
+ void apply_embedded_control(const std::shared_ptr<SessionState>& state) {
+     const auto control = xrfg::embedded::snapshot();
+     if (state->control_revision == control.revision) return;
++    // DCS Control (0232): a change whose GPU wait ran out is tried again once
++    // its delay has passed (xrfg::ControlRetry), generation bypassed meanwhile.
++    if (!state->control_retry.may_attempt(steady_nanoseconds(std::chrono::steady_clock::now()))) return;
++    // What the session composed with before this try: a try that times out
++    // puts it back, so the next try sees the same change (and rebuilds only
++    // when this one had to).
++    const auto previous_backend = state->optical_flow_backend;
++    const auto previous_options = state->nvidia_options;
+     // DCS Control (0123): whether generation ran before this revision (a
+     // settings-only change then leaves an arming thread alone, below).
+     const bool was_enabled = state->menu_enabled.load();
+@@ -19757,7 +19769,9 @@ void apply_embedded_control(const std::shared_ptr<SessionState>& state) {
+         // the generation that exists is reconfigured below.
+         if (chain->frame_generation && chain->frame_generation->synthesizer) {
+             auto& synthesis = chain->frame_generation->synthesizer;
+-            result = synthesis->wait_for_idle();
++            // DCS Control (0232): a plain time-out leaves synthesis on (tried
++            // again below, no rebuild); 0.7.6 waited here without a bound.
++            result = synthesis->wait_for_idle_for_retry();
+             // Foveated layers: the periphery layer's swapchains keep their
+             // own flow scale (state->nvidia_options is `options` by now, so
+             // without the key this is `options`).
+@@ -19790,13 +19804,23 @@ void apply_embedded_control(const std::shared_ptr<SessionState>& state) {
+                 log_synthesizer_settings(*chain, *synthesis, changed ? 3U : 2U);
+             }
+         }
+-        if (SUCCEEDED(result) && chain->d3d12_history) result = chain->d3d12_history->wait_for_idle();
++        if (SUCCEEDED(result) && chain->d3d12_history) result = chain->d3d12_history->wait_for_idle_for_retry();
+         if (SUCCEEDED(result) && chain->frame_generation && chain->frame_generation->interop)
+             result = chain->frame_generation->interop->wait_for_idle();
+         chain->last_released_capture.reset();
+         chain->last_released_motion_vectors.reset();
+         if (FAILED(result)) break;
+     }
++    // DCS Control (0232): a wait that ran out with the GPU still busy (a
++    // mission load, the F10 map, a shader compile) leaves every object on
++    // (wait_for_idle_for_retry, the D3D11 interop's wait), so nothing is
++    // disabled for the session and nothing needs a rebuild: the revision stays
++    // pending, generation stays bypassed (menu_enabled false, as above) and a
++    // later frame tries again (ControlRetry: 0.5, 1, 2, then every 4 s). The
++    // session's configuration goes back to what it was, so that try sees the
++    // same change. Logged once per burst: embedded_configuration with the
++    // time-out as result, a= the revision, c=2.
++    const bool timed_out = FAILED(result) && xrfg::is_plain_wait_timeout(result);
+     // OptiScaler sees the desired menu value during its earlier DLSS evaluate.
+     // A disable stops new publications there. Keep the private snapshot slots
+     // alive: the DLSS command list that recorded their CopyResource operations
+@@ -19810,8 +19834,20 @@ void apply_embedded_control(const std::shared_ptr<SessionState>& state) {
+         if (SUCCEEDED(result)) {
+             state->optical_flow_backend = backend;
+             state->nvidia_options = options;
++        } else if (timed_out) {
++            state->optical_flow_backend = previous_backend;
++            state->nvidia_options = previous_options;
+         }
+     }
++    if (timed_out) {
++        state->menu_enabled = false;
++        if (state->control_retry.timed_out(steady_nanoseconds(std::chrono::steady_clock::now()))) {
++            xrfg::bridge_flight_logger().event(xrfg::BridgeFlightOperation::embedded_configuration,
++                result, control.revision, optical_flow_configuration_code(backend, options), 2);
++        }
++        return;
++    }
++    state->control_retry.settled();
+     state->control_revision = control.revision;
+     state->control_reconfigure_required = FAILED(result);
+     state->menu_enabled = SUCCEEDED(result) && wanted_enabled;
+--- a/tests/fg_mode_key_tests.cpp
++++ b/tests/fg_mode_key_tests.cpp
+@@ -1,7 +1,11 @@
+ // DCS Control (0228, GitHub #68): the frame generation key's modes and the
+ // panel's lines for them.
++#include "xrfg/control_retry.hpp" // DCS Control (0232)
+ #include "xrfg/diagnostic_overlay_model.hpp"
+ #include "xrfg/fg_mode_key.hpp"
++#include <windows.h>
++#include <winerror.h>
++#include <cstdint>
+ #include <iostream>
+ #include <stdexcept>
+ #include <string>
+@@ -57,7 +61,57 @@ int main() {
+                 if (pixels[static_cast<std::size_t>(y) * kDiagnosticPanelWidth + x] != 0x99000000u)
+                     (y < kDiagnosticPanelFlashHeight ? ink_in_strip : ink_below) = true;
+         require(ink_in_strip && !ink_below, "the key's line is drawn inside the strip");
+-        std::cout << "Frame generation key modes, labels and panel strip passed\n";
++        // DCS Control (0232): the key's line is drawn only while the panel is
++        // hidden; on a visible panel (its Framegen line names the mode) it
++        // neither pushes the last line off nor shifts the others.
++        {
++            DiagnosticInputs full{};
++            full.generation = {true, true, true, false, false, 2};
++            full.show_vram = true;
++            full.vram = {true, 6ULL << 30, 7ULL << 30, 24ULL << 30, 32ULL << 30};
++            full.engine = {true, kEngineRunning | kEngineOn | (13ULL << 8)};
++            full.pupil = {true, kPupilRunning | kPupilOn | kPupilGaze | (32ULL << 8)};
++            full.hotkey = {0x7B, 6}; // Alt+Shift+F12
++            const std::string flash = fg_mode_label(FgMode::automatic);
++            const auto plain = format_diagnostic_lines(full);
++            const auto visible = diagnostic_panel_lines(full, flash, true);
++            require(visible.size() == plain.size() && !visible.empty(), "visible: the panel's own lines only");
++            for (std::size_t i = 0; i < visible.size(); ++i)
++                require(visible[i].text == plain[i].text && visible[i].text != flash, "visible: no line inserted or shifted");
++            require(visible.back().text.find(": hide") != std::string::npos, "visible: the hide hint stays last");
++            const auto hidden = diagnostic_panel_lines(full, flash, false);
++            require(hidden.size() == 1 && hidden[0].text == flash && hidden[0].color == DiagnosticColor::white,
++                "hidden: the key's line alone");
++            require(diagnostic_panel_lines(full, "", false).empty(), "hidden without a line: nothing");
++        }
++        // DCS Control (0232): a control change whose GPU wait ran out.
++        static_assert(is_plain_wait_timeout(static_cast<std::int32_t>(0x800705B4u)));
++        static_assert(is_plain_wait_timeout(static_cast<std::int32_t>(0x80070102u)));
++        require(is_plain_wait_timeout(HRESULT_FROM_WIN32(ERROR_TIMEOUT)), "ERROR_TIMEOUT is a plain time-out");
++        require(is_plain_wait_timeout(HRESULT_FROM_WIN32(WAIT_TIMEOUT)), "WAIT_TIMEOUT is a plain time-out");
++        require(!is_plain_wait_timeout(DXGI_ERROR_DEVICE_REMOVED), "a removed device is not");
++        require(!is_plain_wait_timeout(E_FAIL) && !is_plain_wait_timeout(S_OK) &&
++                !is_plain_wait_timeout(HRESULT_FROM_WIN32(ERROR_BUSY)) &&
++                !is_plain_wait_timeout(HRESULT_FROM_WIN32(ERROR_IO_INCOMPLETE)), "other failures are not");
++        {
++            ControlRetry retry;
++            constexpr std::int64_t s = 1'000'000'000;
++            require(!retry.pending() && retry.may_attempt(0), "idle: a change is tried at once");
++            require(retry.timed_out(10 * s), "the first time-out of a burst is logged");
++            require(retry.pending() && retry.attempts() == 1, "pending after a time-out");
++            require(!retry.may_attempt(10 * s) && !retry.may_attempt(10 * s + s / 2 - 1), "not again before 0.5 s");
++            require(retry.may_attempt(10 * s + s / 2), "again after 0.5 s");
++            require(!retry.timed_out(11 * s), "a later time-out of the burst is not logged");
++            require(retry.next_attempt_ns() == 12 * s, "then 1 s");
++            require(!retry.timed_out(12 * s) && retry.next_attempt_ns() == 14 * s, "then 2 s");
++            require(!retry.timed_out(14 * s) && retry.next_attempt_ns() == 18 * s, "then 4 s");
++            require(!retry.timed_out(18 * s) && retry.next_attempt_ns() == 22 * s, "and 4 s from then on");
++            require(retry.settled() == 5, "the burst's time-outs counted");
++            require(!retry.pending() && retry.may_attempt(22 * s - 1), "settled: tried at once again");
++            require(retry.settled() == 0, "no burst, nothing counted");
++            require(retry.timed_out(30 * s) && retry.next_attempt_ns() == 30 * s + s / 2, "a new burst starts at 0.5 s");
++        }
++        std::cout << "Frame generation key modes, labels, panel strip and control retry passed\n";
+         return 0;
+     } catch (const std::exception& error) {
+         std::cerr << error.what() << '\n';
