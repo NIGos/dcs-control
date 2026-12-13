@@ -1,0 +1,320 @@
+--- a/include/xrfg/diagnostic_overlay_model.hpp
++++ b/include/xrfg/diagnostic_overlay_model.hpp
+@@ -236,6 +236,36 @@
+ inline constexpr std::uint64_t kFarDepthValid = 1ULL << 2;
+ inline constexpr std::uint64_t kFarDepthHeld = 1ULL << 3;
+ 
++// DCS Control (0240, GitHub #73): the optimizations that are off by themselves,
++// from DcsQvCull.dll's DcsQvCull_OffParts() (one bit each) and
++// DcsQvCull_OffPartName(bit) (the name the app's Engine page shows; several bits
++// can share one). known is false when the module or its exports are absent.
++struct EngineOffParts {
++    bool known{};
++    std::vector<std::string> off;     // distinct names off now: the Engine line's count
++    std::vector<std::string> message; // distinct names that turned off lately: the timed message line
++};
++// The distinct names of the set bits, in bit order; a bit without a name (a
++// newer module) counts as "another optimization".
++[[nodiscard]] std::vector<std::string> engine_off_names(std::uint64_t bits, const std::string (&names)[64]);
++// Which turned-off parts the panel announces: a part that turns off is shown
++// for kEngineOffMessageMs from the first refresh that sees it with the panel
++// shown, or until the panel is toggled; a part announced once is not shown
++// again unless it came back on and turned off once more. Only the panel's
++// thread uses it.
++inline constexpr std::uint64_t kEngineOffMessageMs = 10'000;
++class EngineOffTracker {
++public:
++    // The off bits read now, at the panel's refresh time `now_ms`.
++    void update(std::uint64_t bits, std::uint64_t now_ms) noexcept;
++    // The bits to name in the message at `now_ms` (0: no message).
++    [[nodiscard]] std::uint64_t message(std::uint64_t now_ms) const noexcept;
++    // The panel was toggled: the message ends; what it named stays announced.
++    void panel_toggled() noexcept;
++private:
++    std::uint64_t current_{}, announced_{}, shown_{}, until_ms_{};
++};
++
+ struct DiagnosticInputs {
+     float output_fps{};        // what the overlay's counter shows
+     float app_fps{};           // distinct application frames
+@@ -262,6 +292,7 @@
+     FarDepthStatus far_depth; // 0023
+     DiagnosticHotkey far_depth_hotkey; // 0024: DCSVR_FARDEPTH_HOTKEY
+     DualCameraStatus dual_camera; // 0025
++    EngineOffParts engine_off; // 0240
+ };
+ 
+ [[nodiscard]] std::string format_dlss_line(const DiagnosticInputs& inputs, DiagnosticColor& color);
+@@ -273,7 +304,14 @@
+ // turned off" amber. Always "Engine Opt.: OFF (Alt+Shift+F11)" grey when switched
+ // off in flight, "Engine Opt.: starting" grey. Empty when the module is not loaded
+ // (the line is then left out).
++// DCS Control (0240): with DcsQvCull_OffParts the count of what turned off is
++// the number of distinct names off (the status-line parts included), as the
++// message line names them.
+ [[nodiscard]] std::string format_engine_line(const DiagnosticInputs& inputs, DiagnosticColor& color);
++// DCS Control (0240, GitHub #73): "Turned off: Multi-threaded shadows, Skip
++// hidden water" amber, right under the Engine line, while engine_off.message
++// has names; cut to the panel's width with "+2 more". Empty otherwise.
++[[nodiscard]] std::string format_engine_off_line(const DiagnosticInputs& inputs, DiagnosticColor& color);
+ // DCS Control (0015): "Pupil shift: ON, 3.2 mm" green, "Pupil shift: no gaze"
+ // amber, "Pupil shift: OFF (Ctrl+Shift+F10)" grey. Empty without the layer.
+ // 0017: with Depth boost on the same line, "Pupil shift: ON, 3.2 mm; Depth
+--- a/src/core/diagnostic_overlay_model.cpp
++++ b/src/core/diagnostic_overlay_model.cpp
+@@ -149,6 +149,52 @@
+     return text;
+ }
+ 
++std::vector<std::string> engine_off_names(std::uint64_t bits, const std::string (&names)[64]) {
++    std::vector<std::string> out;
++    for (unsigned bit = 0; bit < 64; ++bit) {
++        if (!(bits & (1ULL << bit))) continue;
++        const std::string name = names[bit].empty() ? std::string("another optimization") : names[bit];
++        if (std::find(out.begin(), out.end(), name) == out.end()) out.push_back(name);
++    }
++    return out;
++}
++
++void EngineOffTracker::update(std::uint64_t bits, std::uint64_t now_ms) noexcept {
++    current_ = bits;
++    announced_ &= bits; // a part back on is announced again when it turns off once more
++    if (const auto fresh = bits & ~announced_) {
++        shown_ = (now_ms < until_ms_ ? shown_ : 0ULL) | fresh;
++        until_ms_ = now_ms + kEngineOffMessageMs;
++        announced_ |= fresh;
++    }
++}
++
++std::uint64_t EngineOffTracker::message(std::uint64_t now_ms) const noexcept {
++    return now_ms < until_ms_ ? shown_ & current_ : 0ULL;
++}
++
++void EngineOffTracker::panel_toggled() noexcept {
++    shown_ = 0;
++    until_ms_ = 0;
++}
++
++std::string format_engine_off_line(const DiagnosticInputs& in, DiagnosticColor& color) {
++    const auto& names = in.engine_off.message;
++    if (!in.engine_off.known || names.empty()) return {};
++    color = DiagnosticColor::amber;
++    const std::size_t columns = diagnostic_panel_columns(kDiagnosticPanelWidth);
++    std::string text = "Turned off: " + names.front();
++    std::size_t used = 1;
++    for (; used < names.size(); ++used) {
++        const auto left = names.size() - used - 1; // still to name after this one
++        const std::string more = left ? " +" + std::to_string(left) + " more" : std::string();
++        if (text.size() + 2 + names[used].size() + more.size() > columns) break;
++        text += ", " + names[used];
++    }
++    if (used < names.size()) text += " +" + std::to_string(names.size() - used) + " more";
++    return text;
++}
++
+ std::string format_engine_line(const DiagnosticInputs& in, DiagnosticColor& color) {
+     const auto& e = in.engine;
+     if (!e.known || (e.bits & kEnginePerceptionOnly)) return {};
+@@ -167,7 +213,9 @@
+         return "Engine Opt.: warming up";
+     }
+     const auto active = static_cast<unsigned>((e.bits >> 8) & 0xFFU);
+-    const auto latched = static_cast<unsigned>((e.bits >> 16) & 0xFFU);
++    // 0240: the distinct names off, where the module names them.
++    const auto latched = in.engine_off.known ? static_cast<unsigned>(in.engine_off.off.size())
++                                             : static_cast<unsigned>((e.bits >> 16) & 0xFFU);
+     // 0014: optimizations switched on in the ini; 0 from a module that does
+     // not report it, which keeps the 0013 wording.
+     const auto configured = static_cast<unsigned>((e.bits >> 24) & 0xFFU);
+@@ -176,9 +224,11 @@
+         if (active == 0) { color = DiagnosticColor::red; return "Engine Opt.: none on" + off; }
+         if (active >= configured && !latched) { color = DiagnosticColor::green; return "Engine Opt.: all " + std::to_string(configured) + " on"; }
+         color = DiagnosticColor::amber;
++        // 0240: every counted one on, but a part outside the count (a status-line part) is off.
++        if (active >= configured) return "Engine Opt.: " + std::to_string(active) + " on" + off;
+         return "Engine Opt.: " + std::to_string(active) + " of " + std::to_string(configured) + " on" + off;
+     }
+-    if ((e.bits & kEngineLatched) || latched) {
++    if ((!in.engine_off.known && (e.bits & kEngineLatched)) || latched) {
+         color = DiagnosticColor::amber;
+         return "Engine Opt.: ON, " + std::to_string(latched ? latched : 1U) + " turned off";
+     }
+@@ -324,6 +374,9 @@
+     DiagnosticLine engine; // 0013
+     engine.text = format_engine_line(in, engine.color);
+     if (!engine.text.empty()) lines.push_back(std::move(engine));
++    DiagnosticLine engine_off; // 0240: under the Engine line, the hint goes first when the panel is full
++    engine_off.text = format_engine_off_line(in, engine_off.color);
++    if (!engine_off.text.empty()) lines.push_back(std::move(engine_off));
+     DiagnosticLine pupil; // 0015
+     pupil.text = format_pupil_line(in, pupil.color);
+     if (!pupil.text.empty()) lines.push_back(std::move(pupil));
+--- a/src/layer/openxr_fps_overlay.cpp
++++ b/src/layer/openxr_fps_overlay.cpp
+@@ -127,6 +127,15 @@
+     HMODULE engine_module{};
+     std::uint64_t next_engine_lookup_ms{};
+     DiagnosticHotkey engine_hotkey;
++    // DCS Control (0240, GitHub #73): the parts off by themselves and their
++    // names, from the same module; read at most once a second while the panel
++    // is shown, the names only when the module is first found.
++    EngineStatusFn engine_off_status{};
++    HMODULE engine_off_module{};
++    std::uint64_t next_engine_off_lookup_ms{}, next_engine_off_read_ms{};
++    std::uint64_t engine_off_bits{};
++    std::string engine_off_name_table[64];
++    EngineOffTracker engine_off_tracker;
+     // DCS Control (0025): the dual camera's status export in the same module.
+     EngineStatusFn dual_camera_status{};
+     HMODULE dual_camera_module{};
+@@ -183,6 +192,7 @@
+         if (status_view) UnmapViewOfFile(status_view);
+         if (status_mapping) CloseHandle(status_mapping);
+         if (engine_module) FreeLibrary(engine_module);
++        if (engine_off_module) FreeLibrary(engine_off_module);
+         if (dual_camera_module) FreeLibrary(dual_camera_module);
+         if (pupil_module) FreeLibrary(pupil_module);
+         if (pupil_ipd_module) FreeLibrary(pupil_ipd_module);
+@@ -528,6 +538,37 @@
+         inputs.engine = {true, engine_status()};
+     }
+ 
++    // DCS Control (0240): what turned itself off. An older DcsQvCull.dll has
++    // neither export; the Engine line then keeps its own count.
++    void read_engine_off(DiagnosticInputs& inputs) {
++        const auto tick = GetTickCount64();
++        if (!engine_off_status) {
++            if (tick < next_engine_off_lookup_ms) return;
++            next_engine_off_lookup_ms = tick + 2000;
++            engine_off_status = lookup_export<EngineStatusFn>(
++                L"DcsQvCull.dll", "DcsQvCull_OffParts", engine_off_module);
++            if (!engine_off_status) return;
++            using NameFn = const char*(__cdecl*)(unsigned);
++            const auto name = reinterpret_cast<NameFn>(GetProcAddress(engine_off_module, "DcsQvCull_OffPartName"));
++            for (unsigned bit = 0; bit < 64; ++bit) {
++                const char* text = name ? name(bit) : nullptr;
++                engine_off_name_table[bit] = text ? std::string(text, strnlen(text, 64)) : std::string();
++            }
++            next_engine_off_read_ms = 0;
++        }
++        if (tick >= next_engine_off_read_ms) {
++            next_engine_off_read_ms = tick + 1000;
++            engine_off_bits = engine_off_status();
++            engine_off_tracker.update(engine_off_bits, tick);
++        }
++        inputs.engine_off.known = true;
++        inputs.engine_off.off = engine_off_names_of(engine_off_bits);
++        inputs.engine_off.message = engine_off_names_of(engine_off_tracker.message(tick));
++    }
++    std::vector<std::string> engine_off_names_of(std::uint64_t bits) const {
++        return bits ? xrfg::engine_off_names(bits, engine_off_name_table) : std::vector<std::string>{};
++    }
++
+     // DCS Control (0140): the refresh in three steps, so the presenter's
+     // end_frame (which takes this lock for every generated and repeated frame)
+     // never waits for file reads, status exports or rasterisation. The lock is
+@@ -543,8 +584,11 @@
+         // Every frame, so a short press is not missed between refreshes.
+         if (hotkey.virtual_key && toggle.poll(diagnostic_hotkey_down(hotkey,
+                 [](unsigned key) { return (GetAsyncKeyState(static_cast<int>(key)) & 0x8000) != 0; }),
+-                game_in_foreground()))
++                game_in_foreground())) {
+             next_refresh = now;
++            engine_off_tracker.panel_toggled(); // 0240: shown or hidden, the message starts over
++            next_engine_off_read_ms = 0;        // and the parts are read at the next refresh
++        }
+         if (now < next_refresh) return false;
+         next_refresh = now + 250'000'000;
+         return true;
+@@ -810,6 +854,7 @@
+             // The status exports: their lookups are this thread's own (see above).
+             impl.read_status(draw.inputs);
+             impl.read_engine(draw.inputs);
++            impl.read_engine_off(draw.inputs); // 0240
+             impl.read_dual_camera(draw.inputs);
+             impl.read_pupil(draw.inputs);
+             impl.read_periphery(draw.inputs);
+--- a/tests/diagnostic_overlay_tests.cpp
++++ b/tests/diagnostic_overlay_tests.cpp
+@@ -104,6 +104,81 @@
+             require(with(true) == with(false) + 1, "the engine line is added only with the module");
+         }
+ 
++        // DCS Control (0240, GitHub #73): what turned itself off, by name.
++        {
++            std::string names[64];
++            names[1] = names[10] = "Faster shadow drawing";
++            names[14] = "Multi-threaded shadows";
++            names[21] = "Skip hidden water";
++            require(engine_off_names((1ULL << 1) | (1ULL << 10) | (1ULL << 21), names) ==
++                std::vector<std::string>{"Faster shadow drawing", "Skip hidden water"}, "names: distinct, in bit order");
++            require(engine_off_names(1ULL << 40, names) == std::vector<std::string>{"another optimization"},
++                "names: a bit without a name");
++            require(engine_off_names(0, names).empty(), "names: none off");
++
++            // Tracker: shown 10 s from the first refresh that sees it, ended by a toggle, announced once.
++            EngineOffTracker t;
++            t.update(0, 1000);
++            require(t.message(1000) == 0, "tracker: nothing off, no message");
++            t.update(1ULL << 14, 2000);
++            require(t.message(2000) == (1ULL << 14) && t.message(2000 + kEngineOffMessageMs - 1) == (1ULL << 14),
++                "tracker: a part that turns off is shown for 10 s");
++            require(t.message(2000 + kEngineOffMessageMs) == 0, "tracker: the message clears after 10 s");
++            t.update(1ULL << 14, 13000);
++            require(t.message(13000) == 0, "tracker: a part announced once is not shown again while it stays off");
++            t.update((1ULL << 14) | (1ULL << 21), 14000);
++            require(t.message(14000) == (1ULL << 21), "tracker: a second part gets its own message");
++            t.update((1ULL << 14) | (1ULL << 21) | (1ULL << 1), 15000);
++            require(t.message(15000) == ((1ULL << 21) | (1ULL << 1)) && t.message(24999) != 0 && t.message(25000) == 0,
++                "tracker: a part turning off while a message shows joins it and restarts the 10 s");
++            t.update(1ULL << 14, 16000);
++            require(t.message(16000) == 0, "tracker: a part back on leaves the message");
++            t.update((1ULL << 14) | (1ULL << 21), 30000);
++            require(t.message(30000) == (1ULL << 21), "tracker: a part back on is announced again when it turns off again");
++            t.panel_toggled();
++            require(t.message(30001) == 0, "tracker: toggling the panel ends the message");
++            t.update((1ULL << 14) | (1ULL << 21), 31000);
++            require(t.message(31000) == 0, "tracker: what a toggle cleared stays announced");
++
++            // The message line.
++            auto in = inputs();
++            C color{};
++            require(format_engine_off_line(in, color).empty(), "off line: none without the module");
++            in.engine_off = {true, {"Multi-threaded shadows"}, {}};
++            require(format_engine_off_line(in, color).empty(), "off line: none when nothing turned off lately");
++            in.engine_off.message = {"Multi-threaded shadows", "Skip hidden water"};
++            require(format_engine_off_line(in, color) == "Turned off: Multi-threaded shadows, Skip hidden water" &&
++                color == C::amber, "off line: names, amber");
++            in.engine_off.message = {"Multi-threaded G-buffer", "Multi-threaded shadows", "Skip duplicate texture requests",
++                "Faster object culling"};
++            const auto cut = format_engine_off_line(in, color);
++            require(cut == "Turned off: Multi-threaded G-buffer, Multi-threaded shadows +2 more" ||
++                cut == "Turned off: Multi-threaded G-buffer +3 more", "off line: cut with a count: " + cut);
++            require(cut.size() <= diagnostic_panel_columns(kDiagnosticPanelWidth), "off line: fits the panel: " + cut);
++            const auto lines = format_diagnostic_lines(in);
++            in.engine_off.message.clear();
++            require(lines.size() == format_diagnostic_lines(in).size() + 1, "off line: added only while it has names");
++
++            // The Engine line counts distinct names off where the module names them.
++            const auto bits = kEngineRunning | kEngineOn | (17ULL << 8) | (17ULL << 24);
++            in.engine = {true, bits};
++            in.engine_off = {true, {"Skip hidden water"}, {}};
++            require(format_engine_line(in, color) == "Engine Opt.: 17 on, 1 turned off" && color == C::amber,
++                "engine line: a status-line part off makes the count amber");
++            in.engine = {true, kEngineRunning | kEngineOn | kEngineLatched | (14ULL << 8) | (2ULL << 16) | (17ULL << 24)};
++            in.engine_off = {true, {"Faster shadow drawing"}, {}};
++            require(format_engine_line(in, color) == "Engine Opt.: 14 of 17 on, 1 turned off",
++                "engine line: two shadow parts latched are one name");
++            in.engine_off = {true, {}, {}};
++            in.engine = {true, bits};
++            require(format_engine_line(in, color) == "Engine Opt.: all 17 on" && color == C::green,
++                "engine line: nothing off, all on");
++            in.engine_off = {};
++            in.engine = {true, kEngineRunning | kEngineOn | kEngineLatched | (14ULL << 8) | (2ULL << 16) | (17ULL << 24)};
++            require(format_engine_line(in, color) == "Engine Opt.: 14 of 17 on, 2 turned off",
++                "engine line: an older module keeps its own count");
++        }
++
+         // DCS Control (0015): the pupil shift line.
+         {
+             auto in = inputs();
