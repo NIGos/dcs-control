@@ -59,6 +59,10 @@ there.
 | `research/fable-2026-12-13` | c98d5dec | 1 | Another agent's research of 2026-12-12 / 13 (shadow order / retry, building, terrain and tree probes, water / SSAO, passive budgets; docs/DCS_*_2026-12-1*.md, scripts, patches against 686262a7) and the 2026-12-11 code review | No GO in any item | Nothing to merge | Keep as research; read there |
 | `perf/f9-vram-keys` | ad06e48b | 1 | `[Dev] VramCensus, VramCensusEverySec, VramCensusAtFlySec, VramCensusNow, TexturesGcAtFlySec, TexturesGcNow`: calls DCS's resource list, render-graph dump and texture GC. Measure only, default off, locked to 2.9.32. Not the app's `VramCensus.cs`, which is in r12 | None (VRAM X2 / X3 "re-read offline", outside the ranking) | A 2.9.33 port when the VRAM question returns (weak W-24, [Q34](MEASUREMENTS.md#q34)) | Keep parked |
 | `diag/rt-measure` | 7c0c37df | 1 (partly applied) | What is left of rt-measure v2: `[RtMeasure] QuadtreeWalk` v2 (`rt_measure.h` and the quadtree tests). Profile Payload and the LightDiag buckets / light steps of the same commit are in r12/integ | Instrument, no verdict | Nothing | **Never merge: QuadtreeWalk times the terrain visitor, which the zone-check rule forbids** (r11 removed v1 in 317b8297). Delete candidate once r12 is accepted |
+| `main` | 30fdd688 | 1 | TODO: describe | - | - | - |
+| `prep/q22` | 05f28665 | 1 | TODO: describe | - | - | - |
+| `prep/q34` | 86640f96 | 1 | TODO: describe | - | - | - |
+| `prep/q44-g6-q26` | c0a57f4a | 1 | TODO: describe | - | - | - |
 
 ## Archive tags (closed work)
 

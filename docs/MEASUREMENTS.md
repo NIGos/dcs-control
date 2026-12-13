@@ -121,12 +121,22 @@ suite). Pre-flights of Q47-Q49, Q41, Q35 on it: FAIL 0 (12-13). Release notes: d
 under "Unreleased" as code, and into the version's section only once its flight confirms it. A code change after these
 flights voids them: the freeze is named here when the pilot calls it.
 
+**After cand-r12e (12-13 evening, not flown):** `r12/integ` c42bbcf1 adds the audit fixes (engine module, OFXR 0234,
+app, release gates), so Q47's PASS is void and Q47-Q49 fly again on **cand-r12f** (not built). One session runs the
+release queue: `fly-r12f-queue.ps1 -Trial <cand-r12f> -Commit <sha>` (rcsmoke, verify, stock, srvnight, defprofile,
+i34mon, q14, fgkeys, q41gain, govfg, q13, q6heavy, soak; 19 starts, ~4.2-4.8 h; `-ListOnly` on cand-r12e: FAIL 0, new
+parts 'package too old'). Run book: `artifacts/fable-audit-2026-12-07/live/PREP-r12f-release.md`. Q14 now also dumps a
+failing compare (`GBufferRecVerifyDump=4`). The pilot's part (Q50 joystick and panel flash, Q52 panel image, Q53, Q38):
+same file, pilot list.
+
 | Q# | Item | Why open | What gives a verdict (reader, sha) | Build / package | Needs | Est. | Blocks release | Added | State |
 |---|---|---|---|---|---|---|---|---|---|
 | <a id="q1"></a>Q1 | cand-r12b start-up check: [r12 start-up stall](#r12-startup-stall), [transport worker](#a1-cheeky-transport-worker) | the worker is back on by default behind the warm-start gate (3639a84e, on in fff591cf); 1 of 12 starts flown (B_std01, `20261211-1635`: clean, waited 0, warm after 9 inline frames) | plain pilot profile starts, `readout_stall.py` (16a93fd3e1836c52) plus the worker's engage and wait lines; rule amended 19:33 by pilot decision, before the readout: the window's starts plus B_std01, each with 0 stalls, worker engaged, wait at DLSS 5 start 0 (FAIL: any stall or a wait ≥ 130 ms) | cand-r12b (r12/integ 6dd215f7) | PC free, headset | done | yes | 12-11 | done: [PASS 2026-12-11](#cand-r12b-start-check), 4 of 4 clean (`20261211-1635`, `-1918`) |
 | <a id="q47"></a>Q47 | 0.7.7 F10 / restart smoke on cand-r12e | new package: the 12-12 fix round touched OFXR (0225/0226), the payload (leaks, overlays, empty draws) and the app | `fly-r12-rcsmoke.ps1 -Commit 99d8c97d`, `readout_rcsmoke.py` (rule of Q3, unchanged) | cand-r12e | PC free, headset | ~15 min | yes | 12-13 | **PASS 12-13** (round `20261213-1432`): all 7 rows, 2 restarts, worker evaluations > 0 every leg (longest wait 0.2 / 26 / 27 ms, as on cand-r12d), exitrule clean, 0 non-allowlisted deploy changes. First try `20261213-1409` INVALID, two setup causes fixed before the re-fly: the rig's frozen rule judged the line written at PerfIntervalSec 20 by the new 2 s limit right after the switch (false freeze, DCS closed; rig fix: the old interval holds for 3 x old after a decrease), and the pilot's live profile no longer had DLSS 5, so no Cheeky worker (the copy now flies `neuralRendering` on, as registered) |
 | <a id="q48"></a>Q48 | 0.7.7 verify r12 + stock vs all on cand-r12e | the gain figure of the notes and the resolve / overlay / worker checks on the package that ships | `fly-r12-verify.ps1` + `fly-r12-stock.ps1` (`-Commit 99d8c97d`), `readout_verify_r12.py` (literals of 7ded86b5 / b2f4f9c1 updated 12-13, before any flight; log regexes unchanged), `readout_stockall.py` | cand-r12e | PC free, headset | ~46 min | yes | 12-13 | ready (pre-flight FAIL 0) |
 | <a id="q49"></a>Q49 | 0.7.7 soak on cand-r12e | leaks fixed in 42eaf9df and the fence fixes of OFXR 0225/0226 under frame generation for 45 min | `fly-r12-soak.ps1 -Commit 99d8c97d -LegWaitSec 240`, `readout_soak.py` (rule of Q2) | cand-r12e | PC free, headset, one window ≥ 60 min | ~55 min | yes | 12-13 | ready (pre-flight FAIL 0); after Q47 PASS |
+| <a id="q54"></a>Q54 | SRV tail trim at night under frame generation, with an engine switch off / on in flight (optimization interactions review F2, 2026-12-13) | the trim's only verify was FG off by day; OFXR, EdgeRepair at night and the kill switch were never flown with it | `fly-r12-srvnight.ps1`, `specs/srvnight.json` (7a1e72f614d1aee9), `readout_r12f.py` (66347574e6b0a1f2) | cand-r12f | PC free, headset | ~20 min | yes | 12-13 | ready (pre-flight: package too old on cand-r12e) |
+| <a id="q55"></a>Q55 | The app's own default profile with Engine Optimizations on, never flown as such (interactions review, 2026-12-13) | every rig flight used the pilot profile | `fly-r12-defprofile.ps1`, `specs/defprofile.json` (e1fea4d9bccfe4d6), `readout_r12f.py` (66347574e6b0a1f2) | cand-r12f | PC free, headset | ~15 min | yes | 12-13 | ready (pre-flight: package too old on cand-r12e) |
 
 <a id="on-by-default-without-a-2-9-33-verdict"></a>**On by default with no 2.9.33 verdict of their own** (for the release flight plan; none blocks the
 release). On 2.9.33 each of the engine levers below is only resolved by content ([r12 verify](#r12-verify-2-9-33)) and
@@ -150,6 +160,17 @@ inside the aggregate [stock vs all](#r12-stock-vs-all) read.
 ### Backlog
 
 Everything else owed; none of it blocks the release.
+
+**Prepared offline 12-13 evening (nothing flown; the run books are in `artifacts/fable-audit-2026-12-07/live/`):**
+- Rig flights, PC free, no pilot: `fly-backlog-queue.ps1` (Q43 ladder sgv / sgf / sgs, Q10 with the Q27 WPR captures,
+  Q7; ~2 h; `-ListOnly` on cand-r12e FAIL 0), `PREP-backlog.md`. Q6, Q14, Q35, Q41, Q13 rig part fly in the release
+  queue. Q34 census (`prep/q34`, ported to 2.9.33, `fly-prep-q34.ps1`) and Q22 W-6 (`fly-prep-q22w6.ps1`, any r12
+  package), `PREP-builds.md`. Q44 pass names and Q27 G6 terrain phases fixed on `prep/q44-g6-q26` (c0a57f4a), then
+  `fly-r12-gpumap.ps1` unchanged, `PREP-q44-g6-q26.md`. Q26: hardware switch `QV_DLSS_VALIDATE_HW=1` on the same
+  branch, one run with the GPU idle.
+- Proposed closures with evidence, for the pilot's decision (rows unchanged until then): Q21, Q25, Q31, Q32, Q36, Q24
+  first half (`PREP-backlog.md`); Q19, Q22 W-5 (`PREP-builds.md`). Kept parked with a first step written: Q15, Q23.
+- Not autonomous: Q28, Q29 trail, Q33 (offline harness), Q37, Q38 (pilot session with Q53).
 
 | Q# | Item | Why open | What gives a verdict (reader, sha) | Build / package | Needs | Est. | Blocks release | Added | State |
 |---|---|---|---|---|---|---|---|---|---|
