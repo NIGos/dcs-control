@@ -178,7 +178,7 @@ public static partial class Diagnostics
     /// <summary>The applied profile against the logs of the last DCS start, one row per part. Every input is optional:
     /// a part without its log says so.</summary>
     public static IReadOnlyList<RanRow> ConfiguredVsRan(VrProfile? applied, FlightSummary? flight, EngineStatus? engine, PupilShiftStatus? pupil,
-        QuadViewsRun? quadViews, LaunchEvidence? launch)
+        QuadViewsRun? quadViews, LaunchEvidence? launch, string? appliedAppVersion = null)
     {
         var rows = new List<RanRow>();
         var p = applied?.ForLaunch();
@@ -197,6 +197,10 @@ public static partial class Diagnostics
             "other" => $"not with Launch DCS (DCS started {launch.SessionStart!.Value.ToLocalTime():yyyy-MM-dd HH:mm}{(launch.LaunchedAt is { } before ? $", last Launch DCS {before.ToLocalTime():yyyy-MM-dd HH:mm}" : "")})",
             _ => "no DCS session in dcs.log",
         }, launch?.State == "other" && p is not null));
+        // The files Launch DCS installed: by this version, or by an earlier one whose engine and layers a DCS started any
+        // other way still runs (GitHub #72: updated, then DCS started from its own shortcut a minute later).
+        if (p is not null && appliedAppVersion is not null && appliedAppVersion != ProductInfo.Version)
+            rows.Add(new("Installed files", $"this version ({ProductInfo.Version}), at the next Launch DCS or Apply", $"installed by DCS Control {appliedAppVersion}", true));
 
         // Engine Optimizations: the module's own log of the flight, else the Engine page's reading.
         var engineOn = p?.EngineOptimizations;

@@ -1208,6 +1208,32 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
     /// with the same settings), the earlier version's files would otherwise stay in use until a setting changed.
     /// <paramref name="reason"/> says which of the two it was.
     /// </summary>
+    private (string Key, bool Pending) _updatePending = ("", false);
+    /// <summary>The applied profile's files were installed by an earlier DCS Control and this version would install other
+    /// ones (<see cref="WritersChanged"/>): until the next Launch DCS or Apply, a DCS started any other way runs the
+    /// earlier version's engine and layers (GitHub #72: updated, then DCS started from its own shortcut a minute later).
+    /// Checked only when the record names another version, once per record and version (the plan hashes the bundled
+    /// components). False while DCS runs, when nothing is applied, or when the paths changed (that is a re-apply anyway).</summary>
+    public bool UpdateNotInstalled(AppliedProfile? applied, InventorySnapshot inventory)
+    {
+        if (applied is null || inventory.DcsRunning || string.Equals(applied.Journal.AppVersion, ProductInfo.Version, StringComparison.Ordinal)
+            || !SamePaths(inventory, applied)) return false;
+        var key = applied.Journal.Id + "|" + applied.Journal.AppVersion + "|" + ProductInfo.Version;
+        lock (this)
+        {
+            if (_updatePending.Key == key) return _updatePending.Pending;
+        }
+        bool pending;
+        try
+        {
+            using var hashes = Hashing.Scope();
+            pending = WritersChanged(applied.Profile, inventory, applied.Journal, out _, out _, out _);
+        }
+        catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException or InvalidOperationException) { return false; }
+        lock (this) _updatePending = (key, pending);
+        return pending;
+    }
+
     /// <param name="preview">The plan built for the check, also when nothing differs; null when it could not be built.</param>
     private bool WritersChanged(VrProfile draft, InventorySnapshot inventory, TransactionJournal journal, out ApplyPlan? plan, out string? reason, out ApplyPlan? preview)
     {

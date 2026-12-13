@@ -3842,6 +3842,11 @@ Test("Configured vs ran: the applied profile against the logs of the last DCS st
     Require(stale is { Configured: "off", Mismatch: false } && stale.Ran.StartsWith("ran on PimaxXR", StringComparison.Ordinal), stale.ToString());
     var none = Diagnostics.ConfiguredVsRan(null, null, null, null, null, null);
     Require(none.Count == rows.Count && none.All(r => !r.Mismatch) && none.Single(r => r.Part == "Pupil shift").Configured == "no profile applied", "without a profile nothing is a mismatch");
+    // GitHub #72: the files Launch DCS installed came from an earlier version (updated, DCS started another way): named.
+    var older = Diagnostics.ConfiguredVsRan(profile, flight, null, null, bypassed, new LaunchEvidence("other", null, start), "0.7.5-preview").SingleOrDefault(r => r.Part == "Installed files");
+    Require(older is { Mismatch: true } && older.Ran == "installed by DCS Control 0.7.5-preview" && older.Configured.Contains(ProductInfo.Version, StringComparison.Ordinal), older?.ToString() ?? "no Installed files row");
+    Require(!rows.Any(r => r.Part == "Installed files") && !Diagnostics.ConfiguredVsRan(profile, flight, null, null, bypassed, null, ProductInfo.Version).Any(r => r.Part == "Installed files")
+        && !Diagnostics.ConfiguredVsRan(null, null, null, null, null, null, "0.7.5-preview").Any(r => r.Part == "Installed files"), "no row for this version, an unknown one or no profile");
     var text = Diagnostics.FormatRanTable(rows);
     Require(text.Split('\n').Any(l => l.StartsWith("!! Quad Views", StringComparison.Ordinal)) && text.Split('\n').Any(l => l.StartsWith("   Engine Optimizations", StringComparison.Ordinal)), text);
 });
@@ -10220,9 +10225,17 @@ Test("E2E: after an app update that changed only component files, Launch DCS ins
     {
         Require(f.Service.SyncApplied(profile, E2eInventory(f)).Kind == LaunchSyncKind.Applied);
         Require(f.Service.SyncApplied(null, E2eInventory(f)).Kind == LaunchSyncKind.Unchanged, component + ": unchanged right after the apply");
+        // GitHub #72: the record as an earlier version leaves it. With the same files nothing waits for a launch.
+        var baselineJson = Path.Combine(f.Service.Originals.Directory, "baseline.json");
+        void RecordedBy(string version) => File.WriteAllText(baselineJson, System.Text.RegularExpressions.Regex.Replace(File.ReadAllText(baselineJson), "(\"[Aa]ppVersion\"\\s*:\\s*)\"[^\"]*\"", "$1\"" + version + "\""));
+        RecordedBy("0.7.5-preview");
+        Require(!f.Service.UpdateNotInstalled(f.Service.ReadAppliedProfile(), E2eInventory(f)), component + ": an earlier version's record with this version's files waits for nothing");
         var source = Path.Combine(f.Service.DistributionRoot, "components", component);
         var newer = File.ReadAllBytes(source).Concat(Encoding.ASCII.GetBytes(" (next build)")).ToArray();
         Update(component, newer);
+        RecordedBy("0.7.4-preview"); // another record (the check is kept per record and version)
+        Require(f.Service.UpdateNotInstalled(f.Service.ReadAppliedProfile(), E2eInventory(f)), component + ": the earlier version's component is named as not installed yet");
+        Require(!f.Service.UpdateNotInstalled(f.Service.ReadAppliedProfile(), E2eInventory(f) with { DcsRunning = true }), component + ": not while DCS runs");
         var installed = f.Service.Originals.ReadCurrent()!.Entries.Single(e => Path.GetFileName(e.Path).Equals(Path.GetFileName(component), StringComparison.OrdinalIgnoreCase)).Path;
         f.Service.PrepareLaunchApplied(); // intact as recorded: only the distribution has a newer build
         var updated = f.Service.SyncApplied(null, E2eInventory(f));

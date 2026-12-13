@@ -2136,7 +2136,8 @@ function matchesApplied() {
 function launchState() {
   if (invalid.size) return 'invalid';
   if (state?.dcsRunning) return 'running';
-  return matchesApplied() ? 'ready' : 'changes';
+  // After an update the applied settings are the same but this version's files are not installed yet (GitHub #72).
+  return matchesApplied() && !state?.updateNotInstalled ? 'ready' : 'changes';
 }
 /** True while the status line shows a line updateWorkflow wrote for the mode (DCS running, invalid values). */
 let statusByMode = false;
@@ -2413,13 +2414,13 @@ function renderDashboard() {
   const onList = [...(runsWith(profile).split(' · ')[1] ?? '').split(' + ').filter(x => x && x !== 'DCS as it is'), profile.binauralAudio ? 'Audio' : null].filter(Boolean);
   const onNow = onList.length > 1 ? onList.slice(0,-1).join(', ')+' and '+onList.at(-1) : onList[0] ?? '';
   const details = {running:'',
-    ready:state.foveaChanged ? state.foveaChanged : (onNow ? onNow+' on. ' : 'DCS runs as it is. ')+'Launch DCS starts DCS with them.', changes:state.appliedDraft ? 'You changed settings since the last launch. Launch DCS applies them.' : 'Launch DCS saves DCS\'s original files first, then applies these settings.',
+    ready:state.foveaChanged ? state.foveaChanged : (onNow ? onNow+' on. ' : 'DCS runs as it is. ')+'Launch DCS starts DCS with them.', changes:state.updateNotInstalled && matchesApplied() ? 'DCS Control was updated. Launch DCS (or Apply) installs the new version\'s files; DCS started another way still runs the old ones.' : state.appliedDraft ? 'You changed settings since the last launch. Launch DCS applies them.' : 'Launch DCS saves DCS\'s original files first, then applies these settings.',
     invalid:'Correct the marked values before launching.'};
   const chips = [fix ? `<button class="dash-chip fix" data-open-page="diagnostics">${fix} thing${fix > 1 ? 's' : ''} to fix</button>` : '', check ? `<button class="dash-chip check" data-open-page="diagnostics">${check} thing${check > 1 ? 's' : ''} to check</button>` : '', !fix && !check ? '<button class="dash-chip ok" data-open-page="diagnostics">Nothing to fix</button>' : ''].join('');
   const stuckState = mode === 'running' && stuckDcs();
   // A DCS that looks stuck is the headline (not "Flying now"); its line is next to End DCS.
   const stuck = stuckState ? `<span class="dash-stuck" role="status">${escape(STUCK_WORDS[stuckState][1])}</span><button class="button secondary dash-end" data-end-dcs>${endDcsLabel()}</button>` : '';
-  const reset = state.appliedDraft && mode === 'changes' ? '<button class="link-button" data-reset-applied="1">Undo changes</button>' : '';
+  const reset = state.appliedDraft && mode === 'changes' && !matchesApplied() ? '<button class="link-button" data-reset-applied="1">Undo changes</button>' : '';
   // Before a flight only: programs that can be closed holding 1.5 GB or more of video memory, named (C# VramCensusReader). No buttons.
   const vram = mode !== 'running' && state.vramLine ? `<p class="dash-vram">${escape(state.vramLine)}</p>` : '';
   $('dashStatus').className = 'dash-status '+mode;
