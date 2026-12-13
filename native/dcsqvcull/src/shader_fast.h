@@ -160,6 +160,7 @@ using DispFn = void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*, UINT, UINT, UINT);
 void** g_vt = nullptr;
 int g_slot = -1;
 void* volatile g_orig = nullptr;
+void* g_seen = nullptr;  // F1: the Dispatch entry at the first arm
 thread_local bool t_inside = false;
 
 // asub_grid.h ("Faster object culling", [ChainFast] AsubGpuGrid): rides on this Dispatch hook. g_extDispatch runs first in TryDispatch
@@ -281,7 +282,7 @@ void Classify(ID3D11DeviceContext* c, UINT x, UINT y, UINT z) {
         if (b) b->Release();
     }
   } else {
-    ok = TypedR32Buffer(u[0], x) && !u[1];
+    ok = TypedR32Buffer(u[0], x) && !u[1] && !u[2];  // R4: the clear writes u0 only
   }
   for (auto* v : u)
     if (v) v->Release();
@@ -471,13 +472,33 @@ bool FpBuild(FpJob& j, ID3D11Device* d) {
   ID3D11UnorderedAccessView* nul[8] = {};
   if (j.cand.kind == kImClear) {
     j.clear = {{300, 1000}, {1000, 1000}, {19527, 19600}};
+    // R4: non-zero inputs at t0-t3 and b0-b1, so a copy or fill kernel (which reads zeros from empty slots) cannot
+    // pass as the clear; the stock clear reads none of them.
+    chainfast::TBuf in;
+    std::vector<uint32_t> sv(19600);
+    for (uint32_t i = 0; i < sv.size(); ++i) sv[i] = Sentinel(i) | 1u;
+    ok = chainfast::MakeBuf(d, static_cast<UINT>(sv.size()), 0, sv.data(), true, false, in);
+    keep.push_back(in);
+    std::vector<uint8_t> cbv(4096);
+    for (size_t i = 0; i < cbv.size(); i += 4) {
+      const uint32_t w = Sentinel(static_cast<uint32_t>(i / 4) + 0x8000u) | 1u;
+      memcpy(&cbv[i], &w, 4);
+    }
+    ID3D11Buffer* cbs[2] = {ok ? MakeCbBytes(d, cbv) : nullptr, nullptr};
+    cbs[1] = cbs[0];
+    if (cbs[0]) keepU.push_back(cbs[0]);
+    ok = ok && cbs[0];
+    ID3D11ShaderResourceView* srvs[4] = {in.srv, in.srv, in.srv, in.srv};
     for (const auto& k : j.clear) {
+      if (!ok) break;
       std::vector<uint32_t> s(k.second);
       for (uint32_t i = 0; i < k.second; ++i) s[i] = Sentinel(i);
       chainfast::TBuf out;
       ok = ok && chainfast::MakeBuf(d, k.second, 0, s.data(), false, true, out);
       if (ok) {
         dc->CSSetShader(j.cand.cs, nullptr, 0);
+        dc->CSSetShaderResources(0, 4, srvs);
+        dc->CSSetConstantBuffers(0, 2, cbs);
         dc->CSSetUnorderedAccessViews(0, 1, &out.uav, nullptr);
         dc->Dispatch(k.first, 1, 1);
         dc->CSSetUnorderedAccessViews(0, 8, nul, nullptr);
@@ -1038,6 +1059,7 @@ void Rearm(ID3D11DeviceContext* c) {
   if (!g_vt || g_slot < 0 || *reinterpret_cast<void***>(c) != g_vt) return;
   void* cur = g_vt[g_slot];
   if (cur == reinterpret_cast<void*>(&H_Dispatch) || InThisModule(cur)) return;
+  if (!d3ds::AdoptOnArm(cur, g_seen)) return;  // F1: another program's hook after ours stays on top
   g_orig = cur;
   d3ds::WriteTablePointer(&g_vt[g_slot], reinterpret_cast<void*>(&H_Dispatch));
   g_rearms.fetch_add(1, std::memory_order_relaxed);
@@ -1260,6 +1282,7 @@ void Shutdown() {
   g_vt = nullptr;
   g_slot = -1;
   g_orig = nullptr;
+  g_seen = nullptr;
 }
 
 }  // namespace sfast

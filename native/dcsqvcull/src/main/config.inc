@@ -159,8 +159,9 @@ struct Config {
   // Small exact levers (2026-12-03, artifacts\perf-audit-2026-12-03\small-exact): [D3D] EarlyShaders bits 0 / 1 and
   // [Perception] CockpitTrueIpdOwnshipOneRead, each behind its own key; the three keys below are the cumulative A/B's.
   bool smallExactOff = false;            // [D3D] SmallExactOff (measure only, live): 1 holds every small exact lever off (EarlyShaders as 0, the ownship one-read off) whatever their own keys say
-  // Render-thread efficiency round (2026-12-05, cockpit_ipd.h kLean*): exact levers, all on by default; a set bit holds one off.
-  uint32_t rtLeanOff = 512;               // [D3D] RtLeanOff (measure only, live): bit 1 ownship scan prefetch, 2 DrawPre masks-only path, 4 G-buffer probe VS memo, 8 G-buffer probe back-off, 16 table-write region cache, 32 mask replay save, 64 recorder texture-check prefetch, 128 pass record cache, 256 pass name compare in place, 512 recorder command lists released off the render thread, 1024 G-buffer observer per-thread counters, 2048 billboard DrawPre single-writer counters, 4096 texture-bind hook one flag load, 8192 mask replay reuse (blend from the classification, no glass shader save), 16384 idle log writer woken by queued lines, 32768 prefilter size cache; 65535 = all off
+  // Render-thread efficiency round (2026-12-05, cockpit_ipd.h kLean*): 16 exact levers, one bit each; a set bit holds one
+  // off. The default 512 ships 15 on and holds one off (command lists released off the render thread).
+  uint32_t rtLeanOff = 512;               // [D3D] RtLeanOff (live; 16 exact levers, 15 on by default): bit 1 ownship scan prefetch, 2 DrawPre masks-only path, 4 G-buffer probe VS memo, 8 G-buffer probe back-off, 16 table-write region cache, 32 mask replay save, 64 recorder texture-check prefetch, 128 pass record cache, 256 pass name compare in place, 512 recorder command lists released off the render thread, 1024 G-buffer observer per-thread counters, 2048 billboard DrawPre single-writer counters, 4096 texture-bind hook one flag load, 8192 mask replay reuse (blend from the classification, no glass shader save), 16384 idle log writer woken by queued lines, 32768 prefilter size cache; 65535 = all off
   int submitThread = 0;                  // [D3D] SubmitThread (f7 d3d11 submission thread, d3d11_submit.h; prototype, default 0 = nothing installed; read at start, 0 live = killed for the session)
   int submitThreadLogSec = 10;           // [D3D] SubmitThreadLogSec: seconds per "d3d submit:" line (0 = none; 2..3600)
   int submitThreadPause = 0;             // [D3D] SubmitThreadPause (live, measure only; needs SubmitThread=1): 1 closes the submit window at the next xrEndFrame return (calls go straight to d3d11 through the private table), 0 opens it again; each switch logs "d3d submit: SWITCH ... qpc="
@@ -743,14 +744,21 @@ std::atomic<bool> g_shadowTexSkipOn{false};    // shadow_tex.h        // time th
 
 // System timer resolution for the DCS process (NtSetTimerResolution, 100 ns
 // units). DCS reports 15.5 ms; Sleep(1) then lasts up to a full tick.
+// D4: the request is made only when it changes, and released (FALSE) only if this payload made it (TRUE): every
+// config reload called it, and a FALSE without a TRUE first could drop a request it never made.
 ULONG g_timerResCurrent = 0;
+bool g_timerResSet = false;  // this payload holds a 0.5 ms request
+uint64_t g_timerResCalls = 0;  // NtSetTimerResolution calls made (tests)
 bool SetTimerResolution(bool fine) {
   using Fn = LONG(NTAPI*)(ULONG, BOOLEAN, PULONG);
   static Fn fn = reinterpret_cast<Fn>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtSetTimerResolution"));
   if (!fn) return false;
+  if (fine == g_timerResSet) return true;  // nothing to change
   ULONG actual = 0;
-  LONG st = fn(5000, fine ? TRUE : FALSE, &actual);
+  const LONG st = fn(5000, fine ? TRUE : FALSE, &actual);
+  ++g_timerResCalls;
   g_timerResCurrent = actual;
+  if (st == 0) g_timerResSet = fine;
   return st == 0;
 }
 // OpenXR session state tracked from dcs.log by the worker thread.

@@ -83,6 +83,15 @@ const char kStockClearHlsl[] =
 const char kDecoyClearHlsl[] =
     "RWBuffer<uint> u0 : register(u0);\n"
     "[numthreads(1, 1, 1)] void main(uint3 g : SV_GroupID) { u0[g.x] = 1; }\n";
+// R4: kernels that write zeros only while their inputs are empty (a copy from t0, a fill from b0): never a clear.
+const char kCopyClearHlsl[] =
+    "Buffer<uint> t0 : register(t0);\n"
+    "RWBuffer<uint> u0 : register(u0);\n"
+    "[numthreads(1, 1, 1)] void main(uint3 g : SV_GroupID) { u0[g.x] = t0[g.x]; }\n";
+const char kFillClearHlsl[] =
+    "cbuffer c0 : register(b0) { uint v; };\n"
+    "RWBuffer<uint> u0 : register(u0);\n"
+    "[numthreads(1, 1, 1)] void main(uint3 g : SV_GroupID) { u0[g.x] = v; }\n";
 
 ID3D11ComputeShader* Make(ID3D11Device* d, const char* src, const char* name) {
   std::vector<uint8_t> code;
@@ -199,7 +208,9 @@ void Run() {
   ID3D11ComputeShader* gdecoy = Make(dev, kDecoyGrassHlsl, "decoy_grass");
   ID3D11ComputeShader* cstock = Make(dev, kStockClearHlsl, "stock_clear");
   ID3D11ComputeShader* cdecoy = Make(dev, kDecoyClearHlsl, "decoy_clear");
-  Check(gvar && gstock && gdecoy && cstock && cdecoy, "shader fast: transcriptions and decoys compile");
+  ID3D11ComputeShader* ccopy = Make(dev, kCopyClearHlsl, "copy_clear");
+  ID3D11ComputeShader* cfill = Make(dev, kFillClearHlsl, "fill_clear");
+  Check(gvar && gstock && gdecoy && cstock && cdecoy && ccopy && cfill, "shader fast: transcriptions and decoys compile");
   GrassInputs in;
   in.Make(dev);
   int nt = 0;
@@ -283,6 +294,14 @@ void Run() {
     ctx->Dispatch(1, 1, 1);
     BindGrass(ctx, gstock, in, 1, o);
     ctx->Dispatch(1, 1, 1);
+    {  // R4: DCS's dispatch of a copy / fill kernel with its inputs empty writes zeros: still rejected by output
+      ID3D11ShaderResourceView* nsrv[1] = {};
+      ID3D11Buffer* ncb[2] = {};
+      ctx->CSSetShaderResources(0, 1, nsrv);
+      ctx->CSSetConstantBuffers(0, 2, ncb);
+      clearDispatch(ccopy, 19527, cbuf.uav);
+      clearDispatch(cfill, 19527, cbuf.uav);
+    }
     clearDispatch(cdecoy, 19527, cbuf.uav);
     clearDispatch(cstock, 8, sbuf.uav);
     clearDispatch(cstock, 19527, cbuf.uav);
@@ -302,15 +321,16 @@ void Run() {
   Check(chainfast::InstallId() &&
             (*reinterpret_cast<void***>(ctx))[g_slot] == reinterpret_cast<void*>(&chainfast::H_IdDispatch),
         "shader fast: ChainFast's identification probe holds the Dispatch entry");
-  for (int i = 0; i < 600 && (g_found.load() != 0x3 || g_candTested < 4); ++i) {
+  for (int i = 0; i < 600 && (g_found.load() != 0x3 || g_candTested < 6); ++i) {
     frame();
     Apply(0x3);
     Sleep(2);
   }
   sprintf_s(what, "shader fast id: both stock objects taken by their output, both decoys rejected (found 0x%x, %d "
             "tested, %d rejected)", g_found.load(), g_candTested, g_candRejected);
-  Check(g_found.load() == 0x3 && g_candTested == 4 && g_candRejected == 2 && KindOf(gstock) == kGrassCull &&
-            KindOf(cstock) == kImClear && KindOf(gdecoy) < 0 && KindOf(cdecoy) < 0,
+  Check(g_found.load() == 0x3 && g_candTested == 6 && g_candRejected == 4 && KindOf(gstock) == kGrassCull &&
+            KindOf(cstock) == kImClear && KindOf(gdecoy) < 0 && KindOf(cdecoy) < 0 && KindOf(ccopy) < 0 &&
+            KindOf(cfill) < 0,
         what);
   {
     void** vt = *reinterpret_cast<void***>(ctx);
@@ -488,7 +508,7 @@ void Run() {
   cbuf.Release();
   sbuf.Release();
   in.Release();
-  for (auto* s : {gvar, gstock, gdecoy, cstock, cdecoy})
+  for (auto* s : {gvar, gstock, gdecoy, cstock, cdecoy, ccopy, cfill})
     if (s) s->Release();
   ctx->ClearState();
   ctx->Release();

@@ -692,6 +692,15 @@ void TestPipeline() {
   }
   ID3D11DeviceContext1* c = nullptr;
   imm->QueryInterface(__uuidof(ID3D11DeviceContext1), reinterpret_cast<void**>(&c));
+  {  // C5: a latched compile failure answers at once (no d3dcompiler load, no compile) until the session ends
+    const bool ready = g_blobsReady.load();
+    g_blobsReady = false;
+    g_compileFailed = true;
+    const bool refused = !CompileShaders() && !g_blobsReady.load();
+    g_compileFailed = false;
+    g_blobsReady = ready;
+    Check(refused, "fixdepth C5: a compute shader compile failure is latched (not retried each second)");
+  }
   Check(CompileShaders(), "fixdepth: compute shader variants compile (cs_5_0)");
   if (!c || !g_blobsReady.load()) {
     Rel(c), Rel(imm), Rel(dev);

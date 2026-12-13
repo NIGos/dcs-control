@@ -28,6 +28,12 @@ void LoadConfig(bool initial) {
   if (!GetFileAttributesExW(ini.c_str(), GetFileExInfoStandard, &fad)) {
     if (missing && !initial) return;
     missing = true;
+    if (!initial) {
+      // D3: gone after a load (the app replacing it): the last settings stay; read again once it is back.
+      g_iniTime = FILETIME{};
+      Log("config: %ls not found; the last settings kept", ini.c_str());
+      return;
+    }
     Log("config: %ls not found, using defaults", ini.c_str());
     fad = WIN32_FILE_ATTRIBUTE_DATA{};
   } else {
@@ -69,16 +75,21 @@ void LoadConfig(bool initial) {
       if (dep.ok) inidiff::MergeSection(snap, dep, L"Dev");
     }
     if (!snap.ok) {
-      // Unreadable now (a writer holds it): the keys below are read as before; no key is known to have changed, so
-      // the kill switch stays. The next tick reads again (at most 3 forced re-reads in a row).
+      // Unreadable now (a writer holds it): no key is known to have changed, so the kill switch stays. The initial
+      // load reads the keys below as before (at most 3 forced re-reads in a row); a reload keeps the last settings.
       g_lastIniChanges.clear();
       g_lastIniEngineChange = false;
-      if (++g_iniSnapFails <= 3) {
+      // D3: a reload keeps the settings in effect (read now, every key would take its module default for a second)
+      // and is read again every second until it can be read (logged the first 3 times in a row).
+      const bool logIt = ++g_iniSnapFails <= 3;
+      if (logIt || !initial) {
         g_iniTime = FILETIME{};
         g_devIniTime = FILETIME{};
       }
-      Log("config: ini reloaded at %s, keys changed: unknown (%ls could not be read; read again in 1 s)",
-          reloadWhen.c_str(), ini.c_str());
+      if (logIt)
+        Log("config: ini reloaded at %s, keys changed: unknown (%ls could not be read; %sread again in 1 s)",
+            reloadWhen.c_str(), ini.c_str(), initial ? "" : "the last settings kept, ");
+      if (!initial) return;
     } else {
       g_iniSnapFails = 0;
       if (initial) {
@@ -264,7 +275,7 @@ void LoadConfig(bool initial) {
   c.billboardVbSpread = static_cast<int>(GetPrivateProfileIntW(L"D3D", L"BillboardVbSpread", 0, ini.c_str()));
   c.billboardVbSpreadPasses = qvini::Mask(L"D3D", L"BillboardVbSpreadPasses", 5, 0x7, ini.c_str());
   c.billboardVbSpreadTimePasses = qvini::Mask(L"D3D", L"BillboardVbSpreadTimePasses", 0, 0x7, ini.c_str());
-  c.billboardVbSpreadTiming = qvini::Mask(L"D3D", L"BillboardVbSpreadTiming", 0, 0xF, ini.c_str());  // bits 2-3: IA prefilter A/B, DrawPre CPU cost (vb_spread.h)
+  c.billboardVbSpreadTiming = qvini::Mask(L"D3D", L"BillboardVbSpreadTiming", 0, 0x1F, ini.c_str());  // bits 2-4: IA prefilter A/B, DrawPre CPU cost, size cache A/B (vb_spread.h)
   c.billboardVbSpreadBlock = static_cast<int>(GetPrivateProfileIntW(L"D3D", L"BillboardVbSpreadBlock", 0, ini.c_str()));
   c.billboardVbSpreadLogSec = (std::max)(2, (std::min)(3600, static_cast<int>(GetPrivateProfileIntW(L"D3D", L"BillboardVbSpreadLogSec", 60, ini.c_str()))));
   // billboard packing (bb_pack.h, "Packed distant trees"; acts only with the spread on); live

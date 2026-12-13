@@ -1488,6 +1488,8 @@ struct Env {
   void* shaderVt = nullptr;  // dx11backend DX11Shader
   uint8_t* const* globals = nullptr;          // &model::globals (GlobalsMT*)
   bool (*compiled)(void* shader, uint64_t tech) = nullptr;  // shadow_inst has the key's compile (pass 0)
+  // A2: shadow_inst's pass-0 entry still names the key's VS as DCS's (as the probe required); null = not checked
+  bool (*vsCurrent)(void* shader, uint64_t tech, const void* vs) = nullptr;
   // The texture-skip mask slot 5 uses for this material's shader now
   // (shadow_tex.h's lock-free cache, only while the skip runs), or nullptr.
   const shadowtex::MaskEntry* (*maskFor)(uint8_t* mat) = nullptr;
@@ -2300,6 +2302,8 @@ void DecideMaterial(Job& j, MatSlot& ms, const PreMat& pm) {
     ms.why = static_cast<int8_t>(env.compiled && !env.compiled(ms.shader, ms.tech) ? kRNoCompile : kRKeyPending);
   } else if (ms.key->state.load(std::memory_order_acquire) <= 0) {
     ms.why = kRKeyRejected;
+  } else if (env.vsCurrent && !env.vsCurrent(ms.shader, ms.tech, ms.key->vs)) {
+    ms.why = kRNoCompile;  // A2: shadow_inst's entry no longer names the key's VS
   } else if (!ms.textured && ms.key->psTexCount) {
     ms.why = kRTexMissing;  // its PS would read a texture this caster never sets
   } else {
@@ -4283,12 +4287,22 @@ uint64_t __fastcall ExecVt1(void* self, void* ctx) {
       pc->state = kPsStock;
       pc->reason = kPNoCaster;
     }
+    // These calls come before the residual casters (exec entry first) but
+    // name casters anywhere in the vector: the forward-only cursors (ours and
+    // shadow batching's FindSlot) must not move past them, or a residual
+    // batching member above the highest recorded index would be skipped
+    // while its leader below it drew alone.
+    shadowbatch::Plan* bp = (shadowbatch::g_planActive && shadowbatch::g_batching) ? shadowbatch::g_cur : nullptr;
+    const size_t bpCursor = bp ? bp->cursor : 0;
+    const size_t pcCursor = pc->cursor;
     const Job& j = *pc->job;
     for (uint32_t r = 0; r < j.recCount; ++r) {
       if (!j.recs[r].alive) continue;
       void* c = j.snap[j.recs[r].caster];
       (*reinterpret_cast<Vt1Fn**>(c))[1](c, ctx);
     }
+    if (bp && shadowbatch::g_cur == bp) bp->cursor = bpCursor;
+    if (g_pass == pc) pc->cursor = pcCursor;
   }
   return 0;
 }
@@ -5543,6 +5557,10 @@ bool Compiled(void* shader, uint64_t tech) {
   const shadowinst::MapEntry* e = shadowinst::FindEntry(shader, tech, 0);
   return e && e->result;
 }
+bool VsCurrent(void* shader, uint64_t tech, const void* vs) {
+  const shadowinst::MapEntry* e = shadowinst::FindEntry(shader, tech, 0);
+  return e && e->dcsVs && e->dcsVs == vs;
+}
 
 // The mask slot 5's copy uses for this material now (shadow_tex.h Hook): only
 // while the skip runs and the slot reaches it; lock-free (any thread).
@@ -5609,6 +5627,7 @@ bool Install() {
   g_env.shaderVt = shadowtex::g_shaderVtblPtr;
   g_env.globals = reinterpret_cast<uint8_t* const*>(shadowtex::g_ng + shadowtex::g_at.globals);
   g_env.compiled = &Compiled;
+  g_env.vsCurrent = &VsCurrent;
   g_env.maskFor = &MaskForMat;
   g_env.instVs = &InstancedVs;
   g_env.tex.texVtbl = shadowtex::g_texVtblPtr;

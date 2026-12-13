@@ -260,6 +260,14 @@ void OnPayloadThreadFault(const void* body) {
   vbsp::g_disabled = true;  // billboard VB spread: DCS's own VB binding from the next draw on
   bbpk::LatchOff(bbpk::kOffFault);  // billboard packing: DCS's own tree draws from the next draw on
   asubg::g_disabled = true;  // addsubobjects grid (Faster object culling): DCS's own grid from the next dispatch on
+  // F5: the levers the worker's tick turns off with a flag store (all off by default): W1 water skip, water merge,
+  // VB pin, three views, focus twin.
+  w1::g_mode = 0;
+  w1::g_benchMode = -1;
+  wmerge::SetMode(0);
+  vbpin::g_want = false, vbpin::g_mode = 0;  // as SetEngineOff: the CreateBuffer hook forwards
+  tvc::g_engaged = false;  // three views (research builds): the right periphery drawn whole again (vstrip arms only while engaged)
+  ftwin::g_active = false;  // focus twin: DCS draws everything
   g_pacerLowPowerOn = false;
   pacer::SetLowPower(false);  // the slot back to the PAUSE stub (one interlocked pointer store)
   // Split filter, srv tail trim, lean FX Apply: latched as after a verify mismatch (their hooks forward from now on;
@@ -549,7 +557,11 @@ DWORD WINAPI WorkerThread(void*) {
           audio::StartIfWanted();
         }
       }
-      if (!po) pffix::UpdateNoSleepTid(g_quadTid.load(std::memory_order_relaxed), BenchRenderTid());  // SpinCap: never sleeps there
+      if (!po) {  // SpinCap: never sleeps there. The pass hooks' render thread first (set once, never a loading
+                  // thread); else the last quad-view collect's thread, else pass timing's top-level thread.
+        const DWORD passTid = perfmon::RenderTid();
+        pffix::UpdateNoSleepTid(passTid ? passTid : g_quadTid.load(std::memory_order_relaxed), BenchRenderTid());
+      }
       if (!po) pffix::Tick();  // new modules (terrain DLLs per mission), slot verify, 10 s statistics line
       g_statusSink.Publish(StatusWordNow());  // last second's states (the retries below show next time)
       g_dualStatusSink.Publish(fixdepth::ckipd::DualCameraStatusNow());  // [Perception] CockpitTrueIpd
@@ -764,9 +776,14 @@ DWORD WINAPI WorkerThread(void*) {
       lastXr = now;
       ftl::TaskScope ts(ftl::kTXrState);
       bool focused = XrSessionState() == "XR_SESSION_STATE_FOCUSED";
+      // The first poll only learns the state (g_xrFocused starts true): a session not focused yet at the start did
+      // not leave FOCUSED and is no focus loss.
+      static bool polled = false;
+      const bool first = !polled;
+      polled = true;
       if (g_xrFocused.exchange(focused) != focused) {
-        if (!focused) g_focusLosses++;
-        Log("xr: session %s", focused ? "FOCUSED" : "left FOCUSED (headset asleep or not worn)");
+        if (!focused && !first) g_focusLosses++;
+        Log("xr: session %s", focused ? "FOCUSED" : first ? "not FOCUSED yet" : "left FOCUSED (headset asleep or not worn)");
       }
     }
     // A5: forward pass split, one "fwd split:" line every [Suite] ForwardSplit s (0 = never installed).

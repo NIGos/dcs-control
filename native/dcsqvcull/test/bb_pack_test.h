@@ -581,6 +581,31 @@ void WarpTests() {
     Check(c_converts.load() == cv0 + 1 && c_convRecords.load() == cr0 + 3 && c_packed.load() == p0 + 3,
           "bbpk v2: 3 billboard draws in one pass execution: one conversion dispatch for 3 records, 3 packed draws");
     Check(on.size() == 3 && on == stock, "bbpk v2: each of the 3 packed draws renders byte-identically to stock");
+    // R2: the periodic check (budget spent) rotates over the pass's records: the third record's turn checks the third
+    // draw, not the pass's first packed draw again
+    {
+      const int savedChecked = g_argsChecked[0][KIndex(16)];
+      const uint64_t savedQuad = g_quadFrame.load();
+      g_quadFrame = 1;  // the frame id is ptiming::g_execFrame (early_shaders.h VbFrame)
+      g_argsChecked[0][KIndex(16)] = kArgsChecks;
+      g_lastCheckFrame[0] = frame - kArgsCheckEvery;
+      g_checkSeq[0] = 2;
+      g_lastCheckedRec[0] = -1;
+      three(frame++, nullptr, false);
+      const bool third = g_lastCheckedRec[0] == 2 && g_checkSeq[0] == 3;
+      g_lastCheckFrame[0] = frame - kArgsCheckEvery;
+      g_lastCheckedRec[0] = -1;
+      three(frame++, nullptr, false);
+      const bool wrapped = g_lastCheckedRec[0] == 0 && g_checkSeq[0] == 4;
+      for (int k = 0; k < 20 && !g_argChecks.empty(); ++k) {
+        r.w.c->Flush();
+        Sleep(2);
+        vbsp::FrameStep(r.w.c, r.w.d, 9400 + k);
+      }
+      g_argsChecked[0][KIndex(16)] = savedChecked;
+      g_quadFrame = savedQuad;
+      Check(third && wrapped, "bbpk R2: the periodic argument check rotates over the pass's records");
+    }
     // DCS rewrites a record after the pass's first billboard draw: the per-draw argument check catches it
     for (int k = 0; k < 20 && !g_argChecks.empty(); ++k) {
       r.w.c->Flush();

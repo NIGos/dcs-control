@@ -1070,6 +1070,8 @@ struct Env {
   void* setResource = nullptr;  // the FX variables' vt[31] (SetResource)
   EvalAnimFn evalAnim = nullptr;  // NGModel 0xeb60 (render thread, restores)
   bool (*compiled)(void* shader, uint64_t tech) = nullptr;  // shadow_inst has the G-buffer key's compile
+  // A2: shadow_inst's pass-0 entry still names the key's VS as DCS's (as the probe required); null = not checked
+  bool (*vsCurrent)(void* shader, uint64_t tech, const void* vs) = nullptr;
   bool (*cbUsed)(void* shader, uint64_t tech, uint64_t out[2]) = nullptr;  // def_uniforms dwords pass 0 reads
   int (*blend)(uint8_t* shader) = nullptr;  // BLEND_MODE (gb_rec_count.h codes)
   gbbatch::TexEnv tex;
@@ -1660,6 +1662,8 @@ void DecideMat(Job& j, MatRec& m) {
     m.why = static_cast<int8_t>(env.compiled && !env.compiled(m.shader, m.tech) ? kRNoCompile : kRKeyPending);
   else if (m.key->state.load(std::memory_order_acquire) <= 0)
     m.why = kRKeyRejected;
+  else if (env.vsCurrent && !env.vsCurrent(m.shader, m.tech, m.key->vs))
+    m.why = kRNoCompile;  // A2: shadow_inst's entry no longer names the key's VS
   else
     m.why = kRecorded;
 }
@@ -6228,6 +6232,10 @@ bool Compiled(void* shader, uint64_t tech) {
   const shadowinst::MapEntry* e = shadowinst::FindEntry(shader, tech, 0);
   return e && e->result && e->kind == shadowinst::kKindGb;
 }
+bool VsCurrent(void* shader, uint64_t tech, const void* vs) {
+  const shadowinst::MapEntry* e = shadowinst::FindEntry(shader, tech, 0);
+  return e && e->dcsVs && e->dcsVs == vs;
+}
 bool CbUsed(void* shader, uint64_t tech, uint64_t out[2]) { return shadowinst::CbUsedDwords(shader, tech, 0, out); }
 int BlendOf(uint8_t* shader) { return gbreccount::ReadBlendRaw(shader); }
 
@@ -6342,6 +6350,7 @@ bool Install() {
   g_env.setResource = dx + gbbatch::g_place.setResource;
   g_env.evalAnim = reinterpret_cast<EvalAnimFn>(ng + gbbatch::g_place.evalAnim);
   g_env.compiled = &Compiled;
+  g_env.vsCurrent = &VsCurrent;
   g_env.cbUsed = &CbUsed;
   g_env.blend = &BlendOf;
   g_env.tex.texVtbl = dx + shadowtex::g_at.tex;

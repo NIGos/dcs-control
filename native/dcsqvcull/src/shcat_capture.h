@@ -114,7 +114,9 @@ size_t g_queueBytes = 0;
 std::atomic<uint64_t> g_calls{0}, g_unique{0}, g_written{0}, g_onDisk{0}, g_dropped{0}, g_bad{0};
 std::atomic<uint64_t> g_perStage[kStages];
 std::wstring g_outDir;
-std::thread g_writer;
+// D1: a pointer, never destroyed at process exit (as cockpit_ipd.h's g_dumpWorker): a joinable std::thread static
+// destructed by the CRT at ExitProcess calls std::terminate. Joined and deleted in Shutdown.
+std::thread* g_writer = nullptr;
 bool g_stop = false;  // under g_mu
 LARGE_INTEGER g_t0{}, g_freq{};
 
@@ -264,7 +266,7 @@ bool AtStart(int key, const std::wstring& dirKey, const std::wstring& moduleDir)
   const bool cs = chainfast::InstallCreate();  // CS
   if (cs) chainfast::g_createObs.store(&Note);
   const bool tess = InstallTessHooks();
-  g_writer = std::thread(&WriterLoop);
+  g_writer = new std::thread(&WriterLoop);  // (Shutdown joined and cleared any earlier one: g_on was false)
   Log("shader catalog: on (%ls; PS/VS/GS %s, CS %s, HS/DS %s; shaders created before the payload loaded are not seen)",
       g_outDir.c_str(), rec ? "hooked" : "NOT hooked", cs ? "hooked" : "NOT hooked", tess ? "hooked" : "NOT hooked");
   return true;
@@ -282,7 +284,11 @@ void Shutdown() {
     g_stop = true;
   }
   g_cv.notify_one();
-  if (g_writer.joinable()) g_writer.join();
+  if (std::thread* w = g_writer) {
+    g_writer = nullptr;
+    if (w->joinable()) w->join();
+    delete w;
+  }
 }
 
 }  // namespace shcat

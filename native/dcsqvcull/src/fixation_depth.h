@@ -831,9 +831,19 @@ std::vector<uint8_t> g_blob[4];  // variant = ms * 2 + array
 std::vector<uint8_t> g_gridBlob[4];
 std::atomic<bool> g_blobsReady{false};
 std::string g_compileError;
+// C5: a failed compile is latched for the session (the source is fixed: retrying each second only loaded
+// d3dcompiler_47 again); Install reports it once as the part's status.
+std::atomic<bool> g_compileFailed{false};
 
+bool CompileShadersOnce();
 bool CompileShaders() {
   if (g_blobsReady.load()) return true;
+  if (g_compileFailed.load()) return false;
+  if (CompileShadersOnce()) return true;
+  g_compileFailed = true;
+  return false;
+}
+bool CompileShadersOnce() {
   wchar_t sys[MAX_PATH];
   const UINT n = GetSystemDirectoryW(sys, MAX_PATH);
   if (!n || n >= MAX_PATH) return false;
@@ -2682,6 +2692,7 @@ bool InD3d11(const void* p) {
   // f7 [D3D] SubmitThread: the private table's stubs stand for d3d11's entries (hooks sit on top of them)
   return (lo && a >= lo && a < hi) || d3dsub::IsBase(p);
 }
+const bool g_inD3d11Registered = (d3ds::g_inD3d11 = &InD3d11, true);  // F1 (d3dstate.h AdoptableOrig)
 void ArmTpExtendedD3d11Only(void** vt) {
   for (int k = kTpBasic; k < kTpCount; ++k) {
     if (g_tpArmed[k] || !TpSlotFree(vt, k)) continue;  // d3d11's own entry only (R48: counted)
@@ -8143,7 +8154,11 @@ bool Install() {
   if (g_installed.load()) return true;
   if (!CompileShaders()) {
     static bool logged = false;
-    if (!logged) Log("fixation depth: compute shader not compiled (%s)", g_compileError.c_str());
+    if (!logged) {
+      Log("fixation depth: compute shader not compiled (%s); not retried this session", g_compileError.c_str());
+      static PartStatus status{"fixation depth"};  // C5: the latched failure as a part status
+      status.Set("off (safety: compute shader not compiled)");
+    }
     logged = true;
     return false;
   }
@@ -8248,9 +8263,10 @@ void Uninstall(bool keepExports = true) {
   ptiming::BoundaryFn me = &OnBoundary;
   ptiming::g_depthBoundary.compare_exchange_strong(me, nullptr);
   for (int i = 0; i < 200 && g_busy.load(); ++i) Sleep(5);
-  if (g_busy.load()) Log("fixation depth: the boundary callback was still running at the uninstall (1 s)");
+  const bool cbDrained = !g_busy.load();
+  if (!cbDrained) Log("fixation depth: the boundary callback was still running at the uninstall (1 s)");
   Sleep(50);  // a callback that loaded the pointer but had not entered yet
-  ckipd::Stop();  // gbpass observer out and drained, BoostOut unmapped, phase-2 objects released
+  ckipd::Stop(cbDrained);  // gbpass observer out and drained, BoostOut unmapped, phase-2 objects released (C4: if drained)
   g_ckWith = false;
   {
     std::lock_guard<std::mutex> lock(g_jobMutex);

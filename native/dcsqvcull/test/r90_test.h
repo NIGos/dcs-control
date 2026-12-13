@@ -239,6 +239,18 @@ void FailClosed() {
   qvpatch::Failure f2, f3;
   const bool suspendRefused = !write(noSuspend, kSiteA, &f2) && f2.kind == qvpatch::kSuspend && memcmp(page, kSiteB, 6) == 0;
   const bool contextRefused = !write(noContext, kSiteA, &f3) && f3.kind == qvpatch::kContext && memcmp(page, kSiteB, 6) == 0;
+  // R5: the levers' entry point (WriteSuspended) with PatchMode=1 fails closed too.
+  bool viaEntryRefused = false;
+  {
+    const int savedMode = qvpatch::g_mode.load();
+    qvpatch::g_mode = 1;
+    g_inject = noSuspend;
+    qvpatch::g_testNextThread = &InjectingNextThread;
+    const qvpatch::Site s{page, kSiteA, 6, kSiteB, page, 6};
+    viaEntryRefused = !qvpatch::WriteSuspended(&s, 1, 2) && memcmp(page, kSiteB, 6) == 0;
+    qvpatch::g_testNextThread = nullptr;
+    qvpatch::g_mode = savedMode;
+  }
   const bool resumed = SuspendCount(live) == 0;
   SetEvent(ev);
   WaitForSingleObject(live, 5000);
@@ -246,6 +258,7 @@ void FailClosed() {
     if (h) CloseHandle(h);
   VirtualFree(page, 0, MEM_RELEASE);
   Check(goneOk, "fail-closed writes: a thread that has already exited counts as clear, the site is written");
+  Check(viaEntryRefused, "R5: WriteSuspended with PatchMode=1 refuses the write while a live thread cannot be held");
   Check(suspendRefused && contextRefused && resumed,
         "fail-closed writes: a live thread that cannot be suspended, or whose context cannot be read, refuses the "
         "write (reason kept) and is left running");

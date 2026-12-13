@@ -1561,6 +1561,7 @@ enum Setter : int { kSetSrv = 0, kSetUav = 1, kSetCb = 2, kSetters = 3 };
 const char* const kSetterName[kSetters] = {"CSSetShaderResources", "CSSetUnorderedAccessViews", "CSSetConstantBuffers"};
 int g_setSlot[kSetters] = {-1, -1, -1};
 void* volatile g_setOrig[kSetters] = {};
+void* g_setSeen[kSetters] = {};  // F1: each slot's entry at the first arm
 void** g_setVt = nullptr;
 using SrvFn = void(STDMETHODCALLTYPE*)(Ctx*, UINT, UINT, ID3D11ShaderResourceView* const*);
 using UavFn = void(STDMETHODCALLTYPE*)(Ctx*, UINT, UINT, ID3D11UnorderedAccessView* const*, const UINT*);
@@ -1590,6 +1591,7 @@ enum Tp : int { kTpMap = 0, kTpFlush = 1, kTpGetData = 2, kTpUpdate = 3, kTps = 
 const char* const kTpName[kTps] = {"Map", "Flush", "GetData", "UpdateSubresource"};
 int g_tpSlot[kTps] = {-1, -1, -1, -1};
 void* volatile g_tpOrig[kTps] = {};
+void* g_tpSeen[kTps] = {};  // F1: each slot's entry at the first arm
 void** g_tpVt = nullptr;
 bool g_tpIn = false;  // render thread
 ID3D11Buffer* g_tpTiny = nullptr;
@@ -1665,7 +1667,7 @@ void ArmTp(Ctx* c) {
     if (g_tpSlot[i] < 0) continue;
     void* cur = vt[g_tpSlot[i]];
     if (cur == kTpHooks[i]) continue;
-    if (d3ds::InPayload(cur)) {
+    if (d3ds::InPayload(cur) || !d3ds::AdoptOnArm(cur, g_tpSeen[i])) {  // F1: nor another program's hook after ours
       c_tpRefused.fetch_add(1, std::memory_order_relaxed);
       continue;
     }
@@ -1691,7 +1693,7 @@ void ArmUpload(Ctx* c) {
   g_tpVt = vt;
   void* cur = vt[g_tpSlot[kTpUpdate]];
   if (cur == kTpHooks[kTpUpdate]) return;
-  if (d3ds::InPayload(cur)) {
+  if (d3ds::InPayload(cur) || !d3ds::AdoptOnArm(cur, g_tpSeen[kTpUpdate])) {  // F1
     c_upRefused.fetch_add(1, std::memory_order_relaxed);
     return;
   }
@@ -1755,7 +1757,7 @@ void ArmSetters(Ctx* c) {
     if (g_setSlot[i] < 0) continue;
     void* cur = vt[g_setSlot[i]];
     if (cur == kSetHooks[i]) continue;
-    if (d3ds::InPayload(cur)) {
+    if (d3ds::InPayload(cur) || !d3ds::AdoptOnArm(cur, g_setSeen[i])) {  // F1: nor another program's hook after ours
       c_setterRefused.fetch_add(1, std::memory_order_relaxed);
       continue;
     }

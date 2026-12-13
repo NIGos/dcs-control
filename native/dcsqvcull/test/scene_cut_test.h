@@ -530,9 +530,16 @@ void Run() {
     Check(g_staleCalls.load() == 0 && g_fakeResets.load() == 2 && scenecut::g_calls.load() == calls0 + 2 &&
               scenecut::g_reset.load() == reinterpret_cast<scenecut::ResetFn>(&DcsQvCullTest_SceneCutReset),
           "scene cut: a layer reloaded mid-session -> its current export is called, not the old pointer");
-    scenecut::g_on = false;
+    scenecut::g_resetOn = false;  // [Perception] SceneCutReset=0
+    const int resets0 = g_fakeResets.load();
+    Sleep(15);
     scenecut::OnCamera(b, f);
-    Check(scenecut::g_cuts.load() == cuts0 + 4, "scene cut: [Perception] SceneCutReset=0 detects nothing");
+    Check(scenecut::g_cuts.load() == cuts0 + 5 && g_fakeResets.load() == resets0 && scenecut::g_calls.load() == calls0 + 2,
+          "scene cut: [Perception] SceneCutReset=0 still counts the cut (other features read it), no reset call");
+    scenecut::g_resetOn = true;
+    scenecut::g_on = false;
+    scenecut::OnCamera(a, f);
+    Check(scenecut::g_cuts.load() == cuts0 + 5, "scene cut: the detector off detects nothing");
     scenecut::g_on = true;
     scenecut::g_det.Reset();
     scenecut::g_moduleName = oldMod;

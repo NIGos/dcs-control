@@ -1067,6 +1067,9 @@ void Run() {
   WriteIni("[RtMeasure]\r\nEmptySkip2=1\r\n");
   Load(true);
   Check(g_cfg.rtmEmptySkip2 && !g_cfg.rtmEmptySkip, "EmptySkip2=1: v2 on (its own key), v1 stays off");
+  WriteIni("[D3D]\r\nBillboardVbSpreadTiming=16\r\n");  // bit 4: the prefilter size cache off (vb_spread.h)
+  Load(true);
+  Check(g_cfg.billboardVbSpreadTiming == 16, "[D3D] BillboardVbSpreadTiming bit 4 (size cache A/B) is read");
   DeleteFileW(IniPath().c_str());
   RemoveDirectoryW(g_dir.c_str());
 }

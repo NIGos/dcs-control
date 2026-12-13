@@ -278,6 +278,37 @@ int main() {
           "GitHub #73 loader: DcsQvCull_OffPartName gives the Engine page's names, nullptr past the last bit");
   }
 
+  // D5 / F4: the registry's slot writes. A restore writes the original back only over the hook it wrote; another
+  // value there (a hook on top of ours) stays. A slot write that faults returns false and leaves the registry usable.
+  {
+    void* slots[3] = {reinterpret_cast<void*>(0x1000), reinterpret_cast<void*>(0x2000), nullptr};
+    void* const hookA = reinterpret_cast<void*>(0xA0A0);
+    void* const foreign = reinterpret_cast<void*>(0xF0F0);
+    void* orig = nullptr;
+    const bool patched = ApiPatch(&slots[0], hookA, &orig) && slots[0] == hookA && orig == reinterpret_cast<void*>(0x1000);
+    ApiRestore(&slots[0]);
+    const bool restored = slots[0] == reinterpret_cast<void*>(0x1000);
+    ApiPatch(&slots[1], hookA, &orig);
+    slots[1] = foreign;  // another program hooked over ours
+    ApiRestore(&slots[1]);
+    const bool leftOnTop = slots[1] == foreign;
+    // stale generation: the same rule
+    ApiPatch(&slots[0], hookA, &orig);
+    slots[0] = foreign;
+    ++g_generation;
+    RestoreStale();
+    const bool staleLeft = slots[0] == foreign;
+    // a slot that cannot be written (reserved, not committed): false; the registry lock is free afterwards
+    void* page = VirtualAlloc(nullptr, 4096, MEM_RESERVE, PAGE_NOACCESS);
+    const bool faultRefused = page && !WriteSlot(static_cast<void**>(page), hookA);
+    bool lockFree = g_regMutex.try_lock();
+    if (lockFree) g_regMutex.unlock();
+    if (page) VirtualFree(page, 0, MEM_RELEASE);
+    Check(patched && restored && leftOnTop && staleLeft && lockFree && faultRefused,
+          "D5 / F4 loader registry: restore only over our own hook; slot writes guarded, the registry lock never held "
+          "after a fault");
+  }
+
   printf("%d failure(s)\n", g_fail);
   g_log = nullptr;
   return g_fail;

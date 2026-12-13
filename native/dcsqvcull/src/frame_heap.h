@@ -31,8 +31,15 @@ std::atomic<bool>& g_on = g_frameHeapOn;
 constexpr size_t kSlab = 4096;
 constexpr size_t kMinFree = 1 << 20;
 
+// R3: a slab generation of its own, started at every collect call (as allocslab::OnCollect): a slab never outlives one
+// culling call even if a reset came by a path the import hooks did not see. The recorders' g_frameHeapGen is left to
+// the resets (its readers abort a job when it moves).
+std::atomic<uint64_t> g_collectGen{1};
+inline void OnCollect() { g_collectGen.fetch_add(1, std::memory_order_acq_rel); }
+
 struct Slab {
   uint64_t gen = 0;
+  uint64_t cgen = 0;
   void* heap = nullptr;
   uint8_t* cur = nullptr;
   uint8_t* end = nullptr;
@@ -43,7 +50,8 @@ void* __fastcall HookGet(void* heap, size_t size) {
   const size_t need = (size + 15) & ~static_cast<size_t>(15);
   thread_local Slab s;
   const uint64_t gen = g_gen.load(std::memory_order_acquire);
-  if (s.gen == gen && s.heap == heap && static_cast<size_t>(s.end - s.cur) >= need) {
+  const uint64_t cgen = g_collectGen.load(std::memory_order_acquire);
+  if (s.gen == gen && s.cgen == cgen && s.heap == heap && static_cast<size_t>(s.end - s.cur) >= need) {
     uint8_t* p = s.cur;
     s.cur += need;
     return p;
@@ -54,7 +62,7 @@ void* __fastcall HookGet(void* heap, size_t size) {
   if (limit < cursor || static_cast<size_t>(limit - cursor) < kMinFree) return g_orig(heap, size);
   auto* block = static_cast<uint8_t*>(g_orig(heap, kSlab));
   if (!block) return g_orig(heap, size);
-  s = {gen, heap, block + need, block + kSlab};
+  s = {gen, cgen, heap, block + need, block + kSlab};
   return block;
 }
 
@@ -65,6 +73,28 @@ void __fastcall HookReset(void* heap) {
 }
 
 std::atomic<int> g_state{0};
+
+// R3: every loaded module that imports reset_memory<1> from edCore must be one of the hooked three (a reset through
+// another importer would not start a new generation). Returns the first other importer's base, or null.
+inline HMODULE OtherImporter(const HMODULE* known, int nKnown, const char* dll, const char* func) {
+  std::vector<HMODULE> mods(512);
+  DWORD need = 0;
+  if (!K32EnumProcessModules(GetCurrentProcess(), mods.data(), static_cast<DWORD>(mods.size() * sizeof(HMODULE)), &need))
+    return nullptr;
+  if (need > mods.size() * sizeof(HMODULE)) {
+    mods.resize(need / sizeof(HMODULE) + 16);
+    if (!K32EnumProcessModules(GetCurrentProcess(), mods.data(), static_cast<DWORD>(mods.size() * sizeof(HMODULE)),
+                               &need))
+      return nullptr;
+  }
+  mods.resize((std::min)(mods.size(), static_cast<size_t>(need / sizeof(HMODULE))));
+  for (HMODULE m : mods) {
+    bool isKnown = false;
+    for (int i = 0; i < nKnown; ++i) isKnown = isKnown || m == known[i];
+    if (!isKnown && timercache::FindImport(m, dll, func)) return m;
+  }
+  return nullptr;
+}
 
 // edCore image `ed` through Engine `e` (production: the payload's; tests: a private one). nullptr: verified.
 const char* EdCoreIn(resolve::Engine& e, const uint8_t* ed) {
@@ -124,6 +154,14 @@ bool Install() {
     Log("frame heap: edCore.dll exports or a reset_memory import not found (get %d, reset %d, imports %d/%d/%d); "
         "not installed",
         get ? 1 : 0, reset ? 1 : 0, resetSlots[0] ? 1 : 0, resetSlots[1] ? 1 : 0, resetSlots[2] ? 1 : 0);
+    g_state = -1;
+    return false;
+  }
+  if (const HMODULE other = OtherImporter(users, 3, "edCore.dll", kReset)) {
+    wchar_t name[MAX_PATH] = L"?";
+    GetModuleFileNameW(other, name, MAX_PATH);
+    Log("frame heap: %ls also imports reset_memory (its resets would not start a new generation); not installed",
+        name);
     g_state = -1;
     return false;
   }

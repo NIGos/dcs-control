@@ -6053,6 +6053,16 @@ void TestStereoAck() {
     Check(idf && relatch2, "R63 StereoAck: no G-buffer execution identified for 45 frames -> inactive; back on a latch");
   }
 
+  // C4: a stop while the render thread may still be inside our paths (fixation depth's callback not drained): the
+  // layer is told 'off' (flags 0) but both views stay mapped; the drained stop below unmaps them.
+  {
+    const uint64_t seq0 = got.seq;
+    ck::Stop(false);
+    const bool rKept = rv && psh::seqlock_read(rv, got);
+    Check(rKept && got.flags == 0 && got.seq == seq0 + 2 && ck::g_ackView.load() != nullptr &&
+              ck::g_boostView.load() == static_cast<void*>(fakeBoost),
+          "cockpit ipd C4: a stop that did not drain writes flags 0 but leaves the BoostOut and ack views mapped");
+  }
   // Stop: flags 0 once, then unmapped (our view; the reader's copy keeps the last write).
   const uint64_t seqBefore = got.seq;
   ck::g_boostView = nullptr;  // fake: not ours to unmap

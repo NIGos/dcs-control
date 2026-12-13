@@ -235,8 +235,10 @@ inline bool ThreadGone(HANDLE h, LONG nt) {
 // PatchMode=1 (R90): this process's threads from NtGetNextThread, all suspended first, then every
 // context read (each GetThreadContext returns once that thread's suspension has completed), then the
 // IP check and the write, then all resumed.
+// walkFallback: a failed thread walk or a full held list still falls back to the Toolhelp path under failClosed (the
+// levers' entry point, R115 P5: the snapshot's own complete list); otherwise failClosed refuses there too.
 inline bool WriteSuspendedProcess(const Site* s, int n, int attempts, bool failClosed = false,
-                                  Failure* failure = nullptr) {
+                                  Failure* failure = nullptr, bool walkFallback = false) {
   const DWORD self = GetCurrentThreadId();
   const LastNtStatusFn lastNt = LastNtStatus();
   for (int attempt = 0; attempt < attempts; ++attempt) {
@@ -304,7 +306,7 @@ inline bool WriteSuspendedProcess(const Site* s, int n, int attempts, bool failC
     if (visited < 0) reason = {kThreadWalk, 0, static_cast<uint32_t>(walkStatus)};
     else if (overflow) reason = {kThreadCapacity};
     if (failure) *failure = done ? Failure{} : reason;
-    if (visited < 0 || overflow) return !failClosed && WriteSuspendedToolhelp(s, n, attempts);
+    if (visited < 0 || overflow) return (!failClosed || walkFallback) && WriteSuspendedToolhelp(s, n, attempts);
     if (clear) {
       NoteWrite(t2 - t0, t1 - t0, static_cast<uint32_t>(nHeld), static_cast<uint32_t>(attempt + 1));
       return done;
@@ -316,11 +318,12 @@ inline bool WriteSuspendedProcess(const Site* s, int n, int attempts, bool failC
 
 // Writes every site with all other threads of the process suspended and none inside a site, retrying
 // (2 ms apart) while one is. False when no clear moment came within `attempts` or a page could not be
-// unprotected.
+// unprotected. R5: PatchMode=1 fails closed (a live thread that could not be held or read refuses the write;
+// ThreadGone lets exited threads through); the callers leave their lever off and log it.
 inline bool WriteSuspended(const Site* s, int n, int attempts = 50) {
   if (n <= 0) return true;
   return g_mode.load(std::memory_order_relaxed) == 0 ? WriteSuspendedToolhelp(s, n, attempts)
-                                                      : WriteSuspendedProcess(s, n, attempts);
+                                                      : WriteSuspendedProcess(s, n, attempts, true, nullptr, true);
 }
 
 }  // namespace qvpatch

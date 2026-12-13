@@ -459,4 +459,77 @@ void Run() {
   dev->Release();
 }
 
+// F1: a re-arm takes as d3d11's original only d3d11's own entry or the one seen at install; another program's hook
+// that went in after ours (holding ours as its original) is left on top, never adopted (endless forwarding). Fake
+// one-slot tables; the entries are never called.
+void ForeignRearmTests() {
+  const HMODULE d3d = d3ds::SystemD3d11();
+  void* const d3dA = d3d ? reinterpret_cast<void*>(GetProcAddress(d3d, "D3D11CreateDevice")) : nullptr;
+  void* const d3dB = d3d ? reinterpret_cast<void*>(GetProcAddress(d3d, "D3D11CreateDeviceAndSwapChain")) : nullptr;
+  if (!d3dA || !d3dB) {
+    QvSkip("F1 foreign re-arm: d3d11.dll entries not found\n");
+    return;
+  }
+  // Stand-ins outside this image and d3d11's: another program's hook, a device proxy's entry.
+  static uint8_t* const heapCode = new uint8_t[32];
+  void* const foreign = heapCode;
+  void* const proxy = heapCode + 16;
+  const uint64_t refused0 = d3ds::g_foreignRearmRefused.load();
+  Check(d3ds::AdoptableOrig(d3dA, nullptr) && d3ds::AdoptableOrig(proxy, proxy) && !d3ds::AdoptableOrig(foreign, proxy) &&
+            !d3ds::AdoptableOrig(foreign, nullptr),
+        "F1: adoptable = d3d11's own entry or the one seen at install");
+  // chain_fast.h RearmSet.
+  {
+    void* table[1] = {d3dA};
+    void** const saveSlot = chainfast::g_setSlot;
+    void* const saveSeen = chainfast::g_setSeen;
+    const chainfast::SetCsFn saveOrig = chainfast::g_setOrig;
+    chainfast::g_setSlot = table;
+    chainfast::g_setSeen = d3dA;
+    chainfast::g_setOrig = reinterpret_cast<chainfast::SetCsFn>(d3dA);
+    table[0] = foreign;  // another program hooked after us
+    chainfast::RearmSet();
+    const bool leftOnTop = table[0] == foreign && chainfast::g_setOrig == reinterpret_cast<chainfast::SetCsFn>(d3dA);
+    table[0] = d3dB;  // d3d11 rewrote the slot
+    chainfast::RearmSet();
+    const bool adopted = table[0] == reinterpret_cast<void*>(&chainfast::H_CSSetShader) &&
+                         chainfast::g_setOrig == reinterpret_cast<chainfast::SetCsFn>(d3dB);
+    chainfast::g_setSeen = proxy;  // under a device proxy: its entry back in the slot is adopted
+    table[0] = proxy;
+    chainfast::RearmSet();
+    const bool proxyOk = table[0] == reinterpret_cast<void*>(&chainfast::H_CSSetShader);
+    chainfast::g_setSlot = saveSlot;
+    chainfast::g_setSeen = saveSeen;
+    chainfast::g_setOrig = saveOrig;
+    Check(leftOnTop && adopted && proxyOk,
+          "F1 ChainFast: CSSetShader re-arm refuses a foreign hook, adopts d3d11's entry or the proxy's seen at install");
+  }
+  // shader_fast.h Rearm (the first arm's entry is the one seen at install).
+  {
+    void* table[1] = {d3dA};
+    void** const saveVt = sfast::g_vt;
+    const int saveSlot = sfast::g_slot;
+    void* const saveOrig = sfast::g_orig;
+    void* const saveSeen = sfast::g_seen;
+    auto* ctx = reinterpret_cast<ID3D11DeviceContext*>(&sfast::g_vt);  // *ctx == the fake table
+    sfast::g_vt = table;
+    sfast::g_slot = 0;
+    sfast::g_seen = nullptr;
+    sfast::Rearm(ctx);
+    const bool first = table[0] == reinterpret_cast<void*>(&sfast::H_Dispatch) && sfast::g_orig == d3dA;
+    table[0] = foreign;
+    sfast::Rearm(ctx);
+    const bool leftOnTop = table[0] == foreign && sfast::g_orig == d3dA;
+    table[0] = d3dB;
+    sfast::Rearm(ctx);
+    const bool again = table[0] == reinterpret_cast<void*>(&sfast::H_Dispatch) && sfast::g_orig == d3dB;
+    sfast::g_vt = saveVt;
+    sfast::g_slot = saveSlot;
+    sfast::g_orig = saveOrig;
+    sfast::g_seen = saveSeen;
+    Check(first && leftOnTop && again, "F1 ShaderFast: Dispatch re-arm refuses a foreign hook after ours");
+  }
+  Check(d3ds::g_foreignRearmRefused.load() == refused0 + 2, "F1: refused re-arms are counted");
+}
+
 }  // namespace ctxguardtest

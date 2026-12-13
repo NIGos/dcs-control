@@ -911,6 +911,18 @@ struct Objects {
       if (!mk(a >> l, &m[l], &ms[l], &mu[l])) return false;
     return true;
   }
+  // C3: the textures at the current allocation on the first glare / low-pass run (render thread, RunGlare); a
+  // failure is latched until the objects are made again (that eye's chain does not run: no glare).
+  bool glareTexFailed = false;
+  bool EnsureGlareTextures() {
+    if (tex[0][0]) return true;
+    if (glareTexFailed || !dev) return false;
+    if (MakeGlareTextures(dev, glareAlloc.load(std::memory_order_relaxed), tex, texSrv, texUav, tmp, tmpSrv, tmpUav))
+      return true;
+    ReleaseGlareTextures(tex, texSrv, texUav, tmp, tmpSrv, tmpUav);
+    glareTexFailed = true;
+    return false;
+  }
   static void ReleaseGlareTextures(ID3D11Texture2D* t[2][kTxPerEye], ID3D11ShaderResourceView* ts[2][kTxPerEye],
                                    ID3D11UnorderedAccessView* tu[2][kTxPerEye], ID3D11Texture2D* m[3],
                                    ID3D11ShaderResourceView* ms[3], ID3D11UnorderedAccessView* mu[3]) {
@@ -1041,7 +1053,8 @@ struct Objects {
       for (auto& t : s.ts)
         if (FAILED(d->CreateQuery(&qd, &t))) return fail("queries");
     }
-    // R50 glare / night-vision objects (about 15 MB of VRAM; used only while Glare or NightVisionBlur is on)
+    // R50 glare / night-vision objects: the shaders here; the textures (about 21 MB of VRAM at the full allocation,
+    // 5 MB at the half one) on first use of Glare or NightVisionBlur (EnsureGlareTextures, render thread)
     for (int k = 0; k < 4; ++k)
       if (FAILED(d->CreateComputeShader(b.glare[k].data(), b.glare[k].size(), nullptr, &glare[k])))
         return fail("glare compute shaders");
@@ -1061,8 +1074,6 @@ struct Objects {
         return fail("half-allocation glare shaders");
     }
     glareAlloc.store(half ? b.halfAlloc : kGlareAlloc, std::memory_order_relaxed);
-    if (!MakeGlareTextures(d, glareAlloc.load(std::memory_order_relaxed), tex, texSrv, texUav, tmp, tmpSrv, tmpUav))
-      return fail("glare textures");
     D3D11_SAMPLER_DESC sm{};
     sm.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
     sm.AddressU = sm.AddressV = sm.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
@@ -1095,6 +1106,7 @@ struct Objects {
     rel(psFx), rel(psFxStock), rel(prep), rel(fxCb);
     for (auto*& p : psSym) rel(p);  // R95
     fxTargetsFailed = false;
+    glareTexFailed = false;
     for (QSet& s : q) {
       rel(s.disjoint);
       for (auto& t : s.ts) rel(t);
@@ -1208,6 +1220,7 @@ inline std::atomic<float> g_rbProj[4][4] = {}, g_rbStamp[2] = {};
 inline std::atomic<int> g_glareDebug{0};
 // f7 [Color] GlareHalfAlloc: switches to the full allocation (a periphery wider than 1280 px) and failed switches.
 inline std::atomic<uint64_t> g_glareUpsizes{0}, g_glareUpsizeFailed{0};
+inline std::atomic<uint64_t> g_glareTexFailed{0};  // C3: the first-use textures could not be made
 // Tick's QV_SYM shaders (config thread, while g_symPsReady is 0) and UpsizeGlare's swap of them (render thread).
 inline std::mutex g_symMakeMutex;
 
@@ -1843,7 +1856,14 @@ inline void RunGlare(ID3D11DeviceContext* c, Objects* o, int e, UINT W, UINT H, 
     g_glareTooBig++;
     return;
   }
-  const UINT w1 = (w0 + 1) / 2, h1 = (h0 + 1) / 2, w2 = (w1 + 1) / 2, h2 = (h1 + 1) / 2;
+  // C3: the textures on first use (UpsizeGlare above may have made them at the full allocation already).
+  if (!o->EnsureGlareTextures()) {
+    if (g_glareTexFailed++ == 0 && g_log)
+      g_log("colour: the glare / night-vision textures could not be made (%.1f MB); Glare and NightVisionBlur draw "
+            "nothing until the pass is made again", o->GlareMb());
+    return;
+  }
+  const UINT w1 =(w0 + 1) / 2, h1 = (h0 + 1) / 2, w2 = (w1 + 1) / 2, h2 = (h1 + 1) / 2;
   auto g8 = [](UINT n) { return (n + 7) / 8; };
   ID3D11ShaderResourceView* noSrv[2] = {};
   ID3D11UnorderedAccessView* noUav[2] = {};
@@ -2333,6 +2353,12 @@ inline int IdVerdict(ID3D11DeviceContext* c, Objects* o, int v) {
   for (IdEntry& x : g_id)
     if (x.ps == ps) e = &x;
   if (!e) {
+    // C1: the replica draws with this frame's o->cb; constants built for Fix / Enhanced (a switch to Off seen
+    // mid-frame) would mark the shader 'differs' for the session. Checked on a frame with the stock constants.
+    if (!g_rt.cbStock) return done(kIdIssued);
+    // C2: one check at a time (one pair of idRt / idStage): a pending check's read-back is not overwritten.
+    for (IdEntry& x : g_id)
+      if (x.ps && x.state == kIdIssued) return done(kIdIssued);
     for (IdEntry& x : g_id)
       if (!x.ps) {
         e = &x;
@@ -2744,7 +2770,7 @@ inline void Tick(const Cfg& cfg, bool sunValid, float sunY) {
       g_obj.store(&g_objStore, std::memory_order_release);
       if (g_log)  // R97: its VRAM (made whenever the pass is wanted: a [Color] mode, VrFx, or the symbology export)
         g_log("colour: pass ready (pixel shader swap at each HMD view's ToneMappingPass draw); VRAM %.1f MB (the glare / "
-              "night-vision textures, level 0 %u x %u%s, made with the pass; GazeDof's targets come when it runs)",
+              "night-vision textures, level 0 %u x %u%s, made on first use of Glare / NightVisionBlur; GazeDof's targets come when it runs)",
               g_objStore.GlareMb(), g_objStore.LevelAlloc(0), g_objStore.LevelAlloc(0),
               g_objStore.LevelAlloc(0) < kGlareAlloc ? ": [Color] GlareHalfAlloc, a periphery up to 1280 px" : "");
     } else {

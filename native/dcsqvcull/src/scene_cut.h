@@ -243,7 +243,10 @@ std::atomic<ResetFn> g_reset{nullptr};
 std::wstring g_moduleName = L"XR_APILAYER_MBUCCHIA_quad_views_foveated.dll";  // tests use their own
 std::string g_exportName = "DcsVr_QuadViewsTemporalReset";  // tests use their own
 
-std::atomic<bool> g_on{true};
+std::atomic<bool> g_on{true};       // the detector (tests turn it off)
+// [Perception] SceneCutReset: only Quad Views' reset call. The cut counts are read by cockpit IPD, the cockpit mask,
+// the frame contract, W1 and the overlay CPU path, so the detector runs with the key at 0 too.
+std::atomic<bool> g_resetOn{true};
 std::atomic<uint64_t> g_cuts{0}, g_calls{0}, g_cutsByReason[4] = {}, g_stalls{0}, g_frames{0};
 std::atomic<uint64_t> g_steps{0};  // stepping-camera jumps not taken as cuts (feature-health item 2)
 Detector g_det;           // culling thread only
@@ -317,7 +320,8 @@ void OnCamera(const double pos[3], const double fwd[3]) {
   if (r == kNone) return;
   g_cuts++;
   g_cutsByReason[r]++;
-  if (CallReset()) g_calls++;
+  const bool resetOn = g_resetOn.load(std::memory_order_relaxed);
+  if (resetOn && CallReset()) g_calls++;
   const uint64_t now = GetTickCount64();
   if (now - g_lastLogMs >= 2000) {
     g_lastLogMs = now;
@@ -331,14 +335,14 @@ void OnCamera(const double pos[3], const double fwd[3]) {
     Log("scene cut (%s): camera moved %.1f m (%+.1f m along the old view direction), %s; view direction turned "
         "%.1f deg; dt %.1f ms; Quad Views reset %s",
         kReasonName[r], g_det.lastMove, g_det.lastAhead, lim, g_det.lastAngleDeg, g_det.lastDt * 1000.0,
-        g_reset.load() ? "called" : "not available");
+        !resetOn ? "off ([Perception] SceneCutReset=0)" : g_reset.load() ? "called" : "not available");
   }
 }
 
 // Once per second from the config loop.
-void Tick(bool on) {
-  g_on = on;
-  if (on) Resolve();
+void Tick(bool resetOn) {
+  g_resetOn = resetOn;
+  if (resetOn) Resolve();
   static ULONGLONG last = 0;
   const ULONGLONG now = GetTickCount64();
   if (!last) last = now;

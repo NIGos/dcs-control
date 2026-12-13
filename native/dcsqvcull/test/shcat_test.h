@@ -99,7 +99,7 @@ int CountFiles(const std::wstring& dir, const wchar_t* pattern) {
 
 void HookPath() {
   Check(!shcat::AtStart(0, L"", L"C:\\none\\") && !shcat::g_on.load() && !eshd::g_createObs.load() &&
-            !chainfast::g_createObs.load() && !shcat::g_writer.joinable(),
+            !chainfast::g_createObs.load() && !shcat::g_writer,
         "shader catalog: key 0 installs nothing (no observer, no hook, no thread)");
   wchar_t tmp[MAX_PATH];
   GetTempPathW(MAX_PATH, tmp);
@@ -156,7 +156,7 @@ void HookPath() {
             shcat::g_written.load() == 6 && shcat::g_dropped.load() == 0,
         "shader catalog: twelve creations of six shaders on WARP -> six files, six index lines, every stage");
   Check(!shcat::g_on.load() && !eshd::g_createObs.load() && !chainfast::g_createObs.load() && !shcat::g_slotHs &&
-            !shcat::g_writer.joinable(),
+            !shcat::g_writer,
         "shader catalog: Shutdown removes the observers and the HS/DS hooks and joins the writer");
   // a second run over the same folder: nothing rewritten, counted as on disk
   shcat::g_seen.clear();

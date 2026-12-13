@@ -801,7 +801,40 @@ void StatusTests() {
   Check(strncmp(StatusText(256, false, 1), "partial (", 9) == 0, "vbsp: status partial after a read-back FAIL");
 }
 
+// R1: without Quad Views (g_quadFrame 0) the spread / packing frame id moves with the pass structure (a HeightMapPass
+// or cascade after a view starts a frame); with Quad Views it is ptiming::g_execFrame as before.
+void FrameIdTests() {
+  struct FakePass {
+    uint8_t b[0x40] = {};
+    explicit FakePass(const char* name) {
+      const uint64_t n = strlen(name);
+      memcpy(b + 8, &n, 8);
+      memcpy(b + 0x10, name, n);
+    }
+  };
+  FakePass height("HeightMapPass"), gbuf("GBufferPass"), other("SomethingElse");
+  const uint64_t savedQuad = g_quadFrame.load(), savedExec = ptiming::g_execFrame.load();
+  const mkit::FrameTrack savedTrack = eshd::g_vbTrack;
+  eshd::g_vbTrack = mkit::FrameTrack{};
+  g_quadFrame = 0;
+  ptiming::g_execFrame = 5;  // the execute's argument: constant live
+  const uint64_t a = eshd::VbFrame(height.b);
+  const uint64_t b = eshd::VbFrame(gbuf.b);
+  const uint64_t c = eshd::VbFrame(other.b);
+  const uint64_t d = eshd::VbFrame(height.b);  // after a view: a new frame
+  const uint64_t e = eshd::VbFrame(gbuf.b);
+  const bool noQv = a == 5 && b == 5 && c == 5 && d == 6 && e == 6;
+  g_quadFrame = 40;
+  ptiming::g_execFrame = 40;
+  const bool qv = eshd::VbFrame(height.b) == 40 && eshd::VbFrame(gbuf.b) == 40 && eshd::VbFrame(height.b) == 40;
+  g_quadFrame = savedQuad;
+  ptiming::g_execFrame = savedExec;
+  eshd::g_vbTrack = savedTrack;
+  Check(noQv && qv, "vbsp R1: without Quad Views the billboard frame id advances by pass structure; with it unchanged");
+}
+
 void Run() {
+  FrameIdTests();
   IdentifyTests();
   KeyAndLayoutTests();
   SumAndLineTests();

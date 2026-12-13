@@ -129,17 +129,24 @@ int PrunePidLogs(const std::wstring& dir, const std::wstring& own) {
 struct Entry {
   void* original;
   uint32_t generation;  // payload generation that last patched the slot
+  void* hook;           // F4: the value the last patch wrote (a restore writes the original only over it)
 };
 std::mutex g_regMutex;
 std::map<void**, Entry> g_registry;
 uint32_t g_generation = 0;
 
+// D5: SEH-guarded (no C++ object in this frame): called with g_regMutex held, and a fault escaping it would leave
+// the registry locked for the session (lock_guard does not unwind on a structured exception).
 bool WriteSlot(void** slot, void* value) {
-  DWORD old;
-  if (!VirtualProtect(slot, sizeof(void*), PAGE_READWRITE, &old)) return false;
-  InterlockedExchangePointer(slot, value);
-  VirtualProtect(slot, sizeof(void*), old, &old);
-  return true;
+  __try {
+    DWORD old;
+    if (!VirtualProtect(slot, sizeof(void*), PAGE_READWRITE, &old)) return false;
+    InterlockedExchangePointer(slot, value);
+    VirtualProtect(slot, sizeof(void*), old, &old);
+    return true;
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    return false;
+  }
 }
 
 // A slot read with SEH and no lock held (no C++ object in this frame): a payload may pass a slot it has not
@@ -159,8 +166,9 @@ bool ApiPatch(void** slot, void* hook, void** original) {
   if (!ReadSlotSafe(slot, &cur)) return false;  // before the lock: nothing faults while it is held
   std::lock_guard<std::mutex> lock(g_regMutex);
   auto it = g_registry.find(slot);
-  if (it == g_registry.end()) it = g_registry.emplace(slot, Entry{cur, 0}).first;
+  if (it == g_registry.end()) it = g_registry.emplace(slot, Entry{cur, 0, nullptr}).first;
   it->second.generation = g_generation;
+  it->second.hook = hook;
   if (original) *original = it->second.original;
   return WriteSlot(slot, hook);
 }
@@ -175,11 +183,18 @@ void* ApiOriginal(void** slot) {
   return ReadSlotSafe(slot, &cur) ? cur : nullptr;
 }
 
+// F4: the original goes back only while the slot still holds the hook the registry wrote; another value there (a
+// hook installed over ours, or the owner's own rewrite) is left alone and the entry dropped.
+void RestoreIfOurs(void** slot, const Entry& e) {
+  void* cur = nullptr;
+  if (ReadSlotSafe(slot, &cur) && cur == e.hook) WriteSlot(slot, e.original);
+}
+
 void ApiRestore(void** slot) {
   std::lock_guard<std::mutex> lock(g_regMutex);
   auto it = g_registry.find(slot);
   if (it == g_registry.end()) return;
-  WriteSlot(slot, it->second.original);
+  RestoreIfOurs(slot, it->second);
   g_registry.erase(it);
 }
 
@@ -188,7 +203,7 @@ void RestoreStale() {
   std::lock_guard<std::mutex> lock(g_regMutex);
   for (auto it = g_registry.begin(); it != g_registry.end();) {
     if (it->second.generation != g_generation) {
-      WriteSlot(it->first, it->second.original);
+      RestoreIfOurs(it->first, it->second);
       it = g_registry.erase(it);
     } else {
       ++it;

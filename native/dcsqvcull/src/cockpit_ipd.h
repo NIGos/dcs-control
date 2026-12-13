@@ -6999,14 +6999,21 @@ bool Start() {
 // Clearing g_on, then draining g_busy (the observer, the upload and the
 // split-draw hooks count themselves in it before they read g_on), makes the
 // render thread leave every object below alone before it is released or reset.
-void Stop() {
+// outerDrained: fixation depth's boundary callback left within its wait (C4: else nothing below is released either).
+void Stop(bool outerDrained = true) {
   const bool was = g_on.exchange(false);
   NoteDroppedShift();  // the last frame sent a shift its successor will not correct: a motion reset
   g_draining = false;
   ocpu::Uninstall();  // the replay / filter slots back to DCS's, its hooks drained
-  const bool drained = ObserverOut();
-  CloseBoost();
-  CloseAck(g_frame);  // flags 0 once, then unmapped
+  const bool drained = ObserverOut() && outerDrained;
+  if (drained) {
+    CloseBoost();
+    CloseAck(g_frame);  // flags 0 once, then unmapped
+  } else if (psh::CockpitStereo* b = g_ackView.load()) {
+    // C4: the render thread may still read BoostOut / write the ack: both views stay mapped (as the lighting objects
+    // below); the layer is told 'off' all the same. A later start reuses them.
+    StereoAckWrite(b, StereoAckFields{0, g_frame, QpcNow()});
+  }
   if (drained) {
     ReleaseLight();
     ReleaseHelmet();
@@ -7019,7 +7026,8 @@ void Stop() {
   } else {
     // The render thread is still inside one of our paths (a driver wait in a split draw?): its D3D objects and
     // state are left alone (leaked on purpose) rather than released under it.
-    Log("cockpit ipd: the render thread did not leave our hooks within 1 s at the stop; lighting objects kept");
+    Log("cockpit ipd: the render thread did not leave our hooks within 1 s at the stop; lighting objects and the "
+        "Depth boost / stereo ack views kept");
   }
   DumpWorkerStop();  // the queued frame-dump files written first
   g_faultLoggedCk = false;

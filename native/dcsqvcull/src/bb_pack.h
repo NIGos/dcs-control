@@ -1173,6 +1173,10 @@ std::vector<ArgsCheck> g_argChecks;
 // one every kArgsCheckEvery frames. Shared, the G-buffer passes (earlier in the frame) used the whole budget.
 int g_argsChecked[2][kKs] = {};
 uint64_t g_lastCheckFrame[2] = {};
+// R2: the periodic check rotates over the pass's records (the record checked: g_checkSeq % records; a due check that
+// has not met its record within another kArgsCheckEvery frames takes the next packed draw). Last record checked: tests.
+uint64_t g_checkSeq[2] = {};
+int g_lastCheckedRec[2] = {-1, -1};
 int g_ringNext = 0;
 
 // --- DCS argument buffers mirrored for the batched conversion (render thread; AddRef: the pointers stay valid) ---
@@ -1891,9 +1895,15 @@ bool DrawPre(Ctx* c, ID3D11Device* d, int K, UINT stride, uint64_t frame, ID3D11
   // the argument check: DCS's 20 bytes AT THIS DRAW against ours (converted at the pass's first billboard draw):
   // proves DCS's arguments were final then. The first kArgsChecks per K, then one every kArgsCheckEvery frames, for the
   // G-buffer passes and the flat shadow pass apart (REVIEW_R10 #1).
-  if (g_argsChecked[flat][ki] < kArgsChecks || frame - g_lastCheckFrame[flat] >= kArgsCheckEvery) {
+  const bool initialCheck = g_argsChecked[flat][ki] < kArgsChecks;
+  const uint64_t sinceCheck = frame - g_lastCheckFrame[flat];
+  if (initialCheck ||
+      (sinceCheck >= kArgsCheckEvery && (rec == static_cast<int>(g_checkSeq[flat] % ps.conv.size()) ||
+                                         sinceCheck >= 2 * kArgsCheckEvery))) {
+    if (!initialCheck) ++g_checkSeq[flat];
     ++g_argsChecked[flat][ki];
     g_lastCheckFrame[flat] = frame;
+    g_lastCheckedRec[flat] = rec;
     ArgsCheck a;
     a.K = K;
     a.flat = flat;

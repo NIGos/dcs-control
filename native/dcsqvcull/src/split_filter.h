@@ -225,6 +225,7 @@ std::atomic<void (*)()> g_afterRewrite{nullptr};
 void** g_table = nullptr;            // its vtable (inside the context object)
 int g_slot[kHookCount] = {};
 void* volatile g_orig[kHookCount] = {};  // d3d11's entries, refreshed with every re-hook
+void* g_seen[kHookCount] = {};  // F1: each slot's entry when its hook went in (a device proxy's is adoptable)
 // The slots our hooks hold now (bit = Hook): the filter's set while it is hooked, else the guard's three while a lever
 // wants them, else none. Written under g_patchLock.
 std::atomic<uint32_t> g_hookMask{0};
@@ -773,6 +774,10 @@ bool RepatchLocked() {
       g_oursOnTop.fetch_add(1, std::memory_order_relaxed);
       continue;
     }
+    if (!d3ds::AdoptableOrig(vt[g_slot[i]], g_seen[i])) {  // F1: another program's hook after ours: as R48's case
+      d3ds::g_foreignRearmRefused.fetch_add(1, std::memory_order_relaxed);
+      continue;
+    }
     reverted = true;
   }
   if (!reverted) return false;
@@ -783,6 +788,7 @@ bool RepatchLocked() {
     if (!On(i)) continue;
     void* cur = vt[g_slot[i]];
     if (cur == kHooks[i] || d3ds::InPayload(cur)) continue;  // R48: not over a hook of ours
+    if (!d3ds::AdoptableOrig(cur, g_seen[i])) continue;      // F1: nor over another program's (counted above)
     if (cur != g_orig[i]) g_switches.fetch_add(1, std::memory_order_relaxed);
     g_orig[i] = cur;
     d3ds::WriteTablePointer(&vt[g_slot[i]], kHooks[i]);
@@ -817,7 +823,7 @@ void SetHooksLocked(void** table, uint32_t want) {
     if (!((add >> i) & 1)) continue;
     void** slot = &table[g_slot[i]];
     if (g_api) g_api->restore(slot);  // drop stale registry entries an older payload made here
-    if (*slot != kHooks[i]) g_orig[i] = *slot;
+    if (*slot != kHooks[i]) g_seen[i] = g_orig[i] = *slot;
   }
   g_hookMask = want;
   g_anyHooked = true;

@@ -977,7 +977,10 @@ DWORD WINAPI RunThread(void*) {
   g_on = false;
   Sleep(60);
   ClearAllModes();
-  sfilt::g_afterEclProbe = nullptr;
+  {  // F6: cleared only while it is ours (vrs_probe.h may hold it)
+    auto mine = &AfterEcl;
+    sfilt::g_afterEclProbe.compare_exchange_strong(mine, nullptr);
+  }
   gpt::End();
   gpt::TakeDone();
   gpt::g_statsWanted = false;

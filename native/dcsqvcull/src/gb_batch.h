@@ -1339,6 +1339,13 @@ void SetupEnv(uint8_t* ng, uint8_t* dx, uint8_t* md) {
 bool Install() {
   if (g_state.load() != 0) return g_state.load() > 0;
   if (shadowinst::g_state.load() != 1 || !shadowinst::g_gbInstalled.load() || !shadowinst::g_device) return false;
+  // A3 (dev key): the G-buffer recorder or its counter phase holds the pass hooks (they chain; this would overwrite
+  // them): not installed while they do (tried again later).
+  if (gbcount::g_override.load() || gbpass::g_wrap.load()) {
+    static std::atomic<bool> once{false};
+    if (!once.exchange(true)) Log("g-buffer batching: the G-buffer pass hooks are held by the recorder; not installed while it runs");
+    return false;
+  }
   if (!gbcount::Install()) return false;
   if (!shadowbatch::InstallRenderer()) {
     if (shadowbatch::g_rendererState < 0) g_state = -1;
@@ -1361,8 +1368,20 @@ bool Install() {
   SetupEnv(ng, dx, md);
   shadowinst::g_device->GetImmediateContext(&g_ctx);
   if (!shadowbatch::CreateOffsetBuffer(shadowinst::g_device, kMaxOffsets, &g_buf, &g_srv)) return false;
-  gbcount::g_override = &Override;
-  gbpass::g_wrap = &Wrap;
+  // A3: taken only if still free (the recorder may have chained in meanwhile); else given back, tried again later.
+  gbcount::OverrideFn freeO = nullptr;
+  gbpass::WrapFn freeW = nullptr;
+  const bool tookO = gbcount::g_override.compare_exchange_strong(freeO, &Override);
+  if (!tookO || !gbpass::g_wrap.compare_exchange_strong(freeW, &Wrap)) {
+    if (tookO) {
+      gbcount::OverrideFn mine = &Override;
+      gbcount::g_override.compare_exchange_strong(mine, nullptr);
+    }
+    g_srv->Release(), g_buf->Release(), g_ctx->Release();
+    g_srv = nullptr, g_buf = nullptr, g_ctx = nullptr;
+    g_state = 0;
+    return false;
+  }
   g_state = 1;
   Log("g-buffer batching: ready (G-buffer pass and SceneRenderable hooks, view prediction, DX11Renderer instanced draw)");
   return true;

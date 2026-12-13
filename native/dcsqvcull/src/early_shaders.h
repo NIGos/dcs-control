@@ -1311,7 +1311,15 @@ void STDMETHODCALLTYPE E_DrawIndexedInstanced(Ctx* c, UINT n, UINT k, UINT si, I
 void STDMETHODCALLTYPE E_DrawAuto(Ctx* c) { ES_BODY(kDAuto, DrawAutoFn, 0, 0, c) }
 // Billboard VB spread / packing (vb_spread.h, bb_pack.h): DCS's argument buffer is handed to Pre, and a packed draw
 // passes our argument slot to d3d11 instead (cleared again in Post).
+// F3: DCS's indirect draws inside this hook (the billboard spread / packing path: Pre binds our objects, Post puts
+// DCS's back); Shutdown releases vb_spread's objects only once none is.
+std::atomic<int> g_inIndirect{0};
+struct InIndirect {
+  InIndirect() { g_inIndirect.fetch_add(1); }
+  ~InIndirect() { g_inIndirect.fetch_sub(1); }
+};
 void STDMETHODCALLTYPE E_DrawIdxInd(Ctx* c, ID3D11Buffer* b, UINT o) {
+  const InIndirect inside;
   const bool ours = c == g_ctx && !t_inHook;
   if (ours) vbsp::g_rt.dcsArgs = b, vbsp::g_rt.dcsArgsOff = o, vbsp::g_rt.argsOverride = nullptr;
   ID3D11PixelShader* r = Pre(c, kDIdxInd, 0, 0);
@@ -1635,10 +1643,23 @@ inline BeginView BeginViewOf(void* pass, uint32_t mask) {
   return {&label, ssao, (mask & 2u) && HeatKind(pass, label) == 1};
 }
 
+// R1: the billboard spread / packing frame id. ptiming::g_execFrame counts Quad Views collects (g_quadFrame); without
+// Quad Views it is the pass execute's argument, constant live, and packing never saw a new frame (its per-pass records
+// never turned over). Then frames by pass structure are added (mkit::FrameTrack, as per_eye_live.h); with Quad Views
+// the id is g_execFrame as before (the track is not even fed).
+mkit::FrameTrack g_vbTrack;  // render thread
+inline uint64_t VbFrame(void* pass) {
+  const uint64_t f = ptiming::g_execFrame.load(std::memory_order_relaxed);
+  if (g_quadFrame.load(std::memory_order_relaxed)) return f;
+  g_vbTrack.OnTop(plod::KindRaw(pass), true);
+  return f + g_vbTrack.serial;
+}
+
 void OnBoundaryBody(void* pass, bool begin, int depth) {
   {
     if (begin) {
       if (depth != 0) return;
+      const uint64_t vbFrame = VbFrame(pass);
       // between passes, nothing of ours in the table: the fingerprint's command list and the census frame steps
       if (!AnyArmed()) {
         FpRenderStep(g_ctx);
@@ -1649,7 +1670,7 @@ void OnBoundaryBody(void* pass, bool begin, int depth) {
             vbsp::g_verifyPending.load(std::memory_order_relaxed) ||
             eskiplive::g_v2UninstallReq.load(std::memory_order_relaxed) ||
             eolive::g_missionReq.load(std::memory_order_relaxed) || eolive::g_upWithdrawReq.load(std::memory_order_relaxed))
-          vbsp::FrameStep(g_ctx, g_dev, ptiming::g_execFrame.load(std::memory_order_relaxed));
+          vbsp::FrameStep(g_ctx, g_dev, vbFrame);
       }
       const bool census = g_cState.load(std::memory_order_relaxed) == 2;
       TakeCacheReset();
@@ -2199,7 +2220,13 @@ void Shutdown() {
     for (int i = 0; i < 3; ++i)
       if (g_createSlot[i]) UnhookSlot(g_createSlot[i], o[i]);
   }
-  vbsp::ReleaseAll();  // billboard VB spread: copies, DCS's VBs, queries (the hooks and the callback are out)
+  // F3: a draw still inside the indirect hook (a driver wait) would bind released objects in its Post and release
+  // DCS's VB twice: wait for it (bounded); if it does not leave, the objects are leaked instead.
+  for (int i = 0; i < 200 && g_inIndirect.load() != 0; ++i) Sleep(5);
+  if (g_inIndirect.load() == 0)
+    vbsp::ReleaseAll();  // billboard VB spread: copies, DCS's VBs, queries (the hooks and the callback are out)
+  else
+    Log("early shaders: a draw was still inside the indirect hook at the stop (1 s); the billboard objects are kept");
   if (FpJob* j = g_ssao.job.exchange(nullptr)) g_ssao.done.push_back(j);
   for (FpJob* j : g_ssao.done) {
     j->ReleaseGpu();

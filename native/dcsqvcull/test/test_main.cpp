@@ -705,6 +705,7 @@ int main() {
     sftest::Run();
     r146test::Run();
     ctxguardtest::Run();
+    ctxguardtest::ForeignRearmTests();  // F1: no re-arm over another program's hook
     cftest::Run();
     shfasttest::Run();
     PrintSummary();
@@ -1286,6 +1287,78 @@ int main() {
     heap.cursor = heap.end - 1000;
     void* last = frameheap::HookGet(&heap, 64);
     Check(last == heap.end - 1000, "frame heap: near the end the original allocator is used");
+    // R3: a collect call starts a new slab generation (no slab outlives a culling call).
+    {
+      heap.cursor = heap.base;
+      uint8_t* a = static_cast<uint8_t*>(frameheap::HookGet(&heap, 64));  // a new slab
+      uint8_t* b = static_cast<uint8_t*>(frameheap::HookGet(&heap, 64));  // from it
+      frameheap::OnCollect();
+      uint8_t* c = static_cast<uint8_t*>(frameheap::HookGet(&heap, 64));  // a new slab after the collect
+      Check(b == a + 64 && c >= a + frameheap::kSlab,
+            "frame heap R3: a collect call starts a new slab generation (the next request takes a new slab)");
+    }
+    // R3: another module importing a function is found (the test process: some module imports GetCurrentProcess from
+    // KERNEL32.dll); none imports edCore's reset_memory here; a module named as known is not reported.
+    {
+      const HMODULE other = frameheap::OtherImporter(nullptr, 0, "KERNEL32.dll", "GetCurrentProcess");
+      const HMODULE none = frameheap::OtherImporter(nullptr, 0, "edCore.dll", "?reset_memory@?$TFrameMemoryHeap@$00@@QEAAXXZ");
+      const HMODULE self = GetModuleHandleW(nullptr);
+      const HMODULE notSelf = frameheap::OtherImporter(&self, 1, "KERNEL32.dll", "GetCurrentProcess");
+      Check(other && !none && notSelf != self,
+            "frame heap R3: the import scan finds another importer of a function and skips the known ones");
+    }
+    // D4: the timer resolution request only on a change; released only if this payload made it.
+    {
+      const bool wasSet = g_timerResSet;
+      SetTimerResolution(false);
+      const uint64_t c0 = g_timerResCalls;
+      SetTimerResolution(false);  // never set by us: no FALSE call
+      const bool noRelease = g_timerResCalls == c0 && !g_timerResSet;
+      SetTimerResolution(true);
+      const bool set = g_timerResCalls == c0 + 1 && g_timerResSet;
+      SetTimerResolution(true);  // a reload with the same value: no call
+      const bool same = g_timerResCalls == c0 + 1;
+      SetTimerResolution(false);
+      const bool released = g_timerResCalls == c0 + 2 && !g_timerResSet;
+      SetTimerResolution(wasSet);
+      Check(noRelease && set && same && released,
+            "D4: NtSetTimerResolution only when the value changes, FALSE only after our own TRUE");
+    }
+    // D2: the cost-weight scale from the occupied slots equals the whole-table walk (random objects, costs and
+    // weights, evictions and a rebuild in between).
+    {
+      auto clearTable = [] {
+        for (partw::Slot& s : partw::g_table) s.obj = nullptr, s.cost = 0, s.orig = 0, s.seen = 0;
+        for (auto& w : partw::g_occ) w = 0;
+        partw::g_live = 0, partw::g_tombs = 0;
+      };
+      clearTable();
+      const uint32_t age0 = partw::g_evictAge.load();
+      uint64_t rng = 0x9E3779B97F4A7C15ull;
+      auto next = [&rng] { rng ^= rng << 13, rng ^= rng >> 7, rng ^= rng << 17; return rng; };
+      bool same = true;
+      int rounds = 0;
+      for (int r = 0; r < 40; ++r) {
+        for (int i = 0; i < 600; ++i) {
+          void* obj = reinterpret_cast<void*>((next() & 0xFFFFFFFFF0ull) | 0x1000);
+          if (partw::Slot* s = partw::Find(obj, true)) {
+            const uint64_t v = next();
+            s->cost = (v & 7) ? static_cast<float>(v % 100000) : 0.f;
+            s->orig = (v & 0x30) ? static_cast<float>((v >> 20) % 1000) / 7.f : 0.f;
+          }
+        }
+        partw::g_evictAge = (r % 5 == 4) ? 0u : 1000000u;  // every fifth round: aged slots evicted
+        for (int a = 0; a < 64; ++a) partw::Age();
+        if (r == 20) partw::Rebuild();
+        same = same && partw::ScaleOccupied() == partw::ScaleFullScan();
+        ++rounds;
+      }
+      const bool nonzero = partw::ScaleFullScan() > 0;
+      partw::g_evictAge = age0;
+      clearTable();
+      Check(same && nonzero && rounds == 40 && partw::ScaleOccupied() == 0.f,
+            "D2: cost weights' scale from the occupied-slot bitmap equals the whole-table walk (40 random rounds)");
+    }
     g_frameHeapOn = false;
     Check(aligned && inside, "frame heap slabs: 16-byte aligned, inside the heap");
     Check(noOverlap, "frame heap slabs: no overlapping allocations, with and without slabs");
@@ -1963,6 +2036,24 @@ int main() {
         Check(offAgain && g_lastIniEngineChange && !g_engineOff.load() && timercache::g_on.load() &&
                   g_partitionBoost.load(),
               "ini change resets the switch to ON (R142: only when an engine key changed: [Prefetch] Mode added)");
+        // 7. D3: a reload while a writer holds the ini (unreadable) keeps the settings in effect (no module defaults
+        // for a second) and reads it again at the next tick.
+        writeIni("[Prefetch]\nMode=off\n[Color]\nMode=2\n");  // (writeIni's own [Hotkeys] wins over a second one)
+        bumpIni();
+        LoadConfig(false);
+        const bool before = g_colorCfg.mode == 2;
+        const uint64_t r7 = g_iniReloads.load();
+        HANDLE lk = CreateFileW(iniPath, GENERIC_READ | FILE_WRITE_ATTRIBUTES, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+        FILETIME lt = g_iniTime;
+        reinterpret_cast<ULARGE_INTEGER*>(&lt)->QuadPart += 10000000;
+        if (lk != INVALID_HANDLE_VALUE) SetFileTime(lk, nullptr, nullptr, &lt);
+        LoadConfig(false);
+        const bool kept = g_colorCfg.mode == 2 && g_iniReloads.load() == r7;
+        if (lk != INVALID_HANDLE_VALUE) CloseHandle(lk);
+        LoadConfig(false);  // readable again: read at once (the mtime was not taken)
+        const bool reread = g_iniReloads.load() == r7 + 1 && g_colorCfg.mode == 2;
+        Check(lk != INVALID_HANDLE_VALUE && before && kept && reread,
+              "D3: an unreadable ini at a reload keeps the last settings; read again at the next tick");
       }
       // Dev mode: [Dev] IniPath replaces the deployed ini, and is watched too.
       {
@@ -2443,6 +2534,7 @@ int main() {
   r61test::Run();
   // The context table guard: ChainFast / ShaderFast / the hot-air watch / fixation depth with SplitFilter off (WARP).
   ctxguardtest::Run();
+  ctxguardtest::ForeignRearmTests();  // F1: no re-arm over another program's hook
   // Deferred-context recording infrastructure (R15 A1): bit-exact cascade, state restore, pool.
   drtest::Run();
   drtest::RunEmulated();  // [Model] RecordersEmulatedLists: the CB ring on WARP's emulated command lists

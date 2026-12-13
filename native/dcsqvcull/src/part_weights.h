@@ -119,6 +119,19 @@ struct Slot {
   std::atomic<uint32_t> seen{0};  // the epoch of the last measure or getter call
 };
 Slot g_table[kTable];
+// D2: one bit per slot holding an object (set at insert, cleared at eviction and rebuild), so UpdateScale visits the
+// occupied slots (in table order: the same sums) instead of all 32768 at every collect call. A set bit over an
+// empty or evicted slot is skipped as before.
+constexpr size_t kOccWords = kTable / 64;
+std::atomic<uint64_t> g_occ[kOccWords];
+inline void OccSet(const Slot& s) {
+  const size_t i = static_cast<size_t>(&s - g_table);
+  g_occ[i >> 6].fetch_or(1ull << (i & 63), std::memory_order_relaxed);
+}
+inline void OccClear(const Slot& s) {
+  const size_t i = static_cast<size_t>(&s - g_table);
+  g_occ[i >> 6].fetch_and(~(1ull << (i & 63)), std::memory_order_relaxed);
+}
 constexpr uint32_t kEvictAge = 20000;  // Apply calls (several per frame: about 0.5-2 min)
 constexpr uint32_t kSweep = kTable / 256;  // slots aged per Apply call (a full sweep every 256 calls)
 std::atomic<uint32_t> g_evictAge{kEvictAge};  // the tests shorten it
@@ -165,6 +178,7 @@ Slot* Find(void* obj, bool insert) {
       void* expect = tomb ? kTomb : nullptr;
       if (d.obj.compare_exchange_strong(expect, obj)) {
         d.seen.store(g_epoch.load(std::memory_order_relaxed), std::memory_order_relaxed);
+        OccSet(d);
         g_live.fetch_add(1, std::memory_order_relaxed);
         if (tomb) g_tombs.fetch_sub(1, std::memory_order_relaxed);
         return &d;
@@ -177,6 +191,7 @@ Slot* Find(void* obj, bool insert) {
     void* expect = kTomb;
     if (tomb->obj.compare_exchange_strong(expect, obj)) {
       tomb->seen.store(g_epoch.load(std::memory_order_relaxed), std::memory_order_relaxed);
+      OccSet(*tomb);
       g_live.fetch_add(1, std::memory_order_relaxed);
       g_tombs.fetch_sub(1, std::memory_order_relaxed);
       return tomb;
@@ -241,20 +256,36 @@ float __fastcall Getter(void* self) {
 
 // Called before each collect: scale = sum of DCS weights / sum of costs over
 // the measured objects, so the rewritten weights keep DCS's total.
-void UpdateScale() {
+inline void AddSlot(size_t i, double& w, double& c) {
+  void* o = g_table[i].obj.load(std::memory_order_relaxed);
+  if (!o || o == kTomb) return;
+  float cc = g_table[i].cost.load(std::memory_order_relaxed);
+  float oo = g_table[i].orig.load(std::memory_order_relaxed);
+  if (cc > 0 && oo > 0) {
+    w += oo;
+    c += cc;
+  }
+}
+// The whole table (the old walk; the tests compare it with UpdateScale's).
+float ScaleFullScan() {
   double w = 0, c = 0;
-  for (size_t i = 0; i < kTable; ++i) {
-    void* o = g_table[i].obj.load(std::memory_order_relaxed);
-    if (!o || o == kTomb) continue;
-    float cc = g_table[i].cost.load(std::memory_order_relaxed);
-    float oo = g_table[i].orig.load(std::memory_order_relaxed);
-    if (cc > 0 && oo > 0) {
-      w += oo;
-      c += cc;
+  for (size_t i = 0; i < kTable; ++i) AddSlot(i, w, c);
+  return c > 0 ? static_cast<float>(w / c) : 0.f;
+}
+float ScaleOccupied() {
+  double w = 0, c = 0;
+  for (size_t k = 0; k < kOccWords; ++k) {
+    uint64_t m = g_occ[k].load(std::memory_order_relaxed);
+    while (m) {
+      unsigned long b;
+      _BitScanForward64(&b, m);
+      m &= m - 1;
+      AddSlot(k * 64 + b, w, c);
     }
   }
-  g_scale.store(c > 0 ? static_cast<float>(w / c) : 0.f, std::memory_order_relaxed);
+  return c > 0 ? static_cast<float>(w / c) : 0.f;
 }
+void UpdateScale() { g_scale.store(ScaleOccupied(), std::memory_order_relaxed); }
 
 // Scene's partition code in image `scene` through Engine `e` (production: the payload's; tests: a private one).
 // nullptr: verified; else the resolver's line.
@@ -384,6 +415,7 @@ void Rebuild() {
     s.cost.store(0, std::memory_order_relaxed);
     s.orig.store(0, std::memory_order_relaxed);
   }
+  for (std::atomic<uint64_t>& w : g_occ) w.store(0, std::memory_order_relaxed);
   g_live = 0;
   g_tombs = 0;
   for (const Kept& k : live)
@@ -408,6 +440,7 @@ void Age() {
     s.obj.store(kTomb, std::memory_order_relaxed);
     s.cost.store(0, std::memory_order_relaxed);
     s.orig.store(0, std::memory_order_relaxed);
+    OccClear(s);
     g_live.fetch_sub(1, std::memory_order_relaxed);
     g_tombs.fetch_add(1, std::memory_order_relaxed);
     g_evicted.fetch_add(1, std::memory_order_relaxed);

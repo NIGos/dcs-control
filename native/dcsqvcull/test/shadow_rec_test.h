@@ -762,6 +762,20 @@ void JobTests() {
   }
   restoreOk &= *reinterpret_cast<uint32_t*>(w->mat[kTexturedMat] + 0x18c) == 0xdead;  // DCS drew it: not ours
   Check(restoreOk, "shadow rec pass: mat+0x18c restored to the last caster's [item+0xd4]");
+  // A2: shadow_inst's entry no longer names the key's VS: nothing recorded (no compile for it now); back: recorded.
+  {
+    BuildJob(*j);
+    const uint32_t before = j->recCount;
+    w->env.vsCurrent = [](void*, uint64_t, const void*) { return false; };
+    BuildJob(*j);
+    const uint32_t stale = j->recCount, noCompile = j->reasons[kRNoCompile];
+    w->env.vsCurrent = [](void*, uint64_t, const void*) { return true; };
+    BuildJob(*j);
+    const uint32_t again = j->recCount;
+    w->env.vsCurrent = nullptr;
+    Check(before > 0 && stale == 0 && noCompile >= before && again == before,
+          "shadow rec A2: a key whose VS shadow_inst no longer maps is not recorded");
+  }
   // A mesh changed since its probe; scope without untextured casters; oversized vectors.
   *reinterpret_cast<uint32_t*>(w->mesh[0] + 0x210) += 1;
   BuildJob(*j);
@@ -2301,7 +2315,92 @@ void RestartF10Tests() {
   delete w;
 }
 
+// A1: the exec entry's fallback (the list did not run) draws the recorded
+// casters through their vt[1] (ours, then shadow batching's override) before
+// the residual casters; both forward-only cursors must be where they were, so
+// a batching leader below the highest recorded index still finds its slot.
+int g_fbDrawn = 0;
+uint64_t __fastcall FakeCasterVt1(void* self, void* ctx) {
+  uint64_t ret = 1;
+  if (!shrec::Override(self, ctx, &ret)) ++g_fbDrawn;  // drawn by DCS itself
+  return ret;
+}
+void ExecFallbackCursorTests() {
+  void* vt[2] = {nullptr, reinterpret_cast<void*>(&FakeCasterVt1)};
+  struct Caster {
+    void** vtbl;
+  } casters[3] = {{vt}, {vt}, {vt}};  // 0: batching leader, 1: recorded (K), 2: member of 0's group
+  void* vec[3] = {&casters[0], &casters[1], &casters[2]};
+  auto* plan = new shadowbatch::Plan;
+  plan->begin = vec;
+  plan->n = 3;
+  plan->cursor = 0;
+  plan->slots[0] = {vec[0], 0, shadowbatch::kLeader, 0, 2, 0, nullptr};
+  plan->slots[1] = {vec[1], 0, shadowbatch::kSolo, 0, 1, 1, nullptr};
+  plan->slots[2] = {vec[2], 0, shadowbatch::kMember, 0, 0, 0, nullptr};
+  plan->groupFailed[0] = 0;
+  Job* j = NewJob();
+  j->n = 3;
+  for (int i = 0; i < 3; ++i) j->snap[i] = vec[i], j->want[i] = 0;
+  j->recCount = 1;
+  j->recs[0] = {};
+  j->recs[0].caster = 1;
+  j->recs[0].alive = 1;
+  PassCtx pc;
+  pc.slot = 2;
+  pc.job = j;
+  pc.state = kPsArmed;
+  pc.first = true;
+  pc.probesLeft = 1;  // Locate runs (moves our cursor) but nothing is wanted
+  ExecObj exec = {nullptr, 2};
+  // Globals the path reads, saved and restored.
+  PassCtx* const oldPass = g_pass;
+  const DWORD oldTid = g_renderTid, oldBatchTid = shadowbatch::g_renderThread;
+  shadowbatch::Plan* const oldCur = shadowbatch::g_cur;
+  const bool oldActive = shadowbatch::g_planActive, oldBatching = shadowbatch::g_batching;
+  const bool oldCapture = shadowbatch::g_capture;
+  instcount::OverrideFn const oldPrev = g_prevOverride;
+  g_pass = &pc;
+  g_renderTid = shadowbatch::g_renderThread = GetCurrentThreadId();
+  shadowbatch::g_cur = plan;
+  shadowbatch::g_planActive = shadowbatch::g_batching = true;
+  shadowbatch::g_capture = false;
+  g_prevOverride = &shadowbatch::Override;
+  g_fbDrawn = 0;
+  ExecVt1(&exec, nullptr);
+  const bool drewRecorded = g_fbDrawn == 1;  // the solo caster K drew itself
+  const bool cursorsBack = plan->cursor == 0 && pc.cursor == 0;
+  // The residual loop then reaches the leader (index 0, below K) as a leader,
+  // and the member (index 2, above K) is skipped as drawn by its leader.
+  const shadowbatch::Slot* leader = shadowbatch::FindSlot(*plan, vec[0]);
+  uint64_t ret = 1;
+  const bool memberSkipped = shadowbatch::Override(vec[2], nullptr, &ret) && ret == 0;
+  Check(drewRecorded && cursorsBack && leader && leader->role == shadowbatch::kLeader && memberSkipped,
+        "shadow rec A1: the exec fallback draws the recorded casters without moving the batching or recorder "
+        "cursor (leader below K keeps its group)");
+  // A plan that is not batching: its cursor is left alone; ours still restored.
+  shadowbatch::g_batching = false;
+  plan->cursor = 1;
+  pc.state = kPsArmed;
+  pc.cursor = 0;
+  g_fbDrawn = 0;
+  ExecVt1(&exec, nullptr);
+  Check(g_fbDrawn == 1 && plan->cursor == 1 && pc.cursor == 0,
+        "shadow rec A1: without batching only the recorder's cursor is restored");
+  g_pass = oldPass;
+  g_renderTid = oldTid;
+  shadowbatch::g_renderThread = oldBatchTid;
+  shadowbatch::g_cur = oldCur;
+  shadowbatch::g_planActive = oldActive;
+  shadowbatch::g_batching = oldBatching;
+  shadowbatch::g_capture = oldCapture;
+  g_prevOverride = oldPrev;
+  FreeJob(j);
+  delete plan;
+}
+
 void Run() {
+  ExecFallbackCursorTests();
   MeshTests();
   TableTests();
   ProbeCheckTests();

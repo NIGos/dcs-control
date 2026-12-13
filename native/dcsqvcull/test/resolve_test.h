@@ -630,7 +630,36 @@ void ColorIdentity() {
     return v;
   };
   const bool savedAssume = cpass::g_idAssumeForTests;
+  const bool savedStock = cpass::g_rt.cbStock;
   cpass::g_idAssumeForTests = false;
+  cpass::IdReset();
+  auto entries = [] {
+    int n = 0;
+    for (const cpass::IdEntry& x : cpass::g_id) n += x.ps != nullptr;
+    return n;
+  };
+  // C1: constants not the stock ones this frame (a switch to Off seen mid-frame): pending, no check started.
+  cpass::g_rt.cbStock = false;
+  int firstNonStock = -1;
+  if (built) {
+    c->PSSetShader(same, nullptr, 0);
+    firstNonStock = cpass::IdVerdict(c, &o, 0);
+  }
+  const bool nonStockWaits = firstNonStock == cpass::kIdIssued && entries() == 0;
+  cpass::g_rt.cbStock = true;
+  // C2: a second shader while the first check is pending waits (one pair of read-back targets).
+  int firstPending = -1, secondPending = -1;
+  if (built) {
+    c->PSSetShader(same, nullptr, 0);
+    c->PSSetConstantBuffers(0, 1, &b0);
+    c->PSSetShaderResources(1, 1, &lumSrv);
+    firstPending = cpass::IdVerdict(c, &o, 0);
+    c->PSSetShader(diff, nullptr, 0);
+    secondPending = cpass::IdVerdict(c, &o, 0);
+  }
+  const bool oneAtATime = firstPending == cpass::kIdIssued && secondPending == cpass::kIdIssued && entries() == 1;
+  Check(!built || (nonStockWaits && oneAtATime),
+        "C1/C2: the tone-map identity check starts only on a frame with the stock constants, one check at a time");
   cpass::IdReset();
   int firstSame = -1, firstDiff = -1;
   const int vSame = built ? verdict(same, &firstSame) : -1;
@@ -644,6 +673,7 @@ void ColorIdentity() {
   const float worst = cpass::g_idMaxDiff;
   cpass::IdReset();
   cpass::g_idAssumeForTests = savedAssume;
+  cpass::g_rt.cbStock = savedStock;
   Check(built && firstSame == cpass::kIdIssued && vSame == cpass::kIdSame && firstDiff == cpass::kIdIssued &&
             vDiff == cpass::kIdDiffers && restored,
         "F3: Mode 0 swaps DCS's tone map only after its output equals the stock replica's (WARP: the replica's own "

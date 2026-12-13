@@ -587,6 +587,41 @@ inline HMODULE ShadowingD3d11() {
   const HMODULE byName = GetModuleHandleW(L"d3d11.dll");
   return byName && byName != SystemD3d11() ? byName : nullptr;
 }
+// F1: d3d11's own entry: fixation_depth.h's InD3d11 once registered (it also counts the submit thread's private-table
+// stubs), else the system d3d11.dll's image.
+inline bool (*g_inD3d11)(const void* p) = nullptr;
+inline bool InSystemD3d11Image(const void* p) {
+  static uintptr_t lo = 0, hi = 0;
+  if (!lo) {
+    const HMODULE d3d = SystemD3d11();
+    if (!d3d) return false;
+    const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(d3d);
+    const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS*>(reinterpret_cast<const uint8_t*>(d3d) + dos->e_lfanew);
+    hi = reinterpret_cast<uintptr_t>(d3d) + nt->OptionalHeader.SizeOfImage;
+    lo = reinterpret_cast<uintptr_t>(d3d);
+  }
+  const uintptr_t a = reinterpret_cast<uintptr_t>(p);
+  return a >= lo && a < hi;
+}
+// F1: an entry a re-arm may take as d3d11's original: d3d11's own, or the very entry seen when the hook first went in
+// (a device proxy's, e.g. ReShade's wrapper). Any other (a hook another program put in after ours, which may hold ours
+// as its original) is refused: adopting it and writing ours on top makes the two forward to each other until the
+// stack runs out.
+inline bool AdoptableOrig(const void* cur, const void* seenAtInstall) {
+  if (!cur) return false;
+  if (seenAtInstall && cur == seenAtInstall) return true;
+  const auto in = g_inD3d11;
+  return in ? in(cur) : InSystemD3d11Image(cur);
+}
+inline std::atomic<uint64_t> g_foreignRearmRefused{0};  // F1: re-arms refused over a foreign entry (all modules)
+// F1 for hooks armed again and again (no separate install): the first arm's entry is the one seen at install (kept
+// in `seen`); true when cur may be taken as the original, else counted.
+inline bool AdoptOnArm(void* cur, void*& seen) {
+  if (!seen) seen = cur;
+  if (AdoptableOrig(cur, seen)) return true;
+  g_foreignRearmRefused.fetch_add(1, std::memory_order_relaxed);
+  return false;
+}
 
 // One pointer write; false when the page refused it (made read-only again by another writer meanwhile).
 bool WritePointerSeh(void** slot, void* value) {

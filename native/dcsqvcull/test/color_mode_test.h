@@ -1749,7 +1749,11 @@ inline void GlareHalfRig() {
             narrow.obj.LevelAlloc(0) == 10,
         hw ? "f7 GlareHalfAlloc rig (hardware): objects at 640 / 20 / 10" : "f7 GlareHalfAlloc rig (WARP): objects at 640 / 20 / 10");
   if (made) {
+    // C3: the glare textures are made on the first glare run, not with the pass.
+    const bool noneAtCreate = !full.obj.tex[0][0] && !full.obj.tmp[0] && !half.obj.tex[0][0] && !narrow.obj.tex[0][0];
     const std::vector<std::vector<uint8_t>> a = GlareSequence(full);
+    Check(noneAtCreate && full.obj.tex[0][0] && full.obj.tex[1][cpass::Objects::kTxPerEye - 1] && full.obj.tmp[2],
+          "C3: the glare / night-vision textures come on the first glare run, not with the colour pass");
     const uint64_t up0 = cpass::g_glareUpsizes.load(), big0 = cpass::g_glareTooBig.load();
     const std::vector<std::vector<uint8_t>> b = GlareSequence(half);
     const bool noUpsize = cpass::g_glareUpsizes.load() == up0 && cpass::g_glareTooBig.load() == big0;

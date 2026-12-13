@@ -349,6 +349,7 @@ void __fastcall HookCollect(void* self, uint32_t count, uint8_t* infos, uint8_t*
 
   if (!po) {  // never installed in PerceptionOnly; skipped outright
     if (allocslab::g_state.load(std::memory_order_relaxed) > 0) allocslab::OnCollect();
+    if (frameheap::g_state.load(std::memory_order_relaxed) == 1) frameheap::OnCollect();  // R3: a new slab generation
     if (directupload::g_state.load(std::memory_order_relaxed) > 0) directupload::OnCollect();
     // Cost weights: only while on (the census request of a motion profile runs it once while off too); never again
     // after a contained fault (partw::g_faulted).
@@ -630,7 +631,8 @@ void ApplyWaterSkip(bool engineOff) {
 }
 
 // F9 (water_merge.h): the merge hook (an engine part: off with the kill switch), its frustum instrument and DCS's logic
-// wait read (measure only). Each installs only on Visualizer.dll of DCS 2.9.32.30490 and only once its key is on.
+// wait read (measure only). Each installs only once its key is on and its Visualizer.dll code is found by content
+// (resolver levers WaterMerge / LogicWait; the PE stamp decides nothing).
 void ApplyWaterMerge(bool engineOff) {
   wmerge::Apply(engineOff ? 0 : g_cfg.waterMerge, g_cfg.waterFrustumLog, g_cfg.waterMergeLogSec);
   wmerge::ApplyTap(g_cfg.waterFrustumLog);

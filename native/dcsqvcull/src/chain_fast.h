@@ -756,6 +756,7 @@ void** g_createSlot = nullptr;
 CreateCsFn g_createOrig = nullptr;
 void** g_setSlot = nullptr;
 SetCsFn g_setOrig = nullptr;
+void* g_setSeen = nullptr;  // F1: the slot's entry when the hook went in (a device proxy's is adoptable)
 ID3D11DeviceContext* g_ctx = nullptr;  // DCS's immediate context (AddRef)
 ID3D11Device* g_dcsDev = nullptr;
 // shcat_capture.h ([Diag] ShaderCatalog, measure only): told of every compute shader DCS creates; nullptr unless on.
@@ -970,6 +971,11 @@ void RearmSet() {
     g_setRefused.fetch_add(1, std::memory_order_relaxed);
     return;
   }
+  if (!d3ds::AdoptableOrig(cur, g_setSeen)) {  // F1: another program's hook went in after ours: left on top
+    g_setRefused.fetch_add(1, std::memory_order_relaxed);
+    d3ds::g_foreignRearmRefused.fetch_add(1, std::memory_order_relaxed);
+    return;
+  }
   g_setOrig = reinterpret_cast<SetCsFn>(cur);
   d3ds::WriteTablePointer(slot, reinterpret_cast<void*>(&H_CSSetShader));
   g_setRearms.fetch_add(1, std::memory_order_relaxed);
@@ -1013,6 +1019,7 @@ bool InstallSet() {
   }
   d3ds::WriteTablePointer(&vt[slot], reinterpret_cast<void*>(&H_CSSetShader));
   g_setOrig = reinterpret_cast<SetCsFn>(orig);
+  g_setSeen = orig;
   g_setSlot = &vt[slot];
   g_ctx = ctx;
   g_dcsDev = dev;
@@ -1104,6 +1111,7 @@ std::atomic<bool> g_identReopen{false};     // a mission load since the window e
 void** g_idVt = nullptr;
 int g_idSlot[2] = {-1, -1};  // Dispatch, DispatchIndirect
 void* volatile g_idOrig[2] = {};
+void* g_idSeen[2] = {};  // F1: the entries when the probe hooks went in
 std::atomic<void*> g_classified[kDiagCap];
 struct Cand {
   ID3D11ComputeShader* cs;  // AddRef
@@ -1221,6 +1229,10 @@ void RearmId(ID3D11DeviceContext* c) {
     // R48: never over another hook of ours (gpu_pass_timing.h's Dispatch entries re-arm after each call, as this
     // probe does: each would take the other as its original). shader_fast.h's Dispatch hook: the same rule there.
     if (d3ds::InPayload(cur)) continue;
+    if (!d3ds::AdoptableOrig(cur, g_idSeen[i])) {  // F1: another program's hook after ours: left on top
+      d3ds::g_foreignRearmRefused.fetch_add(1, std::memory_order_relaxed);
+      continue;
+    }
     g_idOrig[i] = cur;
     d3ds::WriteTablePointer(&vt[g_idSlot[i]], kIdHooks[i]);
   }
@@ -1242,7 +1254,7 @@ bool InstallId() {
   g_idSlot[1] = DcsQv_ContextSlot("DispatchIndirect");
   if (g_idSlot[0] < 0 || g_idSlot[1] < 0 || !g_ctx) return false;
   g_idVt = *reinterpret_cast<void***>(g_ctx);
-  for (int i = 0; i < 2; ++i) g_idOrig[i] = g_idVt[g_idSlot[i]];
+  for (int i = 0; i < 2; ++i) g_idSeen[i] = g_idOrig[i] = g_idVt[g_idSlot[i]];
   g_identStop = false;
   g_identOn = true;
   for (int i = 0; i < 2; ++i) d3ds::WriteTablePointer(&g_idVt[g_idSlot[i]], kIdHooks[i]);
