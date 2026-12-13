@@ -60,7 +60,16 @@ static_assert(offsetof(DcsVrStatusV1, nr_gpu_ms) == 64U && offsetof(DcsVrStatusV
 inline constexpr std::uint64_t kDcsVrStatusStaleMs = 2000U;
 
 // "virtual-key:modifiers" in decimal (Ctrl 1, Alt 2, Shift 4), as DCSVR_NR_HOTKEY.
-struct DiagnosticHotkey { unsigned virtual_key{}, modifiers{}; };
+// DCS Control (0227, GitHub #71): or a joystick button, "joy:VVVV:PPPP:B": the
+// device's USB vendor and product ids in four hex digits each (as winmm
+// reports them, JOYCAPS wMid and wPid) and the button, 1-32. virtual_key is
+// then 0; the layer polls the button itself (xrfg::JoystickButtons).
+struct DiagnosticHotkey {
+    unsigned virtual_key{}, modifiers{};
+    unsigned joy_vendor{}, joy_product{}, joy_button{};
+    [[nodiscard]] bool joystick() const noexcept { return joy_button != 0; }
+    [[nodiscard]] bool set() const noexcept { return virtual_key != 0 || joy_button != 0; }
+};
 [[nodiscard]] bool parse_diagnostic_hotkey(std::string_view text, DiagnosticHotkey& hotkey) noexcept;
 [[nodiscard]] std::string diagnostic_hotkey_label(const DiagnosticHotkey& hotkey);
 // The key plus exactly the chosen modifiers, so Alt+Shift+F12 does not fire on

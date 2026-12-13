@@ -24,6 +24,35 @@ bool load_dcsvr_status(const DcsVrStatusV1& shared, DcsVrStatusV1& out) noexcept
 }
 
 bool parse_diagnostic_hotkey(std::string_view text, DiagnosticHotkey& hotkey) noexcept {
+    // DCS Control (0227): "joy:VVVV:PPPP:B", a joystick button.
+    if (text.size() >= 4 && (text[0] == 'j' || text[0] == 'J') && (text[1] == 'o' || text[1] == 'O') &&
+        (text[2] == 'y' || text[2] == 'Y') && text[3] == ':') {
+        const auto rest = text.substr(4);
+        if (rest.size() < 11 || rest.size() > 12 || rest[4] != ':' || rest[9] != ':') return false;
+        const auto hex = [](std::string_view digits, unsigned& value) noexcept {
+            value = 0;
+            for (const char c : digits) {
+                const unsigned d = c >= '0' && c <= '9' ? static_cast<unsigned>(c - '0')
+                    : c >= 'a' && c <= 'f' ? static_cast<unsigned>(c - 'a' + 10)
+                    : c >= 'A' && c <= 'F' ? static_cast<unsigned>(c - 'A' + 10) : 16U;
+                if (d > 15U) return false;
+                value = value * 16U + d;
+            }
+            return true;
+        };
+        unsigned vendor = 0, product = 0, button = 0;
+        if (!hex(rest.substr(0, 4), vendor) || !hex(rest.substr(5, 4), product)) return false;
+        for (const char c : rest.substr(10)) {
+            if (c < '0' || c > '9') return false;
+            button = button * 10U + static_cast<unsigned>(c - '0');
+        }
+        if (button == 0 || button > 32) return false;
+        hotkey = {};
+        hotkey.joy_vendor = vendor;
+        hotkey.joy_product = product;
+        hotkey.joy_button = button;
+        return true;
+    }
     const auto colon = text.find(':');
     if (colon == std::string_view::npos || colon == 0 || colon + 1 >= text.size()) return false;
     unsigned values[2]{};
@@ -41,6 +70,7 @@ bool parse_diagnostic_hotkey(std::string_view text, DiagnosticHotkey& hotkey) no
 }
 
 std::string diagnostic_hotkey_label(const DiagnosticHotkey& hotkey) {
+    if (hotkey.joystick()) return "Joy button " + std::to_string(hotkey.joy_button); // 0227
     if (!hotkey.virtual_key) return {};
     std::string label;
     if (hotkey.modifiers & 1U) label += "Ctrl+";
@@ -340,7 +370,7 @@ std::vector<DiagnosticLine> format_diagnostic_lines(const DiagnosticInputs& in) 
         vram.text = format_vram_line(in.vram, vram.color);
         lines.push_back(std::move(vram));
     }
-    if (in.hotkey.virtual_key)
+    if (in.hotkey.set())
         lines.push_back({diagnostic_hotkey_label(in.hotkey) + ": hide", DiagnosticColor::grey});
     return lines;
 }

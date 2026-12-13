@@ -1,5 +1,6 @@
 #include "xrfg/openxr_fps_overlay.hpp"
 #include "xrfg/steamvr_delivery.hpp"
+#include "xrfg/joystick_buttons.hpp" // DCS Control (0227)
 #include <openxr/openxr_platform.h>
 #include <windows.h>
 #include <wrl/client.h>
@@ -111,6 +112,17 @@ struct OpenXrFpsOverlay::Impl {
     Surface panel;
     DiagnosticToggle toggle;
     DiagnosticHotkey hotkey;
+    // DCS Control (0227, GitHub #71): the joystick buttons bound to the
+    // in-flight keys, polled on a thread of their own (none bound: no thread,
+    // winmm not loaded); hotkey's slot there, -1 for a keyboard key.
+    std::unique_ptr<JoystickButtons> joysticks;
+    int hotkey_joystick{-1};
+    // Held now: the key with exactly its modifiers, or the bound button.
+    [[nodiscard]] bool key_down(const DiagnosticHotkey& key, int joystick_slot) const noexcept {
+        if (key.joystick()) return joysticks && joysticks->down(joystick_slot);
+        return key.virtual_key && diagnostic_hotkey_down(key,
+            [](unsigned vk) { return (GetAsyncKeyState(static_cast<int>(vk)) & 0x8000) != 0; });
+    }
     GenerationStatus generation;
     // DCS VR Control (0007).
     VramStatus vram;
@@ -541,9 +553,8 @@ struct OpenXrFpsOverlay::Impl {
         if (!info || info->type != XR_TYPE_FRAME_END_INFO) return false;
         application_counter.submitted(now, false);
         // Every frame, so a short press is not missed between refreshes.
-        if (hotkey.virtual_key && toggle.poll(diagnostic_hotkey_down(hotkey,
-                [](unsigned key) { return (GetAsyncKeyState(static_cast<int>(key)) & 0x8000) != 0; }),
-                game_in_foreground()))
+        // DCS Control (0227): or its joystick button.
+        if (hotkey.set() && toggle.poll(key_down(hotkey, hotkey_joystick), game_in_foreground()))
             next_refresh = now;
         if (now < next_refresh) return false;
         next_refresh = now + 250'000'000;
@@ -770,6 +781,13 @@ OpenXrFpsOverlay::OpenXrFpsOverlay(XrInstance instance, XrSession session, XrSys
     if (!parse_diagnostic_hotkey(environment("DCSVR_DEPTH_HOTKEY"), impl_->depth_hotkey)) impl_->depth_hotkey = {};
     if (!parse_diagnostic_hotkey(environment("DCSVR_FARDEPTH_HOTKEY"), impl_->far_depth_hotkey)) impl_->far_depth_hotkey = {};
     impl_->toggle = DiagnosticToggle(environment("DCSVR_DIAG_OVERLAY") == "1");
+    // DCS Control (0227): a joystick button for the panel's key.
+    try {
+        auto joysticks = std::make_unique<JoystickButtons>();
+        if (impl_->hotkey.joystick())
+            impl_->hotkey_joystick = joysticks->watch(impl_->hotkey.joy_vendor, impl_->hotkey.joy_product, impl_->hotkey.joy_button);
+        if (joysticks->start()) impl_->joysticks = std::move(joysticks);
+    } catch (...) {}
 }
 OpenXrFpsOverlay::~OpenXrFpsOverlay() = default;
 

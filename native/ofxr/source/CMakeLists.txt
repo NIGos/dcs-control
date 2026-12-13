@@ -82,6 +82,14 @@ if(XRFG_BUILD_TESTS)
         target_compile_definitions(xrfg_diagnostic_overlay_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
     endif()
     add_test(NAME xrfg_diagnostic_overlay_tests COMMAND xrfg_diagnostic_overlay_tests)
+    # DCS Control (0227, GitHub #71): joystick buttons for the in-flight keys.
+    add_executable(xrfg_joystick_binding_tests tests/joystick_binding_tests.cpp)
+    target_link_libraries(xrfg_joystick_binding_tests PRIVATE xrfg_core)
+    if(MSVC)
+        target_compile_options(xrfg_joystick_binding_tests PRIVATE /W4 /permissive- /EHsc)
+        target_compile_definitions(xrfg_joystick_binding_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+    endif()
+    add_test(NAME xrfg_joystick_binding_tests COMMAND xrfg_joystick_binding_tests)
     # DCS VR Control latency controls: 3X release delay, told display time,
     # adaptive 2X/3X.
     add_executable(xrfg_latency_control_tests tests/latency_control_tests.cpp)
@@ -760,6 +768,7 @@ if(WIN32 AND XRFG_BUILD_LAYER)
 
     add_library(xrfg_fps_overlay STATIC
         src/layer/openxr_fps_overlay.cpp
+        src/layer/joystick_buttons.cpp
         src/layer/steamvr_delivery.cpp)
     target_include_directories(xrfg_fps_overlay PUBLIC include "${XRFG_OPENXR_SDK_ROOT}/include")
     target_include_directories(xrfg_fps_overlay PRIVATE "${XRFG_OPENVR_INCLUDE_DIR}")
