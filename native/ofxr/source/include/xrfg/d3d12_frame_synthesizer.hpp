@@ -974,6 +974,12 @@ public:
         std::uint32_t timeout_milliseconds) noexcept;
 
     [[nodiscard]] HRESULT wait_for_idle() noexcept;
+    // DCS Control (0232): as wait_for_idle, except that a plain time-out
+    // (HRESULT_FROM_WIN32(ERROR_TIMEOUT): the GPU still busy past the 2 s
+    // bound) leaves synthesis and the history's capture on, so a control
+    // change that tries again later needs no rebuild. Any other failure turns
+    // them off, as wait_for_idle does.
+    [[nodiscard]] HRESULT wait_for_idle_for_retry() noexcept;
 
     // DCS VR Control (0008): the runtime's visibility mask
     // (XR_KHR_visibility_mask, VISIBLE_TRIANGLE_MESH) for view `view` (0, 1):

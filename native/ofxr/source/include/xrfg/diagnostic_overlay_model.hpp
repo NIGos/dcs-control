@@ -359,12 +359,19 @@ struct DiagnosticInputs {
 // moving this process's memory out to system RAM there.
 [[nodiscard]] std::string format_vram_line(const VramStatus& vram, DiagnosticColor& color);
 [[nodiscard]] std::vector<DiagnosticLine> format_diagnostic_lines(const DiagnosticInputs& inputs);
+// DCS Control (0232): what the panel draws. Visible: format_diagnostic_lines
+// alone - the Framegen line already names the mode the frame generation key
+// chose (0228), and its line inserted first pushed the full panel's last line
+// (VRAM or the hide hint) off and shifted every other for 2.5 s. Hidden: the
+// key's line `flash` alone (empty when there is none), drawn in the strip.
+[[nodiscard]] std::vector<DiagnosticLine> diagnostic_panel_lines(
+    const DiagnosticInputs& inputs, const std::string& flash, bool panel_visible);
 
 inline constexpr std::uint32_t kDiagnosticPanelWidth = 768;
-inline constexpr std::uint32_t kDiagnosticPanelHeight = 216;
+inline constexpr std::uint32_t kDiagnosticPanelHeight = 216; // DCS Control (0018, 0023): two more lines (0026: the dual camera shares Depth boost's)
 // DCS Control (0228): the strip of the panel's image (its first line) shown
 // alone for a moment after the frame generation key, the panel being hidden.
-inline constexpr std::uint32_t kDiagnosticPanelFlashHeight = 32; // DCS Control (0018, 0023): two more lines (0026: the dual camera shares Depth boost's)
+inline constexpr std::uint32_t kDiagnosticPanelFlashHeight = 32;
 // Characters per line at the panel's fixed glyph scale; longer lines are cut.
 [[nodiscard]] std::size_t diagnostic_panel_columns(std::uint32_t width) noexcept;
 // Premultiplied RGBA (or BGRA) with a translucent dark background.

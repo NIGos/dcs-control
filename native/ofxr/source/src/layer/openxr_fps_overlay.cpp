@@ -647,8 +647,8 @@ struct OpenXrFpsOverlay::Impl {
     // What the locked middle step hands the unlocked drawing step.
     struct RefreshDraw {
         bool counter{}, panel{}, bgra{};
-        // DCS Control (0228): the key's line, first on the panel; flash_only:
-        // the panel is hidden, so that line alone, in a strip of the panel.
+        // DCS Control (0228): the key's line; flash_only: the panel is hidden,
+        // so that line alone, in a strip of the panel (0232: drawn only then).
         std::string flash;
         bool flash_only{};
         std::uint32_t number_width{}, number_height{}, panel_width{}, panel_height{};
@@ -933,10 +933,9 @@ void OpenXrFpsOverlay::application_frame(const XrFrameEndInfo* info) noexcept {
             impl.read_pupil(draw.inputs);
             impl.read_periphery(draw.inputs);
             impl.read_far_depth(draw.inputs);
-            // DCS Control (0228): the key's line first, or alone.
-            std::vector<DiagnosticLine> lines;
-            if (!draw.flash_only) lines = format_diagnostic_lines(draw.inputs);
-            if (!draw.flash.empty()) lines.insert(lines.begin(), {draw.flash, DiagnosticColor::white});
+            // DCS Control (0228): the key's line alone while the panel is hidden;
+            // 0232: never inserted into the visible panel (its Framegen line names the mode).
+            const std::vector<DiagnosticLine> lines = diagnostic_panel_lines(draw.inputs, draw.flash, !draw.flash_only);
             panel_pixels = rasterize_diagnostic_panel(draw.panel_width, draw.panel_height, lines, draw.bgra);
         }
         std::scoped_lock lock(impl.mutex);

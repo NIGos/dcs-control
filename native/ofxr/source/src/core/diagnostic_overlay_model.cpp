@@ -430,6 +430,15 @@ std::vector<DiagnosticLine> format_diagnostic_lines(const DiagnosticInputs& in) 
     return lines;
 }
 
+// DCS Control (0232).
+std::vector<DiagnosticLine> diagnostic_panel_lines(
+    const DiagnosticInputs& inputs, const std::string& flash, bool panel_visible) {
+    if (panel_visible) return format_diagnostic_lines(inputs);
+    std::vector<DiagnosticLine> lines;
+    if (!flash.empty()) lines.push_back({flash, DiagnosticColor::white});
+    return lines;
+}
+
 namespace {
 // Original 5x7 bitmap glyphs, rows top to bottom, bit 4 leftmost. Lowercase
 // letters are drawn as capitals; anything unknown as '?'.

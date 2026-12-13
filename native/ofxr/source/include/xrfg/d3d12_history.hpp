@@ -114,6 +114,10 @@ public:
     void cancel_consumer(const D3D12HistoryConsumerLease& lease) noexcept;
 
     [[nodiscard]] HRESULT wait_for_idle() noexcept;
+    // DCS Control (0232): as wait_for_idle, except that a plain time-out
+    // (HRESULT_FROM_WIN32(ERROR_TIMEOUT)) leaves capture on (a control change
+    // tries again later); any other failure turns it off.
+    [[nodiscard]] HRESULT wait_for_idle_for_retry() noexcept;
 
     [[nodiscard]] HRESULT invalidate() noexcept;
 

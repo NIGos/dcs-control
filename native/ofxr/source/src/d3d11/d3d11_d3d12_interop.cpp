@@ -772,12 +772,16 @@ struct D3D11D3D12SwapchainInterop::Impl {
         xrfg::FrameHoldFenceWait frame_hold_fence; // DCS Control (0048)
         // DCS Control (0226, audit F4): bounded like the other GPU waits (2 s, as the bridge's wait_for_idle and the
         // synthesizer since 0029), and the fence is read again after each wake: fence_event is auto-reset, so an
-        // older registration could end the wait early. A wait that runs out disables the interop and reports the
-        // time-out; the destructor then keeps its resources instead of destroying them with GPU work in flight, and
+        // older registration could end the wait early. A wait that runs out reports the time-out; the destructor
+        // then keeps its resources instead of destroying them with GPU work in flight, and
         // xrDestroySwapchain / xrDestroySession return instead of hanging DCS at exit or VR restart.
+        // DCS Control (0232): a plain time-out (the GPU still busy past 2 s) no longer disables the interop: its
+        // resources are intact and the caller decides (a control change tries again on a later frame). Before, a
+        // frame generation key press during a long GPU stall lost generation for the session, since only initialize
+        // turns the interop back on. A removed device or a failed arm still disables it.
         const HRESULT result = xrfg::wait_fence_event(
             d3d12_fence.Get(), fence_event, last_fence_value, 2000);
-        if (FAILED(result)) {
+        if (FAILED(result) && result != HRESULT_FROM_WIN32(WAIT_TIMEOUT)) {
             enabled = false;
         }
         return result;

@@ -12188,7 +12188,13 @@ struct D3D12FrameSynthesizer::Impl {
         return S_OK;
     }
 
-    [[nodiscard]] HRESULT wait_for_idle() noexcept {
+    // DCS Control (0232): keep_on_timeout (wait_for_idle_for_retry): a plain
+    // time-out (ERROR_TIMEOUT, the GPU still busy past kFenceWaitBoundMs)
+    // leaves synthesis on; any other failure turns it off, as always.
+    [[nodiscard]] HRESULT wait_for_idle(bool keep_on_timeout = false) noexcept {
+        const auto disable = [&](HRESULT failure) noexcept {
+            if (!keep_on_timeout || failure != HRESULT_FROM_WIN32(ERROR_TIMEOUT)) synthesis_enabled = false;
+        };
         // DCS Control (0056): the restores counted since the last summary
         // (result=24) logged now, not lost with the synthesizer.
         log_hud_restore_summary(true);
@@ -12201,7 +12207,7 @@ struct D3D12FrameSynthesizer::Impl {
         }
         result = wait_for_fence(fence.Get(), last_submitted_fence_value);
         if (FAILED(result)) {
-            synthesis_enabled = false;
+            disable(result);
             return result;
         }
         if (backend == D3D12OpticalFlowBackend::nvidia) {
@@ -12209,13 +12215,13 @@ struct D3D12FrameSynthesizer::Impl {
                 nvidia_fence.Get(),
                 last_nvidia_fence_value);
             if (FAILED(result)) {
-                synthesis_enabled = false;
+                disable(result);
                 return result;
             }
         }
-        result = history->wait_for_idle();
+        result = keep_on_timeout ? history->wait_for_idle_for_retry() : history->wait_for_idle();
         if (FAILED(result)) {
-            synthesis_enabled = false;
+            disable(result);
         }
         // DCS Control (0035): everything has completed: every slot's depth
         // counters can be read, in the order they were recorded.
@@ -12685,6 +12691,15 @@ HRESULT D3D12FrameSynthesizer::wait_for_idle() noexcept {
     try {
         std::scoped_lock lock(mutex_);
         return impl_ == nullptr ? S_OK : impl_->wait_for_idle();
+    } catch (...) {
+        return E_FAIL;
+    }
+}
+
+HRESULT D3D12FrameSynthesizer::wait_for_idle_for_retry() noexcept {
+    try {
+        std::scoped_lock lock(mutex_);
+        return impl_ == nullptr ? S_OK : impl_->wait_for_idle(true);
     } catch (...) {
         return E_FAIL;
     }

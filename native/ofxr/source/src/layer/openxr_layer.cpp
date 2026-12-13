@@ -17,6 +17,7 @@
 #include "xrfg/free_slots.hpp" // DCS Control (0210)
 #include "xrfg/frame_contract_reader.hpp" // DCS Control (0190)
 #include "xrfg/embedded_control.hpp"
+#include "xrfg/control_retry.hpp" // DCS Control (0232)
 #include "xrfg/provider_api.hpp"
 #include <atomic>
 #include "xrfg/openxr_fps_overlay.hpp"
@@ -1291,6 +1292,9 @@ struct SessionState {
     std::unique_ptr<xrfg::embedded::LiveIniWatcher> live_ini;
     std::uint64_t control_revision{}; // frame_call_mutex
     bool control_reconfigure_required{};
+    // DCS Control (0232): a control change whose GPU wait ran out, tried again
+    // on a later frame (frame_call_mutex).
+    xrfg::ControlRetry control_retry;
     std::atomic<bool> menu_enabled{true};
     std::atomic<bool> generation_steady_state_established{false};
     bool manual_stop_applied{}; // frame_call_mutex; terminal for this XrSession.
@@ -19716,6 +19720,14 @@ void consume_application_frame(
 void apply_embedded_control(const std::shared_ptr<SessionState>& state) {
     const auto control = xrfg::embedded::snapshot();
     if (state->control_revision == control.revision) return;
+    // DCS Control (0232): a change whose GPU wait ran out is tried again once
+    // its delay has passed (xrfg::ControlRetry), generation bypassed meanwhile.
+    if (!state->control_retry.may_attempt(steady_nanoseconds(std::chrono::steady_clock::now()))) return;
+    // What the session composed with before this try: a try that times out
+    // puts it back, so the next try sees the same change (and rebuilds only
+    // when this one had to).
+    const auto previous_backend = state->optical_flow_backend;
+    const auto previous_options = state->nvidia_options;
     // DCS Control (0123): whether generation ran before this revision (a
     // settings-only change then leaves an arming thread alone, below).
     const bool was_enabled = state->menu_enabled.load();
@@ -19806,7 +19818,9 @@ void apply_embedded_control(const std::shared_ptr<SessionState>& state) {
         // the generation that exists is reconfigured below.
         if (chain->frame_generation && chain->frame_generation->synthesizer) {
             auto& synthesis = chain->frame_generation->synthesizer;
-            result = synthesis->wait_for_idle();
+            // DCS Control (0232): a plain time-out leaves synthesis on (tried
+            // again below, no rebuild); 0.7.6 waited here without a bound.
+            result = synthesis->wait_for_idle_for_retry();
             // Foveated layers: the periphery layer's swapchains keep their
             // own flow scale (state->nvidia_options is `options` by now, so
             // without the key this is `options`).
@@ -19839,13 +19853,23 @@ void apply_embedded_control(const std::shared_ptr<SessionState>& state) {
                 log_synthesizer_settings(*chain, *synthesis, changed ? 3U : 2U);
             }
         }
-        if (SUCCEEDED(result) && chain->d3d12_history) result = chain->d3d12_history->wait_for_idle();
+        if (SUCCEEDED(result) && chain->d3d12_history) result = chain->d3d12_history->wait_for_idle_for_retry();
         if (SUCCEEDED(result) && chain->frame_generation && chain->frame_generation->interop)
             result = chain->frame_generation->interop->wait_for_idle();
         chain->last_released_capture.reset();
         chain->last_released_motion_vectors.reset();
         if (FAILED(result)) break;
     }
+    // DCS Control (0232): a wait that ran out with the GPU still busy (a
+    // mission load, the F10 map, a shader compile) leaves every object on
+    // (wait_for_idle_for_retry, the D3D11 interop's wait), so nothing is
+    // disabled for the session and nothing needs a rebuild: the revision stays
+    // pending, generation stays bypassed (menu_enabled false, as above) and a
+    // later frame tries again (ControlRetry: 0.5, 1, 2, then every 4 s). The
+    // session's configuration goes back to what it was, so that try sees the
+    // same change. Logged once per burst: embedded_configuration with the
+    // time-out as result, a= the revision, c=2.
+    const bool timed_out = FAILED(result) && xrfg::is_plain_wait_timeout(result);
     // OptiScaler sees the desired menu value during its earlier DLSS evaluate.
     // A disable stops new publications there. Keep the private snapshot slots
     // alive: the DLSS command list that recorded their CopyResource operations
@@ -19859,8 +19883,20 @@ void apply_embedded_control(const std::shared_ptr<SessionState>& state) {
         if (SUCCEEDED(result)) {
             state->optical_flow_backend = backend;
             state->nvidia_options = options;
+        } else if (timed_out) {
+            state->optical_flow_backend = previous_backend;
+            state->nvidia_options = previous_options;
         }
     }
+    if (timed_out) {
+        state->menu_enabled = false;
+        if (state->control_retry.timed_out(steady_nanoseconds(std::chrono::steady_clock::now()))) {
+            xrfg::bridge_flight_logger().event(xrfg::BridgeFlightOperation::embedded_configuration,
+                result, control.revision, optical_flow_configuration_code(backend, options), 2);
+        }
+        return;
+    }
+    state->control_retry.settled();
     state->control_revision = control.revision;
     state->control_reconfigure_required = FAILED(result);
     state->menu_enabled = SUCCEEDED(result) && wanted_enabled;

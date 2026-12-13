@@ -734,7 +734,9 @@ struct D3D12SwapchainHistory::Impl {
         }
     }
 
-    [[nodiscard]] HRESULT wait_for_idle() noexcept {
+    // DCS Control (0232): keep_on_timeout (wait_for_idle_for_retry): a plain
+    // time-out leaves capture on; any other failure turns it off, as always.
+    [[nodiscard]] HRESULT wait_for_idle(bool keep_on_timeout = false) noexcept {
         if (completion_unknown) {
             capture_enabled = false;
             return HRESULT_FROM_WIN32(ERROR_IO_INCOMPLETE);
@@ -745,15 +747,18 @@ struct D3D12SwapchainHistory::Impl {
             }
         }
 
+        const auto disable = [&](HRESULT failure) noexcept {
+            if (!keep_on_timeout || failure != HRESULT_FROM_WIN32(ERROR_TIMEOUT)) capture_enabled = false;
+        };
         HRESULT result = wait_for_fence(producer_fence.Get(), last_submitted_fence_value);
         if (FAILED(result)) {
-            capture_enabled = false;
+            disable(result);
             return result;
         }
         for (const HistorySlot& slot : slots) {
             result = wait_for_fence(slot.consumer_fence.Get(), slot.consumer_fence_value);
             if (FAILED(result)) {
-                capture_enabled = false;
+                disable(result);
                 return result;
             }
         }
@@ -989,6 +994,15 @@ HRESULT D3D12SwapchainHistory::wait_for_idle() noexcept {
     try {
         std::scoped_lock lock(mutex_);
         return impl_ == nullptr ? S_OK : impl_->wait_for_idle();
+    } catch (...) {
+        return E_FAIL;
+    }
+}
+
+HRESULT D3D12SwapchainHistory::wait_for_idle_for_retry() noexcept {
+    try {
+        std::scoped_lock lock(mutex_);
+        return impl_ == nullptr ? S_OK : impl_->wait_for_idle(true);
     } catch (...) {
         return E_FAIL;
     }
