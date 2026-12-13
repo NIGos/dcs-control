@@ -407,5 +407,6 @@ public sealed partial class Notices
         e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Array ? [.. v.EnumerateArray().Where(x => x.ValueKind == JsonValueKind.String).Select(x => x.GetString()!)] : null;
     private static string Clip(string text, int max) => text.Length <= max ? text : text[..max];
     [GeneratedRegex(@"^[a-z0-9][a-z0-9._-]{0,63}$", RegexOptions.CultureInvariant)] private static partial Regex IdRegex();
-    [GeneratedRegex(@"^\d{1,6}(\.\d{1,6}){0,3}$", RegexOptions.CultureInvariant)] private static partial Regex DcsVersionRegex();
+    // [0-9], not \d: \d takes any Unicode digit ("٢", "２"), which int.Parse refuses with a FormatException.
+    [GeneratedRegex(@"^[0-9]{1,6}(\.[0-9]{1,6}){0,3}$", RegexOptions.CultureInvariant)] private static partial Regex DcsVersionRegex();
 }

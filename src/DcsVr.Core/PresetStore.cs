@@ -31,8 +31,35 @@ public sealed class PresetStore(string stateRoot)
 
     /// <summary>The presets by name, as their files are spelled. A file whose name no preset can have (copied in by hand:
     /// too long, double spaces) is left out: every use of the name would refuse it, the page's state included.</summary>
-    public IReadOnlyList<string> List() => !Directory.Exists(Root) ? [] :
-        [.. Directory.EnumerateFiles(Root, "*.json").Select(Path.GetFileNameWithoutExtension).OfType<string>().Where(IsCleanName).Order(StringComparer.CurrentCultureIgnoreCase)];
+    public IReadOnlyList<string> List()
+    {
+        if (!Directory.Exists(Root)) return [];
+        RecoverRenames();
+        return [.. Directory.EnumerateFiles(Root, "*.json").Select(Path.GetFileNameWithoutExtension).OfType<string>().Where(IsCleanName).Order(StringComparer.CurrentCultureIgnoreCase)];
+    }
+
+    /// <summary>A rename that changes only the case goes through &lt;name&gt;.json.renaming (Windows would keep the old
+    /// spelling). Ended between its two moves (a crash, a power cut), the preset would be hidden: a lone .renaming file
+    /// takes its name back. One next to a .json of the same name is left alone. Never throws.</summary>
+    private void RecoverRenames()
+    {
+        lock (RenameGate)
+        {
+            try
+            {
+                foreach (var temporary in Directory.EnumerateFiles(Root, "*.json" + RenamingSuffix))
+                {
+                    var preset = temporary[..^RenamingSuffix.Length];
+                    if (!File.Exists(preset)) File.Move(temporary, preset);
+                }
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        }
+    }
+    private const string RenamingSuffix = ".renaming";
+    /// <summary>Held across a case-only rename's two moves and by <see cref="RecoverRenames"/>, so a List during a rename
+    /// never takes the temporary file for a leftover.</summary>
+    private static readonly Lock RenameGate = new();
     private static bool IsCleanName(string name)
     {
         try { return Clean(name) == name; }
@@ -66,7 +93,7 @@ public sealed class PresetStore(string stateRoot)
         var sameFile = string.Equals(source, target, StringComparison.OrdinalIgnoreCase);
         if (!sameFile && File.Exists(target)) throw new InvalidDataException($"A preset named {Clean(to)} already exists.");
         var wasActive = string.Equals(Active, Clean(from), StringComparison.OrdinalIgnoreCase);
-        if (sameFile) { var temporary = source + ".renaming"; File.Move(source, temporary, true); File.Move(temporary, target); }
+        if (sameFile) lock (RenameGate) { var temporary = source + RenamingSuffix; File.Move(source, temporary, true); File.Move(temporary, target); }
         else File.Move(source, target);
         if (wasActive) SetActive(to);
     }

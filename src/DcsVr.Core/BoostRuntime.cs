@@ -58,6 +58,12 @@ public sealed class BoostRuntime
     private string? _tobiiStatus;
     private FlightDisplay? _display;
     private volatile bool _sessionEnding;
+    /// <summary>This helper stands down for a new launch (handover or RequestStandDown): the programs Free VRAM closed are
+    /// not reopened now, while the new DCS loads; their record stays for the next helper or app start.</summary>
+    private bool _handedOver;
+    /// <summary>DCS's priority before and after <see cref="TuneDcs"/>, when it changed it; set back if this helper stands
+    /// down while that DCS still runs.</summary>
+    private (ProcessPriorityClass Original, ProcessPriorityClass Applied)? _dcsPriorityChange;
 
     private BoostRuntime(VrProfile profile, string stateRoot, string? dcsExecutable, int? dcsPid, string? dcsLog)
     {
@@ -221,7 +227,7 @@ public sealed class BoostRuntime
         try
         {
             using var process = Process.GetProcessById(change.Pid);
-            if (!BoostLedger.SameProcess(change, SafeName(process), process.StartTime.Ticks)) return false;
+            if (!SameRecordedProcess(change, SafeName(process), process.StartTime)) return false;
             if (change.OriginalAffinity != 0) process.ProcessorAffinity = (nint)change.OriginalAffinity;
             if (Enum.TryParse<ProcessPriorityClass>(change.OriginalPriority, out var priority) && !string.Equals(change.OriginalPriority, change.AppliedPriority, StringComparison.Ordinal))
                 process.PriorityClass = priority;
@@ -230,6 +236,16 @@ public sealed class BoostRuntime
         catch (Exception e) when (e is ArgumentException or InvalidOperationException) { return false; } // gone (or exited)
         catch (Exception e) when (IsProcessAccess(e)) { return null; }
     }
+
+    /// <summary>The start time a ledger records for a process: UTC ticks, so a daylight-saving change between the change
+    /// and the restore does not make the same process look like another one.</summary>
+    internal static long StartTicks(DateTime processStart) => processStart.ToUniversalTime().Ticks;
+
+    /// <summary>The recorded process is this one (name and start time). Ledgers written before the start time was kept
+    /// in UTC hold local ticks: those still match.</summary>
+    internal static bool SameRecordedProcess(BoostChange change, string name, DateTime processStart) =>
+        BoostLedger.SameProcess(change, name, StartTicks(processStart))
+        || BoostLedger.SameProcess(change, name, (processStart.Kind == DateTimeKind.Utc ? processStart.ToLocalTime() : processStart).Ticks);
 
     private BoostChange[] _leftover = [];
 
@@ -272,6 +288,59 @@ public sealed class BoostRuntime
                 using (handover) handover.Set();
         }
         catch (Exception e) when (e is UnauthorizedAccessException or IOException or WaitHandleCannotBeOpenedException) { }
+    }
+
+    // What .NET asks for when it opens a named mutex or event (besides MAXIMUM_ALLOWED): SYNCHRONIZE | MUTEX_MODIFY_STATE,
+    // SYNCHRONIZE | EVENT_MODIFY_STATE.
+    internal const uint MutexUserRights = 0x00100001, EventUserRights = 0x00100002;
+
+    /// <summary>The security of the helper mutex and handover event an elevated helper creates: the signed-in user (its
+    /// own account, and the interactive logon for an elevation under another administrator account) may wait on and
+    /// signal them, administrators and SYSTEM keep full control, and the Medium integrity label lets the app and a
+    /// non-elevated helper open them. Without it they get the elevated token's default security (administrators only,
+    /// High integrity): a non-elevated app or helper could neither ask that helper to stand down nor wait for it.</summary>
+    internal static string SharedSddl(string userSid, uint userRights) =>
+        $"D:(A;;0x{userRights:X};;;{userSid})(A;;0x{userRights:X};;;IU)(A;;GA;;;BA)(A;;GA;;;SY)S:(ML;;NW;;;ME)";
+
+    /// <summary>The helper mutex, created with <see cref="SharedSddl"/> when this process is elevated (an existing one is
+    /// opened as it is); a non-elevated helper creates it as before.</summary>
+    internal static Mutex OpenOrCreateMutex(string name, bool elevated)
+    {
+        // The raw handle keeps the object alive (with its security) until .NET has opened the same object by name.
+        using var shared = elevated ? CreateShared(name, MutexUserRights, mutex: true) : null;
+        return new Mutex(initiallyOwned: false, name, out _);
+    }
+
+    /// <summary>The handover event (auto-reset, not set), created as <see cref="OpenOrCreateMutex"/> creates the mutex.</summary>
+    internal static EventWaitHandle OpenOrCreateHandover(string name, bool elevated)
+    {
+        using var shared = elevated ? CreateShared(name, EventUserRights, mutex: false) : null;
+        return new EventWaitHandle(false, EventResetMode.AutoReset, name);
+    }
+
+    /// <summary>Creates (or opens) the named object with <see cref="SharedSddl"/>; null when that fails, and the caller
+    /// then creates it with the default security, as before.</summary>
+    private static SafeWaitHandle? CreateShared(string name, uint userRights, bool mutex)
+    {
+        string? user;
+        try { user = System.Security.Principal.WindowsIdentity.GetCurrent().User?.Value; }
+        catch (System.Security.SecurityException) { return null; }
+        if (user is null) return null;
+        try
+        {
+            if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(SharedSddl(user, userRights), 1, out var descriptor, IntPtr.Zero)) return null;
+            try
+            {
+                var attributes = new SecurityAttributes { Length = Marshal.SizeOf<SecurityAttributes>(), Descriptor = descriptor, InheritHandle = 0 };
+                // Flags 0: the mutex not owned; the event auto-reset and not set, as EventResetMode.AutoReset.
+                var handle = mutex ? CreateMutexExW(ref attributes, name, 0, userRights) : CreateEventExW(ref attributes, name, 0, userRights);
+                if (!handle.IsInvalid) return handle;
+                handle.Dispose();
+                return null;
+            }
+            finally { LocalFree(descriptor); }
+        }
+        catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException) { return null; }
     }
 
     /// <summary>At app start: a monitor mode a helper changed and could not set back (it was ended) is set back now.
@@ -318,7 +387,7 @@ public sealed class BoostRuntime
         if (!profile.UsesBoostHelper) { output.WriteLine("CPU Boost, Free VRAM before flight and Lower the monitor are off in this profile; nothing to do."); return 0; }
 
         Mutex mutex;
-        try { mutex = new Mutex(initiallyOwned: false, MutexName, out _); }
+        try { mutex = OpenOrCreateMutex(MutexName, FreeVram.IsElevated()); }
         catch (UnauthorizedAccessException) { error.WriteLine("CPU Boost is already running (as administrator)."); return 0; }
         using var _mutex = mutex;
         var held = false;
@@ -327,7 +396,7 @@ public sealed class BoostRuntime
         {
             // The helper of the flight before may still be waiting for DCS to restart itself (RestartGrace): a new launch
             // asks it to restore and stand down, so this flight runs with its own profile instead of the last one's.
-            using var handover = new EventWaitHandle(false, EventResetMode.AutoReset, HandoverName);
+            using var handover = OpenOrCreateHandover(HandoverName, FreeVram.IsElevated());
             handover.Set();
             try { held = mutex.WaitOne(HandoverWait); } catch (AbandonedMutexException) { held = true; }
             if (!held)
@@ -440,11 +509,14 @@ public sealed class BoostRuntime
             // A helper started for a new launch (or a launch without one) asks this one to stand down (see Run and
             // RequestStandDown), also while it still waits for its DCS: that DCS never came, and the next one is the new
             // launch's, with its own profile.
-            using var handover = new EventWaitHandle(false, EventResetMode.AutoReset, HandoverName);
-            var (dcs, timedOut) = WaitForDcs(stopping, handover);
+            using var handover = OpenOrCreateHandover(HandoverName, FreeVram.IsElevated());
+            var (dcs, gaveUp) = WaitForDcs(stopping, handover);
+            var timedOut = gaveUp is not null;
             if (dcs is null)
             {
-                Log(timedOut ? $"No DCS ran for {MinDcsLifetime.TotalSeconds:0} s within {AttachTimeout.TotalMinutes:0} minutes; giving up." : "Stopped before DCS appeared.");
+                // A handover was logged where it was seen (WaitForDcs).
+                if (gaveUp is not null) Log(gaveUp);
+                else if (!_handedOver) Log("Stopped before DCS appeared.");
                 WriteStatus(timedOut ? "timeout" : "stopped");
                 output.WriteLine(timedOut ? "CPU Boost gave up waiting for DCS." : "CPU Boost stopped.");
                 return timedOut ? 2 : 0;
@@ -484,7 +556,13 @@ public sealed class BoostRuntime
                         if (signaled == 0) break;
                         if (signaled == 1) { dcsExited = true; break; }
                         // A DCS followed as a restart that is really a new launch: its own helper takes over.
-                        if (signaled == 2 && !first) { Log("A new launch started its own CPU Boost for this DCS; this flight's changes are restored."); break; }
+                        if (signaled == 2 && !first)
+                        {
+                            Log("A new launch started its own CPU Boost for this DCS; this flight's changes are restored.");
+                            _handedOver = true;
+                            RestoreDcsPriority(dcs);
+                            break;
+                        }
                         if (signaled == 2) continue;
                         if (_profile.CpuBoost) ApplyToOthers(dcs.Id);
                         WriteStatus("active");
@@ -508,7 +586,13 @@ public sealed class BoostRuntime
             // The monitor first: it is what the user sees, and a logoff leaves little time.
             RestoreDisplay("Restore");
             ResumeTobii();
-            if (_profile.FreeVram && _profile.FreeVramReopen && !_sessionEnding) ReopenClosed();
+            // Standing down for a new launch: that DCS is loading now, so nothing is reopened. This flight's record
+            // (closed.json, with Reopen after the flight) and an earlier flight's stay as they are: the next helper takes
+            // them over and reopens them after its flight, or, when the new launch starts no helper, the next app start
+            // reopens them once no DCS runs.
+            if (_handedOver && !_sessionEnding && ((_profile.FreeVram && _profile.FreeVramReopen && _closedForVram.Count > 0) || _earlierClosedWaiting))
+                Log("Free VRAM: the closed programs are not reopened while the new launch's DCS loads; they are reopened after that flight or at the next app start.");
+            else if (_profile.FreeVram && _profile.FreeVramReopen && !_sessionEnding) ReopenClosed();
             else if (_earlierClosedWaiting && !_sessionEnding)
             {
                 if (ReopenClosedFile(ClosedPath(Path.GetDirectoryName(_boostDir)!)) is { } reopened) foreach (var line in reopened) Log("Free VRAM (earlier flight): " + line);
@@ -534,11 +618,15 @@ public sealed class BoostRuntime
     /// <summary>Waits for a DCS that has run for <see cref="MinDcsLifetime"/>. The PID from the launch is only a hint:
     /// the Steam edition exits after a few seconds and starts again as <c>DCS.exe --restarted</c>, so once the hinted
     /// process is gone, the DCS started from the launched executable is used. Gives up after
-    /// <see cref="AttachTimeout"/>.</summary>
-    private (Process? Dcs, bool TimedOut) WaitForDcs(ManualResetEventSlim stopping, WaitHandle handover)
+    /// <see cref="AttachTimeout"/>, or once the launched DCS is gone and no DCS from its executable ran within
+    /// <see cref="RestartGrace"/> (DCS ended at startup: the monitor mode and the Tobii pause do not stay for minutes).
+    /// While the launched process runs (DCS's launcher window, kept open for the pilot) it waits up to the timeout.
+    /// Returns the DCS, or the reason it gave up (null when stopped or handed over).</summary>
+    private (Process? Dcs, string? GaveUp) WaitForDcs(ManualResetEventSlim stopping, WaitHandle handover)
     {
         var deadline = DateTime.UtcNow + AttachTimeout;
         var hintGoneLogged = false;
+        var lastSeen = DateTime.UtcNow;
         while (!stopping.IsSet)
         {
             var candidates = DcsCandidates();
@@ -547,6 +635,8 @@ public sealed class BoostRuntime
                 hintGoneLogged = true;
                 Log($"DCS PID {hint} is not running (DCS may have restarted itself); waiting for DCS from {_dcsExecutable ?? "any location"}.");
             }
+            if (_dcsPid is not null && LaunchedDcsGone(candidates, _dcsPid, _dcsExecutable, ref lastSeen, DateTime.UtcNow, RestartGrace))
+                return (null, $"DCS PID {_dcsPid} ended and no DCS started again within {RestartGrace.TotalSeconds:0} s; giving up.");
             if (BoostAttach.Choose(candidates, _dcsPid, _dcsExecutable, MinDcsLifetime, DateTime.UtcNow) is { } pid)
             {
                 var expected = candidates.First(c => c.Pid == pid).StartTime;
@@ -555,17 +645,30 @@ public sealed class BoostRuntime
                 {
                     process = Process.GetProcessById(pid);
                     _ = process.SafeHandle; // opens and keeps the one handle used for the whole session
-                    if (!process.HasExited && process.StartTime == expected) { var attached = process; process = null; return (attached, false); }
+                    // A stand-down asked for just before this DCS started (the new launch's own DCS): never adopted.
+                    if (handover.WaitOne(0)) { _handedOver = true; Log("A new launch started before this flight's DCS appeared; this flight's changes are restored."); return (null, null); }
+                    if (!process.HasExited && process.StartTime == expected) { var attached = process; process = null; return (attached, null); }
                 }
                 catch (Exception e) when (e is ArgumentException || IsProcessAccess(e)) { Log($"Could not open DCS PID {pid}: {e.Message}"); }
                 finally { process?.Dispose(); }
             }
-            if (DateTime.UtcNow >= deadline) return (null, true);
+            if (DateTime.UtcNow >= deadline) return (null, $"No DCS ran for {MinDcsLifetime.TotalSeconds:0} s within {AttachTimeout.TotalMinutes:0} minutes; giving up.");
             var signaled = WaitHandle.WaitAny([stopping.WaitHandle, handover], TimeSpan.FromSeconds(2));
             if (signaled == 0) break;
-            if (signaled == 1) { Log("A new launch started before this flight's DCS appeared; this flight's changes are restored."); break; }
+            if (signaled == 1) { _handedOver = true; Log("A new launch started before this flight's DCS appeared; this flight's changes are restored."); break; }
         }
-        return (null, false);
+        return (null, null);
+    }
+
+    /// <summary>While waiting for the launched DCS: true once neither the launched process (<paramref name="hintPid"/>, also
+    /// DCS's launcher window) nor a game DCS from <paramref name="executable"/> (any one without it) has run for
+    /// <paramref name="grace"/>. <paramref name="lastSeen"/> is moved to <paramref name="now"/> whenever one runs. Pure.</summary>
+    internal static bool LaunchedDcsGone(IReadOnlyList<DcsCandidate> candidates, int? hintPid, string? executable, ref DateTime lastSeen, DateTime now, TimeSpan grace)
+    {
+        var running = candidates.Any(c => c.Pid == hintPid
+            || (!c.Server && (executable is null || (c.ImagePath is not null && c.ImagePath.Equals(executable, StringComparison.OrdinalIgnoreCase)))));
+        if (running) { lastSeen = now; return false; }
+        return now - lastSeen >= grace;
     }
 
     /// <summary>How long a DCS that ended is given to start again (its launcher's Play, the Steam edition's restart)
@@ -581,7 +684,7 @@ public sealed class BoostRuntime
         // own profile, not DCS's launcher restarting this one.
         while (!stopping.IsSet && DateTime.UtcNow < deadline)
         {
-            if (handover.WaitOne(0)) { Log("A new launch started its own CPU Boost; this flight's changes are restored."); return null; }
+            if (handover.WaitOne(0)) { _handedOver = true; Log("A new launch started its own CPU Boost; this flight's changes are restored."); return null; }
             foreach (var candidate in DcsCandidates())
             {
                 if (candidate.Pid == endedPid || candidate.Server) continue;
@@ -591,12 +694,17 @@ public sealed class BoostRuntime
                 {
                     process = Process.GetProcessById(candidate.Pid);
                     _ = process.SafeHandle; // the one handle for the rest of the session
+                    // The app asks for the stand-down before it starts DCS (RequestStandDown): a DCS seen after that is the new
+                    // launch's, never this flight's restart.
+                    if (handover.WaitOne(0)) { _handedOver = true; Log("A new launch asked this flight's CPU Boost to stand down; its changes are restored."); return null; }
                     if (!process.HasExited && process.StartTime == candidate.StartTime) { var attached = process; process = null; return attached; }
                 }
                 catch (Exception e) when (e is ArgumentException || IsProcessAccess(e)) { }
                 finally { process?.Dispose(); }
             }
-            if (stopping.Wait(TimeSpan.FromSeconds(1))) break;
+            var signaled = WaitHandle.WaitAny([stopping.WaitHandle, handover], TimeSpan.FromSeconds(1));
+            if (signaled == 0) break;
+            if (signaled == 1) { _handedOver = true; Log("A new launch asked this flight's CPU Boost to stand down; its changes are restored."); return null; }
         }
         return null;
     }
@@ -621,9 +729,17 @@ public sealed class BoostRuntime
     private void TuneDcs(Process dcs)
     {
         // DCS always keeps every CPU, whatever it inherited from the process that started it. Not recorded for
-        // restore: DCS exits before restore runs.
+        // restore: DCS exits before restore runs. Its priority is remembered only for a stand-down while it still runs
+        // (a new launch's helper takes over this DCS): then it is set back (RestoreDcsPriority).
         var priority = ToPriorityClass(_profile.BoostDcsPriority);
-        try { dcs.PriorityClass = priority; _dcsChanges.Add($"DCS (PID {dcs.Id}): priority {priority}"); }
+        _dcsPriorityChange = null;
+        try
+        {
+            var original = dcs.PriorityClass;
+            dcs.PriorityClass = priority;
+            if (original != priority) _dcsPriorityChange = (original, priority);
+            _dcsChanges.Add($"DCS (PID {dcs.Id}): priority {priority}");
+        }
         catch (Exception e) when (IsProcessAccess(e)) { _errors.Add("DCS priority: " + e.Message); }
         if (_topology.HasRanking && _allCpus != 0)
             try
@@ -636,6 +752,22 @@ public sealed class BoostRuntime
                 else _dcsChanges.Add($"DCS (PID {dcs.Id}): affinity 0x{current:X} kept (set outside CPU Boost)");
             }
             catch (Exception e) when (IsProcessAccess(e)) { _errors.Add("DCS affinity: " + e.Message); }
+    }
+
+    /// <summary>A stand-down while the DCS this helper tuned still runs: its priority goes back to what it was, unless
+    /// something else changed it since (the new launch's helper).</summary>
+    private void RestoreDcsPriority(Process dcs)
+    {
+        if (_dcsPriorityChange is not { } change) return;
+        _dcsPriorityChange = null;
+        try
+        {
+            dcs.Refresh();
+            if (dcs.HasExited || dcs.PriorityClass != change.Applied) return;
+            dcs.PriorityClass = change.Original;
+            Log($"DCS (PID {dcs.Id}): priority {change.Original} again.");
+        }
+        catch (Exception e) when (IsProcessAccess(e)) { Log("Could not set DCS's priority back: " + e.Message); }
     }
 
     /// <summary>PIDs never touched whatever their name: DCS, its ancestors (children inherit affinity), this helper
@@ -688,7 +820,7 @@ public sealed class BoostRuntime
                 try
                 {
                     process = Process.GetProcessById(fact.Pid);
-                    var start = process.StartTime.Ticks;
+                    var start = StartTicks(process.StartTime);
                     if (_ledger.Contains(fact.Pid, start)) continue;
                     if (_ledger.TryRecordInherited(fact.Pid, fact.Name, start, fact.ParentPid, (ulong)(long)process.ProcessorAffinity, process.PriorityClass.ToString(), _allCpus)) { added = true; recorded++; }
                 }
@@ -710,7 +842,7 @@ public sealed class BoostRuntime
         try
         {
             process = Process.GetProcessById(fact.Pid);
-            var start = process.StartTime.Ticks;
+            var start = StartTicks(process.StartTime);
             if (_ledger.Contains(fact.Pid, start)) return; // already confined
             var currentAffinity = (ulong)(long)process.ProcessorAffinity;
             var currentPriority = process.PriorityClass;
@@ -982,6 +1114,16 @@ public sealed class BoostRuntime
     private delegate bool ConsoleCtrlHandler(uint type);
     private const uint CTRL_CLOSE_EVENT = 2, CTRL_LOGOFF_EVENT = 5, CTRL_SHUTDOWN_EVENT = 6;
     [DllImport("kernel32.dll", SetLastError = true)] private static extern bool SetConsoleCtrlHandler(ConsoleCtrlHandler handler, bool add);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct SecurityAttributes { public int Length; public IntPtr Descriptor; public int InheritHandle; }
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool ConvertStringSecurityDescriptorToSecurityDescriptorW(string sddl, uint revision, out IntPtr descriptor, IntPtr size);
+    [DllImport("kernel32.dll", SetLastError = true)] private static extern IntPtr LocalFree(IntPtr memory);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern SafeWaitHandle CreateMutexExW(ref SecurityAttributes attributes, string name, uint flags, uint access);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern SafeWaitHandle CreateEventExW(ref SecurityAttributes attributes, string name, uint flags, uint access);
 
     private delegate bool EnumWindowsProc(IntPtr hwnd, IntPtr parameter);
     private const uint WM_CLOSE = 0x0010;

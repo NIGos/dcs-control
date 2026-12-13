@@ -2281,6 +2281,8 @@ fn parse_config(text: Option<&str>, env_mode: Option<&str>, ini_path: PathBuf, l
     let mut zlib_inflate_opt = false;
 
     if let Some(text) = text {
+        // A BOM (an ini saved by hand in an editor that adds one) would hide the first key (audit 2026-12-13).
+        let text = text.strip_prefix('\u{feff}').unwrap_or(text);
         for raw in text.lines() {
             let line = raw.trim();
             if line.is_empty() || line.starts_with(';') || line.starts_with('#') || line.starts_with('[') {

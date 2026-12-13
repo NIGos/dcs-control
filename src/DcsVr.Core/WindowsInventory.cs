@@ -155,7 +155,9 @@ public sealed class WindowsInventory
             if (processes.Length > 0) limiterProcesses.Add(name);
             foreach (var process in processes) process.Dispose();
         }
-        var pimax = installed.FirstOrDefault(p => p.Name.Contains("Pimax", StringComparison.OrdinalIgnoreCase));
+        // Pimax Play (or EVO) by name first; "PimaxXR" (mbucchia's runtime) or another Pimax entry is not its version (audit 2026-12-13).
+        var pimax = installed.Where(p => p.Name.Contains("Pimax", StringComparison.OrdinalIgnoreCase) && !p.Name.Contains("PimaxXR", StringComparison.OrdinalIgnoreCase))
+            .OrderBy(p => p.Name.StartsWith("Pimax Play", StringComparison.OrdinalIgnoreCase) || p.Name.StartsWith("Pimax EVO", StringComparison.OrdinalIgnoreCase) ? 0 : 1).FirstOrDefault();
         var layers = ReadLayers(observations);
         var drivers = ReadDrivers(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "openvr/openvrpaths.vrpath"), steamDirectory, observations);
         var dcsRunning = DcsProcess.AnyRunning();

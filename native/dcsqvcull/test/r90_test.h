@@ -751,6 +751,7 @@ void Prune() {
   for (int i = 0; i < 10; ++i) MakeFile(root + L"cache\\g_hot" + std::to_wstring(i) + L".qvc", 16, 3600);
   MakeFile(root + L"cache\\s_x.qvc.123.tmp", 16, 7200);
   MakeFile(root + L"cache\\s_y.qvc.456.tmp", 16, 60);
+  MakeFile(root + L"cache\\other-program.tmp", 16, 7200);  // not the cache's own: kept (audit 2026-12-13)
   MakeFile(dev + L"gbrec_states.jsonl", (4u << 20) + 1, 10);
   const prune::Stats st = prune::RunAtStart(root, dev);
   bool kept = true;
@@ -774,6 +775,7 @@ void Prune() {
         "days kept");
   Check(!Exists(root + L"cache\\s_x.qvc.123.tmp") && Exists(root + L"cache\\s_y.qvc.456.tmp"),
         "R90 s7: an orphaned cache .tmp older than 1 h is deleted, a fresh one (a write in progress) kept");
+  Check(Exists(root + L"cache\\other-program.tmp"), "R90 s7: another program's old .tmp in the folder is kept");
   Check(Exists(dev + L"gbrec_states.prev.jsonl") && !Exists(dev + L"gbrec_states.jsonl"),
         "R90 s7: gbrec_states.jsonl past 4 MiB rotates to gbrec_states.prev.jsonl");
   // Touch on hit: an old entry becomes the newest.

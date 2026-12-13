@@ -524,7 +524,8 @@ public sealed record AppSettings(bool CheckForUpdates = true, string? LastSeenVe
 /// <see cref="Update"/> / <see cref="TryUpdate"/>: read, change and write happen under one lock per file (shared by every
 /// store of this process on that file: the update channel, the notices channel and the going back each make their own),
 /// so two changes at the same moment are both kept. The write is a temporary file renamed over the old one.</summary>
-public sealed class AppSettingsStore(string stateRoot)
+/// <param name="log">Told when a damaged settings file is set aside.</param>
+public sealed class AppSettingsStore(string stateRoot, Action<string>? log = null)
 {
     public string Path { get; } = System.IO.Path.Combine(stateRoot, "settings.json");
     public const string Unreadable = "DCS Control's settings file could not be read just now. Try again.";
@@ -534,7 +535,7 @@ public sealed class AppSettingsStore(string stateRoot)
     public AppSettings Load() => Read() ?? new();
 
     /// <summary>The settings, or null when the file exists but cannot be read now (then nothing is saved over it, so a
-    /// briefly locked or damaged file never loses the pilot's choices).</summary>
+    /// briefly locked file never loses the pilot's choices). A damaged one is set aside (<see cref="KeepDamaged"/>).</summary>
     public AppSettings? Read()
     {
         lock (Gate) return ReadNow();
@@ -557,7 +558,25 @@ public sealed class AppSettingsStore(string stateRoot)
                 root.TryGetProperty("dismissedNotices", out var dismissed) && dismissed.ValueKind == JsonValueKind.Array
                     ? [.. dismissed.EnumerateArray().Where(d => d.ValueKind == JsonValueKind.String).Select(d => d.GetString()!)] : null);
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException) { return null; }
+        catch (JsonException e) { return KeepDamaged(e); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; }
+    }
+
+    /// <summary>A file that is not JSON (cut by a power loss, edited by hand) never reads again: left in place, every change
+    /// (a dismissed notice, Go back) would fail for good while the page shows the defaults. It is renamed to
+    /// settings.json.damaged-&lt;UTC time&gt; next to it and the app goes on from the defaults; <paramref name="log"/> says
+    /// where. When the rename fails (the file is held), it stays unreadable for now, as a locked file.</summary>
+    private AppSettings? KeepDamaged(JsonException error)
+    {
+        try
+        {
+            var kept = Path + ".damaged-" + DateTime.UtcNow.ToString("yyyyMMdd-HHmmss", System.Globalization.CultureInfo.InvariantCulture);
+            if (File.Exists(kept)) kept += "-" + Guid.NewGuid().ToString("N")[..6];
+            AtomicFile.Retry(() => File.Move(Path, kept));
+            log?.Invoke("DCS Control's settings file could not be read (" + error.Message + "); it was kept as " + kept + " and the settings start from their defaults.");
+            return new();
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; }
     }
 
     /// <summary>Writes the whole record. Only for a record that does not come from an earlier <see cref="Read"/> (a new

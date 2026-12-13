@@ -269,5 +269,111 @@ static class HardwareTests
             foreach (var name in new[] { "NVIDIA GeForce RTX 2050", "NVIDIA GeForce RTX 2080 Ti", "NVIDIA GeForce RTX 3050", "NVIDIA GeForce RTX 4090" })
                 Require(WithAdapters([new(name, "NVIDIA", "32.0")], () => GpuInfo.OnlyRtx20To40 && !GpuInfo.OnlyRtx50), name);
         });
+
+        test("CPU Boost background cores skip DCS's render cores: a dual-CCD X3D keeps a ranking, Intel hybrid and single-CCD as before", () =>
+        {
+            int[] Range(int from, int count) => [.. Enumerable.Range(from, count)];
+            // Dual-CCD X3D: the lowest CPPC classes (0 and 1) are inside the render set; background is the lowest class outside it.
+            var x3d = CpuTopology.ParseDcsLog(DualCcdX3dCpuInfo)!;
+            Require(x3d.BackgroundCores.SequenceEqual(Range(24, 8)), "X3D background: " + string.Join(",", x3d.BackgroundCores));
+            var x3dLimited = CpuTopology.LimitToSystem(x3d, 1, 0xFFFFFFFF, 32);
+            Require(x3dLimited is { HasRanking: true, Source: CoreRankingSource.DcsLog, AllCpusMask: 0xFFFFFFFF, LogicalCount: 32 }
+                && x3dLimited.RenderCores.SequenceEqual(Range(0, 16)) && x3dLimited.VrRuntimeCores.SequenceEqual(Range(16, 16)) && x3dLimited.BackgroundCores.SequenceEqual(Range(24, 8)),
+                "X3D through LimitToSystem: " + x3dLimited.Description + " bg " + string.Join(",", x3dLimited.BackgroundCores));
+            // Intel hybrid: the efficiency cores, as before.
+            var intel = CpuTopology.ParseDcsLog(IntelHybridCpuInfo)!;
+            var intelLimited = CpuTopology.LimitToSystem(intel, 1, 0xFFFFFFFF, 32);
+            Require(intel.BackgroundCores.SequenceEqual(Range(16, 16)) && intelLimited.HasRanking && intelLimited.BackgroundCores.SequenceEqual(Range(16, 16)) && intelLimited.RenderCores.SequenceEqual(Range(0, 16)), "Intel unchanged");
+            // Single-CCD 9800X3D (Program.cs's block): the lowest class, two CPUs, as before.
+            var single = CpuTopology.ParseDcsLog(Ryzen9800X3DCpuInfo)!;
+            var singleLimited = CpuTopology.LimitToSystem(single, 1, 0xFFFF, 16);
+            Require(single.BackgroundCores.SequenceEqual(new[] { 14, 15 }) && singleLimited.HasRanking && singleLimited.BackgroundCores.SequenceEqual(new[] { 14, 15 }), "9800X3D unchanged");
+            Require(!CpuTopology.LimitToSystem(single, 1, 0x3FFF, 14).HasRanking, "background outside the system mask: still no ranking");
+            foreach (var t in new[] { x3d, intel, single }) Require(!t.BackgroundCores.Intersect(t.RenderCores).Any(), "never a render core in the background: " + t.Description);
+            // Detect from a dcs.log, limited to this PC's own mask: the X3D block ranks whenever this PC has its 32 CPUs.
+            var log = Make("cpu-x3d/Saved Games/DCS/Logs/dcs.log", DualCcdX3dCpuInfo);
+            var detected = CpuTopology.Detect(log);
+            Require(!detected.BackgroundCores.Intersect(detected.RenderCores).Any(), "Detect: " + detected.Description);
+            if (Environment.ProcessorCount is >= 32 and <= 64)
+                Require(detected.HasRanking && detected.Source == CoreRankingSource.DcsLog && detected.BackgroundCores.SequenceEqual(Range(24, 8)), "Detect on this PC: " + detected.Description);
+        });
+
+        test("CPU Boost gives up waiting once the launched DCS is gone and none started within the restart window; a launcher window keeps it waiting", () =>
+        {
+            var exe = @"C:\DCS World\bin\DCS.exe";
+            var t0 = new DateTime(2026, 12, 13, 12, 0, 0, DateTimeKind.Utc);
+            var grace = TimeSpan.FromSeconds(30);
+            var lastSeen = t0;
+            DcsCandidate Dcs(int pid, string? image = @"C:\DCS World\bin\DCS.exe", bool server = false) => new(pid, t0.ToLocalTime(), image, server);
+            // The launched process (DCS's launcher window, any length of time) keeps the wait going.
+            Require(!BoostRuntime.LaunchedDcsGone([Dcs(100)], 100, exe, ref lastSeen, t0.AddMinutes(4), grace) && lastSeen == t0.AddMinutes(4), "launcher alive");
+            // It ended: 30 s for DCS to start again (the Steam edition's restart, the launcher's Play).
+            Require(!BoostRuntime.LaunchedDcsGone([], 100, exe, ref lastSeen, t0.AddMinutes(4).AddSeconds(29), grace), "inside the restart window");
+            Require(!BoostRuntime.LaunchedDcsGone([Dcs(200)], 100, exe, ref lastSeen, t0.AddMinutes(4).AddSeconds(29), grace) && lastSeen == t0.AddMinutes(4).AddSeconds(29), "DCS --restarted from the same executable");
+            Require(!BoostRuntime.LaunchedDcsGone([], 100, exe, ref lastSeen, t0.AddMinutes(4).AddSeconds(50), grace), "the restarted one counts from when it was last seen");
+            Require(BoostRuntime.LaunchedDcsGone([], 100, exe, ref lastSeen, t0.AddMinutes(5), grace), "nothing for 30 s: give up");
+            // Neither a dedicated server, another install, nor a DCS whose path cannot be read keeps it waiting; without an
+            // executable any game DCS does.
+            lastSeen = t0;
+            Require(BoostRuntime.LaunchedDcsGone([Dcs(300, server: true), Dcs(301, @"D:\Other DCS\bin\DCS.exe"), Dcs(302, image: null)], 100, exe, ref lastSeen, t0.AddSeconds(31), grace), "server, other install, unreadable path");
+            lastSeen = t0;
+            Require(!BoostRuntime.LaunchedDcsGone([Dcs(301, @"D:\Other DCS\bin\DCS.exe")], 100, null, ref lastSeen, t0.AddSeconds(31), grace), "no executable: any game DCS");
+        });
+
+        test("CPU Boost ledgers record UTC start times and still restore from ledgers that hold local ones", () =>
+        {
+            var local = new DateTime(2026, 7, 1, 10, 0, 0, DateTimeKind.Local);
+            BoostChange Change(long ticks, string name = "Tobii.Service") => new(10, name, ticks, 0, "Normal", 0, "Normal");
+            Require(BoostRuntime.StartTicks(local) == local.ToUniversalTime().Ticks, "UTC ticks");
+            Require(BoostRuntime.SameRecordedProcess(Change(local.ToUniversalTime().Ticks), "Tobii.Service", local), "new ledger");
+            Require(BoostRuntime.SameRecordedProcess(Change(local.Ticks), "tobii.service", local), "old ledger with local ticks");
+            Require(!BoostRuntime.SameRecordedProcess(Change(local.AddSeconds(1).Ticks), "Tobii.Service", local) && !BoostRuntime.SameRecordedProcess(Change(local.Ticks, "other"), "Tobii.Service", local), "another process");
+            // Against a real process (this one), nothing to change: both formats match, a wrong start time does not.
+            using var self = System.Diagnostics.Process.GetCurrentProcess();
+            var priority = self.PriorityClass.ToString();
+            int? Restore(long ticks)
+            {
+                var path = Make("boost-ledger-ticks/" + Guid.NewGuid().ToString("N") + ".json", JsonData.Serialize(new[] { new BoostChange(self.Id, self.ProcessName, ticks, 0, priority, 0, priority) }));
+                return BoostRuntime.RestoreLedgerFile(path);
+            }
+            Require(Restore(BoostRuntime.StartTicks(self.StartTime)) == 1 && Restore(self.StartTime.Ticks) == 1 && Restore(self.StartTime.Ticks - TimeSpan.TicksPerHour * 13) == 0, "restore from new, old and wrong ledgers");
+        });
+
+        test("CPU Boost: an elevated helper's mutex and handover event let the signed-in user wait on and signal them (Medium label)", () =>
+        {
+            var sid = System.Security.Principal.WindowsIdentity.GetCurrent().User!.Value;
+            Require(BoostRuntime.SharedSddl(sid, BoostRuntime.EventUserRights) == $"D:(A;;0x100002;;;{sid})(A;;0x100002;;;IU)(A;;GA;;;BA)(A;;GA;;;SY)S:(ML;;NW;;;ME)", "event SDDL");
+            Require(BoostRuntime.SharedSddl(sid, BoostRuntime.MutexUserRights).StartsWith($"D:(A;;0x100001;;;{sid})", StringComparison.Ordinal), "mutex SDDL");
+            // The secured creation is exercised here without elevation: the object gets exactly the user rights asked for.
+            var mutexName = @"Local\DcsControlTests.Boost." + Guid.NewGuid().ToString("N");
+            using (var mutex = BoostRuntime.OpenOrCreateMutex(mutexName, elevated: true))
+            {
+                var rules = mutex.GetAccessControl().GetAccessRules(true, false, typeof(System.Security.Principal.SecurityIdentifier)).Cast<System.Security.AccessControl.MutexAccessRule>().ToArray();
+                Require(rules.Any(r => r.IdentityReference.Value == sid && (int)r.MutexRights == 0x100001) && rules.Any(r => r.IdentityReference.Value == "S-1-5-4"), "user and interactive: synchronize + modify");
+                Require(mutex.WaitOne(0), "owned"); mutex.ReleaseMutex();
+                Require(Mutex.TryOpenExisting(mutexName, out var again), "opened by name"); again!.Dispose();
+            }
+            var eventName = @"Local\DcsControlTests.Handover." + Guid.NewGuid().ToString("N");
+            using (var handover = BoostRuntime.OpenOrCreateHandover(eventName, elevated: true))
+            {
+                var rules = handover.GetAccessControl().GetAccessRules(true, false, typeof(System.Security.Principal.SecurityIdentifier)).Cast<System.Security.AccessControl.EventWaitHandleAccessRule>().ToArray();
+                Require(rules.Any(r => r.IdentityReference.Value == sid && (int)r.EventWaitHandleRights == 0x100002), "user: synchronize + modify state");
+                Require(!handover.WaitOne(0), "created not set");
+                Require(EventWaitHandle.TryOpenExisting(eventName, out var other), "opened by name");
+                using (other) other!.Set();
+                Require(handover.WaitOne(0) && !handover.WaitOne(0), "auto-reset, as before");
+            }
+            // Not elevated: created as before (default security).
+            using (var plain = BoostRuntime.OpenOrCreateHandover(@"Local\DcsControlTests.Plain." + Guid.NewGuid().ToString("N"), elevated: false)) Require(!plain.WaitOne(0));
+        });
     }
+
+    // Program.cs's single-CCD 9800X3D block (a top-level const there, so repeated here).
+    const string Ryzen9800X3DCpuInfo =
+        "CPU cores: 8, threads: 16\nCPU: AMD Ryzen 7 9800X3D 8-Core Processor\n" +
+        "logical cores with performance class 6: {4, 5, 6, 7}\nlogical cores with performance class 5: {8, 9}\n" +
+        "logical cores with performance class 4: {2, 3}\nlogical cores with performance class 3: {10, 11}\n" +
+        "logical cores with performance class 2: {0, 1}\nlogical cores with performance class 1: {12, 13}\n" +
+        "logical cores with performance class 0: {14, 15}\ncommon cores: {10, 11, 0, 1, 12, 13, 14, 15}\n" +
+        "render cores: {4, 5, 6, 7, 8, 9, 2, 3}\nIO cores: {}\nunavailable cores: {}\n";
 }

@@ -14,12 +14,7 @@ public static class IniFile
         {
             var line = raw.Trim();
             if (line.Length == 0 || line[0] is ';' or '#') continue;
-            if (line[0] == '[')
-            {
-                var close = line.IndexOf(']');
-                section = (close > 0 ? line[1..close] : line.Trim('[', ']')).Trim();
-                continue;
-            }
+            if (line[0] == '[') { section = SectionName(line); continue; }
             var separator = line.IndexOf('=');
             if (separator <= 0) continue;
             var value = line[(separator + 1)..];
@@ -30,6 +25,14 @@ public static class IniFile
         return values;
     }
 
+    /// <summary>A section header's name, the one rule of <see cref="Parse"/> and <see cref="SetValues"/>: up to the first
+    /// ']' ("[Model] ; note" is Model), the whole line without its brackets when there is none.</summary>
+    private static string SectionName(string line)
+    {
+        var close = line.IndexOf(']');
+        return (close > 0 ? line[1..close] : line.Trim('[', ']')).Trim();
+    }
+
     /// <summary>An INI file's text as its reader takes it: UTF-16 with a BOM (DcsQvCull.ini, ofxr_bridge.ini), otherwise
     /// UTF-8 with or without a BOM (PupilShift.ini, Cheeky's).</summary>
     public static string Decode(byte[] bytes)
@@ -38,6 +41,25 @@ public static class IniFile
         if (bytes is [0xEF, 0xBB, 0xBF, ..]) return System.Text.Encoding.UTF8.GetString(bytes, 3, bytes.Length - 3);
         return System.Text.Encoding.UTF8.GetString(bytes);
     }
+
+    /// <summary>As <see cref="Decode"/>, for text that is written back: null when the bytes are not valid in their encoding
+    /// (an INI saved by another program in a code page), where <see cref="Decode"/> would put U+FFFD in place of each byte
+    /// and the rewrite would destroy them. The caller then leaves the file as it is.</summary>
+    public static string? DecodeExact(byte[] bytes)
+    {
+        try
+        {
+            if (bytes is [0xFF, 0xFE, ..]) return new System.Text.UnicodeEncoding(false, false, true).GetString(bytes, 2, bytes.Length - 2);
+            var start = bytes is [0xEF, 0xBB, 0xBF, ..] ? 3 : 0;
+            return StrictUtf8.Encoding.GetString(bytes, start, bytes.Length - start);
+        }
+        catch (ArgumentException) { return null; }
+    }
+
+    /// <summary><see cref="SetValues"/> on the file's own bytes, in their encoding; null when they do not decode exactly
+    /// (<see cref="DecodeExact"/>): nothing is to be written then.</summary>
+    public static byte[]? Rewrite(byte[] bytes, IReadOnlyDictionary<string, string> values) =>
+        DecodeExact(bytes) is { } text ? Encode(SetValues(text, values), bytes) : null;
 
     /// <summary>Text in the encoding <paramref name="like"/> uses (the bytes of the file it replaces): UTF-16 or UTF-8 with
     /// their BOM, otherwise UTF-8 without one.</summary>
@@ -64,7 +86,7 @@ public static class IniFile
         {
             var line = lines[i].Trim();
             if (line.Length == 0 || line[0] is ';' or '#') continue;
-            if (line[0] == '[') { section = line.Trim('[', ']').Trim(); sectionEnd[section] = i + 1; continue; }
+            if (line[0] == '[') { section = SectionName(line); sectionEnd[section] = i + 1; continue; }
             var separator = lines[i].IndexOf('=');
             if (separator <= 0) continue;
             var key = section + "." + lines[i][..separator].Trim();

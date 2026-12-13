@@ -620,7 +620,7 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
         HeadsetRuntime.RememberFlight(now, StateRoot);
     }
 
-    private Process Start(ProcessStartInfo start, bool in2D = false)
+    private Process Start(ProcessStartInfo start, bool in2D, out string? boostNote)
     {
         // Each DCS start writes a new OFXR flight log (up to twice its size cap); only the latest ones are kept.
         var profiles = ProfilesFolder();
@@ -633,9 +633,12 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
         // A failed read never stops the launch (closing audit V m3): the checks then read the driver as before.
         try { NvidiaSettings.Prefetch(); }
         catch (Exception e) when (e is not OutOfMemoryException) { Originals.AppendLog("NVIDIA settings not read before the launch: " + e.Message); }
+        // A boost helper of the flight before that still waits for its DCS (or for DCS to restart itself, 30 s) stands down
+        // before this DCS starts: it would otherwise take it for its own restart and boost it with the last profile.
+        BoostRuntime.RequestStandDown();
         var process = Process.Start(start) ?? throw new IOException("DCS could not be launched.");
         if (start.ArgumentList.Count > 0) Originals.AppendLog("DCS started with " + string.Join(' ', start.ArgumentList) + (in2D ? " (on the monitor)." : " (its Saved Games folder)."));
-        TryStartCpuBoost(process.Id, in2D);
+        boostNote = TryStartCpuBoost(process.Id, in2D);
         return process;
     }
 
@@ -797,7 +800,11 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
     {
         var (sync, start) = SyncAndPrepareLaunch(draft, inventory, in2D);
         if (in2D) PrepareMonitorStart();
-        return (sync, Start(start, in2D));
+        var process = Start(start, in2D, out var boostNote);
+        // A CPU Boost helper that did not start (its administrator prompt declined) is said with the launch, as the sync's
+        // own notes are.
+        if (boostNote is not null) sync = sync with { Message = sync.Message + " " + boostNote, Notes = [.. sync.Notes ?? [], boostNote] };
+        return (sync, process);
     }
 
     /// <summary>Launch in 2D, after the launch contract check and right before DCS starts: options.lua gets the pilot's
@@ -944,7 +951,9 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
             if (!selfWritten) { updates.Add(new(entry.Path, content, entry.InstalledSha256)); continue; }
             // Only the changed keys, in the file as it is now (Cheeky's learned calibration and formatting stay).
             var values = changed.Where(after.ContainsKey).ToDictionary(k => k, k => after[k], StringComparer.OrdinalIgnoreCase);
-            updates.Add(new(entry.Path, IniFile.Encode(IniFile.SetValues(IniFile.Decode(bytes), values), bytes), Hashing.BytesSha256(bytes), after));
+            // A file that does not decode exactly (saved in ANSI by hand) is left as it is for Launch DCS (audit 2026-12-13).
+            if (IniFile.Rewrite(bytes, values) is not { } rewritten) { blocked.Add(name); continue; }
+            updates.Add(new(entry.Path, rewritten, Hashing.BytesSha256(bytes), after));
             rechecks.Add(new(journal.Id, entry.Path, values));
         }
         if (updates.Count > 0) Originals.UpdateInstalledLive(journal.Id, updates);
@@ -1431,8 +1440,9 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
     }
 
     /// <summary>Starts the CPU Boost helper as its own process (so it survives the app closing) when the applied
-    /// profile asks for it. Failure to start it never fails the launch.</summary>
-    private void TryStartCpuBoost(int dcsPid, bool in2D = false)
+    /// profile asks for it. Failure to start it never fails the launch. Returns a line for the launch's status when the
+    /// pilot should know (the administrator prompt was declined), else null; every failure goes to app.log.</summary>
+    private string? TryStartCpuBoost(int dcsPid, bool in2D = false)
     {
         try
         {
@@ -1440,8 +1450,27 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
             if (start is not null) Process.Start(start)?.Dispose();
             // No helper for this launch: one from the flight before must not take over this DCS with its settings.
             else BoostRuntime.RequestStandDown();
+            return null;
         }
-        catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException or System.Text.Json.JsonException or System.ComponentModel.Win32Exception) { }
+        catch (System.ComponentModel.Win32Exception e) when (e.NativeErrorCode == 1223) // ERROR_CANCELLED: the UAC prompt was declined
+        {
+            BoostRuntime.RequestStandDown();
+            const string declined = "CPU Boost did not start: the administrator prompt was declined. This flight runs without it.";
+            AppendAppLog("CPU Boost helper not started: the administrator (UAC) prompt was declined.");
+            return declined;
+        }
+        catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException or System.Text.Json.JsonException or System.ComponentModel.Win32Exception)
+        {
+            AppendAppLog("CPU Boost helper not started: " + e.Message);
+            return null;
+        }
+    }
+
+    /// <summary>One app.log line from the launch; a log that cannot be written never fails it.</summary>
+    private void AppendAppLog(string line)
+    {
+        try { Diagnostics.AppendAppLog(Path.Combine(StateRoot, "app.log"), line); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
     }
 
     /// <summary>The boost helper command for the applied profile, or null when the profile uses neither CPU Boost, Free VRAM before flight nor the flight monitor mode, or the

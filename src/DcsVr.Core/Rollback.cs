@@ -220,7 +220,7 @@ public sealed class Rollback
                         {
                             var destination = Path.Combine(_state, "presets", Path.GetFileName(file));
                             if (File.Exists(destination)) continue;
-                            Directory.CreateDirectory(Path.GetDirectoryName(destination)!); File.Copy(file, destination);
+                            CopyDurably(file, destination);
                             returned.Add(Path.GetFileNameWithoutExtension(file));
                             done[Path.GetFileNameWithoutExtension(file)] = copyDone;
                         }
@@ -250,7 +250,7 @@ public sealed class Rollback
         foreach (var file in changed)
         {
             var destination = Path.Combine(folder, file);
-            Directory.CreateDirectory(Path.GetDirectoryName(destination)!); File.Copy(Path.Combine(_state, file), destination);
+            CopyDurably(Path.Combine(_state, file), destination);
         }
         AtomicFile.WriteText(Path.Combine(folder, "info.json"), JsonSerializer.Serialize(new StateCopy(to.ToString(), now, SetAside: true), Lenient));
     }
@@ -273,8 +273,18 @@ public sealed class Rollback
         foreach (var file in ProfileFiles(from).ToList())
         {
             var destination = Path.Combine(to, file);
-            Directory.CreateDirectory(Path.GetDirectoryName(destination)!); File.Copy(Path.Combine(from, file), destination, overwrite: true);
+            CopyDurably(Path.Combine(from, file), destination);
         }
+    }
+    /// <summary>A copy written through to the disk before anything goes on: every copy here is followed by deleting its
+    /// source (the profile cleared, a set-aside folder removed), and File.Copy leaves the bytes in the cache, so a power
+    /// cut could lose both. The time it was last written is kept, as File.Copy kept it (the Presets page shows it).</summary>
+    private static void CopyDurably(string from, string to)
+    {
+        var written = File.GetLastWriteTimeUtc(from);
+        AtomicFile.Write(to, File.ReadAllBytes(from));
+        try { File.SetLastWriteTimeUtc(to, written); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
     }
     private static void ClearProfile(string root) { foreach (var file in ProfileFiles(root).ToList()) File.Delete(Path.Combine(root, file)); }
     private static StateCopy? Info(string folder) => Read<StateCopy>(Path.Combine(folder, "info.json")) is { Version: not null } info ? info : null;

@@ -103,7 +103,7 @@ public static class OpenXrRuntimeNames
 {
     private static readonly (string Part, string Name)[] Known =
     [
-        ("PiOpenXR", "Pimax"), ("steamxr", "SteamVR"), ("Varjo", "Varjo"), ("oculus", "Meta (Oculus)"), ("virtualdesktop", "Virtual Desktop (VDXR)"),
+        ("PiOpenXR", "Pimax"), ("pimax-openxr", "PimaxXR"), ("steamxr", "SteamVR"), ("Varjo", "Varjo"), ("oculus", "Meta (Oculus)"), ("virtualdesktop", "Virtual Desktop (VDXR)"),
         ("MixedRealityRuntime", "Windows Mixed Reality"), ("pico", "PICO"), ("vive", "VIVE"),
     ];
 
@@ -117,5 +117,5 @@ public static class OpenXrRuntimeNames
     }
 
     /// <summary>The name when the runtime is neither Pimax's nor SteamVR's, the two the VR features are made for.</summary>
-    public static string? Other(string? manifest) => Name(manifest) is { } name && name is not "Pimax" and not "SteamVR" ? name : null;
+    public static string? Other(string? manifest) => Name(manifest) is { } name && name is not "Pimax" and not "PimaxXR" and not "SteamVR" ? name : null;
 }

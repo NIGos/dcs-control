@@ -226,6 +226,7 @@ public sealed class HrtfLibrary(string stateRoot)
     public IReadOnlyList<HrtfSet> List()
     {
         if (!Directory.Exists(Folder)) return [];
+        if (Swept.TryAdd(Folder, 0)) RemoveStaleImports(DateTime.UtcNow);
         var sets = new List<HrtfSet>();
         try
         {
@@ -238,6 +239,29 @@ public sealed class HrtfLibrary(string stateRoot)
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
         return sets;
+    }
+
+    /// <summary>Folders already swept by this process: List runs with every state reply, the sweep once per start.</summary>
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte> Swept = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Conversions an ended app or a power cut interrupted leave their .import-*.tmp file: each one last written more
+    /// than an hour before <paramref name="utcNow"/> is removed (at the first List of a start, and before each import). A
+    /// running conversion's file is never that old. Never throws; returns how many went.</summary>
+    internal int RemoveStaleImports(DateTime utcNow)
+    {
+        var removed = 0;
+        try
+        {
+            if (!Directory.Exists(Folder)) return 0;
+            foreach (var file in new DirectoryInfo(Folder).EnumerateFiles(".import-*.tmp"))
+            {
+                if (utcNow - file.LastWriteTimeUtc <= TimeSpan.FromHours(1)) continue;
+                try { file.Delete(); removed++; }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+            }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        return removed;
     }
 
     /// <summary>The set with this name, or null when it is missing or not valid.</summary>
@@ -313,6 +337,7 @@ public sealed class HrtfLibrary(string stateRoot)
         if (!info.Extension.Equals(".sofa", StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException("Choose a .sofa file.");
         if (info.Length > 512L * 1024 * 1024) throw new InvalidDataException("The SOFA file is larger than 512 MB.");
         Directory.CreateDirectory(Folder);
+        RemoveStaleImports(DateTime.UtcNow);
         var temp = Path.Combine(Folder, ".import-" + Guid.NewGuid().ToString("N") + ".tmp");
         try
         {

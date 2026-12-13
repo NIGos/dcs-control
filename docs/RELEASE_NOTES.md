@@ -38,7 +38,7 @@ confirm it (docs/MEASUREMENTS.md, Release).
   (#65).
 - The DLSS 5 file picker lists NVIDIA's DLSS files and says which file it needs when the folder has no
   nvngx_dlssnr.dll, or why a file was refused (#70).
-- Helmet display symbols (AH-64 IHADSS, F/A-18 and F-16 JHMCS) no longer double during head turns with frame
+- Helmet display symbols (such as the AH-64 IHADSS) no longer double during head turns with frame
   generation: generated frames place them for where your head is when the frame is shown (#64).
 - After an update, a DCS started another way than Launch still ran the old engine files: Home now says so and the
   diagnostic summary names it (#72).
@@ -49,6 +49,17 @@ confirm it (docs/MEASUREMENTS.md, Release).
 - Live mode no longer reports a frame generation mode as applied when the running session cannot take it; the change
   waits for the next launch.
 - Last flight no longer counts your own in-flight mode changes as adaptive switches.
+- CPU Boost on Ryzen 7950X3D and 9950X3D moves background work off DCS's cores again, instead of only raising DCS's
+  priority.
+- CPU Boost: launching another profile right after a flight no longer keeps the previous profile's priority, Tobii
+  pause or monitor mode, and programs closed by Free VRAM no longer reopen while the new flight loads. A declined
+  administrator prompt is now reported, and if DCS fails to start the monitor and desktop eye tracker come back within
+  30 seconds instead of 5 minutes.
+- Read settings from this PC keeps a focus area you set yourself instead of replacing it with Pimax Play's.
+- A launch that fails after writing files no longer leaves Home showing the state from before it. Switching to
+  Quest 3 VD and back gives your focus values back even after other actions in between.
+- Go back keeps your draft and presets through a power cut, and a damaged settings file is set aside instead of
+  blocking every settings change.
 
 # 0.7.6 preview
 

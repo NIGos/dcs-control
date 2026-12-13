@@ -192,6 +192,16 @@ public static class SetupDetection
             Set("foveaSource", "Focus area source", "Pimax Quad View " + preset.PresetName + ": this profile's own values", sources.PimaxPlaySettings);
             notes.Add(PimaxFovea.PresetNote(preset));
         }
+        // A profile whose focus area is set here keeps it on the same route: Pimax Play's values are named, not copied over
+        // the pilot's own (audit 2026-12-13); accepting the detected profile would otherwise replace them unseen.
+        else if (current.FoveaSource == FoveaSource.Profile && current.Runtime == profile.Runtime && profile.Runtime != RuntimeKind.VirtualDesktop
+            && profile.QuadViews == QuadProvider.QuadViewsFoveated && string.IsNullOrWhiteSpace(profile.QuadViewsLayerDirectory) && PimaxFovea.Read(sources.PimaxPlaySettings) is { } kept)
+        {
+            profile = profile with { FoveaSource = FoveaSource.Profile, FoveaWidth = current.FoveaWidth, FoveaHeight = current.FoveaHeight,
+                QuadFocusScale = current.QuadFocusScale, PeripheralScale = current.PeripheralScale, QuadEdgeBlend = current.QuadEdgeBlend };
+            Set("foveaSource", "Focus area source", "Set here (kept: focus " + Format(profile.FoveaWidth) + " × " + Format(profile.FoveaHeight) + ")", sources.PimaxPlaySettings);
+            notes.Add("Pimax Play is set to Quad View " + kept.PresetName + ". This profile keeps the focus area set here; to follow Pimax Play, choose it as the focus area source on the Quad Views page.");
+        }
         else if (profile.Runtime != RuntimeKind.VirtualDesktop && profile.QuadViews == QuadProvider.QuadViewsFoveated && string.IsNullOrWhiteSpace(profile.QuadViewsLayerDirectory) && PimaxFovea.Read(sources.PimaxPlaySettings) is { } quad)
         {
             // The focus area follows Pimax Play (read again at every launch); the converted values are also stored so

@@ -16,7 +16,7 @@ public sealed class LuaOptions
         _text = text;
         var tokens = Tokenize(text);
         var position = 0;
-        if (tokens.Count < 3 || tokens[0].Text != "options" || tokens[1].Text != "=")
+        if (tokens.Count < 3 || tokens[0] is not { Kind: "identifier", Text: "options" } || !Symbol(tokens[1], "="))
             throw new InvalidDataException("options.lua must contain an 'options' data table.");
         position = 2;
         _root = ParseNode(tokens, ref position, text, 0);
@@ -43,7 +43,8 @@ public sealed class LuaOptions
             ?? throw new InvalidDataException("The target Lua table is missing.");
         if (parent.Fields is null) throw new InvalidDataException("The Lua container is not a table.");
         var tableTokens = Tokenize(_text[parent.Start..parent.ClosingBrace]);
-        var needsComma = tableTokens.Count > 1 && tableTokens[^1].Text is not ("," or ";" or "{");
+        // The kind counts too: a string token's Text is its decoded value, so a last entry "," is not a separator.
+        var needsComma = tableTokens.Count > 1 && tableTokens[^1] is not { Kind: "symbol", Text: "," or ";" or "{" };
         var newline = _text.Contains("\r\n", StringComparison.Ordinal) ? "\r\n" : "\n";
         var insertion = (needsComma ? "," : "") + newline + "\t\t[" + Literal(path[^1]) + "] = " + literal + "," + newline;
         return _text[..parent.ClosingBrace] + insertion + _text[parent.ClosingBrace..];
@@ -97,15 +98,15 @@ public sealed class LuaOptions
     {
         if (depth > 64 || pos >= tokens.Count) throw new InvalidDataException("Lua table is too deep or incomplete.");
         var start = tokens[pos];
-        if (start.Text == "{")
+        if (Symbol(start, "{"))
         {
             pos++;
             var fields = new Dictionary<string, Node>(StringComparer.Ordinal);
-            while (pos < tokens.Count && tokens[pos].Text != "}")
+            while (pos < tokens.Count && !Symbol(tokens[pos], "}"))
             {
                 var fieldStart = tokens[pos].Start;
                 string? key = null;
-                if (tokens[pos].Text == "[")
+                if (Symbol(tokens[pos], "["))
                 {
                     pos++;
                     if (pos >= tokens.Count || tokens[pos].Kind is not ("string" or "number")) throw new InvalidDataException("Unsupported Lua key.");
@@ -113,11 +114,11 @@ public sealed class LuaOptions
                     pos++;
                     Expect(tokens, ref pos, "]"); Expect(tokens, ref pos, "=");
                 }
-                else if (tokens[pos].Kind == "identifier" && pos + 1 < tokens.Count && tokens[pos + 1].Text == "=")
+                else if (tokens[pos].Kind == "identifier" && pos + 1 < tokens.Count && Symbol(tokens[pos + 1], "="))
                 { key = tokens[pos++].Text; pos++; }
                 var child = ParseNode(tokens, ref pos, source, depth + 1);
-                if (pos < tokens.Count && tokens[pos].Text is "," or ";") pos++;
-                else if (pos >= tokens.Count || tokens[pos].Text != "}") throw new InvalidDataException("Missing Lua separator.");
+                if (pos < tokens.Count && tokens[pos] is { Kind: "symbol", Text: "," or ";" }) pos++;
+                else if (pos >= tokens.Count || !Symbol(tokens[pos], "}")) throw new InvalidDataException("Missing Lua separator.");
                 child = child with { FieldStart = fieldStart, FieldEnd = tokens[pos - 1].End };
                 if (key is not null && !fields.TryAdd(key, child)) throw new InvalidDataException($"Duplicate Lua key: {key}.");
             }
@@ -125,7 +126,7 @@ public sealed class LuaOptions
             var close = tokens[pos++];
             return new(start.Start, close.End, source[start.Start..close.End], fields, close.Start);
         }
-        if (start.Kind is not ("string" or "number") && start.Text is not ("true" or "false" or "nil"))
+        if (start.Kind is not ("string" or "number") && start is not { Kind: "identifier", Text: "true" or "false" or "nil" })
             throw new InvalidDataException("Executable Lua expressions are unsupported.");
         pos++;
         return new(start.Start, start.End, source[start.Start..start.End], null, -1);
@@ -133,8 +134,11 @@ public sealed class LuaOptions
 
     private static void Expect(List<Token> tokens, ref int pos, string symbol)
     {
-        if (pos >= tokens.Count || tokens[pos++].Text != symbol) throw new InvalidDataException($"Expected '{symbol}' in Lua file.");
+        if (pos >= tokens.Count || !Symbol(tokens[pos++], symbol)) throw new InvalidDataException($"Expected '{symbol}' in Lua file.");
     }
+
+    /// <summary>A punctuation token: a string token's Text is its decoded value, so "}" or "," in quotes is not one.</summary>
+    private static bool Symbol(Token token, string symbol) => token.Kind == "symbol" && token.Text == symbol;
 
     private static List<Token> Tokenize(string text)
     {

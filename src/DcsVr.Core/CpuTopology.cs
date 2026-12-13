@@ -13,7 +13,7 @@ namespace DcsVr.Core;
 /// <param name="VrRuntimeCores">Logical CPUs the VR runtime and headset services are confined to (the non-render,
 /// "common" cores).</param>
 /// <param name="BackgroundCores">The slowest logical CPUs, where background apps are confined: the lowest performance
-/// classes, at least two logical CPUs, and never every CPU.</param>
+/// classes outside DCS's render cores, at least two logical CPUs, and never every CPU.</param>
 public sealed partial record CpuTopology(
     CoreRankingSource Source,
     string Description,
@@ -153,11 +153,13 @@ public sealed partial record CpuTopology(
         if (classes.Count < 2 || render.Count == 0 || render.Count >= all.Length)
             return null;
 
-        // Background: accumulate the lowest performance classes until at least two logical CPUs, never all of them.
+        // Background: accumulate the lowest performance classes until at least two logical CPUs, never all of them. DCS's
+        // render cores are skipped: on a dual-CCD X3D the lowest CPPC ranks lie inside the render set (the V-cache CCD),
+        // and background apps never share render cores (LimitToSystem drops them), which would leave no background CPU.
         var background = new List<int>();
         foreach (var level in classes.Keys)
         {
-            foreach (var cpu in classes[level]) if (!background.Contains(cpu)) background.Add(cpu);
+            foreach (var cpu in classes[level]) if (!render.Contains(cpu) && !background.Contains(cpu)) background.Add(cpu);
             if (background.Count >= 2) break;
         }
         if (background.Count >= all.Length) background = background.Take(Math.Max(2, all.Length - 1)).ToList();

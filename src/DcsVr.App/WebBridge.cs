@@ -124,7 +124,7 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
     }
     // ---- Updates and What's new: answered outside the command lock (a check waits up to 10 s, a download longer) ----
     private readonly Updates _updates = updates ?? new Updates(service.StateRoot);
-    private AppSettingsStore Settings => new(service.StateRoot);
+    private AppSettingsStore Settings => new(service.StateRoot, AppLog.Info);
     private readonly Lock _updateLock = new();
     private Task<UpdateCheck>? _checking;
     private UpdateCheck? _lastCheck;
@@ -145,7 +145,7 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
     private static (Rollback, IReadOnlyDictionary<string, IReadOnlyCollection<string>>) StartRollback(ControlService service, bool offline)
     {
         var rollback = new Rollback(service.StateRoot, offline ? OfflineInstallRoot(service) : Installed ? AppRoot : null);
-        var found = rollback.Reconcile(new AppSettingsStore(service.StateRoot));
+        var found = rollback.Reconcile(new AppSettingsStore(service.StateRoot, AppLog.Info));
         if (found.Undone) AppLog.Info("Going back to the earlier version did not happen: the settings set aside for it are back.");
         if (found.ReturnedPresets.Count > 0) AppLog.Info("Presets set aside when going back are back: " + string.Join(", ", found.ReturnedPresets));
         return (rollback, found.ReturnedDone);
@@ -1344,7 +1344,9 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
     private string? _autoOptions;
     private static string? Empty(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
     private void Invalidate() { _plan = null; _readiness = null; }
-    private string LaunchStatus(LaunchSync sync, string launched) => sync.Kind == LaunchSyncKind.Unchanged ? launched + " " + _profile.Name + "." : sync.Message + " " + launched;
+    // Unchanged: the profile's name, plus any launch note (CPU Boost declined at the administrator prompt, audit 2026-12-13).
+    private string LaunchStatus(LaunchSync sync, string launched) => sync.Kind == LaunchSyncKind.Unchanged
+        ? launched + " " + _profile.Name + "." + (sync.Notes is { Count: > 0 } notes ? " " + string.Join(" ", notes) : "") : sync.Message + " " + launched;
     private static string SyncReport(LaunchSync sync) => sync.Message + "\nProfile: " + sync.Journal.ProfileId
         + (sync.ReplacedProfileId is { } replaced && replaced != sync.Journal.ProfileId && !sync.Message.Contains(" over " + replaced, StringComparison.Ordinal) ? "\nWritten over: " + replaced : "");
     private void EnsureInteractive() { if (offline) throw new InvalidOperationException("Interactive commands are disabled during offline verification."); }

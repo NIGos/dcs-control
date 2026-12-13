@@ -187,12 +187,20 @@ async function run(action, extras = {}) {
   // A second click while a command runs is ignored: Launch and Apply never run twice.
   if (busy) return; setBusy(true); $('statusTitle').textContent = 'Working'; $('status').textContent = WORKING[action] || 'Working…';
   if (action === 'preview' || action === 'apply' || action === 'launch' || action === 'launch2d') plan = null;
+  if (action === 'import') preVdFocus = null;
   // A pending edit goes with this command's draft; a "changed" already on its way is outdated by its reply.
   clearTimeout(changedTimer); changedTimer = null; changedGeneration++;
   try { const result = await request(action,draft(extras)); sync(result); if (action === 'preview') showPlan(); return result; }
-  catch(error) { showError(error); throw error; }
+  catch(error) {
+    showError(error);
+    // Launch, Apply and Back to stock can fail after some files were written (DCS.exe refused to start): the page asks
+    // for the state again instead of showing what was there before (audit 2026-12-13). The error stays on screen.
+    if (STATE_AFTER_ERROR.has(action)) try { const fresh = await request('refresh', draft()); sync(fresh); showError(error); } catch {}
+    throw error;
+  }
   finally { setBusy(false); updateControls(); }
 }
+const STATE_AFTER_ERROR = new Set(['launch','launch2d','apply','restore','grantWriteAccess','endDcs']);
 /** Review files: the read-only list of what Launch DCS writes for this draft. */
 /** Shows the dxgi.dll question when it is still unanswered; the action then runs from the dialog. False: run it now. */
 function askDxgiFirst(action) {
@@ -294,18 +302,20 @@ const QUEST3_REFRESH = [72, 80, 90, 120];
 const questRefresh = hz => QUEST3_REFRESH.reduce((best, r) => Math.abs(r - hz) < Math.abs(best - hz) ? r : best);
 // </uses-rules>
 /** The focus values (and refresh rate) a profile had before it switched to Virtual Desktop, so leaving VD gives them back (this session only). */
-const preVdFocus = new WeakMap();
+// A session value, not keyed by the profile object: every reply replaces that object (audit 2026-12-13). A preset load
+// or an import clears it.
+let preVdFocus = null;
 /** Switches the headset route. Virtual Desktop starts from the Quest 3 focus values and the nearest Quest 3 refresh rate; leaving it gives back the
  *  focus the profile had before VD. A profile that started on VD follows Pimax Play again, with eye tracking on the Pimax route only (on Sboys
  *  it depends on the Sboys version: Read settings from this PC finds it). Every other setting is kept. */
 function switchRoute(p, target) {
   if (target === p.runtime) return;
   const leavingVd = vdRoute(p);
-  if (target === 'VirtualDesktop') preVdFocus.set(p, Object.fromEntries([...Object.keys(QUEST3_FOCUS), 'headsetRefreshHz'].map(k => [k, p[k]])));
+  if (target === 'VirtualDesktop') preVdFocus = (Object.fromEntries([...Object.keys(QUEST3_FOCUS), 'headsetRefreshHz'].map(k => [k, p[k]])));
   p.runtime = target; p.runtimeManifestPath = null;
   if (vdRoute(p)) Object.assign(p, QUEST3_FOCUS, {headsetRefreshHz: questRefresh(p.headsetRefreshHz)});
   else if (leavingVd) {
-    const before = preVdFocus.get(p); preVdFocus.delete(p);
+    const before = preVdFocus; preVdFocus = null;
     Object.assign(p, before || (target === 'Pimax' ? {foveaSource:'PimaxPlay', gaze:'EyeTracked'} : {foveaSource:'PimaxPlay'}));
   }
 }
@@ -1581,10 +1591,14 @@ function renderSuiteNote() {
     : state?.appliedEngineRuns === false ? 'Launch DCS with this profile first: the running DCS has no Engine Optimizations to measure.' : engineStatus?.state !== 'loaded' ? 'Available while DCS runs with Engine Optimizations on.' : '';
   note.textContent = text; note.hidden = !text;
 }
+let engineActionRunning = false;
 async function engineAction(action, data) {
-  if (busy) return;
+  // One at a time: a double click on the test suite or 3D audio sends one request (audit 2026-12-13).
+  if (busy || engineActionRunning) return;
+  engineActionRunning = true;
   try { const result = await request(action, data); if (result?.message) $('status').textContent = result.message; refreshEngine(); }
   catch (error) { showError(error); }
+  finally { engineActionRunning = false; }
 }
 // ---- Pupil shift -------------------------------------------------------------------------------------------------
 // <uses-rules>
@@ -1934,7 +1948,7 @@ function renderBoostPlan({plan:b, dcsLog, dcsRunning, readAt}) {
   // While DCS runs the running programs and their video memory are not read again (that would cost DCS time): the
   // plan shows what was read before DCS started, or says they show again once it closes.
   const unread = dcsRunning && !readAt;
-  const held = !dcsRunning ? '' : `<p class="fine" id="boostPlanHeld">${readAt ? `DCS is running, so these figures are from before it started (${escape(new Date(readAt).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'}))}).` : 'DCS is running. Running programs and video memory show again once it closes.'}</p>`;
+  const held = !dcsRunning ? '' : `<p class="fine" id="boostPlanHeld">${readAt ? `DCS is running, so these figures are from before it started (${escape(new Date(readAt).toLocaleTimeString('en-GB',{hour:'2-digit',minute:'2-digit'}))}).` : 'DCS is running. Running programs and video memory show again once it closes.'}</p>`;
   // Free VRAM before flight: each listed program, running processes and their video memory now (approximate).
   const apps = b.freeVram || [], running = apps.filter(a => a.processes);
   const vram = section('Free VRAM before flight',!apps.length ? 'The list is empty: nothing would be closed.' : unread ? (profile.freeVram ? 'On.' : 'Off.') + ' Shown again once DCS closes.' : (profile.freeVram ? 'Closes ' : 'Off. Now it would close ') + (running.length ? `${plural(running.length,'running program','running programs')}, about ${megabytes(b.freeVramBytes)} of video memory.` : 'nothing: none of the listed programs is running.'), apps.length
@@ -3095,7 +3109,7 @@ function renderHomeSide() {
   if (tip && !hidden.has('tip')) cards.push(`<div class="home-tip" id="homeCard-tip"><b>Tip</b><span>${escape(tip)}</span>${close('tip','Hide tips')}</div>`);
   if (hidden.size) cards.push('<button type="button" class="link-button home-unhide" data-unhide-cards>Show hidden cards</button>');
   $('homeSide').innerHTML = cards.join('');
-  $('homeSide').querySelectorAll('button').forEach(b => b.disabled = busy);
+  // Not disabled while busy: setBusy(false) would not give them back (run() refuses commands while busy anyway).
   renderSupportPrompt();
 }
 document.addEventListener('click', e => {
@@ -3205,6 +3219,7 @@ async function initialize() {
     if (!asked) run(id).catch(()=>{});
   }));
   $('cancelDxgi').addEventListener('click',() => { pendingDxgiAction = null; $('dxgiDialog').close(); });
+  $('dxgiDialog').addEventListener('cancel',() => { pendingDxgiAction = null; });
   // The choice is the profile's (Keep existing dxgi.dll, DLSS page); the question is asked once per file.
   const decideDxgi = keep => {
     $('dxgiDialog').close(); const dxgi = state?.foreignDxgi; if (dxgi) try { localStorage.setItem('dxgiAck:'+dxgi.sha256,'1'); } catch {}
@@ -3231,7 +3246,7 @@ async function initialize() {
   $('refreshFlight').addEventListener('click',() => loadFlight(0));
   $('flightDetails').addEventListener('click',() => { const open = $('flightBody').hidden; $('flightBody').hidden = !open; $('flightDetails').setAttribute('aria-expanded',String(open)); $('flightDetails').textContent = open ? 'Hide details' : 'Details'; });
   initializeUpdates(); initializeNotices(); initializeTour();
-  document.addEventListener('keydown',e => { if (e.ctrlKey && (e.code === 'KeyK' || e.key.toLowerCase() === 'k')) { e.preventDefault(); if (!$('searchDialog').open) openSearch(); } if (!e.ctrlKey || e.altKey) return; const digit = /^Digit([0-9])$/.exec(e.code)?.[1] ?? (/^[0-9]$/.test(e.key) ? e.key : null); const key = e.shiftKey ? (e.code === 'KeyC' || e.key.toLowerCase() === 'c' ? 'C' : null) : digit; const target = key === null ? null : Object.keys(PAGE_KEYS).find(id => PAGE_KEYS[id].at(-1) === key && PAGE_KEYS[id].includes('Shift') === e.shiftKey); if (!target) return; e.preventDefault(); if (!$('nav-'+target).hidden) navigate(target); });
+  document.addEventListener('keydown',e => { if (e.ctrlKey && !e.altKey && (e.code === 'KeyK' || e.key.toLowerCase() === 'k')) { e.preventDefault(); if (!$('searchDialog').open) openSearch(); } if (!e.ctrlKey || e.altKey) return; const digit = /^Digit([0-9])$/.exec(e.code)?.[1] ?? (/^[0-9]$/.test(e.key) ? e.key : null); const key = e.shiftKey ? (e.code === 'KeyC' || e.key.toLowerCase() === 'c' ? 'C' : null) : digit; const target = key === null ? null : Object.keys(PAGE_KEYS).find(id => PAGE_KEYS[id].at(-1) === key && PAGE_KEYS[id].includes('Shift') === e.shiftKey); if (!target) return; e.preventDefault(); if (!$('nav-'+target).hidden) navigate(target); });
   try { sync(await request('ready')); loadFlight(); loadHomeSide(); loadNotices(); window.uiReady = true; showWhatsNew(true).then(shown => { if (shown) return; if (!window.offlineFixture && !tourSeen(false)) openTour(); else if (!window.offlineFixture) showSupport(); }); checkUpdates(false); }
   catch(e) { showError(e); }
 }
@@ -3249,7 +3264,6 @@ document.addEventListener('click', e => {
   const b = e.target.closest('.more-toggle'); if (!b) return; const detail = $(b.getAttribute('aria-controls')); if (!detail) return;
   const open = b.getAttribute('aria-expanded') !== 'true'; b.setAttribute('aria-expanded',String(open)); detail.hidden = !open; b.textContent = open ? 'Less' : 'More';
 });
-document.addEventListener('click', e => { const reveal = e.target.closest('[data-reveal]'); if (reveal && !busy) revealSetting(fields.find(f => f.path === reveal.dataset.reveal)); });
 document.addEventListener('click', e => { const stage = e.target.closest('.stage[data-page], [data-open-page]'); if (stage && !busy) navigate(stage.dataset.page || stage.dataset.openPage); });
 document.addEventListener('click', e => {
   const link = e.target.closest('[data-reveal]'); if (!link || busy) return;
@@ -3320,7 +3334,7 @@ new MutationObserver(() => { $('status').title = $('status').textContent; }).obs
 // that is being asked for ({kind:'delete'|'switch',name}); presetMessage: what went wrong, next to where it happened.
 let presetEdit = null, presetArmed = null, presetMessage = null, presetCardsKey = '';
 function presetSavedMark(text) { const mark = $('presetSaved'); mark.textContent = text; mark.classList.toggle('pending', text !== 'Saved'); }
-const presetWhen = iso => { const d = new Date(iso); return Number.isNaN(d.getTime()) ? '' : d.toLocaleString(undefined,{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'}); };
+const presetWhen = iso => { const d = new Date(iso); return Number.isNaN(d.getTime()) ? '' : d.toLocaleString('en-GB',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'}); };
 function renderPresets() {
   const presets = state?.presets || {items:[],active:null,details:[]}, details = presets.details || [];
   // The button next to Home's title and its menu.
@@ -3352,6 +3366,7 @@ function renderPresets() {
 function presetState(edit, armed = null, message = null) { presetEdit = edit; presetArmed = armed; presetMessage = message; renderPresets(); }
 async function presetCommand(action, extras, where) {
   if (busy) return false;
+  if (action === 'presetLoad') preVdFocus = null;
   if (invalid.size) { presetState(presetEdit,null,{where,text:'Correct the marked values first.'}); return false; }
   setBusy(true); clearTimeout(changedTimer); changedTimer = null; changedGeneration++;
   try { await flushDraft(); const result = await request(action,draft(extras)); presetEdit = presetArmed = presetMessage = null; sync(result); return true; }

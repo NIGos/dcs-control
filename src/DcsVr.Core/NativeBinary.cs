@@ -79,17 +79,40 @@ public static class NativeBinary
     internal static long PrivateCopies => Interlocked.Read(ref _privateCopies);
     private static long _privateCopies;
     internal static void ForgetVerified() => VerifiedRuntimes.Clear();
+    private const string PrivateCopyPrefix = "dcsvr-";
+    /// <summary>Private copies a check could not remove (the app was ended during it, or the file stayed held): each
+    /// dcsvr-&lt;32 hex digits&gt; folder in <paramref name="temp"/> last written more than a day before
+    /// <paramref name="utcNow"/> goes at the next check. A current check's folder is never that old. Never throws.</summary>
+    internal static int RemoveOldPrivateCopies(string temp, DateTime utcNow)
+    {
+        var removed = 0;
+        try
+        {
+            foreach (var folder in new DirectoryInfo(temp).EnumerateDirectories(PrivateCopyPrefix + "*"))
+            {
+                var id = folder.Name[PrivateCopyPrefix.Length..];
+                if (id.Length != 32 || !id.All(char.IsAsciiHexDigitLower) || utcNow - folder.LastWriteTimeUtc <= TimeSpan.FromDays(1)) continue;
+                try { folder.Delete(recursive: true); removed++; }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+            }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        return removed;
+    }
     private static BinaryInspection VerifyNeuralRuntimeNow(byte[] bytes, string sha, bool allowModified)
     {
         Interlocked.Increment(ref _privateCopies);
-        var privateCopy = Path.Combine(Path.GetTempPath(), "dcsvr-" + Guid.NewGuid().ToString("N"), "nvngx_dlssnr.dll");
+        RemoveOldPrivateCopies(Path.GetTempPath(), DateTime.UtcNow);
+        var privateCopy = Path.Combine(Path.GetTempPath(), PrivateCopyPrefix + Guid.NewGuid().ToString("N"), "nvngx_dlssnr.dll");
         BinaryInspection verification;
         try
         {
             AtomicFile.Write(privateCopy, bytes);
             verification = Inspect(privateCopy);
         }
-        finally { try { Directory.Delete(Path.GetDirectoryName(privateCopy)!, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { } }
+        // An antivirus scanning the new 170-270 MB DLL holds it for a moment: removed again for about 2 s, else it is left
+        // to the sweep of the next check.
+        finally { try { AtomicFile.Retry(() => Directory.Delete(Path.GetDirectoryName(privateCopy)!, recursive: true)); } catch (IOException) { } catch (UnauthorizedAccessException) { } }
         if (verification.Sha256 != sha) throw new InvalidDataException("The DLSS 5 runtime changed during verification. Select it again.");
         if (!verification.IsX64) throw new InvalidDataException("The DLSS 5 runtime must be the x64 nvngx_dlssnr.dll.");
         // Another NVIDIA DLL renamed (GitHub #56: nvngx_dlss.dll passes the name, version and signature checks, then NVIDIA's

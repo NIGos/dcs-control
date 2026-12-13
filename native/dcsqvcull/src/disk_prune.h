@@ -139,7 +139,9 @@ inline void RotateIfOver(const std::wstring& path, const std::wstring& prev, uin
 // cacheDir with trailing backslash. LRU by last-write (stamped on every hit, see TouchOnHit).
 inline void PruneQvc(const std::wstring& cacheDir, uint64_t now, Stats& st) {
   const uint64_t day = 864000000000ull, hour = 36000000000ull;
-  for (const Entry& t : List(cacheDir, L"*.tmp", false))
+  // Only the cache's own temporary names (shader_cache_dir.h): a ShaderCacheDir set by hand to a shared folder keeps
+  // other programs' *.tmp (audit 2026-12-13).
+  for (const Entry& t : List(cacheDir, L"*.qvc.*.tmp", false))
     if (now > t.written && now - t.written > kTmpMinAgeHours * hour && DeleteFileW(t.path.c_str())) {
       ++st.files;
       st.bytes += t.size;

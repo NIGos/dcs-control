@@ -203,7 +203,8 @@ class GazeFilter {
     // one (Quad Views' fixed and foveated sections), so the box's size eases with its centre, and the hand-over to the
     // fixed focus at the end is not a step from the tracked size to the fixed size.
     bool Ease(int eye, int64_t time, GazeVec2 from, GazeVec2 to, const GazeSettings& s, GazeVec2& out, float* progress = nullptr) {
-        if (s.lostEaseMs <= 0.f || eye < 0 || eye >= Eyes) return false;
+        // !(x > 0): a hand-written nan eases nothing (as glideMs below), instead of a NaN focus centre (audit 2026-12-13).
+        if (!(s.lostEaseMs > 0.f) || eye < 0 || eye >= Eyes) return false;
         EyeState& e = m_eyes[eye];
         if (!e.hadGaze) return false;
         if (e.lostAt == 0) {

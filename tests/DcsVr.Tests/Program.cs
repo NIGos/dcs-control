@@ -82,6 +82,8 @@ DcsVr.Tests.EndDcsTests.Register(Test, Require, Skip, root);
 DcsVr.Tests.NoticesTests.Register(Test, Require, root, workspace);
 // settings.json under concurrent writers, and which imported profiles get the one-time updates (CoreStateTests.cs).
 DcsVr.Tests.CoreStateTests.Register(Test, Require, root, workspace);
+// The 2026-12-13 state/update review: damaged settings.json, durable going-back copies, Lua/INI edge cases, temp sweeps (StateAuditTests.cs).
+DcsVr.Tests.StateAuditTests.Register(Test, Require, root, workspace);
 void Throws<T>(Action action) where T : Exception { try { action(); } catch (T) { return; } throw new Exception("Expected " + typeof(T).Name); }
 string DeferredOfxr = Path.Combine(workspace, "artifacts/native/ofxr-djules75/XR_APILAYER_XRFrameBridge_diagnostic.dll");
 string Make(string relative, string text) { var path = PathPolicy.UnderRoot(root, relative); AtomicFile.WriteText(path, text); return path; }
@@ -7392,6 +7394,13 @@ Test("A Pimax Quad View preset is not read as Custom values (issue 19, Pimax EVO
     var sources = new DetectionSources { PimaxPlaySettings = path, SteamVrServerLog = Path.Combine(root, "none/vrserver.txt"), SteamVrSettings = Path.Combine(root, "none/steamvr.vrsettings"), NeuralRuntimeFolders = [], ProcessRunning = _ => false };
     var detected = SetupDetection.Detect(p, new InventorySnapshot(), sources);
     Require(detected.Profile.FoveaSource == FoveaSource.PimaxPlay && detected.Profile.FoveaWidth == PimaxPresets.Quality.TrackedWidth && detected.Profile.QuadFocusScale == 1.225 && detected.Notes.Any(n => n.Contains("preset is Quality")), string.Join(" / ", detected.Notes));
+    // Audit 2026-12-13: a profile whose focus is Set here keeps its own values (Pimax Play is named in a note).
+    var tuned = p with { FoveaSource = FoveaSource.Profile, FoveaWidth = .61, FoveaHeight = .66, QuadFocusScale = 1.1 };
+    var keptDetected = SetupDetection.Detect(tuned, new InventorySnapshot(), sources);
+    Require(keptDetected.Profile is { FoveaSource: FoveaSource.Profile, FoveaWidth: .61, FoveaHeight: .66, QuadFocusScale: 1.1 }
+        && keptDetected.Notes.Any(n => n.Contains("keeps the focus area set here")), "Set here kept: " + string.Join(" / ", keptDetected.Notes));
+    Require(SetupDetection.Detect(p, new InventorySnapshot(), sources).Profile.FoveaSource == FoveaSource.PimaxPlay, "a Pimax Play profile still follows it");
+    Require(OpenXrRuntimeNames.Name(@"C:\Program Files\PimaxXR\pimax-openxr.json") == "PimaxXR" && OpenXrRuntimeNames.Other(@"C:\Program Files\PimaxXR\pimax-openxr.json") is null, "PimaxXR named");
     var unknown = PimaxFovea.Read(Make("pimax-level6/global.json", Evo(6)))!;
     Require(unknown.Unreadable && unknown.Measured is null && PimaxFovea.Resolve(p, unknown.Path).Profile == p && PimaxFovea.PresetNote(unknown).Contains("has no values for") && off.Unreadable && PimaxFovea.Resolve(p, off.Path).Profile == p
         && PimaxFovea.WillUpdate(off) == "Quad View is Off in Pimax: focus will be updated to this profile's own values at launch." && PimaxFovea.WillUpdate(unknown).Contains("which cannot be read"), "Off and unknown levels: the profile's own values");
@@ -9815,11 +9824,11 @@ Test("A going back that did not happen is undone at the next start; without a se
     installer.Install(six, stateRoot: state); installer.Install(seven, stateRoot: state);
     File.WriteAllText(Path.Combine(state, "draft.json"), "draft-7"); File.WriteAllText(Path.Combine(state, "presets", "Night.json"), "night-7");
     settings.Save(new(false, "0.6.7-preview")); File.WriteAllText(Path.Combine(state, "updates.json"), "{}");
-    // A settings file that cannot be read: nothing moves.
-    var content = File.ReadAllText(settings.Path); File.WriteAllText(settings.Path, "{ damaged");
-    Throws<IOException>(() => new Rollback(state, target, "0.6.7-preview").Prepare("0.6.6-preview", settings));
+    // A settings file that cannot be read now (held by another program): nothing moves. A damaged one is set aside
+    // and the going back goes on from the defaults (StateAuditTests).
+    using (new FileStream(settings.Path, FileMode.Open, FileAccess.Read, FileShare.None))
+        Throws<IOException>(() => new Rollback(state, target, "0.6.7-preview").Prepare("0.6.6-preview", settings));
     Require(StateText(state, "draft.json") == "draft-7" && !Directory.Exists(Path.Combine(state, "versions", "0.6.7-preview")), "refused before anything moved");
-    File.WriteAllText(settings.Path, content);
     var rollback = new Rollback(state, target, "0.6.7-preview");
     rollback.Prepare("0.6.6-preview", settings);
     Require(StateText(state, "draft.json") == "draft-6" && StateText(state, "presets/Night.json") is null);
@@ -9992,10 +10001,10 @@ Test("The installer's journal keeps the format 0.6.3 reads: going back runs an e
 Test("App settings: update checks on by default, saved, unknown keys tolerated; What's new once per version", () =>
 {
     var state = Path.Combine(root, "app-settings"); var store = new AppSettingsStore(state);
-    // A settings file that cannot be read now is never saved over (the pilot's choices survive a damaged or locked file).
+    // A settings file that is not JSON is kept as settings.json.damaged-<time> and the settings start from the defaults
+    // (a locked file is never saved over: CoreStateTests).
     Directory.CreateDirectory(state); File.WriteAllText(store.Path, "{ damaged");
-    Require(store.Read() is null && store.Load() == new AppSettings() && !store.TakeWhatsNew("0.5.6-preview", true) && File.ReadAllText(store.Path) == "{ damaged", "a damaged file is left alone");
-    File.Delete(store.Path);
+    Require(store.Read() == new AppSettings() && !File.Exists(store.Path) && Directory.GetFiles(state, "settings.json.damaged-*").Select(File.ReadAllText).Contains("{ damaged"), "a damaged file is set aside");
     Require(store.Load() == new AppSettings(true, null));
     store.Save(new(false, "0.5.5-preview")); Require(new AppSettingsStore(state).Load() == new AppSettings(false, "0.5.5-preview"));
     AtomicFile.WriteText(store.Path, "{\"checkForUpdates\":false,\"aLaterSetting\":3}"); Require(store.Load() == new AppSettings(false, null));

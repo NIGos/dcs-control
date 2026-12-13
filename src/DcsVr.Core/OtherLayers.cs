@@ -80,7 +80,12 @@ public static class OtherLayers
             yield return new("layer-known", CheckState.Pass, "Other VR add-ons", string.Join(", ", titles)
                 + (titles.Length == 1 ? " is on. It works" : " are on. They work") + " alongside these settings.");
         }
-        if (byKind.TryGetValue(OtherLayerKind.Unknown, out var unknown))
-            yield return new("implicit-layers", CheckState.Warning, "Other VR add-ons (OpenXR layers)", "Other OpenXR add-ons are installed: " + string.Join(", ", unknown.Select(Label)) + ". They load before this profile's add-ons and can change the image, eye tracking or frame timing. If something looks wrong, turn them off (for example with OpenXR API Layers GUI).");
+        // A registration whose file is gone loads nothing (an uninstalled tool's leftover): its own Manual line, and one
+        // entry per add-on when it is registered twice (audit 2026-12-13).
+        if (byKind.TryGetValue(OtherLayerKind.Unknown, out var all) && all.Where(l => !l.LibraryExists).Select(Label).Distinct(StringComparer.OrdinalIgnoreCase).ToArray() is { Length: > 0 } leftovers)
+            yield return new("layer-leftovers", CheckState.Manual, "Leftover OpenXR registrations", "Registered in Windows but their files are gone, so they do not load: " + string.Join(", ", leftovers)
+                + ". Nothing to do for DCS; OpenXR API Layers GUI can remove them.");
+        if (byKind.TryGetValue(OtherLayerKind.Unknown, out var unknownAll) && unknownAll.Where(l => l.LibraryExists).Select(Label).Distinct(StringComparer.OrdinalIgnoreCase).ToArray() is { Length: > 0 } unknown)
+            yield return new("implicit-layers", CheckState.Warning, "Other VR add-ons (OpenXR layers)", "Other OpenXR add-ons are installed: " + string.Join(", ", unknown) + ". They load before this profile's add-ons and can change the image, eye tracking or frame timing. If something looks wrong, turn them off (for example with OpenXR API Layers GUI).");
     }
 }

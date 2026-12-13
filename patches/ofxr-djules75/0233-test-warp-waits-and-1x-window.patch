@@ -1,0 +1,114 @@
+--- a/tests/d3d12_history_tests.cpp
++++ b/tests/d3d12_history_tests.cpp
+@@ -73,10 +73,18 @@ void require_hresult(HRESULT result, const char* operation) {
+     return SUCCEEDED(result);
+ }
+ 
++// DCS Control (0233): the bound the test gives a submission to finish on WARP
++// where it only needs it finished (the layer's own gate bounds are the
++// caller's choice and are not tested here). WARP runs on CPU threads shared
++// with the rest of a full build: under that load a pair that takes well under
++// 500 ms alone took longer, and the gate reported ERROR_BUSY (2026-12-13,
++// "cursor reacquire: frame-start gate", HRESULT -2147024726).
++constexpr std::uint32_t kTestGateMs = 10'000;
++
+ void require_frame_start_gate(
+     xrfg::D3D12FrameSynthesizer& synthesizer,
+     const std::string& label) {
+-    const HRESULT result = synthesizer.wait_for_previous_submission(500);
++    const HRESULT result = synthesizer.wait_for_previous_submission(kTestGateMs);
+     require(
+         operation_succeeded(result),
+         label + " failed with HRESULT " +
+@@ -253,7 +261,14 @@ public:
+         wait_for_fence(fence_.Get(), fence_value);
+     }
+ 
+-    void wait_for_fence(ID3D12Fence* fence, std::uint64_t value) {
++    // DCS Control (0233): every list queued so far run, on the test's bound.
++    void drain_queue(DWORD timeout_milliseconds) {
++        const std::uint64_t fence_value = next_fence_value_++;
++        require_hresult(queue_->Signal(fence_.Get(), fence_value), "ID3D12CommandQueue::Signal(drain)");
++        wait_for_fence(fence_.Get(), fence_value, timeout_milliseconds);
++    }
++
++    void wait_for_fence(ID3D12Fence* fence, std::uint64_t value, DWORD timeout_milliseconds = 10'000) {
+         require(fence != nullptr, "cannot wait on a null fence");
+         const std::uint64_t completed = fence->GetCompletedValue();
+         require(
+@@ -267,7 +282,7 @@ public:
+             fence->SetEventOnCompletion(value, fence_event_),
+             "ID3D12Fence::SetEventOnCompletion");
+         require(
+-            WaitForSingleObject(fence_event_, 10'000) == WAIT_OBJECT_0,
++            WaitForSingleObject(fence_event_, timeout_milliseconds) == WAIT_OBJECT_0,
+             "timed out waiting for WARP command completion");
+         require(
+             fence->GetCompletedValue() >= value,
+@@ -4675,6 +4690,33 @@ struct CursorRun {
+                     capture, current_views, current_views, 0, 1, &ticket, std::nullopt, {}, false,
+                     run.fractions[0], extra)),
+         "cursor: pair");
++    // DCS Control (0233): the pair run to its end on the test's own bound
++    // first. wait_for_idle bounds each fence wait at 2 s (0029: a fence nobody
++    // signals must not hold the application), and on WARP each scenario's
++    // pair with the cursor pass on (a new synthesizer, the pass's pixel shader
++    // at its first use, see "cursor reacquire") takes 1.2-1.3 s alone, now
++    // and then 2.5 s, and 1.6-1.9 s beside four other WARP tests (2026-12-13,
++    // measured behind this drain; the pair always finished). With a full
++    // build's load it crossed 2 s and the test failed at "cursor: idle" (10
++    // of 10 runs beside four WARP tests and other builds, 0 of 10 alone).
++    // submitted_reads_fence submits the held-back copy, so the drain behind
++    // it covers all of the pair; a queue that never ends still fails here,
++    // after 60 s. wait_for_idle then checks the same fences as before, now
++    // complete.
++    {
++        const ULONGLONG settle_started = GetTickCount64();
++        ComPtr<ID3D12Fence> reads;
++        std::uint64_t reads_value = 0;
++        if (synthesizer.submitted_reads_fence(reads.GetAddressOf(), &reads_value) == S_OK) {
++            fixture.wait_for_fence(reads.Get(), reads_value, 60'000);
++        }
++        fixture.drain_queue(60'000);
++        const ULONGLONG settled_ms = GetTickCount64() - settle_started;
++        if (settled_ms > 2000) {
++            std::cout << "cursor: the pair took " << settled_ms
++                      << " ms to run (over wait_for_idle's 2 s bound)\n";
++        }
++    }
+     require(operation_succeeded(synthesizer.wait_for_idle()), "cursor: idle");
+     run.current_output = readback_pattern(fixture, currents[1].Get(), D3D12_RESOURCE_STATE_RENDER_TARGET);
+     run.synthetic[0] = readback_pattern(fixture, synthetics[0].Get(), D3D12_RESOURCE_STATE_RENDER_TARGET);
+@@ -5082,7 +5124,9 @@ void test_cursor_reacquire(D3D12WarpFixture& fixture) {
+                     : synthesizer.submit_pair(capture, views, views, 0, frame % 2U, &ticket),
+                 (std::string("cursor reacquire: submission of frame ") + std::to_string(frame)).c_str());
+             // (The first pair on WARP: 1.4 s, the cursor pass's pixel shader at its first use.)
+-            require_hresult(synthesizer.wait_for_previous_submission(frame == 1U ? 10000U : 500U),
++            // DCS Control (0233): kTestGateMs for every frame (500 ms after the
++            // first expired under load).
++            require_hresult(synthesizer.wait_for_previous_submission(kTestGateMs),
+                 "cursor reacquire: frame-start gate");
+             // (As far as the GPU has got: a frame or two behind.)
+             require_hresult(synthesizer.smooth_cursor_stats(&stats), "cursor reacquire: stats");
+--- a/tests/layer_call_chain.cpp
++++ b/tests/layer_call_chain.cpp
+@@ -6516,10 +6516,17 @@ int call_chain_main(int argc, char** argv) {
+                     cadence_frame(stretch % 2 == 0 ? kHeavyUs : kLightUs);
+                 }
+             }
+-            // 1X: light for its five clean seconds (twelve at most), two
++            // 1X: light for its five clean seconds (twenty at most), two
+             // seconds in it, then heavy until it leaves.
++            // DCS Control (0233): twenty, not twelve. A missed slot starts the
++            // five clean seconds again (CadenceController::add_late); on WARP
++            // a slot is missed now and then even in a light stretch where the
++            // machine is busy (2026-12-13, two_layers_deep_hold_composed_auto
++            // in a full build: one at +2.7 s and a 50-65 ms stall at +7.9 s
++            // into the light stretch, 1X never entered in twelve). Alone, 1X
++            // comes 4.5 s in; twenty leave room for three such restarts.
+             const auto one_until =
+-                std::chrono::steady_clock::now() + std::chrono::seconds(12);
++                std::chrono::steady_clock::now() + std::chrono::seconds(20);
+             while (sequence_succeeded &&
+                    pending.predictedDisplayPeriod != kFakeDisplayPeriod &&
+                    std::chrono::steady_clock::now() < one_until) {
