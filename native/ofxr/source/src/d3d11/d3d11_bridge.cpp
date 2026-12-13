@@ -148,6 +148,11 @@ struct D3D11BridgeSwapchain::Impl {
     // The fence value of the last copy into a runtime image.
     std::uint64_t last_copy_signalled{};
     std::uint32_t test_copy_failures{}; // DCS Control (0042): tests only
+    // DCS Control (0234): the last wait_for_idle gave up (its 2 s ran out, or
+    // the fence could not be armed) with copies still on the layer's queue.
+    // The destructor then looks at the fence once instead of waiting another
+    // 2 s: xrDestroySwapchain's drain has already waited that long.
+    bool idle_wait_failed{};
     // DCS Control (0045): virtual mode, the shared texture copy_pending_to
     // copied last, while the application has not written it again (cleared
     // at its before_write and its release); copy_last_to copies it again.
@@ -1060,9 +1065,23 @@ struct D3D11BridgeSwapchain::Impl {
         return result;
     }
 
+    // DCS Control (0234): the layer's queue has finished everything this
+    // swapchain gave it, by the fence alone and without waiting (a removed
+    // device counts as finished, as in wait_for_idle's own first check).
+    [[nodiscard]] bool idle_now() const noexcept {
+        return !d3d12_fence || last_signalled == 0 ||
+            d3d12_fence->GetCompletedValue() >= last_signalled;
+    }
+
+    // DCS Control (0234): remembers whether it gave up (idle_wait_failed).
     [[nodiscard]] HRESULT wait_for_idle() noexcept {
-        if (!d3d12_fence || last_signalled == 0 ||
-            d3d12_fence->GetCompletedValue() >= last_signalled) {
+        const HRESULT result = wait_for_idle_bounded();
+        idle_wait_failed = FAILED(result);
+        return result;
+    }
+
+    [[nodiscard]] HRESULT wait_for_idle_bounded() noexcept {
+        if (idle_now()) {
             return S_OK;
         }
         // DCS Control (0042): fence_event is auto-reset and shared with
@@ -1095,7 +1114,32 @@ struct D3D11BridgeSwapchain::Impl {
 };
 
 D3D11BridgeSwapchain::D3D11BridgeSwapchain() : impl_(std::make_unique<Impl>()) {}
-D3D11BridgeSwapchain::~D3D11BridgeSwapchain() = default;
+// DCS Control (0234): as the synthesizer, history and interop do, the bridge
+// keeps every object it owns (copy lists and allocators, fences, shared
+// textures, the runtime's images) alive when it cannot show that the layer's
+// queue has finished with them. xrDestroySwapchain drains the swapchain's GPU
+// work first, but that drain is bounded (2 s) and the swapchain is destroyed
+// whatever it answers, so a bridge whose copies were still queued went with
+// them: allocators, fences and textures released under work the GPU had not
+// run. Leaking one swapchain's objects after a stall that long is the lesser
+// harm.
+D3D11BridgeSwapchain::~D3D11BridgeSwapchain() {
+    try {
+        if (impl_ == nullptr) {
+            return;
+        }
+        std::scoped_lock lock(impl_->mutex);
+        const bool idle = impl_->idle_wait_failed
+            ? impl_->idle_now()
+            : SUCCEEDED(impl_->wait_for_idle());
+        if (!idle) {
+            // The mutex is kept with the rest, so the lock can still release it.
+            static_cast<void>(impl_.release());
+        }
+    } catch (...) {
+        // Destruction must not let synchronization failures escape.
+    }
+}
 
 HRESULT D3D11BridgeSwapchain::initialize(
     ID3D11Device* d3d11_device,

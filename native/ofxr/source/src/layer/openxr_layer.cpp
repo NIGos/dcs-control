@@ -2342,6 +2342,13 @@ struct SessionState {
     std::atomic<std::uint32_t> application_end_frames_inside{0};
     std::atomic<std::int64_t> application_end_activity_ns{0};
     std::atomic<bool> application_session_ending{false};
+    // DCS Control (0234): a recentre the runtime announced
+    // (XR_TYPE_EVENT_DATA_REFERENCE_SPACE_CHANGE_PENDING, xrPollEvent's
+    // thread): its changeTime, at least 1; 0 for none pending. The first
+    // application frame displayed at or after it primes (xrEndFrame clears
+    // the generation continuity) instead of pairing with a frame posed before
+    // the recentre.
+    std::atomic<std::int64_t> recentre_pending_time{0};
     bool cadence_one_idle_logged{};
     // DCS Control (0061): the cadence level the presenter saw last, so the
     // 408 record re-arms on every entry to 1X (presenter_mutex).
@@ -18582,11 +18589,26 @@ void fetch_output_fence(
     if (!state || !previous_snapshot) {
         return kFixedMidpoint;
     }
-    XrDuration period = 0;
+    // DCS Control (0234): the presenter's display period while it runs, as
+    // plan_helmet_display_poses takes it (helmet_head_lock::planning_period):
+    // minimum_runtime_display_period is kept only while the presenter is off,
+    // so under the presenter it was 0 (a session that started with it, which
+    // left every frame on the fixed answer) or a period from before it
+    // started. Each under its own lock, one after the other, as there.
+    XrDuration presenter_period = 0;
+    {
+        std::scoped_lock lock(state->presenter_mutex);
+        if (state->presenter_active && !state->presenter_stop_requested) {
+            presenter_period = state->presenter_display_period;
+        }
+    }
+    XrDuration runtime_period = 0;
     {
         std::scoped_lock lock(state->mutex);
-        period = state->minimum_runtime_display_period;
+        runtime_period = state->minimum_runtime_display_period;
     }
+    const XrDuration period = static_cast<XrDuration>(
+        xrfg::helmet_head_lock::planning_period(presenter_period, runtime_period));
     if (const auto measured = xrfg::latency::measured_interpolation_fraction(
             previous_snapshot->released_at_ns,
             current_snapshot.released_at_ns,
@@ -22659,6 +22681,20 @@ XrResult layer_end_frame_impl(
             current_snapshot.display_time,
             consume_in_submission_order);
     const bool latest_application_frame = application_display_period.has_value();
+    // DCS Control (0234): the first frame displayed at or after an announced
+    // recentre primes: its previous frame was posed in the space as it was
+    // before, and a pair across the two would interpolate the jump. The same
+    // clear as a projection change below (no quarantine).
+    if (const std::int64_t recentre_time =
+            state->recentre_pending_time.load(std::memory_order_acquire);
+        recentre_time != 0 &&
+        static_cast<std::int64_t>(current_snapshot.display_time) >= recentre_time) {
+        std::int64_t expected = recentre_time;
+        if (state->recentre_pending_time.compare_exchange_strong(
+                expected, 0, std::memory_order_acq_rel)) {
+            clear_generation_continuity(state);
+        }
+    }
     std::optional<ProjectionSnapshot> previous_snapshot;
     {
         std::scoped_lock lock(state->mutex);
@@ -23937,6 +23973,11 @@ XRAPI_ATTR XrResult XRAPI_CALL layer_poll_event(
                 reinterpret_cast<const XrEventDataReferenceSpaceChangePending*>(event_data);
             if (const auto session_state = find_session(changed->session)) {
                 reset_helmet_shown(*session_state);
+                // DCS Control (0234): and the generation pairs no frame
+                // across it (SessionState::recentre_pending_time).
+                session_state->recentre_pending_time.store(
+                    std::max<std::int64_t>(static_cast<std::int64_t>(changed->changeTime), 1),
+                    std::memory_order_release);
             }
         }
         // XR_EVENT_UNAVAILABLE is the common answer and carries no buffer, so

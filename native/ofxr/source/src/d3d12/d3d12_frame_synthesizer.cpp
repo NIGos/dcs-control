@@ -9293,9 +9293,17 @@ struct D3D12FrameSynthesizer::Impl {
                 // May be a stale registration left by an earlier bounded
                 // wait. The loop checks the actual fence and re-arms while
                 // preserving the original deadline.
+                // DCS Control (0234): past the deadline the fence is read
+                // once more before answering busy: the event that woke the
+                // wait is most often the submission completing, just as the
+                // time ran out, and the frame-start gate then refused a
+                // frame whose previous submission had in fact finished.
                 result = S_FALSE;
                 if (GetTickCount64() >= deadline) {
-                    result = HRESULT_FROM_WIN32(ERROR_BUSY);
+                    result = fence_status(fence.Get(), last_submitted_fence_value);
+                    if (result == S_FALSE) {
+                        result = HRESULT_FROM_WIN32(ERROR_BUSY);
+                    }
                 }
             }
         }

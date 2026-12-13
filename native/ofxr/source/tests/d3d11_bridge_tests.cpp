@@ -942,6 +942,83 @@ void test_gpu_timing(const Devices& devices) {
     }
 }
 
+// DCS Control (0234): a bridge destroyed while its copy is still on the
+// layer's queue (the queue held by a wait on a fence nobody has signalled
+// yet, as a GPU stall holds it) keeps its objects: the runtime images it
+// references stay referenced after it is gone. Its idle wait gives up after
+// 2 s, and the destructor does not wait another 2 s on top. Once the queue
+// is released, a bridge whose copies have completed frees them as before.
+// Last: it leaves the queue's earlier work finished but one bridge leaked.
+void test_destroyed_busy_keeps_objects(const Devices& devices) {
+    const auto references = [](ID3D12Resource* image) {
+        image->AddRef();
+        return image->Release();
+    };
+    ComPtr<ID3D12Fence> blocker;
+    expect(SUCCEEDED(devices.d3d12->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(blocker.GetAddressOf()))),
+        "busy destroy: blocking fence");
+    if (!blocker) {
+        return;
+    }
+    const auto make_bridge = [&](std::array<ComPtr<ID3D12Resource>, 2>& runtime) {
+        for (auto& image : runtime) {
+            image = create_runtime_image(devices.d3d12.Get(), DXGI_FORMAT_R8G8B8A8_UNORM, false, 2);
+        }
+        std::vector<ID3D12Resource*> images{runtime[0].Get(), runtime[1].Get()};
+        auto bridge = std::make_unique<xrfg::D3D11BridgeSwapchain>();
+        xrfg::D3D11BridgeSwapchainDescription requested{};
+        requested.requested_format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        requested.requested_sample_count = 1;
+        std::uint32_t stage = 0;
+        if (!runtime[0] || !runtime[1] ||
+            FAILED(bridge->initialize(
+                devices.d3d11.Get(), devices.context.Get(), devices.d3d12.Get(),
+                devices.queue.Get(), images, requested, &stage))) {
+            bridge.reset();
+        }
+        return bridge;
+    };
+    {
+        std::array<ComPtr<ID3D12Resource>, 2> runtime;
+        auto bridge = make_bridge(runtime);
+        expect(bridge != nullptr, "busy destroy: bridge initialised");
+        if (!bridge) {
+            return;
+        }
+        expect(SUCCEEDED(devices.queue->Wait(blocker.Get(), 1)), "busy destroy: queue held");
+        expect(SUCCEEDED(bridge->before_write(1)), "busy destroy: before_write");
+        expect(SUCCEEDED(bridge->release(1)), "busy destroy: release");
+        expect(SUCCEEDED(bridge->mark_read(1)), "busy destroy: mark_read");
+        expect(!bridge->copies_complete(), "busy destroy: the copy waits behind the held queue");
+        expect(FAILED(bridge->wait_for_idle()), "busy destroy: the idle wait gives up");
+        const ULONG alive = references(runtime[1].Get());
+        const auto destroy_started = std::chrono::steady_clock::now();
+        bridge.reset();
+        const auto destroy_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - destroy_started).count();
+        expect(destroy_ms < 1000, "busy destroy: no second 2 s wait in the destructor");
+        expect(references(runtime[1].Get()) == alive,
+            "busy destroy: the runtime image stays referenced by the kept bridge");
+        expect(SUCCEEDED(blocker->Signal(1)), "busy destroy: queue released");
+    }
+    {
+        // The queue free again: a bridge whose copies completed releases everything.
+        std::array<ComPtr<ID3D12Resource>, 2> runtime;
+        auto bridge = make_bridge(runtime);
+        expect(bridge != nullptr, "busy destroy: second bridge initialised");
+        if (!bridge) {
+            return;
+        }
+        expect(SUCCEEDED(bridge->before_write(1)), "busy destroy: second before_write");
+        expect(SUCCEEDED(bridge->release(1)), "busy destroy: second release");
+        expect(SUCCEEDED(bridge->mark_read(1)), "busy destroy: second mark_read");
+        const ULONG alive = references(runtime[1].Get());
+        bridge.reset(); // the destructor's own wait sees the copy finish
+        expect(references(runtime[1].Get()) < alive,
+            "busy destroy: a finished bridge releases the runtime image");
+    }
+}
+
 int main() {
     Devices devices;
     if (!create_devices(&devices)) {
@@ -959,6 +1036,7 @@ int main() {
     test_failed_copy_retried(devices); // DCS Control (0042)
     test_virtual(devices); // DCS VR Control (0008)
     test_gpu_timing(devices);
+    test_destroyed_busy_keeps_objects(devices); // DCS Control (0234)
     if (g_failures != 0) {
         std::cerr << g_failures << " D3D11 bridge check(s) failed\n";
         return 1;

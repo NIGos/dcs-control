@@ -1,6 +1,7 @@
 // DCS VR Control latency controls: the 3X release delay, the display time the
 // application is told, and adaptive 2X/3X.
 #include "xrfg/latency_control.hpp"
+#include "xrfg/helmet_head_lock.hpp" // DCS Control (0234)
 
 #include <algorithm>
 #include <array>
@@ -2447,6 +2448,24 @@ void measured_interpolation_tests() {
     require(near(measured_interpolation_fraction(at(0), at(4), kPeriod, 3, 0, 3), 0.5) &&
             !measured_interpolation_fraction(at(0), at(3), kPeriod, 3, 0, 3),
         "an unchanged cadence: as before");
+    // DCS Control (0234): the period the layer gives it is the presenter's
+    // while the presenter runs (helmet_head_lock::planning_period, as the
+    // helmet plan): the runtime's smallest is kept only while the presenter
+    // is off, so a session that started with the presenter had 0 here and
+    // every late frame kept the fixed answer.
+    {
+        namespace hl = xrfg::helmet_head_lock;
+        const Nanoseconds presenter_on = hl::planning_period(kPeriod, 0);
+        require(!measured_interpolation_fraction(at(0), at(4), hl::planning_period(0, 0), 3, 0) &&
+                near(measured_interpolation_fraction(at(0), at(4), presenter_on, 3, 0), 0.5) &&
+                near(measured_interpolation_fraction(at(0), at(4), presenter_on, 3, 1), 0.75),
+            "0234: the presenter's period measures a late frame the runtime's 0 left fixed");
+        // A stale runtime period from before the presenter (twice the
+        // presenter's: a throttled one, say) does not decide it.
+        require(near(measured_interpolation_fraction(
+                         at(0), at(4), hl::planning_period(kPeriod, kPeriod * 2), 3, 0), 0.5),
+            "0234: the presenter's period over a stale runtime one");
+    }
 }
 
 // ---------------------------------------------------------------------------
