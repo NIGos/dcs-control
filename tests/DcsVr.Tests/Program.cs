@@ -8440,20 +8440,21 @@ Test("Saved runtime: an invalid or wrongly named file is refused and nothing is 
 });
 Test("GitHub #70: the DLSS 5 picker says which file it looks for when the folder has no nvngx_dlssnr.dll, and takes the one next to another file picked", () =>
 {
+    void Refused(Action action, Func<InvalidDataException, bool> says) { try { action(); } catch (InvalidDataException e) { Require(says(e), e.Message); return; } throw new Exception("Expected InvalidDataException"); }
     // A DLSS Swapper style folder: only nvngx_dlss.dll.
     var dlss = Make("picker-70/swapper/nvngx_dlss.dll", "MZ super resolution");
     var folder = Path.GetDirectoryName(dlss)!;
-    Throws<InvalidDataException>(() => NeuralRuntimeStore.Locate(dlss), e => e.Message.StartsWith("nvngx_dlss.dll is the regular DLSS file", StringComparison.Ordinal) && e.Message.Contains("nvngx_dlssnr.dll") && e.Message.Contains("this folder has none"));
-    Throws<InvalidDataException>(() => NeuralRuntimeStore.Locate(folder), e => e.Message.StartsWith("This folder has only nvngx_dlss.dll", StringComparison.Ordinal) && e.Message.Contains("nvngx_dlssnr.dll"));
+    Refused(() => NeuralRuntimeStore.Locate(dlss), e => e.Message.StartsWith("nvngx_dlss.dll is the regular DLSS file", StringComparison.Ordinal) && e.Message.Contains("nvngx_dlssnr.dll") && e.Message.Contains("this folder has none"));
+    Refused(() => NeuralRuntimeStore.Locate(folder), e => e.Message.StartsWith("This folder has only nvngx_dlss.dll", StringComparison.Ordinal) && e.Message.Contains("nvngx_dlssnr.dll"));
     var other = Make("picker-70/other/readme.dll", "MZ");
-    Throws<InvalidDataException>(() => NeuralRuntimeStore.Locate(other), e => e.Message.StartsWith("readme.dll is not the DLSS 5 file", StringComparison.Ordinal));
+    Refused(() => NeuralRuntimeStore.Locate(other), e => e.Message.StartsWith("readme.dll is not the DLSS 5 file", StringComparison.Ordinal));
     Directory.CreateDirectory(PathPolicy.UnderRoot(root, "picker-70/empty"));
-    Throws<InvalidDataException>(() => NeuralRuntimeStore.Locate(PathPolicy.UnderRoot(root, "picker-70/empty")), e => e.Message.StartsWith("No nvngx_dlssnr.dll in this folder", StringComparison.Ordinal));
+    Refused(() => NeuralRuntimeStore.Locate(PathPolicy.UnderRoot(root, "picker-70/empty")), e => e.Message.StartsWith("No nvngx_dlssnr.dll in this folder", StringComparison.Ordinal));
     // nvngx_dlssnr.dll next to it, or the folder picked: that file, then checked as before (here a fixture, so refused by the checks).
     var nr = Make("picker-70/swapper/nvngx_dlssnr.dll", "MZ not a real runtime");
     Require(NeuralRuntimeStore.Locate(dlss) == nr && NeuralRuntimeStore.Locate(folder) == nr && NeuralRuntimeStore.Locate(nr) == nr, "the DLSS 5 file of that folder");
     var service = new ControlService(root, Path.Combine(root, "picker-70/state"));
-    Throws<InvalidDataException>(() => service.RememberNeuralRuntime(dlss), e => !e.Message.Contains("regular DLSS file"));
+    Refused(() => service.RememberNeuralRuntime(dlss), e => !e.Message.Contains("regular DLSS file"));
     Require(service.SavedRuntime.Read() is null, "nothing saved");
 });
 Test("Saved runtime: a selected signed runtime is saved once and used by drafts without their own file", () =>
