@@ -160,7 +160,8 @@ $req = @(
   @{ dll = 'dcsqvcull\dcs_cpu_opt.dll'; string = 'event=terrain_init'; what = 'CPU Opt deferred terrain init' }
   @{ dll = 'dcsqvcull\DcsQvCullPayload.dll'; string = "CollectionInfo and ClippingVolume layout verified"; what = 'S6 scene layout' }
   @{ dll = 'dcsqvcull\DcsQvCullPayload.dll'; string = 'found by content: replay CockpitBase'; what = 'S6 overlay cpu by content' }
-  @{ dll = 'dcsqvcull\DcsQvCullPayload.dll'; string = 'water merge'; what = 'water merge lever (r12 dbd82a79)' })
+  @{ dll = 'dcsqvcull\DcsQvCullPayload.dll'; string = 'water merge'; what = 'water merge lever (r12 dbd82a79)' }
+  @{ dll = 'dcsqvcull\DcsQvCullPayload.dll'; string = 'srv tail trim: setShaderResources and its 2 call sites checked'; what = 'SRV tail trim built in, not its stand-in (W-18 ships on, 2026-12-13)' })
 foreach ($rq in $req) {
   $dp = Join-Path $comp $rq.dll
   $okS = (Test-Path -LiteralPath $dp) -and (Has-String ([IO.File]::ReadAllBytes($dp)) $rq.string)

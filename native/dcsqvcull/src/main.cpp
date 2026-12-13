@@ -45,7 +45,7 @@
 #include "head_pose_shm.h"
 #include "head_pose_reader.h"
 
-#include "build_flags.h"  // DCSQV_DEV_RESEARCH / DCSQV_DEV_SRVTRIM: shelved research code, 0 in the shipped build
+#include "build_flags.h"  // DCSQV_DEV_RESEARCH (shelved, 0 in the shipped build) / DCSQV_DEV_SRVTRIM (shipped, 1)
 #include "cost_timing.h"  // [Log] CostTiming: the render thread's measure-only cost timers and counters (default off)
 #include "loader_api.h"
 #include "log_utf8.h"

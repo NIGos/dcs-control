@@ -143,7 +143,8 @@ public sealed record VrProfile
     [JsonIgnore] public bool CadenceConfigured => UsesAdaptiveCadence || (StartsNative && FrameGenAdaptiveCadence);
     /// <summary>The in-flight frame generation key (GitHub #68): "Off" (default), a keyboard key as the other keys, or a
     /// joystick button (<see cref="JoystickButton"/>). OFXR cycles Native, Auto and 2× with it (DCSVR_FG_HOTKEY, read at launch).</summary>
-    public string FrameGenModeKey { get; init; } = NeuralHotkeys.FrameGenModeDefault;
+    /// <remarks>Written only when set ([WrittenWhenChanged]): 0.7.6 refuses a key it does not know (review 2026-12-13).</remarks>
+    [WrittenWhenChanged] public string FrameGenModeKey { get; init; } = NeuralHotkeys.FrameGenModeDefault;
     /// <summary>The frame generation key works in this flight: frame generation in the headset and a key or button bound.</summary>
     [JsonIgnore] public bool UsesFrameGenModeKey => FrameGen != FrameGeneration.Off && !Desktop && NeuralHotkeys.Bound(FrameGenModeKey, NeuralHotkeys.FrameGenModeDefault);
     /// <summary>OFXR deep_pipeline ("Prefer FPS over latency" in its tray): one more frame in flight ahead of the headset,

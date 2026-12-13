@@ -4,7 +4,7 @@ What the frame-generation layer (the patched OFXR Bridge fork, `patches/ofxr-dju
 limits below were first measured in the bug-fix round of 2026-11-15/16 (0.6.6 and the 0.6.7 builds); later rows carry
 their own dates. Each limit has its numbers and the file they come from.
 
-State: `r12/integ` (550dc3b3), 2026-12-11, series 0001-0221. Open on this date: OFXR 0219 (free cadence planner v2)
+State: `r12/integ` (550dc3b3), 2026-12-11, series 0001-0231. Open on this date: OFXR 0219 (free cadence planner v2)
 flew LOCKED at 3X (fps 30.17, 3X share 0.99, 0 fall-backs) on the clean 11:06 start of 2026-12-11; the cause (the planner pairs each frame's end with the wait before its own)
 is fixed by patch 0222 on `fix/ofxr-0219-lock` (cdabc2ab), merged into r12 2026-12-11, not flown ([MEASUREMENTS.md, OFXR 0219](MEASUREMENTS.md#r12-ofxr-0219-free-cadence),
 [Q6](MEASUREMENTS.md#q6)). The 0220 / 0221 pacing suite passed in the cand-r12d build on 2026-12-12 (OFXR 97 + 95 tests).
@@ -221,7 +221,7 @@ Related, and not reachable in DCS: with `warm_private_images=1` (written wheneve
 the warm-up counts an image per view before the layer's other views are known usable. DCS uses array swapchains, so
 the second view finds its swapchain already handled.
 
-## 7. The generated-frame mode in flight (0140, 0157; GitHub #68)
+## 7. The generated-frame mode in flight (0140, 0157, 0228; GitHub #68)
 
 Which `[ofxr]` keys the layer takes while DCS runs, for the frame-generation mode, and what the app writes live
 (`LiveSettings.cs`, `ControlService.ApplyLive`). Read from `apply_live_frame_multiplier` and the session's start in
@@ -260,5 +260,28 @@ cadence are turned off before the drain (adaptive_switch result=5, 12, 13) and t
 **Kept as started.** A fixed 2X or 3X written live leaves `adaptive_cadence` and `cadence_preference` at their installed
 values: they mean nothing to the layer while adaptive control is off, and adaptive cadence comes back with Auto only
 if the session started with it. A full apply writes them as the profile says; the next launch does that.
+
+**Native and the frame generation key (0228).** `native_frame_gen` (written 1 when Generated frames is Native,
+`ConfigurationWriters.cs`) pauses generation without unloading it: `apply_embedded_control` takes the existing pause
+path with the synthesizers kept, and `xrWaitFrame` paces at the display's period. A session that starts in Native
+makes its devices as for generation on (it starts as Auto, `adaptive_frame_gen=1`) and pauses on its first
+`xrEndFrame`. `native_frame_gen` is live: the watcher reads it with `triple_frame_gen` and `adaptive_frame_gen`: when one of the
+three changes in the file, Native follows the ini and the key's override is dropped, so the app's write wins; an
+unchanged file keeps the key's choice (live_settings result=228). Leaving Native starts adaptive control and adaptive
+cadence over from the multiplier the session holds, as at a scene change. The app writes Native to or from live only
+when the installed layer has 0228's `OFXR_FgModeV1` export (`LiveSettings.FgNativeInstalled`), on top of the
+conditions above; a session that holds its multiplier makes the change wait for the next launch. The key
+(`DCSVR_FG_HOTKEY`, a keyboard combination or a joystick button as 0227 reads `DCSVR_DIAG_HOTKEY`, read at launch)
+cycles Native → Auto → 2X → Native, 3X → Native; a session that is not `triple_switchable` only pauses and resumes its
+fixed multiplier. Each press logs adaptive_switch result=228 (a new mode, b old: 1 Native, 2 Auto, 3 2X, 4 3X; c 1
+when switchable) and the panel shows the new mode for 2.5 s, alone in a 32-pixel strip while the panel is hidden (0232:
+a visible panel gets no extra line, its Framegen line shows the mode, so a full panel keeps its last line). A pause or
+resume whose GPU wait runs out (2 s: a mission load, the F10 map, a shader compile) no longer turns anything off for the
+session (0232): the change stays pending with generation bypassed and is tried again after 0.5, 1, 2, then every 4 s,
+without a synthesizer rebuild; the first time-out of a burst logs `embedded_configuration` with the time-out as result
+and c=2, the try that completes the usual record (c 0 or 1). With
+the key bound the app writes the full refresh rate as DCS's frame limit under Match refresh
+(`FramePacing.WrittenCapDivider`), so Native is not held at half by a limit DCS read at start. Merged in r12 as Q50
+([MEASUREMENTS.md](MEASUREMENTS.md#q50)), not flown.
 
 Flown from the app on 2026-12-12 (cand-r12d): Auto → 2X → Auto, PASS ([MEASUREMENTS.md](MEASUREMENTS.md#fg-mode-live-switch)).

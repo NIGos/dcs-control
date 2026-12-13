@@ -691,13 +691,13 @@ public static partial class Diagnostics
         var o = m.Groups["o"].Captures.Select(c => int.Parse(c.Value, CultureInfo.InvariantCulture)).ToArray();
         if (o[0] is 127 or 0 or 255) return false;
         var after = m.Index + m.Length;
-        if (after + 1 < text.Length && text[after] == ':' && char.IsAsciiDigit(text[after + 1])) return true;
+        if (after + 1 < text.Length && text[after] is ':' or '/' && char.IsAsciiDigit(text[after + 1])) return true;   // a port, or a network ("/24")
         var before = text[Math.Max(0, m.Index - 24)..m.Index];
         if (AddressWordRegex().IsMatch(before)) return true;
         if (VersionWordRegex().IsMatch(before)) return false;
-        // One ending in .0 with no address word or port before it is a version ("Quad-Views-Foveated 1.1.6.0"): .0 is a
-        // network number, never a host's own address (review 2026-12-13).
-        if (o[3] == 0) return false;
+        // One ending in .0 right after a product name with a hyphen, underscore or capital ("Quad-Views-Foveated 1.1.6.0",
+        // "OpenXR-SDK 1.0.34.0") is a version. Not every x.y.z.0 is: in a /16 it is a host (review 2026-12-13).
+        if (o[3] == 0 && ProductBeforeRegex().IsMatch(before)) return false;
         var line = text[Math.Max(0, m.Index - 48)..m.Index];
         return !ProgramFileRegex().IsMatch(line[(line.LastIndexOf('\n') + 1)..]);
     }
@@ -725,7 +725,8 @@ public static partial class Diagnostics
     [GeneratedRegex(@"(?<key>\b(?:serial(?:[ _]?number)?|hmd_?sn|device_?sn|sn)\b)(?<sep>[""']?[ \t]*[:=][ \t]*[""']?)(?<serial>(?=[A-Z0-9-]*\d)[A-Z0-9][A-Z0-9-]{5,})", RegexOptions.IgnoreCase)] private static partial Regex SerialRegex();
     [GeneratedRegex(@"(?:\bActive HMD set to [\w-]+\.|\bProp_SerialNumber_String[ \t""':=]{1,40})(?<serial>(?=[\w-]*\d)[A-Za-z0-9][\w-]{5,})", RegexOptions.IgnoreCase)] private static partial Regex SteamVrSerialRegex();
     [GeneratedRegex(@"(?<![\w.])(?:(?<o>25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?<o>25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?!\w|\.\d)")] private static partial Regex Ipv4Regex();
-    [GeneratedRegex(@"(?:\b(?:ip|ipv4|addr|address|host|hostname|server|client|peer|remote|gateway|dns|connect(?:ed|ing)?\s+to|from|to|at|via)|@)\W{0,4}$", RegexOptions.IgnoreCase)] private static partial Regex AddressWordRegex();
+    [GeneratedRegex(@"(?:\b(?:ip|ipv4|addr|address|host|hostname|server|client|peer|remote|gateway|dns|endpoint|proxy|router|subnet|network|connect(?:ed|ing)?\s+to|from|to|at|via)|@)\W{0,4}$", RegexOptions.IgnoreCase)] private static partial Regex AddressWordRegex();
+    [GeneratedRegex(@"(?:^|\s)(?=[A-Za-z0-9_-]*(?:[-_]|[A-Z]))[A-Za-z][A-Za-z0-9_-]+ $")] private static partial Regex ProductBeforeRegex();
     [GeneratedRegex(@"\b(?:version|ver|build|release|driver|firmware|runtime|sdk|nvngx\w*|dlss\w*|openxr|v)\W{0,3}$", RegexOptions.IgnoreCase)] private static partial Regex VersionWordRegex();
     [GeneratedRegex(@"(?<![\w:-])[0-9A-F]{2}(?<s>[:-])(?:[0-9A-F]{2}\k<s>){4}[0-9A-F]{2}(?![\w:-])", RegexOptions.IgnoreCase)] private static partial Regex MacRegex();
     [GeneratedRegex(@"(?<key>\bmac(?:[ _]?addr(?:ess)?)?\b)(?<sep>[""']?\s*[:=]\s*[""']?)[0-9A-F]{12}\b", RegexOptions.IgnoreCase)] private static partial Regex MacLabelledRegex();

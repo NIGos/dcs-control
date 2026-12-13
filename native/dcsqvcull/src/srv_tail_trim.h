@@ -1,4 +1,5 @@
-// setShaderResources identical-tail trim (R15 F2). [Model] SrvTailTrim, default 0.
+// setShaderResources identical-tail trim (R15 F2). [Model] SrvTailTrim: the module's default 0; the app writes 1 with State
+// filter (W-18, live GO 2026-12-12, round 20261212-0713).
 //
 // dx11backend's DX11Renderer::setShaderResources (0x1ac20, srv_span_count.h)
 // [V 0x1ac20-0x1ad0a, dx11backend.dll of 2026-09-19]:
@@ -56,9 +57,9 @@
 // (PatchAllSuspended), shadow_tex.h (CodeIs) and alloc_slab.h (ReadBytes).
 #pragma once
 
-// Shelved (build_flags.h): compiled only with DCSQV_DEV_SRVTRIM. The shipped build has the stand-in at the end of
-// this file: [Model] SrvTailTrim and the suite keys are still read (config_load.inc), Install refuses once with a
-// "not in this build" line, and nothing is patched.
+// Built with DCSQV_DEV_SRVTRIM (build_flags.h), on in every build since 2026-12-13. A build with it off gets the stand-in
+// at the end of this file: [Model] SrvTailTrim and the suite keys are still read (config_load.inc), Install refuses once
+// with a "not in this build" line, and nothing is patched (build-release refuses such a payload).
 #if DCSQV_DEV_SRVTRIM
 namespace srvtrim {
 

@@ -1356,10 +1356,14 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
         if (ReadAppliedProfile() is not { } applied || InstalledEnvironment(applied.Journal) is not { } installed) return null;
         var launchProfile = applied.Profile.ForLaunch();
         // A profile on the bundled Quad Views records that copy under the same layer name as the pilot's own: not theirs.
-        var bundledQuad = launchProfile.QuadViews == QuadProvider.QuadViewsFoveated;
+        // An earlier version recorded the launch without the pilot's own Quad Views in the chain (moved there in 0.7.7,
+        // #65): until Launch DCS applies again, wanting it is the update's doing, not a change in Windows.
+        var bundledQuad = launchProfile.QuadViews == QuadProvider.QuadViewsFoveated
+            || !string.Equals(applied.Journal.AppVersion, ProductInfo.Version, StringComparison.Ordinal);
         var recorded = LayerList(installed).Where(n => DeploymentPlanner.RegisteredLayerTitle(n) is not null
             && !(bundledQuad && n.Equals(DeploymentPlanner.QuadViewsLayerName, StringComparison.OrdinalIgnoreCase))).ToArray();
-        var wanted = DeploymentPlanner.RegisteredLayersLoaded(launchProfile, inventory, File.Exists(Path.Combine(DistributionRoot, "components/pupilshift/XR_APILAYER_DCSVR_pupil_shift.dll")));
+        var wanted = DeploymentPlanner.RegisteredLayersLoaded(launchProfile, inventory, File.Exists(Path.Combine(DistributionRoot, "components/pupilshift/XR_APILAYER_DCSVR_pupil_shift.dll")))
+            .Where(n => !(bundledQuad && n.Equals(DeploymentPlanner.QuadViewsLayerName, StringComparison.OrdinalIgnoreCase))).ToArray();
         var change = DescribeRegisteredChange(wanted.Except(recorded, StringComparer.OrdinalIgnoreCase), recorded.Except(wanted, StringComparer.OrdinalIgnoreCase));
         if (change is null) return null;
         change = char.ToUpperInvariant(change[0]) + change[1..];

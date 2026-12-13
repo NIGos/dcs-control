@@ -1,5 +1,6 @@
 // The shelved research code behind its compile-time flags (src/build_flags.h, limits audit 2026-11-29 item (a)).
-// Shipped build (flags 0): each stand-in, with its key set on, logs "not in this build" exactly once, installs nothing
+// Shipped build (research flag 0; the SRV trim flag is 1 since 2026-12-13, so its stand-in block below is compiled only
+// in a hand-made build without it): each stand-in, with its key set on, logs "not in this build" exactly once, installs nothing
 // and leaves the state the parts table, the worker and the suite read as off. Developer build: the parts' own tests
 // run instead (srv_tail_trim_test.h, focus_twin_test.h, per_eye_live_test.h, vrs_probe_test.h, periph_lod_test.h).
 #pragma once

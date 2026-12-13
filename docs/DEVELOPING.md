@@ -276,7 +276,8 @@ To publish a notice:
   - `scripts/build-dcsqvcull.ps1 -Research` (`DCSQV_DEV_RESEARCH`): focus twin (`[Model] FocusTwin`), the per-eye pass
     live captures (`[Suite] PerEyeC2/C4/C5/C7`), the VRS probe (`[Suite] VrsProbe`), three views' decision half
     (`[Views] ThreeViews`) and the periphery LOD prototype's table capture (`[Model] PeripheralLodScale`);
-  - `-SrvTrim` (`DCSQV_DEV_SRVTRIM`): the setShaderResources tail trim (`[Model] SrvTailTrim`).
+  - The setShaderResources tail trim (`DCSQV_DEV_SRVTRIM`, `[Model] SrvTailTrim`) was shelved the same way until
+    2026-12-13; it is now in every build (W-18 ships on with State filter) and `-SrvTrim` does nothing.
 
   A developer build goes to `artifacts\native\dcsqvcull-dev` and runs the parts' own tests; the release never takes it.
   The CMake options of the same names do the same for a hand-made build folder.

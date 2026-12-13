@@ -1177,21 +1177,31 @@ public sealed class OriginalsStore(string directory, Func<IEnumerable<string>>? 
         return candidates.Where(c => seen.Add(c) && System.IO.Directory.Exists(c)).ToArray();
     }
 
+    private static readonly HashSet<string> WeakProof = new(StringComparer.Ordinal) { "graphics.maxFPS", "graphics.sync" };
+
     /// <summary>The file at <paramref name="path"/> is the one DCS Control wrote for <paramref name="entry"/>.</summary>
     private static bool HoldsInstalled(OriginalFile entry, string path, Dictionary<string, HashSet<string>>? hashes, Dictionary<string, Dictionary<string, string>>? settings,
         IReadOnlySet<string> own, IReadOnlyDictionary<string, string>? planned)
     {
         if (entry.Settings is { } owned)
         {
+            // Proof is the values DCS Control set that a pilot's own options.lua would not have by chance: the frame limit
+            // and V-sync are written by every plan and often already match, so they never count. Of the others, two must
+            // match (or all, when fewer were set): one key alone could be a coincidence too (review 2026-12-13).
             var lua = new LuaOptions(StrictUtf8.Encoding.GetString(File.ReadAllBytes(path)));
             var recorded = SettingsAt(settings, entry.Path);
+            int set = 0, matched = 0;
             foreach (var (key, original) in owned)
             {
+                if (WeakProof.Contains(key)) continue;
                 var now = lua.Get(key.Split('.'));
-                foreach (var mine in new[] { recorded is not null && recorded.TryGetValue(key, out var r) ? r : null, planned is not null && planned.TryGetValue(key, out var p) ? p : null })
-                    if (mine is not null && SameLiteral(now, mine) && !SameLiteral(mine, original)) return true;
+                var mine = new[] { recorded is not null && recorded.TryGetValue(key, out var r) ? r : null, planned is not null && planned.TryGetValue(key, out var p) ? p : null }
+                    .Where(v => v is not null && !SameLiteral(v, original)).ToArray();
+                if (mine.Length == 0) continue;
+                set++;
+                if (mine.Any(v => SameLiteral(now, v))) matched++;
             }
-            return false;
+            return matched > 0 && matched >= Math.Min(2, set);
         }
         var hash = Hashing.FileSha256Cached(path);
         return own.Contains(hash) || hashes is not null && hashes.TryGetValue(SystemPaths.Canonical(entry.Path), out var installed) && installed.Contains(hash);

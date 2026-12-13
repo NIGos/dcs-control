@@ -1589,7 +1589,8 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
         var launch = Diagnostics.ReadLaunchEvidence(service.StateRoot, flight?.Start);
         // Named only when this version would install other files (as Home's warning): an update with identical bundled files
         // is not a mismatch (review 2026-12-13 of 4c7af9b9..7e02de74).
-        var olderInstall = service.UpdateNotInstalled(applied, CurrentInventory) ? applied?.Journal.AppVersion : null;
+        // DCS running is the #72 case itself (started from its own shortcut after the update): not gated on it here.
+        var olderInstall = service.UpdateNotInstalled(applied, CurrentInventory with { DcsRunning = false }) ? applied?.Journal.AppVersion : null;
         return Diagnostics.ConfiguredVsRan(applied?.Profile, flight, engine, pupil, quad, launch, olderInstall);
     }
     /// <summary>Saved Games\DCS\Logs\dcs.log next to the selected options.lua (Saved Games\DCS\Config\options.lua).</summary>

@@ -317,7 +317,8 @@ Test("Profiles for 0.7.0: a profile that changed no setting new since 0.7.0 has 
         "binauralLevelTrimDb", "binauralCpuBudgetPercent", "binauralExcludeContexts", "binauralLogVoices", "audioToggleKey",
         "quadHorizontalOffset", "engineBillboardSpread", "engineBillboardPack", "engineAsubGpuGrid",
         "frameGenSkyOcclusion", "frameGenEdgeChoice", "frameGenMaskBand", "frameGenHudGuard", "frameGenCover", "frameGenHelmetSymbologyOff",
-        "dlssImprovements", "dlssAutoExposure", "dlssEdgeRepair", "dlssLightMotion", "dlssEdgeRepairEffects", "dlssEdgeRepairGlass", "dlssEdgeRepairLight", "keepVectorXrHeadRotation"];
+        "dlssImprovements", "dlssAutoExposure", "dlssEdgeRepair", "dlssLightMotion", "dlssEdgeRepairEffects", "dlssEdgeRepairGlass", "dlssEdgeRepairLight", "keepVectorXrHeadRotation",
+        "frameGenModeKey"]; // 0.7.7 (#68): every saved profile carried it until the 2026-12-13 review, and 0.7.6 refused them all
     var strict070 = new System.Text.Json.JsonSerializerOptions
     {
         PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.CamelCase,
@@ -341,7 +342,7 @@ Test("Profiles for 0.7.0: a profile that changed no setting new since 0.7.0 has 
         BinauralMaxObjects = 16, BinauralLevelTrimDb = -3, BinauralCpuBudgetPercent = 40, BinauralExcludeContexts = "3", BinauralLogVoices = true, AudioToggleKey = "Off", EngineRecordersEmulatedLists = false,
         DlssImprovements = true, DlssAutoExposure = true, DlssEdgeRepair = false, DlssLightMotion = false, DlssEdgeRepairEffects = false, DlssEdgeRepairGlass = false,
         QuadHorizontalOffset = 0.1, EngineBillboardSpread = false, EngineBillboardPack = false, EngineAsubGpuGrid = false, FrameGenHelmetSymbologyOff = true,
-        DlssEdgeRepairLight = DlssRepairLight.Always, KeepVectorXrHeadRotation = true };
+        DlssEdgeRepairLight = DlssRepairLight.Always, KeepVectorXrHeadRotation = true, FrameGenModeKey = "120:0" };
     var written = JsonData.Serialize(changed);
     var writtenKeys = System.Text.Json.Nodes.JsonNode.Parse(written)!.AsObject().Select(k => k.Key).ToHashSet();
     Require(newSince070.Take(15).All(writtenKeys.Contains) && newSince070.TakeLast(8).All(writtenKeys.Contains) && writtenKeys.Contains("engineRecordersEmulatedLists")
@@ -1249,6 +1250,11 @@ Test("Originals: a folder moved where it cannot be found keeps its originals rec
     Directory.CreateDirectory(Path.Combine(top, "D-drive/Giochi salvati/DCS.new/Config")); var pilots = Path.Combine(top, "D-drive/Giochi salvati/DCS.new/Config/options.lua");
     AtomicFile.WriteText(Path.Combine(top, "D-drive/Giochi salvati/DCS.old/Config/options.lua"), Lua); AtomicFile.WriteText(pilots, Lua);
     Require(fresh.RestoreOriginals().Conflicts.Single().StartsWith("Not put back: ") && File.ReadAllText(pilots) == Lua && fresh.Status().Count == 1, "No proof, nothing moves");
+    // Review 2026-12-13: the pilot's own options.lua with the same frame limit by chance (and VR off) is no proof either.
+    AtomicFile.WriteText(pilots, Lua.Replace("maxFPS=89", "maxFPS=60"));
+    var chance = File.ReadAllText(pilots);
+    Require(new LuaOptions(chance).Get("graphics", "maxFPS") == "60" && fresh.RestoreOriginals().Conflicts.Single().StartsWith("Not put back: ") && File.ReadAllText(pilots) == chance,
+        "a matching frame limit alone moves nothing");
 });
 Test("Originals: Back to stock DCS says when options.lua could not be read and the whole first file was put back", () =>
 {
@@ -2460,6 +2466,13 @@ Test("Last flight: dcs.log session, Pimax frames, OFXR modes and frame time, DLS
         "seq=2 ms=0 tid=2 phase=I op=latency_status result=12 dur_us=0 a=14012 b=30 c=13888",
         "seq=3 ms=1 tid=1 phase=I op=adaptive_switch result=1 dur_us=0 a=2 b=3 c=17000"])!.Share
         is { Switches: 1, LiveChanges: 0 }, "a once-a-second record from another thread between the 700 and its adaptive_switch");
+    Require(LastFlight.ParseOfxr(["seq=1 ms=0 tid=1 phase=I op=adaptive_switch result=228 dur_us=0 a=1 b=2 c=1",
+        "seq=2 ms=1000 tid=1 phase=I op=latency_status result=2 dur_us=0 a=14012 b=30 c=13888"])!.Share
+        is { LiveChanges: 1, Cadence: false, Switches: 0 }, "the frame generation key (0228, result 228) is the pilot's change, not cadence");
+    Require(LastFlight.ParseOfxr(["seq=1 ms=0 tid=1 phase=I op=adaptive_switch result=228 dur_us=0 a=3 b=2 c=1",
+        "seq=2 ms=10 tid=1 phase=I op=presenter_transition result=700 dur_us=0 a=2 b=1 c=2",
+        "seq=3 ms=1000 tid=1 phase=I op=latency_status result=3 dur_us=0 a=14012 b=30 c=13888"])!.Share
+        is { LiveChanges: 1 }, "a key press and the transition it causes count once");
     Require(LastFlight.ParseOfxr(["seq=1 ms=0 tid=1 phase=I op=adaptive_switch result=13 dur_us=0 a=0 b=2 c=0", "seq=2 ms=1000 tid=1 phase=I op=latency_status result=12 dur_us=0 a=20000 b=0 c=0"])!.Share is { Seconds1x: 0, Cadence: true }, "Cadence on without 1X time");
     // Issue #17: why Only when needed kept generating. adaptive_throughput 6 carries the GPU time per frame at 1X (b's
     // high 32 bits, us) for each second; the seconds at 2 or 3 give the median, a second at 1X and other results do not count.
@@ -4231,9 +4244,9 @@ Test("The diagnostic package removes IPv6 and public IPv4 addresses, lighthouse 
     var v4 = redact("2026-12-08 21:14:05.120 INFO    NET (Main): server at 198.51.100.34 accepted, my address 203.0.113.117, relay 198.51.100.44; peers: 203.0.113.211, 192.168.1.23\n"
         + "nvngx_dlss.dll\t3.7.10.0\t51,542,528 bytes\tNVIDIA Corporation\n"
         + "Faulting module name: nvwgf2umx.dll, version: 32.0.15.6094, OpenXR runtime 1.0.34.0, driver 31.0.101.2, loopback 127.0.0.1\n"
-        + "Quad-Views-Foveated 1.1.6.0 loaded; connect to 198.51.100.0");
+        + "Quad-Views-Foveated 1.1.6.0 loaded; connect to 198.51.100.0; peers: 203.0.113.211, 81.2.4.0; lan 10.20.30.0/24; endpoint 81.2.5.0");
     Require(!v4.Contains("198.51.100.") && !v4.Contains("203.0.113.") && !v4.Contains("192.168.1.23") && v4.Contains("server at <ip> accepted, my address <ip>, relay <ip>; peers: <ip>, <ip>\n"), "IPv4: " + v4);
-    Require(v4.Contains("nvngx_dlss.dll\t3.7.10.0\t") && v4.Contains("32.0.15.6094") && v4.Contains("runtime 1.0.34.0") && v4.Contains("driver 31.0.101.2") && v4.Contains("127.0.0.1") && v4.Contains("Quad-Views-Foveated 1.1.6.0 loaded; connect to <ip>"), "versions and loopback stay: " + v4);
+    Require(v4.Contains("nvngx_dlss.dll\t3.7.10.0\t") && v4.Contains("32.0.15.6094") && v4.Contains("runtime 1.0.34.0") && v4.Contains("driver 31.0.101.2") && v4.Contains("127.0.0.1") && v4.Contains("Quad-Views-Foveated 1.1.6.0 loaded; connect to <ip>; peers: <ip>, <ip>; lan <ip>/24; endpoint <ip>"), "versions and loopback stay: " + v4);
     // SteamVR's lighthouse devices: bare in vrserver.txt, inside a key name in steamvr.vrsettings, and where another
     // file names one of them in lower case.
     var serials = new HashSet<string>(StringComparer.OrdinalIgnoreCase);

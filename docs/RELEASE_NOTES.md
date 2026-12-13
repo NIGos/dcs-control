@@ -6,7 +6,9 @@ confirm it (docs/MEASUREMENTS.md, Release).
 ## New
 
 - Frame generation key: one key or joystick button switches between Native (no generated frames), Auto and 2× in
-  flight, and the headset panel shows the new mode for a moment (#68). Off until you set it under In-flight keys.
+  flight, and the headset panel shows the new mode for a moment (#68). Off until you set it under In-flight keys;
+  once set, Match refresh sets DCS's frame limit to the full refresh rate, even for a fixed 2×, so Native is not held
+  at half.
 - Generated frames has a Native choice: DCS's own frames only, at the full refresh rate, until you switch to Auto or
   2× with the key or in Live mode (#68).
 - The headset panel key can be a joystick or HOTAS button (#71).
@@ -15,7 +17,7 @@ confirm it (docs/MEASUREMENTS.md, Release).
 
 - The headset panel names an engine optimization that turned itself off, for 10 seconds under the Engine line, and
   the Engine line keeps the count while it stays off (#73).
-- Engine Optimizations: fewer repeated texture bindings in the G-buffer, about 0.1 ms less per frame on the render
+- Engine Optimizations: fewer repeated texture bindings when DCS draws, about 0.1 ms less per frame on the render
   thread (on with State filter).
 - Frame generation recovers cleanly after a stall: no wait that could hang, and no reset of work the GPU still runs.
 - Small memory leaks fixed in the glare, distant tree buffer and submit thread paths.

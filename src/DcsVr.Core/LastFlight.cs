@@ -448,7 +448,9 @@ public static partial class LastFlight
         // an adaptive_switch. A 700 c=2 waits for the next OFXR line to know which it was; the once-a-second records
         // (latency_status, adaptive_throughput) come from another thread and may fall between the two, so up to 3 of them
         // are passed over (review 2026-12-13).
-        int live = 0, passedOver = 0; var transitionPending = false;
+        // keyWindow: once-a-second records left in which a transition or result 4 is the key press's own (0228 logs 228 at
+        // the press; the multiplier poll then applies it), counted once with the 228.
+        int live = 0, passedOver = 0, keyWindow = 0; var transitionPending = false;
         foreach (var line in lines)
         {
             var m = OfxrLineRegex().Match(line);
@@ -457,7 +459,7 @@ public static partial class LastFlight
             {
                 var op = m.Groups[1].Value;
                 if (op is "latency_status" or "adaptive_throughput" && passedOver < 3) passedOver++;
-                else { transitionPending = false; if (op != "adaptive_switch") live++; }
+                else { transitionPending = false; if (op != "adaptive_switch" && keyWindow == 0) live++; }
             }
             if (!long.TryParse(m.Groups[2].Value, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var result)
                 || !ulong.TryParse(m.Groups[3].Value, NumberStyles.None, CultureInfo.InvariantCulture, out var a)
@@ -468,6 +470,7 @@ public static partial class LastFlight
             }
             if (m.Groups[1].Value == "latency_status")
             {
+                if (keyWindow > 0) keyWindow--;
                 adaptive |= result >= 10;
                 // 11 is adaptive cadence at 1X (generation paused at full rate). A fixed multiplier (below 10) is counted
                 // apart: adaptive_throughput 6 replaces only the adaptive seconds.
@@ -503,9 +506,11 @@ public static partial class LastFlight
             // Switches are what adaptive control decided. Not counted: 12, 1X left because cadence or generation
             // stopped (the pilot chose a fixed mode in flight, a stall, the session's end: nothing was decided), and 4,
             // the multiplier the pilot chose in flight (the live mode switch writes it as a=old b=new).
+            // 228: the frame generation key (OFXR 0228, #68): a = new mode, b = old. The pilot's own change, not cadence's.
+            else if (result == 228) { if (a != b) { live++; keyWindow = 2; } }
             else if (result >= 14) cadence = true;
             else if (result == 12) cadence = true;
-            else if (result == 4) { if (a != b) live++; }
+            else if (result == 4) { if (a != b && keyWindow == 0) live++; }
             else if (result is >= 8 and <= 11) { switches++; cadence = true; }
             else if (result == 13 && a == 0 && b != 0)
             {
@@ -516,7 +521,7 @@ public static partial class LastFlight
             // 13 with a and b both 2 or 3 is cadence moving the session between 3X and 2X; with 0 it only turns cadence on or off.
             else if (result != 5 && result != 4 && a != b && a is 2 or 3 && b is 2 or 3) switches++;
         }
-        if (transitionPending) live++;
+        if (transitionPending && keyWindow == 0) live++;
         if (shownSeconds > 0) { one = (int)Math.Round(shown1); two = (int)Math.Round(shown2); three = (int)Math.Round(shown3); }
         // The seconds at a fixed multiplier stay as latency_status says (a flight at 2X switched to Only when needed later).
         two += fixed2; three += fixed3;

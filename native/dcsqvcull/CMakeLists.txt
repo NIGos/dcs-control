@@ -13,7 +13,8 @@ set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded")
 set(DCSQV_OPTS /W4 /O2 /wd4201 /Brepro $<$<COMPILE_LANGUAGE:CXX>:/EHsc /permissive->)
 set(DCSQV_DEFS WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
 # Shelved research code (src/build_flags.h): off in the shipped build; a developer build turns it back on
-# (scripts/build-dcsqvcull.ps1 -Research / -SrvTrim) and the parts' own tests build and run with it.
+# (scripts/build-dcsqvcull.ps1 -Research) and the parts' own tests build and run with it. The SRV tail trim is on in
+# every build since 2026-12-13 (its option stays for a hand-made build without it).
 option(DCSQV_DEV_RESEARCH "Build the shelved research parts (focus twin, per-eye live captures, VRS probe, three views, periphery LOD capture)" OFF)
 option(DCSQV_DEV_SRVTRIM "Build the setShaderResources tail trim ([Model] SrvTailTrim; shipped since 2026-12-13)" ON)
 set(DCSQV_FLAG_DEFS DCSQV_DEV_RESEARCH=$<BOOL:${DCSQV_DEV_RESEARCH}> DCSQV_DEV_SRVTRIM=$<BOOL:${DCSQV_DEV_SRVTRIM}>)
