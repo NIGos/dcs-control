@@ -137,7 +137,8 @@ Row 'arms' $(if ((@($s.flyOrder) -join ',') -eq ($armNames -join ',')) { 'OK' } 
 foreach ($a in $s.arms) {
   $sch = @($a.schedule)
   $wd = @($sch | Where-Object { $_.do -eq 'watchdog' })
-  $okWd = $wd.Count -eq 1 -and [string]$wd[0].item -eq $Item -and (Test-Path -LiteralPath ([string]$wd[0].reader))
+  # amendment 2026-12-14 (Q7): a second watchdog step right after "settle" (the vb pin start-hook check) is allowed
+  $okWd = $wd.Count -ge 1 -and $wd.Count -le 2 -and @($wd | Where-Object { [string]$_.item -ne $Item -or -not (Test-Path -LiteralPath ([string]$_.reader)) }).Count -eq 0
   Row "watchdog ($($a.name))" $(if ($okWd) { 'OK' } else { 'FAIL' }) "$($wd.Count) step(s), item '$(@($wd | ForEach-Object item) -join ',')', reader $(@($wd | ForEach-Object reader) -join ',')"
   if ($it.key -and @($sch | Where-Object { $_.do -eq 'mark' -and $_.label -match '^block \d+ ' }).Count) {
     # the key value in effect at every "aa" / "block k w" mark (on = the plan's on value, off / aa = off)

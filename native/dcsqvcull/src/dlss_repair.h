@@ -1799,6 +1799,10 @@ inline void IdleTick(const std::atomic<int>& inFlight) {
   if (!ok) Log("dlss repair: a fault while freeing idle DLSS state on the worker (left as it was)");
 }
 
+// Tests: the history's longest gap in QPC ticks, and no age limit on the masks (0: 100 ms for both). WARP on a loaded PC
+// is slower than that between two frames.
+inline int64_t g_testHistoryGap = 0;
+
 // The fresh masks of the view DLSS evaluates (fixation_depth.h): by its colour target; two views sharing one target,
 // the nearest viewport origin, on a tie the mask cleared last (dmask::PickViewMasks). AddRef'd under the masks' shared
 // lock (the caller releases them after its dispatch).
@@ -1820,7 +1824,8 @@ inline void FindViewMasks(const void* color, uint32_t bx, uint32_t by, uint32_t 
   AcquireSRWLockShared(&::dmask::g_masksLock);
   __try {
     // This frame's mask (by fixation depth's frame number; the 100 ms age only guards a frame counter that stopped).
-    const int bi = ::dmask::PickViewMasks(::dmask::g_viewMasks, 4, color, bx, by, w, hh, cur, q.QuadPart, f.QuadPart);
+    const int bi = ::dmask::PickViewMasks(::dmask::g_viewMasks, 4, color, bx, by, w, hh, cur, q.QuadPart,
+                                         g_testHistoryGap ? INT64_MAX : f.QuadPart);
     if (bi >= 0) {
       const ::dmask::ViewMasks* best = &::dmask::g_viewMasks[bi];
       // Each output set only once its reference is taken (a fault leaves no unreferenced view for the caller to release).
@@ -1883,7 +1888,6 @@ inline bool EnsureView(ID3D11Device* dev, ViewState& v, uint32_t w, uint32_t h) 
 }
 // Whether the blend reads this feature's output in place (render thread; asked once per device and output format).
 inline bool g_testForceCopy = false;  // tests: the copy path on a device that reads in place
-inline int64_t g_testHistoryGap = 0;  // tests: the history's longest gap in QPC ticks (0: 100 ms; WARP at full size is slower)
 inline bool InPlaceFor(ID3D11Device* dev, ViewState& v, DXGI_FORMAT f) {
   if (g_testForceCopy) return false;
   if (v.inPlace >= 0 && v.inPlaceFmt == f) return v.inPlace != 0;

@@ -35,6 +35,11 @@ $Runner = $(if ($RunnerPath) { $RunnerPath } else { Join-Path $Me 'tools\run-sce
 # cursor_verdict.py; its ..\.. holds artifacts\rig and tools\runtime-probe\bin\pimax_ctl.exe). DCSC_RIG_TOOLS: another one.
 $RigTools = $(if ($env:DCSC_RIG_TOOLS) { $env:DCSC_RIG_TOOLS } else { 'E:\Storage\Code Projects\DCSControl\tools\rig' })
 $Lock = 'E:\Storage\Code Projects\DCSControl\artifacts\.lane\quiet.lock'
+# quiet lock two levels (2026-12-09): the round takes the EXCLUSIVE lock with Enter-QuietLock (scripts\quiet-lock.ps1: it waits
+# for the shared holds of builds and tests to end, and adds the holder line pid + token). DCSC_QUIET_LOCK_SCRIPT: another copy.
+$QuietLockPs1 = @($env:DCSC_QUIET_LOCK_SCRIPT, 'E:\Storage\Code Projects\DCSControl\scripts\quiet-lock.ps1', 'E:\Storage\Code Projects\DCSControl\.claude\worktrees\r12-integ\scripts\quiet-lock.ps1') | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1
+# The lock's first line rewritten, its other lines (the holder line) kept.
+function Set-LockText([string]$First) { $rest = @(Get-Content -LiteralPath $Lock | Select-Object -Skip 1); Set-Content -LiteralPath $Lock -Value (@($First) + $rest) }
 $Busy = Join-Path (Split-Path $Lock) 'pilot-busy.flag'; if ((Test-Path -LiteralPath $Busy) -and -not $DryRun) { throw "pilot busy ($Busy): no flight now" }   # a dry run starts nothing (live-prep)
 $SavedLogs = Join-Path $env:USERPROFILE 'Saved Games\DCS\Logs'
 
@@ -158,7 +163,10 @@ while ($true) {
 }
 if ((Test-Unfinished) -and -not $IgnoreUnfinished) { exit 3 }
 $roundStart = Get-Date -Format HH:mm
-Set-Content -LiteralPath $Lock -Value (Lock-Text 0 $roundStart)
+if (-not $QuietLockPs1) { N 'scripts\quiet-lock.ps1 not found (DCSC_QUIET_LOCK_SCRIPT): not flying'; exit 3 }
+. $QuietLockPs1
+try { [void](Enter-QuietLock -What 'fg-diag round' -Owner 'fg-diag' -ExpectedMinutes 90 -TimeoutSec 1800 -PollSec 20 -LockPath $Lock) } catch { N "quiet lock not taken: $($_.Exception.Message)"; exit 3 }
+Set-LockText (Lock-Text 0 $roundStart)
 $lockText = Get-Content -LiteralPath $Lock -Raw
 N "quiet: no build or test (waited $([int]((Get-Date) - $t0).TotalSeconds) s); quiet.lock taken for the round: $($lockText.Trim())"
 $free = (Get-PSDrive -Name 'E').Free / 1GB
@@ -196,7 +204,7 @@ try {
     # rig audit I5: the pilot's flag before each item (the runner checks it again before each arm)
     if (Test-Path -LiteralPath $Busy) { N "stopped: pilot busy ($Busy) before $tag"; $stoppedBusy = $true; break }
     # rig audit I2: the lock's time refreshed, its minutes = what is left of the round
-    if ((Test-Path -LiteralPath $Lock) -and (Get-Content -LiteralPath $Lock -Raw) -eq $lockText) { Set-Content -LiteralPath $Lock -Value (Lock-Text $i $roundStart); $lockText = Get-Content -LiteralPath $Lock -Raw }
+    if ((Test-Path -LiteralPath $Lock) -and (Get-Content -LiteralPath $Lock -Raw) -eq $lockText) { Set-LockText (Lock-Text $i $roundStart); $lockText = Get-Content -LiteralPath $Lock -Raw }
     $since = Get-Date
     & pwsh -NoProfile -File (Join-Path $T 'prep.ps1') -RunRoot $Root @trackArgs; $pc = $LASTEXITCODE; N "$tag prep exit $pc"
     if ($pc -eq 1) { throw 'the Pimax runtime did not come up' }
@@ -227,7 +235,8 @@ finally {
   N "items: $(($results | ForEach-Object { "$($_.item) exit $($_.exit)" }) -join ', '); not flown: $($items.Count - $results.Count)$(if ($stoppedBusy) { ' (stopped: pilot busy)' })"
   if ($fc -ne 0) {
     # the machine is NOT as found: the lock stays (other agents keep off), with the line that says what to do
-    if (Test-Path -LiteralPath $Lock) { Add-Content -LiteralPath $Lock -Value "round interrupted: run finish.ps1 (validation-08\tools\finish.ps1 -RunRoot $Root)" }
+    # (without the holder line: a lock written by hand is never stale, so it outlives this process as before)
+    if (Test-Path -LiteralPath $Lock) { Set-Content -LiteralPath $Lock -Value @(([string](Get-Content -LiteralPath $Lock -TotalCount 1)), "round interrupted: run finish.ps1 (validation-08\tools\finish.ps1 -RunRoot $Root)") }
     else { Set-Content -LiteralPath $Lock -Value "fg-diag round $Root round interrupted: run finish.ps1 (validation-08\tools\finish.ps1 -RunRoot $Root)" }
     $Script:FinishFailed = $true
     N "finish.ps1 exit ${fc}: NOT restored (the pilot's profile, saver key, Pimax may be as the flight left them); quiet.lock kept: run validation-08\tools\finish.ps1 -RunRoot $Root"

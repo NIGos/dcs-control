@@ -1,5 +1,6 @@
 // N4 (fable audit 2026-12-07 A5, I_LEVERS N4, U_MISSED_WINS R1): the distant-tree levers by what limits the frame.
-// [D3D] TreesByLimit, default 0 (nothing changes; the trees follow their own keys as before).
+// [D3D] TreesByLimit, default 0 (nothing changes; the trees follow their own keys as before); the app writes 3 with Packed
+// distant trees.
 //
 // The billboard VB spread and packing ("Faster distant trees", vb_spread.h / bb_pack.h) give the GPU 1.3-2 ms per frame
 // and cost the render thread 0.45-0.96 ms [L F4, RIG_NEXT §3]. Where the render thread is the limit and the GPU has
@@ -58,6 +59,10 @@
 // adapter's other GPU work (the adapter-wide input stays: it is the conservative one). No own-effect bounce for a real
 // shift up to shift + margin / 2 = 1.625 ms (measured 1.46 ms). PinnedCosts below picks the set;
 // perf_mon.h passes the pin's coverage every second, and coverage lost while stock puts the trees back on at once.
+// Flown as GO on 2026-12-14 (2.9.33, vg_cpu 20261214-1434, vg_dlss and vg_fg 20261214-1544) with the margin at 0.5 ms, so
+// that is the default again. Mode 3 (what the app writes) is mode 1 only while the pin covers every billboard VB: the
+// unpinned cost set has no gain verdict, and a VB that missed its fast address (start-up race, create budget) leaves the
+// trees on as without the rule.
 // Included from main.cpp after gov.h (pure: the offline tests drive it with synthetic seconds).
 #pragma once
 
@@ -66,7 +71,9 @@
 
 namespace treelim {
 
-enum Mode : int { kOff = 0, kOn = 1, kObserve = 2 };
+enum Mode : int { kOff = 0, kOn = 1, kObserve = 2, kOnPinned = 3 };
+// The mode the rule runs in this second: kOnPinned is kOn while the pin covers every billboard VB, else kOff.
+inline int EffectiveMode(int key, bool pinned) { return key == kOnPinned ? (pinned ? kOn : kOff) : key; }
 constexpr int kMaxDwellSec = 600;
 // A second below this frame rate is not judged (loading, a mission start's stall: the first window after a load reads
 // 140+ ms of render thread at 4-5 fps in the logs, which would switch at once).

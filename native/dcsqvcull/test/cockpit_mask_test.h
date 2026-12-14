@@ -2169,8 +2169,8 @@ void TestPipeline() {
     cmask::Tick();
     // R107: the same fixed-count pattern as R91's dump folder: under CPU load WARP may not have finished the staging
     // copies after 8 frames. More frames (each with its Tick, which writes the mapped copies) until every dump is
-    // out, at most 60.
-    for (int f = 8; f < 60 && (cmask::g_dumpLeft.load() > 0 || cmask::g_logLeft.load() > 0 ||
+    // out, at most 2000 (about 10 s: 2026-12-14, 60 were not enough next to builds and an ETW export).
+    for (int f = 8; f < 2000 && (cmask::g_dumpLeft.load() > 0 || cmask::g_logLeft.load() > 0 ||
                                cmask::g_ddumpLeft.load() > 0 || cmask::g_mdumpLeft.load() > 0);
          ++f) {
       frame(4000 + f, true);

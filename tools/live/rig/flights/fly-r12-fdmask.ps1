@@ -9,7 +9,8 @@
 # and exit. The package must carry Quad Views patch 0043 (dev/fardepth-savings or later); the payload is the package's own.
 #   pwsh -NoProfile -File fly-r12-fdmask.ps1 -Trial <package> -Commit <sha prefix> [-PreflightOnly] [-DryRun] [-Force]
 param([Parameter(Mandatory)][string]$Trial, [Parameter(Mandatory)][string]$Commit,
-  [switch]$PreflightOnly, [switch]$DryRun, [switch]$Force)
+  [switch]$PreflightOnly, [switch]$DryRun, [switch]$Force,
+  [switch]$FgOff)   # 2026-12-14: the re-flight regime (readout_fdmask.py amendment): frame generation off, uncapped
 . (Join-Path $PSScriptRoot 'fly-r12-lib.ps1')
 $R12Commit = $Commit
 $Item = 'fdmask'; $Arm = 'fdm'
@@ -34,7 +35,7 @@ for ($r = 0; $r -lt 3; $r++) {
 }
 if ($prev -ne 'off') { $st += Keys 'off' }
 $st += Step 'mark' @{ label = 'end' }
-$armObj = New-Arm $Arm $Census $st @{ farDepth = $true } 60
+$armObj = New-Arm $Arm $Census $st $(if ($FgOff) { @{ farDepth = $true; frameGen = 'Off' } } else { @{ farDepth = $true } }) 60
 $armObj | Add-Member -NotePropertyName simGaze -NotePropertyValue 'mode=fixed;x=0;y=0' -Force
 $armObj | Add-Member -NotePropertyName simHead -NotePropertyValue 'mode=fixed;x=0;y=0' -Force
 $armObj | Add-Member -NotePropertyName simHeadBase -NotePropertyValue 'origin' -Force
@@ -52,7 +53,8 @@ $s = New-Scenario $Item ('Far depth overlay mask GPU A/B (readout_fdmask.py): [P
     'simulated head and gaze fixed at the centre') 'normal'
 $s | Add-Member -NotePropertyName tapEnv -NotePropertyValue ([pscustomobject]@{ DCSC_RIG_EXT = (Join-Path $Main 'artifacts\validation-08\orbit\rig_orbit.lua') }) -Force
 
-Write-Host "== pre-flight $Item (trial $Trial, commit $Commit)"
+if ($FgOff) { $s.profileOverrides | Add-Member -NotePropertyName frameGen -NotePropertyValue 'Off' -Force }
+Write-Host "== pre-flight $Item$(if ($FgOff) { ' FG off' }) (trial $Trial, commit $Commit)"
 Test-Machine $soft
 $t = Test-Trial $Trial @('overlay mask on', 'far depth:')
 Test-Tools @{ 'census_germany_low mission' = $Census; 'block5\cum_heavy.json' = (Join-Path $Live 'block5\cum_heavy.json') } @($Reader, 'readout_refly.py', 'capcheck.py') @('engineini')
@@ -73,5 +75,6 @@ Write-Preflight $Item $Out $Trial
 if ($PreflightOnly) { exit $(if ($script:fails) { 2 } else { 0 }) }
 if ($script:fails -and -not $Force -and -not $DryRun) { Write-Host 'not flying (pre-flight FAIL)'; exit 2 }
 $ra = @((Join-Path $Live $Reader), '--run', '@@ROUND@@', '--engine-dir', $Live, '--heavy-mission', (Split-Path $Census -Leaf))
+if ($FgOff) { $ra += @('--regime', 'fgoff') }
 $rc = Invoke-Flight $Item $t.Cli $pl $Out $ra "readout-$Item.json" -DryRun:$DryRun
 exit $rc

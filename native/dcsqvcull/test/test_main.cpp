@@ -2738,10 +2738,14 @@ int main(int argc, char** argv) {
   if (QvGroup("r130test")) r130test::Run();  // R130: DLSS feature lifetime instrumentation ([DLSS] Instrument; fake NGX core, read-only)
   if (QvGroup("r132test")) r132test::Run();  // R132: opt-in release of idle DLSS sets ([DLSS] ReleaseIdleSets; fake NGX core)
   if (QvGroup("dlsspartstest")) dlsspartstest::Run();  // the DLSS parts on their own ([DLSS] EdgeRepair vs the injection; pure, no GPU)
+  // The repair's 100 ms history and mask ages off for the two WARP groups: on a loaded PC two frames are further apart and a
+  // frame lost its repair (2026-12-14: 6 of 7 blends, with builds and an ETW export running). dlssval sets its own.
+  dlssv::life::drep::g_testHistoryGap = INT64_MAX;
   if (QvGroup("dlssbench")) dlssbench::Run();  // the DLSS repair / injection shaders on WARP (synthetic frames through drep::After / Before)
   if (QvGroup("drqtest")) drqtest::Run();  // the DLSS repair's quality fixes on a CPU reference of its age pass and weight (+ the shaders compile)
   if (QvGroup("dlsscosttest")) dlsscosttest::Run();   // the DLSS repair's cost round (tiles, in-place read, R16F depth, shaders on WARP)
   if (QvGroup("dlsslifetest")) dlsslifetest::Run();   // the DLSS repair's idle release (B1) and DLSS 5 colour transfer (A2, WARP)
+  dlssv::life::drep::g_testHistoryGap = 0;
   if (QvGroup("dlssval")) dlssval::Run();        // the DLSS improvements offline: off path = 0.7.3, mask replays through the draw hooks, lifecycle (fake NGX)
   if (QvGroup("rtlean")) rtlean::Run();         // render-thread efficiency round: each [D3D] RtLeanOff lever equals the old code
   if (QvGroup("srt2test")) srt2test::Run();       // small RT 2: RtLeanOff 512 / 1024 / 2048 / 4096 each equal the old code

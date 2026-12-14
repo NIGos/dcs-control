@@ -1042,7 +1042,6 @@ std::atomic<bool> g_treesPinned{false};
 int g_treesPinnedWas = -1;  // the cost set last logged (-1 none yet)
 void TreesByLimitTick(const Sec& s) {
   treelim::Config c;
-  c.mode = g_cfg.treesByLimit;
   c.gpuCostMs = g_cfg.treesByLimitGpuMs;
   c.rtCostMs = g_cfg.treesByLimitRtMs;
   c.marginMs = g_cfg.treesByLimitMarginMs;
@@ -1050,6 +1049,7 @@ void TreesByLimitTick(const Sec& s) {
   c.dwellSec = g_cfg.treesByLimitDwellSec;
   c.renderPct = g_cfg.treesByLimitRenderPct;
   const bool pinned = g_treesPinned.load(std::memory_order_relaxed);
+  c.mode = treelim::EffectiveMode(g_cfg.treesByLimit, pinned);
   c = treelim::PinnedCosts(c, pinned, g_cfg.treesByLimitPinnedGpuMs, g_cfg.treesByLimitPinnedRtMs,
                           g_cfg.treesByLimitPinnedMarginMs);
   if (c.mode != treelim::kOff && (pinned ? 1 : 0) != g_treesPinnedWas) {
@@ -1082,6 +1082,8 @@ void TreesByLimitTick(const Sec& s) {
           c.mode == treelim::kOn ? "on" : "observe only", c.mode, treelim::WindowSec(c.needSec),
           treelim::MinValid(treelim::WindowSec(c.needSec)), c.renderPct, c.gpuCostMs + c.rtCostMs + c.marginMs,
           c.gpuCostMs + c.rtCostMs, c.marginMs, treelim::Shift(c) - c.marginMs / 2, c.rtCostMs, c.renderPct - 10, c.dwellSec);
+    else if (g_cfg.treesByLimit == treelim::kOnPinned)
+      Log("trees by limit: waiting ([D3D] TreesByLimit=3): not every billboard VB is pinned, the distant trees follow their own keys");
     else
       Log("trees by limit: off ([D3D] TreesByLimit=0): the distant trees follow their own keys");
     g_treesModeWas = c.mode;

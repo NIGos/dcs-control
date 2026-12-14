@@ -18,6 +18,9 @@
 
 - The headset panel names an engine optimization that turned itself off, for 10 seconds under the Engine line, and
   the Engine line keeps the count while it stays off (#73).
+- Packed distant trees: when the processor limits the frame rate and the graphics card has room, distant trees are
+  drawn with less processor work, about 0.7 to 0.9 ms less per frame in a heavy mission without frame generation. The
+  image is the same.
 - Engine Optimizations: fewer repeated texture bindings when DCS draws, about 0.1 ms less per frame on the render
   thread (on with State filter).
 - Frame generation recovers cleanly after a stall: no wait that could hang, and no reset of work the GPU still runs.

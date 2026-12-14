@@ -4533,7 +4533,9 @@ Test("DcsQvCull.ini trim: the module reads the same values as from the old full 
     // [D3D] BillboardPrefilterCache with Faster distant trees (GO set 2026-12-10, module default 0).
     var newSinceTrim = new HashSet<(string, string)> { ("D3D", "BillboardVbSpread"), ("D3D", "BillboardPack"), ("ChainFast", "AsubGpuGrid"),
         ("Perception", "CockpitTrueIpdOwnshipOneRead"), ("D3D", "EarlyShaders"), ("D3D", "PassInfoCache"), ("Color", "CheckBoundCache"), ("Log", "Census"),
-        ("Perception", "SymbologyHelmetOnly"), ("D3D", "BillboardPrefilterCache") };
+        ("Perception", "SymbologyHelmetOnly"), ("D3D", "BillboardPrefilterCache"),
+        // Packed distant trees by limiter (GO 2026-12-14, module defaults 0).
+        ("D3D", "BillboardPinAtCreation"), ("D3D", "TreesByLimit") };
     // Constants whose module default changed on purpose after the trim (old template value, default now): [Model]
     // GBufferRecorderCockpit 0 -> 1 (2026-12-03, GROUND #1: cockpit G-buffer draws recorded, verified exact live).
     // Overhead audit 2026-12-08: [Log] StatsIntervalSec 2 -> 10 and DumpViews 1 -> 0 (the stats line every 10 s; no view dump formatted on the render thread).

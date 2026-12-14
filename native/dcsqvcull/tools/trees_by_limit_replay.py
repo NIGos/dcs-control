@@ -20,7 +20,7 @@ the worst measured unpinned: 0.96 ms, 2.0 ms). --open-loop replays the flight as
 unpinned effect range (RT 0.45-0.96 ms x GPU 1.3-2.0 ms) closed loop and prints one summary per effect. --old-rule
 replays the first rule (enter at G >= gpuCost + margin, leave at G <= margin), which bounced by construction.
 --pinned: the pinned cost set and its measured effect (r10 vbpin gate, run 20261209-1605 vbpin_p): GPU cost 1.0, RT
-cost 0.5, margin 0.25 (TreesByLimitPinned* defaults), effect RT 0.48 / GPU 0.98 ms; explicit options still win.
+cost 0.5, margin 0.5 (TreesByLimitPinned* defaults), effect RT 0.48 / GPU 0.98 ms; explicit options still win.
 Own-effect bounces: switches back on whose trees-on scene (the same window on the flown seconds, those flown stock moved
 back by the effect) is not GPU-limited (its mean G > margin / 2) or cannot be judged, counted in the summary as
 `own-effect`.
@@ -65,7 +65,7 @@ MAX_WINDOW = 600
 MIN_VALID_PER_TEN = 8
 MIN_FPS = 10.0
 MAX_RT_FRAMES = 2.0
-PINNED = dict(gpu_cost=1.0, rt_cost=0.5, margin=0.25, rt_effect=0.48, gpu_effect=0.98)
+PINNED = dict(gpu_cost=1.0, rt_cost=0.5, margin=0.5, rt_effect=0.48, gpu_effect=0.98)
 
 
 @dataclass
@@ -86,7 +86,7 @@ class Rule:
 
 def module_rule() -> "Rule":
     """The module's rule with the pinned cost set (treelim + the TreesByLimitPinned* defaults): mirror it when they change."""
-    return Rule(gpu_cost=1.0, rt_cost=0.5, margin=0.25, need=10, dwell=60, settle=30, exit_g=None)
+    return Rule(gpu_cost=1.0, rt_cost=0.5, margin=0.5, need=10, dwell=60, settle=30, exit_g=None)
 
 def window_sec(need: int) -> int:
     return max(1, min(MAX_WINDOW, need))

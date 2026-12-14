@@ -1,0 +1,36 @@
+{
+ "name": "prep_q34_x3gc",
+ "item": "Q34 part 2 (X3): render::texturesGC() at fly+5 inside one start frees VRAM without a hitch. Rule of artifacts/audit-2026-12-08/live-ready/RUNNER_PLAN.md line 202, unchanged: PASS peak -500 MB, no hitch > 100 ms; KILL hitch or peak delta > -200 MB (between: NOT RESOLVED, see PREP-builds.md Q34)",
+ "written": "2026-12-13, before any flight of the item (prep/q34)",
+ "description": "Same start as prep-q34-census.json (read only after that spec PASSes). Peak delta = the most negative of the +2 / +10 / +30 s follow-ups of texturesGC #1 ('D MB vs before the call', DXGI local usage). Hitch = the frame interval that contains the call ('<b> ms after' of the frame-gap line) and the call itself. This spec gives PASS only for the PASS band; its FAIL is mapped by PREP-builds.md: KILL when the peak delta > -200 MB or a hitch > 100 ms, NOT RESOLVED otherwise.",
+ "logs": {
+  "module": {"paths": ["DcsQvCull.log", "live-logs/DcsQvCull.log"], "pick": "first"},
+  "dcs": {"paths": ["dcs.log", "live-logs/dcs.log"], "pick": "first"}
+ },
+ "preconditions": [
+  {"id": "flying", "log": "dcs", "kind": "present", "regex": "DcsQvCull \\(Main\\): rig autostart: flying",
+   "why": "the start reached FLY"},
+  {"id": "gc_ran", "log": "module", "kind": "present", "regex": "vram census: texturesGC #1 trigger=fly\\+5 at flight \\+\\d+ s: local usage \\d+ MB -> \\d+ MB",
+   "why": "the call ran (else NO DATA: the instrument, not the lever)"}
+ ],
+ "assertions": [
+  {"id": "peak_delta", "log": "module", "kind": "value",
+   "regex": "vram census: texturesGC #1 \\+(?:2|10|30) s: local usage \\d+ MB \\((?P<v>[-+]?\\d+) MB vs before the call\\)",
+   "value": {"agg": "min", "le": -500},
+   "why": "PASS band: the deepest follow-up is at least 500 MB below the usage before the call"},
+  {"id": "no_hitch_after", "log": "module", "kind": "value",
+   "regex": "vram census: texturesGC #1 frame ends: [\\d.]+ ms before the call, call \\d+ us, (?P<v>[\\d.]+) ms after",
+   "value": {"agg": "all", "le": 100},
+   "why": "the frame interval that holds the call stays within 100 ms"},
+  {"id": "no_hitch_call", "log": "module", "kind": "value",
+   "regex": "vram census: texturesGC #1 trigger=fly\\+5 .+ call (?P<v>\\d+) us,",
+   "value": {"agg": "all", "le": 100000},
+   "why": "the call itself takes no more than 100 ms"},
+  {"id": "direct_delta", "log": "module", "kind": "value", "report": true, "if_none": "NO DATA",
+   "regex": "vram census: texturesGC #1 trigger=fly\\+5 at flight \\+\\d+ s: local usage (?P<a>\\d+) MB -> (?P<v>\\d+) MB",
+   "value": {"agg": "first", "ge": 0},
+   "why": "REPORT: usage right after the call (compare with the 'before' value in the line)"},
+  {"id": "no_fault_module", "log": "module", "kind": "absent", "flags": "i", "regex": "EXCEPTION|access violation",
+   "why": "no exception in the engine log"}
+ ]
+}

@@ -51,6 +51,14 @@ the flight's start ("fly") and whose marks.tsv holds a "leg 1" mark. A newer sta
 crash) is still evaluable and is read (the rows decide it); only starts that never flew are passed over, and the read-out
 names each one passed over. No evaluable start -> the newest folder is read as before. --arm <name or path> pins the arm
 explicitly (a folder name under <round>\\rig, or a path).
+
+AMENDMENT 2026-12-13 evening (labelled; r12f prep; written before any start of cand-r12f flew; also read by readout_soak.py,
+which uses REFUSAL_RX). Engine commit c42bbcf1 and GitHub #73 added refusal lines the no_refusal row did not see. no_refusal
+now also counts: "not retried this session" (C5: a failed fixation-depth compile latched for the session); a part status
+"status: off (unknown build" / "status: off (safety" (part_status.h: the Engine page's warning); a "parts off: 0x<non-zero>"
+line WITHOUT the "[Dev] OffPartsTest set" note (DcsQvCull_OffParts named a part that turned itself off). Benign lines stay
+out ("disabled" status = off in the ini; "parts off: 0x0 (none)"). No other row or threshold changed. 2026-12-08..13 flights
+(2.9.33): 0 such lines.
 """
 import argparse
 import datetime as dt
@@ -71,7 +79,10 @@ ITEM, ARM = 'rcsmoke', 'rcs'
 ARM_DIR_RX = re.compile(r'^(?:rcsmoke_rcs|cand_[A-Za-z0-9]+_f10\d\d)_(?P<stamp>\d{4}-\d{4})_(?:on|off)$')
 WORKER_RX = re.compile(r'DCS transport worker: (\d+) focus evaluations off the render thread.*?longest (\d+) us; since start: failures (\d+)')
 REFUSAL_RX = re.compile(r"resolve: .+? off: |scene: .*; view classification, culling and the collection readers off|"
-                        r"cockpit ipd overlays \(cpu\): .*; the cockpit symbology stays at DCS's camera|for this session", re.I)
+                        r"cockpit ipd overlays \(cpu\): .*; the cockpit symbology stays at DCS's camera|for this session|"
+                        # AMENDMENT 2026-12-13 (c42bbcf1 C5, part_status.h, #73 OffParts):
+                        r"not retried this session|status: off \((?:unknown build|safety)|"
+                        r"parts off: 0x0*[1-9a-f][0-9a-f]* \([^)]*\)\s*$", re.I)
 FAULT_RX = re.compile(r'EXCEPTION|access violation', re.I)
 PERF_RX = re.compile(r'\bperf: fps=([\d.]+)')
 VRAM_RX = re.compile(r'\bvram\b.*?(\d+(?:\.\d+)?) ?(MB|GB)', re.I)
