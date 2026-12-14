@@ -15,6 +15,8 @@ one markdown summary with a verdict per item:
 Times: DcsQvCull.log has HH:MM:SS only; every line is placed on the flight's day from marks.tsv / the OFXR log's file
 stamp, rolling over at midnight (block 1 flies at night).
 Exit 0 when the summary was written.
+
+AMENDMENT 2026-12-14 evening (test audit; labelled; no limit changed): g9 needs at least one copy; instr judges the ON blocks only (no fallback to every window).
 """
 import argparse, datetime as dt, glob, json, os, re, statistics, subprocess, sys
 
@@ -764,7 +766,10 @@ def copy_window(c, item, arm, tag):
         return None, 'copy_gpu output not JSON'
     if not s.get('frames'):
         return None, 'no copy_gpu records in the window (copy_timers=1 not in the build?)'
-    copies = sum(k['copies'] for k in s['kinds'].values()); untimed = sum(k['untimed'] for k in s['kinds'].values())
+    copies = sum(k['copies'] for k in s['kinds'].values())
+    if not copies:
+        return None, 'no copy in the window: 0 ms measures nothing'
+    untimed = sum(k['untimed'] for k in s['kinds'].values())
     total_us = s['total']['us_per_frame'] * s['frames']
     cad = [f for t, f in cadence_seconds(arm) if st + dt.timedelta(seconds=6) <= t <= en]
     fsum = [sum(f[i] for f in cad) for i in range(4)]
@@ -844,10 +849,7 @@ def r_instr(c, it):
         sec = float(m.group(1))
         if any(w == 'on' and s + dt.timedelta(seconds=sec) <= t <= e + dt.timedelta(seconds=0.5) for _, w, s, e, _ in on):
             wins.append((int(m.group(2)), float(m.group(3))))
-    allw = [(int(m.group(2)), float(m.group(3))) for _, l in tl for m in [BB_RX.search(l)] if m]
     src = 'BlackBox-only ON blocks'
-    if not wins and allw:
-        wins, src = allw, 'every blackbox window (no window inside an ON block)'
     res = 'NO DATA'
     if wins:
         f = sum(n for n, _ in wins)

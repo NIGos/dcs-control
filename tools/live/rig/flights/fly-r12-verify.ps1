@@ -275,7 +275,7 @@ if ($armDir -and (Test-Path -LiteralPath (Join-Path $armDir.FullName 'DcsCpuOpt.
 $rr = $LASTEXITCODE
 $vj = Join-Path $round.FullName "readout-$Item.json"
 $verdict = $(if (Test-Path -LiteralPath $vj) { [string](Get-Content -LiteralPath $vj -Raw | ConvertFrom-Json).verdict } else { 'NO READ-OUT' })
-New-Item -ItemType Directory -Force (Join-Path $Live $Item) | Out-Null
-[IO.File]::WriteAllText((Join-Path $Live "$Item\last-$Item.json"), ([ordered]@{ item = $Item; round = $round.FullName; verdict = $verdict; at = (Get-Date).ToString('s') } | ConvertTo-Json), $Utf8)
+. (Join-Path $Live 'candidate.ps1')
+Write-Last (Join-Path $Live "$Item\last-$Item.json") $Item $round.FullName $verdict $Trial $payDst
 Write-Host "VERDICT $Item`: $verdict"
 exit $(if ($rc) { $rc } else { $rr })

@@ -21,6 +21,9 @@ The only change against the originals: in `rig\blocks\a6-repeat.ps1` the user te
 | `test_readout_logcheck.py` | Its tests, synthetic arm folders and the shipped specs: `py -3 -I test_readout_logcheck.py`. |
 | `readout_srvtrim.py` | W-18 `[Model] SrvTailTrim`: verify + ABBA rules pre-registered in its docstring (written here first, 2026-12-11; copy it next to `readout_refly.py` in the round's live folder, or pass `--engine-dir`). |
 | `test_readout_srvtrim.py` | Its own rules (verify, engagement, verdict) on synthetic lines; needs no engine: `py -3 -I test_readout_srvtrim.py`. |
+| `test_proof_gates.py` | Negative cases of the readers in use: log missing, feature off, the reader's own defect; none may read PASS or GO (2026-12-14). |
+
+`run-reader-tests.ps1` runs every reader, fgpace and queue test.
 
 ## readers/: every reader (2026-12-13)
 
@@ -36,6 +39,7 @@ file) shows here as a diff in the next sync commit, so the amendment has a date 
 |---|---|
 | `rig/flights/fly-r12-*.ps1`, `fly-w18-*`, `fly-cand-*`, `fly-a2e-*` | One script per flight of the current round: fills the scenario from `fly-r12-lib.ps1`, runs the pre-flight, flies through `go-fgdiag.ps1` and calls its reader. `-PreflightOnly` and `-DryRun` start nothing. |
 | `rig/flights/` other scripts | Helpers of those flights: watchdog, hang dump, ETW symbols, session runner, deploy check, WPR readout, their tests. |
+| `rig/flights/candidate.ps1`, `test-queue.ps1` | Binds a flight result to its package (commit and payload hash) and decides when a queue part is done; its test with stub runners. |
 | `rig/flights/archive/` | Flights and generators of earlier rounds (r9-r11, blocks 4-5, LR periphery, refly, vbgate): kept as the record of how their verdicts were taken; not maintained. |
 
 ## rig/ (from artifacts\motion-study\fg-diag and its tools\)
@@ -44,8 +48,7 @@ file) shows here as a diff in the next sync commit, so the amendment has a date 
 |---|---|
 | `go-fgdiag.ps1` | Round driver: quiet lock, backup, prep, one or more flight items or a playlist, finish. |
 | `run-scenario-fgdiag.ps1` | The flight runner: starts DCS, flies the scenario arms, captures, writes run.json. |
-| `*.next.ps1` | The staged copies `swap-next.ps1` swaps in (identical to the live ones at copy time). |
-| `swap-next.ps1` | Swaps the `.next` runner/driver in, keeping a dated backup. |
+| `swap-next.ps1` | Swaps the `.next` runner/driver in, keeping a dated backup. The `.next` copies live only under artifacts (dropped here 2026-12-14: they were byte-equal). |
 | `vramguard.ps1` | VRAM guard dot-sourced by the runner (closes DCS on VRAM exhaustion). |
 | `make_runner.py` | Built the first fg-diag runner from validation-08's `run-scenario-v8.ps1` (historical). |
 

@@ -278,7 +278,7 @@ if __name__ == '__main__':
             ('frpass', dict(eff=0.0, noise=0.03), 'PASS', 'no effect, tight -> PASS'),
             ('frkill', dict(eff=+0.5), 'KILL', '0.5 ms slower -> KILL'),
             ('frnoeng', dict(eff=-0.3, fr_parked=0.0), 'INVALID', 'nothing parked in ON -> INVALID'),
-            ('frexact', dict(eff=-0.3, fr_spread=7), 'NO-GO (not exact', 'one spread draw per frame fewer -> NO-GO')):
+            ('frexact', dict(eff=-0.3, fr_spread=7), 'NO-GO (visible loss', 'one spread draw per frame fewer -> NO-GO')):
         run, rig = new_run(tag)
         make_arm(rig, 'fastrej', 'fr', 'fr', **kw)
         j, md = read(rf_, run)

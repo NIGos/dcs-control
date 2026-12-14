@@ -59,6 +59,11 @@ now also counts: "not retried this session" (C5: a failed fixation-depth compile
 line WITHOUT the "[Dev] OffPartsTest set" note (DcsQvCull_OffParts named a part that turned itself off). Benign lines stay
 out ("disabled" status = off in the ini; "parts off: 0x0 (none)"). No other row or threshold changed. 2026-12-08..13 flights
 (2.9.33): 0 such lines.
+
+AMENDMENT 2026-12-14 (test audit Codex A6; labelled; also read by readout_soak.py). Only what counts as proof changed, no
+threshold: legs needs the marks of legs 1, 2, 3 and "end" (a missing mark pooled two legs into one window that passed); perf
+and worker lines must cover each leg to its end (its 'restart' mark, the next FLY or "end"): no hole over 60 s + the perf
+interval (HOLE_S). The map visit and a restart are shorter.
 """
 import argparse
 import datetime as dt
@@ -100,6 +105,37 @@ def leg_bounds(arm):
         e = starts[i + 1][1] if i + 1 < len(starts) else (end or s + dt.timedelta(seconds=200))
         out.append((n, s, e))
     return out
+
+
+HOLE_S = 60
+
+
+def legs_marked(arm):
+    """'' or why the marks do not prove three legs (AMENDMENT 2026-12-14)."""
+    got = [n for n, _, _ in leg_bounds(arm)]
+    end = any(l == 'end' for _, l in rb.marks(arm))
+    return '' if got == [1, 2, 3] and end else f'marks: legs {got}{"" if end else ", no end mark"} (need 1, 2, 3, end)'
+
+
+def leg_end(arm, s, e):
+    """The last flown moment of a leg: its 'restart' mark when there is one, else e."""
+    return next((t for t, l in rb.marks(arm) if s < t < e and ' restart ' in f' {l} '), e)
+
+
+def hole(ts, s, e, limit=HOLE_S):
+    """'' or the longest stretch of [s, e] without a sample when it is over the limit (AMENDMENT 2026-12-14)."""
+    p = [s] + sorted(t for t in ts if s <= t <= e) + [e]
+    g, at = max(((b - a).total_seconds(), a) for a, b in zip(p, p[1:]))
+    return f'no sample for {g:.0f} s from {at:%H:%M:%S} (limit {limit:.0f} s)' if g > limit else ''
+
+
+def cheeky_crash(arm):
+    """This start's lines of Cheeky's crash log (from 6 min before the first mark; every line without marks)."""
+    ls = rb.lines(os.path.join(arm, 'cheeky', 'CheekyFoveatedDLSS_crash.log'))
+    mk = rb.marks(arm)
+    if not mk:
+        return [x for x in ls if x.strip()]
+    return [x for t, x in rb.timed(arm, ls) if t >= mk[0][0] - dt.timedelta(minutes=6)]
 
 
 def in_leg(tl, s, e):
@@ -162,8 +198,9 @@ def read(arm, run, dcs_logs):
     l = v33.has(dl, 'DcsQvCull (Main): rig autostart: flying')
     r['flying'] = ('PASS', v33.short(l)) if l else ('FAIL', 'no "rig autostart: flying" line')
     legs = rb.run_json(arm).get('legs') or []
-    ok = len(legs) == 2 and all(x.get('fly') and x.get('awake') for x in legs)
-    r['legs'] = ('PASS' if ok else 'FAIL', f'{len(legs)} restart(s): ' + '; '.join(f'leg {x.get("leg")} gap {x.get("gapSec")} s awake {x.get("awake")} via {x.get("via")}' for x in legs))
+    nomark = legs_marked(arm)
+    ok = len(legs) == 2 and all(x.get('fly') and x.get('awake') for x in legs) and not nomark
+    r['legs'] = ('PASS' if ok else 'FAIL', (nomark + '; ' if nomark else '') + f'{len(legs)} restart(s): ' + '; '.join(f'leg {x.get("leg")} gap {x.get("gapSec")} s awake {x.get("awake")} via {x.get("via")}' for x in legs))
     lb = leg_bounds(arm)
     ct = cheeky_timed(arm)
     perf_bad, work_bad, fails = [], [], 0
@@ -176,9 +213,17 @@ def read(arm, run, dcs_logs):
         perf_need.append(need)
         if len(pf) < need:
             perf_bad.append(f'leg {n}: {len(pf)} perf lines (need {need})')
-        wk = [(int(m.group(1)), int(m.group(2)), int(m.group(3))) for t, x in in_leg(ct, s, e) for m in [WORKER_RX.search(x)] if m]
+        le = leg_end(arm, s, e)
+        h = hole([t for t, _ in pf], s, le, HOLE_S + piv)
+        if h:
+            perf_bad.append(f'leg {n}: {h}')
+        wt = [(t, m) for t, x in in_leg(ct, s, e) for m in [WORKER_RX.search(x)] if m]
+        wk = [(int(m.group(1)), int(m.group(2)), int(m.group(3))) for _, m in wt]
         if not any(w[0] > 0 for w in wk):
             work_bad.append(f'leg {n}: {len(wk)} worker line(s), none with evaluations > 0')
+        h = hole([t for (t, _), w in zip(wt, wk) if w[0] > 0], s, le)
+        if h:
+            work_bad.append(f'leg {n}: evaluations > 0: {h}')
         fails = max([fails] + [w[2] for w in wk])
         fps = [f for _, f in pf]
         win = [f for t, f in pf if 55 <= (t - s).total_seconds() <= 95]
@@ -198,11 +243,7 @@ def read(arm, run, dcs_logs):
     ref = [x for x in ql if REFUSAL_RX.search(x)]
     r['no_refusal'] = ('FAIL', f'{len(ref)} line(s): ' + ' || '.join(v33.short(x, 160) for x in ref[:4])) if ref else ('PASS', 'no refusal line')
     flt = [x for x in dl + ql if FAULT_RX.search(x)]
-    t0 = rb.marks(arm)[0][0] if rb.marks(arm) else None
-    crash = []
-    cp = os.path.join(arm, 'cheeky', 'CheekyFoveatedDLSS_crash.log')
-    if os.path.exists(cp) and t0:
-        crash = [x for t, x in rb.timed(arm, rb.lines(cp)) if t >= t0 - dt.timedelta(minutes=6)]
+    crash = cheeky_crash(arm)
     r['no_fault'] = ('FAIL', f'{len(flt)} fault line(s), {len(crash)} Cheeky crash line(s): ' + ' || '.join(v33.short(x, 160) for x in (flt + crash)[:4])) \
         if flt or crash else ('PASS', 'no EXCEPTION / access violation line, no Cheeky crash line this start')
     r['exit'], en = v33.exit_row(arm, run, dcs_logs)

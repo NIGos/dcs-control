@@ -72,6 +72,12 @@ OFXR cadence record in the A/A, or 2X + 3X <= 0.02. Every other rule, limit and 
 PASS names the regime. No pair of the INVALID flight was read (the reader stops before the pairs).
 --early ABORTs (exit 3): the engine's early check (FLY, perf, closed blocks' confirmation), an "overlay mask unavailable"
 or a governor stage line.
+
+AMENDMENT 2026-12-14 evening (test audit; labelled; no limit changed): a verdict also needs the shared start proof
+(readout_verify2933.unproven): flying, the planned mission in dcs.log, no rig error in run.json, exitrule clean / report.
+Without it: NOT RESOLVED. --heavy-mission was accepted and never read.
+X1: a coverage count that falls (Quad Views' log restarted) counts from 0 again, it is not "no rejects". V5: the 30 s lines
+must cover at least half of the blocks' time, one line proved nothing about the rest.
 """
 import argparse
 import datetime as dt
@@ -205,6 +211,13 @@ def clean_exit(run, arm):
         return any(name in l and 'DCS closed normally' in l for l in fh)
 
 
+def not_proven(run, arm, mission, dcs_logs):
+    if not clean_exit(run, arm):
+        return 'exit not proven clean'
+    import readout_verify2933 as v33
+    return v33.unproven(arm, run, dcs_logs, mission)
+
+
 def qv_lines(rb, arm):
     """[(t, frames, warped, coverage rejects, overlay pct, samples)] of Quad Views' 30 s Far depth lines."""
     import glob
@@ -240,7 +253,7 @@ def vram_mean(tl, spans):
     return (statistics.fmean(v), len(v)) if v else (None, 0)
 
 
-def judge(rb, rb2, rr, cc, run, arm, regime='fg'):
+def judge(rb, rb2, rr, cc, run, arm, regime='fg', mission='', dcs_logs=None):
     """(verdict, notes, numbers)."""
     notes, num = [], {}
     r = rr.read_arm(arm, ARM)
@@ -304,6 +317,8 @@ def judge(rb, rb2, rr, cc, run, arm, regime='fg'):
         inb = []
     if not inb:
         problems.append('V5: no Quad Views Far depth line inside the blocks')
+    elif len(inb) * QV_SPAN_S < 0.5 * (b1 - b0).total_seconds():
+        problems.append('V5: %d Quad Views Far depth lines cover under half of the %.0f s of blocks' % (len(inb), (b1 - b0).total_seconds()))
     elif any(x[2] <= 0 for x in inb):
         problems.append('V5: Far depth not warping in %d of %d Quad Views lines inside the blocks' % (sum(1 for x in inb if x[2] <= 0), len(inb)))
     gv = next((l.strip() for t, l in tl if GOV_RX.search(l)), None)
@@ -312,7 +327,7 @@ def judge(rb, rb2, rr, cc, run, arm, regime='fg'):
     if problems:
         return 'INVALID', notes + problems, num
     # exactness veto
-    rej = inb[-1][3] - inb[0][3]
+    rej = sum(b[3] - a[3] if b[3] >= a[3] else b[3] for a, b in zip(inb, inb[1:]))   # a fall = the count restarted at 0
     notes.append('X1 Quad Views coverage rejects inside the blocks: %d -> %d' % (inb[0][3], inb[-1][3]))
     if rej > 0:
         return 'NO-GO (Quad Views refused %d coverage frame(s) inside the blocks)' % rej, notes, num
@@ -351,8 +366,9 @@ def judge(rb, rb2, rr, cc, run, arm, regime='fg'):
         num[f] = s2
         notes.append('REPORT %s ON - OFF: mean %s [%s, %s] (%d pairs)' % (lab, rr.f3(s2['mean'], 2), rr.f3(s2['dn'], 2), rr.f3(s2['up'], 2), s2['n']))
     lab_fg = 'off' if regime == 'fgoff' else 'on'
-    if not clean_exit(run, arm):
-        return 'NOT RESOLVED (exit not proven clean)', notes, num
+    why = not_proven(run, arm, mission, dcs_logs)
+    if why:
+        return f'NOT RESOLVED ({why[:160]})', notes, num
     if st['n'] < rr.MIN_PAIRS:
         return 'NOT RESOLVED (too few pairs)', notes, num
     if st['dn'] is not None and st['dn'] > 0:
@@ -378,7 +394,7 @@ def main(argv=None):
     ap.add_argument('--repo', default='')
     ap.add_argument('--regime', choices=('fg', 'fgoff'), default='fg')
     ap.add_argument('--heavy-mission', default='census_germany_low.miz')
-    ap.add_argument('--dcs-logs', default='')
+    ap.add_argument('--dcs-logs', default=os.path.join(os.path.expanduser('~'), 'Saved Games', 'DCS', 'Logs'))
     a = ap.parse_args(rest)
     if not os.path.isdir(a.run):
         print('no such folder: %s' % a.run)
@@ -389,7 +405,7 @@ def main(argv=None):
         verdict, notes, num = 'NO DATA', ['no rig\\%s_%s_* arm folder' % (ITEM, ARM)], {}
     else:
         try:
-            verdict, notes, num = judge(rb, rb2, rr, cc, a.run, arm, a.regime)
+            verdict, notes, num = judge(rb, rb2, rr, cc, a.run, arm, a.regime, mission=a.heavy_mission, dcs_logs=a.dcs_logs)
         except Exception as x:   # a read that breaks is no verdict
             verdict, notes, num = 'NO DATA', ['read failed: %s: %s' % (type(x).__name__, x)], {}
     md = ['# Read-out Far depth overlay mask, GPU A/B, FG %s: %s' % ('off' if a.regime == 'fgoff' else 'on', os.path.basename(os.path.normpath(a.run))), '',

@@ -8,7 +8,7 @@
 # q14 now sets GBufferRecVerifyDump=4 and copies the dump folders. A part whose package is too old for it (srvnight: the SRV trim
 # stand-in; fgkeys: no OFXR 0228 / OffParts) fails its own pre-flight and does not fly; the queue goes on to the next part.
 # 2026-12-13 late: part 'stock' (fly-r12-stock.ps1, item stockall) added after verify, same gates; its rule = readout_stockall.py
-# sha16 ca7aea30275caa5a (checked by its pre-flight).
+# sha16 fdc48bdef3f34ea9 since 2026-12-14 (checked by its pre-flight).
 # Pilot-only checks (Q53 helmet head lock, the panel image of Q50/Q52, joystick button #71, Q51 #65 route) are on the pilot list
 # of PREP-r12f-release.md, not in this queue.
 # Gates: a smoke FAIL stops the queue; every part after verify needs a verify PASS written TODAY (verifyr12\last-verifyr12.json);
@@ -17,12 +17,15 @@
 # else its "VERDICT" line), and the session's total minutes.
 #   pwsh -NoProfile -File fly-r12f-queue.ps1 -Trial <package> -Commit <sha prefix> [-From <part>] [-Only <part,...>]
 #        [-ListOnly] [-Log <file>]
+# 2026-12-14 (test audit A5): the smoke and verify verdicts count only for this package (commit and payload hash, candidate.ps1);
+# the queue ends 1 and names the parts when a part failed, did not fly or left no verdict.
 # -ListOnly: every part's pre-flight only (-PreflightOnly), no gates, nothing flies.
 param([Parameter(Mandatory)][string]$Trial, [Parameter(Mandatory)][string]$Commit,
   [ValidateSet('rcsmoke', 'verify', 'stock', 'srvnight', 'defprofile', 'i34mon', 'q14', 'fgkeys', 'q41gain', 'govfg', 'q13', 'q6heavy', 'soak')][string]$From = 'rcsmoke',
   [string]$Only, [switch]$ListOnly, [string]$Log)
 $ErrorActionPreference = 'Continue'
 $Live = $PSScriptRoot
+. (Join-Path $Live 'candidate.ps1')
 if (-not $Log) { $Log = Join-Path $Live "session-$(Get-Date -Format 'yyyy-MM-dd')-r12f.log" }
 function L([string]$m) { $m | Out-File -LiteralPath $Log -Append -Encoding utf8; Write-Host $m }
 $all = @('rcsmoke', 'verify', 'stock', 'srvnight', 'defprofile', 'i34mon', 'q14', 'fgkeys', 'q41gain', 'govfg', 'q13', 'q6heavy', 'soak')
@@ -30,22 +33,16 @@ $item = @{ rcsmoke = 'rcsmoke'; verify = 'verifyr12'; stock = 'stockall'; srvnig
 $parts = @($all | Select-Object -Skip ([Math]::Max(0, [Array]::IndexOf($all, $From))))
 if ($Only) { $want = $Only -split ','; $bad = @($want | Where-Object { $_ -notin $all }); if ($bad.Count) { Write-Host "unknown part(s): $($bad -join ', ')"; exit 2 }; $parts = @($all | Where-Object { $_ -in $want }) }
 if (-not (Test-Path -LiteralPath (Join-Path $Trial 'files\DcsVr.Cli.exe'))) { Write-Host "no package at $Trial (files\DcsVr.Cli.exe)"; exit 2 }
-function Get-Last([string]$p, [datetime]$since) {
-  $lj = Join-Path $Live "$($item[$p])\last-$($item[$p]).json"
-  if (-not (Test-Path -LiteralPath $lj)) { return $null }
-  try { $j = Get-Content -LiteralPath $lj -Raw | ConvertFrom-Json; if ([datetime]$j.at -ge $since) { return $j } } catch { }
-  $null
-}
-$began = Get-Date; $smoke = $null; $res = [ordered]@{}
+$cand = Get-Candidate $Trial
+function Get-Last([string]$p, [datetime]$since) { Get-Receipt $Live $item[$p] $since $cand }
+$began = Get-Date; $smoke = $null; $res = [ordered]@{}; $done = @()
 # 2026-12-14: a queue started after rcsmoke takes today's smoke verdict from last-rcsmoke.json (a run -From verify skipped the soak)
 if ($From -ne 'rcsmoke') { $sj = Get-Last 'rcsmoke' (Get-Date).Date; if ($sj) { $smoke = [string]$sj.verdict } }
 L "=== $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') r12f queue on $Trial (commit $Commit): $($parts -join ', ')$(if ($ListOnly) { ' (LIST ONLY)' })"
 foreach ($p in $parts) {
   if (-not $ListOnly -and $p -notin 'rcsmoke', 'verify') {
-    $lj = Join-Path $Live 'verifyr12\last-verifyr12.json'
-    $v = $null; $at = $null
-    if (Test-Path -LiteralPath $lj) { try { $j = Get-Content -LiteralPath $lj -Raw | ConvertFrom-Json; $v = [string]$j.verdict; $at = [datetime]$j.at } catch { } }
-    if ($v -notmatch '^PASS' -or -not $at -or $at -lt (Get-Date).Date) { L "=== r12f queue STOPPED before $p`: verify verdict '$v' at '$at' (needs PASS today)"; break }
+    $stop = Get-VerifyStop $Live $cand
+    if ($stop) { L "=== r12f queue STOPPED before $p`: $stop"; break }
   }
   if (-not $ListOnly -and $p -eq 'soak' -and $smoke -notmatch '^SMOKE PASS') { L "=== r12f queue: soak NOT flown (no smoke PASS in this session: '$smoke')"; break }
   # 2026-12-13: #68 (FG key) and the module side of #73 (OffParts) are the part fgkeys; the #73 panel image and #65 (own Quad
@@ -60,13 +57,17 @@ foreach ($p in $parts) {
   $rc = $LASTEXITCODE
   $j = $(if (-not $ListOnly) { Get-Last $p $t0 })
   $verdict = $(if ($j) { [string]$j.verdict } elseif ($vline) { $vline -replace '^VERDICT [^:]+:\s*', '' } else { 'none' })
+  if ($p -in 'rcsmoke', 'verify', 'soak' -and -not $j -and -not $ListOnly) { $verdict = "none (no receipt of this package; $vline)" }
   $res[$p] = "$verdict (exit $rc, $([int]((Get-Date) - $t0).TotalMinutes) min)"
   L "=== $(Get-Date -Format HH:mm:ss) part $p end: exit $rc, $([math]::Round(((Get-Date) - $t0).TotalMinutes, 1)) min; verdict: $verdict"
-  if ($ListOnly) { continue }
+  if ($ListOnly) { if (-not $rc) { $done += $p }; continue }
+  if (Test-PartDone $p $rc $verdict) { $done += $p }
   if ($p -eq 'rcsmoke') { $smoke = $verdict; if ($verdict -notmatch '^SMOKE PASS') { L "=== r12f queue STOPPED after rcsmoke: $verdict"; break } }
   if ($p -eq 'verify' -and $verdict -notmatch '^PASS') { L "=== r12f queue STOPPED after verify: $verdict"; break }
 }
 L "=== $(Get-Date -Format HH:mm:ss) r12f queue summary:"
 foreach ($k in $res.Keys) { L "    $k`: $($res[$k])" }
+$open = @($parts | Where-Object { $_ -notin $done })
+if ($open.Count) { L "=== r12f queue: failed or not flown: $($open -join ', ')" }
 L "=== $(Get-Date -Format HH:mm:ss) R12F QUEUE DONE ($([int]((Get-Date) - $began).TotalMinutes) min total)"
-exit 0
+exit $(if ($open.Count) { 1 } else { 0 })

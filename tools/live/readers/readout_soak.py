@@ -15,6 +15,20 @@ PRE-REGISTERED (2026-12-11 02:20, before the soak flew):
             NOT RESOLVED (the verdict then says so; it is not a FAIL of DCS Control).
   REPORT    private bytes per leg (start / end), VRAM per leg (start / end), fps median per leg.
   Verdict   SOAK PASS (all required rows PASS), SOAK FAIL (a row FAILS), NOT RESOLVED (only handles_flat not read).
+
+AMENDMENT 2026-12-14 (test audit Codex A6 / A7, Claude A1; labelled; the limits +20 MB/min and +30 handles/min are unchanged).
+  The slope over a leg mixed two things with a leak: after a mission start VRAM falls by 1-2 GB and the F2 view holds 1 GB more
+  than F1. Both recorded soaks read -13 .. -76 MB/min, so a leak of 30-90 MB/min passed. Now equal views, early and late:
+  vram_flat     per leg the F1 window after the first F2 visit (early) against the one after the second (late), both LegWaitSec
+                long: each late sample minus the early sample at the same time since its F1 (+-6 s); rate = median difference /
+                time between the windows, <= +20 MB/min. Also leg 3 against leg 2 (same windows, same mission time; a leak that
+                outlives the restart), <= +20 MB/min.
+  handles_flat  the same two comparisons on soak-proc.tsv (+-16 s), <= +30 handles/min.
+  Each row prints the rate and the smallest leak it would have failed (limit - rate). A negative rate hides that much leak: it is
+  printed, not judged. Windows missing, under 80 % paired, or samples with a hole (60 s; proc 90 s) before the leg's end = FAIL.
+  legs, worker: readout_rcsmoke's amendment of the same day (marks of legs 1-3 and "end"; evaluations to the end of every leg);
+  perf (new required row): "perf: fps=" lines over every leg without a 60 s hole. no_fault also reads Cheeky's crash log, as the
+  text above always said. The old slopes stay in the notes as REPORT.
 """
 import argparse
 import csv
@@ -46,6 +60,51 @@ def slope(pts):
     mx, my = statistics.fmean(xs), statistics.fmean(ys)
     d = sum((x - mx) ** 2 for x in xs)
     return sum((x - mx) * (y - my) for x, y in zip(xs, ys)) / d if d else None
+
+
+WIN_RX = re.compile(r'(F[12]) leg (\d+)b? (\d+)$')
+
+
+def f1_windows(arm):
+    """{leg: [(start, end) of the F1 view after its k-th F2 visit]}, closed by the next F2 only (so both are LegWaitSec long)."""
+    ev = [(t, m.group(1), int(m.group(2)), int(m.group(3))) for t, l in rb.marks(arm) for m in [WIN_RX.search(l)] if m]
+    at = {(w, n, k): t for t, w, n, k in ev}
+    return {n: [(at[('F1', n, k)], at[('F2', n, k + 1)]) for k in range(9) if ('F1', n, k) in at and ('F2', n, k + 1) in at]
+            for n in sorted({x[2] for x in ev})}
+
+
+def equal_views(pts, early, late, tol, step):
+    """(rate per minute, pairs) of late - early at the same time since the window's start; (None, pairs) under 80 % paired."""
+    a = [((t - early[0]).total_seconds(), v) for t, v in pts if early[0] <= t <= early[1]]
+    d = []
+    for t, v in pts:
+        if late[0] <= t <= late[1] and a:
+            ph = (t - late[0]).total_seconds()
+            p0, v0 = min(a, key=lambda x: abs(x[0] - ph))
+            if abs(p0 - ph) <= tol:
+                d.append(v - v0)
+    if len(d) < max(5, 0.8 * (late[1] - late[0]).total_seconds() / step):
+        return None, len(d)
+    return statistics.median(d) / ((late[0] - early[0]).total_seconds() / 60.0), len(d)
+
+
+def flat(pts, win, tol, step, limit, unit):
+    """(failures, notes) of the two equal-view comparisons."""
+    cmp_ = [(f'leg {n} early vs late', (w[0], w[1]) if len(w) >= 2 else None) for n, w in ((n, win.get(n, [])) for n in (1, 2, 3))]
+    for k in (0, 1):
+        ok = len(win.get(2, [])) > k and len(win.get(3, [])) > k
+        cmp_.append((f'leg 2 vs leg 3, window {k + 1}', (win[2][k], win[3][k]) if ok else None))
+    bad, notes = [], []
+    for lab, w in cmp_:
+        if not w:
+            bad.append(f'{lab}: view windows missing'); continue
+        r, n = equal_views(pts, w[0], w[1], tol, step)
+        if r is None:
+            bad.append(f'{lab}: {n} paired samples'); continue
+        notes.append(f'{lab}: {r:+.1f} {unit}/min ({n} pairs; would fail a leak over {limit - r:.0f})')
+        if r > limit:
+            bad.append(f'{lab}: {r:+.1f} {unit}/min')
+    return bad, notes
 
 
 def read_proc(path):
@@ -82,44 +141,65 @@ def main(argv=None):
         l = v33.has(dl, 'DcsQvCull (Main): rig autostart: flying')
         rows['flying'] = ('PASS', v33.short(l)) if l else ('FAIL', 'no "rig autostart: flying" line')
         legs = rb.run_json(arm).get('legs') or []
-        ok = len(legs) == 2 and all(x.get('fly') and x.get('awake') for x in legs)
-        rows['legs'] = ('PASS' if ok else 'FAIL', f'{len(legs)} restart(s)')
+        nomark = rc.legs_marked(arm)
+        ok = len(legs) == 2 and all(x.get('fly') and x.get('awake') for x in legs) and not nomark
+        rows['legs'] = ('PASS' if ok else 'FAIL', (nomark + '; ' if nomark else '') + f'{len(legs)} restart(s)')
         ref = [x for x in ql if rc.REFUSAL_RX.search(x)]
         rows['no_refusal'] = ('FAIL', ' || '.join(v33.short(x, 160) for x in ref[:3])) if ref else ('PASS', 'none')
-        flt = [x for x in dl + ql if rc.FAULT_RX.search(x)]
+        flt = [x for x in dl + ql if rc.FAULT_RX.search(x)] + rc.cheeky_crash(arm)
         rows['no_fault'] = ('FAIL', ' || '.join(v33.short(x, 160) for x in flt[:3])) if flt else ('PASS', 'none')
         lb = rc.leg_bounds(arm)
         ct = rc.cheeky_timed(arm)
         proc = read_proc(a.proc or os.path.join(a.run, 'soak-proc.tsv'))
-        wbad, vbad, hbad, fails = [], [], [], 0
+        va = [(t, int(m.group(1))) for t, x in qt for m in [VR_RX.search(x)] if m]
+        win = f1_windows(arm)
+        wbad, vbad, hbad, pbad, fails = [], [], [], [], 0
         for n, s, e in lb:
             s2 = s + dt.timedelta(seconds=DROP_S)
-            wk = [(int(m.group(1)), int(m.group(3))) for t, x in rc.in_leg(ct, s, e) for m in [rc.WORKER_RX.search(x)] if m]
+            le = rc.leg_end(arm, s, e)
+            wt = [(t, int(m.group(1)), int(m.group(3))) for t, x in rc.in_leg(ct, s, e) for m in [rc.WORKER_RX.search(x)] if m]
+            wk = [w[1:] for w in wt]
+            h = rc.hole([w[0] for w in wt if w[1] > 0], s, le)
             if not any(w[0] > 0 for w in wk):
                 wbad.append(f'leg {n}: no evaluations')
+            elif h:
+                wbad.append(f'leg {n}: evaluations > 0: {h}')
             fails = max([fails] + [w[1] for w in wk])
-            vr = [(t, int(m.group(1))) for t, x in qt for m in [VR_RX.search(x)] if m and s2 <= t <= e]
+            vr = [(t, v) for t, v in va if s2 <= t <= e]
             sv = slope(vr)
-            if sv is None or sv > 20:
-                vbad.append(f'leg {n}: ' + (f'{sv:+.1f} MB/min' if sv is not None else f'{len(vr)} vram lines'))
-            pf = [float(m.group(1)) for t, x in rc.in_leg(qt, s, e) for m in [rc.PERF_RX.search(x)] if m]
+            h = rc.hole([t for t, _ in va], s, le)
+            if h:
+                vbad.append(f'leg {n}: {h}')
+            pt = [(t, float(m.group(1))) for t, x in rc.in_leg(qt, s, e) for m in [rc.PERF_RX.search(x)] if m]
+            pf = [v for _, v in pt]
+            h = rc.hole([t for t, _ in pt], s, le)
+            if h:
+                pbad.append(f'leg {n}: {h}')
             hp = [(t, h) for t, h, _ in proc if s2 <= t <= e]
             sh = slope(hp)
-            if proc and (sh is None or sh > 30):
-                hbad.append(f'leg {n}: ' + (f'{sh:+.1f} handles/min' if sh is not None else f'{len(hp)} samples'))
+            h = rc.hole([t for t, _, _ in proc], s, le, 90)
+            if proc and h:
+                hbad.append(f'leg {n}: {h}')
             pp = [p for t, _, p in proc if s <= t <= e]
-            notes.append(f'leg {n} ({s:%H:%M}-{e:%H:%M}): VRAM slope ' + (f'{sv:+.1f}' if sv is not None else 'n/a') + ' MB/min'
+            notes.append(f'leg {n} ({s:%H:%M}-{e:%H:%M}): REPORT old VRAM slope ' + (f'{sv:+.1f}' if sv is not None else 'n/a') + ' MB/min'
                          + (f' ({vr[0][1]} -> {vr[-1][1]} MB)' if vr else '') + ', handles slope ' + (f'{sh:+.1f}/min' if sh is not None else 'n/a')
                          + (f' ({hp[0][1]} -> {hp[-1][1]})' if hp else '') + (f', private {pp[0]} -> {pp[-1]} MB' if pp else '')
                          + f', fps median {statistics.median(pf) if pf else float("nan"):.1f}')
         if not lb:
-            wbad.append('no legs'); vbad.append('no legs')
+            wbad.append('no legs'); vbad.append('no legs'); pbad.append('no legs')
+        b, vn = flat(va, win, 6, 10, 20, 'MB')
+        vbad += b
+        hn = []
+        if proc:
+            b, hn = flat([(t, h) for t, h, _ in proc], win, 16, 30, 30, 'handles')
+            hbad += b
+        rows['perf'] = ('FAIL', '; '.join(pbad)) if pbad else ('PASS', f'perf lines to the end of {len(lb)} legs')
         rows['worker'] = ('FAIL', '; '.join(wbad + ([f'failures {fails}'] if fails else []))) if wbad or fails else ('PASS', f'evaluations in {len(lb)} legs, failures 0')
-        rows['vram_flat'] = ('FAIL', '; '.join(vbad)) if vbad else ('PASS', '<= +20 MB/min in every leg')
-        rows['handles_flat'] = ('NOT RESOLVED', 'no soak-proc.tsv') if not proc else (('FAIL', '; '.join(hbad)) if hbad else ('PASS', '<= +30 handles/min in every leg'))
+        rows['vram_flat'] = ('FAIL', '; '.join(vbad)) if vbad else ('PASS', '; '.join(vn))
+        rows['handles_flat'] = ('NOT RESOLVED', 'no soak-proc.tsv') if not proc else (('FAIL', '; '.join(hbad)) if hbad else ('PASS', '; '.join(hn)))
         rows['exit'], en = v33.exit_row(arm, a.run, a.dcs_logs)
         notes += en
-        req = ['flying', 'legs', 'no_refusal', 'no_fault', 'worker', 'exit', 'vram_flat', 'handles_flat']
+        req = ['flying', 'legs', 'perf', 'no_refusal', 'no_fault', 'worker', 'exit', 'vram_flat', 'handles_flat']
         bad = [k for k in req if rows[k][0] == 'FAIL' or (k != 'handles_flat' and rows[k][0] != 'PASS')]
         verdict = 'SOAK FAIL' if bad else ('NOT RESOLVED (handles not read)' if rows['handles_flat'][0] != 'PASS' else 'SOAK PASS')
         notes.append(rb.arm_info(arm))

@@ -23,6 +23,11 @@ Stage 1 is complete when W0 has 12 evaluable starts and W1 has 12 (or 3 stalls).
 
   py -3 -I readout_stall.py --run <round> [--run <round> ...] [--out <json>]
   py -3 -I readout_stall.py --early --arm <dir> ...   (rig watchdog: never aborts)
+
+AMENDMENT 2026-12-14 (test audit; labelled; no rule of a stall changed). A start without a stall counts only when the logs could
+have shown one: "perf: fps=" lines after the briefing, and, when those are silent for >= 30 s, the Pimax server log of that pid.
+Otherwise it is "invalid" and not counted (it read as a clean start). Invalid starts also leave the --candidate, --ec and
+--a2ebisect counts.
 """
 import argparse, datetime as dt, glob, json, math, os, re, sys
 
@@ -111,6 +116,12 @@ def pimax_258(pid, t0, t1, tb=None):
     return len(idx), best, dead
 
 
+def pimax_read(pid):
+    """This pid is named in a Pimax server log we can read."""
+    files = glob.glob(os.path.join(PIMAX, 'pvr_srv_log_*.txt')) + glob.glob(os.path.join(LIVE, 'keep', '*', 'pid%s' % pid, 'pvr_srv_log_*.txt'))
+    return bool(pid) and any(re.search(r'\b%s\b' % pid, rd(f)) for f in files)
+
+
 def cheeky(d, round_name, pid, t0, t1):
     texts = []
     for f in glob.glob(os.path.join(d, 'cheeky', 'CheekyFoveatedDLSS-Standalone.log')) + \
@@ -171,6 +182,10 @@ def start_row(rj):
     r['stall'] = bool(r['evaluable'] and r['renderSilentSec'] is not None and r['renderSilentSec'] >= 30 and cons >= 2)
     r['stallLike'] = bool(r['evaluable'] and not r['stall'] and sil is not None and sil >= 30 and dead >= 10)
     r['invalid'] = ''
+    if r['evaluable'] and not r['stall']:
+        seen = [t for t in render if tb and t >= tb]
+        if sil is None or not seen or (sil >= 30 and not pimax_read(pid)):
+            r['invalid'] = 'not proven: %s' % ('no perf line after the briefing' if not seen or sil is None else 'silent %.0f s, no Pimax log of the pid' % sil)
     # W0 check (corrected 2026-12-11 07:05 after W0_r1_02, before any W0 result was read): Cheeky logs a worker route only
     # once the key has been on (d3d11_d3d12_transport.cpp: note_route needs the key or a previous worker route), so a start
     # with the key off from the beginning never writes "not used: key off". W0 is valid when the rig's runner log says it
@@ -225,7 +240,7 @@ def decide(groups):
 def decide_candidate(rows):
     """Candidate (amendments 07:50 / 08:15 / 08:35): every start of the candidate round counts; any stall = NO-GO;
     0 stalls in >= 12 evaluable starts = start-up CLEAN (P = 0.012 at r12's worker-on rate)."""
-    ev = [x for x in rows if x['evaluable']]
+    ev = [x for x in rows if x['evaluable'] and not x.get('invalid')]
     st = [x for x in ev if x['stall']]
     out = {'starts': len(rows), 'evaluable': len(ev), 'stalls': len(st), 'stallLike': sum(x['stallLike'] for x in ev),
            'workerEngaged': sum(bool((x['cheeky'] or {}).get('engaged')) for x in ev),
@@ -246,7 +261,7 @@ def decide_a2ebisect(rows):
       A >= 1 stall and B >= 1 stall -> TRIGGER IS FOVEATED FG / OFXR START-UP, not free cadence
       A 0/6                         -> NOT RESOLVED (rate reported; a B stall is reported with it)
       otherwise                     -> INCOMPLETE"""
-    ev = [x for x in rows if x['evaluable'] and x['group'] in ('a2eA', 'a2eB')]
+    ev = [x for x in rows if x['evaluable'] and not x.get('invalid') and x['group'] in ('a2eA', 'a2eB')]
     g = {k: {'n': sum(1 for x in ev if x['group'] == k), 's': sum(1 for x in ev if x['group'] == k and x['stall']),
              'stallLike': sum(1 for x in ev if x['group'] == k and x['stallLike'])} for k in ('a2eA', 'a2eB')}
     a, b = g['a2eA'], g['a2eB']
@@ -269,7 +284,7 @@ def decide_ec(rows):
       E 0/8 and C >= 1 stall    -> R12 CODE: next round D = cand-r12 + r10 payload (then the OFXR swap)
       E 0/8 and C 0/8           -> NOT RESOLVED: the cluster ended
       otherwise                 -> INCOMPLETE"""
-    ev = [x for x in rows if x['evaluable'] and x['group'] in ('E', 'C')]
+    ev = [x for x in rows if x['evaluable'] and not x.get('invalid') and x['group'] in ('E', 'C')]
     g = {k: {'n': sum(1 for x in ev if x['group'] == k), 's': sum(1 for x in ev if x['group'] == k and x['stall']),
              'stallLike': sum(1 for x in ev if x['group'] == k and x['stallLike'])} for k in ('E', 'C')}
     e, c = g['E'], g['C']
