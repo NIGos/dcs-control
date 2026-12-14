@@ -2536,6 +2536,7 @@ ID3D11Resource* PassDepthTexNow() {
   return r;
 }
 extern uint64_t g_cenOmBinds;  // [Log] MaskReplayCensus (defined with the census, below)
+extern uint64_t g_mkOmEpoch;   // [DLSS] ReplayLean (MaskKeep, below): every bind on DCS's context seen here, every arm
 void STDMETHODCALLTYPE OmHook(ID3D11DeviceContext* c, UINT n, ID3D11RenderTargetView* const* r,
                               ID3D11DepthStencilView* d) {
   HookBusy busy;
@@ -2548,6 +2549,7 @@ void STDMETHODCALLTYPE OmHook(ID3D11DeviceContext* c, UINT n, ID3D11RenderTarget
     if (g_cmOvlArm) CmOvlBind(c, n, r);  // R74b
   }
   g_omOrig(c, n, r, d);
+  if (c == g_s.ctx) ++g_mkOmEpoch;
   if (c == g_s.ctx && ::dmask::g_census.load(std::memory_order_relaxed)) ++g_cenOmBinds;  // [Log] MaskReplayCensus
   if (g_tvArm && c == g_s.ctx && n && r && r[0]) TvOnBind(c, n, r, d);  // 0.7 three views
   if (c == g_s.ctx) InPassRearm(), g_lastCall = 4;
@@ -2567,6 +2569,7 @@ void STDMETHODCALLTYPE OmUavHook(ID3D11DeviceContext* c, UINT n, ID3D11RenderTar
     if (g_cmOvlArm) CmOvlBind(c, n, r);  // R74b
   }
   g_omUavOrig(c, n, r, d, us, un, u, ic);
+  if (c == g_s.ctx) ++g_mkOmEpoch;
   if (c == g_s.ctx && ::dmask::g_census.load(std::memory_order_relaxed)) ++g_cenOmBinds;  // [Log] MaskReplayCensus
   if (g_tvArm && c == g_s.ctx && n && n != D3D11_KEEP_RENDER_TARGETS_AND_DEPTH_STENCIL && r && r[0]) TvOnBind(c, n, r, d);
   if (c == g_s.ctx) InPassRearm();
@@ -2655,6 +2658,7 @@ bool ArmOmEntries(void** vt) {
   FdWriteSlot(&vt[g_omSlot], reinterpret_cast<void*>(&OmHook));
   FdWriteSlot(&vt[g_omUavSlot], reinterpret_cast<void*>(&OmUavHook));
   FdWriteSlot(&vt[g_vpSlot], reinterpret_cast<void*>(&VpHook));
+  ++g_mkOmEpoch;  // binds before this arm were not seen
   // The toggle points (Flush, Map, GetData: not among d3d11's toggled entries): a toggle repaired right after it.
   for (int k = 0; k < kTpCount; ++k) {
     g_tpArmed[k] = false;
@@ -5528,6 +5532,10 @@ struct MaskTarget {
 };
 MaskTarget g_mkTarget;
 void CensusDrop();  // [Log] MaskReplayCensus (below)
+// [DLSS] ReplayLean (below MaskSaved): the kept targets given back; the pass's CSSetUnorderedAccessViews hook in / out.
+void MaskKeepDrop();
+void MaskKeepArm();
+void MaskKeepDisarm();
 void MaskTargetDrop() {
   if (g_mkTarget.rtv) g_mkTarget.rtv->Release();
   g_mkTarget = MaskTarget{};
@@ -5614,6 +5622,7 @@ void MaskPartsDrop() {
 }
 void MaskBoundary(void* pass, bool begin, int k) {
   State& s = g_s;
+  MaskKeepDrop();  // ReplayLean: nothing of DCS's targets is kept across any pass boundary
   if (k != plod::kOther) return;
   char n[48];
   PassName(pass, n, sizeof(n));
@@ -5622,6 +5631,7 @@ void MaskBoundary(void* pass, bool begin, int k) {
                            (cockpit && (::dmask::GlassMasksOn() || g_mkPass));
   if (!transparent) return;
   MaskTargetDrop();  // the replays' cached target lives within one pass
+  MaskKeepDisarm();
   CensusDrop();      // [Log] MaskReplayCensus: consecutive replays of one pass only
   if (begin) g_mkDecal = strcmp(n, "TransparentDecalPass") == 0, g_mkCockpit = cockpit;
   if (!begin) {
@@ -5664,6 +5674,7 @@ void MaskBoundary(void* pass, bool begin, int k) {
   }
   g_mkPass = true;
   g_mkView = v;
+  MaskKeepArm();
   if (::dmask::g_instr.load(std::memory_order_relaxed))
     ::dmask::g_rc[::dmask::ReplayPassIndex(g_mkDecal, g_mkCockpit)].passes.fetch_add(1, std::memory_order_relaxed);
 }
@@ -5917,6 +5928,11 @@ struct MaskSaved {
   // E3 (RtLeanOff 8192): false when the pixel shader was not read (the glass replay keeps DCS's): MaskReplayEnd does
   // not set it again. Every save sets it (MaskSavedReset's short path does not clear the block).
   bool psRead = true;
+  // [DLSS] ReplayLean: the targets and DSV above are g_mkKeep's (its references: never released from here).
+  bool omKept = false;
+  // ReplayLean: these targets may be kept for the next replay; the counters as they were before the getter.
+  bool omKeep = false;
+  uint64_t omEpoch = 0, omTouch = 0;
 };
 MaskSaved g_mkSaved;
 // [DLSS] ReplayVerify with E3: the glass replay's pixel shader and class instances as Begin read them (the read E3
@@ -5946,6 +5962,7 @@ inline void MaskSavedReset(MaskSaved& sv) {
     sv.bf[0] = sv.bf[1] = sv.bf[2] = sv.bf[3] = 0.f;
     sv.bm = 0;
     sv.nInst = 256;
+    sv.omKept = sv.omKeep = false;
     ++g_mkSaveFast;
   } else {
     sv = MaskSaved{};
@@ -5953,9 +5970,102 @@ inline void MaskSavedReset(MaskSaved& sv) {
   }
   g_mkSavedClean = false;
 }
+// [DLSS] ReplayLean: DCS's targets across the replays of one pass (MASK_REPLAY.md E1, with its proof). What a replay
+// read and its End bound again is still bound at the next replay unless something changed the output merger in between;
+// then the getter (8 RTVs, the DSV, up to 64 UAV slots), its AddRefs and the Releases are left out. The restore is not:
+// DCS's targets are set again after every replay, kept or read.
+// What changes the output merger on an immediate context, and how a reuse knows it did not happen:
+//  - OMSetRenderTargets, OMSetRenderTargetsAndUnorderedAccessViews: OmHook / OmUavHook count them (g_mkOmEpoch), and so
+//    does every arm that puts those hooks in. d3d11 rewriting the table takes them out for the rest of the arm, and the
+//    reuse looks at the entries themselves: no hook, no reuse.
+//  - CSSetUnorderedAccessViews: d3d11 unbinds an output-merger view of the same resource with no OM call. Hooked for the
+//    pass (MkCsUavHook), or asub_grid.h's standing hook there counts it.
+//  - ClearState, ExecuteCommandList (either restore flag), SwapDeviceContextState: split_filter.h's context table guard,
+//    wanted by fixation depth itself, counts them (d3ds::g_omTouch). Not in the table: no reuse.
+//  - Shader resource, vertex, index and constant buffer binds never unbind an output: d3d11 binds null there instead
+//    (tested: dlss_validate_test.h). SOSetTargets takes buffers only and the kept targets are textures (checked).
+//  - A destroyed view or texture: not while bound, and the kept ones hold references.
+//  - Output-merger UAVs bound beside the targets: nothing is kept.
+// Any pass boundary drops it (nothing survives into another pass, a resize or a mission change).
+// ASSUMED, not proven: no call reaches DCS's immediate context past its table inside a transparent pass (d3d11's own
+// entries called by a third party that saved them, a DXGI Present of a flip-model back buffer, Direct2D or video
+// interop). [DLSS] ReplayVerify reads the targets again at every reuse, counts a difference and puts the fresh ones back.
+struct MaskKeep {
+  bool have = false;
+  ID3D11RenderTargetView* rtv[8] = {};  // references
+  ID3D11DepthStencilView* dsv = nullptr;
+  uint64_t epoch = 0, touch = 0;
+};
+MaskKeep g_mkKeep;
+uint64_t g_mkOmEpoch = 0;        // render thread
+void** g_mkKeepVt = nullptr;     // the context table watched in this pass (null: nothing is kept)
+void* g_mkCsUavWant = nullptr;   // the CSSetUnorderedAccessViews entry that counts in this pass
+using CsUavFn = void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*, UINT, UINT, ID3D11UnorderedAccessView* const*, const UINT*);
+CsUavFn g_mkCsUavOrig = nullptr;
+int g_mkCsUavSlot = -1;
+bool g_mkCsUavIn = false;        // MkCsUavHook is in g_mkKeepVt
+void STDMETHODCALLTYPE MkCsUavHook(ID3D11DeviceContext* c, UINT s, UINT n, ID3D11UnorderedAccessView* const* u, const UINT* ic) {
+  HookBusy busy;
+  g_mkCsUavOrig(c, s, n, u, ic);
+  if (c == g_s.ctx) ++g_mkOmEpoch;
+}
+inline bool ReplayLean() { return MaskReuse() && ::dmask::g_replayLean.load(std::memory_order_relaxed); }
+// Every entry that can change the output merger is under a hook that counts it, now and (each is lost for good in this
+// pass when d3d11 rewrites the table) since the pass's begin.
+inline bool MaskKeepWatched() {
+  void** const vt = g_mkKeepVt;
+  return vt && *reinterpret_cast<void***>(g_s.ctx) == vt && vt[g_omSlot] == reinterpret_cast<void*>(&OmHook) &&
+         vt[g_omUavSlot] == reinterpret_cast<void*>(&OmUavHook) && vt[g_mkCsUavSlot] == g_mkCsUavWant &&
+         vt[sfilt::g_slot[sfilt::kHClearState]] == sfilt::kHooks[sfilt::kHClearState] &&
+         vt[sfilt::g_slot[sfilt::kHExecuteCommandList]] == sfilt::kHooks[sfilt::kHExecuteCommandList] &&
+         vt[sfilt::g_slot[sfilt::kHSwap]] == sfilt::kHooks[sfilt::kHSwap];
+}
+void MaskKeepDrop() {
+  if (!g_mkKeep.have) return;
+  for (auto*& r : g_mkKeep.rtv) if (r) r->Release(), r = nullptr;
+  if (g_mkKeep.dsv) g_mkKeep.dsv->Release(), g_mkKeep.dsv = nullptr;
+  g_mkKeep.have = false;
+}
+// At a transparent pass's begin, after its arm (MaskBoundary), only with the key.
+void MaskKeepArm() {
+  if (!ReplayLean() || !g_s.ctx || !g_armTable || !sfilt::GuardActive()) return;
+  void** const vt = *reinterpret_cast<void***>(g_s.ctx);
+  if (vt != g_armTable || vt != sfilt::g_table || g_omSlot < 0 || g_omUavSlot < 0) return;
+  if (g_mkCsUavSlot < 0) g_mkCsUavSlot = DcsQv_ContextSlot("CSSetUnorderedAccessViews");
+  if (g_mkCsUavSlot < 0) return;
+  void* const cur = vt[g_mkCsUavSlot];
+  g_mkKeepVt = vt;
+  if (cur == d3ds::g_csUavHook) {  // asub_grid.h's, over d3d11's: it counts
+    g_mkCsUavWant = cur;
+  } else if (InD3d11(cur)) {  // never over another hook (R47 / R48)
+    g_mkCsUavOrig = reinterpret_cast<CsUavFn>(cur);
+    g_mkCsUavWant = reinterpret_cast<void*>(&MkCsUavHook);
+    FdWriteSlot(&vt[g_mkCsUavSlot], g_mkCsUavWant);
+    g_mkCsUavIn = true;
+  } else {
+    g_mkKeepVt = nullptr;
+  }
+}
+// The hook out (d3d11's entry stays when it rewrote the table since) and nothing kept any more.
+void MaskKeepDisarm() {
+  if (g_mkCsUavIn && g_mkKeepVt[g_mkCsUavSlot] == reinterpret_cast<void*>(&MkCsUavHook))
+    FdWriteSlot(&g_mkKeepVt[g_mkCsUavSlot], reinterpret_cast<void*>(g_mkCsUavOrig));
+  g_mkCsUavIn = false;
+  g_mkKeepVt = nullptr;
+  MaskKeepDrop();
+}
+// The save block forgets targets it only borrowed from g_mkKeep.
+inline void MaskSavedUnborrow(MaskSaved& sv) {
+  if (!sv.omKept) return;
+  for (auto*& r : sv.rtv) r = nullptr;
+  sv.dsv = nullptr;
+  sv.omKept = false;
+}
 // Releases what g_mkSaved holds without binding anything (a fault before the swap or during the restore).
 void MaskSavedDrop() {
   MaskSaved& sv = g_mkSaved;
+  MaskSavedUnborrow(sv);
+  MaskKeepDrop();
   for (auto*& r : sv.rtv) if (r) r->Release(), r = nullptr;
   if (sv.dsv) sv.dsv->Release(), sv.dsv = nullptr;
   for (auto*& u : sv.uav) if (u) u->Release(), u = nullptr;
@@ -5986,9 +6096,77 @@ void MaskSaveTargetsAndUavs(ID3D11DeviceContext* c, MaskSaved& sv) {
   sv.nUav = MaskUavSlots();
   c->OMGetRenderTargetsAndUnorderedAccessViews(8, sv.rtv, &sv.dsv, 0, sv.nUav, sv.uav);
 }
+// ReplayLean, in place of the getter above: DCS's targets from g_mkKeep into the (clean) save block, without a
+// reference, when nothing can have changed them since they were read; else false and the getter runs (sv.omKeep: what it
+// reads may be kept by this replay's End). cls: the census's replay class (-1: no census).
+inline void CensusAdd(int cls, int field);
+void MaskKeepVerify(ID3D11DeviceContext* c, MaskSaved& sv);
+bool MaskKeepTake(MaskSaved& sv, int cls) {
+  MaskKeep& k = g_mkKeep;
+  const bool watched = MaskKeepWatched();
+  const uint64_t touch = d3ds::g_omTouch.load(std::memory_order_relaxed);
+  if (k.have && watched && k.epoch == g_mkOmEpoch && k.touch == touch) {
+    for (int i = 0; i < 8; ++i) sv.rtv[i] = k.rtv[i];
+    sv.dsv = k.dsv;
+    sv.omKept = true;
+    if (cls >= 0) CensusAdd(cls, ::dmask::kCfKept);
+    if (::dmask::g_replayVerify.load(std::memory_order_relaxed)) MaskKeepVerify(g_s.ctx, sv);
+    return true;
+  }
+  if (cls >= 0 && !watched) CensusAdd(cls, ::dmask::kCfKeptUnwatched);
+  else if (cls >= 0 && k.have) CensusAdd(cls, ::dmask::kCfKeptMoved);
+  MaskKeepDrop();
+  sv.omKeep = watched;
+  sv.omEpoch = g_mkOmEpoch, sv.omTouch = touch;
+  return false;
+}
+// [DLSS] ReplayVerify: the getter a reuse left out, compared; on a difference the fresh targets (and UAVs) are the ones
+// saved and put back, and nothing stays kept.
+void MaskKeepVerify(ID3D11DeviceContext* c, MaskSaved& sv) {
+  ID3D11RenderTargetView* r[8] = {};
+  ID3D11DepthStencilView* d = nullptr;
+  ID3D11UnorderedAccessView* u[D3D11_1_UAV_SLOT_COUNT] = {};
+  const UINT nu = MaskUavSlots();
+  c->OMGetRenderTargetsAndUnorderedAccessViews(8, r, &d, 0, nu, u);
+  bool same = d == sv.dsv;
+  for (int i = 0; i < 8; ++i) same = same && r[i] == sv.rtv[i];
+  for (UINT i = 0; i < nu; ++i) same = same && !u[i];
+  ::dmask::g_rvOm.fetch_add(1, std::memory_order_relaxed);
+  if (same) {
+    for (auto* p : r) if (p) p->Release();
+    if (d) d->Release();
+    return;
+  }
+  ::dmask::g_rvOmDiff.fetch_add(1, std::memory_order_relaxed);
+  MaskSavedUnborrow(sv);
+  MaskKeepDrop();
+  for (int i = 0; i < 8; ++i) sv.rtv[i] = r[i];
+  sv.dsv = d;
+  for (UINT i = 0; i < nu; ++i) sv.uav[i] = u[i];
+  sv.nUav = nu;
+}
+// At a replay's End, DCS's targets bound again: what the getter read is kept for the next replay of the pass, with its
+// references (no UAV was bound; every target is a Texture2D, so no stream-output buffer can be one of them).
+void MaskKeepStore(MaskSaved& sv) {
+  MaskKeep& k = g_mkKeep;
+  if (k.have || !sv.rtv[0] || !g_mkTarget.tex2d || g_mkTarget.rtv != sv.rtv[0]) return;
+  for (int i = 1; i < 8; ++i) {
+    if (!sv.rtv[i]) continue;
+    ID3D11Resource* r = nullptr;
+    D3D11_RESOURCE_DIMENSION dim{};
+    sv.rtv[i]->GetResource(&r);
+    if (r) r->GetType(&dim), r->Release();
+    if (dim != D3D11_RESOURCE_DIMENSION_TEXTURE2D) return;
+  }
+  for (int i = 0; i < 8; ++i) k.rtv[i] = sv.rtv[i], sv.rtv[i] = nullptr;
+  k.dsv = sv.dsv, sv.dsv = nullptr;
+  k.epoch = sv.omEpoch, k.touch = sv.omTouch;
+  k.have = true;
+}
 // A Begin that stops before the swap: what it read (targets, DSV and, after MaskSaveTargetsAndUavs, the UAVs) released
 // and nulled; the save block is clean again.
 void MaskSavedReleaseRead(MaskSaved& sv) {
+  MaskSavedUnborrow(sv);
   for (auto*& r : sv.rtv) if (r) r->Release(), r = nullptr;
   if (sv.dsv) sv.dsv->Release(), sv.dsv = nullptr;
   const UINT nu = sv.nUav <= D3D11_1_UAV_SLOT_COUNT ? sv.nUav : D3D11_1_UAV_SLOT_COUNT;
@@ -6121,13 +6299,18 @@ bool MaskReplayBegin() {
   MaskSavedReset(sv);
   sv.psRead = true;
   const bool oneRead = MaskReuse();  // E1a: the targets, DSV and UAVs in one getter
-  if (oneRead)
-    MaskSaveTargetsAndUavs(s.ctx, sv);
-  else
-    s.ctx->OMGetRenderTargets(8, sv.rtv, &sv.dsv);
   const bool census = ::dmask::g_census.load(std::memory_order_relaxed);  // [Log] MaskReplayCensus (measure only)
   const int cls = ::dmask::ReplayClassOf(g_mkKind);
   if (census) CensusAdd(cls, ::dmask::kCfBegins);
+  if (!ReplayLean()) {
+    MaskKeepDrop();  // the key turned off inside a pass
+    if (oneRead)
+      MaskSaveTargetsAndUavs(s.ctx, sv);
+    else
+      s.ctx->OMGetRenderTargets(8, sv.rtv, &sv.dsv);
+  } else if (!MaskKeepTake(sv, census ? cls : -1)) {  // ReplayLean: no getter while the targets are proven unchanged
+    MaskSaveTargetsAndUavs(s.ctx, sv);
+  }
   if (!sv.rtv[0]) {
     MaskSavedReleaseRead(sv);  // what was read (the UAVs too after the one getter): released and nulled
     if (census) CensusAdd(cls, ::dmask::kCfAborted);
@@ -6391,6 +6574,8 @@ void MaskReplayEnd() {
     for (UINT i = 0; i < nowN && i < 256; ++i) if (nowInst[i]) nowInst[i]->Release();
     pc.Drop();
   }
+  if (sv.omKept) MaskSavedUnborrow(sv);             // ReplayLean: the references are g_mkKeep's
+  else if (sv.omKeep && !u1) MaskKeepStore(sv);  // and go there from the getter's (bound again above, no UAV)
   for (auto*& r : sv.rtv) if (r) r->Release(), r = nullptr;
   if (sv.dsv) sv.dsv->Release(), sv.dsv = nullptr;
   if (lean) {
@@ -8016,6 +8201,7 @@ void OnBoundaryInner(void* pass, bool begin) {
         g_mkReplay = false;
         g_mkDepthNext = false;
         MaskCarryDrop();
+        MaskKeepDisarm();
         MaskDisarm();
         MaskTargetDrop();
         CensusDrop();
@@ -8435,6 +8621,8 @@ void Uninstall(bool keepExports = true) {
   g_stArmOwn = false;
   g_mkArmOwn = false;   // [DLSS] EdgeRepairLightMask
   g_etrArmOwn = false;  // the effects trace
+  if (!drained) g_mkKeep = MaskKeep{};  // ReplayLean: a replay may still use them (left, as the pointers below)
+  MaskKeepDisarm();
   DisarmOm();  // a pass that began before the callback went out (draw entries too)
   g_rearmOk = true;  // nothing of ours is armed now (g_armTable null): a re-arm needs a new arm first
   // After the drain and DisarmOm: no DrawPre / DrawPost between them any more (drained), else dropped unreleased.

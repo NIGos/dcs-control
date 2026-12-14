@@ -1197,11 +1197,112 @@ void PerfSmall() {
   PerfPassIs();
 }
 
+// [DLSS] ReplayLean per replay (hardware device, the context table guard in, DCS's state bound once as in a pass):
+// MaskReplayBegin + End alone per class, and whole draws through the draw hook (DCS's draw, MaskDraw, the replay).
+void PerfReplayLean() {
+  using namespace dlssval;
+  printf("-- rt lean timings: [DLSS] ReplayLean, the mask replays (hardware device) --\n");
+  subvar::NoWrap noWrap;
+  D3D_FEATURE_LEVEL fl = D3D_FEATURE_LEVEL_11_1;
+  if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, &fl, 1, D3D11_SDK_VERSION, &g_rig.dev, nullptr,
+                               &g_rig.c))) {
+    printf("  (no hardware device)\n");
+    return;
+  }
+  ID3D11DeviceContext* c = g_rig.c;
+  Scene sc;
+  if (!sc.Make() || !drep::Compile()) {
+    printf("  (scene not made)\n");
+    sc.Free();
+    CloseWarp();
+    return;
+  }
+  const uint32_t small0 = g_smallRtOff.load(), lean0 = ck::g_leanOff.load();
+  {
+    FdSaved saved;
+    fd::g_s.dev = g_rig.dev, fd::g_s.ctx = c, fd::g_s.hmdOrd = 0, fd::g_s.frame = 7100;
+    fd::g_mkBroken = false;
+    fd::MaskRelease();
+    dmask::g_emOn = true, dmask::g_fxOn = true, dmask::g_pmThr = 25, dmask::g_glThr = 10;
+    dmask::g_instr = false, dmask::g_masksOn = true;
+    ck::SetRtLeanOff(0);
+    SetSmallRtOff(kRtLeanOffDefault);
+    LeanGuard guard;
+    FakePass tp("TransparentPass"), cp("TransparentCockpitPass");
+    const D3D11_VIEWPORT vp{0.f, 0.f, static_cast<float>(kRw), static_cast<float>(kRh), 0.f, 1.f};
+    c->RSSetViewports(1, &vp);
+    c->RSSetState(sc.rs);
+    D3D11_QUERY_DESC qd{D3D11_QUERY_EVENT, 0};
+    ID3D11Query* ev = nullptr;
+    g_rig.dev->CreateQuery(&qd, &ev);
+    auto drain = [&] {
+      if (!ev) return;
+      c->End(ev);
+      while (c->GetData(ev, nullptr, 0, 0) == S_FALSE) {
+      }
+    };
+    struct Case {
+      const char* what;
+      bool cockpit;
+      size_t draw;
+      dmask::ReplayKind kind;
+    };
+    const Case cases[] = {{"emitter", false, 0, dmask::kRkEmitter}, {"vapour", false, 4, dmask::kRkPremult}, {"glass", true, 0, dmask::kRkGlass}};
+    for (const bool draws : {false, true})
+      for (const Case& k : cases) {
+        const Draw& d = k.cockpit ? sc.cockpit[k.draw] : sc.transparent[k.draw];
+        std::vector<double> t[3];
+        uint64_t kept = 0, begins = 0;
+        for (int r = 0; r < 45; ++r)
+          for (int arm = 0; arm < 3; ++arm) {  // 0, 1 the key; 2: no replay (DCS's draw alone), draws only
+            const int a = (arm + r) % 3;
+            if (a == 2 && !draws) continue;
+            dmask::g_replayLean = a == 1;
+            dmask::g_masksOn = a < 2;
+            Boundary(k.cockpit ? cp : tp, true);
+            Bind(c, sc, d);
+            auto one = [&] {
+              if (draws) return Issue(c, d);
+              fd::g_mkKind = k.kind, fd::g_mkDepthNext = false;
+              if (fd::MaskReplayBegin()) fd::MaskReplayEnd();
+            };
+            one(), one();  // the masks made, the targets kept
+            const int n = draws ? 2000 : 8000;
+            const int64_t t0 = Qpc();
+            for (int i = 0; i < n; ++i) one();
+            t[a].push_back((Qpc() - t0) * QpcNs() / n);
+            if (a == 1) {
+              dmask::g_census = true;
+              const uint64_t b0 = CenSum(dmask::kCfBegins), k0 = CenSum(dmask::kCfKept);
+              for (int i = 0; i < 100; ++i) one();
+              begins += CenSum(dmask::kCfBegins) - b0, kept += CenSum(dmask::kCfKept) - k0;
+              dmask::g_census = false;
+            }
+            Boundary(k.cockpit ? cp : tp, false);
+            drain();
+          }
+        const double v0 = Median(t[0]), v1 = Median(t[1]);
+        printf("  %-8s %s: key 0 %.4f us, 1 %.4f us (%+.4f, %.0f %%)%s; kept %llu of %llu\n", k.what,
+               draws ? "hooked draw + replay" : "replay Begin + End  ", v0 / 1000, v1 / 1000, (v1 - v0) / 1000,
+               v0 > 0 ? 100.0 * (v1 - v0) / v0 : 0.0,
+               draws ? (", no replay " + std::to_string(Median(t[2]) / 1000)).c_str() : "", (unsigned long long)kept,
+               (unsigned long long)begins);
+      }
+    dmask::g_replayLean = false;
+    c->OMSetRenderTargets(0, nullptr, nullptr);
+    Rel(ev);
+  }
+  g_smallRtOff = small0;
+  ck::SetRtLeanOff(lean0);
+  sc.Free();
+  CloseWarp();
+}
+
 void Perf() {  // QV_RT_LEAN_PERF=1: the ownship scan and the small round (CPU only); 2: also the hardware device (a GPU bench: quiet lock)
   const char* e = getenv("QV_RT_LEAN_PERF");
   PerfOwnScan();
   PerfSmall();
-  if (e && atoi(e) >= 2) PerfD3D();
+  if (e && atoi(e) >= 2) PerfReplayLean(), PerfD3D();
 }
 
 }  // namespace rtlean

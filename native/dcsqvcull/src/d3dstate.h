@@ -544,6 +544,14 @@ std::atomic<uint64_t> g_rewrites{0}, g_variantSwitches{0};
 // overhead at all); true: hooks are (re)applied.
 std::atomic<bool> g_hooksWanted{true};
 
+// [DLSS] ReplayLean (fixation_depth.h MaskKeep): context calls other than OMSetRenderTargets* that can change what is bound
+// to the output merger, counted after the call by the payload's standing hooks in those slots (split_filter.h:
+// ClearState, ExecuteCommandList, SwapDeviceContextState; asub_grid.h: CSSetUnorderedAccessViews). g_csUavHook: that last
+// hook (asub_grid.h is included later), so a pass can tell a slot whose hook counts here from any other entry.
+inline std::atomic<uint64_t> g_omTouch{0};
+inline void OmTouched() { g_omTouch.fetch_add(1, std::memory_order_relaxed); }
+inline void* g_csUavHook = nullptr;
+
 // R48: p is code of this payload image (any hook of ours). A module that puts
 // its hook back into a context-table slot "taking whatever is there as
 // d3d11's entry" must not take another hook of ours: if that hook already
