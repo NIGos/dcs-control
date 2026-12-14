@@ -98,6 +98,7 @@ DcsQvCull	Cull	SaccadeDeg
 DcsQvCull	Cull	SaccadeHoldFrames
 DcsQvCull	Cull	SafetyNdc
 DcsQvCull	D3D	BillboardPack
+DcsQvCull	D3D	BillboardPinAtCreation
 DcsQvCull	D3D	BillboardPrefilterCache
 DcsQvCull	D3D	BillboardVbSpread
 DcsQvCull	D3D	ChainFast
@@ -110,6 +111,7 @@ DcsQvCull	D3D	PeriphInstFilter
 DcsQvCull	D3D	ShaderFast
 DcsQvCull	D3D	SplitFilter
 DcsQvCull	D3D	SplitFilterOps
+DcsQvCull	D3D	TreesByLimit
 DcsQvCull	DLSS	EdgeRepair
 DcsQvCull	DLSS	EdgeRepairGlass
 DcsQvCull	DLSS	EdgeRepairLightMotion
