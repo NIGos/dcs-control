@@ -7,6 +7,9 @@
 //     the restore give the same answers, marks and bytes with the prefetch off and on.
 //   4 kPlObserver: the G-buffer observer still queues the shaders of passes 1 and 2 and counts every selection while the
 //     suite measures; outside that it does not read an item of another pass.
+//   8 kPlEvents: an event whose reset was skipped is unset (random sequences against the event itself, a SetEvent still
+//     under way at the reset); no wake-up lost over many armed, started and timed jobs while the key changes; the
+//     helpers' events are set for queued helpers; the pool's Wait never returns early on a done event left set.
 // QV_PLEAN_ONLY=1: only these. QV_PLEAN_PERF=1: ns per call, old and new.
 // QV_PAYLOAD_LEAN=1 (test_main.cpp): the whole suite on the PayloadLean=1 paths.
 #pragma once
@@ -421,6 +424,171 @@ void ObserverLeanTests() {
   Check(collected, "payload lean (observer): passes 1 and 2 collect a new shader once, pass 3 none, key off and on");
 }
 
+// ==== 8: the recorders' events =======================================================================================
+bool IsSet(HANDLE h) { return WaitForSingleObject(h, 0) == WAIT_OBJECT_0; }  // auto-reset: takes it
+
+void EventMarkTests() {
+  // Random sets, takes and arms; the key changes at random. After an arm the event must be unset, reset or skipped.
+  HANDLE h = CreateEventW(nullptr, FALSE, FALSE, nullptr), man = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+  defrec::EventMark m, mm;
+  int arms = 0, skips = 0, bad = 0;
+  for (int k = 0; k < 60000; ++k) {
+    SetPayloadLean(Next() % 8 ? kPlEvents : 0);
+    switch (Next() % 4) {
+      case 0: defrec::Signal(h, m); break;
+      case 1: defrec::WaitMarked(h, m, 0); break;
+      case 2: if (Next() % 4 == 0) defrec::Signal(man, mm); break;
+      default:
+        ++arms;
+        skips += !defrec::ResetAtArm(h, m);
+        skips += !defrec::ResetAtArm(man, mm);
+        bad += IsSet(h) + IsSet(man);
+    }
+  }
+  // A SetEvent still under way while the next job is armed (a start that raced the worker's time-out): it lands later,
+  // that job's worker takes it, and the next start stays set. The arm after must reset.
+  SetPayloadLean(0);
+  defrec::ResetAtArm(h, m);
+  SetPayloadLean(kPlEvents);
+  m.begun.fetch_add(1);  // Signal, stopped before its SetEvent
+  const bool reset1 = defrec::ResetAtArm(h, m);
+  SetEvent(h);
+  m.ended.fetch_add(1);
+  const bool took = defrec::WaitMarked(h, m, 0) == WAIT_OBJECT_0;
+  defrec::Signal(h, m);
+  const bool reset2 = defrec::ResetAtArm(h, m);
+  const bool unset = !IsSet(h);
+  const bool quiet = !defrec::ResetAtArm(h, m);  // and nothing happened since: skipped
+  printf("  (event marks: %d arms, %d resets skipped, %d left set)\n", arms, skips, bad);
+  Check(bad == 0 && skips > 0 && skips < 2 * arms && reset1 && took && reset2 && unset && quiet,
+        "payload lean (events): after an arm the event is unset whether its reset was made or skipped, also with a "
+        "SetEvent under way at the arm before");
+  CloseHandle(h);
+  CloseHandle(man);
+}
+
+// Arm / start / job as the recorders do it, the waiter sometimes giving up first; a lost wake-up shows as a job that
+// neither ran nor was given up, or as a wait that ran to its bound.
+void EventHandshakeTests() {
+  HANDLE start = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+  defrec::EventMark mark;
+  enum { kIdle, kArmed, kRun, kAbort };
+  std::atomic<int> state{kIdle}, arm{0}, done{0};
+  std::atomic<bool> stop{false};
+  std::atomic<uint64_t> ran{0}, gaveUp{0}, lost{0};
+  std::thread worker([&] {
+    for (int seen = 0; !stop.load();) {
+      const int a = arm.load();
+      if (a == seen) {
+        _mm_pause();
+        continue;
+      }
+      seen = a;
+      const DWORD r = defrec::WaitMarked(start, mark, a % 16 == 0 ? 0 : 5000);  // JobMain's two waits
+      int st = kArmed;
+      if (state.compare_exchange_strong(st, kAbort))
+        ++(a % 16 == 0 ? gaveUp : lost);
+      else if (r != WAIT_OBJECT_0 && defrec::WaitMarked(start, mark, 5000) != WAIT_OBJECT_0)
+        ++lost;
+      else
+        ++ran;
+      done = a;
+    }
+  });
+  int resets = 0;
+  uint64_t started = 0;
+  constexpr int kJobs = 30000;
+  for (int k = 1; k <= kJobs; ++k) {
+    SetPayloadLean(Next() % 16 ? kPlEvents : 0);
+    resets += defrec::ResetAtArm(start, mark);
+    state = kArmed;
+    arm = k;
+    for (uint32_t i = Next() % 200; i; --i) _mm_pause();
+    int st = kArmed;
+    if (state.compare_exchange_strong(st, kRun)) ++started, defrec::Signal(start, mark);
+    while (done.load() != k) _mm_pause();
+  }
+  stop = true;
+  worker.join();
+  printf("  (event handshake: %d jobs, %llu ran, %llu given up, %d resets)\n", kJobs,
+         static_cast<unsigned long long>(ran.load()), static_cast<unsigned long long>(gaveUp.load()), resets);
+  Check(lost == 0 && ran == started && ran + gaveUp == kJobs && resets < kJobs / 2,
+        "payload lean (events): 30000 armed jobs: every started one wakes its worker, none is woken by a start before "
+        "its own, with the resets skipped, made and the key changing");
+  CloseHandle(start);
+}
+
+void HelperEventTests() {
+  bool ok = true;
+  for (const bool lean : {false, true})
+    for (uint32_t helpers = 0; helpers < 3; ++helpers)
+      for (const bool all : {false, true}) {
+        SetPayloadLean(lean ? kPlEvents : 0);
+        shrec::Job* s = shrec::NewJob();
+        gbrec::Job* g = gbrec::NewJob();
+        ok = ok && s && g;
+        if (s && g) {
+          s->helpers = g->helpers = helpers;
+          shrec::ReleaseHelpers(*s, all);
+          gbrec::ReleaseHelpers(*g, all);
+          const bool every = all || !lean;
+          ok = ok && s->preState.load() == shrec::kGoAbort && s->recPhase.load() == shrec::kRpEnd &&
+               g->preState.load() == gbrec::kGoAbort && g->recState.load() == gbrec::kGoAbort;
+          ok = ok && IsSet(s->preGo) == (every || helpers) && IsSet(g->preGo) == (every || helpers) &&
+               IsSet(g->recGo) == (every || helpers);
+          for (uint32_t t = 1; t < static_cast<uint32_t>(shrec::kThreads); ++t)
+            ok = ok && IsSet(s->helperGo[t]) == (every || t <= helpers);
+          shrec::ResetEvents(*s);
+          ok = ok && !IsSet(s->preGo) && !IsSet(s->start) && !IsSet(s->go);
+        }
+        shrec::FreeJob(s);
+        gbrec::FreeJob(g);
+      }
+  Check(ok, "payload lean (events): the end of a job wakes every queued helper (shutdown: all), and the next arm "
+            "leaves every event unset");
+}
+
+struct SlowJob {
+  int spins;
+  std::atomic<int> ended{0};
+};
+bool SlowJobFn(defrec::Worker&, void* u) {
+  auto* s = static_cast<SlowJob*>(u);
+  for (int i = 0; i < s->spins; ++i) _mm_pause();
+  s->ended.fetch_add(1);
+  return false;  // no list
+}
+void PoolWaitTests() {
+  ID3D11Device* dev = nullptr;
+  ID3D11DeviceContext* ctx = nullptr;
+  if (!srt2test::MakeWarp(&dev, &ctx)) {
+    QvSkip("payload lean (events): no WARP device\n");
+    return;
+  }
+  defrec::Pool pool;
+  defrec::PoolConfig pc;
+  pc.workers = 3;
+  pc.spinUs = 0;  // straight to the done events
+  pc.name = "payload lean test";
+  bool ok = pool.Start(dev, pc);
+  for (int round = 0; ok && round < 3000; ++round) {
+    SetPayloadLean(Next() % 8 ? kPlEvents : 0);
+    SlowJob jobs[3];
+    for (int w = 0; w < 3; ++w) {
+      jobs[w].spins = static_cast<int>(Next() % 2000);
+      ok = ok && pool.Submit(w, &SlowJobFn, &jobs[w], nullptr);
+    }
+    pool.Wait(60000);
+    for (int w = 0; w < 3; ++w) ok = ok && !pool.Busy(w) && jobs[w].ended.load() == 1;
+  }
+  ok = ok && pool.timeouts() == 0;
+  pool.Stop();
+  ctx->Release();
+  dev->Release();
+  Check(ok, "payload lean (events): the pool's Wait returns once every job ended, with the done events left set from "
+            "the jobs before (3000 rounds of 3 workers)");
+}
+
 // ==== costs ==========================================================================================================
 double NsPer(uint64_t ticks, uint64_t n) {
   const double hz = ::fixdepth::ckipd::TscPerSec();
@@ -503,12 +671,32 @@ void PerfObserver() {
   }
 }
 
+void PerfEvents() {
+  shrec::Job* s = shrec::NewJob();
+  if (!s) return;
+  PerfLine("shadow job: arm, start taken, end; no helper (render thread and worker)", [&](bool lean) {
+    SetPayloadLean(lean ? kPlEvents : 0);
+    constexpr int kN = 20000;
+    const uint64_t t0 = __rdtsc();
+    for (int i = 0; i < kN; ++i) {
+      shrec::ResetEvents(*s);
+      s->preState = shrec::kGoWait;
+      defrec::Signal(s->start, s->startMark);
+      defrec::WaitMarked(s->start, s->startMark, 0);
+      shrec::ReleaseHelpers(*s);
+    }
+    return NsPer(__rdtsc() - t0, kN);
+  });
+  shrec::FreeJob(s);
+}
+
 void Perf() {
   printf("-- payload lean: costs (median of 9 interleaved runs) --\n");
   const uint32_t lean0 = g_payloadLean.load();
   PerfBusy();
   PerfPrefetch();
   PerfObserver();
+  PerfEvents();
   g_payloadLean = lean0;
 }
 
@@ -526,6 +714,10 @@ void Run() {
   TexPrefetchTests();
   MatPrefetchTests();
   ObserverLeanTests();
+  EventMarkTests();
+  EventHandshakeTests();
+  HelperEventTests();
+  PoolWaitTests();
   g_payloadLean = lean0;
 }
 

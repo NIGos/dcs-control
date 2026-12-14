@@ -1754,6 +1754,7 @@ struct Job {
   HANDLE go = nullptr;         // auto-reset: the texture snapshot is ready (or the job is aborted)
   HANDLE helperGo[kThreads] = {};  // auto-reset, per helper (1..): recPhase moved on
   HANDLE preGo = nullptr;      // manual-reset (reset at Arm): the helpers may read casters (stage A), or aborted
+  defrec::EventMark startMark, goMark, helperGoMark[kThreads], preGoMark;  // their sets and takes (deferred_rec.h)
   std::atomic<uint32_t>* snapBell = nullptr;  // render glue: stage A done with textured casters (bit slotBit)
   uint32_t slotBit = 0;
   // Handshake.
@@ -1912,10 +1913,10 @@ void FreeJob(Job*& j) {
 
 // Every handshake event unsignalled (Arm, the job's workers idle).
 void ResetEvents(Job& j) {
-  ResetEvent(j.start);
-  ResetEvent(j.go);
-  ResetEvent(j.preGo);
-  for (int t = 1; t < kThreads; ++t) ResetEvent(j.helperGo[t]);
+  defrec::ResetAtArm(j.start, j.startMark);
+  defrec::ResetAtArm(j.go, j.goMark);
+  defrec::ResetAtArm(j.preGo, j.preGoMark);
+  for (int t = 1; t < kThreads; ++t) defrec::ResetAtArm(j.helperGo[t], j.helperGoMark[t]);
 }
 
 // A t127 offsets buffer (dynamic structured uint) and its view, one per worker.
@@ -2643,7 +2644,7 @@ void TakeSnapshot(Job& j) {
   j.snapped = true;
   j.tSnap = defrec::Qpc();
   j.goState.store(kGoRun, std::memory_order_release);
-  SetEvent(j.go);
+  defrec::Signal(j.go, j.goMark);
 }
 
 void Demote(Job& j, uint32_t r, int why) {
@@ -2937,12 +2938,16 @@ bool RecordJob(defrec::Worker& w, Job& j) {
 
 // The helpers (if queued) have nothing (more) to do: stage A is aborted if
 // it did not open, and no phase follows. Idempotent.
-void ReleaseHelpers(Job& j) {
+// kPlEvents: only the events of queued helpers (1..j.helpers) are set. j.helpers is final before the primary is queued
+// and read here by the primary and by Arm itself; Shutdown, another thread, sets them all.
+void ReleaseHelpers(Job& j, bool all = false) {
+  const int last = all || !PayloadLean(kPlEvents) ? kThreads - 1 : static_cast<int>((std::min)(j.helpers, kThreads - 1u));
   int ps = kGoWait;
-  if (j.preState.compare_exchange_strong(ps, kGoAbort, std::memory_order_acq_rel)) SetEvent(j.preGo);
+  if (j.preState.compare_exchange_strong(ps, kGoAbort, std::memory_order_acq_rel) && last)
+    defrec::Signal(j.preGo, j.preGoMark);
   j.recPhase.store(kRpEnd, std::memory_order_seq_cst);
-  for (int t = 1; t < kThreads; ++t)
-    if (j.helperGo[t]) SetEvent(j.helperGo[t]);
+  for (int t = 1; t <= last; ++t)
+    if (j.helperGo[t]) defrec::Signal(j.helperGo[t], j.helperGoMark[t]);
 }
 
 bool RecordChunks(defrec::Worker& w, Job& j, int list, uint32_t* draws, uint64_t* cbBytes);
@@ -2992,7 +2997,8 @@ uint32_t OpenPhase(Job& j, int ph, uint32_t from, uint32_t to) {
   const uint32_t first = from + (j.chunk < to - from ? j.chunk : to - from);
   j.nextGroup.store(first, std::memory_order_relaxed);
   j.recPhase.store(ph, std::memory_order_seq_cst);  // publishes texTo, chunk, the groups
-  for (uint32_t t = 1; t <= j.helpers && t < static_cast<uint32_t>(kThreads); ++t) SetEvent(j.helperGo[t]);
+  for (uint32_t t = 1; t <= j.helpers && t < static_cast<uint32_t>(kThreads); ++t)
+    defrec::Signal(j.helperGo[t], j.helperGoMark[t]);
   if (g_testP1Wait.load(std::memory_order_relaxed)) {  // offline tests: let every helper take a chunk first
     const uint32_t want = ((1u << (j.helpers + 1)) - 1) & ~1u;
     const int64_t t0 = defrec::Qpc();
@@ -3047,7 +3053,7 @@ bool StartJob(Job& j, void** vec, bool early) {
   j.vec = vec;
   j.startedEarly = early;
   j.tStart = defrec::Qpc();
-  SetEvent(j.start);  // publishes vec to the worker
+  defrec::Signal(j.start, j.startMark);  // publishes vec to the worker
   return true;
 }
 
@@ -3058,7 +3064,7 @@ bool JobBody(defrec::Worker& w, Job& j);
 // The helpers are let go even when a DCS read faults (the pool latches off).
 bool JobMain(defrec::Worker& w, void* u) {
   Job& j = *static_cast<Job*>(u);
-  const DWORD started = WaitForSingleObject(j.start, kStartWaitMs);
+  const DWORD started = defrec::WaitMarked(j.start, j.startMark, kStartWaitMs);
   int st = kStartArmed;
   // StartJob may win the start between our timeout and this exchange: it
   // stores j.vec after its own exchange and only then sets the event, so
@@ -3067,7 +3073,7 @@ bool JobMain(defrec::Worker& w, void* u) {
   // j.vec[0] and the recorder latched off for the session (most likely at
   // low fps, where starts land near the 250 ms timeout).
   if (j.startState.compare_exchange_strong(st, kStartAbort, std::memory_order_acq_rel) || st != kStartRun ||
-      (started != WAIT_OBJECT_0 && WaitForSingleObject(j.start, kStartLateWaitMs) != WAIT_OBJECT_0)) {
+      (started != WAIT_OBJECT_0 && defrec::WaitMarked(j.start, j.startMark, kStartLateWaitMs) != WAIT_OBJECT_0)) {
     ReleaseHelpers(j);  // nobody started it: the helpers end too
     j.phase.store(kJobEmpty, std::memory_order_release);
     return false;
@@ -3105,7 +3111,7 @@ bool JobBody(defrec::Worker& w, Job& j) {
   if (BeginBuild(j) == kBuildOk) {
     if (j.helpers) {  // the helpers (queued with the job) read casters too
       j.preState.store(kGoRun, std::memory_order_release);
-      SetEvent(j.preGo);
+      defrec::Signal(j.preGo, j.preGoMark);
     }
     PreAndCommit(j);  // j.result stays kBuildNone when a helper stalled
   }
@@ -3144,7 +3150,7 @@ bool JobBody(defrec::Worker& w, Job& j) {
   j.recordUs = (j.tP1 - r0) * k;
   bool snapshot = j.resolved;
   if (ok && j.needGo) {
-    WaitForSingleObject(j.go, kGoWaitMs);
+    defrec::WaitMarked(j.go, j.goMark, kGoWaitMs);
     const int g = j.goState.load(std::memory_order_acquire);
     if (g == kGoAbort) ok = false;
     snapshot = g == kGoRun;
@@ -3193,7 +3199,7 @@ int WaitPhase(Job& j, int t, int seen, int64_t t0) {
     spinning = false;  // past the spin: the bounded event waits, the clock read every time as before
     const double spentMs = (now - t0) * k / 1000.0;
     if (spentMs >= limitMs) return kRpEnd;
-    WaitForSingleObject(j.helperGo[t], static_cast<DWORD>(limitMs - spentMs) + 1);
+    defrec::WaitMarked(j.helperGo[t], j.helperGoMark[t], static_cast<DWORD>(limitMs - spentMs) + 1);
   }
 }
 
@@ -5214,7 +5220,7 @@ bool DropStale(int s) {
   if (SlotBusy(s)) {
     if (j.startState.load() == kStartRun && !j.snapped && j.stageA.load()) {  // waiting for a snapshot: release it
       j.goState.store(kGoAbort, std::memory_order_release);
-      SetEvent(j.go);
+      defrec::Signal(j.go, j.goMark);
     }
     const int64_t t0 = defrec::Qpc();
     while (SlotBusy(s) && (defrec::Qpc() - t0) * defrec::QpcToUs() < 200.0) _mm_pause();
@@ -5737,10 +5743,10 @@ bool Shutdown() {
     if (cs.job) {
       int st = kStartArmed;
       cs.job->startState.compare_exchange_strong(st, kStartAbort);
-      SetEvent(cs.job->start);
+      defrec::Signal(cs.job->start, cs.job->startMark);
       cs.job->goState.store(kGoAbort);
-      SetEvent(cs.job->go);
-      ReleaseHelpers(*cs.job);
+      defrec::Signal(cs.job->go, cs.job->goMark);
+      ReleaseHelpers(*cs.job, true);
     }
   // A pass still inside after the wait may be in TakeList/Wait/ExecuteAll on
   // the pool: stopping it then (Teardown releases the lists and contexts)
