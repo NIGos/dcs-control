@@ -32,6 +32,7 @@ struct State {
   bool budget = false, budgetXr = false, budgetCull = false;
   bool budgetTripped = false;  // the self-cost guard switched it off (until FrameBudget goes 0)
   int budgetOver = 0;          // lines in a row above FrameBudgetMaxUs
+  int budgetLines = 0;         // lines since the start (the first is the guard's warm-up)
   ULONGLONG budgetWinStart = 0;
   fbud::Window budgetWin;
   uint64_t budgetDrop0 = 0;
@@ -281,6 +282,7 @@ void BudgetStart() {
   s.budgetWin = fbud::Window{};
   s.budgetWinStart = GetTickCount64();
   s.budgetOver = 0;
+  s.budgetLines = 0;
   fbud::g_gen.fetch_add(1);
   fbud::g_on = true;
   dpass::g_users.fetch_or(dpass::kUserBudget);
@@ -364,7 +366,7 @@ void BudgetPerfTail(double dcsPct, double allPct, double fps) {
   h.tupd = s.phases;
   Log("%s", fbud::FormatLine(w, g, h).c_str());
   const double selfUs = w.selfUs / static_cast<double>(w.frames);
-  if (fbud::GuardTrips(selfUs, g_cfg.frameBudgetMaxUs, &s.budgetOver)) {
+  if (fbud::GuardTrips(selfUs, g_cfg.frameBudgetMaxUs, &s.budgetOver, ++s.budgetLines == 1)) {
     char why[200];
     snprintf(why, sizeof(why),
              "self cost %.1f us/frame above [Log] FrameBudgetMaxUs=%d in two lines in a row; FrameBudget 0 then 1 turns "

@@ -66,7 +66,10 @@
 //             xr= unattr= |                       <- a partition: the 14 buckets + unattr = ft (unattr = the residual)
 //             passes= top_passes= tupd= tupd_n= offcpu= rt_busy= |   <- of which / overlays, not added
 //             gpu_dcs= gpu_all= |                 <- D3DKMT 3D busy per frame: DCS's process, the whole adapter
-//             self_us= drop= hooks=               <- the instrument's own cost per frame, records lost, live markers
+//             self_us= drop= hooks= miss=         <- the instrument's own cost per frame, records lost, live markers,
+//                                                    dpass first-sight classifications per frame (2026-12-14: the
+//                                                    RTTI read + Classify of a pass object not in the cache; the
+//                                                    part of self_us that is not the per-event cost)
 //         passes = the nine pass buckets' sum; top_passes = top-level passes per frame; tupd = DCS's terrain update ms
 //         per frame (inside cull when DCS runs it there), tupd_n = updates per frame; hooks = "+"-joined subset of
 //         xr, cull, tupd (a missing one: see unattr / na). New fields are only ever appended to a group; v changes when
@@ -777,6 +780,7 @@ struct FrameRec {
   bool cycOk = false;
   uint64_t self = 0;  // this instrument's own ticks
   uint32_t passes = 0;  // top-level passes
+  uint32_t miss = 0;    // dpass first-sight classifications (cache misses) in this frame
 };
 diagkit::Spsc<FrameRec, 2048> g_frames;
 
@@ -793,6 +797,7 @@ uint64_t g_last = 0;
 ULONG64 g_cyc0 = 0;
 bool g_cycOk0 = false;
 uint64_t g_self = 0;
+uint64_t g_miss0 = 0;  // dpass::g_classified at the frame's start
 uint64_t g_seq = 0;
 uint32_t g_recGen = 0;
 State g_st;
@@ -823,6 +828,7 @@ void OnFrame(uint64_t t) {
     g_rec.cycOk = cycOk && g_cycOk0 && cyc >= g_cyc0;
     g_rec.cyc = g_rec.cycOk ? cyc - g_cyc0 : 0;
     g_rec.self = g_self + g_extSelf.exchange(0, std::memory_order_relaxed);
+    g_rec.miss = static_cast<uint32_t>(dpass::g_classified - g_miss0);
     g_frames.Push(g_rec);
   } else {
     g_extSelf.store(0, std::memory_order_relaxed);
@@ -834,6 +840,7 @@ void OnFrame(uint64_t t) {
   g_cyc0 = cyc;
   g_cycOk0 = cycOk;
   g_self = 0;
+  g_miss0 = dpass::g_classified;
   g_have = true;
   g_st = State{};
   g_st.xrOk = g_xrOk.load(std::memory_order_relaxed);
@@ -889,7 +896,7 @@ struct Window {
   double ms[kSlots] = {};
   uint64_t cycFrames = 0;
   double busyMs = 0, offMs = 0;  // over the frames with a cycle count
-  double selfUs = 0, passes = 0;
+  double selfUs = 0, passes = 0, miss = 0;
   double tupdMs = 0;
   uint64_t tupdN = 0;
   uint64_t dropped = 0;
@@ -908,6 +915,7 @@ inline void AddFrame(Window& w, const FrameRec& r, double tscHz) {
   }
   w.selfUs += r.self * ms * 1000.0;
   w.passes += r.passes;
+  w.miss += r.miss;
 }
 // DCS's GPU from the perf line's sample over the same seconds (percent of wall, -1 unknown; fps of those seconds).
 struct Gpu {
@@ -954,13 +962,17 @@ inline std::string FormatLine(const Window& w, const Gpu& g, const Hooks& h) {
   std::string hooks;
   for (const auto& p : {std::make_pair(h.xr, "xr"), std::make_pair(h.cull, "cull"), std::make_pair(h.tupd, "tupd")})
     if (p.first) hooks += (hooks.empty() ? "" : "+") + std::string(p.second);
-  snprintf(b, sizeof(b), " | self_us=%.2f drop=%llu hooks=%s", w.selfUs / f, static_cast<unsigned long long>(w.dropped),
-           hooks.empty() ? "none" : hooks.c_str());
+  snprintf(b, sizeof(b), " | self_us=%.2f drop=%llu hooks=%s miss=%.2f", w.selfUs / f,
+           static_cast<unsigned long long>(w.dropped), hooks.empty() ? "none" : hooks.c_str(), w.miss / f);
   s += b;
   return s;
 }
 // The self-cost guard (pure): true when selfUs is above maxUs for the second line in a row (maxUs 0: never).
-inline bool GuardTrips(double selfUs, int maxUs, int* over) {
+// warmup (2026-12-14, flight 20261214-0750): the first line after a start is not judged and does not count: it holds
+// the first sight of every pass object (dpass's RTTI read + Classify, ~175 per frame on the ramp; 194 us/frame over
+// 27 frames there), so the guard tripped 3 s after switch-on before any steady-state line.
+inline bool GuardTrips(double selfUs, int maxUs, int* over, bool warmup = false) {
+  if (warmup) return false;
   if (maxUs <= 0 || selfUs <= maxUs) {
     *over = 0;
     return false;
