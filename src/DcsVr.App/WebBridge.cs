@@ -252,7 +252,7 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
                         EnsureInteractive();
                         var page = _lastCheck?.Update?.PageUrl ?? Updates.ReleasesPage;
                         if (!page.StartsWith(Updates.ReleasesPage, StringComparison.Ordinal)) page = Updates.ReleasesPage;
-                        using (Process.Start(new ProcessStartInfo(page) { UseShellExecute = true })) { }
+                        using (FlightPriority.App.Start(new ProcessStartInfo(page) { UseShellExecute = true })) { }
                         break;
                     case "updateInstall": await InstallUpdate(); break;
                     case "updateCancel": lock (_updateLock) if (!_handedOff && !_committed) _downloadCancel?.Cancel(); break;
@@ -268,7 +268,7 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
                         EnsureInteractive();
                         // Ko-fi from ui\links.json, as the Support menu opens it: one place for the address.
                         var kofi = SupportLinks.Url(Links(), "kofi") ?? throw new InvalidOperationException("This link is not set in this version.");
-                        using (Process.Start(new ProcessStartInfo(kofi) { UseShellExecute = true })) { }
+                        using (FlightPriority.App.Start(new ProcessStartInfo(kofi) { UseShellExecute = true })) { }
                         return Reply(id, new { });
                     case "supportLinks":
                         // The links of the Home side column and the Support menu, from the file shipped with the interface.
@@ -280,7 +280,7 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
                         var url = key is not null && SupportLinks.Keys.Contains(key) ? SupportLinks.Url(Links(), key) : null;
                         if (url is null) throw new InvalidOperationException("This link is not set in this version.");
                         EnsureInteractive();
-                        using (Process.Start(new ProcessStartInfo(url) { UseShellExecute = true })) { }
+                        using (FlightPriority.App.Start(new ProcessStartInfo(url) { UseShellExecute = true })) { }
                         return Reply(id, new { });
                     case "supportOff":
                         Settings.Update(s => s with { SupportOff = true });
@@ -346,7 +346,7 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
                     case "noticesOpen":
                         if (Field("notice") is not { } open || !_shownNotices.TryGetValue(open, out var notice) || notice.Link is not { } link || !Notices.AllowedLink(link)) throw new InvalidOperationException("This notice has no link.");
                         EnsureInteractive();
-                        using (Process.Start(new ProcessStartInfo(link) { UseShellExecute = true })) { }
+                        using (FlightPriority.App.Start(new ProcessStartInfo(link) { UseShellExecute = true })) { }
                         return Reply(id, new { });
                 }
                 return Reply(id, await NoticesView());
@@ -512,7 +512,7 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
                 }
                 var start = new ProcessStartInfo(setup) { UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(setup)! };
                 foreach (var argument in new[] { "--update", "--wait-pid", Environment.ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture), "--relaunch", "--destination", AppRoot, "--relaunch-path", Path.Combine(AppRoot, "DcsControl.exe") }) start.ArgumentList.Add(argument);
-                using (Process.Start(start)) { }
+                using (FlightPriority.App.Start(start)) { }
             }
             catch (Exception failed)
             {
@@ -577,7 +577,7 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
             foreach (var argument in new[] { "--update", "--wait-pid", Environment.ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture), "--relaunch", "--destination", UpdateFolder() }) start.ArgumentList.Add(argument);
             // A failed update starts this copy again (an unzipped one is not where the update installs).
             if (File.Exists(Path.Combine(AppRoot, "DcsControl.exe"))) { start.ArgumentList.Add("--relaunch-path"); start.ArgumentList.Add(Path.Combine(AppRoot, "DcsControl.exe")); }
-            using (Process.Start(start)) { }
+            using (FlightPriority.App.Start(start)) { }
             lock (_updateLock) _handedOff = true;
             _updateMessage = "Installing DCS Control " + update.Short + ". DCS Control closes now and starts again when it is done.";
             AppLog.Info("Update to " + update.Version + " started: " + setup);
@@ -614,6 +614,13 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
     /// <summary>Counts how long DCS has looked stuck on its own timer, so a minimised window does not start the count
     /// again. The offline verification host has no DCS: its smoke test says what is stuck.</summary>
     private readonly DcsStuckWatch? _stuck = offline ? null : new DcsStuckWatch();
+    /// <summary>Whether DCS runs, after each reading of the stuck watch (every 8 s on its timer, also while the window is
+    /// minimised and the page asks nothing). None on the offline verification host.</summary>
+    public event Action<bool>? DcsRunningWatched
+    {
+        add { if (_stuck is not null) _stuck.RunningRead += value; }
+        remove { if (_stuck is not null) _stuck.RunningRead -= value; }
+    }
     private string? _offlineStuck;
     /// <summary>"NoWindow", "NotResponding" or "Crashed" once DCS has looked stuck for long enough to offer ending it; else null.</summary>
     private string? DcsStuck(bool running) => _stuck is null ? running ? _offlineStuck : null : _stuck.Read(running)?.ToString();
@@ -935,7 +942,7 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
                         "virtualdesktop" => "https://www.vrdesktop.net/",
                         "vcredist" => "https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist",
                         "nvidia" => "https://www.nvidia.com/en-us/drivers/", _ => throw new InvalidDataException("Unknown setup guide.") };
-                    using (var process = Process.Start(new ProcessStartInfo(url) { UseShellExecute = true })) { } break;
+                    using (var process = FlightPriority.App.Start(new ProcessStartInfo(url) { UseShellExecute = true })) { } break;
                 case "preview":
                     // Review files: read-only. Lists every file a fresh apply of this draft writes; Launch DCS rebuilds
                     // and checks the plan itself, so nothing here has to be approved first.
@@ -1028,14 +1035,14 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
                         build = packageBuild, configuredVsRan = packageRan });
                     var packaged = await Task.Run(() => Diagnostics.CreatePackage(packageSources, packageReport, packageDialog.FileName, packageHeadset, Diagnostics.FormatRanTable(packageRan)));
                     _status = Diagnostics.PackageStatus(Path.GetFileName(packageDialog.FileName), packaged.Count, new FileInfo(packageDialog.FileName).Length);
-                    using (var process = Process.Start(new ProcessStartInfo("explorer.exe") { ArgumentList = { "/select,", packageDialog.FileName }, UseShellExecute = false })) { }
+                    using (var process = FlightPriority.App.Start(new ProcessStartInfo("explorer.exe") { ArgumentList = { "/select,", packageDialog.FileName }, UseShellExecute = false })) { }
                     break;
                 case "pupilOpenLog":
                     EnsureInteractive();
                     var pupilLog = (await Task.Run(service.ReadAppliedProfile)) is { } applied && applied.Profile.ForLaunch().UsesPerceptionLayer
                         ? Path.Combine(applied.PupilShiftFolder, PupilShiftStatus.LogName) : null;
                     if (pupilLog is null || !File.Exists(pupilLog)) throw new InvalidOperationException("No log yet: the layer writes it when DCS starts VR.");
-                    using (var process = Process.Start(new ProcessStartInfo(pupilLog) { UseShellExecute = true })) { } break;
+                    using (var process = FlightPriority.App.Start(new ProcessStartInfo(pupilLog) { UseShellExecute = true })) { } break;
                 case "engineSuite":
                     EnsureInteractive();
                     var suiteOptions = EngineOptionsPath() ?? throw new InvalidOperationException("Select DCS's options.lua first.");
@@ -1061,14 +1068,14 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
                         "log" => engineStatus.LogPath ?? throw new InvalidOperationException("No log yet: DCS writes it when it loads the module."),
                         _ => throw new InvalidDataException("Unknown file.")
                     };
-                    using (var process = Process.Start(new ProcessStartInfo(engineTarget) { UseShellExecute = true })) { } break;
+                    using (var process = FlightPriority.App.Start(new ProcessStartInfo(engineTarget) { UseShellExecute = true })) { } break;
                 case "resumeTobii":
                     // Desktop Tobii services an ended helper left stopped: started again by the CLI, with one Windows prompt.
                     EnsureInteractive();
                     var tobii = BoostRuntime.TobiiResumeStart(service.StateRoot) ?? throw new InvalidOperationException("A file of DCS Control is missing, so the eye tracker cannot be restarted from here. Restart the \"Tobii Service\" service in Services, or restart Windows.");
                     _status = await Task.Run(() =>
                     {
-                        try { using var process = Process.Start(tobii); process?.WaitForExit(); }
+                        try { using var process = FlightPriority.App.Start(tobii); process?.WaitForExit(); }
                         catch (System.ComponentModel.Win32Exception e) when (e.NativeErrorCode == 1223) { return "The Windows prompt was declined: the desktop Tobii eye tracker is still stopped."; }
                         return BoostRuntime.TobiiLeftPaused(service.StateRoot)
                             ? "The desktop Tobii eye tracker could not be started. Restart the \"Tobii Service\" service in Services, or restart Windows."
@@ -1077,7 +1084,7 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
                     break;
                 case "openBackups":
                     EnsureInteractive(); Directory.CreateDirectory(service.Originals.Directory);
-                    using (var process = Process.Start(new ProcessStartInfo("explorer.exe") { ArgumentList = { service.Originals.Directory }, UseShellExecute = false })) { } break;
+                    using (var process = FlightPriority.App.Start(new ProcessStartInfo("explorer.exe") { ArgumentList = { service.Originals.Directory }, UseShellExecute = false })) { } break;
                 case "launch":
                 case "launch2d":
                     // One click: bring the installed profile in line with this draft (nothing, Pimax Play's focus values
@@ -1152,7 +1159,7 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
                             _status = "Asking Windows for permission to end DCS…";
                             (elevatedExit, declined) = await Task.Run(() =>
                             {
-                                try { using var process = Process.Start(elevated); if (process is null) return ((int?)null, false); process.WaitForExit(); return (process.ExitCode, false); }
+                                try { using var process = FlightPriority.App.Start(elevated); if (process is null) return ((int?)null, false); process.WaitForExit(); return (process.ExitCode, false); }
                                 catch (System.ComponentModel.Win32Exception e) when (e.NativeErrorCode == 1223) { return (null, true); } // the prompt was declined
                             });
                         }
@@ -1238,7 +1245,7 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
                     EnsureInteractive(); if (_sboys is null || !File.Exists(_sboys)) throw new InvalidOperationException("Press Download / verify first.");
                     if (_sboysHashes is null || _sboysHashes.Any(f => !File.Exists(f.Key) || Hashing.FileSha256(f.Key) != f.Value))
                         throw new InvalidDataException("The Sboys files changed since they were verified. Press Download / verify again.");
-                    using (var process = Process.Start(new ProcessStartInfo(_sboys) { UseShellExecute = true, WorkingDirectory = Path.GetDirectoryName(_sboys)! })) { } break;
+                    using (var process = FlightPriority.App.Start(new ProcessStartInfo(_sboys) { UseShellExecute = true, WorkingDirectory = Path.GetDirectoryName(_sboys)! })) { } break;
                 case "hrtfImport":
                 {
                     // A personal SOFA file, converted once into the app's HRTF library (never kept itself). The file is

@@ -47,13 +47,17 @@ internal sealed class WebWindow : Window
                 await _view.EnsureCoreWebView2Async(environment);
                 _view.CoreWebView2.Settings.IsNonClientRegionSupportEnabled = true;
                 _bridge = new WebBridge(service, this);
+                // While DCS runs the app and its browser run below normal priority, normal again once DCS has exited
+                // (FlightPriority; audit 2026-12-14). The watch tells also while the window is minimised.
+                _bridge.DcsRunningWatched += running => FlightPriority.App.Set(running);
                 // While DCS runs the browser keeps less memory (also on the graphics card DCS renders with); back to
                 // normal once DCS has exited.
                 _bridge.DcsRunningChanged += running => Dispatcher.InvokeAsync(() =>
                 {
                     try
                     {
-                        if (_view.CoreWebView2 is not { } core) return;
+                        if (_view.CoreWebView2 is not { } core) { FlightPriority.App.Set(running); return; }
+                        FlightPriority.App.Set(running, running ? BrowserProcesses(core) : null);
                         var level = running ? CoreWebView2MemoryUsageTargetLevel.Low : CoreWebView2MemoryUsageTargetLevel.Normal;
                         if (core.MemoryUsageTargetLevel == level) return;
                         core.MemoryUsageTargetLevel = level;
@@ -98,6 +102,16 @@ internal sealed class WebWindow : Window
             _ = FlushThenClose(core);
         };
         Closed += (_, _) => { _closed = true; _view.Dispose(); };
+    }
+
+    /// <summary>The browser's processes (its own, the page's, its GPU and utility processes), all this app's: the browser
+    /// keeps its data in the app's own folder, so no other program shares them.</summary>
+    private static List<int> BrowserProcesses(CoreWebView2 core)
+    {
+        var pids = new List<int> { (int)core.BrowserProcessId };
+        try { pids.AddRange(core.Environment.GetProcessInfos().Select(p => p.ProcessId)); }
+        catch (Exception e) when (e is InvalidOperationException or COMException or NotImplementedException) { /* An older runtime: the browser process alone. */ }
+        return pids;
     }
 
     private bool _closeFlushing, _closed;

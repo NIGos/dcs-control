@@ -636,7 +636,9 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
         // A boost helper of the flight before that still waits for its DCS (or for DCS to restart itself, 30 s) stands down
         // before this DCS starts: it would otherwise take it for its own restart and boost it with the last profile.
         BoostRuntime.RequestStandDown();
-        var process = Process.Start(start) ?? throw new IOException("DCS could not be launched.");
+        // At normal priority even when the app is still lowered from a flight that has just ended (FlightPriority): DCS
+        // would otherwise inherit below normal.
+        var process = FlightPriority.App.Start(start) ?? throw new IOException("DCS could not be launched.");
         if (start.ArgumentList.Count > 0) Originals.AppendLog("DCS started with " + string.Join(' ', start.ArgumentList) + (in2D ? " (on the monitor)." : " (its Saved Games folder)."));
         boostNote = TryStartCpuBoost(process.Id, in2D);
         return process;
@@ -1447,7 +1449,7 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
         try
         {
             var start = BuildCpuBoostStart(dcsPid, in2D: in2D);
-            if (start is not null) Process.Start(start)?.Dispose();
+            if (start is not null) FlightPriority.App.Start(start)?.Dispose();
             // No helper for this launch: one from the flight before must not take over this DCS with its settings.
             else BoostRuntime.RequestStandDown();
             return null;

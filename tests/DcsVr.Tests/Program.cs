@@ -12127,6 +12127,132 @@ Test("DcsStuckWatch asks the held DCS's window and lists no processes while it a
     }
     finally { (DcsProcess.Source, DcsProcess.Provider, DcsProcess.HealthProvider, DcsProcess.HeldEntry) = (source, provider, health, heldEntry); if (!process.HasExited) process.Kill(); }
 });
+Test("Engine page log reading: a long log read as it grows gives the head and tail a whole read gives, from a bounded cache", () =>
+{
+    var path = Path.Combine(root, "long-log", "DcsQvCull.log"); Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+    void Same(string step) { var a = EngineOptimizations.ReadShared(path)!; var b = EngineOptimizations.ReadSharedWhole(path)!; Require(a.SequenceEqual(b), step + ": " + a.Count + " vs " + b.Count + " lines"); }
+    void Append(byte[] bytes) { using var s = new FileStream(path, FileMode.Append, FileAccess.Write, FileShare.ReadWrite); s.Write(bytes); }
+    void AppendText(string text) => Append(Encoding.UTF8.GetBytes(text));
+    var random = new Random(20261214);
+    // Statistics lines with two-, three- and four-byte characters, CRLF and LF, some long lines.
+    string Line(int i) => $"10:{i / 3600 % 60:00}:{i % 60:00}.{i % 1000:000} stats: n={i} " + (i % 7 == 0 ? "è ü € 𝄞 " : "") + new string('x', random.Next(0, i % 97 == 0 ? 3000 : 120)) + (i % 5 == 0 ? "\r\n" : "\n");
+    File.WriteAllText(path, "09:59:59.000 DcsQvCull loader started\r\n");
+    var n = 0;
+    // Up to the head-and-tail limit and well past it, in reads of every size (the window's start lands in lines, on
+    // line breaks and inside characters).
+    while (new FileInfo(path).Length < 4 * 1024 * 1024)
+    {
+        var lines = random.Next(1, 4000);
+        AppendText(string.Concat(Enumerable.Range(n, lines).Select(Line))); n += lines;
+        Same($"grown to {new FileInfo(path).Length} bytes");
+    }
+    // A character split across two reads, and a partial last line, past the limit.
+    var clef = Encoding.UTF8.GetBytes("𝄞");
+    Append(clef[..2]); EngineOptimizations.ReadShared(path); Append([.. clef[2..], .. "\n"u8]);
+    Same("a character split across two reads");
+    AppendText("10:59:59.000 stats: partial"); Same("partial last line");
+    // Every way the window's start can fall: tail start on each of the last bytes of a line with multi-byte characters.
+    for (var i = 0; i < 12; i++) { AppendText(i % 3 == 0 ? "é" : i % 3 == 1 ? "\n" : "€\r\n"); Same($"step {i}"); }
+    // Bounded: the cache keeps the head's lines and the tail's, not the whole file.
+    Require(EngineOptimizations.CachedLineCount(path) is var cached && cached < (256 + 1024) * 1024 / 60, $"{cached} lines cached");
+    // Written again (DCS started again): shorter, then another file with the same length, start and end (only its
+    // identity tells them apart).
+    var text = File.ReadAllText(path);
+    File.WriteAllText(path, text[..(text.Length / 2)]); Same("rewritten, shorter");
+    EngineOptimizations.ReadShared(path);
+    var same = text[..(text.Length / 2)].ToCharArray(); same[Array.IndexOf(same, 'x', same.Length / 2)] = 'y';
+    File.Delete(path); File.WriteAllText(path, new string(same));
+    Same("another file, same length, start and end");
+    // One line longer than the whole tail.
+    AppendText(new string('z', 1_500_000) + "\n" + "after\n"); Same("a line longer than the tail");
+});
+Test("Stuck watch: the held DCS's session is read once, not at every reading", () =>
+{
+    var ping = Path.Combine(Environment.SystemDirectory, "PING.EXE");
+    if (!File.Exists(ping)) { Skip("no PING.EXE"); return; }
+    var (source, provider, health, reader) = (DcsProcess.Source, DcsProcess.Provider, DcsProcess.HealthProvider, DcsProcess.SessionReader);
+    using var process = Process.Start(new ProcessStartInfo(ping, "-n 30 127.0.0.1") { CreateNoWindow = true, UseShellExecute = false, RedirectStandardOutput = true })!;
+    try
+    {
+        using (var self = Process.GetCurrentProcess()) Require(DcsProcess.ReadSession(self) == self.SessionId, "the session as Process.SessionId says");
+        var reads = 0;
+        DcsProcess.SessionReader = p => { reads++; return DcsProcess.ReadSession(p); };
+        DcsProcess.Source = () => []; DcsProcess.Provider = DcsProcess.ReadRunning; DcsProcess.HealthProvider = DcsProcess.ReadHealth;
+        // An earlier test's process may still be held for a moment, until its exit is seen.
+        for (var i = 0; i < 100 && DcsProcess.HeldEntry()?.Pid != process.Id; i++) { DcsProcess.Hold(process.Id); Thread.Sleep(50); }
+        Require(DcsProcess.HeldEntry()?.Pid == process.Id, "held");
+        // PING has no window: each reading asks the held one, then lists (none here).
+        for (var i = 0; i < 4; i++) DcsProcess.HealthIfRunning();
+        Require(reads == 1, $"session read {reads} times in 4 readings");
+        using var entry = DcsProcess.HeldEntry()!;
+        using (var self = Process.GetCurrentProcess()) Require(entry.SessionId == self.SessionId, "the held DCS's session");
+    }
+    finally { (DcsProcess.Source, DcsProcess.Provider, DcsProcess.HealthProvider, DcsProcess.SessionReader) = (source, provider, health, reader); if (!process.HasExited) process.Kill(); }
+});
+Test("Stuck watch: a window's title is read only for the crash dialog's class, with the same verdicts", () =>
+{
+    foreach (var windowClass in new[] { "DCS", "#32770", null, "Edit" })
+        foreach (var title in new[] { null, "DCS Crash", "DCS failure (report)", "dcs crash", "Digital Combat Simulator", "" })
+            foreach (var responding in new[] { true, false })
+                Require(DcsProcess.Classify(windowClass, DcsProcess.ReadsTitle(windowClass) ? title : null, responding) == DcsProcess.Classify(windowClass, title, responding), $"{windowClass}/{title}/{responding}");
+    Require(DcsProcess.ReadsTitle("#32770") && !DcsProcess.ReadsTitle("DCS") && !DcsProcess.ReadsTitle(null), "only the dialog's class");
+});
+Test("Stuck watch: each reading says whether DCS runs", () =>
+{
+    var (provider, health) = (DcsProcess.Provider, DcsProcess.HealthProvider);
+    try
+    {
+        DcsProcess.HealthProvider = () => DcsHealth.Healthy;
+        using var watch = new DcsStuckWatch(Timeout.InfiniteTimeSpan);
+        var told = new List<bool>(); watch.RunningRead += told.Add;
+        watch.Read(true); watch.Read(false);
+        DcsProcess.Provider = () => [new(4242, "DCS.exe")]; watch.Read();
+        DcsProcess.Provider = () => []; watch.Read();
+        Require(told.SequenceEqual([true, false, true, false]), string.Join(",", told));
+    }
+    finally { (DcsProcess.Provider, DcsProcess.HealthProvider) = (provider, health); }
+});
+Test("Flight priority: the app runs below normal while DCS runs, normal again after, and starts programs at normal", () =>
+{
+    ProcessPriorityClass? self = ProcessPriorityClass.Normal; var sets = 0;
+    var priority = new FlightPriority(() => self, p => { sets++; self = p; });
+    priority.Set(false); Require(self == ProcessPriorityClass.Normal && sets == 0, "nothing while DCS is not running");
+    priority.Set(true); Require(self == ProcessPriorityClass.BelowNormal && priority.SelfLowered, "lowered in flight");
+    priority.Set(true); Require(sets == 1, "told again: nothing more");
+    // A program started in flight starts at normal; the app is lowered again after.
+    var during = priority.Starting(() => self); Require(during == ProcessPriorityClass.Normal && self == ProcessPriorityClass.BelowNormal, "normal while a program starts");
+    priority.Set(false); Require(self == ProcessPriorityClass.Normal && !priority.SelfLowered, "normal after the flight");
+    priority.Set(false); Require(sets == 4, "told again: nothing more");
+    // Set by someone else: left as it is, then and after.
+    self = ProcessPriorityClass.High; priority.Set(true); Require(self == ProcessPriorityClass.High && !priority.SelfLowered, "not normal: not lowered");
+    priority.Set(false); Require(self == ProcessPriorityClass.High, "not lowered: not raised");
+    self = ProcessPriorityClass.Normal; priority.Set(true); self = ProcessPriorityClass.Idle; priority.Set(false);
+    Require(self == ProcessPriorityClass.Idle, "changed in flight by someone else: kept");
+    Require(priority.Starting(() => self) == ProcessPriorityClass.Idle, "not lowered: a start changes nothing");
+    // DCS found while a program starts: lowered once that start is done.
+    self = ProcessPriorityClass.Normal;
+    priority.Starting(() => { priority.Set(true); return self; });
+    Require(self == ProcessPriorityClass.BelowNormal && priority.SelfLowered, "lowered after the start");
+    priority.Set(false);
+    // Another process (the browser's): lowered from normal, raised again by its handle; one at another priority is left.
+    var ping = Path.Combine(Environment.SystemDirectory, "PING.EXE");
+    if (!File.Exists(ping)) { Skip("no PING.EXE"); return; }
+    using var normal = Process.Start(new ProcessStartInfo(ping, "-n 30 127.0.0.1") { CreateNoWindow = true, UseShellExecute = false, RedirectStandardOutput = true })!;
+    using var idle = Process.Start(new ProcessStartInfo(ping, "-n 30 127.0.0.1") { CreateNoWindow = true, UseShellExecute = false, RedirectStandardOutput = true })!;
+    try
+    {
+        // Set explicitly: a test run below normal priority gives its children that class.
+        normal.PriorityClass = ProcessPriorityClass.Normal; idle.PriorityClass = ProcessPriorityClass.Idle;
+        priority.Set(true, [normal.Id, idle.Id, Environment.ProcessId, -1]);
+        normal.Refresh(); idle.Refresh();
+        Require(normal.PriorityClass == ProcessPriorityClass.BelowNormal && idle.PriorityClass == ProcessPriorityClass.Idle, "only the normal one lowered");
+        Require(priority.Lowered.SequenceEqual([normal.Id]), "one held");
+        priority.Set(false);
+        normal.Refresh(); idle.Refresh();
+        Require(normal.PriorityClass == ProcessPriorityClass.Normal && idle.PriorityClass == ProcessPriorityClass.Idle && priority.Lowered.Count == 0, "raised again");
+    }
+    finally { foreach (var p in new[] { normal, idle }) if (!p.HasExited) p.Kill(); }
+});
 Test("Inventory: the app scans without hashing DCS.exe and its DLLs; the hashes are filled in when shown, as a hashing scan has them", () =>
 {
     var game = Path.Combine(root, "inventory-lazy/bin"); Directory.CreateDirectory(game);
