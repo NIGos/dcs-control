@@ -37,6 +37,7 @@
 // per draw (what the render thread is). A wrapper against native, over the rounds:
 //   KILL  mean +10 % or more;  WIN  one-sided 95 % upper bound at -5 % or lower;  anything else: NEITHER (no win).
 //   INVALID when the A/A (native2 against native) is off by more than 3 %.
+//   UNDECIDED when the verdict changes with the ASSUMED rates (above, the passes too) halved or doubled.
 // The same figures without the other work (API time alone) are printed beside it: every percentage is larger there.
 // Pipelines are compiled before any timing: each arm plays both mixes until its process is idle between frames, and the
 // cold first frame and the CPU spent on compiling are reported apart. A run with warm disk caches shows less of both.
@@ -148,8 +149,11 @@ struct Span {
 const Span kSpans[] = {{1, 1, 7719.6, 2683.0}, {2, 2, 1689.1, 759.4}, {3, 3, 1942.2, 853.6}, {4, 4, 536.2, 473.8},
                        {5, 8, 2265.7, 9484.8}, {9, 16, 819.0, 840.0}};
 
-std::vector<Op> MakeStream(bool unfiltered, uint64_t seed) {
+// `assumed` scales every rate the census does not give (vertex and index buffer binds, pipeline changes, constant buffer
+// and sampler binds, passes): 1, and 0.5 and 2 to see whether the verdict hangs on them.
+std::vector<Op> MakeStream(bool unfiltered, double assumed, uint64_t seed) {
   Rng r{seed};
+  const uint32_t passes = static_cast<uint32_t>(kPasses * assumed + 0.5);
   std::vector<std::pair<uint8_t, uint8_t>> srv;  // (span, stage)
   for (const Span& s : kSpans)
     for (uint32_t k = static_cast<uint32_t>((unfiltered ? s.full : s.trimmed) + 0.5); k; --k)
@@ -161,10 +165,10 @@ std::vector<Op> MakeStream(bool unfiltered, uint64_t seed) {
   Mat cur = g_mats[0];
   const auto set = [&](Kind k, uint32_t i) { out.push_back({k, 0, 0, i}), ++state; };
   for (uint32_t d = 0; d < kDraws; ++d) {
-    if (pass < kPasses && d == static_cast<uint64_t>(pass) * kDraws / kPasses) out.push_back({kPass, 0, 0, pass}), ++pass;
+    if (pass < passes && d == static_cast<uint64_t>(pass) * kDraws / passes) out.push_back({kPass, 0, 0, pass}), ++pass;
     if (list < kLists && d == (static_cast<uint64_t>(list) * 2 + 1) * kDraws / (kLists * 2)) out.push_back({kList, 0, 0, list}), ++list;
     if (map < kMaps && d == static_cast<uint64_t>(map) * kDraws / kMaps) out.push_back({kMap, 0, 0, map}), ++map;
-    if (r.Chance(1.0 / 3.0)) {  // another pipeline: what differs is set, as our state filter leaves it
+    if (r.Chance(assumed / 3.0)) {  // another pipeline: what differs is set, as our state filter leaves it
       const Mat& m = g_mats[r.Below(kMats)];
       if (m.vs != cur.vs) set(kVsSet, m.vs);
       if (m.ps != cur.ps) set(kPsSet, m.ps);
@@ -174,14 +178,14 @@ std::vector<Op> MakeStream(bool unfiltered, uint64_t seed) {
       if (m.raster != cur.raster) set(kRaster, m.raster);
       cur = m;
     }
-    if (r.Chance(0.5)) set(kVsCb, r.Below(kCbs));
-    if (r.Chance(0.5)) set(kPsCb, r.Below(kCbs));
-    if (r.Chance(0.05)) set(kVsSamp, r.Below(4));
-    if (r.Chance(0.1)) set(kPsSamp, r.Below(4));
+    if (r.Chance(0.5 * assumed)) set(kVsCb, r.Below(kCbs));
+    if (r.Chance(0.5 * assumed)) set(kPsCb, r.Below(kCbs));
+    if (r.Chance(0.05 * assumed)) set(kVsSamp, r.Below(4));
+    if (r.Chance(0.1 * assumed)) set(kPsSamp, r.Below(4));
     for (; si < static_cast<uint64_t>(d + 1) * srv.size() / kDraws; ++si)
       out.push_back({srv[si].second ? kSrvPs : kSrvVs, static_cast<uint8_t>(r.Below(17u - srv[si].first)), srv[si].first, r()}), ++state;
     for (; cb < static_cast<uint64_t>(d + 1) * kCbUpdates / kDraws; ++cb) out.push_back({kCbUpdate, 0, 0, r()});
-    set(kVb, r()), set(kIb, r());
+    for (uint32_t k = static_cast<uint32_t>((d + 1) * assumed) - static_cast<uint32_t>(d * assumed); k; --k) set(kVb, r()), set(kIb, r());
     if (unfiltered)  // what our filters take out: state set again to what it is
       while (state < static_cast<uint64_t>((d + 1) * kStatePerDraw)) {
         static const Kind kRepeat[] = {kVsSet, kPsSet, kVsCb, kPsCb, kVsSamp, kPsSamp, kLayout, kTopo, kBlend, kDepth, kRaster};
@@ -720,8 +724,9 @@ int Child(const std::string& arm, uint64_t iters, bool mt, const std::wstring& i
     g_rec[k].id = k, g_rec[k].go = CreateEventW(nullptr, FALSE, FALSE, nullptr), g_rec[k].done = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     g_rec[k].thread = CreateThread(nullptr, 0, &RecorderMain, &g_rec[k], 0, nullptr);
   }
-  const std::vector<Op> mix[2] = {MakeStream(false, 0x5eed1001), MakeStream(true, 0x5eed1001)};
-  // Every pipeline compiled before any timing: frames of both mixes until the process stays idle between them (a
+  const std::vector<Op> mix[4] = {MakeStream(false, 1, 0x5eed1001), MakeStream(true, 1, 0x5eed1001), MakeStream(false, 0.5, 0x5eed1001),
+                                  MakeStream(false, 2, 0x5eed1001)};
+  // Every pipeline compiled before any timing: frames of every mix until the process stays idle between them (a
   // runtime that compiles optimised pipelines in the background goes on after the first frame).
   const uint64_t p0 = ProcessCycles(), me0 = ThreadCycles(GetCurrentThread());
   const int64_t w0 = Qpc();
@@ -730,8 +735,8 @@ int Child(const std::string& arm, uint64_t iters, bool mt, const std::wstring& i
   int idle = 0, frames = 2;
   while (idle < 5 && Us(w0, Qpc()) < 90e6) {
     std::vector<double> v;
-    for (int k = 0; k < 6; ++k, ++frames) v.push_back(DrainedFrame(mix[k & 1], 0));
-    settled = std::min(v[0], std::min(v[2], v[4])), worst = std::max(worst, v[0]);
+    for (int k = 0; k < 8; ++k, ++frames) v.push_back(DrainedFrame(mix[k & 3], 0));
+    settled = std::min(v[0], v[4]), worst = std::max(worst, v[0]);
     const uint64_t a = ProcessCycles();
     const int64_t t = Qpc();
     Sleep(200);
@@ -744,13 +749,14 @@ int Child(const std::string& arm, uint64_t iters, bool mt, const std::wstring& i
   SaveImage(mix[0], image);
   uint32_t n[kKinds] = {};
   for (const Op& o : mix[0]) ++n[o.kind];
-  printf("INFO %s: calls a frame on the calling thread: shipped %zu, unfiltered %zu\n", arm.c_str(), mix[0].size(), mix[1].size());
+  printf("INFO %s: calls a frame on the calling thread: shipped %zu (assumed rates halved %zu, doubled %zu), unfiltered %zu\n", arm.c_str(), mix[0].size(),
+         mix[2].size(), mix[3].size(), mix[1].size());
   printf("READY %u %u\n", g_adapter.VendorId, g_adapter.DeviceId), fflush(stdout);
   char line[256];
   while (fgets(line, sizeof(line), stdin)) {
     int m = 0, w = 0, count = 0, k = 0;
     if (sscanf_s(line, "block %d %d %d", &m, &w, &count) == 3) {
-      const Block b = RunBlock(mix[m & 1], count, w ? iters : 0, cyclesPerUs);
+      const Block b = RunBlock(mix[m & 3], count, w ? iters : 0, cyclesPerUs);
       printf("B %.3f %.3f %.3f %.3f %.3f\n", b.callUs, b.nullUs, b.recorderCpuUs, b.otherCpuUs, b.gpuUs);
     } else if (sscanf_s(line, "class %d", &k) == 1 && k >= 0 && k < kKinds) {
       printf("C %.2f %u\n", ClassNs(static_cast<Kind>(k), 0x5eed2000ull + static_cast<uint64_t>(k)), n[k]);
@@ -920,22 +926,27 @@ int main(int argc, char** argv) {
     printf("\n");
     if (lit < p.image.size() / 40) printf("  %s drew almost nothing: no comparison\n", p.arm.c_str()), ok = false;
   }
-  const char* const conds[4] = {"shipped + other work (the RULE)", "shipped, API alone", "unfiltered + other work", "unfiltered, API alone"};
-  std::vector<std::vector<std::vector<Block>>> res(arms.size(), std::vector<std::vector<Block>>(4));
+  constexpr size_t kConds = 6;
+  struct {
+    const char* name;
+    int mix, work;
+  } const conds[kConds] = {{"shipped + other work (the RULE)", 0, 1}, {"shipped, API alone", 0, 0}, {"unfiltered + other work", 1, 1}, {"unfiltered, API alone", 1, 0},
+                           {"shipped + other work, ASSUMED rates halved", 2, 1}, {"shipped + other work, ASSUMED rates doubled", 3, 1}};
+  std::vector<std::vector<std::vector<Block>>> res(arms.size(), std::vector<std::vector<Block>>(kConds));
   for (int r = 0; r < rounds && ok; ++r)
-    for (int cond = 0; cond < 4 && ok; ++cond)
+    for (size_t cond = 0; cond < kConds && ok; ++cond)
       for (size_t n = 0; n < arms.size() && ok; ++n) {
         const size_t at = (n + static_cast<size_t>(r / 2)) % arms.size(), k = r & 1 ? arms.size() - 1 - at : at;
         char q[64];
-        snprintf(q, sizeof(q), "block %d %d %d\n", cond / 2, cond % 2 == 0 ? 1 : 0, frames);
+        snprintf(q, sizeof(q), "block %d %d %d\n", conds[cond].mix, conds[cond].work, frames);
         Block b{};
         ok = sscanf_s(Ask(arms[k], q).c_str(), "B %lf %lf %lf %lf %lf", &b.callUs, &b.nullUs, &b.recorderCpuUs, &b.otherCpuUs, &b.gpuUs) == 5;
-        if (ok) res[k][static_cast<size_t>(cond)].push_back(b);
+        if (ok) res[k][cond].push_back(b);
       }
-  std::string verdict[4];
-  for (size_t cond = 0; cond < 4 && ok; ++cond) {
-    printf("\n%s, us per frame-equivalent (medians over %d rounds)\n", conds[cond], rounds);
-    const bool alone = (cond & 1) != 0;
+  std::vector<std::string> verdict[kConds];  // per wrapper
+  for (size_t cond = 0; cond < kConds && ok; ++cond) {
+    printf("\n%s, us per frame-equivalent (medians over %d rounds)\n", conds[cond].name, rounds);
+    const bool alone = !conds[cond].work;
     bool invalid = false;
     for (size_t k = 0; k < arms.size(); ++k) {
       std::vector<double> call, api, rec, oth, gpu, ratio;
@@ -952,9 +963,8 @@ int main(int argc, char** argv) {
       if (k) printf("; against native %+.1f %% [%+.1f, %+.1f]", s.mean, s.lo, s.hi);
       printf("\n");
       if (k == 1 && std::fabs(s.mean) > 3.0) invalid = true;
-      if (k >= 2) verdict[cond] += " " + arms[k].arm + (s.mean >= 10.0 ? " KILL;" : s.hi <= -5.0 ? " WIN;" : " NEITHER (no win);");
+      if (k >= 2) verdict[cond].push_back(invalid ? "INVALID" : s.mean >= 10.0 ? "KILL" : s.hi <= -5.0 ? "WIN" : "NEITHER (no win)");
     }
-    if (invalid) verdict[cond] = " INVALID (the A/A is off by more than 3 %)";
   }
   if (ok) {
     printf("\nPer call, ns on the calling thread (4,000 draws with and without more calls of the class, median of 15)\n  %-40s %9s", "call", "shipped/f");
@@ -981,6 +991,12 @@ int main(int argc, char** argv) {
     if (p.process && WaitForSingleObject(p.process, 10000) != WAIT_OBJECT_0) TerminateProcess(p.process, 1);
   }
   if (!ok) return printf("\nNOT COMPLETE: an arm failed (above); no verdict\n"), 1;
-  printf("\nRULE:%s\nfor information, API alone:%s\n", verdict[0].c_str(), verdict[1].c_str());
+  printf("\n");
+  for (size_t k = 2; k < arms.size(); ++k) {
+    const std::string &a = verdict[0][k - 2], &half = verdict[4][k - 2], &twice = verdict[5][k - 2];
+    const bool invalid = a == "INVALID" || half == "INVALID" || twice == "INVALID";
+    printf("RULE %s: %s (assumed rates as written: %s; halved: %s; doubled: %s). For information, API alone: %s\n", arms[k].arm.c_str(),
+           invalid ? "INVALID" : a == half && a == twice ? a.c_str() : "UNDECIDED", a.c_str(), half.c_str(), twice.c_str(), verdict[1][k - 2].c_str());
+  }
   return 0;
 }
