@@ -213,22 +213,23 @@ if ($BuildOnly) {
 # failed (a local-only stamp). A recorded failure is reused only by a -LocalOnly build, which stamps it local-only again;
 # a build without -LocalOnly runs the tests. DCSC_FORCE_TESTS=1 always runs them; DCSC_SKIP_TIMING_TESTS=1 reuses no record.
 . (Join-Path $PSScriptRoot 'test-cache.ps1')
-$testFingerprint = Get-NativeTestFingerprint $forkBuild @((Join-Path $forkRoot 'tests'), (Join-Path $forkRoot 'scripts'), (Join-Path $forkBuild 'CTestTestfile.cmake'))
+Assert-FullTestRun 'OFXR'
+$testFingerprint = Get-NativeTestFingerprint $forkBuild @((Join-Path $forkRoot 'tests'), (Join-Path $forkRoot 'scripts'), (Join-Path $forkBuild 'CTestTestfile.cmake')) -NoDcs
 $outcomeRecord = Join-Path $forkBuild 'tests-outcome.txt'
 $recordedOutcome = if (Test-Path -LiteralPath $outcomeRecord) { @(Get-Content -LiteralPath $outcomeRecord) } else { @() }
 function Save-OfxrTestOutcome([string]$Outcome) { Set-Content -LiteralPath $outcomeRecord -Value @($testFingerprint, $Outcome) -Encoding ascii }
 Remove-Item -LiteralPath $outcomeRecord -Force -ErrorAction SilentlyContinue
-# A pass is recorded as "passed; retries: <list>" (2026-12-13): the pacing tests that needed a retry to pass, "none"
-# when none did. The stamp carries the same list (its "retries" line): build-release.ps1 -Sign refuses a stamp with any
-# retry unless -AcceptOfxrRetries "<why>". A pass recorded before that ("passed" alone) re-stamps "retries unknown",
-# which -Sign refuses the same way: DCSC_FORCE_TESTS=1 runs the tests again and records the list.
+# A pass is recorded as "passed; retries: <list>; skipped: <list>": the pacing tests that needed a retry to pass, and the
+# tests that did not run (ctest's "***Skipped": the NVIDIA-only ones on another GPU; the tray ones). The stamp carries both:
+# build-release.ps1 -Sign refuses a retry unless -AcceptOfxrRetries, a skip unless release-skip-allow.txt lists it or
+# -AcceptDcsSkips. Any other record runs the tests again.
 if ($env:DCSC_FORCE_TESTS -ne '1' -and $env:DCSC_SKIP_TIMING_TESTS -ne '1' -and $recordedOutcome.Count -eq 2 -and $recordedOutcome[0] -eq $testFingerprint) {
     . (Join-Path $PSScriptRoot 'build-stamp.ps1')
-    if ($recordedOutcome[1] -eq 'passed' -or $recordedOutcome[1] -like 'passed; retries: *') {
-        $recordedRetries = if ($recordedOutcome[1] -like 'passed; retries: *') { $recordedOutcome[1].Substring('passed; retries: '.Length) } else { 'unknown (passed before retries were recorded; DCSC_FORCE_TESTS=1 runs the tests)' }
-        Write-Host "OFXR fork tests unchanged since they all passed (pacing retries: $recordedRetries); skipped (DCSC_FORCE_TESTS=1 runs them)."
+    if ($recordedOutcome[1] -match '^passed; retries: (.+); skipped: (.+)$') {
+        $recordedRetries = $Matches[1]; $recordedSkips = $Matches[2]
+        Write-Host "OFXR fork tests unchanged since they all passed (pacing retries: $recordedRetries; not run: $recordedSkips); skipped (DCSC_FORCE_TESTS=1 runs them)."
         Save-OfxrTestOutcome $recordedOutcome[1]
-        Save-BuildStamp 'ofxr' -Retries $recordedRetries
+        Save-BuildStamp 'ofxr' -Retries $recordedRetries -Skipped $recordedSkips
         return
     }
     if ($LocalOnly -and $recordedOutcome[1] -like 'failed: *') {
@@ -258,7 +259,7 @@ if ($unpaired.Count) { throw "OFXR fork tests labelled pacing but not alone: $($
 # The first phase: every test once, except the ones labelled alone, the tray tests (they create a notification icon)
 # and the benches (label bench: GPU times printed, nothing required; `ctest -L bench` runs them).
 # The quotes keep the '|' from cmd: msvc.cmd passes its arguments on through %*.
-& $wrapper ctest --test-dir $forkBuild --output-on-failure --parallel 2 --timeout 300 -LE "`"bench|^alone$`"" -E tray_lifecycle
+$mainOutput = @(& $wrapper ctest --test-dir $forkBuild --output-on-failure --no-tests=error --parallel 2 --timeout 300 -LE "`"bench|^alone$`"" -E tray_lifecycle | ForEach-Object { Write-Host $_; $_ })
 if ($LASTEXITCODE -ne 0) { throw 'OFXR fork tests failed.' }
 . (Join-Path $PSScriptRoot 'build-stamp.ps1')
 $pacingRefused = $env:DCSC_SKIP_TIMING_TESTS -ne '1' -and -not (Test-TimingAllowed 'OFXR pacing phase' $LockOwner)
@@ -342,7 +343,7 @@ function Format-PacingRetries([object[]]$Retried) {
     ($passedLate | ForEach-Object { '{0}={1}' -f $_.Name, ($_.PassedAt - 1) }) -join ', '
 }
 $pacingRetries = 'none'
-$firstOutput = @(& $wrapper ctest --test-dir $forkBuild --output-on-failure --parallel 1 --timeout 300 -LE bench -L "`"^alone$`"" | ForEach-Object { Write-Host $_; $_ })
+$firstOutput = @(& $wrapper ctest --test-dir $forkBuild --output-on-failure --no-tests=error --parallel 1 --timeout 300 -LE bench -L "`"^alone$`"" | ForEach-Object { Write-Host $_; $_ })
 if ($LASTEXITCODE -ne 0) {
     $failedList = Join-Path $forkBuild 'Testing/Temporary/LastTestsFailed.log'
     $failedTests = @(if (Test-Path -LiteralPath $failedList) {
@@ -382,5 +383,8 @@ if ($LASTEXITCODE -ne 0) {
 }
 # Built and tested: build-release.ps1 ships this DLL only while its sources and patches match this stamp, and the
 # DLL's SHA-256 is the stamp's.
-Save-BuildStamp 'ofxr' -Retries $pacingRetries
-Save-OfxrTestOutcome "passed; retries: $pacingRetries"
+$notRun = @(Get-TestSkips (@($mainOutput) + @($firstOutput))) + @($testLabels.Keys | Where-Object { $_ -match 'tray_lifecycle' } | Sort-Object | ForEach-Object { "SKIP $_ (excluded)" })
+$notRun = if ($notRun.Count) { $notRun -join '; ' } else { 'none' }
+if ($notRun -ne 'none') { Write-Warning "OFXR fork tests not run, recorded in the build stamp: $notRun" }
+Save-BuildStamp 'ofxr' -Retries $pacingRetries -Skipped $notRun
+Save-OfxrTestOutcome "passed; retries: $pacingRetries; skipped: $notRun"

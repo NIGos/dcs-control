@@ -7,7 +7,8 @@
 #   if (-not (Test-NativeTestsCurrent $build $fingerprint)) { ...ctest...; Save-NativeTestsPassed $build $fingerprint }
 # -Exclude: a regular expression of paths below $Build whose programs and libraries a test run leaves there itself
 # (copies in per-process folders), not built ones: they would change the fingerprint on every run.
-function Get-NativeTestFingerprint([string]$Build, [string[]]$Sources, [string]$Exclude) {
+# -NoDcs: the suite reads none of DCS's files, so DCS's DLLs are neither hashed nor part of the fingerprint.
+function Get-NativeTestFingerprint([string]$Build, [string[]]$Sources, [string]$Exclude, [switch]$NoDcs) {
     $sha = [Security.Cryptography.SHA256]::Create()
     $files = @(Get-ChildItem -LiteralPath $Build -Recurse -File -Include '*.exe', '*.dll' -ErrorAction SilentlyContinue |
         Where-Object { $_.FullName -notmatch '\\(test-run|harness_out)\\' -and -not ($Exclude -and $_.FullName.Substring($Build.Length) -match $Exclude) })
@@ -24,13 +25,40 @@ function Get-NativeTestFingerprint([string]$Build, [string[]]$Sources, [string]$
     $lines += @(Get-ChildItem env: | Where-Object { Test-NativeTestEnvironmentName $_.Name } | Sort-Object Name | ForEach-Object { "env $($_.Name)=$($_.Value)" })
     # DCS's DLLs by content (about 0.5 GB, a second or two): a DCS update runs the tests again even when Steam or the
     # updater kept the files' sizes and times.
-    foreach ($bin in (Get-DcsBinsForTests)) {
+    foreach ($bin in @(if (-not $NoDcs) { Get-DcsBinsForTests })) {
         $lines += @(Get-ChildItem -LiteralPath $bin -File -Filter '*.dll' -ErrorAction SilentlyContinue | Sort-Object Name | ForEach-Object {
             $stream = [IO.File]::Open($_.FullName, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
             try { "dcs $($_.Name) $([Convert]::ToHexString($sha.ComputeHash($stream)))" } finally { $stream.Dispose() }
         })
     }
     return [Convert]::ToHexString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes(($lines -join "`n"))))
+}
+# The switches that leave part of a native suite out (QV_*_ONLY, PUPIL_*_ONLY, QV_SHARD, QV_SF_STRESS) and, with -Timing,
+# those that turn on benches (*_PERF, *_BENCH): set in this shell, they make a build "pass" on a few groups. A run of
+# one group starts the test program itself.
+function Get-TestSubsetVariables([switch]$Timing) {
+    $pattern = '^(QV|PUPIL|DCSVR|DCSQV|XRFG|BINAURAL|CHEEKY)_(\w+_)?(ONLY|SHARD|SF_STRESS' + $(if ($Timing) { '|PERF|BENCH' }) + ')$'
+    @(Get-ChildItem env: | Where-Object { $_.Name -match $pattern } | ForEach-Object { "$($_.Name)=$($_.Value)" } | Sort-Object)
+}
+function Assert-FullTestRun([string]$Component, [switch]$Timing) {
+    $set = @(Get-TestSubsetVariables -Timing:$Timing)
+    if ($set.Count) { throw "$($set -join ', ') set in this shell: $Component would pass on part of its tests. Remove it (Remove-Item env:<name>) and build again." }
+}
+# The tests ctest reports as skipped ("Test #5: drs_filter ....***Skipped"), and the SKIP lines the programs print (with
+# ctest -V each starts with "<number>: "). A build writes them to test-skips.txt next to its outputs; an empty file says
+# the tests ran and skipped nothing. scripts/release-gates.ps1 reads every list.
+function Get-TestSkips([string[]]$Output) {
+    @(foreach ($line in $Output) {
+        if ($line -cmatch 'Test\s+#\d+:\s+(\S+)\s.*\*\*\*Skipped') { "SKIP $($Matches[1]) (ctest: skipped)" }
+        elseif ($line -cmatch '^\s*(?:\d+:\s+)?(SKIP\b.*)$') { $Matches[1].Trim() }
+    }) | Select-Object -Unique
+}
+function Save-TestSkips([string]$Build, [string[]]$Output, [switch]$Append) {
+    $list = Join-Path $Build 'test-skips.txt'
+    $skips = @(Get-TestSkips $Output)
+    if ($skips.Count) { Write-Warning "$($skips.Count) check(s) SKIPPED (not run, not passed):`n  $($skips -join "`n  ")" }
+    if ($Append) { $skips = @(@(Get-Content -LiteralPath $list -ErrorAction SilentlyContinue) + $skips | Where-Object { $_ } | Select-Object -Unique) }
+    [IO.File]::WriteAllLines($list, [string[]]$skips)
 }
 # The environment the native tests read (grep getenv/GetEnvironmentVariable in native/*/test and the harnesses): DCS's
 # location, the module's and layers' own switches (*_ONLY picks a subset), the OpenXR layer path one test inspects, and

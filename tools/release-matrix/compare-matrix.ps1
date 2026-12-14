@@ -9,7 +9,8 @@
 #              flight) grew by more than max(2 x combined SE, 3 %) percentage points against the baseline;
 #  cost        a part's render-thread change vs its OFF arm (stock; observe for the prefetch fix) is above +2 % and
 #              above 2 SE in the current run;
-#  missing     a scene or part of the baseline (or of the current matrix) was not measured.
+#  missing     a scene or part of the baseline (or of the current matrix) was not measured, or a metric that decides has
+#              too few pairs (gate.minPairs) or too large a standard error (gate.maxSePct) to judge, in either run.
 # The limits come from the matrix's "gate" (the current results carry a copy; -Matrix overrides). A partial baseline
 # compares only what it holds; the rest is listed as notes. Differences of package, profile or matrix version are
 # printed as warnings: they do not flag by themselves.
@@ -53,6 +54,6 @@ foreach ($x in ($f | Sort-Object { -[int]$_.flag }, { $_.scene }, { $_.part }, {
 if (-not $Quiet) { $lines | ForEach-Object { Write-Host $_ } }
 if ($Markdown) { [IO.File]::WriteAllLines($Markdown, $lines) }
 # The baseline compared with (null: cost rule only): scripts/upload-release.ps1 refuses a run without one.
-$baselineInfo = if ($base) { [ordered]@{ label = [string]$base.label; cliVersion = [string]$base.package.cliVersion; created = $(if ($base.created -is [datetime]) { $base.created.ToString('o') } else { [string]$base.created }) } } else { $null }
+$baselineInfo = if ($base) { [ordered]@{ label = [string]$base.label; cliVersion = [string]$base.package.cliVersion; created = $(if ($base.created -is [datetime]) { $base.created.ToString('o') } else { [string]$base.created }); partial = [bool]$base.partial; scenes = @($base.scenes | Where-Object { $_.status -eq 'ok' } | ForEach-Object { [string]$_.id }) } } else { $null }
 if ($Json) { [IO.File]::WriteAllText($Json, ([ordered]@{ verdict = $(if ($flags.Count) { 'fail' } else { 'pass' }); flags = $flags.Count; baseline = $baselineInfo; warnings = $warn; findings = $f } | ConvertTo-Json -Depth 6)) }
 exit $(if ($flags.Count) { 1 } else { 0 })

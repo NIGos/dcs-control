@@ -16,7 +16,7 @@ try {
     . (Join-Path $PSScriptRoot 'release-gates.ps1')
 
     # ---- Every gate script still parses ------------------------------------------------------------------------------
-    foreach ($name in 'build-release.ps1', 'upload-release.ps1', 'release-preflight.ps1', 'build-stamp.ps1', 'build-ofxr-djules75.ps1', 'build-dcsqvcull.ps1', 'release-gates.ps1') {
+    foreach ($name in 'build-release.ps1', 'upload-release.ps1', 'release-preflight.ps1', 'build-stamp.ps1', 'build-ofxr-djules75.ps1', 'build-dcsqvcull.ps1', 'release-gates.ps1', 'test-cache.ps1', 'build-binaural.ps1', 'build-pupil-shift.ps1', 'build-dcs-cpu-opt.ps1', 'build-quadviews.ps1', 'test-release.ps1', 'test-scripts.ps1') {
         $errors = $null; [void][Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot $name), [ref]$null, [ref]$errors)
         Check "$name parses" (-not $errors.Count) ($errors | Select-Object -First 1 | Out-String)
     }
@@ -56,7 +56,7 @@ Intro text | not a table.
     Check 'queue: a table without Blocks release / State is an error, not an empty queue' (Throws { Get-OpenReleaseBlockers (Join-Path $scratch 'no-columns.md') } 'cannot read')
     Check 'queue: accepted ids' (((ConvertTo-QueueIds 'q48, Q49;Q48') -join ',') -eq 'Q48,Q49')
 
-    # ---- DCS-dependent skips ----------------------------------------------------------------------------------------
+    # ---- Native checks that did not run ----------------------------------------------------------------------------------------
     $allowFile = Join-Path $scratch 'allow.txt'
     Write-File $allowFile "# comment`n`ndcsqvcull: SKIP dcs 2\.9\.33: installed NGModel layout # only on 2.9.32`n"
     $allow = @(Read-ReleaseSkipAllowlist $allowFile)
@@ -75,19 +75,77 @@ Intro text | not a table.
         'SKIP DLSS bench: no WARP device', 'SKIP gbuffer inst: NGModel.dll not found', 'SKIP dcs 2.9.33: installed NGModel layout: no installed NGModel.dll with 2.9.32''s drawShadow',
         'SKIP bbflat: DCS''s flat-pass VS / PS (a7697f1f / 92b45e18) not in this PC''s shader cache') -join "`n")
     Write-File (Join-Path $native 'dcs-cpu-opt/test-skips.txt') "transport_route_fast_matches_dcs_bit_for_bit: Transport.dll not found`n"
+    Write-File (Join-Path $native 'pupil-shift/test-skips.txt') "SKIP drs_filter (ctest: skipped)`n"
+    Write-File (Join-Path $native 'binaural/test-skips.txt') ''
     $gate = Get-NativeSkipProblems $native $allow
-    $expected = @('dcsqvcull log: NO DCS INSTALL FOUND', 'dcsqvcull log: DcsQvCull tests: QV_R34_STOCK_DIR not set', 'dcsqvcull: SKIP dcs: DCS_BIN not set', 'dcsqvcull: SKIP chain fast', 'dcsqvcull: SKIP gbuffer inst', 'dcsqvcull: SKIP bbflat', 'dcs-cpu-opt: SKIP transport_route')
+    $expected = @('pupil-shift: SKIP drs_filter', 'dcsqvcull: SKIP empty oracle fixtures', 'dcsqvcull: SKIP DLSS bench: no WARP device', 'dcsqvcull log: NO DCS INSTALL FOUND', 'dcsqvcull log: DcsQvCull tests: QV_R34_STOCK_DIR not set', 'dcsqvcull: SKIP dcs: DCS_BIN not set', 'dcsqvcull: SKIP chain fast', 'dcsqvcull: SKIP gbuffer inst', 'dcsqvcull: SKIP bbflat', 'dcs-cpu-opt: SKIP transport_route')
     foreach ($e in $expected) { Check "skips: refused '$e'" (@($gate.Problems | Where-Object { $_.StartsWith($e) }).Count -eq 1) ($gate.Problems -join ' | ') }
-    Check 'skips: nothing else refused (no WARP, no live dump are not DCS checks)' ($gate.Problems.Count -eq $expected.Count) ($gate.Problems -join ' | ')
+    Check 'skips: nothing else refused' ($gate.Problems.Count -eq $expected.Count) ($gate.Problems -join ' | ')
     Check 'skips: the allowlisted one is listed as allowed, with its reason' ($gate.Allowed.Count -eq 1 -and $gate.Allowed[0] -like '*drawShadow*(allowed: only on 2.9.32)') ($gate.Allowed -join ' | ')
-    Check 'skips: both lists present, none missing' ($gate.Missing.Count -eq 0)
+    Check 'skips: every list present, none missing' ($gate.Missing.Count -eq 0)
     $clean = Join-Path $scratch 'native-clean'
     Write-File (Join-Path $clean 'dcsqvcull-release.log') "DcsQvCull tests: nothing skipped.`n"
-    Write-File (Join-Path $clean 'dcsqvcull/test-skips.txt') ''
+    foreach ($name in $NativeSkipLists) { Write-File (Join-Path $clean "$name/test-skips.txt") '' }
     $cleanGate = Get-NativeSkipProblems $clean @()
     Check 'skips: a clean run has no problem' ($cleanGate.Problems.Count -eq 0 -and $cleanGate.Missing.Count -eq 0)
     $none = Get-NativeSkipProblems (Join-Path $scratch 'native-none') @()
-    Check 'skips: a missing DcsQvCull skip list is reported' ($none.Missing.Count -eq 1)
+    Check 'skips: every missing skip list is reported' ($none.Missing.Count -eq 4) ($none.Missing -join ', ')
+    Write-File (Join-Path $clean 'dcsqvcull/test-skips.txt') "SKIP empty oracle fixtures: QV_EOR_FIXTURES not set (no live chain dumped yet)`n"
+    Write-File (Join-Path $clean 'pupil-shift/test-skips.txt') "SKIP layer_chain_old_dlls: no pair of DLLs from before PR #46 given`n"
+    $real = Get-NativeSkipProblems $clean
+    Check 'skips: what a full build on the release PC prints is on the committed allowlist' ($real.Problems.Count -eq 0 -and $real.Allowed.Count -eq 2) ($real.Problems -join ' | ')
+    $stamps = Get-StampSkipProblems ([ordered]@{ ofxr = 'SKIP xrfg_tray_lifecycle_tests (excluded); SKIP xrfg_nvof_cuda_smoke_tests (ctest: skipped)'; quadviews = 'none' })
+    Check 'stamps: an OFXR GPU test that skipped is refused, the tray one is allowed' ($stamps.Problems.Count -eq 1 -and $stamps.Problems[0] -like 'ofxr: SKIP xrfg_nvof_cuda*' -and $stamps.Allowed.Count -eq 1 -and -not $stamps.Missing.Count) ($stamps | ConvertTo-Json -Compress)
+    $stamps = Get-StampSkipProblems ([ordered]@{ ofxr = $null; quadviews = 'SKIP far depth real layer: no DLL' })
+    Check 'stamps: a stamp that does not say what skipped is not a pass' ($stamps.Missing.Count -eq 1 -and $stamps.Problems.Count -eq 1)
+    $suiteGate = Get-SuiteSkipProblems ('{"skipped":["Lua actual DCS parse and patch without writing: reads the real options","DLSS 5 runtime: not here"]}' | ConvertFrom-Json)
+    Check 'suite: a skip outside the allowlist is a problem' ($suiteGate.Problems.Count -eq 1 -and $suiteGate.Problems[0] -like 'suite: SKIP DLSS 5 runtime*' -and $suiteGate.Allowed.Count -eq 1)
+
+    # ---- test-cache.ps1: skips read from a test run, partial runs refused ----------------------------------------------
+    & {
+        . (Join-Path $PSScriptRoot 'test-cache.ps1')
+        $lines = @('      Start  5: drs_filter', ' 5/12 Test  #5: drs_filter .......................***Skipped   0.01 sec', ' 6/12 Test  #6: smoke ..........   Passed    0.30 sec', '7: SKIP: the bundled set is not generated yet', '8:     SKIPPED (PC busy: 40 % load): p99', '9: SKIP x: y', '9: SKIP x: y')
+        $got = @(Get-TestSkips $lines)
+        Check 'test skips: ctest''s and the programs'' lines, once each, not the busy-PC retries' (($got -join '|') -ceq 'SKIP drs_filter (ctest: skipped)|SKIP: the bundled set is not generated yet|SKIP x: y') ($got -join '|')
+        $lists = Join-Path $scratch 'lists'; New-Item -ItemType Directory -Path $lists | Out-Null
+        Save-TestSkips $lists @('ok')
+        Check 'test skips: an empty list says the tests ran' ((Test-Path -LiteralPath (Join-Path $lists 'test-skips.txt')) -and -not (Get-Content -LiteralPath (Join-Path $lists 'test-skips.txt') -Raw))
+        Save-TestSkips $lists @('SKIP a') 3>$null; Save-TestSkips $lists @('SKIP b') -Append 3>$null
+        Check 'test skips: -Append keeps the first phase''s' (((Get-Content -LiteralPath (Join-Path $lists 'test-skips.txt')) -join '|') -eq 'SKIP a|SKIP b')
+        $saved = @{}; foreach ($name in 'QV_SHARD', 'QV_DLSS_ONLY', 'PUPIL_X_ONLY', 'QV_SF_STRESS', 'QV_ML_PERF') { $saved[$name] = [Environment]::GetEnvironmentVariable($name); Remove-Item "env:$name" -ErrorAction SilentlyContinue }
+        try {
+            Check 'partial run: a clean shell passes' (-not (Throws { Assert-FullTestRun 'X' -Timing })) (@(Get-TestSubsetVariables -Timing) -join ', ')
+            foreach ($name in 'QV_SHARD', 'QV_DLSS_ONLY', 'PUPIL_X_ONLY', 'QV_SF_STRESS') {
+                [Environment]::SetEnvironmentVariable($name, '1')
+                Check "partial run: $name is refused" (Throws { Assert-FullTestRun 'X' } $name)
+                Remove-Item "env:$name"
+            }
+            $env:QV_ML_PERF = '1'
+            Check 'partial run: a timing switch stops a release, not a timing build' ((Throws { Assert-FullTestRun 'X' -Timing } 'QV_ML_PERF') -and -not (Throws { Assert-FullTestRun 'X' }))
+            Remove-Item env:QV_ML_PERF
+            # The real build scripts, with a subset variable set: each stops before it compiles or tests anything.
+            $env:QV_DLSS_ONLY = '1'
+            foreach ($name in 'build-dcsqvcull.ps1', 'build-pupil-shift.ps1', 'build-binaural.ps1') {
+                $said = (& pwsh -NoProfile -File (Join-Path $PSScriptRoot $name) *>&1 | Out-String)
+                Check "partial run: $name refuses it" ($LASTEXITCODE -ne 0 -and $said.Contains('QV_DLSS_ONLY')) $said
+            }
+        } finally { foreach ($name in $saved.Keys) { if ($null -ne $saved[$name]) { Set-Item "env:$name" $saved[$name] } else { Remove-Item "env:$name" -ErrorAction SilentlyContinue } } }
+    }
+    # A suite whose tests were not registered must not pass: ctest exits 0 on "No tests were found" without the switch.
+    # build-upstream.ps1 is an input of the Cheeky stamp: its calls change with the next Cheeky rebuild.
+    $bare = @(foreach ($file in Get-ChildItem -LiteralPath $PSScriptRoot -Filter 'build-*.ps1' -File | Where-Object Name -ne 'build-upstream.ps1') {
+        Select-String -LiteralPath $file.FullName -Pattern '^\s*[^#\s].*\bctest --test-dir' | Where-Object { $_.Line -notmatch '--no-tests=error|--show-only' } | ForEach-Object { "$($file.Name):$($_.LineNumber)" } })
+    Check 'ctest: every call has --no-tests=error' ($bare.Count -eq 0) ($bare -join ', ')
+
+    # ---- Binaural: which program's timing is measured again --------------------------------------------------------------
+    $binauralText = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'build-binaural.ps1') -Raw
+    $binauralAst = [Management.Automation.Language.Parser]::ParseInput($binauralText, [ref]$null, [ref]$null)
+    . ([scriptblock]::Create(($binauralAst.FindAll({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Get-BusySkippedTests' }, $true) | Select-Object -First 1).Extent.Text))
+    $skipMark = 'SKIPPED (PC busy'
+    $busyLines = @('    Start 2: binaural_core', '2: A12 ok', '    Start 4: binaural_room', '4:     SKIPPED (PC busy: 61 % load from other programs): room, 48 voices over its time limit')
+    Check 'binaural: a busy skip of the room test names the room test, not the core one' ((@(Get-BusySkippedTests $busyLines) -join ',') -eq 'binaural_room') (@(Get-BusySkippedTests $busyLines) -join ',')
+    Check 'binaural: a busy skip of no known test is not a pass' ((@(Get-BusySkippedTests @('SKIPPED (PC busy: 61 %)')) -join ',') -eq '?')
+    Check 'binaural: each has its own re-run' ($binauralText.Contains("binaural_core = @('binaural_core_test.exe', '--real-time')") -and $binauralText.Contains("binaural_room = @('binaural_room_test.exe', '--cpu')"))
     # The DcsQvCull build reads ctest's LastTest.log after each of its two runs (ctest rewrites it per run).
     $qvBuild = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'build-dcsqvcull.ps1') -Raw
     Check 'build-dcsqvcull: the skip list is read after both ctest runs' (([regex]::Matches($qvBuild, '& \$readSkips')).Count -eq 2 -and $qvBuild.Contains("Set-Content -LiteralPath `$skipList"))
@@ -126,6 +184,14 @@ Intro text | not a table.
     Check 'stamp: -AllowLocalOnly only warns about it' (-not (Throws { Assert-BuildStampCurrent 'ofxr' -AllowLocalOnly }))
     Save-BuildStamp 'ofxr' -Retries 'xrfg_layer_a=1, xrfg_layer_b=2'
     Check 'stamp: retries listed' ((Get-BuildStamp 'ofxr').Retries -eq 'xrfg_layer_a=1, xrfg_layer_b=2')
+    Check 'stamp: without -Skipped the stamp does not say (the release refuses it)' ($null -eq (Get-BuildStamp 'ofxr').Skipped)
+    Save-BuildStamp 'ofxr' -Retries 'none' -Skipped 'SKIP a (ctest: skipped); SKIP b'
+    Check 'stamp: the skipped tests are listed, and the stamp stays readable' ((Get-BuildStamp 'ofxr').Skipped -eq 'SKIP a (ctest: skipped); SKIP b' -and -not (Get-BuildStamp 'ofxr').LocalOnly)
+    # Quad Views: a test added after the build makes its stamp old.
+    foreach ($one in $BuildStampInputs.quadviews) { if ($one -like '*.ps1') { Write-File (Join-Path $ws $one) '# fake' } else { Write-File (Join-Path $ws "$one/a.cpp") 'fake' } }
+    $quadBefore = Get-BuildInputsFingerprint 'quadviews'
+    Write-File (Join-Path $ws 'tests/quadviews-live/b.cpp') 'a new test'
+    Check 'stamp: a new Quad Views test is an input of its stamp' ((Get-BuildInputsFingerprint 'quadviews') -ne $quadBefore)
     # A stamp written before hashes existed: fingerprint and toolset only.
     $stampPath = Get-BuildStampPath 'ofxr'
     Set-Content -LiteralPath $stampPath -Value @((Get-BuildInputsFingerprint 'ofxr'), 'toolset old') -Encoding ascii
@@ -151,24 +217,46 @@ Intro text | not a table.
         Check 'ofxr: each test with the retries it needed' ((Format-PacingRetries $retried) -eq 'xrfg_a=1, xrfg_b=2') (Format-PacingRetries $retried)
     }
     $ofxrText = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'build-ofxr-djules75.ps1') -Raw
-    Check 'ofxr: the pass stamp and outcome carry the retries' ($ofxrText.Contains("Save-BuildStamp 'ofxr' -Retries `$pacingRetries") -and $ofxrText.Contains('Save-OfxrTestOutcome "passed; retries: $pacingRetries"'))
-    Check 'ofxr: a cache hit re-stamps the recorded retries, an old pass as unknown' ($ofxrText.Contains("Save-BuildStamp 'ofxr' -Retries `$recordedRetries") -and $ofxrText.Contains("'unknown (passed before retries were recorded"))
+    Check 'ofxr: the pass stamp and outcome carry the retries' ($ofxrText.Contains("Save-BuildStamp 'ofxr' -Retries `$pacingRetries") -and $ofxrText.Contains('Save-OfxrTestOutcome "passed; retries: $pacingRetries; skipped: $notRun"'))
+    Check 'ofxr: a cache hit re-stamps the recorded retries and skips; any older record runs the tests' ($ofxrText.Contains("Save-BuildStamp 'ofxr' -Retries `$recordedRetries -Skipped `$recordedSkips") -and $ofxrText.Contains("-match '^passed; retries: (.+); skipped: (.+)$'"))
 
     # ---- build-release.ps1: the gates are wired, each with its recorded override ---------------------------------------
     $release = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'build-release.ps1') -Raw
     Check 'build-release: stamps need DLL hashes with -Sign' ($release.Contains('Assert-BuildStampCurrent $component -AllowLocalOnly:$LocalOnly -RequireOutputHashes:$Sign'))
     Check 'build-release: every stamped DLL is copied through Copy-StampedOutput' (([regex]::Matches($release, 'Copy-StampedOutput ''(cheeky|ofxr|quadviews|dcsqvcull)''')).Count -eq 5)
     Check 'build-release: retries refused with -Sign unless -AcceptOfxrRetries, which is recorded' ($release.Contains("New-ReleaseWaiver 'ofxr-retries' `$AcceptOfxrRetries") -and $release.Contains('elseif ($Sign) { throw "$retryWhy'))
-    Check 'build-release: DCS skips refused with -Sign unless -AcceptDcsSkips, which is recorded' ($release.Contains("New-ReleaseWaiver 'dcs-skips' `$AcceptDcsSkips") -and $release.Contains('elseif ($Sign) { throw "$skipWhy'))
+    Check 'build-release: skips refused with -Sign unless -AcceptDcsSkips, which is recorded' ($release.Contains("New-ReleaseWaiver 'dcs-skips' `$AcceptDcsSkips") -and $release.Contains('elseif ($Sign) { throw "$skipWhy'))
     Check 'build-release: the waivers go into the build record' ($release.Contains('waivers = @($releaseWaivers)'))
     $gateAt = $release.IndexOf('Get-NativeSkipProblems'); $waitAt = $release.LastIndexOf('Wait-NativeBuilds $nativeBuilds'); $zipAt = $release.IndexOf('[IO.Compression.ZipFile]::CreateFromDirectory')
     Check 'build-release: the skip gate runs after every native build and before packaging' ($gateAt -gt $waitAt -and $gateAt -lt $zipAt)
+    # New component hashes are known before the long tests: compile only, compare, then the full native builds.
+    $compileAt = $release.IndexOf("'build-dcsqvcull.ps1' @{ BuildOnly = `$true }"); $knownAt = $release.IndexOf('Add-KnownComponents @(foreach ($file in $RecordedComponentFiles)'); $testsAt = $release.IndexOf("(Start-NativeBuild 'dcsqvcull' 'build-dcsqvcull.ps1')")
+    Check 'build-release: -Sign reads the component hashes before the native tests' ($compileAt -gt 0 -and $knownAt -gt $compileAt -and $testsAt -gt $knownAt) "$compileAt $knownAt $testsAt"
+    $releaseAst = [Management.Automation.Language.Parser]::ParseInput($release, [ref]$null, [ref]$null)
+    . ([scriptblock]::Create(($releaseAst.FindAll({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Add-KnownComponents' }, $true) | Select-Object -First 1).Extent.Text))
+    $recordedComponents = @('dcsqvcull/'); $knownList = Join-Path $scratch 'KnownComponents.txt'; $knownLabel = '9.9.9'
+    Write-File $knownList ("$('1' * 64) dcsqvcull/DcsQvCull.dll (9.9.8)`n")
+    $Sign = $true
+    Check 'known components: nothing new, nothing written, no stop' (-not (Throws { Add-KnownComponents @(@{ Name = 'dcsqvcull/DcsQvCull.dll'; Hash = '1' * 64 }) }) -and @(Get-Content -LiteralPath $knownList).Count -eq 1)
+    Check 'known components: a new hash is written and stops a signed build' ((Throws { Add-KnownComponents @(@{ Name = 'dcsqvcull/DcsQvCull.dll'; Hash = '2' * 64 }, @{ Name = 'ofxr/x.dll'; Hash = '3' * 64 }) } 'Commit that file') -and (Get-Content -LiteralPath $knownList)[-1] -eq "$('2' * 64) dcsqvcull/DcsQvCull.dll (9.9.9)")
+    $Sign = $false
+    Check 'known components: another build records it and goes on' (-not (Throws { Add-KnownComponents @(@{ Name = 'dcsqvcull/DcsQvCull.dll'; Hash = '4' * 64 }) }) -and @(Get-Content -LiteralPath $knownList).Count -eq 3)
+    $testRelease = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'test-release.ps1') -Raw
+    Check 'test-release: the DLSS 5 cases run with -Publish alone and are recorded' ($testRelease.Contains('if($neuralFile){@{id=$presetId;neural=$true}}') -and $testRelease.Contains("'DcsControl/runtimes/nvngx_dlssnr.dll'") -and $testRelease.Contains('-NeuralCases $result.neuralDeploymentCases'))
+    $preflight = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'release-preflight.ps1') -Raw
+    Check 'preflight: a signed build runs the script tests' ($preflight.Contains("if (`$forBuild -and -not `$Developer) {") -and $preflight.Contains("'test-scripts.ps1') -Cached"))
 
     # ---- upload-release.ps1: the Retest queue and the waiver record, on a fixture release -----------------------------
     $version = & (Join-Path $PSScriptRoot 'version.ps1')
     $folder = Join-Path $scratch 'release'
     foreach ($name in "DcsControl-$version-Setup.exe", "DcsControl-$version-win-x64.zip") { foreach ($side in '', '.sha256', '.sig') { Write-File (Join-Path $folder ($name + $side)) "fixture $name$side" } }
     foreach ($side in '', '.sha256') { Write-File (Join-Path $folder "DcsControl-$version-sources.zip$side") "fixture sources$side" }
+    # The ZIP has the two files the flight matrix is tied to; no unpacked folder next to it.
+    $inner = Join-Path $scratch "zip/DcsControl-$version-win-x64"
+    Write-File (Join-Path $inner 'files/DcsVr.Core.dll') 'core'; Write-File (Join-Path $inner 'files/components/dcsqvcull/DcsQvCullPayload.dll') 'payload'
+    $releaseZip = Join-Path $folder "DcsControl-$version-win-x64.zip"; Remove-Item -LiteralPath $releaseZip
+    [IO.Compression.ZipFile]::CreateFromDirectory($inner, $releaseZip, [IO.Compression.CompressionLevel]::Fastest, $true)
+    $coreSha = (Get-FileHash -LiteralPath (Join-Path $inner 'files/DcsVr.Core.dll')).Hash.ToLowerInvariant(); $payloadSha = (Get-FileHash -LiteralPath (Join-Path $inner 'files/components/dcsqvcull/DcsQvCullPayload.dll')).Hash.ToLowerInvariant()
     $sha = { param($n) (Get-FileHash -LiteralPath (Join-Path $folder $n) -Algorithm SHA256).Hash.ToLowerInvariant() }
     $buildRecord = Join-Path $folder "DcsControl-$version-build.json"
     $writeBuilt = { [ordered]@{ version = $version; signedRelease = $true; zipSha256 = (& $sha "DcsControl-$version-win-x64.zip"); setupSha256 = (& $sha "DcsControl-$version-Setup.exe")
@@ -177,18 +265,64 @@ Intro text | not a table.
     $commit = 'a' * 40
     $suite = Join-Path $scratch 'suite.json'; Write-File $suite '{"total":2,"passed":2,"failed":[],"requireAll":false,"skipped":[]}'
     $notes = Join-Path $scratch 'notes.md'; Write-File $notes "# $($version -replace '-', ' ')`n"
-    $run = Join-Path $scratch 'matrix/pass'
-    Write-File (Join-Path $run 'results.json') "{`"schema`":1,`"partial`":false,`"created`":`"2026-12-13T10:00:00`",`"package`":{`"cliVersion`":`"DCS Control $version`"}}"
-    Write-File (Join-Path $run 'GATE.json') '{"verdict":"pass","flags":0,"baseline":{"label":"previous"}}'
+    $scenes = @((Get-Content -LiteralPath (Join-Path $checkout 'tools/release-matrix/matrix.json') -Raw | ConvertFrom-Json).scenes | ForEach-Object { [string]$_.id })
+    # One matrix run: what the gate reads of results.json and GATE.json, all good unless -Run or -Gate change it.
+    function New-MatrixRun([string]$Name, [hashtable]$Run = @{}, [hashtable]$Gate = @{}) {
+        $package = [ordered]@{ cliVersion = "DCS Control $version"; coreSha256 = $coreSha; payloadSha256 = $payloadSha; payloadFrom = 'installed by the package' }
+        $flown = $scenes
+        foreach ($key in $Run.Keys) { if ($key -eq 'scenes') { $flown = $Run.scenes } else { $package[$key] = $Run[$key] } }
+        $results = [ordered]@{ schema = 1; partial = $false; created = '2026-12-13T10:00:00'; package = $package; scenes = @($flown | ForEach-Object { @{ id = $_; status = 'ok' } }) }
+        $baseline = [ordered]@{ label = 'previous'; partial = $false; scenes = $scenes }; $verdict = 'pass'
+        foreach ($key in $Gate.Keys) { if ($key -eq 'verdict') { $verdict = $Gate.verdict } elseif ($null -eq $Gate[$key]) { $baseline.Remove($key) } else { $baseline[$key] = $Gate[$key] } }
+        $path = Join-Path $scratch "matrix/$Name/results.json"
+        Write-File $path ($results | ConvertTo-Json -Depth 5); Write-File (Join-Path $scratch "matrix/$Name/GATE.json") ([ordered]@{ verdict = $verdict; flags = 0; baseline = $baseline } | ConvertTo-Json -Depth 5)
+        $path
+    }
+    $passRun = New-MatrixRun 'pass'
     $github = { param($n, $q) $p = Join-Path $scratch $n; ([ordered]@{ releases = @(@{ tagName = "v$version"; isDraft = $true }); assets = @{}; localTags = @{ "v$version" = $commit }; remoteTags = @{ "v$version" = $commit } } + $(if ($q) { @{ retestQueue = $q } } else { @{} })) | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $p -Encoding utf8; $p }
     $ghQueue = & $github 'gh-queue.json' $queue
     $ghNoQueue = & $github 'gh-noqueue.json' $null
     $upload = Join-Path $PSScriptRoot 'upload-release.ps1'
-    function Invoke-Upload([string[]]$UploadArgs) {
-        $out = & pwsh -NoProfile -File $upload -ReleaseFolder $folder -ReleaseNotes $notes -MatrixResults (Join-Path $run 'results.json') @UploadArgs *>&1 | ForEach-Object { "$_" }
-        [pscustomobject]@{ Exit = $LASTEXITCODE; Output = ($out -join "`n") }
+    function Invoke-Upload([string[]]$UploadArgs, [string]$Matrix = $passRun) {
+        $out = & pwsh -NoProfile -File $upload -ReleaseFolder $folder -ReleaseNotes $notes -MatrixResults $Matrix @UploadArgs *>&1 | ForEach-Object { "$_" }
+        $exit = $LASTEXITCODE  # an error is printed wrapped, coloured and with a margin: read as one line
+        [pscustomobject]@{ Exit = $exit; Output = (($out -join "`n") -replace "\e\[[\d;]*m", '' -replace '\s*\n\s*\|\s*', ' ') }
     }
-    & pwsh -NoProfile -File $upload -ReleaseFolder $folder -RecordTested -Commit $commit -ManifestCommit $commit -SuiteResult $suite *> $null
+    function Save-Tested([string]$SuiteFile, [int]$Cases) { & pwsh -NoProfile -File $upload -ReleaseFolder $folder -RecordTested -Commit $commit -ManifestCommit $commit -SuiteResult $SuiteFile -NeuralCases $Cases *> $null }
+    # What the flight matrix must have flown and measured; each was a pass, or a warning.
+    Save-Tested $suite 2
+    $r = Invoke-Upload @('-CheckOnly')
+    Check 'matrix: the published files flown over every scene pass' ($r.Exit -eq 0 -and $r.Output.Contains('Release flight matrix passed')) $r.Output
+    foreach ($case in @(
+        @{ Name = 'three-scenes'; Run = @{ scenes = @($scenes | Select-Object -First 3) }; Says = "did not measure $($scenes[-1])" }
+        @{ Name = 'another-core'; Run = @{ coreSha256 = 'e' * 64 }; Says = 'flew another build' }
+        @{ Name = 'another-payload'; Run = @{ payloadSha256 = 'e' * 64 }; Says = 'flew another engine payload' }
+        @{ Name = 'no-core-hash'; Run = @{ coreSha256 = $null }; Says = 'names no DcsVr.Core.dll hash' }
+        @{ Name = 'no-payload-hash'; Run = @{ payloadSha256 = $null }; Says = 'names no DcsQvCullPayload.dll hash' }
+        @{ Name = 'payload-origin-unknown'; Run = @{ payloadFrom = $null }; Says = 'did not install' }
+        @{ Name = 'baseline-one-scene'; Gate = @{ scenes = @($scenes[0]); partial = $true }; Says = 'is incomplete (missing: ' }
+        @{ Name = 'baseline-scenes-unknown'; Gate = @{ scenes = $null; partial = $null }; Says = 'an older GATE.json' })) {
+        $path = New-MatrixRun $case.Name $(if ($case.Run) { $case.Run } else { @{} }) $(if ($case.Gate) { $case.Gate } else { @{} })
+        $r = Invoke-Upload @('-CheckOnly') $path
+        Check "matrix: $($case.Name) stops the upload" ($r.Exit -ne 0 -and $r.Output.Contains($case.Says)) $r.Output
+        $r = Invoke-Upload @('-CheckOnly', '-MatrixWaiver', 'fixture') $path
+        Check "matrix: $($case.Name) passes with -MatrixWaiver, said" ($r.Exit -eq 0 -and $r.Output.Contains('Waived (fixture)')) $r.Output
+    }
+    # What the release test must have run.
+    $skipSuite = Join-Path $scratch 'suite-skip.json'
+    Write-File $skipSuite '{"total":2,"passed":1,"failed":[],"requireAll":false,"skipped":[{"test":"DLSS 5 deployment","reason":"no runtime"}]}'
+    foreach ($case in @(@{ Name = 'a C# test skipped'; Suite = $skipSuite; Cases = 2; Says = 'suite: SKIP DLSS 5 deployment' }, @{ Name = 'no DLSS 5 case'; Suite = $suite; Cases = 0; Says = 'DLSS 5 deployment cases did not run' })) {
+        Save-Tested $case.Suite $case.Cases
+        $r = Invoke-Upload @('-CheckOnly')
+        Check "release test: $($case.Name) stops the upload" ($r.Exit -ne 0 -and $r.Output.Contains($case.Says)) $r.Output
+        $r = Invoke-Upload @('-CheckOnly', '-TestWaiver', 'fixture: no runtime', '-Tag', "v$version", '-GitHubFixture', $ghNoQueue)
+        Check "release test: $($case.Name) passes with -TestWaiver, recorded" ($r.Exit -eq 0 -and $r.Output.Contains('WAIVED (the upload records it): release-test')) $r.Output
+    }
+    Write-File $skipSuite '{"total":2,"passed":1,"failed":[],"requireAll":false,"skipped":[{"test":"Lua actual DCS parse and patch without writing","reason":"reads the real Saved Games options.lua (set DCSVR_TEST_REAL_OPTIONS=1)"}]}'
+    Save-Tested $skipSuite 2
+    $r = Invoke-Upload @('-CheckOnly')
+    Check 'release test: the one skip of a normal release (0.7.6) needs no waiver' ($r.Exit -eq 0 -and $r.Output.Contains('SKIP Lua actual DCS')) $r.Output
+    Save-Tested $suite 2
     $r = Invoke-Upload @('-CheckOnly', '-Tag', "v$version", '-GitHubFixture', $ghQueue)
     Check 'upload: open blockers stop it' ($r.Exit -ne 0 -and $r.Output.Contains('open release blockers') -and $r.Output.Contains('Q48') -and $r.Output.Contains('Q49') -and $r.Output.Contains('Q13') -and -not $r.Output.Contains('Q47 [') -and -not $r.Output.Contains('Q1 [')) $r.Output
     $r = Invoke-Upload @('-CheckOnly', '-Tag', "v$version", '-GitHubFixture', $ghQueue, '-AcceptOpenBlockers', 'Q48, Q49')
@@ -210,11 +344,9 @@ Intro text | not a table.
     Check 'upload: the upload records its waivers next to the build''s' ($r.Exit -eq 0 -and ($kinds -join ',') -eq 'dcs-skips,matrix,open-blockers') "$($kinds -join ',') / $($r.Output)"
     Check 'upload: the matrix waiver says what it lifted' (@($after.waivers | Where-Object kind -eq 'matrix')[0].detail -eq 'nothing (the matrix passed)' -and @($after.waivers | Where-Object kind -eq 'matrix')[0].reason -eq 'fixture: no headset')
     Check 'upload: the waivers are printed before the upload' ($r.Output.IndexOf('WAIVED: matrix') -ge 0 -and $r.Output.IndexOf('WAIVED: matrix') -lt $r.Output.IndexOf('gh (fixture, not run): release upload')) $r.Output
-    $failedRun = Join-Path $scratch 'matrix/fail'
-    Write-File (Join-Path $failedRun 'results.json') "{`"schema`":1,`"partial`":false,`"created`":`"2026-12-13T11:00:00`",`"package`":{`"cliVersion`":`"DCS Control $version`"}}"
-    Write-File (Join-Path $failedRun 'GATE.json') '{"verdict":"fail","flags":1,"baseline":{"label":"previous"}}'
+    $failedRun = New-MatrixRun 'fail' @{} @{ verdict = 'fail' }
     & $writeBuilt
-    $out = & pwsh -NoProfile -File $upload -ReleaseFolder $folder -ReleaseNotes $notes -MatrixResults (Join-Path $failedRun 'results.json') -Tag "v$version" -GitHubFixture $ghNoQueue -MatrixWaiver 'fixture: gate failed on purpose' *>&1 | ForEach-Object { "$_" }
+    $out = & pwsh -NoProfile -File $upload -ReleaseFolder $folder -ReleaseNotes $notes -MatrixResults $failedRun -Tag "v$version" -GitHubFixture $ghNoQueue -MatrixWaiver 'fixture: gate failed on purpose' *>&1 | ForEach-Object { "$_" }
     $after = Get-Content -LiteralPath $buildRecord -Raw | ConvertFrom-Json -AsHashtable
     $matrixWaiver = @($after.waivers | Where-Object kind -eq 'matrix')[0]
     Check 'upload: a waived failing matrix records the failure it lifted' ($LASTEXITCODE -eq 0 -and $matrixWaiver.detail -like '*did not pass*') "$($matrixWaiver.detail) / $($out -join ' ')"

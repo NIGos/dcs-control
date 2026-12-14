@@ -76,7 +76,7 @@ Check 'scene: fps cap' ($g.info.fpsCap -eq 45.0)
 
 # ---- the gate ------------------------------------------------------------------------------------------------------
 function New-Part([double]$Rt, [double]$RtSe, [double]$P95 = 0, [double]$P95Se = 0.2) {
-  [ordered]@{ status = 'ok'; offArm = 'stock'; metrics = [ordered]@{ render_thread_ms = [ordered]@{ off = 10; on = 10 * (1 + $Rt / 100); changePct = $Rt; sePct = $RtSe }; p95_ms = [ordered]@{ off = 23; on = 23; changePct = $P95; sePct = $P95Se } } }
+  [ordered]@{ status = 'ok'; offArm = 'stock'; metrics = [ordered]@{ render_thread_ms = [ordered]@{ off = 10; on = 10 * (1 + $Rt / 100); changePct = $Rt; sePct = $RtSe; nPairs = 8 }; p95_ms = [ordered]@{ off = 23; on = 23; changePct = $P95; sePct = $P95Se; nPairs = 8 } } }
 }
 function New-Res($Parts, [string]$Id = 'stock-sparse', [string]$Status = 'ok') {
   [ordered]@{ schema = 1; matrixVersion = 1; label = 't'; package = @{ cliVersion = 'x'; payloadSha256 = 'ab' }; scenes = @([ordered]@{ id = $Id; status = $Status; fpsCap = 45; parts = $Parts }) } | ConvertTo-Json -Depth 8 | ConvertFrom-Json
@@ -124,6 +124,29 @@ $two = [ordered]@{ schema = 1; matrixVersion = 1; scenes = @((New-Res ([ordered]
 $all = Compare-MatrixResults $pb $two $gate
 Check 'gate: scene absent from a partial baseline -> note only' (@($all | Where-Object { $_.flag }).Count -eq 0 -and @($all | Where-Object { $_.scene -eq 'atmosx-dense' -and $_.rule -eq 'note' }).Count -ge 1)
 
+# A metric that cannot be judged refuses: it would pass by its own noise, or by its absence.
+function Edit-Res([scriptblock]$Edit) { $x = New-Res ([ordered]@{ engine = (New-Part -10 0.5); prefetch = (New-Part 0.5 0.7) }); & $Edit $x.scenes[0].parts.engine | Out-Null; $x }
+foreach ($case in @(
+    @{ Name = 'SE 4658 % on 5 pairs'; Edit = { param($e) $e.metrics.render_thread_ms.changePct = 900; $e.metrics.render_thread_ms.sePct = 4658; $e.metrics.render_thread_ms.nPairs = 5 } }
+    @{ Name = 'one pair'; Edit = { param($e) $e.metrics.render_thread_ms.nPairs = 1 } }
+    @{ Name = 'no pair count'; Edit = { param($e) $e.metrics.render_thread_ms.PSObject.Properties.Remove('nPairs') } }
+    @{ Name = 'no standard error'; Edit = { param($e) $e.metrics.render_thread_ms.sePct = $null } }
+    @{ Name = 'no render-thread time'; Edit = { param($e) $e.metrics.PSObject.Properties.Remove('render_thread_ms') } }
+    @{ Name = 'no p95'; Edit = { param($e) $e.metrics.PSObject.Properties.Remove('p95_ms') } }
+    @{ Name = 'p95 on one pair'; Edit = { param($e) $e.metrics.p95_ms.nPairs = 1 } })) {
+  $bad = Edit-Res $case.Edit
+  foreach ($side in @(@{ Name = 'current'; Old = $base; New = $bad }, @{ Name = 'the baseline'; Old = $bad; New = $base })) {
+    $fl = @(Get-Flags $side.Old $side.New)
+    Check "gate: $($case.Name) in $($side.Name) -> missing flag" ($fl.Count -eq 1 -and $fl[0].rule -eq 'missing' -and $fl[0].part -eq 'engine') (Get-Texts $fl)
+  }
+}
+$noP95 = Edit-Res { param($e) $e.metrics.PSObject.Properties.Remove('p95_ms') }
+Check 'gate: a bench without p95 in both runs -> flag' (@(Get-Flags $noP95 $noP95).Count -eq 1)
+$water = Edit-Res { param($e) $e.metrics.PSObject.Properties.Remove('p95_ms'); $e | Add-Member -NotePropertyName engaged -NotePropertyValue $true }
+Check 'gate: the water part without p95 in both runs -> note only' (@(Get-Flags $water $water).Count -eq 0) (Get-Texts (Get-Flags $water $water))
+$idle = Edit-Res { param($e) $e.metrics.PSObject.Properties.Remove('p95_ms'); $e | Add-Member -NotePropertyName engaged -NotePropertyValue $false }
+Check 'gate: a part that never engaged -> flag' (@(Get-Flags $water $idle).Count -eq 1)
+
 # ---- compare-matrix.ps1 exit codes ----------------------------------------------------------------------------------
 $cmp = Join-Path $T 'compare-matrix.ps1'
 $bf = Join-Path $tmp 'b.json'; $cf = Join-Path $tmp 'c.json'; $xf = Join-Path $tmp 'bad.json'
@@ -132,6 +155,8 @@ New-Res ([ordered]@{ engine = (New-Part -10 0.5); prefetch = (New-Part 0.5 0.7) 
 & pwsh -NoProfile -File $cmp -Baseline $bf -Current $cf -Quiet; Check 'compare-matrix: pass -> exit 0' ($LASTEXITCODE -eq 0) $LASTEXITCODE
 New-Res ([ordered]@{ engine = (New-Part -5 0.5); prefetch = (New-Part 0.5 0.7) }) | ConvertTo-Json -Depth 9 | Set-Content $cf
 & pwsh -NoProfile -File $cmp -Baseline $bf -Current $cf -Quiet -Markdown (Join-Path $tmp 'g.md') -Json (Join-Path $tmp 'g.json'); Check 'compare-matrix: regression -> exit 1' ($LASTEXITCODE -eq 1) $LASTEXITCODE
+$gi = (Get-Content (Join-Path $tmp 'g.json') -Raw | ConvertFrom-Json).baseline
+Check 'compare-matrix: GATE.json names the baseline''s measured scenes and whether it was partial' ((@($gi.scenes) -join ',') -eq 'stock-sparse' -and $gi.partial -eq $false) ($gi | ConvertTo-Json -Compress)
 Check 'compare-matrix: markdown and json written' ((Get-Content (Join-Path $tmp 'g.md') -Raw) -match 'FAIL, 1 flag' -and (Get-Content (Join-Path $tmp 'g.json') -Raw | ConvertFrom-Json).verdict -eq 'fail')
 Set-Content $xf '{ not json'
 & pwsh -NoProfile -File $cmp -Baseline $bf -Current $xf -Quiet *> $null; Check 'compare-matrix: unusable input -> exit 2' ($LASTEXITCODE -eq 2) $LASTEXITCODE

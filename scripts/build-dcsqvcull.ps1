@@ -5,11 +5,14 @@
 # this script without -Research always builds with the research flag off. The SRV tail trim (DCSQV_DEV_SRVTRIM, W-18)
 # is in every build since 2026-12-13: it shipped on by default with State filter (97c5d53f) but the release payload
 # still had the stand-in (review of 4c7af9b9..7e02de74). -SrvTrim is kept as a no-op for old command lines.
-param([switch]$Research, [switch]$SrvTrim)
+# -BuildOnly: the two DLLs only, no tests and no stamp (build-release.ps1 -Sign reads their hashes before the long tests).
+param([switch]$Research, [switch]$SrvTrim, [switch]$BuildOnly)
 $ErrorActionPreference = 'Stop'
 $workspaceRoot = Split-Path -Parent $PSScriptRoot
 . (Join-Path $PSScriptRoot 'build-jobs.ps1')  # Get-BuildJobs: the compile jobs at once
 $wrapper = Join-Path $PSScriptRoot 'msvc.cmd'
+. (Join-Path $PSScriptRoot 'test-cache.ps1')
+Assert-FullTestRun 'DcsQvCull'
 # The shared-memory contract headers this module shares with the pupil shift layer must match (the OFXR copies are
 # checked by the OFXR build).
 & (Join-Path $PSScriptRoot 'check-contracts.ps1') -Only 'native/'
@@ -27,11 +30,16 @@ if ($dev) { Write-Host "DcsQvCull developer build ($($flags -join ' ')) in $buil
 # Binaural audio: the payload compiles BinauralCore from native/binaural/src (its own harness: scripts/build-binaural.ps1).
 & $wrapper cmake -S (Join-Path $workspaceRoot 'native/dcsqvcull') -B $build -G Ninja -DCMAKE_BUILD_TYPE=Release @flags
 if ($LASTEXITCODE -ne 0) { throw 'DcsQvCull configuration failed.' }
+if ($BuildOnly) {
+    & $wrapper cmake --build $build --parallel (Get-BuildJobs) --target DcsQvCull DcsQvCullPayload
+    if ($LASTEXITCODE -ne 0) { throw 'DcsQvCull build failed.' }
+    Write-Host 'DcsQvCull built (-BuildOnly): no test was run and no build stamp written.'
+    return
+}
 & $wrapper cmake --build $build --parallel (Get-BuildJobs)
 if ($LASTEXITCODE -ne 0) { throw 'DcsQvCull build failed.' }
 # The tests write reports and bench files into their working folder and read back the newest: they start from an
 # empty one, so a report left by an earlier run is never read instead of this run's.
-. (Join-Path $PSScriptRoot 'test-cache.ps1')
 # The tests' inputs from this repository, unless the caller names others: the far-depth test loads this Quad Views
 # build, and the shared-memory layout test compares the module's copy of the header with the pupil shift layer's.
 # Set for this script only, so a later build in the same session (another checkout, the pupil shift tests' cache) never
@@ -59,7 +67,10 @@ $stockDcsBin = [Environment]::GetEnvironmentVariable('DCS_BIN')
 $stockFxo = if ($stockDcsBin) { Join-Path (Split-Path -Parent $stockDcsBin) 'Bazar/shaders/fxo/fxo.edcz' }
 if ($stockFxo -and (Test-Path -LiteralPath $stockFxo) -and (Get-Command py -ErrorAction SilentlyContinue)) {
     $stockDir = Join-Path $build 'stock-dxbc'
+    # Emptied first: a kernel the install no longer ships must be missing, not yesterday's.
+    if (Test-Path -LiteralPath $stockDir) { Remove-Item -LiteralPath $stockDir -Recurse -Force }
     & py -3 -I (Join-Path $workspaceRoot 'native/dcsqvcull/tools/extract_stock_dxbc.py') --fxo $stockFxo --out $stockDir
+    if ($LASTEXITCODE -ne 0) { Write-Warning "DcsQvCull tests: the stock kernels were not all extracted (exit $LASTEXITCODE): what is missing is named below." }
     $stockSets = [ordered]@{
         QV_R34_STOCK_DIR = @('7fa44bc571591d74ca45a2e8eb14de88', 'e04d8a271d158223394c66f6bb4ad4f5', 'e492c7c173036520cf5b41c1021bd63d')
         QV_R36_STOCK_DIR = @('e837e87ef7fd45cada7f58d459f1d775', '8d918e57ed41b3c3389fee74bb5de7ce')
@@ -102,18 +113,18 @@ try {
         $skipList = Join-Path $build 'test-skips.txt'
         Remove-Item -LiteralPath $skipList -Force -ErrorAction SilentlyContinue
         $skips = [Collections.Generic.List[string]]::new()
-        $readSkips = { foreach ($line in @(Get-Content -LiteralPath $lastTest -ErrorAction SilentlyContinue | Where-Object { $_ -match '^\s*SKIP ' })) { $skips.Add($line.Trim()) } }
+        $readSkips = { foreach ($line in @(Get-Content -LiteralPath $lastTest -ErrorAction SilentlyContinue | Where-Object { $_ -match '^\s*SKIP |: no device, .*skipped$' })) { $skips.Add($line.Trim()) } }
         Remove-Item -LiteralPath $lastTest -Force -ErrorAction SilentlyContinue
         # Side by side (at most 8 programs, one of them on the GPU): the DcsQvCullTests
         # shards (test/qv_shard.h) and the small programs; LastTest.log still holds every test's whole output, one after the other.
-        & $wrapper ctest --test-dir $build --output-on-failure -LE alone --parallel ([Math]::Min(8, (Get-BuildJobs))) 2>&1 | Tee-Object -FilePath $testLog
+        & $wrapper ctest --test-dir $build --output-on-failure --no-tests=error -LE alone --parallel ([Math]::Min(8, (Get-BuildJobs))) 2>&1 | Tee-Object -FilePath $testLog
         $testExit = $LASTEXITCODE
         & $readSkips
         if ($testExit -eq 0 -and -not $timingSkip) {
             $timingPriority = Enter-TimingPriority  # Normal priority for the timing run, also in a BelowNormal build
             try {
                 Remove-Item -LiteralPath $lastTest -Force -ErrorAction SilentlyContinue
-                & $wrapper ctest --test-dir $build --output-on-failure -L alone 2>&1 | Tee-Object -FilePath $testLog -Append
+                & $wrapper ctest --test-dir $build --output-on-failure --no-tests=error -L alone 2>&1 | Tee-Object -FilePath $testLog -Append
                 $testExit = $LASTEXITCODE
             } finally { Exit-TimingPriority $timingPriority }
             & $readSkips
