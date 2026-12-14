@@ -47,7 +47,10 @@ if ($Cached -and $commit -and -not $Only -and (Test-Path -LiteralPath $record) -
 $python = @(Get-PythonCommand)
 $held = Enter-QuietShared 'script tests'
 [Diagnostics.Process]::GetCurrentProcess().PriorityClass = 'BelowNormal'  # the tests' processes inherit it
-try { $results = @($tests | ForEach-Object -ThrottleLimit ([Math]::Max(2, [Math]::Min(6, [Environment]::ProcessorCount / 4))) -Parallel {
+# test-quiet-lock.ps1 starts processes and times their turns: alone first, the rest side by side.
+$alone = @($tests | Where-Object { $_ -eq 'scripts/test-quiet-lock.ps1' }); $together = @($tests | Where-Object { $_ -notin $alone })
+$jobs = [Math]::Max(2, [Math]::Min(6, [Environment]::ProcessorCount / 4))
+try { $results = @(foreach ($group in @{ Tests = $alone; Jobs = 1 }, @{ Tests = $together; Jobs = $jobs }) { $group.Tests | ForEach-Object -ThrottleLimit $group.Jobs -Parallel {
     $test = $_; $path = Join-Path $using:root $test; $clock = [Diagnostics.Stopwatch]::StartNew()
     $command = if ($test -like '*.py') { @($using:python) + @('-I', $path) } else { @('pwsh', '-NoProfile', '-File', $path) }
     # A reader test that runs this repository's other tools is told which checkout (its default is a fixed folder).
@@ -56,9 +59,9 @@ try { $results = @($tests | ForEach-Object -ThrottleLimit ([Math]::Max(2, [Math]
     $result = [pscustomobject]@{ Name = $test; Exit = $LASTEXITCODE; Seconds = $clock.Elapsed.TotalSeconds; Output = $output }
     Write-Host ('{0} {1} ({2:0.0} s)' -f $(if ($result.Exit -eq 0) { 'ok    ' } else { 'FAILED' }), $test, $result.Seconds)
     $result
-}) } finally { if ($held) { [void](Exit-QuietShared) } }
+} }) } finally { if ($held) { [void](Exit-QuietShared) } }
 $failed = @($results | Where-Object { $_.Exit -ne 0 })
-foreach ($one in $failed) { Write-Host "==== $($one.Name) (exit $($one.Exit))"; $one.Output | Select-Object -Last 40 | ForEach-Object { Write-Host "  $_" } }
+foreach ($one in $failed) { Write-Host "==== $($one.Name) (exit $($one.Exit))"; @($one.Output | Where-Object { $_ -cmatch '\bFAIL' }) + @($one.Output | Select-Object -Last 25) | ForEach-Object { Write-Host "  $_" } }
 $skips = @($results | ForEach-Object { $name = $_.Name; $_.Output | Where-Object { $_ -cmatch '^\s*SKIP\b' } | ForEach-Object { "$name`: $($_.Trim())" } })
 if ($skips.Count) { Write-Host "skipped checks:`n  $($skips -join "`n  ")" }
 $ok = -not $failed.Count -and $results.Count -eq $tests.Count
