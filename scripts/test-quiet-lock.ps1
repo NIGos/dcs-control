@@ -212,7 +212,7 @@ try {
     Clear-Lane
     # The scripts that take the lock use these (no hand-rolled take or release left in them)
     $root = Split-Path -Parent $PSScriptRoot
-    foreach ($s in 'scripts\cheeky-a1-gpu-gate.ps1', 'tools\bench\copybench\run.ps1', 'tools\bench\evictshare\run.ps1', 'tools\rig\bf.ps1', 'tools\rig\bfloop.ps1', 'tools\rig\run-scenario.ps1', 'native\dcsqvcull\tools\cb_upload_bench\run.ps1') {
+    foreach ($s in 'scripts\cheeky-a1-gpu-gate.ps1', 'tools\bench\copybench\run.ps1', 'tools\bench\evictshare\run.ps1', 'tools\rig\bf.ps1', 'tools\rig\bfloop.ps1', 'tools\rig\run-scenario.ps1', 'native\dcsqvcull\tools\cb_upload_bench\run.ps1', 'native\dcsqvcull\tools\cb_share_bench\run.ps1') {
         $text = Get-Content -LiteralPath (Join-Path $root $s) -Raw
         Check "$s takes the lock with Enter-QuietLock and releases it with Exit-QuietLock" ($text -match 'Enter-QuietLock' -and $text -match 'Exit-QuietLock' -and $text -notmatch 'Set-Content[^\r\n]*\$lock\b' -and $text -notmatch 'Remove-Item[^\r\n]*\$lock\b' -and $text -notmatch 'Remove-Item[^\r\n]*\$Lock\b')
     }
