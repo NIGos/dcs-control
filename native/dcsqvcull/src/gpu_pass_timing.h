@@ -49,6 +49,28 @@
 // the code and vtable pointers found in the pass object (module+RVA), so the
 // costly calls can be looked up in the binaries.
 //
+// Pass identity (audit 2026-12-14, Fable PART1-TOOLS T1 / Codex 1.6 A): every
+// event carries the pass's identity captured at the boundary, while the pass
+// object is valid (pass_ident.h IdOf: vtable and inline name, interned; one
+// identity per object for PassData / SimplePassData, with a snapshot for the
+// per-call description). Analyze and Report name events, pipeline statistics,
+// context-op counts and the per-call list from that identity only; they never
+// read a pass object (DCS frees and reuses them: 17.85 ms of GPU under a blank
+// name in the 2026-12-12 cockpit map). The pass pointer stays in the event for
+// begin/end matching within a frame (compared, never read).
+//
+// Modes ([Suite] GpuPassTimingMode, audit 2026-12-14 Codex 1.6 B). full (0,
+// default): as above, with the context-op hooks. timestamps (1): the light
+// mode below (timestamps at the existing pass boundaries and the xrEndFrame
+// wrapper only: no context-table hook, no re-patching, no per-pass op counts,
+// no pipeline statistics), and frames are read back only once kReadDelay
+// frames have ended after them (fewer GetData calls on frames still in
+// flight). It does not count as context-table hooks for cockpit ipd's
+// configuration-time refusal (GpuTimingHooksContext in main/config.inc), and
+// fixation depth / far depth / colour / masks arm as without it (their
+// runtime checks look at g_opsHooked, false here). The suite logs the mode and
+// the production features' engagement counters over the timed window.
+//
 // Included once from main.cpp after pass_timing.h, d3dstate.h, shadow_inst.h,
 // split_filter.h, pass_flush.h and the globals it uses (Log, g_qpcToUs, HookSlot).
 #pragma once
@@ -116,11 +138,13 @@ constexpr int kMaxStats = 256;      // statistics query pairs per frame (outermo
 // "ops 1" (inside passes; pass = the op index for both), kCal = clock calibration.
 enum EvType : uint8_t { kBegin, kEnd, kXrBegin, kXrEnd, kOpBegin, kOpEnd, kCal };
 struct Event {
-  void* pass;
+  void* pass;         // kBegin / kEnd: the pass object, compared only (begin/end matching), never read
   uint8_t type;
   uint8_t depth;
   uint16_t kind = 0;  // gap_ablate.h (development only): the pass kind while a run classifies, else 0
+  uint32_t id = 0;    // kBegin / kEnd: the pass's identity at its boundary (pass_ident.h), what the reports name
 };
+static_assert(sizeof(Event) == 16, "gpt::Event: the identity fits the existing padding");
 uint16_t g_stampKind = 0;  // render thread: the kind of the pass whose boundary is being stamped (gap_ablate.h)
 
 enum Op {
@@ -140,8 +164,10 @@ struct Counts {
 
 // A frame read back: its events and their GPU ticks.
 struct PassStats {
-  void* pass = nullptr;
+  void* pass = nullptr;  // compared only, never read
   uint64_t ia = 0, vs = 0, cPrims = 0, ps = 0, cs = 0, samples = 0;  // input prims, VS, rasterised prims, PS, CS, samples passed
+  uint32_t id = 0;       // the pass's identity at its begin (pass_ident.h)
+  int casc = -1;         // CascadeShadowPassData's cascade index, read at its begin (-1: none / unreadable)
 };
 struct Done {
   uint64_t serial = 0;
@@ -172,6 +198,8 @@ struct FrameSlot {
   ID3D11Query* pq[kMaxStats] = {};  // pipeline statistics
   ID3D11Query* oq[kMaxStats] = {};  // occlusion (samples passed)
   void* sPass[kMaxStats] = {};
+  uint32_t sId[kMaxStats] = {};
+  int8_t sCasc[kMaxStats] = {};
   int ns = 0;
   int sOpen = -1, sDepth = 0;
   bool sBroken = false;  // a pair was ended by the frame end, not by its pass
@@ -200,6 +228,10 @@ std::atomic<int> g_want{0};          // suite: 1 measure, 0 stop
 // no context-op hooks, no table re-patching, no per-pass op counters; set
 // before g_want and fixed while active.
 std::atomic<bool> g_light{false};
+// Frames read back only once this many more frames have ended after them ([Suite] GpuPassTimingMode=timestamps:
+// kReadDelay; 0 = as soon as ready); set before g_want, fixed while active. Deactivation reads every frame left.
+constexpr int kReadDelay = 2;
+std::atomic<int> g_readDelay{0};
 // GpuPassStats: set by the suite before Measure; g_statsOn is fixed per session.
 std::atomic<bool> g_statsWanted{false};
 std::atomic<bool> g_statsOn{false};
@@ -215,12 +247,22 @@ uint64_t g_rSerial = 0;
 uint64_t g_rFrameAtOpen = 0;
 bool g_rXrSeen = false;              // xrEndFrame ended since the frame opened
 Counts* g_rStack[kMaxDepth];
+void* g_rStackPass[kMaxDepth];
+uint32_t g_rStackId[kMaxDepth];
 int g_rSp = 0;
 Counts* g_rSavedCur = nullptr;
 uint64_t g_rOverheadTicks = 0;       // QPC ticks spent in our render-thread code
 
 thread_local Counts* t_cur = nullptr;  // innermost pass on the render thread
-std::unordered_map<void*, Counts> g_passCounts;  // render thread while active
+// Context-op counts by the pass's identity at its begin (pass_ident.h; named from it); render thread while active.
+std::unordered_map<uint32_t, Counts> g_passCounts;
+// Render thread while active: the pass object and identity at each nesting depth (an end reuses its begin's
+// identity), and the innermost pass (measure_kit.h's census; full mode), maintained with t_cur.
+void* g_rIdPass[kMaxDepth] = {};
+uint32_t g_rIdAt[kMaxDepth] = {};
+void* g_rCurPass = nullptr;
+uint32_t g_rCurId = 0;
+pident::Counters g_identFrom;  // pass identity counters at the session's start (the report's "this phase")
 Counts g_xrCounts;
 std::atomic<uint64_t> g_outside[kOpCount];
 
@@ -280,7 +322,7 @@ inline void Rearm(Ctx* c, int op) {
 // gap_ablate.h (development only, plan line "ops 1"): a timestamp pair around each copy / clear / dispatch DCS issues
 // inside a pass, so the part of a pass that is not draws can be sized (events kOpBegin / kOpEnd, pass = the op).
 // One relaxed load when no gap run asked for it.
-void Stamp(EvType type, void* pass, int depth);
+void Stamp(EvType type, void* pass, int depth, uint32_t id = 0);
 struct OpStamp {
   bool on;
   int op;
@@ -556,7 +598,8 @@ bool TryRead(FrameSlot& f) {
         ++g_s.statsLate;
         break;
       }
-      d.stats[i] = {f.sPass[i], p.IAPrimitives, p.VSInvocations, p.CPrimitives, p.PSInvocations, p.CSInvocations, smp};
+      d.stats[i] = {f.sPass[i], p.IAPrimitives, p.VSInvocations, p.CPrimitives, p.PSInvocations, p.CSInvocations, smp,
+                    f.sId[i], f.sCasc[i]};
     }
     if (!d.stats.empty()) ++g_s.statsRead;
   }
@@ -567,15 +610,18 @@ bool TryRead(FrameSlot& f) {
   return true;
 }
 
-// Reads every ended frame that is ready, oldest first.
-void Poll() {
-  for (uint64_t k = g_rSerial > kRing ? g_rSerial - kRing : 0; k < g_rSerial; ++k) {
+// Reads every ended frame that is ready, oldest first; with g_readDelay, only frames that ended at least that many
+// frames ago (last: every one, at deactivation).
+void Poll(bool last = false) {
+  const uint64_t delay = last ? 0 : static_cast<uint64_t>(std::max(0, g_readDelay.load(std::memory_order_relaxed)));
+  const uint64_t end = g_rSerial > delay ? g_rSerial - delay : 0;
+  for (uint64_t k = g_rSerial > kRing ? g_rSerial - kRing : 0; k < end; ++k) {
     FrameSlot& f = g_ring[k % kRing];
     if (f.pending && f.serial == k && !TryRead(f)) break;  // later frames are not done either
   }
 }
 
-void Stamp(EvType type, void* pass, int depth) {
+void Stamp(EvType type, void* pass, int depth, uint32_t id) {
   if (g_rOpen < 0) return;
   FrameSlot& f = g_ring[g_rOpen];
   if (f.n >= kMaxEvents) {
@@ -588,7 +634,7 @@ void Stamp(EvType type, void* pass, int depth) {
     f.cpu[f.n] = q.QuadPart;  // issue time: the stamp cannot run on the GPU before it
   }
   g_ctx->End(f.ts[f.n]);
-  f.ev[f.n] = {pass, static_cast<uint8_t>(type), static_cast<uint8_t>(depth < 255 ? depth : 255), g_stampKind};
+  f.ev[f.n] = {pass, static_cast<uint8_t>(type), static_cast<uint8_t>(depth < 255 ? depth : 255), g_stampKind, id};
   ++f.n;
 }
 
@@ -617,8 +663,10 @@ void OpenFrame() {
   gap::FrameOpen(f.serial);  // development only (one relaxed load unless a gap run classifies)
 }
 
-// GpuPassStats: the outermost pass's query pair (render thread, non-light).
-void StatsBoundary(void* pass, bool begin, int depth) {
+int CascadeOfGuarded(void* pass);  // below
+// GpuPassStats: the outermost pass's query pair (render thread, non-light). The identity and, for a cascade, its
+// index are kept now, while the pass object is valid (the report reads neither from the object).
+void StatsBoundary(void* pass, bool begin, int depth, uint32_t id) {
   if (g_rOpen < 0) return;
   FrameSlot& f = g_ring[g_rOpen];
   if (begin) {
@@ -630,6 +678,8 @@ void StatsBoundary(void* pass, bool begin, int depth) {
     g_ctx->Begin(f.pq[f.ns]);
     g_ctx->Begin(f.oq[f.ns]);
     f.sPass[f.ns] = pass;
+    f.sId[f.ns] = id;
+    f.sCasc[f.ns] = static_cast<int8_t>(CascadeOfGuarded(pass));  // one guarded load; used for "(shadow)" kinds only
     f.sOpen = f.ns++;
     f.sDepth = depth;
   } else if (f.sOpen >= 0 && depth == f.sDepth && f.sPass[f.sOpen] == pass) {
@@ -671,6 +721,9 @@ bool Activate() {
   g_rOpen = -1;
   g_rSp = 0;
   t_cur = nullptr;
+  g_rCurPass = nullptr;
+  g_rCurId = 0;
+  for (int i = 0; i < kMaxDepth; ++i) g_rIdPass[i] = nullptr;
   g_rt = GetCurrentThreadId();
   g_active = true;
   return true;
@@ -690,9 +743,11 @@ void Deactivate() {
     g_ctx->End(g_ring[g_rOpen].disjoint);
     g_rOpen = -1;
   }
-  Poll();
+  Poll(true);
   WithdrawOps();
   t_cur = nullptr;
+  g_rCurPass = nullptr;
+  g_rCurId = 0;
   g_rSp = 0;
   ReleaseQueries();
   g_active = false;
@@ -735,23 +790,51 @@ void OnBoundary(void* pass, bool begin, int depth) {
     fstart::OnTopPass(a.QuadPart, g_active.load(std::memory_order_relaxed) && g_rOpen >= 0 ? g_ring[g_rOpen].serial
                                                                                             : ~0ull);
   }
+  // The pass's identity, captured now (the object is valid while its execute runs); an end takes its begin's.
+  uint32_t id = pident::kUnreadable;
+  if (g_active.load(std::memory_order_relaxed) && g_rOpen >= 0) {
+    const bool slot = depth >= 0 && depth < kMaxDepth;
+    if (begin) {
+      id = pident::IdOf(pass);
+      if (slot) {
+        g_rIdPass[depth] = pass;
+        g_rIdAt[depth] = id;
+      }
+    } else {
+      id = slot && g_rIdPass[depth] == pass ? g_rIdAt[depth] : pident::IdOf(pass);
+    }
+  }
   if (g_active.load(std::memory_order_relaxed) && g_light.load(std::memory_order_relaxed)) {
-    Stamp(begin ? kBegin : kEnd, pass, depth);
+    Stamp(begin ? kBegin : kEnd, pass, depth, id);
   } else if (g_active.load(std::memory_order_relaxed)) {
     if (g_opsHooked.load(std::memory_order_relaxed)) RepatchOps();
     g_stampKind = g_rOpen >= 0 ? gap::Boundary(pass, begin) : 0;  // development only (0 unless a gap run classifies)
     if (begin) {
       if (depth == 0 && gapat::g_on.load(std::memory_order_relaxed)) gapat::OnTopBegin();
-      Stamp(kBegin, pass, depth);
-      if (g_statsOn.load(std::memory_order_relaxed)) StatsBoundary(pass, true, depth);
-      if (g_rSp < kMaxDepth) g_rStack[g_rSp] = t_cur;
+      Stamp(kBegin, pass, depth, id);
+      if (g_statsOn.load(std::memory_order_relaxed)) StatsBoundary(pass, true, depth, id);
+      if (g_rSp < kMaxDepth) {
+        g_rStack[g_rSp] = t_cur;
+        g_rStackPass[g_rSp] = g_rCurPass;
+        g_rStackId[g_rSp] = g_rCurId;
+      }
       ++g_rSp;
-      t_cur = &g_passCounts[pass];
+      t_cur = &g_passCounts[id];
+      g_rCurPass = pass;
+      g_rCurId = id;
     } else {
-      if (g_rSp > 0 && --g_rSp < kMaxDepth) t_cur = g_rStack[g_rSp];
-      if (g_rSp == 0) t_cur = nullptr;
-      if (g_statsOn.load(std::memory_order_relaxed)) StatsBoundary(pass, false, depth);
-      Stamp(kEnd, pass, depth);
+      if (g_rSp > 0 && --g_rSp < kMaxDepth) {
+        t_cur = g_rStack[g_rSp];
+        g_rCurPass = g_rStackPass[g_rSp];
+        g_rCurId = g_rStackId[g_rSp];
+      }
+      if (g_rSp == 0) {
+        t_cur = nullptr;
+        g_rCurPass = nullptr;
+        g_rCurId = 0;
+      }
+      if (g_statsOn.load(std::memory_order_relaxed)) StatsBoundary(pass, false, depth, id);
+      Stamp(kEnd, pass, depth, id);
       if (depth == 0 && gapat::g_on.load(std::memory_order_relaxed)) gapat::OnTopEnd();
     }
   }
@@ -885,7 +968,7 @@ struct KindStat {
   uint64_t calls = 0;
   std::vector<double> occMs;     // exclusive GPU ms by call order within the frame
   std::vector<uint64_t> occN;
-  std::vector<void*> occPass;    // the pass object of each call (last frame seen)
+  std::vector<uint32_t> occId;   // the pass identity of each call (last frame seen; pass_ident.h Describe)
 };
 // GpuPassStats per kind (sums over the frames that have statistics).
 struct KindPipe {
@@ -908,13 +991,17 @@ struct Result {
   std::map<std::string, KindPipe> pipe;
 };
 
-Result Analyze(std::vector<Done>& done, std::string (*nameOf)(void*)) {
+// nameOf(pass, id): the name of an event's pass. The pass pointers are compared (begin/end matching) and handed to
+// nameOf as a key; nothing here reads them.
+template <class NameFn>
+Result AnalyzeWith(std::vector<Done>& done, NameFn nameOf) {
   Result r;
   std::sort(done.begin(), done.end(), [](const Done& a, const Done& b) { return a.serial < b.serial; });
-  std::unordered_map<void*, std::string> names;
-  auto name = [&](void* p) -> const std::string& {
-    auto it = names.find(p);
-    if (it == names.end()) it = names.emplace(p, nameOf(p)).first;
+  std::map<std::pair<void*, uint32_t>, std::string> names;
+  auto nameKey = [&](void* p, uint32_t id) -> const std::string& {
+    const std::pair<void*, uint32_t> k{p, id};
+    auto it = names.find(k);
+    if (it == names.end()) it = names.emplace(k, nameOf(p, id)).first;
     return it->second;
   };
   struct Open {
@@ -960,7 +1047,7 @@ Result Analyze(std::vector<Done>& done, std::string (*nameOf)(void*)) {
             st.back().child += incl;
           else
             lastTopEnd = static_cast<int64_t>(t);
-          const std::string& nm = name(e.pass);
+          const std::string& nm = nameKey(e.pass, e.id);
           local[nm] += excl * ms;
           KindStat& k = r.kinds[nm];
           k.inclMs += incl * ms;
@@ -969,11 +1056,11 @@ Result Analyze(std::vector<Done>& done, std::string (*nameOf)(void*)) {
           if (k.occMs.size() <= n) {
             k.occMs.resize(n + 1, 0.0);
             k.occN.resize(n + 1, 0);
-            k.occPass.resize(n + 1, nullptr);
+            k.occId.resize(n + 1, 0);
           }
           k.occMs[n] += excl * ms;
           ++k.occN[n];
-          k.occPass[n] = e.pass;
+          k.occId[n] = e.id;
           break;
         }
         case kXrBegin:
@@ -989,7 +1076,7 @@ Result Analyze(std::vector<Done>& done, std::string (*nameOf)(void*)) {
       ++r.statFrames;
       std::map<std::string, int> socc;
       for (const PassStats& p : d.stats) {
-        const std::string& nm = name(p.pass);
+        const std::string& nm = nameKey(p.pass, p.id);
         KindPipe& kp = r.pipe[nm];
         const size_t n = static_cast<size_t>(socc[nm]++);
         if (n == 0) ++kp.frames;
@@ -1001,6 +1088,8 @@ Result Analyze(std::vector<Done>& done, std::string (*nameOf)(void*)) {
         }
         PassStats& o = kp.occ[n];
         o.pass = p.pass;
+        o.id = p.id;
+        o.casc = p.casc;
         o.ia += p.ia, o.vs += p.vs, o.cPrims += p.cPrims, o.ps += p.ps, o.cs += p.cs, o.samples += p.samples;
         ++kp.occN[n];
       }
@@ -1032,6 +1121,21 @@ Result Analyze(std::vector<Done>& done, std::string (*nameOf)(void*)) {
   return r;
 }
 
+// Named from the pass identities captured at the boundaries (pass_ident.h NameOf in the payload): the reports' way.
+Result Analyze(std::vector<Done>& done, std::string (*nameOf)(uint32_t) = &pident::NameOf) {
+  return AnalyzeWith(done, [nameOf](void*, uint32_t id) { return nameOf(id); });
+}
+// Named by pass pointer, for callers that classified the pointers themselves while the passes ran (vrs_probe.h's
+// tags, three_views.h, w1_water.h): a key only. Never pass a function that reads the object (ptiming::RttiName):
+// it may have been freed or reused since; use the identity overload.
+Result Analyze(std::vector<Done>& done, std::string (*nameOf)(void*)) {
+  return AnalyzeWith(done, [nameOf](void* p, uint32_t) { return nameOf(p); });
+}
+// Both (per_eye_live.h: its stand-in pass pointers by pointer, every other pass by identity).
+Result Analyze(std::vector<Done>& done, std::string (*nameOf)(void*, uint32_t)) {
+  return AnalyzeWith(done, nameOf);
+}
+
 double Mean(const std::vector<double>& v) {
   if (v.empty()) return 0;
   double s = 0;
@@ -1057,6 +1161,7 @@ void ResetState() {
   g_xrCounts = {};
   for (auto& o : g_outside) o = 0;
   g_s = {};
+  g_identFrom = pident::Now();
   g_rOverheadTicks = 0;
   g_rSerial = 0;
   g_rOpen = -1;
@@ -1096,76 +1201,17 @@ void Shutdown() {
   g_active = false;
 }
 
-// "Module.dll+0x1234" for an address inside a loaded image (false: none).
-bool ModRva(const void* p, char* out, size_t cap) {
-  HMODULE m = nullptr;
-  if (reinterpret_cast<uintptr_t>(p) < 0x10000 ||
-      !GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                          static_cast<LPCWSTR>(p), &m) ||
-      !m)
-    return false;
-  wchar_t path[MAX_PATH] = {};
-  GetModuleFileNameW(m, path, MAX_PATH);
-  const wchar_t* base = wcsrchr(path, L'\\');
-  base = base ? base + 1 : path;
-  snprintf(out, cap, "%ls+0x%llx", base,
-           static_cast<unsigned long long>(static_cast<const uint8_t*>(p) - reinterpret_cast<const uint8_t*>(m)));
-  return true;
-}
+// "Module.dll+0x1234" for an address inside a loaded image (false: none); pass_ident.h's, kept here for its callers.
+bool ModRva(const void* p, char* out, size_t cap) { return pident::ModRva(p, out, cap); }
 
-bool Readable(const void* p) {
-  MEMORY_BASIC_INFORMATION mbi{};
-  return reinterpret_cast<uintptr_t>(p) >= 0x10000 && VirtualQuery(p, &mbi, sizeof(mbi)) && mbi.State == MEM_COMMIT &&
-         !(mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD));
-}
+bool Readable(const void* p) { return pident::Readable(p); }
 
-// A pass object's identity (suite thread, SEH): full RTTI name, then up to 6
-// pointers into loaded images within its first 0x200 bytes (its vtable, code
-// pointers, callbacks), and the vtables of heap objects it points to
-// (std::function targets, callback objects), as +offset=module+RVA.
-void DescribeRaw(void* pass, char* out, size_t cap) {
-  ptiming::RttiRaw(pass, out, cap);
-  size_t len = strlen(out);
-  // The pass name copied inline by the pass constructor (length at +8, at most
-  // 32 chars at +0x10; GraphicsCore 0xa9310 for SimplePassData [V], R21):
-  // the only thing that tells the addSimpleRenderingPass calls apart.
-  {
-    const uint8_t* b = static_cast<const uint8_t*>(pass);
-    const uint64_t n = *reinterpret_cast<const uint64_t*>(b + 8);
-    bool printable = n > 0 && n <= 32;
-    for (uint64_t i = 0; printable && i < n; ++i) printable = b[0x10 + i] >= 0x20 && b[0x10 + i] <= 0x7e;
-    if (printable && b[0x10 + n] == 0 && len + n + 12 < cap)
-      len += snprintf(out + len, cap - len, " name \"%.*s\"", static_cast<int>(n), reinterpret_cast<const char*>(b + 0x10));
-  }
-  const void* const* q = static_cast<const void* const*>(pass);
-  int hits = 0;
-  char m[200];
-  for (int i = 0; i < 64 && hits < 6 && len + 8 < cap; ++i) {
-    const void* v = q[i];
-    if (ModRva(v, m, sizeof(m))) {
-      len += snprintf(out + len, cap - len, " +0x%x=%s", i * 8, m);
-      ++hits;
-      continue;
-    }
-    if (!Readable(v)) continue;
-    const void* inner = *static_cast<const void* const*>(v);
-    if (ModRva(inner, m, sizeof(m))) {
-      len += snprintf(out + len, cap - len, " +0x%x->%s", i * 8, m);
-      ++hits;
-    }
-    if (len >= cap) len = cap - 1;
-  }
-}
+// The per-call identification of PassData / SimplePassData calls (full RTTI name, inline name, module pointers in
+// the object) is pass_ident.h Describe: made from the snapshot taken when the object was first seen executing, never
+// from the object at report time (the old DescribeGuarded read the stored pass pointer here).
 
-void DescribeGuarded(void* pass, char* out, size_t cap) {
-  __try {
-    DescribeRaw(pass, out, cap);
-  } __except (EXCEPTION_EXECUTE_HANDLER) {
-    strncpy_s(out, cap, "(pass object not readable)", _TRUNCATE);
-  }
-}
-
-// CascadeShadowPassData: the cascade index at pass+0x60 (data+0, R17 1), -1 if unreadable.
+// CascadeShadowPassData: the cascade index at pass+0x60 (data+0, R17 1), -1 if unreadable. Live objects only (the
+// pass's boundary, contract_frame.h's tap).
 int CascadeOfGuarded(void* pass) {
   __try {
     const int v = *reinterpret_cast<const int*>(static_cast<const uint8_t*>(pass) + 0x60);
@@ -1208,7 +1254,7 @@ void ReportPipe(const Result& r, const std::vector<std::string>& order) {
       if ((o.ps + o.samples) / c < 0.1 * M) continue;
       char extra[160] = "";
       if (shadow) {
-        const int casc = CascadeOfGuarded(o.pass);
+        const int casc = o.casc;  // read at the pass's begin (StatsBoundary), not from the object now
         double area = 0;
         if (casc >= 0 && casc < shrec::kSlots && shrec::g_casc[casc].learn.target)
           area = static_cast<double>(shrec::g_casc[casc].learn.vp[0].Width) * shrec::g_casc[casc].learn.vp[0].Height;
@@ -1224,14 +1270,25 @@ void ReportPipe(const Result& r, const std::vector<std::string>& order) {
   }
 }
 
+// The last session's mode (Begin sets them; Report runs after End).
+bool g_lastLight = false;
+int g_lastDelay = 0;
+
+const char* ModeName(bool light) { return light ? "timestamps" : "full"; }
+
 void Report(uint64_t quadFrames, const std::map<std::string, ptiming::Stat>& cpu) {
   std::vector<Done> done;
   {
     std::lock_guard<std::mutex> lock(g_doneMutex);
     done.swap(g_done);
   }
-  Result r = Analyze(done, [](void* p) -> std::string { return ptiming::RttiName(p); });
+  Result r = Analyze(done, &pident::NameOf);  // named from the identities captured at the boundaries only
   const double opened = static_cast<double>(std::max<uint64_t>(1, g_s.framesOpened));
+  Log("  gpu pass timing: mode %s (%s; frames read back %d frame(s) after they ended)", ModeName(g_lastLight),
+      g_lastLight ? "timestamps at the pass boundaries and xrEndFrame only: no context-table hooks, no op counts, no "
+                    "pipeline statistics"
+                  : "timestamps, context-op hooks and counts per pass, pipeline statistics if [Suite] GpuPassStats",
+      g_lastDelay);
   Log("  gpu passes: %d frames read of %llu measured (disjoint %llu, truncated %llu, dropped unread %llu, missing "
       "%llu), unmatched pass events %llu, passes on other threads %llu",
       r.frames, static_cast<unsigned long long>(g_s.framesOpened), static_cast<unsigned long long>(g_s.disjoint),
@@ -1243,6 +1300,7 @@ void Report(uint64_t quadFrames, const std::map<std::string, ptiming::Stat>& cpu
       "inside a pass)",
       g_rOverheadTicks * g_qpcToUs / 1000.0 / opened, g_s.rehooks / opened, g_s.rearms / opened, g_s.xrCalls / opened,
       static_cast<unsigned long long>(g_s.xrNested));
+  pident::LogSince(g_identFrom, "gpu pass identity");
   if (!r.frames) return;
   Log("  gpu frame: period %.2f ms (p95 %.2f), passes span %.2f ms (p95 %.2f), of which between top-level passes "
       "%.3f ms (p95 %.3f, GPU idle or work issued outside passes)",
@@ -1298,12 +1356,10 @@ void Report(uint64_t quadFrames, const std::map<std::string, ptiming::Stat>& cpu
     Log("  %s calls >= 0.02 ms: full RTTI name, then image pointers in the pass object (+offset=module+RVA; "
         "+offset->: the vtable of an object it points to):",
         w.name.c_str());
-    for (size_t n = 0; n < w.k->occMs.size() && n < w.k->occPass.size(); ++n) {
+    for (size_t n = 0; n < w.k->occMs.size() && n < w.k->occId.size(); ++n) {
       const double msn = w.k->occMs[n] / f;
-      if (msn < 0.02 || !w.k->occPass[n]) continue;
-      char desc[1024] = {};
-      DescribeGuarded(w.k->occPass[n], desc, sizeof(desc));
-      Log("    #%-2zu %.3f ms: %s", n, msn, desc);
+      if (msn < 0.02 || w.k->occId[n] < pident::kFirstId) continue;
+      Log("    #%-2zu %.3f ms: %s", n, msn, pident::Describe(w.k->occId[n]).c_str());  // the snapshot, not the object
     }
   }
   {
@@ -1311,10 +1367,14 @@ void Report(uint64_t quadFrames, const std::map<std::string, ptiming::Stat>& cpu
     for (const Row& w : rows) order.push_back(w.name);
     ReportPipe(r, order);
   }
+  if (g_lastLight) {
+    Log("  context ops per pass kind: not counted (timestamps mode: no context-table hooks)");
+    return;
+  }
   // Context ops by pass kind (innermost pass), per measured frame.
   std::map<std::string, Counts> byName;
   for (auto& kv : g_passCounts) {
-    Counts& c = byName[ptiming::RttiName(kv.first)];
+    Counts& c = byName[pident::NameOf(kv.first)];
     for (int i = 0; i < kOpCount; ++i) c.n[i] += kv.second.n[i];
   }
   std::string hdr;
@@ -1349,7 +1409,8 @@ void Report(uint64_t quadFrames, const std::map<std::string, ptiming::Stat>& cpu
 ID3D11Device* g_sessDev = nullptr;
 ID3D11DeviceContext* g_sessCtx = nullptr;
 
-bool Begin(std::atomic<uint64_t>& frameCounter, bool light) {
+// readDelay: frames read back only once that many more have ended (timestamps mode: kReadDelay).
+bool Begin(std::atomic<uint64_t>& frameCounter, bool light, int readDelay = 0) {
   if (!ptiming::g_orig) {
     Log("  pass timing not installed");
     return false;
@@ -1381,6 +1442,9 @@ bool Begin(std::atomic<uint64_t>& frameCounter, bool light) {
   g_sessDev = dev;
   g_sessCtx = ctx;
   g_light = light;
+  g_readDelay = std::clamp(readDelay, 0, kRing - 2);  // a slot comes round again after kRing frames
+  g_lastLight = light;
+  g_lastDelay = g_readDelay.load();
   const bool xr = InstallXr();
   if (xr) Sleep(100);  // the xrEndFrame thread is known before activation
   ptiming::g_boundary = &OnBoundary;
@@ -1418,6 +1482,7 @@ void End() {
   }
   if (g_s.createFailed) Log("  gpu pass timing: could not start on the render thread (queries or context hooks)");
   g_light = false;
+  g_readDelay = 0;
   g_statsOn = false;
   g_sessCtx->Release();
   g_sessDev->Release();
@@ -1475,13 +1540,20 @@ bool FrameGpu(const Done& d, double* spanMs, double* busyMs, double* xrMs) {
 
 // light: timestamps only (no context-op hooks, no pipeline statistics); for callers whose own table arms must
 // not meet the op hooks (R38's periph inst filter used it; the pass flush bench does).
-void Measure(int ms, std::atomic<uint64_t>& frameCounter, bool light = false) {
-  if (!Begin(frameCounter, light) && !g_sessDev) return;
+// readDelay: see Begin. window (optional): called with true when the timed window starts (the render thread
+// measuring) and with false when it ends, before the report (main/suite.inc: the production features' engagement
+// counters over the window).
+void Measure(int ms, std::atomic<uint64_t>& frameCounter, bool light = false, int readDelay = 0,
+             void (*window)(bool start) = nullptr) {
+  if (!Begin(frameCounter, light, readDelay) && !g_sessDev) return;
   // CPU per pass over the same window, for comparison.
   ptiming::Reset();
   ptiming::g_recording = true;
   const uint64_t f0 = frameCounter.load();
-  if (g_active.load()) Sleep(ms);
+  const bool timed = g_active.load();
+  if (timed && window) window(true);
+  if (timed) Sleep(ms);
+  if (timed && window) window(false);
   ptiming::g_recording = false;
   const uint64_t frames = frameCounter.load() - f0;
   End();

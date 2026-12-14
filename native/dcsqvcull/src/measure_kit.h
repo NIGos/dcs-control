@@ -50,8 +50,10 @@ struct KindRow {
 
 // Per-frame totals per pass kind from the timeline events (pure; offline tested). Frames are the distinct frame ids;
 // the first and the last id are dropped (partial). perFrameTotal: render-thread pass execution per frame (ms).
+// nameOf(event): the payload names the identity captured when the pass ran (e.id, pass_ident.h), never the object.
 std::vector<KindRow> TimelineRows(const std::vector<ptiming::TlEvent>& ev,
-                                  const std::function<std::string(void*)>& nameOf, std::vector<double>* perFrameTotal,
+                                  const std::function<std::string(const ptiming::TlEvent&)>& nameOf,
+                                  std::vector<double>* perFrameTotal,
                                   std::vector<std::pair<uint32_t, std::map<std::string, double>>>* frames) {
   std::set<uint32_t> ids;
   for (const ptiming::TlEvent& e : ev) ids.insert(e.frame);
@@ -59,11 +61,12 @@ std::vector<KindRow> TimelineRows(const std::vector<ptiming::TlEvent>& ev,
   const uint32_t firstId = ids.empty() ? 0 : *ids.begin(), lastId = ids.empty() ? 0 : *ids.rbegin();
   std::map<uint32_t, std::map<std::string, double>> byFrame;
   std::map<std::string, uint64_t> calls;
-  std::unordered_map<void*, std::string> names;
+  std::map<std::pair<void*, uint32_t>, std::string> names;  // (pass, identity): a key only
   for (const ptiming::TlEvent& e : ev) {
     if (trim && (e.frame == firstId || e.frame == lastId)) continue;  // partial frames
-    auto it = names.find(e.pass);
-    if (it == names.end()) it = names.emplace(e.pass, nameOf(e.pass)).first;
+    const std::pair<void*, uint32_t> key{e.pass, e.id};
+    auto it = names.find(key);
+    if (it == names.end()) it = names.emplace(key, nameOf(e)).first;
     byFrame[e.frame][it->second] += e.exclUs / 1000.0;
     calls[it->second]++;
   }
@@ -136,7 +139,7 @@ void PassTimelinePhase(int seconds, std::atomic<uint64_t>& frameCounter, double 
   std::vector<double> tot;
   std::vector<std::pair<uint32_t, std::map<std::string, double>>> perFrame;
   const std::vector<KindRow> rows =
-      TimelineRows(ev, [](void* p) { return ptiming::RttiName(p); }, &tot, &perFrame);
+      TimelineRows(ev, [](const ptiming::TlEvent& e) { return pident::NameOf(e.id); }, &tot, &perFrame);
   if (tot.empty() || !frames) {
     Log("  pass timeline: no frame recorded (%zu events)", ev.size());
     return;
@@ -213,7 +216,8 @@ std::atomic<bool> g_censusReleased{false};
 constexpr int kCensusChains = 32, kCensusSets = 3, kCensusEvery = 4, kCensusQueue = 8;
 constexpr uint32_t kCensusMaxObjects = 1u << 20;
 struct CensusChain {
-  void* pass = nullptr;
+  void* pass = nullptr;  // compared only
+  uint32_t id = 0;       // its identity when the dispatch ran (pass_ident.h: the reported name)
   uint32_t nObj = 0;
   ID3D11Buffer* stage = nullptr;
 };
@@ -231,6 +235,7 @@ struct CensusFrame {
   bool overflow = false;
   std::vector<void*> pass;
   std::vector<std::vector<uint32_t>> counts;
+  std::vector<uint32_t> id;  // per chain, as pass (may be shorter: 0 = unknown)
 };
 std::mutex g_cfMu;
 std::vector<CensusFrame> g_cfQueue;
@@ -248,14 +253,14 @@ void ReleaseCensusBuffers() {
   g_csFrame = ~0ull;
 }
 
-// Innermost GPU-timed pass on the render thread (gpt's counters are keyed by the pass object).
+// Innermost GPU-timed pass on the render thread and its identity (full mode keeps them with t_cur; inside the
+// xrEndFrame wrapper there is none).
 void* InnermostPass() {
   const gpt::Counts* cur = gpt::t_cur;
-  if (!cur) return nullptr;
-  for (auto& kv : gpt::g_passCounts)
-    if (&kv.second == cur) return kv.first;
-  return nullptr;
+  if (!cur || cur == &gpt::g_xrCounts) return nullptr;
+  return gpt::g_rCurPass;
 }
+uint32_t InnermostId() { return InnermostPass() ? gpt::g_rCurId : 0; }
 
 void PollCensus(ID3D11DeviceContext* c) {
   for (int s = 0; s < kCensusSets; ++s) {
@@ -273,6 +278,7 @@ void PollCensus(ID3D11DeviceContext* c) {
       }
       const uint32_t* p = static_cast<const uint32_t*>(m.pData);
       out.pass.push_back(set.c[i].pass);
+      out.id.push_back(set.c[i].id);
       out.counts.emplace_back(p, p + set.c[i].nObj);
       c->Unmap(set.c[i].stage, 0);
     }
@@ -363,6 +369,7 @@ void CensusAfterIndirect(ID3D11DeviceContext* c) {
         c->CopySubresourceRegion(ch.stage, 0, 0, 0, 0, r, 0, &box);
         ch.nObj = nObj;
         ch.pass = InnermostPass();
+        ch.id = InnermostId();
         ++set.n;
         ok = true;
       }
@@ -381,7 +388,8 @@ struct PairStat {
   double excessSum = 0;             // sum over frames of sum(max(0, b - a))
 };
 struct ChainStat {
-  void* pass = nullptr;
+  void* pass = nullptr;  // compared only
+  uint32_t id = 0;       // pass_ident.h identity (the reported name)
   uint32_t nObj = 0;
   uint64_t frames = 0;
   double instances = 0, nonEmpty = 0;  // sums over frames
@@ -410,7 +418,10 @@ void CensusAdd(CensusAcc& acc, const CensusFrame& f) {
   ++acc.frames;
   for (int i = 0; i < n; ++i) {
     ChainStat& cs = acc.chain[static_cast<size_t>(i)];
-    if (!cs.pass) cs.pass = f.pass[static_cast<size_t>(i)];
+    if (!cs.pass) {
+      cs.pass = f.pass[static_cast<size_t>(i)];
+      cs.id = static_cast<size_t>(i) < f.id.size() ? f.id[static_cast<size_t>(i)] : 0;
+    }
     cs.nObj = static_cast<uint32_t>(f.counts[static_cast<size_t>(i)].size());
     ++cs.frames;
     uint64_t inst = 0, ne = 0;
@@ -442,7 +453,8 @@ void CensusAdd(CensusAcc& acc, const CensusFrame& f) {
     }
 }
 
-void CensusReport(const CensusAcc& acc, const std::function<std::string(void*)>& nameOf) {
+// nameOf(chain): the payload names the identity captured when the chain's pass ran (cs.id), never the object.
+void CensusReport(const CensusAcc& acc, const std::function<std::string(const ChainStat&)>& nameOf) {
   Log("  chain census: %llu frames compared (%d calccounters chains per frame; %llu frames with another chain count, "
       "%llu over %d chains); sampled %llu, read back %llu, skipped while busy %llu, dispatches seen %llu, copy "
       "failures %llu",
@@ -457,7 +469,7 @@ void CensusReport(const CensusAcc& acc, const std::function<std::string(void*)>&
     const double f = static_cast<double>(std::max<uint64_t>(1, cs.frames));
     const int callNo = occ[cs.pass]++;
     Log("  chain census #%zu %s call #%d: objects %u, instances %.0f/frame, non-empty objects %.0f/frame", i,
-        cs.pass ? nameOf(cs.pass).c_str() : "(no timed pass)", callNo, cs.nObj, cs.instances / f, cs.nonEmpty / f);
+        cs.pass ? nameOf(cs).c_str() : "(no timed pass)", callNo, cs.nObj, cs.instances / f, cs.nonEmpty / f);
   }
   // Every pair whose counts are contained in at least half of the frames (either direction), and every pair of
   // chains run by the same pass object (the view chains: TerrainModule calls #1-#4, R34 live).
@@ -530,7 +542,7 @@ void ChainCensusPhase(int seconds, std::atomic<uint64_t>& frameCounter,
   if (!g_censusReleased.load())
     Log("  chain census: the render thread did not release the staging buffers (no DispatchIndirect since); kept");
   const std::map<std::string, ptiming::Stat> cpu = ptiming::TakeByName(nullptr, nullptr);
-  CensusReport(acc, [](void* p) { return ptiming::RttiName(p); });
+  CensusReport(acc, [](const ChainStat& cs) { return pident::NameOf(cs.id); });
   if (extra) extra(acc);
   Log("  chain census: GPU pass timing over the same window (the view chains are the TerrainModule calls):");
   gpt::Report(frames, cpu);

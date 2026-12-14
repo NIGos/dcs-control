@@ -304,7 +304,9 @@ Cal Calibrate(const std::vector<gpt::Done>& done, double qpcFreq) {
   return c;
 }
 
-Result Analyze(std::vector<gpt::Done>& done, std::string (*nameOf)(void*), double qpcFreq) {
+// nameOf: the name of a pass identity captured at its boundary (gpt::Event::id; pass_ident.h NameOf in the payload).
+// The pass pointers are never read.
+Result Analyze(std::vector<gpt::Done>& done, std::string (*nameOf)(uint32_t), double qpcFreq) {
   Result r;
   std::sort(done.begin(), done.end(), [](const gpt::Done& a, const gpt::Done& b) { return a.serial < b.serial; });
   r.cal = Calibrate(done, qpcFreq);
@@ -316,10 +318,10 @@ Result Analyze(std::vector<gpt::Done>& done, std::string (*nameOf)(void*), doubl
         skip.insert(d.serial + 1);
         skip.insert(d.serial + 2);
       }
-  std::unordered_map<void*, std::string> names;
-  auto name = [&](void* p) -> const std::string& {
-    auto it = names.find(p);
-    if (it == names.end()) it = names.emplace(p, nameOf(p)).first;
+  std::unordered_map<uint32_t, std::string> names;
+  auto name = [&](uint32_t id) -> const std::string& {
+    auto it = names.find(id);
+    if (it == names.end()) it = names.emplace(id, nameOf(id)).first;
     return it->second;
   };
   for (const gpt::Done& d : done) {
@@ -338,7 +340,7 @@ Result Analyze(std::vector<gpt::Done>& done, std::string (*nameOf)(void*), doubl
       const gpt::Event& e = d.ev[i];
       if (e.type == gpt::kBegin) {
         if (depth++ != 0) continue;
-        const std::string& nm = name(e.pass);
+        const std::string& nm = name(e.id);
         const std::string key = nm + "#" + std::to_string(occ[nm]++);
         if (lastTopEnd >= 0) {
           const size_t ia = static_cast<size_t>(lastTopEnd);
@@ -498,7 +500,7 @@ void Report(const Result& r) {
 // CSV of every attributed frame's top-level passes and outside-pass ops on the
 // QPC clock (ns), for correlation with other QPC-based traces (Nsight Systems'
 // systemClockNs), plus the calibration stamps (drain markers).
-void Dump(const std::vector<gpt::Done>& done, const Cal& cal, double qpcFreq, std::string (*nameOf)(void*)) {
+void Dump(const std::vector<gpt::Done>& done, const Cal& cal, double qpcFreq, std::string (*nameOf)(uint32_t)) {
   FILE* f = nullptr;
   if (_wfopen_s(&f, g_dumpPath.c_str(), L"w") || !f) {
     Log("  gap attribution: could not write %ls", g_dumpPath.c_str());
@@ -530,7 +532,7 @@ void Dump(const std::vector<gpt::Done>& done, const Cal& cal, double qpcFreq, st
             const O o = st.back();
             st.pop_back();
             if (st.size() <= 1) {
-              const std::string nm = nameOf(e.pass);
+              const std::string nm = nameOf(e.id);
               const int k = st.empty() ? occ[nm]++ : -1;
               fprintf(f, "%llu,%s#%d,%zu,%lld,%lld\n", static_cast<unsigned long long>(d.serial), nm.c_str(), k,
                       st.size(), toNs(GpuMs(d, o.i)), toNs(GpuMs(d, i)));
@@ -594,10 +596,9 @@ void Measure(int ms, int calEvery, std::atomic<uint64_t>& frameCounter) {
   }
   std::vector<gpt::Done> done = gpt::TakeDone();
   std::vector<gpt::Done> copy = done;
-  Result r = Analyze(copy, [](void* p) -> std::string { return ptiming::RttiName(p); },
-                     1e6 / g_qpcToUs);
-  if (!g_dumpPath.empty())
-    Dump(copy, r.cal, 1e6 / g_qpcToUs, [](void* p) -> std::string { return ptiming::RttiName(p); });
+  // Named from the identities captured at the boundaries (the pass objects may be freed or reused by now).
+  Result r = Analyze(copy, &pident::NameOf, 1e6 / g_qpcToUs);
+  if (!g_dumpPath.empty()) Dump(copy, r.cal, 1e6 / g_qpcToUs, &pident::NameOf);
   {
     std::lock_guard<std::mutex> lock(gpt::g_doneMutex);
     gpt::g_done = std::move(done);

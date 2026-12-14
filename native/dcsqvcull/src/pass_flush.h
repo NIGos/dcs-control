@@ -214,7 +214,8 @@ struct Probe {
   double xrToBeginUs = 0, beginUs = 0, beginToPassUs = 0, xrToPassUs = 0, firstPassUs = 0;
   uint64_t firstPassN = 0;
   std::vector<float> xrToPass;  // per frame (us)
-  void* firstVt = nullptr;      // a first pass object (its name, reported)
+  void* firstVt = nullptr;      // a first pass object (compared only, never read)
+  uint32_t firstId = 0;         // its identity when it ran (pass_ident.h: the reported name)
 };
 Probe g_pr;
 int64_t g_tXrEnd = 0, g_tB0 = 0, g_tB1 = 0;  // render thread
@@ -254,7 +255,10 @@ void ProbeFirstPass(void* pass, int64_t now, bool counterFirst) {
       p.beginToPassUs += (now - g_tB1) * k;
     }
   }
-  if (!p.firstVt) p.firstVt = pass;
+  if (!p.firstVt) {
+    p.firstVt = pass;
+    p.firstId = pident::IdOf(pass);  // now, while the pass runs: the report names this, not the object
+  }
   g_tXrEnd = g_tB0 = g_tB1 = 0;
   g_firstOpen = pass;
   g_tFirst = now;

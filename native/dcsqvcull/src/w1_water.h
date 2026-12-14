@@ -1351,7 +1351,7 @@ Block MeasureBlock(bool on, int frames, std::atomic<uint64_t>& frameCounter, dou
   const uint64_t c1 = RenderThreadCycles(tid), f1 = frameCounter.load();
   ptiming::g_recording = false;
   b.frames = f1 - f0;
-  std::unordered_map<void*, ptiming::Stat> snap;
+  ptiming::StatMap snap;
   double top = 0;
   {
     std::lock_guard<std::mutex> lock(ptiming::g_mutex);
@@ -1362,7 +1362,7 @@ Block MeasureBlock(bool on, int frames, std::atomic<uint64_t>& frameCounter, dou
   {
     std::lock_guard<std::mutex> lock(g_passMu);
     for (const auto& kv : snap) {
-      auto it = g_passObjs.find(kv.first);
+      auto it = g_passObjs.find(kv.first.pass);
       if (it == g_passObjs.end()) continue;
       water += kv.second.inclUs;
       if (it->second >= kMask && it->second <= kSea) kind[it->second - kMask] += kv.second.inclUs;

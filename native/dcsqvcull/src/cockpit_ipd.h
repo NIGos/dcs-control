@@ -6896,7 +6896,7 @@ void Configure(int mode, bool lighting, bool forward, int logFrames, double shif
   g_cfgForeign = foreignConfigured;
   if (mode && foreignConfigured && !g_refusedLogged) {
     g_refusedLogged = true;
-    Log("cockpit ipd: refused: GPU pass timing, GPU dedup or the D3D meter is configured (their context-table hooks "
+    Log("cockpit ipd: refused: GPU pass timing (full mode), GPU dedup or the D3D meter is configured (their context-table hooks "
         "would chain with ours)");
   }
   if (!mode || !foreignConfigured) g_refusedLogged = false;

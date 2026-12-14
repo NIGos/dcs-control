@@ -11,10 +11,13 @@ void* const kB = reinterpret_cast<void*>(0x2000);
 void* const kC = reinterpret_cast<void*>(0x3000);
 void* const kN = reinterpret_cast<void*>(0x4000);
 
-std::string NameOf(void* p) {
-  if (p == kA) return "A";
-  if (p == kB) return "B";
-  if (p == kC) return "C";
+// The pass identity a boundary carries (gpt::Event::id; pass_ident.h ids in the payload): here 1-4 from the
+// stand-in pointers. The analysis names events by it and never reads the pointers.
+uint32_t IdOf(void* p) { return static_cast<uint32_t>(reinterpret_cast<uintptr_t>(p) >> 12); }
+std::string NameOf(uint32_t id) {
+  if (id == IdOf(kA)) return "A";
+  if (id == IdOf(kB)) return "B";
+  if (id == IdOf(kC)) return "C";
   return "N";
 }
 
@@ -29,7 +32,8 @@ struct Builder {
   }
   // gpu and cpu in ms
   Builder& E(gpt::EvType t, void* pass, uint8_t depth, double gpuMs, double cpuMs) {
-    d.ev.push_back({pass, static_cast<uint8_t>(t), depth});
+    const bool op = t == gpt::kOpBegin || t == gpt::kOpEnd;  // pass = the op index there
+    d.ev.push_back({pass, static_cast<uint8_t>(t), depth, 0, op ? 0u : IdOf(pass)});
     d.ticks.push_back(static_cast<uint64_t>(std::llround(gpuMs * 1e6)));
     d.cpu.push_back(static_cast<int64_t>(std::llround(cpuMs * kQpc / 1000.0)));
     return *this;

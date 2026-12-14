@@ -30,6 +30,9 @@
 // measurement, only read; B (and total, rest) include DCS's zone check time, as DCS measured it. The zone check and its
 // decoder are neither hooked, patched nor read here.
 //
+// [Log] FrameBudget (diag_kit.h fbud) also installs this hook (main/diag.inc PhasesTick; the lines only with
+// TerrainPhases=1): it takes DCS's fresh total (+0x15c0) per update, the same read, never a clock around the call.
+//
 // Included once from main.cpp (main/features.inc, after diag_kit.h) inside its anonymous namespace.
 #pragma once
 
@@ -186,6 +189,10 @@ void __fastcall Hook(void* self, void* arg) {
   if (!g_on.load(std::memory_order_relaxed)) return g_orig(self, arg);
   g_inHook.fetch_add(1, std::memory_order_relaxed);
   g_orig(self, arg);  // not timed: the update runs the terrain parse with DCS's zone check (see the header)
+  // [Log] FrameBudget (diag_kit.h fbud): DCS's fresh total for its line, and this read's own cost (our code only,
+  // after DCS's call returned) for its self_us.
+  const bool bud = fbud::g_on.load(std::memory_order_relaxed);
+  const uint64_t r0 = bud ? __rdtsc() : 0;
   Sample s;
   const bool ok = ReadSampleRaw(static_cast<const uint8_t*>(self), &s);
   {
@@ -195,11 +202,13 @@ void __fastcall Hook(void* self, void* arg) {
       ++g_acc.calls;
       ++g_acc.readFails;
     } else {
+      if (bud && Fresh(s.bits[0], g_prev.bits[0], g_havePrev)) fbud::NoteTerrain(s.v[0]);
       Fold(g_acc, s, g_prev, g_havePrev);
       g_prev = s;
       g_havePrev = true;
     }
   }
+  if (bud) fbud::g_extSelf.fetch_add(__rdtsc() - r0, std::memory_order_relaxed);
   g_inHook.fetch_sub(1, std::memory_order_relaxed);
 }
 

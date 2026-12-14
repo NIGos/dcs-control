@@ -13,6 +13,22 @@ void* const kB = reinterpret_cast<void*>(0xB000);
 
 std::string NameOf(void* p) { return p == kA ? "A" : p == kB ? "B" : "?"; }
 
+// Stand-in pass objects with real RTTI and DCS's pass layout (inline name length at +8, up to 32 chars at +0x10):
+// the device test's boundaries carry their identities (pass_ident.h), and the reports name those.
+struct StandInPass {
+  uint64_t len = 0;
+  char name[32] = {};
+  virtual ~StandInPass() = default;
+  void Name(const char* n) {
+    memset(name, 0, sizeof(name));
+    len = strlen(n);
+    memcpy(name, n, len);
+  }
+};
+class AlphaModule : public StandInPass {};
+class BetaModule : public StandInPass {};
+static_assert(offsetof(StandInPass, len) == 8 && offsetof(StandInPass, name) == 0x10, "the pass layout IdOf reads");
+
 // Flushes ctx and waits (event query, up to 30 s) until the GPU finished
 // everything submitted so far. The frames' queries are then ready by the
 // next boundary on a loaded GPU too: no frame is dropped from the ring or
@@ -68,6 +84,12 @@ void Synthetic() {
 }
 
 void Device() {
+  AlphaModule alpha;
+  BetaModule beta;
+  alpha.Name("AlphaPass");
+  beta.Name("BetaPass");
+  void* const pA = &alpha;
+  void* const pB = &beta;
   ID3D11Device* dev = nullptr;
   ID3D11DeviceContext* ctx = nullptr;
   D3D_FEATURE_LEVEL fl = D3D_FEATURE_LEVEL_11_0;
@@ -109,16 +131,16 @@ void Device() {
   constexpr int kFrames = 40;
   for (int f = 0; f < kFrames; ++f) {
     ++frames;
-    gpt::OnBoundary(kA, true, 0);  // activates on the first, opens a frame on each
+    gpt::OnBoundary(pA, true, 0);  // activates on the first, opens a frame on each
     if (f == 0)
       Check(gpt::g_active.load() && vt[DcsQv_ContextSlot("ClearRenderTargetView")] == gpt::kHooks[gpt::kClearRTV],
             "gpu pass timing: active, context table hooked");
     ctx->ClearRenderTargetView(rtv, red);
     ctx->ClearRenderTargetView(rtv, red);
-    gpt::OnBoundary(kB, true, 1);
+    gpt::OnBoundary(pB, true, 1);
     ctx->CopyResource(copy, rt);
-    gpt::OnBoundary(kB, false, 1);
-    gpt::OnBoundary(kA, false, 0);
+    gpt::OnBoundary(pB, false, 1);
+    gpt::OnBoundary(pA, false, 0);
     ctx->ClearRenderTargetView(rtv, f == kFrames - 1 ? green : red);  // outside passes
     WaitGpuIdle(dev, ctx);
   }
@@ -126,13 +148,13 @@ void Device() {
   const int cs = DcsQv_ContextSlot("CopyResource");
   const uint64_t rehooks = gpt::g_s.rehooks;
   d3ds::WriteTablePointer(&vt[cs], before[gpt::kCopyResource]);
-  gpt::OnBoundary(kB, true, 1);
+  gpt::OnBoundary(pB, true, 1);
   Check(vt[cs] == gpt::kHooks[gpt::kCopyResource] && gpt::g_s.rehooks > rehooks,
         "gpu pass timing: re-hook after a rewrite");
-  gpt::OnBoundary(kB, false, 1);
+  gpt::OnBoundary(pB, false, 1);
   WaitGpuIdle(dev, ctx);
   gpt::g_want = 0;
-  gpt::OnBoundary(kA, true, 0);  // deactivates
+  gpt::OnBoundary(pA, true, 0);  // deactivates
   // d3d11's entry: the one from before, or the variant it switched to meanwhile.
   bool restored = true;
   for (int i = 0; i < gpt::kOpCount; ++i) {
@@ -141,8 +163,11 @@ void Device() {
   }
   Check(!gpt::g_active.load() && restored && !gpt::g_queriesReady.load(),
         "gpu pass timing: stopped, every slot restored, queries released");
-  const gpt::Counts& ca = gpt::g_passCounts[kA];
-  const gpt::Counts& cb = gpt::g_passCounts[kB];
+  // Counted per pass identity (captured at the boundary), never per object.
+  const uint32_t idA = pident::IdOf(pA), idB = pident::IdOf(pB);
+  Check(idA >= pident::kFirstId && idB >= pident::kFirstId && idA != idB, "gpu pass timing: stand-in passes identified");
+  const gpt::Counts& ca = gpt::g_passCounts[idA];
+  const gpt::Counts& cb = gpt::g_passCounts[idB];
   printf("     counts: A clear %llu copy %llu, B copy %llu, outside clear %llu, rehooks %llu\n",
          static_cast<unsigned long long>(ca.n[gpt::kClearRTV]), static_cast<unsigned long long>(ca.n[gpt::kCopyResource]),
          static_cast<unsigned long long>(cb.n[gpt::kCopyResource]),
@@ -157,16 +182,16 @@ void Device() {
     done.swap(gpt::g_done);
   }
   const uint64_t read = done.size();
-  gpt::Result r = gpt::Analyze(done, &NameOf);
+  gpt::Result r = gpt::Analyze(done);
   printf("     %llu of %llu frames read (disjoint %llu, dropped %llu), A %.4f ms, B %.4f ms, period %.3f ms\n",
          static_cast<unsigned long long>(read), static_cast<unsigned long long>(gpt::g_s.framesOpened),
          static_cast<unsigned long long>(gpt::g_s.disjoint), static_cast<unsigned long long>(gpt::g_s.dropped),
-         gpt::Mean(r.kinds["A"].perFrame), gpt::Mean(r.kinds["B"].perFrame), gpt::Mean(r.period));
+         gpt::Mean(r.kinds["AlphaModule"].perFrame), gpt::Mean(r.kinds["BetaModule"].perFrame), gpt::Mean(r.period));
   Check(gpt::g_s.framesOpened == kFrames && read + gpt::g_s.disjoint + gpt::g_s.dropped >= kFrames - 2 &&
             read >= kFrames / 2,
         "gpu pass timing: frames ring-buffered and read back without blocking");
-  Check(r.unmatched == 0 && r.kinds["A"].calls == read && r.kinds["B"].calls == read &&
-            r.kinds["A"].inclMs >= r.kinds["B"].inclMs,
+  Check(r.unmatched == 0 && r.kinds["AlphaModule"].calls == read && r.kinds["BetaModule"].calls == read &&
+            r.kinds["AlphaModule"].inclMs >= r.kinds["BetaModule"].inclMs,
         "gpu pass timing: read frames hold the A{B} nesting");
   // The forwarded clears reached d3d11: the last one (green) is in the texture.
   ctx->CopyResource(staging, rt);

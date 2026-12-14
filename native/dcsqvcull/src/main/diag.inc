@@ -4,6 +4,7 @@
 //   B1  [Diag] TerrainItems        terrain_items.h   "terrain items:" / "terrain items view:" / "terrain items B1:"
 //   G6  [Diag] TerrainPhases       terrain_phases.h  "terrain phases:" / "terrain phases B:"
 //   G8b [Diag] FrameMarks          diag_kit.h fmark  ETW provider DcsControl.FrameMarks (+ frame_marks_<time>.tsv at 2)
+//   T2  [Log] FrameBudget          diag_kit.h fbud   "frame budget:" line after every "perf:" line (BudgetPerfTail)
 // Parser: native\dcsqvcull\tools\diag_report.py. Nothing starts before 10 s after the first 3D frame, and nothing in
 // PerceptionOnly. Every instrument is measure only; with every key at 0 nothing is installed.
 namespace diagw {
@@ -22,10 +23,18 @@ struct State {
   bool items = false;
   std::string itemsWhy;
   ULONGLONG itemsLast = 0, itemsRetry = 0;
-  // G6
+  // G6 (also the frame budget's terrain update read)
   bool phases = false;
+  bool phasesLines = false;  // the "terrain phases:" lines are wanted (else the hook serves the frame budget only)
   std::string phasesWhy;
   ULONGLONG phasesLast = 0, phasesRetry = 0;
+  // T2 frame budget
+  bool budget = false, budgetXr = false, budgetCull = false;
+  bool budgetTripped = false;  // the self-cost guard switched it off (until FrameBudget goes 0)
+  int budgetOver = 0;          // lines in a row above FrameBudgetMaxUs
+  ULONGLONG budgetWinStart = 0;
+  fbud::Window budgetWin;
+  uint64_t budgetDrop0 = 0;
   // G8b
   int marks = 0;
   bool contract = false;  // the frame contract (main/contract_tick.inc) keeps the boundary callback in
@@ -187,16 +196,20 @@ void ItemsTick(bool want) {
 }
 
 // ---------------------------------------------------------------------------
-// G6 terrain phases
+// G6 terrain phases (want: the lines; forBudget: the frame budget's terrain update read, same hook)
 // ---------------------------------------------------------------------------
-void PhasesTick(bool want) {
+void PhasesOnLine() {
+  Log("terrain phases: on (every %d s; DCS's own ED_get_time phase fields read after ITerrainGraphicsImpl4 slot 2, not timed by us)",
+      g_cfg.diagTerrainPhasesSec);
+}
+void PhasesTick(bool want, bool forBudget = false) {
   State& s = g_s;
   const ULONGLONG now = GetTickCount64();
-  if (!want) {
+  if (!want && !forBudget) {
     if (s.phases) {
       tphase::Uninstall();
       s.phases = false;
-      Log("terrain phases: off");
+      Log(s.phasesLines ? "terrain phases: off" : "frame budget: terrain update read off");
     }
     s.phasesWhy.clear();
     return;
@@ -205,23 +218,164 @@ void PhasesTick(bool want) {
     if (now < s.phasesRetry) return;
     const std::string why = tphase::Install();
     if (!why.empty()) {
-      if (why != s.phasesWhy) Log("terrain phases: not installed: %s (retried every 10 s)", why.c_str());
+      if (why != s.phasesWhy)
+        Log("%s: not installed: %s (retried every 10 s)", want ? "terrain phases" : "frame budget: terrain update read",
+            why.c_str());
       s.phasesWhy = why;
       s.phasesRetry = now + 10000;
       return;
     }
     s.phases = true;
+    s.phasesLines = want;
     s.phasesLast = now;
-    Log("terrain phases: on (every %d s; DCS's own ED_get_time phase fields read after ITerrainGraphicsImpl4 slot 2, not timed by us)",
-        g_cfg.diagTerrainPhasesSec);
+    if (want)
+      PhasesOnLine();
+    else
+      Log("frame budget: terrain update read on (DCS's own total after ITerrainGraphicsImpl4 slot 2, the G6 hook; not "
+          "timed by us)");
     return;
   }
+  if (want != s.phasesLines) {  // the lines start (a fresh window) or stop; the hook stays for the other user
+    std::vector<std::string> names;
+    tphase::Take(&names);
+    s.phasesLines = want;
+    s.phasesLast = now;
+    if (want)
+      PhasesOnLine();
+    else
+      Log("terrain phases: off (the hook stays for the frame budget)");
+    return;
+  }
+  if (!want) return;
   if (now - s.phasesLast < static_cast<ULONGLONG>(g_cfg.diagTerrainPhasesSec) * 1000) return;
   std::vector<std::string> names;
   const tphase::Acc a = tphase::Take(&names);
   for (const std::string& l : tphase::FormatLines(a, (now - s.phasesLast) / 1000.0, names)) Log("%s", l.c_str());
   s.phasesLast = now;
 }
+
+// ---------------------------------------------------------------------------
+// T2 frame budget ([Log] FrameBudget; the line is written by BudgetPerfTail, after each perf line)
+// ---------------------------------------------------------------------------
+void BudgetStart() {
+  State& s = g_s;
+  // DCS's xrEndFrame wrapper: gpu_pass_timing.h's hook, held while the budget runs (as the black box holds it).
+  if (!gpt::g_xrSlot) {
+    s.budgetXr = gpt::InstallXr();
+    if (s.budgetXr) gpt::g_xrHold.fetch_add(1);
+  } else {
+    gpt::g_xrHold.fetch_add(1);
+    s.budgetXr = true;
+  }
+  // Culling: Visualizer's import of collectRenderablesAggregated (the suite's timeline hook), second observer.
+  s.budgetCull = ctiming::HookAggregatedImport();
+  if (s.budgetCull) ctiming::g_aggBudget.store(&fbud::OnCull);
+  fbud::g_xrOk = s.budgetXr;
+  fbud::g_cullOk = s.budgetCull;
+  fbud::FrameRec r;
+  while (fbud::g_frames.Pop(&r)) {
+  }
+  fbud::g_tupdNs = 0;
+  fbud::g_tupdN = 0;
+  s.budgetDrop0 = fbud::g_frames.dropped.load();
+  s.budgetWin = fbud::Window{};
+  s.budgetWinStart = GetTickCount64();
+  s.budgetOver = 0;
+  fbud::g_gen.fetch_add(1);
+  fbud::g_on = true;
+  dpass::g_users.fetch_or(dpass::kUserBudget);
+  s.budget = true;
+  Log("frame budget: on (a line after each perf line; xrEndFrame %s, culling %s; terrain update from DCS's own timer "
+      "once the G6 hook is in; self-cost guard %d us/frame%s; tsc %.1f MHz)",
+      s.budgetXr ? "hooked" : "not hooked (its time and the time before culling: unattr)",
+      s.budgetCull ? "hooked" : "not hooked (the time after xrEndFrame: unattr)", g_cfg.frameBudgetMaxUs,
+      g_cfg.frameBudgetMaxUs > 0 ? "" : " (off)", g_tscHz / 1e6);
+}
+
+void BudgetStop(const char* why, bool shutdown) {
+  State& s = g_s;
+  if (!s.budget) return;
+  fbud::g_on = false;
+  dpass::g_users.fetch_and(~dpass::kUserBudget);
+  ctiming::g_aggBudget.store(nullptr);
+  if (s.budgetCull) {
+    if (!shutdown) ctiming::UnhookAggregatedImport();  // kept when the suite's timeline installed it
+    s.budgetCull = false;
+  }
+  if (s.budgetXr) {
+    gpt::g_xrHold.fetch_sub(1);
+    if (!gpt::g_sessDev && !shutdown) gpt::UninstallXr();
+    s.budgetXr = false;
+  }
+  fbud::g_xrOk = false;
+  fbud::g_cullOk = false;
+  s.budget = false;
+  Log("frame budget: off (%s)", why);
+}
+
+void BudgetDrain() {
+  State& s = g_s;
+  fbud::FrameRec r;
+  while (fbud::g_frames.Pop(&r)) fbud::AddFrame(s.budgetWin, r, g_tscHz);
+}
+
+// Worker, once a second (TickDiag).
+void BudgetTick(bool want) {
+  State& s = g_s;
+  if (!want) {
+    s.budgetTripped = false;  // FrameBudget 0 re-arms the guard
+    if (s.budget) BudgetStop("FrameBudget=0", false);
+    return;
+  }
+  if (s.budgetTripped) return;
+  if (!s.budget) {
+    if (s.hooked) BudgetStart();
+    return;
+  }
+  BudgetDrain();
+}
+
+}  // namespace diagw
+
+// perf_mon.h's PerfLine, right after the perf line (worker): the window since the last line, its line, the guard.
+void BudgetPerfTail(double dcsPct, double allPct, double fps) {
+  using namespace diagw;
+  State& s = g_s;
+  if (!s.budget) return;
+  BudgetDrain();
+  const ULONGLONG now = GetTickCount64();
+  s.budgetWin.sec = (now - s.budgetWinStart) / 1000.0;
+  const uint64_t d = fbud::g_frames.dropped.load();
+  s.budgetWin.dropped = d - s.budgetDrop0;
+  s.budgetDrop0 = d;
+  s.budgetWin.tupdMs = fbud::g_tupdNs.exchange(0) / 1e6;
+  s.budgetWin.tupdN = fbud::g_tupdN.exchange(0);
+  const fbud::Window w = s.budgetWin;
+  s.budgetWin = fbud::Window{};
+  s.budgetWinStart = now;
+  if (!w.frames) return;
+  fbud::Gpu g;
+  g.dcsPct = dcsPct;
+  g.allPct = allPct;
+  g.fps = fps;
+  fbud::Hooks h;
+  h.xr = s.budgetXr;
+  h.cull = s.budgetCull;
+  h.tupd = s.phases;
+  Log("%s", fbud::FormatLine(w, g, h).c_str());
+  const double selfUs = w.selfUs / static_cast<double>(w.frames);
+  if (fbud::GuardTrips(selfUs, g_cfg.frameBudgetMaxUs, &s.budgetOver)) {
+    char why[200];
+    snprintf(why, sizeof(why),
+             "self cost %.1f us/frame above [Log] FrameBudgetMaxUs=%d in two lines in a row; FrameBudget 0 then 1 turns "
+             "it on again",
+             selfUs, g_cfg.frameBudgetMaxUs);
+    s.budgetTripped = true;
+    BudgetStop(why, false);
+  }
+}
+
+namespace diagw {
 
 // ---------------------------------------------------------------------------
 // G8b frame marks
@@ -285,15 +439,17 @@ void TickDiag(bool po) {
   const bool wantItems = ready && g_cfg.diagTerrainItems != 0;
   const bool wantPhases = ready && g_cfg.diagTerrainPhases != 0;
   const int wantMarks = ready ? g_cfg.diagFrameMarks : 0;
-  if ((wantBox || wantItems || wantMarks) && !s.hooked) Hook(true);
+  const bool wantBudget = ready && g_cfg.frameBudget != 0;
+  if ((wantBox || wantItems || wantMarks || (wantBudget && !s.budgetTripped)) && !s.hooked) Hook(true);
   if (wantBox && !s.box && s.hooked) BoxStart(g_cfg.diagBlackBoxGpuEvery);
   if (s.box && (!wantBox || bbox::g_gpuEvery.load() != g_cfg.diagBlackBoxGpuEvery))
     BoxStop(wantBox ? "BlackBoxGpuEvery changed" : "BlackBox=0", false);
   if (s.box) BoxDrain(g_cfg.diagBlackBoxSec);
+  BudgetTick(wantBudget);  // its line comes with the perf line (BudgetPerfTail)
   if (s.hooked || !wantMarks) MarksTick(s.hooked ? wantMarks : 0);
   ItemsTick(wantItems && s.hooked);
-  PhasesTick(wantPhases);
-  if (!s.box && !s.items && !s.marks && !s.contract && s.hooked) Hook(false);
+  PhasesTick(wantPhases, s.budget);
+  if (!s.box && !s.items && !s.marks && !s.contract && !s.budget && s.hooked) Hook(false);
 }
 
 // Payload stop (exports.inc, before gpt::Shutdown): every [Diag] hook out, render thread drained, objects released.
@@ -306,6 +462,7 @@ void ShutdownDiag() {
   if (s.items) titem::Uninstall(), s.items = false;
   if (s.phases) tphase::Uninstall(), s.phases = false;
   BoxStop("payload stop", true);
+  BudgetStop("payload stop", true);
   Sleep(20);
   if (s.tsv) {
     MarksDrain();

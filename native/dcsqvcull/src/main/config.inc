@@ -2,6 +2,9 @@
 // [Diag] BlackBox's default (G3): 0 until its cost is measured at <= 0.02 ms per frame offline (then 1; the key turns it
 // off). main/diag.inc.
 constexpr int kBlackBoxDefault = 0;
+// [Log] FrameBudget's default (audit 2026-12-14 T2 + T3: diag_kit.h fbud, main/diag.inc): 0 until its self cost (the
+// line's self_us) is measured in flight at <= 20 us per frame (the ship-on limit); then 1, the key turns it off.
+constexpr int kFrameBudgetDefault = 0;
 // [Contract] Enable's default (contract_frame.h, main/contract_tick.inc): 0 since the native audit 2026-12-08 (I4). Its taps
 // cost 1.44 us per frame offline (QV_CONTRACT_PERF), but the whole contract (every tap, the worker's tick and the shared
 // block) costs 20-30 us per frame in flight, and nothing reads it by default: Enable=1 turns it on (diagnostics).
@@ -101,6 +104,10 @@ struct Config {
   int suiteForwardSplit = 0;             // [Suite] ForwardSplit: seconds between "fwd split:" lines while flying (fwd_split.h; 0 = off)
   bool suiteGpuPassTiming = false;       // [Suite] GpuPassTiming (gpu_pass_timing.h: GPU ms and context ops per pass)
   bool suiteGpuPassStats = false;        // [Suite] GpuPassStats (with GpuPassTiming: pipeline statistics and samples passed per pass)
+  // [Suite] GpuPassTimingMode (audit 2026-12-14 Codex 1.6 B): kGptModeFull (0, default: GpuPassTiming as before, with
+  // its context-op hooks) or kGptModeTimestamps (1, or the word "timestamps": timestamps at the pass boundaries only;
+  // no context-table hook, so cockpit ipd, colour, far depth and the masks run as in an untimed flight).
+  int suiteGpuPassTimingMode = 0;
   int suiteGapAttrib = 0;                // [Suite] GapAttrib (gap_attrib.h: between-pass GPU gap attribution, seconds; 0 = off)
   int suiteGapAttribCalEvery = 40;       // [Suite] GapAttribCalEvery (frames between GPU clock calibrations; 0 = none)
   bool suiteGapAttribDump = false;       // [Suite] GapAttribDump (1 = gap_passes.csv in the dev folder: pass intervals on the QPC clock)
@@ -308,6 +315,11 @@ struct Config {
   int diagTerrainPhases = 0;
   int diagTerrainPhasesSec = 10;
   int diagFrameMarks = 0;
+  // [Log] FrameBudget (0/1, default kFrameBudgetDefault; measure only): the "frame budget:" line after every perf line
+  // (diag_kit.h fbud, main/diag.inc); FrameBudgetMaxUs (0-1000 us, default 20 = the ship-on limit, 0 = no guard): its
+  // self cost per frame above this in two lines in a row switches it off for the session (FrameBudget 0 then 1: on).
+  int frameBudget = kFrameBudgetDefault;
+  int frameBudgetMaxUs = 20;
   // Frame contract (contract_frame.h, main/contract_tick.inc; passive, measure only): [Contract] Enable (0/1, default
   // kContractDefault), LogSec (the "frame contract:" line, 2-600, 10).
   int contractEnable = kContractDefault;
@@ -486,6 +498,22 @@ struct Config {
   int cockpitTrueIpdToggleVk = 0;
   int cockpitTrueIpdToggleMods = 0;
 };
+
+// [Suite] GpuPassTimingMode values (gpu_pass_timing.h "Modes").
+constexpr int kGptModeFull = 0, kGptModeTimestamps = 1;
+// The key's text: "timestamps" / "1" -> timestamps, "full" / "0" / empty / anything else -> full (the default
+// behaviour of GpuPassTiming is unchanged). Pure.
+inline int ParseGpuPassTimingMode(const wchar_t* v) {
+  if (!v) return kGptModeFull;
+  while (*v == L' ' || *v == L'\t') ++v;
+  if (_wcsnicmp(v, L"timestamps", 10) == 0 || (v[0] == L'1' && (v[1] == 0 || v[1] == L' ' || v[1] == L'\t')))
+    return kGptModeTimestamps;
+  return kGptModeFull;
+}
+// Configuration-time incompatibility (cockpit ipd refuses to arm next to it): GPU pass timing configured in the mode
+// that hooks DCS's context table. Its mere presence (timestamps mode) is no reason: that mode installs no context-table
+// hook. Pure.
+inline bool GpuTimingHooksContext(bool gpuPassTiming, int mode) { return gpuPassTiming && mode != kGptModeTimestamps; }
 
 Config g_cfg;
 bool g_mute = false;  // set by the offline tests

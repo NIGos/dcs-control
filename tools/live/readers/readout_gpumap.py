@@ -36,6 +36,19 @@ Repeatability: windows with the same name (e.g. two F1 windows) give a spread pe
 DATA" with no usable window.
 --base: November (or any earlier) reports in the same format; the headline groups get a "base" column and the delta.
 
+Amended 2026-12-14, before re-reading (20261212-0756 had been read with the first version; 20261214-0058 not yet):
+  Blank names. The engine writes some rows of the per-kind, pipeline-statistics and call-order tables with a blank name
+  column (2.9.33: the first row, 7.8-17.9 ms GPU). The first version stopped the table at such a row, so those windows
+  had no per-kind table. Now the numbers are parsed independently of the name; a blank name is kept as the explicit row
+  "(unnamed)" (several blank rows add up; its p95 is then the sum of p95s, an upper bound) and the table continues. Per
+  window the read-out gives the unnamed share of the rows' GPU ms and of their CPU ms, and checks the rows' GPU sum and
+  row count against the announced "gpu passes: X ms/frame ..., N kinds" line (rows are printed to 0.001 ms, the total
+  to 0.01 ms: tolerance 0.0005 ms per row + 0.005 ms); the check is reported, it does not gate.
+  Attribution gate. COMPLETE now also needs every window of the repeating name to have unnamed <= 10 % of its rows' GPU
+  ms (UNNAMED_MAX). Above that the map is PARTIAL with "attribution incomplete" named in the read-out: the time is
+  measured but not attributed to a pass kind. CPU share is reported, not gated. Logs without blank rows read exactly
+  as before (unnamed share 0).
+
 Writes <out>\\readout-gpumap.md / .json (out = --out, else the run folder; the report file's folder for a file). Exit 0
 for any verdict, 2 for bad arguments. Read only; standard library only.
 """
@@ -56,7 +69,7 @@ PROBE_RX = re.compile(r'render-thread cost of the queries and boundary hooks ([\
 FRAME_RX = re.compile(r'gpu frame: period ([\d.]+) ms \(p95 ([\d.]+)\), passes span ([\d.]+) ms \(p95 ([\d.]+)\), of '
                       r'which between top-level passes ([\d.]+) ms')
 XR_RX = re.compile(r'xrEndFrame wrapper \(QVFR \+ runtime\) ([\d.]+) ms')
-TOTAL_RX = re.compile(r'gpu passes: ([\d.]+) ms/frame exclusive GPU time in passes')
+TOTAL_RX = re.compile(r'gpu passes: ([\d.]+) ms/frame exclusive GPU time in passes(?:, (\d+) kinds)?')
 KIND_HDR_RX = re.compile(r'pass kind\s+GPU ms\s+p95\s+incl\s+calls\s+ms/call\s+CPU ms')
 ORDER_HDR = 'gpu passes by call order within the frame'
 ORDER_END = '(* = that call happened'
@@ -73,6 +86,8 @@ FORWARD_RX = re.compile(r'^Transparent|Forward|^HotAirPass$')
 MIN_FRAMES = 100
 PAIR_TOL = 0.10
 REPEAT_TOL = 0.05
+UNNAMED = '(unnamed)'
+UNNAMED_MAX = 0.10  # amended 2026-12-14: COMPLETE needs unnamed <= 10 % of the rows' GPU ms
 
 
 def sha16(path):
@@ -107,7 +122,29 @@ def new_window(src, t, m):
     fr, meas, disj, trunc, drop, miss, unm, off = (int(x) for x in m.groups())
     return dict(src=src, t=t, name=None, frames=fr, measured=meas, disjoint=disj, truncated=trunc, dropped=drop,
                 missing=miss, unmatched=unm, off_thread=off, probe_ms=None, period=None, period_p95=None, span=None,
-                between=None, xr=None, total=None, kinds={}, order={}, named=[], stats={}, call_stats={})
+                between=None, xr=None, total=None, kinds_announced=None, kind_rows=0, unnamed_rows=0, kinds={}, order={},
+                named=[], stats={}, call_stats={})
+
+
+def table_row(msg):
+    """(name, [6 numbers]) of a per-kind or pipeline-statistics row ('    %-44.44s' then six numbers), else None. The
+    numbers are parsed independently of the name: a blank name column gives UNNAMED (amended 2026-12-14)."""
+    if not msg.startswith('    ') or len(msg) <= 49:
+        return None
+    body = msg[4:]
+    nums = NUM6.match(body[44:])
+    if not nums:
+        return None
+    return body[:44].strip() or UNNAMED, [float(x) for x in nums.groups()]
+
+
+def add_row(table, nm, row):
+    """Store a row; several UNNAMED rows add up (named rows keep the first version's last-wins)."""
+    if nm == UNNAMED and nm in table:
+        for k, v in row.items():
+            table[nm][k] += v
+    else:
+        table[nm] = row
 
 
 def parse(lines, src):
@@ -131,12 +168,15 @@ def parse(lines, src):
             w, mode = None, None
             continue
         if mode == 'kinds':
-            body = msg[4:] if msg.startswith('    ') else None
-            nm = body[:44].strip() if body is not None and len(body) > 45 else None
-            nums = NUM6.match(body[44:]) if nm else None
-            if nums:
-                g = [float(x) for x in nums.groups()]
-                w['kinds'][nm] = dict(gpu=g[0], p95=g[1], incl=g[2], calls=g[3], per_call=g[4], cpu=g[5])
+            r = table_row(msg)
+            if r:
+                nm, g = r
+                w['kind_rows'] += 1
+                w['unnamed_rows'] += nm == UNNAMED
+                add_row(w['kinds'], nm, dict(gpu=g[0], p95=g[1], incl=g[2], calls=g[3], per_call=g[4], cpu=g[5]))
+                if nm == UNNAMED:
+                    k = w['kinds'][nm]
+                    k['per_call'] = k['gpu'] / k['calls'] if k['calls'] else 0.0
                 continue
             mode = None
         if mode == 'order':
@@ -144,17 +184,19 @@ def parse(lines, src):
                 mode = None
                 continue
             if msg.startswith('    ') and ' #0 ' in msg + ' ':
-                nm = msg[4:40].strip()
-                w['order'][nm] = [(int(a), float(b), bool(c)) for a, b, c in CALL_RX.findall(msg[40:])]
+                nm = msg[4:40].strip() or UNNAMED
+                calls = [(int(a), float(b), bool(c)) for a, b, c in CALL_RX.findall(msg[40:])]
+                if nm == UNNAMED and nm in w['order']:
+                    w['order'][nm] += calls
+                else:
+                    w['order'][nm] = calls
                 continue
             mode = None
         if mode == 'stats':
-            body = msg[4:] if msg.startswith('    ') else None
-            nm = body[:44].strip() if body is not None and len(body) > 45 else None
-            nums = NUM6.match(body[44:]) if nm else None
-            if nums:
-                g = [float(x) for x in nums.groups()]
-                w['stats'][nm] = dict(ia=g[0], vs=g[1], raster=g[2], ps=g[3], samples=g[4], cs=g[5])
+            r = table_row(msg)
+            if r:
+                nm, g = r
+                add_row(w['stats'], nm, dict(ia=g[0], vs=g[1], raster=g[2], ps=g[3], samples=g[4], cs=g[5]))
                 continue
             mode = None
         if mode == 'named':
@@ -185,12 +227,12 @@ def parse(lines, src):
             mode, named_kind = 'named', m.group(1)
             continue
         for rx, keys in ((PROBE_RX, ('probe_ms',)), (FRAME_RX, ('period', 'period_p95', 'span', None, 'between')),
-                         (XR_RX, ('xr',)), (TOTAL_RX, ('total',))):
+                         (XR_RX, ('xr',)), (TOTAL_RX, ('total', 'kinds_announced'))):
             m = rx.search(msg)
             if m:
                 for k, v in zip(keys, m.groups()):
-                    if k:
-                        w[k] = float(v)
+                    if k and v is not None:
+                        w[k] = int(v) if k == 'kinds_announced' else float(v)
     return out
 
 
@@ -232,6 +274,26 @@ def usable(w, min_frames):
 
 # ---- the map --------------------------------------------------------------------------------------------------------
 
+def attribution(w):
+    """Unnamed share and the rows-vs-announced check of one window's per-kind table (amended 2026-12-14)."""
+    k = w['kinds']
+    rows_gpu = sum(r['gpu'] for r in k.values())
+    rows_cpu = sum(r['cpu'] for r in k.values())
+    un = k.get(UNNAMED, {})
+    ug, uc = un.get('gpu', 0.0), un.get('cpu', 0.0)
+    checks = []
+    if w['total'] is not None and k:
+        tol = 0.0005 * w['kind_rows'] + 0.005 + 1e-9
+        checks.append('rows sum %.3f vs announced %.2f ms: %s' % (rows_gpu, w['total'],
+                                                                  'ok' if abs(rows_gpu - w['total']) <= tol else 'MISMATCH'))
+    if w['kinds_announced'] is not None and k:
+        checks.append('rows %d vs announced %d kinds: %s' % (w['kind_rows'], w['kinds_announced'],
+                                                             'ok' if w['kind_rows'] == w['kinds_announced'] else 'MISMATCH'))
+    return dict(unnamed_rows=w['unnamed_rows'], unnamed_gpu=ug, unnamed_cpu=uc, rows_gpu=rows_gpu, rows_cpu=rows_cpu,
+                gpu_share=ug / rows_gpu if rows_gpu else 0.0, cpu_share=uc / rows_cpu if rows_cpu else 0.0,
+                sum_ok=all(c.endswith(': ok') for c in checks), checks=checks)
+
+
 def groups(w):
     k = w['kinds']
     dlss = sum(c['ms'] for c in w['named'] if c['name'] == 'DLSSPass')
@@ -266,7 +328,7 @@ def per_view(w, views):
     tab = {v: {} for v in range(views)}
     assigned = 0.0
     for kind, calls in w['order'].items():
-        if kind in ('PassData', 'SimplePassData') or 'shadow' in kind.lower():
+        if kind in ('PassData', 'SimplePassData', UNNAMED) or 'shadow' in kind.lower():
             continue
         n = len(calls)
         per_frame = w['kinds'].get(kind, {}).get('calls')
@@ -392,32 +454,50 @@ def main(argv=None):
         if len(ws) >= 2:
             tots = [w['total'] for w in ws]
             repeat[n] = (max(tots) - min(tots)) / max(tots) if max(tots) else None
+    attr = {id(w): attribution(w) for w in wins}
+    repeating = [n for n, r in repeat.items() if r is not None and r <= REPEAT_TOL]
+    attributed = [n for n in repeating if all(attr[id(w)]['gpu_share'] <= UNNAMED_MAX for w in by[n])]
+    refused = []
     if not good:
         verdict = 'NO DATA'
-    elif any(r is not None and r <= REPEAT_TOL for r in repeat.values()):
+    elif attributed:
         verdict = 'COMPLETE'
     else:
         verdict = 'PARTIAL'
+        for n in repeating:  # amended 2026-12-14: repeatable but not attributed
+            worst = max(attr[id(w)]['gpu_share'] for w in by[n])
+            refused.append('attribution incomplete: "%s" repeats within %d %% but up to %.1f %% of its GPU ms is in '
+                           'unnamed rows (COMPLETE needs <= %d %%)' % (n, REPEAT_TOL * 100, 100 * worst,
+                                                                         UNNAMED_MAX * 100))
     out_dir = a.out or (os.path.dirname(a.run) if os.path.isfile(a.run) else a.run)
     me = os.path.abspath(__file__)
     md = ['# Read-out GPU map: %s' % os.path.basename(os.path.normpath(a.run)), '',
           'Written %s by readout_gpumap.py (sha16 %s). REPORT: no gain claim, no lever judged.'
           % (dt.datetime.now().strftime('%Y-%m-%d %H:%M'), sha16(me)), '',
           '**Map: %s** (%d usable of %d windows; COMPLETE needs two windows of one name within %d %% in passes)'
-          % (verdict, len(good), len(wins), REPEAT_TOL * 100), '']
-    md += ['- %s' % x for x in notes]
-    md += ['', '## Windows', '', '| window | source | frames | usable | period | in passes | between | probe RT ms | xrEndFrame |',
-           '|---|---|---|---|---|---|---|---|---|']
+          % (verdict, len(good), len(wins), REPEAT_TOL * 100), '',
+          'Attribution (amended 2026-12-14): rows with a blank name are kept as "%s"; COMPLETE also needs unnamed <= %d %% '
+          'of the GPU ms in every window of the repeating name.' % (UNNAMED, UNNAMED_MAX * 100), '']
+    md += ['- %s' % x for x in notes + refused]
+    md += ['', '## Windows', '', '| window | source | frames | usable | period | in passes | between | probe RT ms | xrEndFrame '
+           '| unnamed GPU ms (share) | unnamed CPU ms (share) | rows vs announced |',
+           '|---|---|---|---|---|---|---|---|---|---|---|---|']
     for w in wins:
         why = usable(w, a.min_frames)
-        md.append('| %s | %s | %d of %d | %s | %s | %s | %s | %s | %s |' % (
+        at = attr[id(w)]
+        md.append('| %s | %s | %d of %d | %s | %s | %s | %s | %s | %s | %s | %s | %s |' % (
             w['name'], os.path.basename(w['src']), w['frames'], w['measured'], 'yes' if not why else 'no: ' + '; '.join(why),
-            f(w['period'], 2), f(w['total'], 2), f(w['between']), f(w['probe_ms']), f(w['xr'])))
+            f(w['period'], 2), f(w['total'], 2), f(w['between']), f(w['probe_ms']), f(w['xr']),
+            '%.3f (%.1f %%%s)' % (at['unnamed_gpu'], 100 * at['gpu_share'],
+                                  ', %d rows' % at['unnamed_rows'] if at['unnamed_rows'] > 1 else ''),
+            '%.3f (%.1f %%)' % (at['unnamed_cpu'], 100 * at['cpu_share']), '; '.join(at['checks']) or 'n/a'))
     doc = {'reader': 'readout_gpumap.py', 'reader_sha16': sha16(me), 'verdict': verdict, 'windows': [], 'names': {},
-           'notes': notes, 'written': dt.datetime.now().isoformat(timespec='seconds')}
+           'notes': notes, 'attribution_refused': refused, 'unnamed_max': UNNAMED_MAX,
+           'written': dt.datetime.now().isoformat(timespec='seconds')}
     for w in wins:
         doc['windows'].append({k: w[k] for k in ('name', 'src', 'frames', 'measured', 'period', 'total', 'between',
-                                                 'probe_ms', 'xr')} | {'usable': not usable(w, a.min_frames)})
+                                                 'probe_ms', 'xr')} | {'usable': not usable(w, a.min_frames)}
+                              | {'attribution': attr[id(w)]})
     bgroups = {}
     if base:
         for g in groups(base[0]):
@@ -425,6 +505,10 @@ def main(argv=None):
     for n, ws in by.items():
         md += ['', '## %s (%d window%s%s)' % (n, len(ws), '' if len(ws) == 1 else 's',
                                              '' if n not in repeat else ', in-pass spread %.1f %%' % (100 * repeat[n])), '']
+        un = {k: mean_of([attr[id(w)][k] for w in ws]) for k in ('unnamed_gpu', 'gpu_share', 'unnamed_cpu', 'cpu_share')}
+        md += ['Unnamed rows (mean of the windows): %.3f GPU ms (%.1f %% of the rows), %.3f CPU ms (%.1f %%)%s'
+               % (un['unnamed_gpu'], 100 * un['gpu_share'], un['unnamed_cpu'], 100 * un['cpu_share'],
+                  ': attribution incomplete' if max(attr[id(w)]['gpu_share'] for w in ws) > UNNAMED_MAX else ''), '']
         g = {k: mean_of([groups(w)[k] for w in ws]) for k in groups(ws[0])}
         md += ['| group (GPU ms per frame) | now | base | now - base |', '|---|---|---|---|']
         for k, v in g.items():
@@ -451,7 +535,7 @@ def main(argv=None):
         md.append('| shared (counted once) | %s | shadows, terrain chain, unnamed and unpaired calls |' % f(shared))
         doc['names'][n] = {'windows': len(ws), 'spread': repeat.get(n), 'groups': g, 'base_groups': bgroups, 'kinds': kd,
                            'per_view': {str(v): tab[v] for v in range(a.views)}, 'shared': shared, 'checks': checks,
-                           'focus': list(focus) if focus else None}
+                           'focus': list(focus) if focus else None, 'unnamed': un}
     os.makedirs(out_dir, exist_ok=True)
     base_name = os.path.join(out_dir, 'readout-gpumap')
     with open(base_name + '.md', 'w', encoding='utf-8') as fh:

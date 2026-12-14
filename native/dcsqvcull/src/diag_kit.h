@@ -36,6 +36,49 @@
 //         after which the table still differed from the copy (expected 0; live check).
 //         DCS Control's diagnostic package already takes DcsQvCull.log, so a user's package carries the lines (G12).
 // fmark   G8b ([Diag] FrameMarks: 1 ETW events, 2 also frame_marks_<time>.tsv next to the log): frame_marks_provider.h.
+// fbud    Fable audit 2026-12-14 T2 + T3 ([Log] FrameBudget, FrameBudgetMaxUs; main/diag.inc): the slim frame budget, a
+//         "frame budget:" line right after every "perf:" line. Render-thread wall time per frame split into buckets
+//         from TSC reads at points that are hooked anyway, nothing per draw: top-level pass begin / end only (dpass,
+//         nested passes return at once: one load and a compare), DCS's xrEndFrame wrapper (gpu_pass_timing.h's hook,
+//         held as the black box holds it), collectRenderablesAggregated on the render thread (collect_timing.h's
+//         import hook, g_aggBudget) and the frame boundary (dpass: the first top-level pass after perfgov's collect
+//         counter moved). Per frame (first pass to the next frame's first pass) every tick goes to exactly one bucket
+//         (Owner, pure, offline tested):
+//           in a top-level pass          its bucket (the pass's whole inclusive time; nested passes are not followed,
+//                                        unlike the black box where the innermost pass owns the time)
+//           in the xrEndFrame wrapper    xr (also when DCS calls it inside a pass)
+//           in collectRenderablesAggregated  cull (and the gaps between two such calls)
+//           outside, before xrEndFrame   between (pass end -> next pass or xrEndFrame)
+//           outside, xrEndFrame -> culling   start (frame-start glue: xrBeginFrame, acquire, wait, ...)
+//           outside, culling end -> first pass  topass
+//           anything else                unattr: an outside stretch whose marker hook is missing (no xrEndFrame
+//                                        hook: everything before culling; no culling hook: everything after
+//                                        xrEndFrame), or edges in an order the frame cycle does not have (culling
+//                                        reached without xrEndFrame in a frame that has the hook: 2D / menu frames)
+//         Overlays (not part of the sum): off-CPU = frame wall - QueryThreadCycleTime of the render thread (once per
+//         frame; spin waits count as busy, as in the perf line), DCS's own terrain update timer (+0x15c0 total read
+//         after ITerrainGraphicsImpl4 slot 2 by terrain_phases.h's hook, never timed by us: the update contains the
+//         zone check), and DCS's GPU busy per frame from the perf line's D3DKMT sample (no D3D call).
+//         Line format v=1 (FormatLine; parser: tools\diag_report.py budget). Fields are space separated key=value, the
+//         groups separated by " | ", every ms figure a mean per frame over the perf window, "na" = not available:
+//           frame budget: v=1 sec= frames= fps= ft= |
+//             start= cull= topass= gbuffer= cascades= flat= terrain= forward= transparent= post= dlss= other= between=
+//             xr= unattr= |                       <- a partition: the 14 buckets + unattr = ft (unattr = the residual)
+//             passes= top_passes= tupd= tupd_n= offcpu= rt_busy= |   <- of which / overlays, not added
+//             gpu_dcs= gpu_all= |                 <- D3DKMT 3D busy per frame: DCS's process, the whole adapter
+//             self_us= drop= hooks=               <- the instrument's own cost per frame, records lost, live markers
+//         passes = the nine pass buckets' sum; top_passes = top-level passes per frame; tupd = DCS's terrain update ms
+//         per frame (inside cull when DCS runs it there), tupd_n = updates per frame; hooks = "+"-joined subset of
+//         xr, cull, tupd (a missing one: see unattr / na). New fields are only ever appended to a group; v changes when
+//         a field's meaning changes.
+//         Self cost: self_us = TSC time inside this instrument's callbacks per frame (the dpass boundary callback at
+//         top-level passes, the xr and culling markers, the per-frame QueryThreadCycleTime and record push, the
+//         terrain update read after DCS's call), measured in place like the black box's; not in it: the hooks' call
+//         indirection and the nested-pass early return (a few ns each). When the black box runs too the shared
+//         boundary callback counts for both. Guard: self_us above [Log] FrameBudgetMaxUs (default 20, the ship-on
+//         limit; 0 = no guard) in two lines in a row switches the instrument off for the session and logs why;
+//         FrameBudget 0 then 1 turns it on again. Not covered (not cheap to keep): the item loops inside passes (B1
+//         per-item hooks), our own hooks' cost by feature ([Log] CostTiming scopes).
 //
 // Included once from main.cpp (main/features.inc, last) inside its anonymous namespace: uses perfgov, frameab,
 // ptiming, gpt, perfmon, shadowinst, g_quadFrame, g_tscHz, g_dir, Log.
@@ -113,6 +156,14 @@ namespace fct {  // contract_frame.h (included later): the frame contract's rend
 void OnFrame(uint64_t t, uint64_t fc);
 void OnPass(void* pass, bool begin, int depth, uint64_t t);
 }  // namespace fct
+
+namespace fbud {  // the frame budget (below): its render-thread side, fed by dpass
+void OnFrame(uint64_t t);
+void OnTopPass(bool begin, int bucket, uint64_t t);
+void OnXr(bool enter, uint64_t t);
+void OnRtChange();
+void AddSelf(uint64_t ticks);
+}  // namespace fbud
 
 namespace dpass {
 
@@ -212,6 +263,7 @@ int BucketOf(const void* pass) {
 // Consumers (bits of g_users): the boundary callback is in pass_timing.h's chain while any is set.
 constexpr uint32_t kUserBox = 1, kUserMarks = 2, kUserItems = 4;
 constexpr uint32_t kUserContract = 8;  // contract_frame.h ([Contract] Enable)
+constexpr uint32_t kUserBudget = 16;   // fbud ([Log] FrameBudget): top-level passes only
 std::atomic<uint32_t> g_users{0};
 
 // Render thread state.
@@ -232,6 +284,9 @@ bool g_inXr = false;
 
 // pass_timing.h's g_diagBoundary.
 void OnBoundary(void* pass, bool begin, int depth) {
+  const uint32_t users = g_users.load(std::memory_order_relaxed);
+  // The frame budget alone follows top-level passes only: a nested pass costs this load and the compare.
+  if (depth > 0 && users == kUserBudget) return;
   const uint64_t t0 = __rdtsc();
   const DWORD tid = GetCurrentThreadId();
   if (begin && depth == 0) {
@@ -239,6 +294,7 @@ void OnBoundary(void* pass, bool begin, int depth) {
       g_rt.store(tid, std::memory_order_relaxed);
       g_cur = kOutside;
       g_inXr = false;
+      fbud::OnRtChange();
     }
     g_sp = 0;  // a missed end never leaks into the next top-level pass
     const uint64_t fc = perfgov::g_frames.load(std::memory_order_relaxed);
@@ -259,11 +315,12 @@ void OnBoundary(void* pass, bool begin, int depth) {
     if (g_sp > 0) --g_sp;
     nb = Top();
   }
+  if (depth == 0 && (users & kUserBudget)) fbud::OnTopPass(begin, nb, t0);  // at an end nb is the bucket left
   if (nb != g_cur) {
     OnTransition(g_cur, nb, t0);
     g_cur = nb;
   }
-  if (g_users.load(std::memory_order_relaxed) & kUserContract) fct::OnPass(pass, begin, depth, t0);
+  if (users & kUserContract) fct::OnPass(pass, begin, depth, t0);
   TakeSelf(t0);
 }
 
@@ -278,6 +335,7 @@ void OnXr(bool enter, DWORD tid) {
     OnTransition(g_cur, nb, t0);
     g_cur = nb;
   }
+  if (g_users.load(std::memory_order_relaxed) & kUserBudget) fbud::OnXr(enter, t0);
   TakeSelf(t0);
 }
 
@@ -654,11 +712,270 @@ inline std::string FormatLine(const Window& w) {
 
 }  // namespace bbox
 
+// ---------------------------------------------------------------------------
+// Frame budget (T2 + T3 of the 2026-12-14 audit; see the header for the buckets and the line)
+// ---------------------------------------------------------------------------
+namespace fbud {
+
+enum Slot : int {
+  kStart, kCull, kToPass, kGb, kCasc, kFlat, kTerr, kFwd, kTransp, kPost, kDlss, kOtherPass, kBetween, kXr, kUnattr,
+  kSlots
+};
+constexpr int kNamed = kUnattr;  // slots 0..kNamed-1 are named; the line's unattr is ft minus their sum
+const char* const kSlotNames[kSlots] = {"start",   "cull",        "topass", "gbuffer", "cascades",
+                                        "flat",    "terrain",     "forward", "transparent", "post",
+                                        "dlss",    "other",       "between", "xr",      "unattr"};
+// A pass bucket of dpass (gbuffer .. other) -> its slot (pure).
+inline int PassSlot(int b) { return b >= dpass::kGBuffer && b <= dpass::kOther ? kGb + (b - dpass::kGBuffer) : kOtherPass; }
+
+enum Ev : int { kEvPassBegin, kEvPassEnd, kEvXrEnter, kEvXrLeave, kEvCullBegin, kEvCullEnd };
+// Where the render thread is in the frame cycle (outside every marked call): 0 after the frame's first pass until
+// xrEndFrame returns, 1 after xrEndFrame until culling, 2 after culling.
+struct State {
+  int pass = -1;  // slot of the open top-level pass, -1 none
+  bool xr = false, cull = false;
+  int phase = 0;
+  bool xrOk = false, cullOk = false;  // the marker hooks are live (else their outside time is unattr)
+};
+// The slot that owns the ticks up to event `ev` (pure; offline tested).
+inline int Owner(const State& s, int ev) {
+  if (s.xr) return kXr;
+  if (s.cull) return kCull;
+  if (s.pass >= 0) return s.pass;
+  switch (s.phase) {
+    case 0:  // before xrEndFrame: between passes, or (no xr hook / culling before xrEndFrame) not known
+      return s.xrOk && ev != kEvCullBegin ? kBetween : kUnattr;
+    case 1:  // xrEndFrame -> culling
+      return s.cullOk ? kStart : kUnattr;
+    default:  // after culling: the gap before another culling call is culling's, else the way to the first pass
+      return ev == kEvCullBegin ? kCull : kToPass;
+  }
+}
+// The state after event `ev` (pure; slot: the pass's slot at kEvPassBegin).
+inline void Apply(State& s, int ev, int slot) {
+  switch (ev) {
+    case kEvPassBegin: s.pass = slot; break;
+    case kEvPassEnd: s.pass = -1; break;
+    case kEvXrEnter: s.xr = true; break;
+    case kEvXrLeave:
+      s.xr = false;
+      if (s.phase == 0) s.phase = 1;
+      break;
+    case kEvCullBegin: s.cull = true; break;
+    case kEvCullEnd:
+      s.cull = false;
+      s.phase = 2;
+      break;
+  }
+}
+
+struct FrameRec {
+  uint64_t frame = 0;
+  uint64_t dur = 0;  // TSC ticks from this frame's first pass to the next frame's
+  uint64_t slot[kSlots] = {};
+  uint64_t cyc = 0;  // the render thread's own cycles over the frame (QueryThreadCycleTime)
+  bool cycOk = false;
+  uint64_t self = 0;  // this instrument's own ticks
+  uint32_t passes = 0;  // top-level passes
+};
+diagkit::Spsc<FrameRec, 2048> g_frames;
+
+std::atomic<bool> g_on{false};                     // the worker: records wanted
+std::atomic<uint32_t> g_gen{0};                    // the worker: +1 at each start (a record from before is dropped)
+std::atomic<bool> g_xrOk{false}, g_cullOk{false};  // the worker: marker hooks live (read at each frame start)
+std::atomic<uint64_t> g_extSelf{0};                // own ticks outside the render thread's callbacks (terrain read)
+std::atomic<uint64_t> g_tupdNs{0}, g_tupdN{0};     // DCS's terrain update timer (terrain_phases.h's hook), summed
+
+// Render thread.
+FrameRec g_rec;
+bool g_have = false;
+uint64_t g_last = 0;
+ULONG64 g_cyc0 = 0;
+bool g_cycOk0 = false;
+uint64_t g_self = 0;
+uint64_t g_seq = 0;
+uint32_t g_recGen = 0;
+State g_st;
+
+// One event at TSC t on the render thread: the ticks since the last event go to their owner, then the state moves.
+inline void Step(int ev, int slot, uint64_t t) {
+  if (g_have) {
+    if (t > g_last) g_rec.slot[Owner(g_st, ev)] += t - g_last;
+    g_last = t;
+  }
+  Apply(g_st, ev, slot);
+}
+
+// A frame boundary (dpass::OnFrame, right before the frame's first top-level pass begins).
+void OnFrame(uint64_t t) {
+  if (!g_on.load(std::memory_order_relaxed)) {
+    g_have = false;
+    return;
+  }
+  const uint32_t gen = g_gen.load(std::memory_order_relaxed);
+  if (gen != g_recGen) g_have = false;  // the open record is from before a stop / start
+  g_recGen = gen;
+  ULONG64 cyc = 0;
+  const bool cycOk = QueryThreadCycleTime(GetCurrentThread(), &cyc) != 0;
+  if (g_have) {
+    if (t > g_last) g_rec.slot[Owner(g_st, kEvPassBegin)] += t - g_last;
+    g_rec.dur = t - g_rec.dur;  // g_rec.dur held the frame's start TSC
+    g_rec.cycOk = cycOk && g_cycOk0 && cyc >= g_cyc0;
+    g_rec.cyc = g_rec.cycOk ? cyc - g_cyc0 : 0;
+    g_rec.self = g_self + g_extSelf.exchange(0, std::memory_order_relaxed);
+    g_frames.Push(g_rec);
+  } else {
+    g_extSelf.store(0, std::memory_order_relaxed);
+  }
+  g_rec = FrameRec{};
+  g_rec.frame = ++g_seq;
+  g_rec.dur = t;  // the start, until the frame ends
+  g_last = t;
+  g_cyc0 = cyc;
+  g_cycOk0 = cycOk;
+  g_self = 0;
+  g_have = true;
+  g_st = State{};
+  g_st.xrOk = g_xrOk.load(std::memory_order_relaxed);
+  g_st.cullOk = g_cullOk.load(std::memory_order_relaxed);
+}
+
+// dpass: a top-level pass begins (bucket: its dpass bucket) or ends.
+void OnTopPass(bool begin, int bucket, uint64_t t) {
+  if (!g_on.load(std::memory_order_relaxed)) return;
+  if (begin) {
+    if (g_have) ++g_rec.passes;
+    Step(kEvPassBegin, PassSlot(bucket), t);
+  } else {
+    Step(kEvPassEnd, -1, t);
+  }
+}
+// dpass::OnXr (render thread only): DCS's xrEndFrame wrapper entered / left.
+void OnXr(bool enter, uint64_t t) {
+  if (!g_on.load(std::memory_order_relaxed)) return;
+  Step(enter ? kEvXrEnter : kEvXrLeave, -1, t);
+}
+// collectRenderablesAggregated (render thread; the caller checked the thread) begins / ends at TSC t.
+inline void CullAt(bool begin, uint64_t t) {
+  if (!g_on.load(std::memory_order_relaxed)) return;
+  Step(begin ? kEvCullBegin : kEvCullEnd, -1, t);
+}
+// collect_timing.h's g_aggBudget (the thread calling collectRenderablesAggregated; only the render thread counts).
+void OnCull(int64_t /*qpc*/, bool begin) {
+  if (!g_on.load(std::memory_order_relaxed) || GetCurrentThreadId() != dpass::g_rt.load(std::memory_order_relaxed))
+    return;
+  const uint64_t t0 = __rdtsc();
+  CullAt(begin, t0);
+  g_self += __rdtsc() - t0;
+}
+// A new render thread (mission reload): the open frame is dropped.
+void OnRtChange() {
+  g_have = false;
+  g_st = State{};
+}
+void AddSelf(uint64_t ticks) { g_self += ticks; }
+// terrain_phases.h's hook, after DCS's update returned: DCS's own fresh total (seconds), read, never timed by us.
+inline void NoteTerrain(double sec) {
+  g_tupdNs.fetch_add(static_cast<uint64_t>(sec * 1e9), std::memory_order_relaxed);
+  g_tupdN.fetch_add(1, std::memory_order_relaxed);
+}
+
+// ---------------------------------------------------------------------------
+// Worker: the window and the line (pure parts offline tested)
+// ---------------------------------------------------------------------------
+struct Window {
+  uint64_t frames = 0;
+  double ftMs = 0;
+  double ms[kSlots] = {};
+  uint64_t cycFrames = 0;
+  double busyMs = 0, offMs = 0;  // over the frames with a cycle count
+  double selfUs = 0, passes = 0;
+  double tupdMs = 0;
+  uint64_t tupdN = 0;
+  uint64_t dropped = 0;
+  double sec = 0;
+};
+inline void AddFrame(Window& w, const FrameRec& r, double tscHz) {
+  if (tscHz <= 0) return;
+  const double ms = 1000.0 / tscHz;
+  ++w.frames;
+  w.ftMs += r.dur * ms;
+  for (int k = 0; k < kSlots; ++k) w.ms[k] += r.slot[k] * ms;
+  if (r.cycOk) {
+    ++w.cycFrames;
+    w.busyMs += r.cyc * ms;
+    w.offMs += (r.dur > r.cyc ? r.dur - r.cyc : 0) * ms;
+  }
+  w.selfUs += r.self * ms * 1000.0;
+  w.passes += r.passes;
+}
+// DCS's GPU from the perf line's sample over the same seconds (percent of wall, -1 unknown; fps of those seconds).
+struct Gpu {
+  double dcsPct = -1, allPct = -1, fps = 0;
+};
+struct Hooks {
+  bool xr = false, cull = false, tupd = false;
+};
+inline std::string Num(double v, const char* fmt, bool ok) {
+  if (!ok) return "na";
+  char b[32];
+  snprintf(b, sizeof(b), fmt, v);
+  return b;
+}
+// The line (format v=1, see the header). Every ms is a mean per frame of the window.
+inline std::string FormatLine(const Window& w, const Gpu& g, const Hooks& h) {
+  std::string s;
+  char b[256];
+  const double f = w.frames ? static_cast<double>(w.frames) : 1.0;
+  const double ft = w.ftMs / f;
+  snprintf(b, sizeof(b), "frame budget: v=1 sec=%.1f frames=%llu fps=%.1f ft=%.3f |", w.sec,
+           static_cast<unsigned long long>(w.frames), w.sec > 0 ? w.frames / w.sec : 0.0, ft);
+  s += b;
+  double named = 0, passes = 0;
+  for (int k = 0; k < kNamed; ++k) {
+    const double v = w.ms[k] / f;
+    named += v;
+    if (k >= kGb && k <= kOtherPass) passes += v;
+    snprintf(b, sizeof(b), " %s=%.3f", kSlotNames[k], v);
+    s += b;
+  }
+  double unattr = ft - named;
+  if (unattr < 0 && unattr > -0.0005) unattr = 0;  // rounding, not a negative residual
+  snprintf(b, sizeof(b), " unattr=%.3f | passes=%.3f top_passes=%.1f", unattr, passes, w.passes / f);
+  s += b;
+  const double c = w.cycFrames ? static_cast<double>(w.cycFrames) : 1.0;
+  s += " tupd=" + Num(w.tupdMs / f, "%.3f", h.tupd);
+  s += " tupd_n=" + Num(w.tupdN / f, "%.2f", h.tupd);
+  s += " offcpu=" + Num(w.offMs / c, "%.3f", w.cycFrames > 0);
+  s += " rt_busy=" + Num(w.busyMs / c, "%.3f", w.cycFrames > 0);
+  const bool gf = g.fps > 0;
+  s += " | gpu_dcs=" + Num(gf ? g.dcsPct / 100.0 * 1000.0 / g.fps : 0, "%.3f", gf && g.dcsPct >= 0);
+  s += " gpu_all=" + Num(gf ? g.allPct / 100.0 * 1000.0 / g.fps : 0, "%.3f", gf && g.allPct >= 0);
+  std::string hooks;
+  for (const auto& p : {std::make_pair(h.xr, "xr"), std::make_pair(h.cull, "cull"), std::make_pair(h.tupd, "tupd")})
+    if (p.first) hooks += (hooks.empty() ? "" : "+") + std::string(p.second);
+  snprintf(b, sizeof(b), " | self_us=%.2f drop=%llu hooks=%s", w.selfUs / f, static_cast<unsigned long long>(w.dropped),
+           hooks.empty() ? "none" : hooks.c_str());
+  s += b;
+  return s;
+}
+// The self-cost guard (pure): true when selfUs is above maxUs for the second line in a row (maxUs 0: never).
+inline bool GuardTrips(double selfUs, int maxUs, int* over) {
+  if (maxUs <= 0 || selfUs <= maxUs) {
+    *over = 0;
+    return false;
+  }
+  return ++*over >= 2;
+}
+
+}  // namespace fbud
+
 namespace dpass {
 void OnFrame(uint64_t t, uint64_t fc) {
   bbox::OnFrame(t, fc);
   fmark::OnFrame(t, fc);
   if (g_users.load(std::memory_order_relaxed) & kUserContract) fct::OnFrame(t, fc);
+  fbud::OnFrame(t);  // off: drops its open frame (one load)
 }
 void OnTransition(int from, int to, uint64_t t) {
   if (bbox::g_on.load(std::memory_order_relaxed)) bbox::OnTransition(from, to, t);
@@ -666,6 +983,7 @@ void OnTransition(int from, int to, uint64_t t) {
 uint64_t TakeSelf(uint64_t t0) {
   const uint64_t t1 = __rdtsc();
   bbox::g_self += t1 - t0;
+  fbud::AddSelf(t1 - t0);
   return t1;
 }
 }  // namespace dpass

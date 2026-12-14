@@ -51,6 +51,9 @@ AggregatedFn g_aggregated = nullptr;
 // Measurement observer (frame_start.h: culling start / end on the render
 // thread): called with the QPC before (begin) and after the call; null = off.
 std::atomic<void (*)(int64_t, bool)> g_aggObserver{nullptr};
+// Second observer, same calls (diag_kit.h fbud::OnCull, [Log] FrameBudget: culling start / end on the render thread),
+// so the frame budget and frame_start.h's suite phase can run together; null = off.
+std::atomic<void (*)(int64_t, bool)> g_aggBudget{nullptr};
 
 bool __fastcall HookProvider(void* self, uint32_t n, void* infos, void* outs, void* tq, uint32_t f) {
   int64_t t0 = Now();
@@ -68,14 +71,41 @@ void __fastcall HookSort(void* self, uint32_t n, void* infos, void* outs, void* 
 void __cdecl HookAggregated(uint32_t n, void* req, void* tq, bool b, void* stats) {
   int64_t t0 = Now();
   void (*ob)(int64_t, bool) = g_aggObserver.load(std::memory_order_relaxed);
+  void (*bo)(int64_t, bool) = g_aggBudget.load(std::memory_order_relaxed);
   if (ob) ob(t0, true);
+  if (bo) bo(t0, true);
   g_aggregated(n, req, tq, b, stats);
   const int64_t t1 = Now();
   Add(kAggregated, t0, t1);
+  if (bo) bo(t1, false);
   if (ob) ob(t1, false);
 }
 
 bool PatchPtr(void** slot, void* hook, void** orig) { return HookSlot(slot, hook, orig); }
+
+// Visualizer's import of GraphicsCore!collectRenderablesAggregated (one call a frame on the render thread): hooked once,
+// by Install (suite) or by the frame budget alone; g_aggregated keeps the original for good (a thread still inside the
+// hook after an unhook calls it).
+void** g_aggSlot = nullptr;
+bool HookAggregatedImport() {
+  if (g_aggSlot) return true;
+  HMODULE vis = GetModuleHandleW(L"Visualizer.dll");
+  void** slot = vis ? timercache::FindImport(
+                          vis, "GraphicsCore.dll",
+                          "?collectRenderablesAggregated@SceneAggregator@Graphics@@YAXIQEAUCollectionRequest@12@"
+                          "PEAVTaskQueue@ed@@_NPEAUCollectRenderablesResult@SceneStatistics@@@Z")
+                    : nullptr;
+  if (!slot || !PatchPtr(slot, reinterpret_cast<void*>(&HookAggregated), reinterpret_cast<void**>(&g_aggregated)))
+    return false;
+  g_aggSlot = slot;
+  return true;
+}
+// The frame budget's stop: the import back unless the suite's timeline installed it (it stays for the session then).
+void UnhookAggregatedImport() {
+  if (!g_aggSlot || g_installed.load()) return;
+  UnhookSlot(g_aggSlot, reinterpret_cast<void*>(g_aggregated));
+  g_aggSlot = nullptr;
+}
 
 void Install(HMODULE scene) {
   g_installed.store(true, std::memory_order_relaxed);
@@ -97,15 +127,8 @@ void Install(HMODULE scene) {
       "PEAUISceneRenderable@render@@@ed@@@ed@@PEAVTaskQueue@6@@Z"));
   if (view && sortFn && SlotOriginal(&view[4]) == sortFn && PatchPtr(&view[4], reinterpret_cast<void*>(&HookSort), reinterpret_cast<void**>(&g_sort)))
     Log("timeline: hooked sortAndBatchRenderables");
-  // Visualizer's import of GraphicsCore!collectRenderablesAggregated.
-  HMODULE vis = GetModuleHandleW(L"Visualizer.dll");
-  void** slot = vis ? timercache::FindImport(
-                          vis, "GraphicsCore.dll",
-                          "?collectRenderablesAggregated@SceneAggregator@Graphics@@YAXIQEAUCollectionRequest@12@"
-                          "PEAVTaskQueue@ed@@_NPEAUCollectRenderablesResult@SceneStatistics@@@Z")
-                    : nullptr;
-  if (slot && PatchPtr(slot, reinterpret_cast<void*>(&HookAggregated), reinterpret_cast<void**>(&g_aggregated)))
-    Log("timeline: hooked collectRenderablesAggregated (render thread)");
+  // Visualizer's import of GraphicsCore!collectRenderablesAggregated (already hooked when the frame budget runs).
+  if (HookAggregatedImport()) Log("timeline: hooked collectRenderablesAggregated (render thread)");
 }
 
 struct Snap {

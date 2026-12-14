@@ -1,3 +1,57 @@
+// GPU pass timing phase (audit 2026-12-14 Codex 1.6 B): the production features' engagement counters over the timed
+// window, logged after its tables, so a reader can set them beside an untimed window of the same length (a control
+// flight's, or the same features' periodic lines). In full mode the profiler holds context-table entries these
+// features need (verify 2026-12-14: 588 missed colour swaps, 2,700 refused draw arms, cockpit ipd refused); in
+// timestamps mode they should match the untimed control. Every counter here is cumulative (never reset by its own
+// log line), read as a difference.
+struct GptEngage {
+  uint64_t frames = 0;                                                          // g_quadFrame
+  uint64_t colourMissed = 0;                                                    // cpass::g_missTotal
+  uint64_t drawArms = 0, drawRefused = 0, uploadRefused = 0, noProjection = 0;  // fixdepth::fdexport
+  uint64_t omRefused = 0, togglesLeftOut = 0;                                   // fixdepth
+  uint64_t maskCommits = 0, depthCommits = 0, motionCommits = 0, motionResets = 0;  // fixdepth::cmask
+  uint64_t ipdCockpitFrames = 0;                                                // fixdepth::ckipd
+  bool ipdConfigured = false, ipdRefused = false;
+};
+GptEngage GptEngageNow() {
+  GptEngage e;
+  e.frames = g_quadFrame.load();
+  e.colourMissed = cpass::g_missTotal.load();
+  e.drawArms = fixdepth::fdexport::g_drawArms.load();
+  e.drawRefused = fixdepth::fdexport::g_drawSkipForeign.load();
+  e.uploadRefused = fixdepth::fdexport::g_usSkipForeign.load();
+  e.noProjection = fixdepth::fdexport::g_skipNoProj.load();
+  e.omRefused = fixdepth::g_omSkipForeign.load();
+  e.togglesLeftOut = fixdepth::g_tpSkipForeign.load();
+  e.maskCommits = fixdepth::cmask::g_commits.load();
+  e.depthCommits = fixdepth::cmask::g_dCommits.load();
+  e.motionCommits = fixdepth::cmask::g_mCommits.load();
+  e.motionResets = fixdepth::cmask::g_mResets.load();
+  e.ipdCockpitFrames = fixdepth::ckipd::g_dcCockpitFrames.load();
+  e.ipdConfigured = fixdepth::ckipd::g_cfgMode.load() != 0;
+  e.ipdRefused = e.ipdConfigured && fixdepth::ckipd::g_cfgForeign.load();
+  return e;
+}
+GptEngage g_gptEngage[2];  // the timed window's start and end (suite thread)
+void GptEngageWindow(bool start) { g_gptEngage[start ? 0 : 1] = GptEngageNow(); }
+// The line (pure: offline tested).
+std::string GptEngageLine(const GptEngage& a, const GptEngage& b, const char* mode) {
+  auto d = [](uint64_t x, uint64_t y) { return static_cast<unsigned long long>(y >= x ? y - x : 0); };
+  char buf[1024];
+  snprintf(buf, sizeof(buf),
+           "  gpu pass timing: mode %s; production features over the timed window (%llu frames; compare an untimed "
+           "window): colour tone-map swaps missed %llu; far depth draw arms %llu, refused (table held) %llu, upload "
+           "arms refused %llu, no CPU projection %llu; OM arms refused %llu, toggle points left out %llu; masks: "
+           "cockpit %llu, depth %llu, motion %llu commits (motion resets %llu); cockpit ipd %s, cockpit frames %llu",
+           mode, d(a.frames, b.frames), d(a.colourMissed, b.colourMissed), d(a.drawArms, b.drawArms),
+           d(a.drawRefused, b.drawRefused), d(a.uploadRefused, b.uploadRefused), d(a.noProjection, b.noProjection),
+           d(a.omRefused, b.omRefused), d(a.togglesLeftOut, b.togglesLeftOut), d(a.maskCommits, b.maskCommits),
+           d(a.depthCommits, b.depthCommits), d(a.motionCommits, b.motionCommits), d(a.motionResets, b.motionResets),
+           !b.ipdConfigured ? "off" : b.ipdRefused ? "REFUSED (configuration)" : "on",
+           d(a.ipdCockpitFrames, b.ipdCockpitFrames));
+  return buf;
+}
+
 // Averages focus/peripheral renderables per frame over `ms` milliseconds.
 void MeasureRenderables(int ms, double* periph, double* focus, uint64_t* frames) {
   {
@@ -461,11 +515,19 @@ DWORD WINAPI SuiteThread(void*) {
     Chime(1000, 60);
   }
   if (ok && g_cfg.suiteGpuPassTiming && !g_benchAbort) {
-    Log("-- render passes, GPU time (D3D11 timestamps) and context copies/clears/dispatches per pass kind, with "
-        "render-thread CPU for comparison (5 s) --");
-    gpt::g_statsWanted = g_cfg.suiteGpuPassStats;
-    gpt::Measure(5000, g_quadFrame);
+    const bool ts = g_cfg.suiteGpuPassTimingMode == kGptModeTimestamps;
+    if (ts)
+      Log("-- render passes, GPU time (D3D11 timestamps at the pass boundaries only: [Suite] GpuPassTimingMode="
+          "timestamps, no context-table hooks%s), with render-thread CPU for comparison (5 s) --",
+          g_cfg.suiteGpuPassStats ? "; GpuPassStats ignored in this mode" : "");
+    else
+      Log("-- render passes, GPU time (D3D11 timestamps) and context copies/clears/dispatches per pass kind, with "
+          "render-thread CPU for comparison ([Suite] GpuPassTimingMode=full, 5 s) --");
+    gpt::g_statsWanted = g_cfg.suiteGpuPassStats && !ts;
+    g_gptEngage[0] = g_gptEngage[1] = GptEngage{};
+    gpt::Measure(5000, g_quadFrame, ts, ts ? gpt::kReadDelay : 0, &GptEngageWindow);
     gpt::g_statsWanted = false;
+    if (g_gptEngage[1].frames) Log("%s", GptEngageLine(g_gptEngage[0], g_gptEngage[1], gpt::ModeName(ts)).c_str());
     Chime(1000, 60);
   }
   if (ok && g_cfg.suiteGapAttrib > 0 && !g_benchAbort && !gap::g_running.load()) {  // GPU map (G1, measure only)

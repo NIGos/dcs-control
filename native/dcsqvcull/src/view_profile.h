@@ -534,7 +534,7 @@ void AddGpu(Agg& a, std::vector<gpt::Done>& done, int64_t qa, int64_t qb) {
   for (gpt::Done& d : done)
     if (d.qpc >= qa && d.qpc <= qb) in.push_back(std::move(d));
   if (in.size() < 3) return;
-  gpt::Result r = gpt::Analyze(in, [](void* p) -> std::string { return ptiming::RttiName(p); });
+  gpt::Result r = gpt::Analyze(in);  // named from the identities captured when the passes ran
   if (!r.frames || r.span.empty()) return;
   a.gpuValid = true;
   a.gpuFrames = r.frames;

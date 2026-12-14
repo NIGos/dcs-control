@@ -100,7 +100,7 @@ const NotParts kNotParts[] = {
      "suiteBenchBigPages suiteBenchParUpload suiteDirectUploadVerify suiteBenchDirectUpload motionCounters "
      "suiteShadowInstCompile suiteGBufferInstCompile suiteGBufferTexCount suiteFxApplyCount suitePerEyePassCensus "
      "suiteDirectUploadCount suiteSrvSpanCount suiteJoinTailCount suiteShadowRecCount suiteGBufferRecCount "
-     "suiteForwardRecCount suiteForwardSplit suiteGpuPassTiming suiteGpuPassStats suiteGapAttrib suiteGapAttribCalEvery "
+     "suiteForwardRecCount suiteForwardSplit suiteGpuPassTiming suiteGpuPassStats suiteGpuPassTimingMode suiteGapAttrib suiteGapAttribCalEvery "
      "suiteGapAttribDump gapDev suitePeriphLodTiming "
      "suitePeriphLodImage suiteBenchPeripheralLod dlssInstrument dlssReplayLegacy dlssReplayVerify suiteCascadeCacheTiming suiteChainFastTiming "
      "suiteChainFastVerify suiteChainDeriveCensus suiteChainDeriveCensusMB suiteThreeViewsTiming suiteEarlyShaderCensus "
@@ -125,7 +125,8 @@ const NotParts kNotParts[] = {
      "suiteCheckBoundCacheVerify rtmLightDiag rtmEmptyIndirect rtmEmptyEvery rtmEmptyOracle rtmEmptyOracleEvery rtmEmptyOracleDump rtmTerrainRt "
      "rtmLogSec rtmBlock "
      "suiteBenchFilter suiteBenchCull suiteBenchThreads suiteBenchTimer d3dMeter recorderDetail logCensus costTiming perfIntervalSec "
-     "reloadFrameTimes vramIntervalSec devTrimAfterFlySec devOffPartsTest shadowDebugInvert waterFrustumLog logicWait"},
+     "reloadFrameTimes vramIntervalSec devTrimAfterFlySec devOffPartsTest shadowDebugInvert waterFrustumLog logicWait "
+     "frameBudget frameBudgetMaxUs"},
     {"perception / visual feature (Depth boost, far depth, Framegen exports, night tone): not an engine "
      "optimization, outside the kill switch by design",
      "fixationDepth altitudeExport sceneCutReset depthGrid fixationDepthVerify fixationDepthDump fixationTestGaze farDepthExport "
@@ -680,6 +681,8 @@ const KeyRow kKeys[] = {
     {L"Water", L"SkipHiddenWater", kNum, L"0", IV(g_cfg.waterSkip)},
     {L"Water", L"MergeWaterSample", kNum, L"0", IV(g_cfg.waterMerge)},  // F9 (module only)
     {L"Water", L"FrustumLogEvery", kNum, L"0", IV(g_cfg.waterFrustumLog)},  // F9 instrument (measure only)
+    {L"Log", L"FrameBudget", kNum, L"0", IV(g_cfg.frameBudget)},  // audit 2026-12-14 T2 + T3: kFrameBudgetDefault until its cost is measured
+    {L"Log", L"FrameBudgetMaxUs", kNum, L"20", IV(g_cfg.frameBudgetMaxUs)},  // its self-cost guard (the ship-on limit)
     {L"Log", L"LogicWait", kNum, L"0", IV(g_cfg.logicWait ? 1 : 0)},  // F9 logic wait read (measure only)
     {L"Prefetch", L"Mode", kPrefetch, L"off", IV(g_cfg.prefetchMode)},
     {L"Threads", L"WorkerPlacement", kNum, L"2", IV(g_cfg.workerPlacement)},

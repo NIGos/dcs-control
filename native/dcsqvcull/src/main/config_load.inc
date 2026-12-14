@@ -208,6 +208,11 @@ void LoadConfig(bool initial) {
   c.suiteForwardSplit = std::max(0, std::min(3600, static_cast<int>(GetPrivateProfileIntW(L"Suite", L"ForwardSplit", 0, ini.c_str()))));
   c.suiteGpuPassTiming = GetPrivateProfileIntW(L"Suite", L"GpuPassTiming", 0, ini.c_str()) != 0;
   c.suiteGpuPassStats = GetPrivateProfileIntW(L"Suite", L"GpuPassStats", 0, ini.c_str()) != 0;
+  {  // audit 2026-12-14 Codex 1.6 B: full (default) or timestamps (the word or 1)
+    wchar_t v[32] = {};
+    GetPrivateProfileStringW(L"Suite", L"GpuPassTimingMode", L"0", v, 32, ini.c_str());
+    c.suiteGpuPassTimingMode = ParseGpuPassTimingMode(v);
+  }
   // GPU map (G1, measure only, default 0): between-pass gap attribution, and the dev-only draw ablation's switch.
   c.suiteGapAttrib = (std::max)(0, (std::min)(60, static_cast<int>(GetPrivateProfileIntW(L"Suite", L"GapAttrib", 0, ini.c_str()))));
   c.suiteGapAttribCalEvery = (std::max)(0, (std::min)(1000, static_cast<int>(GetPrivateProfileIntW(L"Suite", L"GapAttribCalEvery", 40, ini.c_str()))));
@@ -627,6 +632,8 @@ void LoadConfig(bool initial) {
     c.perfIntervalSec = clampInt(L"Log", L"PerfIntervalSec", 10, 0, 3600);
     c.vramIntervalSec = clampInt(L"Log", L"VramIntervalSec", 60, 0, 3600);
     c.reloadFrameTimes = GetPrivateProfileIntW(L"Log", L"ReloadFrameTimes", 0, ini.c_str()) != 0;  // R142
+    c.frameBudget = clampInt(L"Log", L"FrameBudget", kFrameBudgetDefault, 0, 1);  // audit 2026-12-14 T2 + T3 (diag_kit.h fbud)
+    c.frameBudgetMaxUs = clampInt(L"Log", L"FrameBudgetMaxUs", 20, 0, 1000);
     c.govEnabled = GetPrivateProfileIntW(L"Governor", L"Enabled", 1, ini.c_str()) != 0;
     c.govGpuBusyPct = clampInt(L"Governor", L"GpuBusyPct", 92, 1, 100);
     c.govRenderIdlePct = clampInt(L"Governor", L"RenderIdlePct", 85, 1, 100);

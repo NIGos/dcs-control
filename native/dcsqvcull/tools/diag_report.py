@@ -5,6 +5,7 @@ Usage:
   py -3 -I diag_report.py items    <DcsQvCull.log> [--json]
   py -3 -I diag_report.py phases   <DcsQvCull.log> [--json]
   py -3 -I diag_report.py marks    <frame_marks_*.tsv> [--json]
+  py -3 -I diag_report.py budget   <DcsQvCull.log> [--json]
 
 blackbox  G3 ([Diag] BlackBox): one "blackbox:" line per window (BlackBoxSec). Prints every window and the run's
           frame-weighted means: render-thread ms per pass bucket, GPU ms per bucket (sampled frames), frame time,
@@ -31,6 +32,11 @@ phases    G6 ([Diag] TerrainPhases): "terrain phases:" / "terrain phases B:" lin
           per layer over the run.
 marks     G8b ([Diag] FrameMarks=2): the TSV the payload writes next to its log (the ETW events carry the same fields).
           Frames, frame-interval statistics from QPC, A/B blocks seen, gaps in the frame counter.
+budget    T2 + T3 ([Log] FrameBudget, audit 2026-12-14): one "frame budget: v=1" line after each "perf:" line. Run
+          means weighted by frames: render-thread ms per frame in 14 named buckets + unattr (they partition the
+          frame interval ft; checked per line), the overlays (passes, top_passes, tupd = DCS terrain update timer,
+          offcpu, rt_busy, gpu_dcs / gpu_all = GPU busy ms per frame; "na" lines left out of that mean) and the
+          instrument's own cost self_us against the 20 us ship-on limit. Other format versions are skipped.
 """
 import argparse
 import json
@@ -392,9 +398,81 @@ def report_marks(s):
                 s['interval_ms_p95'], s['blocks'], s['runs'] or '-', s['on'], s['off'])]
 
 
+# ---------------------------------------------------------------------------
+# budget ([Log] FrameBudget, audit 2026-12-14 T2 + T3; format v=1 in diag_kit.h fbud)
+# ---------------------------------------------------------------------------
+BUDGET_SLOTS = ['start', 'cull', 'topass', 'gbuffer', 'cascades', 'flat', 'terrain', 'forward', 'transparent', 'post',
+                'dlss', 'other', 'between', 'xr', 'unattr']
+BUDGET_OVERLAYS = ['passes', 'top_passes', 'tupd', 'tupd_n', 'offcpu', 'rt_busy', 'gpu_dcs', 'gpu_all']
+BUDGET_SELF_US = 20.0
+
+
+def parse_budget(lines):
+    out = []
+    for line in lines:
+        p = payload_part(line, 'frame budget: v=')
+        if p is None:
+            continue
+        parts = p.split('|')
+        if len(parts) < 5:
+            continue
+        head, slots, over, gpu, tail = (kv(x) for x in parts[:5])
+        if head.get('v') != 1.0:
+            continue  # another format version: not read
+        num_or_none = lambda d, k: d[k] if isinstance(d.get(k), float) else None  # "na" -> None
+        merged = dict(over)
+        merged.update(gpu)
+        out.append(dict(sec=head['sec'], frames=int(head['frames']), fps=head['fps'], ft=head['ft'],
+                        slots={k: slots.get(k, 0.0) for k in BUDGET_SLOTS},
+                        overlays={k: num_or_none(merged, k) for k in BUDGET_OVERLAYS},
+                        self_us=tail.get('self_us', 0.0), drop=int(tail.get('drop', 0)),
+                        hooks=str(tail.get('hooks', 'none'))))
+    return out
+
+
+def summarize_budget(wins):
+    wins = [w for w in wins if w['frames'] > 0]
+    if not wins:
+        return None
+    n = sum(w['frames'] for w in wins)
+    mean = lambda f: sum(f(w) * w['frames'] for w in wins) / n
+    ov = {}
+    for k in BUDGET_OVERLAYS:
+        have = [w for w in wins if w['overlays'][k] is not None]
+        m = sum(w['frames'] for w in have)
+        ov[k] = sum(w['overlays'][k] * w['frames'] for w in have) / m if m else None
+    # Partition check per line: the 14 named buckets + unattr = ft (3 decimals each in the line).
+    worst = max(abs(sum(w['slots'].values()) - w['ft']) for w in wins)
+    self_us = mean(lambda w: w['self_us'])
+    hooks = sorted(set(w['hooks'] for w in wins))
+    return dict(windows=len(wins), frames=n, sec=sum(w['sec'] for w in wins), ft=mean(lambda w: w['ft']),
+                slots={k: mean(lambda w, k=k: w['slots'][k]) for k in BUDGET_SLOTS}, overlays=ov,
+                self_us=self_us, self_us_max=max(w['self_us'] for w in wins), drop=sum(w['drop'] for w in wins),
+                partition_err_ms=worst, partition_ok=worst <= 0.0005 * (len(BUDGET_SLOTS) + 1) + 1e-9,
+                hooks=hooks, ship_on=self_us <= BUDGET_SELF_US)
+
+
+def report_budget(wins, s):
+    if not s:
+        return ['no frame budget lines']
+    out = ['run: %d lines, %d frames over %.0f s (%.1f fps); frame interval %.3f ms; hooks %s' % (
+        s['windows'], s['frames'], s['sec'], s['frames'] / s['sec'] if s['sec'] else 0.0, s['ft'],
+        ', '.join(s['hooks']))]
+    out.append('%-12s %8s %6s' % ('bucket', 'ms', '%'))
+    for k in BUDGET_SLOTS:
+        out.append('%-12s %8.3f %6.1f' % (k, s['slots'][k], 100.0 * s['slots'][k] / s['ft'] if s['ft'] else 0.0))
+    out.append('overlays (not in the sum): ' + ' '.join(
+        '%s=%s' % (k, 'na' if v is None else '%.3f' % v) for k, v in s['overlays'].items()))
+    out.append('partition: buckets + unattr = ft within %.4f ms -> %s' % (
+        s['partition_err_ms'], 'ok' if s['partition_ok'] else 'BROKEN'))
+    out.append('instrument cost: self %.2f us per frame (max line %.2f) -> %s (ship-on limit %.0f us); drops %d' % (
+        s['self_us'], s['self_us_max'], 'within' if s['ship_on'] else 'OVER', BUDGET_SELF_US, s['drop']))
+    return out
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('what', choices=['blackbox', 'items', 'phases', 'marks'])
+    ap.add_argument('what', choices=['blackbox', 'items', 'phases', 'marks', 'budget'])
     ap.add_argument('path')
     ap.add_argument('--ofxr')
     ap.add_argument('--ofxr-from', type=float)
@@ -407,6 +485,10 @@ def main(argv=None):
         s = summarize_blackbox(wins)
         ofxr = summarize_ofxr(parse_ofxr(read_lines(a.ofxr), a.ofxr_from, a.ofxr_to)) if a.ofxr else None
         res, text = dict(windows=wins, summary=s, ofxr=ofxr), report_blackbox(wins, s, ofxr)
+    elif a.what == 'budget':
+        wins = parse_budget(lines)
+        s = summarize_budget(wins)
+        res, text = dict(windows=wins, summary=s), report_budget(wins, s)
     elif a.what == 'items':
         wins = parse_items(lines)
         s = summarize_items(wins)

@@ -83,6 +83,8 @@ Governor	CadenceReachPct	tuning of the governor under a frame-generation cadence
 Governor	CadenceRenderPct	tuning of the governor under a frame-generation cadence (the render thread's ms per DCS frame at or above this share of the next cadence's frame time: no step down, back up; 0 = not judged); default 85 ships
 Log	Async	lossless infrastructure (R90 async log), default 1 ships; 0 only for an A/B in a dev ini
 Log	CostTiming	measure only (the render thread's cost timers and counters, overhead audit 2026-12-08); default 0 ships, Diagnostics=1 turns it on
+Log	FrameBudget	measure only (audit 2026-12-14 T2 + T3: the "frame budget:" line after each perf line, diag_kit.h fbud); default kFrameBudgetDefault (0 until its self cost is measured in flight at <= 20 us/frame)
+Log	FrameBudgetMaxUs	tuning of FrameBudget (its self-cost guard, us per frame; 0 = no guard); default 20 ships
 Log	LogicWait	measure only (F9: DCS's render-waits-for-logic timer, a line after each perf line, dev ini), default 0 ships
 Model	FocusTwin	opt-in research part (R123, shelved R151), default 0 = nothing installed; no app option
 Model	FocusTwinInstancer	tuning of FocusTwin
@@ -150,6 +152,7 @@ Suite	GBufferRecVerifyLive	test only (recorder verify, dev ini)
 Suite	GBufferRecVerifyNoLatch	test only (recorder verify, dev ini)
 Suite	GpuBundlePairs	measure only (suite, dev ini)
 Suite	GpuBundleTiming	measure only (suite, dev ini)
+Suite	GpuPassTimingMode	measure only (GPU pass timing mode: full or timestamps, suite, dev ini)
 Suite	HoldPitchDeg	test only (synthetic pose, dev ini)
 Suite	HoldPose	test only (synthetic pose, dev ini)
 Suite	Label	measure only (suite report label, dev ini)

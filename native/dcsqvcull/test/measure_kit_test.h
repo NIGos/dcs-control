@@ -30,7 +30,7 @@ void Run() {
     };
     std::vector<double> tot;
     std::vector<std::pair<uint32_t, std::map<std::string, double>>> frames;
-    const auto rows = mkit::TimelineRows(ev, [&](void* p) { return std::string(p == pa ? "A" : "B"); }, &tot, &frames);
+    const auto rows = mkit::TimelineRows(ev, [&](const ptiming::TlEvent& e) { return std::string(e.pass == pa ? "A" : "B"); }, &tot, &frames);
     Check(rows.size() == 2 && rows[0].name == "A" && rows[1].name == "B", "measure kit: timeline kinds by mean");
     Check(rows.size() == 2 && std::fabs(rows[0].mean - 2.0) < 1e-9 && std::fabs(rows[1].mean - 2.0 / 3.0) < 1e-9,
           "measure kit: timeline means over the full frames only");
@@ -88,7 +88,7 @@ void Run() {
     std::vector<double> tot;
     std::vector<std::pair<uint32_t, std::map<std::string, double>>> frames;
     const auto rows =
-        mkit::TimelineRows(ev, [&](void* p) { return std::string(p == &top ? "top" : "child"); }, &tot, &frames);
+        mkit::TimelineRows(ev, [&](const ptiming::TlEvent& e) { return std::string(e.pass == &top ? "top" : "child"); }, &tot, &frames);
     Check(ev.size() == 36, "measure kit: live condition, every pass recorded (6 frames x 2 trees x 3 passes)");
     Check(tot.size() == 4 && frames.size() == 4 && frames.front().first == 1002 && frames.back().first == 1005,
           "measure kit: live condition (frame argument 0) gives one timeline frame per quad-view frame, not one");

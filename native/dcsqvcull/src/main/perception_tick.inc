@@ -92,7 +92,9 @@ void ConfigurePerception() {
   qvagl::Configure(g_cfg.altitudeExport);  // Depth boost's low-altitude gate
   fixdepth::ckipd::Configure(g_cfg.cockpitTrueIpd, g_cfg.cockpitTrueIpdLighting, g_cfg.cockpitTrueIpdForward,
                              g_cfg.cockpitTrueIpdLog, g_cfg.cockpitTrueIpdTestShiftMm,
-                             g_cfg.d3dMeter || g_cfg.suiteGpuPassTiming,
+                             // audit 2026-12-14 Codex 1.6 B: only GPU pass timing's full mode hooks the context
+                             // table; its timestamps mode leaves cockpit ipd as in an untimed flight
+                             g_cfg.d3dMeter || GpuTimingHooksContext(g_cfg.suiteGpuPassTiming, g_cfg.suiteGpuPassTimingMode),
                              g_cfg.cockpitTrueIpdPrevLog, g_cfg.cockpitTrueIpdOverlays,
                              g_cfg.cockpitTrueIpdOverlayMvp, g_cfg.cockpitTrueIpdFrameDump,
                              g_cfg.cockpitTrueIpdMvpDump, g_dir, g_cfg.cockpitTrueIpdOverlayRestore,

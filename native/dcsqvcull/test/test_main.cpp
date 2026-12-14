@@ -597,11 +597,13 @@ struct NgBuildPin {
 #include "frame_ab_test.h"  // [Bench] FrameAb: frame-block A/B scheduler, statistics, worker run (QV_FRAMEAB_ONLY=1: only these)
 #include "shcat_test.h"  // f7 [Diag] ShaderCatalog: pure parts; QV_SHCAT_ONLY=1 also the creation hooks on WARP
 #include "diag_test.h"  // [Diag] field instruments: black box, frame marks, terrain items / phases (QV_DIAG_ONLY=1; QV_BBOX_PERF=1 cost)
+#include "frame_budget_test.h"  // [Log] FrameBudget: buckets, residual, line, guard (QV_DIAG_ONLY=1; QV_BUDGET_PERF=1 cost)
 #include "contract_test.h"  // [Contract] frame contract: views, passes, content time, events, block (QV_CONTRACT_ONLY=1; QV_CONTRACT_PERF=1 cost)
 #include "payload_hygiene_test.h"  // payload hygiene: RtLeanOff 16384 / 32768, recorder pool, log writer, audio ini, module scan (QV_PHYG_ONLY=1: only these)
 #include "dlss_repair_perf_test.h"  // the DLSS repair's passes: the tone pass's tile skip is exact (WARP); QV_DLSS_REPAIR_PERF=1: GPU cost per pass
 #include "dlss_inject_perf_test.h"  // QV_DLSS_INJECT_PERF=1: the DLSS injection = its 2026-12-05 reference (WARP, GPU) and its GPU cost
 #include "gap_attrib_test.h"  // GPU map (G1): gap_attrib.h's analysis (calibration, gap = ops + starve + rest, causality)
+#include "pass_ident_test.h"  // audit 2026-12-14 T1 / 1.6 A+B: pass identity at execute time, GPU pass timing timestamps mode (WARP)
 #include "gap_test.h"  // GPU map (G1): gap_ablate.h / gap_run.h (specs, schedule, blocks, W2, WARP hook path); QV_GAP_W2_PERF=1: the W2 GPU bench
 #include "audio_test.h"       // binaural audio module (fake ed_sound image, real ed_sound checks, ownership, null test)
 
@@ -807,6 +809,14 @@ int main() {
     PrintSummary();
     return g_fail ? 1 : 0;
   }
+  if (getenv("QV_GPT_ONLY")) {  // audit 2026-12-14: GPU / CPU pass timing, pass identity, gap analysis, measurement kit
+    gpttest::Run();
+    gatest::Run();
+    mktest::Run();
+    pidenttest::Run();
+    PrintSummary();
+    return g_fail ? 1 : 0;
+  }
   if (getenv("QV_GAP_ONLY") || getenv("QV_GAP_W2_PERF")) {  // GPU map (G1): its tests; perf: the W2 GPU bench (quiet lock, no DCS)
     gatest::Run();
     gaptest::Run();
@@ -857,8 +867,9 @@ int main() {
     PrintSummary();
     return g_fail ? 1 : 0;
   }
-  if (getenv("QV_DIAG_ONLY") || getenv("QV_BBOX_PERF")) {  // [Diag] field instruments (QV_BBOX_PERF: also their cost)
+  if (getenv("QV_DIAG_ONLY") || getenv("QV_BBOX_PERF") || getenv("QV_BUDGET_PERF")) {  // [Diag] field instruments and [Log] FrameBudget (QV_BBOX_PERF / QV_BUDGET_PERF: also their cost)
     diagtest::Run();
+    fbtest::Run();
     PrintSummary();
     return g_fail ? 1 : 0;
   }
@@ -2648,6 +2659,7 @@ int main() {
   ipdsparsetest::Run();  // extended IPD dormancy (CockpitIpdLearnSparse) and the R2 / sparse keys' defaults
   fabtest::Run();        // [Bench] FrameAb: frame-block A/B (scheduler, statistics, render-thread entry, worker run)
   diagtest::Run();       // [Diag] field instruments (G3 black box, G8b frame marks, B1 terrain items, G6 terrain phases)
+  fbtest::Run();         // [Log] FrameBudget: buckets on synthetic TSC, residual, line v=1, guard, wiring
   contracttest::Run();   // [Contract] frame contract (views, passes, content time, events, self-checks, block)
   dlssperf::Run();       // the DLSS repair's tone pass skips only tiles no blend reads (shipped vs every tile, WARP, bit for bit)
   r133test::Run();  // R133: the recorder's motion vectors (exec-time freshness on WARP, the verify's bracket, dump)
@@ -2702,6 +2714,7 @@ int main() {
   bsgate::Run();  // blind-spot audit B3: bench / census gating
   pctest::Run();  // audit B6 periphery instance census
   gatest::Run();  // GPU map (G1): between-pass gap attribution analysis
+  pidenttest::Run();  // audit 2026-12-14: pass identities, reports after the pass objects are freed or reused, timestamps mode
   gaptest::Run();  // GPU map (G1): draw classes, ablation schedule, block rows, W2 (WARP)
   estest::Run();  // 0.7 early shaders: SSAO patch, identity by output, swap, census parts
   vbsptest::Run();  // billboard VB spread (pure parts, the WARP draw path through the arm)

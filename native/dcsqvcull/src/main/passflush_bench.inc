@@ -52,7 +52,7 @@ void PfBlockEnd(bool on, bool valid) {
   for (gpt::Done& d : done)
     if (d.qpc >= b.qa && d.qpc <= b.qb) in.push_back(std::move(d));
   if (in.size() < 3) return;
-  gpt::Result res = gpt::Analyze(in, [](void* p) -> std::string { return ptiming::RttiName(p); });
+  gpt::Result res = gpt::Analyze(in);  // named from the identities captured when the passes ran
   if (!res.frames || res.span.empty()) return;
   b.gpu = true;
   b.gpuFrames = res.frames;
@@ -114,6 +114,7 @@ void PfReport() {
     uint64_t frames = 0, fl = 0, r[pflush::kReasons] = {}, pf = 0, px = 0, pb = 0, po = 0, pc = 0;
     std::vector<float> x2p;
     void* firstVt = nullptr;
+    uint32_t firstId = 0;
     for (size_t i = 0; i < n; ++i) {
       const PfBlock& b = g_pfBlocks[i];
       if (!valid[i] || b.on != (side == 1)) continue;
@@ -126,7 +127,10 @@ void PfReport() {
       po += b.probe.beginOutside;
       pc += b.probe.counterFirst;
       x2p.insert(x2p.end(), b.probe.xrToPass.begin(), b.probe.xrToPass.end());
-      if (!firstVt) firstVt = b.probe.firstVt;
+      if (!firstVt) {
+        firstVt = b.probe.firstVt;
+        firstId = b.probe.firstId;
+      }
     }
     if (!frames) continue;
     std::string reasons;
@@ -143,7 +147,7 @@ void PfReport() {
       std::nth_element(x2p.begin(), x2p.begin() + k, x2p.end());
       p95 = x2p[k] / 1000.0;
     }
-    const std::string firstName = firstVt ? ptiming::RttiName(firstVt) : std::string("?");
+    const std::string firstName = firstVt ? pident::NameOf(firstId) : std::string("?");
     Log("  %s: %.2f flushes/frame%s%s%s; probe: %llu first passes, %llu after an xrEndFrame end, %llu also first "
         "since the frame counter moved (bit 0x80's point), %llu with the xrBeginFrame wrapper between, %llu wrapper "
         "calls elsewhere; cpu xrEndFrame end -> first pass p95 %.3f ms; first pass %s",

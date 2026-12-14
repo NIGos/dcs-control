@@ -119,5 +119,37 @@ meta, rows = dr.parse_marks(MARKS.splitlines())
 check(meta['qpc_hz'] == 1e7 and rows[0]['frame'] == 7 and rows[0]['arm'] == 1 and rows[0]['block'] and
       rows[0]['counted'], 'marks: the C++ TSV header, meta line and row parse')
 
+# --- budget: the C++ line (frame_budget_test.h kLine, byte for byte) -----------------
+BUD = ('frame budget: v=1 sec=1.0 frames=2 fps=2.0 ft=20.000 | start=0.400 cull=3.000 topass=0.500 gbuffer=7.000 '
+       'cascades=2.500 flat=1.000 terrain=0.500 forward=0.500 transparent=1.800 post=0.400 dlss=0.400 other=0.100 '
+       'between=0.400 xr=1.000 unattr=0.500 | passes=14.200 top_passes=160.0 tupd=2.200 tupd_n=1.00 offcpu=1.000 '
+       'rt_busy=19.000 | gpu_dcs=15.000 gpu_all=17.000 | self_us=10.00 drop=0 hooks=xr+cull+tupd')
+bw = dr.parse_budget([BUD])
+check(len(bw) == 1 and bw[0]['frames'] == 2 and bw[0]['slots']['gbuffer'] == 7.0 and bw[0]['slots']['unattr'] == 0.5
+      and bw[0]['overlays']['gpu_dcs'] == 15.0 and bw[0]['self_us'] == 10.0 and bw[0]['hooks'] == 'xr+cull+tupd',
+      'budget: the C++ line parses (buckets, overlays, self cost, hooks)')
+bna = BUD.replace('frames=2', 'frames=6').replace('gbuffer=7.000', 'gbuffer=3.000').replace(
+    'unattr=0.500', 'unattr=4.500').replace('tupd=2.200 tupd_n=1.00 offcpu=1.000 rt_busy=19.000',
+                                            'tupd=na tupd_n=na offcpu=na rt_busy=na').replace(
+    'gpu_dcs=15.000 gpu_all=17.000', 'gpu_dcs=na gpu_all=na').replace('self_us=10.00', 'self_us=30.00').replace(
+    'hooks=xr+cull+tupd', 'hooks=cull')
+sb = dr.summarize_budget(dr.parse_budget([BUD, bna, BUD.replace('v=1 ', 'v=2 ')]))
+check(sb['windows'] == 2 and sb['frames'] == 8 and abs(sb['slots']['gbuffer'] - (7 * 2 + 3 * 6) / 8) < 1e-9 and
+      sb['overlays']['tupd'] == 2.2 and sb['overlays']['gpu_dcs'] == 15.0 and sb['partition_ok'] and
+      abs(sb['self_us'] - (10 * 2 + 30 * 6) / 8) < 1e-9 and not sb['ship_on'] and sb['hooks'] == ['cull', 'xr+cull+tupd'],
+      'budget: frame-weighted means, "na" left out of the overlay means, v=2 skipped, partition ok, 25 us is OVER')
+sbad = dr.summarize_budget(dr.parse_budget([BUD.replace('unattr=0.500', 'unattr=0.900')]))
+check(not sbad['partition_ok'] and sbad['ship_on'], 'budget: buckets + unattr != ft is reported as a broken partition')
+with tempfile.TemporaryDirectory() as d:
+    log = os.path.join(d, 'DcsQvCull.log')
+    with open(log, 'w', encoding='utf-8') as f:
+        f.write(stamp('perf: fps=50\n' + BUD + '\nframe budget: off (BlackBox=0)') + '\n')
+    rc, out = run(['budget', log])
+    check(rc == 0 and 'partition: buckets + unattr = ft' in out and '-> ok' in out and
+          'instrument cost: self 10.00 us per frame' in out and 'within' in out and 'hooks xr+cull+tupd' in out,
+          'budget CLI: table, partition check, cost verdict')
+    rc, out = run(['budget', log, '--json'])
+    check(rc == 0 and json.loads(out)['summary']['frames'] == 2, 'budget CLI: --json')
+
 print('%d failure(s)' % fails)
 sys.exit(1 if fails else 0)

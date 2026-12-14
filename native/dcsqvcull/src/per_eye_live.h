@@ -1196,10 +1196,12 @@ void CapturePhase(const Keys& k) {
   LogCounters();
 }
 
-std::string PassName(void* p) {
+// The stand-ins by pointer (a key only); every other pass by the identity captured when it ran (pass_ident.h), never
+// by reading the object after the window.
+std::string PassName(void* p, uint32_t id) {
   if (p == g_tiPassF) return "pepTerrainItemFocus";
   if (p == g_tiPassP) return "pepTerrainItemPeriphery";
-  return ptiming::RttiName(p);
+  return pident::NameOf(id);
 }
 double KindMs(gpt::Result& r, const char* name) {
   const auto it = r.kinds.find(name);
@@ -1339,14 +1341,24 @@ void SuitePhase(std::atomic<uint64_t>& frames) {
   if (k.c7 && !g_benchAbort)
   {
     C7Acc a7;
-    std::unordered_map<void*, char> kinds;  // suite thread
+    // Classified by the identity the chain's pass had when it ran (pass_ident.h, kept with the census frame), never
+    // by reading the pass object now: it may be freed or reused.
+    std::unordered_map<uint32_t, char> kinds;  // suite thread
+    const mkit::CensusFrame* cur = nullptr;    // the frame being added
     const auto kindOf = [&](void* p) -> char {
-      auto it = kinds.find(p);
+      uint32_t id = 0;
+      if (cur && p)
+        for (size_t i = 0; i < cur->pass.size() && i < cur->id.size(); ++i)
+          if (cur->pass[i] == p) {
+            id = cur->id[i];
+            break;
+          }
+      auto it = kinds.find(id);
       if (it != kinds.end()) return it->second;
-      const std::string nm = p ? ptiming::RttiName(p) : std::string();
+      const std::string nm = id >= pident::kFirstId ? pident::NameOf(id) : std::string();
       const char c = nm.find("Cascade") != std::string::npos ? 'C' : nm.find("HeightMap") != std::string::npos ? 'H'
                      : nm.find("TerrainModule") != std::string::npos ? 'T' : '?';
-      kinds.emplace(p, c);
+      kinds.emplace(id, c);
       return c;
     };
     mkit::ChainCensusPhase(
@@ -1355,7 +1367,11 @@ void SuitePhase(std::atomic<uint64_t>& frames) {
           Log("%s", C7Line(a7).c_str());
           for (const std::string& l : C7Layouts(a7)) Log("%s (C cascade, H height map, T view chain, ? other; four view chains by size: P periphery, F focus)", l.c_str());
         },
-        [&](const mkit::CensusFrame& f) { C7Add(a7, f, kindOf); });
+        [&](const mkit::CensusFrame& f) {
+          cur = &f;
+          C7Add(a7, f, kindOf);
+          cur = nullptr;
+        });
   }
   if (k.c2 && !g_benchAbort) C2Phase(k, frames);
 }

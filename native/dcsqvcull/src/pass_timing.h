@@ -5,7 +5,15 @@
 // pass object's exclusive time (nested passes subtracted) is attributed to the
 // pass, named from its RTTI class.
 // Included once from main.cpp after the globals it uses (Log, g_qpcToUs).
+//
+// Audit 2026-12-14 (Fable PART1 T1, Codex 1.6 A): the statistics and the timeline are keyed by the pass's identity
+// captured while it executes (pass_ident.h IdOf, included right after this file), never named from the pass object
+// at report time: DCS frees and reuses pass objects, and a name read later came out blank or another pass's.
 #pragma once
+
+namespace pident {
+uint32_t IdOf(const void* pass);  // pass_ident.h: stable identity of a pass object, read while it is valid
+}  // namespace pident
 
 namespace ptiming {
 
@@ -19,7 +27,20 @@ struct Stat {
   double exclUs = 0, inclUs = 0;
 };
 std::mutex g_mutex;
-std::unordered_map<void*, Stat> g_stats;
+// Keyed by the pass object (compared only, never read: w1_water.h matches its own live classification) and the pass's
+// identity at execute time (pass_ident.h; the name comes from it).
+struct StatKey {
+  void* pass;
+  uint32_t id;
+  bool operator==(const StatKey& o) const { return pass == o.pass && id == o.id; }
+};
+struct StatKeyHash {
+  size_t operator()(const StatKey& k) const {
+    return std::hash<void*>()(k.pass) ^ (static_cast<size_t>(k.id) * 0x9E3779B97F4A7C15ull);
+  }
+};
+using StatMap = std::unordered_map<StatKey, Stat, StatKeyHash>;
+StatMap g_stats;
 std::atomic<uint64_t> g_frames{0};
 double g_topLevelUs = 0;  // guarded by g_mutex
 
@@ -103,9 +124,10 @@ inline uint64_t TopFrameId(uint64_t arg, uint64_t quadFrame) { return quadFrame 
 // exclusive time is also kept per frame (guarded by g_mutex, at most g_tlCap events). Off: one relaxed load in the
 // recording path only.
 struct TlEvent {
-  void* pass;
+  void* pass;  // compared only, never read: the name comes from id
   uint32_t frame;
   float exclUs;
+  uint32_t id = 0;  // pass_ident.h identity at execute time
 };
 std::atomic<bool> g_timeline{false};
 std::vector<TlEvent> g_tl;
@@ -242,6 +264,8 @@ __forceinline void HookBody(void* pass, uint64_t frame) {
     if (top && after) after();
     return;
   }
+  // Recording: the pass's identity now, while the object is valid (the report names it from this, never from pass).
+  const uint32_t id_ = pident::IdOf(pass);
   if (dg) dg(pass, true, t_depth);
   if (ab) ab(pass, true, t_depth);
   if (eb) eb(pass, true, t_depth);
@@ -267,13 +291,14 @@ __forceinline void HookBody(void* pass, uint64_t frame) {
   if (d > 0 && d - 1 < 64) t_childUs[d - 1] += us;
   {
     std::lock_guard<std::mutex> lock(g_mutex);
-    Stat& s = g_stats[pass];
+    Stat& s = g_stats[StatKey{pass, id_}];
     s.calls++;
     s.inclUs += us;
     s.exclUs += excl;
     if (d == 0) g_topLevelUs += us;
     if (g_timeline.load(std::memory_order_relaxed) && g_tl.size() < g_tlCap)
-      g_tl.push_back({pass, static_cast<uint32_t>(g_execFrame.load(std::memory_order_relaxed)), static_cast<float>(excl)});
+      g_tl.push_back(
+          {pass, static_cast<uint32_t>(g_execFrame.load(std::memory_order_relaxed)), static_cast<float>(excl), id_});
   }
   if (vr) vr(pass, false, d);
   if (pc) pc(pass, false, d);
@@ -290,9 +315,10 @@ __forceinline void HookBody(void* pass, uint64_t frame) {
     if (AfterTopFn after = g_afterTop.load(std::memory_order_relaxed)) after();
 }
 
-void RttiRaw(void* obj, char* buf, size_t size) {
+// The full RTTI type name of the class whose vtable is vt (left empty when it has none). Reads only the vtable's
+// complete object locator, in the module image (pass_ident.h names captured identities with it).
+void RttiRawVt(void* const* vt, char* buf, size_t size) {
   __try {
-    void** vt = *reinterpret_cast<void***>(obj);
     auto col = reinterpret_cast<uint8_t*>(vt[-1]);
     if (*reinterpret_cast<uint32_t*>(col) == 1) {
       auto self = *reinterpret_cast<uint32_t*>(col + 0x14);
@@ -304,11 +330,27 @@ void RttiRaw(void* obj, char* buf, size_t size) {
   }
 }
 
-// Short readable name from the pass object's RTTI.
+void RttiRaw(void* obj, char* buf, size_t size) {
+  void* const* vt = nullptr;
+  __try {
+    vt = *reinterpret_cast<void* const* const*>(obj);
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    return;
+  }
+  RttiRawVt(vt, buf, size);
+}
+
+std::string ShortName(const std::string& s);
+// Short readable name from a live pass object's RTTI. Report paths never call it on a stored pass pointer: they name
+// the identity captured when the pass ran (pass_ident.h NameOf).
 std::string RttiName(void* obj) {
   char buf[512] = {};
   RttiRaw(obj, buf, sizeof(buf));
-  std::string s = buf;
+  return ShortName(buf);
+}
+
+// Short readable name from a full RTTI type name (pure).
+std::string ShortName(const std::string& s) {
   // Pick the most telling token: a "...PassData" struct, a "...Module", or the class.
   size_t p = s.find("PassData@");
   if (p != std::string::npos) {
@@ -366,9 +408,11 @@ void Reset() {
   g_topLevelUs = 0;
 }
 
-// Takes the statistics since Reset, pass objects with the same name merged.
+std::string IdentityName(uint32_t id);  // pass_ident.h NameOf
+// Takes the statistics since Reset, pass objects with the same name merged. Named from the identity each pass had
+// when it ran, never from the object (DCS may have freed or reused it since).
 std::map<std::string, Stat> TakeByName(double* topUs, size_t* objects) {
-  std::unordered_map<void*, Stat> snap;
+  StatMap snap;
   {
     std::lock_guard<std::mutex> lock(g_mutex);
     snap.swap(g_stats);
@@ -377,7 +421,7 @@ std::map<std::string, Stat> TakeByName(double* topUs, size_t* objects) {
   if (objects) *objects = snap.size();
   std::map<std::string, Stat> byName;
   for (auto& kv : snap) {
-    Stat& s = byName[RttiName(kv.first)];
+    Stat& s = byName[IdentityName(kv.first.id)];
     s.calls += kv.second.calls;
     s.exclUs += kv.second.exclUs;
     s.inclUs += kv.second.inclUs;
