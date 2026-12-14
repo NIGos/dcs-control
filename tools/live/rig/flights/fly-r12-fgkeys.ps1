@@ -8,9 +8,15 @@
 # (copyini, a Live-mode write; 20 s each). Read by readout_r12f.py --item fgkeys with live\specs\fgkeys.json (pre-registered).
 # NOT read here (pilot list): the panel's flash and the amber "Turned off" line (no compositor capture on the rig), the
 # joystick button (#71; a rig cannot press one), Alt+Shift+F12 clearing a message. ~5 min of flight + the start (~11 min).
-#   pwsh -NoProfile -File fly-r12-fgkeys.ps1 -Trial <package> -Commit <sha prefix> [-PreflightOnly] [-DryRun] [-Force]
+#   pwsh -NoProfile -File fly-r12-fgkeys.ps1 -Trial <package> -Commit <sha prefix> [-GpuQueue] [-PreflightOnly] [-DryRun] [-Force]
+# -GpuQueue (2026-12-14, not flown): a rider in the fixed-2X stretch after the first key: 10 s of GPU queue trace (etwcap.ps1
+# gpuqueue, elevated without a prompt; it hooks nothing in DCS) once the 'k1' stretch is over and before the second key, +24 s
+# of flight. The checks of this item read OFXR's and the module's lines, not times, so it changes none of them. After landing:
+#   pwsh -NoProfile -File <repo>\tools\etw\etwcap.ps1 -ExportOnly <arm folder>\etw-gpuqueue2x
+#   py -3 -I <repo>\tools\etw\fgqueue.py <arm folder>\etw-gpuqueue2x      (rules in its header; REPORT / NO DATA / INVALID)
+#   py -3 -I <repo>\tools\etw\gpuqueue.py <arm folder>\etw-gpuqueue2x\dump.txt --queues      (every queue)
 param([Parameter(Mandatory)][string]$Trial, [Parameter(Mandatory)][string]$Commit,
-  [switch]$PreflightOnly, [switch]$DryRun, [switch]$Force)
+  [switch]$GpuQueue, [switch]$PreflightOnly, [switch]$DryRun, [switch]$Force)
 . (Join-Path $PSScriptRoot 'fly-r12-lib.ps1')
 $R12Commit = $Commit
 $Item = 'fgkeys'; $Arm = 'fgk'
@@ -26,6 +32,7 @@ function Native([string]$V) { Step 'copyini' @{ file = 'ofxr\ofxr_bridge.ini'; s
 
 $st = @(Lead) + @(Mark 'auto' 30) + @(Step 'watchdog' @{ item = $Item; reader = '@@LIVE@@\early_generic.py' })
 $st += Step 'mark' @{ label = 'key 1' }; $st += FgKey; $st += Mark 'k1' 25
+if ($GpuQueue) { $st += GpuQueueRider }
 $st += Step 'mark' @{ label = 'key 2' }; $st += FgKey; $st += Mark 'k2' 25
 $st += Step 'mark' @{ label = 'key 3' }; $st += FgKey; $st += Mark 'k3' 30
 $st += OffTest '16384'; $st += Mark 'offparts 14' 15
@@ -60,7 +67,7 @@ if (Test-Path -LiteralPath $cliDll) {
   $okKey = $o.Trim() -eq 'True'
   Row "frameGenModeKey $FgKey valid in the package" $(if ($okKey) { 'OK' } else { 'FAIL' }) "TryParse and not an engine-module key: $($o.Trim())"
 }
-Test-Tools @{ 'census mission' = $Ramp; 'readout_r12f.py' = $Reader; 'fgkeys spec' = $Spec; 'readout_logcheck.py (r12/integ)' = (Join-Path $R12Repo 'tools\live\readers\readout_logcheck.py') } @('readout_r12f.py', 'early_generic.py', 'readout_verify2933.py') @('key', 'copyini', 'engineini', 'orbit')
+Test-Tools @{ 'census mission' = $Ramp; 'readout_r12f.py' = $Reader; 'fgkeys spec' = $Spec; 'readout_logcheck.py (r12/integ)' = (Join-Path $R12Repo 'tools\live\readers\readout_logcheck.py') } @('readout_r12f.py', 'early_generic.py', 'readout_verify2933.py') (@('key', 'copyini', 'engineini', 'orbit') + @(if ($GpuQueue) { 'sidescript' }))
 $d = $null; try { $d = (Get-Content -LiteralPath (Join-Path $App 'draft.json') -Raw | ConvertFrom-Json).profile } catch { }
 if ($d) {
   Row 'pilot profile: frame generation on, adaptive' $(if ([string]$d.frameGen -and [string]$d.frameGen -ne 'Off' -and $d.frameGenAdaptiveCadence -ne $false) { 'OK' } else { 'FAIL' }) "frameGen=$($d.frameGen), frameGenAdaptiveCadence=$($d.frameGenAdaptiveCadence) (the key starts from Auto)"
