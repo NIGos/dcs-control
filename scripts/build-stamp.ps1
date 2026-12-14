@@ -5,7 +5,9 @@
 #   Assert-BuildStampCurrent 'quadviews'              # in build-release.ps1
 #   Save-BuildStamp 'ofxr' -LocalOnly 'why'           # a build for this machine only (see below)
 $BuildStampInputs = @{
-    quadviews = @('scripts/build-quadviews.ps1', 'native/quadviews', 'patches/quadviews')
+    # Its tests too: a test added after the build means the DLL has not passed it (build-quadviews.ps1 then only tests).
+    quadviews = @('scripts/build-quadviews.ps1', 'scripts/build-depthwarp-test.ps1', 'native/quadviews', 'patches/quadviews', 'tests/quadviews-composition',
+        'tests/quadviews-gaze', 'tests/quadviews-live', 'tests/quadviews-paths', 'tests/perception', 'tests/threeviews', 'tests/depthwarp')
     ofxr      = @('scripts/build-ofxr-djules75.ps1', 'patches/ofxr-djules75')
     cheeky    = @('scripts/build-upstream.ps1', 'scripts/patch-cheeky.py', 'patches/cheeky')
 }
@@ -61,7 +63,9 @@ function Get-BuildToolset {
 # "output <path> <sha256>": one line per DLL of $BuildStampOutputs (a missing one is left out, so the stamp cannot vouch
 # for it). "retries <text>" (OFXR, -Retries): which pacing tests needed a retry to pass, "none" when none did
 # (scripts/build-ofxr-djules75.ps1); build-release.ps1 -Sign refuses any other value unless -AcceptOfxrRetries.
-function Save-BuildStamp([string]$Name, [string]$LocalOnly, [string]$Retries) {
+# "skipped <test; test>" (-Skipped, OFXR and Quad Views): the tests that did not run for this DLL, "none" when all did;
+# scripts/release-gates.ps1 holds them against release-skip-allow.txt.
+function Save-BuildStamp([string]$Name, [string]$LocalOnly, [string]$Retries, [string]$Skipped) {
     $stamp = Get-BuildStampPath $Name
     New-Item -ItemType Directory -Path (Split-Path -Parent $stamp) -Force | Out-Null
     $lines = @(Get-BuildInputsFingerprint $Name)
@@ -73,6 +77,7 @@ function Save-BuildStamp([string]$Name, [string]$LocalOnly, [string]$Retries) {
         else { Write-Warning "Build stamp for ${Name}: $output is missing, so the stamp does not vouch for it." }
     }
     if ($Retries) { $lines += 'retries ' + (($Retries -replace '\s+', ' ').Trim()) }
+    if ($Skipped) { $lines += 'skipped ' + (($Skipped -replace '\s+', ' ').Trim()) }
     if ($LocalOnly) {
         $why = ($LocalOnly -replace '\s+', ' ').Trim()
         $lines += 'local-only {0} {1}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm'), $why
@@ -90,14 +95,16 @@ function Get-BuildStamp([string]$Name) {
     $local = @($rest | Where-Object { $_ -like 'local-only*' }) | Select-Object -First 1
     $toolset = @($rest | Where-Object { $_ -like 'toolset *' }) | Select-Object -First 1
     $retries = @($rest | Where-Object { $_ -like 'retries *' }) | Select-Object -First 1
+    $skipped = @($rest | Where-Object { $_ -like 'skipped *' }) | Select-Object -First 1
     $outputs = [ordered]@{}
     foreach ($line in @($rest | Where-Object { $_ -like 'output *' })) { if ($line -match '^output (.+) ([0-9a-f]{64})$') { $outputs[$Matches[1]] = $Matches[2] } }
-    $unknown = @($rest | Where-Object { $_ -notlike 'local-only*' -and $_ -notlike 'toolset *' -and $_ -notlike 'retries *' -and $_ -notmatch '^output .+ [0-9a-f]{64}$' })
+    $unknown = @($rest | Where-Object { $_ -notlike 'local-only*' -and $_ -notlike 'toolset *' -and $_ -notlike 'retries *' -and $_ -notlike 'skipped *' -and $_ -notmatch '^output .+ [0-9a-f]{64}$' })
     [pscustomobject]@{
         Fingerprint = if ($lines.Count) { $lines[0] } else { $null }
         LocalOnly   = if ($local) { ($local -replace '^local-only\s*', '') } elseif ($unknown.Count) { 'unreadable line in the stamp' } else { $null }
         Toolset     = if ($toolset) { ($toolset -replace '^toolset\s*', '') } else { $null }
         Retries     = if ($retries) { ($retries -replace '^retries\s*', '') } else { $null }
+        Skipped     = if ($skipped) { ($skipped -replace '^skipped\s*', '') } else { $null }
         Outputs     = $outputs
     }
 }

@@ -317,7 +317,7 @@ Pass: `0 failure(s)`.
     grow by the load (x1.06 at 6 %), and on a quiet PC they are the ones above. Each scene is judged on its own
     load, not on the quietest of all scenes. A renderer made 17 % slower for the test (0.330 ms) fails at 6 % load.
     The release build runs this suite alone, after the other native builds. `BINAURAL_RT_STRICT=1` fails it
-    regardless. A SKIPPED scene is never taken as a pass: `scripts/build-binaural.ps1` then runs A12 alone again,
+    regardless. A SKIPPED scene is never taken as a pass: `scripts/build-binaural.ps1` then runs the timing part of the program that skipped again (A12, or the room CPU test),
     one run at a time, each after waiting up to 60 s for the PC to go under 10 % CPU, up to `BINAURAL_RT_RETRIES`
     times (default 3). If every run still skips, it prints `A12 NOT VERIFIED` and keeps no test-cache pass, and
     `scripts/build-release.ps1` stops a signed release (`-Sign`) and warns in any other build. A run without SKIPPED stamps
