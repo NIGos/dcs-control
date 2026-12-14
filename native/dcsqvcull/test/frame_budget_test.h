@@ -198,7 +198,7 @@ const char kLine[] =
     "frame budget: v=1 sec=1.0 frames=2 fps=2.0 ft=20.000 | start=0.400 cull=3.000 topass=0.500 gbuffer=7.000 "
     "cascades=2.500 flat=1.000 terrain=0.500 forward=0.500 transparent=1.800 post=0.400 dlss=0.400 other=0.100 "
     "between=0.400 xr=1.000 unattr=0.500 | passes=14.200 top_passes=160.0 tupd=2.200 tupd_n=1.00 offcpu=1.000 "
-    "rt_busy=19.000 | gpu_dcs=15.000 gpu_all=17.000 | self_us=10.00 drop=0 hooks=xr+cull+tupd";
+    "rt_busy=19.000 | gpu_dcs=15.000 gpu_all=17.000 | self_us=10.00 drop=0 hooks=xr+cull+tupd miss=3.00";
 void Line() {
   fbud::FrameRec a;
   a.dur = 20'000'000;  // 20 ms at 1 GHz
@@ -209,6 +209,7 @@ void Line() {
   a.cycOk = true;
   a.self = 10'000;
   a.passes = 160;
+  a.miss = 3;
   fbud::Window w;
   fbud::AddFrame(w, a, 1e9);
   fbud::AddFrame(w, a, 1e9);
@@ -242,6 +243,12 @@ void Line() {
   const bool never = !fbud::GuardTrips(500, 0, &over0) && !fbud::GuardTrips(500, 0, &over0);
   Check(!g1 && !g2 && !g3 && g4 && never && !fbud::GuardTrips(20, 20, &over0),
         "frame budget guard: off only after two lines in a row above the limit (equal is fine), never at 0");
+  // 2026-12-14 (flight 20261214-0750): the first line after a start is the warm-up: not judged, not counted.
+  int overW = 0;
+  const bool w1 = fbud::GuardTrips(194, 20, &overW, true), w2 = fbud::GuardTrips(31, 20, &overW),
+             w3 = fbud::GuardTrips(31, 20, &overW);
+  Check(!w1 && !w2 && w3 && overW == 2,
+        "frame budget guard: the warm-up line (first sight of every pass object) does not count; two later lines do");
 }
 
 // Sources: the key, its default and range, the perf line's tail, the culling marker's second observer, the worker.

@@ -426,7 +426,9 @@ def parse_budget(lines):
                         slots={k: slots.get(k, 0.0) for k in BUDGET_SLOTS},
                         overlays={k: num_or_none(merged, k) for k in BUDGET_OVERLAYS},
                         self_us=tail.get('self_us', 0.0), drop=int(tail.get('drop', 0)),
-                        hooks=str(tail.get('hooks', 'none'))))
+                        hooks=str(tail.get('hooks', 'none')),
+                        # 2026-12-14: dpass first-sight classifications per frame (absent in the first v=1 build)
+                        miss=tail['miss'] if isinstance(tail.get('miss'), float) else None))
     return out
 
 
@@ -445,11 +447,14 @@ def summarize_budget(wins):
     worst = max(abs(sum(w['slots'].values()) - w['ft']) for w in wins)
     self_us = mean(lambda w: w['self_us'])
     hooks = sorted(set(w['hooks'] for w in wins))
+    hm = [w for w in wins if w.get('miss') is not None]
+    miss = sum(w['miss'] * w['frames'] for w in hm) / sum(w['frames'] for w in hm) if hm else None
     return dict(windows=len(wins), frames=n, sec=sum(w['sec'] for w in wins), ft=mean(lambda w: w['ft']),
                 slots={k: mean(lambda w, k=k: w['slots'][k]) for k in BUDGET_SLOTS}, overlays=ov,
                 self_us=self_us, self_us_max=max(w['self_us'] for w in wins), drop=sum(w['drop'] for w in wins),
                 partition_err_ms=worst, partition_ok=worst <= 0.0005 * (len(BUDGET_SLOTS) + 1) + 1e-9,
-                hooks=hooks, ship_on=self_us <= BUDGET_SELF_US)
+                hooks=hooks, ship_on=self_us <= BUDGET_SELF_US, miss=miss,
+                self_us_median=statistics.median(w['self_us'] for w in wins))
 
 
 def report_budget(wins, s):
@@ -465,8 +470,10 @@ def report_budget(wins, s):
         '%s=%s' % (k, 'na' if v is None else '%.3f' % v) for k, v in s['overlays'].items()))
     out.append('partition: buckets + unattr = ft within %.4f ms -> %s' % (
         s['partition_err_ms'], 'ok' if s['partition_ok'] else 'BROKEN'))
-    out.append('instrument cost: self %.2f us per frame (max line %.2f) -> %s (ship-on limit %.0f us); drops %d' % (
-        s['self_us'], s['self_us_max'], 'within' if s['ship_on'] else 'OVER', BUDGET_SELF_US, s['drop']))
+    out.append('instrument cost: self %.2f us per frame (median line %.2f, max line %.2f) -> %s (ship-on limit %.0f us); '
+               'drops %d; first-sight classifications %s per frame' % (
+                   s['self_us'], s['self_us_median'], s['self_us_max'], 'within' if s['ship_on'] else 'OVER',
+                   BUDGET_SELF_US, s['drop'], 'na' if s['miss'] is None else '%.2f' % s['miss']))
     return out
 
 

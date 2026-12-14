@@ -630,6 +630,7 @@ void LoadConfig(bool initial) {
     c.recorderDetail = GetPrivateProfileIntW(L"Log", L"RecorderDetail", 0, ini.c_str()) != 0;
     c.logCensus = GetPrivateProfileIntW(L"Log", L"Census", 0, ini.c_str()) != 0;  // blind-spot audit B3; default 0 (overhead audit 2026-12-08)
     c.costTiming = GetPrivateProfileIntW(L"Log", L"CostTiming", 0, ini.c_str()) != 0;  // overhead audit 2026-12-08: cost_timing.h
+    c.maskReplayCensus = GetPrivateProfileIntW(L"Log", L"MaskReplayCensus", 0, ini.c_str()) != 0;  // audit 2026-12-14 O1 (dlss_masks.h)
     c.perfIntervalSec = clampInt(L"Log", L"PerfIntervalSec", 10, 0, 3600);
     c.vramIntervalSec = clampInt(L"Log", L"VramIntervalSec", 60, 0, 3600);
     c.reloadFrameTimes = GetPrivateProfileIntW(L"Log", L"ReloadFrameTimes", 0, ini.c_str()) != 0;  // R142
@@ -664,6 +665,7 @@ void LoadConfig(bool initial) {
     c.treesByLimitPinnedRtMs = (std::max)(0.0, (std::min)(20.0, ReadDouble(L"D3D", L"TreesByLimitPinnedRtMs", 0.5, ini)));
     c.treesByLimitPinnedMarginMs = (std::max)(0.0, (std::min)(20.0, ReadDouble(L"D3D", L"TreesByLimitPinnedMarginMs", 0.25, ini)));
     c.billboardPrefilterCache = clampInt(L"D3D", L"BillboardPrefilterCache", 0, 0, 1);  // R2 (vb_spread.h)
+    c.billboardFastReject = clampInt(L"D3D", L"BillboardFastReject", 0, 0, 1);  // audit 2026-12-14 O2 (vb_spread.h)
     // VB pinned at creation (vb_pin.h); read raw so a value out of 0..2 is logged as refused there
     c.billboardPinAtCreation = static_cast<int>(GetPrivateProfileIntW(L"D3D", L"BillboardPinAtCreation", 0, ini.c_str()));
     c.cockpitIpdLearnSparse = clampInt(L"D3D", L"CockpitIpdLearnSparse", 0, 0, 1) != 0;  // extended IPD dormancy

@@ -362,6 +362,36 @@ void PassStack() {
   dpass::g_rt = 0;
 }
 
+// 2026-12-14 (flights 20261214-0750 / -0841): the classification cache is keyed by kind (vtable + inline name), not by
+// address: objects of one kind share one classification, bytes past the name's length do not matter, and an address
+// reused by another kind gets that kind's bucket at once.
+void KindCache() {
+  const uint64_t c0 = dpass::g_classified;
+  FakePass a = MakePass("TransparentKC1"), b = MakePass("TransparentKC1");
+  b.name[20] = 'x';  // past the length: not part of the key
+  const int ba = dpass::BucketOf(&a), bb = dpass::BucketOf(&b);
+  const uint64_t c1 = dpass::g_classified;
+  FakePass r = MakePass("DLSSPassKC");  // the same object later reused as another kind
+  const int r1 = dpass::BucketOf(&r);
+  r = MakePass("GBufferKC");
+  const int r2 = dpass::BucketOf(&r);
+  r = MakePass("DLSSPassKC");
+  const int r3 = dpass::BucketOf(&r);
+  const uint64_t c2 = dpass::g_classified;
+  FakePass longName{};  // length over 32: no inline name, keyed by the vtable alone
+  longName.vt = &g_fakeVt[1];
+  longName.len = 99;
+  memcpy(longName.name, "GBufferIgnored", 14);
+  const int l1 = dpass::BucketOf(&longName);
+  uint64_t w[4] = {~0ull, ~0ull, ~0ull, ~0ull};
+  dpass::MaskName(9, w);
+  Check(ba == dpass::kTransparent && bb == ba && c1 == c0 + 1 && r1 == dpass::kDlss && r2 == dpass::kGBuffer &&
+            r3 == dpass::kDlss && c2 == c0 + 3 && l1 == dpass::kOther && w[0] == ~0ull &&
+            w[1] == 0xffull && w[2] == 0 && w[3] == 0,
+        "diag: pass cache keyed by kind: one classification per kind, bytes past the name ignored, a reused address "
+        "takes its new kind's bucket, no inline name above 32 bytes");
+}
+
 void Marks() {
   fmark::Mark m{123456789, 42, 7, 8, 3, 2, 1, true, true};
   Check(fmark::TsvHeader() == "qpc\ttsc\tframe\tquad\trun\tcycle\tarm\tcounted\tblock\n" &&
@@ -785,6 +815,7 @@ void Run() {
   BoxGpuWarp();
   BoxToggle();
   PassStack();
+  KindCache();
   Marks();
   ItemsPure();
   ItemsViewMap();

@@ -148,18 +148,25 @@ public sealed class DcsStuckWatch : IDisposable
     /// with End DCS, which ends only those (review 07).</summary>
     public IReadOnlyList<DcsInstance> Judged { get { lock (_tracker) return _judged; } }
 
+    /// <summary>After each reading: whether a DCS runs (any health but NotRunning). Raised on the reading's thread, the
+    /// watch's timer for its own readings: the app lowers its own priority while DCS runs (<see cref="FlightPriority"/>),
+    /// also while its window is minimised and the page asks nothing.</summary>
+    public event Action<bool>? RunningRead;
+
     /// <summary>Reads DCS now. <paramref name="running"/>: what the caller already knows, so the processes are not listed twice.</summary>
     public DcsHealth? Read(bool? running = null)
     {
         var health = running is { } known ? known ? DcsProcess.Health() : DcsHealth.NotRunning : DcsProcess.HealthIfRunning();
         // Which DCS looks stuck: listed only then (a healthy DCS is answered from its held window, without a listing).
         IReadOnlyList<DcsInstance> instances = health is DcsHealth.NoWindow or DcsHealth.NotResponding or DcsHealth.Crashed ? DcsProcess.Instances() : [];
+        DcsHealth? last;
         lock (_tracker)
         {
-            _last = _tracker.Update(health, _now(), instances);
+            _last = last = _tracker.Update(health, _now(), instances);
             _judged = _last is null ? [] : _tracker.Instances;
-            return _last;
         }
+        RunningRead?.Invoke(health != DcsHealth.NotRunning);
+        return last;
     }
 
     private void Tick()
@@ -241,6 +248,12 @@ public static class DcsProcess
     {
         public Process Process => process;
         private int _exited;
+        /// <summary>Its Windows session, read once: a process never changes session. Read again at every 8 s reading it
+        /// cost a snapshot of every process and thread on the system (the held process's own information is dropped by
+        /// the Refresh that finds its window again; audit 2026-12-14).</summary>
+        public int SessionId { get { var known = Volatile.Read(ref _session); if (known != Unread) return known; known = SessionReader(process); if (known >= 0) Volatile.Write(ref _session, known); return known; } }
+        private const int Unread = int.MinValue;
+        private int _session = Unread;
         private RegisteredWaitHandle? _wait;
         public bool Exited => Volatile.Read(ref _exited) != 0;
         public void Watch()
@@ -301,7 +314,22 @@ public static class DcsProcess
 
     /// <summary>The DCS <see cref="AnyRunning"/> holds, as a process entry that does not own it (its Dispose does nothing);
     /// null when none is held. Replaceable for tests.</summary>
-    internal static Func<IDcsProcessEntry?> HeldEntry { get; set; } = () => Volatile.Read(ref _held) is { Exited: false } held ? new SystemEntry(held.Process, owned: false) : null;
+    internal static Func<IDcsProcessEntry?> HeldEntry { get; set; } = () => Volatile.Read(ref _held) is { Exited: false } held ? new SystemEntry(held.Process, owned: false, session: () => held.SessionId) : null;
+
+    /// <summary>A process's Windows session: Windows' answer for that one process (ProcessIdToSessionId), or, when it is
+    /// refused, <see cref="Process.SessionId"/> as before (which reads a snapshot of every process and thread on the
+    /// system when the process was not found by a listing); -1 when neither can be read. Replaceable for tests.</summary>
+    internal static Func<Process, int> SessionReader { get; set; } = ReadSession;
+    internal static int ReadSession(Process process)
+    {
+        try
+        {
+            if (ProcessIdToSessionId((uint)process.Id, out var session)) return (int)session;
+            return process.SessionId;
+        }
+        catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException) { return -1; }
+    }
+    [DllImport("kernel32.dll", SetLastError = true)] private static extern bool ProcessIdToSessionId(uint processId, out uint sessionId);
 
     /// <summary>True when the held DCS is of this session, still runs, is not a dedicated server and its window answers.</summary>
     internal static bool HeldHealthy()
@@ -487,10 +515,16 @@ public static class DcsProcess
     /// declined; it answers Windows and stays until someone closes it (measured on DCS 2.9.31, 2026-11-17). Any other
     /// dialog, such as a message box at start-up, is not called a crash.</summary>
     public static DcsHealth Classify(string? windowClass, string? title, bool responding) =>
-        windowClass == "#32770" && title is not null && CrashTitles.Any(t => title.StartsWith(t, StringComparison.OrdinalIgnoreCase)) ? DcsHealth.Crashed
+        windowClass == CrashDialogClass && title is not null && CrashTitles.Any(t => title.StartsWith(t, StringComparison.OrdinalIgnoreCase)) ? DcsHealth.Crashed
         : responding ? DcsHealth.Healthy : DcsHealth.NotResponding;
 
     private static readonly string[] CrashTitles = ["DCS Crash", "DCS failure"];
+    private const string CrashDialogClass = "#32770";
+
+    /// <summary>Whether <see cref="Classify"/> looks at the title of a window of this class: only a standard dialog's
+    /// (the crash window). The game window's title is not asked for: reading it is a message DCS's window thread must
+    /// answer, at every 8 s reading of the watch (audit 2026-12-14).</summary>
+    internal static bool ReadsTitle(string? windowClass) => windowClass == CrashDialogClass;
 
     /// <summary>Whether DCS's window answers, asked as <see cref="Process.Responding"/> asks (WM_NULL, 5 s). A DCS with
     /// administrator rights may refuse that message from this app (Windows' privilege isolation: access denied), which
@@ -665,7 +699,9 @@ public static class DcsProcess
 
     /// <param name="owned">False for the held DCS: Dispose leaves the process open, and its window is read afresh
     /// (a <see cref="Process"/> keeps the main window it read first).</param>
-    private sealed class SystemEntry(Process process, bool owned = true) : IDcsProcessEntry
+    /// <param name="session">Its session when already known (the held DCS's, read once); null: from the process, which
+    /// for a listed one comes with the listing.</param>
+    private sealed class SystemEntry(Process process, bool owned = true, Func<int>? session = null) : IDcsProcessEntry
     {
         private bool? _exited;
         public int Pid => process.Id;
@@ -673,6 +709,7 @@ public static class DcsProcess
         {
             get
             {
+                if (session is not null) return session();
                 try { return process.SessionId; }
                 catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException) { return -1; }
             }
@@ -709,9 +746,13 @@ public static class DcsProcess
         private static readonly Dictionary<(int Pid, long Started), string> CommandLines = [];
         public DcsWindow? MainWindow()
         {
+            // Refresh drops only what the Process keeps (its main window, its listing information): the held DCS's session
+            // is read once (HeldDcs.SessionId), so nothing here reads a snapshot of the system's processes again.
             if (!owned) process.Refresh();
             var window = process.MainWindowHandle;
-            return window == IntPtr.Zero ? null : new DcsWindow(WindowClass(window), process.MainWindowTitle, Responds(window));
+            if (window == IntPtr.Zero) return null;
+            var windowClass = WindowClass(window);
+            return new DcsWindow(windowClass, ReadsTitle(windowClass) ? process.MainWindowTitle : null, Responds(window));
         }
         public bool Kill(TimeSpan wait) { process.Kill(); return process.WaitForExit(wait); }
         public void Dispose() { if (owned) process.Dispose(); }

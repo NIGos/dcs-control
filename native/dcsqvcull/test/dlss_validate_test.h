@@ -1003,13 +1003,18 @@ void ReplayHarness() {
         std::vector<uint32_t> depth, pm;
         std::vector<uint8_t> gm;
         uint64_t lm = 0, pmD = 0, pmd = 0, gmD = 0, rvB = 0, rvBD = 0, rvP = 0, rvPD = 0;
+        uint64_t cen[dmask::kRcCount][dmask::kCfCount] = {};  // [Log] MaskReplayCensus counts of the run
         DrawCheck ck;
         bool armed = true, clean = true;
       };
-      auto run3 = [&](bool mid, bool masks, uint32_t leanOff, bool verify, uint64_t f0) {
+      auto run3 = [&](bool mid, bool masks, uint32_t leanOff, bool verify, uint64_t f0, bool census = false) {
         Out3 o;
         SetSmallRtOff(leanOff);
         dmask::g_replayVerify = verify;
+        dmask::g_census = census;
+        uint64_t cen0[dmask::kRcCount][dmask::kCfCount];
+        for (int a = 0; a < dmask::kRcCount; ++a)
+          for (int b = 0; b < dmask::kCfCount; ++b) cen0[a][b] = dmask::g_cen[a][b].load();
         fd::MaskRelease();
         fd::g_mkBroken = false;
         const uint64_t a = dmask::g_lmDraws.load(), b = dmask::g_pmDraws.load(), d = dmask::g_pmDepthDraws.load(),
@@ -1036,6 +1041,10 @@ void ReplayHarness() {
         if (masks && fd::g_pmMask.tex[0]) o.pm = ReadTex<uint32_t>(fd::g_pmMask.tex[0], kRw, kRh, 1);
         if (masks && fd::g_gmMask.tex[0]) o.gm = ReadTex<uint8_t>(fd::g_gmMask.tex[0], kRw, kRh, 1);
         dmask::g_replayVerify = false;
+        for (int a = 0; a < dmask::kRcCount; ++a)
+          for (int b = 0; b < dmask::kCfCount; ++b) o.cen[a][b] = dmask::g_cen[a][b].load() - cen0[a][b];
+        dmask::g_census = false;
+        o.clean = o.clean && !fd::g_cenPrev.have;  // the census forgets the previous replay at the pass ends
         return o;
       };
       const uint32_t kOld = kRtLeanOffDefault | kSr3MaskReplay, kNew = kRtLeanOffDefault;
@@ -1051,6 +1060,45 @@ void ReplayHarness() {
         const Out3 oldP = run3(mid, true, kOld, false, 3610 + seq * 100);
         const Out3 newP = run3(mid, true, kNew, false, 3620 + seq * 100);
         const Out3 verP = run3(mid, true, kNew, true, 3630 + seq * 100);
+        // [Log] MaskReplayCensus (audit 2026-12-14 O1, measure only): the same run with the census on gives the same
+        // bytes, state and replays, and counts every replay once under its class (emitter, vapour, glass), every
+        // begin's OMGetRenderTargets, nothing without the key.
+        const Out3 cenP = run3(mid, true, kNew, false, 3640 + seq * 100, true);
+        {
+          uint64_t rep = 0, beg = 0, abo = 0, first = 0, none = 0;
+          for (int a = 0; a < dmask::kRcCount; ++a) {
+            rep += cenP.cen[a][dmask::kCfReplays], beg += cenP.cen[a][dmask::kCfBegins];
+            abo += cenP.cen[a][dmask::kCfAborted], first += cenP.cen[a][dmask::kCfFirst];
+            for (int b = 0; b < dmask::kCfCount; ++b) none += newP.cen[a][b];
+          }
+          const bool same = cenP.img == newP.img && cenP.img2 == newP.img2 && cenP.depth == newP.depth && cenP.em == newP.em &&
+                            cenP.pm == newP.pm && cenP.gm == newP.gm && cenP.ck.stateSame && cenP.ck.refsBalanced &&
+                            cenP.ck.rtvHoldOk && cenP.clean && cenP.lm == newP.lm && cenP.pmD == newP.pmD &&
+                            cenP.pmd == newP.pmd && cenP.gmD == newP.gmD;
+          const bool counted = rep == cenP.lm + cenP.pmD + cenP.gmD && beg == rep + abo &&
+                               cenP.cen[dmask::kRcEmitter][dmask::kCfReplays] == cenP.lm &&
+                               cenP.cen[dmask::kRcVapour][dmask::kCfReplays] == cenP.pmD &&
+                               cenP.cen[dmask::kRcGlass][dmask::kCfReplays] == cenP.gmD && first > 0 && first <= rep && none == 0;
+          char line[1400];
+          uint64_t d[dmask::kRcCount][dmask::kCfCount];
+          memcpy(d, cenP.cen, sizeof d);
+          dmask::CensusLine(line, sizeof(line), 10.0, 3, d);
+          printf("  %s\n", line);
+          if (!(same && counted))
+            printf("  census parts: img %d img2 %d depth %d em %d pm %d gm %d state %d refs %d rtv %d clean %d | lm %llu/%llu pmD "
+                   "%llu/%llu pmd %llu/%llu gmD %llu/%llu | rep %llu beg %llu abo %llu first %llu none %llu\n",
+                   cenP.img == newP.img, cenP.img2 == newP.img2, cenP.depth == newP.depth, cenP.em == newP.em,
+                   cenP.pm == newP.pm, cenP.gm == newP.gm, cenP.ck.stateSame, cenP.ck.refsBalanced, cenP.ck.rtvHoldOk,
+                   cenP.clean, (unsigned long long)cenP.lm, (unsigned long long)newP.lm, (unsigned long long)cenP.pmD,
+                   (unsigned long long)newP.pmD, (unsigned long long)cenP.pmd, (unsigned long long)newP.pmd,
+                   (unsigned long long)cenP.gmD, (unsigned long long)newP.gmD, (unsigned long long)rep,
+                   (unsigned long long)beg, (unsigned long long)abo, (unsigned long long)first, (unsigned long long)none);
+          Check(same && counted, mid ? "DLSS replay census, mid-pass binds: byte-identical targets, depth, masks, DCS's state "
+                                       "and references with the census on; every replay counted once under its class"
+                                     : "DLSS replay census, scene frame: byte-identical targets, depth, masks, DCS's state and "
+                                       "references with the census on; every replay counted once under its class, each "
+                                       "begin's target read counted, nothing counted without the key");
+        }
         const bool masksThere = !oldP.em.empty() && !oldP.pm.empty() && !oldP.gm.empty();
         const bool images = oldP.img == newP.img && newP.img == verP.img && oldP.img == ref.img && oldP.img2 == newP.img2 &&
                             newP.img2 == verP.img2 && oldP.img2 == ref.img2 && oldP.depth == newP.depth &&
@@ -1151,6 +1199,54 @@ void ReplayHarness() {
               "DLSS replay RtLeanOff 8192 + ReplayVerify: a blend bound between MaskDraw's read and the replay, and a "
               "pixel shader bound inside the glass replay, are each counted as a difference and the fresh value is put "
               "back (as the full save / restore would); every reference given back");
+      }
+      // E1a (RtLeanOff 8192, audit-2026-12-14 F3): the new path reads DCS's targets, DSV and output-merger UAVs in one
+      // getter, so a Begin that stops before the swap (here: no render target 0, only DCS's DSV and a UAV in the output
+      // merger) also holds UAV references and must give them back. Old and new: Begin refuses, DCS's OM state is as it
+      // was, every reference is back, the save block is clean (no slot left filled) and the next replay's save takes the
+      // short reset.
+      if (uav2) {
+        auto stopBefore = [&](uint32_t leanOff, bool* stateSame, bool* refs, bool* clean) {
+          SetSmallRtOff(leanOff);
+          fd::MaskRelease();
+          fd::g_mkBroken = false;
+          fd::g_s.frame = 3950;
+          dmask::g_masksOn = true;
+          c->RSSetViewports(1, &vp), c->RSSetScissorRects(1, &scis), c->RSSetState(sc.rs);
+          Boundary(tp, true);
+          Bind(c, sc, sc.transparent[0]);  // an additive emitter: replayed when a target is bound
+          c->OMSetRenderTargetsAndUnorderedAccessViews(0, nullptr, sc.dsv, 0, 1, &uav2, nullptr);
+          const ULONG u0 = Refs(uav2), d0 = Refs(sc.dsv);
+          Snap a;
+          a.Take(c);
+          fd::MaskDraw(fd::fdexport::kDkInstanced, sc.transparent[0].count);
+          const bool wanted = fd::g_mkReplay;
+          const bool began = wanted && fd::MaskReplayBeginSeh();
+          if (began) fd::MaskReplayEndSeh();
+          fd::g_mkReplay = false;
+          fd::MaskCarryDrop();
+          Snap b;
+          b.Take(c);
+          *stateSame = wanted && !began && a.SameAs(b);
+          a.Free(), b.Free();
+          bool slotsNull = !fd::g_mkSaved.dsv;
+          for (auto* r : fd::g_mkSaved.rtv) slotsNull = slotsNull && !r;
+          for (auto* u : fd::g_mkSaved.uav) slotsNull = slotsNull && !u;
+          *refs = Refs(uav2) == u0 && Refs(sc.dsv) == d0;
+          *clean = slotsNull && fd::g_mkSavedClean && !fd::g_mkBound && !fd::g_mkCarry.bs;
+          Boundary(tp, false);
+          c->OMSetRenderTargets(0, nullptr, nullptr);
+          fd::MaskClsCacheRelease();
+        };
+        bool sO = false, rO = false, cO = false, sN = false, rN = false, cN = false;
+        stopBefore(kOld, &sO, &rO, &cO);
+        stopBefore(kNew, &sN, &rN, &cN);
+        printf("  E1a Begin stopped before the swap (no RTV 0, DSV + UAV bound): old state %d refs %d clean %d; new state "
+               "%d refs %d clean %d\n", sO, rO, cO, sN, rN, cN);
+        Check(sO && rO && cO && sN && rN && cN,
+              "DLSS replay RtLeanOff 8192 E1a: a replay Begin that stops before the swap (no render target 0, DCS's DSV "
+              "and a UAV bound) leaves DCS's state as it was and gives back every reference it read, the UAVs the one "
+              "getter took included; the save block is left clean (old and new path)");
       }
       // The verify line (pure).
       {

@@ -176,6 +176,106 @@ void IdentifyTests() {
         "vbsp: FlatSpreadAllowed: IMMUTABLE only in every pass");
 }
 
+// BillboardFastReject (audit 2026-12-14 O2): the cached verdict RejectNowCached equals the prefilter's own verdict at
+// every draw of generated event sequences (notes of IB / VB with billboard and non-billboard forms, null buffers, other
+// slots, sizes written, tables cleared, passes begun, every prefilter key and the table mode toggled), and the cache is
+// actually used; an entry expiring after kSizeTtl passes changes the cached verdict too; the window line's words.
+void FastRejectTests() {
+  const Rt saved = g_rt;
+  const uint64_t savedPass = g_sizePass;
+  const bool savedAssoc = g_sizeAssoc, savedPf = g_prefilterOff.load(), savedSc = g_sizeCacheOff.load(),
+             savedLean = g_sizeCacheLeanOff.load();
+  ClearSizes();
+  ID3D11Buffer* bufs[7];
+  for (int i = 0; i < 7; ++i) bufs[i] = reinterpret_cast<ID3D11Buffer*>(uintptr_t(0x51000 + 0x1040 * i));  // never dereferenced
+  const UINT sizes[5] = {kIndexBytes, kSrcBytes, 96, 15360, 1440};
+  uint32_t x = 0x2545f491u;
+  auto rnd = [&](uint32_t n) {
+    x ^= x << 13, x ^= x >> 17, x ^= x << 5;
+    return x % n;
+  };
+  uint64_t draws = 0, bad = 0, cached = 0, rejects = 0, passes = 0;
+  const uint64_t hit0 = c_fvCached.load();
+  for (int seq = 0; seq < 200; ++seq) {
+    NewPassNotes();
+    for (int step = 0; step < 300; ++step) {
+      const uint32_t e = rnd(100);
+      ID3D11Buffer* const b = rnd(20) == 0 ? nullptr : bufs[rnd(7)];
+      if (e < 18) {
+        NoteIb(b, rnd(4) == 0 ? DXGI_FORMAT_R16_UINT : DXGI_FORMAT_R32_UINT, rnd(6) == 0 ? 4u : 0u);
+      } else if (e < 36) {
+        ID3D11Buffer* const bb[2] = {b, bufs[rnd(7)]};
+        const UINT st[2] = {rnd(5) == 0 ? 60u : 72u, 72u}, of[2] = {rnd(6) == 0 ? 72u : 0u, 0u};
+        const uint32_t form = rnd(10);
+        if (form == 0) NoteVb(1, 1, bb + 1, st + 1, of + 1);   // another slot: slot 0's note stays
+        else if (form == 1) NoteVb(0, 1, nullptr, nullptr, nullptr);  // unknown arrays: slot 0 not known
+        else NoteVb(0, 2, bb, st, of);
+      } else if (e < 46) {
+        NoteSize(bufs[rnd(7)], sizes[rnd(5)], g_sizePass);
+      } else if (e == 46) {
+        ClearSizes();
+      } else if (e == 47) {
+        NewPassNotes();
+      } else if (e == 48) {
+        g_sizeCacheOff = !g_sizeCacheOff.load();
+      } else if (e == 49) {
+        g_sizeCacheLeanOff = !g_sizeCacheLeanOff.load();
+      } else if (e == 50) {
+        ClearSizes();  // as FrameStep switches the table
+        g_sizeAssoc = !g_sizeAssoc;
+      } else if (e == 51) {
+        g_prefilterOff = !g_prefilterOff.load();
+      } else {
+        // a draw (or a setter's or Post's question, which may come several times between two changes)
+        const bool want = !g_prefilterOff.load() && PrefilterVerdict(SizeCacheOn()) != kPfPass;
+        const uint64_t c0 = c_fvCached.load();
+        const bool got = RejectNowCached();
+        cached += c_fvCached.load() - c0;
+        rejects += want ? 1 : 0;
+        bad += got != want ? 1 : 0;
+        ++draws;
+      }
+    }
+    ++passes;
+  }
+  printf("  vbsp fast reject: %llu draws in %llu generated passes, %llu rejected, %llu verdicts from the cache, %llu differ\n",
+         (unsigned long long)draws, (unsigned long long)passes, (unsigned long long)rejects, (unsigned long long)cached,
+         (unsigned long long)bad);
+  Check(bad == 0 && draws > 20000 && rejects > draws / 10 && rejects < draws && cached > draws / 4 &&
+            c_fvCached.load() - hit0 == cached,
+        "vbsp fast reject: the cached verdict equals the prefilter's own at every draw of 200 generated passes (notes, sizes, "
+        "clears, pass begins, key and table toggles), and the cache answers a good part of them");
+  // expiry: a size kSizeTtl passes old is unknown again, and the cached verdict follows
+  {
+    g_prefilterOff = false, g_sizeCacheOff = false, g_sizeCacheLeanOff = false;
+    ClearSizes();
+    NewPassNotes();
+    NoteIb(bufs[0], DXGI_FORMAT_R32_UINT, 0);
+    ID3D11Buffer* const bb[1] = {bufs[1]};
+    const UINT st[1] = {72}, of[1] = {0};
+    NoteVb(0, 1, bb, st, of);
+    NoteSize(bufs[1], 15360, g_sizePass);
+    const bool r1 = RejectNowCached();
+    for (uint64_t i = 0; i < kSizeTtl; ++i) NewPassNotes();
+    NoteIb(bufs[0], DXGI_FORMAT_R32_UINT, 0);
+    NoteVb(0, 1, bb, st, of);
+    const bool r2 = RejectNowCached();
+    Check(r1 && !r2 && r2 == (PrefilterVerdict(true) != kPfPass),
+          "vbsp fast reject: a size rejected in one pass is passed on kSizeTtl passes later (expired), cached verdict too");
+  }
+  {
+    const std::string l = FastRejectLine(7, true, 100, 1700, 50, 20, 900, 2100, 250, 240);
+    Check(l.find("vb spread fast reject: block=7 [D3D] BillboardFastReject=1 | passes parking 17.00/f | negative checks in "
+                 "the hook 0.5/f (of which in parking passes 0.2/f) | verdicts outside it computed 9.0/f, cached 21.0/f | "
+                 "entry parked 2.5/f, hook back 2.4/f") == 0,
+          "vbsp fast reject: the window line's words");
+  }
+  ClearSizes();
+  g_rt = saved;
+  g_sizePass = savedPass;
+  g_sizeAssoc = savedAssoc, g_prefilterOff = savedPf, g_sizeCacheOff = savedSc, g_sizeCacheLeanOff = savedLean;
+}
+
 void KeyAndLayoutTests() {
   Check(StrideFromKey(0) == 0 && StrideFromKey(256) == 256 && StrideFromKey(1024) == 1024 && StrideFromKey(72) == 72 &&
             StrideFromKey(4096) == 4096,
@@ -416,6 +516,9 @@ std::vector<uint8_t> Frame(Rig& r, void* pass, uint64_t frame, ID3D11Buffer* v, 
   eshd::OnBoundaryBody(pass, false, 0);
   return r.Read();
 }
+
+// QV_VBSP_FAST_PERF: d3d11's indirect entry stood in by nothing (the hook path's own cost alone)
+void STDMETHODCALLTYPE PerfStubInd(ID3D11DeviceContext*, ID3D11Buffer*, UINT) {}
 
 void WarpPathTests() {
   Rig r;
@@ -740,6 +843,154 @@ void WarpPathTests() {
     Check(out && !eshd::AnyArmed(), "vbsp: the pass end takes the re-arm points and the indirect arm out");
   }
 
+  // BillboardFastReject (audit 2026-12-14 O2): one G-buffer pass with a recorded mix of draws (billboards, R16 indices,
+  // a stride-60 VB, a 1440-byte VB the size cache learns) through the real hooks on WARP, key 0 against key 1, from
+  // the same empty size cache: the same draws accepted and spread, the same image bit for bit; at key 1 every draw the
+  // prefilter rejected at key 0 found d3d11's own entry in the slot (parked: no hook) and every other one ours; no arm
+  // counted lost; the pass end leaves nothing of ours.
+  {
+    ID3D11Buffer* big = nullptr;
+    {
+      std::vector<uint8_t> two(1440);
+      memcpy(two.data(), r.data, 720), memcpy(two.data() + 720, r.data, 720);
+      D3D11_BUFFER_DESC bd{1440, D3D11_USAGE_IMMUTABLE, D3D11_BIND_VERTEX_BUFFER, 0, 0, 0};
+      D3D11_SUBRESOURCE_DATA sd{two.data(), 0, 0};
+      r.w.d->CreateBuffer(&bd, &sd, &big);
+    }
+    enum St : int { kBb, kR16, kS60, kBig };
+    const St seqd[] = {kBb, kR16, kBb, kS60, kBig, kBig, kBb, kR16, kR16, kBig, kBb, kS60, kBb, kBig, kR16, kBb};
+    const int n = static_cast<int>(sizeof(seqd) / sizeof(seqd[0]));
+    struct RunOut {
+      std::vector<uint8_t> img;
+      std::vector<int> acc, pre, parked;
+      bool fast = false, back = true;
+      uint64_t lost = 0, parks = 0, unparks = 0;
+    };
+    const int slot = eshd::g_slot[eshd::kDIdxInd];
+    auto run = [&](bool key, uint64_t f0) {
+      RunOut o;
+      g_stride = 256, g_timing = 0, g_passes = 1;
+      g_fastReject = key;
+      g_resetReq = true;
+      FrameStep(r.w.c, r.w.d, f0);  // the cache and the size table dropped: both runs start from nothing known
+      ptiming::g_execFrame = f0 + 1;
+      r.Bind(r.vb);
+      const uint64_t lost0 = eshd::g_armLost.load(), pk0 = c_fastParks.load(), up0 = c_fastUnparks.load();
+      eshd::OnBoundaryBody(pass, true, 0);
+      o.fast = g_rt.fast;
+      void** vt = eshd::g_vt;
+      for (int i = 0; i < n; ++i) {
+        const St st = seqd[i];
+        ID3D11Buffer* const v = st == kBig ? big : r.vb;
+        const UINT stride = st == kS60 ? 60u : 72u, off = 0;
+        r.w.c->IASetIndexBuffer(r.ib, st == kR16 ? DXGI_FORMAT_R16_UINT : DXGI_FORMAT_R32_UINT, 0);
+        r.w.c->IASetVertexBuffers(0, 1, &v, &stride, &off);
+        const bool hooked = vt && vt[slot] == eshd::kHooks[eshd::kDIdxInd];
+        const uint64_t s0 = c_drawsSeen.load(), p0 = c_prefiltered.load();
+        r.w.c->DrawIndexedInstancedIndirect(r.args, 0);
+        o.acc.push_back(static_cast<int>(c_drawsSeen.load() - s0));
+        o.pre.push_back(static_cast<int>(c_prefiltered.load() - p0));
+        o.parked.push_back(hooked ? 0 : 1);
+        ID3D11Buffer* now = nullptr;
+        UINT ns = 0, no = 0;
+        r.w.c->IAGetVertexBuffers(0, 1, &now, &ns, &no);
+        o.back = o.back && now == v && ns == stride && no == 0;
+        if (now) now->Release();
+      }
+      eshd::OnBoundaryBody(pass, false, 0);
+      o.back = o.back && !eshd::AnyArmed() && vt[slot] != eshd::kHooks[eshd::kDIdxInd] && !eshd::g_indParked;
+      o.lost = eshd::g_armLost.load() - lost0, o.parks = c_fastParks.load() - pk0, o.unparks = c_fastUnparks.load() - up0;
+      o.img = r.Read();
+      g_fastReject = false;
+      return o;
+    };
+    if (!big) {
+      Check(false, "vbsp fast reject: the 1440-byte VB (WARP)");
+    } else {
+      const RunOut a = run(false, 9000), b = run(true, 9100);
+      bool parkedOk = true, accSome = false;
+      for (int i = 0; i < n; ++i) {
+        parkedOk = parkedOk && b.parked[i] == (a.pre[i] ? 1 : 0) && b.pre[i] == 0;
+        accSome = accSome || a.acc[i];
+      }
+      int rejects = 0, parkedN = 0;
+      for (int i = 0; i < n; ++i) rejects += a.pre[i], parkedN += b.parked[i];
+      printf("  vbsp fast reject: %d draws, key 0: %d prefiltered in the hook; key 1: %d parked (no hook), %llu parks, %llu "
+             "hook back, arms lost %llu / %llu\n",
+             n, rejects, parkedN, (unsigned long long)b.parks, (unsigned long long)b.unparks, (unsigned long long)a.lost,
+             (unsigned long long)b.lost);
+      Check(!a.fast && b.fast, "vbsp fast reject: the key makes a spread-alone pass with every re-arm point a parking pass");
+      Check(a.acc == b.acc && accSome && a.img == b.img && !a.img.empty() && a.back && b.back,
+            "vbsp fast reject: key 0 and key 1 accept and spread the same draws of the sequence, the image is the same bit for "
+            "bit, DCS's VB binding is back after every draw, nothing of ours stays in the table");
+      Check(parkedOk && rejects >= 6 && b.parks > 0 && b.unparks > 0 && b.lost == 0 && a.lost == 0,
+            "vbsp fast reject: every draw the prefilter rejected in the hook at key 0 went to d3d11 directly at key 1 (the "
+            "slot parked), every other draw took the hook; the parked slot at the pass end is not counted lost");
+      // QV_VBSP_FAST_PERF=1 (measure only, quiet lock, never with DCS running): the render-thread cost of a rejected
+      // draw, key 0 (through the hook) against key 1 (parked), each draw after DCS's two IA setters (through the re-arm
+      // points, as live). d3d11's indirect entry is a stub here (no WARP draw work: only our cost differs); the IA setters
+      // are WARP's. Alternating blocks, median ns per draw.
+      if (getenv("QV_VBSP_FAST_PERF")) {
+        auto blockNs = [&](bool key, int iters) {
+          g_stride = 256, g_timing = 0, g_passes = 1;
+          g_fastReject = key;
+          ptiming::g_execFrame += 2;
+          r.Bind(r.vb);
+          eshd::OnBoundaryBody(pass, true, 0);
+          void** vt = eshd::g_vt;
+          void* const real = eshd::g_orig[eshd::kDIdxInd];
+          eshd::g_orig[eshd::kDIdxInd] = reinterpret_cast<void*>(&PerfStubInd);
+          const UINT s60 = 60, o0 = 0;
+          LARGE_INTEGER t0, t1, f;
+          QueryPerformanceFrequency(&f);
+          QueryPerformanceCounter(&t0);
+          for (int i = 0; i < iters; ++i) {
+            r.w.c->IASetIndexBuffer(r.ib, DXGI_FORMAT_R16_UINT, 0);
+            r.w.c->IASetVertexBuffers(0, 1, &r.vb, &s60, &o0);
+            r.w.c->DrawIndexedInstancedIndirect(r.args, 0);
+          }
+          QueryPerformanceCounter(&t1);
+          if (vt[slot] == reinterpret_cast<void*>(&PerfStubInd)) d3ds::WriteTablePointer(&vt[slot], real), eshd::g_indParked = false;
+          eshd::g_orig[eshd::kDIdxInd] = real;
+          eshd::OnBoundaryBody(pass, false, 0);
+          if (vt[slot] == reinterpret_cast<void*>(&PerfStubInd)) d3ds::WriteTablePointer(&vt[slot], real);
+          g_fastReject = false;
+          return double(t1.QuadPart - t0.QuadPart) * 1e9 / double(f.QuadPart) / double(iters);
+        };
+        // the stand-in setters' own cost (no pass, nothing armed): subtracted to show our share
+        auto settersNs = [&](int iters) {
+          const UINT s60 = 60, o0 = 0;
+          LARGE_INTEGER t0, t1, f;
+          QueryPerformanceFrequency(&f);
+          QueryPerformanceCounter(&t0);
+          for (int i = 0; i < iters; ++i) {
+            r.w.c->IASetIndexBuffer(r.ib, DXGI_FORMAT_R16_UINT, 0);
+            r.w.c->IASetVertexBuffers(0, 1, &r.vb, &s60, &o0);
+            PerfStubInd(r.w.c, r.args, 0);
+          }
+          QueryPerformanceCounter(&t1);
+          return double(t1.QuadPart - t0.QuadPart) * 1e9 / double(f.QuadPart) / double(iters);
+        };
+        std::vector<double> k0, k1, s0;
+        for (int rep = 0; rep < 9; ++rep) {
+          k0.push_back(blockNs(false, 200000));
+          k1.push_back(blockNs(true, 200000));
+          s0.push_back(settersNs(200000));
+        }
+        auto med = [](std::vector<double> v) {
+          std::sort(v.begin(), v.end());
+          return v[v.size() / 2];
+        };
+        const double m0 = med(k0), m1 = med(k1), ms = med(s0);
+        printf("  vbsp fast reject PERF: per rejected draw with its two IA setters: key 0 %.1f ns, key 1 %.1f ns, bare setters "
+               "%.1f ns -> our share key 0 %.1f ns, key 1 %.1f ns, saved %.1f ns per rejected draw (x 3,800 draws/frame "
+               "= %.3f ms)\n",
+               m0, m1, ms, m0 - ms, m1 - ms, m0 - m1, (m0 - m1) * 3800.0 / 1e6);
+      }
+      big->Release();
+    }
+  }
+
   // the cache drops on request (mission event / stride change) at the next top-level pass
   g_resetReq = true;
   FrameStep(r.w.c, r.w.d, 8000);
@@ -836,6 +1087,7 @@ void FrameIdTests() {
 void Run() {
   FrameIdTests();
   IdentifyTests();
+  FastRejectTests();
   KeyAndLayoutTests();
   SumAndLineTests();
   StatusTests();

@@ -331,8 +331,10 @@ the flags, the Quad Views exports and the rejection codes.
    interval: the F-16 HUD with `HUD_MFD_after_DLSS` is drawn after DLSS and before the tonemap, so the engine brackets
    that (DcsQvCull's HUD mode `hdr`). With only `HAS_PRE_OVERLAY`, Quad Views compares against the submitted swapchain
    image instead (works only when CopyToHMDPass copies 1:1).
-   **R8 overlay mask** (DcsQvCull.ini `[Perception] FarDepthOverlayMask=1`, module-only, default 0 until a live HUD
-   check): the engine runs CoverageMain's per-pixel test itself (`far_depth_mask.h`) right after the post copy and
+   **R8 overlay mask** (DcsQvCull.ini `[Perception] FarDepthOverlayMask=1`, module-only, default 0: the live HUD
+   check passed on 2026-12-05 and the 12-09 coverage matched the pair, but its GPU cost under FG is unmeasured and the
+   pilot's headset look (Q18) is open; queue `q-new-fardepth-mask-gpu` (`fly-r12-fdmask.ps1`, `readout_fdmask.py`)
+   decides the default): the engine runs CoverageMain's per-pixel test itself (`far_depth_mask.h`) right after the post copy and
    pushes a 2w x h `R8_UNORM` pair (left half 0, right half the mask) instead of the RGBA16F pair, in one scratch
    shared by both focus views. Quad Views accepts `R8_UNORM` as a pair only (`dcsvr_depth_import.h`) and its sRGB path
    gives the same coverage (`tests/depthwarp`: 13 coverages both ways, 0 texels differ). Saves about 45 MB of video
@@ -341,6 +343,9 @@ the flags, the Quad Views exports and the rejection codes.
    slot the mask then costs about 15 MB more than the RGBA16F pair. The scratch and the R8 rings are released when the
    mask goes off live and when a scratch is made larger (`ReleaseScratch` drops their cached views too); a scratch
    that could not be taken (both in use, or the texture refused) is counted as `scratch not available` in the summary.
+   **Wanted mask follows the switch** (Quad Views patch 0043): the focus views are wanted only on frames where Far
+   depth is on (in-flight key, focus debug view, alpha layer), so a switched-off Far depth no longer costs the engine
+   its focus copies; one log line `DCSVR Far depth: focus views wanted ...` per change.
 
 ### Quad Views' checks per frame (tested, M8)
 

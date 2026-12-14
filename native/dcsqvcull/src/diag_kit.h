@@ -66,7 +66,10 @@
 //             xr= unattr= |                       <- a partition: the 14 buckets + unattr = ft (unattr = the residual)
 //             passes= top_passes= tupd= tupd_n= offcpu= rt_busy= |   <- of which / overlays, not added
 //             gpu_dcs= gpu_all= |                 <- D3DKMT 3D busy per frame: DCS's process, the whole adapter
-//             self_us= drop= hooks=               <- the instrument's own cost per frame, records lost, live markers
+//             self_us= drop= hooks= miss=         <- the instrument's own cost per frame, records lost, live markers,
+//                                                    dpass first-sight classifications per frame (2026-12-14: the
+//                                                    RTTI read + Classify of a pass object not in the cache; the
+//                                                    part of self_us that is not the per-event cost)
 //         passes = the nine pass buckets' sum; top_passes = top-level passes per frame; tupd = DCS's terrain update ms
 //         per frame (inside cull when DCS runs it there), tupd_n = updates per frame; hooks = "+"-joined subset of
 //         xr, cull, tupd (a missing one: see unattr / na). New fields are only ever appended to a group; v changes when
@@ -212,8 +215,14 @@ void InlineNameRaw(const void* pass, char* out, size_t cap) {
     out[0] = 0;
   }
 }
-// Identity of a pass object for the cache: its vtable and the first 8 bytes of its inline name (a freed pass object's
-// address reused by another kind after a mission change classifies again).
+// The cache key of a pass object (2026-12-14, flights 20261214-0750 / -0841): its kind, not its address. The bucket
+// is a pure function of (vtable, inline name): Classify reads the RTTI through the vtable and the inline name (length
+// at +8, at most 32 bytes at +0x10). The key holds exactly that: the vtable, the length (0 when it is not 1..32, as
+// InlineNameRaw then reads no name) and the 32 name bytes with everything past the length zeroed. So a reused address
+// classifies by what it holds now, and the table holds the few dozen kinds of a frame instead of every object seen
+// (the address-keyed 4096-slot table spread 400+ objects over 128 KB: in flight about 26 us per frame of callbacks
+// with ~1 miss per frame, against 2.6 us warm offline). Reads only the pass object's first 0x30 bytes.
+// The older address-keyed identity (vtable + first 8 name bytes), kept for contract_frame.h's own pass-id cache.
 bool IdentityRaw(const void* pass, void** vt, uint64_t* name8) {
   __try {
     *vt = *static_cast<void* const*>(pass);
@@ -223,16 +232,50 @@ bool IdentityRaw(const void* pass, void** vt, uint64_t* name8) {
     return false;
   }
 }
+struct Key {
+  void* vt = nullptr;
+  uint64_t len = 0;
+  uint64_t w[4] = {};
+};
+inline bool KeyEq(const Key& a, const Key& b) {
+  return a.vt == b.vt && a.len == b.len && a.w[0] == b.w[0] && a.w[1] == b.w[1] && a.w[2] == b.w[2] && a.w[3] == b.w[3];
+}
+// Pure: the name words with the bytes past len zeroed (len 0: all zero).
+inline void MaskName(uint64_t len, uint64_t w[4]) {
+  for (int i = 0; i < 4; ++i) {
+    const uint64_t from = static_cast<uint64_t>(i) * 8;
+    if (len <= from) w[i] = 0;
+    else if (len < from + 8) w[i] &= (1ull << ((len - from) * 8)) - 1;
+  }
+}
+bool KeyRaw(const void* pass, Key* k) {
+  __try {
+    const uint8_t* b = static_cast<const uint8_t*>(pass);
+    k->vt = *reinterpret_cast<void* const*>(b);
+    const uint64_t n = *reinterpret_cast<const uint64_t*>(b + 8);
+    k->len = (n >= 1 && n <= 32) ? n : 0;
+    for (int i = 0; i < 4; ++i) k->w[i] = k->len ? *reinterpret_cast<const uint64_t*>(b + 0x10 + 8 * i) : 0;
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    return false;
+  }
+  MaskName(k->len, k->w);
+  return true;
+}
+inline uint32_t KeyHash(const Key& k) {
+  uint64_t h = reinterpret_cast<uintptr_t>(k.vt) * 0x9E3779B97F4A7C15ull;
+  h ^= k.len + 0x632BE59BD9B4E019ull + (h << 6) + (h >> 2);
+  for (uint64_t x : k.w) h ^= x * 0xC2B2AE3D27D4EB4Full + (h << 6) + (h >> 2);
+  return static_cast<uint32_t>(h ^ (h >> 32));
+}
 
 struct Entry {
-  const void* pass = nullptr;
-  void* vt = nullptr;
-  uint64_t name8 = 0;
+  Key key;
+  bool used = false;
   int bucket = kOther;
 };
-constexpr uint32_t kSlots = 4096;  // render thread only
+constexpr uint32_t kSlots = 256;  // render thread only; kinds, not objects (a few dozen per frame)
 Entry g_cache[kSlots];
-uint64_t g_classified = 0;  // render thread: cache misses (first sight)
+uint64_t g_classified = 0;  // render thread: cache misses (a kind seen for the first time, or evicted)
 
 int ClassifyObject(const void* pass) {
   char rtti[512] = {}, inl[40] = {};
@@ -241,21 +284,24 @@ int ClassifyObject(const void* pass) {
   return Classify(rtti, inl);
 }
 int BucketOf(const void* pass) {
-  void* vt = nullptr;
-  uint64_t n8 = 0;
-  if (!IdentityRaw(pass, &vt, &n8)) return kOther;
-  const uint32_t h = static_cast<uint32_t>((reinterpret_cast<uintptr_t>(pass) >> 4) * 2654435761u) & (kSlots - 1);
+  Key k;
+  if (!KeyRaw(pass, &k)) return kOther;
+  const uint32_t h = KeyHash(k) & (kSlots - 1);
   for (uint32_t i = 0; i < 8; ++i) {
     Entry& e = g_cache[(h + i) & (kSlots - 1)];
-    if (e.pass == pass && e.vt == vt && e.name8 == n8) return e.bucket;
-    if (e.pass == nullptr || e.pass == pass) {
-      e = {pass, vt, n8, ClassifyObject(pass)};
+    if (e.used && KeyEq(e.key, k)) return e.bucket;
+    if (!e.used) {
+      e.key = k;
+      e.bucket = ClassifyObject(pass);
+      e.used = true;
       ++g_classified;
       return e.bucket;
     }
   }
   Entry& e = g_cache[h];  // probe run full: the home slot is replaced
-  e = {pass, vt, n8, ClassifyObject(pass)};
+  e.key = k;
+  e.bucket = ClassifyObject(pass);
+  e.used = true;
   ++g_classified;
   return e.bucket;
 }
@@ -777,6 +823,7 @@ struct FrameRec {
   bool cycOk = false;
   uint64_t self = 0;  // this instrument's own ticks
   uint32_t passes = 0;  // top-level passes
+  uint32_t miss = 0;    // dpass first-sight classifications (cache misses) in this frame
 };
 diagkit::Spsc<FrameRec, 2048> g_frames;
 
@@ -793,6 +840,7 @@ uint64_t g_last = 0;
 ULONG64 g_cyc0 = 0;
 bool g_cycOk0 = false;
 uint64_t g_self = 0;
+uint64_t g_miss0 = 0;  // dpass::g_classified at the frame's start
 uint64_t g_seq = 0;
 uint32_t g_recGen = 0;
 State g_st;
@@ -823,6 +871,7 @@ void OnFrame(uint64_t t) {
     g_rec.cycOk = cycOk && g_cycOk0 && cyc >= g_cyc0;
     g_rec.cyc = g_rec.cycOk ? cyc - g_cyc0 : 0;
     g_rec.self = g_self + g_extSelf.exchange(0, std::memory_order_relaxed);
+    g_rec.miss = static_cast<uint32_t>(dpass::g_classified - g_miss0);
     g_frames.Push(g_rec);
   } else {
     g_extSelf.store(0, std::memory_order_relaxed);
@@ -834,6 +883,7 @@ void OnFrame(uint64_t t) {
   g_cyc0 = cyc;
   g_cycOk0 = cycOk;
   g_self = 0;
+  g_miss0 = dpass::g_classified;
   g_have = true;
   g_st = State{};
   g_st.xrOk = g_xrOk.load(std::memory_order_relaxed);
@@ -889,7 +939,7 @@ struct Window {
   double ms[kSlots] = {};
   uint64_t cycFrames = 0;
   double busyMs = 0, offMs = 0;  // over the frames with a cycle count
-  double selfUs = 0, passes = 0;
+  double selfUs = 0, passes = 0, miss = 0;
   double tupdMs = 0;
   uint64_t tupdN = 0;
   uint64_t dropped = 0;
@@ -908,6 +958,7 @@ inline void AddFrame(Window& w, const FrameRec& r, double tscHz) {
   }
   w.selfUs += r.self * ms * 1000.0;
   w.passes += r.passes;
+  w.miss += r.miss;
 }
 // DCS's GPU from the perf line's sample over the same seconds (percent of wall, -1 unknown; fps of those seconds).
 struct Gpu {
@@ -954,13 +1005,17 @@ inline std::string FormatLine(const Window& w, const Gpu& g, const Hooks& h) {
   std::string hooks;
   for (const auto& p : {std::make_pair(h.xr, "xr"), std::make_pair(h.cull, "cull"), std::make_pair(h.tupd, "tupd")})
     if (p.first) hooks += (hooks.empty() ? "" : "+") + std::string(p.second);
-  snprintf(b, sizeof(b), " | self_us=%.2f drop=%llu hooks=%s", w.selfUs / f, static_cast<unsigned long long>(w.dropped),
-           hooks.empty() ? "none" : hooks.c_str());
+  snprintf(b, sizeof(b), " | self_us=%.2f drop=%llu hooks=%s miss=%.2f", w.selfUs / f,
+           static_cast<unsigned long long>(w.dropped), hooks.empty() ? "none" : hooks.c_str(), w.miss / f);
   s += b;
   return s;
 }
 // The self-cost guard (pure): true when selfUs is above maxUs for the second line in a row (maxUs 0: never).
-inline bool GuardTrips(double selfUs, int maxUs, int* over) {
+// warmup (2026-12-14, flight 20261214-0750): the first line after a start is not judged and does not count: it holds
+// the first sight of every pass object (dpass's RTTI read + Classify, ~175 per frame on the ramp; 194 us/frame over
+// 27 frames there), so the guard tripped 3 s after switch-on before any steady-state line.
+inline bool GuardTrips(double selfUs, int maxUs, int* over, bool warmup = false) {
+  if (warmup) return false;
   if (maxUs <= 0 || selfUs <= maxUs) {
     *over = 0;
     return false;

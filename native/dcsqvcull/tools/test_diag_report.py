@@ -123,11 +123,14 @@ check(meta['qpc_hz'] == 1e7 and rows[0]['frame'] == 7 and rows[0]['arm'] == 1 an
 BUD = ('frame budget: v=1 sec=1.0 frames=2 fps=2.0 ft=20.000 | start=0.400 cull=3.000 topass=0.500 gbuffer=7.000 '
        'cascades=2.500 flat=1.000 terrain=0.500 forward=0.500 transparent=1.800 post=0.400 dlss=0.400 other=0.100 '
        'between=0.400 xr=1.000 unattr=0.500 | passes=14.200 top_passes=160.0 tupd=2.200 tupd_n=1.00 offcpu=1.000 '
-       'rt_busy=19.000 | gpu_dcs=15.000 gpu_all=17.000 | self_us=10.00 drop=0 hooks=xr+cull+tupd')
+       'rt_busy=19.000 | gpu_dcs=15.000 gpu_all=17.000 | self_us=10.00 drop=0 hooks=xr+cull+tupd miss=3.00')
 bw = dr.parse_budget([BUD])
 check(len(bw) == 1 and bw[0]['frames'] == 2 and bw[0]['slots']['gbuffer'] == 7.0 and bw[0]['slots']['unattr'] == 0.5
       and bw[0]['overlays']['gpu_dcs'] == 15.0 and bw[0]['self_us'] == 10.0 and bw[0]['hooks'] == 'xr+cull+tupd',
       'budget: the C++ line parses (buckets, overlays, self cost, hooks)')
+check(bw[0]['miss'] == 3.0 and dr.parse_budget([BUD.replace(' miss=3.00', '')])[0]['miss'] is None and
+      dr.summarize_budget(bw)['miss'] == 3.0 and dr.summarize_budget(bw)['self_us_median'] == 10.0,
+      'budget: miss= (first-sight classifications) parses; a line without it (first v=1 build) reads as na')
 bna = BUD.replace('frames=2', 'frames=6').replace('gbuffer=7.000', 'gbuffer=3.000').replace(
     'unattr=0.500', 'unattr=4.500').replace('tupd=2.200 tupd_n=1.00 offcpu=1.000 rt_busy=19.000',
                                             'tupd=na tupd_n=na offcpu=na rt_busy=na').replace(

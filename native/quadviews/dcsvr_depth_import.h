@@ -144,6 +144,23 @@ class DepthImport {
     }
     void SetWanted(uint32_t mask) { m_wanted.store(mask, std::memory_order_relaxed); }
     uint32_t Wanted() const { return m_wanted.load(std::memory_order_relaxed); }
+    // What Quad Views asks the engine for in a frame (patch 0043, audit 2026-12-14 F5): the focus views only while this
+    // frame's Far depth reads them (enabled, not switched off by the in-flight key, not the focus debug view, not an
+    // alpha-blended layer); the periphery views (three views) always. Before 0043 the focus views stayed wanted for the
+    // whole session, so with Far depth switched off in flight the engine still made its depth and HDR copies every frame
+    // (about 0.3-0.5 ms of GPU, also in the OFF arm of any A/B flown with the key) and Quad Views dropped them.
+    static constexpr uint32_t WantedFor(bool farDepthThisFrame) {
+        return (farDepthThisFrame ? WantedFocus : 0u) | WantedThreeViews;
+    }
+    // Called once per frame (dcsvrFarDepthFrame, the frame's first projection layer). A store only when the mask changes;
+    // true then. The engine reads the mask when it copies, so a switch takes effect from the next DCS frame; while the
+    // focus views are not wanted their pushes are refused (DCSVR_DEPTH_PUSH_NOT_WANTED) and nothing new is held.
+    bool FollowFarDepth(bool farDepthThisFrame) {
+        const uint32_t w = WantedFor(farDepthThisFrame);
+        if (Wanted() == w) return false;
+        SetWanted(w);
+        return true;
+    }
 
     // DcsVr_QuadViewsDepth: checks, AddRefs the textures and drops the view's previous ones. No GPU work.
     uint32_t Push(const DcsVrDepthView* d) {

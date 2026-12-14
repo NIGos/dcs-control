@@ -121,7 +121,8 @@ void TickEngineParts() {
   vbsp::g_sizeAssocWant.store(g_cfg.billboardPrefilterCache != 0 && !g_engineOff.load(), std::memory_order_relaxed);  // R2
   vbsp::Configure(g_engineOff.load() ? 0 : vbNow, g_cfg.billboardVbSpreadPasses,
                   g_engineOff.load() ? 0 : static_cast<int>(g_cfg.billboardVbSpreadTiming), g_cfg.billboardVbSpreadLogSec,
-                  g_cfg.billboardVbSpreadBlock, g_engineOff.load() ? 0 : pkCfg, g_cfg.billboardVbSpreadTimePasses);
+                  g_cfg.billboardVbSpreadBlock, g_engineOff.load() ? 0 : pkCfg, g_cfg.billboardVbSpreadTimePasses,
+                  g_cfg.billboardFastReject != 0 && !g_engineOff.load());  // audit 2026-12-14 O2
   if (g_cfg.earlyShaders || g_cfg.suiteEarlyShaderCensus || eshd::g_installed.load() || vbsp::Wanted()) {
     static uint32_t esCfg = 0;
     if (!g_benchRunningFlag.load()) esCfg = g_cfg.earlyShaders;
@@ -208,6 +209,37 @@ void TickDlssParts() {
     }
     if (on && !was) Log("dlss masks: replay verify on ([DLSS] ReplayVerify=1, dev): the replays' reused state is read again and compared");
     ::dmask::g_replayVerify.store(on, std::memory_order_relaxed);
+    was = on;
+  }
+  {  // [Log] MaskReplayCensus (audit 2026-12-14 O1, measure only): one line per 10 s while on, one at the end
+    static bool was = false;
+    static ULONGLONG since = 0;
+    static uint64_t base[::dmask::kRcCount][::dmask::kCfCount] = {};
+    static uint64_t frame0 = 0;
+    const bool on = g_cfg.maskReplayCensus;
+    const bool due = was && (!on || now - since >= 10000);
+    auto snap = [](uint64_t (&out)[::dmask::kRcCount][::dmask::kCfCount]) {
+      for (int c = 0; c < ::dmask::kRcCount; ++c)
+        for (int f = 0; f < ::dmask::kCfCount; ++f) out[c][f] = ::dmask::g_cen[c][f].load(std::memory_order_relaxed);
+    };
+    if (due) {
+      uint64_t cur[::dmask::kRcCount][::dmask::kCfCount], d[::dmask::kRcCount][::dmask::kCfCount];
+      snap(cur);
+      for (int c = 0; c < ::dmask::kRcCount; ++c)
+        for (int f = 0; f < ::dmask::kCfCount; ++f) d[c][f] = cur[c][f] - base[c][f];
+      const uint64_t fr = ptiming::g_execFrame.load(std::memory_order_relaxed);
+      char line[1400];
+      ::dmask::CensusLine(line, sizeof(line), static_cast<double>(now - since) / 1000.0, fr - frame0, d);
+      Log("%s", line);
+    }
+    if (on && (!was || due)) {
+      since = now;
+      snap(base);
+      frame0 = ptiming::g_execFrame.load(std::memory_order_relaxed);
+    }
+    if (on && !was)
+      Log("dlss masks: replay census on ([Log] MaskReplayCensus=1, measure only): each mask replay's DCS state compared with the previous replay's");
+    ::dmask::g_census.store(on, std::memory_order_relaxed);
     was = on;
   }
   dlssv::Tick(dlssv::ParsePreset(g_cfg.dlssPeripheryPreset.c_str()), dlssv::ParsePreset(g_cfg.dlssFocusPreset.c_str()),
