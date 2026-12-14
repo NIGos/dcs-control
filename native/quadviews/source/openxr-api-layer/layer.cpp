@@ -2787,6 +2787,12 @@ namespace openxr_api_layer {
             dcsvr::DepthImport& depthImport = dcsvr::SharedDepthImport();
             // The thread that submits frames is DCS's render thread: pushes from any other thread are refused from now on.
             depthImport.SetRenderThread(GetCurrentThreadId());
+            // DCSVR Far depth (0043): the engine copies the focus views only while this frame's Far depth reads them. Off
+            // by the in-flight key, the focus debug view or an alpha layer, it stops copying (from its next frame); on
+            // again, the first frames have no depth (skipped as any frame without it, and the switch counts as a cut).
+            if (depthImport.FollowFarDepth(enabled)) {
+                Log(fmt::format("DCSVR Far depth: focus views wanted {}\n", enabled ? "again" : "no longer (the engine stops its copies)"));
+            }
             if (!m_projectionPS) {
                 initializeCompositionResources(m_applicationDevice.Get());
             }
