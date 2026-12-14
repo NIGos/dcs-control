@@ -2,7 +2,7 @@
 
 Usage:
   py -3 -I gpuqueue.py <dump.txt> [--passes gap_passes.csv] [--process DCS.exe] [--node N] [--from S] [--to S]
-                       [--tsv out.tsv] [--min-attrib 0.9]
+                       [--tsv out.tsv] [--min-attrib 0.9] [--queues]
 
 Input: the dumper text of an etwcap.ps1 -Profile gpuqueue capture (QueuePacket Start/Stop, Context and Device events,
 DcsControl-Bench Sync markers). --passes: the payload's pass intervals on the QPC clock, gap_attrib's CSV
@@ -12,12 +12,17 @@ Model (GPUView's, [D] derived): with hardware scheduling the trace gives each co
 (QueuePacket Start, in the submitting process) and its completion (QueuePacket Stop), not its GPU start. On one node
 (engine) packets run one after the other, so a packet runs from max(its submit, the previous completion on that node)
 to its completion. Busy time is split among packets that way; time with no packet running is idle. Packet types 0-3
-(render, deferred, system, flip) count; wait / signal packets (4, 5) and the rest hold no engine time.
+(render, deferred, system, flip) count; wait / signal packets (4, 5) and the rest hold no engine time, but a packet
+cannot start before the wait in front of it on its OWN queue is over, so it runs from the latest of the three: its
+submit, the previous completion on the node, the last wait / signal of its queue submitted before it. (Until 2026-12-14 the third
+was missing: work submitted behind a fence wait was charged the whole wait, e.g. 76.7 ms/s instead of 32.3 for the frame
+generation queue and 145 instead of 3.4 for the copy queue of the flight of 2026-12-08. Engine busy read before that
+date is too high wherever queues wait on each other.)
 Owners: other processes by name; DCS.exe split by D3D device (the game's D3D11 device, Cheeky's D3D12 device and the
 OFXR presenter's run in DCS.exe), labelled "DCS.exe dev<k>" in order of busy time.
 
 Report:
-  per node: busy % of the window, per owner ms/s and packets/s, idle %
+  per node: busy % of the window, per owner ms/s and packets/s, idle %; --queues: the same per queue (context)
   with --passes (on the node with most DCS time, or --node): per pass kind, per frame: pass ms, DCS ms, other owners
   ms, idle ms inside the pass ("waiting": the pass is open but nothing runs), and the same for the time between the
   passes of a frame ("outside the passes")
@@ -85,6 +90,35 @@ def load(path, t0=None, t1=None):
     return ctx, dev, pname, sub, done, clock
 
 
+def engine_runs(ctx, dev, sub, done):
+    """(runs, matched): runs = {node: [(start, end, pid, queue, submit)] by completion}, in QPC ticks; see Model."""
+    pk, matched = collections.defaultdict(list), 0
+    for h, seq, end, pt in done:
+        s = sub.get((h, seq))
+        if not s:
+            continue
+        matched += 1
+        pid = s[1]
+        if pid is None or pid <= 0:
+            pid = dev.get(ctx.get(h, (None,))[0])
+        pk[ctx.get(h, (None, -1))[1]].append((end, s[0], pid, h, s[2]))
+    runs = {}
+    for node in sorted(pk):
+        last, gate, rr = None, {}, []
+        for end, s, pid, h, kind in sorted(pk[node], key=lambda p: p[0]):
+            if kind not in BUSY_TYPES:      # neither occupies nor frees the engine: it holds back its own queue
+                gate[h] = (s, end)
+                continue
+            g = gate.get(h)
+            st = max(x for x in (s, last, g[1] if g and g[0] <= s else None) if x is not None)   # only a wait in FRONT of it
+            last = end if last is None else max(last, end)
+            if st < end:
+                rr.append((st, end, pid, h, s))
+        if rr:
+            runs[node] = rr
+    return runs, matched
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     ap.add_argument('dump')
@@ -95,6 +129,7 @@ def main(argv=None):
     ap.add_argument('--to', dest='t1', type=float)
     ap.add_argument('--tsv')
     ap.add_argument('--min-attrib', type=float, default=0.9)
+    ap.add_argument('--queues', action='store_true', help='one more row per queue (context)')
     o = ap.parse_args(argv)
     ctx, dev, pname, sub, done, clock = load(o.dump)
     f = clock.freq() or 1e7
@@ -104,46 +139,27 @@ def main(argv=None):
     if n_sync:
         print(f'  clock: {n_sync} Sync markers, event QPC - writer QPC median {sync_med:.3f} ms, max {sync_max:.3f} ms'
               + ('' if sync_max < 5 else '  (> 5 ms: the raw timestamps are not the QPC; pass alignment unsafe)'))
-    # ---- packets with both ends
-    pk = []   # (node, submit, end, pid, hctx)
-    matched = 0
-    for h, seq, end, pt in done:
-        s = sub.get((h, seq))
-        if not s:
-            continue
-        matched += 1
-        if s[2] not in BUSY_TYPES:
-            continue
-        node = ctx.get(h, (None, -1))[1]
-        pid = s[1]
-        if pid is None or pid <= 0:
-            d = ctx.get(h, (None,))[0]
-            pid = dev.get(d)
-        pk.append((node, s[0], end, pid, h))
+    model, matched = engine_runs(ctx, dev, sub, done)
     if not done or matched < o.min_attrib * len(done):
         print(f'INVALID: {matched} of {len(done)} completions matched to a submit (minimum {o.min_attrib:.0%})')
         return 3
-    if not pk:
+    if not model:
         print('INVALID: no render packet with both ends'); return 3
-    q0 = min(p[1] for p in pk)
+    q0 = min(r[4] for rr in model.values() for r in rr)
     lo = q0 + (o.t0 or 0) * f
-    hi = q0 + o.t1 * f if o.t1 else max(p[2] for p in pk)
-    # ---- serial-engine model per node
+    hi = q0 + o.t1 * f if o.t1 else max(r[1] for rr in model.values() for r in rr)
     runs = collections.defaultdict(list)   # node -> [(start, end, owner)]
+    queue_of = {}                          # (node, start, end) -> queue
     dcs_pids = {pid for pid, nm in pname.items() if nm and nm.lower() == o.process.lower()}
     devbusy = collections.Counter()
-    for node in sorted({p[0] for p in pk}):
-        last = None
-        for nd, s, e, pid, h in sorted((p for p in pk if p[0] == node), key=lambda p: p[2]):
-            st = s if last is None else max(s, last)
-            last = e if last is None else max(last, e)
-            if st >= e:
-                continue
+    for node, rr in model.items():
+        for st, e, pid, h, _ in rr:
             owner = pname.get(pid, f'pid {pid}')
             if pid in dcs_pids:
                 owner = ('dev', ctx.get(h, (None,))[0])
                 devbusy[owner] += e - st
             runs[node].append((st, e, owner))
+            queue_of[(node, st, e)] = h
     order = {k: i + 1 for i, (k, _) in enumerate(devbusy.most_common())}
 
     def label(ow):
@@ -155,11 +171,12 @@ def main(argv=None):
     rows = []
     print(f'  window {span:.3f} s')
     for node, rr in runs.items():
-        by = collections.Counter(); cnt = collections.Counter()
+        by = collections.Counter(); cnt = collections.Counter(); qby = collections.Counter(); qcnt = collections.Counter()
         for st, e, ow in rr:
             c = clip(st, e)
             if c > 0:
                 by[label(ow)] += c; cnt[label(ow)] += 1
+                q = (label(ow), queue_of[(node, st, e)]); qby[q] += c; qcnt[q] += 1
         busy = sum(by.values()) / f
         if busy <= 0:
             continue
@@ -167,6 +184,10 @@ def main(argv=None):
         for ow, t in by.most_common():
             print(f'    {ow:32s} {1000 * t / f / span:8.2f} ms/s  {cnt[ow] / span:8.1f} packets/s')
             rows.append(('node', node, ow, round(1000 * t / f / span, 4), round(cnt[ow] / span, 2)))
+            for (who, q), tq in qby.most_common() if o.queues else ():
+                if who == ow:
+                    print(f'      queue {str(q)[-12:]:24s} {1000 * tq / f / span:8.2f} ms/s  {qcnt[(who, q)] / span:8.1f} packets/s')
+                    rows.append(('queue', node, f'{ow} {q}', round(1000 * tq / f / span, 4), round(qcnt[(who, q)] / span, 2)))
     if o.passes:
         node = o.node
         if node is None:
