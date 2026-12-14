@@ -66,7 +66,7 @@ const char* const kOnce[] = {
     "frame heap", "iktest", "audiotest", "audiotest stress", "benchmark", "sitest 1", "sitest cache", "sitest prewarm",
     "sttest", "dutest", "ctxguardtest", "d2933test", "rs1test", "rs2test", "s3test", "rs45test", "rw1btest", "rw2test",
     "rwmtest", "rs6test", "rs7test", "fxstest", "govtest", "extest", "sctest", "cktest", "potest", "diagtest",
-    "contracttest", "tptest", "r59map", "r59xr", "r77", "r101test", "estest", "eskiptest", "eotest", "rtmtest", "invtest", "suite",
+    "contracttest", "tptest", "r59map", "r59xr", "r77", "r101test", "estest", "eskiptest", "eotest", "invtest", "suite",
     // the sources and GPU groups (their device only creates shaders, or they check d3d11's own tables)
     "sitest model", "gbtest sources", "r146test",
     // the timing groups
@@ -99,18 +99,18 @@ uint64_t NameHash(const char* s) {
 std::string Subset() {
   static const char* const kOthers[] = {"QV_SF_STRESS", "QV_DEFREC_BENCH", "QV_RESOLVE_REPORT"};
   std::string found;
-  char* all = GetEnvironmentStringsA();
-  for (const char* p = all; p && *p && found.empty(); p += strlen(p) + 1) {
-    const char* eq = strchr(p + 1, '=');
+  wchar_t* all = GetEnvironmentStringsW();
+  for (const wchar_t* p = all; p && *p && found.empty(); p += wcslen(p) + 1) {
+    const wchar_t* eq = wcschr(p + 1, L'=');
     if (!eq) continue;
-    std::string name(p, eq);
-    for (char& ch : name) ch = static_cast<char>(toupper(static_cast<unsigned char>(ch)));  // Windows: any case names it
+    std::string name;
+    for (const wchar_t* ch = p; ch < eq; ++ch) name += *ch < 128 ? static_cast<char>(toupper(static_cast<int>(*ch))) : '?';  // any case names it
     auto ends = [&](const char* tail) { return name.size() > strlen(tail) && name.compare(name.size() - strlen(tail), std::string::npos, tail) == 0; };
     if (name.compare(0, 3, "QV_") == 0 && (ends("_ONLY") || ends("_PERF"))) found = name;
     for (const char* o : kOthers)
       if (name == o) found = name;
   }
-  if (all) FreeEnvironmentStringsA(all);
+  if (all) FreeEnvironmentStringsW(all);
   return found;
 }
 // Longest processing time first: the costliest group to the least loaded shard (ties: the lower shard), the same in

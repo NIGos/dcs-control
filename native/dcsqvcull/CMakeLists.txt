@@ -162,6 +162,10 @@ set_tests_properties(DcsQvCullTests DcsQvCullTestsSubmit PROPERTIES RESOURCE_LOC
 # the GPU processes (no RESOURCE_LOCK), it takes the machine's GPU lock for that moment only.
 add_test(NAME DcsQvCullTests_sources COMMAND DcsQvCullTests --shard sources WORKING_DIRECTORY ${DCSQV_TEST_DIR})
 set_tests_properties(DcsQvCullTests_sources PROPERTIES PASS_REGULAR_EXPRESSION "\n0 failure\\(s\\)" TIMEOUT 1800)
+# A first run (ctest has no times yet) starts the longest chain first: the two GPU processes one after the other, then the
+# sources process, which waits for them at its end.
+set_property(TEST DcsQvCullTests_gpu PROPERTY COST 300)
+set_property(TEST DcsQvCullTestsSubmit_gpu DcsQvCullTests_sources PROPERTY COST 200)
 foreach(k RANGE 1 ${DCSQV_TEST_SHARDS})
   add_test(NAME DcsQvCullTests_s${k} COMMAND DcsQvCullTests --shard ${k}/${DCSQV_TEST_SHARDS} WORKING_DIRECTORY ${DCSQV_TEST_DIR})
   set_tests_properties(DcsQvCullTests_s${k} PROPERTIES PASS_REGULAR_EXPRESSION "\n0 failure\\(s\\)" TIMEOUT 900)
