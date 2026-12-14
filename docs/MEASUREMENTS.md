@@ -129,6 +129,37 @@ parts 'package too old'). Run book: `artifacts/fable-audit-2026-12-07/live/PREP-
 failing compare (`GBufferRecVerifyDump=4`). The pilot's part (Q50 joystick and panel flash, Q52 panel image, Q53, Q38):
 same file, pilot list.
 
+**cand-r12f release queue flown 2026-12-14** (r12/integ 25a4a3e5, unsigned 0.7.7-preview; session log
+`live/session-2026-12-14-r12f.log`):
+- Q47 rcsmoke: SMOKE PASS (`20261214-0032`).
+- Q48 verify: the first start (`20261214-0051`) is VOID (environment). The PC's USB hub dropped the Sound Blaster X5 and
+  the rest of the hub, DCS stalled from `AUDCLNT_E_DEVICE_INVALIDATED` on, and the rig aborted the arm as frozen. The same
+  stall shows on 8 earlier flights, one of them without our audio hooks (`live/AUDIO-DEVICE-LOSS.md`).
+- Q48 verify, second start (`20261214-0058`): PASS.
+- Q48 stock vs all (`20261214-0114`): REPORT, frame interval −7.27 ms [−7.78, −6.76] and DCS GPU busy −3.97 ms/frame,
+  7 pairs.
+- Q54 srvnight (`20261214-0133`): FAIL on the rearm row only. Every part came back at the kill switch's ON. ShaderFast
+  also ran again at ON, but its status line said "disabled" for 69 s, until its identification window closed (the grass
+  kernel was not found that night). This is a defect in the log text only; it is fixed in fc6086e9, after the package
+  (`live/SRVNIGHT-SHADERFAST.md`). All 28 spec assertions PASS.
+- Q55 defprofile (`20261214-0143`): PASS.
+- I34 monitor: NOT REPRODUCED.
+- Q14 G-buffer recorder verify (`20261214-0208`): PASS.
+- fgkeys: the first start (`20261214-0218`) is VOID (rig input). The rig sent Home without KEYEVENTF_EXTENDEDKEY, so
+  with NumLock on Windows released Shift around it (`live/FGKEYS-FAIL.md`). Rig fixed. Second start (`20261214-0425`):
+  PASS.
+- Q41 K16 gain (`20261214-0227`): GO, −0.72 ms/frame [upper −0.68].
+- Q35 governor stage 2 under FG (`20261214-0241`): NOT RESOLVED by its rule, −0.055 ms [−0.159, +0.048], 12 pairs. Q35
+  closes with no frame-level saving under FG, and the cadence steps are proposed off.
+- Q13 / A1 live transport worker (`20261214-0305`): GO + PILOT CHECK, frame interval −0.83 ms [upper −0.71], 12/12 pairs.
+- Q6 heavy A2 slots (`20261214-0329`): NOT RESOLVED.
+  - Engagement: real frames +7.0 % / +2.9 %.
+  - Pass: latency, sharpness and render thread.
+  - Failing: in pair 1, repeats are 6x C. Step sd disagrees between the pairs. Real-frame judder sd is 2.5-3.9x C
+    (report).
+  - Q6 needs the pilot's judder verdict.
+- Q49 soak (`20261214-0434`): SOAK PASS.
+
 | Q# | Item | Why open | What gives a verdict (reader, sha) | Build / package | Needs | Est. | Blocks release | Added | State |
 |---|---|---|---|---|---|---|---|---|---|
 | <a id="q1"></a>Q1 | cand-r12b start-up check: [r12 start-up stall](#r12-startup-stall), [transport worker](#a1-cheeky-transport-worker) | the worker is back on by default behind the warm-start gate (3639a84e, on in fff591cf); 1 of 12 starts flown (B_std01, `20261211-1635`: clean, waited 0, warm after 9 inline frames) | plain pilot profile starts, `readout_stall.py` (16a93fd3e1836c52) plus the worker's engage and wait lines; rule amended 19:33 by pilot decision, before the readout: the window's starts plus B_std01, each with 0 stalls, worker engaged, wait at DLSS 5 start 0 (FAIL: any stall or a wait ≥ 130 ms) | cand-r12b (r12/integ 6dd215f7) | PC free, headset | done | yes | 12-11 | done: [PASS 2026-12-11](#cand-r12b-start-check), 4 of 4 clean (`20261211-1635`, `-1918`) |
