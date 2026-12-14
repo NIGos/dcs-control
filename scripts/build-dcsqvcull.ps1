@@ -104,9 +104,9 @@ try {
         $skips = [Collections.Generic.List[string]]::new()
         $readSkips = { foreach ($line in @(Get-Content -LiteralPath $lastTest -ErrorAction SilentlyContinue | Where-Object { $_ -match '^\s*SKIP ' })) { $skips.Add($line.Trim()) } }
         Remove-Item -LiteralPath $lastTest -Force -ErrorAction SilentlyContinue
-        # Side by side (--parallel): the DcsQvCullTests shards (test/qv_shard.h) and the small programs; LastTest.log
+        # Side by side (at most 8 programs, one of them on the GPU): the DcsQvCullTests shards (test/qv_shard.h) and the small programs; LastTest.log
         # still holds every test's whole output, one after the other.
-        & $wrapper ctest --test-dir $build --output-on-failure -LE alone --parallel (Get-BuildJobs) 2>&1 | Tee-Object -FilePath $testLog
+        & $wrapper ctest --test-dir $build --output-on-failure -LE alone --parallel ([Math]::Min(8, (Get-BuildJobs))) 2>&1 | Tee-Object -FilePath $testLog
         $testExit = $LASTEXITCODE
         & $readSkips
         if ($testExit -eq 0 -and -not $timingSkip) {

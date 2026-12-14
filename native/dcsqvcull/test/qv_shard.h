@@ -34,7 +34,7 @@ const Cost kCosts[] = {
     {"frctest", 0}, {"fstest", 0}, {"fxstest", 51}, {"swtest", 8},
     {"plodtest", 3}, {"rbtest", 3360}, {"govtest", 549}, {"extest", 52}, {"fdtest", 650}, {"sctest", 96},
     {"fartest", 614}, {"tvtest", 1279}, {"mask65test", 6715}, {"cktest::r128t", 1547},
-    {"potest", 99}, {"cctest", 26}, {"cdtest", 4}, {"shfasttest", 595}, {"asubtest", 1851},
+    {"potest", 99}, {"cctest", 26}, {"cdtest", 4}, {"asubtest", 1851},
     {"nttest", 1}, {"cgtest", 0}, {"r122test", 60}, {"r130test", 3}, {"r132test", 13}, {"dlsspartstest", 0},
     {"dlssbench", 4475}, {"drqtest", 128}, {"dlsscosttest", 123}, {"dlsslifetest", 2426}, {"dlssval", 2740},
     {"rtlean", 348}, {"srt2test", 361}, {"treestest", 1}, {"ipdsparsetest", 0}, {"diagtest", 148}, {"fbtest", 0},

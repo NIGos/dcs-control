@@ -2714,7 +2714,7 @@ int main(int argc, char** argv) {
   // Audit A2/B4: the focus-chain census's compare logic (focus list = filtered periphery list).
   if (QvGroup("cdtest")) cdtest::Run();
   // R36 wider grids for single-SM kernels: variants vs stock stand-ins, identification by output, Dispatch hook.
-  if (QvGroup("shfasttest")) shfasttest::Run();
+  if (QvGpuGroup("shfasttest")) shfasttest::Run();
   // Faster object culling: addsubobjects live grid (pure parts, WARP exactness, identification, hook path, verify latch).
   if (QvGroup("asubtest")) asubtest::Run();
   // R37 [Night]: opt-in night darkening through DCS's tone mapper (pure parts, hook on a fake module, build checks).
