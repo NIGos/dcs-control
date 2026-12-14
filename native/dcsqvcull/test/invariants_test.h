@@ -83,8 +83,9 @@ const NotParts kNotParts[] = {
     {"f7 d3d11 submission thread (d3d11_submit_wire.h): its own latched kill path (the engine kill switch, the key at 0, "
      "a foreign table or dispatch entry, payload stop) in the submit worker's tick; prototype, off by default",
      "submitThread submitThreadLogSec submitThreadPause mtLockBench"},
-    {"R2 prefilter size cache (vb_spread.h): the prefilter's own table, exact (one-way); off by default",
-     "billboardPrefilterCache"},
+    {"R2 prefilter size cache and the 2026-12-14 O2 fast reject (vb_spread.h): the prefilter's own table and where its "
+     "rejects go, exact (one-way); off by default",
+     "billboardPrefilterCache billboardFastReject"},
     {"extended IPD dormancy (cockpit_ipd.h LearnFrameH0): the learner's sampling rate only; off by default",
      "cockpitIpdLearnSparse"},
     {"governor: steps the recorders' settings only, nothing of its own",
@@ -124,7 +125,7 @@ const NotParts kNotParts[] = {
      "asubGpuGridBlock smallExactOff rtLeanOff smallRt2Timing smallExactLogSec smallExactBlock smallExact2Off suitePassInfoCacheVerify "
      "suiteCheckBoundCacheVerify rtmLightDiag rtmEmptyIndirect rtmEmptyEvery rtmEmptyOracle rtmEmptyOracleEvery rtmEmptyOracleDump rtmTerrainRt "
      "rtmLogSec rtmBlock "
-     "suiteBenchFilter suiteBenchCull suiteBenchThreads suiteBenchTimer d3dMeter recorderDetail logCensus costTiming perfIntervalSec "
+     "suiteBenchFilter suiteBenchCull suiteBenchThreads suiteBenchTimer d3dMeter recorderDetail logCensus costTiming maskReplayCensus perfIntervalSec "
      "reloadFrameTimes vramIntervalSec devTrimAfterFlySec devOffPartsTest shadowDebugInvert waterFrustumLog logicWait "
      "frameBudget frameBudgetMaxUs"},
     {"perception / visual feature (Depth boost, far depth, Framegen exports, night tone): not an engine "
@@ -659,6 +660,7 @@ const KeyRow kKeys[] = {
     {L"D3D", L"BillboardVbSpread", kNum, L"0", IV(g_cfg.billboardVbSpread)},  // the app writes 256 (on) or 0
     {L"D3D", L"BillboardPack", kNum, L"0", IV(g_cfg.billboardPack)},  // the app writes 272 (K16 + flat shadows) or 0
     {L"D3D", L"BillboardPrefilterCache", kNum, L"0", IV(g_cfg.billboardPrefilterCache)},  // the app writes 1 (on) or 0
+    {L"D3D", L"BillboardFastReject", kNum, L"0", IV(g_cfg.billboardFastReject)},  // dev ini only (audit 2026-12-14 O2)
     {L"ChainFast", L"AsubGpuGrid", kNum, L"0", IV(g_cfg.asubGpuGrid)},  // the app writes 1 (on) or 0
     {L"Shadows", L"CascadeCache", kNum, L"0", IV(g_cfg.cascadeCache)},
     {L"Model", L"AllocSlabs", kNum, L"0", IV(g_cfg.allocSlabs)},
@@ -703,6 +705,7 @@ const KeyRow kKeys[] = {
     {L"DLSS", L"EdgeRepairLowLight", kNum, L"0", IV(g_cfg.dlss[dkeys::kEdgeRepairLowLight])},
     {L"Log", L"ReloadFrameTimes", kNum, L"0", IV(g_cfg.reloadFrameTimes)},
     {L"Log", L"Census", kNum, L"0", IV(g_cfg.logCensus)},  // small exact 2: the app writes 0 (1 with Diagnostics); the module default 0 too since the overhead audit 2026-12-08
+    {L"Log", L"MaskReplayCensus", kNum, L"0", IV(g_cfg.maskReplayCensus)},  // audit 2026-12-14 O1: the mask replays' state census, measure only
     {L"Log", L"CostTiming", kNum, L"0", IV(g_cfg.costTiming)},  // overhead audit 2026-12-08: the render thread's cost timers and counters, measure only
     {L"Log", L"StatsIntervalSec", kNum, L"10", IV(g_cfg.statsIntervalSec)},  // was 2
     {L"Log", L"DumpViews", kNum, L"0", IV(g_cfg.dumpViews)},  // was 1

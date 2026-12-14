@@ -81,6 +81,15 @@ inline void LogRepairCost(int64_t qpf) {
       us[dr::kSegInject], n[dr::kSegInject], us[dr::kSegAge], n[dr::kSegAge], us[dr::kSegCopy], n[dr::kSegCopy],
       us[dr::kSegBlend], n[dr::kSegBlend], static_cast<unsigned long long>(dr::g_inPlaceN.exchange(0)),
       static_cast<unsigned long long>(dr::g_copyN.exchange(0)), rp[0], rp[1], rp[2]);
+  // the same replays by class (audit 2026-12-14 O1): their count and render-thread us per replay (the class's draws
+  // issued again, DCS's state saved and put back; vapour = transmittance + depth replay of one effect)
+  char rc[::dmask::kRcCount][96];
+  for (int k = 0; k < ::dmask::kRcCount; ++k) {
+    const uint64_t rep = ::dmask::g_rcClass[k].replays.exchange(0), t = ::dmask::g_rcClass[k].ticks.exchange(0);
+    snprintf(rc[k], sizeof(rc[k]), "%s %llu replays %.2f us each", ::dmask::kRcClassNames[k], static_cast<unsigned long long>(rep),
+             rep && qpf ? static_cast<double>(t) * 1e6 / static_cast<double>(qpf) / static_cast<double>(rep) : 0.0);
+  }
+  Log("dlss repair cost by replay class: render-thread CPU: %s; %s; %s", rc[0], rc[1], rc[2]);
 }
 // Diagnostics: one always-on line per mission change and at the payload stop, once a part ran this session: each
 // part's state (on: it worked since the last line; idle: running, nothing to do, e.g. no DLSS evaluation; off), the

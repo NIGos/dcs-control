@@ -383,6 +383,7 @@ struct Config {
   // R30 field diagnostics (perf_mon.h) and the GPU-bound governor (gov.h).
   bool recorderDetail = false;   // [Log] RecorderDetail: the recorders' full 10-s blocks (else one line each)
   bool logCensus = false;        // [Log] Census: the collect census and its 10-s lines (0 = not recorded per frame; default 0 since the overhead audit 2026-12-08, was 1)
+  bool maskReplayCensus = false;  // [Log] MaskReplayCensus (audit 2026-12-14 O1, measure only, live: the DLSS mask replays' state census, dlss_masks.h; one line per 10 s)
   bool costTiming = false;       // [Log] CostTiming: the render thread's measure-only cost timers and counters (cost_timing.h; default 0; Diagnostics=1 turns it on)
   int perfIntervalSec = 10;      // [Log] PerfIntervalSec: perf/features lines (0 = off)
   bool reloadFrameTimes = false;  // R142 [Log] ReloadFrameTimes: frame times around each ini reload (log line + CSV)
@@ -421,6 +422,10 @@ struct Config {
   // R2 (fable audit 2026-12-07, vb_spread.h): [D3D] BillboardPrefilterCache 1 = the prefilter's size cache 4-way,
   // 4096 slots (default 0: 512 direct-mapped slots). Exact (one-way); live.
   int billboardPrefilterCache = 0;
+  // audit 2026-12-14 O2 (vb_spread.h g_fastReject): [D3D] BillboardFastReject 1 = a draw the prefilter rejects goes to
+  // d3d11 without the spread's draw hook (the entry parked between DCS's IA setters and its draw). Exact (one-way, the
+  // prefilter's own verdict); live; default 0 (dev ini until flown).
+  int billboardFastReject = 0;
   // VB pinned at creation (fable audit 2026-12-07 REVIEW-2 §1.2, vb_pin.h): [D3D] BillboardPinAtCreation 0 off (default:
   // nothing installed), 1 = DCS's 720-byte IMMUTABLE VBs get a fast GPU address at CreateBuffer (exact: DCS's bytes,
   // another allocation; the spread's per-draw hook goes out once every billboard VB is pinned and BillboardPack is
@@ -930,6 +935,7 @@ Config PerceptionOnlyConfig(const Config& c) {
   p.dlssInstrument = c.dlssInstrument;
   p.dlssReplayLegacy = c.dlssReplayLegacy;
   p.dlssReplayVerify = c.dlssReplayVerify;
+  p.maskReplayCensus = c.maskReplayCensus;  // the mask replays run in this mode too
   p.dlssReleaseIdleSets = c.dlssReleaseIdleSets;
   p.dlssReleaseAfterEvals = c.dlssReleaseAfterEvals;
   p.dlssForceAutoExposure = c.dlssForceAutoExposure;
