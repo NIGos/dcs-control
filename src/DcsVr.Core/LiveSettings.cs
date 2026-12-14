@@ -437,6 +437,9 @@ public static class LiveSettings
         // [D3D] BillboardPack (Packed distant trees): the same worker tick; off puts DCS's own tree draws back at the next
         // draw; on reads DCS's shader cache off the render thread first if it was not read yet (a few hundred ms).
         "D3D.BillboardPack",
+        // [D3D] BillboardPinAtCreation and TreesByLimit (written with Packed distant trees): the rule follows the key within a
+        // second; the pin acts on the buffers DCS creates from then on, and the rule waits until every one is pinned.
+        "D3D.BillboardPinAtCreation", "D3D.TreesByLimit",
         // [ChainFast] AsubGpuGrid (Faster object culling): applied by the worker within a second; off puts DCS's own grid
         // back at the next dispatch; on identifies the kernel at its next dispatches if it was not yet.
         "ChainFast.AsubGpuGrid",

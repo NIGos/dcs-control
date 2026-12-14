@@ -333,7 +333,7 @@ the flags, the Quad Views exports and the rejection codes.
    image instead (works only when CopyToHMDPass copies 1:1).
    **R8 overlay mask** (DcsQvCull.ini `[Perception] FarDepthOverlayMask=1`, module-only, default 0: the live HUD
    check passed on 2026-12-05 and the 12-09 coverage matched the pair, but its GPU cost under FG is unmeasured and the
-   pilot's headset look (Q18) is open; queue `q-new-fardepth-mask-gpu` (`fly-r12-fdmask.ps1`, `readout_fdmask.py`)
+   GPU cost measured 2026-12-14: +0.22 ms per frame, so it stays off ([row](MEASUREMENTS.md#far-depth-overlay-mask-gpu))
    decides the default): the engine runs CoverageMain's per-pixel test itself (`far_depth_mask.h`) right after the post copy and
    pushes a 2w x h `R8_UNORM` pair (left half 0, right half the mask) instead of the RGBA16F pair, in one scratch
    shared by both focus views. Quad Views accepts `R8_UNORM` as a pair only (`dcsvr_depth_import.h`) and its sRGB path

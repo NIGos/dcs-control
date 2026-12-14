@@ -11,6 +11,9 @@ public static class ConfigurationWriters
     /// argument checks, 0 failed, 0 anomalies, -0.33 ms in the flat shadow pass (F-4E Germany cockpit); the final
     /// payload's confirmation flight: final audit E2/E3.</summary>
     public const int BillboardPackOn = 272;
+    /// <summary>[D3D] TreesByLimit written for Packed distant trees: 3 = the packing steps aside while the render thread
+    /// limits and the GPU has room, only while every tree buffer is pinned ([D3D] BillboardPinAtCreation=1).</summary>
+    public const int TreesByLimitOn = 3;
     internal const string CpuOptIni = "DcsCpuOpt.ini";
     internal const string CpuOptLog = "DcsCpuOpt.log";
     internal const string CpuOptDirectory = "cpu-opt";
@@ -425,7 +428,9 @@ public static class ConfigurationWriters
         PassInfoCache=1
         BillboardVbSpread={(p.UsesBillboardSpread ? 256 : 0)}
         BillboardPrefilterCache={(p.UsesBillboardSpread ? 1 : 0)}
-        BillboardPack={(p.UsesBillboardPack ? BillboardPackOn : 0)}{(p.EngineFastShaderPaths ? "" : "\n; Faster terrain and shader paths off (Engine page).\nChainFast=0\nShaderFast=0")}{(p.UsesIdleEffectSkip ? "\nEarlyShaders=3" : "")}
+        BillboardPack={(p.UsesBillboardPack ? BillboardPackOn : 0)}
+        BillboardPinAtCreation={(p.UsesBillboardPack ? 1 : 0)}
+        TreesByLimit={(p.UsesBillboardPack ? TreesByLimitOn : 0)}{(p.EngineFastShaderPaths ? "" : "\n; Faster terrain and shader paths off (Engine page).\nChainFast=0\nShaderFast=0")}{(p.UsesIdleEffectSkip ? "\nEarlyShaders=3" : "")}
 
         [ChainFast]
         AsubGpuGrid={(p.UsesAsubGpuGrid ? 1 : 0)}

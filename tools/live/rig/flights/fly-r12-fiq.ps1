@@ -100,8 +100,8 @@ if ($Item -eq 'fastrej' -and -not $DryRun) {
   $lj = Join-Path $Live "$Item\last-$Item.json"
   $round = $(if (Test-Path -LiteralPath $lj) { [string](Get-Content -LiteralPath $lj -Raw | ConvertFrom-Json).round })
   if ($round -and @(Get-ChildItem -LiteralPath $round -Recurse -Directory -Filter 'etw-wpr-*' -ErrorAction SilentlyContinue).Count) {
-    & pwsh -NoProfile -File (Join-Path $Live 'wpr-readout.ps1') -Run $round -Repo $R12Repo *>&1 | Out-Host
-    Write-Host "REPORT q27wpr: $(Join-Path $round 'readout\wpr-summary.md')"
+    # Not run here (2026-12-14): the export takes about 20 minutes and held the queue's next flight. Run it with the PC free.
+    Write-Host "REPORT q27wpr: captured; read it later: pwsh -NoProfile -File $(Join-Path $Live 'wpr-readout.ps1') -Run $round -Repo $R12Repo"
   } else { Write-Host 'REPORT q27wpr: NO DATA (no etw-wpr-* folder)' }
 }
 exit $rc

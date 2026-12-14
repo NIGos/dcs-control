@@ -233,6 +233,7 @@ void LoadConfig(bool initial) {
     c.dlssInstrument = GetPrivateProfileIntW(L"DLSS", L"Instrument", 0, ini.c_str()) != 0;  // R130 (dev, read-only)
     c.dlssReplayLegacy = GetPrivateProfileIntW(L"DLSS", L"ReplayLegacy", 0, ini.c_str()) != 0;  // R1-R2 A/B (dev)
     c.dlssReplayVerify = GetPrivateProfileIntW(L"DLSS", L"ReplayVerify", 0, ini.c_str()) != 0;  // RtLeanOff 8192 check (dev)
+    c.dlssReplayLean = GetPrivateProfileIntW(L"DLSS", L"ReplayLean", 0, ini.c_str()) != 0;  // dlss_masks.h g_replayLean (dev)
     c.dlssReleaseIdleSets = GetPrivateProfileIntW(L"DLSS", L"ReleaseIdleSets", 0, ini.c_str()) != 0;  // R132 (opt-in)
     c.dlssForceAutoExposure = GetPrivateProfileIntW(L"DLSS", L"ForceAutoExposure", 0, ini.c_str()) != 0;
     // [DLSS] edge repair and injection: every key read into c.dlss through its row of dkeys::kKeys (dlss_keys.h;
@@ -654,7 +655,7 @@ void LoadConfig(bool initial) {
     c.govCadenceRenderPct = clampInt(L"Governor", L"CadenceRenderPct", 85, 0, 200);
     c.govCadenceReachPct = clampInt(L"Governor", L"CadenceReachPct", 105, 0, 400);
     // N4 (trees_by_limit.h): live (perf_mon.h reads it every second)
-    c.treesByLimit = clampInt(L"D3D", L"TreesByLimit", 0, 0, 2);
+    c.treesByLimit = clampInt(L"D3D", L"TreesByLimit", 0, 0, 3);
     c.treesByLimitGpuMs = (std::max)(0.0, (std::min)(20.0, ReadDouble(L"D3D", L"TreesByLimitGpuMs", 2.0, ini)));
     c.treesByLimitRtMs = (std::max)(0.0, (std::min)(20.0, ReadDouble(L"D3D", L"TreesByLimitRtMs", 1.0, ini)));
     c.treesByLimitMarginMs = (std::max)(0.0, (std::min)(20.0, ReadDouble(L"D3D", L"TreesByLimitMarginMs", 1.0, ini)));
@@ -663,7 +664,7 @@ void LoadConfig(bool initial) {
     c.treesByLimitRenderPct = clampInt(L"D3D", L"TreesByLimitRenderPct", 85, 10, 200);
     c.treesByLimitPinnedGpuMs = (std::max)(0.0, (std::min)(20.0, ReadDouble(L"D3D", L"TreesByLimitPinnedGpuMs", 1.0, ini)));
     c.treesByLimitPinnedRtMs = (std::max)(0.0, (std::min)(20.0, ReadDouble(L"D3D", L"TreesByLimitPinnedRtMs", 0.5, ini)));
-    c.treesByLimitPinnedMarginMs = (std::max)(0.0, (std::min)(20.0, ReadDouble(L"D3D", L"TreesByLimitPinnedMarginMs", 0.25, ini)));
+    c.treesByLimitPinnedMarginMs = (std::max)(0.0, (std::min)(20.0, ReadDouble(L"D3D", L"TreesByLimitPinnedMarginMs", 0.5, ini)));
     c.billboardPrefilterCache = clampInt(L"D3D", L"BillboardPrefilterCache", 0, 0, 1);  // R2 (vb_spread.h)
     c.billboardFastReject = clampInt(L"D3D", L"BillboardFastReject", 0, 0, 1);  // audit 2026-12-14 O2 (vb_spread.h)
     // VB pinned at creation (vb_pin.h); read raw so a value out of 0..2 is logged as refused there

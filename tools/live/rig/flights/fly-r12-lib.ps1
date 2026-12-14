@@ -113,10 +113,13 @@ function Test-Tools([hashtable]$Extra, [string[]]$Readers, [string[]]$Steps) {
   } else { Row 'reader imports' 'INFO' 'skipped: lane busy (no python now)' }
 }
 # Fill the placeholders, check the flags, write the playlist and preflight.md. Returns the playlist path.
-function Write-Filled([string]$Item, $S, [string]$Out, [string]$PaySrc, [switch]$PreflightOnly) {
+# 2026-12-13 (r12f prep): -NoDevIni = the app's own deployment as it is (no developer payload / ini, no engine pre-keys;
+# fly-r12-defprofile.ps1): no payload copy, and the check is the opposite one (engineDevMode false, no engineDevIni).
+function Write-Filled([string]$Item, $S, [string]$Out, [string]$PaySrc, [switch]$PreflightOnly, [switch]$NoDevIni) {
   $eng = Join-Path $Live "engine-$Item"
   $payDst = Join-Path $eng 'payload\DcsQvCullPayload.dll'; $engIni = Join-Path $eng 'DcsQvCull.ini'
-  if ($PreflightOnly) { Row 'payload copy' 'INFO' "-PreflightOnly: not copied ($PaySrc -> $payDst)" }
+  if ($NoDevIni) { Row 'payload copy' 'INFO' "none: the app deploys the package's own payload ($PaySrc)" }
+  elseif ($PreflightOnly) { Row 'payload copy' 'INFO' "-PreflightOnly: not copied ($PaySrc -> $payDst)" }
   else { New-Item -ItemType Directory -Force (Join-Path $eng 'payload') | Out-Null; Copy-Item -LiteralPath $PaySrc -Destination $payDst -Force; Row 'payload copy' 'OK' $payDst }
   $j = { param($v) ($v | ConvertTo-Json).Trim('"') }
   $map = [ordered]@{ '@@PAYLOAD@@' = (& $j $payDst); '@@ENGINE_INI@@' = (& $j $engIni); '@@REPO@@' = (& $j $R12Repo); '@@LIVE@@' = (& $j $Live) }
@@ -129,7 +132,12 @@ function Write-Filled([string]$Item, $S, [string]$Out, [string]$PaySrc, [switch]
   $f = Get-Content -LiteralPath $fp -Raw | ConvertFrom-Json
   $bad = @(@($f.profileOverrides) + @($f.arms | ForEach-Object { $_.profileOverrides } | Where-Object { $_ }) | Where-Object { $_.freeVram -ne $false -or $_.lowerMonitor -ne $false })
   Row 'test flags' $(if ($bad.Count -or $f.keepDcsFront -ne $true) { 'FAIL' } else { 'OK' }) 'freeVram=false, lowerMonitor=false, keepDcsFront=true (every arm)'
-  Row 'developer payload / ini' $(if ([string]$f.profileOverrides.engineDevPayloadPath -eq $payDst -and [string]$f.engineDevIni -eq $engIni) { 'OK' } else { 'FAIL' }) "$($f.profileOverrides.engineDevPayloadPath); $($f.engineDevIni)"
+  if ($NoDevIni) {
+    $devOff = $f.profileOverrides.engineDevMode -eq $false -and -not [string]$f.profileOverrides.engineDevPayloadPath -and -not [string]$f.profileOverrides.engineDevIniPath -and -not [string]$f.engineDevIni -and -not @($f.arms | Where-Object { $_.engineIniPre -or ($_.profileOverrides -and $_.profileOverrides.engineDevMode) }).Count
+    Row 'no developer payload / ini' $(if ($devOff) { 'OK' } else { 'FAIL' }) "engineDevMode=$($f.profileOverrides.engineDevMode), engineDevIni '$($f.engineDevIni)' (the app's own DcsQvCull.ini and payload fly)"
+  } else {
+    Row 'developer payload / ini' $(if ([string]$f.profileOverrides.engineDevPayloadPath -eq $payDst -and [string]$f.engineDevIni -eq $engIni) { 'OK' } else { 'FAIL' }) "$($f.profileOverrides.engineDevPayloadPath); $($f.engineDevIni)"
+  }
   foreach ($a in $f.arms) {
     $wd = @($a.schedule | Where-Object { $_.do -eq 'watchdog' })
     Row "watchdog ($($a.name))" $(if ($wd.Count -eq 1 -and (Test-Path -LiteralPath ([string]$wd[0].reader))) { 'OK' } else { 'FAIL' }) "$($wd.Count) step(s)"

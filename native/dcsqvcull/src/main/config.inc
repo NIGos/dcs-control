@@ -121,6 +121,7 @@ struct Config {
   bool dlssIgnoreDriverPreset = false;   // [DLSS] IgnoreDriverPreset (R122: hide the driver profile's forced preset from DLSS; only before NGX starts)
   bool dlssReplayLegacy = false;         // [DLSS] ReplayLegacy (perf-ground 2026-12-03, dev: the DLSS mask replays as before R1-R2, for A/Bs)
   bool dlssReplayVerify = false;         // [DLSS] ReplayVerify (dev, live: the mask replays' reused state, RtLeanOff 8192, checked against fresh reads; differences counted, one line per 10 s)
+  bool dlssReplayLean = false;           // [DLSS] ReplayLean (dev, live, default 0 until flown: the replays reuse DCS's targets while proven unchanged; dlss_masks.h g_replayLean)
   bool dlssInstrument = false;           // [DLSS] Instrument (R130, dev: read-only DLSS feature lifetime counters and summaries; 0 = nothing installed)
   bool dlssReleaseIdleSets = false;      // [DLSS] ReleaseIdleSets (R132, opt-in: release DCS's never-again-evaluated DLSS sets; 0 = nothing installed)
   bool dlssForceAutoExposure = false;    // [DLSS] ForceAutoExposure (DLSS computes the exposure itself; applies at the next feature creation)
@@ -406,7 +407,8 @@ struct Config {
   int govCadenceRenderPct = 85;  // [Governor] CadenceRenderPct: the render thread's ms per DCS frame at or above this % of it = no headroom for a step down (step back up; 0 = not judged). Before 2026-12-05: RenderIdlePct of the busy share
   int govCadenceReachPct = 105;  // [Governor] CadenceReachPct: DCS's GPU ms per frame above this % of it = out of reach (the exact stages give ~0.3 ms): no step down, stage 0 held; reachable again at <= this - 5 % (0 = off, as before 2026-12-06; feature-health item 3)
   // N4 (fable audit 2026-12-07 A5, trees_by_limit.h): the distant-tree levers stock while the render thread limits and
-  // the GPU has room for them. [D3D] TreesByLimit 0 off (default), 1 on, 2 observe (log only); tuning below.
+  // the GPU has room for them. [D3D] TreesByLimit 0 off (default), 1 on, 2 observe (log only), 3 on only
+  // while every billboard VB is pinned (the app, with Packed distant trees); tuning below.
   int treesByLimit = 0;
   double treesByLimitGpuMs = 2.0;   // [D3D] TreesByLimitGpuMs: GPU ms per frame the trees add when stock
   double treesByLimitRtMs = 1.0;    // [D3D] TreesByLimitRtMs: render-thread ms per frame the trees cost when on
@@ -418,7 +420,7 @@ struct Config {
   // without the spread's hook, only the packing's GPU saving lost). Measured 20261209-1605 vbpin_p: GPU +1.0, RT -0.48.
   double treesByLimitPinnedGpuMs = 1.0;  // [D3D] TreesByLimitPinnedGpuMs
   double treesByLimitPinnedRtMs = 0.5;   // [D3D] TreesByLimitPinnedRtMs
-  double treesByLimitPinnedMarginMs = 0.25;  // [D3D] TreesByLimitPinnedMarginMs (the pinned stock state is cheap; r10 vbgate fix)
+  double treesByLimitPinnedMarginMs = 0.5;  // [D3D] TreesByLimitPinnedMarginMs (flown GO 2026-12-14)
   // R2 (fable audit 2026-12-07, vb_spread.h): [D3D] BillboardPrefilterCache 1 = the prefilter's size cache 4-way,
   // 4096 slots (default 0: 512 direct-mapped slots). Exact (one-way); live.
   int billboardPrefilterCache = 0;
@@ -938,6 +940,7 @@ Config PerceptionOnlyConfig(const Config& c) {
   p.dlssInstrument = c.dlssInstrument;
   p.dlssReplayLegacy = c.dlssReplayLegacy;
   p.dlssReplayVerify = c.dlssReplayVerify;
+  p.dlssReplayLean = c.dlssReplayLean;
   p.maskReplayCensus = c.maskReplayCensus;  // the mask replays run in this mode too
   p.dlssReleaseIdleSets = c.dlssReleaseIdleSets;
   p.dlssReleaseAfterEvals = c.dlssReleaseAfterEvals;

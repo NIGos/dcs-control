@@ -64,6 +64,12 @@ t, at least 8 clean pairs:
 Secondary (REPORT, never a verdict): VRAM (the module's " vram: DCS uses X of Y MB" lines, mean over the clean ON / OFF
 windows; VramIntervalSec 10), render thread ms/frame, ft p95, cadence 1X / 2X / 3X ON vs OFF, the frame interval
 (capped: judges nothing).
+AMENDMENT 2026-12-14 14:35 (before the re-flight it applies to): the first flight (20261214-1400) was INVALID by V2: the
+A/A DCS GPU busy differed by 0.65 ms while OFXR moved between 2X (0.75) and 3X (0.25), and the GPU time per DCS frame
+follows the cadence. The re-flight runs with FG OFF, uncapped (--regime fgoff; fly-r12-fdmask.ps1 -FgOff), which removes
+that term: the mask's work is the engine's and Quad Views' own, the same with or without frame generation. V1 becomes: no
+OFXR cadence record in the A/A, or 2X + 3X <= 0.02. Every other rule, limit and the primary endpoint are unchanged; a GO or
+PASS names the regime. No pair of the INVALID flight was read (the reader stops before the pairs).
 --early ABORTs (exit 3): the engine's early check (FLY, perf, closed blocks' confirmation), an "overlay mask unavailable"
 or a governor stage line.
 """
@@ -81,6 +87,7 @@ ENGINE_REL = os.path.join('artifacts', 'fable-audit-2026-12-07', 'live')
 KEY = 'FarDepthOverlayMask'
 ON, OFF = 1, 0
 FG_SHARE_MIN = 0.80
+FG_OFF_MAX = 0.02
 AA_LIMIT_GBUSY_MS = 0.50
 NI_GBUSY_MS = 0.10
 CONFIRM_S = 10.0
@@ -233,7 +240,7 @@ def vram_mean(tl, spans):
     return (statistics.fmean(v), len(v)) if v else (None, 0)
 
 
-def judge(rb, rb2, rr, cc, run, arm):
+def judge(rb, rb2, rr, cc, run, arm, regime='fg'):
     """(verdict, notes, numbers)."""
     notes, num = [], {}
     r = rr.read_arm(arm, ARM)
@@ -243,13 +250,19 @@ def judge(rb, rb2, rr, cc, run, arm):
     if len(aa) < 2:
         return 'NO DATA', ['A/A windows missing'], num
     c = cc.cadence_share(arm, aa, secs)
-    if not c:
+    if not c and regime == 'fg':
         return 'NO DATA', ['V1: no OFXR cadence record (adaptive_throughput result=6) in the A/A: OFXR logging off?'], num
+    c = c or {'1X': 1.0, '2X': 0.0, '3X': 0.0, 'n': 0}
     fg = c['2X'] + c['3X']
-    notes.append('V1 FG regime: A/A cadence 1X %.2f 2X %.2f 3X %.2f (%d s); 2X + 3X %.2f (need >= %.2f)'
-                 % (c['1X'], c['2X'], c['3X'], c['n'], fg, FG_SHARE_MIN))
+    if regime == 'fgoff':
+        notes.append('V1 FG off: A/A cadence 2X + 3X %.2f (%d s of records; need <= %.2f)' % (fg, c['n'], FG_OFF_MAX))
+    else:
+        notes.append('V1 FG regime: A/A cadence 1X %.2f 2X %.2f 3X %.2f (%d s); 2X + 3X %.2f (need >= %.2f)'
+                     % (c['1X'], c['2X'], c['3X'], c['n'], fg, FG_SHARE_MIN))
     problems = []
-    if fg < FG_SHARE_MIN:
+    if regime == 'fgoff' and fg > FG_OFF_MAX:
+        problems.append('V1: frame generation ran in a FG-off start')
+    if regime == 'fg' and fg < FG_SHARE_MIN:
         problems.append('V1: not in the FG regime')
     g = []
     for s, e in aa[:2]:
@@ -337,14 +350,15 @@ def judge(rb, rb2, rr, cc, run, arm):
         s2 = rr.stats(rr.diffs(r, f))
         num[f] = s2
         notes.append('REPORT %s ON - OFF: mean %s [%s, %s] (%d pairs)' % (lab, rr.f3(s2['mean'], 2), rr.f3(s2['dn'], 2), rr.f3(s2['up'], 2), s2['n']))
+    lab_fg = 'off' if regime == 'fgoff' else 'on'
     if not clean_exit(run, arm):
         return 'NOT RESOLVED (exit not proven clean)', notes, num
     if st['n'] < rr.MIN_PAIRS:
         return 'NOT RESOLVED (too few pairs)', notes, num
     if st['dn'] is not None and st['dn'] > 0:
-        return 'KILL (the mask lengthens DCS\'s GPU frame under FG; the default stays 0)', notes, num
+        return 'KILL (the mask lengthens DCS\'s GPU frame, FG %s; the default stays 0)' % lab_fg, notes, num
     if st['up'] is not None and st['up'] < 0:
-        return 'GO (the mask shortens DCS\'s GPU frame under FG by %.3f ms; default 1 where Far depth is on, after the pilot\'s Q18 HUD look)' % -st['mean'], notes, num
+        return 'GO (the mask shortens DCS\'s GPU frame, FG %s, by %.3f ms; default 1 where Far depth is on, after the pilot\'s Q18 HUD look)' % (lab_fg, -st['mean']), notes, num
     if st['up'] is not None and st['up'] < NI_GBUSY_MS and von is not None and voff is not None and von < voff:
         return 'PASS (non-inferior on GPU, VRAM %+.0f MB; default 1 where Far depth is on, after the pilot\'s Q18 HUD look)' % (von - voff), notes, num
     return 'NOT RESOLVED (no GPU or VRAM gain shown; the default stays 0)', notes, num
@@ -362,6 +376,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     ap.add_argument('--run', required=True)
     ap.add_argument('--repo', default='')
+    ap.add_argument('--regime', choices=('fg', 'fgoff'), default='fg')
     ap.add_argument('--heavy-mission', default='census_germany_low.miz')
     ap.add_argument('--dcs-logs', default='')
     a = ap.parse_args(rest)
@@ -374,10 +389,10 @@ def main(argv=None):
         verdict, notes, num = 'NO DATA', ['no rig\\%s_%s_* arm folder' % (ITEM, ARM)], {}
     else:
         try:
-            verdict, notes, num = judge(rb, rb2, rr, cc, a.run, arm)
+            verdict, notes, num = judge(rb, rb2, rr, cc, a.run, arm, a.regime)
         except Exception as x:   # a read that breaks is no verdict
             verdict, notes, num = 'NO DATA', ['read failed: %s: %s' % (type(x).__name__, x)], {}
-    md = ['# Read-out Far depth overlay mask, GPU A/B under FG: %s' % os.path.basename(os.path.normpath(a.run)), '',
+    md = ['# Read-out Far depth overlay mask, GPU A/B, FG %s: %s' % ('off' if a.regime == 'fgoff' else 'on', os.path.basename(os.path.normpath(a.run))), '',
           'Written %s by readout_fdmask.py (criteria pre-registered in its docstring).' % dt.datetime.now().strftime('%Y-%m-%d %H:%M'),
           '', '**Verdict: %s**' % verdict, '', 'Arm: %s' % (os.path.basename(arm) if arm else 'none'), ''] + ['- %s' % n for n in notes]
     with open(os.path.join(a.run, 'readout-%s.md' % ITEM), 'w', encoding='utf-8') as fh:

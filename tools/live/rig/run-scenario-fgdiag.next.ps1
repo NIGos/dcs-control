@@ -553,7 +553,10 @@ function Click-Dcs([int]$Cx, [int]$Cy) { $c = Get-DcsClient; if (-not $c) { thro
   [Rig.S]::SetCursorPos($c.X + $Cx, $c.Y + $Cy) | Out-Null; [Rig.S]::mouse_event(1, 1, 0, 0, [UIntPtr]::Zero)
   [Rig.S]::SetCursorPos($c.X + $Cx, $c.Y + $Cy) | Out-Null; Start-Sleep -Milliseconds 300
   [Rig.S]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 120; [Rig.S]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero) }
-function Key-Tap([byte]$Vk, [byte[]]$Mods = @()) { foreach ($m in $Mods) { [Rig.S]::keybd_event($m, 0, 0, [UIntPtr]::Zero) }; [Rig.S]::keybd_event($Vk, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 80; [Rig.S]::keybd_event($Vk, 0, 2, [UIntPtr]::Zero); foreach ($m in $Mods) { [Rig.S]::keybd_event($m, 0, 2, [UIntPtr]::Zero) } }
+# 2026-12-14 (FGKEYS-FAIL.md): keys with a numpad twin go out with KEYEVENTF_EXTENDEDKEY; without it, NumLock on + Shift held made Windows
+# inject a fake Shift-up around Home, so OFXR never saw Ctrl+Alt+Shift+Home. Other keys are sent as before.
+$Script:ExtVk = [byte[]](33..40 + 45, 46, 91, 92, 93, 111, 163, 165)
+function Key-Tap([byte]$Vk, [byte[]]$Mods = @()) { $x = [uint32]$(if ($Script:ExtVk -contains $Vk) { 1 } else { 0 }); foreach ($m in $Mods) { [Rig.S]::keybd_event($m, 0, 0, [UIntPtr]::Zero) }; [Rig.S]::keybd_event($Vk, 0, $x, [UIntPtr]::Zero); Start-Sleep -Milliseconds 80; [Rig.S]::keybd_event($Vk, 0, ($x -bor 2), [UIntPtr]::Zero); foreach ($m in $Mods) { [Rig.S]::keybd_event($m, 0, 2, [UIntPtr]::Zero) } }
 
 # Copy of the applied profile folder under <run>\live with the scenario's edits and the capture layer appended LAST.
 function New-RigCopy([string]$RunDir, $Sc, [string]$SwapDll, $Rec) {
@@ -840,7 +843,7 @@ function Get-AwakeState([datetime]$DcsStart, [datetime]$Since, [int]$PerfLines =
   $module = Test-ModuleLog $DcsStart
   if ($module) {
     $source = 'module perf lines'
-    $hits = @(foreach ($line in ((Read-Shared $QvLog) -split "`n")) { $m = [regex]::Match($line, '^(\d\d:\d\d:\d\d\.\d{3}) (?:xr: session (FOCUSED|left FOCUSED)|perf: fps=([\d.]+))'); if ($m.Success) { $m } })
+    $hits = @(foreach ($line in ((Read-Shared $QvLog) -split "`n")) { $m = [regex]::Match($line, '^(\d\d:\d\d:\d\d\.\d{3}) (?:xr: session (FOCUSED|left FOCUSED|not FOCUSED yet)|perf: fps=([\d.]+))'); if ($m.Success) { $m } })
     $times = @(ConvertTo-LogTimes @($hits | ForEach-Object { $_.Groups[1].Value }) $DcsStart)
     for ($i = 0; $i -lt $hits.Count; $i++) {
       $m = $hits[$i]; $t = $times[$i]; if ($t -lt $DcsStart) { continue }

@@ -1,0 +1,47 @@
+{
+ "name": "prep_q34_census",
+ "item": "Q34 part 1 (X2 / W-24): the VRAM census instrument of prep/q34 ([Dev] VramCensus 3) runs on DCS 2.9.33 in the pilot's regime: the build guard accepts 2.9.33.31054, both DCS dumps return, ED's totals are logged; the composition is a REPORT (no gain claim)",
+ "written": "2026-12-13, before any flight of the item (prep/q34; rule X2 of artifacts/audit-2026-12-08/live-ready/RUNNER_PLAN.md line 201: REPORT, textures + render targets + registry within 10 % of DXGI, read from the full lists by hand)",
+ "description": "One start (fly-prep-q34.ps1): heavy_germany_f4.miz, the pilot's regime as flown (no profile override; freeVram / lowerMonitor false), HoldPose, [Governor] Enabled 0, the start keys of block5/cum_heavy.json; [Dev] VramCensus 3, VramCensusAtFlySec 2,40,150, TexturesGcAtFlySec 5, then VramCensusNow 1 live in F2. PASS: the instrument is on for 2.9.33.31054, at least 3 censuses with getResourcesList and dumpResources both ok, ED's totals line in each, the texturesGC call ran and logged its follow-ups, no guard refusal, no fault. Strings from native/dcsqvcull/src/vram_census.h (prep/q34) and its formats in test/vram_census_test.h.",
+ "logs": {
+  "module": {"paths": ["DcsQvCull.log", "live-logs/DcsQvCull.log"], "pick": "first"},
+  "dcs": {"paths": ["dcs.log", "live-logs/dcs.log"], "pick": "first"}
+ },
+ "preconditions": [
+  {"id": "flying", "log": "dcs", "kind": "present", "regex": "DcsQvCull \\(Main\\): rig autostart: flying",
+   "why": "the start reached FLY (the rig's proof); a start that never flew is NO DATA, not FAIL"},
+  {"id": "dcs_2933", "log": "dcs", "kind": "present", "regex": "2\\.9\\.33\\.31054",
+   "why": "the DCS build the port is for; another build is NO DATA for this spec"}
+ ],
+ "assertions": [
+  {"id": "census_on", "log": "module", "kind": "present", "regex": "vram census: on \\(DCS 2\\.9\\.33\\.31054 modules match",
+   "why": "the build guard accepted the installed 2.9.33 modules and the hooks went in"},
+  {"id": "no_guard_refusal", "log": "module", "kind": "absent", "regex": "vram census: .+; nothing is called",
+   "why": "no build-guard or resolution refusal"},
+  {"id": "censuses_ok", "log": "module", "kind": "present", "min": 3,
+   "regex": "vram census: #\\d+ trigger=\\S+ flight \\+\\d+ s: getResourcesList ok \\d+ bytes, \\d+ us, dumpResources [1-9]\\d* graph\\(s\\)",
+   "why": "at least 3 censuses (fly+2, fly+40, fly+150, now 1) with both DCS dumps returned"},
+  {"id": "census_failed", "log": "module", "kind": "absent", "regex": "vram census: #\\d+ .+(getResourcesList|dumpResources) failed",
+   "why": "no census call failed or was refused"},
+  {"id": "totals", "log": "module", "kind": "present", "min": 3, "regex": "vram census #\\d+ total: ",
+   "why": "ED's own totals line per census (the X2 composition)"},
+  {"id": "full_lists", "log": "module", "kind": "present", "min": 3, "regex": "vram census #\\d+ full list: .+vram_census_\\d{8}_\\d{6}_\\d+\\.txt \\(\\d+ bytes\\)",
+   "why": "the full lists written next to the log (read by hand for the X2 coverage against DXGI)"},
+  {"id": "gc_ran", "log": "module", "kind": "present", "regex": "vram census: texturesGC #1 trigger=fly\\+5 at flight \\+\\d+ s: local usage \\d+ MB -> \\d+ MB",
+   "why": "the texturesGC call (X3) ran at fly+5"},
+  {"id": "gc_follow", "log": "module", "kind": "present", "min": 3, "regex": "vram census: texturesGC #1 \\+(2|10|30) s: local usage",
+   "why": "its +2 / +10 / +30 s follow-ups were logged (part 2 reads them)"},
+  {"id": "refusals", "log": "module", "kind": "present", "min": 0, "report": true, "regex": "vram census: .+; not called",
+   "why": "REPORT: calls the render-thread rule refused (a load, another thread); benign unless the census count fails"},
+  {"id": "local_usage", "log": "module", "kind": "value", "report": true, "if_none": "NO DATA",
+   "regex": "vram census: #\\d+ .+local usage (?P<v>\\d+) MB \\(budget",
+   "value": {"agg": "max", "ge": 0},
+   "why": "REPORT: the largest DXGI local usage at a census"},
+  {"id": "no_latch", "log": "module", "kind": "absent", "regex": "vram census: .+ raised exception 0x[0-9a-f]+; the instrument is off|vram census: off \\(faulted\\)",
+   "why": "the instrument never latched off on a fault"},
+  {"id": "no_fault_module", "log": "module", "kind": "absent", "flags": "i", "regex": "EXCEPTION|access violation",
+   "why": "no exception in the engine log"},
+  {"id": "no_fault_dcs", "log": "dcs", "kind": "absent", "flags": "i", "regex": "EXCEPTION|access violation",
+   "why": "no exception in dcs.log"}
+ ]
+}

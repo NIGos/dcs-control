@@ -376,6 +376,32 @@ void Wiring() {
   perfmon::TreesByLimitTick(q);
   Check(!perfmon::g_treesStock.load() && !perfmon::g_trees.stock && perfmon::g_treesPinnedWas == 0,
         "trees by limit wiring: coverage lost while stock: back on at once");
+  // Mode 3 (the app's key with Packed distant trees): mode 1 while every billboard VB is pinned, off otherwise.
+  Check(treelim::EffectiveMode(treelim::kOnPinned, false) == treelim::kOff && treelim::EffectiveMode(treelim::kOnPinned, true) == treelim::kOn &&
+            treelim::EffectiveMode(treelim::kOn, false) == treelim::kOn && treelim::EffectiveMode(treelim::kObserve, true) == treelim::kObserve,
+        "trees by limit: mode 3 follows the pin's coverage, the other modes do not");
+  g_cfg.treesByLimit = treelim::kOnPinned;
+  perfmon::g_trees.Reset();
+  // A reading that switches even with the unpinned costs (G 9 ms): not under mode 3 without the coverage.
+  perfmon::Sec w = q;
+  w.gpuPct = w.dcsPct = 10.0 / 19.82 * 100.0;
+  for (int i = 0; i < 15; ++i) {
+    w.t = 300 + i;
+    perfmon::TreesByLimitTick(w);
+  }
+  Check(!perfmon::g_treesStock.load() && perfmon::g_treesModeWas == treelim::kOff,
+        "trees by limit wiring: mode 3 without the pin's coverage: the rule does not run");
+  perfmon::g_treesPinned = true;
+  for (int i = 0; i < 12; ++i) {
+    w.t = 320 + i;
+    perfmon::TreesByLimitTick(w);
+  }
+  Check(perfmon::g_treesStock.load() && perfmon::g_treesModeWas == treelim::kOn, "trees by limit wiring: mode 3 with it: stock");
+  perfmon::g_treesPinned = false;
+  w.t = 340;
+  perfmon::TreesByLimitTick(w);
+  Check(!perfmon::g_treesStock.load() && !perfmon::g_trees.stock, "trees by limit wiring: mode 3, coverage lost while stock: back on at once");
+  g_cfg.treesByLimit = treelim::kOn;
   g_cfg.billboardVbSpread = vb;
   g_cfg.treesByLimit = mode;
   perfmon::g_trees.Reset();
@@ -396,9 +422,9 @@ void CheckKeys(const ::Config& c) {
   ::Config d;
   Check(d.treesByLimit == 0, "trees by limit keys: off by default");
   Check(std::fabs(c.treesByLimitPinnedGpuMs - 1.0) < 1e-9 && std::fabs(c.treesByLimitPinnedRtMs - 0.5) < 1e-9 &&
-            std::fabs(c.treesByLimitPinnedMarginMs - 0.25) < 1e-9 && std::fabs(d.treesByLimitPinnedGpuMs - 1.0) < 1e-9 &&
-            std::fabs(d.treesByLimitPinnedRtMs - 0.5) < 1e-9 && std::fabs(d.treesByLimitPinnedMarginMs - 0.25) < 1e-9,
-        "trees by limit keys: pinned costs default 1.0 / 0.5 ms, pinned margin 0.25 ms (r10 vbgate fix)");
+            std::fabs(c.treesByLimitPinnedMarginMs - 0.5) < 1e-9 && std::fabs(d.treesByLimitPinnedGpuMs - 1.0) < 1e-9 &&
+            std::fabs(d.treesByLimitPinnedRtMs - 0.5) < 1e-9 && std::fabs(d.treesByLimitPinnedMarginMs - 0.5) < 1e-9,
+        "trees by limit keys: pinned costs default 1.0 / 0.5 ms, pinned margin 0.5 ms (flown GO 2026-12-14)");
 }
 
 void Run() {

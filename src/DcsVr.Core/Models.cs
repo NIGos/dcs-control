@@ -712,8 +712,12 @@ public sealed record VrProfile
     /// top of the spread: −0.39 ms of G-buffer GPU time per frame in the cockpit on the F-4E ramp, −0.23 ms outside,
     /// −0.09 to −0.30 ms in low flight; the flat shadows another −0.165 ms (F-4E Germany) / −0.156 ms (F-14B) of flat
     /// shadow pass GPU time in the cockpit (2026-12-06). On by default; needs Faster distant trees (the module applies it only with the
-    /// spread on); off writes 0. Re-read every second. Written to the profile only when changed (0.7.4 rejects unknown
-    /// keys).</summary>
+    /// spread on); off writes 0. Also writes [D3D] BillboardPinAtCreation=1 (DCS's tree vertex buffers get a fast GPU
+    /// address when they are created) and TreesByLimit=3: while the render thread limits the frame and the GPU has room, the
+    /// packing's draw hook steps aside (the same image), and comes back when the GPU limits. Live 2026-12-14 (2.9.33, heavy
+    /// Germany F-4E, FG off): frame −0.90 ms [−1.10, −0.70] with DLSS 5 off, −0.70 ms [−0.85, −0.54] with it on, 10 pairs
+    /// each; with frame generation it stays as before. Re-read every second. Written to the profile only when changed
+    /// (0.7.4 rejects unknown keys).</summary>
     [WrittenWhenChanged] public bool EngineBillboardPack { get; init; } = true;
     [JsonIgnore] public bool UsesBillboardPack => EngineBillboardPack && UsesBillboardSpread;
     /// <summary>[ChainFast] AsubGpuGrid=1 (Faster object culling): DCS's addsubobjects culling kernel (about 9 dispatches

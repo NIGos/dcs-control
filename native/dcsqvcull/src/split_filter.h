@@ -423,6 +423,7 @@ inline void AfterTableCall(Ctx* c) {
 void STDMETHODCALLTYPE H_ClearState(Ctx* c) {
   Reset(c);
   Orig<decltype(&H_ClearState)>(kHClearState)(c);
+  d3ds::OmTouched();
   if (Mine(c)) g_sh.ForgetAll();
   AfterTableCall(c);
 }
@@ -440,6 +441,7 @@ void STDMETHODCALLTYPE H_ExecuteCommandList(Ctx* c, ID3D11CommandList* l, BOOL r
   t_eclCaller = _ReturnAddress();
   Orig<decltype(&H_ExecuteCommandList)>(kHExecuteCommandList)(c, l, restore);
   t_eclCaller = outer;
+  d3ds::OmTouched();
   if (Mine(c)) g_sh.ForgetAll();
   NotifyEcl(c);
 }
@@ -451,6 +453,7 @@ void STDMETHODCALLTYPE H_ExecuteCommandList(Ctx* c, ID3D11CommandList* l, BOOL r
 void STDMETHODCALLTYPE H_SwapDeviceContextState(Ctx* c, ID3DDeviceContextState* s, ID3DDeviceContextState** p) {
   Reset(c);
   Orig<decltype(&H_SwapDeviceContextState)>(kHSwap)(c, s, p);
+  d3ds::OmTouched();
   if (Mine(c)) g_sh.ForgetAll();
   void** vt = *reinterpret_cast<void***>(c);
   if (vt == g_table && vt[g_slot[kHClearState]] != reinterpret_cast<void*>(&H_ClearState)) {

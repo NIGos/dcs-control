@@ -1738,8 +1738,10 @@ void STDMETHODCALLTYPE H_SetSrv(Ctx* c, UINT s, UINT n, ID3D11ShaderResourceView
 }
 void STDMETHODCALLTYPE H_SetUav(Ctx* c, UINT s, UINT n, ID3D11UnorderedAccessView* const* v, const UINT* ic) {
   reinterpret_cast<UavFn>(g_setOrig[kSetUav])(c, s, n, v, ic);
+  d3ds::OmTouched();  // d3d11 unbinds an output-merger view of the same resource with no OM call (fixation_depth.h MaskKeep)
   AfterSetter(c);
 }
+const bool g_csUavHookNamed = (d3ds::g_csUavHook = reinterpret_cast<void*>(&H_SetUav), true);
 void STDMETHODCALLTYPE H_SetCb(Ctx* c, UINT s, UINT n, ID3D11Buffer* const* b) {
   reinterpret_cast<CbFn>(g_setOrig[kSetCb])(c, s, n, b);
   AfterSetter(c);
