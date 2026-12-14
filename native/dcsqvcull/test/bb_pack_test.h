@@ -455,6 +455,11 @@ void WarpTests() {
   ID3D11Device* const savedDev = eshd::g_dev;
   const DWORD savedTop = ptiming::g_topTid.load();
   const uint64_t savedFrame = ptiming::g_execFrame.load();
+  // The frame id is ptiming::g_execFrame for the whole test (early_shaders.h VbFrame): with g_quadFrame 0, as when no
+  // earlier test of the process counted a Quad Views frame, the id is another one, and setting it midway made the id jump (one frame
+  // drawn stock: "bbpk R2" failed whenever this test ran alone).
+  const uint64_t savedQuad = g_quadFrame.load();
+  g_quadFrame = 1;
   eshd::g_ctx = r.w.c, eshd::g_dev = r.w.d;
   for (int k = 0; k < eshd::kDkCount; ++k) eshd::g_slot[k] = DcsQv_ContextSlot(eshd::kDkNames[k]);
   eshd::g_stopping = false, eshd::g_fault = false;
@@ -585,8 +590,6 @@ void WarpTests() {
     // draw, not the pass's first packed draw again
     {
       const int savedChecked = g_argsChecked[0][KIndex(16)];
-      const uint64_t savedQuad = g_quadFrame.load();
-      g_quadFrame = 1;  // the frame id is ptiming::g_execFrame (early_shaders.h VbFrame)
       g_argsChecked[0][KIndex(16)] = kArgsChecks;
       g_lastCheckFrame[0] = frame - kArgsCheckEvery;
       g_checkSeq[0] = 2;
@@ -603,7 +606,6 @@ void WarpTests() {
         vbsp::FrameStep(r.w.c, r.w.d, 9400 + k);
       }
       g_argsChecked[0][KIndex(16)] = savedChecked;
-      g_quadFrame = savedQuad;
       Check(third && wrapped, "bbpk R2: the periodic argument check rotates over the pass's records");
     }
     // DCS rewrites a record after the pass's first billboard draw: the per-draw argument check catches it
@@ -778,6 +780,7 @@ void WarpTests() {
   eshd::g_ctx = savedCtx, eshd::g_dev = savedDev;
   ptiming::g_topTid = savedTop;
   ptiming::g_execFrame = savedFrame;
+  g_quadFrame = savedQuad;
 }
 // The live build path on this PC's own DCS shader cache (if present): the scan, the stream-output GS of every
 // candidate and the patched VS for K 16, created on WARP (what the payload's build thread does on DCS's device).
