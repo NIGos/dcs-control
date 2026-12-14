@@ -226,6 +226,20 @@ void OffParts() {
     Check(onClear && offSet && partialClear && disabledClear && unlisted,
           "parts off: a part's status line sets its bit on off, clears it on on / partial / disabled");
   }
+  // srvnight 2026-12-14: back on during an identification window, the line leaves "disabled" at once (and only then).
+  {
+    PartStatus p{"not a listed part"};
+    p.Rearmed(0x2, 0x3);
+    const bool untouchedFresh = p.last.empty();
+    p.Set("disabled");
+    p.Rearmed(0x2, 0x3);
+    const bool back = p.last == "partial (kinds 0x2 of 0x3 on so far, identification not finished)";
+    p.Set("partial (kinds 0x2 of 0x3 on, the others run stock)");
+    p.Rearmed(0x0, 0x3);
+    const bool keeps = p.last == "partial (kinds 0x2 of 0x3 on, the others run stock)";
+    Check(untouchedFresh && back && keeps,
+          "part status: Rearmed replaces only a 'disabled' line (kill switch back on while identification runs)");
+  }
   // OffPartsNow: the latched features of the last ComputeStatus plus the parts' bits; nothing in PerceptionOnly.
   {
     qvstatus::Feature saved[sizeof(g_featLast) / sizeof(g_featLast[0])];

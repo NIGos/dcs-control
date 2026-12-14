@@ -419,6 +419,34 @@ void Run() {
           "shader fast: mask 0x2 substitutes the clear only");
     Apply(0x3);
   }
+  // --- kill switch off and on while the window still runs with the grass missing (srvnight 2026-12-14): the clear
+  //     substitutes again at once and the status line leaves "disabled" at the ON switch, not at the window's end
+  {
+    const int nGrass = g_nStock[kGrassCull].load();
+    const uint32_t found0 = g_found.load();
+    const bool on0 = g_identOn.load(), done0 = g_identDone;
+    g_nStock[kGrassCull] = 0;  // usable 0x2
+    g_found = 0x2;
+    g_identOn = true;
+    g_identDone = true;
+    g_identClock.Start(GetTickCount64());
+    Apply(0);
+    const bool off = g_status.last == "disabled";
+    Apply(0x3);
+    const bool running = g_identOn.load();
+    const uint64_t c0 = g_subs[kImClear].load();
+    clearDispatch(cstock, 19527, cbuf.uav);
+    const bool subs = g_subs[kImClear].load() == c0 + 1;
+    const std::string st = g_status.last;
+    g_nStock[kGrassCull] = nGrass;
+    g_found = found0;
+    g_identOn = on0;
+    g_identDone = done0;
+    Apply(0x3);
+    sprintf_s(what, "shader fast: back on during the window, the clear substitutes and the status leaves 'disabled' "
+              "(now '%s')", st.c_str());
+    Check(off && running && subs && st == "partial (kinds 0x2 of 0x3 on so far, identification not finished)", what);
+  }
   // --- live same-frame check
   {
     auto drain = [&]() {

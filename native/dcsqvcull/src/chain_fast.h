@@ -1670,6 +1670,8 @@ void Apply(uint32_t mask) {
       else
         snprintf(b, sizeof(b), "partial (kinds 0x%x of 0x%x on, the others run stock)", static_cast<unsigned>(active), mask);
       Status(b);
+    } else {  // the window still runs (the kill switch withdrew it and a new one opened): not "disabled" meanwhile
+      g_status.Rearmed(static_cast<unsigned>(active), mask);
     }
   }
   // Load-order diagnostics, once the bind window is full (or every 60 s while kernels are missing).

@@ -1164,6 +1164,8 @@ void Apply(uint32_t mask) {
     else
       snprintf(b, sizeof(b), "partial (kinds 0x%x of 0x%x on, the others run stock)", static_cast<unsigned>(act), mask);
     Status(b);
+  } else {  // the window still runs: a line left at "disabled" by the kill switch says what runs meanwhile
+    g_status.Rearmed(static_cast<unsigned>(act), mask);
   }
 }
 

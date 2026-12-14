@@ -28,4 +28,13 @@ struct PartStatus {
         g_partOffBits.fetch_and(~m, std::memory_order_relaxed);
     }
   }
+  // A part switched on again (kill switch off, or its key back from 0) while its identification window has not ended
+  // with kinds missing: only the window's end writes a value then, so the line kept saying "disabled" while the part
+  // ran (srvnight 2026-12-14: ShaderFast substituted the clear again at once, its line read "disabled" for 69 s).
+  void Rearmed(unsigned active, unsigned mask) {
+    if (last != "disabled") return;
+    char b[160];
+    snprintf(b, sizeof(b), "partial (kinds 0x%x of 0x%x on so far, identification not finished)", active, mask);
+    Set(b);
+  }
 };
