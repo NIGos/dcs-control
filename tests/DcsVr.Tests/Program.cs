@@ -738,7 +738,7 @@ Test("Release scripts: a signed release is uploaded only after test-release.ps1 
 {
     // test-release.ps1 takes back an earlier record when it starts and writes one only as its last step, with -Publish.
     var release = File.ReadAllText(Path.Combine(workspace, "scripts/test-release.ps1"));
-    var cleared = release.IndexOf("Remove-Item -LiteralPath $testedStamp", StringComparison.Ordinal); var recorded = release.IndexOf("if($Publish){ & (Join-Path $PSScriptRoot 'upload-release.ps1') -RecordTested -SuiteResult $suiteResult }", StringComparison.Ordinal);
+    var cleared = release.IndexOf("Remove-Item -LiteralPath $testedStamp", StringComparison.Ordinal); var recorded = release.IndexOf("if($Publish){ & (Join-Path $PSScriptRoot 'upload-release.ps1') -RecordTested -SuiteResult $suiteResult -NeuralCases $result.neuralDeploymentCases }", StringComparison.Ordinal);
     Require(cleared > 0 && cleared < release.IndexOf("pilot-settings.ps1') -Action Record", StringComparison.Ordinal) && recorded > release.IndexOf("'result.json'", StringComparison.Ordinal)
         && release.LastIndexOf("-RecordTested", StringComparison.Ordinal) == release.IndexOf("-RecordTested", StringComparison.Ordinal), "cleared first, recorded last and only with -Publish");
     // Every -Publish run runs the C# suite (with -NeuralRuntime also --require-all), before the package is checked.

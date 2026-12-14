@@ -56,7 +56,7 @@ try { $results = @($tests | ForEach-Object -ThrottleLimit ([Math]::Max(2, [Math]
     $result = [pscustomobject]@{ Name = $test; Exit = $LASTEXITCODE; Seconds = $clock.Elapsed.TotalSeconds; Output = $output }
     Write-Host ('{0} {1} ({2:0.0} s)' -f $(if ($result.Exit -eq 0) { 'ok    ' } else { 'FAILED' }), $test, $result.Seconds)
     $result
-}) } finally { if ($held) { Exit-QuietShared } }
+}) } finally { if ($held) { [void](Exit-QuietShared) } }
 $failed = @($results | Where-Object { $_.Exit -ne 0 })
 foreach ($one in $failed) { Write-Host "==== $($one.Name) (exit $($one.Exit))"; $one.Output | Select-Object -Last 40 | ForEach-Object { Write-Host "  $_" } }
 $skips = @($results | ForEach-Object { $name = $_.Name; $_.Output | Where-Object { $_ -cmatch '^\s*SKIP\b' } | ForEach-Object { "$name`: $($_.Trim())" } })
