@@ -21,14 +21,38 @@ def sections(b):
 
 
 def same_code(flown, built):
-    """(identical, different bytes, size) of .text of the two files."""
+    """{'pdata': the two files have the same function table, 'longest': the longest run of differing .text bytes, 'diff', 'size'}.
+
+    The .text of a rebuild differs from the flown one in RIP-relative displacements when .rdata or .data moved (paths,
+    resources): runs of at most 4 bytes. The same code is: the same .pdata and no longer run."""
     a, b = open(flown, 'rb').read(), open(built, 'rb').read()
-    (va, vs, pa, _), (vb, vt, pb, _) = sections(a)['.text'], sections(b)['.text']
-    if va != vb or vs != vt:
-        return False, -1, (vs, vt)
-    x, y = a[pa:pa + vs], b[pb:pb + vs]
-    d = sum(1 for i in range(0, vs, 4096) if x[i:i + 4096] != y[i:i + 4096] for j in range(i, min(i + 4096, vs)) if x[j] != y[j])
-    return d == 0, d, vs
+    sa, sb = sections(a), sections(b)
+
+    def part(x, s, n):
+        va, vs, p, rs = s[n]
+        return va, x[p:p + min(vs, rs)]
+
+    def starts(x, s):      # begin and end of every function (the unwind address moves with .rdata)
+        raw = part(x, s, '.pdata')[1]
+        return [struct.unpack_from('<II', raw, i) for i in range(0, len(raw) - 11, 12)]
+    (va, x), (vb, y) = part(a, sa, '.text'), part(b, sb, '.text')
+    out = {'pdata': va == vb and starts(a, sa) == starts(b, sb), 'size': len(x), 'diff': 0, 'longest': 0}
+    if len(x) != len(y):
+        return dict(out, pdata=False, longest=-1)
+    run = 0
+    for i in range(0, len(x), 4096):
+        p, q = x[i:i + 4096], y[i:i + 4096]
+        if p == q:
+            run = 0
+            continue
+        for j in range(len(p)):
+            run = run + 1 if p[j] != q[j] else 0
+            out['diff'] += run > 0
+            out['longest'] = max(out['longest'], run)
+    return out
+
+
+ANON = "`anonymous namespace'::"
 
 
 class SYMBOL_INFO(C.Structure):
@@ -73,7 +97,7 @@ def names(dll, rvas):
         ln.SizeOfStruct = C.sizeof(LINE64)
         lk = (h.SymGetLineFromInlineContext(proc, addr, ctx, 0, C.byref(dd), C.byref(ln)) if ctx is not None
               else h.SymGetLineFromAddr64(proc, addr, C.byref(dd), C.byref(ln)))
-        return [s.Name.decode('utf-8', 'replace').replace("`anonymous namespace'::", '') if ok else '?',
+        return [s.Name.decode('utf-8', 'replace').replace(ANON, '') if ok else '?',
                 os.path.basename(ln.FileName.decode('mbcs')) if lk and ln.FileName else '', ln.LineNumber if lk else 0]
     out = {}
     for r in sorted(set(rvas)):
