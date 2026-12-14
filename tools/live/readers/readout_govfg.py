@@ -56,6 +56,10 @@ Secondary (REPORT, never a verdict): render thread ms/frame ON - OFF (expected +
 share 1X / 2X / 3X ON vs OFF, the frame interval (capped: judges nothing).
 --early ABORTs (exit 3): the engine's early check (FLY, perf, closed blocks' confirmation of GBufferRecorderHelpers) plus
 a governor stage line or a recorder latch.
+
+AMENDMENT 2026-12-14 evening (test audit; labelled; no limit changed): a verdict also needs the shared start proof
+(readout_verify2933.unproven): flying, the planned mission in dcs.log, no rig error in run.json, exitrule clean / report.
+Without it: NOT RESOLVED. --heavy-mission was accepted and never read.
 """
 import argparse
 import datetime as dt
@@ -183,7 +187,14 @@ def clean_exit(run, arm):
         return any(name in l and 'DCS closed normally' in l for l in fh)
 
 
-def judge(rb, rb2, rr, cc, run, arm):
+def not_proven(run, arm, mission, dcs_logs):
+    if not clean_exit(run, arm):
+        return 'exit not proven clean'
+    import readout_verify2933 as v33
+    return v33.unproven(arm, run, dcs_logs, mission)
+
+
+def judge(rb, rb2, rr, cc, run, arm, mission='', dcs_logs=None):
     """(verdict, notes, numbers)."""
     notes, num = [], {}
     r = rr.read_arm(arm, ARM)
@@ -250,8 +261,9 @@ def judge(rb, rb2, rr, cc, run, arm):
         sp = [(x['s'], x['e']) for x in r['rows'].values() if x['w'] == w and not x['why']]
         cs = cc.cadence_share(arm, sp, secs)
         notes.append('REPORT cadence %s: %s' % (lab, '1X %.2f 2X %.2f 3X %.2f (%d s)' % (cs['1X'], cs['2X'], cs['3X'], cs['n']) if cs else 'no records'))
-    if not clean_exit(run, arm):
-        return 'NOT RESOLVED (exit not proven clean)', notes, num
+    why = not_proven(run, arm, mission, dcs_logs)
+    if why:
+        return f'NOT RESOLVED ({why[:160]})', notes, num
     if st['n'] < rr.MIN_PAIRS:
         return 'NOT RESOLVED (too few pairs)', notes, num
     if st['dn'] is not None and st['dn'] > 0:
@@ -274,7 +286,7 @@ def main(argv=None):
     ap.add_argument('--run', required=True)
     ap.add_argument('--repo', default='')
     ap.add_argument('--heavy-mission', default='heavy_germany_f4.miz')
-    ap.add_argument('--dcs-logs', default='')
+    ap.add_argument('--dcs-logs', default=os.path.join(os.path.expanduser('~'), 'Saved Games', 'DCS', 'Logs'))
     a = ap.parse_args(rest)
     if not os.path.isdir(a.run):
         print('no such folder: %s' % a.run)
@@ -285,7 +297,7 @@ def main(argv=None):
         verdict, notes, num = 'NO DATA', ['no rig\\%s_%s_* arm folder' % (ITEM, ARM)], {}
     else:
         try:
-            verdict, notes, num = judge(rb, rb2, rr, cc, a.run, arm)
+            verdict, notes, num = judge(rb, rb2, rr, cc, a.run, arm, mission=a.heavy_mission, dcs_logs=a.dcs_logs)
         except Exception as x:   # a read that breaks is no verdict
             verdict, notes, num = 'NO DATA', ['read failed: %s: %s' % (type(x).__name__, x)], {}
     md = ['# Read-out Q35 governor stage 2 under FG: %s' % os.path.basename(os.path.normpath(a.run)), '',

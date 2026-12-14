@@ -49,6 +49,9 @@ PRE-REGISTERED (2026-12-11, before any build or flight of this lever; not to be 
              (the I_LEVERS N1 expectation: prefiltered/f up toward ~3,800, draws seen unchanged ~68/f), topology moved,
              stale notes.
 --early ABORT: early.common; w11v: the first mode-2 line after FLY + 120 s missing; w11ab: A/A capped or not CPU-bound.
+
+AMENDMENT 2026-12-14 evening (test audit; labelled; no limit changed): both arms also need the shared start proof
+(readout_verify2933.unproven). The verify arm's exit was printed and not judged.
 """
 import argparse
 import datetime as dt
@@ -121,6 +124,9 @@ def read_verify(run, notes):
     lines.append(f'exit: {st} {d}')
     if miss > 0:
         return 'FAIL', lines
+    why = v33.unproven(arm, run, notes['dcs_logs'])
+    if why:
+        return f'NO DATA (start not proven: {why[:120]})', lines
     if not ls or frames < VERIFY_MIN_FRAMES or memo < MEMO_MIN_PER_FRAME:
         return 'NO DATA', lines
     return 'PASS', lines
@@ -178,6 +184,8 @@ def read_abba(run, notes):
         v = f'INVALID ({prob})'
     elif cpu is None or cpu < CPU_SHARE_MIN:
         v = 'INVALID (not CPU-bound)'
+    elif st == 'PASS' and v33.unproven(arm, run, notes['dcs_logs']):
+        v = 'INVALID (' + v33.unproven(arm, run, notes['dcs_logs'])[:120] + ')'
     elif s['n'] < MIN_PAIRS:
         v = f'INVALID ({s["n"]} clean pairs < {MIN_PAIRS})'
     elif s['dn'] is not None and s['dn'] > 0 or st != 'PASS':

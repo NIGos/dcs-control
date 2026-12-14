@@ -8,6 +8,7 @@ param([string]$Trial = 'E:\Storage\Code Projects\DCSControl\artifacts\fable-audi
   [string]$Commit = '', [switch]$PreflightOnly, [switch]$DryRun, [switch]$Force)
 # 2026-12-13 evening (r12f prep): part 'stock' of fly-r12f-queue.ps1 (Q48's second half on cand-r12f). The rule is readout_stockall.py's
 # docstring, unchanged since 12-11 01:46 (sha16 ca7aea30275caa5a, the one of the cand-r12d REPORT): the pre-flight FAILs if it differs.
+# 2026-12-14: sha16 fdc48bdef3f34ea9 = the same rule plus the dated amendment on proof of data (no threshold moved).
 # 2026-12-11 night: -Commit <sha prefix> (optional) = the package's release-manifest commit (cand-r12d and later), as fly-r12-soak.ps1; default unchanged.
 . (Join-Path $PSScriptRoot 'fly-r12-lib.ps1')
 if ($Commit) { $R12Commit = $Commit }
@@ -37,7 +38,7 @@ Write-Host "== pre-flight $Item (trial $Trial)"
 Test-Machine $soft
 $t = Test-Trial $Trial @('hotkey: engine optimizations')
 Test-Tools @{ 'heavy mission' = $Heavy } @('readout_stockall.py', 'readout_refly.py', 'readout_block2.py', 'capcheck.py', 'readout_verify2933.py') @('key')
-$StockSha = 'ca7aea30275caa5a'   # pre-registered rule (docstring) as read on cand-r12d, 12-12 03:22
+$StockSha = 'fdc48bdef3f34ea9'   # the rule of 12-11 plus the amendment of 12-14 (proof of data)
 $rs = Join-Path $Live 'readout_stockall.py'
 $sh = $(if (Test-Path -LiteralPath $rs) { $b = [IO.File]::ReadAllBytes($rs); $n = [Text.Encoding]::UTF8.GetBytes([Text.Encoding]::UTF8.GetString($b).Replace("`r`n", "`n")); ([BitConverter]::ToString([Security.Cryptography.SHA256]::HashData($n)) -replace '-', '').Substring(0, 16).ToLower() } else { 'missing' })
 Row 'readout_stockall.py = the pre-registered rule' $(if ($sh -eq $StockSha) { 'OK' } else { 'FAIL' }) "sha16 $sh (want ${StockSha}: a changed reader is a new rule, write it as a dated amendment BEFORE the flight)"

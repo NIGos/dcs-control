@@ -228,6 +228,9 @@ Rules (LIVE_READY.md / RUNNER_PLAN.md have the reasons; every threshold is writt
               confirms the live switch).
 Every item also: the WPR captures (etw-wpr-off / etw-wpr-on) are named when present (read by wpr-readout.ps1, symbols).
 Exit 0 when the summary was written.
+
+AMENDMENT 2026-12-14 evening (test audit; labelled; no limit changed): k2trees' GO reads the pair / quad agreement on its own
+endpoint, the render thread (it read the frame interval's).
 """
 import argparse, datetime as dt, glob, json, math, os, re, statistics, sys
 
@@ -718,7 +721,7 @@ def _read_item(c, it, arms, ex):
         if not br:
             return 'NO DATA', notes + ['no render-thread data'], arms
         notes.append(f'render-thread cost of the trees (B - A): {btxt(br)}; frame interval B - A {btxt(bf)} (report)')
-        if br['mean'] >= K2_GO_RT_MS and br['lo'] > 0 and agree:
+        if br['mean'] >= K2_GO_RT_MS and br['lo'] > 0 and agree_rt:
             return (*exit_cap('GO (TreesByLimit default on)', notes + [f'the hook costs the render thread {br["mean"]:+.3f} ms (>= {K2_GO_RT_MS}, one-sided lower bound {br["lo"]:+.3f} > 0): letting TreesByLimit stock the trees where the render thread limits pays; bound = {bound}'], exit_unres), arms)
         if br['up'] <= K2_CLOSE_RT_MS:
             return 'NO-GO (close N4)', notes + [f'the hook costs at most {br["up"]:+.3f} ms of render thread (one-sided upper bound <= {K2_CLOSE_RT_MS}): N4 has nothing to win'], arms

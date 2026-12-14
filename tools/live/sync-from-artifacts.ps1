@@ -17,11 +17,11 @@ $audit = Join-Path $Artifacts 'fable-audit-2026-12-07\live'
 $fg = Join-Path $Artifacts 'motion-study\fg-diag'
 $val = Join-Path $Artifacts 'validation-08\tools'
 
-# [source folder, name patterns (-like), destination folder under tools\live]. Names with ".bak" are always skipped.
+# [source folder, name patterns (-like), destination folder under tools\live]. Names with ".bak" or ".next" are always skipped.
 $set = @(
     @($audit, @('*.py'), 'readers'),   # every reader, its helpers (early, b4-style modules) and tests (2026-12-13: was the block readers only)
     @((Join-Path $audit 'specs'), @('*.json'), 'readers\specs'),
-    @($audit, @('fly-r12-*.ps1', 'fly-r12f-*.ps1', 'fly-r12g-*.ps1', 'fly-r12h-*.ps1', 'fly-backlog-*.ps1', 'fly-w18-*.ps1', 'fly-cand-*.ps1', 'fly-a2e-*.ps1', 'add-watchdog.ps1', 'check-i34-nomodule.ps1',
+    @($audit, @('candidate.ps1', 'test-queue.ps1', 'fly-bl-*.ps1', 'fly-r12-*.ps1', 'fly-r12f-*.ps1', 'fly-r12g-*.ps1', 'fly-r12h-*.ps1', 'fly-backlog-*.ps1', 'fly-w18-*.ps1', 'fly-cand-*.ps1', 'fly-a2e-*.ps1', 'add-watchdog.ps1', 'check-i34-nomodule.ps1',
                 'etwcap-sym.ps1', 'hangdump.ps1', 'run-session.ps1', 'verify-deployed.ps1', 'wpr-readout.ps1',
                 'test-clickfly-passthrough.ps1', 'test-watchdog-action.ps1'), 'rig\flights'),
     @($audit, @('fly-r9-*.ps1', 'fly-r10-*.ps1', 'fly-r11-*.ps1', 'gen-a2v2.ps1', 'gen-factorial.ps1', 'gen-lrp*.ps1', 'gen-refly.ps1',
@@ -49,7 +49,7 @@ foreach ($entry in $set) {
     $to = Join-Path $live $dst
     New-Item -ItemType Directory -Force -Path $to | Out-Null
     $files = Get-ChildItem -LiteralPath $src -File | Where-Object {
-        $n = $_.Name; ($n -notmatch '\.bak') -and @($patterns | Where-Object { $n -like $_ }).Count
+        $n = $_.Name; ($n -notmatch '\.(bak|next)') -and @($patterns | Where-Object { $n -like $_ }).Count
     }
     foreach ($f in $files) {
         $out = Join-Path $to $f.Name

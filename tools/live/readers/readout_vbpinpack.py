@@ -33,6 +33,11 @@ PRE-REGISTERED (2026-12-11 01:45, before any flight of this item; the vbpin crit
   exit          every arm: exitrule clean / report; a KILL with the pin engaged at exit = KILL of the lever; other = REPORT.
   REPORT        render-thread ms per frame, DCS GPU use %, GPU busy ms per frame (ON - OFF), fallbacks / parked per ON leg.
 --early ABORT: early.common + the first leg's engagement once its block mark exists.
+
+AMENDMENT 2026-12-14 (test audit Codex A7; labelled). The exit rule above was printed but never applied. Now: a crash / kill exit
+with the pin engaged at exit (the last load-total line of the arm has P > 0) = KILL; with the pin off, or not knowable, the
+item cannot read better than NOT RESOLVED unless the arm's exit is clean / report; a rig error counts the same way. The 60 s
+blocks and limits are unchanged.
 """
 import argparse
 import datetime as dt
@@ -75,6 +80,15 @@ def pins_in(tl, s, e):
     return [(int(m.group(1)), int(m.group(2)), int(m.group(3))) for t, l in tl if s <= t <= e for m in [PIN_RX.search(l)] if m]
 
 
+def exit_class(arm, st, d, tl):
+    """'' clean, 'kill' (crash or kill with the pin engaged at exit), 'cap' (any other exit that is not clean)."""
+    if st == 'PASS':
+        return ''
+    p = pins_in(tl, dt.datetime.min, dt.datetime.max)
+    crash = 'exitrule kill' in d or re.search(r'crash|frozen|exited|died', d, re.I)
+    return 'kill' if crash and p and p[-1][1] > 0 else 'cap'
+
+
 def read_arm(arm):
     r = rf.read_arm(arm, 'vbpin_p')     # blocks, rows (ft, rt, dcs, gbusy), pairs by (2p-1, 2p)
     tl = r['tl']
@@ -112,7 +126,7 @@ def main(argv=None):
     ap.add_argument('--run', required=True)
     ap.add_argument('--dcs-logs', default=os.path.join(os.path.expanduser('~'), 'Saved Games', 'DCS', 'Logs'))
     a = ap.parse_args(argv)
-    notes, pairs, aa, cpu_n, cpu_c, kills, invalid = [], [], [], 0, 0.0, [], []
+    notes, pairs, aa, cpu_n, cpu_c, kills, caps = [], [], [], 0, 0.0, [], []
     found = 0
     for name in ARMS:
         arm, _ = v33.find_arm(a.run, ITEM, name)
@@ -136,8 +150,9 @@ def main(argv=None):
         pairs += [dict(pr, arm=name) for pr in r['pairs']]
         st, d = v33.exit_row(arm, a.run, a.dcs_logs)[0]
         notes.append(f'{name} exit: {st} {d}')
-        if st != 'PASS':
-            kills.append(f'{name}: {d}')
+        cl = exit_class(arm, st, d, r['tl'])
+        if cl:
+            (kills if cl == 'kill' else caps).append(f'{name}: {d}')
     clean = [p for p in pairs if p['clean'] and p['on']['ft'] and p['off']['ft']]
     d = [p['on']['ft'] - p['off']['ft'] for p in clean]
     s = stats(d)
@@ -155,6 +170,8 @@ def main(argv=None):
             lines.append(f'REPORT {lab} ON - OFF: mean {ss[0]:+.3f}, one-sided 95 % [{ss[2]:+.3f}, {ss[3]:+.3f}] ({ss[4]} pairs)')
     if not found:
         verdict = 'NO DATA'
+    elif kills:
+        verdict = 'KILL (exit with the pin engaged)'
     elif aa_m is None or aa_m > AA_LIMIT:
         verdict = 'INVALID (A/A)'
     elif cpu is None or cpu < CPU_MIN:
@@ -169,8 +186,10 @@ def main(argv=None):
         verdict = 'PASS (non-inferior)'
     else:
         verdict = 'NOT RESOLVED'
-    if kills:
-        lines.append('exit not clean (REPORT unless the pin was engaged at exit, see notes): ' + ' | '.join(kills))
+    if caps and verdict in ('GO', 'PASS (non-inferior)'):
+        verdict = 'NOT RESOLVED (exit not proven clean)'
+    if kills or caps:
+        lines.append('exit not clean: ' + ' | '.join(kills + caps))
     md = [f'# Read-out vbpinpack (pin with packed trees): {os.path.basename(os.path.normpath(a.run))}', '',
           f'Written {dt.datetime.now():%Y-%m-%d %H:%M} by readout_vbpinpack.py (criteria pre-registered in its docstring).', '',
           f'**Verdict: {verdict}**', ''] + [f'- {x}' for x in lines] + ['', '## Blocks', ''] + [f'- {n}' for n in notes] + ['']

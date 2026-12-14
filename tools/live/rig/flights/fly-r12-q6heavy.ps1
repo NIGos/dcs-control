@@ -5,7 +5,7 @@
 # the mission changed to heavy_germany_f4.miz, where adaptive cadence sits at 3X ~30 fps (offline evidence in readout_block3.py
 # amendment a2h). Four starts C B B C (a2_c1 a2_b1 a2_b2 a2_c2), 6 x 50 s windows each, simulated head sweep, 3 captures, the
 # in-flight watchdog (readout_block3.py --early, item a2slots) after each start's 4th window mark. Read by readout_block3.py
-# a2slots with DCSC_A2D=1 (a2c + a2d + a2h, every threshold unchanged; reader fe66a55b088847d7). ~47 min.
+# a2slots with DCSC_A2D=1 (a2c + a2d + a2h, every threshold unchanged; reader f269a970f7da02fb). ~47 min.
 # The engage check is skipped by default (0223 engage GO 12-12, round 20261212-0254); -WithEngage flies it first through
 # fly-r12-ofxr.ps1 -EngageOnly (the registered low scene, readout_a2engage.py) and flies the A/B only on its GO.
 # Standalone on fly-r12-lib.ps1 (not run-block1.ps1, whose block 3 key rows pin a2slots to the low mission). Nothing is
@@ -20,7 +20,7 @@ $Item = 'q6heavy'
 $Out = New-OutDir $Item -Pre:$PreflightOnly -Dry:$DryRun
 $soft = $(if ($DryRun -or $PreflightOnly) { 'WARN' } else { 'FAIL' })
 $Reader = Join-Path $Live 'readout_block3.py'
-$ReaderSha = 'fe66a55b088847d7'      # readout_block3.py with amendment a2h (2026-12-13); a2slots' rule was 7f5a31913a59751e
+$ReaderSha = 'f269a970f7da02fb'      # readout_block3.py with amendment a2h (2026-12-13); a2slots' rule was 7f5a31913a59751e
 $Src = Join-Path $Live 'block3\a2slots_v2.json'
 
 $s = Get-Content -LiteralPath $Src -Raw | ConvertFrom-Json
@@ -81,16 +81,18 @@ if ($WithEngage -and -not $DryRun) {
 $ra = @($Reader, '--run', '@@ROUND@@', '--plan', (Join-Path $Live 'plan3.json'), '--repo', $R12Repo)
 if ($ScoutRun) { $ra += @('--scout-run', $ScoutRun) }
 $env:DCSC_A2D = '1'
+$flyAt = (Get-Date).AddSeconds(-2)
 try { $rc = Invoke-Flight $Item $t.Cli $pl $Out $ra 'readout-q6heavy.json' -DryRun:$DryRun }
 finally { Remove-Item Env:DCSC_A2D -ErrorAction SilentlyContinue }
 # readout_block3.py writes Markdown only: the a2slots row's verdict goes into <round>\readout-q6heavy.json and q6heavy\last-q6heavy.json
 $lj = Join-Path $Live "$Item\last-$Item.json"
 if (-not $DryRun -and (Test-Path -LiteralPath $lj)) {
   $j = Get-Content -LiteralPath $lj -Raw | ConvertFrom-Json
+  if ([datetime]$j.at -lt $flyAt) { Write-Host "VERDICT $Item`: NO READ-OUT (no round in this flight)"; exit $(if ($rc) { $rc } else { 3 }) }   # an older flight's receipt
   $md = Join-Path ([string]$j.round) 'readout-block3.md'
   $row = $(if (Test-Path -LiteralPath $md) { Get-Content -LiteralPath $md | Where-Object { $_ -match '^\| a2slots \|' } | Select-Object -First 1 })
   $verdict = $(if ($row -and $row -match '\*\*(.+?)\*\*') { $Matches[1] } else { 'NO READ-OUT' })
-  $rec = [ordered]@{ item = $Item; round = [string]$j.round; verdict = $verdict; at = (Get-Date).ToString('s') }
+  $rec = [ordered]@{ item = $Item; round = [string]$j.round; verdict = $verdict; at = (Get-Date).ToString('s'); commit = [string]$j.commit; payload = [string]$j.payload }
   [IO.File]::WriteAllText((Join-Path ([string]$j.round) 'readout-q6heavy.json'), ($rec | ConvertTo-Json), $Utf8)
   [IO.File]::WriteAllText($lj, ($rec | ConvertTo-Json), $Utf8)
   Write-Host "VERDICT $Item`: $verdict"

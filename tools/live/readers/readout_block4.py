@@ -66,6 +66,8 @@ Rules (LIVE_READY.md has the reasons):
               module limits 10 / 0.5 / 5 / 0.3 (pts, ms); cap limits 3 / 0.4 / 1.5 / 0.2: a cap of 85 under a 90 Hz refresh
               mechanically costs ~0.65 ms of mean interval and ~5-6 points of doubled share when DCS can reach 85 fps.
               The cap verdict is NOT RESOLVED (cap cannot bind) when the cap-300 starts average under 85 fps.Exit 0 when the summary was written.
+
+AMENDMENT 2026-12-14 evening (test audit; labelled; no limit changed): image_verdict: images black in both arms are NO DATA.
 """
 import argparse, datetime as dt, glob, json, os, re, statistics, struct, sys, zlib
 
@@ -558,6 +560,8 @@ def image_verdict(new, old):
     nogo, go = max(NOISE_K * noise, noise + NOISE_ADD), max(GO_K * noise, noise + GO_ADD)
     if any(mean_luma(new[k]['g0']) < BLACK <= mean_luma(old[k]['g0']) for k in ks):
         return 'NO-GO', notes + ['snr_new image black where snr_old is not']
+    if all(mean_luma(x[k]['g0']) < BLACK for x in (new, old) for k in ks):
+        return 'NO DATA', notes + ['every image is black in both arms: nothing compared']
     if struct_hits >= min(2, len(ks)):
         return 'NO-GO', notes + [f'structural difference (a tile far over its noise and the drift) in {struct_hits} of {len(ks)} pairs: crop / offset / missing region']
     if med > nogo:

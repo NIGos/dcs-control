@@ -48,9 +48,10 @@ if ($PreflightOnly) {
 }
 if ($script:fails -and -not $Force -and -not $DryRun) { Write-Host 'not flying (pre-flight FAIL)'; exit 2 }
 if (-not $SkipEngage) {
+  $flyAt = (Get-Date).AddSeconds(-2)
   $rc = Invoke-Flight $Item $t.Cli $pl $Out @((Join-Path $Live 'readout_a2engage.py'), '--run', '@@ROUND@@') "readout-$Item.json" -DryRun:$DryRun
   $last = Join-Path $Live "$Item\last-$Item.json"
-  $v = $(if (Test-Path -LiteralPath $last) { [string](Get-Content -LiteralPath $last -Raw | ConvertFrom-Json).verdict } else { '' })
+  $v = $(if (Test-Path -LiteralPath $last) { $lr = Get-Content -LiteralPath $last -Raw | ConvertFrom-Json; if ([datetime]$lr.at -ge $flyAt) { [string]$lr.verdict } })   # this flight's receipt only
   if ($DryRun) { Write-Host "dry run: engage exit $rc"; exit $rc }
   if ($v -notmatch '^GO') { Write-Host "engage: $v -> the A/B is not flown"; exit $(if ($rc) { $rc } else { 2 }) }
   if ($EngageOnly) { exit 0 }

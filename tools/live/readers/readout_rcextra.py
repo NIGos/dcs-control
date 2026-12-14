@@ -23,6 +23,9 @@ E nightrc (Kola F-14B night copy qvbench_v8_kolanight2.miz, pilot profile: FG + 
   REPORT      low light gate lines (open / closed / blind), [DLSS] ForceAutoExposure and EdgeRepair in the flown ini, Cheeky
               auto exposure lines, colour / vrfx lines (night colour), fps median per window.
 --early ABORT: early.common, no flying line, a refusal line.
+
+AMENDMENT 2026-12-14 (test audit; no threshold changed): the perf lines must cover the marked window (readout_rcsmoke.hole: no
+stretch over 60 s without one), so a log that stops after 20 lines is not a pass.
 """
 import argparse
 import datetime as dt
@@ -67,15 +70,14 @@ def common(arm, run, dcs_logs):
     qt = rb.timed(arm, ql)
     mk = rb.marks(arm)
     s0, e0 = (mk[0][0], mk[-1][0]) if mk else (None, None)
-    pf = [float(m.group(1)) for t, x in qt for m in [rc.PERF_RX.search(x)] if m and s0 and s0 <= t <= e0]
-    r['perf'] = ('PASS' if len(pf) >= 20 else 'FAIL', f'{len(pf)} perf lines while marked, fps median {statistics.median(pf) if pf else float("nan"):.1f}, min {min(pf) if pf else float("nan"):.1f}')
+    pt = [(t, float(m.group(1))) for t, x in qt for m in [rc.PERF_RX.search(x)] if m and s0 and s0 <= t <= e0]
+    pf = [v for _, v in pt]
+    gap = rc.hole([t for t, _ in pt], s0, e0) if s0 else 'no marks'
+    r['perf'] = ('PASS' if len(pf) >= 20 and not gap else 'FAIL', (gap + '; ' if gap else '') + f'{len(pf)} perf lines while marked, fps median {statistics.median(pf) if pf else float("nan"):.1f}, min {min(pf) if pf else float("nan"):.1f}')
     ref = [x for x in ql if rc.REFUSAL_RX.search(x)]
     r['no_refusal'] = ('FAIL', f'{len(ref)} line(s): ' + ' || '.join(v33.short(x, 160) for x in ref[:4])) if ref else ('PASS', 'no refusal line')
     flt = [x for x in dl + ql if rc.FAULT_RX.search(x)]
-    crash = []
-    cp = os.path.join(arm, 'cheeky', 'CheekyFoveatedDLSS_crash.log')
-    if os.path.exists(cp) and s0:
-        crash = [x for t, x in rb.timed(arm, rb.lines(cp)) if t >= s0 - dt.timedelta(minutes=6)]
+    crash = rc.cheeky_crash(arm)
     r['no_fault'] = ('FAIL', f'{len(flt)} fault line(s), {len(crash)} Cheeky crash line(s): ' + ' || '.join(v33.short(x, 160) for x in (flt + crash)[:4])) \
         if flt or crash else ('PASS', 'no EXCEPTION / access violation line, no Cheeky crash line this start')
     r['exit'], en = v33.exit_row(arm, run, dcs_logs)
@@ -162,7 +164,7 @@ def main(argv=None):
     else:
         rows, notes, req = (sharphud if a.item == 'sharphud' else nightrc)(arm, a.run, a.dcs_logs)
         bad = [k for k in req if rows.get(k, ('FAIL',))[0] != 'PASS']
-        verdict = 'SMOKE PASS' if not bad else 'SMOKE FAIL'
+        verdict = v33.outcome(arm, 'SMOKE PASS' if not bad else 'SMOKE FAIL')
         notes.append(rb.arm_info(arm))
     md = [f'# Read-out {a.item}: {os.path.basename(os.path.normpath(a.run))}', '', f'Written {dt.datetime.now():%Y-%m-%d %H:%M} by readout_rcextra.py (pre-registered in its docstring).', '',
           f'**Verdict: {verdict}**' + (f' (failing: {", ".join(bad)})' if bad else ''), '', '| row | state | detail |', '|---|---|---|']

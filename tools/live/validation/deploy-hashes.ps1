@@ -13,7 +13,7 @@
 #     apply id left out: a re-apply of the same profile gives the same normalised hash)
 #   -Include: the paths of a before file are hashed too (a file gone since the start shows as removed)
 # Allowlist (files DCS, the app's modules or third parties rewrite themselves; reported, not warned):
-#   InstantActionGeneratorParams.lua, steam_authdata.bin (DCS); Scripts\export.lua (DCRealistic / SimHaptic rewrite it),
+#   InstantActionGeneratorParams.lua, steam_authdata.bin, loaderSettings.json (DCS); Scripts\export.lua (DCRealistic / SimHaptic rewrite it),
 #   rkApps_Export.lua, rkApps_config.json (SimHaptic); baseline.json.prev; logs (*.log, *.log.*, files under a Logs
 #   folder); the deployed entries' own runtimeLogs patterns (the module's reports, csv, flags, payload copies, warmup.json);
 #   baseline.json when only its timestamps differ.
@@ -84,7 +84,7 @@ $patterns = @($b.allow) + @($a.allow) | Sort-Object -Unique
 $sgScripts = Join-Path $SG 'Scripts'
 function Get-AllowWhy([string]$p) {
   $leaf = Split-Path $p -Leaf
-  if ($leaf -in 'InstantActionGeneratorParams.lua', 'steam_authdata.bin') { return 'DCS rewrites it' }
+  if ($leaf -in 'InstantActionGeneratorParams.lua', 'steam_authdata.bin', 'loaderSettings.json') { return 'DCS rewrites it' }
   if ($leaf -in 'rkApps_Export.lua', 'rkApps_config.json') { return 'SimHaptic rewrites it' }
   if ($leaf -ieq 'export.lua' -and (Split-Path $p -Parent) -ieq $sgScripts) { return 'DCRealistic / SimHaptic rewrite it' }
   if ($leaf -ieq 'baseline.json.prev') { return 'the app rewrites it' }

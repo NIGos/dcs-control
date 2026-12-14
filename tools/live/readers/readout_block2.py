@@ -58,6 +58,8 @@ rev19 (2026-12-10, the user's decisions): the rig (rev11) stamps run.json failed
   for old runs without failedAt; rig_close_start reads closeStarted as before (now also the cleanup's). arm_error_time takes
   early-now only when run.json watchdog exit is 3 (as open_block_stop). cheeky_cut ends at max(last mark + CK_TAIL_S,
   open_block_stop) (an open last block whose stop lies past the tail keeps its lines).
+
+AMENDMENT 2026-12-14 evening (test audit; labelled; no limit changed): vbpin B also needs pinned = seen > 0 (0 seen, 0 fallback passed).
 """
 import argparse, datetime as dt, glob, json, math, os, re, statistics, sys
 
@@ -404,6 +406,8 @@ def r_vbpin(c, it, exact=False, ni_margin=None):
     notes.append(f'B loads: {len(loads)} line(s), {seen} billboard VBs, {pin} pinned, {fb} fallback ' + '; '.join(m.group(4) for m in loads if int(m.group(3))))
     warn = [l.strip()[:160] for l in ls if 'vb pin: WARNING' in l]
     notes += ['B: ' + w for w in warn]
+    if not seen or pin < seen:
+        return 'NO DATA', notes + [f'B: {pin} of {seen} billboard VBs pinned: not every one (precondition)'], used
     if fb:
         return 'NO DATA', notes + ['B: fallbacks > 0: not every billboard VB pinned, the spread stays in (precondition)'], used
     if not any('spread per-draw hook out' in l for l in ls):

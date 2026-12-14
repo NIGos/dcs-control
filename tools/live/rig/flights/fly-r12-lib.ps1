@@ -18,6 +18,7 @@ $R12Commit = 'bc02bccf'
 $Utf8 = New-Object Text.UTF8Encoding($false)
 $script:report = [Collections.Generic.List[string]]::new()
 $script:fails = 0; $script:warns = 0
+. (Join-Path $PSScriptRoot 'candidate.ps1')   # Write-Last: the receipt carries the package's commit and the flown payload's hash
 
 function New-OutDir([string]$Item, [switch]$Pre, [switch]$Dry) {
   $stamp = Get-Date -Format 'yyyyMMdd-HHmm'
@@ -186,8 +187,8 @@ function Invoke-Flight([string]$Item, [string]$Cli, [string]$Pl, [string]$Out, [
   $rr = $LASTEXITCODE
   $vj = Join-Path $round.FullName $VerdictJson
   $verdict = $(if (Test-Path -LiteralPath $vj) { [string](Get-Content -LiteralPath $vj -Raw | ConvertFrom-Json).verdict } else { 'NO READ-OUT' })
-  New-Item -ItemType Directory -Force (Join-Path $Live $Item) | Out-Null
-  [IO.File]::WriteAllText((Join-Path $Live "$Item\last-$Item.json"), ([ordered]@{ item = $Item; round = $round.FullName; verdict = $verdict; at = (Get-Date).ToString('s') } | ConvertTo-Json), $Utf8)
+  $scn = $(try { Get-Content -LiteralPath ([string](Get-Content -LiteralPath $Pl -Raw | ConvertFrom-Json).items[0].scenario) -Raw | ConvertFrom-Json } catch { })
+  Write-Last (Join-Path $Live "$Item\last-$Item.json") $Item $round.FullName $verdict (Split-Path (Split-Path $Cli)) ([string]$scn.profileOverrides.engineDevPayloadPath)
   Write-Host "VERDICT $Item`: $verdict"
   $(if ($rc) { $rc } else { $rr })
 }

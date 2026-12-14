@@ -342,7 +342,7 @@ def main(argv=None):
             continue
         rows, notes = reader(arm, a.run, a.dcs_logs)
         bad = [k for k in req if rows.get(k, ('FAIL',))[0] != 'PASS']
-        st = 'PASS' if not bad else 'FAIL'
+        st = v33.outcome(arm, 'PASS' if not bad else 'FAIL')
         res[arm_name] = {'verdict': st, 'failing': bad, 'arm': os.path.basename(arm), 'rows': {k: list(v) for k, v in rows.items()}}
         body += [f'## {arm_name}: {st}' + (f' (failing: {", ".join(bad)})' if bad else ''), '', f'Arm folder: {os.path.basename(arm)}', '',
                  '| row | state | detail |', '|---|---|---|']
@@ -353,6 +353,8 @@ def main(argv=None):
                 [f'- {rb.arm_info(arm)} (whole arm)', '']
     vs = [res[k]['verdict'] for k in ('verify', 'vsound')]
     verdict = 'PASS' if all(v == 'PASS' for v in vs) else ('NO DATA' if all(v == 'NO DATA' for v in vs) else 'FAIL')
+    if 'NOT FLOWN' in vs and 'FAIL' not in vs:
+        verdict = 'NOT FLOWN'
     md += [f'**Verdict: {verdict}** (verify {vs[0]}, vsound {vs[1]})', ''] + body
     out = os.path.join(a.run, f'readout-{ITEM}.md')
     with open(out, 'w', encoding='utf-8') as fh:

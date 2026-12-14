@@ -293,7 +293,7 @@ class ShippedSpecsTest(Case):
         for name in sorted(os.listdir(SPECS)):
             if name.endswith('.json'):
                 spec = lc.load_spec(os.path.join(SPECS, name))
-                self.assertEqual(spec['name'] + '.json', name)
+                self.assertEqual(spec['name'] + '.json', name.replace('-', '_'))
 
     def q41(self, mod, dcs=DCS_FLY):
         self.arm('bbp_1212-1000_on', {'DcsQvCull.log': mod, 'dcs.log': dcs})

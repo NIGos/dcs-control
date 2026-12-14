@@ -26,6 +26,12 @@ PRE-REGISTERED (fly-r12-q41gain.ps1, one start):
               NOT RESOLVED otherwise.
   REPORT      G-buffer and flat ON - OFF apart (mean, the same CI); perf frame interval ON - OFF; packed share.
 Exit code: 0 GO / PASS, 1 KILL, 2 NOT RESOLVED / INVALID, 3 no input.
+
+AMENDMENT 2026-12-14 (test audit Claude A10; labelled; blocks, floor and limits unchanged). Proof the reader did not ask for:
+  clean       also no outside cause in the block (readout_block2.dirty: user active, other processes, governor, DCS not in front).
+  start       "rig autostart: flying" in dcs.log, no rig error in run.json, exit clean / report (readout_verify2933.unproven);
+              without all three GO and PASS read NOT RESOLVED.
+  arm         the newest q41gain_* folder by its start stamp. No A/A was registered for this item and none is claimed.
 """
 import argparse
 import glob
@@ -36,6 +42,12 @@ import re
 import statistics
 import sys
 from datetime import datetime
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import readout_block1 as rb       # noqa: E402
+import readout_block2 as rb2      # noqa: E402
+import readout_verify2933 as v33  # noqa: E402
 
 MIN_LINES = 3
 MIN_PAIRS = 6
@@ -52,6 +64,7 @@ FLAT_RX = re.compile(r'flat_ms=(?P<fl>[\d.]+) ')
 FLATPK_RX = re.compile(r'flat_billboard_ms=[\d.]+ \([\d.]+ draws/f\) packed=\d+ \((?P<v>[\d.]+)/f\)')
 PERF_RX = re.compile(r'^(\d\d:\d\d:\d\d\.\d+) perf: fps=[\d.]+ ft p50/p95=(?P<p50>[\d.]+)/')
 MARK_RX = re.compile(r'^block (\d+) (on|off)$')
+STAMP_RX = re.compile(r'_(\d{4}-\d{4})_(?:on|off)$')
 
 
 def ci(xs):
@@ -112,13 +125,38 @@ def read_arm(arm):
     return blocks, perf, marks(arm)
 
 
-def judge(arm):
+def dirty_blocks(arm):
+    """{block: outside cause} of the marked blocks (AMENDMENT 2026-12-14)."""
+    tl = rb.timed(arm, rb.lines(rb.qvlog(arm)))
+    mk = rb.marks(arm)
+    out = {}
+    for i, (t, lab) in enumerate(mk):
+        m = MARK_RX.match(lab)
+        if m and i + 1 < len(mk):
+            why = rb2.dirty(tl, t, mk[i + 1][0], arm, t)
+            if why:
+                out[int(m.group(1))] = '; '.join(why)
+    return out
+
+
+def judge(arm, run=None, dcs_logs=None):
+    out = statistic(arm)
+    if out['verdict'] in ('GO', 'PASS'):
+        why = v33.unproven(arm, run or os.path.dirname(os.path.dirname(os.path.normpath(arm))), dcs_logs)
+        if why:
+            out['why'] = 'start not proven: %s; the statistics alone said %s (%s)' % (why, out['verdict'], out['why'])
+            out['verdict'] = 'NOT RESOLVED'
+    return out
+
+
+def statistic(arm):
     r = read_arm(arm)
     if r is None:
         return dict(verdict='NO DATA', why='no DcsQvCull.log in %s' % arm)
     blocks, perf, mk = r
     bm = [(t, int(m.group(1)), m.group(2)) for t, _, m in mk if m]
     per = {}
+    soiled = dirty_blocks(arm)
     for i, (t, k, w) in enumerate(bm):
         end = bm[i + 1][0] if i + 1 < len(bm) else next((x for x, lab, _ in mk if lab == 'end' and x > t), t + 20)
         ls = [x for x in blocks.get(k, []) if not math.isnan(x['fl'])]
@@ -138,6 +176,8 @@ def judge(arm):
             why.append('ON block not packed (G-buffer %.1f/f, flat %.1f/f)' % (b['pk'], b['fpk']))
         elif w == 'off' and (b['pk'] > 0 or b['fpk'] > 0):
             why.append('OFF block packed (G-buffer %.1f/f, flat %.1f/f)' % (b['pk'], b['fpk']))
+        if k in soiled:
+            why.append(soiled[k])
         b['clean'] = not why
         b['why'] = '; '.join(why)
         per[k] = b
@@ -199,19 +239,20 @@ def main(argv):
     ap = argparse.ArgumentParser()
     ap.add_argument('--run')
     ap.add_argument('--arm')
+    ap.add_argument('--dcs-logs', default=os.path.join(os.path.expanduser('~'), 'Saved Games', 'DCS', 'Logs'))
     a = ap.parse_args(argv)
     if a.arm:
         arm, dest = a.arm, a.arm
     elif a.run:
-        arms = sorted(glob.glob(os.path.join(a.run, 'rig', '*q41gain*')))
-        arms = [x for x in arms if os.path.isdir(x)]
+        arms = [x for x in glob.glob(os.path.join(a.run, 'rig', 'q41gain_*')) if os.path.isdir(x) and STAMP_RX.search(x)]
+        arms.sort(key=lambda x: STAMP_RX.search(x).group(1))
         if not arms:
             print('no rig\\*q41gain* arm in', a.run)
             return 3
         arm, dest = arms[-1], a.run
     else:
         ap.error('--run or --arm')
-    out = judge(arm)
+    out = judge(arm, a.run, a.dcs_logs)
     md = render(out, 'arm: ' + arm)
     with open(os.path.join(dest, 'readout-q41gain.md'), 'w', encoding='utf-8') as fh:
         fh.write(md)

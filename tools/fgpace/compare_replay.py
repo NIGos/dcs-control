@@ -7,6 +7,8 @@
 # Config::slot_synthetic and queued(), xrfg/free_slots.hpp's controller, the expected skip, the throttle): every frame's
 # N, late flag, lost and skipped slots and each slot's kind and content time must agree (exit 1 on any difference).
 # [--cache=DIR] (judder.py's parse cache) [--slots-only | --planner-only]
+# 2026-12-14 (test audit Codex A13): FAIL also when a requested log gives no usable stretch, when nothing was requested, or when a
+# selected comparison made no decision (0 of 0 agreed and passed).
 import os
 import pickle
 import random
@@ -163,6 +165,7 @@ def main(argv):
     exe = argv[0]
     tail = fgmodel.TAIL_MS
     seq_sets = []
+    empty = []
     cache = None
     mode = 'both'   # --slots-only / --planner-only
     for a in argv[1:]:
@@ -194,12 +197,15 @@ def main(argv):
             P, seqs = stretches_from_log(path, cached=cached)
             if seqs:
                 seq_sets.append((label, P, seqs, STRETCH_GPU[0]))
+            else:
+                empty.append(label)
     worst = 1.0
-    slot_total = slot_agree = 0
+    planned = slot_total = slot_agree = 0
     for label, P, seqs, gpu in seq_sets:
         if mode != 'slots':
             total, an, al = run(exe, P, seqs, tail)
-            fn, fl = an / total, al / total
+            planned += total
+            fn, fl = an / max(1, total), al / max(1, total)
             worst = min(worst, fn, fl)
             print(f'{label}: {total} frame decisions over {len(seqs)} stretches x {len(CASES)} cases: N agree '
                   f'{100 * fn:.3f} %, late agree {100 * fl:.3f} %')
@@ -211,6 +217,9 @@ def main(argv):
                   f'{len(seqs)} stretches x {len(SLOT_CASES)} cases: agree {100 * sa / max(1, st):.3f} %')
     if slot_total:
         print(f'slots total: {slot_agree} of {slot_total} frames agree ({100 * slot_agree / slot_total:.3f} %)')
+    if empty or (mode != 'slots' and not planned) or (mode != 'planner' and not slot_total):
+        print('FAIL: nothing compared: ' + (f'no usable stretch in {", ".join(empty)}' if empty else 'no decisions'))
+        return 1
     if worst < 0.995 or slot_agree != slot_total:
         print('FAIL: under 99.5 % agreement (planner) or any slot decision differing')
         return 1

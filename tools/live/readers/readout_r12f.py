@@ -28,6 +28,8 @@ Rows (every one counted unless marked REPORT):
              'hotkey: engine optimizations OFF' and '... ON' lines reports 'on' or 'partial' again within REARM_S (30) s
              after the ON line. FAIL names the parts that did not; no part going 'disabled' -> REPORT only (not counted).
 VERDICT: PASS only when every counted row is PASS; FAIL when any counted row is FAIL; else NO DATA.
+
+AMENDMENT 2026-12-14 evening (round 20261214-1802; labelled): a FAIL of a start without run.json whose steps.log has no "DCS started pid" = NOT FLOWN.
 """
 import argparse
 import datetime as dt
@@ -217,7 +219,7 @@ def main(argv=None):
             st, det, counted = rearm(arm)
             rows['rearm' if counted or st != 'REPORT' else 'rearm (REPORT)'] = (st, det)
     counted = [s for k, (s, _) in rows.items() if not k.endswith('(REPORT)') and s != 'REPORT']
-    verdict = combine(counted) if arm is not None else 'NO DATA'
+    verdict = v33.outcome(arm, combine(counted)) if arm is not None else 'NO DATA'
     out = {'item': a.item, 'verdict': verdict, 'arm': arm, 'spec': spec_path, 'spec_sha16': lc.sha16(spec_path),
            'reader_sha16': sha16_file(os.path.abspath(__file__)),
            'rows': {k: {'state': s, 'detail': d} for k, (s, d) in rows.items()},

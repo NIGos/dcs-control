@@ -270,7 +270,7 @@ def a1_arms(rig, names, gain=0.3, odd=None, watchdog=None, t_base=T + 8000, crea
         write(d, os.path.join('cheeky', 'CheekyFoveatedDLSS.log'), '\n'.join(allck) + '\n')
 
 
-def a1live(rig, gain=0.6, watchdog=False, create_wait=False, spikes_on=0, user=False, keep_front=None, wob=0.0, ck_add=()):
+def a1live(rig, gain=0.6, watchdog=False, create_wait=False, spikes_on=0, user=False, keep_front=None, wob=0.0, ck_add=(), evals=90):
     """spikes_on: perf p95 spikes (200 ms) in that many ON blocks, one each (merged events > 4 s apart). user: the user
     active in every block (steps.log). keep_front: None (no flag, no foreground.tsv); 'ok' (keepDcsFront, DCS in front);
     'lost' (keepDcsFront, DCS not in front in every block). ck_add (rev13): extra stamped Cheeky lines."""
@@ -289,6 +289,8 @@ def a1live(rig, gain=0.6, watchdog=False, create_wait=False, spikes_on=0, user=F
             if w == 'on' and i == 1:
                 ck.append(f'{ts(s + 1.1)} [T1] DCS transport worker engaged: focus DLSS runs on thread 5')
         prev = w
+        if w == 'on':
+            ck += [f'{ts(s + 2.05 + j)} [T7] DCS transport worker: {evals} focus evaluations off the render thread in 1.00 s (inline 0)' for j in range(37)]
         on_k = sum(1 for x in words[:i + 1] if x == 'on')
         for j in range(20):
             ev.append(se(s + 2 * (j + 1), 9000 - (1000 * gain if w == 'on' else 0) + (1000 * wob * (1 if on_k % 2 else -1) if w == 'on' else 0) + (8 if j % 2 else -8)))
@@ -339,10 +341,10 @@ def fardepth(rig, caps=3, off=False, cov=(0.8, 0.7, 0.9), qvlog=True):
             at = (DAY + dt.timedelta(seconds=t + 60 * k)).timestamp(); os.utime(p, (at, at))
 
 
-def trim2(rig, at=180, d2=-2500, d10=-2600):
+def trim2(rig, at=180, d2=-2500, d10=-2600, pf=True):
     for n, t0, trim in (('trim2_ctl', T + 18000, False), ('trim2_on', T + 19000, True)):
         d = arm_dir(rig, 'trim2', n, fly=t0)
-        ev = [perf(t0 + 2 * k) for k in range(1, 140)]
+        ev = [perf(t0 + 2 * k) for k in range(1, 140 if pf else 60)]
         for k in range(0, 28):   # vram every 10 s; DCS's own release at FLY +60 in both starts
             v = 24000 if k * 10 < 60 else 21500
             if trim and k * 10 >= at + 10:
@@ -488,6 +490,13 @@ with tempfile.TemporaryDirectory() as root:
           'exitcheck: unclosed dcs.log + crash file in the window + killed -> FAIL (old crash outside the window ignored)', sec)
     check('**INVALID**' in row(md, 'emptyskip2') and 'not judged' in section(md, 'emptyskip2'),
           'emptyskip2: covered=0 -> INVALID before any KILL; the render thread is printed as not judged (I1)', section(md, 'emptyskip2'))
+    # ---- test audit 2026-12-14: no perf line at the trim, one exit of three flown, the worker engaged but idle
+    rig = os.path.join(root, 'runp', 'rig'); logs = os.path.join(root, 'runp', 'dcslogs')
+    trim2(rig, pf=False); exitcheck(rig, logs, n=1); a1live(rig, evals=0)
+    p, md = readout(root, 'runp', [])
+    check('**NO DATA**' in row(md, 'trim2') and 'no perf line around the trim' in section(md, 'trim2'), 'trim2: perf lines stop before the trim -> NO DATA', section(md, 'trim2'))
+    check('**NO DATA**' in row(md, 'exitcheck') and 'PASS needs all 3' in section(md, 'exitcheck'), 'exitcheck: one of three exits flown -> NO DATA', section(md, 'exitcheck'))
+    check('**NO DATA**' in row(md, 'a1live') and 'no focus evaluation' in section(md, 'a1live'), 'a1live: engaged, zero evaluations -> NO DATA', section(md, 'a1live'))
     # ---- run 3: the pairs disagree; a clean tail but a crash file; a=3 missing
     rig = os.path.join(root, 'run3', 'rig'); logs = os.path.join(root, 'run3', 'dcslogs')
     a2(rig, rt_b=(1.0, 0.9), c_sd1=3.6, b_sd1=3.0); exitcheck(rig, logs, clean=True, crash=True)

@@ -53,7 +53,7 @@ def schedule(n):
 
 
 def make_arm(rig, eff=0.0, noise=0.05, n=24, cad=(0.0, 0.7, 0.3), skip=(), gov_line=False, unavailable=False, failed=0,
-             warped=True, rejects=0, cov_on=0.91, vram_on=-105, clean_exit=True, ofxr=True, seed=1):
+             warped=True, rejects=0, cov_on=0.91, vram_on=-105, clean_exit=True, ofxr=True, seed=1, fly=True, qv_to=None, rej_reset=False):
     """eff = DCS GPU busy ms per frame ON - OFF; cov_on = Quad Views' overlay % in ON (OFF 0.91)."""
     random.seed(seed)
     d = os.path.join(rig, f'fdmask_fdm_{ST}_off'); os.makedirs(d, exist_ok=True)
@@ -104,14 +104,18 @@ def make_arm(rig, eff=0.0, noise=0.05, n=24, cad=(0.0, 0.7, 0.3), skip=(), gov_l
                                 f'post scratch made 0'))
         t += 2.0
     write(d, 'DcsQvCull.log', ''.join(f'{ts(s)} {x}\n' for s, x in sorted(ev, key=lambda z: z[0])))
-    write(d, 'dcs.log', '2026-12-14 13:00:00.000 INFO    Dispatcher (Main): loadMission C:\\x\\census_germany_low.miz\n')
+    write(d, 'dcs.log', '2026-12-14 13:00:00.000 INFO    Dispatcher (Main): loadMission C:\\x\\census_germany_low.miz\n2026-12-08 12:59:00.000 INFO    DcsQvCull (Main): rig autostart: flying\n' if fly else '2026-12-14 13:00:00.000 INFO    Dispatcher (Main): loadMission C:\\x\\census_germany_low.miz\n')
     # Quad Views: one line every 30 s covering the 30 s before it
     qv, rej = [], 0
     s = T0 - 25
     while s <= t_end:
         on = word(s - 15) == 'on' and s - 30 >= T0 + 20 + 2 * AA
+        if qv_to and s > qv_to:
+            break
         if rejects and s > T0 + 600:
             rej = rejects
+        if rej_reset and s <= T0 + 600:
+            rej = 9
         pct = cov_on if on else 0.91
         stamp = (DAY + dt.timedelta(seconds=s)).strftime('%Y-%m-%d %H:%M:%S') + ' +0100'
         qv.append(f'{stamp}: DCSVR Far depth: 1350 frames, {1350 if warped else 0} warped (0 held), skipped 0 without depth and 0 at gain 0, '
@@ -177,6 +181,12 @@ if __name__ == '__main__':
     check(j['verdict'].startswith('NO-GO (Quad Views refused'), 'coverage rejects rise -> NO-GO (X1)', j['verdict'] + '\n' + md)
     j, md = run_of('cov', eff=-0.2, cov_on=0.60)
     check(j['verdict'].startswith('NO-GO (overlay coverage'), 'coverage ON 0.60 vs OFF 0.91 -> NO-GO (X2)', j['verdict'] + '\n' + md)
+    j, md = run_of('nofly', eff=-0.2, fly=False)
+    check(j['verdict'].startswith('NOT RESOLVED (no "rig autostart'), 'never flew -> NOT RESOLVED', j['verdict'] + '\n' + md)
+    j, md = run_of('qvcut', eff=-0.2, qv_to=T0 + 300)
+    check(j['verdict'] == 'INVALID' and 'V5' in md, 'Quad Views lines stop after two blocks -> INVALID (V5)', j['verdict'] + '\n' + md)
+    j, md = run_of('restart', eff=-0.2, rejects=4, rej_reset=True)
+    check(j['verdict'].startswith('NO-GO (Quad Views refused'), 'the reject count restarts at 0 -> still NO-GO (X1)', j['verdict'] + '\n' + md)
     j, md = run_of('exit', eff=-0.2, clean_exit=False)
     check(j['verdict'] == 'NOT RESOLVED (exit not proven clean)', 'no clean exit line -> NOT RESOLVED', j['verdict'] + '\n' + md)
     for tag, kw, want in (('early-ok', {}, 0), ('early-gov', {'gov_line': True}, 3), ('early-unavail', {'unavailable': True}, 3)):

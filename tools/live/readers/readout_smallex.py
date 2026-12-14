@@ -31,6 +31,10 @@ Rules:
     reads INVALID (mask checks not read).
   What a verdict means: GO or PASS = both keys may become defaults (the saving itself is the counted bench one; PASS shows it
     does no harm). NOT RESOLVED = no default from this flight. KILL = both stay 0 and are flown apart only on request.
+
+AMENDMENT 2026-12-14 evening (test audit Claude A12; labelled; no threshold changed): M1 is read only when each of its three
+counts is > 0 (blends, glass pixel shaders, kept targets); one kind never checked read exact before. fastrej's count check is
+now called "no visible loss" (2 % tolerance), see its amendment of the same day.
 """
 import os
 import re
@@ -59,12 +63,13 @@ def between(tl, marks, a, b):
 def mask_checks(ver, cen):
     """(m1, m2, notes): True / False / None (no data) from the lines of the verify phase and of the lean-on phase."""
     v = [tuple(int(x) for x in m.groups()) for l in ver for m in [VERIFY_RX.search(l)] if m]
-    checked, diff = sum(x[4] for x in v), sum(x[6] for x in v)
-    m1 = None if not v else (False if diff else (True if checked else None))
+    blends, glass, checked = (sum(x[i] for x in v) for i in (0, 2, 4))
+    diff = sum(max(x[6], x[1] + x[3] + x[5]) for x in v)
+    m1 = None if not v else (False if diff else (True if blends and glass and checked else None))
     k = [tuple(float(x) for x in m.groups()) for l in cen for m in [KEPT_RX.search(l)] if m and float(m[1]) + float(m[2]) > 0]
     share = sum(x[1] for x in k) / sum(x[0] + x[1] for x in k) if k else None
     m2 = None if share is None else share >= KEPT_MIN
-    return m1, m2, [f'M1 mask replays exact: {m1}: {len(v)} verify lines, {checked} kept targets checked, {diff} differences',
+    return m1, m2, [f'M1 mask replays exact: {m1}: {len(v)} verify lines, {blends} blends, {glass} glass shaders, {checked} kept targets checked, {diff} differences',
                     f'M2 mask replays engaged: {m2}: {len(k)} census lines, targets kept '
                     f'{"no data" if share is None else f"{100 * share:.1f} %"} of the emitter replays (need {100 * KEPT_MIN:.0f} %)']
 

@@ -66,7 +66,7 @@ def schedule(n):
 def finish_arm(d, rig, marks, ev):
     write(d, 'marks.tsv', 'time\tqpc\tlabel\n' + ''.join(f'{iso(s)}\t{int(s * 1e7)}\t{lab}\n' for s, lab in sorted(marks)))
     write(d, 'DcsQvCull.log', ''.join(f'{ts(s)} {x}\n' for s, x in sorted(ev, key=lambda z: z[0])))
-    write(d, 'dcs.log', '2026-12-08 13:00:00.000 INFO    Dispatcher (Main): loadMission C:\\x\\heavy_germany_f4.miz\n'
+    write(d, 'dcs.log', '2026-12-08 13:00:00.000 INFO    Dispatcher (Main): loadMission C:\\x\\heavy_germany_f4.miz\n2026-12-08 12:59:00.000 INFO    DcsQvCull (Main): rig autostart: flying\n'
           '2026-12-08 14:00:00.000 INFO    EDCORE (Main): === Log closed.\n')
     with open(os.path.join(rig, 'steps.log'), 'a', encoding='utf-8') as fh:
         print(f'{DAY + dt.timedelta(seconds=max(s for s, _ in marks) + 27):%Y-%m-%d %H:%M:%S} {os.path.basename(d)} DCS closed normally', file=fh)
@@ -148,6 +148,9 @@ def make_fg(rig, switched=False, pinned=True, on=True, end_at=None):
         ev.append((t, 'perf: fps=30.0 ft p50/p95=33.3/36.0 ms render-thread busy=70% gpu util=78% (dcs 72%) verdict=capped 30.0 fps = 90/3 (0 s GPU, 0 CPU, 2 capped, 0 mixed of 2) engine=on governor=0 views=4'))
         t += 2.0
     finish_arm(d, rig, marks, ev)
+    t0 = T0 - 70      # OFXR cadence 3 seconds: frame generation ran
+    write(d, f'ofxr-bridge-flight-{DAY + dt.timedelta(seconds=t0):%Y%m%d-%H%M%S}-pid1.log', ''.join(
+        f'seq={i} ms={(s - t0) * 1000.0:.3f} tid=7 phase=I op=adaptive_throughput result=6 dur_us=0 a={30 << 32} b=0 c=0\n' for i, s in enumerate(range(T0 - 60, int(t_end)))))
     return d
 
 

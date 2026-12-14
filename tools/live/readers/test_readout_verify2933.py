@@ -143,6 +143,7 @@ def main():
         # CPU Opt rows
         case(tmp, 'nocpu', 'cpu_init', cpu=False)
         case(tmp, 'cpustale', 'cpu_init', meta={'writtenThisStart': False, 'started': iso(T0 - 160), 'lastWrite': iso(T0 - 9000)})
+        case(tmp, 'cpunometa', 'cpu_init', meta={'lastWrite': iso(T0)})
         case(tmp, 'terrskip', 'cpu_terrain', cpu=[CPU[0], CPU[2], CPU[4]])
         case(tmp, 'terrbuild', 'cpu_terrain', cpu=[CPU[0].replace('terrain=deferred', 'terrain=flat_hash@0x15870(ins=0x105f0,by=build_2.9.32[0x1])'), CPU[2], CPU[4]])
         j, md = case(tmp, 'terrinit', None, want='PASS', cpu=[CPU[0].replace('terrain=deferred', 'terrain=flat_hash@0x15870(ins=0x105f0,by=content)')
