@@ -134,8 +134,10 @@ changed).
    (service procedure, StartType stays Automatic), the lock removed.
 7. It writes `results.json`, `REPORT.md` (a table per scene, plus the restore list), `GATE.md` and `GATE.json`
    (compare-matrix against `-Baseline`, or the cost rule alone). `scripts/upload-release.ps1` reads `results.json`
-   and the gate's verdict (`GATE.json`, or `GATE.md` of an older run) and uploads a version only when its newest run that
-   is not partial passed and flew the package's own `DcsVr.Core.dll` (`coreSha256`).
+   and `GATE.json` and uploads a version only when its newest run that is not partial measured every scene of
+   `matrix.json`, passed against a baseline that measured them all too, and flew the `DcsVr.Core.dll` and
+   `DcsQvCullPayload.dll` inside the published ZIP. An older `GATE.json` that does not name the baseline's scenes: run
+   `compare-matrix.ps1` again.
 
 The run keeps `run-record.json` in its folder, updated as it changes things (lock text, CLI under test, app state and
 the version that had applied the profile, ATMOSX off, screen-saver key set, simulated head, finished).
@@ -168,7 +170,7 @@ to DCS and never steals focus.
 |---|---|
 | regression | a part's effect on render-thread ms/frame or p95 frame time (change % ON vs its OFF arm, same flight) grew by more than max(2 x sqrt(SE_baseline² + SE_current²), 3 %) percentage points |
 | cost | in the current run, a part's render-thread change vs its OFF arm is above +2 % **and** above 2 SE |
-| missing | a scene or part of the baseline, or one listed in the current run, was not measured (failed scene, skipped bench) |
+| missing | a scene or part of the baseline, or one listed in the current run, was not measured (failed scene, skipped bench); or render-thread ms or p95 cannot be judged in either run: absent, fewer than 4 pairs, no SE or one above 10 %; or the water skip never engaged |
 
 The rule compares the change % (the effect measured inside one flight), not absolute milliseconds between two runs.
 Between flights the scene, DCS version and streaming move the absolute numbers by more than the parts' own effects

@@ -77,7 +77,7 @@ function Test-MatrixDefinition($M) {
   }
   foreach ($k in 'render_thread_ms', 'p95_ms') { if (-not $M.metrics.$k) { $p.Add("metrics.$k missing") } }
   $g = $M.gate
-  foreach ($k in 'regressionSeFactor', 'regressionFloorPct', 'costMaxPct', 'costSeFactor') { if ($null -eq $g.$k) { $p.Add("gate.$k missing") } }
+  foreach ($k in 'regressionSeFactor', 'regressionFloorPct', 'costMaxPct', 'costSeFactor', 'minPairs', 'maxSePct') { if ($null -eq $g.$k) { $p.Add("gate.$k missing") } }
   foreach ($k in @($g.regressionMetrics)) { if (-not $M.metrics.$k) { $p.Add("gate.regressionMetrics: '$k' is not in metrics") } }
   , $p
 }
@@ -200,14 +200,22 @@ function Get-SceneParts($M, [string]$RunDir, [string]$DevDir) {
 #  regression: a part's measured effect (change %, ON vs its OFF arm, same flight) of a regression metric grew by more
 #              than max(SeFactor * sqrt(SE_b^2 + SE_c^2), FloorPct) percentage points;
 #  cost:       in Current, a part's render-thread change vs its OFF arm is above +CostMaxPct and above CostSeFactor * SE;
-#  missing:    a scene or part the baseline has, or the current run lists, is not measured in Current.
+#  missing:    a scene or part the baseline has, or the current run lists, is not measured in Current; or a judged metric
+#              cannot be judged, in Current or in the baseline: absent, under MinPairs pairs, no SE or one above MaxSePct
+#              (2 SE of noise would hide any cost or regression); or the part under test never engaged (water).
 # Each finding: scene, part, metric, rule, flag (bool), text. Notes (flag false) say what could not be compared.
 function Compare-MatrixResults($Baseline, $Current, $Gate) {
   $found = [Collections.Generic.List[object]]::new()
   $add = { param($s, $p, $m, $rule, [bool]$flag, $t) $found.Add([pscustomobject]@{ scene = $s; part = $p; metric = $m; rule = $rule; flag = $flag; text = $t }) }
   $num = { param($x) if ($null -eq $x) { $null } else { [double]$x } }
-  $g = [ordered]@{ regressionMetrics = @('render_thread_ms', 'p95_ms'); regressionSeFactor = 2.0; regressionFloorPct = 3.0; costMetric = 'render_thread_ms'; costMaxPct = 2.0; costSeFactor = 2.0 }
+  $g = [ordered]@{ regressionMetrics = @('render_thread_ms', 'p95_ms'); regressionSeFactor = 2.0; regressionFloorPct = 3.0; costMetric = 'render_thread_ms'; costMaxPct = 2.0; costSeFactor = 2.0; minPairs = 4; maxSePct = 10.0 }
   if ($Gate) { foreach ($gp in $Gate.PSObject.Properties) { $g[$gp.Name] = $gp.Value } }
+  # Why a metric cannot be judged; $null when it can.
+  $unusable = { param($m)
+    if ($null -eq $m.changePct) { 'no change %' }
+    elseif ($null -eq $m.nPairs -or [int]$m.nPairs -lt [int]$g.minPairs) { "$([int]$m.nPairs) pair(s), at least $($g.minPairs) needed" }
+    elseif ($null -eq $m.sePct) { 'no standard error' }
+    elseif ([double]$m.sePct -gt [double]$g.maxSePct) { "standard error $('{0:N1}' -f [double]$m.sePct) %, at most $($g.maxSePct) %" } }
   $bScenes = @{}; if ($Baseline) { foreach ($s in @($Baseline.scenes)) { $bScenes[[string]$s.id] = $s } }
   $cScenes = @{}; foreach ($s in @($Current.scenes)) { $cScenes[[string]$s.id] = $s }
   foreach ($id in @($bScenes.Keys | Where-Object { -not $cScenes.ContainsKey($_) })) { & $add $id '*' '' 'missing' $true 'scene in the baseline, not in the current results' }
@@ -222,8 +230,10 @@ function Compare-MatrixResults($Baseline, $Current, $Gate) {
       $cOk = $cp -and $cp.status -eq 'ok'; $bOk = $bp -and $bp.status -eq 'ok'
       if (-not $cOk) { if ($cs.status -eq 'ok' -or $bOk) { & $add $id $pn '' 'missing' $true "part not measured$(if ($cp.why) { ": $($cp.why)" })" }; continue }
       # cost vs the OFF arm (stock, or observe for the prefetch fix), current alone
-      $cm = $cp.metrics.([string]$g.costMetric)
-      if ($cm) {
+      if ($cp.engaged -is [bool] -and -not $cp.engaged) { & $add $id $pn '' 'missing' $true 'the part under test never engaged in its ON blocks' }
+      $cm = $cp.metrics.([string]$g.costMetric); $costWhy = if ($cm) { & $unusable $cm } else { 'not measured' }
+      if ($costWhy) { & $add $id $pn $g.costMetric 'missing' $true "$($g.costMetric) cannot be judged: $costWhy" }
+      else {
         $ch = & $num $cm.changePct; $se = & $num $cm.sePct
         $over = $ch -gt [double]$g.costMaxPct -and ($null -eq $se -or $ch -gt [double]$g.costSeFactor * $se)
         $seT = if ($null -ne $se) { '{0:N2}' -f $se } else { 'n/a' }
@@ -233,7 +243,11 @@ function Compare-MatrixResults($Baseline, $Current, $Gate) {
       if (-not $bOk) { & $add $id $pn '' 'note' $false "no baseline for this part$(if ($bp.why) { " ($($bp.why))" })"; continue }
       foreach ($mk in @($g.regressionMetrics)) {
         $c = $cp.metrics.$mk; $b = $bp.metrics.$mk
-        if (-not $c -or -not $b) { & $add $id $pn $mk 'note' $false "$mk not in $(if (-not $c) { 'current' } else { 'baseline' })"; continue }
+        if ($mk -eq $g.costMetric -and $costWhy) { continue }   # flagged above
+        # The water part has no p95 in either run (its csv holds means); a bench part always has one.
+        if (-not $c -and -not $b -and $cp.PSObject.Properties['engaged']) { & $add $id $pn $mk 'note' $false "$mk not measured for this part"; continue }
+        $why = if (-not $c) { 'not in current' } elseif ($w = & $unusable $c) { $w } elseif (-not $b) { 'not in the baseline' } elseif ($w = & $unusable $b) { "in the baseline: $w" } else { $null }
+        if ($why) { & $add $id $pn $mk 'missing' $true "$mk cannot be judged: $why"; continue }
         $cc = & $num $c.changePct; $bc = & $num $b.changePct; $cse = & $num $c.sePct; $bse = & $num $b.sePct
         $comb = if ($null -ne $cse -and $null -ne $bse) { [Math]::Sqrt($cse * $cse + $bse * $bse) } else { $null }
         $thr = [Math]::Max($(if ($null -ne $comb) { [double]$g.regressionSeFactor * $comb } else { 0 }), [double]$g.regressionFloorPct)
