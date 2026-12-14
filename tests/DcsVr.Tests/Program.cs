@@ -749,6 +749,15 @@ Test("Release scripts: a signed release is uploaded only after test-release.ps1 
     var folder = Path.Combine(root, "upload-release"); Directory.CreateDirectory(folder);
     foreach (var name in new[] { $"DcsControl-{version}-Setup.exe", $"DcsControl-{version}-win-x64.zip" })
         foreach (var side in new[] { "", ".sha256", ".sig" }) File.WriteAllText(Path.Combine(folder, name + side), "fixture " + name + side);
+    // The release ZIP holds the two files the flight matrix must have flown.
+    void Zip(string comment)
+    {
+        using var zip = new ZipArchive(File.Create(Path.Combine(folder, $"DcsControl-{version}-win-x64.zip")), ZipArchiveMode.Create); zip.Comment = comment;
+        foreach (var (entry, text) in new[] { ("DcsVr.Core.dll", "core"), ("components/dcsqvcull/DcsQvCullPayload.dll", "payload") })
+            using (var writer = new StreamWriter(zip.CreateEntry($"DcsControl-{version}-win-x64/files/{entry}").Open())) writer.Write(text);
+    }
+    Zip("first");
+    string coreHash = Hashing.BytesSha256("core"u8).ToLowerInvariant(), payloadHash = Hashing.BytesSha256("payload"u8).ToLowerInvariant();
     // Overnight review 2026-12-01: the sources ZIP is required, and only a -Sign build's files are uploaded.
     foreach (var side in new[] { "", ".sha256" }) File.WriteAllText(Path.Combine(folder, $"DcsControl-{version}-sources.zip" + side), "fixture sources" + side);
     void Built(bool signed) => File.WriteAllText(Path.Combine(folder, $"DcsControl-{version}-build.json"),
@@ -764,17 +773,18 @@ Test("Release scripts: a signed release is uploaded only after test-release.ps1 
     catch (System.ComponentModel.Win32Exception) { }
     var commit = tagCommit.Length >= 40 ? tagCommit : new string('a', 40);
     string Fixture(string name, string text) { var path = Path.Combine(folder, name); File.WriteAllText(path, text); return path; }
-    var passingSuite = Fixture("suite-pass.json", "{\"total\":10,\"passed\":9,\"failed\":[],\"requireAll\":false,\"skipped\":[{\"test\":\"A test\",\"reason\":\"no pwsh\"}]}");
+    var passingSuite = Fixture("suite-pass.json", "{\"total\":10,\"passed\":9,\"failed\":[],\"requireAll\":false,\"skipped\":[{\"test\":\"Lua actual DCS parse and patch without writing\",\"reason\":\"opt-in\"}]}");
     var failingSuite = Fixture("suite-fail.json", "{\"total\":10,\"passed\":9,\"failed\":[\"Broken test\"],\"requireAll\":false,\"skipped\":[]}");
     var onlySuite = Fixture("suite-only.json", "{\"total\":3,\"only\":\"Release\",\"passed\":3,\"failed\":[],\"requireAll\":false,\"skipped\":[]}");
     var notes = Fixture("notes.md", $"# {version.Replace('-', ' ')}\n\n## Compatibility\n");
     var oldNotes = Fixture("notes-old.md", "# 0.0.1 preview\n");
-    string Matrix(string name, string cli, bool partial, string? verdict, string created = "2026-11-29T10:00:00", string? core = null, string group = "matrix", bool baseline = true, string? payload = null, string? payloadFrom = null)
+    var scenes = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(Path.Combine(workspace, "tools/release-matrix/matrix.json")))!["scenes"]!.AsArray().Select(s => (string)s!["id"]!).ToArray();
+    string Matrix(string name, string cli, bool partial, string? verdict, string created = "2026-11-29T10:00:00", string? core = null, string group = "matrix", bool baseline = true, string? payload = null, string payloadFrom = "installed by the package")
     {
         var run = Directory.CreateDirectory(Path.Combine(folder, group, name)).FullName;
-        var extra = (core is null ? "" : $",\"coreSha256\":\"{core}\"") + (payload is null ? "" : $",\"payloadSha256\":\"{payload}\"") + (payloadFrom is null ? "" : $",\"payloadFrom\":\"{payloadFrom}\"");
-        File.WriteAllText(Path.Combine(run, "results.json"), $"{{\"schema\":1,\"partial\":{(partial ? "true" : "false")},\"created\":\"{created}\",\"package\":{{\"cliVersion\":\"DCS Control {cli}\"{extra}}}}}");
-        if (verdict is not null) File.WriteAllText(Path.Combine(run, "GATE.json"), $"{{\"verdict\":\"{verdict}\",\"flags\":0,\"baseline\":{(baseline ? "{\"label\":\"previous\",\"cliVersion\":\"DCS Control 0.0.1-preview\",\"created\":\"2026-11-01T10:00:00\"}" : "null")}}}");
+        var extra = $",\"coreSha256\":\"{core ?? coreHash}\",\"payloadSha256\":\"{payload ?? payloadHash}\",\"payloadFrom\":\"{payloadFrom}\"";
+        File.WriteAllText(Path.Combine(run, "results.json"), $"{{\"schema\":1,\"partial\":{(partial ? "true" : "false")},\"created\":\"{created}\",\"package\":{{\"cliVersion\":\"DCS Control {cli}\"{extra}}},\"scenes\":[{string.Join(",", scenes.Select(s => $"{{\"id\":\"{s}\",\"status\":\"ok\"}}"))}]}}");
+        if (verdict is not null) File.WriteAllText(Path.Combine(run, "GATE.json"), $"{{\"verdict\":\"{verdict}\",\"flags\":0,\"baseline\":{(baseline ? "{\"label\":\"previous\",\"cliVersion\":\"DCS Control 0.0.1-preview\",\"created\":\"2026-11-01T10:00:00\",\"partial\":false,\"scenes\":[" + string.Join(",", scenes.Select(s => $"\"{s}\"")) + "]}" : "null")}}}");
         return Path.Combine(run, "results.json");
     }
     var matrixPass = Matrix("pass", version, false, "pass"); var matrixFail = Matrix("fail", version, false, "fail");
@@ -801,12 +811,12 @@ Test("Release scripts: a signed release is uploaded only after test-release.ps1 
     }
     (int Exit, string Output) Check(params string[] extra) => Run(new[] { "-CheckOnly" }.Concat(extra.Contains("-ReleaseNotes") ? [] : new[] { "-ReleaseNotes", notes }).Concat(extra.Contains("-MatrixResults") ? [] : new[] { "-MatrixResults", matrixPass }).Concat(extra).ToArray())!.Value;
     bool Record(string? suite = null, string? recordCommit = null, string? manifest = null) =>
-        Run(new[] { "-RecordTested", "-Commit", recordCommit ?? commit, "-ManifestCommit", manifest ?? recordCommit ?? commit }.Concat(suite is null ? [] : new[] { "-SuiteResult", suite }).ToArray()) is { Exit: 0 };
+        Run(new[] { "-RecordTested", "-NeuralCases", "2", "-Commit", recordCommit ?? commit, "-ManifestCommit", manifest ?? recordCommit ?? commit }.Concat(suite is null ? [] : new[] { "-SuiteResult", suite }).ToArray()) is { Exit: 0 };
     if (Run("-CheckOnly") is not { } untested) { Skip("pwsh is not on PATH"); return; }
     Require(untested.Exit != 0 && untested.Output.Contains("No passing scripts/test-release.ps1 -Publish run", StringComparison.Ordinal), "no record, no upload: " + untested.Output);
     Require(Record(passingSuite) && Check() is var tested && tested.Exit == 0 && tested.Output.Contains("are the ones test-release.ps1 -Publish passed", StringComparison.Ordinal)
-        && tested.Output.Contains("9 of 10 passed, 1 skipped", StringComparison.Ordinal) && tested.Output.Contains("SKIP A test: no pwsh", StringComparison.Ordinal), "the files tested pass, skips listed");
-    File.WriteAllText(Path.Combine(folder, $"DcsControl-{version}-win-x64.zip"), "rebuilt");
+        && tested.Output.Contains("9 of 10 passed, 1 skipped", StringComparison.Ordinal) && tested.Output.Contains("SKIP Lua actual DCS parse and patch without writing: opt-in", StringComparison.Ordinal), "the files tested pass, skips listed");
+    Zip("rebuilt");
     Require(Check() is { } rebuilt && rebuilt.Exit != 0 && rebuilt.Output.Contains($"DcsControl-{version}-win-x64.zip", StringComparison.Ordinal) && rebuilt.Output.Contains("Changed since", StringComparison.Ordinal), "a file changed since the test stops it");
     Built(true);
     Require(Record(passingSuite) && Check() is { Exit: 0 }, "tested again, it passes");
@@ -840,17 +850,10 @@ Test("Release scripts: a signed release is uploaded only after test-release.ps1 
     var matrixNoBaseline = Matrix("no-baseline", version, false, "pass", baseline: false);
     Require(Check("-MatrixResults", matrixNoBaseline) is var noBaseline && noBaseline.Exit != 0 && noBaseline.Output.Contains("without -Baseline", StringComparison.Ordinal), "a run without a baseline stops it: " + noBaseline.Output);
     Require(Check("-MatrixResults", matrixNoBaseline, "-MatrixWaiver", "first matrix") is var waivedBaseline && waivedBaseline.Exit == 0 && waivedBaseline.Output.Contains("first matrix", StringComparison.Ordinal), "a waiver lets a run without a baseline");
-    // A GATE.json from an older compare-matrix.ps1 has no baseline key: GATE.md answers.
-    string OldGate(string name, string baselineLine)
-    {
-        var results = Matrix(name, version, false, null);
-        var run = Path.GetDirectoryName(results)!;
-        File.WriteAllText(Path.Combine(run, "GATE.json"), "{\"verdict\":\"pass\",\"flags\":0,\"warnings\":[],\"findings\":[]}");
-        File.WriteAllText(Path.Combine(run, "GATE.md"), $"# Release matrix gate\n\n**Verdict: PASS**\n\n{baselineLine}\n");
-        return results;
-    }
-    Require(Check("-MatrixResults", OldGate("old-gate-baseline", "Baseline: 0.7.0 (DCS Control 0.7.0-preview, 2026-11-24)")) is var oldBase && oldBase.Exit == 0, "an older GATE.json with a baseline named in GATE.md passes: " + oldBase.Output);
-    Require(Check("-MatrixResults", OldGate("old-gate-none", "Baseline: none")) is var oldNone && oldNone.Exit != 0 && oldNone.Output.Contains("without -Baseline", StringComparison.Ordinal), "an older GATE.json with \"Baseline: none\" in GATE.md stops it: " + oldNone.Output);
+    // A GATE.json from an older compare-matrix.ps1 does not say which scenes its baseline measured: compare again.
+    var oldGate = Matrix("old-gate", version, false, "pass"); var oldGateJson = Path.Combine(Path.GetDirectoryName(oldGate)!, "GATE.json");
+    File.WriteAllText(oldGateJson, "{\"verdict\":\"pass\",\"flags\":0,\"baseline\":{\"label\":\"previous\"}}");
+    Require(Check("-MatrixResults", oldGate) is var oldBase && oldBase.Exit != 0 && oldBase.Output.Contains("compare-matrix.ps1 again", StringComparison.Ordinal), "a baseline of unknown scenes stops it: " + oldBase.Output);
     var matrixGivenPayload = Matrix("given-payload", version, false, "pass", payload: new string('f', 64), payloadFrom: "given (-Payload)");
     Require(Check("-MatrixResults", matrixGivenPayload) is var givenPayload && givenPayload.Exit != 0 && givenPayload.Output.Contains("did not install", StringComparison.Ordinal), "a run with a given payload stops it: " + givenPayload.Output);
     // The tag, the published releases and the release's assets.
@@ -892,13 +895,10 @@ Test("Release scripts: a signed release is uploaded only after test-release.ps1 
     var newestPass = Matrix("b-newer-pass", version, false, "pass", "2027-01-02T10:00:00", group: "runs-newest-passes");
     Matrix("c-newest-partial", version, true, "fail", "2027-01-03T10:00:00", group: "runs-newest-passes");
     Require(Check("-MatrixResults", Path.GetDirectoryName(Path.GetDirectoryName(newestPass))!) is var newestPasses && newestPasses.Exit == 0 && newestPasses.Output.Contains("b-newer-pass", StringComparison.Ordinal), "a newer pass after a failure counts; a partial run decides nothing: " + newestPasses.Output);
-    var coreDll = Path.Combine(Directory.CreateDirectory(Path.Combine(folder, $"DcsControl-{version}-win-x64", "files")).FullName, "DcsVr.Core.dll"); File.WriteAllText(coreDll, "core fixture");
-    var coreHash = Hashing.FileSha256(coreDll).ToLowerInvariant();
     var flewThis = Matrix("flew-this", version, false, "pass", core: coreHash); var flewOther = Matrix("flew-other", version, false, "pass", core: new string('e', 64));
     Require(Check("-MatrixResults", flewThis) is { Exit: 0 }, "the matrix flew this build");
     Require(Check("-MatrixResults", flewOther) is var otherBuild && otherBuild.Exit != 0 && otherBuild.Output.Contains("flew another build", StringComparison.Ordinal), "a matrix of another build stops it: " + otherBuild.Output);
     Require(Check("-MatrixResults", flewOther, "-MatrixWaiver", "core rebuilt for a typo") is var waivedCore && waivedCore.Exit == 0 && waivedCore.Output.Contains("flew another build", StringComparison.Ordinal) && waivedCore.Output.Contains("core rebuilt for a typo", StringComparison.Ordinal), "a waiver lets it, and says both: " + waivedCore.Output);
-    File.Delete(coreDll);
     File.Delete(Path.Combine(folder, $"DcsControl-{version}-Setup.exe.sig"));
     Require(Check() is { } unsigned && unsigned.Exit != 0 && unsigned.Output.Contains("Missing release file", StringComparison.Ordinal), "an unsigned setup is never uploaded");
 });

@@ -1,17 +1,15 @@
 # The release gates that read records rather than build anything (opt-review 2026-12-13, COVERAGE gaps 1, 2, 3, 6):
 #   . (Join-Path $PSScriptRoot 'release-gates.ps1')
-#   Get-NativeSkipProblems   - DCS-dependent native checks that SKIPPED (no DCS install, no stock shaders), less the
-#                              committed allowlist scripts/release-skip-allow.txt (build-release.ps1 -Sign refuses them)
+#   Get-NativeSkipProblems   - every native check that did not run (SKIP lists of the builds), less the committed
+#                              allowlist scripts/release-skip-allow.txt (build-release.ps1 -Sign refuses them)
+#   Get-StampSkipProblems    - the same for the prebuilt OFXR and Quad Views (the "skipped" line of their stamps)
+#   Get-SuiteSkipProblems    - the same for the C# suite of the release test (upload-release.ps1 refuses them)
 #   Get-OpenReleaseBlockers  - Retest queue rows of docs/MEASUREMENTS.md with "Blocks release" yes and not closed
 #                              (upload-release.ps1 refuses them)
 #   Add-ReleaseWaiver        - an override that was used, written into DcsControl-<version>-build.json ("waivers"), so
 #                              no gate is lifted without a trace
 # Every override has a reason text; nothing here lifts a gate by itself.
 
-# A SKIP line of a check that needed DCS's own files: the install (DCS_BIN, its DLLs), its shaders (fxo, the stock
-# DXBC extracted from fxo.edcz, this PC's shader caches) or its sources. Checks that skip for other reasons (no WARP
-# device, no hardware GPU, a live dump not taken yet) are not release gates here.
-$DcsDependentSkipPattern = '(?i)(\bdcs(_bin|_root)?\b|\bDCS''s\b|ed_sound|edterrain|NGModel|GraphicsCore|dx11backend|shader cache|metashaders|metacache|\.fxo\b|fxo\.edcz|shader sources|QV_R34_STOCK_DIR|QV_R36_STOCK_DIR|QV_ASUB_DXBC|stock bytecode)'
 # The allowlist: one entry per line, "<regular expression> # <reason>" (the reason is required); # lines and blank
 # lines are comments. A SKIP line matching an entry is allowed. Keep it small: each entry is a check a release
 # accepts not running on the release PC.
@@ -30,42 +28,68 @@ function Read-ReleaseSkipAllowlist([string]$Path) {
         [pscustomobject]@{ Regex = $regex; Reason = $text.Substring($at + 3).Trim(); Line = $n }
     })
 }
+# Splits what did not run into the entries the allowlist names (with their reason) and the rest, the problems.
+function Split-AllowedSkips([string[]]$Found, [object[]]$Allow) {
+    $problems = [Collections.Generic.List[string]]::new(); $allowed = [Collections.Generic.List[string]]::new()
+    foreach ($item in $Found) {
+        $entry = @($Allow | Where-Object { $item -match $_.Regex }) | Select-Object -First 1
+        if ($entry) { $allowed.Add("$item (allowed: $($entry.Reason))") } else { $problems.Add($item) }
+    }
+    [pscustomobject]@{ Problems = @($problems); Allowed = @($allowed); Missing = @() }
+}
 # What a signed release refuses, from the native build logs and skip lists of this release:
 #   - "NO DCS INSTALL FOUND" (scripts/test-cache.ps1) in the DcsQvCull or dcs-cpu-opt build log;
 #   - "DcsQvCull tests: QV_... not set" (a stock kernel missing from fxo.edcz) in the DcsQvCull log;
-#   - a DCS-dependent SKIP in the DcsQvCull skip list (both ctest runs, artifacts/native/dcsqvcull/test-skips.txt);
-#   - any SKIP of the dcs-cpu-opt tests (every one of them is a DCS check: its skip log, test-skips.txt).
+#   - any line of a test-skips.txt: each build writes one when its tests run, empty when nothing skipped.
 # Each is a problem unless an allowlist entry matches its text. Returns { Problems; Allowed; Missing }: Missing names a
-# skip list that was not written (the tests did not run in this build, or an older build script).
+# skip list that was not written (the tests did not run, so whether they skip is not known).
+$NativeSkipLists = @('dcsqvcull', 'dcs-cpu-opt', 'pupil-shift', 'binaural')
 function Get-NativeSkipProblems([string]$NativeRoot, [object[]]$Allow) {
     if ($null -eq $Allow) { $Allow = Read-ReleaseSkipAllowlist }
     $found = [Collections.Generic.List[string]]::new(); $missing = [Collections.Generic.List[string]]::new()
-    foreach ($name in 'dcsqvcull', 'dcs-cpu-opt') {
+    foreach ($name in $NativeSkipLists) {
         $log = Join-Path $NativeRoot "$name-release.log"
         if (Test-Path -LiteralPath $log) {
             foreach ($hit in @(Select-String -LiteralPath $log -Pattern 'NO DCS INSTALL FOUND', 'DcsQvCull tests: QV_\w+ not set' | ForEach-Object { $_.Line.Trim() } | Select-Object -Unique)) {
                 $found.Add("$name log: $($hit -replace '^WARNING:\s*', '')")
             }
         }
+        $list = Join-Path $NativeRoot "$name/test-skips.txt"
+        if (-not (Test-Path -LiteralPath $list)) { $missing.Add("artifacts/native/$name/test-skips.txt"); continue }
+        foreach ($line in @(Get-Content -LiteralPath $list | ForEach-Object { $_.Trim() } | Where-Object { $_ } | Select-Object -Unique)) { $found.Add("${name}: SKIP $($line -creplace '^SKIP:?\s*', '')") }
     }
-    $qvSkips = Join-Path $NativeRoot 'dcsqvcull/test-skips.txt'
-    if (Test-Path -LiteralPath $qvSkips) {
-        foreach ($line in @(Get-Content -LiteralPath $qvSkips | ForEach-Object { $_.Trim() } | Where-Object { $_ } | Select-Object -Unique)) {
-            if ($line -match $DcsDependentSkipPattern) { $found.Add("dcsqvcull: $line") }
-        }
-    } else { $missing.Add('artifacts/native/dcsqvcull/test-skips.txt') }
-    $cpuSkips = Join-Path $NativeRoot 'dcs-cpu-opt/test-skips.txt'
-    if (Test-Path -LiteralPath $cpuSkips) {
-        foreach ($line in @(Get-Content -LiteralPath $cpuSkips | ForEach-Object { $_.Trim() } | Where-Object { $_ } | Select-Object -Unique)) { $found.Add("dcs-cpu-opt: SKIP $line") }
-    }
-    $problems = [Collections.Generic.List[string]]::new(); $allowed = [Collections.Generic.List[string]]::new()
-    foreach ($item in $found) {
-        $entry = @($Allow | Where-Object { $item -match $_.Regex }) | Select-Object -First 1
-        if ($entry) { $allowed.Add("$item (allowed: $($entry.Reason))") } else { $problems.Add($item) }
-    }
-    [pscustomobject]@{ Problems = @($problems); Allowed = @($allowed); Missing = @($missing) }
+    $result = Split-AllowedSkips $found $Allow
+    $result.Missing = @($missing)
+    return $result
+}
+# $Stamps: component name -> its stamp's "skipped" text (Get-BuildStamp's Skipped): "none", "SKIP a; SKIP b", or nothing
+# (a stamp from before the line existed: not known, so refused).
+function Get-StampSkipProblems([Collections.IDictionary]$Stamps, [object[]]$Allow) {
+    if ($null -eq $Allow) { $Allow = Read-ReleaseSkipAllowlist }
+    $found = @(foreach ($name in $Stamps.Keys) {
+        if ($Stamps[$name] -eq 'none') { continue }
+        foreach ($one in @("$($Stamps[$name])" -split ';' | ForEach-Object { $_.Trim() } | Where-Object { $_ })) { "${name}: SKIP $($one -creplace '^SKIP:?\s*', '')" }
+    })
+    $result = Split-AllowedSkips $found $Allow
+    $result.Missing = @($Stamps.Keys | Where-Object { -not $Stamps[$_] } | ForEach-Object { "the skipped tests in the $_ build stamp" })
+    return $result
+}
+# $Suite: the release test's record of the C# suite (skipped: "<test>: <reason>" strings).
+function Get-SuiteSkipProblems($Suite, [object[]]$Allow) {
+    if ($null -eq $Allow) { $Allow = Read-ReleaseSkipAllowlist }
+    Split-AllowedSkips @($Suite.skipped | Where-Object { $_ } | ForEach-Object { "suite: SKIP $_" }) $Allow
 }
 
+# The component files that can land in DCS's folders and are built here (KnownComponents.txt; build-release.ps1's
+# $recordedComponents, less the pinned Cheeky archive's): name in the list, path in the checkout, sources that make it.
+$RecordedComponentFiles = @(
+    @{ Name = 'cheeky-focus/dxgi.dll'; Path = '.cache/packages/cheeky/dxgi.dll' }
+    @{ Name = 'cheeky-focus/CheekyFoveatedDLSS/CheekyFoveatedDLSSHost.dll'; Path = 'artifacts/native/cheeky/bin/Release/CheekyFoveatedDLSS/CheekyFoveatedDLSSHost.dll' }
+    @{ Name = 'cheeky-focus/CheekyFoveatedDLSS/CheekyFoveatedDLSSRuntime.dll'; Path = 'artifacts/native/cheeky/bin/Release/CheekyFoveatedDLSS/CheekyFoveatedDLSSRuntime.dll' }
+    @{ Name = 'dcsqvcull/DcsQvCull.lua'; Path = 'native/dcsqvcull/lua/DcsQvCull.lua' }
+    @{ Name = 'dcsqvcull/DcsQvCull.dll'; Path = 'artifacts/native/dcsqvcull/DcsQvCull.dll'; Sources = @('native/dcsqvcull/src/loader.cpp', 'native/dcsqvcull/CMakeLists.txt') }
+    @{ Name = 'dcsqvcull/DcsQvCullPayload.dll'; Path = 'artifacts/native/dcsqvcull/DcsQvCullPayload.dll'; Sources = @('native/dcsqvcull/src', 'native/dcsqvcull/CMakeLists.txt', 'native/binaural/src', 'native/binaural/include', 'native/binaural/data') }
+    @{ Name = 'dcsqvcull/dcs_cpu_opt.dll'; Path = 'artifacts/native/dcs-cpu-opt/x86_64-pc-windows-msvc/release/dcs_cpu_opt.dll'; Sources = @('native/dcs-cpu-opt/src', 'native/dcs-cpu-opt/Cargo.toml', 'native/dcs-cpu-opt/Cargo.lock') })
 # The Retest queue (docs/MEASUREMENTS.md, "## Retest queue" up to the next "## " heading): every table row whose
 # "Blocks release" cell starts with yes and whose State does not start with done, closed or PASS (markdown emphasis
 # ignored: "**PASS 12-13**" is closed, "ready (pre-flight FAIL 0)" is open). Returns { Id; Item; State }.

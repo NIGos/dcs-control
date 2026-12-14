@@ -152,8 +152,9 @@ that dot-source `quiet-lock.ps1` find it with `DCSC_QUIET_LOCK_SCRIPT`.
   needs that does not take a build, and reads only: the version in every file that carries it, a clean tree, the
   signing key, the prebuilt components and the files the package copies, the upgrade fixtures, DCS and DCS Control
   closed, the pilot-busy flag, the tag, the GitHub release, `tools/check_levers_doc.py` (its failure fails a release
-  to publish), the Retest queue's open release blockers (fail at `-Stage Upload`, warn before), and whether
-  `KnownComponents.txt` will gain lines. One
+  to publish), the Retest queue's open release blockers (fail at `-Stage Upload`, warn before), whether
+  `KnownComponents.txt` will gain lines, and the tests no build runs (`scripts/test-scripts.ps1`: the release scripts,
+  the flight matrix, the flight readers, the rig; about a minute, once per commit). One
   line per check (`PASS` / `WARN` / `FAIL`, with what to do); exit 1 on any `FAIL`. `-Stage Build|Test|Upload` runs
   one phase's checks, `-Offline` leaves GitHub out. `build-release.ps1` runs the Build stage itself before anything
   long starts or is deleted (a build without `-Sign` gets the release-only checks as warnings).
@@ -163,7 +164,8 @@ that dot-source `quiet-lock.ps1` find it with `DCSC_QUIET_LOCK_SCRIPT`.
      published ZIP in `artifacts/release/published-<version>`. Commit. Close DCS and DCS Control.
   2. `scripts/release-preflight.ps1`: fix every `FAIL`, commit, run it again.
   3. `scripts/build-release.ps1 -Sign` (add `-Priority BelowNormal` while the PC is in use; the timing tests still
-     measure at Normal). When it stops with new `KnownComponents.txt` lines: commit the file, build again.
+     measure at Normal). When it stops with new `KnownComponents.txt` lines (it compiles the engine and compares the
+     hashes before the long tests): commit the file, build again.
   4. `py -3 scripts/package-sources.py`.
   5. `scripts/release-preflight.ps1 -Stage Test`, then `scripts/test-release.ps1 -Publish`.
   6. Tag the tested commit `v<version>` and push it; create the GitHub release as a draft.
@@ -203,14 +205,14 @@ that dot-source `quiet-lock.ps1` find it with `DCSC_QUIET_LOCK_SCRIPT`.
     or a pass from before the list existed (`retries unknown`), stops the build. The fix is to run
     `scripts/build-ofxr-djules75.ps1` with `DCSC_FORCE_TESTS=1` on a quiet PC. `-AcceptOfxrRetries "<why>"` builds
     anyway.
-  - The checks against DCS's own files must have run. These stop the build:
-    - `NO DCS INSTALL FOUND`;
-    - a stock kernel missing from `fxo.edcz`;
-    - a DCS-dependent `SKIP` of DcsQvCull (both ctest runs, `artifacts/native/dcsqvcull/test-skips.txt`) or of
-      dcs-cpu-opt.
-
-    A skip listed in `scripts/release-skip-allow.txt` (one regex per line, with its reason) is allowed.
-    `-AcceptDcsSkips "<why>"` builds anyway.
+  - Every native check must have run. These stop the build: `NO DCS INSTALL FOUND`, a stock kernel missing from
+    `fxo.edcz`, and any `SKIP` of any component. DcsQvCull, dcs-cpu-opt, pupil shift and BinauralCore write theirs to
+    `artifacts/native/<component>/test-skips.txt` (empty when nothing skipped; a missing list counts as "not known"),
+    OFXR and Quad Views to the `skipped` line of their stamps. A skip listed in `scripts/release-skip-allow.txt` (one
+    regex per line, with its reason) is allowed. `-AcceptDcsSkips "<why>"` builds anyway.
+  - A native build script refuses to start while a variable that leaves part of its tests out is set (`QV_*_ONLY`,
+    `QV_SHARD`, `QV_SF_STRESS`, `PUPIL_*_ONLY`, ...); a release also refuses `*_PERF` and `*_BENCH`. One group is run
+    by starting the test program itself. Every `ctest` call has `--no-tests=error`.
   - `upload-release.ps1 -Tag` refuses while a Retest queue row has "Blocks release" yes and its State is not done,
     closed or PASS. `-AcceptOpenBlockers "Q48, Q49"` accepts exactly those rows; any other open row still stops it.
     `-MatrixWaiver "<why>"` is recorded the same way, with the matrix failure it lifted.
@@ -228,16 +230,19 @@ that dot-source `quiet-lock.ps1` find it with `DCSC_QUIET_LOCK_SCRIPT`.
   release test with `-Publish` fails without it, and the upload refuses a release without it.
 - Test a release to publish with `scripts/test-release.ps1 -Publish`: it fails on an unsigned setup or ZIP, and it
   always runs the C# suite (a failed test fails the run; skips are listed; with `-NeuralRuntime` also
-  `--require-all`). Without `-Publish` (a local or `-LocalOnly` package) an unsigned package only warns.
+  `--require-all`) and the DLSS 5 deployment cases, with `-NeuralRuntime`'s file or the copy DCS Control saved on this
+  PC. Without `-Publish` (a local or `-LocalOnly` package) an unsigned package only warns.
 - Upload with `scripts/upload-release.ps1 -Tag v<version>`. It refuses unless `test-release.ps1 -Publish` passed for
   exactly these files: that run records their hashes, the commit and the C# suite's result in
   `DcsControl-<version>-release-test.json`, and a file rebuilt, re-signed or changed since then (or a missing
-  signature), a dirty or different commit, or a failed test stops the upload. It also refuses a tag other than
+  signature), a dirty or different commit, a failed test, a C# test skipped outside `scripts/release-skip-allow.txt`,
+  or a test run without the DLSS 5 cases (`-TestWaiver "<why>"`, recorded) stops the upload. It also refuses a tag other than
   `v<version>`, a tag missing both here and on origin or pointing elsewhere in either place, release notes of another
   version, a version not newer than the latest published release, a release that already has files (`-Replace`
   replaces them and deletes the ones not published here; on a release already published it also needs
-  `-ReplacePublished`), and a version whose newest complete release flight matrix run did not pass, flew another
-  build's `DcsVr.Core.dll` or another engine payload than the package's, or was flown without `-Baseline`
+  `-ReplacePublished`), and a version whose newest complete release flight matrix run did not pass, missed a
+  scene of `matrix.json`, flew another `DcsVr.Core.dll` or engine payload than those inside the ZIP, or was compared
+  with no baseline or an incomplete one
   (`-MatrixResults` names a run or a folder of runs; `-MatrixWaiver "<why>"` uploads anyway and records it), and open
   release blockers of the Retest queue (`-AcceptOpenBlockers "<Q ids>"`, recorded). Versions
   follow the updater's rules (`ReleaseVersion`). `-CheckOnly` runs only the checks.

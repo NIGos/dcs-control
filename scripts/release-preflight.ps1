@@ -1,6 +1,7 @@
 #Requires -Version 7
 # The release preflight: every fact a release needs that can be checked in seconds, before the long steps. It reads
-# only (no build, no file written, GitHub by read-only gh / git ls-remote calls), runs every check instead of stopping
+# only (no build, GitHub by read-only gh / git ls-remote calls; before a signed build it also runs the script tests once
+# per commit, scripts/test-scripts.ps1, which waits for the quiet lane), runs every check instead of stopping
 # at the first failure, prints one line per check (PASS / WARN / FAIL, with what to do) and exits 1 when any FAIL
 # exists, 0 otherwise.
 #   pwsh -NoProfile -File scripts\release-preflight.ps1                 # everything, before a release
@@ -16,13 +17,14 @@
 # -LocalOnly / -AllowDirty: as build-release.ps1's.
 # -Checkout: another checkout to check (default: the one this script is in), for example the worktree that will sign.
 # -AcceptOfxrRetries "<why>": as build-release.ps1's (OFXR pacing retries in its stamp warn instead of failing).
+# -AcceptDcsSkips "<why>": as build-release.ps1's (the tests the OFXR and Quad Views stamps name as not run).
 # -AcceptOpenBlockers "Q48, Q49": as upload-release.ps1's (those open Retest queue blockers warn instead of failing).
 # build-release.ps1 runs the Build stage itself as its first step; the others are run by hand (docs/DEVELOPING.md,
 # "Releases").
 param(
     [ValidateSet('Build', 'Test', 'Upload', 'All')][string]$Stage = 'All',
     [string]$Tag, [switch]$Offline, [string]$FixtureRoot, [switch]$Developer, [switch]$LocalOnly, [switch]$AllowDirty, [string]$Checkout,
-    [string]$AcceptOfxrRetries, [string]$AcceptOpenBlockers,
+    [string]$AcceptOfxrRetries, [string]$AcceptDcsSkips, [string]$AcceptOpenBlockers,
     [string]$KeyFile = (Join-Path $env:USERPROFILE '.dcs-control-signing\release-signing-key.pem')  # as scripts/sign-release.ps1
 )
 $ErrorActionPreference = 'Stop'
@@ -106,6 +108,15 @@ Check 'leversdoc' {
     if ($code -eq 0) { Pass "tools/check_levers_doc.py passed$(if (@($output | Where-Object { $_ -match '\bWARN\b' }).Count) { ' (with warnings: run it to read them)' })" }
     else { FailRelease "tools/check_levers_doc.py failed (exit $code)$(if ($fails.Count) { ": $(($fails | Select-Object -First 4) -join ' | ')$(if ($fails.Count -gt 4) { " | ... ($($fails.Count) FAIL lines)" })" }): fix the docs, run py -3 -I tools/check_levers_doc.py" }
 }
+# The script and tool tests no build runs (release gates, flight matrix, flight readers, the rig): a release reads its
+# verdicts through them. They run once per commit (scripts/test-scripts.ps1 -Cached), about a minute.
+if ($forBuild -and -not $Developer) {
+    Check 'scripttests' {
+        $output = @(& pwsh -NoProfile -File (Join-Path $checkoutScripts 'test-scripts.ps1') -Cached 2>&1 | ForEach-Object { "$_" })
+        if ($LASTEXITCODE -eq 0) { Pass "$($output | Select-Object -Last 1)" }
+        else { Fail "script tests failed ($($output | Select-Object -Last 1)): run pwsh -NoProfile -File scripts\test-scripts.ps1" }
+    }
+}
 # The Retest queue (docs/MEASUREMENTS.md): rows with "Blocks release" yes that are not closed. upload-release.ps1 refuses
 # them unless -AcceptOpenBlockers names them; here they fail the Upload stage and warn in the others (a candidate is
 # built before its flights close them).
@@ -181,6 +192,11 @@ if ($forBuild) {
                 else { $stale++; FailRelease "the OFXR build stamp records pacing retries: $retries. Rebuild with DCSC_FORCE_TESTS=1 on a quiet PC, or build with -AcceptOfxrRetries `"<why>`"" }
             }
         }
+        . (Join-Path $checkoutScripts 'release-gates.ps1')
+        $skips = Get-StampSkipProblems ([ordered]@{ ofxr = (Get-BuildStamp 'ofxr').Skipped; quadviews = (Get-BuildStamp 'quadviews').Skipped })
+        $notRun = @($skips.Problems) + @($skips.Missing | ForEach-Object { "not recorded: $_" })
+        if ($notRun.Count -and $AcceptDcsSkips) { Warn "tests that did not run, accepted by -AcceptDcsSkips '$AcceptDcsSkips': $($notRun -join '; ')" }
+        elseif ($notRun.Count) { $stale++; FailRelease "tests that did not run for a prebuilt component: $($notRun -join '; '). Run its build script where they can run, list them in scripts/release-skip-allow.txt, or build with -AcceptDcsSkips `"<why>`"" }
         # The sources ZIP needs the OFXR fork to carry exactly the patches checked out here (scripts/assert-components-current.ps1).
         $fork = Join-Path $root 'external/ofxr-djules75'
         $marker = try { Get-OfxrPatchMarkerPath $fork 2>$null } catch { $null }
@@ -269,6 +285,9 @@ if ($forBuild) {
         . (Join-Path $checkoutScripts 'quiet-lock.ps1')
         $lane = Get-QuietLane; $bad = 0
         if (Test-Path -LiteralPath $lane.Busy) { $bad++; FailRelease "the pilot-busy flag is set ($($lane.Busy)): the timing tests would be skipped and a -Sign build refused after the native builds" }
+        . (Join-Path $checkoutScripts 'test-cache.ps1')
+        $subset = @(Get-TestSubsetVariables -Timing)
+        if ($subset.Count) { $bad++; Fail "$($subset -join ', ') set in this shell: the native tests would run in part, or as benches. Remove it (Remove-Item env:<name>)" }
         if ($env:DCSC_SKIP_TIMING_TESTS -eq '1') { $bad++; Fail 'DCSC_SKIP_TIMING_TESTS=1 is set: a release runs every test' }
         if (Test-Path -LiteralPath $lane.Lock) { $bad++; Warn "the quiet lock is held ($("$(Get-Content -LiteralPath $lane.Lock -TotalCount 1 -ErrorAction SilentlyContinue)".Trim())): the build waits for it, up to DCSC_QUIET_WAIT_SEC (an hour by default)" }
         if ($env:DCSC_BUILD_JOBS -and $env:DCSC_BUILD_JOBS.Trim() -notmatch '^[1-9][0-9]*$') { $bad++; Fail "DCSC_BUILD_JOBS='$env:DCSC_BUILD_JOBS' is not a whole number of 1 or more" }
@@ -305,17 +324,8 @@ if ($forBuild) {
         } else { $unknown += $entries | ForEach-Object { "cheeky/$_" } }
         # Sources newer than a built engine file: the release will build another one.
         $newestSource = { param([string[]]$Folders) (@($Folders | ForEach-Object { Join-Path $root $_ } | Where-Object { Test-Path -LiteralPath $_ } | ForEach-Object { Get-ChildItem -LiteralPath $_ -Recurse -File }) | Measure-Object -Property LastWriteTimeUtc -Maximum).Maximum }
-        $loaderSources = & $newestSource @('native/dcsqvcull/src/loader.cpp', 'native/dcsqvcull/CMakeLists.txt')
-        $engineSources = & $newestSource @('native/dcsqvcull/src', 'native/dcsqvcull/CMakeLists.txt', 'native/binaural/src', 'native/binaural/include', 'native/binaural/data')
-        $crateSources = & $newestSource @('native/dcs-cpu-opt/src', 'native/dcs-cpu-opt/Cargo.toml', 'native/dcs-cpu-opt/Cargo.lock')
-        $files = @(
-            @{ Name = 'cheeky-focus/dxgi.dll'; Path = '.cache/packages/cheeky/dxgi.dll' },
-            @{ Name = 'cheeky-focus/CheekyFoveatedDLSS/CheekyFoveatedDLSSHost.dll'; Path = 'artifacts/native/cheeky/bin/Release/CheekyFoveatedDLSS/CheekyFoveatedDLSSHost.dll' },
-            @{ Name = 'cheeky-focus/CheekyFoveatedDLSS/CheekyFoveatedDLSSRuntime.dll'; Path = 'artifacts/native/cheeky/bin/Release/CheekyFoveatedDLSS/CheekyFoveatedDLSSRuntime.dll' },
-            @{ Name = 'dcsqvcull/DcsQvCull.lua'; Path = 'native/dcsqvcull/lua/DcsQvCull.lua' },
-            @{ Name = 'dcsqvcull/DcsQvCull.dll'; Path = 'artifacts/native/dcsqvcull/DcsQvCull.dll'; Sources = $loaderSources },
-            @{ Name = 'dcsqvcull/DcsQvCullPayload.dll'; Path = 'artifacts/native/dcsqvcull/DcsQvCullPayload.dll'; Sources = $engineSources },
-            @{ Name = 'dcsqvcull/dcs_cpu_opt.dll'; Path = 'artifacts/native/dcs-cpu-opt/x86_64-pc-windows-msvc/release/dcs_cpu_opt.dll'; Sources = $crateSources })
+        . (Join-Path $checkoutScripts 'release-gates.ps1')  # $RecordedComponentFiles
+        $files = @($RecordedComponentFiles | ForEach-Object { @{ Name = $_.Name; Path = $_.Path; Sources = $(if ($_.Sources) { & $newestSource $_.Sources }) } })
         foreach ($file in $files) {
             $path = Join-Path $root $file.Path
             if (-not (Test-Path -LiteralPath $path)) { $unknown += $file.Name; continue }
@@ -326,7 +336,7 @@ if ($forBuild) {
         # A version bump always gives a new dcs_cpu_opt.dll (the crate carries the version).
         $versionLine = $knownText -match "(?m)^[0-9a-fA-F]{64} dcsqvcull/dcs_cpu_opt\.dll \($([regex]::Escape($version))\)"
         if (-not $versionLine -and 'dcsqvcull/dcs_cpu_opt.dll' -notin $new) { $new += "dcsqvcull/dcs_cpu_opt.dll (no line of $version yet: a new version always gives a new one)" }
-        $advice = 'the -Sign build writes the line(s) and stops before packaging: commit src/DcsVr.Core/KnownComponents.txt, then build with -Sign again (docs/DEVELOPING.md, "Releases")'
+        $advice = 'the -Sign build compiles the engine, writes the line(s) and stops before the tests: commit src/DcsVr.Core/KnownComponents.txt, then build with -Sign again (docs/DEVELOPING.md, "Releases")'
         if ($new.Count) { Warn "KnownComponents.txt will gain $($new.Count) line(s): $($new -join ', '). $advice" }
         if ($unknown.Count -or $stale.Count) {
             $which = @($unknown | ForEach-Object { "$_ not built here" }) + @($stale | ForEach-Object { "$_ older than its sources" })

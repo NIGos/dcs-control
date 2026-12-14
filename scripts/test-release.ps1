@@ -59,9 +59,17 @@ $pilotState=Join-Path $fixtureRoot 'pilot-settings.json'; & (Join-Path $PSScript
 # test fails the run and each skip is listed with its reason. The result goes into result.json and, with -Publish, into
 # the record scripts/upload-release.ps1 checks. A run with neither switch leaves the suite out, as before.
 $suiteResult=Join-Path $fixtureRoot 'csharp-suite.json'; $suite=$null
+# The DLSS 5 deployment cases and the interface check run in every -Publish test, with -NeuralRuntime's file or the copy
+# DCS Control saved on this PC (NeuralRuntimeStore); upload-release.ps1 refuses a release tested without them.
+$neuralFile=if($NeuralRuntime){$NeuralRuntime}elseif($Publish){ Join-Path $env:LOCALAPPDATA 'DcsControl/runtimes/nvngx_dlssnr.dll' }else{$null}
+if($neuralFile -and -not (Test-Path -LiteralPath $neuralFile -PathType Leaf)){
+    if($NeuralRuntime){throw "No DLSS 5 runtime at $NeuralRuntime."}
+    Write-Warning "No DLSS 5 runtime saved on this PC ($neuralFile): its deployment is not tested, and upload-release.ps1 refuses this release without -TestWaiver. Name one with -NeuralRuntime."
+    $neuralFile=$null
+}
 if($Publish -or $NeuralRuntime){
     $previousNeural=$env:DCSVR_TEST_NEURAL_PATH; $previousOptions=$env:DCSVR_TEST_REAL_OPTIONS
-    if($NeuralRuntime){ $env:DCSVR_TEST_NEURAL_PATH=$NeuralRuntime; $env:DCSVR_TEST_REAL_OPTIONS='1' }
+    if($neuralFile){ $env:DCSVR_TEST_NEURAL_PATH=$neuralFile }; if($NeuralRuntime){ $env:DCSVR_TEST_REAL_OPTIONS='1' }
     try{
         $suiteArgs=@($workspaceRoot,'--result',$suiteResult); if($NeuralRuntime){ $suiteArgs+='--require-all' }
         & (Join-Path $workspaceRoot '.tools/dotnet/dotnet.exe') run --project (Join-Path $workspaceRoot 'tests/DcsVr.Tests') -c Release -- @suiteArgs
@@ -198,7 +206,7 @@ if($LASTEXITCODE -ne 0){throw 'Installed self-contained CLI failed.'}
 $start=[Diagnostics.ProcessStartInfo]::new((Join-Path $installRoot 'DcsControl.exe'))
 $start.UseShellExecute=$false; $start.CreateNoWindow=$true
 $start.ArgumentList.Add('--web-smoke');$start.ArgumentList.Add((Join-Path $fixtureRoot 'gui'))
-if ($NeuralRuntime) { $start.Environment['DCSVR_TEST_NEURAL_PATH'] = $NeuralRuntime }
+if ($neuralFile) { $start.Environment['DCSVR_TEST_NEURAL_PATH'] = $neuralFile }
 $gui=[Diagnostics.Process]::Start($start)
 if(-not $gui.WaitForExit(120000)){$gui.Kill($true);throw 'Offscreen GUI smoke timed out.'}
 if($gui.ExitCode -ne 0){throw 'Installed GUI offscreen smoke failed.'}
@@ -218,7 +226,7 @@ $runtimeManifest=Join-Path $fixtureRoot 'fixture-runtime.json'
 @{runtime=@{library_path=$runtimeDll}} | ConvertTo-Json | Set-Content -LiteralPath $runtimeManifest -Encoding utf8
 $cases=foreach($presetId in @('pimax-combined','sboys-combined')) {
     @{id=$presetId;neural=$false}
-    if($NeuralRuntime){@{id=$presetId;neural=$true}}
+    if($neuralFile){@{id=$presetId;neural=$true}}
 }
 foreach($case in $cases){
     $presetId=$case.id
@@ -236,7 +244,7 @@ foreach($case in $cases){
     $profile.foveaSource='Profile'; $profile.quadFocusScale=1.25; $profile.quadSharpening=.45; $profile.quadEdgeBlend=.15
     $profile.flowPreset='Slow'; $profile.bidirectionalFlow=$true; $profile.nvidiaFlowScale=100
     $profile.fpsLimit='MatchRefresh'; $profile.headsetRefreshHz=90; $profile | Add-Member -Force refreshFromHeadset $false; $profile.disableDcsVSync=$true
-    if($case.neural){$profile.neuralRuntimePath=$NeuralRuntime; $profile.neuralLocalTone=1.1; $profile.neuralColorStrength=.8; $profile.neuralUiCorrection=$true}
+    if($case.neural){$profile.neuralRuntimePath=$neuralFile; $profile.neuralLocalTone=1.1; $profile.neuralColorStrength=.8; $profile.neuralUiCorrection=$true}
     $profile.runtimeManifestPath=$runtimeManifest
     $profile | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $profileFile -Encoding utf8
     $cliOptions=@('--profile',$profileFile,'--state',$stateRoot,'--dcs',$dcsExe,'--options',$options)
@@ -246,7 +254,7 @@ foreach($case in $cases){
     if($LASTEXITCODE -ne 0){throw 'Packaged combined apply failed.'}
     if($case.neural){
         $copiedNeural=Join-Path $gameRoot 'bin/CheekyFoveatedDLSS/nvngx_dlssnr.dll'
-        if((Get-FileHash -LiteralPath $copiedNeural).Hash -ne (Get-FileHash -LiteralPath $NeuralRuntime).Hash){throw 'Neural runtime deployment hash differs.'}
+        if((Get-FileHash -LiteralPath $copiedNeural).Hash -ne (Get-FileHash -LiteralPath $neuralFile).Hash){throw 'Neural runtime deployment hash differs.'}
         $tuning=Get-Content -LiteralPath (Join-Path $gameRoot 'bin/CheekyFoveatedDLSS/CheekyFoveatedDLSS.ini') -Raw
         foreach($value in @('NrEnabled=1','NrLocalToneStrength=1.1','NrColorStrength=0.8','NrUiCorrection=1')){if(!$tuning.Contains($value)){throw "Neural configuration missing: $value"}}
     }
@@ -370,5 +378,5 @@ if(Test-Path -LiteralPath $buildBaseline){
 $result=@{passed=$true;fixtureRoot=$fixtureRoot;csharpSuite=$suite;commit=$(try{"$(& git -C $workspaceRoot rev-parse HEAD 2>$null)".Trim()}catch{$null});previousReleaseUpgradeChecked=$upgradeChecked;latestPublishedUpgradeChecked=$latestUpgradeChecked;latestPublished=$latestPublished;setupChecked=$true;archives=$archives;pilotSettingsUnchanged=@($pilot.unchanged);pilotSettingsChangedWhileDcsRan=@($pilot.changed);webViewChecks=$guiChecks.count;webViewRenders=$guiRenders.Count;neuralDeploymentCases=@($cases | Where-Object neural).Count;checks=@('release hashes','Windows PowerShell frontend','self-contained install','repeat install/update','update from the latest published release with its state, then back to stock DCS','installed CLI','actual WebView2 interaction and native bridge checks','Pimax and Sboys combined apply, apply over, back to stock DCS','optional signed NR hash and tuning deployment','installed launch contract without executing DCS','changed external runtime rejection','tampered focus adapter rejection','owned-file uninstall','unowned-file retention')}
 $result | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $fixtureRoot 'result.json') -Encoding utf8
 # Every check passed: with -Publish, the hashes of the files tested are recorded for scripts/upload-release.ps1.
-if($Publish){ & (Join-Path $PSScriptRoot 'upload-release.ps1') -RecordTested -SuiteResult $suiteResult }
+if($Publish){ & (Join-Path $PSScriptRoot 'upload-release.ps1') -RecordTested -SuiteResult $suiteResult -NeuralCases $result.neuralDeploymentCases }
 Write-Output "PASS release fixture: $fixtureRoot"

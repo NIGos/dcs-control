@@ -1,7 +1,9 @@
-# DCS-dependent native checks a signed release accepts as SKIPPED (scripts/release-gates.ps1, Get-NativeSkipProblems;
-# build-release.ps1 -Sign refuses every other one). One entry per line: "<regular expression> # <reason>", matched
-# against "dcsqvcull: SKIP <text>", "dcs-cpu-opt: SKIP <text>" or "<name> log: <warning>". Keep it small: an entry
-# here is a check against DCS's own files that no release runs. Add one only with the reason it cannot run on the
-# release PC; a check that skips because DCS or its shaders are missing is fixed by installing them, not listed here.
-# Empty when the gate was added (2026-12-13). A signed build that stops here lists the SKIP lines it refused.
-# Example: dcsqvcull: SKIP some check: some reason # why no release PC can run it
+# Checks a release to publish accepts as not run (scripts/release-gates.ps1; build-release.ps1 -Sign and
+# upload-release.ps1 refuse every other one). One entry per line: "<regular expression> # <reason>", matched against
+# "<component>: SKIP <text>" (dcsqvcull, dcs-cpu-opt, pupil-shift, binaural, ofxr, quadviews, suite) or
+# "<component> log: <warning>". Add one only with the reason it cannot run on the release PC; a check that skips because
+# DCS, its shaders or a component is missing is fixed by installing or building it, not listed here.
+^dcsqvcull: SKIP empty oracle fixtures: QV_EOR_FIXTURES not set # needs draw chains dumped from a live flight ([RtMeasure] EmptyOracleDump); none taken yet, the synthetic cases run
+^pupil-shift: SKIP layer_chain_old_dlls: # the negative control of layer_chain needs the DLL pair from before PR #46, which no checkout builds
+^ofxr: SKIP xrfg_tray_lifecycle_tests # tests the fork's tray program (it adds a notification icon); DCS Control ships only the layer DLL
+^suite: SKIP Lua actual DCS parse and patch without writing: # reads the pilot's own options.lua: opt-in (DCSVR_TEST_REAL_OPTIONS=1, or test-release.ps1 -NeuralRuntime)

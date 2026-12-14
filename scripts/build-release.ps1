@@ -18,9 +18,9 @@
 # The gates of 2026-12-13 (scripts/release-gates.ps1; docs/DEVELOPING.md, "Releases"), each hard with -Sign and a
 # warning in any other build, each with an override that takes a reason and is written into the build record
 # (DcsControl-<version>-build.json, "waivers") and printed at the end:
-#   - the DCS-dependent native checks must have run: "NO DCS INSTALL FOUND", a stock kernel missing from fxo.edcz, or a
-#     DCS-dependent SKIP of DcsQvCull or dcs-cpu-opt stops the build unless scripts/release-skip-allow.txt lists it;
-#     -AcceptDcsSkips "<why>" builds anyway;
+#   - every native check must have run: "NO DCS INSTALL FOUND", a stock kernel missing from fxo.edcz, or a SKIP of any
+#     component (the four built here; OFXR and Quad Views in their stamps) stops the build unless
+#     scripts/release-skip-allow.txt lists it; -AcceptDcsSkips "<why>" builds anyway;
 #   - the OFXR stamp says no pacing test needed a retry ("retries none"); -AcceptOfxrRetries "<why>" builds anyway;
 #   - every component stamp (Quad Views, OFXR, Cheeky, DcsQvCull) carries the SHA-256 of its DLL, and the packaged copy
 #     must have it (no override: a stamp without one means rebuild the component).
@@ -90,7 +90,7 @@ if ($hrtfMissing) {
 # Each of these used to stop the build where it was first needed, up to 20 minutes in. A build without -Sign gets the
 # release-only ones as warnings. No network: GitHub and the tag are checked by the preflight run by hand.
 $buildStep = 'preflight'
-& (Join-Path $PSScriptRoot 'release-preflight.ps1') -Stage Build -Offline -Developer:(-not $Sign) -LocalOnly:$LocalOnly -AllowDirty:$AllowDirty -AcceptOfxrRetries $AcceptOfxrRetries
+& (Join-Path $PSScriptRoot 'release-preflight.ps1') -Stage Build -Offline -Developer:(-not $Sign) -LocalOnly:$LocalOnly -AllowDirty:$AllowDirty -AcceptOfxrRetries $AcceptOfxrRetries -AcceptDcsSkips $AcceptDcsSkips
 if ($LASTEXITCODE -ne 0) { throw 'The release preflight found problems (the FAIL lines above): nothing was built or deleted. Fix them and build again.' }
 $buildStep = 'publish (launcher, app and CLI)'
 $env:DOTNET_CLI_TELEMETRY_OPTOUT='1'
@@ -105,16 +105,16 @@ $env:NUGET_PACKAGES=Join-Path $workspaceRoot '.cache/nuget'
 # A release to publish (-Sign) never trusts the native test cache (scripts/test-cache.ps1): DCSC_FORCE_TESTS=1 for those
 # two builds' own runs only, the caller's session keeps its value. A build without -Sign skips a suite whose programs,
 # sources and environment are exactly those of its last full pass, as a developer build does.
-function Start-NativeBuild([string]$Name, [string]$Script) {
+function Start-NativeBuild([string]$Name, [string]$Script, [hashtable]$Arguments = @{}) {
     $log = Join-Path $workspaceRoot "artifacts/native/$Name-release.log"
     New-Item -ItemType Directory -Path (Split-Path -Parent $log) -Force | Out-Null
     $previous = $env:DCSC_FORCE_TESTS
     if ($Sign) { $env:DCSC_FORCE_TESTS = '1' }
     try {
-        $job = Start-Job -Name $Name -ArgumentList (Join-Path $PSScriptRoot $Script), $log -ScriptBlock {
-            param([string]$Script, [string]$Log)
+        $job = Start-Job -Name $Name -ArgumentList (Join-Path $PSScriptRoot $Script), $log, $Arguments -ScriptBlock {
+            param([string]$Script, [string]$Log, [hashtable]$Arguments)
             $ErrorActionPreference = 'Stop'
-            try { & $Script *>&1 | ForEach-Object { "$_" } | Out-File -LiteralPath $Log -Encoding utf8 }
+            try { & $Script @Arguments *>&1 | ForEach-Object { "$_" } | Out-File -LiteralPath $Log -Encoding utf8 }
             catch { "FAILED: $($_.Exception.Message)" | Out-File -LiteralPath $Log -Append -Encoding utf8; throw }
         }
     } finally { $env:DCSC_FORCE_TESTS = $previous }
@@ -160,6 +160,37 @@ $version = & (Join-Path $PSScriptRoot 'version.ps1')
 # would then take every listed release, older ones included, for an update.
 . (Join-Path $PSScriptRoot 'release-version.ps1')
 if (-not (ConvertTo-ReleaseVersion $version)) { throw "The version $version (Directory.Build.props) is not one DCS Control's updater reads: major.minor.patch, then -suffix of letters and digits in dot-separated parts (0.7.4-preview, 0.7.4-preview.2)." }
+# Every component of this release that can land in DCS's own folders joins src/DcsVr.Core/KnownComponents.txt, so later
+# versions recognize its files in DCS even when the record of originals that listed them is gone (Leftovers.cs). New
+# lines are for the next build and go into the release commit.
+# Only cheeky/, cheeky-focus/ and dcsqvcull/ are recorded (Leftovers.RecordedComponentFolders, the tests compare the two
+# lists). OFXR, Quad Views, pupil shift and CheekyOpenXRLayer.dll are installed only under DCS Control's own profile
+# folder, where nothing consults this list: recording them added lines on every branch for no effect (and on every
+# build, while their builds were not yet reproducible). Their earlier lines stay in the file (harmless).
+$recordedComponents = @('cheeky/', 'cheeky-focus/', 'dcsqvcull/')
+$knownList = Join-Path $workspaceRoot 'src/DcsVr.Core/KnownComponents.txt'
+# Each line names the build it came from: the version for a signed release, "dev <commit>" for any other build (an
+# integration or a test build is not that release; Back to stock DCS recognises its files all the same).
+$knownLabel = if ($Sign) { $version } elseif ($sourceHead -match '^[0-9a-f]{40,64}$') { 'dev ' + $sourceHead.Substring(0, 8) + $(if ($sourceChanges.Count) { '-dirty' } else { '' }) } else { 'dev' }
+function Add-KnownComponents([object[]]$Components) {
+    $knownText = [IO.File]::ReadAllText($knownList)
+    $known = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($line in $knownText -split "`n") { $token = ($line -split ' ', 2)[0].Trim(); if ($token -match '^[0-9a-fA-F]{64}$') { [void]$known.Add($token) } }
+    $added = foreach ($item in $Components) {
+        $component = $item.Name; $hash = $item.Hash
+        if (-not ($recordedComponents | Where-Object { $component.StartsWith($_, [StringComparison]::OrdinalIgnoreCase) })) { continue }
+        if ($hash -match '^[0-9a-f]{64}$' -and $known.Add($hash)) { "$hash $component ($knownLabel)" }
+    }
+    if (-not $added) { return }
+    [IO.File]::WriteAllText($knownList, $knownText.TrimEnd("`r", "`n") + "`n" + (($added) -join "`n") + "`n")
+    # A release to publish is built at the commit that is tagged, and these lines belong in it: written now (the record
+    # step), a signed build stops here, before the ZIP, the setup and the signatures. Commit the file, then build with
+    # -Sign again; that build finds every hash known and goes on. A build without -Sign records them and goes on.
+    if ($Sign) {
+        throw "$(@($added).Count) new component hash(es) were added to src/DcsVr.Core/KnownComponents.txt. Commit that file, then build with -Sign again (nothing was packaged or signed)."
+    }
+    Write-Warning "$(@($added).Count) new component hash(es) added to src/DcsVr.Core/KnownComponents.txt: commit them before the signed build (build-release.ps1 -Sign refuses until they are committed)."
+}
 $releaseRoot = Join-Path $workspaceRoot "artifacts/release/DcsControl-$version-win-x64"
 # The pilot's real DCS settings are hashed before the pipeline; test-release.ps1 reports a difference at its end (and
 # fails on a change during its own run). A profile applied since, or a flight, changes them too.
@@ -191,6 +222,15 @@ New-Item -ItemType Directory -Path $payloadRoot -Force | Out-Null
 # its real-time test (A12) measures CPU time per block, which the builds and test suites beside it would inflate
 # (REVIEW_R2 #7: the p50 limit failed with DcsQvCull's tests running alongside).
 if ($env:DCSC_SKIP_TIMING_TESTS -eq '1') { throw 'DCSC_SKIP_TIMING_TESTS=1 is set: a release runs every test. Remove it and build again.' }
+. (Join-Path $PSScriptRoot 'release-gates.ps1')
+if ($Sign) {
+    # New component hashes stop a signed build (Add-KnownComponents), so they are read before the long forced tests: the
+    # engine DLLs are compiled alone first. The builds below find them up to date and run the tests.
+    $nativeBuilds = @((Start-NativeBuild 'dcsqvcull-compile' 'build-dcsqvcull.ps1' @{ BuildOnly = $true }), (Start-NativeBuild 'dcs-cpu-opt-compile' 'build-dcs-cpu-opt.ps1' @{ BuildOnly = $true }))
+    Wait-NativeBuilds $nativeBuilds
+    $buildStep = 'KnownComponents.txt'
+    Add-KnownComponents @(foreach ($file in $RecordedComponentFiles) { @{ Name = $file.Name; Hash = (Get-FileHash -LiteralPath (Join-Path $workspaceRoot $file.Path) -Algorithm SHA256).Hash.ToLowerInvariant() } })
+}
 $nativeBuilds = @((Start-NativeBuild 'dcsqvcull' 'build-dcsqvcull.ps1'), (Start-NativeBuild 'dcs-cpu-opt' 'build-dcs-cpu-opt.ps1'))
 # A release that stops before collecting them stops them too (the trap at the top of the script).
 # The launcher at the top of the release folder (starts files\DcsControl.exe); the interface render below uses it too.
@@ -210,7 +250,6 @@ foreach ($dir in @('packages','components/quadviews','components/cheeky-focus/Ch
 # Quad Views, OFXR and Cheeky are copied as built: each must have been built from the sources and patches here now
 # (the source package carries those, so they must match what ships).
 . (Join-Path $PSScriptRoot 'build-stamp.ps1')
-. (Join-Path $PSScriptRoot 'release-gates.ps1')
 # -RequireOutputHashes: a release to publish refuses a stamp without its DLL's SHA-256 (rebuild the component).
 foreach ($component in @('quadviews','ofxr','cheeky')) { Assert-BuildStampCurrent $component -AllowLocalOnly:$LocalOnly -RequireOutputHashes:$Sign }
 # OFXR pacing tests that passed only on a retry (the stamp's "retries" line; COVERAGE gap 6): a flaky regression passes
@@ -288,19 +327,19 @@ if ($a12Unverified) {
     if ($Sign) { throw $a12Why }
     Write-Warning "A12 NOT VERIFIED. $a12Why"
 }
-# COVERAGE gap 1 (2026-12-13): the checks against DCS's own binaries and shaders SKIP without them (no DCS install, no
-# stock DXBC from fxo.edcz) and a skip never fails a suite. A release to publish stops on any such SKIP that
-# scripts/release-skip-allow.txt does not list; -AcceptDcsSkips "<why>" builds anyway (recorded).
-$buildStep = 'DCS-dependent checks ran'
-$skipGate = Get-NativeSkipProblems (Join-Path $workspaceRoot 'artifacts/native')
-foreach ($line in $skipGate.Allowed) { Write-Host "DCS-dependent SKIP allowed by scripts/release-skip-allow.txt: $line" }
-$skipGateProblems = @($skipGate.Problems) + @($skipGate.Missing | ForEach-Object { "$_ was not written (the DcsQvCull tests did not run in this build)" })
+# A check that cannot run (no DCS install, no stock DXBC from fxo.edcz, no GPU, a component not built) SKIPs, and a skip
+# never fails a suite. A release to publish stops on any SKIP of any component that scripts/release-skip-allow.txt does
+# not list; -AcceptDcsSkips "<why>" builds anyway (recorded).
+$buildStep = 'every native check ran'
+$skipGates = @((Get-NativeSkipProblems (Join-Path $workspaceRoot 'artifacts/native')), (Get-StampSkipProblems ([ordered]@{ ofxr = (Get-BuildStamp 'ofxr').Skipped; quadviews = (Get-BuildStamp 'quadviews').Skipped })))
+foreach ($line in $skipGates.Allowed) { Write-Host "SKIP allowed by scripts/release-skip-allow.txt: $line" }
+$skipGateProblems = @($skipGates.Problems) + @($skipGates.Missing | ForEach-Object { "not recorded: $_ (run that component's build script again)" })
 if ($skipGateProblems.Count) {
-    $skipWhy = "$($skipGateProblems.Count) DCS-dependent native check(s) did not run:`n  $($skipGateProblems -join "`n  ")`nInstall DCS (or set DCS_ROOT) and make fxo.edcz readable (py with zstandard), or list a check in scripts/release-skip-allow.txt with its reason"
-    if ($AcceptDcsSkips) { $releaseWaivers.Add((New-ReleaseWaiver 'dcs-skips' $AcceptDcsSkips 'build' ($skipGateProblems -join '; '))); Write-Warning "DCS-dependent SKIPs accepted (-AcceptDcsSkips '$AcceptDcsSkips'):`n  $($skipGateProblems -join "`n  ")" }
+    $skipWhy = "$($skipGateProblems.Count) native check(s) did not run:`n  $($skipGateProblems -join "`n  ")`nInstall what is missing (DCS, or set DCS_ROOT; py with zstandard for fxo.edcz; the component named), or list a check in scripts/release-skip-allow.txt with its reason"
+    if ($AcceptDcsSkips) { $releaseWaivers.Add((New-ReleaseWaiver 'dcs-skips' $AcceptDcsSkips 'build' ($skipGateProblems -join '; '))); Write-Warning "SKIPs accepted (-AcceptDcsSkips '$AcceptDcsSkips'):`n  $($skipGateProblems -join "`n  ")" }
     elseif ($Sign) { throw "$skipWhy, or build with -AcceptDcsSkips `"<why>`" (recorded in the build record)." }
     else { Write-Warning "$skipWhy. A -Sign build refuses this without -AcceptDcsSkips." }
-} else { Write-Host 'DCS-dependent native checks: none skipped outside scripts/release-skip-allow.txt.' }
+} else { Write-Host 'Native checks: none skipped outside scripts/release-skip-allow.txt.' }
 # The engine DLLs are the ones whose tests passed with the timing run (the dcsqvcull stamp, written by
 # build-dcsqvcull.ps1 then): a release to publish refuses anything else; any other build warns.
 try { Assert-BuildStampCurrent 'dcsqvcull' -RequireOutputHashes }
@@ -517,39 +556,12 @@ if ($sourceCommit) { $manifest.commit = $sourceCommit }
 $manifest | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $releaseRoot 'release-manifest.json') -Encoding utf8
 & (Join-Path $payloadRoot 'scripts/installer.ps1') -Action Verify -Destination (Join-Path $workspaceRoot 'artifacts/installer-verify') -NoShortcut
 if ($LASTEXITCODE -ne 0) { throw 'Release integrity check failed.' }
-# Every component of this release that can land in DCS's own folders joins src/DcsVr.Core/KnownComponents.txt, so later
-# versions recognize its files in DCS even when the record of originals that listed them is gone (Leftovers.cs). New
-# lines are for the next build and go into the release commit.
-# Only cheeky/, cheeky-focus/ and dcsqvcull/ are recorded (Leftovers.RecordedComponentFolders, the tests compare the two
-# lists). OFXR, Quad Views, pupil shift and CheekyOpenXRLayer.dll are installed only under DCS Control's own profile
-# folder, where nothing consults this list: recording them added lines on every branch for no effect (and on every
-# build, while their builds were not yet reproducible). Their earlier lines stay in the file (harmless).
+# Again on the packaged files: what Add-KnownComponents found before the tests, and any file that check does not name.
 $buildStep = 'KnownComponents.txt'
-$recordedComponents = @('cheeky/', 'cheeky-focus/', 'dcsqvcull/')
-$knownList = Join-Path $workspaceRoot 'src/DcsVr.Core/KnownComponents.txt'
-$knownText = [IO.File]::ReadAllText($knownList)
-$known = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
-foreach ($line in $knownText -split "`n") { $token = ($line -split ' ', 2)[0].Trim(); if ($token -match '^[0-9a-fA-F]{64}$') { [void]$known.Add($token) } }
-# Each line names the build it came from: the version for a signed release, "dev <commit>" for any other build (an
-# integration or a test build is not that release; Back to stock DCS recognises its files all the same).
-$knownLabel = if ($Sign) { $version } elseif ($sourceHead -match '^[0-9a-f]{40,64}$') { 'dev ' + $sourceHead.Substring(0, 8) + $(if ($sourceChanges.Count) { '-dirty' } else { '' }) } else { 'dev' }
 $componentsRoot = Join-Path $payloadRoot 'components'
-$added = foreach ($sha in Get-ChildItem -LiteralPath $componentsRoot -Recurse -File -Filter '*.sha256' | Sort-Object FullName) {
-    $component = [IO.Path]::GetRelativePath($componentsRoot, $sha.FullName).Replace('\', '/') -replace '\.sha256$', ''
-    if (-not ($recordedComponents | Where-Object { $component.StartsWith($_, [StringComparison]::OrdinalIgnoreCase) })) { continue }
-    $hash = (Get-Content -LiteralPath $sha.FullName -Raw).Trim().Split(' ')[0].ToLowerInvariant()
-    if ($hash -match '^[0-9a-f]{64}$' -and $known.Add($hash)) { "$hash $component ($knownLabel)" }
-}
-if ($added) {
-    [IO.File]::WriteAllText($knownList, $knownText.TrimEnd("`r", "`n") + "`n" + (($added) -join "`n") + "`n")
-    # A release to publish is built at the commit that is tagged, and these lines belong in it: written now (the record
-    # step), a signed build stops here, before the ZIP, the setup and the signatures. Commit the file, then build with
-    # -Sign again; that build finds every hash known and goes on. A build without -Sign records them and goes on.
-    if ($Sign) {
-        throw "$(@($added).Count) new component hash(es) were added to src/DcsVr.Core/KnownComponents.txt. Commit that file, then build with -Sign again (nothing was packaged or signed)."
-    }
-    Write-Warning "$(@($added).Count) new component hash(es) added to src/DcsVr.Core/KnownComponents.txt: commit them before the signed build (build-release.ps1 -Sign refuses until they are committed)."
-}
+Add-KnownComponents @(foreach ($sha in Get-ChildItem -LiteralPath $componentsRoot -Recurse -File -Filter '*.sha256' | Sort-Object FullName) {
+    @{ Name = [IO.Path]::GetRelativePath($componentsRoot, $sha.FullName).Replace('\', '/') -replace '\.sha256$', ''; Hash = (Get-Content -LiteralPath $sha.FullName -Raw).Trim().Split(' ')[0].ToLowerInvariant() }
+})
 $buildStep = 'ZIP, setup and signatures'
 $releaseZip = $releaseRoot + '.zip'
 if (Test-Path -LiteralPath $releaseZip) { Remove-Item -LiteralPath $releaseZip }

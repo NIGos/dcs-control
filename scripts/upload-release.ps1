@@ -11,9 +11,12 @@
 #   - -Tag is v<version> (the repository's tags: v0.7.2-preview). The tag exists here or on origin (git ls-remote,
 #     read only), and wherever it exists it points at the tested commit;
 #   - docs/RELEASE_NOTES.md starts with this version's heading ("# 0.7.2 preview");
+#   - the C# suite skipped nothing outside scripts/release-skip-allow.txt and the DLSS 5 deployment cases ran;
+#     -TestWaiver "<why>" uploads without (recorded like -MatrixWaiver);
 #   - the newest complete release flight matrix run of this version passed (tools/release-matrix: results.json of a run
-#     whose CLI is this version, not partial, and its gate PASS against a -Baseline), and it flew this package's
-#     DcsVr.Core.dll (its coreSha256) and engine payload (payloadSha256, installed by the package). -MatrixResults
+#     whose CLI is this version, with every scene of matrix.json measured, and its gate PASS against a -Baseline that has
+#     them all too), and it flew the DcsVr.Core.dll (coreSha256) and the engine payload (payloadSha256, installed by the
+#     package) inside the ZIP published here. -MatrixResults
 #     names the results.json, or a folder of runs; without it the runs under
 #     artifacts/release-matrix/runs are used. -MatrixWaiver "<why>" uploads without a passing one: every matrix problem
 #     is then a warning that names the reason, and the upload writes the waiver (reason, the problems it lifted, who,
@@ -39,7 +42,7 @@
 #   read from git as always; a tag missing from "remoteTags" is missing on origin.
 param([string]$Tag, [string]$ReleaseFolder, [switch]$RecordTested, [switch]$CheckOnly, [switch]$Replace, [switch]$ReplacePublished,
     [string]$Commit, [string]$SuiteResult, [string]$ManifestCommit, [string]$ReleaseNotes, [string]$MatrixResults,
-    [string]$MatrixWaiver, [string]$GitHubFixture, [string]$AcceptOpenBlockers, [string]$RetestQueue)
+    [string]$MatrixWaiver, [int]$NeuralCases, [string]$TestWaiver, [string]$GitHubFixture, [string]$AcceptOpenBlockers, [string]$RetestQueue)
 $ErrorActionPreference = 'Stop'
 $workspaceRoot = Split-Path -Parent $PSScriptRoot
 . (Join-Path $PSScriptRoot 'release-gates.ps1')  # Get-OpenReleaseBlockers, New-ReleaseWaiver, Add-ReleaseWaiver
@@ -74,6 +77,7 @@ if ($RecordTested) {
     }
     $record = [ordered]@{ version = $version; publish = $true; testedAt = (Get-Date).ToUniversalTime().ToString('o'); commit = $Commit; manifestCommit = $ManifestCommit
         suite = $(if ($suite) { [ordered]@{ total = $suite.total; passed = $suite.passed; failed = @($suite.failed); requireAll = [bool]$suite.requireAll; only = $suite.only; skipped = @($suite.skipped | ForEach-Object { "$($_.test): $($_.reason)" }) } } else { $null })
+        neuralDeploymentCases = $NeuralCases
         files = Get-Hashes }
     $record | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $stamp -Encoding utf8
     Write-Output "Recorded the tested release files: $stamp"
@@ -118,6 +122,14 @@ if (@($tested.suite.failed).Count) { throw "The C# suite failed in the release t
 if ($tested.suite.only) { throw "The C# suite ran only part of its tests (--only '$($tested.suite.only)'): test again with the whole suite." }
 Write-Output "Commit $($tested.commit); C# suite $($tested.suite.passed) of $($tested.suite.total) passed$(if (@($tested.suite.skipped).Count) { ", $(@($tested.suite.skipped).Count) skipped" })$(if ($tested.suite.requireAll) { ' (--require-all)' })."
 foreach ($skip in @($tested.suite.skipped)) { Write-Output "  SKIP $skip" }
+# What that test left out: a C# test skipped outside release-skip-allow.txt, or no DLSS 5 deployment case.
+$suiteSkips = Get-SuiteSkipProblems $tested.suite
+$untested = @($suiteSkips.Problems) + @(if (-not ([int]$tested.neuralDeploymentCases -gt 0)) { 'the DLSS 5 deployment cases did not run (test-release.ps1 -Publish found no nvngx_dlssnr.dll, or is an older one)' })
+if ($untested.Count -and $TestWaiver) {
+    Write-Warning "Not tested, waived ($TestWaiver): $($untested -join '; ')"
+    $uploadWaivers.Add((New-ReleaseWaiver 'release-test' $TestWaiver 'upload' ($untested -join '; ')))
+}
+elseif ($untested.Count) { throw "The release test did not run everything:`n  $($untested -join "`n  ")`nRun test-release.ps1 -Publish where they run, list a test in scripts/release-skip-allow.txt with its reason, or upload with -TestWaiver `"<why>`" (recorded in the build record)." }
 
 # The release notes start with this version.
 if (-not $ReleaseNotes) { $ReleaseNotes = Join-Path $workspaceRoot 'docs/RELEASE_NOTES.md' }
@@ -129,18 +141,24 @@ if ($headingVersion -ne $version) { throw "The release notes ($ReleaseNotes) sta
 function Get-MatrixVerdict([string]$results) {
     $r = Get-Content -LiteralPath $results -Raw | ConvertFrom-Json
     $folder = Split-Path -Parent $results
-    $gateJson = Join-Path $folder 'GATE.json'; $gateMd = Join-Path $folder 'GATE.md'
-    $verdict = if (Test-Path -LiteralPath $gateJson) { (Get-Content -LiteralPath $gateJson -Raw | ConvertFrom-Json).verdict }
-        elseif (Test-Path -LiteralPath $gateMd) { if ((Get-Content -LiteralPath $gateMd -Raw) -match '\*\*Verdict: PASS\*\*') { 'pass' } else { 'fail' } } else { $null }
+    $gateJson = Join-Path $folder 'GATE.json'
+    $gate = if (Test-Path -LiteralPath $gateJson) { Get-Content -LiteralPath $gateJson -Raw | ConvertFrom-Json } else { $null }
+    $verdict = if ($gate) { $gate.verdict } else { $null }
     # ConvertFrom-Json reads an ISO time as a DateTime: kept in ISO form, so the newest run sorts first.
     $created = if ($r.created -is [datetime] -or $r.created -is [datetimeoffset]) { $r.created.ToString('o') } else { [string]$r.created }
-    # The baseline the gate compared with: GATE.json names it (null: cost rule only); a GATE.json from an older
-    # compare-matrix.ps1 has no such key, and then GATE.md answers ("Baseline: none", or the baseline it names).
-    $gate = if (Test-Path -LiteralPath $gateJson) { Get-Content -LiteralPath $gateJson -Raw | ConvertFrom-Json } else { $null }
-    $baseline = if ($gate -and $gate.PSObject.Properties['baseline']) { $gate.baseline }
-        elseif (Test-Path -LiteralPath $gateMd) { if ((Get-Content -LiteralPath $gateMd -Raw) -match '(?m)^Baseline: none') { $null } else { 'named in GATE.md' } } else { $null }
     [pscustomobject]@{ Path = $results; Version = [string]$r.package.cliVersion; Partial = [bool]$r.partial; Verdict = $verdict; Created = $created; CoreSha256 = [string]$r.package.coreSha256
-        PayloadSha256 = [string]$r.package.payloadSha256; PayloadFrom = [string]$r.package.payloadFrom; Baseline = $baseline }
+        PayloadSha256 = [string]$r.package.payloadSha256; PayloadFrom = [string]$r.package.payloadFrom; Baseline = $gate.baseline
+        Scenes = @($r.scenes | Where-Object { $_.status -eq 'ok' } | ForEach-Object { [string]$_.id }) }
+}
+# The SHA-256 of one file inside the published ZIP; an entry that is not there stops the check.
+function Get-ReleaseZipHash([string]$Entry) {
+    $zip = try { [IO.Compression.ZipFile]::OpenRead($builtZip) } catch { throw "The release ZIP cannot be read: $builtZip ($($_.Exception.Message))" }
+    try {
+        $found = @($zip.Entries | Where-Object { $_.FullName.Replace('\', '/') -eq $Entry })
+        if ($found.Count -ne 1) { throw "The release ZIP has no $Entry." }
+        $stream = $found[0].Open()
+        try { [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($stream)).ToLowerInvariant() } finally { $stream.Dispose() }
+    } finally { $zip.Dispose() }
 }
 $matrixPattern = '(^|\s)' + [regex]::Escape($version) + '(\+[0-9A-Za-z.]+)?$'
 # The run that decides is the newest complete one of this version: an older pass does not outvote a newer failure. A
@@ -165,24 +183,25 @@ function Test-Matrix {
     $newest = @($mine | Where-Object { -not $_.Partial }) | Select-Object -First 1
     if (-not $newest) { throw "The release flight matrix of $version did not pass: no complete run, only $(($mine | ForEach-Object { & $describe $_ }) -join '; ')" }
     if ($newest.Verdict -ne 'pass') { throw "The release flight matrix of $version did not pass: its newest complete run is $(& $describe $newest)." }
-    $core = Join-Path $ReleaseFolder "DcsControl-$version-win-x64/files/DcsVr.Core.dll"
-    if (-not $newest.CoreSha256) { Write-Warning "The matrix run $($newest.Path) names no DcsVr.Core.dll hash: whether it flew this build is not checked." }
-    elseif (-not (Test-Path -LiteralPath $core)) { Write-Warning "This package's DcsVr.Core.dll ($core) is not unpacked here: whether the matrix flew this build is not checked." }
-    elseif ((Get-FileHash -LiteralPath $core -Algorithm SHA256).Hash.ToLowerInvariant() -ne $newest.CoreSha256.ToLowerInvariant()) {
-        throw "The release flight matrix flew another build of ${version}: the DcsVr.Core.dll of $($newest.Path) differs from this package's. Fly the matrix with this package, or -MatrixWaiver `"<why>`"."
+    $want = @((Get-Content -LiteralPath (Join-Path $workspaceRoot 'tools/release-matrix/matrix.json') -Raw | ConvertFrom-Json).scenes | ForEach-Object { [string]$_.id })
+    $notFlown = @($want | Where-Object { $_ -notin $newest.Scenes })
+    if ($notFlown.Count) { throw "The release flight matrix run $($newest.Path) did not measure $($notFlown -join ', ') (tools/release-matrix/matrix.json): fly the whole matrix, or -MatrixWaiver `"<why>`"." }
+    # What flew, against the files inside the ZIP that is published (an unpacked folder next to it can be another build's).
+    if ($newest.PayloadFrom -ne 'installed by the package') {
+        throw "The release flight matrix of $version flew an engine payload the package did not install ($(if ($newest.PayloadFrom) { $newest.PayloadFrom } else { 'not said' })): fly it with this package, or -MatrixWaiver `"<why>`"."
     }
-    # The engine payload is what the matrix measures: the run must have flown the package's own DcsQvCullPayload.dll.
-    $payload = Join-Path $ReleaseFolder "DcsControl-$version-win-x64/files/components/dcsqvcull/DcsQvCullPayload.dll"
-    if ($newest.PayloadFrom -and $newest.PayloadFrom -ne 'installed by the package') {
-        throw "The release flight matrix of $version flew an engine payload the package did not install ($($newest.PayloadFrom)): fly it with this package, or -MatrixWaiver `"<why>`"."
-    }
-    if (-not $newest.PayloadSha256) { Write-Warning "The matrix run $($newest.Path) names no engine payload hash: whether it flew this payload is not checked." }
-    elseif (-not (Test-Path -LiteralPath $payload)) { Write-Warning "This package's DcsQvCullPayload.dll ($payload) is not unpacked here: whether the matrix flew this payload is not checked." }
-    elseif ((Get-FileHash -LiteralPath $payload -Algorithm SHA256).Hash.ToLowerInvariant() -ne $newest.PayloadSha256.ToLowerInvariant()) {
-        throw "The release flight matrix flew another engine payload than this package's DcsQvCullPayload.dll ($($newest.Path)). Fly the matrix with this package, or -MatrixWaiver `"<why>`"."
+    foreach ($flown in @(@{ Name = 'DcsVr.Core.dll'; Entry = 'DcsVr.Core.dll'; Hash = $newest.CoreSha256; What = 'another build' }, @{ Name = 'DcsQvCullPayload.dll'; Entry = 'components/dcsqvcull/DcsQvCullPayload.dll'; Hash = $newest.PayloadSha256; What = 'another engine payload' })) {
+        if (-not $flown.Hash) { throw "The matrix run $($newest.Path) names no $($flown.Name) hash: whether it flew this release is not known. Fly the matrix again, or -MatrixWaiver `"<why>`"." }
+        if ((Get-ReleaseZipHash "DcsControl-$version-win-x64/files/$($flown.Entry)") -ne $flown.Hash.ToLowerInvariant()) {
+            throw "The release flight matrix flew $($flown.What) than this release's: the $($flown.Name) of $($newest.Path) differs from the one in the ZIP. Fly the matrix with this package, or -MatrixWaiver `"<why>`"."
+        }
     }
     # A run without -Baseline judged only the cost rule: a regression against the last release went unchecked.
     if (-not $newest.Baseline) { throw "The release flight matrix run $($newest.Path) was flown without -Baseline (cost rule only): fly it with -Baseline set to the previous release's results.json, or -MatrixWaiver `"<why>`"." }
+    $uncompared = @($want | Where-Object { $_ -notin @($newest.Baseline.scenes) })
+    if ($newest.Baseline.partial -or $uncompared.Count) {
+        throw "The baseline of the release flight matrix run $($newest.Path) $(if (-not $newest.Baseline.PSObject.Properties['scenes']) { 'does not say which scenes it measured (an older GATE.json: run tools/release-matrix/compare-matrix.ps1 again)' } else { "is incomplete (missing: $(if ($uncompared.Count) { $uncompared -join ', ' } else { 'parts' }))" }): compare with a complete run, or -MatrixWaiver `"<why>`"."
+    }
     Write-Output "Release flight matrix passed: $($newest.Path) ($($newest.Created))."
 }
 if ($MatrixWaiver) {
