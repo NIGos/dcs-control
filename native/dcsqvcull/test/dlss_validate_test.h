@@ -466,6 +466,19 @@ constexpr float kBf[4] = {0.1f, 0.2f, 0.3f, 0.4f};
 constexpr UINT kSm = 0xFFFFFFF1u;  // a sample mask that is not the default (bit 0 set: the single sample draws)
 constexpr UINT kStencilRef = 0x5A;
 
+// DCS binds its targets only when they change (the flights: none between the replays of a pass); else with every draw.
+bool g_quietOm = false;
+bool OmIs(ID3D11DeviceContext* c, const Scene& s, const Draw& d) {
+  ID3D11RenderTargetView* r = nullptr;
+  ID3D11DepthStencilView* z = nullptr;
+  ID3D11UnorderedAccessView* u = nullptr;
+  c->OMGetRenderTargetsAndUnorderedAccessViews(1, &r, &z, 1, 1, &u);
+  const bool same = r == s.rtv && z == s.dsv && u == (d.uav ? s.uav : nullptr);
+  if (r) r->Release();
+  if (z) z->Release();
+  if (u) u->Release();
+  return same;
+}
 void Bind(ID3D11DeviceContext* c, const Scene& s, const Draw& d) {
   c->VSSetShader(d.vs, nullptr, 0);
   c->HSSetShader(d.hs, nullptr, 0);
@@ -481,6 +494,7 @@ void Bind(ID3D11DeviceContext* c, const Scene& s, const Draw& d) {
   c->VSSetConstantBuffers(0, 1, &d.cb);
   c->OMSetBlendState(d.bs, kBf, kSm);
   c->OMSetDepthStencilState(s.dssT, kStencilRef);
+  if (g_quietOm && OmIs(c, s, d)) return;
   if (d.uav) c->OMSetRenderTargetsAndUnorderedAccessViews(1, &s.rtv, s.dsv, 1, 1, &s.uav, nullptr);
   else c->OMSetRenderTargets(1, &s.rtv, s.dsv);
 }
@@ -506,6 +520,14 @@ void DrawChecked(ID3D11DeviceContext* c, const Scene& s, const Draw& d, DrawChec
   const std::vector<IUnknown*> objs = a.Objects();
   std::vector<ULONG> ra;
   for (IUnknown* p : objs) ra.push_back(Refs(p));
+  // [DLSS] ReplayLean 1: one reference more while the pass keeps the targets for its next replay.
+  auto keptRef = [](IUnknown* p) {
+    long n = fd::g_mkKeep.dsv && p == static_cast<IUnknown*>(fd::g_mkKeep.dsv) ? 1 : 0;
+    for (auto* r : fd::g_mkKeep.rtv) n += r && p == static_cast<IUnknown*>(r) ? 1 : 0;
+    return n;
+  };
+  std::vector<long> ka;
+  for (IUnknown* p : objs) ka.push_back(keptRef(p));
   // R2: MaskDraw's classification cache takes one reference of a blend state / VS t0 view it caches (given back with
   // the masks, MaskRelease): +1 once for an object cached by this draw, 0 otherwise.
   ::dmask::RtBlend rbProbe;
@@ -524,7 +546,7 @@ void DrawChecked(ID3D11DeviceContext* c, const Scene& s, const Draw& d, DrawChec
   }
   for (size_t i = 0; i < objs.size(); ++i) {
     if (!objs[i]) continue;
-    const long dr = static_cast<long>(rb[i]) - static_cast<long>(ra[i]);
+    const long dr = static_cast<long>(rb[i]) - static_cast<long>(ra[i]) - (keptRef(objs[i]) - ka[i]);
     if (objs[i] == static_cast<IUnknown*>(s.rtv) && i == 0) {
       // The pass holds DCS's RTV 0 from its first replay to its end (MaskTarget): +1 once, never more.
       *rtvHold += dr;
@@ -550,6 +572,7 @@ struct FdSaved {
   ~FdSaved() {
     fd::MaskRelease();
     fd::MaskTargetDrop();
+    fd::MaskKeepDisarm();
     fd::g_mkCockpit = false, fd::g_mkDecal = false, fd::g_mkView = -1, fd::g_mkPass = false;
     fd::g_s.dev = dev, fd::g_s.ctx = ctx, fd::g_s.frame = frame, fd::g_s.hmdOrd = hmdOrd;
     dmask::g_masksOn = lmOn, dmask::g_emOn = emOn, dmask::g_fxOn = fxOn, dmask::g_instr = instr;
@@ -1079,7 +1102,7 @@ void ReplayHarness() {
                                cenP.cen[dmask::kRcEmitter][dmask::kCfReplays] == cenP.lm &&
                                cenP.cen[dmask::kRcVapour][dmask::kCfReplays] == cenP.pmD &&
                                cenP.cen[dmask::kRcGlass][dmask::kCfReplays] == cenP.gmD && first > 0 && first <= rep && none == 0;
-          char line[1400];
+          char line[dmask::kCensusLineMax];
           uint64_t d[dmask::kRcCount][dmask::kCfCount];
           memcpy(d, cenP.cen, sizeof d);
           dmask::CensusLine(line, sizeof(line), 10.0, 3, d);
@@ -1250,18 +1273,18 @@ void ReplayHarness() {
       }
       // The verify line (pure).
       {
-        char line[320];
-        dmask::ReplayVerifyLine(line, sizeof(line), 10.0, true, 9000, 0, 1000, 0);
+        char line[480];
+        dmask::ReplayVerifyLine(line, sizeof(line), 10.0, true, {9000, 0, 1000, 0, 7000, 0});
         const std::string a = line;
-        dmask::ReplayVerifyLine(line, sizeof(line), 10.0, false, 0, 0, 0, 0);
+        dmask::ReplayVerifyLine(line, sizeof(line), 10.0, false, {});
         const std::string b = line;
-        dmask::ReplayVerifyLine(line, sizeof(line), 10.0, true, 50, 2, 5, 1);
+        dmask::ReplayVerifyLine(line, sizeof(line), 10.0, true, {50, 2, 5, 1, 9, 3});
         const std::string d = line;
         Check(a == "dlss masks: replay verify (10 s, reuse on): 9000 blends checked, 0 differ; 1000 glass pixel shaders "
-                   "checked, 0 differ; differences 0" &&
-                  Has(b, "reuse OFF: RtLeanOff 8192 set, nothing reused") && Has(d, "differences 3"),
-              "DLSS replay ReplayVerify line: the window, reuse on / off, blends and glass shaders checked and differing, "
-              "the total of differences");
+                   "checked, 0 differ; 7000 kept targets checked, 0 differ; differences 0" &&
+                  Has(b, "reuse OFF: RtLeanOff 8192 set, nothing reused") && Has(d, "differences 6"),
+              "DLSS replay ReplayVerify line: the window, reuse on / off, blends, glass shaders and kept targets "
+              "checked and differing, the total of differences");
       }
       const std::string rvLog = StopReportCapture();
       Check(!Has(rvLog, "dlss masks:") && !fd::g_mkBroken, "DLSS replay RtLeanOff 8192: no fault, nothing logged by the masks");
@@ -1329,6 +1352,384 @@ void ReplayHarness() {
     }
   }
   c->ClearState();
+  sc.Free();
+  CloseWarp();
+}
+
+// ==== 1b. [DLSS] ReplayLean: DCS's targets kept across the replays of a pass ====================================
+// The context table guard as in DCS (split_filter.h: wanted by fixation depth, ClearState / ExecuteCommandList /
+// SwapDeviceContextState hooked; AfterEclEntry its listener) on the rig's context.
+struct LeanGuard {
+  uint32_t users = sfilt::g_guardUsers.load();
+  decltype(sfilt::g_afterEcl.load()) ecl = sfilt::g_afterEcl.load();
+  bool on = false;
+  LeanGuard() {
+    ctxguardtest::ResetGuard();
+    sfilt::g_afterEcl = &fd::AfterEclEntry;
+    sfilt::GuardWant(sfilt::kGuardFixDepth);
+    sfilt::GuardTick(false, g_rig.c);
+    on = sfilt::GuardActive();
+  }
+  ~LeanGuard() {
+    ctxguardtest::ResetGuard();
+    sfilt::g_afterEcl = ecl;
+    sfilt::g_guardUsers = users;
+  }
+};
+uint64_t CenSum(int field) {
+  uint64_t n = 0;
+  for (auto& c : dmask::g_cen) n += c[field].load();
+  return n;
+}
+bool SavedSlotsNull() {
+  bool ok = !fd::g_mkSaved.dsv && !fd::g_mkSaved.omKept && !fd::g_mkKeep.have && !fd::g_mkKeep.dsv && !fd::g_mkKeepVt && !fd::g_mkCsUavIn;
+  for (auto* r : fd::g_mkSaved.rtv) ok = ok && !r;
+  for (auto* r : fd::g_mkKeep.rtv) ok = ok && !r;
+  for (auto* u : fd::g_mkSaved.uav) ok = ok && !u;
+  return ok;
+}
+
+void ReplayLeanHarness() {
+  printf("-- DLSS masks: [DLSS] ReplayLean (kept targets) through the real draw hooks (WARP) --\n");
+  subvar::NoWrap noWrap;  // d3d11's own table: the submit variant's private one is not d3d11's code, nothing would be kept
+  if (!OpenWarp()) {
+    QvSkip("DLSS replay lean: no WARP device\n");
+    return;
+  }
+  ID3D11Device* dev = g_rig.dev;
+  ID3D11DeviceContext* c = g_rig.c;
+  Scene sc;
+  if (!drep::Compile() || fd::g_armTable || fd::g_mkPass || fd::g_drawArmed || fd::ForeignTableHooks() || !sc.Make()) {
+    Check(false, "DLSS replay lean: the shaders and the scene, no in-pass arm held when it starts");
+    sc.Free();
+    CloseWarp();
+    return;
+  }
+  // DCS's second target: also a shader resource and a compute UAV; its own depth, also a shader resource.
+  ID3D11Texture2D* rt2 = sc.Keep(MakeTex(DXGI_FORMAT_R16G16B16A16_FLOAT, kRw, kRh,
+                                         D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS, nullptr, 0));
+  ID3D11Texture2D* ds2 = sc.Keep(MakeTex(DXGI_FORMAT_R32_TYPELESS, kRw, kRh, D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_SHADER_RESOURCE, nullptr, 0));
+  ID3D11RenderTargetView* rtv2 = nullptr;
+  ID3D11ShaderResourceView *srv2 = nullptr, *dsrv2 = nullptr;
+  ID3D11UnorderedAccessView* uav2 = nullptr;
+  ID3D11DepthStencilView* dsv2 = nullptr;
+  ID3DDeviceContextState* cst = nullptr;
+  ID3D11DeviceContext* def = nullptr;
+  ID3D11CommandList* cl = nullptr;
+  ID3D11DeviceContext1* c1 = nullptr;
+  ID3D11Multithread* mt = nullptr;
+  if (rt2 && ds2) {
+    dev->CreateRenderTargetView(rt2, nullptr, &rtv2), sc.Keep(rtv2);
+    dev->CreateShaderResourceView(rt2, nullptr, &srv2), sc.Keep(srv2);
+    dev->CreateUnorderedAccessView(rt2, nullptr, &uav2), sc.Keep(uav2);
+    D3D11_DEPTH_STENCIL_VIEW_DESC dd{};
+    dd.Format = DXGI_FORMAT_D32_FLOAT, dd.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2D;
+    dev->CreateDepthStencilView(ds2, &dd, &dsv2), sc.Keep(dsv2);
+    D3D11_SHADER_RESOURCE_VIEW_DESC sd{};
+    sd.Format = DXGI_FORMAT_R32_FLOAT, sd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D, sd.Texture2D.MipLevels = 1;
+    dev->CreateShaderResourceView(ds2, &sd, &dsrv2), sc.Keep(dsrv2);
+    ID3D11Device1* d1 = nullptr;
+    if (SUCCEEDED(dev->QueryInterface(__uuidof(ID3D11Device1), reinterpret_cast<void**>(&d1)))) {
+      D3D_FEATURE_LEVEL f = dev->GetFeatureLevel();
+      d1->CreateDeviceContextState(0, &f, 1, D3D11_SDK_VERSION, __uuidof(ID3D11Device1), nullptr, &cst), sc.Keep(cst);
+      d1->Release();
+    }
+    dev->CreateDeferredContext(0, &def), sc.Keep(def);
+    if (def) def->FinishCommandList(FALSE, &cl), sc.Keep(cl);
+    c->QueryInterface(__uuidof(ID3D11DeviceContext1), reinterpret_cast<void**>(&c1)), sc.Keep(c1);
+    c->QueryInterface(__uuidof(ID3D11Multithread), reinterpret_cast<void**>(&mt)), sc.Keep(mt);
+  }
+  if (!sc.ok) {
+    Check(false, "DLSS replay lean: the second target, depth, command list and context state (WARP)");
+    sc.Free();
+    CloseWarp();
+    return;
+  }
+  const uint32_t small0 = g_smallRtOff.load();
+  {
+    FdSaved saved;
+    fd::g_s.dev = dev, fd::g_s.ctx = c, fd::g_s.hmdOrd = 0;
+    fd::g_mkBroken = false, fd::g_mkFailLogs = 0;
+    fd::MaskRelease();
+    dmask::g_emOn = true, dmask::g_fxOn = true, dmask::g_pmThr = 25, dmask::g_glThr = 10, dmask::g_instr = false;
+    SetSmallRtOff(kRtLeanOffDefault);
+    FakePass tp("TransparentPass"), cp("TransparentCockpitPass"), gp("GBufferPass");
+    const D3D11_VIEWPORT vp{0.f, 0.f, static_cast<float>(kRw), static_cast<float>(kRh), 0.f, 1.f};
+    const D3D11_RECT scis{0, 0, kRw, kRh};
+    const int csUav = DcsQv_ContextSlot("CSSetUnorderedAccessViews");
+    void** const vt = *reinterpret_cast<void***>(c);
+
+    // A. Whole frames, DCS binding its targets only when they change (as in the flights' census): every replay class,
+    // a UAV bound beside the targets in the middle (the lens: not kept). Key 0 against 1, 1 with ReplayVerify,
+    // 1 with RtLeanOff 8192 and 1 without the guard.
+    struct Out {
+      std::vector<uint16_t> img, em;
+      std::vector<uint32_t> depth, pm;
+      std::vector<uint8_t> gm;
+      uint64_t lm = 0, pmD = 0, pmd = 0, gmD = 0, begins = 0, kept = 0, moved = 0, unwatched = 0;
+      dmask::ReplayVerifyCounts rv;
+      DrawCheck ck;
+      bool clean = true, hookOut = true;
+      std::vector<ULONG> refs;
+    };
+    auto run = [&](bool lean, bool verify, uint32_t rtOff, uint64_t f0) {
+      Out o;
+      SetSmallRtOff(rtOff);
+      dmask::g_replayLean = lean, dmask::g_replayVerify = verify, dmask::g_census = true;
+      fd::MaskRelease();
+      fd::g_mkBroken = false;
+      const uint64_t a = dmask::g_lmDraws.load(), b = dmask::g_pmDraws.load(), d = dmask::g_pmDepthDraws.load(),
+                     g = dmask::g_gmDraws.load(), be = CenSum(dmask::kCfBegins), ke = CenSum(dmask::kCfKept),
+                     mo = CenSum(dmask::kCfKeptMoved), un = CenSum(dmask::kCfKeptUnwatched);
+      const dmask::ReplayVerifyCounts r0 = dmask::ReplayVerifyNow();
+      for (uint64_t k = 0; k < 3; ++k) {
+        fd::g_s.frame = f0 + k;
+        dmask::g_masksOn = true;
+        const float clear[4] = {0.05f, 0.1f, 0.15f, 1.f};
+        c->ClearRenderTargetView(sc.rtv, clear);
+        c->ClearDepthStencilView(sc.dsv, D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL, 0.f, 0);
+        c->RSSetViewports(1, &vp), c->RSSetScissorRects(1, &scis), c->RSSetState(sc.rs);
+        Bind(c, sc, sc.opaque);
+        c->OMSetBlendState(nullptr, nullptr, 0xffffffffu);
+        c->OMSetDepthStencilState(sc.dssOpaque, 0);
+        c->Draw(6, 0);
+        g_quietOm = true;
+        for (FakePass* p : {&tp, &cp}) {
+          int hold = 0;
+          Boundary(*p, true);
+          for (int twice = 0; twice < 2; ++twice)
+            for (const Draw& dr : p == &tp ? sc.transparent : sc.cockpit) DrawChecked(c, sc, dr, &o.ck, &hold);
+          Boundary(*p, false);
+          o.clean = o.clean && SavedSlotsNull();
+          o.hookOut = o.hookOut && vt[csUav] != reinterpret_cast<void*>(&fd::MkCsUavHook);
+        }
+        g_quietOm = false;
+        c->OMSetRenderTargets(0, nullptr, nullptr);
+      }
+      o.lm = dmask::g_lmDraws.load() - a, o.pmD = dmask::g_pmDraws.load() - b, o.pmd = dmask::g_pmDepthDraws.load() - d;
+      o.gmD = dmask::g_gmDraws.load() - g, o.begins = CenSum(dmask::kCfBegins) - be, o.kept = CenSum(dmask::kCfKept) - ke;
+      o.moved = CenSum(dmask::kCfKeptMoved) - mo, o.unwatched = CenSum(dmask::kCfKeptUnwatched) - un;
+      o.rv = dmask::ReplayVerifyNow() - r0;
+      dmask::g_replayLean = false, dmask::g_replayVerify = false, dmask::g_census = false;
+      o.img = ReadTex<uint16_t>(sc.rt, kRw, kRh, 4);
+      o.depth = ReadTex<uint32_t>(sc.dsTex, kRw, kRh, 2);
+      if (fd::g_lmMask.tex[0]) o.em = ReadTex<uint16_t>(fd::g_lmMask.tex[0], kRw, kRh, 2);
+      if (fd::g_pmMask.tex[0]) o.pm = ReadTex<uint32_t>(fd::g_pmMask.tex[0], kRw, kRh, 1);
+      if (fd::g_gmMask.tex[0]) o.gm = ReadTex<uint8_t>(fd::g_gmMask.tex[0], kRw, kRh, 1);
+      fd::MaskClsCacheRelease();
+      for (IUnknown* p : sc.own) o.refs.push_back(Refs(p));
+      return o;
+    };
+    auto same = [](const Out& x, const Out& y) {
+      return !x.em.empty() && !x.pm.empty() && !x.gm.empty() && x.img == y.img && x.depth == y.depth && x.em == y.em &&
+             x.pm == y.pm && x.gm == y.gm && x.lm == y.lm && x.pmD == y.pmD && x.pmd == y.pmd && x.gmD == y.gmD && x.lm && x.pmD && x.gmD &&
+             x.begins == y.begins && x.refs == y.refs;
+    };
+    auto good = [](const Out& x) { return x.ck.stateSame && x.ck.refsBalanced && x.ck.rtvHoldOk && x.clean && x.hookOut; };
+    const uint32_t kOn = kRtLeanOffDefault, kOff = kRtLeanOffDefault | kSr3MaskReplay;
+    const Out none = run(true, true, kOn, 9100);  // no guard in
+    {
+      LeanGuard guard;
+      Check(guard.on, "DLSS replay lean: the context table guard in (as fixation depth asks for it in DCS)");
+      const Out o0 = run(false, false, kOn, 9200), o1 = run(true, false, kOn, 9210), ov = run(true, true, kOn, 9240),
+                legacy = run(true, true, kOff, 9250);
+      printf("  replay lean frames: begins %llu; targets kept key 1 %llu (moved %llu, unwatched %llu), key 0 %llu, RtLeanOff 8192 "
+             "%llu, no guard %llu (unwatched %llu); same as key 0: 1 %d verify %d 8192 %d no guard %d; verify %llu targets %llu "
+             "differ%s\n",
+             (unsigned long long)o0.begins, (unsigned long long)o1.kept, (unsigned long long)o1.moved,
+             (unsigned long long)o1.unwatched, (unsigned long long)o0.kept, (unsigned long long)legacy.kept,
+             (unsigned long long)none.kept, (unsigned long long)none.unwatched, same(o0, o1), same(o0, ov), same(o0, legacy),
+             same(o0, none), (unsigned long long)ov.rv.om, (unsigned long long)ov.rv.omDiff,
+             (o0.ck.bad + o1.ck.bad + ov.ck.bad + legacy.ck.bad + none.ck.bad).c_str());
+      Check(same(o0, o1) && same(o0, ov) && same(o0, legacy) && same(o0, none),
+            "DLSS replay lean: key 0, 1, 1 + ReplayVerify, 1 with RtLeanOff 8192 and 1 without the guard give "
+            "byte-identical image, depth and masks, the same replays, and every object's reference count after the frames "
+            "is the same (nothing held past the pass)");
+      Check(good(o0) && good(o1) && good(ov) && good(legacy) && good(none),
+            "DLSS replay lean: DCS's whole state after every draw is what it bound, every reference balanced (one more on "
+            "the targets only while they are kept), nothing kept and no hook of ours left after each pass");
+      Check(o1.kept > o1.begins / 2 && ov.kept == o1.kept && o1.moved > 0 && o1.unwatched == 0 && o0.kept == 0 &&
+                legacy.kept == 0 && none.kept == 0 && none.unwatched == none.begins,
+            "DLSS replay lean: with DCS's targets unchanged most replays reuse them, a bind in between reads them again; "
+            "nothing is reused with the key off, with RtLeanOff 8192, or without the guard (counted unwatched)");
+      Check(ov.rv.om == ov.kept && ov.rv.omDiff == 0 && o1.rv.om == 0 && legacy.rv.om == 0,
+            "DLSS replay lean + ReplayVerify: every reuse read again, 0 differ");
+
+      // B. Everything that can change the output merger, between two replays of one pass.
+      SetSmallRtOff(kOn);
+      struct Ev {
+        const char* what;
+        int expect;  // 0: the targets read again, 1: still reused (and right), 2: unwatched from here on, 3: the bypass, 4: 0 or 2 (d3d11 rewrites
+                     // the table at some swaps)
+        std::function<void()> fn;
+      };
+      using OmFn = void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*, UINT, ID3D11RenderTargetView* const*, ID3D11DepthStencilView*);
+      ID3D11ShaderResourceView* const srvs[2] = {srv2, dsrv2};
+      ID3D11ShaderResourceView* const noSrv[2] = {};
+      const std::vector<Ev> evs = {
+          {"OMSetRenderTargets, another target", 0, [&] { c->OMSetRenderTargets(1, &sc.rtv, sc.dsv); }},
+          {"OMSetRenderTargets, none", 0, [&] { c->OMSetRenderTargets(0, nullptr, nullptr); }},
+          {"OMSetRenderTargetsAndUnorderedAccessViews, a UAV added", 0,
+           [&] { c->OMSetRenderTargetsAndUnorderedAccessViews(D3D11_KEEP_RENDER_TARGETS_AND_DEPTH_STENCIL, nullptr, nullptr, 1, 1, &sc.uav, nullptr); }},
+          {"ClearState", 0, [&] { c->ClearState(); }},
+          {"ExecuteCommandList(FALSE)", 0, [&] { c->ExecuteCommandList(cl, FALSE); }},
+          {"ExecuteCommandList(TRUE)", 0, [&] { c->ExecuteCommandList(cl, TRUE); }},
+          {"SwapDeviceContextState", 4, [&] { c1->SwapDeviceContextState(cst, nullptr); }},
+          {"SwapDeviceContextState there and back", 4,
+           [&] {
+             ID3DDeviceContextState* prev = nullptr;
+             c1->SwapDeviceContextState(cst, &prev);
+             c1->SwapDeviceContextState(prev, nullptr);
+             if (prev) prev->Release();
+           }},
+          {"CSSetUnorderedAccessViews, the target's texture", 0, [&] { c->CSSetUnorderedAccessViews(0, 1, &uav2, nullptr); }},
+          {"SetMultithreadProtected (d3d11 rewrites the table)", 2, [&] { mt->SetMultithreadProtected(TRUE), mt->SetMultithreadProtected(FALSE); }},
+          {"the target and depth as VS resources", 1, [&] { c->VSSetShaderResources(4, 2, srvs); }},
+          {"the target and depth as HS resources", 1, [&] { c->HSSetShaderResources(4, 2, srvs); }},
+          {"the target and depth as DS resources", 1, [&] { c->DSSetShaderResources(4, 2, srvs); }},
+          {"the target and depth as GS resources", 1, [&] { c->GSSetShaderResources(4, 2, srvs); }},
+          {"the target and depth as PS resources", 1, [&] { c->PSSetShaderResources(4, 2, srvs); }},
+          {"the target and depth as CS resources", 1, [&] { c->CSSetShaderResources(4, 2, srvs); }},
+          {"a copy out of the target, a clear, Flush", 1,
+           [&] {
+             const float z[4] = {};
+             c->ClearRenderTargetView(rtv2, z);
+             c->CopyResource(sc.rt, rt2);
+             c->Flush();
+           }},
+          {"d3d11's own OMSetRenderTargets past the table (the assumed case)", 3,
+           [&] { reinterpret_cast<OmFn>(fd::g_omOrig)(c, 1, &sc.rtv, sc.dsv); }},
+      };
+      dmask::g_masksOn = true;
+      Scene s2 = sc;
+      s2.rtv = rtv2, s2.dsv = dsv2;
+      std::string badEv;
+      int evOk = 0;
+      for (int verify = 0; verify < 2; ++verify)
+        for (size_t i = 0; i < evs.size(); ++i) {
+          const Ev& e = evs[i];
+          if (e.expect == 3 && !verify) continue;  // assumed: only ReplayVerify sees it
+          fd::g_s.frame = 9300 + i;
+          fd::MaskRelease();
+          dmask::g_replayLean = true, dmask::g_replayVerify = verify != 0, dmask::g_census = true;
+          c->ClearState();
+          c->RSSetViewports(1, &vp), c->RSSetScissorRects(1, &scis), c->RSSetState(sc.rs);
+          const ULONG r0[4] = {Refs(rtv2), Refs(dsv2), Refs(sc.rtv), Refs(sc.dsv)};
+          const dmask::ReplayVerifyCounts v0 = dmask::ReplayVerifyNow();
+          Boundary(tp, true);
+          const uint64_t un0 = CenSum(dmask::kCfKeptUnwatched);
+          Bind(c, s2, sc.transparent[0]);
+          const ULONG bound[2] = {Refs(rtv2), Refs(dsv2)};
+          bool kept = false;
+          auto replay = [&] {
+            fd::g_mkKind = dmask::kRkEmitter, fd::g_mkDepthNext = false;
+            const bool began = fd::MaskReplayBeginSeh();
+            kept = began && fd::g_mkSaved.omKept;
+            if (began) fd::MaskReplayEndSeh();
+            return began;
+          };
+          const bool first = replay() && !kept, second = replay() && kept;
+          const bool held = Refs(rtv2) == bound[0] + 2 && Refs(dsv2) == bound[1] + 1 && fd::g_mkKeep.have;  // kept, MaskTarget
+          e.fn();
+          Snap a, b;
+          a.Take(c);
+          const dmask::ReplayVerifyCounts vb = dmask::ReplayVerifyNow();
+          replay();
+          const bool k1 = kept;
+          const uint64_t diffs = (dmask::ReplayVerifyNow() - vb).omDiff;
+          b.Take(c);
+          const bool state = a.SameAs(b);
+          const bool stillBound = a.rtv[0] == rtv2 && a.dsv == dsv2;
+          a.Free(), b.Free();
+          const bool unwatched = CenSum(dmask::kCfKeptUnwatched) > un0;
+          // and the pass goes on: a fresh read is kept again while the entries are watched
+          c->OMSetRenderTargets(1, &rtv2, dsv2);
+          const bool again = replay() && !kept && replay() && kept;
+          Boundary(tp, false);
+          const bool clean = SavedSlotsNull() && vt[csUav] != reinterpret_cast<void*>(&fd::MkCsUavHook);
+          ID3D11UnorderedAccessView* noUav = nullptr;
+          c->CSSetUnorderedAccessViews(0, 1, &noUav, nullptr);
+          c->PSSetShaderResources(4, 2, noSrv);
+          c->ClearState();
+          fd::MaskRelease();
+          sfilt::GuardTick(false, c);  // the worker's second (SetMultithreadProtected took the guard's entries too)
+          const bool refs = Refs(rtv2) == r0[0] && Refs(dsv2) == r0[1] && Refs(sc.rtv) == r0[2] && Refs(sc.dsv) == r0[3];
+          const dmask::ReplayVerifyCounts v = dmask::ReplayVerifyNow() - v0;
+          bool ok = first && second && held && state && clean && refs;
+          if (e.expect == 0) ok = ok && !k1 && !unwatched && again && v.omDiff == 0;
+          if (e.expect == 1) ok = ok && k1 && stillBound && again && v.omDiff == 0;
+          if (e.expect == 2) ok = ok && !k1 && unwatched && !again && v.omDiff == 0;
+          if (e.expect == 4) ok = ok && !k1 && again != unwatched && v.omDiff == 0;
+          if (e.expect == 3) ok = ok && !k1 && diffs == 1 && v.omDiff == 1 && again;
+          if (ok) ++evOk;
+          else
+            badEv += std::string("\n    ") + e.what + (verify ? " (verify)" : "") + ": first " + std::to_string(first) + " second " +
+                     std::to_string(second) + " held " + std::to_string(held) + " kept after " + std::to_string(k1) + " state " +
+                     std::to_string(state) + " bound " + std::to_string(stillBound) + " unwatched " + std::to_string(unwatched) +
+                     " again " + std::to_string(again) + " clean " + std::to_string(clean) + " refs " + std::to_string(refs) +
+                     " differ " + std::to_string(v.omDiff);
+        }
+      const int evAll = static_cast<int>(evs.size()) * 2 - 1;
+      printf("  replay lean events between two replays: %d of %d as expected%s\n", evOk, evAll, badEv.c_str());
+      Check(evOk == evAll,
+            "DLSS replay lean, between two replays of a pass: OMSetRenderTargets, OMSetRenderTargetsAndUnorderedAccessViews, "
+            "ClearState, ExecuteCommandList (both flags), SwapDeviceContextState and a compute UAV of the target make the next "
+            "replay read the targets; a table rewrite ends the reuse for the pass; the target and depth bound as resources of "
+            "any stage, copies, clears and Flush leave them bound and reused; a bind past the table is counted by "
+            "ReplayVerify and put right; DCS's state and every reference as before each time");
+
+      // C. The pass's edges: a nested pass of another kind, the key turned off inside the pass, another program's entry
+      // in CSSetUnorderedAccessViews, asub_grid.h's own hook there.
+      dmask::g_replayLean = true, dmask::g_replayVerify = false, dmask::g_census = false;
+      c->RSSetViewports(1, &vp), c->RSSetScissorRects(1, &scis), c->RSSetState(sc.rs);
+      bool kept = false;
+      auto replay = [&] {
+        fd::g_mkKind = dmask::kRkEmitter, fd::g_mkDepthNext = false;
+        const bool began = fd::MaskReplayBeginSeh();
+        kept = began && fd::g_mkSaved.omKept;
+        if (began) fd::MaskReplayEndSeh();
+        return began;
+      };
+      const ULONG rr = Refs(rtv2);
+      Boundary(tp, true);
+      Bind(c, s2, sc.transparent[0]);
+      bool ok = replay() && !kept && replay() && kept;
+      fd::MaskBoundary(&gp, true, plod::kGBuffer);
+      const bool nested = ok && !fd::g_mkKeep.have && replay() && !kept && replay() && kept;
+      dmask::g_replayLean = false;
+      const bool off = replay() && !kept && !fd::g_mkKeep.have;
+      dmask::g_replayLean = true;
+      const bool on = replay() && !kept && replay() && kept;
+      Boundary(tp, false);
+      void* const csOrig = vt[csUav];
+      void* const asub = d3ds::g_csUavHook;
+      d3ds::WriteTablePointer(&vt[csUav], reinterpret_cast<void*>(&fd::OmHook));  // (never called: an entry not d3d11's)
+      Boundary(tp, true);
+      ok = replay() && !kept && replay() && !kept && vt[csUav] == reinterpret_cast<void*>(&fd::OmHook);
+      Boundary(tp, false);
+      const bool foreign = ok && vt[csUav] == reinterpret_cast<void*>(&fd::OmHook);
+      d3ds::WriteTablePointer(&vt[csUav], asub);  // (never called either)
+      Boundary(tp, true);
+      ok = asub && replay() && !kept && replay() && kept && vt[csUav] == asub && !fd::g_mkCsUavIn;
+      d3ds::OmTouched();  // what that hook does after its call
+      ok = ok && replay() && !kept;
+      Boundary(tp, false);
+      const bool co = ok && vt[csUav] == asub;
+      d3ds::WriteTablePointer(&vt[csUav], csOrig);
+      dmask::g_replayLean = false;
+      c->ClearState();
+      fd::MaskRelease();
+      const bool refs = Refs(rtv2) == rr && SavedSlotsNull();
+      printf("  replay lean edges: nested pass %d, key off %d on %d, foreign entry %d, asub's hook %d, refs %d\n", nested, off, on, foreign,
+             co, refs);
+      Check(nested && off && on && foreign && co && refs,
+            "DLSS replay lean: any pass boundary and the key turned off drop the kept targets; a CSSetUnorderedAccessViews entry "
+            "that is neither d3d11's nor asub_grid.h's is left alone and nothing is reused; asub_grid.h's hook is used as it is");
+    }
+  }
+  g_quietOm = false;
+  dmask::g_replayLean = false, dmask::g_replayVerify = false, dmask::g_census = false;
+  g_smallRtOff = small0;
   sc.Free();
   CloseWarp();
 }
@@ -1941,6 +2342,7 @@ void Run() {
   printf("-- DLSS improvements validated offline: off path, replay harness, lifecycle, not engine parts --\n");
   OffPath();  // first: the module's DLSS log state as a fresh process has it
   ReplayHarness();
+  ReplayLeanHarness();
   Lifecycle();
   NotEngine();
 }

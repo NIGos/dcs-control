@@ -121,6 +121,7 @@ struct Config {
   bool dlssIgnoreDriverPreset = false;   // [DLSS] IgnoreDriverPreset (R122: hide the driver profile's forced preset from DLSS; only before NGX starts)
   bool dlssReplayLegacy = false;         // [DLSS] ReplayLegacy (perf-ground 2026-12-03, dev: the DLSS mask replays as before R1-R2, for A/Bs)
   bool dlssReplayVerify = false;         // [DLSS] ReplayVerify (dev, live: the mask replays' reused state, RtLeanOff 8192, checked against fresh reads; differences counted, one line per 10 s)
+  bool dlssReplayLean = false;           // [DLSS] ReplayLean (dev, live, default 0 until flown: the replays reuse DCS's targets while proven unchanged; dlss_masks.h g_replayLean)
   bool dlssInstrument = false;           // [DLSS] Instrument (R130, dev: read-only DLSS feature lifetime counters and summaries; 0 = nothing installed)
   bool dlssReleaseIdleSets = false;      // [DLSS] ReleaseIdleSets (R132, opt-in: release DCS's never-again-evaluated DLSS sets; 0 = nothing installed)
   bool dlssForceAutoExposure = false;    // [DLSS] ForceAutoExposure (DLSS computes the exposure itself; applies at the next feature creation)
@@ -938,6 +939,7 @@ Config PerceptionOnlyConfig(const Config& c) {
   p.dlssInstrument = c.dlssInstrument;
   p.dlssReplayLegacy = c.dlssReplayLegacy;
   p.dlssReplayVerify = c.dlssReplayVerify;
+  p.dlssReplayLean = c.dlssReplayLean;
   p.maskReplayCensus = c.maskReplayCensus;  // the mask replays run in this mode too
   p.dlssReleaseIdleSets = c.dlssReleaseIdleSets;
   p.dlssReleaseAfterEvals = c.dlssReleaseAfterEvals;

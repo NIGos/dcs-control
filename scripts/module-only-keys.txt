@@ -74,6 +74,7 @@ DLSS	EdgeRepairStrength	tuning of EdgeRepair
 DLSS	Instrument	measure only (R130 read-only DLSS lifetime counters, dev ini)
 DLSS	ReleaseAfterEvals	tuning of ReleaseIdleSets
 DLSS	ReleaseIdleSets	opt-in (R132), never written since 0.7 (released nothing on DCS 2.9.31); default 0
+DLSS	ReplayLean	dev only until flown (mask replays: DCS targets proven unchanged since the last replay of the pass are not read again; pixel-exact, dlss_masks.h g_replayLean); default 0
 DLSS	ReplayLegacy	dev A/B only (perf-ground 2026-12-03: the DLSS mask replays as before R1-R2); default 0 ships
 DLSS	ReplayVerify	dev check only (mask replay reuse, RtLeanOff 8192: the reused state read again and compared, differences logged); default 0 ships
 GapDev	*	research only (gap ablation, gap_ablate.h), default 0 = nothing installed; dev ini

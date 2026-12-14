@@ -103,7 +103,7 @@ const NotParts kNotParts[] = {
      "suiteDirectUploadCount suiteSrvSpanCount suiteJoinTailCount suiteShadowRecCount suiteGBufferRecCount "
      "suiteForwardRecCount suiteForwardSplit suiteGpuPassTiming suiteGpuPassStats suiteGpuPassTimingMode suiteGapAttrib suiteGapAttribCalEvery "
      "suiteGapAttribDump gapDev suitePeriphLodTiming "
-     "suitePeriphLodImage suiteBenchPeripheralLod dlssInstrument dlssReplayLegacy dlssReplayVerify suiteCascadeCacheTiming suiteChainFastTiming "
+     "suitePeriphLodImage suiteBenchPeripheralLod dlssInstrument dlssReplayLegacy dlssReplayVerify dlssReplayLean suiteCascadeCacheTiming suiteChainFastTiming "
      "suiteChainFastVerify suiteChainDeriveCensus suiteChainDeriveCensusMB suiteThreeViewsTiming suiteEarlyShaderCensus "
      "suitePeriphCensus suiteShaderFastTiming suiteShaderFastVerify suiteVramCount suiteVramCountSec "
      "suiteVramCountCreates suiteSplitFilterVerify suiteBenchSplitFilter suiteShadowInstVerify suiteBenchShadowInst "
@@ -443,11 +443,16 @@ void EarlyShadersUnderBench() {
                            std::string::npos &&
                        wk.find("::dmask::g_replayVerify.store(on, std::memory_order_relaxed);") != std::string::npos &&
                        wk.find("::dmask::ReplayVerifyLine(") != std::string::npos &&
-                       cf.find("p.dlssReplayVerify = c.dlssReplayVerify;") != std::string::npos;
+                       cf.find("p.dlssReplayVerify = c.dlssReplayVerify;") != std::string::npos &&
+                       cl.find("c.dlssReplayLean = GetPrivateProfileIntW(L\"DLSS\", L\"ReplayLean\", 0, ini.c_str()) != 0;") !=
+                           std::string::npos &&
+                       wk.find("::dmask::g_replayLean.store(g_cfg.dlssReplayLean, std::memory_order_relaxed);") !=
+                           std::string::npos &&
+                       cf.find("p.dlssReplayLean = c.dlssReplayLean;") != std::string::npos;
     Check(distinct && each && wired,
           "invariants: [D3D] RtLeanOff bit 8192 (mask replay reuse) is distinct from the earlier rounds, kept by the key's "
           "mask, holds only its own lever off (also held off by [DLSS] ReplayLegacy), ships on; [DLSS] ReplayVerify is "
-          "read, reaches the replays and its line is written by the worker");
+          "read, reaches the replays and its line is written by the worker; [DLSS] ReplayLean (default 0) reaches them too");
   }
   {
     // Small exact 2: [D3D] SmallExact2Off holds PassInfoCache and CheckBoundCache off and the collect census on, and
@@ -694,6 +699,7 @@ const KeyRow kKeys[] = {
     {L"DLSS", L"IgnoreDriverPreset", kNum, L"0", IV(g_cfg.dlssIgnoreDriverPreset)},
     {L"DLSS", L"ReleaseIdleSets", kNum, L"0", IV(g_cfg.dlssReleaseIdleSets)},
     {L"DLSS", L"ForceAutoExposure", kNum, L"0", IV(g_cfg.dlssForceAutoExposure ? 1 : 0)},
+    {L"DLSS", L"ReplayLean", kNum, L"0", IV(g_cfg.dlssReplayLean)},  // dev ini only, until flown
     {L"DLSS", L"EdgeRepair", kNum, L"0", IV(g_cfg.dlss[dkeys::kEdgeRepair])},
     {L"DLSS", L"EdgeRepairParticles", kNum, L"0", IV(g_cfg.dlss[dkeys::kEdgeRepairParticles])},
     // Not written by the app: its light, Particles and Glass switches need the injection (and the last two its exact mask), on by default.

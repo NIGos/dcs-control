@@ -265,15 +265,33 @@ inline std::atomic<uint64_t> g_clsHits{0}, g_clsMisses{0};  // R2: cache lookups
 // 10 s while the key is on (main/worker.inc, ReplayVerifyLine). Render thread writes, worker reads.
 inline std::atomic<bool> g_replayVerify{false};
 inline std::atomic<uint64_t> g_rvBlend{0}, g_rvBlendDiff{0}, g_rvPs{0}, g_rvPsDiff{0};
+// [DLSS] ReplayLean (dev, live reload, default 0; only with the 8192 reuse on and ReplayLegacy off): 1 =
+// DCS's render targets and DSV, as the previous replay of this pass read and put them back, are reused while nothing can have
+// changed them (fixation_depth.h MaskKeep: what proves it, what is assumed). ReplayVerify reads the targets, DSV and UAVs
+// again at every reuse. (Tried and left out, measured 0 on the GPU path: the pixel shader read without the 256-slot
+// class-instance array, the draw counters without a locked add.)
+inline std::atomic<bool> g_replayLean{false};
+inline std::atomic<uint64_t> g_rvOm{0}, g_rvOmDiff{0};
 // The verify line (pure: test/dlss_validate_test.h). sec: the window; the counts are the window's.
-inline int ReplayVerifyLine(char* out, size_t n, double sec, bool reuseOn, uint64_t blend, uint64_t blendDiff, uint64_t ps,
-                            uint64_t psDiff) {
+struct ReplayVerifyCounts {
+  uint64_t blend = 0, blendDiff = 0, ps = 0, psDiff = 0, om = 0, omDiff = 0;
+};
+inline ReplayVerifyCounts ReplayVerifyNow() {
+  return {g_rvBlend.load(), g_rvBlendDiff.load(), g_rvPs.load(),   g_rvPsDiff.load(), g_rvOm.load(), g_rvOmDiff.load()};
+}
+inline ReplayVerifyCounts operator-(const ReplayVerifyCounts& a, const ReplayVerifyCounts& b) {
+  return {a.blend - b.blend, a.blendDiff - b.blendDiff, a.ps - b.ps,     a.psDiff - b.psDiff,
+          a.om - b.om,       a.omDiff - b.omDiff};
+}
+inline int ReplayVerifyLine(char* out, size_t n, double sec, bool reuseOn, const ReplayVerifyCounts& d) {
   return snprintf(out, n,
                   "dlss masks: replay verify (%.0f s, reuse %s): %llu blends checked, %llu differ; %llu glass pixel "
-                  "shaders checked, %llu differ; differences %llu",
-                  sec, reuseOn ? "on" : "OFF: RtLeanOff 8192 set, nothing reused", static_cast<unsigned long long>(blend),
-                  static_cast<unsigned long long>(blendDiff), static_cast<unsigned long long>(ps),
-                  static_cast<unsigned long long>(psDiff), static_cast<unsigned long long>(blendDiff + psDiff));
+                  "shaders checked, %llu differ; %llu kept targets checked, %llu differ; differences %llu",
+                  sec, reuseOn ? "on" : "OFF: RtLeanOff 8192 set, nothing reused", static_cast<unsigned long long>(d.blend),
+                  static_cast<unsigned long long>(d.blendDiff), static_cast<unsigned long long>(d.ps),
+                  static_cast<unsigned long long>(d.psDiff), static_cast<unsigned long long>(d.om),
+                  static_cast<unsigned long long>(d.omDiff),
+                  static_cast<unsigned long long>(d.blendDiff + d.psDiff + d.omDiff));
 }
 
 // [Log] MaskReplayCensus (audit 2026-12-14 O1, measure only; default 0, live): what each mask replay finds of DCS's
@@ -287,14 +305,18 @@ inline int ReplayVerifyLine(char* out, size_t n, double sec, bool reuseOn, uint6
 // census-only reads: the same rasterizer state, depth-stencil state and stencil ref, viewports. allSame = all of them
 // the same and om quiet: the replays a context-state snapshot could have served. Nothing is read or held without the
 // key. One line per 10 s while on (main/worker.inc), frames from ptiming::g_execFrame.
+// With [DLSS] ReplayLean also: the begins that reused the kept targets (targets kept: that many getters not called;
+// "OMGetRenderTargets" is what was still called), and why the others read them: something may have changed them since
+// (moved), or a context entry was not under a hook that would tell (unwatched); the rest had nothing kept yet.
 inline std::atomic<bool> g_census{false};
 enum ReplayClass : int { kRcEmitter = 0, kRcVapour = 1, kRcGlass = 2, kRcCount = 3 };
 inline int ReplayClassOf(int kind) { return kind == kRkGlass ? kRcGlass : IsAlphaEffectKind(kind) ? kRcVapour : kRcEmitter; }
 inline const char* const kRcClassNames[kRcCount] = {"emitter", "vapour", "glass"};
 enum CensusField : int {
   kCfBegins, kCfAborted, kCfReplays, kCfFirst, kCfTargets, kCfOmQuiet, kCfBlend, kCfPs, kCfPsNotRead, kCfUav, kCfRs,
-  kCfDss, kCfVp, kCfAllSame, kCfCount
+  kCfDss, kCfVp, kCfAllSame, kCfKept, kCfKeptMoved, kCfKeptUnwatched, kCfCount
 };
+constexpr size_t kCensusLineMax = 1800;  // (the log takes 2047 characters a line)
 inline std::atomic<uint64_t> g_cen[kRcCount][kCfCount] = {};
 // The census line (pure: test/dlss_validate_test.h). d: the window's counts; frames: quad frames in the window.
 inline int CensusLine(char* out, size_t n, double sec, uint64_t frames, const uint64_t (&d)[kRcCount][kCfCount]) {
@@ -307,12 +329,14 @@ inline int CensusLine(char* out, size_t n, double sec, uint64_t frames, const ui
     w += snprintf(out + w, n - static_cast<size_t>(w),
                   " | %s: OMGetRenderTargets %.1f/f, aborted %.1f/f, replays %.1f/f (first in pass %llu); of the %llu after "
                   "another: same targets %.1f %%, om quiet %.1f %%, same blend %.1f %%, same ps %.1f %% (not read %llu), uav "
-                  "bound %llu, same raster %.1f %%, same depth %.1f %%, same viewport %.1f %%, all same %.1f %%",
-                  kRcClassNames[c], static_cast<double>(x[kCfBegins]) / f, static_cast<double>(x[kCfAborted]) / f,
+                  "bound %llu, same raster %.1f %%, same depth %.1f %%, same viewport %.1f %%, all same %.1f %%; targets kept "
+                  "%.1f/f, moved %.1f/f, unwatched %.1f/f",
+                  kRcClassNames[c], static_cast<double>(x[kCfBegins] - x[kCfKept]) / f, static_cast<double>(x[kCfAborted]) / f,
                   static_cast<double>(x[kCfReplays]) / f, static_cast<unsigned long long>(x[kCfFirst]),
                   static_cast<unsigned long long>(cmp), pct(x[kCfTargets]), pct(x[kCfOmQuiet]), pct(x[kCfBlend]), pct(x[kCfPs]),
                   static_cast<unsigned long long>(x[kCfPsNotRead]), static_cast<unsigned long long>(x[kCfUav]), pct(x[kCfRs]),
-                  pct(x[kCfDss]), pct(x[kCfVp]), pct(x[kCfAllSame]));
+                  pct(x[kCfDss]), pct(x[kCfVp]), pct(x[kCfAllSame]), static_cast<double>(x[kCfKept]) / f,
+                  static_cast<double>(x[kCfKeptMoved]) / f, static_cast<double>(x[kCfKeptUnwatched]) / f);
   }
   return w;
 }
