@@ -1,5 +1,6 @@
 // Offline checks: frustum decoding, exclusion building, Scene.dll export lookup.
 #include "../src/main.cpp"
+#include "gpu_lock.h"  // one test process on the real GPU at a time (global scope)
 #include "audio_fake_core.h"  // binaural audio: the stand-in core's controls (global scope: defined in audio_fake_core.cpp)
 
 #include <cassert>
@@ -194,6 +195,43 @@ void Report() {
   }
 }
 }  // namespace subvar
+
+#include "qv_shard.h"  // QV_SHARD / --shard: the suite split over processes (QvGroup)
+// The real GPU belongs to the groups marked for it (QvGpuGroup, QvTimingGroup): they run one process at a time. Every
+// hardware device this executable creates (tests and payload code alike) passes here: refused, as a failure that names
+// the group, in a shard that runs beside others; in any other run it first takes the machine's GPU lock.
+namespace gpuguard {
+subvar::CreateFn g_next = nullptr;
+std::string g_told;
+std::mutex g_mu;
+HRESULT WINAPI Create(IDXGIAdapter* a, D3D_DRIVER_TYPE t, HMODULE sw, UINT fl, const D3D_FEATURE_LEVEL* lv, UINT n,
+                      UINT sdk, ID3D11Device** dev, D3D_FEATURE_LEVEL* got, ID3D11DeviceContext** ctx) {
+  if (t == D3D_DRIVER_TYPE_HARDWARE || t == D3D_DRIVER_TYPE_UNKNOWN) {
+    std::lock_guard<std::mutex> lock(g_mu);
+    const char* group = qvshard::g_cur ? qvshard::g_cur : "(no group)";
+    const bool cpuShard = qvshard::g_n > 0;
+    const bool ok = !cpuShard && gpulock::Take();
+    if (cpuShard && g_told != group)
+      printf("FAIL shard: group '%s' opens a hardware device in a shard that runs beside others (mark it QvGpuGroup)\n", group), ++g_fail;
+    else if (!cpuShard && !ok)
+      printf("FAIL gpu lock: another process kept the GPU for 15 minutes (group '%s')\n", group), ++g_fail;
+    else if (ok && qvshard::g_times && g_told != group)
+      printf("     (group %s: hardware device)\n", group);
+    g_told = group;
+    if (!ok) return DXGI_ERROR_UNSUPPORTED;
+  }
+  return g_next(a, t, sw, fl, lv, n, sdk, dev, got, ctx);
+}
+void Start() {  // before subvar::Start, which wraps what it finds in the import
+  void** slot = timercache::FindImport(GetModuleHandleW(nullptr), "d3d11.dll", "D3D11CreateDevice");
+  if (!slot) { printf("FAIL gpu guard: D3D11CreateDevice is not imported\n"); ++g_fail; return; }
+  g_next = reinterpret_cast<subvar::CreateFn>(*slot);
+  DWORD old = 0;
+  VirtualProtect(slot, sizeof(void*), PAGE_READWRITE, &old);
+  *slot = reinterpret_cast<void*>(&Create);
+  VirtualProtect(slot, sizeof(void*), old, &old);
+}
+}  // namespace gpuguard
 
 // The last lines of every run: the skipped checks, then "N failure(s), M skipped".
 void PrintSummary() {
@@ -656,7 +694,6 @@ void UseTempOutputDir() {
   atexit(&CleanTestOutDir);
 }
 
-#include "qv_shard.h"  // QV_SHARD / --shard: the suite split over processes (QvGroup)
 
 #ifdef QV_TEST_NO_MAIN
 int TestMain() {
@@ -697,6 +734,7 @@ int main(int argc, char** argv) {
   }
   r90::NoteRingAtLoad();  // R115 (L2): the async log ring before any test (checked in r90::AsyncLog)
   StartTestLoad();
+  gpuguard::Start();  // hardware devices: only outside the shards, one process at a time
   subvar::Start();  // DCSQV_TEST_SUBMIT=1: the suite's [D3D] SubmitThread way
   qvshard::Init(argc, argv);  // QV_SHARD / --shard (qv_shard.h); the *_ONLY switches below run as they always did
   // QV_R146_ONLY=1: only the R146 proxy tests (after the split filter's, which they build on).
@@ -2121,7 +2159,7 @@ int main(int argc, char** argv) {
   }
 
   // D3D11 meter on a real device: redundancy and hazard invalidation.
-  if (QvGroup("d3d11 meter")) {
+  if (QvGpuGroup("d3d11 meter")) {
     ID3D11Device* dev = nullptr;
     ID3D11DeviceContext* ctx = nullptr;
     D3D_FEATURE_LEVEL fl = D3D_FEATURE_LEVEL_11_0;
@@ -2151,7 +2189,7 @@ int main(int argc, char** argv) {
     ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);  // redundant
     ctx->ClearState();
     ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);  // after ClearState: not redundant
-    ctx->Draw(3, 0);
+    ctx->Draw(0, 0);  // counted like any draw; no vertices: no shader is bound, a real draw here timed the GPU out
     d3ds::Totals b = d3ds::Snapshot();
     Check(b.calls[d3ds::kPSSRV] - a.calls[d3ds::kPSSRV] == 3 &&
               b.redundant[d3ds::kPSSRV] - a.redundant[d3ds::kPSSRV] == 1,
@@ -2541,44 +2579,44 @@ int main(int argc, char** argv) {
   // Shadow instancing stage 1 (shadow_inst.h): FX11 parser, compile pipeline,
   // source edits, runtime path, install/unload. Two groups (the longest of the suite): sections 1-2, then 3-7.
   if (QvGroup("sitest 1")) sitest::Run(1);
-  if (QvGroup("sitest 2")) sitest::Run(2);
+  if (QvGpuGroup("sitest 2")) sitest::Run(2);
   // Shadow texture skip masks from shadow_inst's (a) compiles.
   if (QvGroup("sttest")) sttest::Run();
   // G-buffer instancing stage 1 (R13): model_vs variants, checks 1-4, gate.
-  if (QvGroup("gbtest")) gbtest::Run();
+  if (QvGpuGroup("gbtest")) gbtest::Run();
   if (QvGroup("sbtest")) sbtest::Run();
   if (QvTimingGroup("sptest")) sptest::Run();
   if (QvGroup("putest")) putest::Run();
   if (QvGroup("dutest")) dutest::Run();
   if (QvGroup("gbbtest")) gbbtest::Run();
   // Split-path redundant-state filter (R15 F5) on a real device through fake dx11backend sites.
-  if (QvGroup("sftest")) sftest::Run();
+  if (QvGpuGroup("sftest")) sftest::Run();
   // R146: the split filter and table writes under a device proxy (ReShade, GitHub dcs-control#8).
-  if (QvGroup("r146test")) r146test::Run();
+  if (QvGpuGroup("r146test")) r146test::Run();
   // GitHub dcs-control#61: the DLSS masks refused under a D3D wrapper, the hook cycle guard, CreateFeature's flags.
-  if (QvGroup("r61test")) r61test::Run();
+  if (QvGpuGroup("r61test")) r61test::Run();
   // The context table guard: ChainFast / ShaderFast / the hot-air watch / fixation depth with SplitFilter off (WARP).
   if (QvGroup("ctxguardtest")) {
     ctxguardtest::Run();
     ctxguardtest::ForeignRearmTests();  // F1: no re-arm over another program's hook
   }
   // Deferred-context recording infrastructure (R15 A1): bit-exact cascade, state restore, pool.
-  if (QvGroup("drtest")) {
+  if (QvGpuGroup("drtest")) {
     drtest::Run();
     drtest::RunEmulated();  // [Model] RecordersEmulatedLists: the CB ring on WARP's emulated command lists
   }
   // Shadow recorder (R17 S1-S3): mesh fields, tables, reflection, probe checks, jobs, device record vs stock.
-  if (QvGroup("srtest")) srtest::Run();
+  if (QvGpuGroup("srtest")) srtest::Run();
   // GPU pass timing: analysis on synthetic ticks, then ring readback and op counts on a real device.
   if (QvTimingGroup("gpttest")) gpttest::Run();
   // W1 water skip: the gate, recorded live frames through it, the predicated block on a device with fake passes.
-  if (QvGroup("w1test")) w1test::Run();
+  if (QvGpuGroup("w1test")) w1test::Run();
   // F9 water sample merge: containment geometry, merge decisions, version guard, logic wait, log lines.
   if (QvGroup("wmtest")) wmtest::Run();
   // G-buffer recorder S0 counters (R18): segments, gates, item walk, guard masks, setup probe and Execute(TRUE).
-  if (QvGroup("grctest")) grctest::Run();
+  if (QvGpuGroup("grctest")) grctest::Run();
   // G-buffer recorder (R18 S1-S3): texture table, keys, jobs, restores, device segments vs stock.
-  if (QvGroup("grtest")) {
+  if (QvGpuGroup("grtest")) {
     grtest::Run();
     gbcktest::Run();  // cockpit and execution identity (R24)
   }
@@ -2600,16 +2638,16 @@ int main(int argc, char** argv) {
   if (QvGroup("rs7test")) rs7test::Run();  // update-robust S7 (task timing, join tail, direct upload, FX Apply, forward, terrain, motion)
   if (QvGroup("rreport")) rreport::Run();  // the refusal line names every refusing dependency; the offline resolve report
   // VRAM census: format sizes, pinned-view rules, summary, device create hooks and refcounts.
-  if (QvGroup("vctest")) vctest::Run();
+  if (QvGpuGroup("vctest")) vctest::Run();
   // Pass flush: Flush decisions per mask bit, paired A/B statistics, Flush through the execute hook on a device.
-  if (QvGroup("pftest")) pftest::Run();
+  if (QvGpuGroup("pftest")) pftest::Run();
   // Forward recorder S0 counters (R21): pass kinds, FX pass index, rule flags, segments, gates, item walk.
   if (QvGroup("frctest")) frctest::Run();
   // A5 forward split ([Suite] ForwardSplit): categories, views, window difference, line, fake items.
   if (QvGroup("fstest")) fstest::Run();
   // setShaderResources identical-tail trim (R15 F2): fake caches vs the 0x1ac20 transcription, real device via fake sites.
 #if DCSQV_DEV_SRVTRIM
-  if (QvGroup("strtest")) strtest::Run();
+  if (QvGpuGroup("strtest")) strtest::Run();
 #endif
   // FX pass Apply repeat counter and lean Apply (A3): refusal reasons, compares, real dx11backend Apply vs lean.
   if (QvGroup("fxstest")) fxstest::Run();
@@ -2631,7 +2669,7 @@ int main(int argc, char** argv) {
   if (QvGroup("sctest")) sctest::Run();
   // Far depth engine export (contract layout, CPU gProj capture, WARP copy/push, gating, ring, release, hot reload).
   if (QvGroup("fartest")) fartest::Run();
-  if (QvGroup("dttest")) dttest::Run();  // f7 item H
+  if (QvGpuGroup("dttest")) dttest::Run();  // f7 item H
   // 0.7 three views: the fill inside the engine (WARP).
   if (QvGroup("tvtest")) tvtest::Run();
   // R65 cockpit mask export (contract, layout, WARP max filter vs CPU, sample points, xrEndFrame commit, reader fence).
@@ -2736,7 +2774,7 @@ int main(int argc, char** argv) {
   if (QvGroup("bsgate")) bsgate::Run();  // blind-spot audit B3: bench / census gating
   if (QvGroup("pctest")) pctest::Run();  // audit B6 periphery instance census
   if (QvGroup("gatest")) gatest::Run();  // GPU map (G1): between-pass gap attribution analysis
-  if (QvGroup("pidenttest")) pidenttest::Run();  // audit 2026-12-14: pass identities, reports after the pass objects are freed or reused, timestamps mode
+  if (QvGpuGroup("pidenttest")) pidenttest::Run();  // audit 2026-12-14: pass identities, reports after the pass objects are freed or reused, timestamps mode
   if (QvGroup("gaptest")) gaptest::Run();  // GPU map (G1): draw classes, ablation schedule, block rows, W2 (WARP)
   if (QvGroup("estest")) estest::Run();  // 0.7 early shaders: SSAO patch, identity by output, swap, census parts
   if (QvGroup("vbsptest")) vbsptest::Run();  // billboard VB spread (pure parts, the WARP draw path through the arm)

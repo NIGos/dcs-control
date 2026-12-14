@@ -129,8 +129,8 @@ add_dependencies(DcsQvCullTests DcsQvCullAppIni)
 set(DCSQV_TEST_DIR ${CMAKE_CURRENT_BINARY_DIR}/test-run)
 file(MAKE_DIRECTORY ${DCSQV_TEST_DIR})
 # The suite runs split (test/qv_shard.h): DcsQvCullTests runs only the groups with a wall-clock verdict (--shard timing,
-# label alone below); DcsQvCullTests_s1..sN the other groups, balanced by their measured time, side by side (ctest
-# --parallel). Together they are the whole suite, each group once. QV_SHARD=all in the environment runs every group in
+# label alone below); DcsQvCullTests_gpu the groups on the real GPU, one process at a time;
+# DcsQvCullTests_s1..sN the other groups, balanced by their measured time, side by side (ctest --parallel). Together they are the whole suite, each group once. QV_SHARD=all in the environment runs every group in
 # any of them (the suite in one process, as before the split). A shard and its Submit twin run the same groups at the
 # same time: the groups name their temporary files and shared blocks per process.
 set(DCSQV_TEST_SHARDS 6)
@@ -141,6 +141,15 @@ set_tests_properties(DcsQvCullTests PROPERTIES PASS_REGULAR_EXPRESSION "\n0 fail
 add_test(NAME DcsQvCullTestsSubmit COMMAND DcsQvCullTests --shard timing WORKING_DIRECTORY ${DCSQV_TEST_DIR})
 set_tests_properties(DcsQvCullTestsSubmit PROPERTIES ENVIRONMENT "DCSQV_TEST_SUBMIT=1"
   PASS_REGULAR_EXPRESSION "submit variant: [1-9][0-9]* contexts ran it.*\n0 failure\\(s\\)" TIMEOUT 1200)
+# The groups on the real GPU without a wall-clock verdict (QvGpuGroup): never two GPU processes at once (RESOURCE_LOCK
+# here and on the label-alone entries below; test/gpu_lock.h for another worktree's run). No label: they also run with
+# DCSC_SKIP_TIMING_TESTS=1. TIMEOUT includes the wait for that lock (15 minutes at most).
+add_test(NAME DcsQvCullTests_gpu COMMAND DcsQvCullTests --shard gpu WORKING_DIRECTORY ${DCSQV_TEST_DIR})
+set_tests_properties(DcsQvCullTests_gpu PROPERTIES PASS_REGULAR_EXPRESSION "\n0 failure\\(s\\)" TIMEOUT 1800 RESOURCE_LOCK gpu)
+add_test(NAME DcsQvCullTestsSubmit_gpu COMMAND DcsQvCullTests --shard gpu WORKING_DIRECTORY ${DCSQV_TEST_DIR})
+set_tests_properties(DcsQvCullTestsSubmit_gpu PROPERTIES ENVIRONMENT "DCSQV_TEST_SUBMIT=1"
+  PASS_REGULAR_EXPRESSION "submit variant: [1-9][0-9]* contexts ran it.*\n0 failure\\(s\\)" TIMEOUT 1800 RESOURCE_LOCK gpu)
+set_tests_properties(DcsQvCullTests DcsQvCullTestsSubmit PROPERTIES RESOURCE_LOCK gpu)
 foreach(k RANGE 1 ${DCSQV_TEST_SHARDS})
   add_test(NAME DcsQvCullTests_s${k} COMMAND DcsQvCullTests --shard ${k}/${DCSQV_TEST_SHARDS} WORKING_DIRECTORY ${DCSQV_TEST_DIR})
   set_tests_properties(DcsQvCullTests_s${k} PROPERTIES PASS_REGULAR_EXPRESSION "\n0 failure\\(s\\)" TIMEOUT 900)
@@ -196,7 +205,7 @@ add_executable(D3d11SubmitTests test/d3d11_submit_test.cpp)
 target_compile_options(D3d11SubmitTests PRIVATE ${DCSQV_OPTS})
 target_compile_definitions(D3d11SubmitTests PRIVATE ${DCSQV_DEFS})
 add_test(NAME D3d11SubmitTests COMMAND D3d11SubmitTests WORKING_DIRECTORY ${DCSQV_TEST_DIR})
-set_tests_properties(D3d11SubmitTests PROPERTIES PASS_REGULAR_EXPRESSION "PASS d3d11 submit" TIMEOUT 600 LABELS alone)
+set_tests_properties(D3d11SubmitTests PROPERTIES PASS_REGULAR_EXPRESSION "PASS d3d11 submit" TIMEOUT 1500 LABELS alone RESOURCE_LOCK gpu)
 # alone: its hardware check read a wrong texture value once while another build drove the GPU (2026-12-12); under the quiet lock.
 
 # Signature scanner and relocation of the hook sites after a DCS patch ([General] SigScan), checked offline.

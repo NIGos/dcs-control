@@ -45,6 +45,7 @@
 #include <vector>
 #define D3DSUB_TEST_TRACE 1
 #include "../src/d3d11_submit.h"
+#include "gpu_lock.h"
 #pragma comment(lib, "d3d11.lib")
 #pragma comment(lib, "d3dcompiler.lib")
 
@@ -890,7 +891,7 @@ void StateOp(Scene& s, Extra& x, Rng& r, int i) {
     case 19: { ID3D11Buffer* v[2] = {r(2) ? x.so : nullptr, nullptr}; const UINT off[2] = {r(2) ? 0u : ~0u, 0}; const UINT n = r(3);
                snprintf(g_opDesc, sizeof g_opDesc, "SOSetTargets %u: %s", n, NameOf(v[0])); c->SOSetTargets(n, v, off); break; }
     case 20: c->SetPredication(r(2) ? s.pred : nullptr, r(2) ? TRUE : FALSE); break;
-    case 21: if (r(6) == 0 && !g_noClear) { snprintf(g_opDesc, sizeof g_opDesc, "ClearState"); c->ClearState(); } else { snprintf(g_opDesc, sizeof g_opDesc, "Draw"); c->Draw(3, 0); } break;
+    case 21: if (r(6) == 0 && !g_noClear) { snprintf(g_opDesc, sizeof g_opDesc, "ClearState"); c->ClearState(); } else { snprintf(g_opDesc, sizeof g_opDesc, "Draw"); c->Draw(0, 0); } break;   // the state is random, often without shaders: no vertices (a real draw timed the GPU out); recorded and replayed like any draw
     case 22: if (r(3) == 0) { const BOOL keep = r(2) || g_noClear ? TRUE : FALSE; snprintf(g_opDesc, sizeof g_opDesc, "ExecuteCommandList(%d)", keep); c->ExecuteCommandList(s.clKeep, keep); } break;
     case 23: if (r(5) == 0) {
                snprintf(g_opDesc, sizeof g_opDesc, "SwapDeviceContextState there and back");
@@ -976,6 +977,7 @@ void TestGetters(D3D_DRIVER_TYPE type, const char* dev) {
     Scene s; Extra x;
     if (!s.Make(type, false) || !x.Make(s.dev)) { std::printf("%s: no device, getter scene skipped\n", dev); s.Free(); x.Free(); return; }
     char label[64]; snprintf(label, sizeof label, "%s getters seed %u", dev, seed);
+    s.ctx->Begin(s.pred); s.ctx->End(s.pred);   // SetPredication on a query never issued is not valid
     if (!Install(s.ctx, label)) { x.Free(); s.Free(); return; }
     g_gc = s.ctx;
     Cmp m{label}; g_cmp = &m;
@@ -1353,6 +1355,7 @@ int main(int argc, char** argv) {
   if (argc > 3 && std::string(argv[1]) == "--getters") {   // one getter run: --getters warp|hw <seed> (parallel runs)
     g_onlySeed = static_cast<uint32_t>(strtoul(argv[3], nullptr, 10));
     const bool hw = std::string(argv[2]) == "hw";
+    if (hw && !gpulock::Take()) { std::printf("FAIL d3d11 submit getters: another test process kept the GPU\n"); return 1; }
     TestGetters(hw ? D3D_DRIVER_TYPE_HARDWARE : D3D_DRIVER_TYPE_WARP, hw ? "hardware" : "WARP");
     if (g_fail) { std::printf("FAIL d3d11 submit getters: %d failure(s)\n", g_fail); return 1; }
     std::printf("PASS d3d11 submit getters\n");
@@ -1365,6 +1368,7 @@ int main(int argc, char** argv) {
   std::printf("release / getters / scenes\n");
   TestRelease();
   TestGetters(D3D_DRIVER_TYPE_WARP, "WARP");
+  if (!gpulock::Take()) { std::printf("FAIL d3d11 submit: another test process kept the GPU\n"); return 1; }
   TestGetters(D3D_DRIVER_TYPE_HARDWARE, "hardware");
   TestScene(D3D_DRIVER_TYPE_WARP, "WARP");
   TestScene(D3D_DRIVER_TYPE_HARDWARE, "hardware");
