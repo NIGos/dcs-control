@@ -115,8 +115,9 @@ function New-Verdict([string]$Verdict, [string]$Numbers) { [pscustomobject]@{ Ve
 # with the given switches in the environment for its run only.
 function Invoke-QvSuite([string]$Build, [hashtable]$Env, [string]$Wrapper = $Msvc) {
   foreach ($k in $Env.Keys) { Set-Item "env:$k" $Env[$k] }
+  $shard = $env:QV_SHARD; $env:QV_SHARD = 'all'   # since 2026-12-14 the ctest entry runs the timing groups only
   try { & $Wrapper ctest --test-dir $Build -R 'DcsQvCullTests$' -V --output-on-failure 2>&1 | ForEach-Object { "$_" } }
-  finally { foreach ($k in $Env.Keys) { Remove-Item "env:$k" -ErrorAction SilentlyContinue } }
+  finally { foreach ($k in $Env.Keys) { Remove-Item "env:$k" -ErrorAction SilentlyContinue }; $env:QV_SHARD = $shard }
   "__EXIT__ $LASTEXITCODE"
 }
 function Invoke-Exe([string]$Exe, [string[]]$ArgList, [string]$WorkDir) {

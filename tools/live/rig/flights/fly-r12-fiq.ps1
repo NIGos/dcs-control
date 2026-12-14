@@ -8,7 +8,7 @@
 #                            iapf (RtLeanOff 512 / 512|bits) or b3 (GBufferRecorderCockpit 1 / 0)
 #   -Item pboost             Q12: [Scene] PartitionBoost 0 / 1
 #   -Item fastrej            (2026-12-14, readout_fastrej.py) [D3D] BillboardFastReject 0 / 1, with [Log] MaskReplayCensus 1 and
-#                            [DLSS] Instrument 1 for the whole start (REPORT)
+#                            [DLSS] Instrument 1 and [Log] FrameBudget 1 without its guard for the whole start (REPORT)
 # The package's own payload (cand-r12d or later) is deployed for the start through engineDevPayloadPath
 # (live\engine-<item>\payload\). ~24 min per start with load and exit.
 #   pwsh -NoProfile -File fly-r12-fiq.ps1 -Item rtfi|pboost|fastrej [-Arm set] -Trial <package> -Commit <sha prefix>
@@ -71,10 +71,10 @@ $pre = [ordered]@{ General = [ordered]@{ Beeps = '0' }
   Log = [ordered]@{ PerfIntervalSec = '2'; VramIntervalSec = '10'; StatsIntervalSec = '10'; RecorderDetail = '0' }
   Suite = [ordered]@{ HoldPose = '1' }; D3D = $d3d; RtMeasure = $cum.engineIniPre.RtMeasure }
 if ($Item -eq 'rtfi') { $pre.D3D['RtLeanOff'] = $offRtl; $pre['Model'] = [ordered]@{ GBufferRecorderCockpit = '1' } }
-elseif ($Item -eq 'fastrej') { $pre.D3D['BillboardFastReject'] = '0'; $pre.Log['MaskReplayCensus'] = '1'; $pre['DLSS'] = [ordered]@{ Instrument = '1' } }
+elseif ($Item -eq 'fastrej') { $pre.D3D['BillboardFastReject'] = '0'; $pre.Log['MaskReplayCensus'] = '1'; $pre.Log['FrameBudget'] = '1'; $pre.Log['FrameBudgetMaxUs'] = '0'; $pre['DLSS'] = [ordered]@{ Instrument = '1' } }
 else { $pre['Scene'] = [ordered]@{ PartitionBoost = '0' } }
 $what = $(if ($Item -eq 'rtfi') { "Q11 rtfi arm $Arm (readout_rtfi.py): " + $(if ($rtl) { "[D3D] RtLeanOff 512 / $offRtl" } else { '' }) + $(if ($ck) { "$(if ($rtl) { ' + ' })[Model] GBufferRecorderCockpit 1 / 0" } else { '' }) }
-  elseif ($Item -eq 'fastrej') { 'fastrej (readout_fastrej.py): [D3D] BillboardFastReject 0 / 1; MaskReplayCensus + DLSS Instrument on throughout' }
+  elseif ($Item -eq 'fastrej') { 'fastrej (readout_fastrej.py): [D3D] BillboardFastReject 0 / 1; MaskReplayCensus, DLSS Instrument, FrameBudget (no guard) on throughout' }
   else { 'Q12 pboost (readout_pboost.py): [Scene] PartitionBoost 0 / 1' })
 $s = New-Scenario $Item "$what; heavy, FG off, DLSS 5 off, HoldPose, A/A 2 x 45 s in the OFF state + 24 x 40 s ABBA = 12 pairs; frame interval, pre-registered in the reader's docstring." `
   'The pilot regime (FG / DLSS 5); GPU-bound scenes; a per-lever share (rtfi set).' @($armObj) $pre @('1 DCS start (~24 min)', 'keys rewritten live in the developer ini', 'FG off, DLSS 5 off') 'normal'
