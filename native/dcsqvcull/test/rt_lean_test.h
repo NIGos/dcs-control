@@ -1387,6 +1387,25 @@ void PerfMaskLean2() {
       PrintOldNew(what, r);
       printf("    (pixel shader reused in %llu of %llu; stop rule: at least -30 ns)\n", (unsigned long long)kept, (unsigned long long)n);
     }
+    static volatile uint64_t sink = 0;
+    // The most each part could save: the calls it leaves out, on their own ("old") against what replaces them ("new").
+    Bind(c, sc, sc.transparent[8]);
+    PrintOldNew("ceiling: class of a model effect, signature / lazy", TimeArms(45, 20000, [&](bool lazy) {
+                  dmask::g_classifyLazy = lazy;
+                  sink = sink + static_cast<uint64_t>(fd::AlphaClassNow(dmask::kBkAlpha, false, 600));
+                }));
+    dmask::g_classifyLazy = false;
+    PrintOldNew("ceiling: PSGetShader + Release / shadow + cache lookup", TimeArms(45, 20000, [&](bool reuse) {
+                  ID3D11PixelShader* p = nullptr;
+                  if (reuse) {
+                    bool held = false;
+                    sink = sink + (sfilt::BoundPs(c, &p) && fd::g_clsPs.Find(p, &held));
+                  } else {
+                    UINT n = 0;
+                    c->PSGetShader(&p, nullptr, &n);
+                    if (p) p->Release();
+                  }
+                }));
     dmask::g_replayPsReuse = false, dmask::g_replayLean = false;
     Boundary(tp, false);
     c->ClearState();
