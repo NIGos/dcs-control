@@ -2180,6 +2180,23 @@ int main(int argc, char** argv) {
     ID3D11RenderTargetView* rtv = nullptr;
     dev->CreateRenderTargetView(tex, nullptr, &rtv);
 
+    // A complete pipeline for the draw below (without shaders it is not valid, also with no vertices; the driver logged a
+    // GPU error, nvlddmkm 153, in this block: 2026-12-14).
+    ID3D11VertexShader* vs = nullptr;
+    ID3D11PixelShader* ps = nullptr;
+    {
+      HMODULE dc = LoadLibraryW(L"d3dcompiler_47.dll");
+      auto compile = dc ? reinterpret_cast<decltype(&D3DCompile)>(GetProcAddress(dc, "D3DCompile")) : nullptr;
+      static const char kSrc[] =
+          "float4 vs(uint id : SV_VertexID) : SV_Position { return float4((id << 1) & 2, id & 2, 0, 1); }\n"
+          "float4 ps() : SV_Target { return 1; }\n";
+      ID3DBlob *vb = nullptr, *pb = nullptr;
+      if (compile) compile(kSrc, sizeof(kSrc) - 1, "meter", nullptr, nullptr, "vs", "vs_4_0", 0, 0, &vb, nullptr);
+      if (compile) compile(kSrc, sizeof(kSrc) - 1, "meter", nullptr, nullptr, "ps", "ps_4_0", 0, 0, &pb, nullptr);
+      if (vb) dev->CreateVertexShader(vb->GetBufferPointer(), vb->GetBufferSize(), nullptr, &vs), vb->Release();
+      if (pb) dev->CreatePixelShader(pb->GetBufferPointer(), pb->GetBufferSize(), nullptr, &ps), pb->Release();
+    }
+
     d3ds::Totals a = d3ds::Snapshot();
     ctx->PSSetShaderResources(0, 1, &srv);  // new
     ctx->PSSetShaderResources(0, 1, &srv);  // redundant
@@ -2189,7 +2206,12 @@ int main(int argc, char** argv) {
     ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);  // redundant
     ctx->ClearState();
     ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);  // after ClearState: not redundant
-    ctx->Draw(0, 0);  // counted like any draw; no vertices: no shader is bound, a real draw here timed the GPU out
+    const D3D11_VIEWPORT vp{0, 0, 16, 16, 0, 1};
+    ctx->RSSetViewports(1, &vp);
+    ctx->OMSetRenderTargets(1, &rtv, nullptr);
+    ctx->VSSetShader(vs, nullptr, 0);
+    ctx->PSSetShader(ps, nullptr, 0);
+    if (vs && ps) ctx->Draw(3, 0);  // no shaders: no draw, and "draw counted" fails
     d3ds::Totals b = d3ds::Snapshot();
     Check(b.calls[d3ds::kPSSRV] - a.calls[d3ds::kPSSRV] == 3 &&
               b.redundant[d3ds::kPSSRV] - a.redundant[d3ds::kPSSRV] == 1,
@@ -2199,6 +2221,10 @@ int main(int argc, char** argv) {
           "topology: ClearState respected");
     Check(b.draws - a.draws == 1, "draw counted");
     d3ds::Uninstall();  // stop the refresher before the context goes away
+    ctx->Flush();
+    if (const HRESULT lost = dev->GetDeviceRemovedReason(); lost != S_OK) printf("     (d3d11 meter: the device was lost, 0x%08lx)\n", lost);
+    if (vs) vs->Release();
+    if (ps) ps->Release();
     srv->Release();
     rtv->Release();
     tex->Release();

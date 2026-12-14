@@ -891,7 +891,11 @@ void StateOp(Scene& s, Extra& x, Rng& r, int i) {
     case 19: { ID3D11Buffer* v[2] = {r(2) ? x.so : nullptr, nullptr}; const UINT off[2] = {r(2) ? 0u : ~0u, 0}; const UINT n = r(3);
                snprintf(g_opDesc, sizeof g_opDesc, "SOSetTargets %u: %s", n, NameOf(v[0])); c->SOSetTargets(n, v, off); break; }
     case 20: c->SetPredication(r(2) ? s.pred : nullptr, r(2) ? TRUE : FALSE); break;
-    case 21: if (r(6) == 0 && !g_noClear) { snprintf(g_opDesc, sizeof g_opDesc, "ClearState"); c->ClearState(); } else { snprintf(g_opDesc, sizeof g_opDesc, "Draw"); c->Draw(0, 0); } break;   // the state is random, often without shaders: no vertices (a real draw timed the GPU out); recorded and replayed like any draw
+    case 21: if (r(6) == 0 && !g_noClear) { snprintf(g_opDesc, sizeof g_opDesc, "ClearState"); c->ClearState(); } else { snprintf(g_opDesc, sizeof g_opDesc, "Draw");
+               // The state is random: a draw without shaders is not valid (also with no vertices), and the views may not fit
+               // the shaders. So the shaders, layout and topology are bound first, and no vertex is drawn.
+               c->VSSetShader(s.vs, nullptr, 0); c->PSSetShader(s.ps, nullptr, 0); c->IASetInputLayout(s.layout);
+               c->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST); c->Draw(0, 0); } break;
     case 22: if (r(3) == 0) { const BOOL keep = r(2) || g_noClear ? TRUE : FALSE; snprintf(g_opDesc, sizeof g_opDesc, "ExecuteCommandList(%d)", keep); c->ExecuteCommandList(s.clKeep, keep); } break;
     case 23: if (r(5) == 0) {
                snprintf(g_opDesc, sizeof g_opDesc, "SwapDeviceContextState there and back");
@@ -959,6 +963,11 @@ void DiagDirect(D3D_DRIVER_TYPE type, const char* dev, uint32_t seed) {
     wasDead = dead != nullptr;
   }
   s.Free(); x.Free();
+}
+
+// A lost device (a GPU error) otherwise shows nowhere: the getters and even equal empty read-backs still compare.
+void NoteLost(ID3D11Device* dev, const char* label, uint32_t seed) {
+  if (const HRESULT lost = dev->GetDeviceRemovedReason(); lost != S_OK) std::printf("%s seed %u: the device was lost, 0x%08lx\n", label, seed, lost);
 }
 
 void TestGetters(D3D_DRIVER_TYPE type, const char* dev) {
@@ -1075,6 +1084,7 @@ void TestGetters(D3D_DRIVER_TYPE type, const char* dev) {
     CHECK(m.bad == 0, "%s: %d getter fields differ from d3d11's", label, m.bad);
     CHECK(d3dsub::g_stats.hazardExact.load() > ex0, "%s: no exact hazard emulated (the scene does not reach the rule)", label);
     d3dsub::End(); d3dsub::Uninstall();
+    s.ctx->Flush(); NoteLost(s.dev, label, seed);
     x.Free(); s.Free();
   }
   g_noClear = false;
@@ -1190,6 +1200,7 @@ std::vector<uint8_t> SceneBytes(D3D_DRIVER_TYPE type, int mode, uint32_t seed, c
   auto bytes = s.ReadAll();
   *hashes = s.hashes;
   if (mode >= 1) d3dsub::Uninstall();
+  NoteLost(s.dev, label, seed);
   SafeRelease(mineRtv); SafeRelease(mine);
   s.Free();
   if (mode == 3) CHECK(foreignOk, "%s: the foreign thread read a wrong value from its own texture", label);
