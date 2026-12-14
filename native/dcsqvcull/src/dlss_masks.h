@@ -158,6 +158,38 @@ inline bool IsMissileFlame(const AlphaDrawSig& s) {
 inline bool IsComposeDraw(bool plainDraw, uint32_t count, const AlphaDrawSig& s) {
   return plainDraw && count <= 4 && !s.gs && !s.hs && (s.topology == kTopoTriList || s.topology == kTopoTriStrip);
 }
+// [DLSS] ClassifyLazy: the same decisions as the predicates above on a full AlphaDrawSig, with the state read only where
+// the decision still depends on it, the deciding reads first (a getter that returns an object costs a reference each way).
+// R reads the bound state: Gs(), Hs(), Layout() (bound or not), Topology(), Stride0() (0: no buffer), T0Structured(),
+// T0Stride(). Compared with the full form over every combination of the fields by test/dlss_validate_test.h.
+constexpr int kFxCompose = -1;  // LazyAlphaClass: a full-screen compose (IsComposeDraw), not an effect
+// What the old path decides from a full signature (IsComposeDraw, then ClassifyAlphaDraw).
+inline int FullAlphaClass(bool plainDraw, uint32_t count, const AlphaDrawSig& s) {
+  return IsComposeDraw(plainDraw, count, s) ? kFxCompose : ClassifyAlphaDraw(s);
+}
+// FullAlphaClass for a premultiplied (kBkPremult) or plain alpha (kBkAlpha) draw.
+template <class R>
+int LazyAlphaClass(int blendKind, bool plainDraw, uint32_t count, R& r) {
+  if (r.Gs()) {  // an effect with a GS: never a compose; world unless it is one of the two attached shapes
+    const int topo = r.Topology();
+    if (blendKind == kBkAlpha)  // LERX
+      return topo == kTopoPatch2 && r.Hs() && r.Stride0() == kLerxStride ? kFxAttached : kFxWorld;
+    if (topo != kTopoPointList || r.Hs()) return kFxWorld;
+    // overwing vapour: the t0 stride tells it from the world clusters of the same shape
+    return r.T0Stride() == kOverwingT0Stride && (!r.Layout() || r.Stride0() == 0) ? kFxAttached : kFxWorld;
+  }
+  if (r.Hs()) return kFxUnknown;
+  if (plainDraw && count <= 4) {
+    const int topo = r.Topology();
+    if (topo == kTopoTriList || topo == kTopoTriStrip) return kFxCompose;
+  }
+  return r.T0Structured() ? kFxAttached : kFxUnknown;
+}
+// IsMissileFlame for an "over" draw (kBkOver).
+template <class R>
+bool LazyMissileFlame(R& r) {
+  return r.Topology() == kTopoPatch1 && r.Hs() && r.Gs() && (!r.Layout() || r.Stride0() == 0);
+}
 // The replay kinds of fixation_depth.h (g_mkKind: which mask a draw of a transparent pass is drawn again into). The
 // alpha-effect kinds equal their blend kinds (ReplayKindOfAlphaBlend).
 enum ReplayKind : int { kRkNone = 0, kRkEmitter = 1, kRkPremult = 2, kRkAlpha = 3, kRkGlass = 4 };
@@ -272,26 +304,42 @@ inline std::atomic<uint64_t> g_rvBlend{0}, g_rvBlendDiff{0}, g_rvPs{0}, g_rvPsDi
 // class-instance array, the draw counters without a locked add.)
 inline std::atomic<bool> g_replayLean{false};
 inline std::atomic<uint64_t> g_rvOm{0}, g_rvOmDiff{0};
+// [DLSS] ClassifyLazy (dev, live reload, default 0; off with ReplayLegacy): 1 = a candidate draw's class is read with
+// LazyAlphaClass / LazyMissileFlame instead of the whole signature. ReplayVerify also reads the whole signature and compares.
+inline std::atomic<bool> g_classifyLazy{false};
+inline std::atomic<uint64_t> g_rvCls{0}, g_rvClsDiff{0};
+inline std::atomic<uint64_t> g_lazyDraws{0}, g_lazyReads{0};  // with Instrument: draws classified so, their state reads
+// [DLSS] ReplayPsReuse (dev, live reload, default 0; only with the 8192 reuse on and ReplayLegacy off): 1 = a replay takes
+// DCS's pixel shader from the split filter's setter shadow while that is proven current (fixation_depth.h MaskPsTake),
+// else the getter as before. ReplayVerify calls the getter at every reuse and compares.
+inline std::atomic<bool> g_replayPsReuse{false};
+inline std::atomic<uint64_t> g_rvPsTake{0}, g_rvPsTakeDiff{0};
 // The verify line (pure: test/dlss_validate_test.h). sec: the window; the counts are the window's.
 struct ReplayVerifyCounts {
   uint64_t blend = 0, blendDiff = 0, ps = 0, psDiff = 0, om = 0, omDiff = 0;
+  uint64_t psTake = 0, psTakeDiff = 0, cls = 0, clsDiff = 0;  // ReplayPsReuse, ClassifyLazy
 };
 inline ReplayVerifyCounts ReplayVerifyNow() {
-  return {g_rvBlend.load(), g_rvBlendDiff.load(), g_rvPs.load(),   g_rvPsDiff.load(), g_rvOm.load(), g_rvOmDiff.load()};
+  return {g_rvBlend.load(), g_rvBlendDiff.load(), g_rvPs.load(),   g_rvPsDiff.load(), g_rvOm.load(), g_rvOmDiff.load(),
+          g_rvPsTake.load(), g_rvPsTakeDiff.load(), g_rvCls.load(), g_rvClsDiff.load()};
 }
 inline ReplayVerifyCounts operator-(const ReplayVerifyCounts& a, const ReplayVerifyCounts& b) {
   return {a.blend - b.blend, a.blendDiff - b.blendDiff, a.ps - b.ps,     a.psDiff - b.psDiff,
-          a.om - b.om,       a.omDiff - b.omDiff};
+          a.om - b.om,       a.omDiff - b.omDiff,       a.psTake - b.psTake, a.psTakeDiff - b.psTakeDiff,
+          a.cls - b.cls,     a.clsDiff - b.clsDiff};
 }
 inline int ReplayVerifyLine(char* out, size_t n, double sec, bool reuseOn, const ReplayVerifyCounts& d) {
   return snprintf(out, n,
                   "dlss masks: replay verify (%.0f s, reuse %s): %llu blends checked, %llu differ; %llu glass pixel "
-                  "shaders checked, %llu differ; %llu kept targets checked, %llu differ; differences %llu",
+                  "shaders checked, %llu differ; %llu kept targets checked, %llu differ; differences %llu; in that total: "
+                  "%llu reused pixel shaders checked, %llu differ; %llu lazy classes checked, %llu differ",
                   sec, reuseOn ? "on" : "OFF: RtLeanOff 8192 set, nothing reused", static_cast<unsigned long long>(d.blend),
                   static_cast<unsigned long long>(d.blendDiff), static_cast<unsigned long long>(d.ps),
                   static_cast<unsigned long long>(d.psDiff), static_cast<unsigned long long>(d.om),
                   static_cast<unsigned long long>(d.omDiff),
-                  static_cast<unsigned long long>(d.blendDiff + d.psDiff + d.omDiff));
+                  static_cast<unsigned long long>(d.blendDiff + d.psDiff + d.omDiff + d.psTakeDiff + d.clsDiff),
+                  static_cast<unsigned long long>(d.psTake), static_cast<unsigned long long>(d.psTakeDiff),
+                  static_cast<unsigned long long>(d.cls), static_cast<unsigned long long>(d.clsDiff));
 }
 
 // [Log] MaskReplayCensus (audit 2026-12-14 O1, measure only; default 0, live): what each mask replay finds of DCS's
@@ -308,15 +356,17 @@ inline int ReplayVerifyLine(char* out, size_t n, double sec, bool reuseOn, const
 // With [DLSS] ReplayLean also: the begins that reused the kept targets (targets kept: that many getters not called;
 // "OMGetRenderTargets" is what was still called), and why the others read them: something may have changed them since
 // (moved), or a context entry was not under a hook that would tell (unwatched); the rest had nothing kept yet.
+// With [DLSS] ReplayPsReuse also: the replays that took DCS's pixel shader from the split filter's shadow (ps reused),
+// and those whose shadow was not proven current (ps unproven); the rest read a shader for the first time.
 inline std::atomic<bool> g_census{false};
 enum ReplayClass : int { kRcEmitter = 0, kRcVapour = 1, kRcGlass = 2, kRcCount = 3 };
 inline int ReplayClassOf(int kind) { return kind == kRkGlass ? kRcGlass : IsAlphaEffectKind(kind) ? kRcVapour : kRcEmitter; }
 inline const char* const kRcClassNames[kRcCount] = {"emitter", "vapour", "glass"};
 enum CensusField : int {
   kCfBegins, kCfAborted, kCfReplays, kCfFirst, kCfTargets, kCfOmQuiet, kCfBlend, kCfPs, kCfPsNotRead, kCfUav, kCfRs,
-  kCfDss, kCfVp, kCfAllSame, kCfKept, kCfKeptMoved, kCfKeptUnwatched, kCfCount
+  kCfDss, kCfVp, kCfAllSame, kCfKept, kCfKeptMoved, kCfKeptUnwatched, kCfPsReused, kCfPsUnproven, kCfCount
 };
-constexpr size_t kCensusLineMax = 1800;  // (the log takes 2047 characters a line)
+constexpr size_t kCensusLineMax = 1950;  // (the log takes 2047 characters a line)
 inline std::atomic<uint64_t> g_cen[kRcCount][kCfCount] = {};
 // The census line (pure: test/dlss_validate_test.h). d: the window's counts; frames: quad frames in the window.
 inline int CensusLine(char* out, size_t n, double sec, uint64_t frames, const uint64_t (&d)[kRcCount][kCfCount]) {
@@ -330,13 +380,14 @@ inline int CensusLine(char* out, size_t n, double sec, uint64_t frames, const ui
                   " | %s: OMGetRenderTargets %.1f/f, aborted %.1f/f, replays %.1f/f (first in pass %llu); of the %llu after "
                   "another: same targets %.1f %%, om quiet %.1f %%, same blend %.1f %%, same ps %.1f %% (not read %llu), uav "
                   "bound %llu, same raster %.1f %%, same depth %.1f %%, same viewport %.1f %%, all same %.1f %%; targets kept "
-                  "%.1f/f, moved %.1f/f, unwatched %.1f/f",
+                  "%.1f/f, moved %.1f/f, unwatched %.1f/f; ps reused %.1f/f, unproven %.1f/f",
                   kRcClassNames[c], static_cast<double>(x[kCfBegins] - x[kCfKept]) / f, static_cast<double>(x[kCfAborted]) / f,
                   static_cast<double>(x[kCfReplays]) / f, static_cast<unsigned long long>(x[kCfFirst]),
                   static_cast<unsigned long long>(cmp), pct(x[kCfTargets]), pct(x[kCfOmQuiet]), pct(x[kCfBlend]), pct(x[kCfPs]),
                   static_cast<unsigned long long>(x[kCfPsNotRead]), static_cast<unsigned long long>(x[kCfUav]), pct(x[kCfRs]),
                   pct(x[kCfDss]), pct(x[kCfVp]), pct(x[kCfAllSame]), static_cast<double>(x[kCfKept]) / f,
-                  static_cast<double>(x[kCfKeptMoved]) / f, static_cast<double>(x[kCfKeptUnwatched]) / f);
+                  static_cast<double>(x[kCfKeptMoved]) / f, static_cast<double>(x[kCfKeptUnwatched]) / f,
+                  static_cast<double>(x[kCfPsReused]) / f, static_cast<double>(x[kCfPsUnproven]) / f);
   }
   return w;
 }

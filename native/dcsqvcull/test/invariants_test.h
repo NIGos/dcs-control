@@ -103,7 +103,7 @@ const NotParts kNotParts[] = {
      "suiteDirectUploadCount suiteSrvSpanCount suiteJoinTailCount suiteShadowRecCount suiteGBufferRecCount "
      "suiteForwardRecCount suiteForwardSplit suiteGpuPassTiming suiteGpuPassStats suiteGpuPassTimingMode suiteGapAttrib suiteGapAttribCalEvery "
      "suiteGapAttribDump gapDev suitePeriphLodTiming "
-     "suitePeriphLodImage suiteBenchPeripheralLod dlssInstrument dlssReplayLegacy dlssReplayVerify dlssReplayLean suiteCascadeCacheTiming suiteChainFastTiming "
+     "suitePeriphLodImage suiteBenchPeripheralLod dlssInstrument dlssReplayLegacy dlssReplayVerify dlssReplayLean dlssClassifyLazy dlssReplayPsReuse suiteCascadeCacheTiming suiteChainFastTiming "
      "suiteChainFastVerify suiteChainDeriveCensus suiteChainDeriveCensusMB suiteThreeViewsTiming suiteEarlyShaderCensus "
      "suitePeriphCensus suiteShaderFastTiming suiteShaderFastVerify suiteVramCount suiteVramCountSec "
      "suiteVramCountCreates suiteSplitFilterVerify suiteBenchSplitFilter suiteShadowInstVerify suiteBenchShadowInst "
@@ -449,6 +449,18 @@ void EarlyShadersUnderBench() {
                        wk.find("::dmask::g_replayLean.store(g_cfg.dlssReplayLean, std::memory_order_relaxed);") !=
                            std::string::npos &&
                        cf.find("p.dlssReplayLean = c.dlssReplayLean;") != std::string::npos;
+    // [DLSS] ClassifyLazy / ReplayPsReuse: read with default 0, off with the kill switch, kept in perception-only mode.
+    const bool lean2 =
+        cl.find("c.dlssClassifyLazy = GetPrivateProfileIntW(L\"DLSS\", L\"ClassifyLazy\", 0, ini.c_str()) != 0;") != std::string::npos &&
+        cl.find("c.dlssReplayPsReuse = GetPrivateProfileIntW(L\"DLSS\", L\"ReplayPsReuse\", 0, ini.c_str()) != 0;") != std::string::npos &&
+        wk.find("::dmask::g_classifyLazy.store(g_cfg.dlssClassifyLazy && !g_engineOff.load(), std::memory_order_relaxed);") !=
+            std::string::npos &&
+        wk.find("::dmask::g_replayPsReuse.store(g_cfg.dlssReplayPsReuse && !g_engineOff.load(), std::memory_order_relaxed);") !=
+            std::string::npos &&
+        cf.find("p.dlssClassifyLazy = c.dlssClassifyLazy;") != std::string::npos &&
+        cf.find("p.dlssReplayPsReuse = c.dlssReplayPsReuse;") != std::string::npos;
+    Check(lean2, "invariants: [DLSS] ClassifyLazy and ReplayPsReuse (dev, default 0) are read, reach the mask draws off with "
+                 "the kill switch, and are kept in perception-only mode");
     Check(distinct && each && wired,
           "invariants: [D3D] RtLeanOff bit 8192 (mask replay reuse) is distinct from the earlier rounds, kept by the key's "
           "mask, holds only its own lever off (also held off by [DLSS] ReplayLegacy), ships on; [DLSS] ReplayVerify is "
@@ -700,6 +712,8 @@ const KeyRow kKeys[] = {
     {L"DLSS", L"ReleaseIdleSets", kNum, L"0", IV(g_cfg.dlssReleaseIdleSets)},
     {L"DLSS", L"ForceAutoExposure", kNum, L"0", IV(g_cfg.dlssForceAutoExposure ? 1 : 0)},
     {L"DLSS", L"ReplayLean", kNum, L"1", IV(g_cfg.dlssReplayLean)},  // no app key
+    {L"DLSS", L"ClassifyLazy", kNum, L"0", IV(g_cfg.dlssClassifyLazy ? 1 : 0)},  // dev until flown
+    {L"DLSS", L"ReplayPsReuse", kNum, L"0", IV(g_cfg.dlssReplayPsReuse ? 1 : 0)},  // dev until flown
     {L"DLSS", L"EdgeRepair", kNum, L"0", IV(g_cfg.dlss[dkeys::kEdgeRepair])},
     {L"DLSS", L"EdgeRepairParticles", kNum, L"0", IV(g_cfg.dlss[dkeys::kEdgeRepairParticles])},
     // Not written by the app: its light, Particles and Glass switches need the injection (and the last two its exact mask), on by default.

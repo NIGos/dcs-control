@@ -61,6 +61,7 @@ Dev	OffPartsTest	developer key (GitHub #73 live check: these bits read as turned
 Dev	SymbologyPublishAlways	developer key (R97: publish without the reader's heartbeat)
 Dev	TrimAfterFlySec	developer key (f7 VRAM item H: one IDXGIDevice3::Trim after a load, live check only), default 0
 Diag	*	measure only (Fable audit field instruments, main/diag.inc): black box per kBlackBoxDefault, the rest default 0; dev ini
+DLSS	ClassifyLazy	dev only until flown (DLSS masks: a draw's class read from only the state it depends on, same decision; dlss_masks.h g_classifyLazy); default 0
 DLSS	EdgeRepairDepthRatio	tuning of EdgeRepair (depth source)
 DLSS	EdgeRepairFlatFrames	tuning of EdgeRepair (flat backgrounds)
 DLSS	EdgeRepairFrames	tuning of EdgeRepair
@@ -76,6 +77,7 @@ DLSS	ReleaseAfterEvals	tuning of ReleaseIdleSets
 DLSS	ReleaseIdleSets	opt-in (R132), never written since 0.7 (released nothing on DCS 2.9.31); default 0
 DLSS	ReplayLean	dev only until flown (mask replays: DCS targets proven unchanged since the last replay of the pass are not read again; pixel-exact, dlss_masks.h g_replayLean); default 0
 DLSS	ReplayLegacy	dev A/B only (perf-ground 2026-12-03: the DLSS mask replays as before R1-R2); default 0 ships
+DLSS	ReplayPsReuse	dev only until flown (mask replays: DCS's pixel shader taken from the split filter's shadow while proven current, else read; pixel-exact, dlss_masks.h g_replayPsReuse); default 0
 DLSS	ReplayVerify	dev check only (mask replay reuse, RtLeanOff 8192: the reused state read again and compared, differences logged); default 0 ships
 GapDev	*	research only (gap ablation, gap_ablate.h), default 0 = nothing installed; dev ini
 General	PatchMode	lossless infrastructure (R90), default 1 ships; 0 only for an A/B in a dev ini

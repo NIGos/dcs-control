@@ -5752,9 +5752,12 @@ struct T0Shape {
 };
 ClsCache<ID3D11BlendState, ::dmask::RtBlend> g_clsBlend;
 ClsCache<ID3D11ShaderResourceView, T0Shape> g_clsT0;
-void MaskClsCacheRelease() { g_clsBlend.Release(), g_clsT0.Release(); }
-void MaskClsCacheForget() { g_clsBlend.Forget(), g_clsT0.Forget(); }
-void MaskClsCachePrune() { g_clsBlend.Prune(), g_clsT0.Prune(); }
+// [DLSS] ReplayPsReuse: DCS's pixel shaders a replay's getter returned (no class instances). Only the references matter:
+// a shadow pointer found here is a live shader, and the reference here holds it through the replay's restore.
+ClsCache<ID3D11PixelShader, bool> g_clsPs;
+void MaskClsCacheRelease() { g_clsBlend.Release(), g_clsT0.Release(), g_clsPs.Release(); }
+void MaskClsCacheForget() { g_clsBlend.Forget(), g_clsT0.Forget(), g_clsPs.Forget(); }
+void MaskClsCachePrune() { g_clsBlend.Prune(), g_clsT0.Prune(), g_clsPs.Prune(); }
 // The VS t0 view's buffer shape, as AlphaDrawSigNow always read it (a structured buffer and its stride, else none).
 T0Shape T0ShapeOf(ID3D11ShaderResourceView* t0) {
   T0Shape sh;
@@ -5775,6 +5778,59 @@ T0Shape T0ShapeOf(ID3D11ShaderResourceView* t0) {
   }
   return sh;
 }
+// The shape of the buffer view at VS t0, from the R2 cache when known.
+T0Shape T0ShapeNow(ID3D11DeviceContext* c) {
+  T0Shape sh;
+  ID3D11ShaderResourceView* t0 = nullptr;
+  c->VSGetShaderResources(0, 1, &t0);
+  if (!t0) return sh;
+  if (::dmask::g_replayLegacy.load(std::memory_order_relaxed)) {
+    sh = T0ShapeOf(t0);
+  } else if (g_clsT0.Find(t0, &sh)) {
+    ::dmask::g_clsHits.fetch_add(1, std::memory_order_relaxed);
+  } else {
+    sh = T0ShapeOf(t0);
+    g_clsT0.Put(t0, sh);
+    ::dmask::g_clsMisses.fetch_add(1, std::memory_order_relaxed);
+  }
+  t0->Release();
+  return sh;
+}
+// [DLSS] ClassifyLazy: dmask::LazyAlphaClass / LazyMissileFlame's reader of the bound state (render thread, in DrawPre:
+// nothing is bound between its reads). Each is read at most once per draw (the predicates ask each field once).
+struct LazySigReader {
+  ID3D11DeviceContext* c;
+  int reads = 0;
+  template <class T>
+  static bool Had(T* p) {
+    if (p) p->Release();
+    return p != nullptr;
+  }
+  bool Gs() {
+    ID3D11GeometryShader* p = nullptr;
+    return ++reads, c->GSGetShader(&p, nullptr, nullptr), Had(p);
+  }
+  bool Hs() {
+    ID3D11HullShader* p = nullptr;
+    return ++reads, c->HSGetShader(&p, nullptr, nullptr), Had(p);
+  }
+  bool Layout() {
+    ID3D11InputLayout* p = nullptr;
+    return ++reads, c->IAGetInputLayout(&p), Had(p);
+  }
+  int Topology() {
+    D3D11_PRIMITIVE_TOPOLOGY t = D3D11_PRIMITIVE_TOPOLOGY_UNDEFINED;
+    return ++reads, c->IAGetPrimitiveTopology(&t), static_cast<int>(t);
+  }
+  uint32_t Stride0() {
+    ID3D11Buffer* p = nullptr;
+    UINT stride = 0, off = 0;
+    ++reads, c->IAGetVertexBuffers(0, 1, &p, &stride, &off);
+    return Had(p) ? stride : 0u;
+  }
+  bool T0Structured() { return ++reads, T0ShapeNow(c).structured; }
+  uint32_t T0Stride() { return ++reads, T0ShapeNow(c).stride; }
+};
 // The bound pipeline's shape for an alpha-blended draw (render thread, in DrawPre): what ClassifyAlphaDraw reads.
 ::dmask::AlphaDrawSig AlphaDrawSigNow(int blendKind) {
   ID3D11DeviceContext* c = g_s.ctx;
@@ -5801,25 +5857,43 @@ T0Shape T0ShapeOf(ID3D11ShaderResourceView* t0) {
   // The VS's t0: a model's sbPositions (no GS / HS), a cluster's sbParticles (GS: its stride tells overwing vapour from
   // the other clusters). Read only where the class can depend on it (the GS + HS shapes never do).
   if (!(sg.gs && sg.hs)) {
-    ID3D11ShaderResourceView* t0 = nullptr;
-    c->VSGetShaderResources(0, 1, &t0);
-    if (t0) {
-      T0Shape sh;
-      if (::dmask::g_replayLegacy.load(std::memory_order_relaxed)) {
-        sh = T0ShapeOf(t0);
-      } else if (g_clsT0.Find(t0, &sh)) {
-        ::dmask::g_clsHits.fetch_add(1, std::memory_order_relaxed);
-      } else {
-        sh = T0ShapeOf(t0);
-        g_clsT0.Put(t0, sh);
-        ::dmask::g_clsMisses.fetch_add(1, std::memory_order_relaxed);
-      }
-      sg.vsT0Structured = sh.structured;
-      sg.vsT0Stride = sh.stride;
-      t0->Release();
-    }
+    const T0Shape sh = T0ShapeNow(c);
+    sg.vsT0Structured = sh.structured;
+    sg.vsT0Stride = sh.stride;
   }
   return sg;
+}
+inline bool ClassifyLazy() {
+  return ::dmask::g_classifyLazy.load(std::memory_order_relaxed) && !::dmask::g_replayLegacy.load(std::memory_order_relaxed);
+}
+inline void LazyCount(const LazySigReader& r) {  // [DLSS] Instrument only
+  if (!::dmask::g_instr.load(std::memory_order_relaxed)) return;
+  ::dmask::g_lazyDraws.fetch_add(1, std::memory_order_relaxed);
+  ::dmask::g_lazyReads.fetch_add(static_cast<uint64_t>(r.reads), std::memory_order_relaxed);
+}
+// [DLSS] ReplayVerify: the lazy decision against the whole signature's, which is the one used.
+inline int LazyVerified(int lazy, int full) {
+  ::dmask::g_rvCls.fetch_add(1, std::memory_order_relaxed);
+  if (lazy != full) ::dmask::g_rvClsDiff.fetch_add(1, std::memory_order_relaxed);
+  return full;
+}
+// The class of a premultiplied / plain alpha draw (dmask::AlphaClass), or dmask::kFxCompose.
+int AlphaClassNow(int bk, bool plainDraw, UINT count) {
+  if (!ClassifyLazy()) return ::dmask::FullAlphaClass(plainDraw, count, AlphaDrawSigNow(bk));
+  LazySigReader r{g_s.ctx};
+  const int cls = ::dmask::LazyAlphaClass(bk, plainDraw, count, r);
+  LazyCount(r);
+  if (!::dmask::g_replayVerify.load(std::memory_order_relaxed)) return cls;
+  return LazyVerified(cls, ::dmask::FullAlphaClass(plainDraw, count, AlphaDrawSigNow(bk)));
+}
+// An "over" draw shaped as a missile's flame.
+bool MissileFlameNow(int bk) {
+  if (!ClassifyLazy()) return ::dmask::IsMissileFlame(AlphaDrawSigNow(bk));
+  LazySigReader r{g_s.ctx};
+  const bool flame = ::dmask::LazyMissileFlame(r);
+  LazyCount(r);
+  if (!::dmask::g_replayVerify.load(std::memory_order_relaxed)) return flame;
+  return LazyVerified(flame, ::dmask::IsMissileFlame(AlphaDrawSigNow(bk))) != 0;
 }
 // The RT0 blend as dmask::BlendKindOf reads it (its constants are D3D11's).
 static_assert(::dmask::kBlZero == D3D11_BLEND_ZERO && ::dmask::kBlOne == D3D11_BLEND_ONE &&
@@ -5893,15 +5967,14 @@ void MaskDrawBody(int kind, UINT count, ID3D11BlendState* bs) {
   } else if (bk == ::dmask::kBkOver) {
     // A missile's flame (missileFlame.fx, ONE / INV_SRC_ALPHA in TransparentPass) is an emitter; cbuExplosion.fx's
     // puffs share the blend but not the shape (dmask::IsMissileFlame) and stay out.
-    if (emOn && !g_mkDecal && ::dmask::IsMissileFlame(AlphaDrawSigNow(bk))) g_mkKind = ::dmask::kRkEmitter;
+    if (emOn && !g_mkDecal && MissileFlameNow(bk)) g_mkKind = ::dmask::kRkEmitter;
   } else if ((bk == ::dmask::kBkPremult || bk == ::dmask::kBkAlpha) && !g_mkDecal && ::dmask::PartMasksOn()) {
-    const ::dmask::AlphaDrawSig sg = AlphaDrawSigNow(bk);
+    const int cls = AlphaClassNow(bk, kind == fdexport::kDkDraw, count);
     // Only a full-screen compose is left out (a Draw of <= 4 vertices on triangles, no GS / HS): a LERX patch draw
     // or a GS draw of a few vapour points is an effect.
-    if (!::dmask::IsComposeDraw(kind == fdexport::kDkDraw, count, sg)) {
+    if (cls != ::dmask::kFxCompose) {
       // By the draw's pipeline shape (dmask::ClassifyAlphaDraw): world-anchored effects are not replayed (they keep
       // DCS's camera-only motion), attached ones go into red (full reach), unknown kinds into green (short reach).
-      const int cls = ::dmask::ClassifyAlphaDraw(sg);
       ::dmask::g_pmClass[cls].fetch_add(1, std::memory_order_relaxed);
       g_mkKind = ::dmask::ReplayKindOfAlphaBlend(bk, cls);
       g_mkFxCh = cls == ::dmask::kFxUnknown ? 1 : 0;
@@ -5933,6 +6006,8 @@ struct MaskSaved {
   // ReplayLean: these targets may be kept for the next replay; the counters as they were before the getter.
   bool omKeep = false;
   uint64_t omEpoch = 0, omTouch = 0;
+  // [DLSS] ReplayPsReuse: ps above is g_clsPs's (its reference: never released from here).
+  bool psKept = false;
 };
 MaskSaved g_mkSaved;
 // [DLSS] ReplayVerify with E3: the glass replay's pixel shader and class instances as Begin read them (the read E3
@@ -5962,7 +6037,7 @@ inline void MaskSavedReset(MaskSaved& sv) {
     sv.bf[0] = sv.bf[1] = sv.bf[2] = sv.bf[3] = 0.f;
     sv.bm = 0;
     sv.nInst = 256;
-    sv.omKept = sv.omKeep = false;
+    sv.omKept = sv.omKeep = sv.psKept = false;
     ++g_mkSaveFast;
   } else {
     sv = MaskSaved{};
@@ -6061,10 +6136,14 @@ inline void MaskSavedUnborrow(MaskSaved& sv) {
   sv.dsv = nullptr;
   sv.omKept = false;
 }
+inline void MaskSavedUnborrowPs(MaskSaved& sv) {  // the same for a shader of g_clsPs
+  if (sv.psKept) sv.ps = nullptr, sv.psKept = false;
+}
 // Releases what g_mkSaved holds without binding anything (a fault before the swap or during the restore).
 void MaskSavedDrop() {
   MaskSaved& sv = g_mkSaved;
   MaskSavedUnborrow(sv);
+  MaskSavedUnborrowPs(sv);
   MaskKeepDrop();
   for (auto*& r : sv.rtv) if (r) r->Release(), r = nullptr;
   if (sv.dsv) sv.dsv->Release(), sv.dsv = nullptr;
@@ -6246,6 +6325,54 @@ void CensusRecord(int cls, const MaskSaved& sv) {
     if (targets && om && blend && (ps || !n.psRead) && !uav && rs && dss && vp) CensusAdd(cls, ::dmask::kCfAllSame);
   }
   g_cenPrev = n;  // the new previous (identities; sv keeps and releases its own references)
+}
+// [DLSS] ReplayPsReuse: DCS's pixel shader for a replay's save without PSGetShader (and its reference each way).
+// Taken from the split filter's setter shadow when all of this holds, else the getter as before:
+//  - the shadow is proven current (split_filter.h BoundPs: the filter live on this context; PSSetShader, ClearState,
+//    ExecuteCommandList and SwapDeviceContextState under its hooks now, hence since the shadow was last forgotten). No
+//    other call changes the pixel shader of an immediate context. Our own binds (the mask's shader, the restore) go
+//    through the table and are recorded like DCS's;
+//  - it was bound without class instances (else the shadow does not know it);
+//  - no shader is bound, or g_clsPs holds it: a getter returned it before, so the pointer is that live object and the
+//    reference g_clsPs has keeps it through the restore (it only gives references back at a view's first transparent
+//    pass, with the masks, or in a Put below, never between a Begin and its End).
+// ASSUMED, as for MaskKeep: no call reaches DCS's context past its table inside a transparent pass. ReplayVerify calls the
+// getter at every reuse, counts a difference and puts the fresh shader back.
+inline bool ReplayPsReuse() { return MaskReuse() && ::dmask::g_replayPsReuse.load(std::memory_order_relaxed); }
+void MaskPsVerify(ID3D11DeviceContext* c, MaskSaved& sv) {
+  ID3D11PixelShader* ps = nullptr;
+  ID3D11ClassInstance* inst[256] = {};
+  UINT n = 256;
+  c->PSGetShader(&ps, inst, &n);
+  ::dmask::g_rvPsTake.fetch_add(1, std::memory_order_relaxed);
+  if (ps == sv.ps && n == 0) {
+    if (ps) ps->Release();
+    return;
+  }
+  ::dmask::g_rvPsTakeDiff.fetch_add(1, std::memory_order_relaxed);
+  sv.psKept = false;
+  sv.ps = ps, sv.nInst = n;
+  for (UINT i = 0; i < n && i < 256; ++i) sv.inst[i] = inst[i];
+}
+// DCS's pixel shader and class instances into the (clean) save block. cls: the census's replay class (-1: no census).
+void MaskSavePs(ID3D11DeviceContext* c, MaskSaved& sv, int cls) {
+  if (!ReplayPsReuse()) {
+    c->PSGetShader(&sv.ps, sv.inst, &sv.nInst);
+    return;
+  }
+  ID3D11PixelShader* ps = nullptr;
+  const bool known = sfilt::BoundPs(c, &ps);
+  bool held = false;
+  if (known && (!ps || g_clsPs.Find(ps, &held))) {
+    sv.ps = ps, sv.nInst = 0;
+    sv.psKept = true;
+    if (cls >= 0) CensusAdd(cls, ::dmask::kCfPsReused);
+    if (::dmask::g_replayVerify.load(std::memory_order_relaxed)) MaskPsVerify(c, sv);
+    return;
+  }
+  c->PSGetShader(&sv.ps, sv.inst, &sv.nInst);
+  if (!known && cls >= 0) CensusAdd(cls, ::dmask::kCfPsUnproven);
+  if (known && sv.ps && !sv.nInst) g_clsPs.Put(sv.ps, true);
 }
 // The second replay of an alpha effect: the same mask, blue only, the effect's own depth (MAX). DCS's targets, blend
 // and PS are saved as for the first; MaskReplayEnd puts them back.
@@ -6496,7 +6623,7 @@ bool MaskReplayBegin() {
       g_mkPsCheck.held = true;
     }
   } else {
-    s.ctx->PSGetShader(&sv.ps, sv.inst, &sv.nInst);
+    MaskSavePs(s.ctx, sv, census ? cls : -1);
   }
   if (census) CensusRecord(cls, sv);  // DCS's state as saved, before the mask is bound
   if (g_mkKind == ::dmask::kRkGlass) {
@@ -6584,6 +6711,7 @@ void MaskReplayEnd() {
     for (auto*& u : sv.uav) if (u) u->Release(), u = nullptr;
   }
   if (sv.bs) sv.bs->Release(), sv.bs = nullptr;
+  MaskSavedUnborrowPs(sv);  // ReplayPsReuse: the reference is g_clsPs's
   if (sv.ps) sv.ps->Release(), sv.ps = nullptr;
   for (UINT i = 0; i < sv.nInst && i < 256; ++i) if (sv.inst[i]) sv.inst[i]->Release(), sv.inst[i] = nullptr;
   sv.nInst = 0;
