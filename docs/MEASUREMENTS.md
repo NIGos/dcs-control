@@ -265,6 +265,7 @@ Everything else owed; none of it blocks the release.
 | <a id="q52"></a><a id="q-new-feat-panel-switched-off"></a>Q52 | GitHub #73: the headset panel names what turned itself off (`feat/panel-switched-off`: OFXR 0229, DcsQvCull `DcsQvCull_OffParts` / `DcsQvCull_OffPartName`) | built and unit-tested offline only (DcsQvCull status word and loader tests, OFXR `diagnostic_overlay_tests`); never seen in a headset | one start with frame generation, one with it off and Headset panel on; panel shown (Visible at start, or Alt+Shift+F12). In flight add `[Dev] OffPartsTest=16384` to the deployed DcsQvCull.ini (live reload, 1 s): DcsQvCull.log `parts off: 0x4000 (Multi-threaded shadows) [Dev] OffPartsTest set`, the panel shows amber `Turned off: Multi-threaded shadows` under the Engine line within 2 s and drops it 10 s later, the Engine line keeps `..., 1 turned off`; Alt+Shift+F12 twice during a new message (`OffPartsTest=2097152`, Skip hidden water) clears it at once; `OffPartsTest=0`: log `parts off: 0x0 (none)`, the count goes. PASS by the pilot's eye or the compositor mirror; no timing | branch build | headset; pilot or mirror capture | ~10 min | no | 12-13 | written, unit-tested |
 | <a id="q53"></a><a id="q-new-fix-hmd-reticle-headlocked"></a>Q53 | #64 helmet symbols head-locked on the headset (OFXR 0230, `[ofxr] hud_helmet_head_lock`, default 1; [PARKED](PARKED.md), GitHub #64) | built and tested offline only (cockpit mask suite on WARP: identity rotation = 0.7.5 bytes, a turn moves the helmet bar by the mapping and nothing else; bench `xrfg_d3d12_bench_hud_helmet` on this PC's GPU: +3.0-3.6 us per eye re-add at 3200x3200 (42.5 -> 45.8 us median, 3 rounds), so about 7 us per synthetic for two eyes). The package 12-09 confirms the timing (synthetics shown 13.4-13.9 ms before their real frame's render time, 8.3 ms in one stretch); that the compositor's reprojection is what doubles the reticle is still inferred. A rig cannot judge it: the reprojection follows the real headset, which does not move on the stand | pilot in the headset, AH-64D (IHADSS) on the Beirut low-level run, 72 Hz, FG pinned 2X, then 3X; the OFXR log on with `[diagnostics] pose_drift=1`. Two short legs per mode, `hud_helmet_head_lock=1` then `=0` (the rig edits the flown copy), steady head turns left-right with the reticle on the horizon. PASS: with 1 the reticle's edges stay single and with 0 they double; the log has `cockpit_mask result=26` with a > 0 (head-locked views) and a mean angle close to head speed x one refresh, `pose_drift result=10` with c bit 0 set (measured offsets), b about -13.9 ms at 2X (at 3X the first synthetic about -27.8 ms, the second -13.9 ms), few restarts (c bits 24-39) outside start-up and menus; with `=0` no result=26 or result=10 line. With the key, `tools\rig\pose_drift.py` also gives Q42's verdict | r12 after the merge (next OFXR build) | pilot, headset | ~15 min | no | 12-13 | built, waits for merge |
 | <a id="q58"></a><a id="q-new-dev-app-snapshots"></a>Q58 | App overhead in flight (`dev/app-snapshots`, audit 2026-12-14 PART2 F2 + CODEX 2.5): the stuck watch no longer takes a system-wide process+thread snapshot every 8 s (held DCS's session read once, game window title not read), the Engine page reads a log past 1.25 MiB incrementally (bounded head + tail cache), the app and its browser run below normal while DCS runs | unit-tested offline only; never in DCS. The boost helper's 15 s toolhelp scan is unchanged (it must list processes to find new ones) | no flight of its own (decided 12-14): one full process listing costs 1.0 ms median, 5.2 ms worst of 20 on this PC (278 processes), on one core every 8 s, so the A/B could not resolve it; the change drops work and no function. Function check inside the next release smoke (`fly-r12-rcsmoke.ps1`): the stuck watch and the Engine page work, app priority below normal in flight and back to normal after | r12 after the merge | PC free | 0 (inside the smoke) | no | 12-14 | waits for the smoke of the next package |
+| <a id="q-new-dev-ofxr-marker"></a>Q? | [Our GPU time](#our-gpu-time-with-frame-generation-trace-of-2026-12-08) at 2X, and OFXR 0235 in flight | the split is from one 3X start at the 30 fps cap on 2.9.32; at 2X below the cap the synthesis may overlap DCS. 0235 itself is compiled, not yet tested or benched (bench STEREO_LAYERS, rule: dropped if elapsed falls by under 0.05 ms per synthesizer or one output byte differs) | a 10 s GPU queue trace as a rider on a start at fixed 2X (`GpuQueueRider` in `fly-r12-lib.ps1`; ready in `fly-r12-fgkeys.ps1 -GpuQueue`), read by `tools/etw/fgqueue.py` (rules in its header, written before any capture: REPORT, no GO; 4 synthesis packets per real frame = 0235 is in; our share within 15 % of the table = stop, do not split DCS's device) | the first package with 0235 | PC free, headset | +24 s on the start it rides | no | 12-14 | ready, not flown |
 
 ## Shipped GO
 
@@ -584,6 +585,56 @@ low-power pacer (row [Main-thread pacer MWAITX (peer)](#main-thread-pacer-mwaitx
 not change this census figure; its last reading was parked (2.9.30, fps -0.74 +-1.61). One WPR capture of this mission FG
 off would turn the spin share into a measurement (queue [Q27](#q27)). Of Main's own work, Lua (`ED_lua_pcall`) was 6.4 %,
 about 1.4 ms per frame, on 12-05 (2.9.32, `artifacts/perf-audit-2026-12-03/LIVE_CHECKS.md` #5b); Main does not limit.
+
+## Our GPU time with frame generation (trace of 2026-12-08)
+
+What our parts take of the GPU per real frame, and how to read the numbers that looked like our cost. Source: the GPU
+queue trace of the `heavy` start (`artifacts/motion-study/fg-diag/runs/20261208-0736/rig/heavy_heavy_1208-0915_off/etw-gpuqueue`),
+counted again on 2026-12-14 with fence waits left out (`artifacts/fable-audit-2026-12-07/audit-2026-12-14/OUR-GPU.md`).
+
+**Limits.** One scene, 11 s: F-4E, heavy Germany mission, DCS 2.9.32, DLSS 5 on (area 90 %, scale 1), two-layer frame
+generation at 3X, held at 30 fps by the cap; 328 real frames, 34.4 ms each. Nothing here was measured at 2X or below the
+cap. Figures of other flights do not add up with these.
+
+<a id="xrendframe-wrapper-mostly-waiting"></a>**The "xrEndFrame wrapper" row of the GPU map is mostly waiting, not work.**
+Its timestamps (5.4-6.5 ms in this kind of start, 11.3 ms with composed frame generation) run from DCS's last packet
+before the frame's end to its first one after, whatever the GPU does in between. In the trace that stretch is 3.75 ms
+of synthesis (itself mostly the optical-flow engine, with the 3D engine idle) and 2.60 ms until DCS's next packet, about
+6.35 ms in all (derived). The 3D engine works about 1.7 ms for us in it. With frame generation off the wrapper is 0.46 ms.
+Cheeky is not in it: it runs inside DCS's `DLSSPass`. A composed and a two-layer flight do not compare.
+
+<a id="gpu-busy-split-2026-12-08"></a>**3D engine, per real frame: 23.92 ms of 34.4.**
+
+| Who | Busy ms | Read |
+|---|---|---|
+| DCS's D3D11 device, with ours inside it (Quad Views, Cheeky's copies and composite, the engine hooks): not split | 14.59 | measured |
+| Cheeky's DLSS 5 and DLSS on the two focus views | 3.47 (2 × 1.74) | measured |
+| Pimax runtime, 3 displayed images | 3.03 (0.98-1.0 an image) | measured |
+| OFXR synthesis queue: pack, composition, copies, HUD | 1.11 | measured |
+| OFXR composer, about 3 images | 0.91 (0.29 an image) | measured |
+| NVIDIA optical flow's own packets on the 3D engine | 0.62 | measured |
+| everything else | 0.19 | by difference |
+
+Beside the 3D engine: optical flow about 1.64 ms (one frame read by hand), cockpit mask copy 0.12 ms on the copy
+engine. Cross-check: busy 69.5 % here, GR Active 68.7 % in the Nsight capture 80 s later in the same flight. Each
+displayed image costs about 1.27 ms (composer and runtime), so the same scene at 2X would need about 22.6 ms of the
+22.2 ms at 45 fps (derived): the edge, before any overlap. Measured at 2X it is queue [Q?](#q-new-dev-ofxr-marker).
+
+<a id="flow-before-dcs-ends"></a>**Could the optical flow start while DCS still draws?** (desk read of the same trace, 2026-12-14; nothing built.)
+DCS finishes the views one after the other: both periphery views are copied to their headset images before the first
+focus view is (first-use order in the log of `20261212-0756`, 2.9.33; that the first DLSS packet comes after both copies follows from
+that order, the queue trace does not show passes). In the trace DCS then still has both DLSS packets
+and the work between and after them: 1.91 + 3.30 + 1.91 ms (medians of 327 frames, added), 7.4 ms to DCS's last packet in the one
+frame read by hand. For the second focus view nothing is left. But DCS releases all four images together, in the
+wrapper, after its last draw, and Quad Views composes there (about 0.25 ms in that frame): as an OpenXR layer sees it, the
+overlap is at most that. So the idea passes its 0.30 ms gate only with a signal from the engine module at the end of
+the view's `CopyToHMDPass`, and Quad Views and the frame-generation copy of the periphery moved there too. What it
+could take off the synthesis: the two periphery waits for the flow, 0.91 ms in that frame, of latency and not of 3D work.
+
+<a id="gpuqueue-fence-waits"></a>**`gpuqueue.py` before 2026-12-14 counted fence waits as work.** A packet submitted behind a wait
+was charged from its submit: 76.7 ms/s instead of 32.3 for the synthesis queue, 145 instead of 3.4 for the copy queue.
+Fixed (checks in `tools/etw/test_etw.py`), with `--queues`; engine busy read with it before that date is too high wherever queues wait on each
+other. The present intervals read from the same captures do not use that model.
 
 ## Never measured
 
