@@ -364,5 +364,16 @@ except Exception as e:
     iv = f'{type(e).__name__}: {e}'
 check(iv == 'NO DATA', 'image_verdict: black in both arms -> NO DATA', iv)
 
+# a start the rig never made (20261214-1802: stopped at the idle gate) is NOT FLOWN; once DCS started, a FAIL stays a FAIL
+for f, item, arm, extra_args in (('r12f', 'defprofile', 'def', ['--item', 'defprofile']), ('rcsmoke', 'rcsmoke', 'rcs', []), ('soak', 'soak', 'soak', []), ('verify2933', 'verify2933', 'verify', []),
+                                 ('verify_r12', 'verifyr12', 'verify', []), ('rcextra', 'sharphud', 'shud', ['--item', 'sharphud'])):
+    for line, want in (('idle gate ({} DCS start): waiting (user idle 100 s)', 'NOT FLOWN'), ('{} DCS started pid 1, environment x', 'FAIL')):
+        run = tempfile.mkdtemp(prefix='gates-'); name = f'{item}_{arm}_1214-1400_off'
+        os.makedirs(os.path.join(run, 'rig', name))
+        write(os.path.join(run, 'rig'), 'steps.log', '2026-12-14 14:00:00 ' + line.format(name) + '\n')
+        p = subprocess.run([sys.executable, '-I', os.path.join(HERE, f'readout_{f}.py'), '--run', run, *extra_args], capture_output=True, text=True, timeout=120)
+        m = re.search(rf'VERDICT {item}: (.+)', p.stdout)
+        check(bool(m) and want in m.group(1), f'{item}: "{line[:30]}" -> {want}', p.stdout + p.stderr)
+
 print(f'\n{passes} passed, {fails} failed')
 sys.exit(1 if fails else 0)

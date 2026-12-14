@@ -202,6 +202,7 @@ def main(argv=None):
         req = ['flying', 'legs', 'perf', 'no_refusal', 'no_fault', 'worker', 'exit', 'vram_flat', 'handles_flat']
         bad = [k for k in req if rows[k][0] == 'FAIL' or (k != 'handles_flat' and rows[k][0] != 'PASS')]
         verdict = 'SOAK FAIL' if bad else ('NOT RESOLVED (handles not read)' if rows['handles_flat'][0] != 'PASS' else 'SOAK PASS')
+        verdict = v33.outcome(arm, verdict)
         notes.append(rb.arm_info(arm))
     md = [f'# Read-out soak: {os.path.basename(os.path.normpath(a.run))}', '', f'Written {dt.datetime.now():%Y-%m-%d %H:%M} by readout_soak.py (pre-registered).', '',
           f'**Verdict: {verdict}**' + (f' (failing: {", ".join(bad)})' if bad else ''), '', '| row | state | detail |', '|---|---|---|']

@@ -288,7 +288,7 @@ def main(argv=None):
         rows, notes = read(arm, a.run, a.dcs_logs)
         notes = pick_notes + notes
         bad = [k for k in REQ if rows.get(k, ('FAIL',))[0] != 'PASS']
-        verdict = 'SMOKE PASS' if not bad else 'SMOKE FAIL'
+        verdict = v33.outcome(arm, 'SMOKE PASS' if not bad else 'SMOKE FAIL')
         notes.append(rb.arm_info(arm) + ' (whole arm)')
     md = [f'# Read-out rcsmoke (r12 RC robustness): {os.path.basename(os.path.normpath(a.run))}', '',
           f'Written {dt.datetime.now():%Y-%m-%d %H:%M} by readout_rcsmoke.py (criteria pre-registered in its docstring).', '',

@@ -30,7 +30,7 @@ function Get-VerifyStop([string]$Live, $Cand) {
 }
 # Is a part done? A measurement may end in any read verdict (GO, NO-GO, REPORT, NOT RESOLVED); a gate part must pass.
 function Test-PartDone([string]$Part, [int]$Rc, [string]$Verdict) {
-  if ($Rc -or -not $Verdict -or $Verdict -cmatch '^(none|pre-flight|NO DATA|NO READ-OUT|INVALID|KILL|ABORT)|\bFAIL') { return $false }
+  if ($Rc -or -not $Verdict -or $Verdict -cmatch '^(none|pre-flight|NO DATA|NOT FLOWN|NO READ-OUT|INVALID|KILL|ABORT)|\bFAIL') { return $false }
   if ($Part -in 'rcsmoke', 'verify', 'soak', 'defprofile') { return $Verdict -cmatch 'PASS' -and $Verdict -cnotmatch 'NOT RESOLVED' }
   $true
 }

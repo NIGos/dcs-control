@@ -164,7 +164,7 @@ def main(argv=None):
     else:
         rows, notes, req = (sharphud if a.item == 'sharphud' else nightrc)(arm, a.run, a.dcs_logs)
         bad = [k for k in req if rows.get(k, ('FAIL',))[0] != 'PASS']
-        verdict = 'SMOKE PASS' if not bad else 'SMOKE FAIL'
+        verdict = v33.outcome(arm, 'SMOKE PASS' if not bad else 'SMOKE FAIL')
         notes.append(rb.arm_info(arm))
     md = [f'# Read-out {a.item}: {os.path.basename(os.path.normpath(a.run))}', '', f'Written {dt.datetime.now():%Y-%m-%d %H:%M} by readout_rcextra.py (pre-registered in its docstring).', '',
           f'**Verdict: {verdict}**' + (f' (failing: {", ".join(bad)})' if bad else ''), '', '| row | state | detail |', '|---|---|---|']

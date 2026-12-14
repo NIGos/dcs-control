@@ -31,7 +31,7 @@ try {
   Check ((Get-VerifyStop $live $ca) -match 'FAIL') 'a FAIL keeps it shut'
   # a part
   foreach ($x in @(('smallex', 0, 'GO', $true), ('smallex', 0, 'NO-GO (visible loss: x)', $true), ('smallex', 0, 'NOT RESOLVED', $true), ('smallex', 0, '', $false), ('smallex', 1, 'GO', $false),
-      ('smallex', 0, 'NO DATA', $false), ('smallex', 0, 'INVALID (A/A)', $false), ('rcsmoke', 0, 'SMOKE FAIL', $false), ('rcsmoke', 0, 'SMOKE PASS', $true), ('soak', 0, 'NOT RESOLVED (handles not read)', $false))) {
+      ('smallex', 0, 'NO DATA', $false), ('defprofile', 0, 'NOT FLOWN', $false), ('fgkeys', 0, 'NOT FLOWN', $false), ('smallex', 0, 'INVALID (A/A)', $false), ('rcsmoke', 0, 'SMOKE FAIL', $false), ('rcsmoke', 0, 'SMOKE PASS', $true), ('soak', 0, 'NOT RESOLVED (handles not read)', $false))) {
     Check ((Test-PartDone $x[0] $x[1] $x[2]) -eq $x[3]) "part $($x[0]), exit $($x[1]), '$($x[2])' -> done $($x[3])"
   }
   # the rung ladder

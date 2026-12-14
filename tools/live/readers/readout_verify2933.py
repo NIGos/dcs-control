@@ -83,6 +83,8 @@ vis_analysed, audio, reloc, cpu_init, cpu_terrain, cpu_route, cpu_terr_calls (> 
 (the proof start runs no suite). --item / --arm-name select the arm folder (<item>_<arm>_MMDD-HHMM_on|off) and name the
 read-out files (readout-<item>.md / .json); defaults verify2933 / verify.
 
+AMENDMENT 2026-12-14 evening (round 20261214-1802, stopped at the idle gate; labelled; also in readout_verify_r12, _rcsmoke, _soak,
+_rcextra, _r12f): a FAIL of a start without run.json whose steps.log has no "DCS started pid" reads NOT FLOWN. It never turns into a PASS.
 AMENDMENT 2026-12-14 (test audit Claude A13; labelled; also read by readout_verify_r12.py): cpu_init needs DcsCpuOpt.copy.json with
 writtenThisStart = true. Without that file the last init line could be an older start's, and it read PASS "freshness not proven".
 """
@@ -346,6 +348,12 @@ def exit_row(arm, run, dcs_logs):
     return ('FAIL', f'exitrule {v}' + (f': {why[:240]}' if why else '')), notes
 
 
+def outcome(arm, st):
+    """st, or NOT FLOWN for a FAIL of a start without run.json whose steps.log has no DCS start (AMENDMENT 2026-12-14)."""
+    ls = [x for x in rb.lines(os.path.join(os.path.dirname(arm), 'steps.log')) if os.path.basename(arm) in x]
+    return 'NOT FLOWN' if 'FAIL' in st and ls and not rb.run_json(arm) and not any(' DCS started pid ' in x for x in ls) else st
+
+
 def unproven(arm, run, dcs_logs, mission=''):
     """'' or why this start proves nothing: never flew, other mission, rig error, exit not clean / report (AMENDMENT 2026-12-14:
     the one check the measuring readers share; without it their GO / PASS is capped)."""
@@ -458,6 +466,7 @@ def main(argv=None):
         rows, notes, mode = read_arm(arm, a.run, a.dcs_logs, a.proof)
         proof = mode['proof']
         st, bad = verdict(rows, proof)
+        st = outcome(arm, st)
         if older:
             notes.append('older arm folders not read: ' + ', '.join(os.path.basename(x) for x in older))
         notes.append(rb.arm_info(arm) + ' (whole arm)')
