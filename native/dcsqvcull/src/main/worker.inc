@@ -190,9 +190,6 @@ void TickDlssParts() {
   }
   ::dmask::g_replayLegacy.store(g_cfg.dlssReplayLegacy, std::memory_order_relaxed);  // R1-R2 off (dev A/B)
   ::dmask::g_replayLean.store(g_cfg.dlssReplayLean, std::memory_order_relaxed);  // dev, live
-  // dev, live; both off with the kill switch (the old reads)
-  ::dmask::g_classifyLazy.store(g_cfg.dlssClassifyLazy && !g_engineOff.load(), std::memory_order_relaxed);
-  ::dmask::g_replayPsReuse.store(g_cfg.dlssReplayPsReuse && !g_engineOff.load(), std::memory_order_relaxed);
   {  // [DLSS] ReplayVerify (dev): RtLeanOff 8192's reuse checked by the replays; one line per 10 s while on, one at the end
     static bool was = false;
     static ULONGLONG since = 0;
@@ -200,7 +197,7 @@ void TickDlssParts() {
     const bool on = g_cfg.dlssReplayVerify;
     const bool due = was && (!on || now - since >= 10000);
     if (due) {
-      char line[640];
+      char line[480];
       ::dmask::ReplayVerifyLine(line, sizeof(line), static_cast<double>(now - since) / 1000.0, SmallRt(kSr3MaskReplay),
                                 ::dmask::ReplayVerifyNow() - c0);
       Log("%s", line);

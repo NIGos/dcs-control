@@ -468,7 +468,6 @@ constexpr UINT kStencilRef = 0x5A;
 
 // DCS binds its targets only when they change (the flights: none between the replays of a pass); else with every draw.
 bool g_quietOm = false;
-bool g_psAtSite = false;  // DCS's pixel shader bound at a call site of the split filter (while it is live)
 bool OmIs(ID3D11DeviceContext* c, const Scene& s, const Draw& d) {
   ID3D11RenderTargetView* r = nullptr;
   ID3D11DepthStencilView* z = nullptr;
@@ -485,8 +484,7 @@ void Bind(ID3D11DeviceContext* c, const Scene& s, const Draw& d) {
   c->HSSetShader(d.hs, nullptr, 0);
   c->DSSetShader(d.ds, nullptr, 0);
   c->GSSetShader(d.gs, nullptr, 0);
-  if (g_psAtSite && !d.inst) sfilt::F_PSSetShader(reinterpret_cast<sfilt::Ctx*>(c), d.ps, nullptr, 0);
-  else c->PSSetShader(d.ps, d.inst ? &d.inst : nullptr, d.inst ? 1 : 0);
+  c->PSSetShader(d.ps, d.inst ? &d.inst : nullptr, d.inst ? 1 : 0);
   c->IASetInputLayout(d.il);
   const UINT off = 0;
   c->IASetVertexBuffers(0, 1, &d.vb, &d.stride, &off);
@@ -535,10 +533,7 @@ void DrawChecked(ID3D11DeviceContext* c, const Scene& s, const Draw& d, DrawChec
   ::dmask::RtBlend rbProbe;
   fd::T0Shape t0Probe;
   const bool bsWas = a.bs && fd::g_clsBlend.Find(a.bs, &rbProbe), t0Was = a.vsT0 && fd::g_clsT0.Find(a.vsT0, &t0Probe);
-  bool psProbe = false;  // [DLSS] ReplayPsReuse: the same for a pixel shader a replay's getter returned
-  const bool psWas = a.ps && fd::g_clsPs.Find(a.ps, &psProbe);
   Issue(c, d);
-  const bool psNew = a.ps && !psWas && fd::g_clsPs.Find(a.ps, &psProbe);
   const bool bsNew = a.bs && !bsWas && fd::g_clsBlend.Find(a.bs, &rbProbe);
   const bool t0New = a.vsT0 && !t0Was && fd::g_clsT0.Find(a.vsT0, &t0Probe);
   std::vector<ULONG> rb;  // while only snapshot a holds its references, as for ra
@@ -558,8 +553,7 @@ void DrawChecked(ID3D11DeviceContext* c, const Scene& s, const Draw& d, DrawChec
       if (dr < 0 || *rtvHold > 1) ck->rtvHoldOk = false, ck->bad += std::string(" [rtv hold: ") + d.name + "]";
       continue;
     }
-    const long want = (bsNew && objs[i] == static_cast<IUnknown*>(a.bs)) || (t0New && objs[i] == static_cast<IUnknown*>(a.vsT0)) ||
-                              (psNew && objs[i] == static_cast<IUnknown*>(a.ps)) ? 1 : 0;
+    const long want = (bsNew && objs[i] == static_cast<IUnknown*>(a.bs)) || (t0New && objs[i] == static_cast<IUnknown*>(a.vsT0)) ? 1 : 0;
     if (dr != want) ck->refsBalanced = false, ck->bad += std::string(" [refs: ") + d.name + "]";
   }
   a.Free(), b.Free();
@@ -1279,20 +1273,18 @@ void ReplayHarness() {
       }
       // The verify line (pure).
       {
-        char line[640];
-        dmask::ReplayVerifyLine(line, sizeof(line), 10.0, true, {9000, 0, 1000, 0, 7000, 0, 6000, 0, 400, 0});
+        char line[480];
+        dmask::ReplayVerifyLine(line, sizeof(line), 10.0, true, {9000, 0, 1000, 0, 7000, 0});
         const std::string a = line;
         dmask::ReplayVerifyLine(line, sizeof(line), 10.0, false, {});
         const std::string b = line;
-        dmask::ReplayVerifyLine(line, sizeof(line), 10.0, true, {50, 2, 5, 1, 9, 3, 8, 4, 7, 5});
+        dmask::ReplayVerifyLine(line, sizeof(line), 10.0, true, {50, 2, 5, 1, 9, 3});
         const std::string d = line;
         Check(a == "dlss masks: replay verify (10 s, reuse on): 9000 blends checked, 0 differ; 1000 glass pixel shaders "
-                   "checked, 0 differ; 7000 kept targets checked, 0 differ; differences 0; in that total: 6000 reused pixel "
-                   "shaders checked, 0 differ; 400 lazy classes checked, 0 differ" &&
-                  Has(b, "reuse OFF: RtLeanOff 8192 set, nothing reused") && 
-                  Has(d, "differences 15; in that total: 8 reused pixel shaders checked, 4 differ; 7 lazy classes checked, 5 differ"),
-              "DLSS replay ReplayVerify line: the window, reuse on / off, blends, glass shaders, kept targets, "
-              "reused pixel shaders and lazy classes checked and differing, the total of differences");
+                   "checked, 0 differ; 7000 kept targets checked, 0 differ; differences 0" &&
+                  Has(b, "reuse OFF: RtLeanOff 8192 set, nothing reused") && Has(d, "differences 6"),
+              "DLSS replay ReplayVerify line: the window, reuse on / off, blends, glass shaders and kept targets "
+              "checked and differing, the total of differences");
       }
       const std::string rvLog = StopReportCapture();
       Check(!Has(rvLog, "dlss masks:") && !fd::g_mkBroken, "DLSS replay RtLeanOff 8192: no fault, nothing logged by the masks");
@@ -1737,429 +1729,6 @@ void ReplayLeanHarness() {
   }
   g_quietOm = false;
   dmask::g_replayLean = false, dmask::g_replayVerify = false, dmask::g_census = false;
-  g_smallRtOff = small0;
-  sc.Free();
-  CloseWarp();
-}
-
-// ==== 1c. [DLSS] ClassifyLazy and ReplayPsReuse =====================================================================
-// The lazy classification against the whole signature's, over every combination of the fields the predicates see (pure).
-struct FakeSigReader {
-  dmask::AlphaDrawSig s;  // what is bound (t0 too with GS + HS, which the full signature then leaves out)
-  int n[7] = {};
-  bool Gs() { return ++n[0], s.gs; }
-  bool Hs() { return ++n[1], s.hs; }
-  bool Layout() { return ++n[2], s.inputLayout; }
-  int Topology() { return ++n[3], s.topology; }
-  uint32_t Stride0() { return ++n[4], s.stride0; }
-  bool T0Structured() { return ++n[5], s.vsT0Structured; }
-  uint32_t T0Stride() { return ++n[6], s.vsT0Stride; }
-  int Reads() const { return n[0] + n[1] + n[2] + n[3] + n[4] + n[5] + n[6]; }
-  bool Once() const {
-    for (int k : n)
-      if (k > 1) return false;
-    return n[5] + n[6] <= 1;  // one t0 read
-  }
-};
-void ClassifyLazyPure() {
-  printf("-- DLSS masks: [DLSS] ClassifyLazy against the whole signature (pure) --\n");
-  const int topos[] = {0, 1, 2, 3, 4, 5, 10, 11, 12, 13, 33, 34, 35, 64};
-  const uint32_t strides[] = {0, 1, 12, 32, 35, 36, 37, 60, 64, 76};
-  const uint32_t counts[] = {0, 1, 2, 3, 4, 5, 6, 100000};
-  const fd::T0Shape t0s[] = {{false, 0}, {true, 4}, {true, 16}, {true, 63}, {true, 64}, {true, 65}, {true, 84}, {true, 136}};
-  uint64_t cases = 0, classDiff = 0, flameDiff = 0, twice = 0, reads = 0, seen[4] = {}, flames = 0;
-  for (int bits = 0; bits < 8; ++bits)
-    for (int topo : topos)
-      for (uint32_t stride : strides)
-        for (const fd::T0Shape& t : t0s) {
-          dmask::AlphaDrawSig bound;
-          bound.gs = (bits & 1) != 0, bound.hs = (bits & 2) != 0, bound.inputLayout = (bits & 4) != 0;
-          bound.topology = topo, bound.stride0 = stride, bound.vsT0Structured = t.structured, bound.vsT0Stride = t.stride;
-          dmask::AlphaDrawSig full = bound;  // as AlphaDrawSigNow: no t0 read with GS + HS
-          if (full.gs && full.hs) full.vsT0Structured = false, full.vsT0Stride = 0;
-          for (int kind : {dmask::kBkPremult, dmask::kBkAlpha})
-            for (bool plain : {false, true})
-              for (uint32_t count : counts) {
-                full.kind = kind;
-                FakeSigReader r{bound};
-                const int want = dmask::FullAlphaClass(plain, count, full), got = dmask::LazyAlphaClass(kind, plain, count, r);
-                ++cases, classDiff += want != got, twice += !r.Once(), reads += static_cast<uint64_t>(r.Reads());
-                ++seen[want + 1];
-              }
-          full.kind = dmask::kBkOver;
-          FakeSigReader r{bound};
-          const bool want = dmask::IsMissileFlame(full);
-          flameDiff += want != dmask::LazyMissileFlame(r), twice += !r.Once(), flames += want;
-        }
-  printf("  %llu shapes: compose %llu, world %llu, attached %llu, unknown %llu, flames %llu; class differs %llu, flame differs "
-         "%llu, a field read twice %llu; %.2f reads per shape (whole signature 5 or 6)\n",
-         (unsigned long long)cases, (unsigned long long)seen[0], (unsigned long long)seen[1], (unsigned long long)seen[2],
-         (unsigned long long)seen[3], (unsigned long long)flames, (unsigned long long)classDiff, (unsigned long long)flameDiff,
-         (unsigned long long)twice, static_cast<double>(reads) / static_cast<double>(cases));
-  Check(classDiff == 0 && flameDiff == 0 && twice == 0 && seen[0] && seen[1] && seen[2] && seen[3] && flames,
-        "DLSS lazy classes: every combination of GS, HS, layout, topology, stride, t0, blend kind, draw kind and count gives "
-        "the whole signature's compose / world / attached / unknown / missile flame, each field read at most once");
-}
-
-// The split filter live on the rig's context as in DCS (its setter hooks in the table, its shadow in use), without
-// dx11backend's call sites. After LeanGuard (the hook slots).
-struct FilterLive {
-  sfilt::Ctx* ctx0 = sfilt::g_ctx.load();
-  sfilt::Ctx* live0 = sfilt::g_live.load();
-  uint32_t active0 = sfilt::g_active;
-  bool on = false;
-  FilterLive() {
-    sfilt::g_active = sfilt::kDefaultOps;
-    sfilt::g_ctx = reinterpret_cast<sfilt::Ctx*>(g_rig.c);
-    on = sfilt::HookTable();
-    sfilt::g_sh.ForgetAll();
-    if (on) sfilt::g_live = sfilt::g_ctx.load();
-  }
-  ~FilterLive() {
-    sfilt::g_live = live0;
-    sfilt::UnhookTable();
-    sfilt::g_active = active0;
-    sfilt::g_ctx = ctx0;
-    sfilt::g_sh.ForgetAll();
-  }
-};
-// DCS's pixel shader through a patched call site (the filter: an equal bind is left out), not through the table.
-void SitePs(ID3D11DeviceContext* c, ID3D11PixelShader* ps) {
-  sfilt::F_PSSetShader(reinterpret_cast<sfilt::Ctx*>(c), ps, nullptr, 0);
-}
-using PsFn = void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*, ID3D11PixelShader*, ID3D11ClassInstance* const*, UINT);
-PsFn g_psUnder = nullptr;
-void STDMETHODCALLTYPE ForeignPs(ID3D11DeviceContext* c, ID3D11PixelShader* ps, ID3D11ClassInstance* const* ci, UINT n) {
-  g_psUnder(c, ps, ci, n);
-}
-
-void MaskLean2Harness() {
-  printf("-- DLSS masks: [DLSS] ClassifyLazy + ReplayPsReuse through the real draw hooks (WARP) --\n");
-  subvar::NoWrap noWrap;
-  if (!OpenWarp()) {
-    QvSkip("DLSS mask lean 2: no WARP device\n");
-    return;
-  }
-  ID3D11Device* dev = g_rig.dev;
-  ID3D11DeviceContext* c = g_rig.c;
-  Scene sc;
-  if (!drep::Compile() || fd::g_armTable || fd::g_mkPass || fd::g_drawArmed || fd::ForeignTableHooks() || !sc.Make()) {
-    Check(false, "DLSS mask lean 2: the shaders and the scene, no in-pass arm held when it starts");
-    sc.Free();
-    CloseWarp();
-    return;
-  }
-  const uint32_t small0 = g_smallRtOff.load();
-  {
-    FdSaved saved;
-    fd::g_s.dev = dev, fd::g_s.ctx = c, fd::g_s.hmdOrd = 0;
-    fd::g_mkBroken = false, fd::g_mkFailLogs = 0;
-    fd::MaskRelease();
-    dmask::g_emOn = true, dmask::g_fxOn = true, dmask::g_pmThr = 25, dmask::g_glThr = 10, dmask::g_instr = false;
-    FakePass tp("TransparentPass"), cp("TransparentCockpitPass");
-    const D3D11_VIEWPORT vp{0.f, 0.f, static_cast<float>(kRw), static_cast<float>(kRh), 0.f, 1.f};
-    const D3D11_RECT scis{0, 0, kRw, kRh};
-    void** const vt = *reinterpret_cast<void***>(c);
-
-    // A. Whole frames: every shape (compose, LERX, flame, vapour, world cluster, model, unknown, glass), ReplayLean on.
-    struct Out {
-      std::vector<uint16_t> img, em;
-      std::vector<uint32_t> depth, pm;
-      std::vector<uint8_t> gm;
-      uint64_t n[4] = {}, cls[3] = {}, reused = 0, unproven = 0, lazy = 0, lazyReads = 0;
-      dmask::ReplayVerifyCounts rv;
-      DrawCheck ck;
-      bool clean = true;
-      std::vector<ULONG> refs;
-    };
-    auto run = [&](bool lazy, bool ps, bool verify, bool legacy, uint32_t rtOff, uint64_t f0) {
-      Out o;
-      SetSmallRtOff(rtOff);
-      dmask::g_replayLean = true, dmask::g_census = true, dmask::g_instr = true, dmask::g_replayLegacy = legacy;
-      dmask::g_classifyLazy = lazy, dmask::g_replayPsReuse = ps, dmask::g_replayVerify = verify;
-      fd::MaskRelease();
-      fd::g_mkBroken = false;
-      std::atomic<uint64_t>* const ctr[4] = {&dmask::g_lmDraws, &dmask::g_pmDraws, &dmask::g_pmDepthDraws, &dmask::g_gmDraws};
-      for (int i = 0; i < 4; ++i) o.n[i] = 0 - ctr[i]->load();
-      for (int i = 0; i < 3; ++i) o.cls[i] = 0 - dmask::g_pmClass[i].load();
-      const uint64_t re = CenSum(dmask::kCfPsReused), un = CenSum(dmask::kCfPsUnproven), l0 = dmask::g_lazyDraws.load(),
-                     lr = dmask::g_lazyReads.load();
-      const dmask::ReplayVerifyCounts r0 = dmask::ReplayVerifyNow();
-      for (uint64_t k = 0; k < 3; ++k) {
-        fd::g_s.frame = f0 + k;
-        dmask::g_masksOn = true;
-        const float clear[4] = {0.05f, 0.1f, 0.15f, 1.f};
-        c->ClearRenderTargetView(sc.rtv, clear);
-        c->ClearDepthStencilView(sc.dsv, D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL, 0.f, 0);
-        c->RSSetViewports(1, &vp), c->RSSetScissorRects(1, &scis), c->RSSetState(sc.rs);
-        Bind(c, sc, sc.opaque);
-        c->OMSetBlendState(nullptr, nullptr, 0xffffffffu);
-        c->OMSetDepthStencilState(sc.dssOpaque, 0);
-        c->Draw(6, 0);
-        g_quietOm = true;
-        for (FakePass* p : {&tp, &cp}) {
-          int hold = 0;
-          Boundary(*p, true);
-          for (int twice = 0; twice < 2; ++twice)
-            for (const Draw& dr : p == &tp ? sc.transparent : sc.cockpit) {
-              g_psAtSite = twice != 0 && sfilt::Live();
-              DrawChecked(c, sc, dr, &o.ck, &hold);
-            }
-          g_psAtSite = false;
-          Boundary(*p, false);
-          o.clean = o.clean && SavedSlotsNull() && !fd::g_mkSaved.ps && !fd::g_mkSaved.psKept;
-        }
-        g_quietOm = false;
-        c->OMSetRenderTargets(0, nullptr, nullptr);
-      }
-      for (int i = 0; i < 4; ++i) o.n[i] += ctr[i]->load();
-      for (int i = 0; i < 3; ++i) o.cls[i] += dmask::g_pmClass[i].load();
-      o.reused = CenSum(dmask::kCfPsReused) - re, o.unproven = CenSum(dmask::kCfPsUnproven) - un;
-      o.lazy = dmask::g_lazyDraws.load() - l0, o.lazyReads = dmask::g_lazyReads.load() - lr;
-      o.rv = dmask::ReplayVerifyNow() - r0;
-      dmask::g_replayLean = false, dmask::g_replayVerify = false, dmask::g_census = false, dmask::g_instr = false;
-      dmask::g_classifyLazy = false, dmask::g_replayPsReuse = false, dmask::g_replayLegacy = false;
-      o.img = ReadTex<uint16_t>(sc.rt, kRw, kRh, 4);
-      o.depth = ReadTex<uint32_t>(sc.dsTex, kRw, kRh, 2);
-      if (fd::g_lmMask.tex[0]) o.em = ReadTex<uint16_t>(fd::g_lmMask.tex[0], kRw, kRh, 2);
-      if (fd::g_pmMask.tex[0]) o.pm = ReadTex<uint32_t>(fd::g_pmMask.tex[0], kRw, kRh, 1);
-      if (fd::g_gmMask.tex[0]) o.gm = ReadTex<uint8_t>(fd::g_gmMask.tex[0], kRw, kRh, 1);
-      fd::MaskClsCacheRelease();
-      for (IUnknown* p : sc.own) o.refs.push_back(Refs(p));
-      return o;
-    };
-    auto same = [](const Out& x, const Out& y) {
-      return !x.em.empty() && !x.pm.empty() && !x.gm.empty() && x.img == y.img && x.depth == y.depth && x.em == y.em &&
-             x.pm == y.pm && x.gm == y.gm && !memcmp(x.n, y.n, sizeof x.n) && !memcmp(x.cls, y.cls, sizeof x.cls) &&
-             x.n[0] && x.n[1] && x.n[3] && x.cls[0] && x.cls[1] && x.cls[2] && x.refs == y.refs;
-    };
-    auto good = [](const Out& x) { return x.ck.stateSame && x.ck.refsBalanced && x.ck.rtvHoldOk && x.clean; };
-    const uint32_t kOn = kRtLeanOffDefault, kOff = kRtLeanOffDefault | kSr3MaskReplay;
-    LeanGuard guard;
-    const Out noFilter = run(true, true, true, false, kOn, 9500);  // the split filter off (its key, the kill switch)
-    {
-      FilterLive live;
-      Check(guard.on && live.on && sfilt::Live(), "DLSS mask lean 2: the split filter live on the context, as in DCS");
-      const Out o0 = run(false, false, false, false, kOn, 9510), lz = run(true, false, false, false, kOn, 9520),
-                ps = run(false, true, false, false, kOn, 9530), both = run(true, true, false, false, kOn, 9540),
-                ver = run(true, true, true, false, kOn, 9550), leg = run(true, true, true, true, kOn, 9560),
-                off = run(false, true, true, false, kOff, 9570);
-      const Out* const all[] = {&lz, &ps, &both, &ver, &leg, &off, &noFilter};
-      bool eq = true, ok = good(o0);
-      std::string bad = o0.ck.bad;
-      for (const Out* o : all) eq = eq && same(o0, *o), ok = ok && good(*o), bad += o->ck.bad;
-      printf("  mask lean 2 frames: same as both keys 0: lazy %d ps %d both %d verify %d legacy %d 8192 %d no filter %d; lazy draws "
-             "%llu (%.2f reads each); ps reused %llu unproven %llu (key 0: %llu; no filter: %llu / %llu); verify %llu classes "
-             "%llu differ, %llu shaders %llu differ%s\n",
-             same(o0, lz), same(o0, ps), same(o0, both), same(o0, ver), same(o0, leg), same(o0, off), same(o0, noFilter),
-             (unsigned long long)lz.lazy, lz.lazy ? double(lz.lazyReads) / double(lz.lazy) : 0.0, (unsigned long long)ps.reused,
-             (unsigned long long)ps.unproven, (unsigned long long)o0.reused, (unsigned long long)noFilter.reused,
-             (unsigned long long)noFilter.unproven, (unsigned long long)ver.rv.cls, (unsigned long long)ver.rv.clsDiff,
-             (unsigned long long)ver.rv.psTake, (unsigned long long)ver.rv.psTakeDiff, bad.c_str());
-      Check(eq, "DLSS mask lean 2: ClassifyLazy, ReplayPsReuse, both, both + ReplayVerify, with ReplayLegacy, with RtLeanOff 8192 "
-                "and without the split filter give the old path's image, depth, masks, classes, replays and reference counts");
-      Check(ok, "DLSS mask lean 2: DCS's whole state after every draw is what it bound and every reference is balanced, "
-                "nothing kept in the save block after each pass");
-      Check(o0.lazy == 0 && lz.lazy > 0 && both.lazy == lz.lazy && leg.lazy == 0 && ver.rv.cls == ver.lazy && ver.rv.clsDiff == 0 &&
-                lz.lazyReads < 4 * lz.lazy,
-            "DLSS lazy classes: used with the key only, never with ReplayLegacy, fewer state reads than the whole signature, "
-            "every decision compared under ReplayVerify, 0 differ");
-      Check(o0.reused == 0 && ps.reused > 0 && ps.unproven == 0 && both.reused == ps.reused && ver.rv.psTake == ver.reused &&
-                ver.reused == ps.reused && ver.rv.psTakeDiff == 0 && leg.reused == 0 && off.reused == 0 && noFilter.reused == 0 &&
-                noFilter.unproven > 0,
-            "DLSS pixel shader reuse: engaged with the key while the filter is live, never with ReplayLegacy, RtLeanOff 8192 "
-            "or the filter off (counted unproven), every reuse compared under ReplayVerify, 0 differ");
-
-      // B. Everything that can change the pixel shader, between two replays of one pass.
-      SetSmallRtOff(kOn);
-      ID3D11DeviceContext1* c1 = nullptr;
-      ID3D11Multithread* mt = nullptr;
-      ID3DDeviceContextState* cst = nullptr;
-      ID3D11DeviceContext* def = nullptr;
-      ID3D11CommandList* cl = nullptr;
-      c->QueryInterface(__uuidof(ID3D11DeviceContext1), reinterpret_cast<void**>(&c1)), sc.Keep(c1);
-      c->QueryInterface(__uuidof(ID3D11Multithread), reinterpret_cast<void**>(&mt)), sc.Keep(mt);
-      ID3D11Device1* d1 = nullptr;
-      if (SUCCEEDED(dev->QueryInterface(__uuidof(ID3D11Device1), reinterpret_cast<void**>(&d1)))) {
-        D3D_FEATURE_LEVEL f = dev->GetFeatureLevel();
-        d1->CreateDeviceContextState(0, &f, 1, D3D11_SDK_VERSION, __uuidof(ID3D11Device1), nullptr, &cst), sc.Keep(cst);
-        d1->Release();
-      }
-      dev->CreateDeferredContext(0, &def), sc.Keep(def);
-      if (def) def->PSSetShader(sc.opaquePs, nullptr, 0), def->FinishCommandList(FALSE, &cl), sc.Keep(cl);
-      ID3DBlob* blob = sc.Blob(kGlowPs, "ps_5_0");
-      auto mkPs = [&] {
-        ID3D11PixelShader* p = nullptr;
-        if (blob) dev->CreatePixelShader(blob->GetBufferPointer(), blob->GetBufferSize(), nullptr, &p);
-        return p;
-      };
-      const int psSlot = DcsQv_ContextSlot("PSSetShader");
-      enum Want { kReuse, kRead, kBypass };
-      struct Ev {
-        const char* what;
-        Want want;  // kReuse: the shadow again (and right); kRead: the getter; kBypass: only ReplayVerify sees it
-        std::function<void()> fn;
-        std::function<void()> undo;
-      };
-      ID3D11PixelShader* gone = nullptr;
-      const std::vector<Ev> evs = {
-          {"nothing", kReuse, [] {}, {}},
-          {"PSSetShader, another shader a getter returned before", kReuse, [&] { c->PSSetShader(sc.flamePs, nullptr, 0); }, {}},
-          {"PSSetShader at a filter site, the same", kReuse, [&] { SitePs(c, sc.flamePs); }, {}},
-          {"PSSetShader, a shader no getter returned yet", kRead, [&] { c->PSSetShader(sc.vapourPs, nullptr, 0); }, {}},
-          {"PSSetShader at a filter site, a shader no getter returned yet", kRead, [&] { SitePs(c, sc.alphaPs); }, {}},
-          {"PSSetShader, none", kReuse, [&] { c->PSSetShader(nullptr, nullptr, 0); }, {}},
-          {"the shadow unknown (what the hook notes for class instances: WARP refuses them)", kRead,
-           [&] { c->PSSetShader(sc.flamePs, nullptr, 0), sfilt::g_sh.ps = sfilt::kUnknown; }, {}},
-          {"ClearState", kRead, [&] { c->ClearState(); }, {}},
-          {"ExecuteCommandList(FALSE)", kRead, [&] { c->ExecuteCommandList(cl, FALSE); }, {}},
-          {"ExecuteCommandList(TRUE)", kRead, [&] { c->ExecuteCommandList(cl, TRUE); }, {}},
-          {"SwapDeviceContextState there and back", kRead,
-           [&] {
-             ID3DDeviceContextState* prev = nullptr;
-             c1->SwapDeviceContextState(cst, &prev);
-             c1->SwapDeviceContextState(prev, nullptr);
-             if (prev) prev->Release();
-           },
-           {}},
-          {"SetMultithreadProtected (d3d11 rewrites the table), then a bind no hook sees", kRead,
-           [&] { mt->SetMultithreadProtected(TRUE), mt->SetMultithreadProtected(FALSE), c->PSSetShader(sc.flamePs, nullptr, 0); }, {}},
-          {"another program's hook over PSSetShader", kRead,
-           [&] {
-             g_psUnder = reinterpret_cast<PsFn>(vt[psSlot]);
-             d3ds::WriteTablePointer(&vt[psSlot], reinterpret_cast<void*>(&ForeignPs));
-             c->PSSetShader(sc.flamePs, nullptr, 0);
-           },
-           [&] { d3ds::WriteTablePointer(&vt[psSlot], reinterpret_cast<void*>(g_psUnder)); }},
-          {"a shader bound past the table, the recorded one destroyed", kRead,
-           [&] {
-             gone = mkPs();
-             c->PSSetShader(gone, nullptr, 0);
-             reinterpret_cast<PsFn>(sfilt::g_orig[sfilt::kPS])(c, sc.flamePs, nullptr, 0);
-             if (gone) gone->Release();  // the shadow names freed memory now: never touched
-           },
-           {}},
-          {"a shader bound past the table (the assumed case)", kBypass,
-           [&] { reinterpret_cast<PsFn>(sfilt::g_orig[sfilt::kPS])(c, sc.flamePs, nullptr, 0); }, {}},
-      };
-      dmask::g_masksOn = true;
-      std::string badEv;
-      int evOk = 0, evAll = 0;
-      for (int verify = 0; verify < 2; ++verify)
-        for (size_t i = 0; i < evs.size(); ++i) {
-          const Ev& e = evs[i];
-          if (e.want == kBypass && !verify) continue;
-          ++evAll;
-          fd::g_s.frame = 9600 + i;
-          c->ClearState();
-          fd::MaskRelease();
-          auto psRefs = [&] {
-            return std::vector<ULONG>{Refs(sc.glowPs), Refs(sc.flamePs), Refs(sc.vapourPs), Refs(sc.alphaPs), Refs(sc.opaquePs)};
-          };
-          const std::vector<ULONG> r0 = psRefs();
-          dmask::g_replayLean = true, dmask::g_replayPsReuse = true, dmask::g_replayVerify = verify != 0;
-          c->RSSetViewports(1, &vp), c->RSSetScissorRects(1, &scis), c->RSSetState(sc.rs);
-          const dmask::ReplayVerifyCounts v0 = dmask::ReplayVerifyNow();
-          Boundary(tp, true);
-          bool kept = false;
-          auto replay = [&] {
-            fd::g_mkKind = dmask::kRkEmitter, fd::g_mkDepthNext = false;
-            const bool began = fd::MaskReplayBeginSeh();
-            kept = began && fd::g_mkSaved.psKept;
-            if (began) fd::MaskReplayEndSeh();
-            return began;
-          };
-          Bind(c, sc, sc.transparent[7]);  // the flame's shader returned by a getter once
-          SitePs(c, sc.flamePs);           // (a site: the filter's hooks back in after an earlier event's rewrite)
-          bool pre = replay();
-          SitePs(c, sc.glowPs);
-          pre = pre && replay() && !kept && replay() && kept;
-          e.fn();
-          if (!OmIs(c, sc, sc.transparent[0])) {  // a target for the replay (ClearState took DCS's); the shader left as it is
-            c->OMSetRenderTargets(1, &sc.rtv, sc.dsv);
-            c->RSSetViewports(1, &vp);
-          }
-          Snap a, b;
-          a.Take(c);
-          const dmask::ReplayVerifyCounts vb = dmask::ReplayVerifyNow();
-          const bool ran = replay(), k1 = kept;
-          const uint64_t diffs = (dmask::ReplayVerifyNow() - vb).psTakeDiff;
-          b.Take(c);
-          const bool state = a.SameAs(b);
-          a.Free(), b.Free();
-          if (e.undo) e.undo();
-          // and the pass goes on: DCS's next bind at a site puts the filter's hooks back and is known again
-          SitePs(c, sc.opaquePs), SitePs(c, sc.glowPs);
-          const bool again = replay() && replay() && kept;
-          Boundary(tp, false);
-          const bool clean = SavedSlotsNull() && !fd::g_mkSaved.ps && !fd::g_mkSaved.psKept;
-          c->ClearState();
-          fd::MaskRelease();
-          const bool refs = psRefs() == r0;
-          const dmask::ReplayVerifyCounts v = dmask::ReplayVerifyNow() - v0;
-          bool good1 = pre && ran && state && again && clean && refs;
-          if (e.want == kReuse) good1 = good1 && k1 && v.psTakeDiff == 0;
-          if (e.want == kRead) good1 = good1 && !k1 && v.psTakeDiff == 0;
-          if (e.want == kBypass) good1 = good1 && !k1 && diffs == 1 && v.psTakeDiff == 1;
-          if (verify) good1 = good1 && v.psTake > 0;
-          if (good1) ++evOk;
-          else
-            badEv += std::string("\n    ") + e.what + (verify ? " (verify)" : "") + ": pre " + std::to_string(pre) + " ran " +
-                     std::to_string(ran) + " reused " + std::to_string(k1) + " state " + std::to_string(state) + " again " +
-                     std::to_string(again) + " clean " + std::to_string(clean) + " refs " + std::to_string(refs) + " differ " +
-                     std::to_string(v.psTakeDiff);
-        }
-      printf("  mask lean 2 events between two replays: %d of %d as expected%s\n", evOk, evAll, badEv.c_str());
-      Check(evOk == evAll,
-            "DLSS pixel shader reuse, between two replays of a pass: binds at a filter site or through the table, no shader and "
-            "our own binds are followed by the shadow; a shader no getter returned yet, a shadow left unknown (class instances), ClearState, "
-            "ExecuteCommandList (both flags), SwapDeviceContextState, a table rewrite and a foreign hook read the getter; a "
-            "recorded shader that was destroyed is never touched; a bind past the table is counted by ReplayVerify and put "
-            "right; DCS's state and every reference as before each time");
-
-      // C. A cached shader DCS released stays alive until a prune, then goes; the next one is read before it is reused.
-      dmask::g_replayVerify = false;
-      ID3D11PixelShader* p1 = mkPs();
-      c->RSSetViewports(1, &vp), c->RSSetScissorRects(1, &scis), c->RSSetState(sc.rs);
-      fd::g_s.frame = 9701;
-      Boundary(tp, true);
-      Bind(c, sc, sc.transparent[0]);
-      auto replay = [&](bool* kept) {
-        fd::g_mkKind = dmask::kRkEmitter, fd::g_mkDepthNext = false;
-        const bool began = fd::MaskReplayBeginSeh();
-        *kept = began && fd::g_mkSaved.psKept;
-        if (began) fd::MaskReplayEndSeh();
-        return began;
-      };
-      bool k1 = false, k2 = false, k3 = false;
-      SitePs(c, p1);
-      const bool first = p1 && replay(&k1) && !k1 && replay(&k2) && k2 && Refs(p1) == 2;
-      SitePs(c, sc.glowPs);
-      if (p1) p1->Release();
-      const int held = fd::g_clsPs.n;
-      fd::MaskClsCachePrune();
-      const bool pruned = fd::g_clsPs.n == held - 1;
-      ID3D11PixelShader* p2 = mkPs();  // often at p1's address
-      SitePs(c, p2);
-      const bool anew = p2 && replay(&k3) && !k3;
-      dmask::g_replayPsReuse = false;  // the key turned off inside a pass
-      const bool off1 = replay(&k1) && !k1;
-      Boundary(tp, false);
-      c->ClearState();
-      fd::MaskRelease();
-      const bool gone2 = fd::g_clsPs.n == 0 && p2 && Refs(p2) == 1;
-      printf("  mask lean 2 shader lifetime: read then reused %d, pruned %d (%d held), p2 at p1's address %d read anew %d, key off %d, "
-             "released %d\n", first, pruned, held, static_cast<void*>(p2) == static_cast<void*>(p1), anew, off1, gone2);
-      Rel(p2), Rel(blob);
-      Check(first && pruned && anew && off1 && gone2,
-            "DLSS pixel shader reuse: a shader a getter returned is held by the masks' cache, dropped by a prune once DCS "
-            "released it, a new shader is read before it is reused, the key off reads again at once, nothing held after "
-            "MaskRelease");
-    }
-  }
-  g_quietOm = false, g_psAtSite = false;
-  dmask::g_replayLean = false, dmask::g_replayVerify = false, dmask::g_census = false;
-  dmask::g_classifyLazy = false, dmask::g_replayPsReuse = false;
   g_smallRtOff = small0;
   sc.Free();
   CloseWarp();
@@ -2774,8 +2343,6 @@ void Run() {
   OffPath();  // first: the module's DLSS log state as a fresh process has it
   ReplayHarness();
   ReplayLeanHarness();
-  ClassifyLazyPure();
-  MaskLean2Harness();
   Lifecycle();
   NotEngine();
 }

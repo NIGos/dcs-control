@@ -494,25 +494,6 @@ void* const kHooks[kHookCount] = {
 
 bool TryRepatchInline();
 
-// [DLSS] ReplayPsReuse (fixation_depth.h MaskSavePs): the pixel shader bound on DCS's context `ctx` (null: none bound),
-// from the setter shadow, or false when the shadow is not proven current. Render thread, between two calls on the context.
-// The shadow is current while the filter is live on this context and the table's entries that change the pixel shader
-// (PSSetShader, ClearState, ExecuteCommandList, SwapDeviceContextState) are this file's hooks: d3d11 rewriting the table
-// takes them out, and they only go back in after the shadow was forgotten (RepatchLocked). A foreign hook on top of one
-// of them is not ours, so it reads unproven too. A shader set with class instances is never known (kUnknown).
-// The pointer carries no reference, and a setter called past the table would leave it stale: the caller must know the
-// object alive before it uses it.
-inline bool BoundPs(const void* ctx, ID3D11PixelShader** ps) {
-  if (!ctx || ctx != static_cast<const void*>(g_live.load(std::memory_order_acquire)) || !On(kPS)) return false;
-  void* const* vt = *static_cast<void* const* const*>(ctx);
-  if (vt != g_table || vt[g_slot[kPS]] != kHooks[kPS] || vt[g_slot[kHClearState]] != kHooks[kHClearState] ||
-      vt[g_slot[kHExecuteCommandList]] != kHooks[kHExecuteCommandList] || vt[g_slot[kHSwap]] != kHooks[kHSwap] ||
-      g_sh.ps == kUnknown)
-    return false;
-  *ps = static_cast<ID3D11PixelShader*>(g_sh.ps);
-  return true;
-}
-
 // The table still routes this op and ClearState to our hooks (d3d11 rewrites
 // slots 7..147 together, which covers every other invalidator; Swap's slot
 // 131 is never rewritten [M offline]; checking all six slots cost the whole

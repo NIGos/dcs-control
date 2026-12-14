@@ -89,10 +89,7 @@ inline void LogRepairCost(int64_t qpf) {
     snprintf(rc[k], sizeof(rc[k]), "%s %llu replays %.2f us each", ::dmask::kRcClassNames[k], static_cast<unsigned long long>(rep),
              rep && qpf ? static_cast<double>(t) * 1e6 / static_cast<double>(qpf) / static_cast<double>(rep) : 0.0);
   }
-  const uint64_t lazyN = ::dmask::g_lazyDraws.exchange(0), lazyR = ::dmask::g_lazyReads.exchange(0);
-  Log("dlss repair cost by replay class: render-thread CPU: %s; %s; %s; classified lazily %llu draws, %.2f state reads each",
-      rc[0], rc[1], rc[2], static_cast<unsigned long long>(lazyN),
-      lazyN ? static_cast<double>(lazyR) / static_cast<double>(lazyN) : 0.0);
+  Log("dlss repair cost by replay class: render-thread CPU: %s; %s; %s", rc[0], rc[1], rc[2]);
 }
 // Diagnostics: one always-on line per mission change and at the payload stop, once a part ran this session: each
 // part's state (on: it worked since the last line; idle: running, nothing to do, e.g. no DLSS evaluation; off), the
