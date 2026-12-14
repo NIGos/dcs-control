@@ -2808,10 +2808,40 @@ int SegTexCheckRaw(const gbbatch::TexEnv& tenv, const TexEntry* const* ents, con
   return why;
 }
 
+// [D3D] PayloadLean kPlPrefetch, for the material loops of CheckSegmentRaw and RestoreRaw: kMatPfRec entries ahead the
+// job's record of the material, kMatPfCb ahead the lines of the material the loop reads or writes. The material's
+// address is the record's (our memory); nothing of DCS's is loaded ahead.
+constexpr uint32_t kMatPfRec = 8, kMatPfCb = 4;
+inline void PfAt(const void* p) { _mm_prefetch(static_cast<const char*>(p), _MM_HINT_T0); }
+inline void MatPfRecord(const MatRec& m) {
+  PfAt(&m.mat);
+  PfAt(&m.guard[0]);
+}
+// The guarded dwords of m, live and recorded, by groups of 16 dwords (64 bytes).
+inline void MatPfGuard(const MatRec& m) {
+  for (uint32_t g = 0; g * 64 < kCbLen; ++g) {
+    const uint32_t bits = static_cast<uint32_t>(m.guard[g / 4] >> (g % 4 * 16)) & 0xffffu;
+    if (!bits) continue;
+    unsigned long lo, hi;
+    _BitScanForward(&lo, bits);
+    _BitScanReverse(&hi, bits);
+    PfAt(m.mat + kCbOff + g * 64 + lo * 4), PfAt(m.mat + kCbOff + g * 64 + hi * 4);
+    PfAt(m.cb + g * 64 + lo * 4), PfAt(m.cb + g * 64 + hi * 4);
+  }
+}
+inline void MatPfAhead(const Job& j, uint32_t k, uint32_t end) {
+  if (k + kMatPfRec < end) MatPfRecord(j.mats[j.segMats[k + kMatPfRec]]);
+  if (k + kMatPfCb < end) MatPfGuard(j.mats[j.segMats[k + kMatPfCb]]);
+}
+
 int CheckSegmentRaw(const Job& j, const Seg& s) {
   int why = SegTexCheckRaw(j.env->tex, j.segEnts, j.segEntVer, s.entFirst, s.entEnd);
   if (why) return why;
+  const bool pf = PayloadLean(kPlPrefetch);
+  if (pf)
+    for (uint32_t k = s.matFirst; k < s.matEnd && k < s.matFirst + kMatPfRec; ++k) MatPfRecord(j.mats[j.segMats[k]]);
   for (uint32_t k = s.matFirst; k < s.matEnd; ++k) {
+    if (pf) MatPfAhead(j, k, s.matEnd);
     const MatRec& m = j.mats[j.segMats[k]];
     for (int w = 0; w < 2; ++w)
       for (uint64_t bits = m.guard[w]; bits; bits &= bits - 1) {
@@ -2916,7 +2946,22 @@ void RestoreRaw(const Job& j, const uint8_t* executed) {
   if (tris && j.env->globals && *j.env->globals)
     _InterlockedExchangeAdd64(reinterpret_cast<volatile long long*>(*j.env->globals + 0x1e8),
                               static_cast<long long>(tris));
+  const bool pf = PayloadLean(kPlPrefetch);
   for (uint32_t k = 0; k < j.matRestCount; ++k) {
+    if (pf) {  // ahead: the record and the snapshot's slot, then the material's written lines and the renderable's +0x10
+      if (k + kMatPfRec < j.matRestCount) {
+        const MatRestore& a = j.matRest[k + kMatPfRec];
+        if (executed[a.seg]) MatPfRecord(j.mats[a.mat]), PfAt(&j.mats[a.mat].animN), PfAt(&j.snap[a.item]);
+      }
+      if (k + kMatPfCb < j.matRestCount) {
+        const MatRestore& a = j.matRest[k + kMatPfCb];
+        if (executed[a.seg]) {
+          const uint8_t* mat = j.mats[a.mat].mat;
+          PfAt(mat + 0x18c), PfAt(mat + kCbOff + kMatrixCb), PfAt(mat + kCbOff + kMatrixCb + kMatrixLen - 1);
+          PfAt(mat + kCbOff + kRatioCb), PfAt(static_cast<const uint8_t*>(j.snap[a.item]) + 0x10);
+        }
+      }
+    }
     const MatRestore& mr = j.matRest[k];
     if (!executed[mr.seg]) continue;
     const MatRec& m = j.mats[mr.mat];
