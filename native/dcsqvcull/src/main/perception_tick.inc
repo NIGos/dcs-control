@@ -150,6 +150,20 @@ void ConfigurePerception() {
       logged = g_cfg.rtLeanOff;
     }
   }
+  // Small payload savings (config.inc kPl*): [D3D] PayloadLean, live; like RtLeanOff the engine kill switch leaves it
+  // (a part inside a lever the switch turns off stops with that lever). Logged when it changes.
+  {
+    static int logged = 0;
+    SetPayloadLean(g_cfg.payloadLean ? kPlAll : 0);
+    if (logged != g_cfg.payloadLean) {
+      logged = g_cfg.payloadLean;
+      const uint32_t b = g_payloadLean.load(std::memory_order_relaxed);
+      Log("payload lean: PayloadLean=%d (hook counts per thread %s, check prefetch %s, G-buffer observer early leave %s, "
+          "recorder event calls %s)",
+          g_cfg.payloadLean, (b & kPlBusy) ? "on" : "off", (b & kPlPrefetch) ? "on" : "off",
+          (b & kPlObserver) ? "on" : "off", (b & kPlEvents) ? "on" : "off");
+    }
+  }
 }
 void TickFixationDepth() {
   // R65: the cockpit mask export rides on fixation depth's callback (fixdepth::Tick installs it).
