@@ -1994,7 +1994,6 @@ void MaskLean2Harness() {
         return p;
       };
       const int psSlot = DcsQv_ContextSlot("PSSetShader");
-      ID3D11ClassInstance* noInst[1] = {};
       enum Want { kReuse, kRead, kBypass };
       struct Ev {
         const char* what;
@@ -2010,7 +2009,8 @@ void MaskLean2Harness() {
           {"PSSetShader, a shader no getter returned yet", kRead, [&] { c->PSSetShader(sc.vapourPs, nullptr, 0); }, {}},
           {"PSSetShader at a filter site, a shader no getter returned yet", kRead, [&] { SitePs(c, sc.alphaPs); }, {}},
           {"PSSetShader, none", kReuse, [&] { c->PSSetShader(nullptr, nullptr, 0); }, {}},
-          {"PSSetShader with a class instance array", kRead, [&] { c->PSSetShader(sc.flamePs, noInst, 1); }, {}},
+          {"the shadow unknown (what the hook notes for class instances: WARP refuses them)", kRead,
+           [&] { c->PSSetShader(sc.flamePs, nullptr, 0), sfilt::g_sh.ps = sfilt::kUnknown; }, {}},
           {"ClearState", kRead, [&] { c->ClearState(); }, {}},
           {"ExecuteCommandList(FALSE)", kRead, [&] { c->ExecuteCommandList(cl, FALSE); }, {}},
           {"ExecuteCommandList(TRUE)", kRead, [&] { c->ExecuteCommandList(cl, TRUE); }, {}},
@@ -2112,7 +2112,7 @@ void MaskLean2Harness() {
       printf("  mask lean 2 events between two replays: %d of %d as expected%s\n", evOk, evAll, badEv.c_str());
       Check(evOk == evAll,
             "DLSS pixel shader reuse, between two replays of a pass: binds at a filter site or through the table, no shader and "
-            "our own binds are followed by the shadow; a shader no getter returned yet, a class instance array, ClearState, "
+            "our own binds are followed by the shadow; a shader no getter returned yet, a shadow left unknown (class instances), ClearState, "
             "ExecuteCommandList (both flags), SwapDeviceContextState, a table rewrite and a foreign hook read the getter; a "
             "recorded shader that was destroyed is never touched; a bind past the table is counted by ReplayVerify and put "
             "right; DCS's state and every reference as before each time");
