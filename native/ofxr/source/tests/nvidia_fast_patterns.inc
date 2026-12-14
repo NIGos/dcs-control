@@ -2500,7 +2500,7 @@ void bench_dcs_motion_composition(D3D12WarpFixture& fixture, UINT width, UINT he
                 if (timing.previous_serial == 0) continue;
                 pipeline.composition.push_back(timing.composition_microseconds);
                 pipeline.pack.push_back(timing.pack_microseconds); // DCS Control (0104)
-                pipeline.flow.push_back(timing.eye0_microseconds + timing.eye1_microseconds);
+                pipeline.flow.push_back(timing.optical_flow_microseconds);
                 pipeline.total.push_back(timing.total_microseconds);
             }
         }

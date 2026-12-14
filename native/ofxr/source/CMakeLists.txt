@@ -2362,7 +2362,7 @@ if(WIN32 AND XRFG_BUILD_LAYER)
         # required), labelled bench: `ctest -L bench` runs them, a build
         # leaves them out (-LE bench). Skipped without NVIDIA hardware.
         # DCS Control (0059): and WARM_ONE, adaptive cadence's 1X.
-        foreach(XRFG_BENCH PARALLEL_EYES DCS_MOTION COCKPIT_DEPTH OCCLUSION TRIPLE CURSOR WARM_ONE FOVEATED)
+        foreach(XRFG_BENCH PARALLEL_EYES DCS_MOTION COCKPIT_DEPTH OCCLUSION TRIPLE CURSOR WARM_ONE FOVEATED STEREO_LAYERS)
             string(TOLOWER "${XRFG_BENCH}" XRFG_BENCH_NAME)
             add_test(NAME xrfg_d3d12_bench_${XRFG_BENCH_NAME} COMMAND xrfg_d3d12_history_tests)
             set_tests_properties(xrfg_d3d12_bench_${XRFG_BENCH_NAME} PROPERTIES

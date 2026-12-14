@@ -116,8 +116,8 @@ if ($nvidiaStages.Count -gt 0 -and $nvidiaTotals.Count -gt 0) {
     Write-Output "NVIDIA GPU timings ($($nvidiaTotals.Count) completed pairs, microseconds):"
     [pscustomobject]@{
         PackAvg = Get-Average -Values @($nvidiaStages | ForEach-Object A)
-        Eye0Avg = Get-Average -Values @($nvidiaStages | ForEach-Object B)
-        Eye1Avg = Get-Average -Values @($nvidiaStages | ForEach-Object C)
+        # Both eyes: B alone since DCS Control 0235 (C is 0), B + C in older logs.
+        OpticalFlowAvg = Get-Average -Values @($nvidiaStages | ForEach-Object { $_.B + $_.C })
         CompositionAvg = Get-Average -Values @($nvidiaTotals | ForEach-Object A)
         TotalAvg = Get-Average -Values @($nvidiaTotals | ForEach-Object B)
         TotalMax = ($nvidiaTotals | Measure-Object B -Maximum).Maximum

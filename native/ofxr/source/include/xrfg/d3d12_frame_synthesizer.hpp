@@ -82,8 +82,9 @@ struct D3D12NvidiaGpuTiming {
     std::uint64_t previous_serial{};
     std::uint64_t current_serial{};
     std::uint64_t pack_microseconds{};
-    std::uint64_t eye0_microseconds{};
-    std::uint64_t eye1_microseconds{};
+    // DCS Control (0235): the queue's wait for the optical flow of every eye
+    // (pack end to composition begin); it was two fields, one per eye.
+    std::uint64_t optical_flow_microseconds{};
     std::uint64_t composition_microseconds{};
     std::uint64_t total_microseconds{};
     // The pair's whole GPU span, as QueryPerformanceCounter values. Zero

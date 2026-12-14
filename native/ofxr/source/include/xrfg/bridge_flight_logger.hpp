@@ -163,6 +163,10 @@ enum class BridgeFlightOperation : std::uint32_t {
     // id (GetCurrentThreadId; its start address is in ucrtbase, so tooling
     // finds the thread by this id).
     presenter_transition,
+    // A finished pair's GPU stages, result= its eyes: a= pack, b= the queue's
+    // wait for the optical flow of every eye, c= 0 (DCS Control 0235; before
+    // it b and c were the first and the second eye's wait: read b + c), all in
+    // microseconds.
     nvidia_gpu_stages,
     nvidia_gpu_total,
     // How long the presenter held itself back before starting a runtime frame

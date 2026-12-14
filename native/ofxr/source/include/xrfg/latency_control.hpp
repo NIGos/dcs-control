@@ -284,9 +284,9 @@ private:
 // ---------------------------------------------------------------------------
 // DCS VR Control (0006): what synthesis costs the GPU.
 //
-// The NVIDIA path times five points: the pack (downscale) on the layer's
-// queue, each eye's optical flow - which runs on the optical-flow engine while
-// the queue waits for it - and the final draw. Adaptive 2X/3X was given the
+// The NVIDIA path times the pack (downscale) on the layer's queue, the eyes'
+// optical flow - which runs on the optical-flow engine while the queue waits
+// for it - and the final draw. Adaptive 2X/3X was given the
 // whole span, so a live DCS flight's synthesis read 7.4 ms when the shader
 // work was about 1.5: 2.9 ms per eye was the graphics queue waiting for the
 // engine, which takes nothing from the application's rendering. The shader
@@ -300,8 +300,7 @@ struct SynthesisGpuSplit {
 
 [[nodiscard]] SynthesisGpuSplit split_synthesis_gpu_time(
     std::uint64_t pack_microseconds,
-    std::uint64_t eye0_microseconds,
-    std::uint64_t eye1_microseconds,
+    std::uint64_t optical_flow_microseconds,
     std::uint64_t composition_microseconds,
     std::uint64_t total_microseconds) noexcept;
 

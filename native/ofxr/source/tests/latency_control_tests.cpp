@@ -1988,19 +1988,20 @@ void late_skip_tests() {
 void gpu_split_tests() {
     {
         // The live flight's NVIDIA record: pack 0.6 ms, 2.9 ms waiting on the
-        // engine per eye, composition 0.9 ms - 7.4 ms of span, 1.5 of shader.
-        const auto split = split_synthesis_gpu_time(600, 2900, 2950, 900, 7400);
+        // engine per eye (one figure for both since 0235), composition 0.9 ms -
+        // 7.4 ms of span, 1.5 of shader.
+        const auto split = split_synthesis_gpu_time(600, 5850, 900, 7400);
         require(split.shader == 1'500'000, "shader is pack plus composition: " + std::to_string(split.shader));
         require(split.optical_flow_wait == 5'850'000, "the engine waits apart");
     }
     {
         // FidelityFX: no stage marks, the span is shader work.
-        const auto split = split_synthesis_gpu_time(0, 0, 0, 0, 4200);
+        const auto split = split_synthesis_gpu_time(0, 0, 0, 4200);
         require(split.shader == 4'200'000 && split.optical_flow_wait == 0, "span is shader");
     }
     {
         // A single eye.
-        const auto split = split_synthesis_gpu_time(400, 2500, 0, 500, 3500);
+        const auto split = split_synthesis_gpu_time(400, 2500, 500, 3500);
         require(split.shader == 900'000 && split.optical_flow_wait == 2'500'000, "one eye");
     }
 }

@@ -258,19 +258,17 @@ LateSkipStep LateFrameSkipController::close_window(Nanoseconds now) noexcept {
 
 SynthesisGpuSplit split_synthesis_gpu_time(
     std::uint64_t pack_microseconds,
-    std::uint64_t eye0_microseconds,
-    std::uint64_t eye1_microseconds,
+    std::uint64_t optical_flow_microseconds,
     std::uint64_t composition_microseconds,
     std::uint64_t total_microseconds) noexcept {
     SynthesisGpuSplit split{};
     const std::uint64_t staged = pack_microseconds + composition_microseconds;
-    const std::uint64_t waits = eye0_microseconds + eye1_microseconds;
-    if (staged == 0 && waits == 0) {
+    if (staged == 0 && optical_flow_microseconds == 0) {
         split.shader = static_cast<Nanoseconds>(total_microseconds) * 1000;
         return split;
     }
     split.shader = static_cast<Nanoseconds>(staged) * 1000;
-    split.optical_flow_wait = static_cast<Nanoseconds>(waits) * 1000;
+    split.optical_flow_wait = static_cast<Nanoseconds>(optical_flow_microseconds) * 1000;
     return split;
 }
 

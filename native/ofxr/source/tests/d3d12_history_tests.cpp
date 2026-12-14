@@ -373,7 +373,8 @@ private:
     // NVIDIA Synthesis') at every size.
     bool parallel_eyes_expected_{GetEnvironmentVariableA("XRFG_TEST_PARALLEL_EYES", nullptr, 0) != 0 ||
         GetEnvironmentVariableA("XRFG_TEST_PARALLEL_EYES_BENCH", nullptr, 0) != 0 ||
-        GetEnvironmentVariableA("XRFG_TEST_FOVEATED_BENCH", nullptr, 0) != 0};
+        GetEnvironmentVariableA("XRFG_TEST_FOVEATED_BENCH", nullptr, 0) != 0 ||
+        GetEnvironmentVariableA("XRFG_TEST_STEREO_LAYERS_BENCH", nullptr, 0) != 0}; // 0235
 };
 
 // DCS Control (0104): the format test textures are made in (kFormat; a test
@@ -3119,11 +3120,11 @@ void test_stereo_motion_synthesis_beats_same_pixel_blend(
                 timing.eye_count == kEyeCount &&
                 timing.total_microseconds >=
                     timing.pack_microseconds +
-                        timing.composition_microseconds,
+                        timing.optical_flow_microseconds +
+                        timing.composition_microseconds - 3U, // DCS Control (0235): each rounded
             "NVIDIA GPU timing did not resolve the measured stereo pair");
         std::cout << "nvidia gpu pack_us=" << timing.pack_microseconds
-                  << " eye0_us=" << timing.eye0_microseconds
-                  << " eye1_us=" << timing.eye1_microseconds
+                  << " optical_flow_us=" << timing.optical_flow_microseconds
                   << " composition_us=" << timing.composition_microseconds
                   << " total_us=" << timing.total_microseconds << '\n';
     }
@@ -5802,8 +5803,8 @@ void test_cursor_template_decoding() {
 }
 
 // DCS VR Control (0012): one eye per swapchain, as DCS's Quad Views stereo
-// images are: the NVIDIA path then takes the first eye's flow mark in the
-// composition list instead of a marker list of its own. Every 2X and 3X pair
+// images are. DCS Control (0235): two eyes to an image go the same way now,
+// without a list between the flows. Every 2X and 3X pair
 // must still yield a complete, ordered GPU timing.
 void test_single_eye_nvidia_timing(D3D12WarpFixture& fixture) {
     constexpr UINT kSide = 512;
@@ -5852,8 +5853,9 @@ void test_single_eye_nvidia_timing(D3D12WarpFixture& fixture) {
         xrfg::D3D12NvidiaGpuTiming timing{};
         while (synthesizer.consume_nvidia_gpu_timing(&timing) == S_OK) {
             if (timing.previous_serial == 0) continue;
-            require(timing.eye_count == 1 && timing.eye1_microseconds == 0 &&
-                        timing.total_microseconds >= timing.composition_microseconds,
+            require(timing.eye_count == 1 && timing.optical_flow_microseconds != 0 &&
+                        timing.total_microseconds >= timing.pack_microseconds +
+                            timing.optical_flow_microseconds + timing.composition_microseconds - 3U,
                 "single eye: incomplete or disordered GPU timing");
             ++timings;
         }
@@ -6786,7 +6788,7 @@ LayerSwapchainRun run_layer_swapchains(D3D12WarpFixture& fixture, std::span<cons
                 end = std::max(end, matched.gpu_end_qpc);
                 composition += matched.composition_microseconds;
                 pack += matched.pack_microseconds;
-                flow += matched.eye0_microseconds + matched.eye1_microseconds;
+                flow += matched.optical_flow_microseconds;
                 total += matched.total_microseconds;
             }
             if (timed && end >= begin) {
@@ -6896,13 +6898,16 @@ void bench_foveated_layers() {
                       << percentile(t.written_us, 0.5) << "/" << percentile(t.written_us, 0.9)
                       << "; composition GPU (all swapchains) p10/p50/p90 us " << percentile(t.composition_us, 0.1)
                       << "/" << percentile(t.composition_us, 0.5) << "/" << percentile(t.composition_us, 0.9)
-                      << "; p50 us pack " << percentile(t.pack_us, 0.5) << " flow (eye0+eye1) "
+                      << "; p50 us pack " << percentile(t.pack_us, 0.5) << " flow "
                       << percentile(t.flow_us, 0.5) << " synthesizer total " << percentile(t.gpu_total_us, 0.5)
                       << " (" << t.written_us.size() << " pairs)" << std::endl;
         }
     }
     fixture.require_no_debug_errors();
 }
+
+// DCS Control (0235): the two layers as stereo images (XRFG_TEST_STEREO_LAYERS_BENCH=1).
+#include "stereo_layers_bench.inc"
 
 // Foveated layers: the quality of generated frames per view against composed,
 // each against the true frame between (XRFG_TEST_FOVEATED_QUALITY=1).
@@ -6950,7 +6955,8 @@ int main() {
                  "XRFG_TEST_COCKPIT_DEPTH_BENCH", "XRFG_TEST_OCCLUSION_BENCH", "XRFG_TEST_TRIPLE_BENCH",
                  "XRFG_TEST_CURSOR_BENCH", "XRFG_TEST_WARM_ONE_BENCH", // 0059
                  "XRFG_TEST_FOVEATED_BENCH", "XRFG_TEST_FOVEATED_QUALITY", "XRFG_TEST_FG_TRIPLE_BENCH", // 0123
-                 "XRFG_TEST_FG_EXTRAS_ASYNC"}) { // 0125
+                 "XRFG_TEST_FG_EXTRAS_ASYNC", // 0125
+                 "XRFG_TEST_STEREO_LAYERS_BENCH"}) { // 0235
             if (GetEnvironmentVariableA(bench, nullptr, 0) && !nvidia_hardware_present()) {
                 std::cout << bench << " skipped: no NVIDIA hardware adapter\n";
                 return kSkipped;
@@ -6969,6 +6975,10 @@ int main() {
         }
         if (GetEnvironmentVariableA("XRFG_TEST_PARALLEL_EYES_BENCH", nullptr, 0)) {
             bench_parallel_eye_synthesis();
+            return 0;
+        }
+        if (GetEnvironmentVariableA("XRFG_TEST_STEREO_LAYERS_BENCH", nullptr, 0)) { // DCS Control (0235)
+            bench_stereo_layers();
             return 0;
         }
         // Foveated layers: one composed image per eye against two layers.

@@ -4037,16 +4037,17 @@ void log_completed_nvidia_gpu_timings(
                 result);
             return;
         }
+        // DCS Control (0235): b is the wait for every eye's optical flow, c is
+        // always 0. Older logs have one eye in each: b + c reads both.
         xrfg::bridge_flight_logger().event(
             xrfg::BridgeFlightOperation::nvidia_gpu_stages,
             timing.eye_count,
             timing.pack_microseconds,
-            timing.eye0_microseconds,
-            timing.eye1_microseconds);
+            timing.optical_flow_microseconds,
+            0);
         const auto split = xrfg::latency::split_synthesis_gpu_time(
             timing.pack_microseconds,
-            timing.eye0_microseconds,
-            timing.eye1_microseconds,
+            timing.optical_flow_microseconds,
             timing.composition_microseconds,
             timing.total_microseconds);
         if (layer_gpu_ns != nullptr) {

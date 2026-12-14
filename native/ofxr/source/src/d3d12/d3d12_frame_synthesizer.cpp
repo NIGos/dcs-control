@@ -310,22 +310,23 @@ const std::array kExtrasShaders{
     }
     return nullptr;
 }
-constexpr UINT kNvidiaTimestampCount = 5;
 constexpr UINT kNvidiaTimestampPackBegin = 0;
 constexpr UINT kNvidiaTimestampPackEnd = 1;
-constexpr UINT kNvidiaTimestampEye0End = 2;
-constexpr UINT kNvidiaTimestampCompositionBegin = 3;
-constexpr UINT kNvidiaTimestampCompositionEnd = 4;
+// DCS Control (0235): no mark between the eyes' optical flows (see
+// execute_nvidia_and_signal). Every index here is written by every timed NVIDIA
+// pair: they are resolved together, and an unwritten query may not be.
+constexpr UINT kNvidiaTimestampCompositionBegin = 2;
+constexpr UINT kNvidiaTimestampCompositionEnd = 3;
 // Two more, written by both backends, bracketing all of a pair's GPU work.
 // The NVIDIA stage marks above stay as they are; these exist so the
 // FidelityFX path is measurable too, and so the span can be reported as
 // absolute times rather than only as a duration.
-constexpr UINT kSpanBegin = 5;
-constexpr UINT kSpanEnd = 6;
+constexpr UINT kSpanBegin = 4;
+constexpr UINT kSpanEnd = 5;
 // DCS VR Control (0010): around the smooth cursor's detection passes.
-constexpr UINT kCursorBegin = 7;
-constexpr UINT kCursorEnd = 8;
-constexpr UINT kTimestampCount = 9;
+constexpr UINT kCursorBegin = 6;
+constexpr UINT kCursorEnd = 7;
+constexpr UINT kTimestampCount = 8;
 constexpr float kPositionToleranceMeters = 1.0e-4F;
 constexpr float kCameraTolerance = 1.0e-5F;
 constexpr D3D12_RESOURCE_STATES kShaderReadState =
@@ -1752,8 +1753,6 @@ struct D3D12FrameSynthesizer::Impl {
         // handed to the runtime, so it is not queued ahead of it.
         ComPtr<ID3D12CommandAllocator> current_copy_allocator;
         ComPtr<ID3D12GraphicsCommandList> current_copy_command_list;
-        ComPtr<ID3D12CommandAllocator> timing_marker_allocator;
-        ComPtr<ID3D12GraphicsCommandList> timing_marker_command_list;
         ComPtr<ID3D12DescriptorHeap> descriptor_heap;
         // DCS VR Control (0008): this slot's visibility-mask vertices, one
         // region of kMaskVerticesPerView per target view, written when the
@@ -8321,30 +8320,6 @@ struct D3D12FrameSynthesizer::Impl {
                 if (FAILED(result)) {
                     return result;
                 }
-                if (nvidia_gpu_timing_enabled) {
-                    result = device->CreateCommandAllocator(
-                        D3D12_COMMAND_LIST_TYPE_DIRECT,
-                        IID_PPV_ARGS(
-                            slot.timing_marker_allocator.GetAddressOf()));
-                    if (FAILED(result)) {
-                        return result;
-                    }
-                    result = device->CreateCommandList(
-                        node_mask,
-                        D3D12_COMMAND_LIST_TYPE_DIRECT,
-                        slot.timing_marker_allocator.Get(),
-                        nullptr,
-                        IID_PPV_ARGS(
-                            slot.timing_marker_command_list.GetAddressOf()));
-                    if (FAILED(result)) {
-                        return result;
-                    }
-                    slot.timing_marker_command_list->SetName(L"OFXR NVIDIA Timing");
-                    result = slot.timing_marker_command_list->Close();
-                    if (FAILED(result)) {
-                        return result;
-                    }
-                }
             }
 
             D3D12_DESCRIPTOR_HEAP_DESC descriptor_description{};
@@ -9102,8 +9077,6 @@ struct D3D12FrameSynthesizer::Impl {
         if (values[kNvidiaTimestampPackBegin] >
                 values[kNvidiaTimestampPackEnd] ||
             values[kNvidiaTimestampPackEnd] >
-                values[kNvidiaTimestampEye0End] ||
-            values[kNvidiaTimestampEye0End] >
                 values[kNvidiaTimestampCompositionBegin] ||
             values[kNvidiaTimestampCompositionBegin] >
                 values[kNvidiaTimestampCompositionEnd]) {
@@ -9114,15 +9087,10 @@ struct D3D12FrameSynthesizer::Impl {
         slot.cached_timing.pack_microseconds = timestamp_microseconds(
             values[kNvidiaTimestampPackBegin],
             values[kNvidiaTimestampPackEnd]);
-        slot.cached_timing.eye0_microseconds = timestamp_microseconds(
+        // DCS Control (0235): the wait for the optical flow of every eye.
+        slot.cached_timing.optical_flow_microseconds = timestamp_microseconds(
             values[kNvidiaTimestampPackEnd],
-            values[kNvidiaTimestampEye0End]);
-        slot.cached_timing.eye1_microseconds =
-            slot.cached_timing.eye_count > 1
-                ? timestamp_microseconds(
-                      values[kNvidiaTimestampEye0End],
-                      values[kNvidiaTimestampCompositionBegin])
-                : 0;
+            values[kNvidiaTimestampCompositionBegin]);
         slot.cached_timing.composition_microseconds = timestamp_microseconds(
             values[kNvidiaTimestampCompositionBegin],
             values[kNvidiaTimestampCompositionEnd]);
@@ -10306,16 +10274,6 @@ struct D3D12FrameSynthesizer::Impl {
             slot.synthesis_command_list.Get();
         dred_marker(synthesis, "OFXR NVIDIA composition begin");
         if (nvidia_gpu_timing_enabled) {
-            // DCS VR Control (0011): with one eye the first eye's flow ends
-            // where the composition begins (the same queue wait precedes
-            // both), so its mark is taken here and the marker list is not
-            // submitted at all.
-            if (image_description.DepthOrArraySize == 1) {
-                synthesis->EndQuery(
-                    nvidia_timestamp_heap.Get(),
-                    D3D12_QUERY_TYPE_TIMESTAMP,
-                    slot.timing_query_base + kNvidiaTimestampEye0End);
-            }
             synthesis->EndQuery(
                 nvidia_timestamp_heap.Get(),
                 D3D12_QUERY_TYPE_TIMESTAMP,
@@ -11443,37 +11401,16 @@ struct D3D12FrameSynthesizer::Impl {
             queue->ExecuteCommandLists(1, cursor_lists);
         }
 
-        const bool marker_list = nvidia_gpu_timing_enabled &&
-            image_description.DepthOrArraySize > 1; // DCS VR Control (0011)
-        if (marker_list) {
-            result = slot.timing_marker_allocator->Reset();
-            if (FAILED(result)) {
-                synthesis_enabled = false;
-                untracked_source = std::move(*newly_acquired);
-                return result;
-            }
-            result = slot.timing_marker_command_list->Reset(
-                slot.timing_marker_allocator.Get(),
-                nullptr);
-            if (FAILED(result)) {
-                synthesis_enabled = false;
-                untracked_source = std::move(*newly_acquired);
-                return result;
-            }
-            slot.timing_marker_command_list->EndQuery(
-                nvidia_timestamp_heap.Get(),
-                D3D12_QUERY_TYPE_TIMESTAMP,
-                slot.timing_query_base + kNvidiaTimestampEye0End);
-            result = slot.timing_marker_command_list->Close();
-            if (FAILED(result)) {
-                synthesis_enabled = false;
-                untracked_source = std::move(*newly_acquired);
-                return result;
-            }
-        }
-
+        // DCS Control (0235): nothing runs on this queue between the eyes'
+        // optical flows. With two eyes to an image there was a list here that
+        // held one timestamp, behind a wait for the first eye's flow: a switch
+        // of the 3D engine per pair, in front of the second flow's own
+        // preparation. Only the split of the flow wait between the eyes came
+        // from it. No order came from it either: each flow names what it waits
+        // for (the pack, the eye before it), the wait below is for the last
+        // flow, which starts after the others have signalled, and the slot's
+        // fence, the next pair's gate and the teardown stand behind that one.
         std::uint64_t preceding_eye_value = 0;
-        std::uint64_t eye0_fence_value = 0;
         // DCS Control (0057): 0038's optical-flow chain (parallel_eye_synthesis=2)
         // is gone: each job waits for its pack and this synthesizer's last.
         for (UINT eye_index = 0;
@@ -11520,21 +11457,6 @@ struct D3D12FrameSynthesizer::Impl {
                 return result;
             }
             preceding_eye_value = next_nvidia_fence_value;
-            if (eye_index == 0) {
-                eye0_fence_value = next_nvidia_fence_value;
-                if (marker_list) {
-                    result = queue->Wait(
-                        nvidia_fence.Get(), eye0_fence_value);
-                    if (FAILED(result)) {
-                        synthesis_enabled = false;
-                        untracked_source = std::move(*newly_acquired);
-                        return result;
-                    }
-                    ID3D12CommandList* timing_lists[] = {
-                        slot.timing_marker_command_list.Get()};
-                    queue->ExecuteCommandLists(1, timing_lists);
-                }
-            }
             last_nvidia_fence_value = next_nvidia_fence_value;
             ++next_nvidia_fence_value;
         }

@@ -1506,7 +1506,7 @@ void bench_foveated_quality() {
                         "focus_composition_us=%llu focus_total_us=%llu periphery_total_us=%llu",
                         c.name, triple ? "3X" : "2X", run.mode,
                         static_cast<unsigned long long>(focus_time.pack_microseconds),
-                        static_cast<unsigned long long>(focus_time.eye0_microseconds + focus_time.eye1_microseconds),
+                        static_cast<unsigned long long>(focus_time.optical_flow_microseconds),
                         static_cast<unsigned long long>(focus_time.composition_microseconds),
                         static_cast<unsigned long long>(focus_time.total_microseconds),
                         static_cast<unsigned long long>(periphery_time.total_microseconds));
