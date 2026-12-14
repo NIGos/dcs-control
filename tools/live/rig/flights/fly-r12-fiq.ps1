@@ -7,24 +7,27 @@
 #   -Item rtfi -Arm <lever>  Q11 stage 2 (only after a stage-1 KILL, or on the pilot's request): memo | lean | small | sr2 |
 #                            iapf (RtLeanOff 512 / 512|bits) or b3 (GBufferRecorderCockpit 1 / 0)
 #   -Item pboost             Q12: [Scene] PartitionBoost 0 / 1
+#   -Item fastrej            (2026-12-14, readout_fastrej.py) [D3D] BillboardFastReject 0 / 1, with [Log] MaskReplayCensus 1 and
+#                            [DLSS] Instrument 1 for the whole start (REPORT)
 # The package's own payload (cand-r12d or later) is deployed for the start through engineDevPayloadPath
 # (live\engine-<item>\payload\). ~24 min per start with load and exit.
-#   pwsh -NoProfile -File fly-r12-fiq.ps1 -Item rtfi|pboost [-Arm set] -Trial <package> -Commit <sha prefix>
+#   pwsh -NoProfile -File fly-r12-fiq.ps1 -Item rtfi|pboost|fastrej [-Arm set] -Trial <package> -Commit <sha prefix>
 #        [-PreflightOnly] [-DryRun] [-Force]
-param([Parameter(Mandatory)][ValidateSet('rtfi', 'pboost')][string]$Item,
-  [ValidateSet('set', 'memo', 'lean', 'small', 'sr2', 'iapf', 'b3', 'pb')][string]$Arm = 'set',
+param([Parameter(Mandatory)][ValidateSet('rtfi', 'pboost', 'fastrej')][string]$Item,
+  [ValidateSet('set', 'memo', 'lean', 'small', 'sr2', 'iapf', 'b3', 'pb', 'fr')][string]$Arm = 'set',
   [Parameter(Mandatory)][string]$Trial, [Parameter(Mandatory)][string]$Commit,
   [switch]$PreflightOnly, [switch]$DryRun, [switch]$Force)
 . (Join-Path $PSScriptRoot 'fly-r12-lib.ps1')
 $R12Commit = $Commit
 $Out = New-OutDir $Item -Pre:$PreflightOnly -Dry:$DryRun
 $soft = $(if ($DryRun -or $PreflightOnly) { 'WARN' } else { 'FAIL' })
-$Reader = $(if ($Item -eq 'rtfi') { 'readout_rtfi.py' } else { 'readout_pboost.py' })
+$Reader = "readout_$Item.py"
 
 # the arm's keys (readout_rtfi.py MASKS / SHIPPED, readout_pboost.py)
 $masks = @{ memo = 28; lean = 3; small = 480; sr2 = 7168; iapf = 32768 }
 $masks.set = 28 + 3 + 480 + 7168 + 32768
 if ($Item -eq 'pboost') { $Arm = 'pb' }
+if ($Item -eq 'fastrej') { $Arm = 'fr' }
 $rtl = $Item -eq 'rtfi' -and $Arm -ne 'b3'
 $ck = $Item -eq 'rtfi' -and $Arm -in 'set', 'b3'
 $offRtl = $(if ($rtl) { [string](512 -bor $masks[$Arm]) } else { '512' })
@@ -33,6 +36,7 @@ function Keys([string]$W) {
   if ($rtl) { $o += KeyStep 'D3D' @{ RtLeanOff = $(if ($W -eq 'on') { '512' } else { $offRtl }) } }
   if ($ck) { $o += KeyStep 'Model' @{ GBufferRecorderCockpit = $(if ($W -eq 'on') { '1' } else { '0' }) } }
   if ($Item -eq 'pboost') { $o += KeyStep 'Scene' @{ PartitionBoost = $(if ($W -eq 'on') { '1' } else { '0' }) } }
+  if ($Item -eq 'fastrej') { $o += KeyStep 'D3D' @{ BillboardFastReject = $(if ($W -eq 'on') { '1' } else { '0' }) } }
   $o
 }
 $st = @(Lead)
@@ -52,6 +56,14 @@ for ($r = 0; $r -lt 3; $r++) {
 }
 if ($prev -ne 'off') { $st += Keys 'off' }
 $st += Step 'mark' @{ label = 'end' }
+if ($Item -eq 'fastrej') {     # after "end", so no verdict block is touched: Q27's second WPR capture, as fly-bl-q10.ps1's tail
+  foreach ($w in @(@('dpcisr', 20), @('mainstacks', 30))) {
+    $st += Step 'mark' @{ label = "etw $($w[0])" }
+    $st += Step 'sidescript' @{ script = '@@LIVE@@\etwcap-sym.ps1'; name = "etw-wpr-$($w[0])"; seconds = $w[1]; args = [ordered]@{ Profile = $w[0]; Repo = '@@REPO@@' } }
+    $st += Step 'wait' @{ seconds = $w[1] + 25 }
+  }
+  $st += Step 'mark' @{ label = 'etw end' }
+}
 $armObj = New-Arm $Arm $Heavy $st @{ frameGen = 'Off'; neuralRendering = $false; foveatedDlss = $false } 60
 $cum = Get-Content -LiteralPath (Join-Path $Live 'block5\cum_heavy.json') -Raw | ConvertFrom-Json
 $d3d = [ordered]@{}; foreach ($p in $cum.engineIniPre.D3D.PSObject.Properties) { $d3d[$p.Name] = [string]$p.Value }
@@ -59,8 +71,10 @@ $pre = [ordered]@{ General = [ordered]@{ Beeps = '0' }
   Log = [ordered]@{ PerfIntervalSec = '2'; VramIntervalSec = '10'; StatsIntervalSec = '10'; RecorderDetail = '0' }
   Suite = [ordered]@{ HoldPose = '1' }; D3D = $d3d; RtMeasure = $cum.engineIniPre.RtMeasure }
 if ($Item -eq 'rtfi') { $pre.D3D['RtLeanOff'] = $offRtl; $pre['Model'] = [ordered]@{ GBufferRecorderCockpit = '1' } }
+elseif ($Item -eq 'fastrej') { $pre.D3D['BillboardFastReject'] = '0'; $pre.Log['MaskReplayCensus'] = '1'; $pre['DLSS'] = [ordered]@{ Instrument = '1' } }
 else { $pre['Scene'] = [ordered]@{ PartitionBoost = '0' } }
 $what = $(if ($Item -eq 'rtfi') { "Q11 rtfi arm $Arm (readout_rtfi.py): " + $(if ($rtl) { "[D3D] RtLeanOff 512 / $offRtl" } else { '' }) + $(if ($ck) { "$(if ($rtl) { ' + ' })[Model] GBufferRecorderCockpit 1 / 0" } else { '' }) }
+  elseif ($Item -eq 'fastrej') { 'fastrej (readout_fastrej.py): [D3D] BillboardFastReject 0 / 1; MaskReplayCensus + DLSS Instrument on throughout' }
   else { 'Q12 pboost (readout_pboost.py): [Scene] PartitionBoost 0 / 1' })
 $s = New-Scenario $Item "$what; heavy, FG off, DLSS 5 off, HoldPose, A/A 2 x 45 s in the OFF state + 24 x 40 s ABBA = 12 pairs; frame interval, pre-registered in the reader's docstring." `
   'The pilot regime (FG / DLSS 5); GPU-bound scenes; a per-lever share (rtfi set).' @($armObj) $pre @('1 DCS start (~24 min)', 'keys rewritten live in the developer ini', 'FG off, DLSS 5 off') 'normal'
@@ -70,7 +84,7 @@ $s.profileOverrides | Add-Member -NotePropertyName foveatedDlss -NotePropertyVal
 
 Write-Host "== pre-flight $Item arm $Arm (trial $Trial, commit $Commit)"
 Test-Machine $soft
-$t = Test-Trial $Trial $(if ($Item -eq 'rtfi') { @('rt lean: RtLeanOff', 'cockpit items') } else { @('partition boost', 'boost=') })
+$t = Test-Trial $Trial $(if ($Item -eq 'rtfi') { @('rt lean: RtLeanOff', 'cockpit items') } elseif ($Item -eq 'fastrej') { @('vb spread fast reject:', 'dlss masks: replay census') } else { @('partition boost', 'boost=') })
 Test-Tools @{ 'heavy mission' = $Heavy; 'block5\cum_heavy.json' = (Join-Path $Live 'block5\cum_heavy.json') } @($Reader, 'readout_refly.py') @('engineini')
 Row 'start keys = cum_heavy D3D + RtMeasure' $(if ($cum.engineIniPre.D3D.BillboardPack -eq '272' -and $cum.engineIniPre.D3D.SubmitThread -eq '0' -and $cum.engineIniPre.D3D.TreesByLimit -eq '0' -and $cum.engineIniPre.RtMeasure.EmptySkip2 -eq '0') { 'OK' } else { 'FAIL' }) ($cum.engineIniPre.D3D | ConvertTo-Json -Compress)
 $nb = @($st | Where-Object { $_.do -eq 'mark' -and $_.label -match '^block \d+ (on|off)$' }).Count
@@ -82,4 +96,12 @@ if ($script:fails -and -not $Force -and -not $DryRun) { Write-Host 'not flying (
 $ra = @((Join-Path $Live $Reader), '--run', '@@ROUND@@', '--engine-dir', $Live, '--heavy-mission', (Split-Path $Heavy -Leaf))
 if ($Item -eq 'rtfi') { $ra += @('--arm', $Arm) }
 $rc = Invoke-Flight $Item $t.Cli $pl $Out $ra "readout-$Item.json" -DryRun:$DryRun
+if ($Item -eq 'fastrej' -and -not $DryRun) {
+  $lj = Join-Path $Live "$Item\last-$Item.json"
+  $round = $(if (Test-Path -LiteralPath $lj) { [string](Get-Content -LiteralPath $lj -Raw | ConvertFrom-Json).round })
+  if ($round -and @(Get-ChildItem -LiteralPath $round -Recurse -Directory -Filter 'etw-wpr-*' -ErrorAction SilentlyContinue).Count) {
+    & pwsh -NoProfile -File (Join-Path $Live 'wpr-readout.ps1') -Run $round -Repo $R12Repo *>&1 | Out-Host
+    Write-Host "REPORT q27wpr: $(Join-Path $round 'readout\wpr-summary.md')"
+  } else { Write-Host 'REPORT q27wpr: NO DATA (no etw-wpr-* folder)' }
+}
 exit $rc

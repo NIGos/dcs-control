@@ -10,6 +10,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import readout_rtfi as rq     # noqa: E402
 import readout_pboost as rp   # noqa: E402
+import readout_fastrej as rf_  # noqa: E402
 
 DAY = dt.datetime(2026, 12, 12)
 ST = '1212-1300'
@@ -54,8 +55,8 @@ def schedule(n):
 
 
 def make_arm(rig, scen, arm, kind, n=24, eff=0.0, noise=0.05, base_ft=17.0, verdict='CPU', seed=1, ck_lines=True,
-             ck_confirm_skip=(), rtl_stuck=False, boost_layout_bad=False, end_at=None):
-    """One fake start. kind: 'rtl' (RtLeanOff mask of rq.MASKS / set), 'b3' (cockpit key only), 'set' (both), 'pb' (boost)."""
+             ck_confirm_skip=(), rtl_stuck=False, boost_layout_bad=False, end_at=None, fr_parked=1800.0, fr_spread=8):
+    """One fake start. kind: 'rtl' (RtLeanOff mask of rq.MASKS / set), 'b3' (cockpit key only), 'set' (both), 'pb' (boost), 'fr' (fast reject)."""
     random.seed(seed)
     d = os.path.join(rig, f'{scen}_{arm}_{ST}_off'); os.makedirs(d, exist_ok=True)
     write(d, 'run.json', {'run': os.path.basename(d), 'started': iso(T0 - 100), 'fly': iso(T0 - 60)})
@@ -98,6 +99,11 @@ def make_arm(rig, scen, arm, kind, n=24, eff=0.0, noise=0.05, base_ft=17.0, verd
             if kind == 'pb':
                 ev.append((sw + 0.1, f'config: ini reloaded at x, keys changed: Scene.PartitionBoost {"0->1" if on else "1->0"} (1 keys, 1 engine)'))
                 state.append((sw, w))
+            if kind == 'fr':
+                ev.append((sw + 0.1, f'config: ini reloaded at x, keys changed: D3D.BillboardFastReject {"0->1" if on else "1->0"} (1 keys, 1 engine)'))
+                if not on:     # the ON state's partial window closes just after the mark of the OFF block
+                    ev.append((sw + 0.6, f'vb spread fast reject: block=0 [D3D] BillboardFastReject=1 | passes parking 8.00/f | negative checks in the hook 5.0/f (of which in parking passes 5.0/f) | verdicts outside it computed 90.0/f, cached 1700.0/f | entry parked {fr_parked:.1f}/f, hook back 30.0/f'))
+                state.append((sw, w))
         prev = w
 
     def st_at(t):
@@ -122,6 +128,13 @@ def make_arm(rig, scen, arm, kind, n=24, eff=0.0, noise=0.05, base_ft=17.0, verd
         cap_txt = 'verdict=CPU (0 s GPU, 2 CPU, 0 capped, 0 mixed of 2)' if verdict == 'CPU' else 'verdict=GPU (2 s GPU, 0 CPU, 0 capped, 0 mixed of 2)'
         ev.append((t, f'perf: fps={fps:.1f} ft p50/p95={ft:.1f}/{ft + 3:.1f} ms render-thread busy=97% gpu util=70% (dcs 64%) {cap_txt} engine=on governor=0 views=4'))
         ev.append((t + 0.5, f'small exact2: 2.0 s block=0 frames={int(2000 / ft)} rt_us/f={ft * 900:.1f}'))
+        if kind == 'fr' and int(t) % 6 == 0:
+            w_on = st_at(t - 5) == 'on' and st_at(t) == 'on'
+            if w_on or (st_at(t - 5) == 'off' and st_at(t) == 'off'):
+                sp = fr_spread if w_on else 8
+                ev.append((t + 0.9, f'vb spread: 5.0 s block=0 stride=256 passes=0x5 timing=0 | frames=250 | draws seen=17000 (68.0/f) spread={sp * 250} stock=0 near-miss=0 | x | pack K=16 packed=15000 (60.0/f, 88 % of seen) stock: vs=0'))
+                if w_on:
+                    ev.append((t + 0.91, f'vb spread fast reject: block=0 [D3D] BillboardFastReject=1 | passes parking 8.00/f | negative checks in the hook 5.0/f (of which in parking passes 5.0/f) | verdicts outside it computed 90.0/f, cached 1700.0/f | entry parked {fr_parked:.1f}/f, hook back 30.0/f'))
         if int(t) % 10 == 0:
             if ck and ck_lines and st_at(t - 10) == 'on' and st_at(t) == 'on':
                 ev.append((t + 0.7, '  gbuffer recorder 10 s cockpit items: 140/frame, 9/frame residual for their shader; shaders made DCS\'s by ...'))
@@ -258,6 +271,22 @@ if __name__ == '__main__':
     d = make_arm(rig, 'pboost', 'pb', 'pb', eff=-0.3, boost_layout_bad=True, end_at=T0 + 20 + 2 * AA + 4 * BS + 5)
     code, out = early(rp, d, 'pb')
     check(code == 3 and 'scene layout' in out, 'pboost early: layout refusal -> ABORT', out)
+
+    # ------------------------------------------------------------------------------------ BillboardFastReject
+    for tag, kw, want, what in (
+            ('frgo', dict(eff=-0.3), 'GO', '0.3 ms faster -> GO'),
+            ('frpass', dict(eff=0.0, noise=0.03), 'PASS', 'no effect, tight -> PASS'),
+            ('frkill', dict(eff=+0.5), 'KILL', '0.5 ms slower -> KILL'),
+            ('frnoeng', dict(eff=-0.3, fr_parked=0.0), 'INVALID', 'nothing parked in ON -> INVALID'),
+            ('frexact', dict(eff=-0.3, fr_spread=7), 'NO-GO (not exact', 'one spread draw per frame fewer -> NO-GO')):
+        run, rig = new_run(tag)
+        make_arm(rig, 'fastrej', 'fr', 'fr', **kw)
+        j, md = read(rf_, run)
+        check(j['verdict'].startswith(want), 'fastrej: ' + what, j['verdict'] + '\n' + md)
+    run, rig = new_run('frearly')
+    d = make_arm(rig, 'fastrej', 'fr', 'fr', eff=-0.3, end_at=T0 + 20 + 2 * AA + 4 * BS + 5)
+    code, out = early(rf_, d, 'fr')
+    check(code == 0 and 'EARLY OK' in out, 'fastrej early: 4 closed blocks -> OK', out)
 
     print(f'\n{passes} passed, {fails} failed')
     sys.exit(1 if fails else 0)
