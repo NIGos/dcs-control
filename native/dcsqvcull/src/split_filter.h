@@ -494,7 +494,7 @@ void* const kHooks[kHookCount] = {
 
 bool TryRepatchInline();
 
-// [DLSS] ReplayPsReuse (fixation_depth.h MaskPsTake): the pixel shader bound on DCS's context `ctx` (null: none bound),
+// [DLSS] ReplayPsReuse (fixation_depth.h MaskSavePs): the pixel shader bound on DCS's context `ctx` (null: none bound),
 // from the setter shadow, or false when the shadow is not proven current. Render thread, between two calls on the context.
 // The shadow is current while the filter is live on this context and the table's entries that change the pixel shader
 // (PSSetShader, ClearState, ExecuteCommandList, SwapDeviceContextState) are this file's hooks: d3d11 rewriting the table

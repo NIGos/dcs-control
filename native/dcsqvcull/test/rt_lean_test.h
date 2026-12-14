@@ -1298,8 +1298,108 @@ void PerfReplayLean() {
   CloseWarp();
 }
 
+// [DLSS] ClassifyLazy and ReplayPsReuse (hardware device, the split filter live as in DCS, ReplayLean and the shipped
+// RtLeanOff). Classification: MaskDraw over one TransparentPass of the 2026-12-14 flight's mix (runs/20261214-1957: per
+// pass 218 emitters, 90 model effects drawn indexed, 1 world cluster), the cost the stop rule is read on; and per draw
+// kind. Replay: MaskReplayBegin + End per class.
+void PerfMaskLean2() {
+  using namespace dlssval;
+  printf("-- rt lean timings: [DLSS] ClassifyLazy + ReplayPsReuse (hardware device) --\n");
+  subvar::NoWrap noWrap;
+  D3D_FEATURE_LEVEL fl = D3D_FEATURE_LEVEL_11_1;
+  if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, &fl, 1, D3D11_SDK_VERSION, &g_rig.dev, nullptr,
+                               &g_rig.c))) {
+    printf("  (no hardware device)\n");
+    return;
+  }
+  ID3D11DeviceContext* c = g_rig.c;
+  Scene sc;
+  if (!sc.Make() || !drep::Compile()) {
+    printf("  (scene not made)\n");
+    sc.Free();
+    CloseWarp();
+    return;
+  }
+  const uint32_t small0 = g_smallRtOff.load(), lean0 = ck::g_leanOff.load();
+  {
+    FdSaved saved;
+    fd::g_s.dev = g_rig.dev, fd::g_s.ctx = c, fd::g_s.hmdOrd = 0, fd::g_s.frame = 7200;
+    fd::g_mkBroken = false;
+    fd::MaskRelease();
+    dmask::g_emOn = true, dmask::g_fxOn = true, dmask::g_pmThr = 25, dmask::g_glThr = 10;
+    dmask::g_instr = false, dmask::g_masksOn = true, dmask::g_replayLean = true;
+    ck::SetRtLeanOff(0);
+    SetSmallRtOff(kRtLeanOffDefault);
+    LeanGuard guard;
+    FilterLive live;
+    FakePass tp("TransparentPass");
+    const D3D11_VIEWPORT vp{0.f, 0.f, static_cast<float>(kRw), static_cast<float>(kRh), 0.f, 1.f};
+    c->RSSetViewports(1, &vp);
+    c->RSSetState(sc.rs);
+    // Classification.
+    Boundary(tp, true);
+    struct Kind {
+      const char* what;
+      size_t draw;
+      int perPass;
+    };
+    const Kind kinds[] = {{"emitter", 0, 218}, {"model effect (indexed)", 8, 90}, {"world cluster", 5, 1}, {"LERX", 6, 0},
+                          {"missile flame", 7, 0}, {"overwing vapour", 4, 0}};
+    double pass[2] = {};
+    for (const Kind& k : kinds) {
+      const Draw& d = sc.transparent[k.draw];
+      Bind(c, sc, d);
+      const int kind = d.call == 1 ? fd::fdexport::kDkIndexed : d.call == 0 ? fd::fdexport::kDkDraw : fd::fdexport::kDkInstanced;
+      const OldNew r = TimeArms(45, 20000, [&](bool lazy) {
+        dmask::g_classifyLazy = lazy;
+        fd::MaskDraw(kind, d.count);
+      });
+      fd::MaskCarryDrop();
+      char what[96];
+      snprintf(what, sizeof what, "MaskDraw, %s", k.what);
+      PrintOldNew(what, r);
+      pass[0] += r.oldNs * k.perPass, pass[1] += r.newNs * k.perPass;
+    }
+    dmask::g_classifyLazy = false, fd::g_mkReplay = false;
+    printf("  classification per TransparentPass (218 emitters, 90 models, 1 cluster): old %.2f us, lazy %.2f us (%+.1f %%; stop "
+           "rule: at least -30 %%)\n",
+           pass[0] / 1000, pass[1] / 1000, 100.0 * (pass[1] - pass[0]) / pass[0]);
+    // Replays.
+    struct Rep {
+      const char* what;
+      size_t draw;
+      dmask::ReplayKind kind;
+    };
+    for (const Rep& k : {Rep{"emitter", 0, dmask::kRkEmitter}, Rep{"vapour", 8, dmask::kRkAlpha}}) {
+      Bind(c, sc, sc.transparent[k.draw]);
+      uint64_t kept = 0, n = 0;
+      auto one = [&](bool reuse) {
+        dmask::g_replayPsReuse = reuse;
+        fd::g_mkKind = k.kind, fd::g_mkFxCh = 0, fd::g_mkDepthNext = false;
+        if (!fd::MaskReplayBegin()) return;
+        if (reuse) ++n, kept += fd::g_mkSaved.psKept;
+        fd::MaskReplayEnd();
+      };
+      for (int i = 0; i < 4; ++i) one((i & 1) != 0);
+      const OldNew r = TimeArms(45, 8000, one);
+      char what[96];
+      snprintf(what, sizeof what, "MaskReplayBegin + End, %s", k.what);
+      PrintOldNew(what, r);
+      printf("    (pixel shader reused in %llu of %llu; stop rule: at least -30 ns)\n", (unsigned long long)kept, (unsigned long long)n);
+    }
+    dmask::g_replayPsReuse = false, dmask::g_replayLean = false;
+    Boundary(tp, false);
+    c->ClearState();
+  }
+  g_smallRtOff = small0;
+  ck::SetRtLeanOff(lean0);
+  sc.Free();
+  CloseWarp();
+}
+
 void Perf() {  // QV_RT_LEAN_PERF=1: the ownship scan and the small round (CPU only); 2: also the hardware device (a GPU bench: quiet lock)
   const char* e = getenv("QV_RT_LEAN_PERF");
+  if (e && atoi(e) == 3) return PerfMaskLean2();  // 3: only [DLSS] ClassifyLazy + ReplayPsReuse (hardware device)
   PerfOwnScan();
   PerfSmall();
   if (e && atoi(e) >= 2) PerfReplayLean(), PerfD3D();

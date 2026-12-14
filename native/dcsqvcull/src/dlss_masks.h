@@ -310,7 +310,7 @@ inline std::atomic<bool> g_classifyLazy{false};
 inline std::atomic<uint64_t> g_rvCls{0}, g_rvClsDiff{0};
 inline std::atomic<uint64_t> g_lazyDraws{0}, g_lazyReads{0};  // with Instrument: draws classified so, their state reads
 // [DLSS] ReplayPsReuse (dev, live reload, default 0; only with the 8192 reuse on and ReplayLegacy off): 1 = a replay takes
-// DCS's pixel shader from the split filter's setter shadow while that is proven current (fixation_depth.h MaskPsTake),
+// DCS's pixel shader from the split filter's setter shadow while that is proven current (fixation_depth.h MaskSavePs),
 // else the getter as before. ReplayVerify calls the getter at every reuse and compares.
 inline std::atomic<bool> g_replayPsReuse{false};
 inline std::atomic<uint64_t> g_rvPsTake{0}, g_rvPsTakeDiff{0};
