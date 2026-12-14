@@ -2703,7 +2703,10 @@ int main(int argc, char** argv) {
   // R65 cockpit mask export (contract, layout, WARP max filter vs CPU, sample points, xrEndFrame commit, reader fence).
   if (QvGroup("mask65test")) mask65test::Run();
   // Cockpit at the true eye distance (R31 option 3: patch math, matcher, upload filter, WARP pipeline, stencil split, off path).
-  if (QvTimingGroup("cktest")) cktest::Run();
+  if (QvTimingGroup("cktest")) {
+    subvar::NoWrap noWrap;  // submit variant: direct, as eotest below (d3d11's own table and its switch are checked)
+    cktest::Run();
+  }
   if (QvGroup("cktest::r128t")) cktest::r128t::Run(false);  // R128: cockpit ipd's dormant mode (exactness against the full work, first boosted frame)
   // [General] PerceptionOnly: no engine module, the perception features, status 0, keys inert, dual camera status.
   if (QvGroup("potest")) potest::Run();
@@ -2818,7 +2821,11 @@ int main(int argc, char** argv) {
   if (QvGroup("vbpinhw")) vbpinhw::Run();    // ... the GPU criterion (QV_VBPIN_HW=1; else one line)
   if (QvGroup("eskiptest")) eskiptest::Run();  // empty terrain buckets: region proof and skip gate
   if (QvGroup("eskiplivetest")) eskiplivetest::Run();  // [RtMeasure] EmptySkip glue (fake manager, learning, arming, verify latches, DCS build check)
-  if (QvTimingGroup("eskip2test")) eskip2test::Run();  // [RtMeasure] EmptySkip2 (REVIEW-3 §4: one check group per weakness; WARP watch and read-back)
+  // [RtMeasure] EmptySkip2 (REVIEW-3 §4: one check group per weakness; WARP watch and read-back)
+  if (QvTimingGroup("eskip2test")) {
+    subvar::NoWrap noWrap;  // submit variant: direct, as eotest below (d3d11's own table and its switch are checked)
+    eskip2test::Run();
+  }
   if (QvGroup("sx2test")) sx2test::Run();  // small exact 2: pass records and the tone-map check cache against the paths they replace
   if (QvGroup("bbpktest")) bbpktest::Run();  // billboard packing (pure parts and the patch, packed draw = stock on WARP, the safety latches, rescan)
   if (QvGroup("bbflattest")) bbflattest::Run();  // k16flat: packing in the flat shadow pass with DCS's own flat VS / PS (this PC's cache; else SKIP)
