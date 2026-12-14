@@ -2248,11 +2248,13 @@ void TestPipeline() {
   gbpass::g_wrap = nullptr;  // DCS's body directly (no recorder wrapper from earlier tests)
   ID3D11Device* oldDev = shadowinst::g_device;
   const std::wstring oldGaze = g_gazeName;
-  wchar_t gname[64], bname[64];
+  wchar_t gname[64], bname[64], aname[64];
   swprintf_s(gname, L"Local\\CkTestGaze_%lu", GetCurrentProcessId());
   swprintf_s(bname, L"Local\\CkTestBoost_%lu", GetCurrentProcessId());
+  swprintf_s(aname, L"Local\\CkTestAck_%lu", GetCurrentProcessId());
   g_gazeName = gname;  // never a running DCS's blocks
   ck::g_boostNameOverride = bname;
+  ck::g_ackNameOverride = aname;  // StereoAck too (not DCS's Local\\DcsVrCockpitStereo_v1)
   HANDLE bm = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, 4096, bname);
   auto* bview = bm ? static_cast<psh_BoostOut*>(MapViewOfFile(bm, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(psh_BoostOut)))
                    : nullptr;
@@ -5139,6 +5141,7 @@ void TestPipeline() {
   shadowinst::g_device = oldDev;
   g_gazeName = oldGaze;
   ck::g_boostNameOverride.clear();
+  ck::g_ackNameOverride.clear();
   if (bview) UnmapViewOfFile(bview);
   if (bm) CloseHandle(bm);
   g_c->ClearState();

@@ -1315,187 +1315,213 @@ void Lifecycle(const Compiler& cc, const std::wstring& shaders, ID3D11Device* de
   g_fakeVs = nullptr;
 }
 
-void Run() {
+// The setup both parts of Run use, once per process (the suite runs split, test/qv_shard.h: the parts may run in
+// different processes; in one process the second part finds it done).
+struct Prep {
+  bool done = false, loaded = false;
+  Compiler cc;
+  std::wstring root, shaders;
+  int fxoCopied = 0, srcCopied = 0;
+};
+Prep& Prepare() {
+  static Prep p;
+  if (p.done) return p;
+  p.done = true;
   TempCleanupInit();  // stale folders of finished runs; this one's at exit
   CleanupGuardTests();
-  const std::wstring root = TempRoot();
-  Compiler cc;
-  if (!cc.Load()) {
+  p.root = TempRoot();
+  if (!p.cc.Load()) {
     QvSkip("shadow inst: System32 d3dcompiler_47.dll not available\n");
-    return;
+    return p;
   }
-  printf("     shadow inst: compiler %s, temp folder %ls\n", cc.path.c_str(), root.c_str());
-  CreateDirectoryW(root.c_str(), nullptr);
-  const int fxoCopied = CopyTree(kFxoDir, root + L"fxo\\", {L".fxo"}, nullptr);
-  const int srcCopied =
-      dcsinstall::Found() ? CopyTree(kShaderDir, root + L"shaders\\", {L".fx", L".hlsl", L".h"}, L"fxo") : 0;
-  printf("     shadow inst: copied %d .fxo files and %d shader sources\n", fxoCopied, srcCopied);
-  const std::wstring shaders = root + L"shaders\\";
+  p.loaded = true;
+  printf("     shadow inst: compiler %s, temp folder %ls\n", p.cc.path.c_str(), p.root.c_str());
+  CreateDirectoryW(p.root.c_str(), nullptr);
+  p.fxoCopied = CopyTree(kFxoDir, p.root + L"fxo\\", {L".fxo"}, nullptr);
+  p.srcCopied =
+      dcsinstall::Found() ? CopyTree(kShaderDir, p.root + L"shaders\\", {L".fx", L".hlsl", L".h"}, L"fxo") : 0;
+  printf("     shadow inst: copied %d .fxo files and %d shader sources\n", p.fxoCopied, p.srcCopied);
+  p.shaders = p.root + L"shaders\\";
+  return p;
+}
 
-  // ---- 1. FX11 parser on DCS's effect cache, against D3DReflect ----
-  if (fxoCopied == 0) {
-    QvSkip("shadow inst: no .fxo files in %ls\n", kFxoDir);
-  } else {
-    int files = 0, parsed = 0, exact = 0, countsOk = 0, blobs = 0, reflOk = 0, stageOk = 0, bindOk = 0, isgnOk = 0;
-    int keysOk = 0, techVs = 0, techVsOk = 0, techNoVs = 0, techNoVsOk = 0;
-    std::string firstErr;
-    for (const std::wstring& name : ListFiles(root + L"fxo\\", L"*.fxo")) {
-      FxoFile f;
-      if (!LoadFxo(root + L"fxo\\" + name, f)) continue;
-      ++files;
-      SourceKey k;
-      keysOk += ParseKey(f.key, k);
-      FxEffect fx;
-      std::string err;
-      const auto* p = reinterpret_cast<const uint8_t*>(f.bytes.data()) + f.fxOff;
-      const size_t n = f.bytes.size() - f.fxOff;
-      if (!ParseFx5(p, n, fx, err)) {
-        if (firstErr.empty()) firstErr = err;
-        continue;
-      }
-      ++parsed;
-      exact += fx.size == n;
-      size_t varShaders = 0, inlineAssigns = 0;
-      for (const FxObjectVar& v : fx.vars) varShaders += v.shaders.size();
-      for (const FxTechnique& t : fx.techs)
-        for (const FxPass& ps : t.passes)
-          for (const FxAssign& a : ps.assigns) inlineAssigns += a.type == 7 || a.type == 8;
-      countsOk += fx.techs.size() == fx.techniques && fx.vars.size() == fx.objects &&
-                  varShaders + inlineAssigns == fx.totalShaders && inlineAssigns == fx.inlineShaders;
-      // Every shader blob reflects, has the variable's stage, and our DXBC
-      // readers agree with D3DReflect.
-      for (const FxObjectVar& v : fx.vars)
-        for (const FxBlob& b : v.shaders) {
-          if (!b.p) continue;
-          ++blobs;
-          ID3D11ShaderReflection* r = nullptr;
-          if (FAILED(cc.reflect(b.p, b.n, __uuidof(ID3D11ShaderReflection), reinterpret_cast<void**>(&r)))) continue;
-          ++reflOk;
-          D3D11_SHADER_DESC sd = {};
-          r->GetDesc(&sd);
-          const int stage = static_cast<int>(D3D11_SHVER_GET_TYPE(sd.Version));
-          stageOk += stage == StageOfObjType(v.objType) && stage == DxbcProgramType(b.p, b.n);
-          const char* names[shadowtex::kMaxBindings];
-          const int nb = shadowtex::ParseDxbcBindings(b.p, b.n, names, shadowtex::kMaxBindings);
-          bool same = nb == static_cast<int>(sd.BoundResources);
-          for (UINT i = 0; same && i < sd.BoundResources; ++i) {
-            D3D11_SHADER_INPUT_BIND_DESC bd = {};
-            r->GetResourceBindingDesc(i, &bd);
-            same = strcmp(bd.Name, names[i]) == 0;
-          }
-          bindOk += same;
-          uint32_t isz = 0;
-          const uint8_t* isgn = DxbcChunk(b.p, b.n, "ISGN", &isz);
-          if (!isgn) isgn = DxbcChunk(b.p, b.n, "ISG1", &isz);
-          uint32_t count = 0;
-          if (isgn && isz >= 4) memcpy(&count, isgn, 4);
-          isgnOk += isgn && count == sd.InputParameters;
-          r->Release();
-        }
-      // A technique can be recorded only if its name is unique and every pass sets one static VS.
-      for (const FxTechnique& t : fx.techs) {
-        const bool unique = std::count_if(fx.techs.begin(), fx.techs.end(),
-                                         [&](const FxTechnique& x) { return x.name == t.name; }) == 1;
-        const bool allStatic = std::all_of(t.passes.begin(), t.passes.end(), [](const FxPass& ps) {
-          int seen = 0;
-          bool usable = false;
-          for (const FxAssign& a : ps.assigns) {
-            if (a.state != kStateVertexShader) continue;
-            ++seen;
-            usable = !a.dynamic && a.shader.p;
-          }
-          return seen == 1 && usable;
-        });
-        std::vector<FxBlob> vs;
-        std::string e2;
-        const bool extracted = TechniqueVs(fx, t.name.c_str(), vs, e2);
-        if (!unique || t.passes.empty() || !allStatic) {
-          ++techNoVs;
-          techNoVsOk += !extracted;
+// part 0: everything; 1: sections 1-2 (the parser and DCS's compiles reproduced); 2: sections 3-7. Part 1 then part 2
+// in one process is part 0.
+void Run(int part = 0) {
+  Prep& prep = Prepare();
+  if (!prep.loaded) return;
+  Compiler& cc = prep.cc;
+  const std::wstring& root = prep.root;
+  const std::wstring& shaders = prep.shaders;
+  const int fxoCopied = prep.fxoCopied, srcCopied = prep.srcCopied;
+
+  if (part != 2) {
+    // ---- 1. FX11 parser on DCS's effect cache, against D3DReflect ----
+    if (fxoCopied == 0) {
+      QvSkip("shadow inst: no .fxo files in %ls\n", kFxoDir);
+    } else {
+      int files = 0, parsed = 0, exact = 0, countsOk = 0, blobs = 0, reflOk = 0, stageOk = 0, bindOk = 0, isgnOk = 0;
+      int keysOk = 0, techVs = 0, techVsOk = 0, techNoVs = 0, techNoVsOk = 0;
+      std::string firstErr;
+      for (const std::wstring& name : ListFiles(root + L"fxo\\", L"*.fxo")) {
+        FxoFile f;
+        if (!LoadFxo(root + L"fxo\\" + name, f)) continue;
+        ++files;
+        SourceKey k;
+        keysOk += ParseKey(f.key, k);
+        FxEffect fx;
+        std::string err;
+        const auto* p = reinterpret_cast<const uint8_t*>(f.bytes.data()) + f.fxOff;
+        const size_t n = f.bytes.size() - f.fxOff;
+        if (!ParseFx5(p, n, fx, err)) {
+          if (firstErr.empty()) firstErr = err;
           continue;
         }
-        ++techVs;
-        if (!extracted) continue;
-        bool ok = vs.size() == t.passes.size();
-        for (const FxBlob& b : vs) {
-          ID3D11ShaderReflection* r = nullptr;
-          ok &= SUCCEEDED(cc.reflect(b.p, b.n, __uuidof(ID3D11ShaderReflection), reinterpret_cast<void**>(&r)));
-          if (!r) continue;
-          D3D11_SHADER_DESC sd = {};
-          r->GetDesc(&sd);
-          ok &= D3D11_SHVER_GET_TYPE(sd.Version) == D3D11_SHVER_VERTEX_SHADER;
-          r->Release();
+        ++parsed;
+        exact += fx.size == n;
+        size_t varShaders = 0, inlineAssigns = 0;
+        for (const FxObjectVar& v : fx.vars) varShaders += v.shaders.size();
+        for (const FxTechnique& t : fx.techs)
+          for (const FxPass& ps : t.passes)
+            for (const FxAssign& a : ps.assigns) inlineAssigns += a.type == 7 || a.type == 8;
+        countsOk += fx.techs.size() == fx.techniques && fx.vars.size() == fx.objects &&
+                    varShaders + inlineAssigns == fx.totalShaders && inlineAssigns == fx.inlineShaders;
+        // Every shader blob reflects, has the variable's stage, and our DXBC
+        // readers agree with D3DReflect.
+        for (const FxObjectVar& v : fx.vars)
+          for (const FxBlob& b : v.shaders) {
+            if (!b.p) continue;
+            ++blobs;
+            ID3D11ShaderReflection* r = nullptr;
+            if (FAILED(cc.reflect(b.p, b.n, __uuidof(ID3D11ShaderReflection), reinterpret_cast<void**>(&r)))) continue;
+            ++reflOk;
+            D3D11_SHADER_DESC sd = {};
+            r->GetDesc(&sd);
+            const int stage = static_cast<int>(D3D11_SHVER_GET_TYPE(sd.Version));
+            stageOk += stage == StageOfObjType(v.objType) && stage == DxbcProgramType(b.p, b.n);
+            const char* names[shadowtex::kMaxBindings];
+            const int nb = shadowtex::ParseDxbcBindings(b.p, b.n, names, shadowtex::kMaxBindings);
+            bool same = nb == static_cast<int>(sd.BoundResources);
+            for (UINT i = 0; same && i < sd.BoundResources; ++i) {
+              D3D11_SHADER_INPUT_BIND_DESC bd = {};
+              r->GetResourceBindingDesc(i, &bd);
+              same = strcmp(bd.Name, names[i]) == 0;
+            }
+            bindOk += same;
+            uint32_t isz = 0;
+            const uint8_t* isgn = DxbcChunk(b.p, b.n, "ISGN", &isz);
+            if (!isgn) isgn = DxbcChunk(b.p, b.n, "ISG1", &isz);
+            uint32_t count = 0;
+            if (isgn && isz >= 4) memcpy(&count, isgn, 4);
+            isgnOk += isgn && count == sd.InputParameters;
+            r->Release();
+          }
+        // A technique can be recorded only if its name is unique and every pass sets one static VS.
+        for (const FxTechnique& t : fx.techs) {
+          const bool unique = std::count_if(fx.techs.begin(), fx.techs.end(),
+                                           [&](const FxTechnique& x) { return x.name == t.name; }) == 1;
+          const bool allStatic = std::all_of(t.passes.begin(), t.passes.end(), [](const FxPass& ps) {
+            int seen = 0;
+            bool usable = false;
+            for (const FxAssign& a : ps.assigns) {
+              if (a.state != kStateVertexShader) continue;
+              ++seen;
+              usable = !a.dynamic && a.shader.p;
+            }
+            return seen == 1 && usable;
+          });
+          std::vector<FxBlob> vs;
+          std::string e2;
+          const bool extracted = TechniqueVs(fx, t.name.c_str(), vs, e2);
+          if (!unique || t.passes.empty() || !allStatic) {
+            ++techNoVs;
+            techNoVsOk += !extracted;
+            continue;
+          }
+          ++techVs;
+          if (!extracted) continue;
+          bool ok = vs.size() == t.passes.size();
+          for (const FxBlob& b : vs) {
+            ID3D11ShaderReflection* r = nullptr;
+            ok &= SUCCEEDED(cc.reflect(b.p, b.n, __uuidof(ID3D11ShaderReflection), reinterpret_cast<void**>(&r)));
+            if (!r) continue;
+            D3D11_SHADER_DESC sd = {};
+            r->GetDesc(&sd);
+            ok &= D3D11_SHVER_GET_TYPE(sd.Version) == D3D11_SHVER_VERTEX_SHADER;
+            r->Release();
+          }
+          techVsOk += ok;
         }
-        techVsOk += ok;
+        // Truncated effects are rejected, never read out of bounds.
+        if (files <= 3)
+          for (size_t cut = 0; cut < n; cut += (n / 97) | 1) {
+            FxEffect t;
+            std::string e3;
+            if (ParseFx5(p, cut, t, e3) && t.size > cut) countsOk = -1000000;
+          }
       }
-      // Truncated effects are rejected, never read out of bounds.
-      if (files <= 3)
-        for (size_t cut = 0; cut < n; cut += (n / 97) | 1) {
-          FxEffect t;
-          std::string e3;
-          if (ParseFx5(p, cut, t, e3) && t.size > cut) countsOk = -1000000;
-        }
+      printf("     fxo: %d files, %d parsed (%d consumed exactly), %d header counts match, %d shader blobs: %d "
+             "reflect, %d stage match, %d bindings match, %d input signatures match; technique VS %d/%d; keys %d%s%s\n",
+             files, parsed, exact, countsOk, blobs, reflOk, stageOk, bindOk, isgnOk, techVsOk, techVs, keysOk,
+             firstErr.empty() ? "" : "; first error: ", firstErr.c_str());
+      Check(files > 0 && parsed == files && exact == files && countsOk == files,
+            "shadow inst: FX11 parser reads every cached .fxo exactly (header counts, no trailing bytes)");
+      Check(blobs > 0 && reflOk == blobs && stageOk == blobs && bindOk == blobs && isgnOk == blobs,
+            "shadow inst: extracted shader bytecode matches D3DReflect (stage, bindings, input signature)");
+      Check(techVs > 0 && techVsOk == techVs, "shadow inst: technique pass VS extraction yields reflectable VS blobs");
+      Check(techNoVsOk == techNoVs, "shadow inst: technique pass VS extraction rejects ambiguous or non-static techniques");
+      Check(keysOk == files, "shadow inst: cache keys parse back into path + defines (DCS key format)");
     }
-    printf("     fxo: %d files, %d parsed (%d consumed exactly), %d header counts match, %d shader blobs: %d "
-           "reflect, %d stage match, %d bindings match, %d input signatures match; technique VS %d/%d; keys %d%s%s\n",
-           files, parsed, exact, countsOk, blobs, reflOk, stageOk, bindOk, isgnOk, techVsOk, techVs, keysOk,
-           firstErr.empty() ? "" : "; first error: ", firstErr.c_str());
-    Check(files > 0 && parsed == files && exact == files && countsOk == files,
-          "shadow inst: FX11 parser reads every cached .fxo exactly (header counts, no trailing bytes)");
-    Check(blobs > 0 && reflOk == blobs && stageOk == blobs && bindOk == blobs && isgnOk == blobs,
-          "shadow inst: extracted shader bytecode matches D3DReflect (stage, bindings, input signature)");
-    Check(techVs > 0 && techVsOk == techVs, "shadow inst: technique pass VS extraction yields reflectable VS blobs");
-    Check(techNoVsOk == techNoVs, "shadow inst: technique pass VS extraction rejects ambiguous or non-static techniques");
-    Check(keysOk == files, "shadow inst: cache keys parse back into path + defines (DCS key format)");
-  }
 
-  // ---- 2. Our compile pipeline reproduces DCS's compiles (one key per source) ----
-  if (fxoCopied && srcCopied) {
-    std::set<std::string> donePaths;
-    int tried = 0, same = 0, compiled = 0, stale = 0;
-    std::string firstDiff, firstStale;
-    for (const std::wstring& name : ListFiles(root + L"fxo\\", L"*.fxo")) {
-      FxoFile f;
-      SourceKey k;
-      if (!LoadFxo(root + L"fxo\\" + name, f) || !ParseKey(f.key, k) || donePaths.count(k.path)) continue;
-      std::string dep;
-      if (StaleDeps(f, shaders, &dep) > 0) {  // DCS recompiles it at its next use: another entry of the source, or none
-        ++stale;
-        if (firstStale.empty()) firstStale = k.path + ": " + dep;
-        continue;
+    // ---- 2. Our compile pipeline reproduces DCS's compiles (one key per source) ----
+    if (fxoCopied && srcCopied) {
+      std::set<std::string> donePaths;
+      int tried = 0, same = 0, compiled = 0, stale = 0;
+      std::string firstDiff, firstStale;
+      for (const std::wstring& name : ListFiles(root + L"fxo\\", L"*.fxo")) {
+        FxoFile f;
+        SourceKey k;
+        if (!LoadFxo(root + L"fxo\\" + name, f) || !ParseKey(f.key, k) || donePaths.count(k.path)) continue;
+        std::string dep;
+        if (StaleDeps(f, shaders, &dep) > 0) {  // DCS recompiles it at its next use: another entry of the source, or none
+          ++stale;
+          if (firstStale.empty()) firstStale = k.path + ": " + dep;
+          continue;
+        }
+        donePaths.insert(k.path);
+        ++tried;
+        std::vector<uint8_t> out;
+        std::string err;
+        double ms = 0;
+        if (!CompileEffect(cc, shaders, k, false, false, out, err, &ms)) {
+          if (firstDiff.empty()) firstDiff = k.path + ": " + err;
+          continue;
+        }
+        ++compiled;
+        FxEffect mine, dcs;
+        std::string e1, e2;
+        const auto* p = reinterpret_cast<const uint8_t*>(f.bytes.data()) + f.fxOff;
+        if (!ParseFx5(out.data(), out.size(), mine, e1) || !ParseFx5(p, f.bytes.size() - f.fxOff, dcs, e2)) continue;
+        std::vector<FxBlob> a, b;
+        AllBlobs(mine, a);
+        AllBlobs(dcs, b);
+        bool eq = a.size() == b.size() && !a.empty();
+        for (size_t i = 0; eq && i < a.size(); ++i)
+          eq = a[i].n == b[i].n && (!a[i].n || memcmp(a[i].p, b[i].p, a[i].n) == 0);
+        const bool whole = out.size() == f.bytes.size() - f.fxOff && memcmp(out.data(), p, out.size()) == 0;
+        same += eq;
+        printf("     reproduce %-40s %5.0f ms: %zu shaders %s%s\n", k.path.c_str(), ms, a.size(),
+               eq ? "byte-identical" : "DIFFER", whole ? ", whole effect identical" : "");
+        if (!eq && firstDiff.empty()) firstDiff = k.path + ": shader bytecode differs";
       }
-      donePaths.insert(k.path);
-      ++tried;
-      std::vector<uint8_t> out;
-      std::string err;
-      double ms = 0;
-      if (!CompileEffect(cc, shaders, k, false, false, out, err, &ms)) {
-        if (firstDiff.empty()) firstDiff = k.path + ": " + err;
-        continue;
-      }
-      ++compiled;
-      FxEffect mine, dcs;
-      std::string e1, e2;
-      const auto* p = reinterpret_cast<const uint8_t*>(f.bytes.data()) + f.fxOff;
-      if (!ParseFx5(out.data(), out.size(), mine, e1) || !ParseFx5(p, f.bytes.size() - f.fxOff, dcs, e2)) continue;
-      std::vector<FxBlob> a, b;
-      AllBlobs(mine, a);
-      AllBlobs(dcs, b);
-      bool eq = a.size() == b.size() && !a.empty();
-      for (size_t i = 0; eq && i < a.size(); ++i)
-        eq = a[i].n == b[i].n && (!a[i].n || memcmp(a[i].p, b[i].p, a[i].n) == 0);
-      const bool whole = out.size() == f.bytes.size() - f.fxOff && memcmp(out.data(), p, out.size()) == 0;
-      same += eq;
-      printf("     reproduce %-40s %5.0f ms: %zu shaders %s%s\n", k.path.c_str(), ms, a.size(),
-             eq ? "byte-identical" : "DIFFER", whole ? ", whole effect identical" : "");
-      if (!eq && firstDiff.empty()) firstDiff = k.path + ": shader bytecode differs";
+      printf("     reproduce: %d sources, %d compiled, %d byte-identical to DCS's cache%s%s; %d stale entries skipped%s%s\n",
+             tried, compiled, same, firstDiff.empty() ? "" : "; first issue: ", firstDiff.c_str(), stale,
+             firstStale.empty() ? "" : ", first: ", firstStale.c_str());
+      Check(tried > 0 && same == tried,
+            "shadow inst: our D3DCompile2 pipeline (fx_5_0, O3, DCS include order) reproduces DCS's cached shaders");
     }
-    printf("     reproduce: %d sources, %d compiled, %d byte-identical to DCS's cache%s%s; %d stale entries skipped%s%s\n",
-           tried, compiled, same, firstDiff.empty() ? "" : "; first issue: ", firstDiff.c_str(), stale,
-           firstStale.empty() ? "" : ", first: ", firstStale.c_str());
-    Check(tried > 0 && same == tried,
-          "shadow inst: our D3DCompile2 pipeline (fx_5_0, O3, DCS include order) reproduces DCS's cached shaders");
   }
+  if (part == 1) return;
 
   // ---- 3. Source edits on the real model sources ----
   if (!srcCopied) {

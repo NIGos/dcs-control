@@ -285,7 +285,7 @@ void Pure() {
   // CSV: header and every row have the same number of columns; the events file too.
   wchar_t tmp[MAX_PATH];
   GetTempPathW(MAX_PATH, tmp);
-  const std::wstring dir = std::wstring(tmp) + L"qv_ftl_csv_test\\";
+  const std::wstring dir = std::wstring(tmp) + L"qv_ftl_csv_test_" + std::to_wstring(GetCurrentProcessId()) + L"\\";  // per process: the suite runs split (qv_shard.h)
   CreateDirectoryW(dir.c_str(), nullptr);
   CloseCsv();
   OpenCsv(dir);

@@ -582,7 +582,7 @@ void RawModelTime() {
 }
 
 void Block() {
-  SetEnvironmentVariableW(L"DCSVR_PERCEPTION_SHM_SUFFIX", L"_contracttest");
+  SetEnvironmentVariableW(L"DCSVR_PERCEPTION_SHM_SUFFIX", (L"_contracttest" + std::to_wstring(GetCurrentProcessId())).c_str());  // per process: the suite runs split (qv_shard.h)
   const bool opened = fctw::OpenBlock();
   dfc::Header* v = fct::g_view.load();
   const std::wstring name = perc_sfx::Name(dfc::block_name);
@@ -648,7 +648,7 @@ int PublishGuarded() {
   }
 }
 void StopRace() {
-  SetEnvironmentVariableW(L"DCSVR_PERCEPTION_SHM_SUFFIX", L"_contractrace");
+  SetEnvironmentVariableW(L"DCSVR_PERCEPTION_SHM_SUFFIX", (L"_contractrace" + std::to_wstring(GetCurrentProcessId())).c_str());  // per process: the suite runs split (qv_shard.h)
   const int64_t freq0 = fct::g_qpcFreq;
   fct::g_hdr = dfc::Header{};
   fct::g_qpcFreq = 0;  // every Publish writes the whole header (no idle once-a-second limit)

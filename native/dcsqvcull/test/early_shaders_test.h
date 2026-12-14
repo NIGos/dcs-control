@@ -428,8 +428,8 @@ void CensusWarpTest() {
     Check(!g_classes[0].cbData[0].empty(), "early: the hinted class's $Globals was read back");
   }
   wchar_t tmp[MAX_PATH];
-  GetTempPathW(MAX_PATH, tmp);
-  g_logDir = tmp;
+  GetCurrentDirectoryW(MAX_PATH - 1, tmp);  // the run's own folder (%TEMP%\qv_test_<pid>): the suite runs split
+  g_logDir = std::wstring(tmp) + L"\\";
   std::string summary;
   Check(WriteCensus(4242, &summary), "early: census file written");
   std::string text;

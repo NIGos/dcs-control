@@ -88,9 +88,10 @@ try {
         # The whole run is kept next to the build, so an intermittent failure can be read afterwards.
         $testLog = Join-Path $build 'ctest-last.log'
         # Two runs: the tests without wall-clock verdicts beside other builds (a shared quiet-lock hold), then the
-        # timing ones (label alone: DcsQvCullTests, its Submit variant, the audio end-to-end test) with the machine to
-        # themselves (msvc.cmd's gate takes the exclusive lock). While the pilot uses the PC the timing run is left
-        # out: the build passes unrecorded, as OFXR's pacing phase.
+        # timing ones (label alone: DcsQvCullTests and its Submit variant, i.e. the suite's timing groups, the audio
+        # end-to-end test) with the machine to themselves (msvc.cmd's gate takes the exclusive lock). The suite's other
+        # groups are in the first run (DcsQvCullTests_s<k>, DcsQvCullTestsSubmit_s<k>). While the pilot uses the PC
+        # the timing run is left out: the build passes unrecorded, as OFXR's pacing phase.
         $timingSkip = Get-TimingSkipReason
         # The checks that could not run here (no DCS, no GPU, ...) are read from ctest's LastTest.log (every test's full
         # output, also the passing ones'). ctest rewrites that file on each run, so it is read after each of the two
@@ -103,7 +104,9 @@ try {
         $skips = [Collections.Generic.List[string]]::new()
         $readSkips = { foreach ($line in @(Get-Content -LiteralPath $lastTest -ErrorAction SilentlyContinue | Where-Object { $_ -match '^\s*SKIP ' })) { $skips.Add($line.Trim()) } }
         Remove-Item -LiteralPath $lastTest -Force -ErrorAction SilentlyContinue
-        & $wrapper ctest --test-dir $build --output-on-failure -LE alone 2>&1 | Tee-Object -FilePath $testLog
+        # Side by side (--parallel): the DcsQvCullTests shards (test/qv_shard.h) and the small programs; LastTest.log
+        # still holds every test's whole output, one after the other.
+        & $wrapper ctest --test-dir $build --output-on-failure -LE alone --parallel (Get-BuildJobs) 2>&1 | Tee-Object -FilePath $testLog
         $testExit = $LASTEXITCODE
         & $readSkips
         if ($testExit -eq 0 -and -not $timingSkip) {

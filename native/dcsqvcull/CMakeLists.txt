@@ -128,13 +128,26 @@ add_custom_target(DcsQvCullAppIni ALL
 add_dependencies(DcsQvCullTests DcsQvCullAppIni)
 set(DCSQV_TEST_DIR ${CMAKE_CURRENT_BINARY_DIR}/test-run)
 file(MAKE_DIRECTORY ${DCSQV_TEST_DIR})
-add_test(NAME DcsQvCullTests COMMAND DcsQvCullTests WORKING_DIRECTORY ${DCSQV_TEST_DIR})
+# The suite runs split (test/qv_shard.h): DcsQvCullTests runs only the groups with a wall-clock verdict (--shard timing,
+# label alone below); DcsQvCullTests_s1..sN the other groups, balanced by their measured time, side by side (ctest
+# --parallel). Together they are the whole suite, each group once. QV_SHARD=all in the environment runs every group in
+# any of them (the suite in one process, as before the split). A shard and its Submit twin run the same groups at the
+# same time: the groups name their temporary files and shared blocks per process.
+set(DCSQV_TEST_SHARDS 6)
+add_test(NAME DcsQvCullTests COMMAND DcsQvCullTests --shard timing WORKING_DIRECTORY ${DCSQV_TEST_DIR})
 set_tests_properties(DcsQvCullTests PROPERTIES PASS_REGULAR_EXPRESSION "\n0 failure\\(s\\)" TIMEOUT 900)  # about 4 min idle; much longer when another game loads the PC
 # The same suite with the f7 d3d11 submission thread ([D3D] SubmitThread) on every device it creates (test_main.cpp
 # subvar): every test's context calls go through the private table, the shadow getters and the deferred releases.
-add_test(NAME DcsQvCullTestsSubmit COMMAND DcsQvCullTests WORKING_DIRECTORY ${DCSQV_TEST_DIR})
+add_test(NAME DcsQvCullTestsSubmit COMMAND DcsQvCullTests --shard timing WORKING_DIRECTORY ${DCSQV_TEST_DIR})
 set_tests_properties(DcsQvCullTestsSubmit PROPERTIES ENVIRONMENT "DCSQV_TEST_SUBMIT=1"
   PASS_REGULAR_EXPRESSION "submit variant: [1-9][0-9]* contexts ran it.*\n0 failure\\(s\\)" TIMEOUT 1200)
+foreach(k RANGE 1 ${DCSQV_TEST_SHARDS})
+  add_test(NAME DcsQvCullTests_s${k} COMMAND DcsQvCullTests --shard ${k}/${DCSQV_TEST_SHARDS} WORKING_DIRECTORY ${DCSQV_TEST_DIR})
+  set_tests_properties(DcsQvCullTests_s${k} PROPERTIES PASS_REGULAR_EXPRESSION "\n0 failure\\(s\\)" TIMEOUT 900)
+  add_test(NAME DcsQvCullTestsSubmit_s${k} COMMAND DcsQvCullTests --shard ${k}/${DCSQV_TEST_SHARDS} WORKING_DIRECTORY ${DCSQV_TEST_DIR})
+  set_tests_properties(DcsQvCullTestsSubmit_s${k} PROPERTIES ENVIRONMENT "DCSQV_TEST_SUBMIT=1"
+    PASS_REGULAR_EXPRESSION "submit variant: [1-9][0-9]* contexts ran it.*\n0 failure\\(s\\)" TIMEOUT 1200)
+endforeach()
 
 # Binaural audio end to end: the payload's audio module on the fake ed_sound image with the real BinauralCore and the
 # core harness's synthetic spherical-head set (native/binaural/test): ITD / ILD trajectory of a circling source, the
@@ -149,7 +162,7 @@ add_test(NAME DcsQvCullAudioE2ETests COMMAND DcsQvCullAudioE2ETests WORKING_DIRE
 set_tests_properties(DcsQvCullAudioE2ETests PROPERTIES PASS_REGULAR_EXPRESSION "\n0 failure\\(s\\)" TIMEOUT 300)
 # Wall-clock verdicts: label alone, so msvc.cmd's ctest gate runs them under the exclusive quiet lock and
 # scripts/build-dcsqvcull.ps1 leaves them out while the pilot uses the PC. DcsQvCullTests (and its Submit variant)
-# holds about a dozen ungated time checks (ownship matcher < 5 ms, OVL idle end < 50 us, R90 log p99 < 50 us, frame A/B
+# runs the suite's groups with ungated time checks (QvTimingGroup in test_main.cpp), among them (ownship matcher < 5 ms, OVL idle end < 50 us, R90 log p99 < 50 us, frame A/B
 # ON < OFF per pair, prefetch spin 0.5-2 ms, log writer kick < 100 ms, shadow plan wait < 10 ms, R97 cost < full/4);
 # DcsQvCullAudioE2ETests: the module's wall-clock p99 <= 2.5 ms, the room's <= 0.5 ms, no budget back-off.
 set_tests_properties(DcsQvCullTests DcsQvCullTestsSubmit DcsQvCullAudioE2ETests PROPERTIES LABELS alone)

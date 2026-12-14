@@ -1025,11 +1025,12 @@ void LateHead() {
   Check(nowMissing && usedMissing && clamped,
         "audio late head tracking: no translation unless both poses have a position; a jump over 30 cm is clamped to 30 cm");
   // End to end: the pose ring under a test suffix.
-  SetEnvironmentVariableW(L"DCSVR_PERCEPTION_SHM_SUFFIX", L"_audiotest");
+  const std::wstring headSuffix = L"_audiotest" + std::to_wstring(GetCurrentProcessId());  // per process: the suite runs split (qv_shard.h)
+  SetEnvironmentVariableW(L"DCSVR_PERCEPTION_SHM_SUFFIX", headSuffix.c_str());
   Rig r;
   RigUp(r, "[Audio]\r\nBinaural=1\r\nLateHeadTracking=1\r\n");
   dcsvr_headpose::SharedBlock writer;
-  const bool mapped = writer.open(L"_audiotest");
+  const bool mapped = writer.open(headSuffix.c_str());
   LARGE_INTEGER f, qn;
   QueryPerformanceFrequency(&f);
   if (mapped) dcsvr_headpose::InitWriter(writer.get(), f.QuadPart, GetCurrentProcessId(), 0);

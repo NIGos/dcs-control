@@ -74,7 +74,7 @@ inline void PureTests() {
   {
     wchar_t tmp[MAX_PATH];
     GetTempPathW(MAX_PATH, tmp);
-    const std::wstring ini = std::wstring(tmp) + L"qv_r42_color_test.ini";
+    const std::wstring ini = std::wstring(tmp) + L"qv_r42_color_test_" + std::to_wstring(GetCurrentProcessId()) + L".ini";  // per process: the suite runs split (qv_shard.h)
     WritePrivateProfileStringW(L"ColorEnhanced", L"Saturation", L"1.3", ini.c_str());
     WritePrivateProfileStringW(L"ColorEnhanced", L"Slope", L"0.95", ini.c_str());
     WritePrivateProfileStringW(L"ColorEnhanced", L"NightFloor", L"0.5", ini.c_str());
@@ -521,7 +521,7 @@ inline void R50PureTests() {
           "R50: night vision and glare on in Enhanced (night vision sun-gated; glare since R55), both off in Fix");
     wchar_t tmp[MAX_PATH];
     GetTempPathW(MAX_PATH, tmp);
-    const std::wstring ini = std::wstring(tmp) + L"qv_r50_color_test.ini";
+    const std::wstring ini = std::wstring(tmp) + L"qv_r50_color_test_" + std::to_wstring(GetCurrentProcessId()) + L".ini";  // per process: the suite runs split (qv_shard.h)
     WritePrivateProfileStringW(L"ColorEnhanced", L"NightVision", L"0", ini.c_str());
     WritePrivateProfileStringW(L"ColorEnhanced", L"NightVisionStrength", L"2", ini.c_str());
     WritePrivateProfileStringW(L"ColorEnhanced", L"NightVisionPhotopic", L"0.001", ini.c_str());

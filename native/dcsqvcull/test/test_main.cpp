@@ -656,10 +656,14 @@ void UseTempOutputDir() {
   atexit(&CleanTestOutDir);
 }
 
+#include "qv_shard.h"  // QV_SHARD / --shard: the suite split over processes (QvGroup)
+
 #ifdef QV_TEST_NO_MAIN
 int TestMain() {
+  int argc = 0;
+  char** argv = nullptr;
 #else
-int main() {
+int main(int argc, char** argv) {
   qvcost::g_testForce = true;
   qvcost::g_on = true;  // the tests of the cost lines, timers and counters run with [Log] CostTiming=1 (their default off is ohtest::Run)
 #endif
@@ -694,6 +698,7 @@ int main() {
   r90::NoteRingAtLoad();  // R115 (L2): the async log ring before any test (checked in r90::AsyncLog)
   StartTestLoad();
   subvar::Start();  // DCSQV_TEST_SUBMIT=1: the suite's [D3D] SubmitThread way
+  qvshard::Init(argc, argv);  // QV_SHARD / --shard (qv_shard.h); the *_ONLY switches below run as they always did
   // QV_R146_ONLY=1: only the R146 proxy tests (after the split filter's, which they build on).
   if (getenv("QV_R146_ONLY")) {
     sftest::Run();
@@ -1146,17 +1151,22 @@ int main() {
     return g_fail ? 1 : 0;
   }
   potest::EarlyFixationTick();  // R107: before any test maps GraphicsCore.dll (perception_only_test.h)
-  lptest::Run();  // R107: app-parsed log phrases
-  fnvtest::Run();  // src/fnv.h: known answers for every call site that uses it
-  iktest::Run();  // R107: the app's ini keys, retired keys
-  audiotest::Run();  // binaural audio module
+  if (QvGroup("lptest")) lptest::Run();  // R107: app-parsed log phrases
+  if (QvGroup("fnvtest")) fnvtest::Run();  // src/fnv.h: known answers for every call site that uses it
+  if (QvGroup("iktest")) iktest::Run();  // R107: the app's ini keys, retired keys
+  if (QvTimingGroup("audiotest")) audiotest::Run();  // binaural audio module
   // The cache prewarm compiles on the workers whenever they idle: off for the suite (counts of D3DCompile calls
   // would depend on timing); "shadow inst prewarm" turns it on for its own worker.
   shadowinst::g_prewarmOn = false;
-  scdtest::Run();  // the shader cache's folder, worker count and disk caps
-  r142test::Run();  // R142: ini reload diff and engine key set (the LoadConfig kill-switch checks: "R142 reload")
+  if (QvGroup("scdtest")) scdtest::Run();  // the shader cache's folder, worker count and disk caps
+  if (QvGroup("r142test")) r142test::Run();  // R142: ini reload diff and engine key set (the LoadConfig kill-switch checks: "R142 reload")
   alignas(64) static uint8_t periph[0x700], focus[0x700];
   Vec3 eye{1000.0, 50.0, -2000.0}, fwd{0, 0, 1}, up{0, 1, 0};
+  // The views and volumes the group "frustum" builds and the groups "shadow caster" and "saccade" read (they run in
+  // its process: qvshard::GroupWith).
+  alignas(64) static uint8_t vols[4][0x700];
+  std::vector<ViewInfo> views;
+  if (QvGroup("frustum")) {
   MakeFrustum(periph, eye, fwd, up, -1.2, 1.0, -1.1, 1.0, 0.05, 20000);  // ~50 deg half
   MakeFrustum(focus, eye, fwd, up, -0.30, 0.30, -0.28, 0.30, 0.05, 20000);  // ~17 deg half
 
@@ -1211,7 +1221,6 @@ int main() {
         "exclusion list layout");
 
   // Classification over a fake CollectionInfo array: L periph, R periph, L focus, R focus.
-  alignas(64) static uint8_t vols[4][0x700];
   Vec3 eyeR = eye + Vec3{0.064, 0, 0};
   MakeFrustum(vols[0], eye, fwd, up, -1.2, 1.0, -1.1, 1.0, 0.05, 20000);
   MakeFrustum(vols[1], eyeR, fwd, up, -1.0, 1.2, -1.1, 1.0, 0.05, 20000);
@@ -1223,7 +1232,6 @@ int main() {
     *reinterpret_cast<uint8_t**>(infos + i * kCollectionInfoStride + kCiClipVolume) = vols[i];
   *reinterpret_cast<uint16_t*>(infos + 4 * kCollectionInfoStride) = 8;  // non-main pass
   *reinterpret_cast<uint8_t**>(infos + 4 * kCollectionInfoStride + kCiClipVolume) = vols[0];
-  std::vector<ViewInfo> views;
   Patch patches[16];
   int pairs = 0, patched = 0;
   g_enabled = true;
@@ -1237,10 +1245,11 @@ int main() {
   Check(v0 != vols[0] && *reinterpret_cast<uint64_t*>(v0 + kVolExclSize) == 1, "periph volume swapped");
   for (int i = 0; i < patched; ++i) *reinterpret_cast<uint8_t**>(patches[i].slot) = patches[i].original;
   Check(*reinterpret_cast<uint8_t**>(infos + kCiClipVolume) == vols[0], "restore");
+  }
 
   // Frame heap slabs: a fake TFrameMemoryHeap<1> with the original's bump
   // semantics (aligned size, xadd on +0x18, null past +0x10).
-  {
+  if (QvGroup("frame heap")) {
     struct FakeHeap {
       uint8_t* base;
       uint64_t pad;
@@ -1378,7 +1387,7 @@ int main() {
 
   // Pose sweep: yaw rotation of returned views keeps unit quaternions and
   // rotates positions about Y; nothing changes when off.
-  {
+  if (QvTimingGroup("pose sweep")) {
     struct Fake {
       static int32_t Locate(void*, const void*, void*, uint32_t cap, uint32_t* count, uint8_t* views) {
         *count = 2;
@@ -1428,6 +1437,7 @@ int main() {
   }
 
   // Pacer MWAITX stub: called with rsi = flags, the way the patched loop does.
+  if (QvTimingGroup("pacer mwaitx")) {
   if (pacer::HasMonitorx()) {
     auto* mem = static_cast<uint8_t*>(VirtualAlloc(nullptr, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
     // caller: push rsi; mov rsi, rcx; call stub (rel32); pop rsi; ret
@@ -1493,13 +1503,14 @@ int main() {
   } else {
     printf("     pacer stub: CPU has no MONITORX, test skipped\n");
   }
+  }
 
   // Allocator slabs: a fake StructBufferManager with the original semantics
   // (page search 0xc1b0, locked bump 0xbf30, reset slot 7). Many threads
   // allocate; no two allocations may overlap within a generation, every
   // result must match its (page, index) out-parameters, and the reset must
   // invalidate every slab.
-  {
+  if (QvGroup("allocator slabs")) {
     struct FakeMgr {
       void* vt;
       uint8_t* begin;
@@ -1608,7 +1619,7 @@ int main() {
 
   // Shadow caster tightening: no caster whose shadow can reach a view may be
   // removed, and some casters must be removed.
-  {
+  if (QvGroupWith("shadow caster", "frustum")) {
     g_enabled = false;
     const Vec3 L = Normalize(Vec3{0.3, -0.7, 0.6});
     auto basis = [&](double rot, Vec3& X, Vec3& Y) {
@@ -1730,7 +1741,7 @@ int main() {
   }
 
   // Saccade detection: same views twice = no hold, moved focus = hold.
-  {
+  if (QvGroupWith("saccade", "frustum")) {
     g_cfg.saccadeDeg = 1.0;
     g_cfg.saccadeHoldFrames = 6;
     Check(!UpdateGazeAndCheckHold(views), "first frame no hold");
@@ -1744,6 +1755,7 @@ int main() {
   }
 
   // Real Scene.dll: exports and vtable slot.
+  if (QvGroup("scene dll")) {
   HMODULE scene = dcsinstall::LoadBinary(L"Scene.dll");
   if (!dcsinstall::Found())
     dcsinstall::Skip("map Scene.dll");
@@ -1754,8 +1766,9 @@ int main() {
     void* fn = reinterpret_cast<void*>(GetProcAddress(scene, kCollectExport));
     Check(vt && fn && vt[kCollectSlot] == fn, "vtable slot 3 == collectSceneObjectsRenderables");
   }
+  }
   // Benchmark: synthetic frames, ON is 10% cheaper.
-  {
+  if (QvTimingGroup("benchmark")) {
     LARGE_INTEGER f;
     QueryPerformanceFrequency(&f);
     g_qpcToUs = 1e6 / static_cast<double>(f.QuadPart);
@@ -1780,8 +1793,8 @@ int main() {
     frames.join();
     Check(g_enabled.load(), "bench restores previous state");
   }
-  // Profiler: a busy thread must show up with a multi-frame stack.
-  {
+  // Profiler: a busy thread must show up with a multi-frame stack (on a loaded machine it may get no sample: SKIP).
+  if (QvTimingGroup("profiler")) {
     std::atomic<bool> stop{false};
     std::thread busy([&] {
       volatile double x = 1.0;
@@ -1829,7 +1842,7 @@ int main() {
       Check(found && hasExe, "profiler sampled the busy thread");
   }
   // Timer cache: the hook only reads the cached value, refreshed by the updater.
-  {
+  if (QvTimingGroup("timer cache")) {
     // Real-timer calls are counted per thread: the hook path (this thread)
     // must make none, whatever the updater does meanwhile. The updater's
     // progress is waited for with a deadline, never a fixed sleep (a loaded
@@ -2108,7 +2121,7 @@ int main() {
   }
 
   // D3D11 meter on a real device: redundancy and hazard invalidation.
-  {
+  if (QvGroup("d3d11 meter")) {
     ID3D11Device* dev = nullptr;
     ID3D11DeviceContext* ctx = nullptr;
     D3D_FEATURE_LEVEL fl = D3D_FEATURE_LEVEL_11_0;
@@ -2156,7 +2169,7 @@ int main() {
   }
 
   // Shadow texture skip: pure helpers.
-  {
+  if (QvGroup("shadow tex pure")) {
     using namespace shadowtex;
     Check(NameRefers("Diffuse", "Diffuse") && NameRefers("Arr", "Arr[1]") && NameRefers("s", "s.tex") &&
               !NameRefers("Diffuse", "DiffuseMap") && !NameRefers("Diffuse", "diffuse") &&
@@ -2281,12 +2294,12 @@ int main() {
   }
 
   // G-buffer batching build checks, before the next block patches NGModel's image.
-  gbbtest::BuildChecks();
+  if (QvGroup("gbbtest build")) gbbtest::BuildChecks();
 
   // Shadow texture skip: the C copy of ModelMaterialMT slot 5 against the real
   // machine code of a supported NGModel.dll (loaded without imports; its IAT
   // entries, globals and the submit are redirected to fakes).
-  {
+  if (QvGroup("shadow tex ngmodel")) {
     using namespace stx;
     HMODULE ngm = dcsinstall::LoadBinary(L"NGModel.dll");
     HMODULE dxm = dcsinstall::LoadBinary(L"dx11backend.dll");
@@ -2526,213 +2539,222 @@ int main() {
   }
 
   // Shadow instancing stage 1 (shadow_inst.h): FX11 parser, compile pipeline,
-  // source edits, runtime path, install/unload.
-  sitest::Run();
+  // source edits, runtime path, install/unload. Two groups (the longest of the suite): sections 1-2, then 3-7.
+  if (QvGroup("sitest 1")) sitest::Run(1);
+  if (QvGroup("sitest 2")) sitest::Run(2);
   // Shadow texture skip masks from shadow_inst's (a) compiles.
-  sttest::Run();
+  if (QvGroup("sttest")) sttest::Run();
   // G-buffer instancing stage 1 (R13): model_vs variants, checks 1-4, gate.
-  gbtest::Run();
-  sbtest::Run();
-  sptest::Run();
-  putest::Run();
-  dutest::Run();
-  gbbtest::Run();
+  if (QvGroup("gbtest")) gbtest::Run();
+  if (QvGroup("sbtest")) sbtest::Run();
+  if (QvTimingGroup("sptest")) sptest::Run();
+  if (QvGroup("putest")) putest::Run();
+  if (QvGroup("dutest")) dutest::Run();
+  if (QvGroup("gbbtest")) gbbtest::Run();
   // Split-path redundant-state filter (R15 F5) on a real device through fake dx11backend sites.
-  sftest::Run();
+  if (QvGroup("sftest")) sftest::Run();
   // R146: the split filter and table writes under a device proxy (ReShade, GitHub dcs-control#8).
-  r146test::Run();
+  if (QvGroup("r146test")) r146test::Run();
   // GitHub dcs-control#61: the DLSS masks refused under a D3D wrapper, the hook cycle guard, CreateFeature's flags.
-  r61test::Run();
+  if (QvGroup("r61test")) r61test::Run();
   // The context table guard: ChainFast / ShaderFast / the hot-air watch / fixation depth with SplitFilter off (WARP).
-  ctxguardtest::Run();
-  ctxguardtest::ForeignRearmTests();  // F1: no re-arm over another program's hook
+  if (QvGroup("ctxguardtest")) {
+    ctxguardtest::Run();
+    ctxguardtest::ForeignRearmTests();  // F1: no re-arm over another program's hook
+  }
   // Deferred-context recording infrastructure (R15 A1): bit-exact cascade, state restore, pool.
-  drtest::Run();
-  drtest::RunEmulated();  // [Model] RecordersEmulatedLists: the CB ring on WARP's emulated command lists
+  if (QvGroup("drtest")) {
+    drtest::Run();
+    drtest::RunEmulated();  // [Model] RecordersEmulatedLists: the CB ring on WARP's emulated command lists
+  }
   // Shadow recorder (R17 S1-S3): mesh fields, tables, reflection, probe checks, jobs, device record vs stock.
-  srtest::Run();
+  if (QvGroup("srtest")) srtest::Run();
   // GPU pass timing: analysis on synthetic ticks, then ring readback and op counts on a real device.
-  gpttest::Run();
+  if (QvTimingGroup("gpttest")) gpttest::Run();
   // W1 water skip: the gate, recorded live frames through it, the predicated block on a device with fake passes.
-  w1test::Run();
+  if (QvGroup("w1test")) w1test::Run();
   // F9 water sample merge: containment geometry, merge decisions, version guard, logic wait, log lines.
-  wmtest::Run();
+  if (QvGroup("wmtest")) wmtest::Run();
   // G-buffer recorder S0 counters (R18): segments, gates, item walk, guard masks, setup probe and Execute(TRUE).
-  grctest::Run();
+  if (QvGroup("grctest")) grctest::Run();
   // G-buffer recorder (R18 S1-S3): texture table, keys, jobs, restores, device segments vs stock.
-  grtest::Run();
-  gbcktest::Run();  // cockpit and execution identity (R24)
+  if (QvGroup("grtest")) {
+    grtest::Run();
+    gbcktest::Run();  // cockpit and execution identity (R24)
+  }
   // Synthetic pose (sweep with hold/taxi) and the view profile (bounds, spikes, aggregation, GPU light mode).
-  vptest::Run();
+  if (QvTimingGroup("vptest")) vptest::Run();
   // Frame-start bubble attribution and runnable threads (R22 E1, E3): classes, segments, snapshots, gate, live probes.
-  fsttest::Run();
+  if (QvTimingGroup("fsttest")) fsttest::Run();
   // DCS 2.9.33: a PE stamp alone gives no layout; the installed NGModel / GraphicsCore / Visualizer resolve by content.
-  d2933test::Run();
-  rstest::Run();  // update-robust wave 0
-  rs1test::Run();  // update-robust S1: NGModel by content
-  rs2test::Run();  // update-robust S2 (Visualizer)
-  s3test::Run();  // update-robust S3: GraphicsCore mutation tests
-  rs45test::Run();  // update-robust wave 1 S4/S5 (Scene + dx11backend levers by content)
-  rw1btest::Run();  // update-robust wave 1 remainder (integration round)
-  rw2test::Run();  // update-robust wave 2 (the levers left on reloc.h)
-  rwmtest::Run();  // robust/water-merge (F9 water merge, logic wait)
-  rs6test::Run();  // update-robust S6 (scene layout, overlay camera sites)
-  rs7test::Run();  // update-robust S7 (task timing, join tail, direct upload, FX Apply, forward, terrain, motion)
-  rreport::Run();  // the refusal line names every refusing dependency; the offline resolve report
+  if (QvGroup("d2933test")) d2933test::Run();
+  if (QvGroup("rstest")) rstest::Run();  // update-robust wave 0
+  if (QvGroup("rs1test")) rs1test::Run();  // update-robust S1: NGModel by content
+  if (QvGroup("rs2test")) rs2test::Run();  // update-robust S2 (Visualizer)
+  if (QvGroup("s3test")) s3test::Run();  // update-robust S3: GraphicsCore mutation tests
+  if (QvGroup("rs45test")) rs45test::Run();  // update-robust wave 1 S4/S5 (Scene + dx11backend levers by content)
+  if (QvGroup("rw1btest")) rw1btest::Run();  // update-robust wave 1 remainder (integration round)
+  if (QvGroup("rw2test")) rw2test::Run();  // update-robust wave 2 (the levers left on reloc.h)
+  if (QvGroup("rwmtest")) rwmtest::Run();  // robust/water-merge (F9 water merge, logic wait)
+  if (QvGroup("rs6test")) rs6test::Run();  // update-robust S6 (scene layout, overlay camera sites)
+  if (QvGroup("rs7test")) rs7test::Run();  // update-robust S7 (task timing, join tail, direct upload, FX Apply, forward, terrain, motion)
+  if (QvGroup("rreport")) rreport::Run();  // the refusal line names every refusing dependency; the offline resolve report
   // VRAM census: format sizes, pinned-view rules, summary, device create hooks and refcounts.
-  vctest::Run();
+  if (QvGroup("vctest")) vctest::Run();
   // Pass flush: Flush decisions per mask bit, paired A/B statistics, Flush through the execute hook on a device.
-  pftest::Run();
+  if (QvGroup("pftest")) pftest::Run();
   // Forward recorder S0 counters (R21): pass kinds, FX pass index, rule flags, segments, gates, item walk.
-  frctest::Run();
+  if (QvGroup("frctest")) frctest::Run();
   // A5 forward split ([Suite] ForwardSplit): categories, views, window difference, line, fake items.
-  fstest::Run();
+  if (QvGroup("fstest")) fstest::Run();
   // setShaderResources identical-tail trim (R15 F2): fake caches vs the 0x1ac20 transcription, real device via fake sites.
 #if DCSQV_DEV_SRVTRIM
-  strtest::Run();
+  if (QvGroup("strtest")) strtest::Run();
 #endif
   // FX pass Apply repeat counter and lean Apply (A3): refusal reasons, compares, real dx11backend Apply vs lean.
-  fxstest::Run();
+  if (QvGroup("fxstest")) fxstest::Run();
   // DcsQvCull_Status word (status_word.h): bit layout, feature counting, loader/payload handover.
-  swtest::Run();
+  if (QvGroup("swtest")) swtest::Run();
   // Terrain prefetch fix: modes, window, spin guard, unload/reload safety, old dxgi2 fix take-over, log line.
-  pfxtest::Run();
-  plodtest::Run();
+  if (QvTimingGroup("pfxtest")) pfxtest::Run();
+  if (QvGroup("plodtest")) plodtest::Run();
   // Robustness round (2026-10-11): payload stop ordering, UTF-8 log lines, recorder start race, ...
-  rbtest::Run();
-  lstest::Run();
+  if (QvGroup("rbtest")) rbtest::Run();
+  if (QvTimingGroup("lstest")) lstest::Run();
   // R30: frame sampler, CPU/GPU-bound detector, governor hysteresis and stages, pause/resume, status bits, log lines.
-  govtest::Run();
+  if (QvGroup("govtest")) govtest::Run();
   // Field report 0.5.5: DCS exit race (loader freed under the payload), mission restart during a recorder job.
-  extest::Run();
+  if (QvGroup("extest")) extest::Run();
   // Depth boost: fixation depth (layout, seq guard, projection, window, summary, WARP pipeline, state restore).
-  fdtest::Run();
+  if (QvGroup("fdtest")) fdtest::Run();
   // Scene-cut reset for the bundled Quad Views (detector sequences, export seam).
-  sctest::Run();
+  if (QvGroup("sctest")) sctest::Run();
   // Far depth engine export (contract layout, CPU gProj capture, WARP copy/push, gating, ring, release, hot reload).
-  fartest::Run();
-  dttest::Run();  // f7 item H
+  if (QvGroup("fartest")) fartest::Run();
+  if (QvGroup("dttest")) dttest::Run();  // f7 item H
   // 0.7 three views: the fill inside the engine (WARP).
-  tvtest::Run();
+  if (QvGroup("tvtest")) tvtest::Run();
   // R65 cockpit mask export (contract, layout, WARP max filter vs CPU, sample points, xrEndFrame commit, reader fence).
-  mask65test::Run();
+  if (QvGroup("mask65test")) mask65test::Run();
   // Cockpit at the true eye distance (R31 option 3: patch math, matcher, upload filter, WARP pipeline, stencil split, off path).
-  cktest::Run();
-  cktest::r128t::Run(false);  // R128: cockpit ipd's dormant mode (exactness against the full work, first boosted frame)
+  if (QvTimingGroup("cktest")) cktest::Run();
+  if (QvGroup("cktest::r128t")) cktest::r128t::Run(false);  // R128: cockpit ipd's dormant mode (exactness against the full work, first boosted frame)
   // [General] PerceptionOnly: no engine module, the perception features, status 0, keys inert, dual camera status.
-  potest::Run();
+  if (QvGroup("potest")) potest::Run();
   // R33 far shadow cascade cache: census-matrix math, refresh/reuse decisions, caster lists, WARP replica of the pass.
-  cctest::Run();
+  if (QvGroup("cctest")) cctest::Run();
   // R34 shorter culling chains: variants vs CPU transcription and stock stand-ins, hook path, live check, shutdown.
-  cftest::Run();
+  if (QvGroup("cftest")) cftest::Run();
   // Audit A2/B4: the focus-chain census's compare logic (focus list = filtered periphery list).
-  cdtest::Run();
+  if (QvGroup("cdtest")) cdtest::Run();
   // R36 wider grids for single-SM kernels: variants vs stock stand-ins, identification by output, Dispatch hook.
-  shfasttest::Run();
+  if (QvGroup("shfasttest")) shfasttest::Run();
   // Faster object culling: addsubobjects live grid (pure parts, WARP exactness, identification, hook path, verify latch).
-  asubtest::Run();
+  if (QvGroup("asubtest")) asubtest::Run();
   // R37 [Night]: opt-in night darkening through DCS's tone mapper (pure parts, hook on a fake module, build checks).
-  nttest::Run();
+  if (QvGroup("nttest")) nttest::Run();
   // R40 [Color]: opt-in post-tonemap grading, pure parts (all keys default 0 = identity).
-  cgtest::Run();
+  if (QvGroup("cgtest")) cgtest::Run();
   // R42 [Color] Mode (Fix / Enhanced): parameters, CPU reference, the pixel shader swap on WARP (default off).
-  cmtest::Run();
-  r111test::Run();  // R111: PanelGamut (after the R42 tests: same WARP rig helpers)
-  r122test::Run();  // R122: per-view DLSS preset ([DLSS] keys; fake NGX core and NvAPI, no driver call)
+  if (QvTimingGroup("cmtest")) {
+    cmtest::Run();
+    r111test::Run();  // R111: PanelGamut (after the R42 tests: same WARP rig helpers)
+  }
+  if (QvGroup("r122test")) r122test::Run();  // R122: per-view DLSS preset ([DLSS] keys; fake NGX core and NvAPI, no driver call)
 #if DCSQV_DEV_RESEARCH
-  r123test::Run();  // R123: focus twin ([Model] FocusTwin; census TerrainContexts, WARP pipeline byte-exact vs stock)
+  if (QvGroup("r123test")) r123test::Run();  // R123: focus twin ([Model] FocusTwin; census TerrainContexts, WARP pipeline byte-exact vs stock)
 #endif
-  r126test::Run();  // R126: lossless overhead speed-ups (cost scopes on the TSC, MatchWorld)
-  ohtest::Run();  // overhead audit 2026-12-08: [Log] CostTiming gates (default off)
-  r130test::Run();  // R130: DLSS feature lifetime instrumentation ([DLSS] Instrument; fake NGX core, read-only)
-  r132test::Run();  // R132: opt-in release of idle DLSS sets ([DLSS] ReleaseIdleSets; fake NGX core)
-  dlsspartstest::Run();  // the DLSS parts on their own ([DLSS] EdgeRepair vs the injection; pure, no GPU)
-  dlssbench::Run();  // the DLSS repair / injection shaders on WARP (synthetic frames through drep::After / Before)
-  drqtest::Run();  // the DLSS repair's quality fixes on a CPU reference of its age pass and weight (+ the shaders compile)
-  dlsscosttest::Run();   // the DLSS repair's cost round (tiles, in-place read, R16F depth, shaders on WARP)
-  dlsslifetest::Run();   // the DLSS repair's idle release (B1) and DLSS 5 colour transfer (A2, WARP)
-  dlssval::Run();        // the DLSS improvements offline: off path = 0.7.3, mask replays through the draw hooks, lifecycle (fake NGX)
-  rtlean::Run();         // render-thread efficiency round: each [D3D] RtLeanOff lever equals the old code
-  srt2test::Run();       // small RT 2: RtLeanOff 512 / 1024 / 2048 / 4096 each equal the old code
-  phygtest::Run();       // payload hygiene: RtLeanOff 16384 / 32768 and the off-thread levers each equal the old code
-  treestest::Run();      // N4: distant trees by what limits (pure rule on synthetic seconds, perf_mon wiring)
-  ipdsparsetest::Run();  // extended IPD dormancy (CockpitIpdLearnSparse) and the R2 / sparse keys' defaults
-  fabtest::Run();        // [Bench] FrameAb: frame-block A/B (scheduler, statistics, render-thread entry, worker run)
-  diagtest::Run();       // [Diag] field instruments (G3 black box, G8b frame marks, B1 terrain items, G6 terrain phases)
-  fbtest::Run();         // [Log] FrameBudget: buckets on synthetic TSC, residual, line v=1, guard, wiring
-  contracttest::Run();   // [Contract] frame contract (views, passes, content time, events, self-checks, block)
-  dlssperf::Run();       // the DLSS repair's tone pass skips only tiles no blend reads (shipped vs every tile, WARP, bit for bit)
-  r133test::Run();  // R133: the recorder's motion vectors (exec-time freshness on WARP, the verify's bracket, dump)
+  if (QvTimingGroup("r126test")) r126test::Run();  // R126: lossless overhead speed-ups (cost scopes on the TSC, MatchWorld)
+  if (QvTimingGroup("ohtest")) ohtest::Run();  // overhead audit 2026-12-08: [Log] CostTiming gates (default off)
+  if (QvGroup("r130test")) r130test::Run();  // R130: DLSS feature lifetime instrumentation ([DLSS] Instrument; fake NGX core, read-only)
+  if (QvGroup("r132test")) r132test::Run();  // R132: opt-in release of idle DLSS sets ([DLSS] ReleaseIdleSets; fake NGX core)
+  if (QvGroup("dlsspartstest")) dlsspartstest::Run();  // the DLSS parts on their own ([DLSS] EdgeRepair vs the injection; pure, no GPU)
+  if (QvGroup("dlssbench")) dlssbench::Run();  // the DLSS repair / injection shaders on WARP (synthetic frames through drep::After / Before)
+  if (QvGroup("drqtest")) drqtest::Run();  // the DLSS repair's quality fixes on a CPU reference of its age pass and weight (+ the shaders compile)
+  if (QvGroup("dlsscosttest")) dlsscosttest::Run();   // the DLSS repair's cost round (tiles, in-place read, R16F depth, shaders on WARP)
+  if (QvGroup("dlsslifetest")) dlsslifetest::Run();   // the DLSS repair's idle release (B1) and DLSS 5 colour transfer (A2, WARP)
+  if (QvGroup("dlssval")) dlssval::Run();        // the DLSS improvements offline: off path = 0.7.3, mask replays through the draw hooks, lifecycle (fake NGX)
+  if (QvGroup("rtlean")) rtlean::Run();         // render-thread efficiency round: each [D3D] RtLeanOff lever equals the old code
+  if (QvGroup("srt2test")) srt2test::Run();       // small RT 2: RtLeanOff 512 / 1024 / 2048 / 4096 each equal the old code
+  if (QvTimingGroup("phygtest")) phygtest::Run();       // payload hygiene: RtLeanOff 16384 / 32768 and the off-thread levers each equal the old code
+  if (QvGroup("treestest")) treestest::Run();      // N4: distant trees by what limits (pure rule on synthetic seconds, perf_mon wiring)
+  if (QvGroup("ipdsparsetest")) ipdsparsetest::Run();  // extended IPD dormancy (CockpitIpdLearnSparse) and the R2 / sparse keys' defaults
+  if (QvTimingGroup("fabtest")) fabtest::Run();        // [Bench] FrameAb: frame-block A/B (scheduler, statistics, render-thread entry, worker run)
+  if (QvGroup("diagtest")) diagtest::Run();       // [Diag] field instruments (G3 black box, G8b frame marks, B1 terrain items, G6 terrain phases)
+  if (QvGroup("fbtest")) fbtest::Run();         // [Log] FrameBudget: buckets on synthetic TSC, residual, line v=1, guard, wiring
+  if (QvGroup("contracttest")) contracttest::Run();   // [Contract] frame contract (views, passes, content time, events, self-checks, block)
+  if (QvGroup("dlssperf")) dlssperf::Run();       // the DLSS repair's tone pass skips only tiles no blend reads (shipped vs every tile, WARP, bit for bit)
+  if (QvGroup("r133test")) r133test::Run();  // R133: the recorder's motion vectors (exec-time freshness on WARP, the verify's bracket, dump)
 #if DCSQV_DEV_RESEARCH
-  vrstest::Run();   // R139: the measure-only VRS probe ([Suite] VrsProbe; pure parts, WARP with a fake NvAPI)
+  if (QvGroup("vrstest")) vrstest::Run();   // R139: the measure-only VRS probe ([Suite] VrsProbe; pure parts, WARP with a fake NvAPI)
 #endif
-  peptest::Run();   // per-eye pass stage 0: exact focus rows, the vertex-shader clone against stock on WARP, the census
+  if (QvGroup("peptest")) peptest::Run();   // per-eye pass stage 0: exact focus rows, the vertex-shader clone against stock on WARP, the census
 #if DCSQV_DEV_RESEARCH
-  pepltest::Run();  // per-eye pass stage 2: the live captures' pure parts (views from TerrainContexts, C2 / C4 / C5 / C7 verdicts)
+  if (QvGroup("pepltest")) pepltest::Run();  // per-eye pass stage 2: the live captures' pure parts (views from TerrainContexts, C2 / C4 / C5 / C7 verdicts)
 #endif
-  shelvedtest::Run();  // the shelved research code: stand-ins in the shipped build (build_flags.h)
-  vfxtest::Run();
+  if (QvGroup("shelvedtest")) shelvedtest::Run();  // the shelved research code: stand-ins in the shipped build (build_flags.h)
+  if (QvGroup("vfxtest")) vfxtest::Run();
   // R39 [Threads]: worker placement off DCS's exclusive render core (all keys default 0), census queries.
-  tptest::Run();
+  if (QvGroup("tptest")) tptest::Run();
   // R52: per-frame timeline / pose probe / event log (measure only, keys default 0), placement re-check cadence.
-  ftltest::Run();
+  if (QvGroup("ftltest")) ftltest::Run();
   // R59 bug-fix sweep 2.
-  r59stop::Run();
-  r59map::Run();
-  r59pre::Run();
-  r59helmet::Run();
-  r59tls::Run();
-  r59xr::Run();
-  r59pflog::Run();
-  r62dev::Run();  // R62 contract bug-fix sweep (native side)
-  r62log::Run();
-  r62gbl::Run();
-  r62fx::Run();
-  r62nt::Run();
-  r63scene::Run();  // R63 joint bug-fix sweep 2 (native side)
-  r63sr::Run();
-  r63tick::Run();
-  r63big::Run();
-  r63lua::Run();
-  r63env::Run();
-  r77::Run();  // R77 uncovered-bugfix round (native side)
-  r79::Run();  // R79 suffix rule: a suffixed run opens every block under the suffixed names
-  agltest::Run();  // Depth boost's low-altitude gate: [Perception] AltitudeExport
-  r83::Run();  // R83 (R82 D1): miss accounting decides "due" from the state the swap goes by
-  r90::Run();  // R90: lossless hitch fixes
-  r93::Run();  // R93: async log start burst and render-thread no-I/O; FrameTimeline with the cockpit mask export
-  r10xr::Run();  // r10: submission-thread OpenXR wrapper and our OpenXR hooks in both install orders (flight 20261210-0810 kill)
-  regress07test::Run();  // regress-07: recorder lines without frames, gbuffer inst selection check names
-  r94::Run();  // R94: SymbologyTrace (dev live HUD trace)
-  r95test::Run();  // R95: the symbology emission export (last: it installs and stops the cockpit mask export itself)
-  r97test::Run();  // R97: its fixes after the first live run
-  r99test::Run();  // R99: the pose hook by displayTime; the symbology replay stage's cost
-  r101test::Run();  // R101: the learnt HUD field recovers after a bank
-  r64test::Run();  // GitHub #64: the helmet's symbology alone for frame generation (cut windows)
-  r144test::Run();  // R144: after the allocator test (it reads the global allocate counters)
-  mktest::Run();  // the measurement kit's pure parts (perf audit 2026-11-10)
-  bsgate::Run();  // blind-spot audit B3: bench / census gating
-  pctest::Run();  // audit B6 periphery instance census
-  gatest::Run();  // GPU map (G1): between-pass gap attribution analysis
-  pidenttest::Run();  // audit 2026-12-14: pass identities, reports after the pass objects are freed or reused, timestamps mode
-  gaptest::Run();  // GPU map (G1): draw classes, ablation schedule, block rows, W2 (WARP)
-  estest::Run();  // 0.7 early shaders: SSAO patch, identity by output, swap, census parts
-  vbsptest::Run();  // billboard VB spread (pure parts, the WARP draw path through the arm)
-  vbpintest::Run();  // billboard VB pinned at creation (pure parts, allocator model, WARP table path)
-  vbpinhw::Run();    // ... the GPU criterion (QV_VBPIN_HW=1; else one line)
-  eskiptest::Run();  // empty terrain buckets: region proof and skip gate
-  eskiplivetest::Run();  // [RtMeasure] EmptySkip glue (fake manager, learning, arming, verify latches, DCS build check)
-  eskip2test::Run();  // [RtMeasure] EmptySkip2 (REVIEW-3 §4: one check group per weakness; WARP watch and read-back)
-  sx2test::Run();  // small exact 2: pass records and the tone-map check cache against the paths they replace
-  bbpktest::Run();  // billboard packing (pure parts and the patch, packed draw = stock on WARP, the safety latches, rescan)
-  bbflattest::Run();  // k16flat: packing in the flat shadow pass with DCS's own flat VS / PS (this PC's cache; else SKIP)
-  eotest::Run();  // empty indirect draws, L2 step 1 (the proof on DCS's Parse kernels on WARP, the read-only live path)
-  shcattest::Run(false);  // f7 [Diag] ShaderCatalog pure parts (the hook path: QV_SHCAT_ONLY=1)
-  rtmtest::Run();  // rt-audit 2026-12-05 measurement round ([RtMeasure]: off = stock; counts on WARP, the fake parse, DCS's own walk)
-  invtest::Run();  // engine parts: all off and the kill switch = stock, the app's ini read back, defaults (last: it reloads the config)
+  if (QvGroup("r59stop")) r59stop::Run();
+  if (QvGroup("r59map")) r59map::Run();
+  if (QvTimingGroup("r59pre")) r59pre::Run();
+  if (QvGroup("r59helmet")) r59helmet::Run();
+  if (QvGroup("r59tls")) r59tls::Run();
+  if (QvGroup("r59xr")) r59xr::Run();
+  if (QvGroup("r59pflog")) r59pflog::Run();
+  if (QvGroup("r62dev")) r62dev::Run();  // R62 contract bug-fix sweep (native side)
+  if (QvGroup("r62log")) r62log::Run();
+  if (QvGroup("r62gbl")) r62gbl::Run();
+  if (QvGroup("r62fx")) r62fx::Run();
+  if (QvGroup("r62nt")) r62nt::Run();
+  if (QvGroup("r63scene")) r63scene::Run();  // R63 joint bug-fix sweep 2 (native side)
+  if (QvGroup("r63sr")) r63sr::Run();
+  if (QvGroup("r63tick")) r63tick::Run();
+  if (QvGroup("r63big")) r63big::Run();
+  if (QvGroup("r63lua")) r63lua::Run();
+  if (QvGroup("r63env")) r63env::Run();
+  if (QvGroup("r77")) r77::Run();  // R77 uncovered-bugfix round (native side)
+  if (QvGroup("r79")) r79::Run();  // R79 suffix rule: a suffixed run opens every block under the suffixed names
+  if (QvGroup("agltest")) agltest::Run();  // Depth boost's low-altitude gate: [Perception] AltitudeExport
+  if (QvGroup("r83")) r83::Run();  // R83 (R82 D1): miss accounting decides "due" from the state the swap goes by
+  if (QvTimingGroup("r90")) r90::Run();  // R90: lossless hitch fixes
+  if (QvTimingGroup("r93")) r93::Run();  // R93: async log start burst and render-thread no-I/O; FrameTimeline with the cockpit mask export
+  if (QvGroup("r10xr")) r10xr::Run();  // r10: submission-thread OpenXR wrapper and our OpenXR hooks in both install orders (flight 20261210-0810 kill)
+  if (QvGroup("regress07test")) regress07test::Run();  // regress-07: recorder lines without frames, gbuffer inst selection check names
+  if (QvGroup("r94")) r94::Run();  // R94: SymbologyTrace (dev live HUD trace)
+  if (QvGroup("r95test")) r95test::Run();  // R95: the symbology emission export (last: it installs and stops the cockpit mask export itself)
+  if (QvTimingGroup("r97test")) r97test::Run();  // R97: its fixes after the first live run
+  if (QvTimingGroup("r99test")) r99test::Run();  // R99: the pose hook by displayTime; the symbology replay stage's cost
+  if (QvGroup("r101test")) r101test::Run();  // R101: the learnt HUD field recovers after a bank
+  if (QvGroup("r64test")) r64test::Run();  // GitHub #64: the helmet's symbology alone for frame generation (cut windows)
+  if (QvGroup("r144test")) r144test::Run();  // R144: after the allocator test (it reads the global allocate counters)
+  if (QvGroup("mktest")) mktest::Run();  // the measurement kit's pure parts (perf audit 2026-11-10)
+  if (QvGroup("bsgate")) bsgate::Run();  // blind-spot audit B3: bench / census gating
+  if (QvGroup("pctest")) pctest::Run();  // audit B6 periphery instance census
+  if (QvGroup("gatest")) gatest::Run();  // GPU map (G1): between-pass gap attribution analysis
+  if (QvGroup("pidenttest")) pidenttest::Run();  // audit 2026-12-14: pass identities, reports after the pass objects are freed or reused, timestamps mode
+  if (QvGroup("gaptest")) gaptest::Run();  // GPU map (G1): draw classes, ablation schedule, block rows, W2 (WARP)
+  if (QvGroup("estest")) estest::Run();  // 0.7 early shaders: SSAO patch, identity by output, swap, census parts
+  if (QvGroup("vbsptest")) vbsptest::Run();  // billboard VB spread (pure parts, the WARP draw path through the arm)
+  if (QvGroup("vbpintest")) vbpintest::Run();  // billboard VB pinned at creation (pure parts, allocator model, WARP table path)
+  if (QvGroup("vbpinhw")) vbpinhw::Run();    // ... the GPU criterion (QV_VBPIN_HW=1; else one line)
+  if (QvGroup("eskiptest")) eskiptest::Run();  // empty terrain buckets: region proof and skip gate
+  if (QvGroup("eskiplivetest")) eskiplivetest::Run();  // [RtMeasure] EmptySkip glue (fake manager, learning, arming, verify latches, DCS build check)
+  if (QvTimingGroup("eskip2test")) eskip2test::Run();  // [RtMeasure] EmptySkip2 (REVIEW-3 §4: one check group per weakness; WARP watch and read-back)
+  if (QvGroup("sx2test")) sx2test::Run();  // small exact 2: pass records and the tone-map check cache against the paths they replace
+  if (QvGroup("bbpktest")) bbpktest::Run();  // billboard packing (pure parts and the patch, packed draw = stock on WARP, the safety latches, rescan)
+  if (QvGroup("bbflattest")) bbflattest::Run();  // k16flat: packing in the flat shadow pass with DCS's own flat VS / PS (this PC's cache; else SKIP)
+  if (QvGroup("eotest")) eotest::Run();  // empty indirect draws, L2 step 1 (the proof on DCS's Parse kernels on WARP, the read-only live path)
+  if (QvGroup("shcattest")) shcattest::Run(false);  // f7 [Diag] ShaderCatalog pure parts (the hook path: QV_SHCAT_ONLY=1)
+  if (QvGroup("rtmtest")) rtmtest::Run();  // rt-audit 2026-12-05 measurement round ([RtMeasure]: off = stock; counts on WARP, the fake parse, DCS's own walk)
+  if (QvGroup("invtest")) invtest::Run();  // engine parts: all off and the kill switch = stock, the app's ini read back, defaults (last: it reloads the config)
 
-  // Suite: configuration check + short profile, report file written.
-  {
+  // Suite: configuration check + short profile, report file written (after the invariants' config reload: in its process).
+  if (QvGroupWith("suite", "invtest")) {
     g_cfg.suiteProfile = true;
     g_cfg.profileSeconds = 2;
     g_cfg.suiteBenchCull = false;
@@ -2761,6 +2783,7 @@ int main() {
     }
     Check(hasConfig && hasProfile, "suite writes report with configuration and profile");
   }
+  qvshard::Report();
   PrintSummary();
   return g_fail;
 }
