@@ -535,7 +535,7 @@ finally {
   foreach ($x in $rs) { Note "restore: $x" }; foreach ($x in $manual) { Note "BY HAND: $x" }
   $res.run.restore = @($rs); $res.run.byHand = @($manual); $res.run.ended = (Get-Date).ToString('s'); $res.run.stoppedBecause = $stop
   $Script:RunRecord.finished = $true; $Script:RunRecord.restoredBy = 'the run'; Save-RunRecord
-  if (@($res.scenes | Where-Object { $_.status -ne 'ok' }).Count -or $res.scenes.Count -lt $plan.Count) { $res.partial = $true; $res.partialWhy = 'not every scene was measured' }
+  if (@($res.scenes | Where-Object { $_.status -ne 'ok' }).Count -or $res.scenes.Count -lt @($M.scenes).Count) { $res.partial = $true; $res.partialWhy = 'not every scene of the matrix was measured' }
   & $saveResults
   # 7. the short report and the gate
   $md = [Collections.Generic.List[string]]::new()

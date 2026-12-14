@@ -1,4 +1,6 @@
 #Requires -Version 7
+# -BuildOnly: the DLL only, no tests (build-release.ps1 -Sign reads its hash before the long tests).
+param([switch]$BuildOnly)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $target = 'x86_64-pc-windows-msvc'
@@ -27,8 +29,15 @@ Remove-Item -LiteralPath $skipLog -Force -ErrorAction SilentlyContinue
 $env:DCSC_CPU_OPT_SKIP_LOG = $skipLog
 Push-Location (Join-Path $root 'native/dcs-cpu-opt')
 try {
+    if ($BuildOnly) {
+        cargo build --release --locked --target $target
+        if ($LASTEXITCODE -ne 0) { throw 'DCS CPU Opt build failed.' }
+        return
+    }
     cargo test --release --locked --target $target --lib
     if ($LASTEXITCODE -ne 0) { throw 'DCS CPU Opt tests failed.' }
+    # Written also when nothing skipped: the release gate reads a missing list as "the tests did not run".
+    if (-not (Test-Path -LiteralPath $skipLog)) { New-Item -ItemType File -Path $skipLog | Out-Null }
     $skips = @(if (Test-Path -LiteralPath $skipLog) { Get-Content -LiteralPath $skipLog | Select-Object -Unique })
     if ($skips.Count) { Write-Warning "DCS CPU Opt tests: $($skips.Count) test(s) SKIPPED (not run, not passed):`n  SKIP $($skips -join "`n  SKIP ")" }
     else { Write-Host "DCS CPU Opt tests: nothing skipped (DCS binaries from $env:DCSC_CPU_OPT_DCS)." }

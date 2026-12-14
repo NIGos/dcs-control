@@ -156,6 +156,10 @@ Measurement audit 2026-12-08 (I1-I6, M1-M12; the coordinator's foreground rules)
     start's cadence and the ON - OFF cadence shift are an outcome line.
   an aborted arm (run.json error): NO DATA (aborted), except exitcheck (I3).
 Exit 0 when the summary was written.
+
+AMENDMENT 2026-12-14 evening (test audit; labelled; no limit changed): a guard of a2slots not measured is open
+(it was left out of the PASS); exits with one planned arm of several flown: NO DATA; trim2 needs a perf line at the trim;
+a1live needs focus evaluations off the render thread in every ON block.
 """
 import argparse, datetime as dt, glob, json, math, os, re, statistics, sys
 
@@ -632,6 +636,8 @@ def r_a2(c, it):
             notes.append(f'{k} (B vs A): ' + '; '.join(f'{lab} {p[k][1]} -> {p[k][0]}' for lab, p in pc) + (f' => {crit[k].upper()}' if k in crit else ' (report)'))
         else:
             notes.append(f'{k} (B vs A): not measured in both pairs')
+            if k != 'fps':
+                crit[k] = 'open'
     nod = []
     if not all(got[n]['a3'] for n in ('a2_b1', 'a2_b2')):
         nod.append('no record 41 a=3 in ' + ', '.join(n for n in ('a2_b1', 'a2_b2') if not got[n]['a3']) + ' (frame_contract + slots): B\'s per-refresh step is not measured')
@@ -1009,6 +1015,7 @@ def r_a1(c, it):
 
 
 # ---------------------------------------------------------------------------------------------------- A1 live ABBA
+WORKER_EVAL_RX = re.compile(r'DCS transport worker: (\d+) focus evaluations off the render thread')
 RELOAD_RX = re.compile(r'DCS Control live reload: applied ([^;]*)')
 
 
@@ -1066,6 +1073,9 @@ def r_a1live(c, it):
         return 'NO DATA', notes + ['switch not confirmed by a "live reload: applied ... DcsTransportWorker" line within -3..+6 s: ' + ', '.join(unconf[:4])], arms
     if not engaged:
         return 'NO DATA', notes + ['no "DCS transport worker engaged" line: the worker never ran'], arms
+    idle = [lab for lab, w, s, e, _ in bl if w == 'on' and not any(s <= t <= e and int(m.group(1)) > 0 for t, l in ck for m in [WORKER_EVAL_RX.search(l)] if m)]
+    if idle:
+        return 'NO DATA', notes + ['no focus evaluation off the render thread in ON block(s): ' + ', '.join(idle[:4])], arms
     lines_ = [l for _, l in ck]
     # rev12 2026-12-09: the worker's own failure lines only (same pattern as readout_block5.CK_WFAIL_RX); the old test
     # ('stopped for this session' anywhere) also matched Cheeky's DLSS 5 latch "DLSS-NR stopped for this session ...".
@@ -1456,6 +1466,8 @@ def r_trim2(c, it):
         return 'KILL', notes + ['a hitch at the trim'], used
     if d2 is None or d10 is None:
         return 'NO DATA', notes + ['no "+2 s" or "+10 s: local usage" line'], used
+    if mx is None:
+        return 'NO DATA', notes + ['no perf line around the trim: no hitch is not shown'], used
     if dctl is None:
         return 'NO DATA', notes + [f'+2 s {d2:+.0f} MB, +10 s {d10:+.0f} MB, but no matched control window'], used
     net = d10 - dctl
@@ -1538,7 +1550,7 @@ def r_exit(c, it):
                          f'{"killed after 90 s" if x["killed"] else "closed" if x["steps"] else "-"} | {", ".join(x["crash"]) or "-"} |')
     if not arms:
         return 'NO DATA', ['no exitcheck arm folder'] + notes, []
-    if len(arms) > 1:
+    if len(arms) > 1 or len(it.get('arms', [])) > 1:
         res = [(a_, r_exit_one(c, a_)) for a_ in arms]
         out = []
         for a_, (st, hd) in res:

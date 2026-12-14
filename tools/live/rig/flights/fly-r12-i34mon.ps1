@@ -208,7 +208,6 @@ try { (Get-Process -Id $PID).PriorityClass = 'BelowNormal' } catch { }
 $rr = $LASTEXITCODE
 $vj = Join-Path $Root 'readout-i34mon.json'
 $verdict = $(if (Test-Path -LiteralPath $vj) { [string](Get-Content -LiteralPath $vj -Raw | ConvertFrom-Json).verdict } else { 'NO READ-OUT' })
-New-Item -ItemType Directory -Force (Join-Path $Live $Item) | Out-Null
-[IO.File]::WriteAllText((Join-Path $Live "$Item\last-$Item.json"), ([ordered]@{ item = $Item; round = $Root; verdict = $verdict; at = (Get-Date).ToString('s') } | ConvertTo-Json), $Utf8)
+Write-Last (Join-Path $Live "$Item\last-$Item.json") $Item $Root $verdict $Trial
 Write-Host "VERDICT $Item`: $verdict"
 exit $rr

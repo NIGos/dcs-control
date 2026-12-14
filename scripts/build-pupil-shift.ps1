@@ -12,6 +12,8 @@ if ($FunctionalOnly -and -not $RunId) { throw '-FunctionalOnly needs -RunId: the
 $workspaceRoot = Split-Path -Parent $PSScriptRoot
 . (Join-Path $PSScriptRoot 'build-jobs.ps1')  # Get-BuildJobs: the compile jobs at once
 $wrapper = Join-Path $PSScriptRoot 'msvc.cmd'
+. (Join-Path $PSScriptRoot 'test-cache.ps1')
+Assert-FullTestRun 'Pupil shift'
 # Every key the app writes for this component must be read by it (scripts/written-keys.txt).
 & (Join-Path $PSScriptRoot 'check-written-keys.ps1')
 if ($LASTEXITCODE -ne 0) { throw 'The app writes a key this component never reads (check-written-keys.ps1).' }
@@ -25,12 +27,11 @@ if ($OpenXrInclude) { $configure += "-DOPENXR_INCLUDE=$($OpenXrInclude -replace 
 if ($LASTEXITCODE -ne 0) { throw 'Pupil shift configuration failed.' }
 & $wrapper cmake --build $build --parallel (Get-BuildJobs)
 if ($LASTEXITCODE -ne 0) { throw 'Pupil shift build failed.' }
-. (Join-Path $PSScriptRoot 'test-cache.ps1')
 $testSources = @((Join-Path $workspaceRoot 'native/pupil_shift'))  # its CMakeLists.txt included
 # The layer chain test (GitHub #43) runs against the Quad Views DLL this checkout built: a new one runs the tests again.
 $quadViewsDll = Join-Path $workspaceRoot 'external/quadviews/bin/x64/Release/XR_APILAYER_MBUCCHIA_quad_views_foveated.dll'
 if (Test-Path -LiteralPath $quadViewsDll) { $testSources += $quadViewsDll }
-$testFingerprint = Get-NativeTestFingerprint $build $testSources
+$testFingerprint = Get-NativeTestFingerprint $build $testSources -NoDcs
 if (-not (Test-NativeTestsCurrent $build $testFingerprint)) {
     # Two runs: the functional tests beside other builds (a shared quiet-lock hold; the harness's scripted scenarios are
     # pupil_shift_harness_p<k>, side by side), then the timing ones (label alone: pupil_shift, head_pose,
@@ -39,11 +40,15 @@ if (-not (Test-NativeTestsCurrent $build $testFingerprint)) {
     $functionalStamp = Join-Path $build 'functional-passed.stamp'
     $functionalRun = "$RunId $testFingerprint"
     if ($RunId -and -not $FunctionalOnly -and (Test-Path -LiteralPath $functionalStamp) -and (Get-Content -LiteralPath $functionalStamp -Raw).Trim() -eq $functionalRun) {
+        # Its test-skips.txt is the first call's too; the timing run adds to it.
         Write-Host "Pupil shift functional tests passed in this run's first call ($RunId): the timing tests follow."
     } else {
         Remove-Item -LiteralPath $functionalStamp -Force -ErrorAction SilentlyContinue
-        & $wrapper ctest --test-dir $build --output-on-failure -LE alone --parallel ([Math]::Min(8, (Get-BuildJobs)))
+        & $wrapper ctest --test-dir $build --output-on-failure --no-tests=error -LE alone --parallel ([Math]::Min(8, (Get-BuildJobs))) | Tee-Object -Variable functionalOutput
         if ($LASTEXITCODE -ne 0) { throw 'Pupil shift tests failed.' }
+        # layer_chain_old_dlls is registered only when CMake is given the old pair of DLLs, which no script has.
+        $oldChain = if (-not (Select-String -LiteralPath (Join-Path $build 'CTestTestfile.cmake') -SimpleMatch 'layer_chain_old_dlls' -Quiet)) { 'SKIP layer_chain_old_dlls: no pair of DLLs from before PR #46 given' }
+        Save-TestSkips $build (@($functionalOutput) + $oldChain)
         if ($RunId) { Set-Content -LiteralPath $functionalStamp -Value $functionalRun -Encoding ascii }
     }
     if ($FunctionalOnly) { Write-Host "Pupil shift functional tests passed ($RunId); the timing tests are the second call's."; return }
@@ -51,8 +56,9 @@ if (-not (Test-NativeTestsCurrent $build $testFingerprint)) {
     if ($timingSkip) { Write-TimingTestsSkipped 'Pupil shift' $timingSkip }
     else {
         $timingPriority = Enter-TimingPriority  # Normal priority for the timing run, also in a BelowNormal build
-        try { & $wrapper ctest --test-dir $build --output-on-failure -L alone } finally { Exit-TimingPriority $timingPriority }
+        try { & $wrapper ctest --test-dir $build --output-on-failure --no-tests=error -L alone | Tee-Object -Variable timingOutput } finally { Exit-TimingPriority $timingPriority }
         if ($LASTEXITCODE -ne 0) { throw 'Pupil shift timing tests failed.' }
+        Save-TestSkips $build $timingOutput -Append
         Save-NativeTestsPassed $build $testFingerprint
     }
 }

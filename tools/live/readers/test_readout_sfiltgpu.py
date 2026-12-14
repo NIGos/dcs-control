@@ -123,7 +123,7 @@ def make_arm(rig, arm, pat, n, eff=None, gpu_eff=None, noise=0.05, base_ft=25.0,
         ev.append((tt + 0.5, f'small exact2: 2.0 s block=0 frames={int(2000 / ft)} rt_us/f={ft * 700:.1f}'))
         tt += 2.0
     write(d, 'DcsQvCull.log', ''.join(f'{ts(s)} {x}\n' for s, x in sorted(ev, key=lambda z: z[0])))
-    write(d, 'dcs.log', '2026-12-12 13:00:00.000 INFO    Dispatcher (Main): loadMission C:\\x\\heavy_germany_f4.miz\n'
+    write(d, 'dcs.log', '2026-12-12 13:00:00.000 INFO    Dispatcher (Main): loadMission C:\\x\\heavy_germany_f4.miz\n2026-12-08 12:59:00.000 INFO    DcsQvCull (Main): rig autostart: flying\n'
           '2026-12-12 14:00:00.000 INFO    EDCORE (Main): === Log closed.\n')
     with open(os.path.join(rig, 'steps.log'), 'a', encoding='utf-8') as fh:
         print(f'{DAY + dt.timedelta(seconds=max(s for s, _ in marks) + 27):%Y-%m-%d %H:%M:%S} {os.path.basename(d)} DCS closed normally', file=fh)
@@ -186,6 +186,9 @@ def make_sgx(rig, mism=0, frames=362, imgs=None, latch=None, nopix=False, suite2
     imgs = imgs if imgs is not None else {'img_f_a': ['a', 'b'], 'img_f_b': ['a', 'b'], 'img_c': ['a', 'b'], 'img_f_c': ['b', 'a'], 'img_off': ['x', 'y']}
     for i, (tag, im) in enumerate(imgs.items()):
         make_cap(d, i + 1, tag, im, nopix)
+    write(d, 'dcs.log', '2026-12-12 13:00:00.000 INFO    Dispatcher (Main): loadMission C:\\x\\heavy_germany_f4.miz\n2026-12-12 13:00:01.000 INFO    DcsQvCull (Main): rig autostart: flying\n')
+    with open(os.path.join(rig, 'steps.log'), 'a', encoding='utf-8') as fh:
+        print(f'{DAY + dt.timedelta(seconds=T0 + 327):%Y-%m-%d %H:%M:%S} {os.path.basename(d)} DCS closed normally', file=fh)
     return d
 
 
@@ -341,6 +344,13 @@ if __name__ == '__main__':
     make_sgx(rig, imgs={'img_f_a': ['a', 'b'], 'img_f_b': ['a', 'b'], 'img_c': ['p', 'q'], 'img_f_c': ['a', 'b']})
     j, md = read(run, ['--arm', 'sgx'])
     check(V(j, 'sgx') == 'FAIL', 'sgx: deterministic A/A, C differs, F reproduces -> FAIL (images differ)', V(j, 'sgx') + '\n' + md)
+
+    for cut in ('steps.log', 'dcs.log'):      # 2026-12-14: an EXACT needs the exit and the flying line
+        run, rig = new_run('sgx' + cut[:3])
+        d = make_sgx(rig)
+        os.remove(os.path.join(rig if cut == 'steps.log' else d, cut))
+        j, md = read(run, ['--arm', 'sgx'])
+        check(V(j, 'sgx').startswith('NOT RESOLVED (start not proven'), f'sgx: no {cut} -> NOT RESOLVED', V(j, 'sgx') + '\n' + md)
 
     run, rig = new_run('sgxmism')
     make_sgx(rig, mism=3, latch=T0 + 11)

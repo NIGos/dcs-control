@@ -185,61 +185,69 @@ $testSources += @((Join-Path $quadRoot 'openxr-api-layer'), (Join-Path $quadRoot
 # composition too, where the OFXR checkout (patched by scripts/build-ofxr-djules75.ps1) has it; the test says when not.
 $foveatedCompose = Join-Path $workspaceRoot 'external/ofxr-djules75/src/d3d12/foveated_compose.hlsl'
 if (Test-Path -LiteralPath $foveatedCompose) { $testSources += $foveatedCompose }
-$testFingerprint = Get-NativeTestFingerprint $quadOutput $testSources
-if (Test-NativeTestsCurrent $quadOutput $testFingerprint) {
-    Save-BuildStamp 'quadviews'
+Assert-FullTestRun 'Quad Views'
+$testFingerprint = Get-NativeTestFingerprint $quadOutput $testSources -NoDcs
+$skipRecord = Join-Path $quadOutput 'tests-skipped.txt'  # what that pass did not run: the stamp's "skipped" line
+if ((Test-Path -LiteralPath $skipRecord) -and (Test-NativeTestsCurrent $quadOutput $testFingerprint)) {
+    Save-BuildStamp 'quadviews' -Skipped (Get-Content -LiteralPath $skipRecord -Raw).Trim()
     return
 }
 try {
+# Six independent programs, compiled side by side; then each runs as described below, the CPU-only ones together.
+$qvTest = Join-Path $workspaceRoot 'artifacts/native/qv-test'
+New-Item -ItemType Directory -Path $qvTest -Force | Out-Null
+$msvc = Join-Path $PSScriptRoot 'msvc.cmd'
+$ownHeaders = "/I$(Join-Path $workspaceRoot 'native/quadviews')"
+$programs = @(
+    @{ Name = 'qv_composition_test'; Source = 'tests/quadviews-composition'; Options = @('/std:c++20'); Libraries = @('d3d11.lib', 'd3dcompiler.lib') }
+    @{ Name = 'qv_gaze_test'; Source = 'tests/quadviews-gaze'; Options = @('/std:c++20', '/W4', $ownHeaders); Libraries = @() }
+    @{ Name = 'qv_live_test'; Source = 'tests/quadviews-live'; Options = @('/std:c++17', '/W4', '/WX', $ownHeaders); Libraries = @() }
+    @{ Name = 'qv_paths_test'; Source = 'tests/quadviews-paths'; Options = @('/std:c++17', '/W4', '/WX', $ownHeaders); Libraries = @() }
+    @{ Name = 'perception_test'; Source = 'tests/perception'; Options = @('/std:c++20', '/W4', $ownHeaders); Libraries = @('d3d11.lib', 'd3dcompiler.lib', 'dxgi.lib') }
+    @{ Name = 'threeviews_test'; Source = 'tests/threeviews'; Options = @('/std:c++20', '/W4', $ownHeaders); Libraries = @('d3d11.lib') })
+$compiled = @($programs | ForEach-Object -ThrottleLimit ([Math]::Min(6, (Get-BuildJobs))) -Parallel {
+    $p = $_; $out = $using:qvTest -replace '\\', '/'
+    $text = & $using:msvc cl /nologo /EHsc /O2 @($p.Options) "/Fe:$out/$($p.Name).exe" "/Fo:$out/" (Join-Path $using:workspaceRoot "$($p.Source)/$($p.Name).cpp") @($p.Libraries) 2>&1 | Out-String
+    [pscustomobject]@{ Name = $p.Name; Exit = $LASTEXITCODE; Output = $text.TrimEnd() }
+})
+foreach ($one in $compiled) { Write-Host $one.Output }
+$uncompiled = @($compiled | Where-Object { $_.Exit -ne 0 })
+if ($compiled.Count -ne $programs.Count -or $uncompiled.Count) { throw "Quad Views test build failed: $($uncompiled.Name -join ', ')." }
+$testOutput = [Collections.Generic.List[string]]::new()
+function Invoke-QvTest([string]$Name, [string[]]$Arguments) {
+    & (Join-Path $qvTest "$Name.exe") @Arguments | ForEach-Object { Write-Host $_; $testOutput.Add("$_") }
+    if ($LASTEXITCODE -ne 0) { throw "Quad Views test failed: $Name." }
+}
 # The composition with our performance edits against the same shaders without them, on this machine's GPU (WARP
 # without one): every pixel identical for the round and rectangular focus area, with and without sharpening. With Far
 # depth built in, the composition with its constants at 0 (and a field bound that must not be read) against the shader
 # without Far depth, both as source and as the DLL's own bytecode.
-$compositionTest = Join-Path $workspaceRoot 'artifacts/native/qv-test/qv_composition_test.exe'
-New-Item -ItemType Directory -Path (Split-Path -Parent $compositionTest) -Force | Out-Null
-& (Join-Path $PSScriptRoot 'msvc.cmd') cl /nologo /std:c++20 /EHsc /O2 "/Fe:$compositionTest" "/Fo:$(Split-Path -Parent $compositionTest)/" (Join-Path $workspaceRoot 'tests/quadviews-composition/qv_composition_test.cpp') d3d11.lib d3dcompiler.lib
-if ($LASTEXITCODE -ne 0) { throw 'Quad Views composition test build failed.' }
-& $compositionTest (Join-Path $quadRoot 'openxr-api-layer') (Join-Path $quadRoot 'external/FidelityFX-CAS/ffx-cas') (Join-Path $quadRoot 'obj/x64/Release/ProjectionPS.h') $foveatedCompose
-if ($LASTEXITCODE -ne 0) { throw 'Quad Views composition test failed.' }
+Invoke-QvTest 'qv_composition_test' @((Join-Path $quadRoot 'openxr-api-layer'), (Join-Path $quadRoot 'external/FidelityFX-CAS/ffx-cas'), (Join-Path $quadRoot 'obj/x64/Release/ProjectionPS.h'), $foveatedCompose)
 # The saccade lead and the fixation deadzone on simulated gaze (2X and 3X frame times, tracker noise, blinks).
-$gazeTest = Join-Path $workspaceRoot 'artifacts/native/qv-test/qv_gaze_test.exe'
-& (Join-Path $PSScriptRoot 'msvc.cmd') cl /nologo /std:c++20 /EHsc /O2 /W4 "/Fe:$gazeTest" "/Fo:$(Split-Path -Parent $gazeTest)/" (Join-Path $workspaceRoot 'tests/quadviews-gaze/qv_gaze_test.cpp') "/I$(Join-Path $workspaceRoot 'native/quadviews')"
-if ($LASTEXITCODE -ne 0) { throw 'Quad Views gaze test build failed.' }
-& $gazeTest
-if ($LASTEXITCODE -ne 0) { throw 'Quad Views gaze test failed.' }
 # Live settings: the parser against Quad Views' section rules and file order, non-live keys never applied, no parse
 # while the files' stamps stay, the non-blocking hand-over and the thread-pool poll (C++17, as the layer).
-$liveTest = Join-Path $workspaceRoot 'artifacts/native/qv-test/qv_live_test.exe'
-& (Join-Path $PSScriptRoot 'msvc.cmd') cl /nologo /std:c++17 /EHsc /O2 /W4 /WX "/Fe:$liveTest" "/Fo:$(Split-Path -Parent $liveTest)/" (Join-Path $workspaceRoot 'tests/quadviews-live/qv_live_test.cpp') "/I$(Join-Path $workspaceRoot 'native/quadviews')"
-if ($LASTEXITCODE -ne 0) { throw 'Quad Views live settings test build failed.' }
-& $liveTest
-if ($LASTEXITCODE -ne 0) { throw 'Quad Views live settings test failed.' }
 # The layer's own log and folders by their wide paths (patch 0040): the log opens and is written under Polish and
 # CJK LOCALAPPDATA folders, paths reach the log as UTF-8 without throwing (C++17, as the layer).
-$pathsTest = Join-Path $workspaceRoot 'artifacts/native/qv-test/qv_paths_test.exe'
-& (Join-Path $PSScriptRoot 'msvc.cmd') cl /nologo /std:c++17 /EHsc /O2 /W4 /WX "/Fe:$pathsTest" "/Fo:$(Split-Path -Parent $pathsTest)/" (Join-Path $workspaceRoot 'tests/quadviews-paths/qv_paths_test.cpp') "/I$(Join-Path $workspaceRoot 'native/quadviews')"
-if ($LASTEXITCODE -ne 0) { throw 'Quad Views paths test build failed.' }
-& $pathsTest (Join-Path $workspaceRoot 'artifacts/native/qv-test/paths')
-if ($LASTEXITCODE -ne 0) { throw 'Quad Views paths test failed.' }
+$cpuOnly = @(@{ Name = 'qv_gaze_test' }, @{ Name = 'qv_live_test' }, @{ Name = 'qv_paths_test'; Arguments = @((Join-Path $qvTest 'paths')) })
+$cpuResults = @($cpuOnly | ForEach-Object -ThrottleLimit 3 -Parallel {
+    $arguments = @($_.Arguments | Where-Object { $_ })
+    $lines = @(& (Join-Path $using:qvTest "$($_.Name).exe") @arguments 2>&1 | ForEach-Object { "$_" })
+    [pscustomobject]@{ Name = $_.Name; Exit = $LASTEXITCODE; Output = $lines }
+})
+foreach ($one in $cpuResults) { foreach ($line in $one.Output) { Write-Host $line; $testOutput.Add($line) } }
+$failedCpu = @($cpuResults | Where-Object { $_.Exit -ne 0 })
+if ($cpuResults.Count -ne $cpuOnly.Count -or $failedCpu.Count) { throw "Quad Views test failed: $($failedCpu.Name -join ', ')." }
 # Periphery stability: the shared maths, and the real shader on a D3D11 device (the GPU, else WARP) over synthetic
 # periphery sequences (shimmer, head turn, unexplained motion, resets, 2X/3X/Auto timing) with a timing at 814x804.
-$perceptionTest = Join-Path $workspaceRoot 'artifacts/native/qv-test/perception_test.exe'
-& (Join-Path $PSScriptRoot 'msvc.cmd') cl /nologo /std:c++20 /EHsc /O2 /W4 "/Fe:$perceptionTest" "/Fo:$(Split-Path -Parent $perceptionTest)/" (Join-Path $workspaceRoot 'tests/perception/perception_test.cpp') "/I$(Join-Path $workspaceRoot 'native/quadviews')" d3d11.lib d3dcompiler.lib dxgi.lib
-if ($LASTEXITCODE -ne 0) { throw 'Perception test build failed.' }
-& $perceptionTest (Join-Path $workspaceRoot 'native/quadviews')
-if ($LASTEXITCODE -ne 0) { throw 'Perception test failed.' }
+Invoke-QvTest 'perception_test' @((Join-Path $workspaceRoot 'native/quadviews'))
 # Three views (0.7): the real fill pass on a synthetic pair of periphery views (matrices, DCS's pixels kept, the fill
 # against a direct render, no left-cockpit leak, nothing without the engine's flag).
-$threeViewsTest = Join-Path $workspaceRoot 'artifacts/native/qv-test/threeviews_test.exe'
-& (Join-Path $PSScriptRoot 'msvc.cmd') cl /nologo /std:c++20 /EHsc /O2 /W4 "/Fe:$threeViewsTest" "/Fo:$(Split-Path -Parent $threeViewsTest)/" (Join-Path $workspaceRoot 'tests/threeviews/threeviews_test.cpp') "/I$(Join-Path $workspaceRoot 'native/quadviews')" d3d11.lib
-if ($LASTEXITCODE -ne 0) { throw 'Three views test build failed.' }
-& $threeViewsTest
-if ($LASTEXITCODE -ne 0) { throw 'Three views test failed.' }
+Invoke-QvTest 'threeviews_test' @()
 # Far depth: its maths, the import of the engine's export and the real field shader and composition (this build's
 # ProjectionPS, checked to equal the test's own injection at the same anchors) on synthetic scenes.
 # Half-size images and the GPU cost reported, not asserted: this build is also run with DCS flying, where timings say
 # nothing about the code (scripts/build-depthwarp-test.ps1 -Perf asserts them on an idle GPU).
-& (Join-Path $PSScriptRoot 'build-depthwarp-test.ps1') -Quick
+& (Join-Path $PSScriptRoot 'build-depthwarp-test.ps1') -Quick | ForEach-Object { Write-Host $_; $testOutput.Add("$_") }
 } catch {
     # Without -LocalOnly a failed test stops the build as before. With it: the first failure ends the tests (the ones
     # after it did not run) and the stamp says so.
@@ -249,5 +257,10 @@ if ($LASTEXITCODE -ne 0) { throw 'Three views test failed.' }
     return
 }
 # Built and tested: build-release.ps1 ships this DLL only while its sources match this stamp.
+# The composition test prints "OFXR single layer: skipped" without OFXR's foveated_compose.hlsl in the checkout.
+$notRun = @(Get-TestSkips $testOutput) + @($testOutput | Where-Object { $_ -cmatch '^OFXR single layer: skipped' } | ForEach-Object { "SKIP $($_.Trim())" })
+$notRun = if ($notRun.Count) { $notRun -join '; ' } else { 'none' }
+if ($notRun -ne 'none') { Write-Warning "Quad Views tests not run, recorded in the build stamp: $notRun" }
+Set-Content -LiteralPath $skipRecord -Value $notRun -Encoding utf8
 Save-NativeTestsPassed $quadOutput $testFingerprint
-Save-BuildStamp 'quadviews'
+Save-BuildStamp 'quadviews' -Skipped $notRun

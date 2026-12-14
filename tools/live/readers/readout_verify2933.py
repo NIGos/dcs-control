@@ -82,6 +82,11 @@ vis_analysed, audio, reloc, cpu_init, cpu_terrain, cpu_route, cpu_terr_calls (> 
 (frame_start, analysed_rva, suite, cascade_cache, gbuffer_rec, shadow_batching, gbuffer_inst, shadow_tex) are REPORT
 (the proof start runs no suite). --item / --arm-name select the arm folder (<item>_<arm>_MMDD-HHMM_on|off) and name the
 read-out files (readout-<item>.md / .json); defaults verify2933 / verify.
+
+AMENDMENT 2026-12-14 evening (round 20261214-1802, stopped at the idle gate; labelled; also in readout_verify_r12, _rcsmoke, _soak,
+_rcextra, _r12f): a FAIL of a start without run.json whose steps.log has no "DCS started pid" reads NOT FLOWN. It never turns into a PASS.
+AMENDMENT 2026-12-14 (test audit Claude A13; labelled; also read by readout_verify_r12.py): cpu_init needs DcsCpuOpt.copy.json with
+writtenThisStart = true. Without that file the last init line could be an older start's, and it read PASS "freshness not proven".
 """
 import argparse
 import datetime as dt
@@ -297,8 +302,10 @@ def cpu_rows(arm, mode=None):
         r['cpu_init'] = ('FAIL', 'no "event=init" line in DcsCpuOpt.log (CPU Opt did not start)')
     elif fresh is False:
         r['cpu_init'] = ('FAIL', f'DcsCpuOpt.log was not written during this start (last write {meta.get("lastWrite")}, start {meta.get("started")}): an older start\'s line')
+    elif fresh is not True:
+        r['cpu_init'] = ('FAIL', 'no DcsCpuOpt.copy.json with writtenThisStart: the init line is not proven to be this start\'s')
     else:
-        r['cpu_init'] = ('PASS', short(seg[0], 260) + ('' if fresh else ' (no copy meta: freshness not proven, the last init line read)'))
+        r['cpu_init'] = ('PASS', short(seg[0], 260))
     init = seg[0] if seg else ''
     for k, want, ev in (('cpu_terrain', TERRAIN, 'event=terrain_init '), ('cpu_route', ROUTE, 'event=route_init ')):
         key = 'terrain=' if k == 'cpu_terrain' else 'route='
@@ -323,6 +330,8 @@ def cpu_rows(arm, mode=None):
 
 
 def exit_row(arm, run, dcs_logs):
+    if not rb.run_json(arm):
+        return ('FAIL', 'run.json missing or unreadable: the start has no rig record'), []
     errs = rb.arm_errors([arm])
     if errs:
         return ('FAIL', f'the rig reports: {errs[0][1][:240]}'), []
@@ -337,6 +346,25 @@ def exit_row(arm, run, dcs_logs):
         return ('PASS', f'exitrule {v}'), notes
     why = '; '.join(j.get('kill') or j.get('unresolved') or [])
     return ('FAIL', f'exitrule {v}' + (f': {why[:240]}' if why else '')), notes
+
+
+def outcome(arm, st):
+    """st, or NOT FLOWN for a FAIL of a start without run.json whose steps.log has no DCS start (AMENDMENT 2026-12-14)."""
+    ls = [x for x in rb.lines(os.path.join(os.path.dirname(arm), 'steps.log')) if os.path.basename(arm) in x]
+    return 'NOT FLOWN' if 'FAIL' in st and ls and not rb.run_json(arm) and not any(' DCS started pid ' in x for x in ls) else st
+
+
+def unproven(arm, run, dcs_logs, mission=''):
+    """'' or why this start proves nothing: never flew, other mission, rig error, exit not clean / report (AMENDMENT 2026-12-14:
+    the one check the measuring readers share; without it their GO / PASS is capped)."""
+    dl = rb.lines(os.path.join(arm, 'dcs.log'))
+    if not has(dl, 'DcsQvCull (Main): rig autostart: flying'):
+        return 'no "rig autostart: flying" line in dcs.log'
+    ms = [m.group(1).strip().replace('\\', '/').split('/')[-1] for x in dl for m in [MISSION_RX.search(x)] if m]
+    if mission and (not ms or ms[-1].lower() != mission.lower()):
+        return f'mission {ms[-1] if ms else "unknown"}, want {mission}'
+    st, d = exit_row(arm, run, dcs_logs)[0]
+    return '' if st == 'PASS' else f'exit: {d}'
 
 
 def read_arm(arm, run=None, dcs_logs=None, proof=False):
@@ -438,6 +466,7 @@ def main(argv=None):
         rows, notes, mode = read_arm(arm, a.run, a.dcs_logs, a.proof)
         proof = mode['proof']
         st, bad = verdict(rows, proof)
+        st = outcome(arm, st)
         if older:
             notes.append('older arm folders not read: ' + ', '.join(os.path.basename(x) for x in older))
         notes.append(rb.arm_info(arm) + ' (whole arm)')

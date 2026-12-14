@@ -75,6 +75,13 @@ blocks never engaged (the pairs then compare one state: an A/A, not a test of th
 Runner (2026-12-10): run-vbgate.ps1, a copy of run-refly.ps1 for planVBGATE.json / vbgate\\vbgate.json that flies the
 trial's own payload (trial-r10 has the pinned cost set; files\\components\\dcsqvcull\\DcsQvCullPayload.dll, copied to
 live\\engine-vbgate\\payload\\) and reads out with readout_vbgate.py --run <round> --repo <r10-integ> --heavy-mission <leaf>.
+
+AMENDMENT 2026-12-14 evening (test audit; labelled; no limit changed):
+  vg_fg STAYS OFF also needs the "end" mark, the cost set still pinned at "settle" (the last pinned / unpinned line by then, or
+    a pinned line after it, and no unpinned line before "end"), perf lines over the whole window (no hole over 60 s), OFXR cadence
+    seconds in it (frame generation ran) and the shared start proof (readout_verify2933.unproven); else NO PROOF. A log that
+    stopped after "settle" read STAYS OFF before.
+  vg_cpu / vg_dlss: the start proof too (flying, the planned mission, exit): without it a GO / PASS part reads NOT RESOLVED.
 """
 import argparse
 import datetime as dt
@@ -90,6 +97,8 @@ import readout_refly as rr      # noqa: E402
 import readout_block1 as rb     # noqa: E402
 import readout_block2 as rb2    # noqa: E402
 import capcheck as cc           # noqa: E402
+import readout_verify2933 as v33  # noqa: E402
+import readout_rcsmoke as rc       # noqa: E402
 
 ITEM = 'vbgate'
 SETTLE_S = 25.0
@@ -273,17 +282,19 @@ def verdict_of(st):
     return 'NOT RESOLVED'
 
 
-def fg_check(arm, notes):
+def fg_check(arm, notes, run=None, dcs_logs=None):
     """-> 'STAYS OFF' | 'SWITCHED (n)' | 'NO PROOF (...)'."""
     tl = rb.timed(arm, rb.lines(rb.qvlog(arm)))
     mk = rb.marks(arm)
     st = next((t for t, lab in mk if lab == 'settle'), None)
-    en = next((t for t, lab in mk if lab == 'end'), None) or (tl[-1][0] if tl else None)
+    en = next((t for t, lab in mk if lab == 'end'), None)
     gates = [lab for _, lab in mk if lab.startswith('gate ')]
-    if st is None or not gates:
-        return 'NO PROOF (no "settle" / "gate k" marks)'
+    if st is None or en is None or not gates:
+        return 'NO PROOF (no "settle" / "gate k" / "end" marks)'
     ev = gate_events(tl)
-    if not any(k == 'pinned' and t >= st - dt.timedelta(seconds=120) for t, k in ev):
+    cs = [(t, k) for t, k in ev if k in ('pinned', 'unpinned') and t <= en]
+    cs = [x for i, x in enumerate(cs) if x[0] > st or i + 1 == len(cs) or cs[i + 1][0] > st]     # the state at "settle" and every later change
+    if not cs or any(k == 'unpinned' for _, k in cs):
         return 'NO PROOF (no "trees by limit: cost set pinned" line: the pin does not cover)'
     sw = [t for t, k in ev if k == 'stock' and st <= t <= en]
     perf = cc.perf_lines(tl, st, en)
@@ -292,6 +303,11 @@ def fg_check(arm, notes):
     if sw:
         notes.append('vg_fg: the gate switched to stock at ' + ', '.join(f'{t:%H:%M:%S}' for t in sw[:8]))
         return f'SWITCHED ({len(sw)})'
+    why = rc.hole([t for t, l in tl if 'perf: fps=' in l], st, en) or \
+        ('' if any(st <= x[0] <= en for x in rb.cadence_seconds(arm)) else 'no OFXR cadence second: frame generation not shown') or \
+        v33.unproven(arm, run or os.path.dirname(os.path.dirname(arm)), dcs_logs)
+    if why:
+        return f'NO PROOF ({why[:160]})'
     return 'STAYS OFF'
 
 
@@ -335,11 +351,16 @@ def main(argv=None):
                 unres.append(f'{n}: exit rule failed ({ke[:80]})')
             elif ku:
                 unres.append(f'{n}: ' + '; '.join(ku))
+            else:
+                nw = v33.unproven(arms[n], a.run, a.dcs_logs, a.heavy_mission)
+                if nw:
+                    unres.append(f'{n}: {nw}')
             notes.append(f'{n}: {res[n]}')
             if res[n] == 'PASS (non-inferior)' and ne == 0:   # 2026-12-10: a label, the verdict is unchanged
                 notes.append(f'{n}: idle gate (A/A): PASS with 0 of {no} clean ON blocks engaged (the gate never took the hook '
                              f'out: ON and OFF ran the same state)')
-        parts.update(res)
+        parts.update({n: (f'NOT RESOLVED (start or exit not proven; statistics {v})' if v.startswith(('GO', 'PASS')) and any(x.startswith(n + ':') for x in unres + kill) else v)
+                      for n, v in res.items()})
         fg = 'not flown'
         if arms[FG_ARM]:
             fe = rb.arm_errors([arms[FG_ARM]])
@@ -347,7 +368,7 @@ def main(argv=None):
                 fg = f'not read (aborted by the rig: {fe[0][1][:120]})'
             else:
                 notes.append('--- vg_fg (gate check, pilot FG regime) ---')
-                fg = fg_check(arms[FG_ARM], notes)
+                fg = fg_check(arms[FG_ARM], notes, a.run, a.dcs_logs)
         parts[FG_ARM] = fg
         notes.append(f'vg_fg: {fg}')
         cpu, dls = res.get('vg_cpu', 'NO DATA'), res.get('vg_dlss', 'NO DATA')

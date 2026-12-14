@@ -26,6 +26,7 @@ param([Parameter(Mandatory)][string]$Trial, [Parameter(Mandatory)][string]$Commi
 $ErrorActionPreference = 'Continue'
 try { (Get-Process -Id $PID).PriorityClass = 'BelowNormal' } catch { }   # the parts raise DCS's rig to Normal themselves
 $Live = $PSScriptRoot
+. (Join-Path $Live 'candidate.ps1')
 if (-not $Log) { $Log = Join-Path $Live "session-$(Get-Date -Format 'yyyy-MM-dd')-backlog.log" }
 function L([string]$m) { $m | Out-File -LiteralPath $Log -Append -Encoding utf8; Write-Host $m }
 $all = @('sgv', 'sgf', 'sgs', 'q10', 'q7')
@@ -34,12 +35,8 @@ $parts = @($all | Select-Object -Skip ([Math]::Max(0, [Array]::IndexOf($all, $Fr
 if ($Only) { $want = $Only -split ','; $bad = @($want | Where-Object { $_ -notin $all }); if ($bad.Count) { Write-Host "unknown part(s): $($bad -join ', ')"; exit 2 }; $parts = @($all | Where-Object { $_ -in $want }) }
 if (-not (Test-Path -LiteralPath (Join-Path $Trial 'files\DcsVr.Cli.exe'))) { Write-Host "no package at $Trial (files\DcsVr.Cli.exe)"; exit 2 }
 if (-not $ListOnly -and (Get-Process DCS -ErrorAction SilentlyContinue)) { Write-Host 'DCS is running: the backlog queue does not start'; exit 2 }
-function Get-Last([string]$p, [datetime]$since) {
-  $lj = Join-Path $Live "$($item[$p])\last-$($item[$p]).json"
-  if (-not (Test-Path -LiteralPath $lj)) { return $null }
-  try { $j = Get-Content -LiteralPath $lj -Raw | ConvertFrom-Json; if ([datetime]$j.at -ge $since) { return $j } } catch { }
-  $null
-}
+$cand = Get-Candidate $Trial; $rungs = Join-Path $Live 'sfiltgpu\dead-rungs.jsonl'
+function Get-Last([string]$p, [datetime]$since) { Get-Receipt $Live $item[$p] $since $cand }
 # Q43: the arm's own verdict in the round's readout-sfiltgpu.json (arms.<arm>.engine / .verdict)
 function Get-SgArm($j, [string]$arm) {
   if (-not $j -or -not $j.round) { return '' }
@@ -74,35 +71,40 @@ function Invoke-Part([string]$p, [int]$Rung = 1) {
   L "=== $(Get-Date -Format HH:mm:ss) part $p end: exit $rc, $([math]::Round(((Get-Date) - $t0).TotalMinutes, 1)) min; verdict: $verdict$(if ($arm) { "; arm $p`: $arm" })"
   [pscustomobject]@{ rc = $rc; verdict = $verdict; arm = $(if ($noGpu -and $arm -match '^INVALID' -and $arm -notmatch 'not GPU-limited') { "$arm (runner: watchdog not GPU-limited)" } else { $arm }); j = $j; min = [int]((Get-Date) - $t0).TotalMinutes }
 }
-$began = Get-Date; $res = [ordered]@{}; $sgsOwed = $false
+$began = Get-Date; $res = [ordered]@{}; $sgsOwed = $false; $done = @()
 L "=== $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') backlog queue on $Trial (commit $Commit): $($parts -join ', ')$(if ($ListOnly) { ' (LIST ONLY)' })$(if ($NoVerifyGate) { ' (verify gate skipped by -NoVerifyGate)' })"
 foreach ($p in $parts) {
   if (-not $ListOnly -and -not $NoVerifyGate) {
-    $lj = Join-Path $Live 'verifyr12\last-verifyr12.json'
-    $v = $null; $at = $null
-    if (Test-Path -LiteralPath $lj) { try { $jj = Get-Content -LiteralPath $lj -Raw | ConvertFrom-Json; $v = [string]$jj.verdict; $at = [datetime]$jj.at } catch { } }
-    if ($v -notmatch '^PASS' -or -not $at -or $at -lt (Get-Date).Date) { L "=== backlog queue STOPPED before $p`: verify verdict '$v' at '$at' (needs PASS today, or -NoVerifyGate)"; break }
+    $stop = Get-VerifyStop $Live $cand
+    if ($stop) { L "=== backlog queue STOPPED before $p`: $stop (or -NoVerifyGate)"; break }
   }
   if (-not $ListOnly -and $p -eq 'sgs' -and -not $sgsOwed) {
     $jf = Get-Last 'sgf' $began
     $sgsOwed = Test-SgsOwed $jf
-    if (-not $sgsOwed) { $res['sgs'] = 'not flown (sgf did not say "sgs OWED" in this session)'; L "=== part sgs skipped: not owed by this session's sgf"; continue }
+    if (-not $sgsOwed) { $res['sgs'] = 'not flown (sgf did not say "sgs OWED" in this session)'; L "=== part sgs skipped: not owed by this session's sgf"; if ('sgf' -in $done) { $done += $p }; continue }
   }
   if ($p -like 'sg*' -and -not $ListOnly) {
     $r = $null
-    foreach ($rung in @(1, 2, 3 | Where-Object { $_ -ge $FirstRung })) {   # -FirstRung: the lower rungs already flew INVALID 'not GPU-limited' today
+    $dead = @(Get-DeadRungs $rungs $p $cand)   # 2026-12-14 (audit B3): rungs this package already flew INVALID "not GPU-limited", whatever the session
+    if ($dead.Count) { L "=== $p`: rung(s) $($dead -join ', ') already INVALID by 'not GPU-limited' on this package: not flown again" }
+    foreach ($rung in @(1, 2, 3 | Where-Object { $_ -ge $FirstRung -and $_ -notin $dead })) {
       $r = Invoke-Part $p $rung
       $res["$p r$rung"] = "$($r.verdict)$(if ($r.arm) { " [arm: $($r.arm)]" }) (exit $($r.rc), $($r.min) min)"
-      if ($r.arm -match '^INVALID' -and $r.arm -match 'not GPU-limited') { if ($rung -lt 3) { L "=== $p INVALID by 'not GPU-limited' at rung $rung -> the next start of $p flies rung $($rung + 1) (pre-registered ladder)" }; continue }
+      if ($r.arm -match '^INVALID' -and $r.arm -match 'not GPU-limited') { Add-DeadRung $rungs $p $rung $cand ([string]$r.j.round); if ($rung -lt 3) { L "=== $p INVALID by 'not GPU-limited' at rung $rung -> the next start of $p flies rung $($rung + 1) (pre-registered ladder)" }; continue }
       break
     }
+    if ($r -and $r.arm -and (Test-PartDone $p $r.rc $r.arm)) { $done += $p }
+    if (-not $r) { $res[$p] = 'not flown: every rung of the ladder is INVALID on this package'; L "=== $p $($res[$p])" }
     if ($p -eq 'sgf') { $sgsOwed = Test-SgsOwed $r.j; L "=== sgs owed after sgf: $sgsOwed" }
     continue
   }
   $r = Invoke-Part $p 1
   $res[$p] = "$($r.verdict) (exit $($r.rc), $($r.min) min)"
+  if ($(if ($ListOnly) { -not $r.rc } else { Test-PartDone $p $r.rc $r.verdict })) { $done += $p }
 }
 L "=== $(Get-Date -Format HH:mm:ss) backlog queue summary:"
 foreach ($k in $res.Keys) { L "    $k`: $($res[$k])" }
+$open = @($parts | Where-Object { $_ -notin $done })
+if ($open.Count) { L "=== backlog queue: failed or not flown: $($open -join ', ')" }
 L "=== $(Get-Date -Format HH:mm:ss) BACKLOG QUEUE DONE ($([int]((Get-Date) - $began).TotalMinutes) min total)"
-exit 0
+exit $(if ($open.Count) { 1 } else { 0 })

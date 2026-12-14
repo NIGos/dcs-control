@@ -21,6 +21,9 @@ PRE-REGISTERED (2026-12-11 01:55, before the start flew). This item is a REPORT 
              press: that block not clean); fewer than 6 clean pairs; exit KILL (exitrule) = the read-out says so.
 --early ABORT: early.common, and (once the "block 2" mark exists) no "hotkey: engine optimizations OFF" line at all (the key
 press does not reach the module: the item cannot engage).
+
+AMENDMENT 2026-12-14 (test audit; labelled; limits unchanged): "exit KILL = the read-out says so" was only a printed line. An exit
+row that is not PASS (rig error, exitrule kill or unresolved) now makes the verdict INVALID.
 """
 import argparse
 import datetime as dt
@@ -114,6 +117,8 @@ def main(argv=None):
             verdict = 'INVALID (not CPU-bound)'
         elif len(clean) < MIN_PAIRS:
             verdict = f'INVALID ({len(clean)} clean pairs < {MIN_PAIRS})'
+        elif ex[0] != 'PASS':
+            verdict = f'INVALID (exit: {ex[1][:160]})'
         else:
             verdict = 'REPORT'
         notes.append(rb.arm_info(arm) + ' (whole arm)')

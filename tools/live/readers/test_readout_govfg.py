@@ -52,7 +52,7 @@ def schedule(n):
 
 
 def make_arm(rig, eff=0.0, noise=0.05, n=24, cad=(0.0, 0.7, 0.3), skip_split=(), gov_line=False, latch=False,
-             clean_exit=True, ofxr=True, seed=1):
+             clean_exit=True, ofxr=True, seed=1, fly=True):
     """eff = DCS GPU busy ms per frame ON - OFF; cad = the 1X / 2X / 3X frame shares."""
     random.seed(seed)
     d = os.path.join(rig, f'govfg_gs2_{ST}_off'); os.makedirs(d, exist_ok=True)
@@ -99,7 +99,7 @@ def make_arm(rig, eff=0.0, noise=0.05, n=24, cad=(0.0, 0.7, 0.3), skip_split=(),
         ev.append((t + 0.5, f'small exact2: 2.0 s block=0 frames=90 rt_us/f={(9.0 + (1.0 if on else 0.0)) * 1000:.1f}'))
         t += 2.0
     write(d, 'DcsQvCull.log', ''.join(f'{ts(s)} {x}\n' for s, x in sorted(ev, key=lambda z: z[0])))
-    write(d, 'dcs.log', '2026-12-12 13:00:00.000 INFO    Dispatcher (Main): loadMission C:\\x\\heavy_germany_f4.miz\n')
+    write(d, 'dcs.log', '2026-12-12 13:00:00.000 INFO    Dispatcher (Main): loadMission C:\\x\\heavy_germany_f4.miz\n2026-12-08 12:59:00.000 INFO    DcsQvCull (Main): rig autostart: flying\n' if fly else '')
     if ofxr:
         t0 = T0 - 120
         stamp = (DAY + dt.timedelta(seconds=t0)).strftime('%Y%m%d-%H%M%S')
@@ -147,6 +147,8 @@ if __name__ == '__main__':
     check(j['verdict'] == 'INVALID' and 'V4' in md, 'governor stepped -> INVALID (V4)', j['verdict'] + '\n' + md)
     j, md = run_of('latch', eff=-0.4, latch=True)
     check(j['verdict'] == 'INVALID' and 'V5' in md, 'recorder latch inside the blocks -> INVALID (V5)', j['verdict'] + '\n' + md)
+    j, md = run_of('nofly', eff=-0.4, fly=False)
+    check(j['verdict'].startswith('NOT RESOLVED (no "rig autostart'), 'never flew -> NOT RESOLVED', j['verdict'] + '\n' + md)
     j, md = run_of('exit', eff=-0.4, clean_exit=False)
     check(j['verdict'] == 'NOT RESOLVED (exit not proven clean)', 'no clean exit line -> NOT RESOLVED', j['verdict'] + '\n' + md)
     for tag, kw, want in (('early-ok', {}, 0), ('early-gov', {'gov_line': True}, 3)):

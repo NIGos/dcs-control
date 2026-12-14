@@ -125,6 +125,10 @@ ChainFast / ShaderFast lose their re-arm: their own rows reopen); sgv KILL -> re
 check (FLY, fps floor, capped / disagreeing A/A, switches and engagement of the closed blocks) plus the regime gate once
 the A/A closed with >= MIN_REGIME_S verdict seconds ("not GPU-limited: fly the next rung"); sgf / sgs: early.common, the
 A/A, the regime gate, switches and states of the closed blocks; sgx: early.common and the checked line.
+
+AMENDMENT 2026-12-14 evening (test audit; labelled; no limit changed): sgx, sgf and sgs said EXACT / a conclusion without looking at
+the start: a crash with enough pairs still concluded. They now need the shared start proof (readout_verify2933.unproven):
+flying, the planned mission, no rig error, exit clean / report; else NOT RESOLVED. sgv has the engine's own exit rule.
 """
 import argparse
 import contextlib
@@ -758,6 +762,12 @@ def main(argv=None):
                                      f'against sgf F-C {fc:+.3f} ms')
                 if arm:
                     notes.append(rb.arm_info(arm) + ' (whole arm)')
+            if name != 'sgv' and arm and not st.startswith(('NO DATA', 'INVALID', 'NOT RESOLVED', 'FAIL')):
+                import readout_verify2933 as v33
+                why = v33.unproven(arm, a.run, a.dcs_logs, a.heavy_mission)
+                if why:
+                    notes.append(f'NOT RESOLVED: {why}; the data alone said {st}')
+                    st, extra = f'NOT RESOLVED (start not proven: {why[:120]})', dict(extra, sgs_owed=False)
         except Exception as x:      # odd data must still give a file
             st, extra = 'ERROR', {}
             notes.append(f'{type(x).__name__}: {x}')

@@ -51,7 +51,7 @@ for tag, kw, want in (
         ('sxgo', dict(eff=-0.3), 'GO'), ('sxpass', dict(eff=0.0, noise=0.03), 'PASS'), ('sxkill', dict(eff=0.5), 'KILL'),
         ('sxdiff', dict(eff=-0.3, vdiff=1), 'NO-GO ReplayLean'), ('sxnone', dict(eff=-0.3, checked=0), 'INVALID (mask'),
         ('sxnotail', dict(eff=-0.3, tail=False), 'INVALID (mask'), ('sxidle', dict(eff=-0.3, kept=10.0, read=1000.0), 'INVALID (mask'),
-        ('sxnopark', dict(eff=-0.3, fr_parked=0.0), 'INVALID'), ('sxdraws', dict(eff=-0.3, fr_spread=7), 'NO-GO (not exact')):
+        ('sxnopark', dict(eff=-0.3, fr_parked=0.0), 'INVALID'), ('sxdraws', dict(eff=-0.3, fr_spread=7), 'NO-GO (visible loss')):
     j, md = read(start(tag, **kw))
     check(j['verdict'].startswith(want), f'{tag}: {want}', j['verdict'] + '\n' + md)
 print(f'\n{ok} passed, {bad} failed')

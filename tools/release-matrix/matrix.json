@@ -53,6 +53,8 @@
     "regressionFloorPct": 3.0,
     "costMetric": "render_thread_ms",
     "costMaxPct": 2.0,
-    "costSeFactor": 2.0
+    "costSeFactor": 2.0,
+    "minPairs": 4,
+    "maxSePct": 10.0
   }
 }

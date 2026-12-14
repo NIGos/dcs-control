@@ -31,6 +31,10 @@ previous state and are not read): ON = at least one "vb spread fast reject:" win
 Exactness: over the "vb spread: <n> s" window lines of the ON blocks against those of the OFF blocks (same 3 s rule),
 spread and packed per frame each within 2 % (or 0.2 per frame, the larger).
 --early ABORTs (exit 3): readout_refly's early check for the arm.
+
+AMENDMENT 2026-12-14 evening (test audit Claude A12; labelled; tolerance unchanged): a 2 % tolerance on counts shows no visible
+loss, not an exact image; the row and the NO-GO are named so. Both arms must have spread > 0 and packed > 0, else not read
+(0 against 0 agreed and passed).
 """
 import argparse
 import contextlib
@@ -76,8 +80,8 @@ def exactness(tl, blocks):
             if m:
                 for i in range(3):
                     tot[w][i] += int(m.group(i + 1))
-    if not tot['on'][0] or not tot['off'][0]:
-        return None, 'no "vb spread: <n> s" window lines in both arms'
+    if not all(tot['on'] + tot['off']):
+        return None, f'no "vb spread: <n> s" window lines with spread and packed draws in both arms (frames, spread, packed: {tot})'
     ok, txt = True, []
     for i, n in ((1, 'spread'), (2, 'packed')):
         a, b = tot['on'][i] / tot['on'][0], tot['off'][i] / tot['off'][0]
@@ -134,9 +138,9 @@ def load_engine(given=''):
 def verdict_of(engine_verdict, exact):
     a = engine_verdict or 'NO DATA'
     if exact is False and not a.startswith(('INVALID', 'NO DATA')):
-        return 'NO-GO (not exact: the packed / spread draws differ between the arms)'
+        return 'NO-GO (visible loss: the packed / spread draws differ between the arms)'
     if exact is None and a.startswith(('GO', 'PASS')):
-        return f'INVALID (exactness not read; engine {a})'
+        return f'INVALID (no-visible-loss check not read; engine {a})'
     return a
 
 
@@ -168,7 +172,7 @@ def main(argv=None):
     if arm:
         tl = rb.timed(arm, rb.lines(rb.qvlog(arm)))
         exact, txt = exactness(tl, rr.blocks_of(arm))
-        notes.append(f'exactness: {"OK" if exact else "NOT READ" if exact is None else "FAIL"}: {txt}')
+        notes.append(f'no visible loss (counts within 2 %): {"OK" if exact else "NOT READ" if exact is None else "FAIL"}: {txt}')
         cen = [l.strip() for _t, l in tl if CENSUS_RX.search(l)]
         notes.append(f'REPORT, mask replay census / cost lines: {len(cen)}; the last:')
         notes += [x[:600] for x in cen[-4:]]
