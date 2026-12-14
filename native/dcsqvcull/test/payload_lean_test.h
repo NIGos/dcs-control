@@ -5,6 +5,8 @@
 //     the thread (the scene can fail). A stress run: hooks that use an object while a drain stops them and takes it.
 //   2 kPlPrefetch: the texture checks (with mip sets whose views are chosen by area), the segment's material check and
 //     the restore give the same answers, marks and bytes with the prefetch off and on.
+//   4 kPlObserver: the G-buffer observer still queues the shaders of passes 1 and 2 and counts every selection while the
+//     suite measures; outside that it does not read an item of another pass.
 // QV_PLEAN_ONLY=1: only these. QV_PLEAN_PERF=1: ns per call, old and new.
 // QV_PAYLOAD_LEAN=1 (test_main.cpp): the whole suite on the PayloadLean=1 paths.
 #pragma once
@@ -308,6 +310,117 @@ void MatPrefetchTests() {
         "same bytes off and on");
 }
 
+// ==== 4: the G-buffer observer =======================================================================================
+namespace si = ::shadowinst;
+struct ObserverRig {  // the observer collecting, on fake items (small_rt2_test.h)
+  void* const mv0 = si::g_modelVtbl;
+  void* const sv0 = si::g_shaderVtbl;
+  const bool selOk0 = si::g_selOk, dst0 = si::g_deviceSingleThreaded, cgb0 = si::g_collectGb.load(),
+             stop0 = si::g_stop.load(), tc0 = si::g_texCountOn.load();
+  const uint32_t lean0 = g_payloadLean.load();
+  uint8_t shaderVt[64] = {};
+  ObserverRig() {
+    si::g_modelVtbl = srt2test::g_fakeModelVtbl, si::g_shaderVtbl = shaderVt;
+    si::g_selOk = true, si::g_deviceSingleThreaded = false, si::g_stop = false, si::g_texCountOn = false;
+    si::g_collectGb = true;
+  }
+  ~ObserverRig() {
+    si::g_modelVtbl = mv0, si::g_shaderVtbl = sv0;
+    si::g_selOk = selOk0, si::g_deviceSingleThreaded = dst0, si::g_stop = stop0, si::g_texCountOn = tc0;
+    si::g_collectGb = cgb0, si::g_selCounting = false;
+    si::SelReset();
+    g_payloadLean = lean0;
+  }
+};
+bool ObserveFaults(uint8_t* r) {
+  __try {
+    si::GbObserver(r, nullptr);
+    return false;
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    // the scope's leave did not run
+    if (si::ObsLane* l = SmallRt(kSr2ObsLane) ? si::ObsLaneOfThread() : nullptr)
+      si::LaneAdd<uint64_t>(l->exit, 1);
+    else
+      si::g_inObserver.fetch_sub(1);
+    return true;
+  }
+}
+void ObserverLeanTests() {
+  ObserverRig rig;
+  // While the suite measures: the same counts as the old code, over all passes but 1 and 2 (these queue compiles).
+  srt2test::SelRef got[2];
+  for (int arm = 0; arm < 2; ++arm) {
+    SetPayloadLean(arm ? kPlObserver : 0);
+    si::SelReset();
+    si::g_selCounting = true;
+    uint32_t seed = 0x51ed270bu;
+    srt2test::FakeItem f;
+    f.Init(srt2test::g_fakeModelVtbl);
+    for (int k = 0; k < 20000; ++k) {
+      seed ^= seed << 13, seed ^= seed >> 17, seed ^= seed << 5;
+      const uint32_t p = (seed >> 16) % 18;
+      f.Set(p == 1 || p == 2 ? 3 : p, seed);
+      si::GbObserver(f.r, nullptr);
+    }
+    got[arm] = srt2test::Counted();
+  }
+  uint64_t total = got[0].other;
+  for (uint64_t c : got[0].cell) total += c;
+  // Not measuring: nothing counted, and the item of another pass is not touched (its pointer is not readable).
+  si::g_selCounting = false;
+  si::SelReset();
+  srt2test::FakeItem f;
+  f.Init(srt2test::g_fakeModelVtbl);
+  f.Set(8, 0x55);
+  SetPayloadLean(kPlObserver);
+  si::GbObserver(f.r, nullptr);
+  const bool notCounted = si::SelCount(8, 0, 0) + si::SelOtherCount() == 0 && srt2test::Counted().cell == srt2test::SelRef().cell;
+  *reinterpret_cast<uintptr_t*>(f.r + 0x10) = 0x10;
+  const bool leftEarly = !ObserveFaults(f.r);
+  SetPayloadLean(0);
+  const bool sceneFails = ObserveFaults(f.r);  // the old code reads it: the check above can fail
+  Check(got[0].cell == got[1].cell && got[0].other == got[1].other && total == 20000 && notCounted && leftEarly &&
+            sceneFails && si::ObsLanesInFlight() == 0 && si::g_inObserver.load() == 0,
+        "payload lean (observer): the suite's selection counts are the old ones while it measures; outside, an item of "
+        "another pass is neither counted nor read");
+  // Passes 1 and 2 still collect a new shader once, other passes never (the snapshot of these fakes is refused).
+  const uint32_t seen0 = si::g_seenGb.load(), rej0 = si::g_rejectedGb.load();
+  size_t log0;
+  {
+    std::lock_guard<std::mutex> lock(si::g_mutex);
+    log0 = si::g_rejectLog.size();
+  }
+  bool collected = true;
+  alignas(16) static uint8_t sh[2][3][0x200];
+  memset(sh, 0, sizeof(sh));
+  for (int arm = 0; arm < 2; ++arm) {
+    SetPayloadLean(arm ? kPlObserver : 0);
+    for (uint32_t pass = 1; pass <= 3; ++pass) {
+      uint8_t* s = sh[arm][pass - 1];
+      *reinterpret_cast<void**>(s) = rig.shaderVt;
+      srt2test::FakeItem it;
+      it.Init(srt2test::g_fakeModelVtbl);
+      it.Set(pass, 0);
+      *reinterpret_cast<uint8_t**>(it.mat + 0x30) = s;
+      const uint32_t before = si::g_seenGb.load();
+      si::GbObserver(it.r, nullptr);
+      si::GbObserver(it.r, nullptr);
+      collected = collected && si::g_seenGb.load() - before == (pass <= 2 ? 1u : 0u);
+    }
+  }
+  {
+    std::lock_guard<std::mutex> lock(si::g_mutex);
+    if (si::g_rejectLog.size() > log0) si::g_rejectLog.resize(log0);
+    for (auto& set : si::g_seenSetGb)
+      for (auto& arm : sh)
+        for (auto& s : arm)
+          if (set.load() == s) set.store(si::TexTomb());
+  }
+  collected = collected && si::g_rejectedGb.load() - rej0 == 4;
+  si::g_seenGb = seen0, si::g_rejectedGb = rej0;
+  Check(collected, "payload lean (observer): passes 1 and 2 collect a new shader once, pass 3 none, key off and on");
+}
+
 // ==== costs ==========================================================================================================
 double NsPer(uint64_t ticks, uint64_t n) {
   const double hz = ::fixdepth::ckipd::TscPerSec();
@@ -374,11 +487,28 @@ void PerfPrefetch() {
   g_smallRtOff = small0;
 }
 
+void PerfObserver() {
+  ObserverRig rig;
+  srt2test::FakeItem f;
+  f.Init(srt2test::g_fakeModelVtbl);
+  for (const uint32_t pass : {8u, 1u}) {
+    f.Set(pass, 0x55);  // no shader: pass 1 ends in Observe at once
+    PerfLine(pass == 1 ? "GbObserver, an item of the G-buffer pass" : "GbObserver, an item of another pass", [&](bool lean) {
+      SetPayloadLean(lean ? kPlObserver : 0);
+      constexpr int kN = 2000000;
+      const uint64_t t0 = __rdtsc();
+      for (int i = 0; i < kN; ++i) si::GbObserver(f.r, nullptr);
+      return NsPer(__rdtsc() - t0, kN);
+    });
+  }
+}
+
 void Perf() {
   printf("-- payload lean: costs (median of 9 interleaved runs) --\n");
   const uint32_t lean0 = g_payloadLean.load();
   PerfBusy();
   PerfPrefetch();
+  PerfObserver();
   g_payloadLean = lean0;
 }
 
@@ -395,6 +525,7 @@ void Run() {
   const uint32_t lean0 = g_payloadLean.load();
   TexPrefetchTests();
   MatPrefetchTests();
+  ObserverLeanTests();
   g_payloadLean = lean0;
 }
 

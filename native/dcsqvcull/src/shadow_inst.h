@@ -4614,8 +4614,13 @@ void TexCountClear() {
   g_texCountOtherThread = 0;
 }
 
+// [D3D] PayloadLean kPlObserver: true while SuitePhaseGb measures the technique selections (their only reader).
+std::atomic<bool> g_selCounting{false};
+
 // Model passes whose shaders are G-buffer keys: 1 (G-buffer, opaque P0) and
 // 2; both reach normal* / normal_cockpit* through 0x15e20.
+// kPlObserver: the object's model pass is read first and an item of another pass is left there (nothing below would
+// have used it but the selection counts, kept while the suite measures). The in-flight count stays around it all.
 void GbObserver(void* self, void*) {
   // Small RT 2 (kSr2ObsLane): the thread's lane (see ObsLane), else the shared in-flight count as before.
   ObsLane* const lane = SmallRt(kSr2ObsLane) ? ObsLaneOfThread() : nullptr;
@@ -4631,12 +4636,15 @@ void GbObserver(void* self, void*) {
     if (g_texCountOn.load(std::memory_order_relaxed)) TexCountObserve(static_cast<uint8_t*>(self));
     if (g_collectGb.load(std::memory_order_relaxed)) {
       auto* r = static_cast<uint8_t*>(self);
-      uint8_t* item = *reinterpret_cast<uint8_t**>(r + 0x10);
+      const bool lean = PayloadLean(kPlObserver);
+      const bool count = g_selOk && (!lean || g_selCounting.load(std::memory_order_relaxed));
+      const uint32_t pass = *reinterpret_cast<uint32_t*>(r + 0x60);
+      const bool wanted = pass == 1 || pass == 2;
+      uint8_t* item = wanted || count || !lean ? *reinterpret_cast<uint8_t**>(r + 0x10) : nullptr;
       uint8_t* mat = item ? *reinterpret_cast<uint8_t**>(item + 0x10) : nullptr;
       if (mat && *reinterpret_cast<void**>(mat) == g_modelVtbl) {
-        if (g_selOk) NoteSelectionGuarded(r, item, mat, lane);
-        const uint32_t pass = *reinterpret_cast<uint32_t*>(r + 0x60);
-        if (pass == 1 || pass == 2) Observe(mat, kKindGb);
+        if (count) NoteSelectionGuarded(r, item, mat, lane);
+        if (wanted) Observe(mat, kKindGb);
         // A cockpit item (ctx byte 0): its shader again from this material when normal_cockpit* is not published
         // for it (the first material of the shader had no cockpit technique).
         if (pass == 1 && r[0x64]) Observe(mat, kKindGb, true);
@@ -5010,9 +5018,11 @@ void SuitePhaseGb(int collectMs, const std::atomic<bool>& abort, const std::atom
   }
   SelReset();  // small RT 2: the shared counters zeroed, the lanes' values kept as the base
   const uint64_t f0 = frames ? frames->load() : 0;
+  g_selCounting = true;  // before the collection starts: no counted item of the window is missed
   g_collectGb = true;
   Sleep(collectMs);
   g_collectGb = g_onGb.load();
+  g_selCounting = false;
   const uint64_t nf = frames ? frames->load() - f0 : 0;
   const double per = nf ? static_cast<double>(nf) : collectMs / 1000.0;
   if (g_selOk) {
