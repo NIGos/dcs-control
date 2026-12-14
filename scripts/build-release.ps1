@@ -105,16 +105,16 @@ $env:NUGET_PACKAGES=Join-Path $workspaceRoot '.cache/nuget'
 # A release to publish (-Sign) never trusts the native test cache (scripts/test-cache.ps1): DCSC_FORCE_TESTS=1 for those
 # two builds' own runs only, the caller's session keeps its value. A build without -Sign skips a suite whose programs,
 # sources and environment are exactly those of its last full pass, as a developer build does.
-function Start-NativeBuild([string]$Name, [string]$Script) {
+function Start-NativeBuild([string]$Name, [string]$Script, [hashtable]$Arguments = @{}) {
     $log = Join-Path $workspaceRoot "artifacts/native/$Name-release.log"
     New-Item -ItemType Directory -Path (Split-Path -Parent $log) -Force | Out-Null
     $previous = $env:DCSC_FORCE_TESTS
     if ($Sign) { $env:DCSC_FORCE_TESTS = '1' }
     try {
-        $job = Start-Job -Name $Name -ArgumentList (Join-Path $PSScriptRoot $Script), $log -ScriptBlock {
-            param([string]$Script, [string]$Log)
+        $job = Start-Job -Name $Name -ArgumentList (Join-Path $PSScriptRoot $Script), $log, $Arguments -ScriptBlock {
+            param([string]$Script, [string]$Log, [hashtable]$Arguments)
             $ErrorActionPreference = 'Stop'
-            try { & $Script *>&1 | ForEach-Object { "$_" } | Out-File -LiteralPath $Log -Encoding utf8 }
+            try { & $Script @Arguments *>&1 | ForEach-Object { "$_" } | Out-File -LiteralPath $Log -Encoding utf8 }
             catch { "FAILED: $($_.Exception.Message)" | Out-File -LiteralPath $Log -Append -Encoding utf8; throw }
         }
     } finally { $env:DCSC_FORCE_TESTS = $previous }
@@ -191,7 +191,10 @@ New-Item -ItemType Directory -Path $payloadRoot -Force | Out-Null
 # its real-time test (A12) measures CPU time per block, which the builds and test suites beside it would inflate
 # (REVIEW_R2 #7: the p50 limit failed with DcsQvCull's tests running alongside).
 if ($env:DCSC_SKIP_TIMING_TESTS -eq '1') { throw 'DCSC_SKIP_TIMING_TESTS=1 is set: a release runs every test. Remove it and build again.' }
-$nativeBuilds = @((Start-NativeBuild 'dcsqvcull' 'build-dcsqvcull.ps1'), (Start-NativeBuild 'dcs-cpu-opt' 'build-dcs-cpu-opt.ps1'))
+# Pupil shift's build and functional tests run beside DcsQvCull's; its timing tests come later, under the same run id.
+$pupilRun = [guid]::NewGuid().ToString('N')
+$nativeBuilds = @((Start-NativeBuild 'dcsqvcull' 'build-dcsqvcull.ps1'), (Start-NativeBuild 'dcs-cpu-opt' 'build-dcs-cpu-opt.ps1'),
+    (Start-NativeBuild 'pupil-shift-functional' 'build-pupil-shift.ps1' @{ FunctionalOnly = $true; RunId = $pupilRun }))
 # A release that stops before collecting them stops them too (the trap at the top of the script).
 # The launcher at the top of the release folder (starts files\DcsControl.exe); the interface render below uses it too.
 $launcher = & (Join-Path $PSScriptRoot 'build-launcher.ps1') | Select-Object -Last 1
@@ -259,10 +262,11 @@ New-Item -ItemType Directory -Path (Join-Path $payloadRoot 'components/ofxr') -F
 $deferredOfxr = Join-Path $payloadRoot 'components/ofxr/XR_APILAYER_XRFrameBridge_diagnostic.dll'
 Copy-StampedOutput 'ofxr' 'artifacts/native/ofxr-djules75/XR_APILAYER_XRFrameBridge_diagnostic.dll' $deferredOfxr
 Write-Sha256Sidecar $deferredOfxr
-# DcsQvCull and dcs-cpu-opt, started at the top; then pupil shift alone, then BinauralCore alone: their timing tests
+# DcsQvCull, dcs-cpu-opt and pupil shift's functional part, started at the top; then pupil shift alone (its timing tests;
+# the functional ones again only if the first call did not pass them), then BinauralCore alone: their timing tests
 # (ctest label alone: the harness's head_pose_cost p99 < 20 us, A12 real time) on a PC this release no longer loads.
 Wait-NativeBuilds $nativeBuilds
-$nativeBuilds = @(Start-NativeBuild 'pupil-shift' 'build-pupil-shift.ps1')
+$nativeBuilds = @(Start-NativeBuild 'pupil-shift' 'build-pupil-shift.ps1' @{ RunId = $pupilRun })
 Wait-NativeBuilds $nativeBuilds
 $nativeBuilds = @(Start-NativeBuild 'binaural' 'build-binaural.ps1')
 Wait-NativeBuilds $nativeBuilds

@@ -43,12 +43,20 @@ add_test(NAME head_pose COMMAND head_pose_tests)
 # The high-rate gaze sampler's ring (gaze_ring.hpp): a writer at varying rates, a reader stalled more than a ring.
 add_executable(gaze_ring_tests gaze_ring_tests.cpp)
 add_test(NAME gaze_ring COMMAND gaze_ring_tests)
-add_test(NAME pupil_shift_harness COMMAND pupil_shift_harness $<TARGET_FILE:pupil_shift> ${CMAKE_CURRENT_BINARY_DIR}/harness_out
-    $<TARGET_FILE:fake_quadviews> $<TARGET_FILE:fake_pvr>)
+# The harness runs split (--part, pupil_shift_harness.cpp): pupil_shift_harness_p<k> the scripted scenarios, side by side
+# (ctest --parallel); pupil_shift_harness those the wall clock judges (label alone below). Together they are the run
+# without --part. Each scenario has its own folder, and its shared-memory names carry the process id.
+set(PUPIL_HARNESS_PARTS 8)
+set(PUPIL_HARNESS_ARGS $<TARGET_FILE:pupil_shift> ${CMAKE_CURRENT_BINARY_DIR}/harness_out $<TARGET_FILE:fake_quadviews> $<TARGET_FILE:fake_pvr>)
+add_test(NAME pupil_shift_harness COMMAND pupil_shift_harness --part clock ${PUPIL_HARNESS_ARGS})
+foreach(k RANGE 1 ${PUPIL_HARNESS_PARTS})
+    add_test(NAME pupil_shift_harness_p${k} COMMAND pupil_shift_harness --part ${k}/${PUPIL_HARNESS_PARTS} ${PUPIL_HARNESS_ARGS})
+endforeach()
 # Wall-clock verdicts, so they run with the machine to themselves (label alone: msvc.cmd's ctest gate takes the
 # exclusive quiet lock; scripts/build-pupil-shift.ps1 leaves them out while the pilot uses the PC):
 # pupil_shift: worker start/stop/wake within 50-300 ms; head_pose: publish/write throughput per second;
-# pupil_shift_harness: head_pose_cost added p99 < 20 us, head_pose_stress frames in 10 s, io_restart < 1000 ms.
+# pupil_shift_harness (--part clock): head_pose_cost added p99 < 20 us, head_pose_yaw_realtime at 90 Hz, io_restart
+# < 1000 ms, flight_dual_camera (acknowledgements fresh for 300 ms).
 set_tests_properties(pupil_shift head_pose pupil_shift_harness PROPERTIES LABELS alone)
 add_test(NAME drs_filter COMMAND drs_filter_test WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 set_tests_properties(drs_filter PROPERTIES SKIP_RETURN_CODE 2)

@@ -12,7 +12,8 @@ var resultIndex = Array.IndexOf(args, "--result"); var resultPath = resultIndex 
 // --only <text>: only the tests whose name contains the text (a developer's quick run; the summary says so, and
 // scripts/upload-release.ps1 never accepts such a run).
 var onlyIndex = Array.IndexOf(args, "--only"); var only = onlyIndex >= 0 && onlyIndex + 1 < args.Length ? args[onlyIndex + 1] : null;
-var workspace = Path.GetFullPath(args.Where((a, i) => !a.StartsWith("--", StringComparison.Ordinal) && (resultIndex < 0 || i != resultIndex + 1) && (onlyIndex < 0 || i != onlyIndex + 1)).FirstOrDefault() ?? ".");
+string[] valued = ["--result", "--only", "--shard", "--jobs", "--claims"]; // options followed by a value
+var workspace = Path.GetFullPath(args.Where((a, i) => !a.StartsWith("--", StringComparison.Ordinal) && (i == 0 || !valued.Contains(args[i - 1]))).FirstOrDefault() ?? ".");
 if (!File.Exists(Path.Combine(workspace, "Directory.Build.props"))) { Console.Error.WriteLine("Run from the repository root, or pass it as the first argument: " + workspace); return 2; }
 // The installer tests install into the suite's own folders: a DCS Control the pilot has open elsewhere does not stop them
 // (inherited by the installers the tests start). A DCS Control started from a test folder still does.
@@ -59,6 +60,9 @@ Diagnostics.EventQuery = (_, _) => null; Diagnostics.ProcessNames = () => []; Di
 var skipped = new List<(string Test, string Reason)>(); var currentTest = "";
 void Skip(string reason) { skipped.Add((currentTest, reason)); Console.WriteLine("SKIP " + currentTest + ": " + reason); }
 void Test(string name, Action action) => tests.Add((name, action));
+// TestAlone: a test that shares something with other processes (a named mutex, a fixed registry key): never beside another.
+var alone = new HashSet<string>(StringComparer.Ordinal);
+void TestAlone(string name, Action action) { alone.Add(name); Test(name, action); }
 void Require(bool value, string message = "Assertion failed") { if (!value) throw new Exception(message); }
 // Binaural audio: the SOFA -> .dcshrtf converter (HrtfTests.cs).
 DcsVr.Tests.HrtfTests.Register(Test, Require, workspace);
@@ -651,14 +655,8 @@ Test("Release scripts: the release test updates from 0.3.0 and from the latest p
     foreach (var check in new[] { "draft.json", "settings.json", "presets/My Pimax.json", "& $upgradedCli restore --state", "does not read the record of originals", "& $cli app-install --source $releaseRoot --destination $latestInstall --state" })
         Require(release.Contains(check, StringComparison.Ordinal), "the 0.7.2 update checks " + check);
 });
-Test("Setup: a setup file without its package says it is damaged; only the uninstaller looks for an installation (audit 2026-12-08 M1, M2)", () =>
+TestAlone("Setup: a setup file without its package says it is damaged; only the uninstaller looks for an installation (audit 2026-12-08 M1, M2)", () =>
 {
-    var setup = File.ReadAllText(Path.Combine(workspace, "native", "setup", "setup.cpp")).Replace("\r\n", "\n");
-    // M2: the package's directory size is checked (64 MiB, inside the package) before anything is allocated, and a failed
-    // allocation is caught.
-    var check = setup.IndexOf("if (directorySize == 0 || directorySize >= (64u << 20) || static_cast<uint64_t>(directoryOffset) + directorySize > payload.bytes) break;", StringComparison.Ordinal);
-    var allocate = setup.IndexOf("try { directory.resize(directorySize); }\n            catch (const std::bad_alloc&)", StringComparison.Ordinal);
-    Require(check > 0 && allocate > check && !setup.Contains("std::vector<unsigned char> directory(directorySize);"), "checked before the allocation, which is caught");
     // M1, run: the program without a package under a download's name, quiet, logs the damage and exits 1; the old code
     // took it for the uninstaller and looked for an installation in its own folder.
     var stub = Path.Combine(workspace, "artifacts", "native", "setup", "DcsControlSetup.exe");
@@ -683,6 +681,36 @@ Test("Setup: a setup file without its package says it is damaged; only the unins
     File.Delete(log);
     var empty = Path.Combine(folder, "empty"); Directory.CreateDirectory(empty);
     Require(Run(download, "--uninstall", "--quiet", "--destination", empty) == 1 && File.Exists(Path.Combine(temp, "DcsControl-Uninstall.log")) && !File.Exists(log), "--uninstall: the uninstaller's way");
+    // M2, run: packages whose ZIP directory is malformed, each in a job that may use only so much memory. The size is read
+    // before the package's checksum (wrong here on purpose, so nothing is ever unpacked): an impossible size is refused
+    // before anything is allocated, and an allocation that fails is caught. Both leave the setup running to its answer.
+    const string NoMemory = "not enough memory for its directory";
+    (int Code, string Log) Packed(string name, long packageBytes, uint directorySize, uint directoryOffset, long memory)
+    {
+        var exe = Path.Combine(folder, name + ".exe"); File.Copy(stub, exe, true);
+        using (var file = new FileStream(exe, FileMode.Open, FileAccess.ReadWrite))
+        {
+            var at = file.Length; file.SetLength(at + packageBytes); file.Position = at + packageBytes - 22;
+            var end = new byte[22 + 56]; // the ZIP's end record, then the setup's trailer: SHA-256, offset, length, marker
+            BitConverter.TryWriteBytes(end.AsSpan(0), 0x06054b50u); BitConverter.TryWriteBytes(end.AsSpan(12), directorySize); BitConverter.TryWriteBytes(end.AsSpan(16), directoryOffset);
+            BitConverter.TryWriteBytes(end.AsSpan(22 + 32), at); BitConverter.TryWriteBytes(end.AsSpan(22 + 40), packageBytes); Encoding.ASCII.GetBytes("DCSCSFX1").CopyTo(end, 22 + 48);
+            file.Write(end);
+        }
+        File.Delete(log);
+        var exit = LimitedProcess.Run(exe, ["--quiet", "--no-launch", "--skip-prerequisites", "--destination", Path.Combine(folder, "never"), "--start-menu", temp, "--desktop", temp, "--uninstall-key", @"HKCU:\Software\DcsControlTests\none"], new() { ["TMP"] = temp, ["TEMP"] = temp }, memory, TimeSpan.FromSeconds(120));
+        var text = File.Exists(log) ? File.ReadAllText(log) : "no setup log"; File.Delete(exe);
+        return (exit, text);
+    }
+    void Refused(string what, (int Code, string Log) run, bool allocationFails)
+    {
+        Require(run.Code == 1 && run.Log.Contains("Failed."), $"{what}: the setup ended with exit {run.Code}, not with its own answer: {run.Log}");
+        Require(run.Log.Contains(NoMemory) == allocationFails, what + (allocationFails ? ": the failed allocation is caught and named: " : ": refused before anything is allocated: ") + run.Log);
+    }
+    Refused("a directory of 3.5 GB", Packed("huge", 4096, 0xE0000000, 0, 256L << 20), false);
+    Refused("a directory larger than its package", Packed("outside", 4096, 60u << 20, 0, 48L << 20), false);
+    Refused("a directory that ends past its package", Packed("past", 4096, 60u << 20, 0xFC400800, 48L << 20), false);
+    Refused("a directory inside its package, with no memory left for it", Packed("nomemory", 62L << 20, 60u << 20, 0, 48L << 20), true);
+    Require(!Directory.Exists(Path.Combine(folder, "never")), "nothing was installed");
 });
 Test("Setup: deleting the settings needs Back to stock first; DCS's updater and server matter only when DCS is restored", () =>
 {
@@ -12949,35 +12977,110 @@ if (args.Contains("--rerun-failed"))
     tests.RemoveAll(t => !names.Contains(t.Name)); only ??= "(rerun-failed)";
     Console.WriteLine($"--rerun-failed: {tests.Count} of the {names.Count} test(s) the last run failed");
 }
-// --shard i/n: every n-th test from i (0-based), so n processes run the suite side by side (each has its own fixture folder).
+// --shard i/n: every n-th test from i (0-based), by hand. Counted as a partial run, like --only.
 var shardIndex = Array.IndexOf(args, "--shard");
 if (shardIndex >= 0 && shardIndex + 1 < args.Length && args[shardIndex + 1].Split('/') is [var si, var sn] && int.TryParse(si, out var shardI) && int.TryParse(sn, out var shardN) && shardN > 0)
 {
-    var kept = tests.Where((_, k) => k % shardN == shardI).ToList(); tests.Clear(); tests.AddRange(kept);
+    var kept = tests.Where((_, k) => k % shardN == shardI).ToList(); tests.Clear(); tests.AddRange(kept); only ??= $"(shard {shardI}/{shardN})";
     Console.WriteLine($"--shard {shardI}/{shardN}: {tests.Count} test(s)");
 }
+// The whole suite runs in --jobs <n> processes side by side (default: half the cores, 8 at most; 1 = this process alone).
+// Each has its own fixture folder and its own copy of every static; a test is run by the process that claims it first (a
+// file created in the claims folder), the slowest of the last run first. This process then runs the alone tests itself,
+// and fails unless every test ran exactly once. The tests that share something across processes are marked alone.
+var claims = Array.IndexOf(args, "--claims") is var claimsIndex and >= 0 && claimsIndex + 1 < args.Length ? args[claimsIndex + 1] : null; // in a worker
+var jobsIndex = Array.IndexOf(args, "--jobs");
+var jobs = jobsIndex >= 0 && jobsIndex + 1 < args.Length && int.TryParse(args[jobsIndex + 1], out var wanted) ? Math.Max(1, wanted) : Math.Clamp(Environment.ProcessorCount / 2, 1, 8);
+// Regenerating fixtures rewrites shared files: one process.
+if (claims is not null || only is not null || Environment.GetEnvironmentVariable("DCSVR_UPDATE_WRITTEN_KEYS") == "1") jobs = 1;
+if (claims is not null) Console.SetOut(new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false)) { AutoFlush = true }); // as RunWorkers reads it
+var times = new SortedDictionary<string, double>(StringComparer.Ordinal); // milliseconds per test run here
+foreach (var twice in tests.GroupBy(t => t.Name).Where(g => g.Count() > 1)) failed.Add("two tests have the name: " + twice.Key);
+var total = tests.Count;
+// The slowest tests of the last whole run first (a worker claims in this order), the others as written.
+var timesPath = Path.Combine(testsRoot, "times.json");
+if (claims is not null && File.Exists(timesPath))
+    try
+    {
+        var last = System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, double>>(File.ReadAllText(timesPath)) ?? [];
+        var ordered = tests.OrderByDescending(t => last.GetValueOrDefault(t.Name) is var ms && ms >= 1000 ? ms : 0).ToList(); tests.Clear(); tests.AddRange(ordered);
+    }
+    catch (Exception e) when (e is IOException or System.Text.Json.JsonException) { }
+if (jobs > 1) RunWorkers();
 foreach (var (name, action) in tests)
 {
-    currentTest = name; var skips = skipped.Count;
+    if (claims is not null && (alone.Contains(name) || !Claim(claims, name))) continue;
+    currentTest = name; var skips = skipped.Count; var began = timer.Elapsed;
     try { action(); Console.WriteLine((skipped.Count > skips ? "SKIPPED " : "PASS ") + name); }
     catch (Exception e) { failed.Add(name); Console.WriteLine("FAIL " + name + "\n" + e); }
+    times[name] = (timer.Elapsed - began).TotalMilliseconds;
+}
+if (claims is not null) total = times.Count;
+static bool Claim(string folder, string name)
+{
+    var file = Path.Combine(folder, Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(name))));
+    try { using (new FileStream(file, FileMode.CreateNew, FileAccess.Write, FileShare.None)) return true; }
+    catch (IOException) when (File.Exists(file)) { return false; }
+}
+// Runs all but the alone tests in <jobs> copies of this program and takes over their results; tests keeps the alone ones.
+void RunWorkers()
+{
+    var folder = Path.Combine(root, "workers"); var claimed = Path.Combine(folder, "claims"); Directory.CreateDirectory(claimed);
+    var everyone = tests.Select(t => t.Name).Where(n => !alone.Contains(n)).ToHashSet(StringComparer.Ordinal);
+    Console.WriteLine($"{everyone.Count} tests in {jobs} processes, then {tests.Count - everyone.Count} alone (--jobs 1: all in one process)");
+    var program = Environment.ProcessPath!; var console = new object();
+    var workers = Enumerable.Range(0, jobs).Select(i =>
+    {
+        var start = new ProcessStartInfo(program) { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8 };
+        if (Path.GetFileNameWithoutExtension(program).Equals("dotnet", StringComparison.OrdinalIgnoreCase)) start.ArgumentList.Add(Environment.GetCommandLineArgs()[0]);
+        foreach (var argument in new[] { workspace, "--claims", claimed, "--result", Path.Combine(folder, i + ".json") }) start.ArgumentList.Add(argument);
+        if (requireAll) start.ArgumentList.Add("--require-all");
+        var worker = Process.Start(start)!;
+        void Line(string? line) { if (line is not null) lock (console) Console.WriteLine(line); }
+        worker.OutputDataReceived += (_, e) => Line(e.Data); worker.ErrorDataReceived += (_, e) => Line(e.Data);
+        worker.BeginOutputReadLine(); worker.BeginErrorReadLine();
+        return worker;
+    }).ToList();
+    var ranBy = new List<string>();
+    for (var i = 0; i < jobs; i++)
+    {
+        workers[i].WaitForExit();
+        var file = Path.Combine(folder, i + ".json");
+        if (!File.Exists(file)) { failed.Add($"test process {i} ended without a result (exit {workers[i].ExitCode})"); continue; }
+        using var part = System.Text.Json.JsonDocument.Parse(File.ReadAllText(file)); var result = part.RootElement;
+        var names = result.GetProperty("failed").EnumerateArray().Select(f => f.GetString()!).ToList(); failed.AddRange(names);
+        // Its own failures only (a worker that fails without naming one is a failure too).
+        if (workers[i].ExitCode != 0 && names.Count == 0) failed.Add($"test process {i} failed (exit {workers[i].ExitCode})");
+        foreach (var skip in result.GetProperty("skipped").EnumerateArray()) skipped.Add((skip.GetProperty("test").GetString()!, skip.GetProperty("reason").GetString()!));
+        foreach (var time in result.GetProperty("milliseconds").EnumerateObject()) { ranBy.Add(time.Name); times[time.Name] = time.Value.GetDouble(); }
+    }
+    foreach (var missing in everyone.Except(ranBy)) failed.Add("did not run: " + missing);
+    foreach (var twice in ranBy.GroupBy(n => n).Where(g => g.Count() > 1)) failed.Add("ran more than once: " + twice.Key);
+    tests.RemoveAll(t => everyone.Contains(t.Name));
 }
 // A test with a skipped part counts as skipped, not passed (it does not fail the run), and each skip is listed here
 // with why, so a skip is never silent. With --require-all each one fails the run instead.
 var skippedTests = skipped.Select(s => s.Test).Distinct().Where(test => !failed.Contains(test)).ToList();
 if (skipped.Count > 0) Console.WriteLine(new string('!', 72));
-Console.WriteLine($"{tests.Count - failed.Count - skippedTests.Count} passed, {failed.Count} failed, {skippedTests.Count} SKIPPED (not run here, not passed)" + (skipped.Count == 0 ? "." : requireAll ? " (--require-all: each skip fails this run):" : ":"));
+Console.WriteLine($"{total - failed.Count - skippedTests.Count} passed, {failed.Count} failed, {skippedTests.Count} SKIPPED (not run here, not passed)" + (skipped.Count == 0 ? "." : requireAll ? " (--require-all: each skip fails this run):" : ":"));
 foreach (var (test, reason) in skipped) Console.WriteLine("  SKIP " + test + ": " + reason);
 if (skipped.Count > 0) Console.WriteLine(new string('!', 72));
 if (requireAll) failed.AddRange(skippedTests);
-var report = new { total = tests.Count, only, passed = tests.Count - failed.Count - (requireAll ? 0 : skippedTests.Count), failed, requireAll, durationSeconds = timer.Elapsed.TotalSeconds, fixtureDirectory = root, skipped = skipped.Select(s => new { test = s.Test, reason = s.Reason }).ToArray() };
-Console.WriteLine(JsonData.Serialize(report));
+failed = failed.Distinct().ToList();
+var report = new { total, only, passed = total - failed.Count - (requireAll ? 0 : skippedTests.Count), failed, requireAll, processes = jobs, durationSeconds = timer.Elapsed.TotalSeconds, fixtureDirectory = root, skipped = skipped.Select(s => new { test = s.Test, reason = s.Reason }).ToArray(), milliseconds = times };
+if (claims is null)
+{
+    Console.WriteLine("Slowest: " + string.Join("; ", times.OrderByDescending(t => t.Value).Take(8).Select(t => $"{t.Value / 1000:0.0} s {(t.Key.Length > 70 ? t.Key[..70] + "..." : t.Key)}")));
+    Console.WriteLine(JsonData.Serialize(new { report.total, report.only, report.passed, report.failed, report.requireAll, report.processes, report.durationSeconds, report.fixtureDirectory, report.skipped }));
+}
 if (resultPath is not null) AtomicFile.WriteText(resultPath, JsonData.Serialize(report));
 // The failed names for --rerun-failed: a whole run writes its own; a partial run drops the ones it ran and adds its failures.
 try
 {
+    if (claims is not null) throw new IOException("a worker: the process that started it writes the list");
     Directory.CreateDirectory(testsRoot);
-    var ran = tests.Select(t => t.Name).ToHashSet(StringComparer.Ordinal);
+    var ran = times.Keys.ToHashSet(StringComparer.Ordinal);
+    if (only is null && failed.Count == 0) AtomicFile.WriteText(timesPath, JsonData.Serialize(times));
     var kept = only is null || !File.Exists(lastFailedPath) ? [] : File.ReadAllLines(lastFailedPath).Where(l => l.Length > 0 && !ran.Contains(l)).ToArray();
     AtomicFile.WriteText(lastFailedPath, string.Join("\n", kept.Concat(failed).Distinct()) + "\n");
 }

@@ -885,17 +885,21 @@ inline void Run() {
   ThroughAndRadio();
   KillSwitch();
   OffExact();
-  Frame();
   Signatures();
-  Budget();
   LogAndCsv();
   LuaBridge();
   NoAllocRoom();
   TestLevel();
-  FrameRobust();
   BigCabin();
-  RoomCost();
   IdleSetAdopt();
+}
+// Decided by the wall clock (a frame's age, a block's share of its time): audiotest::kClock.
+inline void RunClock() {
+  printf("---- cockpit space (audio module side, wall clock)\n");
+  Frame();
+  Budget();
+  FrameRobust();
+  RoomCost();
 }
 
 }  // namespace spacetest

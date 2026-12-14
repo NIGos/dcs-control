@@ -279,9 +279,10 @@ struct KeyOut {
   std::string err, line;
   int techs = 0, passes = 0, vsOk = 0, gateOk = 0, prevUnused = 0, psoVsOnly = 0, created = 0, vsBlobs = 0;
   std::vector<std::string> psNames, vsNames;
+  std::vector<uint8_t> vs;  // (b)'s normal_cf VS, created on the device once every key is compiled
 };
 
-void RunKey(const Compiler& cc, const std::wstring& shaders, const SourceKey& k, ID3D11Device* dev, KeyOut& o) {
+void RunKey(const Compiler& cc, const std::wstring& shaders, const SourceKey& k, KeyOut& o) {
   std::vector<uint8_t> a, b, c;
   std::string ea, eb, ec;
   double msA = 0, msB = 0;
@@ -339,19 +340,20 @@ void RunKey(const Compiler& cc, const std::wstring& shaders, const SourceKey& k,
     }
   }
   o.vsBlobs = static_cast<int>(blobs.size());
-  if (dev) {
-    std::vector<FxBlob> vb;
-    if (TechniqueVs(fb, "normal_cf", vb, e)) {
-      ID3D11VertexShader* vs = nullptr;
-      if (SUCCEEDED(dev->CreateVertexShader(vb[0].p, vb[0].n, nullptr, &vs))) {
-        ++o.created;
-        vs->Release();
-      }
-    }
-  }
+  std::vector<FxBlob> vb;
+  if (TechniqueVs(fb, "normal_cf", vb, e)) o.vs.assign(vb[0].p, vb[0].p + vb[0].n);
 }
 
-void RealSources(const Compiler& cc, const std::wstring& shaders, ID3D11Device* dev) {
+ID3D11Device* MakeDevice() {  // hardware, else WARP
+  ID3D11Device* dev = nullptr;
+  D3D_FEATURE_LEVEL fl = D3D_FEATURE_LEVEL_11_0;
+  if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, &fl, 1, D3D11_SDK_VERSION, &dev,
+                               nullptr, nullptr)))
+    D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, &fl, 1, D3D11_SDK_VERSION, &dev, nullptr, nullptr);
+  return dev;
+}
+
+void RealSources(const Compiler& cc, const std::wstring& shaders) {
   // Edits on the real files.
   std::string vsrc, uni;
   const bool read = ReadWholeFile(shaders + L"model\\functions\\vertex_shader.hlsl", vsrc) &&
@@ -376,9 +378,18 @@ void RealSources(const Compiler& cc, const std::wstring& shaders, ID3D11Device* 
   std::vector<std::thread> pool;
   for (int t = 0; t < 4; ++t)
     pool.emplace_back([&] {
-      for (size_t i; (i = next.fetch_add(1)) < keys.size();) RunKey(cc, shaders, keys[i], dev, out[i]);
+      for (size_t i; (i = next.fetch_add(1)) < keys.size();) RunKey(cc, shaders, keys[i], out[i]);
     });
   for (std::thread& t : pool) t.join();
+  // The device after the compiles: a run beside the GPU groups waits for the GPU (gpu_lock.h) only now.
+  ID3D11Device* dev = MakeDevice();
+  for (KeyOut& o : out) {
+    ID3D11VertexShader* vs = nullptr;
+    if (dev && !o.vs.empty() && SUCCEEDED(dev->CreateVertexShader(o.vs.data(), o.vs.size(), nullptr, &vs))) {
+      ++o.created;
+      vs->Release();
+    }
+  }
   int compiled = 0, inert = 0, edits = 0, allVs = 0, allGate = 0, allPrev = 0, allPso = 0, created = 0, oneVs = 0;
   std::vector<std::string> ps, vs;
   for (size_t i = 0; i < keys.size(); ++i) {
@@ -414,6 +425,7 @@ void RealSources(const Compiler& cc, const std::wstring& shaders, ID3D11Device* 
         "gbuffer inst: gate: prevFrameTransform is unused in every stage of every main-pass technique pass");
   Check(allPso == n, "gbuffer inst: gate: posStructOffset is read by the VS only, in every pass");
   Check(dev && created == n, "gbuffer inst: instanced model_vs objects are created by a D3D11 device");
+  gpuguard::Done(dev);
 }
 
 // ---- Runtime path on a fake DX11Shader (normal_cf 5 passes, normal_cockpit_cf 9) ----
@@ -793,13 +805,22 @@ void LifecycleGb(const Compiler& cc, const std::wstring& shaders, ID3D11Device* 
   g_vs = nullptr;
 }
 
-void Run() {
+// part 0: everything; 1: without DCS's sources compiled (RealSources); 2: that alone.
+void Run(int part = 0) {
   Compiler cc;
   if (!cc.Load() || !cc.disassemble) {
     QvSkip("gbuffer inst: System32 d3dcompiler_47.dll (with D3DDisassemble) not available\n");
     return;
   }
   const std::wstring shaders = sitest::TempRoot() + L"shaders\\";
+  sitest::Prepare();  // the copy of DCS's sources (once per process, shared with the sitest groups)
+  if (part == 2) {  // DCS's sources: the edits, the compiles, the gate (a device only to create the results, no context)
+    if (GetFileAttributesW((shaders + L"model\\functions\\vertex_shader.hlsl").c_str()) == INVALID_FILE_ATTRIBUTES)
+      QvSkip("gbuffer inst: shader source copy not found\n");
+    else
+      RealSources(cc, shaders);
+    return;
+  }
   Synthetic(cc);
   Selection();
   // Build checks on the analysed NGModel.dll: the mirrored selection code.
@@ -844,12 +865,8 @@ void Run() {
     QvSkip("gbuffer inst: shader source copy not found\n");
     return;
   }
-  ID3D11Device* dev = nullptr;
-  D3D_FEATURE_LEVEL fl = D3D_FEATURE_LEVEL_11_0;
-  if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, &fl, 1, D3D11_SDK_VERSION, &dev,
-                               nullptr, nullptr)))
-    D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, &fl, 1, D3D11_SDK_VERSION, &dev, nullptr, nullptr);
-  RealSources(cc, shaders, dev);
+  if (part == 0) RealSources(cc, shaders);
+  ID3D11Device* dev = MakeDevice();
   RuntimePath(cc, shaders, dev);
   if (dev) dev->Release();
 }

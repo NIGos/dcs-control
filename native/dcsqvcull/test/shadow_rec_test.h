@@ -1164,7 +1164,7 @@ std::vector<uint32_t> ReadDepth(Dev& d, ID3D11Texture2D* depth = nullptr) {
   std::vector<uint32_t> out(static_cast<size_t>(kDepth) * kDepth);
   d.imm->CopyResource(d.staging, depth ? depth : d.depth);
   D3D11_MAPPED_SUBRESOURCE m;
-  if (FAILED(d.imm->Map(d.staging, 0, D3D11_MAP_READ, 0, &m))) return {};
+  if (FAILED(d.imm->Map(d.staging, 0, D3D11_MAP_READ, 0, &m))) return Check(false, "shadow rec readback: Map"), std::vector<uint32_t>();
   for (UINT y = 0; y < kDepth; ++y)
     memcpy(&out[static_cast<size_t>(y) * kDepth], static_cast<uint8_t*>(m.pData) + static_cast<size_t>(y) * m.RowPitch,
            kDepth * 4);

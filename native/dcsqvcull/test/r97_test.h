@@ -900,7 +900,10 @@ void HwAllocSizes() {
   d->Release();
 }
 
-inline void Run() {
+// Two parts (main() runs each as its own group). kClock: TestCpuCost's verdict on the measured time; kFunctional: the
+// rest.
+enum Part { kFunctional = 1, kClock = 2, kEverything = 3 };
+inline void Run(int part = kEverything) {
   printf("-- R97 symbology fixes --\n");
   // #64 R2 #4: these replays check R97's HUD-only fallback (the HUD kept when HUD + helmet overflow); production keeps
   // the helmet instead (r64_test.h). The HUD-only path stays in the code (the recent fallback's exit uses it).
@@ -908,6 +911,8 @@ inline void Run() {
     HelmetFirstOff() { fixdepth::cmask::sym::g_helmetFirst = false; }
     ~HelmetFirstOff() { fixdepth::cmask::sym::g_helmetFirst = true; }
   } helmetFirstOff;
+  if (part & kClock) TestCpuCost();
+  if (!(part & kFunctional)) return;
   if (const char* e = getenv("QV_R95_HW"); e && atoi(e) != 0) HwAllocSizes();
   if (const char* e = getenv("QV_R95_HW"); e && atoi(e) != 0) HwCallCost();
   TestProject();
@@ -916,7 +921,6 @@ inline void Run() {
   TestAlphaReplay();
   TestLogAndConfig();
   TestGpuAngles();
-  TestCpuCost();
   TestReplay();
 }
 

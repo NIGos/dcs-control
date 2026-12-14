@@ -590,7 +590,8 @@ std::string Serialized(const KeyResult& r) {
   return w.b;
 }
 
-void CacheTests(const Compiler& cc, const std::wstring& shaders, const std::wstring& root) {
+// part 1: the cache (sections 1-6); 2: the prewarm, which starts from an empty folder; 0: both.
+void CacheTests(const Compiler& cc, const std::wstring& shaders, const std::wstring& root, int part = 0) {
   TestSpin spin("shadow inst cache");
   const std::wstring savedRoot = g_root;
   const bool savedStop = shadowinst::g_stop.load();
@@ -606,6 +607,54 @@ void CacheTests(const Compiler& cc, const std::wstring& shaders, const std::wstr
   //    synthetic one with every field set).
   Snapshot* s = MakeSnapshot(ModelKeys()[1], kKindShadow);
   Snapshot* g = MakeSnapshot(ModelKeys()[0], kKindGb);
+  // Full sharing and retries (an antivirus or indexer may hold the file a
+  // moment under load): the test's own writes must not be what fails.
+  auto transient = [](DWORD e) {
+    return e == ERROR_SHARING_VIOLATION || e == ERROR_ACCESS_DENIED || e == ERROR_LOCK_VIOLATION;
+  };
+  auto writeFile = [&](const std::wstring& p, const std::string& text) {
+    for (int attempt = 0; attempt < 50; ++attempt) {
+      HANDLE h = CreateFileW(p.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                             CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+      if (h == INVALID_HANDLE_VALUE) {
+        if (!transient(GetLastError())) return false;
+        Sleep(10);
+        continue;
+      }
+      DWORD put = 0;
+      const bool ok = WriteFile(h, text.data(), static_cast<DWORD>(text.size()), &put, nullptr) && put == text.size();
+      CloseHandle(h);
+      return ok;
+    }
+    return false;
+  };
+  auto readFile = [&](const std::wstring& p, std::string& out) {
+    for (int attempt = 0; attempt < 50; ++attempt) {
+      HANDLE h = CreateFileW(p.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                             OPEN_EXISTING, 0, nullptr);
+      if (h == INVALID_HANDLE_VALUE) {
+        if (!transient(GetLastError())) return false;
+        Sleep(10);
+        continue;
+      }
+      LARGE_INTEGER sz{};
+      bool ok = GetFileSizeEx(h, &sz) && sz.QuadPart < (64ll << 20);
+      DWORD got = 0;
+      if (ok) {
+        out.resize(static_cast<size_t>(sz.QuadPart));
+        ok = out.empty() || (ReadFile(h, &out[0], static_cast<DWORD>(out.size()), &got, nullptr) && got == out.size());
+      }
+      CloseHandle(h);
+      return ok;
+    }
+    return false;
+  };
+  auto cacheWritable = [] {
+    std::lock_guard<std::mutex> lock(g_cacheMutex);
+    return g_cacheWritable;
+  };
+  uint32_t c0 = 0;
+  if (part != 2) {
   KeyResult syn;
   syn.key = "x.fx:A=1;";
   syn.path = "x.fx";
@@ -666,7 +715,7 @@ void CacheTests(const Compiler& cc, const std::wstring& shaders, const std::wstr
           "shadow inst cache: KeyResult fields round-trip (gates, per-pass read sets, read sets, variables)");
   }
   KeyResult r1;
-  uint32_t c0 = g_d3dCompiles.load();
+  c0 = g_d3dCompiles.load();
   CompileKeyCached(*s, r1);
   const uint32_t missCompiles = g_d3dCompiles.load() - c0;
   {
@@ -704,52 +753,6 @@ void CacheTests(const Compiler& cc, const std::wstring& shaders, const std::wstr
   const std::wstring inc = shaders + L"model\\common\\uniforms.hlsl";
   std::string orig;
   ReadWholeFile(inc, orig);
-  // Full sharing and retries (an antivirus or indexer may hold the file a
-  // moment under load): the test's own writes must not be what fails.
-  auto transient = [](DWORD e) {
-    return e == ERROR_SHARING_VIOLATION || e == ERROR_ACCESS_DENIED || e == ERROR_LOCK_VIOLATION;
-  };
-  auto writeFile = [&](const std::wstring& p, const std::string& text) {
-    for (int attempt = 0; attempt < 50; ++attempt) {
-      HANDLE h = CreateFileW(p.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
-                             CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-      if (h == INVALID_HANDLE_VALUE) {
-        if (!transient(GetLastError())) return false;
-        Sleep(10);
-        continue;
-      }
-      DWORD put = 0;
-      const bool ok = WriteFile(h, text.data(), static_cast<DWORD>(text.size()), &put, nullptr) && put == text.size();
-      CloseHandle(h);
-      return ok;
-    }
-    return false;
-  };
-  auto readFile = [&](const std::wstring& p, std::string& out) {
-    for (int attempt = 0; attempt < 50; ++attempt) {
-      HANDLE h = CreateFileW(p.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
-                             OPEN_EXISTING, 0, nullptr);
-      if (h == INVALID_HANDLE_VALUE) {
-        if (!transient(GetLastError())) return false;
-        Sleep(10);
-        continue;
-      }
-      LARGE_INTEGER sz{};
-      bool ok = GetFileSizeEx(h, &sz) && sz.QuadPart < (64ll << 20);
-      DWORD got = 0;
-      if (ok) {
-        out.resize(static_cast<size_t>(sz.QuadPart));
-        ok = out.empty() || (ReadFile(h, &out[0], static_cast<DWORD>(out.size()), &got, nullptr) && got == out.size());
-      }
-      CloseHandle(h);
-      return ok;
-    }
-    return false;
-  };
-  auto cacheWritable = [] {
-    std::lock_guard<std::mutex> lock(g_cacheMutex);
-    return g_cacheWritable;
-  };
   // The check needs a stored entry (CacheSave may fail while a scanner holds
   // the folder) and the include edit on disk: without either it SKIPs with
   // the reason instead of failing.
@@ -953,8 +956,9 @@ void CacheTests(const Compiler& cc, const std::wstring& shaders, const std::wstr
                 ListFiles(dir, L"*.tmp").empty(),
             "shadow inst cache: an entry that cannot be replaced is reported, the key still compiles, saving stays on");
   }
+  }  // part != 2
   // Prewarm: the cache's own entries name the keys; stale ones are recompiled before a mission draws them.
-  {
+  if (part != 1) {
     TestSpin spinPre("shadow inst prewarm");
     CacheInit(dir, cc);
     ClearDir(dir);
@@ -1345,8 +1349,22 @@ Prep& Prepare() {
   return p;
 }
 
-// part 0: everything; 1: sections 1-2 (the parser and DCS's compiles reproduced); 2: sections 3-7. Part 1 then part 2
-// in one process is part 0.
+// fn(0 .. n-1) on four threads: the compiles below are independent of each other (D3DCompile is thread-safe, and the
+// payload's own workers compile the same way); their results are judged in order, on the calling thread.
+template <class Fn>
+void Parallel(size_t n, Fn fn) {
+  std::atomic<size_t> next{0};
+  std::vector<std::thread> pool;
+  for (int t = 0; t < 4; ++t)
+    pool.emplace_back([&] {
+      for (size_t i; (i = next.fetch_add(1)) < n;) fn(i);
+    });
+  for (std::thread& t : pool) t.join();
+}
+
+// part 0: everything; 1: sections 1-2 (the parser and DCS's compiles reproduced); 4: section 3 (the model sources'
+// edits and variants: a device only to create the results' shaders, no context); 3 and 5: the disk cache and its
+// prewarm (3b); 2: sections 4-7. Parts 1, 4, 3, 5, 2 are part 0.
 void Run(int part = 0) {
   Prep& prep = Prepare();
   if (!prep.loaded) return;
@@ -1478,9 +1496,19 @@ void Run(int part = 0) {
       std::set<std::string> donePaths;
       int tried = 0, same = 0, compiled = 0, stale = 0;
       std::string firstDiff, firstStale;
-      for (const std::wstring& name : ListFiles(root + L"fxo\\", L"*.fxo")) {
+      struct Job {
         FxoFile f;
         SourceKey k;
+        std::vector<uint8_t> out;
+        std::string err;
+        double ms = 0;
+        bool ok = false;
+      };
+      std::vector<std::unique_ptr<Job>> jobs;
+      for (const std::wstring& name : ListFiles(root + L"fxo\\", L"*.fxo")) {
+        auto job = std::make_unique<Job>();
+        FxoFile& f = job->f;
+        SourceKey& k = job->k;
         if (!LoadFxo(root + L"fxo\\" + name, f) || !ParseKey(f.key, k) || donePaths.count(k.path)) continue;
         std::string dep;
         if (StaleDeps(f, shaders, &dep) > 0) {  // DCS recompiles it at its next use: another entry of the source, or none
@@ -1490,11 +1518,19 @@ void Run(int part = 0) {
         }
         donePaths.insert(k.path);
         ++tried;
-        std::vector<uint8_t> out;
-        std::string err;
-        double ms = 0;
-        if (!CompileEffect(cc, shaders, k, false, false, out, err, &ms)) {
-          if (firstDiff.empty()) firstDiff = k.path + ": " + err;
+        jobs.push_back(std::move(job));
+      }
+      Parallel(jobs.size(), [&](size_t i) {
+        Job& j = *jobs[i];
+        j.ok = CompileEffect(cc, shaders, j.k, false, false, j.out, j.err, &j.ms);
+      });
+      for (const auto& job : jobs) {
+        const FxoFile& f = job->f;
+        const SourceKey& k = job->k;
+        const std::vector<uint8_t>& out = job->out;
+        const double ms = job->ms;
+        if (!job->ok) {
+          if (firstDiff.empty()) firstDiff = k.path + ": " + job->err;
           continue;
         }
         ++compiled;
@@ -1524,8 +1560,8 @@ void Run(int part = 0) {
   if (part == 1) return;
 
   // ---- 3. Source edits on the real model sources ----
-  if (part == 3) {  // the disk cache alone (part 2 reports missing sources)
-    if (srcCopied) CacheTests(cc, shaders, root);
+  if (part == 3 || part == 5) {  // the disk cache alone (part 2 reports missing sources)
+    if (srcCopied) CacheTests(cc, shaders, root, part == 3 ? 1 : 2);
     return;
   }
   if (!srcCopied) {
@@ -1535,7 +1571,7 @@ void Run(int part = 0) {
       QvSkip("shadow inst: shader sources not found\n");
     return;
   }
-  {
+  if (part == 0 || part == 4) {
     std::string uni, lk;
     const bool read = ReadWholeFile(shaders + L"model\\common\\uniforms.hlsl", uni) &&
                       ReadWholeFile(shaders + L"model\\functions\\lk_shadow.hlsl", lk);
@@ -1551,25 +1587,39 @@ void Run(int part = 0) {
     Check(EditUniforms(bad) != nullptr && EditLkShadow(bad2) != nullptr,
           "shadow inst: edits refuse files whose anchors are missing or repeated");
   }
+  // The compiles before the device: a run beside the GPU groups waits for the GPU (gpu_lock.h) only once they are done.
+  struct Variants {
+    std::vector<uint8_t> a, b, c;
+    std::string ea, eb, ec;
+    double msA = 0, msB = 0;
+    int edits = 0;
+    bool okA = false, okB = false, okC = false;
+  };
+  const std::vector<SourceKey> modelKeys = part == 2 ? std::vector<SourceKey>{} : ModelKeys();
+  std::vector<Variants> variants(modelKeys.size());
+  Parallel(3 * modelKeys.size(), [&](size_t i) {
+    const SourceKey& k = modelKeys[i / 3];
+    Variants& v = variants[i / 3];
+    if (i % 3 == 0) v.okA = CompileEffect(cc, shaders, k, false, false, v.a, v.ea, &v.msA);
+    if (i % 3 == 1) v.okB = CompileEffect(cc, shaders, k, true, true, v.b, v.eb, &v.msB, &v.edits);
+    if (i % 3 == 2) v.okC = CompileEffect(cc, shaders, k, true, false, v.c, v.ec);
+  });
   // Device for CreateVertexShader (hardware, else WARP).
   ID3D11Device* dev = nullptr;
   D3D_FEATURE_LEVEL fl = D3D_FEATURE_LEVEL_11_0;
   if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, &fl, 1, D3D11_SDK_VERSION, &dev,
                                nullptr, nullptr)))
     D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, &fl, 1, D3D11_SDK_VERSION, &dev, nullptr, nullptr);
+  if (part != 2) {
   int keys = 0, inert = 0, okKeys = 0, created = 0, expected = 0;
   bool negOk = true;
-  for (const SourceKey& k : ModelKeys()) {
-    ++keys;
-    std::vector<uint8_t> a, b, c;
-    std::string ea, eb, ec;
-    double msA = 0, msB = 0;
-    int edits = 0;
-    const bool okA = CompileEffect(cc, shaders, k, false, false, a, ea, &msA);
-    const bool okB = CompileEffect(cc, shaders, k, true, true, b, eb, &msB, &edits);
-    const bool okC = CompileEffect(cc, shaders, k, true, false, c, ec);
-    if (!okA || !okB || !okC) {
-      printf("     %s: compile failed: a %s | b %s | c %s\n", k.key.c_str(), ea.c_str(), eb.c_str(), ec.c_str());
+  for (const SourceKey& k : modelKeys) {
+    const Variants& v = variants[keys++];
+    const std::vector<uint8_t>&a = v.a, &b = v.b, &c = v.c;
+    const double msA = v.msA, msB = v.msB;
+    const int edits = v.edits;
+    if (!v.okA || !v.okB || !v.okC) {
+      printf("     %s: compile failed: a %s | b %s | c %s\n", k.key.c_str(), v.ea.c_str(), v.eb.c_str(), v.ec.c_str());
       continue;
     }
     inert += a == c;  // the edits change nothing without QV_SHADOW_INSTANCED
@@ -1617,6 +1667,11 @@ void Run(int part = 0) {
         "@0xfc (static, alpha-test, skinned, damage volume/RGBA variants)");
   Check(dev && created == expected && created > 0, "shadow inst: instanced VS objects are created by a D3D11 device");
   Check(negOk, "shadow inst: the variant check rejects a non-instanced shader");
+  }
+  if (part == 4) {
+    gpuguard::Done(dev);
+    return;
+  }
 
   // ---- 3b. Disk cache ----
   if (part == 0) CacheTests(cc, shaders, root);

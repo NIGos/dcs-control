@@ -404,7 +404,7 @@ std::vector<uint32_t> Read(Scene& s, int target) {
   std::vector<uint32_t> out(static_cast<size_t>(kSize) * kSize, 0xdeadbeef);
   s.imm->CopyResource(s.staging, s.depth[target]);
   D3D11_MAPPED_SUBRESOURCE m;
-  if (FAILED(s.imm->Map(s.staging, 0, D3D11_MAP_READ, 0, &m))) return {};
+  if (FAILED(s.imm->Map(s.staging, 0, D3D11_MAP_READ, 0, &m))) return Check(false, "deferred recording readback: Map"), std::vector<uint32_t>();
   for (UINT y = 0; y < kSize; ++y)
     memcpy(&out[static_cast<size_t>(y) * kSize], static_cast<uint8_t*>(m.pData) + static_cast<size_t>(y) * m.RowPitch,
            kSize * 4);

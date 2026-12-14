@@ -1428,7 +1428,11 @@ void RunFrame(Frame& fr) {
     Pass(fr, v);
   }
 }
-// Bytes of the views' targets (RT0, RT1, depth) of one frame.
+// Bytes of the views' targets (RT0, RT1, depth) of one frame. A target that cannot be read is a failure, not a target
+// less to compare (two runs that both lose their depth would be equal).
+int g_failMap = -1;  // the readback's own test: this target's Map counts as failed
+int g_readFailures = 0;
+size_t ReadbackBytes(int v) { return static_cast<size_t>(g_rig.view[v].w) * g_rig.view[v].h * (4 + 16 + 4); }
 std::vector<uint8_t> Readback(int v) {
   std::vector<uint8_t> out;
   View& vw = g_rig.view[v];
@@ -1436,7 +1440,12 @@ std::vector<uint8_t> Readback(int v) {
   for (int i = 0; i < 3; ++i) {
     g_rig.ctx->CopyResource(vw.stage[i], src[i]);
     D3D11_MAPPED_SUBRESOURCE m;
-    if (FAILED(g_rig.ctx->Map(vw.stage[i], 0, D3D11_MAP_READ, 0, &m))) continue;
+    const HRESULT hr = i == g_failMap ? E_FAIL : g_rig.ctx->Map(vw.stage[i], 0, D3D11_MAP_READ, 0, &m);
+    if (FAILED(hr)) {
+      ++g_readFailures;
+      if (g_failMap < 0) Check(false, i == 2 ? "focus twin readback: Map of a view's depth" : "focus twin readback: Map of a view's render target");
+      return {};
+    }
     const size_t row = static_cast<size_t>(vw.w) * (i == 1 ? 16 : 4);
     for (int y = 0; y < vw.h; ++y) {
       const uint8_t* p = static_cast<const uint8_t*>(m.pData) + static_cast<size_t>(y) * m.RowPitch;
@@ -1444,6 +1453,7 @@ std::vector<uint8_t> Readback(int v) {
     }
     g_rig.ctx->Unmap(vw.stage[i], 0);
   }
+  if (out.size() != ReadbackBytes(v)) ++g_readFailures, Check(false, "focus twin readback: the byte count of the three targets");
   return out;
 }
 
@@ -1605,6 +1615,10 @@ Result Run(const Script& sc) {
 }
 int FirstDiff(const Result& a, const Result& b) {
   if (a.img.size() != b.img.size()) return 0;
+  size_t want = 0;
+  for (int v = 0; v < 4; ++v) want += ReadbackBytes(v);
+  for (size_t f = 0; f < a.img.size(); ++f)
+    if (a.img[f].size() != want || b.img[f].size() != want) return static_cast<int>(f);  // not every target was read: never equal
   for (size_t f = 0; f < a.img.size(); ++f)
     if (a.img[f] != b.img[f]) {
       if (getenv("QV_R123_DEBUG")) {
@@ -1691,6 +1705,17 @@ void Pipeline() {
   const Result tw = Run(base);
   PrintStats("twin", tw);
   const int d1 = FirstDiff(ref, tw);
+  // The comparison itself: a frame whose depth could not be read (in both runs) is never equal.
+  {
+    g_failMap = 2;
+    const int before = g_readFailures;
+    const bool none = Readback(0).empty() && g_readFailures == before + 1;
+    g_failMap = -1;
+    Result lost = ref;
+    if (!lost.img.empty()) lost.img[0].resize(lost.img[0].size() - static_cast<size_t>(g_rig.view[0].w) * g_rig.view[0].h * 4);
+    Check(none && Readback(0).size() == ReadbackBytes(0) && FirstDiff(ref, ref) < 0 && FirstDiff(lost, lost) == 0,
+          "focus twin readback: a target whose Map fails leaves no bytes, and frames without every target never compare equal");
+  }
   Check(tw.installed && d1 < 0, "R123 pipeline: focus and periphery targets byte-identical to stock, every frame, with the twin on");
   Check(tw.twinPasses >= 10 && tw.st.twinItems > 200,
         "R123 pipeline: the twin replaced the focus patch items (after the trust audits) in most focus passes");

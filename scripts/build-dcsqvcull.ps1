@@ -89,8 +89,8 @@ try {
         $testLog = Join-Path $build 'ctest-last.log'
         # Two runs: the tests without wall-clock verdicts beside other builds (a shared quiet-lock hold), then the
         # timing ones (label alone: DcsQvCullTests and its Submit variant, i.e. the suite's timing groups, the audio
-        # end-to-end test) with the machine to themselves (msvc.cmd's gate takes the exclusive lock). The suite's other
-        # groups are in the first run (DcsQvCullTests_s<k>, DcsQvCullTestsSubmit_s<k>). While the pilot uses the PC
+        # end-to-end test's CPU time, the d3d11 submission thread's hardware check) with the machine to themselves (msvc.cmd's gate takes the exclusive lock). The suite's other
+        # groups are in the first run (DcsQvCullTests_s<k>, _gpu, _sources and their Submit variants). While the pilot uses the PC
         # the timing run is left out: the build passes unrecorded, as OFXR's pacing phase.
         $timingSkip = Get-TimingSkipReason
         # The checks that could not run here (no DCS, no GPU, ...) are read from ctest's LastTest.log (every test's full

@@ -358,7 +358,7 @@ struct Scene {
       ID3D11Texture2D* s = k ? depSt : rtSt;
       c->CopyResource(s, k ? dep : rt);
       D3D11_MAPPED_SUBRESOURCE m{};
-      if (FAILED(c->Map(s, 0, D3D11_MAP_READ, 0, &m))) return {};
+      if (FAILED(c->Map(s, 0, D3D11_MAP_READ, 0, &m))) return Check(false, "bbflat readback: Map"), std::vector<uint8_t>();
       const UINT row = W * (k ? 4u : 8u);
       for (UINT y = 0; y < H; ++y) {
         const uint8_t* r = static_cast<const uint8_t*>(m.pData) + static_cast<size_t>(y) * m.RowPitch;

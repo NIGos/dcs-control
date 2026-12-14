@@ -30,7 +30,12 @@
 // harness's "DCS" must get its own action set attached and synced in every call, with the layer's merged in. Without
 // the extension (the other scenarios) the layer falls back to the focus views and logs a warning.
 // Writes <out>/<scenario>.csv (time, truth, estimate, scale) and <out>/<scenario>.svg, and prints a summary.
-// Usage: pupil_shift_harness <layer dll> <output folder> [fake Quad Views dll]. Exit code 0 when every check passed.
+// Usage: pupil_shift_harness [--part <k>/<n> | clock] <layer dll> <output folder> [fake Quad Views dll] [fake PVR dll].
+// Exit code 0 when every check passed. --part splits the scenarios over processes that run side by side (CMakeLists.txt):
+// "clock" runs those judged by the wall clock (with the machine to itself), k/n every n-th of the others. All k and
+// "clock" together are the run without --part; scenarios judged against one another stay in one part, and a summary
+// check runs in the part that has its scenario. PUPIL_HARNESS_CHECK_LIST=<file>: the checks this process evaluated
+// (count and "[scenario] check" per line), to compare a split with the whole run.
 #include <windows.h>
 #include <unknwn.h>
 #define XR_USE_PLATFORM_WIN32
@@ -54,6 +59,7 @@
 #include <memory>
 #include <random>
 #include <regex>
+#include <set>
 #include <sstream>
 #include <string>
 #include <type_traits>
@@ -85,11 +91,43 @@ int failures = 0;
 std::string scenario_name;
 // Every failure is counted; the first three of each kind (scenario and message) are printed.
 std::map<std::string, int> failure_kinds;
+bool list_checks = false;  // PUPIL_HARNESS_CHECK_LIST
+std::map<std::string, unsigned long long> evaluated;
 void fail(const char* what, double a = 0, double b = 0, double t = -1) {
     ++failures;
     if (++failure_kinds["[" + scenario_name + "] " + what] <= 3) std::printf("FAIL [%s] %s (%.6g vs %.6g) at t=%.3f s\n", scenario_name.c_str(), what, a, b, t);
 }
-#define CHECK(cond, what, a, b, t) do { if (!(cond)) fail(what, a, b, t); } while (0)
+#define CHECK(cond, what, a, b, t) do { if (list_checks) ++evaluated["[" + scenario_name + "] " + (what)]; if (!(cond)) fail(what, a, b, t); } while (0)
+
+// --part (the usage above): which scenarios this process runs. Every process names every scenario, in the same order.
+struct Part {
+    int k{}, n{};       // k/n; n = 0: not split
+    bool clock{};       // the scenarios judged by the wall clock
+    unsigned next{}, ran{};
+    std::set<std::string> known, done;
+    std::string label;  // "", "_1of6", "_clock": this process's own folder name where every part does the same
+} part;
+bool mine(const std::string& name, bool clock = false) {
+    if (!part.known.insert(name).second) { scenario_name = name; fail("two scenarios with this name"); }
+    bool run = true;
+    if (part.clock) run = clock;
+    else if (part.n) run = !clock && static_cast<int>(part.next++ % static_cast<unsigned>(part.n)) == part.k - 1;
+    if (run) { ++part.ran; part.done.insert(name); }
+    return run;
+}
+// For the summary checks: the scenario ran in this process. A name no part knows is a failure, never a skipped check.
+bool ran(const std::string& name) {
+    if (!part.known.count(name)) { fail(("no scenario is named " + name).c_str()); return false; }
+    return part.done.count(name) != 0;
+}
+// How long the harness waits for the layer's worker threads: 2 s; 20 s in the parts that share the machine with other
+// programs (that the worker answers within 2 s is judged in the clock part: io_restart, head_pose_yaw_realtime).
+ULONGLONG wait_limit_ms() { return part.n ? 20000 : 2000; }
+struct Stopwatch {  // the scenario's wall time, for the balance of the parts
+    std::string name;
+    ULONGLONG start{GetTickCount64()};
+    ~Stopwatch() { std::printf("(scenario %s: %llu ms)\n", name.c_str(), GetTickCount64() - start); }
+};
 
 constexpr float kPi = 3.14159265f;
 float rad(float deg) { return deg * kPi / 180.0f; }
@@ -1002,6 +1040,7 @@ void finish_segment(const SegmentCheck& c, Summary& sum, bool stepped = false) {
 }
 
 Summary run(const fs::path& dll, const fs::path& out, const Options& o) {
+    const Stopwatch watch{o.name};
     scenario_name = o.name;
     Summary sum; sum.name = o.name;
     fake = Fake{};
@@ -1985,6 +2024,7 @@ dcsvr_perception::DepthGrid engine_grid(const dcsvr_perception::GazeOut& go, con
 }
 
 PredSummary run_predictive(const fs::path& dll, const fs::path& out, const PredOptions& o) {
+    const Stopwatch watch{o.name};
     scenario_name = o.name;
     PredSummary sum; sum.name = o.name;
     Script script; script.segments = o.segments; script.noise_deg = o.noise_deg; script.drift_deg = 0;
@@ -2074,10 +2114,10 @@ PredSummary run_predictive(const fs::path& dll, const fs::path& out, const PredO
             if (!batch.empty()) fake_pvr.push(batch.data(), static_cast<unsigned>(batch.size()));
             if (sampler_seen) {
                 const ULONGLONG start = GetTickCount64();
-                while (fake_pvr.pending(&calls) > 0 && GetTickCount64() - start < 2000) Sleep(0);
+                while (fake_pvr.pending(&calls) > 0 && GetTickCount64() - start < wait_limit_ms()) Sleep(0);
                 const unsigned long long drained = calls;
-                while (fake_pvr.pending(&calls) == 0 && calls < drained + 1 && GetTickCount64() - start < 2000) Sleep(0);
-                CHECK(GetTickCount64() - start < 2000, "the layer's sampler takes every queued sample", static_cast<double>(fake_pvr.pending(nullptr)), 0, tl);
+                while (fake_pvr.pending(&calls) == 0 && calls < drained + 1 && GetTickCount64() - start < wait_limit_ms()) Sleep(0);
+                CHECK(GetTickCount64() - start < wait_limit_ms(), "the layer's sampler takes every queued sample", static_cast<double>(fake_pvr.pending(nullptr)), 0, tl);
             }
             fake_pvr.pending(&last_calls);
         }
@@ -2314,7 +2354,7 @@ std::string read_log_file(const fs::path& file) {
 }
 // The last xrDestroyInstance's line: the worker is told to stop and not waited for (layers finding 4).
 constexpr const char* kIoStopLine = "io: worker told to stop; it writes what is queued as it ends\n";
-// True once the log ends with <line> (and has it once since the last instance's creation), within 2 s: the worker
+// True once the log ends with <line> (and has it once since the last instance's creation), within wait_limit_ms: the worker
 // writes what is queued as it ends, a round (50 ms) after it is told to.
 bool io_log_ends_with(const fs::path& file, const char* line) {
     const std::string end = line;
@@ -2322,7 +2362,7 @@ bool io_log_ends_with(const fs::path& file, const char* line) {
     for (;;) {
         const std::string text = read_log_file(file);
         if (text.size() >= end.size() && text.compare(text.size() - end.size(), end.size(), end) == 0) return true;
-        if (GetTickCount64() - start > 2000) return false;
+        if (GetTickCount64() - start > wait_limit_ms()) return false;
         Sleep(5);
     }
 }
@@ -2380,7 +2420,7 @@ XrResult hp_locate(const HpRun& r, XrTime t, std::array<XrView, 4>& views, std::
     using Pending = int (*)();
     if (const auto pending = reinterpret_cast<Pending>(GetProcAddress(r.layer.module, "PupilShift_SettingsCheckPending"))) {
         const ULONGLONG start = GetTickCount64();
-        while (pending() && GetTickCount64() - start < 2000) Sleep(0);
+        while (pending() && GetTickCount64() - start < wait_limit_ms()) Sleep(0);
     }
     return result;
 }
@@ -2424,6 +2464,8 @@ constexpr std::uint32_t kAllFlags = 63;  // valid and tracked, both velocities; 
 // xrDestroyInstance tells the worker to stop and does not wait for it; the worker writes the queue as it ends; a later
 // instance starts a new worker, whose lines reach the file while the instance lives (queued lines are the worker's).
 void io_scenarios(const fs::path& dll, const fs::path& out) {
+    if (!mine("io_restart", true)) return;
+    const Stopwatch watch{"io_restart"};
     fake = Fake{};
     fake.pose = pose_slow;
     fake.time_offered = true;
@@ -2469,7 +2511,7 @@ void head_pose_scenarios(const fs::path& dll, const fs::path& out) {
     std::uint32_t n{};
 
     // Off (no [HeadPose] key, the default): no mapping, no VIEW space, no runtime call, no extension added.
-    {
+    if (mine("head_pose_off")) {
         fake = Fake{};
         fake.pose = pose_slow;
         fake.time_offered = true;
@@ -2488,7 +2530,7 @@ void head_pose_scenarios(const fs::path& dll, const fs::path& out) {
     // A runtime that lists the eye gaze but refuses it at instance creation, with the time extension offered and
     // asked for: the refusal does not say which extension it was; only the eye gaze is dropped, the head pose keeps its
     // display time in QPC.
-    {
+    if (mine("head_pose_gaze_refused")) {
         fake = Fake{};
         fake.pose = pose_slow;
         fake.time_offered = true;
@@ -2510,6 +2552,7 @@ void head_pose_scenarios(const fs::path& dll, const fs::path& out) {
     // On: one entry per new display time (a repeated or older time adds none), the VIEW space's pose and velocities,
     // the display time in QPC through the extension the layer added; the views DCS gets are the runtime's.
     for (int qpc_case = 0; qpc_case < 2; ++qpc_case) {
+        if (!mine(qpc_case == 0 ? "head_pose_on" : "head_pose_no_qpc")) continue;
         fake = Fake{};
         fake.pose = pose_slow;
         fake.time_offered = qpc_case == 0;
@@ -2586,7 +2629,7 @@ void head_pose_scenarios(const fs::path& dll, const fs::path& out) {
     }
 
     // The VIEW space never locates: the head from the eye views (from_views), velocity derived from the previous entry.
-    {
+    if (mine("head_pose_from_views")) {
         fake = Fake{};
         fake.pose = pose_slow;
         fake.time_offered = true;
@@ -2626,7 +2669,7 @@ void head_pose_scenarios(const fs::path& dll, const fs::path& out) {
     // the display time, 11.1 ms a frame: frames 46, 92, 138, ...) xrLocateViews asks the I/O worker to check the ini; the
     // next xrLocateViews takes the result, publishing before it: entries for frames 140..415, then none (blind-spot audit
     // B1: no file call on the frame thread). No time extension.
-    {
+    if (mine("head_pose_live")) {
         fake = Fake{};
         fake.pose = pose_slow;
         fake.time_offered = true;
@@ -2664,7 +2707,8 @@ void head_pose_scenarios(const fs::path& dll, const fs::path& out) {
 
     // Real time: a 90 deg/s yaw located at 90 Hz, 25 ms before each display time; a reader at 100 Hz predicts the head for
     // now + 20 ms. Then DCS stops for 500 ms: the reader must call it stale, never extrapolate past the horizon.
-    {
+    if (mine("head_pose_yaw_realtime", true)) {
+        const Stopwatch watch{"head_pose_yaw_realtime"};
         fake = Fake{};
         fake.pose = pose_yaw90;
         fake.time_offered = true;
@@ -2730,8 +2774,10 @@ void head_pose_scenarios(const fs::path& dll, const fs::path& out) {
     }
 
     // Stress: 10 s of xrLocateViews as fast as the layer takes them (a new display time every 1 ms of XrTime) against
-    // three readers; every accepted read is checked whole (truth of its display time, unit orientation).
-    {
+    // three readers; every accepted read is checked whole (truth of its display time, unit orientation). Not in the
+    // clock part: its traffic floors are some 20 times below what a run reaches, and other load only mixes the threads more.
+    if (mine("head_pose_stress")) {
+        const Stopwatch watch{"head_pose_stress"};
         fake = Fake{};
         fake.pose = pose_stress;
         fake.time_offered = true;
@@ -2785,7 +2831,8 @@ void head_pose_scenarios(const fs::path& dll, const fs::path& out) {
 
     // Cost: the time of xrLocateViews through the layer with Publish=1 against Publish=0 (the same fake runtime), in
     // alternating rounds; the added p99 must stay below 20 us.
-    {
+    if (mine("head_pose_cost", true)) {
+        const Stopwatch watch{"head_pose_cost"};
         std::vector<double> on, off;
         for (int round = 0; round < 4; ++round) {
             const bool publish = round % 2 == 1;
@@ -2818,7 +2865,18 @@ void head_pose_scenarios(const fs::path& dll, const fs::path& out) {
 }  // namespace
 
 int main(int argc, char** argv) {
-    if (argc < 3) { std::printf("usage: pupil_shift_harness <layer dll> <output folder>\n"); return 2; }
+    if (argc > 2 && std::strcmp(argv[1], "--part") == 0) {
+        const char* spec = argv[2];
+        if (std::strcmp(spec, "clock") == 0) { part.clock = true; part.label = "_clock"; }
+        else if (sscanf_s(spec, "%d/%d", &part.k, &part.n) == 2 && part.n >= 1 && part.k >= 1 && part.k <= part.n)
+            part.label = "_" + std::to_string(part.k) + "of" + std::to_string(part.n);
+        else { std::printf("FAIL --part '%s' is not clock or k/n with 1 <= k <= n\n", spec); return 2; }
+        std::printf("(part %s)\n", spec);
+        argv += 2; argc -= 2;
+    }
+    if (argc < 3) { std::printf("usage: pupil_shift_harness [--part <k>/<n> | clock] <layer dll> <output folder>\n"); return 2; }
+    char list_env[MAX_PATH]{};
+    list_checks = GetEnvironmentVariableA("PUPIL_HARNESS_CHECK_LIST", list_env, sizeof list_env) > 0;
     const fs::path dll = fs::absolute(argv[1]), out = fs::absolute(argv[2]);
     if (argc >= 4) fake_qv_dll = fs::absolute(argv[3]);
     else std::printf("no fake Quad Views DLL given: the Quad Views export scenarios are skipped\n");
@@ -2832,6 +2890,16 @@ int main(int argc, char** argv) {
     // (development).
     char head_env[8]{};
     const bool only_head_pose = GetEnvironmentVariableA("PUPIL_HARNESS_HEAD_POSE_ONLY", head_env, sizeof head_env) > 0 && head_env[0] == '1';
+    // PUPIL_HARNESS_PREDICTIVE_ONLY=1: only the predictive transition's scenarios (development).
+    char only_env[8]{};
+    const bool only_predictive = GetEnvironmentVariableA("PUPIL_HARNESS_PREDICTIVE_ONLY", only_env, sizeof only_env) > 0 && only_env[0] == '1';
+    if ((only_head_pose || only_predictive) && (part.n || part.clock)) {
+        // ctest's entries name their part: a switch left in the environment must not pass for it.
+        std::printf("FAIL %s is set: it runs some scenarios only, not part %s. Remove it from the environment\n1 failure(s)\n",
+                    only_head_pose ? "PUPIL_HARNESS_HEAD_POSE_ONLY" : "PUPIL_HARNESS_PREDICTIVE_ONLY", part.label.c_str() + 1);
+        return 1;
+    }
+    if (only_head_pose || only_predictive) std::printf("PARTIAL RUN (%s): not the whole harness\n", only_head_pose ? "head pose and I/O scenarios" : "predictive scenarios");
     head_pose_scenarios(dll, out);
     io_scenarios(dll, out);
     if (only_head_pose) {
@@ -2840,104 +2908,102 @@ int main(int argc, char** argv) {
         return failures == 0 ? 0 : 1;
     }
     std::vector<Summary> results;
-    // PUPIL_HARNESS_PREDICTIVE_ONLY=1: only the predictive transition's scenarios (development).
-    char only_env[8]{};
-    const bool only_predictive = GetEnvironmentVariableA("PUPIL_HARNESS_PREDICTIVE_ONLY", only_env, sizeof only_env) > 0 && only_env[0] == '1';
+    const auto scenario = [&](const Options& o, bool clock = false) { if (mine(o.name, clock)) results.push_back(run(dll, out, o)); };
     if (!only_predictive) {
     Options a; a.name = "flight_pupil_depth"; a.description = "Pupil shift + Depth boost, Ipd=64 takeover, per-eye noise 0.5 deg + 0.5 deg drift";
     a.script.segments = flight();
-    results.push_back(run(dll, out, a));
+    scenario(a);
 
     Options b = a; b.name = "flight_depth_only"; b.description = "Depth boost alone (pupil shift disabled), runtime IPD 65.5 mm";
     b.pupil = false; b.ini_ipd_mm = 0;
-    results.push_back(run(dll, out, b));
+    scenario(b);
 
     Options c = a; c.name = "noisy_1deg"; c.description = "1.0 deg white noise + 0.7 deg drift per eye";
     c.script.noise_deg = 1.0f; c.script.drift_deg = 0.7f;
-    results.push_back(run(dll, out, c));
+    scenario(c);
 
     Options d = a; d.name = "combined_gaze_1m"; d.description = "one gaze projected through both eyes at 1 m (bundled Quad Views)";
     d.script.combined = true; d.script.combined_m = 1.0f;
-    results.push_back(run(dll, out, d));
+    scenario(d);
 
     Options e = a; e.name = "combined_gaze_parallel"; e.description = "one gaze, parallel eyes (projected at infinity)";
     e.script.combined = true; e.script.combined_m = 0;
-    results.push_back(run(dll, out, e));
+    scenario(e);
 
     Options f = a; f.name = "pupil_only"; f.description = "Pupil shift alone (Depth boost disabled), Ipd=64";
     f.depth = false;
-    results.push_back(run(dll, out, f));
+    scenario(f);
     Options pg = f; pg.name = "publish_gaze_out"; pg.description = "PublishGaze=1, Depth boost and Pupil shift off: GazeOut carries the tracked gaze (Visual realism)";
     pg.pupil = false; pg.publish_gaze = true; pg.ini_ipd_mm = 0;  // the app writes Ipd only while the layer moves the eyes
-    results.push_back(run(dll, out, pg));
+    scenario(pg);
     // Both switches turned off in flight: the Ipd the launch wrote (DCS's custom IPD, its own option off until the next
     // launch) still applies; nothing else moves.
     Options pk = pg; pk.name = "switches_off_keep_ipd"; pk.description = "Pupil shift and Depth boost off, Ipd=64 still in the file: the eye distance stays 64 mm";
     pk.ini_ipd_mm = 64;
-    results.push_back(run(dll, out, pk));
+    scenario(pk);
 
     // The live bug (2026-10-11): nobody wearing the headset, the bundled Quad Views' fixed focus read as a gaze.
     Options q = a; q.name = "qv_export"; q.description = "bundled Quad Views with its gaze export: combined gaze, fixed focus without a gaze";
     q.script.combined = true; q.script.combined_m = 0; q.qv_style = true; q.qv_export = true;
-    if (!fake_qv_dll.empty()) results.push_back(run(dll, out, q));
+    if (!fake_qv_dll.empty()) scenario(q);
     Options qd = q; qd.name = "qv_export_depth_only"; qd.description = "the same, Depth boost alone (Ipd=64)"; qd.pupil = false;
-    if (!fake_qv_dll.empty()) results.push_back(run(dll, out, qd));
+    if (!fake_qv_dll.empty()) scenario(qd);
     Options qa = q; qa.name = "qv_no_export"; qa.description = "Quad Views-style focus without the export (focus-centre reading, as before)";
     qa.qv_export = false;
-    results.push_back(run(dll, out, qa));
+    scenario(qa);
 
     // Pimax native quad views with the OpenXR eye gaze (2026-10-11 fix): the runtime offers XR_EXT_eye_gaze_interaction.
     Options x = qa; x.name = "xr_gaze"; x.description = "Pimax-style focus without the export, OpenXR eye gaze offered (the layer's own action)";
     x.xr_offered = true;
-    results.push_back(run(dll, out, x));
+    scenario(x);
     Options xn = x; xn.name = "xr_never_valid"; xn.description = "the same, nobody wearing the headset: the gaze never valid, Ipd=0";
     xn.xr_never_valid = true; xn.ini_ipd_mm = 0;
-    results.push_back(run(dll, out, xn));
+    scenario(xn);
     Options xa = x; xa.name = "xr_app_gaze"; xa.description = "the application enables the eye gaze itself and binds its own action";
     xa.app_gaze = true;
-    results.push_back(run(dll, out, xa));
+    scenario(xa);
     Options xq = q; xq.name = "xr_offered_qv_export"; xq.description = "the export wins: the layer does not enable the eye gaze";
     xq.xr_offered = true;
-    if (!fake_qv_dll.empty()) results.push_back(run(dll, out, xq));
+    if (!fake_qv_dll.empty()) scenario(xq);
     // The bundled Quad Views with a fixed focus (force_no_eye_tracking): its export never has a gaze; the layer reads the
     // OpenXR eye gaze that Quad Views enables below it, and never the fixed focus views.
     Options qf = xq; qf.name = "qv_fixed_xr_gaze"; qf.description = "bundled Quad Views, fixed focus (QuadViewsFixedFocus=1): the OpenXR eye gaze";
     qf.qv_fixed = true;
-    if (!fake_qv_dll.empty()) results.push_back(run(dll, out, qf));
+    if (!fake_qv_dll.empty()) scenario(qf);
     // The runtime's extension list cannot be read (the probe says unknown): Quad Views still enables the extension below,
     // so the layer must read the OpenXR gaze as when the runtime lists it (before: 'unknown' counted as absent, no gaze).
     Options qu = qf; qu.name = "qv_fixed_probe_unknown"; qu.description = "the same with the runtime's extension list unreadable: the OpenXR eye gaze still";
     qu.enumerate_fails = true;
-    if (!fake_qv_dll.empty()) results.push_back(run(dll, out, qu));
+    if (!fake_qv_dll.empty()) scenario(qu);
     Options qn = qf; qn.name = "qv_fixed_no_xr"; qn.description = "the same without the OpenXR eye gaze: no gaze at all (the fixed focus is never one)";
     qn.xr_offered = false;
-    if (!fake_qv_dll.empty()) results.push_back(run(dll, out, qn));
+    if (!fake_qv_dll.empty()) scenario(qn);
 
     // Pimax PVR per-eye gaze (the focus views share one gaze, as with Quad Views; PVR has each eye's own).
     Options pv = a; pv.name = "pvr_per_eye"; pv.description = "one shared focus gaze, Pimax PVR per-eye gaze through the interface table";
     pv.script.combined = true; pv.script.combined_m = 1.0f; pv.pvr = 1;
-    if (fake_pvr.module) results.push_back(run(dll, out, pv));
+    if (fake_pvr.module) scenario(pv);
     Options pc = pv; pc.name = "pvr_copied_table"; pc.description = "the same, the runtime calls its own copy of the table: no session, no per-eye gaze";
     pc.pvr = 2;
-    if (fake_pvr.module) results.push_back(run(dll, out, pc));
+    if (fake_pvr.module) scenario(pc);
     // Review of the 0.7.3 candidate, layers finding 2: PublishGaze alone (Visual realism) takes PVR's per-eye gaze and its
     // saccade flag from that gaze; SimulateGaze alone never attaches PVR.
     Options pp = pv; pp.name = "pvr_publish_gaze"; pp.description = "PublishGaze=1 alone with Pimax PVR: per-eye GazeOut, saccades flagged from PVR's gaze";
     pp.depth = false; pp.pupil = false; pp.publish_gaze = true; pp.ini_ipd_mm = 0;
-    if (fake_pvr.module) results.push_back(run(dll, out, pp));
+    if (fake_pvr.module) scenario(pp);
     Options ps = pv; ps.name = "pvr_simulate_only"; ps.description = "SimulateGaze=1 alone with a Pimax PVR client present: PVR is not attached";
     ps.depth = false; ps.pupil = false; ps.simulate = true; ps.pvr_unwanted = true; ps.ini_ipd_mm = 0;
-    if (fake_pvr.module) results.push_back(run(dll, out, ps));
+    if (fake_pvr.module) scenario(ps);
     Options sg = a; sg.name = "simulate_gaze_out"; sg.description = "SimulateGaze (10, -5) deg: GazeOut carries it; Depth boost alone, Ipd=64";
     sg.simulate = true; sg.pupil = false;
-    results.push_back(run(dll, out, sg));
+    scenario(sg);
     Options rv = a; rv.name = "realistic_vergence_only"; rv.description = "Realistic without the engine module: vergence cannot grade far distance, x1";
     rv.mode = "realistic"; rv.max_scale = 1.25f;
-    results.push_back(run(dll, out, rv));
+    scenario(rv);
 
     // Depth from the scene (engine module stand-in), overlapping geometry.
     std::vector<std::string> depth_names;
-    auto depth_run = [&](Options o) { depth_names.push_back(o.name); results.push_back(run(dll, out, o)); };
+    auto depth_run = [&](Options o) { depth_names.push_back(o.name); scenario(o); };
     Options dc; dc.name = "depth_canopy_wingman"; dc.description = "wingman at 80 m past a 0.6 m canopy strut, gaze jittering across its edge (Enhanced)";
     dc.script.segments = canopy_script(false); dc.script.noise_deg = 0.8f; dc.scene = canopy_scene;
     depth_run(dc);
@@ -2951,24 +3017,26 @@ int main(int argc, char** argv) {
     // while fixating beyond 0.5 mm/s, one bounded step per saccade, never above MaxScale) replace the ramp deadlines.
     for (Options sv : {dc, dg, dm}) {
         sv.name += "_stepped"; sv.stepped = true; sv.mode = "realistic"; sv.max_scale = 1.25f; sv.far_start_m = 150; sv.far_full_m = 400;
-        results.push_back(run(dll, out, sv));
+        scenario(sv);
     }
     {
         // Enhanced (vergence grades the distance without the engine's scene depth): the steps must still reach the boost.
         Options fs = a; fs.name = "flight_stepped"; fs.description = "the flight, Depth boost Enhanced stepped (pupil shift off): boosts in saccade steps";
         fs.pupil = false; fs.stepped = true;
-        const Summary r = run(dll, out, fs);
-        CHECK(r.far_hold_reach_s >= 0 || r.cockpit_boosted_fraction >= 0, "stepped flight ran", 0, 0, -1);
-        results.push_back(r);
+        if (mine(fs.name)) {
+            const Summary r = run(dll, out, fs);
+            CHECK(r.far_hold_reach_s >= 0 || r.cockpit_boosted_fraction >= 0, "stepped flight ran", 0, 0, -1);
+            results.push_back(r);
+        }
         // The same flight with the engine's dual camera acknowledging every frame: one world scale, slow changes only.
         Options fd = fs; fd.name = "flight_dual_camera"; fd.description = "the flight, Enhanced, the engine's dual camera acknowledged: one world scale";
         fd.dual_ack = true;
         fd.legacy = false;
-        results.push_back(run(dll, out, fd));
+        scenario(fd, true);  // clock: the layer drops an acknowledgement older than 300 ms of real time
         // The shipped default without the engine's dual camera: Depth boost never leaves x1.
         Options fn = fs; fn.name = "flight_no_dual_camera"; fn.description = "the flight, Enhanced, Legacy=0 and no dual camera: x1 throughout";
         fn.legacy = false;
-        results.push_back(run(dll, out, fn));
+        scenario(fn);
     }
     Options dh = dc; dh.name = "depth_hud_near_eyes_far"; dh.description = "HUD: depth near (combiner), eyes at infinity: depth wins, x1";
     dh.script.segments = hud_script(false); dh.script.noise_deg = 0.5f; dh.scene = hud_glass_scene;
@@ -3013,7 +3081,7 @@ int main(int argc, char** argv) {
     g.on_frame = [&g](const fs::path& ini, int frame) {
         if (frame == 22 * 90) { std::ofstream f(ini, std::ios::binary | std::ios::trunc); f << ini_text(g, false); }
     };
-    results.push_back(run(dll, out, g));
+    scenario(g);
 
     std::printf("\n%-24s %7s %9s %8s %10s %10s %9s %7s %8s %8s %7s %6s %9s %8s\n", "scenario", "frames", "farReach", "farMin", "glanceRet", "cockpitMax",
         "cockpit>1", "upMax", "downMax", "classOK", "proven", "const", "restored", "foreign");
@@ -3030,12 +3098,13 @@ int main(int argc, char** argv) {
     // Scenario-level expectations.
     auto get = [&](const char* name) -> const Summary& { for (const auto& r : results) if (r.name == name) return r; return results.front(); };
     scenario_name = "summary";
-    {
+    if (ran("live_disable")) {
         // Depth boost switched off live: BoostOut kept coming, scale 1, for the rest of the run (the engine's hand-off).
         const auto& r = get("live_disable");
         CHECK(r.boost_stop_checked >= 100, "live disable: BoostOut written with scale 1 on every frame after the stop", r.boost_stop_checked, 100, -1);
     }
     for (const char* name : {"flight_pupil_depth", "flight_depth_only"}) {
+        if (!ran(name)) continue;
         const auto& r = get(name);
         CHECK(r.source_proven, "per-eye vergence is proven", 0, 0, -1);
         CHECK(r.far_hold_reach_s > 0 && r.far_hold_reach_s < 7.0, "the 10 s far fixation reaches the maximum within 7 s", r.far_hold_reach_s, 7, -1);
@@ -3043,38 +3112,42 @@ int main(int argc, char** argv) {
         CHECK(r.glance_return_s > 0 && r.glance_return_s < 1.2, "a glance at the instruments returns to 1 within 1.2 s", r.glance_return_s, 1.2, -1);
         CHECK(r.class_agreement > 0.95, "near/far class right on settled fixations", r.class_agreement, 0.95, -1);
     }
-    CHECK(get("noisy_1deg").class_agreement > 0.85, "noisy tracker: class mostly right", get("noisy_1deg").class_agreement, 0.85, -1);
-    CHECK(!get("combined_gaze_1m").source_proven && !get("combined_gaze_parallel").source_proven, "combined gaze never boosts", 0, 0, -1);
-    CHECK(get("combined_gaze_parallel").constant_flagged, "parallel combined gaze is flagged constant", 0, 0, -1);
+    if (ran("noisy_1deg")) CHECK(get("noisy_1deg").class_agreement > 0.85, "noisy tracker: class mostly right", get("noisy_1deg").class_agreement, 0.85, -1);
+    for (const char* name : {"combined_gaze_1m", "combined_gaze_parallel"})
+        if (ran(name)) CHECK(!get(name).source_proven, "combined gaze never boosts", 0, 0, -1);
+    if (ran("combined_gaze_parallel")) CHECK(get("combined_gaze_parallel").constant_flagged, "parallel combined gaze is flagged constant", 0, 0, -1);
     std::printf("\n%-24s %8s %9s %8s %16s\n", "Quad Views scenario", "valid", "no gaze", "saccade", "IPD on no gaze");
     for (const auto& r : results)
         if (r.qv_valid + r.qv_invalid)
             std::printf("%-24s %8u %9u %8u %7.3f..%.3f mm\n", r.name.c_str(), r.qv_valid, r.qv_invalid, r.qv_saccade, r.fixed_ipd_min, r.fixed_ipd_max);
-    if (!fake_qv_dll.empty()) {
+    if (!fake_qv_dll.empty() && ran("qv_export")) {
         const auto& qv = get("qv_export");
         CHECK(qv.qv_invalid > 0 && qv.qv_saccade > 0, "the Quad Views script has frames without a gaze and saccades", qv.qv_invalid, qv.qv_saccade, -1);
         // Frames without a gaze after the pupil's 0.3 s blink hold (none when every gap is shorter: then nothing to check).
         CHECK(qv.fixed_ipd_min > 1e8 || (std::fabs(qv.fixed_ipd_min - 64.0) < 1e-3 && std::fabs(qv.fixed_ipd_max - 64.0) < 1e-3), "export: rendered IPD exactly 64.0 mm without a gaze", qv.fixed_ipd_min, qv.fixed_ipd_max, -1);
-        CHECK(!get("qv_export").source_proven && !get("qv_export_depth_only").source_proven, "Quad Views' combined gaze never boosts", 0, 0, -1);
     }
-    if (!fake_qv_dll.empty()) {
+    if (!fake_qv_dll.empty())
+        for (const char* name : {"qv_export", "qv_export_depth_only"})
+            if (ran(name)) CHECK(!get(name).source_proven, "Quad Views' combined gaze never boosts", 0, 0, -1);
+    if (!fake_qv_dll.empty() && ran("qv_fixed_no_xr")) {
         const auto& fixed = get("qv_fixed_no_xr");
         CHECK(fixed.fixed_ipd_min > 1e8 || (std::fabs(fixed.fixed_ipd_min - 64.0) < 1e-3 && std::fabs(fixed.fixed_ipd_max - 64.0) < 1e-3), "fixed focus, no OpenXR gaze: rendered IPD exactly 64.0 mm", fixed.fixed_ipd_min, fixed.fixed_ipd_max, -1);
     }
     for (const char* name : {"xr_gaze", "xr_app_gaze", "qv_fixed_xr_gaze", "qv_fixed_probe_unknown"}) {
+        if (!ran(name)) continue;
         const auto& r = get(name);
         CHECK(r.qv_valid > 0 && r.qv_invalid > 0, "the OpenXR script has frames with and without a gaze", r.qv_valid, r.qv_invalid, -1);
         CHECK(r.fixed_ipd_min > 1e8 || (std::fabs(r.fixed_ipd_min - 64.0) < 1e-3 && std::fabs(r.fixed_ipd_max - 64.0) < 1e-3), "OpenXR gaze: rendered IPD exactly 64.0 mm without a gaze", r.fixed_ipd_min, r.fixed_ipd_max, -1);
         CHECK(!r.source_proven, "the OpenXR combined gaze never boosts", 0, 0, -1);
     }
-    {
+    if (ran("xr_never_valid")) {
         const auto& r = get("xr_never_valid");
         CHECK(r.qv_valid == 0 && r.qv_invalid > 0, "never valid: no valid frame", r.qv_valid, r.qv_invalid, -1);
         CHECK(std::fabs(r.fixed_ipd_min - kRuntimeIpd * 1000) < 1e-3 && std::fabs(r.fixed_ipd_max - kRuntimeIpd * 1000) < 1e-3,
             "never valid: rendered IPD exactly the runtime's 65.5 mm (the focus views 2.4 deg outwards)", r.fixed_ipd_min, r.fixed_ipd_max, -1);
     }
     // Without the export the fixed focus reads as a gaze 2.4 degrees outwards per eye: about 0.9 mm wider (the live log).
-    CHECK(get("qv_no_export").fixed_ipd_max > 64.7 && get("qv_no_export").fixed_ipd_max < 65.1, "no export: the fixed focus widens the IPD (the old behaviour)", get("qv_no_export").fixed_ipd_max, 64.9, -1);
+    if (ran("qv_no_export")) CHECK(get("qv_no_export").fixed_ipd_max > 64.7 && get("qv_no_export").fixed_ipd_max < 65.1, "no export: the fixed focus widens the IPD (the old behaviour)", get("qv_no_export").fixed_ipd_max, 64.9, -1);
     // Depth from the scene: the overlap scenes' numbers.
     scenario_name = "summary";
     std::printf("\n%-26s %5s %8s %10s %10s %9s %9s %9s %7s %7s %7s %6s %6s %9s\n", "depth scenario", "holds", "changes", "IPDosc", "IPDspan", "x1ret",
@@ -3090,30 +3163,37 @@ int main(int argc, char** argv) {
                 "per-frame IPD step outside / within 200 ms of a saccade (rate x 11.1 ms; + SaccadeStepMm); depth%% / verg%%: frames whose fixation\n"
                 "came from the scene depth / the vergence; edge, veto: frames on an edge, frames the vergence vetoed a far depth.\n");
     for (const auto& name : depth_names) {
+        if (!ran(name)) continue;
         const auto& r = get(name.c_str());
         CHECK(r.published > 0 && r.src_depth > r.frames / 2, "depth scenarios run on the scene depth", r.src_depth, r.frames, -1);
         CHECK(r.max_step_mm <= 40.0 / 90.0 + 0.02, "no IPD step beyond DownMmPerS outside saccades", r.max_step_mm, 40.0 / 90.0, -1);
         CHECK(r.max_window_step_mm <= 4.0 + 40.0 / 90.0 + 0.02, "no IPD step beyond the saccade allowance", r.max_window_step_mm, 4.0 + 40.0 / 90.0, -1);
     }
     for (const char* name : {"depth_canopy_wingman", "depth_glareshield_sky", "depth_mfd_bezel_ground"})
-        CHECK(get(name).edge_frames > 0 && get(name).hold_segments >= 1, "the edge scenes have edge frames", get(name).edge_frames, 0, -1);
-    CHECK(get("depth_hud_far_eyes_near").veto_frames > 0, "the vergence vetoes the far depth on the HUD", 0, 0, -1);
-    CHECK(get("depth_hud_near_eyes_far").veto_frames == 0, "a far vergence never vetoes a near depth", get("depth_hud_near_eyes_far").veto_frames, 0, -1);
-    CHECK(get("realistic_wingman_80m").max_scale == 1.0, "Realistic: x1 exactly with the wingman at 80 m", get("realistic_wingman_80m").max_scale, 1, -1);
-    CHECK(get("realistic_target_500m").max_scale >= 1.2 && get("realistic_target_500m").max_scale <= 1.25 + 1e-4, "Realistic: the 500 m target rises towards x1.25",
+        if (ran(name)) CHECK(get(name).edge_frames > 0 && get(name).hold_segments >= 1, "the edge scenes have edge frames", get(name).edge_frames, 0, -1);
+    if (ran("depth_hud_far_eyes_near")) CHECK(get("depth_hud_far_eyes_near").veto_frames > 0, "the vergence vetoes the far depth on the HUD", 0, 0, -1);
+    if (ran("depth_hud_near_eyes_far")) CHECK(get("depth_hud_near_eyes_far").veto_frames == 0, "a far vergence never vetoes a near depth", get("depth_hud_near_eyes_far").veto_frames, 0, -1);
+    if (ran("realistic_wingman_80m")) CHECK(get("realistic_wingman_80m").max_scale == 1.0, "Realistic: x1 exactly with the wingman at 80 m", get("realistic_wingman_80m").max_scale, 1, -1);
+    if (ran("realistic_target_500m")) CHECK(get("realistic_target_500m").max_scale >= 1.2 && get("realistic_target_500m").max_scale <= 1.25 + 1e-4, "Realistic: the 500 m target rises towards x1.25",
         get("realistic_target_500m").max_scale, 1.25, -1);
-    CHECK(get("realistic_vergence_only").max_scale == 1.0, "Realistic without depth: x1", get("realistic_vergence_only").max_scale, 1, -1);
-    if (fake_pvr.module) {
+    if (ran("realistic_vergence_only")) CHECK(get("realistic_vergence_only").max_scale == 1.0, "Realistic without depth: x1", get("realistic_vergence_only").max_scale, 1, -1);
+    if (fake_pvr.module && ran("pvr_per_eye")) {
         const auto& r = get("pvr_per_eye");
         CHECK(r.source_proven && r.far_hold_reach_s > 0 && r.far_hold_reach_s < 7.0, "Pimax PVR per-eye gaze proves vergence and boosts", r.far_hold_reach_s, 7, -1);
         CHECK(r.class_agreement > 0.95, "Pimax PVR: near/far class right on settled fixations", r.class_agreement, 0.95, -1);
+    }
+    if (fake_pvr.module && ran("pvr_copied_table")) {
         CHECK(!get("pvr_copied_table").source_proven && get("pvr_copied_table").max_scale == 1.0, "copied table: no per-eye gaze, x1", 0, 0, -1);
     }
     }  // !only_predictive
     // The predictive transition (fake PVR stream at 500 Hz, 45 fps, DCS locating 2 frames ahead).
     if (fake_pvr.module) {
         std::vector<PredSummary> pred;
+        // Runs judged against one another are one scenario of the split (has_*).
         const auto prun = [&](const PredOptions& po) { pred.push_back(run_predictive(dll, out, po)); return pred.back(); };
+        const bool has_sky = mine("predict_cockpit_sky_20"), has_panel = mine("predict_sky_panel"), has_edge = mine("predict_canopy_edge"),
+                   has_short = mine("predict_short_4deg"), has_miss = mine("predict_mispredicted"), has_no_pvr = mine("predict_no_pvr"),
+                   has_live = mine("predict_live_switch"), has_sweep = mine("predict_sweep"), has_sweep120 = mine("predict_sweep_120hz");
         const auto count = [](const PredSummary& r, const char* k) { const auto it = r.log.find(k); return it == r.log.end() ? 0u : it->second; };
         // The first frame (from the locate time) at which the scale is at least `value`, after `from` seconds; -1 never.
         const auto reach = [](const PredSummary& r, double from, double value) {
@@ -3126,41 +3206,41 @@ int main(int argc, char** argv) {
         };
         PredOptions p1; p1.name = "predict_cockpit_sky_20"; p1.description = "predictive: cockpit -> sky, 20 deg, the step inside the saccade";
         p1.segments = cockpit_sky_script(20); p1.phase_s = 0.0122f;
-        const auto r1 = prun(p1);
+        const auto r1 = has_sky ? prun(p1) : PredSummary{};
         PredOptions p1g = p1; p1g.name = "gradual_cockpit_sky_20"; p1g.description = "gradual (A/B reference): cockpit -> sky, 20 deg"; p1g.transition = "gradual";
-        const auto r1g = prun(p1g);
+        const auto r1g = has_sky ? prun(p1g) : PredSummary{};
         PredOptions p1l = p1; p1l.name = "predict_cockpit_sky_20_lead1"; p1l.description = "predictive, PredictLeadFrames=1: the same saccade is too short at 45 fps"; p1l.lead_frames = 1.0f;
-        const auto r1l = prun(p1l);
+        const auto r1l = has_sky ? prun(p1l) : PredSummary{};
         PredOptions p1m = p1; p1m.name = "predict_cockpit_sky_20_median"; p1m.description = "predictive, the grid's typical distance as a median"; p1m.grid_log_mean = false;
-        const auto r1m = prun(p1m);
+        const auto r1m = has_sky ? prun(p1m) : PredSummary{};
         PredOptions p2 = p1; p2.name = "predict_sky_panel"; p2.description = "predictive: sky -> panel, 24 deg: a step down capped by the panel's disparity, then the fast return";
         p2.segments = sky_panel_script(); p2.phase_s = 0.004f;
-        const auto r2 = prun(p2);
+        const auto r2 = has_panel ? prun(p2) : PredSummary{};
         PredOptions p2g = p2; p2g.name = "gradual_sky_panel"; p2g.transition = "gradual"; p2g.description = "gradual (A/B reference): sky -> panel";
-        const auto r2g = prun(p2g);
+        const auto r2g = has_panel ? prun(p2g) : PredSummary{};
         PredOptions p3 = p1; p3.name = "predict_canopy_edge"; p3.description = "predictive: a 29 deg saccade onto the canopy strut's edge: no step";
         p3.segments = strut_script();
-        const auto r3 = prun(p3);
+        const auto r3 = has_edge ? prun(p3) : PredSummary{};
         PredOptions p4 = p1; p4.name = "predict_short_4deg"; p4.description = "predictive: a 4 deg saccade from the panel's top to the sky: no step (gradual path)";
         p4.segments = short_script();
-        const auto r4 = prun(p4);
+        const auto r4 = has_short ? prun(p4) : PredSummary{};
         PredOptions p5 = p1; p5.name = "predict_mispredicted"; p5.description = "predictive: an 18 deg saccade 30 % faster than the main sequence, predicted into the sky, lands on the panel";
         p5.segments = mispredict_script(); p5.in_flight_check = false;
-        const auto r5 = prun(p5);
+        const auto r5 = has_miss ? prun(p5) : PredSummary{};
         PredOptions p6 = p1; p6.name = "predict_no_pvr"; p6.description = "predictive selected without Pimax PVR: gradual, and the log says why"; p6.pvr = false;
-        const auto r6 = prun(p6);
+        const auto r6 = has_no_pvr ? prun(p6) : PredSummary{};
         PredOptions p7 = p1; p7.name = "predict_live_switch"; p7.description = "gradual in the ini, switched to predictive live at 0.5 s (sampler starts, the step follows)";
         p7.transition = "gradual";
         // The layer re-reads its ini every 0.5 s: the switch at frame 22 is in effect by frame 47, the saccade at 3.5 s.
         p7.segments = cockpit_sky_script(20); p7.segments.front().seconds = 3.5f;
         p7.on_frame = [&p7](const fs::path& ini, int frame) { if (frame == 22) { std::ofstream f(ini, std::ios::binary | std::ios::trunc); f << predict_ini(p7, "predictive"); } };
-        const auto r7 = prun(p7);
+        const auto r7 = has_live ? prun(p7) : PredSummary{};
         PredOptions sw = p1; sw.name = "predict_sweep_lead05"; sw.description = "15-35 deg saccades at four frame phases, PredictLeadFrames=0.5"; sw.segments = sweep_script();
-        const auto rs = prun(sw);
+        const auto rs = has_sweep ? prun(sw) : PredSummary{};
         PredOptions sw1 = sw; sw1.name = "predict_sweep_lead1"; sw1.description = "the same, PredictLeadFrames=1"; sw1.lead_frames = 1.0f;
-        const auto rs1 = prun(sw1);
+        const auto rs1 = has_sweep ? prun(sw1) : PredSummary{};
         PredOptions s120 = sw; s120.name = "predict_sweep_120hz"; s120.description = "the same at lead 0.5 with a 120 Hz tracker"; s120.pvr_hz = 120; s120.pvr_repeat = 4;
-        const auto rs120 = prun(s120);
+        const auto rs120 = has_sweep120 ? prun(s120) : PredSummary{};
 
         std::printf("\n%-32s %5s %5s %5s %5s %5s %5s %5s %5s %5s %5s %5s %5s  %s\n", "predictive scenario", "sacc", "pred", "steps", "conf", "contr", "exp",
             "short", "nogrd", "edge", "amb", "late", "same", "steps: mm @ ms after onset / ms before the true end (saccade)");
@@ -3177,7 +3257,7 @@ int main(int argc, char** argv) {
         }
         scenario_name = "predictive summary";
         // 1. Cockpit -> sky, 20 degrees: one step of 12 mm, located inside the saccade, confirmed; then the gradual rate.
-        {
+        if (has_sky) {
             const auto& sc = r1.saccades.at(0);
             CHECK(r1.jumps.size() == 1 && r1.jumps[0].mm > 11.9 && r1.jumps[0].before_end > 0, "cockpit -> sky: one 12 mm step inside the saccade",
                 r1.jumps.empty() ? 0.0 : r1.jumps[0].mm, r1.jumps.empty() ? 0.0 : r1.jumps[0].before_end * 1000, -1);
@@ -3190,7 +3270,7 @@ int main(int argc, char** argv) {
             std::printf("cockpit -> sky 20 deg: x1.2 after %.2f s (gradual %.2f s), x1.25 after %.2f s (gradual %.2f s)\n", p12, g12, reach(r1, sc.onset, 1.25), reach(r1g, sc.onset, 1.25));
         }
         // 2. Sky -> panel: one step down (the panel's disparity cap, 0.4 deg at 0.7 m = 4.9 mm), back to exactly x1 fast.
-        {
+        if (has_panel) {
             const auto& sc = r2.saccades.at(0);
             CHECK(r2.jumps.size() == 1 && r2.jumps[0].mm < -4.0 && r2.jumps[0].mm > -5.5, "sky -> panel: one step down of about 4.9 mm", r2.jumps.empty() ? 0.0 : r2.jumps[0].mm, -4.9, -1);
             const double pr = back_to_1(r2, sc.onset), gr = back_to_1(r2g, sc.onset);
@@ -3200,12 +3280,12 @@ int main(int argc, char** argv) {
         }
         // 3. The canopy strut's edge: no step (edge).
         // (The cone, 0.3 deg beyond the strut, may still see far: the gradual path then ramps at its rates.)
-        CHECK(r3.jumps.empty() && count(r3, "edge") + count(r3, "ambiguous") >= 1, "canopy strut edge: no step (edge or mixed landing cell)", static_cast<double>(r3.jumps.size()),
+        if (has_edge) CHECK(r3.jumps.empty() && count(r3, "edge") + count(r3, "ambiguous") >= 1, "canopy strut edge: no step (edge or mixed landing cell)", static_cast<double>(r3.jumps.size()),
             count(r3, "edge") + count(r3, "ambiguous"), -1);
         // 4. A 4 degree saccade: no step (short).
-        CHECK(r4.jumps.empty() && count(r4, "short") + (count(r4, "predicted") == 0 ? 1 : 0) >= 1, "4 deg: no step, short", static_cast<double>(r4.jumps.size()), count(r4, "short"), -1);
+        if (has_short) CHECK(r4.jumps.empty() && count(r4, "short") + (count(r4, "predicted") == 0 ? 1 : 0) >= 1, "4 deg: no step, short", static_cast<double>(r4.jumps.size()), count(r4, "short"), -1);
         // 5. Mispredicted: one step up, contradicted, back to x1 at the rates; no second step, no oscillation.
-        {
+        if (has_miss) {
             const auto& sc = r5.saccades.at(0);
             CHECK(r5.jumps.size() == 1 && r5.jumps[0].mm > 0, "mispredicted: one step up", static_cast<double>(r5.jumps.size()), r5.jumps.empty() ? 0.0 : r5.jumps[0].mm, -1);
             CHECK(count(r5, "contradicted") == 1, "mispredicted: contradicted by the cone", count(r5, "contradicted"), 1, -1);
@@ -3223,15 +3303,16 @@ int main(int argc, char** argv) {
             std::printf("mispredicted: step %+.2f mm, contradicted, back to x1 %.2f s after the landing\n", r5.jumps.empty() ? 0.0 : r5.jumps[0].mm, back + 0.1);
         }
         // 6. Without PVR: gradual in effect, the reason logged, the status says so, no step.
-        CHECK(r6.jumps.empty() && r6.fallback_logged && !r6.sampler_started, "no PVR: gradual, the reason logged", r6.fallback_logged, r6.sampler_started, -1);
-        CHECK(std::all_of(r6.frames.begin(), r6.frames.end(), [](const PredFrame& f) { return f.fallback && !f.predictive; }), "no PVR: status bit 61, never bit 60", 0, 0, -1);
-        CHECK(std::any_of(r1.frames.begin(), r1.frames.end(), [](const PredFrame& f) { return f.predictive; }), "PVR: status bit 60", 0, 0, -1);
+        if (has_no_pvr) CHECK(r6.jumps.empty() && r6.fallback_logged && !r6.sampler_started, "no PVR: gradual, the reason logged", r6.fallback_logged, r6.sampler_started, -1);
+        if (has_no_pvr) CHECK(std::all_of(r6.frames.begin(), r6.frames.end(), [](const PredFrame& f) { return f.fallback && !f.predictive; }), "no PVR: status bit 61, never bit 60", 0, 0, -1);
+        if (has_sky) CHECK(std::any_of(r1.frames.begin(), r1.frames.end(), [](const PredFrame& f) { return f.predictive; }), "PVR: status bit 60", 0, 0, -1);
         // 7. Live switch from the ini: the sampler starts, the step follows.
-        CHECK(r7.sampler_started && r7.sampler_stopped && r7.jumps.size() == 1, "live switch to predictive: sampler started, one step", r7.sampler_started, static_cast<double>(r7.jumps.size()), -1);
-        CHECK(r1.sampler_started && r1.sampler_stopped && !r1g.sampler_started, "the sampler runs only for predictive, stopped at xrDestroyInstance", r1.sampler_started, r1g.sampler_started, -1);
+        if (has_live) CHECK(r7.sampler_started && r7.sampler_stopped && r7.jumps.size() == 1, "live switch to predictive: sampler started, one step", r7.sampler_started, static_cast<double>(r7.jumps.size()), -1);
+        if (has_sky) CHECK(r1.sampler_started && r1.sampler_stopped && !r1g.sampler_started, "the sampler runs only for predictive, stopped at xrDestroyInstance", r1.sampler_started, r1g.sampler_started, -1);
         // The sweep: steps by amplitude (up and down saccades, four phases each).
         std::printf("\nsweep: steps per amplitude (of 4 up + 4 down saccades)  %-6s %-6s %-6s %-6s %-6s\n", "15", "20", "25", "30", "35");
         for (const auto* r : {&rs, &rs1, &rs120}) {
+            if (r == &rs120 ? !has_sweep120 : !has_sweep) continue;
             unsigned up[5]{}, down[5]{};
             for (const auto& j : r->jumps) {
                 if (j.saccade < 0) continue;
@@ -3246,13 +3327,14 @@ int main(int argc, char** argv) {
         }
         // 120 Hz, each sample repeated to the 500 Hz sampler (its duplicate filter keeps one): still steps, not only "no
         // contradiction" (zero steps would pass that).
-        CHECK(rs120.jumps.size() >= 12, "sweep: a 120 Hz tracker still steps on most saccades of 20 deg and more", static_cast<double>(rs120.jumps.size()), 12, -1);
-        CHECK(rs.jumps.size() >= rs1.jumps.size() && rs.jumps.size() >= 16, "sweep: lead 0.5 steps on most saccades of 20 deg and more", static_cast<double>(rs.jumps.size()), static_cast<double>(rs1.jumps.size()), -1);
+        if (has_sweep120) CHECK(rs120.jumps.size() >= 12, "sweep: a 120 Hz tracker still steps on most saccades of 20 deg and more", static_cast<double>(rs120.jumps.size()), 12, -1);
+        if (has_sweep) CHECK(rs.jumps.size() >= rs1.jumps.size() && rs.jumps.size() >= 16, "sweep: lead 0.5 steps on most saccades of 20 deg and more", static_cast<double>(rs.jumps.size()), static_cast<double>(rs1.jumps.size()), -1);
     }
 
     // [DlssPreset] IgnoreDriverPreset (Periphery DLSS preset): none of the scenarios above set the key, so nvapi64.dll's
     // export is still NvAPI's own; with the key the layer installs the read-only DRS preset filter at xrCreateInstance
-    // and logs it. Last on purpose: the install is process-wide and pins that copy of the layer. Without an NVIDIA
+    // and logs it. Last on purpose, and in every part of a split (it looks at this process's scenarios): the install is
+    // process-wide and pins that copy of the layer. Without an NVIDIA
     // driver the layer logs that nvapi64.dll is not available and changes nothing.
     {
         const auto marked = [](FARPROC p) {
@@ -3262,7 +3344,7 @@ int main(int argc, char** argv) {
         HMODULE nv = GetModuleHandleW(L"nvapi64.dll");
         CHECK(!nv || !marked(GetProcAddress(nv, "nvapi_QueryInterface")), "DLSS preset: without the key the layer leaves nvapi64.dll alone", 0, 0, -1);
         fake = Fake{};
-        const fs::path folder = out / "dlss_preset_filter";
+        const fs::path folder = out / ("dlss_preset_filter" + part.label);
         fs::create_directories(folder);
         const fs::path copy = folder / "XR_APILAYER_DCSVR_pupil_shift.dll";
         fs::copy_file(dll, copy, fs::copy_options::overwrite_existing);
@@ -3285,6 +3367,12 @@ int main(int argc, char** argv) {
         }
     }
 
+    if ((part.n || part.clock) && !part.ran) { scenario_name = "part"; fail("this part has no scenario"); }
+    if (part.n || part.clock) std::printf("\npart %s: %u of %zu scenarios ran\n", part.label.c_str() + 1, part.ran, part.known.size());
+    if (list_checks) {
+        std::ofstream list(list_env, std::ios::binary | std::ios::trunc);
+        for (const auto& [check, times] : evaluated) list << times << '\t' << check << '\n';
+    }
     if (!failure_kinds.empty()) {
         std::printf("\nFailures by kind:\n");
         for (const auto& [kind, count] : failure_kinds) std::printf("%6d %s\n", count, kind.c_str());
