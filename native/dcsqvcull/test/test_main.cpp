@@ -736,6 +736,12 @@ int main(int argc, char** argv) {
     printf("%d failure(s), nothing ran\n", g_fail);
     return 1;
   }
+  // The clock factor and the ini folder the groups expect ("benchmark" used to leave them for every group after it; now
+  // no group may run before or after it). "./", not empty: the profile API looks for a bare name in the Windows folder.
+  LARGE_INTEGER qpf;
+  QueryPerformanceFrequency(&qpf);
+  g_qpcToUs = 1e6 / static_cast<double>(qpf.QuadPart);
+  g_dir = L"./";
   g_testGazeReader = 1;  // FixationDepth's cone runs as if the pupil shift layer published a gaze
   cpass::g_idAssumeForTests = true;  // update-robust F3: the colour rigs' stand-in DCS shader is not a tone map
   resolve::cache::g_disabled = true;  // update-robust: no resolver cache in the user's folder from the tests

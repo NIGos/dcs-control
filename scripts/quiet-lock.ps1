@@ -267,7 +267,8 @@ function Clear-QuietLaneStale([string]$LockPath) {
     $pending = Get-QuietPendingPath $LockPath
     if (Test-Path -LiteralPath $pending) {
         $h = Get-QuietLockHolder $pending
-        if (($h -and -not (Test-QuietWaitFresh $pending $h)) -or (-not $h -and (Get-Item -LiteralPath $pending).LastWriteTimeUtc -lt [DateTime]::UtcNow.AddMinutes(-1))) {
+        $file = Get-Item -LiteralPath $pending -ErrorAction SilentlyContinue   # its owner may take it away at any moment
+        if (($h -and -not (Test-QuietWaitFresh $pending $h)) -or (-not $h -and $file -and $file.LastWriteTimeUtc -lt [DateTime]::UtcNow.AddMinutes(-1))) {
             Remove-Item -LiteralPath $pending -Force -ErrorAction SilentlyContinue
         }
     }

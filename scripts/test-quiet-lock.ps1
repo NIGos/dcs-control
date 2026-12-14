@@ -346,7 +346,7 @@ try {
         $pupil.Contains('if ($RunId -and -not $FunctionalOnly -and (Test-Path -LiteralPath $functionalStamp) -and (Get-Content -LiteralPath $functionalStamp -Raw).Trim() -eq $functionalRun)') -and
         $pupil.IndexOf('Remove-Item -LiteralPath $functionalStamp') -lt $pupil.IndexOf('-LE alone --parallel'))
     Check 'build-pupil-shift.ps1: the functional call returns before the timing run and the record of a pass' ($pupil.IndexOf('if ($FunctionalOnly) { Write-Host') -gt 0 -and
-        $pupil.IndexOf('if ($FunctionalOnly) { Write-Host') -lt $pupil.IndexOf('--output-on-failure -L alone') -and $pupil.IndexOf('if ($FunctionalOnly) { Write-Host') -lt $pupil.IndexOf('Save-NativeTestsPassed'))
+        $pupil.IndexOf('if ($FunctionalOnly) { Write-Host') -lt $pupil.IndexOf('--no-tests=error -L alone') -and $pupil.IndexOf('if ($FunctionalOnly) { Write-Host') -lt $pupil.IndexOf('Save-NativeTestsPassed'))
     $rel = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'build-release.ps1') -Raw
     Check 'build-release.ps1: both pupil shift calls, one new run id, the second after the first has ended' (([regex]::Matches($rel, 'RunId = \$pupilRun')).Count -eq 2 -and $rel.Contains('$pupilRun = [guid]::NewGuid()') -and
         $rel.IndexOf("'pupil-shift-functional' 'build-pupil-shift.ps1' @{ FunctionalOnly = `$true") -lt $rel.IndexOf("'pupil-shift' 'build-pupil-shift.ps1' @{ RunId"))
