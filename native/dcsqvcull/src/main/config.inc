@@ -552,7 +552,10 @@ enum : uint32_t { kSr2ClRelease = 512, kSr2ObsLane = 1024, kSr2VbCount = 2048, k
 // both paths). [DLSS] ReplayVerify=1 (dev) makes the left-out reads anyway and counts every difference.
 // 8192 kSr3MaskReplay  fixation_depth.h: MaskDraw hands the blend state, factor and sample mask it read to
 //                      MaskReplayBegin (no second OMGetBlendState for the same draw, E2); the cockpit glass replay,
-//                      which runs DCS's own pixel shader, neither reads it nor sets it again (E3)
+//                      which runs DCS's own pixel shader, neither reads it nor sets it again (E3); MaskReplayBegin
+//                      reads DCS's targets, DSV and output-merger UAVs in one getter instead of two (E1a, 2026-12-14;
+//                      DCS's targets are still read at every replay: a compute UAV bind can unbind them without an OM
+//                      call, test/dlss_validate_test.h)
 enum : uint32_t { kSr3MaskReplay = 8192, kSr3All = 8192 };
 // Payload hygiene (2026-12-07, artifacts\final-audit-2026-12-06\PAYLOAD_HYGIENE.md; P_EFFICIENCY.md P16): a further
 // bit of [D3D] RtLeanOff for the one hygiene lever that also runs on the render thread, same rule (a set bit = the old

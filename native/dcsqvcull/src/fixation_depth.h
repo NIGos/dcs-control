@@ -5956,10 +5956,34 @@ void MaskSavedDrop() {
   if (g_mkPsCheck.held) g_mkPsCheck.Drop();
 }
 // DCS's output-merger UAVs, kept with its targets for MaskReplayEnd (every slot null when none, the usual case).
-void MaskSaveUavs(ID3D11DeviceContext* c, MaskSaved& sv) {
+inline UINT MaskUavSlots() {
   ID3D11Device* d = g_s.dev;  // the context's device (fixation depth's)
-  sv.nUav = d && d->GetFeatureLevel() >= D3D_FEATURE_LEVEL_11_1 ? D3D11_1_UAV_SLOT_COUNT : D3D11_PS_CS_UAV_REGISTER_COUNT;
+  return d && d->GetFeatureLevel() >= D3D_FEATURE_LEVEL_11_1 ? D3D11_1_UAV_SLOT_COUNT : D3D11_PS_CS_UAV_REGISTER_COUNT;
+}
+void MaskSaveUavs(ID3D11DeviceContext* c, MaskSaved& sv) {
+  sv.nUav = MaskUavSlots();
   c->OMGetRenderTargetsAndUnorderedAccessViews(0, nullptr, nullptr, 0, sv.nUav, sv.uav);
+}
+// E1a (RtLeanOff 8192, with E2 / E3; audit-2026-12-14 F3): DCS's 8 render targets, its DSV and its output-merger UAVs
+// in ONE getter instead of OMGetRenderTargets and a second OMGetRenderTargetsAndUnorderedAccessViews (MaskSaveUavs)
+// later in the same Begin. Exact: between the two old reads Begin only reads descriptions and the viewport, creates
+// our own objects and clears our own new mask (ClearRenderTargetView binds nothing), so DCS's OM bindings are the same
+// at both points; the values saved, put back and released are the same. The getter's shape (8 RTVs, UAVs from slot
+// 0) is the one deferred_rec.h already uses. A Begin that returns before the swap releases the UAVs it read too
+// (MaskSavedReleaseRead). The pass-long snapshot of the targets (E1 proper) is NOT this and stays undone: a compute UAV
+// bind unbinds an OM target without any OM call (dlss_validate_test.h 2c), so a snapshot cannot be proven current.
+void MaskSaveTargetsAndUavs(ID3D11DeviceContext* c, MaskSaved& sv) {
+  sv.nUav = MaskUavSlots();
+  c->OMGetRenderTargetsAndUnorderedAccessViews(8, sv.rtv, &sv.dsv, 0, sv.nUav, sv.uav);
+}
+// A Begin that stops before the swap: what it read (targets, DSV and, after MaskSaveTargetsAndUavs, the UAVs) released
+// and nulled; the save block is clean again.
+void MaskSavedReleaseRead(MaskSaved& sv) {
+  for (auto*& r : sv.rtv) if (r) r->Release(), r = nullptr;
+  if (sv.dsv) sv.dsv->Release(), sv.dsv = nullptr;
+  const UINT nu = sv.nUav <= D3D11_1_UAV_SLOT_COUNT ? sv.nUav : D3D11_1_UAV_SLOT_COUNT;
+  for (UINT i = 0; i < nu; ++i) if (sv.uav[i]) sv.uav[i]->Release(), sv.uav[i] = nullptr;
+  g_mkSavedClean = true;
 }
 // The second replay of an alpha effect: the same mask, blue only, the effect's own depth (MAX). DCS's targets, blend
 // and PS are saved as for the first; MaskReplayEnd puts them back.
@@ -5970,8 +5994,12 @@ bool MaskReplayFxDepthBegin() {
   MaskSaved& sv = g_mkSaved;
   MaskSavedReset(sv);
   sv.psRead = true;
-  s.ctx->OMGetRenderTargets(8, sv.rtv, &sv.dsv);
-  MaskSaveUavs(s.ctx, sv);
+  if (MaskReuse()) {
+    MaskSaveTargetsAndUavs(s.ctx, sv);  // E1a: one getter
+  } else {
+    s.ctx->OMGetRenderTargets(8, sv.rtv, &sv.dsv);
+    MaskSaveUavs(s.ctx, sv);
+  }
   s.ctx->OMGetBlendState(&sv.bs, sv.bf, &sv.bm);
   s.ctx->PSGetShader(&sv.ps, sv.inst, &sv.nInst);
   ID3D11RenderTargetView* mine = g_pmMask.rtv[v];
@@ -6008,11 +6036,13 @@ bool MaskReplayBegin() {
   MaskSaved& sv = g_mkSaved;
   MaskSavedReset(sv);
   sv.psRead = true;
-  s.ctx->OMGetRenderTargets(8, sv.rtv, &sv.dsv);
+  const bool oneRead = MaskReuse();  // E1a: the targets, DSV and UAVs in one getter
+  if (oneRead)
+    MaskSaveTargetsAndUavs(s.ctx, sv);
+  else
+    s.ctx->OMGetRenderTargets(8, sv.rtv, &sv.dsv);
   if (!sv.rtv[0]) {
-    for (auto*& r : sv.rtv) if (r) r->Release(), r = nullptr;
-    if (sv.dsv) sv.dsv->Release(), sv.dsv = nullptr;
-    g_mkSavedClean = true;  // only the targets were read: released and nulled
+    MaskSavedReleaseRead(sv);  // what was read (the UAVs too after the one getter): released and nulled
     return false;
   }
   MaskTarget& tg = g_mkTarget;
@@ -6153,12 +6183,10 @@ bool MaskReplayBegin() {
     }
   }
   if (!ok) {
-    for (auto*& r : sv.rtv) if (r) r->Release(), r = nullptr;
-    if (sv.dsv) sv.dsv->Release(), sv.dsv = nullptr;
-    g_mkSavedClean = true;  // only the targets were read: released and nulled
+    MaskSavedReleaseRead(sv);  // what was read: released and nulled
     return false;
   }
-  MaskSaveUavs(s.ctx, sv);
+  if (!oneRead) MaskSaveUavs(s.ctx, sv);
   const bool verify = ::dmask::g_replayVerify.load(std::memory_order_relaxed);
   if (g_mkCarry.bs) {
     // E2 (RtLeanOff 8192): the blend state, factor and sample mask MaskDraw read for this draw, with its reference.

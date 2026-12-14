@@ -1152,6 +1152,54 @@ void ReplayHarness() {
               "pixel shader bound inside the glass replay, are each counted as a difference and the fresh value is put "
               "back (as the full save / restore would); every reference given back");
       }
+      // E1a (RtLeanOff 8192, audit-2026-12-14 F3): the new path reads DCS's targets, DSV and output-merger UAVs in one
+      // getter, so a Begin that stops before the swap (here: no render target 0, only DCS's DSV and a UAV in the output
+      // merger) also holds UAV references and must give them back. Old and new: Begin refuses, DCS's OM state is as it
+      // was, every reference is back, the save block is clean (no slot left filled) and the next replay's save takes the
+      // short reset.
+      if (uav2) {
+        auto stopBefore = [&](uint32_t leanOff, bool* stateSame, bool* refs, bool* clean) {
+          SetSmallRtOff(leanOff);
+          fd::MaskRelease();
+          fd::g_mkBroken = false;
+          fd::g_s.frame = 3950;
+          dmask::g_masksOn = true;
+          c->RSSetViewports(1, &vp), c->RSSetScissorRects(1, &scis), c->RSSetState(sc.rs);
+          Boundary(tp, true);
+          Bind(c, sc, sc.transparent[0]);  // an additive emitter: replayed when a target is bound
+          c->OMSetRenderTargetsAndUnorderedAccessViews(0, nullptr, sc.dsv, 0, 1, &uav2, nullptr);
+          const ULONG u0 = Refs(uav2), d0 = Refs(sc.dsv);
+          Snap a;
+          a.Take(c);
+          fd::MaskDraw(fd::fdexport::kDkInstanced, sc.transparent[0].count);
+          const bool wanted = fd::g_mkReplay;
+          const bool began = wanted && fd::MaskReplayBeginSeh();
+          if (began) fd::MaskReplayEndSeh();
+          fd::g_mkReplay = false;
+          fd::MaskCarryDrop();
+          Snap b;
+          b.Take(c);
+          *stateSame = wanted && !began && a.SameAs(b);
+          a.Free(), b.Free();
+          bool slotsNull = !fd::g_mkSaved.dsv;
+          for (auto* r : fd::g_mkSaved.rtv) slotsNull = slotsNull && !r;
+          for (auto* u : fd::g_mkSaved.uav) slotsNull = slotsNull && !u;
+          *refs = Refs(uav2) == u0 && Refs(sc.dsv) == d0;
+          *clean = slotsNull && fd::g_mkSavedClean && !fd::g_mkBound && !fd::g_mkCarry.bs;
+          Boundary(tp, false);
+          c->OMSetRenderTargets(0, nullptr, nullptr);
+          fd::MaskClsCacheRelease();
+        };
+        bool sO = false, rO = false, cO = false, sN = false, rN = false, cN = false;
+        stopBefore(kOld, &sO, &rO, &cO);
+        stopBefore(kNew, &sN, &rN, &cN);
+        printf("  E1a Begin stopped before the swap (no RTV 0, DSV + UAV bound): old state %d refs %d clean %d; new state "
+               "%d refs %d clean %d\n", sO, rO, cO, sN, rN, cN);
+        Check(sO && rO && cO && sN && rN && cN,
+              "DLSS replay RtLeanOff 8192 E1a: a replay Begin that stops before the swap (no render target 0, DCS's DSV "
+              "and a UAV bound) leaves DCS's state as it was and gives back every reference it read, the UAVs the one "
+              "getter took included; the save block is left clean (old and new path)");
+      }
       // The verify line (pure).
       {
         char line[320];

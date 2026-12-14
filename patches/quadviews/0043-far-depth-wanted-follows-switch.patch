@@ -1,0 +1,31 @@
+Far depth: the focus views wanted only while Far depth is on in the frame.
+
+Audit 2026-12-14 (PART2 F5), on 0042.
+
+Quad Views asked the engine for the focus views' depth and HDR copies once, at session start (SetWanted, 0015 / 0020),
+and gave the request up only at session end. With Far depth switched off in flight (dcsvr_far_depth_toggle), with the
+focus debug view or for an alpha-blended layer, dcsvrFarDepthFrame skipped Validate, but the engine still made its two
+depth copies and its HDR pre / post copies every frame (about 0.3-0.5 ms of GPU at 1952 x 1928, also in the OFF arm of
+any A/B flown with the key) and Quad Views AddRef'd and dropped them.
+
+dcsvrFarDepthFrame now sets the wanted mask on the frame's first projection layer, from the same state that decides
+the frame's Far depth (dcsvr::DepthImport::FollowFarDepth: the focus views only while on, the periphery views of three
+views always; one store and one log line per change). The engine reads the mask when it copies, so it stops from its
+next frame. Switched back on, the first frames have no depth (skipped as any frame without it; the switch already
+counts as a scene cut for the controller), and after the engine's 120-frame idle release its copies are made again.
+diff --git a/openxr-api-layer/layer.cpp b/openxr-api-layer/layer.cpp
+--- a/openxr-api-layer/layer.cpp
++++ b/openxr-api-layer/layer.cpp
+@@ -2787,6 +2787,12 @@ namespace openxr_api_layer {
+             dcsvr::DepthImport& depthImport = dcsvr::SharedDepthImport();
+             // The thread that submits frames is DCS's render thread: pushes from any other thread are refused from now on.
+             depthImport.SetRenderThread(GetCurrentThreadId());
++            // DCSVR Far depth (0043): the engine copies the focus views only while this frame's Far depth reads them. Off
++            // by the in-flight key, the focus debug view or an alpha layer, it stops copying (from its next frame); on
++            // again, the first frames have no depth (skipped as any frame without it, and the switch counts as a cut).
++            if (depthImport.FollowFarDepth(enabled)) {
++                Log(fmt::format("DCSVR Far depth: focus views wanted {}\n", enabled ? "again" : "no longer (the engine stops its copies)"));
++            }
+             if (!m_projectionPS) {
+                 initializeCompositionResources(m_applicationDevice.Get());
+             }

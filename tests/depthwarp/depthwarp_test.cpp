@@ -3030,6 +3030,40 @@ void ImportChecks(bool forceWarp) {
         Check(imp.Validate(0, aspect).reject == DepthReject::Generation, "M8 the two eyes of different generations (one from before a reload): skipped");
     }
     {
+        // Patch 0043 (audit 2026-12-14 F5): the wanted mask follows the frame's Far depth state (the in-flight key, the
+        // focus debug view, an alpha layer), so a switched-off Far depth stops the engine's focus copies; the periphery
+        // views (three views) stay wanted either way.
+        Check(DepthImport::WantedFor(true) == (DepthImport::WantedFocus | DepthImport::WantedThreeViews) &&
+                  DepthImport::WantedFor(false) == DepthImport::WantedThreeViews,
+              "F5 the wanted mask: focus views only with Far depth on this frame, the periphery views always");
+        const ULONG beforeL = RefCount(engineL.Get()), beforeR = RefCount(engineR.Get());
+        DepthImport fimp;  // its own import: M8's statistics counters below stay as they were
+        fimp.SetDevice(device.Get());
+        fimp.SetRenderThread(GetCurrentThreadId());
+        fimp.SetWanted(DepthImport::WantedFor(true));  // as the session start asks with Far depth enabled
+        const bool sameOn = !fimp.FollowFarDepth(true);
+        auto lOn = view(2, engineL.Get(), 20), rOn = view(3, engineR.Get(), 20);
+        const bool onAccepted = fimp.Push(&lOn) == DCSVR_DEPTH_PUSH_ACCEPTED && fimp.Push(&rOn) == DCSVR_DEPTH_PUSH_ACCEPTED &&
+                                fimp.Validate(0, aspect).reject == DepthReject::None;
+        const ULONG heldL = RefCount(engineL.Get());
+        const bool offStored = fimp.FollowFarDepth(false);  // the key switched Far depth off
+        const bool offAgain = !fimp.FollowFarDepth(false);  // the next frames: no store
+        auto lOff = view(2, engineL.Get(), 21), rOff = view(3, engineR.Get(), 21);
+        const bool offRefused = fimp.Wanted() == DepthImport::WantedThreeViews &&
+                                fimp.Push(&lOff) == DCSVR_DEPTH_PUSH_NOT_WANTED && fimp.Push(&rOff) == DCSVR_DEPTH_PUSH_NOT_WANTED &&
+                                RefCount(engineL.Get()) == heldL;
+        const bool onStored = fimp.FollowFarDepth(true);  // switched back on
+        auto lBack = view(2, engineL.Get(), 22), rBack = view(3, engineR.Get(), 22);
+        const bool backAccepted = fimp.Wanted() == DepthImport::WantedFor(true) && fimp.Push(&lBack) == DCSVR_DEPTH_PUSH_ACCEPTED &&
+                                  fimp.Push(&rBack) == DCSVR_DEPTH_PUSH_ACCEPTED && fimp.Validate(0, aspect).reject == DepthReject::None;
+        Check(sameOn && onAccepted && offStored && offAgain && offRefused && onStored && backAccepted,
+              "F5 Far depth switched off in flight: the focus views are no longer wanted (the engine's pushes refused, no "
+              "reference taken, one store per change), the periphery views still are; switched back on, the next pushes are "
+              "accepted and validate");
+        fimp.ReleaseAll();
+        Check(RefCount(engineL.Get()) == beforeL && RefCount(engineR.Get()) == beforeR, "F5 the import's references released");
+    }
+    {
         auto v = view(2, engineL.Get(), 10);
         v.structSize = kDcsVrDepthViewSizeV11 - 4;  // v1.2: a v1.1 engine's 264 bytes are still accepted, less is not
         const uint32_t size = imp.Push(&v);
